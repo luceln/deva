@@ -336,8 +336,10 @@ export function Conversation({
    * 为什么不能用「距底距离」：内容是在**上方**插入的，而距底距离把底部的增长也算进补偿里；
    * 更要命的是它与「用户此刻在看哪一行」无关——实测按距底距离落位后，用户视野从第 17 个问题跳到了第 13 个。
    * 元素锚点只受「锚点以上的变化」影响，正是这里想要的语义。
+   *
+   * `id` 为空表示**退化锚点**：当时一条消息都没量到（或已不在 DOM 里），补段后按 `top` + 高度差补偿。
    */
-  const anchorRef = useRef<{ id: string; offset: number } | null>(null)
+  const anchorRef = useRef<{ id: string; offset: number; top: number; height: number } | null>(null)
 
   // 选择态（按轮删除）：selecting=是否在选择模式；selected=选中的轮下标集合（0 基，与 groupTurns 一致）。
   const [selecting, setSelecting] = useState(false)
@@ -405,6 +407,10 @@ export function Conversation({
    * 记下当前视野顶部的消息作锚点（补段前后按它摆位，见 anchorRef）。
    * 用 `data-msg-id`（稳定 id，见 ConvMessage）而不是 `data-turn`：同一轮里有多条消息（用户气泡、
    * 助手回复、卡片），turn 会重复，作为锚点分不清是哪一条。
+   *
+   * 一条都找不到时（消息还没渲染、`data-msg-id` 尚未进 DOM）不停在 `null`：退化为
+   * **数值锚点**（当时的 scrollTop 与 scrollHeight），补段后按高度差补偿。
+   * 留着 `null` 等于彻底放弃补偿——插进上方的内容会把画面整段推走。
    */
   const captureAnchor = (el: HTMLDivElement): void => {
     const vTop = el.getBoundingClientRect().top
@@ -412,11 +418,11 @@ export function Conversation({
       const r = n.getBoundingClientRect()
       // 首个「底边还在视口顶边之下」的消息就是视野里的第一条。
       if (r.bottom > vTop) {
-        anchorRef.current = { id: n.dataset.msgId ?? '', offset: r.top - vTop }
+        anchorRef.current = { id: n.dataset.msgId ?? '', offset: r.top - vTop, top: el.scrollTop, height: el.scrollHeight }
         return
       }
     }
-    anchorRef.current = null
+    anchorRef.current = { id: '', offset: 0, top: el.scrollTop, height: el.scrollHeight }
   }
 
   /**
@@ -424,13 +430,22 @@ export function Conversation({
    *
    * delta 是「锚点现在离视口顶的距离」与「它补段前离视口顶的距离」之差：正值说明它往下跑了，
    * 把 scrollTop 加上这个差值就把它拉回来。不按「距底距离」算，因为底部新增的内容与用户看哪儿无关。
+   *
+   * 锚点消息已不在 DOM 里（被删轮 / 被压缩合并掉）时退化为**按高度差补偿**：
+   * 上方插进来多少、就让 scrollTop 加多少，至少不把读者推到别处。此时只能按「内容变高的量」估，
+   * 精度不如元素锚点（底部同时增长的部分也被算进来了），但好过原地不动。
    */
   const restoreAnchor = (el: HTMLDivElement): void => {
     const a = anchorRef.current
     anchorRef.current = null
-    if (!a || !a.id) return
-    const n = el.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(a.id)}"]`)
-    if (!n) return
+    if (!a) return
+    const n = a.id ? el.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(a.id)}"]`) : null
+    if (!n) {
+      // 退化路径：锚点元素没了（或本来就没有 id），按高度差补偿。
+      const grew = el.scrollHeight - a.height
+      if (Math.abs(grew) >= 1) writeScrollTop(el, a.top + grew)
+      return
+    }
     const vTop = el.getBoundingClientRect().top
     const delta = n.getBoundingClientRect().top - vTop - a.offset
     if (Math.abs(delta) >= 1) writeScrollTop(el, el.scrollTop + delta)

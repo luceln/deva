@@ -31,6 +31,7 @@ async function waitFor(fn, msg, ms = 4000) {
 }
 
 let seq = 0
+
 const mkMsg = (role, text) => ({ id: `m${++seq}`, role, blocks: text ? [{ kind: 'text', text, id: `b${seq}` }] : [] })
 function history(turns) {
   const out = []
@@ -42,6 +43,13 @@ function history(turns) {
 }
 
 const scroller = () => document.querySelector('.cf-msgs')
+
+/**
+ * 「不贴底」的下限：与 Conversation.tsx 的 BOTTOM_THRESHOLD（按钮显隐用，200）区分开。
+ * 本套用例只要证明用户确实不在底部（离底远超一屏内的任何抖动），用 120 即可，
+ * 不必与产品的阈值耦合——产品改阈值不该让用例跟着动。
+ */
+const BOTTOM_BAND = 120
 const jumpBtn = () =>
   document.querySelector('.cf-jump') ||
   [...document.querySelectorAll('button')].find(
@@ -359,6 +367,117 @@ ok('S10 内容高度大幅变化 → 贴底时不跳变', async () => {
   const after = pos()
   log(`  S10 大 chunk 前 ${JSON.stringify(base)} → 后 ${JSON.stringify(after)}`)
   assert(after.dist <= 2, `贴底态下大 chunk 后仍应贴底，实测 ${after.dist}`)
+})
+
+// ═══════════════════════════════════════════════════════════════
+// S11 上方内容变矮 → 视野顶部那条消息必须还是同一条（核心，用户报的症状）
+// ═══════════════════════════════════════════════════════════════
+/*
+ * 用户报的第二次症状：流式输出进行中上滚回看，视野自己往下走，停在会话**中段**
+ *（截图里右侧轮次索引的蓝色高亮落在中段，不是顶部也不是底部）。
+ *
+ * 成因不是「跟随把人拽回底部」——那条由 S2/S3 守着。是**上方内容变矮时没有人补 scrollTop**：
+ * 流式期间思考块完成会自动收起（blocks.tsx 的 `if (done && !wasDone.current) setOpen(false)`）、
+ * 工作过程折叠条结束会自动收起、ConvMessage 的 releasePeak 会释放 min-height。
+ * 上方少掉的高度，会让同一个 scrollTop 指向更靠后的内容 —— scrollTop 数值不变，看到的却换了地方。
+ *
+ * 判据用**消息 id**（而不是 turn 文本）：锚点语义就是「同一个元素还在不在原来的位置」，
+ * 用 id 比用文本匹配更不可能误判。turn 一并打进日志便于人读。
+ */
+ok('S11 上方内容变矮（思考/折叠条自动收起）→ 视野顶部仍是同一条消息', async () => {
+  const el = await setup(20)
+  // 上滚到中段：不贴底（否则 ResizeObserver 的贴底分支会介入，测不到本用例）
+  el.scrollTop = Math.round(el.scrollHeight * 0.45)
+  await sleep(250)
+  const base = pos()
+  const baseTop = topInfo()
+  assert(baseTop, '应能取到视野顶部消息')
+  assert(base.dist > BOTTOM_BAND, `起点应不贴底，实测 dist=${base.dist}`)
+
+  // 压矮视野**上方**且**当前已渲染**的若干条助手消息：把正文截成首行，等价于思考块 / 折叠条自动收起、
+  // releasePeak 释放 min-height 后的高度。保留开头「第 N 个回答。」，turn 仍可读。
+  // 必须按 DOM 里真实存在的 `[data-msg-id]` 取（分段渲染只画最后 WINDOW_TURNS 轮，
+  // 按 msgs 下标盲压会改到没渲染的轮，高度一点不动、用例假绿）。
+  const vTop = el.getBoundingClientRect().top
+  const aboveIds = [...el.querySelectorAll('[data-msg-id]')]
+    .filter((n) => n.getBoundingClientRect().bottom <= vTop + 1)
+    .map((n) => n.dataset.msgId)
+    .filter(Boolean)
+  assert(aboveIds.length > 0, '视野上方应有已渲染的消息')
+  let shrunk = 0
+  for (const id of aboveIds) {
+    if (shrunk >= 6) break
+    const i = msgs.findIndex((m) => m.id === id)
+    if (i < 0 || msgs[i].role !== 'assistant') continue
+    const first = msgs[i].blocks.find((b) => b.kind === 'text')
+    if (!first || first.text.length <= 12) continue
+    // 必须换**新对象**：ConvMessage 是 memo 的，原地改 blocks 会让 props.msg 引用不变，
+    // 组件直接跳过重渲染，高度一点不动（第一次写这版就踩了，S11 假红成「没变矮」）。
+    msgs[i] = { ...msgs[i], blocks: [{ ...first, text: first.text.slice(0, 8) }] }
+    shrunk++
+  }
+  assert(shrunk > 0, '应至少压矮一条上方消息')
+  window.__setChat({ messages: [...msgs], streaming: true })
+  await sleep(450)
+
+  const after = pos()
+  const afterTop = topInfo()
+  log(`  S11 前 ${JSON.stringify(base)} 视野顶=${baseTop.turn}(${baseTop.id})，压矮 ${shrunk} 条`)
+  log(`  S11 后 ${JSON.stringify(after)} 视野顶=${afterTop && afterTop.turn}(${afterTop && afterTop.id})`)
+  log(`  S11 scrollTop 变化 ${after.top - base.top}px；内容变矮 ${after.h - base.h}px`)
+  assert(after.h < base.h, `上方应真的变矮了：${base.h} → ${after.h}`)
+  assert(
+    afterTop && afterTop.id === baseTop.id,
+    `视野顶部应停在同一处：${baseTop.turn}(${baseTop.id}) → ${afterTop && afterTop.turn}(${afterTop && afterTop.id})，` +
+      `scrollTop ${base.top}→${after.top}（内容变矮 ${base.h - after.h}px 未被补偿）`
+  )
+})
+
+// ═══════════════════════════════════════════════════════════════
+// S12 补段 + 底部同时增长 → 不得叠加成双倍补偿（2198px 回归）
+// ═══════════════════════════════════════════════════════════════
+/*
+ * 这条守的是「把 overflow-anchor 还给浏览器」这个修法的副作用：
+ * 浏览器自己的滚动锚定，与手写的 restoreAnchor（按 data-msg-id 元素补偿）都在替上方插入的内容补位。
+ * 两边各算一遍 → 位移 ≈ 2 × 上方插入量，画面反而被推过头。
+ *
+ * S6 已经量了「位移 ≈ 上方插入量」，本用例把「双倍」这个具体失败模式单独钉死：
+ * 除了差值 ≤3px，还要求位移没有明显超过上方插入量。
+ */
+ok('S12 补段与底部增长同时发生 → 补偿不得叠加成双倍', async () => {
+  const el = await setup(20)
+  el.scrollTop = 1200
+  await sleep(300)
+  const before = pos()
+  const anchorId = topInfo()?.id
+  const inner = el.querySelector('.cf-msgs__inner')
+  const offsetOf = (id) => {
+    const n = id ? el.querySelector(`[data-msg-id="${CSS.escape(id)}"]`) : null
+    if (!n || !inner) return null
+    return Math.round(n.getBoundingClientRect().top - inner.getBoundingClientRect().top)
+  }
+  const aBefore = offsetOf(anchorId)
+  assert(aBefore !== null, '应能定位补段前的锚点元素')
+
+  // 滚进补段门槛 + 底部同时追加一大块（与 S6 同源，但判据更严）
+  el.scrollTop = 40
+  msgs.push(mkMsg('assistant', 'S12 追加的一大段内容。'.repeat(120)))
+  window.__setChat({ messages: [...msgs], streaming: true })
+  await sleep(450)
+
+  const after = pos()
+  const aAfter = offsetOf(anchorId)
+  const moved = after.top - 40
+  const inserted = aAfter !== null ? aAfter - aBefore : null
+  log(`  S12 前 ${JSON.stringify(before)} 锚点=${anchorId}`)
+  log(`  S12 后 ${JSON.stringify(after)} 位移=${moved}px；上方插入=${inserted}px`)
+  assert(after.msgs > before.msgs, `应补进更早的消息：${before.msgs} → ${after.msgs}`)
+  assert(inserted !== null && inserted > 100, `应真的补进内容：上方插入 ${inserted}px`)
+  assert(
+    Math.abs(moved - inserted) <= 3,
+    `补偿应只跟上方插入量（差值 >3px 说明浏览器锚定与手写锚点叠加）：位移 ${moved} vs 上方插入 ${inserted}`
+  )
+  assert(moved < inserted * 1.6, `不得出现双倍补偿：位移 ${moved} vs 上方插入 ${inserted}`)
 })
 
 // ── 运行 ────────────────────────────────────────────────────────
