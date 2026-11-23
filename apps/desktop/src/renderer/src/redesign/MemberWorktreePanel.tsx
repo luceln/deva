@@ -4,6 +4,7 @@ import { useDialog } from '../components/DialogProvider'
 import { Modal } from '../components/Modal'
 import { useI18n } from '../i18n/i18n'
 import type { WorktreePrecheckOk } from '../../../shared/worktree-protocol'
+import './member-worktree.css'
 
 /**
  * Renderer-facing draft. `sourceRoot` is intentionally separate from create.repoRoot:
