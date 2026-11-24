@@ -41,3 +41,6 @@ Thumbs.db
 
 # Design mockups
 design/
+
+# grow-loop local state (auto-added)
+.loop/

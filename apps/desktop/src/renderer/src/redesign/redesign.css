@@ -4540,11 +4540,18 @@ button.cf-mask__pill:hover {
   flex-direction: column;
   gap: var(--space-4);
 }
+/* 表单行：竖排 label + 控件。
+   三个 --select-* 变量供里面的 components/Select 用（下拉框与同表单 .cf-input 同高、同圆角、同底色）。
+   以前这里是两条同名 .cf-field 规则（原版布局 + 二开给 Select 的变量块），
+   同一个选择器既做布局又下发变量，按行区间抽样式时会抽错、复刻出 gap:4px 这类错误值。 */
 .cf-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  --select-h: var(--control-h);
+  --select-radius: var(--radius);
+  --select-bg: var(--bg);
 }
 .cf-field--row {
   flex-direction: row;
@@ -4578,12 +4585,6 @@ button.cf-mask__pill:hover {
 .cf-input {
   height: 34px;
   padding: 0 10px;
-}
-/* 下拉框（components/Select）与同表单的 .cf-input 同高、同圆角、同底色 */
-.cf-field {
-  --select-h: 34px;
-  --select-radius: var(--radius);
-  --select-bg: var(--bg);
 }
 .cf-textarea {
   padding: 8px 10px;
