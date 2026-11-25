@@ -4549,7 +4549,16 @@ button.cf-mask__pill:hover {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  --select-h: var(--control-h);
+}
+/*
+ * 下拉框（components/Select）与同表单的 .cf-input 同高、同圆角、同底色。
+ * 本规则与上面那条 `.cf-field` 同名但语义不同：上面是布局（flex column + gap），
+ * 这里只下发三个变量给 Select 用。两条都是上游原版就有的，不要为了抽取方便合并——
+ * 原型按行区间抽样式时若只取到这一条，会拿到一组与布局无关的变量，正是曾经的踩坑点；
+ * 规避放在 `.deva/design/_build/build-protos.mjs` 的抽段区间里，不改产品样式表。
+ */
+.cf-field {
+  --select-h: 34px;
   --select-radius: var(--radius);
   --select-bg: var(--bg);
 }

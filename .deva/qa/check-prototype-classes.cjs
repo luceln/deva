@@ -63,17 +63,16 @@ const CSS_FILES = [
  * 于是 `proto-shell.css` 把 `.field` 从「Select 的变量容器」改写成 `display:grid` 也没人拦。
  */
 const SCAFFOLD = new Set([
-  'shell', 'proto-bar', 'proto-tag', 'lab', 'tools', 'notes', 'bar', 'meta',
-  'spacer', 'hint', 'messages', 'assistant', 'toolbar',
-  'proto-composer', 'proto-field', 'proto-msg',
+  'shell', 'lab', 'tools', 'notes', 'spacer', 'hint', 'messages', 'assistant', 'toolbar',
+  'meta', 'bar',
+  'proto-composer',
   /* ── W1 三张原型：穷尽复用产品类名后，仍然必须自造的部分 ──
-   * 每一组都写清「产品里为什么那个类不能表达」。产品已有语义的一律改用真实类名，不在此列。 */
+   * 每一组都写清「产品里为什么那个类不能表达」。产品已有语义的一律改用真实类名，不在此列。
+   * 注意：条目必须是**当前页面真在用**的类。死条目等于白送一个放行名额——
+   * 实测过造一个 `<span class="cf-badge proto-target">` 判据照样 ALL PASS。 */
   /* 派发卡 · 上下文清单折叠区：产品的 .cf-setrow 是不可展开的行（redesign.css:3458），
      没有「点开露出清单」这套容器；行头本身已用 .cf-setrow/.cf-setrow__open/.cf-badge 复用。 */
   'proto-ctx', 'proto-ctx__list', 'proto-ctx__item', 'proto-ctx__foot',
-  /* 派发卡 · 目标两行与「先不用」后的回执：msg__mount 的 -body 是单行说明，
-     放不下「名字/起点」两组键值，也没有「已跳过」这种轻回执。 */
-  'proto-target', 'proto-decided',
   /* 树视图 · 列表列里的树：占满 .cf-list（已复用）。
      **2026-11 改版**：列表行从「设置页卡片 .cf-wt__card」换成产品窄侧栏的会话行 `.cf-thread`，
      折叠箭头用 `.tl__caret`，徽标用 `.cf-wt__badge`——都是真类。下面只剩「树」这层骨架，
@@ -82,8 +81,8 @@ const SCAFFOLD = new Set([
   /* 树容器：.cf-list 是产品的滚动容器（已复用），但「一组树节点」这层结构产品没有。 */
   'proto-tree',
   /* 树节点与行包装：产品没有 <li> 这一层（列表都是直接平铺行），也没有「行 + 缩进」的容器。
-     `is-last` 不是独立类，是 .proto-tree__node 的状态后缀（末节点竖线收成半截），随 node 一起登记。 */
-  'proto-tree__node', 'proto-tree__line', 'is-last',
+     末节点竖线靠 .proto-tree__node::before 的几何实现，不需要 is-last 之类的状态后缀。 */
+  'proto-tree__node', 'proto-tree__line',
   /* 折叠箭头的外层按钮：产品 .tl__caret 只是图标外观（app.css:1407），没有「可点的箭头按钮」。
      热区 18px、旋转由 aria-expanded 驱动，都在这层。 */
   'proto-tree__caret',
@@ -93,19 +92,14 @@ const SCAFFOLD = new Set([
      没有第三段纯文本计数位；.cf-wt__metaitem 是卡片内的行内块，字号 11px 但带图标间距，
      放进会话行副行会撑高。 */
   'proto-tree__meta',
-  /* 树视图 · 列表列底部「新会话，空白开局」那一行：产品的 .cf-rail 只有顶部标题行，
-     列表末尾没有固定底栏。 */
-  'proto-tree__foot',
   /* 会话页 · 顶部左侧的会话名：产品的 .cf-conv__head 那里是一个可点的角色名按钮
      （点开角色资料卡），原型不需要那个交互；也没有「静态名字标签」这个类。 */
   'proto-convtag',
   /* 会话页 · 工作区胶囊的定位：产品的 .cf-members 在头上靠 .cf-conv__head 的 gap 自然排列，
-     这里要控制它在派发按钮右边（且不再额外加 margin-left:auto，否则与 .cf-conv__headbtn
-     自带的 auto 分掉剩余空间、中间裂开一条缝）。类本身体积为零，只是把这条局部调整挂在限定名上。 */
+     这里要控制它相对输入区的位置（且不再额外加 margin-left:auto，否则与
+     .cf-conv__headbtn 自带的 auto 分掉剩余空间、中间裂开一条缝）。类本身体积为零，
+     只是把这条局部调整挂在限定名上。 */
   'proto-wsbar',
-  /* 会话页 · 根会话的「从这儿派一支」按钮：产品 .cf-conv__headbtn 的高度是 28px，
-     这里用同名限定类补一条 height（原按钮靠 padding 撑高，带 SVG 时高度会差 1px）。 */
-  'proto-dispatch',
   /* 会话页 · 工作区下拉的内容容器：产品的 .cf-members__dd 是给「成员列表」用的，
      工作区列表要用 .proto-wsdd 限定才能改「行尾操作常驻、行可换行」这两条局部差异。 */
   'proto-wsdd',

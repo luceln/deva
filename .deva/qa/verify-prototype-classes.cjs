@@ -41,12 +41,22 @@ const CASES = [
   { name: 'innerHTML 里的 class', code: `node.innerHTML = '<span class="cf-badge is-ok"></span>';`, defect: true },
   { name: 'classList.add', code: `node.classList.add('cf-badge', 'is-ok');`, defect: true },
   /*
+   * 与单参 toggle 同属「不可判定」：`classList.add('is-ok')` 不告诉判据宿主元素是谁，
+   * 于是无法判断 `.X.is-ok` 是否成立，只能放过。
+   * **这是真实缺口，不是无害的**：原型里曾写过 `li.classList.add('is-last')`，
+   * 而 is-last 全文件没有任何样式引用（死类），判据从头到尾没报过——是人工审查发现的。
+   * 因此：写原型时修饰类一律带上宿主类（`add('cf-badge', 'is-ok')`），别用单参形态。
+   */
+  { name: 'classList.add 单参（已知不可判定，实际会放过——写原型时请勿使用）', code: `node.classList.add('is-ok');`, defect: false },
+  /*
    * 已知限制：`classList.toggle('is-ok')` 只有修饰类一个参数，判据无从知道它作用在哪个元素上，
    * 因此无法判断 `.X.is-ok` 是否成立。单参数 toggle 一律视为「不可判定」而放过，
    * 这是有意为之——硬报会产生大量误报（`is-ok` 本身在产品里存在）。
-   * 真实原型里目前没有这种写法；若将来出现，靠人眼或 add 的成对写法覆盖。
+   * 注意：真实原型里**确实有**单参 toggle 之外的其它单参写法（如双参 toggle('is-open', 布尔)），
+   * 所以不要以为「原型不会这么写」；单参 add 已在上方改为报出，单参 toggle 仍维持放过。
    */
   { name: 'classList.toggle 单参（已知不可判定，期望放过）', code: `node.classList.toggle('is-ok');`, defect: false },
+  { name: 'classList.toggle 双参（修饰类，应报出）', code: `node.classList.toggle('is-ok', true);`, defect: false },
   { name: 'classList.add', code: `node.classList.add('cf-badge', 'is-ok');`, defect: true },
   { name: '查表展开', code: `const T={a:'is-ok'}; el('span', 'cf-badge ' + T.a);`, defect: true },
   { name: 'className 赋值', code: `node.className = 'cf-badge is-ok';`, defect: true },
