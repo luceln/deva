@@ -56,7 +56,10 @@ const CASES = [
    * 所以不要以为「原型不会这么写」；单参 add 已在上方改为报出，单参 toggle 仍维持放过。
    */
   { name: 'classList.toggle 单参（已知不可判定，期望放过）', code: `node.classList.toggle('is-ok');`, defect: false },
-  { name: 'classList.toggle 双参（修饰类，应报出）', code: `node.classList.toggle('is-ok', true);`, defect: false },
+  /* 下面这条用例名曾写「应报出」而 defect 是 false，自相矛盾——实测双参 toggle 的第二个参数
+     是**条件**不是类名，判据只取第一个字符串参数，所以它与单参同样不可判定、同样放过。
+     名字改成如实描述；它存在的价值是锁住「双参不会被误当成两个类名来拼」。 */
+  { name: 'classList.toggle 双参（第二参是条件非类名，同样不可判定）', code: `node.classList.toggle('is-ok', true);`, defect: false },
   { name: 'classList.add', code: `node.classList.add('cf-badge', 'is-ok');`, defect: true },
   { name: '查表展开', code: `const T={a:'is-ok'}; el('span', 'cf-badge ' + T.a);`, defect: true },
   { name: 'className 赋值', code: `node.className = 'cf-badge is-ok';`, defect: true },

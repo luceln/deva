@@ -14,7 +14,7 @@
     "typecheck": "pnpm --filter devaplus typecheck",
     "check:dup": "node .deva/qa/check-duplication.cjs",
     "check:dup:update": "node .deva/qa/check-duplication.cjs --update-baseline",
-    "check:proto": "node .deva/design/_build/check-assets.mjs && node .deva/qa/check-prototype-classes.cjs && node .deva/qa/check-proto-idempotent.cjs && node .deva/qa/check-proto-buttons.cjs && node .deva/qa/verify-prototype-classes.cjs",
+    "check:proto": "node .deva/qa/run-proto-checks.mjs",
     "package:win": "pnpm --filter devaplus build:win",
     "package:mac": "pnpm --filter devaplus build:mac",
     "package:linux": "pnpm --filter devaplus build:linux",
