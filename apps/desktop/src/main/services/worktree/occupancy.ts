@@ -138,3 +138,69 @@ export function checkWorkspaceFree(root: string | null, sessionId: string): Occu
     message: `「${root}」已被会话「${occupant.title}」（${occupant.sessionId}）占用。一个工作区只能归一个会话使用，请换一个工作区，或先在那边卸载。`
   }
 }
+
+/** 一个目录上会话的统计口径。 */
+export interface WorkspaceSessionCount {
+  /** 关联会话数：`focusRoot` 指向本目录的会话条数（主对话与它自己的成员各算一条）。界面「N 个会话」用它。 */
+  total: number
+  /**
+   * **独立写入者数**：按协作树去重后的数量。
+   *
+   * - `1` = 正常：没人用，或只有一棵协作树在用（主对话 + 它的**全部**成员都算这一棵）
+   * - `≥2` = **违规**：两棵互不相干的协作树绑到了同一个 worktree 上
+   *
+   * ## 为什么不能直接判 `total > 1`
+   *
+   * 成员用 `folder='.'` 时 `resolveMemberFolder('.', mainRoot)` 解析结果**就等于** `mainRoot`，
+   * 所以「主对话 + 一个成员」天然是 `total === 2` —— 这是设计内的正常用法，不是冲突。
+   * 按 `total > 1` 判违规，会把所有用成员的场景全误报。
+   *
+   * ## 口径与 `sameTree` 严格一致
+   *
+   * 去重直接用 `sameTree`（树根相同即同树），不另写一套。两处口径一分叉就会出现
+   * 「界面说违规、挂载却放行」这种自相矛盾。
+   */
+  independent: number
+}
+
+/**
+ * 按工作区统计会话数：`compareKey` → `{ total, independent }`。
+ *
+ * 合并单位是**协作树**（`parentId ?? id`），不是单个会话：同一棵树的全部成员只算一个写入者。
+ * 归档会话不计（与 `findOccupant` 同口径——归档 = 这条对话收起来不用了，不会再往目录里写）。
+ */
+export function countSessionsByWorkspace(): Map<string, WorkspaceSessionCount> {
+  const out = new Map<string, WorkspaceSessionCount>()
+  let sessions: ChatSessionMeta[]
+  try {
+    sessions = listSessions()
+  } catch {
+    // 列表读不出来：返回空表（调用方按 0 展示）。计数失败不该让整份工作区列表崩掉
+    return out
+  }
+  // 类型保证是数组，但它要读盘解析索引；真出问题时 `for..of` 会抛在本函数外，把列表带崩
+  if (!Array.isArray(sessions)) return out
+
+  const byKey = new Map<string, { total: number; roots: Set<string> }>()
+  for (const s of sessions) {
+    if (s.archived) continue
+    const root = s.focusRoot
+    if (!root) continue
+    let key: string
+    try {
+      key = compareKeyOfPath(root)
+    } catch {
+      continue // 畸形路径跳过，与 findOccupant 一致
+    }
+    let agg = byKey.get(key)
+    if (!agg) {
+      agg = { total: 0, roots: new Set() }
+      byKey.set(key, agg)
+    }
+    agg.total += 1
+    // 树根：成员指回主对话，主对话自己没有 parentId → 用自己的 id
+    agg.roots.add(s.parentId ?? s.id)
+  }
+  for (const [key, agg] of byKey) out.set(key, { total: agg.total, independent: agg.roots.size })
+  return out
+}

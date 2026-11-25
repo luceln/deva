@@ -254,6 +254,9 @@ export const forkZhCN = {
       sizeUnknown: '占用未知',
       noSession: '无关联会话',
       sessionCount: '{n} 个会话',
+      // 违规共写：该工作区被**两棵不相干的协作树**同时绑上（AC2）。
+      // 同一主对话与它的成员共用目录是设计内的，不算违规，所以这里用「共写」而不是「N 个会话」。
+      sharedWrite: '违规共写',
       dirtyMeta: '{n} 个未提交改动',
       // dirtyCount 的 null 与 0 语义不同：null 是「目录不在、无法统计」，0 是「干净」。
       dirtyUnknown: '无法统计改动',
@@ -615,6 +618,7 @@ export const forkEn = {
       sizeUnknown: 'Size unknown',
       noSession: 'No linked chats',
       sessionCount: '{n} chats',
+      sharedWrite: 'Concurrent writers',
       dirtyMeta: '{n} uncommitted changes',
       dirtyUnknown: 'Changes unknown',
       dirtyClean: 'No uncommitted changes',

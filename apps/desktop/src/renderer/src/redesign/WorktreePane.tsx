@@ -420,6 +420,21 @@ function WorktreeCard({ view }: { view: WorktreeListItem }): React.JSX.Element {
         {badState && <span className="cf-wt__badge is-bad">{stateText}</span>}
         {noSession && <span className="cf-wt__badge">{t('cf.wt.noSession')}</span>}
         {/*
+          W2 / AC2 违规共写：该工作区被**两棵不相干的协作树**同时绑上。
+
+          判 `independentSessionCount` 而不是 `sessionCount`：成员用 `folder='.'` 时
+          `resolveMemberFolder('.', mainRoot)` 就等于主对话目录，于是「主对话 + 它的成员」
+          天然是 `sessionCount === 2` 而 `independentSessionCount === 1` —— 那是设计内的
+          正常用法，按 sessionCount 判会把所有用成员的场景全误报。
+
+          用 `is-bad` 不用 `is-warn`：两者视觉相同，但 is-warn 在本文件只用于 `prunable`
+          （可清理，一种「可以动手」的提示），而违规共写是禁止性约束被违反，
+          与 `badState` / `deps === 'failed'` 同类。
+        */}
+        {view.independentSessionCount >= 2 && (
+          <span className="cf-wt__badge is-bad">{t('cf.wt.sharedWrite')}</span>
+        )}
+        {/*
           A11 / A28：是否在**当前**工作区根内（`§10.1b` / `§11.2` / `§10.2`）。
           主进程按当前生效根算、恒给布尔值（老记录也算得出），所以这里判 `=== false` 即可。
           仍然显式写 `=== false` 而不是 `!view.insideRoot`：字段恒有值，两种写法等价，

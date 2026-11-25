@@ -156,6 +156,14 @@ export interface WorktreeListItem {
   depsDetail?: string
   /** 关联会话数（`focusRoot` 指向本路径的会话数）。 */
   sessionCount: number
+  /**
+   * 独立写入者数：按协作树去重（主对话 + 它的全部成员算一个）。
+   *
+   * `≥2` = 违规：两棵互不相干的协作树绑到了同一个 worktree 上。
+   * 不能判 `sessionCount > 1`：成员用 `folder='.'` 时天然 `sessionCount === 2` 而本字段为 1，
+   * 那是设计内的正常用法（见 `occupancy.ts` 的 `countSessionsByWorkspace`）。
+   */
+  independentSessionCount: number
   /** 目录体积；null = 还在统计（界面显示「统计中…」）。 */
   sizeBytes: number | null
   /** 当前持锁者（另一个会话正在这个目录上跑 git 操作）。 */
