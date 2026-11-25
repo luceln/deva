@@ -1,0 +1,129 @@
+import { listSessions, type ChatSessionMeta } from '../chat-store'
+import { compareKeyOfPath } from './paths'
+
+/**
+ * 会话与工作区的**一对一占用**判定（W2 / AC2 / AC3）。
+ *
+ * ## 为什么需要它
+ *
+ * 用户拍板「工作区就是一个 worktree，一个会话一个 worktree」（本包任务书 §已经定了的）：
+ * 同一个工作区被两个会话同时写，是「两边各自 commit、互相看不到对方改动」这类静默写坏的来源。
+ * 之前没有任何占用概念 —— 两个会话挂同一个 `focusRoot` 完全合法，改到冲突为止。
+ *
+ * ## 为什么占用关系是**反查**出来的，不是存下来的
+ *
+ * `brief.ts:9-12` 已拍板：会话与 worktree 的关联只按「`focusRoot` 是否等于 worktree 路径」判定，
+ * **不在 `WorktreeRecord` 上反向记 sessionId 列表**（列表会漂、要维护）。
+ * 占用同理：以 `focusRoot` 归一化后的 compareKey 为键反查会话，改挂后占用自然消失，无需清理。
+ * 存一份占用表反而要处理「会话被删 / 被归档 / 改挂」三种失同步。
+ *
+ * ## 为什么不复用 `lock.ts` 的 `withGitLock`
+ *
+ * 那是 **git 写操作**的锁：进程内 Promise、不落盘、禁止嵌套（`lock.ts:47`）。
+ * 它是「同一时刻只能跑一条 git 命令」，不是「这个目录归哪个会话」——后者要跨重启存活、
+ * 要在用户选目录的瞬间就给出答案，与 git 命令是否在跑无关。
+ *
+ * ## 为什么成员会话不算占用（这条最要紧）
+ *
+ * 成员天然与主对话共用目录：`createMember` 的 `resolveMemberFolder(folder, mainRoot)` 在
+ * 「成员负责整个工作区」时解析结果**就等于** `mainRoot`。若按 `focusRoot` 无差别判占用，
+ * **每一个成员都会被自己的主对话挡住**，成员功能直接不可用。
+ * 主对话与它自己的成员属于同一棵协作树（`parentId` 指回主对话），内部共享目录是设计如此，
+ * 要挡的是「两棵互不相干的树同时写同一个目录」。
+ */
+
+/** 占用者：谁在占这个工作区（AC3 要点名，所以必须带可读标题）。 */
+export interface WorkspaceOccupant {
+  sessionId: string
+  /** 会话标题；空标题的会话用 id 兜底，保证提示里永远有可指认的东西。 */
+  title: string
+}
+
+/** 一次占用判定的结果。`ok: true` = 没人占，可以挂。 */
+export type OccupancyCheck =
+  | { ok: true }
+  | { ok: false; occupant: WorkspaceOccupant; message: string }
+
+/**
+ * 把一个会话标题整理成提示里可读的样子。
+ *
+ * 为什么空标题要退到 id 而不是写「未命名会话」：用户有多个空标题会话时，
+ * 「未命名会话在占」等于没说清是谁 —— 而 AC3 要求的正是点名。
+ */
+function occupantOf(m: ChatSessionMeta): WorkspaceOccupant {
+  const title = (m.title ?? '').trim()
+  return { sessionId: m.id, title: title || m.id }
+}
+
+/**
+ * 两个**不同**会话是否属于同一棵协作树（同一主对话下的主 + 成员）。
+ *
+ * 判定用 `parentId`：成员的 `parentId` 指回主对话，主对话本身没有 `parentId`。
+ * 所以「同一棵树」= 其中一个是另一个的 `parentId`。
+ *
+ * 「是不是自己」不在这里判：那由调用方显式 `continue`，两件事分开写，
+ * 否则「排除自己」那条规则会被这里的 `a.id === b.id` 悄悄覆盖、删掉了也测不出来（判据空转）。
+ */
+function sameTree(a: ChatSessionMeta, b: ChatSessionMeta): boolean {
+  return a.parentId === b.id || b.parentId === a.id
+}
+
+/**
+ * 反查某个工作区当前被哪个会话占用。
+ *
+ * `sessionId` 是**发起本次挂载的会话**：它自己本来挂在这个目录上时不算冲突
+ * （重新挂同一个目录、或只是把当前会话再确认一次，都不该被自己挡住）。
+ *
+ * 排除三类不算占用：
+ * - 发起方自己（重新挂同一个目录）；
+ * - 同一棵协作树里的会话（主对话与它的成员共用目录是设计如此，见文件头）；
+ * - 已归档会话（归档等于「这条对话收起来不用了」，不该继续霸着目录，否则用户归档后
+ *   想在新会话里用同一个目录，会被一条自己看不见的会话挡住）。
+ */
+export function findOccupant(root: string | null, sessionId: string): WorkspaceOccupant | null {
+  if (!root) return null
+  let key: string
+  try {
+    key = compareKeyOfPath(root)
+  } catch {
+    // 归一化失败的畸形路径：交给后续的目录校验去报，不在这里判占用
+    return null
+  }
+  let sessions: ChatSessionMeta[]
+  try {
+    sessions = listSessions()
+  } catch {
+    // 列表读不出来时**放行**：占用检查是新增的保护，不能因为它自己失败而让用户挂不上任何目录
+    return null
+  }
+  const self = sessions.find((m) => m.id === sessionId)
+  for (const m of sessions) {
+    if (m.id === sessionId) continue
+    if (m.archived) continue
+    // 发起方存在且与它同树：主/成员内部共享目录，合法
+    if (self && sameTree(self, m)) continue
+    const own = m.focusRoot
+    if (!own) continue
+    try {
+      if (compareKeyOfPath(own) === key) return occupantOf(m)
+    } catch {
+      /* 畸形路径跳过 */
+    }
+  }
+  return null
+}
+
+/**
+ * 挂载前调用：能挂返回 `{ ok: true }`，被占则返回占用者与可直接展示的提示（AC3）。
+ *
+ * 提示里同时给标题和 id：标题是给人看的，id 用于在界面里定位（标题可能重复）。
+ */
+export function checkWorkspaceFree(root: string | null, sessionId: string): OccupancyCheck {
+  const occupant = findOccupant(root, sessionId)
+  if (!occupant) return { ok: true }
+  return {
+    ok: false,
+    occupant,
+    message: `「${root}」已被会话「${occupant.title}」（${occupant.sessionId}）占用。一个工作区只能归一个会话使用，请换一个工作区，或先在那边卸载。`
+  }
+}

@@ -69,6 +69,7 @@ import {
 } from './chat-store'
 import { attachmentImage } from './attachment-image'
 import { isEn } from '../locale'
+import { checkWorkspaceFree } from './worktree/occupancy'
 import { closeSessionPages, setBrowserSessionBusyCheck, setSessionAborter } from './browser'
 import {
   applyFiles,
@@ -486,7 +487,34 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   // 挂上模块级桥接，供 scheduler.ts 经 runScheduledTask 跨模块直调（registerChatIpc 运行即就绪）。
   scheduledRunner = runScheduledTurn
 
-  ipcMain.handle('chat:send', (_e, payload: ChatSendRequest) => sendMessage(payload))
+  /*
+   * 首发前也挡一次占用（W2 / AC2）。
+   *
+   * 为什么需要这一处：`chat:send` 是「惰性会话第一次落盘」的入口 —— 渲染层新建对话时
+   * 若没带 personaId，`startFresh` 不会调 `create-session`，而是把 focusRoot 放在覆盖层里随首发带过来。
+   * 那条道不经过 `chat:set-focus`，`ensureSession` 又对**新建**会话跳过校验（成员建档要靠它跳过，
+   * 见 chat-store 里 ensureSession 的注释），所以只能在这里挡。
+   *
+   * ## `sessionId` 必须先校验非空（否则「排除自己」失效 → 误判）
+   *
+   * 占用判定靠 `m.id === sessionId` 把自己从占用者里排掉。渲染层的 `sessionIdRef` 初值是 `''`，
+   * `send` 没有空串守卫，所以理论上存在「带着空 id 首发」的窗口。此时排除自己失效：
+   * 若该目录上已有会话，本会话会被判成被占用 → 明明是自己挂的目录却发不出去。
+   * 实测确认过（`.loop/artifacts/W2/probe-send.cjs`：`checkWorkspaceFree(ROOT, '')` 返回 ok=false，
+   * 占用者正是本会话自己）。
+   *
+   * 不只为了占用检查：空 id 本身是坏请求 —— `safeId('')` 得空串，`ensureSession('')` 会写出
+   * `chats/.json` 这条垃圾会话文件。所以这里直接拒绝，而不是给占用检查开特例。
+   *
+   * 抛错而不是返回 `{ok:false}`：与 sendMessage 既有的失败方式一致
+   * （`historyLocked` 那条也是抛错），渲染层已按异常显示。
+   */
+  ipcMain.handle('chat:send', (_e, payload: ChatSendRequest) => {
+    if (!payload.sessionId) throw new Error('会话标识缺失，无法发送。请重新选择对话后再试。')
+    const free = checkWorkspaceFree(payload.focusRoot ?? null, payload.sessionId)
+    if (!free.ok) throw new Error(free.message)
+    return sendMessage(payload)
+  })
 
 // 回合进行中插入消息（见 insertMessage）；撤回全部待送达的，返回合并后的原文与附件供放回输入框。
   // 附件一起退：用户插话发的截图不能因为点「撤回」就没了（TakenInserts 带 name / kind / size，渲染层直接还原）。
@@ -558,10 +586,34 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   // 让空对话作为真实持久化会话进入左侧列表、跨重启存活。旧 AppShell 不调用此接口，仍走惰性路径。
   ipcMain.handle(
     'chat:create-session',
-    (_e, payload: ChatCreateSessionRequest): { ok: true } => {
+    (_e, payload: ChatCreateSessionRequest): { ok: true } | { ok: false; error: string } => {
       const { sessionId, personaId, focusRoot, modelRef } = payload
+      /*
+       * 空 id 是坏请求：`safeId('')` 得空串，落盘会写出 `chats/.json` 这条垃圾会话文件，
+       * 而 `ensureSession('')` 也确实会造出一个 `id: ''` 的会话对象（实测过）。
+       * 占用检查同样靠 id 排除自己，空 id 会让它失效。所以在这里一并拒掉。
+       */
+      if (!sessionId) return { ok: false, error: '会话标识缺失，无法新建对话。' }
       // 角色设了工作区（见 role-home.ts personaWorkspace）且调用方没指定：新对话一开始就挂载它。
-      ensureSession(sessionId, { personaId, focusRoot: focusRoot ?? personaWorkspace(personaId), model: modelRef })
+      const target = focusRoot ?? personaWorkspace(personaId)
+      /*
+       * 建会话时带的路径同样要过占用检查（W2 / AC2）：这是「界面新建对话并直接指定工作区」的入口，
+       * 与 `chat:set-focus` 是两条独立通道，只堵后者会从这里漏过去。
+       * 新建的会话自己还不存在，`sessionId` 传进去只用于「排除自己」，此时它本来也不在列表里。
+       */
+      const free = checkWorkspaceFree(target ?? null, sessionId)
+      if (!free.ok) return { ok: false, error: free.message }
+      // 上面已经挡过一次，这里仍挂 guard：ensureSession 之后还可能被别的路径（首发）改挂，
+      // 而它是「建档 + 绑定工作区」的唯一收口，挡在收口上才不会漏。
+      ensureSession(sessionId, {
+        personaId,
+        focusRoot: target,
+        model: modelRef,
+        focusRootGuard: (root) => {
+          const r = checkWorkspaceFree(root, sessionId)
+          return r.ok ? null : r.message
+        }
+      })
       saveProject(sessionId)
       return { ok: true }
     }
@@ -625,18 +677,27 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   // 挂载 / 卸载聚焦工作区：立即落库到本对话。此前只写渲染层覆盖层、随下一次桌面发送才落库——
   // 挂载后首条消息若来自远程通道（飞书等，不带 focusRoot），这一轮就读不到工作区；切了没发重启也会丢。
   // 惰性会话同 set-model：查不到则不建档，仍由覆盖层随首发落库。不改 updatedAt。
-  ipcMain.handle('chat:set-focus', (_e, payload: ChatSetFocusRequest): { ok: true } => {
-    const session = getSession(payload.sessionId)
-    if (session?.parentId) {
-      setMemberFolder(session, payload.focusRoot)
+  //
+  // **一个工作区只归一个会话**（W2 / AC2 / AC3）：挂到已被别的会话占用的目录时挡下，并点名是谁在占。
+  // 挡在这里而不是界面层：这是唯一的手动改挂通道，界面层拦不住远程通道与直接调 IPC 的路径。
+  // 卸载（focusRoot 为 null）永远放行——否则用户被占住时连自己卸下来都做不到。
+  ipcMain.handle(
+    'chat:set-focus',
+    (_e, payload: ChatSetFocusRequest): { ok: true } | { ok: false; error: string } => {
+      const session = getSession(payload.sessionId)
+      const free = checkWorkspaceFree(payload.focusRoot, payload.sessionId)
+      if (!free.ok) return { ok: false, error: free.message }
+      if (session?.parentId) {
+        setMemberFolder(session, payload.focusRoot)
+        return { ok: true }
+      }
+      if (session) {
+        session.focusRoot = payload.focusRoot
+        saveProject(payload.sessionId)
+      }
       return { ok: true }
     }
-    if (session) {
-      session.focusRoot = payload.focusRoot
-      saveProject(payload.sessionId)
-    }
-    return { ok: true }
-  })
+  )
 
   // 重命名对话：写入标题并落盘（索引随之刷新），回传最终标题。清空即恢复自动标题——同首发时的派生规则，
   // 取首条用户消息（展示用原文，不含随消息附带的提醒）。会话对象全局缓存为同一份，回合进行中改名也不会被

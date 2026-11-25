@@ -1391,13 +1391,44 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       // 绑定身份 → 立即落盘并刷新左侧（空对话跨重启存活）。
       if (personaId !== undefined) {
         void (async () => {
-          await window.deva.chat.createSession({
+          const req = {
             sessionId: id,
             workspaceRoot: projectPathRef.current,
             personaId,
             focusRoot: focusRoot ?? null,
             modelRef: model
-          })
+          }
+          let r = await window.deva.chat.createSession(req)
+          /*
+           * 工作区被别的会话占着时（W2 / AC2），主进程会拒绝整个建档请求。
+           * 这里不能就这么算了：覆盖层已经切到这条新对话，会话却压根没落盘，重启即消失。
+           * 所以**丢掉目录、保住会话**——与远程通道 `createSessionFor` 同一个取舍
+           * （那里也是「被占就不挂工作区，但会话照建」），并如实告诉用户这次没挂上。
+           */
+          if (!r.ok) {
+            toast.show({ variant: 'warning', message: r.error, duration: 8000 })
+            r = await window.deva.chat.createSession({ ...req, focusRoot: null })
+            if (r.ok) {
+              /*
+               * 覆盖层里那个 focusRoot 也没挂上，撤掉，别让界面显示成已挂载。
+               * 撤法是**删掉 focusRoot 键**而不是写 null：`currentBinding` 只在
+               * `ov.focusRoot !== undefined` 时用覆盖层值，写 null 等于显式声明「已卸载」，
+               * 与事实（这次没挂上、不是用户主动卸的）不符；删键 = 回到「没有覆盖」，
+               * 界面回落到落库真值（这条新会话此时还没落库 → null）。口径与 mountFocus 一致。
+               */
+              const cur = bindingsRef.current.get(id)
+              if (cur && cur.focusRoot !== undefined) {
+                const { focusRoot: _drop, ...rest } = cur
+                const map = new Map(bindingsRef.current)
+                map.set(id, rest)
+                bindingsRef.current = map
+                setBindings(map)
+              }
+            } else {
+              // 丢掉目录也建不成（磁盘写失败等）：会话确实没落盘，得再说一次，别让用户以为只是没挂上目录。
+              toast.show({ variant: 'error', message: r.error, duration: 8000 })
+            }
+          }
           await refreshSessions()
         })()
       }
@@ -2176,12 +2207,50 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     // 挂载 / 卸载当前对话的聚焦工作区（path 应已由调用方经 fs.openFolder 受信；null = 卸载回全机通用助手）：
     // 覆盖层即时置位驱动界面，同时立即落库——否则首条消息若从飞书等远程通道发出，主进程读不到这次挂载。
     // 尚未建档的惰性会话由主进程跳过，仍随首发 chat:send 经 ensureSession 落库。
+    //
+    // 被占时要**撤回覆盖层**：主进程会拒绝这次挂载（一个工作区只归一个会话，W2 / AC2 / AC3），
+    // 覆盖层若留着，界面会显示已挂载而实际没挂上——「显示的」与「实际用的」不是同一个值。
+    // 提示直接用主进程给的文案：里面点名了占用者，自己拼一句「已被占用」会丢掉关键信息。
     const mountFocus = (path: string | null): void => {
       const sid = sessionIdRef.current
       // 成员会话的文件夹以主进程为准（挂 / 卸同时写回主对话的成员名单）：不写覆盖层，随刷新取落库值。
-      if (!isMemberSession(sid)) setBinding(sid, { focusRoot: path })
+      const optimistic = !isMemberSession(sid)
+      // 撤回要回到**原来的值**，不是 null：用户可能本来挂着 A、这次想换成被占的 B，
+      // 撤回成 null 会把 A 也弄丢。记下改前的值（`undefined` = 覆盖层里本来没有这一项）。
+      const before = bindingsRef.current.get(sid)?.focusRoot
+      if (optimistic) setBinding(sid, { focusRoot: path })
       void (async () => {
-        await window.deva.chat.setFocus({ sessionId: sid, focusRoot: path })
+        const r = await window.deva.chat.setFocus({ sessionId: sid, focusRoot: path })
+        if (!r.ok) {
+          // 只撤「刚乐观写进去的那个值」——期间用户又切了别的目录就不动，等那次结果。
+          if (optimistic && bindingsRef.current.get(sid)?.focusRoot === path) {
+            /*
+             * 撤回分两种，不能一律写 null：
+             *  · before 有值（用户原本挂着 A）→ 写回 A，A 不能因为一次失败被清掉。
+             *  · before === undefined（覆盖层里本来没有这一项）→ **把 focusRoot 键删掉**。
+             *    覆盖层是「叠加在落库真值之上」的一层，`currentBinding` 只在 `ov.focusRoot !== undefined`
+             *    时用覆盖层值；写成 null 等于显式声明「已卸载」，会把落库里的 A 一并盖掉。
+             *    删键 = 回到「没有覆盖」，界面自动回落到 meta.focusRoot 这个真值。
+             * 与主进程 `chat-store.ts` 的 `beforeFocusRoot` 回退同一个口径（那里也记的是改前原值）。
+             */
+            if (before === undefined) {
+              const cur = bindingsRef.current.get(sid)
+              if (cur) {
+                const { focusRoot: _drop, ...rest } = cur
+                const map = new Map(bindingsRef.current)
+                if (Object.keys(rest).length) map.set(sid, rest)
+                else map.delete(sid)
+                bindingsRef.current = map
+                setBindings(map)
+              }
+            } else {
+              setBinding(sid, { focusRoot: before })
+            }
+          }
+          toast.show({ variant: 'warning', message: r.error, duration: 8000 })
+          await refreshSessions()
+          return
+        }
         await refreshSessions()
       })()
     }

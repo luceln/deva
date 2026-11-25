@@ -121,6 +121,11 @@ jobs:
           node .deva/qa/check-prototype-classes.cjs
           node .deva/qa/check-worktree-root-ui.cjs
           node .deva/qa/check-worktree-inside-root-ui.cjs
+          # 工作区占用被拒后的界面回滚（W2）：拒绝提示必须可见、乐观更新必须撤回。
+          # 关键坑：撤回时写 `null` 会把用户原本挂着的目录在界面上变成「已卸载」——
+          # `currentBinding` 只在 `ov.focusRoot !== undefined` 时才用覆盖层，null 是显式卸载声明。
+          # 纯静态扫描源码，不依赖 .deva/design/，所以能进 CI。
+          node .deva/qa/check-occupancy-rollback.cjs
 
       # 导入功能的行为场景（esbuild 打包后逐个独立进程跑）。
       # Linux 上有 2 个场景的夹具不成立（full 要真实 ~/.deva、gate 要 powershell.exe），

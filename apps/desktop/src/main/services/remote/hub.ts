@@ -21,6 +21,7 @@ import { resolveDefaultEffort, resolveDefaultModel, resolveModelRefOrNull } from
 import { previewSchedule } from '../tasks'
 import type { TaskCreateInput } from '../tasks-types'
 import { paginate } from './paginate'
+import { checkWorkspaceFree } from '../worktree/occupancy'
 import { chatStyle, deliverReply, followTurn, hideTyping, resumeTyping, type ChatReplyPost } from './chat-reply'
 import { seededShape } from '../../../shared/avatar-shape'
 import { getChannelConfig, updateChannelConfig } from './store'
@@ -1027,8 +1028,8 @@ async function runCommand(chat: ChatAddress, name: string, arg: string, trail: T
         await say({ tone: 'warning', text: NO_PERSONA })
         return true
       }
-      createSession(chat, persona?.id)
-      await say(newSessionNotice(persona?.name))
+      const newSid = createSession(chat, persona?.id)
+      await say(newSessionNotice(newSid, persona?.name))
       return true
     }
     case 'list': {
@@ -1122,7 +1123,26 @@ export function createSessionFor(channel: ChannelId, personaId?: string, sid = g
   const persona = personaId ? getPersona(personaId) : null
   // 与桌面「新建对话」同形：立即建档（左侧列表可见），模型快照角色偏好（空 = 跟随默认）。
   // 角色设了工作区就一开始挂载它（同桌面新建对话，见 role-home.ts personaWorkspace）。
-  ensureSession(sid, { personaId, focusRoot: personaWorkspace(personaId), model: persona?.model || undefined })
+  /*
+   * 占用检查（W2 / AC2）：角色工作区是**同一个固定路径**，按角色连开两个对话就会撞在它上面，
+   * 而 `ensureSession` 对新建会话跳过校验（成员建档要靠它跳过，见 chat-store 里 ensureSession 注释）。
+   *
+   * 被占时**不挂工作区但照建会话**：`/new` 的契约是「返回一个新会话 id」，抛错会让整条 IM 指令失败；
+   * 不挂 = 全机通用助手，用户仍能聊。占用信息记进 newSessionWarnings，由调用方（有 chat 上下文）
+   * 随新建通知一起告诉用户 —— 在那里 `notice()` 才拿得到 ChatAddress。
+   */
+  const wanted = personaWorkspace(personaId)
+  /*
+   * `wanted` 为空时不必查：`checkWorkspaceFree(null, …)` 本来就返回 `{ok:true}`，
+   * 直接用它的返回类型，别写字面量 `{ok:true}`（那样会丢掉 `{ok:false, message}` 分支，类型收窄失败）。
+   */
+  const free = checkWorkspaceFree(wanted, sid)
+  if (!free.ok) newSessionWarnings.set(sid, free.message)
+  ensureSession(sid, {
+    personaId,
+    focusRoot: free.ok ? wanted : null,
+    model: persona?.model || undefined
+  })
   saveSession(sid)
   // 桌面左侧列表只在回合开始时刷新，/new 建的空对话不发消息就一直看不到：单独通知一次。
   publishSessionsChanged()
@@ -1143,12 +1163,23 @@ function createSession(chat: ChatAddress, personaId?: string): string {
   return sid
 }
 
-function newSessionNotice(personaName?: string): NoticeView {
+/**
+ * 新建对话的回执。带上「工作区没挂上」的警告（若有）：那句话在 `createSessionFor` 里算好存进
+ * `newSessionWarnings`，因为只有这里才拿得到 ChatAddress 走 `notice()`。
+ */
+function newSessionNotice(sid: string, personaName?: string): NoticeView {
+  const warning = newSessionWarnings.get(sid)
+  newSessionWarnings.delete(sid)
   return {
-    tone: 'success',
-    text: `已新建对话${personaName ? `（角色：${personaName}）` : ''}，直接发消息开始吧。`
+    tone: warning ? 'warning' : 'success',
+    text:
+      `已新建对话${personaName ? `（角色：${personaName}）` : ''}，直接发消息开始吧。` +
+      (warning ? `\n但这个对话没有挂载工作区：${warning}` : '')
   }
 }
+
+/** 新建会话时因占用而没挂上工作区的说明（`createSessionFor` 写、`newSessionNotice` 取用后即删）。 */
+const newSessionWarnings = new Map<string, string>()
 
 async function useSession(chat: ChatAddress, sid: string): Promise<void> {
   bind(chat, sid)
@@ -1320,8 +1351,8 @@ async function handleAction(a: InboundAction): Promise<ActionResult> {
       if (!persona) return { ok: false, message: '这个角色已不可用，请重新发送 /new。' }
       // 从角色卡点选的：/new 指令与角色卡用完即删，只留新建成功的提示。
       if (a.messageId && trails.get(chatKey(a.chat))?.handles.includes(a.messageId)) clearTrail(a.chat)
-      createSession(a.chat, persona.id)
-      void notice(a.chat, newSessionNotice(persona.name))
+      const newSid2 = createSession(a.chat, persona.id)
+      void notice(a.chat, newSessionNotice(newSid2, persona.name))
       return { ok: true, message: '已新建对话' }
     }
     case 'stop':

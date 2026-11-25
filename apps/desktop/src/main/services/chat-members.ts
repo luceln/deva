@@ -34,6 +34,7 @@ import { NEW_MEMBER_TOKENS } from '../../shared/mention'
 import { withoutQuotes } from '../../shared/quote'
 import { DEFAULT_PERSONA_ID, getPersona, listPersonas, resolvePersonaId } from './personas'
 import { roleHome } from './role-home'
+import { checkWorkspaceFree } from './worktree/occupancy'
 import { notifyReplyDone } from './reply-notify'
 import { ensureSession, getSession, save as saveProject, type StoredSession } from './chat-store'
 import { isEn } from '../locale'
@@ -300,6 +301,19 @@ function addMember(
   if (findMember(main.members, p.name)) return `已有名为「${p.name}」的成员。`
   if (activeMembers(main.members).length >= MAX_MEMBERS)
     return `成员已满 ${MAX_MEMBERS} 个，请先请用户在成员卡片里移除一个。`
+  /*
+   * 占用检查（W2 / AC2）：成员要一个文件夹，等于把这个目录挂给一个新会话。
+   * 用 `main.id` 当发起方：成员与主对话同属一棵树，`findOccupant` 判「同树」会放行
+   * **本对话自己的目录**（这是成员最常见的用法，也是 `@` 请来协助时 root = main.focusRoot 的情形），
+   * 只拦住「另一棵树的会话正占着这个目录」。
+   *
+   * 没有这一处的话，「恢复同名已移除成员 + 这次给了新 root」会直接改写 `sub.focusRoot`
+   * （见下面 `sub.focusRoot = p.root`），绕开 `chat:set-focus` / `chat:send` 上的检查。
+   */
+  if (p.root) {
+    const free = checkWorkspaceFree(p.root, main.id)
+    if (!free.ok) return free.message
+  }
   // 同名的已移除成员：恢复它（保留它的工作记录），职责与文件夹按这次的更新（这次没给的保留原样）。
   const prior = main.members?.find(
     (m) => m.removed && m.name.toLowerCase() === p.name.toLowerCase() && getSession(m.sessionId)

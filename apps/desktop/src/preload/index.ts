@@ -930,8 +930,8 @@ const api = {
     /** 手动压缩历史（/compact）：无后续模型轮，只回发 compacted + done 事件。 */
     compact: (req: ChatCompactRequest): Promise<{ turnId: string }> =>
       ipcRenderer.invoke('chat:compact', req),
-    /** 立即建档一条空对话（对话优先外壳）：首发前即落盘，重启仍在。 */
-    createSession: (req: ChatCreateSessionRequest): Promise<{ ok: true }> =>
+    /** 立即建档一条空对话（对话优先外壳）：首发前即落盘，重启仍在。工作区被别的会话占用时 ok=false。 */
+    createSession: (req: ChatCreateSessionRequest): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke('chat:create-session', req),
     /** 切换本对话模型并立即落库（不等下一次发送）。 */
     setModel: (req: ChatSetModelRequest): Promise<{ ok: boolean }> =>
@@ -957,8 +957,8 @@ const api = {
     /** 切换本对话思考等级并立即落库（不等下一次发送）。 */
     setEffort: (req: ChatSetEffortRequest): Promise<{ ok: true }> =>
       ipcRenderer.invoke('chat:set-effort', req),
-    /** 挂载 / 卸载本对话的聚焦工作区并立即落库（不等下一次发送）。 */
-    setFocus: (req: ChatSetFocusRequest): Promise<{ ok: true }> =>
+    /** 挂载 / 卸载本对话的聚焦工作区并立即落库（不等下一次发送）。被别的会话占用时 ok=false，error 点名占用者。 */
+    setFocus: (req: ChatSetFocusRequest): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke('chat:set-focus', req),
     /** 重命名对话并立即落库，回传最终标题（清空即恢复自动标题）；尚未建档的会话回 null。 */
     renameSession: (req: ChatRenameSessionRequest): Promise<{ title: string } | null> =>
