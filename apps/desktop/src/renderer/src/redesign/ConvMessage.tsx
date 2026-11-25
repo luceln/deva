@@ -25,6 +25,7 @@ import {
   splitProcess
 } from '../features/chat/blocks'
 import { fill, Avatar } from './shell-common'
+import type { DispatchReqHandler } from './member-card-handlers'
 import { TaskSpeakerFace, HandoffNotice } from './TaskBar'
 
 /** 用户消息文本默认最多显示的行数，超出即折叠。 */
@@ -289,6 +290,7 @@ export const ConvMessage = memo(function ConvMessage({
   onAsk,
   onPlan,
   onMountReq,
+  onDispatchReq,
   onOpenProposal,
   onOpenAutotask
 }: {
@@ -316,6 +318,12 @@ export const ConvMessage = memo(function ConvMessage({
   onAsk: (key: string, answers: string[]) => void
   onPlan: (key: string, decision: 'approve' | 'keep' | 'ignore', feedback?: string) => void
   onMountReq: (key: string, path: string | null) => void
+  /**
+   * 回应派发确认卡（模型提议时必须回，否则模型永久挂住，`timedWait` 无超时）。
+   * 三态语义与完整说明见 `features/chat/DispatchRequestCard.tsx` 的 `DispatchReqHandler`：
+   * `newSessionId` 有值 = 建成；`null` 无 `reason` = 先不用；`null` 有 `reason` = 建会话失败。
+   */
+  onDispatchReq: DispatchReqHandler
   onOpenProposal: (block: Extract<ChatBlock, { kind: 'agentcard' }>) => void
   onOpenAutotask: (taskId: string) => void
 }): React.JSX.Element {
@@ -501,6 +509,7 @@ export const ConvMessage = memo(function ConvMessage({
           onAsk={onAsk}
           onPlan={onPlan}
           onMountReq={onMountReq}
+          onDispatchReq={onDispatchReq}
           onOpenProposal={onOpenProposal}
           onOpenAutotask={onOpenAutotask}
         />

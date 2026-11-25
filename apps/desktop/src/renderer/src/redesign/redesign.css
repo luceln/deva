@@ -1178,6 +1178,26 @@ body.cf-resizing-y * {
   background: var(--bg-hover);
   color: var(--accent);
 }
+/*
+ * 「带结论新建」：与左边的「新工作区」并排，两者都走 .cf-wschip 的形状，
+ * 但语义不同（一个空白开局、一个拉出确认卡）。靠**左侧一条细分隔线 + 主色文字**区分，
+ * 不新造一套按钮外观——形状仍归 .cf-wschip。
+ */
+.cf-wschip--ctx {
+  position: relative;
+  padding-left: 12px;
+  color: var(--accent);
+}
+.cf-wschip--ctx::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+}
 /* 已挂载态：容器托管「文件夹名」菜单按钮与「卸载」✕ 两个内联按钮，各自独立 hover。
    min-width:0 让整块在窄窗里可被压缩（文件夹名 / 分支名省略），而不是把模型选择器与发送键挤出输入框。 */
 .cf-wschip--mounted {

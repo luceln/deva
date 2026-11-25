@@ -328,7 +328,9 @@ const zhCN: MessageTree = {
       createTask: '创建定时任务',
       proposeAgent: '创建角色',
       browser: '操作浏览器',
-      unknown: '调用工具'
+      unknown: '调用工具',
+      // 工具/卡片上的「完成」徽标（与 chat.todo.completed 同义，但那条挂在待办段下，不能跨段复用）
+      completed: '已完成'
     },
     // 交付卡（present_files）
     deliver: {
@@ -710,6 +712,46 @@ const zhCN: MessageTree = {
       memberPicked: '已选择',
       memberSkipped: '不限',
       memberDone: '负责的文件夹：'
+    },
+    /*
+     * W3 派发确认卡。文案原则（与全仓一致）：只给状态与按钮名，不写解释性长句——
+     * 卡上的布局已经把「带哪些上下文 / 可以不要」说清楚了，再补一句「这会让模型知道你在改什么」
+     * 就是口水话。按钮沿用原型用词（先不用 / 建好并进去），不要改成「取消 / 确定」。
+     */
+    dispatch: {
+      title: '新建工作区并带上这段讨论？',
+      sub: '从当前分支起一个新工作区，主目录不受影响。',
+      // 输入框旁那颗（AC6 随时开）：点了直接开空白会话，不弹卡
+      newBlank: '新工作区',
+      newBlankHint: '新工作区（空白开局，不带当前讨论）',
+      withCtx: '带结论新建',
+      withCtxHint: '带当前讨论的结论新建工作区（先挑要带哪几条）',
+      // 清单行头
+      ctxLabel: '带过去的上下文',
+      ctxCount: '{n} 条',
+      ctxNone: '空白开局',
+      // droppedCount > 0：必须明说，静默丢会让人以为带全了
+      ctxDropped: '还有 {n} 条未列出',
+      loading: '正在取上下文…',
+      loadFailed: '取不到上下文，只能空白开局',
+      skip: '先不用',
+      go: '建好并进去',
+      submitting: '正在建…',
+      doneTitle: '已建好',
+      doneKept: '带入 {n} 条',
+      doneBlank: '空白开局',
+      // accepted 终态：建好了，用户会去新对话继续
+      doneAccepted: '新工作区已建好并打开，可以那边继续了。',
+      // 终态：三个「没建成」的理由各说各的（用户不要 / 技术故障 / 回合被中止）
+      declinedTitle: '已跳过',
+      declined: '先不用',
+      declinedBody: '这次没有新建工作区，继续在当前对话里。',
+      failedTitle: '没有建成',
+      failedBadge: '失败',
+      failedBody: '这次没能新建工作区，可以再试一次。',
+      abortedTitle: '已中止',
+      abortedBadge: '已中止',
+      abortedBody: '这一轮已停止，没有再新建工作区。'
     },
     md: { copy: '复制', copied: '已复制' }
   },
@@ -1987,7 +2029,8 @@ const en: MessageTree = {
       createTask: 'Create scheduled task',
       proposeAgent: 'Create persona',
       browser: 'Use browser',
-      unknown: 'Call tool'
+      unknown: 'Call tool',
+      completed: 'Completed'
     },
     deliver: {
       title: 'Deliverables',
@@ -2351,6 +2394,38 @@ const en: MessageTree = {
       memberPicked: 'Picked',
       memberSkipped: 'Any',
       memberDone: 'Folder: '
+    },
+    dispatch: {
+      title: 'Create a workspace with this discussion?',
+      sub: 'Starts a new workspace from the current branch. The main folder is untouched.',
+      newBlank: 'New workspace',
+      newBlankHint: 'New workspace (blank start, without this discussion)',
+      withCtx: 'New with conclusions',
+      withCtxHint: 'New workspace carrying this discussion conclusions (pick which ones first)',
+      ctxLabel: 'Context to carry over',
+      ctxCount: '{n} items',
+      ctxNone: 'Blank start',
+      ctxDropped: '{n} more not listed',
+      loading: 'Loading context…',
+      loadFailed: 'Could not load context, blank start only',
+      skip: 'Not now',
+      go: 'Create and open',
+      submitting: 'Creating…',
+      doneTitle: 'Workspace created',
+      doneKept: '{n} items carried over',
+      doneBlank: 'Blank start',
+      // accepted end state: created, the user continues in the new conversation
+      doneAccepted: 'The new workspace is created and open. Continue there.',
+      // End states: three distinct reasons for "nothing was created"
+      declinedTitle: 'Skipped',
+      declined: 'Not now',
+      declinedBody: 'No workspace was created. You are still in this conversation.',
+      failedTitle: 'Not created',
+      failedBadge: 'Failed',
+      failedBody: 'The workspace could not be created. You can try again.',
+      abortedTitle: 'Stopped',
+      abortedBadge: 'Stopped',
+      abortedBody: 'This turn was stopped before a workspace was created.'
     },
     md: { copy: 'Copy', copied: 'Copied' }
   },

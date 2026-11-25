@@ -14,6 +14,7 @@ import {
   ChevronDown,
   Clock,
   FolderPlus,
+  GitBranch,
   Paperclip,
   Plus,
   Puzzle,
@@ -360,7 +361,9 @@ export const Composer = memo(function Composer({
   onJump,
   onRewind,
   prefill,
-  onPrefillConsumed
+  onPrefillConsumed,
+  onDispatch,
+  onOpenDispatch
 }: {
   /** 当前会话：输入框里的草稿按它分开保存（见 composerDrafts）。 */
   sessionId: string
@@ -380,6 +383,17 @@ export const Composer = memo(function Composer({
   onRewind: () => boolean
   prefill: ComposerPrefill | null
   onPrefillConsumed: () => void
+  /**
+   * 派发（W3）：点了「＋ 新工作区」就**直接开**一个空白新会话，不弹卡——
+   * 这是 AC6「随时开」与「聊完新建」的分水岭：卡只在主对话主动提议、用户点那颗按钮时出现。
+   * 缺省 = 不显示这颗按钮（旧壳行为不变）。
+   */
+  onDispatch?: () => void
+  /**
+   * 拉出派发确认卡（可逐条挑上下文的那张）。与 `onDispatch` 是两条路：
+   * 那颗直接开空白会话，这颗出卡。缺省 = 不显示这颗按钮。
+   */
+  onOpenDispatch?: () => void
 }): React.JSX.Element {
   const { t, locale } = useI18n()
   const { skills: allSkills } = useExtensions()
@@ -1006,6 +1020,49 @@ export const Composer = memo(function Composer({
             {composer.empty && <div className="cf-draft__ph">{placeholder}</div>}
           </div>
           <div className="cf-box__bar">
+            {/*
+              W3 派发的两条路（用户拍板，别合并）：
+
+              1. 「＋ 新工作区」（本按钮）：**直接开**空白新会话，不弹卡 —— AC6「随时开」。
+                 原型注释写明「点了直接开」。
+              2. 「带当前讨论新建」（右侧那颗 GitBranch）：拉出派发确认卡，可逐条挑上下文。
+                 卡不是主进程推的 block（契约里只有 seedPreview 与 createSession(seed)），
+                 所以入口就是这颗按钮，点了才出卡。
+
+              样式复用同位置的「挂载工作区」胶囊 `.cf-wschip`。
+            */}
+            {onDispatch && (
+              <button
+                type="button"
+                className="cf-wschip"
+                title={t('chat.dispatch.newBlankHint')}
+                aria-label={t('chat.dispatch.newBlankHint')}
+                onClick={onDispatch}
+              >
+                {/*
+                  图标照原型 worktree-tree.html:3356 的 #composerNewWs：文件夹+＋。
+                  别去掉它——我上一版以「＋ 与图标重复」为由删了图标，那是拿
+                  dispatch-card.html:3232 那版（用 .btn 且文案自带 ＋）当依据，而 W1 定稿的是
+                  worktree-tree 这版（用 .cf-wschip + 图标，文案里没有 ＋）。
+                  现在文案已按这版改成「新工作区」（不带 ＋），图标不再重复，留着它才与旁边的
+                  挂载胶囊对称。
+                */}
+                <FolderPlus size={15} />
+                {t('chat.dispatch.newBlank')}
+              </button>
+            )}
+            {onOpenDispatch && (
+              <button
+                type="button"
+                className="cf-wschip cf-wschip--ctx"
+                title={t('chat.dispatch.withCtxHint')}
+                aria-label={t('chat.dispatch.withCtxHint')}
+                onClick={onOpenDispatch}
+              >
+                <GitBranch size={13} />
+                {t('chat.dispatch.withCtx')}
+              </button>
+            )}
             <button
               className="cf-iconbtn"
               title={t('cf.attach')}

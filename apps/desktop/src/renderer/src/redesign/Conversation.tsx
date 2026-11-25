@@ -35,6 +35,7 @@ import { RewindModal } from './RewindModal'
 import { fill, useStableCallback } from './shell-common'
 import { ContextMenu } from './ContextMenu'
 import { type MemberEntry, MemberBar, type MemberWait, MemberAsks } from './MemberBar'
+import type { DispatchReqHandler, MemberCardHandlers } from './member-card-handlers'
 import { TaskBar, TaskLogHead, MemberLogHead } from './TaskBar'
 import {
   type MentionLookup,
@@ -172,6 +173,7 @@ export function Conversation({
   onAsk,
   onPlan,
   onMountReq,
+  onDispatchReq,
   onOpenProposal,
   onOpenAutotask,
   onDeleteTurns,
@@ -181,6 +183,8 @@ export function Conversation({
   prefill,
   onPrefill,
   onPrefillConsumed,
+  onDispatch,
+  onOpenDispatch,
   members,
   formerMembers,
   sessionStates,
@@ -196,7 +200,8 @@ export function Conversation({
   onDeleteTask,
   onEditTask,
   taskView,
-  memberView
+  memberView,
+  dispatchCard
 }: {
   owner?: Persona
   currentSessionId: string
@@ -209,10 +214,17 @@ export function Conversation({
   onStop: () => void
   onMount: (path: string | null) => void
   /** sessionId 缺省为当前对话；在主对话里答成员的卡时传成员会话 id（三个回应同）。 */
-  onAsk: (key: string, answers: string[], sessionId?: string) => void
-  onPlan: (key: string, decision: 'approve' | 'keep' | 'ignore', feedback?: string, sessionId?: string) => void
+  onAsk: MemberCardHandlers['onAsk']
+  onPlan: MemberCardHandlers['onPlan']
   /** 回应「请求挂载工作区」（path=用户选定目录 / null=暂不挂载）。 */
-  onMountReq: (key: string, path: string | null, sessionId?: string) => void
+  onMountReq: MemberCardHandlers['onMountReq']
+  /**
+   * 回应派发确认卡（模型提议时必须回，否则模型永久挂住，`timedWait` 无超时）。
+   * 三态语义与完整说明见 `features/chat/DispatchRequestCard.tsx` 的 `DispatchReqHandler`：
+   * `newSessionId` 有值 = 建成；`null` 无 `reason` = 用户点了「先不用」；
+   * `null` 有 `reason` = 建会话失败（第三态）。
+   */
+  onDispatchReq: DispatchReqHandler
   onOpenProposal: (block: Extract<ChatBlock, { kind: 'agentcard' }>) => void
   /** created 态定时任务名片「打开任务会话」。 */
   onOpenAutotask: (taskId: string) => void
@@ -229,6 +241,10 @@ export function Conversation({
   onPrefill: (text: string, quote?: boolean) => void
   /** Composer 消费预填后回调，父层据此置空，避免重挂载时复活旧预填。 */
   onPrefillConsumed: () => void
+  /** 派发（W3）：输入框旁那颗「＋ 新工作区」——点了直接开空白会话，不弹卡（AC6 随时开）。缺省不显示。 */
+  onDispatch?: () => void
+  /** 派发（W3）：拉出派发卡，可逐条挑上下文。与 `onDispatch` 是两条路。缺省不显示。 */
+  onOpenDispatch?: () => void
   /** 当前主对话的成员（未移除的）：标题栏角色名后的一排头像，点开是成员卡片。 */
   members: MemberEntry[]
   /** 当前主对话里已移除的成员：只用来给对话里旧的派任务步骤、交差回复配头像。 */
@@ -274,6 +290,11 @@ export function Conversation({
     /** 主对话有新回复或待处理：返回按钮上亮提示点。 */
     backAlert: boolean
   }
+  /**
+   * 派发确认卡（W3）：由外壳决定是否显示，这里只把它放进会话末尾。
+   * 收在 Conversation 里而不是塞进 messages：它不是对话记录的一部分，收起即消失、重开不重建。
+   */
+  dispatchCard?: React.ReactNode
 }): React.JSX.Element {
   const { t, locale } = useI18n()
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -935,6 +956,7 @@ export function Conversation({
         onAsk={onAsk}
         onPlan={onPlan}
         onMountReq={onMountReq}
+        onDispatchReq={onDispatchReq}
         onOpenProposal={onOpenProposal}
         onOpenAutotask={onOpenAutotask}
       />
@@ -1096,6 +1118,9 @@ export function Conversation({
                 )}
                 {/* 已有对话但模型被删光：引导卡接在末尾（不进对话记录）。 */}
                 {isTail && needModelSetup && !streaming && <ModelSetupCard />}
+                {/* 派发确认卡（W3）：由输入框旁那颗「＋ 新工作区」之外的入口触发，
+                    只在用户点了主对话提议的按钮后出现；不进对话记录，收起即消失。 */}
+                {isTail && !memberView && dispatchCard}
               </>
             )}
           </div>
@@ -1191,6 +1216,8 @@ export function Conversation({
           onRewind={stableRewind}
           prefill={prefill}
           onPrefillConsumed={onPrefillConsumed}
+          onDispatch={onDispatch}
+          onOpenDispatch={onOpenDispatch}
         />
       )}
 

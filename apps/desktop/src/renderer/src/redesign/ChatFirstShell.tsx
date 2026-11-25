@@ -33,6 +33,7 @@ import { type RailTab, IconRail, Rail, QuickStart, RosterEmpty } from './Rail'
 import { TasksPane, TaskFormModal } from './TasksPane'
 import { LiveConversation } from './Conversation'
 import { type SlashCommand, type ComposerPrefill, restoreToComposer } from './Composer'
+import { DispatchRequestCard } from '../features/chat/DispatchRequestCard'
 import { registerModelSettingsOpener } from './modelSettingsBus'
 import { type EditorState, ProfileView, PersonaEditor } from './ProfileView'
 import { type SettingsInit, Settings } from './SettingsPane'
@@ -94,6 +95,7 @@ export function ChatFirstShell(): React.JSX.Element {
     respondAsk,
     respondPlan,
     respondMount,
+    respondDispatch,
     removeMember,
     onInsertsReturned
   } = useChatActions()
@@ -215,6 +217,12 @@ export function ChatFirstShell(): React.JSX.Element {
   const [settingsOpen, setSettingsOpen] = useState(false)
   // 新建会话对话框（§7.7）。位置选择（主目录 / 新工作区）只在这一次创建里有效，故用独立开关。
   const [newSessionOpen, setNewSessionOpen] = useState(false)
+  /**
+   * 派发确认卡是否打开（W3）。与 `newSessionOpen`（新建会话对话框）是两条路：
+   * 这一条是「带着当前讨论开工作区」，卡出现在对话流末尾、可逐条取消上下文。
+   * 卡由主对话提议那颗按钮打开，**输入框旁那颗不打开它**（那颗直接开空白会话）。
+   */
+  const [dispatchOpen, setDispatchOpen] = useState(false)
   // 主目录取当前打开的项目：会话的 focusRoot 平时就是它（Composer 挂载同一路径）。
   const { activeProject } = useWorkspace()
   const primaryBranch = usePrimaryBranch(activeProject?.path ?? null)  // 打开设置时落在哪一页（资料卡的「能力」直达设置 › 扩展，可直接进某项详情）。
@@ -445,6 +453,16 @@ export function ChatFirstShell(): React.JSX.Element {
     const source = railSessions.find((s) => s.id === id)
     const personaId = source?.personaId ?? defaultPersonaId
     if (personaId) startWith(personaId)
+  }
+  /**
+   * 「＋ 新工作区」（AC6 随时开）：**直接开**一个空白新会话，不弹确认卡。
+   *
+   * `focusRoot: null` 是**明确不挂**（不是「没指定」）——主进程三态语义靠它跳过角色默认工作区回落，
+   * 否则一个配了默认工作区的角色会在这里莫名其妙挂上一个目录。工作区由用户之后自己挂。
+   */
+  const startBlankWorkspace = (): void => {
+    newSession(defaultPersonaId, null, defaultPersona?.model)
+    setRailTab('chats')
   }
   /**
    * 「通过对话添加角色」：新建一个绑定兜底身份（通常「通用」）的空对话，把引导语**预填进输入框**，
@@ -740,6 +758,7 @@ export function ChatFirstShell(): React.JSX.Element {
                 onAsk={respondAsk}
                 onPlan={respondPlan}
                 onMountReq={respondMount}
+                onDispatchReq={respondDispatch}
                 onOpenProposal={openProposal}
                 onOpenAutotask={openAutotask}
                 onDeleteTurns={deleteTurnsWithConfirm}
@@ -749,6 +768,11 @@ export function ChatFirstShell(): React.JSX.Element {
                 prefill={composerPrefill}
                 onPrefill={(text, quote) => setComposerPrefill({ text, nonce: Date.now(), quote })}
                 onPrefillConsumed={() => setComposerPrefill(null)}
+                onDispatch={startBlankWorkspace}
+                onOpenDispatch={() => setDispatchOpen(true)}
+                dispatchCard={
+                  dispatchOpen ? <DispatchRequestCard onClose={() => setDispatchOpen(false)} /> : null
+                }
                 members={currentMembers}
                 formerMembers={formerMembers}
                 sessionStates={sessionStates}

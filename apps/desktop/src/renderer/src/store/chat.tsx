@@ -28,11 +28,14 @@ import * as modelSwapBridge from './modelSwap'
 import type { BrokenRef, ModelSwapResult } from './modelSwap'
 import { useWorkspace } from './workspace'
 import { useRemoteSync } from './remote-sync'
+import { respondDispatch as respondDispatchBridge } from '../features/chat/seed-bridge'
+import type { DispatchReqHandler } from '../features/chat/DispatchRequestCard'
 import { formatTokens } from '../../../shared/context'
 import { normalizeAgentDraft, normalizeAutotaskDraft, type AgentDraft, type AutotaskDraft } from '../../../shared/drafts'
 import type {
   AskOption,
   AskQuestion,
+  ChatSeed,
   ChatStreamEvent as StreamEvent,
   DisplayMessage,
   HandoffInfo,
@@ -170,6 +173,43 @@ export type ChatBlock =
       decided?: 'mounted' | 'skipped'
       /** decided='mounted' 时的已挂载目录，供卡片展示。 */
       root?: string
+    }
+  | {
+      /**
+       * 派发确认卡：模型主动提议「带这段讨论新建工作区」（dispatch_request 事件），
+       * 或用户自己点输入框旁的「带讨论新建」——两种来源共用这张卡。
+       *
+       * 与 `mount` 一样**只活在渲染态**：模型等的是这一次答复，重开后那次工具调用节点已写明结果。
+       * `summary` / `hint` 是模型给的**内容**（不是样式），按纯文本渲染。
+       */
+      kind: 'dispatch'
+      /** 回传给主进程的答复键；用户主动点开时是本地合成键（没有模型在等）。 */
+      key: string
+      /** 卡上那句加粗问句（模型给的提议理由，必有；用户自己点开时用默认文案）。 */
+      summary: string
+      /** 问句下的一行灰字补充（必有字段，空串 = 不显示）。 */
+      hint: string
+      /**
+       * 是否需要把结果 resolve 回主进程。模型提议 = true（不给答复它就一直挂着）；
+       * 用户自己点开的 = false（没有模型在等）。
+       */
+      pending: boolean
+      /**
+       * 终态（缺省 = 待处理）：
+       * - `accepted`  已建好并进去；
+       * - `declined`  用户点了「先不用」（**用户的决定**）；
+       * - `failed`    建会话失败 / 回执不合格（**技术问题**，不是用户的决定）；
+       * - `aborted`   回合被中止（用户点停止 / 删会话 / 退出应用），既不是拒绝也不是失败。
+       *
+       * 四态必须分开显示：全收成 `declined` 会让用户以为自己点过「先不用」，也会让
+       * 模型那侧把技术故障读成用户的决定（主进程的 DispatchOutcome 正是这么四分）。
+       */
+      decided?: 'accepted' | 'declined' | 'failed' | 'aborted'
+      /**
+       * 仅 `decided === 'failed'` 时有值：主进程给的具体原因（工作区被占、磁盘写不动等）。
+       * 原样显示，不套固定文案——用户要据此判断「换个目录 / 先关掉谁」。
+       */
+      failReason?: string
     }
   | {
       /**
@@ -333,6 +373,16 @@ function resolveCard(
       }
     if (ev.kind === 'mount' && b.kind === 'mount' && b.key === ev.key && !b.decided)
       return { ...b, decided: ev.path ? ('mounted' as const) : ('skipped' as const), root: ev.path ?? undefined }
+    /*
+     * 派发卡在别处被答复（手机端点了按钮）：按主线同一口径收敛。
+     * `newSessionId` 有值 = 已建好；否则是「没新建」——但**分不清是用户拒绝还是建会话失败**：
+     * `interaction_resolved` 只带 `newSessionId`（主进程 `answerDispatch` 里 failed 与 declined
+     * 都发 null），失败原因没有随事件过来。这里只能收成 `declined`，桌面上那张卡的显示会与
+     * 「用户真的点了先不用」一致——原因由手机端那侧 toast 呈现，桌面端无法补。
+     * 要在桌面端也区分，需要主进程在 `interaction_resolved` 上补一个 `reason` 字段（属 shared 协议）。
+     */
+    if (ev.kind === 'dispatch' && b.kind === 'dispatch' && b.key === ev.key && !b.decided)
+      return { ...b, decided: ev.newSessionId ? ('accepted' as const) : ('declined' as const) }
     return b
   })
 }
@@ -370,6 +420,26 @@ interface ChatContextValue {
    * （旧壳零参调用行为不变）。model 在此刻定格（快照固定）：日后改角色偏好模型不影响本对话。
    */
   newSession: (personaId?: string, focusRoot?: string | null, model?: string) => void
+  /**
+   * 派发：带着当前讨论的上下文开一个新会话（W3）。
+   *
+   * `seed.kind === 'dispatch'` 时由主进程把源会话里的结论性文本行带进新会话开头；
+   * `excludeIds` 是用户在卡上取消掉的条目 id。`revision` 原样带回做并发防护——
+   * 预览之后对话若又长了，主进程会拒绝并要求界面重拉（见 DispatchRequestCard）。
+   *
+   * 与 `newSession` 的区别：那条只建会话、不带上下文（`focusRoot: null` 表示明确不挂，
+   * 跳过角色默认工作区回落）。两条都**不挂工作区**，工作区由后续 mount 决定。
+   */
+  /**
+   * 回应派发确认卡（W3）：模型提议的那张**必须回**，否则模型永久挂住（`timedWait` 无超时）。
+   * 三态（建成 / 先不用 / 建会话失败）与参数含义见共用类型 `DispatchReqHandler` 的定义处
+   * （`features/chat/DispatchRequestCard.tsx`）——那里是唯一一份，这里不再重抄，避免漂移。
+   */
+  respondDispatch: DispatchReqHandler
+  dispatchSession: (
+    seed: ChatSeed,
+    revision: number
+  ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   selectSession: (id: string) => void
   deleteSession: (id: string) => void
   /** 重命名对话（立即落库）；title 为空即恢复自动标题（由首条用户消息派生）。不改列表顺序。 */
@@ -530,6 +600,8 @@ const ACTION_KEYS: Record<ChatActionKey, true> = {
   send: true,
   stop: true,
   newSession: true,
+  dispatchSession: true,
+  respondDispatch: true,
   selectSession: true,
   deleteSession: true,
   renameSession: true,
@@ -856,6 +928,22 @@ function reduceBlocks(blocks: ChatBlock[], ev: StreamEvent): ChatBlock[] {
         ...(ev.member ? { member: ev.member } : {})
       })
       return next
+    /*
+     * 模型主动提议派发（W3）：铸一张待答复的派发卡。
+     *
+     * `pending: true` 是关键——模型在循环里等这一次答复，没有它就不该 settle（会**永久挂住**，
+     * `timedWait` 无超时）。
+     * question / hint 是模型给的**内容**（不是样式），原样存进 block，渲染时按纯文本处理。
+     */
+    case 'dispatch_request':
+      next.push({
+        kind: 'dispatch',
+        key: ev.key,
+        summary: ev.summary,
+        hint: ev.hint,
+        pending: true
+      })
+      return next
     case 'insert':
       next.push({ kind: 'insert', text: ev.text, ...(ev.attachments?.length ? { attachments: ev.attachments } : {}) })
       return next
@@ -990,6 +1078,15 @@ function settleOpenCards(list: ChatMessage[]): ChatMessage[] {
       if (b.kind === 'mount' && !b.decided) {
         touched = true
         return { ...b, decided: 'skipped' as const }
+      }
+      /*
+       * 派发卡漏了会停在「可点」而模型已经走了——点了没人接（`pendingDispatch` 已随回合清空）。
+       * 收成 `aborted` 而不是 `declined`：回合结束了不等于用户说了「不要」，显示上必须分开
+       * （主进程的 DispatchOutcome 同样把 aborted 与 declined 分开，declined 会挡住后续提议）。
+       */
+      if (b.kind === 'dispatch' && !b.decided) {
+        touched = true
+        return { ...b, decided: 'aborted' as const }
       }
       return b
     })
@@ -1396,7 +1493,10 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
             workspaceRoot: projectPathRef.current,
             personaId,
             focusRoot: focusRoot ?? null,
-            modelRef: model
+            modelRef: model,
+            // 普通新建：不带任何上下文（W3 之前的行为），revision 不校验故传 0。
+            seed: { kind: 'none' } as ChatSeed,
+            revision: 0
           }
           let r = await window.deva.chat.createSession(req)
           /*
@@ -2204,6 +2304,60 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       startFresh(personaId, focusRoot, model)
     }
 
+    /**
+     * 派发：带当前讨论的上下文开新会话（W3）。
+     *
+     * 与 `startFresh` 的差别有三处，都是有意为之：
+     * 1. **不带 personaId** —— 派发的身份由主进程按来源会话决定，界面不指定。
+     * 2. **`focusRoot: null`** —— 明确「不挂工作区」，跳过角色默认工作区回落。
+     *    落地后用户自己挂一个（或主进程按 seed 决定），不由这里猜。
+     * 3. **它把结果原样交给调用方** —— 卡片要根据 ok / stale 决定「收起」还是「重拉预览」，
+     *    不能像 `newSession` 那样 fire-and-forget（那会把失败吞掉）。
+     *
+     * 新会话写进 bindings 覆盖层（createdAt 定格排序）并立即切过去：用户点了「建好并进去」，
+     * 界面要马上到那条新对话上，不等网络往返。
+     */
+    const dispatchSession = async (
+      seed: ChatSeed,
+      revision: number
+    ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> => {
+      const id = genId('sess')
+      /** 乐观切走之前的那条会话：失败时要退回去，否则用户停在一个并不存在的空对话上。 */
+      const prevId = sessionIdRef.current
+      const map = new Map(bindingsRef.current)
+      map.set(id, { focusRoot: null, createdAt: Date.now() })
+      bindingsRef.current = map
+      setBindings(map)
+      setCurrent(id)
+      const req = {
+        sessionId: id,
+        workspaceRoot: projectPathRef.current,
+        focusRoot: null,
+        seed,
+        revision
+      }
+      const r = await window.deva.chat.createSession(req)
+      if (!r.ok) {
+        /*
+         * 没建成：三件事都要做，缺一件界面就停在假态。
+         * 1. 撤掉乐观插进去的覆盖层项
+         * 2. **把当前会话退回原来那条**——`setCurrent(id)` 已经切走了，不退回去用户就在
+         *    一条并不存在的空对话上，看历史、发消息都落空（这里原先只做了第 1 件，注释却
+         *    承诺了第 2 件）。
+         * 3. 把原因原样交给调用方（卡片拿去弹出来）。
+         */
+        const back = new Map(bindingsRef.current)
+        back.delete(id)
+        bindingsRef.current = back
+        setBindings(back)
+        if (prevId && prevId !== id) setCurrent(prevId)
+        return { ok: false, error: r.error }
+      }
+      await refreshSessions()
+      // 带回 sessionId：模型提议的那条路要把它 resolve 给等着的那段循环。
+      return { ok: true, sessionId: id }
+    }
+
     // 挂载 / 卸载当前对话的聚焦工作区（path 应已由调用方经 fs.openFolder 受信；null = 卸载回全机通用助手）：
     // 覆盖层即时置位驱动界面，同时立即落库——否则首条消息若从飞书等远程通道发出，主进程读不到这次挂载。
     // 尚未建档的惰性会话由主进程跳过，仍随首发 chat:send 经 ensureSession 落库。
@@ -2496,6 +2650,37 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       )
     }
 
+    /**
+     * 回应派发确认卡（W3）。
+     *
+     * 用户点「建好并进去」→ 新会话已由 `dispatchSession` 建好，这里把它的 id 回给主进程；
+     * 点「先不用」→ `(key, null)`（不带 reason = 用户的决定）；建会话失败 → `(key, null, reason)`。
+     * **三条都必须回**：模型在循环里等这一次答复，不回就是永久挂住（`timedWait` 没有超时，
+     * 只有中止回合或退出应用才解得开）。
+     *
+     * 就地把卡收敛为终态，并清掉待处理角标——否则左栏那颗「待处理」红点会一直亮着。
+     */
+    const respondDispatch: DispatchReqHandler = (key, newSessionId, reason, sessionId): void => {
+      const sid = sessionId ?? sessionIdRef.current
+      /*
+       * `reason` 有值 = 第三态「失败」：**必须回执给模型**（`timedWait` 无超时，不回就永久挂住），
+       * 且带 reason 才不会被它读成「用户不要了」。只回 `(key, null)` 的两种情形是建成 / 用户拒绝。
+       */
+      void respondDispatchBridge(reason ? { key, newSessionId, reason } : { key, newSessionId })
+      dropPendingCard(sid, key)
+      patchCardBlocks(sid, (blocks) =>
+        blocks.map((b) =>
+          b.kind === 'dispatch' && b.key === key
+            ? {
+                ...b,
+                decided: newSessionId ? 'accepted' : reason ? 'failed' : 'declined',
+                ...(reason ? { failReason: reason } : {})
+              }
+            : b
+        )
+      )
+    }
+
     const resolveProposal = (toolId: string, status: 'accepted' | 'rejected'): void => {
       const sid = sessionIdRef.current
       // 就地把名片收敛为终态（名片属当前所视会话；惰性名片重开后不在末条助手消息里，故遍历全部）。
@@ -2561,6 +2746,8 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       send,
       stop,
       newSession,
+      dispatchSession,
+      respondDispatch,
       selectSession,
       deleteSession,
       renameSession,

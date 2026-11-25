@@ -75,6 +75,7 @@ import { useProfile } from '../../store/profile'
 import { TaskConfirmCard } from './TaskConfirmCard'
 import { DeliverablesCard } from './DeliverablesCard'
 import { WorkspaceMountCard } from './MountCard'
+import { DispatchRequestCard, type DispatchRespond } from './DispatchRequestCard'
 import { TodoItemList } from './Todos'
 
 /**
@@ -590,6 +591,7 @@ export function BlockView({
   onAsk,
   onPlan,
   onMountReq,
+  onDispatchReq,
   onOpenProposal,
   onOpenAutotask,
   bare,
@@ -603,6 +605,12 @@ export function BlockView({
   onPlan?: (key: string, decision: 'approve' | 'keep' | 'ignore', feedback?: string) => void
   /** 回应「请求挂载工作区」（path=已选目录 / null=暂不挂载）。缺省 → 卡片只读展示。 */
   onMountReq?: (key: string, path: string | null) => void
+  /**
+   * 回应派发确认卡。模型提议的那张**必须回**，否则模型永久挂住（`timedWait` 无超时）。
+   * 三态（建好并进去 / 先不用 / 建会话失败）见 `DispatchRespond` 的类型注释——那是唯一一份定义。
+   * 缺省 → 卡片只读展示（用户自己点开的那种没有模型在等，可以不给）。
+   */
+  onDispatchReq?: DispatchRespond
   /** 点角色名片 → 打开预填的 PersonaEditor（缺省 → 名片只读展示）。 */
   onOpenProposal?: (block: Extract<ChatBlock, { kind: 'agentcard' }>) => void
   /** created 态定时任务名片「打开任务会话」（缺省 → 不显跳转）。 */
@@ -658,6 +666,15 @@ export function BlockView({
 
   if (block.kind === 'mount') {
     return <MountRequestCard block={block} onMountReq={onMountReq} bare={bare} extra={extra} hint={hint} />
+  }
+
+  /*
+   * 派发确认卡（W3）：模型主动提议「带这段讨论新建工作区」时落在这里。
+   * 与用户自己点「带讨论新建」出来的是**同一个组件**，区别只在 block.pending
+   * （模型在等答复 → 两个按钮都必须回；用户自己点开的 → 没人等，关掉即可）。
+   */
+  if (block.kind === 'dispatch') {
+    return <DispatchRequestCard block={block} onRespond={onDispatchReq} bare={bare} />
   }
 
   // 步骤边界标记：只服务于重连时丢残缺尾部的判定，不渲染。
