@@ -56,16 +56,27 @@ function occupantOf(m: ChatSessionMeta): WorkspaceOccupant {
 }
 
 /**
- * 两个**不同**会话是否属于同一棵协作树（同一主对话下的主 + 成员）。
+ * 两个**不同**会话是否属于同一棵协作树（同一主对话 + 它的全部成员）。
  *
- * 判定用 `parentId`：成员的 `parentId` 指回主对话，主对话本身没有 `parentId`。
- * 所以「同一棵树」= 其中一个是另一个的 `parentId`。
+ * ## 判据：树根相同，不只看直接父子
+ *
+ * 成员的 `parentId` 指回主对话，主对话本身没有 `parentId`，所以「树根」= `parentId ?? id`。
+ * 根相同即同树。
+ *
+ * ⚠️ **这里必须判树根，不能只判直接父子**。只判 `a.parentId === b.id || b.parentId === a.id`
+ * 会把同一主对话下的两个成员（兄弟）判成两棵不同的树，于是：
+ *   · 主对话派第二个成员时，第一个成员会被当成「外部占用者」把它挡住 —— **正常用法被堵死**。
+ *
+ * 产品语义是「一个会话一个 worktree」：**会话之间的冲突**，不是成员之间的。
+ * 主对话和它的全部成员共用同一个 worktree 是设计目的（`resolveMemberFolder('.', mainRoot)`
+ * 解析结果就等于 `mainRoot`），成员本来就是这棵树内部的并行分工，不该互相挡。
+ * 真正要拦的是**两棵不同的协作树**绑到同一个 worktree 上。
  *
  * 「是不是自己」不在这里判：那由调用方显式 `continue`，两件事分开写，
  * 否则「排除自己」那条规则会被这里的 `a.id === b.id` 悄悄覆盖、删掉了也测不出来（判据空转）。
  */
 function sameTree(a: ChatSessionMeta, b: ChatSessionMeta): boolean {
-  return a.parentId === b.id || b.parentId === a.id
+  return (a.parentId ?? a.id) === (b.parentId ?? b.id)
 }
 
 /**
