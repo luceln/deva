@@ -50,6 +50,7 @@ import {
   pendingAsk,
   pendingPlan,
   pendingMount,
+  pendingDispatch,
   busySessions,
   busySince,
   shuttingDown,
@@ -642,9 +643,11 @@ function memberStatus(main: StoredSession, rawName: string): MemberToolResult {
         ? '在等用户批准计划'
         : [...pendingMount.values()].some((p) => p.sessionId === id)
           ? '在等用户选择文件夹'
-          : browserHasHandoff(id)
-            ? '在等用户在网页上操作（如登录）'
-            : ''
+          : [...pendingDispatch.values()].some((p) => p.sessionId === id)
+            ? '在等用户确认派发'
+            : browserHasHandoff(id)
+              ? '在等用户在网页上操作（如登录）'
+              : ''
   const mainRoot = main.focusRoot ?? null
   const blocks = pick.map((m) => {
     const item = memberItem(m, mainRoot)

@@ -119,6 +119,7 @@ import {
 } from './chat-prompts'
 import { pendingNotices, takeNotices, wakeForNotices } from './background-tasks'
 import { roleHome } from './role-home'
+import { buildOfferDispatchTool } from './dispatch-offer'
 import { buildMountTool } from './workspace-mount'
 import { pendingHandoffs, deliverResult, finishInform, taskAsks, reportTaskAsk } from './chat-task-handoff'
 import {
@@ -685,6 +686,8 @@ export async function runTurn(
       buildSkillTool(),
       // 请用户挂载工作区（见 workspace-mount.ts）；定时任务的工具表按目录表剔除它。
       buildMountTool(),
+      // 提议派发（见 dispatch-offer.ts）：只是提议，用户点按钮才建会话。
+      buildOfferDispatchTool(),
       // 查看按需加载工具（browser、create_* 等，见 tool-search.ts）的完整用法；这几个工具在各类对话里至少剩 browser。
       buildToolSearchTool(),
       subagentTool,

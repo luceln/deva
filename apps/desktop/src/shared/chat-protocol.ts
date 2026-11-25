@@ -191,7 +191,74 @@ export interface ChatCreateSessionRequest {
   personaId?: string
   focusRoot?: string | null
   modelRef?: string
+  /**
+   * 新建时是否带上另一个对话的讨论结论作为首条消息（W3）。
+   *
+   * **必填**：按 `shared/AGENTS.md` 的约定，协议字段宁可必有 + 显式给默认值，也不加可选——
+   * 可选字段等于放宽契约，消费方会假设它必有。缺省语义由 `{ kind: 'none' }` 表达。
+   */
+  seed: ChatSeed
+  /**
+   * `seed.kind === 'dispatch'` 时，预览时拿到的 `revision`（并发防护）。
+   *
+   * 主进程比对：与此刻历史的 revision 不一致 → 拒绝新建。理由：用户在卡上勾选期间
+   * 根会话可能又跑了一轮，`turnIndex` 已偏移，按旧 id 排除会**静默排除错条目**
+   * （用户取消的是第 3 条，实际删掉的是挪位后的另一条）。宁可让他重开卡。
+   *
+   * `kind === 'none'` 时传 0（不校验）。
+   */
+  revision: number
 }
+
+/**
+ * 新建会话时的「带结论开局」方式。
+ *
+ * - `none`：空会话（默认，行为与 W3 之前完全一致）；
+ * - `dispatch`：把 `sourceSessionId` 里的讨论结论作为首条 user 消息写进新会话，
+ *   并跳过用户在卡上取消掉的条目（`excludeIds`）。
+ */
+export type ChatSeed =
+  | { kind: 'none' }
+  | {
+      kind: 'dispatch'
+      /** 结论的来源会话。 */
+      sourceSessionId: string
+      /** 用户取消掉的条目 id（`<turnIndex>:<blockIndex>`）。 */
+      excludeIds: string[]
+    }
+
+/** 一条可取消的结论条目（见 `chat:seed-preview`）。 */
+export interface ChatSeedItem {
+  /**
+   * `<turnIndex>:<blockIndex>`，**与文本内容无关**。
+   *
+   * 不用文本哈希：用户取消几条后重开卡时，同一句话可能在历史里出现两次（模型复述用户请求
+   * 就会这样），哈希会把两条映成同一个 id，取消一条等于取消两条。
+   */
+  id: string
+  /** 已按上限（200 字）截断后的文本。 */
+  text: string
+  /** 截断前的完整长度，界面据此显示省略号。 */
+  fullLength: number
+}
+
+/** 预览请求：只读，不改任何状态。 */
+export interface ChatSeedPreviewRequest {
+  sourceSessionId: string
+}
+
+export interface ChatSeedPreviewResult {
+  items: ChatSeedItem[]
+  /** 被上限（12 条）截掉的条数；`>0` 时界面**必须**显式说明「还有 N 条未列出」。 */
+  droppedCount: number
+  /**
+   * 会话当前的 revision（历史指纹，**不是 `updatedAt`**——同一毫秒跑两轮会撞）。
+   * 提交时比对：不一致说明用户勾选期间根会话又跑了一轮，`turnIndex` 已偏移，
+   * 必须拒绝并让界面重开卡，不能按错位 id 静默排除。
+   */
+  revision: number
+}
+
 
 /** 对话输入框切换本对话模型（立即落库，不等下一次发送）。见 chat:set-model。 */
 export interface ChatSetModelRequest {
@@ -517,6 +584,41 @@ export interface MountResponse {
   path: string | null
 }
 
+/**
+ * 用户对「提议派发」卡的答复。
+ *
+ * `newSessionId` 由**界面**在用户点「建好并进去」并成功 `chat:create-session` 之后填入；
+ * 点「先不用」时传 `null`。
+ *
+ * 为什么 id 由界面给、不由主进程自己建：建会话的时机必须正好在用户点按钮那一刻
+ * （带着用户刚在卡上取消掉的那几条），而主进程无从知道用户勾了什么。主进程只负责把结果
+ * 交回给模型，并在两边对不上时拒收（`newSessionId` 必须真实存在）。
+ */
+export interface DispatchResponse {
+  key: string
+  /**
+   * 已建好的新会话 id，或 `null`（没建成）。`null` 再按 `reason` 分两种情况：
+   * 没有 `reason` = 用户主动点了「先不用」；有 `reason` = 界面尝试建会话但失败了。
+   */
+  newSessionId: string | null
+  /**
+   * 仅当 `newSessionId` 为 `null` 且**有值**时表示「回执不合格」：界面尝试建会话但失败了
+   * （磁盘写不动、工作区被占等），原因如实带回来。
+   *
+   * 缺省 / 空串 = 用户主动拒绝（「先不用」）。
+   *
+   * ## 为什么这里允许可选（`shared/AGENTS.md` 的例外）
+   *
+   * 该约定要防的是「加了可选字段、消费方却按必有写死」——所以放宽必须与消费方的缺省分支
+   * 同一次改完。这里三态（建成 / 拒绝 / 失败）本来是 `newSessionId: string | null` 表达不了的：
+   * `null` 被「拒绝」占着，用哨兵值冒充「失败」下一个人会当 bug 改掉。
+   *
+   * 缺省语义**明确等于「用户拒绝」**，不是「不知道」——三个消费方（`chat.ts` 的
+   * `answerDispatch`、`preload`、`seed-bridge`）都在同一次改动里按这个缺省写了分支。
+   */
+  reason?: string
+}
+
 // ── 流事件（主进程 → 渲染层 / 远程通道）──
 
 /**
@@ -582,6 +684,19 @@ export type ChatStreamEvent =
    * member：为成员选择它负责的文件夹（create_member 的 pick_folder，或成员会话里的 mount_workspace）。
    */
   | { type: 'mount_request'; key: string; question?: string; member?: string }
+  /**
+   * 提议派发（模型调用 offer_dispatch）：模型判断「当前讨论的这件事可以派出去独立干」时提议，
+   * 暂停循环等用户点「建好并进去」/「先不用」。
+   *
+   * **只是提议**：用户不点按钮就不会建任何会话，模型也拿不到自己建会话的能力。
+   * 用户确认后新会话由界面走 `chat:create-session`（seed.kind='dispatch'）创建，
+   * 主进程再把新会话 id 回灌给模型（见 `interaction_resolved.kind==='dispatch'` 的 `newSessionId`）。
+   *
+   * - `key`：与 mount_request 同口径，答复时带回；
+   * - `summary`：提议理由，显示成卡上的加粗问句（模型给的，必有）；
+   * - `hint`：一行灰字补充，可空串（必有字段，空串表示不显示）。
+   */
+  | { type: 'dispatch_request'; key: string; summary: string; hint: string }
   /** 用量。input 为总提示 token（含缓存命中/写入）；cacheRead/cacheWrite 供观测缓存是否生效。 */
   | { type: 'usage'; input: number; output: number; cacheRead?: number; cacheWrite?: number }
   /** 连接中断、正在自动重连（transient；attempt/max 供 UI 显示进度）。 */
@@ -616,12 +731,32 @@ export type ChatStreamEvent =
   | {
       type: 'interaction_resolved'
       key: string
-      kind: 'ask' | 'plan' | 'mount'
+      kind: 'ask' | 'plan' | 'mount' | 'dispatch'
       answers?: string[] | null
       decision?: 'approve' | 'keep' | 'ignore' | null
       /** 计划卡「继续完善」时附的回复。 */
       feedback?: string
       path?: string | null
+      /**
+       * 仅 `kind==='dispatch'`：主进程侧判定为**失败**时的原因。
+       *
+       * 与 `DispatchResponse.reason` 同一语义、同一来源：界面把「建会话失败」的原样原因带回来，
+       * 主进程校验后经此字段再广播给各端。有值即表示这次派发**没派成且不是用户的决定**
+       * （磁盘写不动、工作区被占、回执不合格）。
+       *
+       * 为什么非加不可：`remote-views.ts` 的 `PromptView` 早声明了 `state: '... | failed | ...'`，
+       * `remote-receipts.ts` 也写好了 `failed` 的文案，但 `interaction_resolved` 里没有能让
+       * 各端知道「这是失败」的字段，于是那两处全是**走不到的死代码**，手机上把失败显示成「已跳过」。
+       * 那个语义是错的：用户看到「已跳过」会以为是自己没点，而实际是环境出了问题。
+       */
+      reason?: string
+      /**
+       * 仅 `kind==='dispatch'`：用户确认后新建会话的 id；`null` = 没建成（拒绝或失败，看 `reason`）。
+       *
+       * 放在这里而不是让界面另发一条事件：各端（桌面 / 手机）都要能把同一张卡收成已决态，
+       * 「派了没有、派到哪条会话」是这张卡的结果，两者必须一起到，否则有的端收卡了却不知道派没派。
+       */
+      newSessionId?: string | null
     }
   /**
    * 角色名片 / 定时任务确认名片已决议（桌面或手机端）。不属于任何回合（名片在回合结束后仍可操作），

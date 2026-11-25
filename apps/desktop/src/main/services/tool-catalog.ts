@@ -58,6 +58,9 @@ const CATALOG: Record<string, ToolTraits> = {
   run_subagent: { category: 'read', subagent: false },
   // 请用户挂载工作区（见 workspace-mount.ts）：要等用户选，子智能体与定时任务不给；成员会话给（卡片出现在主对话里）。
   mount_workspace: { category: 'read', subagent: false, unattended: false },
+  // 提议派发（见 dispatch-offer.ts）：只是提议 + 等用户点按钮，同样子智能体与定时任务不给。
+  // 成员会话也不给——派发是主对话「这活归谁干」的决定，成员没有「另开会话」这回事。
+  offer_dispatch: { category: 'read', subagent: false, unattended: false, member: false },
   send_to_subagent: { category: 'read', subagent: false },
 
   // ── 创建 / 提议类：要用户在名片上确认，或直接造持久实体 ──

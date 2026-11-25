@@ -92,10 +92,12 @@ import {
   delay
 } from './loop-support'
 import {
+  type DispatchOutcome,
   type PlanVerdict,
   pendingAsk,
   pendingPlan,
   pendingMount,
+  pendingDispatch,
   timedWait,
   genId,
   emit,
@@ -107,6 +109,7 @@ import { skillDirNote } from './chat-prompts'
 import { type MemberToolResult } from './chat-members'
 import { baseDir } from './role-home'
 import { MOUNT_TOOL, runMountTool } from './workspace-mount'
+import { OFFER_DISPATCH_TOOL, runOfferDispatchTool } from './dispatch-offer'
 
 /** runAgentLoop 的入参：主轮与子智能体共用同一套编排逻辑，仅参数不同。 */
 interface AgentLoopArgs {
@@ -360,6 +363,33 @@ export function requestMount(
   })
   notifyPending(turnId, sessionId, { kind: 'mount' })
   return timedWait(turnId, new Promise((resolve) => pendingMount.set(key, { resolve, turnId, sessionId })))
+}
+
+/**
+ * 请求用户确认「派发」：模型提议把当前讨论派出去另开一条对话，暂停循环等用户点按钮。
+ *
+ * 与 `requestMount` 同骨架（发事件 → 等用户处置 → 返回结果给模型），差别在返回值：
+ * 三态（见 `DispatchOutcome`）——派出去了（带新会话 id）/ 用户拒绝 / 回执不合格。
+ * 后两者模型都继续原对话，但措辞不同：拒绝不该被读成「技术上失败了」。
+ *
+ * **这里不建会话**：建会话由界面在用户点「建好并进去」后走 `chat:create-session`，
+ * 再由 `chat.ts` 的答复入口连同校验结果一起 resolve 回来。模型只提议。
+ */
+export function requestDispatch(
+  turnId: string,
+  sessionId: string,
+  summary: string,
+  hint: string
+): Promise<DispatchOutcome> {
+  const key = genId('dispatch')
+  // askedAt 记在发事件之前：用户确认后回传的会话必须晚于此刻，否则不可能是这次派的。
+  const askedAt = Date.now()
+  emit(turnId, sessionId, { type: 'dispatch_request', key, summary, hint })
+  notifyPending(turnId, sessionId, { kind: 'dispatch' })
+  return timedWait(
+    turnId,
+    new Promise((resolve) => pendingDispatch.set(key, { resolve, turnId, sessionId, askedAt }))
+  )
 }
 
 /**
@@ -1242,6 +1272,25 @@ function buildLoopTools(
         ctx: args.ctx,
         sessionId,
         request: (question, member) => requestMount(turnId, sessionId, question, member),
+        aborted: () => args.controller.signal.aborted
+      })
+      return { content: r.content, isError: r.isError, shown: { summary: r.summary, isError: r.isError } }
+    },
+
+    // offer_dispatch：提议把当前讨论派出去（见 dispatch-offer.ts）。只发事件等用户点按钮，
+    // 本函数**不建会话**——建会话由界面在用户确认后走 chat:create-session，再由 chat.ts 把 id 解回来。
+    [OFFER_DISPATCH_TOOL]: async (tc) => {
+      if (depth > 0 || !interactive)
+        return {
+          content: interactive
+            ? '子智能体不能提议派发：请直接完成分配的任务。'
+            : '定时任务在自动执行中，没有用户在场确认派发；请直接完成本次任务。',
+          isError: true
+        }
+      const r = await runOfferDispatchTool({
+        args: tc.args,
+        sessionId,
+        request: (summary, hint) => requestDispatch(turnId, sessionId, summary, hint),
         aborted: () => args.controller.signal.aborted
       })
       return { content: r.content, isError: r.isError, shown: { summary: r.summary, isError: r.isError } }

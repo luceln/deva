@@ -6,13 +6,14 @@ import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, Phon
 import type { AgentDraft, AutotaskDraft } from '../shared/drafts'
 import type { BrowserLiveFrame, BrowserUiState } from '../shared/browser'
 import type {
-  ChatModelConfig,
   ChatSendRequest,
   ChatInsertRequest,
   ChatInsertResult,
   TakenInserts,
   ChatCompactRequest,
   ChatCreateSessionRequest,
+  ChatSeedPreviewRequest,
+  ChatSeedPreviewResult,
   ChatSetModelRequest,
   ChatSetEffortRequest,
   ChatSetFocusRequest,
@@ -20,22 +21,14 @@ import type {
   ChatModelSwapScanRequest,
   ChatRenameSessionRequest,
   ChatRemoteChange,
-  AttachmentChip,
-  HandoffInfo,
-  MemberTask,
-  DisplayBlock,
   DisplayMessage,
-  AskOption,
-  AskQuestion,
   AskResponse,
   PlanResponse,
-  TodoItem,
-  TodoList,
   TodoState,
   MountResponse,
+  DispatchResponse,
   ResolveAutotaskResult,
   ChatStreamEvent,
-  MemberProgressGroup,
   BlockedProviderRef,
   BrokenRef,
   ModelSwapResult,
@@ -47,43 +40,19 @@ import { importApi } from './import'
 import { backupApi } from './backup'
 import { worktreeApi } from './worktree'
 
-/** 聊天 IPC 协议类型：与主进程共用 shared/chat-protocol.ts。 */
-export type {
-  ChatModelConfig,
-  ChatSendRequest,
-  ChatInsertRequest,
-  ChatInsertResult,
-  TakenInserts,
-  ChatCompactRequest,
-  ChatCreateSessionRequest,
-  ChatSetModelRequest,
-  ChatSetEffortRequest,
-  ChatSetFocusRequest,
-  ChatModelSwapApplyRequest,
-  ChatModelSwapScanRequest,
-  ChatRenameSessionRequest,
-  ChatRemoteChange,
-  AttachmentChip,
-  HandoffInfo,
-  MemberTask,
-  DisplayBlock,
-  DisplayMessage,
-  AskOption,
-  AskQuestion,
-  AskResponse,
-  PlanResponse,
-  TodoItem,
-  TodoList,
-  TodoState,
-  MountResponse,
-  ResolveAutotaskResult,
-  ChatStreamEvent,
-  MemberProgressGroup,
-  BlockedProviderRef,
-  BrokenRef,
-  ModelSwapResult,
-  ContextUsage
-}
+/**
+ * 聊天 IPC 协议类型：与主进程共用 shared/chat-protocol.ts。
+ *
+ * 这里用 `export type *` 一次性转发，**不再手抄类型名清单**：
+ * 上面那条 `import type { … }` 已经把本文件 `api` 用到的类型引进来了，
+ * 若再抄一份名字 export，两份就会逐字相同——jscpd 会把它当新克隆（W3 增量恰好把它推过
+ * 60 token 阈值）。而且手抄清单本身有隐患：chat-protocol 新增类型时容易漏加，
+ * 表现为「renderer 从 preload 导不到那个类型」。
+ *
+ * 代价：preload 对外暴露的 chat-protocol 类型面比原来宽（原来只挑 37 个）。
+ * 对本仓是好事——renderer 本来就该能拿到这些协议类型，少一道手抄筛选。
+ */
+export type * from '../shared/chat-protocol'
 
 /** 目录项（单层）。 */
 export interface DirEntry {
@@ -933,6 +902,12 @@ const api = {
     /** 立即建档一条空对话（对话优先外壳）：首发前即落盘，重启仍在。工作区被别的会话占用时 ok=false。 */
     createSession: (req: ChatCreateSessionRequest): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke('chat:create-session', req),
+    /**
+     * 带结论开新对话的预览（W3）：只读，返回可逐句取消的结论条目、被上限截掉的条数与 revision。
+     * 提交时把 revision 原样交给 createSession，主进程据此拒绝已过期的勾选。
+     */
+    seedPreview: (req: ChatSeedPreviewRequest): Promise<ChatSeedPreviewResult> =>
+      ipcRenderer.invoke('chat:seed-preview', req),
     /** 切换本对话模型并立即落库（不等下一次发送）。 */
     setModel: (req: ChatSetModelRequest): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:set-model', req),
@@ -1050,6 +1025,17 @@ const api = {
     /** 回应「请求挂载工作区」（path=已选目录 / null=暂不挂载） */
     respondMount: (payload: MountResponse): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:mount-response', payload),
+    /**
+     * 回应「提议派发」卡（见 dispatch-offer.ts）。
+     *
+     * 三种回执，缺省语义明确：
+     * - `newSessionId` 有值 → 建成了；
+     * - `newSessionId: null` 且**没有** `reason` → 用户点了「先不用」（拒绝）；
+     * - `newSessionId: null` 且**有** `reason` → 界面尝试建会话但失败了（磁盘写不动、工作区被占等），
+     *   原因原样带回，主进程据此判为「没派成」而不是「用户拒绝」。
+     */
+    respondDispatch: (payload: DispatchResponse): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('chat:dispatch-response', payload),
     /** 订阅 chat:event，返回取消订阅函数 */
     onEvent: (cb: (payload: ChatEventPayload) => void): (() => void) => {
       const listener = (_e: unknown, payload: ChatEventPayload): void => cb(payload)

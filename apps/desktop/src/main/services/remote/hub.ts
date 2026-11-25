@@ -778,6 +778,19 @@ function applyResolution(ev: Extract<ChatStreamEvent, { type: 'interaction_resol
   } else if (v.kind === 'mount') {
     v.state = ev.path ? 'mounted' : 'skipped'
     v.root = ev.path ?? undefined
+  } else if (v.kind === 'dispatch') {
+    /*
+     * 三态各归各位（与 chat.ts 的 answerDispatch 一一对应）：
+     *   · 有 id            → dispatched（真的另开了对话）
+     *   · 无 id + reason 有值 → failed（界面建会话失败 / 回执不合格）**不能显示成「已跳过」**
+     *   · 无 id + 无 reason   → declined（用户点了「先不用」）
+     * 只用「有没有 id」当判据，会把失败和拒绝在手机上长得一模一样：用户看到「已跳过」
+     * 会以为是自己没点，而实际是磁盘写不动之类的问题。所以必须把 reason 拆出来单独成态。
+     * 下面那几行清理必须照常走完——早退会让这张卡永久停在 open。
+     */
+    if (ev.newSessionId) v.state = 'dispatched'
+    else if ((ev.reason ?? '').trim()) v.state = 'failed'
+    else v.state = 'declined'
   } else return
   renderPrompt(p)
   prompts.delete(ev.key)
@@ -834,7 +847,12 @@ function onBusEvent({ turnId, sessionId, event }: ChatEventPayload): void {
       event.name === 'create_task' ? autotaskView(sessionId, event.id, raw) : agentView(sessionId, event.id, raw)
     )
   }
-  if (event.type === 'ask_user' || event.type === 'plan_review' || event.type === 'mount_request') {
+  if (
+    event.type === 'ask_user' ||
+    event.type === 'plan_review' ||
+    event.type === 'mount_request' ||
+    event.type === 'dispatch_request'
+  ) {
     t.status = 'waiting'
     t.statusText = '等待你的决定'
     const title = sessionTitle(sessionId)
@@ -845,14 +863,24 @@ function onBusEvent({ turnId, sessionId, event }: ChatEventPayload): void {
         ? { kind: 'ask', key: event.key, sessionId, sessionTitle: title, questions: event.questions, state: 'open' }
         : event.type === 'plan_review'
           ? { kind: 'plan', key: event.key, sessionId, sessionTitle: title, plan: event.plan, state: 'open' }
-          : {
-              kind: 'mount',
-              key: event.key,
-              sessionId,
-              sessionTitle: title,
-              ...(event.question ? { question: event.question } : {}),
-              state: 'open',
-              ...(event.member ? { member: event.member } : {})
+          : event.type === 'dispatch_request'
+            ? {
+                kind: 'dispatch',
+                key: event.key,
+                sessionId,
+                sessionTitle: title,
+                summary: event.summary,
+                hint: event.hint,
+                state: 'open'
+              }
+            : {
+                kind: 'mount',
+                key: event.key,
+                sessionId,
+                sessionTitle: title,
+                ...(event.question ? { question: event.question } : {}),
+                state: 'open',
+                ...(event.member ? { member: event.member } : {})
             }
     )
     scheduleFlush(t, true)
@@ -1339,6 +1367,22 @@ async function handleAction(a: InboundAction): Promise<ActionResult> {
       return rt.answerMount({ key: v.key, path: null })
         ? { ok: true, message: '已跳过挂载' }
         : { ok: false, message: '这个请求已经结束了。' }
+    case 'dispatch': {
+      /*
+       * 手机上只能「先不用」：回 `newSessionId: null` 且不带 `reason`，
+       * 主进程侧就是「用户拒绝」这一态（见 verifyDispatchSession），模型会继续原对话。
+       *
+       * 为什么手机上不给「建好并进去」：建会话必须带桌面卡上逐条挑过的结论与提交时的
+       * revision，而 `ChatCreateSessionRequest` 里没有 `key`，手机上无从知道该带哪一张卡的
+       * 上下文。硬给一个空 seed 会造出「空白新对话」，模型以为结论带过去了、实际没有。
+       */
+      const p = prompts.get(v.key)
+      if (!p || p.view.kind !== 'dispatch' || p.view.state !== 'open')
+        return { ok: false, message: '这个提议已经结束了。' }
+      return rt.answerDispatch({ key: v.key, newSessionId: null })
+        ? { ok: true, message: '好的，让它继续在原对话里做' }
+        : { ok: false, message: '这个提议已经结束了。' }
+    }
     case 'use':
       if (!getSession(v.sid)) return { ok: false, message: '这个对话已经不存在了。' }
       if (!inScope(a.chat.channel, v.sid)) return { ok: false, message: '这个对话不在机器人的回复范围内。' }

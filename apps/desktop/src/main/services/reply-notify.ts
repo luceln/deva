@@ -79,11 +79,12 @@ export function notifyReplyDone(
   show(getWindow, opts.sessionId, opts.title, body)
 }
 
-/** 回合停下来等用户：问答（带首个问题）/ 计划审阅 / 挂载工作区 / 在网页上操作（成员的 browser handoff）。 */
+/** 回合停下来等用户：问答（带首个问题）/ 计划审阅 / 挂载工作区 / 提议派发 / 在网页上操作（成员的 browser handoff）。 */
 export type PendingInput =
   | { kind: 'ask'; questions: string[] }
   | { kind: 'plan' }
   | { kind: 'mount' }
+  | { kind: 'dispatch' }
   | { kind: 'browser'; reason: string }
 
 /** 在网页上操作的各原因（同 browser 工具 handoff 的 reason）。 */
@@ -116,6 +117,8 @@ export function notifyNeedsInput(
   } else if (input.kind === 'browser') {
     const [zh, enText] = BROWSER_INPUT[input.reason] ?? BROWSER_INPUT.other
     body = en ? enText : zh
+  } else if (input.kind === 'dispatch') {
+    body = en ? 'Can start a new workspace for this' : '可以另开一个工作区做这件事'
   } else {
     body = en
       ? 'A workspace folder must be mounted to continue'

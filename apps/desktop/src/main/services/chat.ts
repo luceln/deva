@@ -13,6 +13,8 @@ import type {
   ChatModelSwapScanRequest,
   ChatRenameSessionRequest,
   ChatRewindApplyRequest,
+  ChatSeedPreviewRequest,
+  ChatSeedPreviewResult,
   ChatSendRequest,
   ChatSetArchivedRequest,
   ChatSetEffortRequest,
@@ -22,6 +24,7 @@ import type {
   BlockedProviderRef,
   BrokenRef,
   DisplayMessage,
+  DispatchResponse,
   ModelSwapResult,
   MountResponse,
   PlanResponse,
@@ -34,7 +37,8 @@ import { forgetRead } from './read-sync'
 import { statSync } from 'node:fs'
 import { resolve as resolvePath } from 'node:path'
 import {
-  isEffortLevel
+  isEffortLevel,
+  type Message
 } from '../providers/types'
 import {
   pruneSubagents,
@@ -69,6 +73,8 @@ import {
 } from './chat-store'
 import { attachmentImage } from './attachment-image'
 import { isEn } from '../locale'
+import { buildSeedMessage, extractSeedItems, seedRevision, selectSeedItems } from './chat-seed'
+import { verifyDispatchSession } from './dispatch-offer'
 import { checkWorkspaceFree } from './worktree/occupancy'
 import { closeSessionPages, setBrowserSessionBusyCheck, setSessionAborter } from './browser'
 import {
@@ -90,6 +96,7 @@ import {
   pendingAsk,
   pendingPlan,
   pendingMount,
+  pendingDispatch,
   busySessions,
   busySince,
   backgroundSubagents,
@@ -277,6 +284,8 @@ export interface ChatRuntime {
   answerAsk(r: AskResponse): boolean
   decidePlan(r: PlanResponse): boolean
   answerMount(r: MountResponse): boolean
+  /** 用户对「提议派发」卡的答复（见 dispatch-offer.ts）。 */
+  answerDispatch(r: DispatchResponse): boolean
   /** 角色名片终态（接受时角色本体由调用方先行创建）。 */
   resolveProposal(sessionId: string, toolUseId: string, status: 'accepted' | 'rejected'): boolean
   /** 定时任务确认名片：create 即授权建任务，dismiss 忽略。 */
@@ -470,6 +479,53 @@ function answerMount(payload: MountResponse): boolean {
   return true
 }
 
+/**
+ * 用户对「提议派发」的回应：newSessionId=已建好的新会话 / null=先不用。
+ *
+ * ## 为什么光核「会话存在」不够
+ *
+ * 审查报的 LOW：`getSession(raw)` 只要非空就放行，于是界面传一个「上次建的空会话」或
+ * 任意已存在会话都能糊过去——模型以为派出去了、那边其实没有讨论结论（AC5 静默失效）。
+ * 所以这里逐项核，任一项不过就回 `failed` 并说清原因（不静默）：
+ *
+ * 1. **存在**：会话在缓存/磁盘里（界面传错、或建完又被删）；
+ * 2. **晚于提议**：`createdAt` 必须不早于这次提议的 `askedAt`。这一条把「拿旧会话顶替」挡掉；
+ * 3. **带讨论结论**：首条消息是 `SEED_MARKER` 开头的 seed 消息（`isSeedMessage`）。
+ *
+ * 第 3 条有一个合法例外：用户在卡上把条目全取消了，`chat:create-session` 就不再写 seed
+ * 消息（`picked.items.length === 0` → 不写）。那是用户自己的选择（界面显示「不带结论」），
+ * 不是回执造假，所以此时只认第 1、2 条——判定为「带了空 seed」，仍算派发成功，
+ * 但要在回给模型的话里说清「新对话是空白起点」。两者靠 `messages.length` 区分：
+ * 空会话 = 用户全取消；有别的消息但没有 seed = 回执对不上。
+ */
+function answerDispatch(payload: DispatchResponse): boolean {
+  const p = pendingDispatch.get(payload.key)
+  if (!p) return false
+  pendingDispatch.delete(payload.key)
+  const raw = typeof payload.newSessionId === 'string' ? payload.newSessionId.trim() : ''
+  const found = raw ? getSession(raw) : undefined
+  const reason = typeof payload.reason === 'string' ? payload.reason : ''
+  const outcome = verifyDispatchSession({ raw, reason, askedAt: p.askedAt, found })
+  p.resolve(outcome)
+  /*
+   * 广播给各端（桌面 / 手机 / 飞书 / Telegram）。三态的呈现必须能分开，
+   * 否则手机上「派发失败」会显示成「已跳过」——用户会以为是自己没点，而实际是环境出了问题。
+   *   · 派成了   → newSessionId 有值
+   *   · 失败     → newSessionId null + reason 有值
+   *   · 用户拒绝 → newSessionId null + 无 reason
+   */
+  emit(p.turnId, p.sessionId, {
+    type: 'interaction_resolved',
+    key: payload.key,
+    kind: 'dispatch',
+    // 只有真派出去了才带 id：failed 与 declined 都对界面呈现「没新建」。
+    newSessionId: outcome.ok === 'dispatched' ? outcome.newSessionId : null,
+    // failed 才带原因；其它态缺省（缺省语义 = 用户拒绝，见 chat-protocol 的注释）。
+    ...(outcome.ok === 'failed' ? { reason: outcome.reason } : {})
+  })
+  return true
+}
+
 export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   setWindowGetter(getWin)
   // 渲染层只是总线的一个订阅者（远程通道是另一个，见 remote/hub.ts）。
@@ -587,15 +643,27 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle(
     'chat:create-session',
     (_e, payload: ChatCreateSessionRequest): { ok: true } | { ok: false; error: string } => {
-      const { sessionId, personaId, focusRoot, modelRef } = payload
+      const { sessionId, personaId, focusRoot, modelRef, seed, revision } = payload
       /*
        * 空 id 是坏请求：`safeId('')` 得空串，落盘会写出 `chats/.json` 这条垃圾会话文件，
        * 而 `ensureSession('')` 也确实会造出一个 `id: ''` 的会话对象（实测过）。
        * 占用检查同样靠 id 排除自己，空 id 会让它失效。所以在这里一并拒掉。
        */
       if (!sessionId) return { ok: false, error: '会话标识缺失，无法新建对话。' }
-      // 角色设了工作区（见 role-home.ts personaWorkspace）且调用方没指定：新对话一开始就挂载它。
-      const target = focusRoot ?? personaWorkspace(personaId)
+      /*
+       * 工作区三态（W3 / AC6）：
+       *   undefined = 调用方没指定 → 可以回落角色默认工作区
+       *   null      = **明确不挂** → 不能回落
+       *   string    = 指定了这个目录
+       *
+       * ⚠️ 这里必须是显式判 `undefined`，不能写 `focusRoot ?? personaWorkspace(...)`。
+       * `??` 把 null 当成「没指定」，于是「随时开」传 `focusRoot: null` 时，角色若配过默认
+       * 工作区，新会话会**静默挂上那个目录**——用户看到的是空白开局，实际带着工作区。
+       */
+      const target =
+        focusRoot === undefined
+          ? personaWorkspace(personaId)
+          : focusRoot
       /*
        * 建会话时带的路径同样要过占用检查（W2 / AC2）：这是「界面新建对话并直接指定工作区」的入口，
        * 与 `chat:set-focus` 是两条独立通道，只堵后者会从这里漏过去。
@@ -603,6 +671,31 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
        */
       const free = checkWorkspaceFree(target ?? null, sessionId)
       if (!free.ok) return { ok: false, error: free.message }
+      /*
+       * 带结论开局（W3 / AC4）：主进程**重新**从来源会话取条目、按 excludeIds 自行排除，
+       * 再把结果拼成首条 user 消息写进新会话。
+       *
+       * 不用界面回传的条目文本：那是可以篡改/过期的；这里是新建会话的首条上下文，
+       * 必须以主进程此刻看到的历史为准。
+       */
+      let seedMessages: Message[] = []
+      if (seed.kind === 'dispatch') {
+        const src = getSession(seed.sourceSessionId)
+        if (!src) return { ok: false, error: '来源对话不存在，无法带结论新建。' }
+        // 并发防护：勾选期间根会话又跑了一轮 → turnIndex 偏移，按旧 id 排除会静默删错条目
+        const now = seedRevision(src.messages)
+        if (now !== revision)
+          return {
+            ok: false,
+            error: '原对话在这期间又有新进展，带过来的结论已经对不上了。请重新打开卡片再选一次。'
+          }
+        const picked = selectSeedItems(src.messages, seed.excludeIds)
+        if (picked.items.length > 0) {
+          seedMessages = [
+            { role: 'user', content: buildSeedMessage(picked.items, isEn()) }
+          ]
+        }
+      }
       // 上面已经挡过一次，这里仍挂 guard：ensureSession 之后还可能被别的路径（首发）改挂，
       // 而它是「建档 + 绑定工作区」的唯一收口，挡在收口上才不会漏。
       ensureSession(sessionId, {
@@ -614,8 +707,36 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
           return r.ok ? null : r.message
         }
       })
+      /*
+       * 首条消息在 ensureSession 之后写入：ensureSession 会按需要建档/改名/绑工作区，
+       * 提前写 messages 会被它对空会话的初始化覆盖掉。
+       */
+      if (seedMessages.length > 0) {
+        const s = getSession(sessionId)
+        if (s && s.messages.length === 0) {
+          s.messages.push(...seedMessages)
+          saveProject(sessionId)
+        }
+      }
       saveProject(sessionId)
       return { ok: true }
+    }
+  )
+
+  /*
+   * 带结论开新对话的预览（W3 / AC4）：只读，不写盘、不改会话。
+   *
+   * 之所以单独一条而不是让界面自己从消息里挑：条目口径（哪些算结论、上限、id 怎么生成）
+   * 必须与 `chat:create-session` 落地时**完全一致**，两边各写一份迟早漂移，
+   * 用户看到 10 条、实际写进去 8 条这种问题查起来极难。
+   */
+  ipcMain.handle(
+    'chat:seed-preview',
+    (_e, payload: ChatSeedPreviewRequest): ChatSeedPreviewResult => {
+      const src = getSession(payload?.sourceSessionId)
+      if (!src) return { items: [], droppedCount: 0, revision: 0 }
+      const { items, droppedCount } = extractSeedItems(src.messages)
+      return { items, droppedCount, revision: seedRevision(src.messages) }
     }
   )
 
@@ -1060,6 +1181,10 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     ok: answerMount(payload)
   }))
 
+  ipcMain.handle('chat:dispatch-response', (_e, payload: DispatchResponse): { ok: boolean } => ({
+    ok: answerDispatch(payload)
+  }))
+
   // 挂上模块级桥接，供远程通道（remote/hub.ts）跨模块直调——与桌面 IPC 走同一套入口。
   chatRuntime = {
     send: (req) => sendMessage(req, true),
@@ -1068,6 +1193,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     answerAsk,
     decidePlan,
     answerMount,
+    answerDispatch,
     resolveProposal,
     resolveAutotask,
     isBusy: (sessionId) => busySessions.has(sessionId),
