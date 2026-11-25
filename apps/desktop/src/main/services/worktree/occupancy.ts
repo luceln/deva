@@ -166,8 +166,15 @@ export interface WorkspaceSessionCount {
 /**
  * 按工作区统计会话数：`compareKey` → `{ total, independent }`。
  *
- * 合并单位是**协作树**（`parentId ?? id`），不是单个会话：同一棵树的全部成员只算一个写入者。
- * 归档会话不计（与 `findOccupant` 同口径——归档 = 这条对话收起来不用了，不会再往目录里写）。
+ * ## 两个数的口径**故意不同**，不是笔误
+ *
+ * - `total`（关联会话数）：**全部**会话，含已归档。这是界面上「N 个会话」既有口径，
+ *   改动前 `sessionCounts()` 就是这么遍历的（任务书 preserve_behaviors 第 3 条要求不变）。
+ *   已归档的会话仍然挂在那个目录上，用户看列表时它还在，数进去才对。
+ * - `independent`（独立写入者数）：只数**还会往目录里写**的会话，归档的不算 ——
+ *   归档等于「这条对话收起来不用了」，与 `findOccupant` 的口径一致。
+ *
+ * 两个数各算各的，不要为了统一口径把 `total` 也去掉归档，那会让界面数字变小（既有行为回归）。
  */
 export function countSessionsByWorkspace(): Map<string, WorkspaceSessionCount> {
   const out = new Map<string, WorkspaceSessionCount>()
@@ -183,7 +190,6 @@ export function countSessionsByWorkspace(): Map<string, WorkspaceSessionCount> {
 
   const byKey = new Map<string, { total: number; roots: Set<string> }>()
   for (const s of sessions) {
-    if (s.archived) continue
     const root = s.focusRoot
     if (!root) continue
     let key: string
@@ -197,7 +203,10 @@ export function countSessionsByWorkspace(): Map<string, WorkspaceSessionCount> {
       agg = { total: 0, roots: new Set() }
       byKey.set(key, agg)
     }
+    // total：全量，含归档（界面「N 个会话」的既有口径）
     agg.total += 1
+    // independent：只数还在用的，归档的不再算写入者
+    if (s.archived) continue
     // 树根：成员指回主对话，主对话自己没有 parentId → 用自己的 id
     agg.roots.add(s.parentId ?? s.id)
   }

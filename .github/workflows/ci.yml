@@ -126,6 +126,9 @@ jobs:
           # `currentBinding` 只在 `ov.focusRoot !== undefined` 时才用覆盖层，null 是显式卸载声明。
           # 纯静态扫描源码，不依赖 .deva/design/，所以能进 CI。
           node .deva/qa/check-occupancy-rollback.cjs
+          # 独立写入者数（W2）：同一主对话 + 它的全部成员算 1 个写入者，两棵不相干的树才是违规。
+          # 关键坑：不要判 sessionCount（成员用 folder='.' 时它天然 ≥2），也不能让 roots 按会话去重。
+          node .deva/qa/check-independent-writers.cjs
 
       # 导入功能的行为场景（esbuild 打包后逐个独立进程跑）。
       # Linux 上有 2 个场景的夹具不成立（full 要真实 ~/.deva、gate 要 powershell.exe），
