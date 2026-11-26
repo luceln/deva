@@ -24,32 +24,37 @@ import './worktree-picker.css'
  *   不选起点这个动作本身不成立。原表单把它排在名称/路径之后（第二步），顺序也反了。
  * - **名称 / 路径**是**派生值**：`worktree:precheck` 已经算好 `branch` / `path` / `slug`，
  *   产品还有判据禁止渲染层自己拼路径（`.deva/qa/check-worktree-root-ui.cjs`）。
- *   让用户填等于让他把一个已知答案再抄一遍，所以降级成底部两行只读摘要。
- * - **角色 / 标题 / 工作区根目录 / 名称 / 路径**都不属于这次动作：角色来自当前会话上下文，
- *   标题进去能改，根目录是设置页的事，名称与路径由 `precheck` 算出、只作只读摘要供核对。
+ *   让用户填等于让他把一个已知答案再抄一遍，所以降级成底部一行只读的「建在 …」。
+ * - **角色 / 标题 / 工作区根目录**都不属于这次动作：角色来自当前会话上下文，
+ *   标题进去能改，根目录是设置页的事。
  *
- * ## 只有「起点」一个可编辑字段（用户 2026-11-27 拍板）
+ * ## 两个可编辑字段：起点 与 分支名（用户 2026-11-27 两次拍板）
  *
  * 原表单让用户填名称与路径、并做「名称改→路径跟着改」的联动（`locationTouched`）。
- * 用户对这个表单的原话是「那个 ui 很垃圾」，并把形态定成**一颗按钮 + 点了才浮出的极小浮层、
- * 名称路径全自动**。所以这里**没有**名称框、没有路径框，只有起点框能编辑。
+ * 用户对那个表单的原话是「那个 ui 很垃圾」，形态被定成**一颗按钮 + 点了才浮出的极小浮层、
+ * 路径全自动**。所以这里**没有**路径框，路径由 `precheck` 算出、只作底部只读摘要。
  *
- * 用户「事后想换个名字」的两条路（不是缺陷，是设计后果，写下来免得后来人当成 bug 补输入框）：
- * ① 在起点框里敲一个合法字符串——`probe` 会把它当 `branch` 传给 `precheck`，
- *    `git worktree add -b` 用的就是它，所以**起点框同时是分支名输入框**；
- * ② 建完之后在设置页 › 工作区里改名。
+ * 但**分支名要能改**，这是同一天稍后的第二次拍板。理由是名字得说明这份工作区在做什么：
+ * 拿 `dev` 当起点、分支却还叫 `feat-worktree-redo`，名字与内容对不上，而且建完之后
+ * 没有任何改名入口（`worktree:` 通道里没有改名 IPC，设置 › 工作区只显示分支名）——
+ * 那就等于永远改不了。所以底部有一个分支名输入框，默认填 `proposeBranch()` 派生出来的提议值。
  *
- * 所以下面这段「用户可在起点框里改成任意合法名字」说的正是 ①，不是笔误。
+ * **这个输入框真的决定建出来的分支名**：改名会（防抖 350ms 后）重新走 `precheck`，
+ * `submit` 用的是 `precheck` 回显的 `branch`，`git worktree add -b` 用的就是它。
+ * 判据 `check-w7-new-worktree.cjs` 有两条硬断言钉住这件事：改名后输入框保留用户写的值、
+ * create 收到的 `branch` 就是用户改的那个（反向验证过：把 `submit` 的入参写死成旧名，断言立刻红）。
+ *
+ * 路径仍然不可编辑，理由在上一节：它由根目录 + slug 算出来，让用户填等于抄答案。
  *
  * ## 为什么「只有起点」也能建出有名字的分支
- *
+
  * precheck 在 `branch` 为空时**不产出分支名**（它只在给了 `branch` 时校验合法性/重名），
  * 此时 `slug` 恒为 `slugifyBranch('worktree')` = `worktree`。而 `addWorktree` 用的是
  * `git worktree add -b <branch>`，**分支名不能为空**。所以这里必须自己派生一个初始分支名：
  * 取 precheck 默认路径的最后一段（那是主进程按 slug + 短 id 算的，已经过 slug 规则），
  * 再过一次与 `slugify()` 同一套字符规则。它不是「渲染层在拼路径」——路径仍一律用
- * precheck 返回的 `path`，这里只是给**分支**取个起点名字，用户可在起点框里改成任意合法名字
- * （precheck 会替他校验）。
+ * precheck 返回的 `path`，这里只是给**分支**取个默认名字；用户可以在底部那个分支名输入框里
+ * 改成任意合法名字（`precheck` 会替他校验）。
  *
  * ## 定位与尺寸
  *
@@ -150,12 +155,19 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
   /** 起点：既能从候选里选，也能手填。 */
   const [base, setBase] = useState('')
   /**
-   * 分支名：**派生值**，不是输入项。
+   * 分支名：**可编辑**，默认是派生的提议值。
    *
-   * 用户不填名字（产品把「名称」降级成只读摘要了），值来自 precheck 的 `branch` 回显。
-   * 唯一能改它的路径是失败态里的「改用 xxx」（A23 的重名替代），那条也走 precheck。
+   * 用户 2026-11-27 拍板：派生之后要能改。理由是名字要说明这份工作区在做什么——
+   * 拿 `dev` 当起点、分支却还叫 `feat-worktree-redo`，名字和内容对不上，事后也没处改
+   * （设置 › 工作区只显示分支名，没有改名通道）。
+   *
+   * `nameTouched` 一旦为真就不再被探测结果覆盖：用户手写的名字不能被
+   * `probe` 回显或建议悄悄换掉。用户没碰过时仍跟随提议值（打开浮层第一帧就有名字可看）。
    */
   const [branch, setBranch] = useState('')
+  /* 改名防抖的 timer。独立于防抖 effect 那个：两个触发源不同（起点 vs 名字），
+     合用就会互相 clearTimeout，用户改起点和改名字时把对方取消掉。 */
+  const nameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [ready, setReady] = useState<Ready | null>(null)
   /**
@@ -216,6 +228,13 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
   /* ── 打开即聚焦输入框：第一帧就能直接改（原型屏 2 的默认态）。 ── */
   useEffect(() => {
     inputRef.current?.focus()
+  }, [])
+
+  /* ── 卸载时清掉改名防抖 timer（否则浮层关了还可能对已卸载组件 setState）。 ── */
+  useEffect(() => {
+    return () => {
+      if (nameTimerRef.current) clearTimeout(nameTimerRef.current)
+    }
   }, [])
 
   /* ── 点外面收起。用 pointerdown 而不是 click：
@@ -319,8 +338,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
     })()
   }, [repoRoot, t])
 
-  /* ── 只读摘要：名字与路径都来自 precheck，渲染层不拼。 ── */
-  const summaryName = ready?.check.branch || branch
+  /* ── 只读路径：来自 precheck，渲染层不拼。分支名已改成可编辑输入框（见底部块）。 ── */
   const summaryPath = ready?.check.path ?? ''
 
   /**
@@ -577,13 +595,46 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
         </div>
       )}
 
-      {/* 底部块：只读摘要 + 动作行，包在同一块里（共用一条上边框，与原型一个 .proto-row） */}
+      {/* 底部块：分支名输入 + 只读路径 + 动作行 */}
       <div className="wtpick__foot">
-        {/* 只读摘要：名字与路径都由 precheck 算，不让用户填、也不许渲染层自己拼 */}
+        {/* 分支名可编辑（用户 2026-11-27 拍板）：默认是派生的提议值，想改就改。
+            用 .cf-input 而不是手写 input——后者会露出橙色浏览器默认聚焦框。 */}
+        <label className="wtpick__namefield">
+          <span className="wtpick__namelabel">{t('cf.wtpick.nameLabel')}</span>
+          <input
+            className="cf-input wtpick__nameinput"
+            value={branch}
+            spellCheck={false}
+            autoComplete="off"
+            onChange={(e) => {
+              const v = e.target.value
+              setBranch(v)
+              /* 改名要重新探测（撞名校验、路径跟着算），但**不进防抖 effect 的依赖**：
+                 `probe` 成功会 `setBranch(res.branch)`，把 `branch` 放依赖就是
+                 「effect→probe→setBranch→effect」自激（R1 W7-R1-03 同一个坑）。
+                 这里从「用户输入」这个唯一入口显式触发，复用同一个 350ms 防抖 + `seqRef` 防竞态。 */
+              const name = v.trim()
+              if (!name) return
+              if (nameTimerRef.current) clearTimeout(nameTimerRef.current)
+              nameTimerRef.current = setTimeout(() => {
+                const seq = ++seqRef.current
+                setChecking(true)
+                void (async () => {
+                  /* 传名字而不是让 `probe` 读 `branchRef`：`setBranch` 还没落地，ref 是旧值。 */
+                  await probe(name)
+                  if (seq !== seqRef.current) return
+                  setChecking(false)
+                })()
+              }, 350)
+            }}
+            /* 清空后用户还想不出来时，回到自动模式：删光就恢复成 precheck 给的名字。 */
+            onBlur={(e) => {
+              if (e.target.value.trim() === '') setBranch(ready?.check.branch ?? '')
+            }}
+          />
+        </label>
+        {/* 路径仍只读：它由 precheck 按根目录 + slug 算，渲染层不拼（A22 不许覆盖已有目录） */}
         <div className="wtpick__sum">
-          <span title={summaryName || undefined}>
-            {t('cf.wtpick.nameLabel')} <b>{summaryName || '…'}</b>
-          </span>
           <span title={summaryPath || undefined}>
             {t('cf.wtpick.pathLabel')} <b>{summaryPath || '…'}</b>
           </span>

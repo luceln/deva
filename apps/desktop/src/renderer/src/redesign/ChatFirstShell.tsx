@@ -28,7 +28,7 @@ import {
   saveLayout,
   useViewport
 } from './resizable'
-import { clipName, IS_MAC, DEFAULT_PERSONA_ID, fill, resolveWorktreeRepoRoot } from './shell-common'
+import { clipName, IS_MAC, DEFAULT_PERSONA_ID, fill, resolveWorktreeRepoRoot, samePath } from './shell-common'
 import { type MemberEntry, memberPersona } from './MemberBar'
 import { type RailTab, IconRail, Rail, QuickStart, RosterEmpty } from './Rail'
 import { TasksPane, TaskFormModal } from './TasksPane'
@@ -459,23 +459,36 @@ export function ChatFirstShell(): React.JSX.Element {
   const { viewOf, refresh: refreshWorktrees } = useWorktree()
   const { activeProject } = useWorkspace()
   /**
-   * 刚由「＋ 新工作区」建出来的目录 → 它的主检出。
+   * 由「＋ 新工作区」建出来的目录 → 它的主检出。**记全部，不只最近一个**。
    *
    * **为什么需要它**：`worktreeRepoRoot` 靠 `viewOf(focus)` 判断「当前目录是不是工作区」，
    * 而 `viewOf` 读的是 store 快照，`refreshWorktrees()` 是异步 IPC。建完立刻再点一次，
    * 快照还没回来 → `viewOf` 返回 null → 落到「直接用它」那一支，把刚建出的 worktree
    * 当成主检出 → `git worktree add` 在工作区里再 add 一层（**不报错**，只会悄悄长树）。
    *
-   * 记的是「这个路径属于哪棵树」这个**已知事实**，不依赖快照何时回来，所以没有时序窗口。
-   * 只保留最近一个：用户连续建多个时，上一个已经出现在快照里，`viewOf` 足以覆盖。
+   * **为什么是 Map 而不是单个值**（R2 finding W7-R2-02）：只留最近一个时，
+   * 「建完 A → 又建 B → 回到 A 再点」这一串里，`fresh` 记的是 B、`focus` 是 A，
+   * 匹配不上就退化成 A 自己，同样长出 n 层。记全部之后每个建过的目录都能认出来。
+   * 条目数就是用户这一次建过的工作区数，几个而已，不需要淘汰。
    */
-  const freshWorktreeRef = useRef<{ path: string; repoRoot: string } | null>(null)
+  const freshWorktreesRef = useRef(new Map<string, string>())
 
   const worktreeRepoRoot = useMemo((): string | null => {
     const focus = currentBinding.focusRoot
+    /* 刚建的那些按 samePath 逐条比——它已经处理 Windows 大小写与斜杠方向，
+       自己再写一份归一化就是第二套规则（AGENTS.md「能力→唯一实现」）。 */
+    let fresh: { path: string; repoRoot: string } | null = null
+    if (focus) {
+      for (const [p, root] of freshWorktreesRef.current) {
+        if (samePath(p, focus)) {
+          fresh = { path: p, repoRoot: root }
+          break
+        }
+      }
+    }
     return resolveWorktreeRepoRoot({
       focus,
-      fresh: freshWorktreeRef.current,
+      fresh,
       hit: focus ? viewOf(focus) : null,
       activeProjectPath: activeProject?.path ?? null
     })
@@ -512,8 +525,9 @@ export function ChatFirstShell(): React.JSX.Element {
     /* 记下「这个路径属于哪棵树」——必须**在 newSession 之前**。
        之后会话的 focusRoot 就是 path，worktreeRepoRoot 立刻要用这条做判断，
        而 store 快照要等 refreshWorktrees() 的 IPC 回来，中间那段窗口足以让用户再点一次、
-       把刚建的 worktree 当成主检出再 add 一层（git 不报错，只悄悄长树）。 */
-    freshWorktreeRef.current = { path, repoRoot: worktreeRepoRoot ?? path }
+       把刚建的 worktree 当成主检出再 add 一层（git 不报错，只悄悄长树）。
+       用 Map 记全部而不只最近一个：见 freshWorktreesRef 的注释。 */
+    freshWorktreesRef.current.set(path, worktreeRepoRoot ?? path)
     newSession(defaultPersonaId, path, defaultPersona?.model)
     setRailTab('chats')
     void refreshWorktrees()
