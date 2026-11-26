@@ -199,7 +199,7 @@ async function main() {
   const before = { picker: md5(PICKER), composer: md5(COMPOSER), shell: md5(SHELL) }
 
   if (!onlyProbe) {
-    const { result, pageErrors } = await runInBrowser({
+    const { result, pageErrors, build } = await runInBrowser({
       entry: PICKER,
       entrySource: entrySource(),
       settleMs: 1200,
@@ -223,6 +223,21 @@ async function main() {
           if (!el) return null
           return { cls: el.className, hasCfInput: el.classList.contains('cf-input') }
         })
+        /* ②b 分支名可编辑（用户 2026-11-27 拍板）：浮层里必须有**两个**输入框，
+            第二个是名字，且默认填了派生值、用的是 .cf-input。
+            断言两个而不只是「有名字框」：只数到一个说明布局回退了（又变回只读摘要）。 */
+        out.nameInput = await page.evaluate(() => {
+          const els = Array.from(document.querySelectorAll('.wtpick input'))
+          if (els.length < 2) return { count: els.length }
+          const el = els[1]
+          return {
+            count: els.length,
+            hasCfInput: el.classList.contains('cf-input'),
+            value: el.value,
+            /* 只读摘要那条路会给 label 加 `wtpick__sum`；输入框这条路必须是可编辑的 */
+            readOnly: el.readOnly || el.disabled
+          }
+        })
         /* ⑤ 自激检测：等一段远超防抖（350ms）的时间，precheck 调用次数必须**静止**。
            为什么单独做这一条：`setReady({check:res})` 每次都是新对象，若 `ready?.check`
            在防抖 effect 的依赖里，就会「effect→probe→setReady→effect」无限转，
@@ -239,9 +254,14 @@ async function main() {
           const f = window.__resolveRepoRoot
           const MAIN = 'D:/code/deva'
           const WT = 'D:/code/deva-worktrees/d-2'
+          const OTHER = 'D:/code/deva-worktrees/d-3'
           return {
             /* 关键用例：快照没回来（hit=null），靠 fresh 记的事实挡住 */
             freshNonNull: f({ focus: WT, fresh: { path: WT, repoRoot: MAIN }, hit: null, activeProjectPath: null }),
+            /* 快照还没回来，但焦点在**另一棵**刚建的 worktree 上（R2 finding W7-R2-02）：
+               `fresh` 记的是 OTHER、`focus` 是 WT。这是单槽位实现漏掉的那一形态——
+               `fresh` 只留最近一个时，这一形态匹配不上。 */
+            freshOther: f({ focus: WT, fresh: { path: OTHER, repoRoot: MAIN }, hit: null, activeProjectPath: null }),
             /* 大小写/斜杠不同也算同一个目录（Windows 上真实存在） */
             freshCaseDiff: f({
               focus: 'D:\\CODE\\DEVA-WORKTREES\\D-2\\',
@@ -271,6 +291,24 @@ async function main() {
           const txt = el ? el.textContent : ''
           return { text: txt.replace(/\s+/g, ' ').trim().slice(0, 300), hasPath: txt.includes('d-2') }
         })
+        /* ④b 改名后建出来的分支必须是用户写的那个（本轮改动的核心）。
+             顺序：先改名 → 等探测落定 → 再取基线 → 点建。
+             不断言这一步就等于没验「名字能改」——判据会绿，功能可能没接上。 */
+        await page.evaluate(() => {
+          const els = Array.from(document.querySelectorAll('.wtpick input'))
+          const el = els[1]
+          if (!el) throw new Error('分支名输入框不存在')
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+          setter.call(el, 'my-own-name')
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        /* 防抖 350ms + 一次 IPC：等改名后的探测落定 */
+        await new Promise((r) => setTimeout(r, 900))
+        out.renamed = await page.evaluate(() => {
+          const els = Array.from(document.querySelectorAll('.wtpick input'))
+          return { value: els[1] ? els[1].value : null }
+        })
+
         /* ⑤ 真点主按钮 → 走到 create */
         const beforeCalls = await page.evaluate(() => window.__calls.create)
         await page.evaluate(() => {
@@ -298,6 +336,22 @@ async function main() {
     const expectedEntry = PROD_PICKER.split('\\').join('/').replace(/\.tsx$/, '')
     check(result.entry === expectedEntry, `P1 渲染入口就是产品文件 :: ${JSON.stringify(result.entry)}`)
 
+    /* P1b 打包清单：esbuild 这一次**真的**把产品文件打进去了。
+       上一条读的是组件自己写进 window 的字符串，证明的是「让它 import 谁」；
+       这一条读的是打包器的清单，证明的是「实际打了谁」。两条各管一半，缺一条都能被绕。 */
+    const inputs = (build && build.inputs) || []
+    const norm = (p) => p.split('\\').join('/').toLowerCase()
+    const packed = inputs.map(norm)
+    check(
+      packed.some((p) => p.endsWith('/redesign/newworktreepicker.tsx')),
+      `P1b 打包清单含产品组件 :: ${packed.filter((p) => p.includes('newworktreepicker')).join(', ') || '未找到'}`
+    )
+    /* 反向：清单里不该出现任何副本（`__w7probe_` / `__probe_`）。 */
+    check(
+      !packed.some((p) => /__(w7)?probe_/.test(p)),
+      `P1b 打包清单不含探针副本 :: ${packed.filter((p) => /__(w7)?probe_/.test(p)).join(', ') || 'clean'}`
+    )
+
     /* P2 静止性：浮层开着不动，precheck 不该被反复调用。
        R1 之前依赖里有 `ready?.check`，构成「effect→probe→setReady→effect」闭环，
        这条会红；删掉依赖后应当静止。阈值给 +1 的余量（一次在途请求可能刚好回来）。 */
@@ -311,6 +365,14 @@ async function main() {
     const rr = result.repoRoot || {}
     const MAIN = 'D:/code/deva'
     check(rr.freshNonNull === MAIN, `P3 刚建完立刻再点仍解析到主检出（快照未回） :: ${rr.freshNonNull}`)
+    /* `freshOther` 说明纯函数拿到「不匹配的 fresh」时只能退化成用它自己。
+       这不是缺陷，是分工：**匹配哪条 fresh 是组件层的事**（`freshWorktreesRef` 是 Map，
+       每个建过的目录都记着，按焦点查出对应那条）。这里把它钉成期望值，
+       免得以后有人把 Map 改回单槽位、还指望纯函数兜住（R2 finding W7-R2-02）。 */
+    check(
+      rr.freshOther === 'D:/code/deva-worktrees/d-2',
+      `P3 纯函数对不匹配的 fresh 退化为用它自己（匹配交由组件层 Map） :: ${rr.freshOther}`
+    )
     check(rr.freshCaseDiff === MAIN, `P3 同一目录的不同写法也认 :: ${rr.freshCaseDiff}`)
     check(rr.snapshotHit === MAIN, `P3 快照已回来时走记录里的 repoRoot :: ${rr.snapshotHit}`)
     check(rr.mainItself === MAIN, `P3 挂的是主目录本身时用自己 :: ${rr.mainItself}`)
@@ -330,6 +392,21 @@ async function main() {
     if (result.baseInput) {
       check(result.baseInput.hasCfInput, `起点输入框用的是 .cf-input（不是手写 input） :: class="${result.baseInput.cls}"`)
     }
+    /* 分支名可编辑：两个输入框、第二个是 .cf-input、默认可写且有值。 */
+    const ni = result.nameInput || {}
+    check(ni.count === 2, `浮层里是两个输入框（起点 + 分支名） :: ${ni.count}`)
+    check(!!ni.hasCfInput, '分支名输入框用的是 .cf-input')
+    check(ni.readOnly === false, '分支名输入框可编辑（不是只读摘要）')
+    check(typeof ni.value === 'string' && ni.value.length > 0, `分支名默认已填入派生值 :: ${JSON.stringify(ni.value)}`)
+
+    /* 改名后 create 收到的必须是用户写的那个名字。
+       这一条是「名字能改」的唯一硬证据：输入框显示 `my-own-name` 却仍用派生名建，
+       就是「显示的值与实际用的值不是同一个」。 */
+    check(result.renamed?.value === 'my-own-name', `改名后输入框保留用户写的值 :: ${JSON.stringify(result.renamed?.value)}`)
+    check(
+      result.afterCreate?.created?.branch === 'my-own-name',
+      `create 收到的分支名就是用户改的那个 :: ${JSON.stringify(result.afterCreate?.created?.branch)}`
+    )
 
     check(!!result.submit, '主按钮存在')
     if (result.submit) {
