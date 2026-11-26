@@ -37,6 +37,9 @@ const check = (ok, msg) => {
 
 /** 判据里要断言的「产品真身」，P1 自证要求它在本次运行中没被改动。 */
 const PICKER = join(R, 'redesign/NewWorktreePicker.tsx')
+/* entrySource 的默认入口 = 产品文件。**只在这一处定义**，主用例不接受路径参数，
+   否则调用方换个值就能让「渲染的是什么」与「判据以为的是什么」分叉（R1 W7-R1-01）。 */
+const PROD_PICKER = PICKER
 const COMPOSER = join(R, 'redesign/Composer.tsx')
 const SHELL = join(R, 'redesign/ChatFirstShell.tsx')
 const md5 = (p) => createHash('md5').update(fs.readFileSync(p)).digest('hex')
@@ -46,6 +49,15 @@ const md5 = (p) => createHash('md5').update(fs.readFileSync(p)).digest('hex')
  *
  * `window.deva` 的其余部分由 `stub-env.cjs` 提供；这里只补 worktree 与 git 两组——
  * 它们不在 stub 里（W7 才第一次从渲染层调 worktree.create）。
+ *
+ * ## 入口必须可证
+ * 上一版让调用方传 `pickerPath`，P1「自证」只是前后各取一次产品文件 md5 比对——
+ * 那只证明「判据自己没改产品文件」，**完全没有**证明「被渲染的就是产品文件」：
+ * 把 `pickerPath` 指向任意副本，P1 照样全绿（R1 finding W7-R1-01）。
+ *
+ * 现在改成：入口**固定**为产品文件（`PROD_PICKER`），不再接受路径参数；
+ * 探针要换副本时，把自己的副本路径写进 `window.__probeEntry`，
+ * 由下面的 `P1_PROOF` 从**渲染后的 DOM** 里读回来比对。这样「渲染的是谁」不再靠判据自述。
  */
 function entrySource(opts = {}) {
   const {
@@ -53,15 +65,28 @@ function entrySource(opts = {}) {
     breakPrecheck = false,
     /* 探针：create 返回失败（模拟「磁盘写不动」），界面对了吗 */
     breakCreate = false,
-    /* 探针用：把入口换成组件副本（同目录换名，相对 import 仍能解析） */
-    pickerPath = PICKER,
+    /* 探针用：组件副本的**绝对路径**。只在探针里传；主用例一律不传 = 用产品文件。
+       传给 esbuild 时用同一份 import，确保「判据声称的入口」与「实际打包的入口」是同一个字符串。 */
+    pickerPath = PROD_PICKER,
     /* 探针用：用改坏的 css 顶替真样式（不落盘产品文件） */
     cssOverride = null
   } = opts
+  const importFrom = pickerPath.split('\\').join('/').replace(/\.tsx$/, '')
   return `
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import { NewWorktreePicker } from '${pickerPath.split('\\').join('/').replace(/\.tsx$/, '')}'
+import { NewWorktreePicker } from '${importFrom}'
+import { resolveWorktreeRepoRoot } from '${join(R, 'redesign/path-compare').split('\\').join('/')}'
+
+/* P3 要直接喂输入测「该建在哪棵主检出上」——那段逻辑不在组件渲染路径上，靠 DOM 断言够不着。
+   从 path-compare 拿（纯函数、无 i18n/humation/store 依赖）；**不能**从 shell-common 拿：
+   那串顶层 import 会跑在本入口建 window.deva 之前，把 window.__calls 冲成 undefined（实测）。 */
+window.__resolveRepoRoot = resolveWorktreeRepoRoot
+
+/* P1 凭据：把**实际 import 的路径**写进全局。
+   判据在浏览器里读它，与它自己期望的路径比对——两边不是同一个字符串就红。
+   这比「md5 前后比对」硬：md5 只能证明文件没被改，证明不了被渲染的是它。 */
+window.__entry = ${JSON.stringify(importFrom)}
 
 /* 组件自己 import 的 css 被 esbuild 的 '.css':'empty' 吃掉了（驱动只跑结构、不带样式）。
    本判据要断「浮层是 absolute、宽 340」，那是**布局**断言，必须把真样式挂上。
@@ -88,6 +113,8 @@ window.__created = null
 window.__closed = false
 
 window.deva = Object.assign(window.deva || {}, {
+  /* shell-common.tsx 的 samePath 读它决定大小写/斜杠规则；不补会在 P3 里抛 undefined。 */
+  platform: 'win32',
   git: {
     /* 真实返回是**数组**（见组件 splitBranches(list) 的签名）：{ name, remote, current }[]。
        第一版我返回了 { ok, local, remote, current } 对象，组件直接报「list is not iterable」崩掉。 */
@@ -104,8 +131,12 @@ window.deva = Object.assign(window.deva || {}, {
   worktree: {
     precheck: async (req) => {
       calls.precheck++
-      /* 起点不存在的失败态：只在探针里走 */
-      if (${breakPrecheck ? 'true' : 'false'} && req && req.baseRef) {
+      /* 起点不存在的失败态：只在探针里走。
+         **按"值是不是这个专门用来触发的字符串"判断**，不按 baseRef 也不按 branch 有无：
+         这个探针要模拟的是「用户先输入了有效起点（探测成功、ready 建立），随后改成无效值」，
+         所以必须让**第一次**探测成功、**第二次**失败。按 branch 有无判断做不到这一点
+         （首次带分支的探测就失败，ready 从未建立，按钮一直禁用，探针测不到缺陷）。 */
+      if (${breakPrecheck ? 'true' : 'false'} && req && typeof req.branch === 'string' && req.branch.indexOf('no-such-branch') >= 0) {
         return { ok: false, reason: 'bad-base', message: '起点不存在' }
       }
       /* 成功时**结果本身就是 check**，字段全在顶层（见 shared/worktree-protocol.ts:37 的
@@ -174,6 +205,10 @@ async function main() {
       settleMs: 1200,
       drive: async (page) => {
         const out = {}
+        /* ⓪ P1 凭据：浏览器里实际 import 的路径必须就是产品文件。
+             这一条**必须放在最前**：后面所有断言都建立在「渲染的是产品组件」之上。
+             上一版只有 md5 前后比对，把入口指向副本也能全绿（R1 W7-R1-01）。 */
+        out.entry = await page.evaluate(() => window.__entry)
         /* ① 浮层画出来了、尺寸对 */
         out.box = await page.evaluate(() => {
           const el = document.querySelector('.wtpick')
@@ -188,7 +223,42 @@ async function main() {
           if (!el) return null
           return { cls: el.className, hasCfInput: el.classList.contains('cf-input') }
         })
-        /* ③ 主按钮初始即可点（默认选当前 HEAD，零输入能建） */
+        /* ⑤ 自激检测：等一段远超防抖（350ms）的时间，precheck 调用次数必须**静止**。
+           为什么单独做这一条：`setReady({check:res})` 每次都是新对象，若 `ready?.check`
+           在防抖 effect 的依赖里，就会「effect→probe→setReady→effect」无限转，
+           而所有静态断言照样全绿（R1 W7-R1-03 只在人工读代码时才发现）。 */
+        const callsBefore = await page.evaluate(() => window.__calls.precheck)
+        await new Promise((r) => setTimeout(r, 2000))
+        const callsAfter = await page.evaluate(() => window.__calls.precheck)
+        out.calls = { before: callsBefore, after: callsAfter }
+
+        /* ⑥ n 层树（R1 W7-R1-04）：刚建完的那一帧，store 快照还没回来，
+              `viewOf(focus)` 返回 null。此时必须仍然解析到**主检出**，
+             否则 `git worktree add` 会在工作区里再 add 一层（git 不报错，只悄悄长树）。 */
+        out.repoRoot = await page.evaluate(() => {
+          const f = window.__resolveRepoRoot
+          const MAIN = 'D:/code/deva'
+          const WT = 'D:/code/deva-worktrees/d-2'
+          return {
+            /* 关键用例：快照没回来（hit=null），靠 fresh 记的事实挡住 */
+            freshNonNull: f({ focus: WT, fresh: { path: WT, repoRoot: MAIN }, hit: null, activeProjectPath: null }),
+            /* 大小写/斜杠不同也算同一个目录（Windows 上真实存在） */
+            freshCaseDiff: f({
+              focus: 'D:\\CODE\\DEVA-WORKTREES\\D-2\\',
+              fresh: { path: WT, repoRoot: MAIN },
+              hit: null,
+              activeProjectPath: null
+            }),
+            /* 快照已回来：走 hit */
+            snapshotHit: f({ focus: WT, fresh: null, hit: { repoRoot: MAIN }, activeProjectPath: null }),
+            /* 挂的就是主目录本身：无记录 → 用自己 */
+            mainItself: f({ focus: MAIN, fresh: null, hit: null, activeProjectPath: null }),
+            /* 没有 focus：落到当前打开的项目 */
+            noFocus: f({ focus: null, fresh: null, hit: null, activeProjectPath: MAIN })
+          }
+        })
+
+        /* ④ 主按钮初始即可点（默认选当前 HEAD，零输入能建） */
         out.submit = await page.evaluate(() => {
           const btns = Array.from(document.querySelectorAll('.wtpick button'))
           const primary = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
@@ -221,6 +291,30 @@ async function main() {
     })
 
     check(pageErrors.length === 0, `页面无运行期错误 :: ${pageErrors.join(' | ') || 'none'}`)
+
+    /* P1：渲染的是产品文件，不是副本。
+       期望值用**产品文件去扩展名后的绝对路径**，与 entrySource 里 import 的那个字符串同形。
+       这条与末尾的 md5 比对各管一半：md5 管「文件没被改」，这条管「被渲染的就是它」。 */
+    const expectedEntry = PROD_PICKER.split('\\').join('/').replace(/\.tsx$/, '')
+    check(result.entry === expectedEntry, `P1 渲染入口就是产品文件 :: ${JSON.stringify(result.entry)}`)
+
+    /* P2 静止性：浮层开着不动，precheck 不该被反复调用。
+       R1 之前依赖里有 `ready?.check`，构成「effect→probe→setReady→effect」闭环，
+       这条会红；删掉依赖后应当静止。阈值给 +1 的余量（一次在途请求可能刚好回来）。 */
+    check(
+      result.calls && result.calls.after - result.calls.before <= 1,
+      `P2 浮层静止时 precheck 不自激 :: before=${result.calls?.before} after=${result.calls?.after}`
+    )
+
+    /* P3 n 层树：五个用例都必须指回主检出 `D:/code/deva`（noFocus 那支除外，它本就该是项目目录）。
+       最关键的是 `freshNonNull` / `freshCaseDiff`——快照没回来时仍要挡住。 */
+    const rr = result.repoRoot || {}
+    const MAIN = 'D:/code/deva'
+    check(rr.freshNonNull === MAIN, `P3 刚建完立刻再点仍解析到主检出（快照未回） :: ${rr.freshNonNull}`)
+    check(rr.freshCaseDiff === MAIN, `P3 同一目录的不同写法也认 :: ${rr.freshCaseDiff}`)
+    check(rr.snapshotHit === MAIN, `P3 快照已回来时走记录里的 repoRoot :: ${rr.snapshotHit}`)
+    check(rr.mainItself === MAIN, `P3 挂的是主目录本身时用自己 :: ${rr.mainItself}`)
+    check(rr.noFocus === MAIN, `P3 没有 focus 时用当前项目目录 :: ${rr.noFocus}`)
 
     check(!!result.box, '起点选择器真的渲染出来了（.wtpick）')
     if (result.box) {
@@ -270,7 +364,7 @@ console.log('\n── 反向探针（每条都该被抓到）──')
  * 在临时副本上做破坏，跑一遍，用 `isCaught` 判断判据是否抓到了。
  * `isCaught` 返回 true = 抓到了 = 探针成立（说明判据有鉴别力，不是恒 PASS）。
  */
-async function probe(name, mutate, isCaught, ipcOpts = {}, targetFile = PICKER) {
+async function probe(name, mutate, isCaught, ipcOpts = {}, targetFile = PICKER, driveOverride = null) {
   const src = fs.readFileSync(targetFile, 'utf8')
   const broken = mutate(src)
   if (broken === src) {
@@ -303,42 +397,66 @@ async function probe(name, mutate, isCaught, ipcOpts = {}, targetFile = PICKER) 
     check(isCaught(result), `[探针] ${name}`)
     return
   }
-  const copy = join(R, 'redesign/__probe_NewWorktreePicker.tsx')
+  /* 副本必须与原文件**同目录**：组件里是 './worktree-picker.css' 这类相对引用，
+   拷到别处 esbuild 解析不到（实测报 Could not resolve）。
+   代价是它短暂落在产品源码目录里——所以：① 用 __ 前缀 + PROBE 命名，肉眼可辨；
+   ② `finally` 里必删；③ 跑完断言目录里没有残留（否则一次崩溃就把它留在仓库里）。 */
+  const copy = join(R, 'redesign/__w7probe_NewWorktreePicker.tsx')
   fs.writeFileSync(copy, broken)
   try {
     const { result, pageErrors } = await runInBrowser({
       entry: copy,
       entrySource: entrySource({ ...ipcOpts, pickerPath: copy }),
       settleMs: 1200,
-      drive: async (page) => {
-      /* 统一先点一次主按钮：三条 tsx 探针（空分支名 / 失败当成功 / 起点不存在）都要走到 create
-         才对得上。第一版漏了这一步，于是 created 恒为 null，三条探针全部「没抓到」——
-         那是探针自己没做事，不是判据没鉴别力。 */
-      await page.evaluate(() => {
-        const btns = Array.from(document.querySelectorAll('.wtpick button'))
-        const p = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
-        if (p) p.click()
-      })
-      await new Promise((r) => setTimeout(r, 500))
-      return {
-        box: await page.evaluate(() => {
-          const el = document.querySelector('.wtpick')
-          if (!el) return null
-          return { w: Math.round(el.getBoundingClientRect().width), pos: getComputedStyle(el).position }
-        }),
-        submit: await page.evaluate(() => {
-          const btns = Array.from(document.querySelectorAll('.wtpick button'))
-          const p = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
-          return p ? { disabled: p.disabled } : null
-        }),
-        created: await page.evaluate(() => window.__created),
-        closed: await page.evaluate(() => window.__closed)
-      }
-    }
-  })
+      drive: driveOverride
+        ? async (page) => {
+            /* 探针自带的动作：这一步是探针「真做事」的地方，不做事就会恒 PASS。 */
+            const r = await driveOverride(page)
+            return {
+              box: await page.evaluate(() => {
+                const el = document.querySelector('.wtpick')
+                if (!el) return null
+                return { w: Math.round(el.getBoundingClientRect().width), pos: getComputedStyle(el).position }
+              }),
+              submit: await page.evaluate(() => {
+                const btns = Array.from(document.querySelectorAll('.wtpick button'))
+                const p = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
+                return p ? { disabled: p.disabled } : null
+              }),
+              created: await page.evaluate(() => window.__created),
+              closed: await page.evaluate(() => window.__closed),
+              ...r
+            }
+          }
+        : async (page) => {
+            /* 统一先点一次主按钮：三条 tsx 探针（空分支名 / 失败当成功）都要走到 create
+               才对得上。第一版漏了这一步，于是 created 恒为 null，三条探针全部「没抓到」——
+               那是探针自己没做事，不是判据没鉴别力。 */
+            await page.evaluate(() => {
+              const btns = Array.from(document.querySelectorAll('.wtpick button'))
+              const p = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
+              if (p) p.click()
+            })
+            await new Promise((r) => setTimeout(r, 500))
+            return {
+              box: await page.evaluate(() => {
+                const el = document.querySelector('.wtpick')
+                if (!el) return null
+                return { w: Math.round(el.getBoundingClientRect().width), pos: getComputedStyle(el).position }
+              }),
+              submit: await page.evaluate(() => {
+                const btns = Array.from(document.querySelectorAll('.wtpick button'))
+                const p = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
+                return p ? { disabled: p.disabled } : null
+              }),
+              created: await page.evaluate(() => window.__created),
+              closed: await page.evaluate(() => window.__closed)
+            }
+          }
+    })
     check(isCaught({ ...result, pageErrors }), `[探针] ${name}`)
     if (process.env.W7_PROBE_DEBUG) {
-      console.log('    [debug]', name, '→', JSON.stringify({ created: result.created, closed: result.closed, submit: result.submit, errs: pageErrors }))
+      console.log('    [debug]', name, '→', JSON.stringify({ created: result.created, closed: result.closed, submit: result.submit, before: result.submitBeforeTyping, errs: pageErrors }))
     }
   } finally {
     fs.rmSync(copy, { force: true })
@@ -354,14 +472,44 @@ await probe(
   join(R, 'redesign/worktree-picker.css')
 )
 
-/* ② 起点不存在时不当失败（precheck 报 bad-base，界面该拦住）
-   ⚠ 必须定位到 create 那一处 `if (res.ok)`（371 行），String.replace 默认只改第一处（183 行的
-   初始探测），改错了地方等于什么都没测。用「所在函数名」做锚点。 */
+/* ② 起点无效时主按钮必须禁用。
+   这是**真缺陷**的守门：`probe()` 失败曾经只 `setFail` 而不清 `ready`，
+   于是界面写着「起点不存在」、按钮却亮着，点下去用**旧起点**建出工作区——
+   用户看到的起点与实际用的起点不是同一个。
+
+   探针的 mutate 就是把这个缺陷改回来（删掉 `setReady(null)`），
+   判据断「主按钮禁用」。若判据写 `created !== null` 则永远为假（起点无效时 create 根本不会被调用、
+   `created` 恒 null），那种写法无法证伪，等于没测。 */
 await probe(
-  '起点不存在却当作成功',
-  (s) => s.replace(/(const submit = useCallback\(async \(\): Promise<void> => \{[\s\S]*?)if \(res\.ok\) \{/, '$1if (true) {'),
-  (r) => r.created !== null,
-  { breakPrecheck: true }
+  '起点无效时主按钮仍可点（不清 ready）',
+  (s) => s.replace(/setReady\(null\)(\r?\n)\s*setFail\(toFail\(res, t\)\)/, 'setFail(toFail(res, t))'),
+  (r) => r.submit !== null && r.submit.disabled === false,
+  { breakPrecheck: true },
+  PICKER,
+  /* 探针必须**真的把起点改成无效值**，否则走不到失败分支（第一版没这一步，
+     桩条件又写错，探针一路建成功，判据恒 PASS —— 属于「探针没做事」）。 */
+  async (page) => {
+    /* 先等**首次探测成功**（`ready` 建立、按钮可点），再改成无效起点。
+       顺序反了就没意义：一上来就改，`ready` 从未建立过，删不删 `setReady(null)`
+       按钮都是禁用的 —— 探针测不到那个缺陷（实测）。 */
+    await new Promise((r) => setTimeout(r, 600))
+    const before = await page.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('.wtpick button'))
+      const p = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
+      return p ? { disabled: p.disabled } : null
+    })
+    /* 用 React 的 value setter 改值，否则 React 看不到变化（`el.value = x` 不触发 onChange）。 */
+    await page.evaluate(() => {
+      const el = document.querySelector('.wtpick input')
+      if (!el) throw new Error('起点输入框不存在')
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+      setter.call(el, 'no-such-branch')
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    /* 防抖 350ms + 一次 IPC：等 900ms 让失败态落定 */
+    await new Promise((r) => setTimeout(r, 900))
+    return { submitBeforeTyping: before }
+  }
 )
 
 /* ③ branch 传空串（git worktree add -b 空名会报 usage） */
@@ -383,6 +531,10 @@ await probe(
     before.picker === after.picker && before.composer === after.composer && before.shell === after.shell,
     'P1 产品文件在判据期间未被改动（含未被换成注入副本）'
   )
+  /* 探针的副本短暂落在产品源码目录里（同目录才能解析相对 import）。
+     这里断言它没有残留：一次崩溃或 Ctrl-C 就会把它留在仓库里，而上面的 md5 白名单照不出来。 */
+  const leftovers = fs.readdirSync(join(R, 'redesign')).filter((f) => f.startsWith('__w7probe_'))
+  check(leftovers.length === 0, `探针副本没有残留在产品目录 :: ${leftovers.join(', ') || 'clean'}`)
 
   console.log(`\n==RESULT== ${total - fails.length}/${total} 通过`)
   if (fails.length) {

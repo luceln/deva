@@ -51,8 +51,9 @@ const CSS_FILES = [
   'apps/desktop/src/renderer/src/redesign/redesign.css',
   'apps/desktop/src/renderer/src/redesign/worktree-pane.css',
   'apps/desktop/src/renderer/src/redesign/model-panel.css',
-  'apps/desktop/src/renderer/src/redesign/memory-detail.css',
-  'apps/desktop/src/renderer/src/redesign/new-session.css'
+  'apps/desktop/src/renderer/src/redesign/memory-detail.css'
+  /* new-session.css 已随 NewSessionDialog 一起删除（W7，提交 42ec343）：
+     用户把新建工作区改成「＋ 按钮 → 浮出极小起点选择器」，不再有那张大表单。 */
 ]
 /**
  * 原型自身的脚手架类，允许存在（不进产品）。
