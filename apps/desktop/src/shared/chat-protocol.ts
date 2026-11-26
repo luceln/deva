@@ -70,6 +70,55 @@ export interface HandoffInfo {
 export type MemberRunStatus = 'done' | 'failed' | 'stopped'
 
 /**
+ * 成员交差的一条「按步骤」记录（W4，AC7）：做了什么、遇到什么、怎么解决。
+ * 没波折的活只有 did 一步——缺掉的那两步本身就是「没出事」的信号，不硬写「遇到什么：没有」。
+ */
+export interface MemberReportStep {
+  label: 'did' | 'hit' | 'fix'
+  text: string
+}
+
+/** 根会话读过改动后的判断（AC8）：能合 / 先不合，依据里必须点出实际改动内容。 */
+export interface MemberVerdict {
+  conclusion: 'merge' | 'hold'
+  /** 判断依据：读到了什么、据此说什么。不是「改了 3 个文件」这种计数。 */
+  why: string
+  /** 读过的每个文件各一句「改了什么、为什么」。 */
+  files: { path: string; note: string }[]
+  /** 一条风险（可缺省）。 */
+  risk?: string
+}
+
+/**
+ * 成员交差的结构化回传（W4）。编码在主对话那条轮起点消息的正文里（见 chat-members.ts buildReportBlock），
+ * 由 toDisplayMessages 解析出来挂到 DisplayMessage.report 上；界面据此渲染回传卡（features/chat/MemberReportCard.tsx）。
+ *
+ * 为什么不放边车：这段数据在交差那一刻就定了，且要跟着消息一起被压缩/重排——编码进正文天然跟着走。
+ * 判断（verdict）与用户拍板（decision）是**之后**才产生的，它们才落边车，按 id 索引。
+ */
+export interface MemberReport {
+  /** 交差 id：判断与拍板边车的键（编码在正文里，压缩重排不影响）。 */
+  id: string
+  /** 成员名。 */
+  member: string
+  /** 任务标题。 */
+  title: string
+  /** 一行摘要（要拍板时显示在卡头下面；纯汇报不用）。 */
+  summary: string
+  steps: MemberReportStep[]
+  /** 要拍板（有判断块与按钮）；false = 纯汇报，一张淡卡。 */
+  needsVerdict: boolean
+  /** 改动涉及的文件（相对仓库根）；空 = 没有改动可取。 */
+  files: string[]
+  /** 改动没取到 / 被截断了，判断只在有限信息上做出（卡片上如实说明）。 */
+  diffNote?: string
+  /** 根会话的判断（边车；没提交时缺省 → 卡片显示「等它看过改动后给判断」）。 */
+  verdict?: MemberVerdict
+  /** 用户拍板的决定（边车；缺省 = 还没拍）。 */
+  decision?: { kind: 'merge' | 'hold'; at: number }
+}
+
+/**
  * 要主智能体汇总的一组派发（同一主轮派出、report_to_me）的进度：主对话里显示「前端已完成」「2 位成员已完成」
  * 的居中提示（带已完成成员的头像），全部交差时整组消失、主智能体开始汇总。items 里已交差的在前（按交差先后），
  * 还在做的（running）在后；sid 是成员会话 id（渲染层据此画头像）。
@@ -542,6 +591,11 @@ export type DisplayMessage =
        * 的回复）；只是告知的不显示这一行（quiet），其后那条回复以任务的身份显示。
        */
       handoff?: HandoffInfo
+      /**
+       * 成员交差的结构化回传（W4，见 MemberReport）：画成一张回传卡——按步骤列（AC7）+（要拍板时）判断块与
+       * 拍板按钮（AC8/AC9）。带它的这条消息同时是 quiet 的轮起点（不画用户气泡）。
+       */
+      report?: MemberReport
     }
   /** durationMs：本轮耗时（来自 durations 边车），工作过程折叠条据此显示「已处理 X」；未记录则缺省。 */
   | { role: 'assistant'; blocks: DisplayBlock[]; durationMs?: number }

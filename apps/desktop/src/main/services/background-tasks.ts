@@ -41,6 +41,12 @@ interface PendingNotice {
   remote?: boolean
   /** 后台子智能体的结局：一次唤醒带着好几个时，通知行合写成一句「3 个后台子智能体已完成」（见 notifyHeadline）。 */
   subagent?: 'done' | 'failed' | 'stopped'
+  /**
+   * 成员交差要拍板时带上结构化回传块（W4，见 chat-members.ts deliverPlan）：自动起轮时原样接在轮起点消息正文的
+   * 通知行之后，界面据此画回传卡（members.ts parseReportBlock 解析）。**不参与**「唤不唤醒」的判断——那是 wake
+   * 的事（AC9 分流原样不动）。
+   */
+  reportBlock?: string
 }
 
 export const pendingNotices = new Map<string, PendingNotice[]>()
@@ -131,7 +137,15 @@ export function wakeForNotices(sessionId: string): void {
   repairDanglingToolUses(session)
   session.messages.push({
     role: 'user',
-    content: `${NOTIFY_MARKER}${notifyHeadline(queue)}\n${noticeText(queue)}`
+    content:
+      `${NOTIFY_MARKER}${notifyHeadline(queue)}\n` +
+      // 成员交差要拍板的：把回传块原样接在通知行之后（不参与唤醒判断，只给界面用）。
+      queue
+        .filter((n) => n.reportBlock)
+        .map((n) => n.reportBlock)
+        .join('\n') +
+      (queue.some((n) => n.reportBlock) ? '\n' : '') +
+      noticeText(queue)
   })
   // 新消息落进历史后，撤销上次回滚会把它一并抹掉——撤销快照就此失效（同 chat:send）。
   pendingUndo.delete(sessionId)

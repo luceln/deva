@@ -1005,6 +1005,17 @@ const api = {
     ): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:resolve-proposal', sessionId, toolUseId, status),
     /**
+     * 成员回传卡拍板（W4）：merge=合并 / hold=先不合。只记决定，主进程不跑 git merge。
+     * error：no-session / no-report（没这条交差）/ decided（已拍过板，不可撤销）/
+     *        compacting（这段会话正在压缩，历史正在改写，稍后再点）。
+     */
+    resolveReport: (
+      sessionId: string,
+      reportId: string,
+      kind: 'merge' | 'hold'
+    ): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('chat:resolve-report', sessionId, reportId, kind),
+    /**
      * 落定定时任务确认名片——**唯一的授权时刻**：
      * create（带完整信封 taskInput）即在主进程建任务本体 + 独占会话，成功回 taskId；dismiss 记忽略。
      * 创建后触发零交互，故一切授权须在此 taskInput 里议定完毕。

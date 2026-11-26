@@ -81,7 +81,19 @@ const CATALOG: Record<string, ToolTraits> = {
   create_member: { subagent: false },
   member_send: { subagent: false },
   member_stop: { subagent: false },
-  member_status: { subagent: false }
+  member_status: { subagent: false },
+  /*
+   * W4：根会话读过改动后提交「能不能合」的判断。只有主对话有 reports 边车（chat-store.ts）与
+   * 「最新一条待判断的回传」上下文，别处调它只会写坏数据或报「没有待判断的交差」。
+   *
+   * 为什么必须登记：普通子智能体的工具表由 toolSpecs 基表过滤，本来就没有它；但 **fork 子智能体沿用主对话
+   * 完整工具表**（为共享提示缓存），唯一的拦截是 agent-loop.ts 的 `depth > 0 && SUBAGENT_EXCLUDED.has(name)`。
+   * 不登记 → 那个集合里没有它 → fork 来的子智能体能把判断提交进主对话的边车。
+   *
+   * `member: false` 同理（实际不可达：成员走 isMember 支只拿 read_main / report_to_main / reply_task，
+   * 不含它；但技能 allowedTools 理论上能绕进来）。按 AGENTS.md「类型上放宽契约就是坑」的口径补齐。
+   */
+  report_merge_verdict: { subagent: false, member: false }
 }
 
 const traitsOf = (name: string): ToolTraits | undefined =>

@@ -8,6 +8,7 @@ import type { MemberMeta, TaskRecord } from '../../../preload'
 import { SubagentProgressNotice } from '../features/chat/BackgroundTasks'
 import { useBrowserState } from '../features/browser/shared'
 import { ModelSetupCard } from '../features/chat/ModelSetupCard'
+import { MemberReportMessage } from '../features/chat/MemberReportCard'
 import {
   type ChatBlock,
   type ChatMessage,
@@ -32,7 +33,7 @@ import {
   TaskNamesContext
 } from '../features/chat/blocks'
 import { RewindModal } from './RewindModal'
-import { fill, useStableCallback } from './shell-common'
+import { fill, useStableCallback, Avatar } from './shell-common'
 import { ContextMenu } from './ContextMenu'
 import { type MemberEntry, MemberBar, type MemberWait, MemberAsks } from './MemberBar'
 import type { DispatchReqHandler, MemberCardHandlers } from './member-card-handlers'
@@ -176,6 +177,7 @@ export function Conversation({
   onDispatchReq,
   onOpenProposal,
   onOpenAutotask,
+  onResolveReport,
   onDeleteTurns,
   archived,
   onUnarchive,
@@ -228,6 +230,8 @@ export function Conversation({
   onOpenProposal: (block: Extract<ChatBlock, { kind: 'agentcard' }>) => void
   /** created 态定时任务名片「打开任务会话」。 */
   onOpenAutotask: (taskId: string) => void
+  /** 成员回传卡拍板（W4）：merge / hold。主进程记下决定后重载会话，回执显示在卡上。 */
+  onResolveReport: (reportId: string, kind: 'merge' | 'hold') => void
   /** 按「轮」删除选中轮次（含破坏性确认）；返回是否已删（true=退出选择态并清空选择）。 */
   onDeleteTurns: (turnIndices: number[]) => Promise<boolean>
   /** 当前对话已归档：标题栏显示「已归档」与「移回对话列表」。 */
@@ -934,6 +938,33 @@ export function Conversation({
     return { headline, persona: who?.persona }
   }
   const renderMsg = (m: ChatMessage, i: number, turn?: number): React.JSX.Element => {
+    /*
+     * W4 成员回传卡：主进程把交差的结构化块编码进轮起点消息，显示成一张卡（纯汇报 / 要拍板两种形态）。
+     * 它自己就是「这一轮的起点」，故吃掉前面那条 quiet 通知（不画那行系统通知）。
+     * 头像与名字挂主角色的（这条消息是主角色转述成员的交差），卡片本身只写标题与状态，
+     * 与原型 .loop/artifacts/W4/page-handoff.html 屏 A/B 一致。
+     * 成员会话里（memberView）不画卡：那是回放，主对话才是它的位置。
+     */
+    if (m.report && !memberView)
+      return (
+        /*
+         * 结构在 MemberReportMessage 里（features/chat/MemberReportCard.tsx）：头像列 + 名字 + 卡。
+         * 头像节点由这里给——Avatar 在外壳层，features/ 不能反向 import redesign/。
+         */
+        <MemberReportMessage
+          key={m.id}
+          report={m.report}
+          owner={owner}
+          avatar={owner ? <Avatar persona={owner} size={32} /> : null}
+          onDecide={onResolveReport}
+          // 跳去该成员的工作区会话：名单里按名字找（含已移除的，它们的历史还留着）。
+          onOpenMember={(name) => {
+            const who = [...members, ...formerMembers].find((x) => x.meta.name === name)
+            if (who) onOpenMember(who.meta.sessionId)
+          }}
+          turn={turn}
+        />
+      )
     const report = reportOf(i)
     // 成员交差：以该成员的身份画（头像 + 名字 + 结论原文）；认不出是哪位成员时退回带标题行的写法。
     // 定时任务告知的：以任务的身份画（任务所用角色的头像 + 定时任务角标 + 任务名）。

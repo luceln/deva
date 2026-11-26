@@ -39,11 +39,12 @@ import type {
   ChatStreamEvent as StreamEvent,
   DisplayMessage,
   HandoffInfo,
+  MemberReport,
   PendingInsertInfo
 } from '../../../shared/chat-protocol'
 
 /** 交互卡与交接的协议类型：与主进程共用 shared/chat-protocol.ts。 */
-export type { AskOption, AskQuestion, HandoffInfo }
+export type { AskOption, AskQuestion, HandoffInfo, MemberReport }
 
 /**
  * 会话状态（渲染层）。
@@ -277,6 +278,12 @@ export interface ChatMessage {
    * 其后那条回复以任务的身份显示（见 redesign/Conversation.tsx reportOf）。
    */
   handoff?: HandoffInfo
+  /**
+   * 成员交差的结构化回传（W4，见 shared/chat-protocol.ts 的 MemberReport）：标题 / 按步骤的结论 /
+   * 要不要拍板 / 读过的改动 / 根会话的判断 / 用户的拍板。有它时这一条画成回传卡，不画通知行、
+   * 也不画成用户气泡。纯汇报与要拍板共用一个结构，靠 needsVerdict 分流外观。
+   */
+  report?: MemberReport
   /** 助手消息：本轮耗时（毫秒，主进程计时、扣除等用户处置的时间），工作过程折叠条据此显示「已处理 X」。 */
   durationMs?: number
 }
@@ -540,6 +547,11 @@ interface ChatContextValue {
    */
   resolveProposal: (toolId: string, status: 'accepted' | 'rejected') => void
   /**
+   * 成员回传卡拍板（W4）：merge / hold。主进程只记决定（不跑 git merge），记完发 `member_report`
+   * 触发会话重载，回执随之显示在卡上。已拍过板的不受理（error=decided）。
+   */
+  resolveReport: (reportId: string, kind: 'merge' | 'hold') => void
+  /**
    * 落定定时任务确认名片：action='create' 携完整信封（TaskCreateInput，含日程 + 授权）创建任务与独占会话，
    * action='dismiss' 忽略。这是「创建时批准」的授权时刻——成功即持久化终态并就地收敛名片（created 带 taskId /
    * dismissed）；失败（日程非法 / 已过期等）不改名片状态，返回错误码供名片就地提示、用户改后重试。
@@ -619,6 +631,7 @@ const ACTION_KEYS: Record<ChatActionKey, true> = {
   respondPlan: true,
   respondMount: true,
   resolveProposal: true,
+  resolveReport: true,
   resolveAutotask: true,
   cancelTodoList: true,
   stopSubagent: true,
@@ -691,7 +704,9 @@ function displayToMessages(dms: DisplayMessage[]): ChatMessage[] {
         ...(dm.notify ? { notify: true } : {}),
         ...(dm.quiet ? { quiet: true } : {}),
         ...(dm.task ? { task: dm.task } : {}),
-        ...(dm.handoff ? { handoff: dm.handoff } : {})
+        ...(dm.handoff ? { handoff: dm.handoff } : {}),
+        // W4：成员交差的结构化回传卡（文本体在正文里，判断与拍板由主进程合成进 dm.report）。
+        ...(dm.report ? { report: dm.report } : {})
       }
     }
     const blocks: ChatBlock[] = dm.blocks.map((b) => {
@@ -2691,6 +2706,30 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       void window.deva.chat.resolveProposal(sid, toolId, status)
     }
 
+    /**
+     * 成员回传卡拍板（W4）：merge / hold。
+     *
+     * 不在本地改状态——主进程记下决定后发 `member_report`，上面那个监听会重载整个会话，
+     * 回传卡随之显示回执（判断与拍板都在 `DisplayMessage.report` 里合成，见 chat-display.ts）。
+     * 本地也改一遍就成了两份真相，压缩 / 重开之后会分叉。
+     */
+    const resolveReport = (reportId: string, kind: 'merge' | 'hold'): void => {
+      const sid = sessionIdRef.current
+      void window.deva.chat.resolveReport(sid, reportId, kind).then((res) => {
+        // 已拍过板 / 没这条交差 / 正在压缩：都不该发生，提示一句免得点了没反应。
+        if (!res.ok)
+          toast.show({
+            variant: 'warning',
+            message:
+              res.error === 'decided'
+                ? t('cf.hf.decidedAlready')
+                : res.error === 'compacting'
+                  ? t('cf.hf.decideCompacting')
+                  : t('cf.hf.decideFailed')
+          })
+      })
+    }
+
     const resolveAutotask = async (
       toolId: string,
       action: 'create' | 'dismiss',
@@ -2769,6 +2808,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       respondPlan,
       respondMount,
       resolveProposal,
+      resolveReport,
       resolveAutotask,
       todos: todoStates.get(currentSessionId) ?? EMPTY_TODOS,
       cancelTodoList,

@@ -18,6 +18,7 @@ import { modelFirst } from './model-view'
 import { removeToolResults } from './tool-results'
 import type { EffortLevel, Message } from '../providers/types'
 import type { CheckpointRec } from './checkpoints'
+import type { MemberVerdict } from '../../shared/chat-protocol'
 import type { MemberRef } from './members'
 import type { TodoEntry } from './todos'
 
@@ -205,6 +206,18 @@ export interface StoredSession {
    * 注入即清空（展示层取最后一个 text 块，故不出现在气泡里）。
    */
   restoreNote?: string
+  /**
+   * 成员交差的判断与拍板边车（W4），按交差 id 记录。回传卡的本体（摘要 / 步骤 / 改动清单）编码在主对话
+   * 那条轮起点消息的正文里，跟着消息走；这里只放**之后才产生**的两样：
+   *  - verdict：根会话读过改动后经 report_merge_verdict 提交的判断（能合 / 先不合 + 依据）
+   *  - decision：用户在卡上拍的板（合并 / 先不合）
+   * 按 id 记录，所以**压缩**重排 messages 时无需调整位置（同 proposals/asks）——压缩只是把早先的轮换成
+   * 一条摘要插进去（compaction.ts:689），消息本身不删，回传块所在的那条也还在，id 照样解析得出来。
+   * 会清它的只有**删轮**：整轮删空（chat.ts 里 `s.reports = {}`）与按轮删的 `pruneReports`
+   * （消息正文里再也 parseReportBlock 不出这个 id 就丢掉）。不接这两处的话，记录会跟着会话文件无界累积。
+   * 见 chat-members.ts。
+   */
+  reports?: Record<string, { verdict?: MemberVerdict; decision?: { kind: 'merge' | 'hold'; at: number } }>
 }
 
 /** 回合终态提示（持久化边车项）。见 StoredSession.notices。 */

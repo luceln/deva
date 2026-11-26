@@ -375,6 +375,31 @@ export const forkZhCN = {
         reveal: '在文件管理器打开'
       },
       reveal: '在文件管理器打开'
+    },
+    /*
+     * 成员回传卡（W4，features/chat/MemberReportCard.tsx）。
+     * 键名短（hf = handoff，与 .cf-hf 类名同族），排查时一眼能对上组件。
+     */
+    hf: {
+      did: '做了什么',
+      hit: '遇到什么',
+      fix: '怎么解决',
+      pending: '待处理',
+      done: '已完成',
+      merged: '已合并',
+      held: '先不合',
+      mergeable: '能合',
+      notMergeable: '先别合',
+      noVerdict: '等它读过改动再给判断',
+      diffToggle: '看读了哪些改动',
+      merge: '合并',
+      hold: '先不合',
+      jump: '去工作区会话聊',
+      receiptMerge: '已记下：合并',
+      receiptHold: '已记下：先不合，留在工作区',
+      decidedAlready: '这项已经拍过板了',
+      decideFailed: '没找到这项交差，可能是对话已被改动',
+      decideCompacting: '这段对话正在压缩，稍后再点'
     }
   }
 } satisfies MessageTree
@@ -729,6 +754,28 @@ export const forkEn = {
         reveal: 'Show in file manager'
       },
       reveal: 'Show in file manager'
+    },
+    /* Member handoff report card (W4, features/chat/MemberReportCard.tsx). */
+    hf: {
+      did: 'Did',
+      hit: 'Hit',
+      fix: 'Fixed',
+      pending: 'To handle',
+      done: 'Done',
+      merged: 'Merged',
+      held: 'Held',
+      mergeable: 'Safe to merge',
+      notMergeable: 'Better not merge yet',
+      noVerdict: 'Waiting for it to read the changes',
+      diffToggle: 'See what it read',
+      merge: 'Merge',
+      hold: 'Not now',
+      jump: 'Open its session',
+      receiptMerge: 'Recorded: merge',
+      receiptHold: 'Recorded: hold, left in the workspace',
+      decidedAlready: 'This one has already been decided',
+      decideFailed: 'Could not find this handoff; the conversation may have changed',
+      decideCompacting: 'This conversation is being compacted; try again in a moment'
     }
   }
 } satisfies MessageTree

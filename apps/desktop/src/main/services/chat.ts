@@ -114,7 +114,9 @@ import {
 import { loadDisplay, displayOf } from './chat-display'
 import { cancelBackground, wakeForNotices } from './background-tasks'
 import { pendingHandoffs } from './chat-task-handoff'
-import { memberDispatches, memberGroupDone, markMemberSetting, setMemberFolder, setOpenTasks } from './chat-members'
+import { memberDispatches, memberGroupDone, markMemberSetting, resolveReport, setMemberFolder, setOpenTasks } from './chat-members'
+// 回传块解析：pruneReports 按「消息正文里还解析得出这个交差 id」判断记录是否还该留着。
+import { parseReportBlock } from './members'
 import {
   type ScheduledTurnResult,
   insertMessage,
@@ -156,6 +158,32 @@ export type {
 const TITLE_MAX = 100
 
 /**
+ * 剪掉那些「回传块已随消息一起被删掉」的交差边车记录。
+ *
+ * `s.reports` 的键是交差 id（`rp_` 前缀，见 members.ts buildReportBlock），不是 tool_use id，
+ * 所以套不进 deleteTurns 里那个按 `liveUseIds` 过滤的 `prune`。这里的存活判据是：
+ * 消息正文里还解析得出这个 id。删轮 / 删空之后回传块没了，`parseReportBlock` 再也找不到它，
+ * 这条记录就永远读不到——留着只是跟着会话文件无界累积（审查 HIGH-2）。
+ *
+ * 与 proposals/asks 等九个同类边车同样的处理，只是键的语义不同。
+ */
+function pruneReports(
+  messages: Message[],
+  reports?: StoredSession['reports']
+): StoredSession['reports'] {
+  if (!reports) return reports
+  const live = new Set<string>()
+  for (const m of messages) {
+    if (typeof m.content !== 'string') continue
+    const r = parseReportBlock(m.content)
+    if (r) live.add(r.id)
+  }
+  const out: NonNullable<StoredSession['reports']> = {}
+  for (const [k, v] of Object.entries(reports)) if (live.has(k)) out[k] = v
+  return out
+}
+
+/**
  * 按「轮」删除对话（同步删除模型上下文）。turnIndices 为 0 基轮下标集合（越界者忽略）。
  * 就地重写 s.messages，并同步：① 重锚/丢弃 notices 边车；② 清理按 toolUseId 记录的边车
  * （proposals/asks/summaries）——只保留仍存活的 tool_use。压缩摘要保留（全部轮都删时才一并清空）。
@@ -194,6 +222,8 @@ function deleteTurns(s: StoredSession, turnIndices: number[]): void {
     s.checkpoints = {}
     s.background = {}
     s.durations = {}
+    // 成员交差的判断/拍板边车（W4）按交差 id 记，键不是 toolUseId，见下面 deleteTurns 里的 pruneReports。
+    s.reports = {}
     cancelBackground(s.id)
     pruneSubagents(s.id, new Set())
     s.updatedAt = Date.now()
@@ -247,6 +277,12 @@ function deleteTurns(s: StoredSession, turnIndices: number[]): void {
   s.summaries = prune(s.summaries)
   s.delivered = prune(s.delivered)
   s.plans = prune(s.plans)
+  /*
+   * 成员交差的判断/拍板边车（W4）用的是交差 id（rp_ 前缀），不是 tool_use id，套不进上面的 prune。
+   * 按「消息正文里还能 parseReportBlock 出这个 id」来剪：回传块本体在消息正文里，
+   * 那条消息被删了、这个记录就再也不可能被读到，留着只是跟着会话文件永久累积（审查 HIGH-2）。
+   */
+  s.reports = pruneReports(s.messages, s.reports)
   // autotasks 边车随名片 tool_use 存活；删除对话轮不删已创建的定时任务本体（任务独立生命周期，经「定时任务」页管理）。
   s.autotasks = prune(s.autotasks)
   // 被删轮的检查点记录随之丢弃：它们的文件改动留在磁盘上，此后不再能经回滚撤回。
@@ -288,6 +324,8 @@ export interface ChatRuntime {
   answerDispatch(r: DispatchResponse): boolean
   /** 角色名片终态（接受时角色本体由调用方先行创建）。 */
   resolveProposal(sessionId: string, toolUseId: string, status: 'accepted' | 'rejected'): boolean
+  /** 成员回传卡拍板（W4）：只记决定，不跑 git merge。 */
+  resolveReport(sessionId: string, reportId: string, kind: 'merge' | 'hold'): { ok: boolean; error?: string }
   /** 定时任务确认名片：create 即授权建任务，dismiss 忽略。 */
   resolveAutotask(
     sessionId: string,
@@ -899,6 +937,16 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     })
   )
 
+  /*
+   * 成员回传卡的拍板（W4）：用户在卡上点「合并 / 先不合」。只记决定，不跑 git merge
+   * （真合并属另一个功能）。逻辑在 chat-members.ts 的 resolveReport——回传那一整套跟着它走。
+   */
+  ipcMain.handle(
+    'chat:resolve-report',
+    (_e, sessionId: string, reportId: string, kind: 'merge' | 'hold'): { ok: boolean; error?: string } =>
+      resolveReport(sessionId, reportId, kind)
+  )
+
   ipcMain.handle(
     'chat:resolve-autotask',
     (
@@ -1196,6 +1244,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     answerDispatch,
     resolveProposal,
     resolveAutotask,
+    resolveReport,
     isBusy: (sessionId) => busySessions.has(sessionId),
     setModel: (sessionId, modelRef) => {
       const ok = setSessionModel(sessionId, modelRef)

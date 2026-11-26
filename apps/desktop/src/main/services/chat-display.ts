@@ -5,7 +5,7 @@ import type { AttachmentChip, DisplayBlock, DisplayMessage } from '../../shared/
 import { basename } from 'node:path'
 import { type ContentPart, type Message } from '../providers/types'
 import { TOOL_SEARCH, USAGE_SUMMARY, isUsageGateResult } from './tool-search'
-import { MEMBER_NOTICE_TAG, MEMBER_TASK_MARKER, parseTaskMessage } from './members'
+import { MEMBER_NOTICE_TAG, MEMBER_TASK_MARKER, parseReportBlock, parseTaskMessage } from './members'
 import { normalizeAgentDraft, normalizeAutotaskDraft } from '../../shared/drafts'
 import {
   GENERAL_SUBAGENT
@@ -142,7 +142,12 @@ export function toDisplayMessages(
   background: Record<string, 'running' | 'ok' | 'error'> = {},
   durations: Record<string, number> = {},
   /** messages[0] 在整份对话记录里的下标：只转换末尾几条时（如 emitTurnStart）图片的 ref 仍指向记录里的真实位置。 */
-  indexBase = 0
+  indexBase = 0,
+  /**
+   * 成员交差回传的判断与拍板边车（W4，见 StoredSession.reports）：回传文本体在消息正文里，
+   * 这两样是交差之后才产生的，按 id 合进来挂到 DisplayMessage.report 上。
+   */
+  reports: NonNullable<StoredSession['reports']> = {}
 ): DisplayMessage[] {
   const out: DisplayMessage[] = []
   /** 正在处理的消息在整份对话记录里的下标（图片附件的 ref 用）。 */
@@ -332,13 +337,28 @@ export function toDisplayMessages(
     // 后台任务通知：一轮的起点（与 isTurnStart 同义，轮下标照常对齐），展示为一行系统通知（取标记后的首行）。
     if (isTaskNotification(m) && typeof m.content === 'string') {
       const handoff = parseHandoff(m.content)
+      /*
+       * 成员交差的结构化回传（W4，见 chat-members.ts）：正文里编码了按步骤、要不要拍板、改动清单。
+       * 界面据此画回传卡。缺省字段（判断 / 拍板）从边车取——它们是**交差之后**才产生的，
+       * 不写在消息里（压缩重排不影响 id，见 StoredSession.reports）。
+       */
+      const parsed = parseReportBlock(m.content)
+      const report = parsed
+        ? {
+            ...parsed,
+            ...(reports[parsed.id]?.verdict ? { verdict: reports[parsed.id]?.verdict } : {}),
+            ...(reports[parsed.id]?.decision ? { decision: reports[parsed.id]?.decision } : {})
+          }
+        : undefined
       out.push({
         role: 'user',
         text: noticeHeadline(m.content),
         attachments: [],
         notify: true,
+        // 成员交差的轮起点不显示（其后那条回复以成员身份呈现）；带回传卡的也不显示这一行——卡片自己就是它。
         ...(m.content.includes(MEMBER_NOTICE_TAG) || (handoff && !handoff.needsAction) ? { quiet: true as const } : {}),
-        ...(handoff ? { handoff } : {})
+        ...(handoff ? { handoff } : {}),
+        ...(report ? { report } : {})
       })
       lastAssistant = null
       return
@@ -464,6 +484,8 @@ export function displayOf(s: StoredSession): DisplayMessage[] {
     s.todos ?? [],
     (to) => getSubagentMeta(s.id, to),
     s.background ?? {},
-    s.durations ?? {}
+    s.durations ?? {},
+    0,
+    s.reports ?? {}
   )
 }

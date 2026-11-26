@@ -97,7 +97,8 @@ export function ChatFirstShell(): React.JSX.Element {
     respondMount,
     respondDispatch,
     removeMember,
-    onInsertsReturned
+    onInsertsReturned,
+    resolveReport
   } = useChatActions()
   const { personas, remove, reorderPersonas } = useExtensions()
   const { tasks, setStatus: setTaskStatus, runNow: runTaskNow, update: updateTask, remove: removeTask } = useTasks()
@@ -761,6 +762,7 @@ export function ChatFirstShell(): React.JSX.Element {
                 onDispatchReq={respondDispatch}
                 onOpenProposal={openProposal}
                 onOpenAutotask={openAutotask}
+                onResolveReport={resolveReport}
                 onDeleteTurns={deleteTurnsWithConfirm}
                 archived={!!railSessions.find((s) => s.id === currentSessionId)?.archived}
                 onUnarchive={() => setArchived(currentSessionId, false)}
