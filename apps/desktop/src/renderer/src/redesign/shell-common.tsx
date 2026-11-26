@@ -13,19 +13,9 @@ import {
 } from '../components/humation'
 import { useProfile } from '../store/profile'
 
-/** 路径末段（跨平台）。 */
-export function basename(p: string): string {
-  return p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
-}
-
-/** 是否同一路径：忽略末尾分隔符；Windows 下不分大小写、不分正反斜杠。 */
-export function samePath(a: string, b: string): boolean {
-  const norm = (p: string): string => {
-    const s = p.replace(/[\\/]+$/, '')
-    return window.deva.platform === 'win32' ? s.replace(/\//g, '\\').toLowerCase() : s
-  }
-  return norm(a) === norm(b)
-}
+/* 路径类纯函数放在 `path-compare.ts`（无 i18n / humation / store 依赖，可单独喂输入验证）。
+   这里只转发，调用方的 import 路径不用改。 */
+export { basename, samePath, resolveWorktreeRepoRoot } from './path-compare'
 
 /**
  * 嵌进纯文本标题（如删除确认框）的名字限长：超过 max 个字符截断补「…」。按码点切，不劈开 emoji 等代理对。

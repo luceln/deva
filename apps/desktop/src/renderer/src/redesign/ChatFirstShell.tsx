@@ -28,7 +28,7 @@ import {
   saveLayout,
   useViewport
 } from './resizable'
-import { clipName, IS_MAC, DEFAULT_PERSONA_ID, fill } from './shell-common'
+import { clipName, IS_MAC, DEFAULT_PERSONA_ID, fill, resolveWorktreeRepoRoot } from './shell-common'
 import { type MemberEntry, memberPersona } from './MemberBar'
 import { type RailTab, IconRail, Rail, QuickStart, RosterEmpty } from './Rail'
 import { TasksPane, TaskFormModal } from './TasksPane'
@@ -458,16 +458,27 @@ export function ChatFirstShell(): React.JSX.Element {
    */
   const { viewOf, refresh: refreshWorktrees } = useWorktree()
   const { activeProject } = useWorkspace()
+  /**
+   * 刚由「＋ 新工作区」建出来的目录 → 它的主检出。
+   *
+   * **为什么需要它**：`worktreeRepoRoot` 靠 `viewOf(focus)` 判断「当前目录是不是工作区」，
+   * 而 `viewOf` 读的是 store 快照，`refreshWorktrees()` 是异步 IPC。建完立刻再点一次，
+   * 快照还没回来 → `viewOf` 返回 null → 落到「直接用它」那一支，把刚建出的 worktree
+   * 当成主检出 → `git worktree add` 在工作区里再 add 一层（**不报错**，只会悄悄长树）。
+   *
+   * 记的是「这个路径属于哪棵树」这个**已知事实**，不依赖快照何时回来，所以没有时序窗口。
+   * 只保留最近一个：用户连续建多个时，上一个已经出现在快照里，`viewOf` 足以覆盖。
+   */
+  const freshWorktreeRef = useRef<{ path: string; repoRoot: string } | null>(null)
+
   const worktreeRepoRoot = useMemo((): string | null => {
     const focus = currentBinding.focusRoot
-    if (focus) {
-      const hit = viewOf(focus)
-      // 命中 worktree 记录 → 它记着的 repoRoot 才是主检出。
-      if (hit?.repoRoot) return hit.repoRoot
-      // 未命中（挂的是主目录本身 / 记录还没拉回来）→ 它就是那棵树，直接用它。
-      return focus
-    }
-    return activeProject?.path ?? null
+    return resolveWorktreeRepoRoot({
+      focus,
+      fresh: freshWorktreeRef.current,
+      hit: focus ? viewOf(focus) : null,
+      activeProjectPath: activeProject?.path ?? null
+    })
   }, [currentBinding.focusRoot, viewOf, activeProject?.path])
 
   /** 「＋ 新工作区」的起点选择器是否浮出。 */
@@ -498,6 +509,11 @@ export function ChatFirstShell(): React.JSX.Element {
    */
   const onWorktreeCreated = (path: string): void => {
     setWorktreePickerOpen(false)
+    /* 记下「这个路径属于哪棵树」——必须**在 newSession 之前**。
+       之后会话的 focusRoot 就是 path，worktreeRepoRoot 立刻要用这条做判断，
+       而 store 快照要等 refreshWorktrees() 的 IPC 回来，中间那段窗口足以让用户再点一次、
+       把刚建的 worktree 当成主检出再 add 一层（git 不报错，只悄悄长树）。 */
+    freshWorktreeRef.current = { path, repoRoot: worktreeRepoRoot ?? path }
     newSession(defaultPersonaId, path, defaultPersona?.model)
     setRailTab('chats')
     void refreshWorktrees()

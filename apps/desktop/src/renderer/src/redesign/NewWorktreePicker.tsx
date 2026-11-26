@@ -25,10 +25,21 @@ import './worktree-picker.css'
  * - **名称 / 路径**是**派生值**：`worktree:precheck` 已经算好 `branch` / `path` / `slug`，
  *   产品还有判据禁止渲染层自己拼路径（`.deva/qa/check-worktree-root-ui.cjs`）。
  *   让用户填等于让他把一个已知答案再抄一遍，所以降级成底部两行只读摘要。
- * - **角色 / 标题 / 工作区根目录**都不属于这次动作：角色来自当前会话上下文，标题进去能改，
- *   根目录是设置页的事。
+ * - **角色 / 标题 / 工作区根目录 / 名称 / 路径**都不属于这次动作：角色来自当前会话上下文，
+ *   标题进去能改，根目录是设置页的事，名称与路径由 `precheck` 算出、只作只读摘要供核对。
  *
- * 省掉这些之后用户**不缺信息、但缺「可改」**，这是有意的取舍：名字进去能改，换目录去设置页。
+ * ## 只有「起点」一个可编辑字段（用户 2026-11-27 拍板）
+ *
+ * 原表单让用户填名称与路径、并做「名称改→路径跟着改」的联动（`locationTouched`）。
+ * 用户对这个表单的原话是「那个 ui 很垃圾」，并把形态定成**一颗按钮 + 点了才浮出的极小浮层、
+ * 名称路径全自动**。所以这里**没有**名称框、没有路径框，只有起点框能编辑。
+ *
+ * 用户「事后想换个名字」的两条路（不是缺陷，是设计后果，写下来免得后来人当成 bug 补输入框）：
+ * ① 在起点框里敲一个合法字符串——`probe` 会把它当 `branch` 传给 `precheck`，
+ *    `git worktree add -b` 用的就是它，所以**起点框同时是分支名输入框**；
+ * ② 建完之后在设置页 › 工作区里改名。
+ *
+ * 所以下面这段「用户可在起点框里改成任意合法名字」说的正是 ①，不是笔误。
  *
  * ## 为什么「只有起点」也能建出有名字的分支
  *
@@ -186,6 +197,13 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
         setFail(null)
         return { ok: true }
       }
+      /*
+       * 失败必须**同时清掉 `ready`**，否则主按钮仍可点：
+       * `canSubmit` 判的是 `!!ready`，而 `ready` 还是上一次成功的探测结果。
+       * 用户敲了个不存在的起点 → 界面显示「起点不存在」→ 按钮亮着 → 点下去用**旧起点**建，
+       * 建出来的工作区和他看到的起点不是同一个。这属于「显示的值与实际用的值不是同一个」。
+       */
+      setReady(null)
       setFail(toFail(res, t))
       return { ok: false, reason: res.reason, suggestion: res.suggestion }
     },
@@ -348,7 +366,15 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
       })()
     }, 350)
     return () => clearTimeout(timer)
-  }, [base, repoRoot, primed, ready?.check, t])
+    /*
+     * 依赖里**不能有** `ready?.check`。
+     *
+     * `probe()` 成功会 `setReady({ check: res })`——每次都是新对象，而这里又把 `ready?.check`
+     * 放进了依赖，于是「effect → probe → setReady → effect」成环，350ms 防抖只限速、不收敛（R1 W7-R1-03）。
+     * `ready` 的变化另有 `checkRef` 在跟（上面那个 effect），探测结果与分支名都从 ref 读，
+     * 所以这里不需要它。`base` 才是真正的触发源（用户改起点）。
+     */
+  }, [base, repoRoot, primed, t])
 
   /* ── 确认：真建。 ── */
   const canSubmit = !!ready && !busy && !checking && branch.trim().length > 0

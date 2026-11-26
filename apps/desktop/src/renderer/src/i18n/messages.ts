@@ -1665,7 +1665,14 @@ const zhCN: MessageTree = {
         'path-outside-root': '工作区必须建在当前 worktree 根目录内。可以在「设置 → 工作区」里改根目录。',
         'slug-collision': '这个名称和已有工作区冲突，换一个。',
         'no-git': '没找到 git，请先安装。',
-        error: '检查失败，稍后再试。'
+        error: '检查失败，稍后再试。',
+        /* create 自己产生的五个码（不是 precheck 透传的）。
+           不补就会让用户看到 `mkdir-failed` 这样的英文码——`createMessage` 在缺词条时回落成原始码。 */
+        'needs-confirm': '这个操作需要先确认。',
+        'record-write-failed': '工作区建好了，但记录没写上。刷新列表看看，或重试一次。',
+        'mkdir-failed': '建不了目录，检查磁盘空间和写入权限。',
+        'add-failed': 'git 没能建出工作区，可能磁盘满或权限不够。',
+        'verify-failed': '建完了但校验不通过，已尝试清理。看「设置 → 工作区」确认状态。'
       }
     }
   },
@@ -3325,7 +3332,14 @@ const en: MessageTree = {
         'path-outside-root': 'A worktree must live inside the current worktree root. Change it in Settings > Workspace.',
         'slug-collision': 'That name clashes with an existing worktree.',
         'no-git': 'git was not found; install it first.',
-        error: 'The check failed; try again later.'
+        error: 'The check failed; try again later.',
+        /* The five codes `create` raises itself (precheck codes are passed through above).
+           Without these the UI falls back to the raw code, e.g. `mkdir-failed`. */
+        'needs-confirm': 'This action needs confirmation first.',
+        'record-write-failed': 'The worktree was created but the record was not written. Refresh the list or retry.',
+        'mkdir-failed': 'Could not create the folder; check disk space and write permission.',
+        'add-failed': 'git could not create the worktree, possibly due to disk space or permission.',
+        'verify-failed': 'Created but verification failed; cleanup was attempted. Check Settings > Workspace.'
       }
     }
   },
