@@ -283,7 +283,8 @@ export type WorktreeProgress =
  *
  * 与创建不同，这是**破坏性操作**，所以两件事必须显式：
  *  - `force`：有未提交改动时也删（会丢改动），默认 false
- *  - `deleteBranch`：连分支一起删，默认 true（留着会让同名分支建不出来）
+ *  - `deleteBranch`：连分支一起删，**默认 false（默认保留分支）**。分支上是用户还没合走的提交，
+ *    删目录不等于那些提交也不要了；要删必须在确认框里明确选一次，不传就不删。
  */
 export interface WorktreeRemoveReq {
   /** worktree 的绝对路径（`WorktreeSnapshot.items[].path`）。 */
@@ -308,6 +309,18 @@ export interface WorktreeRemoveResult {
   worktreeRemoved: boolean
   dirRemoved: boolean
   recordRemoved: boolean
+  /**
+   * 分支**这次真的被删了**吗。
+   *
+   * ⚠️ `false` 有**两种互不相同的成因**，光看这个布尔值分不出来：
+   *  1. 用户选了保留分支（默认行为，W6 / AC11）—— 这是预期结果，不是没做到；
+   *  2. 用户要删、但分支还被别的工作区检出（或删分支命令失败）—— 这是**没做到**。
+   *
+   * 区分它们只能看 `warnings`：保留分支会有一条 `分支 X 保留`，被别处检出是
+   * `分支 X 还被别的工作区检出，保留未删`，命令失败是 `删分支失败：…`。
+   * **渲染层目前一处都不读本字段**（状态全从 `warnings` 与 `ok` 推）。将来谁要读它，
+   * 必须先看 `warnings` 分清是哪一种，否则会把「用户自愿保留」误报成「删除失败」。
+   */
   branchRemoved: boolean
   warnings: string[]
 }

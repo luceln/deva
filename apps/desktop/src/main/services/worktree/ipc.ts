@@ -49,6 +49,7 @@ export function registerWorktreeIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('worktree:brief', (_e, focusRoot: string | null) => briefForFocusRoot(focusRoot))
   /*
    * 删除。`force` 会丢未提交改动，所以默认不带，只有用户在界面上确认过才传。
+   * `deleteBranch` 同理：默认**不传 = 保留分支**，只有用户在确认框里明确选了「连分支一起删」才传 true。
    * 返回值里必须看 `warnings`：删一半（比如分支被别处检出而保留）时 `ok` 仍可能是 true。
    */
   ipcMain.handle('worktree:remove', (_e, req: WorktreeRemoveReq) => removeWorktree(req))

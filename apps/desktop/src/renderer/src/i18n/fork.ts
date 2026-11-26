@@ -303,7 +303,13 @@ export const forkZhCN = {
         prune: '移除登记',
         pruneHint: '不删除任何文件（目录本来就不存在），只清理 git 登记。',
         branchKept: '分支 {branch} 会保留。',
-        confirm: '要删除这个工作区吗？目录和它里面的文件会一并删除，无法撤销。\n{path}',
+        confirm:
+          '要删除这个工作区吗？\n\n· 目录和它里面的文件会一并删除，包括未提交的改动，无法撤销。\n· 分支 {branch} 及其上的提交会保留，之后还能从这个分支继续。\n\n{path}',
+        branchAsk: '分支 {branch} 怎么办？',
+        branchAskBody:
+          '默认保留分支 {branch}，它上面的提交都还在，之后可以用 git branch 找回或继续在上面干活。\n\n只有确定不要这些提交了，才选「一起删除」。',
+        branchDelete: '连分支一起删除',
+        branchKeep: '保留分支',
         dirtyTitle: '有未提交的改动',
         dirtyConfirm: '这个工作区里还有 {n} 处未提交的改动，删除会把它们一起丢掉，无法找回。确定继续吗？',
         force: '仍然删除',
@@ -688,7 +694,13 @@ export const forkEn = {
         prune: 'Remove git entry',
         pruneHint: 'Deletes no files (the folder is already gone); only cleans the git entry.',
         branchKept: 'Branch {branch} is kept.',
-        confirm: 'Remove this worktree? Its folder and everything inside will be deleted. This cannot be undone.\n{path}',
+        confirm:
+          'Remove this worktree?\n\n· Its folder and everything inside will be deleted, uncommitted changes included. This cannot be undone.\n· Branch {branch} and the commits on it are kept, so you can carry on from it later.\n\n{path}',
+        branchAsk: 'What about branch {branch}?',
+        branchAskBody:
+          'Branch {branch} is kept by default — its commits stay, and you can switch back to it or work on it later.\n\nOnly pick “Delete the branch too” if you are sure you no longer want those commits.',
+        branchDelete: 'Delete the branch too',
+        branchKeep: 'Keep the branch',
         dirtyTitle: 'Uncommitted changes',
         dirtyConfirm: 'This worktree has {n} uncommitted changes. Removing it will discard them for good. Continue?',
         force: 'Remove anyway',
