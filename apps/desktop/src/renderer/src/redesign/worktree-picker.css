@@ -151,8 +151,31 @@
   gap: 8px;
 }
 
-/* ── 只读摘要：把「叫什么、建在哪」压成两行小字，替代被删掉的名称/路径字段 ──
- *    等宽字显示值，路径长时单行省略（`title` 给全文），不撑破 340 的宽度。 ── */
+/* ── 分支名一行：小标签 + 可编辑输入框 ──
+ *    用户 2026-11-27 拍板要能改名，所以这里从「只读摘要」升成真输入框。
+ *    输入框本身用 `.cf-input`（自带 outline:none 与主题色 focus 光圈），这里只管布局。 */
+.wtpick__namefield {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.wtpick__namelabel {
+  flex: 0 0 auto;
+  user-select: none;
+}
+.wtpick__nameinput {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  /* 比默认 .cf-input 矮一档：这一行是浮层底部的小字区，不是主表单 */
+  height: 26px;
+  padding: 0 var(--space-2);
+}
+
+/* ── 只读路径：把「建在哪」压成一行小字，长路径单行省略（`title` 给全文） ── */
 .wtpick__sum {
   display: flex;
   flex-direction: column;
