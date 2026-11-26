@@ -170,6 +170,14 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
   const nameTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const [ready, setReady] = useState<Ready | null>(null)
+  /* ref 镜子：`submit` 里补探测之后要读**刚写进去**的结果，而 `ready` 的闭包值还是旧的。
+     两个必须同时写（下面用 `applyReady` 收口）——只靠 `useEffect` 同步会晚一帧，
+     正好落在 `submit` 读它的那一帧上。 */
+  const readyRef = useRef<Ready | null>(null)
+  const applyReady = useCallback((v: Ready | null): void => {
+    readyRef.current = v
+    setReady(v)
+  }, [])
   /**
    * 失败态保留**结构化**的原因（不是一句拼好的字符串）。
    *
@@ -204,8 +212,13 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
         path: ''
       })
       if (res.ok) {
-        setReady({ check: res, branch: res.branch })
-        setBranch(res.branch)
+        applyReady({ check: res, branch: res.branch })
+        /* 只在**探测用的名字仍是当前输入**时才回写。
+           否则会覆盖用户在这段时间里新敲的字符：R3 实测 t=1120ms 输入框被改回 `ab`，
+           随后改名防抖又改回来，稳定状态看不出问题，但中间那一下是在跟用户抢输入
+           （R3 finding、R3 自查第二项）。主进程可能把名字规范化（如大写转小写），
+           所以值不同不等于用户改过——用探测参数比对，不用结果比对。 */
+        setBranch((prev) => (prev === branchName ? res.branch : prev))
         setFail(null)
         return { ok: true }
       }
@@ -215,7 +228,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
        * 用户敲了个不存在的起点 → 界面显示「起点不存在」→ 按钮亮着 → 点下去用**旧起点**建，
        * 建出来的工作区和他看到的起点不是同一个。这属于「显示的值与实际用的值不是同一个」。
        */
-      setReady(null)
+      applyReady(null)
       setFail(toFail(res, t))
       return { ok: false, reason: res.reason, suggestion: res.suggestion }
     },
@@ -314,7 +327,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
         path: ''
       })
       if (res.ok) {
-        setReady({ check: res, branch: res.branch })
+        applyReady({ check: res, branch: res.branch })
         setBranch(res.branch)
         setBase(res.defaultBaseLabel)
       } else if (res.reason === 'branch-exists' && res.suggestion) {
@@ -327,7 +340,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
           path: ''
         })
         if (retry.ok) {
-          setReady({ check: retry, branch: retry.branch })
+          applyReady({ check: retry, branch: retry.branch })
           setBase(retry.defaultBaseLabel)
         } else setFail(toFail(retry, t))
       } else {
@@ -400,24 +413,40 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
   const submit = useCallback(async (): Promise<void> => {
     if (!ready || busy) return
     const { check } = ready
+    /* 名字与探测结果不一致 → 这次探测是旧名字的，`path` 也是按旧名字算的，
+       直接建会建出旧名字（R3 finding W7-R3-01 的根因）。
+       这是**第二道防线**：正常路径下不会走到这里（改名会立刻 `setChecking(true)`，
+       按钮在探测回来前是灰的）。但实测把那一行挪回防抖 timer 里时，界面上一切正常、
+       按钮亮着，只有这里能拦住「显示新名字、实际建旧名字」——所以留着，
+       并用 P4 的反向验证钉住它（还原那行后这条会红）。 */
+    const wanted = branch.trim()
+    if (wanted !== check.branch) {
+      setChecking(true)
+      const r = await probe(wanted).finally(() => setChecking(false))
+      /* 补探测失败：原因已经显示出来了，不要再往下走 create。 */
+      if (!r.ok || !readyRef.current) return
+    }
+    const fresh = readyRef.current
+    if (!fresh) return
+    const target = fresh.check
     setBusy(true)
     setFail(null)
     const res = await window.deva.worktree.create({
-      repoRoot: check.repoRoot,
-      baseRef: baseRefForIpc(base, check),
-      // 用 precheck 回显的分支名：它就是摘要里显示的那个，避免「显示的」与「实际用的」不是同一个值。
-      branch: check.branch,
-      path: check.path,
+      repoRoot: target.repoRoot,
+      baseRef: baseRefForIpc(base, target),
+      /* 用探测回显的分支名：它既是我们刚校验过的，也是主进程认可的最终形态。 */
+      branch: target.branch,
+      path: target.path,
       // 既有决定：dirty 只警示不拦截，用户点主按钮就是「知道了，继续」。
       confirmedDirty: true
     })
     setBusy(false)
     if (res.ok) {
-      onCreated(check.path)
+      onCreated(target.path)
       return
     }
     setFail({ reason: res.reason, message: createMessage(res, t) })
-  }, [ready, busy, base, onCreated, t])
+  }, [ready, busy, base, branch, probe, onCreated, t])
 
   const dirty = ready?.check.dirtyCount ?? 0
   const tooMany = ready?.check.softWarn === 'many-worktrees'
@@ -609,16 +638,20 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
             onChange={(e) => {
               const v = e.target.value
               setBranch(v)
-              /* 改名要重新探测（撞名校验、路径跟着算），但**不进防抖 effect 的依赖**：
-                 `probe` 成功会 `setBranch(res.branch)`，把 `branch` 放依赖就是
-                 「effect→probe→setBranch→effect」自激（R1 W7-R1-03 同一个坑）。
-                 这里从「用户输入」这个唯一入口显式触发，复用同一个 350ms 防抖 + `seqRef` 防竞态。 */
+              /* 名字一改就把按钮按住（`checking` 立刻为 true，不等 350ms 防抖）。
+                 为什么必须立刻：`submit` 用的是 `ready.check.branch`，而它要等一次 precheck
+                 才会更新。若这 350ms + IPC 期间按钮亮着，用户打字后立刻回车/点按钮
+                 （实测每字符约 40ms，敲完到回车远小于 350ms），建出来的还是**旧名字**。
+                 R3 finding W7-R3-01 就是这么来的。 */
               const name = v.trim()
-              if (!name) return
+              if (!name) {
+                setChecking(false)
+                return
+              }
+              setChecking(true)
               if (nameTimerRef.current) clearTimeout(nameTimerRef.current)
               nameTimerRef.current = setTimeout(() => {
                 const seq = ++seqRef.current
-                setChecking(true)
                 void (async () => {
                   /* 传名字而不是让 `probe` 读 `branchRef`：`setBranch` 还没落地，ref 是旧值。 */
                   await probe(name)
@@ -627,10 +660,16 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
                 })()
               }, 350)
             }}
-            /* 清空后用户还想不出来时，回到自动模式：删光就恢复成 precheck 给的名字。 */
-            onBlur={(e) => {
-              if (e.target.value.trim() === '') setBranch(ready?.check.branch ?? '')
-            }}
+            /* 名字清空后**不做任何回填**。
+               上一版这里写「删光就恢复成 precheck 给的名字」，实际行为是：用户清空 →
+               按钮变灰（对的）→ 鼠标点按钮 → `onBlur` 抢先回填旧名 → 按钮重新变亮 →
+               同一次点击把**旧名**建了出来。用户看到「空、不能建」，发生的是「悄悄用旧名建了」
+               （R3 finding W7-R3-03）。
+               试过的修法不够：`relatedTarget` 判「焦点是不是移到主按钮」——点 `disabled`
+               按钮时浏览器不迁移焦点，`relatedTarget` 是 null，判不出来（实测按钮照建）。
+               所以这里直接不回填：名字空着就是空着，按钮灰着，用户想建就自己写。
+               代价是「删光后没有一键恢复提议名」——但提议值本来就预填在框里，
+               删掉它是用户的明确动作，不该被程序悄悄撤销。 */
           />
         </label>
         {/* 路径仍只读：它由 precheck 按根目录 + slug 算，渲染层不拼（A22 不许覆盖已有目录） */}
