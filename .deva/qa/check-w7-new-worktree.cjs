@@ -174,7 +174,7 @@ window.deva = Object.assign(window.deva || {}, {
 
 function Host() {
   const [open, setOpen] = React.useState(true)
-  return React.createElement('div', { className: 'cf-composer__inner', style: { position: 'relative', height: '200px', width: '740px' } },
+  return React.createElement('div', { className: 'cf-composer__inner', style: { position: 'relative', height: '200px', width: '740px', marginTop: '420px' } },
     React.createElement('div', { className: 'cf-box', style: { height: '112px' } },
       React.createElement('div', { className: 'cf-box__bar' }, 'toolbar')),
     open ? React.createElement(NewWorktreePicker, {
@@ -559,7 +559,7 @@ await probe(
    `created` 恒 null），那种写法无法证伪，等于没测。 */
 await probe(
   '起点无效时主按钮仍可点（不清 ready）',
-  (s) => s.replace(/setReady\(null\)(\r?\n)\s*setFail\(toFail\(res, t\)\)/, 'setFail(toFail(res, t))'),
+  (s) => s.replace(/applyReady\(null\)(\r?\n)\s*setFail\(toFail\(res, t\)\)/, 'setFail(toFail(res, t))'),
   (r) => r.submit !== null && r.submit.disabled === false,
   { breakPrecheck: true },
   PICKER,
@@ -592,7 +592,7 @@ await probe(
 /* ③ branch 传空串（git worktree add -b 空名会报 usage） */
 await probe(
   'create 传空分支名',
-  (s) => s.replace(/branch: check\.branch,/, "branch: '',"),
+  (s) => s.replace(/branch: target\.branch,/, "branch: '',"),
   (r) => r.created !== null && r.created.branch === ''
 )
 
@@ -603,6 +603,152 @@ await probe(
   (r) => r.created !== null && r.closed === true,
   { breakCreate: true }
 )
+  /* ── P4 时序：改名后**立刻**提交，建出来的必须也是新名字 ──
+ *
+ * R3 finding W7-R3-01 的正题。上面主用例的 `④b` 特意等了 900ms，看到的只是「等够久的
+ * 稳定状态」；真实打字每字符约 40ms，敲完到回车远小于 350ms 防抖 + IPC，
+ * 那个窗口判据根本没走到。产品在修复前的表现是：输入框显示新名字、create 收到旧名字。
+ *
+ * 单独一段会话而不是塞进主用例：这一段会真的建一次并关掉浮层，
+ * 与主用例共用会话会让后面的断言点不到按钮。
+ */
+{
+  const { result, pageErrors } = await runInBrowser({
+    entry: PICKER,
+    entrySource: entrySource(),
+    settleMs: 1200,
+    drive: async (page) => {
+      const out = {}
+      /* 改名并**零等待**点主按钮——模拟「打完字立刻回车」 */
+      out.atOnce = await page.evaluate(() => {
+        const els = Array.from(document.querySelectorAll('.wtpick input'))
+        const el = els[1]
+        if (!el) return { missing: true }
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+        setter.call(el, 'timing-race-name')
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+        const btns = Array.from(document.querySelectorAll('.wtpick button'))
+        const primary = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
+        const before = { disabled: primary ? primary.disabled : null, shown: el.value }
+        /* 按钮此刻应当已经被按住（`checking` 立刻为 true），点不动就不该有 create */
+        if (primary && !primary.disabled) primary.click()
+        return before
+      })
+      await new Promise((r) => setTimeout(r, 1600))
+      out.after = await page.evaluate(() => ({
+        shown: (() => {
+          const els = Array.from(document.querySelectorAll('.wtpick input'))
+          return els[1] ? els[1].value : null
+        })(),
+        created: window.__created,
+        createCalls: window.__calls.create
+      }))
+      return out
+    }
+  })
+  check(pageErrors.length === 0, `P4 页面无运行期错误 :: ${pageErrors.join(' | ') || 'none'}`)
+  /* 名字一改，按钮必须立刻按住（不给用户「敲完立刻回车」踩旧值的窗口）。 */
+  check(result.atOnce?.disabled === true, `P4 改名瞬间主按钮即被按住 :: disabled=${JSON.stringify(result.atOnce?.disabled)}`)
+  /* 若真被点到了（按住失效），建出来的名字必须是新的，不能是旧名。 */
+  const timedCreated = result.after?.created
+  if (timedCreated) {
+    check(
+      timedCreated.branch === 'timing-race-name',
+      `P4 立刻提交建出的分支名是新的（不是旧值） :: ${JSON.stringify(timedCreated.branch)}`
+    )
+  } else {
+    /* 没建也合格：按钮按住了，点不动。记录清楚，不静默跳过。 */
+    check(result.after?.createCalls === 0, `P4 按钮按住时没发起 create :: ${result.after?.createCalls}`)
+  }
+}
+
+/* ── P5 清空名字后点建，不能悄悄用旧名建 ──
+ *
+ * R3 finding W7-R3-03。修复前：清空 → 按钮变灰（对的）→ 鼠标点按钮 →
+ * `onBlur` 先把旧名填回、按钮重新变亮 → 点下去建出**旧名**。
+ * 用户看到的是「空 → 不能建」，实际发生的是「悄悄填回旧名 → 建了」。
+ *
+ * 断言取「输入框仍为空 + 没有发起 create」：两件事都必须成立。
+ * 只断言「按钮灰」不够——灰过之后又被点亮的全过程不会出现在任何一张快照里。
+ */
+{
+  const { result, pageErrors } = await runInBrowser({
+    entry: PICKER,
+    entrySource: entrySource(),
+    settleMs: 1200,
+    drive: async (page) => {
+      const out = {}
+      /* 默认视口 800×600：浮层（`.wtpick`，向上浮 8px）高约 400px，贴在页面底部时
+         主按钮会跑到视口外（实测 top=-34），真实鼠标点击就打到别处、把浮层关掉。
+         这是判据环境的视口问题，不是产品缺陷——给出足够高度。 */
+      await page.setViewport({ width: 900, height: 1000 })
+      await new Promise((r) => setTimeout(r, 200))
+      /* 清空名字：spread 里唯一一个能清空的输入框就是分支名 */
+      out.cleared = await page.evaluate(() => {
+        const els = Array.from(document.querySelectorAll('.wtpick input'))
+        const el = els[1]
+        if (!el) return { missing: true }
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+        setter.call(el, '')
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+        const btns = Array.from(document.querySelectorAll('.wtpick button'))
+        const primary = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
+        return { value: el.value, disabled: primary ? primary.disabled : null }
+      })
+      /* 现在**真的去点**主按钮：blur 会先跑。修复前这一步会把旧名填回。
+         用 mousedown+mouseup 触发真实焦点迁移，而不是只 click()——
+         click() 在某些实现里不产生 blur，那会让缺陷藏起来。 */
+      /* 现在**用真实鼠标点主按钮**：`page.mouse` 会产生真正的焦点迁移，
+         这正是 `onBlur` 的 `relatedTarget` 有值的场景。用 DOM 派发 `MouseEvent`
+         测不到它：实测点击 disabled 按钮时浏览器不迁移焦点（`blurCount` 恒 0），
+         断言于是变成「什么都没发生」，永远绿。 */
+      const box = await page.evaluate(() => {
+        const els = Array.from(document.querySelectorAll('.wtpick input'))
+        const btns = Array.from(document.querySelectorAll('.wtpick button'))
+        const primary = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
+        if (!primary) return null
+        /* 浮层可能超出视口（实测按钮 top=-34），负坐标点下去会命中别处、
+           把浮层关掉，断言于是读到「浮层没了」。必须先滚进来。 */
+        primary.scrollIntoView({ block: 'center' })
+        els[1]?.focus()
+        const r = primary.getBoundingClientRect()
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+      })
+      if (box) await page.mouse.click(box.x, box.y)
+      /* React 的 onBlur 走 setState，必须等一帧才能读到回填后的值。 */
+      await new Promise((r) => setTimeout(r, 200))
+      out.pressed = await page.evaluate(() => {
+        const els = Array.from(document.querySelectorAll('.wtpick input'))
+        const btns = Array.from(document.querySelectorAll('.wtpick button'))
+        const primary = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
+        return {
+          valueAfterPress: els[1] ? els[1].value : null,
+          disabledAfterPress: primary ? primary.disabled : null
+        }
+      })
+      await new Promise((r) => setTimeout(r, 900))
+      out.final = await page.evaluate(() => ({
+        shown: (() => {
+          const els = Array.from(document.querySelectorAll('.wtpick input'))
+          return els[1] ? els[1].value : null
+        })(),
+        created: window.__created,
+        createCalls: window.__calls.create
+      }))
+      return out
+    }
+  })
+  check(pageErrors.length === 0, `P5 页面无运行期错误 :: ${pageErrors.join(' | ') || 'none'}`)
+  /* 清空之后按钮必须灰（这一条修复前就是对的，留着防回归） */
+  check(result.cleared?.disabled === true, `P5 清空名字后主按钮变灰 :: disabled=${JSON.stringify(result.cleared?.disabled)}`)
+  /* 核心：点下去不能把旧名填回来。 */
+  check(
+    result.pressed?.valueAfterPress === '',
+    `P5 点主按钮不会把旧名填回输入框 :: ${JSON.stringify(result.pressed?.valueAfterPress)}`
+  )
+  /* 也不能悄悄建出旧名。 */
+  check(result.final?.createCalls === 0, `P5 清空后不会发起 create :: ${result.final?.createCalls}`)
+}
   const after = { picker: md5(PICKER), composer: md5(COMPOSER), shell: md5(SHELL) }
   check(
     before.picker === after.picker && before.composer === after.composer && before.shell === after.shell,
