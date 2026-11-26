@@ -2929,7 +2929,20 @@ async function scenarioWorktreeRemove(): Promise<void> {
 
   const dA = await RM.removeWorktree({ path: wtA })
   eq('remove：返回 ok', dA.ok, true)
-  eq('remove：无 warning（干净删除不该有话要说）', dA.warnings.length, 0)
+  /*
+   * 干净删除现在会有**一条** warning：`分支 wt/a 保留`。
+   * W6 / AC11 把默认从「删分支」翻转成「保留分支」，所以「无 warning」这条断言随语义一起改：
+   * 它守的是「删完后有东西要告诉用户」，而默认保留分支正是一件必须说出来的事。
+   *
+   * 用 `check` 不 `eq`：这个条件是布尔，而 `eq` 会把 actual / expected 各自 `JSON.stringify`
+   * 再比（`test-main.ts` 的 `eq` 语义），写成 `eq(name, 布尔, 数组)` 等于拿 "true" 跟
+   * "[\\"分支 wt/a 保留\\"]" 比，**永远不相等**——审查 R1 实测这条恒红、阻塞 CI。
+   */
+  check(
+    'remove：默认保留分支时只提示这一条',
+    dA.warnings.length === 1 && dA.warnings[0].includes('保留'),
+    JSON.stringify(dA.warnings)
+  )
   // 逐项验，不只看 ok —— 只看 ok 的话「什么都没做」也会通过
   check('remove：目录真的没了', !fs.existsSync(wtA), `still exists: ${wtA}`)
   check('remove：记录真的没了', S.getRecord(wtA) === null, '')
@@ -2944,7 +2957,20 @@ async function scenarioWorktreeRemove(): Promise<void> {
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean)
-  check('remove：分支真的没了', !branchesAfterA.includes('wt/a'), JSON.stringify(branchesAfterA))
+  /*
+   * ── AC11 的主体断言：**不传 deleteBranch 时分支必须还在，而且那次提交还能找到** ──
+   * 这里故意不传 `deleteBranch`：测的就是默认值。旧实现下这一条必红（默认 `git branch -D`）。
+   */
+  check(
+    'AC11：不传 deleteBranch 时分支默认保留',
+    branchesAfterA.includes('wt/a'),
+    JSON.stringify(branchesAfterA)
+  )
+  check(
+    'AC11：分支上的那次提交仍能找到（branchRemoved=false 且 sha 可解析）',
+    dA.branchRemoved === false && gitOut(repo, 'rev-parse', '--verify', 'refs/heads/wt/a').trim().length === 40,
+    `branchRemoved=${String(dA.branchRemoved)}`
+  )
 
   // ══════════ 二、有未提交改动：默认拒绝，且一个字节都不许动 ══════════
   const wtB = path.join(DST, 'wts', 'b')
@@ -2981,22 +3007,34 @@ async function scenarioWorktreeRemove(): Promise<void> {
   eq('remove：无记录时 reason=not-found', dS.reason, 'not-found')
   check('remove：无记录时不删用户目录', fs.existsSync(path.join(stranger, 'user-file.txt')), '')
 
-  // ══════════ 五、保留分支的选项 ══════════
+  /*
+   * ══════════ 五、显式要删分支时才会删（W6 / AC11 的另一半）══════════
+   *
+   * 语义翻转后，`deleteBranch: false` 已经与默认值相同，单测它说明不了「选项还起作用」。
+   * 所以这组改成验**另一半**：`deleteBranch: true` 时分支真的没了。
+   * 默认那条（不传就保留）由上面第一组的 AC11 断言守着。
+   */
   const wtC = path.join(DST, 'wts', 'c')
   const rC = await CR.createWorktree({ repoRoot: repo, branch: 'wt/c', path: wtC, skipDeps: true })
   if (rC.ok) {
-    const dC = await RM.removeWorktree({ path: wtC, deleteBranch: false })
-    eq('remove：deleteBranch=false 时 ok', dC.ok, true)
-    eq('remove：deleteBranch=false 时 branchRemoved=false', dC.branchRemoved, false)
+    const dC = await RM.removeWorktree({ path: wtC, deleteBranch: true })
+    eq('remove：deleteBranch=true 时 ok', dC.ok, true)
+    eq('remove：deleteBranch=true 时 branchRemoved=true', dC.branchRemoved, true)
     check(
-      'remove：deleteBranch=false 时分支还在',
-      gitOut(repo, 'branch', '--format=%(refname:short)')
+      'remove：deleteBranch=true 时分支真的没了',
+      !gitOut(repo, 'branch', '--format=%(refname:short)')
         .split('\n')
+        .map((s) => s.trim())
         .includes('wt/c'),
       gitOut(repo, 'branch', '--format=%(refname:short)')
     )
+    check(
+      'remove：显式删分支时把 HEAD sha 记进 warnings（事后能找回）',
+      dC.warnings.some((w) => w.includes('已删除分支')),
+      JSON.stringify(dC.warnings)
+    )
   } else {
-    fail('remove：保留分支的前置创建不该失败', JSON.stringify(rC))
+    fail('remove：显式删分支的前置创建不该失败', JSON.stringify(rC))
   }
 }
 
