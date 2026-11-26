@@ -91,7 +91,7 @@ async function buildPage({ entry, entrySource, tag = 'app' }) {
   const entryFile = path.join(dir, 'entry.tsx')
   fs.writeFileSync(entryFile, entrySource)
 
-  await esbuild.build({
+  const result = await esbuild.build({
     entryPoints: [entryFile],
     bundle: true,
     platform: 'browser',
@@ -101,6 +101,10 @@ async function buildPage({ entry, entrySource, tag = 'app' }) {
     loader: { '.css': 'empty' },
     define: { 'process.env.NODE_ENV': '"development"', __dirname: '"/"' },
     logLevel: 'error',
+    /* 记录这次打包**真正**收进了哪些文件（绝对路径）。判据据此证明「被渲染的就是产品文件」——
+       只靠组件自己写进 window 的字符串，证明的是「我想让它 import 谁」，不是「esbuild 打了谁」。
+       见 `.deva/qa/check-w7-new-worktree.cjs` 的 P1。 */
+    metafile: true,
     // 入口在临时目录里，自身解析不到仓库的 node_modules → 显式给搜索路径
     nodePaths: [path.join(REPO, 'node_modules')],
     plugins: [
@@ -127,7 +131,14 @@ async function buildPage({ entry, entrySource, tag = 'app' }) {
   ].join('\n')
   fs.writeFileSync(path.join(dir, 'index.html'), html)
 
-  return { dir, url: 'file://' + path.join(dir, 'index.html').split(path.sep).join('/') }
+  return {
+    dir,
+    url: 'file://' + path.join(dir, 'index.html').split(path.sep).join('/'),
+    /* 被打包的模块绝对路径清单（去掉临时目录里的入口与桩，判据只关心仓库里的文件）。 */
+    inputs: Object.keys(result.metafile.inputs).map((p) => path.resolve(dir, p)),
+    /** 调用方声明要渲染的那个组件，原样带回——判据拿它和 `inputs` 对照。 */
+    entry: entry || null
+  }
 }
 
 /**
@@ -146,7 +157,8 @@ async function runInBrowser({ entry, entrySource, drive, settleMs = 800, tag }) 
   if (!chrome) throw new Error('找不到本机 Chrome（可用 CHROME_PATH 指定）')
 
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
-  const { dir, url } = await buildPage({ entry, entrySource, tag })
+  const built = await buildPage({ entry, entrySource, tag })
+  const { dir, url } = built
   const browser = await puppeteer.launch({
     // 只用 findChrome() 的结果：两处各判一次容易分叉（一处认环境变量、另一处不认）
     executablePath: chrome,
@@ -159,7 +171,7 @@ async function runInBrowser({ entry, entrySource, drive, settleMs = 800, tag }) 
     await page.goto(url)
     await new Promise((r) => setTimeout(r, settleMs))
     const result = await drive(page)
-    return { result, pageErrors }
+    return { result, pageErrors, build: { inputs: built.inputs, entry: built.entry } }
   } finally {
     await browser.close()
     fs.rmSync(dir, { recursive: true, force: true })

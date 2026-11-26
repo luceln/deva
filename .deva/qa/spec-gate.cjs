@@ -181,13 +181,14 @@ const TASKS = [
         file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',
         why: 'NewWorktreePicker.tsx 不存在（「＋ 新工作区」的起点选择器，W7 的落点）'
       },
-      /* 起点不可省：`git worktree add -b <branch> <path> <commit-ish>` 缺起点会报 usage，
-         所以这个字段必须在。用 baseRef 命名比 grep 「起点」更稳（文案会变）。 */
+      /* 起点选择器：断的是「起点状态被真正维护并回填」，不是只出现一个词。
+         只 grep `baseRef` 无法被证伪——R2 实测删掉全部 `baseRef` 后那条仍 PASS。
+         这里断 `setBase(`：候选被选中、默认值被回填都要经过它，删掉就选不了起点。 */
       {
         kind: 'grep',
         file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',
-        pattern: 'baseRef',
-        why: '新组件里没有 baseRef：起点选择器丢了（缺起点 git worktree add 会报 usage）'
+        pattern: 'setBase(',
+        why: '新组件没有 setBase：起点选择器接不上状态（选了不生效 / 默认值不回填）'
       },
       /* dirty 只警示不拦截（A18）：必须读 dirtyCount 并展示，且**不能**因此禁用主按钮。
          后半句由 W7 判据的动态断言兜（check-w7-new-worktree.cjs 断言主按钮第一帧可点）。 */
@@ -202,6 +203,15 @@ const TASKS = [
         file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',
         pattern: 'softWarn',
         why: '新组件没读 softWarn：工作区过多时的软提示丢了'
+      },
+      /* 分支名可编辑（用户 2026-11-27 第二次拍板）：`setBranch` 必须被**输入**驱动。
+         断 `onChange` 而不是只断 `setBranch` 存在——后者在只读摘要那版也有（回填用），
+         断不出去掉输入框这种回退。 */
+      {
+        kind: 'grep',
+        file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',
+        pattern: 'setBranch(v)',
+        why: '分支名输入框没接 state：改名不生效（用户要求派生后能改）'
       },
       // A47 = 分支名为中文/含空格 → slug 回落 worktree。原先还要求「路径框可编辑，用户改写为合法值后创建成功」，
       // 那一半随 `locationTouched` 一起去掉了（用户不要名称/路径输入框）。A47 的**核心**仍在：
