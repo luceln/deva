@@ -130,6 +130,26 @@ jobs:
           # 关键坑：不要判 sessionCount（成员用 folder='.' 时它天然 ≥2），也不能让 roots 按会话去重。
           node .deva/qa/check-independent-writers.cjs
 
+      # W7：点「＋ 新工作区」→ 浮出起点选择器 → 选起点 → 真的建出 worktree → 空白会话挂上去。
+      #
+      # 为什么单独一组、而不是并进上面的静态扫描：这一条**要跑真浏览器**（puppeteer + 本机 Chrome），
+      # 它验的是「由 effect 驱动的界面行为」——起点默认值来自 precheck、主按钮第一帧是否可点、
+      # 摘要里的路径是不是 precheck 给的、点下去到底有没有调 create。这些静态扫描一条也看不到。
+      #
+      # 只在 Linux CI 上跳过：`browser-run.cjs` 的 Chrome 候选表里 Linux 有 `/usr/bin/google-chrome`，
+      # 但 GitHub 的 ubuntu runner 默认不带 Chrome。缺浏览器时**显式 SKIP 并 exit 0**，
+      # 不能静默通过（见 p_7f82ea35：跳过必须打印，不能伪装成绿）。
+      - name: W7 新建工作区（真浏览器）
+        run: |
+          if node -e "const f=require('./.deva/qa/_render/browser-run.cjs').findChrome();process.exit(f?0:1)"; then
+            node .deva/qa/check-w7-new-worktree.cjs
+          else
+            echo "==SKIP== 本机无 Chrome，W7 真浏览器判据未执行（不计入通过，也不是失败）"
+            echo "  该判据验的是「点按钮 → 真建 worktree」这条交互，静态扫描替代不了。"
+            echo "  本机装 Chrome 或用 CHROME_PATH 指定后自动生效；在此之前它一条断言都没跑。"
+            echo "  → 退出码 0，但请当作「没跑」，不要当作「全绿」。"
+          fi
+
       # 导入功能的行为场景（esbuild 打包后逐个独立进程跑）。
       # Linux 上有 2 个场景的夹具不成立（full 要真实 ~/.deva、gate 要 powershell.exe），
       # 它们会被显式 SKIP 并在汇总里点名，不算通过；其余必须全绿。

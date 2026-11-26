@@ -11,8 +11,9 @@ import {
   useChatActions
 } from '../store/chat'
 import { useExtensions } from '../store/extensions'
-import { useWorkspace } from '../store/workspace'
 import { useTasks } from '../store/tasks'
+import { useWorkspace } from '../store/workspace'
+import { useWorktree } from '../store/worktree'
 import { useI18n } from '../i18n/i18n'
 import { useDialog } from '../components/DialogProvider'
 import { useToast } from '../components/ToastProvider'
@@ -33,11 +34,10 @@ import { type RailTab, IconRail, Rail, QuickStart, RosterEmpty } from './Rail'
 import { TasksPane, TaskFormModal } from './TasksPane'
 import { LiveConversation } from './Conversation'
 import { type SlashCommand, type ComposerPrefill, restoreToComposer } from './Composer'
-import { DispatchRequestCard } from '../features/chat/DispatchRequestCard'
+import { NewWorktreePicker } from './NewWorktreePicker'
 import { registerModelSettingsOpener } from './modelSettingsBus'
 import { type EditorState, ProfileView, PersonaEditor } from './ProfileView'
 import { type SettingsInit, Settings } from './SettingsPane'
-import { NewSessionDialog } from './NewSessionDialog'
 
 /**
  * 「对话优先」外壳（已接真实 store）。
@@ -216,17 +216,6 @@ export function ChatFirstShell(): React.JSX.Element {
    */
   const [tasksTarget, setTasksTarget] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  // 新建会话对话框（§7.7）。位置选择（主目录 / 新工作区）只在这一次创建里有效，故用独立开关。
-  const [newSessionOpen, setNewSessionOpen] = useState(false)
-  /**
-   * 派发确认卡是否打开（W3）。与 `newSessionOpen`（新建会话对话框）是两条路：
-   * 这一条是「带着当前讨论开工作区」，卡出现在对话流末尾、可逐条取消上下文。
-   * 卡由主对话提议那颗按钮打开，**输入框旁那颗不打开它**（那颗直接开空白会话）。
-   */
-  const [dispatchOpen, setDispatchOpen] = useState(false)
-  // 主目录取当前打开的项目：会话的 focusRoot 平时就是它（Composer 挂载同一路径）。
-  const { activeProject } = useWorkspace()
-  const primaryBranch = usePrimaryBranch(activeProject?.path ?? null)  // 打开设置时落在哪一页（资料卡的「能力」直达设置 › 扩展，可直接进某项详情）。
   const [settingsInit, setSettingsInit] = useState<SettingsInit>({})
   /**
    * 每次 `openSettings` 递增，作 `Settings` 的 key。
@@ -456,14 +445,62 @@ export function ChatFirstShell(): React.JSX.Element {
     if (personaId) startWith(personaId)
   }
   /**
-   * 「＋ 新工作区」（AC6 随时开）：**直接开**一个空白新会话，不弹确认卡。
+   * 「＋ 新工作区」要建在哪棵主检出上（A7：**永远从主检出取 HEAD**）。
    *
-   * `focusRoot: null` 是**明确不挂**（不是「没指定」）——主进程三态语义靠它跳过角色默认工作区回落，
-   * 否则一个配了默认工作区的角色会在这里莫名其妙挂上一个目录。工作区由用户之后自己挂。
+   * 推导顺序，每一步都在解一个具体的错：
+   *
+   * 1. 当前会话挂着的目录若**本身就是一个 worktree**，取那条记录的 `repoRoot`。
+   *    这是最常见的情形：用户已经在一条工作区会话里，想再切一个。
+   *    直接用那个目录当 `repoRoot` 会造出 n 层单分支树——`git worktree add` 是允许在
+   *    工作区里再 add 的，错了不报错，只会悄悄长出一棵挂在工作区下面的树。
+   * 2. 否则用当前打开的项目的目录（会话的 `focusRoot` 平时就是它）。
+   * 3. 都没有 → 返回 null，按钮不响应（没有仓库可看，起点列表也就无从谈起）。
    */
-  const startBlankWorkspace = (): void => {
-    newSession(defaultPersonaId, null, defaultPersona?.model)
+  const { viewOf, refresh: refreshWorktrees } = useWorktree()
+  const { activeProject } = useWorkspace()
+  const worktreeRepoRoot = useMemo((): string | null => {
+    const focus = currentBinding.focusRoot
+    if (focus) {
+      const hit = viewOf(focus)
+      // 命中 worktree 记录 → 它记着的 repoRoot 才是主检出。
+      if (hit?.repoRoot) return hit.repoRoot
+      // 未命中（挂的是主目录本身 / 记录还没拉回来）→ 它就是那棵树，直接用它。
+      return focus
+    }
+    return activeProject?.path ?? null
+  }, [currentBinding.focusRoot, viewOf, activeProject?.path])
+
+  /** 「＋ 新工作区」的起点选择器是否浮出。 */
+  const [worktreePickerOpen, setWorktreePickerOpen] = useState(false)
+
+  /**
+   * 「＋ 新工作区」：浮出起点选择器（`NewWorktreePicker`），**选完起点才真去建目录**。
+   *
+   * 改之前这里是 `newSession(defaultPersonaId, null, ...)` —— `focusRoot: null` 是
+   * **明确不挂**（主进程用它跳过角色默认工作区回落），所以点这颗按钮只开一条空白会话、
+   * 一个目录都不建。而全应用真正调 `worktree.create` 的界面点只有已删除的
+   * `NewSessionDialog`：那颗按钮名不副实，本步修的就是它。
+   */
+  const openWorktreePicker = (): void => {
+    if (!worktreeRepoRoot) return
+    setWorktreePickerOpen(true)
+  }
+
+  /**
+   * 工作区建好了：开一条**挂在它上面**的空白新会话。
+   *
+   * 与旧路径的三点差别：
+   * 1. `focusRoot` 传**新目录**（而不是 `null`）——挂载 chip 立即出现并闪一下：`Composer`
+   *    的 `wsFlash` 是给「拖入 / 刚挂载」用的，这里走的是 `focusRoot` 从 null 变成新目录，
+   *    chip 首次渲染即「聚焦中」，不需要外壳再单独发一次信号。
+   * 2. 用 `defaultPersonaId` + 角色默认模型，与「＋ 新工作区」原语义一致。
+   * 3. 建失败时浮层留着（关浮层只在成功这一支），用户能看到原因并改起点。
+   */
+  const onWorktreeCreated = (path: string): void => {
+    setWorktreePickerOpen(false)
+    newSession(defaultPersonaId, path, defaultPersona?.model)
     setRailTab('chats')
+    void refreshWorktrees()
   }
   /**
    * 「通过对话添加角色」：新建一个绑定兜底身份（通常「通用」）的空对话，把引导语**预填进输入框**，
@@ -712,7 +749,6 @@ export function ChatFirstShell(): React.JSX.Element {
               onOpenThread={openThread}
               onOpenProfile={openProfile}
               onStartPersona={startWith}
-              onNewSessionAt={() => setNewSessionOpen(true)}
               onAddPersona={() => setEditor({ mode: 'create' })}
               onAddPersonaByChat={addPersonaByChat}
               onNewChatFromThread={newChatFromThread}
@@ -770,10 +806,15 @@ export function ChatFirstShell(): React.JSX.Element {
                 prefill={composerPrefill}
                 onPrefill={(text, quote) => setComposerPrefill({ text, nonce: Date.now(), quote })}
                 onPrefillConsumed={() => setComposerPrefill(null)}
-                onDispatch={startBlankWorkspace}
-                onOpenDispatch={() => setDispatchOpen(true)}
-                dispatchCard={
-                  dispatchOpen ? <DispatchRequestCard onClose={() => setDispatchOpen(false)} /> : null
+                onDispatch={openWorktreePicker}
+                dispatchOverlay={
+                  worktreePickerOpen && worktreeRepoRoot ? (
+                    <NewWorktreePicker
+                      repoRoot={worktreeRepoRoot}
+                      onClose={() => setWorktreePickerOpen(false)}
+                      onCreated={onWorktreeCreated}
+                    />
+                  ) : null
                 }
                 members={currentMembers}
                 formerMembers={formerMembers}
@@ -829,19 +870,6 @@ export function ChatFirstShell(): React.JSX.Element {
           onClose={() => setSettingsOpen(false)}
         />
       )}
-      {/* 新建会话对话框（§7.7）：选主目录 / 新工作区。主目录取当前打开的项目。 */}
-      {newSessionOpen && (
-        <NewSessionDialog
-          repoRoot={activeProject?.path ?? ''}
-          primaryBranch={primaryBranch}
-          onClose={() => setNewSessionOpen(false)}
-          onDone={(res) => {
-            setNewSessionOpen(false)
-            newSession(defaultPersonaId, res.focusRoot, defaultPersona?.model)
-            setRailTab('chats')
-          }}
-        />
-      )}
       {/* 从任务对话标题栏「编辑任务」打开的表单（同管理页）。不显示运行方式：这里是从某个对话进来的，改到别的对话后
           「返回」就会回到那个对话；运行方式到定时任务页里改。 */}
       {editTask && (
@@ -861,35 +889,3 @@ export function ChatFirstShell(): React.JSX.Element {
   )
 }
 
-/**
- * 主目录当前分支（detached 时为 null）。
- *
- * 只服务「新建会话」对话框的描述行（`主目录，当前分支 my/dev`）。为什么不去读 worktree 快照：
- * 主目录不是 worktree，`worktree:brief` 对它返回 null；`git.status` 才是这里的事实来源，
- * 而且它已经带了 `detached`，不需要渲染层再自己判断。
- *
- * 拿不到（非 git 目录 / 出错）时返回 null —— 描述行会省掉分支那半句，不是错误态。
- */
-function usePrimaryBranch(root: string | null): string | null {
-  const [branch, setBranch] = useState<string | null>(null)
-  useEffect(() => {
-    if (!root) {
-      setBranch(null)
-      return
-    }
-    let live = true
-    void window.deva.git
-      .status(root)
-      .then((st) => {
-        if (!live) return
-        setBranch(st.isRepo && !st.detached ? st.branch : null)
-      })
-      .catch(() => {
-        if (live) setBranch(null)
-      })
-    return () => {
-      live = false
-    }
-  }, [root])
-  return branch
-}

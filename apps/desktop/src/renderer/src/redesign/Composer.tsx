@@ -14,7 +14,6 @@ import {
   ChevronDown,
   Clock,
   FolderPlus,
-  GitBranch,
   Paperclip,
   Plus,
   Puzzle,
@@ -363,7 +362,7 @@ export const Composer = memo(function Composer({
   prefill,
   onPrefillConsumed,
   onDispatch,
-  onOpenDispatch
+  dispatchOverlay
 }: {
   /** 当前会话：输入框里的草稿按它分开保存（见 composerDrafts）。 */
   sessionId: string
@@ -384,16 +383,23 @@ export const Composer = memo(function Composer({
   prefill: ComposerPrefill | null
   onPrefillConsumed: () => void
   /**
-   * 派发（W3）：点了「＋ 新工作区」就**直接开**一个空白新会话，不弹卡——
-   * 这是 AC6「随时开」与「聊完新建」的分水岭：卡只在主对话主动提议、用户点那颗按钮时出现。
-   * 缺省 = 不显示这颗按钮（旧壳行为不变）。
+   * 「＋ 新工作区」：点了**浮出起点选择器**（不再直接开空白会话，也不再拉一张确认卡）。
+   * 见 `NewWorktreePicker.tsx`——真建目录、建好把空白会话挂上去。
+   *
+   * 派发确认卡另有其路：**模型自己提议**时落一张 `.msg__mount` 卡
+   * （`agent-loop.ts` 发 `dispatch_request` → `blocks.tsx` 渲染），不需要输入框旁再挂一颗常驻按钮。
+   * 用户拍板（2026-11-27）：没有讨论就点「带结论新建」，进去也是空的，不如直接开新工作区在新会话里聊。
    */
   onDispatch?: () => void
   /**
-   * 拉出派发确认卡（可逐条挑上下文的那张）。与 `onDispatch` 是两条路：
-   * 那颗直接开空白会话，这颗出卡。缺省 = 不显示这颗按钮。
+   * 输入盒上方那一层（「＋ 新工作区」的起点选择器）。由外壳决定内容与开关，
+   * Composer 只负责把它挂到**定位锚**上——`.cf-composer__inner` 是 `position: relative`，
+   * 而 `.cf-box` 不是（它的 `relative` 只服务拖拽手柄），挂错地方浮层会跑进输入盒里面。
+   *
+   * 为什么不放进 `.cf-box`：`.cf-box:focus-within` 会把整块输入盒点亮，而焦点这时候
+   * 在浮层的输入框上，那是个假焦点反馈。
    */
-  onOpenDispatch?: () => void
+  dispatchOverlay?: React.ReactNode
 }): React.JSX.Element {
   const { t, locale } = useI18n()
   const { skills: allSkills } = useExtensions()
@@ -611,6 +617,23 @@ export const Composer = memo(function Composer({
     el.classList.add('is-flash')
     setWsFlash(null)
   }, [wsFlash, focusRoot])
+
+  /*
+   * 从「没挂」变成「挂上了」也闪一下。
+   *
+   * 为什么需要这条：上面那条 `wsFlash` 只在**拖入 / 粘贴文件夹**时设置。而新建 worktree 之后
+   * 用户看到的是「凭空多出一个已挂载的目录」，没有任何动作提示——`.cf-wschip--mounted`
+   * 直接出现，容易被当成一直就在那里。闪一下是告诉用户「它刚挂上」。
+   *
+   * 只在 `null → 有值` 这一跳触发：同一会话内换目录（挂到别处）不走这里，
+   * 那种情况用户自己点了菜单，不需要再提示。
+   */
+  const prevFocusRef = useRef<string | null>(focusRoot)
+  useEffect(() => {
+    const prev = prevFocusRef.current
+    prevFocusRef.current = focusRoot
+    if (!prev && focusRoot) setWsFlash({ path: focusRoot })
+  }, [focusRoot])
 
   // 拖入 / 粘贴的文件夹：只记位置，不读内容。未挂载时恰好一个文件夹 → 直接挂载（同「挂载文件夹」）；
   // 一次多个不猜哪个是项目，全部作为文件夹贴片。拖入的正是已挂载的那个 → 不加贴片，挂载 chip 闪一下。
@@ -1021,13 +1044,15 @@ export const Composer = memo(function Composer({
           </div>
           <div className="cf-box__bar">
             {/*
-              W3 派发的两条路（用户拍板，别合并）：
+              「＋ 新工作区」（本按钮）：点了浮出起点选择器，真的建一个 worktree 目录，
+              然后把空白新会话挂上去（`NewWorktreePicker.tsx`）。
 
-              1. 「＋ 新工作区」（本按钮）：**直接开**空白新会话，不弹卡 —— AC6「随时开」。
-                 原型注释写明「点了直接开」。
-              2. 「带当前讨论新建」（右侧那颗 GitBranch）：拉出派发确认卡，可逐条挑上下文。
-                 卡不是主进程推的 block（契约里只有 seedPreview 与 createSession(seed)），
-                 所以入口就是这颗按钮，点了才出卡。
+              工具栏最左这个位置是原样保留的：右边 `.cf-mp` 用 `margin-left:auto` 吸右，
+              左边这一串（本按钮 / 附件 / 挂载胶囊）都是「对这一轮对话做的事」，放一起才读得通。
+
+              「带结论新建」那颗常驻按钮已删除（用户拍板 2026-11-27）。派发卡走的是
+              **模型自己提议**那条路：`agent-loop.ts` 发 `dispatch_request` → `blocks.tsx` 落卡。
+              常驻按钮只是「用户手动拉卡」，而用户从没讨论过就点它、进去是空的，不如不开。
 
               样式复用同位置的「挂载工作区」胶囊 `.cf-wschip`。
             */}
@@ -1049,18 +1074,6 @@ export const Composer = memo(function Composer({
                 */}
                 <FolderPlus size={15} />
                 {t('chat.dispatch.newBlank')}
-              </button>
-            )}
-            {onOpenDispatch && (
-              <button
-                type="button"
-                className="cf-wschip cf-wschip--ctx"
-                title={t('chat.dispatch.withCtxHint')}
-                aria-label={t('chat.dispatch.withCtxHint')}
-                onClick={onOpenDispatch}
-              >
-                <GitBranch size={13} />
-                {t('chat.dispatch.withCtx')}
               </button>
             )}
             <button
@@ -1133,6 +1146,7 @@ export const Composer = memo(function Composer({
             )}
           </div>
         </div>
+        {dispatchOverlay}
       </div>
     </div>
   )

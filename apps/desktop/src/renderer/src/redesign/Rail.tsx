@@ -12,7 +12,6 @@ import {
   Cog,
   Folder,
   FolderMinus,
-  GitBranch,
   Globe,
   Check,
   ListChecks,
@@ -219,7 +218,6 @@ export function Rail({
   onOpenThread,
   onOpenProfile,
   onStartPersona,
-  onNewSessionAt,
   onAddPersona,
   onAddPersonaByChat,
   onNewChatFromThread,
@@ -246,8 +244,6 @@ export function Rail({
   onOpenProfile: (id: string) => void
   /** 以该角色发起一条全新对话（复用 startWith）：角色行右键「开始对话」与搜索行「新建对话」浮层共用。 */
   onStartPersona: (id: string) => void
-  /** 打开「新建会话」对话框（选主目录 / 新工作区）：§7.7 的入口。 */
-  onNewSessionAt: () => void
   onAddPersona: () => void
   onAddPersonaByChat: () => void
   onNewChatFromThread: (id: string) => void
@@ -647,7 +643,6 @@ export function Rail({
               archivedCount={archivedSessions.length}
               archiveHint={archiveHint}
               onStart={(id) => startFresh(() => onStartPersona(id))}
-              onNewSessionAt={() => startFresh(onNewSessionAt)}
               onOpenArchive={() => {
                 setFilterOpen(false)
                 setArchiveView(true)
@@ -872,7 +867,6 @@ function NewChatMenu({
   archivedCount,
   archiveHint,
   onStart,
-  onNewSessionAt,
   onOpenArchive
 }: {
   personas: Persona[]
@@ -880,8 +874,6 @@ function NewChatMenu({
   /** 右键归档的次数（Rail 每归档一次加一）；变化时在 + 右上角短暂亮归档角标。 */
   archiveHint: number
   onStart: (personaId: string) => void
-  /** 打开「新建会话」对话框（选主目录 / 新工作区）。 */
-  onNewSessionAt: () => void
   onOpenArchive: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -960,13 +952,11 @@ function NewChatMenu({
               ))}
             </div>
           )}
-          {/* 「新建会话…」：进入 §7.7 的位置选择对话框（主目录 / 新工作区）。
-              放在角色列表之后、已归档之前——它是「换个地方开新会话」，与「以某个角色开聊」是同一层动作。 */}
-          {personas.length > 0 && <div className="cf-addmenu__sep" />}
-          <button className="cf-addmenu__item" role="menuitem" onClick={() => choose(onNewSessionAt)}>
-            <GitBranch size={15} className="cf-addmenu__icon" />
-            <span className="cf-addmenu__label">{t('cf.new.menuItem')}</span>
-          </button>
+          {/* 「选择位置新建…」已删除（用户拍板 2026-11-27）：新建工作区现在都基于一个已有的
+              根会话——在会话里点「＋ 新工作区」浮出起点选择器，不再从这里另开一个空对话。
+              它上方那条分隔线（`personas.length > 0 &&`）是为这一行加的，故一并删除：
+              留着会变成「角色列表 → 分隔线 → 分隔线 → 已归档」的双线空档。
+              已归档自己那条（下面 `archivedCount > 0` 分支里的）保留。 */}
           {/* 没有已归档对话时连同分隔线一起不显示。 */}
           {archivedCount > 0 && (
             <>

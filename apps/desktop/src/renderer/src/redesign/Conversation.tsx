@@ -186,7 +186,7 @@ export function Conversation({
   onPrefill,
   onPrefillConsumed,
   onDispatch,
-  onOpenDispatch,
+  dispatchOverlay,
   members,
   formerMembers,
   sessionStates,
@@ -202,8 +202,7 @@ export function Conversation({
   onDeleteTask,
   onEditTask,
   taskView,
-  memberView,
-  dispatchCard
+  memberView
 }: {
   owner?: Persona
   currentSessionId: string
@@ -245,10 +244,10 @@ export function Conversation({
   onPrefill: (text: string, quote?: boolean) => void
   /** Composer 消费预填后回调，父层据此置空，避免重挂载时复活旧预填。 */
   onPrefillConsumed: () => void
-  /** 派发（W3）：输入框旁那颗「＋ 新工作区」——点了直接开空白会话，不弹卡（AC6 随时开）。缺省不显示。 */
+  /** 「＋ 新工作区」：点了浮出起点选择器、真建 worktree（见 NewWorktreePicker）。缺省不显示这颗按钮。 */
   onDispatch?: () => void
-  /** 派发（W3）：拉出派发卡，可逐条挑上下文。与 `onDispatch` 是两条路。缺省不显示。 */
-  onOpenDispatch?: () => void
+  /** 输入盒上方那层浮层（起点选择器），原样转交给 Composer 挂到定位锚上。 */
+  dispatchOverlay?: React.ReactNode
   /** 当前主对话的成员（未移除的）：标题栏角色名后的一排头像，点开是成员卡片。 */
   members: MemberEntry[]
   /** 当前主对话里已移除的成员：只用来给对话里旧的派任务步骤、交差回复配头像。 */
@@ -294,11 +293,6 @@ export function Conversation({
     /** 主对话有新回复或待处理：返回按钮上亮提示点。 */
     backAlert: boolean
   }
-  /**
-   * 派发确认卡（W3）：由外壳决定是否显示，这里只把它放进会话末尾。
-   * 收在 Conversation 里而不是塞进 messages：它不是对话记录的一部分，收起即消失、重开不重建。
-   */
-  dispatchCard?: React.ReactNode
 }): React.JSX.Element {
   const { t, locale } = useI18n()
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -1149,9 +1143,6 @@ export function Conversation({
                 )}
                 {/* 已有对话但模型被删光：引导卡接在末尾（不进对话记录）。 */}
                 {isTail && needModelSetup && !streaming && <ModelSetupCard />}
-                {/* 派发确认卡（W3）：由输入框旁那颗「＋ 新工作区」之外的入口触发，
-                    只在用户点了主对话提议的按钮后出现；不进对话记录，收起即消失。 */}
-                {isTail && !memberView && dispatchCard}
               </>
             )}
           </div>
@@ -1248,7 +1239,7 @@ export function Conversation({
           prefill={prefill}
           onPrefillConsumed={onPrefillConsumed}
           onDispatch={onDispatch}
-          onOpenDispatch={onOpenDispatch}
+          dispatchOverlay={dispatchOverlay}
         />
       )}
 
