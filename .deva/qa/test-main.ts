@@ -2292,7 +2292,7 @@ async function scenarioWorktreePaths(): Promise<void> {
 
   // ── slug：§6.3 逐条。其中「纯中文 → worktree」与「含空格 → 折叠」是 这条的主进程半边：
   //    分支名不能直接当目录名用，必须有确定的兜底，否则 precheck 会给一个建不出来的路径。
-  //    另一半（路径框可编辑、用户改写为合法值后能创建）在渲染层 NewSessionDialog 里。
+  //    另一半（分支名可编辑、用户改写为合法名字后能创建）在渲染层 NewWorktreePicker 里。
   const slugCases: Array<[string, string]> = [
     ['my/dev', 'my-dev'], // '/' 扁平化（目录名不能有层级）
     ['feat/req-worktree-ui', 'feat-req-worktree-ui'],

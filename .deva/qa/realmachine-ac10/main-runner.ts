@@ -76,7 +76,7 @@ function git(cwd: string, args: string[]): string {
  * ## 为什么另建而不直接在本仓库跑
  *
  * **不是**因为主目录脏会挡住创建——`createWorktree` 支持 `confirmedDirty: true`（`create.ts:27`），
- * 界面 `NewSessionDialog.tsx:183` 就是这么用的，脏并不构成阻断。早期版本这里写的是这个理由，
+ * 界面 `NewWorktreePicker.tsx:412` 就是这么用的，脏并不构成阻断。早期版本这里写的是这个理由，
  * 错了：R1 审查实测 `confirmedDirty` 能绕开，并改用 `git clone --shared E:/deva` 跑完整链路
  * 21 条全 PASS（还多验了 target 带 node_modules、工作区造 node_modules 后 status 仍干净等三项）。
  *
