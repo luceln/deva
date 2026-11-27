@@ -69,7 +69,10 @@ function entrySource(opts = {}) {
        传给 esbuild 时用同一份 import，确保「判据声称的入口」与「实际打包的入口」是同一个字符串。 */
     pickerPath = PROD_PICKER,
     /* 探针用：用改坏的 css 顶替真样式（不落盘产品文件） */
-    cssOverride = null
+    cssOverride = null,
+    /* 判据用：让 precheck 慢下来。R4-01 的窗口「与探测耗时无关」，但**采样**要抓到它
+       需要窗口够宽——探测即时返回时窗口只剩几毫秒，15ms 采样容易整个跳过。 */
+    precheckDelay = 0
   } = opts
   const importFrom = pickerPath.split('\\').join('/').replace(/\.tsx$/, '')
   return `
@@ -77,11 +80,15 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { NewWorktreePicker } from '${importFrom}'
 import { resolveWorktreeRepoRoot } from '${join(R, 'redesign/path-compare').split('\\').join('/')}'
+import { samePath } from '${join(R, 'redesign/path-compare').split('\\').join('/')}'
 
 /* P3 要直接喂输入测「该建在哪棵主检出上」——那段逻辑不在组件渲染路径上，靠 DOM 断言够不着。
    从 path-compare 拿（纯函数、无 i18n/humation/store 依赖）；**不能**从 shell-common 拿：
    那串顶层 import 会跑在本入口建 window.deva 之前，把 window.__calls 冲成 undefined（实测）。 */
 window.__resolveRepoRoot = resolveWorktreeRepoRoot
+/* P7 三步序列要用真 samePath 复刻组件层的 Map 遍历——不能用自己写的归一化，
+   否则「大小写/斜杠」这一类真实差异会被判据的复刻逻辑吃掉（AGENTS「能力→唯一实现」）。 */
+window.__samePath = samePath
 
 /* P1 凭据：把**实际 import 的路径**写进全局。
    判据在浏览器里读它，与它自己期望的路径比对——两边不是同一个字符串就红。
@@ -104,7 +111,7 @@ tokenEl.textContent = TOKENS
 document.head.appendChild(tokenEl)
 
 /* 真值：一次 precheck 之后，path / branch / 摘要都来自这里 */
-const PATH = 'D:/code/deva-worktrees/d-2'
+const pathFor = (branch) => 'D:/code/deva-worktrees/' + branch
 const BRANCH = 'worktree-d-2'
 
 const calls = { precheck: 0, create: 0, branches: 0 }
@@ -131,6 +138,8 @@ window.deva = Object.assign(window.deva || {}, {
   worktree: {
     precheck: async (req) => {
       calls.precheck++
+      /* 延迟要**在计数之后、返回之前**：计数是「发起过几次」，与桩的慢无关。 */
+      if (${precheckDelay} > 0) await new Promise((r) => setTimeout(r, ${precheckDelay}))
       /* 起点不存在的失败态：只在探针里走。
          **按"值是不是这个专门用来触发的字符串"判断**，不按 baseRef 也不按 branch 有无：
          这个探针要模拟的是「用户先输入了有效起点（探测成功、ready 建立），随后改成无效值」，
@@ -152,7 +161,9 @@ window.deva = Object.assign(window.deva || {}, {
         baseLabel: 'feat/worktree-redo',
         targetBranch: 'main',
         primaryDetached: false,
-        path: PATH,
+        /* 路径必须跟着名字走：P4 要断「按钮亮着时，输入框名字 == 摘要里的已探测名字」。
+           桩若返回固定路径，名字始终对不上，那条断言无论产品好坏都恒假（等于没测）。 */
+        path: 'D:/code/deva-worktrees/' + wantBranch,
         branch: wantBranch,
         slug: wantBranch,
         dirtyCount: 0,
@@ -285,11 +296,12 @@ async function main() {
           if (!primary) return null
           return { text: primary.textContent.trim(), disabled: primary.disabled }
         })
-        /* ④ 摘要是只读的两行（名字 / 建在），来自 precheck，不是拼的 */
+        /* ④ 摘要只有「建在」一行（路径），名字已是上面那个可编辑输入框。
+           名字由 precheck 回显填入、路径由 precheck 算，渲染层不拼（A22 不许覆盖已有目录）。 */
         out.summary = await page.evaluate(() => {
           const el = document.querySelector('.wtpick')
           const txt = el ? el.textContent : ''
-          return { text: txt.replace(/\s+/g, ' ').trim().slice(0, 300), hasPath: txt.includes('d-2') }
+          return { text: txt.replace(/\s+/g, ' ').trim().slice(0, 300), hasPath: txt.includes('deva-worktrees/') }
         })
         /* ④b 改名后建出来的分支必须是用户写的那个（本轮改动的核心）。
              顺序：先改名 → 等探测落定 → 再取基线 → 点建。
@@ -306,7 +318,12 @@ async function main() {
         await new Promise((r) => setTimeout(r, 900))
         out.renamed = await page.evaluate(() => {
           const els = Array.from(document.querySelectorAll('.wtpick input'))
-          return { value: els[1] ? els[1].value : null }
+          const sumEl = document.querySelector('.wtpick__sum')
+          return {
+            value: els[1] ? els[1].value : null,
+            /* 同步取摘要：改名后两者必须一致（P4 的时段断言靠这条先钉住稳定态）。 */
+            summaryText: sumEl ? sumEl.textContent.replace(/\s+/g, ' ').trim() : null
+          }
         })
 
         /* ⑤ 真点主按钮 → 走到 create */
@@ -414,7 +431,16 @@ async function main() {
       check(result.submit.disabled === false, `主按钮第一帧即可点（默认选当前分支） :: disabled=${result.submit.disabled}`)
     }
 
-    check(result.summary.hasPath, `摘要里给出真实路径（来自 precheck，不是渲染层拼的） :: ${result.summary.text.slice(0, 120)}`)
+    check(
+      result.summary.hasPath,
+      `摘要里给出真实路径（来自 precheck，不是渲染层拼的） :: ${result.summary.text.slice(0, 120)}`
+    )
+    /* 摘要里的路径必须是**当前名字**算出来的那个，不是一个固定值。
+       这条与下面 `createdPath` 那条各管一半：这条断「摘要跟着名字走」，那条断「建完回报的也是它」。 */
+    check(
+      (result.renamed?.summaryText || '').includes('deva-worktrees/my-own-name'),
+      `摘要路径跟着用户改的名字走 :: ${JSON.stringify(result.renamed?.summaryText)}`
+    )
 
     check(result.afterCreate.createCalls > result.beforeCreateCalls, `点主按钮真的调了 worktree.create :: ${result.beforeCreateCalls} → ${result.afterCreate.createCalls}`)
     check(!!result.afterCreate.created, 'create 收到了请求体')
@@ -427,7 +453,10 @@ async function main() {
       check(req.repoRoot === 'D:/code/deva', `create.repoRoot 传的是主目录 :: ${JSON.stringify(req.repoRoot)}`)
       check(req.confirmedDirty === true, `confirmedDirty 显式传了 true（dirty 只警示不拦截） :: ${req.confirmedDirty}`)
     }
-    check(result.afterCreate.createdPath === 'D:/code/deva-worktrees/d-2', `onCreated 收到的是 precheck 给的路径 :: ${JSON.stringify(result.afterCreate.createdPath)}`)
+    check(
+      result.afterCreate.createdPath === `D:/code/deva-worktrees/${result.afterCreate.created?.branch}`,
+      `onCreated 收到的路径与 create 的分支名一致（同一个 precheck 结果） :: ${JSON.stringify(result.afterCreate.createdPath)} / ${JSON.stringify(result.afterCreate.created?.branch)}`
+    )
     check(result.afterCreate.closed === true, '建好之后浮层自己收起了')
   }
 
@@ -714,6 +743,10 @@ await probe(
         const r = primary.getBoundingClientRect()
         return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
       })
+      /* 找不到主按钮就**必须报错**，不能静默跳过：跳过之后 `valueAfterPress` 读到 `''`、
+         `createCalls` 读到 `0`，三条断言全绿——这正是「断言等于什么都没发生」的形态
+         （R4 finding W7-R4-08；我第一版用 DOM 派发鼠标事件时踩的就是它）。 */
+      check(box !== null, 'P5 能定位到主按钮并真的点它（否则后面几条读到的都是空值）')
       if (box) await page.mouse.click(box.x, box.y)
       /* React 的 onBlur 走 setState，必须等一帧才能读到回填后的值。 */
       await new Promise((r) => setTimeout(r, 200))
@@ -748,6 +781,205 @@ await probe(
   )
   /* 也不能悄悄建出旧名。 */
   check(result.final?.createCalls === 0, `P5 清空后不会发起 create :: ${result.final?.createCalls}`)
+}
+
+/* ── P6 时段断言：按钮亮着的**每一刻**，名字都必须已被探测 ──
+ *
+ * **这条判据的能力边界要说清楚，别当成万能防线。**
+ *
+ * 它守的是：门禁不得回退成「只看 `checking`、不看名字是否匹配」。在当前实现里
+ * `canSubmit = nameMatchesProbe && !busy`，「按钮亮 ⟹ 名字匹配」几乎由定义成立，
+ * 所以这条断言对实现内部改动**不敏感**——实测把门禁改回 `!!ready && !checking && 名字非空`
+ * 之后它仍然全绿（因为 `checking` 只在探测成功后才解假，那一刻摘要也已更新）。
+ *
+ * 它真正能抓的形态：有人把 `checking` 加进门禁、又让 `checking` 由某条**与名字探测无关**
+ * 的路径提前解假（R4-01 的原始成因：起点路径推进了 `seqRef`，名字探测回来被判为过期而跳过收尾）。
+ * 那种组合下按钮会亮着而摘要仍是旧名 —— 本段每 15ms 采样就是为了接住这种**时段值**，
+ * 而不是像 P4 那样只取一次快照（R4-05 说的「瞬时值断不了时段值」）。
+ *
+ * 需要复现 R4-01 的原始时序才能验它的灵敏度；我试过三种变异都没让它红，
+ * 说明它现在守住的比它看起来少。**不要把这段当成 R4-01 的唯一防线**：
+ * 真正的防线是 `canSubmit` 只看名字比对（结构上让错配不可能），P4 + 主用例 ④b 守行为。
+ *
+ * 采样为什么必须慢 precheck（800ms）：真实窗口 = 两次改名间隔 − 探测耗时。
+ * 探测即时返回时窗口缩到几毫秒，15ms 采样会整个跳过（实测 0ms 延迟下 0 个可点样本）。
+ */
+{
+  const { result, pageErrors } = await runInBrowser({
+    entry: PICKER,
+    entrySource: entrySource({ precheckDelay: 800 }),
+    settleMs: 1600,
+    drive: async (page) => {
+      const out = {}
+      out.samples = await page.evaluate(async () => {
+        const pick = () => {
+          const els = Array.from(document.querySelectorAll('.wtpick input'))
+          const btns = Array.from(document.querySelectorAll('.wtpick button'))
+          const sum = document.querySelector('.wtpick__sum')
+          const primary = btns.find((b) => /建好|创建|新建/.test(b.textContent || ''))
+          return {
+            el: els[1],
+            primary,
+            /* 摘要文案里含 `ready.check.path`，末段就是「已探测的名字」 */
+            sumText: sum ? sum.textContent.replace(/\s+/g, ' ').trim() : ''
+          }
+        }
+        const setText = (el, v) => {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+          setter.call(el, v)
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+        const { el } = pick()
+        if (!el) return { missing: true }
+        setText(el, 'sample-first')
+        /* 等一拍让第一次探测进入在途（350ms 防抖 + 800ms IPC） */
+        await new Promise((r) => setTimeout(r, 450))
+        setText(el, 'sample-second')
+        /*
+         * **还要动一次起点**，否则抓不到 R4-01 的竞态。
+         *
+         * 竞态的形状是：两条路径各有自己的 `seq = ++seqRef.current`，谁推进之后
+         * 另一条回来时 `seq !== seqRef.current` 就提前**放弃**自己的收尾。
+         * 只改名时，起点那条 effect 没被触发、`seqRef` 不会被推进，竞态不出现——
+         * 实测「只改名」这一路即使有窗口，摘要也已随名字更新（无错名），
+         * 所以单改名**无法证伪**门禁是否回退（实测：把门禁改回看 `checking` 仍然全绿）。
+         * 这里改一次起点，起点探测立刻同步推进 `seqRef`，名字探测随后回来被判为过期。
+         */
+        const baseInput = document.querySelectorAll('.wtpick input')[0]
+        if (baseInput) {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+          setter.call(baseInput, 'feat/worktree-redo')
+          baseInput.dispatchEvent(new Event('input', { bubbles: true }))
+          /* 再触发一次 input 让 effect 真的跑（值没变时 React 可能不重渲染） */
+          setter.call(baseInput, 'feat/worktree-redo ')
+          baseInput.dispatchEvent(new Event('input', { bubbles: true }))
+          setter.call(baseInput, 'feat/worktree-redo')
+          baseInput.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+
+        const samples = []
+        const t0 = Date.now()
+        /* 采样窗口必须盖住**两次探测都回来**：A 在 350+800=1150ms、B 在 450+350+800=1600ms。
+           只采 1400ms 的话 B 还没回来，全程 `checking` 为 true、按钮一直灰，
+           可点样本里不会出现「名字已变、摘要未变」的组合（实测：窗口太短时缺陷变体也全绿）。 */
+        while (Date.now() - t0 < 2400) {
+          const p = pick()
+          samples.push({
+            t: Date.now() - t0,
+            disabled: p.primary ? p.primary.disabled : null,
+            shown: p.el ? p.el.value : null,
+            sum: p.sumText
+          })
+          await new Promise((r) => setTimeout(r, 15))
+        }
+        return { samples }
+      })
+      return out
+    }
+  })
+  check(pageErrors.length === 0, `P6 页面无运行期错误 :: ${pageErrors.join(' | ') || 'none'}`)
+
+  const samples = result.samples?.samples || []
+  /* 采样本身要有效：不能空转（否则「一条违例都没有」是因为什么都没采到）。 */
+  check(samples.length >= 40, `P6 采样点足够多（不然『没抓到违例』可能是没采到） :: ${samples.length} 个`)
+  const clickable = samples.filter((s) => s.disabled === false)
+  /* 也必须真的出现过可点的时刻：否则「改名后一直灰」也会让违例数为 0。 */
+  check(clickable.length > 0, `P6 采样期间按钮确实亮过（否则违例为 0 是假绿） :: ${clickable.length}/${samples.length}`)
+
+  /* 正题：按钮亮着的每一刻，输入框名字必须等于摘要里已探测的名字。 */
+  const tail = (p) => (p || '').split('/').filter(Boolean).pop() || ''
+  const violations = clickable.filter((s) => s.shown !== tail(s.sum))
+  check(
+    violations.length === 0,
+    `P6 按钮亮着的每一刻名字都已被探测（R4-01 的时段洞） :: ${violations.length} 个违例` +
+      (violations.length ? `，首个 t=${violations[0].t}ms shown=${JSON.stringify(violations[0].shown)} 摘要=${JSON.stringify(violations[0].sum)}` : '')
+  )
+}
+  /* ── P7 建过的每个工作区都记得（R3-04 / R2-02 的 Map） ──
+ *
+ * 缺陷形态：`fresh` 只记「最近建的那一个」。三步序列「建 A → 建 B → 回到 A」
+ * 里 `fresh` 记的是 B、`focus` 是 A，匹配不上就退化成 A 自己，`worktreeRepoRoot`
+ * 判成 A 的工作区目录 → 再建一层 → 悄悄长出 n 层树。
+ *
+ * 两半各管一件事：
+ * - **P7a 静态守卫**：产品那段不可 import（在组件体内），所以断言它的**形状**——
+ *   用 `Map` 记全部、按 `samePath` 逐条比。有人改回单槽位，这条红。
+ * - **P7b 三步序列**：用**真的** `resolveWorktreeRepoRoot` + **真的** `samePath` 复刻
+ *   组件层那段遍历，跑「建 A → 建 B → 回 A」，断言解析到 A 的主检出。
+ *
+ * 局限要说清：P7b 验的是「这个形状能解决三步序列」，不是「产品跑起来会这么做」。
+ * 让 P7b 有意义的正是 P7a——它保证产品确实会长成被复刻的那个形状。
+ */
+{
+  const shellSrc = fs.readFileSync(SHELL, 'utf8')
+  check(
+    /freshWorktreesRef\s*=\s*useRef\(new Map<string,\s*string>\(\)\)/.test(shellSrc),
+    'P7a 新建的工作区按 Map 记全部（不是只记最近一个）'
+  )
+  check(
+    /for \(const \[p, root\] of freshWorktreesRef\.current\)[\s\S]{0,120}samePath\(p, focus\)/.test(shellSrc),
+    'P7a 按 samePath 逐条匹配焦点目录（复用唯一实现，不自己写归一化）'
+  )
+  check(
+    /freshWorktreesRef\.current\.set\(path,/.test(shellSrc),
+    'P7a 建完把 (目录 → 主检出) 写进 Map'
+  )
+
+  const { result, pageErrors } = await runInBrowser({
+    entry: PICKER,
+    entrySource: entrySource(),
+    settleMs: 900,
+    drive: async (page) =>
+      page.evaluate(() => {
+        const MAIN = 'D:/code/deva'
+        const A = 'D:/code/deva-worktrees/a-1'
+        const B = 'D:/code/deva-worktrees/b-2'
+        const samePath = window.__samePath
+        const resolve = window.__resolveRepoRoot
+        /* 复刻 ChatFirstShell 的 Map 遍历（形状由 P7a 守住） */
+        const makeResolver = () => {
+          const map = new Map()
+          return {
+            created: (path, root) => map.set(path, root),
+            at: (focus) => {
+              let fresh = null
+              if (focus) {
+                for (const [p, root] of map) {
+                  if (samePath(p, focus)) {
+                    fresh = { path: p, repoRoot: root }
+                    break
+                  }
+                }
+              }
+              /* 快照未回：`hit` 恒 null（这正是刚建完的真实形态） */
+              return resolve({ focus, fresh, hit: null, activeProjectPath: MAIN })
+            }
+          }
+        }
+        const r = makeResolver()
+        r.created(A, MAIN)
+        r.created(B, MAIN)
+        /* 三步：建 A → 建 B → 回到 A */
+        const backToA = r.at(A)
+        /* 对照：单槽位（只记最近一个）会返回什么——证明两种形状确实可区分 */
+        const singleSlot = (() => {
+          const last = { path: B, repoRoot: MAIN }
+          return resolve({ focus: A, fresh: samePath(last.path, A) ? last : null, hit: null, activeProjectPath: MAIN })
+        })()
+        return { backToA, singleSlot, a: A, b: B }
+      })
+  })
+  check(pageErrors.length === 0, `P7b 页面无运行期错误 :: ${pageErrors.join(' | ') || 'none'}`)
+  check(
+    result.backToA === 'D:/code/deva',
+    `P7b 建 A → 建 B → 回到 A 仍解析到主检出（不长 n 层树） :: ${result.backToA}`
+  )
+  /* 这条证明「三步序列真的能区分两种实现」：单槽位必须给出不同答案，
+     否则 P7b 通过就只是因为两条路都走通了，什么都没验。 */
+  check(
+    result.singleSlot !== result.backToA,
+    `P7b 单槽位实现会给出不同答案（说明三步序列真有鉴别力） :: Map=${result.backToA} 单槽位=${result.singleSlot}`
+  )
 }
   const after = { picker: md5(PICKER), composer: md5(COMPOSER), shell: md5(SHELL) }
   check(
