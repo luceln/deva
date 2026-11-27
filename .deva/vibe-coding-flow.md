@@ -160,6 +160,7 @@ W1 交原型时只写了「请重点看三处结构」，等于把客观清单�
 
 ### 一条重要限制：这四条在 CI 里是空的
 
+<!-- doclink:ignore-next-line -->
 `.deva/design/` 被 `.gitignore:43` 的 `design/` 规则忽略，CI 检出后没有原型文件，
 四个脚本都会走 `==SKIP==` 分支、退出码 0。
 
