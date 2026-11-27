@@ -51,6 +51,11 @@ jobs:
         run: node .deva/qa/scan-same-class.cjs
 
       # 静态契约护栏（三项）：preload 形状、i18n 结构、品牌与数据目录。
+      #
+      # `check-i18n-keys.cjs` 靠同目录的 `i18n-upstream-keys.json`（入库的上游键快照）区分
+      # 「上游合并带来的新增」与「新增但没有来源的键」。这个文件**必须入库**：CI 只读它、
+      # 不读 git 历史与分支，所以浅克隆也能跑；缺了它判据会 exit 2（明确失败），不会静默放行。
+      # 合完上游后由维护者本地跑 `--write-upstream-baseline` 更新它。
       # 共同点：都是「编译与类型看不出、界面跑起来才炸」的静默失效——
       #  · preload 删一个方法 → 界面点下去 undefined is not a function；
       #  · i18n 少一个 key → 界面直接显示点分 key 或空白；
