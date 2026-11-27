@@ -37,6 +37,9 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
+# UI 走查产物（截图 + 执行脚本 + 报告，单轮几 MB），一次性交付物，与代码无关
+walkthrough/
+
 # Env / secrets
 .env
 .env.*
