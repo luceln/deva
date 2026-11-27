@@ -458,8 +458,13 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
        * 实测：输入 `name-alpha` → `name-beta` →（点后 120ms）`name-gamma`，
        * 最终建出 `name-beta` —— 与用户眼前的名字不是同一个。
        *
-       * 置 `busy` 让输入框与主按钮一起禁用，把这段时间的编辑口彻底关上；
-       * 下面那句回查是第二重保险（禁用有边界情况：组合输入、脚本、未来放宽禁用时）。
+       * 置 `busy` 让两个输入框与主按钮一起禁用（两个 `<input>` 都有 `disabled={busy}`），
+       * 把这段时间的编辑口关上；下面那句回查是**第二重**保险（禁用有边界情况：
+       * 组合输入、脚本注入、将来放宽禁用时）。
+       *
+       * 上一版注释写「置 busy 让输入框禁用」而输入框并没有 `disabled`——挡改名的
+       * 其实**只有**回查那一句。R5 finding 指出这个错：后人删回查时会以为禁用还兜着。
+       * 现在两个输入框真的禁用了，注释与实现一致；回查仍留着，但它的定位才是「第二重」。
        */
       setBusy(true)
       setChecking(true)
@@ -508,21 +513,36 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
      */
     setBusy(true)
     setFail(null)
-    const res = await window.deva.worktree.create({
-      repoRoot: target.repoRoot,
-      baseRef: baseRefForIpc(base, target),
-      /* 用探测回显的分支名：它既是我们刚校验过的，也是主进程认可的最终形态。 */
-      branch: target.branch,
-      path: target.path,
-      // 既有决定：dirty 只警示不拦截，用户点主按钮就是「知道了，继续」。
-      confirmedDirty: true
-    })
-    setBusy(false)
-    if (res.ok) {
-      onCreated(target.path)
-      return
+    /*
+     * `create` 也要 `try/finally`（R5 finding）。
+     *
+     * 这里置了 `busy` 就必须有一条无条件释放的路径——这正是我在上面补探测那段
+     * 自己写下的规则，却漏在了这一段。`create` 抛异常时（主进程处理函数没兜住、
+     * 进程重启、IPC 通道断开）`busy` 会卡在 true：主按钮永久「正在建…」、
+     * 取消键 `disabled={busy}` 点不动、Esc 被 `if (busy) return` 挡住，
+     * 用户只能点浮层外面才出得去。
+     */
+    try {
+      const res = await window.deva.worktree.create({
+        repoRoot: target.repoRoot,
+        baseRef: baseRefForIpc(base, target),
+        /* 用探测回显的分支名：它既是我们刚校验过的，也是主进程认可的最终形态。 */
+        branch: target.branch,
+        path: target.path,
+        // 既有决定：dirty 只警示不拦截，用户点主按钮就是「知道了，继续」。
+        confirmedDirty: true
+      })
+      if (res.ok) {
+        onCreated(target.path)
+        return
+      }
+      setFail({ reason: res.reason, message: createMessage(res, t) })
+    } catch (e) {
+      console.error('[NewWorktreePicker] create 失败', e)
+      setFail({ reason: 'error', message: t('cf.wtpick.reason.error') })
+    } finally {
+      setBusy(false)
     }
-    setFail({ reason: res.reason, message: createMessage(res, t) })
   }, [ready, busy, base, branch, probe, onCreated, t])
 
   const dirty = ready?.check.dirtyCount ?? 0
@@ -582,6 +602,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
           ref={inputRef}
           className="cf-input"
           value={base}
+          disabled={busy}
           placeholder={t('cf.wtpick.basePlaceholder')}
           spellCheck={false}
           autoComplete="off"
@@ -710,6 +731,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
           <input
             className="cf-input wtpick__nameinput"
             value={branch}
+            disabled={busy}
             spellCheck={false}
             autoComplete="off"
             onChange={(e) => {

@@ -787,19 +787,22 @@ await probe(
  *
  * **这条判据的能力边界要说清楚，别当成万能防线。**
  *
- * 它守的是：门禁不得回退成「只看 `checking`、不看名字是否匹配」。在当前实现里
- * `canSubmit = nameMatchesProbe && !busy`，「按钮亮 ⟹ 名字匹配」几乎由定义成立，
- * 所以这条断言对实现内部改动**不敏感**——实测把门禁改回 `!!ready && !checking && 名字非空`
- * 之后它仍然全绿（因为 `checking` 只在探测成功后才解假，那一刻摘要也已更新）。
+ * **它能抓到什么、抓不到什么（实测清单，别再靠猜）**
  *
- * 它真正能抓的形态：有人把 `checking` 加进门禁、又让 `checking` 由某条**与名字探测无关**
- * 的路径提前解假（R4-01 的原始成因：起点路径推进了 `seqRef`，名字探测回来被判为过期而跳过收尾）。
- * 那种组合下按钮会亮着而摘要仍是旧名 —— 本段每 15ms 采样就是为了接住这种**时段值**，
- * 而不是像 P4 那样只取一次快照（R4-05 说的「瞬时值断不了时段值」）。
+ * | 变异 | P6 |
+ * | --- | --- |
+ * | 名字路径的 `finally` 去掉 `seq` 守卫（收尾被拆）+ 门禁回退看 `checking` | **红**——30 个违例，首个 `t=705ms shown="sample-second" 摘要=".../sample-first"` |
+ * | 仅门禁回退看 `checking`（名字路径守卫完好） | 绿 |
+ * | 仅 `setBranch(res.branch)` 无条件回写 | 绿 |
  *
- * 需要复现 R4-01 的原始时序才能验它的灵敏度；我试过三种变异都没让它红，
- * 说明它现在守住的比它看起来少。**不要把这段当成 R4-01 的唯一防线**：
- * 真正的防线是 `canSubmit` 只看名字比对（结构上让错配不可能），P4 + 主用例 ④b 守行为。
+ * 也就是说它守的是「**名字路径的收尾守卫不得被拆掉**」——那正是 R4-01 的真实成因：
+ * 名字探测回来时 `seq !== seqRef.current`，被判为过期而跳过收尾，`checking` 提前解假。
+ * 不守的是「门禁单独回退」：因为 `checking` 只在探测成功后才解假，那一刻摘要也已更新，
+ * 不存在错配窗口。**不要把这段当成万能防线**：真正的结构保障是
+ * `canSubmit` 只看名字比对（让错配不可能），P4 + 主用例 ④b 守行为。
+ *
+ * （上一版这里写的「试了三种变异都没红」是错的：其中「名字路径 finally 改无条件」
+ * 实际会红，当时是变异构造没命中。R5 审查逐个变异实测后纠正了这一点。）
  *
  * 采样为什么必须慢 precheck（800ms）：真实窗口 = 两次改名间隔 − 探测耗时。
  * 探测即时返回时窗口缩到几毫秒，15ms 采样会整个跳过（实测 0ms 延迟下 0 个可点样本）。
@@ -917,8 +920,22 @@ await probe(
     'P7a 新建的工作区按 Map 记全部（不是只记最近一个）'
   )
   check(
-    /for \(const \[p, root\] of freshWorktreesRef\.current\)[\s\S]{0,120}samePath\(p, focus\)/.test(shellSrc),
+    /for \(const \[p, root\] of freshWorktreesRef\.current\)[\s\S]{0,120}if \(samePath\(p, focus\)\) \{/.test(shellSrc),
     'P7a 按 samePath 逐条匹配焦点目录（复用唯一实现，不自己写归一化）'
+  )
+  /* 守卫不得被短路：`if (false && samePath(...))` 形状上仍匹配上面那条正则，
+     而语义上等于「永不匹配」——正是这个缺陷会让 n 层树重现。 */
+  check(
+    !/if \(\s*(false|0|null)\s*&&[^)]*samePath/.test(shellSrc) && !/if \(!\s*samePath\(p, focus\)\)/.test(shellSrc),
+    'P7a samePath 的匹配分支没被恒假短路或取反'
+  )
+  check(
+    /fresh = \{ path: p, repoRoot: root \}/.test(shellSrc),
+    'P7a 记的 (目录 → 主检出) 方向不能反：repoRoot 取 root 不取 p（取 p 就是 R2-02 原缺陷，会 n 层树）'
+  )
+  check(
+    /freshWorktreesRef\.current\.set\(path, worktreeRepoRoot \?\? path\)/.test(shellSrc),
+    'P7a 写入时右侧是主检出（worktreeRepoRoot），不是刚建的目录本身'
   )
   check(
     /freshWorktreesRef\.current\.set\(path,/.test(shellSrc),
