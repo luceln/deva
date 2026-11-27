@@ -191,7 +191,11 @@ const TASKS = [
         why: '新组件没有 setBase：起点选择器接不上状态（选了不生效 / 默认值不回填）'
       },
       /* dirty 只警示不拦截（A18）：必须读 dirtyCount 并展示，且**不能**因此禁用主按钮。
-         后半句由 W7 判据的动态断言兜（check-w7-new-worktree.cjs 断言主按钮第一帧可点）。 */
+         注意这里的「不拦」本条静态判据证明不了——它只证明组件读了 `dirtyCount`。
+         W7 动态判据的主按钮断言（`check-w7-new-worktree.cjs` 的「主按钮第一帧即可点」）
+         把桩的 `dirtyCount` 写死为 0，所以那条只在**不 dirty** 时成立，
+         它证明的是「默认不 dirty 也能建」，不是「dirty 时不拦」。
+         「dirty 只警示不拦截」目前**没有判据守着**，改动这一块的人要自己确认。 */
       {
         kind: 'grep',
         file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',

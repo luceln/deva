@@ -161,8 +161,12 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
    * 拿 `dev` 当起点、分支却还叫 `feat-worktree-redo`，名字和内容对不上，事后也没处改
    * （设置 › 工作区只显示分支名，没有改名通道）。
    *
-   * `nameTouched` 一旦为真就不再被探测结果覆盖：用户手写的名字不能被
-   * `probe` 回显或建议悄悄换掉。用户没碰过时仍跟随提议值（打开浮层第一帧就有名字可看）。
+   * 谁说了算：**用户在输入框里敲的字符**永远优先。探测结果只在
+   * 「探测时用的名字仍等于输入框里的名字」时才回写（见 `probe` 里的 `setBranch`）——
+   * 也就是说探测期间用户又改了名，结果就作废，不会把用户刚敲的字换掉。
+   * 反过来，用户没在这段时间动过（参数仍相同）时，主进程的规范化形态会覆盖上去
+   * （如 `My Own Name` → `my-own-name`）；这不是「覆盖用户意见」，因为字面相同的就是
+   * 用户那一下的输入，只是被规范化。
    */
   const [branch, setBranch] = useState('')
   /* 改名防抖的 timer。独立于防抖 effect 那个：两个触发源不同（起点 vs 名字），
@@ -387,13 +391,22 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
   const primed = primedRef.current
   useEffect(() => {
     if (!primed) return
+    /* 见 `nameMatchesProbe` 的注释：`seqRef` 只用于丢弃过期结果，**不承载门禁**。
+       两条探测路径各自推进它、各自在 `finally` 里收 `checking`，谁被推进都不会
+       让按钮提前变亮（门禁看名字比对）或永久变灰（`finally` 无条件执行）。 */
     const seq = ++seqRef.current
     const timer = setTimeout(() => {
       setChecking(true)
       void (async () => {
-        await probe(branchRef.current.trim() || branchFromSlug(checkRef.current?.slug ?? 'worktree'))
-        if (seq !== seqRef.current) return
-        setChecking(false)
+        try {
+          await probe(branchRef.current.trim() || branchFromSlug(checkRef.current?.slug ?? 'worktree'))
+        } catch (e) {
+          /* 与名字路径同理：异常不能只留在控制台，界面要有话说。 */
+          console.error('[NewWorktreePicker] 起点探测失败', e)
+          if (seq === seqRef.current) setFail({ reason: 'error', message: t('cf.wtpick.reason.error') })
+        } finally {
+          if (seq === seqRef.current) setChecking(false)
+        }
       })()
     }, 350)
     return () => clearTimeout(timer)
@@ -408,27 +421,91 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
   }, [base, repoRoot, primed, t])
 
   /* ── 确认：真建。 ── */
-  const canSubmit = !!ready && !busy && !checking && branch.trim().length > 0
+  /**
+   * 按钮能不能点，只看**输入框里的名字**与**已探测的名字**是否同一个，不看 `checking`。
+   *
+   * 为什么不能把 `checking` 放进来（R4-01 的根因）：`checking` 有**两个写者**——
+   * 名字路径（改名防抖）和起点路径（改起点防抖）各自置真、各自置假，而它们共用一把
+   * `seqRef`。任一方向推进 seq，另一方向回来就会被自己的 `seq !== seqRef.current` 判成
+   * 「我的结果过期了、不管了」，于是谁都不置假；反过来，某方向**刚**推进 seq 后另一方向
+   * 拿到同一个 seq、判为未过期而置假，用户明明刚改了名，按钮却亮了。
+   * 实测窗口约 400ms，**与探测耗时无关**（0ms 延迟也有）。
+   *
+   * 一旦门禁改为「比对名字」，这类问题整类消失：`checking` 降级成纯 UI spinner，
+   * 它卡住（探测抛异常）最多让转圈一直转，不会再让按钮永久灰。
+   *
+   * `branch.trim()` 为空时与 `ready.check.branch` 必然不相等（后者必非空），空名字自然不可提交。
+   */
+  const nameMatchesProbe = !!ready && branch.trim() === ready.check.branch
+  const canSubmit = nameMatchesProbe && !busy
 
   const submit = useCallback(async (): Promise<void> => {
     if (!ready || busy) return
     const { check } = ready
     /* 名字与探测结果不一致 → 这次探测是旧名字的，`path` 也是按旧名字算的，
        直接建会建出旧名字（R3 finding W7-R3-01 的根因）。
-       这是**第二道防线**：正常路径下不会走到这里（改名会立刻 `setChecking(true)`，
-       按钮在探测回来前是灰的）。但实测把那一行挪回防抖 timer 里时，界面上一切正常、
-       按钮亮着，只有这里能拦住「显示新名字、实际建旧名字」——所以留着，
-       并用 P4 的反向验证钉住它（还原那行后这条会红）。 */
+       正常路径下走不到这里（`canSubmit` 已经要求名字与探测结果相等），
+       留住它是为了**任何一个**绕过门禁的入口都不会建错名字：键盘 Enter、
+       失败态里的可点替代、以及将来新加的入口，都不必各自记得再比一次。
+       这也是 P4 反向验证钉住的那一条（还原「改名即置真」后它会红）。 */
     const wanted = branch.trim()
     if (wanted !== check.branch) {
+      /*
+       * 补探测期间必须 `busy`，**不只是** `checking`。
+       *
+       * 为什么（R4-02）：只置 `checking` 时输入框仍可编辑，而补探测完成后代码不回查
+       * 「名字有没有在这段时间又被改过」，直接拿补探测那次的结果去 create。
+       * 实测：输入 `name-alpha` → `name-beta` →（点后 120ms）`name-gamma`，
+       * 最终建出 `name-beta` —— 与用户眼前的名字不是同一个。
+       *
+       * 置 `busy` 让输入框与主按钮一起禁用，把这段时间的编辑口彻底关上；
+       * 下面那句回查是第二重保险（禁用有边界情况：组合输入、脚本、未来放宽禁用时）。
+       */
+      setBusy(true)
       setChecking(true)
-      const r = await probe(wanted).finally(() => setChecking(false))
-      /* 补探测失败：原因已经显示出来了，不要再往下走 create。 */
-      if (!r.ok || !readyRef.current) return
+      /*
+       * `try/finally` 而不是只挂 `.finally`：`probe` 内部是 IPC，主进程没兜住异常时
+       * 渲染层会拿到 rejected promise。只挂 `.finally` 的话 `checking` 会回 false，
+       * 但异常继续往上抛、`setBusy(false)` 那行不执行——`busy` 卡在 true，
+       * 浮层里除「取消」外全灰。这正是 R4-03 在名字路径上的同一个形态，
+       * 只是换到了这里：**任何**置真之后必须有一条无条件释放的路径。
+       *
+       * 异常本身不吞：`probe` 抛出来说明主进程链路断了，让它在控制台可见，
+       * 界面侧同时用 `fail` 给一句「检查失败」，不让用户看到「转圈然后什么都不发生」。
+       */
+      let r: { ok: boolean; reason?: string; suggestion?: string }
+      try {
+        r = await probe(wanted)
+      } catch (e) {
+        console.error('[NewWorktreePicker] 补探测失败', e)
+        setChecking(false)
+        setBusy(false)
+        setFail({ reason: 'error', message: t('cf.wtpick.reason.error') })
+        return
+      }
+      setChecking(false)
+      if (!r.ok || !readyRef.current) {
+        setBusy(false)
+        return
+      }
+      /* 补探测完成后回查：用户在等待期间可能又改了名（见上）。改名就放弃这次提交，
+         让改名路径自己重新探测，用户再点一次按钮。 */
+      if (branchRef.current.trim() !== wanted) {
+        setBusy(false)
+        return
+      }
     }
     const fresh = readyRef.current
-    if (!fresh) return
+    if (!fresh) {
+      setBusy(false)
+      return
+    }
     const target = fresh.check
+    /*
+     * 真建这一段自己也要 `busy`：上面补探测那一支已经置过，这里再置一次是幂等的
+     * （同名布尔），不需要区分「谁置的」——两段都保证「一进到这里就禁用」，
+     * 而不是让第二段依赖第一段有没有跑过。
+     */
     setBusy(true)
     setFail(null)
     const res = await window.deva.worktree.create({
@@ -638,25 +715,39 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
             onChange={(e) => {
               const v = e.target.value
               setBranch(v)
-              /* 名字一改就把按钮按住（`checking` 立刻为 true，不等 350ms 防抖）。
-                 为什么必须立刻：`submit` 用的是 `ready.check.branch`，而它要等一次 precheck
-                 才会更新。若这 350ms + IPC 期间按钮亮着，用户打字后立刻回车/点按钮
-                 （实测每字符约 40ms，敲完到回车远小于 350ms），建出来的还是**旧名字**。
-                 R3 finding W7-R3-01 就是这么来的。 */
+              /* 按钮在下一帧就会因 `nameMatchesProbe` 为 false 而变灰，**不靠 `checking`**。
+                 `checking` 只负责转圈：名字一变就让它立刻为 true，这样用户能马上看到
+                 「正在核对」，而不是先静默 350ms 再转。它不再参与门禁（见 `nameMatchesProbe`
+                 的注释），所以这里置早置晚都不会让按钮提前亮或永久灰。 */
               const name = v.trim()
               if (!name) {
+                /* 名字清空：不需要转圈，而且空名字本身就不满足 `nameMatchesProbe`
+                   （空串必不等于 `ready.check.branch`），按钮自然灰。 */
                 setChecking(false)
                 return
               }
               setChecking(true)
               if (nameTimerRef.current) clearTimeout(nameTimerRef.current)
               nameTimerRef.current = setTimeout(() => {
+                /* 只用来丢弃过期结果（避免旧探测把新状态覆盖回去）。
+                   **不再靠它控制门禁**：`checking` 已不参与 `canSubmit`（见那里的注释），
+                   所以两个方向各自推进 seq 都不会让按钮提前变亮或永久变灰。 */
                 const seq = ++seqRef.current
                 void (async () => {
-                  /* 传名字而不是让 `probe` 读 `branchRef`：`setBranch` 还没落地，ref 是旧值。 */
-                  await probe(name)
-                  if (seq !== seqRef.current) return
-                  setChecking(false)
+                  try {
+                    /* 传名字而不是让 `probe` 读 `branchRef`：`setBranch` 还没落地，ref 是旧值。 */
+                    await probe(name)
+                  } catch (e) {
+                    /* R4-03：这一支原先没有 `catch`/`finally`。`probe` 内部是 IPC，
+                       主进程没兜住时渲染层拿到 rejected promise，于是 `checking` 永久为 true
+                       （旧实现里等于按钮永久灰、`fail` 还是 null，用户没有任何提示）。
+                       现在 `checking` 不参与门禁，卡住也不会灰按钮；这里再把它放平、
+                       并把「检查失败」显式说出来，免得用户只看到一次失败的转圈。 */
+                    console.error('[NewWorktreePicker] 改名探测失败', e)
+                    if (seq === seqRef.current) setFail({ reason: 'error', message: t('cf.wtpick.reason.error') })
+                  } finally {
+                    if (seq === seqRef.current) setChecking(false)
+                  }
                 })()
               }, 350)
             }}
