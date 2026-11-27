@@ -48,57 +48,67 @@ export const forkZhCN = {
       failureCountCapped: '共 {total} 条，显示前 {shown} 条',
       failureExpand: '展开看全部 {n} 条',
       failureCollapse: '收起，只看前几条',
-      failureHint: '这些条目没有被写入。记忆类失败通常是总量或条数已达上限——删掉几条不再需要的记忆后重新导入即可补齐。',
+      failureHint: '这些条目没有被写入。记忆类失败通常是总量或条数已达上限，删掉几条不再需要的记忆后重新导入即可补齐。',
       reason: {
-        budget: '记忆总量已达上限，拒写',
-        full: '记忆条数已达上限，拒写',
-        tooLong: '单条记忆超长，拒写',
+        /*
+         * 改写口径（2026-11-27，按原版 23 条失败文案的实测分布定）：
+         * - 每条 ≤40 字、一句话一件事；32 条实测中位 29 字（改写前 34，原版 21）
+         * - **不重复对象列**：界面是三列「步骤 · 对象 · 原因」，哪个文件由对象列说，
+         *   原因列再写文件名就是同一件事说两遍（这也是老 `sourceSecretsCorrupt` 的病）
+         * - **给用户能做的动作**，并说清在哪做；确实没有可做动作时只陈述事实
+         * - **禁无条件的「请稍后重试」**：原版 22 条里 0 次。要说重试就说清等什么
+         * - **原因列要独立成句**：对象列对无具体对象的失败显示 `—`，
+         *   所以首句必须自带主语（「密钥文件无法读取」），不能裸起谓语
+         * - **失败谓语统一用「无法 + 动词」**：不用「解析」这类实现词，
+         *   也不用「……不了 / 读不出来」这类口语。原版正例见
+         *   `messages.ts:213` `importErrGeneric`「无法读取该文件…」
+         *   （实测：48 条 min 10 / 中位 24 / max 38，import 32 条中位 29）
+         */
+        budget: '记忆总量已达上限，删掉几条旧记忆再导入',
+        full: '记忆条数已达上限，删掉几条旧记忆再导入',
+        tooLong: '单条记忆超过长度上限，精简后再导入',
         missingRoot: '这个项目没有记录路径，无法确定归属，已跳过',
-        importedProviderMissing:
-          '导入的服务商没有留在配置里，可能被其他写入覆盖了，请重新导入一次补上',
-        configWriteFailed: '配置写盘失败，权限或磁盘异常',
+        importedProviderMissing: '配置里找不到刚导入的服务商，重新导入一次就能补上',
+        configWriteFailed: '配置没能写入（权限或磁盘已满）',
         // 目标 config.json 在但读不出来（半截 JSON / 被占用）。此刻写回等于用空配置覆盖用户的原有配置。
-        targetConfigUnreadable: '本应用的 config.json 读不出来，为免覆盖原有配置，本次服务商一个都没有导入',
-        linkFailed: '建立链接失败，可能缺少权限',
+        targetConfigUnreadable: '本应用的配置无法读取，为免覆盖原有配置，服务商一个都没导入',
+        linkFailed: '没能建立链接（权限不足）',
         // 写目标失败（mkdir / 复制 / 建链接）。原始 Node 错误串（含本机绝对路径）只进后台日志，不进界面。
-        targetWriteFailed: '写入目标位置失败（权限、磁盘或路径异常），这一项没有导入',
-        noEncryption: '这台机器无法保存密钥，需要手动重填',
+        targetWriteFailed: '没能写入目标位置（权限不足、磁盘已满或路径有问题）',
+        noEncryption: '这台机器无法保存密钥，去「设置 › 模型」手动重填',
         targetBlocked: '目标位置被同名文件夹或文件占住，没有写入',
-        targetUnreadable: '目标位置有个同名条目读不出来（可能被其他程序占用），没有覆盖它',
-        copyTruncated: '文件复制不完整（写入被中断），已丢弃半截副本，请重新导入一次',
-        sourceSecretsCorrupt: '原版密钥文件内容损坏、解析不了，密钥一个都没导入，请检查该文件',
-        sourceSecretsUnreadable: '原版密钥文件读不出来（可能被其他程序占用），密钥一个都没导入，请稍后重试',
-        sourceMcpUnreadable: '原版 MCP 配置文件读不出来（可能被其他程序占用），MCP 服务一个都没导入，请稍后重试',
-        sourceMcpCorrupt: '原版 MCP 配置文件内容损坏、解析不了，MCP 服务一个都没导入，请检查 mcp.json',
-        sourceMcpEnabledUnknown: 'MCP 服务已导入，但原版配置读不出来，无法得知它原本是开还是关——请到 MCP 页面按需打开',
-        mcpWriteFailed: 'MCP 配置没能写入本地文件（权限或磁盘异常），重启后这条配置会丢失',
-        mcpUnsafeId: '原版这个 MCP 服务的 id 不能用作配置键（含冒号或分隔符），没有导入。请在原版里改个名字后重导',
-        sourceConfigUnreadable: '原版配置文件读不出来（可能被占用），服务商一个都没能导入，请稍后重试',
-        sourceConfigCorrupt: '原版配置文件内容损坏、解析不了，服务商一个都没能导入，请检查 config.json',
-        sourceMemoryUnreadable: '原版记忆文件读不出来（可能被占用），这个范围下的记忆没有导入，请稍后重试',
-        sourceMemoryCorrupt: '原版记忆文件内容损坏、解析不了，这个范围下的记忆没有导入，请检查 memory.json',
-        sourceDirUnreadable: '原版这个目录读不出来，里面的数据一个都没有导入。请检查权限，或关掉占用它的程序后重新导入',
-        sourceFileUnreadable: '原版这个文件读不出来（可能被占用），这一条没有导入。请稍后重新导入一次',
-        sourceNotAFile: '原版这个位置不是普通文件（可能是同名文件夹占了位置），这一条搬不了。请检查原版数据',
-        secretsWriteFailed: '密钥没能写入本地密钥文件（权限或磁盘异常）',
-        secretsStoreUnreadable:
-          '本地密钥文件本身读不出来（内容损坏或被占用），为避免覆盖掉里面的其它密钥，这次一条都没写。请检查 secrets.json',
+        targetUnreadable: '目标位置有同名条目无法读取（可能被其他程序占用），没有覆盖',
+        copyTruncated: '文件复制不完整，半截副本已丢弃，重新导入一次',
+        sourceSecretsCorrupt: '密钥文件无法读取，一个都没导入。去「设置 › 模型」把密钥重填一遍',
+        sourceSecretsUnreadable: '密钥文件可能被其他程序占用，一个都没导入。关掉占用它的程序后重新导入',
+        sourceMcpUnreadable: 'MCP 配置文件可能被占用，服务一个都没导入。关掉占用它的程序后重新导入',
+        sourceMcpCorrupt: 'MCP 配置文件无法读取，服务都没导入。修好原版配置后再导一次',
+        sourceMcpEnabledUnknown: '服务已导入，但读不出它原本是开还是关，去「设置 › 扩展」按需打开',
+        mcpWriteFailed: '没能写入本地 MCP 配置（权限或磁盘已满），重启后这条会丢失',
+        mcpUnsafeId: 'id 含冒号或分隔符，不能用作配置键。在原版 Deva 里改个名字后重导',
+        sourceConfigUnreadable: '配置文件可能被占用，服务商一个都没导入。关掉可能占用它的程序后重新导入',
+        sourceConfigCorrupt: '配置文件无法读取，服务商一个都没导入。去「设置 › 模型」重新添加',
+        sourceMemoryUnreadable: '记忆文件可能被占用，这个范围没导入。关掉可能占用它的程序后重新导入',
+        sourceMemoryCorrupt: '记忆文件无法读取，这个范围没导入。修好原版记忆后再导一次',
+        sourceDirUnreadable: '目录没能读取，里面的数据一个都没导入。检查权限，或关掉占用程序后重新导入',
+        sourceFileUnreadable: '文件可能被占用，这一条没有导入。关掉占用它的程序后重新导入',
+        sourceNotAFile: '同名文件夹占了位置，这一条无法导入。先去原版 Deva 里处理它',
+        secretsWriteFailed: '密钥没能写入本地密钥文件（权限或磁盘已满）',
+        secretsStoreUnreadable: '本地密钥文件无法读取（内容损坏或被占用）。为免覆盖其他密钥，这次一条都没写',
         avatarCopyFailed: '角色头像没能复制，角色本身已导入，可以使用',
         // 会话这一轮还在进行、历史被锁定：说明「不是失败、稍后会补」，并给出下一步。
-        sessionHistoryLocked:
-          '这轮对话还在进行，历史暂时锁定，这次没有导入——数据没有丢，聊完再重新导入一次就会补上',
+        sessionHistoryLocked: '这轮对话还在进行，历史暂时锁定。聊完再导入一次就会补上，数据没丢',
         // 附件没准备好：主档先不发布，避免带进来一个打不开附件的会话。
-        sessionMediaMissing:
-          '这条会话的附件（图片、PDF 等）还没准备好，为避免导入后打不开附件，这条会话这次没有导入。请确认原版数据目录里的附件是否完整，或等附件导完后重新导入一次'
+        sessionMediaMissing: '附件还没准备好，为避免导入后打不开，这条会话这次没有导入。等附件导完再导一次'
       },
       // 密钥行的附加说明（见 ImportPane 的 secretsRow）。{n} 是条数。
       secretNote: {
-        noEncryption: '这台机器存不了密钥，请手动重填 {n} 个',
+        noEncryption: '这台机器无法保存密钥，请手动重填 {n} 个',
         invalid: '{n} 个密钥在源里是空值或坏值',
         skipped: '{n} 个已存在，保留本地',
         ignored: '{n} 个不适用，已忽略',
         failed: '{n} 个没能写入',
-        rekeyed: '其中 {n} 条之前用不了，这次修好了'
+        rekeyed: '其中 {n} 条之前无法使用，这次修好了'
       },
       // 由外部插件托管、因此没有导入的项。{n} 是条数。与「已存在，跳过」严格分开说。
       // 单复数分开写，英文不能出现「1 belong to a plugin」。
@@ -122,7 +132,7 @@ export const forkZhCN = {
       // 「N 条密钥需要重新填写」：面板级警告，不是失败。{n} 是条数。
       unrecoverable: {
         title: '{n} 条密钥需要重新填写',
-        hint: '这几条是原版加密的，本应用读不出来。去「设置 › 模型」把对应的密钥重新填一遍就能用；别的都已导入，不用重来。',
+        hint: '这几条是原版加密的，本应用无法读取。去「设置 › 模型」把对应的密钥重新填一遍就能用；别的都已导入，不用重来。',
         more: '还有 {n} 条',
         goSettings: '去设置 › 模型重填'
       },
@@ -215,12 +225,12 @@ export const forkZhCN = {
       restoreDowngraded: '以下 {n} 项原本指向外部目录，但外部目录已不在了，还原成了独立副本（不再与外部仓库联动）：{list}',
       restoreUnrecovered: '以下 {n} 项内容没有恢复：它们原本指向外部目录，而外部目录和备份包里都没有内容，只剩空目录。请重新挂载，或手动把内容拷回：{list}',
       restoreIncomplete: '以下 {n} 项只恢复了一部分，能用但缺了内容（括号里是「缺几个/共几个」）：{list}',
-      restoreIncompleteTruncated: '注意：上面这些缺失中有的是导出时就截断了，不是包坏了 —— {why}。重新导出一次并挑重点目录，可以补回来。',
+      restoreIncompleteTruncated: '注意：上面这些缺失中有的是导出时就截断了，不是包坏了。{why}。重新导出一次并挑重点目录，可以补回来。',
       restoreDirsFailed: '以下 {n} 个空目录没能建回来（常见原因是同名的文件占了位置）：{list}',
       truncatedTooBig: '导出时这些目录超过了体积上限',
       truncatedTooMany: '导出时这些目录的文件数超过了条数上限',
-      truncatedUnreadable: '导出时这些目录读不出来（多半是权限问题）',
-      restoreCorruptSecrets: '原来的密钥库读不出来（文件已损坏），没有覆盖它，而是改名保留在：{path}。可以从这里抢救，或删掉它让应用重新生成一份。',
+      truncatedUnreadable: '导出时这些目录无法读取（多半是权限问题）',
+      restoreCorruptSecrets: '原来的密钥库无法读取（文件已损坏），没有覆盖它，而是改名保留在：{path}。可以从这里抢救，或删掉它让应用重新生成一份。',
       restoreConfigStale: '配置重读失败（{msg}），界面上看到的可能还是旧配置。重启应用可让它生效。'
     },
     wt: {
@@ -242,7 +252,7 @@ export const forkZhCN = {
       refresh: '刷新',
       empty: '还没有独立工作区。在新建会话时选「独立工作区」即可创建。',
       loadFailed: '读取工作区列表失败：{msg}',
-      storeUnreadable: '工作区记录文件读不出来，下面显示的不是全部工作区。可以在设置里重试，或检查 ~/.deva 下的记录文件。',
+      storeUnreadable: '工作区记录文件无法读取，下面显示的不是全部工作区。可以在设置里重试，或检查 ~/.deva 下的记录文件。',
       notWired: '这个操作还没接通',
       detached: '分离头指针',
       unmanagedTitle: 'git 里登记、但不是 Deva 建的',
@@ -346,7 +356,7 @@ export const forkZhCN = {
           sourceMissing: '工作区目录已不存在，这一项无法检查。',
           notCheckedOut: '分支 {branch} 当前没有被任何工作区检出，无法合并。请先在一个目录里检出它。',
           overlap: '有 {n} 个文件在目标目录有未提交改动，合并会覆盖它们。',
-          unknown: '这一项没法判断（{path} 读不出来）。'
+          unknown: '这一项无法判断（{path} 无法读取）。'
         },
         targetNotSet: '还没有合并目标。选一个本地分支作为目标。',
         pickTarget: '选择目标分支',
@@ -381,6 +391,38 @@ export const forkZhCN = {
         reveal: '在文件管理器打开'
       },
       reveal: '在文件管理器打开'
+    },
+    /*
+     * 「＋ 新工作区」起点选择器（redesign/NewWorktreePicker.tsx）的失败原因。
+     *
+     * 原先放在 messages.ts，2026-11-27 搬到这里：fork.ts 自述「二开词条只放这里」，
+     * 留在 messages.ts 等于每轮合并上游都在同一个大文件里解冲突（这批键是二开才有的）。
+     * 渲染侧用 `` `cf.wtpick.reason.${res.reason}` `` 动态拼键，搬动不涉及改代码。
+     *
+     * 口径同 settings.import.reason：一句话一件事、说明下一步在哪做，不写「请稍后重试」。
+     * 这批本来就短，补动作时不许膨胀（16 条改写前中位 14 字，改写后 19 字）。
+     */
+    wtpick: {
+      reason: {
+        'not-a-repo': '这个目录不是 git 仓库，换一个仓库目录。',
+        'bad-base': '起点无效，换一个分支或提交。',
+        'bad-branch': '起点不能用作分支名，换一个。',
+        'branch-exists': '这个分支名已存在，改个名字。',
+        'path-exists': '这个目录已存在，不会覆盖或删除它。请换一个路径。',
+        'path-too-long': '路径太长，超过上限 180 字符，换个短一点的。',
+        'path-inside-repo': '工作区不能放在仓库里面，换一个位置。',
+        'path-outside-root': '工作区必须建在当前根目录内，可在「设置 › 工作区」改根目录。',
+        'slug-collision': '这个名称和已有工作区冲突，换一个。',
+        'no-git': '没找到 git，请先安装。',
+        error: '检查没能完成，再试一次。',
+        /* create 自己产生的五个码（不是 precheck 透传的）。
+           不补就会让用户看到 `mkdir-failed` 这样的英文码——`createMessage` 在缺词条时回落成原始码。 */
+        'needs-confirm': '这个操作需要先确认。',
+        'record-write-failed': '工作区建好了，但记录没写上。刷新列表后重试一次。',
+        'mkdir-failed': '无法创建目录，请检查磁盘空间和写入权限。',
+        'add-failed': 'git 没能建出工作区，可能磁盘满或权限不够。',
+        'verify-failed': '建完了但校验不通过，已尝试清理。看「设置 › 工作区」确认状态。'
+      }
     },
     /*
      * 成员回传卡（W4，features/chat/MemberReportCard.tsx）。
@@ -445,68 +487,63 @@ export const forkEn = {
       failureExpand: 'Show all {n}',
       failureCollapse: 'Collapse to the first few',
       failureHint:
-        'These items were not written. Memory failures are usually quota limits — delete a few memories you no longer need and import again to pick them up.',
+        'These items were not written. Memory failures are usually quota limits; delete a few memories you no longer need and import again to pick them up.',
       reason: {
-        budget: 'Memory budget reached — not written',
-        full: 'Memory entry limit reached — not written',
-        tooLong: 'Memory entry too long — not written',
+        budget: 'Memory budget is full — delete a few old memories, then import',
+        full: 'Memory entry limit reached — delete a few old memories, then import',
+        tooLong: 'This memory entry is over the length limit — shorten it, then import',
         missingRoot: 'This project has no recorded path, so its memories were skipped',
-        importedProviderMissing:
-          'An imported provider is no longer in the config — something else likely overwrote it. Import again to restore it.',
-        configWriteFailed: 'Couldn’t write config — check permissions or disk space',
+        importedProviderMissing: 'The imported provider is missing from the config — import again to restore it',
+        configWriteFailed: 'Couldn’t write the config (permission denied or disk full)',
         targetConfigUnreadable:
-          'This app’s config.json can’t be read — no providers were imported so your existing config stays untouched',
-        linkFailed: 'Couldn’t create the link — permission likely denied',
-        targetWriteFailed: 'Couldn’t write to the destination (permissions, disk or path) — this item was not imported',
-        noEncryption: 'This machine can’t store keys — add them again by hand',
+          'This app’s config can’t be read — no providers were imported, so your existing config stays untouched',
+        linkFailed: 'Couldn’t create the link (permission denied)',
+        targetWriteFailed: 'Couldn’t write to the destination (permission denied, disk full, or a bad path)',
+        noEncryption: 'This machine can’t store keys — add them again in Settings > Models',
         targetBlocked: 'The destination is taken by a folder or file of the same name — nothing written',
         targetUnreadable:
-          'Something with that name is there but can’t be read (another app may have it open) — it was not overwritten',
-        copyTruncated: 'The copy came out incomplete (the write was interrupted); the partial file was discarded — import again',
+          'Something with that name can’t be read (another app may have it open) — it was not overwritten',
+        copyTruncated: 'The copy came out incomplete; the partial file was discarded — import again',
         sourceSecretsCorrupt:
-          'The upstream secrets file is corrupt and couldn’t be parsed — no keys were imported. Check the file',
+          'The secrets file couldn’t be read, so no keys were imported. Add the keys again in Settings > Models',
         sourceSecretsUnreadable:
-          'The upstream secrets file can’t be read (it may be in use) — no keys were imported. Try again later',
+          'The secrets file may be in use by another app, so no keys were imported. Close whatever is using it, then import again',
         sourceMcpUnreadable:
-          'The upstream MCP config can’t be read (it may be in use) — no MCP servers were imported. Try again later',
+          'The MCP config may be in use by another app, so no servers were imported. Close whatever is using it, then import again',
         sourceMcpCorrupt:
-          'The upstream MCP config is corrupt and couldn’t be parsed — no MCP servers were imported. Check mcp.json',
+          'The MCP config couldn’t be read, so no servers were imported. Fix the upstream config, then import again',
         sourceMcpEnabledUnknown:
-          'The MCP server was imported, but the upstream config can’t be read, so whether it was on is unknown — enable it on the MCP page if you need it',
-        mcpWriteFailed:
-          'The MCP config couldn’t be written to disk (permissions or disk full) — this entry will be lost after a restart',
-        mcpUnsafeId:
-          'This MCP server’s id can’t be used as a config key (it contains a colon or separator), so it wasn’t imported. Rename it upstream and import again',
+          'Imported, but whether it was on can’t be read. Enable it under Settings › Extensions if you need it',
+        mcpWriteFailed: 'Couldn’t write the local MCP config (permission denied or disk full); this entry is lost after a restart',
+        mcpUnsafeId: 'Its id contains a colon or separator, so it can’t be a config key. Rename it in the upstream Deva, then import',
         sourceConfigUnreadable:
-          'The upstream config file can’t be read (it may be in use) — no providers were imported. Try again later',
+          'The config file may be in use, so no providers were imported. Close whatever may be using it, then import again',
         sourceConfigCorrupt:
-          'The upstream config file is corrupt and couldn’t be parsed — no providers were imported. Check config.json',
+          'The config file couldn’t be read, so no providers were imported. Add them again in Settings > Models',
         sourceMemoryUnreadable:
-          'The upstream memory file can’t be read (it may be in use) — memories in this scope were not imported. Try again later',
+          'The memory file may be in use, so this scope was not imported. Close whatever may be using it, then import again',
         sourceMemoryCorrupt:
-          'The upstream memory file is corrupt and couldn’t be parsed — memories in this scope were not imported. Check memory.json',
+          'The memory file couldn’t be read, so this scope was not imported. Fix the upstream memories, then import again',
         sourceDirUnreadable:
-          'This upstream folder can’t be read, so none of its data was imported. Check permissions or close the app using it, then import again',
-        sourceFileUnreadable:
-          'This upstream file can’t be read (it may be in use) — this item was not imported. Try importing again later',
-        sourceNotAFile:
-          'This upstream entry is not a regular file (a folder with the same name may be in the way) — it can’t be imported. Check the upstream data',
-        secretsWriteFailed: 'The key couldn’t be written to the local secrets file — check permissions or disk space',
+          'The folder couldn’t be read, so none of its data was imported. Check permissions, or close the app using it, then import again',
+        sourceFileUnreadable: 'The file may be in use, so this item was not imported. Close whatever is using it, then import again',
+        sourceNotAFile: 'A folder of the same name is in the way, so this item cannot be imported. Deal with it in the upstream Deva first',
+        secretsWriteFailed: 'The key couldn’t be written to the local secrets file (permission denied or disk full)',
         secretsStoreUnreadable:
-          'The local secrets file itself can’t be read (corrupted or in use). Nothing was written so the other keys inside are not overwritten — check secrets.json',
+          'The local secrets file can’t be read (corrupted or in use). Nothing was written, so the other keys inside stay intact',
         avatarCopyFailed: 'The avatar couldn’t be copied — the persona itself was imported and is usable',
         sessionHistoryLocked:
-          'This conversation is still running, so its history is locked and nothing was imported this time. No data was lost — import again after that turn finishes and it will be picked up',
+          'This conversation is still running, so its history is locked. Import again after the turn finishes and it will be picked up; no data was lost',
         sessionMediaMissing:
-          'The attachments for this conversation (images, PDFs) aren’t ready yet. It was left out this time so you don’t end up with a conversation whose attachments can’t be opened. Check that the attachments exist upstream, or import again once they finish'
+          'The attachments aren’t ready yet. This conversation was left out so it wouldn’t end up with attachments that can’t be opened; import again once they finish'
       },
       secretNote: {
-        noEncryption: 'This machine can’t store keys — {n} to add by hand',
+        noEncryption: 'This machine cannot save keys — {n} to add by hand',
         invalid: '{n} keys were empty or corrupt in the source',
         skipped: '{n} already present, kept yours',
         ignored: '{n} not applicable, ignored',
         failed: '{n} couldn’t be written',
-        rekeyed: '{n} of them were unusable before and are fixed now'
+        rekeyed: '{n} of them could not be used before and work now'
       },
       pluginManagedN: '{n} managed by a plugin, not imported',
       pluginManagedNOne: '1 managed by a plugin, not imported',
@@ -525,7 +562,7 @@ export const forkEn = {
       },
       unrecoverable: {
         title: '{n} keys need to be entered again',
-        hint: 'These were encrypted by the original app and can’t be read here. Add the matching keys again under Settings › Models and they will work — everything else was imported, no need to start over.',
+        hint: 'These were encrypted by the original app and cannot be read here. Add the matching keys again under Settings › Models and they will work — everything else was imported, no need to start over.',
         more: '{n} more',
         goSettings: 'Go to Settings › Models'
       },
@@ -610,7 +647,7 @@ export const forkEn = {
       restoreDowngraded: '{n} items pointed at external folders that no longer exist and were restored as independent copies (no longer linked to the outside repo): {list}',
       restoreUnrecovered: '{n} items were NOT restored: they pointed at external folders, and neither the folder nor the bundle had their content, so only empty folders remain. Re-mount them or copy the content back by hand: {list}',
       restoreIncomplete: '{n} items were only partially restored; they work but are missing content (each entry shows "missing/total"): {list}',
-      restoreIncompleteTruncated: 'Note: some of those gaps were already there at export time rather than caused by a damaged bundle — {why}. Exporting again and picking the important folders can fill them in.',
+      restoreIncompleteTruncated: 'Note: some of those gaps were already there at export time rather than caused by a damaged bundle. {why}. Exporting again and picking the important folders can fill them in.',
       restoreDirsFailed: '{n} empty folders could not be recreated (usually because a file with the same name is in the way): {list}',
       truncatedTooBig: 'those folders exceeded the size limit during export',
       truncatedTooMany: 'those folders exceeded the file-count limit during export',
@@ -766,6 +803,35 @@ export const forkEn = {
         reveal: 'Show in file manager'
       },
       reveal: 'Show in file manager'
+    },
+    /*
+     * Failure reasons for the "New workspace" start-point picker (redesign/NewWorktreePicker.tsx).
+     * Moved here from messages.ts on 2026-11-27 — fork.ts is where fork-only strings belong,
+     * and leaving them in messages.ts means resolving conflicts in the same big file on every
+     * upstream merge. The renderer builds the key dynamically (`cf.wtpick.reason.${reason}`),
+     * so moving them needs no code change.
+     */
+    wtpick: {
+      reason: {
+        'not-a-repo': 'This folder is not a git repository. Pick a folder that is.',
+        'bad-base': 'That start point is invalid; pick another branch or commit.',
+        'bad-branch': 'That start point cannot be used as a branch name. Pick another.',
+        'branch-exists': 'That branch name already exists. Pick another.',
+        'path-exists': 'That folder already exists; it will not be overwritten or deleted. Pick another path.',
+        'path-too-long': 'Path too long, over the 180 character limit. Use a shorter one.',
+        'path-inside-repo': 'A worktree cannot live inside the repository. Pick another location.',
+        'path-outside-root': 'A worktree must live inside the current worktree root. Change it in Settings > Workspace.',
+        'slug-collision': 'That name clashes with an existing worktree. Pick another.',
+        'no-git': 'git was not found; install it first.',
+        error: 'The check could not finish. Try again.',
+        /* The five codes `create` raises itself (precheck codes are passed through above).
+           Without these the UI falls back to the raw code, e.g. `mkdir-failed`. */
+        'needs-confirm': 'This action needs confirmation first.',
+        'record-write-failed': 'The worktree was created but the record was not written. Refresh the list, then retry.',
+        'mkdir-failed': 'Could not create the folder; check disk space and write permission.',
+        'add-failed': 'git could not create the worktree, possibly due to disk space or permission.',
+        'verify-failed': 'It was created but failed verification and cleanup was attempted. Check its state in Settings > Workspace.'
+      }
     },
     /* Member handoff report card (W4, features/chat/MemberReportCard.tsx). */
     hf: {

@@ -1653,27 +1653,11 @@ const zhCN: MessageTree = {
       fixBranch: '改用 {name}',
       dirty: '主目录有 {n} 个未提交文件，新工作区不会包含这些改动。',
       dirtySub: '它们会原样留在主目录，也不会被 stash 或提交。',
-      many: '已有 {n} 个独立工作区，每个含一份依赖（约 15-25MB）。',
-      reason: {
-        'not-a-repo': '这个目录不是 git 仓库。',
-        'bad-base': '起点无效，换一个分支或提交。',
-        'bad-branch': '起点不能用作分支名，换一个。',
-        'branch-exists': '这个分支名已存在。',
-        'path-exists': '这个目录已存在，不会覆盖或删除它。请换一个路径。',
-        'path-too-long': '路径太长，超过上限 180 字符。',
-        'path-inside-repo': '工作区不能放在仓库里面。',
-        'path-outside-root': '工作区必须建在当前 worktree 根目录内。可以在「设置 → 工作区」里改根目录。',
-        'slug-collision': '这个名称和已有工作区冲突，换一个。',
-        'no-git': '没找到 git，请先安装。',
-        error: '检查失败，稍后再试。',
-        /* create 自己产生的五个码（不是 precheck 透传的）。
-           不补就会让用户看到 `mkdir-failed` 这样的英文码——`createMessage` 在缺词条时回落成原始码。 */
-        'needs-confirm': '这个操作需要先确认。',
-        'record-write-failed': '工作区建好了，但记录没写上。刷新列表看看，或重试一次。',
-        'mkdir-failed': '建不了目录，检查磁盘空间和写入权限。',
-        'add-failed': 'git 没能建出工作区，可能磁盘满或权限不够。',
-        'verify-failed': '建完了但校验不通过，已尝试清理。看「设置 → 工作区」确认状态。'
-      }
+      many: '已有 {n} 个独立工作区，每个含一份依赖（约 15-25MB）。'
+      /*
+       * 原先这里的 `reason` 已搬到 fork.ts 的 `cf.wtpick.reason`（二开词条只放 fork.ts）。
+       * 渲染侧按 `cf.wtpick.reason.xxx` 取键，mergeFork 深合并后从 fork 子树取值。
+       */
     }
   },
   // 内置浏览器：「Deva 浏览器」窗口的外框与主窗口输入框上方的胶囊
@@ -3320,27 +3304,11 @@ const en: MessageTree = {
       fixBranch: 'Use {name}',
       dirty: 'The main folder has {n} uncommitted files; the new worktree will not include them.',
       dirtySub: 'They stay in the main folder untouched, not stashed and not committed.',
-      many: 'You already have {n} worktrees, each with its own dependencies (about 15-25MB).',
-      reason: {
-        'not-a-repo': 'This folder is not a git repository.',
-        'bad-base': 'That start point is invalid; pick another branch or commit.',
-        'bad-branch': 'That start point cannot be used as a branch name.',
-        'branch-exists': 'That branch name already exists.',
-        'path-exists': 'That folder already exists; it will not be overwritten or deleted. Pick another path.',
-        'path-too-long': 'Path too long, over the 180 character limit.',
-        'path-inside-repo': 'A worktree cannot live inside the repository.',
-        'path-outside-root': 'A worktree must live inside the current worktree root. Change it in Settings > Workspace.',
-        'slug-collision': 'That name clashes with an existing worktree.',
-        'no-git': 'git was not found; install it first.',
-        error: 'The check failed; try again later.',
-        /* The five codes `create` raises itself (precheck codes are passed through above).
-           Without these the UI falls back to the raw code, e.g. `mkdir-failed`. */
-        'needs-confirm': 'This action needs confirmation first.',
-        'record-write-failed': 'The worktree was created but the record was not written. Refresh the list or retry.',
-        'mkdir-failed': 'Could not create the folder; check disk space and write permission.',
-        'add-failed': 'git could not create the worktree, possibly due to disk space or permission.',
-        'verify-failed': 'Created but verification failed; cleanup was attempted. Check Settings > Workspace.'
-      }
+      many: 'You already have {n} worktrees, each with its own dependencies (about 15-25MB).'
+      /*
+       * `reason` moved to fork.ts under `cf.wtpick.reason` (fork-only strings live in fork.ts).
+       * The renderer asks for `cf.wtpick.reason.xxx`; mergeFork deep-merges it back in from the fork tree.
+       */
     }
   },
   browser: {
