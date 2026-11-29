@@ -448,6 +448,247 @@ export const forkZhCN = {
       decidedAlready: '这项已经拍过板了',
       decideFailed: '没找到这项交差，可能是对话已被改动',
       decideCompacting: '这段对话正在压缩，稍后再点'
+    },
+    /*
+     * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
+     * 列名与「谁负责」是本面自己的词，不复用 tasks.*（那是定时任务，语义不同）。
+     */
+    board: {
+      tab: '看板',
+      title: '看板',
+      subReq: '需求',
+      subBug: 'Bug',
+      /* 旧的四个互斥筛选项（全部/我负责的/我创建的/草稿）已被四个可叠加维度取代：
+         搜索 + 停滞 + 缺失 + 草稿。「我负责的 / 我创建的」按用户决定删除，
+         owner 也不再显示在卡面上，所以 filterMine / filterCreated / owner / unassigned
+         这几个键一并删掉——留着会让人以为还有那个功能。 */
+      filterDrafts: '草稿',
+      /* ── 搜索 ── */
+      searchPlaceholder: '搜索标题、评论、标签',
+      /* ── 停滞 ── */
+      filterStale: '停滞',
+      staleNone: '不限',
+      staleOver: '超 {n} 天',
+      /* 卡面记号：只写天数，不写「已停滞」——图标已经说了。 */
+      staleDays: '{n} 天',
+      staleTitle: '在这列已停留 {n} 天',
+      /* ── 缺失 ── */
+      filterMissing: '缺失',
+      missingNone: '不限',
+      missingNoReport: '未写报告',
+      colClarify: '待澄清',
+      colClarified: '澄清确认',
+      colPlanned: '方案确认',
+      colBuilding: '实现中',
+      /* 空列提示。所有列共用同一句——图标已经区分了列含义，文字再区分是啰嗦。
+         原值是单个「空」字，太简陋（用户反馈），改成一句完整短语。 */
+      emptyCol: '暂无卡片',
+      /* 窄条专用的 `emptyColNarrow` 已删：空列不再收窄，所有空列都写「暂无卡片」。 */
+      emptyBoard: '这张板上还没有卡',
+      /* 筛出 0 张时的空态。现在有三个可叠加的条件，点名「哪个筛选下没有」做不到
+         （「搜索含密钥 且 超 7 天 且 未写报告」没法写成一句话），所以只说「没有匹配的卡」
+         并给一条出路：清掉筛选。 */
+      emptyFilter: '没有匹配的卡',
+      emptyFilterHint: '清掉筛选就能看到这张板上的全部卡',
+      clearFilters: '清掉筛选',
+      newCard: '新建卡',
+      draftTag: '草稿',
+      draggedTag: '手工改列，未确认',
+      comments: '评论',
+      /* 新建卡弹窗里「负责人」输入框的占位符（原来错用了筛选用的 unassigned 键）。 */
+      ownerPlaceholder: '不填就是没人负责',
+      confirmDraft: '确认',
+      discardDraft: '丢弃',
+      /* 拖过列的卡（dragged: true）与草稿是两种不同的「未确认」：
+         - 草稿 = 这张卡还成不成立（成立才进流程，所以确认时前进一列）
+         - 拖过 = 这次改列算不算数（卡已经成立，确认只清标记，**不前进**）
+         两者按钮文案必须分开，否则用户会以为点「确认」都会把卡往下推。 */
+      confirmColumn: '确认留在此列',
+      columnConfirmed: '已确认留在本列',
+      /* 普通卡的往下流转。文案说清动作结果（推去下一列），不写成句子、不把状态写进按钮。 */
+      advance: '推进到{col}',
+      advanced: '已推进到{col}',
+      back: '返回看板',
+
+      /* ── 详情字段（用户八条决定新增） ── */
+      fieldPriority: '优先级',
+      fieldTags: '标签',
+      fieldDescription: '描述',
+      descriptionPlaceholder: '这张卡要做什么、为什么做',
+      tagPlaceholder: '加标签',
+      tagRemove: '删掉这个标签',
+      tagAdd: '标签',
+      attachReadFailed: '读不出这个文件，换一张试试',
+      detailSaveFailed: '无法保存，稍后再试',
+      /* ── 标题下方的属性行 ──
+         右栏已删，属性压成一行；这三个键（`propsTitle` / `propsHide` / `propsShow`）
+         随右栏一起删掉，不要留着没人用的文案。 */
+      fieldStatus: '状态',
+      /* 属性行的第四项「来源会话」的标签。**它和另外三项一样有标签小字**：
+         那一行是「标签 + 值」的平铺结构，只有这一项裸挂一个图标会破坏同构
+         （图标在 12px 下还会缩成一个「口」）。值是可点的会话名，见 `BoardCardProps.tsx`。 */
+      fieldSession: '来源',
+      /* 三档之外的「没定」态。写成可点的占位而不是「无」：暗示这里能点开选。 */
+      priUnset: '没定',
+      /* ── 描述区的富文本工具栏 ── */
+      rich: {
+        toolbar: '文字格式',
+        placeholder: '写点说明，支持 Markdown',
+        h1: '一级标题',
+        h2: '二级标题',
+        h3: '三级标题',
+        bold: '粗体',
+        italic: '斜体',
+        underline: '下划线',
+        strike: '删除线',
+        link: '链接',
+        quote: '引用',
+        inlineCode: '行内代码',
+        codeBlock: '代码块',
+        ul: '无序列表',
+        ol: '有序列表',
+        image: '贴图'
+      },
+      /* 来源会话。点一下跳到那个对话。 */
+      sessionOpen: '打开这个对话',
+      sessionJump: '预览态不跳转，真实环境会打开对话 {id}',
+      /** 评论报告缺段。原来的 `missingSection` 是产物与评论共用的，产物砍掉后按用途分开：
+          评论这条不带「产物」字样（它说的是一份评论报告）。 */
+      commentMissingSection: '这份评论缺一段：{name}',
+      commentPlaceholder: '按三段写：## 事实源读取、## 关键发现、## 待确认口径',
+      /* 提交评论是 CR 式评审意见，**不套三段模板**（见 `BoardCommitDetail.tsx` 里的注释），
+         所以不能复用 `commentPlaceholder`——那句话会让人以为写了三段才会被校验。 */
+      commitCommentPlaceholder: '对这次提交的意见，Ctrl+Enter 提交',
+      commentSubmit: '提交评论',
+      commentResolve: '标已解决',
+      commentResolved: '已解决',
+      commentBlocked: '还缺『{names}』，补上再提交',
+      commentEmpty: '先写点内容再提交',
+      commentWrite: '写评论',
+      cancel: '收起',
+      editHint: '点这里开始编辑',
+      noComments: '还没有评论',
+      commitBack: '返回卡详情',
+      commitFiles: '文件 ({n})',
+      commitNoFiles: '这个提交没有文件改动记录',
+      commitComments: '评论 ({n})',
+      commitsHead: '提交 ({n})',
+      commitAttachOne: '关联提交',
+      commitPlaceholder: '粘贴 commit sha 或前几位',
+      commitLookup: '解析',
+      commitAttach: '关联',
+      commitRemove: '取消关联',
+      /** 复制按钮的可读名：`title` 与 `aria-label` 共用（短 sha 只有 8 字符，静态分不出是复制）。 */
+      commitCopySha: '复制 {sha}',
+      commitNotFound: '找不到这次提交，确认 sha 与仓库是否正确',
+      commitBadSha: 'sha 只能用十六进制字符（0-9、a-f），至少 4 位',
+      commitSource: { manual: '手动', gitlog: '自动' },
+      timeJustNow: '刚刚',
+      timeMinutes: '{n} 分钟前',
+      timeHours: '{n} 小时前',
+      timeDays: '{n} 天前',
+      /* ── 停滞 / 最近活动（W4：两个数分开） ──
+         停滞只看「多久没换列」，最近活动看「最后一次任何写入」。卡面与详情页共用这几个键。 */
+      activityDays: '{n} 天没动',
+      activityTitle: '最近活动：{at}',
+      activityLabel: '最近活动：{at}',
+      activityTitleFull: '任何写入都算：评论、挂提交、改描述、换列',
+      commentAdded: '评论已提交',
+      /* ── 决策（W2） ── */
+      decisionSection: '决策',
+      decisionAdd: '加决策',
+      decisionConfirm: '确认',
+      decisionReject: '否掉',
+      decisionProposed: '待确认',
+      decisionSuperseded: '已失效',
+      decisionConclusionLabel: '结论',
+      decisionConclusionHint: '一句话说清定了什么',
+      decisionRejectedLabel: '否掉了',
+      decisionRejectedHint: '被否掉的方案（没有就留空）',
+      decisionReasonLabel: '理由',
+      decisionReasonHint: '为什么这样定，或者为什么否掉那条',
+      decisionReasonRequired: '理由不能空，空了这条决策就没有价值',
+      decisionRequired: '这一项不能空',
+      decisionScopeLabel: '涉及',
+      decisionScopeHint: '模块名或文件路径，用于按模块反查',
+      /** 字段名与值拼成一句可读名（读屏用）：**冒号走词条**，不在代码里写死标点。 */
+      decisionFieldValue: '{field}：{value}',
+      decisionSave: '存下',
+      decisionAdded: '决策已记录',
+      decisionSaveFailed: '无法记录这条决策',
+      decisionStatusFailed: '无法改这条决策的状态',
+      /** 权限黑名单拒绝（AI 试图做人的动作，或渲染层以人的身份调了不该调的）。 */
+      decisionForbidden: '这件事需要你本人来确认',
+      /* ── 决策层级（W3 退回建议按它分流） ── */
+      decisionStage: {
+        semantic: '语义',
+        scope: '范围',
+        detail: '细节'
+      },
+      decisionStageLabel: '这条决策属于哪一层',
+      decisionStageHint: {
+        semantic: '「做什么」变了：建议退回澄清确认',
+        scope: '「做多少」变了：建议退回方案确认',
+        detail: '实现细节变了：原地改，不回退'
+      },
+      decisionRestore: '恢复',
+      /* ── 退回建议（D10 / D11） ── */
+      rollbackSuggestion: '依据已失效，建议退回{target}',
+      rollbackAccept: '按建议退回',
+      rollbackDone: '已退回，依据已写进评论',
+      rollbackFailed: '没能退回这张卡',
+      rollbackEvidenceTitle: '依据已失效，按建议退回',
+      rollbackEvidenceRule: '规则：按变更性质分流——语义级退到澄清确认、范围级退到方案确认、实现细节不回退。这次从{from}退到{target}。',
+      rollbackEvidenceDecisions: '失效的决策：',
+      rollbackEvidenceItem: '- 「{conclusion}」（涉及 {scope}，{stage}级）',
+      rollbackEvidenceSource:
+        '原文依据（`.deva/art/article.md:128`）：「如果评论涉及需求语义或范围变更，会回到 requirements 或 plan 阶段重新确认，而不是在当前层面硬改」。',
+      confirmed: '已确认，卡片进入下一列',
+      confirmFailed: '无法确认这张卡，可能已被改动',
+      setColumnFailed: '无法移动这张卡，可能已被改动',
+      imageNoAlt: '正文配图',
+      addCardTitle: '标题',
+      addCardTitlePlaceholder: '一句话说清要做什么',
+      addCardKind: '类型',
+      addCardOwner: '负责人',
+      addCardDraft: '先建成草稿',
+      addCardSubmit: '创建',
+      addCardCancel: '取消',
+      commentsCount: '{n} 条评论',
+      /* 右栏标题的计数。总数和未解决数写在同一句里，不再让「评论」配两个不同的裸数字。
+         零评论时不显示数字（标题只留「评论」），否则「评论 0」会和空态文案叠在一起。 */
+      sideComments: '{total} 条评论，{open} 条未解决',
+      sideCommentsDone: '{total} 条评论，都已解决',
+
+      /* ── 结项屏 ── */
+      closeoutEntry: '结项',
+      closeoutTitle: '结项：写下这次的结论',
+      closeoutSubmit: '提交结项',
+      closeoutDone: '已结项，这张卡已从看板移出',
+      closeoutFailed: '无法结项，卡仍在看板上',
+      closeoutGroupKnowledge: '稳定知识',
+      closeoutGroupProcess: '流程改进',
+      closeoutStable1: '沉淀下来的事实',
+      closeoutStable1Hint: '这件事做完，以后可以当作前提的结论',
+      closeoutStable2: '沉淀下来的做法',
+      closeoutStable2Hint: '以后遇到同类情况照这样做的做法',
+      closeoutImprove1: '下次该照做的',
+      closeoutImprove1Hint: '这次哪些做法有效，值得下次沿用',
+      closeoutImprove2: '下次该避免的',
+      closeoutImprove2Hint: '这次哪里走了弯路，下次不要再走',
+      /* 缺项提示：点名缺的是哪一项，不只说「有几项没填」。 */
+      closeoutMissing: '{name}还没填',
+
+      /* ── 看板设置屏 ── */
+      /* 设置页里的分区名。与看板 tab 同名（都叫「看板」）会让「设置 › 看板」看起来像
+         在设置弹窗里开了第二个看板；加「偏好」二字是说明这里只放偏好，不是看板本身。 */
+      settingsNav: '看板偏好',
+      setShowDrafts: '显示草稿卡',
+      setShowDraftsHint: '关掉后草稿卡不从列里出现，看板只看已成立的卡',
+      setAutoConfirm: '拖到实现中时自动确认',
+      setAutoConfirmHint: '关掉后拖进去仍是「手工改列，未确认」，要自己点确认',
+      setColumnWidth: '列宽',
+      setDefaultKind: '新建卡默认落在'
     }
   }
 } satisfies MessageTree
@@ -854,6 +1095,210 @@ export const forkEn = {
       decidedAlready: 'This one has already been decided',
       decideFailed: 'Could not find this handoff; the conversation may have changed',
       decideCompacting: 'This conversation is being compacted; try again in a moment'
+    },
+    /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
+    board: {
+      tab: 'Board',
+      title: 'Board',
+      subReq: 'Requests',
+      subBug: 'Bugs',
+      /* The old four mutually-exclusive filters were replaced by four stackable
+         dimensions: search + stale + missing + drafts. "Assigned to me / Created by me"
+         were removed per the user's decision, and owner is no longer shown on cards,
+         so filterMine / filterCreated / owner / unassigned were dropped too. */
+      filterDrafts: 'Drafts',
+      searchPlaceholder: 'Search titles, comments, tags',
+      filterStale: 'Stale',
+      staleNone: 'Any',
+      staleOver: 'Over {n} days',
+      staleDays: '{n} days',
+      staleTitle: 'Has been in this column for {n} days',
+      filterMissing: 'Missing',
+      missingNone: 'Any',
+      missingNoReport: 'No report',
+      colClarify: 'To clarify',
+      colClarified: 'Clarified',
+      colPlanned: 'Planned',
+      colBuilding: 'Building',
+      emptyCol: 'No cards yet',
+      emptyBoard: 'No cards on this board yet',
+      /* Three stackable filter conditions cannot be named in one sentence
+         ("search for key AND over 7 days AND no report"), so this just says
+         nothing matched and offers one way out: clear the filters. */
+      emptyFilter: 'No matching cards',
+      emptyFilterHint: 'Clear the filters to see every card on this board',
+      clearFilters: 'Clear filters',
+      newCard: 'New card',
+      draftTag: 'Draft',
+      draggedTag: 'Moved by hand, unconfirmed',
+      comments: 'Comments',
+      ownerPlaceholder: 'Leave empty and nobody is assigned',
+      confirmDraft: 'Confirm',
+      discardDraft: 'Discard',
+      confirmColumn: 'Keep in this column',
+      columnConfirmed: 'Kept in this column',
+      advance: 'Move to {col}',
+      advanced: 'Moved to {col}',
+      back: 'Back to board',
+      /* Detail fields (added per the user's eight decisions). */
+      fieldPriority: 'Priority',
+      fieldTags: 'Tags',
+      fieldDescription: 'Description',
+      descriptionPlaceholder: 'What this card should do, and why',
+      tagPlaceholder: 'Add tag',
+      tagRemove: 'Remove this tag',
+      tagAdd: 'Tag',
+      attachReadFailed: 'Could not read that file, try another one',
+      detailSaveFailed: 'Could not save, try again in a moment',
+      fieldStatus: 'Status',
+      fieldSession: 'From',
+      priUnset: 'Not set',
+      rich: {
+        toolbar: 'Text formatting',
+        placeholder: 'Add notes, Markdown works',
+        h1: 'Heading 1',
+        h2: 'Heading 2',
+        h3: 'Heading 3',
+        bold: 'Bold',
+        italic: 'Italic',
+        underline: 'Underline',
+        strike: 'Strikethrough',
+        link: 'Link',
+        quote: 'Quote',
+        inlineCode: 'Inline code',
+        codeBlock: 'Code block',
+        ul: 'Bulleted list',
+        ol: 'Numbered list',
+        image: 'Add image'
+      },
+      sessionOpen: 'Open that conversation',
+      sessionJump: 'Preview does not navigate; the real app would open conversation {id}',
+      commentMissingSection: 'This comment is missing a section: {name}',
+      /* 段标题是报告的内容约定，界面固定用中文；英文界面必须照实写出来，
+         否则英文用户照 "## Findings" 写，校验永远不会通过。 */
+      commentPlaceholder: 'Three sections, headings kept in Chinese: ## 事实源读取 / ## 关键发现 / ## 待确认口径',
+      /* A commit comment is a plain code-review note — no three-section template, so it must not
+         reuse `commentPlaceholder`; that wording implies a template that is never enforced. */
+      commitCommentPlaceholder: 'Your opinion on this commit. Ctrl+Enter to submit',
+      commentSubmit: 'Add comment',
+      commentResolve: 'Mark resolved',
+      commentResolved: 'Resolved',
+      commentBlocked: 'Still missing "{names}" (keep the heading in Chinese); fill them in before submitting',
+      commentEmpty: 'Write something before submitting',
+      commentWrite: 'Write a comment',
+      cancel: 'Collapse',
+      editHint: 'Click to edit',
+      noComments: 'No comments yet',
+      commitBack: 'Back to card',
+      commitFiles: 'Files ({n})',
+      commitNoFiles: 'This commit has no recorded file changes',
+      commitComments: 'Comments ({n})',
+      commitsHead: 'Commits ({n})',
+      commitAttachOne: 'Link a commit',
+      commitPlaceholder: 'Paste a commit sha or its first characters',
+      commitLookup: 'Look up',
+      commitAttach: 'Link',
+      commitRemove: 'Unlink',
+      commitCopySha: 'Copy {sha}',
+      commitNotFound: 'No such commit. Check the sha and the repository',
+      commitBadSha: 'A sha uses hex characters only (0-9, a-f), at least 4 of them',
+      commitSource: { manual: 'manual', gitlog: 'auto' },
+      timeJustNow: 'just now',
+      timeMinutes: '{n} min ago',
+      timeHours: '{n} h ago',
+      timeDays: '{n} d ago',
+      activityDays: 'idle {n} d',
+      activityTitle: 'Last activity: {at}',
+      activityLabel: 'Last activity: {at}',
+      activityTitleFull: 'Any write counts: comments, commits, description, column move',
+      commentAdded: 'Comment added',
+      /* ── Decisions (W2) ── */
+      decisionSection: 'Decisions',
+      decisionAdd: 'Add decision',
+      decisionConfirm: 'Confirm',
+      decisionReject: 'Reject',
+      decisionProposed: 'Proposed',
+      decisionSuperseded: 'Superseded',
+      decisionConclusionLabel: 'Conclusion',
+      decisionConclusionHint: 'One sentence on what was settled',
+      decisionRejectedLabel: 'Rejected',
+      decisionRejectedHint: 'The option that lost (leave empty if none)',
+      decisionReasonLabel: 'Reason',
+      decisionReasonHint: 'Why this, or why the other one was rejected',
+      decisionReasonRequired: 'A reason is required; without it the decision is worthless',
+      decisionRequired: 'This field is required',
+      decisionScopeLabel: 'Scope',
+      decisionScopeHint: 'Module name or file path, used to look decisions up by module',
+      decisionFieldValue: '{field}: {value}',
+      decisionSave: 'Save',
+      decisionAdded: 'Decision recorded',
+      decisionSaveFailed: 'Could not record the decision',
+      decisionStatusFailed: 'Could not change the decision status',
+      decisionForbidden: 'This needs to be confirmed by you',
+      /* ── Decision stages (W3 routes rollback by them) ── */
+      decisionStage: {
+        semantic: 'Semantic',
+        scope: 'Scope',
+        detail: 'Detail'
+      },
+      decisionStageLabel: 'Which layer this decision belongs to',
+      decisionStageHint: {
+        semantic: 'What to build changed: suggests rolling back to Clarified',
+        scope: 'How much to build changed: suggests rolling back to Planned',
+        detail: 'Implementation detail only: fix in place, no rollback'
+      },
+      decisionRestore: 'Restore',
+      /* ── Rollback suggestion (D10 / D11) ── */
+      rollbackSuggestion: 'A decision went stale; roll back to {target}',
+      rollbackAccept: 'Roll back as suggested',
+      rollbackDone: 'Rolled back; the reason is in the comments',
+      rollbackFailed: 'Could not roll back this card',
+      rollbackEvidenceTitle: 'A decision went stale; the card was rolled back',
+      rollbackEvidenceRule:
+        'Rule: rollback follows the kind of change — semantic goes to Clarified, scope goes to Planned, implementation detail stays. This one went from {from} to {target}.',
+      rollbackEvidenceDecisions: 'Stale decisions:',
+      rollbackEvidenceItem: '- "{conclusion}" ({scope}, {stage} level)',
+      rollbackEvidenceSource:
+        'Source (`.deva/art/article.md:128`): "if the comment involves a change of requirement semantics or scope, it goes back to the requirements or plan stage for re-confirmation, rather than being patched in place."',
+      confirmed: 'Confirmed; the card moved to the next column',
+      confirmFailed: 'Could not confirm this card; it may have changed',
+      setColumnFailed: 'Could not move this card; it may have changed',
+      imageNoAlt: 'Image in the text',
+      addCardTitle: 'Title',
+      addCardTitlePlaceholder: 'One line on what needs doing',
+      addCardKind: 'Kind',
+      addCardOwner: 'Owner',
+      addCardDraft: 'Save as draft first',
+      addCardSubmit: 'Create',
+      addCardCancel: 'Cancel',
+      commentsCount: '{n} comment(s)',
+      sideComments: '{total} comment(s), {open} unresolved',
+      sideCommentsDone: '{total} comment(s), all resolved',
+
+      closeoutEntry: 'Close out',
+      closeoutTitle: 'Close out: record what this leaves behind',
+      closeoutSubmit: 'Submit close-out',
+      closeoutDone: 'Closed out, this card is off the board',
+      closeoutFailed: 'Cannot close out, the card stays on the board',
+      closeoutGroupKnowledge: 'Durable facts',
+      closeoutGroupProcess: 'Process improvements',
+      closeoutStable1: 'Fact worth keeping',
+      closeoutStable1Hint: 'What this work settled, safe to assume from now on',
+      closeoutStable2: 'Practice worth keeping',
+      closeoutStable2Hint: 'How to handle the same situation next time',
+      closeoutImprove1: 'Do again next time',
+      closeoutImprove1Hint: 'What worked here and should be reused',
+      closeoutImprove2: 'Avoid next time',
+      closeoutImprove2Hint: 'Where this went the long way round',
+      closeoutMissing: '{name} is still empty',
+
+      settingsNav: 'Board preferences',
+      setShowDrafts: 'Show draft cards',
+      setShowDraftsHint: 'When off, drafts stay out of the columns and the board only shows settled cards',
+      setAutoConfirm: 'Confirm on drop into In progress',
+      setAutoConfirmHint: 'When off, a card dropped there stays marked as moved by hand',
+      setColumnWidth: 'Column width',
+      setDefaultKind: 'New cards start on'
     }
   }
 } satisfies MessageTree

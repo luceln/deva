@@ -14,6 +14,7 @@ import {
   FolderMinus,
   Globe,
   Check,
+  LayoutGrid,
   ListChecks,
   ListFilter,
   MessageCircle,
@@ -71,7 +72,7 @@ function reorderIds(
 }
 
 /** 图标栏的 tab：对话 / 角色 / 定时任务 / 机器人。 */
-export type RailTab = 'chats' | 'roster' | 'tasks' | 'bots'
+export type RailTab = 'chats' | 'roster' | 'tasks' | 'bots' | 'board'
 
 /* ============================ 最左：图标导航栏（微信式） ============================ */
 /**
@@ -149,6 +150,15 @@ export function IconRail({
         onClick={() => onTab('tasks')}
       >
         <AlarmClock size={20} />
+      </button>
+      <button
+        className={`cf-navbtn${tab === 'board' ? ' is-active' : ''}`}
+        title={t('cf.board.tab')}
+        aria-label={t('cf.board.tab')}
+        aria-current={tab === 'board'}
+        onClick={() => onTab('board')}
+      >
+        <LayoutGrid size={20} />
       </button>
       <div className="cf-spacer" />
       <button

@@ -1,0 +1,379 @@
+/**
+ * 看板「一列」以及列里的卡、新建卡的弹窗。
+ *
+ * ## 为什么单独一个文件
+ *
+ * `BoardPane.tsx` 只该管**主屏布局与子屏路由**；列与卡是纯展示组件，改动理由与路由无关。
+ * 拆开前 `BoardPane.tsx` 已 954 行，越过了 AGENTS.md 的 800 行硬线。
+ *
+ * ## 这一层的职责边界
+ *
+ * 只画与转发回调，**不自己调 `boardApi()`**：一切写操作由 `BoardPane` 持有
+ * （它维护卡列表与广播覆盖的那套状态机，见 `BoardPane.tsx` 顶部注释）。
+ * 这里多调一次接口，就会出现两处各自维护卡片副本。
+ */
+import { useState } from 'react'
+import type { BoardColumn, BoardKind } from '../../../shared/board-protocol'
+import { MessageCircle, Trash2, Clock } from 'lucide-react'
+import { useI18n } from '../i18n/i18n'
+import { fill } from './shell-common'
+import {
+  COLUMN_LABEL_KEY,
+  COLUMN_EMPTY_ICON,
+  CARD_TAG_LIMIT,
+  STALE_THRESHOLDS,
+  activityLabel,
+  daysInColumn,
+  nextColumnOf
+} from './board-shared'
+import type { BoardCardFull as BoardCard } from './board-api'
+
+/**
+ * 卡操作回调集合。列容器与卡两处都往下传同一组动作，签名三年来一直是同一套，
+ * 各写一份会出现「列里加了 `onConfirmColumn`、卡里忘了加」这种半传状态。
+ *
+ * 边界说明：`onDropCard` 只在列容器上（拖放落在列体），卡上不需要。
+ */
+type CardActions = {
+  onOpen: (id: string) => void
+  onConfirm: (id: string) => void
+  onConfirmColumn: (id: string) => void
+  onAdvance: (id: string) => void
+  onDiscard: (id: string) => void
+}
+
+export function BoardColumnView({
+  column,
+  cards,
+  onOpen,
+  onDropCard,
+  onConfirm,
+  onConfirmColumn,
+  onAdvance,
+  onDiscard
+}: CardActions & {
+  column: BoardColumn
+  cards: BoardCard[]
+  /** 拖放落在列体上，只有列容器收这个回调。 */
+  onDropCard: (id: string) => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const [over, setOver] = useState(false)
+  /* 空列**不改宽度**（等宽由 `--bd-col-w` 决定，任何空态都不许动它），
+     只在列体里换成淡色列图标 +「暂无卡片」。
+     曾经的「单列空收成 44px 窄条 + 竖排列名」已彻底删除。 */
+  const empty = cards.length === 0
+  const EmptyIcon = COLUMN_EMPTY_ICON[column]
+
+  return (
+    <section
+      className={`bd__col${empty ? ' is-empty' : ''}${over ? ' is-over' : ''}`}
+      onDragOver={(e) => {
+        /* preventDefault 才允许 drop；不写这行浏览器会拒绝投放。 */
+        e.preventDefault()
+        if (!over) setOver(true)
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault()
+        setOver(false)
+        const id = e.dataTransfer.getData('text/board-card')
+        if (id) onDropCard(id)
+      }}
+    >
+      <div className="bd__colhd">
+        <span className="bd__colname">{t(COLUMN_LABEL_KEY[column])}</span>
+        {/* 空列不画 `0`：空列里「0」和「暂无卡片」是同一件事说两遍。 */}
+        {!empty && <span className="cf-badge">{cards.length}</span>}
+      </div>
+      <div className="bd__colbody">
+        {empty ? (
+          /* 所有空列走同一种空态：淡色列图标（按列含义区分）+ 一行「暂无卡片」，列内容区垂直居中。
+             没有「窄条版」了——空 1 列和空 3 列画法完全一样。 */
+          <div className="bd__empty bd__empty--tall">
+            <EmptyIcon size={22} strokeWidth={1.6} aria-hidden />
+            <span>{t('cf.board.emptyCol')}</span>
+          </div>
+        ) : (
+          cards.map((c) => (
+            <BoardCardView
+              key={c.id}
+              card={c}
+              onOpen={onOpen}
+              onConfirm={onConfirm}
+              onConfirmColumn={onConfirmColumn}
+              onAdvance={onAdvance}
+              onDiscard={onDiscard}
+            />
+          ))
+        )}
+      </div>
+    </section>
+  )
+}
+
+/* ============================ 一张卡 ============================ */
+
+export function BoardCardView({
+  card,
+  onOpen,
+  onConfirm,
+  onConfirmColumn,
+  onAdvance,
+  onDiscard
+}: CardActions & {
+  card: BoardCard
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const next = nextColumnOf(card.column)
+  /* 停滞天数：按 `enteredColumnAt` 算，不按 `updatedAt`（理由见 `daysInColumn`）。
+     7 天是「够久，值得看一眼」的默认阈值——与筛选栏第一档同一个数，卡面记号与筛选口径必须一致，
+     否则会出现「筛出来 3 张，卡面上只有 1 张有记号」。 */
+  const staleDays = daysInColumn(card, Date.now())
+  const shownStale = staleDays >= STALE_THRESHOLDS[0] ? staleDays : 0
+  /* 最近活动：与停滞**分开算**（方案 D9）。`updatedAt` 任何写入都刷新，
+     所以它答「有人在管吗」；停滞后答「需求在往前走吗」。两者取的是不同字段，别合并。 */
+  const activityDays = Math.floor((Date.now() - card.updatedAt) / 86400000)
+  /* 卡面上的出路：**每张卡都得有一条**（用户问的是「这些卡怎么往下走」）。
+     - 草稿：确认成立（前进一列）+ 丢弃
+     - 拖过的卡：确认这次改列（留在本列）——它已经成立，再前进一格是错的
+     - 普通卡：推进到下一列；末列没有下一列，所以只剩「进详情结项」这条（不在这里画按钮，
+       末列的卡本来就要写结项内容，入口在详情页顶部）
+     三种互斥，所以用三元链而不是并列渲染，避免同一张卡出现两个会改列的动作。 */
+  const action: 'draft' | 'dragged' | 'advance' | null = card.draft
+    ? 'draft'
+    : card.dragged
+      ? 'dragged'
+      : next
+        ? 'advance'
+        : null
+  return (
+    <article
+      className={`bd__card${card.draft ? ' is-draft' : ''}`}
+      /* 拖拽走 HTML5 原生 draggable，不引依赖。类型名带面板前缀，避免和别的拖拽源串。 */
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('text/board-card', card.id)
+        e.dataTransfer.effectAllowed = 'move'
+      }}
+    >
+      <div className="bd__cardhd">
+        <span className="bd__seq">#{card.seq}</span>
+        {/* 优先级放头部、紧跟序号：这是 222px 宽里最值钱的位置，用户扫一眼就知道先做哪张。 */}
+        {card.priority && (
+          <span className={`cf-badge bd__pri bd__pri--${card.priority.toLowerCase()}`}>
+            {card.priority}
+          </span>
+        )}
+        {card.draft && <span className="cf-badge is-accent">{t('cf.board.draftTag')}</span>}
+        {card.dragged && (
+          <span className="cf-badge is-accent">{t('cf.board.draggedTag')}</span>
+        )}
+      </div>
+      <button type="button" className="bd__cardtitle" onClick={() => onOpen(card.id)} title={card.title}>
+        {card.title}
+      </button>
+      {/* 标签行：最多 2 个 + 「+N」。再多就折成全角数字标记，不换行、不撑高卡片。
+          没有标签时整行不渲染（不画空气）。 */}
+      {card.tags && card.tags.length > 0 && (
+        <div className="bd__tags">
+          {card.tags.slice(0, CARD_TAG_LIMIT).map((tag) => (
+            <span key={tag} className="cf-badge bd__tag">
+              {tag}
+            </span>
+          ))}
+          {card.tags.length > CARD_TAG_LIMIT && (
+            <span className="bd__meta bd__tagmore">+{card.tags.length - CARD_TAG_LIMIT}</span>
+          )}
+        </div>
+      )}
+      <div className="bd__cardft">
+        {/* 产物计数已随产物一起删掉：卡的产出物现在就是提交（在详情页里看）。 */}
+        <span className="bd__meta" title={fill(t('cf.board.commentsCount'), { n: String(card.comments.length) })}>
+          <MessageCircle size={12} />
+          {card.comments.length}
+        </span>
+        {/* 停滞记号（用户第 4 条）：「卡面有记号 + 能筛」两件都要。
+            颜色用 warning 而不是 danger：停滞不是错误，是「该看一眼了」。
+            **它只由换列驱动**：AI 写一堆评论也不会让它归零（见 `daysInColumn`）。 */}
+        {shownStale > 0 && (
+          <span
+            className="bd__meta bd__stale"
+            title={fill(t('cf.board.staleTitle'), { n: String(shownStale) })}
+          >
+            <Clock size={12} />
+            {fill(t('cf.board.staleDays'), { n: String(shownStale) })}
+          </span>
+        )}
+        {/* **最近活动**：任何写入都刷新（评论 / 提交 / 改描述 / 换列）。
+            与左边停滞记号是**两个数**：左边答「需求在往前走吗」，这里答「有人在管吗」。
+            卡面只有 222px 宽，所以不加图标、只留一条淡色文字；完整说明在 hover 的 title 里。
+            **不显示「刚刚」**：卡面上一堆「刚刚」是噪音，没有信息的时刻不值得占位置——
+            这也是它和停滞记号的区别：停滞要主动提示，活动只在「有一阵没动了」时才有意义。 */}
+        {activityDays >= 1 && (
+          <span
+            className="bd__meta bd__activity"
+            title={fill(t('cf.board.activityTitle'), {
+              at: activityLabel(card.updatedAt, t)
+            })}
+          >
+            {fill(t('cf.board.activityDays'), { n: String(activityDays) })}
+          </span>
+        )}
+        {/* owner 不再显示：用户删掉了「我负责的」，卡面上留一个没人看得懂的人名没有意义。 */}
+      </div>
+      {action === 'draft' && (
+        <div className="bd__cardact">
+          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onConfirm(card.id)}>
+            {t('cf.board.confirmDraft')}
+          </button>
+          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onDiscard(card.id)}>
+            <Trash2 size={12} />
+            {t('cf.board.discardDraft')}
+          </button>
+        </div>
+      )}
+      {action === 'dragged' && (
+        <div className="bd__cardact">
+          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onConfirmColumn(card.id)}>
+            {t('cf.board.confirmColumn')}
+          </button>
+        </div>
+      )}
+      {/* 普通卡的流转入口。按钮文字说清「会去哪一列」，用户不用猜。 */}
+      {action === 'advance' && next && (
+        <div className="bd__cardact">
+          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onAdvance(card.id)}>
+            {fill(t('cf.board.advance'), { col: t(COLUMN_LABEL_KEY[next]) })}
+          </button>
+        </div>
+      )}
+    </article>
+  )
+}
+
+/* ============================ 新建卡 ============================ */
+
+/** 建卡要带的四个字段。标题必填，其余给好默认值即可提交。 */
+interface NewCardInput {
+  title: string
+  kind: BoardKind
+  draft: boolean
+  owner: string
+}
+
+export function NewCardDialog({
+  kind,
+  onClose,
+  onCreate
+}: {
+  kind: BoardKind
+  onClose: () => void
+  onCreate: (input: NewCardInput) => Promise<void>
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const [title, setTitle] = useState('')
+  const [formKind, setFormKind] = useState<BoardKind>(kind)
+  /* 新卡默认建成草稿：卡还没确认过，直接算「澄清完成」会把不准的东西推进流程。 */
+  const [draft, setDraft] = useState(true)
+  const [owner, setOwner] = useState('')
+  const ok = title.trim().length > 0
+
+  return (
+    /* 复用产品弹窗骨架（与任务表单 `TasksPane` 同一套）：`.cf-modal is-editor` 是自适应高度的
+       表单变体，`.cf-editor` / `.cf-field` 是竖排表单（标签在上、控件在下）。
+       不要用 `.cf-set__row`：那是设置页的**横排**行，在 720px 宽的弹窗里标签会被输入框挤到折行
+       （实测「标题」「负责人」的 labelH 从 20 变成 39）。 */
+    <div className="cf-modal__backdrop" onClick={onClose}>
+      <div
+        className="cf-modal is-editor bd__newcard"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('cf.board.newCard')}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="cf-modal__head">
+          <span className="cf-modal__title">{t('cf.board.newCard')}</span>
+          <button className="cf-modal__close" title={t('common.close')} type="button" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        <div className="cf-editor">
+          <div className="cf-field">
+            <label className="cf-field__label">{t('cf.board.addCardTitle')}</label>
+            <input
+              className="cf-input"
+              value={title}
+              placeholder={t('cf.board.addCardTitlePlaceholder')}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </div>
+          <div className="cf-field">
+            <label className="cf-field__label">{t('cf.board.addCardKind')}</label>
+            <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.addCardKind')}>
+              {(['req', 'bug'] as const).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="radio"
+                  aria-checked={formKind === k}
+                  className={`cf-seg__opt${formKind === k ? ' is-on' : ''}`}
+                  onClick={() => setFormKind(k)}
+                >
+                  {k === 'req' ? t('cf.board.subReq') : t('cf.board.subBug')}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="cf-field">
+            <label className="cf-field__label">{t('cf.board.addCardOwner')}</label>
+            <input
+              className="cf-input"
+              value={owner}
+              placeholder={t('cf.board.ownerPlaceholder')}
+              onChange={(e) => setOwner(e.target.value)}
+            />
+          </div>
+          <div className="cf-field">
+            <label className="cf-field__label">{t('cf.board.addCardDraft')}</label>
+            <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.addCardDraft')}>
+              <button
+                className={`cf-seg__opt${draft ? ' is-on' : ''}`}
+                type="button"
+                role="radio"
+                aria-checked={draft}
+                onClick={() => setDraft(true)}
+              >
+                {t('cf.board.draftTag')}
+              </button>
+              <button
+                className={`cf-seg__opt${draft ? '' : ' is-on'}`}
+                type="button"
+                role="radio"
+                aria-checked={!draft}
+                onClick={() => setDraft(false)}
+              >
+                {t('cf.board.confirmDraft')}
+              </button>
+            </div>
+          </div>
+          <div className="cf-editor__actions">
+            <button className="btn btn--sm" type="button" onClick={onClose}>
+              {t('cf.board.addCardCancel')}
+            </button>
+            <button
+              className="btn btn--sm btn--primary"
+              type="button"
+              disabled={!ok}
+              onClick={() =>
+                void onCreate({ title: title.trim(), kind: formKind, draft, owner: owner.trim() })
+              }
+            >
+              {t('cf.board.addCardSubmit')}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
