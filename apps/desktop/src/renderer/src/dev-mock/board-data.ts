@@ -1,0 +1,781 @@
+/* ════════════════════════════ 看板（board） ════════════════════════════ */
+
+/**
+ * 看板卡。字段按 `shared/board-protocol.ts` 的 `BoardCard`：
+ * id / seq / title / kind / column / draft / dragged / createdAt / updatedAt /
+ * comments / owner? / creator。
+ *
+ * **没有 `artifacts`**：这张板现在是 AI 的需求中台，卡的产出物就是提交（`commits`），
+ * 「产物文件」这个对象在 2026-11 的 W1 里被删掉了（连同界面上的产物区块、四段校验与产物计数）。
+ * 协议字段还留着可选形态，但这里一律不写——新数据不该再出现这个字段。
+ *
+ * 评论 `body` 是 Markdown，按真实结构化报告写——固定段（## 事实源读取 / ## 关键发现 /
+ * ## 待确认口径）是界面解析的依据（见 `BoardCardDetail` 的 `missingReportSections`），
+ * **不是**占位文字：写成「评论1」会让「缺段拦截」永远测不出来。
+ *
+ * 数据要覆盖这些边界（W1 验收 AC2）：
+ * - 空：只有标题，没有描述 / 提交 / 评论
+ * - 长：标题特别长、理由（描述）特别长、几十条评论
+ * - 多：一张卡挂 20 个提交
+ * - 矛盾：决策「已失效」但卡还在「实现中」——**决策字段是 W2 的事，这轮先不做**，
+ *   此文件里没有这条；等 W2 把决策对象做出来再补
+ * - 草稿：草稿卡、拖过列未确认的卡
+ */
+
+/** 看板里出现的人。id 用真实角色 id 口径。 */
+const BOARD_USER = { id: 'user', name: '本机用户' }
+const BOARD_DEVA = { id: 'general', name: 'Deva' }
+const BOARD_FRONT = { id: 'persona-front', name: '界面' }
+const BOARD_BACK = { id: 'persona-back', name: '后端' }
+
+/** 一份完整合规的评论（三段都有）。派生函数让时间戳有先后，避免全部相同。 */
+function fullReport(who: string, at: number, extra?: { risk?: string }) {
+  return {
+    id: `cm_${at}`,
+    authorId: 'general',
+    authorName: 'Deva',
+    createdAt: at,
+    body: [
+      `## 事实源读取`,
+      ``,
+      `读了 ${who}。判据脚本已跑过一遍，脚本与产品文案分开统计。`,
+      ``,
+      `## 关键发现`,
+      ``,
+      `- 违规是成片出现的，不是单句偶发：48 条里有 4 条「……不了」、2 条破折号当连接词。`,
+      `- 这 3 条在 \`upstream/main\` 里 0 命中，属于二开新增，**没有「原版存量」的豁免理由**。`,
+      ``,
+      `## 待确认口径`,
+      ``,
+      `- 原因列要不要自带主语（对象列已显示文件名的，不再复述）。`,
+      extra?.risk ? `\n## 风险\n\n${extra.risk}` : ''
+    ].join('\n'),
+    resolved: extra?.risk ? false : true
+  }
+}
+
+/** 缺「待确认口径」一段的评论：用来验详情页的橙色缺段提示。 */
+function partialReport(at: number) {
+  return {
+    id: `cm_${at}`,
+    authorId: 'persona-front',
+    authorName: '界面',
+    createdAt: at,
+    body: [
+      '## 事实源读取',
+      '',
+      '读了 `i18n/fork.ts` 与 `redesign/ImportPane.tsx`。',
+      '',
+      '## 关键发现',
+      '',
+      '导入面板的 32 个键都能取到，没有悬空引用。'
+    ].join('\n'),
+    resolved: false
+  }
+}
+
+const H = 3600000
+const D = 86400000
+
+/** 时间基准与 data.ts 的 T0 同一口径（它是模块内私有常量，这里各自定义一份，不改 data.ts）。 */
+const T0 = 1794000000000
+
+/**
+ * **停滞天数的基准必须用真实当前时间，不能用 `T0`。**
+ *
+ * `T0` 是固定的绝对时刻（2026-11 某日），而 `daysInColumn` 拿 `Date.now()` 去减。
+ * 用 `T0 - D*n` 造出来的卡，实际天数是 `n + (now - T0)/天`——实测全部多出 21 天，
+ * 「5 天、不到 7 天不出记号」的对照卡直接变成 26 天，与注释写的天数对不上。
+ *
+ * 所以 `enteredColumnAt` 一律从 `Date.now()` 倒推：注释写几天，界面上就是几天。
+ */
+const NOW = Date.now()
+
+/* ─────────────── 决策（W2） ───────────────
+ *
+ * 造数据的边界（W2 验收 + 方案里点名的）：
+ * - **很多**（5 条以上）：验长列表的观感
+ * - **只有一条**：验「最少也是一条」的区块形态
+ * - **`superseded`**：能显示「已失效」（退回建议是 W3）
+ * - **`proposed`**：未确认，界面要能一眼区分，且要能点确认
+ * - **理由特别长**：验换行与截断
+ * - **`stage` 三档都有**：W3 按它分流退回，先存着
+ * - **矛盾场景**：决策已失效但卡还在「实现中」
+ *
+ * 内容照真实议题写。`decidedBy` 用真实 id 口径（`user` 或角色 id）。
+ */
+
+/** 一条决策。`at` 用相对 NOW 的小时数倒推，保证列表按时间有先后。 */
+function decision(
+  id: string,
+  at: number,
+  d: {
+    conclusion: string
+    rejected?: string
+    reason: string
+    scope: string
+    stage: 'semantic' | 'scope' | 'detail'
+    status?: 'proposed' | 'confirmed' | 'superseded'
+    supersedes?: string
+    decidedBy?: string
+  }
+): {
+  id: string
+  conclusion: string
+  rejected?: string
+  reason: string
+  scope: string
+  stage: 'semantic' | 'scope' | 'detail'
+  status: 'proposed' | 'confirmed' | 'superseded'
+  supersedes?: string
+  decidedBy: string
+  createdAt: number
+} {
+  return {
+    id,
+    conclusion: d.conclusion,
+    ...(d.rejected ? { rejected: d.rejected } : {}),
+    reason: d.reason,
+    scope: d.scope,
+    stage: d.stage,
+    status: d.status ?? 'confirmed',
+    ...(d.supersedes ? { supersedes: d.supersedes } : {}),
+    decidedBy: d.decidedBy ?? 'user',
+    createdAt: NOW - H * at
+  }
+}
+
+/* ─────────────── 详情字段（用户八条决定新增） ───────────────
+ *
+ * 这些字段的形状定义在协议 `shared/board-protocol.ts`（`BoardCard`），本文件只负责造数据。
+ * 造数据的原则：**每一条都对应一个界面状态**，不留纯装饰字段。
+ * - `priority`：P0/P1/P2 三档都要有，卡面上才看得出三档颜色差
+ * - `tags`：要有一张 3 个标签的（验「最多 2 个 + N」）、一张没标签的
+ * - 任务进度：要有全勾完的、勾了一半的（在 `description` 里写 `- [x]` / `- [ ]`）
+ * - `enteredColumnAt`：要跨越 7/14/30 三个阈值，停滞筛选才验得动
+ * - `sessionId`：要与 `dev-mock/data.ts` 的真实会话 id 对得上，跳转才有意义
+ */
+
+/** 需求板卡。四列分布不均，`building` 留空以测空列收窄。 */
+export const BOARD_REQ_CARDS = [
+  {
+    /* **长**：描述最长的一张（理由铺开写、带任务列表、带内联示意图），
+       同时是「停滞 21 天」与「P0」的样板。 */
+    id: 'card_req_7',
+    seq: 7,
+    title: '失败文案统一改写为规范用语',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 5,
+    updatedAt: T0 - H * 2,
+    comments: [fullReport('i18n/fork.ts 的 48 条 reason 与 design-system.md §五之三', T0 - H * 4)],
+    /* 3 条决策，`stage` 三档各一条；第 3 条的理由特别长（验换行）。
+       第 1 条是方案里给的那条原文，直接当样板。 */
+    decisions: [
+      decision('dc_7_1', 96, {
+        conclusion: '详情页用单列滚动，不做右侧属性栏',
+        rejected: '三列布局（左文件、右内容、右评论）',
+        reason: '主栏会被永久压掉三分之一宽度，而这页是阅读型的',
+        scope: 'BoardCardDetail.tsx',
+        stage: 'semantic'
+      }),
+      decision('dc_7_2', 72, {
+        conclusion: '失败原因统一用「无法 + 动词」句式，不用「……不了」',
+        rejected: '保留口语化表达（「解析不了」「存不进去」）',
+        reason: '原版 48 条 reason 里「无法」出现 26 次、「没能」4 次，而「……不了」全文只 1 处——口语句式是二开混进来的，不是既有写法',
+        scope: 'i18n/fork.ts',
+        stage: 'scope'
+      }),
+      decision('dc_7_3', 24, {
+        conclusion: '对象列显示具体文件名时，原因列不再复述该名字',
+        rejected: '原因列一律自带主语（写全「密钥文件 secrets.json 无法保存」）',
+        reason:
+          '实测 32 条 import reason 里有 11 条把文件名写了两遍：左边对象列已经是 `secrets.json`，右边再说「secrets.json 无法读取」等于同一句话读两遍，而这一列本来就窄，重复的名字会把真正的原因（为什么读不出来）挤到第二行。反过来，对象列显示 `—`（没有具体对象）的那几条，原因列必须自带主语，否则单独读这一句根本不知道在说什么。这两条是同一个判据的两面：**原因列要能脱离对象列独立读懂，但不得把对象列字符串抄一遍**。所以最终口径不是「一律带主语」也不是「一律不带」，而是看对象列有没有具体值——列里有名字就不重复，列里是破折号就补上去。这个判定写进了 `.deva/design-system.md` §五之三 的第 3 条，并且配了可 grep 的判据：对象列为 `—` 的条目必须匹配 `/无法|没能/` 且含类类别主语（「密钥文件」「会话文件」这类），不匹配的当场报红。',
+        scope: 'board.css',
+        stage: 'detail',
+        decidedBy: 'persona-front'
+      })
+    ],
+    owner: BOARD_FRONT,
+    creator: BOARD_USER,
+    /* ── 详情字段 ── */
+    priority: 'P0' as const,
+    /* 3 个标签：验「卡面最多显示 2 个 + N」。 */
+    tags: ['文案', 'i18n', '规范'],
+    description: [
+      '48 条失败原因现在有 12 条超过 40 字，还有 4 条用了「……不了」这种口语句式。',
+      '口径以 `design-system.md` §五之三 为准：一句只讲一件事，说清哪里不对、下一步做什么。',
+      '',
+      /* 图片只放正文里：用 Markdown 图片语法内联（dataUrl），不存独立附件数组。
+         `alt` 写清这是什么图——图裂或读不出时，浏览器显示的就是这句，而不是一块空白。
+         示意图本身用浅底 + 边框画成「一眼看得出是示意图」的样子：早先用深灰底，
+         在深色界面里像一张加载失败的黑块，看的人以为图片坏了。 */
+      '![示意图：失败原因三列对照的版式](' +
+        'data:image/svg+xml;utf8,' +
+        encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="420" height="180">' +
+            '<rect width="420" height="180" rx="10" fill="#f4f4f5"/>' +
+            '<rect x="0.5" y="0.5" width="419" height="179" rx="10" fill="none" stroke="#c8c8cc"/>' +
+            '<text x="20" y="34" font-family="sans-serif" font-size="15" fill="#52525b">示意图：失败原因三列对照</text>' +
+            '<rect x="20" y="50" width="115" height="108" rx="6" fill="#e4e4e7" stroke="#c8c8cc"/>' +
+            '<rect x="152" y="50" width="115" height="108" rx="6" fill="#e4e4e7" stroke="#c8c8cc"/>' +
+            '<rect x="284" y="50" width="115" height="108" rx="6" fill="#e4e4e7" stroke="#c8c8cc"/>' +
+            '<text x="34" y="76" font-family="sans-serif" font-size="12" fill="#71717a">对象</text>' +
+            '<text x="166" y="76" font-family="sans-serif" font-size="12" fill="#71717a">原因</text>' +
+            '<text x="298" y="76" font-family="sans-serif" font-size="12" fill="#71717a">下一步</text>' +
+            '<rect x="34" y="90" width="80" height="8" rx="4" fill="#a1a1aa"/>' +
+            '<rect x="34" y="106" width="62" height="8" rx="4" fill="#a1a1aa"/>' +
+            '<rect x="166" y="90" width="88" height="8" rx="4" fill="#a1a1aa"/>' +
+            '<rect x="166" y="106" width="70" height="8" rx="4" fill="#a1a1aa"/>' +
+            '<rect x="298" y="90" width="80" height="8" rx="4" fill="#a1a1aa"/>' +
+            '<rect x="298" y="106" width="56" height="8" rx="4" fill="#a1a1aa"/>' +
+            '</svg>'
+        ) +
+        ')',
+      '',
+      /* 任务列表写在正文里（步骤已并入描述）。勾了一半：验「有进度」的样子。 */
+      '- [x] 把 48 条 reason 抄进一张对照表',
+      '- [x] 逐条按判据跑一遍，标出偏离项',
+      '- [ ] 改写偏离项，保留原版存量',
+      '- [ ] 再跑一次 check-copy-tone 确认全绿'
+    ].join('\n'),
+    /* 来源会话：与 dev-mock/data.ts 的 sess_preview_1 对上，跳转才读得懂。 */
+    sessionId: 'sess_preview_1',
+    sessionTitle: '把导入失败文案统一口径',
+    /* 进「方案确认」已经 21 天：跨过 7/14 两个阈值，没到 30。 */
+    enteredColumnAt: NOW - D * 21
+  },
+  {
+    /* 多条评论（合规 + 缺段 + 带风险）的样板；拖过列未确认。 */
+    id: 'card_req_8',
+    seq: 8,
+    title: '导入时密钥库损坏要能重试，而不是整批放弃',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: true,
+    createdAt: T0 - D * 4,
+    updatedAt: T0 - H * 5,
+    comments: [
+      fullReport('services/secrets.ts 与 importer-ipc.ts', T0 - H * 7, {
+        risk: '重试会覆盖原文件：要先改名保留，否则用户丢掉原本还能抢救的密钥。'
+      }),
+      partialReport(T0 - H * 8)
+    ],
+    owner: BOARD_BACK,
+    creator: BOARD_DEVA,
+    /* ── 详情字段 ── */
+    priority: 'P1' as const,
+    tags: ['密钥', '容错'],
+    description: [
+      '`secrets.json` 损坏时导入整批失败，用户只能重装。希望两条退路：改名保留原文件后重试、或跳过密钥只导会话。',
+      '',
+      '- [x] 定位到读密钥那一层',
+      '- [ ] 重试入口',
+      '- [ ] 跳过密钥的降级路径'
+    ].join('\n'),
+    sessionId: 'sess_preview_2',
+    sessionTitle: '导入面板的失败原因分三列',
+    enteredColumnAt: NOW - D * 10
+  },
+  {
+    /* 无评论、无描述、无优先级无标签：验「脏数据一穷二白」的卡面。
+       **挂 20 个提交**（W1 边界「多」）：提交区在详情页，用来验长列表的滚动与分组。 */
+    id: 'card_req_9',
+    seq: 9,
+    title: '新工作区要能选起点分支，别默认从主目录分叉',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 4,
+    updatedAt: T0 - H * 12,
+    comments: [],
+    creator: BOARD_DEVA,
+    description: [
+      '新建 worktree 时默认从主目录当前分支分叉，但多数时候要基于另一个分支。希望能选起点，并把候选按「最近用过 / 远端 / 本地」分组。'
+    ].join('\n'),
+    enteredColumnAt: NOW - D * 4
+  },
+  {
+    /* 全勾完的任务列表（验「进度满」的样子）。 */
+    id: 'card_req_10',
+    seq: 10,
+    title: '看板四列的语义与拖拽标记',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 3,
+    updatedAt: T0 - H * 18,
+    comments: [],
+    /* **少量决策（2 条）**：验「很少几条」时的区块形态——不是空态，也不该显得孤零零。 */
+    decisions: [
+      decision('dc_10_1', 40, {
+        conclusion: '四列是生命周期，不是优先级',
+        rejected: '按优先级分列（P0 / P1 / P2 各一列）',
+        reason: '按优先级分列会让一张卡做完一档就不知道该往哪走；生命周期天然有终点，做完就结项',
+        scope: 'BoardColumnView.tsx',
+        stage: 'semantic'
+      }),
+      /* **主验收卡（AC5）**：卡在「实现中」，有一条 `semantic` 级的失效决策 →
+       提示「建议退回澄清确认」，点了要**跨两格**退（实现中 → 澄清确认，跳过方案确认）。
+       方案 D13 明确「往回可以跨格，往前只能一格」，这一条就是跨格的样板。 */
+      decision('dc_10_2', 20, {
+        conclusion: '空列收成 44px 窄竖条，竖排显示列名',
+        rejected: '空列完全隐藏（不占位）',
+        reason: '空列隐藏后四列变成三列，下次拖卡时找不到落点，得先猜这张要往哪个位置放',
+        scope: 'board.css',
+        stage: 'semantic',
+        status: 'superseded',
+        supersedes: 'dc_10_1'
+      })
+    ],
+    owner: BOARD_DEVA,
+    creator: BOARD_USER,
+    priority: 'P1' as const,
+    tags: ['看板', '布局'],
+    description: [
+      '四列是卡的生命周期，不是优先级：待澄清 → 澄清确认 → 方案确认 → 实现中。拖拽只改列与「未确认」标记，不改草稿位。',
+      '',
+      '- [x] 四列宽度固定 240px',
+      '- [x] 空列收成窄竖条，留可落点',
+      '- [x] 拖拽只改列，不动草稿位',
+      '- [x] 空列收窄而不是消失'
+    ].join('\n'),
+    sessionId: 'sess_preview_3',
+    sessionTitle: '定时任务的运行历史',
+    /* 进「实现中」9 天：超过 7 天，会出停滞记号。 */
+    enteredColumnAt: NOW - D * 9
+  },
+  {
+    /* **几十条评论**（W1 边界「长」的另一半）：评论数多到要滚动。
+       用 `fullReport` 派生，保证每条都合规（不误触缺段提示）。 */
+    id: 'card_req_comments',
+    seq: 91,
+    title: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 6,
+    updatedAt: T0 - H * 1,
+    comments: Array.from({ length: 28 }, (_, i) =>
+      fullReport(
+        i % 3 === 0
+          ? '`.deva/board/interview/tree.json` 里第 ' + (i + 1) + ' 条决策'
+          : i % 3 === 1
+            ? '`notes/implemented/` 里同主题的旧决策'
+            : '`redesign/BoardCardDetail.tsx` 的现有区块划分',
+        T0 - H * (40 + i)
+      )
+    ),
+    /* **6 条决策**（W1/W2 边界「很多」）：一条 superseded（验「已失效」）、
+       一条 proposed（验未确认的区分与「确认」入口），其余 confirmed。
+       第 6 条是 mock 里最长的一条理由（验换行与截断）。 */
+    decisions: [
+      decision('dc_91_1', 140, {
+        conclusion: '决策记在卡上，不独立成表',
+        rejected: '决策独立成一张表，卡只存引用',
+        reason: '独立成表查询更灵活，但打开一张卡要跨表拼装，而且删卡后那些决策还得单独管生命周期',
+        scope: 'shared/board-protocol.ts',
+        stage: 'semantic'
+      }),
+      decision('dc_91_2', 120, {
+        conclusion: '每条决策带一个模块标签，用单一字符串而不是数组',
+        rejected: '模块标签做成数组（一条决策挂多个模块）',
+        reason: '标签是反查的索引键；一条挂多个键会让「这个模块有哪些决策」里混进只沾一点边的条目，反而查不准',
+        scope: 'board-shared.ts',
+        stage: 'scope'
+      }),
+      decision('dc_91_3', 96, {
+        conclusion: 'AI 只能写「待确认」，确认是人的动作',
+        rejected: 'AI 直接写入，人事后否掉',
+        reason: 'AI 提炼的理由经常是错的而且错得很自信；一条错理由被记下来比没记更糟——没记时你会重新想一遍，记错了你就不想了',
+        scope: 'board-api.ts',
+        stage: 'semantic'
+      }),
+      decision('dc_91_4', 60, {
+        conclusion: '决策状态分三种：待确认 / 已确认 / 已失效',
+        rejected: '只分「生效 / 作废」两种',
+        reason: '「还没人看过」和「看过但不认」是两件事：前者要人处理，后者是结论，混在一起会让人以为所有未生效的都是被否掉的',
+        scope: 'shared/board-protocol.ts',
+        stage: 'detail',
+        status: 'proposed',
+        decidedBy: 'persona-front'
+      }),
+      /* **已失效**：验「已失效」状态。原来定的是「决策和产物分开两个区块」，
+         后来产物整个砍掉了，这条自然失效。 */
+      decision('dc_91_5', 30, {
+        conclusion: '卡详情里决策与产物分两个区块显示',
+        rejected: '决策塞进产物区块下面',
+        reason: '两者生命周期不同：产物跟代码走、决策跟讨论走，混在一块会让「这条决策是哪次改的」说不清',
+        scope: 'BoardCardDetail.tsx',
+        stage: 'scope',
+        status: 'superseded',
+        supersedes: 'dc_91_1'
+      }),
+      decision('dc_91_6', 8, {
+        conclusion: '决策列表按创建时间升序排，最新的在最下面',
+        rejected: '倒序（最新的在最上面）',
+        reason:
+          '这里要选一个方向说清楚，并且要能禁得住「为什么不反过来」这一问。按时间升序读下来，是一条「这件事怎么一步步定成现在这样」的线：最上面是最早的结论，往下是后来怎么修正的，最底下是现在生效的那条。如果倒序，第一次打开的人会先看到最新的一条，而这条往往是在纠正前面某条——读者不知道它在纠正什么，得先往下翻才知道上下文，等于每次都要倒着读一遍。倒序唯一的优势是「最近发生了什么」上手快，但那件事评论区已经按时间倒序在做了，决策区不必再重复一遍同样的排序逻辑。另一个考虑是新增决策时的观感：升序下新条目追加在末尾，滚到底就能看到，位置稳定；倒序下新条目插在顶部，整个列表会往下推一格，正在读中间某条的人会突然发现眼前的内容变了。这个位移在评论很多的卡上尤其明显（这张卡就有 28 条评论要滚很久）。所以最终定升序，并且写入口负责维持顺序，不让界面每次渲染时再排一次。',
+        scope: 'BoardCardDetail.tsx',
+        stage: 'detail'
+      })
+    ],
+    owner: BOARD_DEVA,
+    creator: BOARD_USER,
+    priority: 'P0' as const,
+    tags: ['决策', '留痕'],
+    description: [
+      '现在定了什么只留在对话里，压缩一次就没了；半年后没人敢改旧决定。',
+      '每条决策至少要能回答三件事：结论、被否掉的方案、为什么。还要带模块标签，能反查。',
+      '',
+      '- [x] 决策记在卡上',
+      '- [x] 每条带模块标签',
+      '- [ ] 状态可切换待确认 / 已确认 / 已失效',
+      '- [ ] 失效时给退回建议'
+    ].join('\n'),
+    enteredColumnAt: NOW - D * 2
+  },
+  {
+    id: 'card_req_11',
+    seq: 11,
+    title: '评论要能标已解决，计数随之减一',
+    kind: 'req' as const,
+    column: 'clarified' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 3,
+    updatedAt: T0 - H * 22,
+    comments: [fullReport('shared/board-protocol.ts 的 BoardComment.resolved', T0 - H * 23)],
+    owner: BOARD_FRONT,
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    tags: ['评论'],
+    /* 描述/步骤/附件都没有：验「详情区只有优先级和标签时」的形态。 */
+    enteredColumnAt: NOW - D * 2
+  },
+  {
+    /* **超长标题**（W1 边界「长」）：验卡面截断不把序号和标记挤出去。 */
+    id: 'card_req_12',
+    seq: 12,
+    title: '一条特别长的标题，用来验证卡片上的截断不会把序号和标记挤出去，也不该换行撑高整列',
+    kind: 'req' as const,
+    column: 'clarified' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 3,
+    updatedAt: T0 - H * 26,
+    comments: [],
+    creator: BOARD_USER,
+    /* 优先级和标签都没有：验「两者都缺时卡面只剩评论数」。 */
+    enteredColumnAt: NOW - D * 12
+  },
+  {
+    id: 'card_req_13',
+    seq: 13,
+    title: '定时任务的运行历史只留最近 50 条',
+    kind: 'req' as const,
+    column: 'clarified' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 2,
+    updatedAt: T0 - H * 30,
+    comments: [partialReport(T0 - H * 32)],
+    owner: BOARD_BACK,
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    tags: ['定时任务'],
+    sessionId: 'sess_preview_3',
+    sessionTitle: '定时任务的运行历史',
+    enteredColumnAt: NOW - D * 8
+  },
+  {
+    /* **草稿**（W1 边界「草稿」）：还没被确认为真卡。
+       原来的标题讲产物模板，产物已删，改成一个真实的草稿议题。 */
+    id: 'card_req_14',
+    seq: 14,
+    title: '草稿：看板列表要能按需加载，几千张卡不一次拉完',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: true,
+    dragged: false,
+    createdAt: T0 - H * 20,
+    updatedAt: T0 - H * 20,
+    comments: [],
+    owner: BOARD_FRONT,
+    creator: BOARD_USER,
+    priority: 'P1' as const,
+    tags: ['看板', '分页'],
+    description: [
+      '开源项目说不准有人建几千张卡，一次全渲染会卡死。先按需加载，滚动到底再拉下一批。',
+      '',
+      '- [x] 定了按需加载的方向',
+      '- [ ] 分页口径（按列分还是整板分）'
+    ].join('\n'),
+    /* 进「待澄清」只 3 小时：不到 7 天，不出停滞记号。 */
+    enteredColumnAt: NOW - H * 3
+  },
+  {
+    id: 'card_req_15',
+    seq: 15,
+    title: '记忆归纳期间被改动时不要覆盖用户的手改',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 2,
+    updatedAt: T0 - H * 34,
+    comments: [],
+    creator: BOARD_DEVA,
+    priority: 'P0' as const,
+    tags: ['记忆', '并发'],
+    enteredColumnAt: NOW - D * 16
+  },
+  {
+    id: 'card_req_16',
+    seq: 16,
+    title: '另一个超长标题：导入面板的失败原因分成三列显示时，窄列里最长的一句话仍然要能完整读完不被切掉',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 2,
+    updatedAt: T0 - H * 38,
+    comments: [fullReport('redesign/ImportPane.tsx 的三列布局', T0 - H * 39)],
+    owner: BOARD_FRONT,
+    creator: BOARD_USER,
+    priority: 'P1' as const,
+    /* 4 个标签：验「最多 2 个 + N」在标签更多时的表现。 */
+    tags: ['导入', '布局', '文案', '窄列'],
+    enteredColumnAt: NOW - D * 23
+  },
+  {
+    /* **纯空卡**（W1 边界「空」）：标题之外什么都没有。
+       这是新建卡的真实形态——刚提出来时就是这样。 */
+    id: 'card_req_empty',
+    seq: 90,
+    title: '全新卡：什么都没填',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - H * 2,
+    updatedAt: T0 - H * 2,
+    comments: [],
+    owner: BOARD_FRONT,
+    creator: BOARD_USER,
+    enteredColumnAt: NOW - H * 2
+  },
+  {
+    id: 'card_req_17',
+    seq: 17,
+    title: '备份页的竖排卡片改成设置行结构',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 1,
+    updatedAt: T0 - H * 40,
+    comments: [],
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    tags: ['备份'],
+    enteredColumnAt: NOW - D * 31
+  },
+  {
+    /* **AC5 第二档：`scope` 级失效** → 提示「建议退回方案确认」。
+       卡在「实现中」，退到「方案确认」是**跨一格**（设计上允许跨格）。 */
+    id: 'card_req_scope',
+    seq: 92,
+    title: '导入面板的失败原因分三列显示',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 4,
+    updatedAt: T0 - H * 3,
+    comments: [],
+    owner: BOARD_FRONT,
+    creator: BOARD_DEVA,
+    priority: 'P1' as const,
+    tags: ['导入', '布局'],
+    description: ['原来只打算改导入面板，后来又定了设置页一起改。'].join('\n'),
+    decisions: [
+      decision('dc_scope_1', 30, {
+        conclusion: '这次只改导入面板，设置页下一轮再说',
+        rejected: '导入面板与设置页一起改',
+        reason: '两处一起动会把提交拆成两摊，回滚时说不清哪一处引起的回归',
+        scope: 'ImportPane.tsx',
+        stage: 'scope',
+        status: 'superseded'
+      }),
+      /* 第二条 `scope` 级失效：**为了让#92 的点击链路可重复测**——只有一条失效决策时，
+         点一次退回就把状态消耗光了（提示消失），补测第二次得重启 mock。
+         两条同时失效时目标列相同（都是方案确认），点完仍有一条留在卡上，
+         正好还能顺带验「退回后已失效的决策仍然留着」。 */
+      decision('dc_scope_2', 18, {
+        conclusion: '设置页这一轮不动，只留一个入口占位',
+        rejected: '设置页与导入面板同批改完',
+        reason: '设置页的失败原因文案还没定稿，先改它会把不成熟的文案推进主分支',
+        scope: 'SettingsPane.tsx',
+        stage: 'scope',
+        status: 'superseded'
+      })
+    ],
+    enteredColumnAt: NOW - D * 5
+  },
+  {
+    /* **AC5 第三档：全是 `detail` 级失效** → **不提示**（原地改）。
+       这张卡用来验「不该出现提示的时候确实没出现」，否则「一直显示提示」也会被当成通过。 */
+    id: 'card_req_detail',
+    seq: 93,
+    title: '看板卡面标签最多显示两个，其余折成 +N',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 3,
+    updatedAt: T0 - H * 6,
+    comments: [],
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    tags: ['看板', '卡面'],
+    decisions: [
+      decision('dc_detail_1', 26, {
+        conclusion: '折成「+N」时用加号，不用「等 N 个」',
+        rejected: '写成「等 3 个」',
+        reason: '卡面只有 222px 宽，多两个字会把标签行挤到第二行',
+        scope: 'BoardCardProps.tsx',
+        stage: 'detail',
+        status: 'superseded'
+      })
+    ],
+    enteredColumnAt: NOW - D * 3
+  },
+  {
+    /* ★ **W4 核心验收卡（AC6）**：AI 天天有评论、但 23 天没换列。
+     *
+     * 两个数刻意拉开：
+     * - `enteredColumnAt` = 23 天前 → **停滞 23 天**（跨过 7/14 两档，没到 30）
+     * - `updatedAt` = 4 分钟前 → **最近活动「4 分钟前」**
+     *
+     * 这张卡是「停滞与最近活动必须分开」的唯一反例证明：如果实现退回成用
+     * `updatedAt` 算停滞，它算出来是 0 天、永远筛不出来——而它恰恰是最该被看见的那种卡
+     * （AI 一直在动，但从没推进）。
+     *
+     * 评论造 7 条（合规报告），让「天天在写」这件事在界面上看得见。 */
+    id: 'card_req_ai_busy',
+    seq: 94,
+    title: '定时任务的运行历史要能按失败原因筛选',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 26,
+    /* 4 分钟前刚写过评论 —— 这是「最近活动」。 */
+    updatedAt: NOW - 4 * 60000,
+    comments: Array.from({ length: 7 }, (_, i) =>
+      fullReport(`第 ${i + 1} 轮运行日志（\`main/services/tasks.ts\`）`, NOW - 4 * 60000 - H * (i * 3))
+    ),
+    owner: BOARD_DEVA,
+    creator: BOARD_USER,
+    priority: 'P1' as const,
+    tags: ['定时任务', '筛选'],
+    description: [
+      '运行历史现在只有时间与状态，失败的那几条要一条条点开才知道为什么失败。希望能按失败原因筛选。',
+      '',
+      '- [x] 定了按失败原因分组',
+      '- [ ] 筛选栏入口',
+      '- [ ] 失败原因的归类口径'
+    ].join('\n'),
+    /* 23 天没换列 —— 这是「停滞」。合成一个数就看不到这个矛盾了。 */
+    enteredColumnAt: NOW - D * 23
+  }
+]
+
+/** Bug 板卡。`building` 列同样留空。 */
+export const BOARD_BUG_CARDS = [
+  {
+    id: 'card_bug_21',
+    seq: 21,
+    title: '窗口拉窄后空列收窄就不再自愈',
+    kind: 'bug' as const,
+    column: 'clarified' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 2,
+    updatedAt: T0 - H * 6,
+    comments: [fullReport('redesign/resizable.tsx 的 clampSidebar', T0 - H * 7)],
+    owner: BOARD_FRONT,
+    creator: BOARD_USER,
+    priority: 'P0' as const,
+    tags: ['布局', '窗口'],
+    description: '窗口拉窄后空列收窄，拉回来不会自愈。',
+    enteredColumnAt: NOW - D * 4
+  },
+  {
+    id: 'card_bug_22',
+    seq: 22,
+    title: '看板草稿卡会串到另一张板上',
+    kind: 'bug' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - H * 30,
+    updatedAt: T0 - H * 29,
+    comments: [partialReport(T0 - H * 31)],
+    creator: BOARD_DEVA,
+    priority: 'P1' as const,
+    tags: ['草稿', '串板'],
+    enteredColumnAt: NOW - D * 11
+  },
+  {
+    /* 草稿卡的第二种形态：**拖过列未确认**。两个标记都亮，验卡面同时出现两种角标。 */
+    id: 'card_bug_23',
+    seq: 23,
+    title: '评论提交后计数没有刷新',
+    kind: 'bug' as const,
+    column: 'clarify' as const,
+    draft: true,
+    dragged: true,
+    createdAt: T0 - H * 12,
+    updatedAt: T0 - H * 12,
+    comments: [],
+    creator: BOARD_USER,
+    /* 草稿卡：优先级和标签都没有，验草稿态的卡面。 */
+    enteredColumnAt: NOW - H * 12
+  },
+  {
+    id: 'card_bug_24',
+    seq: 24,
+    title: '主目录有未提交文件时，新工作区提示没有说明改动会留在哪',
+    kind: 'bug' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: true,
+    createdAt: T0 - D * 1,
+    updatedAt: T0 - H * 3,
+    comments: [],
+    owner: BOARD_BACK,
+    creator: BOARD_USER,
+    priority: 'P2' as const,
+    tags: ['工作区'],
+    enteredColumnAt: NOW - D * 6
+  }
+]
+
+/** 两张板的全部卡（mock 的「数据库」）。 */
+export const BOARD_CARDS = [...BOARD_REQ_CARDS, ...BOARD_BUG_CARDS]
+
+/**
+ * 看板设置（结项等）——预览态先给形状，界面上对应的入口本期不做全。
+ * 不编造协议里没有的字段：只保留 `BoardFile` 里真实存在的 `lastSeq`。
+ */
+export const BOARD_META = {
+  lastSeq: 94
+}
