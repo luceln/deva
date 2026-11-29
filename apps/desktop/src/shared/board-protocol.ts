@@ -1,0 +1,585 @@
+/**
+ * 看板（board）的 IPC 协议类型：主进程 `services/board.ts`、preload 与渲染层共用。
+ *
+ * 只放类型，不 import electron / fs —— 四个运行环境（main / preload / renderer / mobile）都要能读它。
+ *
+ * ## 命名：为什么不叫「任务 / Task」
+ *
+ * `tasks:` 这个 IPC 命名空间已经被**定时任务**占满（`services/tasks.ts` 的 8 条通道 + 广播），
+ * `services/tasks-types.ts` 的头注释也明确警告过「绝不复用『任务 / Task』这一词面」。
+ * 所以这里一律用 **board / 看板**，IPC 前缀 `taskboard:`，服务文件 `board.ts`。
+ *
+ * ## 两张板、四列车
+ *
+ * 需求（`req`）与 Bug（`bug`）各一张板，共用同一套四列状态（`BoardColumn`，顺序即看板列序）。
+ * 一张卡属于哪张板由 `kind` 决定，与列无关——同一列在两板上语义相同（「待澄清」就是待澄清）。
+ *
+ * ## 正文不进协议
+ *
+ * 卡里只存**产物索引**（`BoardArtifact`，指向 `docs/req/<序号>-<短名>.md`）与**评论正文**，
+ * 产物本身的 Markdown 跟代码走、不进 `board.json`。评论正文是自由 Markdown 字符串：
+ * 「结构化报告固定分哪几段」由界面解析，协议只负责把正文存下来。
+ * 若把段落结构写进协议，界面每改一次版式都要动协议与四方兼容，而那只是呈现。
+ */
+
+/**
+ * 卡属于哪张板。
+ *
+ * - `req`：需求
+ * - `bug`：Bug
+ */
+export type BoardKind = 'req' | 'bug'
+
+/**
+ * 四档状态，**顺序即看板列序**（左 → 右）。
+ *
+ * `clarify` 待澄清 → `clarified` 澄清确认 → `planned` 方案确认 → `building` 实现中
+ *
+ * ⚠️ 这是用数组固化的顺序，不是靠对象 key 序：界面按 `BOARD_COLUMN_ORDER` 渲染列，
+ * 主进程校验 `setColumn` 的入参也用它。要加列就改这个数组，两边一起生效。
+ */
+export type BoardColumn = 'clarify' | 'clarified' | 'planned' | 'building'
+
+/** 四列的顺序（唯一事实来源：界面列序 + 主进程入参校验都用它）。 */
+export const BOARD_COLUMN_ORDER: readonly BoardColumn[] = [
+  'clarify',
+  'clarified',
+  'planned',
+  'building'
+] as const
+
+/** 一张板上的卡属于哪个板（`kind` 的合法值，主进程校验用）。 */
+export const BOARD_KINDS: readonly BoardKind[] = ['req', 'bug'] as const
+
+/**
+ * 优先级。三档，**不含 P3**：这张板只收「已经决定要做」的事，没有「有空再说」。
+ *
+ * 卡面上显示（用户定的「卡上放优先级和标签」），详情页可改。
+ */
+export type BoardPriority = 'P0' | 'P1' | 'P2'
+
+/** 优先级的合法值（主进程校验用）。 */
+export const BOARD_PRIORITIES: readonly BoardPriority[] = ['P0', 'P1', 'P2'] as const
+
+/* ══════════════════════ 提交（卡的产出物） ══════════════════════
+ *
+ * 这张板是 AI 的需求中台：**卡的产出物就是提交**，不再有「产物文件」那个对象。
+ * 只存标识符与摘要，**不存 diff**（看板不是 code review 工具）；点进去才现算文件改动。
+ */
+
+/**
+ * 逐行 diff 的一行。
+ *
+ * **照主进程 `main/services/git.ts` 的 `parseUnifiedDiff` 产出的形状**，不要另发明一套：
+ * 渲染层用同一个形状画 diff，真实数据接上来时这一层不用改。
+ */
+export interface BoardDiffLine {
+  type: 'hunk' | 'add' | 'del' | 'ctx'
+  text: string
+  /** 旧文件行号（`add` 没有）。 */
+  oldNo?: number
+  /** 新文件行号（`del` 没有）。 */
+  newNo?: number
+}
+
+/** 一次提交里一个文件的改动（由 `git show <sha> --numstat` + 逐文件 diff 得到）。 */
+export interface BoardCommitFile {
+  path: string
+  additions: number
+  deletions: number
+  /** 解析好的行。**只在「进提交详情页」时现算**，不落盘（diff 会过期，sha 不会）。 */
+  lines?: BoardDiffLine[]
+}
+
+/** 挂在**提交**上的评论：CR 式的普通评审意见，**不套卡评论那套三段校验**。 */
+export interface BoardCommitComment {
+  id: string
+  /** 作者显示名。提交评论是短评，不需要 `BoardActor` 那套 id+name 成对结构。 */
+  author: string
+  body: string
+  resolved?: boolean
+  createdAt?: number
+}
+
+/** 关联的提交。 */
+export interface BoardCommitRef {
+  /** 完整 sha（40 位）。界面上只显示前 8 位。 */
+  sha: string
+  /** 提交信息首行。 */
+  message: string
+  author?: string
+  /** 提交时刻（epoch ms）。 */
+  at?: number
+  /**
+   * 所属包 / 模块（如 `renderer` / `main` / `shared`）。
+   * **可空**：不填就平铺显示——不为了分组强迫编造一个包名。
+   */
+  package?: string
+  /**
+   * 这条关联是怎么来的。三条路互为兜底：
+   * - `agent`：AI 写完 commit 后主动写入（主路径）
+   * - `gitlog`：扫 `git log` 反查卡号补上的（兜底，防漏报）
+   * - `manual`：人粘贴 sha 手动补的
+   */
+  source?: 'agent' | 'gitlog' | 'manual'
+  /** 该 commit 的增删行数汇总（`+209 -1`）。**只是汇总，不是 diff**。 */
+  additions?: number
+  deletions?: number
+  /** 挂在这条提交上的评论。 */
+  comments?: BoardCommitComment[]
+}
+
+/**
+ * 结项时填的 4 项：这张卡做完之后沉淀下来的东西。
+ *
+ * 为什么存在卡上而不是另存文件：这 4 项与这张卡一一对应，界面以卡为单位读它。
+ * 真要生成文档，由主进程在落盘时另做，不影响这里的形状。
+ *
+ * ⚠️ `closedAt` 在**存储形状**里是必有的，但**入参**用 `BoardCloseoutValues`（不含它）：
+ * 时刻由主进程铸，调用方给什么值都不算数。分成两个类型是为了让「界面不需要知道时刻」
+ * 这件事在类型上就成立——界面拿 `Omit` 过的入参调，编译期就不会漏传或传错。
+ */
+export interface BoardCloseout {
+  /** 稳定知识 1：做完沉淀下来、以后不会变的事实。 */
+  stable1: string
+  /** 稳定知识 2：沉淀下来的做法。 */
+  stable2: string
+  /** 流程改进 1：下次该照做的。 */
+  improve1: string
+  /** 流程改进 2：下次该避免的。 */
+  improve2: string
+  /** 结项时刻（主进程铸，不信调用方传的值）。 */
+  closedAt: number
+}
+
+/**
+ * 结项的**入参**：4 项内容，不含 `closedAt`。
+ *
+ * 为什么单列一个类型而不是让调用方传 `BoardCloseout`：那个类型要求 `closedAt`，
+ * 而界面根本不知道也不该决定结项时刻。让调用方随便填一个时刻，再由主进程覆盖，
+ * 是「类型上撒谎」——调用方以为自己传的值生效了。
+ */
+export type BoardCloseoutValues = Omit<BoardCloseout, 'closedAt'>
+
+/**
+ * 看板设置（全局一份，存 `~/.deva-plus/board-settings.json`，不进 `board.json`）。
+ *
+ * 为什么不进 `board.json`：那是**卡的数据**（用户资产），这是**界面偏好**。
+ * 混在一起会让「改个列宽」和「改一张卡」走同一条落盘路径，一次失败牵连另一件。
+ */
+export interface BoardSettings {
+  /** 草稿卡是否显示。关掉后草稿从列里消失（数据仍在，不会被删）。 */
+  showDrafts: boolean
+  /** 拖到最后一列时自动确认，不再留「手工改列，未确认」。 */
+  autoConfirm: boolean
+  /** 列宽（px 字符串）。**存字符串不存数字**：界面直接拼进 CSS，数字要再转一次容易漏。 */
+  columnWidth: string
+  /** 新建卡默认落在哪块板。 */
+  defaultKind: BoardKind
+}
+
+/**
+ * 看板设置的**默认值**（唯一事实来源：主进程缺文件时返回它，界面首帧也用它）。
+ *
+ * 为什么不把默认值写进文件：写进去之后「恢复默认」就得另存一份「什么是默认」，
+ * 两份一旦漂移，用户会看到两个不同的默认值。
+ *
+ * ⚠️ 新增字段时必须在这里给值。旧文件缺该字段时按这里的键补；这里也漏了的话读出来是
+ * `undefined`，界面把假值当 `false`，表现为「开关自己关了」。
+ */
+export const DEFAULT_BOARD_SETTINGS: BoardSettings = {
+  showDrafts: true,
+  autoConfirm: false,
+  columnWidth: '240',
+  defaultKind: 'req'
+}
+
+/**
+ * 一个人（作者 / 创建者 / 负责人）。
+ *
+ * 为什么是对象而不是两个平铺字段：卡片上的 `creator` / `owner` 是**卡的属性**，成对使用，
+ * 分散成 `creatorId` / `creatorName` 会让界面每处都写两遍。
+ *
+ * 与 `BoardComment` 的 `authorId` / `authorName` 平铺形状不同，是有意的：评论是结构化长报告，
+ * 可能被单独复制 / 导出 / 转发到别处，作者信息必须跟正文自洽地待在同一层，不能指望外面那个卡片还在。
+ */
+export interface BoardActor {
+  /** 稳定标识（角色 id / 成员 id；用户本人用 `'user'`）。 */
+  id: string
+  /** 显示名。**订阅方直接绘这个名字**，不自行查表——查不到时界面会画成空白，等于丢作者。 */
+  name: string
+}
+
+/**
+ * 一条评论：结构化长报告。
+ *
+ * 正文 `body` 是 Markdown 字符串。**协议不定义「固定几段」**——那是界面的呈现约定
+ * （比如「结论 / 依据 / 风险 / 下一步」），改版式时界面自己解析，协议不动。
+ *
+ * `resolved` 可选：界面可以把「已处理」的评论折叠起来，但主进程不据此做任何判断。
+ */
+export interface BoardComment {
+  id: string
+  /** 作者标识（见 `BoardActor.id`）。字段必须留：现在只有主角色说话，将来会有成员 / 用户本人。 */
+  authorId: string
+  authorName: string
+  /** 写入时刻 UTC epoch ms。由主进程铸，不信渲染层传的值。 */
+  createdAt: number
+  /** 报告正文（Markdown）。空字符串允许（占位评论），但界面应避免写空。 */
+  body: string
+  /** 界面可折叠「已处理」的评论。主进程不据此做任何过滤。 */
+  resolved?: boolean
+  /**
+   * 这是**系统写入**的留痕，不是人写的结构化报告（如「按建议退回」的依据）。
+   *
+   * 为什么要这个标记：卡评论有三段模板校验（`## 事实源读取` / `## 关键发现` /
+   * `## 待确认口径`），那是**人写报告**的约定。系统留痕（退回依据）天生不是报告，
+   * 不该被同一套校验拦住显示「这份评论缺一段」——那条警告会让读者以为依据不合规。
+   *
+   * 取值即留痕类型；将来加别的系统留痕时照这个形状加枚举值，不要另开字段。
+   */
+  systemNote?: 'rollback'
+}
+
+/**
+ * 一条决策留痕：**定了什么、否掉了什么、为什么**。
+ *
+ * ## 为什么它是卡上的一等对象，而不是评论的一种
+ *
+ * 评论是过程，决策是结论。把结论混在评论里，半年后翻记录的人要一条条读完才知道「现在到底按哪个做」；
+ * 而这张板对 AI 的第一价值恰恰是「干这件活之前先把已经定了什么读到手」。
+ *
+ * ## 为什么 `reason` 必填
+ *
+ * 只存结论不存理由，等于逼下一个人（或下一次的 AI）重新想一遍，而且想不出当时为什么。
+ * 更糟的是「理由」这条最容易被编——AI 会把「我觉得这样好看」包装成「这样符合阅读行长」。
+ * 所以：**AI 只能写 `proposed`**，人点确认才升 `confirmed`（权限黑名单那道防线之外的第二道）。
+ *
+ * ## `stage` 现在不用，但必须现在建
+ *
+ * 决策被推翻时按变更性质分流回退（语义级退澄清、范围级退方案、细节不回退）。
+ * 那个建议动作是 W3 的事，但字段形状现在定下来，W3 才不用改数据结构。
+ */
+export interface BoardDecision {
+  id: string
+  /** 结论：定了什么。一句话。 */
+  conclusion: string
+  /** 被否掉的方案。可空——有些决定没有替代方案。 */
+  rejected?: string
+  /** 采纳理由 / 否决理由。**不能为空，空了这条决策就没有价值**。 */
+  reason: string
+  /**
+   * 生效范围：模块名或文件路径。**单一字符串**。
+   *
+   * 一条决策对应一个主要模块；真需要记两个模块，就记两条决策。
+   * 之所以不做 `string[]`：它是反查的索引键，一条决策挂多个键会让「这个模块有哪些决策」
+   * 的答案里混进只沾一点边的条目，反而查不准。
+   *
+   * ⚠️ 已知弱点：**不做文件存在性校验**。AI 写错一个文件名，这条决策就查不出来了。
+   * 这是方案里明确接受的代价（靠约束 AI 填对，而不是靠系统保证）。
+   */
+  scope: string
+  /** 这条决策属于哪一层。W3 的退回建议要用它分流。 */
+  stage: 'semantic' | 'scope' | 'detail'
+  /** 状态。**AI 只能写 `proposed`**；`confirmed` 必须是人的动作。 */
+  status: 'proposed' | 'confirmed' | 'superseded'
+  /** `status === 'superseded'` 时必填：被哪条决策取代（另一条决策的 `id`）。 */
+  supersedes?: string
+  /** 谁定的：`'user'` 或角色 id。 */
+  decidedBy: string
+  /** 写入时刻 UTC epoch ms。由主进程铸，不信渲染层传的值。 */
+  createdAt: number
+}
+
+/**
+ * 产物索引：指向一份**跟代码走**的 Markdown。
+ *
+ * `path` 是**相对仓库根的路径**（如 `docs/req/0007-失败文案.md`），不是绝对路径：
+ * 仓库可能被移动 / 换机器打开，绝对路径立刻失效，而相对路径跟着代码走。
+ *
+ * ⚠️ **不存正文**。产物正文在磁盘上，界面要用就去读文件（走 `fs:` 那套通道）。
+ * 把正文塞进 `board.json` 会让它随每张卡膨胀，且与磁盘上的文件出现两份不一致的副本。
+ */
+export interface BoardArtifact {
+  /** 相对仓库根的路径，如 `docs/req/0007-失败文案.md`。 */
+  path: string
+  /** 该产物最后一次被（重新）关联的时刻。 */
+  updatedAt: number
+  /** 一句话摘要，供列表里不打开文件也能认出来。 */
+  summary?: string
+}
+
+/**
+ * 一张卡。
+ *
+ * ## 草稿与「修正·未确认」
+ *
+ * - `draft: true` —— 草稿卡：直接出现在第 1 列、界面画成半透明，点「确认」才成为真卡
+ *   （`confirmDraft` 把 `draft` 置 false）。
+ * - `dragged: true` —— 手工拖过列但**还没确认**：界面据此显示「修正·未确认」。
+ *   点「确认产物」（`confirmDraft`）才算真确认：标记消失，并前进一列。
+ *
+ * 两个标记互相独立：草稿卡也能被拖动（先拖再确认是允许的），`dragged` 只在真卡上有界面意义。
+ *
+ * ## 序号 `seq`
+ *
+ * 单调递增、**删卡后不复用**（理由见 `services/board.ts` 的 `nextSeq()`）。它进入产物文件名，
+ * 复用会让两张不同的卡指向同一个 `docs/req/0007-….md`。
+ */
+export interface BoardCard {
+  id: string
+  /** 序号（`7` → 产物 `docs/req/0007-….md`）。全局唯一，跨两张板共享一套序号。 */
+  seq: number
+  title: string
+  kind: BoardKind
+  column: BoardColumn
+  /** 草稿卡：半透明、还没被确认为真卡。 */
+  draft: boolean
+  /** 手工拖过列、尚未确认 —— 界面显示「修正·未确认」。 */
+  dragged: boolean
+  createdAt: number
+  /**
+   * **最近活动**：任何写入都刷新它（评论、挂提交、改描述、换列、改决策）。
+   * 它回答「这张卡有人在管吗」，**不回答「需求在往前走吗」**——后者看 `enteredColumnAt`。
+   *
+   * 保留为必有字段：协议里它一直存在，界面各处都在用。
+   */
+  updatedAt: number
+  /**
+   * **进入当前列的时刻**（epoch ms）。停滞天数只按它算，**只在换列时归零**。
+   *
+   * ## 为什么必须单独存，不能拿 `updatedAt` 推
+   *
+   * AI 每写一条评论就刷新 `updatedAt`。用它算停滞，结果永远是 0——一张卡在「方案确认」
+   * 卡了 30 天、AI 天天写报告，算出来也是「刚更新」。表面上这个功能能用，实际一条都筛不出来。
+   * 这类「看起来实现了、其实是空的」错误比不做更麻烦，所以这个字段是这条设计的地基。
+   *
+   * ## 两个数怎么分工（方案 D9）
+   *
+   * - `enteredColumnAt` → 停滞：「这件事在往前走吗」。只有换列说明它过了一道门。
+   * - `updatedAt` → 最近活动：「有人在管吗」。AI 在写报告、人在评论，都算。
+   *
+   * **可选**：老数据没有这个字段。缺省时的回退口径见 `board-shared.ts` 的 `daysInColumn`。
+   */
+  enteredColumnAt?: number
+  /**
+   * 产物。**已废弃**：这张板现在是 AI 的需求中台，卡的产出物就是提交（`commits`），
+   * 不再有「产物文件」这个对象。字段保留成可选只为不破坏旧数据与 `BoardArtifact` 类型；
+   * 界面已完全不读它（2026-11 的 W1 把产物区块、四段校验、产物计数全删了）。
+   * 新代码不要写这个字段。
+   */
+  artifacts?: BoardArtifact[]
+  comments: BoardComment[]
+  /**
+   * 决策留痕。**可选**：W1 及其之前建的老卡没有这个字段，缺省按空数组处理。
+   * 顺序约定为「按 `createdAt` 升序」，写入口负责维持。
+   */
+  decisions?: BoardDecision[]
+  /**
+   * 描述正文（Markdown）。卡面上不显示（用户：卡面只放优先级和标签）。
+   */
+  description?: string
+  /** 优先级。**卡面上显示**。 */
+  priority?: BoardPriority
+  /** 标签。**卡面上显示**（最多 2 个 + 「+N」）。 */
+  tags?: string[]
+  /**
+   * 关联的提交。**卡的产出物就是它**（没有产物文件了）。
+   *
+   * 可选：老卡没有。缺省按空数组处理。
+   */
+  commits?: BoardCommitRef[]
+  /** 来源会话 id：这张卡是从哪个对话里提出来的。 */
+  sessionId?: string
+  /** 来源会话标题。跳转前要显示名字，否则只有一个 id 用户读不懂。 */
+  sessionTitle?: string
+  /**
+   * 结项的 4 项内容。只有结项过的卡有。
+   */
+  closeout?: BoardCloseout
+  /**
+   * 已结项标记（= `closeout.closedAt`，冗余存一份）。
+   *
+   * **`listCards()` 与 `taskboard:changed` 广播都必须过滤掉有它的卡**——结项就是「从看板移出」。
+   * 不过滤的后果不是「多显示一张」：结项成功后界面会收到广播、把卡又画回列里
+   * （局部状态刚删掉它，广播又送回来），表现为「关掉了又闪回来」。
+   *
+   * 冗余存一份的理由：过滤是热路径（每次广播对每张卡做一次），而且要能容忍 `closeout`
+   * 被手改坏 / 缺失——`closedAt` 在就是结过项。
+   */
+  closedAt?: number
+  /** 我负责（可空：没人认领的卡也允许存在）。 */
+  owner?: BoardActor
+  /** 创建者。必填：每张卡都要能回答「谁提的」。 */
+  creator: BoardActor
+}
+
+/** `board.json` 的磁盘形状。 */
+export interface BoardFile {
+  version: 1
+  cards: BoardCard[]
+  /**
+   * 已发放过的最大序号（**可选**，向后兼容没有这个字段的旧文件）。
+   *
+   * 为什么需要它：`seq` 会进入产物文件名（`docs/req/0007-失败文案.md`），所以「删卡后不复用序号」
+   * 是硬要求。若只用「现有卡的最大 seq + 1」，删掉 7 号卡之后最大变成 6，新卡又拿到 7 ——
+   * 而 `0007-….md` 还在磁盘上（产物跟代码走，删卡不删文件），新卡就会指向**上一张卡留下的那份报告**。
+   *
+   * 因此这个字段必须落盘：它记录「曾经发到过几号」，即使对应的卡已被删。
+   * 旧文件缺这个字段时按「现有卡的最大 seq」推，不会出错（那时确实没发过更大的号）。
+   */
+  lastSeq?: number
+}
+
+/**
+ * 新建卡的入参。
+ *
+ * `seq` / `id` / `createdAt` / `updatedAt` / `comments` 由主进程铸，**不接受调用方指定**：
+ * 让渲染层给序号等于把唯一性交给一个可能有两个窗口同时在跑的地方。
+ */
+export interface BoardCardCreate {
+  title: string
+  kind: BoardKind
+  /** 缺省 `clarify`（第 1 列）。 */
+  column?: BoardColumn
+  /** 缺省 `true`：手工新建的卡先当草稿，确认后才成真卡。 */
+  draft?: boolean
+  creator: BoardActor
+  owner?: BoardActor
+  /** 新建时即可带产物索引（少见：通常是先建卡后挂产物）。 */
+  artifacts?: BoardArtifact[]
+  /** 描述正文（Markdown）。 */
+  description?: string
+  /** 优先级。 */
+  priority?: BoardPriority
+  /** 标签。 */
+  tags?: string[]
+  /** 来源会话（群里分发建卡时带上，用户点标题能跳回那段对话）。 */
+  sessionId?: string
+  sessionTitle?: string
+}
+
+/**
+ * 更新卡的入参：**部分字段**。
+ *
+ * 只带要改的字段。注意 `seq` / `id` / `createdAt` / `comments` / `artifacts` 不在可改列表里：
+ *  - `seq` 改了会让产物路径与卡对不上；
+ *  - `comments` / `artifacts` 有各自的专用入口（`addComment` / 后续的产物挂载），
+ *    直接整体覆盖等于允许一条「清空全部评论」的静默路径。
+ *
+ * `owner: null` 表示「取消认领」（与「不改」用缺省区分开）。
+ */
+export interface BoardCardUpdate {
+  id: string
+  title?: string
+  kind?: BoardKind
+  column?: BoardColumn
+  draft?: boolean
+  dragged?: boolean
+  owner?: BoardActor | null
+  /** 描述正文（Markdown）。传空串 = 清空。 */
+  description?: string
+  /** 优先级。传 `null` = 取消优先级（与「不改」用缺省区分）。 */
+  priority?: BoardPriority | null
+  /** 标签。**整体替换**（传什么就是什么），空数组 = 清空。 */
+  tags?: string[]
+}
+
+/** 新建决策的入参：`id` 与 `createdAt` 由主进程铸，调用方不传。 */
+export type BoardDecisionInput = Omit<BoardDecision, 'id' | 'createdAt'>
+
+/**
+ * 卡详情那组字段的**入参**（`saveDetail` 用）。
+ *
+ * 为什么与 `BoardCardUpdate` 分开：界面把「协议字段」（标题 / 列 / owner，走 `update`）与
+ * 「详情字段」（描述 / 优先级 / 标签，走 `saveDetail`）分成两个入口。语义上都是改卡，
+ * 但调用方不同、可改字段不同，混成一个入口会让「哪些字段能从这里改」失去约束。
+ *
+ * 为什么字段都可选、且 `priority` 允许 `null`：界面是「改一个字段就发一次」，
+ * 每次只带一个键；`priority: null` 表示取消优先级（再点一次同一档就是取消）。
+ */
+export interface BoardCardDetailPatch {
+  description?: string
+  /** `null` = 取消优先级；不传 = 不改。 */
+  priority?: BoardPriority | null
+  /** 整体替换（传什么就是什么），空数组 = 清空。 */
+  tags?: string[]
+}
+
+/**
+ * 一次写入的结果。
+ *
+ * `write-failed` 是**最容易做错的一态**：内存已经改了（界面上那张卡已经是新样子），
+ * 只是 `board.json` 没写成。所以它带 `card`——调用方**必须**同时做两件事：
+ * 用 `card` 刷新界面（否则界面与内存不一致），并提示「改动未保存到磁盘」（否则用户以为存住了，
+ * 重启后改动消失）。
+ *
+ * 若把 `write-failed` 当纯失败处理（回滚界面），界面会跳回旧值而内存是新值，下次广播又变回去，
+ * 表现为「点一下闪一下」。
+ *
+ * ## 三个拒绝原因的分工
+ *
+ * - `not-found`：卡 / 决策不存在。什么都没改。
+ * - `invalid`：入参不合法（空理由、非法列名、空 authorId…）。什么都没改。
+ * - `forbidden`：**权限黑名单**拒绝（AI 试图做人的动作）。什么都没改，`message` 说清为什么。
+ *   与 `invalid` 分开是因为界面要显示不同的话：`invalid` 是「你填错了」，`forbidden` 是
+ *   「这件事得你本人来点」。压成一种的话，AI 越权会被显示成「参数有误」，误导用户去改参数。
+ */
+export type BoardWriteResult<T> =
+  | { ok: true; card: T }
+  /** `not-found` / `invalid` / `forbidden`：什么都没改。`write-failed`：**内存已改**，带新值。 */
+  | {
+      ok: false
+      reason: 'not-found' | 'write-failed' | 'invalid' | 'forbidden'
+      message?: string
+      card?: T
+    }
+
+/** `addComment` 的入参（`cardId` 单独一个参数传，与其它写操作一致）。 */
+export interface BoardCommentInput {
+  authorId: string
+  authorName: string
+  body: string
+  resolved?: boolean
+  /** 系统留痕标记（见 `BoardComment.systemNote`）。人写评论不传。 */
+  systemNote?: BoardComment['systemNote']
+}
+
+/**
+ * 调用方身份：**由主进程构造，绝不由工具参数传入**。
+ *
+ * ## 为什么它是独立类型而不是散在参数里
+ *
+ * 五条权限黑名单全靠它判定（见 `services/board.ts` 的 `requireHuman`）。如果身份从工具入参来，
+ * 模型只要在参数里写 `actorId: 'user'` 就能自封人类，五条黑名单等于没有。所以它必须
+ * 由**主进程那一侧**（`chat-turns.ts` 构造 `ToolContext` 时）填，工具层只是转交。
+ *
+ * 详见 `board.ts` 文件头的「身份可被绕过吗」一节——那里诚实写了这条路能防什么、防不住什么。
+ */
+export interface BoardCaller {
+  /** `'user'` = 用户本人（唯一能确认草稿、删卡、确认决策的身份）。其余为角色 / 成员 id。 */
+  id: string
+  name: string
+  /** `human` = 用户在界面上直接操作；`ai` = 模型经工具调用。 */
+  kind: 'human' | 'ai'
+}
+
+/** 用户本人的调用方常量（渲染层 IPC 与主进程内部的人类入口用它）。 */
+export const BOARD_HUMAN_CALLER: BoardCaller = { id: 'user', name: '本机用户', kind: 'human' }
+
+/** 改决策状态的入参。`superseded` 时 `supersedes` 必填（被哪条决策取代）。 */
+export interface BoardDecisionStatusInput {
+  status: BoardDecision['status']
+  /** `status === 'superseded'` 时必填：被哪条决策取代。 */
+  supersedes?: string
+}
+
+/** `listDecisionsByScope` 的返回项：决策 + 它属于哪张卡（跨卡查时要能回到卡上）。 */
+export interface BoardDecisionHit {
+  cardId: string
+  cardSeq: number
+  cardTitle: string
+  /** 卡当前在哪列（AI 判断「这件事推进到哪了」用）。 */
+  column: BoardColumn
+  decision: BoardDecision
+}
