@@ -370,16 +370,29 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
   )
 }
 
-/** 二维码上方「远程 | 局域网」：扫码后手机走哪条路。 */
+/**
+ * 二维码上方「远程 | 局域网」：扫码后手机走哪条路。
+ *
+ * 用 `radiogroup` 而不是 `tablist`：选它**不切换视图**，只改二维码里编进去的连接方式，
+ * 是「在一组互斥选项里选一个值」，不是「切换显示哪一块内容」。
+ */
 function ViaSeg({ via, onChange }: { via: PhoneVia; onChange: (v: PhoneVia) => void }): React.JSX.Element {
   const { t } = useI18n()
   return (
-    <div className="cf-seg phone-seg" role="tablist">
+    <div
+      className="cf-seg phone-seg"
+      role="radiogroup"
+      /* 组名用选项自身拼成：`phone.via.*` 是上游词条（`messages.ts`），
+         这里不新增 `phone.viaLabel` 去 fork.ts —— 那会让同族的键分居两处。
+         拼接结果「远程 / 局域网」正好说清这组在选什么，也不写死中文。 */
+      aria-label={VIAS.map((v) => t(`phone.via.${v}`)).join(' / ')}
+    >
       {VIAS.map((v) => (
         <button
           key={v}
-          role="tab"
-          aria-selected={via === v}
+          type="button"
+          role="radio"
+          aria-checked={via === v}
           className={`cf-seg__opt${via === v ? ' is-on' : ''}`}
           onClick={() => via !== v && onChange(v)}
         >

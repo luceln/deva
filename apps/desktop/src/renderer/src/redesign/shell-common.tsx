@@ -204,20 +204,34 @@ export function AvatarStack({
   )
 }
 
+/**
+ * 分段控件（`.cf-seg`）。
+ *
+ * `ariaLabel` **必填**：`role="radiogroup"` 没有可读名称时，读屏软件只会念「单选按钮组」，
+ * 用户不知道在选什么（「语言」还是「主题」）。各调用点本来就有一行 `cf-set__label`
+ * 在视觉上做说明，但那是另一个元素、不会成为这个组的名字，所以必须显式传进来。
+ */
 export function Segmented({
   value,
   onChange,
-  options
+  options,
+  ariaLabel
 }: {
   value: string
   onChange: (v: string) => void
   options: Array<{ v: string; label: string }>
+  ariaLabel: string
 }): React.JSX.Element {
   return (
-    <div className="cf-seg">
+    <div className="cf-seg" role="radiogroup" aria-label={ariaLabel}>
       {options.map((o) => (
         <button
           key={o.v}
+          type="button"
+          /* 可读状态：`is-on` 只是视觉类，读屏读不到「当前选的是哪个」。
+             照项目既有写法（`EffortPicker.tsx` / `ModelMenu.tsx`）给 `role="radio"` + `aria-checked`。 */
+          role="radio"
+          aria-checked={value === o.v}
           className={`cf-seg__opt${value === o.v ? ' is-on' : ''}`}
           onClick={() => onChange(o.v)}
         >
