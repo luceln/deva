@@ -13,6 +13,7 @@ import { repairDanglingToolUses } from './chat-history'
 import { backgroundSubagents, shuttingDown, pendingUndo, genId, historyLocked } from './chat-state'
 import { commitHandoffs } from './chat-task-handoff'
 import { commitMemberReports } from './chat-members'
+import { flushBoardComments } from './board-comments-queue'
 import { emitTurnStart, runTurn } from './chat-turns'
 
 /** 已有结论（未被用户停止）、还在等同组其余几个的后台子智能体组：最后一个哪怕是被停止的也照样唤醒。 */
@@ -128,6 +129,36 @@ export function wakeForNotices(sessionId: string): void {
   commitMemberReports(sessionId)
   // 绑定任务交来的结果：需要处理的在此起一轮（起了就不再看下面的通知队列，它们随那一轮带上）。
   commitHandoffs(sessionId)
+  /*
+   * **看板评论 + 通知合并成一轮**（用户 2026-11-29 拍板）。
+   *
+   * 改之前是「`flushBoardComments` 自己起一轮」+「`pendingNotices` 再起一轮」= 同一会话
+   * 一次指派起 **2 轮**（实测 `__runs = ["sess-A","sess-A"]`），模型要读两遍同一张卡。
+   *
+   * 现在：把「取出通知并拼正文」做成回调交给 `flushBoardComments`，**由它起唯一那一轮**。
+   * 渲染层那边仍是一条 `NOTIFY_MARKER` 用户消息（通知行在前、评论摘要接在后面）。
+   *
+   * 通知队列的删除在回调里做——那里已经是「确定要起轮」的位置；放在回调外会在
+   * 「队列空 / 忙 / 无模型」这些早退分支里把通知吞掉却没起轮（另一种丢触发）。
+   */
+  const flushed = flushBoardComments(sessionId, () => {
+    const q = pendingNotices.get(sessionId)
+    if (!q?.some((n) => n.wake)) return null
+    pendingNotices.delete(sessionId)
+    return (
+      `${notifyHeadline(q)}\n` +
+      // 成员交差要拍板的：把回传块原样接在通知行之后（不参与唤醒判断，只给界面用）。
+      q.filter((n) => n.reportBlock).map((n) => n.reportBlock).join('\n') +
+      (q.some((n) => n.reportBlock) ? '\n' : '') +
+      noticeText(q)
+    )
+  })
+  /*
+   * 评论那一路已经起了轮（它把通知也带上了）→ 这里不能再起第二轮。
+   * 没起轮的情况（队列空 / 忙 / 无模型）继续走下面的通知路径，行为与改之前一致。
+   */
+  if (flushed) return
+
   const queue = pendingNotices.get(sessionId)
   if (!queue?.some((n) => n.wake)) return
   if (historyLocked(sessionId)) return
