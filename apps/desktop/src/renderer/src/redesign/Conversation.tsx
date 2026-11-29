@@ -38,6 +38,7 @@ import { ContextMenu } from './ContextMenu'
 import { type MemberEntry, MemberBar, type MemberWait, MemberAsks } from './MemberBar'
 import type { DispatchReqHandler, MemberCardHandlers } from './member-card-handlers'
 import { TaskBar, TaskLogHead, MemberLogHead } from './TaskBar'
+import { BoardClaimBar } from './BoardClaimBar'
 import {
   type MentionLookup,
   MentionContext,
@@ -181,6 +182,7 @@ export function Conversation({
   onDeleteTurns,
   archived,
   onUnarchive,
+  onOpenBoardCard,
   attention,
   prefill,
   onPrefill,
@@ -236,6 +238,13 @@ export function Conversation({
   /** 当前对话已归档：标题栏显示「已归档」与「移回对话列表」。 */
   archived: boolean
   onUnarchive: () => void
+  /**
+   * 会话头部「看板认领胶囊」被点了：跳到看板并打开这张卡。
+   *
+   * 传 `cardId` 而不是 `BoardCard` 对象：目标是「导航到那张卡」，
+   * 外壳层的 `boardScreen` 只记 id（它与卡片快照解耦，卡被改过也不会带着旧快照跳过去）。
+   */
+  onOpenBoardCard: (cardId: string) => void
   /** 当前会话有待用户处理的卡片（问答 / 计划 / 挂载请求）：此时不开回滚面板。 */
   attention: boolean
   /** 输入框预填（一次性、不发送）；null 表示无待预填。 */
@@ -1047,6 +1056,14 @@ export function Conversation({
               onRun={onRunTask}
               onToggle={onToggleTask}
               onDelete={onDeleteTask}
+            />
+            {/* 看板认领胶囊：这个会话在管哪些卡、有没有待处理的评论、卡没卡住。
+                放 `TaskBar` 之后（第三条胶囊），形态照 `MemberBar` / `TaskBar`。
+                **草稿会话（无 id）不渲染**，由组件自己判空返回 null。 */}
+            <BoardClaimBar
+              sessionId={currentSessionId}
+              sessionStates={sessionStates}
+              onOpenCard={(card) => onOpenBoardCard(card.id)}
             />
           </>
         )}
