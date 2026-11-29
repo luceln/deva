@@ -63,6 +63,34 @@ export async function resolveCommitRef(shaPrefix: string): Promise<BoardCommitRe
 }
 
 /**
+ * 校验用：解析 sha 并**区分「没法校验」与「校验失败」**。
+ *
+ * 为什么不直接用 `resolveCommitRef`：那个返回 `null == 解析不到`，把三种情况压成一种——
+ * 没挂载工作区（无从校验）、格式不是十六进制、真的没有这个提交。对「挂提交到卡上」这个动作，
+ * 这三种必须分开处理（见 `runBoardLinkCommit`）：前一种是**环境不具备**，放行并说明未校验；
+ * 后一种是**数据是错的**，必须拒绝，否则界面上会留一条点进去 diff 为空的死链。
+ *
+ * 判据顺序有意为之：**先查有没有受信根**，没有就直接返回 `no-workspace`。
+ * 反过来的话，一个没挂工作区的会话会被报成「找不到这个提交」，把人引去怀疑 sha。
+ */
+export type CommitResolve =
+  | { kind: 'ok'; ref: BoardCommitRef }
+  /** 没有受信根（没打开过项目）：无从校验，不是「这个 sha 错了」。 */
+  | { kind: 'no-workspace' }
+  /** sha 格式不合法（不是 4-40 位十六进制）。 */
+  | { kind: 'bad-format' }
+  /** 有工作区、格式也对，但仓库里找不到这个提交。 */
+  | { kind: 'not-found' }
+
+export async function resolveCommitChecked(shaInput: string): Promise<CommitResolve> {
+  const prefix = typeof shaInput === 'string' ? shaInput.trim() : ''
+  if (listRoots().length === 0) return { kind: 'no-workspace' }
+  if (!prefix || !/^[0-9a-fA-F]{4,40}$/.test(prefix)) return { kind: 'bad-format' }
+  const ref = await resolveCommitRef(prefix)
+  return ref ? { kind: 'ok', ref } : { kind: 'not-found' }
+}
+
+/**
  * 取一次提交的文件改动（进提交详情页用）。
  *
  * 两步：
