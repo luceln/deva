@@ -1,0 +1,330 @@
+/**
+ * 浏览器预览用的假数据。
+ *
+ * ## 数据从哪来
+ *
+ * 字段一律按真实类型抄，**不凭空编**：
+ *   · `SessionMeta`      → `store/chat.tsx:292`（id / title / createdAt / updatedAt / personaId /
+ *                          focusRoot / model / effort / archived / members / parentId）
+ *   · `DisplayMessage`   → `shared/chat-protocol.ts:573`（user 是 `{role, text, attachments}`；
+ *                          assistant 是 `{role, blocks, durationMs?}`）
+ *   · `DisplayBlock`     → `shared/chat-protocol.ts:513` 起（text / tool / notice / compaction /
+ *                          error / agentcard / autotaskcard / ask / plan / todolist / insert）
+ *   · `TaskRecord`       → `main/services/tasks-types.ts:64`
+ *   · `WorktreeSnapshot` → `shared/worktree-protocol.ts:221`
+ *
+ * 时间戳用**递增的真实 epoch 毫秒**，不用 0 或 Date.now() 的同一值：
+ * 顺序列表按 updatedAt 排序，全相同会让「最近」失去意义、也让排序 bug 看不见。
+ */
+
+/** 基准时刻：2026-11，作为假数据里的「最近」。 */
+const T0 = 1794000000000
+
+/**
+ * 角色。字段严格按 `PersonaRecord`（main/services/personas.ts:49）：
+ * id / name / description / avatar（**JSON 字符串**，不是对象，主进程只当不透明串搬运）/
+ * avatarImage / model / workspace / prompt / enabled / writeFailed?
+ */
+const avatarJson = (seed: string): string =>
+  JSON.stringify({ colors: { hair: 'B0B0B0', skin: 'FFE0BD', clothes: '2D2D2D' }, background: seed.endsWith('1') ? '0D8CE9' : '7B61FF' })
+
+export const PERSONAS = [
+  {
+    id: 'general',
+    name: 'Deva',
+    description: '默认角色',
+    avatar: avatarJson('seed1'),
+    avatarImage: '',
+    model: '',
+    workspace: '',
+    prompt: '你是 Deva。',
+    enabled: true
+  },
+  {
+    id: 'persona-front',
+    name: '界面',
+    description: '负责渲染层与界面文案',
+    avatar: avatarJson('seed2'),
+    avatarImage: '',
+    model: '',
+    workspace: 'E:\\deva',
+    prompt: '你负责渲染层。',
+    enabled: true
+  },
+  {
+    id: 'persona-back',
+    name: '后端',
+    description: '负责主进程与工具实现',
+    avatar: avatarJson('seed1'),
+    avatarImage: '',
+    model: '',
+    workspace: 'E:\\deva',
+    prompt: '你负责主进程。',
+    enabled: true
+  }
+]
+
+/** 会话清单。story 字段只给 data.ts 内部用，出 bridge 前会剥掉（见 bridge 的 toMeta）。 */
+export const SESSIONS = [
+  {
+    id: 'sess_preview_1',
+    title: '把导入失败文案统一口径',
+    createdAt: T0 - 3600000 * 5,
+    updatedAt: T0 - 3600000 * 1,
+    personaId: 'general',
+    focusRoot: 'E:\\deva',
+    model: 'preview:deepseek-v4',
+    effort: 'default',
+    archived: false
+  },
+  {
+    id: 'sess_preview_2',
+    title: '新工作区选择器的起点',
+    createdAt: T0 - 3600000 * 26,
+    updatedAt: T0 - 3600000 * 3,
+    personaId: 'persona-front',
+    focusRoot: 'E:\\deva',
+    model: 'preview:deepseek-v4',
+    effort: 'high',
+    archived: false
+  },
+  {
+    id: 'sess_preview_3',
+    title: '定时任务的运行历史',
+    createdAt: T0 - 86400000 * 3,
+    updatedAt: T0 - 86400000 * 1,
+    personaId: 'persona-back',
+    focusRoot: null,
+    model: '',
+    effort: 'default',
+    archived: false
+  },
+  {
+    id: 'sess_preview_4',
+    title: '（已归档）旧的备份讨论',
+    createdAt: T0 - 86400000 * 9,
+    updatedAt: T0 - 86400000 * 7,
+    personaId: 'general',
+    focusRoot: null,
+    archived: true
+  }
+]
+
+/** 成员名单（挂在主会话上；成员会话本身不进 sessions，见 SessionMeta.members）。
+ *  字段按 preload/index.ts:137 的 `MemberMeta`：sessionId / name / origin / personaId / root / duty。 */
+export const MEMBERS = [
+  {
+    sessionId: 'mem_preview_a',
+    name: '界面',
+    origin: 'created' as const,
+    personaId: 'persona-front',
+    root: 'E:\\deva',
+    duty: '渲染层'
+  },
+  {
+    sessionId: 'mem_preview_b',
+    name: '后端',
+    origin: 'mention' as const,
+    personaId: 'persona-back',
+    root: 'E:\\deva',
+    duty: '主进程'
+  }
+]
+
+/**
+ * 每个会话的消息。键是 sessionId。
+ * 形状严格按 DisplayMessage：user 要有 attachments（即使空数组），assistant 要有 blocks。
+ */
+export const MESSAGES: Record<string, unknown[]> = {
+  sess_preview_1: [
+    {
+      role: 'user',
+      text: '把导入失败的原因列改一遍，每条不要超过 40 字，谓语统一用「无法 + 动词」。',
+      attachments: []
+    },
+    {
+      role: 'assistant',
+      blocks: [
+        { kind: 'text', text: '先看现有的 48 条是什么样，再定改写口径。' },
+        {
+          kind: 'tool',
+          id: 'tool_preview_1',
+          name: 'read_file',
+          args: { path: 'i18n/fork.ts' },
+          status: 'ok',
+          summary: '读了 1432 行'
+        },
+        {
+          kind: 'text',
+          text: '48 条里最长 38 字、中位 24 字。有 4 条「……不了」、2 条破折号当连接词、4 条无条件的「请稍后重试」，这些是成片出现的。'
+        },
+        {
+          kind: 'todolist',
+          id: 'todo_preview_1',
+          title: '改写 48 条失败原因',
+          items: [
+            { content: '导入面板 32 条', status: 'completed' },
+            { content: '工作区选择器 16 条', status: 'in_progress' },
+            { content: '跑判据验收', status: 'pending' }
+          ]
+        },
+        { kind: 'text', text: '改完这 48 条，界面上的失败提示就都说得清「哪里不对」和「该做什么」了。' }
+      ],
+      durationMs: 18400
+    },
+    { role: 'user', text: '好，继续。', attachments: [] },
+    {
+      role: 'assistant',
+      blocks: [
+        { kind: 'text', text: '已经改完了，判据从 9 PASS / 8 FAIL 变成 9 PASS / 0 FAIL。' },
+        /* notice 的字段是 `code`（枚举值），不是 `text`：blocks.tsx 用 NOTICE_KEY[block.code]
+           查词条，code 缺失时查表得 undefined 再传给 t() → 崩在 key.split。
+           `refused` 是 store/chat.tsx:1036 真实会用的一档。 */
+        { kind: 'notice', code: 'refused' }
+      ],
+      durationMs: 6200
+    }
+  ],
+  sess_preview_2: [
+    {
+      role: 'user',
+      text: '新工作区选择器里，起点那个字段要能选分支也能填 SHA。',
+      attachments: []
+    },
+    {
+      role: 'assistant',
+      blocks: [
+        { kind: 'text', text: '起点用一个输入框承载，下面按「本地分支 / 游离 HEAD / 远程分支」分组列候选。' },
+        {
+          kind: 'tool',
+          id: 'tool_preview_2',
+          name: 'grep',
+          args: { pattern: 'cf.wtpick' },
+          status: 'ok',
+          summary: '12 处'
+        },
+        {
+          kind: 'error',
+          message: '这个目录不是 git 仓库，换一个仓库目录。'
+        }
+      ],
+      durationMs: 9300
+    }
+  ],
+  sess_preview_3: [
+    { role: 'user', text: '任务跑完之后，运行历史能留多少条？', attachments: [] },
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'text',
+          text: '有界环形，保留最近约 50 条。每条记触发时刻、结束时刻、结局（ok / error / skipped / aborted）、摘要和失败原因。'
+        },
+        {
+          kind: 'compaction',
+          summary: '更早的讨论已压缩',
+          steps: 6,
+          first: true
+        },
+        { kind: 'text', text: '所以界面上「运行历史」那一栏最多显示 50 条，超出后最早的会被挤掉。' }
+      ],
+      durationMs: 4100
+    }
+  ],
+  sess_preview_4: [
+    { role: 'user', text: '备份页那几张竖排卡片为什么要改成行结构？', attachments: [] },
+    {
+      role: 'assistant',
+      blocks: [
+        { kind: 'text', text: '竖排卡片是本仓已移除的写法，设置区一律用 `.cf-set` 的行结构，所以备份页也改成了行。' }
+      ],
+      durationMs: 2800
+    }
+  ]
+}
+
+/** 定时任务。字段见 main/services/tasks-types.ts:64。 */
+export const TASKS = [
+  {
+    id: 'task_preview_1',
+    title: '每天整理一次记忆',
+    prompt: '把今天新增的记忆归纳一遍，合并重复条目。',
+    schedule: { kind: 'recurring', cron: '0 9 * * *', tz: 'Asia/Shanghai' },
+    auth: { personaId: 'general', modelRef: null },
+    sessionId: 'sess_preview_3',
+    status: 'active',
+    createdAt: T0 - 86400000 * 6,
+    updatedAt: T0 - 3600000 * 4,
+    lastRunAt: T0 - 3600000 * 4,
+    nextRunAt: T0 + 3600000 * 20,
+    consecutiveErrors: 0,
+    runs: [
+      {
+        firedAt: T0 - 3600000 * 4,
+        finishedAt: T0 - 3600000 * 4 + 52000,
+        status: 'ok',
+        summary: '合并了 3 组重复条目，新增 1 条'
+      },
+      {
+        firedAt: T0 - 86400000 * 1 - 3600000 * 4,
+        finishedAt: T0 - 86400000 * 1 - 3600000 * 4 + 38000,
+        status: 'skipped',
+        summary: '没有新记忆，跳过'
+      }
+    ]
+  },
+  {
+    id: 'task_preview_2',
+    title: '每周检查依赖更新',
+    prompt: '检查 package.json 里过期的依赖，列出可升级项。',
+    schedule: { kind: 'once', at: '2026-12-01T10:00', tz: 'Asia/Shanghai' },
+    auth: { personaId: 'persona-back', modelRef: 'preview:deepseek-v4' },
+    sessionId: 'sess_preview_3',
+    status: 'paused',
+    createdAt: T0 - 86400000 * 2,
+    updatedAt: T0 - 3600000 * 9,
+    lastRunAt: null,
+    nextRunAt: T0 + 86400000 * 3,
+    consecutiveErrors: 0,
+    runs: []
+  }
+]
+
+/** 工作区快照。形状见 shared/worktree-protocol.ts:221。 */
+export const WORKTREE_SNAPSHOT = {
+  items: [],
+  unmanaged: [],
+  storeUnreadable: false
+}
+
+/** 配置（`config.getSync()` / `config.get()` 的返回）。 */
+export const CONFIG = {
+  theme: 'dark' as const,
+  locale: 'zh-CN' as const,
+  closeToTray: true,
+  layout: {
+    sidebarWidth: 300,
+    sidebarCollapsed: false,
+    composerHeight: 80
+  },
+  models: {
+    providers: [],
+    activeModelId: null,
+    activeEffort: 'default'
+  }
+}
+
+/** 当前用户。字段按 `UserProfile`（main/services/profile.ts:14）：只有 avatar（JSON 串）与 avatarImage。 */
+export const PROFILE = {
+  avatar:
+    '{"selections":{"head":"hm1-p-000004","body":"hm1-p-000028","bottom":"hm1-p-000037","item":"hm1-p-000062","glasses":"hm1-p-000058"},"colors":{"stroke":"000000","hair":"B0B0B0","skin":"FFE0BD","clothes":"2D2D2D","bottom":"000000"},"background":"0D8CE9"}',
+  avatarImage: ''
+}
+
+/** 模型供应商（`provider.listModels` 的结果形状：{ models: [...] }）。 */
+export const MODELS = {
+  models: [
+    { id: 'deepseek-v4', name: 'DeepSeek V4', providerId: 'preview' },
+    { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', providerId: 'preview' }
+  ]
+}
