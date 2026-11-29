@@ -51,6 +51,7 @@ import type {
   BoardCommitRef,
   BoardDecision,
   BoardDecisionInput,
+  BoardQueueState,
   BoardSettings,
   BoardWriteResult
 } from '../shared/board-protocol'
@@ -1264,8 +1265,44 @@ const api = {
     /** 确认草稿卡：清 draft/dragged 并前进一列。只有人能确认。 */
     confirmDraft: (id: string): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:confirm-draft', id),
+    /**
+     * 人工指派认领会话（并立刻通知那个会话）。
+     * `sessionId` 由界面从会话列表里选；`sessionName` 只用于通知文案。
+     */
+    claim: (cardId: string, sessionId: string, sessionName?: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:claim', cardId, sessionId, sessionName),
+    /**
+     * 撤回一条认领：把这个会话从这张卡的 `claims` 里摘掉。
+     *
+     * 用途是清掉「会话已删、认领还挂着」的幽灵条目（指派是替换语义，换不了单条）。
+     * 删空是合法的：`claims = []` 表示「没人管，等人指派」。
+     */
+    unclaim: (cardId: string, sessionId: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:unclaim', cardId, sessionId),
     addComment: (cardId: string, input: BoardCommentInput): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:add-comment', cardId, input),
+    /**
+     * 删一条评论。**只有人能用**（AI 没有对应工具，见 `services/board.ts` 的权限说明）。
+     *
+     * 删一级评论会**连同它的二级回复一起删**（`removed` 是实际删掉的条数，
+     * 界面可据此提示「连同 N 条回复一起删」）。
+     */
+    removeComment: (
+      cardId: string,
+      commentId: string
+    ): Promise<BoardWriteResult<BoardCard> & { removed?: number }> =>
+      ipcRenderer.invoke('taskboard:remove-comment', cardId, commentId),
+    /*
+     * 标记 / 取消标记一条一级评论已解决。二级（回复）不承载解决状态，主进程会拒。
+     * 走 IPC 时身份恒为人类（`BOARD_HUMAN_CALLER`）：人能解任意评论，
+     * 「AI 标错了我来纠正」正是这个入口的用途（见 `services/board.ts` 的注释）。
+     */
+    setCommentResolved: (
+      cardId: string,
+      commentId: string,
+      resolved: boolean
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-comment-resolved', cardId, commentId, resolved),
     setColumn: (
       cardId: string,
       column: BoardColumn,
@@ -1313,6 +1350,11 @@ const api = {
       ipcRenderer.invoke('taskboard:commit-files', sha),
     /** 看板设置（缺文件时主进程返回默认值）。 */
     getSettings: (): Promise<BoardSettings> => ipcRenderer.invoke('taskboard:get-settings'),
+    /**
+     * 队列状态快照：哪些会话、哪张卡、几条待处理、合并窗口何时到期。
+     * 界面 5 秒轮询一次即可（判「卡住」的粒度是 30 秒窗口）。
+     */
+    queueState: (): Promise<BoardQueueState> => ipcRenderer.invoke('taskboard:queue-state'),
     setSettings: (patch: Partial<BoardSettings>): Promise<BoardWriteResult<BoardSettings>> =>
       ipcRenderer.invoke('taskboard:set-settings', patch),
     /** 订阅 taskboard:changed（带全量未结项卡）。 */

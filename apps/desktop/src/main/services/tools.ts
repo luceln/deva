@@ -31,8 +31,13 @@ import {
   createCard,
   getCard,
   listCards,
-  listDecisionsByScope
+  listDecisionsByScope,
+  setColumn,
+  setCommentResolved,
+  type BoardClaimSource
 } from './board'
+import { resolveCommitChecked } from './board-commits'
+import { BOARD_COLUMN_ORDER } from '../../shared/board-protocol'
 import type { BoardCaller, BoardCard, BoardColumn, BoardWriteResult } from '../../shared/board-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
@@ -497,33 +502,102 @@ const fullToolSpecs: ToolSpec[] = [
     name: 'board_comment',
     description:
       '给一张卡写一条评论（报告型：结论 / 依据 / 风险 / 下一步，Markdown）。干完活或查到重要情况时留个记录。' +
-      '评论会署你的角色名。**不能改别人写的评论**，只能新增。',
+      '评论会署你的角色名。**不能改别人写的评论**，只能新增。\n\n' +
+      '**回复并关闭某条评论（最常用）**：传 `parentId` = 那条评论的 id，同时用 `commits` 带上这次改动对应的提交。' +
+      '一次调用做完三件事：写回复 → 挂提交 → 把被回复那条标为已解决。' +
+      '这就是「读取未解决评论 → 按内容修改 → 提交 commit → 回复并 resolve」的完整闭环。\n' +
+      ' - 若 `parentId` 指向的本身是回复，会自动挂到它的一级评论上（最多两层）；\n' +
+      ' - **提交挂失败不会让回复失败**：找不到的 sha 会被跳过并在回执里点名，回复与被回复那条的解决状态照常；\n' +
+      ' - 只改代码、没什么可说时，用 `board_resolve` 单独标记即可。\n\n' +
+      '传了不认识的参数不会被静默忽略——回执会点出「未识别的参数」。',
     inputSchema: {
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id。' },
-        body: { type: 'string', description: '评论正文（Markdown）。' }
+        body: { type: 'string', description: '评论正文（Markdown）。' },
+        parentId: {
+          type: 'string',
+          description:
+            '回复哪条评论（那条评论的 id，从 `board_get` 的「- id：」取）。省略 = 对整张卡的一级评论；' +
+            '给出 = 回复它并自动把它标为已解决。'
+        },
+        commits: {
+          type: 'array',
+          description:
+            '这次改动对应的提交（**只在带 parentId 的回复里生效**）。可直接给 sha 字符串数组，' +
+            '也可给 `[{ "sha": "...", "message": "..." }]`。同 sha 重复挂不会产生重复条目。',
+          items: {
+            type: 'object',
+            properties: {
+              sha: { type: 'string', description: '提交 sha（完整 40 位或至少 4 位前缀）。' },
+              message: { type: 'string', description: '提交信息首行（可选，校验通过时以 git 里的为准）。' }
+            },
+            required: ['sha']
+          }
+        }
       },
       required: ['cardId', 'body']
+    }
+  },
+  {
+    name: 'board_resolve',
+    description:
+      '把某条**一级评论**标为已解决（不写回复时用）。用于「我改完了，没什么可说」的场景。' +
+      '**只能标一级评论**：回复（二级）不承载解决状态。**不能标你自己刚写的评论**（那没有意义）。' +
+      '标错要撤回，请让用户在界面上点，AI 没有「取消已解决」的工具。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        commentId: { type: 'string', description: '要标记为已解决的那条评论 id（必须是一级评论）。' },
+        note: { type: 'string', description: '你怎么处理的（可选，只进本次回执，不写进评论正文）。' }
+      },
+      required: ['cardId', 'commentId']
     }
   },
   {
     name: 'board_link_commit',
     description:
       '把一次 git 提交关联到卡上（卡的产出物就是提交）。**同一 sha 重复调用是幂等的**，不会产生重复条目。' +
-      '写完代码提交后调它，把代码与需求串起来。message / author / at 尽量填，列表里不打开也能认出来。',
+      '写完代码提交后调它，把代码与需求串起来。\n\n' +
+      '**参数按下面列出的名字传**：提交信息首行用 `message`（不是 `subject` / `title` / `desc`）。' +
+      '传了不认识的参数不会被静默忽略——回执里会点出「未识别的参数：xxx」，你据此改名重发即可。\n\n' +
+      '**sha 会先经 git 校验**：仓库里找不到这个提交时直接拒绝（不会存一条点进去是空的死链）。' +
+      '校验通过后落盘的是**完整 40 位 sha**，`message` / `author` / `at` 也以 git 里的真实值为准。' +
+      '没有挂载工作区（无受信根）时无法校验，此时**放行但会明确告诉你「未校验」**。',
     inputSchema: {
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id。' },
-        sha: { type: 'string', description: '完整 40 位 sha（短 sha 也接受，会原样存）。' },
-        message: { type: 'string', description: '提交信息首行。' },
-        author: { type: 'string', description: '作者名（可选）。' },
+        sha: { type: 'string', description: '提交 sha（完整 40 位或至少 4 位的前缀；落盘时统一成完整 sha）。' },
+        message: { type: 'string', description: '提交信息首行。若 git 里查得到，以 git 的为准。' },
+        author: { type: 'string', description: '作者名（可选，同上以 git 为准）。' },
         package: { type: 'string', description: '所属包 / 模块（如 main / renderer / shared，可选）。' },
         additions: { type: 'integer', description: '增行数汇总（可选）。' },
         deletions: { type: 'integer', description: '删行数汇总（可选）。' }
       },
       required: ['cardId', 'sha']
+    }
+  },
+  {
+    name: 'board_move',
+    description:
+      '把一张卡换到另一列（AI 自己往前推进 / 决策失效后退回）。' +
+      '**往前只能推一格**（不能从待澄清直接跳到实现中——那等于绕过确认门）；**往回不限**，可以跨格。' +
+      '跨多格往前会被拒绝，退回时在评论里写明依据（方案 R-rollback）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        column: {
+          type: 'string',
+          enum: ['clarify', 'clarified', 'planned', 'building'],
+          description:
+            '目标列：clarify=待澄清 / clarified=澄清确认 / planned=方案确认 / building=实现中。'
+        },
+        reason: { type: 'string', description: '为什么换列（可选，写进本次回执，便于你回头解释）。' }
+      },
+      required: ['cardId', 'column']
     }
   },
   {
@@ -1493,6 +1567,19 @@ function aiCaller(ctx: ToolContext): BoardCaller {
   return { kind: 'ai', id: ctx.personaId ?? 'agent', name: ctx.personaId ?? 'AI' }
 }
 
+/**
+ * 认领来源（方案第二步）：**从 `ctx` 取会话 id**，不从工具参数取。
+ *
+ * 为什么必须用 `ctx.sessionId`：认领是「哪个会话在管这张卡」，而工具参数里可能被模型
+ * 随意填写——那样任何一次调用都能把卡认领到任意会话上，评论就会跑到别处去唤醒。
+ *
+ * `sessionId` 缺失时（子智能体那类上下文）**照样传空**，由服务层 `touchClaim` 打 warn：
+ * 跳过认领是对的，静默跳过不对。
+ */
+function claimOf(ctx: ToolContext): BoardClaimSource {
+  return { sessionId: ctx.sessionId, personaId: ctx.personaId }
+}
+
 /** 把服务层的失败结果转成工具结果（把 message 原样带出来，模型才知道为什么被拒）。 */
 function boardFailure<T>(r: BoardWriteResult<T>): ToolResult {
   const reason = r.ok ? '' : r.reason
@@ -1615,8 +1702,24 @@ async function runBoardGet(a: Record<string, unknown>, _ctx: ToolContext): Promi
   const comments = c.comments
   lines.push('', `## 评论（${comments.length}）`)
   if (!comments.length) lines.push('（还没有评论）')
+  /*
+   * 每条评论都带上 **id**（反引号包住，与卡 id 同一写法，方便直接复制当 `parentId`）。
+   *
+   * 为什么必须有：没有 id 时 AI 无法调用 `board_comment` 带 `parentId` 回复特定评论——
+   * 评论两级、以及「回复已解决的一级评论 → 自动重开」这两条能力全部用不上；
+   * `board_resolve` 的提示「先用 board_get 找到 parentId 指向的那条」也成了死路。
+   *
+   * 层级怎么标：一级不标；二级标 `↳ 回复 \`父id前8\`` —— 让 AI 一眼看出
+   * 「这条是回复别人说的」，而不是把它当成又一条独立意见去处理。
+   */
   for (const cm of comments) {
-    lines.push('', `### ${cm.authorName} · ${new Date(cm.createdAt).toLocaleString()}${cm.systemNote ? '（系统留痕）' : ''}`)
+    const level = cm.parentId ? `↳ 回复 \`${cm.parentId.slice(0, 8)}\`` : ''
+    lines.push(
+      '',
+      `### ${cm.authorName} · ${new Date(cm.createdAt).toLocaleString()}` +
+        `${cm.systemNote ? '（系统留痕）' : ''}${cm.resolved === true ? '（已解决）' : ''}`,
+      `- id：\`${cm.id}\`${level ? `　${level}` : ''}`
+    )
     lines.push(cm.body || '（空）')
   }
   return { content: lines.join('\n'), summary: `#${c.seq} ${c.title}` }
@@ -1677,35 +1780,379 @@ async function runBoardDecisions(a: Record<string, unknown>): Promise<ToolResult
   return { content: lines.join('\n'), summary: `${hits.length} 条决策` }
 }
 
+/**
+ * `board_comment` 的已声明参数名（与 `inputSchema` 一致）。
+ *
+ * 为什么要有这份名单：模型传错名字时旧实现静默丢弃（实测传过 `subject` 给 `board_link_commit`）。
+ * **加参数时必须同步这里**，否则新参数会被当成「未识别」在回执里被点名——
+ * 而模型看到「未识别的参数：parentId」会以为这个功能不存在。
+ */
+const COMMENT_PARAMS = ['cardId', 'body', 'parentId', 'commits'] as const
+
+/** `board_resolve` 的已声明参数名（同上，加参数时必须同步）。 */
+const RESOLVE_PARAMS = ['cardId', 'commentId', 'note'] as const
+
+/** 回复时一起登记的提交：`sha` 必填，`message` 可省（校验通过时以 git 里的为准）。 */
+type ReplyCommitArg = { sha: string; message?: string }
+
+/**
+ * 从工具参数里读 `commits`。
+ *
+ * 接受两种写法：`['abc123']` 与 `[{ sha: 'abc123', message: '...' }]`。
+ * 为什么都收：模型两种都会写，而为了「只允许一种」拒掉它没有任何好处——
+ * 它能表达的语义完全相同。**不是字符串也不是带 sha 的对象 → 直接丢弃**（由回执点名）。
+ */
+function readReplyCommits(v: unknown): { commits: ReplyCommitArg[]; bad: number } {
+  if (!Array.isArray(v)) return { commits: [], bad: 0 }
+  const commits: ReplyCommitArg[] = []
+  let bad = 0
+  for (const item of v) {
+    if (typeof item === 'string' && item.trim()) commits.push({ sha: item.trim() })
+    else if (item && typeof item === 'object' && typeof (item as ReplyCommitArg).sha === 'string' && (item as ReplyCommitArg).sha.trim()) {
+      const o = item as ReplyCommitArg
+      commits.push({ sha: o.sha.trim(), ...(typeof o.message === 'string' && o.message ? { message: o.message } : {}) })
+    } else bad++
+  }
+  return { commits, bad }
+}
+
+/**
+ * `board_comment`：写评论；带 `parentId` 时是回复，并可同时登记提交。
+ *
+ * ## 三件事是一个动作（文章 128 行）
+ *
+ * 原文：「Agent 会主动读取 CR 上的 unresolved 评论，按评论内容修改对应文档或代码、
+ * **提交新 commit**、回复并 resolve」。**「做了什么改动」和「这条评论处理完了」是同一个动作的两半**：
+ * 分两次调工具，AI 容易漏掉后者；分开之后「这条评论是被哪个提交解决的」这个关系也丢了。
+ *
+ * 所以带 `parentId` 的回复可以同时带 `commits`，三件事由一次调用完成：
+ * 写回复 → 挂提交 → 把被回复那条标已解决。
+ *
+ * ## 部分失败：回复优先，不回滚
+ *
+ * 提交挂失败**不让回复失败**：回复本身是主要目的（用户的话得到了回应）。
+ *  - 某个 sha 找不到 → 跳过它，回执点名，其余照挂；
+ *  - 那条评论**照常 resolve**（回复成功了）。
+ * 既不回滚整个操作，也不静默跳过——**部分成功要说出来**，否则 AI 会以为都成了。
+ *
+ * ## 边界
+ *
+ *  - `commits` 只在一级回复里生效：一级评论不带提交（还没处理什么，挂了也没有对应的评论）。
+ *    传了也不报错，回执说明被忽略。
+ *  - `parentId` 指向不存在 / 别的卡的评论 → 服务层拒（`invalid`），原话带出来。
+ *  - 回复的对象若本身是二级，服务层会自动挂到一级父上；自动 resolve 的目标就是那条一级父。
+ *  - AI resolve 自己写的评论：服务层会拒（收窄后：只有「被人回复过」才允许）。这里不预判。
+ *
+ * ## 回执为什么是两句
+ *
+ * 模型读回执是为了决定下一步。所以第一句给**结果**，需要补救的东西单独列在第二句——
+ * 三句平铺（回复已写 / 挂了两个提交 / 已标解决）读起来像流水账，「哪个没挂上」夹在中间会漏看。
+ */
 async function runBoardComment(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   const body = typeof a.body === 'string' ? a.body : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
   if (!body.trim()) return { content: '评论正文不能为空。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, COMMENT_PARAMS)
   const caller = aiCaller(ctx)
-  const r = addComment(cardId, { authorId: caller.id, authorName: caller.name, body })
+  const parentId = typeof a.parentId === 'string' ? a.parentId.trim() : ''
+  const { commits: wantCommits, bad: badCommits } = readReplyCommits(a.commits)
+
+  /* — 第一步：写回复（主目的，先做；它成功后续才有意义） — */
+  const r = addComment(cardId, {
+    authorId: caller.id,
+    authorName: caller.name,
+    body,
+    ...(parentId ? { parentId } : {})
+  }, claimOf(ctx))
   if (!r.ok) return boardFailure(r)
-  return { content: `已给 #${r.card.seq} ${r.card.title} 写了一条评论。`, summary: '已写评论' }
+
+  /* 找出新写的那条，以及它实际挂的父（parentId 可能被上挂过）。 */
+  const mine = r.card.comments[r.card.comments.length - 1]
+  const parent = mine?.parentId ? r.card.comments.find((x) => x.id === mine.parentId) : undefined
+  const isReply = !!parent
+
+  /** 需要 AI 知道的问题，集中放这里，最后并成第二句。 */
+  const problems: string[] = []
+
+  /* — 第二步：挂提交（只在回复里；逐个挂，局部失败不影响其它） — */
+  const linked: string[] = []
+  if (wantCommits.length && !isReply) {
+    problems.push('`commits` 只在回复（带 parentId）里生效，一级评论没有要处理的改动，这几个提交没挂')
+  } else if (wantCommits.length) {
+    for (const want of wantCommits) {
+      const resolved = await resolveCommitChecked(want.sha)
+      if (resolved.kind === 'bad-format') {
+        problems.push(`\`${want.sha}\` 不是合法的提交 sha（需 4-40 位十六进制），未挂`)
+        continue
+      }
+      if (resolved.kind === 'not-found') {
+        problems.push(`仓库里找不到提交 \`${want.sha}\`，未挂（确认 sha 与当前工作区）`)
+        continue
+      }
+      const verified = resolved.kind === 'ok' ? resolved.ref : null
+      const ar = addCommit(cardId, {
+        sha: verified?.sha ?? want.sha,
+        message: verified?.message ?? want.message ?? '',
+        ...(verified?.author ? { author: verified.author } : {}),
+        ...(verified?.at !== undefined ? { at: verified.at } : {}),
+        source: 'agent'
+      }, claimOf(ctx))
+      if (!ar.ok) {
+        problems.push(`把提交 \`${want.sha}\` 挂到卡上失败：${ar.message ?? ar.reason}`)
+        continue
+      }
+      linked.push((verified?.sha ?? want.sha).slice(0, 8))
+      if (!verified) problems.push(`\`${want.sha}\` 未校验（当前没有挂载工作区），已按原值挂上`)
+    }
+  }
+  if (badCommits) problems.push(`commits 里有 ${badCommits} 项无法识别（既不是 sha 字符串，也没有 sha 字段），已跳过`)
+
+  /* — 第三步：把被回复的那条标已解决（回复成功就算处理完） — */
+  let resolved = false
+  if (parent && !parent.parentId && parent.resolved !== true) {
+    const rr = setCommentResolved(cardId, parent.id, true, caller)
+    if (rr.ok) resolved = true
+    else problems.push(`那条评论没能标为已解决：${rr.message ?? rr.reason}`)
+  }
+
+  if (extras.length) {
+    problems.push(`未识别的参数已忽略：${extras.join('、')}（本工具接受 ${COMMENT_PARAMS.join(' / ')}）`)
+  }
+
+  /* — 回执：第一句给结果，第二句列需要补救的 — */
+  const head = isReply
+    ? `已回复 ${parent!.authorName} 的评论${resolved ? '，并标为已解决' : ''}`
+    : `已给 #${r.card.seq} ${r.card.title} 写了一条评论`
+  const tail = linked.length ? `；顺带挂了 ${linked.length} 个提交（${linked.join('、')}）` : ''
+  return {
+    content: `${head}${tail}。` + (problems.length ? `\n\n⚠️ 需要你留意：${problems.join('；')}。` : ''),
+    // summary 也要让「有要补救的」看得出来——列表里只显示这一行。
+    summary: problems.length
+      ? `已写${isReply ? '回复' : '评论'}（${problems.length} 处需留意）`
+      : isReply && resolved
+        ? '已回复并标记已解决'
+        : '已写评论'
+  }
 }
 
-async function runBoardLinkCommit(a: Record<string, unknown>): Promise<ToolResult> {
+/**
+ * `board_resolve`：只标记、不回复。
+ *
+ * 为什么不在这里校验「不能 resolve 自己的」：服务层 `setCommentResolved` 已经判了，
+ * 工具层再判一次就是两份规则。这里只把拒绝翻成模型能照做的话。
+ */
+async function runBoardResolve(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
-  const sha = typeof a.sha === 'string' ? a.sha.trim() : ''
-  if (!cardId || !sha) return { content: '请给 cardId 与 sha。', summary: '参数无效', isError: true }
+  const commentId = typeof a.commentId === 'string' ? a.commentId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  if (!commentId) return { content: '请给 commentId。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, RESOLVE_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${RESOLVE_PARAMS.join(' / ')}。`
+    : ''
+
+  const caller = aiCaller(ctx)
+  const r = setCommentResolved(cardId, commentId, true, caller)
+  if (!r.ok) {
+    if (r.reason === 'forbidden') {
+      return {
+        content: `${r.message ?? ''}\n\n这条评论如果是你自己写的，改用 \`board_comment\`（带 parentId）回复它——回复会把它标为已解决，但你不能直接标记自己的。${extraNote}`,
+        summary: '被权限黑名单拒绝',
+        isError: true
+      }
+    }
+    if (r.reason === 'invalid') {
+      return {
+        content: `${r.message ?? ''}\n\n要标记的是它所属的一级评论：先用 board_get 找到 parentId 指向的那条。${extraNote}`,
+        summary: '不能标记这条评论',
+        isError: true
+      }
+    }
+    return boardFailure(r)
+  }
+  const note = typeof a.note === 'string' && a.note.trim() ? a.note.trim() : ''
+  const target = r.card.comments.find((x) => x.id === commentId)
+  return {
+    content:
+      `已把 #${r.card.seq} 上 ${target?.authorName ?? '某人'} 写的那条评论标为已解决。` +
+      (note ? `\n\n处理说明（本次回执，未写进评论）：${note}` : '') +
+      extraNote,
+    summary: '已标记已解决'
+  }
+}
+
+/**
+ * `board_link_commit` 的**已声明参数名**（与 `inputSchema` 一致，也与 `BoardCommitRef` 的字段一致）。
+ *
+ * 为什么要把这份名单写成常量：模型传错名字（实测传过 `subject`）时，旧实现把它当不存在、
+ * 静默存成空串——用户以为关联成功了，实际丢了一段信息。有了这份名单就能在回执里点名。
+ * **加字段时这里与 `inputSchema` 要一起改**（下面 `runBoardLinkCommit` 的开头会核对）。
+ */
+const LINK_COMMIT_PARAMS = ['cardId', 'sha', 'message', 'author', 'package', 'additions', 'deletions'] as const
+
+/**
+ * 挑出调用方传了、但本工具**不认识**的参数名。
+ *
+ * 为什么要做这件事、不只靠 schema：schema 是给模型看的说明，**不是运行时过滤**——
+ * 主进程收到的 `args` 是模型原样发来的对象，多出来的键不会有任何人报错。
+ * 于是「字段名猜错」的后果是静默的：值丢了、调用还返回成功。
+ * 这类错误用户看不出来（只知道「我明明填了标题」），所以必须在回执里说出来。
+ */
+function unknownParams(a: Record<string, unknown>, known: readonly string[]): string[] {
+  const set = new Set(known)
+  return Object.keys(a).filter((k) => !set.has(k))
+}
+
+async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const shaInput = typeof a.sha === 'string' ? a.sha.trim() : ''
+  if (!cardId || !shaInput) return { content: '请给 cardId 与 sha。', summary: '参数无效', isError: true }
+
+  // 传了不认识的参数：不拒绝（可能只是多带了一个无害的键），但必须在回执里点名。
+  const extras = unknownParams(a, LINK_COMMIT_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${LINK_COMMIT_PARAMS.join(' / ')}` +
+      (extras.includes('subject') ? '（提交信息首行用 `message`，不是 `subject`）' : '') +
+      '。如果其中本意是要传的字段，请改名后重新调用。'
+    : ''
+
+  /*
+   * 先经 git 校验 sha。
+   *
+   * 旧实现直接接受任何字符串，后果是界面上留一条点进去 diff 为空的死链——
+   * 用户以为关联成功，实际什么都没关联上（实测 `deadbeef1234` 被原样接受）。
+   *
+   * 三种「解析不到」要分开处理，压成一种会给出误导性的错误：
+   *  - `no-workspace`：没打开过项目，**无从校验**。放行，但回执明说「未校验」——
+   *    假装校验了比不校验更糟。
+   *  - `bad-format` / `not-found`：有工作区、但这不是一个真实提交。**拒绝**。
+   */
+  const resolved = await resolveCommitChecked(shaInput)
+  if (resolved.kind === 'bad-format') {
+    return {
+      content: `\`${shaInput}\` 不是合法的提交 sha（需要 4-40 位十六进制字符）。${extraNote}`,
+      summary: 'sha 格式不对',
+      isError: true
+    }
+  }
+  if (resolved.kind === 'not-found') {
+    return {
+      content:
+        `仓库里找不到这个提交：\`${shaInput}\`。请确认 sha 是否正确、以及当前工作区是否就是那个仓库。` +
+        `（可以传短 sha，但至少 4 位；完整 40 位最稳妥。）${extraNote}`,
+      summary: '仓库里找不到该提交',
+      isError: true
+    }
+  }
+
+  const verified = resolved.kind === 'ok' ? resolved.ref : null
+  const unverifiedNote =
+    resolved.kind === 'no-workspace'
+      ? `\n\n⚠️ 当前没有挂载工作区，**无法校验这个 sha**（未做存在性检查）。落盘的是你给的 \`${shaInput}\`。`
+      : ''
+
+  /*
+   * 校验通过时**以 git 里的真实值为准**：sha 存完整 40 位（短前缀会让以后 `deadbeef` 这类
+   * 前缀产生歧义），message / author / at 也用 git 的——调用方传错或漏传都不影响落盘内容。
+   * 没校验时（无工作区）只能用调用方给的值，message 缺了就是空串（回执会提一句）。
+   */
   const r = addCommit(cardId, {
-    sha,
-    message: typeof a.message === 'string' ? a.message : '',
-    ...(typeof a.author === 'string' ? { author: a.author } : {}),
+    sha: verified?.sha ?? shaInput,
+    message: verified?.message ?? (typeof a.message === 'string' ? a.message : ''),
+    ...(verified?.author
+      ? { author: verified.author }
+      : typeof a.author === 'string' && a.author
+        ? { author: a.author }
+        : {}),
+    ...(verified?.at !== undefined ? { at: verified.at } : {}),
     ...(typeof a.package === 'string' && a.package.trim() ? { package: a.package.trim() } : {}),
     source: 'agent',
     ...(typeof a.additions === 'number' ? { additions: a.additions } : {}),
     ...(typeof a.deletions === 'number' ? { deletions: a.deletions } : {})
-  })
+  }, claimOf(ctx))
   if (!r.ok) return boardFailure(r)
+
+  const shown = (verified?.sha ?? shaInput).slice(0, 8)
   const total = (r.card.commits ?? []).length
+  const msgNote = !verified && !(typeof a.message === 'string' && a.message.trim())
+    ? '\n\n⚠️ 这次没有提交信息（没校验、也没传 `message`），列表里只能看到 sha。'
+    : ''
   return {
-    content: `已把提交 \`${sha.slice(0, 8)}\` 关联到 #${r.card.seq} ${r.card.title}（这张卡现在共 ${total} 个提交）。`,
+    content:
+      `已把提交 \`${shown}\` 关联到 #${r.card.seq} ${r.card.title}（这张卡现在共 ${total} 个提交）。` +
+      unverifiedNote +
+      extraNote +
+      msgNote,
     summary: '已关联提交'
+  }
+}
+
+/**
+ * `board_move`：AI 自己换列（方案 D8 给的动作、D12 只限制跨列往前推）。
+ *
+ * 服务层 `setColumn` 已经有全部规则，这里**只是转交 + 把拒绝翻成人话**：
+ *  - 往前跨多格 → `forbidden`（"AI 只能一次推一格"）；
+ *  - 往回跨格 → 允许（D13）；
+ *  - 已结项的卡 → `invalid`。
+ *
+ * 为什么不在工具层再判一次列序：那会有两份规则，迟早有一份先改。
+ */
+async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const column = a.column
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  if (
+    column !== 'clarify' &&
+    column !== 'clarified' &&
+    column !== 'planned' &&
+    column !== 'building'
+  ) {
+    return {
+      content: `column 必须是 clarify / clarified / planned / building 之一，收到的是「${String(column)}」。`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const before = getCard(cardId)
+  const from = before?.column
+  const r = setColumn(cardId, column, false, aiCaller(ctx), claimOf(ctx))
+  if (!r.ok) {
+    // 把 forbidden 翻成模型能照做的说明，而不是让它原样重试同一个动作。
+    if (r.reason === 'forbidden') {
+      return {
+        content:
+          `${r.message ?? ''}\n\n要往前推进多列，只能由用户在界面上拖，或分多次一格一格推` +
+          `（下一次调用就可以从现在的位置再推一格）。`,
+        summary: '被权限黑名单拒绝',
+        isError: true
+      }
+    }
+    return boardFailure(r)
+  }
+
+  const reason = typeof a.reason === 'string' && a.reason.trim() ? a.reason.trim() : ''
+  const to = r.card.column
+  const moved = !!from && from !== to
+  /*
+   * 方向要分开说：「推到」只用于往前走；往回是「退回」，同列是「保持」。
+   * 一律说「推到」会让「方案确认 → 待澄清」读起来像一次推进，恰好反了。
+   * 列序直接取协议常量 `BOARD_COLUMN_ORDER`（唯一的列序来源），不在这里另写一份数组。
+   */
+  const forward = moved && BOARD_COLUMN_ORDER.indexOf(to) > BOARD_COLUMN_ORDER.indexOf(from)
+  const moveWord = !moved
+    ? `保持不动（已在 ${COLUMN_LABEL[to]}）`
+    : forward
+      ? `推到 ${COLUMN_LABEL[to]}`
+      : `退回 ${COLUMN_LABEL[to]}`
+  return {
+    content:
+      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` +
+      (reason ? `\n\n换列理由（本次回执，未落盘）：${reason}` : ''),
+    summary: !moved ? '列未变' : forward ? `已推到 ${COLUMN_LABEL[to]}` : `已退回 ${COLUMN_LABEL[to]}`
   }
 }
 
@@ -1724,7 +2171,8 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
       status: 'proposed',
       decidedBy: aiCaller(ctx).id
     },
-    aiCaller(ctx)
+    aiCaller(ctx),
+    claimOf(ctx)
   )
   if (!r.ok) return boardFailure(r)
   return {
@@ -2336,7 +2784,9 @@ memory_read: memoryReadTool,
   board_search: async (a) => runBoardSearch(a),
   board_decisions: async (a) => runBoardDecisions(a),
   board_comment: async (a, ctx) => runBoardComment(a, ctx),
-  board_link_commit: async (a) => runBoardLinkCommit(a),
+  board_resolve: async (a, ctx) => runBoardResolve(a, ctx),
+  board_link_commit: async (a, ctx) => runBoardLinkCommit(a, ctx),
+  board_move: async (a, ctx) => runBoardMove(a, ctx),
   board_propose_decision: async (a, ctx) => runBoardProposeDecision(a, ctx),
   board_create: async (a, ctx) => runBoardCreate(a, ctx)
 }
