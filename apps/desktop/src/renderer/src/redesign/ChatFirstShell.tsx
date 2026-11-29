@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BotsPane } from './BotsPane'
+import { BoardPane } from './BoardPane'
 // 关于页的应用图标：直接用安装包图标的源文件，图形只维护一份
 import './redesign.css'
 import type { Persona } from '../mock/extensions'
@@ -138,6 +139,26 @@ export function ChatFirstShell(): React.JSX.Element {
   // 点会话即切过去（列表留着，可以接着点别的，鼠标离开才收回）——不用先展开就能换对话。
   const [listCollapsed, setListCollapsed] = useState(() => loadLayout().sidebarCollapsed ?? false)
   const collapsed = railTab === 'chats' && listCollapsed
+  /* 看板当前是否停在「整页替换」的子屏（卡详情 / 提交详情 / 关闭页）。由 `BoardPane` 上报：
+     那几屏没有自己的左列表列、整块跨列占满，第二列宽必须归零。
+     **不能按 tab 名一律归零**：`tasks` / `bots` / 看板列表页各自渲染了 `.cf-rail` 列表列，
+     它们就靠第二列吃饭（实测拖动第二列，这三个页面的列表列 300 → 360 跟着变）。 */
+  const [boardFullWidth, setBoardFullWidth] = useState(false)
+  /* 第二列（列表列）当前是否有东西占着。判据是**侧栏 DOM 实际存在**，不是 tab 名：
+     - `chats` / `roster`：`Rail` 渲染 `.cf-rail`，展开时占着；
+     - `tasks` / `bots`：各自渲染 `<aside className="cf-rail">` 列表列（实测拖动第二列，列表 300 → 360 跟着变）；
+     - `board`：列表页有自己的筛选栏 `.cf-rail.bd__left`；进了卡详情 / 提交详情 / 关闭页就是整页替换，不再占列。
+     **只用于决定第二列宽（`--cf-side`）**，不决定手柄。 */
+  const sideColumn = railTab === 'board' ? !boardFullWidth : !collapsed
+  /* 拖侧栏手柄是否存在。判据是「这条列表列拖宽有用」，与 `sideColumn` 是两个不同的问题
+     （看板列表页有列、但不该拖），所以分开写，不要合成一个条件：
+     - `chats` / `roster` / `tasks` / `bots`：列表里是会话行、角色行、任务行，拖宽能放下更多条目，
+       有实际收益。`tasks` 是原作者明确共享这个手柄的（见下面 ResizeHandle 处的原注释
+       「定时任务 tab 的列表列同宽同享」）。
+     - `board` 列表页**不渲染**：第 2 列是筛选栏（搜索框 + 三组分段控件），不是条目列表，
+       拖宽只是把等分按钮拉长、同时挤掉四列看板（实测四列 1144 → 1084）。没有任何「放更多内容」的收益。
+     - 收起态（`collapsed`）没有可拖的侧栏，手柄卸下——原注释说的就是这个。 */
+  const hasSidebar = sideColumn && railTab !== 'board'
   const [peek, setPeek] = useState(false)
   const peekTimer = useRef<number | null>(null)
   const clearPeekTimer = (): void => {
@@ -714,15 +735,22 @@ export function ChatFirstShell(): React.JSX.Element {
         style={
           {
             '--cf-rail-w': `${railW}px`,
-            '--cf-side': `${collapsed ? 0 : sidebarShown}px`,
+            /* 第二列宽跟「这一屏是否真有东西占第 2 列」走（见 `sideColumn` 注释）：
+               没有侧栏也没有自家列表列（看板卡详情 / 提交详情 / 关闭页）时归零，
+               免得网格还留着 300px 空列、变量与实际布局不一致。 */
+            '--cf-side': sideColumn ? `${sidebarShown}px` : '0px',
+            /* 收起态列表要保留展开时的宽度（`.cf-rail.is-collapsed` 用它，浮出时按这个宽度画）：
+               所以这里的语义是「侧栏自己的宽度」，与第二列当前是否被占无关，不跟着归零。 */
             '--cf-side-open': `${sidebarShown}px`
           } as React.CSSProperties
         }
       >
         {/* 面板右缘拖拽手柄（覆盖在分隔线上，绝对定位不占网格单元）；定时任务 tab 的列表列同宽同享。
             对话页：往左拖过下限继续拖即收起（手柄随之卸下、这次拖动结束）。收起后不显示手柄：往外拖要拖够
-            距离才生效、中间没有跟手的反馈，展开交给「对话」图标 / Ctrl+B。 */}
-        {!collapsed && (
+            距离才生效、中间没有跟手的反馈，展开交给「对话」图标 / Ctrl+B。
+            **只在 `hasSidebar` 时渲染**：看板卡详情这类整页替换的屏里没有任何可拖的东西，
+            手柄留着就是一条压在标题上的竖线（cursor 还变 col-resize）。 */}
+        {hasSidebar && (
           <ResizeHandle
             axis="x"
             value={sidebarShown}
@@ -766,6 +794,9 @@ export function ChatFirstShell(): React.JSX.Element {
             onAddByChat={addTaskByChat}
             onOpenChat={openThread}
           />
+        ) : railTab === 'board' ? (
+          // 「看板」tab：同定时任务，占满列表列 + 右侧内容（筛选栏 + 四列看板 + 卡详情）。
+          <BoardPane onFullWidthChange={setBoardFullWidth} />
         ) : (
           <>
             <Rail
