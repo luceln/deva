@@ -129,6 +129,49 @@ body.cf-resizing-y * {
 .has-traffic-lights .cf-iconrail {
   padding-top: calc(40px + var(--space-1));
 }
+/*
+ * Windows / Linux：系统按钮（最小化 / 最大化 / 关闭）叠在**右上角**，占 `y 0~40 / x (W-138)~W`。
+ *
+ * 只给最右列（`.cf-conv`，内容主区）顶部让位 —— 因为只有它算得上「顶部还有内容」，
+ * 且它横向一直延伸到窗口右边。
+ *
+ * **为什么不给图标栏 / 左栏加**：它们横向都在 `x 0~356`，离按钮带（`x W-138` 起）远得很，
+ * 让位只是白扔一截高度。实测 1280 宽窗口下：`bd__top` 在 `x 56~355`，
+ * 与按钮带横向**完全不重叠**（overlap = -872）。
+ *
+ * **为什么用 `.cf-conv` 的 `padding-top` 而不是给每个屏的头加**：
+ * 一次覆盖看板 / 定时任务 / 手机 / 设置 / 角色 / 导入 / 对话全部整页屏——
+ * 它们的最右列都是 `.cf-conv`，顶上第一块各不相同（`bd__cols` / `cf-dragbar` /
+ * `cf-conv__head` / `cf-profile` …），逐个改必然漏。上次详情页就是只修一处漏了别处。
+ *
+ * 用 `padding-top` 而不是让首块 `margin-top`：`.cf-conv` 是 `flex-direction: column`，
+ * 内部各有 `flex: 1` 的滚动主体，`padding` 是这两条规则里唯一不会参与内部伸缩计算的一侧。
+ */
+.has-overlay-buttons .cf-conv {
+  padding-top: 40px;
+}
+/*
+ * **看板主屏的拖拽条：用叠加模式，占掉那 40px，不另起一截。**
+ *
+ * 其它整页屏（定时任务 / 手机 / 设置 / 角色）的 `<DragBar/>` 是**普通 flex 子项**，
+ * 于是 `.cf-conv` 的 40px `padding-top` + 40px 拖拽条 = **头顶 80px 全是空白**——
+ * 第一块内容要到 y=80 才出现。那是既有形态，本轮不动（改了会影响已验收的几屏）。
+ *
+ * 但看板原来是「顶部 40px 一片空白且拖不动」，最省的修法是让拖拽条**正好落在**这 40px 里：
+ * 绝对定位到 `.cf-conv` 的 padding 区（`top: 0; height: 40px`），
+ * 于是 40px 同时是「让开系统按钮的留白」和「窗口拖拽区」，**没有任何一像素被浪费**，
+ * 下方的 `.bd__cols` 仍从 y=40 开始（与修前完全一致的视觉）。
+ *
+ * 只对看板这一个屏加：靠 `bd__main` 这个类（`BoardPane` 主屏的 `<main>` 上）。
+ * 为什么不统一改成叠加：其它屏的 80px 已验收、不属本轮范围；且它们的首块本就不同
+ * （`cf-dragbar` / `cf-profile`），一起改要逐屏重验。
+ */
+.has-overlay-buttons .cf-conv.bd__main > .cf-dragbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
 /* 图标按钮本身不参与拖拽，保证可点击 */
 .cf-navbtn {
   -webkit-app-region: no-drag;
@@ -537,6 +580,19 @@ body.cf-resizing-y * {
   align-items: center;
   gap: var(--space-2);
   -webkit-app-region: drag;
+}
+/*
+ * **有系统按钮带时（Windows / Linux），左栏顶部这一行也下挪 40px。**
+ *
+ * 和 `.bd__top` 同一个理由：横向不撞（这一列在 `x 56~355`，按钮带从 `x W-138` 起），
+ * 但**整屏顶部要不要让开**是视觉问题不是碰撞问题——宣传语「标题跟系统按钮挤在一起」
+ * 说的是纵向上同处一条带。所有整页屏的右列（`.cf-conv`）已经整体下了 40px，
+ * 左栏不跟着下就会比右列高出一截，两栏错位反而更难看。
+ *
+ * macOS 不带 `.has-overlay-buttons`（红绿灯在左上角、由 `.has-traffic-lights` 管图标栏），这里不触发。
+ */
+.has-overlay-buttons .cf-rail__top {
+  padding-top: calc(var(--space-3) + 40px);
 }
 .cf-search {
   flex: 1;
@@ -1072,6 +1128,8 @@ body.cf-resizing-y * {
   background: var(--bg);
   /* 输入框上方胶囊排占的高度：胶囊 30px + 与输入盒的间距 8px（见 .cf-dock）。 */
   --cf-dock-room: 38px;
+  /* 顶部拖拽条的定位锚（见下面 `.has-overlay-buttons .cf-conv > .cf-dragbar--overlay`）。 */
+  position: relative;
 }
 .cf-conv__head {
   display: flex;

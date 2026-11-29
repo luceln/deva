@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BotsPane } from './BotsPane'
 import { BoardPane } from './BoardPane'
+import type { BoardScreen } from './BoardPane'
 // 关于页的应用图标：直接用安装包图标的源文件，图形只维护一份
 import './redesign.css'
 import type { Persona } from '../mock/extensions'
@@ -144,6 +145,17 @@ export function ChatFirstShell(): React.JSX.Element {
      **不能按 tab 名一律归零**：`tasks` / `bots` / 看板列表页各自渲染了 `.cf-rail` 列表列，
      它们就靠第二列吃饭（实测拖动第二列，这三个页面的列表列 300 → 360 跟着变）。 */
   const [boardFullWidth, setBoardFullWidth] = useState(false)
+  /*
+   * 看板当前停在哪一屏（`BoardPane` 的受控状态）。
+   *
+   * **为什么提到外壳层**：`BoardPane` 只在 `railTab === 'board'` 时渲染，
+   * 从看板点会话名跳到对话时它会被卸载，组件内 state 随之丢失——
+   * 用户切回看板会落到列表页，找不到刚才那张卡（破坏性跳转）。
+   * 把 `screen` 放在这里，卸载/重挂之间状态还在。
+   *
+   * 重启应用不保留：这是「本次会话内的导航位置」，不是需要落盘的偏好。
+   */
+  const [boardScreen, setBoardScreen] = useState<BoardScreen>(null)
   /* 第二列（列表列）当前是否有东西占着。判据是**侧栏 DOM 实际存在**，不是 tab 名：
      - `chats` / `roster`：`Rail` 渲染 `.cf-rail`，展开时占着；
      - `tasks` / `bots`：各自渲染 `<aside className="cf-rail">` 列表列（实测拖动第二列，列表 300 → 360 跟着变）；
@@ -726,7 +738,27 @@ export function ChatFirstShell(): React.JSX.Element {
 
   return (
     <div
-      className={`cf-shell${IS_MAC ? ' is-mac' : ''}${trafficLights ? ' has-traffic-lights' : ''}`}
+      /*
+       * 两个平台类，互为镜像，都是「顶部有一条系统窗口控件占着的带」：
+       *
+       * - `has-traffic-lights`（macOS，且**非全屏**）：红绿灯在**左上角**，`x 0~72 / y 0~40`。
+       *   全屏时红绿灯隐藏，主进程不挂 overlay，所以这个类跟着 `trafficLights` 走（它已含全屏判断）。
+       * - `has-overlay-buttons`（Windows / Linux）：**没有 `trafficLights` 的反面写**——
+       *   `titleBarOverlay: { height: 40 }` 由 `main/index.ts` 的 `overlayOptions()` 显式给出，
+       *   **全屏也仍然存在**（主进程没有在全屏时撤掉 overlay），所以这里只判平台、不判全屏。
+       *   按钮在**右上角**，`x (W-138)~W / y 0~40`。
+       *
+       * **为什么不用 `env(titlebar-area-height)`**：本项目是裸 Vite 页面、没有 web app manifest，
+       * Chromium 不进 WCO 模式，`env()` 全部返回 fallback（实测 `9001px`），
+       * `matchMedia('(display-mode: window-controls-overlay)').matches === false`。
+       * 按 env() 算会得到 0 / 9001px，比不修更糟。**40px 是硬值，与主进程同一个数。**
+       *
+       * 这两个类**只管「有没有这条带」**，具体哪个元素要让位由各屏自己决定（见 redesign.css / board.css）。
+       * 不在这里统一加 padding：图标栏、左栏、内容列对这条带的处理方式本来就不同。
+       */
+      className={`cf-shell${IS_MAC ? ' is-mac' : ''}${
+        trafficLights ? ' has-traffic-lights' : ''
+      }${IS_MAC ? '' : ' has-overlay-buttons'}`}
     >
       {/* 无独立标题栏（微信式）：最小化/最大化/关闭用系统原生窗口控件叠加（titleBarOverlay），
           此处不再自绘按钮，避免与原生按钮重影。拖拽交给图标栏与对话头。 */}
@@ -796,7 +828,14 @@ export function ChatFirstShell(): React.JSX.Element {
           />
         ) : railTab === 'board' ? (
           // 「看板」tab：同定时任务，占满列表列 + 右侧内容（筛选栏 + 四列看板 + 卡详情）。
-          <BoardPane onFullWidthChange={setBoardFullWidth} />
+          <BoardPane
+            onFullWidthChange={setBoardFullWidth}
+            screen={boardScreen}
+            onScreenChange={setBoardScreen}
+            /* 点会话名 → 真的切到对话。`openThread` 会 `selectSession` + `setRailTab('chats')`，
+               `boardScreen` 留在外壳层，所以切回来还在原来那张卡上。 */
+            onOpenSession={openThread}
+          />
         ) : (
           <>
             <Rail
@@ -863,6 +902,13 @@ export function ChatFirstShell(): React.JSX.Element {
                 onDeleteTurns={deleteTurnsWithConfirm}
                 archived={!!railSessions.find((s) => s.id === currentSessionId)?.archived}
                 onUnarchive={() => setArchived(currentSessionId, false)}
+                /* 会话头部「看板认领胶囊」点击：跳到看板并打开那张卡。
+                   `boardScreen` 在外壳层（跨卸载保留），所以这里只是两条 setState，
+                   不需要新造导航机制 —— 与看板内部 `openCard` 落到的是同一个 state。 */
+                onOpenBoardCard={(cardId) => {
+                  setBoardScreen({ kind: 'detail', cardId })
+                  setRailTab('board')
+                }}
                 attention={sessionStates[currentSessionId]?.attention ?? false}
                 prefill={composerPrefill}
                 onPrefill={(text, quote) => setComposerPrefill({ text, nonce: Date.now(), quote })}
