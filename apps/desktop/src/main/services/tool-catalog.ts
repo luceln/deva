@@ -77,6 +77,29 @@ const CATALOG: Record<string, ToolTraits> = {
   // ── 交付文件：只核对文件存在，不读内容、不写盘 ──
   present_files: { category: 'read', subagent: false, member: false },
 
+  /* ══════════════════════ 看板（AI 的需求中台） ══════════════════════
+   *
+   * 八个工具：四个只读（可并发）+ 四个写入。见 `board.ts` 文件头的「身份」一节。
+   *
+   * **`member: false`**：成员会话不该直接改主对话的看板——成员的产出经 `report_to_main`
+   * 交回主智能体，由主智能体决定要不要落成卡 / 评论。给成员直写权限会让「谁改的」失去边界。
+   *
+   * **`unattended` 不设 false**：定时任务可以读写看板（它就是干活的），五条黑名单在服务层
+   * 拦着，不需要在工具表这层再挡一遍。
+   *
+   * **`subagent` 不设 false**：子智能体读看板是有用的（干活前查决策）；写也走同一套黑名单。
+   */
+  board_list: { category: 'read', parallel: true, member: false },
+  board_get: { category: 'read', parallel: true, member: false },
+  board_search: { category: 'read', parallel: true, member: false },
+  // 改代码前查决策：这条最该并发（一次查多个模块）。
+  board_decisions: { category: 'read', parallel: true, member: false },
+  // 写入类：归 edit（检查点 / 回滚据此识别改动，与 write_file 同一档）。
+  board_comment: { category: 'edit', member: false },
+  board_link_commit: { category: 'edit', member: false },
+  board_propose_decision: { category: 'edit', member: false },
+  board_create: { category: 'edit', member: false },
+
   // ── 项目成员（主对话）：由主智能体管理 ──
   create_member: { subagent: false },
   member_send: { subagent: false },

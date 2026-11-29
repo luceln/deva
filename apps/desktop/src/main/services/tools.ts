@@ -23,6 +23,17 @@ import {
 import type { ImagePart, ListingRecord, ToolSpec } from '../providers/types'
 import { BROWSER_BRIEF, BROWSER_GUIDE, browserToolSpec, runBrowserTool, type MemberHandoff } from './browser'
 import { builtinCategory, EDIT_TOOLS } from './tool-catalog'
+import {
+  addComment,
+  addCommit,
+  addDecision,
+  allCards,
+  createCard,
+  getCard,
+  listCards,
+  listDecisionsByScope
+} from './board'
+import type { BoardCaller, BoardCard, BoardColumn, BoardWriteResult } from '../../shared/board-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
 import { OFFICE_EXT, officeText } from './office-text'
@@ -408,6 +419,154 @@ const fullToolSpecs: ToolSpec[] = [
         }
       },
       required: ['name', 'transport']
+    }
+  },
+
+  /* ══════════════════════ 看板（AI 的需求中台） ══════════════════════
+   *
+   * 这组工具是「AI 干活前查现状、干完活写回去」的通道（方案 R-ai-read / R-ai-write）。
+   * 八个工具分两类：前四个只读（可并发），后四个写。
+   *
+   * **身份不在参数里**：这八个工具的 inputSchema 都**没有**任何身份字段。
+   * 调用方身份由 tools.ts 的 handler 从 `ToolContext` 构造（`{kind:'ai'}`），
+   * 模型写什么 actorId 都不会让它变成人类。五条黑名单见 `board.ts` 文件头。
+   */
+  {
+    name: 'board_list',
+    description:
+      '列看板上的卡（需求 / Bug）。返回每张卡的序号、标题、所属板、当前列、优先级、停滞天数、决策数与提交数。' +
+      '这是「现在都有什么事」的总览；要看某张卡的全部内容用 board_get。**不含已结项的卡**。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['req', 'bug'], description: '只看某张板；省略则两张板都列。' },
+        column: {
+          type: 'string',
+          enum: ['clarify', 'clarified', 'planned', 'building'],
+          description: '只看某一列；省略则四列都列。'
+        },
+        includeDrafts: { type: 'boolean', description: '是否包含草稿卡。默认 false（草稿还没被用户确认）。' }
+      }
+    }
+  },
+  {
+    name: 'board_get',
+    description:
+      '取一张卡的全部内容：标题、描述、列、优先级、标签、决策（含结论 / 被否方案 / 理由）、评论、关联提交。' +
+      '开工前先调它把现状看清楚——尤其要看 decisions，里面写着以前定过什么、否掉了什么。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id（board_list / board_search 返回的 id）。' },
+        seq: { type: 'integer', description: '也可以用序号查（如 7 表示 7 号卡）。二选一。' }
+      }
+    }
+  },
+  {
+    name: 'board_search',
+    description:
+      '按关键词搜看板：标题、描述、评论正文、决策的结论 / 理由 / 被否方案都参与匹配（不区分大小写）。' +
+      '用于「这件事以前是不是提过」。返回命中的卡与命中字段的片段。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '关键词（会 trim；空串直接返回空结果）。' },
+        kind: { type: 'string', enum: ['req', 'bug'], description: '只搜某张板；省略则两张板都搜。' }
+      },
+      required: ['query']
+    }
+  },
+  {
+    name: 'board_decisions',
+    description:
+      '**按模块 / 文件路径查历史决策（跨所有卡）**。改代码之前必须调它：确认这次改动会不会推翻以前定过的东西。' +
+      'scope 支持双向包含匹配，传 `BoardCardDetail.tsx` 或完整路径都能查到。' +
+      '返回每条决策的结论、被否方案、理由、状态（待确认 / 已确认 / 已失效）、谁定的、属于哪张卡。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: {
+          type: 'string',
+          description: '模块名或文件路径（如 `BoardCardDetail.tsx`、`main/services/board.ts`、`renderer`）。'
+        }
+      },
+      required: ['scope']
+    }
+  },
+  {
+    name: 'board_comment',
+    description:
+      '给一张卡写一条评论（报告型：结论 / 依据 / 风险 / 下一步，Markdown）。干完活或查到重要情况时留个记录。' +
+      '评论会署你的角色名。**不能改别人写的评论**，只能新增。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        body: { type: 'string', description: '评论正文（Markdown）。' }
+      },
+      required: ['cardId', 'body']
+    }
+  },
+  {
+    name: 'board_link_commit',
+    description:
+      '把一次 git 提交关联到卡上（卡的产出物就是提交）。**同一 sha 重复调用是幂等的**，不会产生重复条目。' +
+      '写完代码提交后调它，把代码与需求串起来。message / author / at 尽量填，列表里不打开也能认出来。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        sha: { type: 'string', description: '完整 40 位 sha（短 sha 也接受，会原样存）。' },
+        message: { type: 'string', description: '提交信息首行。' },
+        author: { type: 'string', description: '作者名（可选）。' },
+        package: { type: 'string', description: '所属包 / 模块（如 main / renderer / shared，可选）。' },
+        additions: { type: 'integer', description: '增行数汇总（可选）。' },
+        deletions: { type: 'integer', description: '删行数汇总（可选）。' }
+      },
+      required: ['cardId', 'sha']
+    }
+  },
+  {
+    name: 'board_propose_decision',
+    description:
+      '提一条**决策候选**（状态恒为「待确认」，要用户点了才生效）。用于记录「这件事定成什么、否掉了什么、为什么」。' +
+      '**reason 必填且不能是空话**——「用方案 B」这种条目一周后没有价值，「用方案 B，因为方案 A 会改公共接口、影响三个下游」才有价值。' +
+      'scope 填生效的模块名或文件路径，将来 AI 改那个文件前能查到这条。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        conclusion: { type: 'string', description: '结论：定了什么。一句话。' },
+        reason: { type: 'string', description: '采纳理由 / 否决理由。**必填**，不能是「我觉得更好」这类空话。' },
+        scope: { type: 'string', description: '生效范围：模块名或文件路径（如 main/services/board.ts）。' },
+        rejected: { type: 'string', description: '被否掉的方案（可选）。' },
+        stage: {
+          type: 'string',
+          enum: ['semantic', 'scope', 'detail'],
+          description:
+            '这条决策属于哪一层：semantic=需求语义（被推翻建议退回澄清）、scope=范围（退回方案）、detail=实现细节（不回退）。默认 detail。'
+        }
+      },
+      required: ['cardId', 'conclusion', 'reason', 'scope']
+    }
+  },
+  {
+    name: 'board_create',
+    description:
+      '建一张**草稿卡**（`draft: true`，界面上半透明，要用户点确认才成真卡）。用于把群里聊出来的需求 / bug 落地。' +
+      'AI 只能建草稿：**不能确认草稿卡、不能删卡**。建卡前最好先用 board_search 确认没有重复的。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '标题（一句话说清要做什么）。' },
+        kind: { type: 'string', enum: ['req', 'bug'], description: '需求还是 Bug。默认 req。' },
+        description: { type: 'string', description: '描述正文（Markdown，可选）。' },
+        priority: { type: 'string', enum: ['P0', 'P1', 'P2'], description: '优先级（可选）。' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签（可选）。' },
+        sessionId: { type: 'string', description: '来源会话 id（可选）。' },
+        sessionTitle: { type: 'string', description: '来源会话标题（可选，跳转前显示用）。' }
+      },
+      required: ['title']
     }
   }
 ]
@@ -1315,6 +1474,288 @@ function errorSummary(e: unknown): string {
  * 内置工具的执行入口：名字 → 处理函数。抛出的异常由 executeTool 统一兜成失败结果。
  * 新增内置工具：在这里加一项，并在 tool-catalog.ts 写清它的权限分类与适用范围。
  */
+/* ══════════════════════ 看板工具的实现 ══════════════════════
+ *
+ * 八个函数对应 `tool-catalog.ts` 里登记的八个工具。共同约定：
+ *  - **身份只从 `ctx` 构造**（`aiCaller`），绝不从工具参数读；
+ *  - 拒绝时返回 `isError: true` 且把服务层给的 `message` 原样带出来
+ *    ——模型要能看到「为什么被拒」，否则它会换个说法重试；
+ *  - 输出给人看也给人之外的模型看，用 Markdown 表格 / 列表，别塞 JSON。
+ */
+
+/**
+ * 工具调用的身份：`{kind:'ai'}`。
+ *
+ * `ctx.personaId` 是**当前对话绑定的角色**（由主进程在 `chat-turns.ts` 里解析后写进 ToolContext），
+ * 不是模型传的。取不到时用 `'agent'` 兜底——它仍不是 `user`，五条黑名单照样生效。
+ */
+function aiCaller(ctx: ToolContext): BoardCaller {
+  return { kind: 'ai', id: ctx.personaId ?? 'agent', name: ctx.personaId ?? 'AI' }
+}
+
+/** 把服务层的失败结果转成工具结果（把 message 原样带出来，模型才知道为什么被拒）。 */
+function boardFailure<T>(r: BoardWriteResult<T>): ToolResult {
+  const reason = r.ok ? '' : r.reason
+  const msg = r.ok ? '' : (r.message ?? '')
+  return {
+    content: `看板操作被拒绝（${reason}）：${msg}`,
+    summary: reason === 'forbidden' ? '被权限黑名单拒绝' : '看板操作失败',
+    isError: true
+  }
+}
+
+/**
+ * 停滞天数：按「进列时刻」算，缺省回落 `updatedAt`（老数据没有那个字段）。
+ *
+ * 为什么只认 `enteredColumnAt`：旧名 `columnEnteredAt` 的迁移已在 `board.ts` 的
+ * `normalizeCard` 里做完（读进来就搬成新名），到这里卡对象上不会再有旧名。
+ * 不在这里再兜一次旧名——那就是兼容层，两处兜底迟早有一处先烂。
+ */
+function stallDays(c: BoardCard): number {
+  const since = c.enteredColumnAt ?? c.updatedAt
+  return Math.max(0, Math.floor((Date.now() - since) / 86_400_000))
+}
+
+/** 列的中文名（给模型读，比 `clarified` 好懂）。 */
+const COLUMN_LABEL: Record<BoardColumn, string> = {
+  clarify: '待澄清',
+  clarified: '澄清确认',
+  planned: '方案确认',
+  building: '实现中'
+}
+
+/** 一张卡的一行摘要（board_list / board_search 共用）。 */
+function cardLine(c: BoardCard): string {
+  const bits = [
+    `#${c.seq}`,
+    c.title,
+    `[${COLUMN_LABEL[c.column]}]`,
+    c.priority ? c.priority : '',
+    c.draft ? '（草稿）' : '',
+    `停滞 ${stallDays(c)} 天`,
+    `决策 ${(c.decisions ?? []).length}`,
+    `提交 ${(c.commits ?? []).length}`
+  ]
+  return `- ${bits.filter(Boolean).join(' · ')}  \`${c.id}\``
+}
+
+async function runBoardList(a: Record<string, unknown>, _ctx: ToolContext): Promise<ToolResult> {
+  const kind = a.kind === 'req' || a.kind === 'bug' ? a.kind : undefined
+  const column =
+    a.column === 'clarify' || a.column === 'clarified' || a.column === 'planned' || a.column === 'building'
+      ? a.column
+      : undefined
+  const includeDrafts = a.includeDrafts === true
+  let cards = listCards()
+  if (kind) cards = cards.filter((c) => c.kind === kind)
+  if (column) cards = cards.filter((c) => c.column === column)
+  if (!includeDrafts) cards = cards.filter((c) => !c.draft)
+  if (!cards.length) {
+    return { content: '看板上没有符合条件的卡（已结项的不列出；草稿需 includeDrafts: true）。', summary: '0 张卡' }
+  }
+  const head = `看板共 ${cards.length} 张卡${kind ? `（${kind === 'req' ? '需求' : 'Bug'}）` : ''}${column ? `，列：${COLUMN_LABEL[column]}` : ''}：`
+  return { content: `${head}\n${cards.map(cardLine).join('\n')}`, summary: `${cards.length} 张卡` }
+}
+
+async function runBoardGet(a: Record<string, unknown>, _ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const seq = typeof a.seq === 'number' ? a.seq : undefined
+  let c: BoardCard | null = null
+  if (cardId) c = getCard(cardId)
+  else if (seq !== undefined) {
+    // 序号查要连已结项的卡一起看：结项回执 / 历史查证都要能取到。
+    c = [...listCards(), ...allClosedCards()].find((x) => x.seq === seq) ?? null
+  }
+  if (!c) {
+    return {
+      content: cardId ? `没有这张卡：${cardId}` : seq !== undefined ? `没有序号为 ${seq} 的卡` : '请给 cardId 或 seq',
+      summary: '找不到卡',
+      isError: true
+    }
+  }
+
+  const lines: string[] = [
+    `# #${c.seq} ${c.title}`,
+    '',
+    `- id：\`${c.id}\``,
+    `- 板 / 列：${c.kind === 'req' ? '需求' : 'Bug'} / ${COLUMN_LABEL[c.column]}${c.draft ? '（草稿，未确认）' : ''}${c.dragged ? '（手工改列，未确认）' : ''}`,
+    `- 优先级：${c.priority ?? '（未设）'}`,
+    `- 标签：${c.tags?.length ? c.tags.join('、') : '（无）'}`,
+    `- 停滞：${stallDays(c)} 天没换列；最近活动：${new Date(c.updatedAt).toLocaleString()}`,
+    `- 创建者：${c.creator.name}${c.owner ? `；负责人：${c.owner.name}` : ''}`,
+    ...(c.closedAt ? [`- **已结项**：${new Date(c.closedAt).toLocaleString()}`] : [])
+  ]
+  if (c.sessionTitle) lines.push(`- 来源会话：${c.sessionTitle}`)
+
+  if (c.description?.trim()) lines.push('', '## 描述', '', c.description.trim())
+
+  const decisions = c.decisions ?? []
+  lines.push('', `## 决策（${decisions.length}）`)
+  if (!decisions.length) lines.push('（还没有决策）')
+  for (const d of decisions) {
+    const statusLabel = d.status === 'confirmed' ? '已确认' : d.status === 'superseded' ? '已失效' : '待确认'
+    lines.push('', `### [${statusLabel}] ${d.conclusion}`)
+    if (d.rejected) lines.push(`- 否掉了：${d.rejected}`)
+    lines.push(`- 理由：${d.reason}`)
+    lines.push(`- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）`)
+    lines.push(`- 谁定的：${d.decidedBy}；${new Date(d.createdAt).toLocaleString()}`)
+    if (d.supersedes) lines.push(`- 取代了决策：${d.supersedes}`)
+  }
+
+  const commits = c.commits ?? []
+  lines.push('', `## 关联提交（${commits.length}）`)
+  if (!commits.length) lines.push('（还没有关联提交）')
+  for (const m of commits) {
+    const stat = m.additions !== undefined || m.deletions !== undefined ? ` (+${m.additions ?? 0} -${m.deletions ?? 0})` : ''
+    lines.push(
+      `- \`${m.sha.slice(0, 8)}\` ${m.message}${stat}${m.package ? ` · ${m.package}` : ''}${m.source ? ` · 来源 ${m.source}` : ''}${m.comments?.length ? ` · 评论 ${m.comments.length}` : ''}`
+    )
+  }
+
+  const comments = c.comments
+  lines.push('', `## 评论（${comments.length}）`)
+  if (!comments.length) lines.push('（还没有评论）')
+  for (const cm of comments) {
+    lines.push('', `### ${cm.authorName} · ${new Date(cm.createdAt).toLocaleString()}${cm.systemNote ? '（系统留痕）' : ''}`)
+    lines.push(cm.body || '（空）')
+  }
+  return { content: lines.join('\n'), summary: `#${c.seq} ${c.title}` }
+}
+
+/** 已结项的卡（`listCards` 会过滤掉，这里要能取到）。 */
+function allClosedCards(): BoardCard[] {
+  // 不另开查询接口：结项的卡数量少，且只在「按序号查」这一处需要。
+  return allCards().filter((c) => typeof c.closedAt === 'number' && c.closedAt > 0)
+}
+
+async function runBoardSearch(a: Record<string, unknown>): Promise<ToolResult> {
+  const q = typeof a.query === 'string' ? a.query.trim().toLowerCase() : ''
+  if (!q) return { content: '请给一个非空的 query。', summary: '参数无效', isError: true }
+  const kind = a.kind === 'req' || a.kind === 'bug' ? a.kind : undefined
+  let cards = listCards()
+  if (kind) cards = cards.filter((c) => c.kind === kind)
+
+  const hits: string[] = []
+  for (const c of cards) {
+    const where: string[] = []
+    if (c.title.toLowerCase().includes(q)) where.push('标题')
+    if ((c.description ?? '').toLowerCase().includes(q)) where.push('描述')
+    if (c.comments.some((cm) => cm.body.toLowerCase().includes(q))) where.push('评论')
+    if ((c.decisions ?? []).some((d) => [d.conclusion, d.reason, d.rejected ?? '', d.scope].join(' ').toLowerCase().includes(q)))
+      where.push('决策')
+    if (where.length) hits.push(`${cardLine(c)}\n  命中：${where.join(' / ')}`)
+  }
+  if (!hits.length) return { content: `没有卡命中「${a.query}」。`, summary: '0 条命中' }
+  return { content: `命中 ${hits.length} 张卡：\n${hits.join('\n')}`, summary: `${hits.length} 张卡命中` }
+}
+
+async function runBoardDecisions(a: Record<string, unknown>): Promise<ToolResult> {
+  const scope = typeof a.scope === 'string' ? a.scope.trim() : ''
+  if (!scope) return { content: '请给 scope（模块名或文件路径）。', summary: '参数无效', isError: true }
+  const hits = listDecisionsByScope(scope)
+  if (!hits.length) {
+    return {
+      content: `「${scope}」上没有查到历史决策。\n（这不等于没定过——scope 由写决策的人填，可能填的是别的写法。可以再试短一些的关键词。）`,
+      summary: '0 条决策'
+    }
+  }
+  const lines = [`「${scope}」上查到 ${hits.length} 条历史决策（按时间升序）：`]
+  for (const h of hits) {
+    const d = h.decision
+    const statusLabel = d.status === 'confirmed' ? '已确认' : d.status === 'superseded' ? '**已失效**' : '待确认'
+    lines.push('', `### [${statusLabel}] ${d.conclusion}`)
+    if (d.rejected) lines.push(`- 否掉了：${d.rejected}`)
+    lines.push(`- 理由：${d.reason}`)
+    lines.push(
+      `- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）· ${d.decidedBy} · ${new Date(d.createdAt).toLocaleDateString()}`
+    )
+    lines.push(`- 属于卡 #${h.cardSeq} ${h.cardTitle}（${COLUMN_LABEL[h.column]}）\`${h.cardId}\``)
+    if (d.supersedes) lines.push(`- 取代了：${d.supersedes}`)
+  }
+  const superseded = hits.filter((h) => h.decision.status === 'superseded').length
+  if (superseded) lines.push('', `⚠️ 其中 ${superseded} 条**已失效**：它们的结论现在不作数，别照着做。`)
+  return { content: lines.join('\n'), summary: `${hits.length} 条决策` }
+}
+
+async function runBoardComment(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const body = typeof a.body === 'string' ? a.body : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  if (!body.trim()) return { content: '评论正文不能为空。', summary: '参数无效', isError: true }
+  const caller = aiCaller(ctx)
+  const r = addComment(cardId, { authorId: caller.id, authorName: caller.name, body })
+  if (!r.ok) return boardFailure(r)
+  return { content: `已给 #${r.card.seq} ${r.card.title} 写了一条评论。`, summary: '已写评论' }
+}
+
+async function runBoardLinkCommit(a: Record<string, unknown>): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const sha = typeof a.sha === 'string' ? a.sha.trim() : ''
+  if (!cardId || !sha) return { content: '请给 cardId 与 sha。', summary: '参数无效', isError: true }
+  const r = addCommit(cardId, {
+    sha,
+    message: typeof a.message === 'string' ? a.message : '',
+    ...(typeof a.author === 'string' ? { author: a.author } : {}),
+    ...(typeof a.package === 'string' && a.package.trim() ? { package: a.package.trim() } : {}),
+    source: 'agent',
+    ...(typeof a.additions === 'number' ? { additions: a.additions } : {}),
+    ...(typeof a.deletions === 'number' ? { deletions: a.deletions } : {})
+  })
+  if (!r.ok) return boardFailure(r)
+  const total = (r.card.commits ?? []).length
+  return {
+    content: `已把提交 \`${sha.slice(0, 8)}\` 关联到 #${r.card.seq} ${r.card.title}（这张卡现在共 ${total} 个提交）。`,
+    summary: '已关联提交'
+  }
+}
+
+async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const r = addDecision(
+    cardId,
+    {
+      conclusion: typeof a.conclusion === 'string' ? a.conclusion : '',
+      reason: typeof a.reason === 'string' ? a.reason : '',
+      scope: typeof a.scope === 'string' ? a.scope : '',
+      ...(typeof a.rejected === 'string' && a.rejected.trim() ? { rejected: a.rejected } : {}),
+      stage: a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail',
+      // **恒为 proposed**：写死在这里，不接受参数覆盖。人点确认才升 confirmed。
+      status: 'proposed',
+      decidedBy: aiCaller(ctx).id
+    },
+    aiCaller(ctx)
+  )
+  if (!r.ok) return boardFailure(r)
+  return {
+    content: `已提一条决策候选到 #${r.card.seq} ${r.card.title}，状态「待确认」——要用户点了才生效。`,
+    summary: '已提决策候选'
+  }
+}
+
+async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const title = typeof a.title === 'string' ? a.title.trim() : ''
+  if (!title) return { content: '请给 title。', summary: '参数无效', isError: true }
+  const caller = aiCaller(ctx)
+  const r = createCard({
+    title,
+    kind: a.kind === 'bug' ? 'bug' : 'req',
+    // **恒为草稿**：AI 只能建草稿，要用户点确认才成真卡（五条黑名单之一）。
+    draft: true,
+    creator: { id: caller.id, name: caller.name },
+    ...(typeof a.description === 'string' ? { description: a.description } : {}),
+    ...(a.priority === 'P0' || a.priority === 'P1' || a.priority === 'P2' ? { priority: a.priority } : {}),
+    ...(Array.isArray(a.tags) ? { tags: a.tags.filter((t): t is string => typeof t === 'string') } : {}),
+    ...(typeof a.sessionId === 'string' && a.sessionId ? { sessionId: a.sessionId } : {}),
+    ...(typeof a.sessionTitle === 'string' && a.sessionTitle ? { sessionTitle: a.sessionTitle } : {})
+  })
+  if (!r.ok) return boardFailure(r)
+  return {
+    content: `已建草稿卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`）。它是草稿：界面上半透明，等用户点确认才成真卡。`,
+    summary: '已建草稿卡'
+  }
+}
+
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
   browser: (a, ctx) => runBrowserTool(a, ctx),
   read_file: async (a, ctx) => {
@@ -1883,7 +2324,21 @@ memory_read: memoryReadTool,
         `已创建并启用 MCP 服务「${rec.name}」(id: ${rec.id}，传输 ${rec.transport})。${tail}`,
       summary: '已创建 MCP 服务'
     }
-  }
+  },
+
+  /* ══════════════════════ 看板工具 ══════════════════════
+   *
+   * 身份一律从这里构造：`{ kind: 'ai', id: ctx.personaId }`。
+   * **不从 `a` 里读任何身份字段**——模型的参数不可信，见 `board.ts` 文件头的「身份」一节。
+   */
+  board_list: async (a, ctx) => runBoardList(a, ctx),
+  board_get: async (a, ctx) => runBoardGet(a, ctx),
+  board_search: async (a) => runBoardSearch(a),
+  board_decisions: async (a) => runBoardDecisions(a),
+  board_comment: async (a, ctx) => runBoardComment(a, ctx),
+  board_link_commit: async (a) => runBoardLinkCommit(a),
+  board_propose_decision: async (a, ctx) => runBoardProposeDecision(a, ctx),
+  board_create: async (a, ctx) => runBoardCreate(a, ctx)
 }
 
 export async function executeTool(

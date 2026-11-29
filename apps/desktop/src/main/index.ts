@@ -35,6 +35,7 @@ import { registerClipboardIpc } from './services/clipboard'
 import { registerDeliverablesIpc } from './services/deliverables'
 import { registerRoleHomeIpc } from './services/role-home'
 import { registerTasksIpc } from './services/tasks'
+import { registerBoardIpc } from './services/board'
 import { startScheduler } from './services/scheduler'
 import { registerRemoteIpc, stopAllChannels } from './services/remote'
 import { registerUpdaterIpc } from './services/updater'
@@ -464,6 +465,10 @@ if (!app.requestSingleInstanceLock()) {
 
   // 定时任务 / 自动任务（全局 ~/.deva-plus/tasks.json；创建时批准、执行时零交互）。
   registerTasksIpc(() => mainWindow)
+
+  // 看板（AI 的需求中台；全局 ~/.deva-plus/board.json + board-settings.json）。
+  // 与 tasks 分开两个命名空间：`tasks:` 已被定时任务占满，看板一律 `taskboard:`。
+  registerBoardIpc(() => mainWindow)
 
   // 检查更新（设置 → 关于；只在用户点按钮时检查，Windows exe 安装的可应用内下载并覆盖安装）
   registerUpdaterIpc(() => mainWindow)
