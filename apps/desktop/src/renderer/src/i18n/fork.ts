@@ -497,7 +497,18 @@ export const forkZhCN = {
       comments: '评论',
       /* 新建卡弹窗里「负责人」输入框的占位符（原来错用了筛选用的 unassigned 键）。 */
       ownerPlaceholder: '不填就是没人负责',
-      confirmDraft: '确认',
+      /*
+       * 草稿卡的「确认」。**必须说清会去哪**，不能只写「确认」。
+       *
+       * 原来这里是「确认」两个字，实测用户看了直接问「确认会让用户误导」——
+       * 草稿成立后会**前进一列**，而拖过列那张卡的「确认留在此列」是**留本列**，
+       * 同一个词指向两个相反结果，只能靠上下文猜。所以草稿这边补上「成立」这个后果。
+       *
+       * 仍然不带列名（不像 `advance` 那样写「推进到{col}」）：草稿的下一列取决于它现在在哪，
+       * 而卡面上列名就在左边，写进按钮会与列标题重复，也让按钮在不同列长度不一。
+       * 「成立」这个词本身就是结果，够用了。
+       */
+      confirmDraft: '确认成立',
       discardDraft: '丢弃',
       /* 拖过列的卡（dragged: true）与草稿是两种不同的「未确认」：
          - 草稿 = 这张卡还成不成立（成立才进流程，所以确认时前进一列）
@@ -512,6 +523,8 @@ export const forkZhCN = {
 
       /* ── 详情字段（用户八条决定新增） ── */
       fieldPriority: '优先级',
+      fieldStale: '停滞',
+      fieldActivity: '最近活动',
       fieldTags: '标签',
       fieldDescription: '描述',
       descriptionPlaceholder: '这张卡要做什么、为什么做',
@@ -552,6 +565,38 @@ export const forkZhCN = {
       /* 来源会话。点一下跳到那个对话。 */
       sessionOpen: '打开这个对话',
       sessionJump: '预览态不跳转，真实环境会打开对话 {id}',
+      /* 认领会话（方案第二步）：谁在管这张卡。与「来源」是两件事——来源是"谁建的"，认领是"谁在管"。 */
+      claimsLabel: '在管',
+      /* 「在管」状态的徽标文案。**不能与左边标签同字**（「在管 在管」读起来像重复）；
+         标签说「这是什么属性」，徽标说「当前处于这个状态」。 */
+      claimActive: '活跃',
+      claimCount: '{n} 个会话在管',
+      /* 撤回认领：只撤**这一个会话**的认领，其它会话在管的仍在管（一张卡可多会话共管）。 */
+      claimRelease: '结束在管',
+      claimReleased: '已结束在管',
+      /* 重复撤回不是成功——主进程返回 `not-found`。静默无变化会让人以为按钮坏了，
+         所以要明说「已经不存在了」。 */
+      claimReleaseMissing: '这条认领已经不存在了',
+      claimLatest: '最近：{name}',
+      /* 无认领是**待补状态**（空看板里所有卡都是人建的），橙色提示 + 指派入口。 */
+      claimNone: '还没有会话在管这张卡',
+      claimAssign: '指派',
+      claimChange: '更换',
+      claimPickTitle: '指派给哪个会话',
+      claimNoSessions: '还没有会话。先在上面开一个对话，再回来指派它。',
+      claimLoading: '正在读取会话列表…',
+      claimCurrent: '当前',
+      /* ── 会话头部「看板认领胶囊」（`BoardClaimBar.tsx`） ──
+         四个状态各自一句：说清「现在什么情况」，不是复述按钮名。 */
+      claimIdle: '这个会话在管这张卡，目前没有待处理的评论',
+      claimPendingTitle: '有 {n} 条评论等这个会话处理',
+      claimBusy: '正在处理',
+      claimStuckTitle: '已等 {n} 分钟仍未开始处理，可能没触发',
+      claimMore: '还有 {n} 张',
+      claimQueueUnknown: '这个会话在管这张卡；队列状态读不到，无法确认有没有待处理评论',
+      claimUntitled: '（未命名对话）',
+      claimCancel: '取消',
+      claimFailed: '指派失败，请重试',
       /** 评论报告缺段。原来的 `missingSection` 是产物与评论共用的，产物砍掉后按用途分开：
           评论这条不带「产物」字样（它说的是一份评论报告）。 */
       commentMissingSection: '这份评论缺一段：{name}',
@@ -561,7 +606,21 @@ export const forkZhCN = {
       commitCommentPlaceholder: '对这次提交的意见，Ctrl+Enter 提交',
       commentSubmit: '提交评论',
       commentResolve: '标已解决',
+      commentReopen: '重新打开',
+      commentShow: '展开',
+      commentHide: '收起',
+      commentReply: '回复',
+      replyByAI: 'AI 回复',
+      replyPlaceholder: '回复这条…（Ctrl+Enter 提交）',
       commentResolved: '已解决',
+      commentDelete: '删除',
+      /* 删一级评论会连它的回复一起删。**把条数报出来**：静默删掉 N 条回复，
+         用户会以为是自己看漏了，也会让「谁删了我的回复」变成无人可查的事。
+         N=1 与 N>1 分开写，中文量词「条」在复数上不通用，不靠 `{n}` 硬套。 */
+      commentDeleted: '评论已删除',
+      commentDeletedWith: '评论已删除，连同 {n} 条回复',
+      commentDeleteConfirm: '删掉这条评论？',
+      commentDeleteConfirmWith: '删掉这条评论，连同 {n} 条回复一起删。',
       commentBlocked: '还缺『{names}』，补上再提交',
       commentEmpty: '先写点内容再提交',
       commentWrite: '写评论',
@@ -573,6 +632,11 @@ export const forkZhCN = {
       commitNoFiles: '这个提交没有文件改动记录',
       commitComments: '评论 ({n})',
       commitsHead: '提交 ({n})',
+      /** 页签标签（不带计数）：计数由 `.bd__tabn` 单独画，为 0 时不画。 */
+      commits: '提交',
+      commitsEmpty: '还没有关联提交。',
+      decisions: '决策',
+      decisionsEmpty: '还没有决策。定了什么、否掉了什么、为什么，记在这里。',
       commitAttachOne: '关联提交',
       commitPlaceholder: '粘贴 commit sha 或前几位',
       commitLookup: '解析',
@@ -1133,7 +1197,7 @@ export const forkEn = {
       draggedTag: 'Moved by hand, unconfirmed',
       comments: 'Comments',
       ownerPlaceholder: 'Leave empty and nobody is assigned',
-      confirmDraft: 'Confirm',
+      confirmDraft: 'Confirm as established',
       discardDraft: 'Discard',
       confirmColumn: 'Keep in this column',
       columnConfirmed: 'Kept in this column',
@@ -1142,6 +1206,8 @@ export const forkEn = {
       back: 'Back to board',
       /* Detail fields (added per the user's eight decisions). */
       fieldPriority: 'Priority',
+      fieldStale: 'Stalled',
+      fieldActivity: 'Last activity',
       fieldTags: 'Tags',
       fieldDescription: 'Description',
       descriptionPlaceholder: 'What this card should do, and why',
@@ -1173,6 +1239,31 @@ export const forkEn = {
       },
       sessionOpen: 'Open that conversation',
       sessionJump: 'Preview does not navigate; the real app would open conversation {id}',
+      /* 认领会话（方案第二步）：谁在管这张卡。与「来源」是两件事——来源是"谁建的"，认领是"谁在管"。 */
+      claimsLabel: 'Managing',
+      claimActive: 'Active',
+      claimCount: '{n} conversations',
+      claimRelease: 'Stop managing',
+      claimReleased: 'No longer managing',
+      claimReleaseMissing: 'That claim no longer exists',
+      claimLatest: 'Latest: {name}',
+      claimNone: 'No conversation is managing this card yet',
+      claimAssign: 'Assign',
+      claimChange: 'Change',
+      claimPickTitle: 'Assign to which conversation',
+      claimNoSessions: 'No conversations yet. Start one above, then come back to assign it.',
+      claimLoading: 'Reading conversation list…',
+      claimCurrent: 'current',
+      claimIdle: 'This conversation manages this card; no comments are waiting',
+      claimPendingTitle: '{n} comments are waiting for this conversation',
+      claimBusy: 'Working on it',
+      claimStuckTitle: 'Waiting {n} min and still not started; it may not have been triggered',
+      claimMore: '{n} more',
+      claimQueueUnknown:
+        'This conversation manages this card, but the queue state could not be read, so pending comments cannot be confirmed',
+      claimUntitled: '(untitled conversation)',
+      claimCancel: 'Cancel',
+      claimFailed: 'Could not assign; please try again',
       commentMissingSection: 'This comment is missing a section: {name}',
       /* 段标题是报告的内容约定，界面固定用中文；英文界面必须照实写出来，
          否则英文用户照 "## Findings" 写，校验永远不会通过。 */
@@ -1182,7 +1273,21 @@ export const forkEn = {
       commitCommentPlaceholder: 'Your opinion on this commit. Ctrl+Enter to submit',
       commentSubmit: 'Add comment',
       commentResolve: 'Mark resolved',
+      commentReopen: 'Reopen',
+      commentShow: 'Show',
+      commentHide: 'Hide',
+      commentReply: 'Reply',
+      replyByAI: 'AI reply',
+      replyPlaceholder: 'Reply to this… (Ctrl+Enter to send)',
       commentResolved: 'Resolved',
+      commentDelete: 'Delete',
+      /* Deleting a top-level comment also deletes its replies. Report the count: silently
+         dropping N replies looks like the user missed them, and "who deleted my reply"
+         becomes unanswerable. */
+      commentDeleted: 'Comment deleted',
+      commentDeletedWith: 'Comment deleted, along with {n} replies',
+      commentDeleteConfirm: 'Delete this comment?',
+      commentDeleteConfirmWith: 'Delete this comment and its {n} replies.',
       commentBlocked: 'Still missing "{names}" (keep the heading in Chinese); fill them in before submitting',
       commentEmpty: 'Write something before submitting',
       commentWrite: 'Write a comment',
@@ -1194,6 +1299,10 @@ export const forkEn = {
       commitNoFiles: 'This commit has no recorded file changes',
       commitComments: 'Comments ({n})',
       commitsHead: 'Commits ({n})',
+      commits: 'Commits',
+      commitsEmpty: 'No linked commits yet.',
+      decisions: 'Decisions',
+      decisionsEmpty: 'No decisions yet. Record what was decided, what was rejected, and why.',
       commitAttachOne: 'Link a commit',
       commitPlaceholder: 'Paste a commit sha or its first characters',
       commitLookup: 'Look up',

@@ -201,6 +201,34 @@ export function missingReportSections(body: string): string[] {
 }
 
 /**
+ * **这条评论**缺哪几段——三段模板校验只对 AI 生效。
+ *
+ * ## 为什么人写的不校验
+ *
+ * 三段模板（`## 事实源读取` / `## 关键发现` / `## 待确认口径`）是**AI 交报告**的约定：
+ * 它干完活要说清「读了什么、发现什么、还要你定什么」。人不是来交报告的——
+ * 用户原话的场景是「人写一句『这里不对』」，那种句子天生没有这三段。
+ *
+ * 不改的效果（改前实测）：人写一句「原因列该自带主语」，提交后正文上方挂一条橙色
+ * 「这份评论缺一段：事实源读取、关键发现、待确认口径」。那是在用人不理解也不该遵守的格式
+ * 去指责人，而人只会照做一次然后不再写评论。
+ *
+ * ## 判据用 `authorId`
+ *
+ * 不用 `authorName`（可能被改成中文名）、不用 `systemNote`（那只标系统留痕）。
+ * 用户本人的 id 恒为 `'user'`（`BOARD_HUMAN_CALLER`），角色 / 成员的 id 都不是它，
+ * 所以「人 vs AI」就等价于「authorId 是不是 user」。**二级回复同样按作者判**：
+ * 人回复 AI 的一句「还是不对」一样不该被拦。
+ */
+export function missingSectionsOf(comment: { authorId: string; body: string; systemNote?: string }): string[] {
+  /* 系统留痕不是报告（理由见 `BoardComment.systemNote`）。 */
+  if (comment.systemNote) return []
+  /* 人写的不套 AI 的报告模板。 */
+  if (comment.authorId === 'user') return []
+  return missingReportSections(comment.body)
+}
+
+/**
  * 描述正文里任务列表的进度（`- [ ]` / `- [x]`）。
  *
  * **为什么从正文解析而不是存字段**：步骤已并入描述正文（用户：删独立区块，步骤进描述）。
@@ -382,7 +410,9 @@ export type MissingKind = 'noReport'
  * （原来的 `noArtifact` 口径随产物一起删掉了：这张板不再有产物这个对象。）
  */
 export function missingKindOf(card: BoardCard): MissingKind | null {
-  const hasCompliant = card.comments.some((c) => missingReportSections(c.body).length === 0)
+  /* 口径与详情页同源（`missingSectionsOf`）：人写的一级评论也算「有报告」——
+     否则人写了一句「这里不对」，筛选里这张卡仍被标成「未写报告」，与详情页不显示警告矛盾。 */
+  const hasCompliant = card.comments.some((c) => missingSectionsOf(c).length === 0)
   if (!hasCompliant) return 'noReport'
   return null
 }
