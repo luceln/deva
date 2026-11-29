@@ -161,6 +161,65 @@ export interface BoardCloseout {
  */
 export type BoardCloseoutValues = Omit<BoardCloseout, 'closedAt'>
 
+/** 一条认领：哪个会话在管这张卡、它最近一次对这张卡写入是什么时候。 */
+export interface BoardClaim {
+  sessionId: string
+  /**
+   * 会话显示名。
+   *
+   * **没传 / 取不到时界面回落显示 id 前 8 位，不要伪造一个名字。**
+   * 缺失是常态：老数据没有、以及会话已被删除时。
+   *
+   * ## 这是快照还是实时值
+   *
+   * 落盘的是**认领那一刻的快照**（会话改名不会回写历史），但主进程读卡时会用
+   * 会话索引里的当前标题**刷新一遍**（`refreshClaimNames`，见 `board.ts`）。
+   * 效果就是「显示的名字总是当前的，而落盘的快照只在会话读不到时兜底」。
+   *
+   * 为什么两边都要：只靠实时值，会话被删后界面会显示一串 id 前缀（用户看不懂那是谁）；
+   * 只靠快照，用户改名后看板上永远显示旧名字。
+   */
+  name?: string
+  /** 最近一次对这张卡写入的时刻（epoch ms）。评论唤醒按它排序，取最近的那个。 */
+  lastActiveAt: number
+}
+
+/**
+ * 一张卡最多保留几个认领（按 `lastActiveAt` 淘汰最旧的）。
+ *
+ * 为什么是常量而不是设置项：这不是用户调优的参数，是**防数据损坏的护栏**。
+ * 调大了没有对应收益（20 个会话同时管一张卡本来就是异常），只会让每次评论多遍历几轮。
+ */
+export const BOARD_CLAIMS_MAX = 5
+
+/**
+ * 看板评论队列的**结构化快照**（界面用来在卡上显示「有评论在等 AI 处理」）。
+ *
+ * ## 为什么带 `sessionId`
+ *
+ * `pending` 是 `Map<sessionId, Map<cardId, …>>`。一张卡的 `claims` 里可能有多个会话
+ * （`touchClaim` 会让每个写过的人进 claims），而 `enqueueBoardComment` **只投给
+ * `lastActiveAt` 最大的那个**。渲染层若只按 `cardId` 过滤，会把「B 会话的队列」当成
+ * 「A 会话在等」，橙点/红点张冠李戴。所以必须带上是哪个会话的队列。
+ *
+ * ## 为什么是 `dueAt` 而不是 `since`
+ *
+ * 合并窗口在**每条新评论到达时重置**。用「最早那条评论的 createdAt」当起点的话，
+ * 一张卡 10 秒内连写 3 条时，第 30 秒就会被判「卡住」，而实际窗口才刚开始 20 秒——
+ * **会误报**。`dueAt` 直接是「定时器该响的时刻」，判 `Date.now() > dueAt + 宽容` 才准。
+ */
+export interface BoardQueueState {
+  entries: Array<{
+    /** 这条队列挂在哪个会话上（不是卡的 claims[0]，见上）。 */
+    sessionId: string
+    cardId: string
+    /** 待处理评论条数。 */
+    comments: number
+    /** 合并窗口到期时刻（epoch ms）。 */
+    dueAt: number
+  }>
+}
+
 /**
  * 看板设置（全局一份，存 `~/.deva-plus/board-settings.json`，不进 `board.json`）。
  *
@@ -216,7 +275,8 @@ export interface BoardActor {
  * 正文 `body` 是 Markdown 字符串。**协议不定义「固定几段」**——那是界面的呈现约定
  * （比如「结论 / 依据 / 风险 / 下一步」），改版式时界面自己解析，协议不动。
  *
- * `resolved` 可选：界面可以把「已处理」的评论折叠起来，但主进程不据此做任何判断。
+ * `resolved` 可选：界面可以把「已处理」的评论折叠起来。**它的语义只作用于一级评论**
+ * （见 `parentId`）——二级回复不承载解决状态，即便字段被写上也不参与判断。
  */
 export interface BoardComment {
   id: string
@@ -227,8 +287,53 @@ export interface BoardComment {
   createdAt: number
   /** 报告正文（Markdown）。空字符串允许（占位评论），但界面应避免写空。 */
   body: string
-  /** 界面可折叠「已处理」的评论。主进程不据此做任何过滤。 */
+  /**
+   * 回复哪条评论。**为空 = 一级评论**（对整张卡说）；**有值 = 对那条的回复**（二级）。
+   *
+   * ## 为什么需要它
+   *
+   * 「留痕」要能回答「这句话是在回应什么」。没有它，一串评论只能按时间排，
+   * 分不清哪句是对哪句的回答、哪句已经把前面那条处理掉了。
+   *
+   * ## 三层规则（主进程 `addComment` 执行，见那里的注释）
+   *
+   * 1. `parentId` 必须指向**同一张卡上存在的**评论，否则拒绝（`invalid`）。
+   * 2. **最多两级**：指向一条二级评论时，自动挂到它的**一级父**上（不报错）。
+   * 3. 回复一条**已解决的一级评论** → 把它 `resolved` 改回 `false`。
+   *    理由：AI 可能标错、或改得不对，人要能在同一处继续说；不重开的话
+   *    AI 会以为已处理而不再处理。
+   *
+   * ## 为什么是可选
+   *
+   * 老数据（W6 之前写的评论）没有这个字段。可选 = 缺失即一级评论，这是最自然的缺省：
+   * 那时还没有回复这回事。**读的地方一律按「缺省 = 一级」处理**，不要区分 `undefined` 与 `null`。
+   */
+  parentId?: string
+  /** 界面可折叠「已处理」的评论。**只对一级评论有意义**（二级回复不参与解决状态）。 */
   resolved?: boolean
+  /**
+   * 这条评论**被投递进唤醒队列**的时刻（epoch ms）。**内部字段，界面不读。**
+   *
+   * ## 为什么需要它
+   *
+   * 人可能在一张**还没有认领会话**的卡上写评论。那种评论不能立刻入队（唤醒谁都是猜的），
+   * 但也不能丢——用户在界面上「指派」某个会话之后，那些评论应当被**补发**。
+   * 补发时要能回答「哪些已经投递过」，否则每次指派都重发一遍，AI 会重复处理同一批评论。
+   *
+   * ## 为什么不用 `resolved` 兼作这个标记
+   *
+   * `resolved` 的语义是「人 / AI 认可这条已经解决」，与「有没有进过队列」是**两件不同的事**：
+   *  - AI 回复带 `parentId` 时会自动 resolve，**但不带 parentId 的一级评论回复不会**
+   *    （实测：`#1` 卡上 AI 两条一级回复后，两条 user 评论的 `resolved` 仍是 `undefined`）；
+   *  - 人也可能手动把某条未处理的评论标成已解决（"这条不用管了"），那时它确实不该再入队，
+   *    但这属于另一条独立规则，不该由它来承载"入过队"。
+   * 拿 `resolved` 兼作入队标记，会让「已处理完但没 resolve」的评论每次指派都重复入队。
+   *
+   * ## 为什么是可选
+   *
+   * 老数据没有这个字段。缺失 = **从未投递过**，正好是要补发的那些。
+   */
+  queuedAt?: number
   /**
    * 这是**系统写入**的留痕，不是人写的结构化报告（如「按建议退回」的依据）。
    *
@@ -394,6 +499,34 @@ export interface BoardCard {
   /** 来源会话标题。跳转前要显示名字，否则只有一个 id 用户读不懂。 */
   sessionTitle?: string
   /**
+   * 认领这张卡的会话。**多个会话可以认领**；按 `lastActiveAt` 降序，最近活跃的那个收评论。
+   *
+   * ## 与上面 `sessionId` 的区别（两者不可混用）
+   *
+   * - `sessionId` / `sessionTitle` 是**来源**：谁建的这张卡，写下一行就不会再变。
+   * - `claims` 是**当前由谁在管**：会随写入变化，可以有多个，也可以一个都没有。
+   *
+   * 一条评论该唤醒谁，看 `claims`；「这张卡从哪来」，看 `sessionId`。
+   *
+   * ## 什么时候认领（只写才认）
+   *
+   * AI 对这张卡**写**（写决策 / 写评论 / 换列 / 挂提交）→ 认领或刷新 `lastActiveAt`。
+   * **只读不认领**（`board_get` / `board_list` / `board_search` / `board_decisions`）。
+   * 理由：查一下历史决策就认领，会让满看板的卡都被「认领」，评论乱跑。
+   *
+   * ## 为什么有上限
+   *
+   * 保留最近 5 个（`BOARD_CLAIMS_MAX`），超出的按 `lastActiveAt` 淘汰最旧的。
+   * 实际不会真有 20 个会话管一张卡；真出现了那是数据损坏，保留最近 5 个比全留安全
+   * ——每次评论都要遍历比较，而且「20 个会话都能被唤醒」是事故不是功能。
+   *
+   * ## 可选
+   *
+   * 老数据没有这个字段。缺省 = 没有会话在管这张卡，此时人写的评论**不唤醒任何人**（见
+   * `board-comments-queue.ts` 的说明）——唤醒谁都是猜的。
+   */
+  claims?: BoardClaim[]
+  /**
    * 结项的 4 项内容。只有结项过的卡有。
    */
   closeout?: BoardCloseout
@@ -541,6 +674,11 @@ export interface BoardCommentInput {
   authorName: string
   body: string
   resolved?: boolean
+  /**
+   * 回复哪条评论（见 `BoardComment.parentId` 的三层规则）。
+   * 指向二级评论时主进程会自动上挂到一级父，调用方不用自己找。
+   */
+  parentId?: string
   /** 系统留痕标记（见 `BoardComment.systemNote`）。人写评论不传。 */
   systemNote?: BoardComment['systemNote']
 }
