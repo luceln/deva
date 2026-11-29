@@ -134,6 +134,11 @@ jobs:
           # 独立写入者数（W2）：同一主对话 + 它的全部成员算 1 个写入者，两棵不相干的树才是违规。
           # 关键坑：不要判 sessionCount（成员用 folder='.' 时它天然 ≥2），也不能让 roots 按会话去重。
           node .deva/qa/check-independent-writers.cjs
+          # 看板：评论队列与认领（本轮新增）。
+          # 守着三类静默失效——队列入错会话、合并窗口 dueAt 写反、模型不可用时把评论删了。
+          # 三种都不报错，表现都是「用户写了评论，AI 没动静」，从界面完全看不出来。
+          # 反向验证见 .deva/qa/break-board-queue.cjs（5 个注入全部能变红）。
+          node .deva/qa/check-board-queue.cjs
 
       # W7：点「＋ 新工作区」→ 浮出起点选择器 → 选起点 → 真的建出 worktree → 空白会话挂上去。
       #
