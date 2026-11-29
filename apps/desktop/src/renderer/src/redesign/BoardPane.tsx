@@ -36,7 +36,8 @@ import type { BoardColumn, BoardKind, BoardDecision } from '../../../shared/boar
 import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
-import { fill } from './shell-common'
+import { fill, DragBar } from './shell-common'
+import { removeComment, unclaimCard } from './board-write-actions'
 import { BoardCardDetail } from './BoardCardDetail'
 import { BoardCloseout } from './BoardCloseout'
 import {
@@ -55,8 +56,7 @@ import {
   type BoardCardFull as BoardCard,
   type BoardCardDetailFields,
   type BoardCloseoutValues,
-  type BoardCommitFile,
-  type BoardDecisionInput
+  type BoardCommitFile
 } from './board-api'
 import { BoardCommitDetail } from './BoardCommitDetail'
 import { BoardColumnView, NewCardDialog } from './BoardColumnView'
@@ -64,8 +64,9 @@ import { useBoardSettings, columnWidthCss } from './board-settings'
 import './board.css'
 
 /** 主屏之外还有哪几屏。`null` 是主屏本身。
- *  看板设置不在其中：它是产品设置弹窗里的一个分区，不是看板自己的一屏。 */
-type BoardScreen =
+ *  看板设置不在其中：它是产品设置弹窗里的一个分区，不是看板自己的一屏。
+ *  **导出**：外壳层要持久化它（切到别的 tab 再切回来时恢复原屏，见 `ChatFirstShell` 的说明）。 */
+export type BoardScreen =
   | null
   | { kind: 'detail'; cardId: string }
   | { kind: 'closeout'; cardId: string }
@@ -99,15 +100,34 @@ interface BoardPaneProps {
    *  外壳据此把第二列宽（`--cf-side`）归零：变量与视觉一致，且不在这几屏画拖侧栏的手柄。
    *  看板列表页不上报——那一屏有自己的过滤栏（`.cf-rail.bd__left`）占第二列。 */
   onFullWidthChange?: (full: boolean) => void
+  /**
+   * 当前屏（受控）。**外壳层持有它**，因为切到别的 tab 时本组件会卸载——
+   * 内部 state 会丢，用户从会话切回看板就回不到原来那张卡（破坏性跳转）。
+   *
+   * 不传时退回内部状态（保持本组件单独可用；`ChatFirstShell` 是传的那一方）。
+   */
+  screen?: BoardScreen
+  onScreenChange?: (s: BoardScreen) => void
+  /** 点「来自对话」/ 认领会话里的会话名 → 切到那个对话（由外壳层实现，见 `ChatFirstShell.openThread`）。 */
+  onOpenSession?: (sessionId: string) => void
 }
 
-export function BoardPane({ userId = 'user', onFullWidthChange }: BoardPaneProps): React.JSX.Element {
+export function BoardPane({
+  userId = 'user',
+  onFullWidthChange,
+  screen: screenProp,
+  onScreenChange,
+  onOpenSession
+}: BoardPaneProps): React.JSX.Element {
   const { t } = useI18n()
   const toast = useToast()
   const [cards, setCards] = useState<BoardCard[]>([])
   const [kind, setKind] = useState<BoardKind>('req')
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_FILTERS)
-  const [screen, setScreen] = useState<BoardScreen>(null)
+  const [screenInner, setScreenInner] = useState<BoardScreen>(null)
+  /* 受控优先：外壳层传了 `screen` 就用它（切 tab 不丢），否则用内部状态。 */
+  const screen = screenProp !== undefined ? screenProp : screenInner
+  const setScreen = onScreenChange ?? setScreenInner
   /* 提交详情页要的文件改动。进页面时按 sha 拉一次——不缓存进 `cards`：
      diff 体积比卡数据大得多，塞进卡对象会让每次广播都拖着它走。 */
   const [commitFiles, setCommitFiles] = useState<BoardCommitFile[]>([])
@@ -316,41 +336,35 @@ export function BoardPane({ userId = 'user', onFullWidthChange }: BoardPaneProps
     applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')
   }
 
-  async function addComment(cardId: string, body: string): Promise<void> {
+  /**
+   * 加一条评论。`parentId` 有值 = 回复那条（二级评论，服务层会挂到它的一级父）。
+   *
+   * 回复已解决的一级评论时，服务层会把那条 `resolved` 改回 `false`（「AI 可能标错，
+   * 人要能在同一处继续说」），所以这里**只是重新拉一遍卡**，重开效果由数据驱动。
+   */
+  async function addComment(cardId: string, body: string, parentId?: string): Promise<void> {
     const r = await boardApi().addComment(cardId, {
       authorId: userId,
       authorName: t('cf.localUser'),
-      body
+      body,
+      ...(parentId ? { parentId } : {})
     })
     if (applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')) {
       toast.show({ variant: 'success', message: t('cf.board.commentAdded') })
     }
   }
 
-  /**
-   * 加一条决策。
-   *
-   * **返回 `boolean` 而不是 void**：界面要在存失败时留在表单里让用户改，
-   * 所以必须知道成没成。
-   *
-   * `invalid` 且带 `message` 时直接把 `message` 显示出来，不弹笼统的「保存失败」——
-   * 主进程的拒绝语已经说清是哪一项填错（如「决策的理由不能为空（只有结论没法复用）」），
-   * 换成通用文案等于把已知原因丢掉，用户还得自己猜。
-   */
-  async function addDecision(cardId: string, d: BoardDecisionInput): Promise<boolean> {
-    const r = await boardApi().addDecision(cardId, d)
-    if (r.ok) {
-      await reload()
-      toast.show({ variant: 'success', message: t('cf.board.decisionAdded') })
-      return true
-    }
-    /* 表单侧已有必填校验；走到这里说明是别的不能改的字段或权限问题，弹出来。 */
-    toast.show({
-      variant: 'error',
-      message: r.message ?? (r.reason === 'forbidden' ? t('cf.board.decisionForbidden') : t('cf.board.decisionSaveFailed'))
-    })
-    return false
+  /** 标记 / 取消标记一条一级评论已解决（二级不承载解决状态，服务层会拒）。 */
+  async function resolveComment(cardId: string, commentId: string, resolved: boolean): Promise<void> {
+    const r = await boardApi().setCommentResolved(cardId, commentId, resolved)
+    applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')
   }
+
+  /**
+   * 删一条评论 / 撤回认领：两个都搬去了 `board-write-actions.ts`（纯 IPC + 提示，
+   * 零本地 state）。这里只把运行环境（t / toast / reload）递过去，不重复实现。
+   */
+  const writeDeps = { t, toast, reload }
 
   /** 改决策状态（确认 / 否掉）。失败弹错，列表由 `reload()` 刷新。 */
   async function setDecisionStatus(
@@ -478,32 +492,47 @@ export function BoardPane({ userId = 'user', onFullWidthChange }: BoardPaneProps
           card={card}
           onOpenCommit={(c) => setScreen({ kind: 'commit', cardId: card.id, sha: c.sha })}
           onBack={backToBoard}
-          onConfirm={() => void confirmCard(card.id)}
-          onAddComment={(body) => addComment(card.id, body)}
+          onAddComment={(body, parentId) => addComment(card.id, body, parentId)}
+          onResolveComment={(commentId, resolved) => resolveComment(card.id, commentId, resolved)}
+          onDeleteComment={(commentId) => removeComment(writeDeps, card.id, commentId)}
           onSaveDetail={(patch) => saveDetail(card.id, patch)}
-          /* mock 阶段不做真跳转：弹一条提示说清「真实环境会跳到哪里」。
-             不静默什么都不做——用户点了没反应会以为坏了。 */
+          /*
+           点「来自对话」/ 认领会话里的会话名 → 真的切到那个对话。
+           外壳层传 `onOpenSession` 时走真跳转（`ChatFirstShell.openThread`）；
+           没传（如单独渲染本组件、预览态）时退回提示，**不静默什么都不做**——
+           用户点了没反应会以为坏了。 */
           onOpenSession={(sid) =>
-            toast.show({
-              variant: 'success',
-              message: fill(t('cf.board.sessionJump'), { id: sid })
-            })
+            onOpenSession
+              ? onOpenSession(sid)
+              : toast.show({
+                  variant: 'success',
+                  message: fill(t('cf.board.sessionJump'), { id: sid })
+                })
           }
           /* 只有最后一列（实现中）的卡能结项；其他列传 undefined，按钮不渲染。
-             用 `isLastColumn` 而不是写死 `'building'`：列序将来变了这里不会悄悄错。 */
-          onCloseout={
-            isLastColumn(card.column)
-              ? () => setScreen({ kind: 'closeout', cardId: card.id })
-              : undefined
-          }
-          onConfirmColumn={() => void confirmColumn(card.id)}
-          onAdvance={() => void advanceCard(card.id)}
+             用 `isLastColumn` 而不是写死 `'building'`：列序将来变了这里不会悄悄错。
+
+             **⚠️ 详情页已删掉决断区（用户拍板「详情页只读」），`BoardCardDetail`
+             不再接收 `onCloseout`。这个判断暂时没有消费方 —— 结项入口目前从界面上消失了
+             （卡面也没有结项入口）。已在交付报告里提出，等确认后决定结项入口放哪。 */
           /* 属性行里就地改状态：与拖拽走同一条 `setColumn`，不另写一份改列逻辑。 */
           onChangeColumn={(col) => void setColumn(card.id, col)}
-          onAddDecision={(d) => addDecision(card.id, d)}
           onSetDecisionStatus={(id, status) => setDecisionStatus(card.id, id, status)}
           onSetDecisionStage={(id, stage) => setDecisionStage(card.id, id, stage)}
           onRollback={(suggestion) => rollbackBySuggestion(card.id, suggestion)}
+          /*
+           * 人工指派认领会话：调 `taskboard:claim`（主进程恒按人类身份处理），
+           * 成功即关弹层；失败把 message 交给弹层显示（不静默）。
+           */
+          onClaim={async (sessionId, sessionName) => {
+            const r = await boardApi().claim(card.id, sessionId, sessionName)
+            if (r.ok) {
+              void reload()
+              return null
+            }
+            return r.message ?? t('cf.board.claimFailed')
+          }}
+          onUnclaim={(sessionId) => unclaimCard(writeDeps, card.id, sessionId)}
         />
       </main>
     )
@@ -660,6 +689,11 @@ export function BoardPane({ userId = 'user', onFullWidthChange }: BoardPaneProps
            `columnWidthCss` 会兜住空串/非法值——直接拼 `${v}px` 会得到 `px`，整条 width 失效。 */
         style={{ ['--bd-col-w' as string]: columnWidthCss(settings.columnWidth) }}
       >
+        {/* 顶部窗口拖拽条。**与 `.has-overlay-buttons` 的 40px 让位共用同一块**：
+            CSS 里把它绝对定位到 `.cf-conv` 的 padding 区（`top: 0; height: 40px`），
+            所以它既不额外占高、又让「让位的那 40px」变成可拖拽的区域。
+            看板页修前这块是纯空白且拖不动窗口（其它整页屏都有 `<DragBar/>`，这屏漏了）。 */}
+        <DragBar />
         {/* 四列全空是**独立空态**：四列本身都不画（换成一句整块提示 + 一个出路）。
             不是「每列各自收窄」拼出来的结果——空列一律等宽（见 BoardColumnView 的注释），
             四列都空时画出来就是四条等宽空列 + 一句话，仍然占满整屏却没有任何信息。 */}
@@ -706,6 +740,11 @@ export function BoardPane({ userId = 'user', onFullWidthChange }: BoardPaneProps
                 onConfirmColumn={(id) => void confirmColumn(id)}
                 onAdvance={(id) => void advanceCard(id)}
                 onDiscard={(id) => void discardDraft(id)}
+                /* 结项**只给末列**：`isLastColumn` 判过再传，其余列传 undefined，
+                   卡里按下 `onCloseout` 有无决定渲不渲染（不在卡里判列名）。 */
+                onCloseout={
+                  isLastColumn(col) ? (id) => setScreen({ kind: 'closeout', cardId: id }) : undefined
+                }
               />
             ))}
           </div>

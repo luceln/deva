@@ -52,14 +52,19 @@ export function BoardCardCommits({
   onAddingChange
 }: {
   commits: BoardCommitRef[]
-  /** 关联一条（幂等由实现保证：同一 sha 不会出现两次）。 */
-  onAdd: (commit: BoardCommitRef) => Promise<void>
-  onRemove: (sha: string) => Promise<void>
+  /**
+   * 关联一条（幂等由实现保证：同一 sha 不会出现两次）。
+   *
+   * **可选**：W8 起人与提交的入口去掉了（提交由 AI 从 git 挂），卡详情页只读展示，
+   * 不传这两个回调。传了才渲染输入行与「取消关联」。
+   */
+  onAdd?: (commit: BoardCommitRef) => Promise<void>
+  onRemove?: (sha: string) => Promise<void>
   /** 解析 sha 前缀，供确认。解析不到返回 `null`。 */
   onResolve: (shaPrefix: string) => Promise<BoardCommitRef | null>
   /** 点消息进提交详情页（看文件改动 + 针对这次提交的评论）。 */
   onOpen: (commit: BoardCommitRef) => void
-  /** 由上层「关联提交」入口打开输入行（空态时这个区块整个不渲染，入口在底栏）。 */
+  /** 由上层「关联提交」入口打开输入行。**不传 `onAdd` 时这个入口不会被画出来**。 */
   startAdding?: boolean
   /** 输入行开/关要告知上层：上层据此决定底栏那个入口要不要画。 */
   onAddingChange?: (on: boolean) => void
@@ -120,7 +125,7 @@ export function BoardCardCommits({
   }
 
   async function confirmAdd(): Promise<void> {
-    if (!resolved) return
+    if (!resolved || !onAdd) return
     setBusy(true)
     await onAdd(resolved)
     setBusy(false)
@@ -192,14 +197,19 @@ export function BoardCardCommits({
                     {activityLabel(c.at, t)}
                   </time>
                 )}
-                <button
-                  className="btn btn--sm btn--ghost bd__commitx"
-                  type="button"
-                  title={t('cf.board.commitRemove')}
-                  onClick={() => void onRemove(c.sha)}
-                >
-                  <X size={12} aria-hidden />
-                </button>
+                {/* 取消关联按钮：**只在传了 `onRemove` 时**渲染。
+                    W8 起提交由 AI 从 git 挂，人这边不提供删改（要删由 AI 走工具），
+                    所以卡详情页传的是 undefined，这里整枚不出现。 */}
+                {onRemove && (
+                  <button
+                    className="btn btn--sm btn--ghost bd__commitx"
+                    type="button"
+                    title={t('cf.board.commitRemove')}
+                    onClick={() => void onRemove(c.sha)}
+                  >
+                    <X size={12} aria-hidden />
+                  </button>
+                )}
               </li>
             ))}
           </ul>

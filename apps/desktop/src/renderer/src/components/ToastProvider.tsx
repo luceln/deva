@@ -24,7 +24,11 @@ export interface ToastOptions {
   action?: { label: string; onClick: () => void }
 }
 
-interface ToastApi {
+/**
+ * 弹 toast 的接口。**导出**是为了让非组件模块（如 `redesign/board-write-actions.ts`）
+ * 能用 `{ toast }` 的依赖注入拿它，而不必 `ReturnType<typeof useToast>` 绕一道。
+ */
+export interface ToastApi {
   /** 弹出一条 toast（右上角、窗口控件下方的浮层，自动堆叠、到时自动消失）。 */
   show: (opts: ToastOptions) => void
 }

@@ -36,24 +36,15 @@
  * 描述区是富文本（见 `RichText.tsx`），存储仍是 Markdown 纯文本。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  AlertTriangle,
-  ChevronLeft,
-  GitCommitHorizontal,
-  Plus
-} from 'lucide-react'
+import { ChevronLeft } from 'lucide-react'
 import type { BoardColumn } from '../../../shared/board-protocol'
-import type { BoardComment } from '../../../shared/board-protocol'
 import type { BoardDecision } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
-import { fill } from './shell-common'
 import {
-  missingReportSections,
   taskProgress,
   COLUMN_LABEL_KEY,
-  nextColumnOf,
   daysInColumn,
   activityLabel,
   rollbackSuggestionFor
@@ -63,55 +54,53 @@ import type {
   BoardPriority,
   BoardCardDetailFields,
   BoardCommitRef,
-  BoardDecisionInput
 } from './board-api'
 import { boardApi } from './board-api'
 import { BoardCardCommits } from './BoardCardCommits'
 import { BoardDecisionBlock } from './BoardDecisionBlock'
 import { RichText } from './RichText'
-import { BoardCardProps, StaleBadge } from './BoardCardProps'
+import { BoardCardProps } from './BoardCardProps'
+import { BoardCardTabs } from './BoardCardTabs'
+import { BoardCommentThread } from './BoardCommentThread'
+import { ClaimSessionDialog } from './ClaimSessionDialog'
 
 export function BoardCardDetail({
   card,
   onBack,
-  onConfirm,
   onAddComment,
+  onResolveComment,
+  onDeleteComment,
   onSaveDetail,
   onOpenCommit,
-  onCloseout,
-  onConfirmColumn,
-  onAdvance,
   onOpenSession,
   onChangeColumn,
-  onAddDecision,
   onSetDecisionStatus,
   onSetDecisionStage,
-  onRollback
+  onRollback,
+  onClaim,
+  onUnclaim
 }: {
   card: BoardCardFull
   onBack: () => void
-  onConfirm: () => void
-  onAddComment: (body: string) => Promise<void>
+  /**
+   * 加一条评论。`parentId` 有值 = 回复那条（二级）；空 = 一级。
+   *
+   * **人写的不做三段校验**（`missingSectionsOf` 只对 AI 生效）：
+   * 三段模板是 AI 交报告的约定，人写「这里不对」天生没有那三段。
+   */
+  onAddComment: (body: string, parentId?: string) => Promise<void>
+  /** 标记 / 取消标记一条一级评论已解决。二级不承载解决状态（服务层会拒）。 */
+  onResolveComment: (commentId: string, resolved: boolean) => Promise<void>
+  /** 删一条评论（**只有人能调**）。删一级会连带删它的回复，条数由服务层回报。 */
+  onDeleteComment: (commentId: string) => Promise<void>
   /** 保存详情那组字段（描述 / 步骤 / 附件 / 优先级 / 标签）。 */
   onSaveDetail: (patch: BoardCardDetailFields) => Promise<void>
-  /** 只有最后一列的卡能结项；其他列传 undefined，按钮不渲染。 */
-  onCloseout?: () => void
-  /** 拖过的卡：认可这次改列（留在本列）。见 `BoardPane` 的三动作表。 */
-  onConfirmColumn: () => void
-  /** 正常流转：推进到下一列。末列不渲染。 */
-  onAdvance: () => void
   /** 点「来自对话」那一行：跳到来源会话。mock 阶段没有真跳转。 */
   onOpenSession: (sessionId: string) => void
   /** 属性行里就地改状态：直接改列（与拖拽走同一条 `setColumn`）。 */
   onChangeColumn: (col: BoardColumn) => void
   /** 点提交条目 → 进提交详情页（看文件改动与针对这次提交的评论）。 */
   onOpenCommit: (commit: BoardCommitRef) => void
-  /**
-   * 加一条决策。界面这边恒为 `confirmed`（「你自己想到的决定，直接写进来就是已确认」）；
-   * AI 提的候选走另一条路（`proposed`），不经过这个回调。
-   * 理由为空时返回 `false`，界面据此留在输入态并给提示。
-   */
-  onAddDecision: (d: BoardDecisionInput) => Promise<boolean>
   /** 改决策状态（确认 / 否掉）。 */
   onSetDecisionStatus: (decisionId: string, status: BoardDecision['status']) => Promise<void>
   /** 改决策层级（语义 / 范围 / 细节）。退回建议按它分流。 */
@@ -123,18 +112,30 @@ export function BoardCardDetail({
    * （`rollback` 非空）被调到，具体换哪一列由 `board-shared.ts` 的 `rollbackSuggestionFor` 算。
    */
   onRollback: (suggestion: { target: BoardColumn; decisions: BoardDecision[] }) => Promise<void>
+  /**
+   * 人工指派认领会话（返回错误文案；`null` = 成功）。
+   *
+   * 为什么是「弹层在这里挂」：认领弹层是页面级的（换卡要关掉），
+   * `BoardCardProps` 只负责触发；弹层的开关状态由本组件连同当前卡一起管。
+   */
+  onClaim: (sessionId: string, sessionName: string) => Promise<string | null>
+  /**
+   * 撤回某个会话的认领。**重复撤回返回 `not-found`，实现方要提示用户**——
+   * 点了按钮什么都没发生，用户会以为坏了。由 `BoardPane` 处理并刷新。
+   */
+  onUnclaim: (sessionId: string) => Promise<void>
 }): React.JSX.Element {
   const { t } = useI18n()
   const toast = useToast()
+
+  /** 指派弹层开关。跟着这张卡走：换卡时由 `card.id` 变化自动关掉（见下面的 effect）。 */
+  const [claimOpen, setClaimOpen] = useState(false)
+  useEffect(() => setClaimOpen(false), [card.id])
 
   const [draft, setDraft] = useState('')
   const [blocked, setBlocked] = useState<string[]>([])
   /** 空输入框被拦：与「缺某几段」是两种提示，分开存。 */
   const [emptyWarn, setEmptyWarn] = useState(false)
-  /* 本地已解决集合：协议里的 `resolved` 要经 addComment 才能改，没有单独的「标已解决」写入口，
-     所以这里只做界面上的即时反馈，不回写。 */
-  const [resolvedLocal, setResolvedLocal] = useState<Set<string>>(new Set())
-
   /* ── 详情字段的本地编辑态 ──
    * 与 `card` 分开存：`card` 是服务端快照，改一个字就整表重拉会让输入框跳光标。
    * 「卡换了」才重置（见下面那个 effect），同一张卡内以本地为准。 */
@@ -174,26 +175,11 @@ export function BoardCardDetail({
   /* 描述正文里的任务进度；`null` = 没有任务列表，标题旁不显示计数。 */
   const progress = taskProgress(description)
 
-  const unresolved = card.comments.filter((c) => !c.resolved && !resolvedLocal.has(c.id)).length
-
-  /* 评论编辑器的重建钥匙：提交成功后自增，让 `RichText` 按「换内容」重建（清空）。
-     不能只 `setDraft('')`：`RichText` 是「换 `resetKey` 才重建内容」的设计（否则每敲一个字
-     都会重建、光标跳回开头），只改 `value` 它不会回灌——实测提交后文字仍在框里。 */
-  /* 评论编辑器的重建钥匙：提交成功后自增，让 `RichText` 按「换内容」重建（清空）。
-     不能只 `setDraft('')`：`RichText` 是「换 `resetKey` 才重建内容」的设计（否则每敲一个字
-     都会重建、光标跳回开头），只改 `value` 它不会回灌——实测提交后文字仍在框里。 */
-  const [commentKey, setCommentKey] = useState(0)
-
   /* 描述编辑态的外层节点：失焦判定要用（判 `relatedTarget` 是否还在这一块里）。 */
   const descBoxRef = useRef<HTMLDivElement | null>(null)
 
   const [descEditing, setDescEditing] = useState(false)
   const [commentEditing, setCommentEditing] = useState(false)
-  /** 底栏「关联提交」打开了补录输入行（输入行本身在 `BoardCardCommits` 里）。 */
-  const [commitAdding, setCommitAdding] = useState(false)
-  /** 底栏「加决策」打开了新增表单。 */
-  const [decisionAdding, setDecisionAdding] = useState(false)
-
   /* 决策列表：`card.decisions` 是快照，但确认 / 否掉之后要立刻看到新状态，
      所以走本地覆盖。`card` 换了才重置（与描述/标签那几个 state 同一个理由）。 */
   const [decisions, setDecisions] = useState<BoardDecision[]>(card.decisions ?? [])
@@ -214,7 +200,6 @@ export function BoardCardDetail({
   useEffect(() => {
     setDescEditing(false)
     setCommentEditing(false)
-    setDecisionAdding(false)
     setDecisions(card.decisions ?? [])
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在换卡时重置
   }, [card.id])
@@ -247,13 +232,13 @@ export function BoardCardDetail({
       return
     }
     setEmptyWarn(false)
-    const miss = missingReportSections(draft)
-    setBlocked(miss)
-    if (miss.length > 0) return
+    /* **不再做三段校验。** 那是 AI 交报告的约定，人写「这里不对」天生没有那三段；
+       改前实测：人写一句就被橙色「这份评论缺一段：事实源读取、关键发现、待确认口径」拦住。
+       现在 AI 写的评论由 `missingSectionsOf` 在**渲染时**标出缺段（那是读者看的提示，
+       不是写入的闸门）——写入侧对人一律放行。 */
+    setBlocked([])
     await onAddComment(draft)
     setDraft('')
-    setBlocked([])
-    setCommentKey((k) => k + 1)
     /* 提交成功就收起输入框（回到只读态：评论已在列表里了）。 */
     setCommentEditing(false)
   }
@@ -304,95 +289,26 @@ export function BoardCardDetail({
   /* 最近活动：任何写入都刷新。与停滞是**两个数**（方案 D9），详情页两个都要显示。 */
   const activityAt = activityLabel(card.updatedAt, t)
 
-  return (
-    <>
-      {/* 顶栏只放返回与动作按钮。**标题搬到了下面滚动区里的 `bd__dhead`**——
-         参考 Jira/Linear/禅道：顶栏是工具条，标题是正文第一行（26px 粗体）。
-         两者挤在一条线上时标题只有 14px、被省略号切掉，页面立刻失去层级。 */}
-      <div className="bd__detailtop">
-        <button className="btn btn--sm btn--ghost" type="button" onClick={onBack}>
-          <ChevronLeft size={14} />
-          {t('cf.board.back')}
-        </button>
-        {/* 停留天数：只读派生值，留在顶栏右侧（它不属于正文，也不该和可编辑属性并列）。 */}
-        <div className="bd__detailtopacts">
-          {/* 停留天数：**纯文本**（`.bd__stale` 不是按钮）。原先它与动作按钮并排、
-              两者都长得像一行文字，用户分不清哪个能点。现在只读值退成文本。
-              这里两个数一起给：停滞（多久没换列）+ 最近活动（最后一次任何写入）。
-              **分开显示才是重点**：一张 AI 天天写评论、但 23 天没换列的卡，
-              这两个数会差很多，合成一个就会把「AI 一直在动但没推进」这个信号抹掉。 */}
-          <span className="bd__detailtimes">
-            <StaleBadge days={staleDays} />
-            <span className="bd__activity" title={t('cf.board.activityTitleFull')}>
-              {fill(t('cf.board.activityLabel'), { at: activityAt })}
+  /* ── 四个页签面板 ──────────────────────────────────────
+   * 每个面板是一个具名函数，不是内联 JSX 块：
+   * `BoardCardTabs` 一次只渲染当前页签，传函数进去才不会把四块都构造一遍。
+   * 函数定义在组件内部（不是模块级）——它们要读一堆本组件状态（编辑态、草稿、乐观更新）。 */
+
+  /** 1. 描述：**默认只读渲染**，点一下才进编辑态（Linear / Notion 的「点哪改哪」）。 */
+  function renderDescription(): React.ReactNode {
+    return (
+      <section className="bd__dsec">
+        <h2 className="bd__dsechd">
+          {t('cf.board.fieldDescription')}
+          {/* 任务进度（`2/5`）：从描述正文里的 `- [ ]` 解析。
+              **没有任务列表就不渲染**——不要出现 `0/0`，那是在宣告「一个都没有」。 */}
+          {progress && (
+            <span className="bd__meta bd__stepcount">
+              {progress.done}/{progress.total}
             </span>
-          </span>
-          {/* 详情页顶部的动作与卡面是**同一套规则**（见 `BoardPane` 的三动作表），
-              这里不能只留一个「确认」然后接 confirmDraft：
-              那张卡可能只是被拖过、或只是普通卡，接 confirmDraft 都会让它多走一格。
-              **全部用真正的 `.btn` 外观**（不用 `btn--ghost`）：ghost 是透明底透明框，
-              在这个页头底色上看起来就是纯文字（用户原话「居然只有文字形式，不是button」）。 */}
-          {card.column !== 'building' && !card.draft && !card.dragged && (
-            <button className="btn btn--sm" type="button" onClick={onAdvance}>
-              {fill(t('cf.board.advance'), { col: t(COLUMN_LABEL_KEY[nextColumnOf(card.column) ?? card.column]) })}
-            </button>
           )}
-          {card.dragged && (
-            <button className="btn btn--sm" type="button" onClick={onConfirmColumn}>
-              {t('cf.board.confirmColumn')}
-            </button>
-          )}
-          {card.draft && (
-            <button className="btn btn--sm" type="button" onClick={onConfirm}>
-              {t('cf.board.confirmDraft')}
-            </button>
-          )}
-          {onCloseout && (
-            <button className="btn btn--sm btn--primary" type="button" onClick={onCloseout}>
-              {t('cf.board.closeoutEntry')}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="bd__detailwrap">
-        <div className="bd__detailscroll">
-          {/* 内容列：宽度封顶 900px 居中（不加这条，正文会拉到 1400px 宽，读起来是裸 HTML）。 */}
-          <div className="bd__dcol">
-            {/* 标题区：卡号 → 大标题 → 属性行，三段纵向排（Jira / Linear / Notion 三家一致）。 */}
-            <div className="bd__dhead">
-              <span className="bd__dheadseq">
-                <span>#{card.seq}</span>
-              </span>
-              <h1 className="bd__detailtitle">{card.title}</h1>
-              {/* 属性行：标题正下方**一行**平铺，值点开就地改。没有右侧栏了（理由见文件头）。 */}
-              <BoardCardProps
-                card={card}
-                priority={priority}
-                tags={tags}
-                tagInput={tagInput}
-                onTagInput={setTagInput}
-                onAddTag={addTag}
-                onRemoveTag={removeTag}
-                onPickPriority={pickPriority}
-                onChangeColumn={onChangeColumn}
-                onOpenSession={onOpenSession}
-              />
-            </div>
-
-            {/* ── 1. 描述：**默认只读渲染**，点一下才进编辑态（Linear / Notion 的「点哪改哪」） ── */}
-          <section className="bd__dsec">
-            <h2 className="bd__dsechd">
-              {t('cf.board.fieldDescription')}
-              {/* 任务进度（`2/5`）：从描述正文里的 `- [ ]` 解析。
-                  **没有任务列表就不渲染**——不要出现 `0/0`，那是在宣告「一个都没有」。 */}
-              {progress && (
-                <span className="bd__meta bd__stepcount">
-                  {progress.done}/{progress.total}
-                </span>
-              )}
-            </h2>
-            {descEditing ? (
+        </h2>
+        {descEditing ? (
               /* 编辑态外层：`onBlur` 判「焦点真的离开这一块」，离开就退回只读并保存。
                  判 `relatedTarget` 是否仍在本块内——富文本的工具栏与下拉是 portal 到 body 的，
                  `contains` 判不出来，单独放行。 */
@@ -443,210 +359,183 @@ export function BoardCardDetail({
                 )}
               </div>
             )}
-          </section>
+      </section>
+    )
+  }
 
-          {/* 步骤不再是独立区块：改成描述正文里的任务列表（`- [ ]`）。
-              理由见 `RichText` 的任务列表支持与描述区标题旁的进度计数。 */}
+  /** 2. 决策（列表 + 裁决；形状与三态规则见 `BoardDecisionBlock.tsx`）。
+   *
+   * **没有人工新建入口**：决策由 AI 提候选、人只裁决（确认 / 否掉 / 恢复）。
+   * 第一阶段目标是人只确认，人工多字段表单已整个删掉。 */
+  function renderDecisions(): React.ReactNode {
+    return (
+      <>
+        {/* 空态：页签保留、点进来必须能确认「确实没有决策」。
+            这里**不再给「加决策」按钮**——人写决策的路已经去掉，空态就是纯说明。 */}
+        {decisions.length === 0 && (
+          <div className="bd__tabempty">{t('cf.board.decisionsEmpty')}</div>
+        )}
+        <BoardDecisionBlock
+          decisions={decisions}
+          onSetStatus={onSetDecisionStatus}
+          onSetStage={onSetDecisionStage}
+          rollback={rollback}
+          onRollback={() => onRollback(rollback!)}
+        />
+      </>
+    )
+  }
 
+  /** 3. 提交（**纯只读**）。
+   *
+   * ## 为什么删掉人工「关联提交」入口
+   *
+   * 第一阶段：人只确认，人工输入尽可能简化。提交由 AI 从 git 挂（`board_link_commit`
+   * 会先经 git 校验再落盘），让人手抄 40 位 sha 是把机器该做的事交回给人。
+   *
+   * 所以这里**既不渲染关联框、也不渲染取消关联**：整页只展示 AI 已挂的提交。
+   * `BoardCardCommits` 的 `startAdding` 不传（默认 false），删除按钮经 `onRemove` 不传后
+   * 由组件自己判空不渲染（见那边的实现）。
+   */
+  function renderCommits(): React.ReactNode {
+    return (
+      <>
+        {commits.length === 0 && (
+          <div className="bd__tabempty">{t('cf.board.commitsEmpty')}</div>
+        )}
+        <BoardCardCommits
+          commits={commits}
+          onResolve={(prefix) => boardApi().resolveCommit(prefix)}
+          onOpen={onOpenCommit}
+        />
+      </>
+    )
+  }
 
-          {/* 图片不再有独立区块：只走正文（RichText 的工具栏图片按钮 + 直接粘贴）。
-              原先这里是「截图」区，有自己的「+ 贴图」按钮和缩略图列表，
-              贴进描述区的图也存进那个独立数组——等于图不在正文里，与用户要的相反。 */}
+  /** 4. 评论（编辑态与列表；计数在页签上，这里标题只说构成）。 */
+  function renderComments(): React.ReactNode {
+    return (
+      <section className="bd__dsec">
+        <BoardCommentThread
+          comments={card.comments}
+          draft={draft}
+          onDraftChange={(md) => {
+            setDraft(md)
+            if (blocked.length > 0) setBlocked([])
+            if (emptyWarn) setEmptyWarn(false)
+          }}
+          onSubmit={() => void submitComment()}
+          onResolve={(id, resolved) => void onResolveComment(id, resolved)}
+          onReply={(parentId, body) => onAddComment(body, parentId)}
+          onDelete={onDeleteComment}
+          editing={commentEditing}
+          onEditingChange={setCommentEditing}
+          blocked={blocked}
+          emptyWarn={emptyWarn}
+        />
+      </section>
+    )
+  }
 
-          {/* ── 3. 决策（列表 + 状态切换 + 新增表单；形状与三态规则见 `BoardDecisionBlock.tsx`） ── */}
-          <BoardDecisionBlock
-            decisions={decisions}
-            adding={decisionAdding}
-            onStopAdding={() => setDecisionAdding(false)}
-            onAdd={onAddDecision}
-            onSetStatus={onSetDecisionStatus}
-            onSetStage={onSetDecisionStage}
-            rollback={rollback}
-            onRollback={() => onRollback(rollback!)}
-          />
+  return (
+    <>
+    <div className="bd__dtabs">
+      {/* ── DetailHeader：**只留导航 + 标识** ─────────────────────────
+          = `[← 返回看板]` + 状态徽标，右侧留空。
 
-          {/* ── 4. 提交（只读展示 + 手动补入口，不属于「点哪改哪」的可编辑区） ── */}
-          <BoardCardCommits
-            commits={commits}
-            onAdd={async (c) => {
-              const prev = commitsRef.current
-              const next = [...prev.filter((x) => x.sha !== c.sha), c]
-              setCommits(next)
-              /* 提交有专用入口：`saveDetail` 只收 description / priority / tags，
-                 `commits` 走 `addCommit`（同 sha 幂等，见协议）。
-                 失败时回到调用前的值——注意用 `prev` 而不是 `commitsRef.current`，
-                 后者在 setCommits 之后的新渲染里已经被换成 next，拿它回滚等于没回滚。 */
-              const res = await boardApi().addCommit(card.id, c)
-              if (!res.ok) setCommits(prev)
-            }}
-            onRemove={async (sha) => {
-              const prev = commitsRef.current
-              const next = prev.filter((x) => x.sha !== sha)
-              setCommits(next)
-              const res = await boardApi().removeCommit(card.id, sha)
-              if (!res.ok) setCommits(prev)
-            }}
-            onResolve={(prefix) => boardApi().resolveCommit(prefix)}
-            onOpen={onOpenCommit}
-            startAdding={commitAdding}
-            onAddingChange={setCommitAdding}
-          />
+          ## 详情页是纯阅读视图，不放任何动作按钮
 
-          {/* ── 5. 评论（主栏末尾，跟着正文一起滚） ──────────────
-              **没有评论且没在写时整块不渲染**（含标题）：空标题 +「还没有评论」两行
-              占 127px，只是把页面撑长。写评论的入口在底部统一操作条上。 */}
-          {(card.comments.length > 0 || commentEditing) && (
-          <section className="bd__dsec">
-            <h2 className="bd__dsechd">
-              {/* 计数口径：**只有一个数字来源**，且写成一句话，不写裸数字。
-                  有评论时不另起「评论」二字，否则会读成「评论 2 条评论」，
-                  边界一：全部解决后 → 走 sideCommentsDone，不留孤零零的未解决数。
-                  边界二：一条评论都没有 → 只渲染「评论」二字，下方 cf-empty 说「还没有评论」。 */}
-              {card.comments.length > 0
-                ? unresolved > 0
-                  ? fill(t('cf.board.sideComments'), {
-                      total: String(card.comments.length),
-                      open: String(unresolved)
-                    })
-                  : fill(t('cf.board.sideCommentsDone'), { total: String(card.comments.length) })
-                : t('cf.board.comments')}
-            </h2>
-            <div className="bd__comments">
-              {card.comments.map((c) => (
-                  <CommentBlock
-                    key={c.id}
-                    comment={c}
-                    resolved={Boolean(c.resolved) || resolvedLocal.has(c.id)}
-                    onResolve={() =>
-                      setResolvedLocal((prev) => {
-                        const next = new Set(prev)
-                        next.add(c.id)
-                        return next
-                      })
-                    }
-                  />
-                ))}
-            </div>
-            <div className="bd__composer">
-              {/* 评论输入框**默认隐藏**：点「写评论」才出现（只读态不留一个空编辑器在页面上）。
-                  出现后与描述区同一个组件、同一种外观；`name` 必须给，
-                  否则与描述区那个实例的浮层互相串。 */}
-              {commentEditing ? (
-                <>
-                  <RichText
-                    value={draft}
-                    resetKey={`comment-${card.id}-${commentKey}`}
-                    name="comment"
-                    className="bd__commentedit"
-                    placeholder={t('cf.board.commentPlaceholder')}
-                    onChange={(md) => {
-                      setDraft(md)
-                      /* 用户一改就撤掉上一次的拦截提示，否则旧提示会一直压在输入框上。 */
-                      if (blocked.length > 0) setBlocked([])
-                      if (emptyWarn) setEmptyWarn(false)
-                    }}
-                    /* `Ctrl/Cmd + Enter` **提交评论**（评论区例外：不是「存并退出」）。 */
-                    onSubmit={() => void submitComment()}
-                    autoFocus
-                  />
-                  {emptyWarn && (
-                    <div className="cf-setrow__note--warn">
-                      <AlertTriangle size={12} />
-                      {t('cf.board.commentEmpty')}
-                    </div>
-                  )}
-                  {blocked.length > 0 && (
-                    <div className="cf-setrow__note--warn">
-                      <AlertTriangle size={12} />
-                      {fill(t('cf.board.commentBlocked'), { names: blocked.join(', ') })}
-                    </div>
-                  )}
-                  <div className="bd__composerft">
-                    <button
-                      className="btn btn--sm btn--ghost"
-                      type="button"
-                      onClick={() => setCommentEditing(false)}
-                    >
-                      {t('cf.board.cancel')}
-                    </button>
-                    <button
-                      className="btn btn--sm btn--primary"
-                      type="button"
-                      onClick={() => void submitComment()}
-                    >
-                      {t('cf.board.commentSubmit')}
-                    </button>
-                  </div>
-                </>
-              ) : null}
-            </div>
-          </section>
-          )}
+          用户原话：「是否真的需要在看板详情页提供这个按钮，看板那里已经提供了按钮，还能拖拽」
+          「而且应该分阶段，不同阶段名称不一样，一个确认会让用户误导」。
 
-          {/* ── 底部统一入口条 ──────────────────────────────
-              空区块都不渲染了，那些「加决策 / 关联提交 / 写评论」的入口不能跟着一起消失，
-              所以统一收在这一条上。**只在需要时画对应按钮**：已经在新增就不画「加决策」，
-              已经有评论就画「写评论」（写一条新的）。
-              它不是「工具栏」：没有边线、没有底色，就是正文末尾一行轻量链接式按钮。 */}
-          <div className="bd__dsec bd__detailfoot">
-            {!decisionAdding && (
-              <button className="btn btn--sm" type="button" onClick={() => setDecisionAdding(true)}>
-                <Plus size={12} />
-                {t('cf.board.decisionAdd')}
-              </button>
-            )}
-            {commits.length === 0 && (
-              <button className="btn btn--sm" type="button" onClick={() => setCommitAdding(true)}>
-                <GitCommitHorizontal size={12} />
-                {t('cf.board.commitAttachOne')}
-              </button>
-            )}
-            {!commentEditing && (
-              <button className="btn btn--sm" type="button" onClick={() => setCommentEditing(true)}>
-                <Plus size={12} />
-                {t('cf.board.commentWrite')}
-              </button>
-            )}
-          </div>
-          </div>
+          两条都成立：
+          1. **功能重复**。换列这件事看板卡面已经能做（拖拽更快，还能一次看到全部卡），
+             详情页再放一套「推进 / 确认 / 结项」没有额外价值 —— 有拖拽的界面里再给按钮，
+             属于把同一件事做出两条路径。
+          2. **一个「确认」说不清后果**。实测：草稿卡的按钮渲染成「确认」两个字，
+             而它成立后会**前进一列**；拖过列的卡按钮是「确认留在此列」，**留在本列**。
+             同一个词对应两个相反的结果 —— 用户看不出按下去会发生什么。
+
+          所以这里只有导航与标识。**改列去卡面点，或者拖。**
+
+          右侧空出的那 138px 是系统窗口按钮的位置，**不要往里放任何东西**（`padding-right` 已经算好让位，放什么都盖在按钮下面）。 */}
+      <div className="bd__detailtop">
+        <button className="btn btn--sm btn--ghost" type="button" onClick={onBack}>
+          <ChevronLeft size={14} />
+          {t('cf.board.back')}
+        </button>
+        {/* 状态徽标：当前列名。**这是 header 的一部分，不是下拉**——
+            改列在下方快照行里改（那处才是可编辑的值）。 */}
+        <span className="cf-badge bd__colbadge">{t(COLUMN_LABEL_KEY[card.column])}</span>
+      </div>
+
+      {/* ── 卡号 + 标题：header 之下、快照之上，正文第一行（26px 粗体）──────────
+          **标题不放进 DetailHeader**：标题长度不可控（一行到三行都有），
+          塞进 flex 顶栏会让状态徽标与动作按钮随标题换行而位移，页签栏也跟着上下跳。
+          标题单独占一行，页签栏的纵向位置对同一张卡就固定。 */}
+      <div className="bd__dtitlewrap">
+        <div className="bd__dcol bd__dcol--head">
+          <span className="bd__dheadseq">#{card.seq}</span>
+          <h1 className="bd__detailtitle" title={card.title}>{card.title}</h1>
         </div>
       </div>
+
+      {/* ── MetricsRow：关键快照一行 ─────────────────────────────
+          四个数（优先级 / 标签 / 停滞 / 最近活动）**一行平铺**。
+          停滞与最近活动是 W4 的两个独立数（方案 D9），从卡面挪到这里，
+          **仍然分开显示**：AI 天天写评论但 23 天没换列的卡，两个数会差很多。 */}
+      <div className="bd__metrics">
+        <div className="bd__dcol bd__dcol--metrics">
+          <BoardCardProps
+            card={card}
+            priority={priority}
+            tags={tags}
+            tagInput={tagInput}
+            onTagInput={setTagInput}
+            onAddTag={addTag}
+            onRemoveTag={removeTag}
+            onPickPriority={pickPriority}
+            onChangeColumn={onChangeColumn}
+            onOpenSession={onOpenSession}
+            onClaim={() => setClaimOpen(true)}
+            onUnclaim={onUnclaim}
+            staleDays={staleDays}
+            activityAt={activityAt}
+          />
+        </div>
+      </div>
+
+      {/* ── TabsContainer：四个平级大型模块 ──────────────────── */}
+      <div className="bd__dtabwrap">
+        <div className="bd__dcol bd__dcol--tabs">
+          <BoardCardTabs
+            decisions={decisions.length}
+            commits={commits.length}
+            comments={card.comments.length}
+            renderPane={(tab) => {
+              if (tab === 'desc') return renderDescription()
+              if (tab === 'decisions') return renderDecisions()
+              if (tab === 'commits') return renderCommits()
+              return renderComments()
+            }}
+          />
+        </div>
+      </div>
+    </div>
+    {/* 指派弹层：挂在页面级（`BoardCardProps` 只负责触发），换卡时由 `card.id` 的 effect 关掉。 */}
+    <ClaimSessionDialog
+      open={claimOpen}
+      onClose={() => setClaimOpen(false)}
+      cardSeq={card.seq}
+      cardTitle={card.title}
+      currentSessionId={(card.claims ?? [])[0]?.sessionId}
+      onPick={onClaim}
+    />
     </>
   )
 }
 
-function CommentBlock({
-  comment,
-  resolved,
-  onResolve
-}: {
-  comment: BoardComment
-  resolved: boolean
-  onResolve: () => void
-}): React.JSX.Element {
-  const { t } = useI18n()
-  /* 系统留痕（如「按建议退回」的依据）不是人写的结构化报告，不该套三段校验。
-     否则会挂一条「这份评论缺一段」的橙色警告，让读者以为依据本身不合规。 */
-  const miss = comment.systemNote ? [] : missingReportSections(comment.body)
-  return (
-    <article className={`bd__comment${resolved ? ' is-resolved' : ''}`}>
-      <div className="bd__commenthd">
-        <span className="bd__author">{comment.authorName}</span>
-        {resolved ? (
-          <span className="cf-badge">{t('cf.board.commentResolved')}</span>
-        ) : (
-          <button className="btn btn--sm btn--ghost" type="button" onClick={onResolve}>
-            {t('cf.board.commentResolve')}
-          </button>
-        )}
-      </div>
-      {miss.length > 0 && (
-        <div className="cf-setrow__note--warn">
-          <AlertTriangle size={12} />
-          {fill(t('cf.board.commentMissingSection'), { name: miss.join(', ') })}
-        </div>
-      )}
-      <MarkdownWithImages text={comment.body} />
-    </article>
-  )
-}
+/**
+ * 这条卡详情页不再自己渲染评论条目：两级结构、折叠态、回复框都在
+ * `BoardCommentThread.tsx`（单独文件，理由见那里的文件头）。
+ */
