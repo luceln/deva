@@ -39,7 +39,21 @@ import type { ConfigChangedEvent, ConfigSetResult } from '../shared/config-proto
 import { importApi } from './import'
 import { backupApi } from './backup'
 import { worktreeApi } from './worktree'
-
+import type {
+  BoardCard,
+  BoardCardCreate,
+  BoardCardDetailPatch,
+  BoardCardUpdate,
+  BoardCloseoutValues,
+  BoardColumn,
+  BoardCommentInput,
+  BoardCommitFile,
+  BoardCommitRef,
+  BoardDecision,
+  BoardDecisionInput,
+  BoardSettings,
+  BoardWriteResult
+} from '../shared/board-protocol'
 /**
  * 聊天 IPC 协议类型：与主进程共用 shared/chat-protocol.ts。
  *
@@ -53,6 +67,14 @@ import { worktreeApi } from './worktree'
  * 对本仓是好事——renderer 本来就该能拿到这些协议类型，少一道手抄筛选。
  */
 export type * from '../shared/chat-protocol'
+/**
+ * 看板协议类型：与主进程共用 `shared/board-protocol.ts`，同样整份转发。
+ *
+ * 为什么不用手抄清单：`board` 命名空间用到 `BoardCard` / `BoardWriteResult` 等十来个类型，
+ * 手抄一份就多一处漂移点；而渲染层本来就该能拿到这些协议类型。
+ * 注意：`export type *` 只转类型，**常量不转**（`BOARD_COLUMN_ORDER` 这类要在各侧自己 import）。
+ */
+export type * from '../shared/board-protocol'
 
 /** 目录项（单层）。 */
 export interface DirEntry {
@@ -1218,6 +1240,86 @@ const api = {
         cb(payload)
       ipcRenderer.on('tasks:navigate', listener)
       return () => ipcRenderer.removeListener('tasks:navigate', listener)
+    }
+  },
+  /**
+   * 看板（AI 的需求中台）。通道前缀 `taskboard:`，见 `main/services/board.ts` 与
+   * `shared/board-protocol.ts`。
+   *
+   * **这里没有身份参数**：主进程把「经渲染层 IPC 来的写操作」一律当作用户本人操作
+   * （`BOARD_HUMAN_CALLER`）。AI 走 `board_*` 工具，那条路的身份由主进程从 `ToolContext` 构造。
+   * 渲染层永远不该能声明自己是人还是 AI——能声明就等于能提权。
+   */
+  board: {
+    /** 全部未结项的卡（按 seq 升序）。已结项的不在列表里。 */
+    list: (): Promise<BoardCard[]> => ipcRenderer.invoke('taskboard:list'),
+    /** 单张卡（含已结项）。 */
+    get: (id: string): Promise<BoardCard | null> => ipcRenderer.invoke('taskboard:get', id),
+    create: (input: BoardCardCreate): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:create', input),
+    update: (input: BoardCardUpdate): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:update', input),
+    /** 删卡。只有人能删（AI 没有这个工具）。 */
+    remove: (id: string): Promise<BoardWriteResult<null>> => ipcRenderer.invoke('taskboard:remove', id),
+    /** 确认草稿卡：清 draft/dragged 并前进一列。只有人能确认。 */
+    confirmDraft: (id: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:confirm-draft', id),
+    addComment: (cardId: string, input: BoardCommentInput): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:add-comment', cardId, input),
+    setColumn: (
+      cardId: string,
+      column: BoardColumn,
+      dragged: boolean
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-column', cardId, column, dragged),
+    addDecision: (cardId: string, input: BoardDecisionInput): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:add-decision', cardId, input),
+    setDecisionStatus: (
+      cardId: string,
+      decisionId: string,
+      status: BoardDecision['status'],
+      supersedes?: string
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-decision-status', cardId, decisionId, { status, supersedes }),
+    setDecisionStage: (
+      cardId: string,
+      decisionId: string,
+      stage: BoardDecision['stage']
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-decision-stage', cardId, decisionId, stage),
+    removeDecision: (cardId: string, decisionId: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:remove-decision', cardId, decisionId),
+    /** 关联提交（同 sha 幂等）。 */
+    addCommit: (cardId: string, commit: BoardCommitRef): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:add-commit', cardId, commit),
+    removeCommit: (cardId: string, sha: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:remove-commit', cardId, sha),
+    addCommitComment: (cardId: string, sha: string, body: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:add-commit-comment', cardId, sha, body),
+    /** 结项：写 4 项 + closedAt（时刻由主进程铸），此后这张卡从列表与广播里消失。 */
+    closeout: (cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:closeout', cardId, values),
+    /** 保存卡详情那组字段（描述 / 优先级 / 标签）。`commits` 等界面自造字段被主进程忽略。 */
+    saveDetail: (cardId: string, patch: BoardCardDetailPatch): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:save-detail', cardId, patch),
+    /**
+     * 解析 sha 前缀 → 提交摘要（手动补入口用，**先给用户确认再写入**）。
+     * 不传仓库路径：主进程自己从受信根里找。
+     */
+    resolveCommit: (shaPrefix: string): Promise<BoardCommitRef | null> =>
+      ipcRenderer.invoke('taskboard:resolve-commit', shaPrefix),
+    /** 取一次提交的文件改动（进提交详情页用；现算，不落盘）。 */
+    getCommitFiles: (sha: string): Promise<BoardCommitFile[]> =>
+      ipcRenderer.invoke('taskboard:commit-files', sha),
+    /** 看板设置（缺文件时主进程返回默认值）。 */
+    getSettings: (): Promise<BoardSettings> => ipcRenderer.invoke('taskboard:get-settings'),
+    setSettings: (patch: Partial<BoardSettings>): Promise<BoardWriteResult<BoardSettings>> =>
+      ipcRenderer.invoke('taskboard:set-settings', patch),
+    /** 订阅 taskboard:changed（带全量未结项卡）。 */
+    onChanged: (cb: (cards: BoardCard[]) => void): (() => void) => {
+      const listener = (_e: unknown, cards: BoardCard[]): void => cb(cards)
+      ipcRenderer.on('taskboard:changed', listener)
+      return () => ipcRenderer.removeListener('taskboard:changed', listener)
     }
   },
   /**
