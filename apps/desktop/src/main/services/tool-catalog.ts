@@ -96,7 +96,18 @@ const CATALOG: Record<string, ToolTraits> = {
   board_decisions: { category: 'read', parallel: true, member: false },
   // 写入类：归 edit（检查点 / 回滚据此识别改动，与 write_file 同一档）。
   board_comment: { category: 'edit', member: false },
+  /*
+   * 标记评论已解决（只标记、不回复）。与 `board_comment` 带 `parentId` 是两条路：
+   * 「改了也说得出话」用回复（回复即 resolve），「改完了没什么可说」用这个。
+   */
+  board_resolve: { category: 'edit', member: false },
   board_link_commit: { category: 'edit', member: false },
+  /*
+   * 换列（方案 D8 给了 AI 这个动作，D12 只限制「不能跨列往前推」）。
+   * 往前跨多格由服务层 `setColumn` 拒（`forbidden`），工具层只转交——
+   * 两份规则迟早有一份先改。
+   */
+  board_move: { category: 'edit', member: false },
   board_propose_decision: { category: 'edit', member: false },
   board_create: { category: 'edit', member: false },
 
