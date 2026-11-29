@@ -1,0 +1,673 @@
+/**
+ * 纯浏览器里给 `window.deva` 挂一份**假实现**，让真实 renderer 能离开 Electron 跑起来。
+ *
+ * ## 为什么桩在这个位置
+ *
+ * renderer 有 200+ 处直接调 `window.deva.<ns>.<method>()`，且全仓 **0 处** `!window.deva` 守卫
+ * （见 dev-mock/README 的实测）。逐个调用点加判空不可行，所以唯一不改组件代码的注入点就是
+ * **模块级**：在 `main.tsx` 的最前一个 import 里把假对象挂到 `window`，早于任何组件求值。
+ *
+ * ## 两条硬规则
+ *
+ * 1. **Electron 里什么都不做。** 判断条件只有 `if (window.deva) return`——真实桥存在就立即退出。
+ *    不用 `import.meta.env.DEV`、不用 URL 开关：`window.deva` 在不在天然区分两个环境，零开关。
+ *    这同时意味着**打包进生产也不会生效**（Electron 里 window.deva 一定存在）。
+ * 2. **首屏方法必须给真实形状，不能给空。** Proxy 兜底返回 `Promise.resolve(null)` 对
+ *    「列表为空」是安全的，对「`config.getSync()` 返回 null」就是崩溃/白屏。所以 `config` /
+ *    `chat` / `personas` / `tasks` / `profile` / `secrets` / `worktree` 这些挂载即调的部分逐个实现。
+ *
+ * ## 哪些是「挂载即调」（实测自各 Provider 的 useEffect）
+ *
+ * ```
+ * ThemeProvider   config.getSync().theme            ThemeContext.tsx:26
+ *                 window.setOverlaySymbolColor       ThemeContext.tsx:77
+ * I18nProvider    config.getSync().locale           i18n.tsx:31
+ * ModelsProvider  secrets.list / secrets.available  models.tsx:173
+ *                 config.get()                      models.tsx:195
+ * ExtensionsProv  skills.onChanged / skills.list    extensions.tsx:238
+ *                 mcp.onStatus / mcp.list           extensions.tsx:256
+ *                 personas.list                     extensions.tsx:294
+ * ProfileProvider profile.get                       profile.tsx:25
+ * ChatProvider    chat.listSessions / onEvent       chat.tsx:1421 / :1648
+ *                 chat.onSessionsChanged            chat.tsx:1937
+ * TaskProvider    tasks.list / tasks.onChanged      tasks.tsx:51 / :57
+ * WorktreeProv    worktree.list / onChanged / onSize worktree.tsx:100 / :119 / :133
+ * ChatFirstShell  window.onFullScreen / isFullScreen ChatFirstShell.tsx:65 / :66
+ *                 tasks.onNavigate                  ChatFirstShell.tsx:422
+ * ```
+ */
+import {
+  CONFIG,
+  MEMBERS,
+  MESSAGES,
+  MODELS,
+  PERSONAS,
+  PROFILE,
+  SESSIONS,
+  TASKS,
+  WORKTREE_SNAPSHOT
+} from './data'
+import { BOARD_CARDS, BOARD_META } from './board-data'
+import { COMMIT_DEMO, COMMIT_FILES, findDemoCommit } from './board-commits'
+import { COMMIT_MANY } from './board-commits-many'
+
+/** 发起「永不触发」的订阅，返回可用的退订函数（组件在清理时一定会调它）。 */
+const noopSub = (): (() => void) => () => {}
+
+/**
+ * 模拟一点点延迟：同步 resolve 会让「加载中」状态一闪而过，看不到骨架屏。
+ * 延迟很短（<=60ms），不拖慢打开速度，只让 loading 分支能被看到。
+ */
+const delay = <T,>(v: T, ms = 40): Promise<T> =>
+  new Promise((r) => setTimeout(() => r(v), ms))
+
+/** 会话清单：剥掉成员会话（真实主进程的 sessions 不含成员会话，见 SessionMeta.parentId 注释）。 */
+const sessionList = () =>
+  SESSIONS.filter((s) => !s.archived).map((s) => ({ ...s }))
+
+/** 假桥。命名空间与方法的形状照 `preload/index.ts:678` 的 `api`，返回类型照各自真实声明。 */
+function createMockApi(): Record<string, unknown> {
+  /* 配置是唯一一份「跨调用保持」的状态：config.set 写进来，config.getSync 读得到，
+     否则改主题/语言后界面会立刻弹回，看起来像坏了。 */
+  let config: Record<string, unknown> = { ...CONFIG }
+
+  /* 看板也是可变的：拖列、确认草稿、加评论都要真的改掉，否则界面点完弹回原位，
+     看不出来交互到底通没通。数据在 dev-mock/board-data.ts。 */
+  /* 把演示提交挂到第一张卡上：覆盖三种 `source` 与「有包 / 无包」。
+     只挂一张——提交区是详情页里的区块，卡面上不显示，多挂几张也没有额外界面状态可验。
+     另外给 `card_req_9` 挂 20 条（W1 边界「多」）：验长列表的滚动与按包分组。 */
+  const demoCardId = BOARD_CARDS[0]?.id
+  const manyCommitsCardId = 'card_req_9'
+  let boardCards: Array<Record<string, unknown>> = BOARD_CARDS.map((c) =>
+    c.id === demoCardId
+      ? { ...c, commits: COMMIT_DEMO.map((x) => ({ ...x })) }
+      : c.id === manyCommitsCardId
+        ? { ...c, commits: COMMIT_MANY.map((x) => ({ ...x })) }
+        : { ...c }
+  )
+  const boardSubs = new Set<() => void>()
+  /* 看板设置：3 个开关 + 3 个设置项。默认值与 board-data.ts 的 BOARD_META 无关，
+     是界面自己的偏好，所以写在这里。刷新页面回默认（预览态的合理代价）。 */
+  let boardSettings: Record<string, unknown> = {
+    showDrafts: true, //  草稿卡是否显示（关掉时草稿从列里消失，计数也跟着变）
+    autoConfirm: false, // 拖到最后一列时自动确认（关掉则保持「手工改列，未确认」）
+    columnWidth: '240', // 列宽：'200' | '240' | '280'
+    defaultKind: 'req' // 新建卡默认落在哪块板
+  }
+  /* 序号：真实 nextSeq() 是 lastSeq += 1（board.ts:180），删卡不复用。
+         不能用「lastSeq + cards.length」——那会随卡数跳号，和主进程对不上。 */
+  let lastSeq = Number(BOARD_META.lastSeq)
+
+  const notifyBoard = (): void => boardSubs.forEach((f) => f())
+  const okCard = (card: unknown) => {
+    notifyBoard()
+    return { ok: true as const, card }
+  }
+  const cardById = (id: string) => boardCards.find((c) => c.id === id)
+  /**
+   * 按 id 就地更新一张卡：算新对象、写回列表、广播、返回写结果。
+   *
+   * 决策那一组写操作（改状态 / 改层级 / 删一条）的骨架完全一样，只有「列表怎么变」不同，
+   * 所以把那一段作为入参传进来。**只替换这一张卡**，其余卡对象引用保持不变
+   * （界面按 `id` 做浅比较，整体重造会让所有卡重渲染）。
+   *
+   * `mutate` 返回 `null` 表示「这条记录不存在」，转成 `not-found` 写结果——
+   * 不能靠抛异常：那会变成未捕获的 rejected promise，界面拿不到 `ok:false`。
+   */
+  const writeCard = (
+    cardId: string,
+    mutate: (card: Record<string, unknown>, at: number) => Record<string, unknown> | null
+  ) => {
+    const cur = cardById(cardId)
+    if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+    const at = Date.now()
+    const next = mutate(cur as Record<string, unknown>, at)
+    if (!next) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+    boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+    return Promise.resolve(okCard(next))
+  }
+
+  return {
+    /* process.platform 的字面量。**必须在模块求值期就有值**：shell-common.tsx:37 模块级就读它。 */
+    platform: 'win32',
+
+    window: {
+      minimize: () => Promise.resolve(),
+      toggleMaximize: () => Promise.resolve(),
+      close: () => Promise.resolve(),
+      isFullScreen: () => Promise.resolve(false),
+      onFullScreen: noopSub,
+      setOverlaySymbolColor: () => Promise.resolve()
+    },
+
+    config: {
+      /* 首屏同步读：主题、语言、布局都从这里取，返回 null 会白屏。 */
+      getSync: () => config,
+      get: () => delay({ ...config }),
+      /* 顶层浅合并（真实主进程就是这么做的，见 resizable.tsx:60 的注释）。 */
+      set: (patch: Record<string, unknown>) => {
+        config = { ...config, ...patch }
+        return Promise.resolve({ ok: true })
+      },
+      onChanged: noopSub
+    },
+
+    secrets: {
+      list: () => Promise.resolve([] as string[]),
+      available: () => Promise.resolve(true),
+      has: () => Promise.resolve(false),
+      set: () => Promise.resolve({ ok: true }),
+      delete: () => Promise.resolve({ ok: true })
+    },
+
+    personas: {
+      list: () => delay(PERSONAS.map((p) => ({ ...p }))),
+      get: (id: string) => Promise.resolve(PERSONAS.find((p) => p.id === id) ?? null),
+      upsert: (input: Record<string, unknown>) => Promise.resolve({ ...PERSONAS[0], ...input }),
+      remove: () => Promise.resolve({ ok: true }),
+      setEnabled: () => Promise.resolve({ ok: true }),
+      reorder: () => Promise.resolve({ ok: true }),
+      setAvatarImage: () => Promise.resolve(''),
+      clearAvatarImage: () => Promise.resolve({ ok: true }),
+      onChanged: noopSub
+    },
+
+    profile: {
+      get: () => delay({ ...PROFILE }),
+      setAvatar: () => Promise.resolve({ ok: true }),
+      setAvatarImage: () => Promise.resolve(''),
+      onChanged: noopSub
+    },
+
+    chat: {
+      listSessions: () => delay(sessionList()),
+      /* 会话内容：返回 DisplayMessage[]（形状见 shared/chat-protocol.ts:573）。 */
+      loadSession: (id: string) => delay(MESSAGES[id] ?? []),
+      /* 首次打开会话时主进程会把轮次 id / 开始时刻一起给回来（chat.tsx:1307 解构）。 */
+      attachSession: (id: string) =>
+        delay({ messages: MESSAGES[id] ?? [], turnId: null, startedAt: null }),
+      /* 事件流不推送任何东西：预览态没有真实模型在跑。 */
+      onEvent: noopSub,
+      onSessionsChanged: noopSub,
+      /* remote-sync.ts:36 直接 `useEffect(() => window.deva.chat.onRemoteChange(...))`。
+         不补这个，Proxy 兜底会返回 Promise.resolve(null)，React 拿它当 cleanup 调用 → 整棵树卸载
+         （表现为「一点 tab 就白屏」，且报错只有 destroy is not a function，误导性极强）。 */
+      onRemoteChange: noopSub,
+      todos: () =>
+        Promise.resolve({ active: null }),
+      contextUsage: () => delay({ used: 0, limit: 0 }),
+      /* 主对话 + 成员的会话属性（含 members 名单），供左侧列表与成员条读取。 */
+      listAllSessions: () =>
+        delay([
+          { ...SESSIONS[0], members: MEMBERS },
+          ...SESSIONS.slice(1).map((s) => ({ ...s }))
+        ]),
+      send: () => Promise.resolve({ turnId: null }),
+      abort: () => Promise.resolve({ ok: true }),
+      setModel: () => Promise.resolve({ ok: true }),
+      setEffort: () => Promise.resolve({ ok: true }),
+      createSession: () => Promise.resolve({ id: 'sess_preview_new', error: null }),
+      renameSession: () => Promise.resolve({ ok: true }),
+      setArchived: () => Promise.resolve({ ok: true }),
+      deleteSession: () => Promise.resolve({ ok: true }),
+      markRead: () => Promise.resolve({ ok: true }),
+      /* chat.tsx:1430 里 `const list = await scanModelSwap(mainId)` 紧接着读 `list.length`。
+         这个方法不在 mock 里时会被 Proxy 兜底成 Promise.resolve(null)，于是 list 是 null → 崩在 `.length`。
+         真实签名见 preload:936，返回 BrokenRef[]，没有失效引用时就是空数组。 */
+      scanModelSwap: () => Promise.resolve([]),
+      applyModelSwap: () => Promise.resolve({ updated: 0, sessions: [] }),
+      attachmentImage: () => Promise.resolve(null)
+    },
+
+    tasks: {
+      list: () => delay(TASKS.map((t) => ({ ...t }))),
+      get: (id: string) => Promise.resolve(TASKS.find((t) => t.id === id) ?? null),
+      create: () => Promise.resolve({ ok: false, error: 'preview' }),
+      update: () => Promise.resolve(null),
+      remove: () => Promise.resolve({ ok: true }),
+      setStatus: () => Promise.resolve(null),
+      runNow: () => Promise.resolve({ ok: false, reason: 'preview' }),
+      preview: () => Promise.resolve({ ok: false, error: 'preview' }),
+      onChanged: noopSub,
+      onNavigate: noopSub
+    },
+
+    worktree: {
+      list: () => delay(WORKTREE_SNAPSHOT),
+      onChanged: noopSub,
+      onSize: noopSub,
+      root: () => Promise.resolve(''),
+      setRoot: () => Promise.resolve({ ok: true }),
+      precheck: () =>
+        Promise.resolve({ ok: false, reason: 'no-git', candidates: [], branches: [] }),
+      create: () => Promise.resolve({ ok: false, reason: 'error' }),
+      remove: () => Promise.resolve({ ok: false, reason: 'error' }),
+      installDeps: () => Promise.resolve({ ok: false, reason: 'not-found' })
+    },
+
+    skills: {
+      list: () => Promise.resolve([]),
+      get: () => Promise.resolve(null),
+      onChanged: noopSub,
+      setEnabled: () => Promise.resolve({ ok: true })
+    },
+
+    mcp: {
+      list: () => Promise.resolve([]),
+      get: () => Promise.resolve(null),
+      onStatus: noopSub,
+      hasSecret: () => Promise.resolve(false)
+    },
+
+    provider: {
+      listModels: () => delay(MODELS)
+    },
+
+    /* BrowserCapsule.tsx:65 直接下标访问 s.handoff / s.operating / s.current，
+       缺任何一个都会抛 Cannot read properties of undefined。真实 getState 这三个都是对象
+       （空对象表示「该会话没有标签」），不是可选字段——所以必须给空对象，不能省。 */
+    browser: {
+      getState: () =>
+        Promise.resolve({ tabs: [], active: null, docked: false, handoff: {}, operating: {}, current: {} }),
+      onState: noopSub,
+      /* BrowserCapsule.tsx:93 直接 `useEffect(() => api.onLiveFrame(...))`；缺它同样会被 Proxy
+         兜底成 Promise，卸载时崩。其余几个是预览卡会调的 IPC，补上避免再被兜底成 null。 */
+      onLiveFrame: noopSub,
+      thumbnail: () => Promise.resolve(null),
+      liveStart: () => Promise.resolve(true),
+      liveStop: () => Promise.resolve({ ok: true }),
+      setPreviewPinned: () => Promise.resolve({ ok: true }),
+      ready: () =>
+        Promise.resolve({ tabs: [], active: null, docked: false, handoff: {}, operating: {}, current: {} })
+    },
+
+    update: {
+      getState: () => Promise.resolve({ status: 'idle' }),
+      check: () => Promise.resolve(),
+      download: () => Promise.resolve(),
+      install: () => Promise.resolve(),
+      onState: noopSub
+    },
+
+    clipboard: {
+      readText: () => Promise.resolve(''),
+      writeText: () => Promise.resolve({ ok: true })
+    },
+
+    fs: {
+      openFolder: () => Promise.resolve(null),
+      revealFolder: () => Promise.resolve({ ok: true }),
+      readDir: () => Promise.resolve([]),
+      readFile: () => Promise.resolve({ ok: false, error: 'preview' }),
+      writeFile: () => Promise.resolve({ ok: true }),
+      droppedEntries: () => Promise.resolve([]),
+      pickAttachments: () => Promise.resolve([]),
+      attachmentImage: () => Promise.resolve(null),
+      pasteAttachment: () => Promise.resolve({ ok: false })
+    },
+
+    deliverables: {
+      open: () => Promise.resolve({ ok: true }),
+      reveal: () => Promise.resolve({ ok: true }),
+      openFile: () => Promise.resolve({ ok: true })
+    },
+
+    /* 看板（命名空间 board，通道 taskboard:*）。形状照 preload/index.ts:1250 与
+       main/services/board.ts 的导出函数 + BoardWriteResult。
+       预览态要能真的拖、真的确认、真的加评论，所以是一份可变的内存表，不是只读快照。
+       onChanged 的回调带全量卡（真实广播是 send('taskboard:changed', listCards())）。 */
+    board: {
+      list: () => delay(boardCards.filter((c) => !c.closedAt).map((c) => ({ ...c }))),
+      get: (id: string) => Promise.resolve(cardById(id) ?? null),
+      create: (input: Record<string, unknown>) => {
+        lastSeq += 1
+        const seq = lastSeq
+        const now = Date.now()
+        const card = {
+          id: `card_mock_${now}`,
+          seq,
+          title: String(input?.title ?? ''),
+          kind: (input?.kind as string) ?? 'req',
+          column: (input?.column as string) ?? 'clarify',
+          draft: input?.draft !== false,
+          dragged: false,
+          createdAt: now,
+          updatedAt: now,
+          /* 进入当前列的时刻：停滞天数按它算（见 `board-protocol.ts` 的 `enteredColumnAt`）。
+             新建卡落在 `clarify`，所以此刻就是进列时刻。**只在换列时写，别的写入不碰它**。 */
+          enteredColumnAt: now,
+          comments: [],
+          creator: input?.creator ?? { id: 'user', name: '本机用户' }
+        }
+        boardCards = [...boardCards, card]
+        return Promise.resolve(okCard(card))
+      },
+      update: (input: Record<string, unknown>) => {
+        const id = String(input?.id ?? '')
+        const cur = cardById(id)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const next = { ...cur, ...input, updatedAt: Date.now() }
+        boardCards = boardCards.map((c) => (c.id === id ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+      remove: (id: string) => {
+        if (!cardById(id)) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        boardCards = boardCards.filter((c) => c.id !== id)
+        notifyBoard()
+        return Promise.resolve({ ok: true as const, card: null })
+      },
+      /* confirmDraft 的真实语义（board.ts:342）：draft/dragged 清掉，并前进一列（末列不动）。 */
+      confirmDraft: (id: string) => {
+        const cur = cardById(id)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const order = ['clarify', 'clarified', 'planned', 'building']
+        const idx = order.indexOf(String(cur.column))
+        const movedTo = idx >= 0 && idx < order.length - 1 ? order[idx + 1] : cur.column
+        const now = Date.now()
+        const next = {
+          ...cur,
+          draft: false,
+          dragged: false,
+          column: movedTo,
+          /* 列真的变了才刷新「进列时刻」；末列原地不动时保留原值，
+             否则点一次确认就把停滞天数清零，那张卡永远显示「刚进列」。
+             **这是停滞归零的唯一入口**（方案 D9「停滞只由换列驱动」）。 */
+          ...(movedTo !== cur.column ? { enteredColumnAt: now } : {}),
+          updatedAt: now
+        }
+        boardCards = boardCards.map((c) => (c.id === id ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+      /* addComment(cardId, input) */
+      addComment: (cardId: string, input: Record<string, unknown>) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        if (!String(input?.authorId ?? '').trim())
+          return Promise.resolve({ ok: false as const, reason: 'invalid', message: 'authorId 不能为空' })
+        const at = Date.now()
+        const comment = {
+          id: `cm_mock_${at}`,
+          authorId: String(input.authorId),
+          authorName: String(input.authorName ?? input.authorId),
+          createdAt: at,
+          body: String(input.body ?? ''),
+          ...(input.resolved === true ? { resolved: true } : {}),
+          ...(input.systemNote ? { systemNote: String(input.systemNote) } : {})
+        }
+        const next = {
+          ...cur,
+          comments: [...(cur.comments as unknown[]), comment],
+          updatedAt: at
+        }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(comment))
+      },
+      /* ───── 决策 ─────
+         三个方法都只写内存。真实实现里 `addDecision` 要拦 `reason` 为空（AI 会调这条路，
+         界面的校验管不到它），`setDecisionStatus` 要拦「写 confirmed 的是不是人」。 */
+      addDecision: (cardId: string, input: Record<string, unknown>) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        /* **理由必填**：空了这条决策就没有价值（只有结论没法复用，还会被当成依据）。
+           这条校验必须在写入侧，不能只在界面——AI 提候选也走这条路。 */
+        if (!String(input?.reason ?? '').trim())
+          return Promise.resolve({ ok: false as const, reason: 'reason-required' })
+        if (!String(input?.conclusion ?? '').trim())
+          return Promise.resolve({ ok: false as const, reason: 'invalid' })
+        if (!String(input?.scope ?? '').trim())
+          return Promise.resolve({ ok: false as const, reason: 'invalid' })
+        const at = Date.now()
+        const decision = {
+          id: `dc_mock_${at}_${Math.random().toString(36).slice(2, 6)}`,
+          conclusion: String(input.conclusion),
+          ...(String(input.rejected ?? '').trim() ? { rejected: String(input.rejected) } : {}),
+          reason: String(input.reason),
+          scope: String(input.scope),
+          stage: String(input.stage ?? 'detail'),
+          status: String(input.status ?? 'proposed'),
+          ...(input.supersedes ? { supersedes: String(input.supersedes) } : {}),
+          decidedBy: String(input.decidedBy ?? 'user'),
+          createdAt: at
+        }
+        const list = [...(((cur.decisions as unknown[]) ?? []) as unknown[]), decision]
+        const next = { ...cur, decisions: list, updatedAt: at }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+      /* 改状态。`superseded` 允许不给 `supersedes`（mock 里不强求：界面这一轮没有「被哪条取代」
+         的选择控件，W3 才需要）。真实实现要按协议要求必填。 */
+      setDecisionStatus: (
+        cardId: string,
+        decisionId: string,
+        status: string,
+        supersedes?: string
+      ) =>
+        writeCard(cardId, (cur, at) => {
+          const list = ((cur.decisions as Array<Record<string, unknown>>) ?? []).map((d) =>
+            d.id === decisionId
+              ? {
+                  ...d,
+                  status,
+                  ...(supersedes ? { supersedes } : {})
+                }
+              : d
+          )
+          /* 列表里找不到这条：说明 id 不对，不能装作写成功。 */
+          if (!list.some((d) => d.id === decisionId)) return null
+          return { ...cur, decisions: list, updatedAt: at }
+        }),
+      /* 删一条决策。删完列表空了也不删区块——空区块由界面按「有没有内容」判断，
+         数据层照样返回空数组，免得界面拿不到「原本有几条」。 */
+      removeDecision: (cardId: string, decisionId: string) =>
+        writeCard(cardId, (cur, at) => {
+          const list = ((cur.decisions as Array<Record<string, unknown>>) ?? []).filter(
+            (d) => d.id !== decisionId
+          )
+          return { ...cur, decisions: list, updatedAt: at }
+        }),
+      /* 改层级。退回建议按它分流（semantic → 澄清确认 / scope → 方案确认 / detail → 不回退）。 */
+      setDecisionStage: (cardId: string, decisionId: string, stage: string) =>
+        writeCard(cardId, (cur, at) => {
+          const list = ((cur.decisions as Array<Record<string, unknown>>) ?? []).map((d) =>
+            d.id === decisionId ? { ...d, stage } : d
+          )
+          if (!list.some((d) => d.id === decisionId)) return null
+          return { ...cur, decisions: list, updatedAt: at }
+        }),
+      /* setColumn(cardId, column, dragged)：只改 column 与 dragged，绝不动 draft（board.ts:406）。
+         拖完是「未确认」，要再点确认才算真确认。 */
+      setColumn: (cardId: string, column: string, dragged: boolean) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const now = Date.now()
+        const next = {
+          ...cur,
+          column,
+          dragged,
+          /* 进列时刻只在列真的变了时刷新。拖回原列不该重置停滞计时。 */
+          ...(column !== cur.column ? { enteredColumnAt: now } : {}),
+          updatedAt: now
+        }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+      /* 订阅 taskboard:changed，回调收到全量卡（照 preload:1275 的签名）。 */
+      onChanged: (cb: (cards: unknown[]) => void) => {
+        const fn = (): void => cb(boardCards.filter((c) => !c.closedAt).map((c) => ({ ...c })))
+        boardSubs.add(fn)
+        return () => {
+          boardSubs.delete(fn)
+        }
+      },
+
+      /* ───── 以下是界面上有、主进程还没有的动作。真实协议要补的清单见交付报告。───── */
+
+      /* 结项：卡从看板移出（`closedAt` 落时间戳），4 项内容存在卡上 `closeout`。
+         为什么存卡上而不是另存文件：结项内容与这张卡一一对应，界面要以卡为单位读它；
+         真要把这 4 项写成文档，由主进程在落盘时再生成，不影响协议形状。 */
+      closeout: (cardId: string, input: Record<string, unknown>) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const at = Date.now()
+        const next = {
+          ...cur,
+          closedAt: at,
+          closeout: {
+            stable1: String(input?.stable1 ?? ''),
+            stable2: String(input?.stable2 ?? ''),
+            improve1: String(input?.improve1 ?? ''),
+            improve2: String(input?.improve2 ?? ''),
+            closedAt: at
+          },
+          updatedAt: at
+        }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        notifyBoard()
+        return Promise.resolve(okCard(next))
+      },
+
+      /* 看板设置：6 行 3 开关。存在内存，刷新页面回默认值。 */
+      getSettings: () => Promise.resolve({ ...boardSettings }),
+      setSettings: (patch: Record<string, unknown>) => {
+        boardSettings = { ...boardSettings, ...patch }
+        return Promise.resolve({ ok: true as const, settings: { ...boardSettings } })
+      },
+
+      /* 保存卡详情那组字段（描述 / 步骤 / 附件 / 优先级 / 标签）。
+         浅合并进卡：这组字段彼此独立，界面每次只改一个（改优先级不该把描述冲掉）。
+         `undefined` 的键不覆盖——否则「只改标签」会把描述写成 undefined。 */
+      saveDetail: (cardId: string, patch: Record<string, unknown>) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const clean: Record<string, unknown> = {}
+        for (const [k, v] of Object.entries(patch ?? {})) if (v !== undefined) clean[k] = v
+        const next = { ...cur, ...clean, updatedAt: Date.now() }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+
+      /* 关联一个提交。**同一 sha 幂等**：两条机制（AI 主动写 + git log 反查）
+         会各报一次同一次提交，这里去重是必需的，不是防御性编程。 */
+      addCommit: (cardId: string, commit: Record<string, unknown>) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const sha = String(commit?.sha ?? '')
+        if (!sha) return Promise.resolve({ ok: false as const, reason: 'bad-input' })
+        const list = ((cur.commits as Array<Record<string, unknown>>) ?? []).filter(
+          (c) => String(c.sha) !== sha
+        )
+        const next = { ...cur, commits: [...list, { ...commit, sha }], updatedAt: Date.now() }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+
+      /* 解除关联（手动补错了要能撤）。 */
+      removeCommit: (cardId: string, sha: string) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const list = ((cur.commits as Array<Record<string, unknown>>) ?? []).filter(
+          (c) => String(c.sha) !== sha
+        )
+        const next = { ...cur, commits: list, updatedAt: Date.now() }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+
+      /* 解析 sha 前缀：预览态从手写数据里找。真实实现由主进程跑 `git show`。 */
+      resolveCommit: (prefix: string) => Promise.resolve(findDemoCommit(prefix)),
+
+      /* 一次提交的文件改动。真实实现：`git show <sha> --numstat` + 逐文件 diff。 */
+      getCommitFiles: (sha: string) => Promise.resolve(COMMIT_FILES[sha] ?? []),
+
+      /* 挂在**提交**上的评论（不是卡上的）：CR 式评审意见，不套三段校验。 */
+      addCommitComment: (cardId: string, sha: string, body: string) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const list = (cur.commits as Array<Record<string, unknown>>) ?? []
+        const at = Date.now()
+        const nextList = list.map((c) =>
+          String(c.sha) === sha
+            ? {
+                ...c,
+                comments: [
+                  ...(((c.comments as Array<Record<string, unknown>>) ?? [])),
+                  { id: `cc_${at}`, author: '我', body, createdAt: at }
+                ]
+              }
+            : c
+        )
+        const next = { ...cur, commits: nextList, updatedAt: at }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next))
+      }
+    },
+
+    /* 以下几组预览态用不到，交给 Proxy 兜底也行；显式列出是为了让「未实现」与「故意为空」分清。 */
+    terminal: { create: () => Promise.resolve({ id: '' }), listShells: () => Promise.resolve([]) },
+    git: { available: () => Promise.resolve(false), status: () => Promise.resolve(null), onCommitMessageDelta: noopSub },
+    memory: { list: () => Promise.resolve({ global: [], role: [], project: [] }), onChanged: noopSub },
+    workspace: {},
+    import: {},
+    backup: { onExportProgress: noopSub, onRestoreProgress: noopSub },
+    remote: { getState: () => Promise.resolve({ bots: [] }), onChanged: noopSub, onScan: noopSub },
+    phone: { getState: () => Promise.resolve({ enabled: false, devices: [] }), onChanged: noopSub, onPaired: noopSub }
+  }
+}
+
+/**
+ * 给命名空间套一层兜底：未显式实现的方法一律返回 `Promise.resolve(null)`，未实现的属性递归返回 Proxy。
+ *
+ * 为什么要 Proxy 而不是手写全部：真实桥有 25 个命名空间、200+ 个方法，
+ * 预览只用到其中一小撮。缺一个方法 → 组件里一次 `undefined is not a function` → 整屏白。
+ * Proxy 把「没实现」变成「返回 null」，让界面能继续访问，代价是**静默**——
+ * 所以凡是首屏必须的（文件头那张表）都显式写了真实形状，不靠兜底。
+ *
+ * 关键细节：未知属性必须返回**既能当函数调、又能继续取属性**的东西。
+ * 只返回普通函数的话，`window.deva.foo.bar()` 会在 `.bar` 上炸；
+ * 只返回对象的话，`window.deva.foo()` 会「不是函数」。所以返回一个**函数**，
+ * 并给这个函数本身也套上同一层 Proxy（函数是对象，可以这么做）。
+ */
+function fallbackNode(): unknown {
+  const callable = (..._args: unknown[]) => Promise.resolve(null)
+  return new Proxy(callable, {
+    get(target, prop) {
+      if (prop === 'then') return undefined // 不让 Promise 链误判它是 thenable
+      if (typeof prop === 'symbol') return undefined
+      if (prop in target) return (target as unknown as Record<string, unknown>)[prop]
+      return fallbackNode()
+    },
+    has() {
+      return true
+    },
+    apply() {
+      return Promise.resolve(null)
+    }
+  })
+}
+
+function withFallback(ns: Record<string, unknown>): Record<string, unknown> {
+  return new Proxy(ns, {
+    get(target, prop) {
+      /* symbol 先判：`Symbol.toPrimitive` / `Symbol.iterator` 这类探测不该被兜底成函数。 */
+      if (typeof prop === 'symbol') return undefined
+      if (prop in target) return target[prop]
+      return fallbackNode()
+    },
+    has() {
+      /* 让 `'x' in window.deva.ns`「总为真」，组件里按存在性判断的可选能力不会走进 undefined 分支。 */
+      return true
+    }
+  })
+}
+
+export function createMockDeva(): Record<string, unknown> {
+  const raw = createMockApi()
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    out[k] = v && typeof v === 'object' ? withFallback(v as Record<string, unknown>) : v
+  }
+  /* 顶层也要兜底：只在**已有**命名空间里兜底不够——组件里 `window.deva.<某个没列的命名空间>` 一样会崩。
+     实测漏掉这层时 `window.deva.notARealNamespace.doStuff()` 直接抛 TypeError。
+     与命名空间层同一策略：未知属性当作「返回 Promise.resolve(null) 的方法」。 */
+  return withFallback(out)
+}
