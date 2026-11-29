@@ -40,6 +40,15 @@ type CardActions = {
   onConfirmColumn: (id: string) => void
   onAdvance: (id: string) => void
   onDiscard: (id: string) => void
+  /**
+   * 进结项屏（实现中列的卡才有）。**可选**：非末列传 `undefined`，按钮就不渲染。
+   *
+   * 为什么入口在卡面而不是详情页：用户拍板「详情页只读」之后，详情页的决断区全删了，
+   * 结项原本挂在那里，于是整个界面上再无入口（`BoardCloseout` 屏与 `closeout()` 写入
+   * 都还在，只是没人能走到）。卡面是唯一同时具备「知道自己在哪一列」与「有动作按钮」
+   * 的地方，放这里与「推进 / 确认」同级，符合用户「看板那里已经提供了按钮」的口径。
+   */
+  onCloseout?: (id: string) => void
 }
 
 export function BoardColumnView({
@@ -50,7 +59,8 @@ export function BoardColumnView({
   onConfirm,
   onConfirmColumn,
   onAdvance,
-  onDiscard
+  onDiscard,
+  onCloseout
 }: CardActions & {
   column: BoardColumn
   cards: BoardCard[]
@@ -104,6 +114,7 @@ export function BoardColumnView({
               onConfirmColumn={onConfirmColumn}
               onAdvance={onAdvance}
               onDiscard={onDiscard}
+              onCloseout={onCloseout}
             />
           ))
         )}
@@ -120,7 +131,8 @@ export function BoardCardView({
   onConfirm,
   onConfirmColumn,
   onAdvance,
-  onDiscard
+  onDiscard,
+  onCloseout
 }: CardActions & {
   card: BoardCard
 }): React.JSX.Element {
@@ -245,6 +257,24 @@ export function BoardCardView({
         <div className="bd__cardact">
           <button className="btn btn--sm btn--ghost" type="button" onClick={() => onAdvance(card.id)}>
             {fill(t('cf.board.advance'), { col: t(COLUMN_LABEL_KEY[next]) })}
+          </button>
+        </div>
+      )}
+      {/*
+       * **结项（实现中列）**。位置在卡底动作区的最下面一行 —— 它是这条流程的终点，
+       * 放在「推进」之后读下来是顺的。
+       *
+       * **不用 `btn--primary`**：用户前面定过「一个操作区只有一个 primary」。
+       * 这里用普通 `.btn`（默认样式），与同区的 ghost 按钮区分开但不抢强调 ——
+       * 结项走的是二次确认屏（4 项必填表单），真正的提交按钮在那屏上。
+       *
+       * 只在 `onCloseout` 有值时渲染，而上层只对末列传它 —— 所以「只在实现中出现」
+       * 是调用方的约束，不是在卡里判列名（判列名会让列序变更时这里悄悄错）。
+       */}
+      {onCloseout && (
+        <div className="bd__cardact">
+          <button className="btn btn--sm" type="button" onClick={() => onCloseout(card.id)}>
+            {t('cf.board.closeoutEntry')}
           </button>
         </div>
       )}
