@@ -18,7 +18,6 @@
 import { useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import type { BoardColumn, BoardDecision } from '../../../shared/board-protocol'
-import type { BoardDecisionInput } from './board-api'
 import { COLUMN_LABEL_KEY } from './board-shared'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
@@ -35,142 +34,27 @@ function DecisionStatusBadge({ status }: { status: BoardDecision['status'] }): R
   return <></>
 }
 
-/**
- * 新增决策的表单。
+/** 决策区块。没有决策时**整块返回 `null`**（连标题一起不出现）。
  *
- * **只收三个必填 + 一个可选**：结论、理由、模块标签、被否方案。
- * `stage` / `status` / `decidedBy` 不给人选：
- * - 界面里人写的决策恒为「已确认」（方案原文：「你自己想到的决定，直接写进来就是已确认」）
- * - 层级这一轮还不用（W3 按它分流退回）。让人现在去挑「这是语义级还是细节级」只会答错，
- *   先按 `detail` 存，W3 再引入。
+ * ## 为什么没有「新建决策」的人工表单
+ *
+ * 第一阶段的目标是「看板 = 事实源 + 留痕，人只确认」。数据支撑是用户统计的 394 条原话里
+ * ≤15 字占 11.4%（「继续」「开工」「修」「删」）——**人不会专门打开需求页面去填多字段表单**。
+ *
+ * 决策的产生路径是：**AI 提候选（`proposed`）→ 人裁决（确认 / 否掉 / 恢复）**。
+ * 所以这里只留三个裁决按钮，人工新建表单整个删掉（不是隐藏、不是置灰）。
  */
-function DecisionForm({
-  onCancel,
-  onSave
-}: {
-  onCancel: () => void
-  onSave: (d: BoardDecisionInput) => Promise<boolean>
-}): React.JSX.Element {
-  const { t } = useI18n()
-  const [conclusion, setConclusion] = useState('')
-  const [rejected, setRejected] = useState('')
-  const [reason, setReason] = useState('')
-  const [scope, setScope] = useState('')
-  /** 提交过一次才显示缺项提示：一进来就满屏橙字会把「还没填」当成「填错了」。 */
-  const [checked, setChecked] = useState(false)
-  const [saving, setSaving] = useState(false)
-
-  const reasonMissing = !reason.trim()
-  const conclusionMissing = !conclusion.trim()
-  const scopeMissing = !scope.trim()
-  const blocked = reasonMissing || conclusionMissing || scopeMissing
-
-  async function submit(): Promise<void> {
-    setChecked(true)
-    if (blocked) return
-    setSaving(true)
-    try {
-      const ok = await onSave({
-        conclusion: conclusion.trim(),
-        rejected: rejected.trim() || undefined,
-        reason: reason.trim(),
-        scope: scope.trim(),
-        /* 人写的决策直接是已确认；层级这轮不给人选（见上面注释）。 */
-        stage: 'detail',
-        status: 'confirmed',
-        decidedBy: 'user'
-      })
-      if (ok) onCancel()
-      /* 存失败（写入口拒了）时留在表单里，用户能接着改。 */
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <div className="bd__decform">
-      <label className="bd__decfield">
-        <span className="bd__declabel">{t('cf.board.decisionConclusionLabel')}</span>
-        <input
-          className="cf-input"
-          value={conclusion}
-          placeholder={t('cf.board.decisionConclusionHint')}
-          onChange={(e) => setConclusion(e.target.value)}
-        />
-        {checked && conclusionMissing && (
-          <span className="cf-setrow__note--warn">{t('cf.board.decisionRequired')}</span>
-        )}
-      </label>
-      <label className="bd__decfield">
-        <span className="bd__declabel">{t('cf.board.decisionRejectedLabel')}</span>
-        <input
-          className="cf-input"
-          value={rejected}
-          placeholder={t('cf.board.decisionRejectedHint')}
-          onChange={(e) => setRejected(e.target.value)}
-        />
-      </label>
-      <label className="bd__decfield">
-        <span className="bd__declabel">{t('cf.board.decisionReasonLabel')}</span>
-        <textarea
-          className="cf-textarea"
-          value={reason}
-          rows={2}
-          placeholder={t('cf.board.decisionReasonHint')}
-          onChange={(e) => setReason(e.target.value)}
-        />
-        {checked && reasonMissing && (
-          <span className="cf-setrow__note--warn">{t('cf.board.decisionReasonRequired')}</span>
-        )}
-      </label>
-      <label className="bd__decfield">
-        <span className="bd__declabel">{t('cf.board.decisionScopeLabel')}</span>
-        <input
-          className="cf-input"
-          value={scope}
-          placeholder={t('cf.board.decisionScopeHint')}
-          onChange={(e) => setScope(e.target.value)}
-        />
-        {checked && scopeMissing && (
-          <span className="cf-setrow__note--warn">{t('cf.board.decisionRequired')}</span>
-        )}
-      </label>
-      <div className="bd__decformft">
-        <button
-          className="btn btn--sm btn--primary"
-          type="button"
-          disabled={saving}
-          onClick={() => void submit()}
-        >
-          {t('cf.board.decisionSave')}
-        </button>
-        <button className="btn btn--sm btn--ghost" type="button" onClick={onCancel}>
-          {t('cf.board.addCardCancel')}
-        </button>
-      </div>
-    </div>
-  )
-}
-
-/** 决策区块。没有决策且没在新增时**整块返回 `null`**（连标题一起不出现）。 */
 export function BoardDecisionBlock({
   decisions,
-  adding,
-  onStopAdding,
-  onAdd,
   onSetStatus,
   onSetStage,
   rollback,
   onRollback
 }: {
   decisions: BoardDecision[]
-  /** 底栏「加决策」打开了表单。 */
-  adding: boolean
-  onStopAdding: () => void
-  onAdd: (d: BoardDecisionInput) => Promise<boolean>
   onSetStatus: (decisionId: string, status: BoardDecision['status']) => Promise<void>
-  /** 改层级。**必须能改**：人工新增的决策恒为 `detail`，而不给人改的话
-      退回建议在界面上永远触发不了（`detail` 不回退）。 */
+  /** 改层级。**必须能改**：界面不新增决策了，但 AI 提的候选要能被人修正层级，
+      否则退回建议在界面上永远触发不了（`detail` 不回退）。 */
   onSetStage: (decisionId: string, stage: BoardDecision['stage']) => Promise<void>
   /**
    * 退回建议。`null` 表示不提示（没有失效决策 / 全是细节级 / 已经退到位）。
@@ -182,7 +66,7 @@ export function BoardDecisionBlock({
 }): React.JSX.Element | null {
   const { t } = useI18n()
   const [rollingBack, setRollingBack] = useState(false)
-  if (decisions.length === 0 && !adding) return null
+  if (decisions.length === 0) return null
 
   return (
     <section className="bd__dsec">
@@ -319,7 +203,6 @@ export function BoardDecisionBlock({
           ))}
         </ul>
       )}
-      {adding && <DecisionForm onCancel={onStopAdding} onSave={onAdd} />}
     </section>
   )
 }
