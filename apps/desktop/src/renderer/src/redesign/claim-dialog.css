@@ -1,0 +1,45 @@
+/*
+ * 指派认领会话的弹层（`ClaimSessionDialog.tsx`）。
+ *
+ * 为什么不写进 `board.css`：那个文件界面成员正在改，追加到一起会增加冲突面；
+ * 而这块只服务一个弹层，独立成文件更容易整块删掉。
+ *
+ * 类名一律 `cf-claimlist__*`：`cf-` 前缀是本目录（`redesign/`）的约定，
+ * 与 `board.css` 的 `bd__*`（看板域）分开，读代码时能一眼看出「这是弹层、不是卡面」。
+ */
+.cf-claimlist {
+  margin: 4px 0 12px;
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/*
+ * 每行是一条会话：**用 `.btn` 体系**（`btn--ghost` 的透明底 + 悬停主题色），
+ * 因为它就是个可点选项，不是独立动作按钮。铺满整行才好点。
+ */
+.cf-claimlist__row.btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 8px 10px;
+  font-weight: 400;
+}
+.cf-claimlist__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 「当前」标记：很轻的一句话，不做成徽标——它只是说明「这条已经在管」，
+   不是状态需要被强调（徽标会让人以为要处理它）。 */
+.cf-claimlist__now {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--fg-muted);
+}

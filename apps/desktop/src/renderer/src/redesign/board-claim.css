@@ -1,0 +1,112 @@
+/**
+ * 会话头部「看板认领胶囊」的样式（`BoardClaimBar.tsx`）。
+ *
+ * 独立小文件（照 `claim-dialog.css` 的先例）：胶囊的形态与看板详情页无关，
+ * 塞进 `board.css`（已 2000+ 行）会让那个文件继续膨胀，而且它只被会话头部用到。
+ *
+ * ## 复用现有的胶囊语汇
+ *
+ * 会话头部已有 `MemberBar`（成员胶囊）与 `TaskBar`（定时任务胶囊），两者都是
+ * `.cf-members > .cf-members__entry` 那个形态。这里**没有直接复用 `.cf-members__entry`**：
+ * 那个类是「一个可点入口 + 计数 + 展开下拉」的形态（`aria-expanded` + 下拉面板），
+ * 而认领胶囊是「多枚并排、每枚各自可点」—— 塞进同一个类会让那个类的语义漂掉。
+ * 但**视觉规格照抄它**（同样的高度、圆角、字号、间距），这样三条胶囊并排看不出接缝。
+ *
+ * ## 颜色只用 token
+ *
+ * 灰 = `--fg-subtle`，橙 = `--warning`，红 = `--danger`，底 = `--bg-elevated`。
+ * **没有新色值**。三色与看板里既有的「停滞橙 / 冲突红」同一套语义。
+ */
+
+.bd-claim {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  /* 与 `.cf-members__entry` 同高同圆角，三条胶囊并排不打架。 */
+  height: 24px;
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+/* 状态总点：整条胶囊的「有没有事」总览，一眼扫到红色就够了。 */
+.bd-claim__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-subtle);
+}
+.bd-claim__dot.is-pending {
+  background: var(--warning);
+}
+.bd-claim__dot.is-stuck {
+  background: var(--danger);
+}
+/* 「读不到队列」：灰但带虚线圈，与「一切正常的灰」区分开。
+   这个胶囊的全部意义是把静默失效变可见，所以「看不到真相」本身也要有个样子。 */
+.bd-claim__dot.is-unknown {
+  background: transparent;
+  border: 1px solid var(--fg-subtle);
+}
+
+/* 单张卡的胶囊：可点，点了跳看板并开这张卡。
+   **不加边框**（外层 `.bd-claim` 已经是容器），靠 hover 变色表达可点。 */
+.bd-claim__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 160px;
+  min-width: 0;
+  height: 18px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-xs, 3px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.bd-claim__chip:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.bd-claim__chip.is-pending {
+  color: var(--fg);
+}
+.bd-claim__chip.is-stuck {
+  color: var(--danger);
+}
+
+.bd-claim__seq {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+/* 标题截断而不是撑宽：卡标题可能很长，胶囊只有 160px 可用。 */
+.bd-claim__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bd-claim__n {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--warning);
+}
+.bd-claim__icon {
+  flex: none;
+}
+.bd-claim__icon.is-stuck {
+  color: var(--danger);
+}
+.bd-claim__more {
+  flex: none;
+  opacity: 0.7;
+  padding-left: 2px;
+}

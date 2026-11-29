@@ -33,6 +33,7 @@ import type {
   BoardDecisionInput,
   BoardDiffLine,
   BoardPriority,
+  BoardQueueState,
   BoardSettings
 } from '../../../shared/board-protocol'
 
@@ -71,6 +72,15 @@ export type BoardCardFull = BoardCard
 /** 看板设置。定义在协议里，这里只转发。 */
 export type BoardSettingsValue = BoardSettings
 
+/*
+ * `BoardQueueState` 由协议定义（`shared/board-protocol.ts`），这里只转发。
+ *
+ * **不要在这里再写一份**：主进程的 `boardCommentQueueState()` 返回的就是协议那个类型，
+ * 两边各写一份必然漂移（曾经写过 `{cards:[{cardId,comments,since}]}`，与实际实现的
+ * `{entries:[{sessionId,cardId,comments,dueAt}]}` 差了三处：外层键、会话字段、时间语义）。
+ */
+export type { BoardQueueState } from '../../../shared/board-protocol'
+
 /**
  * 取看板 API。**所有看板调用都走这里**，不直接写 `window.deva.board`。
  *
@@ -83,4 +93,26 @@ export type BoardSettingsValue = BoardSettings
  */
 export function boardApi(): DevaApi['board'] {
   return window.deva.board
+}
+
+/**
+ * 看板评论队列状态（会话头「认领胶囊」用它判橙 / 红态）。
+ *
+ * ## 为什么返回 `null` 而不是空数组
+ *
+ * 空数组会被调用方当成「队列是空的」→ 显示出看起来正常的**灰点**。
+ * 但「读失败了」和「确实没有待处理」是两件事：前者说明**你看不到真相**，
+ * 后者说明**一切正常**。混成一个就是让界面替失败打掩护 —— 正是这个胶囊要防的病
+ * （队列机制静默失效时，从界面完全看不出来）。
+ *
+ * 所以读失败返回 `null`，调用方据此**不显示橙 / 红，也不显示成正常灰点**。
+ *
+ * 通道本身已就绪（`preload` 的 `board.queueState` → `taskboard:queue-state`）。
+ */
+export async function readQueueState(): Promise<BoardQueueState | null> {
+  try {
+    return await boardApi().queueState()
+  } catch {
+    return null
+  }
 }

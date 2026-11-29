@@ -78,6 +78,16 @@ function createMockApi(): Record<string, unknown> {
      另外给 `card_req_9` 挂 20 条（W1 边界「多」）：验长列表的滚动与按包分组。 */
   const demoCardId = BOARD_CARDS[0]?.id
   const manyCommitsCardId = 'card_req_9'
+  /**
+   * 新评论 / 新决策的 id 计数器。
+   *
+   * **必须自增，不能用 `Date.now()` 当唯一后缀**：实测同一毫秒内连加 4 条评论时
+   * `cm_mock_${Date.now()}` 生成的全部相同，于是 `setCommentResolved(cardId, id)`
+   * 按 id 一查改中 4 条——界面上点一条「标已解决」，4 条一起折叠。
+   * 真后端用 `randomUUID()` 不会有这个问题，但预览态跑的就是这份桥，必须自洽。
+   */
+  let mockSeq = 0
+  const nextMockId = (prefix: string): string => `${prefix}_${(mockSeq += 1)}`
   let boardCards: Array<Record<string, unknown>> = BOARD_CARDS.map((c) =>
     c.id === demoCardId
       ? { ...c, commits: COMMIT_DEMO.map((x) => ({ ...x })) }
@@ -104,6 +114,21 @@ function createMockApi(): Record<string, unknown> {
     return { ok: true as const, card }
   }
   const cardById = (id: string) => boardCards.find((c) => c.id === id)
+  /**
+   * 查一张卡里的一条评论，返回 `{ card, list, target }`；任一层找不到就返回 `null`。
+   *
+   * **抽出来的理由**：`setCommentResolved` 与 `removeComment` 的前半段完全相同
+   * （查卡 → 空返回 not-found → 查评论 → 空返回 not-found），
+   * 各自照抄一遍会被 jscpd 判成新重复（实测就判了）。
+   */
+  function findComment(cardId: string, commentId: string) {
+    const card = cardById(cardId)
+    if (!card) return null
+    const list = (card.comments as Array<Record<string, unknown>>) ?? []
+    const target = list.find((x) => x.id === commentId)
+    if (!target) return null
+    return { card, list, target }
+  }
   /**
    * 按 id 就地更新一张卡：算新对象、写回列表、广播、返回写结果。
    *
@@ -378,31 +403,111 @@ function createMockApi(): Record<string, unknown> {
         boardCards = boardCards.map((c) => (c.id === id ? next : c))
         return Promise.resolve(okCard(next))
       },
-      /* addComment(cardId, input) */
+      /* addComment(cardId, input) —— 与 `main/services/board.ts` 的三条回复规则一致：
+         ① parentId 必须指向本卡存在的评论；② 指向二级时挂到它的一级父；
+         ③ 回复已解决的一级评论 → 把它重新打开（resolved: false）。 */
       addComment: (cardId: string, input: Record<string, unknown>) => {
         const cur = cardById(cardId)
         if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
         if (!String(input?.authorId ?? '').trim())
           return Promise.resolve({ ok: false as const, reason: 'invalid', message: 'authorId 不能为空' })
+        const list = (cur.comments as Array<Record<string, unknown>>) ?? []
+        const rawParent = String(input?.parentId ?? '').trim()
+        let parentId: string | undefined
+        let reopen: Record<string, unknown> | undefined
+        if (rawParent) {
+          const target = list.find((x) => x.id === rawParent)
+          if (!target)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: '要回复的那条评论不存在（或不属于这张卡）'
+            })
+          if (target.parentId) {
+            parentId = String(target.parentId)
+            reopen = list.find((x) => x.id === parentId)
+          } else {
+            parentId = String(target.id)
+            reopen = target
+          }
+        }
         const at = Date.now()
         const comment = {
-          id: `cm_mock_${at}`,
+          id: nextMockId('cm_mock'),
           authorId: String(input.authorId),
           authorName: String(input.authorName ?? input.authorId),
           createdAt: at,
           body: String(input.body ?? ''),
-          ...(input.resolved === true ? { resolved: true } : {}),
+          ...(parentId ? { parentId } : {}),
+          /* resolved 只落在一级评论上：二级不承载解决状态（与主进程同口径）。 */
+          ...(!parentId && input.resolved === true ? { resolved: true } : {}),
           ...(input.systemNote ? { systemNote: String(input.systemNote) } : {})
         }
+        /* 重开只改 resolved，不动 createdAt / 正文：历史顺序不能变。 */
+        const comments = [
+          ...list.map((x) => (reopen && x.id === reopen.id && x.resolved ? { ...x, resolved: false } : x)),
+          comment
+        ]
+        const next = { ...cur, comments, updatedAt: at }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next as never))
+      },
+      /* setCommentResolved(cardId, commentId, resolved) —— 只对一级有效（二级返回 invalid）。 */
+      setCommentResolved: (cardId: string, commentId: string, resolved: boolean) => {
+        const found = findComment(cardId, commentId)
+        if (!found) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const { card: cur, list, target } = found
+        if (target.parentId)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '这是一条回复（二级评论），不承载解决状态'
+          })
+        const at = Date.now()
         const next = {
           ...cur,
-          comments: [...(cur.comments as unknown[]), comment],
+          comments: list.map((x) => (x.id === commentId ? { ...x, resolved: resolved === true } : x)),
           updatedAt: at
         }
         boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
-        return Promise.resolve(okCard(comment))
+        return Promise.resolve(okCard(next as never))
       },
-      /* ───── 决策 ─────
+      /* removeComment(cardId, commentId) —— 删一级评论会**连它的二级回复一起删**。
+         `removed` 是实际删掉的条数（含回复本身），界面据此提示「连同 N 条回复一起删」。
+         与真实实现同口径：删一级 = 1 + 它的回复数；删二级 = 1。 */
+      removeComment: (cardId: string, commentId: string) => {
+        const found = findComment(cardId, commentId)
+        if (!found) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const { card: cur, list, target } = found
+        /* 一级的删除范围 = 自己 + parentId 指向它的回复；二级只删自己。 */
+        const doomed = new Set<string>([commentId])
+        if (!target.parentId) {
+          for (const x of list) {
+            if (x.parentId === commentId) doomed.add(String(x.id))
+          }
+        }
+        const next = {
+          ...cur,
+          comments: list.filter((x) => !doomed.has(String(x.id))),
+          updatedAt: Date.now()
+        }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve({ ...okCard(next as never), removed: doomed.size })
+      },
+      /* unclaim(cardId, sessionId) —— 撤掉**那一个会话**的认领，其它会话的认领不动。
+         认领本来就没了时返回 `not-found`（界面要提示，不能静默）。 */
+      unclaim: (cardId: string, sessionId: string) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const claims = (cur.claims as Array<Record<string, unknown>>) ?? []
+        const kept = claims.filter((c) => c.sessionId !== sessionId)
+        if (kept.length === claims.length)
+          return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const next = { ...cur, claims: kept, updatedAt: Date.now() }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next as never))
+      },
+         /* ───── 决策 ─────
          三个方法都只写内存。真实实现里 `addDecision` 要拦 `reason` 为空（AI 会调这条路，
          界面的校验管不到它），`setDecisionStatus` 要拦「写 confirmed 的是不是人」。 */
       addDecision: (cardId: string, input: Record<string, unknown>) => {
@@ -528,6 +633,12 @@ function createMockApi(): Record<string, unknown> {
 
       /* 看板设置：6 行 3 开关。存在内存，刷新页面回默认值。 */
       getSettings: () => Promise.resolve({ ...boardSettings }),
+      /*
+       * 队列状态（预览态）。真实形状见协议 `BoardQueueState`：
+       * `{ entries: Array<{ sessionId, cardId, comments, dueAt }> }`。
+       * 预览态没有会话在跑，队列本来就是空的 —— 给空 `entries` 与真链路「空队列」同义。
+       */
+      queueState: () => Promise.resolve({ entries: [] }),
       setSettings: (patch: Record<string, unknown>) => {
         boardSettings = { ...boardSettings, ...patch }
         return Promise.resolve({ ok: true as const, settings: { ...boardSettings } })
@@ -591,7 +702,7 @@ function createMockApi(): Record<string, unknown> {
                 ...c,
                 comments: [
                   ...(((c.comments as Array<Record<string, unknown>>) ?? [])),
-                  { id: `cc_${at}`, author: '我', body, createdAt: at }
+                  { id: nextMockId('cc'), author: '我', body, createdAt: at }
                 ]
               }
             : c
