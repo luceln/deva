@@ -4,8 +4,12 @@ import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { getDevaHome } from './config'
 import { writeFileAtomic } from './atomic-write'
+import { enqueueBoardComment, notifyBoardClaim, boardCommentQueueState } from './board-comments-queue'
+import { getSession } from './chat-store'
+import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
 import { readCommitFiles, resolveCommitRef } from './board-commits'
 import {
+  BOARD_CLAIMS_MAX,
   BOARD_COLUMN_ORDER,
   BOARD_HUMAN_CALLER,
   BOARD_KINDS,
@@ -18,6 +22,7 @@ import {
   type BoardCardCreate,
   type BoardCardDetailPatch,
   type BoardCardUpdate,
+  type BoardClaim,
   type BoardCloseout,
   type BoardCloseoutValues,
   type BoardColumn,
@@ -32,6 +37,7 @@ import {
   type BoardFile,
   type BoardKind,
   type BoardPriority,
+  type BoardQueueState,
   type BoardSettings,
   type BoardWriteResult
 } from '../../shared/board-protocol'
@@ -91,6 +97,53 @@ let lastSeq = 0
 
 /** 是否已从磁盘载入过（懒加载只做一次）。 */
 let loaded = false
+
+/**
+ * `normalizeCard` 认识的全部键。
+ *
+ * **用途：`normalizeCard` 是白名单式重建，不在这个集合里的键读进来就没了，
+ * 而 `persist()` 会把结果写回磁盘——丢字段是静默且不可逆的。**
+ * 这个集合让那种情况至少留一行日志。
+ *
+ * ## 维护规则（加字段时必须同步）
+ *
+ * 在 `BoardCard`（`shared/board-protocol.ts`）上加字段时，**同一次改动里**把它加到这里，
+ * 并在 `normalizeCard` 的 `return` 里真的输出它。两处不一致的后果：
+ *  - 只加这里不加 return → 字段被静默丢弃，但这个集合认为它「认识」，**不会告警**；
+ *  - 只加 return 不加这里 → 每次读盘都误报「未识别字段」。
+ *
+ * ## 为什么 `columnEnteredAt` 也在里面
+ *
+ * 它是渲染层早期的旧名，`normalizeCard` 会把它**迁移**到 `enteredColumnAt`（见那里的注释）。
+ * 既然它会作为输入被读到，就不算「未识别」，否则老文件每次读盘都刷一条无意义告警。
+ */
+const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
+  'id',
+  'seq',
+  'title',
+  'kind',
+  'column',
+  'draft',
+  'dragged',
+  'createdAt',
+  'updatedAt',
+  'enteredColumnAt',
+  'columnEnteredAt', // 旧名，仅作迁移输入
+  'artifacts',
+  'comments',
+  'decisions',
+  'description',
+  'priority',
+  'tags',
+  'commits',
+  'sessionId',
+  'sessionTitle',
+  'claims',
+  'closeout',
+  'closedAt',
+  'owner',
+  'creator'
+]
 
 /** 广播用的窗口引用，`registerBoardIpc` 时注入。 */
 let getWin: (() => BrowserWindow | null) | null = null
@@ -157,9 +210,50 @@ function normalizeCard(raw: unknown): BoardCard | null {
   const artifacts = Array.isArray(r.artifacts)
     ? r.artifacts.filter((a): a is BoardArtifact => !!a && typeof a === 'object' && typeof (a as BoardArtifact).path === 'string')
     : undefined
+  /*
+   * 认领：`sessionId` 非空、`lastActiveAt` 是数字才留；按时间降序并截到上限。
+   * 读的时候就排序+截断，不是只在写的时候做——手改文件塞进 50 个认领时，
+   * 界面与唤醒逻辑拿到的必须是「最近 5 个」，否则每次评论都要遍历 50 条。
+   */
+  const claims = Array.isArray(r.claims)
+    ? (r.claims as unknown[])
+        .filter(
+          (x): x is BoardClaim =>
+            !!x && typeof x === 'object' && typeof (x as BoardClaim).sessionId === 'string' && !!(x as BoardClaim).sessionId && typeof (x as BoardClaim).lastActiveAt === 'number' && Number.isFinite((x as BoardClaim).lastActiveAt)
+        )
+        /* `name` 只留非空字符串：手改文件写成 `name: 123` / `name: ""` 时不该带进内存，
+           否则界面会渲染出「会话 123」。缺省才是正确形态（界面回落显示 id 前 8 位）。 */
+        .map((x): BoardClaim => ({
+          sessionId: x.sessionId,
+          lastActiveAt: x.lastActiveAt,
+          ...(typeof x.name === 'string' && x.name.trim() ? { name: x.name.trim() } : {})
+        }))
+        .sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+        .slice(0, BOARD_CLAIMS_MAX)
+    : []
 
   const now = Date.now()
   const createdAt = num(r.createdAt) ?? now
+  /*
+   * **丢掉未知字段前先说一声**（见 `normalizeCard` 头注释「白名单重建」）。
+   *
+   * `normalizeCard` 是白名单式重建：只挑下面 `return` 里列出的键，其余键读进来就没了，
+   * 而 `persist()` 会把这个结果写回磁盘——**丢字段是静默且不可逆的**。将来加字段时
+   * 如果忘了同步这条白名单，用户数据会无声消失，日志里一句话都没有。
+   *
+   * 只 warn 不拦：这里没有能力判断某键是「废弃字段」还是「手改文件塞的垃圾」，
+   * 停下来反而会让一份脏数据卡住整个板。warn 一次的样子是
+   *   `[board] 卡 c_xxx 有 2 个未识别的字段将被丢弃：foo, bar`
+   * 排查时据此能立刻定位是哪个字段没进白名单。
+   *
+   * 为什么放在 `return` 之前而不是函数开头：`id` / `seq` 等基础字段在上面的
+   * 早退分支里已经校验过，走到这里说明这张卡要真正进内存，warn 才有意义。
+   */
+  const known = new Set<string>(BOARD_CARD_KNOWN_KEYS)
+  const unknown = Object.keys(r).filter((k) => !known.has(k))
+  if (unknown.length) {
+    console.warn(`[board] 卡 ${id} 有 ${unknown.length} 个未识别的字段将被丢弃：${unknown.join(', ')}`)
+  }
   return {
     id,
     seq: num(r.seq) ?? 0,
@@ -189,6 +283,17 @@ function normalizeCard(raw: unknown): BoardCard | null {
     ...(artifacts && artifacts.length ? { artifacts } : {}),
     comments: Array.isArray(r.comments)
       ? (r.comments.filter((c): c is BoardComment => !!c && typeof c === 'object' && typeof (c as BoardComment).id === 'string'))
+          /*
+           * `queuedAt` 归一：**只有数字才算「已投递」**。
+           * 手改文件写成 `"abc"` / `true` / `{}` 时，原样带着会让补发逻辑判定「这条已投过」
+           * 从而永远不再投递——那是静默丢失，比丢弃这个坏值严重得多。
+           */
+          .map((c): BoardComment => {
+            if (c.queuedAt === undefined) return c
+            return typeof c.queuedAt === 'number' && Number.isFinite(c.queuedAt)
+              ? c
+              : (({ queuedAt: _drop, ...rest }) => rest as BoardComment)(c)
+          })
       : [],
     decisions,
     ...(str(r.description) !== undefined ? { description: str(r.description) } : {}),
@@ -197,6 +302,7 @@ function normalizeCard(raw: unknown): BoardCard | null {
     ...(commits && commits.length ? { commits } : {}),
     ...(str(r.sessionId) ? { sessionId: str(r.sessionId) } : {}),
     ...(str(r.sessionTitle) ? { sessionTitle: str(r.sessionTitle) } : {}),
+    ...(claims.length ? { claims } : {}),
     ...(r.closeout && typeof r.closeout === 'object' ? { closeout: r.closeout as BoardCloseout } : {}),
     ...(num(r.closedAt) !== undefined ? { closedAt: num(r.closedAt) } : {}),
     ...(actor(r.owner) ? { owner: actor(r.owner) } : {}),
@@ -395,6 +501,330 @@ function requireHuman<T>(caller: BoardCaller | undefined, what: string): BoardWr
   }
 }
 
+// ── 认领 ────────────────────────────────────────────────────────────────────
+
+/**
+ * 认领来源：哪次写入让哪个会话「接管」了这张卡。
+ *
+ * 为什么用独立小对象而不是加两个散参数：两者必须同时出现（有 sessionId 才有意义），
+ * 而 personaId 只在**跳过认领的警告**里用得上（用来回答「谁在做这个写入」）。
+ *
+ * 为什么它是可选参数：`board.ts` 的 IPC 入口与工具入口都要传，但老调用点（如内部
+ * 系统留痕）不必被迫传。缺省 = 不认领 + 不 warn——**内部写手不是会话，没有「谁的会话」可言**。
+ */
+export interface BoardClaimSource {
+  /** 会话 id（`ToolContext.sessionId`）。缺失 → 跳过认领并 warn。 */
+  sessionId?: string
+  /** 角色 id，仅进警告文案，便于排查。 */
+  personaId?: string
+}
+
+/** 记录「这个会话正在管这张卡」（方案第二步）。**只写才调，只读不调。**
+ *
+ * ## 什么时候调
+ *
+ * 四个写入口：`addDecision` / `addComment` / `setColumn` / `addCommit`。
+ * `board_get` / `board_list` / `board_search` / `board_decisions` **不调**——
+ * 查一下历史决策就认领，会让满看板的卡都被「认领」，评论乱跑。
+ *
+ * ## `sessionId` 缺失时不认领，但要 warn（不能静默）
+ *
+ * 子智能体那类上下文可能没有 `sessionId`。跳过是合理的（它不代表任何会话），
+ * **但静默跳过是这类机制最典型的坏味道**：功能看起来在工作，实际因为上下文缺字段一直没生效，
+ * 而症状是「AI 不回应」，从界面完全看不出来。所以这里打一条带 cardId + 工具名 + personaId 的警告。
+ *
+ * ## 上限
+ *
+ * 保留最近 `BOARD_CLAIMS_MAX`（5）个，按 `lastActiveAt` 降序截断。读的时侯（`normalizeCard`）
+ * 也做一次同样的排序截断——手改文件塞进 50 条时同样收敛。
+ */
+function touchClaim(c: BoardCard, sessionId: string | undefined, personaId: string | undefined, what: string): void {
+  if (!sessionId) {
+    console.warn(
+      `[board] 认领被跳过：caller 没有 sessionId（卡 ${c.id} · ${c.seq} 号 · ${what} · persona=${personaId ?? '（无）'}）。` +
+        `这种上下文（如子智能体）不代表任何会话，无法认领；若这张卡本该被某个会话管，请在那个会话里重做一次该写操作`
+    )
+    return
+  }
+  const now = Date.now()
+  const list = (c.claims ?? []).filter((x) => x.sessionId !== sessionId)
+  /*
+   * 名字在认领时写入快照（AI 也会写）：取自会话对象上的 `title`。
+   * 会话改名后靠 `refreshClaimNames` 在**读卡时**刷新——所以这里存快照不是「过时」的来源，
+   * 而是「会话已被删除、读不到当前标题时」的兜底。
+   */
+  const name = sessionTitleOf(sessionId)
+  list.push({ sessionId, lastActiveAt: now, ...(name ? { name } : {}) })
+  list.sort((a, b) => b.lastActiveAt - a.lastActiveAt)
+  c.claims = list.slice(0, BOARD_CLAIMS_MAX)
+}
+
+/** 取会话当前标题；取不到（已删除 / 空标题）返回 `undefined`，**不伪造**。 */
+function sessionTitleOf(sessionId: string): string | undefined {
+  try {
+    const t = getSession(sessionId)?.title
+    return typeof t === 'string' && t.trim() ? t.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 用会话的当前标题**刷新** `claims` 上的名字（读卡时调，方案 3 的「B 实时覆盖」）。
+ *
+ * ## 为什么不用纯快照（A）
+ *
+ * 会话名会变——用户会重命名会话。纯快照的后果是「用户改了名，看板上永远显示旧名字」，
+ * 而且没有入口能纠正它（除非重新认领一次）。
+ *
+ * ## 为什么不做成「渲染层实时查会话表」（纯 B）
+ *
+ * 那要给渲染层再加一条 IPC（按 sessionId 批量取标题），并且界面每次重绘都要等它。
+ * 主进程这里 `getSession` 就在手边，刷新是顺手的事，不必跨进程。
+ *
+ * ## 混合：读时刷新 + 快照兜底
+ *
+ * 会话能读到 → 用当前标题（实时）；
+ * 会话读不到（已删除）→ **保留快照里的名字**（那正是用户当初看到的那个，比一串 id 前缀好读）。
+ *
+ * ## 边界
+ *
+ *  - **原地改内存对象**：下次 `persist()` 会把刷新后的名字落盘。这不是问题——
+ *    落盘的仍是「当时正确的名字」，而且会话再改名下次读又会刷新。
+ *  - 名字变短/变长都不改变排序：排序只看 `lastActiveAt`。
+ *  - 一次读卡最多 5 条 claim，每条一次 `getSession`（有会话缓存，不是每次读盘）。
+ */
+function refreshClaimNames(c: BoardCard): void {
+  if (!c.claims?.length) return
+  for (const claim of c.claims) {
+    const t = sessionTitleOf(claim.sessionId)
+    if (t) claim.name = t
+    // 读不到就不动：保留快照（可能为空，此时界面回落显示 id 前缀）
+  }
+}
+
+/**
+ * **人工指派认领**（真实链路验证补的缺口）。
+ *
+ * ## 为什么需要它
+ *
+ * 认领原来只由 AI 侧写入触发（`ToolContext.sessionId`），于是**空看板会死锁**：
+ *
+ * ```
+ * 人建卡 → 人在界面写东西（无 sessionId）→ claims 永远空 → 评论永不触发
+ *                                            ↑
+ *                        而 AI 要先被唤起才认领，唤起又靠认领
+ * ```
+ *
+ * 空看板实际使用时**所有卡都是人建的**，所以必须给人一个显式的指派入口。
+ * 空看板是正常初始状态，不是错误——所以这不是「补漏」，是必备能力。
+ *
+ * ## 与 `touchClaim` 的分工
+ *
+ * - `touchClaim`：AI 写入时自动认领（`sessionId` 来自 `ToolContext`）；
+ * - `claimCardByHuman`：人显式指派。**身份恒为人类**（走 IPC，那里传 `BOARD_HUMAN_CALLER`），
+ *   所以不存在「AI 自己指派自己」的路径。
+ *
+ * ## 边界（如果我错了，怎么看得出来）
+ *
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`（结项后不该再指派管理人）。
+ *  - `sessionId` 为空 → `invalid`。
+ *  - **同一 sessionId 重复指派** → 只更新 `lastActiveAt`，不新增条目（幂等）。
+ *  - 超过 `BOARD_CLAIMS_MAX` → 淘汰最旧的（与 `touchClaim` 同一套排序截断）。
+ *  - 指派后**立即通知那个会话**（用户拍板「还是通知吧」）：走 `pendingNotices`，
+ *    **不是**另起一套队列——两套队列在会话忙时行为一旦不一致，排查成本极高。
+ *  - 通知里的说话方式：不写成「这条评论要你处理」，而是「这张卡指派给你，自己看全貌再判断」
+ *    （指派是「你负责这张卡」，不是「你处理这一条」）。
+ */
+export function claimCardByHuman(
+  cardId: string,
+  sessionId: string,
+  sessionName?: string,
+  caller?: BoardCaller
+): BoardWriteResult<BoardCard> {
+  const denied = requireHuman<BoardCard>(caller, '指派认领会话')
+  if (denied) return denied
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!sid) return { ok: false, reason: 'invalid', message: 'sessionId 不能为空' }
+
+  const now = Date.now()
+  /*
+   * 名字来源优先级：调用方传的 `sessionName`（界面弹层里选的那条会话的标题）
+   * → 会话记录的当前标题 → 都没有就**不写**（界面回落显示 id 前缀，绝不伪造）。
+   *
+   * 为什么优先用调用方传的：界面列表里显示的就是那个标题，用户「看到什么就指派了什么」；
+   * 若此处改用会话记录，万一两边不一致，用户会觉得指错了人。
+   */
+  const name =
+    (typeof sessionName === 'string' && sessionName.trim() ? sessionName.trim() : '') ||
+    sessionTitleOf(sid) ||
+    ''
+  /*
+   * **指派 = 替换**（用户 2026-11-29 拍板）：新会话接管这张卡，**清掉其余所有认领**。
+   *
+   * 为什么是替换而不是追加：追加语义下「先指派 A、再指派 B」会让两个会话同时管同一张卡，
+   * 实测后果是两个会话**各回一次**（同一批评论被两套上下文各处理一遍），用户看到「两个都回应了」。
+   * 卡是「一件事由一个人负责」的单位，同时两个负责人只能产生冲突，不产生效率。
+   *
+   * ⚠️ **这与 `touchClaim` 不矛盾**：`touchClaim` 是「谁写过谁就在管」，AI 之后若在这张卡上
+   * 写决策 / 评论 / 换列 / 挂提交，它会**再追加**一条回来——那确实是 AI 自己在管，应当记。
+   * 也就是说：指派把认领**收窄到一个人**，而认领集合仍可随后续写入自然增长。
+   * `BOARD_CLAIMS_MAX` 的截断在这里恒等于 1 条、没有意义，但**留给 `touchClaim` 用**
+   * （那里仍可能累积多条），所以不删那个常量。
+   */
+  c.claims = [{ sessionId: sid, lastActiveAt: now, ...(name ? { name } : {}) }]
+  c.updatedAt = now
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+
+  /*
+   * **补发**（P1，用户拍板 A 方案）：这张卡上「人写的、还没投递过的」评论重新入队。
+   *
+   * 为什么需要：人可能在一张还没有认领会话的卡上写评论。那时 `enqueueBoardComment` 会在
+   * 「没有 claims」处直接返回（唤醒谁都是猜的），评论留在卡上但**从未进入队列**。
+   * 用户随后指派时，那些评论必须补上——否则用户会看到「我明明写过，AI 只说没看到」。
+   *
+   * 判据用 `queuedAt`（不是 `resolved`）：见协议里 `queuedAt` 的说明，
+   * `resolved` 表达「认可已解决」，与「投递过没有」是两件事；实测 AI 的一级回复不会自动 resolve。
+   *
+   * 跳过三类：AI 写的（`enqueueBoardComment` 内部也判，这里先跳省一次查找）、
+   * 已投递过的（`queuedAt` 有值）、以及二级回复（对二级的回复不入队，同 `enqueueBoardComment`）。
+   */
+  let requeued = 0
+  for (const cm of c.comments) {
+    if (cm.authorId !== 'user' || cm.queuedAt) continue
+    if (cm.parentId) {
+      const root = c.comments.find((x) => x.id === cm.parentId)
+      if (root?.parentId) continue
+    }
+    enqueueBoardComment(c, cm)
+    if (cm.queuedAt) requeued++
+  }
+  /*
+   * 补发会给评论打上 `queuedAt`，那次改动在上面 `persist()` **之后**，所以要再落一次。
+   * 只在**确实补发了**时才落：没补发时多落一次只是白写盘 + 多一次广播。
+   */
+  if (requeued) persist()
+
+  /*
+   * 指派即通知（用户拍板）。
+   *
+   * 用 `enqueueNotice` 而不是自己起轮：它就是「有事要告诉某个会话，等它空闲时跑一轮」，
+   * 且自带「会话忙时不丢、留着下次」的正确形态。**与看板评论队列共用同一个 flush 入口**
+   * （`wakeForNotices`），所以两件事在一轮里会自然合并，不会互相顶掉。
+   *
+   * `wake: true`：这是点名要给某个会话的事，会话空闲时应当主动起一轮。
+   *
+   * `model`：`PendingNotice.model` 是必填的 `ChatModelConfig`，用**被指派会话自己记的模型**
+   * （`session.model`）解析，取不到才回落全局默认。`runTurn` 内部还会再用一次会话模型
+   * （优先于这里），所以这里只是「万一解析不出」时的保底值。
+   *
+   * 两边都取不到（用户没配任何模型）时**仍入队并 warn**：不能因为环境缺配置就静默吞掉指派
+   * ——那样用户会看到「指派成功了但 AI 没反应」，而原因无从查起。`runTurn` 自己会报模型错误，
+   * 用户配置好之后下一次回合结束会再被调起。
+   */
+  const target = getSession(sid)
+  const model =
+    resolveModelRefOrNull(target?.model) ??
+    resolveDefaultModel() ?? {
+      adapter: 'openai' as const,
+      providerId: '',
+      baseURL: '',
+      model: ''
+    }
+  if (!model.providerId || !model.model) {
+    console.warn(
+      `[board] 指派通知的模型解析不出（会话 ${sid} · 卡 #${c.seq}）：` +
+        `该会话未记模型、也没有全局默认模型。通知仍已入队，配置好模型后会在下次回合结束被调起`
+    )
+  }
+  const noticeName = typeof sessionName === 'string' && sessionName.trim() ? sessionName.trim() : ''
+  notifyBoardClaim(sid, {
+    toolUseId: `board-claim-${c.id}`,
+    headline: noticeName ? `看板指派：#${c.seq} ${c.title}` : `看板指派：#${c.seq}`,
+    body:
+      `【看板指派】#${c.seq} ${c.title}\n\n` +
+      `这张卡被指派给你负责。用 board_get（卡 id \`${c.id}\`）看它的全貌，` +
+      `然后按你的判断推进：该问的问、该做的做、该记的记。`,
+    wake: true,
+    model
+  })
+
+  return { ok: true, card: c }
+}
+
+/**
+ * 撤回一条认领：把某个会话从这张卡的 `claims` 里移除。
+ *
+ * ## 为什么需要（不是「有指派就够了」）
+ *
+ * `claims` 是**快照**：会话被删掉之后，它在 `board.json` 里的那条认领仍然留着。
+ * 界面照旧显示「3 个会话在管」，其中一个是已经不存在的幽灵——用户看到的是假的活跃度，
+ * 而且没有任何入口能清掉它（指派是**替换**语义，指派 A 会把 B 一起清掉，
+ * 但那是「换人」不是「这个不用管了」）。这条通道补的就是「只摘掉其中一个」。
+ *
+ * ## 权限：人和 AI 都能做（我的判断，理由在下面）
+ *
+ * 这里是**唯一**一处不套 `requireHuman` 的写操作。理由：
+ *
+ *  - 五条黑名单管的是「**不能改人的决定**」——删卡、删人写的内容、替人确认草稿、
+ *    替人写 confirmed 决策。撤回认领不属于这一类：它不改任何内容、不删任何信息，
+ *    只表达「这件事我不负责了」。
+ *  - 反过来，**AI 自己退出是必要的诚实**：一张卡被判为「不该我做」时，AI 若只能沉默，
+ *    那条认领就一直挂着，用户看到「AI 在管」而实际没人动。给它这条通道是让状态说真话。
+ *  - 真实风险是「AI 拿它逃避责任」。但那不需要权限拦——它本来就可以什么都不做；
+ *    而 `touchClaim` 会在它下次写这张卡时**自动再认领回来**，所以「退出」不是隐身衣。
+ *
+ * ## 边界
+ *
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`（结项后不再改认领）。
+ *  - `sessionId` 为空 → `invalid`。
+ *  - 那个会话本来就不在 `claims` 里 → `not-found`（不静默成功：界面点「撤回」却没变化，
+ *    用户会以为是按钮坏了）。
+ *  - **删空是允许的**：`claims = []` 就是「没人管，等人指派」，是合法状态。
+ *    `claims` 存不存在都行——空数组与 undefined 语义相同，这里直接写空数组，
+ *    免得多一种「没有这个键」的形态让读方各写一遍兜底。
+ */
+export function unclaimCard(
+  cardId: string,
+  sessionId: string,
+  caller?: BoardCaller
+): BoardWriteResult<BoardCard> {
+  /*
+   * `caller` **不做拦截**（见上面权限说明），但保留在签名里并显式读一次：
+   * 去掉它会让「以后要收窄权限」变成改所有调用点；而静默不读又会让读者以为
+   * 「这里忘了鉴权」。这一行表明是有意放行，不是漏了。
+   */
+  void caller
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!sid) return { ok: false, reason: 'invalid', message: 'sessionId 不能为空' }
+  const before = c.claims?.length ?? 0
+  const next = (c.claims ?? []).filter((x) => x.sessionId !== sid)
+  if (next.length === before) {
+    return { ok: false, reason: 'not-found', message: `这个会话没有管这张卡：${sid}` }
+  }
+  c.claims = next
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  /*
+   * 这里**不**通知那个会话（与 `claimCardByHuman` 不对称）。
+   *
+   * 理由：「不再归你管」是一种削减，不是新任务。叫醒它跑一轮只会让它困惑
+   * （它看到一张没人指派的卡，不知道该做什么），还可能顺手写点东西把认领又加回来
+   * ——那正好抵消了这次撤回。它下次真有事可做时自然会被别的通道叫醒。
+   */
+  return { ok: true, card: c }
+}
+
 // ── 查询 ────────────────────────────────────────────────────────────────────
 
 /**
@@ -405,6 +835,11 @@ function requireHuman<T>(caller: BoardCaller | undefined, what: string): BoardWr
 export function listCards(): BoardCard[] {
   ensureLoaded()
   return [...cache.values()]
+    // 读时用会话当前标题刷新认领名字（会话改名后看板立刻跟上；读不到则保留快照兜底）。
+    .map((c) => {
+      refreshClaimNames(c)
+      return c
+    })
     .filter((c) => !isClosed(c))
     .sort((a, b) => a.seq - b.seq)
 }
@@ -422,7 +857,9 @@ export function listCardsByKind(kind: BoardKind): BoardCard[] {
  */
 export function getCard(id: string): BoardCard | null {
   ensureLoaded()
-  return cache.get(id) ?? null
+  const c = cache.get(id) ?? null
+  if (c) refreshClaimNames(c)
+  return c
 }
 
 /**
@@ -624,7 +1061,8 @@ export function setColumn(
   cardId: string,
   column: BoardColumn,
   dragged: boolean,
-  caller?: BoardCaller
+  caller?: BoardCaller,
+  claimFrom?: BoardClaimSource
 ): BoardWriteResult<BoardCard> {
   const g = writableCard(cardId)
   if (!g.card) return g.reject
@@ -648,6 +1086,7 @@ export function setColumn(
   }
   c.dragged = dragged === true
   c.updatedAt = now
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '换列')
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
@@ -655,23 +1094,101 @@ export function setColumn(
 }
 
 /**
- * 加一条评论。
+ * 加一条评论（支持 `parentId` 回复，规则见协议里 `BoardComment.parentId`）。
  *
- * 边界：
+ * ## 三层规则（本函数执行）
+ *
+ * 1. **`parentId` 必须指向同一张卡上存在的评论**，否则 `invalid`。
+ *    为什么必须同卡：`parentId` 是这张卡内部的关系，跨卡引用会在界面上画出一条
+ *    指向不存在的父节点（那张卡的评论列表里根本没有它）。
+ * 2. **最多两级**：指向一条二级评论时，自动上挂到它的**一级父**，不报错。
+ *    理由：用户点「回复」就是要说话，被拦会莫名其妙；而渲染三层嵌套没有意义。
+ * 3. **回复已解决的一级评论 → 把那条 `resolved` 改回 `false`**。
+ *    理由（用户原话）：「AI 标了可能标错，或者改得不对，这时要能在同一处继续说」。
+ *    不重开的话 AI 以为已解决就不会再处理。
+ *    **二级自身不参与 resolved**：它只是回复内容，写上的 `resolved` 一律不落。
+ *
+ * ## 边界
+ *
  *  - 卡不存在 → `not-found`；已结项 → `invalid`。
- *  - `authorId` 为空 → `invalid`（每一条评论都要能回答「谁写的」）。
- *  - `body` 为空 → **允许**（占位评论）。界面应避免写空，但数据层不拦：
- *    拦掉会让「先建一条再编辑」这种交互做不了。
+ *  - `authorId` 为空 → `invalid`（每条评论都要能回答「谁写的」）。
+ *  - `body` 为空 → **允许**（占位评论）。拦掉会让「先建一条再编辑」做不了。
  *  - `systemNote` 只有系统留痕传（如「按建议退回」）。它不受三段模板校验管（见协议注释）。
+ *  - **`parentId` 指向自己是不可能的**（新评论 id 此刻才生成），不需要防自环。
+ *  - **并发**：IPC 与工具都串行进入，不存在两条回复同时读到同一份 `comments` 的情况。
+ *
+ * ## ⚠️ 将来必做（第二步的约束，本轮**不实现**）
+ *
+ * **AI 自己写的评论不应触发「唤醒认领会话」。**
+ *
+ * 不堵这个，会出现死循环：AI 回复某条评论 → 那条评论的卡片/会话被唤醒 → AI 又读到
+ * 新评论 → 再回复一次。判断依据是 `authorId`：`authorId` 属于 AI（非 `user`）的评论，
+ * 投递到会话时不得触发唤醒。
+ *
+ * 现在没有唤醒机制，所以这条只是记录。**实现唤醒时若漏了它，症状是「AI 自问自答停不下来」**，
+ * 而不是报错——所以写在这里，不在代码里留一个空的 if。
  */
-export function addComment(cardId: string, input: BoardCommentInput): BoardWriteResult<BoardCard> {
+export function addComment(
+  cardId: string,
+  input: BoardCommentInput,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
   const g = writableCard(cardId)
   if (!g.card) return g.reject
   const c = g.card
   const authorId = typeof input?.authorId === 'string' ? input.authorId.trim() : ''
   if (!authorId) return { ok: false, reason: 'invalid', message: 'authorId 不能为空' }
 
+  /*
+   * 解析 parentId（三层规则 1 + 2）。
+   *
+   * 先按「输入的 parentId」找到那条评论；若它自己还有 parentId，就把目标改成它的父。
+   * 只上挂一层：二级的父一定是一级（规则 2 保证了这个不变量），所以不需要循环。
+   */
+  const rawParent = typeof input?.parentId === 'string' ? input.parentId.trim() : ''
+  let parentId: string | undefined
+  let parent: BoardComment | undefined
+  if (rawParent) {
+    const target = c.comments.find((x) => x.id === rawParent)
+    if (!target) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `回复的目标评论不存在（id: ${rawParent}）；它必须在这张卡上`
+      }
+    }
+    if (target.parentId) {
+      // 目标是二级 → 挂到它的一级父上（规则 2，不报错）
+      parentId = target.parentId
+      parent = c.comments.find((x) => x.id === target.parentId)
+      /*
+       * 父找不到是数据损坏（目标有 parentId 但那条不存在，手改文件才会出现）。
+       * 这时**不上挂、也不拒绝**：挂成一级会让回复脱离上下文，拒绝会让用户说不成话。
+       * 选择挂到 target 自己（保持用户的意图），并留一个可查的痕迹。
+       */
+      if (!parent) {
+        parentId = target.id
+        parent = target
+        /*
+         * 损坏数据的痕迹。**必须带齐三个 id**，否则拿到这行警告也不知道是哪条：
+         *  - 卡 id：`board.json` 里 cards 数组靠它找；
+         *  - 评论 id：出错的那条（它身上挂着一个指向空处的 parentId）；
+         *  - 缺失的父 id：能直接确认「是父被删了」还是「parentId 被写错了」。
+         * 只打「某条评论的 parentId 不存在」等于把排查重新做一遍。
+         */
+        console.warn(
+          `[board] 数据损坏：卡 ${c.id} 的评论 ${target.id} 的 parentId 指向不存在的评论 ${target.parentId}；` +
+            `本次回复已挂到该评论自身（不拒绝、不降级为一级）`
+        )
+      }
+    } else {
+      parentId = target.id
+      parent = target
+    }
+  }
+
   const now = Date.now()
+  const isReply = !!parentId
   const comment: BoardComment = {
     id: randomUUID(),
     authorId,
@@ -679,15 +1196,205 @@ export function addComment(cardId: string, input: BoardCommentInput): BoardWrite
       typeof input.authorName === 'string' && input.authorName.trim() ? input.authorName.trim() : authorId,
     createdAt: now,
     body: typeof input.body === 'string' ? input.body : '',
-    ...(input.resolved === true ? { resolved: true } : {}),
+    ...(parentId ? { parentId } : {}),
+    /*
+     * `resolved` 只落在一级评论上。二级（回复）不承载解决状态——
+     * 传了也不落，否则界面上会同时有「一级已解决」和「它的一条回复也已完成」两种状态，
+     * 读的人不知道该看哪个。
+     */
+    ...(!isReply && input.resolved === true ? { resolved: true } : {}),
     ...(input.systemNote ? { systemNote: input.systemNote } : {})
   }
   c.comments.push(comment)
+
+  /*
+   * 规则 3：回复已解决的一级评论 → 重开它。
+   *
+   * 注意 `parent` 一定是一级（把二级上挂之后拿到的是它的父），所以这里不用再判层。
+   * 这一步在 push 之后做：即使重开失败（父不存在）也不影响评论本身落盘。
+   *
+   * ⚠️ **本函数不做任何 resolve（关闭评论）的动作，也不在这里判「AI 能不能关」。**
+   * 「回复即关闭」由工具层 `runBoardComment` 调 `setCommentResolved` 完成，
+   * 而那里的权限判定只有一处：`aiMayResolveComment`。
+   * 谁将来想在这里顺手关掉评论，必须走同一个函数——**不要在本文件里另写一份条件**，
+   * 两份条件迟早漂，漂的方向是「有一处放行了不该放行的」。
+   */
+  if (parent && parent.resolved === true) parent.resolved = false
+
+  /*
+   * 认领 + 入队（方案第二步）。
+   *
+   * 顺序：**先认领，后入队**。入队要看 `claims` 决定唤醒谁——先认领才能让
+   * 「某个会话第一次在这张卡上写评论」这次就认领成功，而不是要写两条才生效。
+   *
+   * 入队只收人写的（`enqueueBoardComment` 内部判 `authorId === 'user'`），AI 写的不进队列。
+   */
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '写评论')
+
   c.updatedAt = now
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
+  /*
+   * 入队放在 persist **之后**：队列是内存态、会立刻起定时器，而落盘失败时那张评论
+   * 本该「不存在」。先入队再落盘的话，写盘失败也会唤醒会话去处理一条没存下来的评论。
+   */
+  enqueueBoardComment(c, comment)
   return { ok: true, card: c }
+}
+
+/**
+ * AI 能不能关掉这条评论？**唯一的判定处**（`addComment` 的自动 resolve 与
+ * `setCommentResolved` 都调它，不许各写一份）。
+ *
+ * ## 规则（W7 收窄后）
+ *
+ * 目标是**别人**写的 → 能。
+ * 目标是**自己**写的 → 只有当「**这条评论下面有人的回复**」时才能。
+ *
+ * 为什么最初一律禁止、现在要收窄：两条规则撞了。
+ *  - 「AI 不能 resolve 自己写的」防的是「AI 写完自己盖章，没经过人」；
+ *  - 「回复即 resolve」要求 AI 回复后把被回复那条关掉。
+ * 场景是：AI 写报告 → **人回复它**（那条报告被重开）→ AI 再回复并关闭。
+ * 一律禁止的话，AI 的回复写进去了，而那条报告**永远显示未解决**——
+ * 闭环断在最后一步，人得手动再点一次。
+ *
+ * 收窄后的判据正好守住原来的要点：**这次有人参与过**（有人回复了它）才允许 AI 关闭。
+ *
+ * ## 判据怎么算
+ *
+ * 「这条评论下面有没有 `authorId === 'user'` 的回复」——直接用评论列表扫一遍，
+ * 不新增字段。为什么不加字段（如 `humanTouched`）：那是**派生状态**，两处写必然漂
+ * （一处忘了置位就永久错），而扫列表的代价是几十条评论的一次遍历，可忽略。
+ *
+ * ## 边界
+ *
+ *  - 评论列表里被删掉的回复不算（`comments` 是唯一事实）。
+ *  - 「人的回复」只认 `authorId === 'user'`：其他角色（成员）的回复算 AI 侧，
+ *    因为本阶段只有「用户本人」代表人类裁决。
+ *  - 返回值是布尔，不返回原因——错误消息由调用方按场景写（工具层与界面层措辞不同）。
+ */
+function aiMayResolveComment(card: BoardCard, target: BoardComment, caller?: BoardCaller): boolean {
+  if (isHuman(caller)) return true
+  // 别人写的：随便关（AI 只能关掉别人的东西，本来就是这条规则的方向）。
+  if (target.authorId !== caller?.id) return true
+  // 自己写的：受理过人的回复才能关。
+  return card.comments.some((x) => x.parentId === target.id && x.authorId === 'user')
+}
+
+/**
+ * 把某条**一级评论**标为已解决 / 未解决。
+ *
+ * ## 为什么单独一个函数而不是复用 addComment
+ *
+ * 「只改不回复」是真实路径（AI 改完代码、没什么可说）。让它必须写一条评论才能 resolve，
+ * 会逼出一堆「已处理」的空评论。
+ *
+ * ## 规则
+ *
+ *  - **只对一级有效**：二级返回 `invalid`。二级不承载解决状态，给它标 resolved 会让
+ *    界面出现一个读不懂的状态（协议里写明了）。
+ *  - **能不能关由 `aiMayResolveComment` 判**（人一律能；AI 关自己的评论要求人的回复到过）。
+ *    判定只写在那一个函数里——`addComment` 的自动 resolve 与这里共用它。
+ *    判据见 `caller`：`isHuman` 时放行一切，AI 时检查 `authorId !== caller.id`。
+ *  - 评论不存在 → `not-found`；卡已结项 → `invalid`（走 `writableCard`）。
+ *
+ * ## 边界（如果我错了，怎么看得出来）
+ *
+ *  - 已经是 `resolved: true` 再标一次 → 成功（幂等），`updatedAt` 刷新。
+ *  - `note` 只是回执说明，**不写进评论正文**：改写别人写的内容会让留痕失真。
+ *    要留说明请用 `systemNote` 另写一条（那是明确标注为系统留痕的）。
+ */
+export function setCommentResolved(
+  cardId: string,
+  commentId: string,
+  resolved: boolean,
+  caller?: BoardCaller
+): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const target = c.comments.find((x) => x.id === commentId)
+  if (!target) return { ok: false, reason: 'not-found', message: `这张卡上没有这条评论：${commentId}` }
+  if (target.parentId) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '这是一条回复（二级评论），不承载解决状态；要标记请针对它的一级评论'
+    }
+  }
+  if (!aiMayResolveComment(c, target, caller)) {
+    return {
+      ok: false,
+      reason: 'forbidden',
+      message:
+        '不能把你自己刚写的评论标为已解决；收到人的回复后再关闭它（人回复过之后，AI 就能关）'
+    }
+  }
+  target.resolved = resolved === true
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 删一条评论。
+ *
+ * ## 权限：只有人能删（AI 不能）
+ *
+ * 这是五条黑名单里「不能改人写的内容」的直接延伸，而且是**最强的那种改**——
+ * 删掉之后连「AI 说错了什么」都无从查起。留痕是这张看板存在的理由（`board.json` 是事实源），
+ * AI 有权抹掉留痕的话，留痕就不可信了。同理也不给 AI 删自己的评论（那也算抹留痕）。
+ *
+ * ## 二级回复怎么处置：**一起删掉**
+ *
+ * 三个选择，我选了连带删：
+ *
+ *  1. **连带删掉**（选它）
+ *  2. 把二级挂到一级父上（`parentId` 重指）—— 但「回复 A 的话」被挂到「问 A 的问题」下面，
+ *     读起来是答非所问，等于把留下的那条也弄坏
+ *  3. 把二级提成一级 —— 一条「同意」「已改」变成独立的意见，语义彻底走失
+ *
+ * 连带删的关键理由是**语义完整**：「回复」的存在意义就是「针对那条」。父不在，
+ * 剩下的半截对话没有任何可读性，而重新挂接只是在制造一条看起来正常、实际答非所问的记录
+ * ——比删掉更糟。删除是有损的，但它是**看得出来的**有损（评论数少了），
+ * 挂接是**看不出来的**失真。
+ *
+ * 删之前把连带的条数回给调用方（`removed`），界面可以提示「连同 2 条回复一起删了」，
+ * 用户至少知道自己删掉了多少。
+ *
+ * ## 状态字段
+ *
+ * 删掉的评论直接消失，`resolved` / `queuedAt` 随它一起没了——不影响其它评论。
+ * 父评论被删导致的无主二级评论**不该存在**（上面已连带删），所以不需要清理悬空 `parentId`。
+ * 队列那边也不动：`PendingBoardComments.comments` 里可能还有它，但 flush 时会按活卡取摘要，
+ * 而 `buildCommentDigest` 用队列里的快照渲染——留一条已删评论到下一轮只会让 AI 去 `board_get`
+ * 时找不到它，属于「多问一句」，不影响正确性；为它去回扫队列收益不成比例。
+ *
+ * 边界：卡不存在 → `not-found`；已结项 → `invalid`；评论不存在 → `not-found`。
+ */
+export function removeComment(
+  cardId: string,
+  commentId: string,
+  caller?: BoardCaller
+): BoardWriteResult<BoardCard> & { removed?: number } {
+  const denied = requireHuman<BoardCard>(caller, '删评论')
+  if (denied) return denied
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const target = c.comments.find((x) => x.id === commentId)
+  if (!target) return { ok: false, reason: 'not-found', message: `这张卡上没有这条评论：${commentId}` }
+  // 目标若是二级，它的「下级」不存在（层级只有两级），只需删它自己。
+  const ids = new Set([commentId, ...c.comments.filter((x) => x.parentId === commentId).map((x) => x.id)])
+  c.comments = c.comments.filter((x) => !ids.has(x.id))
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c, removed: ids.size }
 }
 
 // ── 决策 ────────────────────────────────────────────────────────────────────
@@ -714,7 +1421,8 @@ export function addComment(cardId: string, input: BoardCommentInput): BoardWrite
 export function addDecision(
   cardId: string,
   input: BoardDecisionInput,
-  caller?: BoardCaller
+  caller?: BoardCaller,
+  claimFrom?: BoardClaimSource
 ): BoardWriteResult<BoardCard> {
   const g = writableCard(cardId)
   if (!g.card) return g.reject
@@ -755,6 +1463,7 @@ export function addDecision(
   // 顺序约定「按 createdAt 升序」，新条目追加在末尾即可满足（createdAt 单调）。
   c.decisions = [...(c.decisions ?? []), decision]
   c.updatedAt = now
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '写决策')
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
@@ -983,7 +1692,11 @@ export function saveDetail(cardId: string, patch: BoardCardDetailPatch): BoardWr
  *  - 同 sha 连挂两次：`commits.length` 只 +1，且第二次的内容生效。
  *  - 已有评论不会被覆盖掉（评论挂在提交上，是用户/AI 的输入，不该被元数据刷新清掉）。
  */
-export function addCommit(cardId: string, commit: BoardCommitRef): BoardWriteResult<BoardCard> {
+export function addCommit(
+  cardId: string,
+  commit: BoardCommitRef,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
   const g = writableCard(cardId)
   if (!g.card) return g.reject
   const c = g.card
@@ -1001,6 +1714,7 @@ export function addCommit(cardId: string, commit: BoardCommitRef): BoardWriteRes
   }
   c.commits = [...list.filter((x) => x.sha !== sha), merged]
   c.updatedAt = Date.now()
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '挂提交')
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
@@ -1222,9 +1936,51 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle('taskboard:confirm-draft', (_e, id: string): BoardWriteResult<BoardCard> =>
     confirmDraft(id, BOARD_HUMAN_CALLER)
   )
+  /*
+   * 人工指派认领会话：`sessionId` 由界面从会话列表里选（**不是**主进程猜的）。
+   * 身份恒为人类——认领只能由人指派或 AI 写入自动维护，没有第三条路。
+   */
+  ipcMain.handle(
+    'taskboard:claim',
+    (_e, cardId: string, sessionId: string, sessionName?: string): BoardWriteResult<BoardCard> =>
+      claimCardByHuman(cardId, sessionId, sessionName, BOARD_HUMAN_CALLER)
+  )
+  /*
+   * 撤回一条认领（界面「这个会话不用管了」）。走 IPC 时身份恒为人类。
+   *
+   * AI 侧也能撤回（见 `unclaimCard` 的权限说明），但那个入口**不在 `board.ts` 的 IPC 里**
+   * ——它属于工具面，这轮没有对应工具（AI 真要退出目前只能靠改认领的其它写入）。
+   */
+  ipcMain.handle(
+    'taskboard:unclaim',
+    (_e, cardId: string, sessionId: string): BoardWriteResult<BoardCard> =>
+      unclaimCard(cardId, sessionId, BOARD_HUMAN_CALLER)
+  )
   ipcMain.handle(
     'taskboard:add-comment',
     (_e, cardId: string, input: BoardCommentInput): BoardWriteResult<BoardCard> => addComment(cardId, input)
+  )
+  /*
+   * 删一条评论（人专用；AI 那边没有对应工具，见 `removeComment` 的权限说明）。
+   *
+   * 返回里带 `removed`：连同二级回复一起删时，界面能说清「删了几条」，
+   * 而不是让用户数一遍才发现少了两条。
+   */
+  ipcMain.handle(
+    'taskboard:remove-comment',
+    (_e, cardId: string, commentId: string): BoardWriteResult<BoardCard> & { removed?: number } =>
+      removeComment(cardId, commentId, BOARD_HUMAN_CALLER)
+  )
+  /*
+   * 标记 / 取消标记某条一级评论「已解决」。
+   *
+   * 走 IPC 时身份恒为人类（`BOARD_HUMAN_CALLER`）：人能解任意评论，包括 AI 写的
+   * 和别的成员的——「AI 标错了我来纠正」正是这个入口的用途。
+   */
+  ipcMain.handle(
+    'taskboard:set-comment-resolved',
+    (_e, cardId: string, commentId: string, resolved: boolean): BoardWriteResult<BoardCard> =>
+      setCommentResolved(cardId, commentId, resolved, BOARD_HUMAN_CALLER)
   )
   ipcMain.handle(
     'taskboard:set-column',
@@ -1291,4 +2047,12 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     'taskboard:commit-files',
     (_e, sha: string): Promise<BoardCommitFile[]> => readCommitFiles(sha)
   )
+  /*
+   * 队列状态快照（界面据此在卡上显示「有评论在等 AI 处理」的橙/红点）。
+   *
+   * **为什么不复用 `taskboard:changed` 广播**：那个只在 `persist()` 时发（卡数据变更），
+   * 队列进出不触发它。为它再补一条广播要绕一次 `board ↔ queue` 的循环依赖，而判「卡住」
+   * 的粒度本来就是 30 秒窗口——**界面 5 秒轮询一次足够**（用户定的方案 A）。
+   */
+  ipcMain.handle('taskboard:queue-state', (): BoardQueueState => boardCommentQueueState())
 }
