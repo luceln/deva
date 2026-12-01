@@ -463,6 +463,19 @@ export const forkZhCN = {
          owner 也不再显示在卡面上，所以 filterMine / filterCreated / owner / unassigned
          这几个键一并删掉——留着会让人以为还有那个功能。 */
       filterDrafts: '草稿',
+      /* 草稿筛选项的两个选项。**不能写成「不显示 / 显示」**：`filters.drafts` 为真时
+          `BoardPane.tsx:203` 把非草稿卡滤掉，即「只看草稿」，不是「显示草稿」。
+          「不显示」会被读成「所有卡都不显示」，正好反了。 */
+      draftsAll: '全部',
+      draftsOnly: '仅草稿 {n}',
+      /* 项目那一行的小标题。左栏四组统一成「小标题 + 控件」后，
+         这一组原来没有小标题，与其余三组节奏不一致。 */
+      projectLabel: '项目',
+      /** 主进程项目通道未接时的占位项目名（只在前端 mock 阶段出现）。 */
+      projectDefaultName: '默认项目',
+      /* 需求/Bug 分段的读屏名称。原来借用 `title`（「看板」），
+         但那个标题已从左栏删掉——它是重复信息（左栏本来就在看板 tab 下）。 */
+      kindLabel: '类型',
       /* ── 搜索 ── */
       searchPlaceholder: '搜索标题、评论、标签',
       /* ── 停滞 ── */
@@ -483,6 +496,22 @@ export const forkZhCN = {
       /* 空列提示。所有列共用同一句——图标已经区分了列含义，文字再区分是啰嗦。
          原值是单个「空」字，太简陋（用户反馈），改成一句完整短语。 */
       emptyCol: '暂无卡片',
+      /* ── 子卡（父卡卡面上的折叠区）──
+         术语口径：这块叫「子卡」，状态词是 未开始 / 进行中 / 已完成 / 已废弃。
+         界面、注解卡、状态词表必须同一个词，改要全局改。 */
+      kidsProgress: '{done}/{total} 做完',
+      kidsDropped: '{n} 已废弃',
+      kidsShelved: '{n} 已搁置',
+      kidPending: '未开始',
+      kidDoing: '进行中',
+      kidDone: '已完成',
+      kidDropped: '已废弃',
+      kidShelved: '已搁置',
+      kidShelvedFrom: '已搁置（原：{state}）',
+      kidsTab: '子项',
+      /* 三种「没有」用三句不同的话说 —— 混成一句会让人以为可以加。 */
+      kidsEmpty: '还没有拆出子项',
+      kidsIsChild: '这块本身是子项，不再往下拆',
       /* 窄条专用的 `emptyColNarrow` 已删：空列不再收窄，所有空列都写「暂无卡片」。 */
       emptyBoard: '这张板上还没有卡',
       /* 筛出 0 张时的空态。现在有三个可叠加的条件，点名「哪个筛选下没有」做不到
@@ -520,6 +549,7 @@ export const forkZhCN = {
       advance: '推进到{col}',
       advanced: '已推进到{col}',
       back: '返回看板',
+      backToParent: '返回上级',
 
       /* ── 详情字段（用户八条决定新增） ── */
       fieldPriority: '优先级',
@@ -543,6 +573,12 @@ export const forkZhCN = {
       fieldSession: '来源',
       /* 三档之外的「没定」态。写成可点的占位而不是「无」：暗示这里能点开选。 */
       priUnset: '没定',
+      /* ── 指标卡（只读计数）──
+         详情页标题下的四个只读数：停滞 / 子项完成 / 决策待确认 / 提交。
+         卡里「名称在上、大数字在下」，「天」是停滞数字的单位后缀。 */
+      unitDay: '天',
+      metricKidsDone: '子项完成',
+      metricDecisionsPending: '决策待确认',
       /* ── 描述区的富文本工具栏 ── */
       rich: {
         toolbar: '文字格式',
@@ -567,12 +603,96 @@ export const forkZhCN = {
       sessionJump: '预览态不跳转，真实环境会打开对话 {id}',
       /* 认领会话（方案第二步）：谁在管这张卡。与「来源」是两件事——来源是"谁建的"，认领是"谁在管"。 */
       claimsLabel: '在管',
+      /* ── 多项目 ──
+         项目 = 「这是谁的板」，与「需求 / Bug」正交，所以两处文案都要独立、不互相嵌套。
+         名字上限 40 字（界面 maxLength，后端另有校验）：再长侧栏里必然截断，认不出是哪个项目。 */
+      projectPick: '切换项目',
+      projectNew: '新建项目',
+      projectManage: '管理项目',
+      projectName: '项目名',
+      projectNamePh: '比如：官网改版',
+      projectRoot: '绑定目录（可留空）',
+      projectRootNone: '未绑定',
+      projectRootPick: '选择目录',
+      projectRootClear: '清除',
+      projectCurrent: '当前',
+      projectRename: '改名',
+      projectDelete: '删除',
+      /* 删有卡的项目时必须让用户选卡的去向，**不提供「连卡一起删」**：卡是留痕。 */
+      /* ── 「删除项目」这个流程里其实有两个不同动作，文案必须说清 ──
+       *
+       * 后台（`shared/board-protocol.ts:629` 与 `board.ts` 的 archive 分支）：
+       * - 选 `archive`：**整个项目归档**，卡留在原项目；归档分支直接 return，
+       *   走不到 `projects.delete(id)` —— 也就是说**项目不会被删**。
+       * - 选 `move`：卡迁到目标项目，**然后这个项目被删除**。
+       *
+       * 原来这两条都没有主语：「这些卡怎么办」「把卡归档」，接着一个叫
+       * 「删除项目」的按钮 —— 用户以为删了项目、留了卡，实际项目进了归档区。
+       * 现在每条都把「项目会怎样」写进去，确认按钮文字再跟着模式变。 */
+      projectDeleteAsk: '这个项目下还有 {n} 张卡。删除前要先安置它们：',
+      projectCardsArchive: '归档整个项目（卡和项目都保留，之后可以恢复）',
+      projectCardsMove: '把卡迁到另一个项目，然后删除这个项目',
+      projectNoTarget: '没有别的项目可迁',
+      /* 两个动作各自的按钮文字。**不能让同一个「删除项目」在两种模式下都出现**：
+         选 archive 时项目根本没被删，按钮写着「删除项目」就是在说谎。 */
+      projectArchiveConfirm: '归档项目',
+      projectDeleteConfirm: '删除项目',
+      /* 选 archive 之后的反馈：说「已归档」，不能说「已删除」。 */
+      projectArchivedOk: '已归档「{name}」，它现在在「已归档」里，可以随时恢复',
+      /* 行内那个「归档」按钮：和上面 archive 选项是**同一个动作**，
+         补一句「整个项目」让两处对得上，否则用户会以为是两件事。 */
+      projectArchive: '归档项目',
+      /* 当前项目被别人删了 / 归档了。要明说是「那个项目没了」，不能静默切走。 */
+      projectGone: '这个项目已经不在了',
+      /* 空名 / 重名 / 目录不合法都归这一句：后端知道得更细，但界面上这三种的处置一样（改一下再试）。 */
+      projectInvalid: '项目名或目录不合适，改一下再试',
+      projectCreateOk: '建项目',
+      projectSaveName: '保存名字',
+      /* 迁卡会**重新编号**（seq 作用域是项目）。用户原来叫「#5 那张」，迁完可能变 #9，
+         之后所有口头引用都对不上。所以这段不是一闪而过的 toast，而是删完之后留在弹层里
+         的确认区，要点「知道了」才关。
+         `{list}` 是「#1→#2、#3→#4」这样的串，由界面拼。 */
+      projectMovedTitle: '卡号变了（迁到 {to}）',
+      projectMovedHint: '卡号只在它自己的项目里唯一，迁过去会按目标项目重新排。新号可能比原来大，也可能比原来小，不代表卡变了。以后请按新号找：',
+      projectMovedItem: '#{from}→#{to}',
+      projectMovedOk: '知道了',
+      /* 无卡项目的删除确认（有卡的走 projectDeleteAsk 那个询问框）。 */
+      projectDeleteSimple: '删除项目「{name}」？',
+      /* 管理弹层的关闭按钮。原来写的是 `cf.board.close`，**这个键不存在**——
+         界面上直接漏出键名。不用 `cf.board.cancel`（它的值是「收起」，语义不是关闭）。 */
+      projectManageClose: '关闭',
+      /* ── 归档相关的三条缺陷 ──
+       *
+       * 1) 失败文案按 `reason` 分开。原来一律显示 `projectInvalid`（「项目名或目录不合适」），
+       *    可「项目已不存在」时让用户去改名字，等于指错方向。
+       *    主进程 `message` 里有更具体的中文原因，能拿到就附在下面当细节。
+       * 2) 归档常驻说明。用户第一次看到这个按钮就问「归档是什么用处？」——
+       *    不能靠 tooltip（不会去 hover）也不能靠 toast（一闪就过）。
+       * 3) 恢复入口的标签。
+       */
+      projectErrInvalid: '项目名或目录不合适，改一下再试',
+      projectErrNotFound: '这个项目已经不存在了（可能已在别处被删除），列表已刷新',
+      projectErrWriteFailed: '写入失败，没能保存到磁盘',
+      projectErrForbidden: '这个操作不被允许',
+      projectErrUnknown: '操作没成功',
+      projectArchiveHint: '归档只是把它从看板里收起来：卡、编号、评论、决策全都保留，随时可以恢复。删除才需要处理卡的去向。',
+      projectArchivedGroup: '已归档',
+      projectUnarchive: '恢复',
+      projectUnarchived: '已恢复「{name}」，现在可以在项目列表里选它了',
+      /* #9：归档/删除的正是**当前项目**时，切走后说一句换到哪了。
+         用户点归档时注意力在弹层上，回到看板只发现项目变了，未必能联想到是自己刚操作的。 */
+      projectArchivedSwitch: '已归档「{name}」，当前项目换成了「{name2}」',
+      projectDeletedSwitch: '已删除「{name}」，当前项目换成了「{name2}」',
+      projectDeletedNoTarget: '已删除「{name}」，当前没有其它项目了',
       /* 「在管」状态的徽标文案。**不能与左边标签同字**（「在管 在管」读起来像重复）；
          标签说「这是什么属性」，徽标说「当前处于这个状态」。 */
       claimActive: '活跃',
       claimCount: '{n} 个会话在管',
       /* 撤回认领：只撤**这一个会话**的认领，其它会话在管的仍在管（一张卡可多会话共管）。 */
       claimRelease: '结束在管',
+      /* 多会话浮层里**每行**的撤回按钮：它撤的是「这一行那个会话」，不是「全部」。
+         单人情形仍用 `claimRelease`（「结束在管」），两处措辞不同是因为范围不同。 */
+      claimReleaseOne: '结束',
       claimReleased: '已结束在管',
       /* 重复撤回不是成功——主进程返回 `not-found`。静默无变化会让人以为按钮坏了，
          所以要明说「已经不存在了」。 */
@@ -625,7 +745,7 @@ export const forkZhCN = {
       commentEmpty: '先写点内容再提交',
       commentWrite: '写评论',
       cancel: '收起',
-      editHint: '点这里开始编辑',
+      editHint: '双击编辑',
       noComments: '还没有评论',
       commitBack: '返回卡详情',
       commitFiles: '文件 ({n})',
@@ -711,6 +831,10 @@ export const forkZhCN = {
       confirmFailed: '无法确认这张卡，可能已被改动',
       setColumnFailed: '无法移动这张卡，可能已被改动',
       imageNoAlt: '正文配图',
+      imageErrType: '只能插入图片文件',
+      imageErrSize: '图片超过 10MB，请先压缩再插入',
+      imageErrUpload: '无法插入这张图片',
+      imageBroken: '图片已失效',
       addCardTitle: '标题',
       addCardTitlePlaceholder: '一句话说清要做什么',
       addCardKind: '类型',
@@ -1171,6 +1295,11 @@ export const forkEn = {
          were removed per the user's decision, and owner is no longer shown on cards,
          so filterMine / filterCreated / owner / unassigned were dropped too. */
       filterDrafts: 'Drafts',
+      draftsAll: 'All',
+      draftsOnly: 'Drafts only {n}',
+      projectLabel: 'Project',
+      projectDefaultName: 'Default project',
+      kindLabel: 'Type',
       searchPlaceholder: 'Search titles, comments, tags',
       filterStale: 'Stale',
       staleNone: 'Any',
@@ -1185,6 +1314,19 @@ export const forkEn = {
       colPlanned: 'Planned',
       colBuilding: 'Building',
       emptyCol: 'No cards yet',
+      /* ── 子卡（child cards）── 与中文侧同一批键，术语对应。 */
+      kidsProgress: '{done}/{total} done',
+      kidsDropped: '{n} dropped',
+      kidsShelved: '{n} shelved',
+      kidPending: 'Not started',
+      kidDoing: 'In progress',
+      kidDone: 'Done',
+      kidDropped: 'Dropped',
+      kidShelved: 'Shelved',
+      kidShelvedFrom: 'Shelved (was: {state})',
+      kidsTab: 'Sub-items',
+      kidsEmpty: 'No sub-items yet',
+      kidsIsChild: 'This is a sub-item, it does not break down further',
       emptyBoard: 'No cards on this board yet',
       /* Three stackable filter conditions cannot be named in one sentence
          ("search for key AND over 7 days AND no report"), so this just says
@@ -1204,6 +1346,7 @@ export const forkEn = {
       advance: 'Move to {col}',
       advanced: 'Moved to {col}',
       back: 'Back to board',
+      backToParent: 'Back to parent',
       /* Detail fields (added per the user's eight decisions). */
       fieldPriority: 'Priority',
       fieldStale: 'Stalled',
@@ -1219,6 +1362,9 @@ export const forkEn = {
       fieldStatus: 'Status',
       fieldSession: 'From',
       priUnset: 'Not set',
+      unitDay: 'd',
+      metricKidsDone: 'Sub-items done',
+      metricDecisionsPending: 'Decisions to confirm',
       rich: {
         toolbar: 'Text formatting',
         placeholder: 'Add notes, Markdown works',
@@ -1241,9 +1387,52 @@ export const forkEn = {
       sessionJump: 'Preview does not navigate; the real app would open conversation {id}',
       /* 认领会话（方案第二步）：谁在管这张卡。与「来源」是两件事——来源是"谁建的"，认领是"谁在管"。 */
       claimsLabel: 'Managing',
+      projectPick: 'Switch project',
+      projectNew: 'New project',
+      projectManage: 'Manage projects',
+      projectName: 'Project name',
+      projectNamePh: 'e.g. Website redesign',
+      projectRoot: 'Bound folder (optional)',
+      projectRootNone: 'Not bound',
+      projectRootPick: 'Choose folder',
+      projectRootClear: 'Clear',
+      projectCurrent: 'Current',
+      projectRename: 'Rename',
+      projectDelete: 'Delete',
+      projectDeleteAsk: 'This project still has {n} cards. Place them before deleting:',
+      projectCardsArchive: 'Archive the whole project (cards and project are kept, restorable later)',
+      projectCardsMove: 'Move the cards to another project, then delete this project',
+      projectNoTarget: 'No other project to move to',
+      projectArchiveConfirm: 'Archive project',
+      projectDeleteConfirm: 'Delete project',
+      projectArchivedOk: 'Archived "{name}". It is now under Archived and can be restored any time',
+      projectArchive: 'Archive project',
+      projectGone: 'That project no longer exists',
+      projectInvalid: 'That project name or folder is not usable — adjust it and try again',
+      projectCreateOk: 'Create',
+      projectSaveName: 'Save name',
+      projectMovedTitle: 'Card numbers changed (moved to {to})',
+      projectMovedHint: 'A number is only unique inside its own project, so it is renumbered in the target project. The new one can be higher or lower, which does not mean the card changed. Use the new numbers from now on:',
+      projectMovedItem: '#{from}→#{to}',
+      projectMovedOk: 'Got it',
+      projectDeleteSimple: 'Delete project "{name}"?',
+      projectManageClose: 'Close',
+      projectErrInvalid: 'The project name or folder is not usable. Change it and try again',
+      projectErrNotFound: 'This project no longer exists (it may have been deleted elsewhere). The list has been refreshed',
+      projectErrWriteFailed: 'Could not write to disk',
+      projectErrForbidden: 'This action is not allowed',
+      projectErrUnknown: 'The action did not succeed',
+      projectArchiveHint: 'Archiving only hides the project from the board: cards, numbers, comments and decisions are all kept, and you can restore it any time. Deleting is what requires deciding what happens to the cards.',
+      projectArchivedGroup: 'Archived',
+      projectUnarchive: 'Restore',
+      projectUnarchived: 'Restored "{name}". You can select it in the project list again',
+      projectArchivedSwitch: 'Archived "{name}". Switched to "{name2}"',
+      projectDeletedSwitch: 'Deleted "{name}". Switched to "{name2}"',
+      projectDeletedNoTarget: 'Deleted "{name}". There are no other projects',
       claimActive: 'Active',
       claimCount: '{n} conversations',
       claimRelease: 'Stop managing',
+      claimReleaseOne: 'Stop',
       claimReleased: 'No longer managing',
       claimReleaseMissing: 'That claim no longer exists',
       claimLatest: 'Latest: {name}',
@@ -1292,7 +1481,7 @@ export const forkEn = {
       commentEmpty: 'Write something before submitting',
       commentWrite: 'Write a comment',
       cancel: 'Collapse',
-      editHint: 'Click to edit',
+      editHint: 'Double-click to edit',
       noComments: 'No comments yet',
       commitBack: 'Back to card',
       commitFiles: 'Files ({n})',
@@ -1373,6 +1562,10 @@ export const forkEn = {
       confirmFailed: 'Could not confirm this card; it may have changed',
       setColumnFailed: 'Could not move this card; it may have changed',
       imageNoAlt: 'Image in the text',
+      imageErrType: 'Only image files can be inserted',
+      imageErrSize: 'The image is over 10MB; compress it before inserting',
+      imageErrUpload: 'Could not insert this image',
+      imageBroken: 'This image is no longer available',
       addCardTitle: 'Title',
       addCardTitlePlaceholder: 'One line on what needs doing',
       addCardKind: 'Kind',
