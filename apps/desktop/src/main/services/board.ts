@@ -37,6 +37,7 @@ import {
   type BoardFile,
   type BoardKind,
   type BoardPriority,
+  type BoardProject,
   type BoardQueueState,
   type BoardSettings,
   type BoardWriteResult
@@ -95,6 +96,17 @@ const cache = new Map<string, BoardCard>()
 /** 已发放的最大序号（删卡不复用，见 `nextSeq()`）。 */
 let lastSeq = 0
 
+/**
+ * 卡不属于任何项目时，落到哪个项目。
+ *
+ * 旧数据（多项目之前建的卡）没有 `projectId`，它们必须有个去处，
+ * 否则界面上「不属于任何项目」的卡在新加的侧栏里根本看不到。
+ */
+export const DEFAULT_PROJECT_ID = 'default'
+
+/** 项目缓存。只读：项目的新建 / 改名 / 归档 / 删除**尚未接主进程**（见协议注释）。 */
+const projectCache = new Map<string, BoardProject>()
+
 /** 是否已从磁盘载入过（懒加载只做一次）。 */
 let loaded = false
 
@@ -123,6 +135,7 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'title',
   'kind',
   'column',
+  'projectId',
   'draft',
   'dragged',
   'createdAt',
@@ -157,6 +170,32 @@ function settingsFile(): string {
 }
 
 // ── 载入与归一 ───────────────────────────────────────────────────────────────
+
+/**
+ * 把磁盘上的一条项目归一成当前协议形状。
+ *
+ * 为什么也要归一（与 `normalizeCard` 同一个理由）：`board.json` 是用户数据，
+ * 可能被手改过。没有 `id` 的项目无法被任何入口引用、也挂不住卡，直接丢弃；
+ * 没有 `name` 的用 id 兜底，**列表里显示成 id 比显示成空白好**——空白会让人以为那条坏掉了。
+ *
+ * 边界：
+ *  - **`id` 缺失 / 非字符串**：整条丢弃。
+ *  - **`name` 缺失**：用 id。
+ *  - **`root` 不是字符串且不是 null**：置 null（不是项目根目录的项目本来就合法）。
+ *  - **`archivedAt` 不是数字**：视为未归档。
+ */
+function normalizeProject(raw: unknown): BoardProject | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const id = typeof r.id === 'string' ? r.id.trim() : ''
+  if (!id) return null
+  const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim() : id
+  const root = typeof r.root === 'string' && r.root.trim() ? r.root : null
+  const createdAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : 0
+  const archivedAt =
+    typeof r.archivedAt === 'number' && Number.isFinite(r.archivedAt) && r.archivedAt > 0 ? r.archivedAt : undefined
+  return archivedAt === undefined ? { id, name, root, createdAt } : { id, name, root, createdAt, archivedAt }
+}
 
 /**
  * 把磁盘上的一条卡归一成当前协议形状。
@@ -260,6 +299,10 @@ function normalizeCard(raw: unknown): BoardCard | null {
     title: typeof r.title === 'string' && r.title.trim() ? r.title : '（未命名）',
     kind,
     column,
+    /* 项目归属：只有非空字符串才写回。旧数据没有这个键时**不补默认值**——
+       补了会让 `persist()` 把 `projectId: 'default'` 落到每一张旧卡上，
+       那是凭空改写用户数据；缺省由读取方按 `DEFAULT_PROJECT_ID` 解释即可。 */
+    ...(typeof r.projectId === 'string' && r.projectId.trim() ? { projectId: r.projectId.trim() } : {}),
     draft: r.draft === true,
     dragged: r.dragged === true,
     createdAt,
@@ -333,6 +376,20 @@ function ensureLoaded(): void {
       for (const raw of parsed.cards) {
         const c = normalizeCard(raw)
         if (c) cache.set(c.id, c)
+      }
+    }
+    /* 项目：文件里有就用文件里的；**没有就按卡上出现的 projectId 反推**。
+       为什么不造一个「默认项目」：用户会看到一块自己没建过的项目，分不清哪来的。
+       反推出来的那条 name 直接用 id，界面上显示成 id 也符合「这就是文件里写的」这个事实。 */
+    if (parsed && Array.isArray(parsed.projects)) {
+      for (const raw of parsed.projects) {
+        const p = normalizeProject(raw)
+        if (p) projectCache.set(p.id, p)
+      }
+    }
+    for (const c of cache.values()) {
+      if (c.projectId && !projectCache.has(c.projectId)) {
+        projectCache.set(c.projectId, { id: c.projectId, name: c.projectId, root: null, createdAt: c.createdAt ?? 0 })
       }
     }
     let maxFromCards = 0
@@ -871,6 +928,32 @@ export function getCard(id: string): BoardCard | null {
 export function allCards(): BoardCard[] {
   ensureLoaded()
   return [...cache.values()].sort((a, b) => a.seq - b.seq)
+}
+
+// ── 项目 CRUD ────────────────────────────────────────────────────────────────
+
+/**
+ * 项目清单，按创建时间升序（新建的排后面，与卡按 seq 同一种「先后」直觉）。
+ *
+ * `includeArchived` 默认 **false**：归档 = 从列表里收起，与「结项 = 从看板移出」同一种语义。
+ * 需要看到全部时（如「这个 id 还在不在」的校验）显式传 `true`。
+ *
+ * 边界：
+ *  - **一条项目都没有**：返回空数组，**不**凭空造默认项目。造了会让用户看到一个自己没建过的东西。
+ *  - **卡引用了不存在的 projectId**：`ensureLoaded` 已经按卡反推过一份，所以这里不会漏；
+ *    运行中若真出现（手改文件后），那张卡在 `listCardsByProject` 里查不到归属，属已知后果。
+ */
+export function listProjects(includeArchived = false): BoardProject[] {
+  ensureLoaded()
+  return [...projectCache.values()]
+    .filter((p) => includeArchived || p.archivedAt === undefined)
+    .sort((a, b) => a.createdAt - b.createdAt)
+}
+
+/** 取一个项目（**含已归档的**）。 */
+export function getProject(id: string): BoardProject | null {
+  ensureLoaded()
+  return projectCache.get(id) ?? null
 }
 
 // ── 卡 CRUD ─────────────────────────────────────────────────────────────────

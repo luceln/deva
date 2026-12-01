@@ -29,15 +29,19 @@ import {
   addDecision,
   allCards,
   createCard,
+  DEFAULT_PROJECT_ID,
   getCard,
+  getProject,
   listCards,
   listDecisionsByScope,
+  listProjects,
   setColumn,
   setCommentResolved,
   type BoardClaimSource
 } from './board'
 import { resolveCommitChecked } from './board-commits'
-import { BOARD_COLUMN_ORDER } from '../../shared/board-protocol'
+import { isInsideRoot } from './worktree/paths'
+import { BOARD_COLUMN_ORDER, type BoardProject } from '../../shared/board-protocol'
 import type { BoardCaller, BoardCard, BoardColumn, BoardWriteResult } from '../../shared/board-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
@@ -440,10 +444,17 @@ const fullToolSpecs: ToolSpec[] = [
     name: 'board_list',
     description:
       '列看板上的卡（需求 / Bug）。返回每张卡的序号、标题、所属板、当前列、优先级、停滞天数、决策数与提交数。' +
-      '这是「现在都有什么事」的总览；要看某张卡的全部内容用 board_get。**不含已结项的卡**。',
+      '这是「现在都有什么事」的总览；要看某张卡的全部内容用 board_get。**不含已结项的卡**。\n\n' +
+      '**多项目**：省略 `project` 时，若当前挂载目录能对上某个项目就只列那个项目的卡；' +
+      '对不上则列**全部项目**的卡，每条前面标明项目。序号是**项目内**唯一的，' +
+      '所以跨项目列时一定要看项目名，`#7` 在不同项目里是不同的卡。',
     inputSchema: {
       type: 'object',
       properties: {
+        project: {
+          type: 'string',
+          description: '项目 id（board_projects 返回的 id）。省略则按当前挂载目录推导；推导不出就列全部项目。'
+        },
         kind: { type: 'string', enum: ['req', 'bug'], description: '只看某张板；省略则两张板都列。' },
         column: {
           type: 'string',
@@ -455,15 +466,30 @@ const fullToolSpecs: ToolSpec[] = [
     }
   },
   {
+    name: 'board_projects',
+    description:
+      '列看板上的项目。**多项目下几乎所有 board_* 工具都要先知道项目 id**，所以不确定时先调它。' +
+      '返回每个项目的 id、显示名、绑定目录、卡数。默认不含已归档的项目（`includeArchived: true` 才列）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeArchived: { type: 'boolean', description: '是否包含已归档的项目。默认 false。' }
+      }
+    }
+  },
+  {
     name: 'board_get',
     description:
       '取一张卡的全部内容：标题、描述、列、优先级、标签、决策（含结论 / 被否方案 / 理由）、评论、关联提交。' +
-      '开工前先调它把现状看清楚——尤其要看 decisions，里面写着以前定过什么、否掉了什么。',
+      '开工前先调它把现状看清楚——尤其要看 decisions，里面写着以前定过什么、否掉了什么。\n\n' +
+      '**用 `seq` 查时必须同时给 `project`**：序号是项目内唯一的，`#7` 在 A 项目与 B 项目里是不同的卡。' +
+      '用 `cardId` 查不受影响（id 全局唯一）。',
     inputSchema: {
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id（board_list / board_search 返回的 id）。' },
-        seq: { type: 'integer', description: '也可以用序号查（如 7 表示 7 号卡）。二选一。' }
+        seq: { type: 'integer', description: '用序号查（如 7 表示 7 号卡）。**必须同时给 project**。' },
+        project: { type: 'string', description: '项目 id。用 seq 查时必填；用 cardId 查时可省略。' }
       }
     }
   },
@@ -471,11 +497,14 @@ const fullToolSpecs: ToolSpec[] = [
     name: 'board_search',
     description:
       '按关键词搜看板：标题、描述、评论正文、决策的结论 / 理由 / 被否方案都参与匹配（不区分大小写）。' +
-      '用于「这件事以前是不是提过」。返回命中的卡与命中字段的片段。',
+      '用于「这件事以前是不是提过」。返回命中的卡与命中字段的片段。\n\n' +
+      '**默认搜全部项目**——这个工具的用途就是「这事以前在哪个项目里提过」，限死在一个项目里会漏。' +
+      '结果每条标明项目。要只搜某个项目就传 `project`。',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', description: '关键词（会 trim；空串直接返回空结果）。' },
+        project: { type: 'string', description: '只搜某个项目；省略则搜全部项目。' },
         kind: { type: 'string', enum: ['req', 'bug'], description: '只搜某张板；省略则两张板都搜。' }
       },
       required: ['query']
@@ -484,18 +513,21 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'board_decisions',
     description:
-      '**按模块 / 文件路径查历史决策（跨所有卡）**。改代码之前必须调它：确认这次改动会不会推翻以前定过的东西。' +
+      '**按模块 / 文件路径查历史决策**。改代码之前必须调它：确认这次改动会不会推翻以前定过的东西。' +
       'scope 支持双向包含匹配，传 `BoardCardDetail.tsx` 或完整路径都能查到。' +
-      '返回每条决策的结论、被否方案、理由、状态（待确认 / 已确认 / 已失效）、谁定的、属于哪张卡。',
+      '返回每条决策的结论、被否方案、理由、状态（待确认 / 已确认 / 已失效）、谁定的、属于哪张卡。\n\n' +
+      '**`project` 必填**：决策是项目内的约束（「这个项目不用 redux」），跨项目返回会让 A 项目的' +
+      '结论去限 B 项目。不确定项目 id 就先调 board_projects。',
     inputSchema: {
       type: 'object',
       properties: {
         scope: {
           type: 'string',
           description: '模块名或文件路径（如 `BoardCardDetail.tsx`、`main/services/board.ts`、`renderer`）。'
-        }
+        },
+        project: { type: 'string', description: '项目 id（board_projects 返回的）。**必填**。' }
       },
-      required: ['scope']
+      required: ['scope', 'project']
     }
   },
   {
@@ -628,12 +660,18 @@ const fullToolSpecs: ToolSpec[] = [
     name: 'board_create',
     description:
       '建一张**草稿卡**（`draft: true`，界面上半透明，要用户点确认才成真卡）。用于把群里聊出来的需求 / bug 落地。' +
-      'AI 只能建草稿：**不能确认草稿卡、不能删卡**。建卡前最好先用 board_search 确认没有重复的。',
+      'AI 只能建草稿：**不能确认草稿卡、不能删卡**。建卡前最好先用 board_search 确认没有重复的。\n\n' +
+      '**`project` 省略时按当前挂载目录推导；推导不出来会报错要求你显式指定**，不会静默落到默认项目' +
+      '（静默落错项目比报错麻烦得多：卡会出现在用户没想到的地方）。',
     inputSchema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: '标题（一句话说清要做什么）。' },
         kind: { type: 'string', enum: ['req', 'bug'], description: '需求还是 Bug。默认 req。' },
+        project: {
+          type: 'string',
+          description: '项目 id（board_projects 返回的）。省略则按当前挂载目录推导；推导不出会报错。'
+        },
         description: { type: 'string', description: '描述正文（Markdown，可选）。' },
         priority: { type: 'string', enum: ['P0', 'P1', 'P2'], description: '优先级（可选）。' },
         tags: { type: 'array', items: { type: 'string' }, description: '标签（可选）。' },
@@ -1612,8 +1650,9 @@ const COLUMN_LABEL: Record<BoardColumn, string> = {
 }
 
 /** 一张卡的一行摘要（board_list / board_search 共用）。 */
-function cardLine(c: BoardCard): string {
+function cardLine(c: BoardCard, projectLabel?: string): string {
   const bits = [
+    projectLabel ? `[${projectLabel}]` : '',
     `#${c.seq}`,
     c.title,
     `[${COLUMN_LABEL[c.column]}]`,
@@ -1626,32 +1665,216 @@ function cardLine(c: BoardCard): string {
   return `- ${bits.filter(Boolean).join(' · ')}  \`${c.id}\``
 }
 
-async function runBoardList(a: Record<string, unknown>, _ctx: ToolContext): Promise<ToolResult> {
+/**
+ * 按当前挂载目录推导项目：哪个项目的 `root` 包含它，就属于哪个项目。
+ *
+ * ## 为什么「子目录算命中」而不是要求完全相等
+ *
+ * 用户常常在 monorepo 的子包里干活（挂载 `E:\deva\apps\desktop`，项目根是 `E:\deva`）。
+ * 要求完全相等的话，他每次都得手动指定项目——那等于把「自动推导」这件事废掉。
+ * 反过来「父目录也算命中」是错的：挂载 `E:\` 时它包含所有项目，此时「我在哪个项目里」
+ * 没有答案，应该退回「列全部」，而不是随便挑一个。
+ *
+ * ## 为什么用 `isInsideRoot` 而不是字符串前缀比较
+ *
+ * `startsWith` 会把 `E:\deva2` 当成 `E:\deva` 的子目录。`isInsideRoot` 归一化后
+ * 逐段 `relative()`，大小写 / 尾斜杠 / `\\?\` 差异都被吃掉（见 `worktree/paths.ts` 的注释）。
+ *
+ * ## 多个项目命中时怎么办
+ *
+ * 取 `root` **最长**（最具体）的那个：项目根 `E:\deva` 与 `E:\deva\apps\desktop` 同时
+ * 包含挂载目录时，后者更具体，是用户心里那个项目。长度相同（同一目录）时按创建时间取早的。
+ *
+ * 返回 `null` 表示推导不出（没挂载 / 没有项目绑了目录 / 命中的项目已归档）。
+ */
+function projectOfFocusRoot(focusRoot: string | null | undefined): BoardProject | null {
+  if (!focusRoot || typeof focusRoot !== 'string' || !focusRoot.trim()) return null
+  let best: BoardProject | null = null
+  for (const p of listProjects()) {
+    if (!p.root) continue
+    if (!isInsideRoot(p.root, focusRoot)) continue
+    if (!best || p.root.length > (best.root?.length ?? 0)) best = p
+  }
+  return best
+}
+
+/**
+ * 解析工具入参里的 `project`：显式给了就用它（校验存在），没给就按挂载目录推导。
+ *
+ * `required: true` 用于 `board_decisions` 这类「必须明确项目」的工具：推导不出来就报错，
+ * 不退回「全部项目」（跨项目返回会让 A 项目的结论去限 B 项目）。
+ *
+ * 返回 `{ projectId }` 表示成功；`{ error }` 是要原样交给模型的拒绝理由。
+ */
+function resolveProjectArg(
+  raw: unknown,
+  ctx: ToolContext,
+  opts?: { required?: boolean }
+): { projectId: string } | { error: ToolResult } {
+  const explicit = typeof raw === 'string' ? raw.trim() : ''
+  if (explicit) {
+    const p = getProject(explicit)
+    if (!p) {
+      const all = listProjects()
+      const hint = all.length ? `现有项目：${all.map((x) => `${x.id}（${x.name}）`).join('、')}` : '还没有任何项目'
+      return {
+        error: {
+          content: `没有这个项目：${explicit}。${hint}。用 board_projects 看完整清单。`,
+          summary: '项目不存在',
+          isError: true
+        }
+      }
+    }
+    return { projectId: p.id }
+  }
+
+  const derived = projectOfFocusRoot(ctx.workspaceRoot)
+  if (derived) return { projectId: derived.id }
+
+  if (opts?.required) {
+    const all = listProjects()
+    const hint = all.length
+      ? `现有项目：${all.map((x) => `${x.id}（${x.name}）`).join('、')}`
+      : '还没有任何项目（先在界面上建一个）'
+    return {
+      error: {
+        content:
+          `必须指定 project：当前挂载目录${ctx.workspaceRoot ? `（${ctx.workspaceRoot}）` : '（未挂载）'}` +
+          `对不上任何已绑目录的项目。${hint}。`,
+        summary: '缺少 project 参数',
+        isError: true
+      }
+    }
+  }
+  // 调用方要「推导不出就列全部」，由它自己处理这个信号。
+  return { projectId: '' }
+}
+
+async function runBoardList(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const kind = a.kind === 'req' || a.kind === 'bug' ? a.kind : undefined
   const column =
     a.column === 'clarify' || a.column === 'clarified' || a.column === 'planned' || a.column === 'building'
       ? a.column
       : undefined
   const includeDrafts = a.includeDrafts === true
-  let cards = listCards()
+
+  const resolved = resolveProjectArg(a.project, ctx)
+  if ('error' in resolved) return resolved.error
+  const projectId = resolved.projectId
+
+  /*
+   * 推导不出项目（没挂载 / 挂载目录对不上任何项目）→ **列全部项目**，每条前面标项目名。
+   *
+   * 为什么不报错：`board_list` 的用途是「现在都有什么事」，报错会让模型连总览都拿不到。
+   * 但每条必须标项目——序号是项目内唯一的，不标项目名时 `#7` 无法定位到具体哪张卡。
+   */
+  const scoped = projectId ? listProjects(true).find((p) => p.id === projectId) ?? null : null
+  let cards = projectId ? listCards().filter((c) => c.projectId === projectId) : listCards()
   if (kind) cards = cards.filter((c) => c.kind === kind)
   if (column) cards = cards.filter((c) => c.column === column)
   if (!includeDrafts) cards = cards.filter((c) => !c.draft)
-  if (!cards.length) {
-    return { content: '看板上没有符合条件的卡（已结项的不列出；草稿需 includeDrafts: true）。', summary: '0 张卡' }
+
+  const labelOf = (c: BoardCard): string | undefined => {
+    if (projectId) return undefined // 已经限定了项目，不用每条重复
+    const p = listProjects(true).find((x) => x.id === c.projectId)
+    return p ? p.name : c.projectId
   }
-  const head = `看板共 ${cards.length} 张卡${kind ? `（${kind === 'req' ? '需求' : 'Bug'}）` : ''}${column ? `，列：${COLUMN_LABEL[column]}` : ''}：`
-  return { content: `${head}\n${cards.map(cardLine).join('\n')}`, summary: `${cards.length} 张卡` }
+
+  if (!cards.length) {
+    const where = scoped ? `项目「${scoped.name}」里` : projectId ? `项目「${projectId}」里` : '看板上'
+    return {
+      content: `${where}没有符合条件的卡（已结项的不列出；草稿需 includeDrafts: true）。`,
+      summary: '0 张卡'
+    }
+  }
+  const head =
+    `${scoped ? `项目「${scoped.name}」` : projectId ? `项目「${projectId}」` : '全部项目'}共 ${cards.length} 张卡` +
+    `${kind ? `（${kind === 'req' ? '需求' : 'Bug'}）` : ''}${column ? `，列：${COLUMN_LABEL[column]}` : ''}` +
+    `${!projectId && !scoped ? '（当前挂载目录对不上任何项目，所以列全部；序号是项目内唯一的，注意看项目名）' : ''}：`
+  /*
+   * 「全部项目」视图里可能混着**已归档项目**的卡（归档是软状态：退出默认视图，不是删除，
+   * 可恢复）。不说明的话，模型看到 `[某归档项目]` 的卡会有两种误判：以为那是正常项目里的卡、
+   * 或反过来以为归档的就不该碰。一句话把语义讲清，成本极低。
+   *
+   * 只在**确实列到了归档项目的卡**时才追加，避免每份列表尾部都拖一句无关的话。
+   */
+  const archivedIds = new Set(listProjects(true).filter((p) => p.archivedAt !== undefined).map((p) => p.id))
+  const hasArchived =
+    !projectId && cards.some((c) => c.projectId !== undefined && archivedIds.has(c.projectId))
+  const tail = hasArchived ? '\n（含已归档项目的卡；归档只是退出默认视图，不是删除）' : ''
+  return {
+    content: `${head}\n${cards.map((c) => cardLine(c, labelOf(c))).join('\n')}${tail}`,
+    summary: `${cards.length} 张卡`
+  }
 }
 
-async function runBoardGet(a: Record<string, unknown>, _ctx: ToolContext): Promise<ToolResult> {
+/** `board_projects`：列项目。 */
+async function runBoardProjects(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const includeArchived = a.includeArchived === true
+  const all = listProjects(includeArchived)
+  if (!all.length) {
+    return { content: '还没有任何项目。', summary: '0 个项目' }
+  }
+  const counts = new Map<string, number>()
+  for (const c of listCards()) {
+    const pid = c.projectId ?? DEFAULT_PROJECT_ID
+    counts.set(pid, (counts.get(pid) ?? 0) + 1)
+  }
+  const derived = projectOfFocusRoot(ctx.workspaceRoot)
+  const lines = all.map((p) => {
+    const bits = [
+      `- \`${p.id}\` · ${p.name}`,
+      `卡 ${counts.get(p.id) ?? 0}`,
+      p.root ? `目录 ${p.root}` : '未绑目录',
+      p.archivedAt !== undefined ? '（已归档）' : '',
+      derived?.id === p.id ? '← 当前挂载目录对得上' : ''
+    ]
+    return bits.filter(Boolean).join(' · ')
+  })
+  return { content: `共 ${all.length} 个项目：\n${lines.join('\n')}`, summary: `${all.length} 个项目` }
+}
+
+async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   const seq = typeof a.seq === 'number' ? a.seq : undefined
   let c: BoardCard | null = null
   if (cardId) c = getCard(cardId)
   else if (seq !== undefined) {
+    /*
+     * **按 seq 查必须同时给 project**：序号是项目内唯一的，`#7` 在 A 项目与 B 项目里
+     * 是不同的卡。不要求 project 的话这里只能任选一张返回——那是最坏的一种「看起来能用」。
+     */
+    const resolved = resolveProjectArg(a.project, ctx, { required: true })
+    if ('error' in resolved) {
+      /*
+       * `summary` **透传** `resolved.error.summary`，不要一律写成「缺少 project 参数」。
+       *
+       * 两种失败要能分开：① 根本没给 project 且推导不出 → 「缺少 project 参数」；
+       * ② 给了但项目不存在 → 「没有这个项目」。以前统一写前者，是指错方向：
+       * 使用者会去补 project，而它明明已经填了。`summary` 是界面直接显示的那一句，
+       * 也是日志里最先被看到的一句——「内容对、标题错」的最坏后果是排查时按 summary
+       * 去查，查半天发现方向根本不对。
+       */
+      return {
+        content:
+          (resolved.error.summary === '缺少 project 参数'
+            ? `用 seq 查卡必须同时给 project（序号是项目内唯一的，#${seq} 在不同项目里是不同的卡）。\n`
+            : '') + String(resolved.error.content ?? ''),
+        summary: resolved.error.summary ?? '项目参数无效',
+        isError: true
+      }
+    }
+    const pid = resolved.projectId
     // 序号查要连已结项的卡一起看：结项回执 / 历史查证都要能取到。
-    c = [...listCards(), ...allClosedCards()].find((x) => x.seq === seq) ?? null
+    c = [...listCards(), ...allClosedCards()].find((x) => x.seq === seq && x.projectId === pid) ?? null
+    if (!c) {
+      const p = listProjects(true).find((x) => x.id === pid)
+      return {
+        content: `项目「${p?.name ?? pid}」里没有序号为 ${seq} 的卡`,
+        summary: '找不到卡',
+        isError: true
+      }
+    }
   }
   if (!c) {
     return {
@@ -1665,6 +1888,7 @@ async function runBoardGet(a: Record<string, unknown>, _ctx: ToolContext): Promi
     `# #${c.seq} ${c.title}`,
     '',
     `- id：\`${c.id}\``,
+    `- 项目：${listProjects(true).find((p) => p.id === c!.projectId)?.name ?? c.projectId}（\`${c.projectId}\`）`,
     `- 板 / 列：${c.kind === 'req' ? '需求' : 'Bug'} / ${COLUMN_LABEL[c.column]}${c.draft ? '（草稿，未确认）' : ''}${c.dragged ? '（手工改列，未确认）' : ''}`,
     `- 优先级：${c.priority ?? '（未设）'}`,
     `- 标签：${c.tags?.length ? c.tags.join('、') : '（无）'}`,
@@ -1731,12 +1955,31 @@ function allClosedCards(): BoardCard[] {
   return allCards().filter((c) => typeof c.closedAt === 'number' && c.closedAt > 0)
 }
 
-async function runBoardSearch(a: Record<string, unknown>): Promise<ToolResult> {
+async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const q = typeof a.query === 'string' ? a.query.trim().toLowerCase() : ''
   if (!q) return { content: '请给一个非空的 query。', summary: '参数无效', isError: true }
   const kind = a.kind === 'req' || a.kind === 'bug' ? a.kind : undefined
+  /*
+   * **默认搜全部项目**（与 `board_list` 相反）。
+   *
+   * 理由：这个工具的用途就是「这事以前在哪个项目里提过」，限死在一个项目里会漏掉
+   * 恰恰最该找到的那些（跨项目的重复需求）。要只搜一个项目就显式传 `project`。
+   */
+  const explicit = typeof a.project === 'string' ? a.project.trim() : ''
+  let projectId = ''
+  if (explicit) {
+    const resolved = resolveProjectArg(a.project, ctx)
+    if ('error' in resolved) return resolved.error
+    projectId = resolved.projectId
+  }
   let cards = listCards()
+  if (projectId) cards = cards.filter((c) => c.projectId === projectId)
   if (kind) cards = cards.filter((c) => c.kind === kind)
+
+  const labelOf = (c: BoardCard): string | undefined => {
+    if (projectId) return undefined
+    return listProjects(true).find((x) => x.id === c.projectId)?.name ?? c.projectId
+  }
 
   const hits: string[] = []
   for (const c of cards) {
@@ -1746,23 +1989,45 @@ async function runBoardSearch(a: Record<string, unknown>): Promise<ToolResult> {
     if (c.comments.some((cm) => cm.body.toLowerCase().includes(q))) where.push('评论')
     if ((c.decisions ?? []).some((d) => [d.conclusion, d.reason, d.rejected ?? '', d.scope].join(' ').toLowerCase().includes(q)))
       where.push('决策')
-    if (where.length) hits.push(`${cardLine(c)}\n  命中：${where.join(' / ')}`)
+    if (where.length) hits.push(`${cardLine(c, labelOf(c))}\n  命中：${where.join(' / ')}`)
   }
-  if (!hits.length) return { content: `没有卡命中「${a.query}」。`, summary: '0 条命中' }
-  return { content: `命中 ${hits.length} 张卡：\n${hits.join('\n')}`, summary: `${hits.length} 张卡命中` }
-}
-
-async function runBoardDecisions(a: Record<string, unknown>): Promise<ToolResult> {
-  const scope = typeof a.scope === 'string' ? a.scope.trim() : ''
-  if (!scope) return { content: '请给 scope（模块名或文件路径）。', summary: '参数无效', isError: true }
-  const hits = listDecisionsByScope(scope)
   if (!hits.length) {
     return {
-      content: `「${scope}」上没有查到历史决策。\n（这不等于没定过——scope 由写决策的人填，可能填的是别的写法。可以再试短一些的关键词。）`,
+      content: `没有卡命中「${a.query}」${projectId ? '（只搜了指定项目）' : '（已搜全部项目）'}。`,
+      summary: '0 条命中'
+    }
+  }
+  const scopeNote = projectId ? '（只搜了指定项目）' : '（跨全部项目；序号是项目内唯一的，注意看项目名）'
+  return { content: `命中 ${hits.length} 张卡${scopeNote}：\n${hits.join('\n')}`, summary: `${hits.length} 张卡命中` }
+}
+
+async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const scope = typeof a.scope === 'string' ? a.scope.trim() : ''
+  if (!scope) return { content: '请给 scope（模块名或文件路径）。', summary: '参数无效', isError: true }
+  /*
+   * **项目必填**：决策是项目内的约束（「这个项目不用 redux」）。跨项目返回会让
+   * A 项目的结论去限 B 项目——那是最难发现的一类错误：模型照着一个不相干的约束改代码。
+   */
+  const resolved = resolveProjectArg(a.project, ctx, { required: true })
+  if ('error' in resolved) return resolved.error
+  const projectId = resolved.projectId
+
+  const hits = listDecisionsByScope(scope).filter((h) => {
+    const c = getCard(h.cardId)
+    return c?.projectId === projectId
+  })
+  if (!hits.length) {
+    const p = listProjects(true).find((x) => x.id === projectId)
+    return {
+      content:
+        `项目「${p?.name ?? projectId}」里，「${scope}」上没有查到历史决策。\n` +
+        `（这不等于没定过——scope 由写决策的人填，可能填的是别的写法；也可能结论在另一个项目里，` +
+        `那样的话本工具**故意**不返回。）`,
       summary: '0 条决策'
     }
   }
-  const lines = [`「${scope}」上查到 ${hits.length} 条历史决策（按时间升序）：`]
+  const p = listProjects(true).find((x) => x.id === projectId)
+  const lines = [`项目「${p?.name ?? projectId}」里，「${scope}」上查到 ${hits.length} 条历史决策（按时间升序）：`]
   for (const h of hits) {
     const d = h.decision
     const statusLabel = d.status === 'confirmed' ? '已确认' : d.status === 'superseded' ? '**已失效**' : '待确认'
@@ -2184,6 +2449,27 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
 async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const title = typeof a.title === 'string' ? a.title.trim() : ''
   if (!title) return { content: '请给 title。', summary: '参数无效', isError: true }
+  /*
+   * **建卡必须落到一个具体项目**（`required: true`）。
+   *
+   * 为什么不跟 `board_list` 一样「推导不出就列全部」：写操作没有「全部项目」这个落点。
+   * `board_list` 拿不到项目时列全部是合理出口（用户要的是总览），建卡拿不到项目时
+   * 只剩两个选择——报错，或者**猜一个**。猜的后果是卡出现在用户没想到的地方，
+   * 而且 AI 自己不会发现（`createCard` 返回 ok，界面在另一个项目下看不见它）。
+   *
+   * 这段以前**完全没接**：schema 里声明了 `project` 并承诺「推导不出会报错，
+   * 不会静默落到默认项目」，而实现压根没读 `a.project`，`createCard` 收到
+   * `projectId: undefined` → 服务层兜底 `'default'`。承诺与行为相反比没承诺更糟：
+   * 模型会信描述、放心省略 project，于是卡全进 `default`。
+   *
+   * 报错信息里**必须带可选项目 id**：模型手里只有项目**名**（对话里提到的是名字），
+   * 只有 `board_projects` 才能拿到 id。只说「必须指定 project」等于让它再猜一次。
+   * `resolveProjectArg` 的 required 分支已经拼上了 `现有项目：<id>（<name>）…`。
+   */
+  const resolved = resolveProjectArg(a.project, ctx, { required: true })
+  if ('error' in resolved) return resolved.error
+  const projectId = resolved.projectId
+
   const caller = aiCaller(ctx)
   const r = createCard({
     title,
@@ -2191,6 +2477,7 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
     // **恒为草稿**：AI 只能建草稿，要用户点确认才成真卡（五条黑名单之一）。
     draft: true,
     creator: { id: caller.id, name: caller.name },
+    projectId,
     ...(typeof a.description === 'string' ? { description: a.description } : {}),
     ...(a.priority === 'P0' || a.priority === 'P1' || a.priority === 'P2' ? { priority: a.priority } : {}),
     ...(Array.isArray(a.tags) ? { tags: a.tags.filter((t): t is string => typeof t === 'string') } : {}),
@@ -2198,8 +2485,15 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
     ...(typeof a.sessionTitle === 'string' && a.sessionTitle ? { sessionTitle: a.sessionTitle } : {})
   })
   if (!r.ok) return boardFailure(r)
+  /*
+   * 返回里**带上项目名**：模型此刻最需要确认的就是「卡落到哪个项目了」。
+   * 不带的话它只能从 `#1` 反推，而 `#1` 在每个项目里都存在——正是这次缺陷的形态。
+   */
+  const pname = listProjects(true).find((p) => p.id === r.card.projectId)?.name ?? r.card.projectId
   return {
-    content: `已建草稿卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`）。它是草稿：界面上半透明，等用户点确认才成真卡。`,
+    content:
+      `已建草稿卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`，项目「${pname}」\`${r.card.projectId}\`）。` +
+      `它是草稿：界面上半透明，等用户点确认才成真卡。`,
     summary: '已建草稿卡'
   }
 }
@@ -2781,8 +3075,9 @@ memory_read: memoryReadTool,
    */
   board_list: async (a, ctx) => runBoardList(a, ctx),
   board_get: async (a, ctx) => runBoardGet(a, ctx),
-  board_search: async (a) => runBoardSearch(a),
-  board_decisions: async (a) => runBoardDecisions(a),
+  board_search: async (a, ctx) => runBoardSearch(a, ctx),
+  board_decisions: async (a, ctx) => runBoardDecisions(a, ctx),
+  board_projects: async (a, ctx) => runBoardProjects(a, ctx),
   board_comment: async (a, ctx) => runBoardComment(a, ctx),
   board_resolve: async (a, ctx) => runBoardResolve(a, ctx),
   board_link_commit: async (a, ctx) => runBoardLinkCommit(a, ctx),
