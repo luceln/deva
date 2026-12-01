@@ -421,3 +421,25 @@ export function missingKindOf(card: BoardCard): MissingKind | null {
 
 /** 卡面最多显示几个标签，其余折成「+N」。2 个是 222px 卡宽下不换行的上限（实测）。 */
 export const CARD_TAG_LIMIT = 2
+/**
+ * 筛选条件。**四个维度互相独立**，可以叠加（用户第 3 条）：
+ * - `query`  搜索词（标题 + 评论正文 + 标签）
+ * - `stale`  停滞天数阈值，0 表示不筛
+ * - `missing` 缺失口径，`null` 表示不筛
+ * - `drafts` 只看草稿（保留原筛选项）
+ *
+ * 为什么不用原来那种「一个 filter 枚举」：那是**互斥**的（全部/我负责的/我创建的/草稿 只能选一个），
+ * 而搜索 + 停滞 + 缺失天生可以叠加（「搜索里含密钥、且停滞超 7 天、且没写报告」是合理诉求）。
+ * 互斥枚举做不了这件事，硬塞进去就会出现「点了停滞就丢掉搜索词」。
+ *
+ * 定义放在这里而不是 `BoardPane` 里：侧栏拆出去之后两边都要这个类型
+ * （`BoardSidebar` 收 `filters` + 回调），从组件文件导出会让「侧栏 ← 看板主体」反向依赖。
+ */
+export interface BoardFilters {
+  query: string
+  stale: number
+  missing: MissingKind | null
+  drafts: boolean
+}
+
+export const EMPTY_FILTERS: BoardFilters = { query: '', stale: 0, missing: null, drafts: false }

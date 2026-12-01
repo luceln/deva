@@ -40,6 +40,7 @@ import { ChevronLeft } from 'lucide-react'
 import type { BoardColumn } from '../../../shared/board-protocol'
 import type { BoardDecision } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
+import { fill } from './shell-common'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import {
@@ -59,10 +60,13 @@ import { boardApi } from './board-api'
 import { BoardCardCommits } from './BoardCardCommits'
 import { BoardDecisionBlock } from './BoardDecisionBlock'
 import { RichText } from './RichText'
-import { BoardCardProps } from './BoardCardProps'
+import { uploadErrorKey, type UploadError } from './media-upload'
+import { BoardCardProps, BoardCardMetrics } from './BoardCardProps'
 import { BoardCardTabs } from './BoardCardTabs'
 import { BoardCommentThread } from './BoardCommentThread'
 import { ClaimSessionDialog } from './ClaimSessionDialog'
+import { ChildRow } from './BoardCardChildren'
+import { childStats } from './BoardCardChildren'
 
 export function BoardCardDetail({
   card,
@@ -78,10 +82,21 @@ export function BoardCardDetail({
   onSetDecisionStage,
   onRollback,
   onClaim,
-  onUnclaim
+  onUnclaim,
+  projectName,
+  kids,
+  onOpenKid,
+  backLabel
 }: {
   card: BoardCardFull
   onBack: () => void
+  /**
+   * 返回按钮上的字。缺省「返回看板」。
+   *
+   * 从子卡返回时上层传「返回上级」：这时返回的去处是**父卡的详情**，不是看板，
+   * 按钮写「返回看板」会指错方向。文案跟落点走，不让用户点下去才发现去了别处。
+   */
+  backLabel?: string
   /**
    * 加一条评论。`parentId` 有值 = 回复那条（二级）；空 = 一级。
    *
@@ -119,6 +134,18 @@ export function BoardCardDetail({
    * `BoardCardProps` 只负责触发；弹层的开关状态由本组件连同当前卡一起管。
    */
   onClaim: (sessionId: string, sessionName: string) => Promise<string | null>
+  /**
+   * 这张卡下面的子卡（按 childOrder 已排好）。
+   *
+   * **由上层传，本组件不自己查**：一切写操作与卡列表都在 `BoardPane` 手里
+   * （它维护广播覆盖的那套状态机）。这里再查一次就会出现两份卡片副本。
+   */
+  kids: BoardCardFull[]
+  /** 点子卡 → 进那块子卡的详情。 */
+  onOpenKid: (id: string) => void
+  /** 这张卡所属项目的显示名。多项目后必须显示 —— `seq` 按项目独立编号，
+   *  只写 `#7` 无法判断是哪个项目的 7 号。空串 = 上层没给（单项目态）。 */
+  projectName?: string
   /**
    * 撤回某个会话的认领。**重复撤回返回 `not-found`，实现方要提示用户**——
    * 点了按钮什么都没发生，用户会以为坏了。由 `BoardPane` 处理并刷新。
@@ -278,23 +305,74 @@ export function BoardCardDetail({
     void saveDetail({ priority: next })
   }
 
-  /* 图片插入失败（读不出 / 不是图片）统一提示：正文插图由 `RichText` 负责，
-     这里只接「报错」这一件事（成功不回调，图已经进正文了）。 */
-  const onImageError = useCallback(() => {
-    toast.show({ variant: 'error', message: t('cf.board.attachReadFailed') })
-  }, [toast, t])
+  /* 图片插入失败（类型不对 / 太大 / 上传失败）统一提示：正文插图由 `RichText` 负责，
+     这里只接「报错」这一件事（成功不回调，图已经进正文了）。
+     错误码到文案的映射放在这一层：`media-upload` 是纯模块拿不到 i18n。 */
+  const onImageError = useCallback(
+    (error: UploadError) => {
+      toast.show({ variant: 'error', message: t(uploadErrorKey(error)) })
+    },
+    [toast, t]
+  )
 
   /* 停滞天数：**只看换列**（理由见 board-shared 的 `daysInColumn`）。 */
   const staleDays = daysInColumn(card, Date.now())
   /* 最近活动：任何写入都刷新。与停滞是**两个数**（方案 D9），详情页两个都要显示。 */
   const activityAt = activityLabel(card.updatedAt, t)
 
+  /* ── 指标卡四个只读数 ──
+   * 子项完成用 `childStats`（done + dropped，未搁置才算），与子项页签计数同一口径；
+   * 决策取**待确认 / 总数**（待确认=需要人拍板的，是本产品最该被看见的量）；
+   * 提交取条数。全都从已有数据算，不额外拉取。 */
+  const kidStats = childStats(kids)
+  const decisionsPending = decisions.filter((d) => d.status === 'proposed').length
+
   /* ── 四个页签面板 ──────────────────────────────────────
    * 每个面板是一个具名函数，不是内联 JSX 块：
    * `BoardCardTabs` 一次只渲染当前页签，传函数进去才不会把四块都构造一遍。
    * 函数定义在组件内部（不是模块级）——它们要读一堆本组件状态（编辑态、草稿、乐观更新）。 */
 
-  /** 1. 描述：**默认只读渲染**，点一下才进编辑态（Linear / Notion 的「点哪改哪」）。 */
+  /** 2. 子项：这张卡拆成了什么。
+   *
+   * 三种「没有」用三句不同的话说清，不混成一句：
+   * - **子卡自己**：不许再往下拆（M5 只一层）—— 不能说成「还没拆」，那会让人以为可以加；
+   * - **父卡但没子卡**：还没拆，给空态；
+   * - **父卡且全废弃**：显示计数（`0/3 做完，3 已废弃`），列表照常渲染 —— 看得见比藏起来好。
+   */
+  function renderKids(): React.ReactNode {
+    const isChildCard = Boolean(card.parentId)
+    const stats = childStats(kids)
+    return (
+      <section className="bd__dsec">
+        <h2 className="bd__dsechd">
+          {t('cf.board.kidsTab')}
+          {kids.length > 0 && (
+            <span className="bd__meta bd__stepcount">
+              {stats.settled}/{stats.total}
+            </span>
+          )}
+        </h2>
+        {isChildCard ? (
+          <div className="cf-empty">{t('cf.board.kidsIsChild')}</div>
+        ) : kids.length === 0 ? (
+          <div className="cf-empty">{t('cf.board.kidsEmpty')}</div>
+        ) : (
+          <>
+            {/* 复用卡面的子卡行（`ChildRow`）：形状语言与状态词只写一份，
+                两处各写一套迟早分叉（06 组件的口径）。详情页比卡面宽，所以
+                用 `--page` 变体把 max-height 放开，让整列显出来。 */}
+            <div className="bd__kidlist bd__kidlist--page">
+              {kids.map((k) => (
+                <ChildRow key={k.id} card={k} onOpen={onOpenKid} />
+              ))}
+            </div>
+          </>
+        )}
+      </section>
+    )
+  }
+
+  /** 2. 描述：**默认只读渲染**，点一下才进编辑态（Linear / Notion 的「点哪改哪」）。 */
   function renderDescription(): React.ReactNode {
     return (
       <section className="bd__dsec">
@@ -344,7 +422,15 @@ export function BoardCardDetail({
                 role="button"
                 tabIndex={0}
                 title={t('cf.board.editHint')}
-                onMouseDown={() => setDescEditing(true)}
+                /* **双击**进编辑，不是单击。
+                 *
+                 * 单击进编辑的问题是：想选中一段字复制，按下鼠标的那一刻就切成了编辑器
+                 * （`onMouseDown` 早于选择动作），选区还没建立、文本已经换成 textarea，
+                 * 复制变成「复制空编辑框」。这个操作在详情页出现频率不低。
+                 *
+                 * 双击是「点哪改哪」的通行手势（Notion / Linear 都是双击进正文编辑），
+                 * 单击则留给选择文字。键盘仍用 Enter / 空格进入，不牺牲无障碍。 */
+                onDoubleClick={() => setDescEditing(true)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
@@ -439,8 +525,8 @@ export function BoardCardDetail({
 
   return (
     <>
-    <div className="bd__dtabs">
-      {/* ── DetailHeader：**只留导航 + 标识** ─────────────────────────
+    {/* ── DetailHeader：**固定在顶部，不随内容滚动**（返回按钮任何时候都在）──
+        **只留导航 + 标识**。
           = `[← 返回看板]` + 状态徽标，右侧留空。
 
           ## 详情页是纯阅读视图，不放任何动作按钮
@@ -462,12 +548,15 @@ export function BoardCardDetail({
       <div className="bd__detailtop">
         <button className="btn btn--sm btn--ghost" type="button" onClick={onBack}>
           <ChevronLeft size={14} />
-          {t('cf.board.back')}
+          {backLabel ?? t('cf.board.back')}
         </button>
         {/* 状态徽标：当前列名。**这是 header 的一部分，不是下拉**——
             改列在下方快照行里改（那处才是可编辑的值）。 */}
         <span className="cf-badge bd__colbadge">{t(COLUMN_LABEL_KEY[card.column])}</span>
       </div>
+
+      {/* ── 滚动区：整页从这里往下滚，页签栏滚到顶就吸附（见 `.bd__dtabs` / `.bd__tabs`）── */}
+      <div className="bd__dtabs">
 
       {/* ── 卡号 + 标题：header 之下、快照之上，正文第一行（26px 粗体）──────────
           **标题不放进 DetailHeader**：标题长度不可控（一行到三行都有），
@@ -475,15 +564,41 @@ export function BoardCardDetail({
           标题单独占一行，页签栏的纵向位置对同一张卡就固定。 */}
       <div className="bd__dtitlewrap">
         <div className="bd__dcol bd__dcol--head">
-          <span className="bd__dheadseq">#{card.seq}</span>
+          {/*
+           * 身份行：`#seq` · 项目 · 来源 · 最近活动，压成一行小字。
+           *
+           * **来源会话从属性表挪到这里**：它是「这张卡从哪来」的身份信息，与 `#seq`／项目同类，
+           * 跟可编辑配置混在属性表里会打断「一栏一字段」的读法。最近活动是只读派生值，
+           * 也从属性表挪来——它和停滞虽是一对（方案 D9），但一个进指标卡当读数、
+           * 一个留在身份行做「最近动过」的轻提示，各有其位。
+           */}
+          <div className="bd__dmeta">
+            <span className="bd__dheadseq">#{card.seq}</span>
+            {projectName && <span className="bd__dheadproj">{projectName}</span>}
+            {card.sessionId && (
+              <>
+                <span className="bd__dmetadot" aria-hidden>·</span>
+                <button
+                  className="bd__dsrc"
+                  type="button"
+                  onClick={() => onOpenSession(card.sessionId as string)}
+                  title={t('cf.board.sessionOpen')}
+                >
+                  {t('cf.board.fieldSession')} {card.sessionTitle || card.sessionId}
+                </button>
+              </>
+            )}
+            <span className="bd__dactivity" title={t('cf.board.activityTitleFull')}>
+              {t('cf.board.fieldActivity')} {activityAt}
+            </span>
+          </div>
           <h1 className="bd__detailtitle" title={card.title}>{card.title}</h1>
         </div>
       </div>
 
-      {/* ── MetricsRow：关键快照一行 ─────────────────────────────
-          四个数（优先级 / 标签 / 停滞 / 最近活动）**一行平铺**。
-          停滞与最近活动是 W4 的两个独立数（方案 D9），从卡面挪到这里，
-          **仍然分开显示**：AI 天天写评论但 23 天没换列的卡，两个数会差很多。 */}
+      {/* ── 属性表：上名称、下值 ─────────────────────────────────
+          只放**可改的配置**：状态 / 优先级 / 标签 / 在管。
+          停滞与最近活动是只读派生值，改到下面指标卡与身份行（见 BoardCardProps 文件头）。 */}
       <div className="bd__metrics">
         <div className="bd__dcol bd__dcol--metrics">
           <BoardCardProps
@@ -499,8 +614,21 @@ export function BoardCardDetail({
             onOpenSession={onOpenSession}
             onClaim={() => setClaimOpen(true)}
             onUnclaim={onUnclaim}
+          />
+        </div>
+      </div>
+
+      {/* ── 指标卡：四个只读计数（停滞 / 子项完成 / 决策待确认 / 提交） ── */}
+      <div className="bd__kpiwrap">
+        <div className="bd__dcol bd__dcol--metrics">
+          <BoardCardMetrics
             staleDays={staleDays}
-            activityAt={activityAt}
+            staleTitle={fill(t('cf.board.staleTitle'), { n: String(staleDays) })}
+            kidsSettled={kidStats.settled}
+            kidsTotal={kidStats.total}
+            decisionsPending={decisionsPending}
+            decisionsTotal={decisions.length}
+            commitsCount={commits.length}
           />
         </div>
       </div>
@@ -512,8 +640,11 @@ export function BoardCardDetail({
             decisions={decisions.length}
             commits={commits.length}
             comments={card.comments.length}
+            kids={kids.length}
+            isChild={Boolean(card.parentId)}
             renderPane={(tab) => {
               if (tab === 'desc') return renderDescription()
+              if (tab === 'kids') return renderKids()
               if (tab === 'decisions') return renderDecisions()
               if (tab === 'commits') return renderCommits()
               return renderComments()

@@ -17,6 +17,7 @@ import type { BoardColumn, BoardKind } from '../../../shared/board-protocol'
 import { MessageCircle, Trash2, Clock } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
+import { BoardCardChildren } from './BoardCardChildren'
 import {
   COLUMN_LABEL_KEY,
   COLUMN_EMPTY_ICON,
@@ -60,12 +61,20 @@ export function BoardColumnView({
   onConfirmColumn,
   onAdvance,
   onDiscard,
-  onCloseout
+  onCloseout,
+  childrenOf,
+  openKids,
+  onToggleKids
 }: CardActions & {
   column: BoardColumn
   cards: BoardCard[]
   /** 拖放落在列体上，只有列容器收这个回调。 */
   onDropCard: (id: string) => void
+  /** 父卡 id → 它的子卡。子卡不进列分组（B1），靠这张索引挂回父卡。 */
+  childrenOf: Map<string, BoardCard[]>
+  /** 已展开的父卡 id 集合。放在 BoardPane 里，切屏回来能保住。 */
+  openKids: Set<string>
+  onToggleKids: (parentId: string) => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const [over, setOver] = useState(false)
@@ -115,6 +124,9 @@ export function BoardColumnView({
               onAdvance={onAdvance}
               onDiscard={onDiscard}
               onCloseout={onCloseout}
+              childrenOf={childrenOf}
+              openKids={openKids}
+              onToggleKids={onToggleKids}
             />
           ))
         )}
@@ -132,9 +144,15 @@ export function BoardCardView({
   onConfirmColumn,
   onAdvance,
   onDiscard,
-  onCloseout
+  onCloseout,
+  childrenOf,
+  openKids,
+  onToggleKids
 }: CardActions & {
   card: BoardCard
+  childrenOf: Map<string, BoardCard[]>
+  openKids: Set<string>
+  onToggleKids: (parentId: string) => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const next = nextColumnOf(card.column)
@@ -200,6 +218,22 @@ export function BoardCardView({
         </div>
       )}
       <div className="bd__cardft">
+        {/* 子卡折叠区放在卡面**信息行之后、动作行之前**：
+            它属于「这张卡拆成了什么」，是阅读信息；而下面那排是「往下走」的动作（C2 的互斥链）。
+            插在动作行后面会让「推进到下一列」和子卡列表连成一片，分不清哪些按钮改列、哪些不改。 */}
+        {(() => {
+          const kids = childrenOf.get(card.id)
+          /* 没有子卡时整段**不渲染**，不留空行（B4 的「渲染前直接判断」口径）。 */
+          if (!kids || kids.length === 0) return null
+          return (
+            <BoardCardChildren
+              children={kids}
+              open={openKids.has(card.id)}
+              onToggle={() => onToggleKids(card.id)}
+              onOpenChild={onOpen}
+            />
+          )
+        })()}
         {/* 产物计数已随产物一起删掉：卡的产出物现在就是提交（在详情页里看）。 */}
         <span className="bd__meta" title={fill(t('cf.board.commentsCount'), { n: String(card.comments.length) })}>
           <MessageCircle size={12} />

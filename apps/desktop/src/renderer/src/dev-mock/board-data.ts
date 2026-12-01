@@ -695,6 +695,203 @@ export const BOARD_REQ_CARDS = [
     ].join('\n'),
     /* 23 天没换列 —— 这是「停滞」。合成一个数就看不到这个矛盾了。 */
     enteredColumnAt: NOW - D * 23
+  },
+  /* ═══════════════ 以下为本轮补量：让每一列都有足够的卡可以滚 ═══════════════
+   *
+   * 目的不是"堆数量"，而是让**列内等高 + 动作条贴底**这个改动有东西可看，
+   * 同时避免用户看到空列以为功能没做。每一列按「空态 / 正常 / 边界」三档铺：
+   * - 空态：`card_req_9` 那种一穷二白的卡，各列都放一张
+   * - 边界：超长标题、超多标签、超多评论、超长描述
+   */
+  {
+    /* 边界：无标签、无描述、无优先级 —— 卡面最矮的形态，用来对照"有标签的卡"高多少。 */
+    id: 'card_req_18',
+    seq: 18,
+    title: '看板设置里的列宽改了之后，刷新会回到默认值',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 6,
+    updatedAt: T0 - D * 6,
+    comments: [],
+    creator: BOARD_USER,
+    enteredColumnAt: NOW - D * 6
+  },
+  {
+    id: 'card_req_19',
+    seq: 19,
+    title: '卡详情里改完优先级，卡面要立刻跟着变',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 9,
+    updatedAt: T0 - H * 20,
+    comments: [partialReport(T0 - H * 20)],
+    owner: BOARD_FRONT,
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    /* 边界：标签多到卡面要折成 +N（卡面只显示 2 个）。 */
+    tags: ['实时', '状态', '列表', '同步'],
+    description: '详情页改完优先级，关掉详情回到列表，卡面上还是旧的 P 值，要刷新才变。',
+    decisions: [
+      decision('dc_19_1', T0 - H * 22, {
+        conclusion: '详情页改完不重拉列表，只就地替换那一条',
+        rejected: '整列重拉',
+        reason: '重拉会丢滚动位置，而且「刚改完卡就跳走」比「值没更新」更让人困惑',
+        scope: 'redesign/BoardPane.tsx',
+        stage: 'detail'
+      })
+    ],
+    enteredColumnAt: NOW - D * 9
+  },
+  {
+    id: 'card_req_20',
+    seq: 20,
+    title: '搜索框输入中文时能不能不打断输入法',
+    kind: 'req' as const,
+    column: 'clarified' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 12,
+    updatedAt: T0 - D * 2,
+    comments: [],
+    owner: BOARD_FRONT,
+    creator: BOARD_USER,
+    priority: 'P1' as const,
+    tags: ['搜索'],
+    description: '拼音输到一半列表就开始过滤，候选词还没选完结果已经变了，等于没法搜中文。',
+    enteredColumnAt: NOW - D * 2
+  },
+  {
+    id: 'card_req_21',
+    seq: 21,
+    title: '列头那个计数，筛完之后是显示筛后数还是全部',
+    kind: 'req' as const,
+    column: 'clarified' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 14,
+    updatedAt: T0 - H * 30,
+    comments: [fullReport('redesign/BoardPane.tsx 的 counts 与列头 badge 两处', T0 - H * 30)],
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    tags: ['计数', '筛选'],
+    description: [
+      '列头写「待澄清 5」，但筛了「我的」之后列里只剩 2 张，列头还是 5。',
+      '两个数都可能对，但你得先定一个：**筛后数**（跟列表一致）还是**全部数**（列头是稳定参照）。'
+    ].join('\n'),
+    decisions: [
+      decision('dc_21_1', T0 - H * 30, {
+        conclusion: '列头计数跟随筛选，还是始终显示全部',
+        reason: '选「跟随筛选」更直观，但列头会跟着筛选变，失去参照作用。这条还没定，留成待确认',
+        scope: 'redesign/BoardPane.tsx',
+        stage: 'semantic',
+        status: 'proposed'
+      })
+    ],
+    enteredColumnAt: NOW - D * 14
+  },
+  {
+    id: 'card_req_22',
+    seq: 22,
+    title: '拖卡换列时能不能不弹那个"确认留在这一列"',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 18,
+    updatedAt: T0 - H * 8,
+    comments: [],
+    owner: BOARD_DEVA,
+    creator: BOARD_USER,
+    priority: 'P1' as const,
+    tags: ['拖拽', '交互'],
+    description: '拖过去之后卡上多一个「确认留在这一列」按钮，不点就一直挂着。拖拽本身不就是确认了吗。',
+    decisions: [
+      decision('dc_22_1', T0 - H * 9, {
+        conclusion: '拖了就自动确认，不要二次点击',
+        rejected: '拖过去之后卡上挂一个「确认留在这一列」按钮',
+        reason: '否掉了上面这条：拖拽是移动，不是承诺；在墙上拖着玩一下不该改变需求状态',
+        scope: 'redesign/BoardColumnView.tsx',
+        stage: 'semantic',
+        status: 'superseded'
+      })
+    ],
+    enteredColumnAt: NOW - D * 18
+  },
+  {
+    id: 'card_req_23',
+    seq: 23,
+    title: '一条特别特别长的标题，用来验证在最窄的 160px 列里到底会不会把列头那个计数挤掉，以及会不会换行把整列撑高得离谱',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 20,
+    updatedAt: T0 - H * 5,
+    comments: [fullReport('redesign/board.css 的 .bd__cardtitle', T0 - H * 5)],
+    creator: BOARD_USER,
+    priority: 'P0' as const,
+    tags: ['长文本', '截断', '边界'],
+    description: [
+      '## 这张卡专门用来把列撑破',
+      '',
+      '标题 60+ 字、标签 3 个、描述带表格和代码块、评论 3 条。',
+      '在 160px 最窄列下，它应该是**截断**而不是**换行**。',
+      '',
+      '```css',
+      '.bd__cardtitle { display: -webkit-box; -webkit-line-clamp: 2; }',
+      '```'
+    ].join('\n'),
+    enteredColumnAt: NOW - D * 20
+  },
+  {
+    id: 'card_req_24',
+    seq: 24,
+    title: '结项之后那张卡去哪了',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 30,
+    updatedAt: T0 - D * 1,
+    comments: [],
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    tags: ['结项'],
+    description: '结项之后卡就从列表里消失了，想看历史结项都得去翻文件。要不要一个"已完成"视图。',
+    decisions: [
+      decision('dc_24_1', T0 - D * 2, {
+        conclusion: '本期不做已完成视图，结项即离开看板',
+        rejected: '加一个「已完成」列，让结项的卡留在板上',
+        reason: '看板是「在做的事」，做完的不该占位置；要看历史走会话与提交',
+        scope: 'redesign/BoardPane.tsx',
+        stage: 'scope'
+      })
+    ],
+    enteredColumnAt: NOW - D * 1
+  },
+  {
+    id: 'card_req_25',
+    seq: 25,
+    title: '卡面「24 天没动」这个数和停滞天数经常一样，是不是重复了',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 25,
+    updatedAt: T0 - H * 3,
+    comments: [partialReport(T0 - H * 3), partialReport(T0 - H * 40)],
+    creator: BOARD_USER,
+    priority: 'P1' as const,
+    tags: ['卡面', '信息密度'],
+    description: [
+      '两个数大多数时候一样（都是 24 天），只有"一直在写评论但没换列"时才会分叉。',
+      '那种分叉正是最该看到的，但不分叉的时候两个一样的数并排放着就是噪音。'
+    ].join('\n'),
+    enteredColumnAt: NOW - D * 25
   }
 ]
 
@@ -769,8 +966,225 @@ export const BOARD_BUG_CARDS = [
   }
 ]
 
+/**
+ * 子卡（`parentId` 链）。父子关系扁平存在同一个 `cards[]` 里，不嵌套（F2）。
+ *
+ * **覆盖面**（mock 唯一的价值就是把极端情况摆出来，别等真实内容才发现装不下）：
+ * - `card_req_7` 下 4 块：四态各一条 —— 进行中 / 已完成但已搁置 / 未开始 / 不做
+ * - `card_req_9` 下 1 块：只有一块，验「1/1 做完」与「可结项」的边界
+ * - `card_bug_24` 下 30 块：验「子卡过多，列表自己滚」，不把整列撑爆
+ * - 其中一条标题特别长（>40 字），验 160px 最窄列下的截断（B7）
+ *
+ * `shelvedAt` 非空的那条**故意保留 `state: 'done'`** —— 界面要显示
+ * 「已搁置（原：已完成）」，那个「原」是读 `state` 得来的，不是另存快照。
+ */
+export const BOARD_CHILD_CARDS = [
+  /* ── card_req_7 的四块子卡：四态齐全 ── */
+  {
+    id: 'card_req_7_c1',
+    seq: 71,
+    title: '把 fork.ts 里 48 条 reason 逐条改成「无法 + 动词」',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 4,
+    updatedAt: T0 - H * 3,
+    comments: [],
+    creator: BOARD_USER,
+    priority: 'P0' as const,
+    parentId: 'card_req_7',
+    childOrder: 1,
+    childState: 'doing' as const,
+    /* 子卡的详情也要有内容：只在卡面看到一行标题，点进去全是空态的话
+       等于没验过子卡的详情页。这四块故意做成四种详实度 ——
+       ① 全有（描述 + 决策 + 评论 + 提交）② 只有描述 ③ 全空 ④ 超长描述+超多评论（边界）。 */
+    tags: ['文案'],
+    description: [
+      '判据 `check-copy-tone.cjs` 现在把 48 条 reason 全过一遍，本轮要改的是其中 4 条：',
+      '',
+      '- [x] 抄进对照表',
+      '- [x] 标出 4 条偏离项',
+      '- [ ] 改写，保留 upstream 存量',
+      '',
+      '改写口径只有一条：**「不了 / 不出来」这类归到「无法 + 动词」**，其余不动。'
+    ].join('\n'),
+    decisions: [
+      decision('dc_c1_1', T0 - H * 6, {
+        conclusion: '「无法 + 动词」按正式度分档，不做一刀切',
+        rejected: '全部统一扩写成「无法读取该文件内容」这种长句式',
+        reason: '口语化的「不了」一律改；但「读不出来」已在半正式区间，扩写反而啰嗦',
+        scope: 'i18n/fork.ts',
+        stage: 'semantic'
+      }),
+      decision('dc_c1_2', T0 - H * 2, {
+        conclusion: '对照表放 design-system.md §五之三 下面',
+        reason: '跟着判据走：判据改到哪，对照表就在同一页，不用两处跳',
+        scope: 'design-system.md',
+        stage: 'detail',
+        status: 'proposed'
+      })
+    ],
+    enteredColumnAt: NOW - D * 4
+  },
+  {
+    id: 'card_req_7_c2',
+    seq: 72,
+    title: 'design-system.md 补「……不了」的禁用条款与可 grep 的判据',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 4,
+    updatedAt: T0 - H * 1,
+    comments: [],
+    creator: BOARD_USER,
+    parentId: 'card_req_7',
+    childOrder: 2,
+    childState: 'done' as const,
+    /* 已完成，但父卡退回方案确认时被搁置 —— 状态不覆盖，只加时间戳。 */
+    shelvedAt: T0 - H * 1,
+    /* ② 只有描述、其余全空：验「部分有内容」时页签计数只亮一个的样子。 */
+    description: '在 §五之三 下面补一条禁用条款，附上可以 grep 的判据：`/不了|不出来/`。已完成。',
+    enteredColumnAt: NOW - D * 3
+  },
+  {
+    id: 'card_req_7_c3',
+    seq: 73,
+    title: '检查上游是否也有同类句式',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 4,
+    updatedAt: T0 - D * 2,
+    comments: [],
+    creator: BOARD_USER,
+    priority: 'P1' as const,
+    parentId: 'card_req_7',
+    childOrder: 3,
+    childState: 'pending' as const,
+    /* ③ **全空**：描述、决策、提交、评论一个都没有。
+       用途：验详情页四个页签全是空态时，页签栏不显示任何计数、每个页签点进去都有一句
+       「还没有 X」。这是最容易做漏的一屏 —— 只测有数据的卡永远发现不了它。 */
+    enteredColumnAt: NOW - D * 2
+  },
+  {
+    id: 'card_req_7_c4',
+    /* **长**：这条标题故意超过 40 字，验最窄列（160px）下的单行截断。 */
+    seq: 74,
+    title:
+      '把「解析不了 / 存不进去 / 读不出来」这一类口语化表达整体替换成「无法 + 动词」并补一份对照表',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 3,
+    updatedAt: T0 - D * 3,
+    creator: BOARD_USER,
+    parentId: 'card_req_7',
+    childOrder: 4,
+    childState: 'dropped' as const,
+    /* ④ **边界**：超长描述（含代码块、表格、很长的不换行串）+ 12 条评论。
+       用途：验长正文的滚动、窄窗口下代码块横向滚动、评论分页/滚动的表现。
+       不换行串专门探「会不会把 900px 正文列撑破」。 */
+    description: [
+      '## 背景',
+      '',
+      '这一类口语化表达在二开里出现过 4 次，改一次漏一次，因为判据只查「不了的」三个字，',
+      '漏掉了「存不进去」「读不出来」这类变体。这次要一次性收口。',
+      '',
+      '## 对照表',
+      '',
+      '| 原写法 | 改成 | 为什么 |',
+      '| --- | --- | --- |',
+      '| 解析不了 | 无法解析 | 「不了」是口语，正式度不够 |',
+      '| 存不进去 | 无法保存 | 同上，且「进去」带方向，界面不需要 |',
+      '| 读不出来 | 无法读取 | 已在半正式区间，不扩写 |',
+      '',
+      '## 判据',
+      '',
+      '```bash',
+      'node .deva/qa/check-copy-tone.cjs',
+      '# 期望：无「…不了 / 不出来」  PASS',
+      '```',
+      '',
+      '## 一条故意很长的行（验横向滚动，不换行）',
+      '',
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_abcdefghijklmnopqrstuvwxyz_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_abcdefghijklmnopqrstuvwxyz',
+      '',
+      '## 任务',
+      '',
+      '- [x] 抄表',
+      '- [x] 跑判据',
+      '- [x] 改写',
+      '- [ ] 复查',
+      '- [ ] 合并'
+    ].join('\n'),
+    comments: Array.from({ length: 12 }, (_, i) =>
+      i % 3 === 0
+        ? fullReport('i18n/fork.ts', T0 - H * (i + 2))
+        : partialReport(T0 - H * (i + 12))
+    ),
+    enteredColumnAt: NOW - D * 3
+  },
+  /* ── card_req_9 一块：验「1/1 做完，可结项」 ── */
+  {
+    id: 'card_req_9_c1',
+    seq: 91,
+    title: '把四列列名从代码里取，不在界面重抄一遍',
+    kind: 'req' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 2,
+    updatedAt: T0 - H * 6,
+    comments: [],
+    creator: BOARD_USER,
+    parentId: 'card_req_9',
+    childOrder: 1,
+    childState: 'done' as const,
+    description: [
+      '四列的列名原来在 `BoardPane` 里手抄了一份，`fork.ts` 改了一处这里没跟上，',
+      '界面出现过一次「实现中 / 实现」两种叫法。改成从 `COLUMN_LABEL_KEY` 取。'
+    ].join('\n'),
+    decisions: [
+      decision('dc_9c1_1', T0 - H * 8, {
+        conclusion: '列名只认 i18n 一处，代码里不许再出现字面量',
+        rejected: '在 BoardPane 里手抄一份，改的时候两处一起改',
+        reason: '已经漏过一次：fork.ts 改了，BoardPane 没跟，界面出现「实现中 / 实现」两种叫法',
+        scope: 'redesign/BoardPane.tsx',
+        stage: 'scope'
+      })
+    ],
+    enteredColumnAt: NOW - D * 2
+  },
+  /* ── card_bug_24 的 30 块：验「列表自己滚」 ── */
+  ...Array.from({ length: 30 }, (_, i) => ({
+    id: `card_bug_24_c${i + 1}`,
+    seq: 2400 + i,
+    title: `第 ${i + 1} 块：工作区目录里的某个边界情况要单独写一条提示`,
+    kind: 'bug' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 1,
+    updatedAt: T0 - H * (i + 1),
+    comments: [],
+    creator: BOARD_USER,
+    parentId: 'card_bug_24',
+    childOrder: i + 1,
+    /* 前 3 块已完成，其余未开始 —— 折叠条要显示「3/30」。
+       第 2 块故意加搁置标记（done + shelvedAt）：这样「3/30 做完 · 1 已搁置」
+       三个数能同时出现在一条折叠条上，验「分开报数」真的分开。 */
+    childState: (i < 3 ? 'done' : 'pending') as 'done' | 'pending',
+    ...(i === 1 ? { shelvedAt: T0 - H * 2 } : {}),
+    enteredColumnAt: NOW - D * 1
+  }))
+]
+
 /** 两张板的全部卡（mock 的「数据库」）。 */
-export const BOARD_CARDS = [...BOARD_REQ_CARDS, ...BOARD_BUG_CARDS]
+export const BOARD_CARDS = [...BOARD_REQ_CARDS, ...BOARD_BUG_CARDS, ...BOARD_CHILD_CARDS]
 
 /**
  * 看板设置（结项等）——预览态先给形状，界面上对应的入口本期不做全。

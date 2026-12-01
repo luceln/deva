@@ -149,7 +149,7 @@ export function BoardCommentThread({
    */
   async function resolveAnchored(commentId: string, resolved: boolean): Promise<void> {
     const node = document.querySelector<HTMLElement>(`[data-cid="${commentId}"]`)
-    const scroller = node?.closest<HTMLElement>('.bd__tabbody')
+    const scroller = node?.closest<HTMLElement>('.bd__dtabs')
     const beforeTop = node && scroller ? node.getBoundingClientRect().top - scroller.getBoundingClientRect().top : null
     await onResolve(commentId, resolved)
     if (beforeTop === null || !scroller) return

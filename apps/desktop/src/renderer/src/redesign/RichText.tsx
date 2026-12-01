@@ -61,6 +61,8 @@ import { ListNode, ListItemNode } from '@lexical/list'
 import { LinkNode } from '@lexical/link'
 import { $createParagraphNode, $getRoot, type EditorState } from 'lexical'
 import { useI18n } from '../i18n/i18n'
+import { $createImageNode, $isImageNode, ImageNode } from './ImageNode'
+import type { UploadError } from './media-upload'
 import {
   ToolbarBridge,
   ToolbarButtons,
@@ -99,6 +101,48 @@ const MD_TRANSFORMERS = ((): Transformer[] => {
   return out
 })()
 
+/** Markdown 图片语法 ↔ `ImageNode` 的转换器。照官方 Playground 的 `IMAGE` 写。
+ *
+ * **为什么是 `text-match` 而不是 element**：图片在 Markdown 里就是 `![alt](url)` 这种
+ * 行内记号（不是块级围栏），`text-match` 才是为「敲到某个触发字符就把这段文本换成节点」
+ * 设计的。`trigger: ')'` 让用户手打 `![x](url)` 也能当场变成图。
+ *
+ * **`dependencies: [ImageNode]` 不能省**：反序列化时 Lexical 靠它知道这个转换器
+ * 依赖哪些节点类型；漏了会在 `importJSON` 报「未知节点」。
+ *
+ * **正则在 0.52 上的写法**：`regExp` 锚在末尾 `$`（配合 `trigger` 判定「刚打完」），
+ * `importRegExp` 不锚定（导入整段 Markdown 时从头扫）。url 部分允许 `https?` / `blob:` /
+ * `data:image`——与 `ImageNode.importDOM` 的放行口径保持**同一套**，三处不要各写一份。
+ */
+const IMAGE: Transformer = {
+  type: 'text-match',
+  dependencies: [ImageNode],
+  export: (node) => {
+    if (!$isImageNode(node)) return null
+    return `![${node.getAltText()}](${node.getSrc()})`
+  },
+  /* 导入用**不锚定**的正则：`importTextMatchTransformer` 拿 `match.index + match[0].length`
+     自己把 TextNode 切成「前段 / 命中段 / 后段」，`replace` 只负责把**命中段**换掉。
+     所以这里既不要 `^` 也不要 `$`，更不要自己拼前后文字——那会把库已经切好的部分再切一次。
+     （上一版我写了 `^([\s\S]*?)…([\s\S]*)$` 想吃掉整段，属于多余，已改回官方形状。） */
+  importRegExp: /!\[([^\]]*)\]\(([^()\s]+)\)/,
+  /* 输入时锚定末尾：用户手打 `![alt](url)` 敲到 `)` 那一刻才触发。 */
+  regExp: /!\[([^\]]*)\]\(([^()\s]+)\)$/,
+  replace: (textNode, match) => {
+    const src = match[2]
+    if (!/^(https?:|blob:|data:image\/)/i.test(src)) {
+      /* 不认识的协议：保持原文本，不当图片处理（正文可能来自剪贴板的任意网页）。 */
+      return
+    }
+    textNode.replace($createImageNode({ src, altText: match[1] ?? '' }))
+  },
+  trigger: ')'
+}
+
+/** 最终使用的转换器表。`IMAGE` 插在**最前面**：`![a](b)` 里的 `[a](b)` 与 LINK 的
+ *  链接语法高度相似，排后面会让链接转换器先吃掉前半截、图片退化成「感叹号 + 链接」。 */
+const MD_TRANSFORMERS_WITH_IMAGE: Transformer[] = [IMAGE, ...MD_TRANSFORMERS]
+
 /** 编辑器节点表。把所有会用到的节点类型都登记进来，否则反序列化时会报「未知节点」。
  *  `ListNode` + `ListItemNode` 同时承担普通列表与任务列表（`listType === 'check'`）。 */
 export const RICH_NODES = [
@@ -108,7 +152,8 @@ export const RICH_NODES = [
   CodeHighlightNode,
   ListNode,
   ListItemNode,
-  LinkNode
+  LinkNode,
+  ImageNode
 ]
 
 /** 「还没同步过」的哨兵值。用 Symbol 而不是 `undefined`：`resetKey` 本身可能是 undefined。 */
@@ -125,8 +170,8 @@ export type RichTextProps = {
   onSubmit?: () => void
   /** `Esc`：保存并退出编辑态。 */
   onEscape?: () => void
-  /** 图片插入失败（读不出来 / 不是图片）时回调，用来弹提示。**成功不回调**：图已进正文。 */
-  onImageError?: () => void
+  /** 图片插入失败（类型不对 / 太大 / 上传失败）时回调，用来弹提示。**成功不回调**：图已进正文。 */
+  onImageError?: (error: UploadError) => void
   placeholder?: string
   /** 外部值发生变化（例如换了一张卡）时用它重置编辑器内容。 */
   resetKey?: string
@@ -170,7 +215,11 @@ function ValueSync({ value, resetKey }: { value: string; resetKey?: string }): n
     editor.update(() => {
       const root = $getRoot()
       root.clear()
-      $convertFromMarkdownString(value, MD_TRANSFORMERS)
+      /* `shouldPreserveNewLines: true` 是第 4 参（`node` 之后）。
+         不传时连续空行会在导入阶段被 `normalizeMarkdown` 塌掉——用户连按两次回车的空行
+         存下去再打开就没了。**这个参数必须与下面两处序列化同开**：只开一半会造成
+         「存进去多一个空行、打开又少一个」的往复抖动。 */
+      $convertFromMarkdownString(value, MD_TRANSFORMERS_WITH_IMAGE, undefined, true)
       /* 空内容时补一个空段落，否则落点无处可放、占位符也不显示。 */
       if (root.getChildrenSize() === 0) root.append($createParagraphNode())
     })
@@ -194,7 +243,7 @@ function EventBridge({
   onSubmit?: () => void
   /** `Esc`：保存并退出编辑态。**不传就不拦**（Esc 交回 Lexical，用于「把焦点从勾选框收回正文」）。 */
   onEscape?: () => void
-  onImageError?: () => void
+  onImageError?: (error: UploadError) => void
   autoFocus?: boolean
 }): null {
   const [editor] = useLexicalComposerContext()
@@ -230,7 +279,7 @@ function EventBridge({
       }
       if (!latest) return
       latest.read(() => {
-        onChange($convertToMarkdownString(MD_TRANSFORMERS))
+        onChange($convertToMarkdownString(MD_TRANSFORMERS_WITH_IMAGE, undefined, true))
       })
     }
     const unreg = editor.registerUpdateListener(({ editorState }: { editorState: EditorState }) => {
@@ -240,7 +289,7 @@ function EventBridge({
         timer = null
         if (!latest) return
         latest.read(() => {
-          onChange($convertToMarkdownString(MD_TRANSFORMERS))
+          onChange($convertToMarkdownString(MD_TRANSFORMERS_WITH_IMAGE, undefined, true))
         })
       }, 0)
     })
@@ -271,7 +320,10 @@ function EventBridge({
             const img = Array.from(files).find((f) => f.type.startsWith('image/'))
             if (!img) return false
             e.preventDefault()
-            insertImageAtSelection(editor, img, onImageError)
+            /* 上传是 async（现在本地 blob、将来是网络请求），失败回调带错误码，
+               由上层翻成文案。这里不 `await`——命令处理器必须同步返回 boolean，
+               异步结果通过 `onImageError` 出去。 */
+            void insertImageAtSelection(editor, img, onImageError)
             return true
           },
           COMMAND_PRIORITY_LOW
@@ -352,7 +404,7 @@ export function RichText({
     format: (f: 'bold' | 'italic' | 'underline' | 'strikethrough' | 'code') => void
     block: (k: BlockKind) => void
     link: () => void
-    image: (file: File, onError: () => void) => void
+    image: (file: File, onError: (error: UploadError) => void) => void
   } | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
 
