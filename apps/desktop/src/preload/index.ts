@@ -51,6 +51,10 @@ import type {
   BoardCommitRef,
   BoardDecision,
   BoardDecisionInput,
+  BoardProject,
+  BoardProjectCreate,
+  BoardProjectDeleteCards,
+  BoardProjectUpdate,
   BoardQueueState,
   BoardSettings,
   BoardWriteResult
@@ -1355,11 +1359,65 @@ const api = {
      * 界面 5 秒轮询一次即可（判「卡住」的粒度是 30 秒窗口）。
      */
     queueState: (): Promise<BoardQueueState> => ipcRenderer.invoke('taskboard:queue-state'),
+    /*
+     * ── 项目（多项目）──
+     *
+     * 项目是**互斥单值归属**（不是标签）：一张卡只属于一个项目，`seq` 也按项目独立。
+     * 删项目必须显式指定卡的归宿（`cards: 'archive' | 'move'`），没有「连带删卡」这个选项——
+     * 见 `shared/board-protocol.ts` 的 `BoardProjectDeleteCards`。
+     */
+    listProjects: (includeArchived = false): Promise<BoardProject[]> =>
+      ipcRenderer.invoke('taskboard:projects', includeArchived),
+    getProject: (id: string): Promise<BoardProject | null> =>
+      ipcRenderer.invoke('taskboard:project-get', id),
+    createProject: (input: BoardProjectCreate): Promise<BoardWriteResult<BoardProject>> =>
+      ipcRenderer.invoke('taskboard:project-create', input),
+    updateProject: (id: string, patch: BoardProjectUpdate): Promise<BoardWriteResult<BoardProject>> =>
+      ipcRenderer.invoke('taskboard:project-update', id, patch),
+    archiveProject: (id: string): Promise<BoardWriteResult<BoardProject>> =>
+      ipcRenderer.invoke('taskboard:project-archive', id),
+    unarchiveProject: (id: string): Promise<BoardWriteResult<BoardProject>> =>
+      ipcRenderer.invoke('taskboard:project-unarchive', id),
+    /**
+     * 删项目。项目下还有卡时**必须**显式给 `cards`，否则拒绝并说明——
+     * 删项目不该顺手抹掉用户的需求与留痕。
+     *
+     * 返回里的 `moved` 是迁卡明细（旧号 → 新号）：迁过去的卡会在目标项目里**重新编号**，
+     * 因为 `seq` 的作用域是项目。界面要把这个变化告诉用户。
+     */
+    deleteProject: (
+      id: string,
+      cards?: BoardProjectDeleteCards
+    ): Promise<BoardWriteResult<null> & { moved?: Array<{ id: string; from: number; to: number }> }> =>
+      ipcRenderer.invoke('taskboard:project-delete', id, cards),
     setSettings: (patch: Partial<BoardSettings>): Promise<BoardWriteResult<BoardSettings>> =>
       ipcRenderer.invoke('taskboard:set-settings', patch),
-    /** 订阅 taskboard:changed（带全量未结项卡）。 */
-    onChanged: (cb: (cards: BoardCard[]) => void): (() => void) => {
-      const listener = (_e: unknown, cards: BoardCard[]): void => cb(cards)
+    /**
+     * 订阅 taskboard:changed。
+     *
+     * 回调**第一个参数是全量未结项卡**（老签名，保持不动）；**第二个参数是全量项目**
+     * （含已归档），新增。老消费点只看第一个参数，不受影响。
+     *
+     * 为什么加参数而不是换成一个对象：`BoardPane.tsx` / `BoardClaimBar.tsx` 把第一参数
+     * 直接当数组用（`setCards(list)`），换成对象会当场炸（`list.filter is not a function`）。
+     * 渲染层不归本模块改，所以选「加一个可选参数」这条兼容路。
+     */
+    onChanged: (cb: (cards: BoardCard[], projects: BoardProject[]) => void): (() => void) => {
+      const listener = (_e: unknown, cards: BoardCard[], projects: BoardProject[]): void =>
+        cb(cards, projects)
+      ipcRenderer.on('taskboard:changed', listener)
+      return () => ipcRenderer.removeListener('taskboard:changed', listener)
+    },
+    /**
+     * 只关心项目变更时用这个（内部仍是同一个广播，只是把入参收窄到 projects）。
+     *
+     * 为什么不单独开一个 `taskboard:projects-changed` 通道：项目和卡本来就该一起变
+     * （删项目 → 它下面的卡也得重算），分两条通道会引入「projects 到了但 cards 还是旧的」的
+     * 时序缝隙。同一份广播、两个消费口味，比为它再造一条通道干净。
+     */
+    onProjectsChanged: (cb: (projects: BoardProject[]) => void): (() => void) => {
+      const listener = (_e: unknown, _cards: BoardCard[], projects: BoardProject[]): void =>
+        cb(projects)
       ipcRenderer.on('taskboard:changed', listener)
       return () => ipcRenderer.removeListener('taskboard:changed', listener)
     }

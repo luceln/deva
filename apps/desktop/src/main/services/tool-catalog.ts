@@ -90,6 +90,11 @@ const CATALOG: Record<string, ToolTraits> = {
    * **`subagent` 不设 false**：子智能体读看板是有用的（干活前查决策）；写也走同一套黑名单。
    */
   board_list: { category: 'read', parallel: true, member: false },
+  /**
+   * 列项目。**必须是 read + parallel**：多项目下几乎所有 board_* 工具都要先知道项目 id，
+   * 模型会连续调它来确认，不能因为「写工具串行」被拖慢。
+   */
+  board_projects: { category: 'read', parallel: true, member: false },
   board_get: { category: 'read', parallel: true, member: false },
   board_search: { category: 'read', parallel: true, member: false },
   // 改代码前查决策：这条最该并发（一次查多个模块）。

@@ -51,6 +51,52 @@ export const BOARD_COLUMN_ORDER: readonly BoardColumn[] = [
 /** 一张板上的卡属于哪个板（`kind` 的合法值，主进程校验用）。 */
 export const BOARD_KINDS: readonly BoardKind[] = ['req', 'bug'] as const
 
+/* ═══════════════════════ 项目（多项目） ═══════════════════════
+ *
+ * 项目是**互斥单值归属**（不是标签）：一张卡只属于一个项目，`seq` 也按项目独立。
+ *
+ * ⚠️ **本轮只补类型，主进程的读写还没接。** preload 已经声明了全套通道
+ * （`taskboard:projects` 等），渲染层也已经在用，但 `main/services/board.ts`
+ * 里没有对应实现 —— 所以这些接口现在点了会失败。补实现是下一步的事，
+ * 类型先落下来是为了让渲染层能编过（那 9 条 TS 报错就是缺这几个类型）。
+ */
+
+/** 一个项目。`root` 是工作目录，`null` 表示还没指定。 */
+export interface BoardProject {
+  id: string
+  name: string
+  root: string | null
+  createdAt: number
+  /** 归档时间。非空＝已归档（列表默认不显示，可显式要求包含）。 */
+  archivedAt?: number
+}
+
+/** 新建项目。 */
+export interface BoardProjectCreate {
+  name: string
+  root?: string | null
+}
+
+/** 改项目。只允许改这两项 —— `id` / `createdAt` 不可变。 */
+export interface BoardProjectUpdate {
+  name?: string
+  root?: string | null
+}
+
+/**
+ * 删项目时，项目下那些卡怎么办。**必须显式指定**，没有默认值：
+ * 删项目不该顺手抹掉用户的需求与留痕（见 preload 的 deleteProject 注释）。
+ *
+ * 形状照调用方（`BoardProjectManage.remove`）：`cards` 是动作名，迁卡时
+ * 目标项目在 `moveTo`。只在**项目下还有卡**时才必填，空项目可以不传整个参数。
+ */
+export interface BoardProjectDeleteCards {
+  /** `archive` 一起归档 / `move` 迁到另一个项目（此时 `moveTo` 必填）。 */
+  cards: 'archive' | 'move'
+  /** 迁往哪个项目。`cards: 'move'` 时必填。 */
+  moveTo?: string
+}
+
 /**
  * 优先级。三档，**不含 P3**：这张板只收「已经决定要做」的事，没有「有空再说」。
  *
@@ -438,6 +484,16 @@ export interface BoardCard {
   title: string
   kind: BoardKind
   column: BoardColumn
+  /**
+   * 所属项目（**可选**，旧数据没有这个字段）。
+   *
+   * 为什么必须有它：这是协议字段，只有这样 `normalizeCard` 才认它、`persist` 才写回去。
+   * 早先只在磁盘上写了 `projectId`、协议里没声明，后果是每次读取都被白名单丢掉并打一行
+   * 「有 1 个未识别的字段将被丢弃：projectId」，**那张卡的项目归属每读一次就少一次**。
+   *
+   * 缺省（`undefined`）视为 `DEFAULT_PROJECT_ID`（见 `board.ts`）：多项目之前建的卡都属于它。
+   */
+  projectId?: string
   /** 草稿卡：半透明、还没被确认为真卡。 */
   draft: boolean
   /** 手工拖过列、尚未确认 —— 界面显示「修正·未确认」。 */
@@ -498,6 +554,54 @@ export interface BoardCard {
   sessionId?: string
   /** 来源会话标题。跳转前要显示名字，否则只有一个 id 用户读不懂。 */
   sessionTitle?: string
+
+  /* ═══════════════════ 子卡（parentId 链） ═══════════════════
+   *
+   * 一张卡可以被拆成若干「子卡」。子卡是**完整卡**（有自己的描述/评论/决策/提交/状态），
+   * 不是父卡上的一个字段。父子关系靠 `parentId` 表达，`cards[]` 仍然**扁平**（不许嵌套，
+   * 见 `main/services/board.ts` 的 F2 约束）。
+   *
+   * ⚠️ 主进程 `normalizeCard` 是白名单式重建：**这里加字段，必须同一次改动里**把它加进
+   * `BOARD_CARD_KNOWN_KEYS` 并在 `normalizeCard` 的 return 里真的输出，否则读进来就没了，
+   * 而 `persist()` 会把结果写回磁盘 —— 静默且不可逆（A1 / A2）。
+   *
+   * 本轮只做前端骨架，字段先落协议与 mock，主进程的读写接线是下一步。
+   */
+
+  /**
+   * 父卡 id。空 / 缺省 ＝ 这是一张父卡（或一张独立的普通卡）。
+   *
+   * ⚠️ **只有一层**：子卡自己不许再有子卡。判据在写入侧拦（`parentId` 指向的卡自己
+   * 必须 `parentId` 为空），不只在界面上藏入口。
+   */
+  parentId?: string
+  /**
+   * 排序用的局部序号（见上）。
+   */
+  childOrder?: number
+  /**
+   * 子卡自己的状态。**只有子卡（`parentId` 非空）有这个字段**，父卡不读它。
+   *
+   * 四态：`pending` 未开始 / `doing` 进行中 / `done` 已完成 / `dropped` 已废弃（不做）。
+   * `done` 与 `dropped` 都算「结算完成」；搁置中的不算（见 `BoardCardChildren.isChildSettled`）。
+   *
+   * 与 `column` 是**两件事**：`column` 是父卡在看板上的位置（四列），
+   * 而子卡不占列 —— 它只存在于父卡的展开态里。所以子卡的进度用这个字段表达，
+   * 不要试图把它塞进 `column`（那会让子卡散到各列，见 A1 的 B1 登记）。
+   */
+  childState?: 'pending' | 'doing' | 'done' | 'dropped'
+  /**
+   * 搁置时刻（epoch ms）。**非空＝已搁置，此时不可改状态**。
+   *
+   * ⚠️ **不覆盖 `state`**：搁置只是加这个时间戳，解冻只清它。
+   * 理由（用户当场指出）：「子卡的上一个状态要记住，不然之前是已完成、变成搁置的话，
+   * 后续还保留这张卡怎么还原状态」。
+   * 所以界面显示「已搁置（原：已完成）」，那个「原」是**读 `state` 得到的**，不是另存快照。
+   *
+   * 代价：判断「能不能改」不能只看 `state`，必须同时看这个标记是否为空。
+   * 这类联合判断集中在一处（写入侧一个闸门），不要散到各处。
+   */
+  shelvedAt?: number
   /**
    * 认领这张卡的会话。**多个会话可以认领**；按 `lastActiveAt` 降序，最近活跃的那个收评论。
    *
@@ -552,6 +656,17 @@ export interface BoardFile {
   version: 1
   cards: BoardCard[]
   /**
+   * 项目清单（**可选**，向后兼容没有这个字段的旧文件）。
+   *
+   * 为什么也落盘：项目是卡的归属容器，用户的改名 / 换色 / 归档都要跨重启保留，
+   * 它跟卡一样是用户数据，不是设置。
+   *
+   * **旧文件缺这个字段时**：`ensureLoaded` 会按「文件里那些卡用到的 projectId」推出
+   * 一份最小项目清单（名字就用 id），而不是塞一个凭空造出来的「默认项目」——
+   * 凭空造会让用户看到一块自己没建过的项目，分不清哪来的。
+   */
+  projects?: BoardProject[]
+  /**
    * 已发放过的最大序号（**可选**，向后兼容没有这个字段的旧文件）。
    *
    * 为什么需要它：`seq` 会进入产物文件名（`docs/req/0007-失败文案.md`），所以「删卡后不复用序号」
@@ -577,6 +692,13 @@ export interface BoardCardCreate {
   column?: BoardColumn
   /** 缺省 `true`：手工新建的卡先当草稿，确认后才成真卡。 */
   draft?: boolean
+  /**
+   * 归属项目。缺省落到 `default`。
+   *
+   * ⚠️ 字段在这里、**主进程的 `createCard` 还没读它**（多项目是未完成的工作）。
+   * 先补字段是为了让 `createCardInProject` 能编过；读它要与项目功能一起落地。
+   */
+  projectId?: string
   creator: BoardActor
   owner?: BoardActor
   /** 新建时即可带产物索引（少见：通常是先建卡后挂产物）。 */

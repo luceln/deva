@@ -344,6 +344,31 @@ function createMockApi(): Record<string, unknown> {
     board: {
       list: () => delay(boardCards.filter((c) => !c.closedAt).map((c) => ({ ...c }))),
       get: (id: string) => Promise.resolve(cardById(id) ?? null),
+      /* ── 项目（多项目）──
+       * ⚠️ **必须显式实现，不能靠 Proxy 兜底。**
+       * 兜底返回 `Promise.resolve(null)`：对 `listProjects` 就是「零项目」→ 选择器
+       * 拿不到名字，只能显示当前 id（实测界面上就是那个 `default`）；
+       * 对 `onProjectsChanged` 更糟 —— 调用方 `return` 它的结果当 effect 清理函数，
+       * React 卸载时调 `null()`，报 `destroy is not a function`，`BoardPane` 整块白屏。
+       * 这两处正好是 `bridge.ts` 文件头第 15 行说的「首屏方法必须给真实形状」。
+       *
+       * 预览态只给一个项目：多项目的增删在预览里不值得做（主进程那侧才是真实现），
+       * 但选择器要有一个像样的名字，排版才看得出对不对。 */
+      listProjects: () =>
+        delay([{ id: 'default', name: '默认项目', root: null, createdAt: Date.now() }]),
+      getProject: (id: string) =>
+        Promise.resolve(
+          id === 'default' ? { id: 'default', name: '默认项目', root: null, createdAt: Date.now() } : null
+        ),
+      createProject: (input: { name?: string }) =>
+        Promise.resolve({ ok: true, card: { id: 'mock-proj', name: String(input?.name ?? ''), root: null, createdAt: Date.now() } }),
+      updateProject: (id: string, patch: { name?: string }) =>
+        Promise.resolve({ ok: true, card: { id, name: String(patch?.name ?? ''), root: null, createdAt: Date.now() } }),
+      archiveProject: () => Promise.resolve({ ok: true, card: null }),
+      unarchiveProject: () => Promise.resolve({ ok: true, card: null }),
+      deleteProject: () => Promise.resolve({ ok: true, card: null }),
+      /** 订阅类**一律 `noopSub`**：返回值必须是函数（见文件头第 15 行）。 */
+      onProjectsChanged: noopSub,
       create: (input: Record<string, unknown>) => {
         lastSeq += 1
         const seq = lastSeq
