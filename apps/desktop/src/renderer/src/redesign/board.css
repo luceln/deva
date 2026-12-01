@@ -7,76 +7,62 @@
  * 面板底色）与 .bd（本面自己的排布），所以下面多数规则是给 .bd 内部结构用的。
  */
 
-/* ---------------------------- 顶部：标题 / 需求-Bug 分段 / 新建 ---------------------------- */
-.bd__top {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  /* 顶栏高度跟 .cf-conv__head 一致（产品里各处头部同高），避免切换 tab 时内容整体上下跳。 */
-  min-height: 44px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  /* 横向不被压缩：flex 子项默认可收缩，窗口一窄标题和分段就挤成一条。
-     上一版原型实测过「419px 被压成 195px」这个 bug，根因就是没写 flex: none。 */
-  flex: none;
-}
-.bd__title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fg);
-  flex: none;
-}
-/* .cf-seg 自带 margin-left: auto（设计成跟在设置行尾部），这里要它跟在标题后面、把新建按钮推到右边，
-   所以压掉那个 auto，改由 .bd__new 吃 auto。 */
+/* ---------------------------- 顶部：搜索 / 项目+分段 / 筛选 ---------------------------- */
+/* 这里的 `.bd__top`（原「看板」标题 + 需求/Bug 分段）与 `.bd__title` 已删除：
+   左栏本来就在看板 tab 下，标题是重复信息；分段已并入 `.bd__row` 与项目选择同排
+   （用户要求「那个看板文字去掉」）。 */
+
+/* .cf-seg 自带 margin-left: auto（设计成跟在设置行尾部），
+   在 `.bd__row` 里正好要它把分段推到右边。 */
 .bd__seg {
-  margin-left: 0;
-  flex: none;
-}
-.bd__new {
   margin-left: auto;
   flex: none;
 }
 
-/* ---------------------------- 左侧：顶栏 + 筛选栏 ---------------------------- */
-/* 筛选栏与顶栏都在第 2 列，宽度由 grid 的 --cf-side 给，这里只负责纵向排布。 */
+/* 行2：搜索 + 新建图标按钮。**照产品 `.cf-rail__top` 的排法**：
+   搜索框 `flex: 1`（高 32）+ 右侧 32×32 方形图标按钮，两者同一行、同高、带 gap。
+   类名是 `cf-rail__top bd__tools`，直接用产品的内距，`.bd__tools` 只保留 `flex: none`。
+   原来这里有自己的 `padding: 0 12px 8px`，与 `.cf-rail__top` 的 `var(--space-3)`
+   互相覆盖、胜负取决于加载顺序。 */
+.bd__tools {
+  flex: none;
+}
+/* 「新建卡」：**正方形图标按钮，与搜索框同排**（原先是 `.btn--sm` 独占一行右对齐，
+   左边 224px 全空——用户点名这是左栏最刺眼的一处）。
+   尺寸直接取产品 `.cf-rail__addbtn` 的 32×32，不另造。 */
+.btn.bd__new {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  /* 同 `.bd__search`：顶行是拖拽区，按钮要能点。 */
+  -webkit-app-region: no-drag;
+}
+
+/* ---------------------------- 左侧：项目栏 + 标题 + 工具行 + 筛选 ---------------------------- */
+/* 四块都在第 2 列，宽度由 grid 的 --cf-side 给，这里只负责纵向排布。 */
 .bd__left {
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
 }
-.bd__top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  flex: none;
-  padding: 10px 8px;
-  border-bottom: 1px solid var(--border);
-}
-/*
- * **有系统按钮带时，看板左栏顶栏下挪 40px。**
+
+/* 行4：筛选。搜索已上移到 `.bd__tools`，这里只剩三个可叠加的维度。
  *
- * 严格说它横向不撞：实测算过，`.bd__top` 在 `x 56~355`，按钮带从 `x W-138` 起，
- * 1280 宽窗口下横向 overlap = **-872**，一点不挨着。但用户看的是视觉：
- * 顶栏与 `— □ ✕` 处在同一条水平带上（都在 `y 0~40`），标题像是和按钮挤在一起。
- * 用户原话是「整体下挪，让开系统按钮那条带」——要的是整屏顶部让开，
- * 不是只让「会被压住」的元素避开。所以这里跟着右列一起落到 y=40，两栏齐平。
- *
- * 只加在**有 overlay 按钮带**时（`.has-overlay-buttons`，Windows / Linux）；
- * macOS 红绿灯在左上角、不带这个类，左栏顶栏回到原本的 `padding: 10px 8px`。
- */
-.has-overlay-buttons .bd__top {
-  padding-top: calc(10px + 40px);
-}
-/* 筛选栏列表：搜索 + 停滞 + 缺失 + 草稿，纵向排、可滚。 */
+ * **不再 `flex: 1`**。原来它吃满剩余高度（实测 h668，内容只到 y351），
+ * 下方拖出 470px 空白——看着像「下面的东西没画出来」。左栏本来就没有列表，
+ * 撑满没有任何收益；改成按内容高度收住（`flex: none`）。
+ * 保留 `overflow-y: auto`：窄窗 + 将来再加筛选项时仍可滚，不至于被裁掉。 */
 .bd__filters {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: none;
   min-height: 0;
-  flex: 1;
-  padding: 8px;
+  padding: 0 12px 12px;
   overflow-y: auto;
 }
 /* 搜索框：图标 + 输入框。图标绝对定位在框内左侧，输入框靠左内边距让位。 */
@@ -84,6 +70,12 @@
   position: relative;
   display: flex;
   align-items: center;
+  flex: 1;
+  min-width: 0;
+  /* 顶行容器 `.cf-rail__top` 是窗口拖拽区（`-webkit-app-region: drag`），
+     输入框不排除的话整块变成拖拽区、点不进去也选不了字。
+     与 `.cf-navbtn` / `.cf-search` 的处理一致。 */
+  -webkit-app-region: no-drag;
 }
 .bd__search svg {
   position: absolute;
@@ -94,8 +86,9 @@
 .bd__search .cf-input {
   width: 100%;
   padding-left: 26px;
-  /* 侧栏里的输入框不要 height:34px 那么高，与筛选条同一档次。 */
-  height: 30px;
+  /* 与产品 `.cf-search` 同高（32px）：左栏里搜索框是最主要的一条输入，
+     原来 30px 是为了迁就 25px 的项目触发器，现在触发器已归到 32px 档。 */
+  height: 32px;
   font-size: 12px;
 }
 /* 一组筛选：小标题 + 分段控件。 */
@@ -144,35 +137,8 @@
   font-size: 12px;
   white-space: nowrap;
 }
-.bd__filter {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 7px 10px;
-  border: none;
-  background: transparent;
-  border-radius: var(--radius-sm);
-  color: var(--fg-muted);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-.bd__filter > span:first-child {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.bd__filter:hover {
-  background: var(--bg-hover);
-  color: var(--fg);
-}
-.bd__filter.is-on {
-  background: var(--accent-tint);
-  color: var(--accent);
-  font-weight: 600;
-}
+/* 草稿原来是这里的 `.bd__filter` 条状按钮，已改成与上下两组同构的「小标题 + 分段」，
+   所以这组规则（.bd__filter / :hover / .is-on）一并删除，不留死样式。 */
 
 /* 四列横排：窗口窄到放不下时**横向滚动**，不换行、不压缩列宽（换行会让「列」这个概念垮掉）。 */
 .bd__cols {
@@ -189,14 +155,86 @@
   min-width: 0;
   min-height: 0;
 }
+/*
+ * **只有看板右列需要给右上角的系统按钮（min/max/close）让出 40px。**
+ *
+ * 依据是几何实测，不是观感：右列横向 `x 356~1536`（窗口 1536 宽时），
+ * 而按钮带在 `x W-138~W`（≈ `x 1398~1536`）、`y 0~40`——**横向真重叠**，
+ * 最右那一列的列头会被按钮压住。
+ *
+ * 相比之下左栏（搜索 / 项目选择器 / 标题 / 筛选）横向在 `x 56~355`，
+ * 离按钮带 1000px 以上，完全挨不着，所以**左栏一律不让**——这一点 `0170ea3` 曾弄错：
+ * 它给 `.cf-conv` 和 `.cf-rail__top` 加了全局 40px，把定时任务 / 手机 / 设置 / 角色
+ * 各屏头顶都垫高 40px（叠加各屏自己的 40px 拖拽条后形成 80px 空白带），
+ * 同时把看板左栏顶到 y=92、比右列列头低近 40px。用户要求撤回，见
+ * `redesign.css` 里那两处撤销注释。
+ *
+ * 现在只给 `.bd__main` 这**一个**容器加，其它整页屏完全没有 `.bd__main`，
+ * 所以这条规则不论怎么写都漏不到别处去。
+ *
+ * ### 那 40px 同时当拖拽区
+ *
+ * `.bd__main` 是 `flex-direction: column`，`padding-top` 不参与内部伸缩计算
+ * （不像给首块加 `margin-top` 会挤压滚动主体）。但 padding 区默认不可拖窗口，
+ * 于是把 `<DragBar/>` 绝对定位进这块 padding（`top: 0; height: 40px`）：
+ * 40px 既是让位留白、又是窗口拖拽区，一像素不浪费。
+ *
+ * ### 底部那条分隔线
+ *
+ * 用户要求「看板也仿会话页面的样式，一条横线分割」——指的是**右侧内容区顶部**
+ * 那条线，横贯四列之上，与会话页 `.cf-conv__head` 的 `border-bottom` 同一画法、
+ * 同一个 token `var(--border)`。
+ *
+ * 挂在 `.bd__main` 的 `border-bottom`？不行，那是整块底边。这条线要落在拖拽条下沿
+ * （让位 40px 的分界处），所以挂在**绝对定位的拖拽条自己的下边框**上：
+ * 它的下沿正好是 `y=40`，也就是四列开始的那条线。
+ *
+ * 不用 `env(titlebar-area-height)` 算：本项目没有 web app manifest，
+ * Chromium 不进 window-controls-overlay 模式，`env()` 全部返回 fallback（实测 9001px）。
+ * **40px 是硬值，与主进程 `titleBarOverlay.height` 同一个数。**
+ */
+.has-overlay-buttons .bd__main {
+  position: relative;
+  padding-top: 40px;
+}
+.has-overlay-buttons .bd__main > .cf-dragbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  /* 与会话页 `.cf-conv__head` 同一条线：颜色、粗细都用同一个值。
+     它落在 y=40，正是让位留白与四列内容的分界。 */
+  border-bottom: 1px solid var(--border);
+}
 
-/* 一列：固定 240px。flex: none 是必须的——上一版原型列的卡被压成一条就是这个原因。 */
+/* 一列：宽度取「设置值」与「可用宽度均分四列」中的**较小值**。
+ *
+ * ## 为什么要这一步（窄窗口适配）
+ *
+ * 四列原先固定 `--bd-col-w`（默认 240px）：`4×240 + 3×12(列距) + 24(左右内距) = 1020px`。
+ * 而左栏固定 300px，窗口 1280px 时列区只剩 924px —— **第四列被切掉一截**，
+ * 得拖横向滚动条才看得全（实测 1280×800）。窗口再窄（如 1024）更明显。
+ *
+ * 所以列宽改成 `min(设置值, (100% - 列距 - 内距) / 4)`：
+ * 宽窗口时就是设置值（一切照旧），窄窗口时才自动收紧，四列始终完整可见。
+ *
+ * ## 为什么用 CSS `min()` 而不是在 JS 里量
+ *
+ * `100%` 指的是 `.bd__cols` 的**内容宽度**（已扣掉左右 padding），
+ * 所以减 `3×gap` 就是四列的总可用宽度。CSS 自己算，窗口缩放时不需要
+ * resize 监听、不重渲染、不会出现「量完还没来得及更新」的一帧错位。
+ *
+ * **下限 160px**：设置允许的最小列宽。再窄卡面就装不下标题 + 状态一行
+ * （`bd__kid` 在 160px 下状态已经要换行），所以宁可出现横向滚动也不压到 160 以下。
+ * `max()` 把下限兜住；窗口窄到连 160×4 都放不下时，`.bd__cols` 本来就 `overflow:auto`，
+ * 滚动条自然出现 —— 这是极限情况下的正确退路，不是缺陷。
+ */
 .bd__col {
   display: flex;
   flex-direction: column;
   /* 列宽由设置驱动：.bd__main 上挂 `--bd-col-w`，这里读它。
      直接写 240px 会让「看板设置 › 列宽」变成一个纯装饰的开关（实测过一次）。 */
-  width: var(--bd-col-w, 240px);
+  width: max(160px, min(var(--bd-col-w, 240px), (100% - 36px) / 4));
   flex: none;
   min-height: 0;
   background: var(--bg-panel);
@@ -244,6 +282,16 @@
   padding: var(--space-2);
   min-height: 0;
   overflow-y: auto;
+}
+
+/* 卡面高度**不强求等高** —— 卡多到需要滚动时，flex/grid 都分配不到剩余空间，
+   "列内等高"在物理上做不到（除非用 JS 量高度，那会引入布局抖动和增删卡重算）。
+   所以卡高照旧随内容走：有标签的卡高、没标签的矮。
+   下面这条只保证 `.bd__cardact` 能贴到卡底——它在内容少的卡里把动作行往下推，
+   视觉上比"动作行紧跟在标签后面"稳一点。 */
+.bd__colbody > .bd__card {
+  /* `flex-shrink: 0` 是关键：卡多时不许把内容压扁（字数一样的卡高度必须一致）。 */
+  flex: 0 0 auto;
 }
 
 /* 空列提示：所有空列同一种画法（列宽一律正常），`--tall` 给淡色列图标 + 一行「暂无卡片」，
@@ -337,6 +385,11 @@
 .bd__cardft {
   display: flex;
   align-items: center;
+  /* **必须允许换行**：卡面元信息行有 4 个记号（评论数 / 停滞 / 最近活动 / 标签数）。
+     窄列（`--bd-col-w` 会被 `min()` 收到 216px 甚至 160px）下这一行放不下，
+     不换行就溢出卡片（实测 216px 时「24 天没动」超出卡右 74px）。
+     能换行时宁可占两行，也不让文字跑到卡外。 */
+  flex-wrap: wrap;
   gap: var(--space-2);
   min-width: 0;
   font-size: 11px;
@@ -392,6 +445,161 @@
   color: var(--fg-subtle);
 }
 
+/* ---------------------------- 子卡折叠区 ----------------------------
+ * 父卡卡面里的「拆成了什么」。四条约束写在 BoardCardChildren.tsx 顶部，这里只说样式口径：
+ * - **不碰任何 width**：列宽只由 `--bd-col-w` 决定，展开/收起不许改它（B5/B6，三处登记过）。
+ * - **状态不用颜色**：四态靠边框形状 + 文字区分（界面铁律 3）。搁置用透明度叠出来。
+ * - **最窄 160px 下不撑破**：标题单行截断 + title 兜全文（B7）。
+ */
+.bd__kids {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  /* ⚠️ 必须 `width: 100%` + `flex: none`（不让 flex 收缩）。
+     父级 `.bd__card` 是 column flex，子项默认按内容宽度排；
+     不写这两条时整块只有 66px 宽（标题 43px + 状态 6px），
+     子卡行挤成一列、状态文字被裁成一个字（实测）。 */
+  width: 100%;
+  flex: none;
+  min-width: 0;
+  /* 分隔：上面是标签/标题区，下面是这个。用虚线而不是实线，避免和卡片的 1px 边框打架。 */
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+
+/* 折叠条：整条可点。`aria-expanded` 由组件给，这里只管外观。 */
+.bd__kidstoggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  /* 160px 列宽下三个数可能排不下：允许换行，但每条自己不折行。 */
+  flex-wrap: wrap;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+}
+.bd__kidstoggle:hover {
+  color: var(--fg);
+}
+/* 图标 + 文字用 flex 对齐（redesign/AGENTS.md：block 容器里 vertical-align 不够）。 */
+.bd__kidstoggle > svg {
+  flex: none;
+}
+.bd__kidscount {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.bd__kidsextra {
+  flex: none;
+  color: var(--fg-subtle);
+}
+
+/* 分隔数字块 —— 用中点而不是 flex 的 gap。
+   ⚠️ 实测在 11px 字号下 `gap: 5px` 视觉上几乎连成一串：「1/4 做完1 已废弃1 已搁置」
+   会被读成「做完1」。中点前后各 4px，比 gap 明确得多。 */
+.bd__kidscount + .bd__kidsextra::before,
+.bd__kidsextra + .bd__kidsextra::before {
+  content: '·';
+  margin: 0 4px;
+  color: var(--fg-faint);
+}
+
+/* 展开后的列表：自己滚，不把整列撑爆。
+   6 行是**估的**（3a 待定项 3），真实卡高量出来再改这个数。 */
+.bd__kidlist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  max-height: 132px;
+  overflow-y: auto;
+  min-width: 0;
+}
+/* 滚动条会占掉列宽，缩进一点避免和边框贴死。 */
+.bd__kidlist::-webkit-scrollbar {
+  width: 6px;
+}
+
+/* 一行子卡。四态的**形状**在下面四段，这里只定共同骨架。
+   用 `flex-wrap: wrap`：窄列（160px 是最小值）下标题 + 状态一行放不下时，
+   状态**换到下一行**，而不是溢出卡右边界（实测 160px 时会超 2px）。 */
+.bd__kid {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+/* 标题按钮：单行截断。`title` 兜全文（B7 —— 160px 列里不许撑破）。
+   `flex-basis` 给一个较大的初值 + `min-width: 0`：这样它先吃掉整行，
+   放不下时状态自己被挤到下一行。 */
+.bd__kidtitle {
+  flex: 1 1 60px;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bd__kidtitle:hover {
+  color: var(--accent);
+}
+/* 状态文字：**不许被截断**（截成「未…」还不如不显示）。
+   窄列下让标题先缩，状态保住 —— 标题本身有 `title` 兜全文，丢不掉信息。
+   ⚠️ 之前的 `max-width: 50%` 是错的：50% 在 200px 行里只剩 100px，
+   「已搁置（原：已完成）」必然截断，而状态正是这一行里唯一不能省略的信息。 */
+.bd__kidstate {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+/* ── 四态的形状语言（不用颜色）──
+   pending 细实线（默认，见 .bd__kid）
+   doing   虚线
+   done    粗实线
+   dropped 点线 + 删除线 + 灰字
+   搁置    整行降透明度（可叠加在上面任何一个上） */
+.bd__kid.is-doing {
+  border-style: dashed;
+}
+.bd__kid.is-done {
+  border-width: 2px;
+  padding: 2px 4px; /* 边框粗 1px，内距减 1 保持视觉高度一致 */
+}
+.bd__kid.is-dropped {
+  border-style: dotted;
+}
+.bd__kid.is-dropped .bd__kidtitle {
+  color: var(--fg-subtle);
+  text-decoration: line-through;
+}
+/* 搁置：叠在任何一态之上。不覆盖状态文字 —— 它显示的是「已搁置（原：X）」。 */
+.bd__kid.is-shelved {
+  opacity: 0.62;
+}
+
 /* 停滞记号：淡色时钟 + 天数。用 warning 而不是 danger——停滞是「该看一眼」不是错误。 */
 .bd__stale {
   color: var(--warning);
@@ -399,6 +607,15 @@
      那里折行时 auto 会让这一项独占一行并被推到最右，与相邻的「最近活动」脱开。
      属性行内由 `.bd__attr` 的 gap 自然排布。 */
   margin-left: auto;
+  /* **图标与文字不在一条线上**的原因此前就在这里：
+     这是普通 `inline` 元素，12px 的 svg 与 13px 的文字按**基线**对齐，
+     svg 底边贴在文字基线上，视觉中心比文字低约 2px；汉字没有西文的
+     x-height/降部结构，这个偏移更明显。实测图标与文字纵向中心差 5.5px。
+     `vertical-align: middle` 修不好——block 容器里图标独占行盒。
+     改成 inline-flex + center 让两者按**行盒中心**对齐。 */
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 .bd__attr .bd__stale {
   margin-left: 0;
@@ -555,6 +772,25 @@
   font-size: 11px;
   color: var(--fg-subtle);
 }
+/*
+ * 项目名，紧跟 `#seq`。
+ *
+ * 与 `#seq` 同档字号、同淡色：它是「这张卡的身份」的一部分（`seq` 只在项目内唯一，
+ * `#7` 离开项目名就没有意义），不是标题的一部分 —— 抢标题的视觉重量会让人先读到项目名。
+ *
+ * `max-width` + 截断：项目名可能很长（上限 40 字），但这一行要给标题让位，
+ * 项目名最多占三分之一宽，超出截断、`title` 兜全文。
+ */
+.bd__dheadproj {
+  display: inline-flex;
+  align-items: center;
+  max-width: 12em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
 .bd__detailtitle {
   margin: 0;
   font-size: 26px;
@@ -578,47 +814,12 @@
   overflow: hidden;
 }
 
-/* ── 标题下方那一行属性 ─────────────────────────────────────────────
-   必须**一行**（asana 2026-03 把字段改纵向被用户骂「scroll past redundant fields
-   in order to get to the description」，见 BoardCardDetail 文件头）。
-   所以 `flex-wrap: nowrap`，标签多了自己横向收（`overflow: hidden` 在标签条上），
-   绝不换行把描述顶下去。 */
-/* 属性行：**左边界与标题、正文同一条线**。
-   原先这里带 `padding: 0 var(--space-5) …`（左右各 20px），实测比标题右移 20px
-   （标题 left 328 / 属性行 left 348）。那是「属性行自成一块」时期的写法，
-   现在它就在标题正下方、属于同一列，不该再有额外的水平内距。
-   水平内距统一由 `.bd__dcol` 给一次，各层不要再各自加（W5-2 的做法）。 */
-.bd__attrrow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  flex: none;
-  min-width: 0;
-  padding: 0 0 var(--space-3);
-  /* 宽窗一行放下（6 项：状态/优先级/标签/来源/停滞/活动），窄窗折行——
-     `nowrap` 在 600px 下会把「停滞 23 天」压成竖排、把「最近活动」截成省略号，
-     两项都读不出来。折行只多占一行高度，页签栏仍在下方固定位置。 */
-  flex-wrap: wrap;
-  row-gap: 6px;
-}
-/* 一项属性 = 标签 + 值。值本身是个按钮（点开就地改），所以视觉上要像可点的文字。 */
-.bd__attr {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  /* 标签文字永远不折行：折了就是竖排单字，读不出来。 */
-  white-space: nowrap;
-}
-/* 标签小字，颜色压低：它是说明，不是内容。 */
-.bd__attrlabel {
-  font-size: 11px;
-  color: var(--fg-subtle);
-  flex: none;
-}
+/* ── 属性区（已改为「上名称下值」的表格，见 `.bd__ptable`）────────────
+   旧的「标题下方一行平铺」样式（`.bd__attrrow` / `.bd__attr` / `.bd__attrlabel` 等）
+   已随改版删除，不保留死代码。 */
 /* 值：`Select` 的触发按钮（产品组件），但要退成一行文字。
    `.select` 默认有边框、30px 高、浮起底色（app.css:6016 与 :3608 两处定义）；
-   在属性行里它只是「可点的文字 + 悬停淡底」，所以把这些逐个抹掉。
+   在属性格内它只是「可点的文字 + 悬停淡底」，所以把这些逐个抹掉。
    **仍走 Select 组件**：portal 定位、键盘导航、ARIA 都由它承担，这里只改外观。
    用双类（`.select.bd__attrsel`）：单类对单类时胜负由样式表加载顺序决定，
    而 `app.css` 与 `board.css` 的顺序取决于模块图，不能赌（同 `.bd__setrow` 那条注释的坑）。 */
@@ -659,28 +860,8 @@
 .bd__attrempty {
   color: var(--fg-subtle);
 }
-/* 标签条在这一行里横向收，不换行。**`position: relative` 是标签浮层的定位基准**
-   （浮层是 `absolute`，跟着这一块走，不跟着页面坐标走）。 */
-.bd__attr--tags {
-  position: relative;
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: visible;
-}
-/* 来源会话推到行尾：属性行左半边是「可改的值」，右半边是「出处」。
-   **推手放在这一块上，不放在里面的 `.bd__sessionlink`**：链接自身是 inline-flex，
-   它在一行里没有剩余空间可分，`margin-left: auto` 对它不起作用（实测 0px）。
-   （卡号那一块已删——标题行已显示 `#`，再在行尾放一枚只剩空白陪着的角标就是残留。） */
-.bd__attr--session {
-  margin-left: auto;
-}
-.bd__attr--tags .bd__tagbox {
-  flex-wrap: nowrap;
-  overflow: hidden;
-  min-width: 0;
-}
-/* 标签输入浮层：**相对「＋」按钮定位于属性的标签块内**（不用 fixed 坐标，
-   所以标签多到换行、页面滚动时都不会飘）。`position: relative` 在 `.bd__attr--tags` 上。 */
+/* 标签输入浮层：**相对「＋」按钮定位于标签格内**（不用 fixed 坐标，
+   所以标签多到换行、页面滚动时都不会飘）。`position: relative` 在 `.bd__pcell--tags` 上。 */
 .select-menu.bd__attrpop {
   position: absolute;
   right: 0;
@@ -766,6 +947,12 @@
   text-transform: uppercase;
   color: var(--fg-muted);
 }
+/* 卡详情页：顶部有吸附的页签栏（`.bd__tabs`，高 `--bd-tab-bar-h`）。分节标题的吸附点要
+   下移到页签栏之下，否则滚上去会和页签栏叠在一起。**只作用于卡详情**——结项屏 / 提交详情
+   没有吸顶页签栏，`top:0` 才对，所以不加作用域会压错它们。 */
+.bd__dtabs .bd__dsechd {
+  top: var(--bd-tab-bar-h);
+}
 /* （空的区块现在整块不渲染，连标题一起不出现——所以这里不再需要 `.is-empty` 收间距的规则。
    入口统一在 `BoardCardDetail` 底部的 `.bd__detailfoot` 上。） */
 /* 区块内空态**不撑高**：只占一行（约 40px），文字淡灰。
@@ -812,6 +999,12 @@
      它不该比标题缩进。悬停/聚焦底色靠 `border-radius` 与垂直内距就够，不必靠水平内距。 */
   padding: 6px 0;
   transition: background-color 0.12s ease;
+  /* **必须恢复可选中**：`app.css:29` 给 `body` 设了全局 `user-select: none`
+     （桌面应用的常规做法，避免拖动窗口时误选）。但详情页正文是阅读型内容，
+     用户会想选中一段复制。不恢复这一条，正文一个字都选不中——
+     实测 CDP 原生拖选也选不出任何文字。
+     只在本块放开，不动全局：别处（按钮、导航）仍保持不可选。 */
+  user-select: text;
 }
 .bd__editwrap.bd__readonly:hover {
   background: color-mix(in oklab, var(--fg) 4%, transparent);
@@ -847,71 +1040,86 @@
   border-radius: var(--radius);
   background: transparent;
   color: var(--fg);
-  font-size: 13px;
-  line-height: 1.75;
+  /* **与只读态逐项对齐**（`.md` 在 `app.css:765-766` 是 14px / 1.65）：
+     编辑态原先写 13px / 1.75，于是「点进去改字，整段看起来变窄变高」——用户原话
+     「编辑不是所见即所得，完全跟看起来不一样」的头号来源。
+     这里不再自己定一套值，一律照 `.md` 抄；`.md` 改了这一组要跟着改。 */
+  font-size: 14px;
+  line-height: 1.65;
   outline: none;
   /* **富文本默认不设上限**：描述区是阅读型正文，长文本要整段展开。
      有上限需求的是评论框，写在 `.bd__commentedit` 那组里。 */
   max-height: none;
 }
-/* 聚焦时只给一层很淡的底：这是「编辑中」的提示，不是常态外观。
-   **这里不给边框**——早先这条会覆盖成 `--border`，于是描述区一点进去整块就多了个外框，
-   而它本该是「点哪改哪、无框的正文」。评论框的聚焦边框来自它自己的作用域规则。 */
+/* 聚焦时不再铺灰底。
+   原先 `background: var(--bg-inset)` 一进编辑态整块变成一块灰面，加上 13px 小字与 8px 窄段距，
+   整块看起来就是一张表单/输入框——而它本该是「点哪改哪、无框的正文」。
+   现在改成与只读态 hover 同一条极淡底（`--fg` 的 4%），只提示「这里现在可编辑」，不改版面气质。 */
 .cf-rich__edit:focus {
-  background: var(--bg-inset);
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
 }
 /* 占位：与正文同一级字号、淡灰，位置对齐第一行文字（含上面的 padding 与负 margin）。 */
 .cf-rich__ph {
   position: absolute;
   top: 6px;
   left: 8px;
-  font-size: 13px;
-  line-height: 1.75;
+  font-size: 14px;
+  line-height: 1.65;
   color: var(--fg-subtle);
   pointer-events: none;
   user-select: none;
 }
-/* 渲染出来的各类块。间距按 Linear 的密度收着来，不照搬浏览器的默认 margin。 */
+/* 渲染出来的各类块。间距与只读态 `.md` 同值（段距 `--space-3` = 12px），
+   不再自己定一套 8px——那是「编辑态更挤」的第二个来源。 */
 .cf-rich__edit p {
-  margin: 0 0 8px;
+  margin: 0 0 var(--space-3);
 }
 .cf-rich__edit p:last-child {
   margin-bottom: 0;
 }
-/* 标题层级：描述区正文 13px，所以标题从 18px 起逐级降。
-   原来只有 h2 = 14px（只比正文大 1px），`Ctrl+2` 按下去几乎看不出变化——这就是「不像 Typora」。 */
+/* 标题层级：**数值不再自定，一律照 `.md`（`app.css:800-821`）折算**。
+   只读态是 `h1 1.5em / h2 1.3em / h3 1.15em / h4 1em`、`font-weight 650`、`line-height 1.3`、
+   上下距 `--space-4 / --space-2`，h2 另有一条下边框。
+   编辑态原先自定了一套（18 / 16 / 14.5px、weight 600/700、无下边框），
+   于是同一个 `##` 标题在编辑态与阅读态是两个高度——用户截图里最直观的差异之一。
+   按 14px 基数字号折算：h1 21px、h2 18.2px、h3 16.1px、h4 14px。 */
 .cf-rich__h1 {
-  margin: 16px 0 6px;
-  font-size: 18px;
-  font-weight: 700;
-  line-height: 1.35;
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 1.5em;
+  font-weight: 650;
+  line-height: 1.3;
   color: var(--fg);
 }
 .cf-rich__h2 {
-  margin: 14px 0 6px;
-  font-size: 16px;
-  font-weight: 600;
-  line-height: 1.4;
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 1.3em;
+  font-weight: 650;
+  line-height: 1.3;
   color: var(--fg);
+  /* 与 `.md h2 { padding-bottom: 0.2em; border-bottom: 1px solid var(--border) }` 同款。 */
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid var(--border);
 }
 .cf-rich__h3 {
-  margin: 12px 0 6px;
-  font-size: 14.5px;
-  font-weight: 600;
-  line-height: 1.45;
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 1.15em;
+  font-weight: 650;
+  line-height: 1.3;
   color: var(--fg);
 }
 .cf-rich__h4 {
-  margin: 10px 0 4px;
-  font-size: 13.5px;
-  font-weight: 600;
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 1em;
+  font-weight: 650;
+  line-height: 1.3;
   color: var(--fg);
 }
 .cf-rich__h5,
 .cf-rich__h6 {
-  margin: 8px 0 4px;
-  font-size: 13px;
-  font-weight: 600;
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 0.9em;
+  font-weight: 650;
+  line-height: 1.3;
   color: var(--fg-muted);
 }
 .cf-rich__h1:first-child,
@@ -922,10 +1130,12 @@
 .cf-rich__underline {
   text-decoration: underline;
 }
+/* 引用：与 `.md blockquote`（`app.css:834-839`）对齐——3px 左边框、
+   左右内距 `var(--space-3)`、下距 `--space-3`。原先 2px / 10px / 0。 */
 .cf-rich__quote {
-  margin: 0 0 8px;
-  padding-left: 10px;
-  border-left: 2px solid var(--border);
+  margin: 0 0 var(--space-3);
+  padding: 2px 0 2px var(--space-3);
+  border-left: 3px solid var(--border-strong);
   color: var(--fg-muted);
 }
 /* 代码块：0.52 的 `CodeNode` 只渲染 `<code>`（无外层 `<pre>`，`<pre>` 只出现在
@@ -933,20 +1143,25 @@
    `white-space: pre-wrap` 保住换行与缩进——视觉与语义都与 `<pre><code>` 等效。 */
 .cf-rich__code {
   display: block;
-  margin: 0 0 8px;
+  margin: 0 0 var(--space-3);
   padding: 8px 10px;
   border-radius: var(--radius);
   background: var(--bg-inset);
   font-family: var(--font-mono, monospace);
-  font-size: 11.5px;
+  /* 与只读态代码块同档（`.md pre` 走 `--fs-mono`，这里保持着 12px 视觉密度；
+     11.5px 比正文小太多，编辑时看着像注释）。 */
+  font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-x: auto;
 }
+/* 列表：下距与 `.md ul/ol` 同值（`--space-3`），缩进用 `1.5em` 与 `.md` 一致。
+   原先 8px + 20px 是另一套：白字 14px 下 1.5em = 21px，差 1px 看不出来，
+   但下距 8 vs 12 会让「列表后面那段」在编辑态贴得更近。 */
 .cf-rich__ul,
 .cf-rich__ol {
-  margin: 0 0 8px;
-  padding-left: 20px;
+  margin: 0 0 var(--space-3);
+  padding-left: 1.5em;
 }
 .cf-rich__li {
   margin: 2px 0;
@@ -1115,6 +1330,62 @@
   color: var(--fg-muted);
   white-space: nowrap;
 }
+/* 多人态下它是**展开器**（可点），所以给它可点的样子：与 `.bd__sessionlink`
+   同一套 hover 语汇（淡底），不另造下划线那套链接味道。
+   `inline-flex` 是为了让 chevron 与文字**居中对齐**——在 block 容器里只加
+   `vertical-align: middle` 对不齐（`.deva/design-system.md` 记过这条）。 */
+.bd__claimmore.bd__claimtoggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  /* 11px 是徽标/这类角标档，设计系统允许的唯一低于 12px 的档位。 */
+  font-size: 11px;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.bd__claimmore.bd__claimtoggle:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+/* 认领浮层的定位参照：`.bd__attr--claims` 是它的包含块（与 `.bd__attr--tags`
+   给标签浮层做参照同一种做法：位置跟着这一项走，页面滚动 / 折行都不飘）。 */
+.bd__attr--claims {
+  position: relative;
+}
+/* 全部认领会话的浮层。外壳是产品的 `.select-menu`（portal 之外的绝对定位变体），
+   这里只定位置与行距；`.select-menu` 自带边框/阴影/圆角，不重复声明。 */
+.select-menu.bd__clampop {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: var(--z-select);
+  min-width: 210px;
+  /* 5 条上限也就 5 行，给个上限只为极端窄窗时不出屏。 */
+  max-width: 320px;
+}
+/* 一条认领 = 会话名（可点进会话）+ 结束。 */
+.bd__claimrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 2px 2px 4px;
+}
+/* 浮层里的名字不需要在收起态那 16em 里截断，但仍要挤得住「结束」按钮。 */
+.bd__claimrow .bd__claimname {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+/* 「结束」：贴行尾。**用 `margin-left: auto` 是可以的**——这里是浮层里的独立 flex 行，
+   不是属性行（`board.css:407-409` 那条禁令针对的是属性行折行时的副作用）。 */
+.bd__claimrelease {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
 
 /* 标签条：徽标 + 「＋」横排在属性行里，**不换行**（换行会把描述顶下去）。 */
 .bd__tagbox {
@@ -1141,6 +1412,152 @@
 }
 .bd__tagx:hover {
   opacity: 1;
+}
+
+/* ── 属性表（上名称、下值）────────────────────────────────────────
+   详情页标题下方那一块：状态 / 优先级 / 标签 / 在管，四项各占一格，
+   格内 label 在上、值在下，竖线连成一条表。理由见 BoardCardProps 文件头。
+   列宽用网格分配：状态中等、优先级最短、标签与在管内容最长给更宽的列。 */
+.bd__ptable {
+  display: grid;
+  grid-template-columns: 1.5fr 0.7fr 1fr 1.6fr;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  overflow: hidden;
+}
+.bd__pcell {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 14px 12px;
+  border-right: 1px solid var(--border);
+}
+.bd__pcell:last-child {
+  border-right: 0;
+}
+/* label：说明文字，压低。11px 是这类角标的唯一档位（design-system 记的）。 */
+.bd__pcell__k {
+  font-size: 11px;
+  color: var(--fg-subtle);
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+/* 值行：徽标 + 文字 + 按钮横排，需要时折行。 */
+.bd__pcell__v {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: 20px;
+  font-size: 13px;
+  color: var(--fg);
+}
+/* 标签格的浮层定位基准：`.bd__attrpop` 绝对定位跟着这一格走，折行 / 滚动都不飘。 */
+.bd__pcell--tags {
+  position: relative;
+}
+/* 窄窗（≤980px，与详情页既有断点一致）：两列，去掉右侧多余竖线、加横向分隔。 */
+@media (max-width: 980px) {
+  .bd__ptable {
+    grid-template-columns: 1fr 1fr;
+  }
+  .bd__pcell {
+    border-bottom: 1px solid var(--border);
+  }
+  .bd__pcell:nth-child(2n) {
+    border-right: 0;
+  }
+  .bd__pcell:nth-last-child(-n + 2) {
+    border-bottom: 0;
+  }
+}
+
+/* ── 指标卡（只读计数）──────────────────────────────────────────
+   四个白底细边圆角卡：name 在上、大数字在下。停滞用 warning，
+   其余用正文色（理由见 BoardCardProps 的 `BoardCardMetrics`）。 */
+.bd__kpis {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--space-3);
+}
+.bd__kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 13px 16px 15px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  min-width: 0;
+}
+.bd__kpi__k {
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+}
+.bd__kpi__n {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.bd__kpi__n.is-warn {
+  color: var(--warning);
+}
+.bd__kpi__n.is-muted {
+  color: var(--fg-subtle);
+  font-weight: 500;
+}
+.bd__kpi__u {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg-subtle);
+}
+@media (max-width: 980px) {
+  .bd__kpis {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+/* ── 身份行（#号 · 项目 · 来源 · 最近活动）────────────────────── */
+.bd__dmeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.bd__dmetadot {
+  color: var(--border-strong);
+}
+/* 来源：可点进来源会话，用 accent 色的轻链接（与属性表里的会话链接同一语汇）。 */
+.bd__dsrc {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  max-width: 22em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bd__dsrc:hover {
+  text-decoration: underline;
+}
+/* 最近活动：只读轻提示，推到行尾。 */
+.bd__dactivity {
+  margin-left: auto;
+  color: var(--fg-subtle);
 }
 
 /* 橙色缺段提示用产品既有 .cf-setrow__note--warn（11px 橙字），这里只补图标对齐。 */
@@ -1309,29 +1726,39 @@
   color: var(--fg);
 }
 
-/* 四列全空是独立空态（不是「每列各自收窄」）。
-   水平**靠左**：容器从筛选栏右侧才开始，水平居中会把空态推到 1090px 宽区域的中部，
-   与左边筛选栏离得很远，读起来像「内容跑到右边去了」。
-   垂直**居中**：这块高 903px，贴顶会让空态悬在左上角、下面留一大片空白，像界面没画完。
-   注意这是 `flex-direction: column`，所以垂直是**主轴**，归 `justify-content` 管；
-   `align-items` 管的是水平（交叉轴）。两个写反就白改。 */
+/* 四列全空是独立空态（不是「每列各自收窄」）。四列这时**根本不渲染**——
+   `BoardPane.tsx` 在 `visible.length === 0` 时整块换成这里，所以容器就是右侧内容区本身，
+   `.bd__allmt` 的 `flex: 1` 直接吃掉 `.bd__main` 的全部剩余空间。
+   「板上没卡」与「筛出 0 张」共用这一个容器（只靠 `filtering` 换文案），两处不会同时出现。
+   这也顺带回答了「会不会和列内『暂无卡片』重复」：不会，那个分支下连列都没有。
+ *
+ * **水平、垂直都居中**。原来是 `align-items: flex-start`（水平靠左），理由写的是
+ * 「居中会把空态推到 1090px 宽区域的中部，离左边筛选栏很远，像内容跑到右边去了」。
+ * 用户实测否决：右侧内容区 1023px 宽，空态框贴在最左边 x 419，右边 900 多像素全空着，
+ * 看起来像被扔在角落。**「离筛选栏远」不是问题——它本来就不属于筛选栏，属于右侧空白区域。**
+ *
+ * 注意这是 `flex-direction: column`，所以垂直是**主轴**（`justify-content`），
+ * 水平是交叉轴（`align-items`）。两个写反就白改。
+ * 用 flex 居中而不是固定 margin：窗口宽可变，980px 窄窗下硬编码必然偏。 */
 .bd__allmt {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
   gap: var(--space-3);
   padding: var(--space-6) var(--space-6);
-  text-align: left;
+  text-align: center;
 }
 /* 空态区里的 .cf-empty 是「一句话主文」，不是整个区域的空占位：
    产品里 .cf-empty 自带 padding + 居中，那是给「一块区域整块是空的」用的；
-   这里外面已经有 .bd__allmt 的 padding 与对齐，再叠一层会既缩进又居中。 */
+   这里外面已经有 .bd__allmt 的 padding 与对齐，再叠一层会既缩进又居中。
+   `text-align` 必须跟着容器改成 center：只改 align-items 会得到
+   「图标居中、文字左对齐」的歪样（`.cf-empty` 默认就是 left）。 */
 .bd__allmt .cf-empty {
   padding: 0;
-  text-align: left;
+  text-align: center;
   color: var(--fg);
   font-size: 13px;
 }
@@ -1341,10 +1768,13 @@
   opacity: 0.75;
 }
 
-/* 空态里的两个按钮并排；单个按钮时也不被 flex 拉满。 */
+/* 空态里的两个按钮并排；单个按钮时也不被 flex 拉满。
+   容器本身是 `flex-column` + `align-items: center`，所以这里**不要 `width: 100%`**，
+   否则按钮组会被拉满整块宽度、按钮本身却贴在中间偏左。 */
 .bd__allmtacts {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--space-2);
 }/* ── 提交区（`BoardCardCommits.tsx`） ──────────────────────────────
    只读展示 + 手动补入口。**不嵌 diff**：条目上最多给增删行数汇总。
@@ -1517,17 +1947,54 @@
   color: var(--fg-subtle);
 }
 
-/* ── 正文里的图片（`MarkdownWithImages`）──────────────────────────
-   `data:image/…` 在 `Markdown` 的默认 urlTransform 下会被清空（`src=""`），
-   所以那类图由外层抽出来用 `<img>` 自己渲染。块级、限宽、不撑破内容列。 */
+/* ── 正文里的图片（`MarkdownWithImages` / 编辑态 `ImageNode`）──────────
+   只读态由外层抽出 `![alt](url)` 用 `<img>` 渲染（`data:` 在 `Markdown` 的默认
+   urlTransform 下会被清空成 `src=""`）；编辑态是 `ImageNode` 这个 DecoratorNode。
+   **两态的图必须长得一样**：尺寸约束、圆角、边框全部共用下面这一组，
+   否则「编辑时一张、阅读时一张」又变成所见非所得。 */
 .bd__inlineimg {
   margin: var(--space-2) 0;
 }
-.bd__inlineimg img {
+.bd__inlineimg img,
+.bd__imgnode img {
   max-width: 100%;
   height: auto;
   border-radius: var(--radius);
   border: 1px solid var(--border);
+}
+/* 编辑态的图片节点。`contentEditable={false}` 的那层 `<span>` 由 `ImageNode.decorate` 产出：
+   - `display: block` 让它独占一行（图片是块级内容，与正文段落同样呼吸）；
+   - `user-select: none` 防止拖选正文时把装饰节点拖成一段蓝色选块；
+   - `margin` 与只读态 `.bd__inlineimg` 同值，两态才对齐。 */
+.bd__imgnode {
+  display: block;
+  margin: var(--space-2) 0;
+  user-select: none;
+}
+/* 裂图态。mock 阶段的 `blob:` url 刷新后必然失效，必须让「裂了」看得出来：
+   浏览器默认的破图标在深色界面里几乎不可见，alt 文本还会把版面撑歪。 */
+.bd__imgnode img.bd__img--broken {
+  width: 120px;
+  height: 72px;
+  object-fit: none;
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: var(--bg-inset);
+}
+.bd__imgnode__hint {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+
+/* 阅读态的空行（`MarkdownWithImages` 的 `.md__blank`）。
+   CommonMark 把连续空行塌成一个段落分隔，`react-markdown` 渲出来只剩两个 `<p>`，
+   用户连按两次回车的空行在阅读态就看不见了。`MarkdownWithImages` 在文本段里把
+   「连续两个以上换行」换成这个块，高度等于一行正文。
+   **样式落在这里而不是 `app.css`**：那是上游原版文件，二开不改它。 */
+.md__blank {
+  height: 1.65em;
 }
 
 /* ── 正文里的任务列表（`- [ ]`，只读态由 `Markdown` 渲染）─────────────
@@ -1844,13 +2311,22 @@
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  /* 页签栏与内容区各自滚，外层不滚——多一条滚动条会让窄窗横向溢出。 */
-  overflow: hidden;
+  /* **整页一个滚动区**：标题、属性表、指标卡、页签内容一起滚（原来只有 tab 内容自己滚，
+     顶部那块钉死，半屏滚不动，用户「看东西都不方便」）。
+     页签栏 `position: sticky; top: 0` 滚到顶就吸附，方便切 tab。 */
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  /* 纵向节奏：标题 / 属性表 / 指标卡 / 页签之间统一 16px。 */
+  gap: var(--space-4);
+  /* 页签栏吸附高度（`.bd__tabs` 实测高度）。`.bd__dsechd` 据此下移，避免撞在页签栏上。 */
+  --bd-tab-bar-h: 38px;
 }
 
 /* 卡号 + 标题：与下面三段共用同一个 900px 居中列 */
 .bd__dtitlewrap,
 .bd__metrics,
+.bd__kpiwrap,
 .bd__dtabwrap {
   flex: none;
   padding: 0 20px;
@@ -1870,6 +2346,12 @@
   align-items: center;
   gap: var(--space-4);
   border-bottom: 1px solid var(--border);
+  /* 滚到顶就吸附（用户要求）：`.bd__dtabs` 是滚动容器，这里 sticky 贴其顶部。
+     背景必须是实色 `--bg`，否则滚过去的正文会从页签底下透出来。 */
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
   /* 窄窗时页签横向滚动而不是折行：折行会让页签变两行、下方内容跟着上下跳，
      而「描述 / 决策 / 提交 / 评论」是平级入口，保持一行更像一组。 */
   overflow-x: auto;
@@ -1910,40 +2392,29 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 内容区：**自己滚**。`min-height: 0` 是让它真的能缩的关键——
-   少了它，flex 子项的最小高度是内容高度，`overflow-y` 永远不会触发，整页会跟着长。 */
+/* 内容区：**不再自己滚**。整页滚动由 `.bd__dtabs` 承担（页签栏 sticky 吸附）；
+   这里只是正文，随页面一起滚。 */
 .bd__tabbody {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  /* 滚动条固定占位：有没有滚动条时正文宽度一致，切页签不会横向抖一下。 */
-  scrollbar-gutter: stable;
-  /*
-   * **上内距为 0**，原因见 `.bd__dsechd`：sticky 的 `top: 0` 相对滚动容器的
-   * padding box 上沿，容器若有 padding-top，吸附点就落在那段 padding 之下，
-   * 滚上去的内容会从那条缝里透出来（实测 24px 缝，灰字与标题叠在一起）。
-   *
-   * 视觉呼吸改由**内容自己的 margin-top** 承担（`.bd__dsec:first-child`），
-   * 它在滚动时会被吸走的标题自然覆盖，不会留下缝隙。
-   */
   padding: 0 0 32px;
   display: flex;
   flex-direction: column;
   gap: 20px;
+  /* 页签正文（决策 / 提交 / 评论）也是阅读型内容，同样要能选中复制。
+     `body` 的全局 `user-select: none` 会继承到这里，不显式放开就一个字都选不中。
+     只管正文容器，标题行、页签按钮、卡片操作区仍是不可选。 */
+  user-select: text;
 }
 .bd__dcol--tabs {
   gap: 0;
-  height: 100%;
-  min-height: 0;
 }
-/* 首个区块给 24px 上边距（承接原来 `.bd__tabbody` 的 padding-top）：
-   内容留在容器 padding 之外，滚动时被吸附标题整块盖住，不会留下能透出内容的缝。 */
+/* 首个区块给 24px 上边距：正文从页签栏下方留一点呼吸。 */
 .bd__tabbody > :first-child {
-  margin-top: 24px;
+  margin-top: 20px;
 }
+/* 页签区随整页滚动，不再 `flex: 1` 撑满高度（撑满会让内容无法自然增长）。 */
 .bd__dtabwrap {
   display: flex;
-  flex: 1;
+  flex: none;
   min-height: 0;
   padding-bottom: 0;
 }
@@ -1980,16 +2451,13 @@
   height: 14px;
   background: var(--border);
 }
-/* 只读派生值（停滞 / 最近活动）：与可编辑属性同构，但不可点——不加 hover、不加 cursor */
-.bd__attr--static {
-  cursor: default;
-}
 
 /* 窄窗（≤980px，与详情页既有断点一致）：页签栏继续横向滚，内容区 padding 收窄，
    避免 900px 列 + 左右 20px 在 600px 窗口上溢出。 */
 @media (max-width: 980px) {
   .bd__dtitlewrap,
   .bd__metrics,
+  .bd__kpiwrap,
   .bd__dtabwrap {
     padding-left: 12px;
     padding-right: 12px;
