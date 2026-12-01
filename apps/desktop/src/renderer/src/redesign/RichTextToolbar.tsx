@@ -18,11 +18,14 @@ import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext
 import {
   $createRangeSelection,
   $getNearestNodeFromDOMNode,
+  $getRoot,
   $isRangeSelection,
   $setSelection,
   FORMAT_TEXT_COMMAND,
   $getSelection
 } from 'lexical'
+import { $createImageNode } from './ImageNode'
+import { uploadImage, type UploadError } from './media-upload'
 import { $setBlocksType } from '@lexical/selection'
 import { $createHeadingNode, $createQuoteNode } from '@lexical/rich-text'
 import { $createCodeNode } from '@lexical/code'
@@ -46,7 +49,7 @@ import {
   ListChecks,
   ImagePlus
 } from 'lucide-react'
-import { $createParagraphNode, $createTextNode, type LexicalEditor } from 'lexical'
+import { $createParagraphNode, type LexicalEditor } from 'lexical'
 import { useI18n } from '../i18n/i18n'
 import { IS_MAC } from './shell-common'
 
@@ -183,38 +186,62 @@ function matchShortcut(e: KeyboardEvent): ShortcutAction | null {
   return null
 }
 
-/** 把一张图片文件插到当前光标处（Markdown 图片语法、base64 内联）。
+/** 把一张图片文件插到当前光标处（走 `uploadImage`，拿到 url 后建 `ImageNode`）。
  *
- * **为什么是 base64 直嵌而不是 `attachment:<id>` 占位符**：
- * 占位符方案要求只读态在渲染时替换成 `dataUrl`，而渲染用的 `Markdown` 组件在 `features/`
- * 里、本任务不改它（依赖方向也规定了 `features/` 不反向依赖外壳）。要替换就得在 `redesign/`
- * 复制一整套 react-markdown + remark/rehype + components，那是第二套渲染器，
- * 表格与代码高亮迟早和主聊天区不一致。base64 内联则 `Markdown` 原生就能显示，
- * 零复制、复制走这段正文时图跟着走（正是用户要的「图片只放正文里」）。
+ * ## 为什么不再内联 base64
  *
- * 代价：`board.json` 会变大（200KB 图 → 约 270KB base64）。见 `EventBridge` 的防抖序列化，
- * 这不会让敲字卡顿；真实落盘时应改成「图存磁盘、正文存相对路径」，那是接后端时的事。
+ * 改之前是 `FileReader.readAsDataURL` → 插一个**纯文本节点** `![](data:image/...;base64,...)`：
+ * 编辑态里就是一大坨字符（用户原话「一大坨长串内容」），一张 200KB 图能给 `board.json`
+ * 加 270KB，而且每次序列化都要重算这串东西。
+ *
+ * 现在：先 `await uploadImage(file)` 拿到 url，再 `$createImageNode` 建**真正的图片节点**。
+ * 编辑态渲染成 `<img>`，序列化仍是 `![alt](url)`——存储格式没变，变的是「怎么画」和
+ * 「url 从哪来」。
+ *
+ * ## 为什么是 async 且要先判选区
+ *
+ * 上传（将来是网络请求）期间用户可能已经把光标挪走甚至切走了这张卡。所以：
+ * 1. **上传前先记下选区**：拿不到 RangeSelection 就直接返回，不白上传一张没人要的图；
+ * 2. **上传后重新取选区**：`editor.update` 里再判一次，拿不到就退化成「追加到根末尾」，
+ *    保证图不会因为选区丢失而静默消失。
  */
-export function insertImageAtSelection(editor: LexicalEditor, file: File, onError: () => void): void {
-  const reader = new FileReader()
-  reader.onload = () => {
-    const dataUrl = String(reader.result ?? '')
-    if (!dataUrl) {
-      onError()
-      return
-    }
-    editor.update(() => {
-      const sel = $getSelection()
-      if (!$isRangeSelection(sel)) return
-      const node = $createTextNode(`![](${dataUrl})`)
-      sel.insertNodes([node])
-      /* 插完把光标移到图后面：继续打字不会挤在图片语法中间。 */
-      node.selectEnd()
-    })
+export async function insertImageAtSelection(
+  editor: LexicalEditor,
+  file: File,
+  onError: (error: UploadError) => void
+): Promise<void> {
+  /* 上传前先确认有落点。没有选区时上传是白费（将来是真网络请求）。 */
+  let hasSelection = false
+  editor.getEditorState().read(() => {
+    hasSelection = $isRangeSelection($getSelection())
+  })
+  if (!hasSelection) {
+    onError('upload')
+    return
   }
-  reader.onerror = () => onError()
-  reader.readAsDataURL(file)
+
+  const result = await uploadImage(file)
+  if ('error' in result) {
+    onError(result.error)
+    return
+  }
+
+  const altText = file.name.replace(/\.[^.]+$/, '') || ''
+  editor.update(() => {
+    const node = $createImageNode({ src: result.url, altText })
+    const sel = $getSelection()
+    if ($isRangeSelection(sel)) {
+      sel.insertNodes([node])
+    } else {
+      /* 上传期间选区没了（用户点了别处）：图追加到正文末尾，而不是悄悄丢掉。 */
+      $getRoot().append(node)
+    }
+    /* 插完把光标移到图后面：继续打字不会挤在图片节点里。 */
+    node.selectEnd()
+  })
 }
+
+/* `$getRoot` 只在兜底分支用，单独引一次避免上面 import 清单太长时漏掉。 */
 
 /**
  * 把工具栏与快捷键接到 Lexical 命令上。
@@ -230,7 +257,7 @@ export function ToolbarBridge({
     block: (k: BlockKind) => void
     link: () => void
     /** 把一张图插到光标处（工具栏的「贴图」文件框选完后调用）。 */
-    image: (file: File, onError: () => void) => void
+    image: (file: File, onError: (error: UploadError) => void) => void
   }) => void
 }): null {
   const [editor] = useLexicalComposerContext()

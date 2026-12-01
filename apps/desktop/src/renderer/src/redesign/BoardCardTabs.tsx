@@ -14,12 +14,11 @@
  *
  * ## 三个必须守住的边界
  *
- * 1. **切页签不动整页滚动位置**：内容区自己滚（`overflow-y: auto` + `flex: 1; min-height: 0`），
- *    滚动条挂在 `.bd__tabbody` 上，不是 `window`。
+ * 1. **整页一个滚动区**：标题 / 属性表 / 指标卡 / 页签内容一起滚（滚动条在 `.bd__dtabs`），
+ *    页签栏 `position: sticky; top: 0` 滚到顶就吸附，方便切 tab。
  * 2. **计数为 0 不显示数字**：`提交 0` 是噪音，且会让页签宽度随数据跳。
  * 3. **空页签仍然保留、点进去给空态**：页签数量若随数据变化，位置会横向跳，
  *    用户每次开卡都要重新找「评论」在哪；而且「确认确实没有提交」本身就是一次有效查询。
- * 4. **每个页签记住自己的滚动位置**：从「评论」切到「决策」再切回来，评论停在原处。
  *
  * ## 样式复用
  *
@@ -27,22 +26,40 @@
  * `role="tab"` + `aria-selected`，下边线 `--border`、选中下边线 `--accent`，
  * 计数用 `--fg-subtle` + `tabular-nums`。**没有自造颜色**。
  */
-import { useCallback, useRef, useState } from 'react'
+import { useState } from 'react'
 import { useI18n } from '../i18n/i18n'
 
-/** 四个页签的键。顺序即显示顺序：读这张卡从「要做什么」开始。 */
-export type BoardCardTab = 'desc' | 'decisions' | 'commits' | 'comments'
+/** 五个页签的键。顺序即显示顺序：读这张卡从「要做什么」开始，然后是「拆成了什么」。 */
+export type BoardCardTab = 'desc' | 'kids' | 'decisions' | 'commits' | 'comments'
 
 export function BoardCardTabs({
   decisions: decisionCount,
   commits: commitCount,
   comments: commentCount,
+  kids,
+  isChild,
   renderPane
 }: {
   /** 决策条数。**为 0 时页签不显示数字**，但页签本身仍在。 */
   decisions: number
   commits: number
   comments: number
+  /**
+   * 子卡条数。**页签恒定存在**：父卡、以及没有子卡的卡，都显示这个页签。
+   *
+   * ⚠️ 这条不是可有可无：页签数量随数据变化的话，用户每次开卡都要重新找
+   * 「评论」在哪（原文见文件头第 3 条边界）。所以「这张卡没有子卡」时
+   * 不是把页签去掉，而是点进去给空态。
+   */
+  kids: number
+  /**
+   * 当前卡**自己**是子卡（`parentId` 非空）时为真。
+   *
+   * 子卡没有自己的子项（只许一层），所以它的「子项」页签里写的不是空态，
+   * 而是说清「这块是子项，不再往下拆」。用两句话区分两种「没有」：
+   * 「还没拆」和「不许再拆」是不同的事，混成同一句会让人以为可以加。
+   */
+  isChild: boolean
   /**
    * 按页签渲染面板。**传函数而不是 ReactNode 映射**：四个面板若都先构造好，
    * 没显示的三块照样跑一遍 JSX 构造（评论 28 条那种会白跑），
@@ -53,14 +70,12 @@ export function BoardCardTabs({
   const { t } = useI18n()
   /* 默认「描述」：它是「要做什么」，是读这张卡的第一站。 */
   const [tab, setTab] = useState<BoardCardTab>('desc')
-  /* 每个页签保留自己的滚动位置：从「评论」切到「决策」再切回来，
-     评论仍停在原处，而不是被重置到顶部。 */
-  const scrollTops = useRef<Record<string, number>>({})
-  const bodyRef = useRef<HTMLDivElement | null>(null)
 
   const PANES: Array<[BoardCardTab, string, number]> = [
     /* 描述**没有计数字**：它要么有内容要么没有，一个数字不提供额外信息。 */
     ['desc', t('cf.board.fieldDescription'), -1],
+    /* 子项**恒定存在**（哪怕是子卡自己）。子卡时数字不显示 —— 它不可能有子项。 */
+    ['kids', t('cf.board.kidsTab'), isChild ? 0 : kids],
     ['decisions', t('cf.board.decisions'), decisionCount],
     ['commits', t('cf.board.commits'), commitCount],
     ['comments', t('cf.board.comments'), commentCount]
@@ -68,27 +83,8 @@ export function BoardCardTabs({
 
   function pick(next: BoardCardTab): void {
     if (next === tab) return
-    /* 记下当前页签滚到哪，切换后再写回去；目标面板的 DOM 此刻还没渲染。 */
-    if (bodyRef.current) scrollTops.current[tab] = bodyRef.current.scrollTop
     setTab(next)
   }
-
-  /* 切完把目标页签的旧位置写回去。
-   *
-   * **必须 `useCallback` 固定身份**：内联的 callback ref 每次重渲染都是新函数，
-   * React 会先以 `null` 再以新节点调用它——等于每次重渲染都执行一遍
-   * `node.scrollTop = scrollTops.current[tab] ?? 0`，把用户滚到的位置重置回 0。
-   * 实测症状：在评论页签滚到 180px，点一条「标为已解决」（触发 `reload()` → 重渲染），
-   * 滚动位置无条件回到顶部。这与「切页签保留位置」的初衷正好相反。
-   *
-   * 依赖只有 `tab`：页签没换时 ref 身份不变，重渲染不再碰 scrollTop。 */
-  const bindBody = useCallback(
-    (node: HTMLDivElement | null) => {
-      bodyRef.current = node
-      if (node) node.scrollTop = scrollTops.current[tab] ?? 0
-    },
-    [tab]
-  )
 
   return (
     <>
@@ -112,7 +108,6 @@ export function BoardCardTabs({
       </div>
       <div
         className="bd__tabbody"
-        ref={bindBody}
         role="tabpanel"
         id={`bd-tabpanel-${tab}`}
         aria-labelledby={`bd-tab-${tab}`}

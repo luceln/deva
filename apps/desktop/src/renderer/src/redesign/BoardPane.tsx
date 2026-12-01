@@ -31,7 +31,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 /* 整块空态的图标用 `LayoutGrid`（它就是这个看板自己的图标，Rail 里也是它）。
    列内空态的图标在 `board-shared.ts` 的 `COLUMN_EMPTY_ICON` 里，导出名都核实过存在。 */
-import { Plus, LayoutGrid, Search } from 'lucide-react'
+import { Plus, LayoutGrid } from 'lucide-react'
 import type { BoardColumn, BoardKind, BoardDecision } from '../../../shared/board-protocol'
 import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
@@ -39,10 +39,12 @@ import { useToast } from '../components/ToastProvider'
 import { fill, DragBar } from './shell-common'
 import { removeComment, unclaimCard } from './board-write-actions'
 import { BoardCardDetail } from './BoardCardDetail'
+import { BoardSidebar } from './BoardSidebar'
+import { BoardProjectManage } from './BoardProjectManage'
+import { useBoardProjects } from './use-board-projects'
 import { BoardCloseout } from './BoardCloseout'
 import {
   COLUMN_LABEL_KEY,
-  STALE_THRESHOLDS,
   isLastColumn,
   isStale,
   matchesQuery,
@@ -68,7 +70,15 @@ import './board.css'
  *  **导出**：外壳层要持久化它（切到别的 tab 再切回来时恢复原屏，见 `ChatFirstShell` 的说明）。 */
 export type BoardScreen =
   | null
-  | { kind: 'detail'; cardId: string }
+  /**
+   * 卡详情。
+   *
+   * `fromParentId`：**从哪张父卡的子项列表点进来的**。
+   * 子卡不是看板上的独立卡片（列表里按 `parentId` 分流，见 `childrenOf`），
+   * 所以从子卡返回时回到看板列表，用户就「回不到需求项」了——它本来就不在列表里。
+   * 记下来路后，返回先去父卡，再从父卡返回看板，路径和进来时对称。
+   */
+  | { kind: 'detail'; cardId: string; fromParentId?: string }
   | { kind: 'closeout'; cardId: string }
   /** 提交详情页：从卡详情点提交条目进来，返回回到那张卡的详情。 */
   | { kind: 'commit'; cardId: string; sha: string }
@@ -138,6 +148,20 @@ export function BoardPane({
   const boardRef = useRef<HTMLDivElement | null>(null)
   const [creating, setCreating] = useState(false)
 
+  /* 已展开子卡的父卡 id 集合。
+     **为什么放在这一层**：展开态是每张父卡各自的，且「切到详情再回来」要保住
+     （07 出屏的验收项之一）。放在 `BoardColumnView` 会随列重渲染丢失。
+     用 Set 而不是 Map：这里只关心开/关，不关心顺序。 */
+  const [openKids, setOpenKids] = useState<Set<string>>(() => new Set())
+  const toggleKids = useCallback((parentId: string) => {
+    setOpenKids((prev) => {
+      const next = new Set(prev)
+      if (next.has(parentId)) next.delete(parentId)
+      else next.add(parentId)
+      return next
+    })
+  }, [])
+
   const reload = useCallback(async () => {
     const list = await boardApi().list()
     setCards(list)
@@ -152,6 +176,12 @@ export function BoardPane({
   /* 设置由 `board-settings.ts` 统一持有：看板主屏与设置弹窗里的看板分区读同一份值，
      在设置里改完关掉弹窗，这里立刻是新值（不需要刷新）。 */
   const { settings } = useBoardSettings()
+
+  /* 多项目：项目列表与当前选中的项目。
+     ⚠️ 主进程的项目读写**还没实现**（协议类型本轮才补上）。所以这里拿到的
+     大概率只有默认项目；接实现是下一步。界面结构先按多项目排好，不然后面还要重排左栏。 */
+  const { projects, currentId: currentProjectId, reload: reloadProjects, pick: pickProject } = useBoardProjects()
+  const [managingProjects, setManagingProjects] = useState(false)
 
   /** 边界：开关把草稿藏起来时，正勾着「只看草稿」的用户会被丢在一个恒空的屏上。
    *  这时把这一项取消，否则看起来像看板坏了。 */
@@ -177,9 +207,15 @@ export function BoardPane({
     [reload, t, toast]
   )
 
-  /* 基础集合：本板 + 全局「草稿卡是否显示」。 */
+  /* 基础集合：本板 + 全局「草稿卡是否显示」。
+     ⚠️ 子卡（`parentId` 非空）**不算这张板上的卡** —— 它只通过父卡的展开态出现。
+     不过滤的话列头计数、整板空态、筛选候选数都会把子卡算进去（「这张板 1 张卡」
+     实际是 1 张父卡 + 4 块子卡，读起来就是错的）。 */
   const mine = useMemo(
-    () => cards.filter((c) => c.kind === kind && (settings.showDrafts || !c.draft)),
+    () =>
+      cards.filter(
+        (c) => c.kind === kind && !c.parentId && (settings.showDrafts || !c.draft)
+      ),
     [cards, kind, settings.showDrafts]
   )
 
@@ -219,9 +255,28 @@ export function BoardPane({
   const byColumn = useMemo(() => {
     const map = {} as Record<BoardColumn, BoardCard[]>
     for (const col of BOARD_COLUMN_ORDER) map[col] = []
-    for (const c of visible) map[c.column]?.push(c)
+    /* ⚠️ 子卡**不进列分组**（B1）。`visible` 里同时有父子，直接按 card.column push
+       会让子卡散到各列、父卡下面根本没有它们。这里按 parentId 分流：
+       只把父卡（parentId 为空）放进列，子卡另外建索引挂给父卡。
+       注意 `visible` 本身**不能**过滤掉子卡 —— 子卡的搜索/筛选要作用于父卡的展开态。 */
+    for (const c of visible) if (!c.parentId) map[c.column]?.push(c)
     return map
   }, [visible])
+
+  /** 父卡 id → 它的子卡（按 childOrder，缺省回落 seq）。只算父卡下的，不管筛选。 */
+  const childrenOf = useMemo(() => {
+    const map = new Map<string, BoardCard[]>()
+    for (const c of cards) {
+      if (!c.parentId) continue
+      const list = map.get(c.parentId)
+      if (list) list.push(c)
+      else map.set(c.parentId, [c])
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => (a.childOrder ?? a.seq) - (b.childOrder ?? b.seq))
+    }
+    return map
+  }, [cards])
 
   /* 空列一律与有卡的列**等宽**，不按「空了几列」分档处理。
    *
@@ -252,14 +307,17 @@ export function BoardPane({
   /* 离开看板 tab（组件卸载）要复位：否则切到别处后外壳还按「全宽」算第二列。 */
   useEffect(() => () => onFullWidthChange?.(false), [onFullWidthChange])
 
-  /** 进详情前记下滚动位置；返回时还原。 */
-  const goDetail = (id: string): void => {
+  /** 进详情前记下滚动位置；返回时还原。
+   *
+   * `fromParentId` 只在「从父卡的子项里点子卡」时传 —— 见 `BoardScreen` 上那段说明。
+   * 从看板列表直接点卡不传，返回回到列表。 */
+  const goDetail = (id: string, fromParentId?: string): void => {
     const el = boardRef.current
     scrollRef.current = {
       left: el?.scrollLeft ?? 0,
       cols: [...(el?.querySelectorAll('.bd__colbody') ?? [])].map((c) => c.scrollTop)
     }
-    setScreen({ kind: 'detail', cardId: id })
+    setScreen({ kind: 'detail', cardId: id, fromParentId })
   }
   const backToBoard = (): void => {
     setScreen(null)
@@ -486,12 +544,29 @@ export function BoardPane({
 
   /** 卡详情页。抽成具名函数：提交详情页在「提交被解绑」时要退回这里（见上面那条分支）。 */
   function renderDetail(card: BoardCard): React.JSX.Element {
+    /* 返回落点：这张卡是从父卡的子项点进来的，就先回父卡（路径与进来时对称）；
+       其余情况回看板列表。**不回父卡的话子卡等于"回不去"** ——
+       子卡不占看板的卡位，列表里根本找不到它。 */
+    const backFromDetail = (): void => {
+      const parent = screen?.kind === 'detail' ? screen.fromParentId : undefined
+      if (parent) setScreen({ kind: 'detail', cardId: parent })
+      else backToBoard()
+    }
     return (
       <main className="cf-conv bd">
         <BoardCardDetail
           card={card}
+          kids={childrenOf.get(card.id) ?? []}
+          /* 父卡里点子卡：把自己当来路。这样从子卡返回能回到这张父卡。 */
+          onOpenKid={(kidId) => goDetail(kidId, card.id)}
           onOpenCommit={(c) => setScreen({ kind: 'commit', cardId: card.id, sha: c.sha })}
-          onBack={backToBoard}
+          onBack={backFromDetail}
+          /* 从子卡返回时去向是父卡，按钮文案跟着换，不写「返回看板」。 */
+          backLabel={
+            screen?.kind === 'detail' && screen.fromParentId
+              ? t('cf.board.backToParent')
+              : undefined
+          }
           onAddComment={(body, parentId) => addComment(card.id, body, parentId)}
           onResolveComment={(commentId, resolved) => resolveComment(card.id, commentId, resolved)}
           onDeleteComment={(commentId) => removeComment(writeDeps, card.id, commentId)}
@@ -572,116 +647,28 @@ export function BoardPane({
     <>
       {/* 筛选栏占第 2 列（列表列），四列看板占第 3 列（右侧内容）。
           与 TasksPane 一样是「列表 + 内容」两块，不能把两者塞进同一个 aside：
-          .cf-side 只有 300px，四列会被挤没。 */}
-      <aside className="cf-rail bd__left">
-        <div className="bd__top">
-          <div className="bd__title">{t('cf.board.title')}</div>
-          {/* 需求 / Bug 两个入口，共用四列。用产品现成的 .cf-seg 分段控件。 */}
-          <div className="cf-seg bd__seg" role="radiogroup" aria-label={t('cf.board.title')}>
-            {(['req', 'bug'] as BoardKind[]).map((k) => (
-              <button
-                key={k}
-                type="button"
-                role="radio"
-                aria-checked={kind === k}
-                className={`cf-seg__opt${kind === k ? ' is-on' : ''}`}
-                onClick={() => {
-                  setKind(k)
-                  /* 换板时清掉筛选：筛选结果是针对一块板的，「换了板还带着上一个搜索词」
-                     最容易让人以为卡丢了。 */
-                  setFilters(EMPTY_FILTERS)
-                }}
-              >
-                {k === 'req' ? t('cf.board.subReq') : t('cf.board.subBug')}
-              </button>
-            ))}
-          </div>
-        </div>
-        <button className="btn btn--sm bd__new" type="button" onClick={() => setCreating(true)}>
-          <Plus size={14} />
-          {t('cf.board.newCard')}
-        </button>
-
-        {/* 筛选：搜索 + 停滞 + 缺失 + 草稿，四个维度**可叠加**（见 BoardFilters 的注释）。
-            原「我负责的 / 我创建的」已按用户决定删除，owner 也不再显示在卡面上。 */}
-        <div className="bd__filters">
-          <div className="bd__search">
-            <Search size={13} aria-hidden />
-            <input
-              className="cf-input"
-              type="search"
-              value={filters.query}
-              placeholder={t('cf.board.searchPlaceholder')}
-              onChange={(e) => setFilters((f) => ({ ...f, query: e.target.value }))}
-            />
-          </div>
-
-          {/* 停滞：不筛 / 超 7 天 / 超 14 天 / 超 30 天。按「进入当前列的天数」算。 */}
-          <div className="bd__filtergroup">
-            <div className="bd__filterlabel">{t('cf.board.filterStale')}</div>
-            <div className="cf-seg bd__segfull" role="radiogroup" aria-label={t('cf.board.filterStale')}>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={filters.stale === 0}
-                className={`cf-seg__opt${filters.stale === 0 ? ' is-on' : ''}`}
-                onClick={() => setFilters((f) => ({ ...f, stale: 0 }))}
-              >
-                {t('cf.board.staleNone')}
-              </button>
-              {STALE_THRESHOLDS.map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  role="radio"
-                  aria-checked={filters.stale === d}
-                  className={`cf-seg__opt${filters.stale === d ? ' is-on' : ''}`}
-                  onClick={() => setFilters((f) => ({ ...f, stale: d }))}
-                >
-                  {fill(t('cf.board.staleOver'), { n: String(d) })}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 缺失：未写合规报告。不勾就是不筛。 */}
-          <div className="bd__filtergroup">
-            <div className="bd__filterlabel">{t('cf.board.filterMissing')}</div>
-            <div className="cf-seg bd__segfull" role="radiogroup" aria-label={t('cf.board.filterMissing')}>
-              {(
-                [
-                  [null, 'cf.board.missingNone'],
-                  ['noReport', 'cf.board.missingNoReport']
-                ] as Array<[MissingKind | null, string]>
-              ).map(([k, labelKey]) => (
-                <button
-                  key={String(k)}
-                  type="button"
-                  role="radio"
-                  aria-checked={filters.missing === k}
-                  className={`cf-seg__opt${filters.missing === k ? ' is-on' : ''}`}
-                  onClick={() => setFilters((f) => ({ ...f, missing: k }))}
-                >
-                  {t(labelKey)}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 草稿：保留原筛选项。关掉「显示草稿卡」时整项不出现——
-              草稿已经不在看板上，留一个恒为 0 的筛选项只会让人以为「草稿还在，只是没显示」。 */}
-          {settings.showDrafts && (
-            <button
-              type="button"
-              className={`bd__filter${filters.drafts ? ' is-on' : ''}`}
-              onClick={() => setFilters((f) => ({ ...f, drafts: !f.drafts }))}
-            >
-              <span>{t('cf.board.filterDrafts')}</span>
-              <span className="cf-badge">{counts.drafts}</span>
-            </button>
-          )}
-        </div>
-      </aside>
+      {/* 左栏：搜索在顶、项目 + 需求/Bug 同排、三组筛选。整块在 `BoardSidebar` 里，
+          这里只传数据与回调 —— 与 TasksPane 一样是「列表 + 内容」两块，不能塞进同一个 aside：
+          `.cf-side` 只有 300px，四列会被挤没。 */}
+      <BoardSidebar
+        projects={projects}
+        currentProjectId={currentProjectId}
+        onPickProject={pickProject}
+        onProjectsChanged={reloadProjects}
+        onManageProjects={() => setManagingProjects(true)}
+        kind={kind}
+        onPickKind={(k) => {
+          setKind(k)
+          /* 换板时清掉筛选：筛选结果是针对一块板的，「换了板还带着上一个搜索词」
+             最容易让人以为卡丢了。 */
+          setFilters(EMPTY_FILTERS)
+        }}
+        filters={filters}
+        onFiltersChange={setFilters}
+        showDrafts={settings.showDrafts}
+        draftCount={counts.drafts}
+        onNewCard={() => setCreating(true)}
+      />
 
       <main
         className="cf-conv bd__main"
@@ -734,6 +721,9 @@ export function BoardPane({
                 key={col}
                 column={col}
                 cards={byColumn[col]}
+                childrenOf={childrenOf}
+                openKids={openKids}
+                onToggleKids={toggleKids}
                 onOpen={goDetail}
                 onDropCard={(id) => void setColumn(id, col)}
                 onConfirm={(id) => void confirmCard(id)}
@@ -750,6 +740,16 @@ export function BoardPane({
           </div>
         )}
       </main>
+
+      {managingProjects && (
+        <BoardProjectManage
+          projects={projects}
+          currentId={currentProjectId}
+          cards={cards.map((c) => ({ projectId: (c as { projectId?: string }).projectId }))}
+          onClose={() => setManagingProjects(false)}
+          onChanged={() => void reloadProjects()}
+        />
+      )}
 
       {creating && (
         <NewCardDialog
