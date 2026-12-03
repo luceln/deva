@@ -36,10 +36,16 @@ import {
   type BoardDecisionStatusInput,
   type BoardFile,
   type BoardKind,
+  type BoardMilestone,
   type BoardPriority,
   type BoardProject,
+  type BoardProjectCreate,
+  type BoardProjectDeleteMode,
+  type BoardProjectUpdate,
   type BoardQueueState,
   type BoardSettings,
+  type BoardVerification,
+  type BoardVerificationRun,
   type BoardWriteResult
 } from '../../shared/board-protocol'
 
@@ -88,6 +94,35 @@ import {
  * （权限闸门同理），这里只是把同一口径写清，不假装它比实际更强。
  */
 
+// ── 给模型看的说明 ──────────────────────────────────────────────────────────
+
+/**
+ * 看板工具在**工具表**里的一句话（与 `BROWSER_BRIEF` 同一套：工具表只放这一句 + 参数骨架）。
+ *
+ * 写清「做什么 + 什么时候用」——这是模型每轮都能看到的那点内容，必须够它判断「这次该不该动看板」；
+ * 细节（各工具参数、五条黑名单、工作流）放到按需加载的完整定义与 `BOARD_GUIDE`，不在这里堆。
+ */
+export const BOARD_BRIEF =
+  '看板 = 需求 / Bug 中台。用户提的需求或 bug 落成草稿卡；动手前查决策避免推翻已定的；干完活留评论、挂提交。'
+
+/**
+ * 看板工具的「补充说明」。由 `tool_search` 在模型查用法时随完整定义一并给出
+ * （见 `tool-search.ts` 的 `toolUsage`：完整描述 + 参数含义 + 这段 guide）。
+ *
+ * 工具表里只留每个工具一句话（`tools.ts` 的 `DEFERRED`），完整用法按需加载；
+ * 这里放**跨工具的**工作流与操作要点，不重复各工具自身的参数说明、也不重复系统提示里
+ * 已经常驻的「这是什么 / 五条硬约束」（那两样写进 `chat-prompts.ts` 的【看板】块，避免两处各写一份迟早漂移）。
+ */
+export const BOARD_GUIDE = [
+  '- 多项目：几乎所有 board_* 工具都要先知道项目 id。不确定当前项目时先调 board_projects，别猜；项目 id 与看板侧栏的项目一一对应。',
+  '- 典型闭环：board_list 看有什么 → board_get 读某张卡的全部内容（评论 / 决策 / 提交 / 验收 / 里程碑）→ 改代码 → board_comment 带 parentId 回复那条未解决评论，同时用 commits 挂这次提交，一次调用做完「写回复 + 挂提交 + 把被回复那条标已解决」。',
+  '- 动手改代码前先用 board_decisions 查那个模块 / 文件上已经定了什么，别推翻已确认的决策。',
+  '- board_propose_decision 记新决策时 reason 必填且要有实际理由：写「用方案 B，因为 A 会改公共接口、影响三个下游」，不写「我觉得 B 好」。scope 填模块名或文件路径，将来改那个文件前能查到。',
+  '- board_create 只能建草稿（用户点确认后才成真卡），建前先 board_search 查重。project 省略时按当前挂载目录推导，推导不出会报错要求显式指定——不会静默落到默认项目。',
+  '- seq 是全局唯一编号（#N），跨项目列卡时一定看项目名：#7 在不同项目里是不同的卡。',
+  '- 卡的产出物是**提交**（commits），不是产物文件；board_link_commit 把提交挂到卡上。'
+].join('\n')
+
 // ── 内存态 ──────────────────────────────────────────────────────────────────
 
 /** 卡表：`id` → 卡。插入顺序不可依赖，展示一律按 `seq` 排。 */
@@ -104,7 +139,16 @@ let lastSeq = 0
  */
 export const DEFAULT_PROJECT_ID = 'default'
 
-/** 项目缓存。只读：项目的新建 / 改名 / 归档 / 删除**尚未接主进程**（见协议注释）。 */
+/**
+ * 项目缓存：`id` → 项目。
+ *
+ * 写入口见下面的 `createProject` / `updateProject` / `archiveProject` /
+ * `unarchiveProject` / `deleteProject`。所有写都走 `persist()`——
+ * 它会把 `projectCache` 的全量写进 `board.json`（早先漏写，见那里的注释）。
+ *
+ * ⚠️ 它是**唯一**的项目真相：`projectId` 只是个字符串，项目名 / 归档态全在这里。
+ * 所以删项目必须从这张表里删，否则那张卡会指向一个查不到名字的孤儿项目。
+ */
 const projectCache = new Map<string, BoardProject>()
 
 /** 是否已从磁盘载入过（懒加载只做一次）。 */
@@ -128,6 +172,14 @@ let loaded = false
  *
  * 它是渲染层早期的旧名，`normalizeCard` 会把它**迁移**到 `enteredColumnAt`（见那里的注释）。
  * 既然它会作为输入被读到，就不算「未识别」，否则老文件每次读盘都刷一条无意义告警。
+ *
+ * ## 为什么 `parentId` / `childOrder` / `childState` / `shelvedAt` 到这时才进来
+ *
+ * 子卡这套字段是 `shared/board-protocol.ts:558-604` 先落协议、渲染层对着 mock 画出来的
+ * **前端骨架**，主进程一直没接线（建子卡 / 改状态 / 搁置 / 排序的写入口都还没有）。所以它们
+ * 长期不在本白名单里——一份带子卡关系的文件读到主进程会被当「未识别字段」丢弃，再 `persist()`
+ * 就永久没了。这一步只把**读盘/写盘接通**（「能存住」），写入口另开。四个字段全部可选，
+ * 旧数据/父卡没有就是没有，**不补默认值**（同 `projectId`）。
  */
 const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'id',
@@ -155,8 +207,24 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'closeout',
   'closedAt',
   'owner',
-  'creator'
+  'creator',
+  // 子卡（骨架期先落协议，主进程读写到这一步才接通；见上方注释）
+  'parentId',
+  'childOrder',
+  'childState',
+  'shelvedAt',
+  // 留痕面「验收」/「动态」两个页签的数据（界面早已做好，主进程曾漏接；见 normalizeCard）
+  'verifications',
+  'milestones'
 ]
+
+/** 子卡状态的合法取值（协议 `board-protocol.ts:592` 是内联联合，无导出常量，本地兜一份）。 */
+const CHILD_STATES: readonly string[] = ['pending', 'doing', 'done', 'dropped']
+
+/** 验收结果 / 类别 / 里程碑阶段的合法值（同上，协议里是内联联合）。 */
+const VERIFICATION_RESULTS: readonly string[] = ['pass', 'fail', 'pending']
+const VERIFICATION_CATEGORIES: readonly string[] = ['positive', 'negative', 'regression']
+const MILESTONE_STAGES: readonly string[] = ['clarify', 'plan', 'build', 'cr', 'verify', 'close']
 
 /** 广播用的窗口引用，`registerBoardIpc` 时注入。 */
 let getWin: (() => BrowserWindow | null) | null = null
@@ -183,6 +251,7 @@ function settingsFile(): string {
  *  - **`name` 缺失**：用 id。
  *  - **`root` 不是字符串且不是 null**：置 null（不是项目根目录的项目本来就合法）。
  *  - **`archivedAt` 不是数字**：视为未归档。
+ *  - **`updatedAt` 不是数字**：用 `createdAt` 兜底（没有更准的信息，至少不是 0）。
  */
 function normalizeProject(raw: unknown): BoardProject | null {
   if (!raw || typeof raw !== 'object') return null
@@ -192,9 +261,11 @@ function normalizeProject(raw: unknown): BoardProject | null {
   const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim() : id
   const root = typeof r.root === 'string' && r.root.trim() ? r.root : null
   const createdAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : 0
+  const updatedAt =
+    typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt > 0 ? r.updatedAt : createdAt
   const archivedAt =
     typeof r.archivedAt === 'number' && Number.isFinite(r.archivedAt) && r.archivedAt > 0 ? r.archivedAt : undefined
-  return archivedAt === undefined ? { id, name, root, createdAt } : { id, name, root, createdAt, archivedAt }
+  return archivedAt === undefined ? { id, name, root, createdAt, updatedAt } : { id, name, root, createdAt, updatedAt, archivedAt }
 }
 
 /**
@@ -239,6 +310,13 @@ function normalizeCard(raw: unknown): BoardCard | null {
   const priority = BOARD_PRIORITIES.includes(r.priority as BoardPriority)
     ? (r.priority as BoardPriority)
     : undefined
+  /*
+   * 子卡状态：**枚举校验，非法值丢弃该字段（不丢整卡）**，仿 `kind` / `column` 的写法。
+   * 只有子卡（`parentId` 非空）才有意义，但父卡带了也不报错——由读取方按 `parentId` 决定读不读。
+   */
+  const childState = CHILD_STATES.includes(r.childState as string)
+    ? (r.childState as NonNullable<BoardCard['childState']>)
+    : undefined
   const tags = Array.isArray(r.tags) ? r.tags.filter((t): t is string => typeof t === 'string') : undefined
   const commits = Array.isArray(r.commits)
     ? r.commits.filter((c): c is BoardCommitRef => !!c && typeof c === 'object' && typeof (c as BoardCommitRef).sha === 'string')
@@ -248,6 +326,78 @@ function normalizeCard(raw: unknown): BoardCard | null {
     : []
   const artifacts = Array.isArray(r.artifacts)
     ? r.artifacts.filter((a): a is BoardArtifact => !!a && typeof a === 'object' && typeof (a as BoardArtifact).path === 'string')
+    : undefined
+  /*
+   * 验收用例与里程碑：**AI 写入、界面只读**（协议 :713 / :740 两处注释）。
+   *
+   * 为什么必须在这里归一而不是 `as BoardVerification[]`：这两个是界面「验收」「动态」两个页签
+   * 的直接数据源，`BoardCloseout` 还从 `milestones` 抽结项候选。磁盘上的值被手改坏时
+   * （`result: "ok"`、`stage: "done"`、元素是 `null`），硬断言会把坏值一路带进渲染层，
+   * 表现为**那两个页签渲染出空白或整块不显示**——一个查不出原因的空面板。
+   *
+   * 归一口径：逐条校验必填键，坏的**丢单条不丢整卡**（同 `comments` / `decisions`）；
+   * 多个都不合法时整个字段变成空数组，再按「空数组不写回」的原则不落盘（同 `tags`）。
+   */
+  const verifications = Array.isArray(r.verifications)
+    ? (r.verifications as unknown[])
+        .filter(
+          (x): x is BoardVerification =>
+            !!x &&
+            typeof x === 'object' &&
+            typeof (x as BoardVerification).id === 'string' &&
+            typeof (x as BoardVerification).title === 'string' &&
+            VERIFICATION_CATEGORIES.includes((x as BoardVerification).category as string) &&
+            VERIFICATION_RESULTS.includes((x as BoardVerification).result as string) &&
+            typeof (x as BoardVerification).createdAt === 'number' &&
+            Number.isFinite((x as BoardVerification).createdAt)
+        )
+        .map((x): BoardVerification => {
+          const history = Array.isArray(x.history)
+            ? x.history.filter(
+                (h): h is BoardVerificationRun =>
+                  !!h &&
+                  typeof h === 'object' &&
+                  VERIFICATION_RESULTS.includes((h as BoardVerificationRun).result as string) &&
+                  typeof (h as BoardVerificationRun).at === 'number' &&
+                  Number.isFinite((h as BoardVerificationRun).at)
+              )
+            : []
+          return {
+            id: x.id,
+            title: x.title,
+            category: x.category,
+            result: x.result,
+            createdAt: x.createdAt,
+            ...(typeof x.command === 'string' && x.command.trim() ? { command: x.command } : {}),
+            ...(typeof x.evidence === 'string' && x.evidence.trim() ? { evidence: x.evidence } : {}),
+            ...(history.length ? { history } : {})
+          }
+        })
+    : undefined
+  const milestones = Array.isArray(r.milestones)
+    ? (r.milestones as unknown[])
+        .filter(
+          (x): x is BoardMilestone =>
+            !!x &&
+            typeof x === 'object' &&
+            typeof (x as BoardMilestone).id === 'string' &&
+            typeof (x as BoardMilestone).title === 'string' &&
+            MILESTONE_STAGES.includes((x as BoardMilestone).stage as string) &&
+            typeof (x as BoardMilestone).at === 'number' &&
+            Number.isFinite((x as BoardMilestone).at)
+        )
+        .map((x): BoardMilestone => {
+          const link = x.link
+          const okLink = !!link && typeof link === 'object' && (link.kind === 'commit' || link.kind === 'cr') && typeof link.ref === 'string' && !!link.ref.trim()
+          return {
+            id: x.id,
+            at: x.at,
+            stage: x.stage,
+            title: x.title,
+            ...(typeof x.detail === 'string' && x.detail.trim() ? { detail: x.detail } : {}),
+            ...(okLink ? { link: { kind: link.kind, ref: link.ref } } : {})
+          }
+        })
     : undefined
   /*
    * 认领：`sessionId` 非空、`lastActiveAt` 是数字才留；按时间降序并截到上限。
@@ -348,6 +498,16 @@ function normalizeCard(raw: unknown): BoardCard | null {
     ...(claims.length ? { claims } : {}),
     ...(r.closeout && typeof r.closeout === 'object' ? { closeout: r.closeout as BoardCloseout } : {}),
     ...(num(r.closedAt) !== undefined ? { closedAt: num(r.closedAt) } : {}),
+    /* 子卡关系（骨架期字段，主进程读写到这一步才接通）。全部可选、不补默认值：
+       父卡 / 旧数据没有就是没有，补默认会让 `persist()` 凭空往每张卡上写这些键。 */
+    ...(typeof r.parentId === 'string' && r.parentId.trim() ? { parentId: r.parentId.trim() } : {}),
+    ...(num(r.childOrder) !== undefined ? { childOrder: num(r.childOrder) } : {}),
+    ...(childState !== undefined ? { childState } : {}),
+    ...(num(r.shelvedAt) !== undefined ? { shelvedAt: num(r.shelvedAt) } : {}),
+    /* 留痕面两个页签的数据源。空数组不写回（同 `tags` / `commits`）：没验过就是没验过，
+       不该在用户文件里多出一行 `"verifications": []`。 */
+    ...(verifications && verifications.length ? { verifications } : {}),
+    ...(milestones && milestones.length ? { milestones } : {}),
     ...(actor(r.owner) ? { owner: actor(r.owner) } : {}),
     creator: actor(r.creator) ?? { id: 'unknown', name: '未知' }
   }
@@ -389,7 +549,7 @@ function ensureLoaded(): void {
     }
     for (const c of cache.values()) {
       if (c.projectId && !projectCache.has(c.projectId)) {
-        projectCache.set(c.projectId, { id: c.projectId, name: c.projectId, root: null, createdAt: c.createdAt ?? 0 })
+        projectCache.set(c.projectId, { id: c.projectId, name: c.projectId, root: null, createdAt: c.createdAt ?? 0, updatedAt: c.updatedAt ?? c.createdAt ?? 0 })
       }
     }
     let maxFromCards = 0
@@ -419,7 +579,21 @@ function ensureLoaded(): void {
 function persist(): boolean {
   let ok = true
   try {
-    const payload: BoardFile = { version: 1, lastSeq, cards: [...cache.values()] }
+    /*
+     * **`projects` 必须写**。`BoardFile.projects` 是可选的，`ensureLoaded` 会读它（`ensureLoaded()`），
+     * 但这里曾经漏写——后果是**用户改的项目名每次落盘都从文件里消失**，重启后 `ensureLoaded`
+     * 只能按卡上的 `projectId` 反推，名字退化成 id，看起来像「改名没生效」。
+     *
+     * 为什么用 `projectCache.size ? … : {}` 而不是无条件写空数组：同 `normalizeCard` 里
+     * `...(tags && tags.length ? { tags } : {})` 的理由——**不凭空往用户文件里塞键**。空数组与
+     * 「没有这个键」在语义上都是「没有项目」，但后者不会让用户在 diff 里看到一行新东西。
+     */
+    const payload: BoardFile = {
+      version: 1,
+      lastSeq,
+      cards: [...cache.values()],
+      ...(projectCache.size ? { projects: [...projectCache.values()] } : {})
+    }
     writeFileAtomic(boardFile(), JSON.stringify(payload, null, 2))
   } catch (e) {
     ok = false
@@ -442,6 +616,17 @@ export function onBoardChanged(l: () => void): () => void {
  *
  * **必须过滤已结项的卡**：结项 = 从看板移出。不过滤的后果是「关掉了又闪回来」——
  * 结项成功后界面刚把卡从局部状态里删掉，广播又把它送回来，用户看到卡闪一下又出现。
+ *
+ * **两个参数，不能只发一个**：`preload/index.ts` 的 `onChanged` 与 `onProjectsChanged`
+ * 都从这一条 `taskboard:changed` 上读，两者的 listener 签名都是 `(_e, cards, projects)`。
+ * 只发 `visible` 时第二个参数恒为 `undefined`——项目列表在真机上永远收不到更新
+ * （改项目名 / 建项目 / 删项目后侧栏不动），而且**不报错**，属于静默失效。
+ *
+ * 为什么不改成一个对象参数：`BoardPane.tsx` / `BoardClaimBar.tsx` 把第一参数直接当数组用，
+ * 换形状会当场炸 `list.filter is not a function`（理由同 preload 处注释）。
+ *
+ * 第二个参数是 `projectCache` 的**全量**（含已归档）：`use-board-projects.ts` 要能自己区分
+ * 归档与在用，过滤掉归档等于替它做了决定。
  */
 function emitChanged(): void {
   const visible = listCards()
@@ -453,7 +638,7 @@ function emitChanged(): void {
     }
   }
   try {
-    getWin?.()?.webContents.send('taskboard:changed', visible)
+    getWin?.()?.webContents.send('taskboard:changed', visible, [...projectCache.values()])
   } catch {
     /* 窗口已销毁 / 正在关闭：广播失败不影响落盘 */
   }
@@ -956,6 +1141,384 @@ export function getProject(id: string): BoardProject | null {
   return projectCache.get(id) ?? null
 }
 
+/* ── 项目写的三个小工具 ───────────────────────────────────────────────────────
+ *
+ * 抽出来是因为七个入口里反复要用同一套口径。**口径只写一次**：
+ * 名字规范化 / 重名判定 / 「这个项目下有哪些卡」，这三件事各写多遍必然有一处不一致，
+ * 而项目是**互斥单值归属**（协议：一张卡只属于一个项目），不一致就意味着卡会变成孤儿。
+ */
+
+/**
+ * 规范化项目名：trim 后非空才算数。
+ *
+ * 返回 `null` = 这个名字不能用（空 / 全空白 / 不是字符串）。调用方一律拒绝（`invalid`），
+ * **不做兜底**——与 `createCard` 的 `'（未命名）'` 不同：项目名会出现在侧栏与产物路径里，
+ * 一个叫「（未命名）」的项目用户根本分不清是哪个，改名比猜名字省事。
+ */
+function normProjectName(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  const s = v.trim()
+  return s ? s : null
+}
+
+/**
+ * 规范化项目根目录：空串 / 全空白 / 非字符串一律 `null`（= 还没指定工作目录）。
+ *
+ * `null` 与空串在协议里是同一个意思（`BoardProject.root: string | null`），
+ * 但两者混用会让重名判定失效——同一个项目在不同时候可能存成 `''` 或 `null`，
+ * 判重时就会被当成两个不同的 root。**统一压成 `null`**。
+ */
+function normProjectRoot(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  const s = v.trim()
+  return s ? s : null
+}
+
+/**
+ * 找一个重名项目（同一 root 下同名）。`excludeId` 用于**改名排除自己**。
+ *
+ * 为什么判重要带 `root`：同名项目在不同工作目录下是合理的（`~/a/api` 与 `~/b/api`
+ * 都是「api 项目」）。只按名字判重会把这种情况误拒。
+ * 而没有 root 的项目（`root === null`）彼此之间才互相冲突——它们没有目录可以区分。
+ *
+ * 边界：**改名为自己原来的名字**必须放行（`excludeId` 就是干这个的）。
+ * 否则用户在改名框里点了一下「保存」什么都没改，却收到「重名」——那是骗人。
+ */
+function findProjectByName(name: string, root: string | null, excludeId?: string): BoardProject | undefined {
+  for (const p of projectCache.values()) {
+    if (p.id === excludeId) continue
+    if (p.name === name && p.root === root) return p
+  }
+  return undefined
+}
+
+/**
+ * 这个项目下的卡（**含已结项的**）。
+ *
+ * 为什么用 `allCards()` 而不是 `listCards()`：结项的卡仍在文件里、仍带 `projectId`。
+ * 删项目时若只数未结项的，就会「以为项目是空的」→ 删掉 → 那些已结项的卡指向一个
+ * 不存在的项目（孤儿）。**判断「项目空不空」必须按全量算**。
+ *
+ * `projectId` 缺省（`undefined`）的卡算 `DEFAULT_PROJECT_ID`：协议里就是这么约定的
+ * （多项目之前建的卡都属于 default），这里跟着同一口径，否则删 default 项目时
+ * 会漏掉所有老卡。
+ */
+function cardsOfProject(id: string): BoardCard[] {
+  return allCards().filter((c) => (c.projectId ?? DEFAULT_PROJECT_ID) === id)
+}
+
+/**
+ * 新建项目。
+ *
+ * `id` / `createdAt` 由主进程铸，**不接受调用方指定**（与 `createCard` 的
+ * `seq` / `id` 同一条规矩：这两样是身份，让调用方给就能伪造别人的项目）。
+ *
+ * 边界：
+ *  - **名字 trim 后为空** → `invalid`。不兜底成「（未命名）」，理由见 `normProjectName`。
+ *  - **同 root 下重名** → `invalid`，`message` 点名是哪个项目重名（用户要知道撞了谁）。
+ *  - **`root` 没传 / 空串** → 存 `null`（= 还没指定工作目录）。这是合法的：
+ *    用户常常先建个名字、之后再挑目录。
+ *  - **`root` 指向不存在的目录** → **不校验**。`root` 只是个记录值，项目 CRUD 不探活
+ *    文件系统；真要探活也该在「选目录」那一步拦，在这里拒会让用户没法先建后配。
+ */
+export function createProject(input: BoardProjectCreate): BoardWriteResult<BoardProject> {
+  ensureLoaded()
+  if (!input || typeof input !== 'object') return { ok: false, reason: 'invalid', message: '入参不是对象' }
+  const name = normProjectName(input.name)
+  if (!name) return { ok: false, reason: 'invalid', message: '项目名不能为空' }
+  const root = normProjectRoot(input.root)
+  const dup = findProjectByName(name, root)
+  if (dup) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `已经有一个同名项目：${dup.name}${root ? `（目录 ${root}）` : ''}`
+    }
+  }
+
+  const project: BoardProject = { id: randomUUID(), name, root, createdAt: Date.now(), updatedAt: Date.now() }
+  projectCache.set(project.id, project)
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已创建，但写入 board.json 失败', card: project }
+  }
+  return { ok: true, card: project }
+}
+
+/**
+ * 改项目（只改 `name` / `root`；`id` / `createdAt` 不可变）。
+ *
+ * **只改传了的字段**：`undefined` 的键不动（与 `updateCard` 同一条规矩）。
+ * `root: null` 或 `root: ''` = 清掉工作目录，与「不改」（不传）区分开——
+ * 这两种语义压成一种的话，用户清不掉选错的目录。
+ *
+ * 边界：
+ *  - **项目不存在** → `not-found`（含已归档的也能改：归档只是收起，不是冻结）。
+ *  - **改成空名字** → `invalid`。空名字会让侧栏出现一行空白。
+ *  - **改成同一 root 下另一项目已有的名字** → `invalid` 并点名撞了谁。
+ *  - **改回自己原来的名字** → **成功**（不是 `invalid`）。判重已排除自己，
+ *    否则用户点一下「保存」没改任何东西却被告知重名。
+ *  - **占位项目升格**：`ensureLoaded` 会按卡上的 `projectId` 反推出一条
+ *    `{ id, name: id, root: null }` 的占位项目。用户给它改名时走的就是这条路径——
+ *    **`root === null` 不构成任何拒绝理由**（没有目录的项目本来就合法，见 `createProject`），
+ *    改完 `name !== id` 它就是真项目了。就地覆盖同一条（`projectCache` 按 id 存，
+ *    不会新增第二条）。
+ */
+export function updateProject(id: string, patch: BoardProjectUpdate): BoardWriteResult<BoardProject> {
+  ensureLoaded()
+  const p = projectCache.get(id)
+  if (!p) return { ok: false, reason: 'not-found', message: `项目不存在：${id}` }
+  if (!patch || typeof patch !== 'object') return { ok: false, reason: 'invalid', message: '入参不是对象' }
+
+  /*
+   * 先把要写的值算出来再一次性落到 `p` 上：中途某一条校验失败就直接返回，
+   * 不能出现「名字已经改了、root 校验却没过」这种改了一半的状态。
+   */
+  let nextName = p.name
+  if (patch.name !== undefined) {
+    const n = normProjectName(patch.name)
+    if (!n) return { ok: false, reason: 'invalid', message: '项目名不能为空' }
+    nextName = n
+  }
+  let nextRoot = p.root
+  if (patch.root !== undefined) nextRoot = normProjectRoot(patch.root)
+
+  const dup = findProjectByName(nextName, nextRoot, id)
+  if (dup) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `已经有一个同名项目：${dup.name}${nextRoot ? `（目录 ${nextRoot}）` : ''}`
+    }
+  }
+
+  p.name = nextName
+  p.root = nextRoot
+  p.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: p }
+  }
+  return { ok: true, card: p }
+}
+
+/**
+ * 归档项目：从项目列表里收起来（`listProjects()` 默认不返回它），**卡一张都不动**。
+ *
+ * 与「删除」的区别是这套设计的地基（界面文案也这么写）：归档**完全可逆**，
+ * 卡 / 编号 / 评论 / 决策全留着；删除才需要安置卡的去向。
+ *
+ * 边界：
+ *  - **项目不存在** → `not-found`。
+ *  - **已经归档过** → `invalid`，**不静默成功**。静默成功的后果是用户以为状态变了，
+ *    回头发现时间戳没动（`archivedAt` 描述「什么时候收起来的」，重复归档不该改写它）。
+ *  - `archivedAt` **由主进程铸**（`Date.now()`），不信渲染层传来的时间戳——
+ *    与 `closedAt` 同一条规矩：时间戳是事实记录，让调用方给就能伪造。
+ */
+export function archiveProject(id: string): BoardWriteResult<BoardProject> {
+  ensureLoaded()
+  const p = projectCache.get(id)
+  if (!p) return { ok: false, reason: 'not-found', message: `项目不存在：${id}` }
+  if (p.archivedAt !== undefined) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `项目「${p.name}」已经归档过了（${new Date(p.archivedAt).toLocaleString()}）`,
+      card: p
+    }
+  }
+  p.archivedAt = Date.now()
+  p.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已归档，但写入 board.json 失败', card: p }
+  }
+  return { ok: true, card: p }
+}
+
+/**
+ * 反归档：把项目放回列表。
+ *
+ * 边界：
+ *  - **项目不存在** → `not-found`。
+ *  - **本来就没归档** → `invalid`，不静默成功（同 `archiveProject` 的对称理由：
+ *    用户点「恢复」却发现它本来就在列表里，说明他点错了项目，应该说清而不是装作成功）。
+ *  - 只清 `archivedAt`，**不动卡、不动 `createdAt`**：恢复后它还是原来那个项目，
+ *    不该因为收起过就变成「最新建的」。
+ */
+export function unarchiveProject(id: string): BoardWriteResult<BoardProject> {
+  ensureLoaded()
+  const p = projectCache.get(id)
+  if (!p) return { ok: false, reason: 'not-found', message: `项目不存在：${id}` }
+  if (p.archivedAt === undefined) {
+    return { ok: false, reason: 'invalid', message: `项目「${p.name}」并没有归档，不需要恢复`, card: p }
+  }
+  delete p.archivedAt
+  p.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已恢复，但写入 board.json 失败', card: p }
+  }
+  return { ok: true, card: p }
+}
+
+/**
+ * 删项目。**项目下还有卡时必须显式声明那些卡的去向**，否则拒绝。
+ *
+ * 绝不允许「连卡一起删」（`preload` 明写没有这个选项）：删项目是收拾一个壳，
+ * 而卡承载用户的需求与留痕（评论 / 决策 / 提交 / 验收），顺手抹掉是不可恢复的事故。
+ *
+ * ## `del.mode` 的两档语义（**注意 `'archive'` 不是「把卡归档」**）
+ *
+ * - `{ mode: 'archive' }` → **归档整个项目，项目不删**。界面文案就是这个意思
+ *   （「归档整个项目（卡和项目都保留，之后可以恢复）」），`BoardProjectManage` 的
+ *   `archive` 分支也据此期待「项目还在已归档区」。所以这一档直接走归档分支返回，
+ *   不碰 `projectCache.delete`。**卡一张都不动。**
+ *   **项目已归档时返回 `invalid`**（与 `archiveProject` 同一口径，见该分支内注释）。
+ * - `{ mode: 'move', moveTo }` → 卡改挂到 `moveTo`，然后删掉这个项目。
+ *
+ * 无卡的项目可以完全不传 `del`（正确调用）；传了也照常处理。
+ *
+ * ## 边界（按检查顺序）
+ *
+ * 1. **项目不存在** → `not-found`。
+ * 2. **`del` 传了但 `del.mode` 不是 `'archive'` / `'move'`** → `invalid`。
+ * 2b. **`archive` 档但项目已归档** → `invalid`（与 `archiveProject` 同一口径，不静默成功）。
+ * 3. **`move` 但没给 `moveTo`** → `invalid`。
+ * 4. **`moveTo` 指向不存在的项目** → `invalid`。
+ * 5. **`moveTo` 指向已归档的项目** → `invalid`。迁进归档项目 = 卡当场从看板上消失，
+ *    用户以为迁成功了。界面的目标列表只列未归档项目，正常点不到，这里拦住是防「以后」。
+ * 6. **`moveTo` 等于要删的这个项目自己** → `invalid`（自指）。
+ * 7. **有卡却没传 `del`** → `invalid`，`message` 报清有几张卡、需要指定去向。
+ *
+ * **所有校验都在任何写操作之前完成**：拒绝必须是真的什么都没改（不能删了一半才发现
+ * 卡没地方去）。顺序是「查 → 校验 → 改卡 → 删项目 → 落盘」。
+ *
+ * ## 关于返回值里的 `moved`（⚠️ 注释与实现的差距，别被骗）
+ *
+ * `preload/index.ts` 的注释写着「迁过去的卡会在目标项目里**重新编号**，因为 `seq`
+ * 的作用域是项目」，界面据此弹「卡号变了」的对照清单。
+ *
+ * **但当前实现里 `seq` 不是按项目编号的**：`lastSeq` 是模块级单值（`let lastSeq = 0`），
+ * `nextSeq()` 全局递增，卡号 `#N` 全局唯一。所以迁卡**不改 `seq`**，
+ * `moved` 里 `from` 与 `to` **恒相等**。
+ *
+ * 为什么不「顺手把编号改成按项目」：那会连带改动 `lastSeq` 的语义、`docs/<projectId>/req/0007-`
+ * 的产物路径约定、以及所有把 `seq` 当全局唯一短标识的地方（提交信息里的 `board #7`、
+ * 日志、`board_get` 按号查），是一次独立需求，不属于删项目这一批。
+ *
+ * 那为什么还返回 `moved`：① 调用方（`BoardProjectManage`）已经在读它，返回一个空数组
+ * 会变成「迁了卡但界面不提示」，而现在这种「旧号 = 新号」的提示是诚实的
+ * （每条都显示 `#7 → #7`，用户看完知道号没变）；② 将来真做按项目编号时，
+ * 这个返回形状不用再变，只需让 `to` 真的变。**编号语义要改，是另一张卡。**
+ */
+export function deleteProject(
+  id: string,
+  del?: BoardProjectDeleteMode,
+  caller?: BoardCaller
+): BoardWriteResult<null> & { moved?: Array<{ id: string; from: number; to: number }> } {
+  ensureLoaded()
+  /*
+   * 人类专属（同 `deleteCard`）：项目 CRUD 没有对应的 `board_*` 工具，
+   * 所以这条只被渲染层调用、恒为人类身份。仍然校验一遍——「反正只有人类能调」
+   * 是会随重构失效的约定，检查不会。
+   */
+  const denied = requireHuman<null>(caller, '删项目')
+  if (denied) return denied
+
+  const p = projectCache.get(id)
+  if (!p) return { ok: false, reason: 'not-found', message: `项目不存在：${id}` }
+
+  const affected = cardsOfProject(id)
+
+  /* 参数形状校验放在「有没有卡」之前：参数本身就不合法时，先报参数错更准确。 */
+  const mode = del?.mode
+  if (del !== undefined && mode !== 'archive' && mode !== 'move') {
+    return { ok: false, reason: 'invalid', message: `mode 只能是 'archive' 或 'move'，收到：${String(mode)}` }
+  }
+
+  /*
+   * 档一：归档整个项目（项目保留）。**不是「把卡归档」**——卡一张都不动，
+   * 项目也还在，只是从列表里收起来。这就是界面那个「归档整个项目」选项。
+   */
+  if (mode === 'archive') {
+    /*
+     * 已经归档过 → `invalid`，**不静默成功**。
+     *
+     * 与 `archiveProject` 同一条口径：同一个「归档」语义从两个入口进来必须给出同一个答案。
+     * 静默成功的后果是用户在「删除项目」对话框里点了「归档整个项目」，收到成功提示，
+     * 回头却发现状态早就那样了——中间那一步什么都没发生，他无从判断自己的点击到底有没有生效。
+     */
+    if (p.archivedAt !== undefined) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `项目「${p.name}」已经归档过了（${new Date(p.archivedAt).toLocaleString()}）`
+      }
+    }
+    p.archivedAt = Date.now()
+    p.updatedAt = Date.now()
+    if (!persist()) {
+      return { ok: false, reason: 'write-failed', message: '内存已归档，但写入 board.json 失败' }
+    }
+    return { ok: true, card: null }
+  }
+
+  /* 没有卡的正常情况：直接把项目删掉，不必问卡的去向。 */
+  if (affected.length === 0) {
+    projectCache.delete(id)
+    if (!persist()) return { ok: false, reason: 'write-failed', message: '内存已删除，但写入 board.json 失败' }
+    return { ok: true, card: null }
+  }
+
+  /*
+   * 有卡但没声明去向：**拒绝，且什么都不改**。
+   * 消息要报清张数——用户看到「还有 3 张卡」才知道自己漏了什么，
+   * 只说「参数不合法」会让他去翻文档。
+   */
+  if (mode === undefined) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `项目「${p.name}」下还有 ${affected.length} 张卡，需要指定去向（mode: 'archive' 归档整个项目，或 mode: 'move' + moveTo 把卡迁走）`
+    }
+  }
+
+  /* 到这里 mode 必定是 'move'。 */
+  const moveTo = typeof del?.moveTo === 'string' ? del.moveTo.trim() : ''
+  if (!moveTo) {
+    return { ok: false, reason: 'invalid', message: "mode: 'move' 时必须给出 moveTo（迁往哪个项目）" }
+  }
+  if (moveTo === id) {
+    return { ok: false, reason: 'invalid', message: '不能把卡迁到正在删除的这个项目自己身上' }
+  }
+  const target = projectCache.get(moveTo)
+  if (!target) return { ok: false, reason: 'invalid', message: `要迁往的项目不存在：${moveTo}` }
+  if (target.archivedAt !== undefined) {
+    /* 迁进归档项目 = 卡当场从看板消失，用户会以为迁成功了。 */
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `要迁往的项目「${target.name}」已归档，卡迁过去会看不见；先恢复它再迁`
+    }
+  }
+
+  /*
+   * 校验全过，才开始改。顺序：先改卡（有归宿），再删项目。
+   * 反过来的话，中途抛错会留下一批指向不存在项目的孤儿卡。
+   *
+   * `seq` 不动（见函数头 `moved` 那段说明），所以 `from` 就是 `to`。
+   */
+  const moved: Array<{ id: string; from: number; to: number }> = []
+  for (const c of affected) {
+    moved.push({ id: c.id, from: c.seq, to: c.seq })
+    c.projectId = moveTo
+    c.updatedAt = Date.now()
+  }
+  projectCache.delete(id)
+  if (!persist()) {
+    /* 内存已改（卡迁走、项目已删），只是没落盘。按 `BoardWriteResult` 的口径如实报 `write-failed`。 */
+    return { ok: false, reason: 'write-failed', message: '内存已迁移并删除，但写入 board.json 失败', moved }
+  }
+  return { ok: true, card: null, moved }
+}
+
 // ── 卡 CRUD ─────────────────────────────────────────────────────────────────
 
 /**
@@ -986,6 +1549,24 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     ? (input.priority as BoardPriority)
     : undefined
   const tags = Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()) : []
+  /*
+   * 归属项目：**传了才写，缺省绝不补 `'default'`**。
+   *
+   * 补了会让 `persist()` 把 `projectId: 'default'` 落到每一张旧卡上，那是凭空改写用户数据
+   * （理由与 `normalizeCard` 里同一条）。缺省由读取方按 `DEFAULT_PROJECT_ID` 解释，
+   * 见 `cardsOfProject` 的过滤口径。
+   *
+   * **传了但项目不存在 → `invalid`**：`ensureLoaded` 的占位项目反推只对**文件里已有的卡**
+   * 生效。新建时传一个从未出现过的 id，反推不出来 → 落盘就是一张指向不存在项目的孤儿卡
+   * （那张卡在按项目筛选的界面上永远不会出现，看起来像建丢了）。
+   *
+   * 与 `kind` / `column` 的回落策略**故意不同**：那两个错了不影响卡的存在意义，回落比拒绝好；
+   * 项目归属错了卡会「消失」，必须当场拒绝并说清哪个项目不存在。
+   */
+  const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : ''
+  if (projectId && !projectCache.has(projectId)) {
+    return { ok: false, reason: 'invalid', message: `项目不存在：${projectId}` }
+  }
 
   const card: BoardCard = {
     id: randomUUID(),
@@ -1008,6 +1589,7 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     ...(typeof input.sessionId === 'string' && input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(typeof input.sessionTitle === 'string' && input.sessionTitle ? { sessionTitle: input.sessionTitle } : {}),
     ...(sanitizeActor(input.owner) ? { owner: sanitizeActor(input.owner) } : {}),
+    ...(projectId ? { projectId } : {}),
     creator
   }
   cache.set(card.id, card)
@@ -1172,6 +1754,85 @@ export function setColumn(
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '换列')
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 撤销一次「推进到下一列」：把 `column` / `enteredColumnAt` / `dragged` 一并还原。
+ *
+ * ## 为什么不能复用 `setColumn` 或 `updateCard`
+ *
+ * 两者都会在「列变了」时把 `enteredColumnAt` 刷成 `Date.now()`
+ * （`setColumn` 见上方 `if (c.column !== column)`；`updateCard` 里同一段），
+ * 并且 `setColumn` 必然重写 `dragged`。撤销回原列，恰恰最不该动这两点：
+ *  - `enteredColumnAt` 被刷新 → 停滞天数归零，「这张卡在列里待了 12 天」这个事实被抹掉；
+ *  - `dragged` 被置 true → 卡面冒出「手工改列，未确认」徽标，还得多点一次「确认留在此列」。
+ * 所以撤销是「还原一个快照」，不是「再做一次换列」。`BoardCardUpdate` 也没有
+ * `enteredColumnAt` 这个字段，走 `update` 拼不出来。
+ *
+ * ## 为什么做成一个服务函数而不是渲染层连调两次 IPC
+ *
+ * 渲染层若先 `setColumn` 再 `update`，中间有一次落盘 + 一次 `emitChanged()` 广播：
+ * 别的窗口会先看到「列变了、时间戳归零、待确认」，再看到「标记清了」。
+ * 合成一个函数后只有一次内存改动、一次 `persist()`、一次广播。
+ *
+ * ## 竞态校验（**这条是安全阀，不能省**）
+ *
+ * 撤销入口挂在 8 秒的 toast 上，这期间用户可能已经对同一张卡做了别的操作
+ * （又推一次、拖走、进详情改列）。撤销是**回写旧快照**，盲写会把用户后来的操作覆盖掉。
+ * 所以调用方必须传 `expectColumn`（撤销时卡应该还在的那一列），
+ * 当前列已经不是它就拒绝（`conflict`）——**放弃撤销比覆盖用户的新操作好**。
+ *
+ * ## 边界
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`（结项的卡不许被撤销动作改列）。
+ *  - `expectColumn` 与当前列不符 → `conflict`，带 `card` 让界面显示现状。
+ *  - `column` 非法 → `invalid`。
+ *  - `enteredColumnAt` 传 `undefined` = **删掉该字段**（回到老数据的「缺省」口径，
+ *    `daysInColumn` 会回退到别的判据）。传数字才写。这是有意的：撤销要还原「当时有没有」，
+ *    而不是统一填一个时间。
+ *  - **不动 `updatedAt` 的旧值**：见下面那段注释——它答「有人在管吗」，撤销本身也是一次活动。
+ */
+export function restoreColumn(
+  cardId: string,
+  snapshot: { column: BoardColumn; enteredColumnAt?: number; dragged?: boolean },
+  expectColumn?: BoardColumn
+): BoardWriteResult<BoardCard> {
+  ensureLoaded()
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  if (!snapshot || !BOARD_COLUMN_ORDER.includes(snapshot.column)) {
+    return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(snapshot && snapshot.column)}` }
+  }
+  if (expectColumn !== undefined && c.column !== expectColumn) {
+    return {
+      ok: false,
+      reason: 'conflict',
+      message: `这张卡现在在「${c.column}」，不在撤销时的那一列，未还原（避免覆盖你后来的操作）`,
+      card: c
+    }
+  }
+  c.column = snapshot.column
+  if (typeof snapshot.enteredColumnAt === 'number' && Number.isFinite(snapshot.enteredColumnAt)) {
+    c.enteredColumnAt = snapshot.enteredColumnAt
+  } else {
+    delete c.enteredColumnAt
+  }
+  /* `dragged` 是必选布尔（`normalizeCard` 缺省为 false），直接赋值即可；
+     快照没给（`undefined`）就落到 false，与读盘口径一致。 */
+  c.dragged = snapshot.dragged === true
+  /*
+   * **`updatedAt` 不还原成旧值**。
+   *
+   * 它答的是「这张卡有人在管吗」（协议 `BoardCard.updatedAt` 的注释），
+   * 而「用户点了推进又撤销」本身就是一次真实的人为动作 —— 把它退回旧值等于声称
+   * 「从没人碰过这张卡」，那是伪造。停滞看的是 `enteredColumnAt`（这一列里待了多久），
+   * 与 `updatedAt` 各答一件事，撤销只需要修前者。
+   */
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已还原，但写入 board.json 失败', card: c }
   }
   return { ok: true, card: c }
 }
@@ -2007,6 +2668,47 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
 
   ipcMain.handle('taskboard:list', (): BoardCard[] => listCards())
   ipcMain.handle('taskboard:get', (_e, id: string): BoardCard | null => getCard(id))
+
+  /* ── 项目 CRUD 七个通道 ───────────────────────────────────────────────────────
+   *
+   * 通道名以 `preload/index.ts` 的声明为准（那边先落的、渲染层已经在调），
+   * 参数形状逐条对应，不要自己发明。
+   *
+   * 为什么读也要走 IPC 而不让渲染层直接看广播：广播只在**写**之后发。
+   * 应用启动时列表是空的，第一个 `listProjects` 必须能主动取到值。
+   */
+  ipcMain.handle('taskboard:projects', (_e, includeArchived: boolean): BoardProject[] =>
+    listProjects(!!includeArchived)
+  )
+  ipcMain.handle('taskboard:project-get', (_e, id: string): BoardProject | null => getProject(id))
+  ipcMain.handle('taskboard:project-create', (_e, input: BoardProjectCreate): BoardWriteResult<BoardProject> =>
+    createProject(input)
+  )
+  ipcMain.handle(
+    'taskboard:project-update',
+    (_e, id: string, patch: BoardProjectUpdate): BoardWriteResult<BoardProject> => updateProject(id, patch)
+  )
+  ipcMain.handle('taskboard:project-archive', (_e, id: string): BoardWriteResult<BoardProject> =>
+    archiveProject(id)
+  )
+  ipcMain.handle('taskboard:project-unarchive', (_e, id: string): BoardWriteResult<BoardProject> =>
+    unarchiveProject(id)
+  )
+  /*
+   * 删项目。第三个参数是「项目下那些卡怎么办」，**必须显式给**（有卡时）。
+   * 返回里额外带 `moved`（迁卡明细），形状见 `deleteProject` 的注释——
+   * 注意当前实现里 `seq` 全局唯一，`from === to`。
+   */
+  ipcMain.handle(
+    'taskboard:project-delete',
+    (
+      _e,
+      id: string,
+      del?: BoardProjectDeleteMode
+    ): BoardWriteResult<null> & { moved?: Array<{ id: string; from: number; to: number }> } =>
+      deleteProject(id, del, BOARD_HUMAN_CALLER)
+  )
+
   ipcMain.handle('taskboard:create', (_e, input: BoardCardCreate): BoardWriteResult<BoardCard> =>
     createCard(input)
   )
@@ -2069,6 +2771,20 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     'taskboard:set-column',
     (_e, cardId: string, column: BoardColumn, dragged: boolean): BoardWriteResult<BoardCard> =>
       setColumn(cardId, column, dragged, BOARD_HUMAN_CALLER)
+  )
+  /*
+   * 撤销一次「推进到下一列」：还原列 / 进列时刻 / 待确认标记。
+   * `expectColumn` 是竞态安全阀 —— 期间用户若又动过这张卡，当前列就对不上，直接拒绝
+   * （见 `restoreColumn` 的注释）。只在渲染层的「撤销」toast 上用。
+   */
+  ipcMain.handle(
+    'taskboard:restore-column',
+    (
+      _e,
+      cardId: string,
+      snapshot: { column: BoardColumn; enteredColumnAt?: number; dragged?: boolean },
+      expectColumn?: BoardColumn
+    ): BoardWriteResult<BoardCard> => restoreColumn(cardId, snapshot, expectColumn)
   )
   ipcMain.handle(
     'taskboard:add-decision',

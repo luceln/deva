@@ -53,7 +53,7 @@ import type {
   BoardDecisionInput,
   BoardProject,
   BoardProjectCreate,
-  BoardProjectDeleteCards,
+  BoardProjectDeleteMode,
   BoardProjectUpdate,
   BoardQueueState,
   BoardSettings,
@@ -1313,6 +1313,18 @@ const api = {
       dragged: boolean
     ): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:set-column', cardId, column, dragged),
+    /**
+     * 撤销一次「推进到下一列」：还原列 / 进列时刻 / 待确认标记。
+     * 与 `setColumn` 分开的理由见主进程 `restoreColumn` 的注释 —— 撤销是还原快照，
+     * 不是「再做一次换列」（那会把 `enteredColumnAt` 刷成现在、并把 `dragged` 置 true）。
+     * `expectColumn`：撤销时这张卡应该还在的那一列；对不上就拒绝，避免覆盖用户后来的操作。
+     */
+    restoreColumn: (
+      cardId: string,
+      snapshot: { column: BoardColumn; enteredColumnAt?: number; dragged?: boolean },
+      expectColumn?: BoardColumn
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:restore-column', cardId, snapshot, expectColumn),
     addDecision: (cardId: string, input: BoardDecisionInput): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:add-decision', cardId, input),
     setDecisionStatus: (
@@ -1363,8 +1375,8 @@ const api = {
      * ── 项目（多项目）──
      *
      * 项目是**互斥单值归属**（不是标签）：一张卡只属于一个项目，`seq` 也按项目独立。
-     * 删项目必须显式指定卡的归宿（`cards: 'archive' | 'move'`），没有「连带删卡」这个选项——
-     * 见 `shared/board-protocol.ts` 的 `BoardProjectDeleteCards`。
+     * 删项目必须显式指定处置方式（`mode: 'archive' | 'move'`），没有「连带删卡」这个选项——
+     * 见 `shared/board-protocol.ts` 的 `BoardProjectDeleteMode`。
      */
     listProjects: (includeArchived = false): Promise<BoardProject[]> =>
       ipcRenderer.invoke('taskboard:projects', includeArchived),
@@ -1379,17 +1391,18 @@ const api = {
     unarchiveProject: (id: string): Promise<BoardWriteResult<BoardProject>> =>
       ipcRenderer.invoke('taskboard:project-unarchive', id),
     /**
-     * 删项目。项目下还有卡时**必须**显式给 `cards`，否则拒绝并说明——
+     * 删项目。项目下还有卡时**必须**显式给 `del`（`{mode:'archive'}` 归档整个项目 /
+     * `{mode:'move',moveTo}` 迁卡并删项目），否则拒绝并说明——
      * 删项目不该顺手抹掉用户的需求与留痕。
      *
-     * 返回里的 `moved` 是迁卡明细（旧号 → 新号）：迁过去的卡会在目标项目里**重新编号**，
-     * 因为 `seq` 的作用域是项目。界面要把这个变化告诉用户。
+     * 返回里的 `moved` 是迁卡明细（旧号 → 新号）。注意当前 `seq` 全局唯一、迁卡不改号，
+     * 所以 `from === to`（详见主进程 `deleteProject` 注释）。
      */
     deleteProject: (
       id: string,
-      cards?: BoardProjectDeleteCards
+      del?: BoardProjectDeleteMode
     ): Promise<BoardWriteResult<null> & { moved?: Array<{ id: string; from: number; to: number }> }> =>
-      ipcRenderer.invoke('taskboard:project-delete', id, cards),
+      ipcRenderer.invoke('taskboard:project-delete', id, del),
     setSettings: (patch: Partial<BoardSettings>): Promise<BoardWriteResult<BoardSettings>> =>
       ipcRenderer.invoke('taskboard:set-settings', patch),
     /**
