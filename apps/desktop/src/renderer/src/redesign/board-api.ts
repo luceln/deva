@@ -142,22 +142,24 @@ export interface BoardCommitReplyChannel {
 }
 
 /**
- * 取「提交评论回复」这条通道；**取不到就返回 `null`**（真机目前就是这样）。
+ * 取「提交评论回复」这条通道。**现在恒返回可用实现**（复用 `boardApi().addCommitComment`）。
  *
  * ## 为什么单独一个函数、不进 `boardMockApi()`
  *
  * `boardMockApi()` 的语义是「调不到会 reject 并说明原因」；这里需要的是
- * **「先问有没有」**——没有能力的按钮不该渲染出来，点了才报错是更差的做法。
+ * **「先问有没有」**——没有能力的按钮不该渲染出来。调用方仍按「取不到就不渲染回复按钮」
+ * 判断（`BoardPane:748` / `:916`），返回类型保留 `| null` 以免波及其它调用点。
  *
- * ## 为什么真机没有
+ * ## 后端已就绪
  *
- * preload 的 `board.addCommitComment` 签名是 `(cardId, sha, body)`，没有 parentId
- * 参数位；要支持二级回复得改 preload + 主进程（不归渲染层）。
- * 所以真机上 `onAddReply` 是 `undefined`，列表照常显示、只是没有「回复」按钮。
+ * preload 的 `board.addCommitComment(cardId, sha, body, parentId?)` 第 4 个参数即二级回复
+ * （parentId 非空 → 挂到同一次提交下的一级父，最多两级）。这里复用它、不新增通道，
+ * 只做一次**参数顺序转换**：本函数的入参是 `(cardId, sha, parentId, body)`，
+ * 而 `addCommitComment` 是 `(cardId, sha, body, parentId)`——别接反。
  */
 export function commitReplyChannel(): BoardCommitReplyChannel | null {
-  const raw = window.deva?.board as unknown as { addCommitReply?: BoardCommitReplyChannel } | undefined
-  return typeof raw?.addCommitReply === 'function' ? raw.addCommitReply.bind(raw) : null
+  return (cardId, sha, parentId, body) =>
+    boardApi().addCommitComment(cardId, sha, body, parentId)
 }
 
 /**

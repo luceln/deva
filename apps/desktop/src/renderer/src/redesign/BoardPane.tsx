@@ -1051,7 +1051,12 @@ export function BoardPane({
               column: 'clarify',
               draft: input.draft,
               creator: { id: userId, name: t('cf.localUser') },
-              owner: input.owner ? { id: input.owner, name: input.owner } : undefined
+              owner: input.owner ? { id: input.owner, name: input.owner } : undefined,
+              /* 明确归属**当前项目**：不传的话主进程 `createCard` 按缺省落到 default，
+                 而看板按 `(c.projectId ?? 'default') === currentProjectId` 过滤，
+                 于是当前项目非「默认项目」时新建的卡只会在默认项目下冒出来，像「建完就消失」。
+                 传 `'default'` 也对——语义就是「归当前项目」，与缺省过滤口径一致。 */
+              projectId: currentProjectId
             })
             const ok = applyWrite(
               r as { ok: boolean; card?: unknown; reason?: string },
