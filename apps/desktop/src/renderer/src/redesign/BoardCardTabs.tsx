@@ -1,5 +1,5 @@
 /**
- * 卡详情的页签外壳：描述 / 决策 / 提交 / 评论。
+ * 卡详情的页签外壳：描述 / 子项 / 决策 / 提交 / 验收 / 动态 / 评论。
  *
  * ## 为什么是 Tabs，而不是四个纵向区块
  *
@@ -26,23 +26,29 @@
  * `role="tab"` + `aria-selected`，下边线 `--border`、选中下边线 `--accent`，
  * 计数用 `--fg-subtle` + `tabular-nums`。**没有自造颜色**。
  */
-import { useState } from 'react'
 import { useI18n } from '../i18n/i18n'
 
-/** 五个页签的键。顺序即显示顺序：读这张卡从「要做什么」开始，然后是「拆成了什么」。 */
-export type BoardCardTab = 'desc' | 'kids' | 'decisions' | 'commits' | 'comments'
+/** 七个固定页签 + 结项（仅结项卡出现）。顺序即显示顺序：读这张卡从「要做什么」开始，
+    然后是「拆成了什么」，最后是留痕面；结项页签由 `BoardCardTabs` 依据 `closed` 前插在最前。 */
+export type BoardCardTab = 'desc' | 'kids' | 'decisions' | 'commits' | 'verify' | 'activity' | 'comments' | 'closeout'
 
 export function BoardCardTabs({
+  tab,
+  onTabChange,
   decisions: decisionCount,
   commits: commitCount,
+  verifications: verifyCount,
   comments: commentCount,
   kids,
   isChild,
+  closed,
   renderPane
 }: {
   /** 决策条数。**为 0 时页签不显示数字**，但页签本身仍在。 */
   decisions: number
   commits: number
+  /** 验收条数。>0 才显示数字（沿用 `n > 0` 规则）。 */
+  verifications: number
   comments: number
   /**
    * 子卡条数。**页签恒定存在**：父卡、以及没有子卡的卡，都显示这个页签。
@@ -61,29 +67,55 @@ export function BoardCardTabs({
    */
   isChild: boolean
   /**
+   * 卡是否已结项（`card.closedAt` 存在）。**仅在为真时**最前面多出「结项」页签。
+   *
+   * 为什么这个页签可以随数据出现 / 消失，而其它页签不行（见文件头边界 3）：
+   * 结项是**终态**，非结项卡永远不会有它，结项卡永远有它，不存在「同一张卡页签忽多忽少」
+   * 的跳位问题；而不放白占一个几乎永远空的「结项」页签，对在办的卡才是噪音。
+   */
+  closed: boolean
+  /**
    * 按页签渲染面板。**传函数而不是 ReactNode 映射**：四个面板若都先构造好，
    * 没显示的三块照样跑一遍 JSX 构造（评论 28 条那种会白跑），
    * 而这里只该构造当前这一块。
    */
   renderPane: (tab: BoardCardTab) => React.ReactNode
+  /**
+   * 当前页签（**受控**）。
+   *
+   * 为什么不放在本组件里 `useState`：页签要**按卡各自记忆**，而本组件会随卡片切换被
+   * 复用或被重挂载。状态留在组件内只有两种结果，两种都错：
+   *  - 复用实例 → 跟着上一张卡串（`#7` 切到「决策」，打开没看过的卡也显示「决策」）
+   *  - 强制重挂载（`key={card.id}`）→ 从子卡 / 提交详情返回时，父卡的「子项」「提交」被重置成「描述」
+   *
+   * 记忆的持有者在 `BoardPane`（跨 screen 常驻），用 `Map<cardId, tab>` **按卡隔离**；
+   * 本组件只按传入值渲染，不持有任何页签状态。
+   */
+  tab: BoardCardTab
+  /** 点了某个页签：由 `BoardPane` 把「这张卡 → 这个页签」记进按卡记忆。 */
+  onTabChange: (tab: BoardCardTab) => void
 }): React.JSX.Element {
   const { t } = useI18n()
-  /* 默认「描述」：它是「要做什么」，是读这张卡的第一站。 */
-  const [tab, setTab] = useState<BoardCardTab>('desc')
 
   const PANES: Array<[BoardCardTab, string, number]> = [
+    /* 结项**仅结项卡出现、无计数、放最前**：终态卡最想先看「当初留下了什么」。 */
+    ...(closed ? ([['closeout', t('cf.board.closeoutClosedTab'), -1]] as Array<[BoardCardTab, string, number]>) : []),
     /* 描述**没有计数字**：它要么有内容要么没有，一个数字不提供额外信息。 */
     ['desc', t('cf.board.fieldDescription'), -1],
     /* 子项**恒定存在**（哪怕是子卡自己）。子卡时数字不显示 —— 它不可能有子项。 */
     ['kids', t('cf.board.kidsTab'), isChild ? 0 : kids],
     ['decisions', t('cf.board.decisions'), decisionCount],
     ['commits', t('cf.board.commits'), commitCount],
+    ['verify', t('cf.board.verifyTab'), verifyCount],
+    /* 动态**不显示计数**：传 -1（时间线的条数对「要不要点进去看」没有信息量，
+       而且里程碑本来就是按阶段整批写的，数字会误导成「有几件事」）。 */
+    ['activity', t('cf.board.activityTab'), -1],
     ['comments', t('cf.board.comments'), commentCount]
   ]
 
   function pick(next: BoardCardTab): void {
     if (next === tab) return
-    setTab(next)
+    onTabChange(next)
   }
 
   return (

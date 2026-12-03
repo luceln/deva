@@ -3,78 +3,55 @@
  *
  * ## 为什么单独一个文件
  *
- * 这两级渲染、折叠态、回复输入框、resolve 动作加起来约 260 行，
- * 塞进 `BoardCardDetail.tsx`（已 700+ 行，硬线 800）会立刻越线。
+ * 这两级渲染、折叠态、回复输入框、resolve 动作加起来约 400 行，
+ * 塞进 `BoardCardDetail.tsx`（已 760+ 行，硬线 800）会立刻越线。
  *
- * ## 结构（用户拍板的两级，只有两级）
+ * ## 版式：仿 B 站评论区（用户给截图逐条对出来的四条）
+ *
+ * 1. **每条评论之间贯穿整行的浅细分割线**（1px `--border`），一级之间松、二级之间紧。
+ * 2. **操作按钮常驻在正文正下方、左对齐**。原先放在元信息行最右 + hover 才显的两个问题一起修掉：
+ *    一是离正文太远（900px 列要横跨整屏去点），二是滚到下面时 hover 已经离开、按钮又消失。
+ * 3. **操作行 = 时间 + 操作按钮**，左对齐紧跟该评论（B 站就是这么排的）。
+ *    时间从元信息行搬到这里；**别名（作者名）与 AI 徽标仍留顶部**。
+ * 4. **顶部常驻回复框**，不再是底部那颗「+ 写评论」按钮：
+ *    收起态是一行占位（点一下展开工具栏 + 发送/取消），展开态套 `.bd__fieldshell`
+ *    （与描述编辑框逐字段一致）；工具栏**仍是选中才浮出的浮层**，不常驻。
+ *
+ * ## 结构（两级，只有两级）
  *
  * ```
- * [AI] 三段报告                    ← 一级，独立卡片
- *   └─ [你] 原因列该自带主语         ← 二级，缩进一级
- *        └─ [AI] 已改，现在自带主语   ← 仍挂在同一个一级下，**不再缩进**
+ * [AI] 三段报告
+ *   正文…
+ *   25 天前   标已解决  回复  删除          ← 操作行，常驻
+ *   ┃ [你] 原因列该自带主语               ← 二级：缩进 + 更小头像/字号
+ *   ┃   正文…
+ *   ┃   24 天前   回复  删除
  * ```
  *
  * 数据上只有一个层次差：`parentId` 为空 = 一级，有值 = 二级。
- * 「AI 对二级的回复」在数据里也是一条二级（挂到同一个一级父），
- * 所以第三条回复**不再缩进**，而是排在二级下面用「已处理」标记区分——
- * 这正是协议「最多两级，回复二级会挂到一级父」的视觉结果。
+ * 「AI 对二级的回复」在数据里也是一条二级（挂到同一个一级父），所以第三条回复**不再缩进**。
  *
  * ## 已解决折叠（用户的「留痕不删」原则）
  *
  * 一级评论 `resolved: true` 时**默认折成一行**（作者 + 前若干字 + 「已处理」），点开看全文。
  * 数据一条不删：折叠只是不占屏幕，不是隐藏历史。
- * **有未解决回复的一级评论不折叠**——它已经重开了（服务层在回复时把 `resolved` 改回 false），
- * 这里再按 resolved 判一次是防御脏数据。
+ * **有未解决回复的一级评论不折叠**——它已经重开了（服务层在回复时把 `resolved` 改回 false）。
  *
  * ## 回复即重开
  *
- * 已解决的一级评论也能回复：点「回复」就地展开输入框，提交后服务层把那条 `resolved` 改回 false
- * （理由：AI 可能标错、或改得不对，人要能在同一处继续说；不重开的话 AI 以为已处理）。
- * 界面这里不做额外判断，**回执成功就重新拉一遍卡**，让重开效果由数据驱动。
+ * 已解决的一级评论也能回复：提交后服务层把那条 `resolved` 改回 false
+ * （AI 可能标错、或改得不对，人要能在同一处继续说）。界面不做额外判断，
+ * **回执成功就重新拉一遍卡**，让重开效果由数据驱动。
  */
 import { useMemo, useState } from 'react'
-import { AlertTriangle, ChevronDown, ChevronRight, Plus } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
-import { missingSectionsOf } from './board-shared'
+import { missingSectionsOf, relativeTime } from './board-shared'
 import type { BoardComment } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
 import { RichText } from './RichText'
-
-/** 树形化后的一级评论：自己 + 挂在它下面的二级回复（按时间正序）。 */
-interface Thread {
-  root: BoardComment
-  replies: BoardComment[]
-}
-
-/**
- * 把扁平评论列表拼成两级树。
- *
- * **孤儿回复的处理**：`parentId` 指向的评论找不到（手改过 board.json、或旧数据），
- * 就把它当一级显示——丢掉比放错位置更糟，留痕不能消失。
- * 排序一律按 `createdAt`：数据是 append 的，但手改过的文件可能乱序。
- */
-export function threadsOf(comments: BoardComment[]): Thread[] {
-  const byId = new Map(comments.map((c) => [c.id, c]))
-  const roots: BoardComment[] = []
-  const children = new Map<string, BoardComment[]>()
-  for (const c of comments) {
-    const pid = c.parentId
-    if (!pid || !byId.has(pid)) {
-      roots.push(c)
-      continue
-    }
-    const arr = children.get(pid)
-    if (arr) arr.push(c)
-    else children.set(pid, [c])
-  }
-  const byTime = (a: BoardComment, b: BoardComment): number => a.createdAt - b.createdAt
-  roots.sort(byTime)
-  return roots.map((root) => ({
-    root,
-    replies: (children.get(root.id) ?? []).slice().sort(byTime)
-  }))
-}
+import { CommentAvatar, CommentItem, isAI, threadsOf } from './BoardCommentItems'
 
 export function BoardCommentThread({
   comments,
@@ -87,7 +64,9 @@ export function BoardCommentThread({
   editing,
   onEditingChange,
   blocked,
-  emptyWarn
+  emptyWarn,
+  readOnly = false,
+  sortable = false
 }: {
   comments: BoardComment[]
   draft: string
@@ -102,15 +81,34 @@ export function BoardCommentThread({
    * 删一级评论会连它下面所有回复一起删，条数由主进程在 `removed` 里回报。
    */
   onDelete?: (commentId: string) => Promise<void>
-  /** 底部「写评论」的总输入框是否展开（写一条新的一级评论）。 */
+  /** 顶部常驻回复框是否展开（收起态是一行占位）。 */
   editing: boolean
   onEditingChange: (on: boolean) => void
+  /**
+   * 只读态：`true` 时**整块不渲染回复框、也不渲染任何操作按钮**（标解决 / 回复 / 删除），
+   * 只保留评论内容的阅读（含已解决折叠、展开、Markdown 渲染）。
+   * 用于归档（已结项 / 回收站）卡的详情——那里只看不改。
+   */
+  readOnly?: boolean
   /** 提交被三段校验拦下的字段名（**只对 AI 评论生效**，人写的是空数组）。 */
   blocked: string[]
   emptyWarn: boolean
+  /**
+   * 是否在标题行右侧给「最早 / 最新」一级排序切换（默认 `false`）。
+   *
+   * 卡详情「评论」页传 `true`；**只对一级评论排序，二级永远挂在各自父评论下、组内顺序不变**
+   * （`threadsOf` 组好两级树后只翻一级的顺序，replies 不动）。只读态不显示这个控件。
+   */
+  sortable?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   const threads = useMemo(() => threadsOf(comments), [comments])
+  /* 一级排序：默认**最早在上**（对话自然顺序）。只翻一级，二级随父走、组内不动。 */
+  const [newestFirst, setNewestFirst] = useState(false)
+  const orderedThreads = useMemo(
+    () => (newestFirst ? [...threads].reverse() : threads),
+    [threads, newestFirst]
+  )
   const unresolved = comments.filter((c) => !c.parentId && !c.resolved).length
 
   /* 哪些已解决的一级评论被点开了（默认全折叠）。 */
@@ -140,12 +138,10 @@ export function BoardCommentThread({
    * ## 锚谁
    *
    * 锚**被点的那条评论**（`[data-cid]`）：记下它操作前距滚动容器顶的距离，
-   * 操作后把这个距离还回去。它自己是动作的焦点，视觉上必须留在原地。
-   * 写 `scrollTop` 放在 `requestAnimationFrame` 里：那次 DOM 变更还没提交，
-   * 同一帧里改 `scrollTop` 会被随后的高度变化冲掉。
-   *
-   * 用 `behavior: 'instant'` 而不是默认值：默认 `auto` 会受 CSS `scroll-behavior`
-   * 影响，用户开了平滑滚动时会看到一段滚动动画，那更像"跳"。
+   * 操作后把这个距离还回去。写 `scrollTop` 放在 `requestAnimationFrame` 里：
+   * 那次 DOM 变更还没提交，同一帧里改 `scrollTop` 会被随后的高度变化冲掉。
+   * 用 `behavior: 'instant'` 而不是默认值：默认受 CSS `scroll-behavior` 影响，
+   * 用户开了平滑滚动会看到一段滚动动画，那更像"跳"。
    */
   async function resolveAnchored(commentId: string, resolved: boolean): Promise<void> {
     const node = document.querySelector<HTMLElement>(`[data-cid="${commentId}"]`)
@@ -204,158 +200,293 @@ export function BoardCommentThread({
 
   return (
     <>
-      <h2 className="bd__dsechd">
+      <div className="bd__dsechd bd__dsechd--row">
         {/* 计数口径：**只有一个数字来源**，且写成一句话，不写裸数字。
             边界一：全部解决后 → 走 sideCommentsDone，不留孤零零的未解决数。
             边界二：一条评论都没有 → 只写「评论」二字，下方给空态。 */}
-        {comments.length > 0
-          ? unresolved > 0
-            ? fill(t('cf.board.sideComments'), {
-                total: String(comments.length),
-                open: String(unresolved)
-              })
-            : fill(t('cf.board.sideCommentsDone'), { total: String(comments.length) })
-          : t('cf.board.comments')}
-      </h2>
+        <span>
+          {comments.length > 0
+            ? unresolved > 0
+              ? fill(t('cf.board.sideComments'), {
+                  total: String(comments.length),
+                  open: String(unresolved)
+                })
+              : fill(t('cf.board.sideCommentsDone'), { total: String(comments.length) })
+            : t('cf.board.comments')}
+        </span>
+        {/* 一级评论排序：看板同款 .cf-seg，默认「最早」。只读态不显示。 */}
+        {sortable && !readOnly && comments.length > 0 && (
+          <div className="cf-seg bd__seg" role="radiogroup" aria-label={t('cf.board.commentSortLabel')}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!newestFirst}
+              className={`cf-seg__opt${!newestFirst ? ' is-on' : ''}`}
+              onClick={() => setNewestFirst(false)}
+            >
+              {t('cf.board.segOldest')}
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={newestFirst}
+              className={`cf-seg__opt${newestFirst ? ' is-on' : ''}`}
+              onClick={() => setNewestFirst(true)}
+            >
+              {t('cf.board.segNewest')}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* ── 顶部常驻回复框（B 站式）──
+          不再把入口放在列表底部：评论一多，底部的「+ 写评论」要滚到最下面才看得见，
+          而人想到「我要说一句」的时候通常正看着上面某条。放在顶部常驻、一眼在。
+          收起态是一行占位（整行可点），展开态才挂编辑器 + 发送/取消。
+          **左侧常驻当前用户头像**（B 站的输入框左边就是自己头像）：
+          头像只画一次、不随收起/展开切换，所以它在外层；两种态共用同一行左对齐。
+          归档只读态整块不渲染。 */}
+      {!readOnly && (
+        <div className="bd__creplytop">
+          <CommentAvatar
+            name={t('cf.localUser')}
+            className="bd__cavatar--self"
+            title={t('cf.localUser')}
+          />
+          <div className="bd__creplyfield">
+            {editing ? (
+              <div className="bd__composer">
+                {/* 外壳 `.bd__fieldshell`（与描述编辑框逐字段一致）+
+                    **浮层工具栏**（不传 `inlineToolbar` → 选中才出，不常驻）。 */}
+                <div
+                  className="bd__fieldshell"
+                  /* 焦点离开整块就收起回单行占位：写到一半点别处，不该留着半截空框。
+                     工具栏浮层是 portal 到 body 的，`contains` 判不出来，单独放行。
+                     **有内容时不收**（`draft.trim()` 为真）——否则刚打两行字误点一下就没了。 */
+                  onBlur={(e) => {
+                    const next = e.relatedTarget as Node | null
+                    const box = e.currentTarget
+                    if (next && box.contains(next)) return
+                    if (next instanceof Element && next.closest('.cf-rich__toolbar, .select-menu')) return
+                    if (!draft.trim()) onEditingChange(false)
+                  }}
+                >
+                  <RichText
+                    value={draft}
+                    resetKey={`comment-${comments.length}`}
+                    name="comment"
+                    className="bd__commentedit"
+                    placeholder={t('cf.board.commentPlaceholder')}
+                    onChange={onDraftChange}
+                    onSubmit={onSubmit}
+                    autoFocus
+                  />
+                  <div className="bd__composerft">
+                    <button
+                      className="btn btn--sm btn--ghost"
+                      type="button"
+                      onClick={() => onEditingChange(false)}
+                    >
+                      {t('cf.board.cancel')}
+                    </button>
+                    <button className="btn btn--sm btn--primary" type="button" onClick={onSubmit}>
+                      {t('cf.board.commentSubmit')}
+                    </button>
+                  </div>
+                </div>
+                {emptyWarn && (
+                  <div className="cf-setrow__note--warn">
+                    <AlertTriangle size={12} />
+                    {t('cf.board.commentEmpty')}
+                  </div>
+                )}
+                {blocked.length > 0 && (
+                  <div className="cf-setrow__note--warn">
+                    <AlertTriangle size={12} />
+                    {fill(t('cf.board.commentBlocked'), { names: blocked.join(', ') })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* 收起态：单行占位，整行是个按钮（键盘可达、语义是「开始写」）。 */
+              <button
+                className="bd__fieldshell bd__cplaceholder"
+                type="button"
+                onClick={() => onEditingChange(true)}
+              >
+                <span className="bd__cph">{t('cf.board.commentPlaceholder')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {comments.length === 0 && !editing && (
         <div className="bd__tabempty">{t('cf.board.noComments')}</div>
       )}
 
       <div className="bd__comments">
-        {threads.map(({ root, replies }) => {
+        {orderedThreads.map(({ root, replies }) => {
           /* 折叠判据：已解决 **且** 没有未解决的回响。后者在服务层重开时已保证，
              这里再判一次只是防御——手改文件把 resolved 写回 true 而回复还在时，不该藏话。 */
           const collapsed = root.resolved === true && !opened.has(root.id)
           const miss = missingSectionsOf(root)
+          const rootAI = isAI(root.authorId)
+          /*
+           * 加 @ 的判据：**这一条线有多条二级回复时**才加。
+           * 只有一条时上下文明摆着是回给谁的，再加一句「@某人」是噪音。
+           *
+           * @ 谁：只能 @ 这条线的一级作者。原因：协议里二级的 `parentId` 被服务层
+           * **上挂到一级父**，中间那个「回复的是哪条二级」不保留（见 `board.ts` 规则 2）。
+           * 所以界面无从知道它具体回的是第几条，不猜——如实写「回复这条线」。
+           */
+          const showAt = replies.length > 1
           return (
             <div key={root.id} className="bd__thread">
-              <article
-                  className={`bd__comment${root.resolved ? ' is-resolved' : ''}`}
-                  data-cid={root.id}
-                >
-                <div className="bd__commenthd">
-                  <span className="bd__author">{root.authorName}</span>
-                  {root.resolved && <span className="cf-badge">{t('cf.board.commentResolved')}</span>}
-                  <div className="bd__commentacts">
-                    {root.resolved ? (
-                      <>
-                        <button
-                          className="btn btn--sm btn--ghost"
-                          type="button"
-                          onClick={() => toggleOpen(root.id)}
-                        >
-                          {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
-                          {collapsed ? t('cf.board.commentShow') : t('cf.board.commentHide')}
-                        </button>
-                        <button
-                          className="btn btn--sm btn--ghost"
-                          type="button"
-                          onClick={() => void resolveAnchored(root.id, false)}
-                        >
-                          {t('cf.board.commentReopen')}
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        className="btn btn--sm btn--ghost"
-                        type="button"
-                        onClick={() => void resolveAnchored(root.id, true)}
-                      >
-                        {t('cf.board.commentResolve')}
-                      </button>
-                    )}
+              <CommentItem
+                dataCid={root.id}
+                name={root.authorName}
+                ai={rootAI}
+                time={relativeTime(root.createdAt, t)}
+                resolved={root.resolved === true}
+                resolvedLabel={t('cf.board.commentResolved')}
+                aiLabel={t('cf.board.commentAi')}
+                body={
+                  /* 折叠态：一行中性摘要（`›` + 省略号摘要），hover 摘要转 `--fg`。正文不压灰。
+                     缺段警告与正文同为「内容」，随折叠一起收。 */
+                  collapsed ? (
                     <button
-                      className="btn btn--sm btn--ghost"
+                      className="bd__ccollapsed"
                       type="button"
-                      onClick={() => openReply(root.id)}
+                      onClick={() => toggleOpen(root.id)}
+                      title={t('cf.board.commentShow')}
                     >
-                      {t('cf.board.commentReply')}
+                      <ChevronRight size={14} className="bd__cchev" aria-hidden="true" />
+                      <span className="bd__csum">{plainPreview(root.body)}</span>
                     </button>
-                    {/*
-                     * **删除入口放在最后、用 ghost**：这是破坏性操作，不该比「回复」更显眼。
-                     * 二次确认用 `window.confirm` 并报出会连带删掉的回复数 —— 这条评论下面
-                     * 挂了三条回复时，「删掉这条评论？」不足以说明后果。
-                     * 只在 `onDelete` 有值时渲染（预览态 / 无通道时不显示死按钮）。
-                     */}
-                    {onDelete && (
+                  ) : (
+                    <>
+                      {miss.length > 0 && (
+                        <div className="bd__cwarn">
+                          <AlertTriangle size={12} aria-hidden="true" />
+                          {fill(t('cf.board.commentMissingSection'), { name: miss.join(', ') })}
+                        </div>
+                      )}
+                      {/* 正文另起一块：评论内的 `##` 标题在这里被降级（CSS 作用域在 `.bd__cbody`）。 */}
+                      <MarkdownWithImages text={root.body} />
+                    </>
+                  )
+                }
+                actions={
+                  /* `readOnly` 下不给任何按钮，但**时间照留**——只读也要能看出这条多久前发的。
+                     这条由 `CommentActions` 的结构保证：不传 `children` 就只剩时间。 */
+                  !readOnly && (
+                    <>
+                      {root.resolved ? (
+                        <>
+                          <button
+                            className="btn btn--sm btn--ghost bd__cact"
+                            type="button"
+                            onClick={() => toggleOpen(root.id)}
+                          >
+                            {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                            {collapsed ? t('cf.board.commentShow') : t('cf.board.commentHide')}
+                          </button>
+                          <button
+                            className="btn btn--sm btn--ghost bd__cact"
+                            type="button"
+                            onClick={() => void resolveAnchored(root.id, false)}
+                          >
+                            {t('cf.board.commentReopen')}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          className="btn btn--sm btn--ghost bd__cact"
+                          type="button"
+                          onClick={() => void resolveAnchored(root.id, true)}
+                        >
+                          {t('cf.board.commentResolve')}
+                        </button>
+                      )}
                       <button
-                        className="btn btn--sm btn--ghost"
+                        className="btn btn--sm btn--ghost bd__cact"
                         type="button"
-                        onClick={() => void confirmDelete(root.id, replies.length)}
+                        onClick={() => openReply(root.id)}
                       >
-                        {t('cf.board.commentDelete')}
+                        {t('cf.board.commentReply')}
                       </button>
-                    )}
-                  </div>
-                </div>
+                      {/*
+                       * **删除入口放在最后、hover 转红**：破坏性操作，不该比「回复」更显眼。
+                       * 二次确认用 `window.confirm` 并报出会连带删掉的回复数。
+                       * 只在 `onDelete` 有值时渲染（预览态 / 无通道时不显示死按钮）。
+                       */}
+                      {onDelete && (
+                        <button
+                          className="btn btn--sm btn--ghost bd__cact bd__cact--danger"
+                          type="button"
+                          onClick={() => void confirmDelete(root.id, replies.length)}
+                        >
+                          {t('cf.board.commentDelete')}
+                        </button>
+                      )}
+                    </>
+                  )
+                }
+              />
 
-                {/* 折成一行：作者 + 前若干字 + 「已处理」标记都在上面那行，这里只给摘要。
-                    摘要用纯文本（`textContent` 取不到，直接截 body 并去 Markdown 记号）。 */}
-                {collapsed ? (
-                  <button
-                    className="bd__collapsed"
-                    type="button"
-                    onClick={() => toggleOpen(root.id)}
-                    title={t('cf.board.commentShow')}
-                  >
-                    {plainPreview(root.body)}
-                  </button>
-                ) : (
-                  <>
-                    {miss.length > 0 && (
-                      <div className="cf-setrow__note--warn">
-                        <AlertTriangle size={12} />
-                        {fill(t('cf.board.commentMissingSection'), { name: miss.join(', ') })}
-                      </div>
-                    )}
-                    <MarkdownWithImages text={root.body} />
-                  </>
-                )}
-              </article>
-
-              {/* 二级回复：**缩进一级**（不按层数缩，最多就这一级）。 */}
+              {/* 二级回复：**整组右缩 32px + 整体小一档 + 无任何分隔线**（见 `.bd__replies` 注释）。 */}
               {replies.length > 0 && (
                 <div className="bd__replies">
                   {replies.map((r) => (
-                    <article key={r.id} className="bd__comment bd__comment--reply">
-                      <div className="bd__commenthd">
-                        <span className="bd__author">{r.authorName}</span>
-                        {r.authorId !== 'user' && (
-                          <span className="cf-badge">{t('cf.board.replyByAI')}</span>
-                        )}
-                        <div className="bd__commentacts">
-                          <button
-                            className="btn btn--sm btn--ghost"
-                            type="button"
-                            onClick={() => openReply(r.id)}
-                          >
-                            {t('cf.board.commentReply')}
-                          </button>
-                          {/*
-                           * 二级（回复）也能删，但它**不带回复**（只有两级），
-                           * 所以第二个参数恒为 0，确认文案就是「删掉这条评论？」。
-                           */}
-                          {onDelete && (
+                    <CommentItem
+                      key={r.id}
+                      dataCid={r.id}
+                      reply
+                      name={r.authorName}
+                      ai={isAI(r.authorId)}
+                      aiLabel={t('cf.board.commentAi')}
+                      time={relativeTime(r.createdAt, t)}
+                      /* @ 被回复的人：多条二级时才加（单条上下文明摆着是回给谁的）。
+                         强调用 accent 色 + 600 字重，不另造颜色。 */
+                      at={showAt ? <span className="bd__cat">@{root.authorName}</span> : undefined}
+                      body={<MarkdownWithImages text={r.body} />}
+                      actions={
+                        !readOnly && (
+                          <>
                             <button
-                              className="btn btn--sm btn--ghost"
+                              className="btn btn--sm btn--ghost bd__cact"
                               type="button"
-                              onClick={() => void confirmDelete(r.id, 0)}
+                              onClick={() => openReply(r.id)}
                             >
-                              {t('cf.board.commentDelete')}
+                              {t('cf.board.commentReply')}
                             </button>
-                          )}
-                        </div>
-                      </div>
-                      <MarkdownWithImages text={r.body} />
-                    </article>
+                            {/*
+                             * 二级（回复）也能删，但它**不带回复**（只有两级），
+                             * 所以第二个参数恒为 0，确认文案就是「删掉这条评论？」。
+                             */}
+                            {onDelete && (
+                              <button
+                                className="btn btn--sm btn--ghost bd__cact bd__cact--danger"
+                                type="button"
+                                onClick={() => void confirmDelete(r.id, 0)}
+                              >
+                                {t('cf.board.commentDelete')}
+                              </button>
+                            )}
+                          </>
+                        )
+                      }
+                    />
                   ))}
                 </div>
               )}
 
-              {/* 就地回复框：挂在被回复的这条下面（一级挂在卡片内、二级挂在回复内）。 */}
-              {replyingTo !== null && belongsHere(replyingTo, root, replies) && (
-                <div className="bd__replybox">
+              {/* 就地回复框：挂在被回复的这条下面，与正文同宽，不另起弹层。
+                  外层 `.bd__fieldshell` 给统一边界（与描述编辑框一致）；
+                  工具栏仍走浮层（不传 `inlineToolbar`），选中才出。 */}
+              {!readOnly && replyingTo !== null && belongsHere(replyingTo, root, replies) && (
+                <div className="bd__replybox bd__fieldshell">
                   <RichText
                     value={replyDraft}
                     resetKey={`reply-${replyingTo}`}
@@ -388,49 +519,6 @@ export function BoardCommentThread({
           )
         })}
       </div>
-
-      {/* 底部：写一条新的一级评论。入口与决策/提交同一条件（判「是否在写」，不判「有没有」）。 */}
-      {editing ? (
-        <div className="bd__composer">
-          <RichText
-            value={draft}
-            resetKey={`comment-${comments.length}`}
-            name="comment"
-            className="bd__commentedit"
-            placeholder={t('cf.board.commentPlaceholder')}
-            onChange={onDraftChange}
-            onSubmit={onSubmit}
-            autoFocus
-          />
-          {emptyWarn && (
-            <div className="cf-setrow__note--warn">
-              <AlertTriangle size={12} />
-              {t('cf.board.commentEmpty')}
-            </div>
-          )}
-          {blocked.length > 0 && (
-            <div className="cf-setrow__note--warn">
-              <AlertTriangle size={12} />
-              {fill(t('cf.board.commentBlocked'), { names: blocked.join(', ') })}
-            </div>
-          )}
-          <div className="bd__composerft">
-            <button className="btn btn--sm btn--ghost" type="button" onClick={() => onEditingChange(false)}>
-              {t('cf.board.cancel')}
-            </button>
-            <button className="btn btn--sm btn--primary" type="button" onClick={onSubmit}>
-              {t('cf.board.commentSubmit')}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="bd__tabfoot">
-          <button className="btn btn--sm" type="button" onClick={() => onEditingChange(true)}>
-            <Plus size={12} />
-            {t('cf.board.commentWrite')}
-          </button>
-        </div>
-      )}
     </>
   )
 }

@@ -189,6 +189,13 @@ export type RichTextProps = {
   name: string
   /** 挂载后立刻聚焦（「点哪改哪」进编辑态时用：点了就该能直接打字）。 */
   autoFocus?: boolean
+  /**
+   * 常驻工具栏：为 `true` 时，工具栏渲染在编辑器**上方常驻一行**，不再用选中浮层。
+   * 供「描述编辑器」这类有明确编辑容器的场景用（`.impeccable/comment-redesign.html` B 栏）。
+   * **默认 false**——评论输入框 / 就地回复框继续用浮层，不受影响。
+   * 两种模式复用同一个 `ToolbarButtons`，不复制两份按钮。
+   */
+  inlineToolbar?: boolean
 }
 
 /* ────────────────────────── 内容同步 ────────────────────────── */
@@ -396,7 +403,8 @@ export function RichText({
   resetKey,
   className,
   name,
-  autoFocus
+  autoFocus,
+  inlineToolbar = false
 }: RichTextProps): React.JSX.Element {
   const { t } = useI18n()
   /* 工具栏的调用入口由一个 ref 承载：`ToolbarBridge` 在 Composer 内部，父层拿不到它的 context。 */
@@ -506,13 +514,27 @@ export function RichText({
   }, [])
 
   useEffect(() => {
+    /* 常驻工具栏模式下不订阅选区：浮层位置没有意义（工具栏固定在框内顶部）。 */
+    if (inlineToolbar) return
     document.addEventListener('selectionchange', syncToolbar)
     return () => document.removeEventListener('selectionchange', syncToolbar)
-  }, [syncToolbar])
+  }, [syncToolbar, inlineToolbar])
 
   return (
-    <div ref={hostRef} className={`cf-rich ${className ?? 'bd__richdesc'}`}>
+    <div ref={hostRef} className={`cf-rich ${className ?? 'bd__richdesc'}${inlineToolbar ? ' cf-rich--inline' : ''}`}>
       <LexicalComposer initialConfig={initialConfig}>
+        {/* 常驻工具栏：渲染在编辑器**上方**一行（`ContentEditable` 之前），复用同一个
+            `ToolbarButtons`。按钮仍走 `onMouseDown`+`preventDefault`，点它不夺编辑器焦点。 */}
+        {inlineToolbar && (
+          <div className="cf-rich__inlinebar" role="toolbar" aria-label={t('cf.board.rich.toolbar')}>
+            <ToolbarButtons
+              onFormat={(f) => apiRef.current?.format(f)}
+              onBlock={(k) => apiRef.current?.block(k)}
+              onLink={() => apiRef.current?.link()}
+              onPasteImage={() => fileRef.current?.click()}
+            />
+          </div>
+        )}
         <RichTextPlugin
           contentEditable={
             /* 占位文案交给 `ContentEditable` 的 `placeholder`（0.52 起由它自己画），
@@ -541,7 +563,8 @@ export function RichText({
         />
         <ToolbarBridge register={registerApi} />
       </LexicalComposer>
-      {toolbar && (
+      {/* 浮层工具栏：**仅非常驻模式**（评论框 / 回复框）才渲染，选中才现。 */}
+      {!inlineToolbar && toolbar && (
         <div
           className="cf-rich__toolbar"
           style={{ left: `${toolbar.left}px`, top: `${toolbar.top}px` }}

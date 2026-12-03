@@ -170,7 +170,33 @@ export const BOARD_REQ_CARDS = [
     dragged: false,
     createdAt: T0 - D * 5,
     updatedAt: T0 - H * 2,
-    comments: [fullReport('i18n/fork.ts 的 48 条 reason 与 design-system.md §五之三', T0 - H * 4)],
+    comments: [
+      /* 一级评论（三段完整、已解决）。id = `cm_${T0 - H*4}`（fullReport 内部按 at 生成）。 */
+      fullReport('i18n/fork.ts 的 48 条 reason 与 design-system.md §五之三', T0 - H * 4),
+      /* 二级回复：挂在上一条一级评论下（`parentId` = 它的 id）。验「一级 / 二级回复」渲染。 */
+      {
+        id: 'cm_7_reply_1',
+        authorId: 'user',
+        authorName: '本机用户',
+        createdAt: T0 - H * 3,
+        body: '第一条判据「原因列脱离对象列也能读」我认同。但第 11 条把文件名写了两遍的那处，改成破折号后读起来更绕了，麻烦再看一眼。',
+        parentId: `cm_${T0 - H * 4}`,
+        resolved: false
+      },
+      /* 第二条二级回复：**同一条线两条回复才验得到「@被回复的人」**——
+         单条时上下文明摆着是回给谁的，界面故意不加 @（见 `BoardCommentThread` 的 `showAt`）。 */
+      {
+        id: 'cm_7_reply_2',
+        authorId: 'user',
+        authorName: '本机用户',
+        createdAt: T0 - H * 2,
+        body: '另外「……不了」那 4 条的改法我先按「无法 + 动词」试了一版，你看下语气会不会太硬。',
+        parentId: `cm_${T0 - H * 4}`,
+        resolved: false
+      },
+      /* 另一条一级评论（缺「待确认口径」一段、未解决）——验橙色缺段提示与「未解决」计数。 */
+      partialReport(T0 - H * 2)
+    ],
     /* 3 条决策，`stage` 三档各一条；第 3 条的理由特别长（验换行）。
        第 1 条是方案里给的那条原文，直接当样板。 */
     decisions: [
@@ -197,6 +223,100 @@ export const BOARD_REQ_CARDS = [
         stage: 'detail',
         decidedBy: 'persona-front'
       })
+    ],
+    /* 验收留痕（3 条：pass / fail / pending 各一，验三种徽标与命令、证据的排布）。
+       纯只读展示，AI 写入。`createdAt` 用 T0/D/H 常量，与卡上其它时间同一基准。 */
+    verifications: [
+      {
+        id: 'vf_7_1',
+        title: 'i18n 词条键集合与基线一致',
+        category: 'positive' as const,
+        command: 'node .deva/qa/check-i18n-keys.cjs',
+        result: 'pass' as const,
+        evidence: 'PASS i18n key 集合与基线一致 :: en=2109, zh-CN=2110',
+        createdAt: T0 - H * 6
+      },
+      {
+        id: 'vf_7_4',
+        title: 'tsc web 无类型错误',
+        category: 'positive' as const,
+        command: 'npx tsc --noEmit -p tsconfig.web.json',
+        result: 'pass' as const,
+        evidence: 'exit 0，无输出',
+        createdAt: T0 - H * 4
+      },
+      {
+        id: 'vf_7_2',
+        title: '失败文案规范自查（48 条 reason）',
+        category: 'negative' as const,
+        command: 'node .deva/qa/check-fail-copy.cjs',
+        /* 最新结果：通过（修过之后）。旧的 fail 在 history 里——证明确实修过。 */
+        result: 'pass' as const,
+        evidence: 'PASS 48 条 reason 均符合「无法 + 动词」口径；0 处口语化残留',
+        createdAt: T0 - H * 2,
+        history: [
+          {
+            result: 'fail' as const,
+            command: 'node .deva/qa/check-fail-copy.cjs',
+            evidence: '4 条仍用「……不了」句式，需改成「无法 + 动词」；详见 .deva/qa/out/fail-copy.txt',
+            at: T0 - D * 2
+          }
+        ]
+      },
+      {
+        id: 'vf_7_3',
+        title: '设计系统 §五之三 条款回溯核对',
+        category: 'regression' as const,
+        command: 'node .deva/qa/check-design-clauses.cjs',
+        result: 'pending' as const,
+        evidence: '等待 §五之三 第 3 条改写落地后再跑一次',
+        createdAt: T0 - H * 1
+      }
+    ],
+    /* 动态留痕（5 条，覆盖 澄清→方案→实现→CR→验收→结项 各节点，其中 1 条带 commit 链接）。 */
+    milestones: [
+      {
+        id: 'ms_7_1',
+        at: T0 - D * 5,
+        stage: 'clarify' as const,
+        title: '需求提出：统一失败文案的口径',
+        detail: '现状 48 条 reason 里有 12 条超 40 字、4 条用了口语句式，先收敛到一条可判定的口径。'
+      },
+      {
+        id: 'ms_7_2',
+        at: T0 - D * 4,
+        stage: 'plan' as const,
+        title: '方案确认：以 design-system §五之三 为准',
+        detail: '否掉「保留口语化表达」，理由写进决策 dc_7_2。'
+      },
+      {
+        id: 'ms_7_3',
+        at: T0 - D * 3,
+        stage: 'build' as const,
+        title: '实现：fork.ts 改写 + 判据脚本',
+        detail: '48 条 reason 按「无法 + 动词」改写，新增 check-fail-copy 自查脚本。',
+        link: { kind: 'commit' as const, ref: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d' }
+      },
+      {
+        id: 'ms_7_4',
+        at: T0 - D * 2,
+        stage: 'cr' as const,
+        title: 'Code Review：规范自查发现 4 条残留',
+        detail: '「……不了」句式仍有 4 条，退回实现阶段修订。'
+      },
+      {
+        id: 'ms_7_5',
+        at: T0 - H * 3,
+        stage: 'verify' as const,
+        title: '验收：判据脚本与词条基线均通过',
+        detail: 'i18n 键集合 PASS；失败文案自查在修完 4 条后通过。'
+      },
+      {
+        id: 'ms_7_6',
+        at: T0 - H * 1,
+        stage: 'close' as const,
+        title: '结项：规范口径已落到 §五之三'
+      }
     ],
     owner: BOARD_FRONT,
     creator: BOARD_USER,
@@ -234,6 +354,15 @@ export const BOARD_REQ_CARDS = [
             '</svg>'
         ) +
         ')',
+      '',
+      '规范化后的对照示例（改前 → 改后）：',
+      '',
+      '```ts',
+      "// 改前（口语化，主语在被操作对象里）",
+      "t('cf.import.readFailed', { name: 'secrets.json' }) // → 'secrets.json 读不了'",
+      '// 改后（无法 + 动词，一句说清哪里不对）',
+      "t('cf.import.readFailed', { name: 'secrets.json' }) // → '无法读取密钥文件 secrets.json'",
+      '```',
       '',
       /* 任务列表写在正文里（步骤已并入描述）。勾了一半：验「有进度」的样子。 */
       '- [x] 把 48 条 reason 抄进一张对照表',
@@ -292,11 +421,110 @@ export const BOARD_REQ_CARDS = [
     dragged: false,
     createdAt: T0 - D * 4,
     updatedAt: T0 - H * 12,
-    comments: [],
+    comments: [
+      fullReport('`redesign/NewWorktreePicker.tsx` 与 worktree 协议', T0 - H * 30),
+      fullReport('`main/services/worktree.ts` 现有建树流程', T0 - H * 12, {
+        risk: '远端分支拉取失败时当前直接抛错，没给「改用本地」的退路。'
+      }),
+      partialReport(T0 - H * 4)
+    ],
     creator: BOARD_DEVA,
     description: [
       '新建 worktree 时默认从主目录当前分支分叉，但多数时候要基于另一个分支。希望能选起点，并把候选按「最近用过 / 远端 / 本地」分组。'
     ].join('\n'),
+    /* ── 结项屏（AI 候选确认）演示素材：这张卡要有真实留痕，结项屏才能抽出像样的候选。
+       覆盖四类来源：决策(结论+模块) / 提交(信息+包) / 验收(pass·fail) / 动态(里程碑) / 评论。 ── */
+    decisions: [
+      decision('dc_9_1', T0 - D * 3, {
+        conclusion: '起点分支从「最近用过 / 远端 / 本地」三组里选，默认最近用过',
+        rejected: '让用户手打分支名',
+        reason: '手打分支名易错且慢；三组候选覆盖绝大多数场景，默认最近用过最省事',
+        scope: 'redesign/NewWorktreePicker.tsx',
+        stage: 'scope'
+      }),
+      decision('dc_9_2', T0 - D * 2, {
+        conclusion: '远端分支列表走主进程统一拉取，渲染层不直连 git',
+        reason: '渲染层无 git 权限；统一走主进程便于加超时、缓存与错误态',
+        scope: 'main/services/worktree.ts',
+        stage: 'detail'
+      }),
+      decision('dc_9_3', T0 - D * 2, {
+        conclusion: '先只支持本地分支，远端以后再说',
+        rejected: '一次把本地/远端都做',
+        reason: '想先缩小范围——但实测用户多数要基于远端新分支，本地优先反而挡住了主场景',
+        scope: 'redesign/NewWorktreePicker.tsx',
+        stage: 'scope',
+        status: 'superseded'
+      })
+    ],
+    commits: [
+      {
+        sha: '9f3a1c7e5b2d4860a1c3e5f7092b4d6a8c0e2f4b',
+        message: '新增起点分支选择器（最近/远端/本地分组）',
+        author: '界面',
+        at: T0 - D * 2,
+        package: 'renderer',
+        source: 'agent',
+        additions: 168,
+        deletions: 12
+      },
+      {
+        sha: '4c8e0b2a6d1f3957e2a4c6d8f0b1e3a5c7d9f1b3',
+        message: '主进程支持从指定起点建 worktree，附超时与错误态',
+        author: '后端',
+        at: T0 - D * 2,
+        package: 'main',
+        source: 'agent',
+        additions: 96,
+        deletions: 5
+      },
+      {
+        sha: '7d2b4f6a8c0e13579bdf2468ace013579bdf2468',
+        message: '候选分组按「最近用过 / 远端 / 本地」，默认最近',
+        author: '界面',
+        at: T0 - D * 1,
+        package: 'renderer',
+        source: 'agent',
+        additions: 54,
+        deletions: 9
+      }
+    ],
+    verifications: [
+      {
+        id: 'vf_9_1',
+        title: '选定起点分支后能正常建出 worktree',
+        category: 'positive' as const,
+        result: 'pass' as const,
+        command: 'pnpm test worktree:create',
+        evidence: '三组候选各选一条均成功建出，HEAD 指向所选分支',
+        createdAt: T0 - H * 8
+      },
+      {
+        id: 'vf_9_2',
+        title: '远端分支列表拉取失败时给出可重试提示',
+        category: 'negative' as const,
+        result: 'fail' as const,
+        command: 'pnpm test worktree:remote-fail',
+        evidence: '网络断开时当前直接抛错，没给「改用本地」的退路（见评论风险）',
+        createdAt: T0 - H * 3
+      },
+      {
+        id: 'vf_9_3',
+        title: '候选按最近用过 / 远端 / 本地分组且顺序正确',
+        category: 'positive' as const,
+        result: 'pass' as const,
+        command: 'pnpm test worktree:candidates',
+        evidence: '最近用过的分支排在最前，远端次之，本地在后',
+        createdAt: T0 - H * 6
+      }
+    ],
+    milestones: [
+      { id: 'ms_9_1', at: T0 - D * 4, stage: 'clarify' as const, title: '澄清：新建 worktree 要能选起点分支' },
+      { id: 'ms_9_2', at: T0 - D * 3, stage: 'plan' as const, title: '方案：起点选择器 + 最近/远端/本地候选分组' },
+      { id: 'ms_9_3', at: T0 - D * 2, stage: 'build' as const, title: '实现：起点选择器接通主进程建树' },
+      { id: 'ms_9_4', at: T0 - H * 8, stage: 'verify' as const, title: '验收：四类分支起点都验证过' },
+      { id: 'ms_9_5', at: T0 - H * 1, stage: 'close' as const, title: '结项：起点分支可自选，默认最近用过' }
+    ],
     enteredColumnAt: NOW - D * 4
   },
   {
@@ -460,22 +688,6 @@ export const BOARD_REQ_CARDS = [
     enteredColumnAt: NOW - D * 2
   },
   {
-    /* **超长标题**（W1 边界「长」）：验卡面截断不把序号和标记挤出去。 */
-    id: 'card_req_12',
-    seq: 12,
-    title: '一条特别长的标题，用来验证卡片上的截断不会把序号和标记挤出去，也不该换行撑高整列',
-    kind: 'req' as const,
-    column: 'clarified' as const,
-    draft: false,
-    dragged: false,
-    createdAt: T0 - D * 3,
-    updatedAt: T0 - H * 26,
-    comments: [],
-    creator: BOARD_USER,
-    /* 优先级和标签都没有：验「两者都缺时卡面只剩评论数」。 */
-    enteredColumnAt: NOW - D * 12
-  },
-  {
     id: 'card_req_13',
     seq: 13,
     title: '定时任务的运行历史只留最近 50 条',
@@ -535,41 +747,6 @@ export const BOARD_REQ_CARDS = [
     priority: 'P0' as const,
     tags: ['记忆', '并发'],
     enteredColumnAt: NOW - D * 16
-  },
-  {
-    id: 'card_req_16',
-    seq: 16,
-    title: '另一个超长标题：导入面板的失败原因分成三列显示时，窄列里最长的一句话仍然要能完整读完不被切掉',
-    kind: 'req' as const,
-    column: 'clarify' as const,
-    draft: false,
-    dragged: false,
-    createdAt: T0 - D * 2,
-    updatedAt: T0 - H * 38,
-    comments: [fullReport('redesign/ImportPane.tsx 的三列布局', T0 - H * 39)],
-    owner: BOARD_FRONT,
-    creator: BOARD_USER,
-    priority: 'P1' as const,
-    /* 4 个标签：验「最多 2 个 + N」在标签更多时的表现。 */
-    tags: ['导入', '布局', '文案', '窄列'],
-    enteredColumnAt: NOW - D * 23
-  },
-  {
-    /* **纯空卡**（W1 边界「空」）：标题之外什么都没有。
-       这是新建卡的真实形态——刚提出来时就是这样。 */
-    id: 'card_req_empty',
-    seq: 90,
-    title: '全新卡：什么都没填',
-    kind: 'req' as const,
-    column: 'clarify' as const,
-    draft: false,
-    dragged: false,
-    createdAt: T0 - H * 2,
-    updatedAt: T0 - H * 2,
-    comments: [],
-    owner: BOARD_FRONT,
-    creator: BOARD_USER,
-    enteredColumnAt: NOW - H * 2
   },
   {
     id: 'card_req_17',
@@ -820,32 +997,6 @@ export const BOARD_REQ_CARDS = [
       })
     ],
     enteredColumnAt: NOW - D * 18
-  },
-  {
-    id: 'card_req_23',
-    seq: 23,
-    title: '一条特别特别长的标题，用来验证在最窄的 160px 列里到底会不会把列头那个计数挤掉，以及会不会换行把整列撑高得离谱',
-    kind: 'req' as const,
-    column: 'planned' as const,
-    draft: false,
-    dragged: false,
-    createdAt: T0 - D * 20,
-    updatedAt: T0 - H * 5,
-    comments: [fullReport('redesign/board.css 的 .bd__cardtitle', T0 - H * 5)],
-    creator: BOARD_USER,
-    priority: 'P0' as const,
-    tags: ['长文本', '截断', '边界'],
-    description: [
-      '## 这张卡专门用来把列撑破',
-      '',
-      '标题 60+ 字、标签 3 个、描述带表格和代码块、评论 3 条。',
-      '在 160px 最窄列下，它应该是**截断**而不是**换行**。',
-      '',
-      '```css',
-      '.bd__cardtitle { display: -webkit-box; -webkit-line-clamp: 2; }',
-      '```'
-    ].join('\n'),
-    enteredColumnAt: NOW - D * 20
   },
   {
     id: 'card_req_24',
@@ -1159,8 +1310,10 @@ export const BOARD_CHILD_CARDS = [
     ],
     enteredColumnAt: NOW - D * 2
   },
-  /* ── card_bug_24 的 30 块：验「列表自己滚」 ── */
-  ...Array.from({ length: 30 }, (_, i) => ({
+  /* ── card_bug_24 的两块子卡 ──
+     原来批量造了 30 块（验「列表自己滚」），属测试数据已清理，只留前 2 块当真实子卡样例。
+     第 2 块保留搁置标记（done + shelvedAt），折叠条上仍能看到「2/2 做完 · 1 已搁置」。 */
+  ...Array.from({ length: 2 }, (_, i) => ({
     id: `card_bug_24_c${i + 1}`,
     seq: 2400 + i,
     title: `第 ${i + 1} 块：工作区目录里的某个边界情况要单独写一条提示`,
@@ -1174,10 +1327,7 @@ export const BOARD_CHILD_CARDS = [
     creator: BOARD_USER,
     parentId: 'card_bug_24',
     childOrder: i + 1,
-    /* 前 3 块已完成，其余未开始 —— 折叠条要显示「3/30」。
-       第 2 块故意加搁置标记（done + shelvedAt）：这样「3/30 做完 · 1 已搁置」
-       三个数能同时出现在一条折叠条上，验「分开报数」真的分开。 */
-    childState: (i < 3 ? 'done' : 'pending') as 'done' | 'pending',
+    childState: 'done' as const,
     ...(i === 1 ? { shelvedAt: T0 - H * 2 } : {}),
     enteredColumnAt: NOW - D * 1
   }))
@@ -1185,6 +1335,95 @@ export const BOARD_CHILD_CARDS = [
 
 /** 两张板的全部卡（mock 的「数据库」）。 */
 export const BOARD_CARDS = [...BOARD_REQ_CARDS, ...BOARD_BUG_CARDS, ...BOARD_CHILD_CARDS]
+
+/**
+ * 预览态「已取消 / 回收站 / 已结项」的演示卡（本次新增三块功能的可视样本）。
+ *
+ * 为什么不并进 `BOARD_REQ_CARDS`：那三张卡不参与正常看板列渲染——
+ *  - `card_req_cancelled` 落在渲染层本地列 `cancel`（已取消），给「重新打开」按钮做样板；
+ *  - `card_req_trashed` 带 `discardedAt`（软删），只在「回收站」tab 出现；
+ *  - `card_req_closed` 带 `closedAt`（结项），只在「已结项」tab 出现。
+ * 单独一段便于一眼看清「这三张是给新功能看的」，也避免污染原列数据。
+ * 字段形状照 `BoardCard`：时间用相对 `T0` 的常量，和上面几张卡同一套（见文件顶部的 D/H/T0）。
+ */
+export const BOARD_ARCHIVE_DEMO_CARDS = [
+  {
+    id: 'card_req_cancelled',
+    seq: 60,
+    title: '旧版导出 PDF 的功能（决定不做）',
+    kind: 'req' as const,
+    column: 'cancel' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 30,
+    updatedAt: T0 - D * 9,
+    enteredColumnAt: T0 - D * 9,
+    comments: [],
+    creator: BOARD_USER
+  },
+  {
+    id: 'card_req_trashed',
+    seq: 61,
+    title: '重复的需求：和 #7 是同一件事（已丢弃）',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 12,
+    updatedAt: T0 - D * 3,
+    enteredColumnAt: T0 - D * 12,
+    comments: [],
+    creator: BOARD_USER,
+    /* 软删标记：30 天到期清除（剩余天数由界面按 30 天窗口算）。 */
+    discardedAt: T0 - D * 3
+  },
+  {
+    id: 'card_req_closed',
+    seq: 62,
+    title: '会话列表按需加载（已结项）',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 40,
+    updatedAt: T0 - D * 2,
+    enteredColumnAt: T0 - D * 20,
+    /* 一条评论：**归档只读态要有评论可看**才有验的意义——只读时评论照常显示，
+       但整块没有回复框、操作行只剩时间（不给标解决/回复/删除）。 */
+    comments: [
+      {
+        id: 'cm_62_1',
+        authorId: 'user',
+        authorName: '本机用户',
+        createdAt: T0 - D * 3,
+        body: '按要求加载只做首屏，滚动补；列表滚到底还会卡一下，但已经不是一次拉几千张的问题了。',
+        resolved: true
+      },
+      {
+        id: 'cm_62_reply_1',
+        authorId: 'deva',
+        authorName: 'Deva',
+        createdAt: T0 - D * 2,
+        body: '收到，滚到底那一下是渲染批次太大，下轮把每帧的条数压一压。',
+        parentId: 'cm_62_1',
+        resolved: false
+      }
+    ],
+    creator: BOARD_USER,
+    /* 结项标记：从看板移出，只出现在「已结项」tab。 */
+    closedAt: T0 - D * 2,
+    closeout: {
+      stable1: '几千张卡一次拉完会卡顿',
+      stable2: '只拉首屏，滚动再补',
+      improve1: '列表滚动更顺',
+      improve2: '补个加载态',
+      closedAt: T0 - D * 2
+    }
+  }
+]
+
+/** 看板「数据库」全集：正常卡 + 三张归档类演示卡（含已取消 / 回收站 / 已结项）。 */
+export const BOARD_ALL_CARDS = [...BOARD_CARDS, ...BOARD_ARCHIVE_DEMO_CARDS]
 
 /**
  * 看板设置（结项等）——预览态先给形状，界面上对应的入口本期不做全。

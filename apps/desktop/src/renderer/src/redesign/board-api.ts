@@ -95,6 +95,96 @@ export function boardApi(): DevaApi['board'] {
   return window.deva.board
 }
 
+/* ══════════════════════ 预览期专用通道（仅 dev-mock 有实现） ══════════════════════
+ *
+ * 「已取消列 / 回收站 / 已结项」这三块在 2026 预览阶段只做了**前端 + mock**，
+ * 主进程/ preload 还没有对应通道（用户明确「只想要前端mock」）。所以这些方法不在
+ * `DevaApi['board']` 的类型里 —— 真机上调用没有实现。为了：
+ *   1. 渲染层能编译过（不然 `boardApi().listTrash()` 报「属性不存在」）；
+ *   2. 真机上误调时**明确暴露**「还没接后端」，而不是静默 undefined；
+ * 这里给它们一个窄接口 + 一个取用函数 `boardMockApi()`：
+ *   - 预览态：`window.deva.board` 由 `dev-mock/bridge.ts` 实现了这几个方法，直接用；
+ *   - 真机：`window.deva.board` 上没有，取用函数返回的代理方法会 reject 一条带原因的错，
+ *     调用方（归档视图）按「读失败」处理即可，不会白屏。
+ *
+ * 这是**临时形态**：等主进程补了真通道，把这几个方法搬回 preload 的 `board` 命名空间，
+ * 删掉本段、改用 `boardApi()` 即可（调用点都是一行，替换成本极低）。
+ */
+export interface BoardMockApi {
+  /** 回收站：带 `discardedAt` 且未结项的卡。 */
+  listTrash: () => Promise<BoardArchiveCard[]>
+  /** 从回收站恢复（回到原列、卡号不变）。 */
+  restoreDiscarded: (id: string) => Promise<{ ok: boolean; card?: BoardCard; reason?: string }>
+  /** 已结项列表。 */
+  listClosed: () => Promise<BoardArchiveCard[]>
+  /** 重新打开一张已结项卡（回到原列）。 */
+  reopen: (id: string) => Promise<{ ok: boolean; card?: BoardCard; reason?: string }>
+  /**
+   * 重置为种子数据（清 localStorage 键 + 各状态回种子 + 广播）。
+   * **仅预览态 mock 实现**：真机调它会走 `notImplemented`（reject），界面据此提示「仅预览可用」。
+   */
+  resetToSeed: () => Promise<{ ok: boolean }>
+}
+
+/**
+ * 「回复某条**提交**评论」这条通道的形状。
+ *
+ * **单独一个类型、不进 `BoardMockApi`**：`BoardMockApi` 那一组是「归档视图要用的、
+ * 调不到会 reject」的通道；这一条要问的是**有没有**（没有就不渲染按钮）。
+ * 塞进同一组会让 `boardMockApi()` 的 fail-fast 语义和它混在一起。
+ */
+export interface BoardCommitReplyChannel {
+  (cardId: string, sha: string, parentId: string, body: string): Promise<{
+    ok: boolean
+    card?: BoardCard
+    reason?: string
+  }>
+}
+
+/**
+ * 取「提交评论回复」这条通道；**取不到就返回 `null`**（真机目前就是这样）。
+ *
+ * ## 为什么单独一个函数、不进 `boardMockApi()`
+ *
+ * `boardMockApi()` 的语义是「调不到会 reject 并说明原因」；这里需要的是
+ * **「先问有没有」**——没有能力的按钮不该渲染出来，点了才报错是更差的做法。
+ *
+ * ## 为什么真机没有
+ *
+ * preload 的 `board.addCommitComment` 签名是 `(cardId, sha, body)`，没有 parentId
+ * 参数位；要支持二级回复得改 preload + 主进程（不归渲染层）。
+ * 所以真机上 `onAddReply` 是 `undefined`，列表照常显示、只是没有「回复」按钮。
+ */
+export function commitReplyChannel(): BoardCommitReplyChannel | null {
+  const raw = window.deva?.board as unknown as { addCommitReply?: BoardCommitReplyChannel } | undefined
+  return typeof raw?.addCommitReply === 'function' ? raw.addCommitReply.bind(raw) : null
+}
+
+/**
+ * 归档视图里用到的卡：协议 `BoardCard` + 预览期软删标记 `discardedAt`。
+ *
+ * **`discardedAt` 不进 shared 协议**：它是本阶段 mock 内部的软删标记，主进程还没这套语义。
+ * 为了让渲染层类型安全地读它（`card.discardedAt`），在渲染层本地扩一个可选字段，
+ * 不污染 `BoardCard`（否则等于对四方声明一个主进程并不处理的字段）。等主进程真做软删，
+ * 再把 `discardedAt` 提到协议、这里删掉这个别名。
+ */
+export type BoardArchiveCard = BoardCard & { discardedAt?: number }
+
+export function boardMockApi(): BoardMockApi {
+  /* `window.deva.board` 类型上没有这几个方法，运行期 dev-mock 才有。
+     用 `as unknown as` 取一个宽松视图：真机没有就落到下面的「未实现」兜底。 */
+  const raw = window.deva.board as unknown as Partial<BoardMockApi>
+  const notImplemented = (name: string) => () =>
+    Promise.reject(new Error(`board.${name} 只在预览态（dev-mock）实现，主进程尚未接`))
+  return {
+    listTrash: raw.listTrash ?? notImplemented('listTrash'),
+    restoreDiscarded: raw.restoreDiscarded ?? notImplemented('restoreDiscarded'),
+    listClosed: raw.listClosed ?? notImplemented('listClosed'),
+    reopen: raw.reopen ?? notImplemented('reopen'),
+    resetToSeed: raw.resetToSeed ?? notImplemented('resetToSeed')
+  }
+}
+
 /**
  * 看板评论队列状态（会话头「认领胶囊」用它判橙 / 红态）。
  *

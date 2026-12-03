@@ -110,7 +110,12 @@ export function ChildRow({
       <button
         type="button"
         className="bd__kidtitle"
-        onClick={() => onOpen(card.id)}
+        onClick={(e) => {
+          /* 子卡标题在卡面里内嵌于可点的父卡 `<article>`，必须 stopPropagation，
+             否则点子卡会同时触发「打开父卡详情」。在详情页里无副作用。 */
+          e.stopPropagation()
+          onOpen(card.id)
+        }}
         title={card.title}
       >
         {card.title}
@@ -148,7 +153,10 @@ export function BoardCardChildren({
       <button
         type="button"
         className="bd__kidstoggle"
-        onClick={onToggle}
+        onClick={(e) => {
+          e.stopPropagation()
+          onToggle()
+        }}
         aria-expanded={open}
       >
         <Arrow size={12} aria-hidden />

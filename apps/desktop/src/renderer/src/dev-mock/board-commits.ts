@@ -52,12 +52,44 @@ export const COMMIT_DEMO: BoardCommitRef[] = [
     at: NOW - D * 2,
     package: 'renderer',
     source: 'gitlog',
+    /* **提交评论的两级结构 demo**（首条提交，点进提交就能看到）：
+       - 一级两条：人写的（`authorId: 'user'`）+ AI 写的（`authorId: 'deva'`，验 AI 徽标与绿头像）；
+       - 二级两条挂第一条下：**两条才触发 `@一级作者`**（单条时界面故意不加 @）；
+         第二条再验「回复二级会被挂回一级父」——真写一条 parentId 指向二级的记录，
+         `threadsOf` 会把它当孤儿一级显示，这里不造这种数据，只造规范形态；
+       - 一级之间才有贯穿分割线（`.bd__thread + .bd__thread`），二级之间没有任何线。 */
     comments: [
       {
         id: 'cc_1',
-        author: '我',
+        authorId: 'user',
+        author: '本机用户',
         body: '任务列表的勾选框比文字高了 1px，`Ctrl+Shift+9` 那条提示也写在了 title 里，够用。',
         createdAt: NOW - D * 2 + H * 4
+      },
+      {
+        id: 'cc_2',
+        authorId: 'deva',
+        author: 'Deva',
+        body: '收到，勾选框的基线按 `line-height: 1` 单独校了一次；快捷键那条保留在 title，不给它单开一行说明。',
+        createdAt: NOW - D * 2 + H * 6,
+        resolved: true
+      },
+      /* 二级回复：挂在一级 `cc_1` 下。`authorId` 与卡评论同口径（`'user'` = 本人）。 */
+      {
+        id: 'cc_1_r1',
+        authorId: 'deva',
+        author: 'Deva',
+        body: '顺便把 `- [ ]` 与 `- [x]` 两种勾选态的基线都量了一遍，两者一致，不用分开处理。',
+        createdAt: NOW - D * 2 + H * 5,
+        parentId: 'cc_1'
+      },
+      {
+        id: 'cc_1_r2',
+        authorId: 'user',
+        author: '本机用户',
+        body: '那就这样。另外工具栏文字按钮在窄窗会挤到第二行，下一版把图标模式打开。',
+        createdAt: NOW - D * 2 + H * 7,
+        parentId: 'cc_1'
       }
     ]
   },
@@ -175,7 +207,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
       deletions: 0,
       lines: [
         { type: 'hunk', text: '@@ -600,3 +600,11 @@' },
-        { type: 'ctx', text: "      commentPlaceholder: '按三段写：## 事实源读取、## 关键发现、## 待确认口径',", oldNo: 600, newNo: 600 },
+        { type: 'ctx', text: "      commentPlaceholder: '写下你的评论…',", oldNo: 600, newNo: 600 },
         /* 这段 diff 讲的是「补评论缺段提示」那个改动。产物删掉后不能还留着加
            `artifactExpand` / `artifactAdd` 的词条——那些键在仓库里已不存在，点进提交会自相矛盾。 */
         { type: 'add', text: "      commentMissingSection: '这份评论缺一段：{name}',", newNo: 601 },

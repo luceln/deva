@@ -9,30 +9,68 @@
 import type { BoardCard, BoardColumn, BoardDecision } from '../../../shared/board-protocol'
 import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import type { LucideIcon } from 'lucide-react'
-import { Inbox, MessageCircleQuestion, ClipboardList, Hammer } from 'lucide-react'
+import { Inbox, MessageCircleQuestion, ClipboardList, Hammer, CircleSlash } from 'lucide-react'
 
-/** 列名 → 词条键。顺序按 `BOARD_COLUMN_ORDER`，不另建一份列序。 */
-export const COLUMN_LABEL_KEY: Record<BoardColumn, string> = {
+/* ══════════════════════ 列：工作流链 vs 展示序 ══════════════════════
+ *
+ * ## 为什么「已取消」只加在渲染层，不加进 shared 的 `BoardColumn`
+ *
+ * 用户在 2026 预览阶段只要「前端 + mock 能看到效果」，`main/` 明确禁止改。而
+ * `main/services/tools.ts:1645` 有一处穷尽映射 `COLUMN_LABEL: Record<BoardColumn, string>`——
+ * 往 `shared/board-protocol.ts` 的 `BoardColumn` 里加 `'cancel'` 会让它缺一个 key、**main 编译报错**。
+ * 所以本阶段把 `cancel` 只当作**渲染层本地列**：`RendererColumn = BoardColumn | 'cancel'`。
+ *
+ * ## 工作流链与展示序必须拆开（这是加列最容易踩的坑）
+ *
+ * `BOARD_COLUMN_ORDER`（shared）是**线性工作流**：clarify→clarified→planned→building。
+ * `cancel` 不是「building 的下一列」，它是**旁路终点**——任何列都可能被判「不做」。
+ * 若直接把 cancel 拼到 shared 数组末尾并沿用旧的「下一列 = 数组下一个」：
+ *  - `nextColumnOf('building')` 会返回 `'cancel'` → 实现中的卡长出「推进到已取消」按钮；
+ *  - `isLastColumn('building')` 变 false → 结项入口从「实现中」跑到「已取消」列。
+ * 所以下面所有「推进 / 末列」判断只走 `BOARD_COLUMN_ORDER`（不含 cancel），
+ * `cancel` 单独用 `isCancelColumn` 判。将来若 cancel 正式进协议，把 `RENDERER_COLUMN_ORDER`
+ * 换成 shared 的数组即可，本文件的函数不用改逻辑。
+ */
+
+/** 渲染层列 = 协议四列 + 预览期的 `cancel`（见上方注释：cancel 暂不进 shared）。 */
+export type RendererColumn = BoardColumn | 'cancel'
+
+/** 界面渲染的列序（左→右）。`cancel` 排在最后作为终点列。 */
+export const RENDERER_COLUMN_ORDER: readonly RendererColumn[] = [
+  ...BOARD_COLUMN_ORDER,
+  'cancel'
+] as const
+
+/** 是否「已取消」列（旁路终点，不参与推进链）。 */
+export function isCancelColumn(col: RendererColumn): boolean {
+  return col === 'cancel'
+}
+
+/** 列名 → 词条键。键集合覆盖渲染层全部列（含 cancel）。 */
+export const COLUMN_LABEL_KEY: Record<RendererColumn, string> = {
   clarify: 'cf.board.colClarify',
   clarified: 'cf.board.colClarified',
   planned: 'cf.board.colPlanned',
-  building: 'cf.board.colBuilding'
+  building: 'cf.board.colBuilding',
+  cancel: 'cf.board.colCancel'
 }
 
 /**
- * 下一列。末列返回 `null`——末列没有「往下走」这回事，调用方据此决定要不要画推进入口。
+ * 下一列。末列 / 已取消列返回 `null`——没有「往下走」这回事，调用方据此决定要不要画推进入口。
  *
  * 列序直接从 `BOARD_COLUMN_ORDER` 取，不在这里重抄一遍：
  * 抄一份的话，将来协议加/删列时这里会悄悄错位（推进到错的列），而且不报错。
+ * **`cancel` 不在这个链里**（见上方「工作流链 vs 展示序」）：building 的下一列是 null，不是 cancel。
  */
-export function nextColumnOf(col: BoardColumn): BoardColumn | null {
-  const i = BOARD_COLUMN_ORDER.indexOf(col)
+export function nextColumnOf(col: RendererColumn): RendererColumn | null {
+  const i = BOARD_COLUMN_ORDER.indexOf(col as BoardColumn)
   return i >= 0 && i < BOARD_COLUMN_ORDER.length - 1 ? BOARD_COLUMN_ORDER[i + 1] : null
 }
 
-/** 末列（实现中）：只有这一列的卡能结项。 */
-export function isLastColumn(col: BoardColumn): boolean {
-  return nextColumnOf(col) === null
+/** 末列（实现中）：只有这一列的卡能结项。`cancel` 不算末列（它另有「重新打开」出口）。
+ *  不写死 `'building'`：走「工作流链末列」判，将来链变了这里不用跟着改（同原注释口径）。 */
+export function isLastColumn(col: RendererColumn): boolean {
+  return !isCancelColumn(col) && nextColumnOf(col) === null
 }
 
 /* ══════════════════════ 决策失效 → 退回建议（W3） ══════════════════════ */
@@ -154,7 +192,7 @@ export function rollbackEvidenceBody(
 }
 
 /**
- * 列 → 空列图标。`Record<BoardColumn, …>` 是刻意的：将来协议加列时这里会**编译报错**，
+ * 列 → 空列图标。`Record<RendererColumn, …>` 是刻意的：将来协议加列时这里会**编译报错**，
  * 逼着补一个图标，而不是悄悄留一个没有图标的空列。
  *
  * 选型按列在做的事，不是按列名猜字面：
@@ -162,13 +200,15 @@ export function rollbackEvidenceBody(
  * - 澄清确认 `MessageCircleQuestion`  还要问清
  * - 方案确认 `ClipboardList`  清单式方案
  * - 实现中 `Hammer`  在敲
+ * - 已取消 `CircleSlash`  划掉、不做了
  * 都核实过是 `lucide-react` 的真实导出。
  */
-export const COLUMN_EMPTY_ICON: Record<BoardColumn, LucideIcon> = {
+export const COLUMN_EMPTY_ICON: Record<RendererColumn, LucideIcon> = {
   clarify: Inbox,
   clarified: MessageCircleQuestion,
   planned: ClipboardList,
-  building: Hammer
+  building: Hammer,
+  cancel: CircleSlash
 }
 
 /**
@@ -265,25 +305,23 @@ export function taskProgress(md: string): { done: number; total: number } | null
 }
 
 /**
- * 结项报告必须填的 4 项，按面板分组（2 + 2）。
+ * 结项报告必须填的 4 项，按**校验顺序**排列（事实 → 做法 → 照做 → 避免）。
+ *
+ * 面板早已改版成「四个语义卡片」直接平铺（见 `BoardCloseout.tsx` 的 `SECTION_KEYS`），
+ * 这里不再保留分组/小标题/说明——那些是旧版两栏布局的产物，已无消费者。本表只服务校验顺序。
  *
  * 边界（验收后照这两条补判据）：
- * - 四项**任一为空即拒绝提交**，并在对应行下方给橙色提示；不能只汇总一句「有几项没填」，
+ * - 四项**任一为空即拒绝提交**，并在对应块下方给轻提示；不能只汇总一句「有几项没填」，
  *   用户得知道是哪几项。空数组表示合规。
- * - 判「空」用 `trim()`：只敲空格不算填了。
+ * - 判「空」用 `trim()`：只敲空格不算填了。清单块拼出来的空串同样判缺。
  */
-export const CLOSEOUT_GROUPS: ReadonlyArray<{ key: string; fields: readonly string[] }> = [
-  { key: 'cf.board.closeoutGroupKnowledge', fields: ['stable1', 'stable2'] },
-  { key: 'cf.board.closeoutGroupProcess', fields: ['improve1', 'improve2'] }
-]
+export const CLOSEOUT_FIELDS: readonly string[] = ['stable1', 'stable2', 'improve1', 'improve2']
 
-/** 结项缺哪几项（返回字段键），按 `CLOSEOUT_GROUPS` 的顺序。 */
+/** 结项缺哪几项（返回字段键），按 `CLOSEOUT_FIELDS` 的顺序。 */
 export function missingCloseoutFields(values: Record<string, string>): string[] {
   const out: string[] = []
-  for (const g of CLOSEOUT_GROUPS) {
-    for (const f of g.fields) {
-      if (!String(values[f] ?? '').trim()) out.push(f)
-    }
+  for (const f of CLOSEOUT_FIELDS) {
+    if (!String(values[f] ?? '').trim()) out.push(f)
   }
   return out
 }
@@ -372,6 +410,49 @@ export function activityLabel(at: number, t: (k: string) => string): string {
   const day = Math.floor(hour / 24)
   if (day < 30) return subPlaceholders(t('cf.board.timeDays'), { n: String(day) })
   return new Date(at).toLocaleDateString()
+}
+
+/**
+ * 时间戳 → `YYYY-MM-DD`（结项时间、归档元信息这类「某天发生」的只读展示用，不要时分）。
+ * 放在这里：结项内容面板与归档行都要显示结项 / 丢弃日期，两份实现迟早漂。
+ */
+export function formatDate(ts?: number): string {
+  if (typeof ts !== 'number') return '—'
+  const d = new Date(ts)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+/**
+ * 把结项内容里的一个 `\n` 串拆成条目数组：逐行 trim、丢掉空行。
+ * 结项表单用 `\n` 存「一组多条」，只读展示要按 bullet 逐条列 —— 这里统一口径，
+ * 结项面板只读、以及将来别处要读 `card.closeout.*` 都走它，别各写一份 split。
+ */
+export function closeoutItems(raw?: string): string[] {
+  if (!raw) return []
+  return raw
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+/**
+ * **评论元信息里的相对时间**：一直按「刚 / N 分钟 / N 小时 / N 天」的粒度给，
+ * 不像 `activityLabel` 那样 30 天后切成绝对日期。
+ *
+ * 为什么和 `activityLabel` 分开：`activityLabel` 是卡面「最近活动」的口径（30 天后给日期，
+ * 因为卡面空间小、久远的日期读起来更具体）；评论时间戳在详情页，读的人要的是「这条多久前发的」，
+ * 「25 天前」比「2024-05-01」更贴题。两者共用同一批 `cf.board.time*` 键，只是粒度不同。
+ */
+export function relativeTime(at: number, t: (k: string) => string): string {
+  const diff = Date.now() - at
+  const min = Math.floor(diff / 60000)
+  if (min < 1) return t('cf.board.timeJustNow')
+  if (min < 60) return subPlaceholders(t('cf.board.timeMinutes'), { n: String(min) })
+  const hour = Math.floor(min / 60)
+  if (hour < 24) return subPlaceholders(t('cf.board.timeHours'), { n: String(hour) })
+  const day = Math.floor(hour / 24)
+  return subPlaceholders(t('cf.board.timeDays'), { n: String(day) })
 }
 
 /* ══════════════════════ 搜索 ══════════════════════ */

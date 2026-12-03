@@ -49,7 +49,8 @@ export function BoardDecisionBlock({
   onSetStatus,
   onSetStage,
   rollback,
-  onRollback
+  onRollback,
+  readOnly = false
 }: {
   decisions: BoardDecision[]
   onSetStatus: (decisionId: string, status: BoardDecision['status']) => Promise<void>
@@ -63,6 +64,12 @@ export function BoardDecisionBlock({
   rollback: { target: BoardColumn; decisions: BoardDecision[] } | null
   /** 按建议退回：换列 + 写依据。 */
   onRollback: () => Promise<void>
+  /**
+   * 只读态：`true` 时隐藏所有写操作（退回按钮、层级切换、确认/否掉/恢复），
+   * 只展示决策结论、否掉方案、理由、状态徽标、模块与决定人。
+   * 用于归档（已结项 / 回收站）卡详情——回看决策内容，不改裁决。
+   */
+  readOnly?: boolean
 }): React.JSX.Element | null {
   const { t } = useI18n()
   const [rollingBack, setRollingBack] = useState(false)
@@ -73,7 +80,7 @@ export function BoardDecisionBlock({
       {/* ── 退回建议（D10/D11）──
           放在标题**上方**：它是要人做决定的一句话，不该压在 6 条决策下面等人滚到底才看见。
           `依据已失效，建议退回 X` + 一个按钮；**点了才真退**，不自动动卡。 */}
-      {rollback && (
+      {rollback && !readOnly && (
         <div className="cf-setrow__note--warn bd__rollback">
           <AlertTriangle size={12} />
           <span className="bd__rollbacktext">
@@ -138,6 +145,9 @@ export function BoardDecisionBlock({
                   {d.scope}
                 </span>
                 <span className="bd__decby">{d.decidedBy}</span>
+                {/* 层级与状态操作：**只读态隐藏**（归档卡回看裁决内容，不改层级 / 不重新裁决）。 */}
+                {!readOnly && (
+                <>
                 {/* 层级：**可切换**。不给人改的话 AC5 根本没法验——人工新增的决策恒为 `detail`，
                     而 `detail` 不触发退回建议，等于这条规则在界面上永远看不到。
                     三档各给一个短标签（语义 / 范围 / 细节），当前档高亮，点别的档就改过去。
@@ -197,6 +207,8 @@ export function BoardDecisionBlock({
                   >
                     {t('cf.board.decisionRestore')}
                   </button>
+                )}
+                </>
                 )}
               </div>
             </li>

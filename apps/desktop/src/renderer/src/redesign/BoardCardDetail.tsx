@@ -48,6 +48,7 @@ import {
   COLUMN_LABEL_KEY,
   daysInColumn,
   activityLabel,
+  shortSha,
   rollbackSuggestionFor
 } from './board-shared'
 import type {
@@ -56,21 +57,58 @@ import type {
   BoardCardDetailFields,
   BoardCommitRef,
 } from './board-api'
+import type {
+  BoardVerification,
+  BoardVerificationCategory,
+  BoardMilestone
+} from '../../../shared/board-protocol'
 import { boardApi } from './board-api'
 import { BoardCardCommits } from './BoardCardCommits'
 import { BoardDecisionBlock } from './BoardDecisionBlock'
 import { RichText } from './RichText'
 import { uploadErrorKey, type UploadError } from './media-upload'
 import { BoardCardProps, BoardCardMetrics } from './BoardCardProps'
-import { BoardCardTabs } from './BoardCardTabs'
+import { BoardCardTabs, type BoardCardTab } from './BoardCardTabs'
+import { BoardCloseoutPanel } from './BoardCloseoutPanel'
 import { BoardCommentThread } from './BoardCommentThread'
 import { ClaimSessionDialog } from './ClaimSessionDialog'
 import { ChildRow } from './BoardCardChildren'
 import { childStats } from './BoardCardChildren'
 
+/* 验收结果 → 徽标 class 与文案键。**不造新色**：pass 用 accent、fail 用 danger、
+   pending 用中性（`.cf-badge` 默认就是中性）。三者都是既有 token。 */
+const VERIFY_BADGE_CLASS: Record<BoardVerification['result'], string> = {
+  pass: 'cf-badge is-accent',
+  fail: 'cf-badge bd__verifybadge--fail',
+  pending: 'cf-badge'
+}
+const VERIFY_LABEL_KEY: Record<BoardVerification['result'], string> = {
+  pass: 'cf.board.verifyPass',
+  fail: 'cf.board.verifyFail',
+  pending: 'cf.board.verifyPending'
+}
+/* 验收用例类别 → 固定分组顺序（正例 → 反例 → 回归）+ 小标题文案键。 */
+const VERIFY_CATEGORY_ORDER: BoardVerificationCategory[] = ['positive', 'negative', 'regression']
+const VERIFY_CATEGORY_LABEL_KEY: Record<BoardVerificationCategory, string> = {
+  positive: 'cf.board.verifyCatPositive',
+  negative: 'cf.board.verifyCatNegative',
+  regression: 'cf.board.verifyCatRegression'
+}
+/* 里程碑阶段 → 中文节点标签（英文在 i18n 里同键给英文名）。 */
+const MILESTONE_STAGE_KEY: Record<BoardMilestone['stage'], string> = {
+  clarify: 'cf.board.stageClarify',
+  plan: 'cf.board.stagePlan',
+  build: 'cf.board.stageBuild',
+  cr: 'cf.board.stageCr',
+  verify: 'cf.board.stageVerify',
+  close: 'cf.board.stageClose'
+}
+
 export function BoardCardDetail({
   card,
   onBack,
+  tab,
+  onTabChange,
   onAddComment,
   onResolveComment,
   onDeleteComment,
@@ -86,10 +124,21 @@ export function BoardCardDetail({
   projectName,
   kids,
   onOpenKid,
-  backLabel
+  backLabel,
+  readOnly = false
 }: {
   card: BoardCardFull
   onBack: () => void
+  /**
+   * 当前页签（**受控**）。本组件不持有页签状态 —— 那样要么跨卡串、要么返回时被重置。
+   *
+   * 值由上层按卡记忆传入（`BoardPane` 的 `Map<cardId, tab>`）：返回同一张卡恢复它上次
+   * 停留的页签，打开没看过的卡给默认值「描述」。每张卡各自一份，互不影响 ——
+   * 子卡里把页签切到「决策」，返回父卡时父卡仍是它自己离开时的「子项」。
+   */
+  tab: BoardCardTab
+  /** 点了某个页签：上层记进该卡自己的那条记录。 */
+  onTabChange: (tab: BoardCardTab) => void
   /**
    * 返回按钮上的字。缺省「返回看板」。
    *
@@ -151,13 +200,35 @@ export function BoardCardDetail({
    * 点了按钮什么都没发生，用户会以为坏了。由 `BoardPane` 处理并刷新。
    */
   onUnclaim: (sessionId: string) => Promise<void>
+  /**
+   * 只读 / 归档态。`true` 时**隐藏所有写操作**（状态选择、优先级、标签编辑、认领、评论编辑、
+   * 决策裁决、移到回收站），只保留阅读。
+   *
+   * 用于从「已结项 / 回收站」点开的详情：这两种卡已离开看板流程，改动它们没有意义
+   * （已结项卡回看板要「重新打开」，回收站卡要「恢复」——都由归档页的按钮负责），
+   * 若在这里还能编辑，等于绕过归档流程直接改一张「不该出现在看板里」的卡。
+   * 描述 / 子项 / 决策 / 提交 / 评论**照常展示**——用户点开就是要看这些内容。
+   */
+  readOnly?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   const toast = useToast()
-
   /** 指派弹层开关。跟着这张卡走：换卡时由 `card.id` 变化自动关掉（见下面的 effect）。 */
   const [claimOpen, setClaimOpen] = useState(false)
   useEffect(() => setClaimOpen(false), [card.id])
+
+  /* 动态时间线的排序方向。默认正序（最早在上）。**不按卡持久化**——切卡回到默认，
+     这是「我现在想怎么看」，不是这张卡的属性。 */
+  const [activityNewestFirst, setActivityNewestFirst] = useState(false)
+  /* 验收页：哪些用例的历史展开了（存 id）。默认全折叠——旧 fail 只在展开时看得到、不冒头。 */
+  const [verifyOpenHistory, setVerifyOpenHistory] = useState<Set<string>>(() => new Set())
+  const toggleVerifyHistory = (id: string): void =>
+    setVerifyOpenHistory((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
 
   const [draft, setDraft] = useState('')
   const [blocked, setBlocked] = useState<string[]>([])
@@ -245,9 +316,35 @@ export function BoardCardDetail({
     })
   }
 
-  /** 离开描述编辑态：先存再退回只读。`Esc` / 失焦 / `Ctrl+Enter` 都走这里。 */
+  /** 离开描述编辑态：先存再退回只读。`Esc` / 失焦 / `Ctrl+Enter` / 「完成」都走这里。 */
   function leaveDescription(): void {
+    descEditingRef.current = false
     saveDescription()
+    setDescEditing(false)
+  }
+
+  /* 进编辑前的描述快照：「取消」用它把改动整段丢弃（含本轮 onChange 已经写进 state 的部分）。
+     每次进编辑都重拍一次，避免沿用上一轮的值。 */
+  const descBeforeEditRef = useRef<string>('')
+  /**
+   * 「当前是否在编辑」的同步标记（ref 而非 state）。
+   *
+   * 为什么必须有它：`onChange` 是 Lexical 在 `editor.update` 后回调的，**可能滞后一个 microtask**。
+   * 点「取消」时 state 已经翻回只读、编辑器随即卸载，但那次排队的 `editor.update` 仍会跑一遍
+   * 并把「编辑中的全文」交给 `onChange` → `setDescription`，于是刚被丢弃的改动又写回 state
+   * （实测：取消后只读区仍带着刚打的字）。
+   * 用 state 判不行——回调里读到的是旧闭包里的 `descEditing === true`；ref 是同步的。
+   */
+  const descEditingRef = useRef(false)
+  function enterDescEdit(): void {
+    descBeforeEditRef.current = description
+    descEditingRef.current = true
+    setDescEditing(true)
+  }
+  /** 取消编辑：把描述恢复到进编辑前，退回只读（**不存盘**）。 */
+  function cancelDescription(): void {
+    descEditingRef.current = false
+    setDescription(descBeforeEditRef.current)
     setDescEditing(false)
   }
 
@@ -285,13 +382,20 @@ export function BoardCardDetail({
     void saveDetail({ tags: next })
   }
 
-  function addTag(): void {
-    const tag = tagInput.trim()
+  /** 批量加标签：按分隔符（英文/中文逗号、分号、顿号、换行）拆分，逐条 trim、去空、与已有去重。
+   *  单个 Enter 也是走这里（`raw` 无分隔符 → 就一个）。空/全重复则不发请求。 */
+  function addTags(raw: string): void {
     setTagInput('')
-    if (!tag) return
+    const parts = raw
+      .split(/[,，;；、\n\r]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (!parts.length) return
     const prev = tagsRef.current
-    if (prev.includes(tag)) return
-    commitTags([...prev, tag])
+    const next = [...prev]
+    for (const p of parts) if (!next.includes(p)) next.push(p)
+    if (next.length === prev.length) return // 全是重复，不落盘
+    commitTags(next)
   }
 
   function removeTag(tag: string): void {
@@ -326,6 +430,10 @@ export function BoardCardDetail({
    * 提交取条数。全都从已有数据算，不额外拉取。 */
   const kidStats = childStats(kids)
   const decisionsPending = decisions.filter((d) => d.status === 'proposed').length
+
+  /* 验收 / 动态（留痕面）：AI 写入，界面只读。缺省按空数组——旧卡没有这两个字段。 */
+  const verifications: BoardVerification[] = card.verifications ?? []
+  const milestones: BoardMilestone[] = card.milestones ?? []
 
   /* ── 四个页签面板 ──────────────────────────────────────
    * 每个面板是一个具名函数，不是内联 JSX 块：
@@ -387,11 +495,13 @@ export function BoardCardDetail({
           )}
         </h2>
         {descEditing ? (
-              /* 编辑态外层：`onBlur` 判「焦点真的离开这一块」，离开就退回只读并保存。
-                 判 `relatedTarget` 是否仍在本块内——富文本的工具栏与下拉是 portal 到 body 的，
-                 `contains` 判不出来，单独放行。 */
+              /* 编辑态外壳：可见边框 + 聚焦主题色光圈（照 `.cf-input:focus` 同一组变量），
+                 顶部常驻工具栏 + 底部「取消 / 完成」。
+                 `onBlur` 判「焦点真的离开这一整块」——离开就保存退回只读；
+                 点工具栏 / 完成 / 取消按钮时 `relatedTarget` 仍在本块内，不触发。
+                 富文本的浮层与下拉是 portal 到 body 的，`contains` 判不出来，单独放行。 */
               <div
-                className="bd__editwrap is-editing"
+                className="bd__fieldshell is-editing"
                 ref={descBoxRef}
                 onBlur={(e) => {
                   const next = e.relatedTarget as Node | null
@@ -406,22 +516,40 @@ export function BoardCardDetail({
                   name="description"
                   className="bd__descedit"
                   placeholder={t('cf.board.descriptionPlaceholder')}
-                  onChange={setDescription}
+                  onChange={(md) => {
+                    /* 已退出编辑态（刚点取消 / 完成）时丢掉迟到的回调，否则会把丢弃的改动写回去。 */
+                    if (!descEditingRef.current) return
+                    setDescription(md)
+                  }}
                   /* `Ctrl/Cmd + Enter` = 存并**退出编辑态**（不是提交评论）。
                      `Esc` 同义：失焦与 `Esc` 都落到 `leaveDescription`（存 + 退回只读）。 */
                   onSubmit={leaveDescription}
                   onEscape={leaveDescription}
                   onImageError={onImageError}
                   autoFocus
+                  /* 常驻工具栏：描述编辑态有明确容器，工具栏固定在框内顶部（原型 B）。 */
+                  inlineToolbar
                 />
+                <div className="bd__descfoot">
+                  <button
+                    className="btn btn--sm btn--ghost"
+                    type="button"
+                    onClick={cancelDescription}
+                  >
+                    {t('cf.board.descCancel')}
+                  </button>
+                  <button className="btn btn--sm btn--primary" type="button" onClick={leaveDescription}>
+                    {t('cf.board.descDone')}
+                  </button>
+                </div>
               </div>
             ) : (
               /* 只读态：渲染 Markdown，不挂编辑器（也不出现 `[contenteditable]`）。 */
               <div
                 className="bd__editwrap bd__readonly"
-                role="button"
-                tabIndex={0}
-                title={t('cf.board.editHint')}
+                role={readOnly ? undefined : 'button'}
+                tabIndex={readOnly ? undefined : 0}
+                title={readOnly ? undefined : t('cf.board.editHint')}
                 /* **双击**进编辑，不是单击。
                  *
                  * 单击进编辑的问题是：想选中一段字复制，按下鼠标的那一刻就切成了编辑器
@@ -429,14 +557,19 @@ export function BoardCardDetail({
                  * 复制变成「复制空编辑框」。这个操作在详情页出现频率不低。
                  *
                  * 双击是「点哪改哪」的通行手势（Notion / Linear 都是双击进正文编辑），
-                 * 单击则留给选择文字。键盘仍用 Enter / 空格进入，不牺牲无障碍。 */
-                onDoubleClick={() => setDescEditing(true)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    setDescEditing(true)
-                  }
-                }}
+                 * 单击则留给选择文字。键盘仍用 Enter / 空格进入，不牺牲无障碍。
+                 * 归档只读态（readOnly）下不进编辑，只能阅读。 */
+                onDoubleClick={readOnly ? undefined : () => enterDescEdit()}
+                onKeyDown={
+                  readOnly
+                    ? undefined
+                    : (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          enterDescEdit()
+                        }
+                      }
+                }
               >
                 {description.trim() ? (
                   <MarkdownWithImages text={description} />
@@ -467,6 +600,7 @@ export function BoardCardDetail({
           onSetStage={onSetDecisionStage}
           rollback={rollback}
           onRollback={() => onRollback(rollback!)}
+          readOnly={readOnly}
         />
       </>
     )
@@ -493,6 +627,7 @@ export function BoardCardDetail({
           commits={commits}
           onResolve={(prefix) => boardApi().resolveCommit(prefix)}
           onOpen={onOpenCommit}
+          sortable
         />
       </>
     )
@@ -518,9 +653,201 @@ export function BoardCardDetail({
           onEditingChange={setCommentEditing}
           blocked={blocked}
           emptyWarn={emptyWarn}
+          readOnly={readOnly}
+          sortable
         />
       </section>
     )
+  }
+
+  /** 5. 验收（留痕面）：验收用例 + 最新结果 + 历史运行，纯只读。
+   *
+   * **模型是按用例维度**（不是按运行记录堆）：一条用例一个最新结果，历史运行折叠在 `history`。
+   * 每条：最新结果徽标 + 用例标题 + command(等宽) + evidence + 时间。
+   * **不提供人工新建**（结论由 AI 写、人看留痕）。
+   *
+   * ## 排序：按类别固定分组（正例 → 反例 → 回归），组内时间新的在上
+   *
+   * **不做状态/时间切换**：证据账按状态冒头会让旧 fail 永远置顶，是错的模型。
+   * 顶部汇总条按每条「最新结果」计数（历史里的旧 fail 不计入）；旧 fail 只在展开「历史」时看得到。 */
+  function renderVerify(): React.ReactNode {
+    /* 汇总：只看每条用例的最新结果。 */
+    const tally = { pass: 0, pending: 0, fail: 0 } as Record<BoardVerification['result'], number>
+    for (const v of verifications) tally[v.result] += 1
+    /* 按类别分组，组内 createdAt 降序（新的在上）。类别固定顺序，空组不渲染标题。 */
+    const groups = VERIFY_CATEGORY_ORDER.map((cat) => ({
+      cat,
+      items: verifications
+        .filter((v) => v.category === cat)
+        .sort((a, b) => b.createdAt - a.createdAt)
+    })).filter((g) => g.items.length > 0)
+    return (
+      <section className="bd__dsec">
+        <h2 className="bd__dsechd">{t('cf.board.verifyTab')}</h2>
+        {verifications.length === 0 ? (
+          <div className="bd__tabempty">{t('cf.board.verifyEmpty')}</div>
+        ) : (
+          <>
+            {/* 汇总条：通过 · 待验 · 失败（按最新结果计数）。 */}
+            <div className="bd__verifysum">
+              <span className="bd__verifysumitem">
+                <span className="cf-badge is-accent">{t('cf.board.verifyPass')}</span>
+                <b>{tally.pass}</b>
+              </span>
+              <span className="bd__verifysumitem">
+                <span className="cf-badge">{t('cf.board.verifyPending')}</span>
+                <b>{tally.pending}</b>
+              </span>
+              <span className="bd__verifysumitem">
+                <span className={VERIFY_BADGE_CLASS.fail}>{t('cf.board.verifyFail')}</span>
+                <b>{tally.fail}</b>
+              </span>
+            </div>
+            {groups.map(({ cat, items }) => (
+              <div key={cat} className="bd__verifygroup">
+                <h3 className="bd__verifygrouphd">{t(VERIFY_CATEGORY_LABEL_KEY[cat])}</h3>
+                <div className="bd__verifylist">
+                  {items.map((v) => {
+                    const open = verifyOpenHistory.has(v.id)
+                    const history = v.history ?? []
+                    return (
+                      <div key={v.id} className="bd__verifyrow">
+                        <div className="bd__verifyhead">
+                          <span className={VERIFY_BADGE_CLASS[v.result]}>
+                            {t(VERIFY_LABEL_KEY[v.result])}
+                          </span>
+                          <span className="bd__verifytitle">{v.title}</span>
+                          <span className="bd__verifytime">{activityLabel(v.createdAt, t)}</span>
+                        </div>
+                        {v.command && <code className="bd__verifycmd">{v.command}</code>}
+                        {v.evidence && <div className="bd__verifyev">{renderEvidence(v.evidence)}</div>}
+                        {history.length > 0 && (
+                          <div className="bd__verifyhistwrap">
+                            <button
+                              type="button"
+                              className="bd__verifyhisttoggle"
+                              aria-expanded={open}
+                              onClick={() => toggleVerifyHistory(v.id)}
+                            >
+                              {open
+                                ? t('cf.board.verifyHistoryHide')
+                                : fill(t('cf.board.verifyHistoryShow'), {
+                                    n: String(history.length)
+                                  })}
+                            </button>
+                            {open && (
+                              <div className="bd__verifyhist">
+                                {history.map((run, i) => (
+                                  <div key={i} className="bd__verifyhistrow">
+                                    <span className={VERIFY_BADGE_CLASS[run.result]}>
+                                      {t(VERIFY_LABEL_KEY[run.result])}
+                                    </span>
+                                    <span className="bd__verifyhisttime">
+                                      {activityLabel(run.at, t)}
+                                    </span>
+                                    {run.evidence && (
+                                      <span className="bd__verifyhistev">
+                                        {renderEvidence(run.evidence)}
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+      </section>
+    )
+  }
+
+  /** 6. 动态（留痕面）：纵向里程碑时间线，纯只读。
+   *
+   * 每条：节点标签（澄清 / 方案 / 实现 / CR / 验收 / 结项）+ 标题 + 时间 + 可选详情 / 链接。
+   * **另写轻量 `bd__` 时间线**，不引聊天区的 ConvMessage Timeline（那是聊天专用）。 */
+  function renderActivity(): React.ReactNode {
+    /* 按时间排序：默认正序（最早在上）；`activityNewestFirst` 为真时倒序。
+       数据应已有序，手改过的文件可能乱，先按 at 排一版再翻。 */
+    const rows = [...milestones].sort((a, b) =>
+      activityNewestFirst ? b.at - a.at : a.at - b.at
+    )
+    return (
+      <section className="bd__dsec">
+        <div className="bd__dsechd bd__dsechd--row">
+          <span>{t('cf.board.activityTab')}</span>
+          {rows.length > 0 && (
+            /* 排序切换：复用看板「需求 / Bug」同款 `.cf-seg` 分段控件（不是自造按钮）。
+               `role="radiogroup"` + 两个 `role="radio"` + `aria-checked`，与 BoardSidebar 一致；
+               用 `aria-checked` 表达选中，不再需要 `aria-pressed`。 */
+            <div className="cf-seg bd__seg" role="radiogroup" aria-label={t('cf.board.activitySortLabel')}>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!activityNewestFirst}
+                className={`cf-seg__opt${!activityNewestFirst ? ' is-on' : ''}`}
+                onClick={() => setActivityNewestFirst(false)}
+              >
+                {t('cf.board.segOldest')}
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={activityNewestFirst}
+                className={`cf-seg__opt${activityNewestFirst ? ' is-on' : ''}`}
+                onClick={() => setActivityNewestFirst(true)}
+              >
+                {t('cf.board.segNewest')}
+              </button>
+            </div>
+          )}
+        </div>
+        {rows.length === 0 ? (
+          <div className="bd__tabempty">{t('cf.board.activityEmpty')}</div>
+        ) : (
+          <ol className="bd__timeline">
+            {rows.map((m) => (
+              <li key={m.id} className="bd__tlitem">
+                <span className="bd__tldot" aria-hidden="true" />
+                <div className="bd__tlbody">
+                  <div className="bd__tlhead">
+                    <span className="bd__tlstage">{t(MILESTONE_STAGE_KEY[m.stage])}</span>
+                    <span className="bd__tltitle">{m.title}</span>
+                    <span className="bd__tltime">{activityLabel(m.at, t)}</span>
+                  </div>
+                  {m.detail && <div className="bd__tldetail">{m.detail}</div>}
+                  {m.link && (
+                    <div className="bd__tllink">
+                      {m.link.kind === 'commit'
+                        ? `${t('cf.board.milestoneCommit')} ${shortSha(m.link.ref)}`
+                        : `${t('cf.board.milestoneCr')} ${m.link.ref}`}
+                    </div>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
+    )
+  }
+
+  /** 证据渲染：以 `http(s)://` 开头的整串当作可点链接，其余原样作文本（不猜中间的子串）。 */
+  function renderEvidence(text: string): React.ReactNode {
+    if (/^https?:\/\/\S+$/.test(text.trim())) {
+      return (
+        <a className="bd__verifylink" href={text.trim()} target="_blank" rel="noreferrer">
+          {text.trim()}
+        </a>
+      )
+    }
+    return <span>{text}</span>
   }
 
   return (
@@ -551,8 +878,14 @@ export function BoardCardDetail({
           {backLabel ?? t('cf.board.back')}
         </button>
         {/* 状态徽标：当前列名。**这是 header 的一部分，不是下拉**——
-            改列在下方快照行里改（那处才是可编辑的值）。 */}
-        <span className="cf-badge bd__colbadge">{t(COLUMN_LABEL_KEY[card.column])}</span>
+            改列在下方快照行里改（那处才是可编辑的值）。
+            已结项卡显示「已结项」徽标（success 色），而不是仍停在原列名——
+            结项只写 closedAt、column 不动（重新打开要回原列），按 column 显示会说成「实现中」。 */}
+        {card.closedAt ? (
+          <span className="cf-badge bd__colbadge bd__colbadge--closed">{t('cf.board.closedStatus')}</span>
+        ) : (
+          <span className="cf-badge bd__colbadge">{t(COLUMN_LABEL_KEY[card.column])}</span>
+        )}
       </div>
 
       {/* ── 滚动区：整页从这里往下滚，页签栏滚到顶就吸附（见 `.bd__dtabs` / `.bd__tabs`）── */}
@@ -596,62 +929,79 @@ export function BoardCardDetail({
         </div>
       </div>
 
-      {/* ── 属性表：上名称、下值 ─────────────────────────────────
-          只放**可改的配置**：状态 / 优先级 / 标签 / 在管。
-          停滞与最近活动是只读派生值，改到下面指标卡与身份行（见 BoardCardProps 文件头）。 */}
+      {/* ── 属性区：属性（左）+ 指标（右）**并排一段** ────────────────
+          只放**可改的配置**在左块：状态 / 优先级 / 标签 / 在管；
+          右块是只读派生读数（停滞 / 子项完成 / 决策确认 / 提交）。
+          两者合成一段是「占空间太大」的解法：纵向从 162px 变成一行 ~100px。
+          左右由 `.bd__props` 的 flex 排布，中间那条竖线在 `.bd__kpis` 的 border-left 上。 */}
       <div className="bd__metrics">
         <div className="bd__dcol bd__dcol--metrics">
-          <BoardCardProps
-            card={card}
-            priority={priority}
-            tags={tags}
-            tagInput={tagInput}
-            onTagInput={setTagInput}
-            onAddTag={addTag}
-            onRemoveTag={removeTag}
-            onPickPriority={pickPriority}
-            onChangeColumn={onChangeColumn}
-            onOpenSession={onOpenSession}
-            onClaim={() => setClaimOpen(true)}
-            onUnclaim={onUnclaim}
-          />
+          <div className="bd__props">
+            <BoardCardProps
+              card={card}
+              priority={priority}
+              tags={tags}
+              tagInput={tagInput}
+              onTagInput={setTagInput}
+              onAddTags={addTags}
+              onRemoveTag={removeTag}
+              onPickPriority={pickPriority}
+              onChangeColumn={onChangeColumn}
+              onOpenSession={onOpenSession}
+              onClaim={() => setClaimOpen(true)}
+              onUnclaim={onUnclaim}
+              readOnly={readOnly}
+            />
+            {/* 竖线用独立元素而不是 border-left：border 在分数像素宽度里会被压成 0.57px
+                （实测），独立元素给死 width:1px 就是 1px。见 board.css 的 `.bd__propssep`。 */}
+            <span className="bd__propssep" aria-hidden />
+            <BoardCardMetrics
+              staleDays={staleDays}
+              staleTitle={fill(t('cf.board.staleTitle'), { n: String(staleDays) })}
+              kidsSettled={kidStats.settled}
+              kidsTotal={kidStats.total}
+              decisionsPending={decisionsPending}
+              decisionsTotal={decisions.length}
+              commitsCount={commits.length}
+            />
+          </div>
         </div>
       </div>
 
-      {/* ── 指标卡：四个只读计数（停滞 / 子项完成 / 决策待确认 / 提交） ── */}
-      <div className="bd__kpiwrap">
-        <div className="bd__dcol bd__dcol--metrics">
-          <BoardCardMetrics
-            staleDays={staleDays}
-            staleTitle={fill(t('cf.board.staleTitle'), { n: String(staleDays) })}
-            kidsSettled={kidStats.settled}
-            kidsTotal={kidStats.total}
-            decisionsPending={decisionsPending}
-            decisionsTotal={decisions.length}
-            commitsCount={commits.length}
-          />
-        </div>
-      </div>
+      {/* 指标已并入上面的属性区，不再单独成段。 */}
 
       {/* ── TabsContainer：四个平级大型模块 ──────────────────── */}
       <div className="bd__dtabwrap">
         <div className="bd__dcol bd__dcol--tabs">
+          {/* 页签**受控**，状态由上层按卡记忆（`BoardPane` 的 `Map<cardId, tab>`）。
+              这里不再用 `key={card.id}` 强制重挂载：那样虽然能防串卡，
+              但会把「从子卡 / 提交详情返回父卡」时的「子项」「提交」一起重置成「描述」
+              （用户反馈：「返回想查看其他子项，结果要从描述点回子项」）。
+              受控后不需要 key：换卡时由上层给出该卡自己那条记录，没看过的新卡给默认值。 */}
           <BoardCardTabs
+            tab={tab}
+            onTabChange={onTabChange}
             decisions={decisions.length}
             commits={commits.length}
+            verifications={verifications.length}
             comments={card.comments.length}
             kids={kids.length}
             isChild={Boolean(card.parentId)}
+            closed={Boolean(card.closedAt)}
             renderPane={(tab) => {
+              if (tab === 'closeout') return card.closeout ? <BoardCloseoutPanel closeout={card.closeout} /> : null
               if (tab === 'desc') return renderDescription()
               if (tab === 'kids') return renderKids()
               if (tab === 'decisions') return renderDecisions()
               if (tab === 'commits') return renderCommits()
+              if (tab === 'verify') return renderVerify()
+              if (tab === 'activity') return renderActivity()
               return renderComments()
             }}
           />
         </div>
       </div>
+
     </div>
     {/* 指派弹层：挂在页面级（`BoardCardProps` 只负责触发），换卡时由 `card.id` 的 effect 关掉。 */}
     <ClaimSessionDialog

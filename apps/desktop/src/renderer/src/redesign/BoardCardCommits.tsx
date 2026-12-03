@@ -49,7 +49,8 @@ export function BoardCardCommits({
   onResolve,
   onOpen,
   startAdding = false,
-  onAddingChange
+  onAddingChange,
+  sortable = false
 }: {
   commits: BoardCommitRef[]
   /**
@@ -68,6 +69,13 @@ export function BoardCardCommits({
   startAdding?: boolean
   /** 输入行开/关要告知上层：上层据此决定底栏那个入口要不要画。 */
   onAddingChange?: (on: boolean) => void
+  /**
+   * 是否在标题行右侧给「最早 / 最新」排序切换（默认 `false`）。
+   *
+   * 卡详情「提交」页传 `true`（提交是按时间的一条流水，默认最新在上更合 git log 习惯）；
+   * 其它复用场景不传，保持原样、不多一个控件。
+   */
+  sortable?: boolean
 }): React.JSX.Element | null {
   const { t } = useI18n()
   const [adding, setAdding] = useState(false)
@@ -78,6 +86,8 @@ export function BoardCardCommits({
      否则用户会去翻仓库而不是改输入。 */
   const [badFormat, setBadFormat] = useState(false)
   const [busy, setBusy] = useState(false)
+  /* 排序方向：默认**最新在上**（git log 习惯）。只影响展示顺序，不改数据。 */
+  const [newestFirst, setNewestFirst] = useState(true)
 
   /* 输入行由上层同步：空态时这一块不渲染，入口在底栏操作条上，
      点底栏「关联提交」要把这里的输入行打开。 */
@@ -140,14 +150,61 @@ export function BoardCardCommits({
     setFailed(false)
   }
 
-  const groups = groupByPackage(commits)
+  /* 按选择的顺序排一遍。`at` 缺省当作 0（最旧），没有时间的条目自然沉底/靠后。
+     两件事都排，否则「最新」会名不副实：
+       ① **组内**按时间正/倒序；
+       ② **组与组**也按时间定位（最新在上时，成员最新的组排最前；反之成员最旧的组排最前）——
+          只排组内的话，组序仍按包名固定，最新那条可能被压在最后。 */
+  const ordered = sortable
+    ? [...commits].sort((a, b) => {
+        const d = (a.at ?? 0) - (b.at ?? 0)
+        return newestFirst ? -d : d
+      })
+    : commits
+  const groups = groupByPackage(ordered)
+  if (sortable) {
+    /* 每个组的定位时间：最新在上取组内最大 at，反之取最小 at。 */
+    const bound = (list: BoardCommitRef[]): number => {
+      const ats = list.map((c) => c.at ?? 0)
+      return newestFirst ? Math.max(...ats) : Math.min(...ats)
+    }
+    groups.sort((a, b) => {
+      const d = bound(a[1]) - bound(b[1])
+      return newestFirst ? -d : d
+    })
+  }
 
   /* 没提交且没在补录：整块不渲染（含标题）。补录入口在卡详情页底部的统一操作条上。 */
   if (commits.length === 0 && !adding) return null
 
   return (
     <section className="bd__dsec">
-      <h2 className="bd__dsechd">{fill(t('cf.board.commitsHead'), { n: String(commits.length) })}</h2>
+      <div className="bd__dsechd bd__dsechd--row">
+        <span>{fill(t('cf.board.commitsHead'), { n: String(commits.length) })}</span>
+        {sortable && commits.length > 0 && (
+          /* 排序切换：看板同款 .cf-seg；默认「最新」选中。 */
+          <div className="cf-seg bd__seg" role="radiogroup" aria-label={t('cf.board.activitySortLabel')}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!newestFirst}
+              className={`cf-seg__opt${!newestFirst ? ' is-on' : ''}`}
+              onClick={() => setNewestFirst(false)}
+            >
+              {t('cf.board.segOldest')}
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={newestFirst}
+              className={`cf-seg__opt${newestFirst ? ' is-on' : ''}`}
+              onClick={() => setNewestFirst(true)}
+            >
+              {t('cf.board.segNewest')}
+            </button>
+          </div>
+        )}
+      </div>
 
       {groups.map(([pkg, list]) => (
         <div key={pkg ?? '__none__'} className="bd__commitgroup">
@@ -181,17 +238,20 @@ export function BoardCardCommits({
                 >
                   {c.message}
                 </button>
-                {typeof c.additions === 'number' && typeof c.deletions === 'number' && (
-                  /* 增删汇总（不是 diff）：小号灰字，放在消息后面。 */
-                  <span className="bd__commitstat">
-                    +{c.additions} -{c.deletions}
-                  </span>
-                )}
+                {/* 增删汇总（不是 diff）：小号灰字，放在消息后面。
+                  **始终渲染**（没数字就空着），靠 CSS 的定宽占位撑住右列对齐——
+                  条件渲染会让缺内容的行整排左移，实测第 4 行曾左移 52px。 */}
+                <span className="bd__commitstat">
+                  {typeof c.additions === 'number' && typeof c.deletions === 'number'
+                    ? `+${c.additions} -${c.deletions}`
+                    : ''}
+                </span>
                 {/* `manual` / `gitlog` 给一个很轻的记号，`agent` 是主路径不标。
-                    不做成彩色角标：三种来源在用户眼里本来就是一回事。 */}
-                {c.source && c.source !== 'agent' && (
-                  <span className="bd__commitsrc">{t(`cf.board.commitSource.${c.source}`)}</span>
-                )}
+                    不做成彩色角标：三种来源在用户眼里本来就是一回事。
+                    **始终渲染**，同理用于右列对齐。 */}
+                <span className="bd__commitsrc">
+                  {c.source && c.source !== 'agent' ? t(`cf.board.commitSource.${c.source}`) : ''}
+                </span>
                 {c.at !== undefined && (
                   <time className="bd__committime" dateTime={new Date(c.at).toISOString()} title={absoluteTime(c.at)}>
                     {activityLabel(c.at, t)}

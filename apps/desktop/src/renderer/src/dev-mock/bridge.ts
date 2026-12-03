@@ -47,9 +47,88 @@ import {
   TASKS,
   WORKTREE_SNAPSHOT
 } from './data'
-import { BOARD_CARDS, BOARD_META } from './board-data'
+import { BOARD_ALL_CARDS, BOARD_META } from './board-data'
 import { COMMIT_DEMO, COMMIT_FILES, findDemoCommit } from './board-commits'
 import { COMMIT_MANY } from './board-commits-many'
+
+/* ══════════════ 看板持久化（预览态） ══════════════
+ *
+ * 让用户能在 5173 预览里**持续试用看板**（记真需求），刷新不丢。只在浏览器预览生效：
+ * `install.ts` 的 `if (window.deva) return` 保证 Electron 里整段不执行（真实桥存在即退出），
+ * 所以 localStorage 逻辑不会漏进真机。
+ *
+ * 存的是**整个 board 状态**（cards + 自增序号 + 设置），一个键、一次写。理由：
+ * 卡片之间无外键约束，单独存增量反而要处理「删了一半」的中间态；整存整取最省心。
+ * key 带版本号 `v1`：将来 mock 数据结构大改时，把版本号 +1 即可让旧数据自然失效、
+ * 回落种子（不必写迁移）——这也正是「清理测试数据」后旧 key 需要失效的机制。
+ * 现状 v5（2026-12-02）：`card_req_9` 补了结项屏 AI 候选演示素材（决策/提交/验收/里程碑/评论），
+ * 从 v4 ↑ v5，让旧 v4 快照自动失效、回落到含这些留痕的新种子。
+ */
+const BOARD_STORAGE_KEY = 'deva:board-mock:v5'
+/** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。 */
+const BOARD_STORAGE_VERSION = 5
+
+/** 看板持久化快照的形状。`cards` 是原样存的 boardCards（Record 数组）。 */
+interface BoardPersistSnapshot {
+  v: number
+  cards: Array<Record<string, unknown>>
+  lastSeq: number
+  settings: Record<string, unknown>
+}
+
+/** 种子卡：从 `BOARD_ALL_CARDS` 克隆，并给两张演示卡挂上各自的提交数据（与原逻辑一致）。 */
+function seedBoardCards(demoCardId: string, manyCommitsCardId: string): Array<Record<string, unknown>> {
+  return BOARD_ALL_CARDS.map((c) =>
+    c.id === demoCardId
+      ? { ...c, commits: COMMIT_DEMO.map((x) => ({ ...x })) }
+      : c.id === manyCommitsCardId
+        ? { ...c, commits: COMMIT_MANY.map((x) => ({ ...x })) }
+        : { ...c }
+  )
+}
+
+/**
+ * 读持久化快照。**任何异常都回落 `null`**（调用方据此用种子）：
+ * 坏 JSON、版本不符、结构不对——一个坏 localStorage 不能让看板白屏。
+ * 结构校验只做到「是不是对象、cards 是不是数组」，深层字段交给消费方各自兜底。
+ */
+function readBoardSnapshot(): BoardPersistSnapshot | null {
+  try {
+    const raw = localStorage.getItem(BOARD_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as BoardPersistSnapshot | null
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.cards)) {
+      console.error('[board-mock] localStorage 数据结构不对，回落到种子数据', parsed)
+      return null
+    }
+    if (typeof parsed.v !== 'number') {
+      console.error('[board-mock] localStorage 缺版本号，回落种子数据')
+      return null
+    }
+    /* 版本不符（如刚清理了测试数据、把 key 升到 v2）→ 丢弃旧快照，回落种子。 */
+    if (parsed.v !== BOARD_STORAGE_VERSION) {
+      console.error(`[board-mock] localStorage 版本 ${parsed.v} 与当前 ${BOARD_STORAGE_VERSION} 不符，回落种子数据`)
+      return null
+    }
+    return parsed
+  } catch (e) {
+    console.error('[board-mock] 读取 localStorage 失败（坏 JSON？），回落到种子数据', e)
+    return null
+  }
+}
+
+/** 写持久化快照。`QuotaExceededError` 明确报错，不静默（否则用户以为存上了、其实没存）。 */
+function writeBoardSnapshot(snapshot: BoardPersistSnapshot): void {
+  try {
+    localStorage.setItem(BOARD_STORAGE_KEY, JSON.stringify(snapshot))
+  } catch (e) {
+    if (e instanceof DOMException && (e.name === 'QuotaExceededError' || e.code === 22)) {
+      console.error('[board-mock] localStorage 容量超限，本次改动未持久化（刷新后会丢）。请清理或点「重置为种子数据」。', e)
+    } else {
+      console.error('[board-mock] 写 localStorage 失败，本次改动未持久化', e)
+    }
+  }
+}
 
 /** 发起「永不触发」的订阅，返回可用的退订函数（组件在清理时一定会调它）。 */
 const noopSub = (): (() => void) => () => {}
@@ -68,16 +147,32 @@ const sessionList = () =>
 /** 假桥。命名空间与方法的形状照 `preload/index.ts:678` 的 `api`，返回类型照各自真实声明。 */
 function createMockApi(): Record<string, unknown> {
   /* 配置是唯一一份「跨调用保持」的状态：config.set 写进来，config.getSync 读得到，
-     否则改主题/语言后界面会立刻弹回，看起来像坏了。 */
-  let config: Record<string, unknown> = { ...CONFIG }
+     否则改主题/语言后界面会立刻弹回，看起来像坏了。
+     **跨刷新也要保持**（与真实主进程写 config.json 一致）：主题、语言、左栏宽度 / 收起态都是用户偏好，
+     刷新就丢会让人以为「改了没生效」。落 localStorage，读到坏数据就回落种子。 */
+  const CONFIG_STORAGE_KEY = 'deva:config-mock:v1'
+  const readConfig = (): Record<string, unknown> => {
+    try {
+      const raw = localStorage.getItem(CONFIG_STORAGE_KEY)
+      if (!raw) return { ...CONFIG }
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      return parsed && typeof parsed === 'object' ? { ...CONFIG, ...parsed } : { ...CONFIG }
+    } catch (e) {
+      console.error('[board-mock] 读取 config localStorage 失败（坏 JSON？），回落到种子配置', e)
+      return { ...CONFIG }
+    }
+  }
+  let config: Record<string, unknown> = readConfig()
 
   /* 看板也是可变的：拖列、确认草稿、加评论都要真的改掉，否则界面点完弹回原位，
      看不出来交互到底通没通。数据在 dev-mock/board-data.ts。 */
   /* 把演示提交挂到第一张卡上：覆盖三种 `source` 与「有包 / 无包」。
      只挂一张——提交区是详情页里的区块，卡面上不显示，多挂几张也没有额外界面状态可验。
-     另外给 `card_req_9` 挂 20 条（W1 边界「多」）：验长列表的滚动与按包分组。 */
-  const demoCardId = BOARD_CARDS[0]?.id
-  const manyCommitsCardId = 'card_req_9'
+     另外给 `card_req_14` 挂 20 条（W1 边界「多」）：验长列表的滚动与按包分组。
+     **card_req_9 不挂了**——它是结项屏 AI 候选演示的卡，要保留自己在 board-data 里那几条
+     真实提交（带包与来源），好让结项屏从真实留痕抽候选。 */
+  const demoCardId = BOARD_ALL_CARDS[0]?.id
+  const manyCommitsCardId = 'card_req_14'
   /**
    * 新评论 / 新决策的 id 计数器。
    *
@@ -88,32 +183,94 @@ function createMockApi(): Record<string, unknown> {
    */
   let mockSeq = 0
   const nextMockId = (prefix: string): string => `${prefix}_${(mockSeq += 1)}`
-  let boardCards: Array<Record<string, unknown>> = BOARD_CARDS.map((c) =>
-    c.id === demoCardId
-      ? { ...c, commits: COMMIT_DEMO.map((x) => ({ ...x })) }
-      : c.id === manyCommitsCardId
-        ? { ...c, commits: COMMIT_MANY.map((x) => ({ ...x })) }
-        : { ...c }
-  )
+  /* 初始状态：**先读 localStorage**，读不到 / 坏掉 / 版本不符再回落种子（见 `readBoardSnapshot`）。
+     设置与序号也一样从快照恢复，否则刷新后自增序号会跳回、设置会重置。 */
+  const persisted = readBoardSnapshot()
+  let boardCards: Array<Record<string, unknown>> =
+    persisted?.cards ?? seedBoardCards(demoCardId, manyCommitsCardId)
   const boardSubs = new Set<() => void>()
   /* 看板设置：3 个开关 + 3 个设置项。默认值与 board-data.ts 的 BOARD_META 无关，
-     是界面自己的偏好，所以写在这里。刷新页面回默认（预览态的合理代价）。 */
-  let boardSettings: Record<string, unknown> = {
+     是界面自己的偏好，所以写在这里。首次为默认，之后随快照持久化。 */
+  const DEFAULT_SETTINGS: Record<string, unknown> = {
     showDrafts: true, //  草稿卡是否显示（关掉时草稿从列里消失，计数也跟着变）
     autoConfirm: false, // 拖到最后一列时自动确认（关掉则保持「手工改列，未确认」）
     columnWidth: '240', // 列宽：'200' | '240' | '280'
     defaultKind: 'req' // 新建卡默认落在哪块板
   }
+  let boardSettings: Record<string, unknown> = persisted?.settings ?? { ...DEFAULT_SETTINGS }
   /* 序号：真实 nextSeq() 是 lastSeq += 1（board.ts:180），删卡不复用。
          不能用「lastSeq + cards.length」——那会随卡数跳号，和主进程对不上。 */
-  let lastSeq = Number(BOARD_META.lastSeq)
+  let lastSeq = typeof persisted?.lastSeq === 'number' ? persisted.lastSeq : Number(BOARD_META.lastSeq)
 
-  const notifyBoard = (): void => boardSubs.forEach((f) => f())
+  /* **单点写回**：所有 `boardCards` / `lastSeq` / `boardSettings` 的变更路径都必须经过这里
+     （`boardCards` 每处赋值后面紧跟 `okCard()` 或 `notifyBoard()`，已 grep 核实无遗漏）。
+     在这里统一落 localStorage，比逐个改那 20+ 处赋值省事且不会漏。 */
+  const persist = (): void => writeBoardSnapshot({ v: BOARD_STORAGE_VERSION, cards: boardCards, lastSeq, settings: boardSettings })
+  const notifyBoard = (): void => {
+    persist()
+    boardSubs.forEach((f) => f())
+  }
   const okCard = (card: unknown) => {
     notifyBoard()
     return { ok: true as const, card }
   }
   const cardById = (id: string) => boardCards.find((c) => c.id === id)
+  /**
+   * 写一条**提交评论**（一级或二级）。两条通道（`addCommitComment` / `addCommitReply`）
+   * 共用这一份实现：真实主进程里也是一条链路，只是 preload 目前只暴露了不带 parentId 的那个。
+   *
+   * 归一规则与卡评论（`addComment`）同口径：`parentId` 必须指向**这次提交下**存在的评论；
+   * 指向二级时挂到它的一级父（两层封顶）；二级不承载 `resolved`。
+   */
+  const writeCommitComment = (
+    cardId: string,
+    sha: string,
+    body: string,
+    parentId?: string
+  ): Promise<{ ok: boolean; card?: unknown; reason?: string; message?: string }> => {
+    const cur = cardById(cardId)
+    if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+    const list = (cur.commits as Array<Record<string, unknown>>) ?? []
+    const target = list.find((c) => String(c.sha) === sha)
+    if (!target) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+    const thread = ((target.comments as Array<Record<string, unknown>>) ?? []).slice()
+    let normalized: string | undefined
+    if (parentId) {
+      const parent = thread.find((x) => x.id === parentId)
+      if (!parent) {
+        return Promise.resolve({
+          ok: false as const,
+          reason: 'invalid',
+          message: '要回复的那条评论不存在（或不属于这次提交）'
+        })
+      }
+      normalized = parent.parentId ? String(parent.parentId) : String(parent.id)
+    }
+    const at = Date.now()
+    const nextList = list.map((c) =>
+      String(c.sha) === sha
+        ? {
+            ...c,
+            comments: [
+              ...thread,
+              {
+                id: nextMockId('cc'),
+                /* 与卡评论同一套作者口径：本机用户固定 `'user'`，界面据此判人/AI。
+                   预览态没有 AI 在提交上留言，所以这里不造 AI 评论。 */
+                authorId: 'user',
+                author: '本机用户',
+                body,
+                createdAt: at,
+                ...(normalized ? { parentId: normalized } : {})
+              }
+            ]
+          }
+        : c
+    )
+    const next = { ...cur, commits: nextList, updatedAt: at }
+    boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+    return Promise.resolve(okCard(next) as { ok: boolean; card?: unknown })
+  }
   /**
    * 查一张卡里的一条评论，返回 `{ card, list, target }`；任一层找不到就返回 `null`。
    *
@@ -172,6 +329,11 @@ function createMockApi(): Record<string, unknown> {
       /* 顶层浅合并（真实主进程就是这么做的，见 resizable.tsx:60 的注释）。 */
       set: (patch: Record<string, unknown>) => {
         config = { ...config, ...patch }
+        try {
+          localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config))
+        } catch {
+          /* 隐私模式 / 配额满：内存里仍生效，只是不跨刷新。 */
+        }
         return Promise.resolve({ ok: true })
       },
       onChanged: noopSub
@@ -342,7 +504,16 @@ function createMockApi(): Record<string, unknown> {
        预览态要能真的拖、真的确认、真的加评论，所以是一份可变的内存表，不是只读快照。
        onChanged 的回调带全量卡（真实广播是 send('taskboard:changed', listCards())）。 */
     board: {
-      list: () => delay(boardCards.filter((c) => !c.closedAt).map((c) => ({ ...c }))),
+      /* 看板列里显示的卡：未结项 + 未丢弃（软删）。回收站 / 已结项各有独立通道。 */
+      list: () =>
+        delay(
+          boardCards
+            .filter((c) => !c.closedAt && !c.discardedAt)
+            /* 列内顺序对齐真机：真机 `listCards()` 按 `a.seq - b.seq` 升序（board.ts:930）。
+               mock 原先不排序，导致 5173 预览的列内顺序与真机不一致。 */
+            .sort((a, b) => Number(a.seq) - Number(b.seq))
+            .map((c) => ({ ...c }))
+        ),
       get: (id: string) => Promise.resolve(cardById(id) ?? null),
       /* ── 项目（多项目）──
        * ⚠️ **必须显式实现，不能靠 Proxy 兜底。**
@@ -355,15 +526,17 @@ function createMockApi(): Record<string, unknown> {
        * 预览态只给一个项目：多项目的增删在预览里不值得做（主进程那侧才是真实现），
        * 但选择器要有一个像样的名字，排版才看得出对不对。 */
       listProjects: () =>
-        delay([{ id: 'default', name: '默认项目', root: null, createdAt: Date.now() }]),
+        delay([{ id: 'default', name: '默认项目', root: null, createdAt: Date.now(), updatedAt: Date.now() }]),
       getProject: (id: string) =>
         Promise.resolve(
-          id === 'default' ? { id: 'default', name: '默认项目', root: null, createdAt: Date.now() } : null
+          id === 'default'
+            ? { id: 'default', name: '默认项目', root: null, createdAt: Date.now(), updatedAt: Date.now() }
+            : null
         ),
       createProject: (input: { name?: string }) =>
-        Promise.resolve({ ok: true, card: { id: 'mock-proj', name: String(input?.name ?? ''), root: null, createdAt: Date.now() } }),
+        Promise.resolve({ ok: true, card: { id: 'mock-proj', name: String(input?.name ?? ''), root: null, createdAt: Date.now(), updatedAt: Date.now() } }),
       updateProject: (id: string, patch: { name?: string }) =>
-        Promise.resolve({ ok: true, card: { id, name: String(patch?.name ?? ''), root: null, createdAt: Date.now() } }),
+        Promise.resolve({ ok: true, card: { id, name: String(patch?.name ?? ''), root: null, createdAt: Date.now(), updatedAt: Date.now() } }),
       archiveProject: () => Promise.resolve({ ok: true, card: null }),
       unarchiveProject: () => Promise.resolve({ ok: true, card: null }),
       deleteProject: () => Promise.resolve({ ok: true, card: null }),
@@ -400,11 +573,51 @@ function createMockApi(): Record<string, unknown> {
         boardCards = boardCards.map((c) => (c.id === id ? next : c))
         return Promise.resolve(okCard(next))
       },
+      /* 软删除：打 `discardedAt` 时间戳，不真删（进回收站，30 天内可恢复）。
+         恢复时列与卡号原样保留 —— `discardedAt` 清掉即可，`column`/`seq` 从未动过。 */
       remove: (id: string) => {
-        if (!cardById(id)) return Promise.resolve({ ok: false as const, reason: 'not-found' })
-        boardCards = boardCards.filter((c) => c.id !== id)
+        const cur = cardById(id)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const next = { ...cur, discardedAt: Date.now(), updatedAt: Date.now() }
+        boardCards = boardCards.map((c) => (c.id === id ? next : c))
         notifyBoard()
-        return Promise.resolve({ ok: true as const, card: null })
+        return Promise.resolve({ ok: true as const, card: next })
+      },
+      /* 回收站列表：带 `discardedAt` 且未结项的卡（结项优先，不该同时进回收站）。
+         附带 `discardedAt` 供界面算「剩余 N 天」。 */
+      listTrash: () =>
+        delay(
+          boardCards
+            .filter((c) => c.discardedAt && !c.closedAt)
+            .map((c) => ({ ...c }))
+        ),
+      /* 从回收站恢复：清掉 `discardedAt` 即回到原来的列、卡号不变（`column`/`seq` 全程没动）。 */
+      restoreDiscarded: (id: string) => {
+        const cur = cardById(id)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        if (!cur.discardedAt) return Promise.resolve({ ok: false as const, reason: 'invalid' })
+        const next: Record<string, unknown> = { ...cur, updatedAt: Date.now() }
+        delete next.discardedAt
+        boardCards = boardCards.map((c) => (c.id === id ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+      /* 已结项列表（归档视图「已结项」tab）。 */
+      listClosed: () =>
+        delay(
+          boardCards
+            .filter((c) => c.closedAt)
+            .map((c) => ({ ...c }))
+        ),
+      /* 重新打开一张已结项卡：清 `closedAt`/`closeout`，回到它结项时所在的列（column 没动过）。 */
+      reopen: (id: string) => {
+        const cur = cardById(id)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        if (!cur.closedAt) return Promise.resolve({ ok: false as const, reason: 'invalid' })
+        const next: Record<string, unknown> = { ...cur, updatedAt: Date.now() }
+        delete next.closedAt
+        delete next.closeout
+        boardCards = boardCards.map((c) => (c.id === id ? next : c))
+        return Promise.resolve(okCard(next))
       },
       /* confirmDraft 的真实语义（board.ts:342）：draft/dragged 清掉，并前进一列（末列不动）。 */
       confirmDraft: (id: string) => {
@@ -605,10 +818,15 @@ function createMockApi(): Record<string, unknown> {
           return { ...cur, decisions: list, updatedAt: at }
         }),
       /* setColumn(cardId, column, dragged)：只改 column 与 dragged，绝不动 draft（board.ts:406）。
-         拖完是「未确认」，要再点确认才算真确认。 */
+         拖完是「未确认」，要再点确认才算真确认。
+         **草稿卡兜底**：草稿（draft）还没「确认成立」，column 只能留 `clarify`；
+         若因别的手势路径把草稿拖到别的列，这里直接拒绝（正式卡不受影响——它们 draft=false）。 */
       setColumn: (cardId: string, column: string, dragged: boolean) => {
         const cur = cardById(cardId)
         if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        if (cur.draft === true && column !== 'clarify') {
+          return Promise.resolve({ ok: false as const, reason: 'forbidden', card: cur })
+        }
         const now = Date.now()
         const next = {
           ...cur,
@@ -621,9 +839,36 @@ function createMockApi(): Record<string, unknown> {
         boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
         return Promise.resolve(okCard(next))
       },
+      /* 撤销「推进到下一列」：还原 column / enteredColumnAt / dragged，与主进程
+         `restoreColumn` 同语义（见 board.ts）。`expectColumn` 是竞态安全阀：
+         当前列对不上就 `conflict`，不盲写覆盖用户后来的操作。 */
+      restoreColumn: (
+        cardId: string,
+        snapshot: { column: string; enteredColumnAt?: number; dragged?: boolean },
+        expectColumn?: string
+      ) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        if (expectColumn !== undefined && cur.column !== expectColumn) {
+          return Promise.resolve({ ok: false as const, reason: 'conflict', card: cur })
+        }
+        const next = {
+          ...cur,
+          column: snapshot.column,
+          dragged: snapshot.dragged === true,
+          ...(typeof snapshot.enteredColumnAt === 'number'
+            ? { enteredColumnAt: snapshot.enteredColumnAt }
+            : { enteredColumnAt: undefined }),
+          /* updatedAt 取现在（不还原旧值），同主进程理由。 */
+          updatedAt: Date.now()
+        }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next))
+      },
       /* 订阅 taskboard:changed，回调收到全量卡（照 preload:1275 的签名）。 */
       onChanged: (cb: (cards: unknown[]) => void) => {
-        const fn = (): void => cb(boardCards.filter((c) => !c.closedAt).map((c) => ({ ...c })))
+        const fn = (): void =>
+          cb(boardCards.filter((c) => !c.closedAt && !c.discardedAt).map((c) => ({ ...c })))
         boardSubs.add(fn)
         return () => {
           boardSubs.delete(fn)
@@ -666,7 +911,24 @@ function createMockApi(): Record<string, unknown> {
       queueState: () => Promise.resolve({ entries: [] }),
       setSettings: (patch: Record<string, unknown>) => {
         boardSettings = { ...boardSettings, ...patch }
+        persist()
         return Promise.resolve({ ok: true as const, settings: { ...boardSettings } })
+      },
+      /* 重置为种子数据：清掉 localStorage 键 + 各状态回到种子（卡片 / 序号 / 设置），
+         再广播。给预览态一个「扔掉手工数据、从头试用」的出口（界面在归档页底部有按钮）。
+         返回 `{ ok }` 与其它写操作同形。 */
+      resetToSeed: () => {
+        try {
+          localStorage.removeItem(BOARD_STORAGE_KEY)
+        } catch (e) {
+          console.error('[board-mock] 清除 localStorage 失败', e)
+        }
+        boardCards = seedBoardCards(demoCardId, manyCommitsCardId)
+        lastSeq = Number(BOARD_META.lastSeq)
+        boardSettings = { ...DEFAULT_SETTINGS }
+        persist()
+        notifyBoard()
+        return Promise.resolve({ ok: true as const })
       },
 
       /* 保存卡详情那组字段（描述 / 步骤 / 附件 / 优先级 / 标签）。
@@ -715,27 +977,18 @@ function createMockApi(): Record<string, unknown> {
       /* 一次提交的文件改动。真实实现：`git show <sha> --numstat` + 逐文件 diff。 */
       getCommitFiles: (sha: string) => Promise.resolve(COMMIT_FILES[sha] ?? []),
 
-      /* 挂在**提交**上的评论（不是卡上的）：CR 式评审意见，不套三段校验。 */
-      addCommitComment: (cardId: string, sha: string, body: string) => {
-        const cur = cardById(cardId)
-        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
-        const list = (cur.commits as Array<Record<string, unknown>>) ?? []
-        const at = Date.now()
-        const nextList = list.map((c) =>
-          String(c.sha) === sha
-            ? {
-                ...c,
-                comments: [
-                  ...(((c.comments as Array<Record<string, unknown>>) ?? [])),
-                  { id: nextMockId('cc'), author: '我', body, createdAt: at }
-                ]
-              }
-            : c
-        )
-        const next = { ...cur, commits: nextList, updatedAt: at }
-        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
-        return Promise.resolve(okCard(next))
-      }
+      /* 挂在**提交**上的评论（不是卡上的）：CR 式评审意见，不套三段校验。
+         `parentId` 有值时是二级回复——与卡评论同一套归一规则：
+         ① parentId 必须指向这次提交下存在的评论；② 指向二级时挂到它的一级父。 */
+      addCommitComment: (cardId: string, sha: string, body: string, parentId?: string) => {
+        return writeCommitComment(cardId, sha, body, parentId)
+      },
+
+      /* 二级回复的独立入口。**与 addCommitComment 同一实现**：真机 preload 的
+         `addCommitComment` 没有 parentId 参数位，渲染层通过 `commitReplyChannel()`
+         探测「有没有这条通道」——预览态有、真机没有，界面据此决定是否渲染「回复」按钮。 */
+      addCommitReply: (cardId: string, sha: string, parentId: string, body: string) =>
+        writeCommitComment(cardId, sha, body, parentId)
     },
 
     /* 以下几组预览态用不到，交给 Proxy 兜底也行；显式列出是为了让「未实现」与「故意为空」分清。 */

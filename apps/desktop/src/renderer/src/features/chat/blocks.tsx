@@ -61,6 +61,14 @@ import {
   MessageSquareReply,
   UsersRound,
   BookOpen,
+  LayoutGrid,
+  KanbanSquare,
+  SearchCheck,
+  GitCommitHorizontal,
+  Gavel,
+  ArrowRightLeft,
+  MessageSquarePlus,
+  FolderPlus,
   type LucideIcon
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
@@ -121,7 +129,19 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   member_status: { key: 'memberStatus', icon: UsersRound },
   read_main: { key: 'readMain', icon: MessagesSquare },
   report_to_main: { key: 'reportToMain', icon: Forward },
-  reply_task: { key: 'replyTask', icon: MessageSquareReply }
+  reply_task: { key: 'replyTask', icon: MessageSquareReply },
+  // 看板工具（主进程 board 服务）：时间轴与 tool_search 卡片显示中文名，图标按语义挑。
+  board_projects: { key: 'boardProjects', icon: LayoutGrid },
+  board_list: { key: 'boardList', icon: KanbanSquare },
+  board_get: { key: 'boardGet', icon: FileText },
+  board_search: { key: 'boardSearch', icon: SearchCheck },
+  board_decisions: { key: 'boardDecisions', icon: Lightbulb },
+  board_comment: { key: 'boardComment', icon: MessageSquarePlus },
+  board_resolve: { key: 'boardResolve', icon: CheckCircle2 },
+  board_link_commit: { key: 'boardLinkCommit', icon: GitCommitHorizontal },
+  board_move: { key: 'boardMove', icon: ArrowRightLeft },
+  board_propose_decision: { key: 'boardProposeDecision', icon: Gavel },
+  board_create: { key: 'boardCreate', icon: FolderPlus }
 }
 
 /** browser 工具的各个动作：每个动作有自己的动词与图标（打开网页、查看页面、点击……）。 */
