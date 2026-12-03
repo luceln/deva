@@ -3127,6 +3127,31 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
       setColumn(cardId, column, dragged, BOARD_HUMAN_CALLER)
   )
   /*
+   * 换列 + 记一条退回依据，**一次落盘、一次广播**。
+   *
+   * 为什么需要这条通道：界面上的「按建议退回」原先自己连调 `addComment` + `setColumn`，
+   * 中间会落盘 + 广播一次，别的窗口会先看到「列没变但有依据」；顺序反过来又会留下
+   * 「有依据但没退」的孤儿评论。合成到服务层就没有这个窗口。
+   *
+   * **`caller` 必须显式传 `BOARD_HUMAN_CALLER`**，不能省略：
+   * `isHuman(undefined) === false`（`board.ts:815`），省了就会被当成 AI——
+   * 于是 `setColumnWithNote` 里那条「AI 往前只能推一格」的 `forbidden` 会误拦
+   * **人的**退回操作，而且消息还说「AI 往前只能推一格」，用户会莫名其妙。
+   * 同口径见上面 `taskboard:set-column`：人操作通道一律显式传身份。
+   *
+   * `note` 的 `authorId` 由渲染层给（人名 / 本机用户），这里不代填——
+   * 它是「谁写的这条依据」，只有渲染层知道当时是谁点的。
+   */
+  ipcMain.handle(
+    'taskboard:set-column-with-note',
+    (
+      _e,
+      cardId: string,
+      column: BoardColumn,
+      note: { authorId: string; authorName: string; body: string }
+    ): BoardWriteResult<BoardCard> => setColumnWithNote(cardId, column, note, BOARD_HUMAN_CALLER)
+  )
+  /*
    * 撤销一次「推进到下一列」：还原列 / 进列时刻 / 待确认标记。
    * `expectColumn` 是竞态安全阀 —— 期间用户若又动过这张卡，当前列就对不上，直接拒绝
    * （见 `restoreColumn` 的注释）。只在渲染层的「撤销」toast 上用。
