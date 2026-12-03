@@ -1394,6 +1394,12 @@ const api = {
     /** 看板设置（缺文件时主进程返回默认值）。 */
     getSettings: (): Promise<BoardSettings> => ipcRenderer.invoke('taskboard:get-settings'),
     /**
+     * 加载健康态（只读）。`loadFailed: true` = `board.json` 存在但读不进来
+     * （JSON 坏 / 权限 / 磁盘故障），看板此刻显示的空是假象、文件本身没被动过。
+     * 首次运行（没有那个文件）不算失败。
+     */
+    health: (): Promise<{ loadFailed: boolean }> => ipcRenderer.invoke('taskboard:health'),
+    /**
      * 队列状态快照：哪些会话、哪张卡、几条待处理、合并窗口何时到期。
      * 界面 5 秒轮询一次即可（判「卡住」的粒度是 30 秒窗口）。
      */

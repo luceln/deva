@@ -12,6 +12,7 @@ import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-arc
 import {
   BOARD_ALL_COLUMNS,
   BOARD_CLAIMS_MAX,
+  BOARD_COLUMN_LABEL,
   BOARD_COLUMN_ORDER,
   BOARD_HUMAN_CALLER,
   BOARD_KINDS,
@@ -161,6 +162,16 @@ const projectCache = new Map<string, BoardProject>()
 
 /** 是否已从磁盘载入过（懒加载只做一次）。 */
 let loaded = false
+
+/**
+ * 载入是否**真的失败**了（文件在但读不进来：JSON 语法错 / 权限 / 磁盘故障）。
+ *
+ * 与 `loaded` 分开是有理由的：`loaded` 表示「尝试过了」，`loadFailed` 表示「尝试的结果是坏的」。
+ * 首次运行（`ENOENT`）是 `loaded = true` + `loadFailed = false`——那是正常空看板。
+ *
+ * 唯一消费方是 `boardHealth()`（界面横幅要用，M3；本批只开通道）。
+ */
+let loadFailed = false
 
 /**
  * `normalizeCard` 认识的全部键。
@@ -552,6 +563,7 @@ export function ensureLoaded(): void {
   try {
     const text = readFileSync(boardFile(), 'utf8')
     const parsed = JSON.parse(text) as BoardFile
+    loadFailed = false
     if (parsed && Array.isArray(parsed.cards)) {
       for (const raw of parsed.cards) {
         const c = normalizeCard(raw)
@@ -578,11 +590,32 @@ export function ensureLoaded(): void {
     lastSeq = Math.max(fromFile, maxFromCards)
   } catch (e) {
     const err = e as NodeJS.ErrnoException
+    /*
+     * `ENOENT` = 从没跑过真后端（首次运行），是正常状态，**不算失败**。
+     * 其余（JSON 语法错 / 权限 / 磁盘故障）= 真的没读进来，看板此刻显示的是空表，
+     * 而文件本身**没被动过**（上面那条「不覆盖」的原因）。界面需要知道这件事，
+     * 否则用户看到空看板会以为数据丢了、甚至在上面重新建卡，把真文件覆盖掉。
+     */
     if (err?.code !== 'ENOENT') {
+      loadFailed = true
       // 解析失败 / 读失败：留痕但不覆盖文件。用户要能从日志看出「为什么看板是空的」。
       console.warn('[board] board.json 载入失败，按空看板处理（文件未改动）：', err?.message ?? e)
     }
   }
+}
+
+/**
+ * 看板的加载健康态（只读）。`loadFailed === true` 表示 `board.json` 存在但读不进来。
+ *
+ * 为什么单独一个函数而不是让界面读 `cache.size === 0`：空看板与「载入失败」在数据上
+ * 长得一模一样（都是 0 张卡），界面无从区分。这个标记是唯一的判据。
+ *
+ * 注意它**是快照**：`ensureLoaded` 只跑一次，所以 `loadFailed` 在一次进程生命周期内不会变；
+ * 用户在界面上点「重试」时应当重启应用（或另加重新载入入口，那是后续的事）。
+ */
+export function boardHealth(): { loadFailed: boolean } {
+  ensureLoaded()
+  return { loadFailed }
 }
 
 /**
@@ -1808,31 +1841,31 @@ export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult
 }
 
 /**
- * 换列（拖动 / AI 往前推一格 / AI 回退）。
+ * **换列的核心：校验 + 改内存，不写盘、不发广播。**
  *
- * ## 五条黑名单之一：往前只能推一格
+ * 抽出来是为了让 `setColumn`（只换列）与 `setColumnWithNote`（换列 + 写一条退回依据评论）
+ * 共用**同一份**校验。两份校验迟早漂，漂的方向是「有一条路径放行了不该放行的」
+ * ——仓库明写的禁则，所以这里不是「为了少写几行」而拆。
  *
- * `forward = target - current`：
- *  - `forward > 1` → 拒绝（`forbidden`）。往前跳格等于绕过确认门。
- *  - `forward <= 0`（往回 / 原地）→ **不限**，可以跨格（方案 D13）。
- *    理由：往回跨格只是把事交回给人，方向是安全的。
+ * 调用方有两种，各自负责剩下的两件事（追加评论、`persist()`）：
+ *  - `setColumn`：不改评论，直接 `persist()`；
+ *  - `setColumnWithNote`：追加一条 `systemNote: 'rollback'` 的评论，再 `persist()`。
  *
- * 人类调用不受这条限制（人在界面上拖到哪都是他的决定）。
+ * 返回 `{ card }` 表示内存已改好、可以继续；`{ reject }` 表示原样返回给调用方。
+ * **失败时签名为 `BoardWriteResult<BoardCard>`**（与各写入口一致）。
  *
- * 边界：
- *  - 非法列名 → `invalid`。
- *  - 卡不存在 → `not-found`；已结项 → `invalid`。
- *  - 列没变（原地拖）→ 允许，**不刷新 `enteredColumnAt`**（拖回原列不该重置停滞计时）。
+ * 边界全在 `setColumn` 的文档里（非法列名 / 卡不存在 / 已结项 / AI 一格 / AI 禁 cancel）；
+ * 这里只多一条：**内存改动前的所有校验都已完成**，返回 `{card}` 后调用方不必再检查什么。
  */
-export function setColumn(
+function applySetColumn(
   cardId: string,
   column: BoardColumn,
   dragged: boolean,
   caller?: BoardCaller,
   claimFrom?: BoardClaimSource
-): BoardWriteResult<BoardCard> {
+): { card: BoardCard; reject?: undefined } | { card?: undefined; reject: BoardWriteResult<BoardCard> } {
   const g = writableCard(cardId)
-  if (!g.card) return g.reject
+  if (!g.card) return g
   const c = g.card
   /*
    * 校验用**全部列**（四列链 + cancel）：前端点「移到已取消」传的就是 `'cancel'`
@@ -1840,7 +1873,7 @@ export function setColumn(
    * 「不是合法的列名」——那正是真机上最明显的一处失效。
    */
   if (!BOARD_ALL_COLUMNS.includes(column)) {
-    return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(column)}` }
+    return { reject: { ok: false, reason: 'invalid', message: `不是合法的列名：${String(column)}` } }
   }
   const from = columnIndex(c.column)
   const to = columnIndex(column)
@@ -1856,17 +1889,21 @@ export function setColumn(
      */
     if (from < 0 || to < 0) {
       return {
-        ok: false,
-        reason: 'forbidden',
-        message:
-          '「已取消」是人的判断，AI 不能用它。要标注不做，请提一条决策或评论说明理由，由用户本人移到已取消。'
+        reject: {
+          ok: false,
+          reason: 'forbidden',
+          message:
+            '「已取消」是人的判断，AI 不能用它。要标注不做，请提一条决策或评论说明理由，由用户本人移到已取消。'
+        }
       }
     }
     if (to - from > 1) {
       return {
-        ok: false,
-        reason: 'forbidden',
-        message: `AI 往前只能推一格（${c.column} → ${column} 跨了 ${to - from} 格）；往回不限，跨格往前要用户本人拖`
+        reject: {
+          ok: false,
+          reason: 'forbidden',
+          message: `AI 往前只能推一格（${c.column} → ${column} 跨了 ${to - from} 格）；往回不限，跨格往前要用户本人拖`
+        }
       }
     }
   }
@@ -1878,6 +1915,101 @@ export function setColumn(
   c.dragged = dragged === true
   c.updatedAt = now
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '换列')
+  return { card: c }
+}
+
+/**
+ * 换列（拖动 / AI 往前推一格 / AI 回退）。
+ *
+ * ## 五条黑名单之一：往前只能推一格
+ *
+ * `forward = target - current`：
+ *  - `forward > 1` → 拒绝（`forbidden`）。往前跳格等于绕过确认门。
+ *  - `forward <= 0`（往回 / 原地）→ **不限**，可以跨格（方案 D13）。
+ *    理由：往回跨格只是把事交回给人，方向是安全的。
+ *
+ * 人类调用不受这条限制（人在界面上拖到哪都是他的决定）。
+ *
+ * 边界：
+ *  - 非法列名 → `invalid`。
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`。
+ *  - 列没变（原地拖）→ 允许，**不刷新 `enteredColumnAt`**（拖回原列不该重置停滞计时）。
+ *
+ * 校验与内存改动在 `applySetColumn`（与 `setColumnWithNote` 共用），本函数只负责落盘。
+ */
+export function setColumn(
+  cardId: string,
+  column: BoardColumn,
+  dragged: boolean,
+  caller?: BoardCaller,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  const g = applySetColumn(cardId, column, dragged, caller, claimFrom)
+  if (!g.card) return g.reject
+  const c = g.card
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * **换列 + 记一条退回依据**，只落盘一次、只广播一次。
+ *
+ * ## 为什么必须合成一次 `persist()`
+ *
+ * 若拆成「先 `setColumn` 再 `addComment`」：
+ *  - 顺序正：中间落盘 + 广播一次 → 别的窗口先看到「列变了、没有依据」，再看到「依据补上了」。
+ *  - 顺序反：换列被拒（跨格 `forbidden`）时评论已经写进去 → 留下一条「有依据但没退」的孤儿评论。
+ * 两者都是用户能看见的半途状态。合成之后要么全成、要么全不成。
+ *
+ * ## 为什么不能复用 `addComment`
+ *
+ * `addComment` 自己会 `persist()` 一次，而且会 `enqueueBoardComment(c, comment)` 起唤醒队列。
+ * 退回依据是**系统留痕**，不该唤醒会话去处理它（那会让 AI 对着自己的依据再回一轮）。
+ * 所以这里直接构造一条 `systemNote: 'rollback'` 的评论塞进 `c.comments`——
+ * 与 `addComment` 里那段构造评论的代码是同一形状，但**故意不带入队**。
+ * 协议里 `BoardCommentInput.systemNote` 的注释写明「人写评论不传」，正是这个用途。
+ *
+ * ## 边界
+ *
+ * - 全部换列校验走 `applySetColumn`（**不在这里复制**）：非法列名 / 卡不存在 / 已结项 /
+ *   AI 一格 / AI 禁 cancel，任何一条被拒时**评论一个字都不写**。
+ * - `note.body` trim 后为空 → 直接走 `setColumn`（没依据可写，不该凭空塞一条空评论）。
+ * - `note` 的 `authorId` / `authorName` 由调用方给（`runBoardMove` 用 `aiCaller(ctx)`）。
+ */
+export function setColumnWithNote(
+  cardId: string,
+  column: BoardColumn,
+  note: { authorId: string; authorName: string; body: string },
+  caller?: BoardCaller,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  const body = typeof note?.body === 'string' ? note.body.trim() : ''
+  const authorId = typeof note?.authorId === 'string' ? note.authorId.trim() : ''
+  /* 没有依据可写 → 退回普通换列（不要让调用方各判一次「reason 空不空」）。 */
+  if (!body || !authorId) return setColumn(cardId, column, false, caller, claimFrom)
+
+  const g = applySetColumn(cardId, column, false, caller, claimFrom)
+  if (!g.card) return g.reject
+  const c = g.card
+
+  /*
+   * 追加系统留痕评论。写在 `applySetColumn` 之后：换列已被接受，评论不可能白写。
+   *
+   * `systemNote: 'rollback'` 是协议里已有的值域（`BoardComment.systemNote`），
+   * 语义就是「系统写入的退回依据」，因此**不需要新增协议字段**。
+   */
+  c.comments.push({
+    id: randomUUID(),
+    authorId,
+    authorName: typeof note.authorName === 'string' && note.authorName.trim() ? note.authorName.trim() : authorId,
+    createdAt: Date.now(),
+    body,
+    systemNote: 'rollback'
+  })
+  c.updatedAt = Date.now()
+
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
@@ -2750,6 +2882,26 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
       card: c
     }
   }
+  /*
+   * **只能在「实现中」结项**（§5.4）。
+   *
+   * 前端 `isLastColumn()` 只在 building 画结项入口，所以正常点不到别处；这里是后端把关：
+   * 脚本 / 旧版本 / 并发（卡在用户打开结项页期间被人拖回前几列）都能绕过前端。
+   * 允许从任意列结项会让「结项」脱离「这道门已经过了」这个前提，
+   * 变成一张还没开工的卡也能被标记成做完。
+   *
+   * 为什么放在「已结项」判断**之后**：一张已结项的卡（哪怕它在 clarify）重复结项时，
+   * 该说的是「已经结项过、不覆盖原结论」（说得清是哪次），而不是「只能在实现中结项」
+   * （会让用户以为结项没成功、去把列拖到 building 再结一次）。
+   */
+  if (c.column !== 'building') {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `只能在「${BOARD_COLUMN_LABEL.building}」结项（当前在「${BOARD_COLUMN_LABEL[c.column] ?? c.column}」）`,
+      card: c
+    }
+  }
   const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
   // `closedAt` 由主进程铸，不信调用方传的值（脚本可能传未来时间，让归档排序错乱）。
   const now = Date.now()
@@ -3043,6 +3195,11 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle('taskboard:closed', (): BoardCard[] => listClosed())
   ipcMain.handle('taskboard:reopen', (_e, id: string): BoardWriteResult<BoardCard> => reopenCard(id))
   ipcMain.handle('taskboard:get-settings', (): BoardSettings => readBoardSettings())
+  /*
+   * 加载健康态（只读）。界面用它区分「看板是空的」与「board.json 坏了读不进来」
+   * ——两者在数据上都是 0 张卡，只能靠这个标记分开。
+   */
+  ipcMain.handle('taskboard:health', (): { loadFailed: boolean } => boardHealth())
   ipcMain.handle('taskboard:set-settings', (_e, patch: Partial<BoardSettings>): BoardWriteResult<BoardSettings> =>
     writeBoardSettings(patch)
   )
