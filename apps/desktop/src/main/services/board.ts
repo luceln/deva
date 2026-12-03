@@ -8,7 +8,9 @@ import { enqueueBoardComment, notifyBoardClaim, boardCommentQueueState } from '.
 import { getSession } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
 import { readCommitFiles, resolveCommitRef } from './board-commits'
+import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-archive'
 import {
+  BOARD_ALL_COLUMNS,
   BOARD_CLAIMS_MAX,
   BOARD_COLUMN_ORDER,
   BOARD_HUMAN_CALLER,
@@ -29,6 +31,7 @@ import {
   type BoardComment,
   type BoardCommentInput,
   type BoardCommitFile,
+  type BoardCommitComment,
   type BoardCommitRef,
   type BoardDecision,
   type BoardDecisionHit,
@@ -125,8 +128,13 @@ export const BOARD_GUIDE = [
 
 // ── 内存态 ──────────────────────────────────────────────────────────────────
 
-/** 卡表：`id` → 卡。插入顺序不可依赖，展示一律按 `seq` 排。 */
-const cache = new Map<string, BoardCard>()
+/**
+ * 卡表：`id` → 卡。插入顺序不可依赖，展示一律按 `seq` 排。
+ *
+ * 导出给 `board-archive.ts`（回收站 / 归档两块要在这里查与改）。**只在本模块内部 export，
+ * 不进 `shared/` 协议**——这是主进程内部设施，渲染层拿不到也不该拿到。
+ */
+export const cache = new Map<string, BoardCard>()
 
 /** 已发放的最大序号（删卡不复用，见 `nextSeq()`）。 */
 let lastSeq = 0
@@ -215,7 +223,9 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'shelvedAt',
   // 留痕面「验收」/「动态」两个页签的数据（界面早已做好，主进程曾漏接；见 normalizeCard）
   'verifications',
-  'milestones'
+  'milestones',
+  // 回收站（软删）标记；不进白名单的话回收站重启即失效（见协议里 discardedAt 的说明）
+  'discardedAt'
 ]
 
 /** 子卡状态的合法取值（协议 `board-protocol.ts:592` 是内联联合，无导出常量，本地兜一份）。 */
@@ -304,7 +314,14 @@ function normalizeCard(raw: unknown): BoardCard | null {
   }
 
   const kind: BoardKind = BOARD_KINDS.includes(r.kind as BoardKind) ? (r.kind as BoardKind) : 'req'
-  const column: BoardColumn = BOARD_COLUMN_ORDER.includes(r.column as BoardColumn)
+  /*
+   * 列校验用**全部列**（四列链 + cancel），不是 `BOARD_COLUMN_ORDER`。
+   *
+   * 用错成 `BOARD_COLUMN_ORDER` 的后果：已取消的卡读盘时被回落成 `clarify`，
+   * 再 `persist()` 写回 → **用户重启后已取消的卡变回「待澄清」**。这是静默数据错，
+   * 界面上看不出任何异常（两张卡本来就长得一样，只是列不同）。
+   */
+  const column: BoardColumn = BOARD_ALL_COLUMNS.includes(r.column as BoardColumn)
     ? (r.column as BoardColumn)
     : 'clarify'
   const priority = BOARD_PRIORITIES.includes(r.priority as BoardPriority)
@@ -498,6 +515,9 @@ function normalizeCard(raw: unknown): BoardCard | null {
     ...(claims.length ? { claims } : {}),
     ...(r.closeout && typeof r.closeout === 'object' ? { closeout: r.closeout as BoardCloseout } : {}),
     ...(num(r.closedAt) !== undefined ? { closedAt: num(r.closedAt) } : {}),
+    /* 回收站标记。不补默认值：没丢弃就是没有这个键（同 `closedAt` / `projectId`）。
+       漏掉这一行的后果：读盘时被白名单外的重建丢掉 → persist 写回 → 回收站重启即空。 */
+    ...(num(r.discardedAt) !== undefined ? { discardedAt: num(r.discardedAt) } : {}),
     /* 子卡关系（骨架期字段，主进程读写到这一步才接通）。全部可选、不补默认值：
        父卡 / 旧数据没有就是没有，补默认会让 `persist()` 凭空往每张卡上写这些键。 */
     ...(typeof r.parentId === 'string' && r.parentId.trim() ? { parentId: r.parentId.trim() } : {}),
@@ -526,7 +546,7 @@ function normalizeCard(raw: unknown): BoardCard | null {
  *    「现有卡最大 seq」的较大者。取 max 而不是二选一：旧文件某张卡被手改出更大的 seq 时，
  *    不能让它被一个更小的 lastSeq 压住，否则新卡会与它撞号。
  */
-function ensureLoaded(): void {
+export function ensureLoaded(): void {
   if (loaded) return
   loaded = true
   try {
@@ -576,7 +596,7 @@ function ensureLoaded(): void {
  *    界面据此提示「改动未保存到磁盘」，重启后回到上一次成功写入的样子。
  *  - 任何情况下都广播：广播描述的是内存态，与磁盘是否写成无关；不广播会让界面显示旧值。
  */
-function persist(): boolean {
+export function persist(): boolean {
   let ok = true
   try {
     /*
@@ -678,7 +698,7 @@ function sanitizeActor(a: BoardActor | undefined): BoardActor | undefined {
 }
 
 /** 这张卡是否已结项。判据只用 `closedAt`（`closeout` 可能被手改坏）。 */
-function isClosed(c: BoardCard): boolean {
+export function isClosed(c: BoardCard): boolean {
   return typeof c.closedAt === 'number' && c.closedAt > 0
 }
 
@@ -693,21 +713,55 @@ function closedRejection<T>(c: BoardCard): BoardWriteResult<T> {
 }
 
 /**
- * 取一张**可写的**卡：不存在或已结项时直接给出该返回的拒绝结果。
+ * 这张卡是否在回收站里（软删）。判据只看 `discardedAt` 是否有值。
+ *
+ * **与 `isClosed` 互斥且结项优先**（协议里 `discardedAt` 的注释写了理由）：
+ * 两者同时存在（手改文件）时按已结项处理——所以 `writableCard` 先判 `isClosed`，
+ * 再判这个，顺序不能换（换了会给出一句「在回收站里，先恢复」的误导消息，
+ * 而用户真正需要的是「已结项不能再改」）。
+ */
+export function isDiscarded(c: BoardCard): boolean {
+  return typeof c.discardedAt === 'number' && c.discardedAt > 0
+}
+
+/**
+ * 取一张**可写的**卡：不存在 / 已结项 / 在回收站里时直接给出该返回的拒绝结果。
  *
  * 为什么抽出来：几乎每个写入口的头三行都是「取卡 → 没有就 not-found → 结项就拒绝」。
  * 十几处各写一遍的后果不是行数，而是**漏一处**：某个新入口忘了查 `isClosed`，
  * 用户就能改一张已经结项的卡——那种漏洞靠 review 看不出来，靠一个统一入口才守得住。
  *
+ * ## 为什么回收站拦截也放在这里（`allowDiscarded`）
+ *
+ * 回收站的卡不该再被 `setColumn` / `closeout` / `addComment` 打开——它已经「不在看板上」，
+ * 用户看不到它，任何来自看板的写都是对该状态的违背。
+ * 两种做法：各入口单独判（散落十几处，新入口必漏）或集中一处（这里）。
+ * 选后者，并给一个**显式放行**参数：`restoreDiscarded`（把它拿出来）与 M3 的 `purge`
+ * （永久删）本身就要操作回收站里的卡，它们传 `true`。
+ *
+ * 默认 `false` = 拦——新加的写入口什么都不做就自动是安全的，这是刻意的默认方向。
+ *
  * 返回 `{ card }` 表示可以写；返回 `{ reject }` 表示原样返回给调用方。
  */
-function writableCard(
-  cardId: string
+export function writableCard(
+  cardId: string,
+  allowDiscarded = false
 ): { card: BoardCard; reject?: undefined } | { card?: undefined; reject: BoardWriteResult<BoardCard> } {
   ensureLoaded()
   const c = cache.get(cardId)
   if (!c) return { reject: { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}` } }
+  /* 顺序不能换：结项优先（见 `isDiscarded` 的注释）。 */
   if (isClosed(c)) return { reject: closedRejection<BoardCard>(c) }
+  if (!allowDiscarded && isDiscarded(c)) {
+    return {
+      reject: {
+        ok: false,
+        reason: 'invalid',
+        message: `这张卡在回收站里（${new Date(c.discardedAt as number).toLocaleString()} 移入），先恢复再操作`,
+        card: c
+      }
+    }
+  }
   return { card: c }
 }
 
@@ -1082,7 +1136,13 @@ export function listCards(): BoardCard[] {
       refreshClaimNames(c)
       return c
     })
-    .filter((c) => !isClosed(c))
+    /*
+     * 两个过滤都不能少：
+     *  - `!isClosed(c)`：结项 = 从看板移出（不过滤会「关掉了又闪回来」）。
+     *  - `discardedAt` 为空：**回收站的卡也在看板上就白做了**——回收站会变成只读副本，
+     *    用户点「移到回收站」看到卡还在原地，会以为没生效而反复点。
+     */
+    .filter((c) => !isClosed(c) && typeof c.discardedAt !== 'number')
     .sort((a, b) => a.seq - b.seq)
 }
 
@@ -1542,7 +1602,7 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
   const now = Date.now()
   const title = typeof input.title === 'string' ? input.title.trim() : ''
   const kind: BoardKind = BOARD_KINDS.includes(input.kind) ? input.kind : 'req'
-  const column: BoardColumn = BOARD_COLUMN_ORDER.includes(input.column ?? 'clarify')
+  const column: BoardColumn = BOARD_ALL_COLUMNS.includes(input.column ?? 'clarify')
     ? (input.column ?? 'clarify')
     : 'clarify'
   const priority = BOARD_PRIORITIES.includes(input.priority as BoardPriority)
@@ -1622,7 +1682,8 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
   if (typeof input.title === 'string') c.title = input.title.trim() || '（未命名）'
   if (BOARD_KINDS.includes(input.kind as BoardKind)) c.kind = input.kind as BoardKind
   if (input.column !== undefined) {
-    if (!BOARD_COLUMN_ORDER.includes(input.column)) {
+    /* 用全部列：`updateCard` 也是「移到已取消」的一条可能路径（AI 不经过它，但脚本/界面可能）。 */
+    if (!BOARD_ALL_COLUMNS.includes(input.column)) {
       return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(input.column)}` }
     }
     // 走 updateCard 改列也要维护「进列时刻」，否则停滞天数不会归零（见协议里 enteredColumnAt 的说明）。
@@ -1659,14 +1720,55 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
  *  - 已结项的卡 → 允许删（结项后卡还在文件里，用户要能清掉）。
  *  - **删卡不删提交**：提交属于 git 仓库，与卡无关。
  */
+/**
+ * 移入回收站（**软删**）。卡仍在 `board.json` 里，只是带上 `discardedAt`。
+ *
+ * ## 为什么函数名还叫 `deleteCard`
+ *
+ * 渲染层 `boardApi().remove` 一路调到这里，而前端语义就是「移到回收站」——
+ * `BoardPane` 的原话：「移到回收站（**软删除**）。入口在卡面右上角 ⋯ 菜单。… 成功后带一个撤销 toast」。
+ * 改成 `trashCard` 会让 IPC 通道与 preload 都跟着改，而前端不动。**名字保守、行为改对。**
+ *
+ * 早先这里是硬删（`cache.delete(id)`），与前端语义冲突：用户点「移到回收站」，
+ * 卡被真删了，连撤销都无从谈起。
+ *
+ * ## 边界
+ *  - 卡不存在 → `not-found`。
+ *  - **已结项的卡 → `invalid`**（互斥）。结项 =「做完了、留作历史」，回收站 =「这条我不做了」，
+ *    语义互斥，一张卡不能同时是两者。早先允许删结项卡（「用户要能清掉」），
+ *    那个出口现在改由 `reopen` 后再丢、或 M3 的 `purge` 永久删承担。
+ *  - **已在回收站 → `invalid`**（幂等失败，与 `archiveProject` 同口径）。静默成功会让用户
+ *    以为「又丢了一次」刷新了时间戳，而 `discardedAt` 描述的是「什么时候丢的」，不该被改写。
+ *  - **不 `cache.delete`**，也**不动 `seq` / `column`**：恢复时要回原列、号不变。
+ *  - **删卡不删提交**：提交属于 git 仓库，与卡无关。
+ */
 export function deleteCard(id: string, caller?: BoardCaller): BoardWriteResult<null> {
   ensureLoaded()
   const denied = requireHuman<null>(caller, '删卡')
   if (denied) return denied
-  if (!cache.has(id)) return { ok: false, reason: 'not-found', message: `没有这张卡：${id}` }
-  cache.delete(id)
-  // 删卡不动 lastSeq（见 nextSeq 的说明：序号不复用）。
-  if (!persist()) return { ok: false, reason: 'write-failed', message: '内存已删除，但写入 board.json 失败' }
+  const c = cache.get(id)
+  if (!c) return { ok: false, reason: 'not-found', message: `没有这张卡：${id}` }
+  /*
+   * 这里**不用** `writableCard`：它现在会把回收站里的卡也拦掉（默认 `allowDiscarded=false`），
+   * 而「已经在回收站」要给出比「先恢复再操作」更准确的一句话。
+   * 结项判断仍走 `isClosed`，顺序上先判结项（同 `isDiscarded` 的注释）。
+   */
+  if (isClosed(c)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '已结项的卡不能移到回收站（结项即留作历史；要先退回看板请用「重新打开」）'
+    }
+  }
+  if (isDiscarded(c)) {
+    return { ok: false, reason: 'invalid', message: '这张卡已经在回收站里' }
+  }
+  const now = Date.now()
+  c.discardedAt = now
+  c.updatedAt = now
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已移入回收站，但写入 board.json 失败' }
+  }
   return { ok: true, card: null }
 }
 
@@ -1732,16 +1834,40 @@ export function setColumn(
   const g = writableCard(cardId)
   if (!g.card) return g.reject
   const c = g.card
-  if (!BOARD_COLUMN_ORDER.includes(column)) {
+  /*
+   * 校验用**全部列**（四列链 + cancel）：前端点「移到已取消」传的就是 `'cancel'`
+   * （`BoardPane` 的 `moveCardToCancel`），用 `BOARD_COLUMN_ORDER` 会把它拒成
+   * 「不是合法的列名」——那正是真机上最明显的一处失效。
+   */
+  if (!BOARD_ALL_COLUMNS.includes(column)) {
     return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(column)}` }
   }
   const from = columnIndex(c.column)
   const to = columnIndex(column)
-  if (!isHuman(caller) && from >= 0 && to - from > 1) {
-    return {
-      ok: false,
-      reason: 'forbidden',
-      message: `AI 往前只能推一格（${c.column} → ${column} 跨了 ${to - from} 格）；往回不限，跨格往前要用户本人拖`
+  if (!isHuman(caller)) {
+    /*
+     * AI 不能用「已取消」。`columnIndex('cancel') === -1`（它只查四列链），
+     * 所以 `from < 0 || to < 0` 就已经把它排除了；但**必须显式拒绝并说明**——
+     * 否则代码会落到下面的「跨了 N 格」分支（`from === -1` 时 `to - from > 1` 恒真），
+     * 给 AI 一句「跨了 5 格」的误导消息，它会以为「少推几格就行」而反复尝试。
+     *
+     * 语义理由：「不做」是人的判断，不是模型推断的结果。AI 要标注不做，
+     * 应该提一条决策或评论说明理由，由人来点那个按钮。
+     */
+    if (from < 0 || to < 0) {
+      return {
+        ok: false,
+        reason: 'forbidden',
+        message:
+          '「已取消」是人的判断，AI 不能用它。要标注不做，请提一条决策或评论说明理由，由用户本人移到已取消。'
+      }
+    }
+    if (to - from > 1) {
+      return {
+        ok: false,
+        reason: 'forbidden',
+        message: `AI 往前只能推一格（${c.column} → ${column} 跨了 ${to - from} 格）；往回不限，跨格往前要用户本人拖`
+      }
     }
   }
   const now = Date.now()
@@ -1802,7 +1928,7 @@ export function restoreColumn(
   const g = writableCard(cardId)
   if (!g.card) return g.reject
   const c = g.card
-  if (!snapshot || !BOARD_COLUMN_ORDER.includes(snapshot.column)) {
+  if (!snapshot || !BOARD_ALL_COLUMNS.includes(snapshot.column)) {
     return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(snapshot && snapshot.column)}` }
   }
   if (expectColumn !== undefined && c.column !== expectColumn) {
@@ -2490,10 +2616,26 @@ export function removeCommit(cardId: string, sha: string): BoardWriteResult<Boar
 /**
  * 给某次提交加一条评论（CR 式短评，不套卡评论那套三段校验）。
  *
+ * ## `parentId`：二级回复（对齐卡评论 `addComment` 的三层规则）
+ *
+ * 1. `parentId` 必须指向**同一次提交下确实存在**的评论 → 否则 `invalid`（协议原话「否则会出现回复挂空」）。
+ *    注意「同一提交」这个限定：卡上别的提交的评论 id 传进来也拒——回复挂到另一个提交的
+ *    讨论串下，读的人永远找不到上下文。
+ * 2. **最多两级**：指向一条二级评论时自动挂到它的一级父，**不报错**（同 `addComment` 规则 2）；
+ *    二级回复不承载 `resolved`。
+ * 3. 回复一条 `resolved` 的一级评论 → 把它 `resolved` 改回 `false`（同 `addComment` 规则 3）——
+ *    「回复即重开」，否则回复落在一条已关闭的讨论串里，界面不展开就看不见。
+ *
  * 边界：卡 / 提交不存在 → `not-found`；`body` 为空 → `invalid`（提交评论没有
- * 「占位」的用法，空评论只会让人以为界面坏了）；已结项 → `invalid`。
+ * 「占位」的用法，空评论只会让人以为界面坏了）；已结项 → `invalid`；在回收站 → `invalid`。
  */
-export function addCommitComment(cardId: string, sha: string, body: string, author: string): BoardWriteResult<BoardCard> {
+export function addCommitComment(
+  cardId: string,
+  sha: string,
+  body: string,
+  author: string,
+  parentId?: string
+): BoardWriteResult<BoardCard> {
   const g = writableCard(cardId)
   if (!g.card) return g.reject
   const c = g.card
@@ -2502,8 +2644,60 @@ export function addCommitComment(cardId: string, sha: string, body: string, auth
   const list = c.commits ?? []
   const target = list.find((x) => x.sha === sha)
   if (!target) return { ok: false, reason: 'not-found', message: `这张卡上没有关联这个提交：${sha}` }
+
+  /*
+   * 解析回复目标（规则 1 + 2）。只上挂一层：二级的父一定是一级（规则 2 保证了不变量），
+   * 所以不需要循环。**搜索范围限定在 `target.comments` 里**，不是卡上的全部评论。
+   */
+  const rawParent = typeof parentId === 'string' ? parentId.trim() : ''
+  let replyTo: string | undefined
+  let parentComment: BoardCommitComment | undefined
+  if (rawParent) {
+    const siblings = target.comments ?? []
+    const found = siblings.find((x) => x.id === rawParent)
+    if (!found) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `回复的目标评论不存在（id: ${rawParent}）；它必须是这次提交下的评论`
+      }
+    }
+    if (found.parentId) {
+      /* 目标是二级 → 挂到它的一级父上（规则 2，不报错）。 */
+      replyTo = found.parentId
+      parentComment = siblings.find((x) => x.id === found.parentId)
+      /*
+       * 父找不到是数据损坏（目标有 parentId 但那条不存在，手改文件才会出现）。
+       * 处理与 `addComment` 一致：不拒绝、不降级成一级，挂到 found 自身，并留痕。
+       */
+      if (!parentComment) {
+        replyTo = found.id
+        parentComment = found
+        console.warn(
+          `[board] 数据损坏：卡 ${c.id} 提交 ${sha} 的评论 ${found.id} 的 parentId 指向不存在的评论 ${found.parentId}；` +
+            `本次回复已挂到该评论自身（不拒绝、不降级为一级）`
+        )
+      }
+    } else {
+      replyTo = found.id
+      parentComment = found
+    }
+  }
+
   const now = Date.now()
-  target.comments = [...(target.comments ?? []), { id: randomUUID(), author: author || '本机用户', body: text, createdAt: now }]
+  const comment: BoardCommitComment = {
+    id: randomUUID(),
+    author: author || '本机用户',
+    body: text,
+    createdAt: now,
+    /* 二级回复不承载 `resolved`（协议「二级回复不承载 resolved」）。 */
+    ...(replyTo ? { parentId: replyTo } : {})
+  }
+  target.comments = [...(target.comments ?? []), comment]
+
+  /* 规则 3：回复已解决的一级评论 → 重开它。`parentComment` 一定是一级（上挂之后）。 */
+  if (parentComment && parentComment.resolved === true) parentComment.resolved = false
+
   c.updatedAt = now
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
@@ -2568,6 +2762,14 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
   }
   c.closedAt = now
   c.updatedAt = now
+  /*
+   * ⚠️ **这里绝不能改 `c.column`**。
+   *
+   * `reopenCard`（`board-archive.ts`）靠「`column` 现值就是结项时那一列」让卡回到原列，
+   * 协议里因此**故意没有** `closedFromColumn` 字段。一旦在结项时顺手挪列（哪怕是「结项后
+   * 自动归到某列」这种看起来无害的规则），重开就会把卡送到一个它从没待过的列，
+   * 而用户看不出原因。真要那么做，必须先在协议里加 `closedFromColumn`。
+   */
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已结项，但写入 board.json 失败', card: c }
   }
@@ -2813,15 +3015,33 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle('taskboard:remove-commit', (_e, cardId: string, sha: string): BoardWriteResult<BoardCard> =>
     removeCommit(cardId, sha)
   )
+  /*
+   * 提交评论：**第 4 个参数是可选的 `parentId`**（二级回复）。
+   * 三个参数的既有调用点不受影响（渲染层的一级评论就是这么调的）。
+   *
+   * 为什么不新增一条 `addCommitReply` 通道：前端 `commitReplyChannel()` 要的是
+   * 「回复某人」这个能力，而回复与评论在本函数里是同一段逻辑（`parentId` 走不走区别而已）。
+   * 两条通道会变成两个 handler、两处权限与校验，将来必然分叉。
+   */
   ipcMain.handle(
     'taskboard:add-commit-comment',
-    (_e, cardId: string, sha: string, body: string): BoardWriteResult<BoardCard> =>
-      addCommitComment(cardId, sha, body, BOARD_HUMAN_CALLER.name)
+    (_e, cardId: string, sha: string, body: string, parentId?: string): BoardWriteResult<BoardCard> =>
+      addCommitComment(cardId, sha, body, BOARD_HUMAN_CALLER.name, parentId)
   )
   ipcMain.handle(
     'taskboard:closeout',
     (_e, cardId: string, values: BoardCloseoutValues): BoardWriteResult<BoardCard> => closeoutCard(cardId, values)
   )
+  /*
+   * 回收站与归档四条。实现都在 `board-archive.ts`（`board.ts` 已超 800 行硬线，
+   * 这一整块搬了出去）；这里只做通道注册。
+   *
+   * 全部只读或走 `persist()`，没有绕过原子写的地方。
+   */
+  ipcMain.handle('taskboard:trash', (): BoardCard[] => listTrash())
+  ipcMain.handle('taskboard:restore-discarded', (_e, id: string): BoardWriteResult<BoardCard> => restoreDiscarded(id))
+  ipcMain.handle('taskboard:closed', (): BoardCard[] => listClosed())
+  ipcMain.handle('taskboard:reopen', (_e, id: string): BoardWriteResult<BoardCard> => reopenCard(id))
   ipcMain.handle('taskboard:get-settings', (): BoardSettings => readBoardSettings())
   ipcMain.handle('taskboard:set-settings', (_e, patch: Partial<BoardSettings>): BoardWriteResult<BoardSettings> =>
     writeBoardSettings(patch)

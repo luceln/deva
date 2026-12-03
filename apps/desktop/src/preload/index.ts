@@ -1347,11 +1347,38 @@ const api = {
       ipcRenderer.invoke('taskboard:add-commit', cardId, commit),
     removeCommit: (cardId: string, sha: string): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:remove-commit', cardId, sha),
-    addCommitComment: (cardId: string, sha: string, body: string): Promise<BoardWriteResult<BoardCard>> =>
-      ipcRenderer.invoke('taskboard:add-commit-comment', cardId, sha, body),
+    /**
+     * 写一条提交评论。第 4 个参数 `parentId` 非空即**二级回复**：
+     * 指向同一次提交下的某条评论（指向二级时主进程自动挂到它的一级父，最多两级）；
+     * 回复一条已解决的一级评论会把它重开。
+     *
+     * 一级评论照旧传三个参数即可（`parentId` 省略）。
+     */
+    addCommitComment: (
+      cardId: string,
+      sha: string,
+      body: string,
+      parentId?: string
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:add-commit-comment', cardId, sha, body, parentId),
     /** 结项：写 4 项 + closedAt（时刻由主进程铸），此后这张卡从列表与广播里消失。 */
     closeout: (cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:closeout', cardId, values),
+    /*
+     * ── 回收站（软删）与归档 ──
+     *
+     * `remove` 的语义是**移到回收站**（不是真删）：主进程写 `discardedAt`，卡仍在 board.json 里。
+     * 上面那几条是「能取回来」的另一半。
+     */
+    /** 回收站列表（有 `discardedAt` 且未结项，30 天内）。 */
+    listTrash: (): Promise<BoardCard[]> => ipcRenderer.invoke('taskboard:trash'),
+    /** 从回收站恢复：清 `discardedAt`，回原列、`seq` 不变。不在回收站 → `invalid`。 */
+    restoreDiscarded: (id: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:restore-discarded', id),
+    /** 已结项列表（有 `closedAt`），按结项时间降序。 */
+    listClosed: (): Promise<BoardCard[]> => ipcRenderer.invoke('taskboard:closed'),
+    /** 重新打开已结项的卡：清 `closedAt` / `closeout`，回原列、`seq` 不变。 */
+    reopen: (id: string): Promise<BoardWriteResult<BoardCard>> => ipcRenderer.invoke('taskboard:reopen', id),
     /** 保存卡详情那组字段（描述 / 优先级 / 标签）。`commits` 等界面自造字段被主进程忽略。 */
     saveDetail: (cardId: string, patch: BoardCardDetailPatch): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:save-detail', cardId, patch),
@@ -1374,7 +1401,8 @@ const api = {
     /*
      * ── 项目（多项目）──
      *
-     * 项目是**互斥单值归属**（不是标签）：一张卡只属于一个项目，`seq` 也按项目独立。
+     * 项目是**互斥单值归属**（不是标签）：一张卡只属于一个项目。
+     * **`seq` 不按项目独立**（全局唯一，迁卡不重新编号）。
      * 删项目必须显式指定处置方式（`mode: 'archive' | 'move'`），没有「连带删卡」这个选项——
      * 见 `shared/board-protocol.ts` 的 `BoardProjectDeleteMode`。
      */
