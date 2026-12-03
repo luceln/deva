@@ -37,6 +37,9 @@ import {
   listCards,
   listDecisionsByScope,
   listProjects,
+  runVerification,
+  setChildShelved,
+  setChildState,
   setColumn,
   setColumnWithNote,
   setCommentResolved,
@@ -660,6 +663,65 @@ const fullToolSpecs: ToolSpec[] = [
     }
   },
   {
+    name: 'board_verify',
+    description:
+      '把一次验收运行记到卡上（留痕面「验收」页签的数据源）。**验收结论只能由你写，界面只读**——' +
+      '用户发现问题会在评论里说，不会去勾「通过」。\n\n' +
+      '**按用例维度记，不是按运行堆**：同 `title` 视为同一条用例的**重跑**——旧的结论自动进 `history`，' +
+      '新的接替「最新结果」。所以同一个用例跑三次只会有一条条目，顶部汇总不会把 pass 数成 3。' +
+      '新用例换个 `title` 即可，写成「验的是什么」，如「重复提交同一 sha 只留一条」。\n\n' +
+      '**如实写**：跑过就是 pass，没跑就 pending，跑失败了写 fail（`evidence` 里放真实输出）。' +
+      '这条记录是给用户看的账，谎报不会让代码变对，只会让人以为验过了。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        title: {
+          type: 'string',
+          description: '这条用例在验什么（一句话）。**同名 = 同一条用例的重跑**，旧的进 history。'
+        },
+        category: {
+          type: 'string',
+          enum: ['positive', 'negative', 'regression'],
+          description: '用例类别：positive=正例 / negative=反例 / regression=回归。界面按此固定分组。'
+        },
+        result: {
+          type: 'string',
+          enum: ['pass', 'fail', 'pending'],
+          description: '这次运行的结果：pass / fail / pending。**没跑就别写 pass**。'
+        },
+        command: { type: 'string', description: '跑的什么命令（可选，界面等宽展示）。' },
+        evidence: {
+          type: 'string',
+          description: '证据：一段输出文本或用例链接（可选）。文本原样显示，URL 自动成链。'
+        }
+      },
+      required: ['cardId', 'title', 'category', 'result']
+    }
+  },
+  {
+    name: 'board_child_state',
+    description:
+      '改一张**子卡**的状态或搁置标记。子卡是拆出来的工作项（`parentId` 非空），不占看板列，' +
+      '进度只由 `childState` 表达（pending / doing / done / dropped）。\n\n' +
+      '`shelved` 是「这个先不做」：**搁置不动状态**，解冻后回到原来的状态（界面显示「已搁置（原：已完成）」）。' +
+      '所以「先不做」用 `shelved: true`，「不做了」用 `state: "dropped"`——两件事。\n\n' +
+      '**已搁置时改状态会被拒**，要先 `shelved: false`。不是子卡的父卡调用会被拒。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '子卡的 id。' },
+        state: {
+          type: 'string',
+          enum: ['pending', 'doing', 'done', 'dropped'],
+          description: '子卡状态。与 `shelved` 二选一（或都不传则什么都不改）。'
+        },
+        shelved: { type: 'boolean', description: 'true=搁置，false=解冻。与 `state` 二选一。' }
+      },
+      required: ['cardId']
+    }
+  },
+  {
     name: 'board_create',
     description:
       '建一张**草稿卡**（`draft: true`，界面上半透明，要用户点确认才成真卡）。用于把群里聊出来的需求 / bug 落地。' +
@@ -700,12 +762,12 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   },
   create_mcp: { brief: '把一个 MCP 服务接入 Deva：写入配置并启用。仅在用户明确想接入某个 MCP 服务时使用。' },
 
-  /* ── 看板（11 个）──
+  /* ── 看板（13 个）──
    * 与 browser 同一套做法：工具表里只放一句话 + 参数骨架，完整定义与 `BOARD_GUIDE` 由 tool_search
    * 在第一次调用前给出（没查就调用会被拦下并附上用法）。理由见 `board.ts` 的 `BOARD_BRIEF` 注释：
-   * 11 个工具全量展开约 7.2k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
+   * 13 个工具全量展开约 8k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
    *
-   * 为什么 11 个都 defer 而不用「只对长描述的几个 defer」：`tool_search` 一次可查多个，
+   * 为什么全都 defer 而不用「只对长描述的几个 defer」：`tool_search` 一次可查多个，
    * 模型看到任何一个 board_* 上没写完整用法就会先查一次，查一次就拿到全部——留一半常驻会让
    * 「哪些查过、哪些没查」变成记不清的状态，且常驻那几个仍撑大工具表。 */
   board_list: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
@@ -718,6 +780,8 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   board_link_commit: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_move: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_propose_decision: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_verify: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_child_state: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
 }
 
@@ -2574,6 +2638,153 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
   }
 }
 
+/**
+ * `board_verify`：记一次验收运行。
+ *
+ * 参数校验的**唯一来源是服务层的 `runVerification`**（`title` / `category` / `result`
+ * 的枚举与空值判断都在那里）。工具层只做两件它做不了的事：
+ *  ① 把 `category` / `result` 的**类型收窄**（服务层接的是字面量联合类型）；
+ *  ② 把拒绝原因转成人能执行的下一步（模型看到「被拒」才知道该改什么）。
+ *
+ * 为什么不在工具层再判一遍枚举：两份规则迟早有一份先改，改漏的那份就是漏洞。
+ */
+const VERIFY_PARAMS = ['cardId', 'title', 'category', 'result', 'command', 'evidence'] as const
+
+async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, VERIFY_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${VERIFY_PARAMS.join(' / ')}。`
+    : ''
+
+  /*
+   * 枚举值传错时**在工具层先给一句带选项的话**：服务层也会拒（它必须自己守，不能依赖调用方），
+   * 但它的报错是「收到 xxx」这种开发者口吻，模型据此改名重试时容易再猜错一次。
+   */
+  const category = a.category
+  if (category !== 'positive' && category !== 'negative' && category !== 'regression') {
+    return {
+      content: `category 只能是 positive / negative / regression 之一，收到：${String(category)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  const result = a.result
+  if (result !== 'pass' && result !== 'fail' && result !== 'pending') {
+    return {
+      content: `result 只能是 pass / fail / pending 之一，收到：${String(result)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const r = runVerification(
+    cardId,
+    {
+      title: typeof a.title === 'string' ? a.title : '',
+      category,
+      result,
+      ...(typeof a.command === 'string' ? { command: a.command } : {}),
+      ...(typeof a.evidence === 'string' ? { evidence: a.evidence } : {})
+    },
+    claimOf(ctx)
+  )
+  if (!r.ok) return boardFailure(r)
+
+  /*
+   * 回执要说清「这是新用例还是重跑」：两者的后果不同（重跑会动 `history` 与顶部汇总），
+   * 模型若没意识到自己覆盖了上一轮结论，会以为「又多记了一条」。
+   */
+  const all = r.card.verifications ?? []
+  const wanted = typeof a.title === 'string' ? a.title.trim() : ''
+  const mine = all.find((v) => v.title === wanted)
+  const runs = mine ? (mine.history?.length ?? 0) + 1 : 1
+  return {
+    content:
+      `已记验收「${typeof a.title === 'string' ? a.title.trim() : ''}」（${result}，${category}）到 #${r.card.seq}。` +
+      `这张卡现在共 ${all.length} 条用例；这一条是第 ${runs} 次运行` +
+      `${runs > 1 ? '（上一次的结论已移入历史，界面默认折叠）' : ''}。${extraNote}`,
+    summary: '已记验收'
+  }
+}
+
+/**
+ * `board_child_state`：改子卡状态 / 搁置。
+ *
+ * `state` 与 `shelved` **同时给 → 拒绝**，不猜优先级：两个字段表达的是两件事
+ * （一个是「做到哪」，一个是「先不做」），同时给意味着模型没想清要哪个。
+ * 静默挑一个更危险——它会让模型以为两个都改了。
+ */
+const CHILD_PARAMS = ['cardId', 'state', 'shelved'] as const
+
+async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, CHILD_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${CHILD_PARAMS.join(' / ')}。`
+    : ''
+
+  const hasState = a.state !== undefined
+  const hasShelved = a.shelved !== undefined
+  if (!hasState && !hasShelved) {
+    return {
+      content: `要给 state（pending / doing / done / dropped）或 shelved（true / false）之一。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  if (hasState && hasShelved) {
+    return {
+      content:
+        'state 与 shelved 只能给一个：state 是「做到哪」（做完了 / 不做了），shelved 是「先不做」。' +
+        `两者是不同的判断，请分开调。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  if (hasShelved) {
+    if (typeof a.shelved !== 'boolean') {
+      return { content: `shelved 必须是 true 或 false，收到：${String(a.shelved)}。${extraNote}`, summary: '参数无效', isError: true }
+    }
+    const r = setChildShelved(cardId, a.shelved, claimOf(ctx))
+    if (!r.ok) return boardFailure(r)
+    return {
+      content:
+        `子卡 #${r.card.seq} 已${a.shelved ? '搁置' : '解冻'}` +
+        `${a.shelved ? '（状态保持不变，解冻后回到原状态）' : ''}。${extraNote}`,
+      summary: a.shelved ? '已搁置子卡' : '已解冻子卡'
+    }
+  }
+
+  const state = a.state
+  if (state !== 'pending' && state !== 'doing' && state !== 'done' && state !== 'dropped') {
+    return {
+      content: `state 只能是 pending / doing / done / dropped 之一，收到：${String(state)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  const r = setChildState(cardId, state, claimOf(ctx))
+  if (!r.ok) {
+    if (r.reason === 'invalid') {
+      return {
+        content:
+          `${r.message ?? ''}\n\n如果这张子卡是「先不做」，用 shelved: true；` +
+          `要改状态得先 shelved: false 解冻。${extraNote}`,
+        summary: '不能改这张子卡的状态',
+        isError: true
+      }
+    }
+    return boardFailure(r)
+  }
+  return { content: `子卡 #${r.card.seq} 的状态已改为 ${state}。${extraNote}`, summary: '已改子卡状态' }
+}
+
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
   browser: (a, ctx) => runBrowserTool(a, ctx),
   read_file: async (a, ctx) => {
@@ -3159,6 +3370,8 @@ memory_read: memoryReadTool,
   board_link_commit: async (a, ctx) => runBoardLinkCommit(a, ctx),
   board_move: async (a, ctx) => runBoardMove(a, ctx),
   board_propose_decision: async (a, ctx) => runBoardProposeDecision(a, ctx),
+  board_verify: async (a, ctx) => runBoardVerify(a, ctx),
+  board_child_state: async (a, ctx) => runBoardChildState(a, ctx),
   board_create: async (a, ctx) => runBoardCreate(a, ctx)
 }
 
