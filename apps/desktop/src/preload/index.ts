@@ -51,11 +51,14 @@ import type {
   BoardCommitRef,
   BoardDecision,
   BoardDecisionInput,
+  BoardListQuery,
+  BoardListResult,
   BoardProject,
   BoardProjectCreate,
   BoardProjectDeleteMode,
   BoardProjectUpdate,
   BoardQueueState,
+  BoardRollbackSuggestion,
   BoardSettings,
   BoardWriteResult
 } from '../shared/board-protocol'
@@ -1258,6 +1261,17 @@ const api = {
   board: {
     /** 全部未结项的卡（按 seq 升序）。已结项的不在列表里。 */
     list: (): Promise<BoardCard[]> => ipcRenderer.invoke('taskboard:list'),
+    /**
+     * 分页版列表：带过滤 + 服务端上限截断，返回 `{ cards, truncated }`。
+     *
+     * 与 `list()` **分开**而非给 `list` 加可选参数，是为了不破坏既有签名与
+     * `DevaApi['board']` 类型（渲染层现有多处 `list(): Promise<BoardCard[]>` 的调用不变）。
+     * 分页是新能力，用新方法，语义各管一摊：`list` = 全量，`listPaged` = 一页。
+     *
+     * **广播仍是全量**（走 `onChanged`，与这里无关）：分页只影响这一次拉取。
+     */
+    listPaged: (q?: BoardListQuery): Promise<BoardListResult> =>
+      ipcRenderer.invoke('taskboard:list', q ?? {}),
     /** 单张卡（含已结项）。 */
     get: (id: string): Promise<BoardCard | null> => ipcRenderer.invoke('taskboard:get', id),
     create: (input: BoardCardCreate): Promise<BoardWriteResult<BoardCard>> =>
@@ -1396,6 +1410,14 @@ const api = {
     listClosed: (): Promise<BoardCard[]> => ipcRenderer.invoke('taskboard:closed'),
     /** 重新打开已结项的卡：清 `closedAt` / `closeout`，回原列、`seq` 不变。 */
     reopen: (id: string): Promise<BoardWriteResult<BoardCard>> => ipcRenderer.invoke('taskboard:reopen', id),
+    /**
+     * **永久删除**一张卡（真从 board.json 移除，不可恢复）。
+     *
+     * 与 `remove`（软删、可恢复）分开：`remove` 是「移到回收站」，这条是「彻底删掉」。
+     * 只有人能删；只对**回收站里**或**已结项**的卡放行，正常在看板上的卡会被拒（`invalid`，
+     * 先移到回收站）——不给 purge 留一条「误删在看的卡就永久没了」的路。
+     */
+    purgeCard: (id: string): Promise<BoardWriteResult<null>> => ipcRenderer.invoke('taskboard:purge-card', id),
     /** 保存卡详情那组字段（描述 / 优先级 / 标签）。`commits` 等界面自造字段被主进程忽略。 */
     saveDetail: (cardId: string, patch: BoardCardDetailPatch): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:save-detail', cardId, patch),
@@ -1411,11 +1433,11 @@ const api = {
     /** 看板设置（缺文件时主进程返回默认值）。 */
     getSettings: (): Promise<BoardSettings> => ipcRenderer.invoke('taskboard:get-settings'),
     /**
-     * 加载健康态（只读）。`loadFailed: true` = `board.json` 存在但读不进来
-     * （JSON 坏 / 权限 / 磁盘故障），看板此刻显示的空是假象、文件本身没被动过。
-     * 首次运行（没有那个文件）不算失败。
+     * 回退建议（只读）：这张卡的决策失效后建议退回哪一列 + 触发建议的决策。
+     * 不改卡、不写盘。`column: null` = 无建议（细节级不回退，或没有失效决策）。
      */
-    health: (): Promise<{ loadFailed: boolean }> => ipcRenderer.invoke('taskboard:health'),
+    rollbackSuggestion: (cardId: string): Promise<BoardRollbackSuggestion> =>
+      ipcRenderer.invoke('taskboard:rollback-suggestion', cardId),
     /**
      * 队列状态快照：哪些会话、哪张卡、几条待处理、合并窗口何时到期。
      * 界面 5 秒轮询一次即可（判「卡住」的粒度是 30 秒窗口）。

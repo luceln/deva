@@ -1,5 +1,5 @@
 import { BrowserWindow, ipcMain } from 'electron'
-import { readFileSync } from 'fs'
+import { readFileSync, renameSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { getDevaHome } from './config'
@@ -8,12 +8,13 @@ import { enqueueBoardComment, notifyBoardClaim, boardCommentQueueState } from '.
 import { getSession } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
 import { readCommitFiles, resolveCommitRef } from './board-commits'
-import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-archive'
+import { listClosed, listTrash, purgeCard, reopenCard, restoreDiscarded } from './board-archive'
 import {
   BOARD_ALL_COLUMNS,
   BOARD_CLAIMS_MAX,
   BOARD_COLUMN_LABEL,
   BOARD_COLUMN_ORDER,
+  BOARD_COMMENT_KINDS,
   BOARD_HUMAN_CALLER,
   BOARD_KINDS,
   BOARD_PRIORITIES,
@@ -40,6 +41,8 @@ import {
   type BoardDecisionStatusInput,
   type BoardFile,
   type BoardKind,
+  type BoardListQuery,
+  type BoardListResult,
   type BoardMilestone,
   type BoardPriority,
   type BoardProject,
@@ -47,6 +50,7 @@ import {
   type BoardProjectDeleteMode,
   type BoardProjectUpdate,
   type BoardQueueState,
+  type BoardRollbackSuggestion,
   type BoardSettings,
   type BoardVerification,
   type BoardVerificationRun,
@@ -169,7 +173,9 @@ let loaded = false
  * 与 `loaded` 分开是有理由的：`loaded` 表示「尝试过了」，`loadFailed` 表示「尝试的结果是坏的」。
  * 首次运行（`ENOENT`）是 `loaded = true` + `loadFailed = false`——那是正常空看板。
  *
- * 唯一消费方是 `boardHealth()`（界面横幅要用，M3；本批只开通道）。
+ * 消费方只有 `persist()` 的写盘守卫（`loadFailed` 为 true 时拒绝全量覆盖，防止把坏文件
+ * 覆盖成「只有新卡」）。文件损坏时原文件已由 `quarantineCorruptBoard` 改名保留成
+ * `.corrupt-<时间戳>`，所以这个标记**不对外暴露**（没有 health / reload 通道）。
  */
 let loadFailed = false
 
@@ -505,15 +511,25 @@ function normalizeCard(raw: unknown): BoardCard | null {
     comments: Array.isArray(r.comments)
       ? (r.comments.filter((c): c is BoardComment => !!c && typeof c === 'object' && typeof (c as BoardComment).id === 'string'))
           /*
+           * 逐条归一两件事：`queuedAt` 与 `kind`。
+           *
            * `queuedAt` 归一：**只有数字才算「已投递」**。
            * 手改文件写成 `"abc"` / `true` / `{}` 时，原样带着会让补发逻辑判定「这条已投过」
            * 从而永远不再投递——那是静默丢失，比丢弃这个坏值严重得多。
+           *
+           * `kind` 归一：**只放行合法枚举值**（`note`/`report`/`event`），非法 / 缺省一律丢弃，
+           * 由读取方按「缺省 = `note`」解释（协议 `BoardComment.kind` 的口径）。手改文件塞进
+           * `kind: 'xxx'` 时不带进内存，否则渲染层按未知类别分支可能什么都不画。
            */
           .map((c): BoardComment => {
-            if (c.queuedAt === undefined) return c
-            return typeof c.queuedAt === 'number' && Number.isFinite(c.queuedAt)
-              ? c
-              : (({ queuedAt: _drop, ...rest }) => rest as BoardComment)(c)
+            let out: BoardComment = c
+            if (c.queuedAt !== undefined && !(typeof c.queuedAt === 'number' && Number.isFinite(c.queuedAt))) {
+              out = (({ queuedAt: _drop, ...rest }) => rest as BoardComment)(out)
+            }
+            if (out.kind !== undefined && !BOARD_COMMENT_KINDS.includes(out.kind)) {
+              out = (({ kind: _drop, ...rest }) => rest as BoardComment)(out)
+            }
+            return out
           })
       : [],
     decisions,
@@ -547,12 +563,13 @@ function normalizeCard(raw: unknown): BoardCard | null {
 /**
  * 懒载入 `board.json`。
  *
+ * 分两阶段，**只有「文件级」失败**（读不出 / 解析不了 / 结构异常）才当损坏处理。
+ *
  * 边界（如果我错了，怎么看得出来）：
- *  - **文件不存在**（从没跑过真后端）→ 空表，不报错。`listCards()` 返回 `[]`。
- *  - **文件是非法 JSON** → 空表 + `console.warn`。**不覆盖文件**：那可能是用户手改到一半，
- *    或者磁盘故障的现场，覆盖等于销毁证据。用户在界面上看到空看板，重启后仍是空——
- *    这时应该去备份里找 `board.json`，而不是让它被自动写掉。
- *  - **`cards` 不是数组** → 空表。
+ *  - **文件不存在**（从没跑过真后端）→ 空表，不报错。`listCards()` 返回 `[]`。正常空看板。
+ *  - **文件是非法 JSON** → 备份成 `.corrupt-<时间戳>`（见 `quarantineCorruptBoard`）+ 空表 +
+ *    `console.warn` + `loadFailed = true`（拦住 `persist` 全量覆盖）。
+ *  - **`cards` 存在但不是数组** → 与解析失败同等待遇（曾经是静默当空看板，见下）。
  *  - **`lastSeq` 比现有卡的最大 seq 小**（旧文件没有这个字段）→ 取「文件里的值」与
  *    「现有卡最大 seq」的较大者。取 max 而不是二选一：旧文件某张卡被手改出更大的 seq 时，
  *    不能让它被一个更小的 lastSeq 压住，否则新卡会与它撞号。
@@ -560,20 +577,43 @@ function normalizeCard(raw: unknown): BoardCard | null {
 export function ensureLoaded(): void {
   if (loaded) return
   loaded = true
+
+  /*
+   * 阶段一：读 + 解析 + 结构校验。这三类失败属于「文件坏了」，交给 `quarantineCorruptBoard`
+   * 做「备份 + 置 loadFailed」。分开写而不是一个大 try：**一张卡归一异常不该把整个文件判坏**
+   * （否则 `normalizeCard` 万一抛错，就会连累整个文件被挪走）。
+   */
+  let parsed: BoardFile
   try {
     const text = readFileSync(boardFile(), 'utf8')
-    const parsed = JSON.parse(text) as BoardFile
-    loadFailed = false
-    if (parsed && Array.isArray(parsed.cards)) {
-      for (const raw of parsed.cards) {
-        const c = normalizeCard(raw)
-        if (c) cache.set(c.id, c)
-      }
+    parsed = JSON.parse(text) as BoardFile
+    /*
+     * 结构校验：`cards` 存在但不是数组 = 结构异常，与「解析失败」同等对待。
+     *
+     * 这里曾经是 `if (parsed && Array.isArray(parsed.cards))` —— 不是数组就静默当空看板：
+     * **连一条 warn 都没有，`loadFailed` 也不置**，于是 `persist()` 守卫不拦，用户建一张卡
+     * 就把原文件整个覆盖掉。这是比「加载失败横幅」严重得多的静默数据丢失漏洞。
+     * 现在显式抛出，走与解析失败同一条「备份 + loadFailed」路径。
+     */
+    if (!parsed || !Array.isArray(parsed.cards)) {
+      throw new Error('board.json 结构异常（cards 不是数组）')
+    }
+  } catch (e) {
+    quarantineCorruptBoard(e)
+    return
+  }
+
+  /* 阶段二：构建内存态。走到这里说明文件本身是好的（读 + 解析 + 结构都过了）。 */
+  loadFailed = false
+  try {
+    for (const raw of parsed.cards) {
+      const c = normalizeCard(raw)
+      if (c) cache.set(c.id, c)
     }
     /* 项目：文件里有就用文件里的；**没有就按卡上出现的 projectId 反推**。
        为什么不造一个「默认项目」：用户会看到一块自己没建过的项目，分不清哪来的。
        反推出来的那条 name 直接用 id，界面上显示成 id 也符合「这就是文件里写的」这个事实。 */
-    if (parsed && Array.isArray(parsed.projects)) {
+    if (Array.isArray(parsed.projects)) {
       for (const raw of parsed.projects) {
         const p = normalizeProject(raw)
         if (p) projectCache.set(p.id, p)
@@ -586,36 +626,60 @@ export function ensureLoaded(): void {
     }
     let maxFromCards = 0
     for (const c of cache.values()) if (typeof c.seq === 'number' && c.seq > maxFromCards) maxFromCards = c.seq
-    const fromFile = typeof parsed?.lastSeq === 'number' && parsed.lastSeq > 0 ? parsed.lastSeq : 0
+    const fromFile = typeof parsed.lastSeq === 'number' && parsed.lastSeq > 0 ? parsed.lastSeq : 0
     lastSeq = Math.max(fromFile, maxFromCards)
   } catch (e) {
-    const err = e as NodeJS.ErrnoException
     /*
-     * `ENOENT` = 从没跑过真后端（首次运行），是正常状态，**不算失败**。
-     * 其余（JSON 语法错 / 权限 / 磁盘故障）= 真的没读进来，看板此刻显示的是空表，
-     * 而文件本身**没被动过**（上面那条「不覆盖」的原因）。界面需要知道这件事，
-     * 否则用户看到空看板会以为数据丢了、甚至在上面重新建卡，把真文件覆盖掉。
+     * 文件本身可读（阶段一已过），这里只是内容构建中某处异常。**不按文件损坏处理**：
+     * 不备份、不置 loadFailed（否则一张坏卡会让整个文件被移走，冤枉了能救的数据）。
+     * 已经读进 cache 的卡保留（能读多少是多少），只留痕。
      */
-    if (err?.code !== 'ENOENT') {
-      loadFailed = true
-      // 解析失败 / 读失败：留痕但不覆盖文件。用户要能从日志看出「为什么看板是空的」。
-      console.warn('[board] board.json 载入失败，按空看板处理（文件未改动）：', err?.message ?? e)
-    }
+    console.warn('[board] board.json 内容构建异常（文件本身可读，不按损坏处理）：', (e as Error)?.message ?? e)
   }
 }
 
 /**
- * 看板的加载健康态（只读）。`loadFailed === true` 表示 `board.json` 存在但读不进来。
+ * `board.json` 文件级载入失败的处理：**备份原文件 + 置 `loadFailed`**。
  *
- * 为什么单独一个函数而不是让界面读 `cache.size === 0`：空看板与「载入失败」在数据上
- * 长得一模一样（都是 0 张卡），界面无从区分。这个标记是唯一的判据。
+ * 只在「读失败（非 ENOENT）/ 解析失败 / 结构异常」时调用（见 `ensureLoaded` 阶段一）。
  *
- * 注意它**是快照**：`ensureLoaded` 只跑一次，所以 `loadFailed` 在一次进程生命周期内不会变；
- * 用户在界面上点「重试」时应当重启应用（或另加重新载入入口，那是后续的事）。
+ * ## 为什么备份是**改名**而不是复制 / 而不是留着不动
+ *
+ * - **原文件是唯一的证据**：用户可能要从里面手工抢救卡（删掉坏掉那段、补个括号）。
+ *   覆盖它就永久销毁了这些数据；原样留着又会在下次 `persist` 全量覆盖时被一起写掉。
+ * - 改名把原文件挪到一个 **`persist` 不会碰的名字**上（`<board.json>.corrupt-<时间戳>`），
+ *   之后看板是空的、用户新建卡会写**新** `board.json`，而坏文件安全留作证据。
+ * - 用 `renameSync` 而不是 copy + delete：rename 是原子的，不会「复制到一半断电、两份都坏」；
+ *   同目录 rename 也不跨设备。命名照 `memory.ts` 的 `memory-v1-<时间戳>.json`（`toISOString()`
+ *   里的 `:` `.` 换成 `-`，Windows 文件名不允许冒号）。
+ *
+ * ## 改名失败怎么办
+ *
+ * 只 warn、**不动原文件**——不能因为「想做备份」反倒把原文件弄丢。这时仍置 `loadFailed`，
+ * `persist` 守卫继续拦住覆盖（原文件原样留着，用户手工处理）。
+ *
+ * ## 备份成功为何**仍保持 `loadFailed = true`**
+ *
+ * 本次进程内不要再往新 `board.json` 写：此刻内存是空看板，任何一次写都会生成一个
+ * 「只有新卡、没有历史」的新文件。拦到重启最稳——数据没丢（原文件在 `.corrupt-` 里），
+ * 重启即恢复可用。**代价**：备份成功后的这次进程里看板写不进去（新建卡返回 `write-failed`，
+ * 只在内存）。这是有意取舍，换取「绝不静默覆盖真文件」。
  */
-export function boardHealth(): { loadFailed: boolean } {
-  ensureLoaded()
-  return { loadFailed }
+function quarantineCorruptBoard(e: unknown): void {
+  const err = e as NodeJS.ErrnoException
+  /* `ENOENT` = 从没跑过真后端（首次运行），是正常空看板，不算失败、不做备份。 */
+  if (err?.code === 'ENOENT') return
+  const corruptBackup = `${boardFile()}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
+  try {
+    renameSync(boardFile(), corruptBackup)
+    console.warn(`[board] board.json 载入失败（${(e as Error)?.message ?? e}），已保留原文件为 ${corruptBackup}，按空看板继续`)
+  } catch (renameErr) {
+    console.warn(
+      `[board] board.json 载入失败（${(e as Error)?.message ?? e}），且备份改名也失败（${(renameErr as Error)?.message ?? renameErr}）——` +
+        '原文件保持不动；本次进程会拒绝写盘（persist 守卫），请手工检查。'
+    )
+  }
+  loadFailed = true
 }
 
 /**
@@ -630,6 +694,32 @@ export function boardHealth(): { loadFailed: boolean } {
  *  - 任何情况下都广播：广播描述的是内存态，与磁盘是否写成无关；不广播会让界面显示旧值。
  */
 export function persist(): boolean {
+  /*
+   * **载入失败时拒绝写盘**（数据丢失级守卫，别删）。
+   *
+   * `persist()` 是**全量覆盖**：把 `cache` 整体回写 board.json。而 `ensureLoaded` 在
+   * 非 ENOENT 失败时置 `loadFailed = true`、**故意不覆盖文件**（覆盖等于销毁证据），
+   * `cache` 因此是空的。两者一连起来就是不可逆的数据丢失：
+   *   board.json 坏了 → 看板显示空 → 用户点「新建卡」→ persist() 全量回写 →
+   *   原文件被覆盖成只剩这张新卡 → 原卡永久消失。
+   *
+   * 所以这里先拦：`loadFailed === true` 时不写盘、返回 false、打一条能定位的 warn。
+   * 文件坏了必须由人处理（去 `.corrupt-<时间戳>` 备份里手工抢救、修好后重启）——自动覆盖
+   * 等于把现场抹掉，正是 `quarantineCorruptBoard` 那条「保留原文件」要保的东西。
+   *
+   * **不要把它做成可配置项**：默认安全，不给「我知道我在干嘛」的口子。
+   *
+   * 广播照发（见函数末尾）：广播描述内存态，与磁盘是否写成无关，这条既有约定不变。
+   */
+  if (loadFailed) {
+    console.warn(
+      '[board] board.json 载入失败（loadFailed=true），拒绝覆盖写盘以免销毁原始文件；' +
+        '本次改动只在内存里，重启后回到文件现状。原文件已保留为同目录 board.json.corrupt-<时间戳>，' +
+        '可从那里手工抢救需要的卡，修好后重启即可。'
+    )
+    emitChanged()
+    return false
+  }
   let ok = true
   try {
     /*
@@ -821,7 +911,7 @@ function isHuman(caller: BoardCaller | undefined): boolean {
  *
  * `what` 进错误消息，让模型 / 用户看懂「哪件事要人来点」，而不是笼统的「无权限」。
  */
-function requireHuman<T>(caller: BoardCaller | undefined, what: string): BoardWriteResult<T> | null {
+export function requireHuman<T>(caller: BoardCaller | undefined, what: string): BoardWriteResult<T> | null {
   if (isHuman(caller)) return null
   return {
     ok: false,
@@ -1160,8 +1250,15 @@ export function unclaimCard(
  * 全部**未结项**的卡（按 `seq` 升序，稳定展示）。
  *
  * 已结项的卡不在里面（见 `BoardCard.closedAt`）。要取单张（含已结项）用 `getCard`。
+ *
+ * `q` 是**可选的过滤**（`taskboard:list` 的分页查询）。**不传 = 现有行为，全量返回**——
+ * 广播 `emitChanged` 与工具层（prompt 拼装）都调这个无参形式，改坏了会波及一整片。
+ *
+ * 注意：`q.limit` 的截断只在 `listCardsPaged` 里做（它要连带返回被截数量 `truncated`）。
+ * 本函数传了 `limit` **也不截断**——保持它是「拿全量做内存过滤」的语义，免得有心算截断的
+ * 调用方在本函数里拿到一半还以为是全量。要分页请用 `listCardsPaged`。
  */
-export function listCards(): BoardCard[] {
+export function listCards(q?: BoardListQuery): BoardCard[] {
   ensureLoaded()
   return [...cache.values()]
     // 读时用会话当前标题刷新认领名字（会话改名后看板立刻跟上；读不到则保留快照兜底）。
@@ -1176,7 +1273,60 @@ export function listCards(): BoardCard[] {
      *    用户点「移到回收站」看到卡还在原地，会以为没生效而反复点。
      */
     .filter((c) => !isClosed(c) && typeof c.discardedAt !== 'number')
+    /* 可选过滤：这三个是 `taskboard:list` 分页的入参。无参调用时全部跳过，行为不变。 */
+    .filter((c) => (q?.project ? (c.projectId ?? DEFAULT_PROJECT_ID) === q.project : true))
+    .filter((c) => (q?.column ? c.column === q.column : true))
+    .filter((c) => (q?.kind ? c.kind === q.kind : true))
     .sort((a, b) => a.seq - b.seq)
+}
+
+/** `listCards` 的服务端上限（`taskboard:list` 不传 `limit` 时用）。 */
+export const BOARD_LIST_DEFAULT_LIMIT = 500
+
+/**
+ * 分页版的 `listCards`：同样的过滤，但按 `limit`（默认 {@link BOARD_LIST_DEFAULT_LIMIT}）
+ * 截断，并回报被截掉的数量。
+ *
+ * **广播不走这里**：`emitChanged` 仍调无参 `listCards()` 发全量（§9.2 的硬约束——
+ * 广播若跟着截断，界面只显示一页、翻页时其它页会「消失」）。截断只影响这一次拉取。
+ *
+ * `limit` 传 0 / 负数 / 非数字 → 按默认处理（不能因为一个坏参数把列表变成空）。
+ */
+export function listCardsPaged(q?: BoardListQuery): BoardListResult {
+  const all = listCards(q)
+  const wanted = typeof q?.limit === 'number' && Number.isFinite(q.limit) && q.limit > 0 ? q.limit : BOARD_LIST_DEFAULT_LIMIT
+  return { cards: all.slice(0, wanted), truncated: Math.max(0, all.length - wanted) }
+}
+
+/**
+ * 按决策失效情况给出**回退建议**（只读，不动卡、不写盘）。
+ *
+ * ## 规则（`decision-sources.md:129-137`）
+ *
+ * 决策被推翻时按变更性质分流回退：
+ *  - 有 `stage === 'semantic'` 且 `status === 'superseded'` 的决策 → 建议退到 `clarify`（语义级）
+ *  - 否则有 `stage === 'scope'` 且 `superseded` 的决策 → 建议退到 `planned`（范围级）
+ *  - 否则 → `null`（细节级不回退，或没有失效决策）
+ *
+ * `because` 是触发建议的那些失效决策（语义级优先；语义级存在时只列语义级的，免得把
+ * 「退澄清」的依据里混进一堆细节级）。这是**建议**不是动作：退不退由人 / AI 自己决定，
+ * 这里只回答「依据失效了、该退到哪」。
+ *
+ * 边界：
+ *  - 卡不存在 → 返回 `{ column: null, because: [] }`（只读查询，不抛 not-found：调用方
+ *    通常已经在展示这张卡，拿不到就按「无建议」处理即可）。
+ *  - 没有 `decisions`（老卡）→ `null`。
+ */
+export function rollbackSuggestion(cardId: string): BoardRollbackSuggestion {
+  ensureLoaded()
+  const c = cache.get(cardId)
+  if (!c || !Array.isArray(c.decisions)) return { column: null, because: [] }
+  const superseded = c.decisions.filter((d) => d.status === 'superseded')
+  const semantic = superseded.filter((d) => d.stage === 'semantic')
+  if (semantic.length) return { column: 'clarify', because: semantic }
+  const scope = superseded.filter((d) => d.stage === 'scope')
+  if (scope.length) return { column: 'planned', because: scope }
+  return { column: null, because: [] }
 }
 
 /** 某张板上的卡（`kind`），按 `seq` 升序。已结项的同样过滤掉。 */
@@ -2006,7 +2156,10 @@ export function setColumnWithNote(
     authorName: typeof note.authorName === 'string' && note.authorName.trim() ? note.authorName.trim() : authorId,
     createdAt: Date.now(),
     body,
-    systemNote: 'rollback'
+    systemNote: 'rollback',
+    /* 退回依据是系统代笔的事件（与 `systemNote` 分工见协议 `BoardComment.kind`）：细类看
+       `systemNote`（'rollback'），上位类别是 `event`。这里与 `addComment` 的推导口径一致。 */
+    kind: 'event'
   })
   c.updatedAt = Date.now()
 
@@ -2133,6 +2286,7 @@ export function restoreColumn(
 export function addComment(
   cardId: string,
   input: BoardCommentInput,
+  caller?: BoardCaller,
   claimFrom?: BoardClaimSource
 ): BoardWriteResult<BoardCard> {
   const g = writableCard(cardId)
@@ -2140,6 +2294,29 @@ export function addComment(
   const c = g.card
   const authorId = typeof input?.authorId === 'string' ? input.authorId.trim() : ''
   if (!authorId) return { ok: false, reason: 'invalid', message: 'authorId 不能为空' }
+
+  /*
+   * 评论类型（`kind`）**按 caller 推导，不由参数随便决定**（与 `authorId` 同源的安全考量：
+   * 身份由主进程构造，类别也就跟着身份走，模型 / 渲染层无法自封）：
+   *  - 人 → `note`
+   *  - AI 且带 `systemNote` → `event`（系统代笔的留痕，如退回依据）
+   *  - AI 其他 → `report`
+   *
+   * 入参 `kind` 只在**允许范围**内生效：人类恒 `note`（传别的忽略）；AI 传 `note`
+   * 视为「把 AI 的东西伪装成人话」直接拒（`invalid`）；AI 传 `report`/`event` 才被采纳。
+   * `systemNote` 优先于入参 `kind`：带了 `systemNote` 就一定是系统事件，不因入参写 `report` 而变。
+   */
+  const human = isHuman(caller)
+  if (!human && input?.kind === 'note') {
+    return { ok: false, reason: 'invalid', message: 'AI 不能把评论写成 kind=note（那是人话，AI 不能伪装）' }
+  }
+  const kind: NonNullable<BoardComment['kind']> = human
+    ? 'note'
+    : input.systemNote
+      ? 'event'
+      : input.kind === 'report' || input.kind === 'event'
+        ? input.kind
+        : 'report'
 
   /*
    * 解析 parentId（三层规则 1 + 2）。
@@ -2205,7 +2382,9 @@ export function addComment(
      * 读的人不知道该看哪个。
      */
     ...(!isReply && input.resolved === true ? { resolved: true } : {}),
-    ...(input.systemNote ? { systemNote: input.systemNote } : {})
+    ...(input.systemNote ? { systemNote: input.systemNote } : {}),
+    /* 类别由上面的 caller 推导（见函数体开头），不由入参直传。总是写：新数据统一带上。 */
+    kind
   }
   c.comments.push(comment)
 
@@ -3020,7 +3199,9 @@ export function writeBoardSettings(patch: Partial<BoardSettings>): BoardWriteRes
 export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   getWin = getWindow
 
-  ipcMain.handle('taskboard:list', (): BoardCard[] => listCards())
+  ipcMain.handle('taskboard:list', (_e, q?: BoardListQuery): BoardCard[] | BoardListResult =>
+    q ? listCardsPaged(q) : listCards()
+  )
   ipcMain.handle('taskboard:get', (_e, id: string): BoardCard | null => getCard(id))
 
   /* ── 项目 CRUD 七个通道 ───────────────────────────────────────────────────────
@@ -3097,7 +3278,8 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   )
   ipcMain.handle(
     'taskboard:add-comment',
-    (_e, cardId: string, input: BoardCommentInput): BoardWriteResult<BoardCard> => addComment(cardId, input)
+    (_e, cardId: string, input: BoardCommentInput): BoardWriteResult<BoardCard> =>
+      addComment(cardId, input, BOARD_HUMAN_CALLER)
   )
   /*
    * 删一条评论（人专用；AI 那边没有对应工具，见 `removeComment` 的权限说明）。
@@ -3219,12 +3401,22 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle('taskboard:restore-discarded', (_e, id: string): BoardWriteResult<BoardCard> => restoreDiscarded(id))
   ipcMain.handle('taskboard:closed', (): BoardCard[] => listClosed())
   ipcMain.handle('taskboard:reopen', (_e, id: string): BoardWriteResult<BoardCard> => reopenCard(id))
+  /*
+   * 永久删除（§13-T11）。`remove` 只软删，这条才是真删。
+   * 只有人能做（同 `deleteCard`）；只放行「回收站里」或「已结项」的卡，正常在看的卡拒绝——
+   * 不能让 purge 成为绕过软删语义的删除路径。实现见 `board-archive.ts` 的 `purgeCard`。
+   */
+  ipcMain.handle('taskboard:purge-card', (_e, id: string): BoardWriteResult<null> =>
+    purgeCard(id, BOARD_HUMAN_CALLER)
+  )
   ipcMain.handle('taskboard:get-settings', (): BoardSettings => readBoardSettings())
   /*
-   * 加载健康态（只读）。界面用它区分「看板是空的」与「board.json 坏了读不进来」
-   * ——两者在数据上都是 0 张卡，只能靠这个标记分开。
+   * 回退建议（只读）：某张卡的决策失效后建议退回哪一列 + 依据是哪些决策。
+   * 不改卡、不写盘、不广播。规则见 `rollbackSuggestion` 的注释。
    */
-  ipcMain.handle('taskboard:health', (): { loadFailed: boolean } => boardHealth())
+  ipcMain.handle('taskboard:rollback-suggestion', (_e, cardId: string): BoardRollbackSuggestion =>
+    rollbackSuggestion(cardId)
+  )
   ipcMain.handle('taskboard:set-settings', (_e, patch: Partial<BoardSettings>): BoardWriteResult<BoardSettings> =>
     writeBoardSettings(patch)
   )
