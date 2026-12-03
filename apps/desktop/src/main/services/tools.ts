@@ -2166,7 +2166,7 @@ async function runBoardComment(a: Record<string, unknown>, ctx: ToolContext): Pr
     authorName: caller.name,
     body,
     ...(parentId ? { parentId } : {})
-  }, claimOf(ctx))
+  }, caller, claimOf(ctx))
   if (!r.ok) return boardFailure(r)
 
   /* 找出新写的那条，以及它实际挂的父（parentId 可能被上挂过）。 */

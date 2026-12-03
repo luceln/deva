@@ -468,7 +468,29 @@ export interface BoardComment {
    * 取值即留痕类型；将来加别的系统留痕时照这个形状加枚举值，不要另开字段。
    */
   systemNote?: 'rollback'
+  /**
+   * 评论类型。**可选，缺省按 `'note'` 解释**（老数据没有这个键）。
+   *
+   * - `note`   人写的讨论（一句话也算）
+   * - `report` AI 写的结构化报告（可套三段模板，但**校验不是必须的**）
+   * - `event`  系统事件（换列、退回依据、关联提交）
+   *
+   * ## 与 `systemNote` 的关系（不合并）
+   *
+   * `systemNote` 是**细分的系统事件种类**（目前只有 `'rollback'`），`kind === 'event'` 是它的
+   * 上位类别。二者语义不同：`systemNote` 回答「这条是不是系统代笔」，`kind` 回答「这条是什么
+   * 种类的内容」。将来 `event` 会有多种 `systemNote` 之外的值，所以不能拿一个字段兼作两件事。
+   *
+   * ## 谁来写
+   *
+   * 由主进程 `addComment` 按 caller 推导（人 `note` / AI 带 `systemNote` 是 `event` /
+   * AI 其他 `report`），**不由渲染层或模型随便传**——见 `BoardCommentInput.kind` 的写入约束。
+   */
+  kind?: 'note' | 'report' | 'event'
 }
+
+/** 评论类型的合法取值（`BoardComment.kind`；主进程归一 / 校验用）。 */
+export const BOARD_COMMENT_KINDS: readonly NonNullable<BoardComment['kind']>[] = ['note', 'report', 'event'] as const
 
 /**
  * 一条决策留痕：**定了什么、否掉了什么、为什么**。
@@ -979,6 +1001,15 @@ export interface BoardCommentInput {
   parentId?: string
   /** 系统留痕标记（见 `BoardComment.systemNote`）。人写评论不传。 */
   systemNote?: BoardComment['systemNote']
+  /**
+   * 评论类型（见 `BoardComment.kind`）。**通常不传**，由主进程按 caller 推导：
+   * 人 → `note`；AI 带 `systemNote` → `event`；AI 其他 → `report`。
+   *
+   * 传了也只在**允许的范围内**生效，防止 AI 伪装：
+   *  - **人类调用方恒为 `note`**，传别的被忽略；
+   *  - AI 只接受 `report` / `event`，传 `note`（伪装成人话）会被拒（`invalid`）。
+   */
+  kind?: BoardComment['kind']
 }
 
 /**
@@ -1018,4 +1049,43 @@ export interface BoardDecisionHit {
   /** 卡当前在哪列（AI 判断「这件事推进到哪了」用）。 */
   column: BoardColumn
   decision: BoardDecision
+}
+
+/**
+ * 看板列表查询（`taskboard:list` 的可选入参）。
+ *
+ * 全部可选：**不传 = 现有行为（全量、未结项、按 seq 升序）**，向后兼容。
+ * 分页只做「服务端过滤 + 上限截断」，不做游标翻页（见 `docs` §9.3 档 1）——
+ * 广播 `taskboard:changed` 仍是**全量**（走 `emitChanged`，与这里无关），所以
+ * 这里截断只影响「这一次拉取」，不会让界面翻页时丢其它页。
+ */
+export interface BoardListQuery {
+  /** 项目过滤。省略 = 全部项目。 */
+  project?: string
+  /** 只看某个列。省略 = 全部列。 */
+  column?: BoardColumn
+  /** 只看某张板。省略 = 两种都看。 */
+  kind?: BoardKind
+  /** 服务端上限（默认 500）。超了截断并回报 `truncated`。传 0 或负数按默认处理。 */
+  limit?: number
+}
+
+/** `taskboard:list` 的返回：卡 + 被截断数量（0 表示没截）。 */
+export interface BoardListResult {
+  cards: BoardCard[]
+  /** 被截掉的数量。界面可据此提示「仅显示前 N 张，请用搜索 / 过滤缩小范围」。 */
+  truncated: number
+}
+
+/**
+ * 按决策失效情况给出的**回退建议**（只读，`taskboard:rollback-suggestion`）。
+ *
+ * 只回答「依据失效了，建议退回哪一列」，**不改卡**：退不退是人的判断，这里只给依据。
+ * 规则见 `decision-sources.md`：语义级失效退澄清、范围级失效退方案、细节级不回退。
+ */
+export interface BoardRollbackSuggestion {
+  /** 建议退回的列；`null` = 不回退（没有触发建议的失效决策，或只到细节级）。 */
+  column: BoardColumn | null
+  /** 触发建议的决策（`status === 'superseded'` 且 `stage` 是 `semantic` / `scope`）。 */
+  because: BoardDecision[]
 }
