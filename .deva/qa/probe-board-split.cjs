@@ -13,9 +13,12 @@
  *
  *  - `createCard` → `setColumn` → `closeoutCard` → `reopen` 全链路
  *  - `addComment` 的 kind 三分支（人 note / AI report / AI+systemNote event）
- *  - `purgeCard` 三条边界（在看板拒 / 回收站删 / 已结项删）
+ *  - 软删 / 回收站 / 恢复的边界（`closedAt` 与 `discardedAt` 互斥、重复删、恢复回原列）
+ *  - 回收站里的卡**不被其它写入口打开**（`writableCard` 的默认拦截；`closeoutCard`
+ *    是已知例外，见该场景里的注释）
+ *  - 回收站 30 天保留期：过期的从 `listTrash` 消失，但**数据仍在 `board.json`**
  *  - `persist` 在 `loadFailed=true` 时返回 false
- *  - `listCards` / `listCardsPaged` 的过滤与截断
+ *  - `listCards` 的全量语义（已结项 / 回收站不出现，按 seq 升序）+ `listCardsByKind`
  *  - 外加：项目 CRUD 七个入口、决策五个、提交三个、换列 / 撤销换列、认领、设置读写
  *
  * ## 每个场景一个独立进程
@@ -32,7 +35,18 @@
  * ```
  *
  * `src` 参数是要被测的源码根（默认当前仓库 `apps/desktop/src`）。重构前的基线要把
- * `07e30cf` 的树 checkout 到临时目录，再把那里的 `src` 传进来。
+ * `07e30cf` 的树 checkout 到临时目录，再把那里的 `src` 传进来：
+ *
+ * ```
+ * git archive 07e30cf apps/desktop/src | tar -x -C /tmp/base
+ * node .deva/qa/probe-board-split.cjs /tmp/base/apps/desktop/src > before.json
+ * node .deva/qa/probe-board-split.cjs src > after.json
+ * node .deva/qa/probe-board-split.cjs compare before.json after.json
+ * ```
+ *
+ * 基线树在仓库外，裸包名（ignore / fflate / mcp sdk）从那里往上找不到 node_modules，
+ * 所以构建时显式给了 `nodePaths`——两边的构建条件必须一致，否则「基线跑不起来」会被
+ * 误读成「代码有问题」。
  */
 const esbuild = require('esbuild')
 const fs = require('fs')
@@ -83,6 +97,9 @@ function build(srcRoot) {
     target: 'node20',
     outfile: path.join(DIST, 'board.cjs'),
     alias: { electron: ELECTRON_STUB },
+    /* 基线树在仓库外（`/tmp-probe/base/...`），裸包名（ignore / fflate / mcp sdk）从那里
+       往上找不到 node_modules；显式指到本仓的，两边构建条件才一致。 */
+    nodePaths: [path.join(REPO, 'node_modules'), path.join(REPO, 'apps', 'desktop', 'node_modules')],
     logLevel: 'error'
   })
   loadedKey = key
@@ -142,15 +159,16 @@ const SCENARIOS = {
     const id = created.card.id
 
     const ai = { kind: 'ai', id: 'p1' }
+    const human = { kind: 'human', id: 'user' }
     /* AI 往前只能推一格：卡还在 clarify 时 clarify → planned 跨 2 格，应被拒。 */
     out.aiSkipTwo = res(board.setColumn(id, 'planned', false, ai))
     /* AI 不能用 cancel。 */
     out.aiCancel = res(board.setColumn(id, 'cancel', false, ai))
     /* 人推一格（AI 一格限制不适用于人）。 */
-    out.setColumnClarifyToClarified = res(board.setColumn(id, 'clarified', true))
+    out.setColumnClarifyToClarified = res(board.setColumn(id, 'clarified', true, human))
     out.afterSetColumn = board.getCard(id)?.column
     /* 人可以用 cancel。 */
-    out.humanCancel = res(board.setColumn(id, 'cancel', true, { kind: 'human', id: 'user' }))
+    out.humanCancel = res(board.setColumn(id, 'cancel', true, human))
     /* 撤销回 clarified：带 expectColumn 才对得上。 */
     out.restoreMismatch = res(board.restoreColumn(id, { column: 'clarified' }, 'planned'))
     out.restore = res(board.restoreColumn(id, { column: 'clarified' }, 'cancel'))
@@ -158,8 +176,8 @@ const SCENARIOS = {
 
     /* 结项只能在 building。 */
     out.closeoutFromClarified = res(board.closeoutCard(id, { stable1: 'a' }))
-    board.setColumn(id, 'planned', true)
-    board.setColumn(id, 'building', true)
+    out.toPlanned = res(board.setColumn(id, 'planned', true, human))
+    out.toBuilding = res(board.setColumn(id, 'building', true, human))
     out.closeout = res(board.closeoutCard(id, { stable1: '稳定1', stable2: '稳定2', improve1: '改进1', improve2: '改进2' }))
     out.closedAtSet = typeof board.getCard(id)?.closedAt === 'number'
     out.closeoutAgain = res(board.closeoutCard(id, { stable1: 'x' }))
@@ -219,46 +237,87 @@ const SCENARIOS = {
     return out
   },
 
-  /** purgeCard 三条边界。 */
-  purge(board) {
+  /** 软删 / 回收站 / 恢复的边界（`purgeCard` 已删，这里只测仍在的路径）。 */
+  softDelete(board) {
     const out = {}
     const human = { kind: 'human', id: 'user' }
-    const a = board.createCard({ title: '在看板上的卡', creator: { id: 'user', name: '用户' } }).card
-    const b = board.createCard({ title: '丢进回收站的卡', creator: { id: 'user', name: '用户' } }).card
-    const c = board.createCard({ title: '已结项的卡', creator: { id: 'user', name: '用户' } }).card
-
-    /* 1) 在看板上 → 拒。 */
-    out.onBoard = res(board.archive.purgeCard(a.id, human))
-    /* AI 一律拒。 */
-    out.ai = res(board.archive.purgeCard(b.id, { kind: 'ai', id: 'p1' }))
-    /* 2) 回收站里 → 允许。 */
-    board.deleteCard(b.id, human)
-    out.trashDelete = res(board.archive.purgeCard(b.id, human))
-    out.bGone = board.getCard(b.id) === null
-    /* 3) 已结项 → 允许。 */
-    board.setColumn(c.id, 'planned', true)
-    board.setColumn(c.id, 'building', true)
-    board.closeoutCard(c.id, {})
-    out.closedDelete = res(board.archive.purgeCard(c.id, human))
-    out.cGone = board.getCard(c.id) === null
-    /* 不存在的卡 → not-found。 */
-    out.missing = res(board.archive.purgeCard('nope', human))
-    /* soft delete 的边界：已结项不能进回收站。 */
+    /* 已结项不能进回收站（结项优先）。 */
     const d = board.createCard({ title: 'x', creator: { id: 'user', name: '用户' } }).card
-    board.setColumn(d.id, 'planned', true)
-    board.setColumn(d.id, 'building', true)
-    board.closeoutCard(d.id, {})
+    board.setColumn(d.id, 'planned', true, human)
+    board.setColumn(d.id, 'building', true, human)
+    /* `{}` 会被拒（四项皆有校验）；用完整值才能造出真结项的卡。 */
+    out.closeoutForClosed = res(board.closeoutCard(d.id, { stable1: 's1', improve1: 'i1' }))
+    out.dIsClosed = typeof board.getCard(d.id)?.closedAt === 'number'
     out.softDeleteClosed = res(board.deleteCard(d.id, human))
     /* 已在回收站再删一次 → invalid。 */
     const e = board.createCard({ title: 'y', creator: { id: 'user', name: '用户' } }).card
     board.deleteCard(e.id, human)
     out.softDeleteTwice = res(board.deleteCard(e.id, human))
+    /* AI 删卡 → forbidden。 */
+    const f = board.createCard({ title: 'z', creator: { id: 'user', name: '用户' } }).card
+    out.aiDelete = res(board.deleteCard(f.id, { kind: 'ai', id: 'p1' }))
+    /* 删不存在的卡 → not-found。 */
+    out.deleteMissing = res(board.deleteCard('nope', human))
     /* 回收站里的卡在 listCards 里消失、在 listTrash 里出现。 */
     out.listSeqs = board.listCards().map((x) => x.seq)
     out.trashSeqs = board.archive.listTrash().map((x) => x.seq)
-    /* 恢复回来。 */
+    /* 恢复回来：seq / column 不变。 */
     out.restoreDiscarded = res(board.archive.restoreDiscarded(e.id))
-    out.restoredSeqs = board.listCards().map((x) => x.seq)
+    out.restoredShape = {
+      seqs: board.listCards().map((x) => x.seq),
+      column: board.getCard(e.id)?.column,
+      discardedAt: board.getCard(e.id)?.discardedAt ?? null
+    }
+    /* 不在回收站的卡恢复 → invalid；已结项的卡恢复 → invalid。 */
+    out.restoreNotInTrash = res(board.archive.restoreDiscarded(f.id))
+    out.restoreClosed = res(board.archive.restoreDiscarded(d.id))
+    /*
+     * 回收站里的卡**不得被任何其它写入口打开**（`writableCard` 的默认拦截）。
+     * 每条都是「在回收站里 → invalid」，不能有一条放行：
+     * 放行就等于用户可以丢进回收站后继续改它，「不在看板上」这个状态形同虚设。
+     */
+    const tr = board.createCard({ title: '回收站里改不动', creator: { id: 'user', name: '用户' } }).card
+    /* 先推到 building 再丢进回收站：这样 `closeoutCard` 的「只能在实现中结项」前置条件成立，
+       才能测出它是否被回收站那道守卫拦住（列没到 building 时它本来就会因别的理由拒绝）。 */
+    board.setColumn(tr.id, 'planned', true, human)
+    board.setColumn(tr.id, 'building', true, human)
+    board.deleteCard(tr.id, human)
+    out.trashWrite = {
+      setColumn: res(board.setColumn(tr.id, 'clarified', true, human)),
+      setColumnWithNote: res(board.setColumnWithNote(tr.id, 'clarified', { authorId: 'user', authorName: '用户', body: 'x' })),
+      confirmDraft: res(board.confirmDraft(tr.id, human)),
+      addComment: res(board.addComment(tr.id, { authorId: 'user', authorName: '用户', body: 'x' }, human)),
+      setCommentResolved: res(board.setCommentResolved(tr.id, 'nope', true, human)),
+      removeComment: res(board.removeComment(tr.id, 'nope', human)),
+      addDecision: res(board.addDecision(tr.id, { conclusion: 'c', reason: 'r', scope: 's' }, human)),
+      setDecisionStatus: res(board.setDecisionStatus(tr.id, 'nope', { status: 'confirmed' }, human)),
+      removeDecision: res(board.removeDecision(tr.id, 'nope', human)),
+      saveDetail: res(board.saveDetail(tr.id, { description: 'x' })),
+      updateCard: res(board.updateCard({ id: tr.id, title: 'x' })),
+      claim: res(board.claimCardByHuman(tr.id, 's_q', undefined, human)),
+      unclaim: res(board.unclaimCard(tr.id, 's_q', human)),
+      addCommit: res(board.addCommit(tr.id, { sha: 'abc' })),
+      addCommitComment: res(board.addCommitComment(tr.id, 'abc', 'x', '用户')),
+      /* `closeoutCard` 曾在这里被记为已知例外（它只用 `isClosed` 判守卫、**不走 `writableCard`**，
+         回收站里的卡能被它结项，`closedAt` 与 `discardedAt` 同时存在）。守卫已补，
+         现在它与其余入口受同一条判据约束，不再有例外。 */
+      closeout: res(board.closeoutCard(tr.id, { stable1: 's' })),
+      restoreColumn: res(board.restoreColumn(tr.id, { column: 'clarify' }, 'cancel'))
+    }
+    /* 每一条都必须被**回收站那一道**拦住（`invalid` + 提示含「回收站」），
+       不能靠别的理由（not-found / forbidden）凑出「全 false」。 */
+    out.trashWriteBoth = Object.fromEntries(
+      Object.entries(out.trashWrite).map(([k, r]) => [k, { ok: r.ok, reason: r.reason, isTrashReject: /回收站/.test(r.message ?? '') }])
+    )
+    out.trashWriteAllBlockedByTrash = Object.entries(out.trashWrite).every(
+      ([, r]) => r.ok === false && r.reason === 'invalid' && /回收站/.test(r.message ?? '')
+    )
+    out.trashWriteOpen = Object.entries(out.trashWrite)
+      .filter(([, r]) => r.ok === true)
+      .map(([k]) => k)
+    /* 已结项的卡同样拦（结项优先于回收站）。 */
+    out.closedWriteSetColumn = res(board.setColumn(d.id, 'clarified', true, human))
+    out.closedWriteAddComment = res(board.addComment(d.id, { authorId: 'user', authorName: '用户', body: 'x' }, human))
     return out
   },
 
@@ -302,46 +361,89 @@ const SCENARIOS = {
     return out
   },
 
-  /** listCards / listCardsPaged 的过滤与截断。 */
+  /**
+   * 回收站 30 天保留期（`BOARD_TRASH_TTL_MS`）。
+   *
+   * 判两件事：**过期的不再从 `listTrash` 出来**，且**数据仍在 `board.json` 里**
+   * （只在读取时过滤，不做物理删除——不可恢复的删除不交给「到期自动扫一遍」）。
+   *
+   * 做法：直接从磁盘预置一张 `discardedAt` 在 40 天前的卡，绕过时钟不可控的问题。
+   */
+  trashTtl(board) {
+    const DAY = 24 * 60 * 60 * 1000
+    const now = Date.now()
+    const mk = (seq, discardedDaysAgo) => ({
+      id: `card-${seq}`,
+      seq,
+      title: `卡 ${seq}`,
+      kind: 'req',
+      column: 'clarify',
+      createdAt: now,
+      updatedAt: now,
+      enteredColumnAt: now,
+      dragged: false,
+      projectId: 'default',
+      comments: [],
+      decisions: [],
+      commits: [],
+      claims: [],
+      discardedAt: now - discardedDaysAgo * DAY
+    })
+    writeBoardJson(process.env.DEVA_HOME, {
+      version: 1,
+      lastSeq: 3,
+      /* 29 天：仍在保留期内；40 天：已过期。 */
+      cards: [mk(1, 29), mk(2, 40), { ...mk(3, 0), column: 'clarify' }]
+    })
+    const out = {}
+    out.listCardsSeqs = board.listCards().map((c) => c.seq)
+    out.trashSeqs = board.archive.listTrash().map((c) => c.seq)
+    /* 过期的卡仍在内存与磁盘里（getCard 取得到，board.json 里还在）。 */
+    out.expiredStillStored = board.getCard('card-2') !== null
+    const onDisk = JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'board.json'), 'utf8'))
+    out.onDiskSeqs = onDisk.cards.map((c) => c.seq)
+    /* 它也进不了「已结项」列表（结项与软删互斥）。 */
+    out.closedSeqs = board.archive.listClosed().map((c) => c.seq)
+    return out
+  },
+
+  /** listCards 的全量语义（无过滤参数）+ listCardsByKind。 */
   listing() {
     const board = build(process.env.PROBE_SRC).board
     const out = {}
+    const humanDemo = { kind: 'human', id: 'user' }
     const p1 = board.createProject({ name: '项目一' }).card
     const p2 = board.createProject({ name: '项目二' }).card
     /* 建 8 张卡，分散到两个项目、两种 kind、三列。 */
-    const made = []
     for (let i = 0; i < 8; i++) {
-      const r = board.createCard({
+      board.createCard({
         title: `卡 ${i}`,
         kind: i % 2 === 0 ? 'req' : 'bug',
         column: ['clarify', 'clarified', 'planned'][i % 3],
         projectId: i < 4 ? p1.id : p2.id,
         creator: { id: 'user', name: '用户' }
       })
-      made.push(r.card)
     }
+    /* listCards 无参 = 全量、按 seq 升序（不能因为项目 / kind / 列而少几张）。 */
     out.total = board.listCards().length
-    out.byProject1 = board.listCards({ project: p1.id }).map((c) => c.seq)
-    out.byProject2 = board.listCards({ project: p2.id }).map((c) => c.seq)
-    out.byKindReq = board.listCards({ kind: 'req' }).map((c) => c.seq)
-    out.byKindBug = board.listCards({ kind: 'bug' }).map((c) => c.seq)
-    out.byColumnClarified = board.listCards({ column: 'clarified' }).map((c) => c.seq)
-    out.combo = board.listCards({ project: p1.id, kind: 'req' }).map((c) => c.seq)
-    /* default 项目：没传 projectId 的卡 */
-    const orphan = board.createCard({ title: '无项目', creator: { id: 'user', name: '用户' } }).card
-    out.defaultProject = board.listCards({ project: board.DEFAULT_PROJECT_ID }).map((c) => c.seq)
-    out.orphanSeq = orphan.seq
-    /* 分页：limit 2 → 截断数 = 总数 - 2 */
-    const paged = board.listCardsPaged({ limit: 2 })
-    out.paged2 = { seqs: paged.cards.map((c) => c.seq), truncated: paged.truncated }
-    /* limit 0 / 负数 / 非数字 → 默认上限，不截断（这里卡数远小于 500） */
-    out.pagedZero = board.listCardsPaged({ limit: 0 }).truncated
-    out.pagedNeg = board.listCardsPaged({ limit: -5 }).truncated
-    out.pagedNaN = board.listCardsPaged({ limit: 'x' }).truncated
-    /* listCards 传 limit 不截断 */
-    out.listWithLimit = board.listCards({ limit: 2 }).length
-    /* listCardsByKind */
-    out.byKindAll = board.listCardsByKind('req').map((c) => c.seq)
+    out.seqOrder = board.listCards().map((c) => c.seq)
+    out.bothProjectPresent = [p1.id, p2.id].every((id) => board.listCards().some((c) => c.projectId === id))
+    out.bothKindsPresent = ['req', 'bug'].every((k) => board.listCards().some((c) => c.kind === k))
+    /* 项目归属没被 listCards 改写。 */
+    out.projectStays = board.listCards().map((c) => (c.projectId === p1.id ? 1 : c.projectId === p2.id ? 2 : 0))
+    /* listCardsByKind 仍按 kind 过滤、seq 升序。 */
+    out.byKindReq = board.listCardsByKind('req').map((c) => c.seq)
+    out.byKindBug = board.listCardsByKind('bug').map((c) => c.seq)
+    /* 已结项 / 回收站的卡不出现在全量列表里。 */
+    const closed = board.createCard({ title: '结项', creator: { id: 'user', name: '用户' } }).card
+    board.setColumn(closed.id, 'planned', true, humanDemo)
+    board.setColumn(closed.id, 'building', true, humanDemo)
+    board.closeoutCard(closed.id, {})
+    const trashed = board.createCard({ title: '回收站', creator: { id: 'user', name: '用户' } }).card
+    board.deleteCard(trashed.id, { kind: 'human', id: 'user' })
+    out.totalAfterCloseAndTrash = board.listCards().length
+    out.closedHidden = !board.listCards().some((c) => c.id === closed.id)
+    out.trashedHidden = !board.listCards().some((c) => c.id === trashed.id)
     return out
   },
 
@@ -427,16 +529,17 @@ const SCENARIOS = {
     out.addOk = res(d)
     out.stageFallback = board.getCard(card.id).decisions[0].stage
 
-    /* 语义级失效 → 建议退 clarify */
+    /* 语义级失效：后端只负责把状态写对（退回哪一列由渲染层 board-shared.ts 算）。 */
     const sem = board.addDecision(card.id, { conclusion: '语义', reason: 'r', scope: 'BoardPane.tsx', status: 'confirmed', stage: 'semantic' }, human)
-    out.rollbackNone = board.rollbackSuggestion(card.id)
-    board.setDecisionStatus(card.id, sem.card.decisions.find((x) => x.conclusion === '语义').id, { status: 'superseded', supersedes: 'x' }, human)
-    out.rollbackSemantic = board.rollbackSuggestion(card.id).column
-    /* 范围级失效（语义级不在了）→ planned */
+    out.setSemanticSuperseded = res(
+      board.setDecisionStatus(card.id, sem.card.decisions.find((x) => x.conclusion === '语义').id, { status: 'superseded', supersedes: 'x' }, human)
+    )
+    /* 范围级失效。 */
     const card2 = board.createCard({ title: '范围卡', creator: { id: 'user', name: '用户' } }).card
     const scopeD = board.addDecision(card2.id, { conclusion: '范围', reason: 'r', scope: 'tools.ts', status: 'confirmed', stage: 'scope' }, human)
-    board.setDecisionStatus(card2.id, scopeD.card.decisions[0].id, { status: 'superseded', supersedes: 'y' }, human)
-    out.rollbackScope = board.rollbackSuggestion(card2.id).column
+    out.setScopeSuperseded = res(
+      board.setDecisionStatus(card2.id, scopeD.card.decisions[0].id, { status: 'superseded', supersedes: 'y' }, human)
+    )
 
     /* AI 不能改人写的决策 */
     const humanD = board.getCard(card.id).decisions.find((x) => x.decidedBy === 'user')
@@ -459,8 +562,8 @@ const SCENARIOS = {
     out.scopeNoMatch = board.listDecisionsByScope('nothing-here').length
 
     /* 结项后不能改决策 */
-    board.setColumn(card.id, 'planned', true)
-    board.setColumn(card.id, 'building', true)
+    board.setColumn(card.id, 'planned', true, human)
+    board.setColumn(card.id, 'building', true, human)
     board.closeoutCard(card.id, {})
     out.decisionOnClosed = res(board.addDecision(card.id, { conclusion: 'c', reason: 'r', scope: 's' }, human))
     return out
@@ -470,6 +573,7 @@ const SCENARIOS = {
   commits() {
     const board = build(process.env.PROBE_SRC).board
     const out = {}
+    const human = { kind: 'human', id: 'user' }
     const card = board.createCard({ title: '提交卡', creator: { id: 'user', name: '用户' } }).card
     out.emptySha = res(board.addCommit(card.id, { sha: '  ' }))
     out.add1 = res(board.addCommit(card.id, { sha: 'abc123', message: 'first', additions: 1, deletions: 2 }))
@@ -496,10 +600,177 @@ const SCENARIOS = {
     /* AI 也能挂提交（不越权） */
     out.aiAdd = res(board.addCommit(card.id, { sha: 'def456' }, { sessionId: 's_1', personaId: 'p1' }))
     /* 结项后不能挂提交 */
-    board.setColumn(card.id, 'planned', true)
-    board.setColumn(card.id, 'building', true)
+    board.setColumn(card.id, 'planned', true, human)
+    board.setColumn(card.id, 'building', true, human)
     board.closeoutCard(card.id, {})
     out.addOnClosed = res(board.addCommit(card.id, { sha: 'aaa111' }))
+    return out
+  },
+
+  /**
+   * 验收留痕（`board_verify` / `runVerification`）：**本轮新增的写入口**，基线树里没有。
+   *
+   * 为什么单独一个场景、且**容忍函数缺失**：这个探针的主用途是「拆前后行为不变」，
+   * 而验收写入是拆分之后才补的能力——基线树上 `runVerification` 不存在。
+   * 硬调会让基线侧整个场景崩成 `_error`，对比器虽然判红，但报的是「场景抛异常」
+   * 而不是「新能力在这棵树里没有」，看不出到底是哪一边缺。所以先探一下有没有，
+   * 没有就如实记 `absent: true`——**这不是豁免**：`verificationNotEmpty` 那条断言
+   * 只在新树里跑，新树缺任何一项都当场红。
+   *
+   * 覆盖四件事，缺一项这条写入口就算没验到位：
+   *  ① 追加一条 → `verifications.length` 从 0 变 1；
+   *  ② **同名重跑** → 条数不变、最新结果被覆盖、上一次进 `history`（协议定的「用例维度」）；
+   *  ③ 落盘：进程重载后仍在（走的是 `persist()`，不是只改内存）；
+   *  ④ 广播发了一次（`onBoardChanged` 的监听方被叫到）。
+   */
+  verifications(board) {
+    const out = {}
+    const has = typeof board.runVerification === 'function'
+    out.absent = !has
+    if (!has) return out
+    const card = board.createCard({ title: '验收卡', creator: { id: 'user', name: '用户' } }).card
+    out.before = (board.getCard(card.id).verifications ?? []).length
+
+    /* ④ 广播：`persist()` 末尾调 `emitChanged()`。**只量这一次写**前后的差，
+       不是累计总数——累计数会把 createCard / setColumn 的次数混进来，涨了就说不清是谁发的。 */
+    let ticks = 0
+    const off = board.onBoardChanged(() => ticks++)
+    const before = ticks
+
+    out.first = res(board.runVerification(card.id, {
+      title: '重复提交同一 sha 只留一条', category: 'positive', result: 'fail', command: 'node x.cjs', evidence: '两条重复'
+    }))
+    out.broadcastForFirstWrite = ticks - before
+    /*
+     * 落盘检查必须**紧接这一次写**，不能放到场景末尾：后面还会做 closeoutCard / deleteCard
+     * 等**也会 persist()** 的写，它们会把内存里的验收条目顺带写进磁盘——
+     * 于是「本次写没落盘」这个缺陷被别的写救回来，末尾读磁盘照样有值。
+     * （这条是反向验证抓出来的：把 `persist()` 短路掉，末尾读盘仍然通过。）
+     */
+    const diskAfterFirst = JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'board.json'), 'utf8'))
+    out.onDiskAfterFirst = (diskAfterFirst.cards.find((c) => c.id === card.id)?.verifications ?? []).map((v) => ({
+      title: v.title, result: v.result, history: (v.history ?? []).length
+    }))
+    out.afterFirst = (board.getCard(card.id).verifications ?? []).length
+    out.firstShape = (board.getCard(card.id).verifications ?? []).map((v) => ({
+      title: v.title, category: v.category, result: v.result, history: (v.history ?? []).length
+    }))
+
+    /* ② 同名重跑：条数不变，最新的接替顶层，旧的进 history。 */
+    out.rerun = res(board.runVerification(card.id, {
+      title: '重复提交同一 sha 只留一条', category: 'positive', result: 'pass', command: 'node x.cjs', evidence: '已修好'
+    }))
+    out.afterRerun = (board.getCard(card.id).verifications ?? []).map((v) => ({
+      title: v.title, result: v.result, history: (v.history ?? []).map((h) => h.result)
+    }))
+
+    /* 另一个用例：新条目，history 为空。 */
+    out.second = res(board.runVerification(card.id, { title: '空标题被拒', category: 'negative', result: 'pass' }))
+    out.titles = (board.getCard(card.id).verifications ?? []).map((v) => v.title)
+
+    /* 参数校验：空标题 / 坏枚举都要被拒（不回落）。 */
+    out.emptyTitle = res(board.runVerification(card.id, { title: '  ', category: 'positive', result: 'pass' }))
+    out.badResult = res(board.runVerification(card.id, { title: 'x', category: 'positive', result: 'ok' }))
+    out.badCategory = res(board.runVerification(card.id, { title: 'x', category: 'nope', result: 'pass' }))
+
+    /* 已结项 / 回收站里的卡不能写（走的是 `writableCard` 同一道闸）。 */
+    const closed = board.createCard({ title: '已结项', creator: { id: 'user', name: '用户' } }).card
+    const human = { kind: 'human', id: 'user' }
+    board.setColumn(closed.id, 'planned', true, human)
+    board.setColumn(closed.id, 'building', true, human)
+    board.closeoutCard(closed.id, { stable1: 's' })
+    out.onClosed = res(board.runVerification(closed.id, { title: 'x', category: 'positive', result: 'pass' }))
+    const trashed = board.createCard({ title: '回收站', creator: { id: 'user', name: '用户' } }).card
+    board.deleteCard(trashed.id, human)
+    out.onTrashed = res(board.runVerification(trashed.id, { title: 'x', category: 'positive', result: 'pass' }))
+
+    /* ③ 终态落盘：所有写完之后磁盘上的内容（`onDiskAfterFirst` 才是「那一次写落了没」的判据）。 */
+    const onDisk = JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'board.json'), 'utf8'))
+    const diskCard = onDisk.cards.find((c) => c.id === card.id)
+    out.onDisk = (diskCard?.verifications ?? []).map((v) => ({ title: v.title, result: v.result, history: (v.history ?? []).length }))
+    off()
+    return out
+  },
+
+  /**
+   * 子卡状态（`board_child_state` / `setChildState` + `setChildShelved`）：本轮新增的写入口。
+   *
+   * 基线树没有这两个函数（记 `absent: true`），理由同 `verifications` 场景。
+   *
+   * **数据必须在 `build()` 之前落到盘上**：`ensureLoaded` 是模块级一次性，场景里若先
+   * `createCard` 再写盘，后面的读只会读内存（历史上踩过 `cache` 两个世界那次同一个坑）。
+   * 所以这里一开始就写 `board.json`（含父卡与一张带 `parentId` 的子卡，id 写死），
+   * 再让 store 读它——这也是「子卡怎么来的」在真机上的唯一形状：`createCard` 目前
+   * **不收 `parentId`**，建子卡的能力还没补，只有手改文件 / 将来补的建卡入口能造出来。
+   *
+   * 重点覆盖**搁置与状态的联合判断**（协议要求「集中在一处闸门」）：
+   *  - 搁置**不改** `childState`（解冻回到原状态，界面显示「已搁置（原：已完成）」）；
+   *  - 已搁置时改状态 → 拒绝；
+   *  - 父卡（无 `parentId`）→ 两个入口都拒。
+   */
+  childState(board) {
+    const out = {}
+    const has = typeof board.setChildState === 'function' && typeof board.setChildShelved === 'function'
+    out.absent = !has
+    if (!has) return out
+
+    const now = Date.now()
+    const actor = { id: 'user', name: '用户' }
+    const mk = (id, seq, extra) => ({
+      id, seq, title: id, kind: 'req', column: 'clarify',
+      createdAt: now, updatedAt: now, enteredColumnAt: now,
+      dragged: false, draft: false, projectId: 'default',
+      comments: [], decisions: [], commits: [], claims: [],
+      creator: actor,
+      ...extra
+    })
+    writeBoardJson(process.env.DEVA_HOME, {
+      version: 1,
+      lastSeq: 4,
+      cards: [
+        mk('card-parent', 1, {}),
+        mk('card-child', 2, { parentId: 'card-parent', childState: 'pending' }),
+        mk('card-closed-parent', 3, {}),
+        mk('card-closed', 4, { parentId: 'card-closed-parent', childState: 'pending', closedAt: now, closeout: { stable1: 's' } })
+      ]
+    })
+
+    const get = (id) => board.getCard(id)
+    out.start = { childState: get('card-child').childState, shelved: typeof get('card-child').shelvedAt === 'number' }
+    /* 子卡能被读到（`normalizeCard` 的白名单没丢 `parentId` / `childState`）。 */
+    out.childReadable = Boolean(get('card-child').parentId)
+
+    out.toDoing = res(board.setChildState('card-child', 'doing'))
+    out.afterDoing = get('card-child').childState
+    /* 落盘：磁盘上确实是新状态（走的是 `persist()`，不是只改内存）。 */
+    const diskAfterDoing = JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'board.json'), 'utf8'))
+    out.onDiskState = diskAfterDoing.cards.find((c) => c.id === 'card-child')?.childState
+
+    /* 搁置：**不动 childState**。 */
+    out.shelve = res(board.setChildShelved('card-child', true))
+    out.afterShelve = { childState: get('card-child').childState, shelved: typeof get('card-child').shelvedAt === 'number' }
+    /* 已搁置改状态 → 拒（联合判断在这一处闸门）。 */
+    out.stateWhileShelved = res(board.setChildState('card-child', 'done'))
+    out.stateUnchanged = get('card-child').childState
+    /* 重复搁置：幂等成功，且不刷新时间戳（否则「搁置了多久」失去意义）。 */
+    const shelvedAt1 = get('card-child').shelvedAt
+    out.shelveAgain = res(board.setChildShelved('card-child', true))
+    out.shelvedAtStable = get('card-child').shelvedAt === shelvedAt1
+    /* 解冻：状态仍停在 doing（没被重置成 pending）。 */
+    out.unshelve = res(board.setChildShelved('card-child', false))
+    out.afterUnshelve = { childState: get('card-child').childState, shelved: typeof get('card-child').shelvedAt === 'number' }
+    /* 解冻后能改状态。 */
+    out.toDone = res(board.setChildState('card-child', 'done'))
+
+    /* 父卡（无 parentId）→ 两个入口都拒，不能凭空给它一个子卡状态。 */
+    out.parentSetState = res(board.setChildState('card-parent', 'doing'))
+    out.parentShelve = res(board.setChildShelved('card-parent', true))
+    out.parentUntouched = { childState: get('card-parent').childState ?? null, shelved: typeof get('card-parent').shelvedAt === 'number' }
+    /* 坏枚举 / 不存在。 */
+    out.badState = res(board.setChildState('card-child', 'nope'))
+    out.missing = res(board.setChildState('nope', 'doing'))
+    /* 已结项的子卡同样拦（结项优先）。 */
+    out.onClosed = res(board.setChildState('card-closed', 'doing'))
     return out
   },
 
@@ -557,8 +828,9 @@ const SCENARIOS = {
   /** setColumnWithNote：一次落盘、一次广播；换列被拒时评论一个字都不写。 */
   setColumnWithNote(board) {
     const out = {}
+    const human = { kind: 'human', id: 'user' }
     const card = board.createCard({ title: '退回卡', creator: { id: 'user', name: '用户' } }).card
-    board.setColumn(card.id, 'clarified', true)
+    board.setColumn(card.id, 'clarified', true, human)
     /* 空 body → 退回普通换列 */
     out.emptyNote = res(board.setColumnWithNote(card.id, 'clarified', { authorId: 'user', authorName: '用户', body: '  ' }))
     out.commentsAfterEmptyNote = board.getCard(card.id).comments.length
@@ -604,10 +876,21 @@ function runOne(name, srcRoot) {
   return scrub(result)
 }
 
+/**
+ * **拆分后才补的能力**（基线树上不存在）。这些场景只在「新树自身」这一侧有意义：
+ * 拿它们跟基线比必然全 `undefined` vs 有值——那是新增，不是行为变了。
+ *
+ * 但**不能因此跳过它们**：它们是「新能力有没有做对」的唯一判据，必须各自单独跑并断言。
+ * 所以对比器把它们拎出来单列一行「新增能力（不与基线比）」，同时由 `NEW_ABILITY_ASSERTIONS`
+ * 在**新树这一次输出**上做硬断言——缺一项就红，不给「反正基线也没有」这种豁免。
+ */
+const NEW_ABILITY_CASES = ['verifications', 'childState']
+
 const CASES = [
   'lifecycle',
   'commentKind',
-  'purge',
+  'softDelete',
+  'trashTtl',
   'loadFailed',
   'badStruct',
   'listing',
@@ -617,6 +900,8 @@ const CASES = [
   'detail',
   'claims',
   'setColumnWithNote',
+  'verifications',
+  'childState',
   'settings'
 ]
 
@@ -637,7 +922,7 @@ function runAll(srcRoot) {
     } catch {
       out[c] = { _error: true, _raw: `${raw.slice(-800)}${(r.stderr || '').slice(-800)}`, _code: r.status }
     }
-      fs.rmSync(home, { recursive: true, force: true })
+    fs.rmSync(home, { recursive: true, force: true })
   }
   return out
 }
@@ -649,6 +934,39 @@ function compare(aFile, bFile) {
   let fail = 0
   const diffs = []
   for (const c of CASES) {
+    if (NEW_ABILITY_CASES.includes(c)) {
+      /*
+       * 新增能力：不与基线比，改为**在新树输出上硬断言**。
+       * `absent: true` 说明新树里根本没这个入口 → 红；少任何一个断言键 → 红。
+       */
+      const got = b[c]
+      const miss = got && !got.absent ? checkNewAbility(c, got) : ['场景 absent（新树里没有这个写入口）']
+      if (miss.length) {
+        fail++
+        console.log(`  FAIL ${c}（新增能力）`)
+        for (const m of miss) diffs.push(`    ${c}: ${m}`)
+      } else {
+        pass++
+        console.log(`  PASS ${c}（新增能力，不与基线比）`)
+      }
+      continue
+    }
+    /*
+     * **两边都崩也算 PASS 的坑**：场景抛异常时结果对象里是 `{_error, _raw}`，两侧 `_raw`
+     * 只要一致（同一个缺陷复现在两棵树），字符串比较就通过——那证明不了任何行为。
+     * 所以先把「任一侧出错」单独判红，再比内容。
+     */
+    if (a[c]?._error || b[c]?._error) {
+      fail++
+      console.log(`  FAIL ${c}（场景抛异常，结果不可比）`)
+      for (const [side, obj] of [['before', a[c]], ['after', b[c]]]) {
+        if (obj?._error) {
+          const one = String(obj._raw).split(String.fromCharCode(10)).join(' ').slice(0, 300)
+          diffs.push(`    ${c}.${side}: ${one}`)
+        }
+      }
+      continue
+    }
     const left = JSON.stringify(a[c], null, 1)
     const right = JSON.stringify(b[c], null, 1)
     if (left === right) {
@@ -669,10 +987,66 @@ function compare(aFile, bFile) {
     }
   }
   for (const d of diffs) console.log(d)
-  console.log(`\n=== ${pass} PASS / ${fail} FAIL ===`)
+  console.log(`
+=== ${pass} PASS / ${fail} FAIL ===`)
   process.exit(fail === 0 ? 0 : 1)
 }
 
+/**
+ * 新增能力的硬断言：**只在新树这一侧成立**，与基线无关。
+ *
+ * 每一条都是「这东西坏了会静默错」的地方，不是凑数：
+ *  - 条数 / 结果 / 历史 → 验收模型（用例维度）走对没有；
+ *  - 落盘 → 是不是只在内存里改了；
+ *  - 广播次数 → `persist()` 之后 `emitChanged()` 发没发（界面靠它刷新）；
+ *  - 拒绝原因 → 闸门还在不在（已结项 / 回收站 / 非子卡 / 搁置中）。
+ */
+function checkNewAbility(c, got) {
+  const miss = []
+  const eq = (expr, want, what) => {
+    if (JSON.stringify(expr) !== JSON.stringify(want)) miss.push(`${what}：期望 ${JSON.stringify(want)}，实际 ${JSON.stringify(expr)}`)
+  }
+  if (c === 'verifications') {
+    eq(got.before, 0, '起始条数')
+    eq(got.afterFirst, 1, '追加一条后的条数')
+    eq(got.firstShape, [{ title: '重复提交同一 sha 只留一条', category: 'positive', result: 'fail', history: 0 }], '首条形状')
+    /* 重跑：条数不变、结果被覆盖、上一次进历史（协议定的「用例维度」）。 */
+    eq(got.afterRerun, [{ title: '重复提交同一 sha 只留一条', result: 'pass', history: ['fail'] }], '同名重跑')
+    eq(got.titles, ['重复提交同一 sha 只留一条', '空标题被拒'], '两条用例的标题')
+    eq(got.emptyTitle.reason, 'invalid', '空标题被拒')
+    eq(got.badResult.reason, 'invalid', '坏 result 被拒')
+    eq(got.badCategory.reason, 'invalid', '坏 category 被拒')
+    eq(got.onClosed.ok, false, '已结项的卡不能写验收')
+    eq(got.onTrashed.ok, false, '回收站里的卡不能写验收')
+    /* 落盘：**紧接第一次写之后**磁盘上就有它（这条才测得出 persist() 有没有被绕过）。 */
+    eq(got.onDiskAfterFirst, [{ title: '重复提交同一 sha 只留一条', result: 'fail', history: 0 }], '第一次写后已落盘')
+    /* 终态：磁盘上两条都在，重跑那条带 1 条历史。 */
+    eq(got.onDisk, [{ title: '重复提交同一 sha 只留一条', result: 'pass', history: 1 }, { title: '空标题被拒', result: 'pass', history: 0 }], '终态落盘内容')
+    /* 广播**恰好一次**：0 说明 emitChanged 没发（界面不刷新），>1 说明一次写发了多次。 */
+    eq(got.broadcastForFirstWrite, 1, '一次写入的广播次数')
+  } else if (c === 'childState') {
+    eq(got.start, { childState: 'pending', shelved: false }, '起始状态')
+    eq(got.childReadable, true, '子卡能被读到（parentId 没被白名单丢掉）')
+    eq(got.afterDoing, 'doing', '改状态')
+    eq(got.onDiskState, 'doing', '状态落盘')
+    /* 搁置**不动** childState（协议硬要求）。 */
+    eq(got.afterShelve, { childState: 'doing', shelved: true }, '搁置后状态不变')
+    eq(got.stateWhileShelved.reason, 'invalid', '已搁置时改状态被拒')
+    eq(got.stateUnchanged, 'doing', '被拒后状态没被改')
+    eq(got.shelvedAtStable, true, '重复搁置不刷新时间戳')
+    eq(got.afterUnshelve, { childState: 'doing', shelved: false }, '解冻后回到原状态')
+    eq(got.toDone.ok, true, '解冻后能改状态')
+    eq(got.parentSetState.reason, 'invalid', '父卡不能设子卡状态')
+    eq(got.parentShelve.reason, 'invalid', '父卡不能搁置')
+    eq(got.parentUntouched, { childState: null, shelved: false }, '父卡被拒后没多出字段')
+    eq(got.badState.reason, 'invalid', '坏枚举被拒')
+    eq(got.missing.reason, 'not-found', '不存在的卡')
+    eq(got.onClosed.reason, 'invalid', '已结项的子卡不能改')
+  }
+  return miss
+}
+
+/** 把嵌套结果摊平成 `a.b.c -> 值`，便于逐键比差异。数组不摊（顺序本身就是要比的内容）。 */
 function flatten(obj, prefix = '', out = {}) {
   if (obj === null || typeof obj !== 'object') {
     out[prefix] = obj
@@ -694,7 +1068,17 @@ if (require.main === module) {
   } else if (cmd === 'compare') {
     compare(arg1, arg2)
   } else {
-    const src = arg1 && arg1 !== 'src' ? path.resolve(arg1) : DEFAULT_SRC
+    /*
+     * 单跑一整套：**第一个位置参数就是源码根**。
+     *
+     * 这里曾经把 `argv[0]` 当子命令、只从 `argv[1]` 取路径，于是
+     * `node probe.cjs /path/to/base/src` 会把路径当子命令、`arg1` 为空 → 悄悄回落
+     * `DEFAULT_SRC`，**基线与现状跑的是同一棵树**，对比当然全绿。这个坑很隐蔽：
+     * 输出正常、没有报错、结论正好是「无差异」——而「无差异」正是被证伪对象的结论。
+     * 现在只认 `one` / `compare` 两个子命令，其余位置一律当路径；`src` 是老写法，照旧认。
+     */
+    const given = cmd && cmd !== 'src' ? cmd : arg1 && arg1 !== 'src' ? arg1 : ''
+    const src = given ? path.resolve(given) : DEFAULT_SRC
     const out = runAll(src)
     process.stdout.write(JSON.stringify(out))
   }
