@@ -501,6 +501,9 @@ export const forkZhCN = {
       /* 已取消列的卡面出路：回收到「待澄清」重新走一遍流程（详情页 Select 仍可改到任意列）。 */
       reopen: '重新打开',
       reopened: '已重新打开，回到待澄清',
+      /* 已结项卡重新打开：回到的是**结项时那一列**（`reopen` 不改 column），所以文案要带列名，
+         不能沿用 `reopened`（那句写死「回到待澄清」，只适用于已取消列重开）。 */
+      reopenedToColumn: '已重新打开，回到{col}',
       reopenFailed: '无法重新打开，卡可能已被改动',
       /* 删除降级到详情页（卡面不再有「丢弃」）。动作名如实反映「可还原」，
          不用「丢弃」——那听起来像永久扔掉，与「回收站 / 可还原」矛盾。 */
@@ -1493,6 +1496,8 @@ export const forkEn = {
       colCancel: 'Cancelled',
       reopen: 'Reopen',
       reopened: 'Reopened to To clarify',
+      /* 已结项卡重新打开：回到结项时那一列，文案带列名。 */
+      reopenedToColumn: 'Reopened, back to {col}',
       reopenFailed: 'Could not reopen; the card may have changed',
       moveToTrash: 'Move to trash',
       movedToTrash: 'Moved to trash',
