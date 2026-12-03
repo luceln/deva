@@ -31,16 +31,26 @@
 export type BoardKind = 'req' | 'bug'
 
 /**
- * 四档状态，**顺序即看板列序**（左 → 右）。
+ * 卡所在的列。
  *
  * `clarify` 待澄清 → `clarified` 澄清确认 → `planned` 方案确认 → `building` 实现中
+ * 是**线性工作流链**；`cancel`（已取消）是**旁路终点**，任何列都可能被判「不做」。
  *
- * ⚠️ 这是用数组固化的顺序，不是靠对象 key 序：界面按 `BOARD_COLUMN_ORDER` 渲染列，
- * 主进程校验 `setColumn` 的入参也用它。要加列就改这个数组，两边一起生效。
+ * ⚠️ **`'cancel'` 不在 `BOARD_COLUMN_ORDER` 里**。把 cancel 拼到链尾会让
+ * `nextColumnOf('building')` 返回 `'cancel'`（实现中的卡长出「推进到已取消」按钮）、
+ * `isLastColumn('building')` 变 false（结项入口从「实现中」跑到「已取消」列）。
+ * 这是 `renderer/src/redesign/board-shared.ts:20-33` 已经写死的坑，后端必须同口径。
+ *
+ * 入参校验用 `BOARD_ALL_COLUMNS`（含 cancel）；推进链判断用 `BOARD_COLUMN_ORDER`（不含）。
  */
-export type BoardColumn = 'clarify' | 'clarified' | 'planned' | 'building'
+export type BoardColumn = 'clarify' | 'clarified' | 'planned' | 'building' | 'cancel'
 
-/** 四列的顺序（唯一事实来源：界面列序 + 主进程入参校验都用它）。 */
+/**
+ * 四列工作流的顺序（唯一事实来源：界面列序 + 推进链计算）。
+ *
+ * **不含 `cancel`** —— 它是旁路终点，不参与推进链。要校验「是不是合法列名」用
+ * `BOARD_ALL_COLUMNS`，别用这个（用错了会悄悄拒掉已取消列的合法操作）。
+ */
 export const BOARD_COLUMN_ORDER: readonly BoardColumn[] = [
   'clarify',
   'clarified',
@@ -48,17 +58,26 @@ export const BOARD_COLUMN_ORDER: readonly BoardColumn[] = [
   'building'
 ] as const
 
+/**
+ * 全部合法列：工作流四列 + 旁路终点 `cancel`。**入参校验 / 读盘归一用这个**。
+ *
+ * 为什么不叫 `BOARD_COLUMN_ORDER`：那个名字已经被四列链占着，改它的语义会让
+ * 「下一列是数组下一个」这类消费点悄悄错位（多出「推进到已取消」）。
+ */
+export const BOARD_ALL_COLUMNS: readonly BoardColumn[] = [...BOARD_COLUMN_ORDER, 'cancel'] as const
+
 /** 一张板上的卡属于哪个板（`kind` 的合法值，主进程校验用）。 */
 export const BOARD_KINDS: readonly BoardKind[] = ['req', 'bug'] as const
 
 /* ═══════════════════════ 项目（多项目） ═══════════════════════
  *
- * 项目是**互斥单值归属**（不是标签）：一张卡只属于一个项目，`seq` 也按项目独立。
+ * 项目是**互斥单值归属**（不是标签）：一张卡只属于一个项目。
  *
- * ⚠️ **本轮只补类型，主进程的读写还没接。** preload 已经声明了全套通道
- * （`taskboard:projects` 等），渲染层也已经在用，但 `main/services/board.ts`
- * 里没有对应实现 —— 所以这些接口现在点了会失败。补实现是下一步的事，
- * 类型先落下来是为了让渲染层能编过（那 9 条 TS 报错就是缺这几个类型）。
+ * ⚠️ **`seq` 不按项目独立**：它是全局单值递增（`board.ts` 的 `lastSeq`），卡号 `#N`
+ * 全局唯一。所以迁卡到别的项目**不重新编号**（`deleteProject` 的 `moved` 里 `from === to`）。
+ * 早先这里写过「`seq` 也按项目独立」，那与实现不符，已改正。
+ * 真要做按项目编号，会连带改 `lastSeq` 语义与 `docs/<projectId>/req/0007-` 的产物路径约定，
+ * 是独立需求。
  */
 
 /** 一个项目。`root` 是工作目录，`null` 表示还没指定。 */
@@ -171,8 +190,9 @@ export interface BoardCommitComment {
   /**
    * 回复的是哪条一级评论。语义对齐 `BoardComment.parentId`：**二级回复不承载 `resolved`**。
    *
-   * 为两级 CR 评审回复预留。**写入侧校验还没做**（`parentId` 必须指向同一提交下确实存在的
-   * 评论，否则会出现回复挂空）——随提交评论的后端接线一起补，本轮只落协议。
+   * 为两级 CR 评审回复预留。**写入侧校验已实现**（`board.ts` 的 `addCommitComment`）：
+   * `parentId` 必须指向同一提交下确实存在的评论，否则拒绝（否则会出现回复挂空）；
+   * 指向二级评论时自动挂到它的一级父（最多两级）；回复已解决的一级评论会把它重开。
    */
   parentId?: string
   /**
@@ -697,6 +717,20 @@ export interface BoardCard {
    * 被手改坏 / 缺失——`closedAt` 在就是结过项。
    */
   closedAt?: number
+  /**
+   * 软删标记。非空 = 在回收站里，不在看板上，但卡仍在 `board.json` 里。
+   *
+   * **必须进 `BOARD_CARD_KNOWN_KEYS` 并在 `normalizeCard` 的 return 里真的输出**，
+   * 否则读盘时被白名单丢掉、`persist()` 再把结果写回 → 回收站里的卡重启后回到看板（静默数据错）。
+   *
+   * **与 `closedAt` 互斥，且结项优先**：已结项的卡不进回收站（`listTrash` 过滤 `!closedAt`）。
+   * 理由：结项 =「这件事做完了、留作历史」，回收站 =「这条我不做了」，语义互斥。
+   * 两者同时存在（手改文件）时按已结项处理。
+   *
+   * **`seq` / `column` 都不动**：恢复时卡回原列、号不变。
+   * 恢复 = 删掉这个键（`restoreDiscarded`）。
+   */
+  discardedAt?: number
   /** 我负责（可空：没人认领的卡也允许存在）。 */
   owner?: BoardActor
   /** 创建者。必填：每张卡都要能回答「谁提的」。 */

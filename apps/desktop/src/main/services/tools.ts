@@ -1668,7 +1668,13 @@ const COLUMN_LABEL: Record<BoardColumn, string> = {
   clarify: '待澄清',
   clarified: '澄清确认',
   planned: '方案确认',
-  building: '实现中'
+  building: '实现中',
+  /*
+   * 补这个 key 是 `Record` 穷尽映射在起作用：`BoardColumn` 加了 `'cancel'` 而这里不补，
+   * tsc 直接报 TS2741。**这正是想要的效果**——「加列必须同步所有文案表」变成编译期强制，
+   * 不会有一处漏掉而静默显示成 `undefined`。
+   */
+  cancel: '已取消'
 }
 
 /** 一张卡的一行摘要（board_list / board_search 共用）。 */
