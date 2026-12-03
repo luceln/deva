@@ -67,6 +67,17 @@ export interface BoardProject {
   name: string
   root: string | null
   createdAt: number
+  /**
+   * **最近一次修改**（改名 / 改绑定目录 / 归档 / 恢复）的时刻。
+   *
+   * 与卡的 `updatedAt` 同一口径：任何写操作都刷新它。`createdAt` 回答「什么时候建的」，
+   * 它回答「什么时候动过」——项目列表想按活跃度排、或想知道某项目是否久未打理时要它。
+   *
+   * 必有字段：主进程在 `createProject` 铸初值、`updateProject` / `archiveProject` /
+   * `unarchiveProject` 每次写都刷新。旧数据没有它时 `normalizeProject` 用 `createdAt` 兜底
+   * （没有更准的信息，至少不是 0）。
+   */
+  updatedAt: number
   /** 归档时间。非空＝已归档（列表默认不显示，可显式要求包含）。 */
   archivedAt?: number
 }
@@ -87,13 +98,20 @@ export interface BoardProjectUpdate {
  * 删项目时，项目下那些卡怎么办。**必须显式指定**，没有默认值：
  * 删项目不该顺手抹掉用户的需求与留痕（见 preload 的 deleteProject 注释）。
  *
- * 形状照调用方（`BoardProjectManage.remove`）：`cards` 是动作名，迁卡时
- * 目标项目在 `moveTo`。只在**项目下还有卡**时才必填，空项目可以不传整个参数。
+ * ## 为什么叫 `mode` 而不是 `cards`
+ *
+ * 早先字段名叫 `cards: 'archive' | 'move'`，极易误读成「把卡归档 / 迁走」两种都在动卡。
+ * 实际 `'archive'` 是**归档整个项目、卡一张都不动**，只有 `'move'` 才处理卡——
+ * `cards` 这个名把「归档项目」和「安置卡」混成一件事。改成 `mode` 后语义对齐：
+ * 它是「这次删除操作的处置方式」，两档含义见下。
  */
-export interface BoardProjectDeleteCards {
-  /** `archive` 一起归档 / `move` 迁到另一个项目（此时 `moveTo` 必填）。 */
-  cards: 'archive' | 'move'
-  /** 迁往哪个项目。`cards: 'move'` 时必填。 */
+export interface BoardProjectDeleteMode {
+  /**
+   * - `'archive'` **归档整个项目，项目不删、卡一张不动**（之后可恢复）。
+   * - `'move'` 把卡迁到 `moveTo` 指定的项目，然后**真的删掉**这个项目。
+   */
+  mode: 'archive' | 'move'
+  /** 迁往哪个项目。`mode: 'move'` 时必填。 */
   moveTo?: string
 }
 
@@ -137,7 +155,12 @@ export interface BoardCommitFile {
   lines?: BoardDiffLine[]
 }
 
-/** 挂在**提交**上的评论：CR 式的普通评审意见，**不套卡评论那套三段校验**。 */
+/**
+ * 挂在**提交**上的评论：CR 式的普通评审意见，**不套卡评论那套三段校验**。
+ *
+ * 两级 CR 评审回复（仿 GitHub / Aone code review）：一级是评审意见，二级是「回复某条意见」。
+ * 二级回复不承载 `resolved`（那条意见解不解决看一级）。见下两个可选字段。
+ */
 export interface BoardCommitComment {
   id: string
   /** 作者显示名。提交评论是短评，不需要 `BoardActor` 那套 id+name 成对结构。 */
@@ -145,6 +168,22 @@ export interface BoardCommitComment {
   body: string
   resolved?: boolean
   createdAt?: number
+  /**
+   * 回复的是哪条一级评论。语义对齐 `BoardComment.parentId`：**二级回复不承载 `resolved`**。
+   *
+   * 为两级 CR 评审回复预留。**写入侧校验还没做**（`parentId` 必须指向同一提交下确实存在的
+   * 评论，否则会出现回复挂空）——随提交评论的后端接线一起补，本轮只落协议。
+   */
+  parentId?: string
+  /**
+   * 作者 id（人类 / AI 的 id）。**可选**。
+   *
+   * 为什么要它：① 区分「AI 写的」与「人写的」，只有显示名的话同名或改名后会判错；
+   * ② 二级 @ 被回复人时要有稳定 id，靠 `author` 名字猜会错。
+   *
+   * 旧数据没有这个字段，读取方必须允许它缺省（不要按「必有」写死）。
+   */
+  authorId?: string
 }
 
 /** 关联的提交。 */
@@ -550,6 +589,19 @@ export interface BoardCard {
    * 可选：老卡没有。缺省按空数组处理。
    */
   commits?: BoardCommitRef[]
+  /**
+   * 验收（留痕）。**可选**：老卡没有，缺省按空数组处理。
+   *
+   * AI 写入，界面只读展示（和决策、提交一致，不提供人工新建入口）。
+   * 一条 = 一次「跑了个什么、结果 pass/fail/pending、证据在哪」。
+   */
+  verifications?: BoardVerification[]
+  /**
+   * 里程碑（动态时间线）。**可选**：老卡没有，缺省按空数组处理。
+   *
+   * AI 写入，界面只读展示。一条 = 需求推进到了哪个阶段（澄清 → 方案 → 实现 → CR → 验收 → 结项）。
+   */
+  milestones?: BoardMilestone[]
   /** 来源会话 id：这张卡是从哪个对话里提出来的。 */
   sessionId?: string
   /** 来源会话标题。跳转前要显示名字，否则只有一个 id 用户读不懂。 */
@@ -651,9 +703,76 @@ export interface BoardCard {
   creator: BoardActor
 }
 
+/**
+ * 验收结果。
+ * - `pass` 通过、`fail` 失败、`pending` 待验。
+ */
+export type BoardVerificationResult = 'pass' | 'fail' | 'pending'
+
+/**
+ * 验收用例的类别（正例 / 反例 / 回归）。界面按这个固定分组排序。
+ */
+export type BoardVerificationCategory = 'positive' | 'negative' | 'regression'
+
+/**
+ * 一次验收运行（历史里的单条记录）。
+ */
+export interface BoardVerificationRun {
+  result: BoardVerificationResult
+  /** 跑的命令（可选，等宽展示）。 */
+  command?: string
+  /** 证据：一段文本或一个可点链接。文本原样显示，URL 自动成链。 */
+  evidence?: string
+  /** 这次运行的时刻（epoch ms）。 */
+  at: number
+}
+
+/**
+ * 一条验收用例（留痕面「验收」页签用）。**AI 写入，界面只读**。
+ *
+ * 仿文章 3.5 的留痕面：每条回答「验的是什么、最新结果如何、历史怎么变过」，
+ * 不做「人工勾通过」那一步（结论由 AI 写，人看留痕）。
+ *
+ * 模型按**用例维度**组织：`result` / `command` / `evidence` / `createdAt` 是「最新一次运行」，
+ * 历史上跑过的旧结果（含旧的 fail）放在 `history`，默认折叠、不冒头、不计入顶部汇总。
+ */
+export interface BoardVerification {
+  id: string
+  /** 这条用例在验什么（一句话）。 */
+  title: string
+  /** 用例类别：正例 / 反例 / 回归。界面按此固定分组。 */
+  category: BoardVerificationCategory
+  /** 最新结果（= `history` 最后一条的 result）。 */
+  result: BoardVerificationResult
+  /** 最新一次跑的命令（可选，等宽展示）。 */
+  command?: string
+  /** 最新一次的证据：一段文本或一个可点链接。文本原样显示，URL 自动成链。 */
+  evidence?: string
+  /** 最近一次运行的时间（epoch ms）。 */
+  createdAt: number
+  /** 历史运行（不含最新那次）；默认不展开展示。 */
+  history?: BoardVerificationRun[]
+}
+
+/**
+ * 一个里程碑（留痕面「动态」页签用）。**AI 写入，界面只读**。
+ *
+ * 纵向时间线的一条：需求推进到 `stage` 阶段时记一条，可带详情与关联链接。
+ */
+export interface BoardMilestone {
+  id: string
+  /** 时刻（epoch ms）。 */
+  at: number
+  /** 阶段节点：澄清 / 方案 / 实现 / CR / 验收 / 结项。 */
+  stage: 'clarify' | 'plan' | 'build' | 'cr' | 'verify' | 'close'
+  title: string
+  detail?: string
+  /** 关联链接：一次提交或一个 CR。 */
+  link?: { kind: 'commit' | 'cr'; ref: string }
+}
+
 /** `board.json` 的磁盘形状。 */
-export interface BoardFile {
-  version: 1
+export interface BoardFile {  version: 1
   cards: BoardCard[]
   /**
    * 项目清单（**可选**，向后兼容没有这个字段的旧文件）。
@@ -693,10 +812,10 @@ export interface BoardCardCreate {
   /** 缺省 `true`：手工新建的卡先当草稿，确认后才成真卡。 */
   draft?: boolean
   /**
-   * 归属项目。缺省落到 `default`。
+   * 归属项目。缺省落到 `default`（由读取方按 `DEFAULT_PROJECT_ID` 解释，**写入侧不补**）。
    *
-   * ⚠️ 字段在这里、**主进程的 `createCard` 还没读它**（多项目是未完成的工作）。
-   * 先补字段是为了让 `createCardInProject` 能编过；读它要与项目功能一起落地。
+   * 主进程 `createCard` 已读它：传了就写在卡上；传一个不存在的 id 会被拒（`invalid`）
+   * ——否则会造出一张指向不存在项目的孤儿卡，在按项目筛选的界面上永远不出现。
    */
   projectId?: string
   creator: BoardActor
@@ -779,13 +898,17 @@ export interface BoardCardDetailPatch {
  * - `forbidden`：**权限黑名单**拒绝（AI 试图做人的动作）。什么都没改，`message` 说清为什么。
  *   与 `invalid` 分开是因为界面要显示不同的话：`invalid` 是「你填错了」，`forbidden` 是
  *   「这件事得你本人来点」。压成一种的话，AI 越权会被显示成「参数有误」，误导用户去改参数。
+ * - `conflict`：**状态已变，拒绝执行**。当前只有 `restoreColumn`（撤销推进）用：撤销 toast 挂 8 秒，
+ *   期间用户可能又推了/拖走了这张卡，此时回写旧快照会覆盖后来的操作。与 `invalid`/`forbidden`
+ *   分开的理由同上面两条——界面要能说「没撤销，因为你已经改过了」，而不是「参数有误」。
+ *   语义上什么都没改。
  */
 export type BoardWriteResult<T> =
   | { ok: true; card: T }
-  /** `not-found` / `invalid` / `forbidden`：什么都没改。`write-failed`：**内存已改**，带新值。 */
+  /** `not-found` / `invalid` / `forbidden` / `conflict`：什么都没改。`write-failed`：**内存已改**，带新值。 */
   | {
       ok: false
-      reason: 'not-found' | 'write-failed' | 'invalid' | 'forbidden'
+      reason: 'not-found' | 'write-failed' | 'invalid' | 'forbidden' | 'conflict'
       message?: string
       card?: T
     }

@@ -28,6 +28,8 @@ import {
   addCommit,
   addDecision,
   allCards,
+  BOARD_BRIEF,
+  BOARD_GUIDE,
   createCard,
   DEFAULT_PROJECT_ID,
   getCard,
@@ -695,7 +697,27 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
     brief:
       '为用户创建定时任务（周期执行或一次性，如「每天 10 点发我热点新闻」「下午 5 点提醒我开会」）：生成一张确认名片，用户确认后才真正创建。'
   },
-  create_mcp: { brief: '把一个 MCP 服务接入 Deva：写入配置并启用。仅在用户明确想接入某个 MCP 服务时使用。' }
+  create_mcp: { brief: '把一个 MCP 服务接入 Deva：写入配置并启用。仅在用户明确想接入某个 MCP 服务时使用。' },
+
+  /* ── 看板（11 个）──
+   * 与 browser 同一套做法：工具表里只放一句话 + 参数骨架，完整定义与 `BOARD_GUIDE` 由 tool_search
+   * 在第一次调用前给出（没查就调用会被拦下并附上用法）。理由见 `board.ts` 的 `BOARD_BRIEF` 注释：
+   * 11 个工具全量展开约 7.2k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
+   *
+   * 为什么 11 个都 defer 而不用「只对长描述的几个 defer」：`tool_search` 一次可查多个，
+   * 模型看到任何一个 board_* 上没写完整用法就会先查一次，查一次就拿到全部——留一半常驻会让
+   * 「哪些查过、哪些没查」变成记不清的状态，且常驻那几个仍撑大工具表。 */
+  board_list: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_projects: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_get: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_search: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_decisions: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_comment: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_resolve: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_link_commit: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_move: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_propose_decision: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
 }
 
 export const toolSpecs: ToolSpec[] = fullToolSpecs.map((t) => {
