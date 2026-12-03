@@ -856,6 +856,14 @@ export interface ToolContext {
   /** 当前对话的角色：browser 在浏览器窗口的标签上显示其头像。 */
   personaId?: string
   /**
+   * 当前角色**显示名**（给看板评论署名等需要人读的地方用）；缺省回落到 `personaId`。
+   *
+   * 为什么与 `personaId` 分开：`personaId` 是身份标识（`general`），改名 / 归组 / 权限判断
+   * 都靠它，不能拿名字替代——但把它当**显示名**用，用户在看板上看到的是「general」而不是
+   * 「Deva」。两者用途不同，所以分两个字段，`id` 永远用前者。
+   */
+  personaName?: string
+  /**
    * 项目成员的会话：browser 请用户在网页上操作（handoff）时不弹浏览器窗口，由主对话输入框上方的通知行提醒，
    * 提示条署成员名；开始等待时调 notify（用户没在看 Deva 时弹系统通知）。
    */
@@ -1623,9 +1631,19 @@ function errorSummary(e: unknown): string {
  *
  * `ctx.personaId` 是**当前对话绑定的角色**（由主进程在 `chat-turns.ts` 里解析后写进 ToolContext），
  * 不是模型传的。取不到时用 `'agent'` 兜底——它仍不是 `user`，五条黑名单照样生效。
+ *
+ * ## `id` 与 `name` 用两个字段（别合并）
+ *
+ * `id` 恒为 `personaId`：它是身份标识，`aiMayResolveComment` 的「自己写的」判定、
+ * 认领归属、按作者归组都按它比。拿名字当 id 会让这些判定在改名后全部失配。
+ *
+ * `name` 优先取 `ctx.personaName`（角色显示名，如「Deva」）；没有才回落到 `personaId`。
+ * 早先这里直接用了 `personaId`，于是 AI 写的评论在界面上署名成 `general`——
+ * 用户看到的是一个内部 id。M2 起 AI 评论（退回依据）会常态化出现在卡上，必须改正。
  */
 function aiCaller(ctx: ToolContext): BoardCaller {
-  return { kind: 'ai', id: ctx.personaId ?? 'agent', name: ctx.personaId ?? 'AI' }
+  const id = ctx.personaId ?? 'agent'
+  return { kind: 'ai', id, name: ctx.personaName ?? ctx.personaId ?? 'AI' }
 }
 
 /**
