@@ -28,6 +28,7 @@ import {
   addCommit,
   addDecision,
   allCards,
+  cache,
   BOARD_BRIEF,
   BOARD_GUIDE,
   createCard,
@@ -727,7 +728,9 @@ const fullToolSpecs: ToolSpec[] = [
       '建一张**草稿卡**（`draft: true`，界面上半透明，要用户点确认才成真卡）。用于把群里聊出来的需求 / bug 落地。' +
       'AI 只能建草稿：**不能确认草稿卡、不能删卡**。建卡前最好先用 board_search 确认没有重复的。\n\n' +
       '**`project` 省略时按当前挂载目录推导；推导不出来会报错要求你显式指定**，不会静默落到默认项目' +
-      '（静默落错项目比报错麻烦得多：卡会出现在用户没想到的地方）。',
+      '（静默落错项目比报错麻烦得多：卡会出现在用户没想到的地方）。\n\n' +
+      '**建子卡（拆解一张卡）**：传 `parentId` = 父卡 id。子卡会**继承父卡的项目与列**，初始状态 pending，' +
+      '追加在父卡现有子卡的末尾。只有一层——父卡自己不能是子卡。子卡建完用 `board_child_state` 推进状态。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -735,7 +738,13 @@ const fullToolSpecs: ToolSpec[] = [
         kind: { type: 'string', enum: ['req', 'bug'], description: '需求还是 Bug。默认 req。' },
         project: {
           type: 'string',
-          description: '项目 id（board_projects 返回的）。省略则按当前挂载目录推导；推导不出会报错。'
+          description: '项目 id（board_projects 返回的）。省略则按当前挂载目录推导；推导不出会报错。建子卡时忽略（继承父卡）。'
+        },
+        parentId: {
+          type: 'string',
+          description:
+            '建**子卡**时给父卡 id。省略 = 建一张普通卡。子卡继承父卡的项目与列、初始 childState=pending、' +
+            '排在现有子卡末尾。父卡不存在 / 父卡自己是子卡 / 父卡已结项或在回收站里 → 被拒。'
         },
         description: { type: 'string', description: '描述正文（Markdown，可选）。' },
         priority: { type: 'string', enum: ['P0', 'P1', 'P2'], description: '优先级（可选）。' },
@@ -1751,18 +1760,32 @@ const COLUMN_LABEL = BOARD_COLUMN_LABEL
 
 /** 一张卡的一行摘要（board_list / board_search 共用）。 */
 function cardLine(c: BoardCard, projectLabel?: string): string {
+  /*
+   * **子卡要标明「是哪张卡的第几个子项」**。`listCards()` 里父子平铺（那是对的：广播与
+   * 界面都拿全量），但列表上直接平铺会让模型以为这是一张独立的需求——它会去给子卡换列、
+   * 或者把父卡和它的子卡当成两件不同的事。子卡不占列，`[列]` 与「停滞 N 天」对它都没意义
+   * （那两个描述的是父卡的位置），用子项标记替掉。
+   */
+  const child = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
   const bits = [
     projectLabel ? `[${projectLabel}]` : '',
     `#${c.seq}`,
     c.title,
-    `[${COLUMN_LABEL[c.column]}]`,
+    c.parentId
+      ? `↳ 子项${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
+      : `[${COLUMN_LABEL[c.column]}]`,
     c.priority ? c.priority : '',
     c.draft ? '（草稿）' : '',
-    `停滞 ${stallDays(c)} 天`,
+    ...(c.parentId ? [] : [`停滞 ${stallDays(c)} 天`]),
     `决策 ${(c.decisions ?? []).length}`,
     `提交 ${(c.commits ?? []).length}`
   ]
   return `- ${bits.filter(Boolean).join(' · ')}  \`${c.id}\``
+}
+
+/** 子卡四态的中文名（`board_list` / 子卡回执共用；只有一处，别在别处再写一份）。 */
+function childStateLabel(s: NonNullable<BoardCard['childState']>): string {
+  return { pending: '未开始', doing: '进行中', done: '已完成', dropped: '已废弃' }[s]
 }
 
 /**
@@ -1994,7 +2017,18 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     `- 标签：${c.tags?.length ? c.tags.join('、') : '（无）'}`,
     `- 停滞：${stallDays(c)} 天没换列；最近活动：${new Date(c.updatedAt).toLocaleString()}`,
     `- 创建者：${c.creator.name}${c.owner ? `；负责人：${c.owner.name}` : ''}`,
-    ...(c.closedAt ? [`- **已结项**：${new Date(c.closedAt).toLocaleString()}`] : [])
+    ...(c.closedAt ? [`- **已结项**：${new Date(c.closedAt).toLocaleString()}`] : []),
+    /*
+     * 子卡要自己报出身份：`board_get` 拿到的是一张普通形状的卡，`parentId` 不在上面那几行里。
+     * 不报的话模型会把它当独立需求去 `board_move`（子卡不占列，换列对父卡也没意义），
+     * 或者去查「这张卡的子卡在哪」——而它自己就是子卡。
+     */
+    ...(c.parentId
+      ? [
+          `- **子卡**：父卡 \`${c.parentId}\`${c.childState ? `；状态 ${childStateLabel(c.childState)}` : ''}` +
+            `${c.shelvedAt ? `；已搁置（${new Date(c.shelvedAt).toLocaleString()}）` : ''}（子卡不占列，进度用 board_child_state 推进）`
+        ]
+      : [])
   ]
   if (c.sessionTitle) lines.push(`- 来源会话：${c.sessionTitle}`)
 
@@ -2590,6 +2624,14 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
   const title = typeof a.title === 'string' ? a.title.trim() : ''
   if (!title) return { content: '请给 title。', summary: '参数无效', isError: true }
   /*
+   * **建子卡时不解析项目**：子卡继承父卡的项目（协议 `parentId` 那条）。此时若还按
+   * `project` / 挂载目录推导，会得到一个与父卡无关的项目 id，然后被 `createCard` 忽略——
+   * 但推导**失败**时它会先报错，于是「拆一张挂在 A 项目下的卡」会因为「当前目录对不上任何项目」
+   * 而被拦下，报的还是个项目问题，与真实原因无关。所以子卡这条路整段跳过。
+   */
+  const parentId = typeof a.parentId === 'string' ? a.parentId.trim() : ''
+
+  /*
    * **建卡必须落到一个具体项目**（`required: true`）。
    *
    * 为什么不跟 `board_list` 一样「推导不出就列全部」：写操作没有「全部项目」这个落点。
@@ -2606,9 +2648,12 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
    * 只有 `board_projects` 才能拿到 id。只说「必须指定 project」等于让它再猜一次。
    * `resolveProjectArg` 的 required 分支已经拼上了 `现有项目：<id>（<name>）…`。
    */
-  const resolved = resolveProjectArg(a.project, ctx, { required: true })
-  if ('error' in resolved) return resolved.error
-  const projectId = resolved.projectId
+  let projectId: string | undefined
+  if (!parentId) {
+    const resolved = resolveProjectArg(a.project, ctx, { required: true })
+    if ('error' in resolved) return resolved.error
+    projectId = resolved.projectId
+  }
 
   const caller = aiCaller(ctx)
   const r = createCard({
@@ -2617,7 +2662,8 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
     // **恒为草稿**：AI 只能建草稿，要用户点确认才成真卡（五条黑名单之一）。
     draft: true,
     creator: { id: caller.id, name: caller.name },
-    projectId,
+    ...(projectId ? { projectId } : {}),
+    ...(parentId ? { parentId } : {}),
     ...(typeof a.description === 'string' ? { description: a.description } : {}),
     ...(a.priority === 'P0' || a.priority === 'P1' || a.priority === 'P2' ? { priority: a.priority } : {}),
     ...(Array.isArray(a.tags) ? { tags: a.tags.filter((t): t is string => typeof t === 'string') } : {}),
@@ -2630,6 +2676,19 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
    * 不带的话它只能从 `#1` 反推，而 `#1` 在每个项目里都存在——正是这次缺陷的形态。
    */
   const pname = listProjects(true).find((p) => p.id === r.card.projectId)?.name ?? r.card.projectId
+  if (parentId) {
+    /*
+     * 子卡的回执要给出三件它自己看不到的事：**父卡是谁**（它只认 parentId）、
+     * **排在第几**（`childOrder` 决定展开列表里的位置）、**初始状态是什么**（后面推进要基于它）。
+     */
+    return {
+      content:
+        `已建子卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`），挂在父卡 \`${parentId}\` 下第 ${r.card.childOrder} 位，` +
+        `初始状态 pending。项目与列继承自父卡（「${pname}」/ ${r.card.column}）。` +
+        `它同样是草稿，等用户点确认；推进进度用 board_child_state。`,
+      summary: '已建子卡'
+    }
+  }
   return {
     content:
       `已建草稿卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`，项目「${pname}」\`${r.card.projectId}\`）。` +
