@@ -456,6 +456,10 @@ export const forkZhCN = {
     board: {
       tab: '看板',
       title: '看板',
+      /* 看板左栏（筛选栏）收起 / 展开。**不复用 `cf.collapseList`**——那指会话列表，
+         两者左栏独立，提示文案要各说各的。 */
+      collapseSide: '收起筛选栏',
+      expandSide: '展开筛选栏',
       subReq: '需求',
       subBug: 'Bug',
       /* 旧的四个互斥筛选项（全部/我负责的/我创建的/草稿）已被四个可叠加维度取代：
@@ -493,6 +497,42 @@ export const forkZhCN = {
       colClarified: '澄清确认',
       colPlanned: '方案确认',
       colBuilding: '实现中',
+      colCancel: '已取消',
+      /* 已取消列的卡面出路：回收到「待澄清」重新走一遍流程（详情页 Select 仍可改到任意列）。 */
+      reopen: '重新打开',
+      reopened: '已重新打开，回到待澄清',
+      reopenFailed: '无法重新打开，卡可能已被改动',
+      /* 删除降级到详情页（卡面不再有「丢弃」）。动作名如实反映「可还原」，
+         不用「丢弃」——那听起来像永久扔掉，与「回收站 / 可还原」矛盾。 */
+      moveToTrash: '移到回收站',
+      movedToTrash: '已移到回收站',
+      /* 卡面右上角 ⋯ 菜单。 */
+      cardMenu: '更多操作',
+      moveToCancel: '移到已取消',
+      movedToCancel: '已移到已取消',
+      trashConfirm: '移到回收站后 30 天内可还原，之后将自动清除。',
+      /* 归档视图（已结项 + 回收站）——一个入口、两个 tab。 */
+      archiveEntry: '已结项与回收站',
+      archiveTitle: '已结项与回收站',
+      tabClosed: '已结项',
+      tabTrash: '回收站',
+      closedEmpty: '还没有已结项的卡',
+      closedEmptyHint: '卡在「实现中」列点「结项」后会出现在这里',
+      trashEmpty: '回收站是空的',
+      trashEmptyHint: '从卡详情「移到回收站」的卡会在这里保留 30 天',
+      remainingDays: '剩余 {n} 天',
+      restoreDiscarded: '恢复',
+      trashedRestored: '已恢复到原来的列',
+      trashRestoreFailed: '无法恢复这张卡',
+      closedAtMeta: '结项于 {at}',
+      trashedAtMeta: '移入回收站于 {at}',
+      wasColumn: '原列：{col}',
+      resetToSeed: '重置为种子数据',
+      resetConfirmTitle: '重置为种子数据',
+      resetConfirmMessage: '会清空你手工添加或修改的所有看板数据，恢复成初始演示内容。此操作不可撤销。',
+      resetConfirmOk: '重置',
+      resetDone: '已重置为种子数据',
+      resetUnavailable: '仅预览态可用（真机请用正式数据）',
       /* 空列提示。所有列共用同一句——图标已经区分了列含义，文字再区分是啰嗦。
          原值是单个「空」字，太简陋（用户反馈），改成一句完整短语。 */
       emptyCol: '暂无卡片',
@@ -550,6 +590,8 @@ export const forkZhCN = {
       advanced: '已推进到{col}',
       back: '返回看板',
       backToParent: '返回上级',
+      backToArchive: '返回归档',
+      openArchiveDetail: '查看详情',
 
       /* ── 详情字段（用户八条决定新增） ── */
       fieldPriority: '优先级',
@@ -558,9 +600,14 @@ export const forkZhCN = {
       fieldTags: '标签',
       fieldDescription: '描述',
       descriptionPlaceholder: '这张卡要做什么、为什么做',
-      tagPlaceholder: '加标签',
+      descDone: '完成',
+      descCancel: '取消',
+      draftCannotDrag: '草稿卡要先「确认成立」才能拖动换列',
+      tagPlaceholder: '加标签，多个用逗号分隔',
+      tagBatchNote: '支持逗号、分号、顿号批量添加',
       tagRemove: '删掉这个标签',
       tagAdd: '标签',
+      tagMore: '展开全部标签',
       attachReadFailed: '读不出这个文件，换一张试试',
       detailSaveFailed: '无法保存，稍后再试',
       /* ── 标题下方的属性行 ──
@@ -596,13 +643,16 @@ export const forkZhCN = {
         codeBlock: '代码块',
         ul: '无序列表',
         ol: '有序列表',
+        check: '任务列表',
         image: '贴图'
       },
       /* 来源会话。点一下跳到那个对话。 */
       sessionOpen: '打开这个对话',
       sessionJump: '预览态不跳转，真实环境会打开对话 {id}',
       /* 认领会话（方案第二步）：谁在管这张卡。与「来源」是两件事——来源是"谁建的"，认领是"谁在管"。 */
-      claimsLabel: '在管',
+      /* 「负责会话」：谁**正在管**这张卡。原「在管」是生造词，读起来不知所谓（用户明确否掉）。
+         与新建卡里的「负责人」是两件事：负责人是人手填的字段，这里是**哪个会话**在跑它。 */
+      claimsLabel: '负责会话',
       /* ── 多项目 ──
          项目 = 「这是谁的板」，与「需求 / Bug」正交，所以两处文案都要独立、不互相嵌套。
          名字上限 40 字（界面 maxLength，后端另有校验）：再长侧栏里必然截断，认不出是哪个项目。 */
@@ -684,22 +734,27 @@ export const forkZhCN = {
       projectArchivedSwitch: '已归档「{name}」，当前项目换成了「{name2}」',
       projectDeletedSwitch: '已删除「{name}」，当前项目换成了「{name2}」',
       projectDeletedNoTarget: '已删除「{name}」，当前没有其它项目了',
-      /* 「在管」状态的徽标文案。**不能与左边标签同字**（「在管 在管」读起来像重复）；
+      /* 删的**不是当前项目**（删别的项目）时用：只说删掉了哪个，不提切换。 */
+      projectDeletedOk: '已删除「{name}」',
+      /* 「负责会话」状态的徽标文案。**不能与左边标签同字**（「负责会话 负责会话」读起来像重复）；
          标签说「这是什么属性」，徽标说「当前处于这个状态」。 */
       claimActive: '活跃',
-      claimCount: '{n} 个会话在管',
-      /* 撤回认领：只撤**这一个会话**的认领，其它会话在管的仍在管（一张卡可多会话共管）。 */
-      claimRelease: '结束在管',
+      claimCount: '+{n}',
+      /* `+N` 的悬停说明：`+N` 单独一个会被读成「展开更多」，这句补全「另有 N 个」。 */
+      claimCountFull: '另有 {n} 个会话也在负责这张卡',
+      /* 撤回认领：只撤**这一个会话**的认领，其它会话负责的仍负责（一张卡可多会话共管）。 */
+      claimRelease: '结束负责',
       /* 多会话浮层里**每行**的撤回按钮：它撤的是「这一行那个会话」，不是「全部」。
          单人情形仍用 `claimRelease`（「结束在管」），两处措辞不同是因为范围不同。 */
       claimReleaseOne: '结束',
-      claimReleased: '已结束在管',
+      claimReleased: '已结束负责',
       /* 重复撤回不是成功——主进程返回 `not-found`。静默无变化会让人以为按钮坏了，
          所以要明说「已经不存在了」。 */
       claimReleaseMissing: '这条认领已经不存在了',
       claimLatest: '最近：{name}',
       /* 无认领是**待补状态**（空看板里所有卡都是人建的），橙色提示 + 指派入口。 */
-      claimNone: '还没有会话在管这张卡',
+      claimNone: '暂未指派',
+      claimNoneFull: '这张卡还没有会话负责，评论不会唤醒任何人。点「指派」挑一个会话。',
       claimAssign: '指派',
       claimChange: '更换',
       claimPickTitle: '指派给哪个会话',
@@ -720,9 +775,11 @@ export const forkZhCN = {
       /** 评论报告缺段。原来的 `missingSection` 是产物与评论共用的，产物砍掉后按用途分开：
           评论这条不带「产物」字样（它说的是一份评论报告）。 */
       commentMissingSection: '这份评论缺一段：{name}',
-      commentPlaceholder: '按三段写：## 事实源读取、## 关键发现、## 待确认口径',
-      /* 提交评论是 CR 式评审意见，**不套三段模板**（见 `BoardCommitDetail.tsx` 里的注释），
-         所以不能复用 `commentPlaceholder`——那句话会让人以为写了三段才会被校验。 */
+      commentPlaceholder: '写下你的评论…',
+      /* 提交评论是 CR 式评审意见（针对一次提交，不是针对整张卡），
+         所以措辞要写明对象是「这次提交」，不能与卡评论的占位混用。
+         **占位是给人看的自然提示，不写 AI 的三段模板**——那是 AI 交报告的约定，
+         出现在人的输入框里会让人以为「必须按模板写」（实测用户当场指出）。 */
       commitCommentPlaceholder: '对这次提交的意见，Ctrl+Enter 提交',
       commentSubmit: '提交评论',
       commentResolve: '标已解决',
@@ -733,6 +790,7 @@ export const forkZhCN = {
       replyByAI: 'AI 回复',
       replyPlaceholder: '回复这条…（Ctrl+Enter 提交）',
       commentResolved: '已解决',
+      commentAi: 'AI',
       commentDelete: '删除',
       /* 删一级评论会连它的回复一起删。**把条数报出来**：静默删掉 N 条回复，
          用户会以为是自己看漏了，也会让「谁删了我的回复」变成无人可查的事。
@@ -743,7 +801,6 @@ export const forkZhCN = {
       commentDeleteConfirmWith: '删掉这条评论，连同 {n} 条回复一起删。',
       commentBlocked: '还缺『{names}』，补上再提交',
       commentEmpty: '先写点内容再提交',
-      commentWrite: '写评论',
       cancel: '收起',
       editHint: '双击编辑',
       noComments: '还没有评论',
@@ -755,6 +812,31 @@ export const forkZhCN = {
       /** 页签标签（不带计数）：计数由 `.bd__tabn` 单独画，为 0 时不画。 */
       commits: '提交',
       commitsEmpty: '还没有关联提交。',
+      /* ── 留痕面：验收 / 动态 两个页签 ── */
+      verifyTab: '验收',
+      verifyEmpty: '还没有验收记录。AI 跑过验收后，跑的命令与结果会记在这里。',
+      verifyPass: '通过',
+      verifyFail: '失败',
+      verifyPending: '待验',
+      verifyCatPositive: '正例',
+      verifyCatNegative: '反例',
+      verifyCatRegression: '回归',
+      verifyHistoryShow: '历史 {n} 次',
+      verifyHistoryHide: '收起历史',
+      activityTab: '动态',
+      activitySortLabel: '动态排序',
+      commentSortLabel: '评论排序',
+      segOldest: '最早',
+      segNewest: '最新',
+      activityEmpty: '还没有动态。需求推进过哪些阶段，会按时间记在这里。',
+      stageClarify: '澄清',
+      stagePlan: '方案',
+      stageBuild: '实现',
+      stageCr: 'CR',
+      stageVerify: '验收',
+      stageClose: '结项',
+      milestoneCommit: '提交',
+      milestoneCr: 'CR',
       decisions: '决策',
       decisionsEmpty: '还没有决策。定了什么、否掉了什么、为什么，记在这里。',
       commitAttachOne: '关联提交',
@@ -778,6 +860,9 @@ export const forkZhCN = {
       activityLabel: '最近活动：{at}',
       activityTitleFull: '任何写入都算：评论、挂提交、改描述、换列',
       commentAdded: '评论已提交',
+      /* 真机（preload 的 addCommitComment 只收 body）还没有二级回复通道。
+         此时界面**不渲染「回复」按钮**，这条文案是万一走到该分支时的兜底说明。 */
+      commitReplyUnavailable: '回复提交评论需要主进程通道；目前只在预览态可用',
       /* ── 决策（W2） ── */
       decisionSection: '决策',
       decisionAdd: '加决策',
@@ -830,6 +915,9 @@ export const forkZhCN = {
       confirmed: '已确认，卡片进入下一列',
       confirmFailed: '无法确认这张卡，可能已被改动',
       setColumnFailed: '无法移动这张卡，可能已被改动',
+      /* 推进后的「撤销」toast：撤销过期（8 秒内用户又动过这张卡）与撤销失败分开说。 */
+      undoStale: '这张卡已经被改动，未撤销（避免覆盖你后来的操作）',
+      undoFailed: '无法撤销，卡可能已被改动',
       imageNoAlt: '正文配图',
       imageErrType: '只能插入图片文件',
       imageErrSize: '图片超过 10MB，请先压缩再插入',
@@ -842,7 +930,7 @@ export const forkZhCN = {
       addCardDraft: '先建成草稿',
       addCardSubmit: '创建',
       addCardCancel: '取消',
-      commentsCount: '{n} 条评论',
+      commentsOpen: '查看 {n} 条评论',
       /* 右栏标题的计数。总数和未解决数写在同一句里，不再让「评论」配两个不同的裸数字。
          零评论时不显示数字（标题只留「评论」），否则「评论 0」会和空态文案叠在一起。 */
       sideComments: '{total} 条评论，{open} 条未解决',
@@ -850,22 +938,47 @@ export const forkZhCN = {
 
       /* ── 结项屏 ── */
       closeoutEntry: '结项',
-      closeoutTitle: '结项：写下这次的结论',
-      closeoutSubmit: '提交结项',
+      closeoutCancel: '取消',
       closeoutDone: '已结项，这张卡已从看板移出',
       closeoutFailed: '无法结项，卡仍在看板上',
-      closeoutGroupKnowledge: '稳定知识',
-      closeoutGroupProcess: '流程改进',
-      closeoutStable1: '沉淀下来的事实',
-      closeoutStable1Hint: '这件事做完，以后可以当作前提的结论',
-      closeoutStable2: '沉淀下来的做法',
-      closeoutStable2Hint: '以后遇到同类情况照这样做的做法',
-      closeoutImprove1: '下次该照做的',
-      closeoutImprove1Hint: '这次哪些做法有效，值得下次沿用',
-      closeoutImprove2: '下次该避免的',
-      closeoutImprove2Hint: '这次哪里走了弯路，下次不要再走',
-      /* 缺项提示：点名缺的是哪一项，不只说「有几项没填」。 */
-      closeoutMissing: '{name}还没填',
+      closeoutStable1: '这次定下来的事实',
+      closeoutStable1Guide: '以后可以当前提用的结论，一条一句',
+      closeoutStable2: '值得沉淀的做法',
+      closeoutStable2Guide: '以后遇到同类，照这样做的步骤',
+      closeoutImprove1: '下次该照做的（有效经验）',
+      closeoutImprove1Guide: '这次管用、要保留的',
+      closeoutImprove2: '下次该避免的（走过的弯路）',
+      closeoutImprove2Guide: '踩过的坑，别再踩',
+      closeoutAnalyzing: 'Deva 正在分析这张卡的留痕…',
+      closeoutAnalyzeStep1: '读评论',
+      closeoutAnalyzeStep2: '汇决策',
+      closeoutAnalyzeStep3: '拟候选',
+      closeoutSkipAnalysis: '跳过分析',
+      closeoutCandidateIntro: 'Deva 从这张卡的留痕里挑出了这些候选，勾选并改好就能入库。',
+      closeoutSelCount: '已选 {sel} / 共 {total}',
+      closeoutSelectAll: '全选全部',
+      closeoutUnselectAll: '全部取消',
+      closeoutSelectGroup: '全选',
+      closeoutUnselectGroup: '取消全选',
+      closeoutSrcDecision: '来自决策 · {name}',
+      closeoutSrcCommit: '来自提交 {name}',
+      closeoutSrcVerify: '来自验收',
+      closeoutSrcMilestone: '来自动态 · {name}',
+      closeoutSrcManual: '手动添加',
+      closeoutToggle: '勾选 / 取消这条候选',
+      closeoutAddManual: '手动添加一条',
+      closeoutManualPh: '输入一条…',
+      closeoutDeleteItem: '删除这一条',
+      closeoutConfirmProgress: '待确认 {n} 条 · 覆盖 {x}/4',
+      closeoutConfirm: '确认入库',
+      closeoutGroupMissing: '{name}一条都没勾',
+      closedStatus: '已结项',
+      closedFromCol: '原列：{col}',
+      closeoutClosedTab: '结项',
+      closeoutClosedAt: '结项于 {at}',
+      closeoutClosedEmpty: '这张卡没有结项内容',
+      closeoutClosedGroupKnowledge: '稳定知识',
+      closeoutClosedGroupProcess: '流程改进',
 
       /* ── 看板设置屏 ── */
       /* 设置页里的分区名。与看板 tab 同名（都叫「看板」）会让「设置 › 看板」看起来像
@@ -877,6 +990,68 @@ export const forkZhCN = {
       setAutoConfirmHint: '关掉后拖进去仍是「手工改列，未确认」，要自己点确认',
       setColumnWidth: '列宽',
       setDefaultKind: '新建卡默认落在'
+    }
+  },
+  /* 看板工具的中文显示名（时间轴 / tool_search 卡片用）。
+     这些工具是 DevaPlus 独有的，上游 `messages.ts` 没有，所以词条放这里、深合并进 `chat.tool`。
+     键 = `blocks.tsx` 里 `TOOL_META` 的 key，与现有 `chat.tool.browser` 同一套。 */
+  chat: {
+    tool: {
+      boardProjects: '看板项目',
+      boardList: '看板列表',
+      boardGet: '看板详情',
+      boardSearch: '搜索看板',
+      boardDecisions: '看板决策',
+      boardComment: '看板评论',
+      boardResolve: '标记评论已解决',
+      boardLinkCommit: '关联提交',
+      boardMove: '移动看板卡',
+      boardProposeDecision: '提议决策',
+      boardCreate: '新建看板卡'
+    },
+    /* 看板工具的**步骤动词**（时间轴「已处理 N 步」里的动词）。键 = 工具 key，
+       与 `chat.tool` 同套；三态对应 ToolText 的 doing / base(失败) / done。
+       只加 chat.tool 不加这里，会露出 `chat.flow.done.boardXxx` 裸键。 */
+    flow: {
+      base: {
+        boardProjects: '查看看板项目',
+        boardList: '查看看板列表',
+        boardGet: '查看看板详情',
+        boardSearch: '搜索看板',
+        boardDecisions: '查看看板决策',
+        boardComment: '写看板评论',
+        boardResolve: '标记评论已解决',
+        boardLinkCommit: '关联提交',
+        boardMove: '移动看板卡',
+        boardProposeDecision: '提议决策',
+        boardCreate: '新建看板卡'
+      },
+      done: {
+        boardProjects: '已查看看板项目',
+        boardList: '已查看看板列表',
+        boardGet: '已查看看板详情',
+        boardSearch: '已搜索看板',
+        boardDecisions: '已查看看板决策',
+        boardComment: '已写看板评论',
+        boardResolve: '已标记评论已解决',
+        boardLinkCommit: '已关联提交',
+        boardMove: '已移动看板卡',
+        boardProposeDecision: '已提议决策',
+        boardCreate: '已新建看板卡'
+      },
+      doing: {
+        boardProjects: '正在查看看板项目',
+        boardList: '正在查看看板列表',
+        boardGet: '正在查看看板详情',
+        boardSearch: '正在搜索看板',
+        boardDecisions: '正在查看看板决策',
+        boardComment: '正在写看板评论',
+        boardResolve: '正在标记评论已解决',
+        boardLinkCommit: '正在关联提交',
+        boardMove: '正在移动看板卡',
+        boardProposeDecision: '正在提议决策',
+        boardCreate: '正在新建看板卡'
+      }
     }
   }
 } satisfies MessageTree
@@ -1288,6 +1463,8 @@ export const forkEn = {
     board: {
       tab: 'Board',
       title: 'Board',
+      collapseSide: 'Collapse filter panel',
+      expandSide: 'Expand filter panel',
       subReq: 'Requests',
       subBug: 'Bugs',
       /* The old four mutually-exclusive filters were replaced by four stackable
@@ -1313,6 +1490,37 @@ export const forkEn = {
       colClarified: 'Clarified',
       colPlanned: 'Planned',
       colBuilding: 'Building',
+      colCancel: 'Cancelled',
+      reopen: 'Reopen',
+      reopened: 'Reopened to To clarify',
+      reopenFailed: 'Could not reopen; the card may have changed',
+      moveToTrash: 'Move to trash',
+      movedToTrash: 'Moved to trash',
+      cardMenu: 'More actions',
+      moveToCancel: 'Move to cancelled',
+      movedToCancel: 'Moved to cancelled',
+      trashConfirm: 'Trashed cards can be restored for 30 days, then they are removed automatically.',
+      archiveEntry: 'Closed & trash',
+      archiveTitle: 'Closed & trash',
+      tabClosed: 'Closed',
+      tabTrash: 'Trash',
+      closedEmpty: 'No closed cards yet',
+      closedEmptyHint: 'Cards you close in the Building column show up here',
+      trashEmpty: 'Trash is empty',
+      trashEmptyHint: 'Cards moved to trash from the card detail stay here for 30 days',
+      remainingDays: '{n} days left',
+      restoreDiscarded: 'Restore',
+      trashedRestored: 'Restored to its original column',
+      trashRestoreFailed: 'Could not restore this card',
+      closedAtMeta: 'Closed {at}',
+      trashedAtMeta: 'Trashed {at}',
+      wasColumn: 'Was in: {col}',
+      resetToSeed: 'Reset to seed data',
+      resetConfirmTitle: 'Reset to seed data',
+      resetConfirmMessage: 'This clears all board data you added or edited and restores the initial demo content. This cannot be undone.',
+      resetConfirmOk: 'Reset',
+      resetDone: 'Reset to seed data',
+      resetUnavailable: 'Only available in preview (use real data in the app)',
       emptyCol: 'No cards yet',
       /* ── 子卡（child cards）── 与中文侧同一批键，术语对应。 */
       kidsProgress: '{done}/{total} done',
@@ -1347,6 +1555,8 @@ export const forkEn = {
       advanced: 'Moved to {col}',
       back: 'Back to board',
       backToParent: 'Back to parent',
+      backToArchive: 'Back to archive',
+      openArchiveDetail: 'View details',
       /* Detail fields (added per the user's eight decisions). */
       fieldPriority: 'Priority',
       fieldStale: 'Stalled',
@@ -1354,9 +1564,14 @@ export const forkEn = {
       fieldTags: 'Tags',
       fieldDescription: 'Description',
       descriptionPlaceholder: 'What this card should do, and why',
-      tagPlaceholder: 'Add tag',
+      descDone: 'Done',
+      descCancel: 'Cancel',
+      draftCannotDrag: 'Confirm a draft card first before dragging it to another column',
+      tagPlaceholder: 'Add tag, separate multiple with commas',
+      tagBatchNote: 'Add several at once with commas, semicolons, or 、',
       tagRemove: 'Remove this tag',
       tagAdd: 'Tag',
+      tagMore: 'Show all tags',
       attachReadFailed: 'Could not read that file, try another one',
       detailSaveFailed: 'Could not save, try again in a moment',
       fieldStatus: 'Status',
@@ -1381,12 +1596,13 @@ export const forkEn = {
         codeBlock: 'Code block',
         ul: 'Bulleted list',
         ol: 'Numbered list',
+        check: 'Task list',
         image: 'Add image'
       },
       sessionOpen: 'Open that conversation',
       sessionJump: 'Preview does not navigate; the real app would open conversation {id}',
       /* 认领会话（方案第二步）：谁在管这张卡。与「来源」是两件事——来源是"谁建的"，认领是"谁在管"。 */
-      claimsLabel: 'Managing',
+      claimsLabel: 'Responsible conversation',
       projectPick: 'Switch project',
       projectNew: 'New project',
       projectManage: 'Manage projects',
@@ -1429,14 +1645,18 @@ export const forkEn = {
       projectArchivedSwitch: 'Archived "{name}". Switched to "{name2}"',
       projectDeletedSwitch: 'Deleted "{name}". Switched to "{name2}"',
       projectDeletedNoTarget: 'Deleted "{name}". There are no other projects',
+      /* 删的**不是当前项目**（删别的项目）时用：只说删掉了哪个，不提切换。 */
+      projectDeletedOk: 'Deleted "{name}"',
       claimActive: 'Active',
-      claimCount: '{n} conversations',
-      claimRelease: 'Stop managing',
+      claimCount: '+{n}',
+      claimCountFull: '{n} more conversations are also responsible for this card',
+      claimRelease: 'End responsibility',
       claimReleaseOne: 'Stop',
-      claimReleased: 'No longer managing',
+      claimReleased: 'No longer responsible',
       claimReleaseMissing: 'That claim no longer exists',
       claimLatest: 'Latest: {name}',
-      claimNone: 'No conversation is managing this card yet',
+      claimNone: 'Unassigned',
+      claimNoneFull: 'No conversation is responsible for this card yet, so its comments wake nobody up. Pick one with Assign.',
       claimAssign: 'Assign',
       claimChange: 'Change',
       claimPickTitle: 'Assign to which conversation',
@@ -1454,9 +1674,7 @@ export const forkEn = {
       claimCancel: 'Cancel',
       claimFailed: 'Could not assign; please try again',
       commentMissingSection: 'This comment is missing a section: {name}',
-      /* 段标题是报告的内容约定，界面固定用中文；英文界面必须照实写出来，
-         否则英文用户照 "## Findings" 写，校验永远不会通过。 */
-      commentPlaceholder: 'Three sections, headings kept in Chinese: ## 事实源读取 / ## 关键发现 / ## 待确认口径',
+      commentPlaceholder: 'Write your comment…',
       /* A commit comment is a plain code-review note — no three-section template, so it must not
          reuse `commentPlaceholder`; that wording implies a template that is never enforced. */
       commitCommentPlaceholder: 'Your opinion on this commit. Ctrl+Enter to submit',
@@ -1469,6 +1687,7 @@ export const forkEn = {
       replyByAI: 'AI reply',
       replyPlaceholder: 'Reply to this… (Ctrl+Enter to send)',
       commentResolved: 'Resolved',
+      commentAi: 'AI',
       commentDelete: 'Delete',
       /* Deleting a top-level comment also deletes its replies. Report the count: silently
          dropping N replies looks like the user missed them, and "who deleted my reply"
@@ -1479,7 +1698,6 @@ export const forkEn = {
       commentDeleteConfirmWith: 'Delete this comment and its {n} replies.',
       commentBlocked: 'Still missing "{names}" (keep the heading in Chinese); fill them in before submitting',
       commentEmpty: 'Write something before submitting',
-      commentWrite: 'Write a comment',
       cancel: 'Collapse',
       editHint: 'Double-click to edit',
       noComments: 'No comments yet',
@@ -1490,6 +1708,30 @@ export const forkEn = {
       commitsHead: 'Commits ({n})',
       commits: 'Commits',
       commitsEmpty: 'No linked commits yet.',
+      verifyTab: 'Verify',
+      verifyEmpty: 'No verification records yet. Commands run and their results will show here after AI verifies.',
+      verifyPass: 'Pass',
+      verifyFail: 'Fail',
+      verifyPending: 'Pending',
+      verifyCatPositive: 'Positive',
+      verifyCatNegative: 'Negative',
+      verifyCatRegression: 'Regression',
+      verifyHistoryShow: 'History ({n})',
+      verifyHistoryHide: 'Hide history',
+      activityTab: 'Activity',
+      activitySortLabel: 'Activity sort',
+      commentSortLabel: 'Comment sort',
+      segOldest: 'Oldest',
+      segNewest: 'Newest',
+      activityEmpty: 'No activity yet. Stages this request moves through will be recorded here by time.',
+      stageClarify: 'Clarify',
+      stagePlan: 'Plan',
+      stageBuild: 'Build',
+      stageCr: 'CR',
+      stageVerify: 'Verify',
+      stageClose: 'Close',
+      milestoneCommit: 'Commit',
+      milestoneCr: 'CR',
       decisions: 'Decisions',
       decisionsEmpty: 'No decisions yet. Record what was decided, what was rejected, and why.',
       commitAttachOne: 'Link a commit',
@@ -1510,6 +1752,7 @@ export const forkEn = {
       activityLabel: 'Last activity: {at}',
       activityTitleFull: 'Any write counts: comments, commits, description, column move',
       commentAdded: 'Comment added',
+      commitReplyUnavailable: 'Replying to a commit comment needs a main-process channel; preview only for now',
       /* ── Decisions (W2) ── */
       decisionSection: 'Decisions',
       decisionAdd: 'Add decision',
@@ -1561,6 +1804,8 @@ export const forkEn = {
       confirmed: 'Confirmed; the card moved to the next column',
       confirmFailed: 'Could not confirm this card; it may have changed',
       setColumnFailed: 'Could not move this card; it may have changed',
+      undoStale: 'This card has changed since; not undone (avoids overwriting your later changes)',
+      undoFailed: 'Could not undo; the card may have changed',
       imageNoAlt: 'Image in the text',
       imageErrType: 'Only image files can be inserted',
       imageErrSize: 'The image is over 10MB; compress it before inserting',
@@ -1573,26 +1818,52 @@ export const forkEn = {
       addCardDraft: 'Save as draft first',
       addCardSubmit: 'Create',
       addCardCancel: 'Cancel',
-      commentsCount: '{n} comment(s)',
+      commentsOpen: 'View {n} comment(s)',
       sideComments: '{total} comment(s), {open} unresolved',
       sideCommentsDone: '{total} comment(s), all resolved',
 
       closeoutEntry: 'Close out',
-      closeoutTitle: 'Close out: record what this leaves behind',
-      closeoutSubmit: 'Submit close-out',
+      closeoutCancel: 'Cancel',
       closeoutDone: 'Closed out, this card is off the board',
       closeoutFailed: 'Cannot close out, the card stays on the board',
-      closeoutGroupKnowledge: 'Durable facts',
-      closeoutGroupProcess: 'Process improvements',
-      closeoutStable1: 'Fact worth keeping',
-      closeoutStable1Hint: 'What this work settled, safe to assume from now on',
-      closeoutStable2: 'Practice worth keeping',
-      closeoutStable2Hint: 'How to handle the same situation next time',
-      closeoutImprove1: 'Do again next time',
-      closeoutImprove1Hint: 'What worked here and should be reused',
-      closeoutImprove2: 'Avoid next time',
-      closeoutImprove2Hint: 'Where this went the long way round',
-      closeoutMissing: '{name} is still empty',
+      closeoutStable1: 'Facts settled this time',
+      closeoutStable1Guide: 'Conclusions you can rely on from now on, one per sentence',
+      closeoutStable2: 'Practices worth keeping',
+      closeoutStable2Guide: 'The steps to repeat when you hit the same kind of thing',
+      closeoutImprove1: 'Do again next time (what worked)',
+      closeoutImprove1Guide: 'What worked this time and is worth keeping',
+      closeoutImprove2: 'Avoid next time (detours taken)',
+      closeoutImprove2Guide: 'Pitfalls you hit, do not step in again',
+      closeoutAnalyzing: 'Deva is analyzing this card\'s history…',
+      closeoutAnalyzeStep1: 'Read comments',
+      closeoutAnalyzeStep2: 'Collect decisions',
+      closeoutAnalyzeStep3: 'Draft candidates',
+      closeoutSkipAnalysis: 'Skip analysis',
+      closeoutCandidateIntro: 'Deva picked these candidates from the card\'s history. Check and edit them, then confirm.',
+      closeoutSelCount: '{sel} of {total} selected',
+      closeoutSelectAll: 'Select all',
+      closeoutUnselectAll: 'Clear all',
+      closeoutSelectGroup: 'Select all',
+      closeoutUnselectGroup: 'Clear all',
+      closeoutSrcDecision: 'From decision · {name}',
+      closeoutSrcCommit: 'From commit {name}',
+      closeoutSrcVerify: 'From verification',
+      closeoutSrcMilestone: 'From activity · {name}',
+      closeoutSrcManual: 'Added manually',
+      closeoutToggle: 'Toggle this candidate',
+      closeoutAddManual: 'Add one manually',
+      closeoutManualPh: 'Type one…',
+      closeoutDeleteItem: 'Delete this item',
+      closeoutConfirmProgress: '{n} to confirm · covers {x}/4',
+      closeoutConfirm: 'Confirm & save',
+      closeoutGroupMissing: '{name} has nothing checked',
+      closedStatus: 'Closed',
+      closedFromCol: 'Was in: {col}',
+      closeoutClosedTab: 'Closeout',
+      closeoutClosedAt: 'Closed on {at}',
+      closeoutClosedEmpty: 'This card has no closeout content',
+      closeoutClosedGroupKnowledge: 'Durable knowledge',
+      closeoutClosedGroupProcess: 'Process improvements',
 
       settingsNav: 'Board preferences',
       setShowDrafts: 'Show draft cards',
@@ -1601,6 +1872,64 @@ export const forkEn = {
       setAutoConfirmHint: 'When off, a card dropped there stays marked as moved by hand',
       setColumnWidth: 'Column width',
       setDefaultKind: 'New cards start on'
+    }
+  },
+  /* 看板工具显示名（英文）。与 zh 同步，键同 `blocks.tsx` 的 TOOL_META key。 */
+  chat: {
+    tool: {
+      boardProjects: 'Board projects',
+      boardList: 'Board list',
+      boardGet: 'Board card',
+      boardSearch: 'Search board',
+      boardDecisions: 'Board decisions',
+      boardComment: 'Board comment',
+      boardResolve: 'Resolve comment',
+      boardLinkCommit: 'Link commit',
+      boardMove: 'Move card',
+      boardProposeDecision: 'Propose decision',
+      boardCreate: 'Create card'
+    },
+    /* 看板工具的步骤动词（英文）。与 zh 同步。 */
+    flow: {
+      base: {
+        boardProjects: 'View board projects',
+        boardList: 'View board list',
+        boardGet: 'View board card',
+        boardSearch: 'Search board',
+        boardDecisions: 'View board decisions',
+        boardComment: 'Write board comment',
+        boardResolve: 'Resolve comment',
+        boardLinkCommit: 'Link commit',
+        boardMove: 'Move card',
+        boardProposeDecision: 'Propose decision',
+        boardCreate: 'Create card'
+      },
+      done: {
+        boardProjects: 'Viewed board projects',
+        boardList: 'Viewed board list',
+        boardGet: 'Viewed board card',
+        boardSearch: 'Searched board',
+        boardDecisions: 'Viewed board decisions',
+        boardComment: 'Wrote board comment',
+        boardResolve: 'Resolved comment',
+        boardLinkCommit: 'Linked commit',
+        boardMove: 'Moved card',
+        boardProposeDecision: 'Proposed decision',
+        boardCreate: 'Created card'
+      },
+      doing: {
+        boardProjects: 'Viewing board projects',
+        boardList: 'Viewing board list',
+        boardGet: 'Viewing board card',
+        boardSearch: 'Searching board',
+        boardDecisions: 'Viewing board decisions',
+        boardComment: 'Writing board comment',
+        boardResolve: 'Resolving comment',
+        boardLinkCommit: 'Linking commit',
+        boardMove: 'Moving card',
+        boardProposeDecision: 'Proposing decision',
+        boardCreate: 'Creating card'
+      }
     }
   }
 } satisfies MessageTree
