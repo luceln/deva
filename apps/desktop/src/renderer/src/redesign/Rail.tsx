@@ -83,16 +83,25 @@ export function IconRail({
   tab,
   onTab,
   listCollapsed,
+  boardSideCollapsed,
+  boardFullWidth,
   onChatsHover,
   onChatsLeave,
   onOpenSettings,
   chatAlert
 }: {
   tab: RailTab
-  /** 点亮着的「对话」图标也回调（由调用方切换会话列表的收起 / 展开）。 */
+  /** 点亮着的「对话」图标也回调（由调用方切换会话列表的收起 / 展开）；看板同理。 */
   onTab: (t: RailTab) => void
   /** 对话页的会话列表已收起：「对话」图标的提示改为「展开会话列表」，红点也显示在它上面。 */
   listCollapsed: boolean
+  /** 看板左栏（筛选栏）已收起：「看板」图标的提示改为「展开筛选栏」。 */
+  boardSideCollapsed: boolean
+  /**
+   * 看板处在整页子屏（详情 / 结项 / 提交详情）：筛选栏已被整页替换、不显示。
+   * 此时「看板」图标不再是收起/展开开关，而是「返回看板列表」。
+   */
+  boardFullWidth: boolean
   /** 悬停 / 离开「对话」图标（收起时据此浮出列表）。 */
   onChatsHover: () => void
   onChatsLeave: () => void
@@ -105,6 +114,15 @@ export function IconRail({
   // 亮着的「对话」图标点了是收起 / 展开，提示写明，免得点了以为列表丢了。
   const chatsLabel =
     tab !== 'chats' ? t('cf.tabChats') : listCollapsed ? t('cf.expandList') : t('cf.collapseList')
+  // 看板同理：列表页是收起 / 展开筛选栏；但在整页子屏里筛选栏不显示，图标改为「返回看板列表」。
+  const boardLabel =
+    tab !== 'board'
+      ? t('cf.board.tab')
+      : boardFullWidth
+        ? t('cf.board.back')
+        : boardSideCollapsed
+          ? t('cf.board.expandSide')
+          : t('cf.board.collapseSide')
   return (
     <nav className="cf-iconrail">
       <button
@@ -153,9 +171,10 @@ export function IconRail({
       </button>
       <button
         className={`cf-navbtn${tab === 'board' ? ' is-active' : ''}`}
-        title={t('cf.board.tab')}
-        aria-label={t('cf.board.tab')}
+        title={boardLabel}
+        aria-label={boardLabel}
         aria-current={tab === 'board'}
+        aria-expanded={tab === 'board' && !boardFullWidth ? !boardSideCollapsed : undefined}
         onClick={() => onTab('board')}
       >
         <LayoutGrid size={20} />

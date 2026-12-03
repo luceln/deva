@@ -12,8 +12,8 @@ import './board-project.css'
  *
  * ## 为什么删除要分两种情况
  *
- * 后端 `deleteProject(id, cards?)` 对**有卡**的项目会拒绝无参调用，要求显式声明
- * 那些卡怎么办：`{cards:'archive'}` 归档它们，或 `{cards:'move', moveTo}` 迁到另一个项目。
+ * 后端 `deleteProject(id, del?)` 对**有卡**的项目会拒绝无参调用，要求显式声明
+ * 那些卡怎么办：`{mode:'archive'}` 归档整个项目（卡不动），或 `{mode:'move', moveTo}` 把卡迁到另一个项目并删项目。
  * 这不是后端多事 —— 静默连卡一起删，用户会以为只是删了个空壳。
  *
  * **无卡的项目不问「卡怎么办」**：那是问一个不存在的问题（「哪些卡？」）。
@@ -21,15 +21,17 @@ import './board-project.css'
  * 不额外查一次）；就算这份数据过期，后端也会拒绝，用户看到拒绝再重试，
  * 这比每次都问一个空问题好。
  *
- * ## 为什么迁卡要单独提示「卡号变了」
+ * ## 什么时候会提示「卡号变了」
  *
- * `seq` 是按项目独立编号的，迁到目标项目后会**重新编号**（后端在 `moved` 里回报
- * `{from, to}`）。用户嘴里说的「#3 那张」在迁完之后可能变成 #7 ——
- * 不告诉他，之后所有口头引用都会对不上。
+ * 卡号 `seq` 是**全局唯一**的（`board.ts` 的 `lastSeq` 是模块级单值、`nextSeq()` 全局递增），
+ * 所以「删项目时把卡迁到另一个项目」**不会重新编号**——后端 `moved` 里 `from === to` 恒成立。
+ * 因此这块提示**只在卡号真的变了时才出现**（界面只取 `from !== to` 的条目），现状下它基本不弹，
+ * 删项目后走正常的成功 toast。保留这段逻辑是为了将来若改成「按项目编号」、迁卡会重编号时
+ * 它自动生效，那时不用再动这里。
  *
- * 所以这块提示**不做成 toast**：toast 一两秒就消失，用户来不及把新旧号对一遍，
- * 而卡号变了是不可逆的。做成弹层里一块**留到用户点「知道了」为止**的确认区，
- * 清单可以反复看。
+ * 卡号一旦真的变了就是不可逆的：用户嘴里「#3 那张」迁完可能变 #7，之后所有口头引用都对不上。
+ * 所以真出现时这块提示**不做成 toast**（一两秒就消失、来不及对新旧号），
+ * 做成弹层里一块**留到用户点「知道了」为止**的确认区，清单可反复看。
  *
  * ## 已知限制（#10，本轮不做）
  *
@@ -256,21 +258,21 @@ export function BoardProjectManage({
     const r = await runWrite(() =>
       boardApi().deleteProject(
         project.id,
-        mode === 'empty' ? undefined : mode === 'archive' ? { cards: 'archive' } : { cards: 'move', moveTo: moveTo! }
+        mode === 'empty' ? undefined : mode === 'archive' ? { mode: 'archive' } : { mode: 'move', moveTo: moveTo! }
       )
     )
     setDeleting(null)
     setConfirmEmpty(null)
     if (!r) return
-    /* 迁完的卡号变了（`moved: [{from, to}]`）—— 弹一块留到用户点「知道了」的确认区。
+    /* 只取**卡号真的变了**的条目（`from !== to`）。现状 seq 全局唯一、迁卡不重编号，
+       后端 `moved` 恒为 `from === to`，所以 `changed` 为空 → 不弹「卡号变了」，走下面的成功提示。
+       若将来改成按项目编号、迁卡会重编号，这里自动变成非空、弹出对照清单，无需再改。
        **不并进下面的 toast**：一个会自己消失，一个要用户确认过才关，语义不同。 */
-    if (r.moved?.length) {
-      setMoved({ to: targetName, pairs: r.moved.map((m) => ({ from: m.from, to: m.to })) })
+    const changed = (r.moved ?? []).filter((m) => m.from !== m.to)
+    if (changed.length) {
+      setMoved({ to: targetName, pairs: changed.map((m) => ({ from: m.from, to: m.to })) })
       return
     }
-    /* **`archive` 模式没有删项目**（后端归档分支直接 return，`projects.delete` 走不到），
-       所以这里必须说「已归档」。早先一律走下面的「已删除…换成了 X」，等于骗人：
-       用户按「删除项目」理解，回头会在已归档区发现它还在。 */
     if (mode === 'archive') {
       /* 归档的项目进了「已归档」分区，本地区块要重拉才看得见。 */
       void loadArchived()
@@ -280,6 +282,9 @@ export function BoardProjectManage({
       })
       return
     }
+    /* 删除（move / empty）的成功提示。**不能只在删当前项目时才提示**：删一个非当前项目时
+       原来这里一句都没有（迁移提示一旦不再触发就成了「什么也不发生」）。分支与文案沿用原来的：
+       删的是当前项目 → 说清换到了哪个；删的是别的项目 → 只说删掉了哪个。 */
     if (wasCurrent) {
       /* 删的是当前项目：同 `archive` 里那条，说清「已经换到哪个项目了」。 */
       const next = projects.find((p) => p.id !== project.id)
@@ -288,6 +293,11 @@ export function BoardProjectManage({
         message: next
           ? fill(t('cf.board.projectDeletedSwitch'), { name: project.name, name2: next.name })
           : fill(t('cf.board.projectDeletedNoTarget'), { name: project.name })
+      })
+    } else {
+      toast.show({
+        variant: 'default',
+        message: fill(t('cf.board.projectDeletedOk'), { name: project.name })
       })
     }
   }

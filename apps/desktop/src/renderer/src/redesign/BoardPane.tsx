@@ -33,28 +33,35 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
    列内空态的图标在 `board-shared.ts` 的 `COLUMN_EMPTY_ICON` 里，导出名都核实过存在。 */
 import { Plus, LayoutGrid } from 'lucide-react'
 import type { BoardColumn, BoardKind, BoardDecision } from '../../../shared/board-protocol'
-import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
+import { useDialog } from '../components/DialogProvider'
 import { fill, DragBar } from './shell-common'
 import { removeComment, unclaimCard } from './board-write-actions'
 import { BoardCardDetail } from './BoardCardDetail'
+import type { BoardCardTab } from './BoardCardTabs'
 import { BoardSidebar } from './BoardSidebar'
 import { BoardProjectManage } from './BoardProjectManage'
+import { BoardArchive } from './BoardArchive'
 import { useBoardProjects } from './use-board-projects'
 import { BoardCloseout } from './BoardCloseout'
 import {
   COLUMN_LABEL_KEY,
+  RENDERER_COLUMN_ORDER,
   isLastColumn,
+  isCancelColumn,
   isStale,
   matchesQuery,
   missingKindOf,
   nextColumnOf,
   rollbackEvidenceBody,
-  type MissingKind
+  type MissingKind,
+  type RendererColumn
 } from './board-shared'
 import {
   boardApi,
+  boardMockApi,
+  commitReplyChannel,
   type BoardCardFull as BoardCard,
   type BoardCardDetailFields,
   type BoardCloseoutValues,
@@ -79,7 +86,11 @@ export type BoardScreen =
    * 记下来路后，返回先去父卡，再从父卡返回看板，路径和进来时对称。
    */
   | { kind: 'detail'; cardId: string; fromParentId?: string }
+  /** 从归档（已结项 / 回收站）打开的卡详情：**只读**，返回回到归档视图并保持原 tab。 */
+  | { kind: 'archiveDetail'; cardId: string; tab: 'closed' | 'trash' }
   | { kind: 'closeout'; cardId: string }
+  /** 归档与回收站：整页替换看板（已结项 / 回收站两个 tab）。 */
+  | { kind: 'archive'; tab?: 'closed' | 'trash' }
   /** 提交详情页：从卡详情点提交条目进来，返回回到那张卡的详情。 */
   | { kind: 'commit'; cardId: string; sha: string }
 
@@ -120,6 +131,8 @@ interface BoardPaneProps {
   onScreenChange?: (s: BoardScreen) => void
   /** 点「来自对话」/ 认领会话里的会话名 → 切到那个对话（由外壳层实现，见 `ChatFirstShell.openThread`）。 */
   onOpenSession?: (sessionId: string) => void
+  /** 看板左栏（筛选栏）是否被用户主动收起。只对列表页生效（整页屏没有左栏）。 */
+  sideCollapsed?: boolean
 }
 
 export function BoardPane({
@@ -127,11 +140,19 @@ export function BoardPane({
   onFullWidthChange,
   screen: screenProp,
   onScreenChange,
-  onOpenSession
+  onOpenSession,
+  sideCollapsed = false
 }: BoardPaneProps): React.JSX.Element {
   const { t } = useI18n()
   const toast = useToast()
+  const dialog = useDialog()
   const [cards, setCards] = useState<BoardCard[]>([])
+  /* 归档与回收站的总条目数（已结项 + 回收站），给左栏入口的角标用。
+     这两份数据不在 `cards`（看板列）里，所以单独取、单独刷。 */
+  const [archiveCount, setArchiveCount] = useState(0)
+  /* 从归档打开的只读卡快照。归档卡不在 `cards`（看板列）里——`list()` 过滤了已结项 / 回收站，
+     所以打开归档卡时用这份本地快照渲染 `BoardCardDetail`，不依赖看板列表。切走屏 / reload 时清掉。 */
+  const [archiveCard, setArchiveCard] = useState<BoardCard | null>(null)
   const [kind, setKind] = useState<BoardKind>('req')
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_FILTERS)
   const [screenInner, setScreenInner] = useState<BoardScreen>(null)
@@ -153,6 +174,57 @@ export function BoardPane({
      （07 出屏的验收项之一）。放在 `BoardColumnView` 会随列重渲染丢失。
      用 Set 而不是 Map：这里只关心开/关，不关心顺序。 */
   const [openKids, setOpenKids] = useState<Set<string>>(() => new Set())
+  /* ── 详情页页签：**按卡各自记忆**（`Map<cardId, tab>`）─────────────────
+   *
+   * 为什么放在这一层：从卡详情进「提交详情」（`screen.kind === 'commit'`）时
+   * `BoardCardDetail` 会被卸载、返回时是重新挂载。记忆放在它内部就丢了，
+   * 用户「停在提交 → 看一条 → 返回」会退回「描述」。`BoardPane` 跨 screen 常驻，放这里才留得住。
+   *
+   * 为什么是 Map 而不是一个 `lastTab` 变量：**每张卡各自独立**。
+   * 父卡停在「子项」→ 进子卡 → 子卡里切到「决策」→ 返回父卡，父卡必须仍是「子项」。
+   * 单变量会被子卡的切换覆盖，正是要防的串卡。Map 的键就是 cardId，父子天然隔离。
+   *
+   * ## 为什么不改成「tab 挂在 `screen` 上」（历史栈语义）
+   * 那样语义更精确（返回恢复的是「进入前那一屏」，而非「这张卡最新状态」），
+   * 也更贴 Baymard 的「每个感知为新页面的视图各记一条历史」。但 `BoardScreen` 是与
+   * 外壳层共用的契约（`ChatFirstShell` 传 `screen={boardScreen}`），要改它就得同时给
+   * `detail.fromParentTab` / `commit.fromTab` 加字段，并逐个改 `goDetail`、`backFromDetail`、
+   * `onOpenCommit`、`closeout` 返回、`commit` 返回五处接线。收益只是「同一张卡从不同路径
+   * 进入各自恢复」，而用户要的是「子项返回还是子项」——Map 已满足，且改动面小得多。
+   *
+   * **只放内存，不写 localStorage**：NN/g 的边界是「同一会话内、内容未变」才该恢复位置；
+   * 跨重启恢复会让用户「不知道为什么自己在半路」。关窗即丢是刻意的。
+   *
+   * 用 state 而不是 ref：页签变化要驱动重渲染（详情页是受控的）。
+   * 没记录过的卡走下面的 `detailTabOf` 默认给「描述」。 */
+  const [detailTabs, setDetailTabs] = useState<Map<string, BoardCardTab>>(() => new Map())
+  /* 没记录过的卡：已结项卡默认落「结项」，其余默认「描述」。
+     另有两条防御：已结项卡若记着重开前留下的「描述」——见 `closeout()` 里会清掉该卡的记忆；
+     已重开的卡若还记着「结项」——见 `reopen()` 里清记忆，且这里再兜一次避免落到不存在页签。 */
+  const detailTabOf = (cardId: string, closed: boolean): BoardCardTab => {
+    const remembered = detailTabs.get(cardId)
+    if (remembered === undefined) return closed ? 'closeout' : 'desc'
+    if (!closed && remembered === 'closeout') return 'desc'
+    return remembered
+  }
+  /** 丢掉某张卡的页签记忆（结项 / 重开时调用：状态变了，旧落点不再成立）。 */
+  const clearDetailTab = useCallback((cardId: string) => {
+    setDetailTabs((prev) => {
+      if (!prev.has(cardId)) return prev
+      const next = new Map(prev)
+      next.delete(cardId)
+      return next
+    })
+  }, [])
+  const setDetailTab = useCallback((cardId: string, tab: BoardCardTab) => {
+    setDetailTabs((prev) => {
+      /* 值没变就不换 Map 引用：避免每次点子项 / 提交返回时都多一次重渲染。 */
+      if (prev.get(cardId) === tab) return prev
+      const next = new Map(prev)
+      next.set(cardId, tab)
+      return next
+    })
+  }, [])
   const toggleKids = useCallback((parentId: string) => {
     setOpenKids((prev) => {
       const next = new Set(prev)
@@ -165,6 +237,17 @@ export function BoardPane({
   const reload = useCallback(async () => {
     const list = await boardApi().list()
     setCards(list)
+    /* 顺带刷归档角标：已结项 + 回收站。读失败就保持原值（角标不是关键路径，
+       失败静默——真机上这两个通道还没接，恒为 0 正好）。 */
+    try {
+      const [closed, trash] = await Promise.all([
+        boardMockApi().listClosed(),
+        boardMockApi().listTrash()
+      ])
+      setArchiveCount(closed.length + trash.length)
+    } catch {
+      /* 预览态有实现；真机暂无，忽略。 */
+    }
   }, [])
 
   useEffect(() => {
@@ -172,6 +255,12 @@ export function BoardPane({
     /* 广播带全量卡，直接整体替换（不拼增量）。 */
     return boardApi().onChanged((list) => setCards(list))
   }, [reload])
+
+  /* 离开归档详情屏就丢掉本地卡快照：它只为那一屏服务，留着会在切到别的屏时误用。
+     切到非 archiveDetail 的任何屏（含归档列表本身）都清。 */
+  useEffect(() => {
+    if (screen?.kind !== 'archiveDetail') setArchiveCard(null)
+  }, [screen])
 
   /* 设置由 `board-settings.ts` 统一持有：看板主屏与设置弹窗里的看板分区读同一份值，
      在设置里改完关掉弹窗，这里立刻是新值（不需要刷新）。 */
@@ -214,9 +303,15 @@ export function BoardPane({
   const mine = useMemo(
     () =>
       cards.filter(
-        (c) => c.kind === kind && !c.parentId && (settings.showDrafts || !c.draft)
+        (c) =>
+          c.kind === kind &&
+          !c.parentId &&
+          (settings.showDrafts || !c.draft) &&
+          /* **按当前项目过滤**：`list()` 返回全部项目的卡，不过滤的话切项目列表不变。
+             协议约定：卡没有 `projectId` 就当默认项目（见 `board.ts` 的 `cardsOfProject`）。 */
+          (c.projectId ?? 'default') === currentProjectId
       ),
-    [cards, kind, settings.showDrafts]
+    [cards, kind, settings.showDrafts, currentProjectId]
   )
 
   /* 「现在」只在挂载/换板时取一次，不放进 render：每次 render 取一次 Date.now()
@@ -253,13 +348,13 @@ export function BoardPane({
     filters.drafts || filters.missing !== null || filters.stale > 0 || filters.query.trim() !== ''
 
   const byColumn = useMemo(() => {
-    const map = {} as Record<BoardColumn, BoardCard[]>
-    for (const col of BOARD_COLUMN_ORDER) map[col] = []
+    const map = {} as Record<RendererColumn, BoardCard[]>
+    for (const col of RENDERER_COLUMN_ORDER) map[col] = []
     /* ⚠️ 子卡**不进列分组**（B1）。`visible` 里同时有父子，直接按 card.column push
        会让子卡散到各列、父卡下面根本没有它们。这里按 parentId 分流：
        只把父卡（parentId 为空）放进列，子卡另外建索引挂给父卡。
        注意 `visible` 本身**不能**过滤掉子卡 —— 子卡的搜索/筛选要作用于父卡的展开态。 */
-    for (const c of visible) if (!c.parentId) map[c.column]?.push(c)
+    for (const c of visible) if (!c.parentId) map[c.column as RendererColumn]?.push(c)
     return map
   }, [visible])
 
@@ -293,14 +388,20 @@ export function BoardPane({
   const openCard =
     screen?.kind === 'detail' || screen?.kind === 'closeout' || screen?.kind === 'commit'
       ? cards.find((c) => c.id === screen.cardId)
-    : undefined
+      : screen?.kind === 'archiveDetail'
+        ? (archiveCard ?? undefined)
+        : undefined
 
   /* 这三屏整页替换看板、自己不占第二列（见 `renderDetail` 的 `.bd` 跨列）。上报给外壳：
      `--cf-side` 归零、拖侧栏手柄卸下。依赖 `openCard` 是因为卡被删后屏会退回看板列表，
-     那一刻已经不是全宽了。 */
+     那一刻已经不是全宽了。归档视图同样整页替换（无 openCard），单列进 `fullWidth`。 */
   const fullWidth =
-    openCard !== undefined &&
-    (screen?.kind === 'detail' || screen?.kind === 'closeout' || screen?.kind === 'commit')
+    screen?.kind === 'archive' ||
+    (openCard !== undefined &&
+      (screen?.kind === 'detail' ||
+        screen?.kind === 'closeout' ||
+        screen?.kind === 'commit' ||
+        screen?.kind === 'archiveDetail'))
   useEffect(() => {
     onFullWidthChange?.(fullWidth)
   }, [fullWidth, onFullWidthChange])
@@ -310,14 +411,23 @@ export function BoardPane({
   /** 进详情前记下滚动位置；返回时还原。
    *
    * `fromParentId` 只在「从父卡的子项里点子卡」时传 —— 见 `BoardScreen` 上那段说明。
-   * 从看板列表直接点卡不传，返回回到列表。 */
-  const goDetail = (id: string, fromParentId?: string): void => {
+   * 从看板列表直接点卡不传，返回回到列表。
+   *
+   * `tab` 是**这次进入**的落点页签，默认「描述」。显式指定（不靠 `detailTabOf` 的残留记忆）：
+   * 否则一张卡先被「点评论数」深链到「评论」、返回后再点它标题，会因为 Map 里还记着 comments
+   * 而错误地又停在「评论」——普通打开必须落默认页签。 */
+  const goDetail = (id: string, fromParentId?: string, tab: BoardCardTab = 'desc'): void => {
     const el = boardRef.current
     scrollRef.current = {
       left: el?.scrollLeft ?? 0,
       cols: [...(el?.querySelectorAll('.bd__colbody') ?? [])].map((c) => c.scrollTop)
     }
+    setDetailTab(id, tab)
     setScreen({ kind: 'detail', cardId: id, fromParentId })
+  }
+  /* 点卡面「评论数」：打开详情并直达「评论」页签。其余打开路径走 `goDetail` 的默认 tab = desc。 */
+  const goDetailComments = (id: string): void => {
+    goDetail(id, undefined, 'comments')
   }
   const backToBoard = (): void => {
     setScreen(null)
@@ -334,13 +444,14 @@ export function BoardPane({
     })
   }
 
-  async function setColumn(cardId: string, column: BoardColumn): Promise<void> {
+  async function setColumn(cardId: string, column: RendererColumn): Promise<void> {
     /* 设置「拖到实现中时自动确认」开着且拖进末列 → 这次移动直接算认可（`dragged: false`）。
        关掉时 `dragged: true`，卡上出现「手工改列，未确认」并给出确认入口。
+       **已取消列不参与这个判定**：它是旁路终点，没有「留在本列确认」这回事，拖进去不该带未确认徽标。
        **注意不要在这里调 `confirmDraft`**：那是「草稿转正 + 前进一列」，
        拿它当「认可这次移动」会把卡又推一格（语义串了，是上一轮遗留的写法）。 */
-    const dragged = settings.autoConfirm && isLastColumn(column) ? false : true
-    const r = await boardApi().setColumn(cardId, column, dragged)
+    const dragged = isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
+    const r = await boardApi().setColumn(cardId, column as BoardColumn, dragged)
     applyWrite(r, 'cf.board.setColumnFailed')
   }
 
@@ -377,21 +488,125 @@ export function BoardPane({
   /** 正常流转：把卡推进到下一列。末列没有下一列，所以不渲染入口（由调用方判）。 */
   async function advanceCard(cardId: string): Promise<void> {
     const card = cards.find((c) => c.id === cardId)
-    const next = card ? nextColumnOf(card.column) : null
-    if (!card || !next) return
+    const nextCol = card ? nextColumnOf(card.column) : null
+    if (!card || !nextCol) return
+    /* 推进链只走协议四列（`nextColumnOf` 里 cancel 不在链上，见 board-shared 注释），
+       所以这里 next 必是 BoardColumn —— 断言收窄，供 setColumn / COLUMN_LABEL_KEY 使用。 */
+    const next = nextCol as BoardColumn
+    /*
+     * **推进前先记快照**：撤销要还原的是「推之前这张卡长什么样」，
+     * 而不是「再换一次列」。区别在三个字段上（理由见主进程 `restoreColumn`）：
+     *  - `column` 回原列自不必说；
+     *  - `enteredColumnAt` 必须还原 —— 否则停滞天数归零，「在这列待了 12 天」被抹掉；
+     *  - `dragged` 必须还原 —— 否则撤销后卡面多一个「手工改列，未确认」徽标。
+     * `updatedAt` 不进快照：撤销本身也是一次人为活动，见服务函数里的说明。
+     */
+    const snapshot = {
+      column: card.column,
+      ...(card.enteredColumnAt !== undefined ? { enteredColumnAt: card.enteredColumnAt } : {}),
+      ...(card.dragged !== undefined ? { dragged: card.dragged } : {})
+    }
     const r = await boardApi().setColumn(cardId, next, false)
     /* 手动推进不是「拖拽」，所以 `dragged` 传 false：卡是被正常推下去的，不该带「未确认」标记。 */
-    if (applyWrite(r, 'cf.board.setColumnFailed')) {
-      toast.show({
-        variant: 'success',
-        message: fill(t('cf.board.advanced'), { col: t(COLUMN_LABEL_KEY[next]) })
-      })
+    if (!applyWrite(r, 'cf.board.setColumnFailed')) return
+    toast.show({
+      variant: 'success',
+      message: fill(t('cf.board.advanced'), { col: t(COLUMN_LABEL_KEY[next]) }),
+      /*
+       * **撤销**。有撤销就不需要前置确认：推进是最常做的动作，
+       * 每次多一道确认等于每天都多点几十下；而误点之后 8 秒内能干净退回，成本更低。
+       *
+       * `expectColumn: next` 是安全阀：这 8 秒里用户可能已经又推了一次、或把它拖走了。
+       * 此时当前列已不是 `next`，撤销会覆盖掉后来的操作 —— 服务层直接拒绝
+       * （`conflict`），这里提示「已经变了、没还原」，**不盲写**。
+       */
+      action: {
+        label: t('cf.undo'),
+        onClick: () => {
+          void (async () => {
+            const u = await boardApi().restoreColumn(cardId, snapshot, next)
+            if (u.ok) {
+              await reload()
+              return
+            }
+            if (u.reason === 'conflict') {
+              /* 不是错误，是「撤销已过期」：用户在这期间改过这张卡。用 warning 而不是 error，
+                 并把现状说出来（toast 里不带卡片，说列名已经足够定位）。 */
+              toast.show({ variant: 'warning', message: t('cf.board.undoStale') })
+              await reload()
+              return
+            }
+            toast.show({ variant: 'error', message: t('cf.board.undoFailed') })
+          })()
+        }
+      }
+    })
+  }
+
+  /**
+   * 移到回收站（软删除）。入口在**卡面右上角 ⋯ 菜单**。
+   * 二次确认由 `BoardPane` 自己用 `useDialog().confirm({variant:'danger'})` 弹（`trashCard` 只执行写入）。
+   * 成功后带一个撤销 toast（复用 `ToastProvider.action`，与「推进」同一套）。
+   */
+  async function trashCard(cardId: string): Promise<void> {
+    const r = await boardApi().remove(cardId)
+    if (!applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')) return
+    /* 退回看板：卡已从列里消失，停在详情页会看到一张「已不存在」的卡。 */
+    setScreen(null)
+    try {
+      const [closed, trash] = await Promise.all([
+        boardMockApi().listClosed(),
+        boardMockApi().listTrash()
+      ])
+      setArchiveCount(closed.length + trash.length)
+    } catch {
+      /* 同 reload：角标非关键路径。 */
+    }
+    toast.show({
+      variant: 'success',
+      message: t('cf.board.movedToTrash'),
+      action: {
+        label: t('cf.undo'),
+        onClick: () => {
+          void (async () => {
+            const u = await boardMockApi().restoreDiscarded(cardId)
+            if (u.ok) {
+              await reload()
+              toast.show({ variant: 'success', message: t('cf.board.trashedRestored') })
+              return
+            }
+            toast.show({ variant: 'error', message: t('cf.board.trashRestoreFailed') })
+          })()
+        }
+      }
+    })
+  }
+
+  /** 已取消列的卡「重新打开」：回收到待澄清（走同一条 setColumn，不另写改列逻辑）。 */
+  async function reopenCancelled(cardId: string): Promise<void> {
+    const r = await boardApi().setColumn(cardId, 'clarify' as BoardColumn, false)
+    if (applyWrite(r, 'cf.board.reopenFailed')) {
+      toast.show({ variant: 'success', message: t('cf.board.reopened') })
     }
   }
 
-  async function discardDraft(cardId: string): Promise<void> {
-    const r = await boardApi().remove(cardId)
-    applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')
+  /** 卡面 ⋯ → 移到回收站：先二次确认（danger），再走软删除 `trashCard`。 */
+  async function trashCardWithConfirm(cardId: string): Promise<void> {
+    const ok = await dialog.confirm({
+      title: t('cf.board.moveToTrash'),
+      message: t('cf.board.trashConfirm'),
+      confirmText: t('cf.board.moveToTrash'),
+      variant: 'danger'
+    })
+    if (ok) await trashCard(cardId)
+  }
+
+  /** 卡面 ⋯ → 移到已取消：走同一条 `setColumn`（旁路终点列，`setColumn` 里 cancel 不带未确认徽标）。 */
+  async function moveCardToCancel(cardId: string): Promise<void> {
+    const r = await boardApi().setColumn(cardId, 'cancel' as BoardColumn, false)
+    if (applyWrite(r, 'cf.board.setColumnFailed')) {
+      toast.show({ variant: 'success', message: t('cf.board.movedToCancel') })
+    }
   }
 
   /**
@@ -516,10 +731,29 @@ export function BoardPane({
     }
   }, [screen])
 
-  /** 给一次提交加评论。**不套三段校验**：这是 CR 式评审意见，不是结构化报告。 */
-  async function addCommitComment(cardId: string, sha: string, body: string): Promise<void> {
-    const r = await boardApi().addCommitComment(cardId, sha, body)
-    if (applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')) {
+  /** 给一次提交加评论。**不套三段校验**：这是 CR 式评审意见，不是结构化报告。
+   *
+   * `parentId` 有值 = 二级回复（回复某条提交评论）。传的是被点的那个 id 原样：
+   * 指一级还是二级由服务层归一（与卡评论同口径），界面不重复这层判断。
+   *
+   * 通道分两条：一级评论走 `boardApi().addCommitComment`（真机已有），
+   * 二级回复走 `commitReplyChannel()`（**目前仅预览态有**，真机没有该参数位）。
+   */
+  async function addCommitComment(
+    cardId: string,
+    sha: string,
+    body: string,
+    parentId?: string
+  ): Promise<void> {
+    const reply = parentId ? commitReplyChannel() : null
+    if (parentId && !reply) {
+      toast.show({ variant: 'error', message: t('cf.board.commitReplyUnavailable') })
+      return
+    }
+    const r = reply
+      ? await reply(cardId, sha, parentId as string, body)
+      : await boardApi().addCommitComment(cardId, sha, body)
+    if (applyWrite(r, 'cf.board.confirmFailed')) {
       toast.show({ variant: 'success', message: t('cf.board.commentAdded') })
     }
   }
@@ -537,6 +771,8 @@ export function BoardPane({
   async function closeout(cardId: string, values: BoardCloseoutValues): Promise<void> {
     const r = await boardApi().closeout(cardId, values)
     if (applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.closeoutFailed')) {
+      /* 结项是终态：清掉这张卡重开前的页签记忆，下次从归档点开才会落默认的「结项」。 */
+      clearDetailTab(cardId)
       toast.show({ variant: 'success', message: t('cf.board.closeoutDone') })
       backToBoard()
     }
@@ -544,6 +780,12 @@ export function BoardPane({
 
   /** 卡详情页。抽成具名函数：提交详情页在「提交被解绑」时要退回这里（见上面那条分支）。 */
   function renderDetail(card: BoardCard): React.JSX.Element {
+    /* 归档只读态：从「已结项 / 回收站」打开的卡。整屏只读，写操作全部不生效，
+       返回落点是归档视图且保持原 tab（不是看板）。 */
+    const isArchiveReadOnly = screen?.kind === 'archiveDetail'
+    const backFromArchiveDetail = (): void => {
+      if (screen?.kind === 'archiveDetail') setScreen({ kind: 'archive', tab: screen.tab })
+    }
     /* 返回落点：这张卡是从父卡的子项点进来的，就先回父卡（路径与进来时对称）；
        其余情况回看板列表。**不回父卡的话子卡等于"回不去"** ——
        子卡不占看板的卡位，列表里根本找不到它。 */
@@ -556,16 +798,24 @@ export function BoardPane({
       <main className="cf-conv bd">
         <BoardCardDetail
           card={card}
-          kids={childrenOf.get(card.id) ?? []}
+          readOnly={isArchiveReadOnly}
+          /* 页签按卡记忆：这张卡自己的记录，没看过就给默认「描述」。
+             **父子互不影响**：子卡里切到「决策」写的是子卡那条，父卡那条不动。 */
+          tab={detailTabOf(card.id, Boolean(card.closedAt))}
+          onTabChange={(tab) => setDetailTab(card.id, tab)}
+          kids={isArchiveReadOnly ? [] : (childrenOf.get(card.id) ?? [])}
           /* 父卡里点子卡：把自己当来路。这样从子卡返回能回到这张父卡。 */
           onOpenKid={(kidId) => goDetail(kidId, card.id)}
           onOpenCommit={(c) => setScreen({ kind: 'commit', cardId: card.id, sha: c.sha })}
-          onBack={backFromDetail}
-          /* 从子卡返回时去向是父卡，按钮文案跟着换，不写「返回看板」。 */
+          onBack={isArchiveReadOnly ? backFromArchiveDetail : backFromDetail}
+          /* 从子卡返回时去向是父卡，按钮文案跟着换，不写「返回看板」。
+             归档只读态返回归档视图，按钮写「返回归档」。 */
           backLabel={
-            screen?.kind === 'detail' && screen.fromParentId
-              ? t('cf.board.backToParent')
-              : undefined
+            isArchiveReadOnly
+              ? t('cf.board.backToArchive')
+              : screen?.kind === 'detail' && screen.fromParentId
+                ? t('cf.board.backToParent')
+                : undefined
           }
           onAddComment={(body, parentId) => addComment(card.id, body, parentId)}
           onResolveComment={(commentId, resolved) => resolveComment(card.id, commentId, resolved)}
@@ -615,11 +865,34 @@ export function BoardPane({
 
   /* ── 子屏：都是整页替换看板。
      看板设置不在其中——它是产品设置弹窗里的一个分区（`SettingsPane.tsx` 的 nav）。 */
+  if (screen?.kind === 'archive') {
+    return (
+      <BoardArchive
+        initialTab={screen.tab ?? 'closed'}
+        onBack={() => setScreen(null)}
+        onChanged={() => void reload()}
+        onOpenCard={async (id, tab) => {
+          /* 归档卡的完整内容不在看板列表里：单独按 id 取全量卡（含描述/子项/决策/提交/评论），
+             取到再进只读详情。取不到就什么都不做（用户可再点一次）。 */
+          const full = await boardApi().get(id)
+          if (full) {
+            setArchiveCard(full)
+            setScreen({ kind: 'archiveDetail', cardId: id, tab })
+          }
+        }}
+      />
+    )
+  }
+  /* 归档只读详情：`archiveCard` 由上面的 `onOpenCard` 取好；若尚未就绪（极短一帧）先渲染空，
+     不闪回看板。 */
+  if (screen?.kind === 'archiveDetail') {
+    return openCard ? renderDetail(openCard) : <main className="cf-conv bd" />
+  }
   if (screen?.kind === 'closeout' && openCard) {
     return (
       <BoardCloseout
         card={openCard}
-        onBack={() => setScreen({ kind: 'detail', cardId: openCard.id })}
+        onBack={backToBoard}
         onSubmit={(values) => closeout(openCard.id, values)}
       />
     )
@@ -638,6 +911,13 @@ export function BoardPane({
         comments={commit.comments ?? []}
         onBack={() => setScreen({ kind: 'detail', cardId: openCard.id })}
         onAddComment={(body) => addCommitComment(openCard.id, commit.sha, body)}
+        /* 二级回复：通道取不到（真机目前就是这样）时**整个不传**，
+           界面据 `undefined` 不给「回复」按钮，而不是给一个点了报错的死按钮。 */
+        onAddReply={
+          commitReplyChannel()
+            ? (parentId, body) => addCommitComment(openCard.id, commit.sha, body, parentId)
+            : undefined
+        }
       />
     )
   }
@@ -668,6 +948,9 @@ export function BoardPane({
         showDrafts={settings.showDrafts}
         draftCount={counts.drafts}
         onNewCard={() => setCreating(true)}
+        archiveCount={archiveCount}
+        onOpenArchive={() => setScreen({ kind: 'archive', tab: 'closed' })}
+        collapsed={sideCollapsed}
       />
 
       <main
@@ -716,7 +999,7 @@ export function BoardPane({
           </div>
         ) : (
           <div className="bd__cols" ref={boardRef}>
-            {BOARD_COLUMN_ORDER.map((col) => (
+            {RENDERER_COLUMN_ORDER.map((col) => (
               <BoardColumnView
                 key={col}
                 column={col}
@@ -725,13 +1008,19 @@ export function BoardPane({
                 openKids={openKids}
                 onToggleKids={toggleKids}
                 onOpen={goDetail}
+                onOpenComments={goDetailComments}
+                onDraftDragAttempt={() =>
+                  toast.show({ variant: 'warning', message: t('cf.board.draftCannotDrag') })
+                }
                 onDropCard={(id) => void setColumn(id, col)}
                 onConfirm={(id) => void confirmCard(id)}
                 onConfirmColumn={(id) => void confirmColumn(id)}
                 onAdvance={(id) => void advanceCard(id)}
-                onDiscard={(id) => void discardDraft(id)}
-                /* 结项**只给末列**：`isLastColumn` 判过再传，其余列传 undefined，
-                   卡里按下 `onCloseout` 有无决定渲不渲染（不在卡里判列名）。 */
+                onReopen={(id) => void reopenCancelled(id)}
+                onTrash={(id) => void trashCardWithConfirm(id)}
+                onMoveToCancel={(id) => void moveCardToCancel(id)}
+                /* 结项**只给末列（实现中）**：`isLastColumn` 判过再传，其余列传 undefined
+                   （含已取消列——它是旁路终点，不算末列），卡里按下 `onCloseout` 有无决定渲不渲染。 */
                 onCloseout={
                   isLastColumn(col) ? (id) => setScreen({ kind: 'closeout', cardId: id }) : undefined
                 }

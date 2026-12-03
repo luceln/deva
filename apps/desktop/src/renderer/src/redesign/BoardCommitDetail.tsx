@@ -7,6 +7,16 @@
  * 塞在右栏会让人以为「这条意见只属于这个文件」，而且右栏被文件列表挤窄后连一行 diff 都放不下。
  * 所以结构是：分栏在上，评论区横跨整个宽度垫在下面。
  *
+ * ## 评论与卡详情**同一套视觉与同一条两级规则**
+ *
+ * 积木来自 `BoardCommentItems`（`CommentItem` / `CommentAvatar` /
+ * `threadsOf`），两级规则全在 `board.css` 的 `.bd__thread` / `.bd__replies` 段：
+ * 一级之间贯穿浅色分割线、二级大幅缩进到一级作者列、整体小一档、二级不带任何分隔线。
+ * 这里只负责传数据与「回复」按钮，**不另写一套样式**——两处观感一致靠的是同一批类名。
+ *
+ * 提交评论的 `authorId` 是**可选**字段（旧数据可能缺省）：缺省时按人对待、
+ * 不挂 AI 徽标（判据见 `BoardCommentItems` 顶部注释）。
+ *
  * ## 视觉必须是 Deva 的，不是 GitHub 的
  *
  * diff 直接复用产品已有的 `.diffview` / `.diffview__line` / `.diffview__no` /
@@ -28,12 +38,13 @@
  * - **不折叠未改动区域**：mock 阶段给静态渲染就够。
  * - **不提供 diff 上的行内评论**：评论挂在整次提交上（见上）。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, FileDiff } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { MarkdownWithImages } from './MarkdownWithImages'
 import { RichText } from './RichText'
+import { CommentAvatar, CommentItem, isAI, threadsOf } from './BoardCommentItems'
 import { absoluteTime, shortSha } from './board-shared'
 import type { BoardCommitRef, BoardCommitFile, BoardCommitComment, BoardDiffLine } from './board-api'
 import './board-commit.css'
@@ -66,14 +77,23 @@ export function BoardCommitDetail({
   files,
   comments,
   onBack,
-  onAddComment
+  onAddComment,
+  onAddReply
 }: {
   commit: BoardCommitRef
   files: BoardCommitFile[]
   comments: BoardCommitComment[]
   onBack: () => void
-  /** 提交一条针对这次提交的评论。**不套三段校验**（那是结构化报告评论的要求）。 */
+  /** 提交一条针对这次提交的评论（一级）。**不套三段校验**（那是结构化报告评论的要求）。 */
   onAddComment: (body: string) => Promise<void>
+  /**
+   * 回复某条提交评论（二级）。`parentId` 可能指向一级、也可能指向二级——
+   * 服务层口径与卡评论一致（指向二级时挂到它的一级父），界面不替它做这个转换。
+   *
+   * **可缺省**：预览态（dev-mock）实现了这条通道，真机还没接（preload 的
+   * `addCommitComment` 只收 body）。缺省时列表照常渲染，只是没有「回复」按钮。
+   */
+  onAddReply?: (parentId: string, body: string) => Promise<void>
 }): React.JSX.Element {
   const { t } = useI18n()
   /* 选中的文件：默认第一个。`active` 存路径而不是下标——文件列表顺序可能变。 */
@@ -82,14 +102,30 @@ export function BoardCommitDetail({
   const [commentKey, setCommentKey] = useState(0)
   const [emptyWarn, setEmptyWarn] = useState(false)
   const [busy, setBusy] = useState(false)
+  /* 哪条正在回复（一次只开一个框，避免一排输入框）+ 它的草稿。 */
+  const [replyingTo, setReplyingTo] = useState<string | null>(null)
+  const [replyDraft, setReplyDraft] = useState('')
+  const [replyBusy, setReplyBusy] = useState(false)
+  /* 一级排序：默认最早在上（与卡评论一致）。只翻一级，二级随父走、组内不动。 */
+  const [newestFirst, setNewestFirst] = useState(false)
 
-  /* 换了提交就回到第一个文件、清空草稿：否则会拿上一次的选中文件对着新提交。 */
+  /* 换提交：连正在回复的框一起收掉，否则会把上一提交的回复草稿发给新提交。 */
   useEffect(() => {
     setActivePath(files[0]?.path ?? null)
     setDraft('')
     setCommentKey((k) => k + 1)
     setEmptyWarn(false)
+    setReplyingTo(null)
+    setReplyDraft('')
   }, [commit.sha]) // eslint-disable-line react-hooks/exhaustive-deps -- 只在换提交时重置
+
+  /* 两级树：与卡评论同一份 `threadsOf`（孤儿回复当一级显示，按 createdAt 正序）。
+     一级排序只翻一级的顺序，二级随父走、组内顺序不变。 */
+  const threads = useMemo(() => threadsOf(comments), [comments])
+  const orderedThreads = useMemo(
+    () => (newestFirst ? [...threads].reverse() : threads),
+    [threads, newestFirst]
+  )
 
   const active = files.find((f) => f.path === activePath) ?? files[0]
 
@@ -109,6 +145,24 @@ export function BoardCommitDetail({
     setDraft('')
     setCommentKey((k) => k + 1)
     setEmptyWarn(false)
+  }
+
+  /**
+   * 提交一条二级回复。
+   *
+   * `parentId` 传**被点的那个 id 原样**：指一级还是二级由服务层归一（与卡评论同口径），
+   * 界面不在这里做「二级往上挂一级」的转换——两处各算一遍就会有两套规则。
+   */
+  async function submitReply(): Promise<void> {
+    const id = replyingTo
+    if (!id || !onAddReply) return
+    const body = replyDraft.trim()
+    if (!body) return
+    setReplyBusy(true)
+    await onAddReply(id, body)
+    setReplyBusy(false)
+    setReplyingTo(null)
+    setReplyDraft('')
   }
 
   /* 标题栏的增删合计：提交自己带就用它，不带就从文件列表求和。
@@ -226,58 +280,194 @@ export function BoardCommitDetail({
             </div>
           )}
 
-          {/* 评论：**横跨整个宽度**，在分栏下方。它针对整次提交，不针对某个文件。 */}
+          {/* 评论：**横跨整个宽度**，在分栏下方。它针对整次提交，不针对某个文件。
+              视觉与卡详情评论区**同一套积木**（`BoardCommentItems`）：元信息行、正文、
+              常驻操作行（时间在前）、一级之间的贯穿分割线；二级大幅缩进、整体小一档、
+              **二级无任何分隔线**。两级规则与 `.bd__replies` 那段 CSS 是同一套，
+              改版式只改那一处，这里不用动。 */}
           <section className="bd__dsec">
-            <h2 className="bd__dsechd">
-              {comments.length > 0
-                ? fill(t('cf.board.commitComments'), { n: String(comments.length) })
-                : t('cf.board.comments')}
-            </h2>
+            <div className="bd__dsechd bd__dsechd--row">
+              <span>
+                {comments.length > 0
+                  ? fill(t('cf.board.commitComments'), { n: String(comments.length) })
+                  : t('cf.board.comments')}
+              </span>
+              {/* 一级排序：与卡评论同一套 .cf-seg，默认「最早」；二级随父走、组内不动。 */}
+              {comments.length > 0 && (
+                <div className="cf-seg bd__seg" role="radiogroup" aria-label={t('cf.board.commentSortLabel')}>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!newestFirst}
+                    className={`cf-seg__opt${!newestFirst ? ' is-on' : ''}`}
+                    onClick={() => setNewestFirst(false)}
+                  >
+                    {t('cf.board.segOldest')}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={newestFirst}
+                    className={`cf-seg__opt${newestFirst ? ' is-on' : ''}`}
+                    onClick={() => setNewestFirst(true)}
+                  >
+                    {t('cf.board.segNewest')}
+                  </button>
+                </div>
+              )}
+            </div>
+            {/* 自己的回复框先写、列表在后——与卡详情一致（B 站式：想说一句就在顶部说）。 */}
+            <div className="bd__creplytop">
+              <CommentAvatar
+                name={t('cf.localUser')}
+                className="bd__cavatar--self"
+                title={t('cf.localUser')}
+              />
+              <div className="bd__creplyfield">
+                <div className="bd__fieldshell">
+                  <RichText
+                    value={draft}
+                    resetKey={`commit-${commit.sha}-${commentKey}`}
+                    name="commit-comment"
+                    className="bd__commentedit"
+                    placeholder={t('cf.board.commitCommentPlaceholder')}
+                    onChange={(md) => {
+                      setDraft(md)
+                      if (emptyWarn) setEmptyWarn(false)
+                    }}
+                    /* `Ctrl/Cmd + Enter` 提交（与卡评论一致）。 */
+                    onSubmit={() => void submit()}
+                  />
+                  <div className="bd__composerft">
+                    <button
+                      className="btn btn--sm btn--primary"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void submit()}
+                    >
+                      {t('cf.board.commentSubmit')}
+                    </button>
+                  </div>
+                </div>
+                {emptyWarn && (
+                  <div className="cf-setrow__note--warn">{t('cf.board.commentEmpty')}</div>
+                )}
+              </div>
+            </div>
             {comments.length === 0 ? (
               <div className="cf-empty">{t('cf.board.noComments')}</div>
             ) : (
               <div className="bd__comments">
-                {comments.map((c) => (
-                  <div key={c.id} className="bd__comment">
-                    <div className="bd__commenthd">
-                      <span className="bd__commentauthor">{c.author}</span>
-                      {c.createdAt !== undefined && (
-                        <span className="bd__committime">{absoluteTime(c.createdAt)}</span>
+                {orderedThreads.map(({ root, replies }) => {
+                  /*
+                   * 加 @ 的判据：**这一条线有多条二级回复时**才加（与卡评论同一条规则）。
+                   * @ 谁：只能 @ 这条线的一级作者——服务层把二级的 `parentId` 上挂到一级父，
+                   * 中间「回的是哪条二级」不保留，界面不猜。
+                   */
+                  const showAt = replies.length > 1
+                  const rootAI = isAI(root.authorId)
+                  return (
+                    <div key={root.id} className="bd__thread">
+                      <CommentItem
+                        name={root.author}
+                        ai={rootAI}
+                        aiLabel={t('cf.board.commentAi')}
+                        time={root.createdAt === undefined ? undefined : absoluteTime(root.createdAt)}
+                        resolved={root.resolved === true}
+                        resolvedLabel={t('cf.board.commentResolved')}
+                        body={<MarkdownWithImages text={root.body} />}
+                        actions={
+                          /* 没有回复通道时不给按钮（预览/真机都可能是这种降级）。 */
+                          onAddReply ? (
+                            <button
+                              className="btn btn--sm btn--ghost bd__cact"
+                              type="button"
+                              onClick={() => {
+                                setReplyingTo(root.id)
+                                setReplyDraft('')
+                              }}
+                            >
+                              {t('cf.board.commentReply')}
+                            </button>
+                          ) : undefined
+                        }
+                      />
+
+                      {replies.length > 0 && (
+                        <div className="bd__replies">
+                          {replies.map((r) => (
+                            <CommentItem
+                              key={r.id}
+                              reply
+                              name={r.author}
+                              ai={isAI(r.authorId)}
+                              aiLabel={t('cf.board.commentAi')}
+                              time={r.createdAt === undefined ? undefined : absoluteTime(r.createdAt)}
+                              /* 二级不承载 resolved（协议注释已注明）：这里不传，自然不画徽标。 */
+                              at={
+                                showAt ? (
+                                  <span className="bd__cat">@{root.author}</span>
+                                ) : undefined
+                              }
+                              body={<MarkdownWithImages text={r.body} />}
+                              actions={
+                                onAddReply ? (
+                                  <button
+                                    className="btn btn--sm btn--ghost bd__cact"
+                                    type="button"
+                                    onClick={() => {
+                                      setReplyingTo(r.id)
+                                      setReplyDraft('')
+                                    }}
+                                  >
+                                    {t('cf.board.commentReply')}
+                                  </button>
+                                ) : undefined
+                              }
+                            />
+                          ))}
+                        </div>
                       )}
+
+                      {/* 就地回复框：挂在被回复的这条下面、**与二级同列**（同卡评论的 `.bd__replybox`）。 */}
+                      {onAddReply &&
+                        replyingTo !== null &&
+                        (replyingTo === root.id || replies.some((r) => r.id === replyingTo)) && (
+                          <div className="bd__replybox bd__fieldshell">
+                            <RichText
+                              value={replyDraft}
+                              resetKey={`commit-reply-${replyingTo}`}
+                              name={`commit-reply-${replyingTo}`}
+                              className="bd__commentedit"
+                              placeholder={t('cf.board.replyPlaceholder')}
+                              onChange={setReplyDraft}
+                              onSubmit={() => void submitReply()}
+                              autoFocus
+                            />
+                            <div className="bd__composerft">
+                              <button
+                                className="btn btn--sm btn--ghost"
+                                type="button"
+                                onClick={() => setReplyingTo(null)}
+                              >
+                                {t('cf.board.cancel')}
+                              </button>
+                              <button
+                                className="btn btn--sm btn--primary"
+                                type="button"
+                                disabled={replyBusy}
+                                onClick={() => void submitReply()}
+                              >
+                                {t('cf.board.commentSubmit')}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                     </div>
-                    <div className="bd__commentbody">
-                      <MarkdownWithImages text={c.body} />
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             )}
-            <div className="bd__composer">
-              <RichText
-                value={draft}
-                resetKey={`commit-${commit.sha}-${commentKey}`}
-                name="commit-comment"
-                className="bd__commentedit"
-                placeholder={t('cf.board.commitCommentPlaceholder')}
-                onChange={(md) => {
-                  setDraft(md)
-                  if (emptyWarn) setEmptyWarn(false)
-                }}
-                /* `Ctrl/Cmd + Enter` 提交（与卡评论一致）。 */
-                onSubmit={() => void submit()}
-              />
-              {emptyWarn && <div className="cf-setrow__note--warn">{t('cf.board.commentEmpty')}</div>}
-              <div className="bd__composerft">
-                <button
-                  className="btn btn--sm btn--primary"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void submit()}
-                >
-                  {t('cf.board.commentSubmit')}
-                </button>
-              </div>
-            </div>
           </section>
         </div>
       </div>

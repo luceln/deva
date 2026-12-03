@@ -233,8 +233,14 @@ export async function insertImageAtSelection(
     if ($isRangeSelection(sel)) {
       sel.insertNodes([node])
     } else {
-      /* 上传期间选区没了（用户点了别处）：图追加到正文末尾，而不是悄悄丢掉。 */
-      $getRoot().append(node)
+      /* 上传期间选区没了（用户点了别处）：图追加到正文末尾，而不是悄悄丢掉。
+         **包进 ParagraphNode 再 append**：`$getRoot()` 的孩子只能是 ElementNode，
+         规范写法就是先建段落再挂图（裸挂一个 DecoratorNode 在类型上不合法）。
+         实测说明：裸挂也能被 `ImageNode.getTextContent()` 兜住、不会丢图，
+         所以这里不是修「图丢失」，而是让兜底分支与「用选区插入」走同一条结构。 */
+      const p = $createParagraphNode()
+      p.append(node)
+      $getRoot().append(p)
     }
     /* 插完把光标移到图后面：继续打字不会挤在图片节点里。 */
     node.selectEnd()

@@ -29,6 +29,16 @@
  * `{"type":"image","src":"…","altText":"…","width":"inherit","height":"inherit","maxWidth":500}`
  * 节点树靠它存进 Lexical 的 EditorState（本项目不持久化 EditorState，只在 `resetKey`
  * 变化时重建，所以这个形状主要给 JSON 导入导出与未来协同留口）。
+ *
+ * **但存进 `card.description` 的不是上面这个 JSON，而是 Markdown 文本。**
+ * `$convertToMarkdownString` 遇到 `DecoratorNode` 时**不调 transformer 的 `export`**
+ * （见 `@lexical/markdown/src/MarkdownExport.ts:382-383`，那条分支只对 TextNode 生效），
+ * 而是直接取 `node.getTextContent()`。默认实现返回空串 —— 于是图片在存盘那一步变成 `''`，
+ * 正张图静默消失（编辑态看得见、退出编辑态就没了）。
+ *
+ * 所以**必须自己覆写 `getTextContent()` 给出它的 Markdown 表示**（官方 Playground 的
+ * ImageNode 同样这么做）。`RichText.tsx` 里 `IMAGE` transformer 的 `export` 因此只承担
+ * 兜底、真正生效的是这个方法。
  */
 import {
   $applyNodeReplacement,
@@ -43,6 +53,7 @@ import {
 } from 'lexical'
 import * as React from 'react'
 
+import { releaseImageUrl } from './media-upload'
 import { useI18n } from '../i18n/i18n'
 
 export type SerializedImageNode = Spread<
@@ -85,6 +96,24 @@ function ImageView({
   const [broken, setBroken] = React.useState(false)
   React.useEffect(() => {
     setBroken(false)
+  }, [src])
+
+  /* ── 回收旧 blob URL ──
+     `URL.createObjectURL` 建的映射不会随节点消失自动释放：切卡 / `resetKey` 变化会重建
+     整个编辑器，旧节点的 src 若没人 revoke，图片内存就一直挂着。
+     所以记住上一次的 src，**在 src 变化时**对旧值调 `releaseImageUrl`
+     （它内部已判 `blob:` 前缀，`https:` / `data:` 是空操作）。
+
+     **卸载时故意不 revoke**：mock 阶段正文里存的就是这个 blob url，用户 Esc 退出编辑态后
+     阅读态还要拿同一个字符串去渲染 `<img>`；此时 `ImageNode` 正好卸载，revoke 会让
+     刚存下的图当场裂开——「编辑态可见、退出就消失」，比泄漏严重得多。
+     blob 的生命周期与这份文档绑定，交给下一次 src 变化或文档销毁收尾。 */
+  const prevSrcRef = React.useRef(src)
+  React.useEffect(() => {
+    if (prevSrcRef.current !== src) {
+      releaseImageUrl(prevSrcRef.current)
+      prevSrcRef.current = src
+    }
   }, [src])
   return (
     <span className="bd__imgnode" contentEditable={false}>
@@ -215,6 +244,23 @@ export class ImageNode extends DecoratorNode<React.JSX.Element> {
 
   getAltText(): string {
     return this.getLatest().__altText
+  }
+
+  /** **必须覆写**：`$convertToMarkdownString` 对 `DecoratorNode` 有一条直接取本方法
+   *  的兜底路径（`MarkdownExport.ts:381-383`），不覆写时它返回空串。
+   *
+   *  实测（4 种组合各跑一遍）：
+   *  | getTextContent | `IMAGE` transformer 的 export | 结果 |
+   *  | 有 | 有 | `![a](blob:x/1)` |
+   *  | 有 | 无 | `![a](blob:x/1)` |
+   *  | 无 | 有 | `![a](blob:x/1)` |
+   *  | 无 | 无 | **丢失** |
+   *
+   *  也就是说两条路径**互为兜底**，只缺一条不会丢图，缺两条才丢。但两条都得留：
+   *  transformer 负责 import / 输入触发，本方法负责 decorator 兜底，职责不同。
+   *  形状必须一致（`![alt](src)`），否则同一条正文在两条路径下会写出不同结果。 */
+  getTextContent(): string {
+    return `![${this.getLatest().__altText}](${this.getLatest().__src})`
   }
 
   decorate(): React.JSX.Element {

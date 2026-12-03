@@ -1,4 +1,4 @@
-import { Plus, Search } from 'lucide-react'
+import { Plus, Search, Archive, FilterX } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import {
@@ -38,7 +38,10 @@ export function BoardSidebar({
   onFiltersChange,
   showDrafts,
   draftCount,
-  onNewCard
+  onNewCard,
+  archiveCount,
+  onOpenArchive,
+  collapsed = false
 }: {
   projects: BoardProjectLite[]
   currentProjectId: string
@@ -54,11 +57,24 @@ export function BoardSidebar({
   showDrafts: boolean
   draftCount: number
   onNewCard: () => void
+  /** 归档与回收站里的总条目数（已结项 + 回收站），>0 时在入口上显示角标。 */
+  archiveCount: number
+  /** 打开归档与回收站视图。 */
+  onOpenArchive: () => void
+  /** 用户主动收起左栏（筛选栏）：整列隐去。复用会话列表的 `.cf-rail.is-collapsed`（宽归零 + visibility hidden），
+   *  **不做悬停浮出**——筛选是低频操作，点了看板图标展开即可，避免悬停误触弹出来遮住看板。 */
+  collapsed?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
+  /* 有任一筛选生效才显示「清除筛选」：常驻一个灰按钮是噪音。kind（需求/Bug）是视图切换、不算筛选。 */
+  const filtersActive =
+    filters.query.trim() !== '' ||
+    filters.stale !== 0 ||
+    filters.missing !== null ||
+    filters.drafts !== false
 
   return (
-    <aside className="cf-rail bd__left">
+    <aside className={`cf-rail bd__left${collapsed ? ' is-collapsed' : ''}`} aria-hidden={collapsed || undefined}>
       {/* 行1：搜索 + 新建。**仿其它页面的左栏顶行**（Rail / TasksPane / BotsPane 的
           `.cf-rail__top` 都是「搜索框 flex:1 + 32×32 方形图标按钮」同排）——
           用户要求「仿其他页面设计左侧栏布局，搜索在顶部」。原来是项目选择器在最上，
@@ -123,6 +139,20 @@ export function BoardSidebar({
           **不吃 `flex: 1`**：左栏没有列表，撑满只会让控件贴顶、下方拖出 470px 空白，
           看起来像「下面的内容没画出来」。让它按内容高度收住。 */}
       <div className="bd__filters">
+        {/* 「清除筛选」：有任一筛选生效才出现（放筛选区顶部、紧挨开关，是重置筛选最显眼的位置）。
+            空态里另有一个，语义不同（筛出 0 张时它是主出路），保留。 */}
+        {filtersActive && (
+          <div className="bd__filtergroup">
+            <button
+              className="btn btn--sm bd__clearfilters"
+              type="button"
+              onClick={() => onFiltersChange(EMPTY_FILTERS)}
+            >
+              <FilterX size={13} aria-hidden />
+              {t('cf.board.clearFilters')}
+            </button>
+          </div>
+        )}
         {/* 停滞：不筛 / 超 7 天 / 超 14 天 / 超 30 天。按「进入当前列的天数」算。 */}
         <div className="bd__filtergroup">
           <div className="bd__filterlabel">{t('cf.board.filterStale')}</div>
@@ -210,6 +240,18 @@ export function BoardSidebar({
             </div>
           </div>
         )}
+
+        {/* 归档与回收站入口：放在筛选区里（最后一个），借 `.bd__filters` 的 12px 水平内距，
+            左右边缘与上面的停滞/缺失/草稿分段对齐（原来它单独在 `.bd__filters` 外，
+            没有水平内距，左边多突 12px、右边多出 12px，比同列控件宽一圈）。
+            带数量角标：让用户知道里面有没有东西值得去看，否则常驻一个空入口像死按钮。 */}
+        <div className="bd__filtergroup">
+          <button className="btn btn--sm bd__archivebtn" type="button" onClick={onOpenArchive}>
+            <Archive size={13} aria-hidden />
+            {t('cf.board.archiveEntry')}
+            {archiveCount > 0 && <span className="cf-badge">{archiveCount}</span>}
+          </button>
+        </div>
       </div>
     </aside>
   )

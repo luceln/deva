@@ -145,6 +145,12 @@ export function ChatFirstShell(): React.JSX.Element {
      **不能按 tab 名一律归零**：`tasks` / `bots` / 看板列表页各自渲染了 `.cf-rail` 列表列，
      它们就靠第二列吃饭（实测拖动第二列，这三个页面的列表列 300 → 360 跟着变）。 */
   const [boardFullWidth, setBoardFullWidth] = useState(false)
+  /* 看板左栏（筛选栏）是否被用户**主动**收起。与会话列表的 `listCollapsed` 各自独立：
+     两者的宽度共享 `sidebarWidth`（主流产品默认共享同一侧栏宽度，见任务说明），收起只是布尔、与宽度无关。
+     **不复用 `listCollapsed`**：那只在对话页生效，看板页读的是它自己的这一个。 */
+  const [boardSideCollapsed, setBoardSideCollapsed] = useState(
+    () => loadLayout().boardSideCollapsed ?? false
+  )
   /*
    * 看板当前停在哪一屏（`BoardPane` 的受控状态）。
    *
@@ -160,17 +166,24 @@ export function ChatFirstShell(): React.JSX.Element {
      - `chats` / `roster`：`Rail` 渲染 `.cf-rail`，展开时占着；
      - `tasks` / `bots`：各自渲染 `<aside className="cf-rail">` 列表列（实测拖动第二列，列表 300 → 360 跟着变）；
      - `board`：列表页有自己的筛选栏 `.cf-rail.bd__left`；进了卡详情 / 提交详情 / 关闭页就是整页替换，不再占列。
+       列表页**被用户主动收起**（`boardSideCollapsed`）时也不占列。
      **只用于决定第二列宽（`--cf-side`）**，不决定手柄。 */
-  const sideColumn = railTab === 'board' ? !boardFullWidth : !collapsed
-  /* 拖侧栏手柄是否存在。判据是「这条列表列拖宽有用」，与 `sideColumn` 是两个不同的问题
-     （看板列表页有列、但不该拖），所以分开写，不要合成一个条件：
+  const sideColumn = railTab === 'board' ? !boardFullWidth && !boardSideCollapsed : !collapsed
+  /* 拖侧栏手柄是否存在。判据是「这条列表列拖宽有用 / 需要拖拽交互」，与 `sideColumn` 是两个不同的问题，所以分开写：
      - `chats` / `roster` / `tasks` / `bots`：列表里是会话行、角色行、任务行，拖宽能放下更多条目，
        有实际收益。`tasks` 是原作者明确共享这个手柄的（见下面 ResizeHandle 处的原注释
        「定时任务 tab 的列表列同宽同享」）。
-     - `board` 列表页**不渲染**：第 2 列是筛选栏（搜索框 + 三组分段控件），不是条目列表，
-       拖宽只是把等分按钮拉长、同时挤掉四列看板（实测四列 1144 → 1084）。没有任何「放更多内容」的收益。
-     - 收起态（`collapsed`）没有可拖的侧栏，手柄卸下——原注释说的就是这个。 */
-  const hasSidebar = sideColumn && railTab !== 'board'
+     - `board` 列表页：第 2 列是筛选栏。原来不挂手柄（拖宽只是把等分按钮拉长、挤掉列），但用户要求
+       「像会话列表那样拖到一定宽度收起」，所以**挂上同一个手柄**（复用 `clampSidebar` + 阈值 + 落盘）：
+       拖宽照常生效（主区变窄、五列走横向滚动兜底，这是预期），往左拖过 `SIDEBAR_COLLAPSE_AT` 收起。
+       整页屏（`boardFullWidth`）不挂。
+     - 收起态（`collapsed` / `boardSideCollapsed`）没有可拖的侧栏，手柄卸下。 */
+  const hasSidebar = railTab === 'board' ? !boardFullWidth && !boardSideCollapsed : sideColumn
+  /* 看板左栏主动收起 / 展开：布尔状态与宽度无关（收起只把列归零，宽度仍记着 `sidebarWidth`）。 */
+  const setBoardSideCollapsedPersist = (next: boolean): void => {
+    setBoardSideCollapsed(next)
+    saveLayout({ boardSideCollapsed: next || undefined })
+  }
   const [peek, setPeek] = useState(false)
   const peekTimer = useRef<number | null>(null)
   const clearPeekTimer = (): void => {
@@ -789,12 +802,16 @@ export function ChatFirstShell(): React.JSX.Element {
             title={t('cf.resizeSidebar')}
             style={{ left: `calc(${railW}px + ${sidebarShown}px)` }}
             onChange={(v) => {
-              if (railTab === 'chats' && v < SIDEBAR_COLLAPSE_AT) {
-                // 收起后手柄卸下、不再走 onCommit：拖到下限前改过的宽度在这里落盘。
+              // 会话列表与看板共用「拖过阈值即收起、拖回阈值右侧即展开」这一套；宽度计算、阈值、落盘全部同一份。
+              // 收起方向各自记各自的布尔：看板 `boardSideCollapsed`、会话列表 `listCollapsed`。
+              if (v < SIDEBAR_COLLAPSE_AT && (railTab === 'chats' || railTab === 'board')) {
+                // 收起后手柄卸下、不再走 onCommit：拖到下限前改过的宽度在这里落盘（宽度共享同一份）。
                 saveLayout({ sidebarWidth: sidebarRef.current })
-                setCollapsed(true)
+                if (railTab === 'board') setBoardSideCollapsedPersist(true)
+                else setCollapsed(true)
                 return
               }
+              // 拖宽 / 拖窄都走这里：clampSidebar 双向夹取（SIDEBAR_MIN…SIDEBAR_MAX），与会话列表完全一致。
               setSidebarW(clampSidebar(v, window.innerWidth, railW))
             }}
             onCommit={() => saveLayout({ sidebarWidth: sidebarRef.current })}
@@ -806,9 +823,22 @@ export function ChatFirstShell(): React.JSX.Element {
         )}
         <IconRail
           tab={railTab}
-          // 点亮着的「对话」图标 = 收起 / 展开会话列表；点别的图标照常切页。
-          onTab={(tab) => (tab === 'chats' && railTab === 'chats' ? setCollapsed(!listCollapsed) : setRailTab(tab))}
+          // 点亮着的「对话」图标 = 收起 / 展开会话列表；点亮着的「看板」图标 = 收起 / 展开筛选栏；点别的图标照常切页。
+          onTab={(tab) => {
+            if (tab === 'chats' && railTab === 'chats') return setCollapsed(!listCollapsed)
+            /* 看板整页子屏（详情 / 结项 / 提交详情）里筛选栏已被整页替换、不显示：
+               此时点「看板」图标是「返回看板列表」，**不能**去切 `boardSideCollapsed`——
+               那样栏不在却改了持久化状态，退回列表才发现筛选栏被偷偷收起（操作与反馈脱节）。
+               只有列表页（筛选栏可能显示）才把该图标当收起/展开开关。 */
+            if (tab === 'board' && railTab === 'board')
+              return boardFullWidth
+                ? setBoardScreen(null)
+                : setBoardSideCollapsedPersist(!boardSideCollapsed)
+            setRailTab(tab)
+          }}
           listCollapsed={collapsed}
+          boardSideCollapsed={boardSideCollapsed}
+          boardFullWidth={boardFullWidth}
           onChatsHover={peekEnter}
           onChatsLeave={peekLeave}
           onOpenSettings={() => openSettings()}
@@ -832,6 +862,7 @@ export function ChatFirstShell(): React.JSX.Element {
             onFullWidthChange={setBoardFullWidth}
             screen={boardScreen}
             onScreenChange={setBoardScreen}
+            sideCollapsed={boardSideCollapsed}
             /* 点会话名 → 真的切到对话。`openThread` 会 `selectSession` + `setRailTab('chats')`，
                `boardScreen` 留在外壳层，所以切回来还在原来那张卡上。 */
             onOpenSession={openThread}

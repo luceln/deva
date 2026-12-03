@@ -12,9 +12,10 @@
  * （它维护卡列表与广播覆盖的那套状态机，见 `BoardPane.tsx` 顶部注释）。
  * 这里多调一次接口，就会出现两处各自维护卡片副本。
  */
-import { useState } from 'react'
-import type { BoardColumn, BoardKind } from '../../../shared/board-protocol'
-import { MessageCircle, Trash2, Clock } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import type { BoardKind } from '../../../shared/board-protocol'
+import { MessageCircle, Clock, RotateCcw, MoreHorizontal, Trash2, Ban } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { BoardCardChildren } from './BoardCardChildren'
@@ -25,7 +26,9 @@ import {
   STALE_THRESHOLDS,
   activityLabel,
   daysInColumn,
-  nextColumnOf
+  nextColumnOf,
+  isCancelColumn,
+  type RendererColumn
 } from './board-shared'
 import type { BoardCardFull as BoardCard } from './board-api'
 
@@ -40,7 +43,16 @@ type CardActions = {
   onConfirm: (id: string) => void
   onConfirmColumn: (id: string) => void
   onAdvance: (id: string) => void
-  onDiscard: (id: string) => void
+  /** 已取消列的「重新打开」：回收到待澄清。 */
+  onReopen: (id: string) => void
+  /** 点卡面「评论数」：打开详情并直达「评论」页签（区别于整卡点击落默认页签）。 */
+  onOpenComments: (id: string) => void
+  /** 草稿卡被按住拖动时（禁拖）的反馈：上方弹一条 toast 说明「要先确认成立才能拖」。 */
+  onDraftDragAttempt: (id: string) => void
+  /** 卡面 ⋯ 菜单：移到回收站（软删除，带撤销 toast）。 */
+  onTrash: (id: string) => void
+  /** 卡面 ⋯ 菜单：移到「已取消」列（旁路终点列）。 */
+  onMoveToCancel: (id: string) => void
   /**
    * 进结项屏（实现中列的卡才有）。**可选**：非末列传 `undefined`，按钮就不渲染。
    *
@@ -52,21 +64,192 @@ type CardActions = {
   onCloseout?: (id: string) => void
 }
 
+/**
+ * 浮动层的「向上/向下」定位：锚点下方放不下、上方放得下 → 翻到上方。
+ * 横向右缘夹在视口内。返回 fixed 坐标（配合 portal，避免被 `.bd__col` / `.bd__cols` 的 overflow 裁掉）。
+ */
+function placePopover(
+  anchor: DOMRect,
+  popW: number,
+  popH: number,
+  gap = 4
+): { top: number; left: number } {
+  const below = anchor.bottom + gap
+  const above = anchor.top - gap - popH
+  const fitsBelow = below + popH <= window.innerHeight - 8
+  const top = fitsBelow || above < 8 ? below : above
+  let left = anchor.left
+  if (left + popW > window.innerWidth - 8) left = window.innerWidth - 8 - popW
+  if (left < 8) left = 8
+  return { top, left }
+}
+
+/**
+ * 卡面 ⋯ 菜单（只读快照上的两个低频动作：移到回收站 / 移到已取消）。
+ * portal + fixed 定位，避免被列容器 overflow 裁掉；点外部 / Esc 关闭。
+ * 已在「已取消」列时不再出现「移到已取消」（已经在那一列，重复加没有意义）。
+ */
+function CardMenu({
+  anchor,
+  isCancel,
+  onTrash,
+  onMoveToCancel,
+  onClose
+}: {
+  anchor: HTMLElement
+  isCancel: boolean
+  onTrash: () => void
+  onMoveToCancel: () => void
+  onClose: () => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const [pos, setPos] = useState({ top: 0, left: 0 })
+  const ref = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const a = anchor.getBoundingClientRect()
+    const h = ref.current?.offsetHeight ?? 0
+    const w = ref.current?.offsetWidth ?? 160
+    setPos(placePopover(a, w, h))
+  }, [anchor])
+  useEffect(() => {
+    const onDown = (e: MouseEvent): void => {
+      const target = e.target as Node
+      if (ref.current && !ref.current.contains(target) && !anchor.contains(target)) onClose()
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onClose)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onClose)
+    }
+  }, [anchor, onClose])
+  return createPortal(
+    <div
+      ref={ref}
+      className="select-menu bd__cardmenu"
+      role="menu"
+      style={{ position: 'fixed', top: pos.top, left: pos.left }}
+      /* 卡面本身 draggable；菜单是自己的浮层，禁掉拖拽起点，菜单里拖动不会拖着卡。 */
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        className="bd__cardmenu__item"
+        onClick={() => {
+          onTrash()
+          onClose()
+        }}
+      >
+        <Trash2 size={13} aria-hidden />
+        {t('cf.board.moveToTrash')}
+      </button>
+      {!isCancel && (
+        <button
+          type="button"
+          role="menuitem"
+          className="bd__cardmenu__item"
+          onClick={() => {
+            onMoveToCancel()
+            onClose()
+          }}
+        >
+          <Ban size={13} aria-hidden />
+          {t('cf.board.moveToCancel')}
+        </button>
+      )}
+    </div>,
+    document.body
+  )
+}
+
+/**
+ * 卡面 `+N` 的只读浮层：列出被折叠掉的标签（`slice(CARD_TAG_LIMIT)`）。
+ * 卡面是扫视快照，**浮层里不放输入/新增/删除**——编辑统一在详情页。
+ * 悬停打开（只读预览不涉及编辑，鼠标移开即收可接受）；同时也支持点击/聚焦打开（键盘可达）。
+ * portal + fixed，最右一列的卡也不会被列容器 overflow 裁掉、不溢出屏幕。
+ */
+function CardTagMore({
+  hiddenTags,
+  anchor,
+  onClose,
+  onPopEnter,
+  onPopLeave
+}: {
+  hiddenTags: string[]
+  anchor: HTMLElement
+  onClose: () => void
+  onPopEnter: () => void
+  onPopLeave: () => void
+}): React.JSX.Element {
+  const [pos, setPos] = useState({ top: 0, left: 0 })
+  const ref = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => {
+    const a = anchor.getBoundingClientRect()
+    const h = ref.current?.offsetHeight ?? 0
+    const w = ref.current?.offsetWidth ?? 160
+    setPos(placePopover(a, w, h))
+  }, [anchor])
+  useEffect(() => {
+    const onDown = (e: MouseEvent): void => {
+      const target = e.target as Node
+      if (ref.current && !ref.current.contains(target) && !anchor.contains(target)) onClose()
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [anchor, onClose])
+  return createPortal(
+    <div
+      ref={ref}
+      className="select-menu bd__tagpop bd__tagpop--card"
+      role="tooltip"
+      style={{ position: 'fixed', top: pos.top, left: pos.left }}
+      onMouseEnter={onPopEnter}
+      onMouseLeave={onPopLeave}
+    >
+      <div className="bd__tagpoplist">
+        {hiddenTags.map((tag) => (
+          <span key={tag} className="cf-badge bd__tag">
+            <span className="bd__tagtext">{tag}</span>
+          </span>
+        ))}
+      </div>
+    </div>,
+    document.body
+  )
+}
+
 export function BoardColumnView({
   column,
   cards,
   onOpen,
+  onOpenComments,
+  onDraftDragAttempt,
   onDropCard,
   onConfirm,
   onConfirmColumn,
   onAdvance,
-  onDiscard,
+  onReopen,
   onCloseout,
+  onTrash,
+  onMoveToCancel,
   childrenOf,
   openKids,
   onToggleKids
 }: CardActions & {
-  column: BoardColumn
+  column: RendererColumn
   cards: BoardCard[]
   /** 拖放落在列体上，只有列容器收这个回调。 */
   onDropCard: (id: string) => void
@@ -122,8 +305,12 @@ export function BoardColumnView({
               onConfirm={onConfirm}
               onConfirmColumn={onConfirmColumn}
               onAdvance={onAdvance}
-              onDiscard={onDiscard}
+              onReopen={onReopen}
               onCloseout={onCloseout}
+              onTrash={onTrash}
+              onMoveToCancel={onMoveToCancel}
+              onOpenComments={onOpenComments}
+              onDraftDragAttempt={onDraftDragAttempt}
               childrenOf={childrenOf}
               openKids={openKids}
               onToggleKids={onToggleKids}
@@ -140,11 +327,15 @@ export function BoardColumnView({
 export function BoardCardView({
   card,
   onOpen,
+  onOpenComments,
+  onDraftDragAttempt,
   onConfirm,
   onConfirmColumn,
   onAdvance,
-  onDiscard,
+  onReopen,
   onCloseout,
+  onTrash,
+  onMoveToCancel,
   childrenOf,
   openKids,
   onToggleKids
@@ -155,6 +346,30 @@ export function BoardCardView({
   onToggleKids: (parentId: string) => void
 }): React.JSX.Element {
   const { t } = useI18n()
+  /* 卡面 ⋯ 菜单与 +N 只读浮层的开关。两者都 portal 化，用 anchorRef 取触发点坐标。 */
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [tagPeek, setTagPeek] = useState(false)
+  /* 草稿卡被按住想拖时：短暂加 `is-shake` 类做一下轻抖，`animationend` 清掉（不常驻）。 */
+  const [shake, setShake] = useState(false)
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null)
+  const moreRef = useRef<HTMLButtonElement | null>(null)
+  /* 从 ⋯ 按钮按下时不拖动整张卡：pointerdown 置位，article 的 dragstart 看到它就取消。 */
+  const noDragRef = useRef(false)
+  /* 最近一次拖拽结束的时刻：整卡 onClick 里据此跳过「拖完个别浏览器补的那一下 click」，防误开详情。 */
+  const dragEndAtRef = useRef(0)
+  const peekTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clearPeek = (): void => {
+    if (peekTimer.current) {
+      clearTimeout(peekTimer.current)
+      peekTimer.current = null
+    }
+  }
+  /** 悬停关闭的宽限（ms）：让指针从 `+N` 移到浮层上时不被判成「离开」而误关。 */
+  const schedulePeekClose = (): void => {
+    clearPeek()
+    peekTimer.current = setTimeout(() => setTagPeek(false), 160)
+  }
+  useEffect(() => clearPeek, [])
   const next = nextColumnOf(card.column)
   /* 停滞天数：按 `enteredColumnAt` 算，不按 `updatedAt`（理由见 `daysInColumn`）。
      7 天是「够久，值得看一眼」的默认阈值——与筛选栏第一档同一个数，卡面记号与筛选口径必须一致，
@@ -165,26 +380,65 @@ export function BoardCardView({
      所以它答「有人在管吗」；停滞后答「需求在往前走吗」。两者取的是不同字段，别合并。 */
   const activityDays = Math.floor((Date.now() - card.updatedAt) / 86400000)
   /* 卡面上的出路：**每张卡都得有一条**（用户问的是「这些卡怎么往下走」）。
-     - 草稿：确认成立（前进一列）+ 丢弃
-     - 拖过的卡：确认这次改列（留在本列）——它已经成立，再前进一格是错的
-     - 普通卡：推进到下一列；末列没有下一列，所以只剩「进详情结项」这条（不在这里画按钮，
-       末列的卡本来就要写结项内容，入口在详情页顶部）
-     三种互斥，所以用三元链而不是并列渲染，避免同一张卡出现两个会改列的动作。 */
-  const action: 'draft' | 'dragged' | 'advance' | null = card.draft
+     - 草稿：确认成立（前进一列）。**删除已移出卡面**（降到详情页，见 `BoardCardDetail`）。
+     - 已取消：重新打开（回待澄清）——它没有下一列，是旁路终点，得给一条回去的路。
+     - 拖过的卡：确认这次改列（留在本列）——它已经成立，再前进一格是错的。
+     - 普通卡：推进到下一列；末列没有下一列，所以只剩「进详情结项」这条（不在这里画按钮）。
+     互斥，用链式而不是并列渲染，避免同一张卡出现两个会改列的动作。已取消优先于普通推进判断，
+     因为 `nextColumnOf('cancel')` 本就是 null，不加这一支它会落到「既无推进也无出口」的死胡同。 */
+  const isCancel = isCancelColumn(card.column as RendererColumn)
+  const action: 'draft' | 'cancel' | 'dragged' | 'advance' | null = card.draft
     ? 'draft'
-    : card.dragged
-      ? 'dragged'
-      : next
-        ? 'advance'
-        : null
+    : isCancel
+      ? 'cancel'
+      : card.dragged
+        ? 'dragged'
+        : next
+          ? 'advance'
+          : null
   return (
     <article
-      className={`bd__card${card.draft ? ' is-draft' : ''}`}
-      /* 拖拽走 HTML5 原生 draggable，不引依赖。类型名带面板前缀，避免和别的拖拽源串。 */
-      draggable
+      className={`bd__card${card.draft ? ' is-draft' : ''}${shake ? ' is-shake' : ''}`}
+      /* 拖拽走 HTML5 原生 draggable，不引依赖。类型名带面板前缀，避免和别的拖拽源串。
+         **草稿卡（draft）禁止拖拽**：它还没「确认成立」，不该被拖进别的工作流列，
+         必须先点「确认成立」变成正式卡再按流程推进。`draggable={!card.draft}` 且
+         `onDragStart` 里再判一次（双保险：个别路径仍可能触发 dragstart）。 */
+      draggable={!card.draft}
+      /* 草稿卡 pointerdown：按住想拖它时轻抖 + 弹 toast「要先确认成立才能拖」（别让人以为拖拽坏了）。
+         **不 preventDefault**：否则连整卡点击进详情都一起挡掉。只加视觉与提示。 */
+      onPointerDown={() => {
+        if (card.draft) {
+          setShake(true)
+          onDraftDragAttempt(card.id)
+        }
+      }}
+      onAnimationEnd={(e) => {
+        /* 只认卡片自己的抖动动画（避免子元素动画冒泡把状态提前清掉）。 */
+        if (e.animationName === 'bd-card-shake') setShake(false)
+      }}
+      /* 整卡点击 = 打开详情（Trello/Jira 惯例：整卡可拖也可点；按下不动=click、移动超阈值=dragstart，原生区分）。
+         子控件（⋯ 菜单 / 评论数 / 操作按钮）各自 stopPropagation，不会冒泡到这里。
+         用**时间戳**判「刚拖完」，不用布尔标记：原生拖拽结束后多数浏览器根本不补 click，
+         若用布尔标记，它会一直挂着、把拖完之后第一次真实点击吞掉（实测踩到）。 */
+      onClick={() => {
+        if (Date.now() - dragEndAtRef.current < 200) return
+        onOpen(card.id)
+      }}
       onDragStart={(e) => {
+        if (card.draft || noDragRef.current) {
+          e.preventDefault()
+          return
+        }
         e.dataTransfer.setData('text/board-card', card.id)
         e.dataTransfer.effectAllowed = 'move'
+      }}
+      /* 一次拖拽/按下结束后复位「禁止拖」标记，后续正常拖卡不受影响；并记下拖拽结束时刻供点击抑制。 */
+      onDragEnd={() => {
+        noDragRef.current = false
+        dragEndAtRef.current = Date.now()
+      }}
+      onPointerUp={() => {
+        noDragRef.current = false
       }}
     >
       <div className="bd__cardhd">
@@ -195,12 +449,50 @@ export function BoardCardView({
             {card.priority}
           </span>
         )}
-        {card.draft && <span className="cf-badge is-accent">{t('cf.board.draftTag')}</span>}
-        {card.dragged && (
-          <span className="cf-badge is-accent">{t('cf.board.draggedTag')}</span>
+        {card.draft && (
+          <span className="cf-badge is-accent bd__draftbadge">{t('cf.board.draftTag')}</span>
         )}
+        {card.dragged && (
+          /* 长徽标窄列会被 ellipsis 截成「手工改列…」；挂 title 全文，悬浮能看到完整文案。 */
+          <span className="cf-badge is-accent bd__draggedbadge" title={t('cf.board.draggedTag')}>
+            {t('cf.board.draggedTag')}
+          </span>
+        )}
+        {/* 右上角 ⋯：移到回收站 / 移到已取消。**stopPropagation 且 disabled 拖拽**：
+            卡是 draggable，按住 ⋯ 不能触发拖拽（否则一按就开始拖卡、菜单点不出来）。
+            卡面其他区域照常拖。 */}
+        <button
+          ref={menuBtnRef}
+          type="button"
+          className={`bd__cardmenubtn${menuOpen ? ' is-open' : ''}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title={t('cf.board.cardMenu')}
+          draggable={false}
+          onPointerDown={(e) => {
+            noDragRef.current = true
+            e.stopPropagation()
+          }}
+          onDragStart={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation()
+            setMenuOpen((v) => !v)
+          }}
+        >
+          <MoreHorizontal size={14} aria-hidden />
+        </button>
       </div>
-      <button type="button" className="bd__cardtitle" onClick={() => onOpen(card.id)} title={card.title}>
+      <button
+        type="button"
+        className="bd__cardtitle"
+        onClick={(e) => {
+          /* 标题按钮自己打开详情并 stopPropagation：避免和整卡 onClick 叠加触发两次。
+             保留 button 是为了键盘可达（Tab 到标题、回车打开）。 */
+          e.stopPropagation()
+          onOpen(card.id)
+        }}
+        title={card.title}
+      >
         {card.title}
       </button>
       {/* 标签行：最多 2 个 + 「+N」。再多就折成全角数字标记，不换行、不撑高卡片。
@@ -208,12 +500,36 @@ export function BoardCardView({
       {card.tags && card.tags.length > 0 && (
         <div className="bd__tags">
           {card.tags.slice(0, CARD_TAG_LIMIT).map((tag) => (
-            <span key={tag} className="cf-badge bd__tag">
+            <span key={tag} className="cf-badge bd__tag" title={tag}>
               {tag}
             </span>
           ))}
           {card.tags.length > CARD_TAG_LIMIT && (
-            <span className="bd__meta bd__tagmore">+{card.tags.length - CARD_TAG_LIMIT}</span>
+            /* 卡面 +N：**只读浮层**（不再是浏览器原生 title）。悬停看一眼被折叠的标签；
+               点击/聚焦也能开（键盘可达）。只读预览不涉及编辑，鼠标移开即收可接受（加 120ms 缓冲
+               好让指针移到浮层上看清）。浮层里不放输入/新增/删除——编辑统一在详情页。 */
+            <button
+              ref={moreRef}
+              type="button"
+              className="bd__meta bd__tagmore"
+              aria-haspopup="dialog"
+              aria-expanded={tagPeek}
+              title={t('cf.board.tagMore')}
+              onMouseEnter={() => {
+                clearPeek()
+                setTagPeek(true)
+              }}
+              onMouseLeave={schedulePeekClose}
+              onFocus={() => setTagPeek(true)}
+              onBlur={() => setTagPeek(false)}
+              onClick={(e) => {
+                /* +N 浮层是卡内独立控件，别冒泡成「打开详情」。 */
+                e.stopPropagation()
+                setTagPeek((v) => !v)
+              }}
+            >
+              +{card.tags.length - CARD_TAG_LIMIT}
+            </button>
           )}
         </div>
       )}
@@ -234,11 +550,21 @@ export function BoardCardView({
             />
           )
         })()}
-        {/* 产物计数已随产物一起删掉：卡的产出物现在就是提交（在详情页里看）。 */}
-        <span className="bd__meta" title={fill(t('cf.board.commentsCount'), { n: String(card.comments.length) })}>
+        {/* 产物计数已随产物一起删掉：卡的产出物现在就是提交（在详情页里看）。
+            评论数**单独可点**：点它 → 打开详情并直达「评论」页签（区别于整卡点击落默认页签）。
+            `stopPropagation` 防止冒泡到整卡 onClick 再开一次（重复/冲突）。0 条也可点，进评论页签空态。 */}
+        <button
+          type="button"
+          className="bd__meta bd__commentslink"
+          title={fill(t('cf.board.commentsOpen'), { n: String(card.comments.length) })}
+          onClick={(e) => {
+            e.stopPropagation()
+            onOpenComments(card.id)
+          }}
+        >
           <MessageCircle size={12} />
           {card.comments.length}
-        </span>
+        </button>
         {/* 停滞记号（用户第 4 条）：「卡面有记号 + 能筛」两件都要。
             颜色用 warning 而不是 danger：停滞不是错误，是「该看一眼了」。
             **它只由换列驱动**：AI 写一堆评论也不会让它归零（见 `daysInColumn`）。 */}
@@ -269,18 +595,24 @@ export function BoardCardView({
         {/* owner 不再显示：用户删掉了「我负责的」，卡面上留一个没人看得懂的人名没有意义。 */}
       </div>
       {action === 'draft' && (
-        <div className="bd__cardact">
+        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
           <button className="btn btn--sm btn--ghost" type="button" onClick={() => onConfirm(card.id)}>
             {t('cf.board.confirmDraft')}
           </button>
-          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onDiscard(card.id)}>
-            <Trash2 size={12} />
-            {t('cf.board.discardDraft')}
+        </div>
+      )}
+      {action === 'cancel' && (
+        /* 已取消是旁路终点：没有下一列，给一条回到待澄清的路。不是「推进」，措辞叫「重新打开」——
+           它当初是被判不做的，重新走一遍流程是从头确认，不是接着往下推。 */
+        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
+          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onReopen(card.id)}>
+            <RotateCcw size={12} />
+            {t('cf.board.reopen')}
           </button>
         </div>
       )}
       {action === 'dragged' && (
-        <div className="bd__cardact">
+        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
           <button className="btn btn--sm btn--ghost" type="button" onClick={() => onConfirmColumn(card.id)}>
             {t('cf.board.confirmColumn')}
           </button>
@@ -288,7 +620,7 @@ export function BoardCardView({
       )}
       {/* 普通卡的流转入口。按钮文字说清「会去哪一列」，用户不用猜。 */}
       {action === 'advance' && next && (
-        <div className="bd__cardact">
+        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
           <button className="btn btn--sm btn--ghost" type="button" onClick={() => onAdvance(card.id)}>
             {fill(t('cf.board.advance'), { col: t(COLUMN_LABEL_KEY[next]) })}
           </button>
@@ -306,11 +638,29 @@ export function BoardCardView({
        * 是调用方的约束，不是在卡里判列名（判列名会让列序变更时这里悄悄错）。
        */}
       {onCloseout && (
-        <div className="bd__cardact">
+        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
           <button className="btn btn--sm" type="button" onClick={() => onCloseout(card.id)}>
             {t('cf.board.closeoutEntry')}
           </button>
         </div>
+      )}
+      {menuOpen && menuBtnRef.current && (
+        <CardMenu
+          anchor={menuBtnRef.current}
+          isCancel={isCancel}
+          onTrash={() => onTrash(card.id)}
+          onMoveToCancel={() => onMoveToCancel(card.id)}
+          onClose={() => setMenuOpen(false)}
+        />
+      )}
+      {tagPeek && moreRef.current && (
+        <CardTagMore
+          hiddenTags={(card.tags ?? []).slice(CARD_TAG_LIMIT)}
+          anchor={moreRef.current}
+          onClose={() => setTagPeek(false)}
+          onPopEnter={clearPeek}
+          onPopLeave={schedulePeekClose}
+        />
       )}
     </article>
   )
