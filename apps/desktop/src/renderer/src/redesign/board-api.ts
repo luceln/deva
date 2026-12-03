@@ -97,33 +97,34 @@ export function boardApi(): DevaApi['board'] {
 
 /* ══════════════════════ 预览期专用通道（仅 dev-mock 有实现） ══════════════════════
  *
- * 「已取消列 / 回收站 / 已结项」这三块在 2026 预览阶段只做了**前端 + mock**，
- * 主进程/ preload 还没有对应通道（用户明确「只想要前端mock」）。所以这些方法不在
- * `DevaApi['board']` 的类型里 —— 真机上调用没有实现。为了：
- *   1. 渲染层能编译过（不然 `boardApi().listTrash()` 报「属性不存在」）；
- *   2. 真机上误调时**明确暴露**「还没接后端」，而不是静默 undefined；
- * 这里给它们一个窄接口 + 一个取用函数 `boardMockApi()`：
- *   - 预览态：`window.deva.board` 由 `dev-mock/bridge.ts` 实现了这几个方法，直接用；
- *   - 真机：`window.deva.board` 上没有，取用函数返回的代理方法会 reject 一条带原因的错，
- *     调用方（归档视图）按「读失败」处理即可，不会白屏。
+ * 这里**只剩 `resetToSeed`**：它是预览态专用的调试功能（清 localStorage 键 + 各状态回种子），
+ * 真机本来就不该有实现——调它走 `notImplemented`（reject），界面据此提示「仅预览可用」。
  *
- * 这是**临时形态**：等主进程补了真通道，把这几个方法搬回 preload 的 `board` 命名空间，
- * 删掉本段、改用 `boardApi()` 即可（调用点都是一行，替换成本极低）。
+ * 归档 / 回收站那四个方法（`listTrash` / `listClosed` / `reopen` / `restoreDiscarded`）
+ * 原本也挂在这里，**后端 M1 补齐后已全部搬回 preload 的 `board` 命名空间**，调用点改走
+ * `boardApi()`，不再经过本接口。
  */
 export interface BoardMockApi {
-  /** 回收站：带 `discardedAt` 且未结项的卡。 */
-  listTrash: () => Promise<BoardArchiveCard[]>
-  /** 从回收站恢复（回到原列、卡号不变）。 */
-  restoreDiscarded: (id: string) => Promise<{ ok: boolean; card?: BoardCard; reason?: string }>
-  /** 已结项列表。 */
-  listClosed: () => Promise<BoardArchiveCard[]>
-  /** 重新打开一张已结项卡（回到原列）。 */
-  reopen: (id: string) => Promise<{ ok: boolean; card?: BoardCard; reason?: string }>
   /**
    * 重置为种子数据（清 localStorage 键 + 各状态回种子 + 广播）。
    * **仅预览态 mock 实现**：真机调它会走 `notImplemented`（reject），界面据此提示「仅预览可用」。
    */
   resetToSeed: () => Promise<{ ok: boolean }>
+  /**
+   * 加一条里程碑（「动态」页签）。
+   *
+   * **为什么挂在这里**：`milestones` 归**人**填（「哪天要做到什么」是规划），
+   * 但主进程还没有对应通道——`saveDetail` 只认 `description` / `priority` / `tags`
+   * 三个键，其余**明确忽略**（`main/services/board-card.ts:547-550`），
+   * 所以塞不进现成的写入口。等后端补了真通道，照归档四方法的先例搬回 `boardApi()`。
+   *
+   * ⚠️ **不能走 `saveDetail` 代传**：mock 里 `saveDetail` 是浅合并、会收下这个键，
+   * 但真机会静默丢掉——那就是「预览能跑、真机没反应」的假绿。
+   */
+  addMilestone: (
+    cardId: string,
+    input: { stage: string; title: string; detail?: string }
+  ) => Promise<{ ok: boolean; card?: BoardCard; reason?: string }>
 }
 
 /**
@@ -173,17 +174,14 @@ export function commitReplyChannel(): BoardCommitReplyChannel | null {
 export type BoardArchiveCard = BoardCard & { discardedAt?: number }
 
 export function boardMockApi(): BoardMockApi {
-  /* `window.deva.board` 类型上没有这几个方法，运行期 dev-mock 才有。
+  /* `window.deva.board` 类型上没有 `resetToSeed`，运行期 dev-mock 才有。
      用 `as unknown as` 取一个宽松视图：真机没有就落到下面的「未实现」兜底。 */
   const raw = window.deva.board as unknown as Partial<BoardMockApi>
   const notImplemented = (name: string) => () =>
     Promise.reject(new Error(`board.${name} 只在预览态（dev-mock）实现，主进程尚未接`))
   return {
-    listTrash: raw.listTrash ?? notImplemented('listTrash'),
-    restoreDiscarded: raw.restoreDiscarded ?? notImplemented('restoreDiscarded'),
-    listClosed: raw.listClosed ?? notImplemented('listClosed'),
-    reopen: raw.reopen ?? notImplemented('reopen'),
-    resetToSeed: raw.resetToSeed ?? notImplemented('resetToSeed')
+    resetToSeed: raw.resetToSeed ?? notImplemented('resetToSeed'),
+    addMilestone: raw.addMilestone ?? notImplemented('addMilestone')
   }
 }
 

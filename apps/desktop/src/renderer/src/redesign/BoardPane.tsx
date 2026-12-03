@@ -237,16 +237,17 @@ export function BoardPane({
   const reload = useCallback(async () => {
     const list = await boardApi().list()
     setCards(list)
-    /* 顺带刷归档角标：已结项 + 回收站。读失败就保持原值（角标不是关键路径，
-       失败静默——真机上这两个通道还没接，恒为 0 正好）。 */
+    /* 顺带刷归档角标：已结项 + 回收站，走真通道（`taskboard:closed` / `taskboard:trash`）。
+       读失败就保持原值（角标不是关键路径，失败静默——但**不再恒为 0**：通道已接，
+       三种情况是真实数量、真实数量、读失败保持旧值）。 */
     try {
       const [closed, trash] = await Promise.all([
-        boardMockApi().listClosed(),
-        boardMockApi().listTrash()
+        boardApi().listClosed(),
+        boardApi().listTrash()
       ])
       setArchiveCount(closed.length + trash.length)
     } catch {
-      /* 预览态有实现；真机暂无，忽略。 */
+      /* 读失败保持原值，不把角标清零（清零会假装「没有归档卡」）。 */
     }
   }, [])
 
@@ -555,12 +556,12 @@ export function BoardPane({
     setScreen(null)
     try {
       const [closed, trash] = await Promise.all([
-        boardMockApi().listClosed(),
-        boardMockApi().listTrash()
+        boardApi().listClosed(),
+        boardApi().listTrash()
       ])
       setArchiveCount(closed.length + trash.length)
     } catch {
-      /* 同 reload：角标非关键路径。 */
+      /* 同 reload：角标非关键路径，读失败保持原值。 */
     }
     toast.show({
       variant: 'success',
@@ -569,7 +570,7 @@ export function BoardPane({
         label: t('cf.undo'),
         onClick: () => {
           void (async () => {
-            const u = await boardMockApi().restoreDiscarded(cardId)
+            const u = await boardApi().restoreDiscarded(cardId)
             if (u.ok) {
               await reload()
               toast.show({ variant: 'success', message: t('cf.board.trashedRestored') })

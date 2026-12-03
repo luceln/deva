@@ -4,7 +4,7 @@ import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import { useDialog } from '../components/DialogProvider'
 import { fill } from './shell-common'
-import { boardMockApi, type BoardArchiveCard } from './board-api'
+import { boardApi, boardMockApi, type BoardArchiveCard } from './board-api'
 import { COLUMN_LABEL_KEY, formatDate } from './board-shared'
 
 /**
@@ -21,12 +21,12 @@ import { COLUMN_LABEL_KEY, formatDate } from './board-shared'
  * 数据源（`listClosed` / `listTrash`）与按钮语义（重新打开 / 恢复）。所以骨架写一份，
  * 用 `tab` 切数据与文案，不复制两套列表。
  *
- * ## 数据只走 dev-mock
+ * ## 数据走真通道
  *
- * 2026 预览阶段这三块只做了前端 + mock，主进程还没接。所以取数走 `boardMockApi()`
- * （见 `board-api.ts` 里的说明）。真机上这几个方法会 reject「尚未接后端」，本组件按
- * 「读失败」显示空态之外的轻提示——不白屏。等主进程补真通道，把 `boardMockApi()` 换回
- * `boardApi()` 即可。
+ * 后端 M1 已补齐 `taskboard:trash` / `taskboard:closed` / `taskboard:restore-discarded` /
+ * `taskboard:reopen`，preload 的 `board` 命名空间里也都有声明，所以取数一律走 `boardApi()`。
+ * 只有「重置为种子数据」仍是 `boardMockApi()`——它本来就是预览态专用调试功能，
+ * 真机上该走 `notImplemented` 并提示「仅预览可用」。
  *
  * ## 相对天数
  *
@@ -63,10 +63,10 @@ export function BoardArchive({
       setFailed(false)
       try {
         const list =
-          which === 'closed' ? await boardMockApi().listClosed() : await boardMockApi().listTrash()
+          which === 'closed' ? await boardApi().listClosed() : await boardApi().listTrash()
         setCards(list)
       } catch {
-        /* 真机没有这些通道：显示「读不到」，而不是假装「空的」。 */
+        /* 读盘失败：显示「读不到」，而不是假装「空的」。 */
         setCards([])
         setFailed(true)
       } finally {
@@ -82,7 +82,7 @@ export function BoardArchive({
   }, [tab, load])
 
   const reopen = async (id: string): Promise<void> => {
-    const r = await boardMockApi().reopen(id)
+    const r = await boardApi().reopen(id)
     if (r.ok) {
       /* 已结项卡重新打开回到的是**结项时那一列**（`reopen` 不改 column），所以文案带列名，
          不能沿用写死「回到待澄清」的 `reopened`。列名从返回卡的原列取，走既有
@@ -103,7 +103,7 @@ export function BoardArchive({
   }
 
   const restore = async (id: string): Promise<void> => {
-    const r = await boardMockApi().restoreDiscarded(id)
+    const r = await boardApi().restoreDiscarded(id)
     if (r.ok) {
       toast.show({ variant: 'success', message: t('cf.board.trashedRestored') })
       onChanged()
