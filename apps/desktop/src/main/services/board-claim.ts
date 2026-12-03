@@ -1,0 +1,243 @@
+import { enqueueBoardComment, notifyBoardClaim } from './board-comments-queue'
+import { getSession } from './chat-store'
+import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
+import { type BoardCaller, type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
+import { persist, requireHuman, sessionTitleOf, writableCard } from './board-store'
+
+/**
+ * 看板 · 认领（主进程）：人显式指派 / 撤回某会话对某张卡的管理。
+ *
+ * ## 为什么单独一个文件
+ *
+ * 认领是「谁在管这张卡」的完整读写面：指派（含补发未投递评论 + 通知会话）与撤回。
+ * 它比卡 CRUD 多三条外部依赖（评论队列、会话表、模型解析），与卡 CRUD 放一起会让
+ * `board-card.ts` 同时背着「改卡」和「叫醒会话」两件事。
+ *
+ * 依赖方向：**本文件 → `board-store` / `board-comments-queue`**，两者都不 import 本文件。
+ * 自动认领（`touchClaim`）在 `board-store.ts`——它被四个写入口共用，不能放在这里
+ * （否则 `board-card` / `board-comment` / `board-decision` / `board-commits` 都要 import 本文件）。
+ */
+
+// ── 认领 ────────────────────────────────────────────────────────────────────
+
+/**
+ * **人工指派认领**（真实链路验证补的缺口）。
+ *
+ * ## 为什么需要它
+ *
+ * 认领原来只由 AI 侧写入触发（`ToolContext.sessionId`），于是**空看板会死锁**：
+ *
+ * ```
+ * 人建卡 → 人在界面写东西（无 sessionId）→ claims 永远空 → 评论永不触发
+ *                                            ↑
+ *                        而 AI 要先被唤起才认领，唤起又靠认领
+ * ```
+ *
+ * 空看板实际使用时**所有卡都是人建的**，所以必须给人一个显式的指派入口。
+ * 空看板是正常初始状态，不是错误——所以这不是「补漏」，是必备能力。
+ *
+ * ## 与 `touchClaim` 的分工
+ *
+ * - `touchClaim`：AI 写入时自动认领（`sessionId` 来自 `ToolContext`）；
+ * - `claimCardByHuman`：人显式指派。**身份恒为人类**（走 IPC，那里传 `BOARD_HUMAN_CALLER`），
+ *   所以不存在「AI 自己指派自己」的路径。
+ *
+ * ## 边界（如果我错了，怎么看得出来）
+ *
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`（结项后不该再指派管理人）。
+ *  - `sessionId` 为空 → `invalid`。
+ *  - **同一 sessionId 重复指派** → 只更新 `lastActiveAt`，不新增条目（幂等）。
+ *  - 超过 `BOARD_CLAIMS_MAX` → 淘汰最旧的（与 `touchClaim` 同一套排序截断）。
+ *  - 指派后**立即通知那个会话**（用户拍板「还是通知吧」）：走 `pendingNotices`，
+ *    **不是**另起一套队列——两套队列在会话忙时行为一旦不一致，排查成本极高。
+ *  - 通知里的说话方式：不写成「这条评论要你处理」，而是「这张卡指派给你，自己看全貌再判断」
+ *    （指派是「你负责这张卡」，不是「你处理这一条」）。
+ */
+export function claimCardByHuman(
+  cardId: string,
+  sessionId: string,
+  sessionName?: string,
+  caller?: BoardCaller
+): BoardWriteResult<BoardCard> {
+  const denied = requireHuman<BoardCard>(caller, '指派认领会话')
+  if (denied) return denied
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!sid) return { ok: false, reason: 'invalid', message: 'sessionId 不能为空' }
+
+  const now = Date.now()
+  /*
+   * 名字来源优先级：调用方传的 `sessionName`（界面弹层里选的那条会话的标题）
+   * → 会话记录的当前标题 → 都没有就**不写**（界面回落显示 id 前缀，绝不伪造）。
+   *
+   * 为什么优先用调用方传的：界面列表里显示的就是那个标题，用户「看到什么就指派了什么」；
+   * 若此处改用会话记录，万一两边不一致，用户会觉得指错了人。
+   */
+  const name =
+    (typeof sessionName === 'string' && sessionName.trim() ? sessionName.trim() : '') ||
+    sessionTitleOf(sid) ||
+    ''
+  /*
+   * **指派 = 替换**（用户 2026-11-29 拍板）：新会话接管这张卡，**清掉其余所有认领**。
+   *
+   * 为什么是替换而不是追加：追加语义下「先指派 A、再指派 B」会让两个会话同时管同一张卡，
+   * 实测后果是两个会话**各回一次**（同一批评论被两套上下文各处理一遍），用户看到「两个都回应了」。
+   * 卡是「一件事由一个人负责」的单位，同时两个负责人只能产生冲突，不产生效率。
+   *
+   * ⚠️ **这与 `touchClaim` 不矛盾**：`touchClaim` 是「谁写过谁就在管」，AI 之后若在这张卡上
+   * 写决策 / 评论 / 换列 / 挂提交，它会**再追加**一条回来——那确实是 AI 自己在管，应当记。
+   * 也就是说：指派把认领**收窄到一个人**，而认领集合仍可随后续写入自然增长。
+   * `BOARD_CLAIMS_MAX` 的截断在这里恒等于 1 条、没有意义，但**留给 `touchClaim` 用**
+   * （那里仍可能累积多条），所以不删那个常量。
+   */
+  c.claims = [{ sessionId: sid, lastActiveAt: now, ...(name ? { name } : {}) }]
+  c.updatedAt = now
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+
+  /*
+   * **补发**（P1，用户拍板 A 方案）：这张卡上「人写的、还没投递过的」评论重新入队。
+   *
+   * 为什么需要：人可能在一张还没有认领会话的卡上写评论。那时 `enqueueBoardComment` 会在
+   * 「没有 claims」处直接返回（唤醒谁都是猜的），评论留在卡上但**从未进入队列**。
+   * 用户随后指派时，那些评论必须补上——否则用户会看到「我明明写过，AI 只说没看到」。
+   *
+   * 判据用 `queuedAt`（不是 `resolved`）：见协议里 `queuedAt` 的说明，
+   * `resolved` 表达「认可已解决」，与「投递过没有」是两件事；实测 AI 的一级回复不会自动 resolve。
+   *
+   * 跳过三类：AI 写的（`enqueueBoardComment` 内部也判，这里先跳省一次查找）、
+   * 已投递过的（`queuedAt` 有值）、以及二级回复（对二级的回复不入队，同 `enqueueBoardComment`）。
+   */
+  let requeued = 0
+  for (const cm of c.comments) {
+    if (cm.authorId !== 'user' || cm.queuedAt) continue
+    if (cm.parentId) {
+      const root = c.comments.find((x) => x.id === cm.parentId)
+      if (root?.parentId) continue
+    }
+    enqueueBoardComment(c, cm)
+    if (cm.queuedAt) requeued++
+  }
+  /*
+   * 补发会给评论打上 `queuedAt`，那次改动在上面 `persist()` **之后**，所以要再落一次。
+   * 只在**确实补发了**时才落：没补发时多落一次只是白写盘 + 多一次广播。
+   */
+  if (requeued) persist()
+
+  /*
+   * 指派即通知（用户拍板）。
+   *
+   * 用 `enqueueNotice` 而不是自己起轮：它就是「有事要告诉某个会话，等它空闲时跑一轮」，
+   * 且自带「会话忙时不丢、留着下次」的正确形态。**与看板评论队列共用同一个 flush 入口**
+   * （`wakeForNotices`），所以两件事在一轮里会自然合并，不会互相顶掉。
+   *
+   * `wake: true`：这是点名要给某个会话的事，会话空闲时应当主动起一轮。
+   *
+   * `model`：`PendingNotice.model` 是必填的 `ChatModelConfig`，用**被指派会话自己记的模型**
+   * （`session.model`）解析，取不到才回落全局默认。`runTurn` 内部还会再用一次会话模型
+   * （优先于这里），所以这里只是「万一解析不出」时的保底值。
+   *
+   * 两边都取不到（用户没配任何模型）时**仍入队并 warn**：不能因为环境缺配置就静默吞掉指派
+   * ——那样用户会看到「指派成功了但 AI 没反应」，而原因无从查起。`runTurn` 自己会报模型错误，
+   * 用户配置好之后下一次回合结束会再被调起。
+   */
+  const target = getSession(sid)
+  const model =
+    resolveModelRefOrNull(target?.model) ??
+    resolveDefaultModel() ?? {
+      adapter: 'openai' as const,
+      providerId: '',
+      baseURL: '',
+      model: ''
+    }
+  if (!model.providerId || !model.model) {
+    console.warn(
+      `[board] 指派通知的模型解析不出（会话 ${sid} · 卡 #${c.seq}）：` +
+        `该会话未记模型、也没有全局默认模型。通知仍已入队，配置好模型后会在下次回合结束被调起`
+    )
+  }
+  const noticeName = typeof sessionName === 'string' && sessionName.trim() ? sessionName.trim() : ''
+  notifyBoardClaim(sid, {
+    toolUseId: `board-claim-${c.id}`,
+    headline: noticeName ? `看板指派：#${c.seq} ${c.title}` : `看板指派：#${c.seq}`,
+    body:
+      `【看板指派】#${c.seq} ${c.title}\n\n` +
+      `这张卡被指派给你负责。用 board_get（卡 id \`${c.id}\`）看它的全貌，` +
+      `然后按你的判断推进：该问的问、该做的做、该记的记。`,
+    wake: true,
+    model
+  })
+
+  return { ok: true, card: c }
+}
+
+/**
+ * 撤回一条认领：把某个会话从这张卡的 `claims` 里移除。
+ *
+ * ## 为什么需要（不是「有指派就够了」）
+ *
+ * `claims` 是**快照**：会话被删掉之后，它在 `board.json` 里的那条认领仍然留着。
+ * 界面照旧显示「3 个会话在管」，其中一个是已经不存在的幽灵——用户看到的是假的活跃度，
+ * 而且没有任何入口能清掉它（指派是**替换**语义，指派 A 会把 B 一起清掉，
+ * 但那是「换人」不是「这个不用管了」）。这条通道补的就是「只摘掉其中一个」。
+ *
+ * ## 权限：人和 AI 都能做（我的判断，理由在下面）
+ *
+ * 这里是**唯一**一处不套 `requireHuman` 的写操作。理由：
+ *
+ *  - 五条黑名单管的是「**不能改人的决定**」——删卡、删人写的内容、替人确认草稿、
+ *    替人写 confirmed 决策。撤回认领不属于这一类：它不改任何内容、不删任何信息，
+ *    只表达「这件事我不负责了」。
+ *  - 反过来，**AI 自己退出是必要的诚实**：一张卡被判为「不该我做」时，AI 若只能沉默，
+ *    那条认领就一直挂着，用户看到「AI 在管」而实际没人动。给它这条通道是让状态说真话。
+ *  - 真实风险是「AI 拿它逃避责任」。但那不需要权限拦——它本来就可以什么都不做；
+ *    而 `touchClaim` 会在它下次写这张卡时**自动再认领回来**，所以「退出」不是隐身衣。
+ *
+ * ## 边界
+ *
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`（结项后不再改认领）。
+ *  - `sessionId` 为空 → `invalid`。
+ *  - 那个会话本来就不在 `claims` 里 → `not-found`（不静默成功：界面点「撤回」却没变化，
+ *    用户会以为是按钮坏了）。
+ *  - **删空是允许的**：`claims = []` 就是「没人管，等人指派」，是合法状态。
+ *    `claims` 存不存在都行——空数组与 undefined 语义相同，这里直接写空数组，
+ *    免得多一种「没有这个键」的形态让读方各写一遍兜底。
+ */
+export function unclaimCard(
+  cardId: string,
+  sessionId: string,
+  caller?: BoardCaller
+): BoardWriteResult<BoardCard> {
+  /*
+   * `caller` **不做拦截**（见上面权限说明），但保留在签名里并显式读一次：
+   * 去掉它会让「以后要收窄权限」变成改所有调用点；而静默不读又会让读者以为
+   * 「这里忘了鉴权」。这一行表明是有意放行，不是漏了。
+   */
+  void caller
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!sid) return { ok: false, reason: 'invalid', message: 'sessionId 不能为空' }
+  const before = c.claims?.length ?? 0
+  const next = (c.claims ?? []).filter((x) => x.sessionId !== sid)
+  if (next.length === before) {
+    return { ok: false, reason: 'not-found', message: `这个会话没有管这张卡：${sid}` }
+  }
+  c.claims = next
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  /*
+   * 这里**不**通知那个会话（与 `claimCardByHuman` 不对称）。
+   *
+   * 理由：「不再归你管」是一种削减，不是新任务。叫醒它跑一轮只会让它困惑
+   * （它看到一张没人指派的卡，不知道该做什么），还可能顺手写点东西把认领又加回来
+   * ——那正好抵消了这次撤回。它下次真有事可做时自然会被别的通道叫醒。
+   */
+  return { ok: true, card: c }
+}

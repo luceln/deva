@@ -42,7 +42,7 @@ import { NOTIFY_MARKER } from './compaction'
 import { repairDanglingToolUses } from './chat-history'
 import type { ChatModelConfig } from '../../shared/chat-protocol'
 import type { BoardCard, BoardComment, BoardQueueState } from '../../shared/board-protocol'
-import { allCards } from './board'
+import { allCards } from './board-store'
 
 /**
  * 合并窗口（毫秒）：同一张卡这段时间内来的评论，等窗口结束才起一轮。
@@ -85,7 +85,7 @@ const timerKey = (sessionId: string, cardId: string): string => `${sessionId}|${
 /**
  * 入队一条**人写的**评论，并（重）起 30 秒合并定时器。
  *
- * 调用点只有一个：`board.ts` 的 `addComment`（`authorId === 'user'` 时）。
+ * 调用点只有一个：`board-comment.ts` 的 `addComment`（`authorId === 'user'` 时）。
  * **AI 写的评论不要调这里**——见文件头第 1 条。
  *
  * 参数：
@@ -202,11 +202,11 @@ export function boardCommentQueueDump(sessionId?: string): string {
  *
  * 人把某张卡指派给某个会话后，立刻让那个会话知道——用户原话「还是通知吧」。
  *
- * ## 为什么在这里转一手，而不是让 `board.ts` 直接 `enqueueNotice`
+ * ## 为什么在这里转一手，而不是让看板侧直接 `enqueueNotice`
  *
- * 依赖方向：`board.ts` → `board-comments-queue.ts` → `background-tasks.ts`。
- * 若 `board.ts` 直接 import `background-tasks.ts`，就形成
- * `board → background-tasks → board-comments-queue → board` 一环；
+ * 依赖方向：`board-claim.ts` → `board-comments-queue.ts` → `background-tasks.ts`。
+ * 若指派那边直接 import `background-tasks.ts`，就形成
+ * `board-claim → background-tasks → board-comments-queue → board-store` 一环；
  * 而这个环里 `background-tasks.ts` 在**模块顶层**就调 `commitHandoffs`/`flushBoardComments`，
  * 初始化顺序一乱就是「某个导出是 undefined」。转一手把环压成单链，代价只是一层转发。
  *
