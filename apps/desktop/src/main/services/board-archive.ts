@@ -3,12 +3,12 @@
  *
  * ## 为什么单独一个文件
  *
- * `board.ts` 已经 3000 行出头，远超仓库「源文件超过约 800 行就新功能放新模块」的硬线。
- * 这一块（回收站 + 归档）是自成一体的读写面，只依赖 `board.ts` 的几个模块私有设施
- * （`cache` / `ensureLoaded` / `persist` / `writableCard` / `isClosed` / `isDiscarded`），
- * 所以把它整块搬出来，而**不是**继续往 `board.ts` 追加。
+ * 原本 `board.ts` 已经 3000 行出头，远超仓库「源文件超过约 800 行就新功能放新模块」的硬线。
+ * 这一块（回收站 + 归档）是自成一体的读写面，只依赖存储层的几个设施
+ * （`cache` / `ensureLoaded` / `persist` / `isClosed` / `isDiscarded`），
+ * 所以把它整块搬出来，而**不是**继续往原文件追加。
  *
- * 设施一律从 `board.ts` 导进来复用（它那边 `export` 出来的都是主进程内部符号，
+ * 设施一律从 `board-store.ts` 导进来复用（那边 `export` 出来的都是主进程内部符号，
  * 没有进 `shared/` 协议）。**不要在这里重写一份** `writableCard` / `persist`：
  * 两份守卫迟早漂，漂的方向是「有一处放行了不该放行的」。
  *
@@ -24,7 +24,7 @@ import {
   type BoardCard,
   type BoardWriteResult
 } from '../../shared/board-protocol'
-import { cache, ensureLoaded, isClosed, isDiscarded, persist, requireHuman } from './board'
+import { cache, ensureLoaded, isClosed, isDiscarded, persist, requireHuman } from './board-store'
 
 /**
  * 回收站保留窗口：30 天。

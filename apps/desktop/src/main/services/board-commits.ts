@@ -1,15 +1,23 @@
+import { randomUUID } from 'crypto'
 import { parseUnifiedDiff, runGitRaw } from './git'
 import { listRoots } from './fs-guard'
-import type { BoardCommitFile, BoardCommitRef } from '../../shared/board-protocol'
+import type {
+  BoardCard,
+  BoardCommitComment,
+  BoardCommitFile,
+  BoardCommitRef,
+  BoardWriteResult
+} from '../../shared/board-protocol'
+import { persist, touchClaim, writableCard, type BoardClaimSource } from './board-store'
 
 /**
  * 提交解析（主进程）：把 sha 前缀变成 `BoardCommitRef`、把一次提交的文件改动解析成 diff 行。
  *
  * ## 为什么单独一个文件
  *
- * `board.ts` 是**数据层**（读写 board.json），不该碰 git；这两个函数是**只读的 git 查询**，
- * 与看板数据无关（结果也不落盘——见下）。混进 `board.ts` 会让那个文件同时依赖 fs 与 git，
- * 而它现在的依赖只有「一个 JSON 文件」，简单得可以一眼看完。
+ * 看板的数据层（`board-store.ts` / `board-card.ts` 等）读写 `board.json`，不该碰 git；
+ * 上面两个函数是**只读的 git 查询**，与看板数据无关（结果也不落盘——见下）。
+ * 混进去会让那些文件同时依赖 fs 与 git，而它们的依赖本该只有「一个 JSON 文件」。
  *
  * ## 为什么不传仓库路径
  *
@@ -21,6 +29,14 @@ import type { BoardCommitFile, BoardCommitRef } from '../../shared/board-protoco
  * `BoardCommitRef` 只存 sha 与摘要（协议明文：看板不是 code review 工具）。
  * diff 会随代码变化而过期，而 sha 不会——每次进详情页现算，永远与仓库一致。
  * 代价是打开详情页要跑一次 git（本地操作，几十毫秒）。
+ *
+ * ## 下半部分为什么也在这里（`addCommit` / `removeCommit` / `addCommitComment`）
+ *
+ * 这三个是**写**入口（改卡上的 `commits` 并落盘），与上面两个只读的 git 查询在依赖上不对称：
+ * 它们要用 `board-store` 的 `writableCard` / `persist` / `touchClaim`。放在同一个文件里，
+ * 是因为它们都是「提交」这一个概念的读写面——提交挂在卡的 `commits` 字段上，拆到
+ * `board-card.ts` 会让「卡 CRUD」同时持有 git 相关字段的全部写入，反而更乱。
+ * 依赖方向仍是单向：**本文件 → `board-store`**，`board-store` 不 import 本文件。
  */
 
 /** 从受信根里挑一个能认出这个 sha 的仓库。 */
@@ -140,4 +156,166 @@ export async function readCommitFiles(sha: string): Promise<BoardCommitFile[]> {
       return { path: e.path, additions: e.additions, deletions: e.deletions, ...(lines.length ? { lines } : {}) }
     })
   )
+}
+
+// ── 提交 ────────────────────────────────────────────────────────────────────
+
+/**
+ * 关联一个提交。**同一 sha 重复调用必须幂等**（不产生重复条目）。
+ *
+ * 为什么幂等是硬要求、不是防御性编程：两条机制同时存在——AI 写完 commit 主动写一遍、
+ * 扫 `git log` 反查卡号再补一遍。同一次提交被两边各报一次是**常态**，
+ * 不去重的话每张卡都会有一倍重复的提交。
+ *
+ * 幂等的语义是**覆盖而非跳过**：同 sha 再来一次时，用新内容替换旧条目（保留已有评论）。
+ * 为什么覆盖：AI 第二次报同一次提交时可能带来更准的 `package` / 增删数；
+ * 跳过会让第一次的粗糙数据永远留着。
+ *
+ * 边界（如果我错了，怎么看得出来）：
+ *  - `sha` 为空 → `invalid`。
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`。
+ *  - 同 sha 连挂两次：`commits.length` 只 +1，且第二次的内容生效。
+ *  - 已有评论不会被覆盖掉（评论挂在提交上，是用户/AI 的输入，不该被元数据刷新清掉）。
+ */
+export function addCommit(
+  cardId: string,
+  commit: BoardCommitRef,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const sha = typeof commit?.sha === 'string' ? commit.sha.trim() : ''
+  if (!sha) return { ok: false, reason: 'invalid', message: '提交的 sha 不能为空' }
+
+  const list = c.commits ?? []
+  const prev = list.find((x) => x.sha === sha)
+  const merged: BoardCommitRef = {
+    ...commit,
+    sha,
+    message: typeof commit.message === 'string' ? commit.message : (prev?.message ?? ''),
+    // 评论是人的输入，不被元数据刷新清掉。
+    ...(prev?.comments?.length ? { comments: prev.comments } : {})
+  }
+  c.commits = [...list.filter((x) => x.sha !== sha), merged]
+  c.updatedAt = Date.now()
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '挂提交')
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 解除提交关联（手动补错了要能撤）。
+ *
+ * 边界：卡不存在 → `not-found`；sha 不在卡上 → `not-found`（不静默成功：
+ * 「点了解除但没反应」比报错更让人困惑）；已结项 → `invalid`。
+ */
+export function removeCommit(cardId: string, sha: string): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const list = c.commits ?? []
+  if (!list.some((x) => x.sha === sha)) {
+    return { ok: false, reason: 'not-found', message: `这张卡上没有关联这个提交：${sha}` }
+  }
+  c.commits = list.filter((x) => x.sha !== sha)
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 给某次提交加一条评论（CR 式短评，不套卡评论那套三段校验）。
+ *
+ * ## `parentId`：二级回复（对齐卡评论 `addComment` 的三层规则）
+ *
+ * 1. `parentId` 必须指向**同一次提交下确实存在**的评论 → 否则 `invalid`（协议原话「否则会出现回复挂空」）。
+ *    注意「同一提交」这个限定：卡上别的提交的评论 id 传进来也拒——回复挂到另一个提交的
+ *    讨论串下，读的人永远找不到上下文。
+ * 2. **最多两级**：指向一条二级评论时自动挂到它的一级父，**不报错**（同 `addComment` 规则 2）；
+ *    二级回复不承载 `resolved`。
+ * 3. 回复一条 `resolved` 的一级评论 → 把它 `resolved` 改回 `false`（同 `addComment` 规则 3）——
+ *    「回复即重开」，否则回复落在一条已关闭的讨论串里，界面不展开就看不见。
+ *
+ * 边界：卡 / 提交不存在 → `not-found`；`body` 为空 → `invalid`（提交评论没有
+ * 「占位」的用法，空评论只会让人以为界面坏了）；已结项 → `invalid`；在回收站 → `invalid`。
+ */
+export function addCommitComment(
+  cardId: string,
+  sha: string,
+  body: string,
+  author: string,
+  parentId?: string
+): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const text = typeof body === 'string' ? body.trim() : ''
+  if (!text) return { ok: false, reason: 'invalid', message: '提交评论不能为空' }
+  const list = c.commits ?? []
+  const target = list.find((x) => x.sha === sha)
+  if (!target) return { ok: false, reason: 'not-found', message: `这张卡上没有关联这个提交：${sha}` }
+
+  /*
+   * 解析回复目标（规则 1 + 2）。只上挂一层：二级的父一定是一级（规则 2 保证了不变量），
+   * 所以不需要循环。**搜索范围限定在 `target.comments` 里**，不是卡上的全部评论。
+   */
+  const rawParent = typeof parentId === 'string' ? parentId.trim() : ''
+  let replyTo: string | undefined
+  let parentComment: BoardCommitComment | undefined
+  if (rawParent) {
+    const siblings = target.comments ?? []
+    const found = siblings.find((x) => x.id === rawParent)
+    if (!found) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `回复的目标评论不存在（id: ${rawParent}）；它必须是这次提交下的评论`
+      }
+    }
+    if (found.parentId) {
+      /* 目标是二级 → 挂到它的一级父上（规则 2，不报错）。 */
+      replyTo = found.parentId
+      parentComment = siblings.find((x) => x.id === found.parentId)
+      /*
+       * 父找不到是数据损坏（目标有 parentId 但那条不存在，手改文件才会出现）。
+       * 处理与 `addComment` 一致：不拒绝、不降级成一级，挂到 found 自身，并留痕。
+       */
+      if (!parentComment) {
+        replyTo = found.id
+        parentComment = found
+        console.warn(
+          `[board] 数据损坏：卡 ${c.id} 提交 ${sha} 的评论 ${found.id} 的 parentId 指向不存在的评论 ${found.parentId}；` +
+            `本次回复已挂到该评论自身（不拒绝、不降级为一级）`
+        )
+      }
+    } else {
+      replyTo = found.id
+      parentComment = found
+    }
+  }
+
+  const now = Date.now()
+  const comment: BoardCommitComment = {
+    id: randomUUID(),
+    author: author || '本机用户',
+    body: text,
+    createdAt: now,
+    /* 二级回复不承载 `resolved`（协议「二级回复不承载 resolved」）。 */
+    ...(replyTo ? { parentId: replyTo } : {})
+  }
+  target.comments = [...(target.comments ?? []), comment]
+
+  /* 规则 3：回复已解决的一级评论 → 重开它。`parentComment` 一定是一级（上挂之后）。 */
+  if (parentComment && parentComment.resolved === true) parentComment.resolved = false
+
+  c.updatedAt = now
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
 }
