@@ -2908,6 +2908,32 @@
   min-width: 0;
 }
 
+/* ── 加里程碑的输入行（「动态」页签）──
+ * 骨架复用上面的 `.bd__commitadd`（同一个「行内加一条」，两处不该长得不一样），
+ * 只加这一行自己的两处尺寸：**阶段下拉窄**、**说明单独占一行**。
+ *
+ * 为什么阶段要窄：六个阶段名最长 2 个中文字（「澄清」「实现」），
+ * 让它跟标题一样 `flex: 1 1 auto` 会把标题挤成一条缝。 */
+.bd__milestonerow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.bd__milestonerow .cf-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* 阶段下拉：`flex: none` + 内容宽（原生 select 会按最长的 option 定宽，正好是需要的）。 */
+.bd__milestonerow .bd__milestonestage {
+  flex: none;
+  width: auto;
+  min-width: 0;
+}
+/* 说明一行：整行宽，与上面那行左对齐。 */
+.bd__milestonedetail {
+  width: 100%;
+}
+
 /* 解析结果预览：先给用户确认再写入，否则粘错前缀会悄悄挂上不相干的提交。 */
 .bd__commitpreview {
   display: flex;

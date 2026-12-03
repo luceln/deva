@@ -1010,6 +1010,30 @@ function createMockApi(): Record<string, unknown> {
 
       /* 关联一个提交。**同一 sha 幂等**：两条机制（AI 主动写 + git log 反查）
          会各报一次同一次提交，这里去重是必需的，不是防御性编程。 */
+      /* 加一条里程碑（留痕面「动态」页签）。
+         **人填的是规划**：`stage` / `title` / `detail` 由界面给，`at` 由这里补当前时刻。
+         `id` 在这里生成——与 `addCommit` 同款，界面只管内容、不管主键。 */
+      addMilestone: (cardId: string, input: Record<string, unknown>) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const title = String(input?.title ?? '').trim()
+        if (!title) return Promise.resolve({ ok: false as const, reason: 'invalid' })
+        const stage = String(input?.stage ?? 'plan')
+        const detail = String(input?.detail ?? '').trim()
+        const item = {
+          id: nextMockId('ms_mock'),
+          at: Date.now(),
+          stage,
+          title,
+          ...(detail ? { detail } : {})
+        }
+        const list = [...((cur.milestones as Array<Record<string, unknown>>) ?? []), item]
+        const next = { ...cur, milestones: list, updatedAt: Date.now() }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        notifyBoard()
+        return Promise.resolve(okCard(next))
+      },
+
       addCommit: (cardId: string, commit: Record<string, unknown>) => {
         const cur = cardById(cardId)
         if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
