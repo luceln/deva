@@ -84,7 +84,17 @@ export function BoardArchive({
   const reopen = async (id: string): Promise<void> => {
     const r = await boardMockApi().reopen(id)
     if (r.ok) {
-      toast.show({ variant: 'success', message: t('cf.board.reopened') })
+      /* 已结项卡重新打开回到的是**结项时那一列**（`reopen` 不改 column），所以文案带列名，
+         不能沿用写死「回到待澄清」的 `reopened`。列名从返回卡的原列取，走既有
+         `COLUMN_LABEL_KEY` 映射（不硬编码字面量）；拿不到卡就退回不带列名的 `reopened`。 */
+      const col = r.card ? COLUMN_LABEL_KEY[r.card.column] : undefined
+      toast.show({
+        variant: 'success',
+        message:
+          r.card && col
+            ? fill(t('cf.board.reopenedToColumn'), { col: t(col) })
+            : t('cf.board.reopened')
+      })
       onChanged()
       void load(tab)
       return
