@@ -66,6 +66,25 @@ export const BOARD_COLUMN_ORDER: readonly BoardColumn[] = [
  */
 export const BOARD_ALL_COLUMNS: readonly BoardColumn[] = [...BOARD_COLUMN_ORDER, 'cancel'] as const
 
+/**
+ * 列的中文名（给模型读 / 给错误消息用）。
+ *
+ * 放在 `shared/` 而不是各模块私有：`main/services/tools.ts` 里已有一份（`COLUMN_LABEL`），
+ * `board.ts` 的 `closeoutCard` 又要用它拼「只能在『实现中』结项（当前在『待澄清』）」。
+ * 各写一份必然漂（改一处文案另一处不变），而 `board.ts` 又不能反向 import `tools.ts`
+ * （`tools.ts` 已经 import `board.ts`，构成循环）。
+ *
+ * `Record<BoardColumn, string>` 是**故意的穷尽映射**：加列不补 key 会编译报错（TS2741），
+ * 「加列必须同步文案」由 tsc 强制。
+ */
+export const BOARD_COLUMN_LABEL: Record<BoardColumn, string> = {
+  clarify: '待澄清',
+  clarified: '澄清确认',
+  planned: '方案确认',
+  building: '实现中',
+  cancel: '已取消'
+}
+
 /** 一张板上的卡属于哪个板（`kind` 的合法值，主进程校验用）。 */
 export const BOARD_KINDS: readonly BoardKind[] = ['req', 'bug'] as const
 

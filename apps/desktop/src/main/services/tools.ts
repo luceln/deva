@@ -38,13 +38,14 @@ import {
   listDecisionsByScope,
   listProjects,
   setColumn,
+  setColumnWithNote,
   setCommentResolved,
   type BoardClaimSource
 } from './board'
 import { resolveCommitChecked } from './board-commits'
 import { isInsideRoot } from './worktree/paths'
-import { BOARD_COLUMN_ORDER, type BoardProject } from '../../shared/board-protocol'
-import type { BoardCaller, BoardCard, BoardColumn, BoardWriteResult } from '../../shared/board-protocol'
+import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, type BoardProject } from '../../shared/board-protocol'
+import type { BoardCaller, BoardCard, BoardWriteResult } from '../../shared/board-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
 import { OFFICE_EXT, officeText } from './office-text'
@@ -1663,19 +1664,8 @@ function stallDays(c: BoardCard): number {
   return Math.max(0, Math.floor((Date.now() - since) / 86_400_000))
 }
 
-/** 列的中文名（给模型读，比 `clarified` 好懂）。 */
-const COLUMN_LABEL: Record<BoardColumn, string> = {
-  clarify: '待澄清',
-  clarified: '澄清确认',
-  planned: '方案确认',
-  building: '实现中',
-  /*
-   * 补这个 key 是 `Record` 穷尽映射在起作用：`BoardColumn` 加了 `'cancel'` 而这里不补，
-   * tsc 直接报 TS2741。**这正是想要的效果**——「加列必须同步所有文案表」变成编译期强制，
-   * 不会有一处漏掉而静默显示成 `undefined`。
-   */
-  cancel: '已取消'
-}
+/** 列的中文名：**唯一来源是协议里的 `BOARD_COLUMN_LABEL`**（主进程 / 工具侧共用一份）。 */
+const COLUMN_LABEL = BOARD_COLUMN_LABEL
 
 /** 一张卡的一行摘要（board_list / board_search 共用）。 */
 function cardLine(c: BoardCard, projectLabel?: string): string {
@@ -2412,7 +2402,38 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
 
   const before = getCard(cardId)
   const from = before?.column
-  const r = setColumn(cardId, column, false, aiCaller(ctx), claimOf(ctx))
+  const reason = typeof a.reason === 'string' && a.reason.trim() ? a.reason.trim() : ''
+  /*
+   * 三个分支，只有「退回且带 reason」走合成函数：
+   *
+   *  1. **退回 + 有 reason** → `setColumnWithNote`：换列与依据合成一次落盘、一次广播，
+   *     依据写成卡评论里的 `systemNote: 'rollback'`（协议里本来就有这个值域）。
+   *  2. 推进 / 同列 → `setColumn`（推进不需要依据；同列时 reason 没处落）
+   *  3. 退回但没 reason → `setColumn`（无依据可写，不该凭空塞一条空评论）
+   *
+   * **为什么只有退回才落依据**：退回是「把事交回给人」，模型必须说清哪里不对；
+   * 推进是模型自己完成了一步，理由可有可无。而且若推进也落，AI 每推一格就多一条评论，
+   * 卡的评论流会被它自己刷满。
+   *
+   * 「退回」的判据用 `BOARD_COLUMN_ORDER` 的列序（协议里唯一的列序来源），
+   * 与下面回执文案的 `forward` 判断共用同一个口径——两处必须一致，否则会出现
+   * 「回执说退回、却没落依据」这种自相矛盾。
+   */
+  const targetIdx = BOARD_COLUMN_ORDER.indexOf(column)
+  const fromIdx = from ? BOARD_COLUMN_ORDER.indexOf(from) : -1
+  const isRollback = fromIdx >= 0 && targetIdx >= 0 && targetIdx < fromIdx
+
+  const caller = aiCaller(ctx)
+  const r =
+    isRollback && reason
+      ? setColumnWithNote(
+          cardId,
+          column,
+          { authorId: caller.id, authorName: caller.name, body: `**退回依据**：${reason}` },
+          caller,
+          claimOf(ctx)
+        )
+      : setColumn(cardId, column, false, caller, claimOf(ctx))
   if (!r.ok) {
     // 把 forbidden 翻成模型能照做的说明，而不是让它原样重试同一个动作。
     if (r.reason === 'forbidden') {
@@ -2427,7 +2448,6 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
     return boardFailure(r)
   }
 
-  const reason = typeof a.reason === 'string' && a.reason.trim() ? a.reason.trim() : ''
   const to = r.card.column
   const moved = !!from && from !== to
   /*
@@ -2441,10 +2461,20 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
     : forward
       ? `推到 ${COLUMN_LABEL[to]}`
       : `退回 ${COLUMN_LABEL[to]}`
+  /*
+   * 回执里关于 `reason` 的说法必须与**实际发生了什么**一致：
+   * 落盘了就说落盘了（并指出在哪能读到），没落盘就别提「已记」。
+   * 早先这里写的是「本次回执，未落盘」——那种描述会让模型以为理由没进系统，
+   * 于是下次又复述一遍。
+   */
+  const reasonNote = !reason
+    ? ''
+    : isRollback
+      ? `\n\n退回依据已记在该卡的评论里（系统留痕），用户打开看板就能看到。`
+      : `\n\n这条理由只作本次回执，没有落盘（只有「退回」才记依据）。`
   return {
     content:
-      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` +
-      (reason ? `\n\n换列理由（本次回执，未落盘）：${reason}` : ''),
+      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` + reasonNote,
     summary: !moved ? '列未变' : forward ? `已推到 ${COLUMN_LABEL[to]}` : `已退回 ${COLUMN_LABEL[to]}`
   }
 }
