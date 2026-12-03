@@ -20,6 +20,7 @@
 |---|---|---|
 | [不做代码符号索引](rejected/2026-11-23-code-symbol-index.md) | 不上 tree-sitter / ast-grep / repomap；dsh 11 万行也不做 | 单文件 1500 行变普遍，或 `AGENTS.md` 能力表涨到 30 行以上 |
 | [不做动态补读目录说明](rejected/2026-11-23-project-doc-dynamic-read.md) | 不接 `touchedPaths` 到 `agent-loop.ts`；当前 +3.3k token 可接受 | 预算开始被触发（出现「因超预算未注入」） |
+| [不做靠界面横幅防看板损坏](rejected/2026-12-03-board-corrupt-ui-hint-as-defense.md) | 界面提示拦不住用户建卡，是伪防御；改由 `persist()` 拒绝覆盖 + 备份原文件 | 需要让用户知道「写盘被拒」时，由后端在失败点广播，而不是界面猜健康态 |
 
 ## proposed —— 还没（完全）落地
 
