@@ -205,7 +205,8 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
  *  - 卡不存在 → `not-found`。
  *  - **已结项的卡 → `invalid`**（互斥）。结项 =「做完了、留作历史」，回收站 =「这条我不做了」，
  *    语义互斥，一张卡不能同时是两者。早先允许删结项卡（「用户要能清掉」），
- *    那个出口现在改由 `reopen` 后再丢、或 M3 的 `purge` 永久删承担。
+ *    现在要清掉它只有一条路：先 `reopen` 再丢进回收站。**没有永久删除出口**——
+ *    回收站按 30 天保留期自然过期（见 `board-archive.ts`），数据始终留在 `board.json`。
  *  - **已在回收站 → `invalid`**（幂等失败，与 `archiveProject` 同口径）。静默成功会让用户
  *    以为「又丢了一次」刷新了时间戳，而 `discardedAt` 描述的是「什么时候丢的」，不该被改写。
  *  - **不 `cache.delete`**，也**不动 `seq` / `column`**：恢复时要回原列、号不变。
@@ -621,6 +622,16 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
     }
   }
   /*
+   * **回收站里的卡不能结项**。同 `deleteCard`：这里没有用 `writableCard`——它对回收站
+   * 只说「先恢复再操作」，而结项该说的是「它已经不在看板上」。
+   *
+   * 为什么要补这一道：其余写入口都经 `writableCard` 自动被拦，唯独这里自己取卡，
+   * 于是回收站卡能被结项，`closedAt` 与 `discardedAt` 同时存在——违反
+   * `board-archive.ts` 文件头不变量 1（两者互斥）。
+   *
+   * 顺序同 `isDiscarded` 的注释：先判结项（一张两个标记都有的卡按已结项处理，该说的
+   * 是「已经结项过」而不是「在回收站里」）。
+   *
    * **只能在「实现中」结项**（§5.4）。
    *
    * 前端 `isLastColumn()` 只在 building 画结项入口，所以正常点不到别处；这里是后端把关：
@@ -637,6 +648,14 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
       ok: false,
       reason: 'invalid',
       message: `只能在「${BOARD_COLUMN_LABEL.building}」结项（当前在「${BOARD_COLUMN_LABEL[c.column] ?? c.column}」）`,
+      card: c
+    }
+  }
+  if (isDiscarded(c)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `这张卡在回收站里（${new Date(c.discardedAt as number).toLocaleString()} 移入），不能结项`,
       card: c
     }
   }
