@@ -73,7 +73,6 @@ export const BOARD_GUIDE = [
 
 export {
   allCards,
-  BOARD_LIST_DEFAULT_LIMIT,
   cache,
   DEFAULT_PROJECT_ID,
   ensureLoaded,
@@ -82,11 +81,9 @@ export {
   isDiscarded,
   listCards,
   listCardsByKind,
-  listCardsPaged,
   onBoardChanged,
   persist,
   requireHuman,
-  rollbackSuggestion,
   writableCard,
   type BoardClaimSource
 } from './board-store'

@@ -14,10 +14,7 @@ import {
   type BoardColumn,
   type BoardFile,
   type BoardKind,
-  type BoardListQuery,
-  type BoardListResult,
   type BoardProject,
-  type BoardRollbackSuggestion,
   type BoardWriteResult
 } from '../../shared/board-protocol'
 
@@ -452,28 +449,27 @@ export function isDiscarded(c: BoardCard): boolean {
  * 十几处各写一遍的后果不是行数，而是**漏一处**：某个新入口忘了查 `isClosed`，
  * 用户就能改一张已经结项的卡——那种漏洞靠 review 看不出来，靠一个统一入口才守得住。
  *
- * ## 为什么回收站拦截也放在这里（`allowDiscarded`）
+ * ## 为什么回收站拦截也放在这里
  *
  * 回收站的卡不该再被 `setColumn` / `closeout` / `addComment` 打开——它已经「不在看板上」，
  * 用户看不到它，任何来自看板的写都是对该状态的违背。
  * 两种做法：各入口单独判（散落十几处，新入口必漏）或集中一处（这里）。
- * 选后者，并给一个**显式放行**参数：`restoreDiscarded`（把它拿出来）与 M3 的 `purge`
- * （永久删）本身就要操作回收站里的卡，它们传 `true`。
- *
- * 默认 `false` = 拦——新加的写入口什么都不做就自动是安全的，这是刻意的默认方向。
+ * 选后者。回收站里的卡只有「恢复」要动它，而 `restoreDiscarded` 走自己的校验、
+ * 不经这里（它要处理的正是在回收站里的卡）。所以本函数**没有放行开关**：
+ * 除了恢复，任何写入口都不该碰回收站里的卡。新加的写入口什么都不做就自动是安全的，
+ * 这是刻意的默认方向。
  *
  * 返回 `{ card }` 表示可以写；返回 `{ reject }` 表示原样返回给调用方。
  */
 export function writableCard(
-  cardId: string,
-  allowDiscarded = false
+  cardId: string
 ): { card: BoardCard; reject?: undefined } | { card?: undefined; reject: BoardWriteResult<BoardCard> } {
   ensureLoaded()
   const c = cache.get(cardId)
   if (!c) return { reject: { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}` } }
   /* 顺序不能换：结项优先（见 `isDiscarded` 的注释）。 */
   if (isClosed(c)) return { reject: closedRejection<BoardCard>(c) }
-  if (!allowDiscarded && isDiscarded(c)) {
+  if (isDiscarded(c)) {
     return {
       reject: {
         ok: false,
@@ -628,14 +624,11 @@ function refreshClaimNames(c: BoardCard): void {
  *
  * 已结项的卡不在里面（见 `BoardCard.closedAt`）。要取单张（含已结项）用 `getCard`。
  *
- * `q` 是**可选的过滤**（`taskboard:list` 的分页查询）。**不传 = 现有行为，全量返回**——
- * 广播 `emitChanged` 与工具层（prompt 拼装）都调这个无参形式，改坏了会波及一整片。
- *
- * 注意：`q.limit` 的截断只在 `listCardsPaged` 里做（它要连带返回被截数量 `truncated`）。
- * 本函数传了 `limit` **也不截断**——保持它是「拿全量做内存过滤」的语义，免得有心算截断的
- * 调用方在本函数里拿到一半还以为是全量。要分页请用 `listCardsPaged`。
+ * **没有过滤参数**：广播 `emitChanged` 与工具层（prompt 拼装）都调它拿全量，界面侧的
+ * 筛选在渲染层做。不在这里加「按项目 / 列 / 类型筛」的入参——多一个入参就多一处
+ * 「某条路径传了、某条没传」的口径分叉，而调用方全都只要全量。
  */
-export function listCards(q?: BoardListQuery): BoardCard[] {
+export function listCards(): BoardCard[] {
   ensureLoaded()
   return [...cache.values()]
     // 读时用会话当前标题刷新认领名字（会话改名后看板立刻跟上；读不到则保留快照兜底）。
@@ -650,60 +643,7 @@ export function listCards(q?: BoardListQuery): BoardCard[] {
      *    用户点「移到回收站」看到卡还在原地，会以为没生效而反复点。
      */
     .filter((c) => !isClosed(c) && typeof c.discardedAt !== 'number')
-    /* 可选过滤：这三个是 `taskboard:list` 分页的入参。无参调用时全部跳过，行为不变。 */
-    .filter((c) => (q?.project ? (c.projectId ?? DEFAULT_PROJECT_ID) === q.project : true))
-    .filter((c) => (q?.column ? c.column === q.column : true))
-    .filter((c) => (q?.kind ? c.kind === q.kind : true))
     .sort((a, b) => a.seq - b.seq)
-}
-
-/** `listCards` 的服务端上限（`taskboard:list` 不传 `limit` 时用）。 */
-export const BOARD_LIST_DEFAULT_LIMIT = 500
-
-/**
- * 分页版的 `listCards`：同样的过滤，但按 `limit`（默认 {@link BOARD_LIST_DEFAULT_LIMIT}）
- * 截断，并回报被截掉的数量。
- *
- * **广播不走这里**：`emitChanged` 仍调无参 `listCards()` 发全量（§9.2 的硬约束——
- * 广播若跟着截断，界面只显示一页、翻页时其它页会「消失」）。截断只影响这一次拉取。
- *
- * `limit` 传 0 / 负数 / 非数字 → 按默认处理（不能因为一个坏参数把列表变成空）。
- */
-export function listCardsPaged(q?: BoardListQuery): BoardListResult {
-  const all = listCards(q)
-  const wanted = typeof q?.limit === 'number' && Number.isFinite(q.limit) && q.limit > 0 ? q.limit : BOARD_LIST_DEFAULT_LIMIT
-  return { cards: all.slice(0, wanted), truncated: Math.max(0, all.length - wanted) }
-}
-
-/**
- * 按决策失效情况给出**回退建议**（只读，不动卡、不写盘）。
- *
- * ## 规则（`decision-sources.md:129-137`）
- *
- * 决策被推翻时按变更性质分流回退：
- *  - 有 `stage === 'semantic'` 且 `status === 'superseded'` 的决策 → 建议退到 `clarify`（语义级）
- *  - 否则有 `stage === 'scope'` 且 `superseded` 的决策 → 建议退到 `planned`（范围级）
- *  - 否则 → `null`（细节级不回退，或没有失效决策）
- *
- * `because` 是触发建议的那些失效决策（语义级优先；语义级存在时只列语义级的，免得把
- * 「退澄清」的依据里混进一堆细节级）。这是**建议**不是动作：退不退由人 / AI 自己决定，
- * 这里只回答「依据失效了、该退到哪」。
- *
- * 边界：
- *  - 卡不存在 → 返回 `{ column: null, because: [] }`（只读查询，不抛 not-found：调用方
- *    通常已经在展示这张卡，拿不到就按「无建议」处理即可）。
- *  - 没有 `decisions`（老卡）→ `null`。
- */
-export function rollbackSuggestion(cardId: string): BoardRollbackSuggestion {
-  ensureLoaded()
-  const c = cache.get(cardId)
-  if (!c || !Array.isArray(c.decisions)) return { column: null, because: [] }
-  const superseded = c.decisions.filter((d) => d.status === 'superseded')
-  const semantic = superseded.filter((d) => d.stage === 'semantic')
-  if (semantic.length) return { column: 'clarify', because: semantic }
-  const scope = superseded.filter((d) => d.stage === 'scope')
-  if (scope.length) return { column: 'planned', because: scope }
-  return { column: null, because: [] }
 }
 
 /** 某张板上的卡（`kind`），按 `seq` 升序。已结项的同样过滤掉。 */

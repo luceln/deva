@@ -1,10 +1,10 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { boardCommentQueueState } from './board-comments-queue'
 import { readCommitFiles, resolveCommitRef } from './board-commits'
-import { listClosed, listTrash, purgeCard, reopenCard, restoreDiscarded } from './board-archive'
+import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-archive'
 import { addComment, removeComment, setCommentResolved } from './board-comment'
 import { addDecision, removeDecision, setDecisionStage, setDecisionStatus } from './board-decision'
-import { getCard, listCards, listCardsPaged, rollbackSuggestion, setBoardWindow } from './board-store'
+import { getCard, listCards, setBoardWindow } from './board-store'
 import { readBoardSettings, writeBoardSettings } from './board-settings'
 import { addCommit, addCommitComment, removeCommit } from './board-commits'
 import {
@@ -42,14 +42,11 @@ import {
   type BoardDecision,
   type BoardDecisionInput,
   type BoardDecisionStatusInput,
-  type BoardListQuery,
-  type BoardListResult,
   type BoardProject,
   type BoardProjectCreate,
   type BoardProjectDeleteMode,
   type BoardProjectUpdate,
   type BoardQueueState,
-  type BoardRollbackSuggestion,
   type BoardSettings,
   type BoardWriteResult
 } from '../../shared/board-protocol'
@@ -86,9 +83,7 @@ import {
 export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   setBoardWindow(getWindow)
 
-  ipcMain.handle('taskboard:list', (_e, q?: BoardListQuery): BoardCard[] | BoardListResult =>
-    q ? listCardsPaged(q) : listCards()
-  )
+  ipcMain.handle('taskboard:list', (): BoardCard[] => listCards())
   ipcMain.handle('taskboard:get', (_e, id: string): BoardCard | null => getCard(id))
 
   /* ── 项目 CRUD 七个通道 ───────────────────────────────────────────────────────
@@ -288,22 +283,7 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle('taskboard:restore-discarded', (_e, id: string): BoardWriteResult<BoardCard> => restoreDiscarded(id))
   ipcMain.handle('taskboard:closed', (): BoardCard[] => listClosed())
   ipcMain.handle('taskboard:reopen', (_e, id: string): BoardWriteResult<BoardCard> => reopenCard(id))
-  /*
-   * 永久删除（§13-T11）。`remove` 只软删，这条才是真删。
-   * 只有人能做（同 `deleteCard`）；只放行「回收站里」或「已结项」的卡，正常在看的卡拒绝——
-   * 不能让 purge 成为绕过软删语义的删除路径。实现见 `board-archive.ts` 的 `purgeCard`。
-   */
-  ipcMain.handle('taskboard:purge-card', (_e, id: string): BoardWriteResult<null> =>
-    purgeCard(id, BOARD_HUMAN_CALLER)
-  )
   ipcMain.handle('taskboard:get-settings', (): BoardSettings => readBoardSettings())
-  /*
-   * 回退建议（只读）：某张卡的决策失效后建议退回哪一列 + 依据是哪些决策。
-   * 不改卡、不写盘、不广播。规则见 `rollbackSuggestion` 的注释。
-   */
-  ipcMain.handle('taskboard:rollback-suggestion', (_e, cardId: string): BoardRollbackSuggestion =>
-    rollbackSuggestion(cardId)
-  )
   ipcMain.handle('taskboard:set-settings', (_e, patch: Partial<BoardSettings>): BoardWriteResult<BoardSettings> =>
     writeBoardSettings(patch)
   )

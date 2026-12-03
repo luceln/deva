@@ -12,25 +12,27 @@
  * 没有进 `shared/` 协议）。**不要在这里重写一份** `writableCard` / `persist`：
  * 两份守卫迟早漂，漂的方向是「有一处放行了不该放行的」。
  *
- * ## 这一块的三个不变量（改之前先读）
+ * ## 这一块的四个不变量（改之前先读）
  *
  * 1. **`closedAt` 与 `discardedAt` 互斥，结项优先**（协议 `discardedAt` 的注释）。
  * 2. **恢复 / 重开都不改 `seq`**（卡号不复用：`#7` 回来还是 `#7`），也不改 `column`
- *    （回原列：`closeoutCard` 不改 `column`，所以现值就是结项时那一列；软删同理）。
+ *    （回原列：`closeoutCard` 不改 `column`），所以现值就是结项时那一列；软删同理）。
  * 3. **写盘一律走 `persist()`**（它内部是 `writeFileAtomic`），不在这里手写 tmp+rename。
+ * 4. **这里没有「永久删除」出口**，将来也别加。删除只有一条路：`deleteCard` 软删。
+ *    回收站的卡按 `BOARD_TRASH_TTL_MS` 到期后不再显示，但**数据仍在 `board.json` 里**——
+ *    不可恢复的删除不交给「点一下按钮」，也不交给「到期自动扫一遍」。
  */
-import {
-  type BoardCaller,
-  type BoardCard,
-  type BoardWriteResult
-} from '../../shared/board-protocol'
-import { cache, ensureLoaded, isClosed, isDiscarded, persist, requireHuman } from './board-store'
+import { type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
+import { cache, ensureLoaded, isClosed, isDiscarded, persist } from './board-store'
 
 /**
  * 回收站保留窗口：30 天。
  *
  * **只在读取时过滤，不在磁盘上删**（`listTrash` 的 TTL 判断）。理由：自动删是真删用户数据，
  * 一旦判断错（时钟跳变、用户手改文件）不可恢复。界面显示「已超过保留期」即由这个值推出来。
+ *
+ * 同理**不提供「手动永久删除」**：那会把「到期自然从视野消失」退化成「请用户执行不可逆操作」。
+ * 回收站的生命周期是时间，不是按钮。
  */
 export const BOARD_TRASH_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
@@ -162,60 +164,3 @@ export function reopenCard(id: string): BoardWriteResult<BoardCard> {
  * 判断散落成两处的风险由「各自入口只有一条路径」抵消；将来若无节制地加新入口
  * （比如「批量恢复」），那时要把这些判断收回统一处，别继续复制。
  */
-
-/**
- * **永久删除**一张卡：真从内存 `cache` 与磁盘 `board.json` 移除（`remove` 只是软删）。
- *
- * ## 为什么需要它（§13-T11）
- *
- * `remove`（`deleteCard`）是软删（写 `discardedAt`），而**已结项的卡既不能进回收站、
- * 也没有删除出口**——结项后想彻底删掉，只能先 `reopen` 再丢。`purgeCard` 补上这个出口：
- * 回收站里的卡、已结项的卡，都能从这里永久删掉。
- *
- * ## 为什么必须「回收站 / 已结项」二选一，不能随便删
- *
- * **不能拿 purge 绕过软删语义**：一张还在看板上的正常卡，人的正常动作是「移到回收站」
- * （可反悔），不是「永久删除」（不可恢复）。若 purge 对任何卡都放行，就存在一条
- * 「一键抹掉在看的卡」的路径，误点即数据永久丢失。所以只放行两类：
- *  - **在回收站里**（`discardedAt` 有值）——用户已经表达过「不要了」，再点永久删是二次确认；
- *  - **已结项**（`closedAt` 有值）——历史里想清掉某条。
- * 其余（正常在看板上的卡）→ `invalid`，提示先「移到回收站」。
- *
- * ## 权限：只有人能做（同 `deleteCard`）
- *
- * 删卡是人的动作，AI 没有删卡工具（见五条黑名单）。`requireHuman` 拦 AI。
- *
- * ## 边界
- *  - 卡不存在 → `not-found`。
- *  - 既不在回收站、也没结项 → `invalid`（不能绕过软删）。
- *  - 回收站卡 / 已结项卡 → 允许，真删。
- *  - **`seq` 不复用**：删掉后不回填号（`nextSeq` 只增），与软删一致。
- *  - **写盘失败**：内存已删但磁盘没写成 → `write-failed`（卡已从内存消失，重启后会回到删除前，
- *    调用方据此提示「未保存」）。
- */
-export function purgeCard(id: string, caller?: BoardCaller): BoardWriteResult<null> {
-  ensureLoaded()
-  const denied = requireHuman<null>(caller, '永久删除卡')
-  if (denied) return denied
-  const c = cache.get(id)
-  if (!c) return { ok: false, reason: 'not-found', message: `没有这张卡：${id}` }
-  /*
-   * 只有「回收站里」或「已结项」才允许永久删。正常在看板上的卡拒绝——
-   * 那类卡的正确动作是软删（可反悔），给它一条永久删的路等于埋一个误删即毁的坑。
-   * 顺序：先判有没有资格，再删。两类都满足（手改文件同时带两个标记）也放行。
-   */
-  const inTrash = isDiscarded(c)
-  const closed = isClosed(c)
-  if (!inTrash && !closed) {
-    return {
-      ok: false,
-      reason: 'invalid',
-      message: '这张卡还在看板上，不能直接永久删除；先「移到回收站」，或在回收站 / 已结项里再删'
-    }
-  }
-  cache.delete(id)
-  if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已永久删除，但写入 board.json 失败（重启后会恢复）' }
-  }
-  return { ok: true, card: null }
-}
