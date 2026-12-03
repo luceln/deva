@@ -668,13 +668,12 @@ export function BoardPane({
   }
 
   /**
-   * 按退回建议退回：**换列 + 写依据**，两件事一次做完。
-   *
-   * ## 为什么必须先写依据再换列
+   * 按退回建议退回：**换列 + 写依据**，一次落盘、一次广播。
    *
    * 方案 D11：「回退由 AI 自己执行，但必须先把依据写在评论里——不能悄悄退」。
-   * 顺序反了的话，换列成功、评论写失败，就会留下一张「位置变了但不知道谁让它变的」卡——
-   * 那正是这条规则要消灭的状态。所以这里：先写评论，写成了才换列。
+   * 现在由 `setColumnWithNote` 把「写依据评论 + 换列」合成一步：要么都成、要么都不成，
+   * 不会再出现「列没变但有依据」或「有依据但没退」的中间态——那是拆成两次调用时，
+   * 两次 persist + 两次广播之间的窗口，别的窗口会读到半成品。
    *
    * 依据内容要让人三个月后看得懂：哪几条决策失效、按什么规则、原文怎么说的。
    */
@@ -686,26 +685,16 @@ export function BoardPane({
     if (!card) return
     const body = rollbackEvidenceBody(suggestion, card.column, t)
 
-    const wrote = await boardApi().addComment(cardId, {
+    /* 换列 + 写依据评论一次做完（后端合成，无中间窗口）。作者是点退回的人、不是 AI——
+       这条评论代表「有人据此让卡退回」。body 为空时后端只换列、不写评论。
+       失败时什么都没写（原子），无需 reload。 */
+    const r = await boardApi().setColumnWithNote(cardId, suggestion.target, {
       authorId: userId,
       authorName: t('cf.localUser'),
-      body,
-      /* 标成系统留痕：这条不是人写的三段报告，不该被评论区的缺段校验挂警告。 */
-      systemNote: 'rollback'
+      body
     })
-    if (!wrote.ok) {
+    if (!r.ok) {
       toast.show({ variant: 'error', message: t('cf.board.rollbackFailed') })
-      return
-    }
-
-    /* 依据写成了才动卡。回退是**往回跨格**（方案 D13：「往回可以跨格，往前只能一格」），
-       所以直接 `setColumn` 到目标列，不走 `advanceCard` 那一格一格的路。 */
-    const moved = await boardApi().setColumn(cardId, suggestion.target, false)
-    if (!moved.ok) {
-      /* 评论已经在库里了，这里只报「卡没退成」。别删那条评论：依据本身是真的，
-         删掉反而丢掉「有人试过退回」的痕迹。 */
-      toast.show({ variant: 'error', message: t('cf.board.rollbackFailed') })
-      await reload()
       return
     }
     toast.show({ variant: 'success', message: t('cf.board.rollbackDone') })

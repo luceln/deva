@@ -309,6 +309,37 @@ function createMockApi(): Record<string, unknown> {
     return Promise.resolve(okCard(next))
   }
 
+  /**
+   * 换列的**唯一实现**（原地改 `boardCards` 里那张卡，**不 persist、不广播**，收尾交给调用方）。
+   *
+   * `setColumn` 与 `setColumnWithNote` 共用这一份，避免两处换列逻辑漂移（主进程也是把校验
+   * 收在 `applySetColumn` 一处，合成方法复用它、不复制）。成功时已写进 `boardCards`，
+   * 但还没 `okCard()`/广播——这样合成方法能「先换列、成功后再补评论」，再一次性广播。
+   * 校验同主进程：卡不存在 → `not-found`；草稿卡（draft）只能留 `clarify`，挪去别的列 → `forbidden`。
+   */
+  const applyColumnMove = (
+    cardId: string,
+    column: string,
+    dragged: boolean
+  ):
+    | { ok: true; card: Record<string, unknown> }
+    | { ok: false; reason: string; card?: Record<string, unknown> } => {
+    const cur = cardById(cardId)
+    if (!cur) return { ok: false, reason: 'not-found' }
+    if (cur.draft === true && column !== 'clarify') return { ok: false, reason: 'forbidden', card: cur }
+    const now = Date.now()
+    const next = {
+      ...cur,
+      column,
+      dragged,
+      /* 进列时刻只在列真的变了时刷新。拖回原列不该重置停滞计时。 */
+      ...(column !== cur.column ? { enteredColumnAt: now } : {}),
+      updatedAt: now
+    }
+    boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+    return { ok: true, card: next }
+  }
+
   return {
     /* process.platform 的字面量。**必须在模块求值期就有值**：shell-common.tsx:37 模块级就读它。 */
     platform: 'win32',
@@ -820,22 +851,55 @@ function createMockApi(): Record<string, unknown> {
       /* setColumn(cardId, column, dragged)：只改 column 与 dragged，绝不动 draft（board.ts:406）。
          拖完是「未确认」，要再点确认才算真确认。
          **草稿卡兜底**：草稿（draft）还没「确认成立」，column 只能留 `clarify`；
-         若因别的手势路径把草稿拖到别的列，这里直接拒绝（正式卡不受影响——它们 draft=false）。 */
+         若因别的手势路径把草稿拖到别的列，这里直接拒绝（正式卡不受影响——它们 draft=false）。
+         换列本体走 `applyColumnMove`（与 `setColumnWithNote` 共用一份校验与写入）。 */
       setColumn: (cardId: string, column: string, dragged: boolean) => {
-        const cur = cardById(cardId)
-        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
-        if (cur.draft === true && column !== 'clarify') {
-          return Promise.resolve({ ok: false as const, reason: 'forbidden', card: cur })
+        const g = applyColumnMove(cardId, column, dragged)
+        if (!g.ok) return Promise.resolve(g)
+        return Promise.resolve(okCard(g.card))
+      },
+      /* setColumnWithNote(cardId, column, note) —— 对齐主进程 M2 的**合成语义**：
+         「换列 + 写依据评论」一次成型，消灭「先 addComment 再 setColumn」两次调用之间
+         那次落盘 + 广播留下的半成品窗口（别的窗口先看到「列没变但有依据」，或换列被拒时
+         留下「有依据但没退」的孤儿评论）。
+
+         mock 是内存态、没有真正的「中间落盘」窗口，所以**不模拟两次持久化**；但**行为结果必须
+         与主进程一致**，尤其这条：
+           - 换列被拒（`not-found` / 草稿跨列 `forbidden`）时**评论一个字都不写**——先调
+             `applyColumnMove`，它失败就直接返回、不碰评论。
+           - `note.body` trim 为空、或 `authorId` 为空 → 只换列、不写评论（回落普通 `setColumn`，
+             与主进程 `if (!body || !authorId) return setColumn(...)` 同口径）。
+         换列成功后才把 `systemNote: 'rollback'` 的依据评论塞进 `comments`，再一次性 okCard（单次广播）。 */
+      setColumnWithNote: (
+        cardId: string,
+        column: string,
+        note: { authorId?: string; authorName?: string; body?: string }
+      ) => {
+        const body = typeof note?.body === 'string' ? note.body.trim() : ''
+        const authorId = typeof note?.authorId === 'string' ? note.authorId.trim() : ''
+        /* 没有依据可写 → 退回普通换列（与主进程一致，不让调用方各判一次）。 */
+        if (!body || !authorId) {
+          const g = applyColumnMove(cardId, column, false)
+          if (!g.ok) return Promise.resolve(g)
+          return Promise.resolve(okCard(g.card))
         }
-        const now = Date.now()
-        const next = {
-          ...cur,
-          column,
-          dragged,
-          /* 进列时刻只在列真的变了时刷新。拖回原列不该重置停滞计时。 */
-          ...(column !== cur.column ? { enteredColumnAt: now } : {}),
-          updatedAt: now
+        /* 先换列：被拒时评论一个字都不写（无孤儿）。 */
+        const g = applyColumnMove(cardId, column, false)
+        if (!g.ok) return Promise.resolve(g)
+        /* 换列已接受，再补那条系统留痕依据评论（形状同 addComment 造评论那段，但故意不入队——
+           主进程也不入队，避免 AI 对着自己的依据再回一轮）。 */
+        const at = Date.now()
+        const comment = {
+          id: nextMockId('cm_mock'),
+          authorId,
+          authorName:
+            typeof note?.authorName === 'string' && note.authorName.trim() ? note.authorName.trim() : authorId,
+          createdAt: at,
+          body,
+          systemNote: 'rollback'
         }
+        const comments = ((g.card.comments as Array<Record<string, unknown>>) ?? []).concat(comment)
+        const next = { ...g.card, comments, updatedAt: at }
         boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
         return Promise.resolve(okCard(next))
       },

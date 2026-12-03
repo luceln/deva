@@ -1314,6 +1314,23 @@ const api = {
     ): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:set-column', cardId, column, dragged),
     /**
+     * 换列 + 记一条退回依据，**一次落盘、一次广播**。
+     *
+     * 界面「按建议退回」用它替代原先的 `addComment` + `setColumn` 两次调用：
+     * 两次调用的中间会落盘并广播，别的窗口先看到「列没变但有依据」（或顺序反过来时
+     * 留下「有依据但没退」的孤儿评论）。
+     *
+     * `note` 是那条依据评论：`authorId` / `authorName` 由界面给（谁点的就是谁），
+     * `body` 为退回依据正文。主进程会把它标成 `systemNote: 'rollback'`。
+     * `body` trim 后为空时只换列、不写评论。
+     */
+    setColumnWithNote: (
+      cardId: string,
+      column: BoardColumn,
+      note: { authorId: string; authorName: string; body: string }
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-column-with-note', cardId, column, note),
+    /**
      * 撤销一次「推进到下一列」：还原列 / 进列时刻 / 待确认标记。
      * 与 `setColumn` 分开的理由见主进程 `restoreColumn` 的注释 —— 撤销是还原快照，
      * 不是「再做一次换列」（那会把 `enteredColumnAt` 刷成现在、并把 `dragged` 置 true）。
