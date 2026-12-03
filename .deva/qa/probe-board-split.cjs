@@ -774,6 +774,91 @@ const SCENARIOS = {
     return out
   },
 
+  /**
+   * 建子卡（`createCard` 收 `parentId`）：本轮新增的能力，基线树里没有。
+   *
+   * 为什么和 `childState` 分开一个场景：那个测的是「已有子卡能不能改状态」，
+   * 这个测的是「子卡能不能被建出来」。分开之后，任一环断了都指得出是哪一环。
+   *
+   * 覆盖：
+   *  ① 建成功 + 继承（项目/列）+ `childState` 初始 `pending` + `childOrder` 落在末尾；
+   *  ② 父卡不存在 → `invalid`（不造孤儿子卡）；
+   *  ③ 给子卡再建子卡 → `invalid`（**只准一层**，这条是本轮重点）；
+   *  ④ 父卡已结项 / 在回收站里 → 拒绝；
+   *  ⑤ 落盘重载后仍在（走 `persist()`）；
+   *  ⑥ **建出来的子卡能被 `board_child_state` 改**（新能力真正可用的判据）。
+   */
+  createChild(board) {
+    const out = {}
+    const has = typeof board.createCard === 'function'
+    out.absent = !has
+    if (!has) return out
+    const human = { kind: 'human', id: 'user' }
+    const actor = { id: 'user', name: '用户' }
+
+    /*
+     * 父卡必须落在一个**真实存在**的项目里：`createCard` 对不存在的 `projectId` 是 `invalid`
+     * （`board-card.ts` 那条「不造孤儿卡」的守卫），空库上写死 `'default'` 会被拒。
+     * 先建一个项目，再让子卡继承它——这样「继承」这件事才是可观测的（不继承就会掉回别的值）。
+     */
+    const proj = board.createProject({ name: '子卡项目' }).card
+    const parent = board.createCard({ title: '父卡', kind: 'req', projectId: proj.id, creator: actor }).card
+    out.parentShape = { column: parent.column, projectId: parent.projectId === proj.id, parentId: parent.parentId ?? null }
+
+    /* ① 建第一个子卡。 */
+    out.child1 = res(board.createCard({ title: '子项甲', kind: 'req', parentId: parent.id, creator: actor, draft: false }))
+    const child1 = [...board.cache.values()].find((c) => c.parentId === parent.id && c.title === '子项甲')
+    out.child1Shape = child1
+      ? {
+          /* 继承：项目与列跟父卡一致（入参里没给，也不该被入参带偏）。 */
+          projectId: child1.projectId,
+          column: child1.column,
+          parentId: child1.parentId === parent.id,
+          childState: child1.childState,
+          childOrder: child1.childOrder
+        }
+      : null
+
+    /* ② 第二个子卡：`childOrder` 追加在末尾（第一个之后）。 */
+    out.child2 = res(board.createCard({ title: '子项乙', kind: 'req', parentId: parent.id, creator: actor, draft: false }))
+    const child2 = [...board.cache.values()].find((c) => c.parentId === parent.id && c.title === '子项乙')
+    out.child2Order = child2?.childOrder
+    out.orderSequential = typeof child2?.childOrder === 'number' && typeof child1?.childOrder === 'number'
+      ? child2.childOrder > child1.childOrder
+      : null
+
+    /* ③ 给子卡再建子卡 → 只准一层。 */
+    out.grandchild = res(board.createCard({ title: '孙项', kind: 'req', parentId: child1?.id ?? 'nope', creator: actor }))
+
+    /* ② 父卡不存在。 */
+    out.missingParent = res(board.createCard({ title: '孤儿', kind: 'req', parentId: 'no-such-card', creator: actor }))
+
+    /* ④ 父卡在回收站里 / 已结项。 */
+    const trashedParent = board.createCard({ title: '要丢的父卡', kind: 'req', creator: actor, draft: false }).card
+    board.deleteCard(trashedParent.id, human)
+    out.trashedParent = res(board.createCard({ title: '挂回收站父卡下', kind: 'req', parentId: trashedParent.id, creator: actor }))
+    const closedParent = board.createCard({ title: '要结项的父卡', kind: 'req', creator: actor, draft: false }).card
+    board.setColumn(closedParent.id, 'planned', true, human)
+    board.setColumn(closedParent.id, 'building', true, human)
+    board.closeoutCard(closedParent.id, { stable1: 's' })
+    out.closedParent = res(board.createCard({ title: '挂已结项父卡下', kind: 'req', parentId: closedParent.id, creator: actor }))
+
+    /* ⑤ 落盘：磁盘上确实有三张子卡关系（父 + 两个子）。 */
+    const onDisk = JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'board.json'), 'utf8'))
+    out.onDiskChildren = onDisk.cards
+      .filter((c) => c.parentId === parent.id)
+      .map((c) => ({ title: c.title, childState: c.childState, childOrder: c.childOrder }))
+
+    /* ⑥ 建出来的子卡要能被 `board_child_state` 改（新能力真正可用）。 */
+    const canState = typeof board.setChildState === 'function'
+    out.canChangeState = canState
+    if (canState && child1) {
+      out.changeState = res(board.setChildState(child1.id, 'doing'))
+      out.stateAfter = board.getCard(child1.id)?.childState
+    }
+    return out
+  },
+
   /** saveDetail：只认三个协议字段；commits / enteredColumnAt 必须忽略。 */
   detail(board) {
     const out = {}
@@ -884,7 +969,7 @@ function runOne(name, srcRoot) {
  * 所以对比器把它们拎出来单列一行「新增能力（不与基线比）」，同时由 `NEW_ABILITY_ASSERTIONS`
  * 在**新树这一次输出**上做硬断言——缺一项就红，不给「反正基线也没有」这种豁免。
  */
-const NEW_ABILITY_CASES = ['verifications', 'childState']
+const NEW_ABILITY_CASES = ['verifications', 'childState', 'createChild']
 
 const CASES = [
   'lifecycle',
@@ -902,6 +987,7 @@ const CASES = [
   'setColumnWithNote',
   'verifications',
   'childState',
+  'createChild',
   'settings'
 ]
 
@@ -1003,6 +1089,13 @@ function compare(aFile, bFile) {
  */
 function checkNewAbility(c, got) {
   const miss = []
+  /*
+   * **断言器自己不能崩**。输入是「被测代码的行为」——它可能是 `_error`、可能缺字段，
+   * 那正是要被判红的情形，不是断言器的 bug。之前这里直接 `got.child1.ok`，遇到
+   * `{_error}` 就抛出去，整个 compare 中断、退出码非 0，但**失败原因显示成断言器崩了**，
+   * 看起来像判据本身坏了。所以先把 `got` 兜成对象。
+   */
+  got = got && typeof got === 'object' ? got : {}
   const eq = (expr, want, what) => {
     if (JSON.stringify(expr) !== JSON.stringify(want)) miss.push(`${what}：期望 ${JSON.stringify(want)}，实际 ${JSON.stringify(expr)}`)
   }
@@ -1024,6 +1117,32 @@ function checkNewAbility(c, got) {
     eq(got.onDisk, [{ title: '重复提交同一 sha 只留一条', result: 'pass', history: 1 }, { title: '空标题被拒', result: 'pass', history: 0 }], '终态落盘内容')
     /* 广播**恰好一次**：0 说明 emitChanged 没发（界面不刷新），>1 说明一次写发了多次。 */
     eq(got.broadcastForFirstWrite, 1, '一次写入的广播次数')
+  } else if (c === 'createChild') {
+    /* 父卡默认落在 clarify；子卡必须继承它，而不是自己被入参带偏。 */
+    eq(got.parentShape, { column: 'clarify', projectId: true, parentId: null }, '父卡形状')
+    eq(got.child1?.ok, true, '建第一个子卡')
+    eq(got.child1Shape?.parentId, true, '子卡的 parentId 指向父卡')
+    /*
+     * 子卡继承的是**父卡的项目**。`projectId` 是 uuid、被 scrub 压成 `UUID`，所以判据只能是
+     * 「它是 uuid 形态」而不是具体值；再加一条「不是 default」——空库上没有任何卡带 `projectId`，
+     * 若子卡没继承，磁盘上就会是这个键缺省（与 `projectId` 不补默认值的口径一致）。
+     */
+    eq(got.child1Shape?.projectId, 'UUID', '继承父卡项目（是 uuid，不是 default）')
+    eq(got.child1Shape?.column, 'clarify', '继承父卡列')
+    eq(got.child1Shape?.childState, 'pending', '子卡初始状态 pending')
+    eq(typeof got.child1Shape?.childOrder, 'number', '子卡有 childOrder')
+    eq(got.child2?.ok, true, '建第二个子卡')
+    eq(got.orderSequential, true, 'childOrder 追加在末尾（后者大于前者）')
+    /* 只准一层：这条是反向验证要打的那个点。 */
+    eq(got.grandchild?.ok, false, '子卡不许再有子卡')
+    eq(got.grandchild?.reason, 'invalid', '只准一层 → invalid')
+    eq(got.missingParent?.reason, 'invalid', '父卡不存在 → invalid')
+    eq(got.trashedParent?.reason, 'invalid', '父卡在回收站里 → 拒绝')
+    eq(got.closedParent?.reason, 'invalid', '父卡已结项 → 拒绝')
+    eq(got.onDiskChildren, [{ title: '子项甲', childState: 'pending', childOrder: 1 }, { title: '子项乙', childState: 'pending', childOrder: 2 }], '落盘的两张子卡')
+    eq(got.canChangeState, true, 'board_child_state 可用')
+    eq(got.changeState?.ok, true, '新建的子卡能被 board_child_state 改')
+    eq(got.stateAfter, 'doing', '改完状态是 doing')
   } else if (c === 'childState') {
     eq(got.start, { childState: 'pending', shelved: false }, '起始状态')
     eq(got.childReadable, true, '子卡能被读到（parentId 没被白名单丢掉）')

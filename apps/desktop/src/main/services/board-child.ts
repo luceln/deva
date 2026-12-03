@@ -26,9 +26,10 @@ import { persist, writableCard, type BoardClaimSource, touchClaim } from './boar
  *
  * ## 只有一层
  *
- * 协议：子卡自己不许再有子卡。但**建卡那侧目前根本写不进 `parentId`**
- * （`createCard` 不收这个字段），所以这层约束当前无从违背；本模块只处理「已经是子卡的卡」。
- * 等建子卡的能力补上时，那条判据要加在**建卡**那一侧，不是这里。
+ * 协议：子卡自己不许再有子卡。**那条判据在建卡侧**（`board-card.ts` 的 `createCard`：
+ * `parentId` 指向的卡自己必须没有 `parentId`，否则 `invalid`）——不在这里，
+ * 因为这里根本不涉及「建」这件事。所以本模块只处理「已经是子卡的卡」，不做这层校验。
+ * 将来若加「子卡转父卡」这类入口，判据同样加在**那个入口**上，别往这里堆。
  */
 
 /** 四态。与 `board-normalize.ts` 的 `CHILD_STATES` 同一组值（那份是读盘白名单）。 */

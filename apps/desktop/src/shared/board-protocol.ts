@@ -678,7 +678,9 @@ export interface BoardCard {
    * `BOARD_CARD_KNOWN_KEYS` 并在 `normalizeCard` 的 return 里真的输出，否则读进来就没了，
    * 而 `persist()` 会把结果写回磁盘 —— 静默且不可逆（A1 / A2）。
    *
-   * 本轮只做前端骨架，字段先落协议与 mock，主进程的读写接线是下一步。
+   * 现在是全通的：建子卡走 `createCard({ parentId })`（继承父卡的项目与列、初始 `pending`、
+   * `childOrder` 追加末尾），改状态 / 搁置走 `board_child_state`（`board-child.ts`）。
+   * 界面对这几个字段**只读**。
    */
 
   /**
@@ -893,6 +895,24 @@ export interface BoardCardCreate {
    * ——否则会造出一张指向不存在项目的孤儿卡，在按项目筛选的界面上永远不出现。
    */
   projectId?: string
+  /**
+   * 建一张**子卡**：父卡的 id。
+   *
+   * 缺省 = 建一张普通卡（父卡与子卡是同一张表里的卡，靠这个字段区分）。
+   *
+   * 与 `projectId` 同类，两条都在写入侧拦：
+   *  - **父卡必须存在**，否则 `invalid`。孤儿子卡在界面上永远不出现（子卡只在父卡展开态里渲染），
+   *    比落错项目更难发现——那张卡会「建了但看不见」。
+   *  - **父卡自己不能是子卡**（只准一层，协议 `parentId` 的硬约束）→ `invalid`。
+   *    不把它做成 `forbidden`：这不是权限问题，是数据形状问题，AI 给自己改对的可能性存在。
+   *
+   * 其余牵扯都**继承父卡**，不在入参里给（`createCard` 里处理）：
+   *  - `projectId` 恒等于父卡的项目——子卡跟父卡分属两个项目没有语义（它只出现在父卡展开态里）；
+   *  - `column` 恒等于父卡的列（子卡不占列，`column` 只是为了它作为一张卡仍有那个字段）；
+   *  - `childState` 缺省 `pending`（协议四态里「未开始」那一档）；
+   *  - `childOrder` 追加在末尾（现有兄弟的最大值 +1）。
+   */
+  parentId?: string
   creator: BoardActor
   owner?: BoardActor
   /** 新建时即可带产物索引（少见：通常是先建卡后挂产物）。 */

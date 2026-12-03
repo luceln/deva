@@ -97,12 +97,82 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     return { ok: false, reason: 'invalid', message: `项目不存在：${projectId}` }
   }
 
+  /*
+   * ── 建子卡（`parentId`）──
+   *
+   * 三条判断都在这里，理由是「写入侧拦，不只在界面上藏入口」（协议 `parentId` 的注释原文）。
+   * 顺序：不存在 → 父卡自己是子卡（只准一层）→ 父卡已结项/在回收站里。
+   *
+   * **为什么父卡必须存在**：子卡只在父卡的展开态里渲染（`BoardPane` 的 `childrenOf`），
+   * 父卡不存在时这张卡在界面上**永远不会出现**——比落错项目难发现得多（那张至少能被
+   * 项目筛选找出来）。同 `projectId` 那条「不造孤儿」的理由，此处更硬。
+   *
+   * **为什么只准一层是 `invalid` 不是 `forbidden`**：这不是权限，是数据形状。
+   * 协议 `parentId` 处写着「子卡自己不许再有子卡」，理由是三层嵌套在留痕面上读不出结构
+   * （`addComment` 的三层规则也同一口径）。AI 改对 parentId 就能成功，所以报错让它能重试。
+   *
+   * **父卡已结项 / 在回收站里也拒**：往一张已结项或已丢弃的卡下面挂新工作项，
+   * 等于往历史里加内容；而且父卡不在看板上，子卡也跟着看不见。
+   */
+  const parentId = typeof input.parentId === 'string' ? input.parentId.trim() : ''
+  let parent: BoardCard | undefined
+  if (parentId) {
+    parent = cache.get(parentId)
+    if (!parent) {
+      return { ok: false, reason: 'invalid', message: `父卡不存在：${parentId}` }
+    }
+    if (parent.parentId) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `父卡 ${parentId} 自己就是子卡，子卡不许再有子卡（只准一层）`
+      }
+    }
+    if (isClosed(parent)) {
+      return { ok: false, reason: 'invalid', message: `父卡 ${parentId} 已结项，不能再往它下面加子卡` }
+    }
+    if (isDiscarded(parent)) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `父卡 ${parentId} 在回收站里，先恢复再加子卡`
+      }
+    }
+  }
+
+  /*
+   * 子卡**继承**父卡的项目与列，忽略入参里的同名键。
+   *
+   * 为什么不给「子卡换个项目 / 换列」的口子：子卡不占列（协议 `childState` 注释），
+   * `column` 只是为了它作为一张卡仍有那个字段；而跨项目的子卡在界面上没有任何呈现位置
+   * （父卡的展开态只列同一次取数里的子卡，两项目会分两次取）。
+   * 不变量一旦允许一件「做不到正确呈现」的事，后面每处渲染都要处理它。
+   */
+  const finalProjectId = parent ? (parent.projectId ?? '') : projectId
+  const finalColumn: BoardColumn = parent ? parent.column : column
+
+  /*
+   * 子卡的 `childOrder`：**追加在末尾** = 现有兄弟里 `childOrder ?? seq` 的最大值 + 1。
+   *
+   * 为什么显式写而不是省略：省略时界面按 `childOrder ?? seq` 排（`BoardPane.tsx:372`），
+   * 而子卡的 `seq` 是**全局**序号——省略会让子卡的显示顺序由「全仓建卡先后」决定，
+   * 与「拆解时的顺序」无关，插一张新子卡可能排到中间。显式给「末尾 +1」才是「新拆出来的一项加在后面」。
+   *
+   * 为什么用 `?? seq` 而不是只看 `childOrder`：老数据 / mock 里可能只有 `seq`（历史形状），
+   * 与界面那条排序表达式保持同一口径，否则「界面显示的顺序」与「新卡落点」会不一致。
+   */
+  const childOrder = parent
+    ? [...cache.values()]
+        .filter((c) => c.parentId === parentId)
+        .reduce((max, c) => Math.max(max, c.childOrder ?? c.seq), 0) + 1
+    : undefined
+
   const card: BoardCard = {
     id: randomUUID(),
     seq: nextSeq(),
     title: title || '（未命名）',
     kind,
-    column,
+    column: finalColumn,
     // 缺省 = 草稿（协议约定）：手工新建的卡先落在第 1 列当草稿，点确认才成真卡。
     draft: input.draft !== false,
     dragged: false,
@@ -118,7 +188,12 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     ...(typeof input.sessionId === 'string' && input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(typeof input.sessionTitle === 'string' && input.sessionTitle ? { sessionTitle: input.sessionTitle } : {}),
     ...(sanitizeActor(input.owner) ? { owner: sanitizeActor(input.owner) } : {}),
-    ...(projectId ? { projectId } : {}),
+    ...(finalProjectId ? { projectId: finalProjectId } : {}),
+    ...(parentId ? { parentId } : {}),
+    ...(childOrder !== undefined ? { childOrder } : {}),
+    /* 子卡的初始状态：显式 `pending`（协议四态里「未开始」）。父卡不带这个字段——
+       协议写明「只有子卡有这个字段，父卡不读它」，写了就是往用户文件里塞无用键。 */
+    ...(parentId ? { childState: 'pending' as const } : {}),
     creator
   }
   cache.set(card.id, card)
