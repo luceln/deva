@@ -807,6 +807,29 @@ export function BoardPane({
                 ? t('cf.board.backToParent')
                 : undefined
           }
+          /* 加里程碑：走 `boardMockApi()` 的 `addMilestone`（预览期 mock 通道，真机还没接）。
+             **不塞进 `saveDetail`**：主进程 `saveDetail` 只认 description/priority/tags，
+             其余键明确忽略（`main/services/board-card.ts:547-550`），
+             走它会「预览能加、真机静默无效」。 */
+          onAddMilestone={
+            isArchiveReadOnly
+              ? undefined
+              : async (input) => {
+                  try {
+                    const r = await boardMockApi().addMilestone(card.id, input)
+                    if (!r.ok) {
+                      toast.show({ variant: 'error', message: t('cf.board.activityAddFailed') })
+                      return
+                    }
+                    toast.show({ variant: 'success', message: t('cf.board.activityAdded') })
+                  } catch {
+                    /* 真机上这条通道还没实现（`notImplemented` 会 reject）——
+                       说清「预览才有」，而不是静默无反应。 */
+                    toast.show({ variant: 'error', message: t('cf.board.activityAddFailed') })
+                  }
+                  await reload()
+                }
+          }
           onAddComment={(body, parentId) => addComment(card.id, body, parentId)}
           onResolveComment={(commentId, resolved) => resolveComment(card.id, commentId, resolved)}
           onDeleteComment={(commentId) => removeComment(writeDeps, card.id, commentId)}
