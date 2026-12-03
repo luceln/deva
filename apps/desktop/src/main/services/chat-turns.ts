@@ -617,6 +617,14 @@ export async function runTurn(
     const rolePersonaId = resolvePersonaId(session.personaId)
     ctx.personaId = rolePersonaId
     const persona = getPersona(rolePersonaId)
+    /*
+     * 角色**显示名**，给需要人读的地方（看板评论署名）用。与 `personaId` 分开：
+     * id 是身份标识（`general`），不能拿名字替代；但把它当显示名用，
+     * 用户在看板上会看到「general」而不是「Deva」。
+     * `personaName()` 是全仓唯一的取名口径（未绑定时回落默认角色），这里复用它，
+     * 不另写 `getPersona(...)?.name ?? 'Deva'`——两份写法迟早漂。
+     */
+    ctx.personaName = personaName(session)
     // 没挂载工作区时的相对路径基准与 run_command 工作目录：本角色的默认工作区（见 role-home.ts）。
     ctx.homeDir = roleHome(rolePersonaId)
     // 各层记忆的读写方式（方案 design/memory-v2-plan.html）：主对话全可写；项目成员全局与角色记忆只读（用户本人的偏好与
