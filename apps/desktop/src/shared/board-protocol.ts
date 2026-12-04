@@ -836,6 +836,16 @@ export interface BoardVerification {
  *
  * 纵向时间线的一条：需求推进到 `stage` 阶段时记一条，可带详情与关联链接。
  */
+/**
+ * 一张卡上最多保留多少条里程碑。
+ *
+ * 为什么是协议常量而不是两个模块各写一个 200：写入口（`board-milestone.ts` 的
+ * `addMilestone`）与结项（`board-card.ts` 的 `closeoutCard` 顺手落 `close`）都要截断，
+ * 两处各写一个数字迟早不同步——而不论哪处先写出「201 条」，`normalizeCard` 读回时
+ * 都不会报错，只有界面时间线悄悄多出一条。
+ */
+export const MAX_MILESTONES = 200
+
 export interface BoardMilestone {
   id: string
   /** 时刻（epoch ms）。 */

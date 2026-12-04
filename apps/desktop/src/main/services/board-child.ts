@@ -13,7 +13,7 @@ import { persist, writableCard, type BoardClaimSource, touchClaim } from './boar
  * | `childState` | **管** | 子卡是 AI 拆的工作项，状态随它干活推进 |
  * | `shelvedAt` | **管** | 「这个先不做」与拆卡同源，都是 AI 的判断 |
  * | `childOrder` | **不管** | 顺序由拆解时定；且列内排序只当看的（不用它做排序依据） |
- * | `milestones` | **不管** | 里程碑是人理解释节点的地方，界面有入口（`board-verify` 之外的另一条路） |
+ * | `milestones` | **不管** | 归 `board-milestone.ts`：里程碑是 AI 回刷的进展事件（`.deva/art/article.md:129`），与本模块的「子卡状态」是两件事，各有自己的写入口 |
  *
  * ## 搁置与状态的联合判断只在这一处
  *

@@ -86,7 +86,13 @@ function build(srcRoot) {
     [
       `export * as board from ${JSON.stringify(path.join(srcRoot, 'main/services/board.ts'))}`,
       `export * as archive from ${JSON.stringify(path.join(srcRoot, 'main/services/board-archive.ts'))}`,
-      `export * as queue from ${JSON.stringify(path.join(srcRoot, 'main/services/board-comments-queue.ts'))}`
+      `export * as queue from ${JSON.stringify(path.join(srcRoot, 'main/services/board-comments-queue.ts'))}`,
+      /*
+       * 渲染层的纯函数（结项候选抽取）。**它不是主进程代码**，但它决定「哪些字段能进结项结论」，
+       * 而那条规则与里程碑回刷是联动的（回刷一开，AI 写的事件就会混进结项素材）。
+       * 纯函数无 IO、无 React，可以在这个 Node 进程里直接跑。
+       */
+      `export * as shared from ${JSON.stringify(path.join(srcRoot, 'renderer/src/redesign/board-shared.ts'))}`
     ].join('\n')
   )
   esbuild.buildSync({
@@ -859,6 +865,144 @@ const SCENARIOS = {
     return out
   },
 
+  /**
+   * 里程碑回刷（`board_milestone` / `addMilestone`）：本轮新增的能力，基线树里没有。
+   *
+   * 覆盖：
+   *  ① 首写成功、追加一条、落盘、广播一次；
+   *  ② **同 stage 重复写 → 两条都留**（这是「事件」不是「状态」，去重会让时间线撒谎）；
+   *  ③ 六值枚举与空 title 被拒；`link.kind: 'cr'` 被拒（本版没有 CR 实体）；
+   *  ④ 结项自己落一条 `close`（且卡已结项后不能再回刷）；
+   *  ⑤ **结项候选不再吃里程碑**（这条是两件事联动的判据，见 `closeoutCandidates`）。
+   */
+  milestones(board) {
+    const out = {}
+    const has = typeof board.addMilestone === 'function'
+    out.absent = !has
+    if (!has) return out
+    const human = { kind: 'human', id: 'user' }
+    const actor = { id: 'user', name: '用户' }
+
+    const proj = board.createProject({ name: '里程碑项目' }).card
+    const card = board.createCard({ title: '里程碑卡', kind: 'req', projectId: proj.id, creator: actor, draft: false }).card
+
+    let ticks = 0
+    const off = board.onBoardChanged(() => ticks++)
+    const before = ticks
+
+    /* ① 首写。 */
+    out.first = res(board.addMilestone(card.id, { stage: 'clarify', title: '澄清完成：三处边界口径已对齐' }))
+    out.broadcastForFirstWrite = ticks - before
+    out.afterFirst = (board.getCard(card.id).milestones ?? []).map((m) => ({ stage: m.stage, title: m.title }))
+    /* 落盘必须**紧接这次写**，不能放场景末尾（后面的写会把内存顺带写进磁盘）。 */
+    const disk1 = JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'board.json'), 'utf8'))
+    out.onDiskAfterFirst = (disk1.cards.find((c) => c.id === card.id)?.milestones ?? []).map((m) => m.stage)
+
+    /* ② 同 stage 重复写：**两条都留**，不是合并成一条。 */
+    out.sameStageAgain = res(board.addMilestone(card.id, {
+      stage: 'verify', title: '验收通过', link: { kind: 'commit', ref: 'deadbeef' }
+    }))
+    out.sameStageSecond = res(board.addMilestone(card.id, {
+      stage: 'verify', title: '验收被退回后又通过', link: { kind: 'commit', ref: 'deadbeef' }
+    }))
+    out.verifyCount = (board.getCard(card.id).milestones ?? []).filter((m) => m.stage === 'verify').length
+    out.verifyTitles = (board.getCard(card.id).milestones ?? []).filter((m) => m.stage === 'verify').map((m) => m.title)
+
+    /* ③ 枚举 / 空 title / cr。 */
+    out.badStage = res(board.addMilestone(card.id, { stage: 'done', title: 'x' }))
+    out.emptyTitle = res(board.addMilestone(card.id, { stage: 'build', title: '   ' }))
+    out.crLink = res(board.addMilestone(card.id, {
+      stage: 'cr', title: 'CR 反馈已处理', link: { kind: 'cr', ref: 'CR-123' }
+    }))
+    /* cr 被拒后卡上不该多出那一条。 */
+    out.afterCrReject = (board.getCard(card.id).milestones ?? []).length
+
+    /* ④ 结项自己落 close；结项后不能再回刷。 */
+    const closed = board.createCard({ title: '要结项', kind: 'req', projectId: proj.id, creator: actor, draft: false }).card
+    board.setColumn(closed.id, 'planned', true, human)
+    board.setColumn(closed.id, 'building', true, human)
+    board.closeoutCard(closed.id, { stable1: 's', stable2: 's', improve1: 'i', improve2: 'i' })
+    out.closeMilestone = (board.getCard(closed.id).milestones ?? []).map((m) => ({ stage: m.stage }))
+    out.afterClose = res(board.addMilestone(closed.id, { stage: 'verify', title: '结项后还想写' }))
+
+    /* 回收站里的卡也不能回刷。 */
+    const trashed = board.createCard({ title: '要丢的', kind: 'req', projectId: proj.id, creator: actor, draft: false }).card
+    board.deleteCard(trashed.id, human)
+    out.onTrashed = res(board.addMilestone(trashed.id, { stage: 'build', title: 'x' }))
+
+    /* ⑤ 联动：结项候选不再从里程碑抽（这条断言在 `closeoutCandidates` 里做，这里只提供数据）。 */
+    out.cardWithMilestones = {
+      id: 'probe-closeout-mix',
+      milestones: [
+        { id: 'm1', at: 1, stage: 'clarify', title: '澄清完成' },
+        { id: 'm2', at: 2, stage: 'close', title: '结项' },
+        { id: 'm3', at: 3, stage: 'build', title: '代码完成' }
+      ]
+    }
+    off()
+    return out
+  },
+
+  /**
+   * 结项候选抽取（`buildCloseoutCandidates`，渲染层纯函数）：**里程碑零贡献**。
+   *
+   * 这是两件事的**联动判据**：里程碑回刷一开，AI 写的「澄清完成 / 结项」事件就会出现在
+   * 卡的 `milestones` 里；若候选抽取还吃它，AI 就会给自己喂素材（「结项」→「稳定知识」）。
+   *
+   * 断的是「候选里没有一条来自里程碑」，不是「某个 stage 被排除」——后者会把判据绑在
+   * 当下的排除列表上，将来加一个新 stage 又漏。
+   */
+  closeoutCandidates(board) {
+    const out = {}
+    const shared = build(process.env.PROBE_SRC).shared
+    const has = typeof shared.buildCloseoutCandidates === 'function'
+    out.absent = !has
+    if (!has) return out
+
+    const now = 1700000000000
+    const card = {
+      id: 'probe-closeout',
+      seq: 1,
+      title: '候选抽取',
+      kind: 'req',
+      column: 'building',
+      draft: false,
+      createdAt: now,
+      updatedAt: now,
+      enteredColumnAt: now,
+      creator: { id: 'user', name: '用户' },
+      /* 三个里程碑：两个曾经会被抽成「稳定知识」，一个只在时间线上。 */
+      milestones: [
+        { id: 'm1', at: now, stage: 'clarify', title: '澄清完成' },
+        { id: 'm2', at: now + 1, stage: 'close', title: '结项' },
+        { id: 'm3', at: now + 2, stage: 'build', title: '代码完成' }
+      ],
+      decisions: [
+        { id: 'd1', conclusion: '用软删不物理删', reason: '回收站有 30 天保留期', scope: 'board-archive.ts', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: now }
+      ],
+      commits: [
+        { sha: 'abcdef1234567890', message: 'feat: 加软删', at: now }
+      ],
+      verifications: [
+        { id: 'v1', title: '删后 30 天内还能恢复', category: 'positive', result: 'pass', createdAt: now },
+        { id: 'v2', title: '删两次报错', category: 'negative', result: 'fail', createdAt: now }
+      ]
+    }
+    const got = shared.buildCloseoutCandidates(card)
+    out.texts = {
+      stable1: got.stable1.map((c) => c.text),
+      stable2: got.stable2.map((c) => c.text),
+      improve1: got.improve1.map((c) => c.text),
+      improve2: got.improve2.map((c) => c.text)
+    }
+    /* 关键：任何里程碑的 title 都不该出现在候选里。 */
+    const all = [...got.stable1, ...got.stable2, ...got.improve1, ...got.improve2].map((c) => c.text)
+    out.milestoneLeaked = card.milestones.filter((m) => all.includes(m.title)).map((m) => m.title)
+    /* 空卡：四组都空，不崩。 */
+    out.emptyCard = shared.buildCloseoutCandidates({ ...card, milestones: [], decisions: [], commits: [], verifications: [] })
+    return out
+  },
+
   /** saveDetail：只认三个协议字段；commits / enteredColumnAt 必须忽略。 */
   detail(board) {
     const out = {}
@@ -969,7 +1113,7 @@ function runOne(name, srcRoot) {
  * 所以对比器把它们拎出来单列一行「新增能力（不与基线比）」，同时由 `NEW_ABILITY_ASSERTIONS`
  * 在**新树这一次输出**上做硬断言——缺一项就红，不给「反正基线也没有」这种豁免。
  */
-const NEW_ABILITY_CASES = ['verifications', 'childState', 'createChild']
+const NEW_ABILITY_CASES = ['verifications', 'childState', 'createChild', 'milestones', 'closeoutCandidates']
 
 const CASES = [
   'lifecycle',
@@ -988,6 +1132,8 @@ const CASES = [
   'verifications',
   'childState',
   'createChild',
+  'milestones',
+  'closeoutCandidates',
   'settings'
 ]
 
@@ -1143,6 +1289,39 @@ function checkNewAbility(c, got) {
     eq(got.canChangeState, true, 'board_child_state 可用')
     eq(got.changeState?.ok, true, '新建的子卡能被 board_child_state 改')
     eq(got.stateAfter, 'doing', '改完状态是 doing')
+  } else if (c === 'closeoutCandidates') {
+    /* 四组各自吃自己的来源，顺序 = 事实 → 做法 → 照做 → 避免。 */
+    eq(got.texts, {
+      stable1: ['用软删不物理删'],
+      stable2: ['feat: 加软删'],
+      improve1: ['删后 30 天内还能恢复'],
+      improve2: ['删两次报错']
+    }, '四组候选')
+    /*
+     * **核心断言**：没有任何里程碑 title 泄进候选。
+     * 期望空数组——曾经 clarify 与 close 两条都会泄进来（`澄清完成` / `结项`）。
+     */
+    eq(got.milestoneLeaked, [], '里程碑不参与候选抽取')
+    eq(Object.values(got.emptyCard ?? {}).map((v) => (Array.isArray(v) ? v.length : -1)), [0, 0, 0, 0], '空卡四组全空')
+  } else if (c === 'milestones') {
+    eq(got.first?.ok, true, '首写成功')
+    eq(got.broadcastForFirstWrite, 1, '一次写入的广播次数')
+    eq(got.afterFirst, [{ stage: 'clarify', title: '澄清完成：三处边界口径已对齐' }], '首条形状')
+    eq(got.onDiskAfterFirst, ['clarify'], '首写已落盘')
+    /* 事件不是状态：同 stage 两条都留。 */
+    eq(got.sameStageAgain?.ok, true, '同 stage 第一条')
+    eq(got.sameStageSecond?.ok, true, '同 stage 第二条')
+    eq(got.verifyCount, 2, '同 stage 重复写保留两条（不去重）')
+    eq(got.verifyTitles, ['验收通过', '验收被退回后又通过'], '两条的标题都在')
+    eq(got.badStage?.reason, 'invalid', '坏 stage 被拒')
+    eq(got.emptyTitle?.reason, 'invalid', '空 title 被拒')
+    eq(got.crLink?.reason, 'invalid', 'cr link 被拒（本版无 CR 实体）')
+    /* cr 被拒后卡上没有多出那一条（拒了就要真的没写）。 */
+    eq(got.afterCrReject, 3, 'cr 被拒后条数没变（clarify + 两条 verify）')
+    /* 结项自己落一条 close。 */
+    eq(got.closeMilestone, [{ stage: 'close' }], '结项落了一条 close 里程碑')
+    eq(got.afterClose?.reason, 'invalid', '已结项的卡不能再回刷')
+    eq(got.onTrashed?.reason, 'invalid', '回收站里的卡不能回刷')
   } else if (c === 'childState') {
     eq(got.start, { childState: 'pending', shelved: false }, '起始状态')
     eq(got.childReadable, true, '子卡能被读到（parentId 没被白名单丢掉）')

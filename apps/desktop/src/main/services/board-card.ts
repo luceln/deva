@@ -5,6 +5,7 @@ import {
   BOARD_COLUMN_ORDER,
   BOARD_KINDS,
   BOARD_PRIORITIES,
+  MAX_MILESTONES,
   type BoardCaller,
   type BoardCard,
   type BoardCardCreate,
@@ -746,6 +747,33 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
   }
   c.closedAt = now
   c.updatedAt = now
+  /*
+   * **结项自己也回刷一条 `close` 里程碑**（`.deva/art/article.md:129` 那六个节点里的
+   * 「验收通过」之后就是结项；协议的 `stage` 六值里有 `close`）。
+   *
+   * 为什么不交给 AI 去写：结项是**用户点的**，AI 可能根本没参与（脚本 / 旧版本直接调 IPC）。
+   * 让 AI 写的话，一张卡结了项却没有 `close` 事件，时间线就断了——而「结项发生在这个时刻」
+   * 是落盘这一刻的事实，谁触发都该记。
+   *
+   * 与 AI 写的 `close` 不重复：AI 写的那条是「我判断可以结了」（可能带 detail / link），
+   * 这条是「用户确认结了」。两条时间相邻、主体不同，都在时间线上才有意义。
+   * 若 AI 已经写过后再结项，这里**照写不误**——不去猜「上一条是不是就是这件事」，
+   * 因为猜错会丢掉「用户确认」这个事实。
+   *
+   * title 只说事实、不做总结：结项的结论在 `closeout` 四项里，里程碑不是它的副本
+   * （同 `BoardCloseout` 那段「事件不是知识」）。
+   */
+  const milestones = c.milestones ?? []
+  c.milestones = [
+    ...milestones,
+    {
+      id: randomUUID(),
+      at: now,
+      stage: 'close' as const,
+      title: `结项：${BOARD_COLUMN_LABEL.building}列 → 已结项`,
+      detail: `由用户确认收口；结项结论见「已结项」四项`
+    }
+  ].slice(-MAX_MILESTONES)
   /*
    * ⚠️ **这里绝不能改 `c.column`**。
    *
