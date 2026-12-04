@@ -36,7 +36,7 @@
  * 描述区是富文本（见 `RichText.tsx`），存储仍是 Markdown 纯文本。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, Plus } from 'lucide-react'
+import { ChevronLeft } from 'lucide-react'
 import type { BoardColumn } from '../../../shared/board-protocol'
 import type { BoardDecision } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
@@ -104,21 +104,6 @@ const MILESTONE_STAGE_KEY: Record<BoardMilestone['stage'], string> = {
   close: 'cf.board.stageClose'
 }
 
-/**
- * 「加里程碑」下拉里给哪些阶段。
- *
- * **`close`（结项）不给**：结项不是一个可以自己计划的节点——它由 `closeout` 这条流程
- * 自己落地，人在这里手填一条「结项」会和真实的结项时刻混起来，之后分不清哪个是真的。
- * 其余五个都是「我要做到什么」的规划节点，人可以拍。
- */
-const MILESTONE_ADDS_STAGE: Array<BoardMilestone['stage']> = [
-  'clarify',
-  'plan',
-  'build',
-  'cr',
-  'verify'
-]
-
 export function BoardCardDetail({
   card,
   onBack,
@@ -136,7 +121,6 @@ export function BoardCardDetail({
   onRollback,
   onClaim,
   onUnclaim,
-  onAddMilestone,
   projectName,
   kids,
   onOpenKid,
@@ -226,15 +210,6 @@ export function BoardCardDetail({
    * 描述 / 子项 / 决策 / 提交 / 评论**照常展示**——用户点开就是要看这些内容。
    */
   readOnly?: boolean
-  /**
-   * 加一条里程碑（「动态」页签）。
-   *
-   * **为什么这个字段归人**：里程碑记的是「哪天要做到什么」，是**规划**；而验收记录的是
-   * 「跑过了、结果如何」，是**执行结果**。规划由人拍、执行由 AI 报，这两类不混。
-   *
-   * 不传 = 不渲染「加里程碑」入口（归档只读态就这样）。
-   */
-  onAddMilestone?: (input: { stage: string; title: string; detail?: string }) => Promise<void>
 }): React.JSX.Element {
   const { t } = useI18n()
   const toast = useToast()
@@ -245,41 +220,6 @@ export function BoardCardDetail({
   /* 动态时间线的排序方向。默认正序（最早在上）。**不按卡持久化**——切卡回到默认，
      这是「我现在想怎么看」，不是这张卡的属性。 */
   const [activityNewestFirst, setActivityNewestFirst] = useState(false)
-  /* 加里程碑：输入行开着吗。**按卡重置**（换卡自动关，与 `claimOpen` 同款）——
-     这是「正在给这张卡加东西」，不是跨卡的偏好。 */
-  const [msAdding, setMsAdding] = useState(false)
-  const [msTitle, setMsTitle] = useState('')
-  const [msDetail, setMsDetail] = useState('')
-  const [msStage, setMsStage] = useState<BoardMilestone['stage']>('plan')
-  const [msBusy, setMsBusy] = useState(false)
-  useEffect(() => {
-    setMsAdding(false)
-    setMsTitle('')
-    setMsDetail('')
-    setMsStage('plan')
-  }, [card.id])
-  const msClose = (): void => {
-    setMsAdding(false)
-    setMsTitle('')
-    setMsDetail('')
-    setMsStage('plan')
-  }
-  async function msSubmit(): Promise<void> {
-    const title = msTitle.trim()
-    if (!title) {
-      /* 空标题不提交，也不静默什么都不做（用户会以为按钮坏了）。 */
-      toast.show({ variant: 'warning', message: t('cf.board.activityAddEmpty') })
-      return
-    }
-    if (!onAddMilestone) return
-    setMsBusy(true)
-    try {
-      await onAddMilestone({ stage: msStage, title, ...(msDetail.trim() ? { detail: msDetail.trim() } : {}) })
-      msClose()
-    } finally {
-      setMsBusy(false)
-    }
-  }
   /* 验收页：哪些用例的历史展开了（存 id）。默认全折叠——旧 fail 只在展开时看得到、不冒头。 */
   const [verifyOpenHistory, setVerifyOpenHistory] = useState<Set<string>>(() => new Set())
   const toggleVerifyHistory = (id: string): void =>
@@ -842,15 +782,6 @@ export function BoardCardDetail({
       <section className="bd__dsec">
         <div className="bd__dsechd bd__dsechd--row">
           <span>{t('cf.board.activityTab')}</span>
-          {/* 入口放在标题行右侧：与排序切换同一个位置。
-              **排序切换只在有内容时才画**（下面那个 `rows.length > 0` 条件），
-              这个入口则恒在（没有里程碑时正是最该加的时候），所以先画它。 */}
-          {onAddMilestone && !readOnly && !msAdding && (
-            <button className="btn btn--sm btn--ghost" type="button" onClick={() => setMsAdding(true)}>
-              <Plus size={12} aria-hidden />
-              {t('cf.board.activityAdd')}
-            </button>
-          )}
           {rows.length > 0 && (
             /* 排序切换：复用看板「需求 / Bug」同款 `.cf-seg` 分段控件（不是自造按钮）。
                `role="radiogroup"` + 两个 `role="radio"` + `aria-checked`，与 BoardSidebar 一致；
@@ -877,77 +808,6 @@ export function BoardCardDetail({
             </div>
           )}
         </div>
-        {/* 加里程碑的输入行：**复用提交页签那套 `.bd__commitadd` / `.bd__commitrow`**
-            （`BoardCardCommits.tsx:279-333`）——同一个「行内加一条」的形态，
-            两处各造一套会让「加东西」在这张卡里长得不一样。
-            Enter 提交、Esc 关闭、autoFocus，行为也对齐那一处。 */}
-        {msAdding && onAddMilestone && (
-          <div className="bd__commitadd">
-            <div className="bd__milestonerow">
-              {/* 阶段：六个节点是固定枚举，用原生 select（不值当为六项造一个弹层）。
-                  选中的阶段同时决定时间线上那条的标签。 */}
-              <select
-                className="cf-input bd__milestonestage"
-                value={msStage}
-                aria-label={t('cf.board.activityStagePick')}
-                onChange={(e) => setMsStage(e.target.value as BoardMilestone['stage'])}
-              >
-                {MILESTONE_ADDS_STAGE.map((s) => (
-                  <option key={s} value={s}>
-                    {t(MILESTONE_STAGE_KEY[s])}
-                  </option>
-                ))}
-              </select>
-              <input
-                className="cf-input"
-                value={msTitle}
-                placeholder={t('cf.board.activityAddPlaceholder')}
-                maxLength={120}
-                autoFocus
-                onChange={(e) => setMsTitle(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    void msSubmit()
-                  }
-                  if (e.key === 'Escape') {
-                    e.preventDefault()
-                    msClose()
-                  }
-                }}
-              />
-              <button
-                className="btn btn--sm"
-                type="button"
-                disabled={msBusy || !msTitle.trim()}
-                onClick={() => void msSubmit()}
-              >
-                {t('cf.board.activityAddSubmit')}
-              </button>
-              <button className="btn btn--sm btn--ghost" type="button" onClick={msClose}>
-                {t('cf.board.cancel')}
-              </button>
-            </div>
-            {/* 说明可选：不常填，所以放在第二行、不占标题行的宽。 */}
-            <input
-              className="cf-input bd__milestonedetail"
-              value={msDetail}
-              placeholder={t('cf.board.activityAddDetail')}
-              maxLength={280}
-              onChange={(e) => setMsDetail(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  void msSubmit()
-                }
-                if (e.key === 'Escape') {
-                  e.preventDefault()
-                  msClose()
-                }
-              }}
-            />
-          </div>
-        )}
         {rows.length === 0 ? (
           <div className="bd__tabempty">{t('cf.board.activityEmpty')}</div>
         ) : (
