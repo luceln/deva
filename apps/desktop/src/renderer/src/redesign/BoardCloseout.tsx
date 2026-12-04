@@ -29,7 +29,12 @@ import { ChevronLeft, AlertTriangle, Check, X, Plus, Loader2, Sparkles } from 'l
 import type { BoardCard } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
-import { missingCloseoutFields } from './board-shared'
+import {
+  buildCloseoutCandidates,
+  missingCloseoutFields,
+  type CloseoutCandidate,
+  type CloseoutGroup
+} from './board-shared'
 import type { BoardCloseoutValues } from './board-api'
 
 /** 候选四组：字段键 + 标题键 + 引导键。顺序 = 事实 → 做法 → 照做 → 避免。 */
@@ -40,76 +45,8 @@ const GROUPS = [
   { field: 'improve2', title: 'cf.board.closeoutImprove2', guide: 'cf.board.closeoutImprove2Guide' }
 ] as const
 
-type GroupField = (typeof GROUPS)[number]['field']
-
-/** 一条候选：唯一 id、文案、是否勾选、出处标签键 + 变量。 */
-interface Candidate {
-  id: string
-  text: string
-  checked: boolean
-  /** 出处标签的 i18n 键（cf.board.closeoutSrc*）。 */
-  srcKey: string
-  /** 出处标签里的变量（模块名 / sha / 阶段名等）。 */
-  srcVar?: string
-}
-
-/**
- * 从卡的真实字段抽候选。**纯函数**（可 mock、可测）——不改数据，只读。
- * 返回四组候选数组，字段顺序与 `GROUPS` 一致。
- */
-function buildCandidates(card: BoardCard, t: (k: string) => string): Record<GroupField, Candidate[]> {
-  const out: Record<GroupField, Candidate[]> = { stable1: [], stable2: [], improve1: [], improve2: [] }
-  let seq = 0
-  const push = (field: GroupField, c: Omit<Candidate, 'id' | 'checked'>): void => {
-    out[field].push({ id: `${field}_${seq++}`, checked: true, ...c })
-  }
-
-  /* 事实：决策的 conclusion（含已生效的），及澄清 / 结项里程碑的标题。 */
-  for (const d of card.decisions ?? []) {
-    if (d.status === 'superseded') continue
-    push('stable1', {
-      text: d.conclusion,
-      srcKey: 'cf.board.closeoutSrcDecision',
-      srcVar: d.scope
-    })
-  }
-  for (const m of card.milestones ?? []) {
-    if (m.stage === 'clarify' || m.stage === 'close') {
-      push('stable1', { text: m.title, srcKey: 'cf.board.closeoutSrcMilestone', srcVar: t(`cf.board.stage${cap(m.stage)}`) })
-    }
-  }
-
-  /* 做法：提交的 message（体现怎么落地的）。 */
-  for (const c of card.commits ?? []) {
-    push('stable2', { text: c.message, srcKey: 'cf.board.closeoutSrcCommit', srcVar: c.sha.slice(0, 7) })
-  }
-
-  /* 照做：验收里 pass 的用例标题。 */
-  for (const v of card.verifications ?? []) {
-    if (v.result === 'pass') {
-      push('improve1', { text: v.title, srcKey: 'cf.board.closeoutSrcVerify' })
-    }
-  }
-
-  /* 避免：验收里 fail 的用例，及被取代（superseded）决策的教训（用其 reason）。 */
-  for (const v of card.verifications ?? []) {
-    if (v.result === 'fail') {
-      push('improve2', { text: v.title, srcKey: 'cf.board.closeoutSrcVerify' })
-    }
-  }
-  for (const d of card.decisions ?? []) {
-    if (d.status === 'superseded') {
-      push('improve2', { text: d.reason, srcKey: 'cf.board.closeoutSrcDecision', srcVar: d.scope })
-    }
-  }
-
-  return out
-}
-
-/** 阶段键首字母大写：clarify → Clarify（拼 i18n 键 cf.board.stageClarify）。 */
-function cap(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1)
-}
+type Candidate = CloseoutCandidate
+type GroupField = CloseoutGroup
 
 export function BoardCloseout({
   card,
@@ -135,7 +72,7 @@ export function BoardCloseout({
     if (!analyzing) return
     const stepTimer = setInterval(() => setStep((s) => Math.min(s + 1, 2)), 500)
     const doneTimer = setTimeout(() => {
-      setCandidates(buildCandidates(card, t))
+      setCandidates(buildCloseoutCandidates(card))
       setAnalyzing(false)
     }, 1500)
     return () => {
@@ -145,7 +82,7 @@ export function BoardCloseout({
   }, [analyzing, card, t])
 
   const skipAnalysis = (): void => {
-    setCandidates(buildCandidates(card, t))
+    setCandidates(buildCloseoutCandidates(card))
     setAnalyzing(false)
   }
 

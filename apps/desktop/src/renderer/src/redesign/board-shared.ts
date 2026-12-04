@@ -318,6 +318,74 @@ export function taskProgress(md: string): { done: number; total: number } | null
 export const CLOSEOUT_FIELDS: readonly string[] = ['stable1', 'stable2', 'improve1', 'improve2']
 
 /** 结项缺哪几项（返回字段键），按 `CLOSEOUT_FIELDS` 的顺序。 */
+/**
+ * 结项候选抽取（**纯函数**，从卡的真实字段抽，不改数据）。
+ *
+ * ## 为什么在 `board-shared.ts` 而不是留在 `BoardCloseout.tsx`
+ *
+ * 这套规则要能被单独测（`.deva/qa/probe-board-split.cjs` 的判据）。留在组件里就只能靠
+ * 渲染一张结项屏去观察，而「哪些字段进候选」是纯逻辑，不该绑在 React 上。
+ * 另外它是三个问题（事实 / 做法 / 照做 / 避免）的唯一实现，组件只负责把它渲染成可勾选的卡片。
+ *
+ * ## 只吃「学到了什么」，不吃「发生了什么事」
+ *
+ * 四组的输入分别是：决策的结论 / 提交的 message / 验收的 pass 用例 / 验收 fail + 被取代的决策。
+ *
+ * **里程碑（`milestones`）一概不进候选**——它是流程事件的时间线（`.deva/art/article.md:129`
+ * 那六个节点是 AI 自动回刷的），title 是「澄清完成 / 结项」这类节点名，不是知识。
+ * 具体理由与「为什么连 clarify 也不要」写在 `BoardCloseout.tsx` 那段注释里（改动时要一起看）。
+ * 曾经这里有两处 `stage === 'clarify' || 'close'` 的循环，AI 开始回刷后会把「结项」
+ * 抽成「稳定知识」——AI 自己给自己喂素材。
+ */
+export interface CloseoutCandidate {
+  /** 组内唯一 id（渲染时的 React key）。 */
+  id: string
+  text: string
+  checked: boolean
+  /** 出处标签的 i18n 键（cf.board.closeoutSrc*）。 */
+  srcKey: string
+  /** 出处标签里的变量（模块名 / sha 等）。 */
+  srcVar?: string
+}
+
+export type CloseoutGroup = 'stable1' | 'stable2' | 'improve1' | 'improve2'
+
+export function buildCloseoutCandidates(card: BoardCard): Record<CloseoutGroup, CloseoutCandidate[]> {
+  const out: Record<CloseoutGroup, CloseoutCandidate[]> = { stable1: [], stable2: [], improve1: [], improve2: [] }
+  let seq = 0
+  const push = (field: CloseoutGroup, c: Omit<CloseoutCandidate, 'id' | 'checked'>): void => {
+    out[field].push({ id: `${field}_${seq++}`, checked: true, ...c })
+  }
+
+  /* 事实：决策的 conclusion（`superseded` 的另进「避免」组，它的 reason 才是教训）。 */
+  for (const d of card.decisions ?? []) {
+    if (d.status === 'superseded') continue
+    push('stable1', { text: d.conclusion, srcKey: 'cf.board.closeoutSrcDecision', srcVar: d.scope })
+  }
+
+  /* 做法：提交的 message（体现怎么落地的）。 */
+  for (const c of card.commits ?? []) {
+    push('stable2', { text: c.message, srcKey: 'cf.board.closeoutSrcCommit', srcVar: c.sha.slice(0, 7) })
+  }
+
+  /* 照做：验收里 pass 的用例标题。 */
+  for (const v of card.verifications ?? []) {
+    if (v.result === 'pass') push('improve1', { text: v.title, srcKey: 'cf.board.closeoutSrcVerify' })
+  }
+
+  /* 避免：验收 fail 的用例，及被取代决策的教训（用其 reason）。 */
+  for (const v of card.verifications ?? []) {
+    if (v.result === 'fail') push('improve2', { text: v.title, srcKey: 'cf.board.closeoutSrcVerify' })
+  }
+  for (const d of card.decisions ?? []) {
+    if (d.status === 'superseded') {
+      push('improve2', { text: d.reason, srcKey: 'cf.board.closeoutSrcDecision', srcVar: d.scope })
+    }
+  }
+
+  return out
+}
+
 export function missingCloseoutFields(values: Record<string, string>): string[] {
   const out: string[] = []
   for (const f of CLOSEOUT_FIELDS) {
