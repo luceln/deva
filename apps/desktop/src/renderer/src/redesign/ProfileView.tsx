@@ -23,11 +23,13 @@ import {
 } from '../components/humation'
 import { AvatarEditor } from './AvatarEditor'
 import { DragBar, useRelativeTime } from './shell-common'
+// 二开：资料页「最近对话」的目录名显示分支名而不是目录名（§1.7），用本站独有的 useWorktreeLabel
+// （worktree-label.ts）。上游此行为 basename 内联，二开版本改由 ConvRow 组件调用 hook（hook 不能在 map 回调里调）。
+import { useWorktreeLabel } from './worktree-label'
 import { PersonaFolderField } from './PersonaFolderField'
 import { PersonaPromptPage, PersonaPromptRow } from './PersonaPrompt'
 import { useMemoryList } from './memory-editor'
 import { RoleMemoryList } from './RoleMemoryTab'
-import { useWorktreeLabel } from './worktree-label'
 
 /**
  * 角色编辑器打开态：新建 / 编辑（带原对象）/ 确认名片（propose：预填 LLM 草稿，接受才落盘）。

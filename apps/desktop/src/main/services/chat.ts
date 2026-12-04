@@ -488,8 +488,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
 
   ipcMain.handle('chat:send', (_e, payload: ChatSendRequest) => sendMessage(payload))
 
-// 回合进行中插入消息（见 insertMessage）；撤回全部待送达的，返回合并后的原文与附件供放回输入框。
-  // 附件一起退：用户插话发的截图不能因为点「撤回」就没了（TakenInserts 带 name / kind / size，渲染层直接还原）。
+  // 回合进行中插入消息（见 insertMessage）；撤回全部待送达的，返回合并后的原文与附件供放回输入框。
   ipcMain.handle('chat:insert', (_e, payload: ChatInsertRequest): ChatInsertResult => insertMessage(payload))
   ipcMain.handle(
     'chat:withdraw-inserts',

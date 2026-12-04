@@ -572,7 +572,6 @@ const ChatStreamContext = createContext<ChatStream | null>(null)
 type InsertReturnListener = (sessionId: string, text: string, attachments?: SendAttachment[]) => void
 const insertReturnListeners = new Set<InsertReturnListener>()
 function onInsertsReturned(cb: InsertReturnListener): () => void {
-
   insertReturnListeners.add(cb)
   return () => {
     insertReturnListeners.delete(cb)
@@ -1601,7 +1600,6 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       }
       if (ev.type === 'inserts_returned') {
         for (const cb of insertReturnListeners) cb(sid, ev.text, ev.attachments)
-
         return
       }
 
@@ -1966,7 +1964,8 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     }
   }, [currentSessionId, allSessions, bindings])
 
-  const value = useMemo<ChatContextValue>(() => {    // 返回是否真的发出：false = 未发出（空输入 / 本会话正忙 / 未选模型 / IPC 失败），调用方据此把草稿放回。
+  // 返回是否真的发出：false = 未发出（空输入 / 本会话正忙 / 未选模型 / IPC 失败），调用方据此把草稿放回。
+  const value = useMemo<ChatContextValue>(() => {
     // 未发出的原因一律走 toast、不进对话流——这些提示主进程不落盘，做成气泡重启即消失，前后不一致。
     const send = async (text: string, attachments?: SendAttachment[]): Promise<boolean> => {
       const sid = sessionIdRef.current
@@ -2123,7 +2122,6 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       const sid = sessionIdRef.current
       const body = text.trim()
       const atts = attachments ?? []
-
       if (!body && atts.length === 0) return false
       const ov = bindingsRef.current.get(sid)
       const meta = allSessions.find((s) => s.id === sid)
@@ -2148,7 +2146,6 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
         })
         if (r.ok) return true
         // 回合恰好已经结束：照常发出，开始新的一轮。
-
         if (r.reason === 'idle') return send(body, atts)
         if (r.reason === 'busy') toast.show({ variant: 'warning', message: t('chat.insert.busy') })
         return false
@@ -2159,7 +2156,6 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     }
 
     const withdrawInserts = async (): Promise<{ text: string; attachments: SendAttachment[] }> => {
-
       try {
         return await window.deva.chat.withdrawInserts(sessionIdRef.current)
       } catch {

@@ -508,9 +508,9 @@ async function streamModelStep(run: LoopRun): Promise<ModelStep> {
       attachListing(history, (h) =>
         skillListingPart(modelMessages(h), enabledSkillSummaries(personaId, hasTool))
       )
-const memoryAccess = ctx.memoryAccess
-    // 传 memoryAccess（三层读写方式）+ memoryScopeRoot（项目记忆根，worktree 会话里是主仓库根）
+    const memoryAccess = ctx.memoryAccess
     if (listsMemory && memoryAccess)
+      // 传 memoryScopeRoot（项目记忆根，worktree 会话里是主仓库根，与写入路径同一口径），见 listing.ts:207
       attachListing(history, (h) => memoryListingPart(modelMessages(h), memoryAccess, ctx.memoryScopeRoot))
     // 项目成员名单：主对话的主轮，名单有增减或更新时附上（同技能清单）。有成员（含本对话的定时任务）时
     // 派任务 / 查状态才用得上：这两个按需加载的工具，用法还不在上下文里就随名单一并附上，免得调用时被拦。
@@ -1088,7 +1088,7 @@ async function runStepTools(run: LoopRun, st: ModelStep): Promise<LoopResult | n
   // 由回合收尾退回输入框。
   const inserted = abortedHere ? null : ((await args.takeInserts?.()) ?? null)
   if (inserted) {
-resultParts.push(...inserted.parts, { type: 'text', text: insertText(inserted.text, isEn()) })
+    resultParts.push(...inserted.parts, { type: 'text', text: insertText(inserted.text, isEn()) })
     // 图片贴片的 ref 指向这条回灌消息即将落进历史的位置（见 imageRef）。
     const attachments = insertAttachmentChips(resultParts, history.length)
     emit(turnId, sessionId, {

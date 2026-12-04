@@ -48,8 +48,10 @@ import {
   Avatar
 } from './shell-common'
 import { type CtxEntry, ContextMenu } from './ContextMenu'
-import { ThreadSelectBar, useThreadBatch, useThreadSelect } from './ThreadSelect'
+// 二开：对话列表副标题显示分支名而不是目录名（§1.7），用本站独有的 useWorktreeLabel（worktree-label.ts）；
+// 不是 worktree（普通目录）时该 hook 回落 basename，行为与上游一致。
 import { useWorktreeLabel } from './worktree-label'
+import { ThreadSelectBar, useThreadBatch, useThreadSelect } from './ThreadSelect'
 import { memberPersona } from './MemberBar'
 import { useDraftPreview } from './Composer'
 
