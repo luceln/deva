@@ -35,11 +35,13 @@ import type {
   MountResponse,
   ResolveAutotaskResult,
   ChatStreamEvent,
+  ContextUsage,
+  ContextBreakdown,
   MemberProgressGroup,
+  // 本地独有类型，上游无，供模型替换通道（scanModelSwap / blockedProviders / applyModelSwap）引用
   BlockedProviderRef,
   BrokenRef,
-  ModelSwapResult,
-  ContextUsage
+  ModelSwapResult
 } from '../shared/chat-protocol'
 import type { ConfigChangedEvent, ConfigSetResult } from '../shared/config-protocol'
 // 二开独有的两块通道独立成模块（上游没有这些功能，搬出去可避免上游改动本文件时冲突）。
@@ -78,11 +80,9 @@ export type {
   MountResponse,
   ResolveAutotaskResult,
   ChatStreamEvent,
-  MemberProgressGroup,
-  BlockedProviderRef,
-  BrokenRef,
-  ModelSwapResult,
-  ContextUsage
+  ContextUsage,
+  ContextBreakdown,
+  MemberProgressGroup
 }
 
 /** 目录项（单层）。 */
@@ -324,29 +324,7 @@ export interface MemorySnapshot {
 }
 /** 记忆作用域：省略 = 全局；字符串 = 该工作区的项目记忆；`{ personaId }` = 该角色的记忆。 */
 export type MemoryScopeArg = string | { personaId: string }
-/**
- * 记忆写入的失败码（主进程 `services/memory.ts` 的 `MemoryErrorCode` 必须与这里一致）。
- *
- * `writeFailed` = 输入没问题但**没落盘**（磁盘满 / 无权限 / 文件被占）。与其余几个码性质不同：那些是
- * 「改一改输入就能写」，这个是「稍后重试」。界面要给它单独文案——漏了它会显示成 `cf.profile.err.writeFailed`
- * 原文（渲染层对未知码直接 `t(code)`）。
- *
- * `readFailed` = **读取**失败（文件被占用 / 无权限 / 半截 JSON）→ 为免覆盖盘上原有内容，主进程拒绝了本次写入。
- * 与 `writeFailed` 分开：那条是「重试即可」，这条是「盘上有什么都不知道」，要用户先检查文件。
- *
- * `memory-changed` = 归纳期间这条记忆被改 / 被删，本次写入作废（与 `notFound` 分开：它曾经存在）。
- */
-export type MemoryErrorCode =
-  | 'empty'
-  | 'tooLong'
-  | 'full'
-  | 'budget'
-  | 'notFound'
-  | 'duplicate'
-  | 'badType'
-  | 'writeFailed'
-  | 'readFailed'
-  | 'memory-changed'
+export type MemoryErrorCode = 'empty' | 'tooLong' | 'full' | 'budget' | 'notFound' | 'duplicate' | 'badType'
 export type MemoryIpcResult = { ok: true; snapshot: MemorySnapshot } | { ok: false; code: MemoryErrorCode }
 
 /**
@@ -820,8 +798,8 @@ const api = {
   },
   /**
    * 记忆：查看 / 增改删 / 清空，与模型的 memory_* 工具同一套校验。
-   * 末位可选 scope：省略 = 全局记忆（~/.deva-plus/memory.json）；字符串 = 该工作区的项目记忆（~/.deva-plus/projects/<key>/）；
-   * `{ personaId }` = 该角色的记忆（~/.deva-plus/personas/memory/<id>.json）。
+   * 末位可选 scope：省略 = 全局记忆（~/.deva/memory.json）；字符串 = 该工作区的项目记忆（~/.deva/projects/<key>/）；
+   * `{ personaId }` = 该角色的记忆（~/.deva/personas/memory/<id>.json）。
    */
   memory: {
     list: (scope?: MemoryScopeArg): Promise<MemorySnapshot> => ipcRenderer.invoke('memory:list', scope),
@@ -920,11 +898,7 @@ const api = {
       ipcRenderer.invoke('chat:send', req),
     /** 回合进行中插入一条消息（见 ChatInsertRequest）。 */
     insert: (req: ChatInsertRequest): Promise<ChatInsertResult> => ipcRenderer.invoke('chat:insert', req),
-    /**
-     * 撤回某对话全部待送达的插入消息，返回合并后的原文（没有则为空串）与附件（结构化，带 name / kind / size）。
-     *
-     * 附件必须一起回：用户插话发的截图不能因为点「撤回」就凭空消失。
-     */
+    /** 撤回某对话全部待送达的插入消息，返回合并后的原文（没有则为空串）与附件。 */
     withdrawInserts: (sessionId: string): Promise<TakenInserts> =>
       ipcRenderer.invoke('chat:withdraw-inserts', sessionId),
     /** 手动压缩历史（/compact）：无后续模型轮，只回发 compacted + done 事件。 */

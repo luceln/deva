@@ -538,14 +538,10 @@ export interface ToolContext {
   /** 挂载的工作区（项目）：项目说明、项目私有记忆只认它；null = 没挂载。 */
   workspaceRoot: string | null
   /**
-/**
-   * **项目记忆根**（spec §1.4 的 M1）。
-   *
-   * worktree 会话里它是 `record.repoRoot`（与主仓库共享同一份项目记忆），其余情况恒等于 `workspaceRoot`。
-   * 为什么必填而不是可选：可选的话每个构造点都能悄悄漏掉，而漏掉的表现是**静默**的
-   * ——「在 worktree 里读不到主仓库记忆」，没人会报错。必填逼编译器把漏改的地方全指出来。
-   *
-   * 解析只用 `worktree/scope.ts` 的 `projectMemoryRootOf`，不要在这里自己查记录。
+   * **项目记忆根**（spec §1.4 的 M1，与 workspaceRoot 不同）：worktree 会话里它是主仓库根（与主仓库共享同一份
+   * 项目记忆），其余情况恒等于 workspaceRoot。为什么必填而不是可选：可选的话每个构造点都能悄悄漏掉，而漏掉的
+   * 表现是**静默**的——「在 worktree 里读不到主仓库记忆」，没人会报错。必填逼编译器把漏改的地方全指出来。
+   * 解析只用 `worktree/scope.ts` 的 `projectMemoryRootOf`。
    */
   memoryScopeRoot: string | null
   /**
@@ -1783,7 +1779,7 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
       summary: '已创建技能'
     }
   },
-memory_read: memoryReadTool,
+  memory_read: memoryReadTool,
   memory_write: memoryWriteTool,
   memory_delete: memoryDeleteTool,
   propose_agent: async (a, _ctx) => {

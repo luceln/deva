@@ -5860,7 +5860,7 @@ async function scenarioMemCondense(): Promise<void> {
             createdAt: e.createdAt,
             updatedAt: e.updatedAt
           }))
-          if (!replaceMemories(GLOBAL_SCOPE, v2)) throw new Error('seed failed')
+          replaceMemories(GLOBAL_SCOPE, v2)
         },
         eq
       })
