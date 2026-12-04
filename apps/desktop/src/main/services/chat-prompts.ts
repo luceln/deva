@@ -18,7 +18,7 @@ import { DEFERRED_MEMBER_TOOLS, mainMemberTools, type MemberRef } from './member
 import {
   SUBAGENT_EXCLUDED
 } from './tool-catalog'
-import { loadProjectDocChain, projectDocPromptSection } from './project-doc'
+import { loadProjectDoc, projectDocPromptSection } from './project-doc'
 import { GENERAL_SUBAGENT, subagentSummaries, type SubagentDef } from './subagents'
 import {
   HANDOFF_TOOL
@@ -51,7 +51,7 @@ export function systemPrompt(
 ): string {
   // 挂载态那句的「历史目录一律作废」不是废话：工作区可在同一对话中途切换，而历史里的工具结果、
   // 旧的挂载提示、模型自己的行文全是旧根的绝对路径。本行每轮重建，必须被声明为唯一权威。
-// 未挂载那句：默认工作区只放 Deva 做出来的文件，用户已有的项目不在这里——要处理它们由模型调用 mount_workspace 请用户挂载。
+  // 未挂载那句：默认工作区只放 Deva 做出来的文件，用户已有的项目不在这里——要处理它们由模型调用 mount_workspace 请用户挂载。
   // worktree 边界说明（spec §1.5 / A36）无论哪种情况都要附上：它是「历史目录一律作废」之外的又一条权威边界。
   const wt = worktree ? `\n\n${worktreeBoundaryText(worktree)}` : ''
   const loc = dir.root
@@ -59,7 +59,7 @@ export function systemPrompt(
     : dir.home
       ? `当前未挂载工作区，当前工作目录是你的默认工作区：${dir.home}（专门存放你为用户做出来的文件，第一次写入时自动创建；用户可随时挂载工作区——历史消息里出现过的其它目录一律作废，恒以本行为准）。相对路径与 run_command 都以它为准；产出的文件多时按任务建子文件夹整理。用户要处理某个已有的项目或文件夹、却没说在哪时，调用 mount_workspace 请用户挂载（不要用文字索要路径）；用户给了完整路径或指名了位置（桌面、下载等）就直接用绝对路径。不要因「未打开项目」而拒绝执行。${wt}`
       : `当前未挂载工作区：文件与命令工具照常可用，读写文件请使用**绝对路径**。${wt}`
-  // 技能目录写实际路径而非 ~/.deva-plus：DEVA_HOME 可覆盖；路径进程内恒定，不破坏提示缓存前缀。
+  // 技能目录写实际路径而非 ~/.deva：DEVA_HOME 可覆盖；路径进程内恒定，不破坏提示缓存前缀。
   const skillsRoot = skillsDir()
   // ── ① 系统默认提示词：纯规范。开场句仅交代运行环境与「身份/风格见角色设定」，不作任何身份/风格规定。
   const lines = [
@@ -122,7 +122,7 @@ export function sealedSystemPrompt(
   /** 会话挂在 git worktree 里时的边界说明（spec §1.5 / A36）。 */
   worktree?: WorktreeBrief | null
 ): string {
-const wt = worktree ? `\n\n${worktreeBoundaryText(worktree)}` : ''
+  const wt = worktree ? `\n\n${worktreeBoundaryText(worktree)}` : ''
   const loc = dir.root
     ? `当前工作目录：${dir.root}。路径可用相对该目录的写法。${wt}`
     : dir.home
@@ -185,7 +185,7 @@ export function memberSystemPrompt(p: {
   /** 会话挂在 git worktree 里时的边界说明（spec §1.5 / A36）。 */
   worktree?: WorktreeBrief | null
 }): string {
-const wt = p.worktree ? `\n\n${worktreeBoundaryText(p.worktree)}` : ''
+  const wt = p.worktree ? `\n\n${worktreeBoundaryText(p.worktree)}` : ''
   const loc = p.dir.root
     ? `当前工作目录：${p.dir.root}。路径可用相对该目录的写法。${wt}`
     : p.dir.home
@@ -394,7 +394,7 @@ export function buildSubagentSystem(def: SubagentDef, dir: WorkDir): string {
   ]
   // 项目说明：子智能体同样在该项目里干活（Explore / Research / Plan 调研、通用子智能体动手），须知项目约定。
   // 派生时按当时的工作区读取（轮中挂载后派生的也能拿到），在子轮内定格。
-  const projectDoc = projectDocPromptSection(loadProjectDocChain(dir.root))
+  const projectDoc = projectDocPromptSection(loadProjectDoc(dir.root))
   if (projectDoc.length) lines.push(...projectDoc)
   const body = def.prompt.trim()
   if (body) lines.push('', '你的职责与专长如下：', body)

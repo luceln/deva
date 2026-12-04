@@ -53,8 +53,9 @@ import {
 } from '../components/humation'
 import { samePath, DEFAULT_PERSONA_ID, fill, AvatarStack, Avatar } from './shell-common'
 import { GitWidget, WorkspaceMenu } from './GitWidget'
-// 模型与思考等级、上下文占用在同一块 ModelPanel 里（上游 9daa64f 重写）；
-// 「模型失效标红 + 批量替换」已迁进去：失效时贴片标红、点击直接开 ModelSwapDialog。
+// 模型与思考等级、上下文占用在同一块 ModelPanel 里（上游 9daa64f 重写）。
+// 二开的「模型失效标红 + 批量替换」已嫁接到上游三贴片形态上（见 ModelPanel.tsx）：失效时模型贴片换成
+// BrokenChip（chip is-broken）并直接开 ModelSwapDialog；密钥用不了的服务商由 ModelMenu 的 blocked 标成不可选。
 import { leadingQuote, withQuote, quotePlain } from './ConvMessage'
 import { ModelPanel } from './ModelPanel'
 
@@ -140,14 +141,10 @@ function mergePicked(back: Picked[], cur: Picked[]): Picked[] {
 /**
  * 把文字与附件放回某会话的输入框：文字排在已有内容之前，中间空一行。开头的引用放回引用条；引用条里已有引用时，
  * 这段引用就留在文字里（不覆盖用户新放的引用）。附件（撤回或退回的插入消息带的）放回待发附件。
- *
- * ⚠️ **这条语义不能丢**（二开 50e2868 的验收点）：插话带的截图不能因为「回合被停 / 队友点了撤回」就凭空消失——
- * 用户贴那张图花的力气不比打字少，丢了只能重新截一次。上游把它升级成结构化附件（InsertAttachment 带
- * name / kind / size），这里按 `Picked` 的形状还原，输入框的附件条因此能显示正确的类型与大小，不需要再猜。
  */
 export function restoreToComposer(sessionId: string, text: string, attachments: SendAttachment[] = []): void {
   if (!text.trim() && !attachments.length) return
-  // 这些附件发出去之前就在待发附件里，路径仍是主进程授权过的；supported 恒 true（主进程已经接受过它们）。
+  // 这些附件发出去之前就在待发附件里，路径仍是主进程授权过的。
   const back: Picked[] = attachments.map((a) => ({
     path: a.path,
     name: a.name,
@@ -253,7 +250,6 @@ function InsertCapsule({ sessionId }: { sessionId: string }): React.JSX.Element 
   const withdraw = (): void => {
     setBusy(true)
     void withdrawInserts()
-// 附件一起放回：插话发的截图不能因为点了「撤回」就消失。
       .then((back) => restoreToComposer(sessionId, back.text, back.attachments))
       .finally(() => setBusy(false))
   }
@@ -582,7 +578,6 @@ export const Composer = memo(function Composer({
   }
 
   const pickFiles = async (): Promise<void> => {
-// 回合进行中也允许选文件：插话要能带截图（用户看到问题想立刻指出来，不可能等回合结束）。
     addPicked((await window.deva.fs.pickAttachments()) as Picked[])
   }
 

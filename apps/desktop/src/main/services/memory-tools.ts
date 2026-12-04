@@ -9,7 +9,6 @@ import {
   formatMemoryLine,
   isMemoryType,
   memoryTypeLabel,
-  readMemories,
   scopeKindOfId,
   scopeLabel,
   type MemoryAccess,
@@ -17,6 +16,7 @@ import {
   type MemoryInput,
   type MemoryScope
 } from './memory'
+import { readMemories } from './memory-read'
 import { memoryDeletedRecord, memoryWrittenRecord } from './listing'
 import { writeMemoryWithConsolidation } from './memory-consolidate'
 
@@ -135,7 +135,7 @@ export async function memoryReadTool(a: Record<string, unknown>, ctx: ToolContex
   const ids = Array.isArray(a.ids) ? a.ids.filter((x): x is string => typeof x === 'string' && !!x.trim()) : []
   if (ids.length) {
     const out: string[] = []
-    let found = 0
+    const titles: string[] = []
     for (const raw of ids) {
       const id = raw.trim()
       const kind = scopeKindOfId(id)
@@ -150,22 +150,19 @@ export async function memoryReadTool(a: Record<string, unknown>, ctx: ToolContex
         }
       const entry = hit?.entries.find((e) => e.id === id)
       if (entry) {
-        found++
+        titles.push(entry.title)
         out.push(fullEntry(entry, layerName(kind, access, ctx)))
       } else out.push(`[${id}] 不存在${scope ? '' : '（当前未挂载工作区，无法读取项目记忆）'}`)
     }
-    return { content: out.join('\n\n'), summary: `${found} 条` }
+    // 摘要写读到的标题（工具行上给用户看读了哪几条，不露 id）。
+    return { content: out.join('\n\n'), summary: titles.length ? titles.join('、') : '未找到' }
   }
   const out: string[] = []
   let total = 0
   for (const kind of SCOPES) {
     const scope = scopeOf(kind, access, ctx)
     if (!scope) continue
-    /*
-     * ⚠️ 三态读（P2-14）：`listMemories()` 把「读不出来」折成空数组，于是文件损坏时这里会告诉模型
-     * 「（暂无）」——模型据此认为该层是空的，接着用 memory_write 写一条，就把那份可能还能手工抢救的
-     * 文件整份覆盖掉。读失败必须如实说，并明确「先别写这一层」。
-     */
+    // 三态读：listMemories 把「读不出来」折成空数组，会把文件损坏显示成「（暂无）」，诱导写一条覆盖掉那份可抢救的文件。
     const r = readMemories(scope)
     if (r.kind === 'unreadable')
       return {
@@ -180,6 +177,11 @@ export async function memoryReadTool(a: Record<string, unknown>, ctx: ToolContex
   if (!ctx.workspaceRoot) out.push('（未挂载工作区，无项目记忆）')
   out.push('正文用 memory_read 带 ids 读取。')
   return { content: out.join('\n').trim(), summary: `${total} 条` }
+}
+
+/** 写入的摘要：参数里带了标题，工具行已显示标题，只写结果；没带（只改正文 / 类型）时补上标题——工具行上不露 id。 */
+function writeSummary(status: string, argTitle: unknown, title: string): string {
+  return typeof argTitle === 'string' && argTitle.trim() ? status : `${title} · ${status}`
 }
 
 export async function memoryWriteTool(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
@@ -230,7 +232,7 @@ export async function memoryWriteTool(a: Record<string, unknown>, ctx: ToolConte
   const verb = r.created ? '已记住' : id ? '已更新记忆' : '该记忆已存在'
   return {
     content: `${note}${verb}（${layerName(kind, access, ctx)}）：${formatMemoryLine(r.entry)}`,
-    summary: c ? '已归纳并记住' : r.created ? '已记住' : id ? '已更新' : '已存在',
+    summary: writeSummary(c ? '已归纳并记住' : r.created ? '已记住' : id ? '已更新' : '已存在', a.title, r.entry.title),
     listing: memoryWrittenRecord(r.entry)
   }
 }
@@ -244,29 +246,20 @@ export async function memoryDeleteTool(a: Record<string, unknown>, ctx: ToolCont
   if (modeOf(kind, access) !== 'rw') return { ...readOnlyError(kind, access), summary: '未删除' }
   const scope = scopeOf(kind, access, ctx)
   if (!scope) return { content: `${id} 是项目记忆，但当前未挂载工作区，无法定位`, summary: '未找到', isError: true }
-  const r = deleteMemory(id, scope)
-  /*
-   * 先判「读失败」再判「不存在」（P2-14）：以前只看 `removed`，文件损坏时会告诉模型「不存在 id 为 X 的
-   * 记忆」，它会据此认为那条已经没了（或去改 id 重试），而真正的问题是记忆文件读不出来。
-   */
-  if (r.readError)
+  // 先判「读失败」再判「不存在」：否则文件损坏时会告成「不存在 id 为 X 的记忆」，模型据此改 id 重试，真正原因（文件坏了）看不到。
+  const peek = readMemories(scope)
+  if (peek.kind === 'unreadable')
     return {
-      content: `${scopeLabel(scope)}文件读不出来（${r.readError}），无法确认这条记忆是否存在，请先让用户检查该文件`,
+      content: `${scopeLabel(scope)}文件读不出来（${peek.error}），无法确认这条记忆是否存在，请先让用户检查该文件`,
       summary: '读取失败',
       isError: true
     }
-  if (!r.deleted)
+  const removed = deleteMemory(id, scope)
+  if (!removed)
     return { content: `不存在 id 为 ${id} 的记忆（可先用 memory_read 查看）`, summary: '未找到', isError: true }
-  // 盘上没删掉就不能回「已删除」：模型会据此告诉用户「记下了」，而重启后它又回来
-  if (!r.written)
-    return {
-      content: `记忆 ${id} 未能从磁盘删除（磁盘空间 / 权限 / 文件被占用），请稍后重试`,
-      summary: '未删除',
-      isError: true
-    }
   return {
-    content: `已删除记忆（${layerName(kind, access, ctx)}）：${formatMemoryLine(r.deleted)}`,
-    summary: '已删除',
-    listing: memoryDeletedRecord(r.deleted.id)
+    content: `已删除记忆（${layerName(kind, access, ctx)}）：${formatMemoryLine(removed)}`,
+    summary: removed.title,
+    listing: memoryDeletedRecord(removed.id)
   }
 }

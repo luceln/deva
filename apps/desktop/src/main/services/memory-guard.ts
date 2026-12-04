@@ -26,10 +26,10 @@ import {
   formatMemoryLine,
   memoryLimits,
   memoryUsage,
-  readMemories,
   type MemoryEntry,
   type MemoryScope
 } from './memory'
+import { readMemories } from './memory-read'
 
 /**
  * 因「等待期间记忆被改动」而整轮没提交时，被改动 / 删除 / 新增的条目。
