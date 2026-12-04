@@ -27,8 +27,11 @@ import {
   addComment,
   addCommit,
   addDecision,
+  addMilestone,
   allCards,
   cache,
+  canResolveCommit,
+  milestoneReminders,
   BOARD_BRIEF,
   BOARD_GUIDE,
   createCard,
@@ -723,6 +726,43 @@ const fullToolSpecs: ToolSpec[] = [
     }
   },
   {
+    name: 'board_milestone',
+    description:
+      '把需求推进到某个阶段的**事件**回刷到卡的时间线上（留痕面「动态」页签，界面只读）。' +
+      '需求推进的重大节点就记在这里：澄清完成、方案确认、进入实现、代码完成、CR 反馈处理、验收通过。\n\n' +
+      '**记「发生了什么事」，不记「学到了什么」**。所以 title 写「澄清完成：边界口径已对齐」，' +
+      '不写「这个需求的关键是……」——后者是决策（`board_propose_decision`）该装的东西。' +
+      '结项时候选只从决策 / 提交 / 验收里抽，**不从里程碑抽**，原因就在这。\n\n' +
+      '**同一个 stage 可以写多条，别去重**：验收被退回后又通过一次是两件事，合并成一条会让时间线撒谎。' +
+      '（1 分钟内同 stage 重复写，回执会提醒你确认是「又发生了一次」还是「重复调了」。）\n\n' +
+      '**link 只能带 commit**：本版没有 CR / PR 实体，传 `kind: "cr"` 会被拒。CR 相关情况写进 detail。\n' +
+      '**结项不用你写**：用户点结项时系统自动落一条 `close`；你写的是「我判断可以结了」。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        stage: {
+          type: 'string',
+          enum: ['clarify', 'plan', 'build', 'cr', 'verify', 'close'],
+          description:
+            '阶段：clarify=澄清完成 / plan=方案确认 / build=进入实现或代码完成 / cr=CR 反馈处理 / verify=验收通过 / close=判断可结项。'
+        },
+        title: { type: 'string', description: '一句话说清发生了什么（如「澄清完成：三处边界口径已与用户对齐」）。' },
+        detail: { type: 'string', description: '细节（可选）：为什么、卡在哪、下一步。CR 的链接也写这里。' },
+        link: {
+          type: 'object',
+          description: '关联提交（可选）：{ kind: "commit", ref: "<sha>" }。kind 只能是 commit。',
+          properties: {
+            kind: { type: 'string', enum: ['commit'], description: '只能 commit（本版没有 CR 实体）。' },
+            ref: { type: 'string', description: '提交 sha（完整或前缀）。' }
+          },
+          required: ['kind', 'ref']
+        }
+      },
+      required: ['cardId', 'stage', 'title']
+    }
+  },
+  {
     name: 'board_create',
     description:
       '建一张**草稿卡**（`draft: true`，界面上半透明，要用户点确认才成真卡）。用于把群里聊出来的需求 / bug 落地。' +
@@ -791,6 +831,7 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   board_propose_decision: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_verify: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_child_state: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_milestone: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
 }
 
@@ -2844,6 +2885,108 @@ async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext):
   return { content: `子卡 #${r.card.seq} 的状态已改为 ${state}。${extraNote}`, summary: '已改子卡状态' }
 }
 
+/**
+ * `board_milestone`：回刷一条进展事件。
+ *
+ * 服务层 `addMilestone` 负责全部枚举与空值校验；工具层只做三件它做不了的事：
+ *  ① 类型收窄（`stage` / `link.kind` 的字面量联合）；
+ *  ② 把 `kind: "cr"` 的拒绝说得能执行（服务层已经拒了，这里先给一句更具体的引导，
+ *     因为模型传 cr 是**对文章的忠实**——文章说「每条评论都带 CR link」，它是照做才错的）；
+ *  ③ 把「同 stage 刚写过」「link 里的提交还没挂到卡上」这两条提醒拼进回执。
+ */
+const MILESTONE_PARAMS = ['cardId', 'stage', 'title', 'detail', 'link'] as const
+
+const MILESTONE_STAGES = ['clarify', 'plan', 'build', 'cr', 'verify', 'close'] as const
+
+async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, MILESTONE_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${MILESTONE_PARAMS.join(' / ')}。`
+    : ''
+
+  const stage = a.stage
+  if (!MILESTONE_STAGES.includes(stage as (typeof MILESTONE_STAGES)[number])) {
+    return {
+      content: `stage 只能是 ${MILESTONE_STAGES.join(' / ')} 之一，收到：${String(stage)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  /* `link` 的三态：没传 / 传了但形状不对 / 传对了。形状不对要说清怎么改，不静默丢掉。 */
+  const rawLink = a.link
+  let link: { kind: 'commit' | 'cr'; ref: string } | undefined
+  if (rawLink !== undefined && rawLink !== null && rawLink !== '') {
+    if (typeof rawLink !== 'object' || Array.isArray(rawLink)) {
+      return {
+        content: `link 必须是对象 { kind: 'commit', ref: '<sha>' }，收到：${JSON.stringify(rawLink)}。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    const l = rawLink as Record<string, unknown>
+    const kind = l.kind
+    if (kind === 'cr') {
+      /*
+       * 这一条**必须在服务层拒绝之前**给：模型传 cr 是照文章的「每条评论都带 CR link」做的，
+       * 所以它需要知道「不是你不该带，而是这一版还没有 CR 实体」，否则它会换个字段名重试。
+       */
+      return {
+        content:
+          '本版没有 CR / PR 实体，`link.kind: "cr"` 写不了（存进去只会是一条点不开的死链）。\n' +
+          '两个替代：① `link: { kind: "commit", ref: "<sha>" }` 挂这次改动对应的提交；' +
+          '② 不带 link，把 CR 编号 / 链接写进 `detail` 文本。' +
+          extraNote,
+        summary: '本版没有 CR 实体',
+        isError: true
+      }
+    }
+    if (kind !== 'commit') {
+      return { content: `link.kind 只能是 commit（本版没有 cr），收到：${String(kind)}。${extraNote}`, summary: '参数无效', isError: true }
+    }
+    const ref = typeof l.ref === 'string' ? l.ref.trim() : ''
+    if (!ref) return { content: `link.ref（提交 sha）不能为空。${extraNote}`, summary: '参数无效', isError: true }
+    link = { kind: 'commit', ref }
+  }
+
+  const r = addMilestone(
+    cardId,
+    {
+      stage: stage as (typeof MILESTONE_STAGES)[number],
+      title: typeof a.title === 'string' ? a.title : '',
+      ...(typeof a.detail === 'string' ? { detail: a.detail } : {}),
+      ...(link ? { link } : {})
+    },
+    claimOf(ctx)
+  )
+  if (!r.ok) return boardFailure(r)
+
+  /*
+   * 提交 link 的**软校验**：能认出就说「已校验」，认不出就说「未校验」，两者都**不拒绝**
+   * ——提交可能刚提交还没被 `board_link_commit` 挂上，甚至在另一个仓库里。
+   * 关键是不假装校验过（同 `board_link_commit` 的 `no-workspace` 分支）。
+   */
+  let verifyNote = ''
+  if (link) {
+    const ok = await canResolveCommit(link.ref)
+    verifyNote = ok ? '' : `（提交 \`${link.ref}\` 未能在当前工作区里解析到，链接照存，但点开可能是空的。）`
+  }
+
+  const reminders = milestoneReminders(r.card, stage as (typeof MILESTONE_STAGES)[number], link?.ref)
+  const count = (r.card.milestones ?? []).length
+  return {
+    content:
+      `已把「${typeof a.title === 'string' ? a.title.trim() : ''}」（${stage}）回刷到 #${r.card.seq} 的时间线，` +
+      `这张卡现在共 ${count} 条里程碑。${verifyNote}` +
+      (reminders.length ? `\n\n${reminders.join('\n')}` : '') +
+      extraNote,
+    summary: '已回刷里程碑'
+  }
+}
+
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
   browser: (a, ctx) => runBrowserTool(a, ctx),
   read_file: async (a, ctx) => {
@@ -3431,6 +3574,7 @@ memory_read: memoryReadTool,
   board_propose_decision: async (a, ctx) => runBoardProposeDecision(a, ctx),
   board_verify: async (a, ctx) => runBoardVerify(a, ctx),
   board_child_state: async (a, ctx) => runBoardChildState(a, ctx),
+  board_milestone: async (a, ctx) => runBoardMilestone(a, ctx),
   board_create: async (a, ctx) => runBoardCreate(a, ctx)
 }
 

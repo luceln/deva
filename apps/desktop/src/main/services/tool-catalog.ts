@@ -79,7 +79,7 @@ const CATALOG: Record<string, ToolTraits> = {
 
   /* ══════════════════════ 看板（AI 的需求中台） ══════════════════════
    *
-   * 十三个工具：五个只读（可并发）+ 八个写入。见 `board.ts` 文件头的「身份」一节。
+   * 十四个工具：五个只读（可并发）+ 九个写入。见 `board.ts` 文件头的「身份」一节。
    * （这条注释早先写「八个 · 四读四写」，拆分前就已过时；按实际条数改正。）
    *
    * **`member: false`**：成员会话不该直接改主对话的看板——成员的产出经 `report_to_main`
@@ -123,6 +123,8 @@ const CATALOG: Record<string, ToolTraits> = {
    */
   board_verify: { category: 'edit', member: false },
   board_child_state: { category: 'edit', member: false },
+  /* 里程碑回刷：同上，AI 专属写入口（界面只读）。 */
+  board_milestone: { category: 'edit', member: false },
   board_create: { category: 'edit', member: false },
 
   // ── 项目成员（主对话）：由主智能体管理 ──
