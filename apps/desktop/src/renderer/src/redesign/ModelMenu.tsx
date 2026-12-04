@@ -6,7 +6,6 @@
  */
 import { useLayoutEffect, useRef } from 'react'
 import { Check } from 'lucide-react'
-
 import type { ModelDef, Provider } from '../mock/models'
 import { useI18n } from '../i18n/i18n'
 
@@ -43,7 +42,6 @@ export function ModelMenu({
     if (!list || !item) return
     list.scrollTop = item.offsetTop - (list.clientHeight - item.offsetHeight) / 2
   }, [])
-
 
   return (
     <div className="model-pick__menu cf-mp__menu" role="menu" aria-label={t('chat.selectModel')}>
@@ -87,7 +85,6 @@ export function ModelMenu({
           })}
         </div>
       )}
-
     </div>
   )
 }

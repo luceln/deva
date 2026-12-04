@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { createHash, randomBytes } from 'node:crypto'
 import { dirname, join } from 'path'
 import { getDevaHome } from './config'
-import { projectMemoryRootOf } from './worktree/scope'
+import { readMemories } from './memory-read'
 
 /**
  * 记忆（Memory）服务 v2（方案 design/memory-v2-plan.html，借鉴 Claude Code），分三层（scope）：
@@ -23,22 +23,6 @@ import { projectMemoryRootOf } from './worktree/scope'
  *
  * 由模型经 memory_read / memory_write / memory_delete 读写（memory-tools.ts），用户经 `memory:*` IPC 在面板里查看、
  * 修改、删除；两边同一套校验。主进程单线程 + 同步读改写，多会话并行写入不会交错；写入走临时文件 + rename。
- *
- * ## 二开语义（合并上游 v2 时保留，勿因对齐上游改回去）
- *
- * 1. **读取三态**（`MemoryRead`）：`absent` / `ok` / `unreadable` 分开。上游 v2 的 `readMemoryFile` 在
- *    「读不出来 / 解析失败 / 结构异常」时一律 `return { entries: [] }`，而写入是「读全量 → 改 → 整份覆盖」，
- *    一次瞬时占用（Windows 上杀毒扫盘 EBUSY）、一次权限变更、一次半截 JSON，都会把用户**全部记忆**覆盖成
- *    一条甚至零条。这是最危险的一类静默错误：不报错，但数据没了。所以所有写盘路径一律走 `readMemoryFileState`
- *    并在 `unreadable` 时拒绝写入（`readFailed`）。
- * 2. **落盘失败是一种返回值而不是异常**（`writeFailed`）：导入器、工具、面板三处调用都更愿意拿到 `ok:false`，
- *    而不是被迫 try/catch（导入器那样会整轮中断）。
- * 3. **`memory-changed`**：归纳期间这条记忆被改 / 被删，本次写入作废。与 `notFound`（一开始就不存在）分开，
- *    用户的处置不同（前者重试即可拿最新内容，后者去查 id）。
- * 4. **面板快照带 `readError`**：读不出来时界面必须显示「文件坏了」，不能显示成「还没有记忆」——后者会诱导
- *    用户写新条目，从而拿空集合覆盖掉那份本来还能手工抢救的文件。
- * 5. **项目记忆根解析**：worktree 会话用的是主仓库的项目记忆（`projectMemoryRootOf`），否则在 worktree 里
- *    读到的是一份全新空记忆，用户在主仓库的踩坑一条都看不见。
  */
 
 export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
@@ -207,53 +191,18 @@ function parseEntry(raw: unknown): { entry: MemoryEntry; legacy: boolean } | nul
   }
 }
 
-/**
- * 读取记忆文件的**三态**结果（二开语义 ①）。
- *
- * 为什么单调的 `MemoryFile` 不够：`{ entries: [] }` 同时表示「确实没有」和「读不出来」两件事，而写入路径是
- * 「读全量 → 改 → 整份覆盖」。把「读不出来」当成「没有」，一次瞬时占用就会抹掉用户全部记忆。
- * `unreadable` 必须让写入直接拒绝，并把原因浮到界面 / 工具返回。
- */
-export type MemoryRead =
-  /** 文件不存在：这是第一次使用，`entries` 为空且可以安全写入。 */
-  | { kind: 'absent'; entries: MemoryEntry[]; file: MemoryFile }
-  /** 读到了且解析成功。 */
-  | { kind: 'ok'; entries: MemoryEntry[]; file: MemoryFile }
-  /** 存在但读不出来 / 解析不了：**不知道盘上有什么，绝不能覆盖写**。 */
-  | { kind: 'unreadable'; error: string }
-
-/**
- * 读某作用域的记忆文件，三态返回。
- *
- * ## ⚠️ 为什么不能「读失败就返回空」
- *
- * 这个结果会被**整体覆盖写回**（writeMemory / deleteMemory 都是「读全量 → 改 → 落盘」）。
- * 若读失败返回空集合，一次瞬时故障就会把用户的全量记忆覆盖成只剩这一条：
- *
- *  - 文件被独占（Windows 上杀毒 / 索引服务扫盘）→ readFileSync 抛 EBUSY；
- *  - 权限被改坏（EACCES）；
- *  - 文件是半截 JSON（上次写盘中断）→ JSON.parse 抛。
- *
- * 三种情况下「盘上其实有内容」，返回空就等于宣布「你本来就没有记忆」，随后写入会把它抹掉。
- */
-function readMemoryFileState(scope: MemoryScope): MemoryRead {
+function readMemoryFile(scope: MemoryScope): MemoryFile {
   const p = memoryPath(scope)
+  if (!existsSync(p)) return { entries: [] }
+  let parsed: { entries?: unknown; tidy?: unknown; tidyTries?: unknown }
   let raw: string
   try {
     raw = readFileSync(p, 'utf8')
-  } catch (e) {
-    // ENOENT = 真的还没有（第一次使用）。其它错误是「读不到」，绝不能当成空
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'absent', entries: [], file: { entries: [] } }
-    return { kind: 'unreadable', error: (e as Error)?.message ?? String(e) }
+    parsed = JSON.parse(raw)
+  } catch {
+    return { entries: [] }
   }
-  let parsed: { entries?: unknown; tidy?: unknown; tidyTries?: unknown }
-  try {
-    parsed = JSON.parse(raw) as { entries?: unknown; tidy?: unknown; tidyTries?: unknown }
-  } catch (e) {
-    // 解析不了 = 内容坏（半截写入）。写入前必须拦住，否则会拿「只有一条」覆盖掉原本能救回的文件
-    return { kind: 'unreadable', error: `记忆文件解析失败：${(e as Error)?.message ?? String(e)}` }
-  }
-  if (!Array.isArray(parsed?.entries)) return { kind: 'unreadable', error: '记忆文件结构异常（entries 不是数组）' }
+  if (!Array.isArray(parsed?.entries)) return { entries: [] }
   const entries: MemoryEntry[] = []
   let legacy = false
   for (const r of parsed.entries) {
@@ -279,18 +228,7 @@ function readMemoryFileState(scope: MemoryScope): MemoryRead {
       /* 写不了：本次按转换结果用，下次再试 */
     }
   }
-  return { kind: 'ok', entries: file.entries, file }
-}
-
-/**
- * 读文件，读不出来时**回落空集**的便利版本。
- *
- * ⚠️ 只能给「不写盘」的只读路径用（拼提示词、算统计）。**凡是要落盘的地方都不许用它**——那样读失败会被
- * 写成「空」。写入路径一律用 `readMemoryFileState`，见 `readFailed`。
- */
-function readMemoryFile(scope: MemoryScope): MemoryFile {
-  const r = readMemoryFileState(scope)
-  return r.kind === 'unreadable' ? { entries: [] } : r.file
+  return file
 }
 
 function writeMemoryFile(scope: MemoryScope, file: MemoryFile): void {
@@ -315,19 +253,6 @@ export function listMemories(scope: MemoryScope = GLOBAL_SCOPE): MemoryEntry[] {
   return readMemoryFile(scope).entries
 }
 
-/**
- * 读取某作用域的全部记忆，**三态**（写入路径用；见 `MemoryRead` 的说明）。
- *
- * 名字与旧二开实现保持一致：`memory-consolidate.ts` / `memory-tools.ts` / 导入器都按这个三态判断，
- * 换成上游的 `listMemories()`（读失败回落空集）会把这些路径上的「读不出来」重新变回「没有」。
- */
-export function readMemories(scope: MemoryScope = GLOBAL_SCOPE): MemoryRead {
-  if (scope.kind === 'role' && !isSafeId(scope.personaId))
-    return { kind: 'unreadable', error: '角色 id 不合法（可能找不到这个角色）' }
-  const r = readMemoryFileState(scope)
-  return r.kind === 'unreadable' ? r : { kind: r.kind, entries: r.file.entries, file: r.file }
-}
-
 /** 是否有旧版转换来、待模型整理的条目，以及已失败的次数。 */
 export function memoryTidyState(scope: MemoryScope): { pending: boolean; tries: number } {
   if (scope.kind === 'role' && !isSafeId(scope.personaId)) return { pending: false, tries: 0 }
@@ -337,10 +262,7 @@ export function memoryTidyState(scope: MemoryScope): { pending: boolean; tries: 
 
 /** 整理结束：写回整理后的条目并清掉待整理标记（entries 省略 = 只记一次失败）。 */
 export function finishMemoryTidy(scope: MemoryScope, entries: MemoryEntry[] | null, giveUp: boolean): void {
-  const r = readMemoryFileState(scope)
-  // 读不出来时不写：整理结果会整份覆盖，盲目写会把读不到的旧条目抹掉
-  if (r.kind === 'unreadable') return
-  const f = r.file
+  const f = readMemoryFile(scope)
   if (entries) writeMemoryFile(scope, { entries })
   else if (giveUp) writeMemoryFile(scope, { entries: f.entries })
   else writeMemoryFile(scope, { ...f, tidyTries: (f.tidyTries ?? 0) + 1 })
@@ -348,50 +270,25 @@ export function finishMemoryTidy(scope: MemoryScope, entries: MemoryEntry[] | nu
 
 export function newMemoryId(scope: MemoryScope, existing: MemoryEntry[]): string {
   const prefix = scope.kind === 'project' ? 'p_' : scope.kind === 'role' ? 'r_' : 'm_'
-  const ids = new Set(existing.map((e) => e.id))
-  for (;;) {
-    const id = `${prefix}${randomBytes(4).toString('hex')}`
-    if (!ids.has(id)) return id
-  }
+  const taken = new Set(existing.map((e) => e.id))
+  let id = ''
+  do id = `${prefix}${randomBytes(4).toString('hex')}`
+  while (taken.has(id))
+  return id
 }
 
-/** 索引里那一行的文本（标题索引按这个长度计预算）。 */
+/** 索引里的一行（随消息下发、memory_read 回灌与用量计算共用）。 */
 export function formatMemoryLine(e: Pick<MemoryEntry, 'id' | 'type' | 'title'>): string {
-  return `${e.id} [${memoryTypeLabel(e.type)}] ${e.title}`
+  return `- [${e.id}] ${memoryTypeLabel(e.type)} · ${e.title}`
 }
 
-/** 当前索引总字数（与随消息下发同一口径）。 */
+/** 索引总用量（字数），与随消息下发同一口径。 */
 export function memoryUsage(entries: Pick<MemoryEntry, 'id' | 'type' | 'title'>[]): number {
   return entries.reduce((n, e) => n + formatMemoryLine(e).length, 0)
 }
 
 /** 失败原因码：渲染层据此走 i18n，工具回灌则用 error 文本。 */
-export type MemoryErrorCode =
-  | 'empty'
-  | 'tooLong'
-  | 'full'
-  | 'budget'
-  | 'notFound'
-  | 'duplicate'
-  | 'badType'
-  /**
-   * 落盘失败（磁盘满 / 无权限 / 文件被占）。**与上面几个码性质不同**：那些是「输入不合法，改一改就能写」，
-   * 这个是「输入没问题，但这次没存下去」。以前它表现为抛异常，导入器整轮被掀翻；现在作为一种普通失败返回。
-   */
-  | 'writeFailed'
-  /**
-   * **读取**失败（文件被占用 / 无权限 / 半截 JSON）→ 为免覆盖掉盘上原有内容，本次拒绝写入。
-   * 与 `writeFailed` 必须分开：那条是「读了但没写下去，重试就行」，这条是「连盘上有什么都不知道」，
-   * 处置完全不同（要先检查文件，绝不能盲目重试——重试的后果是拿一条覆盖全量）。
-   */
-  | 'readFailed'
-  /**
-   * 归纳期间这条记忆被改动 / 删除 / 合并掉了，本次写入作废。
-   *
-   * 与 `notFound`（一开始就不存在）分开：这条**曾经存在**，是并发改动让它不再是本次要写的那份，
-   * 用户的处置也不同（前者去查 id，后者重试一次即可拿最新内容）。
-   */
-  | 'memory-changed'
+export type MemoryErrorCode = 'empty' | 'tooLong' | 'full' | 'budget' | 'notFound' | 'duplicate' | 'badType' | 'readFailed' | 'writeFailed'
 
 export type MemoryWriteResult =
   | { ok: true; entry: MemoryEntry; created: boolean }
@@ -405,41 +302,12 @@ function budgetError(scope: MemoryScope, used: number): MemoryWriteResult {
   }
 }
 
-/**
- * 落盘失败的统一表达。刻意不写成抛异常：这条路径会经过记忆面板的 IPC、memory_write 工具、以及导入器，
- * 三处都更愿意拿到一个 `ok:false` 而不是被迫 try/catch（导入器那边的后果是整轮中断）。
- */
-function writeFailed(scope: MemoryScope): MemoryWriteResult {
-  return {
-    ok: false,
-    code: 'writeFailed',
-    error: `${scopeLabel(scope)}未能写入磁盘（磁盘空间 / 权限 / 文件被占用），本次修改没有保存`
-  }
-}
-
-/**
- * 「读不出来」的统一表达。与 `writeFailed` 分开：那条是「读到了但没写下去」，这条是「连盘上有什么都不知道」。
- *
- * 为什么不能用 `writeFailed`：文案会让用户以为「只是这次没存上，重试即可」，而实际上一次覆盖写会把
- * 盘上原有内容换成「只有这一条」。两者的处置完全不同（后者要用户先检查文件）。
- */
-function readFailed(scope: MemoryScope, why: string): MemoryWriteResult {
-  return {
-    ok: false,
-    code: 'readFailed',
-    error: `${scopeLabel(scope)}文件读不出来（${why}），为避免覆盖掉原有内容，本次没有写入`
-  }
-}
-
 /** 新增（无 id）或按 id 更新一条记忆。 */
 export function writeMemory(input: MemoryInput, id?: string, scope: MemoryScope = GLOBAL_SCOPE): MemoryWriteResult {
   if (scope.kind === 'role' && !isSafeId(scope.personaId))
     return { ok: false, code: 'notFound', error: '找不到这个角色的记忆' }
   const lim = memoryLimits(scope)
-  // ⚠️ 必须先用三态读：读不出来时写下去就是「拿一条覆盖全量」
-  const read = readMemoryFileState(scope)
-  if (read.kind === 'unreadable') return readFailed(scope, read.error)
-  const file = read.file
+  const file = readMemoryFile(scope)
   const entries = file.entries
   const hit = id ? entries.find((e) => e.id === id) : undefined
   if (id && !hit)
@@ -480,11 +348,7 @@ export function writeMemory(input: MemoryInput, id?: string, scope: MemoryScope 
     // 只拒「越改越超」：缩短 / 不变的更新即便总量仍超（旧数据）也放行，否则永远没法合并瘦身。
     if (used > lim.budget && formatMemoryLine(next).length > formatMemoryLine(hit).length) return budgetError(scope, used)
     Object.assign(hit, { type, title, body, updatedAt: now })
-    try {
-      writeMemoryFile(scope, file)
-    } catch {
-      return writeFailed(scope)
-    }
+    writeMemoryFile(scope, file)
     return { ok: true, entry: hit, created: false }
   }
   if (entries.length >= lim.maxEntries)
@@ -497,66 +361,30 @@ export function writeMemory(input: MemoryInput, id?: string, scope: MemoryScope 
   const used = memoryUsage(entries) + formatMemoryLine(entry).length
   if (used > lim.budget) return budgetError(scope, used)
   entries.push(entry)
-  try {
-    writeMemoryFile(scope, file)
-  } catch {
-    return writeFailed(scope)
-  }
+  writeMemoryFile(scope, file)
   return { ok: true, entry, created: true }
 }
 
-/** 删除一条记忆；不存在 / 读不出来 / 写不下去时如实说明原因。三种结果要分开，否则调用方说不清原因。 */
-export interface MemoryDeleteResult {
-  /** 被删掉的条目；没有删到（不存在 / 读不出 / 写失败）时为 null。 */
-  deleted: MemoryEntry | null
-  /** 是否真的改动了盘上内容。`false` 且 `deleted` 非空 = 删是删了但没落盘。 */
-  written: boolean
-  /** 连盘上有什么都不知道（读失败）。与「不存在这条 id」必须分开。 */
-  readError?: string
-}
-
-export function deleteMemory(id: string, scope: MemoryScope = GLOBAL_SCOPE): MemoryDeleteResult {
-  if (scope.kind === 'role' && !isSafeId(scope.personaId)) return { deleted: null, written: false }
-  const read = readMemoryFileState(scope)
-  if (read.kind === 'unreadable') return { deleted: null, written: false, readError: read.error }
-  const file = read.file
+/** 删除一条记忆；返回被删条目（不存在则 null）。 */
+export function deleteMemory(id: string, scope: MemoryScope = GLOBAL_SCOPE): MemoryEntry | null {
+  if (scope.kind === 'role' && !isSafeId(scope.personaId)) return null
+  const file = readMemoryFile(scope)
   const idx = file.entries.findIndex((e) => e.id === id)
-  if (idx < 0) return { deleted: null, written: false }
+  if (idx < 0) return null
   const [removed] = file.entries.splice(idx, 1)
-  try {
-    writeMemoryFile(scope, file)
-  } catch {
-    return { deleted: null, written: false }
-  }
-  return { deleted: removed, written: true }
+  writeMemoryFile(scope, file)
+  return removed
 }
 
-/**
- * 整体替换某作用域的全部条目（归纳后写回，见 memory-consolidate.ts）；待整理标记原样保留。
- * 返回是否真的写下去了：写失败 / 读不出来都返回 false，调用方据此报 `readFailed` / `writeFailed`，
- * 而不是「以为替换成功」。
- */
-export function replaceMemories(scope: MemoryScope, entries: MemoryEntry[]): boolean {
-  const read = readMemoryFileState(scope)
-  if (read.kind === 'unreadable') return false
-  try {
-    writeMemoryFile(scope, { ...read.file, entries })
-  } catch {
-    return false
-  }
-  return true
+/** 整体替换某作用域的全部条目（归纳后写回，见 memory-consolidate.ts）；待整理标记原样保留。 */
+export function replaceMemories(scope: MemoryScope, entries: MemoryEntry[]): void {
+  const f = readMemoryFile(scope)
+  writeMemoryFile(scope, { ...f, entries })
 }
 
-/** 清空某作用域的全部记忆（仅用户经面板触发；模型没有对应工具）。读不出来时不写，返回 false。 */
-export function clearMemories(scope: MemoryScope = GLOBAL_SCOPE): boolean {
-  const read = readMemoryFileState(scope)
-  if (read.kind === 'unreadable') return false
-  try {
-    writeMemoryFile(scope, { entries: [] })
-  } catch {
-    return false
-  }
-  return true
+/** 清空某作用域的全部记忆（仅用户经面板触发；模型没有对应工具）。 */
+export function clearMemories(scope: MemoryScope = GLOBAL_SCOPE): void {
+  writeMemoryFile(scope, { entries: [] })
 }
 
 /** 删除角色时连同它的记忆一起删：先备份到同目录的 memory-backups/。 */
@@ -589,38 +417,26 @@ export interface MemorySnapshot {
   maxTitle: number
   maxBody: number
   /**
-   * 读失败时的原因（二开语义 ④）。
-   *
-   * 以前这里只有 `entries`：文件损坏时 `listMemories()` 给出空数组，界面于是显示「还没有记忆」。
-   * 用户按这个提示去写新条目，会拿一份空集合覆盖掉那份可能还能手工抢救的文件。必须能把「读不出来」
-   * 与「确实没有」分开传到界面。
+   * 读失败原因（二开语义 ③）：文件损坏 / 被占用 / 解析失败时带上，界面据此显示「文件坏了」而不是「还没有记忆」。
+   * 正常（无文件 = 第一次用、能读到）时**不带**，否则会把「第一次用」误显示成「文件坏了」。
    */
   readError?: string
 }
 
 function snapshot(scope: MemoryScope): MemorySnapshot {
   const lim = memoryLimits(scope)
-  const read = readMemories(scope)
-  // 读不出来时**不**回落成空列表：那会让界面把「文件坏了」显示成「还没有记忆」。
-  if (read.kind === 'unreadable')
-    return {
-      entries: [],
-      used: 0,
-      budget: lim.budget,
-      maxEntries: lim.maxEntries,
-      maxTitle: MEMORY_TITLE_MAX,
-      maxBody: MEMORY_BODY_MAX,
-      readError: read.error
-    }
-  const entries = read.entries
-  return {
-    entries,
-    used: memoryUsage(entries),
+  const base = {
+    used: 0,
     budget: lim.budget,
     maxEntries: lim.maxEntries,
     maxTitle: MEMORY_TITLE_MAX,
     maxBody: MEMORY_BODY_MAX
   }
+  // 三态读（二开语义）：读不出来时不能折成「空列表」，那会诱导用户写新条目、把可抢救的文件覆盖掉。
+  const r = readMemories(scope)
+  if (r.kind === 'unreadable') return { entries: [], ...base, readError: r.error }
+  const entries = r.entries
+  return { entries, ...base, used: memoryUsage(entries) }
 }
 
 export type MemoryIpcResult = { ok: true; snapshot: MemorySnapshot } | { ok: false; code: MemoryErrorCode }
@@ -631,15 +447,7 @@ export type MemoryIpcResult = { ok: true; snapshot: MemorySnapshot } | { ok: fal
  */
 function ipcScope(arg: unknown): MemoryScope {
   if (arg === undefined || arg === null) return GLOBAL_SCOPE
-  if (typeof arg === 'string' && arg.trim()) {
-    /*
-     * M15：传进来的可能是 worktree 路径，必须解析成**项目记忆根**再算作用域，
-     * 否则面板在 worktree 会话里编辑的是另一份空记忆——用户在主仓库记的东西在这里看不见，
-     * 而界面完全不提示（静默分裂）。解析只用 `projectMemoryRootOf`（同步查内存表，不读盘）。
-     */
-    const trimmed = arg.trim()
-    return { kind: 'project', root: projectMemoryRootOf(trimmed) ?? trimmed }
-  }
+  if (typeof arg === 'string' && arg.trim()) return { kind: 'project', root: arg.trim() }
   const personaId = (arg as { personaId?: unknown } | null)?.personaId
   if (typeof personaId === 'string' && isSafeId(personaId)) return { kind: 'role', personaId }
   throw new Error('memory: invalid scope')

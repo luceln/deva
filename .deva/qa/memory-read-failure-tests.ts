@@ -41,7 +41,7 @@ export async function memoryReadFailure(eq: Eq): Promise<void> {
   fs.writeFileSync(path.join(home, 'memory.json'), '{"version":1,"entries":[{"id":"m_1","content":"x"')
 
   if (step === 'condense') {
-    const { condenseMemories } = await import('../../apps/desktop/src/main/services/memory-consolidate')
+    const { condenseMemories } = await import('../../apps/desktop/src/main/services/memory-condense')
     const { GLOBAL_SCOPE } = await import('../../apps/desktop/src/main/services/memory')
     const r = await condenseMemories(
       GLOBAL_SCOPE,
