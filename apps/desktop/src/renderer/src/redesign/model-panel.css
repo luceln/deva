@@ -32,51 +32,70 @@
   stroke: var(--fg-muted);
 }
 
-/* 点开圆环的小卡片：一行「上下文容量 …… 已用/窗口 (百分比)」+ 进度条。
+/* 点开圆环的小卡片：标题、大号百分比 +「已使用 x/窗口」、按分项着色的分段进度条、色点图例。
    以圆环为中心（left 50% + translateX(-50%)，超出窗口时 ContextRing 在 transform 里补偏移） */
 .cf-mp__card {
   position: absolute;
   left: 50%;
   bottom: calc(100% + 8px);
   z-index: 50;
-  width: 260px;
-  padding: 10px 12px 12px;
+  width: 264px;
+  padding: 12px 14px 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
   box-shadow: var(--shadow);
   text-align: left;
 }
-.cf-mp__top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
 .cf-mp__title {
   font-size: 12px;
   font-weight: 600;
   color: var(--fg-muted);
 }
-.cf-mp__big {
+/* 百分比靠左、「已使用」靠右：各自贴边，百分比位数变化时右侧不跟着挪 */
+.cf-mp__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.cf-mp__pct {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.cf-mp__used {
   font-size: 11.5px;
-  font-weight: 400;
   color: var(--fg-subtle);
   font-variant-numeric: tabular-nums;
 }
 .cf-mp__bar {
   position: relative;
   height: 6px;
-  margin-top: 9px;
+  margin-top: 8px;
   border-radius: 999px;
   background: var(--bg-inset);
   box-shadow: inset 0 0 0 1px var(--border);
 }
-/* 已用部分：与圆环的弧同色（灰），不用服务商色 */
+/* 没有分项时的单色已用部分：与圆环的弧同色（灰） */
 .cf-mp__fill {
   height: 100%;
   border-radius: inherit;
   background: var(--fg-muted);
+}
+/* 分段：外层裁成圆角，各段首尾相接 */
+.cf-mp__segs {
+  display: flex;
+  height: 100%;
+  border-radius: inherit;
+  overflow: hidden;
+}
+.cf-mp__seg {
+  height: 100%;
+  flex: none;
 }
 /* 自动压缩的位置：一道竖线，悬停提示写「自动压缩」（::before 把可悬停范围左右各放宽 5px） */
 .cf-mp__tick {
@@ -92,6 +111,138 @@
   content: '';
   position: absolute;
   inset: -2px -5px;
+}
+
+/* 图例：色点 + 名称靠左，占比靠右 */
+.cf-mp__parts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+}
+.cf-mp__part {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.cf-mp__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.cf-mp__part-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-mp__part-pct {
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 上下文大小切换（ContextSizePicker.tsx）：分隔线下居中一行说明，下面一条分档滑块 */
+.cf-mp__size {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.cf-mp__size-label {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+/* 整条槽：浅灰圆角底，左右留出圆钮半径，档位点与圆钮都落在内层 rail 上 */
+.cf-mp__slider {
+  margin-top: 10px;
+  padding: 0 12px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--bg-inset);
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+.cf-mp__slider:focus-visible {
+  box-shadow: 0 0 0 2px var(--fg-subtle);
+}
+.cf-mp__slider-rail {
+  position: relative;
+  height: 100%;
+}
+.cf-mp__slider-dot {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-subtle);
+  opacity: 0.45;
+  transform: translate(-50%, -50%);
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease;
+}
+.cf-mp__slider-dot.is-hover {
+  opacity: 0.9;
+  transform: translate(-50%, -50%) scale(1.4);
+}
+.cf-mp__slider-knob {
+  position: absolute;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  transform: translate(-50%, -50%);
+  transition: left 0.15s ease;
+}
+.cf-mp__slider-knob.is-drag {
+  transition: none;
+}
+
+/* 分项配色（进度条段与图例色点共用）：浅色 / 深色各一套 */
+:root {
+  --ctx-system: #6366f1;
+  --ctx-tools: #10b981;
+  --ctx-mcp: #8b5cf6;
+  --ctx-listings: #ec4899;
+  --ctx-subagents: #0ea5e9;
+  --ctx-messages: #f59e0b;
+}
+:root[data-theme='dark'] {
+  --ctx-system: #818cf8;
+  --ctx-tools: #34d399;
+  --ctx-mcp: #a78bfa;
+  --ctx-listings: #f472b6;
+  --ctx-subagents: #38bdf8;
+  --ctx-messages: #fbbf24;
+}
+.cf-mp__seg--system {
+  background: var(--ctx-system);
+}
+.cf-mp__seg--tools {
+  background: var(--ctx-tools);
+}
+.cf-mp__seg--mcpTools {
+  background: var(--ctx-mcp);
+}
+.cf-mp__seg--listings {
+  background: var(--ctx-listings);
+}
+.cf-mp__seg--subagents {
+  background: var(--ctx-subagents);
+}
+.cf-mp__seg--messages {
+  background: var(--ctx-messages);
 }
 
 /* ---------- 模型菜单：只有中间的列表滚动，服务商名吸顶 ---------- */
@@ -123,6 +274,22 @@
 .cf-mp__group:first-child .cf-mp__ghead {
   padding-top: 4px;
 }
+/* 二开（模型失效标红 / 批量替换）：该服务商密钥用不了时，在其组头下加一行说明。
+   与 .cf-setrow__note--warn 同色系（--warning），12px 与菜单内其它小字一致。 */
+.cf-mp__blockednote {
+  padding: 2px 8px 4px;
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 1.5;
+}
+/* 二开：密钥用不了的模型项——压暗、去掉 hover 反馈，指针仍是禁止符 */
+.model-pick__item.is-unusable,
+.model-pick__item.is-unusable:hover {
+  background: transparent;
+  color: var(--fg-subtle);
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 /* 勾选位固定宽度，选中与未选中的行宽度一致 */
 .cf-mp__check {
   display: inline-flex;
@@ -140,26 +307,4 @@
   font-size: 11.5px;
   font-weight: 400;
   color: var(--fg-subtle);
-}
-
-/* ---------- 失效与「密钥用不了」 ---------- */
-/* 服务商行上的钥匙标记：扫一眼就知道这家的模型为什么点不动 */
-.cf-mp__keyicon {
-  flex-shrink: 0;
-  color: var(--warning);
-}
-/* 整个服务商缺密钥时，在模型列表上方写明原因（说明文字，要读 → 12px） */
-.cf-mp__blockednote {
-  padding: 2px 8px 4px;
-  color: var(--warning);
-  font-size: 12px;
-  line-height: 1.5;
-}
-/* 不可选的模型项：压暗、去掉 hover 反馈，指针仍是禁止符 */
-.model-pick__item.is-unusable,
-.model-pick__item.is-unusable:hover {
-  background: transparent;
-  color: var(--fg-subtle);
-  opacity: 0.55;
-  cursor: not-allowed;
 }
