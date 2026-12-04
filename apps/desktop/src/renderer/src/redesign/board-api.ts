@@ -110,21 +110,6 @@ export interface BoardMockApi {
    * **仅预览态 mock 实现**：真机调它会走 `notImplemented`（reject），界面据此提示「仅预览可用」。
    */
   resetToSeed: () => Promise<{ ok: boolean }>
-  /**
-   * 加一条里程碑（「动态」页签）。
-   *
-   * **为什么挂在这里**：`milestones` 归**人**填（「哪天要做到什么」是规划），
-   * 但主进程还没有对应通道——`saveDetail` 只认 `description` / `priority` / `tags`
-   * 三个键，其余**明确忽略**（`main/services/board-card.ts:547-550`），
-   * 所以塞不进现成的写入口。等后端补了真通道，照归档四方法的先例搬回 `boardApi()`。
-   *
-   * ⚠️ **不能走 `saveDetail` 代传**：mock 里 `saveDetail` 是浅合并、会收下这个键，
-   * 但真机会静默丢掉——那就是「预览能跑、真机没反应」的假绿。
-   */
-  addMilestone: (
-    cardId: string,
-    input: { stage: string; title: string; detail?: string }
-  ) => Promise<{ ok: boolean; card?: BoardCard; reason?: string }>
 }
 
 /**
@@ -180,8 +165,7 @@ export function boardMockApi(): BoardMockApi {
   const notImplemented = (name: string) => () =>
     Promise.reject(new Error(`board.${name} 只在预览态（dev-mock）实现，主进程尚未接`))
   return {
-    resetToSeed: raw.resetToSeed ?? notImplemented('resetToSeed'),
-    addMilestone: raw.addMilestone ?? notImplemented('addMilestone')
+    resetToSeed: raw.resetToSeed ?? notImplemented('resetToSeed')
   }
 }
 
