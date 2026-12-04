@@ -31,9 +31,11 @@ interface StoredProvider {
   id?: unknown
   adapter?: unknown
   apiHost?: unknown
-enabled?: unknown
   headers?: unknown
   models?: unknown
+  // 本地独有字段，上游无：用于「已停用视为不可用」的可用性判定（resolveRefStrict 用 `provider.enabled === false`，
+  // 与界面 model-availability.ts 同源；缺了它会出现「界面说失效、主进程照跑」）。
+  enabled?: unknown
 }
 
 /**

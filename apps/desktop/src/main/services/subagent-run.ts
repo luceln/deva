@@ -229,15 +229,11 @@ async function runSubagentLoop(
       // 子智能体恒跟随主对话（继承本轮模型与思考等级）。
       model,
       effort,
-      /*
-       * 后台子智能体换了一个精简 ctx（signal 换成 bg 的，其余不传）。`memoryScopeRoot` 必须原样继承：
-       * 子智能体与父会话在同一个工作区里干活，记忆根也该是同一个；漏掉它，子智能体读不到项目记忆，
-       * 而且不会有任何报错——正是这个字段设成必填的原因（见 ToolContext.memoryScopeRoot 的注释）。
-       * `homeDir` / `memoryAccess` 同样要继承（上游 v2）：少了 memoryAccess，子智能体调记忆工具会直接报「不可用」。
-       */
       ctx: bg
         ? {
             workspaceRoot: ctx.workspaceRoot,
+            // memoryScopeRoot 必须原样继承：子智能体与父会话在同一工作区，记忆根也该同一个；漏掉它，
+            // 子智能体读不到项目记忆且不报错（见 ToolContext.memoryScopeRoot 注释）。
             memoryScopeRoot: ctx.memoryScopeRoot,
             homeDir: ctx.homeDir,
             memoryAccess: ctx.memoryAccess,
