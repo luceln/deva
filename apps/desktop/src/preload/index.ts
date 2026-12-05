@@ -30,6 +30,7 @@ import type {
   ResolveAutotaskResult,
   ReqDecision,
   ResolveReqResult,
+  ChatResolveReqPayload,
   ChatStreamEvent,
   ContextUsage,
   BlockedProviderRef,
@@ -46,8 +47,7 @@ import type {
   BoardCardCreate,
   BoardCardDetailPatch,
   BoardCardUpdate,
-  BoardCloseoutSuggestOptions,
-  BoardCloseoutSuggestResult,
+  BoardCloseoutLaunchResult,
   BoardCloseoutValues,
   BoardColumn,
   BoardCommentInput,
@@ -1033,17 +1033,25 @@ const api = {
     ): Promise<ResolveAutotaskResult> =>
       ipcRenderer.invoke('chat:resolve-autotask', sessionId, toolUseId, action, taskInput),
     /**
-     * 会话里 B/C/D/F 四张需求卡的处置（M2）：用户在卡上点按钮 → 以 `confirmed` 身份真实落板。
+     * 会话里 B/C/D/F/G 五张需求卡的处置（M2 / 结项）：用户在卡上点按钮 → 以 `confirmed` 身份真实落板。
      *
      * `decision` 取值按卡固定（见 `ReqDecision`）：B=`create|dismiss`、C=`confirm|cancel`、
-     * D=`accept|reject`、F=`advance|hold`。
+     * D=`accept|reject`、F=`advance|hold`、G(结项)=`closeout|cancel`。
+     *
+     * `payload` **仅 G 结项卡用**：带用户在卡上编辑后的四组终稿 `{groups}`；其它四种卡不传。
+     * 结项确认时主进程优先用它落盘（取不到才回落种子里的提议快照）。
      *
      * 回执里的 `status` 供**本地立即**把卡收成终态；别的窗口 / 手机端靠 `card_resolved` 广播
      * （`card: 'req'`）。失败时 `ok:false` 且带 `error` / `message`，界面按 `error` 文案化，
      * 不要直接显示英文码。
      */
-    resolveReq: (sessionId: string, toolUseId: string, decision: ReqDecision): Promise<ResolveReqResult> =>
-      ipcRenderer.invoke('chat:resolve-req', sessionId, toolUseId, decision),
+    resolveReq: (
+      sessionId: string,
+      toolUseId: string,
+      decision: ReqDecision,
+      payload?: ChatResolveReqPayload
+    ): Promise<ResolveReqResult> =>
+      ipcRenderer.invoke('chat:resolve-req', sessionId, toolUseId, decision, payload),
     /** 回应 ask_user 询问（每题的选中项标签或自由输入；answers 为 null 表示取消） */
     respondAsk: (payload: AskResponse): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:ask-response', payload),
@@ -1372,18 +1380,14 @@ const api = {
     closeout: (cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:closeout', cardId, values),
     /**
-     * 生成结项候选（AI 蒸馏版，**只读**：不写任何数据，结果只进候选编辑态）。
+     * 打开这张卡的**结项对话**（不再有全屏结项页 / AI 候选通道）。
      *
-     * 只传 `cardId` 与 `{ lang, reqId, force }`，**不传卡内容**——主进程自己取卡、自己裁剪、
-     * 自己调模型。失败时返回 `{ok:false, reason}`，由渲染层用 `buildCloseoutCandidates` 降级兜底。
+     * 结项改为「会话内 AI 调工具出结项卡、人确认后写板」。本方法不产候选、不写板，只负责
+     * 定位/新建会话并起一轮，返回 `{ ok, sessionId, created }`（或 `{ ok:false, reason }`）；
+     * 渲染层据 `sessionId` 切到那个对话。卡有来源会话就复用，没有（或已删）就新建一个。
      */
-    closeoutCandidates: (
-      cardId: string,
-      opts?: BoardCloseoutSuggestOptions
-    ): Promise<BoardCloseoutSuggestResult> => ipcRenderer.invoke('taskboard:closeout-candidates', cardId, opts),
-    /** 按 `reqId` 中止一个进行中的结项候选请求（「跳过分析」/ 返回 / 卸载时调用）。 */
-    cancelCloseoutCandidates: (reqId: string): Promise<void> =>
-      ipcRenderer.invoke('taskboard:closeout-cancel', reqId),
+    launchCloseout: (cardId: string): Promise<BoardCloseoutLaunchResult> =>
+      ipcRenderer.invoke('taskboard:launch-closeout', cardId),
     /*
      * ── 回收站（软删）与归档 ──
      *

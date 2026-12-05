@@ -36,9 +36,6 @@ export function installMockBridge(): boolean {
      故这里必须 cast——用 `satisfies DevaApi` 会强制实现全部 200+ 个方法，
      那与「假桥是子集 + 兜底」的设计冲突。 */
   window.deva = createMockDeva() as unknown as DevaApi
-  /* 仅在纯预览里挂「预览态」调试浮层（真机 Electron 里根本走不到这里，浮层因此天然不存在）。
-     见 ./preview-bar.ts：那是调试设施，不碰任何产品组件/产品 CSS。 */
-  void import('./preview-bar').then((m) => m.mountPreviewBar())
   /* 只在控制台留一行：免得有人以为「数据怎么不对」时找不到原因。 */
   console.info(
     '[dev-mock] window.deva 不存在，已挂载假桥。这是浏览器预览，数据全部是假的；Electron 里不会走到这里。'

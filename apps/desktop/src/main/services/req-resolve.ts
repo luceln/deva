@@ -50,25 +50,32 @@
  * 业务判断（四种卡、四种 stale、两种失败），放进去会让那个文件同时背着「会话编排」与
  * 「看板确认写入」两件事。`chat.ts` 只留 IPC 注册那几行。
  */
-import { BOARD_COLUMN_LABEL, type BoardCaller } from '../../shared/board-protocol'
+import { BOARD_COLUMN_LABEL, type BoardCaller, type BoardCard } from '../../shared/board-protocol'
 import { confirmedCaller } from '../../shared/board-protocol'
 import type {
+  ChatResolveReqPayload,
   ReqDecision,
   ReqProposalEntry,
   ResolveReqResult
 } from '../../shared/chat-protocol'
 import type { ContentPart } from '../providers/types'
 import {
+  closeoutCard,
   confirmCreateAndClaim,
   confirmDraftAndClaim,
   findDuplicateCard,
   getCard,
+  isClosed,
+  isDiscarded,
   setColumn,
   setDecisionStatus
 } from './board'
+import { reflowCloseoutToMemory } from './board-closeout-memory'
+import { enqueueNotice } from './background-tasks'
 import { historyLocked } from './chat-locks'
 import { emit } from './chat-state'
 import { type StoredSession, getSession, save as saveProject } from './chat-store'
+import { resolveDefaultModel, resolveModelRefOrNull, type ResolvedModel } from './model-resolve'
 import { sessionTitleOf } from './req-proposal'
 
 /**
@@ -78,7 +85,7 @@ import { sessionTitleOf } from './req-proposal'
 export type { ReqDecision, ResolveReqResult }
 
 /** 哪些动作算「确认」（会真的写板）。其余一律「板上零变化」。 */
-const AFFIRMATIVE: ReadonlySet<ReqDecision> = new Set(['create', 'confirm', 'accept', 'advance'])
+const AFFIRMATIVE: ReadonlySet<ReqDecision> = new Set(['create', 'confirm', 'accept', 'advance', 'closeout'])
 
 /**
  * 主入口：处置一条需求卡提议。
@@ -89,7 +96,12 @@ const AFFIRMATIVE: ReadonlySet<ReqDecision> = new Set(['create', 'confirm', 'acc
  *  3. 终态幂等（已处置过的不重复处置）；
  *  4. 按卡的种类分派（stale 比对也在各自分支里，因为「什么算过期」逐卡不同）。
  */
-export function resolveReq(sessionId: string, toolUseId: string, decision: ReqDecision): ResolveReqResult {
+export function resolveReq(
+  sessionId: string,
+  toolUseId: string,
+  decision: ReqDecision,
+  payload?: ChatResolveReqPayload
+): ResolveReqResult {
   const s = getSession(sessionId)
   if (!s) return { ok: false, error: 'no-session' }
   const entry = s.reqproposals?.[toolUseId]
@@ -104,8 +116,14 @@ export function resolveReq(sessionId: string, toolUseId: string, decision: ReqDe
    */
   if (historyLocked(sessionId)) return { ok: false, error: 'locked' }
 
-  /* 幂等：已处置过的卡再点一次，不重复写。界面正常不会允许，但双提交 / 旧界面会。 */
-  if (entry.status !== 'pending') {
+  /*
+   * 幂等：已处置过的卡再点一次，不重复写。界面正常不会允许，但双提交 / 旧界面会。
+   *
+   * `reanalyze` **例外**：它本来就不是终态，而「分析中」本身就是 `pending`，重算期间再点一次
+   * （用户等急了连点）必须**原样接受**——否则第二次点会回一句「已经处置过了」，看着像坏了。
+   * 连点两次的代价只是 AI 收到两条通知，最坏是重算两遍，不破坏数据。
+   */
+  if (entry.status !== 'pending' && decision !== 'reanalyze') {
     return { ok: false, error: 'bad-action', status: entry.status, message: '这条提议已经处置过了' }
   }
 
@@ -121,6 +139,8 @@ export function resolveReq(sessionId: string, toolUseId: string, decision: ReqDe
       return resolveDecision(s, toolUseId, entry, yes, caller)
     case 'reqadvance':
       return resolveAdvance(s, toolUseId, entry, decision, yes, caller)
+    case 'reqcloseout':
+      return resolveCloseout(s, toolUseId, entry, decision, yes, payload)
     default:
       /*
        * 走到这里说明边车里有未知 kind（不同版本混跑 / 手改坏了）。
@@ -377,6 +397,231 @@ function resolveAdvance(
     cardId: card.id,
     /* 回灌（只陈述事实）：告诉 AI 列真的变了（从 seed.from 到 seed.to）。 */
     result: `用户确认了推进，#${card.seq}「${card.title}」已从「${colLabel(seed.from)}」移到「${colLabel(seed.to)}」。`
+  })
+}
+
+/**
+ * G 卡：结项提议。
+ *
+ * ## 确认（`closeout`）
+ *
+ * 用**用户编辑后的终稿**（`payload.groups`）拼成 `\n` 分隔的四组字符串，调 `closeoutCard` 落盘；
+ * payload 取不到才回落到种子里的提议快照（`seed.groups`）。
+ *
+ * stale 比对沿用 F 卡口径：`seed.column`（提议时刻的列）vs `card.column`。结项只允许在 `building`，
+ * 卡在此期间被人拖离 building → 拒绝、卡转「已过期」、**板上零变化**（`closeoutCard` 一次都不调）。
+ *
+ * 成功后 `reflowCloseoutToMemory(结果卡)`（**不 await**，同 `board-ipc.ts:298` 口径）：把
+ * improve1/2 回流成项目记忆——B 优先（会话里的 AI 自己写）、A 回退（主进程写）。
+ *
+ * ## 不确认（`cancel`）
+ *
+ * 板上零变化（`board_propose_closeout` 本来就没写盘）。回灌一句**只陈述事实**：结项被取消、卡仍是原样。
+ */
+function resolveCloseout(
+  s: StoredSession,
+  toolUseId: string,
+  entry: ReqProposalEntry,
+  decision: ReqDecision,
+  yes: boolean,
+  payload: ChatResolveReqPayload | undefined
+): ResolveReqResult {
+  if (decision === 'reanalyze') return reanalyzeCloseout(s, toolUseId, entry)
+  if (decision !== 'closeout' && decision !== 'cancel') {
+    return { ok: false, error: 'bad-action', message: '结项卡只接受「确认入库」「取消」或「重新分析」' }
+  }
+  const seed = entry.seed
+  if (seed.kind !== 'reqcloseout') return { ok: false, error: 'bad-action' }
+
+  if (!yes) {
+    /* 「取消」：板上零变化（工具没写盘）。
+     * 回灌（只陈述事实）：告诉 AI 这次结项被取消，卡没有改动。终态落 `held`（卡片显示「已取消」，
+     * 同 F 卡「先不动」的 `held`；`accepted` 留给确认入库的「已结项」）。 */
+    return finish(s, toolUseId, 'held', {
+      result: `用户取消了这个结项提议，#${seed.seq}「${seed.title}」没有结项。`
+    })
+  }
+
+  const card = getCard(seed.cardId)
+  if (!card) return fail(s, toolUseId, 'not-found', `#${seed.seq} 这张卡不在了（可能被删或被清理）`)
+
+  /* stale：卡已不在提议时的列（结项只允许在 building）→ 不写，转过期。 */
+  if (card.column !== seed.column) {
+    const now = colLabel(card.column)
+    return fail(
+      s,
+      toolUseId,
+      'stale',
+      `#${card.seq}「${card.title}」已被改动（现在在「${now}」，提议时在「${colLabel(seed.column)}」），没有结项，请重新看`,
+      'held',
+      `这次结项没有执行：#${card.seq}「${card.title}」在此期间已被改动（现在在「${now}」）。`
+    )
+  }
+
+  /* 终稿：优先用户编辑后的 payload，取不到回落种子快照。数组 → `\n` 分隔（`closeoutCard` 收字符串）。 */
+  const g = payload?.groups ?? seed.groups
+  const join = (arr: string[] | undefined): string =>
+    (arr ?? [])
+      .filter((x) => typeof x === 'string')
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .join('\n')
+  const values = {
+    stable1: join(g.stable1),
+    stable2: join(g.stable2),
+    improve1: join(g.improve1),
+    improve2: join(g.improve2)
+  }
+
+  /*
+   * 恢复旧结项屏 parity：**四组全空不许入库**。
+   *
+   * 旧全屏编辑页靠 `missingCloseoutFields` 拦这一步（该文件已删、现在零引用）。少了它，降级手填态下
+   * 用户把四组留空点「确认入库」，就会落一张四组全空的「已结项」卡、卡随即移出在看板——用户看不出
+   * 是空着结的，事后也补不回来。这里回一条人话，**不写板**（`closeoutCard` 一次都不调）。
+   */
+  if (!values.stable1 && !values.stable2 && !values.improve1 && !values.improve2)
+    return fail(s, toolUseId, 'empty-closeout', '至少填写一组结项内容再入库')
+
+  const r = closeoutCard(card.id, values)
+  if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+
+  /*
+   * 记忆回流：`closeoutCard` 落盘成功后。**不 await**——它内部 B 只是入队（同步、极快），
+   * A 是后台异步；结项已经成功，不该被记忆写入阻塞或拖垮。同 `board-ipc.ts:298`。
+   */
+  void reflowCloseoutToMemory(r.card)
+
+  return finish(s, toolUseId, 'done', {
+    cardId: card.id,
+    /* 回灌（只陈述事实）：告诉 AI 结项已落盘。 */
+    result: `用户确认了结项，#${card.seq}「${card.title}」已结项。`
+  })
+}
+
+/**
+ * `reanalyze`：**同一张卡原地重算**四组候选（用户 2026-12 拍板，取代最初「旧卡转已被取代 + 新开一张」的方案）。
+ *
+ * ## 三件事，顺序有讲究
+ *
+ * 1. **把这张提议打回「分析中」**：边车留在原 `toolUseId` 上重置——`status: 'pending'`、四组清空、
+ *    清 `error`、写 `refresh: <本卡 toolUseId>`。**不新增条目**，故 `chat-display` 重建出来仍只有一块
+ *    （不会出现「旧块 + 新块」两份内容）。
+ * 2. **不写板**：全程不碰 `board.json`（`board_propose_closeout` 本来就不写盘）。这里连 `closeoutCard`
+ *    都不调——这是与「确认入库」最本质的区别。
+ * 3. **投一条 wake 通知**让本会话 AI 重跑（`enqueueNotice → wakeForNotices → runTurn`）。
+ *    零自拼请求：通知只是把「用户点了重新分析」这件事告诉 AI，由它在正常回合里读卡、出新的四组。
+ *
+ * ## 为什么「打回分析中」要写进边车而不是留给前端
+ *
+ * 前端靠**重载会话**把这一块换成新的（与后台回合结束时同一条路径）：重载拿到的是
+ * `chat-display` 按边车重建的块。边车不改，重载回来还是旧内容——「分析中」这态根本显示不出来。
+ *
+ * ## 为什么先存盘再投通知
+ *
+ * `enqueueNotice` 在会话空闲时会**立刻**起一轮（同步走到 `saveProject`）。若这条边车的重置还没落盘，
+ * 新一轮落盘时会把内存里被旧数据覆盖过的 `reqproposals` 写回去，`refresh` 指针就丢了，
+ * 回填也就不会发生。故本函数自己先 `saveProject` 一次，再投通知。
+ *
+ * ## 回执
+ *
+ * 返回 `status: 'pending'`（不是终态）——前端据此知「这一下成功了、卡进入分析中」，
+ * 而**不要**把它当成 done/held 收掉（`ReqCloseoutCard` 的终态收窄只认 done/held，天然不受影响）。
+ */
+function reanalyzeCloseout(
+  s: StoredSession,
+  toolUseId: string,
+  entry: ReqProposalEntry
+): ResolveReqResult {
+  const seed = entry.seed
+  if (seed.kind !== 'reqcloseout') return { ok: false, error: 'bad-action' }
+
+  /*
+   * 卡不在了 / 已结项 / 进了回收站 / 已不在实现中 → 重算没有意义（AI 那边 `board_propose_closeout`
+   * 也会以同样理由拒绝）。这里先拦一次，免得白跑一轮模型、白花一次上下文。
+   */
+  const card = getCard(seed.cardId)
+  if (!card) return fail(s, toolUseId, 'not-found', `#${seed.seq} 这张卡不在了（可能被删或被清理）`)
+  if (isClosed(card))
+    return fail(s, toolUseId, 'closed', `#${card.seq}「${card.title}」已经结项过了，不需要重新分析`)
+  if (isDiscarded(card))
+    return fail(s, toolUseId, 'discarded', `#${card.seq}「${card.title}」在回收站里，不能重新分析`)
+  if (card.column !== 'building')
+    return fail(
+      s,
+      toolUseId,
+      'not-building',
+      `只能在「实现中」重新分析，#${card.seq} 当前不在实现中`
+    )
+
+  /*
+   * 起轮前先确认**有可用模型**：没有就不进入「分析中」——否则投不了通知，卡会永远停在分析中转圈。
+   * 与 `board-closeout-launch.ts` 的 no-model 口径一致：`resolveModelRefOrNull(s.model) ?? resolveDefaultModel()`
+   * 双 null 时直接回一条人话，**不改边车状态**（四组原样留着，用户配好模型后可以再点）。解析一次，透传给通知。
+   */
+  const fromSession = resolveModelRefOrNull(s.model)
+  const model = fromSession ?? resolveDefaultModel()
+  if (!model)
+    return { ok: false, error: 'no-model', message: '没有可用模型，无法重新分析——请先在设置里选一个模型' }
+  /*
+   * **会话存的模型若已失效，写回可用模型**（与 `board-closeout-launch.ts` 的 Bug1 同源）：
+   * `runTurn` 轮前体检只读 `session.model`，不可用就直接抛——那会让这一轮立刻失败、卡永远停在「分析中」。
+   * 这里把兜底解析到的 `model` 写回会话，`saveProject` 在下面统一落盘。
+   */
+  if (!fromSession && s.model) s.model = `${model.providerId}:${model.model}`
+
+  /* ① 打回「分析中」：同一 toolUseId 上重置，不新增条目。 */
+  if (s.reqproposals?.[toolUseId]) {
+    s.reqproposals = {
+      ...s.reqproposals,
+      [toolUseId]: {
+        status: 'pending',
+        seed: { ...seed, groups: { stable1: [], stable2: [], improve1: [], improve2: [] } },
+        refresh: toolUseId
+      }
+    }
+  }
+  /* ② 不写板、不回灌：AI 不在循环里（回合早结束），没有 tool_result 可写；它会被通知叫起来。 */
+  saveProject(s.id)
+  emit('', s.id, { type: 'card_resolved', card: 'req', toolUseId, status: 'pending' })
+
+  /* ③ 投通知 → 会话重跑一轮（零自拼）。模型上面已确认非空，不会有空壳。 */
+  notifyReanalyze(s, card, model)
+
+  return { ok: true, status: 'pending' }
+}
+
+/**
+ * 给会话投「重新分析」通知。`wake: true` → 空闲时立刻起一轮；忙则由 `wakeForNotices` 在收尾时补起。
+ *
+ * `model` 由调用方 `reanalyzeCloseout` 先确认非空再传入（无模型时压根不会走到这里），
+ * 所以这里**不再构造空壳**——空壳会让起轮在 upstream 才失败、给用户笼统的上游报错。
+ *
+ * 正文**只陈述事实 + 给下一步**，不替用户表态（记忆 m_6bce97f4）：用户点的是「重新分析」，
+ * 没说原来那四组哪里不对。
+ */
+function notifyReanalyze(s: StoredSession, card: BoardCard, model: ResolvedModel): void {
+  enqueueNotice(s.id, {
+    toolUseId: `board-reanalyze-${card.id}-${Date.now()}`,
+    headline: `重新分析结项：#${card.seq} ${card.title}`,
+    body: [
+      `用户点了 #${card.seq}「${card.title}」结项卡上的「重新分析」，这张卡现在是「分析中」。`,
+      '',
+      '请重新拟一遍四组结项内容，替换掉原来那张结项卡里的内容（**不要新建第二张卡**）：',
+      `1. 先 \`board_get\` 读这张卡（${card.id}）的完整留痕：描述、决策（含被否方案与理由）、提交、验收、评论。`,
+      '2. 据此拟四组：`stable1`（定下来的事实）/ `stable2`（值得沉淀的做法）/',
+      '   `improve1`（下次该照做的经验）/ `improve2`（下次该避免的弯路），每组 1–5 条、一条一句。',
+      `3. 调 \`board_propose_closeout\`（cardId=${card.id}，groups=四组）——结果会回填到原来那张卡上。`,
+      '',
+      '**不要自己写板**：用户点「确认入库」才会真的结项。'
+    ].join('\n'),
+    wake: true,
+    model: {
+      adapter: model.adapter,
+      providerId: model.providerId,
+      baseURL: model.baseURL,
+      model: model.model
+    }
   })
 }
 

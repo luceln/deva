@@ -32,9 +32,43 @@ import { getCard } from './board'
  */
 const QUALITY_GATES: readonly BoardColumn[] = ['clarified', 'planned', 'building'] as const
 
-/** 记一条待确认提议（`pending`）。同 id 重复（工具重试）按最后一次覆盖，不追加。 */
+/**
+ * 记一条待确认提议（`pending`）。同 id 重复（工具重试）按最后一次覆盖，不追加。
+ *
+ * ## 回填：一次「重新分析」只留一个条目
+ *
+ * 用户点结项卡的「重新分析」后，边车条目会被打回 `pending` + 空四组 + `refresh` 指针（见 `req-resolve.ts`
+ * 的 `reanalyzeCloseout`）。随后 AI 重跑、再调一次 `board_propose_closeout`——**那次调用有它自己的
+ * `toolUseId`**。若照旧按自己的 id 落一条新条目，边车里就会有两条 `reqcloseout`：处置时写到另一张卡上，
+ * 而原来那张永远停在「分析中」。
+ *
+ * 所以：有 `refresh` 指针时，把新种子**回填到指针指向的那条**（`seed` 换新、`status` 回 `pending`、
+ * 清 `error`、删掉指针）。边车始终只有一个条目，`chat-display` 重建出来也只有一块。
+ *
+ * **只回填仍处「分析中」的目标**（`pending` 且无 `error`）：若用户在等结果时已经点了「确认入库」/「取消」，
+ * 那条已是终态，覆盖它会让卡片凭空复活成待确认。此时新种子照常按自己的 id 落一条，不影响已完成的结项。
+ */
 export function registerReqProposal(s: StoredSession, toolUseId: string, seed: ReqProposalSeed): void {
-  ;(s.reqproposals ??= {})[toolUseId] = { status: 'pending', seed }
+  const props = (s.reqproposals ??= {}) as Record<string, ReqProposalEntry>
+  /*
+   * 只回填**同一种卡**、且带 `refresh` 指针的目标。
+   *
+   * 必须连 `seed.kind` 一起比：重算期间同会话里若又提议了别的卡（C 草稿 / D 决策 / F 推进），
+   * 那条带 `refresh` 的**结项**条目会错误地把它吸进来——种子被换、指针被吃，结项卡永久停在
+   * 「分析中」，且卡种错乱。`refresh` 只由「重新分析结项」写，本就只该指向 `reqcloseout`。
+   */
+  const ownerId = Object.keys(props).find(
+    (id) => props[id]?.refresh && props[id]?.seed.kind === seed.kind
+  )
+  if (ownerId) {
+    const owner = props[ownerId]
+    /* 「分析中」= 我们自己打回的那个形态；别把已处置的终态打回去。 */
+    if (owner && owner.status === 'pending' && !owner.error) {
+      props[ownerId] = { status: 'pending', seed }
+      return
+    }
+  }
+  props[toolUseId] = { status: 'pending', seed }
 }
 
 /** `board_create` 成功后 → C 卡（草稿转正）。卡号 / 标题 / 当前列取**当时**那一份。 */
@@ -68,6 +102,28 @@ export function seedForDecision(
     /* 结论 / stage 进种子：流式与重开共用这一份，见 `ReqProposalSeed` 的 `reqdecision` 说明。 */
     conclusion: decision.conclusion,
     stage: decision.stage
+  }
+}
+
+/**
+ * `board_propose_closeout` → G 卡（结项提议）。卡号 / 标题 / 当前列从卡取；四组候选由调用方传入。
+ *
+ * `column` 定格成提议时刻的列（恒为 `building`，因为结项只允许在实现中）。这是**重开对话重建卡片**
+ * 的唯一来源；确认写入时若卡已被拖离 building，就按 stale 拒（见 `req-resolve.ts` 的 `resolveCloseout`）。
+ */
+export function seedForCloseout(
+  cardId: string,
+  groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+): ReqProposalSeed | null {
+  const c = getCard(cardId)
+  if (!c) return null
+  return {
+    kind: 'reqcloseout',
+    cardId: c.id,
+    seq: c.seq,
+    title: c.title,
+    column: 'building',
+    groups
   }
 }
 

@@ -265,6 +265,53 @@ export const MESSAGES: Record<string, unknown[]> = {
           from: 'planned',
           to: 'building',
           basis: '对照表与 48 条口径都已确认，验收判据也已齐，可以进实现。'
+        },
+        /* G 结项提议卡：结项在会话里完成（不再有独立结项屏），四组候选可逐条改、确认后走 IPC 入库。
+           三态各一条，用 `groups` 是否为空 + 有无 `error` 区分（见 ReqCloseoutCard 注释）：
+             · 分析中 = 四组皆空、无 error
+             · 有候选 = 四组填好
+             · 降级手填 = 四组皆空、有 error（AI 没分析成功） */
+        /* 1. 分析中：四组皆空、无 error → 转圈 + 「正在分析这张卡的留痕…」 */
+        {
+          kind: 'reqcloseout',
+          id: 'reqcloseout_analyzing',
+          cardId: 'card_req_scope',
+          seq: 92,
+          title: '导入面板的失败原因分三列显示',
+          groups: { stable1: [], stable2: [], improve1: [], improve2: [] }
+        },
+        /* 2. 有候选：四组填好，可直接编辑 / 删除 / 添加。 */
+        {
+          kind: 'reqcloseout',
+          id: 'reqcloseout_ready',
+          cardId: 'card_req_scope',
+          seq: 92,
+          title: '导入面板的失败原因分三列显示',
+          groups: {
+            stable1: [
+              '导入失败原因统一按「无法 + 动词」句式显示，不再出现「……不了」',
+              '失败原因分三列：文件、行号、原因'
+            ],
+            stable2: [
+              '列宽用 minmax(0, 1fr) 让长原因自动换行，不撑破表格',
+              '口径对照表放在 shared，前后端同一份，不各写一套'
+            ],
+            improve1: ['先用对照表跑一遍历史 48 条失败样本，确认无回归再改主流程'],
+            improve2: [
+              '别在渲染层按错误码硬编码中文，两处各写一份迟早对不上',
+              '别用固定高度承载多行原因，中文换行后会被裁掉'
+            ]
+          }
+        },
+        /* 3. 降级手填：AI 没分析成功，四组全空 + 顶部橙字提示。 */
+        {
+          kind: 'reqcloseout',
+          id: 'reqcloseout_degraded',
+          cardId: 'card_req_scope',
+          seq: 92,
+          title: '导入面板的失败原因分三列显示',
+          groups: { stable1: [], stable2: [], improve1: [], improve2: [] },
+          error: 'degraded'
         }
       ],
       durationMs: 3100

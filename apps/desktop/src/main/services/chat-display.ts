@@ -555,6 +555,35 @@ function reqCardBlock(
       ...(entry.error ? { error: entry.error } : {})
     }
 
+  /*
+   * G 结项卡：四组候选**只能来自种子**（工具入参里也有 `groups`，但边车种子是唯一真源——流式与重开
+   * 两处读同一份，避免数据源漂移；同 `reqdecision` 的结论进种子）。
+   *
+   * status 映射（目标 DisplayBlock 的 `'pending'|'done'|'held'|'stale'`）：
+   *  · `pending` → `pending`（含写盘失败 `pending + error`：仍可再点，界面据 `error` 显示「未保存」）；
+   *  · `done` → `done`（已结项入库，与 F 卡 `done` 同档——前端 `resolveReq` 回执按 done 收终态）；
+   *  · `held` + 有 error → `stale`（stale 收尾写 `held + error`，界面显示「已过期」而非「已取消」）；
+   *  · `held` 无 error → `held`（用户点了取消）。
+   */
+  if (seed.kind === 'reqcloseout')
+    return {
+      kind: 'reqcloseout',
+      id: toolUseId,
+      cardId: seed.cardId,
+      seq: seed.seq,
+      title: seed.title,
+      status:
+        status === 'pending'
+          ? 'pending'
+          : status === 'done'
+            ? 'done'
+            : entry.error
+              ? 'stale'
+              : 'held',
+      groups: seed.groups,
+      ...(entry.error ? { error: entry.error } : {})
+    }
+
   // 不该到这里（种子一定会补齐 seq/title）；到了就退回普通工具卡，别造半张卡。
   void name
   return null
@@ -603,19 +632,64 @@ export function loadDisplay(sessionId: string): DisplayMessage[] {
 
 /** 会话 → 展示气泡（载入 / 按轮删除 / 回滚后回传渲染层）：消息 + 各展示边车。 */
 export function displayOf(s: StoredSession): DisplayMessage[] {
-  return toDisplayMessages(s.messages, {
-    proposals: s.proposals ?? {},
-    notices: s.notices ?? [],
-    asks: s.asks ?? {},
-    summaries: s.summaries ?? {},
-    plans: s.plans ?? {},
-    autotasks: s.autotasks ?? {},
-    todos: s.todos ?? [],
-    subagentLookup: (to) => getSubagentMeta(s.id, to),
-    background: s.background ?? {},
-    durations: s.durations ?? {},
-    indexBase: 0,
-    reports: s.reports ?? {},
-    reqproposals: s.reqproposals ?? {}
+  return floatPendingCloseouts(
+    toDisplayMessages(s.messages, {
+      proposals: s.proposals ?? {},
+      notices: s.notices ?? [],
+      asks: s.asks ?? {},
+      summaries: s.summaries ?? {},
+      plans: s.plans ?? {},
+      autotasks: s.autotasks ?? {},
+      todos: s.todos ?? [],
+      subagentLookup: (to) => getSubagentMeta(s.id, to),
+      background: s.background ?? {},
+      durations: s.durations ?? {},
+      indexBase: 0,
+      reports: s.reports ?? {},
+      reqproposals: s.reqproposals ?? {}
+    })
+  )
+}
+
+/**
+ * 把**待确认（`pending`）的结项卡**浮到气泡序列最末尾，其余块与顺序一概不动。
+ *
+ * ## 为什么需要这一步
+ *
+ * `reqcloseout` 块锚定在**最初那次** `board_propose_closeout` 的 `tool_use` 位置（`chat-display`
+ * 按 tool_use 位置生成块）。而「重新分析」是**同一张卡原地回填**：新结果写回原 `toolUseId`，重跑那一轮的
+ * `tool_use` 只是一张普通工具卡。于是重开 / 刷新重建后，这张**可操作的卡仍停在最早那个气泡里**，
+ * 被其后所有轮次的旁白、工具卡压在下面（而且 `splitProcess` 把 `reqcloseout` 当「固定块」，不会折叠、
+ * 也浮不上来）。用户期望的是「待确认的卡落在最底部，刷新后直接在上面操作」。
+ *
+ * ## 边界（只做这一件事）
+ *
+ * - **只搬 `pending` 的 `reqcloseout`**：`done` / `held` / `stale` 是历史记录，**留在原位不动**（已结项 / 已取消的回看语义不变）；
+ * - **其它卡片类型（reqcard / reqdraft / reqdecision / reqmove / reqadvance）与所有其它块一概不动**；
+ * - 卡被搬走后若某个助手气泡空了，就整条去掉（不留空壳）；末尾若是用户/通知气泡，则新起一条只含卡的气泡。
+ *
+ * 顺序稳定：多张待确认结项卡按它们原本出现的先后顺序排到末尾。
+ */
+function floatPendingCloseouts(out: DisplayMessage[]): DisplayMessage[] {
+  const floated: DisplayBlock[] = []
+  let changed = false
+  const stripped = out.map((m) => {
+    if (m.role !== 'assistant') return m
+    const keep: DisplayBlock[] = []
+    for (const b of m.blocks) {
+      if (b.kind === 'reqcloseout' && b.status === 'pending') floated.push(b)
+      else keep.push(b)
+    }
+    if (keep.length === m.blocks.length) return m
+    changed = true
+    return { ...m, blocks: keep }
   })
+  if (!changed) return out
+
+  /* 搬空了的助手气泡整条去掉（不留「只剩头像/耗时」的空壳）。 */
+  const cleaned = stripped.filter((m) => m.role !== 'assistant' || m.blocks.length > 0)
+  const last = cleaned[cleaned.length - 1]
+  if (last?.role === 'assistant')
+    return [...cleaned.slice(0, -1), { ...last, blocks: [...last.blocks, ...floated] }]
+  return [...cleaned, { role: 'assistant', blocks: floated }]
 }

@@ -1,5 +1,8 @@
 # 结项候选 · AI 生成方案（把 1.5 秒假定时器换成真模型）
 
+> **本文进 `archived/`（2026-12-05）**：已被 [结项改走会话内嵌卡 reqcloseout](../implemented/2026-12-05-closeout-inline-card.md) **完全取代**，仅作历史。
+> 旧方案「全屏结项屏 + 主进程自拼 streamChat」已整体作废并删除，正文一字未改。
+
 > 状态：**proposed（未落地）**。本文只出方案，不改任何 `main/` / `shared/` / `renderer/` 源码。
 > 取代检查：已在 `notes/proposed`、`notes/implemented`、`notes/rejected` 搜「结项 / closeout / 候选 / 蒸馏」，
 > **无讲解同一件事的旧 note**。最接近的是 [会话内任务平台后端方案](2026-12-04-session-task-platform-backend.md)，

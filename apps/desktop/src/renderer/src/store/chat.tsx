@@ -44,6 +44,7 @@ import type {
   /** 会话内需求卡的五个块类型（M1 起由 `shared/chat-protocol.ts` 提供，主进程也会产出）。 */
   ReqAdvanceBlock,
   ReqCardBlock,
+  ReqCloseoutBlock,
   ReqDecision,
   ReqDecisionBlock,
   ReqDraftBlock,
@@ -54,7 +55,7 @@ import type {
 /** 交互卡与交接的协议类型：与主进程共用 shared/chat-protocol.ts。 */
 export type { AskOption, AskQuestion, HandoffInfo, MemberReport }
 /** 会话内需求卡的块类型：转出供 `features/chat/RequirementCards.tsx` 使用。 */
-export type { ReqAdvanceBlock, ReqCardBlock, ReqDecisionBlock, ReqDraftBlock, ReqMoveBlock }
+export type { ReqAdvanceBlock, ReqCardBlock, ReqCloseoutBlock, ReqDecisionBlock, ReqDraftBlock, ReqMoveBlock }
 
 /**
  * 会话状态（渲染层）。
@@ -285,13 +286,16 @@ export type ChatBlock =
    *    该字段永远没有产出方，已删除）。
    *
    * 终态由 `StoredSession.reqproposals` 边车按 toolUseId 持久化，重建时合回来；
-   * 卡上按钮的本地态与主进程写入（`chat:resolve-req`）留到 M2。
+   * 卡上按钮的本地态与主进程写入（`chat:resolve-req`）早已接通（M2 已落地）：处置走
+   * `useChatActions().resolveReq` → `window.deva.chat.resolveReq` → `chat:resolve-req`，
+   * 成功用回执 `status` 就地收敛终态（`pending` 仅「重新分析」用，打回同一块原地重算）。
    */
   | ReqCardBlock
   | ReqDraftBlock
   | ReqDecisionBlock
   | ReqMoveBlock
   | ReqAdvanceBlock
+  | ReqCloseoutBlock
 
 /** 成员会话里正等用户处理的交互卡（提问 / 计划 / 选文件夹）：主对话末尾以胶囊 + 卡片呈现，当场处理。 */
 export type PendingCard = Extract<ChatBlock, { kind: 'ask' | 'plan' | 'mount' }>
@@ -455,11 +459,27 @@ function resolveProposalCard(
       b.kind === 'reqcard' ||
       b.kind === 'reqdraft' ||
       b.kind === 'reqdecision' ||
-      b.kind === 'reqadvance'
+      b.kind === 'reqadvance' ||
+      b.kind === 'reqcloseout'
     ) {
       if (b.id !== ev.toolUseId || b.status !== 'pending') return b
       if (b.kind === 'reqadvance')
         return ev.status === 'done' || ev.status === 'held' ? { ...b, status: ev.status } : b
+      /*
+       * G 结项卡：`done`/`held` 收终态；`pending` 是「重新分析」打回分析中的回执（主进程
+       * `reanalyze` 广播这条）——本端此时应把同一块的四组清空、回到分析中，不能当无事发生。
+       */
+      if (b.kind === 'reqcloseout') {
+        if (ev.status === 'done' || ev.status === 'held') return { ...b, status: ev.status }
+        if (ev.status === 'pending')
+          return {
+            ...b,
+            status: 'pending',
+            groups: { stable1: [], stable2: [], improve1: [], improve2: [] },
+            error: undefined
+          }
+        return b
+      }
       return ev.status === 'accepted' || ev.status === 'rejected' ? { ...b, status: ev.status } : b
     }
     return b
@@ -624,8 +644,15 @@ interface ChatContextValue {
    * 给具体提示、并**保持 pending 可重试**（`stale` / `locked` / `write-failed` 都是临时性的）。
    *
    * 终态同时会由主进程广播的 `card_resolved`（`card: 'req'`）推到别的窗口，本端不等它。
+   *
+   * `decision` 里的 `'closeout'`（G 结项卡）主进程那一单会并进 `shared` 的 `ReqDecision`；
+   * 在那之前这里先放宽（TODO: 主进程合入后删掉 `| 'closeout'`，改用 `ReqDecision`）。
    */
-  resolveReq: (toolUseId: string, decision: ReqDecision) => Promise<ResolveReqResult>
+  resolveReq: (
+    toolUseId: string,
+    decision: ReqDecision | 'closeout',
+    payload?: { groups?: Record<string, string[]> }
+  ) => Promise<ResolveReqResult>
   /** 当前会话的待办清单状态（输入框上方的进度胶囊 + 清单面板）。无进行中的清单时 active 为 null。 */
   todos: TodoState
   /** 手动取消当前会话的清单（不再进行）：胶囊收起，下一条消息告知模型。回合进行中主进程不受理。 */
@@ -827,7 +854,8 @@ function displayToMessages(dms: DisplayMessage[]): ChatMessage[] {
         b.kind === 'reqdraft' ||
         b.kind === 'reqdecision' ||
         b.kind === 'reqmove' ||
-        b.kind === 'reqadvance'
+        b.kind === 'reqadvance' ||
+        b.kind === 'reqcloseout'
       )
         return b
       const status: ToolStatus = b.status === 'error' ? 'error' : b.status === 'running' ? 'running' : 'ok'
@@ -2860,10 +2888,21 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
      * 收终态时用**回执里的 `status`**，不在渲染层映射字面量：主进程已经按卡种把
      * `accepted` / `rejected` / `done` / `held` 定好了，两端各写一份映射迟早对不上。
      */
-    const resolveReq = async (toolUseId: string, decision: ReqDecision): Promise<ResolveReqResult> => {
+    const resolveReq = async (
+      toolUseId: string,
+      decision: ReqDecision | 'closeout',
+      payload?: { groups?: Record<string, string[]> }
+    ): Promise<ResolveReqResult> => {
       const sid = sessionIdRef.current
       if (!sid) return { ok: false, error: 'no-session' }
-      const res = await window.deva.chat.resolveReq(sid, toolUseId, decision)
+      const res = await (
+        window.deva.chat.resolveReq as (
+          sid: string,
+          toolUseId: string,
+          decision: ReqDecision | 'closeout',
+          payload?: { groups?: Record<string, string[]> }
+        ) => Promise<ResolveReqResult>
+      )(sid, toolUseId, decision, payload)
       if (res.ok && res.status) {
         /*
          * 就地收敛：需求卡可能落在**任意一条**助手消息里（回合结束后仍可点），
@@ -2876,17 +2915,18 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
               b.kind !== 'reqcard' &&
               b.kind !== 'reqdraft' &&
               b.kind !== 'reqdecision' &&
-              b.kind !== 'reqadvance'
+              b.kind !== 'reqadvance' &&
+              b.kind !== 'reqcloseout'
             )
               return b
             if (b.id !== toolUseId) return b
             /*
-             * `status` 逐卡收窄：B/C/D 只认 accepted/rejected，F 只认 done/held。
+             * `status` 逐卡收窄：B/C/D 只认 accepted/rejected，F 只认 done/held，G(结项) 只认 done/held。
              * 主进程按卡种给的就是对应那两档，这里再挡一次是为了让 TS 满意，
              * 顺手也防「边车串了别的卡的终态」。
              */
             const st = res.status
-            if (b.kind === 'reqadvance') {
+            if (b.kind === 'reqadvance' || b.kind === 'reqcloseout') {
               if (st !== 'done' && st !== 'held') return b
               return { ...b, status: st }
             }

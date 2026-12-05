@@ -123,6 +123,8 @@ const CATALOG: Record<string, ToolTraits> = {
    * 能写的一方接得住——分类跟着**意图**走，不跟着副作用走。
    */
   board_propose_create: { category: 'edit', member: false },
+  /* 结项提议：不写盘、会话内出 G 卡，与 board_propose_create 同档（意图是写，只差人确认）。 */
+  board_propose_closeout: { category: 'edit', member: false },
   /*
    * 验收留痕 / 子卡状态：**AI 专属写入口**（界面只读）。归 edit 与其它写工具同档。
    *

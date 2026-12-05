@@ -1,10 +1,11 @@
 import type { BoardCard } from '../../shared/board-protocol'
-import type { CloseoutParseContext } from './board-closeout-parse'
 
 /**
- * 结项候选 · **输入白名单构造**（纯函数，无 IO）。
+ * 结项产物 · **卡的留痕裁剪**（纯函数，无 IO）。
  *
- * 把一张卡的留痕裁剪成一份有预算的纯文本，喂给 `board-closeout-ai.ts` 的模型调用。
+ * 把一张卡的留痕裁剪成一份有预算的纯文本，喂给**结项内容生成**与**记忆回流**两条路：
+ *  - 结项卡：AI 在会话里调 `board_propose_closeout` 时，先 `board_get` 读全卡、据此拟四组候选；
+ *  - 记忆回流：`board-closeout-memory.ts` 的 `buildTrail` 用它把留痕塞进「写记忆」的提示词。
  * 单独成一个文件，是因为它是**输入白名单**：将来加 / 减喂给模型的字段只改这里；
  * 同时它是判据的断言目标（`.deva/qa/probe-board-split.cjs` 的 closeoutInput 段）。
  *
@@ -202,26 +203,4 @@ export function buildCloseoutInput(card: BoardCard, locale: string, window?: num
   }
 
   return lines.join('\n').trim()
-}
-
-/**
- * 构造解析时用的「真实出处集合」，**严格对齐 `buildCloseoutInput` 喂进去的材料**。
- *
- * 为什么必须从同一份卡导出而不是各处各取：解析层要用这些集合挡「编造的 `ref`」（方案 §3.3.4）。
- * 若集合比喂进去的宽（比如把被预算裁掉的评论作者也算进作者集合），模型从输入里根本看不到那条，
- * 却能编出一个「合法」的 `ref` 蒙混过关。所以这里的过滤条件与 `buildCloseoutInput` 里逐条喂料的
- * 条件一一对应（`kind !== 'event'` 的评论、有值的 scope、sha 前 7 位）。
- *
- * 注意：`decisionScopes` 会含空串以外的**全部** scope（决策是「全给」的，不裁剪）；
- * `commitShas` 是**全部**提交的 sha 前 7 位（提交也是「全给」的，不裁剪）；
- * `commentAuthors` 只含会进输入的评论作者（卡评论 `authorName` ∪ 提交评论 `author`），
- * 且**排除 `kind === 'event'` 的系统代笔**——它们整条不进输入。
- */
-export function closeoutParseContext(card: BoardCard): CloseoutParseContext {
-  const decisionScopes = (card.decisions ?? []).map((d) => d.scope).filter((s): s is string => !!s && !!s.trim())
-  const commitShas = (card.commits ?? []).map((c) => c.sha.slice(0, 7))
-  const authors = new Set<string>()
-  for (const c of card.comments ?? []) if (c.kind !== 'event' && c.authorName) authors.add(c.authorName)
-  for (const commit of card.commits ?? []) for (const cc of commit.comments ?? []) if (cc.author) authors.add(cc.author)
-  return { decisionScopes, commitShas, commentAuthors: [...authors] }
 }

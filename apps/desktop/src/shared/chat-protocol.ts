@@ -730,6 +730,36 @@ export type DisplayBlock =
       /** 写盘失败原因：界面据此显示「未保存」。 */
       error?: string
     }
+  /**
+   * G 结项提议卡：把结项从「独立结项屏」改为「会话内嵌卡」。AI 从这张卡的留痕里拟出四组候选，
+   * 用户逐条改/删/加后确认入库。
+   *
+   * 四组与结项屏 `GROUPS` 同字段、同顺序：`stable1`（这次定下来的事实）/ `stable2`（值得沉淀的做法）/
+   * `improve1`（下次该照做的有效经验）/ `improve2`（下次该避免的弯路）。
+   *
+   * 产出方：AI 调 `board_propose_closeout` 工具（不写盘），返回 `reqcloseout` 提议种子，agent-loop 记进
+   * `StoredSession.reqproposals` 边车、流式铸这张卡。用户点「确认入库」走 `chat:resolve-req`（decision
+   * `closeout`，带用户编辑后的 `payload.groups`）→ `closeoutCard` 落盘；「取消」走 `cancel`，板上零变化。
+   */
+  | {
+      kind: 'reqcloseout'
+      id: string
+      cardId: string
+      /** 卡号（卡面 `#N`）。 */
+      seq: number
+      title: string
+      /**
+       * 终态（缺省 = 待确认 = 分析后候选态）。stale = 分析没结果 / 已过期。
+       *
+       * **「分析中」没有独立取值**：它是 `pending` + 四组全空（`ReqCloseoutCard` 据此转圈）。
+       * 「重新分析」正是把同一块打回这个形态、等新结果原地回填（见 `ReqProposalEntry.refresh`）。
+       */
+      status?: 'pending' | 'done' | 'held' | 'stale'
+      /** 四组候选，键与结项屏 `GroupField` 逐字一致；每格若干条纯文本。 */
+      groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+      /** 降级手填原因：有值 = AI 没分析成功、四组空、顶部亮橙字提示（`stale` 亦用它占位）。 */
+      error?: string
+    }
 
 /**
  * 五张需求卡的具名别名。联合类型的分支本身没法直接 import，渲染层（`store/chat.tsx` 的
@@ -740,6 +770,7 @@ export type ReqDraftBlock = Extract<DisplayBlock, { kind: 'reqdraft' }>
 export type ReqDecisionBlock = Extract<DisplayBlock, { kind: 'reqdecision' }>
 export type ReqMoveBlock = Extract<DisplayBlock, { kind: 'reqmove' }>
 export type ReqAdvanceBlock = Extract<DisplayBlock, { kind: 'reqadvance' }>
+export type ReqCloseoutBlock = Extract<DisplayBlock, { kind: 'reqcloseout' }>
 
 /**
  * 需求卡提议的**重建种子**：`tool_use` 入参里推不出来、必须当时存一份的那几项。
@@ -808,6 +839,26 @@ export type ReqProposalSeed =
        */
       dup?: { seq: number; title: string; draft: boolean; closed: boolean }
     }
+  /**
+   * G 结项提议（`board_propose_closeout`）：不写盘，只登记提议；用户确认后由 `chat:resolve-req` 调
+   * `closeoutCard` 落盘。
+   *
+   *  - `column`：**提议时刻的列**（恒为 `building`，因为结项只允许在实现中），供确认时 stale 比对——
+   *    卡在此期间被人拖离 `building` 就不能再结项；
+   *  - `groups`：提议快照（AI 拟的四组）。确认时**优先用 `payload.groups`（用户编辑后的终稿）**，
+   *    取不到才回落这份快照。种子里的 `groups` 是重开对话重建卡片的唯一来源（工具入参里也有，但
+   *    种子是唯一真源，避免流式与重开两处数据源漂移——同 `reqdecision` 的结论进种子）。
+   */
+  | {
+      kind: 'reqcloseout'
+      cardId: string
+      seq: number
+      title: string
+      /** 提议时刻的列（结项只允许在 `building`，供 stale 比对）。 */
+      column: 'building'
+      /** 四组候选快照（AI 拟）。确认时优先用用户编辑后的 payload.groups。 */
+      groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+    }
 
 /**
  * 提议边车的一条记录（`StoredSession.reqproposals[<toolUseId>]`）。
@@ -821,6 +872,22 @@ export interface ReqProposalEntry {
   seed: ReqProposalSeed
   /** 写盘失败等原因：界面据此显示「未保存」而非「已成功」（M2 起会用）。 */
   error?: string
+  /**
+   * 重算中的指针（只有 G 结项卡用）：`toolUseId` → **让这张卡重算的那次调用**的 id。
+   *
+   * ## 它解决什么
+   *
+   * 「重新分析」是**同一张卡原地换内容**，不新增第二张卡。但 AI 重跑是另一个回合、另一次
+   * `board_propose_closeout` 调用（有自己的 `tool_use` id）。若不记这个指针，新结果只会按新 id
+   * 落进边车、处置时又写到**另一张卡**上，旧卡就永远停在「分析中」——这就是要避免的形态。
+   *
+   * 有了它，`registerReqProposal` 会把新调用的种子**回填到原条目**（`seed` 换新、`status` 回
+   * `pending`、清空 `error`、删掉本指针），于是边车只有一个条目、`chat-display` 重建出来也只有
+   * 一块——历史重放不会残留「旧块 + 新块」两份内容。
+   *
+   * 指针**不随 tool_use 剪枝**：两次调用的 tool_use 都在历史里，指向的那个 id 一定活得比指针久。
+   */
+  refresh?: string
 }
 
 /**
@@ -832,6 +899,7 @@ export interface ReqProposalEntry {
  * | C `reqdraft` | `confirm` | `cancel` |
  * | D `reqdecision` | `accept` | `reject` |
  * | F `reqadvance` | `advance` | `hold` |
+ * | G `reqcloseout` | `closeout` | `cancel` |
  *
  * 刻意不统一成 accept/reject：`create` / `confirm` / `advance` 三者在回执、幂等、终态名上
  * 各不相同，统一命名会让处置逻辑里到处是「这是哪种卡」的判断。
@@ -845,6 +913,15 @@ export type ReqDecision =
   | 'reject'
   | 'advance'
   | 'hold'
+  | 'closeout'
+  /**
+   * G 结项卡专有：**同一张卡原地重算四组候选**。
+   *
+   * 不是终态、**不写板**、也不新增第二张卡：主进程把发起时那张提议卡的边车重置成 `pending` +
+   * 空四组（渲染成「分析中」），再往本会话投一条 wake 通知让 AI 重跑（`board_get` →
+   * `board_propose_closeout`），新结果**回填到同一张卡**（见 `ReqProposalEntry.refresh`）。
+   */
+  | 'reanalyze'
 
 /**
  * `chat:resolve-req` 的回执。
@@ -865,6 +942,16 @@ export interface ResolveReqResult {
   error?: string
   /** 给人看的一句话原因（stale / write-failed 用）。 */
   message?: string
+}
+
+/**
+ * `chat:resolve-req` 的额外载荷（**仅 `reqcloseout` 用**，其它四种卡不传）。
+ *
+ * 结项卡允许用户在卡上逐条改/删/加四组候选，确认时要把**用户编辑后的终稿**送进来落盘——
+ * 种子里的 `groups` 只是 AI 提议时的快照，不是用户认可的终稿。
+ */
+export interface ChatResolveReqPayload {
+  groups?: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
 }
 
 export type DisplayMessage =
@@ -1167,7 +1254,11 @@ export type ChatStreamEvent =
        *
        * 其余沿用：`accepted` = B 已建卡 / C 已转正 / D 已入库；`rejected` = 用户选了「不」。
        */
-      status: 'accepted' | 'rejected' | 'created' | 'dismissed' | 'held' | 'done'
+      /**
+       * `pending`：需求卡**回到待确认**（目前只有 G 结项卡的「重新分析」用）——同一张卡原地重算，
+       * 四组清空、回到「分析中」。它不是终态：别的窗口收到这条应把同一块的四组清空，而不是收掉卡片。
+       */
+      status: 'accepted' | 'rejected' | 'created' | 'dismissed' | 'held' | 'done' | 'pending'
       taskId?: string
     }
   /**

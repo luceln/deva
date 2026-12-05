@@ -109,3 +109,161 @@
   color: var(--fg-subtle);
   flex: none;
 }
+
+/* ═══════════════ G. 结项提议卡（内嵌原型）═══════════════
+ *
+ * 复用 `.autotaskcard*` 骨架 + `.cf-textarea` / `.btn` 体系；这里只补「四组候选区」这套专属结构。
+ * 命名 `.reqcard__co*`（co = closeout），与整屏那套 `.bd__co-*` 区分——后者在 `redesign/`，
+ * 本目录不能反向 import，所以结构照抄、类名另起，样式落在本文件。
+ */
+
+/* 卡片正文区：四组竖向排开，四周留白与 `.autotaskcard__form` 一致。 */
+.reqcard__co-body {
+  padding: 10px 12px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 降级提示：一行橙字（`.cf-setrow__note--warn` 给色与字号，这里补行内对齐 + 图标）。 */
+.reqcard__co-degraded {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.5;
+}
+.reqcard__co-degraded > svg {
+  flex: none;
+}
+
+/* 单个分区。 */
+.reqcard__co-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reqcard__co-grouphd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 分区小标题：比正文略重、字号与卡头 kind 一致，不抢卡标题。 */
+.reqcard__co-legend {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+/* 分区引导语（一句灰字，说明这一组该写什么）。 */
+.reqcard__co-guide {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+
+/* 条目列表。 */
+.reqcard__co-cands {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* 单条：文本域 + 右侧删除按钮。删除按钮压在行首右侧、随第一行对齐。 */
+.reqcard__co-cand {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+/* 编辑框：`.cf-textarea` 给了边框与焦点光圈，这里压矮一点（候选一般一两行），去掉大 min-height。 */
+.reqcard__co-edit {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  height: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.reqcard__co-del {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 34px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-subtle);
+  cursor: pointer;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+.reqcard__co-del:hover {
+  color: var(--danger, #d9534f);
+  background: color-mix(in srgb, var(--danger, #d9534f) 10%, transparent);
+}
+
+/* 空组提示（AI 没找到这一组材料时）。 */
+.reqcard__co-empty {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+
+/* 「添加一条」：靠左、透明底按钮（复用 btn--ghost），与条目列表左对齐。 */
+.reqcard__co-add {
+  align-self: flex-start;
+}
+
+/* 底栏：「重新分析」靠左，取消 / 确认入库靠右。`.autotaskcard__cfoot` 是 justify-content:flex-end，
+   这里用中间弹性空隙把「重新分析」顶到最左。 */
+.reqcard__co-foot {
+  align-items: center;
+  padding-top: 4px;
+}
+.reqcard__co-reanalyze {
+  margin-right: auto;
+}
+
+/* ── 分析中态 ── 转圈 + 标题 + 三步行进（照结项屏 .bd__co-analyze 的结构缩进卡里）。 */
+.reqcard__co-analyze {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 22px 12px 20px;
+  text-align: center;
+}
+.reqcard__co-analyze > svg {
+  color: var(--accent);
+}
+.reqcard__co-analyzetitle {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.reqcard__co-steps {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  gap: 14px;
+}
+.reqcard__co-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+}
+.reqcard__co-stepdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-subtle);
+  opacity: 0.5;
+}
