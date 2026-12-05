@@ -154,6 +154,23 @@ export const MESSAGES: Record<string, unknown[]> = {
           status: 'ok',
           summary: '读了 1432 行'
         },
+        /* 定时任务确认名片（`create_task` 的提议）。形状按 `shared/chat-protocol.ts:557`
+           + `shared/drafts.ts:18` 的 `AutotaskDraft`：`schedule` 是**扁平**的恒有
+           at/cron/tz 三串（不适用者空串），不是 `TaskSchedule` 那种带 kind 的联合体 ——
+           名片里的 `ScheduleEditor` 由这三串回填。
+           `status: 'pending'` 才是可编辑的待决态；'created'/'dismissed' 是只读终态。
+           `id` 用 toolUseId 的形态，store 的 `patchCardBlocks` 按它对上名片。
+           放 `pinned` 块（`blocks.tsx:1985`），不会被折进「工作过程」。 */
+        {
+          kind: 'autotaskcard',
+          id: 'toolu_preview_task_1',
+          draft: {
+            title: '每天扫一遍失败文案超 40 字的条目',
+            prompt: '扫 i18n 里的失败原因文案，列出超过 40 字或用「……不了」句式的条目，按「无法 + 动词」给出改法。',
+            schedule: { kind: 'recurring', at: '', cron: '0 9 * * *', tz: 'Asia/Shanghai' }
+          },
+          status: 'pending'
+        },
         {
           kind: 'text',
           text: '48 条里最长 38 字、中位 24 字。有 4 条「……不了」、2 条破折号当连接词、4 条无条件的「请稍后重试」，这些是成片出现的。'
@@ -183,6 +200,74 @@ export const MESSAGES: Record<string, unknown[]> = {
         { kind: 'notice', code: 'refused' }
       ],
       durationMs: 6200
+    },
+    /* ─────────────── 会话内「需求卡」五种内联形态 ───────────────
+     *
+     * 用户要求「在同一个会话里一次性看全全部 UI 形态，不要逐个弹窗」。
+     * 五种卡全部照定时任务确认名片（`features/chat/TaskConfirmCard.tsx`）的骨架：
+     * 内联在消息流、卡头可编辑、点确认才生效。类型定义在 `shared/chat-protocol.ts` 的
+     * `DisplayBlock`（M1 起与主进程共用同一份；此前只在渲染层原型里），
+     * 渲染在 `features/chat/RequirementCards.tsx`。这份 mock 保留作纯前端预览。
+     *
+     * **放在单独一条 assistant 消息里**（不是追加到上一条）：这条消息的 blocks 全是 pinned 卡
+     * （`blocks.tsx` 的 `isPinned` 认这五种），所以不会被 `splitProcess` 收进「工作过程」折叠条，
+     * 五张卡自上而下排开一眼看全。上一条消息末尾的 `notice` 也留原样，不混进来。
+     */
+    {
+      role: 'assistant',
+      blocks: [
+        { kind: 'text', text: '顺手把这几件事整理成卡，你逐张过一下：' },
+        /* B. 建卡确认卡：AI 提议建一张新需求卡，可改标题/类型/描述，确认才建。 */
+        {
+          kind: 'reqcard',
+          id: 'reqcard_preview_1',
+          title: '失败原因里「请稍后重试」这类无条件提示要能指路',
+          desc: '原来只打算改导入面板，后来又定了设置页一起改。先把导入面板这一处落定，设置页下一轮再说。',
+          cardKind: 'req',
+          sessionTitle: '把导入失败文案统一口径'
+        },
+        /* C. 草稿转正确认卡（内联版，替代 `DraftConfirmDialog` 弹窗）：用 #26 那张草稿卡的数据。 */
+        {
+          kind: 'reqdraft',
+          id: 'reqdraft_preview_1',
+          seq: 26,
+          title: 'AI 提案：会话内确认后把草稿转正',
+          columnLabel: '待澄清',
+          sessionTitle: '把导入失败文案统一口径'
+        },
+        /* D. 决策候选确认卡：AI 提议把一条决策入库到 #7，并建议落在「语义澄清」阶段。 */
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_1',
+          conclusion: '失败原因统一用「无法 + 动词」句式，不用「……不了」',
+          stage: 'semantic',
+          seq: 7,
+          cardTitle: '失败文案统一改写为规范用语'
+        },
+        /* E. 状态回刷通知卡：AI 已把 #7 从「方案确认」挪到「实现中」，事后告知 + 跳转。 */
+        {
+          kind: 'reqmove',
+          id: 'reqmove_preview_1',
+          cardId: 'card_req_7',
+          seq: 7,
+          title: '失败文案统一改写为规范用语',
+          from: 'planned',
+          to: 'building'
+        },
+        /* F. 列推进确认卡：AI 要把 #92 从「方案确认」推进到「实现中」——这是跨质量门
+           （目标列 building），所以要人确认。依据给一句 AI 的推进理由。 */
+        {
+          kind: 'reqadvance',
+          id: 'reqadvance_preview_1',
+          cardId: 'card_req_scope',
+          seq: 92,
+          title: '导入面板的失败原因分三列显示',
+          from: 'planned',
+          to: 'building',
+          basis: '对照表与 48 条口径都已确认，验收判据也已齐，可以进实现。'
+        }
+      ],
+      durationMs: 3100
     }
   ],
   sess_preview_2: [
@@ -287,6 +372,41 @@ export const TASKS = [
     nextRunAt: T0 + 86400000 * 3,
     consecutiveErrors: 0,
     runs: []
+  },
+  /*
+   * 绑定在 `sess_preview_1` 上的任务（会话头部「定时任务胶囊」`TaskBar` 的演示数据）。
+   *
+   * **为什么 `sessionId` 要是一个不在 `SESSIONS` 里的新 id**：`ownerSessionId` 与 `sessionId`
+   * 是两件事 —— 后者是「任务在哪个对话里跑」，前者是「从哪个主对话的标题栏进入」。
+   * `ChatFirstShell.tsx:348` 的 `taskOf` 判据是 `boundTasks.find(x => x.sessionId === 当前会话)`，
+   * 若直接给上面那两条挂 `ownerSessionId: 'sess_preview_1'`，它们的 `sessionId` 是
+   * `sess_preview_3` → 打开 sess_preview_3 会被当成「任务对话」（标题栏换形态、从列表里隐身）。
+   * 独立的任务对话不进 `SESSIONS`，`Rail` 的列表也不会列出它，正好符合真机行为。
+   * `ownerSessionId` 的字段说明见 `preload/index.ts:472`。 */
+  {
+    id: 'task_preview_owner_1',
+    title: '每天扫一遍失败文案超 40 字的条目',
+    prompt: '扫 i18n 里的失败原因文案，列出超过 40 字或用「……不了」句式的条目，按「无法 + 动词」给出改法。',
+    schedule: { kind: 'recurring', cron: '0 9 * * *', tz: 'Asia/Shanghai' },
+    auth: { personaId: 'general', modelRef: 'preview:deepseek-v4' },
+    sessionId: 'sess_preview_task_1',
+    /* 运行方式「在会话中运行」：从 sess_preview_1 的头部闹钟进入（见 `services/tasks-types.ts`）。 */
+    ownerSessionId: 'sess_preview_1',
+    originSessionId: 'sess_preview_1',
+    status: 'active',
+    createdAt: T0 - 86400000 * 3,
+    updatedAt: T0 - 3600000 * 6,
+    lastRunAt: T0 - 86400000 * 1,
+    nextRunAt: T0 + 3600000 * 3,
+    consecutiveErrors: 0,
+    runs: [
+      {
+        firedAt: T0 - 86400000 * 1,
+        finishedAt: T0 - 86400000 * 1 + 41000,
+        status: 'ok',
+        summary: '列出 12 条超 40 字，已给出改法'
+      }
+    ]
   }
 ]
 

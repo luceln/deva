@@ -168,6 +168,11 @@ export const BOARD_REQ_CARDS = [
     column: 'planned' as const,
     draft: false,
     dragged: false,
+    /* mock 演示：这张卡由 `sess_preview_1`（『把导入失败文案统一口径』）认领，两者正是同一件事。
+       没有 `claims` 的卡不会让会话头部的「看板认领胶囊」出现（`BoardClaimBar.tsx:174`：
+       `mine.length === 0` 就 return null），所以预览里必须有一条认领关系才看得见那条胶囊。
+       字段形状见 `shared/board-protocol.ts:289` 的 `BoardClaim`。 */
+    claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: NOW - H * 2 }],
     createdAt: T0 - D * 5,
     updatedAt: T0 - H * 2,
     comments: [
@@ -749,6 +754,37 @@ export const BOARD_REQ_CARDS = [
     enteredColumnAt: NOW - D * 16
   },
   {
+    /* **会话内「AI 建草稿 → 点胶囊确认转正」的演示卡**。
+       `draft: true` + `sessionId` 指向预览会话 `sess_preview_1`：
+       它不是「认领」（claims 为空），而是「这个会话里 AI 建出来的草稿」——
+       `BoardClaimBar` 靠 `draft && sessionId === 当前会话` 把它纳入胶囊，
+       点开弹确认窗，确认后转正式卡并入 claims（用户原话「确认后关联」）。
+       **人工在看板建的草稿不走这条**：那条没有 `sessionId`，胶囊不认，路径不动。 */
+    id: 'card_req_26',
+    seq: 26,
+    title: 'AI 提案：会话内确认后把草稿转正',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: true,
+    dragged: false,
+    sessionId: 'sess_preview_1',
+    sessionTitle: '把导入失败文案统一口径',
+    createdAt: T0 - H * 1,
+    updatedAt: T0 - H * 1,
+    comments: [],
+    creator: BOARD_DEVA,
+    priority: 'P1' as const,
+    tags: ['看板', '会话'],
+    description: [
+      '这条是 AI 在本会话里用 board_create 建出的草稿卡（还没经人确认）。',
+      '',
+      '- 未确认时是一张草稿，占着第 1 列但不进流程',
+      '- 会话头部的认领胶囊里能点到它 → 弹出确认窗',
+      '- 点「确认」即转为正式卡，并把它关联到本会话'
+    ].join('\n'),
+    enteredColumnAt: NOW - H * 1
+  },
+  {
     id: 'card_req_17',
     seq: 17,
     title: '备份页的竖排卡片改成设置行结构',
@@ -774,6 +810,14 @@ export const BOARD_REQ_CARDS = [
     column: 'building' as const,
     draft: false,
     dragged: false,
+    /* 第二张由 `sess_preview_1` 认领的卡 —— 专供「认领胶囊的红点（卡住）态」这一界面状态。
+       它与 #7 同属「导入失败文案」这条线，认领关系本身说得通（不是为演示硬造的）。
+       没有它，`BoardClaimBar` 的四态里只有「待处理（橙）」看得见：
+       判红要 `queueState()` 里有一条**已过 `dueAt + STUCK_GRACE_MS`** 的队列项，
+       而队列项按 `(sessionId, cardId)` 取，同一张卡只能占一项（`mineQueue` 用 Map set），
+       所以必须挂在**与 #7 不同的第二张卡**上，否则会把 #7 自己也弄红。
+       字段形状见 `shared/board-protocol.ts:289` 的 `BoardClaim`。 */
+    claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: NOW - H * 3 }],
     createdAt: T0 - D * 4,
     updatedAt: T0 - H * 3,
     comments: [],
@@ -1430,5 +1474,5 @@ export const BOARD_ALL_CARDS = [...BOARD_CARDS, ...BOARD_ARCHIVE_DEMO_CARDS]
  * 不编造协议里没有的字段：只保留 `BoardFile` 里真实存在的 `lastSeq`。
  */
 export const BOARD_META = {
-  lastSeq: 94
+  lastSeq: 94 /* 演示草稿卡 card_req_26 手动给 seq 26，不占自增号 */
 }

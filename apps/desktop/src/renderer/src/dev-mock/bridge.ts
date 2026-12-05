@@ -61,12 +61,18 @@ import { COMMIT_MANY } from './board-commits-many'
  * 卡片之间无外键约束，单独存增量反而要处理「删了一半」的中间态；整存整取最省心。
  * key 带版本号 `v1`：将来 mock 数据结构大改时，把版本号 +1 即可让旧数据自然失效、
  * 回落种子（不必写迁移）——这也正是「清理测试数据」后旧 key 需要失效的机制。
- * 现状 v5（2026-12-02）：`card_req_9` 补了结项屏 AI 候选演示素材（决策/提交/验收/里程碑/评论），
- * 从 v4 ↑ v5，让旧 v4 快照自动失效、回落到含这些留痕的新种子。
+ * 现状 v8（队列 red 态演示）：`card_req_scope`（#92）加 `claims: sess_preview_1`，
+ * 并在 `queueState()` 里为它放一条 `dueAt` 已过期的队列项 —— 让认领胶囊的「卡住」红点态
+ * 在 5173 上看得见（此前只有「待处理」橙点一态可验）。
+ * 从 v7 ↑ v8，让旧 v7 快照自动失效、回落到含这条新认领关系的新种子。
+ *
+ * v7（会话内草稿卡确认）：新增 `card_req_26`——`draft:true` 且 `sessionId` 指向
+ * `sess_preview_1` 的演示草稿卡，用来验「胶囊出现 → 点开确认窗 → 转正 + 入 claims」。
+ * 从 v6 ↑ v7，让旧 v6 快照自动失效、回落到含这张草稿卡的新种子。旧 v6 还含 `card_req_7` 的认领。
  */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v5'
+const BOARD_STORAGE_KEY = 'deva:board-mock:v8'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。 */
-const BOARD_STORAGE_VERSION = 5
+const BOARD_STORAGE_VERSION = 8
 
 /** 看板持久化快照的形状。`cards` 是原样存的 boardCards（Record 数组）。 */
 interface BoardPersistSnapshot {
@@ -143,6 +149,18 @@ const delay = <T,>(v: T, ms = 40): Promise<T> =>
 /** 会话清单：剥掉成员会话（真实主进程的 sessions 不含成员会话，见 SessionMeta.parentId 注释）。 */
 const sessionList = () =>
   SESSIONS.filter((s) => !s.archived).map((s) => ({ ...s }))
+
+/**
+ * 「卡住」红点那条队列项的 `dueAt`：**模块级常量，装载时定一次，之后不再变**。
+ *
+ * 为什么不用 `Date.now() - 60000` 现算：`BoardClaimBar` 每 5 秒轮询 `queueState()` 一次，
+ * 现算等于让「本该开始的时刻」跟着当前时间往后跑 —— 胶囊上那个「已等 N 分钟」会一路涨上去
+ * （实测 6 秒内从 1 分钟跳到 2 分钟）。真机里 `dueAt` 是入队的合并窗口到期时刻，固定不动。
+ * 取 30 秒：远超 `BoardClaimBar` 的 `STUCK_GRACE_MS`（5 秒）→ 稳定判红；
+ * 而胶囊上那个数走 `Math.ceil((now - dueAt)/60000)`，30 秒 → 显示「已等 1 分钟」，
+ * 是最像真机「刚卡住」的说法（90 秒会被 ceil 成 2 分钟，显得夸张）。
+ */
+const STUCK_SEED_AT = Date.now() - 30_000
 
 /** 假桥。命名空间与方法的形状照 `preload/index.ts:678` 的 `api`，返回类型照各自真实声明。 */
 function createMockApi(): Record<string, unknown> {
@@ -422,6 +440,24 @@ function createMockApi(): Record<string, unknown> {
         ]),
       send: () => Promise.resolve({ turnId: null }),
       abort: () => Promise.resolve({ ok: true }),
+      /*
+       * 定时任务名片的两颗按钮（create / dismiss）。**必须显式实现，不能靠 Proxy 兜底**：
+       * 兜底返回 `Promise.resolve(null)`，而 `store/chat.tsx:2738` 紧接着读 `res.ok` ——
+       * 点「确认」/「忽略」会直接抛 `Cannot read properties of null`。
+       * 真形状见 `shared/chat-protocol.ts:497` 的 `ResolveAutotaskResult`。
+       *
+       * 预览态不真建任务（没有主进程、不落盘），但**要回一个成功终态**，否则名片会一直停在
+       * pending：`create` 回 `{ok:true, status:'created', taskId}`，store 随即把该块打成 created。
+       * 这里让 `taskId` 指向种子里的绑定任务，终态卡上的「打开该任务会话」也点得动。
+       */
+      resolveAutotask: (_sessionId: string, _toolUseId: string, action: 'create' | 'dismiss') =>
+        action === 'dismiss'
+          ? Promise.resolve({ ok: true as const, status: 'dismissed' as const })
+          : Promise.resolve({
+              ok: true as const,
+              status: 'created' as const,
+              taskId: 'task_preview_owner_1'
+            }),
       setModel: () => Promise.resolve({ ok: true }),
       setEffort: () => Promise.resolve({ ok: true }),
       createSession: () => Promise.resolve({ id: 'sess_preview_new', error: null }),
@@ -440,12 +476,47 @@ function createMockApi(): Record<string, unknown> {
     tasks: {
       list: () => delay(TASKS.map((t) => ({ ...t }))),
       get: (id: string) => Promise.resolve(TASKS.find((t) => t.id === id) ?? null),
-      create: () => Promise.resolve({ ok: false, error: 'preview' }),
+      create: () => Promise.resolve({ ok: false, error: 'invalid-input' }),
       update: () => Promise.resolve(null),
       remove: () => Promise.resolve({ ok: true }),
       setStatus: () => Promise.resolve(null),
       runNow: () => Promise.resolve({ ok: false, reason: 'preview' }),
-      preview: () => Promise.resolve({ ok: false, error: 'preview' }),
+      /*
+       * 日程预览：`TaskConfirmCard` 靠它填「时间」那一行与「下次触发」，并在 `ok:false` 时
+       * 把名片打成「日程无效」红字 + 自动展开编辑态（`TaskConfirmCard.tsx:249` / `:253`）。
+       * 原实现返回 `{ok:false, error:'preview'}` —— 那个 error 码**根本不在**协议联合类型里
+       * （只有 invalid-input / invalid-tz / invalid-cron / invalid-once），于是预览里的名片
+       * 一出现就是「坏的名片」。这里按真 `previewSchedule()`（`main/services/tasks.ts:461`）
+       * 的形状返回：合法日程一律 `ok:true` + 人读摘要 + 下次触发时刻。
+       *
+       * **摘要只做 mock 数据里那几个 cron 的最小实现**，不是完整 cron 解析：
+       * 真实现是 `main/services/schedule.ts` 的 `describeSchedule` / `nextRun`，
+       * 但那是主进程模块（import 会把 Node 侧依赖拽进浏览器）。预览只求形态对。
+       */
+      preview: (schedule: { kind?: string; at?: string; cron?: string }) => {
+        const now = new Date()
+        if (schedule?.kind === 'once') {
+          const at = String(schedule.at ?? '')
+          if (!at) return Promise.resolve({ ok: false as const, error: 'invalid-once' as const })
+          return Promise.resolve({
+            ok: true as const,
+            description: `${at.replace('T', ' ')} 一次`,
+            nextRunAt: new Date(at).getTime() || null
+          })
+        }
+        /* recurring：只认 mock 里用的「每天 H:MM」这一种写法（`0 9 * * *`）。 */
+        const m = /^(\d+)\s+(\d+)\s+\*\s+\*\s+\*$/.exec(String(schedule?.cron ?? '').trim())
+        if (!m) return Promise.resolve({ ok: false as const, error: 'invalid-cron' as const })
+        const [h, min] = [Number(m[2]), Number(m[1])]
+        const next = new Date(now)
+        next.setHours(h, min, 0, 0)
+        if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1)
+        return Promise.resolve({
+          ok: true as const,
+          description: `每天 ${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`,
+          nextRunAt: next.getTime()
+        })
+      },
       onChanged: noopSub,
       onNavigate: noopSub
     },
@@ -591,7 +662,11 @@ function createMockApi(): Record<string, unknown> {
              新建卡落在 `clarify`，所以此刻就是进列时刻。**只在换列时写，别的写入不碰它**。 */
           enteredColumnAt: now,
           comments: [],
-          creator: input?.creator ?? { id: 'user', name: '本机用户' }
+          creator: input?.creator ?? { id: 'user', name: '本机用户' },
+          /* 来源会话（谁建的这张卡）。AI 用 board_create 建卡时会带上，
+             界面上靠 `draft && sessionId === 当前会话` 判「本会话建的草稿」。缺省不写。 */
+          ...(typeof input?.sessionId === 'string' && input.sessionId ? { sessionId: input.sessionId } : {}),
+          ...(typeof input?.sessionTitle === 'string' && input.sessionTitle ? { sessionTitle: input.sessionTitle } : {})
         }
         boardCards = [...boardCards, card]
         return Promise.resolve(okCard(card))
@@ -776,20 +851,47 @@ function createMockApi(): Record<string, unknown> {
         boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
         return Promise.resolve(okCard(next as never))
       },
+      /* claim(cardId, sessionId, sessionName?) —— 让一个会话认领这张卡（写 claims）。
+         已认领则只刷新 lastActiveAt，不重复追加（同主进程 `claim` 的语义）。
+         会话页「草稿卡确认」用它做「确认后关联」。 */
+      claim: (cardId: string, sessionId: string, sessionName?: string) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const claims = (cur.claims as Array<Record<string, unknown>>) ?? []
+        const now = Date.now()
+        const exists = claims.some((c) => c.sessionId === sessionId)
+        const nextClaims = exists
+          ? claims.map((c) => (c.sessionId === sessionId ? { ...c, lastActiveAt: now } : c))
+          : [...claims, { sessionId, name: sessionName ?? sessionId, lastActiveAt: now }]
+        const next = { ...cur, claims: nextClaims, updatedAt: now }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        notifyBoard()
+        return Promise.resolve({ ok: true as const, card: next })
+      },
          /* ───── 决策 ─────
          三个方法都只写内存。真实实现里 `addDecision` 要拦 `reason` 为空（AI 会调这条路，
          界面的校验管不到它），`setDecisionStatus` 要拦「写 confirmed 的是不是人」。 */
       addDecision: (cardId: string, input: Record<string, unknown>) => {
         const cur = cardById(cardId)
         if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
-        /* **理由必填**：空了这条决策就没有价值（只有结论没法复用，还会被当成依据）。
-           这条校验必须在写入侧，不能只在界面——AI 提候选也走这条路。 */
-        if (!String(input?.reason ?? '').trim())
-          return Promise.resolve({ ok: false as const, reason: 'reason-required' })
+        /* 三条必填校验：`reason` / `conclusion` / `scope` 与主进程 `board-decision.ts:61-63`
+           逐条对齐（`reason: 'invalid'` + 同一句 message）。**mock 不能自造 reason 字面量**：
+           `BoardWriteResult` 只允许 `not-found|write-failed|invalid|forbidden|conflict`，
+           越界的值在界面按 `reason` 分支时对不上，接真机就会分叉。 */
         if (!String(input?.conclusion ?? '').trim())
-          return Promise.resolve({ ok: false as const, reason: 'invalid' })
+          return Promise.resolve({ ok: false as const, reason: 'invalid', message: '决策的结论不能为空' })
+        if (!String(input?.reason ?? '').trim())
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '决策的理由不能为空（只有结论没法复用）'
+          })
         if (!String(input?.scope ?? '').trim())
-          return Promise.resolve({ ok: false as const, reason: 'invalid' })
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '决策的生效范围（scope）不能为空'
+          })
         const at = Date.now()
         const decision = {
           id: `dc_mock_${at}_${Math.random().toString(36).slice(2, 6)}`,
@@ -965,18 +1067,88 @@ function createMockApi(): Record<string, unknown> {
         return Promise.resolve(okCard(next))
       },
 
+      /*
+       * ── 结项候选（AI）预览态假实现 ──
+       *
+       * 真机走 `taskboard:closeout-candidates`（主进程取卡 → 调模型 → 校验），这里只造数据，
+       * 让界面三条路径都能演出来。**三种状态靠 `window.__closeoutMode` 手切**：
+       *   - `'ok'`（默认）：四组各 1~3 条，含一条 comment、一条 comment+reply:true，
+       *     用来演示「来自评论 / 来自回复」两条新词条。
+       *   - `'fail'`：返回 `{ok:false, reason:'timeout'}` → 演示降级提示行（兜底候选由界面
+       *     的 `buildCloseoutCandidates` 出，mock 不产候选）。
+       *   - `'partial'`：`improve2` 给空数组 → 演示「空组说明」。
+       *
+       * 切法（浏览器 console）：`window.__closeoutMode = 'fail'` 后重新进结项页。
+       * 每次调用都现读这个全局，不缓存——切了立刻生效，不用刷新。
+       *
+       * ⚠️ `window.__closeoutMode` **仅演示用，真机不读**：这段代码只在 `window.deva` 不存在
+       * 的纯预览里跑（dev-mock 假桥接管时），真机走主进程通道，没有这个开关。
+       */
+      closeoutCandidates: (cardId: string) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const mode = (globalThis as { __closeoutMode?: string }).__closeoutMode ?? 'ok'
+        /* ⚠️ 仅演示用，真机不读。 */
+        if (mode === 'fail') return delay({ ok: false as const, reason: 'timeout' }, 500)
+        const groups = {
+          stable1: [
+            { text: '失败原因统一用「无法 + 动词」句式，不用「……不了」', src: { kind: 'decision', ref: 'i18n/fork.ts', reply: false } },
+            { text: '结项目标是「下次该知道什么」，不是记录这次做了什么', src: { kind: 'decision', ref: 'board-shared.ts', reply: false } }
+          ],
+          stable2: [
+            { text: '新增工具要在 tool-catalog 登记，再在 tools.ts 加 handler', src: { kind: 'commit', ref: 'a1b2c3d', reply: false } }
+          ],
+          improve1: [
+            { text: '界面判据要可机检，写完先自己 grep 一遍', src: { kind: 'verify', reply: false } },
+            { text: '改完渲染层先跑 mock 预览再报通过', src: { kind: 'comment', ref: '本机用户', reply: false } }
+          ],
+          improve2:
+            mode === 'partial'
+              ? []
+              : [
+                  { text: '别为「形状完全一致」去改没有消费方的死字段，属过度防御', src: { kind: 'comment', ref: '本机用户', reply: true } }
+                ]
+        }
+        return delay({ ok: true as const, groups }, 600)
+      },
+      /** 中止一条在跑的请求。「没有中止过」是正常情况（已完成 / 已删），静默。 */
+      cancelCloseoutCandidates: () => Promise.resolve(),
+
       /* 看板设置：6 行 3 开关。存在内存，刷新页面回默认值。 */
       getSettings: () => Promise.resolve({ ...boardSettings }),
       /*
        * 队列状态（预览态）。真实形状见协议 `BoardQueueState`：
        * `{ entries: Array<{ sessionId, cardId, comments, dueAt }> }`。
-       * 预览态没有会话在跑，队列本来就是空的 —— 给空 `entries` 与真链路「空队列」同义。
+       *
+       * **两条条目，分别演示认领胶囊的两个非灰态**（四态各对应一条，另两态 mock 给不了：
+       * 「处理中」要真流式回合、「队列不可知」要让本方法返回 null —— 都会连带影响全部胶囊，不做）：
+       *   1. `card_req_7`：`dueAt` = 当下 + 10 分钟，**未到期**、落在合并窗口内
+       *      → 橙点「有 N 条评论待处理」（`BoardClaimBar` 的 pending 态）。
+       *   2. `card_req_scope`（#92，同样由 sess_preview_1 认领）：`dueAt` **已过去 1 分钟**，
+       *      远超 `STUCK_GRACE_MS`（5 秒）→ 红点 + 三角警告 +「已等 N 分钟」（stuck 态）。
+       *      挂在**另一张卡**上是必须的：同一张卡在 `mineQueue` 里只能占一项，
+       *      挂在 #7 上会把橙点那条盖掉、主流程的「待处理」态就看不到了。
+       *
+       * **`dueAt` 必须是模块级的固定时刻，不能在每次调用里现算 `Date.now() - 60000`。**
+       * `BoardClaimBar` 每 5 秒轮询一次，现算会让「已等 N 分钟」随轮询一直往上漂
+       * （实测 6 秒内从「已等 1 分钟」跳到「已等 2 分钟」）——真机的 `dueAt` 是入队那一刻的
+       * 死值，不会自己往后走。所以这里用一个在 mock 装载时定下、之后不再变的基准。
        */
-      queueState: () => Promise.resolve({ entries: [] }),
+      queueState: () =>
+        Promise.resolve({
+          entries: [
+            { sessionId: 'sess_preview_1', cardId: 'card_req_7', comments: 1, dueAt: Date.now() + 600000 },
+            /* 1 分钟足够越过 5 秒宽容期，又不会让「已等 N 分钟」那个数看起来夸张。 */
+            { sessionId: 'sess_preview_1', cardId: 'card_req_scope', comments: 2, dueAt: STUCK_SEED_AT }
+          ]
+        }),
       setSettings: (patch: Record<string, unknown>) => {
         boardSettings = { ...boardSettings, ...patch }
         persist()
-        return Promise.resolve({ ok: true as const, settings: { ...boardSettings } })
+        /* 形状按协议 `BoardWriteResult<BoardSettings>`：成功态是 `card` 而不是 `settings`。
+           主进程 `board-settings.ts` 失败时也把磁盘上的正确值放在 `card` 里带回，
+           界面据此回滚——mock 用同一个字段名，两条分支（成功 / 失败回滚）才都测得真。 */
+        return Promise.resolve({ ok: true as const, card: { ...boardSettings } })
       },
       /* 重置为种子数据：清掉 localStorage 键 + 各状态回到种子（卡片 / 序号 / 设置），
          再广播。给预览态一个「扔掉手工数据、从头试用」的出口（界面在归档页底部有按钮）。
@@ -1014,7 +1186,12 @@ function createMockApi(): Record<string, unknown> {
         const cur = cardById(cardId)
         if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
         const sha = String(commit?.sha ?? '')
-        if (!sha) return Promise.resolve({ ok: false as const, reason: 'bad-input' })
+        if (!sha)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '提交的 sha 不能为空'
+          })
         const list = ((cur.commits as Array<Record<string, unknown>>) ?? []).filter(
           (c) => String(c.sha) !== sha
         )
