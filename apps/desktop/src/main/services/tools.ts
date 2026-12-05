@@ -38,6 +38,8 @@ import {
   DEFAULT_PROJECT_ID,
   getCard,
   getProject,
+  isClosed,
+  isDiscarded,
   listCards,
   listDecisionsByScope,
   listProjects,
@@ -55,6 +57,7 @@ import { isInsideRoot } from './worktree/paths'
 import {
   classifyMove,
   fillAdvanceSeed,
+  seedForCloseout,
   seedForCreate,
   seedForDecision,
   seedForDraft,
@@ -842,6 +845,41 @@ const fullToolSpecs: ToolSpec[] = [
       },
       required: ['title']
     }
+  },
+  {
+    name: 'board_propose_closeout',
+    description:
+      '**提议结项**：从一张「实现中」的卡的完整留痕里，拟出四组结项候选，在会话里出一张结项卡等用户确认。' +
+      '**这个工具不写盘**：调用后 `board.json` 不会有任何变化，用户点「确认入库」才会真的结项。\n\n' +
+      '## 什么时候用\n' +
+      '用户要结项一张还在「实现中」的卡时。**先 `board_get` 读全卡**（标题 / 描述 / 决策 / 提交 / 验收 / 评论），\n' +
+      '再据此拟四组。四组口径：\n' +
+      '· `stable1` 这次定下来的**稳定事实**（业务规则、边界、验收规范、排障经验）；\n' +
+      '· `stable2` 值得沉淀的**做法**（怎么落地的、可复用的步骤）；\n' +
+      '· `improve1` 下次该**照做**的有效经验；\n' +
+      '· `improve2` 下次该**避免**的弯路（走过弯路、被人工反复纠正的点）。\n' +
+      '每组 1–5 条，一条一句、不长篇。\n\n' +
+      '## 边界\n' +
+      '· 只能对「实现中」（building）的卡提议结项，其它列会拒绝；\n' +
+      '· 本工具**不结项**、不写盘；用户点「取消」→ 板上零变化。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '要结项的卡 id（board_get / board_list 返回）。' },
+        groups: {
+          type: 'object',
+          description: '四组候选，键固定。每组是字符串数组，1–5 条，一条一句。',
+          properties: {
+            stable1: { type: 'array', items: { type: 'string' } },
+            stable2: { type: 'array', items: { type: 'string' } },
+            improve1: { type: 'array', items: { type: 'string' } },
+            improve2: { type: 'array', items: { type: 'string' } }
+          },
+          required: ['stable1', 'stable2', 'improve1', 'improve2']
+        }
+      },
+      required: ['cardId', 'groups']
+    }
   }
 ]
 
@@ -879,6 +917,8 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   board_propose_decision: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   /* 只想提议、不写盘的建卡入口（M2）：与 board_create 成对，模型看到两个名字才知道该选哪个。 */
   board_propose_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  /* 结项提议（不写盘，会话内出结项卡）：与 board_move 等同一套按需加载。 */
+  board_propose_closeout: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_verify: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_child_state: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_milestone: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
@@ -3054,6 +3094,63 @@ async function runBoardProposeCreate(a: Record<string, unknown>, ctx: ToolContex
 }
 
 /**
+ * `board_propose_closeout`：**只在会话里提议结项**，不写盘（G 卡）。用户点「确认入库」才由
+ * `chat:resolve-req` 调 `closeoutCard` 落盘。
+ *
+ * ## 不写盘是结构性的
+ *
+ * 全程只调只读函数：`getCard`（取卡）+ `isClosed` / `isDiscarded`（能不能结的判据）。返回的
+ * `reqproposal` 由 agent-loop 记进会话边车（`reqproposals`，属 `chat.json`），**不碰 `board.json`**。
+ * 真正的写盘在 `req-resolve.ts` 的确认分支——只有人点了才发生。
+ *
+ * ## 校验与 `closeoutCard` 同口径，但**只做前置判断**
+ *
+ * 结项只允许在「实现中」（`building`）。这里提前判一次，好让 AI 立刻得到「这卡现在不能结」的回执，
+ * 而不是等用户点了确认才在 `closeoutCard` 里报 `invalid`。真正的把关仍在 `closeoutCard`（那里必须自己守）。
+ */
+async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const c = getCard(cardId)
+  if (!c) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  if (isClosed(c)) return { content: `#${c.seq} 已经结项过了，不覆盖原结论。`, summary: '已结项', isError: true }
+  if (isDiscarded(c)) return { content: `#${c.seq} 在回收站里，不能结项。`, summary: '已丢弃', isError: true }
+  if (c.column !== 'building')
+    return {
+      content: `只能在「实现中」结项，#${c.seq}「${c.title}」当前不在实现中。`,
+      summary: '不在实现中',
+      isError: true
+    }
+
+  /* 四组：字符串数组 → 去空白、丢空条、每组截 5（与结项屏 §3.3.2 的每组 1–5 同口径）。 */
+  const norm = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v.filter((x): x is string => typeof x === 'string').map((s) => s.trim()).filter(Boolean).slice(0, 5)
+      : []
+  const raw = (a.groups ?? {}) as Record<string, unknown>
+  const groups = {
+    stable1: norm(raw.stable1),
+    stable2: norm(raw.stable2),
+    improve1: norm(raw.improve1),
+    improve2: norm(raw.improve2)
+  }
+  if (groups.stable1.length + groups.stable2.length + groups.improve1.length + groups.improve2.length === 0)
+    return { content: '四组都空，结项至少要有一条内容。请先 board_get 读全卡再拟。', summary: '四组为空', isError: true }
+
+  const seed = seedForCloseout(cardId, groups)
+  if (!seed) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  return {
+    content:
+      `已在会话里提议结项 #${c.seq}「${c.title}」（四组共 ` +
+      `${groups.stable1.length + groups.stable2.length + groups.improve1.length + groups.improve2.length} 条）。` +
+      `**板上没有任何变化**：用户点「确认入库」才会真的结项，点「取消」就什么都不留。` +
+      `**不要重复调用**，用户能看到这张结项卡。`,
+    summary: '已提议结项',
+    reqproposal: seed
+  }
+}
+
+/**
  * `board_verify`：记一次验收运行。
  *
  * 参数校验的**唯一来源是服务层的 `runVerification`**（`title` / `category` / `result`
@@ -3888,6 +3985,7 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_move: async (a, ctx) => runBoardMove(a, ctx),
   board_propose_decision: async (a, ctx) => runBoardProposeDecision(a, ctx),
   board_propose_create: async (a, ctx) => runBoardProposeCreate(a, ctx),
+  board_propose_closeout: async (a) => runBoardProposeCloseout(a),
   board_verify: async (a, ctx) => runBoardVerify(a, ctx),
   board_child_state: async (a, ctx) => runBoardChildState(a, ctx),
   board_milestone: async (a, ctx) => runBoardMilestone(a, ctx),

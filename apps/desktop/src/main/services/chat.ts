@@ -12,6 +12,7 @@ import type {
   ChatModelSwapApplyRequest,
   ChatModelSwapScanRequest,
   ChatRenameSessionRequest,
+  ChatResolveReqPayload,
   ChatRewindApplyRequest,
   ChatSeedPreviewRequest,
   ChatSeedPreviewResult,
@@ -997,8 +998,13 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
    */
   ipcMain.handle(
     'chat:resolve-req',
-    (_e, sessionId: string, toolUseId: string, decision: ReqDecision): ResolveReqResult =>
-      resolveReq(sessionId, toolUseId, decision)
+    (
+      _e,
+      sessionId: string,
+      toolUseId: string,
+      decision: ReqDecision,
+      payload?: ChatResolveReqPayload
+    ): ResolveReqResult => resolveReq(sessionId, toolUseId, decision, payload)
   )
   // 删绑定任务时连任务对话一起删（tasks.ts deleteTask）：正在跑的一轮由 purgeSession 中止。
   setTaskSessionPurger(purgeSession)

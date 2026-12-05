@@ -437,7 +437,7 @@ export const BOARD_REQ_CARDS = [
     description: [
       '新建 worktree 时默认从主目录当前分支分叉，但多数时候要基于另一个分支。希望能选起点，并把候选按「最近用过 / 远端 / 本地」分组。'
     ].join('\n'),
-    /* ── 结项屏（AI 候选确认）演示素材：这张卡要有真实留痕，结项屏才能抽出像样的候选。
+    /* ── 结项 AI 候选演示素材：这张卡要有真实留痕，结项候选才能抽出像样的四组内容。
        覆盖四类来源：决策(结论+模块) / 提交(信息+包) / 验收(pass·fail) / 动态(里程碑) / 评论。 ── */
     decisions: [
       decision('dc_9_1', T0 - D * 3, {
@@ -1087,10 +1087,30 @@ export const BOARD_REQ_CARDS = [
       '那种分叉正是最该看到的，但不分叉的时候两个一样的数并排放着就是噪音。'
     ].join('\n'),
     enteredColumnAt: NOW - D * 25
+  },
+  {
+    /* **超长标题**（W1/AC2 边界「长」）：标题 100+ 字，用来验卡面在 160px 最窄列下的截断
+       与卡详情页标题的换行（不溢出、不撑破头部）。此前注释声称「子卡里有一条 >40 字」，
+       实际那批 30 块已被清理、只剩 27 字的 2 块，等于这一类在数据里不存在——补在这里。
+       故意不带描述/提交/评论：把「超长标题」这一个变量单独拎出来，不被别的形态干扰。 */
+    id: 'card_req_longtitle',
+    seq: 27,
+    title:
+      '窗口在 1280 宽以下时，把每一列单独收起之后再点列头的折叠按钮恢复，整块看板会横向抖动一下，而且刚才收起的那一列宽度不会回到收起之前的数值，得手动再拖一次才行',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 2,
+    updatedAt: T0 - H * 5,
+    comments: [],
+    owner: BOARD_FRONT,
+    creator: BOARD_USER,
+    priority: 'P2' as const,
+    tags: ['卡面', '响应式'],
+    enteredColumnAt: NOW - D * 2
   }
 ]
-
-/** Bug 板卡。`building` 列同样留空。 */
 export const BOARD_BUG_CARDS = [
   {
     id: 'card_bug_21',

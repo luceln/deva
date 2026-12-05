@@ -81,7 +81,7 @@ import { CopyButton, Markdown } from './Markdown'
 import { HumationFace, PersonaFace, USER_AVATAR_SEED, seededShape } from '../../components/humation'
 import { useProfile } from '../../store/profile'
 import { TaskConfirmCard } from './TaskConfirmCard'
-import { ReqAdvanceCard, ReqCreateCard, ReqDecisionCard, ReqDraftCard, ReqMoveNotice } from './RequirementCards'
+import { ReqAdvanceCard, ReqCloseoutCard, ReqCreateCard, ReqDecisionCard, ReqDraftCard, ReqMoveNotice } from './RequirementCards'
 import { DeliverablesCard } from './DeliverablesCard'
 import { WorkspaceMountCard } from './MountCard'
 import { DispatchRequestCard, type DispatchRespond } from './DispatchRequestCard'
@@ -679,9 +679,10 @@ export function BlockView({
   }
 
   /*
-   * 会话内需求卡 B–F（M1 起由主进程产出，类型在 `shared/chat-protocol.ts`）。
-   * 五张卡都是内联在消息流里的卡片，与定时任务名片同骨架。
-   * 它们的按钮**仍只做本地态变化 + toast**：真正的落板写入走 `chat:resolve-req`，留到 M2。
+   * 会话内需求卡 B–G（M1 起由主进程产出，类型在 `shared/chat-protocol.ts`）。
+   * 都是内联在消息流里的卡片，与定时任务名片同骨架。
+   * 处置真的调后端：按钮走 `useChatActions().resolveReq(block.id, decision)` → `chat:resolve-req`，
+   * 成功按回执 `status` 把卡收成终态（G 结项卡确认入库还带 `payload.groups` 四组内容）。
    *
    * E 是一个例外：它带「查看卡片」跳转，需要把卡 id 交回外壳 —— 复用定时任务名片那条
    * `onOpenAutotask` 之外的通道会增加 BlockView 的参数面；先交给 `onOpenReqCard`
@@ -692,6 +693,7 @@ export function BlockView({
   if (block.kind === 'reqdecision') return <ReqDecisionCard block={block} />
   if (block.kind === 'reqmove') return <ReqMoveNotice block={block} onOpenCard={onOpenReqCard} />
   if (block.kind === 'reqadvance') return <ReqAdvanceCard block={block} />
+  if (block.kind === 'reqcloseout') return <ReqCloseoutCard block={block} />
 
   if (block.kind === 'ask') {
     return <AskCard block={block} onAsk={onAsk} bare={bare} extra={extra} />
@@ -2015,6 +2017,7 @@ function isPinned(b: ChatBlock): boolean {
     case 'reqdecision':
     case 'reqmove':
     case 'reqadvance':
+    case 'reqcloseout':
       return true
     case 'compaction':
       return b.steps === undefined

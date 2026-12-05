@@ -187,8 +187,8 @@ function createMockApi(): Record<string, unknown> {
   /* 把演示提交挂到第一张卡上：覆盖三种 `source` 与「有包 / 无包」。
      只挂一张——提交区是详情页里的区块，卡面上不显示，多挂几张也没有额外界面状态可验。
      另外给 `card_req_14` 挂 20 条（W1 边界「多」）：验长列表的滚动与按包分组。
-     **card_req_9 不挂了**——它是结项屏 AI 候选演示的卡，要保留自己在 board-data 里那几条
-     真实提交（带包与来源），好让结项屏从真实留痕抽候选。 */
+     **card_req_9 不挂了**——它是结项 AI 候选演示的卡，要保留自己在 board-data 里那几条
+     真实提交（带包与来源），好让候选从真实留痕抽出来。 */
   const demoCardId = BOARD_ALL_CARDS[0]?.id
   const manyCommitsCardId = 'card_req_14'
   /**
@@ -207,6 +207,33 @@ function createMockApi(): Record<string, unknown> {
   let boardCards: Array<Record<string, unknown>> =
     persisted?.cards ?? seedBoardCards(demoCardId, manyCommitsCardId)
   const boardSubs = new Set<() => void>()
+  /* 会话事件订阅：预览态复刻主进程 `chat:event` 广播。当前只服务「结项卡重新分析」的两段演出
+     （① 打回分析中 ② 重跑完成回填），其余场景仍无推送。 */
+  const chatEventSubs = new Set<(payload: { sessionId: string; event: unknown }) => void>()
+  const chatEmit = (payload: { sessionId: string; event: unknown }): void => {
+    chatEventSubs.forEach((f) => f(payload))
+  }
+  /* 预览态会话消息的**可变副本**：重新分析要就地清空/回填结项卡四组，`loadSession` 需反映最新内容。
+     深拷贝自 data.ts 的 MESSAGES（只读种子），避免直接改种子污染下次刷新。 */
+  const messages: Record<string, unknown[]> = JSON.parse(JSON.stringify(MESSAGES))
+  /* 把某个会话里指定 `toolUseId` 的结项卡四组替换成给定值（并清 error）。重新分析的两段演出用。 */
+  const patchCloseoutGroups = (
+    sid: string,
+    toolUseId: string,
+    groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+  ): void => {
+    const list = messages[sid]
+    if (!list) return
+    for (const m of list as Array<{ role?: string; blocks?: Array<Record<string, unknown>> }>) {
+      if (m?.role !== 'assistant' || !Array.isArray(m.blocks)) continue
+      for (const b of m.blocks) {
+        if (b && b.kind === 'reqcloseout' && b.id === toolUseId) {
+          b.groups = { ...groups }
+          delete b.error
+        }
+      }
+    }
+  }
   /* 看板设置：3 个开关 + 3 个设置项。默认值与 board-data.ts 的 BOARD_META 无关，
      是界面自己的偏好，所以写在这里。首次为默认，之后随快照持久化。 */
   const DEFAULT_SETTINGS: Record<string, unknown> = {
@@ -418,12 +445,16 @@ function createMockApi(): Record<string, unknown> {
     chat: {
       listSessions: () => delay(sessionList()),
       /* 会话内容：返回 DisplayMessage[]（形状见 shared/chat-protocol.ts:573）。 */
-      loadSession: (id: string) => delay(MESSAGES[id] ?? []),
+      loadSession: (id: string) => delay(messages[id] ?? []),
       /* 首次打开会话时主进程会把轮次 id / 开始时刻一起给回来（chat.tsx:1307 解构）。 */
       attachSession: (id: string) =>
-        delay({ messages: MESSAGES[id] ?? [], turnId: null, startedAt: null }),
-      /* 事件流不推送任何东西：预览态没有真实模型在跑。 */
-      onEvent: noopSub,
+        delay({ messages: messages[id] ?? [], turnId: null, startedAt: null }),
+      /* 事件流：预览态默认无实时事件，但「结项卡重新分析」要能演出「分析中 → 回填」。
+         订阅走这里的 Set，`resolveReq` 的 reanalyze 分支会往里 emit。 */
+      onEvent: (cb: (payload: { sessionId: string; event: unknown }) => void) => {
+        chatEventSubs.add(cb)
+        return () => chatEventSubs.delete(cb)
+      },
       onSessionsChanged: noopSub,
       /* remote-sync.ts:36 直接 `useEffect(() => window.deva.chat.onRemoteChange(...))`。
          不补这个，Proxy 兜底会返回 Promise.resolve(null)，React 拿它当 cleanup 调用 → 整棵树卸载
@@ -458,6 +489,65 @@ function createMockApi(): Record<string, unknown> {
               status: 'created' as const,
               taskId: 'task_preview_owner_1'
             }),
+      /*
+       * 会话需求卡处置（B/C/D/F/G）。**必须显式实现**：Proxy 兜底返回 `Promise.resolve(null)`，
+       * store 的 `resolveReq` 紧接着读 `res.ok` → 点按钮会抛 `Cannot read properties of null`。
+       * 预览态不落盘，只回成功终态（store 据此把卡收成终态），让交互能整条演出来：
+       *   · `closeout`（结项卡确认入库）→ `done`；`cancel`（取消）→ `held`；
+       *   · 其余卡的处置回 `accepted`（确认类）或 `rejected`（取消类）以对齐各自收态。
+       */
+      resolveReq: (
+        sessionId: string,
+        toolUseId: string,
+        decision: string,
+        _payload?: { groups?: Record<string, string[]> }
+      ) => {
+        /* 「重新分析」：复刻主进程两段演出，让「分析中 → 回填」在预览里真能看到。
+           ① 立刻 emit `card_resolved: pending`（store 据此把同块四组清空 → 转「分析中」）；
+           ② ~1.2s 后把这些四组换成新结果，emit `done`（store 在非本层流式时 reloadIntoRuntime，
+              loadSession 读上面的可变副本即得新四组，回填到同一块）。 */
+        if (decision === 'reanalyze') {
+          const sid = sessionId
+          const groupKeys = ['stable1', 'stable2', 'improve1', 'improve2'] as const
+          const filled = (arr: string[], tag: string): string[] => arr.map((s) => `${s}（${tag}）`)
+          const current: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] } = {
+            stable1: [],
+            stable2: [],
+            improve1: [],
+            improve2: []
+          }
+          // 从当前可变副本读出这张卡的四组原始文案，作为「重跑」的基础。
+          for (const m of (messages[sid] ?? []) as Array<{ role?: string; blocks?: Array<Record<string, unknown>> }>) {
+            if (m?.role !== 'assistant' || !Array.isArray(m.blocks)) continue
+            for (const b of m.blocks) {
+              if (b && b.kind === 'reqcloseout' && b.id === toolUseId) {
+                const g = b.groups as Record<string, string[]> | undefined
+                if (g) for (const k of groupKeys) current[k] = Array.isArray(g[k]) ? [...g[k]] : []
+              }
+            }
+          }
+          // ① 打回分析中：清空四组 + 清 error。
+          patchCloseoutGroups(sid, toolUseId, { stable1: [], stable2: [], improve1: [], improve2: [] })
+          chatEmit({ sessionId: sid, event: { type: 'card_resolved', card: 'req', toolUseId, status: 'pending' } })
+          // ② 模拟 AI 重跑完成：换新四组 + done，store 会 reloadIntoRuntime 回填。
+          window.setTimeout(() => {
+            const next = {
+              stable1: filled(current.stable1, '重跑'),
+              stable2: filled(current.stable2, '重跑'),
+              improve1: filled(current.improve1, '重跑'),
+              improve2: filled(current.improve2, '重跑')
+            }
+            patchCloseoutGroups(sid, toolUseId, next)
+            chatEmit({ sessionId: sid, event: { type: 'done', stopReason: 'end_turn' } })
+          }, 1200)
+          return Promise.resolve({ ok: true as const, status: 'pending' as const, toolUseId })
+        }
+        const status =
+          decision === 'cancel' || decision === 'reject' || decision === 'dismiss' || decision === 'hold'
+            ? ('held' as const)
+            : ('done' as const)
+        return Promise.resolve({ ok: true as const, status, toolUseId })
+      },
       setModel: () => Promise.resolve({ ok: true }),
       setEffort: () => Promise.resolve({ ok: true }),
       createSession: () => Promise.resolve({ id: 'sess_preview_new', error: null }),
@@ -725,6 +815,13 @@ function createMockApi(): Record<string, unknown> {
         boardCards = boardCards.map((c) => (c.id === id ? next : c))
         return Promise.resolve(okCard(next))
       },
+      /*
+       * 结项按钮 → 打开这张卡的结项对话。真机走 `taskboard:launch-closeout`（主进程建/取会话，
+       * 回 `{ ok, sessionId }`）。预览态没有主进程建会话，直接指到种子里放有结项卡的那条会话
+       * （`sess_preview_1` 的 `reqcloseout_*`），让「点结项 → 跳到会话里那张卡」整条链路能演出来。
+       */
+      launchCloseout: (_cardId: string) =>
+        delay({ ok: true as const, sessionId: 'sess_preview_1', created: false }),
       /* confirmDraft 的真实语义（board.ts:342）：draft/dragged 清掉，并前进一列（末列不动）。 */
       confirmDraft: (id: string) => {
         const cur = cardById(id)
@@ -1042,77 +1139,6 @@ function createMockApi(): Record<string, unknown> {
       },
 
       /* ───── 以下是界面上有、主进程还没有的动作。真实协议要补的清单见交付报告。───── */
-
-      /* 结项：卡从看板移出（`closedAt` 落时间戳），4 项内容存在卡上 `closeout`。
-         为什么存卡上而不是另存文件：结项内容与这张卡一一对应，界面要以卡为单位读它；
-         真要把这 4 项写成文档，由主进程在落盘时再生成，不影响协议形状。 */
-      closeout: (cardId: string, input: Record<string, unknown>) => {
-        const cur = cardById(cardId)
-        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
-        const at = Date.now()
-        const next = {
-          ...cur,
-          closedAt: at,
-          closeout: {
-            stable1: String(input?.stable1 ?? ''),
-            stable2: String(input?.stable2 ?? ''),
-            improve1: String(input?.improve1 ?? ''),
-            improve2: String(input?.improve2 ?? ''),
-            closedAt: at
-          },
-          updatedAt: at
-        }
-        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
-        notifyBoard()
-        return Promise.resolve(okCard(next))
-      },
-
-      /*
-       * ── 结项候选（AI）预览态假实现 ──
-       *
-       * 真机走 `taskboard:closeout-candidates`（主进程取卡 → 调模型 → 校验），这里只造数据，
-       * 让界面三条路径都能演出来。**三种状态靠 `window.__closeoutMode` 手切**：
-       *   - `'ok'`（默认）：四组各 1~3 条，含一条 comment、一条 comment+reply:true，
-       *     用来演示「来自评论 / 来自回复」两条新词条。
-       *   - `'fail'`：返回 `{ok:false, reason:'timeout'}` → 演示降级提示行（兜底候选由界面
-       *     的 `buildCloseoutCandidates` 出，mock 不产候选）。
-       *   - `'partial'`：`improve2` 给空数组 → 演示「空组说明」。
-       *
-       * 切法（浏览器 console）：`window.__closeoutMode = 'fail'` 后重新进结项页。
-       * 每次调用都现读这个全局，不缓存——切了立刻生效，不用刷新。
-       *
-       * ⚠️ `window.__closeoutMode` **仅演示用，真机不读**：这段代码只在 `window.deva` 不存在
-       * 的纯预览里跑（dev-mock 假桥接管时），真机走主进程通道，没有这个开关。
-       */
-      closeoutCandidates: (cardId: string) => {
-        const cur = cardById(cardId)
-        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
-        const mode = (globalThis as { __closeoutMode?: string }).__closeoutMode ?? 'ok'
-        /* ⚠️ 仅演示用，真机不读。 */
-        if (mode === 'fail') return delay({ ok: false as const, reason: 'timeout' }, 500)
-        const groups = {
-          stable1: [
-            { text: '失败原因统一用「无法 + 动词」句式，不用「……不了」', src: { kind: 'decision', ref: 'i18n/fork.ts', reply: false } },
-            { text: '结项目标是「下次该知道什么」，不是记录这次做了什么', src: { kind: 'decision', ref: 'board-shared.ts', reply: false } }
-          ],
-          stable2: [
-            { text: '新增工具要在 tool-catalog 登记，再在 tools.ts 加 handler', src: { kind: 'commit', ref: 'a1b2c3d', reply: false } }
-          ],
-          improve1: [
-            { text: '界面判据要可机检，写完先自己 grep 一遍', src: { kind: 'verify', reply: false } },
-            { text: '改完渲染层先跑 mock 预览再报通过', src: { kind: 'comment', ref: '本机用户', reply: false } }
-          ],
-          improve2:
-            mode === 'partial'
-              ? []
-              : [
-                  { text: '别为「形状完全一致」去改没有消费方的死字段，属过度防御', src: { kind: 'comment', ref: '本机用户', reply: true } }
-                ]
-        }
-        return delay({ ok: true as const, groups }, 600)
-      },
-      /** 中止一条在跑的请求。「没有中止过」是正常情况（已完成 / 已删），静默。 */
-      cancelCloseoutCandidates: () => Promise.resolve(),
 
       /* 看板设置：6 行 3 开关。存在内存，刷新页面回默认值。 */
       getSettings: () => Promise.resolve({ ...boardSettings }),

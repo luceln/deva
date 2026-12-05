@@ -2,7 +2,7 @@
 
 > 状态：已落地（`main/services/board-closeout-memory.ts`）
 > 日期：2026-12-05
-> 取代检查：见文末「取代检查」一节 —— 与 [结项候选 · AI 生成方案](../proposed/2026-12-04-closeout-ai-candidates.md)
+> 取代检查：见文末「取代检查」一节 —— 与 [结项候选 · AI 生成方案](../archived/2026-12-04-closeout-ai-candidates.md)（**该 note 已于 2026-12-05 被 [结项改走会话内嵌卡](../implemented/2026-12-05-closeout-inline-card.md) 完全取代、移入 `archived/`，仅作历史**）
 > **不是同一件事，各留各的，互相链接**；其余搜到的均无关，**不触发取代/部分取代处理**。
 
 ---
@@ -241,14 +241,14 @@ node .deva/qa/check-closeout-reflow.cjs
 
 | 旧 note | 讲了什么 | 分类 |
 | --- | --- | --- |
-| [结项候选 · AI 生成方案](../proposed/2026-12-04-closeout-ai-candidates.md)（proposed） | `BoardCloseout.tsx:74` 的假定时器换成真模型调用：候选文本**怎么生成**（输入取舍、JSON 校验、降级、出处词条） | **无关（相邻的两件事）**。它到「人确认入库」为止；本条从「入库之后」开始。**两条各留各的，互相链接，不做取代处理** |
+| [结项候选 · AI 生成方案](../archived/2026-12-04-closeout-ai-candidates.md)（archived，已被取代） | `BoardCloseout.tsx:74` 的假定时器换成真模型调用：候选文本**怎么生成**（输入取舍、JSON 校验、降级、出处词条） | **无关（相邻的两件事）**。它到「人确认入库」为止；本条从「入库之后」开始。**两条各留各的，互相链接，不做取代处理** |
 | [项目说明沿目录链注入](../implemented/2026-11-23-project-doc-chain.md)（implemented） | 怎么把**磁盘上的 `AGENTS.md`** 沿目录链发现并注入（6 层、64KiB 预算、整份丢弃） | **无关**。同一片区域（注入）但不同对象：它管「读哪个文件」，本条管「结项产物进记忆」。本条明确**不用**这套（见「为什么这样做」的落点对比） |
 | [不做动态补读目录说明](../rejected/2026-11-23-project-doc-dynamic-read.md)（rejected） | 不接 `touchedPaths` 做按需补读 AGENTS.md | **无关**。它否的是 `AGENTS.md` 的动态补读；本条走的是记忆层，不碰 `project-doc.ts` |
 | [防静默失败机制](../proposed/2026-11-18-mechanism-against-silent-failure.md)（proposed） | 6 条机制防「不报错但没生效」 | **无关**（只在「回流失败只 warn」这一点上有精神关联，不构成取代） |
 | `notes/archived/`、`notes/rejected/` 其余命中 | 均为其它主题的顺带提及 | **无关** |
 
 **结论：无完全取代、无部分取代，不触发 `archived/` 搬迁。** 唯一需要做的是在本条与
-[结项候选方案](../proposed/2026-12-04-closeout-ai-candidates.md) 之间加互链（本文顶部已链入）。
+[结项候选方案](../archived/2026-12-04-closeout-ai-candidates.md) 之间加互链（本文顶部已链入）。
 
 ## 调研依据
 

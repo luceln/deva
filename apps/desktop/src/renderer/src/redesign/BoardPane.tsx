@@ -8,9 +8,8 @@
  *
  * ## 这个文件只管主屏与路由
  *
- * 主屏之外的三屏各自一个文件，理由是这个文件已经接近 800 行阈值（AGENTS.md 的硬线）：
+ * 主屏之外的两屏各自一个文件，理由是这个文件已经接近 800 行阈值（AGENTS.md 的硬线）：
  * - `BoardCardDetail.tsx` 卡详情（描述 / 提交 / 评论）
- * - `BoardCloseout.tsx`  结项
  * - `BoardSettings.tsx`  看板设置（**是产品设置弹窗里的一个分区**，不是看板自己的一屏）
  *
  * 共用常量与纯函数在 `board-shared.ts`，段标题只留一份，避免各屏各认一套。
@@ -44,7 +43,6 @@ import { BoardSidebar } from './BoardSidebar'
 import { BoardProjectManage } from './BoardProjectManage'
 import { BoardArchive } from './BoardArchive'
 import { useBoardProjects } from './use-board-projects'
-import { BoardCloseout } from './BoardCloseout'
 import {
   COLUMN_LABEL_KEY,
   RENDERER_COLUMN_ORDER,
@@ -63,7 +61,6 @@ import {
   commitReplyChannel,
   type BoardCardFull as BoardCard,
   type BoardCardDetailFields,
-  type BoardCloseoutValues,
   type BoardCommitFile
 } from './board-api'
 import { BoardCommitDetail } from './BoardCommitDetail'
@@ -87,7 +84,6 @@ export type BoardScreen =
   | { kind: 'detail'; cardId: string; fromParentId?: string }
   /** 从归档（已结项 / 回收站）打开的卡详情：**只读**，返回回到归档视图并保持原 tab。 */
   | { kind: 'archiveDetail'; cardId: string; tab: 'closed' | 'trash' }
-  | { kind: 'closeout'; cardId: string }
   /** 归档与回收站：整页替换看板（已结项 / 回收站两个 tab）。 */
   | { kind: 'archive'; tab?: 'closed' | 'trash' }
   /** 提交详情页：从卡详情点提交条目进来，返回回到那张卡的详情。 */
@@ -207,7 +203,7 @@ export function BoardPane({
    * 也更贴 Baymard 的「每个感知为新页面的视图各记一条历史」。但 `BoardScreen` 是与
    * 外壳层共用的契约（`ChatFirstShell` 传 `screen={boardScreen}`），要改它就得同时给
    * `detail.fromParentTab` / `commit.fromTab` 加字段，并逐个改 `goDetail`、`backFromDetail`、
-   * `onOpenCommit`、`closeout` 返回、`commit` 返回五处接线。收益只是「同一张卡从不同路径
+   * `onOpenCommit`、`commit` 返回四处接线。收益只是「同一张卡从不同路径
    * 进入各自恢复」，而用户要的是「子项返回还是子项」——Map 已满足，且改动面小得多。
    *
    * **只放内存，不写 localStorage**：NN/g 的边界是「同一会话内、内容未变」才该恢复位置；
@@ -217,23 +213,13 @@ export function BoardPane({
    * 没记录过的卡走下面的 `detailTabOf` 默认给「描述」。 */
   const [detailTabs, setDetailTabs] = useState<Map<string, BoardCardTab>>(() => new Map())
   /* 没记录过的卡：已结项卡默认落「结项」，其余默认「描述」。
-     另有两条防御：已结项卡若记着重开前留下的「描述」——见 `closeout()` 里会清掉该卡的记忆；
-     已重开的卡若还记着「结项」——见 `reopen()` 里清记忆，且这里再兜一次避免落到不存在页签。 */
+     防一条：已重开的卡若还记着「结项」页签——这里再兜一次，避免落到不存在的页签。 */
   const detailTabOf = (cardId: string, closed: boolean): BoardCardTab => {
     const remembered = detailTabs.get(cardId)
     if (remembered === undefined) return closed ? 'closeout' : 'desc'
     if (!closed && remembered === 'closeout') return 'desc'
     return remembered
   }
-  /** 丢掉某张卡的页签记忆（结项 / 重开时调用：状态变了，旧落点不再成立）。 */
-  const clearDetailTab = useCallback((cardId: string) => {
-    setDetailTabs((prev) => {
-      if (!prev.has(cardId)) return prev
-      const next = new Map(prev)
-      next.delete(cardId)
-      return next
-    })
-  }, [])
   const setDetailTab = useCallback((cardId: string, tab: BoardCardTab) => {
     setDetailTabs((prev) => {
       /* 值没变就不换 Map 引用：避免每次点子项 / 提交返回时都多一次重渲染。 */
@@ -419,7 +405,7 @@ export function BoardPane({
    * 列宽只由 `--bd-col-w` 决定，任何空态都不许改它。 */
 
   const openCard =
-    screen?.kind === 'detail' || screen?.kind === 'closeout' || screen?.kind === 'commit'
+    screen?.kind === 'detail' || screen?.kind === 'commit'
       ? cards.find((c) => c.id === screen.cardId)
       : screen?.kind === 'archiveDetail'
         ? (archiveCard ?? undefined)
@@ -432,7 +418,6 @@ export function BoardPane({
     screen?.kind === 'archive' ||
     (openCard !== undefined &&
       (screen?.kind === 'detail' ||
-        screen?.kind === 'closeout' ||
         screen?.kind === 'commit' ||
         screen?.kind === 'archiveDetail'))
   useEffect(() => {
@@ -643,6 +628,34 @@ export function BoardPane({
   }
 
   /**
+   * 卡面「结项」按钮 → 打开该卡的结项对话。
+   *
+   * 结项不再走全屏编辑屏：点按钮 → 主进程 `taskboard:launch-closeout` 建/取这张卡的结项会话
+   * → 拿着回传的 `sessionId` 切到那个对话，由会话内的结项卡（`ReqCloseoutCard`）完成四组内容的确认入库。
+   *
+   * 失败按 `reason` 给提示、不静默（用户点了没反应会以为坏了）：
+   * - `no-model`：重试没用——用户得先去设置里选模型，给专门的可操作提示；
+   * - 其余（not-found / closed / not-building / discarded / unknown）：通用兜底 `closeoutUnavailable`。
+   */
+  async function openCloseoutConversation(cardId: string): Promise<void> {
+    try {
+      const r = await boardApi().launchCloseout(cardId)
+      if (r.ok && onOpenSession) {
+        onOpenSession(r.sessionId)
+        return
+      }
+      /* `no-model` 是「配置问题」，不是「稍后重试」：直接指向设置里选模型。 */
+      if (!r.ok && r.reason === 'no-model') {
+        toast.show({ variant: 'error', message: t('cf.board.closeoutNoModel') })
+        return
+      }
+      toast.show({ variant: 'error', message: t('cf.board.closeoutUnavailable') })
+    } catch {
+      toast.show({ variant: 'error', message: t('cf.board.closeoutUnavailable') })
+    }
+  }
+
+  /**
    * 加一条评论。`parentId` 有值 = 回复那条（二级评论，服务层会挂到它的一级父）。
    *
    * 回复已解决的一级评论时，服务层会把那条 `resolved` 改回 `false`（「AI 可能标错，
@@ -791,16 +804,6 @@ export function BoardPane({
     void reload()
   }
 
-  async function closeout(cardId: string, values: BoardCloseoutValues): Promise<void> {
-    const r = await boardApi().closeout(cardId, values)
-    if (applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.closeoutFailed')) {
-      /* 结项是终态：清掉这张卡重开前的页签记忆，下次从归档点开才会落默认的「结项」。 */
-      clearDetailTab(cardId)
-      toast.show({ variant: 'success', message: t('cf.board.closeoutDone') })
-      backToBoard()
-    }
-  }
-
   /** 卡详情页。抽成具名函数：提交详情页在「提交被解绑」时要退回这里（见上面那条分支）。 */
   function renderDetail(card: BoardCard): React.JSX.Element {
     /* 归档只读态：从「已结项 / 回收站」打开的卡。整屏只读，写操作全部不生效，
@@ -857,12 +860,6 @@ export function BoardPane({
                   message: fill(t('cf.board.sessionJump'), { id: sid })
                 })
           }
-          /* 只有最后一列（实现中）的卡能结项；其他列传 undefined，按钮不渲染。
-             用 `isLastColumn` 而不是写死 `'building'`：列序将来变了这里不会悄悄错。
-
-             **⚠️ 详情页已删掉决断区（用户拍板「详情页只读」），`BoardCardDetail`
-             不再接收 `onCloseout`。这个判断暂时没有消费方 —— 结项入口目前从界面上消失了
-             （卡面也没有结项入口）。已在交付报告里提出，等确认后决定结项入口放哪。 */
           /* 属性行里就地改状态：与拖拽走同一条 `setColumn`，不另写一份改列逻辑。 */
           onChangeColumn={(col) => void setColumn(card.id, col)}
           onSetDecisionStatus={(id, status) => setDecisionStatus(card.id, id, status)}
@@ -910,15 +907,6 @@ export function BoardPane({
      不闪回看板。 */
   if (screen?.kind === 'archiveDetail') {
     return openCard ? renderDetail(openCard) : <main className="cf-conv bd" />
-  }
-  if (screen?.kind === 'closeout' && openCard) {
-    return (
-      <BoardCloseout
-        card={openCard}
-        onBack={backToBoard}
-        onSubmit={(values) => closeout(openCard.id, values)}
-      />
-    )
   }
   if (screen?.kind === 'commit' && openCard) {
     const commit = (openCard.commits ?? []).find((c) => c.sha === screen.sha)
@@ -1045,9 +1033,10 @@ export function BoardPane({
                 onTrash={(id) => void trashCardWithConfirm(id)}
                 onMoveToCancel={(id) => void moveCardToCancel(id)}
                 /* 结项**只给末列（实现中）**：`isLastColumn` 判过再传，其余列传 undefined
-                   （含已取消列——它是旁路终点，不算末列），卡里按下 `onCloseout` 有无决定渲不渲染。 */
+                   （含已取消列——它是旁路终点，不算末列），卡里按下 `onCloseout` 有无决定渲不渲染。
+                   点了直接跳结项对话（`openCloseoutConversation`），不再开全屏结项屏。 */
                 onCloseout={
-                  isLastColumn(col) ? (id) => setScreen({ kind: 'closeout', cardId: id }) : undefined
+                  isLastColumn(col) ? (id) => void openCloseoutConversation(id) : undefined
                 }
               />
             ))}

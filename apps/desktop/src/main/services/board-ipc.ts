@@ -19,7 +19,7 @@ import {
   updateCard
 } from './board-card'
 import { claimCardByHuman, unclaimCard } from './board-claim'
-import { cancelCloseoutCandidates, suggestCloseoutCandidates } from './board-closeout-ai'
+import { launchCloseoutConversation } from './board-closeout-launch'
 import { reflowCloseoutToMemory } from './board-closeout-memory'
 import {
   archiveProject,
@@ -36,8 +36,7 @@ import {
   type BoardCardCreate,
   type BoardCardDetailPatch,
   type BoardCardUpdate,
-  type BoardCloseoutSuggestOptions,
-  type BoardCloseoutSuggestResult,
+  type BoardCloseoutLaunchResult,
   type BoardCloseoutValues,
   type BoardColumn,
   type BoardCommentInput,
@@ -306,21 +305,22 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     }
   )
   /*
-   * 结项候选（AI 生成）：与 `resolve-commit` / `commit-files` 同为**只读**通道——
-   * 渲染层传 `cardId`，主进程自己取卡、自己裁剪输入、自己调模型，结果不落盘，只进候选编辑态。
+   * 「结项」按钮 → 打开这张卡的结项对话（不再有全屏结项页 / AI 候选通道）。
    *
-   * **本通道不写任何数据；它的输出只能进入渲染层的候选编辑态。**（方案 §4.4）
-   * 失败时如实返回 `{ok:false, reason}`，降级由渲染层用 `buildCloseoutCandidates` 兜底。
-   * 这里只做转发，不写校验（`board-ipc.ts` 的硬约定），业务口径在 `board-closeout-ai.ts`。
+   * 逻辑与「结项由会话内 AI 调工具出卡、人确认后写板」的方向一致：本通道**不产候选、不写板**，
+   * 只负责把用户送到一个会话，让会话里的 AI 用 `board_get` 读卡、`board_propose_closeout` 出结项卡。
    *
-   * `closeout-cancel` 按 `reqId` 中止进行中的请求；找不到（已完成 / 已删）是正常情况，静默返回。
+   * - 卡有 `sessionId` 且会话还在 → 就往那个会话投一条 `enqueueNotice(wake:true)`，由它起一轮；
+   * - 无会话（或会话已删）→ **新建一个会话**（标题「结项 #N 标题」，模型取卡来源会话 / 全局默认），
+   *   建好后同样投通知起一轮。
+   *
+   * 返回 `{ ok:true, sessionId }`，前端据此切到该会话；失败返回 `{ ok:false, reason }`。
+   * 业务实现在 `board-closeout-launch.ts`（`board-ipc.ts` 只做转交，同既有硬约定）。
    */
   ipcMain.handle(
-    'taskboard:closeout-candidates',
-    (_e, cardId: string, opts?: BoardCloseoutSuggestOptions): Promise<BoardCloseoutSuggestResult> =>
-      suggestCloseoutCandidates(cardId, opts)
+    'taskboard:launch-closeout',
+    (_e, cardId: string): BoardCloseoutLaunchResult => launchCloseoutConversation(cardId)
   )
-  ipcMain.handle('taskboard:closeout-cancel', (_e, reqId: string): void => cancelCloseoutCandidates(reqId))
   /*
    * 回收站与归档四条。实现都在 `board-archive.ts`（原 `board.ts` 已超 800 行硬线，
    * 这一整块搬了出去）；这里只做通道注册。

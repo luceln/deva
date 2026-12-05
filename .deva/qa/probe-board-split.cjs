@@ -872,8 +872,7 @@ const SCENARIOS = {
    *  ① 首写成功、追加一条、落盘、广播一次；
    *  ② **同 stage 重复写 → 两条都留**（这是「事件」不是「状态」，去重会让时间线撒谎）；
    *  ③ 六值枚举与空 title 被拒；`link.kind: 'cr'` 被拒（本版没有 CR 实体）；
-   *  ④ 结项自己落一条 `close`（且卡已结项后不能再回刷）；
-   *  ⑤ **结项候选不再吃里程碑**（这条是两件事联动的判据，见 `closeoutCandidates`）。
+   *  ④ 结项自己落一条 `close`（且卡已结项后不能再回刷）。
    */
   milestones(board) {
     const out = {}
@@ -930,76 +929,7 @@ const SCENARIOS = {
     board.deleteCard(trashed.id, human)
     out.onTrashed = res(board.addMilestone(trashed.id, { stage: 'build', title: 'x' }))
 
-    /* ⑤ 联动：结项候选不再从里程碑抽（这条断言在 `closeoutCandidates` 里做，这里只提供数据）。 */
-    out.cardWithMilestones = {
-      id: 'probe-closeout-mix',
-      milestones: [
-        { id: 'm1', at: 1, stage: 'clarify', title: '澄清完成' },
-        { id: 'm2', at: 2, stage: 'close', title: '结项' },
-        { id: 'm3', at: 3, stage: 'build', title: '代码完成' }
-      ]
-    }
     off()
-    return out
-  },
-
-  /**
-   * 结项候选抽取（`buildCloseoutCandidates`，渲染层纯函数）：**里程碑零贡献**。
-   *
-   * 这是两件事的**联动判据**：里程碑回刷一开，AI 写的「澄清完成 / 结项」事件就会出现在
-   * 卡的 `milestones` 里；若候选抽取还吃它，AI 就会给自己喂素材（「结项」→「稳定知识」）。
-   *
-   * 断的是「候选里没有一条来自里程碑」，不是「某个 stage 被排除」——后者会把判据绑在
-   * 当下的排除列表上，将来加一个新 stage 又漏。
-   */
-  closeoutCandidates(board) {
-    const out = {}
-    const shared = build(process.env.PROBE_SRC).shared
-    const has = typeof shared.buildCloseoutCandidates === 'function'
-    out.absent = !has
-    if (!has) return out
-
-    const now = 1700000000000
-    const card = {
-      id: 'probe-closeout',
-      seq: 1,
-      title: '候选抽取',
-      kind: 'req',
-      column: 'building',
-      draft: false,
-      createdAt: now,
-      updatedAt: now,
-      enteredColumnAt: now,
-      creator: { id: 'user', name: '用户' },
-      /* 三个里程碑：两个曾经会被抽成「稳定知识」，一个只在时间线上。 */
-      milestones: [
-        { id: 'm1', at: now, stage: 'clarify', title: '澄清完成' },
-        { id: 'm2', at: now + 1, stage: 'close', title: '结项' },
-        { id: 'm3', at: now + 2, stage: 'build', title: '代码完成' }
-      ],
-      decisions: [
-        { id: 'd1', conclusion: '用软删不物理删', reason: '回收站有 30 天保留期', scope: 'board-archive.ts', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: now }
-      ],
-      commits: [
-        { sha: 'abcdef1234567890', message: 'feat: 加软删', at: now }
-      ],
-      verifications: [
-        { id: 'v1', title: '删后 30 天内还能恢复', category: 'positive', result: 'pass', createdAt: now },
-        { id: 'v2', title: '删两次报错', category: 'negative', result: 'fail', createdAt: now }
-      ]
-    }
-    const got = shared.buildCloseoutCandidates(card)
-    out.texts = {
-      stable1: got.stable1.map((c) => c.text),
-      stable2: got.stable2.map((c) => c.text),
-      improve1: got.improve1.map((c) => c.text),
-      improve2: got.improve2.map((c) => c.text)
-    }
-    /* 关键：任何里程碑的 title 都不该出现在候选里。 */
-    const all = [...got.stable1, ...got.stable2, ...got.improve1, ...got.improve2].map((c) => c.text)
-    out.milestoneLeaked = card.milestones.filter((m) => all.includes(m.title)).map((m) => m.title)
-    /* 空卡：四组都空，不崩。 */
-    out.emptyCard = shared.buildCloseoutCandidates({ ...card, milestones: [], decisions: [], commits: [], verifications: [] })
     return out
   },
 
@@ -1113,7 +1043,7 @@ function runOne(name, srcRoot) {
  * 所以对比器把它们拎出来单列一行「新增能力（不与基线比）」，同时由 `NEW_ABILITY_ASSERTIONS`
  * 在**新树这一次输出**上做硬断言——缺一项就红，不给「反正基线也没有」这种豁免。
  */
-const NEW_ABILITY_CASES = ['verifications', 'childState', 'createChild', 'milestones', 'closeoutCandidates']
+const NEW_ABILITY_CASES = ['verifications', 'childState', 'createChild', 'milestones']
 
 const CASES = [
   'lifecycle',
@@ -1133,7 +1063,6 @@ const CASES = [
   'childState',
   'createChild',
   'milestones',
-  'closeoutCandidates',
   'settings'
 ]
 
@@ -1289,20 +1218,6 @@ function checkNewAbility(c, got) {
     eq(got.canChangeState, true, 'board_child_state 可用')
     eq(got.changeState?.ok, true, '新建的子卡能被 board_child_state 改')
     eq(got.stateAfter, 'doing', '改完状态是 doing')
-  } else if (c === 'closeoutCandidates') {
-    /* 四组各自吃自己的来源，顺序 = 事实 → 做法 → 照做 → 避免。 */
-    eq(got.texts, {
-      stable1: ['用软删不物理删'],
-      stable2: ['feat: 加软删'],
-      improve1: ['删后 30 天内还能恢复'],
-      improve2: ['删两次报错']
-    }, '四组候选')
-    /*
-     * **核心断言**：没有任何里程碑 title 泄进候选。
-     * 期望空数组——曾经 clarify 与 close 两条都会泄进来（`澄清完成` / `结项`）。
-     */
-    eq(got.milestoneLeaked, [], '里程碑不参与候选抽取')
-    eq(Object.values(got.emptyCard ?? {}).map((v) => (Array.isArray(v) ? v.length : -1)), [0, 0, 0, 0], '空卡四组全空')
   } else if (c === 'milestones') {
     eq(got.first?.ok, true, '首写成功')
     eq(got.broadcastForFirstWrite, 1, '一次写入的广播次数')
