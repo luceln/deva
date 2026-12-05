@@ -23,6 +23,51 @@ import {
 import type { ImagePart, ListingRecord, ToolSpec } from '../providers/types'
 import { BROWSER_BRIEF, BROWSER_GUIDE, browserToolSpec, runBrowserTool, type MemberHandoff } from './browser'
 import { builtinCategory, EDIT_TOOLS } from './tool-catalog'
+import {
+  addComment,
+  addCommit,
+  addDecision,
+  addMilestone,
+  allCards,
+  cache,
+  canResolveCommit,
+  milestoneReminders,
+  BOARD_BRIEF,
+  BOARD_GUIDE,
+  createCard,
+  DEFAULT_PROJECT_ID,
+  getCard,
+  getProject,
+  isClosed,
+  isDiscarded,
+  listCards,
+  listDecisionsByScope,
+  listProjects,
+  readBoardSettings,
+  runVerification,
+  setChildShelved,
+  setChildState,
+  setColumn,
+  setColumnWithNote,
+  setCommentResolved,
+  type BoardClaimSource
+} from './board'
+import { resolveCommitChecked } from './board-commits'
+import { isInsideRoot } from './worktree/paths'
+import {
+  classifyMove,
+  fillAdvanceSeed,
+  seedForCloseout,
+  seedForCreate,
+  seedForDecision,
+  seedForDraft,
+  sessionTitleOf
+} from './req-proposal'
+import { findDuplicateCard } from './board-dup'
+import { getSession } from './chat-store'
+import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, type BoardProject } from '../../shared/board-protocol'
+import type { BoardCaller, BoardCard, BoardCloseout, BoardWriteResult } from '../../shared/board-protocol'
+import type { ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
 import { OFFICE_EXT, officeText } from './office-text'
@@ -409,6 +454,432 @@ const fullToolSpecs: ToolSpec[] = [
       },
       required: ['name', 'transport']
     }
+  },
+
+  /* ══════════════════════ 看板（AI 的需求中台） ══════════════════════
+   *
+   * 这组工具是「AI 干活前查现状、干完活写回去」的通道（方案 R-ai-read / R-ai-write）。
+   * 八个工具分两类：前四个只读（可并发），后四个写。
+   *
+   * **身份不在参数里**：这八个工具的 inputSchema 都**没有**任何身份字段。
+   * 调用方身份由 tools.ts 的 handler 从 `ToolContext` 构造（`{kind:'ai'}`），
+   * 模型写什么 actorId 都不会让它变成人类。五条黑名单见 `board.ts` 文件头。
+   */
+  {
+    name: 'board_list',
+    description:
+      '列看板上的卡（需求 / Bug）。返回每张卡的序号、标题、所属板、当前列、优先级、停滞天数、决策数与提交数。' +
+      '这是「现在都有什么事」的总览；要看某张卡的全部内容用 board_get。**不含已结项的卡**。\n\n' +
+      '**多项目**：省略 `project` 时，若当前挂载目录能对上某个项目就只列那个项目的卡；' +
+      '对不上则列**全部项目**的卡，每条前面标明项目。序号是**项目内**唯一的，' +
+      '所以跨项目列时一定要看项目名，`#7` 在不同项目里是不同的卡。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: {
+          type: 'string',
+          description: '项目 id（board_projects 返回的 id）。省略则按当前挂载目录推导；推导不出就列全部项目。'
+        },
+        kind: { type: 'string', enum: ['req', 'bug'], description: '只看某张板；省略则两张板都列。' },
+        column: {
+          type: 'string',
+          enum: ['clarify', 'clarified', 'planned', 'building'],
+          description: '只看某一列；省略则四列都列。'
+        },
+        includeDrafts: { type: 'boolean', description: '是否包含草稿卡。默认 false（草稿还没被用户确认）。' }
+      }
+    }
+  },
+  {
+    name: 'board_projects',
+    description:
+      '列看板上的项目。**多项目下几乎所有 board_* 工具都要先知道项目 id**，所以不确定时先调它。' +
+      '返回每个项目的 id、显示名、绑定目录、卡数。默认不含已归档的项目（`includeArchived: true` 才列）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        includeArchived: { type: 'boolean', description: '是否包含已归档的项目。默认 false。' }
+      }
+    }
+  },
+  {
+    name: 'board_get',
+    description:
+      '取一张卡的全部内容：标题、描述、列、优先级、标签、决策（含结论 / 被否方案 / 理由）、评论、关联提交。' +
+      '开工前先调它把现状看清楚——尤其要看 decisions，里面写着以前定过什么、否掉了什么。\n\n' +
+      '**用 `seq` 查时必须同时给 `project`**：序号是项目内唯一的，`#7` 在 A 项目与 B 项目里是不同的卡。' +
+      '用 `cardId` 查不受影响（id 全局唯一）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id（board_list / board_search 返回的 id）。' },
+        seq: { type: 'integer', description: '用序号查（如 7 表示 7 号卡）。**必须同时给 project**。' },
+        project: { type: 'string', description: '项目 id。用 seq 查时必填；用 cardId 查时可省略。' }
+      }
+    }
+  },
+  {
+    name: 'board_search',
+    description:
+      '按关键词搜看板：标题、描述、评论正文、决策的结论 / 理由 / 被否方案都参与匹配（不区分大小写）。' +
+      '用于「这件事以前是不是提过」。返回命中的卡与命中字段的片段。\n\n' +
+      '**默认搜全部项目**——这个工具的用途就是「这事以前在哪个项目里提过」，限死在一个项目里会漏。' +
+      '结果每条标明项目。要只搜某个项目就传 `project`。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '关键词（会 trim；空串直接返回空结果）。' },
+        project: { type: 'string', description: '只搜某个项目；省略则搜全部项目。' },
+        kind: { type: 'string', enum: ['req', 'bug'], description: '只搜某张板；省略则两张板都搜。' }
+      },
+      required: ['query']
+    }
+  },
+  {
+    name: 'board_decisions',
+    description:
+      '**按模块 / 文件路径查历史决策**。改代码之前必须调它：确认这次改动会不会推翻以前定过的东西。' +
+      'scope 支持双向包含匹配，传 `BoardCardDetail.tsx` 或完整路径都能查到。' +
+      '返回每条决策的结论、被否方案、理由、状态（待确认 / 已确认 / 已失效）、谁定的、属于哪张卡。\n\n' +
+      '**`project` 必填**：决策是项目内的约束（「这个项目不用 redux」），跨项目返回会让 A 项目的' +
+      '结论去限 B 项目。不确定项目 id 就先调 board_projects。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: {
+          type: 'string',
+          description: '模块名或文件路径（如 `BoardCardDetail.tsx`、`main/services/board.ts`、`renderer`）。'
+        },
+        project: { type: 'string', description: '项目 id（board_projects 返回的）。**必填**。' }
+      },
+      required: ['scope', 'project']
+    }
+  },
+  {
+    name: 'board_comment',
+    description:
+      '给一张卡写一条评论（报告型：结论 / 依据 / 风险 / 下一步，Markdown）。干完活或查到重要情况时留个记录。' +
+      '评论会署你的角色名。**不能改别人写的评论**，只能新增。\n\n' +
+      '**回复并关闭某条评论（最常用）**：传 `parentId` = 那条评论的 id，同时用 `commits` 带上这次改动对应的提交。' +
+      '一次调用做完三件事：写回复 → 挂提交 → 把被回复那条标为已解决。' +
+      '这就是「读取未解决评论 → 按内容修改 → 提交 commit → 回复并 resolve」的完整闭环。\n' +
+      ' - 若 `parentId` 指向的本身是回复，会自动挂到它的一级评论上（最多两层）；\n' +
+      ' - **提交挂失败不会让回复失败**：找不到的 sha 会被跳过并在回执里点名，回复与被回复那条的解决状态照常；\n' +
+      ' - 只改代码、没什么可说时，用 `board_resolve` 单独标记即可。\n\n' +
+      '传了不认识的参数不会被静默忽略——回执会点出「未识别的参数」。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        body: { type: 'string', description: '评论正文（Markdown）。' },
+        parentId: {
+          type: 'string',
+          description:
+            '回复哪条评论（那条评论的 id，从 `board_get` 的「- id：」取）。省略 = 对整张卡的一级评论；' +
+            '给出 = 回复它并自动把它标为已解决。'
+        },
+        commits: {
+          type: 'array',
+          description:
+            '这次改动对应的提交（**只在带 parentId 的回复里生效**）。可直接给 sha 字符串数组，' +
+            '也可给 `[{ "sha": "...", "message": "..." }]`。同 sha 重复挂不会产生重复条目。',
+          items: {
+            type: 'object',
+            properties: {
+              sha: { type: 'string', description: '提交 sha（完整 40 位或至少 4 位前缀）。' },
+              message: { type: 'string', description: '提交信息首行（可选，校验通过时以 git 里的为准）。' }
+            },
+            required: ['sha']
+          }
+        }
+      },
+      required: ['cardId', 'body']
+    }
+  },
+  {
+    name: 'board_resolve',
+    description:
+      '把某条**一级评论**标为已解决（不写回复时用）。用于「我改完了，没什么可说」的场景。' +
+      '**只能标一级评论**：回复（二级）不承载解决状态。**不能标你自己刚写的评论**（那没有意义）。' +
+      '标错要撤回，请让用户在界面上点，AI 没有「取消已解决」的工具。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        commentId: { type: 'string', description: '要标记为已解决的那条评论 id（必须是一级评论）。' },
+        note: { type: 'string', description: '你怎么处理的（可选，只进本次回执，不写进评论正文）。' }
+      },
+      required: ['cardId', 'commentId']
+    }
+  },
+  {
+    name: 'board_link_commit',
+    description:
+      '把一次 git 提交关联到卡上（卡的产出物就是提交）。**同一 sha 重复调用是幂等的**，不会产生重复条目。' +
+      '写完代码提交后调它，把代码与需求串起来。\n\n' +
+      '**参数按下面列出的名字传**：提交信息首行用 `message`（不是 `subject` / `title` / `desc`）。' +
+      '传了不认识的参数不会被静默忽略——回执里会点出「未识别的参数：xxx」，你据此改名重发即可。\n\n' +
+      '**sha 会先经 git 校验**：仓库里找不到这个提交时直接拒绝（不会存一条点进去是空的死链）。' +
+      '校验通过后落盘的是**完整 40 位 sha**，`message` / `author` / `at` 也以 git 里的真实值为准。' +
+      '没有挂载工作区（无受信根）时无法校验，此时**放行但会明确告诉你「未校验」**。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        sha: { type: 'string', description: '提交 sha（完整 40 位或至少 4 位的前缀；落盘时统一成完整 sha）。' },
+        message: { type: 'string', description: '提交信息首行。若 git 里查得到，以 git 的为准。' },
+        author: { type: 'string', description: '作者名（可选，同上以 git 为准）。' },
+        package: { type: 'string', description: '所属包 / 模块（如 main / renderer / shared，可选）。' },
+        additions: { type: 'integer', description: '增行数汇总（可选）。' },
+        deletions: { type: 'integer', description: '删行数汇总（可选）。' }
+      },
+      required: ['cardId', 'sha']
+    }
+  },
+  {
+    name: 'board_move',
+    description:
+      '把一张卡换到另一列（AI 自己往前推进 / 决策失效后退回）。' +
+      '**往前只能推一格**（不能从待澄清直接跳到实现中——那等于绕过确认门）；**往回不限**，可以跨格。' +
+      '跨多格往前会被拒绝，退回时在评论里写明依据（方案 R-rollback）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        column: {
+          type: 'string',
+          enum: ['clarify', 'clarified', 'planned', 'building'],
+          description:
+            '目标列：clarify=待澄清 / clarified=澄清确认 / planned=方案确认 / building=实现中。'
+        },
+        reason: { type: 'string', description: '为什么换列（可选，写进本次回执，便于你回头解释）。' }
+      },
+      required: ['cardId', 'column']
+    }
+  },
+  {
+    name: 'board_propose_decision',
+    description:
+      '提一条**决策候选**（状态恒为「待确认」，要用户点了才生效）。用于记录「这件事定成什么、否掉了什么、为什么」。' +
+      '**reason 必填且不能是空话**——「用方案 B」这种条目一周后没有价值，「用方案 B，因为方案 A 会改公共接口、影响三个下游」才有价值。' +
+      'scope 填生效的模块名或文件路径，将来 AI 改那个文件前能查到这条。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        conclusion: { type: 'string', description: '结论：定了什么。一句话。' },
+        reason: { type: 'string', description: '采纳理由 / 否决理由。**必填**，不能是「我觉得更好」这类空话。' },
+        scope: { type: 'string', description: '生效范围：模块名或文件路径（如 main/services/board.ts）。' },
+        rejected: { type: 'string', description: '被否掉的方案（可选）。' },
+        stage: {
+          type: 'string',
+          enum: ['semantic', 'scope', 'detail'],
+          description:
+            '这条决策属于哪一层：semantic=需求语义（被推翻建议退回澄清）、scope=范围（退回方案）、detail=实现细节（不回退）。默认 detail。'
+        }
+      },
+      required: ['cardId', 'conclusion', 'reason', 'scope']
+    }
+  },
+  {
+    name: 'board_verify',
+    description:
+      '把一次验收运行记到卡上（留痕面「验收」页签的数据源）。**验收结论只能由你写，界面只读**——' +
+      '用户发现问题会在评论里说，不会去勾「通过」。\n\n' +
+      '**按用例维度记，不是按运行堆**：同 `title` 视为同一条用例的**重跑**——旧的结论自动进 `history`，' +
+      '新的接替「最新结果」。所以同一个用例跑三次只会有一条条目，顶部汇总不会把 pass 数成 3。' +
+      '新用例换个 `title` 即可，写成「验的是什么」，如「重复提交同一 sha 只留一条」。\n\n' +
+      '**如实写**：跑过就是 pass，没跑就 pending，跑失败了写 fail（`evidence` 里放真实输出）。' +
+      '这条记录是给用户看的账，谎报不会让代码变对，只会让人以为验过了。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        title: {
+          type: 'string',
+          description: '这条用例在验什么（一句话）。**同名 = 同一条用例的重跑**，旧的进 history。'
+        },
+        category: {
+          type: 'string',
+          enum: ['positive', 'negative', 'regression'],
+          description: '用例类别：positive=正例 / negative=反例 / regression=回归。界面按此固定分组。'
+        },
+        result: {
+          type: 'string',
+          enum: ['pass', 'fail', 'pending'],
+          description: '这次运行的结果：pass / fail / pending。**没跑就别写 pass**。'
+        },
+        command: { type: 'string', description: '跑的什么命令（可选，界面等宽展示）。' },
+        evidence: {
+          type: 'string',
+          description: '证据：一段输出文本或用例链接（可选）。文本原样显示，URL 自动成链。'
+        }
+      },
+      required: ['cardId', 'title', 'category', 'result']
+    }
+  },
+  {
+    name: 'board_child_state',
+    description:
+      '改一张**子卡**的状态或搁置标记。子卡是拆出来的工作项（`parentId` 非空），不占看板列，' +
+      '进度只由 `childState` 表达（pending / doing / done / dropped）。\n\n' +
+      '`shelved` 是「这个先不做」：**搁置不动状态**，解冻后回到原来的状态（界面显示「已搁置（原：已完成）」）。' +
+      '所以「先不做」用 `shelved: true`，「不做了」用 `state: "dropped"`——两件事。\n\n' +
+      '**已搁置时改状态会被拒**，要先 `shelved: false`。不是子卡的父卡调用会被拒。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '子卡的 id。' },
+        state: {
+          type: 'string',
+          enum: ['pending', 'doing', 'done', 'dropped'],
+          description: '子卡状态。与 `shelved` 二选一（或都不传则什么都不改）。'
+        },
+        shelved: { type: 'boolean', description: 'true=搁置，false=解冻。与 `state` 二选一。' }
+      },
+      required: ['cardId']
+    }
+  },
+  {
+    name: 'board_milestone',
+    description:
+      '把需求推进到某个阶段的**事件**回刷到卡的时间线上（留痕面「动态」页签，界面只读）。' +
+      '需求推进的重大节点就记在这里：澄清完成、方案确认、进入实现、代码完成、CR 反馈处理、验收通过。\n\n' +
+      '**记「发生了什么事」，不记「学到了什么」**。所以 title 写「澄清完成：边界口径已对齐」，' +
+      '不写「这个需求的关键是……」——后者是决策（`board_propose_decision`）该装的东西。' +
+      '结项时候选只从决策 / 提交 / 验收里抽，**不从里程碑抽**，原因就在这。\n\n' +
+      '**同一个 stage 可以写多条，别去重**：验收被退回后又通过一次是两件事，合并成一条会让时间线撒谎。' +
+      '（1 分钟内同 stage 重复写，回执会提醒你确认是「又发生了一次」还是「重复调了」。）\n\n' +
+      '**link 只能带 commit**：本版没有 CR / PR 实体，传 `kind: "cr"` 会被拒。CR 相关情况写进 detail。\n' +
+      '**结项不用你写**：用户点结项时系统自动落一条 `close`；你写的是「我判断可以结了」。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        stage: {
+          type: 'string',
+          enum: ['clarify', 'plan', 'build', 'cr', 'verify', 'close'],
+          description:
+            '阶段：clarify=澄清完成 / plan=方案确认 / build=进入实现或代码完成 / cr=CR 反馈处理 / verify=验收通过 / close=判断可结项。'
+        },
+        title: { type: 'string', description: '一句话说清发生了什么（如「澄清完成：三处边界口径已与用户对齐」）。' },
+        detail: { type: 'string', description: '细节（可选）：为什么、卡在哪、下一步。CR 的链接也写这里。' },
+        link: {
+          type: 'object',
+          description: '关联提交（可选）：{ kind: "commit", ref: "<sha>" }。kind 只能是 commit。',
+          properties: {
+            kind: { type: 'string', enum: ['commit'], description: '只能 commit（本版没有 CR 实体）。' },
+            ref: { type: 'string', description: '提交 sha（完整或前缀）。' }
+          },
+          required: ['kind', 'ref']
+        }
+      },
+      required: ['cardId', 'stage', 'title']
+    }
+  },
+  {
+    name: 'board_create',
+    description:
+      '建一张**草稿卡**（`draft: true`，界面上半透明，要用户点确认才成真卡）。用于把群里聊出来的需求 / bug 落地。' +
+      'AI 建卡有两条路，按「要不要在板上留下东西」选：\n' +
+      '· 要落卡（讨论已成型）→ 用**本工具** `board_create`：建 `draft: true` 草稿，走「草稿转正」确认；\n' +
+      '· 只想提议（用户还没认可这件事）→ 用 `board_propose_create`：**不写盘**，走「建卡确认」。\n' +
+      '**两条路都产不出正式卡**：不能确认草稿卡、不能删卡，正式卡只能由人在卡上点确认。\n' +
+      '建卡前最好先用 board_search 确认没有重复的。\n\n' +
+      '**`project` 省略时按当前挂载目录推导；推导不出来会报错要求你显式指定**，不会静默落到默认项目' +
+      '（静默落错项目比报错麻烦得多：卡会出现在用户没想到的地方）。\n\n' +
+      '**建子卡（拆解一张卡）**：传 `parentId` = 父卡 id。子卡会**继承父卡的项目与列**，初始状态 pending，' +
+      '追加在父卡现有子卡的末尾。只有一层——父卡自己不能是子卡。子卡建完用 `board_child_state` 推进状态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '标题（一句话说清要做什么）。' },
+        kind: { type: 'string', enum: ['req', 'bug'], description: '需求还是 Bug。默认 req。' },
+        project: {
+          type: 'string',
+          description: '项目 id（board_projects 返回的）。省略则按当前挂载目录推导；推导不出会报错。建子卡时忽略（继承父卡）。'
+        },
+        parentId: {
+          type: 'string',
+          description:
+            '建**子卡**时给父卡 id。省略 = 建一张普通卡。子卡继承父卡的项目与列、初始 childState=pending、' +
+            '排在现有子卡末尾。父卡不存在 / 父卡自己是子卡 / 父卡已结项或在回收站里 → 被拒。'
+        },
+        description: { type: 'string', description: '描述正文（Markdown，可选）。' },
+        priority: { type: 'string', enum: ['P0', 'P1', 'P2'], description: '优先级（可选）。' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签（可选）。' },
+        sessionId: { type: 'string', description: '来源会话 id（可选）。' },
+        sessionTitle: { type: 'string', description: '来源会话标题（可选，跳转前显示用）。' }
+      },
+      required: ['title']
+    }
+  },
+  {
+    name: 'board_propose_create',
+    description:
+      '**只在看板上提议**建一张新卡，等你确认后由用户决定建不建。**这个工具不写盘**：' +
+      '调用之后 `board.json` 里不会有任何新卡，用户也不会被问「要不要转正草稿」。\n\n' +
+      '## 什么时候用它，什么时候用 `board_create`\n' +
+      '按「要不要在板上留下东西」选：\n' +
+      '· 用户已经从没提过这件事、**你只是觉得应该做** → 用本工具（板上零变化，会话里出一张「建卡确认」卡）；\n' +
+      '· 用户已经提出 / 讨论成型了这件事，**要落成卡** → 用 `board_create`（建一张 `draft: true` 草稿）。\n' +
+      '两条路都产不出正式卡：正式卡只能由用户在卡上点确认。\n\n' +
+      '## 判重\n' +
+      '调用前**后端会自动判一次重**（同项目 + 同需求/Bug + 标题规范化后完全相同）。' +
+      '命中时不会静默建第二张：回执里会给出「已有 #N 相似」，卡上也带这句提示。' +
+      '但这只做**精确**比对——标题写法差得远就不会命中，所以你自己**仍应先 `board_search` 看一眼**。\n\n' +
+      '## 边界\n' +
+      '· `project` 与 `board_create` 同口径：省略按当前挂载目录推导，推导不出会报错要求显式指定；\n' +
+      '· 用户点「不建」→ 板上**确实什么都没留**（本工具本来就没写盘）；\n' +
+      '· 用户点「创建并认领」→ 建一张**正式卡**（`draft: false`）并认领给当前会话。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '提议的标题（一句话说清要做什么）。' },
+        kind: { type: 'string', enum: ['req', 'bug'], description: '需求还是 Bug。默认 req。' },
+        description: { type: 'string', description: '描述正文（Markdown，可选）。用户可在卡上编辑。' },
+        project: {
+          type: 'string',
+          description: '项目 id（board_projects 返回的）。省略则按当前挂载目录推导；推导不出会报错。'
+        }
+      },
+      required: ['title']
+    }
+  },
+  {
+    name: 'board_propose_closeout',
+    description:
+      '**提议结项**：从一张「实现中」的卡的完整留痕里，拟出四组结项候选，在会话里出一张结项卡等用户确认。' +
+      '**这个工具不写盘**：调用后 `board.json` 不会有任何变化，用户点「确认入库」才会真的结项。\n\n' +
+      '## 什么时候用\n' +
+      '用户要结项一张还在「实现中」的卡时。**先 `board_get` 读全卡**（标题 / 描述 / 决策 / 提交 / 验收 / 评论），\n' +
+      '再据此拟四组。四组口径：\n' +
+      '· `stable1` 这次定下来的**稳定事实**（业务规则、边界、验收规范、排障经验）；\n' +
+      '· `stable2` 值得沉淀的**做法**（怎么落地的、可复用的步骤）；\n' +
+      '· `improve1` 下次该**照做**的有效经验；\n' +
+      '· `improve2` 下次该**避免**的弯路（走过弯路、被人工反复纠正的点）。\n' +
+      '每组 1–5 条，一条一句、不长篇。\n\n' +
+      '## 边界\n' +
+      '· 只能对「实现中」（building）的卡提议结项，其它列会拒绝；\n' +
+      '· 本工具**不结项**、不写盘；用户点「取消」→ 板上零变化。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '要结项的卡 id（board_get / board_list 返回）。' },
+        groups: {
+          type: 'object',
+          description: '四组候选，键固定。每组是字符串数组，1–5 条，一条一句。',
+          properties: {
+            stable1: { type: 'array', items: { type: 'string' } },
+            stable2: { type: 'array', items: { type: 'string' } },
+            improve1: { type: 'array', items: { type: 'string' } },
+            improve2: { type: 'array', items: { type: 'string' } }
+          },
+          required: ['stable1', 'stable2', 'improve1', 'improve2']
+        }
+      },
+      required: ['cardId', 'groups']
+    }
   }
 ]
 
@@ -424,7 +895,34 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
     brief:
       '为用户创建定时任务（周期执行或一次性，如「每天 10 点发我热点新闻」「下午 5 点提醒我开会」）：生成一张确认名片，用户确认后才真正创建。'
   },
-  create_mcp: { brief: '把一个 MCP 服务接入 Deva：写入配置并启用。仅在用户明确想接入某个 MCP 服务时使用。' }
+  create_mcp: { brief: '把一个 MCP 服务接入 Deva：写入配置并启用。仅在用户明确想接入某个 MCP 服务时使用。' },
+
+  /* ── 看板（13 个）──
+   * 与 browser 同一套做法：工具表里只放一句话 + 参数骨架，完整定义与 `BOARD_GUIDE` 由 tool_search
+   * 在第一次调用前给出（没查就调用会被拦下并附上用法）。理由见 `board.ts` 的 `BOARD_BRIEF` 注释：
+   * 13 个工具全量展开约 8k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
+   *
+   * 为什么全都 defer 而不用「只对长描述的几个 defer」：`tool_search` 一次可查多个，
+   * 模型看到任何一个 board_* 上没写完整用法就会先查一次，查一次就拿到全部——留一半常驻会让
+   * 「哪些查过、哪些没查」变成记不清的状态，且常驻那几个仍撑大工具表。 */
+  board_list: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_projects: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_get: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_search: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_decisions: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_comment: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_resolve: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_link_commit: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_move: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_propose_decision: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  /* 只想提议、不写盘的建卡入口（M2）：与 board_create 成对，模型看到两个名字才知道该选哪个。 */
+  board_propose_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  /* 结项提议（不写盘，会话内出结项卡）：与 board_move 等同一套按需加载。 */
+  board_propose_closeout: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_verify: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_child_state: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_milestone: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
 }
 
 export const toolSpecs: ToolSpec[] = fullToolSpecs.map((t) => {
@@ -538,14 +1036,10 @@ export interface ToolContext {
   /** 挂载的工作区（项目）：项目说明、项目私有记忆只认它；null = 没挂载。 */
   workspaceRoot: string | null
   /**
-/**
-   * **项目记忆根**（spec §1.4 的 M1）。
-   *
-   * worktree 会话里它是 `record.repoRoot`（与主仓库共享同一份项目记忆），其余情况恒等于 `workspaceRoot`。
-   * 为什么必填而不是可选：可选的话每个构造点都能悄悄漏掉，而漏掉的表现是**静默**的
-   * ——「在 worktree 里读不到主仓库记忆」，没人会报错。必填逼编译器把漏改的地方全指出来。
-   *
-   * 解析只用 `worktree/scope.ts` 的 `projectMemoryRootOf`，不要在这里自己查记录。
+   * **项目记忆根**（spec §1.4 的 M1，与 workspaceRoot 不同）：worktree 会话里它是主仓库根（与主仓库共享同一份
+   * 项目记忆），其余情况恒等于 workspaceRoot。为什么必填而不是可选：可选的话每个构造点都能悄悄漏掉，而漏掉的
+   * 表现是**静默**的——「在 worktree 里读不到主仓库记忆」，没人会报错。必填逼编译器把漏改的地方全指出来。
+   * 解析只用 `worktree/scope.ts` 的 `projectMemoryRootOf`。
    */
   memoryScopeRoot: string | null
   /**
@@ -561,6 +1055,14 @@ export interface ToolContext {
   canPromptUser?: boolean
   /** 当前对话的角色：browser 在浏览器窗口的标签上显示其头像。 */
   personaId?: string
+  /**
+   * 当前角色**显示名**（给看板评论署名等需要人读的地方用）；缺省回落到 `personaId`。
+   *
+   * 为什么与 `personaId` 分开：`personaId` 是身份标识（`general`），改名 / 归组 / 权限判断
+   * 都靠它，不能拿名字替代——但把它当**显示名**用，用户在看板上看到的是「general」而不是
+   * 「Deva」。两者用途不同，所以分两个字段，`id` 永远用前者。
+   */
+  personaName?: string
   /**
    * 项目成员的会话：browser 请用户在网页上操作（handoff）时不弹浏览器窗口，由主对话输入框上方的通知行提醒，
    * 提示条署成员名；开始等待时调 notify（用户没在看 Deva 时弹系统通知）。
@@ -588,6 +1090,23 @@ export interface ToolResult {
   delivered?: string[]
   /** 结果已告知模型的清单变化（memory_write / memory_delete）：循环原样挂到 tool_result 上，见 listing.ts。 */
   listing?: ListingRecord
+  /**
+   * 会话内需求卡的**待确认提议种子**（M1，见 req-proposal.ts）：`board_move` 推进过质量门时带出，
+   * 由 agent-loop 连同 toolUseId 记进 `StoredSession.reqproposals`（那里才有调用 id）。
+   * 与 `delivered` 同一套投递方式：工具层不需要知道自己的 toolUseId。
+   */
+  reqproposal?: ReqProposalSeed
+  /**
+   * 「这张卡刚被换列」的**事实**（M1）：`board_move` 回退时带出，agent-loop 据此发 E 卡（`reqmove`）通知。
+   * E 卡**不落边车**（方案 §3.5：事已写进 board.json 的 column，刷新后消失是对的），故不带终态。
+   */
+  reqmoved?: {
+    cardId: string
+    seq: number
+    title: string
+    from: 'clarify' | 'clarified' | 'planned' | 'building'
+    to: 'clarify' | 'clarified' | 'planned' | 'building'
+  }
 }
 
 const MAX_READ_BYTES = 2 * 1024 * 1024
@@ -1315,6 +1834,1571 @@ function errorSummary(e: unknown): string {
  * 内置工具的执行入口：名字 → 处理函数。抛出的异常由 executeTool 统一兜成失败结果。
  * 新增内置工具：在这里加一项，并在 tool-catalog.ts 写清它的权限分类与适用范围。
  */
+/* ══════════════════════ 看板工具的实现 ══════════════════════
+ *
+ * 八个函数对应 `tool-catalog.ts` 里登记的八个工具。共同约定：
+ *  - **身份只从 `ctx` 构造**（`aiCaller`），绝不从工具参数读；
+ *  - 拒绝时返回 `isError: true` 且把服务层给的 `message` 原样带出来
+ *    ——模型要能看到「为什么被拒」，否则它会换个说法重试；
+ *  - 输出给人看也给人之外的模型看，用 Markdown 表格 / 列表，别塞 JSON。
+ */
+
+/**
+ * 工具调用的身份：`{kind:'ai'}`。
+ *
+ * `ctx.personaId` 是**当前对话绑定的角色**（由主进程在 `chat-turns.ts` 里解析后写进 ToolContext），
+ * 不是模型传的。取不到时用 `'agent'` 兜底——它仍不是 `user`，五条黑名单照样生效。
+ *
+ * ## `id` 与 `name` 用两个字段（别合并）
+ *
+ * `id` 恒为 `personaId`：它是身份标识，`aiMayResolveComment` 的「自己写的」判定、
+ * 认领归属、按作者归组都按它比。拿名字当 id 会让这些判定在改名后全部失配。
+ *
+ * `name` 优先取 `ctx.personaName`（角色显示名，如「Deva」）；没有才回落到 `personaId`。
+ * 早先这里直接用了 `personaId`，于是 AI 写的评论在界面上署名成 `general`——
+ * 用户看到的是一个内部 id。M2 起 AI 评论（退回依据）会常态化出现在卡上，必须改正。
+ */
+function aiCaller(ctx: ToolContext): BoardCaller {
+  const id = ctx.personaId ?? 'agent'
+  return { kind: 'ai', id, name: ctx.personaName ?? ctx.personaId ?? 'AI' }
+}
+
+/**
+ * 认领来源（方案第二步）：**从 `ctx` 取会话 id**，不从工具参数取。
+ *
+ * 为什么必须用 `ctx.sessionId`：认领是「哪个会话在管这张卡」，而工具参数里可能被模型
+ * 随意填写——那样任何一次调用都能把卡认领到任意会话上，评论就会跑到别处去唤醒。
+ *
+ * `sessionId` 缺失时（子智能体那类上下文）**照样传空**，由服务层 `touchClaim` 打 warn：
+ * 跳过认领是对的，静默跳过不对。
+ */
+function claimOf(ctx: ToolContext): BoardClaimSource {
+  return { sessionId: ctx.sessionId, personaId: ctx.personaId }
+}
+
+/** 把服务层的失败结果转成工具结果（把 message 原样带出来，模型才知道为什么被拒）。 */
+function boardFailure<T>(r: BoardWriteResult<T>): ToolResult {
+  const reason = r.ok ? '' : r.reason
+  const msg = r.ok ? '' : (r.message ?? '')
+  return {
+    content: `看板操作被拒绝（${reason}）：${msg}`,
+    summary: reason === 'forbidden' ? '被权限黑名单拒绝' : '看板操作失败',
+    isError: true
+  }
+}
+
+/**
+ * 停滞天数：按「进列时刻」算，缺省回落 `updatedAt`（老数据没有那个字段）。
+ *
+ * 为什么只认 `enteredColumnAt`：旧名 `columnEnteredAt` 的迁移已在 `board.ts` 的
+ * `normalizeCard` 里做完（读进来就搬成新名），到这里卡对象上不会再有旧名。
+ * 不在这里再兜一次旧名——那就是兼容层，两处兜底迟早有一处先烂。
+ */
+function stallDays(c: BoardCard): number {
+  const since = c.enteredColumnAt ?? c.updatedAt
+  return Math.max(0, Math.floor((Date.now() - since) / 86_400_000))
+}
+
+/** 列的中文名：**唯一来源是协议里的 `BOARD_COLUMN_LABEL`**（主进程 / 工具侧共用一份）。 */
+const COLUMN_LABEL = BOARD_COLUMN_LABEL
+
+/** 一张卡的一行摘要（board_list / board_search 共用）。 */
+function cardLine(c: BoardCard, projectLabel?: string): string {
+  /*
+   * **子卡要标明「是哪张卡的第几个子项」**。`listCards()` 里父子平铺（那是对的：广播与
+   * 界面都拿全量），但列表上直接平铺会让模型以为这是一张独立的需求——它会去给子卡换列、
+   * 或者把父卡和它的子卡当成两件不同的事。子卡不占列，`[列]` 与「停滞 N 天」对它都没意义
+   * （那两个描述的是父卡的位置），用子项标记替掉。
+   */
+  const child = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
+  const bits = [
+    projectLabel ? `[${projectLabel}]` : '',
+    `#${c.seq}`,
+    c.title,
+    c.parentId
+      ? `↳ 子项${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
+      : `[${COLUMN_LABEL[c.column]}]`,
+    c.priority ? c.priority : '',
+    c.draft ? '（草稿）' : '',
+    ...(c.parentId ? [] : [`停滞 ${stallDays(c)} 天`]),
+    `决策 ${(c.decisions ?? []).length}`,
+    `提交 ${(c.commits ?? []).length}`
+  ]
+  return `- ${bits.filter(Boolean).join(' · ')}  \`${c.id}\``
+}
+
+/** 子卡四态的中文名（`board_list` / 子卡回执共用；只有一处，别在别处再写一份）。 */
+function childStateLabel(s: NonNullable<BoardCard['childState']>): string {
+  return { pending: '未开始', doing: '进行中', done: '已完成', dropped: '已废弃' }[s]
+}
+
+/**
+ * 按当前挂载目录推导项目：哪个项目的 `root` 包含它，就属于哪个项目。
+ *
+ * ## 为什么「子目录算命中」而不是要求完全相等
+ *
+ * 用户常常在 monorepo 的子包里干活（挂载 `E:\deva\apps\desktop`，项目根是 `E:\deva`）。
+ * 要求完全相等的话，他每次都得手动指定项目——那等于把「自动推导」这件事废掉。
+ * 反过来「父目录也算命中」是错的：挂载 `E:\` 时它包含所有项目，此时「我在哪个项目里」
+ * 没有答案，应该退回「列全部」，而不是随便挑一个。
+ *
+ * ## 为什么用 `isInsideRoot` 而不是字符串前缀比较
+ *
+ * `startsWith` 会把 `E:\deva2` 当成 `E:\deva` 的子目录。`isInsideRoot` 归一化后
+ * 逐段 `relative()`，大小写 / 尾斜杠 / `\\?\` 差异都被吃掉（见 `worktree/paths.ts` 的注释）。
+ *
+ * ## 多个项目命中时怎么办
+ *
+ * 取 `root` **最长**（最具体）的那个：项目根 `E:\deva` 与 `E:\deva\apps\desktop` 同时
+ * 包含挂载目录时，后者更具体，是用户心里那个项目。长度相同（同一目录）时按创建时间取早的。
+ *
+ * 返回 `null` 表示推导不出（没挂载 / 没有项目绑了目录 / 命中的项目已归档）。
+ */
+function projectOfFocusRoot(focusRoot: string | null | undefined): BoardProject | null {
+  if (!focusRoot || typeof focusRoot !== 'string' || !focusRoot.trim()) return null
+  let best: BoardProject | null = null
+  for (const p of listProjects()) {
+    if (!p.root) continue
+    if (!isInsideRoot(p.root, focusRoot)) continue
+    if (!best || p.root.length > (best.root?.length ?? 0)) best = p
+  }
+  return best
+}
+
+/**
+ * 解析工具入参里的 `project`：显式给了就用它（校验存在），没给就按挂载目录推导。
+ *
+ * `required: true` 用于 `board_decisions` 这类「必须明确项目」的工具：推导不出来就报错，
+ * 不退回「全部项目」（跨项目返回会让 A 项目的结论去限 B 项目）。
+ *
+ * 返回 `{ projectId }` 表示成功；`{ error }` 是要原样交给模型的拒绝理由。
+ */
+function resolveProjectArg(
+  raw: unknown,
+  ctx: ToolContext,
+  opts?: { required?: boolean }
+): { projectId: string } | { error: ToolResult } {
+  const explicit = typeof raw === 'string' ? raw.trim() : ''
+  if (explicit) {
+    const p = getProject(explicit)
+    if (!p) {
+      const all = listProjects()
+      const hint = all.length ? `现有项目：${all.map((x) => `${x.id}（${x.name}）`).join('、')}` : '还没有任何项目'
+      return {
+        error: {
+          content: `没有这个项目：${explicit}。${hint}。用 board_projects 看完整清单。`,
+          summary: '项目不存在',
+          isError: true
+        }
+      }
+    }
+    return { projectId: p.id }
+  }
+
+  const derived = projectOfFocusRoot(ctx.workspaceRoot)
+  if (derived) return { projectId: derived.id }
+
+  if (opts?.required) {
+    const all = listProjects()
+    const hint = all.length
+      ? `现有项目：${all.map((x) => `${x.id}（${x.name}）`).join('、')}`
+      : '还没有任何项目（先在界面上建一个）'
+    return {
+      error: {
+        content:
+          `必须指定 project：当前挂载目录${ctx.workspaceRoot ? `（${ctx.workspaceRoot}）` : '（未挂载）'}` +
+          `对不上任何已绑目录的项目。${hint}。`,
+        summary: '缺少 project 参数',
+        isError: true
+      }
+    }
+  }
+  // 调用方要「推导不出就列全部」，由它自己处理这个信号。
+  return { projectId: '' }
+}
+
+async function runBoardList(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const kind = a.kind === 'req' || a.kind === 'bug' ? a.kind : undefined
+  const column =
+    a.column === 'clarify' || a.column === 'clarified' || a.column === 'planned' || a.column === 'building'
+      ? a.column
+      : undefined
+  const includeDrafts = a.includeDrafts === true
+
+  const resolved = resolveProjectArg(a.project, ctx)
+  if ('error' in resolved) return resolved.error
+  const projectId = resolved.projectId
+
+  /*
+   * 推导不出项目（没挂载 / 挂载目录对不上任何项目）→ **列全部项目**，每条前面标项目名。
+   *
+   * 为什么不报错：`board_list` 的用途是「现在都有什么事」，报错会让模型连总览都拿不到。
+   * 但每条必须标项目——序号是项目内唯一的，不标项目名时 `#7` 无法定位到具体哪张卡。
+   */
+  const scoped = projectId ? listProjects(true).find((p) => p.id === projectId) ?? null : null
+  let cards = projectId ? listCards().filter((c) => c.projectId === projectId) : listCards()
+  if (kind) cards = cards.filter((c) => c.kind === kind)
+  if (column) cards = cards.filter((c) => c.column === column)
+  if (!includeDrafts) cards = cards.filter((c) => !c.draft)
+
+  const labelOf = (c: BoardCard): string | undefined => {
+    if (projectId) return undefined // 已经限定了项目，不用每条重复
+    const p = listProjects(true).find((x) => x.id === c.projectId)
+    return p ? p.name : c.projectId
+  }
+
+  if (!cards.length) {
+    const where = scoped ? `项目「${scoped.name}」里` : projectId ? `项目「${projectId}」里` : '看板上'
+    return {
+      content: `${where}没有符合条件的卡（已结项的不列出；草稿需 includeDrafts: true）。`,
+      summary: '0 张卡'
+    }
+  }
+  const head =
+    `${scoped ? `项目「${scoped.name}」` : projectId ? `项目「${projectId}」` : '全部项目'}共 ${cards.length} 张卡` +
+    `${kind ? `（${kind === 'req' ? '需求' : 'Bug'}）` : ''}${column ? `，列：${COLUMN_LABEL[column]}` : ''}` +
+    `${!projectId && !scoped ? '（当前挂载目录对不上任何项目，所以列全部；序号是项目内唯一的，注意看项目名）' : ''}：`
+  /*
+   * 「全部项目」视图里可能混着**已归档项目**的卡（归档是软状态：退出默认视图，不是删除，
+   * 可恢复）。不说明的话，模型看到 `[某归档项目]` 的卡会有两种误判：以为那是正常项目里的卡、
+   * 或反过来以为归档的就不该碰。一句话把语义讲清，成本极低。
+   *
+   * 只在**确实列到了归档项目的卡**时才追加，避免每份列表尾部都拖一句无关的话。
+   */
+  const archivedIds = new Set(listProjects(true).filter((p) => p.archivedAt !== undefined).map((p) => p.id))
+  const hasArchived =
+    !projectId && cards.some((c) => c.projectId !== undefined && archivedIds.has(c.projectId))
+  const tail = hasArchived ? '\n（含已归档项目的卡；归档只是退出默认视图，不是删除）' : ''
+  return {
+    content: `${head}\n${cards.map((c) => cardLine(c, labelOf(c))).join('\n')}${tail}`,
+    summary: `${cards.length} 张卡`
+  }
+}
+
+/** `board_projects`：列项目。 */
+async function runBoardProjects(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const includeArchived = a.includeArchived === true
+  const all = listProjects(includeArchived)
+  if (!all.length) {
+    return { content: '还没有任何项目。', summary: '0 个项目' }
+  }
+  const counts = new Map<string, number>()
+  for (const c of listCards()) {
+    const pid = c.projectId ?? DEFAULT_PROJECT_ID
+    counts.set(pid, (counts.get(pid) ?? 0) + 1)
+  }
+  const derived = projectOfFocusRoot(ctx.workspaceRoot)
+  const lines = all.map((p) => {
+    const bits = [
+      `- \`${p.id}\` · ${p.name}`,
+      `卡 ${counts.get(p.id) ?? 0}`,
+      p.root ? `目录 ${p.root}` : '未绑目录',
+      p.archivedAt !== undefined ? '（已归档）' : '',
+      derived?.id === p.id ? '← 当前挂载目录对得上' : ''
+    ]
+    return bits.filter(Boolean).join(' · ')
+  })
+  return { content: `共 ${all.length} 个项目：\n${lines.join('\n')}`, summary: `${all.length} 个项目` }
+}
+
+async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const seq = typeof a.seq === 'number' ? a.seq : undefined
+  let c: BoardCard | null = null
+  if (cardId) c = getCard(cardId)
+  else if (seq !== undefined) {
+    /*
+     * **按 seq 查必须同时给 project**：序号是项目内唯一的，`#7` 在 A 项目与 B 项目里
+     * 是不同的卡。不要求 project 的话这里只能任选一张返回——那是最坏的一种「看起来能用」。
+     */
+    const resolved = resolveProjectArg(a.project, ctx, { required: true })
+    if ('error' in resolved) {
+      /*
+       * `summary` **透传** `resolved.error.summary`，不要一律写成「缺少 project 参数」。
+       *
+       * 两种失败要能分开：① 根本没给 project 且推导不出 → 「缺少 project 参数」；
+       * ② 给了但项目不存在 → 「没有这个项目」。以前统一写前者，是指错方向：
+       * 使用者会去补 project，而它明明已经填了。`summary` 是界面直接显示的那一句，
+       * 也是日志里最先被看到的一句——「内容对、标题错」的最坏后果是排查时按 summary
+       * 去查，查半天发现方向根本不对。
+       */
+      return {
+        content:
+          (resolved.error.summary === '缺少 project 参数'
+            ? `用 seq 查卡必须同时给 project（序号是项目内唯一的，#${seq} 在不同项目里是不同的卡）。\n`
+            : '') + String(resolved.error.content ?? ''),
+        summary: resolved.error.summary ?? '项目参数无效',
+        isError: true
+      }
+    }
+    const pid = resolved.projectId
+    // 序号查要连已结项的卡一起看：结项回执 / 历史查证都要能取到。
+    c = [...listCards(), ...allClosedCards()].find((x) => x.seq === seq && x.projectId === pid) ?? null
+    if (!c) {
+      const p = listProjects(true).find((x) => x.id === pid)
+      return {
+        content: `项目「${p?.name ?? pid}」里没有序号为 ${seq} 的卡`,
+        summary: '找不到卡',
+        isError: true
+      }
+    }
+  }
+  if (!c) {
+    return {
+      content: cardId ? `没有这张卡：${cardId}` : seq !== undefined ? `没有序号为 ${seq} 的卡` : '请给 cardId 或 seq',
+      summary: '找不到卡',
+      isError: true
+    }
+  }
+
+  const lines: string[] = [
+    `# #${c.seq} ${c.title}`,
+    '',
+    `- id：\`${c.id}\``,
+    `- 项目：${listProjects(true).find((p) => p.id === c!.projectId)?.name ?? c.projectId}（\`${c.projectId}\`）`,
+    `- 板 / 列：${c.kind === 'req' ? '需求' : 'Bug'} / ${COLUMN_LABEL[c.column]}${c.draft ? '（草稿，未确认）' : ''}${c.dragged ? '（手工改列，未确认）' : ''}`,
+    `- 优先级：${c.priority ?? '（未设）'}`,
+    `- 标签：${c.tags?.length ? c.tags.join('、') : '（无）'}`,
+    `- 停滞：${stallDays(c)} 天没换列；最近活动：${new Date(c.updatedAt).toLocaleString()}`,
+    `- 创建者：${c.creator.name}${c.owner ? `；负责人：${c.owner.name}` : ''}`,
+    ...(c.closedAt ? [`- **已结项**：${new Date(c.closedAt).toLocaleString()}`] : []),
+    /*
+     * 子卡要自己报出身份：`board_get` 拿到的是一张普通形状的卡，`parentId` 不在上面那几行里。
+     * 不报的话模型会把它当独立需求去 `board_move`（子卡不占列，换列对父卡也没意义），
+     * 或者去查「这张卡的子卡在哪」——而它自己就是子卡。
+     */
+    ...(c.parentId
+      ? [
+          `- **子卡**：父卡 \`${c.parentId}\`${c.childState ? `；状态 ${childStateLabel(c.childState)}` : ''}` +
+            `${c.shelvedAt ? `；已搁置（${new Date(c.shelvedAt).toLocaleString()}）` : ''}（子卡不占列，进度用 board_child_state 推进）`
+        ]
+      : [])
+  ]
+  if (c.sessionTitle) lines.push(`- 来源会话：${c.sessionTitle}`)
+
+  if (c.description?.trim()) lines.push('', '## 描述', '', c.description.trim())
+
+  /*
+   * **结项结论**：已结项的卡必须把四组内容打出来。
+   *
+   * 不打的后果（本补齐修的就是它）：`board_get` 按 `seq` 能取到结项卡，输出里却只有一行
+   * 「已结项：<时间>」——卡上明明写着结论，AI 一个字也读不到，于是「这件事以前怎么做的、
+   * 踩过什么坑」永远只能靠人复述。结项四组就是为「下次不用重新学」存的，不打出来等于没存。
+   *
+   * 拆条走 `closeoutItems`（`shared/board-protocol.ts`）——**不要在这里另写 split**：
+   * 结项表单用 `\n` 存「一组多条」，拆分口径只有那一处实现。
+   * 空组不打印（`closeoutItems` 返回空数组就是这组没填），避免刷出四个「（空）」。
+   */
+  const closeout = c.closeout
+  if (closeout) {
+    const groups: Array<[string, string]> = [
+      ['稳定知识 1 · 定下来的事实', closeout.stable1],
+      ['稳定知识 2 · 沉淀的做法', closeout.stable2],
+      ['流程改进 1 · 下次该照做的', closeout.improve1],
+      ['流程改进 2 · 下次该避免的', closeout.improve2]
+    ]
+    const rendered = groups
+      .map(([label, raw]) => ({ label, items: closeoutItems(raw) }))
+      .filter((g) => g.items.length > 0)
+    if (rendered.length) {
+      lines.push('', '## 结项结论')
+      for (const g of rendered) {
+        lines.push('', `### ${g.label}`)
+        for (const item of g.items) lines.push(`- ${item}`)
+      }
+    }
+  }
+
+  const decisions = c.decisions ?? []
+  lines.push('', `## 决策（${decisions.length}）`)
+  if (!decisions.length) lines.push('（还没有决策）')
+  for (const d of decisions) {
+    const statusLabel = d.status === 'confirmed' ? '已确认' : d.status === 'superseded' ? '已失效' : '待确认'
+    lines.push('', `### [${statusLabel}] ${d.conclusion}`)
+    if (d.rejected) lines.push(`- 否掉了：${d.rejected}`)
+    lines.push(`- 理由：${d.reason}`)
+    lines.push(`- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）`)
+    lines.push(`- 谁定的：${d.decidedBy}；${new Date(d.createdAt).toLocaleString()}`)
+    if (d.supersedes) lines.push(`- 取代了决策：${d.supersedes}`)
+  }
+
+  const commits = c.commits ?? []
+  lines.push('', `## 关联提交（${commits.length}）`)
+  if (!commits.length) lines.push('（还没有关联提交）')
+  for (const m of commits) {
+    const stat = m.additions !== undefined || m.deletions !== undefined ? ` (+${m.additions ?? 0} -${m.deletions ?? 0})` : ''
+    lines.push(
+      `- \`${m.sha.slice(0, 8)}\` ${m.message}${stat}${m.package ? ` · ${m.package}` : ''}${m.source ? ` · 来源 ${m.source}` : ''}${m.comments?.length ? ` · 评论 ${m.comments.length}` : ''}`
+    )
+  }
+
+  const comments = c.comments
+  lines.push('', `## 评论（${comments.length}）`)
+  if (!comments.length) lines.push('（还没有评论）')
+  /*
+   * 每条评论都带上 **id**（反引号包住，与卡 id 同一写法，方便直接复制当 `parentId`）。
+   *
+   * 为什么必须有：没有 id 时 AI 无法调用 `board_comment` 带 `parentId` 回复特定评论——
+   * 评论两级、以及「回复已解决的一级评论 → 自动重开」这两条能力全部用不上；
+   * `board_resolve` 的提示「先用 board_get 找到 parentId 指向的那条」也成了死路。
+   *
+   * 层级怎么标：一级不标；二级标 `↳ 回复 \`父id前8\`` —— 让 AI 一眼看出
+   * 「这条是回复别人说的」，而不是把它当成又一条独立意见去处理。
+   */
+  for (const cm of comments) {
+    const level = cm.parentId ? `↳ 回复 \`${cm.parentId.slice(0, 8)}\`` : ''
+    lines.push(
+      '',
+      `### ${cm.authorName} · ${new Date(cm.createdAt).toLocaleString()}` +
+        `${cm.systemNote ? '（系统留痕）' : ''}${cm.resolved === true ? '（已解决）' : ''}`,
+      `- id：\`${cm.id}\`${level ? `　${level}` : ''}`
+    )
+    lines.push(cm.body || '（空）')
+  }
+  return { content: lines.join('\n'), summary: `#${c.seq} ${c.title}` }
+}
+
+/** 已结项的卡（`listCards` 会过滤掉，这里要能取到）。 */
+function allClosedCards(): BoardCard[] {
+  // 不另开查询接口：结项的卡数量少，且只在「按序号查」「搜索」两处需要。
+  return allCards().filter((c) => typeof c.closedAt === 'number' && c.closedAt > 0)
+}
+
+/**
+ * 结项四组里有没有命中关键词（`q` 已小写化）。
+ *
+ * 拆条走 `closeoutItems`，与 `board_get` 的输出口径一致——表单用 `\n` 存多条，
+ * 搜「描述」那种直接 `toLowerCase().includes` 就够，不必精确到条。
+ */
+function closeoutHitsKeyword(c: BoardCloseout, q: string): boolean {
+  return [c.stable1, c.stable2, c.improve1, c.improve2].some((raw) =>
+    closeoutItems(raw).some((item) => item.toLowerCase().includes(q))
+  )
+}
+
+/**
+ * 搜索结果里给结项卡附一行摘要，形如 `（已结项 · 4 条结论）`。
+ *
+ * ## 为什么带摘要但不带全文（我的判断）
+ *
+ * **带全文会把输出撑爆**：一张卡四组最多各 5 条、单条可达 200 字符，全文就是 4KB 起，
+ * 搜出 10 张结项卡就 40KB——搜索是「一次拿一批候选」的工具，不是「读一张卡」的工具，
+ * 那种体量会挤掉同一批里的其它命中，反而更难挑。
+ *
+ * **但完全不提也不对**：只给标题时，AI 没法区分「这是一张在做的卡」和「这是以前做过、
+ * 有 4 条结论的卡」，会照着在读的卡去重新做一遍。题目里说的「搜到了还得再 board_get 一次」
+ * 那个代价是**有意的**：`board_get` 一次只读一张，读者已经决定了要看哪张。
+ *
+ * 所以折中：**告诉它有结论、几条、以及怎么取**。一句话的成本，换掉「不知道有经验可查」。
+ */
+function closeoutSummary(c: BoardCard): string {
+  if (!c.closeout) return ''
+  const n = [c.closeout.stable1, c.closeout.stable2, c.closeout.improve1, c.closeout.improve2]
+    .reduce((acc, raw) => acc + closeoutItems(raw).length, 0)
+  if (!n) return ''
+  return `（已结项 · ${n} 条结论，用 board_get 看全文）`
+}
+
+async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const q = typeof a.query === 'string' ? a.query.trim().toLowerCase() : ''
+  if (!q) return { content: '请给一个非空的 query。', summary: '参数无效', isError: true }
+  const kind = a.kind === 'req' || a.kind === 'bug' ? a.kind : undefined
+  /*
+   * **默认搜全部项目**（与 `board_list` 相反）。
+   *
+   * 理由：这个工具的用途就是「这事以前在哪个项目里提过」，限死在一个项目里会漏掉
+   * 恰恰最该找到的那些（跨项目的重复需求）。要只搜一个项目就显式传 `project`。
+   */
+  const explicit = typeof a.project === 'string' ? a.project.trim() : ''
+  let projectId = ''
+  if (explicit) {
+    const resolved = resolveProjectArg(a.project, ctx)
+    if ('error' in resolved) return resolved.error
+    projectId = resolved.projectId
+  }
+  /*
+   * 候选集**包含已结项的卡**（方案 §4.2 第二步）。
+   *
+   * 以前只有 `listCards()`，于是「这件事以前做过吗」永远搜不到做过的那张——恰恰是最该搜到的那张。
+   * 结项卡的结论（`closeout` 四组）就存在这张卡上，搜不到等于那份经验彻底断在这里。
+   *
+   * **与 `board_list` 的分工没有改变**：`board_list` 仍是「现在都有什么事」（结项卡不出现，
+   * `board-store.ts` 那层过滤一个字没动，别改）；`board_search` 是「历史上有没有过」，
+   * 结项卡必须在内。两个工具的语义本来就不同，不是同一份候选集。
+   */
+  let cards = [...listCards(), ...allClosedCards()]
+  if (projectId) cards = cards.filter((c) => c.projectId === projectId)
+  if (kind) cards = cards.filter((c) => c.kind === kind)
+
+  const labelOf = (c: BoardCard): string | undefined => {
+    if (projectId) return undefined
+    return listProjects(true).find((x) => x.id === c.projectId)?.name ?? c.projectId
+  }
+
+  const hits: string[] = []
+  for (const c of cards) {
+    const where: string[] = []
+    if (c.title.toLowerCase().includes(q)) where.push('标题')
+    if ((c.description ?? '').toLowerCase().includes(q)) where.push('描述')
+    if (c.comments.some((cm) => cm.body.toLowerCase().includes(q))) where.push('评论')
+    if ((c.decisions ?? []).some((d) => [d.conclusion, d.reason, d.rejected ?? '', d.scope].join(' ').toLowerCase().includes(q)))
+      where.push('决策')
+    /*
+     * **结项结论也参与匹配**：这是「这件事以前做过吗」的主要落点。之前不搜它，
+     * 等于搜「软删」时找不到那张结项卡上写着「用软删不物理删」的经验。
+     */
+    if (c.closeout && closeoutHitsKeyword(c.closeout, q)) where.push('结项结论')
+    if (where.length) hits.push(`${cardLine(c, labelOf(c))}${closeoutSummary(c)}\n  命中：${where.join(' / ')}`)
+  }
+  if (!hits.length) {
+    return {
+      content: `没有卡命中「${a.query}」${projectId ? '（只搜了指定项目）' : '（已搜全部项目）'}。`,
+      summary: '0 条命中'
+    }
+  }
+  const scopeNote = projectId ? '（只搜了指定项目）' : '（跨全部项目；序号是项目内唯一的，注意看项目名）'
+  return { content: `命中 ${hits.length} 张卡${scopeNote}：\n${hits.join('\n')}`, summary: `${hits.length} 张卡命中` }
+}
+
+async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const scope = typeof a.scope === 'string' ? a.scope.trim() : ''
+  if (!scope) return { content: '请给 scope（模块名或文件路径）。', summary: '参数无效', isError: true }
+  /*
+   * **项目必填**：决策是项目内的约束（「这个项目不用 redux」）。跨项目返回会让
+   * A 项目的结论去限 B 项目——那是最难发现的一类错误：模型照着一个不相干的约束改代码。
+   */
+  const resolved = resolveProjectArg(a.project, ctx, { required: true })
+  if ('error' in resolved) return resolved.error
+  const projectId = resolved.projectId
+
+  const hits = listDecisionsByScope(scope).filter((h) => {
+    const c = getCard(h.cardId)
+    return c?.projectId === projectId
+  })
+  if (!hits.length) {
+    const p = listProjects(true).find((x) => x.id === projectId)
+    return {
+      content:
+        `项目「${p?.name ?? projectId}」里，「${scope}」上没有查到历史决策。\n` +
+        `（这不等于没定过——scope 由写决策的人填，可能填的是别的写法；也可能结论在另一个项目里，` +
+        `那样的话本工具**故意**不返回。）`,
+      summary: '0 条决策'
+    }
+  }
+  const p = listProjects(true).find((x) => x.id === projectId)
+  const lines = [`项目「${p?.name ?? projectId}」里，「${scope}」上查到 ${hits.length} 条历史决策（按时间升序）：`]
+  for (const h of hits) {
+    const d = h.decision
+    const statusLabel = d.status === 'confirmed' ? '已确认' : d.status === 'superseded' ? '**已失效**' : '待确认'
+    lines.push('', `### [${statusLabel}] ${d.conclusion}`)
+    if (d.rejected) lines.push(`- 否掉了：${d.rejected}`)
+    lines.push(`- 理由：${d.reason}`)
+    lines.push(
+      `- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）· ${d.decidedBy} · ${new Date(d.createdAt).toLocaleDateString()}`
+    )
+    lines.push(`- 属于卡 #${h.cardSeq} ${h.cardTitle}（${COLUMN_LABEL[h.column]}）\`${h.cardId}\``)
+    if (d.supersedes) lines.push(`- 取代了：${d.supersedes}`)
+  }
+  const superseded = hits.filter((h) => h.decision.status === 'superseded').length
+  if (superseded) lines.push('', `⚠️ 其中 ${superseded} 条**已失效**：它们的结论现在不作数，别照着做。`)
+  return { content: lines.join('\n'), summary: `${hits.length} 条决策` }
+}
+
+/**
+ * `board_comment` 的已声明参数名（与 `inputSchema` 一致）。
+ *
+ * 为什么要有这份名单：模型传错名字时旧实现静默丢弃（实测传过 `subject` 给 `board_link_commit`）。
+ * **加参数时必须同步这里**，否则新参数会被当成「未识别」在回执里被点名——
+ * 而模型看到「未识别的参数：parentId」会以为这个功能不存在。
+ */
+const COMMENT_PARAMS = ['cardId', 'body', 'parentId', 'commits'] as const
+
+/** `board_resolve` 的已声明参数名（同上，加参数时必须同步）。 */
+const RESOLVE_PARAMS = ['cardId', 'commentId', 'note'] as const
+
+/** 回复时一起登记的提交：`sha` 必填，`message` 可省（校验通过时以 git 里的为准）。 */
+type ReplyCommitArg = { sha: string; message?: string }
+
+/**
+ * 从工具参数里读 `commits`。
+ *
+ * 接受两种写法：`['abc123']` 与 `[{ sha: 'abc123', message: '...' }]`。
+ * 为什么都收：模型两种都会写，而为了「只允许一种」拒掉它没有任何好处——
+ * 它能表达的语义完全相同。**不是字符串也不是带 sha 的对象 → 直接丢弃**（由回执点名）。
+ */
+function readReplyCommits(v: unknown): { commits: ReplyCommitArg[]; bad: number } {
+  if (!Array.isArray(v)) return { commits: [], bad: 0 }
+  const commits: ReplyCommitArg[] = []
+  let bad = 0
+  for (const item of v) {
+    if (typeof item === 'string' && item.trim()) commits.push({ sha: item.trim() })
+    else if (item && typeof item === 'object' && typeof (item as ReplyCommitArg).sha === 'string' && (item as ReplyCommitArg).sha.trim()) {
+      const o = item as ReplyCommitArg
+      commits.push({ sha: o.sha.trim(), ...(typeof o.message === 'string' && o.message ? { message: o.message } : {}) })
+    } else bad++
+  }
+  return { commits, bad }
+}
+
+/**
+ * `board_comment`：写评论；带 `parentId` 时是回复，并可同时登记提交。
+ *
+ * ## 三件事是一个动作（文章 128 行）
+ *
+ * 原文：「Agent 会主动读取 CR 上的 unresolved 评论，按评论内容修改对应文档或代码、
+ * **提交新 commit**、回复并 resolve」。**「做了什么改动」和「这条评论处理完了」是同一个动作的两半**：
+ * 分两次调工具，AI 容易漏掉后者；分开之后「这条评论是被哪个提交解决的」这个关系也丢了。
+ *
+ * 所以带 `parentId` 的回复可以同时带 `commits`，三件事由一次调用完成：
+ * 写回复 → 挂提交 → 把被回复那条标已解决。
+ *
+ * ## 部分失败：回复优先，不回滚
+ *
+ * 提交挂失败**不让回复失败**：回复本身是主要目的（用户的话得到了回应）。
+ *  - 某个 sha 找不到 → 跳过它，回执点名，其余照挂；
+ *  - 那条评论**照常 resolve**（回复成功了）。
+ * 既不回滚整个操作，也不静默跳过——**部分成功要说出来**，否则 AI 会以为都成了。
+ *
+ * ## 边界
+ *
+ *  - `commits` 只在一级回复里生效：一级评论不带提交（还没处理什么，挂了也没有对应的评论）。
+ *    传了也不报错，回执说明被忽略。
+ *  - `parentId` 指向不存在 / 别的卡的评论 → 服务层拒（`invalid`），原话带出来。
+ *  - 回复的对象若本身是二级，服务层会自动挂到一级父上；自动 resolve 的目标就是那条一级父。
+ *  - AI resolve 自己写的评论：服务层会拒（收窄后：只有「被人回复过」才允许）。这里不预判。
+ *
+ * ## 回执为什么是两句
+ *
+ * 模型读回执是为了决定下一步。所以第一句给**结果**，需要补救的东西单独列在第二句——
+ * 三句平铺（回复已写 / 挂了两个提交 / 已标解决）读起来像流水账，「哪个没挂上」夹在中间会漏看。
+ */
+async function runBoardComment(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const body = typeof a.body === 'string' ? a.body : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  if (!body.trim()) return { content: '评论正文不能为空。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, COMMENT_PARAMS)
+  const caller = aiCaller(ctx)
+  const parentId = typeof a.parentId === 'string' ? a.parentId.trim() : ''
+  const { commits: wantCommits, bad: badCommits } = readReplyCommits(a.commits)
+
+  /* — 第一步：写回复（主目的，先做；它成功后续才有意义） — */
+  const r = addComment(cardId, {
+    authorId: caller.id,
+    authorName: caller.name,
+    body,
+    ...(parentId ? { parentId } : {})
+  }, caller, claimOf(ctx))
+  if (!r.ok) return boardFailure(r)
+
+  /* 找出新写的那条，以及它实际挂的父（parentId 可能被上挂过）。 */
+  const mine = r.card.comments[r.card.comments.length - 1]
+  const parent = mine?.parentId ? r.card.comments.find((x) => x.id === mine.parentId) : undefined
+  const isReply = !!parent
+
+  /** 需要 AI 知道的问题，集中放这里，最后并成第二句。 */
+  const problems: string[] = []
+
+  /* — 第二步：挂提交（只在回复里；逐个挂，局部失败不影响其它） — */
+  const linked: string[] = []
+  if (wantCommits.length && !isReply) {
+    problems.push('`commits` 只在回复（带 parentId）里生效，一级评论没有要处理的改动，这几个提交没挂')
+  } else if (wantCommits.length) {
+    for (const want of wantCommits) {
+      const resolved = await resolveCommitChecked(want.sha)
+      if (resolved.kind === 'bad-format') {
+        problems.push(`\`${want.sha}\` 不是合法的提交 sha（需 4-40 位十六进制），未挂`)
+        continue
+      }
+      if (resolved.kind === 'not-found') {
+        problems.push(`仓库里找不到提交 \`${want.sha}\`，未挂（确认 sha 与当前工作区）`)
+        continue
+      }
+      const verified = resolved.kind === 'ok' ? resolved.ref : null
+      const ar = addCommit(cardId, {
+        sha: verified?.sha ?? want.sha,
+        message: verified?.message ?? want.message ?? '',
+        ...(verified?.author ? { author: verified.author } : {}),
+        ...(verified?.at !== undefined ? { at: verified.at } : {}),
+        source: 'agent'
+      }, claimOf(ctx))
+      if (!ar.ok) {
+        problems.push(`把提交 \`${want.sha}\` 挂到卡上失败：${ar.message ?? ar.reason}`)
+        continue
+      }
+      linked.push((verified?.sha ?? want.sha).slice(0, 8))
+      if (!verified) problems.push(`\`${want.sha}\` 未校验（当前没有挂载工作区），已按原值挂上`)
+    }
+  }
+  if (badCommits) problems.push(`commits 里有 ${badCommits} 项无法识别（既不是 sha 字符串，也没有 sha 字段），已跳过`)
+
+  /* — 第三步：把被回复的那条标已解决（回复成功就算处理完） — */
+  let resolved = false
+  if (parent && !parent.parentId && parent.resolved !== true) {
+    const rr = setCommentResolved(cardId, parent.id, true, caller)
+    if (rr.ok) resolved = true
+    else problems.push(`那条评论没能标为已解决：${rr.message ?? rr.reason}`)
+  }
+
+  if (extras.length) {
+    problems.push(`未识别的参数已忽略：${extras.join('、')}（本工具接受 ${COMMENT_PARAMS.join(' / ')}）`)
+  }
+
+  /* — 回执：第一句给结果，第二句列需要补救的 — */
+  const head = isReply
+    ? `已回复 ${parent!.authorName} 的评论${resolved ? '，并标为已解决' : ''}`
+    : `已给 #${r.card.seq} ${r.card.title} 写了一条评论`
+  const tail = linked.length ? `；顺带挂了 ${linked.length} 个提交（${linked.join('、')}）` : ''
+  return {
+    content: `${head}${tail}。` + (problems.length ? `\n\n⚠️ 需要你留意：${problems.join('；')}。` : ''),
+    // summary 也要让「有要补救的」看得出来——列表里只显示这一行。
+    summary: problems.length
+      ? `已写${isReply ? '回复' : '评论'}（${problems.length} 处需留意）`
+      : isReply && resolved
+        ? '已回复并标记已解决'
+        : '已写评论'
+  }
+}
+
+/**
+ * `board_resolve`：只标记、不回复。
+ *
+ * 为什么不在这里校验「不能 resolve 自己的」：服务层 `setCommentResolved` 已经判了，
+ * 工具层再判一次就是两份规则。这里只把拒绝翻成模型能照做的话。
+ */
+async function runBoardResolve(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const commentId = typeof a.commentId === 'string' ? a.commentId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  if (!commentId) return { content: '请给 commentId。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, RESOLVE_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${RESOLVE_PARAMS.join(' / ')}。`
+    : ''
+
+  const caller = aiCaller(ctx)
+  const r = setCommentResolved(cardId, commentId, true, caller)
+  if (!r.ok) {
+    if (r.reason === 'forbidden') {
+      return {
+        content: `${r.message ?? ''}\n\n这条评论如果是你自己写的，改用 \`board_comment\`（带 parentId）回复它——回复会把它标为已解决，但你不能直接标记自己的。${extraNote}`,
+        summary: '被权限黑名单拒绝',
+        isError: true
+      }
+    }
+    if (r.reason === 'invalid') {
+      return {
+        content: `${r.message ?? ''}\n\n要标记的是它所属的一级评论：先用 board_get 找到 parentId 指向的那条。${extraNote}`,
+        summary: '不能标记这条评论',
+        isError: true
+      }
+    }
+    return boardFailure(r)
+  }
+  const note = typeof a.note === 'string' && a.note.trim() ? a.note.trim() : ''
+  const target = r.card.comments.find((x) => x.id === commentId)
+  return {
+    content:
+      `已把 #${r.card.seq} 上 ${target?.authorName ?? '某人'} 写的那条评论标为已解决。` +
+      (note ? `\n\n处理说明（本次回执，未写进评论）：${note}` : '') +
+      extraNote,
+    summary: '已标记已解决'
+  }
+}
+
+/**
+ * `board_link_commit` 的**已声明参数名**（与 `inputSchema` 一致，也与 `BoardCommitRef` 的字段一致）。
+ *
+ * 为什么要把这份名单写成常量：模型传错名字（实测传过 `subject`）时，旧实现把它当不存在、
+ * 静默存成空串——用户以为关联成功了，实际丢了一段信息。有了这份名单就能在回执里点名。
+ * **加字段时这里与 `inputSchema` 要一起改**（下面 `runBoardLinkCommit` 的开头会核对）。
+ */
+const LINK_COMMIT_PARAMS = ['cardId', 'sha', 'message', 'author', 'package', 'additions', 'deletions'] as const
+
+/**
+ * 挑出调用方传了、但本工具**不认识**的参数名。
+ *
+ * 为什么要做这件事、不只靠 schema：schema 是给模型看的说明，**不是运行时过滤**——
+ * 主进程收到的 `args` 是模型原样发来的对象，多出来的键不会有任何人报错。
+ * 于是「字段名猜错」的后果是静默的：值丢了、调用还返回成功。
+ * 这类错误用户看不出来（只知道「我明明填了标题」），所以必须在回执里说出来。
+ */
+function unknownParams(a: Record<string, unknown>, known: readonly string[]): string[] {
+  const set = new Set(known)
+  return Object.keys(a).filter((k) => !set.has(k))
+}
+
+async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const shaInput = typeof a.sha === 'string' ? a.sha.trim() : ''
+  if (!cardId || !shaInput) return { content: '请给 cardId 与 sha。', summary: '参数无效', isError: true }
+
+  // 传了不认识的参数：不拒绝（可能只是多带了一个无害的键），但必须在回执里点名。
+  const extras = unknownParams(a, LINK_COMMIT_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${LINK_COMMIT_PARAMS.join(' / ')}` +
+      (extras.includes('subject') ? '（提交信息首行用 `message`，不是 `subject`）' : '') +
+      '。如果其中本意是要传的字段，请改名后重新调用。'
+    : ''
+
+  /*
+   * 先经 git 校验 sha。
+   *
+   * 旧实现直接接受任何字符串，后果是界面上留一条点进去 diff 为空的死链——
+   * 用户以为关联成功，实际什么都没关联上（实测 `deadbeef1234` 被原样接受）。
+   *
+   * 三种「解析不到」要分开处理，压成一种会给出误导性的错误：
+   *  - `no-workspace`：没打开过项目，**无从校验**。放行，但回执明说「未校验」——
+   *    假装校验了比不校验更糟。
+   *  - `bad-format` / `not-found`：有工作区、但这不是一个真实提交。**拒绝**。
+   */
+  const resolved = await resolveCommitChecked(shaInput)
+  if (resolved.kind === 'bad-format') {
+    return {
+      content: `\`${shaInput}\` 不是合法的提交 sha（需要 4-40 位十六进制字符）。${extraNote}`,
+      summary: 'sha 格式不对',
+      isError: true
+    }
+  }
+  if (resolved.kind === 'not-found') {
+    return {
+      content:
+        `仓库里找不到这个提交：\`${shaInput}\`。请确认 sha 是否正确、以及当前工作区是否就是那个仓库。` +
+        `（可以传短 sha，但至少 4 位；完整 40 位最稳妥。）${extraNote}`,
+      summary: '仓库里找不到该提交',
+      isError: true
+    }
+  }
+
+  const verified = resolved.kind === 'ok' ? resolved.ref : null
+  const unverifiedNote =
+    resolved.kind === 'no-workspace'
+      ? `\n\n⚠️ 当前没有挂载工作区，**无法校验这个 sha**（未做存在性检查）。落盘的是你给的 \`${shaInput}\`。`
+      : ''
+
+  /*
+   * 校验通过时**以 git 里的真实值为准**：sha 存完整 40 位（短前缀会让以后 `deadbeef` 这类
+   * 前缀产生歧义），message / author / at 也用 git 的——调用方传错或漏传都不影响落盘内容。
+   * 没校验时（无工作区）只能用调用方给的值，message 缺了就是空串（回执会提一句）。
+   */
+  const r = addCommit(cardId, {
+    sha: verified?.sha ?? shaInput,
+    message: verified?.message ?? (typeof a.message === 'string' ? a.message : ''),
+    ...(verified?.author
+      ? { author: verified.author }
+      : typeof a.author === 'string' && a.author
+        ? { author: a.author }
+        : {}),
+    ...(verified?.at !== undefined ? { at: verified.at } : {}),
+    ...(typeof a.package === 'string' && a.package.trim() ? { package: a.package.trim() } : {}),
+    source: 'agent',
+    ...(typeof a.additions === 'number' ? { additions: a.additions } : {}),
+    ...(typeof a.deletions === 'number' ? { deletions: a.deletions } : {})
+  }, claimOf(ctx))
+  if (!r.ok) return boardFailure(r)
+
+  const shown = (verified?.sha ?? shaInput).slice(0, 8)
+  const total = (r.card.commits ?? []).length
+  const msgNote = !verified && !(typeof a.message === 'string' && a.message.trim())
+    ? '\n\n⚠️ 这次没有提交信息（没校验、也没传 `message`），列表里只能看到 sha。'
+    : ''
+  return {
+    content:
+      `已把提交 \`${shown}\` 关联到 #${r.card.seq} ${r.card.title}（这张卡现在共 ${total} 个提交）。` +
+      unverifiedNote +
+      extraNote +
+      msgNote,
+    summary: '已关联提交'
+  }
+}
+
+/**
+ * `board_move`：AI 自己换列（方案 D8 给的动作、D12 只限制跨列往前推）。
+ *
+ * 服务层 `setColumn` 已经有全部规则，这里**只是转交 + 把拒绝翻成人话**：
+ *  - 往前跨多格 → `forbidden`（"AI 只能一次推一格"）；
+ *  - 往回跨格 → 允许（D13）；
+ *  - 已结项的卡 → `invalid`。
+ *
+ * 为什么不在工具层再判一次列序：那会有两份规则，迟早有一份先改。
+ */
+async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  const column = a.column
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  if (
+    column !== 'clarify' &&
+    column !== 'clarified' &&
+    column !== 'planned' &&
+    column !== 'building'
+  ) {
+    return {
+      content: `column 必须是 clarify / clarified / planned / building 之一，收到的是「${String(column)}」。`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const before = getCard(cardId)
+  const from = before?.column
+  const reason = typeof a.reason === 'string' && a.reason.trim() ? a.reason.trim() : ''
+  /*
+   * 三个分支，只有「退回且带 reason」走合成函数：
+   *
+   *  1. **退回 + 有 reason** → `setColumnWithNote`：换列与依据合成一次落盘、一次广播，
+   *     依据写成卡评论里的 `systemNote: 'rollback'`（协议里本来就有这个值域）。
+   *  2. 推进 / 同列 → `setColumn`（推进不需要依据；同列时 reason 没处落）
+   *  3. 退回但没 reason → `setColumn`（无依据可写，不该凭空塞一条空评论）
+   *
+   * **为什么只有退回才落依据**：退回是「把事交回给人」，模型必须说清哪里不对；
+   * 推进是模型自己完成了一步，理由可有可无。而且若推进也落，AI 每推一格就多一条评论，
+   * 卡的评论流会被它自己刷满。
+   *
+   * 「退回」的判据用 `BOARD_COLUMN_ORDER` 的列序（协议里唯一的列序来源），
+   * 与下面回执文案的 `forward` 判断共用同一个口径——两处必须一致，否则会出现
+   * 「回执说退回、却没落依据」这种自相矛盾。
+   */
+  const targetIdx = BOARD_COLUMN_ORDER.indexOf(column)
+  const fromIdx = from ? BOARD_COLUMN_ORDER.indexOf(from) : -1
+  const isRollback = fromIdx >= 0 && targetIdx >= 0 && targetIdx < fromIdx
+
+  /*
+   * 需求卡提议（M2-F）：**目标列是开启中的质量门时，不调 `setColumn`、只登记 F 提议**。
+   *
+   * 判据是「调用前后的列」，所以必须在任何写之前算：换完再算拿到的是新列，判不出方向。
+   *
+   *  · 目标是**开启中**的质量门（`clarified`/`planned`/`building`）→ F 卡 `reqadvance`，
+   *    **本函数直接返回**（不落盘、不出 E）。列真的不变，等用户在会话里点「确认推进」。
+   *  · 质量门**关着** → `classifyMove` 返回 null，落到下面正常 `setColumn` 落盘、不出卡。
+   *  · 回退 → E 卡 `reqmove`，纯通知、**不进边车**（事已写进 board.json 的 column）。
+   *
+   * ## 为什么这里必须真的不落盘（原来那版是错的）
+   *
+   * 原实现「先 setColumn 再挂 F 卡」——卡已经挪过去了，用户点「确认推进」时
+   * `card.column !== seed.from`，`resolveAdvance` 必判 stale，**F 卡永远确认不了**，
+   * 且实际效果是「AI 自己推进、用户确认没用」，违背方案原意（§3.1/§5-F：往前必确认）。
+   * 现在把「登记提议」与「真正换列」拆开：本函数只登记，`chat:resolve-req` 才 `setColumn`。
+   */
+  const gates = readBoardSettings().qualityGates
+  const proposal = from ? classifyMove(from, column, reason, gates) : null
+  if (proposal && proposal.kind === 'reqadvance') {
+    /*
+     * **不查有没有同目标列的 pending 提议**：用户明确要求撤掉这条判重。
+     * 理由（用户原话）：「申请不通过，我让 ai 改，然后他在申请，有什么问题吗？」
+     * 正常流程就是反复申请；重复申请最坏只是会话里多一张 F 卡，用户无视即可，两张都点第二张走 stale。
+     * 代码里拦反而会在 AI 真想再推一次时**静默吞掉**，让用户看不到那张卡——比多一张卡更糟。
+     * 抑制重复**只靠回执文案**（见下面 content「不要重复调用」）。
+     */
+    const filled = fillAdvanceSeed(proposal, cardId)
+    const seq = filled.kind === 'reqadvance' ? filled.seq : undefined
+    const title = filled.kind === 'reqadvance' ? filled.title : undefined
+    return {
+      content:
+        `已为 #${seq ?? '?'}「${title ?? ''}」提交推进申请：${COLUMN_LABEL[from as keyof typeof COLUMN_LABEL] ?? from} → ${COLUMN_LABEL[column as keyof typeof COLUMN_LABEL] ?? column}。` +
+        `**列还没有变**，需要用户在会话里点「确认推进」才会真正移动。**不要重复调用**，用户能看到这张确认卡。`,
+      summary: '已提交推进申请，待用户确认',
+      reqproposal: filled
+    }
+  }
+
+  const caller = aiCaller(ctx)
+  const r =
+    isRollback && reason
+      ? setColumnWithNote(
+          cardId,
+          column,
+          { authorId: caller.id, authorName: caller.name, body: `**退回依据**：${reason}` },
+          caller,
+          claimOf(ctx)
+        )
+      : setColumn(cardId, column, false, caller, claimOf(ctx))
+  if (!r.ok) {
+    // 把 forbidden 翻成模型能照做的说明，而不是让它原样重试同一个动作。
+    if (r.reason === 'forbidden') {
+      return {
+        content:
+          `${r.message ?? ''}\n\n要往前推进多列，只能由用户在界面上拖，或分多次一格一格推` +
+          `（下一次调用就可以从现在的位置再推一格）。`,
+        summary: '被权限黑名单拒绝',
+        isError: true
+      }
+    }
+    return boardFailure(r)
+  }
+
+  const to = r.card.column
+  const moved = !!from && from !== to
+  /*
+   * 方向要分开说：「推到」只用于往前走；往回是「退回」，同列是「保持」。
+   * 一律说「推到」会让「方案确认 → 待澄清」读起来像一次推进，恰好反了。
+   * 列序直接取协议常量 `BOARD_COLUMN_ORDER`（唯一的列序来源），不在这里另写一份数组。
+   */
+  const forward = moved && BOARD_COLUMN_ORDER.indexOf(to) > BOARD_COLUMN_ORDER.indexOf(from)
+  const moveWord = !moved
+    ? `保持不动（已在 ${COLUMN_LABEL[to]}）`
+    : forward
+      ? `推到 ${COLUMN_LABEL[to]}`
+      : `退回 ${COLUMN_LABEL[to]}`
+  /*
+   * 回执里关于 `reason` 的说法必须与**实际发生了什么**一致：
+   * 落盘了就说落盘了（并指出在哪能读到），没落盘就别提「已记」。
+   * 早先这里写的是「本次回执，未落盘」——那种描述会让模型以为理由没进系统，
+   * 于是下次又复述一遍。
+   */
+  const reasonNote = !reason
+    ? ''
+    : isRollback
+      ? `\n\n退回依据已记在该卡的评论里（系统留痕），用户打开看板就能看到。`
+      : `\n\n这条理由只作本次回执，没有落盘（只有「退回」才记依据）。`
+  /*
+   * 走到这里说明**已经真的落盘换列**（质量门开启的推进已在上面提前 return，不会到这）。
+   *  · 回退 → E 卡 `reqmove`，纯通知，不进边车；
+   *  · 质量门**关着**的推进 → `classifyMove` 返回 null，不带任何卡（已按老行为落盘）。
+   */
+  return {
+    content:
+      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` + reasonNote,
+    summary: !moved ? '列未变' : forward ? `已推到 ${COLUMN_LABEL[to]}` : `已退回 ${COLUMN_LABEL[to]}`,
+    ...(proposal && proposal.kind === 'reqmove'
+      ? {
+          reqmoved: {
+            cardId: r.card.id,
+            seq: r.card.seq,
+            title: r.card.title,
+            // 走到这里 `from` 必有值（上面的 proposal 由 `from ? classifyMove(...)` 得来）。
+            from: (from ?? to) as 'clarify' | 'clarified' | 'planned' | 'building',
+            to: to as 'clarify' | 'clarified' | 'planned' | 'building'
+          }
+        }
+      : {})
+  }
+}
+
+async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  /* 结论 / stage 提取一次，两处用（写决策 + 填种子）：两处各算一次会因取值规则改动而漂移。 */
+  const conclusion = typeof a.conclusion === 'string' ? a.conclusion : ''
+  const stage = a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail'
+  const r = addDecision(
+    cardId,
+    {
+      conclusion,
+      reason: typeof a.reason === 'string' ? a.reason : '',
+      scope: typeof a.scope === 'string' ? a.scope : '',
+      ...(typeof a.rejected === 'string' && a.rejected.trim() ? { rejected: a.rejected } : {}),
+      stage,
+      // **恒为 proposed**：写死在这里，不接受参数覆盖。人点确认才升 confirmed。
+      status: 'proposed',
+      decidedBy: aiCaller(ctx).id
+    },
+    aiCaller(ctx),
+    claimOf(ctx)
+  )
+  if (!r.ok) return boardFailure(r)
+  return {
+    content: `已提一条决策候选到 #${r.card.seq} ${r.card.title}，状态「待确认」——要用户点了才生效。`,
+    summary: '已提决策候选',
+    /*
+     * D 卡（决策候选）的登记种子（M1）。`addDecision` 本身已经落盘（`status: 'proposed'`），
+     * 这不算 M1 新增写入——它与 `board_create` 建草稿同属「工具既有行为」。这里只让用户在会话里看见这张卡。
+     *
+     * `conclusion` / `stage` 一并进种子（M2）：流式铸卡与重开重建共用这一份，见
+     * `ReqProposalSeed` 的 `reqdecision` 分支说明。
+     */
+    ...(() => {
+      const seed = seedForDecision(r.card.id, { conclusion, stage })
+      return seed ? { reqproposal: seed } : {}
+    })()
+  }
+}
+
+async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const title = typeof a.title === 'string' ? a.title.trim() : ''
+  if (!title) return { content: '请给 title。', summary: '参数无效', isError: true }
+  /*
+   * **建子卡时不解析项目**：子卡继承父卡的项目（协议 `parentId` 那条）。此时若还按
+   * `project` / 挂载目录推导，会得到一个与父卡无关的项目 id，然后被 `createCard` 忽略——
+   * 但推导**失败**时它会先报错，于是「拆一张挂在 A 项目下的卡」会因为「当前目录对不上任何项目」
+   * 而被拦下，报的还是个项目问题，与真实原因无关。所以子卡这条路整段跳过。
+   */
+  const parentId = typeof a.parentId === 'string' ? a.parentId.trim() : ''
+
+  /*
+   * **建卡必须落到一个具体项目**（`required: true`）。
+   *
+   * 为什么不跟 `board_list` 一样「推导不出就列全部」：写操作没有「全部项目」这个落点。
+   * `board_list` 拿不到项目时列全部是合理出口（用户要的是总览），建卡拿不到项目时
+   * 只剩两个选择——报错，或者**猜一个**。猜的后果是卡出现在用户没想到的地方，
+   * 而且 AI 自己不会发现（`createCard` 返回 ok，界面在另一个项目下看不见它）。
+   *
+   * 这段以前**完全没接**：schema 里声明了 `project` 并承诺「推导不出会报错，
+   * 不会静默落到默认项目」，而实现压根没读 `a.project`，`createCard` 收到
+   * `projectId: undefined` → 服务层兜底 `'default'`。承诺与行为相反比没承诺更糟：
+   * 模型会信描述、放心省略 project，于是卡全进 `default`。
+   *
+   * 报错信息里**必须带可选项目 id**：模型手里只有项目**名**（对话里提到的是名字），
+   * 只有 `board_projects` 才能拿到 id。只说「必须指定 project」等于让它再猜一次。
+   * `resolveProjectArg` 的 required 分支已经拼上了 `现有项目：<id>（<name>）…`。
+   */
+  let projectId: string | undefined
+  if (!parentId) {
+    const resolved = resolveProjectArg(a.project, ctx, { required: true })
+    if ('error' in resolved) return resolved.error
+    projectId = resolved.projectId
+  }
+
+  const caller = aiCaller(ctx)
+  const r = createCard({
+    title,
+    kind: a.kind === 'bug' ? 'bug' : 'req',
+    /*
+     * **本工具恒为草稿**：`board_create` 是「AI 要把讨论落成卡」的入口，产出的必然是
+     * `draft: true`，要用户点确认才成真卡（五条黑名单之一）。
+     *
+     * 这里**不是**「AI 只有这一个建卡入口」的意思了——自 `board_propose_create` 起有两个：
+     *   · `board_create`：要落卡 → 建草稿（本工具，走 C 卡确认）；
+     *   · `board_propose_create`：只想提议、不想在板上留下任何东西 → **不写盘**，只登记提议（走 B 卡确认）。
+     * 两者**都不产出正式卡**，黑名单的实质是该值写死、没有任何参数能放开它，
+     * 而不是「入口只有一个」。要建正式卡，只能由用户在卡上点确认后走 `confirmed` 身份。
+     */
+    draft: true,
+    creator: { id: caller.id, name: caller.name },
+    ...(projectId ? { projectId } : {}),
+    ...(parentId ? { parentId } : {}),
+    ...(typeof a.description === 'string' ? { description: a.description } : {}),
+    ...(a.priority === 'P0' || a.priority === 'P1' || a.priority === 'P2' ? { priority: a.priority } : {}),
+    ...(Array.isArray(a.tags) ? { tags: a.tags.filter((t): t is string => typeof t === 'string') } : {}),
+    /*
+     * 来源会话：**优先用当前上下文**，其次才是模型给的值。
+     *
+     * 为什么反过来：`sessionId` 的语义是「这张卡是从哪个对话提出来的」，而当前对话本来就是知道的
+     * （`ctx.sessionId`，`claimOf` 用的同一个来源）。schema 里它是**可选**，模型十次有九次不传，
+     * 结果草稿卡没有 `sessionId`，而「草稿卡确认」弹窗的判定正是 `card.sessionId === 本会话`
+     * （见 `renderer/.../DraftConfirmDialog.tsx`）—— 卡就永远点不到确认。
+     * 模型传时仍以它的值为准（模型可能在建「别的对话里聊出来的卡」）。
+     */
+    ...(typeof a.sessionId === 'string' && a.sessionId
+      ? { sessionId: a.sessionId }
+      : ctx.sessionId
+        ? { sessionId: ctx.sessionId }
+        : {}),
+    ...(typeof a.sessionTitle === 'string' && a.sessionTitle ? { sessionTitle: a.sessionTitle } : {})
+  })
+  if (!r.ok) return boardFailure(r)
+  /*
+   * 返回里**带上项目名**：模型此刻最需要确认的就是「卡落到哪个项目了」。
+   * 不带的话它只能从 `#1` 反推，而 `#1` 在每个项目里都存在——正是这次缺陷的形态。
+   */
+  const pname = listProjects(true).find((p) => p.id === r.card.projectId)?.name ?? r.card.projectId
+  if (parentId) {
+    /*
+     * 子卡的回执要给出三件它自己看不到的事：**父卡是谁**（它只认 parentId）、
+     * **排在第几**（`childOrder` 决定展开列表里的位置）、**初始状态是什么**（后面推进要基于它）。
+     */
+    return {
+      content:
+        `已建子卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`），挂在父卡 \`${parentId}\` 下第 ${r.card.childOrder} 位，` +
+        `初始状态 pending。项目与列继承自父卡（「${pname}」/ ${r.card.column}）。` +
+        `它同样是草稿，等用户点确认；推进进度用 board_child_state。`,
+      summary: '已建子卡'
+    }
+  }
+  return {
+    content:
+      `已建草稿卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`，项目「${pname}」\`${r.card.projectId}\`）。` +
+      `它是草稿：界面上半透明，等用户点确认才成真卡。`,
+    summary: '已建草稿卡',
+    /*
+     * C 卡（草稿转正）的登记种子（M1）。**草稿是工具本身建的**，这里只额外挂一条「等用户转正」的提议
+     * ——方案 §7-N8 已定：`board_create` 出 C 卡、不驳回它的建卡行为。
+     * 会话标题要「关联到本会话」那一行用；取不到会话就带 `sessionId` 里给的（或空）。
+     */
+    ...(ctx.sessionId
+      ? (() => {
+          const s = getSession(ctx.sessionId)
+          const seed = seedForDraft(r.card.id, s ? sessionTitleOf(s) : '')
+          return seed ? { reqproposal: seed } : {}
+        })()
+      : {})
+  }
+}
+
+/**
+ * `board_propose_create`：**只在板上提议**建一张新卡，不写盘（M2，方案 §7-N8 的 (a)）。
+ *
+ * ## 为什么需要一个新工具，而不是给 `board_create` 加参数
+ *
+ * 方案 §7-N8 对比过三个做法，否掉了「加 `proposeOnly: true`」与「解析 AI 的自然语言」：
+ *
+ *  - 同一个工具两种截然不同的副作用（一个建卡、一个不建卡），收据总结与错误提示都要分叉，
+ *    而且「不建卡」的调用却叫 `create`，语义拧着，模型极易误用；
+ *  - 解析自然语言不可靠，且仓库明令不在循环里做这类启发式特判。
+ *
+ * 采用「一个工具一种副作用」：判别依据是**工具调用事实**，主进程不需要读懂 AI 说了什么。
+ *
+ * ## 它真的不写盘
+ *
+ * 全程只调两个**只读**函数：`resolveProjectArg`（解析项目 id）与 `findDuplicateCard`
+ * （判重）。返回的 `reqproposal` 由 agent-loop 记进会话边车（`reqproposals`），
+ * 那是 `chat.json` 不是 `board.json`。所以「板上零变化」是结构性成立的，不是靠约定。
+ *
+ * ## 判重（N3：只做精确判重）
+ *
+ * 命中时**仍然返回 ok**（让 AI 知道提议已登记、用户看到了），但回执里明确说「已有 #N」，
+ * 并把命中项写进种子（`seed.dup`）——卡上也显示同一句。**不因为命中就拒绝登记**：
+ * 用户可能就是要「合并到那张」，而拒绝会让 AI 反复换措辞重试同一个提议。
+ */
+async function runBoardProposeCreate(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const title = typeof a.title === 'string' ? a.title.trim() : ''
+  if (!title) return { content: '请给 title。', summary: '参数无效', isError: true }
+
+  /*
+   * 项目：与 `board_create` **同口径**（`required: true`）。
+   *
+   * 必须在这里解析成 id 并**定格进种子**——用户确认时挂载目录可能已经变了，那时再解析一次
+   * 就会落到另一个项目，于是「用户看到的卡」与「落下的卡」不是同一件事。
+   */
+  const resolved = resolveProjectArg(a.project, ctx, { required: true })
+  if ('error' in resolved) return resolved.error
+  const projectId = resolved.projectId
+  const kind = a.kind === 'bug' ? 'bug' : 'req'
+
+  const dup = findDuplicateCard({ title, kind, projectId })
+  const pname = listProjects(true).find((p) => p.id === projectId)?.name ?? projectId
+  const only = ctx.sessionId ? getSession(ctx.sessionId) : undefined
+  const sessionTitle = only ? sessionTitleOf(only) : ''
+
+  const seed = seedForCreate({
+    projectId,
+    sessionTitle,
+    ...(dup ? { dup: { seq: dup.seq, title: dup.title, draft: dup.draft, closed: dup.closed } } : {})
+  })
+
+  const dupNote = dup
+    ? `\n\n⚠️ 板上已有 #${dup.seq}「${dup.title}」看起来是同一件事（同项目、同类型、标题规范化后一致）` +
+      `${dup.closed ? '，而且那张已结项' : dup.draft ? '，是草稿' : ''}。` +
+      `**不要再调 board_create 建第二张**：用户看到的那张卡上就有这句提示，让他决定合并还是新建。`
+    : ''
+
+  return {
+    content:
+      `已在会话里提议建卡「${title}」（项目「${pname}」\`${projectId}\`，${kind === 'bug' ? 'Bug' : '需求'}）。` +
+      `**板上没有任何变化**：你只提了议，用户点「创建并认领」才会真的建一张正式卡，点「不建」就什么都不留。` +
+      dupNote,
+    summary: dup ? '已提议（撞上同主题）' : '已提议建卡',
+    reqproposal: seed
+  }
+}
+
+/**
+ * `board_propose_closeout`：**只在会话里提议结项**，不写盘（G 卡）。用户点「确认入库」才由
+ * `chat:resolve-req` 调 `closeoutCard` 落盘。
+ *
+ * ## 不写盘是结构性的
+ *
+ * 全程只调只读函数：`getCard`（取卡）+ `isClosed` / `isDiscarded`（能不能结的判据）。返回的
+ * `reqproposal` 由 agent-loop 记进会话边车（`reqproposals`，属 `chat.json`），**不碰 `board.json`**。
+ * 真正的写盘在 `req-resolve.ts` 的确认分支——只有人点了才发生。
+ *
+ * ## 校验与 `closeoutCard` 同口径，但**只做前置判断**
+ *
+ * 结项只允许在「实现中」（`building`）。这里提前判一次，好让 AI 立刻得到「这卡现在不能结」的回执，
+ * 而不是等用户点了确认才在 `closeoutCard` 里报 `invalid`。真正的把关仍在 `closeoutCard`（那里必须自己守）。
+ */
+async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const c = getCard(cardId)
+  if (!c) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  if (isClosed(c)) return { content: `#${c.seq} 已经结项过了，不覆盖原结论。`, summary: '已结项', isError: true }
+  if (isDiscarded(c)) return { content: `#${c.seq} 在回收站里，不能结项。`, summary: '已丢弃', isError: true }
+  if (c.column !== 'building')
+    return {
+      content: `只能在「实现中」结项，#${c.seq}「${c.title}」当前不在实现中。`,
+      summary: '不在实现中',
+      isError: true
+    }
+
+  /* 四组：字符串数组 → 去空白、丢空条、每组截 5（与结项屏 §3.3.2 的每组 1–5 同口径）。 */
+  const norm = (v: unknown): string[] =>
+    Array.isArray(v)
+      ? v.filter((x): x is string => typeof x === 'string').map((s) => s.trim()).filter(Boolean).slice(0, 5)
+      : []
+  const raw = (a.groups ?? {}) as Record<string, unknown>
+  const groups = {
+    stable1: norm(raw.stable1),
+    stable2: norm(raw.stable2),
+    improve1: norm(raw.improve1),
+    improve2: norm(raw.improve2)
+  }
+  if (groups.stable1.length + groups.stable2.length + groups.improve1.length + groups.improve2.length === 0)
+    return { content: '四组都空，结项至少要有一条内容。请先 board_get 读全卡再拟。', summary: '四组为空', isError: true }
+
+  const seed = seedForCloseout(cardId, groups)
+  if (!seed) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  return {
+    content:
+      `已在会话里提议结项 #${c.seq}「${c.title}」（四组共 ` +
+      `${groups.stable1.length + groups.stable2.length + groups.improve1.length + groups.improve2.length} 条）。` +
+      `**板上没有任何变化**：用户点「确认入库」才会真的结项，点「取消」就什么都不留。` +
+      `**不要重复调用**，用户能看到这张结项卡。`,
+    summary: '已提议结项',
+    reqproposal: seed
+  }
+}
+
+/**
+ * `board_verify`：记一次验收运行。
+ *
+ * 参数校验的**唯一来源是服务层的 `runVerification`**（`title` / `category` / `result`
+ * 的枚举与空值判断都在那里）。工具层只做两件它做不了的事：
+ *  ① 把 `category` / `result` 的**类型收窄**（服务层接的是字面量联合类型）；
+ *  ② 把拒绝原因转成人能执行的下一步（模型看到「被拒」才知道该改什么）。
+ *
+ * 为什么不在工具层再判一遍枚举：两份规则迟早有一份先改，改漏的那份就是漏洞。
+ */
+const VERIFY_PARAMS = ['cardId', 'title', 'category', 'result', 'command', 'evidence'] as const
+
+async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, VERIFY_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${VERIFY_PARAMS.join(' / ')}。`
+    : ''
+
+  /*
+   * 枚举值传错时**在工具层先给一句带选项的话**：服务层也会拒（它必须自己守，不能依赖调用方），
+   * 但它的报错是「收到 xxx」这种开发者口吻，模型据此改名重试时容易再猜错一次。
+   */
+  const category = a.category
+  if (category !== 'positive' && category !== 'negative' && category !== 'regression') {
+    return {
+      content: `category 只能是 positive / negative / regression 之一，收到：${String(category)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  const result = a.result
+  if (result !== 'pass' && result !== 'fail' && result !== 'pending') {
+    return {
+      content: `result 只能是 pass / fail / pending 之一，收到：${String(result)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const r = runVerification(
+    cardId,
+    {
+      title: typeof a.title === 'string' ? a.title : '',
+      category,
+      result,
+      ...(typeof a.command === 'string' ? { command: a.command } : {}),
+      ...(typeof a.evidence === 'string' ? { evidence: a.evidence } : {})
+    },
+    claimOf(ctx)
+  )
+  if (!r.ok) return boardFailure(r)
+
+  /*
+   * 回执要说清「这是新用例还是重跑」：两者的后果不同（重跑会动 `history` 与顶部汇总），
+   * 模型若没意识到自己覆盖了上一轮结论，会以为「又多记了一条」。
+   */
+  const all = r.card.verifications ?? []
+  const wanted = typeof a.title === 'string' ? a.title.trim() : ''
+  const mine = all.find((v) => v.title === wanted)
+  const runs = mine ? (mine.history?.length ?? 0) + 1 : 1
+  return {
+    content:
+      `已记验收「${typeof a.title === 'string' ? a.title.trim() : ''}」（${result}，${category}）到 #${r.card.seq}。` +
+      `这张卡现在共 ${all.length} 条用例；这一条是第 ${runs} 次运行` +
+      `${runs > 1 ? '（上一次的结论已移入历史，界面默认折叠）' : ''}。${extraNote}`,
+    summary: '已记验收'
+  }
+}
+
+/**
+ * `board_child_state`：改子卡状态 / 搁置。
+ *
+ * `state` 与 `shelved` **同时给 → 拒绝**，不猜优先级：两个字段表达的是两件事
+ * （一个是「做到哪」，一个是「先不做」），同时给意味着模型没想清要哪个。
+ * 静默挑一个更危险——它会让模型以为两个都改了。
+ */
+const CHILD_PARAMS = ['cardId', 'state', 'shelved'] as const
+
+async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, CHILD_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${CHILD_PARAMS.join(' / ')}。`
+    : ''
+
+  const hasState = a.state !== undefined
+  const hasShelved = a.shelved !== undefined
+  if (!hasState && !hasShelved) {
+    return {
+      content: `要给 state（pending / doing / done / dropped）或 shelved（true / false）之一。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  if (hasState && hasShelved) {
+    return {
+      content:
+        'state 与 shelved 只能给一个：state 是「做到哪」（做完了 / 不做了），shelved 是「先不做」。' +
+        `两者是不同的判断，请分开调。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  if (hasShelved) {
+    if (typeof a.shelved !== 'boolean') {
+      return { content: `shelved 必须是 true 或 false，收到：${String(a.shelved)}。${extraNote}`, summary: '参数无效', isError: true }
+    }
+    const r = setChildShelved(cardId, a.shelved, claimOf(ctx))
+    if (!r.ok) return boardFailure(r)
+    return {
+      content:
+        `子卡 #${r.card.seq} 已${a.shelved ? '搁置' : '解冻'}` +
+        `${a.shelved ? '（状态保持不变，解冻后回到原状态）' : ''}。${extraNote}`,
+      summary: a.shelved ? '已搁置子卡' : '已解冻子卡'
+    }
+  }
+
+  const state = a.state
+  if (state !== 'pending' && state !== 'doing' && state !== 'done' && state !== 'dropped') {
+    return {
+      content: `state 只能是 pending / doing / done / dropped 之一，收到：${String(state)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  const r = setChildState(cardId, state, claimOf(ctx))
+  if (!r.ok) {
+    if (r.reason === 'invalid') {
+      return {
+        content:
+          `${r.message ?? ''}\n\n如果这张子卡是「先不做」，用 shelved: true；` +
+          `要改状态得先 shelved: false 解冻。${extraNote}`,
+        summary: '不能改这张子卡的状态',
+        isError: true
+      }
+    }
+    return boardFailure(r)
+  }
+  return { content: `子卡 #${r.card.seq} 的状态已改为 ${state}。${extraNote}`, summary: '已改子卡状态' }
+}
+
+/**
+ * `board_milestone`：回刷一条进展事件。
+ *
+ * 服务层 `addMilestone` 负责全部枚举与空值校验；工具层只做三件它做不了的事：
+ *  ① 类型收窄（`stage` / `link.kind` 的字面量联合）；
+ *  ② 把 `kind: "cr"` 的拒绝说得能执行（服务层已经拒了，这里先给一句更具体的引导，
+ *     因为模型传 cr 是**对文章的忠实**——文章说「每条评论都带 CR link」，它是照做才错的）；
+ *  ③ 把「同 stage 刚写过」「link 里的提交还没挂到卡上」这两条提醒拼进回执。
+ */
+const MILESTONE_PARAMS = ['cardId', 'stage', 'title', 'detail', 'link'] as const
+
+const MILESTONE_STAGES = ['clarify', 'plan', 'build', 'cr', 'verify', 'close'] as const
+
+async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, MILESTONE_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${MILESTONE_PARAMS.join(' / ')}。`
+    : ''
+
+  const stage = a.stage
+  if (!MILESTONE_STAGES.includes(stage as (typeof MILESTONE_STAGES)[number])) {
+    return {
+      content: `stage 只能是 ${MILESTONE_STAGES.join(' / ')} 之一，收到：${String(stage)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  /* `link` 的三态：没传 / 传了但形状不对 / 传对了。形状不对要说清怎么改，不静默丢掉。 */
+  const rawLink = a.link
+  let link: { kind: 'commit' | 'cr'; ref: string } | undefined
+  if (rawLink !== undefined && rawLink !== null && rawLink !== '') {
+    if (typeof rawLink !== 'object' || Array.isArray(rawLink)) {
+      return {
+        content: `link 必须是对象 { kind: 'commit', ref: '<sha>' }，收到：${JSON.stringify(rawLink)}。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    const l = rawLink as Record<string, unknown>
+    const kind = l.kind
+    if (kind === 'cr') {
+      /*
+       * 这一条**必须在服务层拒绝之前**给：模型传 cr 是照文章的「每条评论都带 CR link」做的，
+       * 所以它需要知道「不是你不该带，而是这一版还没有 CR 实体」，否则它会换个字段名重试。
+       */
+      return {
+        content:
+          '本版没有 CR / PR 实体，`link.kind: "cr"` 写不了（存进去只会是一条点不开的死链）。\n' +
+          '两个替代：① `link: { kind: "commit", ref: "<sha>" }` 挂这次改动对应的提交；' +
+          '② 不带 link，把 CR 编号 / 链接写进 `detail` 文本。' +
+          extraNote,
+        summary: '本版没有 CR 实体',
+        isError: true
+      }
+    }
+    if (kind !== 'commit') {
+      return { content: `link.kind 只能是 commit（本版没有 cr），收到：${String(kind)}。${extraNote}`, summary: '参数无效', isError: true }
+    }
+    const ref = typeof l.ref === 'string' ? l.ref.trim() : ''
+    if (!ref) return { content: `link.ref（提交 sha）不能为空。${extraNote}`, summary: '参数无效', isError: true }
+    link = { kind: 'commit', ref }
+  }
+
+  const r = addMilestone(
+    cardId,
+    {
+      stage: stage as (typeof MILESTONE_STAGES)[number],
+      title: typeof a.title === 'string' ? a.title : '',
+      ...(typeof a.detail === 'string' ? { detail: a.detail } : {}),
+      ...(link ? { link } : {})
+    },
+    claimOf(ctx)
+  )
+  if (!r.ok) return boardFailure(r)
+
+  /*
+   * 提交 link 的**软校验**：能认出就说「已校验」，认不出就说「未校验」，两者都**不拒绝**
+   * ——提交可能刚提交还没被 `board_link_commit` 挂上，甚至在另一个仓库里。
+   * 关键是不假装校验过（同 `board_link_commit` 的 `no-workspace` 分支）。
+   */
+  let verifyNote = ''
+  if (link) {
+    const ok = await canResolveCommit(link.ref)
+    verifyNote = ok ? '' : `（提交 \`${link.ref}\` 未能在当前工作区里解析到，链接照存，但点开可能是空的。）`
+  }
+
+  const reminders = milestoneReminders(r.card, stage as (typeof MILESTONE_STAGES)[number], link?.ref)
+  const count = (r.card.milestones ?? []).length
+  return {
+    content:
+      `已把「${typeof a.title === 'string' ? a.title.trim() : ''}」（${stage}）回刷到 #${r.card.seq} 的时间线，` +
+      `这张卡现在共 ${count} 条里程碑。${verifyNote}` +
+      (reminders.length ? `\n\n${reminders.join('\n')}` : '') +
+      extraNote,
+    summary: '已回刷里程碑'
+  }
+}
+
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
   browser: (a, ctx) => runBrowserTool(a, ctx),
   read_file: async (a, ctx) => {
@@ -1783,7 +3867,7 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
       summary: '已创建技能'
     }
   },
-memory_read: memoryReadTool,
+  memory_read: memoryReadTool,
   memory_write: memoryWriteTool,
   memory_delete: memoryDeleteTool,
   propose_agent: async (a, _ctx) => {
@@ -1883,7 +3967,29 @@ memory_read: memoryReadTool,
         `已创建并启用 MCP 服务「${rec.name}」(id: ${rec.id}，传输 ${rec.transport})。${tail}`,
       summary: '已创建 MCP 服务'
     }
-  }
+  },
+
+  /* ══════════════════════ 看板工具 ══════════════════════
+   *
+   * 身份一律从这里构造：`{ kind: 'ai', id: ctx.personaId }`。
+   * **不从 `a` 里读任何身份字段**——模型的参数不可信，见 `board.ts` 文件头的「身份」一节。
+   */
+  board_list: async (a, ctx) => runBoardList(a, ctx),
+  board_get: async (a, ctx) => runBoardGet(a, ctx),
+  board_search: async (a, ctx) => runBoardSearch(a, ctx),
+  board_decisions: async (a, ctx) => runBoardDecisions(a, ctx),
+  board_projects: async (a, ctx) => runBoardProjects(a, ctx),
+  board_comment: async (a, ctx) => runBoardComment(a, ctx),
+  board_resolve: async (a, ctx) => runBoardResolve(a, ctx),
+  board_link_commit: async (a, ctx) => runBoardLinkCommit(a, ctx),
+  board_move: async (a, ctx) => runBoardMove(a, ctx),
+  board_propose_decision: async (a, ctx) => runBoardProposeDecision(a, ctx),
+  board_propose_create: async (a, ctx) => runBoardProposeCreate(a, ctx),
+  board_propose_closeout: async (a) => runBoardProposeCloseout(a),
+  board_verify: async (a, ctx) => runBoardVerify(a, ctx),
+  board_child_state: async (a, ctx) => runBoardChildState(a, ctx),
+  board_milestone: async (a, ctx) => runBoardMilestone(a, ctx),
+  board_create: async (a, ctx) => runBoardCreate(a, ctx)
 }
 
 export async function executeTool(

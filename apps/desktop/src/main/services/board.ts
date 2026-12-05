@@ -1,0 +1,176 @@
+/**
+ * 看板（主进程）· **re-export 门面**。
+ *
+ * ## 这个文件现在只做一件事
+ *
+ * 把拆开的各模块再导出一次，让外部 import 路径 `./board` / `../services/board` **一字不改**
+ * （全仓 69 处调用点不必动）。真正的实现按职责分散在下面这些文件里：
+ *
+ * | 文件 | 职责 |
+ * | --- | --- |
+ * | `board-store.ts` | 内存 Map / 懒加载 / 原子回写 / 广播 / 只读查询 / 写入口共用守卫 |
+ * | `board-settings.ts` | 看板设置（`board-settings.json` 读写） |
+ * | `board-normalize.ts` | 读盘归一（`normalizeCard` / `normalizeProject`，纯函数） |
+ * | `board-project.ts` | 项目 CRUD |
+ * | `board-card.ts` | 卡 CRUD / 草稿 / 换列 / 详情字段 / 结项 |
+ * | `board-claim.ts` | 认领 / 撤回（人与 AI 的权限差异在这里） |
+ * | `board-comment.ts` | 卡评论（加 / 标已解决 / 删） |
+ * | `board-decision.ts` | 决策（加 / 改 / 删 / 按模块反查） |
+ * | `board-commits.ts` | 提交（读 git + 挂 / 摘 / 评论） |
+| `board-verify.ts` / `board-child.ts` | 验收留痕 / 子卡状态（**AI 专属写入口**，界面只读） |
+ * | `board-ipc.ts` | `taskboard:*` 41 条通道注册 |
+ * | `board-archive.ts` / `board-comments-queue.ts` | （更早拆出的）回收站归档 / 评论唤醒队列 |
+ *
+ * 依赖方向单向，**不要制造回指**：
+ *
+ * ```
+ * board-store  ←  board-normalize
+ *              ←  board-project / board-card / board-claim / board-comment / board-decision / board-commits
+ *              ←  board-ipc
+ * ```
+ *
+ * `board-claim.ts` / `board-comment.ts` 另会 import `board-comments-queue.ts`（唤醒队列转发），
+ * 那一层不回到本文件，所以不成环。
+ *
+ * 新增看板功能时**不要**往本文件里写实现（一行逻辑都不要）：找到对应职责的模块加进去。
+ * 本文件超过 100 行就说明有人又往里堆东西了。
+ *
+ * ## 为什么 `BOARD_BRIEF` / `BOARD_GUIDE` 还留在这里
+ *
+ * 它们是两个纯静态字符串（给模型看的说明），没有任何依赖与逻辑，也不属于上面任何一个职责。
+ * 为两条常量单开一个模块只会多一层没有边界的文件，所以留在门面里——这是本文件唯一的例外。
+ */
+
+// ── 给模型看的说明 ──────────────────────────────────────────────────────────
+
+/**
+ * 看板工具在**工具表**里的一句话（与 `BROWSER_BRIEF` 同一套：工具表只放这一句 + 参数骨架）。
+ *
+ * 写清「做什么 + 什么时候用」——这是模型每轮都能看到的那点内容，必须够它判断「这次该不该动看板」；
+ * 细节（各工具参数、五条黑名单、工作流）放到按需加载的完整定义与 `BOARD_GUIDE`，不在这里堆。
+ */
+export const BOARD_BRIEF =
+  '看板 = 需求 / Bug 中台。用户提的需求或 bug 落成草稿卡；动手前查决策避免推翻已定的；干完活留评论、挂提交。'
+
+/**
+ * 看板工具的「补充说明」。由 `tool_search` 在模型查用法时随完整定义一并给出
+ * （见 `tool-search.ts` 的 `toolUsage`：完整描述 + 参数含义 + 这段 guide）。
+ *
+ * 工具表里只留每个工具一句话（`tools.ts` 的 `DEFERRED`），完整用法按需加载；
+ * 这里放**跨工具的**工作流与操作要点，不重复各工具自身的参数说明、也不重复系统提示里
+ * 已经常驻的「这是什么 / 五条硬约束」（那两样写进 `chat-prompts.ts` 的【看板】块，避免两处各写一份迟早漂移）。
+ */
+export const BOARD_GUIDE = [
+  '- 多项目：几乎所有 board_* 工具都要先知道项目 id。不确定当前项目时先调 board_projects，别猜；项目 id 与看板侧栏的项目一一对应。',
+  '- 典型闭环：board_list 看有什么 → board_get 读某张卡的全部内容（评论 / 决策 / 提交 / 验收 / 里程碑）→ 改代码 → board_comment 带 parentId 回复那条未解决评论，同时用 commits 挂这次提交，一次调用做完「写回复 + 挂提交 + 把被回复那条标已解决」。',
+  '- 动手改代码前先用 board_decisions 查那个模块 / 文件上已经定了什么，别推翻已确认的决策。',
+  '- board_propose_decision 记新决策时 reason 必填且要有实际理由：写「用方案 B，因为 A 会改公共接口、影响三个下游」，不写「我觉得 B 好」。scope 填模块名或文件路径，将来改那个文件前能查到。',
+  '- board_create 只能建草稿（用户点确认后才成真卡），建前先 board_search 查重。project 省略时按当前挂载目录推导，推导不出会报错要求显式指定——不会静默落到默认项目。',
+  '- 拆卡：board_create 传 parentId 建子卡（继承父卡的项目与列，初始 pending，排在现有子卡末尾，只准一层）。子卡不占列——它在父卡的展开态里，进度用 board_child_state 推进，别指望它出现在某个列里。',
+  '- seq 是全局唯一编号（#N），跨项目列卡时一定看项目名：#7 在不同项目里是不同的卡。',
+  '- 卡的产出物是**提交**（commits），不是产物文件；board_link_commit 把提交挂到卡上。',
+  '- 验收用 board_verify 记（**结论由你写，界面只读**，用户发现问题会在评论里说）。按用例维度记：同一个 title 再写一次＝重跑，上一次的结论自动进 history。跑过就写 pass、没跑写 pending、跑失败写 fail 并在 evidence 里放真实输出——这条账是给用户看的，谎报只会让人以为验过了。',
+  '- 子卡进度用 board_child_state：「先不做」＝shelved: true（**不改变状态**，解冻后回到原状态），「不做了」＝state 取 dropped，两件事别混。已搁置时改状态会被拒，要先解冻。',
+  '- 里程碑用 board_milestone 回刷（**你写，界面只读**）：推进到一个阶段就在时间线上记一条「发生了什么事」。同一个 stage 可以写多条（推进被退回又来一次 = 两件事），别为了「去重」把它合并成一条。link 只能带 commit（本版没有 CR 实体）；把「为什么/细节」写进 detail。',
+  '- 结项（close）不用你写：用户点结项时系统自动落一条。你写的是「我判断可以结了」。'
+].join('\n')
+
+// ── 存储底层（board-store） ─────────────────────────────────────────────────
+
+export {
+  allCards,
+  cache,
+  DEFAULT_PROJECT_ID,
+  ensureLoaded,
+  getCard,
+  isClosed,
+  isDiscarded,
+  listCards,
+  listCardsByKind,
+  onBoardChanged,
+  persist,
+  requireHuman,
+  writableCard,
+  type BoardClaimSource
+} from './board-store'
+
+// ── 看板设置（board-settings） ──────────────────────────────────────────────
+
+export { readBoardSettings, writeBoardSettings } from './board-settings'
+
+// ── 项目（board-project） ───────────────────────────────────────────────────
+
+export {
+  archiveProject,
+  createProject,
+  deleteProject,
+  getProject,
+  listProjects,
+  unarchiveProject,
+  updateProject
+} from './board-project'
+
+// ── 卡（board-card） ────────────────────────────────────────────────────────
+
+export {
+  closeoutCard,
+  confirmDraft,
+  createCard,
+  deleteCard,
+  restoreColumn,
+  saveDetail,
+  setColumn,
+  setColumnWithNote,
+  updateCard
+} from './board-card'
+
+// ── 认领（board-claim） ─────────────────────────────────────────────────────
+
+export {
+  claimCardByHuman,
+  /* 会话需求卡的确认写入（M2）：多步写收一次落盘，见 board-tx.ts。 */
+  confirmCreateAndClaim,
+  confirmDraftAndClaim,
+  unclaimCard
+} from './board-claim'
+
+// ── 精确判重（board-dup，M2）────────────────────────────────────────────────
+
+export { dupHintOf, findDuplicateCard, normalizeTitleForDup, type DupHit } from './board-dup'
+
+// ── 评论（board-comment） ───────────────────────────────────────────────────
+
+export { addComment, removeComment, setCommentResolved } from './board-comment'
+
+// ── 决策（board-decision） ──────────────────────────────────────────────────
+
+export {
+  addDecision,
+  listDecisionsByScope,
+  removeDecision,
+  setDecisionStage,
+  setDecisionStatus
+} from './board-decision'
+
+// ── 提交（board-commits） ───────────────────────────────────────────────────
+
+export { addCommit, addCommitComment, removeCommit } from './board-commits'
+
+// ── 验收 / 子卡状态（board-verify / board-child，AI 专属写入口） ─────────────
+
+export { removeVerification, runVerification, type BoardVerificationInput } from './board-verify'
+export { setChildShelved, setChildState, type BoardChildState } from './board-child'
+
+// ── 里程碑回刷（board-milestone，AI 专属写入口） ────────────────────────────
+
+export {
+  addMilestone,
+  canResolveCommit,
+  CR_ENTITY_EXISTS,
+  milestoneReminders,
+  type BoardMilestoneInput
+} from './board-milestone'
+
+// ── IPC（board-ipc） ────────────────────────────────────────────────────────
+
+export { registerBoardIpc } from './board-ipc'

@@ -1,0 +1,145 @@
+/*
+ * 派发确认卡的清单样式。
+ *
+ * 这里**只放产品里没有的四样**：
+ *   1. 可展开的清单容器（产品 `.cf-setrow` 是不可展开的行，`redesign.css:3457`）
+ *   2. 折叠头（用 button[aria-expanded]，**不用原生 details/summary**：
+ *      后者不继承主题色 / cursor / --cs 字号缩放，渲染层全库 0 处用它）
+ *   3. 勾选行（产品没有「逐条取消清单」这个组件）
+ *   4. 卡内一行状态（加载 / 失败）
+ *
+ * 卡片外形（`.msg__mount*`）、清单行头（`.cf-setrow*`）、计数徽标（`.cf-badge`）、
+ * 按钮（`.btn` / `.btn--primary`）、风险提示（`.cf-setrow__note--warn`）一律复用产品既有类，
+ * 不在这里重新定义——重定义会静默改掉产品外观。
+ *
+ * 全部自造类带 `proto-` 前缀，颜色与间距只取 tokens。
+ */
+
+/* 清单容器：与行头的 `.cf-setrow` 合起来是一个带边框的块 */
+.proto-seed {
+  margin-top: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+/*
+ * 折叠头：整行可点。清零按钮默认样式，让里面的 `.cf-setrow` 决定排版
+ * （`.cf-setrow` 自带 11px 14px 内边距）。对齐靠 flex，不用 vertical-align。
+ */
+.proto-seed__head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.proto-seed__head > .cf-setrow {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.proto-seed__head:hover {
+  background: var(--bg-inset);
+}
+.proto-seed__head:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* 箭头：收起指右，展开转 90° */
+.proto-seed__head .cf-setrow__chevron {
+  transition: transform 0.15s;
+}
+.proto-seed.is-open .cf-setrow__chevron {
+  transform: rotate(90deg);
+}
+
+/* 清单：一行一条，可勾选 */
+.proto-seed__list {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+  list-style: none;
+  display: grid;
+  gap: var(--space-2);
+}
+.proto-seed__item {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  font-size: 12px;
+  line-height: 1.5;
+  min-width: 0;
+}
+.proto-seed__item > input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.proto-seed__item > label {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+.proto-seed__item > label > span {
+  overflow-wrap: anywhere;
+  color: var(--fg);
+}
+/* 取消掉的那条：变灰 + 划掉，一眼看出「这条不带过去」 */
+.proto-seed__item.is-off > label > span {
+  color: var(--fg-subtle);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+
+/* 卡内状态行（加载 / 失败）：图标与文字用 flex 对齐 */
+.proto-seed__status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+  padding: 0 var(--space-1);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.proto-seed__status--fail {
+  color: var(--warning);
+}
+/*
+ * 派发卡终态的失败原因行。
+ *
+ * 不复用 `.cf-setrow__note--warn`：那条带 `flex: none` + `white-space: nowrap`（为单行行尾备注设计），
+ * 而失败原因是主进程给的一整句（「E:\x 已被另一个窗口占用」这类），必须能换行；
+ * 且它与 `.msg__mount-body` 同为单类选择器，覆盖颜色不稳。这里用 `.msg__mount-body.` 双类压住，
+ * 字号用 12px（`.deva/design-system.md` §五之二：失败原因属用户要读的正文级）。
+ */
+.msg__mount-body.proto-dispatch-fail {
+  color: var(--warning);
+  font-size: 12px;
+  white-space: normal;
+  word-break: break-word;
+}
+.proto-seed__spin {
+  flex: none;
+  animation: proto-seed-rotate 1s linear infinite;
+}
+@keyframes proto-seed-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-seed__spin {
+    animation: none;
+  }
+  .proto-seed__head .cf-setrow__chevron {
+    transition: none;
+  }
+}

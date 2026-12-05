@@ -1,0 +1,126 @@
+/**
+ * 会话头部「需求徽标」的样式（`RequirementBar.tsx`，**原型**）。
+ *
+ * ## 结构照搬定时任务下拉，本文件只补「需求特有」的几处
+ *
+ * 用户明确要求：「保持卡片宽度，跟定时任务一样」「你连抄都抄不明白吗」。所以下拉的
+ * 外壳与每一行**全部复用** `redesign.css` 的 `.cf-members__dd` / `__head` / `__row` /
+ * `__open` / `__main` / `__line` / `__name` / `__sub` / `__acts` / `__ib`——
+ * 与 `TaskBar.tsx` 的 `TaskBar` + `TaskBarRow` 同一套类、同样 320px 默认宽，
+ * 行高 / 内边距 / 名字单行省略 / 行尾按钮 hover 浮出（绝对定位不占宽）都从那里继承。
+ *
+ * **本文件只在 `.reqbar__*` 前缀下补三样 `.cf-members__*` 没有的东西**：
+ *   · `.reqbar__entrydot`  入口胶囊上的状态总点（红=卡住 / 橙=有待处理）
+ *   · `.reqbar__curdot`    当前行 `#seq` 前的 6px 主色实心小圆点（替代左侧粗竖条 / 整行重蓝底）
+ *   · `.reqbar__curtag`    当前行名字后的「当前」文字（常驻，同任务行的 `.cf-members__next`）
+ *   · `.reqbar__st`        第二行里的状态小指示（琥珀点+数字 / 警示三角 / 灰虚线圈，定宽对齐）
+ */
+
+/* 状态色由 `.cf-trow__icon.is-error` / `.is-active`（redesign.css:5140）提供，本文件不再重复定义。
+   注意：**状态标识不能放进 `.cf-members__acts`** —— 那个层默认 `visibility: hidden`（给 hover 浮出的
+   动作按钮用）。当前标识放 `__line` 里，否则当前行不 hover 就看不见「当前」。 */
+
+/* 入口上的状态总点：不点开也能看出「有卡住 / 有待处理」。与 `.cf-members__entry` 的图标同一行。
+   6px 小圆点，红=卡住、橙=有待处理；都没有时不渲染。 */
+.reqbar__entrydot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 1px;
+  border-radius: 50%;
+}
+.reqbar__entrydot.is-pending {
+  background: var(--warning);
+}
+.reqbar__entrydot.is-stuck {
+  background: var(--danger);
+}
+
+/* 当前行 `#seq` 前的 6px 主色实心小圆点：表示「本会话当前在做这张」。
+   常驻、不占按钮位（用户要求：「当前」用前置小圆点即可）。
+   设计规范禁止「圆角框单侧竖条」，所以不用 inset 竖条，用这个点。 */
+.reqbar__curdot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* 状态指示：紧挨第二行的列名之后，定宽（三种形态同一宽度，列名左边缘因此对齐成一条竖线）。
+   待处理=琥珀点+数字 / 卡住=警示三角 / 队列读不到=灰虚线圈。 */
+.reqbar__st {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 14px;
+  height: 14px;
+  margin-left: 2px;
+  font-size: 10.5px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+/* 待处理：琥珀小圆点 + 数字（如 `•1`）。 */
+.reqbar__st.is-pending {
+  color: var(--warning);
+}
+.reqbar__stdot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+/* 卡住：警示三角。 */
+.reqbar__st.is-stuck {
+  color: var(--danger);
+}
+.reqbar__st.is-stuck > svg {
+  flex: none;
+}
+/* 队列读不到：灰色虚线圈（不把「看不到」说成「没评论」）。 */
+.reqbar__st.is-unknown {
+  width: 9px;
+  height: 9px;
+  min-width: 9px;
+  border: 1px dashed var(--fg-subtle);
+  border-radius: 50%;
+  opacity: 0.7;
+}
+
+/* 当前行的极淡主色底（≤6% 主色 tint）：不加重、不用整行高饱和蓝。
+   行 hover 的 `.cf-members__row:hover` 仍生效（同色系，不会跳变）。 */
+.reqbar__row.is-current {
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+/* 焦点：主题色光圈，不露浏览器默认框（同 `.select:focus-visible` 的写法）。
+   行内可点区继承了 `.cf-members__open`（无 border），补上 focus-visible 光圈。 */
+.reqbar__row .cf-members__open:focus-visible,
+.reqbar__row .cf-members__ib:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+
+/* 列名（第二行首项，`.cf-members__text` 已带单行省略）：11.5px、弱化。 */
+.reqbar__col {
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+}
+
+/* 当前行的「当前」文字标识：**常驻可见**，放在 `__line` 里、名字之后
+   （位置同 `TaskBarRow` 的「已暂停」：`margin-left: auto` 推到行末、与名字基线对齐）。
+   **不能直接用 `.cf-members__next`**——它有一条 `.cf-members__row:hover .cf-members__next
+   { visibility: hidden }`（悬停时给动作按钮让位），会把这个状态标识也藏掉；那正是这次要修的毛病。
+   也不用 `.cf-badge`（36px 宽 + 边框底色，在 320 宽行里会挤）：只一枚 11px 主色小字。
+   `flex: none` + 名字自身 `min-width:0` 省略，所以它自己不会被压缩。 */
+.reqbar__curtag {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--accent);
+  white-space: nowrap;
+}

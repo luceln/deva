@@ -157,27 +157,74 @@ const TASKS = [
   {
     id: 'T1.1',
     stage: 'P1',
-    name: '新建会话 UI（位置单选 / 起点选择器 / dirty 只警示）',
+    name: '新建会话 UI（起点选择器 / dirty 只警示 / 软提示）',
     criteria: [
-      // spec §8 的 T1.1 写的是「`QuickStart.tsx`（**或**新建 `NewSessionDialog.tsx`）」——
-      // 两种落点都合法。判据原先把文件写死成 QuickStart.tsx，等于把 spec 的二选一砍成一选一，
-      // 会把「按 spec 允许的另一条路做完」误报成没做。这里两个文件**任一**命中即通过。
+      /*
+       * 落点从 `QuickStart.tsx` / `NewSessionDialog.tsx` 换到 `NewWorktreePicker.tsx`。
+       *
+       * **为什么要换**：原判据断的是 `locationTouched`（名称改路径联动、用户手改过路径后不再跟随）。
+       * 那个机制的前提是「名称和路径都让用户填」，而用户 2026-11-27 把它否掉了：
+       *   「我的预期是一个按钮，点了再出现浮层表单」「名称/路径全自动」——
+       *   选完起点立即创建，名称与路径由 precheck 算出、只作只读摘要给用户核对。
+       * 于是 `NewSessionDialog.tsx` 整个被删（W7，提交 42ec343），`locationTouched` 在新设计里
+       * 本就不该存在。
+       *
+       * **不写一个假 `locationTouched` 糊过去**：判据断言「量产行为」，不是「某个词还在不在」。
+       * 留着它等于要求后来人实现一个用户明确不要的输入框，或者写个没人读的变量骗过判据——
+       * 两条都是把判据变成噪音。
+       *
+       * **T1.1 真正要守的仍然有效**：起点选择器存在、dirty 只警示不拦截、软提示存在。
+       * 这三条在新落点里都有真实实现，逐条断言。
+       */
       {
-        kind: 'grepAny',
-        files: [
-          'apps/desktop/src/renderer/src/redesign/QuickStart.tsx',
-          'apps/desktop/src/renderer/src/redesign/NewSessionDialog.tsx'
-        ],
-        pattern: 'locationTouched',
-        why: 'QuickStart.tsx 与 NewSessionDialog.tsx 里都没有 locationTouched 联动'
+        kind: 'file',
+        file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',
+        why: 'NewWorktreePicker.tsx 不存在（「＋ 新工作区」的起点选择器，W7 的落点）'
       },
-      // A47 = 分支名为中文/含空格 → slug 回落 worktree；路径框可编辑，用户改写为合法值后创建成功。
+      /* 起点选择器：断的是「起点状态被真正维护并回填」，不是只出现一个词。
+         只 grep `baseRef` 无法被证伪——R2 实测删掉全部 `baseRef` 后那条仍 PASS。
+         这里断 `setBase(`：候选被选中、默认值被回填都要经过它，删掉就选不了起点。 */
+      {
+        kind: 'grep',
+        file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',
+        pattern: 'setBase(',
+        why: '新组件没有 setBase：起点选择器接不上状态（选了不生效 / 默认值不回填）'
+      },
+      /* dirty 只警示不拦截（A18）：必须读 dirtyCount 并展示，且**不能**因此禁用主按钮。
+         注意这里的「不拦」本条静态判据证明不了——它只证明组件读了 `dirtyCount`。
+         W7 动态判据的主按钮断言（`check-w7-new-worktree.cjs` 的「主按钮第一帧即可点」）
+         把桩的 `dirtyCount` 写死为 0，所以那条只在**不 dirty** 时成立，
+         它证明的是「默认不 dirty 也能建」，不是「dirty 时不拦」。
+         「dirty 只警示不拦截」目前**没有判据守着**，改动这一块的人要自己确认。 */
+      {
+        kind: 'grep',
+        file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',
+        pattern: 'dirtyCount',
+        why: '新组件没读 dirtyCount：dirty 只警示不拦截这条（A18）没有落点'
+      },
+      {
+        kind: 'grep',
+        file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',
+        pattern: 'softWarn',
+        why: '新组件没读 softWarn：工作区过多时的软提示丢了'
+      },
+      /* 分支名可编辑（用户 2026-11-27 第二次拍板）：`setBranch` 必须被**输入**驱动。
+         断 `onChange` 而不是只断 `setBranch` 存在——后者在只读摘要那版也有（回填用），
+         断不出去掉输入框这种回退。 */
+      {
+        kind: 'grep',
+        file: 'apps/desktop/src/renderer/src/redesign/NewWorktreePicker.tsx',
+        pattern: 'setBranch(v)',
+        why: '分支名输入框没接 state：改名不生效（用户要求派生后能改）'
+      },
+      // A47 = 分支名为中文/含空格 → slug 回落 worktree。原先还要求「路径框可编辑，用户改写为合法值后创建成功」，
+      // 那一半随 `locationTouched` 一起去掉了（用户不要名称/路径输入框）。A47 的**核心**仍在：
+      // 起点框里敲中文或带空格的分支名，主进程 `precheck` 会把 slug 回落到 `worktree` 而不是拿它当目录名。
       //
       // pattern 锚定在**断言参数**上：`eq(` 之后紧跟的那个反引号模板串里必须含 A47。
       // 为什么不能用 `eq\(.*A47`：`.*` 会吃到同一行行尾的注释——把 A47 写在 `// （A47）` 里就命中了，
       // 而那时断言参数里根本没有 A47（验收实测过这个洞）。`[^`]*` 把匹配限制在同一个模板串内，
       // 参数之外的任何位置（行尾注释、上一行注释、别的语句）都不再算数。
-      // 渲染层那半边（路径框可编辑）由上面 T1.1 的 `locationTouched` 判据兜。
       {
         kind: 'grep',
         file: '.deva/qa/test-main.ts',

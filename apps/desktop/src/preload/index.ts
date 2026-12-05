@@ -6,13 +6,14 @@ import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, Phon
 import type { AgentDraft, AutotaskDraft } from '../shared/drafts'
 import type { BrowserLiveFrame, BrowserUiState } from '../shared/browser'
 import type {
-  ChatModelConfig,
   ChatSendRequest,
   ChatInsertRequest,
   ChatInsertResult,
   TakenInserts,
   ChatCompactRequest,
   ChatCreateSessionRequest,
+  ChatSeedPreviewRequest,
+  ChatSeedPreviewResult,
   ChatSetModelRequest,
   ChatSetEffortRequest,
   ChatSetFocusRequest,
@@ -20,70 +21,69 @@ import type {
   ChatModelSwapScanRequest,
   ChatRenameSessionRequest,
   ChatRemoteChange,
-  AttachmentChip,
-  HandoffInfo,
-  MemberTask,
-  DisplayBlock,
   DisplayMessage,
-  AskOption,
-  AskQuestion,
   AskResponse,
   PlanResponse,
-  TodoItem,
-  TodoList,
   TodoState,
   MountResponse,
+  DispatchResponse,
   ResolveAutotaskResult,
+  ReqDecision,
+  ResolveReqResult,
+  ChatResolveReqPayload,
   ChatStreamEvent,
-  MemberProgressGroup,
+  ContextUsage,
   BlockedProviderRef,
   BrokenRef,
-  ModelSwapResult,
-  ContextUsage
+  ModelSwapResult
 } from '../shared/chat-protocol'
 import type { ConfigChangedEvent, ConfigSetResult } from '../shared/config-protocol'
 // 二开独有的两块通道独立成模块（上游没有这些功能，搬出去可避免上游改动本文件时冲突）。
 import { importApi } from './import'
 import { backupApi } from './backup'
 import { worktreeApi } from './worktree'
-
-/** 聊天 IPC 协议类型：与主进程共用 shared/chat-protocol.ts。 */
-export type {
-  ChatModelConfig,
-  ChatSendRequest,
-  ChatInsertRequest,
-  ChatInsertResult,
-  TakenInserts,
-  ChatCompactRequest,
-  ChatCreateSessionRequest,
-  ChatSetModelRequest,
-  ChatSetEffortRequest,
-  ChatSetFocusRequest,
-  ChatModelSwapApplyRequest,
-  ChatModelSwapScanRequest,
-  ChatRenameSessionRequest,
-  ChatRemoteChange,
-  AttachmentChip,
-  HandoffInfo,
-  MemberTask,
-  DisplayBlock,
-  DisplayMessage,
-  AskOption,
-  AskQuestion,
-  AskResponse,
-  PlanResponse,
-  TodoItem,
-  TodoList,
-  TodoState,
-  MountResponse,
-  ResolveAutotaskResult,
-  ChatStreamEvent,
-  MemberProgressGroup,
-  BlockedProviderRef,
-  BrokenRef,
-  ModelSwapResult,
-  ContextUsage
-}
+import type {
+  BoardCard,
+  BoardCardCreate,
+  BoardCardDetailPatch,
+  BoardCardUpdate,
+  BoardCloseoutLaunchResult,
+  BoardCloseoutValues,
+  BoardColumn,
+  BoardCommentInput,
+  BoardCommitFile,
+  BoardCommitRef,
+  BoardDecision,
+  BoardDecisionInput,
+  BoardProject,
+  BoardProjectCreate,
+  BoardProjectDeleteMode,
+  BoardProjectUpdate,
+  BoardQueueState,
+  BoardSettings,
+  BoardWriteResult
+} from '../shared/board-protocol'
+/**
+ * 聊天 IPC 协议类型：与主进程共用 shared/chat-protocol.ts。
+ *
+ * 这里用 `export type *` 一次性转发，**不再手抄类型名清单**：
+ * 上面那条 `import type { … }` 已经把本文件 `api` 用到的类型引进来了，
+ * 若再抄一份名字 export，两份就会逐字相同——jscpd 会把它当新克隆（W3 增量恰好把它推过
+ * 60 token 阈值）。而且手抄清单本身有隐患：chat-protocol 新增类型时容易漏加，
+ * 表现为「renderer 从 preload 导不到那个类型」。
+ *
+ * 代价：preload 对外暴露的 chat-protocol 类型面比原来宽（原来只挑 37 个）。
+ * 对本仓是好事——renderer 本来就该能拿到这些协议类型，少一道手抄筛选。
+ */
+export type * from '../shared/chat-protocol'
+/**
+ * 看板协议类型：与主进程共用 `shared/board-protocol.ts`，同样整份转发。
+ *
+ * 为什么不用手抄清单：`board` 命名空间用到 `BoardCard` / `BoardWriteResult` 等十来个类型，
+ * 手抄一份就多一处漂移点；而渲染层本来就该能拿到这些协议类型。
+ * 注意：`export type *` 只转类型，**常量不转**（`BOARD_COLUMN_ORDER` 这类要在各侧自己 import）。
+ */
+export type * from '../shared/board-protocol'
 
 /** 目录项（单层）。 */
 export interface DirEntry {
@@ -324,29 +324,7 @@ export interface MemorySnapshot {
 }
 /** 记忆作用域：省略 = 全局；字符串 = 该工作区的项目记忆；`{ personaId }` = 该角色的记忆。 */
 export type MemoryScopeArg = string | { personaId: string }
-/**
- * 记忆写入的失败码（主进程 `services/memory.ts` 的 `MemoryErrorCode` 必须与这里一致）。
- *
- * `writeFailed` = 输入没问题但**没落盘**（磁盘满 / 无权限 / 文件被占）。与其余几个码性质不同：那些是
- * 「改一改输入就能写」，这个是「稍后重试」。界面要给它单独文案——漏了它会显示成 `cf.profile.err.writeFailed`
- * 原文（渲染层对未知码直接 `t(code)`）。
- *
- * `readFailed` = **读取**失败（文件被占用 / 无权限 / 半截 JSON）→ 为免覆盖盘上原有内容，主进程拒绝了本次写入。
- * 与 `writeFailed` 分开：那条是「重试即可」，这条是「盘上有什么都不知道」，要用户先检查文件。
- *
- * `memory-changed` = 归纳期间这条记忆被改 / 被删，本次写入作废（与 `notFound` 分开：它曾经存在）。
- */
-export type MemoryErrorCode =
-  | 'empty'
-  | 'tooLong'
-  | 'full'
-  | 'budget'
-  | 'notFound'
-  | 'duplicate'
-  | 'badType'
-  | 'writeFailed'
-  | 'readFailed'
-  | 'memory-changed'
+export type MemoryErrorCode = 'empty' | 'tooLong' | 'full' | 'budget' | 'notFound' | 'duplicate' | 'badType'
 export type MemoryIpcResult = { ok: true; snapshot: MemorySnapshot } | { ok: false; code: MemoryErrorCode }
 
 /**
@@ -820,8 +798,8 @@ const api = {
   },
   /**
    * 记忆：查看 / 增改删 / 清空，与模型的 memory_* 工具同一套校验。
-   * 末位可选 scope：省略 = 全局记忆（~/.deva-plus/memory.json）；字符串 = 该工作区的项目记忆（~/.deva-plus/projects/<key>/）；
-   * `{ personaId }` = 该角色的记忆（~/.deva-plus/personas/memory/<id>.json）。
+   * 末位可选 scope：省略 = 全局记忆（~/.deva/memory.json）；字符串 = 该工作区的项目记忆（~/.deva/projects/<key>/）；
+   * `{ personaId }` = 该角色的记忆（~/.deva/personas/memory/<id>.json）。
    */
   memory: {
     list: (scope?: MemoryScopeArg): Promise<MemorySnapshot> => ipcRenderer.invoke('memory:list', scope),
@@ -920,19 +898,21 @@ const api = {
       ipcRenderer.invoke('chat:send', req),
     /** 回合进行中插入一条消息（见 ChatInsertRequest）。 */
     insert: (req: ChatInsertRequest): Promise<ChatInsertResult> => ipcRenderer.invoke('chat:insert', req),
-    /**
-     * 撤回某对话全部待送达的插入消息，返回合并后的原文（没有则为空串）与附件（结构化，带 name / kind / size）。
-     *
-     * 附件必须一起回：用户插话发的截图不能因为点「撤回」就凭空消失。
-     */
+    /** 撤回某对话全部待送达的插入消息，返回合并后的原文（没有则为空串）与附件。 */
     withdrawInserts: (sessionId: string): Promise<TakenInserts> =>
       ipcRenderer.invoke('chat:withdraw-inserts', sessionId),
     /** 手动压缩历史（/compact）：无后续模型轮，只回发 compacted + done 事件。 */
     compact: (req: ChatCompactRequest): Promise<{ turnId: string }> =>
       ipcRenderer.invoke('chat:compact', req),
-    /** 立即建档一条空对话（对话优先外壳）：首发前即落盘，重启仍在。 */
-    createSession: (req: ChatCreateSessionRequest): Promise<{ ok: true }> =>
+    /** 立即建档一条空对话（对话优先外壳）：首发前即落盘，重启仍在。工作区被别的会话占用时 ok=false。 */
+    createSession: (req: ChatCreateSessionRequest): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke('chat:create-session', req),
+    /**
+     * 带结论开新对话的预览（W3）：只读，返回可逐句取消的结论条目、被上限截掉的条数与 revision。
+     * 提交时把 revision 原样交给 createSession，主进程据此拒绝已过期的勾选。
+     */
+    seedPreview: (req: ChatSeedPreviewRequest): Promise<ChatSeedPreviewResult> =>
+      ipcRenderer.invoke('chat:seed-preview', req),
     /** 切换本对话模型并立即落库（不等下一次发送）。 */
     setModel: (req: ChatSetModelRequest): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:set-model', req),
@@ -957,8 +937,8 @@ const api = {
     /** 切换本对话思考等级并立即落库（不等下一次发送）。 */
     setEffort: (req: ChatSetEffortRequest): Promise<{ ok: true }> =>
       ipcRenderer.invoke('chat:set-effort', req),
-    /** 挂载 / 卸载本对话的聚焦工作区并立即落库（不等下一次发送）。 */
-    setFocus: (req: ChatSetFocusRequest): Promise<{ ok: true }> =>
+    /** 挂载 / 卸载本对话的聚焦工作区并立即落库（不等下一次发送）。被别的会话占用时 ok=false，error 点名占用者。 */
+    setFocus: (req: ChatSetFocusRequest): Promise<{ ok: true } | { ok: false; error: string }> =>
       ipcRenderer.invoke('chat:set-focus', req),
     /** 重命名对话并立即落库，回传最终标题（清空即恢复自动标题）；尚未建档的会话回 null。 */
     renameSession: (req: ChatRenameSessionRequest): Promise<{ title: string } | null> =>
@@ -1030,6 +1010,17 @@ const api = {
     ): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:resolve-proposal', sessionId, toolUseId, status),
     /**
+     * 成员回传卡拍板（W4）：merge=合并 / hold=先不合。只记决定，主进程不跑 git merge。
+     * error：no-session / no-report（没这条交差）/ decided（已拍过板，不可撤销）/
+     *        compacting（这段会话正在压缩，历史正在改写，稍后再点）。
+     */
+    resolveReport: (
+      sessionId: string,
+      reportId: string,
+      kind: 'merge' | 'hold'
+    ): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('chat:resolve-report', sessionId, reportId, kind),
+    /**
      * 落定定时任务确认名片——**唯一的授权时刻**：
      * create（带完整信封 taskInput）即在主进程建任务本体 + 独占会话，成功回 taskId；dismiss 记忽略。
      * 创建后触发零交互，故一切授权须在此 taskInput 里议定完毕。
@@ -1041,6 +1032,26 @@ const api = {
       taskInput?: TaskCreateInput
     ): Promise<ResolveAutotaskResult> =>
       ipcRenderer.invoke('chat:resolve-autotask', sessionId, toolUseId, action, taskInput),
+    /**
+     * 会话里 B/C/D/F/G 五张需求卡的处置（M2 / 结项）：用户在卡上点按钮 → 以 `confirmed` 身份真实落板。
+     *
+     * `decision` 取值按卡固定（见 `ReqDecision`）：B=`create|dismiss`、C=`confirm|cancel`、
+     * D=`accept|reject`、F=`advance|hold`、G(结项)=`closeout|cancel`。
+     *
+     * `payload` **仅 G 结项卡用**：带用户在卡上编辑后的四组终稿 `{groups}`；其它四种卡不传。
+     * 结项确认时主进程优先用它落盘（取不到才回落种子里的提议快照）。
+     *
+     * 回执里的 `status` 供**本地立即**把卡收成终态；别的窗口 / 手机端靠 `card_resolved` 广播
+     * （`card: 'req'`）。失败时 `ok:false` 且带 `error` / `message`，界面按 `error` 文案化，
+     * 不要直接显示英文码。
+     */
+    resolveReq: (
+      sessionId: string,
+      toolUseId: string,
+      decision: ReqDecision,
+      payload?: ChatResolveReqPayload
+    ): Promise<ResolveReqResult> =>
+      ipcRenderer.invoke('chat:resolve-req', sessionId, toolUseId, decision, payload),
     /** 回应 ask_user 询问（每题的选中项标签或自由输入；answers 为 null 表示取消） */
     respondAsk: (payload: AskResponse): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:ask-response', payload),
@@ -1050,6 +1061,17 @@ const api = {
     /** 回应「请求挂载工作区」（path=已选目录 / null=暂不挂载） */
     respondMount: (payload: MountResponse): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:mount-response', payload),
+    /**
+     * 回应「提议派发」卡（见 dispatch-offer.ts）。
+     *
+     * 三种回执，缺省语义明确：
+     * - `newSessionId` 有值 → 建成了；
+     * - `newSessionId: null` 且**没有** `reason` → 用户点了「先不用」（拒绝）；
+     * - `newSessionId: null` 且**有** `reason` → 界面尝试建会话但失败了（磁盘写不动、工作区被占等），
+     *   原因原样带回，主进程据此判为「没派成」而不是「用户拒绝」。
+     */
+    respondDispatch: (payload: DispatchResponse): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('chat:dispatch-response', payload),
     /** 订阅 chat:event，返回取消订阅函数 */
     onEvent: (cb: (payload: ChatEventPayload) => void): (() => void) => {
       const listener = (_e: unknown, payload: ChatEventPayload): void => cb(payload)
@@ -1221,6 +1243,248 @@ const api = {
         cb(payload)
       ipcRenderer.on('tasks:navigate', listener)
       return () => ipcRenderer.removeListener('tasks:navigate', listener)
+    }
+  },
+  /**
+   * 看板（AI 的需求中台）。通道前缀 `taskboard:`，见 `main/services/board.ts` 与
+   * `shared/board-protocol.ts`。
+   *
+   * **这里没有身份参数**：主进程把「经渲染层 IPC 来的写操作」一律当作用户本人操作
+   * （`BOARD_HUMAN_CALLER`）。AI 走 `board_*` 工具，那条路的身份由主进程从 `ToolContext` 构造。
+   * 渲染层永远不该能声明自己是人还是 AI——能声明就等于能提权。
+   */
+  board: {
+    /** 全部未结项的卡（按 seq 升序）。已结项的不在列表里。 */
+    list: (): Promise<BoardCard[]> => ipcRenderer.invoke('taskboard:list'),
+    /** 单张卡（含已结项）。 */
+    get: (id: string): Promise<BoardCard | null> => ipcRenderer.invoke('taskboard:get', id),
+    create: (input: BoardCardCreate): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:create', input),
+    update: (input: BoardCardUpdate): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:update', input),
+    /** 删卡。只有人能删（AI 没有这个工具）。 */
+    remove: (id: string): Promise<BoardWriteResult<null>> => ipcRenderer.invoke('taskboard:remove', id),
+    /** 确认草稿卡：清 draft/dragged 并前进一列。只有人能确认。 */
+    confirmDraft: (id: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:confirm-draft', id),
+    /**
+     * 人工指派认领会话（并立刻通知那个会话）。
+     * `sessionId` 由界面从会话列表里选；`sessionName` 只用于通知文案。
+     */
+    claim: (cardId: string, sessionId: string, sessionName?: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:claim', cardId, sessionId, sessionName),
+    /**
+     * 撤回一条认领：把这个会话从这张卡的 `claims` 里摘掉。
+     *
+     * 用途是清掉「会话已删、认领还挂着」的幽灵条目（指派是替换语义，换不了单条）。
+     * 删空是合法的：`claims = []` 表示「没人管，等人指派」。
+     */
+    unclaim: (cardId: string, sessionId: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:unclaim', cardId, sessionId),
+    addComment: (cardId: string, input: BoardCommentInput): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:add-comment', cardId, input),
+    /**
+     * 删一条评论。**只有人能用**（AI 没有对应工具，见 `services/board.ts` 的权限说明）。
+     *
+     * 删一级评论会**连同它的二级回复一起删**（`removed` 是实际删掉的条数，
+     * 界面可据此提示「连同 N 条回复一起删」）。
+     */
+    removeComment: (
+      cardId: string,
+      commentId: string
+    ): Promise<BoardWriteResult<BoardCard> & { removed?: number }> =>
+      ipcRenderer.invoke('taskboard:remove-comment', cardId, commentId),
+    /*
+     * 标记 / 取消标记一条一级评论已解决。二级（回复）不承载解决状态，主进程会拒。
+     * 走 IPC 时身份恒为人类（`BOARD_HUMAN_CALLER`）：人能解任意评论，
+     * 「AI 标错了我来纠正」正是这个入口的用途（见 `services/board.ts` 的注释）。
+     */
+    setCommentResolved: (
+      cardId: string,
+      commentId: string,
+      resolved: boolean
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-comment-resolved', cardId, commentId, resolved),
+    setColumn: (
+      cardId: string,
+      column: BoardColumn,
+      dragged: boolean
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-column', cardId, column, dragged),
+    /**
+     * 换列 + 记一条退回依据，**一次落盘、一次广播**。
+     *
+     * 界面「按建议退回」用它替代原先的 `addComment` + `setColumn` 两次调用：
+     * 两次调用的中间会落盘并广播，别的窗口先看到「列没变但有依据」（或顺序反过来时
+     * 留下「有依据但没退」的孤儿评论）。
+     *
+     * `note` 是那条依据评论：`authorId` / `authorName` 由界面给（谁点的就是谁），
+     * `body` 为退回依据正文。主进程会把它标成 `systemNote: 'rollback'`。
+     * `body` trim 后为空时只换列、不写评论。
+     */
+    setColumnWithNote: (
+      cardId: string,
+      column: BoardColumn,
+      note: { authorId: string; authorName: string; body: string }
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-column-with-note', cardId, column, note),
+    /**
+     * 撤销一次「推进到下一列」：还原列 / 进列时刻 / 待确认标记。
+     * 与 `setColumn` 分开的理由见主进程 `restoreColumn` 的注释 —— 撤销是还原快照，
+     * 不是「再做一次换列」（那会把 `enteredColumnAt` 刷成现在、并把 `dragged` 置 true）。
+     * `expectColumn`：撤销时这张卡应该还在的那一列；对不上就拒绝，避免覆盖用户后来的操作。
+     */
+    restoreColumn: (
+      cardId: string,
+      snapshot: { column: BoardColumn; enteredColumnAt?: number; dragged?: boolean },
+      expectColumn?: BoardColumn
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:restore-column', cardId, snapshot, expectColumn),
+    addDecision: (cardId: string, input: BoardDecisionInput): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:add-decision', cardId, input),
+    setDecisionStatus: (
+      cardId: string,
+      decisionId: string,
+      status: BoardDecision['status'],
+      supersedes?: string
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-decision-status', cardId, decisionId, { status, supersedes }),
+    setDecisionStage: (
+      cardId: string,
+      decisionId: string,
+      stage: BoardDecision['stage']
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-decision-stage', cardId, decisionId, stage),
+    removeDecision: (cardId: string, decisionId: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:remove-decision', cardId, decisionId),
+    /** 关联提交（同 sha 幂等）。 */
+    addCommit: (cardId: string, commit: BoardCommitRef): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:add-commit', cardId, commit),
+    removeCommit: (cardId: string, sha: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:remove-commit', cardId, sha),
+    /**
+     * 写一条提交评论。第 4 个参数 `parentId` 非空即**二级回复**：
+     * 指向同一次提交下的某条评论（指向二级时主进程自动挂到它的一级父，最多两级）；
+     * 回复一条已解决的一级评论会把它重开。
+     *
+     * 一级评论照旧传三个参数即可（`parentId` 省略）。
+     */
+    addCommitComment: (
+      cardId: string,
+      sha: string,
+      body: string,
+      parentId?: string
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:add-commit-comment', cardId, sha, body, parentId),
+    /** 结项：写 4 项 + closedAt（时刻由主进程铸），此后这张卡从列表与广播里消失。 */
+    closeout: (cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:closeout', cardId, values),
+    /**
+     * 打开这张卡的**结项对话**（不再有全屏结项页 / AI 候选通道）。
+     *
+     * 结项改为「会话内 AI 调工具出结项卡、人确认后写板」。本方法不产候选、不写板，只负责
+     * 定位/新建会话并起一轮，返回 `{ ok, sessionId, created }`（或 `{ ok:false, reason }`）；
+     * 渲染层据 `sessionId` 切到那个对话。卡有来源会话就复用，没有（或已删）就新建一个。
+     */
+    launchCloseout: (cardId: string): Promise<BoardCloseoutLaunchResult> =>
+      ipcRenderer.invoke('taskboard:launch-closeout', cardId),
+    /*
+     * ── 回收站（软删）与归档 ──
+     *
+     * `remove` 的语义是**移到回收站**（不是真删）：主进程写 `discardedAt`，卡仍在 board.json 里。
+     * 上面那几条是「能取回来」的另一半。
+     */
+    /** 回收站列表（有 `discardedAt` 且未结项，30 天内）。 */
+    listTrash: (): Promise<BoardCard[]> => ipcRenderer.invoke('taskboard:trash'),
+    /** 从回收站恢复：清 `discardedAt`，回原列、`seq` 不变。不在回收站 → `invalid`。 */
+    restoreDiscarded: (id: string): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:restore-discarded', id),
+    /** 已结项列表（有 `closedAt`），按结项时间降序。 */
+    listClosed: (): Promise<BoardCard[]> => ipcRenderer.invoke('taskboard:closed'),
+    /** 重新打开已结项的卡：清 `closedAt` / `closeout`，回原列、`seq` 不变。 */
+    reopen: (id: string): Promise<BoardWriteResult<BoardCard>> => ipcRenderer.invoke('taskboard:reopen', id),
+    /** 保存卡详情那组字段（描述 / 优先级 / 标签）。`commits` 等界面自造字段被主进程忽略。 */
+    saveDetail: (cardId: string, patch: BoardCardDetailPatch): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:save-detail', cardId, patch),
+    /**
+     * 解析 sha 前缀 → 提交摘要（手动补入口用，**先给用户确认再写入**）。
+     * 不传仓库路径：主进程自己从受信根里找。
+     */
+    resolveCommit: (shaPrefix: string): Promise<BoardCommitRef | null> =>
+      ipcRenderer.invoke('taskboard:resolve-commit', shaPrefix),
+    /** 取一次提交的文件改动（进提交详情页用；现算，不落盘）。 */
+    getCommitFiles: (sha: string): Promise<BoardCommitFile[]> =>
+      ipcRenderer.invoke('taskboard:commit-files', sha),
+    /** 看板设置（缺文件时主进程返回默认值）。 */
+    getSettings: (): Promise<BoardSettings> => ipcRenderer.invoke('taskboard:get-settings'),
+    /**
+     * 队列状态快照：哪些会话、哪张卡、几条待处理、合并窗口何时到期。
+     * 界面 5 秒轮询一次即可（判「卡住」的粒度是 30 秒窗口）。
+     */
+    queueState: (): Promise<BoardQueueState> => ipcRenderer.invoke('taskboard:queue-state'),
+    /*
+     * ── 项目（多项目）──
+     *
+     * 项目是**互斥单值归属**（不是标签）：一张卡只属于一个项目。
+     * **`seq` 不按项目独立**（全局唯一，迁卡不重新编号）。
+     * 删项目必须显式指定处置方式（`mode: 'archive' | 'move'`），没有「连带删卡」这个选项——
+     * 见 `shared/board-protocol.ts` 的 `BoardProjectDeleteMode`。
+     */
+    listProjects: (includeArchived = false): Promise<BoardProject[]> =>
+      ipcRenderer.invoke('taskboard:projects', includeArchived),
+    getProject: (id: string): Promise<BoardProject | null> =>
+      ipcRenderer.invoke('taskboard:project-get', id),
+    createProject: (input: BoardProjectCreate): Promise<BoardWriteResult<BoardProject>> =>
+      ipcRenderer.invoke('taskboard:project-create', input),
+    updateProject: (id: string, patch: BoardProjectUpdate): Promise<BoardWriteResult<BoardProject>> =>
+      ipcRenderer.invoke('taskboard:project-update', id, patch),
+    archiveProject: (id: string): Promise<BoardWriteResult<BoardProject>> =>
+      ipcRenderer.invoke('taskboard:project-archive', id),
+    unarchiveProject: (id: string): Promise<BoardWriteResult<BoardProject>> =>
+      ipcRenderer.invoke('taskboard:project-unarchive', id),
+    /**
+     * 删项目。项目下还有卡时**必须**显式给 `del`（`{mode:'archive'}` 归档整个项目 /
+     * `{mode:'move',moveTo}` 迁卡并删项目），否则拒绝并说明——
+     * 删项目不该顺手抹掉用户的需求与留痕。
+     *
+     * 返回里的 `moved` 是迁卡明细（旧号 → 新号）。注意当前 `seq` 全局唯一、迁卡不改号，
+     * 所以 `from === to`（详见主进程 `deleteProject` 注释）。
+     */
+    deleteProject: (
+      id: string,
+      del?: BoardProjectDeleteMode
+    ): Promise<BoardWriteResult<null> & { moved?: Array<{ id: string; from: number; to: number }> }> =>
+      ipcRenderer.invoke('taskboard:project-delete', id, del),
+    setSettings: (patch: Partial<BoardSettings>): Promise<BoardWriteResult<BoardSettings>> =>
+      ipcRenderer.invoke('taskboard:set-settings', patch),
+    /**
+     * 订阅 taskboard:changed。
+     *
+     * 回调**第一个参数是全量未结项卡**（老签名，保持不动）；**第二个参数是全量项目**
+     * （含已归档），新增。老消费点只看第一个参数，不受影响。
+     *
+     * 为什么加参数而不是换成一个对象：`BoardPane.tsx` / `BoardClaimBar.tsx` 把第一参数
+     * 直接当数组用（`setCards(list)`），换成对象会当场炸（`list.filter is not a function`）。
+     * 渲染层不归本模块改，所以选「加一个可选参数」这条兼容路。
+     */
+    onChanged: (cb: (cards: BoardCard[], projects: BoardProject[]) => void): (() => void) => {
+      const listener = (_e: unknown, cards: BoardCard[], projects: BoardProject[]): void =>
+        cb(cards, projects)
+      ipcRenderer.on('taskboard:changed', listener)
+      return () => ipcRenderer.removeListener('taskboard:changed', listener)
+    },
+    /**
+     * 只关心项目变更时用这个（内部仍是同一个广播，只是把入参收窄到 projects）。
+     *
+     * 为什么不单独开一个 `taskboard:projects-changed` 通道：项目和卡本来就该一起变
+     * （删项目 → 它下面的卡也得重算），分两条通道会引入「projects 到了但 cards 还是旧的」的
+     * 时序缝隙。同一份广播、两个消费口味，比为它再造一条通道干净。
+     */
+    onProjectsChanged: (cb: (projects: BoardProject[]) => void): (() => void) => {
+      const listener = (_e: unknown, _cards: BoardCard[], projects: BoardProject[]): void =>
+        cb(projects)
+      ipcRenderer.on('taskboard:changed', listener)
+      return () => ipcRenderer.removeListener('taskboard:changed', listener)
     }
   },
   /**

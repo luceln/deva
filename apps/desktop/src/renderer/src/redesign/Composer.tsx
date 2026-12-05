@@ -53,8 +53,9 @@ import {
 } from '../components/humation'
 import { samePath, DEFAULT_PERSONA_ID, fill, AvatarStack, Avatar } from './shell-common'
 import { GitWidget, WorkspaceMenu } from './GitWidget'
-// 模型与思考等级、上下文占用在同一块 ModelPanel 里（上游 9daa64f 重写）；
-// 「模型失效标红 + 批量替换」已迁进去：失效时贴片标红、点击直接开 ModelSwapDialog。
+// 模型与思考等级、上下文占用在同一块 ModelPanel 里（上游 9daa64f 重写）。
+// 二开的「模型失效标红 + 批量替换」已嫁接到上游三贴片形态上（见 ModelPanel.tsx）：失效时模型贴片换成
+// BrokenChip（chip is-broken）并直接开 ModelSwapDialog；密钥用不了的服务商由 ModelMenu 的 blocked 标成不可选。
 import { leadingQuote, withQuote, quotePlain } from './ConvMessage'
 import { ModelPanel } from './ModelPanel'
 
@@ -140,14 +141,10 @@ function mergePicked(back: Picked[], cur: Picked[]): Picked[] {
 /**
  * 把文字与附件放回某会话的输入框：文字排在已有内容之前，中间空一行。开头的引用放回引用条；引用条里已有引用时，
  * 这段引用就留在文字里（不覆盖用户新放的引用）。附件（撤回或退回的插入消息带的）放回待发附件。
- *
- * ⚠️ **这条语义不能丢**（二开 50e2868 的验收点）：插话带的截图不能因为「回合被停 / 队友点了撤回」就凭空消失——
- * 用户贴那张图花的力气不比打字少，丢了只能重新截一次。上游把它升级成结构化附件（InsertAttachment 带
- * name / kind / size），这里按 `Picked` 的形状还原，输入框的附件条因此能显示正确的类型与大小，不需要再猜。
  */
 export function restoreToComposer(sessionId: string, text: string, attachments: SendAttachment[] = []): void {
   if (!text.trim() && !attachments.length) return
-  // 这些附件发出去之前就在待发附件里，路径仍是主进程授权过的；supported 恒 true（主进程已经接受过它们）。
+  // 这些附件发出去之前就在待发附件里，路径仍是主进程授权过的。
   const back: Picked[] = attachments.map((a) => ({
     path: a.path,
     name: a.name,
@@ -253,7 +250,6 @@ function InsertCapsule({ sessionId }: { sessionId: string }): React.JSX.Element 
   const withdraw = (): void => {
     setBusy(true)
     void withdrawInserts()
-// 附件一起放回：插话发的截图不能因为点了「撤回」就消失。
       .then((back) => restoreToComposer(sessionId, back.text, back.attachments))
       .finally(() => setBusy(false))
   }
@@ -360,7 +356,9 @@ export const Composer = memo(function Composer({
   onJump,
   onRewind,
   prefill,
-  onPrefillConsumed
+  onPrefillConsumed,
+  onDispatch,
+  dispatchOverlay
 }: {
   /** 当前会话：输入框里的草稿按它分开保存（见 composerDrafts）。 */
   sessionId: string
@@ -380,6 +378,24 @@ export const Composer = memo(function Composer({
   onRewind: () => boolean
   prefill: ComposerPrefill | null
   onPrefillConsumed: () => void
+  /**
+   * 「＋ 新工作区」：点了**浮出起点选择器**（不再直接开空白会话，也不再拉一张确认卡）。
+   * 见 `NewWorktreePicker.tsx`——真建目录、建好把空白会话挂上去。
+   *
+   * 派发确认卡另有其路：**模型自己提议**时落一张 `.msg__mount` 卡
+   * （`agent-loop.ts` 发 `dispatch_request` → `blocks.tsx` 渲染），不需要输入框旁再挂一颗常驻按钮。
+   * 用户拍板（2026-11-27）：没有讨论就点「带结论新建」，进去也是空的，不如直接开新工作区在新会话里聊。
+   */
+  onDispatch?: () => void
+  /**
+   * 输入盒上方那一层（「＋ 新工作区」的起点选择器）。由外壳决定内容与开关，
+   * Composer 只负责把它挂到**定位锚**上——`.cf-composer__inner` 是 `position: relative`，
+   * 而 `.cf-box` 不是（它的 `relative` 只服务拖拽手柄），挂错地方浮层会跑进输入盒里面。
+   *
+   * 为什么不放进 `.cf-box`：`.cf-box:focus-within` 会把整块输入盒点亮，而焦点这时候
+   * 在浮层的输入框上，那是个假焦点反馈。
+   */
+  dispatchOverlay?: React.ReactNode
 }): React.JSX.Element {
   const { t, locale } = useI18n()
   const { skills: allSkills } = useExtensions()
@@ -562,7 +578,6 @@ export const Composer = memo(function Composer({
   }
 
   const pickFiles = async (): Promise<void> => {
-// 回合进行中也允许选文件：插话要能带截图（用户看到问题想立刻指出来，不可能等回合结束）。
     addPicked((await window.deva.fs.pickAttachments()) as Picked[])
   }
 
@@ -597,6 +612,23 @@ export const Composer = memo(function Composer({
     el.classList.add('is-flash')
     setWsFlash(null)
   }, [wsFlash, focusRoot])
+
+  /*
+   * 从「没挂」变成「挂上了」也闪一下。
+   *
+   * 为什么需要这条：上面那条 `wsFlash` 只在**拖入 / 粘贴文件夹**时设置。而新建 worktree 之后
+   * 用户看到的是「凭空多出一个已挂载的目录」，没有任何动作提示——`.cf-wschip--mounted`
+   * 直接出现，容易被当成一直就在那里。闪一下是告诉用户「它刚挂上」。
+   *
+   * 只在 `null → 有值` 这一跳触发：同一会话内换目录（挂到别处）不走这里，
+   * 那种情况用户自己点了菜单，不需要再提示。
+   */
+  const prevFocusRef = useRef<string | null>(focusRoot)
+  useEffect(() => {
+    const prev = prevFocusRef.current
+    prevFocusRef.current = focusRoot
+    if (!prev && focusRoot) setWsFlash({ path: focusRoot })
+  }, [focusRoot])
 
   // 拖入 / 粘贴的文件夹：只记位置，不读内容。未挂载时恰好一个文件夹 → 直接挂载（同「挂载文件夹」）；
   // 一次多个不猜哪个是项目，全部作为文件夹贴片。拖入的正是已挂载的那个 → 不加贴片，挂载 chip 闪一下。
@@ -1006,6 +1038,39 @@ export const Composer = memo(function Composer({
             {composer.empty && <div className="cf-draft__ph">{placeholder}</div>}
           </div>
           <div className="cf-box__bar">
+            {/*
+              「＋ 新工作区」（本按钮）：点了浮出起点选择器，真的建一个 worktree 目录，
+              然后把空白新会话挂上去（`NewWorktreePicker.tsx`）。
+
+              工具栏最左这个位置是原样保留的：右边 `.cf-mp` 用 `margin-left:auto` 吸右，
+              左边这一串（本按钮 / 附件 / 挂载胶囊）都是「对这一轮对话做的事」，放一起才读得通。
+
+              「带结论新建」那颗常驻按钮已删除（用户拍板 2026-11-27）。派发卡走的是
+              **模型自己提议**那条路：`agent-loop.ts` 发 `dispatch_request` → `blocks.tsx` 落卡。
+              常驻按钮只是「用户手动拉卡」，而用户从没讨论过就点它、进去是空的，不如不开。
+
+              样式复用同位置的「挂载工作区」胶囊 `.cf-wschip`。
+            */}
+            {onDispatch && (
+              <button
+                type="button"
+                className="cf-wschip"
+                title={t('chat.dispatch.newBlankHint')}
+                aria-label={t('chat.dispatch.newBlankHint')}
+                onClick={onDispatch}
+              >
+                {/*
+                  图标照原型 worktree-tree.html:3356 的 #composerNewWs：文件夹+＋。
+                  别去掉它——我上一版以「＋ 与图标重复」为由删了图标，那是拿
+                  dispatch-card.html:3232 那版（用 .btn 且文案自带 ＋）当依据，而 W1 定稿的是
+                  worktree-tree 这版（用 .cf-wschip + 图标，文案里没有 ＋）。
+                  现在文案已按这版改成「新工作区」（不带 ＋），图标不再重复，留着它才与旁边的
+                  挂载胶囊对称。
+                */}
+                <FolderPlus size={15} />
+                {t('chat.dispatch.newBlank')}
+              </button>
+            )}
             <button
               className="cf-iconbtn"
               title={t('cf.attach')}
@@ -1076,6 +1141,7 @@ export const Composer = memo(function Composer({
             )}
           </div>
         </div>
+        {dispatchOverlay}
       </div>
     </div>
   )

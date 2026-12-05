@@ -1,0 +1,350 @@
+/* ── 多项目：骨架阶段样式 ──
+ *
+ * **本轮只到「能看清层级」**：布局必需的那几条 + 中性描边，没有配色/间距微调。
+ * 等骨架结构被认可之后再补视觉（那时只动这个文件，不碰 TSX）。
+ *
+ * 类名前缀 `bdp` = board project，避开 `bd__` 前缀（那是看板主体，已有很多规则）。
+ */
+
+/* 触发器 + 菜单的定位锚。 */
+.bdp {
+  position: relative;
+  min-width: 0;
+}
+
+/*
+ * 项目选择器那一行：**与「需求 / Bug」分段同排**，并带一个「项目」小标题
+ * （用户要求「项目选择还有需求、bug 能不能排成一行，那个看板文字去掉」，
+ * 以及「能不能加个小标题，感觉这块间距不一样了」）。
+ *
+ * **不再自己写内距**：和「停滞 / 缺失 / 草稿」三组一样，由 `.bd__filtergroup` 的
+ * `gap: 4px` 与小标题的 11px 提供节奏，外层只保留左右 12px。
+ * 原来 `.bd__row` 自带 `padding: 12px 12px 8px`，而三组筛选在 `.bd__filters` 里
+ * 是另一套内距，两者对不上，所以看起来「这块间距不一样」。
+ */
+.bd__row {
+  /* 上下内距与 `.bd__filters` 的 `0 12px 12px` 对齐：左栏是 flex column、没有 gap，
+     间距全靠各块自己的 padding。这里只给上内距（与搜索行之间留 8px），
+     下内距由 `.bd__filters` 的上方留白承担，避免两段叠成 24px。
+     用户指出「感觉这块间距不一样了」就是因为这里原来是 `12px 12px 8px`，
+     而下面 `.bd__filters` 是 `0 12px 12px`，两处不对称。 */
+  padding: 0 12px 8px;
+}
+/* 控件那一行：项目触发器吃剩余宽度，分段按内容宽度靠右。 */
+.bd__rowctl {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* `min-width: 0` 是必须的：项目名很长时 flex 子项默认不收缩，会把分段挤出去。 */
+.bd__rowctl > .bdp {
+  flex: 1;
+  min-width: 0;
+}
+.bd__rowctl > .bd__seg {
+  flex: none;
+}
+
+/* 此处在 `0170ea3` 曾给 `.bdp__bar` 加 40px 让位，把项目选择器推到 y=52、
+   其下的 `.bd__top`（「看板」标题）被挤到 y=92 —— 左栏顶部比右列列头（y=53）低近 40px。
+   2026-11-30 撤回：用户原话「我要求你撤回更改，要改样式只能动看板页面自己的」，
+   且左栏横向在 `x 56~355`、按钮带在 `x W-138` 起，本来就挨不着，不需要让。 */
+
+/* 触发器：**32px 高**，与产品 `.cf-search` / `.cf-rail__addbtn` 同一档。
+ * 原来只有 25px（`padding: 4px 6px` + 12px 文字），比下面 30px 的输入框、
+ * 31px 的分段都矮一头——一行行控件高度不成体系，这是用户点出的第 3 处。
+ * 高度不写 `height` 而是给足上下内距 + `min-height`，文字放大或换行时不会挤破。 */
+.bdp__trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
+}
+
+.bdp__trigger:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+/* 项目名可能很长（后端不限长度，界面靠 maxLength 拦在 40）：
+   单行截断 + `title` 兜全文，不许把顶栏撑破。 */
+.bdp__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.bdp__root {
+  color: var(--fg-subtle);
+}
+
+/* 下拉菜单：贴触发器下方、限高可滚（项目多时不撑出屏幕）。
+ *
+ * 视觉照产品 `.cf-addmenu__pop`：`--bg-elevated` 底 + `--shadow` + `--radius-lg`
+ * + 6px 间距。原来用 `--bg` 且无阴影，浮层与侧栏同色，看起来像「侧栏里多了一段列表」
+ * 而不是浮在上面的菜单。 */
+.bdp__menu {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+}
+
+/* 菜单项：照产品 `.cf-addmenu__item` 的档位（左右 8px、上下 6px、12px 字）。
+ * 选中项用 `--bg-inset`（原来是 `--bg-inset`，保持不变），悬停用 `--bg-hover`。 */
+.bdp__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bdp__item:hover {
+  background: var(--bg-hover);
+}
+
+/* 菜单项里项目名的截断（11px 属「徽标/元信息」档，这里是列表里的次要件）。
+ * **不用 12px**：项目名可能很长，12px 下第一行就顶满，视觉上比上面触发器更重，
+ * 反而盖过了「当前是哪个项目」这个主信息。 */
+.bdp__item.is-on {
+  background: var(--bg-inset);
+}
+
+.bdp__itemname {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bdp__sep {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--border);
+}
+
+/* ── 弹层内容（骨架：只保证纵向排、不挤） ── */
+.bdp__dlg {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px;
+}
+
+.bdp__dlgtitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.bdp__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bdp__label {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.bdp__rootrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bdp__rootpath {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.bdp__acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* ── 归档说明（常驻，不是 tooltip / toast）──
+ *
+ * 用户第一次看到「归档」按钮就问「这是什么用处？」——点下去只看到项目消失，
+ * 会以为是删了。这句在弹层顶部、标题下方，**每次打开都在**。
+ *
+ * 字号 12px（常规下限，`design-system.md §五之二`）：这是要用户读的说明，
+ * 不是元信息，不能降到 11px。颜色用 `--fg-muted` 而不是 `--fg`，
+ * 避免它抢过标题和行内项目名。
+ *
+ * 用 `--bg-inset` 底 + 内距做成一小块，让它在视觉上从列表里分出来——
+ * 不画边框，那会和下面的行分隔线混成一片。 */
+.bdp__archivehint {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: var(--bg-inset);
+  color: var(--fg-muted);
+  font-size: 12px;
+  /* 长句里的中日韩/英文混排靠默认断行即可，不写 `word-break: break-all`（会切断英文词）。 */
+  line-height: 1.55;
+}
+
+/* ── 已归档分区 ──
+ *
+ * 标题 11px：这是「组名」这个次要信息（同 `.cf-badge` 那一档），
+ * 不能和项目名（12px）一样重，否则两组看起来没有层级。
+ */
+.bdp__grouphd {
+  margin: 12px 0 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-subtle);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+
+/* 已归档的行不给操作列留位置（只有「恢复」一个动作），项目名因此能多显示一截。 */
+.bdp__row.is-archived {
+  border-bottom: none;
+  opacity: 0.85;
+}
+
+/* ── 管理弹层 ── */
+/* 行与行之间用分隔线，最后一行不再画（否则弹层底部多一条悬空的线）。 */
+.bdp__list {
+  display: flex;
+  flex-direction: column;
+  max-height: 300px;
+  overflow: auto;
+}
+
+.bdp__row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.bdp__row:last-child {
+  border-bottom: none;
+}
+
+/* 项目名吃满剩余宽度，把三个操作按钮推到右边成一列对齐——
+   三个按钮右对齐才有「操作列」的样子，左对齐会显得跟项目名粘在一起。 */
+.bdp__rowname {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+/* 行内三个操作的间距比 `.bdp__row` 的 4px 大一点：它们是三个独立动作，
+   挨得太近容易点错（归档和删除就相邻）。 */
+.bdp__row > .btn {
+  flex: none;
+  margin-left: 2px;
+}
+
+/* 「删除」是破坏性动作，与「改名 / 归档」拉开：常态用 `--fg-muted` 不抢眼，
+   悬停才染红。不常驻红字——一行里三个红按钮会让人以为整行都在报警。 */
+.bdp__row > .btn.bdp__danger:hover {
+  color: var(--danger);
+}
+
+.bdp__rename {
+  flex: 1;
+  min-width: 0;
+}
+
+.bdp__ask {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.bdp__asktitle {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.bdp__opt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.bdp__hint {
+  color: var(--fg-subtle);
+  font-size: 11px;
+}
+
+.bdp__movepick {
+  max-width: 100%;
+}
+
+/* ── 迁卡后的「卡号变了」确认区 ──
+ *
+ * 不是 toast：卡号变了不可逆，用户得能反复对照新旧号，所以留到他点「知道了」为止。
+ * 用 `.cf-setrow__note` 那套配色里最弱的描边，不抢弹层里「删除」这些主动作的视觉重量。
+ */
+.bdp__moved {
+  border-color: var(--accent);
+}
+
+.bdp__movedlist {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--fg);
+  /* 迁一个项目里的全部卡时可能几十条：限高可滚，别把弹层顶出屏幕。 */
+  max-height: 132px;
+  overflow-y: auto;
+}

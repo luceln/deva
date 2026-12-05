@@ -734,6 +734,8 @@ function promptText(view: PromptView): string {
       return '计划写好了，等你批准'
     case 'mount':
       return '需要你选一个文件夹'
+    case 'dispatch':
+      return '可以另开一个工作区做这件事'
     case 'autotask':
       return `请确认定时任务「${view.title}」`
     case 'agent':

@@ -10,6 +10,7 @@ import {
   Cog,
   Download,
   Info,
+  LayoutGrid,
   Lock,
   Plug,
   Plus,
@@ -25,6 +26,7 @@ import { UpdateSection } from './UpdateSection'
 import { ImportPane } from './ImportPane'
 import { BackupPane } from './BackupPane'
 import { WorktreePane } from './WorktreePane'
+import { BoardSettingsPanel } from './BoardSettings'
 import devaIcon from '../../../../build/icon.svg'
 import type { McpKV, McpServer, McpStatus, Persona, Skill } from '../mock/extensions'
 import { Markdown } from '../features/chat/Markdown'
@@ -40,7 +42,15 @@ import { ModelSettings } from '../features/settings/ModelSettings'
 import { clipName, IS_MAC, AvatarStack, Segmented, Toggle } from './shell-common'
 
 /* ============================ 系统设置（Part H） ============================ */
-type SettingsSection = 'general' | 'models' | 'extensions' | 'worktrees' | 'import' | 'backup' | 'about'
+type SettingsSection =
+  | 'general'
+  | 'models'
+  | 'extensions'
+  | 'board'
+  | 'worktrees'
+  | 'import'
+  | 'backup'
+  | 'about'
 
 /** 打开设置时的落点：哪一页，以及（扩展页）直接打开哪一项的详情。 */
 export type SettingsInit = { section?: SettingsSection; ext?: { kind: 'skill' | 'mcp'; id: string } }
@@ -54,6 +64,10 @@ export function Settings({ initial, onClose }: { initial?: SettingsInit; onClose
     { id: 'general', icon: <Cog size={15} />, label: t('settings.general') },
     { id: 'models', icon: <Brain size={15} />, label: t('settings.models') },
     { id: 'extensions', icon: <Puzzle size={15} />, label: t('activity.extensions') },
+    // 看板排在扩展之后、工作区之前：它是日常在用的功能面（列宽、草稿、缺段提示都是偏好），
+    // 不该和「导入 / 备份 / 关于」这些偶尔进的一次性动作埋在一起；但它也不是启动第一眼要改的
+    // 东西，所以不放到「通用 / 模型」之前。
+    { id: 'board', icon: <LayoutGrid size={15} />, label: t('cf.board.settingsNav') },
     // 工作区排在扩展之后：它是「管理已有的」，与「导入」一样不是天天进，但要能在设置里找到。
     { id: 'worktrees', icon: <GitBranch size={15} />, label: t('cf.wt.paneTitle') },
     // 「导入」排在扩展之后、关于之前：是一次性的迁移动作，不放最显眼（日常用不到），也不埋到最后。
@@ -92,6 +106,7 @@ export function Settings({ initial, onClose }: { initial?: SettingsInit; onClose
             {section === 'general' && <GeneralPane />}
             {section === 'models' && <ModelSettings />}
             {section === 'extensions' && <ExtensionsPane initialOpen={extTarget} />}
+            {section === 'board' && <BoardSettingsPanel />}
             {section === 'worktrees' && <WorktreePane />}
             {section === 'import' && <ImportPane />}
             {section === 'backup' && <BackupPane />}
@@ -133,6 +148,7 @@ function GeneralPane(): React.JSX.Element {
           <Segmented
             value={locale}
             onChange={(v) => setLocale(v as 'zh-CN' | 'en')}
+            ariaLabel={t('settings.language')}
             options={[
               { v: 'zh-CN', label: '简体中文' },
               { v: 'en', label: 'English' }
@@ -146,6 +162,7 @@ function GeneralPane(): React.JSX.Element {
           <Segmented
             value={mode}
             onChange={(v) => setMode(v as 'light' | 'dark' | 'system')}
+            ariaLabel={t('settings.theme')}
             options={[
               { v: 'system', label: t('settings.themeSystem') },
               { v: 'light', label: t('settings.themeLight') },
@@ -158,6 +175,7 @@ function GeneralPane(): React.JSX.Element {
           <Segmented
             value={chatFontSize}
             onChange={pickChatFontSize}
+            ariaLabel={t('settings.chatFontSize')}
             options={[
               { v: 'sm', label: t('settings.chatFontSm') },
               { v: 'md', label: t('settings.chatFontMd') },

@@ -51,6 +51,11 @@ jobs:
         run: node .deva/qa/scan-same-class.cjs
 
       # 静态契约护栏（三项）：preload 形状、i18n 结构、品牌与数据目录。
+      #
+      # `check-i18n-keys.cjs` 靠同目录的 `i18n-upstream-keys.json`（入库的上游键快照）区分
+      # 「上游合并带来的新增」与「新增但没有来源的键」。这个文件**必须入库**：CI 只读它、
+      # 不读 git 历史与分支，所以浅克隆也能跑；缺了它判据会 exit 2（明确失败），不会静默放行。
+      # 合完上游后由维护者本地跑 `--write-upstream-baseline` 更新它。
       # 共同点：都是「编译与类型看不出、界面跑起来才炸」的静默失效——
       #  · preload 删一个方法 → 界面点下去 undefined is not a function；
       #  · i18n 少一个 key → 界面直接显示点分 key 或空白；
@@ -121,6 +126,39 @@ jobs:
           node .deva/qa/check-prototype-classes.cjs
           node .deva/qa/check-worktree-root-ui.cjs
           node .deva/qa/check-worktree-inside-root-ui.cjs
+          # 工作区占用被拒后的界面回滚（W2）：拒绝提示必须可见、乐观更新必须撤回。
+          # 关键坑：撤回时写 `null` 会把用户原本挂着的目录在界面上变成「已卸载」——
+          # `currentBinding` 只在 `ov.focusRoot !== undefined` 时才用覆盖层，null 是显式卸载声明。
+          # 纯静态扫描源码，不依赖 .deva/design/，所以能进 CI。
+          node .deva/qa/check-occupancy-rollback.cjs
+          # 独立写入者数（W2）：同一主对话 + 它的全部成员算 1 个写入者，两棵不相干的树才是违规。
+          # 关键坑：不要判 sessionCount（成员用 folder='.' 时它天然 ≥2），也不能让 roots 按会话去重。
+          node .deva/qa/check-independent-writers.cjs
+          # 看板：评论队列与认领（本轮新增）。
+          # 守着三类静默失效——队列入错会话、合并窗口 dueAt 写反、模型不可用时把评论删了。
+          # 三种都不报错，表现都是「用户写了评论，AI 没动静」，从界面完全看不出来。
+          # 反向验证见 .deva/qa/break-board-queue.cjs（5 个注入全部能变红）。
+          node .deva/qa/check-board-queue.cjs
+
+      # W7：点「＋ 新工作区」→ 浮出起点选择器 → 选起点 → 真的建出 worktree → 空白会话挂上去。
+      #
+      # 为什么单独一组、而不是并进上面的静态扫描：这一条**要跑真浏览器**（puppeteer + 本机 Chrome），
+      # 它验的是「由 effect 驱动的界面行为」——起点默认值来自 precheck、主按钮第一帧是否可点、
+      # 摘要里的路径是不是 precheck 给的、点下去到底有没有调 create。这些静态扫描一条也看不到。
+      #
+      # 只在 Linux CI 上跳过：`browser-run.cjs` 的 Chrome 候选表里 Linux 有 `/usr/bin/google-chrome`，
+      # 但 GitHub 的 ubuntu runner 默认不带 Chrome。缺浏览器时**显式 SKIP 并 exit 0**，
+      # 不能静默通过（见 p_7f82ea35：跳过必须打印，不能伪装成绿）。
+      - name: W7 新建工作区（真浏览器）
+        run: |
+          if node -e "const f=require('./.deva/qa/_render/browser-run.cjs').findChrome();process.exit(f?0:1)"; then
+            node .deva/qa/check-w7-new-worktree.cjs
+          else
+            echo "==SKIP== 本机无 Chrome，W7 真浏览器判据未执行（不计入通过，也不是失败）"
+            echo "  该判据验的是「点按钮 → 真建 worktree」这条交互，静态扫描替代不了。"
+            echo "  本机装 Chrome 或用 CHROME_PATH 指定后自动生效；在此之前它一条断言都没跑。"
+            echo "  → 退出码 0，但请当作「没跑」，不要当作「全绿」。"
+          fi
 
       # 导入功能的行为场景（esbuild 打包后逐个独立进程跑）。
       # Linux 上有 2 个场景的夹具不成立（full 要真实 ~/.deva、gate 要 powershell.exe），
@@ -275,3 +313,16 @@ jobs:
         run: |
           echo "::error::插话带附件用例未执行——连兜底装浏览器都失败，这不是代码问题，请检查 CI 环境"
           exit 1
+
+      # 派发卡链路：卡片四态 / 两入口文案 / 回执链路 / 手机端总线 / offer 工具 / 清单界面。
+      # 前六条是秒级的（实测约 2.6s）；最后一条要真浏览器，靠镜像预装的 Google Chrome
+      # （/usr/bin/google-chrome 在 browser-run.cjs 的候选表里），实测约 5.9s。
+      #
+      # 放最后：浏览器启动与清理是这套里最慢的一环，前面静态 / SSR 判据先跑完，
+      # 它们红了能更早中止，不必等浏览器起完才发现前面就错了。
+      #
+      # `--require-ui`：`--ui` 找不到 Chrome 时是 SKIP + 退出码 0，在 CI 上那等于
+      # 「镜像哪天不预装浏览器 → 这条判据永远不跑，日志里只有一行未执行」。
+      # 加上这个开关后被跳过就判失败，与插话带附件那条「没跑必须说没跑」同口径。
+      - name: 派发卡链路
+        run: pnpm check:dispatch-ui:ci

@@ -15,7 +15,7 @@
  * 名单存在主对话的 `members` 属性里（不在消息里），压缩、按轮删除都不影响；移除只做标记，成员会话保留。
  * 主智能体通过随消息下发的【成员名单】（见 listing.ts memberListingPart）得知名单，增减成员不改工具表与系统提示词。
  */
-import type { MemberRunStatus } from '../../shared/chat-protocol'
+import type { MemberReport, MemberReportStep, MemberRunStatus } from '../../shared/chat-protocol'
 import { isAbsolute, resolve } from 'path'
 import type { Message, ToolSpec } from '../providers/types'
 import { isAutoNudge, isCompactionSummary, isTaskNotification } from './compaction'
@@ -35,6 +35,176 @@ export const MEMBER_TASK_MARKER = '⟦deva:member-task⟧'
  * 不显示那一行（见 chat-display.ts toDisplayMessages 的 quiet）：交差内容由其后主角色的回复呈现。
  */
 export const MEMBER_NOTICE_TAG = '<成员通知>'
+
+/**
+ * 成员交差的结构化回传块的首尾标签（W4）：写在主对话那条轮起点消息的正文里（见 chat-members.ts
+ * commitMemberReports → buildReportBlock），toDisplayMessages 据此解析出来挂到 DisplayMessage.report 上，
+ * 界面渲染成回传卡（按步骤列 / 判断块 / 拍板按钮）。
+ *
+ * 为什么编码进正文而不走边车：这段数据在交差那一刻就定了，且要跟着消息一起被压缩、按轮删除——写在消息里
+ * 天然跟着走，不必再维护一份与 messages 对齐的边车。判断（verdict）与拍板（decision）是之后才产生的，
+ * 那两个才落 StoredSession.reports 边车（按 id 索引，同 proposals）。
+ */
+export const REPORT_TAG = '<成员回传>'
+export const REPORT_END = '</成员回传>'
+
+/** 回传块里的固定行前缀（与 handoff.ts 的 TITLE_LINE 那套同样的写法）。 */
+const R_ID = '交差：'
+const R_MEMBER = '成员：'
+const R_TITLE = '任务：'
+const R_SUMMARY = '摘要：'
+const R_NEED = '拍板：'
+const R_FILES = '改动：'
+const R_DIFFNOTE = '改动说明：'
+const R_STEP = '步骤：'
+const R_STEP_DID = '做了什么：'
+const R_STEP_HIT = '遇到什么：'
+const R_STEP_FIX = '怎么解决：'
+
+/**
+ * 拼回传块（写进主对话那条轮起点消息）。放在通知正文之前——toDisplayMessages 见到 REPORT_TAG 就解析，
+ * 剩下的部分仍是给模型的说明（系统代发、不是用户说的）。
+ *
+ * 行格式固定：值里出现换行会破坏解析，所以每个字段都压成单行（步骤本来就是一句话）。
+ */
+export function buildReportBlock(r: MemberReport): string {
+  const lines = [REPORT_TAG, `${R_ID}${oneLine(r.id)}`, `${R_MEMBER}${oneLine(r.member)}`, `${R_TITLE}${oneLine(r.title)}`]
+  if (r.summary.trim()) lines.push(`${R_SUMMARY}${oneLine(r.summary)}`)
+  lines.push(`${R_NEED}${r.needsVerdict ? '需要' : '告知'}`)
+  if (r.files.length) lines.push(`${R_FILES}${r.files.map(oneLine).join('、')}`)
+  if (r.diffNote) lines.push(`${R_DIFFNOTE}${oneLine(r.diffNote)}`)
+  const label: Record<MemberReportStep['label'], string> = {
+    did: R_STEP_DID,
+    hit: R_STEP_HIT,
+    fix: R_STEP_FIX
+  }
+  for (const s of r.steps) if (s.text.trim()) lines.push(`${R_STEP}${label[s.label]}${oneLine(s.text)}`)
+  lines.push(REPORT_END)
+  return lines.join('\n')
+}
+
+function oneLine(s: string): string {
+  return s.replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * 从成员的最终回复里提取「按步骤」（W4，AC7：做了什么 / 遇到什么 / 怎么解决）。
+ *
+ * 为什么解析 Markdown 小标题、而不加一个「报步骤」的工具（survey.md §6 取舍 B，采纳 B1）：
+ * 成员交差就是它的最终回复，多一个工具等于让它在收尾前多调一次、而且工具参数里还得再写一遍正文——
+ * 同一份内容写两遍必然漂移。小标题是模型写长回复时最自然的分段方式，提示词一处引导即可（见 chat-prompts.ts
+ * 与 report_to_main 的工具说明）。
+ *
+ * 三条约束（manifest 的坑 3）：每步只留「撞到什么、怎么处理」，所以这里**只取每段的首句或前两行**，
+ * 且剥掉代码块与行内代码——不抄代码、不贴日志原文，否则根会话的上下文会被撑爆。
+ *
+ * 认不出的那些段（没有小标题的回复）：整段当「做了什么」一步，取第一句。屏 A 的淡卡正是这个形态。
+ */
+export function parseReplySteps(text: string): MemberReportStep[] {
+  const lines = text.split('\n')
+  /*
+   * 小标题的三种写法：# 标题 / **加粗** / 独立的「做了什么：」。
+   *
+   * 中文词后面**不能**用 `\b`：`\b` 的定义是「一侧是 \w、另一侧不是」，而汉字不属于 \w，
+   * 所以 `(做了什么)\b` 要求「了」的右边是 \w——中文后面永远不成立，整条正则匹配不上，
+   * 三个小标题都被当成正文塞进第一节。这里改用「后面是行尾 / 冒号 / 空白 / 星号」的显式收尾。
+   */
+  const heads: { label: MemberReportStep['label']; re: RegExp }[] = [
+    { label: 'did', re: /^(?:#{1,6}\s*|\*\*)?\s*(?:做了什么|已做的|做法|done)(?=$|[\s:：*])/i },
+    { label: 'hit', re: /^(?:#{1,6}\s*|\*\*)?\s*(?:遇到什么|遇到的问题|卡住|hit|blocked)(?=$|[\s:：*])/i },
+    { label: 'fix', re: /^(?:#{1,6}\s*|\*\*)?\s*(?:怎么解决|如何解决|解决办法|fix|resolved)(?=$|[\s:：*])/i }
+  ]
+  const sections: { label: MemberReportStep['label']; body: string[] }[] = []
+  let cur: (typeof sections)[number] | null = null
+  for (const raw of lines) {
+    const line = raw.trim()
+    const hit = heads.find((h) => h.re.test(line))
+    if (hit) {
+      cur = { label: hit.label, body: [] }
+      sections.push(cur)
+      // 标题行本身若在「：」后带了正文（`做了什么：改了 X`），把那段收进来。
+      const after = line.replace(hit.re, '').replace(/^[\s:：*]+/, '').replace(/\*+\s*$/, '').trim()
+      if (after) cur.body.push(after)
+      continue
+    }
+    if (cur) cur.body.push(line)
+  }
+  const clean = (body: string[]): string => {
+    const joined = body
+      .join('\n')
+      // 代码块整段丢掉（「不抄代码」），行内代码只留反引号里的词、不留整句原样
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/`([^`]{1,40})`/g, '$1')
+      .trim()
+    // 首句：到第一个句末标点为止；没有标点就取第一行。
+    const firstLine = joined.split('\n').find((l) => l.trim())?.trim() ?? ''
+    const stop = firstLine.search(/[。；!！?？]/)
+    const one = stop > 0 ? firstLine.slice(0, stop) : firstLine
+    return one.replace(/\s+/g, ' ').trim()
+  }
+  const out: MemberReportStep[] = []
+  for (const s of sections) {
+    const t = clean(s.body)
+    if (t) out.push({ label: s.label, text: t })
+  }
+  if (out.length) return out
+  // 没有小标题：整段当「做了什么」，取第一句。
+  const fallback = clean(lines)
+  return fallback ? [{ label: 'did', text: fallback }] : []
+}
+
+/**
+ * 从消息正文里解析回传块（不含标签则 null）。步骤按出现顺序收集（did / hit / fix），
+ * 各自缺失即视为「没这一步」——没波折的活只有「做了什么」。
+ */
+export function parseReportBlock(text: string): MemberReport | null {
+  const start = text.indexOf(REPORT_TAG)
+  if (start < 0) return null
+  const end = text.indexOf(REPORT_END, start)
+  if (end < 0) return null
+  const lines = text.slice(start + REPORT_TAG.length, end).split('\n')
+  const steps: MemberReportStep[] = []
+  let member = ''
+  let title = ''
+  let summary = ''
+  let needsVerdict = false
+  let files: string[] = []
+  let diffNote: string | undefined
+  for (const raw of lines) {
+    const l = raw.trimEnd()
+    if (l.startsWith(R_MEMBER)) member = l.slice(R_MEMBER.length).trim()
+    else if (l.startsWith(R_TITLE)) title = l.slice(R_TITLE.length).trim()
+    else if (l.startsWith(R_SUMMARY)) summary = l.slice(R_SUMMARY.length).trim()
+    else if (l.startsWith(R_NEED)) needsVerdict = l.slice(R_NEED.length).trim() === '需要'
+    else if (l.startsWith(R_FILES))
+      files = l
+        .slice(R_FILES.length)
+        .split('、')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    else if (l.startsWith(R_DIFFNOTE)) diffNote = l.slice(R_DIFFNOTE.length).trim() || undefined
+    else if (l.startsWith(R_STEP)) {
+      const body = l.slice(R_STEP.length)
+      const kind: MemberReportStep['label'] | null = body.startsWith(R_STEP_DID)
+        ? 'did'
+        : body.startsWith(R_STEP_HIT)
+          ? 'hit'
+          : body.startsWith(R_STEP_FIX)
+            ? 'fix'
+            : null
+      if (!kind) continue
+      const head = kind === 'did' ? R_STEP_DID : kind === 'hit' ? R_STEP_HIT : R_STEP_FIX
+      const text2 = body.slice(head.length).trim()
+      if (text2) steps.push({ label: kind, text: text2 })
+    }
+  }
+  // id 由成员名 + 标题 + 首步正文派生是**不行的**：同一成员可能先后派同名任务两次，拍板会串到上一次。
+  // 交差 id 由写入方（commitMemberReports）生成并塞进块里，解析时在这里取回。
+  const idLine = lines.find((l) => l.startsWith(R_ID))
+  const id = idLine ? idLine.slice(R_ID.length).trim() : ''
+  if (!id || !member) return null
+  return { id, member, title, summary, steps, needsVerdict, files, ...(diffNote ? { diffNote } : {}) }
+}
 
 export interface MemberRef {
   /** 成员会话 id（也是生成头像的种子）。 */
@@ -350,7 +520,14 @@ export function parseTaskMessage(text: string): ParsedTask | null {
 // ── 工具 ──────────────────────────────────────────────────────────────────────
 
 /** 主对话（主智能体）的成员工具名。 */
-export const MAIN_MEMBER_TOOLS = new Set(['create_member', 'member_send', 'member_stop', 'member_status'])
+export const MAIN_MEMBER_TOOLS = new Set([
+  'create_member',
+  'member_send',
+  'member_stop',
+  'member_status',
+  // W4：根会话读过改动后提交「能不能合」的判断（见 chat-members.ts recordVerdict）。
+  'report_merge_verdict'
+])
 /** 成员会话的成员工具名。 */
 export const MEMBER_SIDE_TOOLS = new Set(['read_main', 'report_to_main', 'reply_task'])
 
@@ -440,6 +617,49 @@ export function mainMemberTools(): ToolSpec[] {
       inputSchema: {
         type: 'object',
         properties: { member: { type: 'string', description: '可选：只看这个成员；省略则看全部成员。' } }
+      }
+    },
+    {
+      name: 'report_merge_verdict',
+      description:
+        '对刚交差的那项改动给出「能不能合」的判断，显示在用户看到的回传卡上（用户据此拍板合并还是先不合）。' +
+        '只在收到「成员交差、要你判断能不能合」的通知时用：那时通知里已经带着系统预取的改动（diff），' +
+        '你要**读过它**再判断，依据里点出实际改了什么，而不是「改了 N 个文件」。' +
+        '用户拍板之前可以改口（重新提交会更新为最新一份）；拍板之后就不能再改。' +
+        '不要用它汇报进展、总结对话或回答用户别的问题。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          report: {
+            type: 'string',
+            description: '这次判断针对的交差编号（通知正文里写的「这条交差的编号是 …」）。同时有几条待判断时必须填，只有一条时可省。'
+          },
+          conclusion: {
+            type: 'string',
+            enum: ['merge', 'hold'],
+            description:
+              'merge = 能合（改动完整、与任务一致、没发现会坏的地方）；hold = 先别合（有风险、没做完、或与别的改动冲突）。'
+          },
+          why: {
+            type: 'string',
+            description:
+              '判断依据（1-3 句）：读到了什么、据此说什么。必须点出实际改动内容（哪个文件改了什么逻辑），不是文件数量或有无冲突这种计数。'
+          },
+          files: {
+            type: 'array',
+            description: '读过的每个改动文件各一句「改了什么、为什么」。只列真读过的，没读过的不要写。',
+            items: {
+              type: 'object',
+              properties: {
+                path: { type: 'string', description: '文件路径（相对仓库根，同 diff 里显示的那样）。' },
+                note: { type: 'string', description: '一句话：这个文件改了什么、为什么改。' }
+              },
+              required: ['path', 'note']
+            }
+          },
+          risk: { type: 'string', description: '发现的唯一风险（可选）；没有就不填，不要写「无风险」这种话。' }
+        },
+        required: ['conclusion', 'why', 'files']
       }
     }
   ]
