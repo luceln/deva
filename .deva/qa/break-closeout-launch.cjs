@@ -3,10 +3,6 @@
  * 反向验证：往 `board-closeout-launch.ts` 注入缺陷，确认 check-closeout-launch.cjs 变红。
  * 只改副本、跑完即还原（finally 保证）。
  *
- * 本文件只覆盖「结项启动」本体（有会话复用 / 无会话新建 / 拒绝 / no-model）。
- * 模型扫描兜底（activeModelId 悬空 / purpose 判据 / session.model 写回）的反注入随「模型默认选择兜底」
- * 那条线一起提交，见 break-closeout-launch 的完整版。
- *
  * 用法：node .deva/qa/break-closeout-launch.cjs
  */
 'use strict'
@@ -19,9 +15,36 @@ const FILE = 'apps/desktop/src/main/services/board-closeout-launch.ts'
 
 const INJECTIONS = [
   {
-    name: '① 有会话但无模型时发空壳通知、返回 ok:true（旧 bug：文案落到「稍后重试」）',
+    name: '① 去掉扫描兜底（activeModelId 悬空后直接 no-model，用户被挡在门外）',
+    from: '  const scanned = firstAvailableModel()\n  if (scanned) return toConfig(scanned)',
+    to: '  const scanned = null as ResolvedModel | null\n  if (scanned) return toConfig(scanned)'
+  },
+  {
+    name: '② 扫描不跳过停用的 provider（取到已停用的 → 等于没模型）',
+    from: "  return !!p && p.enabled !== false && (p.purpose ?? 'llm') === 'llm'",
+    to: "  return !!p && (p.purpose ?? 'llm') === 'llm'"
+  },
+  {
+    name: '③ 扫描不跳过停用的模型（取到已停用的模型）',
+    from: "    if (m && typeof m.id === 'string' && m.id && m.enabled !== false) return m.id",
+    to: "    if (m && typeof m.id === 'string' && m.id) return m.id"
+  },
+  {
+    name: '④ 有会话但无模型时发空壳通知、返回 ok:true（旧 bug：文案落到「稍后重试」）',
     from: "    if (!resolved) return { ok: false, reason: 'no-model', message: '没有可用模型，无法发起结项对话' }",
     to: '    if (!resolved) { enqueueNotice(sid, { toolUseId: `x-${Date.now()}`, headline: \'x\', body: noticeBody(card), wake: true, model: { adapter: \'openai\', providerId: \'\', baseURL: \'\', model: \'\' } as ChatModelConfig }); return { ok: true, sessionId: sid, created: false } }'
+  },
+  {
+    /* 本轮真缺陷：用途判 `kind` 而非 `purpose`。真实 provider kind=custom/official → 全被跳过。 */
+    name: '⑤ 用途判据误用 kind 而非 purpose（真缺陷：kind=custom/official 全被跳过 → 扫描恒空）',
+    from: "  return !!p && p.enabled !== false && (p.purpose ?? 'llm') === 'llm'",
+    to: "  return !!p && p.enabled !== false && ((p as any).kind ?? 'llm') === 'llm'"
+  },
+  {
+    /* 本轮 Bug1：复用分支不把兜底模型写回 session.model → 起轮体检仍按失效引用抛「模型不可用」。 */
+    name: '⑥ 复用会话时不写回可用模型（Bug1：扫描到却起轮抛「模型不可用」）',
+    from: '    if (sess && sess.model && !resolveModelRefOrNull(sess.model)) {',
+    to: '    if (false) {'
   }
 ]
 
