@@ -23,12 +23,42 @@
  */
 const fs = require('fs')
 const path = require('path')
+const { stripComments, sliceBraced } = require('./lib/strip-comments.cjs')
 
 const ROOT = path.resolve(__dirname, '..', '..')
-const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8')
+/**
+ * 读源码并**立刻剥掉注释**。
+ *
+ * `.deva/qa/AGENTS.md` 硬要求：「正则断言前必须先剥注释」。
+ * 这份脚本原来全部对原始源码做正则，实证假绿：把 `board-normalize.ts:374` 那行
+ * `if (c.queuedAt !== undefined && !(typeof c.queuedAt === 'number' && ...))` 整行
+ * 注释掉（校验彻底不生效），E2 仍 PASS 34/0——因为注释里还留着那段字面量。
+ *
+ * 边界说明：剥注释只能挡住「注释里的字面量」这一种干扰，挡不住「把执行体改成字符串
+ * 或挪进 if(false)」。这类结构性破坏要靠下面 `bodyOf` 的空函数体检查 + 反向验证覆盖。
+ */
+const read = (p) => stripComments(fs.readFileSync(path.join(ROOT, p), 'utf8'))
 
 const QUEUE = read('apps/desktop/src/main/services/board-comments-queue.ts')
-const BOARD = read('apps/desktop/src/main/services/board.ts')
+/*
+ * `board.ts` 只剩转导出，实体早已按职责拆到 `board-*.ts`。
+ *
+ * 这一批断言要看的符号分在四个模块里，**逐个按符号定位，不整块拼接**：
+ * 拼接会让「这个函数被搬走后仍能匹配到别处的同名文本」这种假绿重新长出来
+ * （反例：`touchClaim` 与 `claimCardByHuman` 曾同在 board.ts，拼接后 `bodyOf` 的
+ * 「到下一个 function 为止」边界直接失效，切出整段隔壁模块的代码）。
+ *
+ * 找不到符号时返回空串，让 `bodyOf` 拿到空 → 断言自然变红，不会静默通过。
+ */
+const MODULES = {
+  claim: read('apps/desktop/src/main/services/board-claim.ts'),
+  comment: read('apps/desktop/src/main/services/board-comment.ts'),
+  normalize: read('apps/desktop/src/main/services/board-normalize.ts'),
+  store: read('apps/desktop/src/main/services/board-store.ts')
+}
+/** 按「这个函数在哪个模块里」取源码；没有就返回空串（→ 断言红）。 */
+const findModuleOf = (name) =>
+  Object.values(MODULES).find((src) => src.includes(`function ${name}(`)) ?? ''
 const TOOLS = read('apps/desktop/src/main/services/tools.ts')
 const PROTO = read('apps/desktop/src/shared/board-protocol.ts')
 const PRELOAD = read('apps/desktop/src/preload/index.ts')
@@ -45,15 +75,53 @@ const bad = (n, d) => {
 }
 const check = (cond, n, d) => (cond ? ok(n, d) : bad(n, d))
 
-/** 取一个函数体（从 `function xxx` 到下一个顶层 `}` 或下一个函数声明）。 */
+/**
+ * 取一个函数体：从 `function xxx(` 起，**按大括号配平**切到函数结束。
+ *
+ * 原来是「到下一个顶层 function 声明为止」，那是在 `board.ts` 单文件时代写的。
+ * 模块拆开后同文件里常有多个函数相互调用，那种切法会把隔壁函数体一起带进来，
+ * 于是「隔壁函数里写着这段代码」也能让断言通过（假绿）。
+ *
+ * 两个必须处理的细节：
+ * 1. **不能从声明后的第一个 `{` 起算**。返回类型里可以带对象字面量，
+ *    `): BoardWriteResult<BoardCard> & { removed?: number } {` 的首个 `{` 是返回类型，
+ *    切出来只有 `{ removed?: number }`，`requireHuman` 落在外面 → G1 假红。
+ *    实测踩过：board-comment.ts 的 `removeComment`。
+ * 2. 所以要「先配平参数列表的圆括号，再逐个跳过类型字面量，直到某个配平块的后面不再跟 `{`」，
+ *    那一个才是函数体。
+ *
+ * 找不到声明、圆括号不配平、大括号不配平 → 返回空串 → 断言自然变红，不会静默通过。
+ */
 function bodyOf(src, name) {
   // 允许 `function name(` 与 `export function name(` 两种写法
-  let i = src.indexOf(`function ${name}(`)
+  const i = src.indexOf(`function ${name}(`)
   if (i < 0) return ''
-  const rest = src.slice(i)
-  // 结束标记只认「下一行的函数声明」，不认 export —— 否则 `export function xxx` 会在开头自截
-  const nextFn = rest.search(/\n(export\s+)?(async\s+)?function\s+\w+\s*\(/)
-  return nextFn > 0 ? rest.slice(0, nextFn) : rest
+  // 1. 配平参数列表
+  const paren = src.indexOf('(', i)
+  if (paren < 0) return ''
+  let depth = 0
+  let after = -1
+  for (let k = paren; k < src.length; k += 1) {
+    if (src[k] === '(') depth += 1
+    else if (src[k] === ')') {
+      depth -= 1
+      if (depth === 0) { after = k + 1; break }
+    }
+  }
+  if (after < 0) return ''
+  // 2. 逐个配平 `{...}`；配平块之后（跳过空白）仍是 `{` 就说明前一个是返回类型，继续
+  let body = ''
+  let p = after
+  for (;;) {
+    const open = src.indexOf('{', p)
+    if (open < 0) return ''
+    const block = sliceBraced(src, open)
+    if (!block) return ''
+    body = block
+    p = open + block.length
+    if (src.slice(p).trimStart()[0] !== '{') break
+  }
+  return body
 }
 
 console.log('\n── A. 队列只收人写的一级评论 ──')
@@ -103,16 +171,40 @@ console.log('\n── C/D. 不丢队列 ──')
 console.log('\n── E. queuedAt 补发 ──')
 {
   check(/queuedAt\?:\s*number/.test(PROTO), 'E1 协议有 queuedAt')
-  check(/typeof c\.queuedAt === 'number'/.test(BOARD) || /typeof .*queuedAt === 'number'/.test(BOARD), 'E2 只有数字算已投递')
+  /*
+   * **不要 `||` 兜底**（`.deva/qa/AGENTS.md`）。原来写成
+   * `/typeof c\.queuedAt === 'number'/ || /typeof .*queuedAt === 'number'/`，
+   * 第二个模式几乎能匹配任何写着 `queuedAt` 的行，于是「判据永远绿」——
+   * 这正是假绿的主要来源。只留主模式：必须精确是 `typeof c.queuedAt === 'number'`。
+   *
+   * 位置：`board-normalize.ts`（白名单校验），不是 `board.ts`。
+   */
+  check(/typeof c\.queuedAt === 'number'/.test(MODULES.normalize), 'E2 只有数字算已投递（精确模式，无兜底）')
   // 补发：claimCardByHuman 里要扫未投递的评论
-  const claim = bodyOf(BOARD, 'claimCardByHuman')
-  check(/queuedAt/.test(claim), 'E3 认领时补发看 queuedAt')
-  check(/enqueueBoardComment/.test(claim), 'E4 认领时真的入队')
+  const claim = bodyOf(findModuleOf('claimCardByHuman'), 'claimCardByHuman')
+  check(claim.length > 0, 'E3a 找到 claimCardByHuman（找不到就是模块又搬了）')
+  /*
+   * E3/E4 原来只查「出现了 queuedAt 字样」「出现了 enqueueBoardComment 字样」，
+   * 反向验证实测：把过滤条件从 `cm.authorId !== 'user' || cm.queuedAt` 写反成
+   * `cm.authorId === 'user' || cm.queuedAt`（合法评论全被跳过，补发彻底不生效），
+   * 两条仍全绿。原因是它们只验「这些名字出现过」，不验方向。
+   *
+   * 改为断言**过滤语义**：必须是「人写的（!== 'user' 时跳过）」且「已投递过的跳过」，
+   * 且 `continue` 落在循环里、`enqueueBoardComment` 在 continue 之后。
+   */
+  const skipLine = claim.split('\n').find((l) => /continue/.test(l) && /authorId/.test(l)) ?? ''
+  check(/authorId\s*!==\s*'user'/.test(skipLine), 'E3 认领时补发只跳过「非人写」的评论',
+    skipLine.trim().slice(0, 70))
+  check(/\|\|\s*cm\.queuedAt|cm\.queuedAt\s*\|\|/.test(skipLine), 'E3b 已投递过的（queuedAt 有值）跳过', skipLine.trim().slice(0, 70))
+  const enqIdx = claim.indexOf('enqueueBoardComment(')
+  const skipIdx = claim.indexOf(skipLine)
+  check(enqIdx > skipIdx && skipIdx >= 0, 'E4 入队调用在跳过判断之后（真的会补发）',
+    `skip@${skipIdx} < enqueue@${enqIdx}`)
 }
 
 console.log('\n── F. 指派是替换语义 ──')
 {
-  const claim = bodyOf(BOARD, 'claimCardByHuman')
+  const claim = bodyOf(findModuleOf('claimCardByHuman'), 'claimCardByHuman')
   /*
    * 这条断言必须**排除「追加」写法**，不能只查「有 c.claims = [」。
    *
@@ -122,16 +214,23 @@ console.log('\n── F. 指派是替换语义 ──')
    */
   const assign = claim.match(/c\.claims\s*=\s*(\[[\s\S]{0,120}?\])/)?.[1] ?? ''
   check(!!assign, 'F1 有 claims 赋值')
+  /*
+   * F3 现在按大括号配平取到的是**本函数**（不再是「到下一个 function」的宽松边界），
+   * 因此这里查到的 `rest.push` 一定是本函数里的。先补一条存在性断言：
+   * 函数体取空时 F2/F3 会因为「没匹配到」而假绿。
+   */
+  check(claim.length > 0, 'F0 claimCardByHuman 函数体非空（别拿空串判「干净」）')
   check(!/\.\.\.\s*\(?\s*c\.claims/.test(assign), 'F2 右侧不展开旧 claims（替换而非追加）', assign.slice(0, 60))
   check(!/rest\.push/.test(claim), 'F3 不再 push 到 rest')
   // touchClaim 仍可追加
-  const touch = bodyOf(BOARD, 'touchClaim')
+  const touch = bodyOf(findModuleOf('touchClaim'), 'touchClaim')
+  check(touch.length > 0, 'F4a 找到 touchClaim（在 board-store.ts）')
   check(/push/.test(touch) || /\.\.\./.test(touch), 'F4 touchClaim 仍能追加（多会话共存）')
 }
 
 console.log('\n── G. removeComment 权限 ──')
 {
-  const fn = bodyOf(BOARD, 'removeComment')
+  const fn = bodyOf(findModuleOf('removeComment'), 'removeComment')
   check(/requireHuman/.test(fn), 'G1 服务层 requireHuman')
   check(!/board_remove_comment/.test(TOOLS), 'G2 AI 侧没有对应工具')
   check(/removeComment/.test(PRELOAD), 'G3 preload 暴露了通道')
@@ -139,7 +238,7 @@ console.log('\n── G. removeComment 权限 ──')
 
 console.log('\n── H. unclaim 边界 ──')
 {
-  const fn = bodyOf(BOARD, 'unclaimCard')
+  const fn = bodyOf(findModuleOf('unclaimCard'), 'unclaimCard')
   check(/not-found/.test(fn), 'H1 找不到时返回 not-found（不静默成功）')
   check(/claims\s*=\s*/.test(fn), 'H2 会写 claims')
   check(/unclaim/.test(PRELOAD), 'H3 preload 暴露了通道')
@@ -161,7 +260,7 @@ console.log('\n── I. board_get 输出评论 id ──')
 
 console.log('\n── J. 白名单覆盖 ──')
 {
-  const m = BOARD.match(/const BOARD_CARD_KNOWN_KEYS: readonly string\[\] = \[([\s\S]*?)\n\]/)
+  const m = MODULES.normalize.match(/const BOARD_CARD_KNOWN_KEYS: readonly string\[\] = \[([\s\S]*?)\n\]/)
   check(!!m, 'J0 白名单存在')
   if (m) {
     const known = new Set(
@@ -179,7 +278,7 @@ console.log('\n── J. 白名单覆盖 ──')
     const missing = fields.filter((f) => !known.has(f))
     check(missing.length === 0, 'J1 白名单覆盖 BoardCard 全部字段', missing.length ? `漏: ${missing.join(',')}` : `${fields.length} 字段全覆盖`)
     // 告警真的在 normalizeCard 里且在 return 之前
-    const fn = bodyOf(BOARD, 'normalizeCard')
+    const fn = bodyOf(MODULES.normalize, 'normalizeCard')
     const warnIdx = fn.indexOf('未识别的字段将被丢弃')
     const retIdx = fn.indexOf('\n  return {')
     check(warnIdx > 0 && retIdx > warnIdx, 'J2 告警在 return 之前')
