@@ -21,8 +21,6 @@
  *   D. 卡不存在 / 已结项 / 回收站 / 非 building → `{ok:false, reason}`（四种 reason 各自对）
  *   E. 无会话 + 无模型 → `{ok:false, reason:'no-model'}`（不做半成品会话）
  *
- * 模型扫描兜底（activeModelId 悬空的 C 步）的场景在「模型默认选择兜底」那条线单独判，见后续提交。
- *
  * ## 反向验证
  *
  *  - 把「有会话 → 复用」分支的 `return { ok: true, sessionId: sid, created: false }` 改成
@@ -176,6 +174,173 @@ function run(api, scen) {
     return
   }
 
+  /*
+   * ── C 步（结项侧兜底）：`activeModelId` 被清空后还能不能用 ──────────────────
+   *
+   * 根因：`resolveDefaultModel()` 只读 `config.models.activeModelId`，解析不到就返回 null、
+   * **从不扫 provider 列表**。用户删掉 provider 时那个字段会被清成 null，于是即便还配着
+   * 别的可用模型，也会被报成「没有可用模型」。这里逐条守住兜底与「不发空壳通知」。
+   */
+  if (scen === 'scan-fallback') {
+    /* 状态：activeModelId 悬空（provider 已被删），但还配着一个可用 provider。 */
+    const cfg = {
+      models: {
+        activeModelId: 'gone:whatever',
+        providers: [
+          { id: 'goneed', adapter: 'openai', kind: 'official', purpose: 'llm', apiHost: 'http://x', enabled: false, models: [{ id: 'x', enabled: true }] },
+          { id: 'm2', adapter: 'openai', kind: 'official', purpose: 'llm', apiHost: 'http://127.0.0.1:9/v1', enabled: true, models: [{ id: 'first', enabled: true }, { id: 'second', enabled: true }] }
+        ]
+      }
+    }
+    writeHome([mkCard({ id: 'card-1', seq: 9, title: '扫描兜底' })], cfg)
+    const r = launch('card-1')
+    eq('F1 默认模型悬空 + 有可用 provider → 仍成功', { ok: r.ok, created: r.created }, { ok: true, created: true })
+    const s = r.ok ? api.chat.getSession(r.sessionId) : null
+    eq('F2 会话模型 = 扫到的第一个可用（m2:first）', s?.model, 'm2:first')
+    eq('F3 新建会话已落盘', r.ok ? fs.existsSync(path.join(process.env.DEVA_HOME, 'data', 'chats', r.sessionId + '.json')) : false, true)
+    return
+  }
+
+  if (scen === 'scan-fallback-with-session') {
+    /* 有来源会话，但会话里存的模型已失效；activeModelId 也悬空 → 必须走扫描兜底而不是报 no-model。 */
+    const cfg = {
+      models: {
+        activeModelId: 'gone:whatever',
+        providers: [{ id: 'm3', adapter: 'anthropic', kind: 'official', purpose: 'llm', apiHost: 'http://127.0.0.1:9', enabled: true, models: [{ id: 'c1', enabled: true }] }]
+      }
+    }
+    writeHome([mkCard({ id: 'card-1', seq: 4, title: '会话模型失效', sessionId: 'sess-stale' })], cfg)
+    const sess = api.chat.ensureSession('sess-stale', { model: 'deletedmodel:xx' })
+    void sess
+    const r = launch('card-1')
+    eq('F4 会话模型失效 + 默认悬空 → 走兜底仍 ok', { ok: r.ok, created: r.created }, { ok: true, created: false })
+    eq('F5 复用原会话（不新建）', r.ok ? r.sessionId : null, 'sess-stale')
+    /*
+     * Bug1（核心）：起轮体检（chat-turns.ts:550）只读 `session.model`，它失效就直接抛「模型不可用」。
+     * 旧写法只把扫到的模型当 enqueueNotice 的兜底传参、**没写回 session.model** → 扫描明明找到 m3:c1，
+     * 真起轮却立刻抛错，C 步兜底等于白做。这里钉住「launch 后 session.model 已被写成扫到的可用模型」。
+     */
+    eq('F5b 会话模型失效时 launch 把可用模型写回 session.model（m3:c1）', api.chat.getSession('sess-stale')?.model, 'm3:c1')
+    /* 证明真起了一轮（NOTIFY 已进历史）——写回后体检放行、走到投递，而不是被拦在轮前。 */
+    const hist = api.chat.getSession('sess-stale')?.messages ?? []
+    eq('F5c launch 后真起了一轮（历史里有 NOTIFY 消息）', hist.some((m) => typeof m.content === 'string' && m.content.includes('⟦deva:notify⟧')), true)
+    return
+  }
+
+  if (scen === 'no-model-no-shell') {
+    /*
+     * 全失效：有来源会话、会话模型悬空、activeModelId 悬空、provider 全停用 →
+     * 必须 `{ok:false, reason:'no-model'}`，且**不发一条注定失败的（空壳）通知**。
+     */
+    const cfg = {
+      models: {
+        activeModelId: 'gone:whatever',
+        providers: [{ id: 'off', adapter: 'openai', kind: 'official', purpose: 'llm', apiHost: 'http://x', enabled: false, models: [{ id: 'a', enabled: true }] }]
+      }
+    }
+    writeHome([mkCard({ id: 'card-1', seq: 7, title: '全失效', sessionId: 'sess-hollow' })], cfg)
+    api.chat.ensureSession('sess-hollow', { model: 'deletedmodel:xx' })
+    const before = (api.chat.getSession('sess-hollow').messages ?? []).length
+    const r = launch('card-1')
+    eq('G1 全失效 → reason=no-model', { ok: r.ok, reason: r.reason }, { ok: false, reason: 'no-model' })
+    /* 空壳的判据：会话里没有多出通知消息（旧写法会 push 一条 NOTIFY 并起一轮）。 */
+    const after = api.chat.getSession('sess-hollow').messages ?? []
+    eq('G2 不发空壳通知（会话历史没多出 NOTIFY）', after.length, before)
+    eq('G3 历史里没有 notify 标记', after.some((m) => typeof m.content === 'string' && m.content.includes('⟦deva:notify⟧')), false)
+    return
+  }
+
+  if (scen === 'scan-order') {
+    /* 扫描口径：按 providers 数组顺序取第一个 **已启用** provider 下第一个 **已启用** 模型。 */
+    const cfg = {
+      models: {
+        providers: [
+          { id: 'p-off', adapter: 'openai', kind: 'official', purpose: 'llm', apiHost: 'http://x', enabled: false, models: [{ id: 'a', enabled: true }] },
+          { id: 'p-on', adapter: 'openai', kind: 'official', purpose: 'llm', apiHost: 'http://y', enabled: true, models: [{ id: 'disabled', enabled: false }, { id: 'ok', enabled: true }] }
+        ]
+      }
+    }
+    writeHome([mkCard({ id: 'card-1', seq: 11, title: '顺序' })], cfg)
+    const r = launch('card-1')
+    eq(
+      'F6 跳过停用的 provider 与停用的模型，取 p-on:ok',
+      r.ok ? api.chat.getSession(r.sessionId)?.model : null,
+      'p-on:ok'
+    )
+    return
+  }
+
+  if (scen === 'purpose-skip') {
+    /*
+     * 回归本轮真缺陷：**判用途看 `purpose`，不是 `kind`**。
+     *
+     * 真实产品里 provider 的 `kind` 只有 `custom` / `official`（来源），`purpose` 才是用途
+     * （`llm` / `image` / `stt` / `decision`…）。旧代码用 `kind !== 'llm'` 判对话用途，于是每个
+     * 真实 provider（kind=custom/official）都被跳过、扫描恒为空——就是这个场景要钉住的。
+     *
+     * 卡无来源会话 + activeModelId=null，唯一一个 provider：enabled、kind='official'、purpose='llm'、
+     * 其下 1 个 enabled 模型 → 必须扫到它、建会话成功。旧代码（kind 判据）会跳过 → no-model。
+     */
+    const cfg = {
+      models: {
+        activeModelId: null,
+        providers: [
+          {
+            id: 'real',
+            kind: 'official', // 来源，不是用途
+            purpose: 'llm', // 用途＝对话
+            adapter: 'openai',
+            apiHost: 'http://127.0.0.1:9/v1',
+            enabled: true,
+            models: [{ id: 'gpt-x', enabled: true }]
+          }
+        ]
+      }
+    }
+    writeHome([mkCard({ id: 'card-1', seq: 13, title: '真实 provider（kind=official）' })], cfg)
+    const r = launch('card-1')
+    eq('F7 kind=official+purpose=llm 的真 provider 能被扫到 → ok', { ok: r.ok, created: r.created }, { ok: true, created: true })
+    eq('F8 会话 model = real:gpt-x', r.ok ? api.chat.getSession(r.sessionId)?.model : null, 'real:gpt-x')
+    return
+  }
+
+  if (scen === 'non-llm-purpose') {
+    /* 反：provider 全是非 llm 用途（image / stt / decision 等）→ 一律跳过、返回 no-model。 */
+    const cfg = {
+      models: {
+        activeModelId: null,
+        providers: [
+          { id: 'img', kind: 'custom', purpose: 'image', adapter: 'openai', apiHost: 'http://x', enabled: true, models: [{ id: 'dalle', enabled: true }] },
+          { id: 'asr', kind: 'custom', purpose: 'stt', adapter: 'openai', apiHost: 'http://y', enabled: true, models: [{ id: 'whisper', enabled: true }] },
+          { id: 'dec', kind: 'custom', purpose: 'decision', adapter: 'openai', apiHost: 'http://z', enabled: true, models: [{ id: 'cls', enabled: true }] }
+        ]
+      }
+    }
+    writeHome([mkCard({ id: 'card-1', seq: 14, title: '只有非对话用途' })], cfg)
+    const r = launch('card-1')
+    eq('F9 只有 image/stt/decision 用途 → reason=no-model', { ok: r.ok, reason: r.reason }, { ok: false, reason: 'no-model' })
+    const chats = fs.readdirSync(path.join(process.env.DEVA_HOME, 'data', 'chats')).filter((f) => f.endsWith('.json'))
+    eq('F10 非对话用途不建会半成品会话', chats.length, 0)
+    return
+  }
+
+  if (scen === 'non-llm-then-llm') {
+    /* 顺序：非 llm 用途的 provider 排在前面也得被跳过，取后面那个 purpose=llm 的。 */
+    const cfg = {
+      models: {
+        activeModelId: null,
+        providers: [
+          { id: 'img', kind: 'custom', purpose: 'image', adapter: 'openai', apiHost: 'http://x', enabled: true, models: [{ id: 'dalle', enabled: true }] },
+          { id: 'talk', kind: 'official', purpose: 'llm', adapter: 'anthropic', apiHost: 'http://y', enabled: true, models: [{ id: 'claude', enabled: true }] }
+        ]
+      }
+    }
+    writeHome([mkCard({ id: 'card-1', seq: 15, title: '非对话在前' })], cfg)
+    const r = launch('card-1')
+    eq('F11 跳过前面的 image provider，取后面的 talk:claude', r.ok ? api.chat.getSession(r.sessionId)?.model : null, 'talk:claude')
+    return
+  }
+
   throw new Error('未知场景：' + scen)
 }
 
@@ -185,7 +350,16 @@ const SCENARIOS = [
   'new-session',
   'deleted-session',
   'reject',
-  'no-model'
+  'no-model',
+  /* C 步（结项侧兜底）四条 */
+  'scan-fallback',
+  'scan-fallback-with-session',
+  'no-model-no-shell',
+  'scan-order',
+  /* 本轮真缺陷（kind→purpose）回归 */
+  'purpose-skip',
+  'non-llm-purpose',
+  'non-llm-then-llm'
 ]
 
 function runAll() {
@@ -215,7 +389,7 @@ function runAll() {
   }
   console.log('\n-- 逐场景汇总 --')
   for (const r of rows)
-    console.log(`  ${r.code === 0 && r.fails === 0 ? 'OK  ' : 'FAIL'} ${r.scen.padEnd(18)} pass=${r.passes} fail=${r.fails} exit=${r.code}${r.crashed ? ' ← 子进程崩了却没打 FAIL 行' : ''}`)
+    console.log(`  ${r.code === 0 && r.fails === 0 ? 'OK  ' : 'FAIL'} ${r.scen.padEnd(15)} pass=${r.passes} fail=${r.fails} exit=${r.code}${r.crashed ? ' ← 子进程崩了却没打 FAIL 行' : ''}`)
   const failedScen = rows.filter((r) => r.code !== 0 || r.fails > 0).length
   console.log(`\n  共 ${rows.length} 个场景，${failedScen} 个失败`)
   console.log(`\n===== 小结: PASS ${pass} / FAIL ${fail} =====`)

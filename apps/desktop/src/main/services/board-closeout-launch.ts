@@ -24,10 +24,55 @@ import { getCard, isClosed, isDiscarded } from './board'
 import { enqueueNotice } from './background-tasks'
 import { genId } from './chat-state'
 import { ensureSession, getSession, save as saveProject } from './chat-store'
+import { getConfig } from './config'
 import { DEFAULT_PERSONA_ID } from './personas'
-import { resolveDefaultModel, resolveModelRefOrNull, type ResolvedModel } from './model-resolve'
+import {
+  resolveDefaultModel,
+  resolveModelRefOrNull,
+  type ResolvedModel
+} from './model-resolve'
 import type { BoardCard, BoardCloseoutLaunchResult } from '../../shared/board-protocol'
 import type { ChatModelConfig } from '../../shared/chat-protocol'
+
+/** 读 `config.models.providers` 用的宽松形状（与 `model-resolve.ts` 同口径，逐字段容错）。 */
+interface StoredModelDef {
+  id?: unknown
+  enabled?: unknown
+}
+interface StoredProvider {
+  id?: unknown
+  enabled?: unknown
+  adapter?: unknown
+  apiHost?: unknown
+  /**
+   * 服务商的**用途**：`llm`（对话）/ `image` / `stt` / `decision` …；旧配置没有该字段，按对话模型算。
+   *
+   * 注意别和 `kind` 混：`kind` 是「来源」（`custom` / `official`），**不是用途**。历史上这里误用
+   * `kind` 判对话用途，真实 provider 的 `kind` 全是 `custom`/`official`，导致扫描恒为空——见 `isUsableLlmProvider`。
+   */
+  purpose?: unknown
+  models?: unknown
+}
+
+/**
+ * 一个 provider 是否「可用于对话」。**这是 `firstAvailableModel` 与 `describeScan` 共用的唯一判据**，
+ * 两处别再各写一套（否则日志说「有」、扫描说「没有」）。
+ *
+ * 口径与渲染层 `renderer/src/store/models.tsx` 的 `pickFirstUsableModel` / `hasUsableModel` 逐字一致：
+ * `p.enabled && (p.purpose ?? 'llm') === 'llm'`。**判用途是 `purpose`，不是 `kind`。**
+ */
+function isUsableLlmProvider(p: StoredProvider | null | undefined): p is StoredProvider {
+  return !!p && p.enabled !== false && (p.purpose ?? 'llm') === 'llm'
+}
+
+/** provider 下第一个已启用模型的 id（无则 null）。判定与 `model-resolve.ts` 的 `enabled === false` 同口径。 */
+function firstEnabledModelId(p: StoredProvider): string | null {
+  const list = Array.isArray(p.models) ? (p.models as StoredModelDef[]) : []
+  for (const m of list) {
+    if (m && typeof m.id === 'string' && m.id && m.enabled !== false) return m.id
+  }
+  return null
+}
 
 /** 交给模型的结项通知正文（只陈述事实 + 给下一步，不替用户表态）。 */
 function noticeBody(card: BoardCard): string {
@@ -58,11 +103,18 @@ function cardRejectReason(card: BoardCard): BoardCloseoutLaunchResult | null {
 }
 
 /**
- * 把卡的来源模型解析成会话可用的 `model: ChatModelConfig`（通知兜底用）+ `ref`（新建会话用）。
+ * 把卡的来源模型解析成会话可用的 `model: ChatModelConfig`（通知兜底用）+ `modelRef`（新建会话用）。
  *
- * 顺序：**卡来源会话的模型**（最准）→ **全局默认** `config.models.activeModelId`。两层都拿不到
- * 真返回 null（→ `no-model`）。**绝不返回构造出来的空壳**：空壳会让 `runTurn` 以笼统的上游错误
- * 失败，用户看到的是「稍后重试」这种误导文案，而真正该做的是去设置里选模型。
+ * ## 三层，逐层放宽（C 步兜底）
+ *
+ * 1. **卡来源会话的模型**（最准：那次对话用的就是它）；
+ * 2. **全局默认** `config.models.activeModelId`；
+ * 3. **扫一遍配置找第一个可用** —— 用户删掉 provider 后 `activeModelId` 会被清成 null
+ *    （见 `model-resolve.ts` 的根因），而 `resolveDefaultModel()` **只认那个字段、从不回退**，
+ *    于是即使还配着别的可用模型，也会被报成「没有可用模型」。这一层就是为了不让那种情况把人挡在门外。
+ *
+ * 三层都拿不到真返回 null（→ `no-model`）。**绝不返回构造出来的空壳**：空壳会让 `runTurn` 以
+ * 笼统的上游错误失败，用户看到的是「稍后重试」这种误导文案，而真正该做的是去设置里选模型。
  */
 function resolveModel(card: BoardCard): { config: ChatModelConfig; ref: string } | null {
   const sess = card.sessionId ? getSession(card.sessionId) : undefined
@@ -72,6 +124,15 @@ function resolveModel(card: BoardCard): { config: ChatModelConfig; ref: string }
   const fromDefault = resolveDefaultModel()
   if (fromDefault) return toConfig(fromDefault)
 
+  const scanned = firstAvailableModel()
+  if (scanned) return toConfig(scanned)
+
+  /* 三条都空：把各自为何空写进日志，真机上才定位得了（此前只报「打不开」，无从查起）。 */
+  console.warn(
+    '[board-closeout] 无可用模型：' +
+      `会话模型=${card.sessionId ? (sess ? JSON.stringify(sess.model ?? null) : '会话已不在') : '卡无来源会话'}，` +
+      `全局默认=${describeNoDefault()}，扫描=${describeScan()}`
+  )
   return null
 }
 
@@ -80,6 +141,68 @@ function toConfig(m: ResolvedModel): { config: ChatModelConfig; ref: string } {
   return {
     config: { adapter: m.adapter, providerId: m.providerId, baseURL: m.baseURL, model: m.model },
     ref: `${m.providerId}:${m.model}`
+  }
+}
+
+/**
+ * 扫配置：**第一个已启用的 llm provider 下第一个已启用的模型**。
+ *
+ * 顺序按 `config.models.providers` 里的数组顺序（用户自己排的优先），不做任何「哪个更好」的猜测。
+ * 判定口径与 `model-resolve.ts` 的 `resolveRefStrict` / 渲染层 `pickFirstUsableModel` 一致
+ * （`enabled === false` 才算停用、用途看 `purpose`），否则会出现「界面说能选、这里扫不到」的两套结论。
+ */
+function firstAvailableModel(): ResolvedModel | null {
+  try {
+    const models = (getConfig().models ?? {}) as { providers?: unknown }
+    const providers = Array.isArray(models.providers) ? (models.providers as StoredProvider[]) : []
+    for (const p of providers) {
+      if (!isUsableLlmProvider(p)) continue
+      const pid = typeof p.id === 'string' ? p.id : ''
+      if (!pid) continue
+      const mid = firstEnabledModelId(p)
+      if (!mid) continue
+      return {
+        adapter:
+          p.adapter === 'openai' ? 'openai' : p.adapter === 'responses' ? 'responses' : 'anthropic',
+        providerId: pid,
+        baseURL: typeof p.apiHost === 'string' ? p.apiHost : '',
+        model: mid
+      }
+    }
+    return null
+  } catch (e) {
+    console.warn('[board-closeout] 扫描可用模型时读配置失败：', (e as Error)?.message ?? e)
+    return null
+  }
+}
+
+/** 全局默认为何取不到（供诊断日志）。 */
+function describeNoDefault(): string {
+  try {
+    const models = (getConfig().models ?? {}) as { activeModelId?: unknown }
+    const active = typeof models.activeModelId === 'string' ? models.activeModelId : null
+    return active ? `${active}（解析不到：provider/model 已被删或停用）` : '未选（activeModelId 为空）'
+  } catch {
+    return '读配置失败'
+  }
+}
+
+/** 扫描为何取不到（供诊断日志）。判定与 `firstAvailableModel` 共用 `isUsableLlmProvider`，不会有「日志说有、扫描说没有」。 */
+function describeScan(): string {
+  try {
+    const models = (getConfig().models ?? {}) as { providers?: unknown }
+    const providers = Array.isArray(models.providers) ? (models.providers as StoredProvider[]) : []
+    if (!providers.length) return '一个服务商都没配'
+    const enabled = providers.filter((p) => p && p.enabled !== false)
+    if (!enabled.length) return `${providers.length} 个服务商全部已停用`
+    const llm = enabled.filter(isUsableLlmProvider)
+    if (!llm.length) return `${enabled.length} 个已启用服务商都不是对话用途（purpose≠llm）`
+    const withModel = llm.filter((p) => firstEnabledModelId(p) !== null)
+    return withModel.length
+      ? `有 ${withModel.length} 个对话服务商可用（异常：既然可用却没选中）`
+      : `${llm.length} 个对话服务商下都没有已启用的模型`
+  } catch {
+    return '读配置失败'
   }
 }
 
@@ -108,6 +231,22 @@ export function launchCloseoutConversation(cardId: string): BoardCloseoutLaunchR
      * 而真正该做的是去设置里选模型。宁可在这里明确拒绝，也不发一条注定失败的通知。
      */
     if (!resolved) return { ok: false, reason: 'no-model', message: '没有可用模型，无法发起结项对话' }
+    /*
+     * **会话存的模型若已失效，起轮前必须写回可用模型。**
+     *
+     * `runTurn` 的轮前体检（`chat-turns.ts:550`）**只读 `session.model`**，解析不出就直接抛「模型不可用」。
+     * `enqueueNotice` 的 `model` 只是兜底：起轮走的是 `resolveModelRef(session.model, config)`，体检那关先按
+     * `session.model` 判死。于是「卡有来源会话、但会话模型已失效（provider 被删，正是本轮场景）」时，
+     * `resolveModel` 三层兜底/扫描明明找到了可用模型，真起轮却立刻抛「模型不可用」——兜底形同虚设。
+     *
+     * 所以：`session.model` 非空且**解析不出**时，把 `resolved.ref` 写回会话并落盘，保证这一轮用得上。
+     * 空串是「跟随全局默认」的哨兵（走 `resolveModelRef` 回落），不算失效，不动它。
+     */
+    const sess = getSession(sid)
+    if (sess && sess.model && !resolveModelRefOrNull(sess.model)) {
+      sess.model = resolved.ref
+      saveProject(sid)
+    }
     /*
      * 通知的 `model` 只是兜底：`runTurn` 以会话里存的模型为准，解析不出才会用它。
      */
