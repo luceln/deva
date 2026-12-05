@@ -90,8 +90,10 @@ export function BoardCommitDetail({
    * 回复某条提交评论（二级）。`parentId` 可能指向一级、也可能指向二级——
    * 服务层口径与卡评论一致（指向二级时挂到它的一级父），界面不替它做这个转换。
    *
-   * **可缺省**：预览态（dev-mock）实现了这条通道，真机还没接（preload 的
-   * `addCommitComment` 只收 body）。缺省时列表照常渲染，只是没有「回复」按钮。
+   * **接线已通**：`preload` 的 `addCommitComment` 收 4 个参数（含 `parentId`），
+   * `taskboard:add-commit-comment` 的 handler 透传它，`BoardPane` 已传 `onAddReply`
+   * （取自 `boardApi().commitReplyChannel()`，把 `(cardId, sha, parentId, body)` 转成
+   * `(cardId, sha, body, parentId)`）。缺省时列表照常渲染，只是没有「回复」按钮。
    */
   onAddReply?: (parentId: string, body: string) => Promise<void>
 }): React.JSX.Element {

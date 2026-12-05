@@ -2486,6 +2486,8 @@
 .bd__co-allbar {
   display: flex;
   justify-content: flex-end;
+  /* 同行并排两个按钮（全选 / 重新分析）之间要留白，与 `.bd__rollback` 用同一值 var(--space-2)=8px。 */
+  gap: var(--space-2);
   margin-top: calc(-1 * var(--space-4));
 }
 .bd__co-cardbody {
@@ -2622,6 +2624,17 @@
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--border);
   background: var(--bg);
+}
+/* 「还有 N 组没有内容」：按钮旁的橙字警示（点过入库但校验不过才出现）。
+   图标与文字用 inline-flex 对齐（本项目图标对齐必须 flex，vertical-align 不够）。 */
+.bd__co-blockednote {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 .bd__co-progress {
   display: inline-flex;

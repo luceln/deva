@@ -152,7 +152,26 @@ export function BoardPane({
   /* 从归档打开的只读卡快照。归档卡不在 `cards`（看板列）里——`list()` 过滤了已结项 / 回收站，
      所以打开归档卡时用这份本地快照渲染 `BoardCardDetail`，不依赖看板列表。切走屏 / reload 时清掉。 */
   const [archiveCard, setArchiveCard] = useState<BoardCard | null>(null)
+  /*
+   * 新建卡落哪块板（「需求」/「Bug」）：初值 `req`，**随后跟随设置里的 `defaultKind`**。
+   *
+   * 为什么不是 `useState(settings.defaultKind)`：设置是异步到达的（首帧 `settings` 还是
+   * `DEFAULT_BOARD_SETTINGS`），用初值取会永远是 `req`——这正是改之前"设置里选了 Bug、
+   * 新建卡仍落需求"的根因。所以用下面那个 effect 在设置到达时补一次。
+   *
+   * 为什么要 `kindPickedRef`：设置到达是异步的，用户可能**先手动点了页签**、设置才回来。
+   * 那时若照样跟随，会把他刚选的页签抢走（"我明明点了 Bug，怎么又跳回需求"）。
+   * 所以只要用户亲手点过，此后一律不再跟随设置——这是「手动覆盖默认」的正确语义。
+   */
   const [kind, setKind] = useState<BoardKind>('req')
+  /* 用户是否亲手切过页签。ref 而不是 state：它只影响"要不要跟随"这一刻的判断，
+     不该引起重渲染；而且 effect 里读 state 会拿到闭包里的旧值。 */
+  const kindPickedRef = useRef(false)
+  /* 页签的"用户点击"入口：两侧（左栏换板）都走这里，保证标记不漏。 */
+  const pickKind = useCallback((k: BoardKind) => {
+    kindPickedRef.current = true
+    setKind(k)
+  }, [])
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_FILTERS)
   const [screenInner, setScreenInner] = useState<BoardScreen>(null)
   /* 受控优先：外壳层传了 `screen` 就用它（切 tab 不丢），否则用内部状态。 */
@@ -265,6 +284,20 @@ export function BoardPane({
   /* 设置由 `board-settings.ts` 统一持有：看板主屏与设置弹窗里的看板分区读同一份值，
      在设置里改完关掉弹窗，这里立刻是新值（不需要刷新）。 */
   const { settings } = useBoardSettings()
+
+  /**
+   * 新建卡落哪块板跟随设置里的 `defaultKind`——**但只有用户没亲手切过页签时才跟随**。
+   *
+   * 依赖只放 `settings.defaultKind`：写 `settings` 会让整个对象每次刷新都触发一遍
+   * （`useBoardSettings` 每次 `getSettings` 回来都是新对象）。
+   *
+   * 「用户把默认设成 bug、手动切回 req、再把默认改回 req」这个序列也走这里：
+   * 第二次改默认时 `kindPickedRef` 已经是 true，直接不跟随，不会出现"刚点完又跳回去"。
+   */
+  useEffect(() => {
+    if (kindPickedRef.current) return
+    setKind(settings.defaultKind)
+  }, [settings.defaultKind])
 
   /* 多项目：项目列表与当前选中的项目。
      ⚠️ 主进程的项目读写**还没实现**（协议类型本轮才补上）。所以这里拿到的
@@ -725,8 +758,9 @@ export function BoardPane({
    * `parentId` 有值 = 二级回复（回复某条提交评论）。传的是被点的那个 id 原样：
    * 指一级还是二级由服务层归一（与卡评论同口径），界面不重复这层判断。
    *
-   * 通道分两条：一级评论走 `boardApi().addCommitComment`（真机已有），
-   * 二级回复走 `commitReplyChannel()`（**目前仅预览态有**，真机没有该参数位）。
+   * 通道分两条：一级评论走 `boardApi().addCommitComment`，二级回复走 `commitReplyChannel()`
+   * （只是把入参顺序 `(cardId, sha, parentId, body)` 转成协议的 `(cardId, sha, body, parentId)`）。
+   * **两条真机都已接通**（`preload/index.ts` 的 `addCommitComment` 收 4 个参数，含 `parentId`）。
    */
   async function addCommitComment(
     cardId: string,
@@ -927,7 +961,9 @@ export function BoardPane({
         onManageProjects={() => setManagingProjects(true)}
         kind={kind}
         onPickKind={(k) => {
-          setKind(k)
+          /* 用 `pickKind`（不是裸 `setKind`）：它给 `kindPickedRef` 打标，
+             此后设置里的默认值不再抢走用户选的页签。 */
+          pickKind(k)
           /* 换板时清掉筛选：筛选结果是针对一块板的，「换了板还带着上一个搜索词」
              最容易让人以为卡丢了。 */
           setFilters(EMPTY_FILTERS)
