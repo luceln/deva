@@ -50,3 +50,6 @@ design/
 
 # grow-loop local state (auto-added)
 .loop/
+
+# grow-loop local state (auto-added)
+.loop-session-board/
