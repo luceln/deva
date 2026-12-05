@@ -19,6 +19,8 @@ import {
   updateCard
 } from './board-card'
 import { claimCardByHuman, unclaimCard } from './board-claim'
+import { cancelCloseoutCandidates, suggestCloseoutCandidates } from './board-closeout-ai'
+import { reflowCloseoutToMemory } from './board-closeout-memory'
 import {
   archiveProject,
   createProject,
@@ -34,6 +36,8 @@ import {
   type BoardCardCreate,
   type BoardCardDetailPatch,
   type BoardCardUpdate,
+  type BoardCloseoutSuggestOptions,
+  type BoardCloseoutSuggestResult,
   type BoardCloseoutValues,
   type BoardColumn,
   type BoardCommentInput,
@@ -271,8 +275,52 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   )
   ipcMain.handle(
     'taskboard:closeout',
-    (_e, cardId: string, values: BoardCloseoutValues): BoardWriteResult<BoardCard> => closeoutCard(cardId, values)
+    (_e, cardId: string, values: BoardCloseoutValues): BoardWriteResult<BoardCard> => {
+      const r = closeoutCard(cardId, values)
+      /*
+       * 结项成功后让 AI 把 `improve1`/`improve2` 写进项目记忆（P0 回流）。
+       *
+       * **放在 IPC 层而不是 `closeoutCard` 里**：`closeoutCard` 是纯领域写操作，不该知道
+       * 「会话 / 通知」这些概念；方案也明确「不改 `closeoutCard`」。这与人指派成功后
+       * `board-claim.ts` 调 `notifyBoardClaim` 是同一个形状：写成功 → 通知相关会话。
+       *
+       * **只认 `r.ok`**：`write-failed` 时内存已标结项、卡已从列表消失，但磁盘没写成。
+       * 那种情况下仍要发通知吗？发——`closeout` 内容在内存里是完整的，AI 该写的经验
+       * 不会因为一次写盘失败而不同；而没发的话，用户重开应用会发现卡还在、但 AI 早已
+       * 错过了唯一一次「结项那一刻」的提醒。所以判 `ok || write-failed`，与界面的
+       * 「未保存」提示并存，互不影响。
+       */
+      if (r.ok || r.reason === 'write-failed') {
+        const card = r.ok ? r.card : (r as { card?: BoardCard }).card
+        if (card) {
+          try {
+            /* 不 await：结项结果立刻返回界面，回流在后台跑（失败只 warn，不影响结项）。 */
+            reflowCloseoutToMemory(card)
+          } catch (err) {
+            /* 回流失败绝不能影响结项本身：结项已经是终态，回流只是附加值。 */
+            console.warn(`[board] 结项回流失败（卡 ${card.id}）：${(err as Error)?.message ?? err}`)
+          }
+        }
+      }
+      return r
+    }
   )
+  /*
+   * 结项候选（AI 生成）：与 `resolve-commit` / `commit-files` 同为**只读**通道——
+   * 渲染层传 `cardId`，主进程自己取卡、自己裁剪输入、自己调模型，结果不落盘，只进候选编辑态。
+   *
+   * **本通道不写任何数据；它的输出只能进入渲染层的候选编辑态。**（方案 §4.4）
+   * 失败时如实返回 `{ok:false, reason}`，降级由渲染层用 `buildCloseoutCandidates` 兜底。
+   * 这里只做转发，不写校验（`board-ipc.ts` 的硬约定），业务口径在 `board-closeout-ai.ts`。
+   *
+   * `closeout-cancel` 按 `reqId` 中止进行中的请求；找不到（已完成 / 已删）是正常情况，静默返回。
+   */
+  ipcMain.handle(
+    'taskboard:closeout-candidates',
+    (_e, cardId: string, opts?: BoardCloseoutSuggestOptions): Promise<BoardCloseoutSuggestResult> =>
+      suggestCloseoutCandidates(cardId, opts)
+  )
+  ipcMain.handle('taskboard:closeout-cancel', (_e, reqId: string): void => cancelCloseoutCandidates(reqId))
   /*
    * 回收站与归档四条。实现都在 `board-archive.ts`（原 `board.ts` 已超 800 行硬线，
    * 这一整块搬了出去）；这里只做通道注册。

@@ -44,6 +44,8 @@ import type {
   BoardCardCreate,
   BoardCardDetailPatch,
   BoardCardUpdate,
+  BoardCloseoutSuggestOptions,
+  BoardCloseoutSuggestResult,
   BoardCloseoutValues,
   BoardColumn,
   BoardCommentInput,
@@ -1355,6 +1357,19 @@ const api = {
     /** 结项：写 4 项 + closedAt（时刻由主进程铸），此后这张卡从列表与广播里消失。 */
     closeout: (cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:closeout', cardId, values),
+    /**
+     * 生成结项候选（AI 蒸馏版，**只读**：不写任何数据，结果只进候选编辑态）。
+     *
+     * 只传 `cardId` 与 `{ lang, reqId, force }`，**不传卡内容**——主进程自己取卡、自己裁剪、
+     * 自己调模型。失败时返回 `{ok:false, reason}`，由渲染层用 `buildCloseoutCandidates` 降级兜底。
+     */
+    closeoutCandidates: (
+      cardId: string,
+      opts?: BoardCloseoutSuggestOptions
+    ): Promise<BoardCloseoutSuggestResult> => ipcRenderer.invoke('taskboard:closeout-candidates', cardId, opts),
+    /** 按 `reqId` 中止一个进行中的结项候选请求（「跳过分析」/ 返回 / 卸载时调用）。 */
+    cancelCloseoutCandidates: (reqId: string): Promise<void> =>
+      ipcRenderer.invoke('taskboard:closeout-cancel', reqId),
     /*
      * ── 回收站（软删）与归档 ──
      *

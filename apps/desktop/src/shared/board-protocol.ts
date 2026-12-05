@@ -285,6 +285,99 @@ export interface BoardCloseout {
  */
 export type BoardCloseoutValues = Omit<BoardCloseout, 'closedAt'>
 
+/**
+ * 把结项内容里的一个 `\n` 串拆成条目数组：逐行 trim、丢掉空行。
+ * 结项表单用 `\n` 存「一组多条」，只读展示要按 bullet 逐条列 —— 这里统一口径，
+ * 结项面板只读、以及将来别处要读 `card.closeout.*` 都走它，别各写一份 split。
+ *
+ * ## 为什么在 `shared/` 而不是 `renderer/src/redesign/board-shared.ts`
+ *
+ * 它原本在 `board-shared.ts`，那里注明了「将来别处要读都走它」。后来真有第二处：
+ * 主进程的 `board_get` 要把结项四组拆成 bullet 输出给 AI。主进程**不能** import
+ * `renderer/src/redesign/board-shared.ts`——那个文件还 import 着 `lucide-react`（图标组件），
+ * 主进程不加载 React。所以按「四方共用就放 `shared/`」搬到这，渲染层再 re-export 一次，
+ * 界面的现有调用点一个字都不用改。
+ *
+ * **判据：全仓 `split('\n')` 拆结项内容的实现只允许这一处。**
+ */
+export function closeoutItems(raw?: string): string[] {
+  if (!raw) return []
+  return raw
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+/* ══════════════════════ 结项候选（AI 生成，只读） ══════════════════════
+ *
+ * 下面三个类型是**只读返回类型**：主进程 `suggestCloseoutCandidates` 把模型输出解析成这个形状，
+ * 经 `taskboard:closeout-candidates` 交给渲染层展示。它**不落盘**、不进 `BOARD_CARD_KNOWN_KEYS`，
+ * 只在一次「打开结项页」的生命周期内存在。
+ *
+ * 分工（见方案 §3.3.6）：主进程只给 `{ text, src }`，**不含 `id` / `checked` / 任何 i18n 键**——
+ * `id`、`checked`、`srcKey`（词条键）都由渲染层按 `kind` + `reply` 映射后自己补。
+ *
+ * 为什么 `src.reply` 声明成**必有 `boolean`**（不是 `reply?`）：`shared/AGENTS.md` 明写
+ * 「协议字段加可选就是放宽了契约，消费方会假设它必有」。主进程解析时把模型缺省的 `reply`
+ * 补齐成 `false` 再传出，所以下游永远拿得到一个确定的布尔值。`ref` 则**确实可以没有**
+ * （`verify` 就没有），是可选项，消费方必须补缺省分支。
+ */
+
+/** 结项候选的一条建议。`text` 是要入库的那句话；`src` 是出处。 */
+export interface BoardCloseoutCandidate {
+  text: string
+  src: {
+    /** decision=决策 / commit=提交 / verify=验收 / comment=评论。**不含 manual**（模型禁用）。 */
+    kind: 'decision' | 'commit' | 'verify' | 'comment'
+    /** 出处短标识：决策 scope / 提交 sha 前 7 位 / 评论作者名。verify 没有。 */
+    ref?: string
+    /**
+     * 仅 `kind === 'comment'` 有意义：true = 来自二级回复（界面用 `closeoutSrcCommentReply`）。
+     * **必有 boolean，不是可选**——主进程解析时把模型缺省补齐成 `false` 再传出（`shared/AGENTS.md`）。
+     */
+    reply: boolean
+  }
+}
+
+/** 四组候选。键名与界面 `CloseoutGroup` 一致，顺序 = 事实→做法→照做→避免。 */
+export interface BoardCloseoutCandidateGroups {
+  stable1: BoardCloseoutCandidate[]
+  stable2: BoardCloseoutCandidate[]
+  improve1: BoardCloseoutCandidate[]
+  improve2: BoardCloseoutCandidate[]
+}
+
+/**
+ * 结项候选生成的结果。
+ *
+ * `ok:false` 的 `reason` 分两类（方案 §4.3），渲染层行为完全不同：
+ * - **卡的问题**（`not-found` / `closed` / `not-building` / `discarded`）→ **不降级、不给候选**，
+ *   用户会填完却被 `closeoutCard` 拒掉，给了候选反而误导。顺序照抄 `closeoutCard`（先 closed、
+ *   再 not-building、再 discarded）。
+ * - **模型 / 流程的问题**（`no-model` / `auth` / `timeout` / `parse-failed` / `aborted` /
+ *   `write-failed` / `unknown`）→ 渲染层用自己那份纯函数降级兜底。
+ */
+export type BoardCloseoutSuggestResult =
+  | { ok: true; groups: BoardCloseoutCandidateGroups }
+  | {
+      ok: false
+      reason:
+        | 'not-found' | 'closed' | 'not-building' | 'discarded' // 卡的问题：不降级，原样退给界面
+        | 'no-model' | 'auth' | 'timeout' | 'parse-failed' | 'aborted' | 'write-failed'
+        | 'unknown'
+      message?: string
+    }
+
+/** `suggestCloseoutCandidates` 的选项（渲染层只传这两项，不传卡内容）。 */
+export interface BoardCloseoutSuggestOptions {
+  /** 界面当前语言（`zh` / `en`），决定输入与 system prompt 用哪套模板。 */
+  lang?: string
+  /** 请求 id：主进程按它登记 `AbortController`，供 `taskboard:closeout-cancel` 中止。 */
+  reqId?: string
+  /** 绕过进程内缓存（「重新分析」用）。 */
+  force?: boolean
+}
+
 /** 一条认领：哪个会话在管这张卡、它最近一次对这张卡写入是什么时候。 */
 export interface BoardClaim {
   sessionId: string

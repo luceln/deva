@@ -353,8 +353,27 @@ export type CloseoutGroup = 'stable1' | 'stable2' | 'improve1' | 'improve2'
 export function buildCloseoutCandidates(card: BoardCard): Record<CloseoutGroup, CloseoutCandidate[]> {
   const out: Record<CloseoutGroup, CloseoutCandidate[]> = { stable1: [], stable2: [], improve1: [], improve2: [] }
   let seq = 0
+  /**
+   *  pushed：同组内已出现过的文本。
+   *
+   * 为什么必须去重（真机实测发现）：一条决策走 `proposed → confirmed` 会在卡里留下**两条
+   * conclusion 相同**的记录（谓词相同、只是状态变了）。不去重时兜底会把同一句话放进「事实」
+   * 组两次、且都默认勾选，用户点确认入库就把同一句写下两遍。
+   * 这不是「界面看着重复」，是**会写进卡的数据重复**，所以在这里挡。
+   * 只在组内去重：同一条文本出现在不同组是有意的（事实 vs 避免）。
+   */
+  const pushed = new Map<CloseoutGroup, Set<string>>()
   const push = (field: CloseoutGroup, c: Omit<CloseoutCandidate, 'id' | 'checked'>): void => {
-    out[field].push({ id: `${field}_${seq++}`, checked: true, ...c })
+    const text = (c.text ?? '').trim()
+    if (!text) return /* 空条目没意义，别占一行。 */
+    let seen = pushed.get(field)
+    if (!seen) {
+      seen = new Set()
+      pushed.set(field, seen)
+    }
+    if (seen.has(text)) return
+    seen.add(text)
+    out[field].push({ id: `${field}_${seq++}`, checked: true, ...c, text })
   }
 
   /* 事实：决策的 conclusion（`superseded` 的另进「避免」组，它的 reason 才是教训）。 */
@@ -493,16 +512,12 @@ export function formatDate(ts?: number): string {
 
 /**
  * 把结项内容里的一个 `\n` 串拆成条目数组：逐行 trim、丢掉空行。
- * 结项表单用 `\n` 存「一组多条」，只读展示要按 bullet 逐条列 —— 这里统一口径，
- * 结项面板只读、以及将来别处要读 `card.closeout.*` 都走它，别各写一份 split。
+ *
+ * **实现已搬到 `shared/board-protocol.ts`**（主进程 `board_get` 也要读结项四组，而主进程
+ * 不能 import 本文件——这里依赖 `lucide-react`）。此处只做 re-export，保持界面现有调用点不变。
+ * 新代码请从 `shared/board-protocol` 或本文件取，**不要另写一份 split**。
  */
-export function closeoutItems(raw?: string): string[] {
-  if (!raw) return []
-  return raw
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean)
-}
+export { closeoutItems } from '../../../shared/board-protocol'
 
 /**
  * **评论元信息里的相对时间**：一直按「刚 / N 分钟 / N 小时 / N 天」的粒度给，
