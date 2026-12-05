@@ -55,8 +55,27 @@ export function readBoardSettings(): BoardSettings {
     showDrafts: bool('showDrafts'),
     autoConfirm: bool('autoConfirm'),
     columnWidth: str('columnWidth'),
-    defaultKind: r.defaultKind === 'bug' ? 'bug' : 'req'
+    defaultKind: r.defaultKind === 'bug' ? 'bug' : 'req',
+    /* 质量门：逐列读，字段缺失 / 类型不对逐键回落默认（true）。不整体丢弃其它列。 */
+    qualityGates: readQualityGates(r.qualityGates)
   }
+}
+
+/**
+ * 质量门三列开关的**逐键**读取。
+ *
+ * 边界（与整份设置同一个原则：一个字段写坏只该它自己回落，不连累其它）：
+ *  - `raw` 不是对象 / 缺 → 三列全 `true`（默认全开）；
+ *  - 某列值不是布尔（`"yes"` / `1`）→ 该列回落 `true`；
+ *  - 某列缺（旧文件只有 `clarified`）→ 缺的列补 `true`，有的列用磁盘值。**不整体重置。**
+ */
+function readQualityGates(raw: unknown): BoardSettings['qualityGates'] {
+  const d = DEFAULT_BOARD_SETTINGS.qualityGates
+  if (!raw || typeof raw !== 'object') return { ...d }
+  const r = raw as Record<string, unknown>
+  const one = (k: keyof BoardSettings['qualityGates']): boolean =>
+    typeof r[k] === 'boolean' ? (r[k] as boolean) : d[k]
+  return { clarified: one('clarified'), planned: one('planned'), building: one('building') }
 }
 
 /**
@@ -79,6 +98,16 @@ export function writeBoardSettings(patch: Partial<BoardSettings>): BoardWriteRes
   if (typeof patch.autoConfirm === 'boolean') next.autoConfirm = patch.autoConfirm
   if (typeof patch.columnWidth === 'string' && patch.columnWidth.trim()) next.columnWidth = patch.columnWidth.trim()
   if (patch.defaultKind === 'req' || patch.defaultKind === 'bug') next.defaultKind = patch.defaultKind
+  /*
+   * 质量门：**逐列部分更新**（只覆盖 patch 里给了布尔的列）。这样用户可以只关 `planned`、
+   * 其余两列保持原状，不必每次提交完整三列。非对象 / 某列非布尔一律忽略该列。
+   */
+  if (patch.qualityGates && typeof patch.qualityGates === 'object') {
+    const g = patch.qualityGates as Record<string, unknown>
+    for (const k of ['clarified', 'planned', 'building'] as const) {
+      if (typeof g[k] === 'boolean') next.qualityGates[k] = g[k] as boolean
+    }
+  }
 
   try {
     writeFileAtomic(settingsFile(), JSON.stringify(next, null, 2))

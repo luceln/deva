@@ -18,7 +18,7 @@
  * - 关掉再打开，状态保持（不回默认值）：值在 `boardApi().getSettings()` 里，页面刷新才回默认。
  * - 设置页与看板读到的是同一份：改完关掉弹窗，看板立刻是新值，不需要刷新。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BoardSettings } from '../../../shared/board-protocol'
 import { DEFAULT_BOARD_SETTINGS } from '../../../shared/board-protocol'
 import { boardApi } from './board-api'
@@ -45,13 +45,22 @@ function withDefaults(v: unknown): BoardSettingsValue {
  * 读当前设置并订阅变化。看板主屏、设置分区都用这个 hook。
  *
  * 返回的 `update` 会**先改本地再落盘**：开关要「点了立刻像点过」，
- * 等 IPC 回来再变会顿一下；落盘失败时下一次广播会把值纠正回来。
+ * 等 IPC 回来再变会顿一下。**写盘失败则回滚**：主进程在 `{ok:false}` 里把磁盘上
+ * 的正确值放在 `card` 里带回来，据此把本地状态纠正，并通过 `onWriteFailed`
+ * 交给调用方提示——静默留在错值上最糟（用户以为设好了，重启又变回去）。
  */
-export function useBoardSettings(): {
+export function useBoardSettings(options?: {
+  /** 写盘失败时的回调（通常是 toast）。回滚已经在这里做完，调用方只管提示。 */
+  onWriteFailed?: (message: string) => void
+}): {
   settings: BoardSettingsValue
   update: (patch: Partial<BoardSettingsValue>) => void
 } {
   const [settings, setSettings] = useState<BoardSettingsValue>(DEFAULT_BOARD_SETTINGS)
+  /* 回调存 ref：`update` 的依赖数组要保持空（否则每次渲染都换新函数，
+     调用方把它塞进 `useEffect` 依赖时会反复触发）。回调本身每次渲染可能换。 */
+  const failRef = useRef(options?.onWriteFailed)
+  failRef.current = options?.onWriteFailed
 
   useEffect(() => {
     let alive = true
@@ -80,7 +89,42 @@ export function useBoardSettings(): {
       queueMicrotask(() => window.dispatchEvent(new CustomEvent(EVENT, { detail: next })))
       return next
     })
-    void boardApi().setSettings(patch)
+    void boardApi()
+      .setSettings(patch)
+      .then((r) => {
+        if (r.ok) return
+        /*
+         * 失败：**以磁盘为准回滚**。主进程 `write-failed` 时会把磁盘上的正确值放在 `card`
+         * 里带回来；其余 reason（`invalid` / `forbidden` 这类「什么都没改」）不带 card，
+         * 那就重读一次——**不能回落默认值**：磁盘上存的很可能是用户之前特意设过的值，
+         * 用默认覆盖等于把他原来的设置显示丢了。
+         *
+         * 回滚后再广播一次：否则设置弹窗与看板各显示一个值（只回滚本组件不够）。
+         */
+        const settle = (back: BoardSettingsValue): void => {
+          setSettings(back)
+          queueMicrotask(() => window.dispatchEvent(new CustomEvent(EVENT, { detail: back })))
+        }
+        const done = (): void => failRef.current?.(r.message || '')
+        if (r.card) {
+          settle(withDefaults(r.card))
+          done()
+          return
+        }
+        void boardApi()
+          .getSettings()
+          .then((s) => settle(withDefaults(s)))
+          .catch(() => undefined)
+          .finally(done)
+      })
+      .catch(() => {
+        /* IPC 本身炸了（通道缺失 / 进程没起来）：同样不能把乐观值留在界面上。 */
+        void boardApi()
+          .getSettings()
+          .then((s) => setSettings(withDefaults(s)))
+          .catch(() => undefined)
+        failRef.current?.('')
+      })
   }, [])
 
   return { settings, update }

@@ -452,6 +452,20 @@ export interface BoardSettings {
   columnWidth: string
   /** 新建卡默认落在哪块板。 */
   defaultKind: BoardKind
+  /**
+   * **质量门开关**（M2-F，用户「你给配置，可开可关质量门」）。
+   *
+   * 三列各自独立。**开着的列**：AI 调 `board_move` 把卡推到它时，**不落盘**、只出一张 F 卡
+   * （`reqadvance`）等用户点「确认推进」；**关着的列**：AI 推过去直接 `setColumn` 落盘、不出 F 卡。
+   *
+   * 为什么做成配置而不是写死「三列全开门」：方案原意是「每一格往前都是质量门、都要人确认」，
+   * 但这是**产品节奏**问题而非安全边界——有的项目想让 AI 一路推到底。开关让用户按项目调，
+   * 后端只负责读配置办事（本轮不做界面开关 UI，改配置文件即生效）。
+   *
+   * 默认**三列全开**（保方案原意）。字段缺省按 `true` 补：旧文件没有它时行为与改造前一致
+   * （改造前等价于「全开」，只是那时代码错成「已落盘」）。
+   */
+  qualityGates: { clarified: boolean; planned: boolean; building: boolean }
 }
 
 /**
@@ -467,7 +481,9 @@ export const DEFAULT_BOARD_SETTINGS: BoardSettings = {
   showDrafts: true,
   autoConfirm: false,
   columnWidth: '240',
-  defaultKind: 'req'
+  defaultKind: 'req',
+  /* 质量门默认三列全开（保方案原意：往前每一格都要人确认）。 */
+  qualityGates: { clarified: true, planned: true, building: true }
 }
 
 /**
