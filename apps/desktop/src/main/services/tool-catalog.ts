@@ -58,6 +58,9 @@ const CATALOG: Record<string, ToolTraits> = {
   run_subagent: { category: 'read', subagent: false },
   // 请用户挂载工作区（见 workspace-mount.ts）：要等用户选，子智能体与定时任务不给；成员会话给（卡片出现在主对话里）。
   mount_workspace: { category: 'read', subagent: false, unattended: false },
+  // 提议派发（见 dispatch-offer.ts）：只是提议 + 等用户点按钮，同样子智能体与定时任务不给。
+  // 成员会话也不给——派发是主对话「这活归谁干」的决定，成员没有「另开会话」这回事。
+  offer_dispatch: { category: 'read', subagent: false, unattended: false, member: false },
   send_to_subagent: { category: 'read', subagent: false },
 
   // ── 创建 / 提议类：要用户在名片上确认，或直接造持久实体 ──
@@ -74,11 +77,85 @@ const CATALOG: Record<string, ToolTraits> = {
   // ── 交付文件：只核对文件存在，不读内容、不写盘 ──
   present_files: { category: 'read', subagent: false, member: false },
 
+  /* ══════════════════════ 看板（AI 的需求中台） ══════════════════════
+   *
+   * 十四个工具：五个只读（可并发）+ 九个写入。见 `board.ts` 文件头的「身份」一节。
+   * （这条注释早先写「八个 · 四读四写」，拆分前就已过时；按实际条数改正。）
+   *
+   * **`member: false`**：成员会话不该直接改主对话的看板——成员的产出经 `report_to_main`
+   * 交回主智能体，由主智能体决定要不要落成卡 / 评论。给成员直写权限会让「谁改的」失去边界。
+   *
+   * **`unattended` 不设 false**：定时任务可以读写看板（它就是干活的），五条黑名单在服务层
+   * 拦着，不需要在工具表这层再挡一遍。
+   *
+   * **`subagent` 不设 false**：子智能体读看板是有用的（干活前查决策）；写也走同一套黑名单。
+   */
+  board_list: { category: 'read', parallel: true, member: false },
+  /**
+   * 列项目。**必须是 read + parallel**：多项目下几乎所有 board_* 工具都要先知道项目 id，
+   * 模型会连续调它来确认，不能因为「写工具串行」被拖慢。
+   */
+  board_projects: { category: 'read', parallel: true, member: false },
+  board_get: { category: 'read', parallel: true, member: false },
+  board_search: { category: 'read', parallel: true, member: false },
+  // 改代码前查决策：这条最该并发（一次查多个模块）。
+  board_decisions: { category: 'read', parallel: true, member: false },
+  // 写入类：归 edit（检查点 / 回滚据此识别改动，与 write_file 同一档）。
+  board_comment: { category: 'edit', member: false },
+  /*
+   * 标记评论已解决（只标记、不回复）。与 `board_comment` 带 `parentId` 是两条路：
+   * 「改了也说得出话」用回复（回复即 resolve），「改完了没什么可说」用这个。
+   */
+  board_resolve: { category: 'edit', member: false },
+  board_link_commit: { category: 'edit', member: false },
+  /*
+   * 换列（方案 D8 给了 AI 这个动作，D12 只限制「不能跨列往前推」）。
+   * 往前跨多格由服务层 `setColumn` 拒（`forbidden`），工具层只转交——
+   * 两份规则迟早有一份先改。
+   */
+  board_move: { category: 'edit', member: false },
+  board_propose_decision: { category: 'edit', member: false },
+  /*
+   * 只想提议、不写盘的建卡入口（M2，方案 §7-N8 的 (a)）。
+   *
+   * 为什么 category 记 `edit` 而不是 `read`：它**不写盘**，但它是「要建一张卡」的前半步，
+   * 与 `board_create` 成对使用。归 read 会让「只读成员」也能提议建卡，而那条提议只有
+   * 能写的一方接得住——分类跟着**意图**走，不跟着副作用走。
+   */
+  board_propose_create: { category: 'edit', member: false },
+  /* 结项提议：不写盘、会话内出 G 卡，与 board_propose_create 同档（意图是写，只差人确认）。 */
+  board_propose_closeout: { category: 'edit', member: false },
+  /*
+   * 验收留痕 / 子卡状态：**AI 专属写入口**（界面只读）。归 edit 与其它写工具同档。
+   *
+   * 为什么 `member: false` 与其它 board 写工具一致：成员会话产出经 `report_to_main` 交回，
+   * 由主智能体决定落不落卡。
+   */
+  board_verify: { category: 'edit', member: false },
+  board_child_state: { category: 'edit', member: false },
+  /* 里程碑回刷：同上，AI 专属写入口（界面只读）。 */
+  board_milestone: { category: 'edit', member: false },
+  board_create: { category: 'edit', member: false },
+
   // ── 项目成员（主对话）：由主智能体管理 ──
-  create_member: { subagent: false },
-  member_send: { subagent: false },
-  member_stop: { subagent: false },
-  member_status: { subagent: false }
+  // member: false —— 创建 / 管理成员是主对话的事，成员会话本身不该再创建或指挥别的成员
+  // （那会让「谁管谁」失去边界）。与注释意图一致，落实成标记。
+  create_member: { subagent: false, member: false },
+  member_send: { subagent: false, member: false },
+  member_stop: { subagent: false, member: false },
+  member_status: { subagent: false, member: false },
+  /*
+   * W4：根会话读过改动后提交「能不能合」的判断。只有主对话有 reports 边车（chat-store.ts）与
+   * 「最新一条待判断的回传」上下文，别处调它只会写坏数据或报「没有待判断的交差」。
+   *
+   * 为什么必须登记：普通子智能体的工具表由 toolSpecs 基表过滤，本来就没有它；但 **fork 子智能体沿用主对话
+   * 完整工具表**（为共享提示缓存），唯一的拦截是 agent-loop.ts 的 `depth > 0 && SUBAGENT_EXCLUDED.has(name)`。
+   * 不登记 → 那个集合里没有它 → fork 来的子智能体能把判断提交进主对话的边车。
+   *
+   * `member: false` 同理（实际不可达：成员走 isMember 支只拿 read_main / report_to_main / reply_task，
+   * 不含它；但技能 allowedTools 理论上能绕进来）。按 AGENTS.md「类型上放宽契约就是坑」的口径补齐。
+   */
+  report_merge_verdict: { subagent: false, member: false }
 }
 
 const traitsOf = (name: string): ToolTraits | undefined =>

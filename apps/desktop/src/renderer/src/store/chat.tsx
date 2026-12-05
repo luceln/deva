@@ -28,19 +28,34 @@ import * as modelSwapBridge from './modelSwap'
 import type { BrokenRef, ModelSwapResult } from './modelSwap'
 import { useWorkspace } from './workspace'
 import { useRemoteSync } from './remote-sync'
+import { respondDispatch as respondDispatchBridge } from '../features/chat/seed-bridge'
+import type { DispatchReqHandler } from '../features/chat/DispatchRequestCard'
 import { formatTokens } from '../../../shared/context'
 import { normalizeAgentDraft, normalizeAutotaskDraft, type AgentDraft, type AutotaskDraft } from '../../../shared/drafts'
 import type {
   AskOption,
   AskQuestion,
+  ChatSeed,
   ChatStreamEvent as StreamEvent,
   DisplayMessage,
   HandoffInfo,
-  PendingInsertInfo
+  MemberReport,
+  PendingInsertInfo,
+  /** 会话内需求卡的五个块类型（M1 起由 `shared/chat-protocol.ts` 提供，主进程也会产出）。 */
+  ReqAdvanceBlock,
+  ReqCardBlock,
+  ReqCloseoutBlock,
+  ReqDecision,
+  ReqDecisionBlock,
+  ReqDraftBlock,
+  ReqMoveBlock,
+  ResolveReqResult
 } from '../../../shared/chat-protocol'
 
 /** 交互卡与交接的协议类型：与主进程共用 shared/chat-protocol.ts。 */
-export type { AskOption, AskQuestion, HandoffInfo }
+export type { AskOption, AskQuestion, HandoffInfo, MemberReport }
+/** 会话内需求卡的块类型：转出供 `features/chat/RequirementCards.tsx` 使用。 */
+export type { ReqAdvanceBlock, ReqCardBlock, ReqCloseoutBlock, ReqDecisionBlock, ReqDraftBlock, ReqMoveBlock }
 
 /**
  * 会话状态（渲染层）。
@@ -173,6 +188,43 @@ export type ChatBlock =
     }
   | {
       /**
+       * 派发确认卡：模型主动提议「带这段讨论新建工作区」（dispatch_request 事件），
+       * 或用户自己点输入框旁的「带讨论新建」——两种来源共用这张卡。
+       *
+       * 与 `mount` 一样**只活在渲染态**：模型等的是这一次答复，重开后那次工具调用节点已写明结果。
+       * `summary` / `hint` 是模型给的**内容**（不是样式），按纯文本渲染。
+       */
+      kind: 'dispatch'
+      /** 回传给主进程的答复键；用户主动点开时是本地合成键（没有模型在等）。 */
+      key: string
+      /** 卡上那句加粗问句（模型给的提议理由，必有；用户自己点开时用默认文案）。 */
+      summary: string
+      /** 问句下的一行灰字补充（必有字段，空串 = 不显示）。 */
+      hint: string
+      /**
+       * 是否需要把结果 resolve 回主进程。模型提议 = true（不给答复它就一直挂着）；
+       * 用户自己点开的 = false（没有模型在等）。
+       */
+      pending: boolean
+      /**
+       * 终态（缺省 = 待处理）：
+       * - `accepted`  已建好并进去；
+       * - `declined`  用户点了「先不用」（**用户的决定**）；
+       * - `failed`    建会话失败 / 回执不合格（**技术问题**，不是用户的决定）；
+       * - `aborted`   回合被中止（用户点停止 / 删会话 / 退出应用），既不是拒绝也不是失败。
+       *
+       * 四态必须分开显示：全收成 `declined` 会让用户以为自己点过「先不用」，也会让
+       * 模型那侧把技术故障读成用户的决定（主进程的 DispatchOutcome 正是这么四分）。
+       */
+      decided?: 'accepted' | 'declined' | 'failed' | 'aborted'
+      /**
+       * 仅 `decided === 'failed'` 时有值：主进程给的具体原因（工作区被占、磁盘写不动等）。
+       * 原样显示，不套固定文案——用户要据此判断「换个目录 / 先关掉谁」。
+       */
+      failReason?: string
+    }
+  | {
+      /**
        * 已完成的待办清单卡：todo_write 令清单全部完成时落在对话流里，可展开查看条目。
        * 纯展示（不进模型上下文）；重开时由主进程按 todos 边车在同一位置重建。
        */
@@ -213,6 +265,37 @@ export type ChatBlock =
    * 送达前的消息不在这里，显示在输入框上方的胶囊里（见 pendingInserts）。attachments = 随它送达的附件。
    */
   | { kind: 'insert'; text: string; attachments?: AttachChip[] }
+  /*
+   * ────────────────────────────────────────────────────────────────────────────
+   * 会话内「需求卡」的五种内联形态（B–F）。
+   *
+   * ## 现在它们是协议类型，不再挂在渲染层
+   *
+   * 此前这一段是 prototype：只在渲染层 `ChatBlock` 里定义，理由是「主进程永远不会产出它们，
+   * 加进 `shared/chat-protocol.ts` 会让『协议里有的块，实现里没有』这种假承诺留在代码里」。
+   * **M1 让这个前提不再成立**——主进程的 agent loop 现在真的会登记提议并重建出这五种块，
+   * 于是按当初定的第二条路（搬进协议 + 主进程重建）落地，类型本体在 `shared/chat-protocol.ts`。
+   *
+   * 搬过去顺手解决了原型的那个直通 hack：`displayToMessages()` 里判断「这五个 kind 原样直通」时
+   * 再也不用 `as string` 断言——它们现在是 `DisplayBlock` 的合法成员。
+   *
+   * 字段名与原型逐字一致（界面零改动），差异只有两处，都是「接后端必须改」的：
+   *  · `reqdecision.stage` 第三档 `'acceptance'` → `'detail'`（后端 `BoardDecision.stage` 没有前者）；
+   *  · `reqmove.from/to` 不再含自造的 `'done'`；结项不是列，只由人经 `taskboard:closeout`
+   *    写入 `closedAt`，**不进 E 卡协议**（曾试过加 `closed?: boolean`，因 AI 没有结项入口、
+   *    该字段永远没有产出方，已删除）。
+   *
+   * 终态由 `StoredSession.reqproposals` 边车按 toolUseId 持久化，重建时合回来；
+   * 卡上按钮的本地态与主进程写入（`chat:resolve-req`）早已接通（M2 已落地）：处置走
+   * `useChatActions().resolveReq` → `window.deva.chat.resolveReq` → `chat:resolve-req`，
+   * 成功用回执 `status` 就地收敛终态（`pending` 仅「重新分析」用，打回同一块原地重算）。
+   */
+  | ReqCardBlock
+  | ReqDraftBlock
+  | ReqDecisionBlock
+  | ReqMoveBlock
+  | ReqAdvanceBlock
+  | ReqCloseoutBlock
 
 /** 成员会话里正等用户处理的交互卡（提问 / 计划 / 选文件夹）：主对话末尾以胶囊 + 卡片呈现，当场处理。 */
 export type PendingCard = Extract<ChatBlock, { kind: 'ask' | 'plan' | 'mount' }>
@@ -237,6 +320,12 @@ export interface ChatMessage {
    * 其后那条回复以任务的身份显示（见 redesign/Conversation.tsx reportOf）。
    */
   handoff?: HandoffInfo
+  /**
+   * 成员交差的结构化回传（W4，见 shared/chat-protocol.ts 的 MemberReport）：标题 / 按步骤的结论 /
+   * 要不要拍板 / 读过的改动 / 根会话的判断 / 用户的拍板。有它时这一条画成回传卡，不画通知行、
+   * 也不画成用户气泡。纯汇报与要拍板共用一个结构，靠 needsVerdict 分流外观。
+   */
+  report?: MemberReport
   /** 助手消息：本轮耗时（毫秒，主进程计时、扣除等用户处置的时间），工作过程折叠条据此显示「已处理 X」。 */
   durationMs?: number
 }
@@ -333,6 +422,16 @@ function resolveCard(
       }
     if (ev.kind === 'mount' && b.kind === 'mount' && b.key === ev.key && !b.decided)
       return { ...b, decided: ev.path ? ('mounted' as const) : ('skipped' as const), root: ev.path ?? undefined }
+    /*
+     * 派发卡在别处被答复（手机端点了按钮）：按主线同一口径收敛。
+     * `newSessionId` 有值 = 已建好；否则是「没新建」——但**分不清是用户拒绝还是建会话失败**：
+     * `interaction_resolved` 只带 `newSessionId`（主进程 `answerDispatch` 里 failed 与 declined
+     * 都发 null），失败原因没有随事件过来。这里只能收成 `declined`，桌面上那张卡的显示会与
+     * 「用户真的点了先不用」一致——原因由手机端那侧 toast 呈现，桌面端无法补。
+     * 要在桌面端也区分，需要主进程在 `interaction_resolved` 上补一个 `reason` 字段（属 shared 协议）。
+     */
+    if (ev.kind === 'dispatch' && b.kind === 'dispatch' && b.key === ev.key && !b.decided)
+      return { ...b, decided: ev.newSessionId ? ('accepted' as const) : ('declined' as const) }
     return b
   })
 }
@@ -349,6 +448,40 @@ function resolveProposalCard(
         : b
     if (b.kind === 'agentcard' && b.id === ev.toolUseId && b.status === 'pending')
       return ev.status === 'accepted' || ev.status === 'rejected' ? { ...b, status: ev.status } : b
+    /*
+     * 会话需求卡（B/C/D/F）在别的窗口被点了（或本端刚发起的回执回来）：同样收成终态。
+     * 已不是 pending 的一律不动 —— 与上面两行同一约定（先到的终态为准）。
+     *
+     * 先按 kind 收窄再碰 `id`/`status`：`ChatBlock` 里有 `text` 这种无 id 的成员，
+     * 先读 `b.id` 会在联合类型上直接报错。
+     */
+    if (
+      b.kind === 'reqcard' ||
+      b.kind === 'reqdraft' ||
+      b.kind === 'reqdecision' ||
+      b.kind === 'reqadvance' ||
+      b.kind === 'reqcloseout'
+    ) {
+      if (b.id !== ev.toolUseId || b.status !== 'pending') return b
+      if (b.kind === 'reqadvance')
+        return ev.status === 'done' || ev.status === 'held' ? { ...b, status: ev.status } : b
+      /*
+       * G 结项卡：`done`/`held` 收终态；`pending` 是「重新分析」打回分析中的回执（主进程
+       * `reanalyze` 广播这条）——本端此时应把同一块的四组清空、回到分析中，不能当无事发生。
+       */
+      if (b.kind === 'reqcloseout') {
+        if (ev.status === 'done' || ev.status === 'held') return { ...b, status: ev.status }
+        if (ev.status === 'pending')
+          return {
+            ...b,
+            status: 'pending',
+            groups: { stable1: [], stable2: [], improve1: [], improve2: [] },
+            error: undefined
+          }
+        return b
+      }
+      return ev.status === 'accepted' || ev.status === 'rejected' ? { ...b, status: ev.status } : b
+    }
     return b
   })
 }
@@ -370,6 +503,26 @@ interface ChatContextValue {
    * （旧壳零参调用行为不变）。model 在此刻定格（快照固定）：日后改角色偏好模型不影响本对话。
    */
   newSession: (personaId?: string, focusRoot?: string | null, model?: string) => void
+  /**
+   * 派发：带着当前讨论的上下文开一个新会话（W3）。
+   *
+   * `seed.kind === 'dispatch'` 时由主进程把源会话里的结论性文本行带进新会话开头；
+   * `excludeIds` 是用户在卡上取消掉的条目 id。`revision` 原样带回做并发防护——
+   * 预览之后对话若又长了，主进程会拒绝并要求界面重拉（见 DispatchRequestCard）。
+   *
+   * 与 `newSession` 的区别：那条只建会话、不带上下文（`focusRoot: null` 表示明确不挂，
+   * 跳过角色默认工作区回落）。两条都**不挂工作区**，工作区由后续 mount 决定。
+   */
+  /**
+   * 回应派发确认卡（W3）：模型提议的那张**必须回**，否则模型永久挂住（`timedWait` 无超时）。
+   * 三态（建成 / 先不用 / 建会话失败）与参数含义见共用类型 `DispatchReqHandler` 的定义处
+   * （`features/chat/DispatchRequestCard.tsx`）——那里是唯一一份，这里不再重抄，避免漂移。
+   */
+  respondDispatch: DispatchReqHandler
+  dispatchSession: (
+    seed: ChatSeed,
+    revision: number
+  ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   selectSession: (id: string) => void
   deleteSession: (id: string) => void
   /** 重命名对话（立即落库）；title 为空即恢复自动标题（由首条用户消息派生）。不改列表顺序。 */
@@ -470,6 +623,11 @@ interface ChatContextValue {
    */
   resolveProposal: (toolId: string, status: 'accepted' | 'rejected') => void
   /**
+   * 成员回传卡拍板（W4）：merge / hold。主进程只记决定（不跑 git merge），记完发 `member_report`
+   * 触发会话重载，回执随之显示在卡上。已拍过板的不受理（error=decided）。
+   */
+  resolveReport: (reportId: string, kind: 'merge' | 'hold') => void
+  /**
    * 落定定时任务确认名片：action='create' 携完整信封（TaskCreateInput，含日程 + 授权）创建任务与独占会话，
    * action='dismiss' 忽略。这是「创建时批准」的授权时刻——成功即持久化终态并就地收敛名片（created 带 taskId /
    * dismissed）；失败（日程非法 / 已过期等）不改名片状态，返回错误码供名片就地提示、用户改后重试。
@@ -479,6 +637,22 @@ interface ChatContextValue {
     action: 'create' | 'dismiss',
     taskInput?: TaskCreateInput
   ) => Promise<ResolveAutotaskResult>
+  /**
+   * 处置一张会话需求卡（B 建卡 / C 草稿转正 / D 决策候选 / F 列推进）：`chat:resolve-req`。
+   *
+   * **成功才收敛终态**（用回执里的 `status`，不自己造字面量）；失败原样返回，让卡片按 `error`
+   * 给具体提示、并**保持 pending 可重试**（`stale` / `locked` / `write-failed` 都是临时性的）。
+   *
+   * 终态同时会由主进程广播的 `card_resolved`（`card: 'req'`）推到别的窗口，本端不等它。
+   *
+   * `decision` 里的 `'closeout'`（G 结项卡）主进程那一单会并进 `shared` 的 `ReqDecision`；
+   * 在那之前这里先放宽（TODO: 主进程合入后删掉 `| 'closeout'`，改用 `ReqDecision`）。
+   */
+  resolveReq: (
+    toolUseId: string,
+    decision: ReqDecision | 'closeout',
+    payload?: { groups?: Record<string, string[]> }
+  ) => Promise<ResolveReqResult>
   /** 当前会话的待办清单状态（输入框上方的进度胶囊 + 清单面板）。无进行中的清单时 active 为 null。 */
   todos: TodoState
   /** 手动取消当前会话的清单（不再进行）：胶囊收起，下一条消息告知模型。回合进行中主进程不受理。 */
@@ -530,6 +704,8 @@ const ACTION_KEYS: Record<ChatActionKey, true> = {
   send: true,
   stop: true,
   newSession: true,
+  dispatchSession: true,
+  respondDispatch: true,
   selectSession: true,
   deleteSession: true,
   renameSession: true,
@@ -547,7 +723,9 @@ const ACTION_KEYS: Record<ChatActionKey, true> = {
   respondPlan: true,
   respondMount: true,
   resolveProposal: true,
+  resolveReport: true,
   resolveAutotask: true,
+  resolveReq: true,
   cancelTodoList: true,
   stopSubagent: true,
   removeMember: true,
@@ -572,7 +750,6 @@ const ChatStreamContext = createContext<ChatStream | null>(null)
 type InsertReturnListener = (sessionId: string, text: string, attachments?: SendAttachment[]) => void
 const insertReturnListeners = new Set<InsertReturnListener>()
 function onInsertsReturned(cb: InsertReturnListener): () => void {
-
   insertReturnListeners.add(cb)
   return () => {
     insertReturnListeners.delete(cb)
@@ -619,7 +796,9 @@ function displayToMessages(dms: DisplayMessage[]): ChatMessage[] {
         ...(dm.notify ? { notify: true } : {}),
         ...(dm.quiet ? { quiet: true } : {}),
         ...(dm.task ? { task: dm.task } : {}),
-        ...(dm.handoff ? { handoff: dm.handoff } : {})
+        ...(dm.handoff ? { handoff: dm.handoff } : {}),
+        // W4：成员交差的结构化回传卡（文本体在正文里，判断与拍板由主进程合成进 dm.report）。
+        ...(dm.report ? { report: dm.report } : {})
       }
     }
     const blocks: ChatBlock[] = dm.blocks.map((b) => {
@@ -660,6 +839,25 @@ function displayToMessages(dms: DisplayMessage[]): ChatMessage[] {
       // 历史回填：回合进行中插入的消息（执行步骤里的一个节点）。
       if (b.kind === 'insert')
         return { kind: 'insert', text: b.text, ...(b.attachments?.length ? { attachments: b.attachments } : {}) }
+      /*
+       * 会话内需求卡（B–F）：**原样直通**——`b` 已经是渲染层形状（两侧共用
+       * `shared/chat-protocol.ts` 的同一份类型）。
+       *
+       * 仍然要显式列出来：下面的兜底分支 `return { kind: 'tool', id: b.id, name: b.name, ... }`
+       * 假定任何未知 kind 都是工具块 —— 这五种卡没有 `name`，会崩在 `TOOL_META[b.name]` 上。
+       *
+       * 与 prototype 时期相比，这里的 `as string` 断言已经删掉了：那时这五个 kind 故意没进协议，
+       * TS 认为 `b.kind` 不可能是这些字面量；现在它们是 `DisplayBlock` 的合法成员，类型系统看得见。
+       */
+      if (
+        b.kind === 'reqcard' ||
+        b.kind === 'reqdraft' ||
+        b.kind === 'reqdecision' ||
+        b.kind === 'reqmove' ||
+        b.kind === 'reqadvance' ||
+        b.kind === 'reqcloseout'
+      )
+        return b
       const status: ToolStatus = b.status === 'error' ? 'error' : b.status === 'running' ? 'running' : 'ok'
       // 历史回填：run_subagent / send_to_subagent 复原为折叠 Task 卡（内部子调用不入父历史，故 children
       // 为空、仅存结论）。
@@ -848,12 +1046,43 @@ function reduceBlocks(blocks: ChatBlock[], ev: StreamEvent): ChatBlock[] {
     case 'todo_done':
       next.push({ kind: 'todolist', id: ev.id, title: ev.title, items: ev.items })
       return next
+    /*
+     * E 卡（状态回刷通知）：AI 已把某张卡挪了列，事后告知。
+     * 它**不落边车**（主进程不发重建数据），所以刷新后这张卡消失是预期行为——事已写进看板。
+     */
+    case 'reqmove':
+      next.push({
+        kind: 'reqmove',
+        id: ev.id,
+        cardId: ev.cardId,
+        seq: ev.seq,
+        title: ev.title,
+        from: ev.from,
+        to: ev.to
+      })
+      return next
     case 'mount_request':
       next.push({
         kind: 'mount',
         key: ev.key,
         ...(ev.question ? { question: ev.question } : {}),
         ...(ev.member ? { member: ev.member } : {})
+      })
+      return next
+    /*
+     * 模型主动提议派发（W3）：铸一张待答复的派发卡。
+     *
+     * `pending: true` 是关键——模型在循环里等这一次答复，没有它就不该 settle（会**永久挂住**，
+     * `timedWait` 无超时）。
+     * question / hint 是模型给的**内容**（不是样式），原样存进 block，渲染时按纯文本处理。
+     */
+    case 'dispatch_request':
+      next.push({
+        kind: 'dispatch',
+        key: ev.key,
+        summary: ev.summary,
+        hint: ev.hint,
+        pending: true
       })
       return next
     case 'insert':
@@ -990,6 +1219,15 @@ function settleOpenCards(list: ChatMessage[]): ChatMessage[] {
       if (b.kind === 'mount' && !b.decided) {
         touched = true
         return { ...b, decided: 'skipped' as const }
+      }
+      /*
+       * 派发卡漏了会停在「可点」而模型已经走了——点了没人接（`pendingDispatch` 已随回合清空）。
+       * 收成 `aborted` 而不是 `declined`：回合结束了不等于用户说了「不要」，显示上必须分开
+       * （主进程的 DispatchOutcome 同样把 aborted 与 declined 分开，declined 会挡住后续提议）。
+       */
+      if (b.kind === 'dispatch' && !b.decided) {
+        touched = true
+        return { ...b, decided: 'aborted' as const }
       }
       return b
     })
@@ -1391,13 +1629,47 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       // 绑定身份 → 立即落盘并刷新左侧（空对话跨重启存活）。
       if (personaId !== undefined) {
         void (async () => {
-          await window.deva.chat.createSession({
+          const req = {
             sessionId: id,
             workspaceRoot: projectPathRef.current,
             personaId,
             focusRoot: focusRoot ?? null,
-            modelRef: model
-          })
+            modelRef: model,
+            // 普通新建：不带任何上下文（W3 之前的行为），revision 不校验故传 0。
+            seed: { kind: 'none' } as ChatSeed,
+            revision: 0
+          }
+          let r = await window.deva.chat.createSession(req)
+          /*
+           * 工作区被别的会话占着时（W2 / AC2），主进程会拒绝整个建档请求。
+           * 这里不能就这么算了：覆盖层已经切到这条新对话，会话却压根没落盘，重启即消失。
+           * 所以**丢掉目录、保住会话**——与远程通道 `createSessionFor` 同一个取舍
+           * （那里也是「被占就不挂工作区，但会话照建」），并如实告诉用户这次没挂上。
+           */
+          if (!r.ok) {
+            toast.show({ variant: 'warning', message: r.error, duration: 8000 })
+            r = await window.deva.chat.createSession({ ...req, focusRoot: null })
+            if (r.ok) {
+              /*
+               * 覆盖层里那个 focusRoot 也没挂上，撤掉，别让界面显示成已挂载。
+               * 撤法是**删掉 focusRoot 键**而不是写 null：`currentBinding` 只在
+               * `ov.focusRoot !== undefined` 时用覆盖层值，写 null 等于显式声明「已卸载」，
+               * 与事实（这次没挂上、不是用户主动卸的）不符；删键 = 回到「没有覆盖」，
+               * 界面回落到落库真值（这条新会话此时还没落库 → null）。口径与 mountFocus 一致。
+               */
+              const cur = bindingsRef.current.get(id)
+              if (cur && cur.focusRoot !== undefined) {
+                const { focusRoot: _drop, ...rest } = cur
+                const map = new Map(bindingsRef.current)
+                map.set(id, rest)
+                bindingsRef.current = map
+                setBindings(map)
+              }
+            } else {
+              // 丢掉目录也建不成（磁盘写失败等）：会话确实没落盘，得再说一次，别让用户以为只是没挂上目录。
+              toast.show({ variant: 'error', message: r.error, duration: 8000 })
+            }
+          }
           await refreshSessions()
         })()
       }
@@ -1601,7 +1873,6 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       }
       if (ev.type === 'inserts_returned') {
         for (const cb of insertReturnListeners) cb(sid, ev.text, ev.attachments)
-
         return
       }
 
@@ -1966,7 +2237,8 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     }
   }, [currentSessionId, allSessions, bindings])
 
-  const value = useMemo<ChatContextValue>(() => {    // 返回是否真的发出：false = 未发出（空输入 / 本会话正忙 / 未选模型 / IPC 失败），调用方据此把草稿放回。
+  // 返回是否真的发出：false = 未发出（空输入 / 本会话正忙 / 未选模型 / IPC 失败），调用方据此把草稿放回。
+  const value = useMemo<ChatContextValue>(() => {
     // 未发出的原因一律走 toast、不进对话流——这些提示主进程不落盘，做成气泡重启即消失，前后不一致。
     const send = async (text: string, attachments?: SendAttachment[]): Promise<boolean> => {
       const sid = sessionIdRef.current
@@ -2123,7 +2395,6 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       const sid = sessionIdRef.current
       const body = text.trim()
       const atts = attachments ?? []
-
       if (!body && atts.length === 0) return false
       const ov = bindingsRef.current.get(sid)
       const meta = allSessions.find((s) => s.id === sid)
@@ -2148,7 +2419,6 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
         })
         if (r.ok) return true
         // 回合恰好已经结束：照常发出，开始新的一轮。
-
         if (r.reason === 'idle') return send(body, atts)
         if (r.reason === 'busy') toast.show({ variant: 'warning', message: t('chat.insert.busy') })
         return false
@@ -2159,7 +2429,6 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     }
 
     const withdrawInserts = async (): Promise<{ text: string; attachments: SendAttachment[] }> => {
-
       try {
         return await window.deva.chat.withdrawInserts(sessionIdRef.current)
       } catch {
@@ -2173,15 +2442,107 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       startFresh(personaId, focusRoot, model)
     }
 
+    /**
+     * 派发：带当前讨论的上下文开新会话（W3）。
+     *
+     * 与 `startFresh` 的差别有三处，都是有意为之：
+     * 1. **不带 personaId** —— 派发的身份由主进程按来源会话决定，界面不指定。
+     * 2. **`focusRoot: null`** —— 明确「不挂工作区」，跳过角色默认工作区回落。
+     *    落地后用户自己挂一个（或主进程按 seed 决定），不由这里猜。
+     * 3. **它把结果原样交给调用方** —— 卡片要根据 ok / stale 决定「收起」还是「重拉预览」，
+     *    不能像 `newSession` 那样 fire-and-forget（那会把失败吞掉）。
+     *
+     * 新会话写进 bindings 覆盖层（createdAt 定格排序）并立即切过去：用户点了「建好并进去」，
+     * 界面要马上到那条新对话上，不等网络往返。
+     */
+    const dispatchSession = async (
+      seed: ChatSeed,
+      revision: number
+    ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> => {
+      const id = genId('sess')
+      /** 乐观切走之前的那条会话：失败时要退回去，否则用户停在一个并不存在的空对话上。 */
+      const prevId = sessionIdRef.current
+      const map = new Map(bindingsRef.current)
+      map.set(id, { focusRoot: null, createdAt: Date.now() })
+      bindingsRef.current = map
+      setBindings(map)
+      setCurrent(id)
+      const req = {
+        sessionId: id,
+        workspaceRoot: projectPathRef.current,
+        focusRoot: null,
+        seed,
+        revision
+      }
+      const r = await window.deva.chat.createSession(req)
+      if (!r.ok) {
+        /*
+         * 没建成：三件事都要做，缺一件界面就停在假态。
+         * 1. 撤掉乐观插进去的覆盖层项
+         * 2. **把当前会话退回原来那条**——`setCurrent(id)` 已经切走了，不退回去用户就在
+         *    一条并不存在的空对话上，看历史、发消息都落空（这里原先只做了第 1 件，注释却
+         *    承诺了第 2 件）。
+         * 3. 把原因原样交给调用方（卡片拿去弹出来）。
+         */
+        const back = new Map(bindingsRef.current)
+        back.delete(id)
+        bindingsRef.current = back
+        setBindings(back)
+        if (prevId && prevId !== id) setCurrent(prevId)
+        return { ok: false, error: r.error }
+      }
+      await refreshSessions()
+      // 带回 sessionId：模型提议的那条路要把它 resolve 给等着的那段循环。
+      return { ok: true, sessionId: id }
+    }
+
     // 挂载 / 卸载当前对话的聚焦工作区（path 应已由调用方经 fs.openFolder 受信；null = 卸载回全机通用助手）：
     // 覆盖层即时置位驱动界面，同时立即落库——否则首条消息若从飞书等远程通道发出，主进程读不到这次挂载。
     // 尚未建档的惰性会话由主进程跳过，仍随首发 chat:send 经 ensureSession 落库。
+    //
+    // 被占时要**撤回覆盖层**：主进程会拒绝这次挂载（一个工作区只归一个会话，W2 / AC2 / AC3），
+    // 覆盖层若留着，界面会显示已挂载而实际没挂上——「显示的」与「实际用的」不是同一个值。
+    // 提示直接用主进程给的文案：里面点名了占用者，自己拼一句「已被占用」会丢掉关键信息。
     const mountFocus = (path: string | null): void => {
       const sid = sessionIdRef.current
       // 成员会话的文件夹以主进程为准（挂 / 卸同时写回主对话的成员名单）：不写覆盖层，随刷新取落库值。
-      if (!isMemberSession(sid)) setBinding(sid, { focusRoot: path })
+      const optimistic = !isMemberSession(sid)
+      // 撤回要回到**原来的值**，不是 null：用户可能本来挂着 A、这次想换成被占的 B，
+      // 撤回成 null 会把 A 也弄丢。记下改前的值（`undefined` = 覆盖层里本来没有这一项）。
+      const before = bindingsRef.current.get(sid)?.focusRoot
+      if (optimistic) setBinding(sid, { focusRoot: path })
       void (async () => {
-        await window.deva.chat.setFocus({ sessionId: sid, focusRoot: path })
+        const r = await window.deva.chat.setFocus({ sessionId: sid, focusRoot: path })
+        if (!r.ok) {
+          // 只撤「刚乐观写进去的那个值」——期间用户又切了别的目录就不动，等那次结果。
+          if (optimistic && bindingsRef.current.get(sid)?.focusRoot === path) {
+            /*
+             * 撤回分两种，不能一律写 null：
+             *  · before 有值（用户原本挂着 A）→ 写回 A，A 不能因为一次失败被清掉。
+             *  · before === undefined（覆盖层里本来没有这一项）→ **把 focusRoot 键删掉**。
+             *    覆盖层是「叠加在落库真值之上」的一层，`currentBinding` 只在 `ov.focusRoot !== undefined`
+             *    时用覆盖层值；写成 null 等于显式声明「已卸载」，会把落库里的 A 一并盖掉。
+             *    删键 = 回到「没有覆盖」，界面自动回落到 meta.focusRoot 这个真值。
+             * 与主进程 `chat-store.ts` 的 `beforeFocusRoot` 回退同一个口径（那里也记的是改前原值）。
+             */
+            if (before === undefined) {
+              const cur = bindingsRef.current.get(sid)
+              if (cur) {
+                const { focusRoot: _drop, ...rest } = cur
+                const map = new Map(bindingsRef.current)
+                if (Object.keys(rest).length) map.set(sid, rest)
+                else map.delete(sid)
+                bindingsRef.current = map
+                setBindings(map)
+              }
+            } else {
+              setBinding(sid, { focusRoot: before })
+            }
+          }
+          toast.show({ variant: 'warning', message: r.error, duration: 8000 })
+          await refreshSessions()
+          return
+        }
         await refreshSessions()
       })()
     }
@@ -2427,6 +2788,37 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       )
     }
 
+    /**
+     * 回应派发确认卡（W3）。
+     *
+     * 用户点「建好并进去」→ 新会话已由 `dispatchSession` 建好，这里把它的 id 回给主进程；
+     * 点「先不用」→ `(key, null)`（不带 reason = 用户的决定）；建会话失败 → `(key, null, reason)`。
+     * **三条都必须回**：模型在循环里等这一次答复，不回就是永久挂住（`timedWait` 没有超时，
+     * 只有中止回合或退出应用才解得开）。
+     *
+     * 就地把卡收敛为终态，并清掉待处理角标——否则左栏那颗「待处理」红点会一直亮着。
+     */
+    const respondDispatch: DispatchReqHandler = (key, newSessionId, reason, sessionId): void => {
+      const sid = sessionId ?? sessionIdRef.current
+      /*
+       * `reason` 有值 = 第三态「失败」：**必须回执给模型**（`timedWait` 无超时，不回就永久挂住），
+       * 且带 reason 才不会被它读成「用户不要了」。只回 `(key, null)` 的两种情形是建成 / 用户拒绝。
+       */
+      void respondDispatchBridge(reason ? { key, newSessionId, reason } : { key, newSessionId })
+      dropPendingCard(sid, key)
+      patchCardBlocks(sid, (blocks) =>
+        blocks.map((b) =>
+          b.kind === 'dispatch' && b.key === key
+            ? {
+                ...b,
+                decided: newSessionId ? 'accepted' : reason ? 'failed' : 'declined',
+                ...(reason ? { failReason: reason } : {})
+              }
+            : b
+        )
+      )
+    }
+
     const resolveProposal = (toolId: string, status: 'accepted' | 'rejected'): void => {
       const sid = sessionIdRef.current
       // 就地把名片收敛为终态（名片属当前所视会话；惰性名片重开后不在末条助手消息里，故遍历全部）。
@@ -2435,6 +2827,30 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       )
       // 持久化终态边车：重开不退回 pending，接受态不会被再次接受成重复角色。
       void window.deva.chat.resolveProposal(sid, toolId, status)
+    }
+
+    /**
+     * 成员回传卡拍板（W4）：merge / hold。
+     *
+     * 不在本地改状态——主进程记下决定后发 `member_report`，上面那个监听会重载整个会话，
+     * 回传卡随之显示回执（判断与拍板都在 `DisplayMessage.report` 里合成，见 chat-display.ts）。
+     * 本地也改一遍就成了两份真相，压缩 / 重开之后会分叉。
+     */
+    const resolveReport = (reportId: string, kind: 'merge' | 'hold'): void => {
+      const sid = sessionIdRef.current
+      void window.deva.chat.resolveReport(sid, reportId, kind).then((res) => {
+        // 已拍过板 / 没这条交差 / 正在压缩：都不该发生，提示一句免得点了没反应。
+        if (!res.ok)
+          toast.show({
+            variant: 'warning',
+            message:
+              res.error === 'decided'
+                ? t('cf.hf.decidedAlready')
+                : res.error === 'compacting'
+                  ? t('cf.hf.decideCompacting')
+                  : t('cf.hf.decideFailed')
+          })
+      })
     }
 
     const resolveAutotask = async (
@@ -2458,6 +2874,65 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
                 }
               : b
           )
+        )
+      }
+      return res
+    }
+
+    /**
+     * 处置一张会话需求卡：`chat:resolve-req`。
+     *
+     * **只把成功的终态并进块序列**，失败一律原样返回给卡片——卡片据此显示具体原因并保持可点
+     * （`stale` / `locked` / `write-failed` 都是临时性或「请重新看」，收成终态等于骗人）。
+     *
+     * 收终态时用**回执里的 `status`**，不在渲染层映射字面量：主进程已经按卡种把
+     * `accepted` / `rejected` / `done` / `held` 定好了，两端各写一份映射迟早对不上。
+     */
+    const resolveReq = async (
+      toolUseId: string,
+      decision: ReqDecision | 'closeout',
+      payload?: { groups?: Record<string, string[]> }
+    ): Promise<ResolveReqResult> => {
+      const sid = sessionIdRef.current
+      if (!sid) return { ok: false, error: 'no-session' }
+      const res = await (
+        window.deva.chat.resolveReq as (
+          sid: string,
+          toolUseId: string,
+          decision: ReqDecision | 'closeout',
+          payload?: { groups?: Record<string, string[]> }
+        ) => Promise<ResolveReqResult>
+      )(sid, toolUseId, decision, payload)
+      if (res.ok && res.status) {
+        /*
+         * 就地收敛：需求卡可能落在**任意一条**助手消息里（回合结束后仍可点），
+         * 与 `resolveAutotask` 同样遍历全部消息，不只末条。
+         */
+        patchCardBlocks(sid, (blocks) =>
+          blocks.map((b) => {
+            /* 先按 kind 收窄再碰 `b.id`：`ChatBlock` 含无 id 的 `text` 成员。 */
+            if (
+              b.kind !== 'reqcard' &&
+              b.kind !== 'reqdraft' &&
+              b.kind !== 'reqdecision' &&
+              b.kind !== 'reqadvance' &&
+              b.kind !== 'reqcloseout'
+            )
+              return b
+            if (b.id !== toolUseId) return b
+            /*
+             * `status` 逐卡收窄：B/C/D 只认 accepted/rejected，F 只认 done/held，G(结项) 只认 done/held。
+             * 主进程按卡种给的就是对应那两档，这里再挡一次是为了让 TS 满意，
+             * 顺手也防「边车串了别的卡的终态」。
+             */
+            const st = res.status
+            if (b.kind === 'reqadvance' || b.kind === 'reqcloseout') {
+              if (st !== 'done' && st !== 'held') return b
+              return { ...b, status: st }
+            }
+            if (st !== 'accepted' && st !== 'rejected') return b
+            return { ...b, status: st }
+          })
         )
       }
       return res
@@ -2492,6 +2967,8 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       send,
       stop,
       newSession,
+      dispatchSession,
+      respondDispatch,
       selectSession,
       deleteSession,
       renameSession,
@@ -2513,7 +2990,9 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       respondPlan,
       respondMount,
       resolveProposal,
+      resolveReport,
       resolveAutotask,
+      resolveReq,
       todos: todoStates.get(currentSessionId) ?? EMPTY_TODOS,
       cancelTodoList,
       stopSubagent,

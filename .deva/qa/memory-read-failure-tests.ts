@@ -41,7 +41,7 @@ export async function memoryReadFailure(eq: Eq): Promise<void> {
   fs.writeFileSync(path.join(home, 'memory.json'), '{"version":1,"entries":[{"id":"m_1","content":"x"')
 
   if (step === 'condense') {
-    const { condenseMemories } = await import('../../apps/desktop/src/main/services/memory-consolidate')
+    const { condenseMemories } = await import('../../apps/desktop/src/main/services/memory-condense')
     const { GLOBAL_SCOPE } = await import('../../apps/desktop/src/main/services/memory')
     const r = await condenseMemories(
       GLOBAL_SCOPE,
@@ -72,31 +72,69 @@ export async function memoryReadFailure(eq: Eq): Promise<void> {
 
   if (step === 'deleteTool') {
     const { executeTool } = await import('../../apps/desktop/src/main/services/tools')
+    /*
+     * `memoryAccess` 必须给：工具入口第一步就是 `const access = ctx.memoryAccess; if (!access) return NO_ACCESS`
+     * （`memory-tools.ts:189`），不带它会被拦成「当前对话不能使用记忆。」/摘要「不可用」，
+     * 根本走不到本用例要测的「读失败」分支。真机上这一字段由 `chat-turns.ts` 每轮写入。
+     */
     const r = (await executeTool(
       'memory_delete',
       { id: 'm_1' },
-      { memoryScopeRoot: undefined, workspaceRoot: home, globalMemoryReadonly: false } as never
+      {
+        memoryScopeRoot: undefined,
+        workspaceRoot: home,
+        globalMemoryReadonly: false,
+        memoryAccess: { global: 'rw', role: { personaId: 'test', name: 'test', mode: 'rw' }, project: 'rw' }
+      } as never
     )) as { content: string; summary: string; isError?: boolean }
     eq('deleteTool: 明确是读失败而不是「不存在」', /读不出/.test(r.content), true)
     eq('deleteTool: 摘要标明失败', r.summary, '读取失败')
-    eq('deleteTool: isError', r.isError, true)
-    // 文件一个字节都不该动
+    /*
+     * `isError` 单独一条是恒真的：`NO_ACCESS` 也是 `isError: true`（`memory-tools.ts:92`），
+     * access 门把请求拦下时这条照样绿。必须和「读失败」的专属摘要绑在一起——
+     * 摘掉 `memoryAccess` 退回 `NO_ACCESS` 时，它会跟着一起红。
+     */
     eq(
-      'deleteTool: 文件保持原样',
-      fs.readFileSync(path.join(home, 'memory.json'), 'utf8').startsWith('{"version":1,"entries":[{"id":"m_1"'),
+      'deleteTool: isError 且摘要是读失败专属（不是 NO_ACCESS 的「不可用」）',
+      r.isError === true && r.summary === '读取失败',
+      true
+    )
+    /*
+     * 「文件一个字节都不该动」同理恒真：access 门压根不会去动文件，只断言「文件没变」区分不出
+     * 「读失败后正确地没写」和「根本没执行到那一层」。把「此刻确实在读失败路径」与「文件未变」
+     * 绑成一条，才有区分力。
+     */
+    eq(
+      'deleteTool: 读失败路径下文件保持原样',
+      r.summary === '读取失败' &&
+        fs.readFileSync(path.join(home, 'memory.json'), 'utf8').startsWith('{"version":1,"entries":[{"id":"m_1"'),
       true
     )
   }
 
   if (step === 'readTool') {
     const { executeTool } = await import('../../apps/desktop/src/main/services/tools')
+    // `memoryAccess` 同上：缺了会被 `memory-tools.ts:133` 的 access 门拦成「不可用」。
     const r = (await executeTool(
       'memory_read',
       {},
-      { memoryScopeRoot: undefined, workspaceRoot: home } as never
-    )) as { content: string; isError?: boolean }
+      {
+        memoryScopeRoot: undefined,
+        workspaceRoot: home,
+        memoryAccess: { global: 'rw', role: { personaId: 'test', name: 'test', mode: 'rw' }, project: 'rw' }
+      } as never
+    )) as { content: string; summary: string; isError?: boolean }
     eq('readTool: 读失败要如实说，不能显示「尚无记忆」', /读不出/.test(r.content), true)
-    eq('readTool: 不出现「当前尚无全局记忆」', r.content.includes('当前尚无全局记忆'), false)
+    /*
+     * 「不出现『当前尚无全局记忆』」单独一条也是恒真的：`NO_ACCESS` 的文案是
+     * 「当前对话不能使用记忆。」，本来就不含这句话，access 门拦下时它必然绿。
+     * 绑定读失败专属摘要（`NO_ACCESS` 是「不可用」，读失败是「读取失败」）才有区分力。
+     */
+    eq(
+      'readTool: 读失败路径下才谈得上「不出现尚无记忆」',
+      r.summary === '读取失败' && r.content.includes('当前尚无全局记忆') === false,
+      true
+    )
   }
 
   if (step === 'consolidate') {

@@ -13,6 +13,8 @@
 | [判据被注释骗过](implemented/2026-11-23-qa-comment-trap.md) | 正则断言先剥注释再匹配；元判据三态查假绿；`\|\|` 兜底本身是假绿来源 | `.deva/qa/lib/strip-comments.cjs`、`.deva/qa/check-qa-no-comment-trap.cjs`（15 脚本 45 PASS） |
 | [查重只拦新增](implemented/2026-11-23-duplication-gate.md) | jscpd baseline 拦新克隆；**`exitCode:1` 会让 `--fail-on-new-clones` 失效** | `.jscpd.json`（无 exitCode）、`.jscpd-baseline.json`（41 指纹）、`check-duplication.cjs`、`pnpm check:dup` |
 | [项目说明沿目录链注入](implemented/2026-11-23-project-doc-chain.md) | 向下扫 6 层、64KiB 预算、超限整份丢弃最宽的；单份注入逐字节不变 | `project-doc.ts` 的 `loadProjectDocChain` / `budgetProjectDocChain`、`check-project-doc-chain.cjs`（30 PASS） |
+| [结项产物流回成项目记忆](implemented/2026-12-05-closeout-knowledge-reflow.md) | 结项四组原本 AI 读不到（`tools.ts` 里 `closeout` 命中 0 次）。P0 把 `improve1`/`improve2` 回流成项目记忆（**B 优先：交回原会话；会话不存在才回退主进程**，忙时靠 `historyLocked()` 留队列不降级）；P1 让 `stable` 两组经 `board_get`/`board_search` 按需可查，**`board_list` 过滤不动** | `board-closeout-memory.ts` 的 `reflowCloseoutToMemory`、`board-ipc.ts:298`、`tools.ts:2164`/`:2289`、`closeoutItems` 搬到 `shared/board-protocol.ts:303`、`check-closeout-reflow.cjs`（30 PASS） |
+| [结项改走会话内嵌卡 reqcloseout](implemented/2026-12-05-closeout-inline-card.md) | **完全取代**旧的「全屏结项屏 + 主进程自拼 `streamChat`」。结项按钮跳该卡会话（有则复用、无则新建）→ AI 在 `runTurn` 里 `board_get` 读卡 → 调 `board_propose_closeout`（不写盘）出 `reqcloseout` 内嵌卡 → 人确认 → `resolveCloseout` 写板 + 回流记忆。**零自拼请求**；换列 `wake:false` 存队列、结项 `wake:true` 实时 | `tools.ts` 的 `runBoardProposeCloseout`、`board-closeout-launch.ts`、`req-resolve.ts:411` 的 `resolveCloseout`、`chat-display.ts:568`；删 `board-closeout-ai.ts`/`-parse.ts`/`BoardCloseout.tsx` |
 
 ## rejected —— 讨论过，决定不做（别再重提）
 
@@ -20,6 +22,7 @@
 |---|---|---|
 | [不做代码符号索引](rejected/2026-11-23-code-symbol-index.md) | 不上 tree-sitter / ast-grep / repomap；dsh 11 万行也不做 | 单文件 1500 行变普遍，或 `AGENTS.md` 能力表涨到 30 行以上 |
 | [不做动态补读目录说明](rejected/2026-11-23-project-doc-dynamic-read.md) | 不接 `touchedPaths` 到 `agent-loop.ts`；当前 +3.3k token 可接受 | 预算开始被触发（出现「因超预算未注入」） |
+| [不做靠界面横幅防看板损坏](rejected/2026-12-03-board-corrupt-ui-hint-as-defense.md) | 界面提示拦不住用户建卡，是伪防御；改由 `persist()` 拒绝覆盖 + 备份原文件 | 需要让用户知道「写盘被拒」时，由后端在失败点广播，而不是界面猜健康态 |
 
 ## proposed —— 还没（完全）落地
 
@@ -36,6 +39,7 @@
 | [worktree 验收清单 v4](archived/2026-11-18-worktree-parallel-acceptance-v4.md) | 完全取代：有效断言已并入规格 |
 | [worktree 口径 v3](archived/2026-11-18-worktree-parallel-scope-v3.md) | 完全取代：口径已并入规格 |
 | [会话二开复盘](archived/2026-11-23-session-retrospective.md) | 某段会话的历史复盘，不描述当前状态 |
+| [结项候选 · AI 生成方案](archived/2026-12-04-closeout-ai-candidates.md) | 完全取代：被 [结项改走会话内嵌卡](implemented/2026-12-05-closeout-inline-card.md) 取代（全屏页 + 主进程自拼请求已废） |
 
 ## 不属于 note 的文档
 

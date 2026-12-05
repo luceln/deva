@@ -1,0 +1,231 @@
+/**
+ * 会话内需求卡的**提议登记**（M1：只登记，不落板）。
+ *
+ * ## 这文件管什么
+ *
+ * AI 调某几个看板工具时，顺手把一条待确认提议记进 `StoredSession.reqproposals`（按 `toolUseId`）：
+ * 出哪张卡 + 重建该卡要用的快照 + 用户的终态。**它自己不写 `board.json`**，只有 `getCard` 读。
+ *
+ * ## 三条硬边界（越过就是 M2）
+ *
+ * 1. **不新增看板写入路径**。`board_create` 建草稿是**工具本身的既有行为**（方案 §10 的裁定：
+ *    那不算 M1 引入的副作用），本文件只额外记一条边车。别在这里调 `createCard` / `setColumn` /
+ *    `addDecision`——那三类写入全部留到 M2 的 `chat:resolve-req`。
+ * 2. **不进 `pendingAsk` / `pendingPlan`**。这几张卡是「可选确认」，不阻塞本轮继续跑；
+ *    真要阻塞，AI 该用 `ask_user` / `exit_plan` 表达。所以同会话可以并存多张。
+ * 3. **不做确认写入**。`confirmed` caller、`chat:resolve-req`、`confirmCreateAndClaim` 全在 M2。
+ *
+ * ## 为什么判据是「工具调用事实」而不是 AI 的措辞
+ *
+ * 出哪张卡完全由「哪个工具被调、参数是什么」决定（方案 §7-N8）：`board_create` → C、
+ * `board_propose_decision` → D、`board_move` 目标列是质量门 → F、回退 → E。不解析任何自然语言，
+ * 所以不会出现「AI 说要建但没说走哪条路」这种漂移。
+ */
+import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, type BoardColumn } from '../../shared/board-protocol'
+import type { ReqProposalEntry, ReqProposalSeed } from '../../shared/chat-protocol'
+import type { StoredSession } from './chat-store'
+import { getCard } from './board'
+
+/**
+ * 质量门：**目标列是这三处才要人确认**（方案 §7-N5 的口径）。
+ * `cancel` 不在 `BOARD_COLUMN_ORDER` 链上，永远不算「推进」。
+ */
+const QUALITY_GATES: readonly BoardColumn[] = ['clarified', 'planned', 'building'] as const
+
+/**
+ * 记一条待确认提议（`pending`）。同 id 重复（工具重试）按最后一次覆盖，不追加。
+ *
+ * ## 回填：一次「重新分析」只留一个条目
+ *
+ * 用户点结项卡的「重新分析」后，边车条目会被打回 `pending` + 空四组 + `refresh` 指针（见 `req-resolve.ts`
+ * 的 `reanalyzeCloseout`）。随后 AI 重跑、再调一次 `board_propose_closeout`——**那次调用有它自己的
+ * `toolUseId`**。若照旧按自己的 id 落一条新条目，边车里就会有两条 `reqcloseout`：处置时写到另一张卡上，
+ * 而原来那张永远停在「分析中」。
+ *
+ * 所以：有 `refresh` 指针时，把新种子**回填到指针指向的那条**（`seed` 换新、`status` 回 `pending`、
+ * 清 `error`、删掉指针）。边车始终只有一个条目，`chat-display` 重建出来也只有一块。
+ *
+ * **只回填仍处「分析中」的目标**（`pending` 且无 `error`）：若用户在等结果时已经点了「确认入库」/「取消」，
+ * 那条已是终态，覆盖它会让卡片凭空复活成待确认。此时新种子照常按自己的 id 落一条，不影响已完成的结项。
+ */
+export function registerReqProposal(s: StoredSession, toolUseId: string, seed: ReqProposalSeed): void {
+  const props = (s.reqproposals ??= {}) as Record<string, ReqProposalEntry>
+  /*
+   * 只回填**同一种卡**、且带 `refresh` 指针的目标。
+   *
+   * 必须连 `seed.kind` 一起比：重算期间同会话里若又提议了别的卡（C 草稿 / D 决策 / F 推进），
+   * 那条带 `refresh` 的**结项**条目会错误地把它吸进来——种子被换、指针被吃，结项卡永久停在
+   * 「分析中」，且卡种错乱。`refresh` 只由「重新分析结项」写，本就只该指向 `reqcloseout`。
+   */
+  const ownerId = Object.keys(props).find(
+    (id) => props[id]?.refresh && props[id]?.seed.kind === seed.kind
+  )
+  if (ownerId) {
+    const owner = props[ownerId]
+    /* 「分析中」= 我们自己打回的那个形态；别把已处置的终态打回去。 */
+    if (owner && owner.status === 'pending' && !owner.error) {
+      props[ownerId] = { status: 'pending', seed }
+      return
+    }
+  }
+  props[toolUseId] = { status: 'pending', seed }
+}
+
+/** `board_create` 成功后 → C 卡（草稿转正）。卡号 / 标题 / 当前列取**当时**那一份。 */
+export function seedForDraft(cardId: string, sessionTitle: string): ReqProposalSeed | null {
+  const c = getCard(cardId)
+  if (!c) return null
+  return {
+    kind: 'reqdraft',
+    cardId: c.id,
+    seq: c.seq,
+    title: c.title,
+    columnLabel: BOARD_COLUMN_LABEL[c.column] ?? c.column,
+    sessionTitle
+  }
+}
+
+/** `board_propose_decision` → D 卡（决策候选）。结论与 stage 从工具入参取，这里只补卡号 / 标题。 */
+/** `board_propose_decision` → D 卡（决策候选）。卡号 / 标题从卡取；结论与 stage 由调用方传入（M2：进种子）。 */
+export function seedForDecision(
+  cardId: string,
+  decision: { conclusion: string; stage: 'semantic' | 'scope' | 'detail' }
+): ReqProposalSeed | null {
+  const c = getCard(cardId)
+  if (!c) return null
+  return {
+    kind: 'reqdecision',
+    cardId: c.id,
+    seq: c.seq,
+    title: c.title,
+    cardTitle: c.title,
+    /* 结论 / stage 进种子：流式与重开共用这一份，见 `ReqProposalSeed` 的 `reqdecision` 说明。 */
+    conclusion: decision.conclusion,
+    stage: decision.stage
+  }
+}
+
+/**
+ * `board_propose_closeout` → G 卡（结项提议）。卡号 / 标题 / 当前列从卡取；四组候选由调用方传入。
+ *
+ * `column` 定格成提议时刻的列（恒为 `building`，因为结项只允许在实现中）。这是**重开对话重建卡片**
+ * 的唯一来源；确认写入时若卡已被拖离 building，就按 stale 拒（见 `req-resolve.ts` 的 `resolveCloseout`）。
+ */
+export function seedForCloseout(
+  cardId: string,
+  groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+): ReqProposalSeed | null {
+  const c = getCard(cardId)
+  if (!c) return null
+  return {
+    kind: 'reqcloseout',
+    cardId: c.id,
+    seq: c.seq,
+    title: c.title,
+    column: 'building',
+    groups
+  }
+}
+
+/**
+ * `board_propose_create` → B 卡（建卡确认）。**M2 新增**。
+ *
+ * 与另外三种不同：板上**没有这张卡**，所以卡号 / 标题推不出来，种子只存「确认时才需要、
+ * 但那时可能已经变了」的那几项：
+ *
+ *  - `projectId`：入参 `project` 可能是名字、也可能省略（按挂载目录推导），真正落卡用的是
+ *    解析后的 id。**必须在这一刻定格**——用户确认时挂载目录可能已经变了，再解析一次就会
+ *    落到另一个项目，于是「用户看到的卡」与「落下的卡」不是同一件事；
+ *  - `sessionTitle`：写进 `claims.name` 的那行，同理要定格（会话可能在此期间改名）；
+ *  - `dup`：提议时判重的结果。确认时**不重新判重**：判重是「提议时刻的事实」，再算一次会让
+ *    同一张卡前后提示不一致，而且用户正是看过那句提示才点的按钮。
+ */
+export function seedForCreate(input: {
+  projectId: string
+  sessionTitle: string
+  dup?: { seq: number; title: string; draft: boolean; closed: boolean }
+}): ReqProposalSeed {
+  return {
+    kind: 'reqcard',
+    projectId: input.projectId,
+    sessionTitle: input.sessionTitle,
+    ...(input.dup ? { dup: input.dup } : {})
+  }
+}
+
+/**
+ * `board_move` 该出哪张卡（或不出）。
+ *
+ * - 目标列是**开启中的质量门**且在前方 → `reqadvance`（F 卡，要人确认）；
+ * - 目标列是**关闭中的质量门** → 不出卡（调用方直接 `setColumn` 落盘）；
+ * - 往回 → `reqmove`（E 卡，纯通知，**不进边车**）；
+ * - 同列、或列值不在链上 → 不出卡。
+ *
+ * 列序一律取 `BOARD_COLUMN_ORDER`（协议里唯一的列序来源）。在这里另写一份数组，
+ * 迟早会出现「回执说退回、卡片说推进」那种自相矛盾。
+ *
+ * `from` 必须是**调用前**的位置：`runBoardMove` 要在真正换列之前调这个函数，否则拿到新列、判不出方向。
+ *
+ * `gates` 是质量门开关（`BoardSettings.qualityGates`）。**为什么由调用方传入而不是这里读配置**：
+ * 这是纯函数、被工具层与判据共同调用；让它自己读盘会让「同一个输入两次调用结果可能不同」
+ * （配置被改、或判据用临时 DEVA_HOME），也让单测无法稳定。读配置是调用方的事。
+ */
+export function classifyMove(
+  from: BoardColumn,
+  to: BoardColumn,
+  reason: string,
+  gates: { clarified: boolean; planned: boolean; building: boolean }
+): ReqProposalSeed | { kind: 'reqmove' } | null {
+  if (from === to) return null
+  const fromIdx = BOARD_COLUMN_ORDER.indexOf(from)
+  const toIdx = BOARD_COLUMN_ORDER.indexOf(to)
+  if (fromIdx < 0 || toIdx < 0) return null
+  if (toIdx > fromIdx && QUALITY_GATES.includes(to)) {
+    /* 质量门**关着** → 用户不想在这一次推进上要确认，调用方直接落盘（不出卡）。
+     * 返回 null 而不是 reqadvance：让「关着的门」与「同列/非法列」走同一条「不出卡」出口，
+     * 调用方只需区分「有 reqadvance 种子 = 拦下来出卡」与「无 = 直接写」。 */
+    if (!gateEnabled(to, gates)) return null
+    return {
+      kind: 'reqadvance',
+      cardId: '',
+      // 走到这里 `to` 必是质量门之一，显式收窄（`includes` 不会让 TS 连带收窄参数类型）。
+      from: from as 'clarify' | 'clarified' | 'planned' | 'building',
+      to: to as 'clarified' | 'planned' | 'building',
+      basis: reason
+    }
+  }
+  if (toIdx < fromIdx) return { kind: 'reqmove' }
+  return null
+}
+
+/** 某列的质量门是否开启。只在 `QUALITY_GATES` 三列上调用。 */
+function gateEnabled(
+  col: BoardColumn,
+  gates: { clarified: boolean; planned: boolean; building: boolean }
+): boolean {
+  return col === 'clarified' || col === 'planned' || col === 'building' ? gates[col] : false
+}
+
+/** F 卡要展示的卡号与标题（`classifyMove` 只判方向、不查盘，这里补上）。 */
+export function fillAdvanceSeed(seed: ReqProposalSeed, cardId: string): ReqProposalSeed {
+  if (seed.kind !== 'reqadvance') return seed
+  const c = getCard(cardId)
+  return c ? { ...seed, cardId: c.id, seq: c.seq, title: c.title } : seed
+}
+
+/** 记录一条终态（M1 里只有「用户在本地点了按钮」时才用到；真正的写入在 M2）。 */
+export function setReqProposalStatus(
+  s: StoredSession,
+  toolUseId: string,
+  status: ReqProposalEntry['status']
+): void {
+  const e = s.reqproposals?.[toolUseId]
+  if (!e) return
+  ;(s.reqproposals as Record<string, ReqProposalEntry>)[toolUseId] = { ...e, status }
+}
+
+/** C 卡上「关联到本会话」那一行：取会话标题，空则回落 id。 */
+export function sessionTitleOf(s: StoredSession): string {
+  const t = (s.title ?? '').trim()
+  return t || s.id
+}

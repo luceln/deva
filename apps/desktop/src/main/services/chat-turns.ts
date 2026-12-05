@@ -82,6 +82,7 @@ import {
   type CompactModelConfig
 } from './compaction'
 import { clearStaleToolResults } from './tool-results'
+import { promptShape } from './context-breakdown'
 import { repairDanglingToolUses, turnToolIds } from './chat-history'
 import {
   degenerateMessage
@@ -119,6 +120,7 @@ import {
 } from './chat-prompts'
 import { pendingNotices, takeNotices, wakeForNotices } from './background-tasks'
 import { roleHome } from './role-home'
+import { buildOfferDispatchTool } from './dispatch-offer'
 import { buildMountTool } from './workspace-mount'
 import { pendingHandoffs, deliverResult, finishInform, taskAsks, reportTaskAsk } from './chat-task-handoff'
 import {
@@ -220,7 +222,7 @@ export function emitTurnStart(turnId: string, sessionId: string, history: Messag
   // 会重拉列表，故须在发出前落盘。
   if (getSession(sessionId)?.archived) setSessionArchived(sessionId, false)
   // 只转换末条，但图片 ref 要指向它在整份记录里的位置（末条下标）。
-  const [user] = toDisplayMessages(history.slice(-1), {}, [], {}, {}, {}, {}, [], undefined, {}, {}, history.length - 1)
+  const [user] = toDisplayMessages(history.slice(-1), { indexBase: history.length - 1 })
   if (user?.role === 'user') emit(turnId, sessionId, { type: 'turn_start', user })
 }
 
@@ -244,10 +246,6 @@ function emitInserts(sessionId: string): void {
  */
 export function insertMessage(req: ChatInsertRequest, fromRemote = false, dispatchId?: string): ChatInsertResult {
   const text = req.text.trim()
-/*
-   * 只有附件、没有正文也算有效插入（与普通发送一致：`attachments.length` 时正文可以是空串）。
-   * 以前这里 `if (!text) return empty` 会把「截图 + 一句话都没打」的插话直接拒掉。
-   */
   const attachments = cleanInsertAttachments(req.attachments)
   if (!text && !attachments.length) return { ok: false, reason: 'empty' }
   const turnId = busySessions.get(req.sessionId)
@@ -267,14 +265,7 @@ export function insertMessage(req: ChatInsertRequest, fromRemote = false, dispat
   return { ok: true }
 }
 
-/**
- * 取走某会话全部待送达的插入消息：原文合并成一段，附件按插入先后排、按路径去重（没有则 null）。
- *
- * 返回结构化而不是纯 string：附件必须真的进这一轮的模型输入，不能只显示一个 chip
- * （见 chat-inserts.ts 的 buildInsertDelivery）。多条插话的附件按插入顺序并在一起、同一个文件只留一份
- * （用户可能对同一条截图点两次「插入」，重复喂给模型只是多花钱）。
- * `TakenInserts` 定义在 shared/chat-protocol.ts（撤回 / 退回时的载荷也用它）。
- */
+/** 取走某会话全部待送达的插入消息：原文合并成一段，附件按插入先后排、按路径去重（没有则 null）。 */
 export function takeInserts(sessionId: string): TakenInserts | null {
   const queue = pendingInserts.get(sessionId)
   if (!queue?.length) return null
@@ -298,12 +289,7 @@ export function takeInserts(sessionId: string): TakenInserts | null {
 function flushInserts(sessionId: string, endReason: StopReason): boolean {
   const queue = pendingInserts.get(sessionId)
   if (!queue?.length) return false
-const { text, attachments } = takeInserts(sessionId) as TakenInserts
-  /*
-   * 退回输入框时**附件要跟着一起退**：用户插话带了一张截图，回合被停止后只把正文放回去、
-   * 附件没了，那张图就凭空消失了（他得重新截一次）。这里退回的是完整的 InsertAttachment[]
-   * （带 name / kind / size），渲染层据此还原输入框里的附件条，不需要再猜类型。
-   */
+  const { text, attachments } = takeInserts(sessionId) as TakenInserts
   const giveBack = (): void =>
     emit('', sessionId, { type: 'inserts_returned', text, ...(attachments.length ? { attachments } : {}) })
   if (endReason === 'aborted' || endReason === 'error' || shuttingDown) {
@@ -616,6 +602,14 @@ export async function runTurn(
     const rolePersonaId = resolvePersonaId(session.personaId)
     ctx.personaId = rolePersonaId
     const persona = getPersona(rolePersonaId)
+    /*
+     * 角色**显示名**，给需要人读的地方（看板评论署名）用。与 `personaId` 分开：
+     * id 是身份标识（`general`），不能拿名字替代；但把它当显示名用，
+     * 用户在看板上会看到「general」而不是「Deva」。
+     * `personaName()` 是全仓唯一的取名口径（未绑定时回落默认角色），这里复用它，
+     * 不另写 `getPersona(...)?.name ?? 'Deva'`——两份写法迟早漂。
+     */
+    ctx.personaName = personaName(session)
     // 没挂载工作区时的相对路径基准与 run_command 工作目录：本角色的默认工作区（见 role-home.ts）。
     ctx.homeDir = roleHome(rolePersonaId)
     // 各层记忆的读写方式（方案 design/memory-v2-plan.html）：主对话全可写；项目成员全局与角色记忆只读（用户本人的偏好与
@@ -685,6 +679,8 @@ export async function runTurn(
       buildSkillTool(),
       // 请用户挂载工作区（见 workspace-mount.ts）；定时任务的工具表按目录表剔除它。
       buildMountTool(),
+      // 提议派发（见 dispatch-offer.ts）：只是提议，用户点按钮才建会话。
+      buildOfferDispatchTool(),
       // 查看按需加载工具（browser、create_* 等，见 tool-search.ts）的完整用法；这几个工具在各类对话里至少剩 browser。
       buildToolSearchTool(),
       subagentTool,
@@ -720,62 +716,63 @@ export async function runTurn(
       ...projectDocPromptSection(loadProjectDocChain(effectiveRoot))
     ]
 
-    /*
-     * 会话是否挂在独立工作区（git worktree）里 —— 按 `focusRoot` 反查已登记记录（spec §1.6 的关联口径）。
-     * 查不到就是普通目录，行为完全不变；命中则把边界说明追加到三处【环境】段后面（A36）。
-     */
+    // 会话是否挂在独立工作区（git worktree）里 —— 按 focusRoot 反查已登记记录（spec §1.6 的关联口径）。
+    // 查不到就是普通目录，行为完全不变；命中则把边界说明追加到三处【环境】段后面（A36）。
     const wtBrief = await briefForFocusRoot(effectiveRoot)
+
+    // 记忆在 system 里只有固定的规则段，条目随消息下发（见 listing.ts），记忆增删改不动 system。
+    // 定时任务换用无人值守版（不提问、不等确认），记忆只读。
+    const system = isMember
+      ? memberSystemPrompt({
+          member: memberRef ?? {
+            sessionId,
+            name: session.title || '成员',
+            origin: 'created',
+            personaId: rolePersonaId,
+            root: null,
+            duty: '',
+            addedAt: 0
+          },
+          owner: personaName(parentSession),
+          dir: workDir,
+          folder: effectiveRoot ? rootLabel(effectiveRoot, mainRoot) : '未指定（需要时调用 mount_workspace 请用户选择，或使用绝对路径）',
+          personas,
+          // 全局与角色记忆只读；有文件夹时可读写该文件夹的项目记忆。
+          // 传 memoryScopeRoot（项目记忆根）：worktree 会话里它是主仓库根，与写入路径同一口径。
+          memory: memoryPromptSection(memoryAccess, memoryScopeRoot),
+          projectDoc,
+          // 会话挂在独立工作区里时，把边界交代给成员（A36）
+          worktree: wtBrief
+        })
+      : unattended
+      ? sealedSystemPrompt(
+          workDir,
+          personas,
+          memoryPromptSection(memoryAccess, memoryScopeRoot),
+          projectDoc,
+          handoffOwner
+            ? { owner: handoffOwner }
+            : taskAsk
+              ? { owner: askOwner ? personaName(askOwner) : 'Deva', asked: true }
+              : undefined,
+          wtBrief
+        )
+      : systemPrompt(
+          workDir,
+          personas,
+          memoryPromptSection(memoryAccess, memoryScopeRoot),
+          projectDoc,
+          wtBrief
+        )
+    // 上下文卡片的分项：本轮系统提示词与工具表的大小（纯观测，随本轮收尾落盘）。
+    session.promptShape = promptShape(system, tools)
 
     // 主轮 = depth 0：可问询（定时任务除外）、可派生子智能体、由本封装发终态 done（嵌套调用不发 done）。
     const { stopReason, errorMessage, text } = await runAgentLoop({
       turnId,
       sessionId,
       history,
-      // 记忆在 system 里只有固定的规则段，条目随消息下发（见 listing.ts），记忆增删改不动 system。
-      // 定时任务换用无人值守版（不提问、不等确认），记忆只读。
-      system: isMember
-        ? memberSystemPrompt({
-            member: memberRef ?? {
-              sessionId,
-              name: session.title || '成员',
-              origin: 'created',
-              personaId: rolePersonaId,
-              root: null,
-              duty: '',
-              addedAt: 0
-            },
-            owner: personaName(parentSession),
-            dir: workDir,
-            folder: effectiveRoot ? rootLabel(effectiveRoot, mainRoot) : '未指定（需要时调用 mount_workspace 请用户选择，或使用绝对路径）',
-            personas,
-// 全局与角色记忆只读；有文件夹时可读写该文件夹的项目记忆。
-            // 传 memoryScopeRoot（项目记忆根）：worktree 会话里它是主仓库根，与写入路径同一口径，
-            // 文案里也就不再是「worktree 路径下的记忆」那种误导。
-            memory: memoryPromptSection(memoryAccess, memoryScopeRoot),
-            projectDoc,
-            // 会话挂在独立工作区里时，把边界交代给成员（A36）
-            worktree: wtBrief
-          })
-        : unattended
-        ? sealedSystemPrompt(
-            workDir,
-            personas,
-memoryPromptSection(memoryAccess, memoryScopeRoot),
-            projectDoc,
-            handoffOwner
-              ? { owner: handoffOwner }
-              : taskAsk
-                ? { owner: askOwner ? personaName(askOwner) : 'Deva', asked: true }
-                : undefined,
-            wtBrief
-          )
-        : systemPrompt(
-            workDir,
-            personas,
-memoryPromptSection(memoryAccess, memoryScopeRoot),
-            projectDoc,
-            wtBrief
-          ),
+      system,
       tools,
       personaId: rolePersonaId,
       model: turnModel,

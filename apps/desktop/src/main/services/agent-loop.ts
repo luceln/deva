@@ -1,7 +1,7 @@
 /**
  * agent 循环：调模型、执行工具、回灌结果，直到模型收尾；中途的提问 / 计划审阅 / 挂载请求在这里等用户回应。
  */
-import type { AskQuestion, ChatModelConfig } from '../../shared/chat-protocol'
+import type { AskQuestion, ChatModelConfig, ChatStreamEvent, ReqProposalSeed } from '../../shared/chat-protocol'
 import { randomUUID } from 'node:crypto'
 import { streamChat } from '../providers'
 import {
@@ -52,6 +52,7 @@ import {
 import { sealedDecision } from './sealed'
 import { HANDOFF_TOOL, stubLongInforms } from './handoff'
 import { dispatchMcpTool } from './mcp'
+import { registerReqProposal } from './req-proposal'
 import {
   getSession
 } from './chat-store'
@@ -92,10 +93,12 @@ import {
   delay
 } from './loop-support'
 import {
+  type DispatchOutcome,
   type PlanVerdict,
   pendingAsk,
   pendingPlan,
   pendingMount,
+  pendingDispatch,
   timedWait,
   genId,
   emit,
@@ -107,6 +110,7 @@ import { skillDirNote } from './chat-prompts'
 import { type MemberToolResult } from './chat-members'
 import { baseDir } from './role-home'
 import { MOUNT_TOOL, runMountTool } from './workspace-mount'
+import { OFFER_DISPATCH_TOOL, runOfferDispatchTool } from './dispatch-offer'
 
 /** runAgentLoop 的入参：主轮与子智能体共用同一套编排逻辑，仅参数不同。 */
 interface AgentLoopArgs {
@@ -363,6 +367,33 @@ export function requestMount(
 }
 
 /**
+ * 请求用户确认「派发」：模型提议把当前讨论派出去另开一条对话，暂停循环等用户点按钮。
+ *
+ * 与 `requestMount` 同骨架（发事件 → 等用户处置 → 返回结果给模型），差别在返回值：
+ * 三态（见 `DispatchOutcome`）——派出去了（带新会话 id）/ 用户拒绝 / 回执不合格。
+ * 后两者模型都继续原对话，但措辞不同：拒绝不该被读成「技术上失败了」。
+ *
+ * **这里不建会话**：建会话由界面在用户点「建好并进去」后走 `chat:create-session`，
+ * 再由 `chat.ts` 的答复入口连同校验结果一起 resolve 回来。模型只提议。
+ */
+export function requestDispatch(
+  turnId: string,
+  sessionId: string,
+  summary: string,
+  hint: string
+): Promise<DispatchOutcome> {
+  const key = genId('dispatch')
+  // askedAt 记在发事件之前：用户确认后回传的会话必须晚于此刻，否则不可能是这次派的。
+  const askedAt = Date.now()
+  emit(turnId, sessionId, { type: 'dispatch_request', key, summary, hint })
+  notifyPending(turnId, sessionId, { kind: 'dispatch' })
+  return timedWait(
+    turnId,
+    new Promise((resolve) => pendingDispatch.set(key, { resolve, turnId, sessionId, askedAt }))
+  )
+}
+
+/**
  * Agent 编排核心：单步流式 → 收集工具调用 → 过权限闸门 → 执行 → 结果回灌 → 继续。
  * 主轮与子智能体共用此逻辑；**不发终态 `done`**，仅返回 `{text, stopReason}` 交调用方处置
  * （主轮由 runTurn 发 done；子轮把 text 作结论回灌父轮）。流式内的 text/tool/usage/error/
@@ -508,9 +539,9 @@ async function streamModelStep(run: LoopRun): Promise<ModelStep> {
       attachListing(history, (h) =>
         skillListingPart(modelMessages(h), enabledSkillSummaries(personaId, hasTool))
       )
-const memoryAccess = ctx.memoryAccess
-    // 传 memoryAccess（三层读写方式）+ memoryScopeRoot（项目记忆根，worktree 会话里是主仓库根）
+    const memoryAccess = ctx.memoryAccess
     if (listsMemory && memoryAccess)
+      // 传 memoryScopeRoot（项目记忆根，worktree 会话里是主仓库根，与写入路径同一口径），见 listing.ts:207
       attachListing(history, (h) => memoryListingPart(modelMessages(h), memoryAccess, ctx.memoryScopeRoot))
     // 项目成员名单：主对话的主轮，名单有增减或更新时附上（同技能清单）。有成员（含本对话的定时任务）时
     // 派任务 / 查状态才用得上：这两个按需加载的工具，用法还不在上下文里就随名单一并附上，免得调用时被拦。
@@ -929,7 +960,7 @@ async function commitStep(
 async function runStepTools(run: LoopRun, st: ModelStep): Promise<LoopResult | null> {
   const { turnId, sessionId, history, ctx, controller, depth, allowSubagents } = run.args
   const args = run.args
-  const { evMeta } = run
+  const { evMeta, isSub } = run
   const { toolCalls, pendingUsage, usageGated } = st
   run.truncatedStreak = toolCalls.some((tc) => tc.truncated !== undefined) ? run.truncatedStreak + 1 : 0
 
@@ -976,14 +1007,20 @@ async function runStepTools(run: LoopRun, st: ModelStep): Promise<LoopResult | n
   const deliver = (tc: { id: string; name: string }, r: LoopToolOutcome): void => {
     if (r.shown) {
       args.onToolSummary?.(tc.id, r.shown.summary)
-      emit(turnId, sessionId, {
-        type: 'tool_result',
-        id: tc.id,
-        name: r.shown.name ?? tc.name,
-        summary: r.shown.summary,
-        isError: r.shown.isError,
-        ...(evMeta ?? {})
-      })
+      emit(
+        turnId,
+        sessionId,
+        toolResultEvent({
+          id: tc.id,
+          name: r.shown.name ?? tc.name,
+          summary: r.shown.summary,
+          isError: r.shown.isError,
+          isSub,
+          /* 闸门前就地处理的结果不产卡（它们的卡的形态由 ask/plan/Task 等专用事件呈现）。 */
+          reqproposal: undefined,
+          evMeta
+        })
+      )
     }
     resultParts.push({
       type: 'tool_result',
@@ -1088,7 +1125,7 @@ async function runStepTools(run: LoopRun, st: ModelStep): Promise<LoopResult | n
   // 由回合收尾退回输入框。
   const inserted = abortedHere ? null : ((await args.takeInserts?.()) ?? null)
   if (inserted) {
-resultParts.push(...inserted.parts, { type: 'text', text: insertText(inserted.text, isEn()) })
+    resultParts.push(...inserted.parts, { type: 'text', text: insertText(inserted.text, isEn()) })
     // 图片贴片的 ref 指向这条回灌消息即将落进历史的位置（见 imageRef）。
     const attachments = insertAttachmentChips(resultParts, history.length)
     emit(turnId, sessionId, {
@@ -1245,6 +1282,25 @@ function buildLoopTools(
         aborted: () => args.controller.signal.aborted
       })
       return { content: r.content, isError: r.isError, shown: { summary: r.summary, isError: r.isError } }
+    },
+
+    // offer_dispatch：提议把当前讨论派出去（见 dispatch-offer.ts）。只发事件等用户点按钮，
+    // 本函数**不建会话**——建会话由界面在用户确认后走 chat:create-session，再由 chat.ts 把 id 解回来。
+    [OFFER_DISPATCH_TOOL]: async (tc) => {
+      if (depth > 0 || !interactive)
+        return {
+          content: interactive
+            ? '子智能体不能提议派发：请直接完成分配的任务。'
+            : '定时任务在自动执行中，没有用户在场确认派发；请直接完成本次任务。',
+          isError: true
+        }
+      const r = await runOfferDispatchTool({
+        args: tc.args,
+        sessionId,
+        request: (summary, hint) => requestDispatch(turnId, sessionId, summary, hint),
+        aborted: () => args.controller.signal.aborted
+      })
+      return { content: r.content, isError: r.isError, shown: { summary: r.summary, isError: r.isError } }
     }
   }
   for (const n of [...MAIN_MEMBER_TOOLS, ...MEMBER_SIDE_TOOLS, HANDOFF_TOOL]) loopTools[n] = memberCall
@@ -1254,6 +1310,41 @@ function buildLoopTools(
 /**
  * 一次真实工具调用：过权限闸门（密封判定），放行则执行并记文件检查点，结果追加进 resultParts。
  */
+/**
+ * `tool_result` 事件的载荷（纯函数，导出来给判据单测）。
+ *
+ * ## 为什么要单独一个函数
+ *
+ * 这段构造里有三条**容易写错且难从界面上发现**的规矩，混在 1500 行的循环里没有断言能覆盖：
+ *
+ *  1. **`reqproposal` 必须有**（流式铸卡要用），否则渲染层拿不到种子，B/C/D/F 卡只能等重开对话才出现；
+ *  2. **子轮不带 `reqproposal`**：子轮不写父会话边车（`registerReqProposal` 在上层 `!isSub` 判断里），
+ *     若也发出去，父会话会多出一张点不动的卡 —— 点了找不到对应的边车记录；
+ *  3. **不产卡时键必须不存在**，不能是 `reqproposal: undefined`。渲染层按 `'reqproposal' in ev` 判断，
+ *     `undefined` 会让「有值但空」和「没有」分不开。
+ *
+ * 抽成纯函数后这三条都能被 `check-tool-result-reqproposal.cjs` 直接断言，不必依赖真机跑一次模型。
+ */
+export function toolResultEvent(input: {
+  id: string
+  name: string
+  summary: string
+  isError: boolean
+  isSub: boolean
+  reqproposal: ReqProposalSeed | undefined
+  evMeta: { depth: number; agent?: string; parent?: string; bg?: true } | undefined
+}): ChatStreamEvent {
+  return {
+    type: 'tool_result',
+    id: input.id,
+    name: input.name,
+    summary: input.summary,
+    isError: input.isError,
+    ...(input.evMeta ?? {}),
+    ...(!input.isSub && input.reqproposal ? { reqproposal: input.reqproposal } : {})
+  }
+}
+
 async function runGatedTool(
   run: LoopRun,
   tc: StepToolCall,
@@ -1277,14 +1368,20 @@ async function runGatedTool(
   if (!allowed) {
     const label = '已拒绝（安全策略）'
     args.onToolSummary?.(tc.id, label)
-    emit(turnId, sessionId, {
-      type: 'tool_result',
-      id: tc.id,
-      name: tc.name,
-      summary: label,
-      isError: true,
-      ...(evMeta ?? {})
-    })
+    emit(
+      turnId,
+      sessionId,
+      toolResultEvent({
+        id: tc.id,
+        name: tc.name,
+        summary: label,
+        isError: true,
+        isSub,
+        /* 被安全策略拒绝的调用没有执行，不产卡。 */
+        reqproposal: undefined,
+        evMeta
+      })
+    )
     resultParts.push({
       type: 'tool_result',
       toolUseId: tc.id,
@@ -1342,14 +1439,30 @@ async function runGatedTool(
     const s = getSession(sessionId)
     if (s) s.delivered = { ...s.delivered, [tc.id]: res.delivered }
   }
-  emit(turnId, sessionId, {
-    type: 'tool_result',
-    id: tc.id,
-    name: tc.name,
-    summary: res.summary,
-    isError: Boolean(res.isError),
-    ...(evMeta ?? {})
-  })
+  /*
+   * 会话内需求卡（M1）：只登记，不落板。
+   *  · `res.reqproposal` → 记一条待确认提议，重开时由 chat-display 重建出 C/D/F 卡；
+   *  · `res.reqmoved` → E 卡是纯通知，**不落边车**（事已写进 board.json），只发一条流事件。
+   * 与 `delivered` 同一套：工具层不知自己的 toolUseId，由这里补上。子轮不写父会话边车。
+   */
+  if (!isSub) {
+    const s = getSession(sessionId)
+    if (s && res.reqproposal) registerReqProposal(s, tc.id, res.reqproposal)
+    if (res.reqmoved) emit(turnId, sessionId, { type: 'reqmove', id: tc.id, ...res.reqmoved })
+  }
+  emit(
+    turnId,
+    sessionId,
+    toolResultEvent({
+      id: tc.id,
+      name: tc.name,
+      summary: res.summary,
+      isError: Boolean(res.isError),
+      isSub,
+      reqproposal: res.reqproposal,
+      evMeta
+    })
+  )
   resultParts.push({
     type: 'tool_result',
     toolUseId: tc.id,
@@ -1377,7 +1490,7 @@ async function fillUnrun(
 ): Promise<void> {
   const { turnId, sessionId } = run.args
   const args = run.args
-  const { evMeta } = run
+  const { evMeta, isSub } = run
   const have = new Set<string>()
   for (const p of resultParts) if (p.type === 'tool_result') have.add(p.toolUseId)
   for (const tc of calls) {
@@ -1418,14 +1531,20 @@ async function fillUnrun(
                   : '未执行（输出陷入重复）'
                 : '未执行'
       args.onToolSummary?.(tc.id, label)
-      emit(turnId, sessionId, {
-        type: 'tool_result',
-        id: tc.id,
-        name: tc.name,
-        summary: label,
-        isError: true,
-        ...(evMeta ?? {})
-      })
+      emit(
+        turnId,
+        sessionId,
+        toolResultEvent({
+          id: tc.id,
+          name: tc.name,
+          summary: label,
+          isError: true,
+          isSub,
+          /* 未执行的调用（中止 / 步数上限 / 重复 / 退化）没有结果，不产卡。 */
+          reqproposal: undefined,
+          evMeta
+        })
+      )
     }
     resultParts.push({
       type: 'tool_result',

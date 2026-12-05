@@ -1,0 +1,152 @@
+/* ══════════════ 提交详情页（`BoardCommitDetail.tsx`） ══════════════
+   视觉必须与卡详情页是同一个产品：复用 `.bd__detailtop` / `.bd__detailscroll` /
+   `.bd__dcol` / `.bd__dhead` / `.bd__detailtitle` / `.bd__dsec` / `.bd__dsechd` 这一整套，
+   页面外框与正文列宽都跟卡详情页一模一样，改这个文件不需要动任何颜色值。
+
+   **diff 本身不在这里定义**：用的是产品已有的 `.diffview` 家族（`styles/app.css`），
+   它已经解决「增删行用哪个色、行号列多宽、hunk 头怎么标」——而且用的是降饱和的
+   `--diff-add-bg` / `--diff-del-bg`（不是 GitHub 那种纯绿纯红）。这里只管分栏与文件列表。 */
+
+/* 分栏容器：左 220px 文件列表 + 右撑满的 diff。
+   **左边固定宽而不是百分比**：文件名的可读长度基本稳定，按比例分会在窄窗口里把文件名切得没法看。 */
+.bd__diffwrap {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: var(--space-3);
+  min-width: 0;
+  align-items: start;
+}
+/* 窄窗单列那条规则**本来就在文件末尾**（`@media (max-width: 980px)`），
+   不要再在这里加一份——重复的断点会让改一处忘了另一处。 */
+
+/* 左侧文件列表：**没有边框、没有底色**，靠行本身的样子区分（与详情页其它区块一致）。 */
+.bd__difffiles {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  /* 文件多时自己在列内滚，不把整页拉长——右边 diff 才是要读的东西。 */
+  max-height: 62vh;
+  overflow-y: auto;
+}
+.bd__difffileshd {
+  font-size: 12px;
+  color: var(--fg-subtle);
+  padding-bottom: 2px;
+}
+.bd__difffilelist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+/* 一行一个文件：图标 + 短名 + 增删。**整行是按钮**（点一下右边换内容），
+   所以用 `.bd__readonly` 那套「hover 才出淡底」的观感，而不是常驻底色的卡片。 */
+.bd__difffile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.bd__difffile:hover {
+  background: color-mix(in oklab, var(--fg) 4%, transparent);
+  color: var(--fg);
+}
+/* 当前选中的文件：用主题色的淡色底（`--accent-tint`），与产品里「选中行」同一套。 */
+.bd__difffile.is-on {
+  background: var(--accent-tint);
+  color: var(--fg);
+}
+.bd__difffilename {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 文件行里的增删数比提交列表里的小一号：这里跟着文件名挤在一行。 */
+.bd__difffile .bd__commitstat {
+  flex: none;
+  font-size: 11px;
+}
+
+/* 右侧 diff：`.diffview` 自带等宽字体与行距，这里只给一个可滚动的框。
+   横向溢出要能滚（长行不能换行，否则行号对不上内容）。 */
+.bd__diffbody {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+/* 当前文件的完整路径：一行灰字，等宽（它是路径）。 */
+.bd__diffpath {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bd__diffcode {
+  /* **窄窗下让超长行折行，不留横向滚动条**（W5-4）。
+     宽窗保留 `auto`：300px 的代码行在 900px 容器里横向滚是正常做法，折行反而难读
+     （diff 的列对齐会被破坏）。窄窗（内容 < 620px）没有这个奢侈：一行代码会把
+     整个区块撑出横向滚动条，而那比折行更干扰阅读。 */
+  overflow-x: auto;
+  border-radius: var(--radius);
+  /* **不铺底色**。铺一层 inset 底色会让 14% 的增删块叠成明显的绿红条，
+     那是 GitHub 的观感；让 diff 跟正文一样平铺在页面上，增删色才是唯一的变化。 */
+}
+@media (max-width: 980px) {
+  /* 窄窗：代码行折行。`pre` 默认 `white-space: pre` 不折，这里显式换成 `pre-wrap`，
+     并允许在任意位置断（`overflow-wrap: anywhere`）——长路径 / 长字符串没有空格可断。
+     **必须落到 `.diffview__line` 上**：它才是 `white-space: pre` 的那一层
+     （`app.css:3925`），只改 `.diffview` / `pre` 不会让行内折（实测仍然 631 > 504）。 */
+  .bd__diffcode,
+  .bd__diffcode pre,
+  .bd__diffcode .diffview {
+    overflow-x: hidden;
+  }
+  .bd__diffcode .diffview__line {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    /* 折行后两行要能分清：flex 默认 `align-items: stretch`，折行的第二行会顶到行号底 */
+    align-items: flex-start;
+  }
+  /* 代码那一段（行号与符号之后）允许收缩并折行。 */
+  .bd__diffcode .diffview__text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* 提交页标题下的属性行：作者 / 时间 / 增删，一行灰字。 */
+.bd__commitheadmeta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+
+/* 窄窗口（< 720px 内容宽）：分栏叠成上下，文件列表限高更矮。 */
+@media (max-width: 980px) {
+  .bd__diffwrap {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bd__difffiles {
+    max-height: 40vh;
+  }
+}

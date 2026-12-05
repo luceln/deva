@@ -21,6 +21,7 @@ import { resolveDefaultEffort, resolveDefaultModel, resolveModelRefOrNull } from
 import { previewSchedule } from '../tasks'
 import type { TaskCreateInput } from '../tasks-types'
 import { paginate } from './paginate'
+import { checkWorkspaceFree } from '../worktree/occupancy'
 import { chatStyle, deliverReply, followTurn, hideTyping, resumeTyping, type ChatReplyPost } from './chat-reply'
 import { seededShape } from '../../../shared/avatar-shape'
 import { getChannelConfig, updateChannelConfig } from './store'
@@ -777,6 +778,19 @@ function applyResolution(ev: Extract<ChatStreamEvent, { type: 'interaction_resol
   } else if (v.kind === 'mount') {
     v.state = ev.path ? 'mounted' : 'skipped'
     v.root = ev.path ?? undefined
+  } else if (v.kind === 'dispatch') {
+    /*
+     * 三态各归各位（与 chat.ts 的 answerDispatch 一一对应）：
+     *   · 有 id            → dispatched（真的另开了对话）
+     *   · 无 id + reason 有值 → failed（界面建会话失败 / 回执不合格）**不能显示成「已跳过」**
+     *   · 无 id + 无 reason   → declined（用户点了「先不用」）
+     * 只用「有没有 id」当判据，会把失败和拒绝在手机上长得一模一样：用户看到「已跳过」
+     * 会以为是自己没点，而实际是磁盘写不动之类的问题。所以必须把 reason 拆出来单独成态。
+     * 下面那几行清理必须照常走完——早退会让这张卡永久停在 open。
+     */
+    if (ev.newSessionId) v.state = 'dispatched'
+    else if ((ev.reason ?? '').trim()) v.state = 'failed'
+    else v.state = 'declined'
   } else return
   renderPrompt(p)
   prompts.delete(ev.key)
@@ -833,7 +847,12 @@ function onBusEvent({ turnId, sessionId, event }: ChatEventPayload): void {
       event.name === 'create_task' ? autotaskView(sessionId, event.id, raw) : agentView(sessionId, event.id, raw)
     )
   }
-  if (event.type === 'ask_user' || event.type === 'plan_review' || event.type === 'mount_request') {
+  if (
+    event.type === 'ask_user' ||
+    event.type === 'plan_review' ||
+    event.type === 'mount_request' ||
+    event.type === 'dispatch_request'
+  ) {
     t.status = 'waiting'
     t.statusText = '等待你的决定'
     const title = sessionTitle(sessionId)
@@ -844,14 +863,24 @@ function onBusEvent({ turnId, sessionId, event }: ChatEventPayload): void {
         ? { kind: 'ask', key: event.key, sessionId, sessionTitle: title, questions: event.questions, state: 'open' }
         : event.type === 'plan_review'
           ? { kind: 'plan', key: event.key, sessionId, sessionTitle: title, plan: event.plan, state: 'open' }
-          : {
-              kind: 'mount',
-              key: event.key,
-              sessionId,
-              sessionTitle: title,
-              ...(event.question ? { question: event.question } : {}),
-              state: 'open',
-              ...(event.member ? { member: event.member } : {})
+          : event.type === 'dispatch_request'
+            ? {
+                kind: 'dispatch',
+                key: event.key,
+                sessionId,
+                sessionTitle: title,
+                summary: event.summary,
+                hint: event.hint,
+                state: 'open'
+              }
+            : {
+                kind: 'mount',
+                key: event.key,
+                sessionId,
+                sessionTitle: title,
+                ...(event.question ? { question: event.question } : {}),
+                state: 'open',
+                ...(event.member ? { member: event.member } : {})
             }
     )
     scheduleFlush(t, true)
@@ -1027,8 +1056,8 @@ async function runCommand(chat: ChatAddress, name: string, arg: string, trail: T
         await say({ tone: 'warning', text: NO_PERSONA })
         return true
       }
-      createSession(chat, persona?.id)
-      await say(newSessionNotice(persona?.name))
+      const newSid = createSession(chat, persona?.id)
+      await say(newSessionNotice(newSid, persona?.name))
       return true
     }
     case 'list': {
@@ -1122,7 +1151,26 @@ export function createSessionFor(channel: ChannelId, personaId?: string, sid = g
   const persona = personaId ? getPersona(personaId) : null
   // 与桌面「新建对话」同形：立即建档（左侧列表可见），模型快照角色偏好（空 = 跟随默认）。
   // 角色设了工作区就一开始挂载它（同桌面新建对话，见 role-home.ts personaWorkspace）。
-  ensureSession(sid, { personaId, focusRoot: personaWorkspace(personaId), model: persona?.model || undefined })
+  /*
+   * 占用检查（W2 / AC2）：角色工作区是**同一个固定路径**，按角色连开两个对话就会撞在它上面，
+   * 而 `ensureSession` 对新建会话跳过校验（成员建档要靠它跳过，见 chat-store 里 ensureSession 注释）。
+   *
+   * 被占时**不挂工作区但照建会话**：`/new` 的契约是「返回一个新会话 id」，抛错会让整条 IM 指令失败；
+   * 不挂 = 全机通用助手，用户仍能聊。占用信息记进 newSessionWarnings，由调用方（有 chat 上下文）
+   * 随新建通知一起告诉用户 —— 在那里 `notice()` 才拿得到 ChatAddress。
+   */
+  const wanted = personaWorkspace(personaId)
+  /*
+   * `wanted` 为空时不必查：`checkWorkspaceFree(null, …)` 本来就返回 `{ok:true}`，
+   * 直接用它的返回类型，别写字面量 `{ok:true}`（那样会丢掉 `{ok:false, message}` 分支，类型收窄失败）。
+   */
+  const free = checkWorkspaceFree(wanted, sid)
+  if (!free.ok) newSessionWarnings.set(sid, free.message)
+  ensureSession(sid, {
+    personaId,
+    focusRoot: free.ok ? wanted : null,
+    model: persona?.model || undefined
+  })
   saveSession(sid)
   // 桌面左侧列表只在回合开始时刷新，/new 建的空对话不发消息就一直看不到：单独通知一次。
   publishSessionsChanged()
@@ -1143,12 +1191,23 @@ function createSession(chat: ChatAddress, personaId?: string): string {
   return sid
 }
 
-function newSessionNotice(personaName?: string): NoticeView {
+/**
+ * 新建对话的回执。带上「工作区没挂上」的警告（若有）：那句话在 `createSessionFor` 里算好存进
+ * `newSessionWarnings`，因为只有这里才拿得到 ChatAddress 走 `notice()`。
+ */
+function newSessionNotice(sid: string, personaName?: string): NoticeView {
+  const warning = newSessionWarnings.get(sid)
+  newSessionWarnings.delete(sid)
   return {
-    tone: 'success',
-    text: `已新建对话${personaName ? `（角色：${personaName}）` : ''}，直接发消息开始吧。`
+    tone: warning ? 'warning' : 'success',
+    text:
+      `已新建对话${personaName ? `（角色：${personaName}）` : ''}，直接发消息开始吧。` +
+      (warning ? `\n但这个对话没有挂载工作区：${warning}` : '')
   }
 }
+
+/** 新建会话时因占用而没挂上工作区的说明（`createSessionFor` 写、`newSessionNotice` 取用后即删）。 */
+const newSessionWarnings = new Map<string, string>()
 
 async function useSession(chat: ChatAddress, sid: string): Promise<void> {
   bind(chat, sid)
@@ -1308,6 +1367,22 @@ async function handleAction(a: InboundAction): Promise<ActionResult> {
       return rt.answerMount({ key: v.key, path: null })
         ? { ok: true, message: '已跳过挂载' }
         : { ok: false, message: '这个请求已经结束了。' }
+    case 'dispatch': {
+      /*
+       * 手机上只能「先不用」：回 `newSessionId: null` 且不带 `reason`，
+       * 主进程侧就是「用户拒绝」这一态（见 verifyDispatchSession），模型会继续原对话。
+       *
+       * 为什么手机上不给「建好并进去」：建会话必须带桌面卡上逐条挑过的结论与提交时的
+       * revision，而 `ChatCreateSessionRequest` 里没有 `key`，手机上无从知道该带哪一张卡的
+       * 上下文。硬给一个空 seed 会造出「空白新对话」，模型以为结论带过去了、实际没有。
+       */
+      const p = prompts.get(v.key)
+      if (!p || p.view.kind !== 'dispatch' || p.view.state !== 'open')
+        return { ok: false, message: '这个提议已经结束了。' }
+      return rt.answerDispatch({ key: v.key, newSessionId: null })
+        ? { ok: true, message: '好的，让它继续在原对话里做' }
+        : { ok: false, message: '这个提议已经结束了。' }
+    }
     case 'use':
       if (!getSession(v.sid)) return { ok: false, message: '这个对话已经不存在了。' }
       if (!inScope(a.chat.channel, v.sid)) return { ok: false, message: '这个对话不在机器人的回复范围内。' }
@@ -1320,8 +1395,8 @@ async function handleAction(a: InboundAction): Promise<ActionResult> {
       if (!persona) return { ok: false, message: '这个角色已不可用，请重新发送 /new。' }
       // 从角色卡点选的：/new 指令与角色卡用完即删，只留新建成功的提示。
       if (a.messageId && trails.get(chatKey(a.chat))?.handles.includes(a.messageId)) clearTrail(a.chat)
-      createSession(a.chat, persona.id)
-      void notice(a.chat, newSessionNotice(persona.name))
+      const newSid2 = createSession(a.chat, persona.id)
+      void notice(a.chat, newSessionNotice(newSid2, persona.name))
       return { ok: true, message: '已新建对话' }
     }
     case 'stop':
