@@ -23,12 +23,24 @@
  * 用错那个：控件紧贴在标签右边，一行里标签与控件挤成一团，与产品其它设置分区手感不一致。
  */
 import { useI18n } from '../i18n/i18n'
+import { useToast } from '../components/ToastProvider'
 import { Toggle } from './shell-common'
 import { useBoardSettings } from './board-settings'
 
 export function BoardSettingsPanel(): React.JSX.Element {
   const { t } = useI18n()
-  const { settings, update } = useBoardSettings()
+  const toast = useToast()
+  /*
+   * 写盘失败要**当场说清**并回滚（回滚在 hook 里做完，这里只管提示）。
+   * 不提示的话，用户看到开关弹回去了会以为「点不动」，反而不知道磁盘写不进去。
+   */
+  const { settings, update } = useBoardSettings({
+    onWriteFailed: (message) =>
+      toast.show({
+        variant: 'error',
+        message: message ? `${t('cf.board.settingsWriteFailed')}：${message}` : t('cf.board.settingsWriteFailed')
+      })
+  })
 
   return (
     <>
