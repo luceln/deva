@@ -10,7 +10,7 @@
 
 ## 1. 重建证据
 
-- `apps/desktop/out/main/index.js` 时间 **19:44:11**（重建于改代码之后）
+- `apps/desktop/out/main/index.js`（构建产物，未入库）时间 **19:44:11**（重建于改代码之后）
 - `grep -c board_propose_closeout` → **5**
 - `grep -c launchCloseoutConversation` → **2**
 - 旧自拼实现已删净：`src/main/services/board-closeout-ai.ts` 不存在；`board-closeout-parse.ts` 亦删（git status 显示 `D`）

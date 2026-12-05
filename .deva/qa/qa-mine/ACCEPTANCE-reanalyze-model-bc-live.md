@@ -17,7 +17,7 @@
 
 ## 重建证据
 
-- `apps/desktop/out/main/index.js`：**21:16:04**（`pnpm build` 后）
+- `apps/desktop/out/main/index.js`（构建产物，未入库）：**21:16:04**（`pnpm build` 后）
 - `grep -c reanalyze out/main/index.js` = **4**
 - `grep -c launchCloseoutConversation out/main/index.js` = **2**
 - `grep -c firstAvailableModel out/main/index.js` = **2**
