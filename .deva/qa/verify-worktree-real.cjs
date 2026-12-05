@@ -205,8 +205,9 @@ async function main() {
       // prunable 的现场：目录没了
       fs.rmSync(wtPath, { recursive: true, force: true })
 
-      // prune 在界面上走的就是 remove({ path, deleteBranch: false })：
-      // 不带 deleteBranch 会走「删整个工作区」的默认语义，连分支一起删掉。
+      // prune 在界面上走的就是 remove({ path, deleteBranch: false })。
+      // W6 / AC11 之后 remove 的默认值已经是「保留分支」，这里仍显式传 false 是为了让意图显式：
+      // prune 只清那条失效的 git 登记，不该顺带走分支（将来默认值再变，这行也不会跟着出错）。
       const res = await mod.removeWorktree({ path: wtPath, deleteBranch: false })
       check('B5a', 'prune 调用返回 ok', res.ok === true, `ok=${res.ok} reason=${res.reason ?? '-'}`)
 

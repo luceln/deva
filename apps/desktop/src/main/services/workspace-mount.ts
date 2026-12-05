@@ -4,6 +4,7 @@ import type { ToolContext } from './tools'
 import { getSession } from './chat-store'
 import { setMemberFolder } from './chat-members'
 import { loadProjectDoc } from './project-doc'
+import { checkWorkspaceFree } from './worktree/occupancy'
 
 /**
  * mount_workspace：模型请用户挂载工作区（对比稿 design/workspace-home.html）。
@@ -80,6 +81,19 @@ export async function runMountTool(p: {
     declined.add(sessionId)
     return refused()
   }
+
+  /*
+   * 占用检查（W2 / AC2）：`mount_workspace` 是**模型能自己调的工具**，不是只有用户点界面才触发。
+   * 这里若不挡，模型把两个会话各 mount 到同一目录即可绕过 `chat:set-focus` / `chat:send` 上的检查，
+   * occupancy 一次都跑不到。两条分支（成员走 setMemberFolder、主会话直接赋值）都要挡。
+   */
+  const free = checkWorkspaceFree(picked, sessionId)
+  if (!free.ok)
+    return {
+      content: `没有挂载：${free.message}请换一个工作区目录，或让用户先在占用它的那个会话里卸载；本轮的相对路径与 run_command 仍以原工作目录为基准。`,
+      isError: true,
+      summary: `目录被「${free.occupant.title}」占用`
+    }
 
   ctx.workspaceRoot = picked
   const s = getSession(sessionId)

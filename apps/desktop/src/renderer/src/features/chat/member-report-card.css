@@ -1,0 +1,269 @@
+/*
+ * 成员回传卡（W4，features/chat/MemberReportCard.tsx）。视觉规格照原型
+ * .loop/artifacts/W4/page-handoff.html 的 .proto-hf 一族，类名去掉 proto- 前缀。
+ *
+ * 复用产品既有类（不重写）：.card / .card__head / .card__head-icon / .card__title / .card__badge /
+ * .badge--ok / .badge--pending（styles/app.css），.btn / .btn--primary / .btn--sm（styles/app.css）。
+ * 新造的是原型里那 7 条产品撑不住的东西：外层、摘要、步骤列、判断块、按钮行、跳转、改动清单。
+ *
+ * 状态色只用 token：能合 --success；撞上问题与先不合 --warning。不用 --danger——红色留给「坏了 / 合不了」，
+ * 而「先不合」只是一个决定，不是故障。
+ */
+
+/* 外层：宽度对齐产品里「定时任务交来的结果」那一类块的 560px（redesign.css .cf-handoff__box），
+   消息流里同类块的既有宽度，不另起一套。 */
+.cf-hf {
+  width: min(100%, 560px);
+  font-size: 13px;
+}
+
+/*
+ * owner 未就绪（personas 还没加载完）时不画头像与名字：那时卡片独占这一行，
+ * 必须把 .cf-msg 的两列 grid 收成一列，否则卡片会被拉到整行宽（默认两列是 32px 头像 + 正文）。
+ */
+.cf-msg--no-face {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* 卡体：.card__body 产品默认是等宽字体（给工具输出用的），回传卡是正文，改回正文字体。 */
+.cf-hf .card__body {
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--fg);
+  overflow-x: visible;
+  padding: var(--space-3);
+}
+
+/* ---- 一行摘要 ----
+ * 比正文大一号、加粗、深色：要拍板时第一眼必须落在这句上。 */
+.cf-hf__sum {
+  margin: 0 0 var(--space-3);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--fg);
+}
+
+/* ---- 按步骤列 ----
+ * 三行式（不是三列）：窄窗下三列会挤成竖排字。每行「标签 + 内容」，标签定宽对齐、内容可换行。
+ * 不用列表圆点：圆点会被当成并列项，这里是有先后顺序的三个阶段。
+ * 标签用 span（不是 dt/dd）：dt/dd 的合法父元素只有 dl，而 dl 装不下逐条的 is-hit / is-fix 修饰。 */
+.cf-hf__steps {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+.cf-hf__step {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: start;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.cf-hf__label {
+  color: var(--fg-muted);
+  font-size: 11px;
+  line-height: 1.75;
+}
+.cf-hf__text {
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cf-hf__text code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg);
+  background: var(--bg-inset);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+/* 遇到问题那一步：左侧一道橙色细线，扫读时一眼看出「这活有波折」——也正是它要拍板的原因。
+   用 border-inline-start 而不是背景块：背景块会把 12px 正文压暗。 */
+.cf-hf__step.is-hit > .cf-hf__text {
+  padding-inline-start: var(--space-2);
+  border-inline-start: 2px solid var(--warning);
+}
+/* 怎么解决：成功色细线，与上一行的橙色成对，形成「撞上 → 解决」的视觉因果。 */
+.cf-hf__step.is-fix > .cf-hf__text {
+  padding-inline-start: var(--space-2);
+  border-inline-start: 2px solid var(--success);
+}
+
+/* ---- 根会话判断 ----
+ * 结论一行（能不能合）+ 依据一行（读了什么、据此说什么）。AC8 的核心：
+ * 依据里必须出现实际改动内容，而不是「3 个文件」这种计数。 */
+.cf-hf__judge {
+  margin: 0 0 var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+}
+.cf-hf__verdict {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+/* 能合：成功色圆点；先不合：警示色圆点。 */
+.cf-hf__dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--success);
+}
+.cf-hf__dot.is-no {
+  background: var(--warning);
+}
+.cf-hf__why {
+  margin: var(--space-2) 0 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--fg-muted);
+}
+.cf-hf__why code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg);
+  background: var(--bg-inset);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+/* ---- 拍板按钮行 ----
+ * 左对齐两个按钮，跳转入口紧跟着。跳转**不推右**：卡宽由内容列决定，媒体查询按视口宽度触发、
+ * 判不出卡片实际多宽，推右在窄列里会把跳转挤成单独一行。
+ * 跳转用文字链而不是按钮：它是「去看看」不是「拍板」，混进按钮组会被当成决策项。 */
+.cf-hf__acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.cf-hf__jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: var(--space-1);
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 12px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cf-hf__jump:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* ---- 改动清单（屏 C 挂在判断块下展开）----
+ * 每条改动一行：文件路径（等宽）+ 一句话「改了什么、为什么」。行前一道竖线表示被读过。
+ * 不糊整份 diff：撑爆上下文，也让人看不出重点。 */
+.cf-hf__diffs {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+.cf-hf__diff {
+  display: grid;
+  gap: 2px;
+  padding-inline-start: var(--space-2);
+  border-inline-start: 2px solid var(--border);
+}
+.cf-hf__file {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg);
+}
+.cf-hf__note {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+/* 风险 / 改动没读全：橙字一行。与 .cf-setrow__note--warn 同义，但那类是设置行的注，这里是卡内一句。 */
+.cf-hf__risk {
+  margin: var(--space-2) 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--warning);
+}
+
+/* ---- 纯汇报形态：整体压弱 ----
+ * 与要拍板用同一套卡，靠三处收弱：卡头不铺底色、无判断块、无按钮。
+ * 正文**不降色**到 --fg-muted：那会让整块像被禁用了，而它只是「不用你管」，不是「不可用」。
+ * 暗色下不能只靠边框：.card 的背景与容器同为 rgb(42,42,46)、边框只差 5 阶，去掉卡头底色后整张卡看不见轮廓
+ * （原型里截图确认过）。所以左侧加一道 --border-strong 竖线作为「这是一块独立回传」的边界，明暗都成立。 */
+.cf-hf.is-quiet .card {
+  border-inline-start: 3px solid var(--border-strong);
+}
+.cf-hf.is-quiet .card__head {
+  background: transparent;
+  border-bottom: none;
+}
+.cf-hf.is-quiet .card__body {
+  padding: 0 var(--space-3) var(--space-3);
+}
+.cf-hf.is-quiet .cf-hf__steps {
+  margin-bottom: 0;
+}
+/* 纯汇报的正文降一档灰（原型如此）：整块是「不用你管」的消息，与要拍板那块拉开层次。
+   注意只降正文，不降卡头标题与状态徽标——它们仍要看得清。 */
+.cf-hf.is-quiet .cf-hf__text {
+  color: var(--fg-muted);
+}
+/* 卡头图标跟状态走：产品 .card__head-icon 固定 --accent，与徽标的语义色会打架。 */
+.cf-hf.is-quiet .card__head-icon {
+  color: var(--success);
+}
+.cf-hf.is-action .card__head-icon {
+  color: var(--warning);
+}
+
+/* ---- 展开/收起 ---- */
+.cf-hf__more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: var(--space-2);
+  padding: 0;
+  border: none;
+  background: none;
+  font-size: 11px;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.cf-hf__more:hover {
+  color: var(--accent);
+}
+.cf-hf__more svg {
+  transition: transform 0.15s;
+}
+.cf-hf__more[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+/* ---- 拍板后的回执 ----
+ * 卡内一行、常驻不淡出：拍板是不可撤销的结论，得留着让人回看（原型注释里确认过这条取舍）。 */
+.cf-hf__receipt {
+  margin: var(--space-2) 0 0;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+/* 窄窗：步骤标签列缩到 44px，给内容多留 8px。 */
+@media (max-width: 720px) {
+  .cf-hf__step {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+}

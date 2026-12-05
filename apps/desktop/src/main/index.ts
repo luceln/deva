@@ -1,4 +1,4 @@
-import { app, shell, BrowserWindow, ipcMain, nativeTheme, Tray, Menu } from 'electron'
+import { app, crashReporter, shell, BrowserWindow, ipcMain, nativeTheme, Tray, Menu } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { getConfig, getDevaHome, registerConfigIpc } from './services/config'
@@ -35,12 +35,14 @@ import { registerClipboardIpc } from './services/clipboard'
 import { registerDeliverablesIpc } from './services/deliverables'
 import { registerRoleHomeIpc } from './services/role-home'
 import { registerTasksIpc } from './services/tasks'
+import { registerBoardIpc } from './services/board'
 import { startScheduler } from './services/scheduler'
 import { registerRemoteIpc, stopAllChannels } from './services/remote'
 import { registerUpdaterIpc } from './services/updater'
 import { registerToastIdentity } from './services/portable'
 import { recordDevaHome } from './services/deva-home-registry'
 import { integrateAppImage } from './services/appimage'
+import { bindCrashLogPath, installCrashHandlers, logCrash } from './services/crash-log'
 import { APP_DISPLAY_NAME, DEVA_HOME_DIRNAME_DEV } from '../shared/brand'
 import {
   disposeAllPages,
@@ -120,6 +122,28 @@ function isolateDevData(): void {
 // 同样必须早于 app ready（见上面 isolateDevData 的说明）
 isolateDevData()
 
+/*
+ * 崩溃取证（全局兜底）：**尽早装**，闪退可能发生在下面任何一步初始化里。
+ *
+ * 正式版没有控制台，主进程遇到未捕获异常会静默死掉、什么都不留——用户看到的就是「闪退、查不到痕迹」。
+ * 这里装的是同步落盘的纯文本记录（`~/.deva-plus/logs/main-crash.log`，dev 在 `...-dev` 下），
+ * 与 `crashReporter` 的 minidump 互补：那个要符号表才能读，这个直接 cat 就能看。
+ * 必须在 ready 前装——ready 之前的崩溃同样要留痕（早到的记录先攒在内存，ready 后补写）。
+ */
+installCrashHandlers()
+/*
+ * `crashReporter.start` 同样要在 ready 前（官方要求：早于任何 `render-process-gone`）。
+ * `uploadToServer: false`——本应用没有上报服务，dump 一律留本地
+ * （`app.getPath('crashDumps')`，启动时打印一行），用户要发给我们时自己拷文件。
+ */
+crashReporter.start({
+  productName: APP_DISPLAY_NAME,
+  companyName: 'lucel',
+  submitURL: '',
+  uploadToServer: false,
+  compress: true
+})
+
 // 内置浏览器：收起的「Deva 浏览器」窗口挪在屏幕外继续运行（隐藏的窗口不渲染，Deva 没法截图、点击、输入）。
 // Chromium 默认会把完全看不见的窗口判为被遮挡而停止绘制，这里关掉这项检测（实测关掉后屏幕外窗口照常工作）。
 // 代价：Deva 窗口被别的程序挡住时也照常绘制，界面基本静止，影响很小。须早于 app ready。
@@ -193,11 +217,26 @@ function createWindow(): void {
   win.webContents.once('did-finish-load', () => revealOnce('did-finish-load'))
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {
     console.error(`[window] 页面加载失败 ${code} ${desc} ${url}`)
+    // 正式版没有控制台：加载失败同样要落文件，否则「打开是白屏」事后无法定位。
+    logCrash('did-fail-load', `${desc} (${code}) ${url}`)
     revealOnce('did-fail-load')
   })
   win.webContents.on('render-process-gone', (_e, details) => {
     console.error('[window] 渲染进程退出：', details.reason)
+    // 闪退最常见的形态就是渲染进程被 OOM 杀掉：reason=oom / crashed / killed，必须留痕。
+    logCrash('render-process-gone', details.reason, {
+      exitCode: details.exitCode,
+      reason: details.reason
+    })
     revealOnce('render-process-gone')
+  })
+  // 窗口无响应（卡死而非退出）：不落文件的话用户只会说「它卡住了」，没有任何时间点可查。
+  win.webContents.on('unresponsive', () => {
+    console.error('[window] 渲染进程无响应')
+    logCrash('unresponsive', '渲染进程无响应（界面卡死）')
+  })
+  win.webContents.on('responsive', () => {
+    logCrash('responsive', '渲染进程恢复响应')
   })
   setTimeout(() => revealOnce('timeout'), 5000)
   win.on('closed', () => {
@@ -335,6 +374,18 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(() => {
+  /*
+   * 崩溃取证：ready 之后 userData 才是最终值（`isolateDevData()` 在 ready 前改过它），
+   * 此刻才把日志路径定下来，并把 ready 前攒下的那几条补写进去。随后打印一行路径——
+   * 正式版查「闪退没痕迹」时，第一件事就是让用户把这个文件发过来。
+   */
+  const crashLog = bindCrashLogPath()
+  console.info(`[crash] 崩溃日志：${crashLog}`)
+  try {
+    console.info(`[crash] minidump 目录：${app.getPath('crashDumps')}`)
+  } catch {
+    // 某些平台（旧 Linux）没有 crashDumps 这个 key：取不到就跳过，不影响其余取证。
+  }
   electronApp.setAppUserModelId('dev.lucel.devaplus')
   // 便携版没有开始菜单快捷方式：注册通知显示名与图标，否则通知标题是原始 ID（须早于第一条通知）
   registerToastIdentity('dev.lucel.devaplus')
@@ -459,11 +510,16 @@ if (!app.requestSingleInstanceLock()) {
   // 交付卡（present_files）：文件信息与缩略图、用默认应用打开、在文件夹中显示（只作用于该对话里交付的文件）
   registerDeliverablesIpc()
 
-// 角色的默认工作区（没挂载工作区时的落点）：角色编辑页「工作区」一栏用
+  // 角色的默认工作区（没挂载工作区时的落点）：角色编辑页「工作区」一栏用
   registerRoleHomeIpc()
 
   // 定时任务 / 自动任务（全局 ~/.deva-plus/tasks.json；创建时批准、执行时零交互）。
+  // 二开语义：数据目录是 ~/.deva-plus（上游为 ~/.deva），本文件其它注释（:92/:105/:376）同此。
   registerTasksIpc(() => mainWindow)
+
+  // 看板（AI 的需求中台；全局 ~/.deva-plus/board.json + board-settings.json）。
+  // 与 tasks 分开两个命名空间：`tasks:` 已被定时任务占满，看板一律 `taskboard:`。
+  registerBoardIpc(() => mainWindow)
 
   // 检查更新（设置 → 关于；只在用户点按钮时检查，Windows exe 安装的可应用内下载并覆盖安装）
   registerUpdaterIpc(() => mainWindow)

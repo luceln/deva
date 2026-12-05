@@ -17,6 +17,7 @@ import type { Persona } from '../mock/extensions'
 import type {
   MemberMeta
 } from '../../../preload'
+import type { MemberCardHandlers } from './member-card-handlers'
 import { type PendingCard, type SessionLiveState } from '../store/chat'
 import { useI18n } from '../i18n/i18n'
 import { AUTO_SHAPE, isAvatarShape, serializeAvatarSpec } from '../components/humation'
@@ -263,11 +264,8 @@ export function MemberAsks({
   onPlan,
   onMountReq,
   onOpenMember
-}: {
+}: MemberCardHandlers & {
   waits: MemberWait[]
-  onAsk: (key: string, answers: string[], sessionId?: string) => void
-  onPlan: (key: string, decision: 'approve' | 'keep' | 'ignore', feedback?: string, sessionId?: string) => void
-  onMountReq: (key: string, path: string | null, sessionId?: string) => void
   onOpenMember: (memberSessionId: string) => void
 }): React.JSX.Element | null {
   const { t } = useI18n()

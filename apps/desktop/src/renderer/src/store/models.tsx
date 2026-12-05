@@ -85,6 +85,24 @@ export function hasUsableModel(providers: Provider[]): boolean {
   )
 }
 
+/**
+ * 取「第一个可用的对话模型」，形如 `providerId:modelId`；一个都没有时返回 `null`。
+ *
+ * 口径与 [`hasUsableModel`] 完全一致：只挑**已启用的对话服务商（purpose='llm'）× 其下已启用的模型**，
+ * 被停用的服务商 / 模型都不算。顺序沿用 `providers` 与 `models` 的既有顺序（稳定、可推理，不随机挑）。
+ *
+ * 用途：当「当前激活的模型因删除/停用服务商而失效」时，用它重选一个仍然可用的模型，避免新开会话
+ * 落到「选择模型」空态；实在没有可用模型才由调用方置 `null`（不造模型）。**它只计算、不写盘。**
+ */
+export function pickFirstUsableModel(providers: Provider[]): string | null {
+  for (const p of providers) {
+    if (!p.enabled || (p.purpose ?? 'llm') !== 'llm') continue
+    const mm = p.models.find((m) => m.enabled)
+    if (mm) return `${p.id}:${mm.id}`
+  }
+  return null
+}
+
 // config.json 允许手改，也有外部工具写入，载入时逐条整理：格式不对的只丢这一条。
 // 若任由某条抛错，载入会落到兜底，随后默认种子回写，用户全部服务商与模型都被清掉。
 function normalizeModel(raw: unknown): ModelDef | null {
@@ -305,9 +323,14 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
           if (!next.headers || Object.keys(next.headers).length === 0) delete next.headers
           return next
         })
-        // 禁用服务商时，若默认模型属于它则清空，避免对话页指向不可用模型
+        // 停用服务商时，若当前激活模型属于它则失效 → **重选**该服务商停用后仍可用的第一个模型
+        // （含其「停用态」生效后的结果），一个都没有才置空；不静默清成空态。
         if (patch.enabled === false) {
-          setActiveModelId((cur) => (cur && cur.split(':')[0] === id ? null : cur))
+          setActiveModelId((cur) => {
+            if (!cur || cur.split(':')[0] !== id) return cur
+            const next = providers.map((p) => (p.id === id ? { ...p, enabled: false } : p))
+            return pickFirstUsableModel(next)
+          })
         }
       },
       toggleModel: (pid, mid) =>
@@ -349,8 +372,15 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
         }),
       removeModel: (pid, mid) => {
         patchProvider(pid, (p) => ({ ...p, models: p.models.filter((mm) => mm.id !== mid) }))
-        // 删掉的正是默认模型 → 清空默认，避免悬空
-        setActiveModelId((cur) => (cur === `${pid}:${mid}` ? null : cur))
+        // 删掉的正是当前激活模型 → 不能直接清空（会让新会话落回「选择模型」空态）。
+        // 与删/停用服务商同口径：从「删掉该模型后」的 providers 里重选第一个可用模型，无可用才置空。
+        setActiveModelId((cur) => {
+          if (cur !== `${pid}:${mid}`) return cur
+          const next = providers.map((p) =>
+            p.id === pid ? { ...p, models: p.models.filter((mm) => mm.id !== mid) } : p
+          )
+          return pickFirstUsableModel(next)
+        })
       },
       removeProvider: (id) => {
         // 先记账：models 段是「整段替换 + 保留主进程不认识的 provider」，不显式声明，主进程会把它当成
@@ -372,7 +402,15 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
             return remaining[0]?.id ?? ''
           })
         }
-        setActiveModelId((cur) => (cur && cur.split(':')[0] === id ? null : cur))
+        // 删掉/恢复的正是当前激活模型所属服务商时，不能直接清空——先重选剩余可用的第一个模型，
+        // 一个都没有才置空（不造模型）。与停用分支同一口径（pickFirstUsableModel）。
+        setActiveModelId((cur) => {
+          if (!cur || cur.split(':')[0] !== id) return cur
+          const next = seed
+            ? providers.map((p) => (p.id === id ? freshSeed(seed) : p))
+            : providers.filter((p) => p.id !== id)
+          return pickFirstUsableModel(next)
+        })
         setKeyStatus((s) => {
           const next = { ...s }
           delete next[id]
@@ -393,23 +431,24 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
       addCustomProvider: (name, purpose = 'llm') => {
         const id = `custom-${Date.now()}`
         const isDecision = purpose === 'decision'
-        setProviders((list) => [
-          ...list,
-          {
-            id,
-            name: name || (isDecision ? '自定义决策模型' : '自定义服务商'),
-            kind: 'custom',
-            purpose,
-            accent: isDecision ? '#6d5efc' : '#8a8a94',
-            // 决策模型仅有 jev 一种协议（不生成文本，走独立决策运行时）；对话模型默认 OpenAI 兼容。
-            adapter: isDecision ? 'jev' : 'openai',
-            apiHost: 'https://',
-            enabled: false,
-            ...(isDecision ? { threshold: 0.6 } : {}),
-            models: []
-          }
-        ])
+        const created: Provider = {
+          id,
+          name: name || (isDecision ? '自定义决策模型' : '自定义服务商'),
+          kind: 'custom',
+          purpose,
+          accent: isDecision ? '#6d5efc' : '#8a8a94',
+          // 决策模型仅有 jev 一种协议（不生成文本，走独立决策运行时）；对话模型默认 OpenAI 兼容。
+          adapter: isDecision ? 'jev' : 'openai',
+          apiHost: 'https://',
+          enabled: false,
+          ...(isDecision ? { threshold: 0.6 } : {}),
+          models: []
+        }
+        setProviders((list) => [...list, created])
         setSelectedProviderId(id)
+        // 只在**当前没有激活模型**时才用新服务商补一个可用模型（用户已有选择时一律不抢）。
+        // 新服务商是空壳（enabled:false / models:[]），通常此时没有可用模型，那就不设空值。
+        setActiveModelId((cur) => cur ?? pickFirstUsableModel([created]))
         return id
       },
       hasKey: (providerId) => Boolean(keyStatus[providerId]),
