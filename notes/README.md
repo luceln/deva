@@ -13,6 +13,7 @@
 | [判据被注释骗过](implemented/2026-11-23-qa-comment-trap.md) | 正则断言先剥注释再匹配；元判据三态查假绿；`\|\|` 兜底本身是假绿来源 | `.deva/qa/lib/strip-comments.cjs`、`.deva/qa/check-qa-no-comment-trap.cjs`（15 脚本 45 PASS） |
 | [查重只拦新增](implemented/2026-11-23-duplication-gate.md) | jscpd baseline 拦新克隆；**`exitCode:1` 会让 `--fail-on-new-clones` 失效** | `.jscpd.json`（无 exitCode）、`.jscpd-baseline.json`（41 指纹）、`check-duplication.cjs`、`pnpm check:dup` |
 | [项目说明沿目录链注入](implemented/2026-11-23-project-doc-chain.md) | 向下扫 6 层、64KiB 预算、超限整份丢弃最宽的；单份注入逐字节不变 | `project-doc.ts` 的 `loadProjectDocChain` / `budgetProjectDocChain`、`check-project-doc-chain.cjs`（30 PASS） |
+| [结项产物流回成项目记忆](implemented/2026-12-05-closeout-knowledge-reflow.md) | 结项四组原本 AI 读不到（`tools.ts` 里 `closeout` 命中 0 次）。P0 把 `improve1`/`improve2` 回流成项目记忆（**B 优先：交回原会话；会话不存在才回退主进程**，忙时靠 `historyLocked()` 留队列不降级）；P1 让 `stable` 两组经 `board_get`/`board_search` 按需可查，**`board_list` 过滤不动** | `board-closeout-memory.ts` 的 `reflowCloseoutToMemory`、`board-ipc.ts:298`、`tools.ts:2164`/`:2289`、`closeoutItems` 搬到 `shared/board-protocol.ts:303`、`check-closeout-reflow.cjs`（30 PASS） |
 
 ## rejected —— 讨论过，决定不做（别再重提）
 
@@ -29,6 +30,7 @@
 | [模型切换验收清单](proposed/2026-11-18-model-swap-acceptance.md) | 反推出的「做对了长什么样」，A 42 条 + B 9 条 | 主功能已在，但 **B1（左侧列表标红）未做**（`detectAllBrokenRefs` 零调用）；断言未逐条跑过 |
 | [防静默失败机制](proposed/2026-11-18-mechanism-against-silent-failure.md) | 6 条机制防「不报错但没生效」 | 机制 1 已进 `LESSONS.md`；**机制 2 的 `scripts/check-silent-failure.mjs` 不存在** |
 | [分阶段规则对照](proposed/2026-11-18-rules-by-phase.md) | magpie 按任务阶段定规则的方式，对照本仓 8 个成员 | 是调研不是规则；引用前先确认是否已进 `AGENTS.md` |
+| [结项候选 · AI 生成方案](proposed/2026-12-04-closeout-ai-candidates.md) | 把 `BoardCloseout.tsx:74` 的 1.5s 假定时器换成真模型调用：两条只读通道 `taskboard:closeout-candidates` / `:closeout-cancel` + 主进程新模块走 `streamChat` 一次性调用，失败由渲染层降级到它已有的纯函数（主进程不产兜底、不复制实现） | **未落地**；8 项拍板里 **P2 已定（喂评论 + 加两条出处词条 `closeoutSrcComment` / `closeoutSrcCommentReply`，见 §10 M0）**，其余待定 |
 
 ## archived —— 冻结历史，不当依据
 
