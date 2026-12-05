@@ -413,8 +413,15 @@ function pushXY(
   }
 }
 
-/** 解析统一 diff 文本 → GitDiffLine[]（保留 hunk 头，按 +/-/空格推进行号游标）。 */
-function parseUnifiedDiff(text: string): GitDiffLine[] {
+/**
+ * 解析统一 diff 文本 → GitDiffLine[]（保留 hunk 头，按 +/-/空格推进行号游标）。
+ *
+ * **导出供看板提交详情复用**（`main/services/board-commits.ts`）：那里要把
+ * `git show <sha> -- <path>` 的输出画成 diff，形状与本模块完全一致（`BoardDiffLine`
+ * 就是照它定的）。复制一份解析器必然漂移——`@@` 头、`Binary files`、行号游标这三处
+ * 各有踩过的坑，两处各修一遍不现实。
+ */
+export function parseUnifiedDiff(text: string): GitDiffLine[] {
   const out: GitDiffLine[] = []
   let oldNo = 0
   let newNo = 0

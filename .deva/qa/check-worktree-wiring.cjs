@@ -64,6 +64,53 @@ function requireHits(name, hits, re) {
   return true
 }
 
+/**
+ * 从一行里取「约束住 `deleteBranch: true` 的那个条件」，并说明它是**正**条件还是**取反**条件。
+ *
+ * 三种形态都要分清（只取「`?` 之前那段」是不够的，实测会放过条件取反）：
+ *
+ *   `alsoBranch ? { deleteBranch: true } : {...}`     → { cond: 'alsoBranch', negated: false }
+ *   `alsoBranch ? {...} : { deleteBranch: true }`     → { cond: 'alsoBranch', negated: true  }
+ *   `...(!alsoBranch ? { deleteBranch: true } : {})`  → { cond: '!alsoBranch', negated: false }
+ *
+ * 判据只接受 `negated === false` 且条件本身无 `!` —— 也就是「用户说了要删」才删。
+ *
+ * 展开写法 `...(cond ? {...} : {})` 的开头要剥掉：直接取第一个 `?` 之前那段会得到 `...(alsoBranch`，
+ * 白名单对不上，把正确实现判成红的（实测踩过）。
+ *
+ * 找不到 `?` 返回 `null` —— 调用方据此判 FAIL，不放过。
+ */
+function condOfDeleteBranch(line, target) {
+  if (target < 0) return null
+  const q = line.indexOf('?')
+  if (q === -1 || q > target) return null // 三元必须完整包住这个值
+  /*
+   * 找三元自己的 `:` —— 必须按括号深度扫，**不能**用 `line.indexOf(':', q)`：
+   * `alsoBranch ? { path: view.path, deleteBranch: true } : {...}` 里第一个冒号属于
+   * `path: view.path`，在 `deleteBranch` 之后，直接比下标会把正确实现判成 negated（实测踩过）。
+   * 三元的 `:` 出现在「`?` 之后、括号深度回到 `?` 之前那个深度」的位置。
+   */
+  const colon = ternaryColonOf(line, q)
+  // `deleteBranch` 落在那个 `:` 之后 → 它在 else 分支，真正约束它的是「条件取反」
+  const negated = colon !== -1 && target > colon
+  let cond = line.slice(0, q).trim()
+  // 剥开头的展开/括号前缀：`...(cond` → `cond`
+  cond = cond.replace(/^\.\.\.\s*/, '').replace(/^\(+/, '').trim()
+  return { cond, negated }
+}
+
+/** 找 `?` 对应三元的 `:`：按括号深度扫，跳过嵌套括号里的冒号。找不到返回 -1。 */
+function ternaryColonOf(line, qAt) {
+  let depth = 0
+  for (let i = qAt + 1; i < line.length; i++) {
+    const c = line[i]
+    if (c === '{' || c === '(' || c === '[') depth++
+    else if (c === '}' || c === ')' || c === ']') depth--
+    else if (c === ':' && depth === 0) return i
+  }
+  return -1
+}
+
 // R1 / R2：两个按钮绑定的是真实处理函数，而不是 notWired
 for (const [name, re, fn] of [
   ['R1 重建按钮接的是 rebuild()', /onClick=\{\(\) => void rebuild\(\)\}/g, 'rebuild'],
@@ -91,8 +138,11 @@ for (const [name, re, fn] of [
 }
 
 // R4：prune 必须显式传 deleteBranch: false
-// 为什么不是「不许出现 deleteBranch」：remove 的默认语义是删整个工作区（`deleteBranch !== false`），
-// 漏传等于删分支。所以判据必须是「显式传了 false」，缺席本身就是失败。
+// W6 / AC11 之后默认值已翻转成「保留分支」（`remove.ts` 里 `req.deleteBranch === true`），
+// 所以这里的 `false` 与默认值相同——但判据**仍然要求它显式存在**，理由变了：
+//   · 这个入口的语义是「清一条失效的 git 登记」，不该顺带走分支；
+//   · 传参是意图声明：将来默认值若再变，这里不会跟着一起出错。
+// 判据照旧用「显式传了 false」，因为缺席意味着「依赖某个默认值」——那正是要防的。
 {
   /*
    * 原写法 `/const prune = async \(\): Promise<void> => \{[\s\S]*?\n  \}/` 靠「行首两个空格 +
@@ -105,8 +155,87 @@ for (const [name, re, fn] of [
   const pruneBrace = pruneAt === -1 ? -1 : pane.indexOf('{', pane.indexOf('=>', pruneAt))
   const m = pruneBrace === -1 ? null : sliceBraced(pane, pruneBrace)
   if (!m) fail('R4 prune 显式传 deleteBranch: false', '找不到 prune 函数体')
-  else if (/deleteBranch:\s*false/.test(m)) pass('R4 prune 显式传 deleteBranch: false', '分支保留')
-  else fail('R4 prune 显式传 deleteBranch: false', '未显式传 false —— remove 默认会连分支一起删')
+  else if (/deleteBranch:\s*false/.test(m)) pass('R4 prune 显式传 deleteBranch: false', '分支保留（意图显式）')
+  else fail('R4 prune 显式传 deleteBranch: false', '未显式传 false —— 依赖默认值，默认一改就会连分支一起删')
+}
+
+/*
+ * R4b：删除按钮**不得**在没问过用户的情况下传 `deleteBranch: true`。
+ *
+ * W6 / AC11 的核心是「要删分支必须显式选择」。审查 R1 证明过旧写法是**失效守卫**：
+ *   `hardcoded = /deleteBranch:\s*true/.test(body) && !/alsoBranch/.test(body)`
+ * 只要函数体里出现过 `alsoBranch` 这个**标识符**就恒 PASS。三次注入全部照旧 PASS：
+ *   ① `alsoBranch ? {path} : {path, deleteBranch:true}`（条件取反）
+ *   ② 两处条件同时取反
+ *   ③ 完全无条件写死，只留一个已不参与决策的 `alsoBranch` 声明
+ *
+ * 所以这里改成断言**结构**：每一个 `deleteBranch: true` 都必须落在
+ * 「含 `?` 的三元表达式」里，且那个三元的**判据表达式**必须就是用户作答的那个变量
+ * （`alsoBranch` 或 `askDeleteBranch(...)` 的直接调用），不能是它的取反、也不能是无关的标识符。
+ *
+ * 每次出现都要单独验，不是「整体出现过一次就算」——`remove()` 里有两处（首次调用 + force 重试），
+ * 少验一处就等于漏掉半条通路。
+ */
+{
+  const removeAt = pane.indexOf('const remove = async')
+  const removeBrace = removeAt === -1 ? -1 : pane.indexOf('{', pane.indexOf('=>', removeAt))
+  const body = removeBrace === -1 ? null : sliceBraced(pane, removeBrace)
+  if (!body) {
+    fail('R4b deleteBranch:true 受用户作答约束', '找不到 remove 函数体')
+  } else {
+    /*
+     * 把每个 `deleteBranch: true` 取出来，向前找一个「同一行的 `?` `:` 三元」，
+     * 再取该三元的条件表达式做白名单比对。
+     *
+     * 为什么按行找：项目里这些对象字面量都写成单行
+     * （`alsoBranch ? { path: view.path, deleteBranch: true } : { path: view.path }`）。
+     * 跨行写法找不到 `?` → 判 FAIL，而不是放过——「找不到判据」与「没有判据」同罪。
+     */
+    const hits = []
+    const re = /deleteBranch:\s*true/g
+    let m
+    while ((m = re.exec(body))) {
+      const lineStart = body.lastIndexOf('\n', m.index) + 1
+      const lineEnd = body.indexOf('\n', m.index)
+      const line = body.slice(lineStart, lineEnd === -1 ? body.length : lineEnd)
+      /*
+       * 取「最外层的 `?`」之前那段作条件。不能简单取第一个 `?`：
+       * 展开写法是 `...(alsoBranch ? { deleteBranch: true } : {})`，第一个 `?` 属于内层三元，
+       * 它前面的原文是 `...(alsoBranch` —— 直接 trim 会得到 `...(alsoBranch`，白名单对不上，
+       * 把正确实现判成红的（实测过）。
+       *
+       * 做法：从行首扫到目标位置，按括号深度跟踪，只认**深度 0/1 范围内**首次出现的 `?`
+       * 之前的内容；然后剥掉开头可选的 `...(` 前缀。
+       */
+      const hit = condOfDeleteBranch(line, line.indexOf('deleteBranch'))
+      hits.push({ line: line.trim(), cond: hit === null ? null : hit.cond, negated: hit === null ? null : hit.negated })
+    }
+    if (hits.length === 0) {
+      fail('R4b deleteBranch:true 受用户作答约束', 'remove() 里没有 deleteBranch: true —— 那「连分支一起删」就没有通路了（不该是现在这样）')
+    } else {
+      /*
+       * 允许的条件形式：`alsoBranch`（布尔变量）或 `askDeleteBranch(...)` 的直接调用，
+       * 且必须是**正**条件（不是 else 分支、不是 `!` 取反）。
+       */
+      const allowed = (h) =>
+        h !== null &&
+        h.negated === false &&
+        !h.cond.startsWith('!') &&
+        (/^(await\s+)?askDeleteBranch\s*\(.*\)$/.test(h.cond) || h.cond === 'alsoBranch')
+      const bad = hits.filter((h) => !allowed(h))
+      bad.length === 0
+        ? pass(
+            'R4b deleteBranch:true 受用户作答约束',
+            `${hits.length} 处，全部挂在用户作答上：${hits.map((h) => h.cond).join(' / ')}`
+          )
+        : fail(
+            'R4b deleteBranch:true 受用户作答约束',
+            `${bad.length} 处没挂在用户作答上（条件取反 / 写死 / 找不到三元）：${bad
+              .map((h) => JSON.stringify({ cond: h?.cond ?? null, negated: h?.negated ?? null, line: h?.line ?? null }))
+              .join(' ; ')}`
+          )
+    }
+  }
 }
 
 // R5：两个操作成功后都 refresh

@@ -1,3 +1,9 @@
+/**
+ * ⚠️ 第一行**必须**是 dev-mock 的安装：`redesign/shell-common.tsx:37` 在模块求值期就读
+ * `window.deva.platform`，晚于它就抛 TypeError（报错位置还会指向 shell-common，误导排查）。
+ * 详见 `dev-mock/install.ts` 顶部注释。不要「整理 import 顺序」把它挪到后面。
+ */
+import './dev-mock/install'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import './styles/tokens.css'

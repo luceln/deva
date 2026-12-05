@@ -9,6 +9,7 @@
   "desktopName": "devaplus.desktop",
   "scripts": {
     "dev": "npm run build:mobile && electron-vite dev",
+    "dev:renderer": "vite --config vite.renderer.config.ts",
     "build": "electron-vite build && npm run build:mobile",
     "build:mobile": "vite build --config vite.mobile.config.ts",
     "start": "electron-vite preview",
@@ -22,6 +23,13 @@
   "dependencies": {
     "@electron-toolkit/utils": "^3.0.0",
     "@larksuiteoapi/node-sdk": "^1.74.0",
+    "@lexical/code": "0.52.0",
+    "@lexical/link": "0.52.0",
+    "@lexical/list": "0.52.0",
+    "@lexical/markdown": "0.52.0",
+    "@lexical/react": "0.52.0",
+    "@lexical/rich-text": "0.52.0",
+    "@lexical/selection": "0.52.0",
     "@lydell/node-pty": "1.2.0-beta.15",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@noble/ciphers": "1.3.0",

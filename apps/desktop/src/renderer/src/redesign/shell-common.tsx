@@ -13,19 +13,9 @@ import {
 } from '../components/humation'
 import { useProfile } from '../store/profile'
 
-/** 路径末段（跨平台）。 */
-export function basename(p: string): string {
-  return p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || p
-}
-
-/** 是否同一路径：忽略末尾分隔符；Windows 下不分大小写、不分正反斜杠。 */
-export function samePath(a: string, b: string): boolean {
-  const norm = (p: string): string => {
-    const s = p.replace(/[\\/]+$/, '')
-    return window.deva.platform === 'win32' ? s.replace(/\//g, '\\').toLowerCase() : s
-  }
-  return norm(a) === norm(b)
-}
+/* 路径类纯函数放在 `path-compare.ts`（无 i18n / humation / store 依赖，可单独喂输入验证）。
+   这里只转发，调用方的 import 路径不用改。 */
+export { basename, samePath, resolveWorktreeRepoRoot } from './path-compare'
 
 /**
  * 嵌进纯文本标题（如删除确认框）的名字限长：超过 max 个字符截断补「…」。按码点切，不劈开 emoji 等代理对。
@@ -214,20 +204,34 @@ export function AvatarStack({
   )
 }
 
+/**
+ * 分段控件（`.cf-seg`）。
+ *
+ * `ariaLabel` **必填**：`role="radiogroup"` 没有可读名称时，读屏软件只会念「单选按钮组」，
+ * 用户不知道在选什么（「语言」还是「主题」）。各调用点本来就有一行 `cf-set__label`
+ * 在视觉上做说明，但那是另一个元素、不会成为这个组的名字，所以必须显式传进来。
+ */
 export function Segmented({
   value,
   onChange,
-  options
+  options,
+  ariaLabel
 }: {
   value: string
   onChange: (v: string) => void
   options: Array<{ v: string; label: string }>
+  ariaLabel: string
 }): React.JSX.Element {
   return (
-    <div className="cf-seg">
+    <div className="cf-seg" role="radiogroup" aria-label={ariaLabel}>
       {options.map((o) => (
         <button
           key={o.v}
+          type="button"
+          /* 可读状态：`is-on` 只是视觉类，读屏读不到「当前选的是哪个」。
+             照项目既有写法（`EffortPicker.tsx` / `ModelMenu.tsx`）给 `role="radio"` + `aria-checked`。 */
+          role="radio"
+          aria-checked={value === o.v}
           className={`cf-seg__opt${value === o.v ? ' is-on' : ''}`}
           onClick={() => onChange(o.v)}
         >

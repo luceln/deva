@@ -48,57 +48,67 @@ export const forkZhCN = {
       failureCountCapped: '共 {total} 条，显示前 {shown} 条',
       failureExpand: '展开看全部 {n} 条',
       failureCollapse: '收起，只看前几条',
-      failureHint: '这些条目没有被写入。记忆类失败通常是总量或条数已达上限——删掉几条不再需要的记忆后重新导入即可补齐。',
+      failureHint: '这些条目没有被写入。记忆类失败通常是总量或条数已达上限，删掉几条不再需要的记忆后重新导入即可补齐。',
       reason: {
-        budget: '记忆总量已达上限，拒写',
-        full: '记忆条数已达上限，拒写',
-        tooLong: '单条记忆超长，拒写',
+        /*
+         * 改写口径（2026-11-27，按原版 23 条失败文案的实测分布定）：
+         * - 每条 ≤40 字、一句话一件事；32 条实测中位 29 字（改写前 34，原版 21）
+         * - **不重复对象列**：界面是三列「步骤 · 对象 · 原因」，哪个文件由对象列说，
+         *   原因列再写文件名就是同一件事说两遍（这也是老 `sourceSecretsCorrupt` 的病）
+         * - **给用户能做的动作**，并说清在哪做；确实没有可做动作时只陈述事实
+         * - **禁无条件的「请稍后重试」**：原版 22 条里 0 次。要说重试就说清等什么
+         * - **原因列要独立成句**：对象列对无具体对象的失败显示 `—`，
+         *   所以首句必须自带主语（「密钥文件无法读取」），不能裸起谓语
+         * - **失败谓语统一用「无法 + 动词」**：不用「解析」这类实现词，
+         *   也不用「……不了 / 读不出来」这类口语。原版正例见
+         *   `messages.ts:213` `importErrGeneric`「无法读取该文件…」
+         *   （实测：48 条 min 10 / 中位 24 / max 38，import 32 条中位 29）
+         */
+        budget: '记忆总量已达上限，删掉几条旧记忆再导入',
+        full: '记忆条数已达上限，删掉几条旧记忆再导入',
+        tooLong: '单条记忆超过长度上限，精简后再导入',
         missingRoot: '这个项目没有记录路径，无法确定归属，已跳过',
-        importedProviderMissing:
-          '导入的服务商没有留在配置里，可能被其他写入覆盖了，请重新导入一次补上',
-        configWriteFailed: '配置写盘失败，权限或磁盘异常',
+        importedProviderMissing: '配置里找不到刚导入的服务商，重新导入一次就能补上',
+        configWriteFailed: '配置没能写入（权限或磁盘已满）',
         // 目标 config.json 在但读不出来（半截 JSON / 被占用）。此刻写回等于用空配置覆盖用户的原有配置。
-        targetConfigUnreadable: '本应用的 config.json 读不出来，为免覆盖原有配置，本次服务商一个都没有导入',
-        linkFailed: '建立链接失败，可能缺少权限',
+        targetConfigUnreadable: '本应用的配置无法读取，为免覆盖原有配置，服务商一个都没导入',
+        linkFailed: '没能建立链接（权限不足）',
         // 写目标失败（mkdir / 复制 / 建链接）。原始 Node 错误串（含本机绝对路径）只进后台日志，不进界面。
-        targetWriteFailed: '写入目标位置失败（权限、磁盘或路径异常），这一项没有导入',
-        noEncryption: '这台机器无法保存密钥，需要手动重填',
+        targetWriteFailed: '没能写入目标位置（权限不足、磁盘已满或路径有问题）',
+        noEncryption: '这台机器无法保存密钥，去「设置 › 模型」手动重填',
         targetBlocked: '目标位置被同名文件夹或文件占住，没有写入',
-        targetUnreadable: '目标位置有个同名条目读不出来（可能被其他程序占用），没有覆盖它',
-        copyTruncated: '文件复制不完整（写入被中断），已丢弃半截副本，请重新导入一次',
-        sourceSecretsCorrupt: '原版密钥文件内容损坏、解析不了，密钥一个都没导入，请检查该文件',
-        sourceSecretsUnreadable: '原版密钥文件读不出来（可能被其他程序占用），密钥一个都没导入，请稍后重试',
-        sourceMcpUnreadable: '原版 MCP 配置文件读不出来（可能被其他程序占用），MCP 服务一个都没导入，请稍后重试',
-        sourceMcpCorrupt: '原版 MCP 配置文件内容损坏、解析不了，MCP 服务一个都没导入，请检查 mcp.json',
-        sourceMcpEnabledUnknown: 'MCP 服务已导入，但原版配置读不出来，无法得知它原本是开还是关——请到 MCP 页面按需打开',
-        mcpWriteFailed: 'MCP 配置没能写入本地文件（权限或磁盘异常），重启后这条配置会丢失',
-        mcpUnsafeId: '原版这个 MCP 服务的 id 不能用作配置键（含冒号或分隔符），没有导入。请在原版里改个名字后重导',
-        sourceConfigUnreadable: '原版配置文件读不出来（可能被占用），服务商一个都没能导入，请稍后重试',
-        sourceConfigCorrupt: '原版配置文件内容损坏、解析不了，服务商一个都没能导入，请检查 config.json',
-        sourceMemoryUnreadable: '原版记忆文件读不出来（可能被占用），这个范围下的记忆没有导入，请稍后重试',
-        sourceMemoryCorrupt: '原版记忆文件内容损坏、解析不了，这个范围下的记忆没有导入，请检查 memory.json',
-        sourceDirUnreadable: '原版这个目录读不出来，里面的数据一个都没有导入。请检查权限，或关掉占用它的程序后重新导入',
-        sourceFileUnreadable: '原版这个文件读不出来（可能被占用），这一条没有导入。请稍后重新导入一次',
-        sourceNotAFile: '原版这个位置不是普通文件（可能是同名文件夹占了位置），这一条搬不了。请检查原版数据',
-        secretsWriteFailed: '密钥没能写入本地密钥文件（权限或磁盘异常）',
-        secretsStoreUnreadable:
-          '本地密钥文件本身读不出来（内容损坏或被占用），为避免覆盖掉里面的其它密钥，这次一条都没写。请检查 secrets.json',
+        targetUnreadable: '目标位置有同名条目无法读取（可能被其他程序占用），没有覆盖',
+        copyTruncated: '文件复制不完整，半截副本已丢弃，重新导入一次',
+        sourceSecretsCorrupt: '密钥文件无法读取，一个都没导入。去「设置 › 模型」把密钥重填一遍',
+        sourceSecretsUnreadable: '密钥文件可能被其他程序占用，一个都没导入。关掉占用它的程序后重新导入',
+        sourceMcpUnreadable: 'MCP 配置文件可能被占用，服务一个都没导入。关掉占用它的程序后重新导入',
+        sourceMcpCorrupt: 'MCP 配置文件无法读取，服务都没导入。修好原版配置后再导一次',
+        sourceMcpEnabledUnknown: '服务已导入，但读不出它原本是开还是关，去「设置 › 扩展」按需打开',
+        mcpWriteFailed: '没能写入本地 MCP 配置（权限或磁盘已满），重启后这条会丢失',
+        mcpUnsafeId: 'id 含冒号或分隔符，不能用作配置键。在原版 Deva 里改个名字后重导',
+        sourceConfigUnreadable: '配置文件可能被占用，服务商一个都没导入。关掉可能占用它的程序后重新导入',
+        sourceConfigCorrupt: '配置文件无法读取，服务商一个都没导入。去「设置 › 模型」重新添加',
+        sourceMemoryUnreadable: '记忆文件可能被占用，这个范围没导入。关掉可能占用它的程序后重新导入',
+        sourceMemoryCorrupt: '记忆文件无法读取，这个范围没导入。修好原版记忆后再导一次',
+        sourceDirUnreadable: '目录没能读取，里面的数据一个都没导入。检查权限，或关掉占用程序后重新导入',
+        sourceFileUnreadable: '文件可能被占用，这一条没有导入。关掉占用它的程序后重新导入',
+        sourceNotAFile: '同名文件夹占了位置，这一条无法导入。先去原版 Deva 里处理它',
+        secretsWriteFailed: '密钥没能写入本地密钥文件（权限或磁盘已满）',
+        secretsStoreUnreadable: '本地密钥文件无法读取（内容损坏或被占用）。为免覆盖其他密钥，这次一条都没写',
         avatarCopyFailed: '角色头像没能复制，角色本身已导入，可以使用',
         // 会话这一轮还在进行、历史被锁定：说明「不是失败、稍后会补」，并给出下一步。
-        sessionHistoryLocked:
-          '这轮对话还在进行，历史暂时锁定，这次没有导入——数据没有丢，聊完再重新导入一次就会补上',
+        sessionHistoryLocked: '这轮对话还在进行，历史暂时锁定。聊完再导入一次就会补上，数据没丢',
         // 附件没准备好：主档先不发布，避免带进来一个打不开附件的会话。
-        sessionMediaMissing:
-          '这条会话的附件（图片、PDF 等）还没准备好，为避免导入后打不开附件，这条会话这次没有导入。请确认原版数据目录里的附件是否完整，或等附件导完后重新导入一次'
+        sessionMediaMissing: '附件还没准备好，为避免导入后打不开，这条会话这次没有导入。等附件导完再导一次'
       },
       // 密钥行的附加说明（见 ImportPane 的 secretsRow）。{n} 是条数。
       secretNote: {
-        noEncryption: '这台机器存不了密钥，请手动重填 {n} 个',
+        noEncryption: '这台机器无法保存密钥，请手动重填 {n} 个',
         invalid: '{n} 个密钥在源里是空值或坏值',
         skipped: '{n} 个已存在，保留本地',
         ignored: '{n} 个不适用，已忽略',
         failed: '{n} 个没能写入',
-        rekeyed: '其中 {n} 条之前用不了，这次修好了'
+        rekeyed: '其中 {n} 条之前无法使用，这次修好了'
       },
       // 由外部插件托管、因此没有导入的项。{n} 是条数。与「已存在，跳过」严格分开说。
       // 单复数分开写，英文不能出现「1 belong to a plugin」。
@@ -122,7 +132,7 @@ export const forkZhCN = {
       // 「N 条密钥需要重新填写」：面板级警告，不是失败。{n} 是条数。
       unrecoverable: {
         title: '{n} 条密钥需要重新填写',
-        hint: '这几条是原版加密的，本应用读不出来。去「设置 › 模型」把对应的密钥重新填一遍就能用；别的都已导入，不用重来。',
+        hint: '这几条是原版加密的，本应用无法读取。去「设置 › 模型」把对应的密钥重新填一遍就能用；别的都已导入，不用重来。',
         more: '还有 {n} 条',
         goSettings: '去设置 › 模型重填'
       },
@@ -215,12 +225,12 @@ export const forkZhCN = {
       restoreDowngraded: '以下 {n} 项原本指向外部目录，但外部目录已不在了，还原成了独立副本（不再与外部仓库联动）：{list}',
       restoreUnrecovered: '以下 {n} 项内容没有恢复：它们原本指向外部目录，而外部目录和备份包里都没有内容，只剩空目录。请重新挂载，或手动把内容拷回：{list}',
       restoreIncomplete: '以下 {n} 项只恢复了一部分，能用但缺了内容（括号里是「缺几个/共几个」）：{list}',
-      restoreIncompleteTruncated: '注意：上面这些缺失中有的是导出时就截断了，不是包坏了 —— {why}。重新导出一次并挑重点目录，可以补回来。',
+      restoreIncompleteTruncated: '注意：上面这些缺失中有的是导出时就截断了，不是包坏了。{why}。重新导出一次并挑重点目录，可以补回来。',
       restoreDirsFailed: '以下 {n} 个空目录没能建回来（常见原因是同名的文件占了位置）：{list}',
       truncatedTooBig: '导出时这些目录超过了体积上限',
       truncatedTooMany: '导出时这些目录的文件数超过了条数上限',
-      truncatedUnreadable: '导出时这些目录读不出来（多半是权限问题）',
-      restoreCorruptSecrets: '原来的密钥库读不出来（文件已损坏），没有覆盖它，而是改名保留在：{path}。可以从这里抢救，或删掉它让应用重新生成一份。',
+      truncatedUnreadable: '导出时这些目录无法读取（多半是权限问题）',
+      restoreCorruptSecrets: '原来的密钥库无法读取（文件已损坏），没有覆盖它，而是改名保留在：{path}。可以从这里抢救，或删掉它让应用重新生成一份。',
       restoreConfigStale: '配置重读失败（{msg}），界面上看到的可能还是旧配置。重启应用可让它生效。'
     },
     wt: {
@@ -242,7 +252,7 @@ export const forkZhCN = {
       refresh: '刷新',
       empty: '还没有独立工作区。在新建会话时选「独立工作区」即可创建。',
       loadFailed: '读取工作区列表失败：{msg}',
-      storeUnreadable: '工作区记录文件读不出来，下面显示的不是全部工作区。可以在设置里重试，或检查 ~/.deva 下的记录文件。',
+      storeUnreadable: '工作区记录文件无法读取，下面显示的不是全部工作区。可以在设置里重试，或检查 ~/.deva 下的记录文件。',
       notWired: '这个操作还没接通',
       detached: '分离头指针',
       unmanagedTitle: 'git 里登记、但不是 Deva 建的',
@@ -254,6 +264,9 @@ export const forkZhCN = {
       sizeUnknown: '占用未知',
       noSession: '无关联会话',
       sessionCount: '{n} 个会话',
+      // 违规共写：该工作区被**两棵不相干的协作树**同时绑上（AC2）。
+      // 同一主对话与它的成员共用目录是设计内的，不算违规，所以这里用「共写」而不是「N 个会话」。
+      sharedWrite: '违规共写',
       dirtyMeta: '{n} 个未提交改动',
       // dirtyCount 的 null 与 0 语义不同：null 是「目录不在、无法统计」，0 是「干净」。
       dirtyUnknown: '无法统计改动',
@@ -300,7 +313,13 @@ export const forkZhCN = {
         prune: '移除登记',
         pruneHint: '不删除任何文件（目录本来就不存在），只清理 git 登记。',
         branchKept: '分支 {branch} 会保留。',
-        confirm: '要删除这个工作区吗？目录和它里面的文件会一并删除，无法撤销。\n{path}',
+        confirm:
+          '要删除这个工作区吗？\n\n· 目录和它里面的文件会一并删除，包括未提交的改动，无法撤销。\n· 分支 {branch} 及其上的提交会保留，之后还能从这个分支继续。\n\n{path}',
+        branchAsk: '分支 {branch} 怎么办？',
+        branchAskBody:
+          '默认保留分支 {branch}，它上面的提交都还在，之后可以用 git branch 找回或继续在上面干活。\n\n只有确定不要这些提交了，才选「一起删除」。',
+        branchDelete: '连分支一起删除',
+        branchKeep: '保留分支',
         dirtyTitle: '有未提交的改动',
         dirtyConfirm: '这个工作区里还有 {n} 处未提交的改动，删除会把它们一起丢掉，无法找回。确定继续吗？',
         force: '仍然删除',
@@ -337,7 +356,7 @@ export const forkZhCN = {
           sourceMissing: '工作区目录已不存在，这一项无法检查。',
           notCheckedOut: '分支 {branch} 当前没有被任何工作区检出，无法合并。请先在一个目录里检出它。',
           overlap: '有 {n} 个文件在目标目录有未提交改动，合并会覆盖它们。',
-          unknown: '这一项没法判断（{path} 读不出来）。'
+          unknown: '这一项无法判断（{path} 无法读取）。'
         },
         targetNotSet: '还没有合并目标。选一个本地分支作为目标。',
         pickTarget: '选择目标分支',
@@ -372,6 +391,792 @@ export const forkZhCN = {
         reveal: '在文件管理器打开'
       },
       reveal: '在文件管理器打开'
+    },
+    /*
+     * 「＋ 新工作区」起点选择器（redesign/NewWorktreePicker.tsx）的失败原因。
+     *
+     * 原先放在 messages.ts，2026-11-27 搬到这里：fork.ts 自述「二开词条只放这里」，
+     * 留在 messages.ts 等于每轮合并上游都在同一个大文件里解冲突（这批键是二开才有的）。
+     * 渲染侧用 `` `cf.wtpick.reason.${res.reason}` `` 动态拼键，搬动不涉及改代码。
+     *
+     * 口径同 settings.import.reason：一句话一件事、说明下一步在哪做，不写「请稍后重试」。
+     * 这批本来就短，补动作时不许膨胀（16 条改写前中位 14 字，改写后 19 字）。
+     */
+    wtpick: {
+      reason: {
+        'not-a-repo': '这个目录不是 git 仓库，换一个仓库目录。',
+        'bad-base': '起点无效，换一个分支或提交。',
+        'bad-branch': '起点不能用作分支名，换一个。',
+        'branch-exists': '这个分支名已存在，改个名字。',
+        'path-exists': '这个目录已存在，不会覆盖或删除它。请换一个路径。',
+        'path-too-long': '路径太长，超过上限 180 字符，换个短一点的。',
+        'path-inside-repo': '工作区不能放在仓库里面，换一个位置。',
+        'path-outside-root': '工作区必须建在当前根目录内，可在「设置 › 工作区」改根目录。',
+        'slug-collision': '这个名称和已有工作区冲突，换一个。',
+        'no-git': '没找到 git，请先安装。',
+        error: '检查没能完成，再试一次。',
+        /* create 自己产生的五个码（不是 precheck 透传的）。
+           不补就会让用户看到 `mkdir-failed` 这样的英文码——`createMessage` 在缺词条时回落成原始码。 */
+        'needs-confirm': '这个操作需要先确认。',
+        'record-write-failed': '工作区建好了，但记录没写上。刷新列表后重试一次。',
+        'mkdir-failed': '无法创建目录，请检查磁盘空间和写入权限。',
+        'add-failed': 'git 没能建出工作区，可能磁盘满或权限不够。',
+        'verify-failed': '建完了但校验不通过，已尝试清理。看「设置 › 工作区」确认状态。'
+      }
+    },
+    /*
+     * 成员回传卡（W4，features/chat/MemberReportCard.tsx）。
+     * 键名短（hf = handoff，与 .cf-hf 类名同族），排查时一眼能对上组件。
+     */
+    hf: {
+      did: '做了什么',
+      hit: '遇到什么',
+      fix: '怎么解决',
+      pending: '待处理',
+      done: '已完成',
+      merged: '已合并',
+      held: '先不合',
+      mergeable: '能合',
+      notMergeable: '先别合',
+      noVerdict: '等它读过改动再给判断',
+      diffToggle: '看读了哪些改动',
+      merge: '合并',
+      hold: '先不合',
+      jump: '去工作区会话聊',
+      receiptMerge: '已记下：合并',
+      receiptHold: '已记下：先不合，留在工作区',
+      decidedAlready: '这项已经拍过板了',
+      decideFailed: '没找到这项交差，可能是对话已被改动',
+      decideCompacting: '这段对话正在压缩，稍后再点'
+    },
+    /*
+     * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
+     * 列名与「谁负责」是本面自己的词，不复用 tasks.*（那是定时任务，语义不同）。
+     */
+    board: {
+      tab: '看板',
+      title: '看板',
+      /* 看板左栏（筛选栏）收起 / 展开。**不复用 `cf.collapseList`**——那指会话列表，
+         两者左栏独立，提示文案要各说各的。 */
+      collapseSide: '收起筛选栏',
+      expandSide: '展开筛选栏',
+      subReq: '需求',
+      subBug: 'Bug',
+      /* 旧的四个互斥筛选项（全部/我负责的/我创建的/草稿）已被四个可叠加维度取代：
+         搜索 + 停滞 + 缺失 + 草稿。「我负责的 / 我创建的」按用户决定删除，
+         owner 也不再显示在卡面上，所以 filterMine / filterCreated / owner / unassigned
+         这几个键一并删掉——留着会让人以为还有那个功能。 */
+      filterDrafts: '草稿',
+      /* 草稿筛选项的两个选项。**不能写成「不显示 / 显示」**：`filters.drafts` 为真时
+          `BoardPane.tsx:203` 把非草稿卡滤掉，即「只看草稿」，不是「显示草稿」。
+          「不显示」会被读成「所有卡都不显示」，正好反了。 */
+      draftsAll: '全部',
+      draftsOnly: '仅草稿 {n}',
+      /* 项目那一行的小标题。左栏四组统一成「小标题 + 控件」后，
+         这一组原来没有小标题，与其余三组节奏不一致。 */
+      projectLabel: '项目',
+      /** 主进程项目通道未接时的占位项目名（只在前端 mock 阶段出现）。 */
+      projectDefaultName: '默认项目',
+      /* 需求/Bug 分段的读屏名称。原来借用 `title`（「看板」），
+         但那个标题已从左栏删掉——它是重复信息（左栏本来就在看板 tab 下）。 */
+      kindLabel: '类型',
+      /* ── 搜索 ── */
+      searchPlaceholder: '搜索标题、评论、标签',
+      /* ── 停滞 ── */
+      filterStale: '停滞',
+      staleNone: '不限',
+      staleOver: '超 {n} 天',
+      /* 卡面记号：只写天数，不写「已停滞」——图标已经说了。 */
+      staleDays: '{n} 天',
+      staleTitle: '在这列已停留 {n} 天',
+      /* ── 缺失 ── */
+      filterMissing: '缺失',
+      missingNone: '不限',
+      missingNoReport: '未写报告',
+      colClarify: '待澄清',
+      colClarified: '澄清确认',
+      colPlanned: '方案确认',
+      colBuilding: '实现中',
+      colCancel: '已取消',
+      /* 已取消列的卡面出路：回收到「待澄清」重新走一遍流程（详情页 Select 仍可改到任意列）。 */
+      reopen: '重新打开',
+      reopened: '已重新打开，回到待澄清',
+      /* 已结项卡重新打开：回到的是**结项时那一列**（`reopen` 不改 column），所以文案要带列名，
+         不能沿用 `reopened`（那句写死「回到待澄清」，只适用于已取消列重开）。 */
+      reopenedToColumn: '已重新打开，回到{col}',
+      reopenFailed: '无法重新打开，卡可能已被改动',
+      /* 删除降级到详情页（卡面不再有「丢弃」）。动作名如实反映「可还原」，
+         不用「丢弃」——那听起来像永久扔掉，与「回收站 / 可还原」矛盾。 */
+      moveToTrash: '移到回收站',
+      movedToTrash: '已移到回收站',
+      /* 卡面右上角 ⋯ 菜单。 */
+      cardMenu: '更多操作',
+      moveToCancel: '移到已取消',
+      movedToCancel: '已移到已取消',
+      trashConfirm: '移到回收站后 30 天内可还原，之后将自动清除。',
+      /* 归档视图（已结项 + 回收站）——一个入口、两个 tab。 */
+      archiveEntry: '已结项与回收站',
+      archiveTitle: '已结项与回收站',
+      tabClosed: '已结项',
+      tabTrash: '回收站',
+      closedEmpty: '还没有已结项的卡',
+      closedEmptyHint: '卡在「实现中」列点「结项」后会出现在这里',
+      trashEmpty: '回收站是空的',
+      trashEmptyHint: '从卡详情「移到回收站」的卡会在这里保留 30 天',
+      remainingDays: '剩余 {n} 天',
+      restoreDiscarded: '恢复',
+      trashedRestored: '已恢复到原来的列',
+      trashRestoreFailed: '无法恢复这张卡',
+      closedAtMeta: '结项于 {at}',
+      trashedAtMeta: '移入回收站于 {at}',
+      wasColumn: '原列：{col}',
+      resetToSeed: '重置为种子数据',
+      resetConfirmTitle: '重置为种子数据',
+      resetConfirmMessage: '会清空你手工添加或修改的所有看板数据，恢复成初始演示内容。此操作不可撤销。',
+      resetConfirmOk: '重置',
+      resetDone: '已重置为种子数据',
+      resetUnavailable: '仅预览态可用（真机请用正式数据）',
+      /* 空列提示。所有列共用同一句——图标已经区分了列含义，文字再区分是啰嗦。
+         原值是单个「空」字，太简陋（用户反馈），改成一句完整短语。 */
+      emptyCol: '暂无卡片',
+      /* ── 子卡（父卡卡面上的折叠区）──
+         术语口径：这块叫「子卡」，状态词是 未开始 / 进行中 / 已完成 / 已废弃。
+         界面、注解卡、状态词表必须同一个词，改要全局改。 */
+      kidsProgress: '{done}/{total} 做完',
+      kidsDropped: '{n} 已废弃',
+      kidsShelved: '{n} 已搁置',
+      kidPending: '未开始',
+      kidDoing: '进行中',
+      kidDone: '已完成',
+      kidDropped: '已废弃',
+      kidShelved: '已搁置',
+      kidShelvedFrom: '已搁置（原：{state}）',
+      kidsTab: '子项',
+      /* 三种「没有」用三句不同的话说 —— 混成一句会让人以为可以加。 */
+      kidsEmpty: '还没有拆出子项',
+      kidsIsChild: '这块本身是子项，不再往下拆',
+      /* 窄条专用的 `emptyColNarrow` 已删：空列不再收窄，所有空列都写「暂无卡片」。 */
+      emptyBoard: '这张板上还没有卡',
+      /* 筛出 0 张时的空态。现在有三个可叠加的条件，点名「哪个筛选下没有」做不到
+         （「搜索含密钥 且 超 7 天 且 未写报告」没法写成一句话），所以只说「没有匹配的卡」
+         并给一条出路：清掉筛选。 */
+      emptyFilter: '没有匹配的卡',
+      emptyFilterHint: '清掉筛选就能看到这张板上的全部卡',
+      clearFilters: '清掉筛选',
+      newCard: '新建卡',
+      draftTag: '草稿',
+      draggedTag: '手工改列，未确认',
+      comments: '评论',
+      /* 新建卡弹窗里「负责人」输入框的占位符（原来错用了筛选用的 unassigned 键）。 */
+      ownerPlaceholder: '不填就是没人负责',
+      /*
+       * 草稿卡的「确认」。**必须说清会去哪**，不能只写「确认」。
+       *
+       * 原来这里是「确认」两个字，实测用户看了直接问「确认会让用户误导」——
+       * 草稿成立后会**前进一列**，而拖过列那张卡的「确认留在此列」是**留本列**，
+       * 同一个词指向两个相反结果，只能靠上下文猜。所以草稿这边补上「成立」这个后果。
+       *
+       * 仍然不带列名（不像 `advance` 那样写「推进到{col}」）：草稿的下一列取决于它现在在哪，
+       * 而卡面上列名就在左边，写进按钮会与列标题重复，也让按钮在不同列长度不一。
+       * 「成立」这个词本身就是结果，够用了。
+       */
+      confirmDraft: '确认成立',
+      discardDraft: '丢弃',
+      /* 拖过列的卡（dragged: true）与草稿是两种不同的「未确认」：
+         - 草稿 = 这张卡还成不成立（成立才进流程，所以确认时前进一列）
+         - 拖过 = 这次改列算不算数（卡已经成立，确认只清标记，**不前进**）
+         两者按钮文案必须分开，否则用户会以为点「确认」都会把卡往下推。 */
+      confirmColumn: '确认留在此列',
+      columnConfirmed: '已确认留在本列',
+      /* 普通卡的往下流转。文案说清动作结果（推去下一列），不写成句子、不把状态写进按钮。 */
+      advance: '推进到{col}',
+      advanced: '已推进到{col}',
+      back: '返回看板',
+      backToParent: '返回上级',
+      backToArchive: '返回归档',
+      openArchiveDetail: '查看详情',
+
+      /* ── 详情字段（用户八条决定新增） ── */
+      fieldPriority: '优先级',
+      fieldStale: '停滞',
+      fieldActivity: '最近活动',
+      fieldTags: '标签',
+      fieldDescription: '描述',
+      descriptionPlaceholder: '这张卡要做什么、为什么做',
+      descDone: '完成',
+      descCancel: '取消',
+      draftCannotDrag: '草稿卡要先「确认成立」才能拖动换列',
+      tagPlaceholder: '加标签，多个用逗号分隔',
+      tagBatchNote: '支持逗号、分号、顿号批量添加',
+      tagRemove: '删掉这个标签',
+      tagAdd: '标签',
+      tagMore: '展开全部标签',
+      attachReadFailed: '读不出这个文件，换一张试试',
+      detailSaveFailed: '无法保存，稍后再试',
+      /* ── 标题下方的属性行 ──
+         右栏已删，属性压成一行；这三个键（`propsTitle` / `propsHide` / `propsShow`）
+         随右栏一起删掉，不要留着没人用的文案。 */
+      fieldStatus: '状态',
+      /* 属性行的第四项「来源会话」的标签。**它和另外三项一样有标签小字**：
+         那一行是「标签 + 值」的平铺结构，只有这一项裸挂一个图标会破坏同构
+         （图标在 12px 下还会缩成一个「口」）。值是可点的会话名，见 `BoardCardProps.tsx`。 */
+      fieldSession: '来源',
+      /* 三档之外的「没定」态。写成可点的占位而不是「无」：暗示这里能点开选。 */
+      priUnset: '没定',
+      /* ── 指标卡（只读计数）──
+         详情页标题下的四个只读数：停滞 / 子项完成 / 决策待确认 / 提交。
+         卡里「名称在上、大数字在下」，「天」是停滞数字的单位后缀。 */
+      unitDay: '天',
+      metricKidsDone: '子项完成',
+      metricDecisionsPending: '决策待确认',
+      /* ── 描述区的富文本工具栏 ── */
+      rich: {
+        toolbar: '文字格式',
+        placeholder: '写点说明，支持 Markdown',
+        h1: '一级标题',
+        h2: '二级标题',
+        h3: '三级标题',
+        bold: '粗体',
+        italic: '斜体',
+        underline: '下划线',
+        strike: '删除线',
+        link: '链接',
+        quote: '引用',
+        inlineCode: '行内代码',
+        codeBlock: '代码块',
+        ul: '无序列表',
+        ol: '有序列表',
+        check: '任务列表',
+        image: '贴图'
+      },
+      /* 来源会话。点一下跳到那个对话。 */
+      sessionOpen: '打开这个对话',
+      sessionJump: '预览态不跳转，真实环境会打开对话 {id}',
+      /* 认领会话（方案第二步）：谁在管这张卡。与「来源」是两件事——来源是"谁建的"，认领是"谁在管"。 */
+      /* 「负责会话」：谁**正在管**这张卡。原「在管」是生造词，读起来不知所谓（用户明确否掉）。
+         与新建卡里的「负责人」是两件事：负责人是人手填的字段，这里是**哪个会话**在跑它。 */
+      claimsLabel: '负责会话',
+      /* ── 多项目 ──
+         项目 = 「这是谁的板」，与「需求 / Bug」正交，所以两处文案都要独立、不互相嵌套。
+         名字上限 40 字（界面 maxLength，后端另有校验）：再长侧栏里必然截断，认不出是哪个项目。 */
+      projectPick: '切换项目',
+      projectNew: '新建项目',
+      projectManage: '管理项目',
+      projectName: '项目名',
+      projectNamePh: '比如：官网改版',
+      projectRoot: '绑定目录（可留空）',
+      projectRootNone: '未绑定',
+      projectRootPick: '选择目录',
+      projectRootClear: '清除',
+      projectCurrent: '当前',
+      projectRename: '改名',
+      projectDelete: '删除',
+      /* 删有卡的项目时必须让用户选卡的去向，**不提供「连卡一起删」**：卡是留痕。 */
+      /* ── 「删除项目」这个流程里其实有两个不同动作，文案必须说清 ──
+       *
+       * 后台（`shared/board-protocol.ts:629` 与 `board.ts` 的 archive 分支）：
+       * - 选 `archive`：**整个项目归档**，卡留在原项目；归档分支直接 return，
+       *   走不到 `projects.delete(id)` —— 也就是说**项目不会被删**。
+       * - 选 `move`：卡迁到目标项目，**然后这个项目被删除**。
+       *
+       * 原来这两条都没有主语：「这些卡怎么办」「把卡归档」，接着一个叫
+       * 「删除项目」的按钮 —— 用户以为删了项目、留了卡，实际项目进了归档区。
+       * 现在每条都把「项目会怎样」写进去，确认按钮文字再跟着模式变。 */
+      projectDeleteAsk: '这个项目下还有 {n} 张卡。删除前要先安置它们：',
+      projectCardsArchive: '归档整个项目（卡和项目都保留，之后可以恢复）',
+      projectCardsMove: '把卡迁到另一个项目，然后删除这个项目',
+      projectNoTarget: '没有别的项目可迁',
+      /* 两个动作各自的按钮文字。**不能让同一个「删除项目」在两种模式下都出现**：
+         选 archive 时项目根本没被删，按钮写着「删除项目」就是在说谎。 */
+      projectArchiveConfirm: '归档项目',
+      projectDeleteConfirm: '删除项目',
+      /* 选 archive 之后的反馈：说「已归档」，不能说「已删除」。 */
+      projectArchivedOk: '已归档「{name}」，它现在在「已归档」里，可以随时恢复',
+      /* 行内那个「归档」按钮：和上面 archive 选项是**同一个动作**，
+         补一句「整个项目」让两处对得上，否则用户会以为是两件事。 */
+      projectArchive: '归档项目',
+      /* 当前项目被别人删了 / 归档了。要明说是「那个项目没了」，不能静默切走。 */
+      projectGone: '这个项目已经不在了',
+      /* 空名 / 重名 / 目录不合法都归这一句：后端知道得更细，但界面上这三种的处置一样（改一下再试）。 */
+      projectInvalid: '项目名或目录不合适，改一下再试',
+      projectCreateOk: '建项目',
+      projectSaveName: '保存名字',
+      /* 迁卡会**重新编号**（seq 作用域是项目）。用户原来叫「#5 那张」，迁完可能变 #9，
+         之后所有口头引用都对不上。所以这段不是一闪而过的 toast，而是删完之后留在弹层里
+         的确认区，要点「知道了」才关。
+         `{list}` 是「#1→#2、#3→#4」这样的串，由界面拼。 */
+      projectMovedTitle: '卡号变了（迁到 {to}）',
+      projectMovedHint: '卡号只在它自己的项目里唯一，迁过去会按目标项目重新排。新号可能比原来大，也可能比原来小，不代表卡变了。以后请按新号找：',
+      projectMovedItem: '#{from}→#{to}',
+      projectMovedOk: '知道了',
+      /* 无卡项目的删除确认（有卡的走 projectDeleteAsk 那个询问框）。 */
+      projectDeleteSimple: '删除项目「{name}」？',
+      /* 管理弹层的关闭按钮。原来写的是 `cf.board.close`，**这个键不存在**——
+         界面上直接漏出键名。不用 `cf.board.cancel`（它的值是「收起」，语义不是关闭）。 */
+      projectManageClose: '关闭',
+      /* ── 归档相关的三条缺陷 ──
+       *
+       * 1) 失败文案按 `reason` 分开。原来一律显示 `projectInvalid`（「项目名或目录不合适」），
+       *    可「项目已不存在」时让用户去改名字，等于指错方向。
+       *    主进程 `message` 里有更具体的中文原因，能拿到就附在下面当细节。
+       * 2) 归档常驻说明。用户第一次看到这个按钮就问「归档是什么用处？」——
+       *    不能靠 tooltip（不会去 hover）也不能靠 toast（一闪就过）。
+       * 3) 恢复入口的标签。
+       */
+      projectErrInvalid: '项目名或目录不合适，改一下再试',
+      projectErrNotFound: '这个项目已经不存在了（可能已在别处被删除），列表已刷新',
+      projectErrWriteFailed: '写入失败，没能保存到磁盘',
+      projectErrForbidden: '这个操作不被允许',
+      projectErrUnknown: '操作没成功',
+      projectArchiveHint: '归档只是把它从看板里收起来：卡、编号、评论、决策全都保留，随时可以恢复。删除才需要处理卡的去向。',
+      projectArchivedGroup: '已归档',
+      projectUnarchive: '恢复',
+      projectUnarchived: '已恢复「{name}」，现在可以在项目列表里选它了',
+      /* #9：归档/删除的正是**当前项目**时，切走后说一句换到哪了。
+         用户点归档时注意力在弹层上，回到看板只发现项目变了，未必能联想到是自己刚操作的。 */
+      projectArchivedSwitch: '已归档「{name}」，当前项目换成了「{name2}」',
+      projectDeletedSwitch: '已删除「{name}」，当前项目换成了「{name2}」',
+      projectDeletedNoTarget: '已删除「{name}」，当前没有其它项目了',
+      /* 删的**不是当前项目**（删别的项目）时用：只说删掉了哪个，不提切换。 */
+      projectDeletedOk: '已删除「{name}」',
+      /* 「负责会话」状态的徽标文案。**不能与左边标签同字**（「负责会话 负责会话」读起来像重复）；
+         标签说「这是什么属性」，徽标说「当前处于这个状态」。 */
+      claimActive: '活跃',
+      claimCount: '+{n}',
+      /* `+N` 的悬停说明：`+N` 单独一个会被读成「展开更多」，这句补全「另有 N 个」。 */
+      claimCountFull: '另有 {n} 个会话也在负责这张卡',
+      /* 撤回认领：只撤**这一个会话**的认领，其它会话负责的仍负责（一张卡可多会话共管）。 */
+      claimRelease: '结束负责',
+      /* 多会话浮层里**每行**的撤回按钮：它撤的是「这一行那个会话」，不是「全部」。
+         单人情形仍用 `claimRelease`（「结束在管」），两处措辞不同是因为范围不同。 */
+      claimReleaseOne: '结束',
+      claimReleased: '已结束负责',
+      /* 重复撤回不是成功——主进程返回 `not-found`。静默无变化会让人以为按钮坏了，
+         所以要明说「已经不存在了」。 */
+      claimReleaseMissing: '这条认领已经不存在了',
+      claimLatest: '最近：{name}',
+      /* 无认领是**待补状态**（空看板里所有卡都是人建的），橙色提示 + 指派入口。 */
+      claimNone: '暂未指派',
+      claimNoneFull: '这张卡还没有会话负责，评论不会唤醒任何人。点「指派」挑一个会话。',
+      claimAssign: '指派',
+      claimChange: '更换',
+      claimPickTitle: '指派给哪个会话',
+      claimNoSessions: '还没有会话。先在上面开一个对话，再回来指派它。',
+      claimLoading: '正在读取会话列表…',
+      claimCurrent: '当前',
+      /* ── 会话头部「看板认领胶囊」（`BoardClaimBar.tsx`） ──
+         四个状态各自一句：说清「现在什么情况」，不是复述按钮名。 */
+      claimIdle: '这个会话在管这张卡，目前没有待处理的评论',
+      claimPendingTitle: '有 {n} 条评论等这个会话处理',
+      claimBusy: '正在处理',
+      claimStuckTitle: '已等 {n} 分钟仍未开始处理，可能没触发',
+      claimMore: '还有 {n} 张',
+      claimQueueUnknown: '这个会话在管这张卡；队列状态读不到，无法确认有没有待处理评论',
+      claimUntitled: '（未命名对话）',
+      claimCancel: '取消',
+      claimFailed: '指派失败，请重试',
+      /* ── 会话内「草稿卡确认」弹窗（`BoardClaimBar` 点胶囊 → Modal） ──
+         只在胶囊里点到「本会话建的草稿卡」时弹出；正常卡点胶囊仍直接跳看板，不弹此窗。 */
+      draftConfirmTitle: '确认这张草稿卡',
+      draftBadge: '草稿，尚未确认',
+      draftConfirmBody: '确认后这张卡转为正式卡，并关联到本会话，之后评论会唤醒本会话。',
+      draftConfirmAction: '确认成立',
+      draftOpenBoard: '去看板详情',
+      draftConfirmDone: '已确认为正式卡，并关联到本会话',
+      draftChip: '草稿',
+      draftChipTitle: '这张是这个会话里建的草稿卡，点开确认后转正式卡',
+      /** 评论报告缺段。原来的 `missingSection` 是产物与评论共用的，产物砍掉后按用途分开：
+          评论这条不带「产物」字样（它说的是一份评论报告）。 */
+      commentMissingSection: '这份评论缺一段：{name}',
+      commentPlaceholder: '写下你的评论…',
+      /* 提交评论是 CR 式评审意见（针对一次提交，不是针对整张卡），
+         所以措辞要写明对象是「这次提交」，不能与卡评论的占位混用。
+         **占位是给人看的自然提示，不写 AI 的三段模板**——那是 AI 交报告的约定，
+         出现在人的输入框里会让人以为「必须按模板写」（实测用户当场指出）。 */
+      commitCommentPlaceholder: '对这次提交的意见，Ctrl+Enter 提交',
+      commentSubmit: '提交评论',
+      commentResolve: '标已解决',
+      commentReopen: '重新打开',
+      commentShow: '展开',
+      commentHide: '收起',
+      commentReply: '回复',
+      replyByAI: 'AI 回复',
+      replyPlaceholder: '回复这条…（Ctrl+Enter 提交）',
+      commentResolved: '已解决',
+      commentAi: 'AI',
+      commentDelete: '删除',
+      /* 删一级评论会连它的回复一起删。**把条数报出来**：静默删掉 N 条回复，
+         用户会以为是自己看漏了，也会让「谁删了我的回复」变成无人可查的事。
+         N=1 与 N>1 分开写，中文量词「条」在复数上不通用，不靠 `{n}` 硬套。 */
+      commentDeleted: '评论已删除',
+      commentDeletedWith: '评论已删除，连同 {n} 条回复',
+      commentDeleteConfirm: '删掉这条评论？',
+      commentDeleteConfirmWith: '删掉这条评论，连同 {n} 条回复一起删。',
+      commentBlocked: '还缺『{names}』，补上再提交',
+      commentEmpty: '先写点内容再提交',
+      cancel: '收起',
+      editHint: '双击编辑',
+      noComments: '还没有评论',
+      commitBack: '返回卡详情',
+      commitFiles: '文件 ({n})',
+      commitNoFiles: '这个提交没有文件改动记录',
+      commitComments: '评论 ({n})',
+      commitsHead: '提交 ({n})',
+      /** 页签标签（不带计数）：计数由 `.bd__tabn` 单独画，为 0 时不画。 */
+      commits: '提交',
+      commitsEmpty: '还没有关联提交。',
+      /* ── 留痕面：验收 / 动态 两个页签 ── */
+      verifyTab: '验收',
+      verifyEmpty: '还没有验收记录。AI 跑过验收后，跑的命令与结果会记在这里。',
+      verifyPass: '通过',
+      verifyFail: '失败',
+      verifyPending: '待验',
+      verifyCatPositive: '正例',
+      verifyCatNegative: '反例',
+      verifyCatRegression: '回归',
+      verifyHistoryShow: '历史 {n} 次',
+      verifyHistoryHide: '收起历史',
+      activityTab: '动态',
+      activitySortLabel: '动态排序',
+      commentSortLabel: '评论排序',
+      segOldest: '最早',
+      segNewest: '最新',
+      activityEmpty: '还没有动态。需求推进过哪些阶段，会按时间记在这里。',
+      stageClarify: '澄清',
+      stagePlan: '方案',
+      stageBuild: '实现',
+      stageCr: 'CR',
+      stageVerify: '验收',
+      stageClose: '结项',
+      milestoneCommit: '提交',
+      milestoneCr: 'CR',
+      decisions: '决策',
+      decisionsEmpty: '还没有决策。定了什么、否掉了什么、为什么，记在这里。',
+      commitAttachOne: '关联提交',
+      commitPlaceholder: '粘贴 commit sha 或前几位',
+      commitLookup: '解析',
+      commitAttach: '关联',
+      commitRemove: '取消关联',
+      /** 复制按钮的可读名：`title` 与 `aria-label` 共用（短 sha 只有 8 字符，静态分不出是复制）。 */
+      commitCopySha: '复制 {sha}',
+      commitNotFound: '找不到这次提交，确认 sha 与仓库是否正确',
+      commitBadSha: 'sha 只能用十六进制字符（0-9、a-f），至少 4 位',
+      commitSource: { manual: '手动', gitlog: '自动' },
+      timeJustNow: '刚刚',
+      timeMinutes: '{n} 分钟前',
+      timeHours: '{n} 小时前',
+      timeDays: '{n} 天前',
+      /* ── 停滞 / 最近活动（W4：两个数分开） ──
+         停滞只看「多久没换列」，最近活动看「最后一次任何写入」。卡面与详情页共用这几个键。 */
+      activityDays: '{n} 天没动',
+      activityTitle: '最近活动：{at}',
+      activityLabel: '最近活动：{at}',
+      activityTitleFull: '任何写入都算：评论、挂提交、改描述、换列',
+      commentAdded: '评论已提交',
+      /* 真机（preload 的 addCommitComment 只收 body）还没有二级回复通道。
+         此时界面**不渲染「回复」按钮**，这条文案是万一走到该分支时的兜底说明。 */
+      commitReplyUnavailable: '回复提交评论需要主进程通道；目前只在预览态可用',
+      /* ── 决策（W2） ── */
+      decisionSection: '决策',
+      decisionAdd: '加决策',
+      decisionConfirm: '确认',
+      decisionReject: '否掉',
+      decisionProposed: '待确认',
+      decisionSuperseded: '已失效',
+      decisionConclusionLabel: '结论',
+      decisionConclusionHint: '一句话说清定了什么',
+      decisionRejectedLabel: '否掉了',
+      decisionRejectedHint: '被否掉的方案（没有就留空）',
+      decisionReasonLabel: '理由',
+      decisionReasonHint: '为什么这样定，或者为什么否掉那条',
+      decisionReasonRequired: '理由不能空，空了这条决策就没有价值',
+      decisionRequired: '这一项不能空',
+      decisionScopeLabel: '涉及',
+      decisionScopeHint: '模块名或文件路径，用于按模块反查',
+      /** 字段名与值拼成一句可读名（读屏用）：**冒号走词条**，不在代码里写死标点。 */
+      decisionFieldValue: '{field}：{value}',
+      decisionSave: '存下',
+      decisionAdded: '决策已记录',
+      decisionSaveFailed: '无法记录这条决策',
+      decisionStatusFailed: '无法改这条决策的状态',
+      /** 权限黑名单拒绝（AI 试图做人的动作，或渲染层以人的身份调了不该调的）。 */
+      decisionForbidden: '这件事需要你本人来确认',
+      /* ── 决策层级（W3 退回建议按它分流） ── */
+      decisionStage: {
+        semantic: '语义',
+        scope: '范围',
+        detail: '细节'
+      },
+      decisionStageLabel: '这条决策属于哪一层',
+      decisionStageHint: {
+        semantic: '「做什么」变了：建议退回澄清确认',
+        scope: '「做多少」变了：建议退回方案确认',
+        detail: '实现细节变了：原地改，不回退'
+      },
+      decisionRestore: '恢复',
+      /* ── 退回建议（D10 / D11） ── */
+      rollbackSuggestion: '依据已失效，建议退回{target}',
+      rollbackAccept: '按建议退回',
+      rollbackDone: '已退回，依据已写进评论',
+      rollbackFailed: '没能退回这张卡',
+      rollbackEvidenceTitle: '依据已失效，按建议退回',
+      rollbackEvidenceRule: '规则：按变更性质分流——语义级退到澄清确认、范围级退到方案确认、实现细节不回退。这次从{from}退到{target}。',
+      rollbackEvidenceDecisions: '失效的决策：',
+      rollbackEvidenceItem: '- 「{conclusion}」（涉及 {scope}，{stage}级）',
+      rollbackEvidenceSource:
+        '原文依据（`.deva/art/article.md:128`）：「如果评论涉及需求语义或范围变更，会回到 requirements 或 plan 阶段重新确认，而不是在当前层面硬改」。',
+      confirmed: '已确认，卡片进入下一列',
+      confirmFailed: '无法确认这张卡，可能已被改动',
+      setColumnFailed: '无法移动这张卡，可能已被改动',
+      /* 推进后的「撤销」toast：撤销过期（8 秒内用户又动过这张卡）与撤销失败分开说。 */
+      undoStale: '这张卡已经被改动，未撤销（避免覆盖你后来的操作）',
+      undoFailed: '无法撤销，卡可能已被改动',
+      imageNoAlt: '正文配图',
+      imageErrType: '只能插入图片文件',
+      imageErrSize: '图片超过 10MB，请先压缩再插入',
+      imageErrUpload: '无法插入这张图片',
+      imageBroken: '图片已失效',
+      addCardTitle: '标题',
+      addCardTitlePlaceholder: '一句话说清要做什么',
+      addCardKind: '类型',
+      addCardOwner: '负责人',
+      addCardDraft: '先建成草稿',
+      addCardSubmit: '创建',
+      addCardCancel: '取消',
+      commentsOpen: '查看 {n} 条评论',
+      /* 右栏标题的计数。总数和未解决数写在同一句里，不再让「评论」配两个不同的裸数字。
+         零评论时不显示数字（标题只留「评论」），否则「评论 0」会和空态文案叠在一起。 */
+      sideComments: '{total} 条评论，{open} 条未解决',
+      sideCommentsDone: '{total} 条评论，都已解决',
+
+      /* ── 结项屏 ── */
+      closeoutEntry: '结项',
+      closeoutCancel: '取消',
+      closeoutDone: '已结项，这张卡已从看板移出',
+      closeoutUnavailable: '暂时打不开结项对话，请稍后重试',
+      closeoutNoModel: '还没有可用的模型，请先到设置里选择模型后再结项',
+      closeoutStable1: '这次定下来的事实',
+      closeoutStable1Guide: '以后可以当前提用的结论，一条一句',
+      closeoutStable2: '值得沉淀的做法',
+      closeoutStable2Guide: '以后遇到同类，照这样做的步骤',
+      closeoutImprove1: '下次该照做的（有效经验）',
+      closeoutImprove1Guide: '这次管用、要保留的',
+      closeoutImprove2: '下次该避免的（走过的弯路）',
+      closeoutImprove2Guide: '踩过的坑，别再踩',
+      closeoutAnalyzing: 'Deva 正在分析这张卡的留痕…',
+      closeoutAnalyzeStep1: '读评论',
+      closeoutAnalyzeStep2: '汇决策',
+      closeoutAnalyzeStep3: '拟候选',
+      closeoutManualPh: '输入一条…',
+      closeoutDeleteItem: '删除这一条',
+      closeoutConfirm: '确认入库',
+      closeoutReanalyze: '重新分析',
+      closeoutReanalyzeConfirmTitle: '重新分析会覆盖当前的候选',
+      closeoutReanalyzeConfirmBody: '你已经改过的候选会被新分析结果替换，改过的内容不保留。要继续吗？',
+      closeoutEmptyGroup: 'AI 没从留痕里找到这一类的材料，你可以自己加',
+      /* ── G 结项提议卡（会话内嵌，原型）── 仅本卡专属三条，其余复用上方 closeoutStable/Improve/Confirm 等。 */
+      closeoutCardKind: '结项提议',
+      closeoutCardAdd: '添加一条',
+      closeoutCardDegradedHint: 'AI 没分析成功，四组候选为空，请手动填写',
+      closeoutCardCanceled: '已取消结项',
+      closedStatus: '已结项',
+      closedFromCol: '原列：{col}',
+      closeoutClosedTab: '结项',
+      closeoutClosedAt: '结项于 {at}',
+      closeoutClosedEmpty: '这张卡没有结项内容',
+      closeoutClosedGroupKnowledge: '稳定知识',
+      closeoutClosedGroupProcess: '流程改进',
+
+      /* ── 看板设置屏 ── */
+      /* 设置页里的分区名。与看板 tab 同名（都叫「看板」）会让「设置 › 看板」看起来像
+         在设置弹窗里开了第二个看板；加「偏好」二字是说明这里只放偏好，不是看板本身。 */
+      settingsNav: '看板偏好',
+      setShowDrafts: '显示草稿卡',
+      setShowDraftsHint: '关掉后草稿卡不从列里出现，看板只看已成立的卡',
+      setAutoConfirm: '拖到实现中时自动确认',
+      setAutoConfirmHint: '关掉后拖进去仍是「手工改列，未确认」，要自己点确认',
+      setColumnWidth: '列宽',
+      setDefaultKind: '新建卡默认落在',
+      settingsWriteFailed: '设置没存住',
+      /* ── 【prototype】会话内「需求卡」全部形态（`features/chat/RequirementCards.tsx` +
+         `redesign/RequirementBar.tsx`）──
+         这批只在 dev-mock 预览里出现，接后端时同进度整块搬进正式词条或删除。
+         语气：名词用「需求卡」，动作说清后果（「创建并认领」而不是「确定」）。 */
+      badge: '{n} 张关联需求',
+      badgeOne: '1 张关联需求',
+      currentTag: '当前',
+      /* 需求徽标下拉：非当前行的「切换」按钮 + 状态小指示的无障碍文案。
+         状态小指示沿用 BoardClaimBar 的 claim* 词条（待处理/卡住），此处只补按钮名。 */
+      switchCurrent: '切换',
+      switchCurrentAria: '把 #{seq} 切换为本会话当前在做',
+      currentAria: '#{seq} 是本会话当前在做的需求',
+      /* A 顶部需求徽标：列的显示名（下拉每行右侧那个词）。
+         五种列都要覆盖（`BoardColumn` 有 clarify/clarified/planned/building/cancel,
+         另有历史档 done），否则会退化成默认「待澄清」——正好是最容易看错的那种。 */
+      col_clarify: '待澄清',
+      col_clarified: '澄清确认',
+      col_planned: '方案确认',
+      col_building: '实现中',
+      col_cancel: '已取消',
+      col_done: '已结项',
+      /* B 建卡确认卡 —— kind 文案要能一眼与 C「草稿转正」区分：B=AI 提议新需求。 */
+      createKind: '建卡确认（AI 提议新需求）',
+      createAccept: '创建并认领',
+      createDecline: '不建',
+      createDone: '已创建并认领到本会话',
+      createDismissed: '这张卡没有建，板上不留',
+      /*
+       * 判重命中提示（`board_propose_create` 撞上同主题卡时出）。
+       *
+       * 三句按 `dup.closed` / `dup.draft` 选，**判断顺序与 `main/services/board-dup.ts` 的
+       * `dupHintOf()` 逐条对应**（先 closed 再 draft）——两边结构一致，改一处不会漂。
+       * 主进程只给 `{ seq, title, draft, closed }` 四个数据，句子在这里组装（中英同键）。
+       * 没命中 `dup` 时这行整块不渲染，不留空 `<p>`。
+       */
+      dupDraft: '已有 #{seq}「{title}」是同主题的草稿，合并还是新建？',
+      dupClosed: '已有 #{seq}「{title}」已结项，内容看起来是同一件事——是重做还是新建一张？',
+      dupPlain: '已有 #{seq}「{title}」看起来是同一件事，合并还是新建？',
+      untitled: '（未命名）',
+      fTitle: '标题',
+      fTitlePlaceholder: '这张需求叫什么',
+      fKind: '类型',
+      fDesc: '描述',
+      fDescPlaceholder: '说清哪里不对、期望怎样',
+      kind_req: '需求',
+      kind_bug: 'Bug',
+      rowKind: '类型',
+      rowClaim: '认领会话',
+      /* C 草稿转正确认卡（内联版）—— kind 文案明确「你建的草稿」，与 B「AI 提议新需求」区分。 */
+      draftKind: '草稿转正（你建的草稿）',
+      /* `draftBadge` 复用上面看板域已有的同值同义词条（`cf.board.draftBadge`），
+         不再重复定义——对象字面量重复键会让 tsc 报 TS1117。 */
+      draftBody: '确认后这张卡转为正式卡，并关联到本会话，之后评论会唤醒本会话。',
+      draftConfirm: '确认成立',
+      draftCancel: '取消',
+      draftDone: '已确认为正式卡，并关联到本会话',
+      draftCancelled: '这张草稿卡先不动，仍在看板待澄清列',
+      rowColumn: '所在列',
+      rowState: '状态',
+      /* D 决策候选确认卡 */
+      decisionKind: '决策候选',
+      decisionAccept: '确认入库',
+      decisionRejectAction: '驳回',
+      decisionDone: '已入库为这张卡的决策',
+      decisionRejected: '这条决策候选已驳回，不留痕',
+      rowConclusion: '结论',
+      rowStage: '建议阶段',
+      rowCard: '所属卡',
+      stageSuggested: 'AI 建议',
+      stage_semantic: '语义澄清',
+      stage_scope: '范围议定',
+      /* 第三档跟后端 `BoardDecision.stage` 用同一个 id（`detail`），不再叫 `acceptance`：那是后端 enum
+         里没有的值，发过去会被拒。文案用「实现细节」而不是「验收口径」——验收那一档在卡上是「验收」区块，
+         这一档问的是「这件事的具体做法定没定」，两回事。 */
+      stage_detail: '实现细节',
+      edit: '编辑',
+      collapse: '收起',
+      /* E 状态回刷通知卡 */
+      moveBody: '已把 #{seq}「{title}」从『{from}』移到『{to}』',
+      moveOpen: '查看卡片',
+      /* F 列推进确认卡（推进跨越 clarified/planned/building 三处质量门时才出） */
+      advanceKind: '列推进',
+      advanceAccept: '确认推进',
+      advanceHold: '先不动',
+      /* 终态：确认 → 「已推进到 {to}」；先不动 → 「保留在原列」。 */
+      advanceDoneTo: '已推进到「{to}」',
+      advanceDoneAria: '已确认推进',
+      advanceHeld: '保留在原列，暂不推进',
+      rowMove: '推进',
+      rowBasis: '依据',
+      /*
+       * 需求卡按钮的失败提示（`chat:resolve-req` 的 error 逐档文案化）。
+       *
+       * 规矩（用户明确要求过）：**每种原因都要说清「发生了什么事」，不许一律「操作失败」**；
+       * 尤其 **stale 绝不许显示成成功** —— 卡在用户点之前被别人换了列，此时后端一笔都没写，
+       * 界面若写「已推进」就是在骗人。stale 的正文用后端给的 `message`（它带命中卡号 / 当前列），
+       * 这里只补一句通用的兜底。
+       */
+      errStale: '这张卡已经被改动过，没有写入，请重新查看后再决定',
+      errLocked: '这轮对话正在压缩或回滚，历史暂时锁定，稍后再试',
+      errNoProposal: '这条提议已经失效了（可能那几轮被删过），可以关掉这张卡',
+      errWriteFailed: '没能写进看板，板上没有任何变化，请稍后重试',
+      errBadAction: '这条提议已经处置过了，没有重复执行',
+      errInvalid: '这条提议的内容不完整，没法落板',
+      errNotFound: '这张卡已经不在了（可能被删或被清理）',
+      errForbidden: '没有权限做这个操作',
+      errNoSession: '找不到这个对话，可能已被删除',
+      errUnknown: '操作没有成功，请稍后重试',
+      /*
+       * 「已过期」终态：stale 把卡收成 `held`，卡面必须一眼看出**没成功**。
+       * 与 `advanceHeld`（用户自己点「先不动」）共用同一个 `held` 状态，但文案分开——
+       * 「你选的先不动」与「没写成、请重新看」是两件事，混用会让用户以为自己的动作生效了。
+       */
+      advanceStaleTag: '已过期',
+      advanceStale: '这张卡在你确认前已被改动，没有推进，请重新查看',
+      /* B/C/D 的失败保留可重试：这三张卡没有「第二终态」，失败就回到待确认。 */
+      retryable: '可以再点一次'
+    }
+  },
+  /* 看板工具的中文显示名（时间轴 / tool_search 卡片用）。
+     这些工具是 DevaPlus 独有的，上游 `messages.ts` 没有，所以词条放这里、深合并进 `chat.tool`。
+     键 = `blocks.tsx` 里 `TOOL_META` 的 key，与现有 `chat.tool.browser` 同一套。 */
+  chat: {
+    tool: {
+      boardProjects: '看板项目',
+      boardList: '看板列表',
+      boardGet: '看板详情',
+      boardSearch: '搜索看板',
+      boardDecisions: '看板决策',
+      boardComment: '看板评论',
+      boardResolve: '标记评论已解决',
+      boardLinkCommit: '关联提交',
+      boardMove: '移动看板卡',
+      boardProposeDecision: '提议决策',
+      boardCreate: '新建看板卡'
+    },
+    /* 看板工具的**步骤动词**（时间轴「已处理 N 步」里的动词）。键 = 工具 key，
+       与 `chat.tool` 同套；三态对应 ToolText 的 doing / base(失败) / done。
+       只加 chat.tool 不加这里，会露出 `chat.flow.done.boardXxx` 裸键。 */
+    flow: {
+      base: {
+        boardProjects: '查看看板项目',
+        boardList: '查看看板列表',
+        boardGet: '查看看板详情',
+        boardSearch: '搜索看板',
+        boardDecisions: '查看看板决策',
+        boardComment: '写看板评论',
+        boardResolve: '标记评论已解决',
+        boardLinkCommit: '关联提交',
+        boardMove: '移动看板卡',
+        boardProposeDecision: '提议决策',
+        boardCreate: '新建看板卡'
+      },
+      done: {
+        boardProjects: '已查看看板项目',
+        boardList: '已查看看板列表',
+        boardGet: '已查看看板详情',
+        boardSearch: '已搜索看板',
+        boardDecisions: '已查看看板决策',
+        boardComment: '已写看板评论',
+        boardResolve: '已标记评论已解决',
+        boardLinkCommit: '已关联提交',
+        boardMove: '已移动看板卡',
+        boardProposeDecision: '已提议决策',
+        boardCreate: '已新建看板卡'
+      },
+      doing: {
+        boardProjects: '正在查看看板项目',
+        boardList: '正在查看看板列表',
+        boardGet: '正在查看看板详情',
+        boardSearch: '正在搜索看板',
+        boardDecisions: '正在查看看板决策',
+        boardComment: '正在写看板评论',
+        boardResolve: '正在标记评论已解决',
+        boardLinkCommit: '正在关联提交',
+        boardMove: '正在移动看板卡',
+        boardProposeDecision: '正在提议决策',
+        boardCreate: '正在新建看板卡'
+      }
     }
   }
 } satisfies MessageTree
@@ -411,68 +1216,63 @@ export const forkEn = {
       failureExpand: 'Show all {n}',
       failureCollapse: 'Collapse to the first few',
       failureHint:
-        'These items were not written. Memory failures are usually quota limits — delete a few memories you no longer need and import again to pick them up.',
+        'These items were not written. Memory failures are usually quota limits; delete a few memories you no longer need and import again to pick them up.',
       reason: {
-        budget: 'Memory budget reached — not written',
-        full: 'Memory entry limit reached — not written',
-        tooLong: 'Memory entry too long — not written',
+        budget: 'Memory budget is full — delete a few old memories, then import',
+        full: 'Memory entry limit reached — delete a few old memories, then import',
+        tooLong: 'This memory entry is over the length limit — shorten it, then import',
         missingRoot: 'This project has no recorded path, so its memories were skipped',
-        importedProviderMissing:
-          'An imported provider is no longer in the config — something else likely overwrote it. Import again to restore it.',
-        configWriteFailed: 'Couldn’t write config — check permissions or disk space',
+        importedProviderMissing: 'The imported provider is missing from the config — import again to restore it',
+        configWriteFailed: 'Couldn’t write the config (permission denied or disk full)',
         targetConfigUnreadable:
-          'This app’s config.json can’t be read — no providers were imported so your existing config stays untouched',
-        linkFailed: 'Couldn’t create the link — permission likely denied',
-        targetWriteFailed: 'Couldn’t write to the destination (permissions, disk or path) — this item was not imported',
-        noEncryption: 'This machine can’t store keys — add them again by hand',
+          'This app’s config can’t be read — no providers were imported, so your existing config stays untouched',
+        linkFailed: 'Couldn’t create the link (permission denied)',
+        targetWriteFailed: 'Couldn’t write to the destination (permission denied, disk full, or a bad path)',
+        noEncryption: 'This machine can’t store keys — add them again in Settings > Models',
         targetBlocked: 'The destination is taken by a folder or file of the same name — nothing written',
         targetUnreadable:
-          'Something with that name is there but can’t be read (another app may have it open) — it was not overwritten',
-        copyTruncated: 'The copy came out incomplete (the write was interrupted); the partial file was discarded — import again',
+          'Something with that name can’t be read (another app may have it open) — it was not overwritten',
+        copyTruncated: 'The copy came out incomplete; the partial file was discarded — import again',
         sourceSecretsCorrupt:
-          'The upstream secrets file is corrupt and couldn’t be parsed — no keys were imported. Check the file',
+          'The secrets file couldn’t be read, so no keys were imported. Add the keys again in Settings > Models',
         sourceSecretsUnreadable:
-          'The upstream secrets file can’t be read (it may be in use) — no keys were imported. Try again later',
+          'The secrets file may be in use by another app, so no keys were imported. Close whatever is using it, then import again',
         sourceMcpUnreadable:
-          'The upstream MCP config can’t be read (it may be in use) — no MCP servers were imported. Try again later',
+          'The MCP config may be in use by another app, so no servers were imported. Close whatever is using it, then import again',
         sourceMcpCorrupt:
-          'The upstream MCP config is corrupt and couldn’t be parsed — no MCP servers were imported. Check mcp.json',
+          'The MCP config couldn’t be read, so no servers were imported. Fix the upstream config, then import again',
         sourceMcpEnabledUnknown:
-          'The MCP server was imported, but the upstream config can’t be read, so whether it was on is unknown — enable it on the MCP page if you need it',
-        mcpWriteFailed:
-          'The MCP config couldn’t be written to disk (permissions or disk full) — this entry will be lost after a restart',
-        mcpUnsafeId:
-          'This MCP server’s id can’t be used as a config key (it contains a colon or separator), so it wasn’t imported. Rename it upstream and import again',
+          'Imported, but whether it was on can’t be read. Enable it under Settings › Extensions if you need it',
+        mcpWriteFailed: 'Couldn’t write the local MCP config (permission denied or disk full); this entry is lost after a restart',
+        mcpUnsafeId: 'Its id contains a colon or separator, so it can’t be a config key. Rename it in the upstream Deva, then import',
         sourceConfigUnreadable:
-          'The upstream config file can’t be read (it may be in use) — no providers were imported. Try again later',
+          'The config file may be in use, so no providers were imported. Close whatever may be using it, then import again',
         sourceConfigCorrupt:
-          'The upstream config file is corrupt and couldn’t be parsed — no providers were imported. Check config.json',
+          'The config file couldn’t be read, so no providers were imported. Add them again in Settings > Models',
         sourceMemoryUnreadable:
-          'The upstream memory file can’t be read (it may be in use) — memories in this scope were not imported. Try again later',
+          'The memory file may be in use, so this scope was not imported. Close whatever may be using it, then import again',
         sourceMemoryCorrupt:
-          'The upstream memory file is corrupt and couldn’t be parsed — memories in this scope were not imported. Check memory.json',
+          'The memory file couldn’t be read, so this scope was not imported. Fix the upstream memories, then import again',
         sourceDirUnreadable:
-          'This upstream folder can’t be read, so none of its data was imported. Check permissions or close the app using it, then import again',
-        sourceFileUnreadable:
-          'This upstream file can’t be read (it may be in use) — this item was not imported. Try importing again later',
-        sourceNotAFile:
-          'This upstream entry is not a regular file (a folder with the same name may be in the way) — it can’t be imported. Check the upstream data',
-        secretsWriteFailed: 'The key couldn’t be written to the local secrets file — check permissions or disk space',
+          'The folder couldn’t be read, so none of its data was imported. Check permissions, or close the app using it, then import again',
+        sourceFileUnreadable: 'The file may be in use, so this item was not imported. Close whatever is using it, then import again',
+        sourceNotAFile: 'A folder of the same name is in the way, so this item cannot be imported. Deal with it in the upstream Deva first',
+        secretsWriteFailed: 'The key couldn’t be written to the local secrets file (permission denied or disk full)',
         secretsStoreUnreadable:
-          'The local secrets file itself can’t be read (corrupted or in use). Nothing was written so the other keys inside are not overwritten — check secrets.json',
+          'The local secrets file can’t be read (corrupted or in use). Nothing was written, so the other keys inside stay intact',
         avatarCopyFailed: 'The avatar couldn’t be copied — the persona itself was imported and is usable',
         sessionHistoryLocked:
-          'This conversation is still running, so its history is locked and nothing was imported this time. No data was lost — import again after that turn finishes and it will be picked up',
+          'This conversation is still running, so its history is locked. Import again after the turn finishes and it will be picked up; no data was lost',
         sessionMediaMissing:
-          'The attachments for this conversation (images, PDFs) aren’t ready yet. It was left out this time so you don’t end up with a conversation whose attachments can’t be opened. Check that the attachments exist upstream, or import again once they finish'
+          'The attachments aren’t ready yet. This conversation was left out so it wouldn’t end up with attachments that can’t be opened; import again once they finish'
       },
       secretNote: {
-        noEncryption: 'This machine can’t store keys — {n} to add by hand',
+        noEncryption: 'This machine cannot save keys — {n} to add by hand',
         invalid: '{n} keys were empty or corrupt in the source',
         skipped: '{n} already present, kept yours',
         ignored: '{n} not applicable, ignored',
         failed: '{n} couldn’t be written',
-        rekeyed: '{n} of them were unusable before and are fixed now'
+        rekeyed: '{n} of them could not be used before and work now'
       },
       pluginManagedN: '{n} managed by a plugin, not imported',
       pluginManagedNOne: '1 managed by a plugin, not imported',
@@ -491,7 +1291,7 @@ export const forkEn = {
       },
       unrecoverable: {
         title: '{n} keys need to be entered again',
-        hint: 'These were encrypted by the original app and can’t be read here. Add the matching keys again under Settings › Models and they will work — everything else was imported, no need to start over.',
+        hint: 'These were encrypted by the original app and cannot be read here. Add the matching keys again under Settings › Models and they will work — everything else was imported, no need to start over.',
         more: '{n} more',
         goSettings: 'Go to Settings › Models'
       },
@@ -576,7 +1376,7 @@ export const forkEn = {
       restoreDowngraded: '{n} items pointed at external folders that no longer exist and were restored as independent copies (no longer linked to the outside repo): {list}',
       restoreUnrecovered: '{n} items were NOT restored: they pointed at external folders, and neither the folder nor the bundle had their content, so only empty folders remain. Re-mount them or copy the content back by hand: {list}',
       restoreIncomplete: '{n} items were only partially restored; they work but are missing content (each entry shows "missing/total"): {list}',
-      restoreIncompleteTruncated: 'Note: some of those gaps were already there at export time rather than caused by a damaged bundle — {why}. Exporting again and picking the important folders can fill them in.',
+      restoreIncompleteTruncated: 'Note: some of those gaps were already there at export time rather than caused by a damaged bundle. {why}. Exporting again and picking the important folders can fill them in.',
       restoreDirsFailed: '{n} empty folders could not be recreated (usually because a file with the same name is in the way): {list}',
       truncatedTooBig: 'those folders exceeded the size limit during export',
       truncatedTooMany: 'those folders exceeded the file-count limit during export',
@@ -615,6 +1415,7 @@ export const forkEn = {
       sizeUnknown: 'Size unknown',
       noSession: 'No linked chats',
       sessionCount: '{n} chats',
+      sharedWrite: 'Concurrent writers',
       dirtyMeta: '{n} uncommitted changes',
       dirtyUnknown: 'Changes unknown',
       dirtyClean: 'No uncommitted changes',
@@ -659,7 +1460,13 @@ export const forkEn = {
         prune: 'Remove git entry',
         pruneHint: 'Deletes no files (the folder is already gone); only cleans the git entry.',
         branchKept: 'Branch {branch} is kept.',
-        confirm: 'Remove this worktree? Its folder and everything inside will be deleted. This cannot be undone.\n{path}',
+        confirm:
+          'Remove this worktree?\n\n· Its folder and everything inside will be deleted, uncommitted changes included. This cannot be undone.\n· Branch {branch} and the commits on it are kept, so you can carry on from it later.\n\n{path}',
+        branchAsk: 'What about branch {branch}?',
+        branchAskBody:
+          'Branch {branch} is kept by default — its commits stay, and you can switch back to it or work on it later.\n\nOnly pick “Delete the branch too” if you are sure you no longer want those commits.',
+        branchDelete: 'Delete the branch too',
+        branchKeep: 'Keep the branch',
         dirtyTitle: 'Uncommitted changes',
         dirtyConfirm: 'This worktree has {n} uncommitted changes. Removing it will discard them for good. Continue?',
         force: 'Remove anyway',
@@ -725,6 +1532,613 @@ export const forkEn = {
         reveal: 'Show in file manager'
       },
       reveal: 'Show in file manager'
+    },
+    /*
+     * Failure reasons for the "New workspace" start-point picker (redesign/NewWorktreePicker.tsx).
+     * Moved here from messages.ts on 2026-11-27 — fork.ts is where fork-only strings belong,
+     * and leaving them in messages.ts means resolving conflicts in the same big file on every
+     * upstream merge. The renderer builds the key dynamically (`cf.wtpick.reason.${reason}`),
+     * so moving them needs no code change.
+     */
+    wtpick: {
+      reason: {
+        'not-a-repo': 'This folder is not a git repository. Pick a folder that is.',
+        'bad-base': 'That start point is invalid; pick another branch or commit.',
+        'bad-branch': 'That start point cannot be used as a branch name. Pick another.',
+        'branch-exists': 'That branch name already exists. Pick another.',
+        'path-exists': 'That folder already exists; it will not be overwritten or deleted. Pick another path.',
+        'path-too-long': 'Path too long, over the 180 character limit. Use a shorter one.',
+        'path-inside-repo': 'A worktree cannot live inside the repository. Pick another location.',
+        'path-outside-root': 'A worktree must live inside the current worktree root. Change it in Settings > Workspace.',
+        'slug-collision': 'That name clashes with an existing worktree. Pick another.',
+        'no-git': 'git was not found; install it first.',
+        error: 'The check could not finish. Try again.',
+        /* The five codes `create` raises itself (precheck codes are passed through above).
+           Without these the UI falls back to the raw code, e.g. `mkdir-failed`. */
+        'needs-confirm': 'This action needs confirmation first.',
+        'record-write-failed': 'The worktree was created but the record was not written. Refresh the list, then retry.',
+        'mkdir-failed': 'Could not create the folder; check disk space and write permission.',
+        'add-failed': 'git could not create the worktree, possibly due to disk space or permission.',
+        'verify-failed': 'It was created but failed verification and cleanup was attempted. Check its state in Settings > Workspace.'
+      }
+    },
+    /* Member handoff report card (W4, features/chat/MemberReportCard.tsx). */
+    hf: {
+      did: 'Did',
+      hit: 'Hit',
+      fix: 'Fixed',
+      pending: 'To handle',
+      done: 'Done',
+      merged: 'Merged',
+      held: 'Held',
+      mergeable: 'Safe to merge',
+      notMergeable: 'Better not merge yet',
+      noVerdict: 'Waiting for it to read the changes',
+      diffToggle: 'See what it read',
+      merge: 'Merge',
+      hold: 'Not now',
+      jump: 'Open its session',
+      receiptMerge: 'Recorded: merge',
+      receiptHold: 'Recorded: hold, left in the workspace',
+      decidedAlready: 'This one has already been decided',
+      decideFailed: 'Could not find this handoff; the conversation may have changed',
+      decideCompacting: 'This conversation is being compacted; try again in a moment'
+    },
+    /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
+    board: {
+      tab: 'Board',
+      title: 'Board',
+      collapseSide: 'Collapse filter panel',
+      expandSide: 'Expand filter panel',
+      subReq: 'Requests',
+      subBug: 'Bugs',
+      /* The old four mutually-exclusive filters were replaced by four stackable
+         dimensions: search + stale + missing + drafts. "Assigned to me / Created by me"
+         were removed per the user's decision, and owner is no longer shown on cards,
+         so filterMine / filterCreated / owner / unassigned were dropped too. */
+      filterDrafts: 'Drafts',
+      draftsAll: 'All',
+      draftsOnly: 'Drafts only {n}',
+      projectLabel: 'Project',
+      projectDefaultName: 'Default project',
+      kindLabel: 'Type',
+      searchPlaceholder: 'Search titles, comments, tags',
+      filterStale: 'Stale',
+      staleNone: 'Any',
+      staleOver: 'Over {n} days',
+      staleDays: '{n} days',
+      staleTitle: 'Has been in this column for {n} days',
+      filterMissing: 'Missing',
+      missingNone: 'Any',
+      missingNoReport: 'No report',
+      colClarify: 'To clarify',
+      colClarified: 'Clarified',
+      colPlanned: 'Planned',
+      colBuilding: 'Building',
+      colCancel: 'Cancelled',
+      reopen: 'Reopen',
+      reopened: 'Reopened to To clarify',
+      /* 已结项卡重新打开：回到结项时那一列，文案带列名。 */
+      reopenedToColumn: 'Reopened, back to {col}',
+      reopenFailed: 'Could not reopen; the card may have changed',
+      moveToTrash: 'Move to trash',
+      movedToTrash: 'Moved to trash',
+      cardMenu: 'More actions',
+      moveToCancel: 'Move to cancelled',
+      movedToCancel: 'Moved to cancelled',
+      trashConfirm: 'Trashed cards can be restored for 30 days, then they are removed automatically.',
+      archiveEntry: 'Closed & trash',
+      archiveTitle: 'Closed & trash',
+      tabClosed: 'Closed',
+      tabTrash: 'Trash',
+      closedEmpty: 'No closed cards yet',
+      closedEmptyHint: 'Cards you close in the Building column show up here',
+      trashEmpty: 'Trash is empty',
+      trashEmptyHint: 'Cards moved to trash from the card detail stay here for 30 days',
+      remainingDays: '{n} days left',
+      restoreDiscarded: 'Restore',
+      trashedRestored: 'Restored to its original column',
+      trashRestoreFailed: 'Could not restore this card',
+      closedAtMeta: 'Closed {at}',
+      trashedAtMeta: 'Trashed {at}',
+      wasColumn: 'Was in: {col}',
+      resetToSeed: 'Reset to seed data',
+      resetConfirmTitle: 'Reset to seed data',
+      resetConfirmMessage: 'This clears all board data you added or edited and restores the initial demo content. This cannot be undone.',
+      resetConfirmOk: 'Reset',
+      resetDone: 'Reset to seed data',
+      resetUnavailable: 'Only available in preview (use real data in the app)',
+      emptyCol: 'No cards yet',
+      /* ── 子卡（child cards）── 与中文侧同一批键，术语对应。 */
+      kidsProgress: '{done}/{total} done',
+      kidsDropped: '{n} dropped',
+      kidsShelved: '{n} shelved',
+      kidPending: 'Not started',
+      kidDoing: 'In progress',
+      kidDone: 'Done',
+      kidDropped: 'Dropped',
+      kidShelved: 'Shelved',
+      kidShelvedFrom: 'Shelved (was: {state})',
+      kidsTab: 'Sub-items',
+      kidsEmpty: 'No sub-items yet',
+      kidsIsChild: 'This is a sub-item, it does not break down further',
+      emptyBoard: 'No cards on this board yet',
+      /* Three stackable filter conditions cannot be named in one sentence
+         ("search for key AND over 7 days AND no report"), so this just says
+         nothing matched and offers one way out: clear the filters. */
+      emptyFilter: 'No matching cards',
+      emptyFilterHint: 'Clear the filters to see every card on this board',
+      clearFilters: 'Clear filters',
+      newCard: 'New card',
+      draftTag: 'Draft',
+      draggedTag: 'Moved by hand, unconfirmed',
+      comments: 'Comments',
+      ownerPlaceholder: 'Leave empty and nobody is assigned',
+      confirmDraft: 'Confirm as established',
+      discardDraft: 'Discard',
+      confirmColumn: 'Keep in this column',
+      columnConfirmed: 'Kept in this column',
+      advance: 'Move to {col}',
+      advanced: 'Moved to {col}',
+      back: 'Back to board',
+      backToParent: 'Back to parent',
+      backToArchive: 'Back to archive',
+      openArchiveDetail: 'View details',
+      /* Detail fields (added per the user's eight decisions). */
+      fieldPriority: 'Priority',
+      fieldStale: 'Stalled',
+      fieldActivity: 'Last activity',
+      fieldTags: 'Tags',
+      fieldDescription: 'Description',
+      descriptionPlaceholder: 'What this card should do, and why',
+      descDone: 'Done',
+      descCancel: 'Cancel',
+      draftCannotDrag: 'Confirm a draft card first before dragging it to another column',
+      tagPlaceholder: 'Add tag, separate multiple with commas',
+      tagBatchNote: 'Add several at once with commas, semicolons, or 、',
+      tagRemove: 'Remove this tag',
+      tagAdd: 'Tag',
+      tagMore: 'Show all tags',
+      attachReadFailed: 'Could not read that file, try another one',
+      detailSaveFailed: 'Could not save, try again in a moment',
+      fieldStatus: 'Status',
+      fieldSession: 'From',
+      priUnset: 'Not set',
+      unitDay: 'd',
+      metricKidsDone: 'Sub-items done',
+      metricDecisionsPending: 'Decisions to confirm',
+      rich: {
+        toolbar: 'Text formatting',
+        placeholder: 'Add notes, Markdown works',
+        h1: 'Heading 1',
+        h2: 'Heading 2',
+        h3: 'Heading 3',
+        bold: 'Bold',
+        italic: 'Italic',
+        underline: 'Underline',
+        strike: 'Strikethrough',
+        link: 'Link',
+        quote: 'Quote',
+        inlineCode: 'Inline code',
+        codeBlock: 'Code block',
+        ul: 'Bulleted list',
+        ol: 'Numbered list',
+        check: 'Task list',
+        image: 'Add image'
+      },
+      sessionOpen: 'Open that conversation',
+      sessionJump: 'Preview does not navigate; the real app would open conversation {id}',
+      /* 认领会话（方案第二步）：谁在管这张卡。与「来源」是两件事——来源是"谁建的"，认领是"谁在管"。 */
+      claimsLabel: 'Responsible conversation',
+      projectPick: 'Switch project',
+      projectNew: 'New project',
+      projectManage: 'Manage projects',
+      projectName: 'Project name',
+      projectNamePh: 'e.g. Website redesign',
+      projectRoot: 'Bound folder (optional)',
+      projectRootNone: 'Not bound',
+      projectRootPick: 'Choose folder',
+      projectRootClear: 'Clear',
+      projectCurrent: 'Current',
+      projectRename: 'Rename',
+      projectDelete: 'Delete',
+      projectDeleteAsk: 'This project still has {n} cards. Place them before deleting:',
+      projectCardsArchive: 'Archive the whole project (cards and project are kept, restorable later)',
+      projectCardsMove: 'Move the cards to another project, then delete this project',
+      projectNoTarget: 'No other project to move to',
+      projectArchiveConfirm: 'Archive project',
+      projectDeleteConfirm: 'Delete project',
+      projectArchivedOk: 'Archived "{name}". It is now under Archived and can be restored any time',
+      projectArchive: 'Archive project',
+      projectGone: 'That project no longer exists',
+      projectInvalid: 'That project name or folder is not usable — adjust it and try again',
+      projectCreateOk: 'Create',
+      projectSaveName: 'Save name',
+      projectMovedTitle: 'Card numbers changed (moved to {to})',
+      projectMovedHint: 'A number is only unique inside its own project, so it is renumbered in the target project. The new one can be higher or lower, which does not mean the card changed. Use the new numbers from now on:',
+      projectMovedItem: '#{from}→#{to}',
+      projectMovedOk: 'Got it',
+      projectDeleteSimple: 'Delete project "{name}"?',
+      projectManageClose: 'Close',
+      projectErrInvalid: 'The project name or folder is not usable. Change it and try again',
+      projectErrNotFound: 'This project no longer exists (it may have been deleted elsewhere). The list has been refreshed',
+      projectErrWriteFailed: 'Could not write to disk',
+      projectErrForbidden: 'This action is not allowed',
+      projectErrUnknown: 'The action did not succeed',
+      projectArchiveHint: 'Archiving only hides the project from the board: cards, numbers, comments and decisions are all kept, and you can restore it any time. Deleting is what requires deciding what happens to the cards.',
+      projectArchivedGroup: 'Archived',
+      projectUnarchive: 'Restore',
+      projectUnarchived: 'Restored "{name}". You can select it in the project list again',
+      projectArchivedSwitch: 'Archived "{name}". Switched to "{name2}"',
+      projectDeletedSwitch: 'Deleted "{name}". Switched to "{name2}"',
+      projectDeletedNoTarget: 'Deleted "{name}". There are no other projects',
+      /* 删的**不是当前项目**（删别的项目）时用：只说删掉了哪个，不提切换。 */
+      projectDeletedOk: 'Deleted "{name}"',
+      claimActive: 'Active',
+      claimCount: '+{n}',
+      claimCountFull: '{n} more conversations are also responsible for this card',
+      claimRelease: 'End responsibility',
+      claimReleaseOne: 'Stop',
+      claimReleased: 'No longer responsible',
+      claimReleaseMissing: 'That claim no longer exists',
+      claimLatest: 'Latest: {name}',
+      claimNone: 'Unassigned',
+      claimNoneFull: 'No conversation is responsible for this card yet, so its comments wake nobody up. Pick one with Assign.',
+      claimAssign: 'Assign',
+      claimChange: 'Change',
+      claimPickTitle: 'Assign to which conversation',
+      claimNoSessions: 'No conversations yet. Start one above, then come back to assign it.',
+      claimLoading: 'Reading conversation list…',
+      claimCurrent: 'current',
+      claimIdle: 'This conversation manages this card; no comments are waiting',
+      claimPendingTitle: '{n} comments are waiting for this conversation',
+      claimBusy: 'Working on it',
+      claimStuckTitle: 'Waiting {n} min and still not started; it may not have been triggered',
+      claimMore: '{n} more',
+      claimQueueUnknown:
+        'This conversation manages this card, but the queue state could not be read, so pending comments cannot be confirmed',
+      claimUntitled: '(untitled conversation)',
+      claimCancel: 'Cancel',
+      claimFailed: 'Could not assign; please try again',
+      draftConfirmTitle: 'Confirm this draft card',
+      draftBadge: 'Draft, not confirmed',
+      draftConfirmBody: 'Confirming turns this into a real card and links it to this conversation, so later comments will wake this conversation.',
+      draftConfirmAction: 'Confirm',
+      draftOpenBoard: 'Open in board',
+      draftConfirmDone: 'Confirmed as a real card and linked to this conversation',
+      draftChip: 'Draft',
+      draftChipTitle: 'A draft card created in this conversation; open to confirm it into a real card',
+      commentMissingSection: 'This comment is missing a section: {name}',
+      commentPlaceholder: 'Write your comment…',
+      /* A commit comment is a plain code-review note — no three-section template, so it must not
+         reuse `commentPlaceholder`; that wording implies a template that is never enforced. */
+      commitCommentPlaceholder: 'Your opinion on this commit. Ctrl+Enter to submit',
+      commentSubmit: 'Add comment',
+      commentResolve: 'Mark resolved',
+      commentReopen: 'Reopen',
+      commentShow: 'Show',
+      commentHide: 'Hide',
+      commentReply: 'Reply',
+      replyByAI: 'AI reply',
+      replyPlaceholder: 'Reply to this… (Ctrl+Enter to send)',
+      commentResolved: 'Resolved',
+      commentAi: 'AI',
+      commentDelete: 'Delete',
+      /* Deleting a top-level comment also deletes its replies. Report the count: silently
+         dropping N replies looks like the user missed them, and "who deleted my reply"
+         becomes unanswerable. */
+      commentDeleted: 'Comment deleted',
+      commentDeletedWith: 'Comment deleted, along with {n} replies',
+      commentDeleteConfirm: 'Delete this comment?',
+      commentDeleteConfirmWith: 'Delete this comment and its {n} replies.',
+      commentBlocked: 'Still missing "{names}" (keep the heading in Chinese); fill them in before submitting',
+      commentEmpty: 'Write something before submitting',
+      cancel: 'Collapse',
+      editHint: 'Double-click to edit',
+      noComments: 'No comments yet',
+      commitBack: 'Back to card',
+      commitFiles: 'Files ({n})',
+      commitNoFiles: 'This commit has no recorded file changes',
+      commitComments: 'Comments ({n})',
+      commitsHead: 'Commits ({n})',
+      commits: 'Commits',
+      commitsEmpty: 'No linked commits yet.',
+      verifyTab: 'Verify',
+      verifyEmpty: 'No verification records yet. Commands run and their results will show here after AI verifies.',
+      verifyPass: 'Pass',
+      verifyFail: 'Fail',
+      verifyPending: 'Pending',
+      verifyCatPositive: 'Positive',
+      verifyCatNegative: 'Negative',
+      verifyCatRegression: 'Regression',
+      verifyHistoryShow: 'History ({n})',
+      verifyHistoryHide: 'Hide history',
+      activityTab: 'Activity',
+      activitySortLabel: 'Activity sort',
+      commentSortLabel: 'Comment sort',
+      segOldest: 'Oldest',
+      segNewest: 'Newest',
+      activityEmpty: 'No activity yet. Stages this request moves through will be recorded here by time.',
+      stageClarify: 'Clarify',
+      stagePlan: 'Plan',
+      stageBuild: 'Build',
+      stageCr: 'CR',
+      stageVerify: 'Verify',
+      stageClose: 'Close',
+      milestoneCommit: 'Commit',
+      milestoneCr: 'CR',
+      decisions: 'Decisions',
+      decisionsEmpty: 'No decisions yet. Record what was decided, what was rejected, and why.',
+      commitAttachOne: 'Link a commit',
+      commitPlaceholder: 'Paste a commit sha or its first characters',
+      commitLookup: 'Look up',
+      commitAttach: 'Link',
+      commitRemove: 'Unlink',
+      commitCopySha: 'Copy {sha}',
+      commitNotFound: 'No such commit. Check the sha and the repository',
+      commitBadSha: 'A sha uses hex characters only (0-9, a-f), at least 4 of them',
+      commitSource: { manual: 'manual', gitlog: 'auto' },
+      timeJustNow: 'just now',
+      timeMinutes: '{n} min ago',
+      timeHours: '{n} h ago',
+      timeDays: '{n} d ago',
+      activityDays: 'idle {n} d',
+      activityTitle: 'Last activity: {at}',
+      activityLabel: 'Last activity: {at}',
+      activityTitleFull: 'Any write counts: comments, commits, description, column move',
+      commentAdded: 'Comment added',
+      commitReplyUnavailable: 'Replying to a commit comment needs a main-process channel; preview only for now',
+      /* ── Decisions (W2) ── */
+      decisionSection: 'Decisions',
+      decisionAdd: 'Add decision',
+      decisionConfirm: 'Confirm',
+      decisionRejectAction: 'Reject',
+      decisionProposed: 'Proposed',
+      decisionSuperseded: 'Superseded',
+      decisionConclusionLabel: 'Conclusion',
+      decisionConclusionHint: 'One sentence on what was settled',
+      decisionRejectedLabel: 'Rejected',
+      decisionRejectedHint: 'The option that lost (leave empty if none)',
+      decisionReasonLabel: 'Reason',
+      decisionReasonHint: 'Why this, or why the other one was rejected',
+      decisionReasonRequired: 'A reason is required; without it the decision is worthless',
+      decisionRequired: 'This field is required',
+      decisionScopeLabel: 'Scope',
+      decisionScopeHint: 'Module name or file path, used to look decisions up by module',
+      decisionFieldValue: '{field}: {value}',
+      decisionSave: 'Save',
+      decisionAdded: 'Decision recorded',
+      decisionSaveFailed: 'Could not record the decision',
+      decisionStatusFailed: 'Could not change the decision status',
+      decisionForbidden: 'This needs to be confirmed by you',
+      /* ── Decision stages (W3 routes rollback by them) ── */
+      decisionStage: {
+        semantic: 'Semantic',
+        scope: 'Scope',
+        detail: 'Detail'
+      },
+      decisionStageLabel: 'Which layer this decision belongs to',
+      decisionStageHint: {
+        semantic: 'What to build changed: suggests rolling back to Clarified',
+        scope: 'How much to build changed: suggests rolling back to Planned',
+        detail: 'Implementation detail only: fix in place, no rollback'
+      },
+      decisionRestore: 'Restore',
+      /* ── Rollback suggestion (D10 / D11) ── */
+      rollbackSuggestion: 'A decision went stale; roll back to {target}',
+      rollbackAccept: 'Roll back as suggested',
+      rollbackDone: 'Rolled back; the reason is in the comments',
+      rollbackFailed: 'Could not roll back this card',
+      rollbackEvidenceTitle: 'A decision went stale; the card was rolled back',
+      rollbackEvidenceRule:
+        'Rule: rollback follows the kind of change — semantic goes to Clarified, scope goes to Planned, implementation detail stays. This one went from {from} to {target}.',
+      rollbackEvidenceDecisions: 'Stale decisions:',
+      rollbackEvidenceItem: '- "{conclusion}" ({scope}, {stage} level)',
+      rollbackEvidenceSource:
+        'Source (`.deva/art/article.md:128`): "if the comment involves a change of requirement semantics or scope, it goes back to the requirements or plan stage for re-confirmation, rather than being patched in place."',
+      confirmed: 'Confirmed; the card moved to the next column',
+      confirmFailed: 'Could not confirm this card; it may have changed',
+      setColumnFailed: 'Could not move this card; it may have changed',
+      undoStale: 'This card has changed since; not undone (avoids overwriting your later changes)',
+      undoFailed: 'Could not undo; the card may have changed',
+      imageNoAlt: 'Image in the text',
+      imageErrType: 'Only image files can be inserted',
+      imageErrSize: 'The image is over 10MB; compress it before inserting',
+      imageErrUpload: 'Could not insert this image',
+      imageBroken: 'This image is no longer available',
+      addCardTitle: 'Title',
+      addCardTitlePlaceholder: 'One line on what needs doing',
+      addCardKind: 'Kind',
+      addCardOwner: 'Owner',
+      addCardDraft: 'Save as draft first',
+      addCardSubmit: 'Create',
+      addCardCancel: 'Cancel',
+      commentsOpen: 'View {n} comment(s)',
+      sideComments: '{total} comment(s), {open} unresolved',
+      sideCommentsDone: '{total} comment(s), all resolved',
+
+      closeoutEntry: 'Close out',
+      closeoutCancel: 'Cancel',
+      closeoutDone: 'Closed out, this card is off the board',
+      closeoutUnavailable: 'Cannot open the close-out conversation right now, try again later',
+      closeoutNoModel: 'No model is available yet. Pick a model in Settings before closing out.',
+      closeoutStable1: 'Facts settled this time',
+      closeoutStable1Guide: 'Conclusions you can rely on from now on, one per sentence',
+      closeoutStable2: 'Practices worth keeping',
+      closeoutStable2Guide: 'The steps to repeat when you hit the same kind of thing',
+      closeoutImprove1: 'Do again next time (what worked)',
+      closeoutImprove1Guide: 'What worked this time and is worth keeping',
+      closeoutImprove2: 'Avoid next time (detours taken)',
+      closeoutImprove2Guide: 'Pitfalls you hit, do not step in again',
+      closeoutAnalyzing: 'Deva is analyzing this card\'s history…',
+      closeoutAnalyzeStep1: 'Read comments',
+      closeoutAnalyzeStep2: 'Collect decisions',
+      closeoutAnalyzeStep3: 'Draft candidates',
+      closeoutManualPh: 'Type one…',
+      closeoutDeleteItem: 'Delete this item',
+      closeoutConfirm: 'Confirm & save',
+      closeoutReanalyze: 'Analyze again',
+      closeoutReanalyzeConfirmTitle: 'Re-analyzing will replace the current candidates',
+      closeoutReanalyzeConfirmBody: 'The candidates you have edited will be replaced by the new result, and your edits will not be kept. Continue?',
+      closeoutEmptyGroup: 'AI found no material of this kind in the history. You can add your own.',
+      /* ── G 结项提议卡（会话内嵌，原型）── 仅本卡专属三条，其余复用上方 closeoutStable/Improve/Confirm 等。 */
+      closeoutCardKind: 'Closeout proposal',
+      closeoutCardAdd: 'Add one',
+      closeoutCardDegradedHint: 'AI analysis failed. The four groups are empty; please fill them in manually.',
+      closeoutCardCanceled: 'Closeout canceled',
+      closedStatus: 'Closed',
+      closedFromCol: 'Was in: {col}',
+      closeoutClosedTab: 'Closeout',
+      closeoutClosedAt: 'Closed on {at}',
+      closeoutClosedEmpty: 'This card has no closeout content',
+      closeoutClosedGroupKnowledge: 'Durable knowledge',
+      closeoutClosedGroupProcess: 'Process improvements',
+
+      settingsNav: 'Board preferences',
+      setShowDrafts: 'Show draft cards',
+      setShowDraftsHint: 'When off, drafts stay out of the columns and the board only shows settled cards',
+      setAutoConfirm: 'Confirm on drop into In progress',
+      setAutoConfirmHint: 'When off, a card dropped there stays marked as moved by hand',
+      setColumnWidth: 'Column width',
+      setDefaultKind: 'New cards start on',
+      settingsWriteFailed: 'Setting was not saved',
+      /* ── 【prototype】in-conversation requirement cards (see the zh block above) ── */
+      badge: '{n} linked requirements',
+      badgeOne: '1 linked requirement',
+      currentTag: 'Current',
+      switchCurrent: 'Switch',
+      switchCurrentAria: 'Make #{seq} the current requirement of this conversation',
+      currentAria: '#{seq} is the current requirement of this conversation',
+      col_clarify: 'Clarify',
+      col_clarified: 'Clarified',
+      col_planned: 'Planned',
+      col_building: 'Building',
+      col_cancel: 'Cancelled',
+      col_done: 'Closed',
+      createKind: 'New card (AI proposal)',
+      createAccept: 'Create and claim',
+      createDecline: "Don't create",
+      createDone: 'Created and claimed by this conversation',
+      createDismissed: "Not created — nothing added to the board",
+      /* Duplicate-hit hint for board_propose_create (see the zh block above). */
+      dupDraft: 'There is already draft #{seq} "{title}" on the same topic — merge, or create a new one?',
+      dupClosed: '#{seq} "{title}" is already closed and looks like the same thing — redo it, or create a new card?',
+      dupPlain: '#{seq} "{title}" looks like the same thing — merge, or create a new one?',
+      untitled: '(untitled)',
+      fTitle: 'Title',
+      fTitlePlaceholder: 'What is this requirement called',
+      fKind: 'Type',
+      fDesc: 'Description',
+      fDescPlaceholder: 'What is wrong, and what should happen instead',
+      kind_req: 'Requirement',
+      kind_bug: 'Bug',
+      rowKind: 'Type',
+      rowClaim: 'Claimed by',
+      draftKind: 'Draft to real card (created by you)',
+      draftBody: 'Once confirmed it becomes a real card and is linked to this conversation, so comments wake this conversation.',
+      draftConfirm: 'Confirm',
+      draftCancel: 'Cancel',
+      draftDone: 'Confirmed as a real card and linked to this conversation',
+      draftCancelled: 'Left as is — still in the Clarify column',
+      rowColumn: 'Column',
+      rowState: 'State',
+      decisionKind: 'Proposed decision',
+      decisionAccept: 'Record it',
+      decisionReject: 'Reject',
+      decisionDone: 'Recorded as a decision on this card',
+      decisionRejected: 'Rejected — nothing recorded',
+      rowConclusion: 'Conclusion',
+      rowStage: 'Suggested stage',
+      rowCard: 'Card',
+      stageSuggested: 'AI suggestion',
+      stage_semantic: 'Semantics',
+      stage_scope: 'Scope',
+      /* Third tier uses the backend's own id (`detail`), see the zh-CN block. */
+      stage_detail: 'Implementation detail',
+      edit: 'Edit',
+      collapse: 'Collapse',
+      moveBody: 'Moved #{seq} "{title}" from {from} to {to}',
+      moveOpen: 'View card',
+      /* F advance-confirm card (only when crossing the clarified/planned/building quality gates) */
+      advanceKind: 'Column advance',
+      advanceAccept: 'Confirm advance',
+      advanceHold: 'Not yet',
+      advanceDoneTo: 'Now in "{to}"',
+      advanceDoneAria: 'Advance confirmed',
+      advanceHeld: 'Kept in its original column',
+      rowMove: 'Move',
+      rowBasis: 'Basis',
+      errStale: 'This card changed since it was proposed. Nothing was written — please review it again',
+      errLocked: 'This conversation is being compacted or rewound right now. Try again in a moment',
+      errNoProposal: 'This proposal is no longer valid (its turns may have been deleted). You can close this card',
+      errWriteFailed: 'Could not write to the board. Nothing changed there — please try again',
+      errBadAction: 'This proposal was already handled; nothing was repeated',
+      errInvalid: 'This proposal is incomplete and cannot be written to the board',
+      errNotFound: 'That card is gone (deleted or cleaned up)',
+      errForbidden: 'You do not have permission to do this',
+      errNoSession: 'That conversation could not be found; it may have been deleted',
+      errUnknown: 'The action did not go through. Please try again',
+      advanceStaleTag: 'Expired',
+      advanceStale: 'This card changed before you confirmed, so nothing moved. Please review it again',
+      retryable: 'You can try again'
+    }
+  },
+  /* 看板工具显示名（英文）。与 zh 同步，键同 `blocks.tsx` 的 TOOL_META key。 */
+  chat: {
+    tool: {
+      boardProjects: 'Board projects',
+      boardList: 'Board list',
+      boardGet: 'Board card',
+      boardSearch: 'Search board',
+      boardDecisions: 'Board decisions',
+      boardComment: 'Board comment',
+      boardResolve: 'Resolve comment',
+      boardLinkCommit: 'Link commit',
+      boardMove: 'Move card',
+      boardProposeDecision: 'Propose decision',
+      boardCreate: 'Create card'
+    },
+    /* 看板工具的步骤动词（英文）。与 zh 同步。 */
+    flow: {
+      base: {
+        boardProjects: 'View board projects',
+        boardList: 'View board list',
+        boardGet: 'View board card',
+        boardSearch: 'Search board',
+        boardDecisions: 'View board decisions',
+        boardComment: 'Write board comment',
+        boardResolve: 'Resolve comment',
+        boardLinkCommit: 'Link commit',
+        boardMove: 'Move card',
+        boardProposeDecision: 'Propose decision',
+        boardCreate: 'Create card'
+      },
+      done: {
+        boardProjects: 'Viewed board projects',
+        boardList: 'Viewed board list',
+        boardGet: 'Viewed board card',
+        boardSearch: 'Searched board',
+        boardDecisions: 'Viewed board decisions',
+        boardComment: 'Wrote board comment',
+        boardResolve: 'Resolved comment',
+        boardLinkCommit: 'Linked commit',
+        boardMove: 'Moved card',
+        boardProposeDecision: 'Proposed decision',
+        boardCreate: 'Created card'
+      },
+      doing: {
+        boardProjects: 'Viewing board projects',
+        boardList: 'Viewing board list',
+        boardGet: 'Viewing board card',
+        boardSearch: 'Searching board',
+        boardDecisions: 'Viewing board decisions',
+        boardComment: 'Writing board comment',
+        boardResolve: 'Resolving comment',
+        boardLinkCommit: 'Linking commit',
+        boardMove: 'Moving card',
+        boardProposeDecision: 'Proposing decision',
+        boardCreate: 'Creating card'
+      }
     }
   }
 } satisfies MessageTree

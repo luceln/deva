@@ -25,6 +25,7 @@ import {
   splitProcess
 } from '../features/chat/blocks'
 import { fill, Avatar } from './shell-common'
+import type { DispatchReqHandler } from './member-card-handlers'
 import { TaskSpeakerFace, HandoffNotice } from './TaskBar'
 
 /** 用户消息文本默认最多显示的行数，超出即折叠。 */
@@ -289,8 +290,10 @@ export const ConvMessage = memo(function ConvMessage({
   onAsk,
   onPlan,
   onMountReq,
+  onDispatchReq,
   onOpenProposal,
-  onOpenAutotask
+  onOpenAutotask,
+  onOpenReqCard
 }: {
   msg: ChatMessage
   /** 成员交差的回复：标题行（「前端已完成：任务」）单独画、前面带成员的小头像（msg 里已去掉这一行）。 */
@@ -316,8 +319,16 @@ export const ConvMessage = memo(function ConvMessage({
   onAsk: (key: string, answers: string[]) => void
   onPlan: (key: string, decision: 'approve' | 'keep' | 'ignore', feedback?: string) => void
   onMountReq: (key: string, path: string | null) => void
+  /**
+   * 回应派发确认卡（模型提议时必须回，否则模型永久挂住，`timedWait` 无超时）。
+   * 三态语义与完整说明见 `features/chat/DispatchRequestCard.tsx` 的 `DispatchReqHandler`：
+   * `newSessionId` 有值 = 建成；`null` 无 `reason` = 先不用；`null` 有 `reason` = 建会话失败。
+   */
+  onDispatchReq: DispatchReqHandler
   onOpenProposal: (block: Extract<ChatBlock, { kind: 'agentcard' }>) => void
   onOpenAutotask: (taskId: string) => void
+  /** 【prototype】需求卡 E 的「查看卡片」：卡 id 交给外壳定位（见 `BlockView.onOpenReqCard`）。 */
+  onOpenReqCard?: (cardId: string) => void
 }): React.JSX.Element {
   const { t } = useI18n()
   // 「工作过程」是否展开：进行中与结束后都默认收起；用户点开后在本次挂载内保持（跨过回合结束也不变）。
@@ -501,8 +512,10 @@ export const ConvMessage = memo(function ConvMessage({
           onAsk={onAsk}
           onPlan={onPlan}
           onMountReq={onMountReq}
+          onDispatchReq={onDispatchReq}
           onOpenProposal={onOpenProposal}
           onOpenAutotask={onOpenAutotask}
+          onOpenReqCard={onOpenReqCard}
         />
       )
     )

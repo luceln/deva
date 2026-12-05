@@ -11,6 +11,8 @@ export interface Layout {
   sidebarWidth?: number
   /** 「对话」页的会话列表已收起（只有对话页能收起）；缺省 = 展开。 */
   sidebarCollapsed?: boolean
+  /** 看板左栏（筛选栏）已由用户收起；缺省 = 展开。与 `sidebarCollapsed` 各自独立，宽度仍共享 `sidebarWidth`。 */
+  boardSideCollapsed?: boolean
   /** 输入框高度（px，文本区固定高、内容溢出框内滚动）；缺省 = COMPOSER_DEFAULT。 */
   composerHeight?: number
 }

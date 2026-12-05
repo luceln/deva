@@ -570,6 +570,40 @@ function promptCard(v: PromptView): Card {
     )
   }
 
+  /*
+   * dispatch（提议派发）：手机上只给「先不用」。
+   * 不能给「建好并进去」——建会话要带桌面卡上逐条挑过的结论与 revision，而
+   * `ChatCreateSessionRequest` 没有 `key`，手机上无从知道该带哪张卡的上下文。
+   */
+  if (v.kind === 'dispatch') {
+    if (v.state !== 'open')
+      return card(
+        [
+          md(
+            grey(
+              v.state === 'dispatched'
+                ? '已在电脑端另开对话。'
+                : v.state === 'failed'
+                  ? '派发没成功，已让它继续在原对话里做。'
+                  : '已跳过，继续在原对话里做。'
+            )
+          )
+        ],
+        { title: '提议派发', subtitle, template: v.state === 'dispatched' ? 'green' : 'grey' }
+      )
+    return card(
+      [
+        md(
+          `**${v.summary}**\n\n` +
+            (v.hint ? grey(v.hint) + '\n\n' : '') +
+            grey('要另开一个工作区做，需要在电脑端确认；这里可以先跳过，让它继续在原对话里做。')
+        ),
+        buttonRow([button('先不用', { k: 'dispatch', key: v.key })])
+      ],
+      { title: '提议派发', subtitle, template: 'orange' }
+    )
+  }
+
   if (v.state !== 'open')
     return card(
       [md(v.state === 'mounted' ? `已挂载：${code(v.root ?? '')}` : grey(v.state === 'skipped' ? '已跳过挂载。' : '请求已结束。'))],

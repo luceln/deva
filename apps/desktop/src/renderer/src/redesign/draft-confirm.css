@@ -1,0 +1,59 @@
+/*
+ * 会话内「草稿卡确认」弹窗（`DraftConfirmDialog.tsx`）。
+ *
+ * 类名一律 `cf-draftcf__*`：`cf-` 前缀是本目录（`redesign/`）约定，与看板域的 `bd__*` 分开，
+ * 一眼能看出「这是弹层、不是卡面」。只服务这一个弹层，独立成文件好整块删。
+ *
+ * 卡头（#序号 + 标题）与元信息行（列名 + 草稿徽标）复用产品既有排版件：
+ * 徽标用 `.cf-badge`（10.5px 角标），列名用灰字——两者别混（见 `redesign/AGENTS.md`）。
+ */
+.cf-draftcf {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-inset);
+}
+/* 图标与文字在同一行居中：用 flex，别只给图标 `vertical-align: middle`（block 容器里对不齐）。 */
+.cf-draftcf__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cf-draftcf__icon {
+  flex: 0 0 auto;
+  color: var(--fg-muted);
+}
+.cf-draftcf__seq {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.cf-draftcf__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--fg);
+}
+.cf-draftcf__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cf-draftcf__col {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.cf-draftcf__body {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
