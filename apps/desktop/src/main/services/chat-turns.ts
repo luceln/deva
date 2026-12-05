@@ -222,7 +222,7 @@ export function emitTurnStart(turnId: string, sessionId: string, history: Messag
   // 会重拉列表，故须在发出前落盘。
   if (getSession(sessionId)?.archived) setSessionArchived(sessionId, false)
   // 只转换末条，但图片 ref 要指向它在整份记录里的位置（末条下标）。
-  const [user] = toDisplayMessages(history.slice(-1), {}, [], {}, {}, {}, {}, [], undefined, {}, {}, history.length - 1)
+  const [user] = toDisplayMessages(history.slice(-1), { indexBase: history.length - 1 })
   if (user?.role === 'user') emit(turnId, sessionId, { type: 'turn_start', user })
 }
 

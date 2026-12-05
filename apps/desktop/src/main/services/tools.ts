@@ -41,6 +41,7 @@ import {
   listCards,
   listDecisionsByScope,
   listProjects,
+  readBoardSettings,
   runVerification,
   setChildShelved,
   setChildState,
@@ -51,8 +52,19 @@ import {
 } from './board'
 import { resolveCommitChecked } from './board-commits'
 import { isInsideRoot } from './worktree/paths'
+import {
+  classifyMove,
+  fillAdvanceSeed,
+  seedForCreate,
+  seedForDecision,
+  seedForDraft,
+  sessionTitleOf
+} from './req-proposal'
+import { findDuplicateCard } from './board-dup'
+import { getSession } from './chat-store'
 import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, type BoardProject } from '../../shared/board-protocol'
 import type { BoardCaller, BoardCard, BoardCloseout, BoardWriteResult } from '../../shared/board-protocol'
+import type { ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
 import { OFFICE_EXT, officeText } from './office-text'
@@ -766,7 +778,11 @@ const fullToolSpecs: ToolSpec[] = [
     name: 'board_create',
     description:
       '建一张**草稿卡**（`draft: true`，界面上半透明，要用户点确认才成真卡）。用于把群里聊出来的需求 / bug 落地。' +
-      'AI 只能建草稿：**不能确认草稿卡、不能删卡**。建卡前最好先用 board_search 确认没有重复的。\n\n' +
+      'AI 建卡有两条路，按「要不要在板上留下东西」选：\n' +
+      '· 要落卡（讨论已成型）→ 用**本工具** `board_create`：建 `draft: true` 草稿，走「草稿转正」确认；\n' +
+      '· 只想提议（用户还没认可这件事）→ 用 `board_propose_create`：**不写盘**，走「建卡确认」。\n' +
+      '**两条路都产不出正式卡**：不能确认草稿卡、不能删卡，正式卡只能由人在卡上点确认。\n' +
+      '建卡前最好先用 board_search 确认没有重复的。\n\n' +
       '**`project` 省略时按当前挂载目录推导；推导不出来会报错要求你显式指定**，不会静默落到默认项目' +
       '（静默落错项目比报错麻烦得多：卡会出现在用户没想到的地方）。\n\n' +
       '**建子卡（拆解一张卡）**：传 `parentId` = 父卡 id。子卡会**继承父卡的项目与列**，初始状态 pending，' +
@@ -791,6 +807,38 @@ const fullToolSpecs: ToolSpec[] = [
         tags: { type: 'array', items: { type: 'string' }, description: '标签（可选）。' },
         sessionId: { type: 'string', description: '来源会话 id（可选）。' },
         sessionTitle: { type: 'string', description: '来源会话标题（可选，跳转前显示用）。' }
+      },
+      required: ['title']
+    }
+  },
+  {
+    name: 'board_propose_create',
+    description:
+      '**只在看板上提议**建一张新卡，等你确认后由用户决定建不建。**这个工具不写盘**：' +
+      '调用之后 `board.json` 里不会有任何新卡，用户也不会被问「要不要转正草稿」。\n\n' +
+      '## 什么时候用它，什么时候用 `board_create`\n' +
+      '按「要不要在板上留下东西」选：\n' +
+      '· 用户已经从没提过这件事、**你只是觉得应该做** → 用本工具（板上零变化，会话里出一张「建卡确认」卡）；\n' +
+      '· 用户已经提出 / 讨论成型了这件事，**要落成卡** → 用 `board_create`（建一张 `draft: true` 草稿）。\n' +
+      '两条路都产不出正式卡：正式卡只能由用户在卡上点确认。\n\n' +
+      '## 判重\n' +
+      '调用前**后端会自动判一次重**（同项目 + 同需求/Bug + 标题规范化后完全相同）。' +
+      '命中时不会静默建第二张：回执里会给出「已有 #N 相似」，卡上也带这句提示。' +
+      '但这只做**精确**比对——标题写法差得远就不会命中，所以你自己**仍应先 `board_search` 看一眼**。\n\n' +
+      '## 边界\n' +
+      '· `project` 与 `board_create` 同口径：省略按当前挂载目录推导，推导不出会报错要求显式指定；\n' +
+      '· 用户点「不建」→ 板上**确实什么都没留**（本工具本来就没写盘）；\n' +
+      '· 用户点「创建并认领」→ 建一张**正式卡**（`draft: false`）并认领给当前会话。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '提议的标题（一句话说清要做什么）。' },
+        kind: { type: 'string', enum: ['req', 'bug'], description: '需求还是 Bug。默认 req。' },
+        description: { type: 'string', description: '描述正文（Markdown，可选）。用户可在卡上编辑。' },
+        project: {
+          type: 'string',
+          description: '项目 id（board_projects 返回的）。省略则按当前挂载目录推导；推导不出会报错。'
+        }
       },
       required: ['title']
     }
@@ -829,6 +877,8 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   board_link_commit: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_move: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_propose_decision: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  /* 只想提议、不写盘的建卡入口（M2）：与 board_create 成对，模型看到两个名字才知道该选哪个。 */
+  board_propose_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_verify: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_child_state: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_milestone: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
@@ -1000,6 +1050,23 @@ export interface ToolResult {
   delivered?: string[]
   /** 结果已告知模型的清单变化（memory_write / memory_delete）：循环原样挂到 tool_result 上，见 listing.ts。 */
   listing?: ListingRecord
+  /**
+   * 会话内需求卡的**待确认提议种子**（M1，见 req-proposal.ts）：`board_move` 推进过质量门时带出，
+   * 由 agent-loop 连同 toolUseId 记进 `StoredSession.reqproposals`（那里才有调用 id）。
+   * 与 `delivered` 同一套投递方式：工具层不需要知道自己的 toolUseId。
+   */
+  reqproposal?: ReqProposalSeed
+  /**
+   * 「这张卡刚被换列」的**事实**（M1）：`board_move` 回退时带出，agent-loop 据此发 E 卡（`reqmove`）通知。
+   * E 卡**不落边车**（方案 §3.5：事已写进 board.json 的 column，刷新后消失是对的），故不带终态。
+   */
+  reqmoved?: {
+    cardId: string
+    seq: number
+    title: string
+    from: 'clarify' | 'clarified' | 'planned' | 'building'
+    to: 'clarify' | 'clarified' | 'planned' | 'building'
+  }
 }
 
 const MAX_READ_BYTES = 2 * 1024 * 1024
@@ -2657,6 +2724,45 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
   const fromIdx = from ? BOARD_COLUMN_ORDER.indexOf(from) : -1
   const isRollback = fromIdx >= 0 && targetIdx >= 0 && targetIdx < fromIdx
 
+  /*
+   * 需求卡提议（M2-F）：**目标列是开启中的质量门时，不调 `setColumn`、只登记 F 提议**。
+   *
+   * 判据是「调用前后的列」，所以必须在任何写之前算：换完再算拿到的是新列，判不出方向。
+   *
+   *  · 目标是**开启中**的质量门（`clarified`/`planned`/`building`）→ F 卡 `reqadvance`，
+   *    **本函数直接返回**（不落盘、不出 E）。列真的不变，等用户在会话里点「确认推进」。
+   *  · 质量门**关着** → `classifyMove` 返回 null，落到下面正常 `setColumn` 落盘、不出卡。
+   *  · 回退 → E 卡 `reqmove`，纯通知、**不进边车**（事已写进 board.json 的 column）。
+   *
+   * ## 为什么这里必须真的不落盘（原来那版是错的）
+   *
+   * 原实现「先 setColumn 再挂 F 卡」——卡已经挪过去了，用户点「确认推进」时
+   * `card.column !== seed.from`，`resolveAdvance` 必判 stale，**F 卡永远确认不了**，
+   * 且实际效果是「AI 自己推进、用户确认没用」，违背方案原意（§3.1/§5-F：往前必确认）。
+   * 现在把「登记提议」与「真正换列」拆开：本函数只登记，`chat:resolve-req` 才 `setColumn`。
+   */
+  const gates = readBoardSettings().qualityGates
+  const proposal = from ? classifyMove(from, column, reason, gates) : null
+  if (proposal && proposal.kind === 'reqadvance') {
+    /*
+     * **不查有没有同目标列的 pending 提议**：用户明确要求撤掉这条判重。
+     * 理由（用户原话）：「申请不通过，我让 ai 改，然后他在申请，有什么问题吗？」
+     * 正常流程就是反复申请；重复申请最坏只是会话里多一张 F 卡，用户无视即可，两张都点第二张走 stale。
+     * 代码里拦反而会在 AI 真想再推一次时**静默吞掉**，让用户看不到那张卡——比多一张卡更糟。
+     * 抑制重复**只靠回执文案**（见下面 content「不要重复调用」）。
+     */
+    const filled = fillAdvanceSeed(proposal, cardId)
+    const seq = filled.kind === 'reqadvance' ? filled.seq : undefined
+    const title = filled.kind === 'reqadvance' ? filled.title : undefined
+    return {
+      content:
+        `已为 #${seq ?? '?'}「${title ?? ''}」提交推进申请：${COLUMN_LABEL[from as keyof typeof COLUMN_LABEL] ?? from} → ${COLUMN_LABEL[column as keyof typeof COLUMN_LABEL] ?? column}。` +
+        `**列还没有变**，需要用户在会话里点「确认推进」才会真正移动。**不要重复调用**，用户能看到这张确认卡。`,
+      summary: '已提交推进申请，待用户确认',
+      reqproposal: filled
+    }
+  }
+
   const caller = aiCaller(ctx)
   const r =
     isRollback && reason
@@ -2706,24 +2812,44 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
     : isRollback
       ? `\n\n退回依据已记在该卡的评论里（系统留痕），用户打开看板就能看到。`
       : `\n\n这条理由只作本次回执，没有落盘（只有「退回」才记依据）。`
+  /*
+   * 走到这里说明**已经真的落盘换列**（质量门开启的推进已在上面提前 return，不会到这）。
+   *  · 回退 → E 卡 `reqmove`，纯通知，不进边车；
+   *  · 质量门**关着**的推进 → `classifyMove` 返回 null，不带任何卡（已按老行为落盘）。
+   */
   return {
     content:
       `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` + reasonNote,
-    summary: !moved ? '列未变' : forward ? `已推到 ${COLUMN_LABEL[to]}` : `已退回 ${COLUMN_LABEL[to]}`
+    summary: !moved ? '列未变' : forward ? `已推到 ${COLUMN_LABEL[to]}` : `已退回 ${COLUMN_LABEL[to]}`,
+    ...(proposal && proposal.kind === 'reqmove'
+      ? {
+          reqmoved: {
+            cardId: r.card.id,
+            seq: r.card.seq,
+            title: r.card.title,
+            // 走到这里 `from` 必有值（上面的 proposal 由 `from ? classifyMove(...)` 得来）。
+            from: (from ?? to) as 'clarify' | 'clarified' | 'planned' | 'building',
+            to: to as 'clarify' | 'clarified' | 'planned' | 'building'
+          }
+        }
+      : {})
   }
 }
 
 async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  /* 结论 / stage 提取一次，两处用（写决策 + 填种子）：两处各算一次会因取值规则改动而漂移。 */
+  const conclusion = typeof a.conclusion === 'string' ? a.conclusion : ''
+  const stage = a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail'
   const r = addDecision(
     cardId,
     {
-      conclusion: typeof a.conclusion === 'string' ? a.conclusion : '',
+      conclusion,
       reason: typeof a.reason === 'string' ? a.reason : '',
       scope: typeof a.scope === 'string' ? a.scope : '',
       ...(typeof a.rejected === 'string' && a.rejected.trim() ? { rejected: a.rejected } : {}),
-      stage: a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail',
+      stage,
       // **恒为 proposed**：写死在这里，不接受参数覆盖。人点确认才升 confirmed。
       status: 'proposed',
       decidedBy: aiCaller(ctx).id
@@ -2734,7 +2860,18 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
   if (!r.ok) return boardFailure(r)
   return {
     content: `已提一条决策候选到 #${r.card.seq} ${r.card.title}，状态「待确认」——要用户点了才生效。`,
-    summary: '已提决策候选'
+    summary: '已提决策候选',
+    /*
+     * D 卡（决策候选）的登记种子（M1）。`addDecision` 本身已经落盘（`status: 'proposed'`），
+     * 这不算 M1 新增写入——它与 `board_create` 建草稿同属「工具既有行为」。这里只让用户在会话里看见这张卡。
+     *
+     * `conclusion` / `stage` 一并进种子（M2）：流式铸卡与重开重建共用这一份，见
+     * `ReqProposalSeed` 的 `reqdecision` 分支说明。
+     */
+    ...(() => {
+      const seed = seedForDecision(r.card.id, { conclusion, stage })
+      return seed ? { reqproposal: seed } : {}
+    })()
   }
 }
 
@@ -2777,7 +2914,16 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
   const r = createCard({
     title,
     kind: a.kind === 'bug' ? 'bug' : 'req',
-    // **恒为草稿**：AI 只能建草稿，要用户点确认才成真卡（五条黑名单之一）。
+    /*
+     * **本工具恒为草稿**：`board_create` 是「AI 要把讨论落成卡」的入口，产出的必然是
+     * `draft: true`，要用户点确认才成真卡（五条黑名单之一）。
+     *
+     * 这里**不是**「AI 只有这一个建卡入口」的意思了——自 `board_propose_create` 起有两个：
+     *   · `board_create`：要落卡 → 建草稿（本工具，走 C 卡确认）；
+     *   · `board_propose_create`：只想提议、不想在板上留下任何东西 → **不写盘**，只登记提议（走 B 卡确认）。
+     * 两者**都不产出正式卡**，黑名单的实质是该值写死、没有任何参数能放开它，
+     * 而不是「入口只有一个」。要建正式卡，只能由用户在卡上点确认后走 `confirmed` 身份。
+     */
     draft: true,
     creator: { id: caller.id, name: caller.name },
     ...(projectId ? { projectId } : {}),
@@ -2785,7 +2931,20 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
     ...(typeof a.description === 'string' ? { description: a.description } : {}),
     ...(a.priority === 'P0' || a.priority === 'P1' || a.priority === 'P2' ? { priority: a.priority } : {}),
     ...(Array.isArray(a.tags) ? { tags: a.tags.filter((t): t is string => typeof t === 'string') } : {}),
-    ...(typeof a.sessionId === 'string' && a.sessionId ? { sessionId: a.sessionId } : {}),
+    /*
+     * 来源会话：**优先用当前上下文**，其次才是模型给的值。
+     *
+     * 为什么反过来：`sessionId` 的语义是「这张卡是从哪个对话提出来的」，而当前对话本来就是知道的
+     * （`ctx.sessionId`，`claimOf` 用的同一个来源）。schema 里它是**可选**，模型十次有九次不传，
+     * 结果草稿卡没有 `sessionId`，而「草稿卡确认」弹窗的判定正是 `card.sessionId === 本会话`
+     * （见 `renderer/.../DraftConfirmDialog.tsx`）—— 卡就永远点不到确认。
+     * 模型传时仍以它的值为准（模型可能在建「别的对话里聊出来的卡」）。
+     */
+    ...(typeof a.sessionId === 'string' && a.sessionId
+      ? { sessionId: a.sessionId }
+      : ctx.sessionId
+        ? { sessionId: ctx.sessionId }
+        : {}),
     ...(typeof a.sessionTitle === 'string' && a.sessionTitle ? { sessionTitle: a.sessionTitle } : {})
   })
   if (!r.ok) return boardFailure(r)
@@ -2811,7 +2970,86 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
     content:
       `已建草稿卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`，项目「${pname}」\`${r.card.projectId}\`）。` +
       `它是草稿：界面上半透明，等用户点确认才成真卡。`,
-    summary: '已建草稿卡'
+    summary: '已建草稿卡',
+    /*
+     * C 卡（草稿转正）的登记种子（M1）。**草稿是工具本身建的**，这里只额外挂一条「等用户转正」的提议
+     * ——方案 §7-N8 已定：`board_create` 出 C 卡、不驳回它的建卡行为。
+     * 会话标题要「关联到本会话」那一行用；取不到会话就带 `sessionId` 里给的（或空）。
+     */
+    ...(ctx.sessionId
+      ? (() => {
+          const s = getSession(ctx.sessionId)
+          const seed = seedForDraft(r.card.id, s ? sessionTitleOf(s) : '')
+          return seed ? { reqproposal: seed } : {}
+        })()
+      : {})
+  }
+}
+
+/**
+ * `board_propose_create`：**只在板上提议**建一张新卡，不写盘（M2，方案 §7-N8 的 (a)）。
+ *
+ * ## 为什么需要一个新工具，而不是给 `board_create` 加参数
+ *
+ * 方案 §7-N8 对比过三个做法，否掉了「加 `proposeOnly: true`」与「解析 AI 的自然语言」：
+ *
+ *  - 同一个工具两种截然不同的副作用（一个建卡、一个不建卡），收据总结与错误提示都要分叉，
+ *    而且「不建卡」的调用却叫 `create`，语义拧着，模型极易误用；
+ *  - 解析自然语言不可靠，且仓库明令不在循环里做这类启发式特判。
+ *
+ * 采用「一个工具一种副作用」：判别依据是**工具调用事实**，主进程不需要读懂 AI 说了什么。
+ *
+ * ## 它真的不写盘
+ *
+ * 全程只调两个**只读**函数：`resolveProjectArg`（解析项目 id）与 `findDuplicateCard`
+ * （判重）。返回的 `reqproposal` 由 agent-loop 记进会话边车（`reqproposals`），
+ * 那是 `chat.json` 不是 `board.json`。所以「板上零变化」是结构性成立的，不是靠约定。
+ *
+ * ## 判重（N3：只做精确判重）
+ *
+ * 命中时**仍然返回 ok**（让 AI 知道提议已登记、用户看到了），但回执里明确说「已有 #N」，
+ * 并把命中项写进种子（`seed.dup`）——卡上也显示同一句。**不因为命中就拒绝登记**：
+ * 用户可能就是要「合并到那张」，而拒绝会让 AI 反复换措辞重试同一个提议。
+ */
+async function runBoardProposeCreate(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const title = typeof a.title === 'string' ? a.title.trim() : ''
+  if (!title) return { content: '请给 title。', summary: '参数无效', isError: true }
+
+  /*
+   * 项目：与 `board_create` **同口径**（`required: true`）。
+   *
+   * 必须在这里解析成 id 并**定格进种子**——用户确认时挂载目录可能已经变了，那时再解析一次
+   * 就会落到另一个项目，于是「用户看到的卡」与「落下的卡」不是同一件事。
+   */
+  const resolved = resolveProjectArg(a.project, ctx, { required: true })
+  if ('error' in resolved) return resolved.error
+  const projectId = resolved.projectId
+  const kind = a.kind === 'bug' ? 'bug' : 'req'
+
+  const dup = findDuplicateCard({ title, kind, projectId })
+  const pname = listProjects(true).find((p) => p.id === projectId)?.name ?? projectId
+  const only = ctx.sessionId ? getSession(ctx.sessionId) : undefined
+  const sessionTitle = only ? sessionTitleOf(only) : ''
+
+  const seed = seedForCreate({
+    projectId,
+    sessionTitle,
+    ...(dup ? { dup: { seq: dup.seq, title: dup.title, draft: dup.draft, closed: dup.closed } } : {})
+  })
+
+  const dupNote = dup
+    ? `\n\n⚠️ 板上已有 #${dup.seq}「${dup.title}」看起来是同一件事（同项目、同类型、标题规范化后一致）` +
+      `${dup.closed ? '，而且那张已结项' : dup.draft ? '，是草稿' : ''}。` +
+      `**不要再调 board_create 建第二张**：用户看到的那张卡上就有这句提示，让他决定合并还是新建。`
+    : ''
+
+  return {
+    content:
+      `已在会话里提议建卡「${title}」（项目「${pname}」\`${projectId}\`，${kind === 'bug' ? 'Bug' : '需求'}）。` +
+      `**板上没有任何变化**：你只提了议，用户点「创建并认领」才会真的建一张正式卡，点「不建」就什么都不留。` +
+      dupNote,
+    summary: dup ? '已提议（撞上同主题）' : '已提议建卡',
+    reqproposal: seed
   }
 }
 
@@ -3649,6 +3887,7 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_link_commit: async (a, ctx) => runBoardLinkCommit(a, ctx),
   board_move: async (a, ctx) => runBoardMove(a, ctx),
   board_propose_decision: async (a, ctx) => runBoardProposeDecision(a, ctx),
+  board_propose_create: async (a, ctx) => runBoardProposeCreate(a, ctx),
   board_verify: async (a, ctx) => runBoardVerify(a, ctx),
   board_child_state: async (a, ctx) => runBoardChildState(a, ctx),
   board_milestone: async (a, ctx) => runBoardMilestone(a, ctx),

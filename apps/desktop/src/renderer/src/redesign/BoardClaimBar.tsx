@@ -40,8 +40,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CircleAlert, Loader2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
+import { useToast } from '../components/ToastProvider'
+import { useChatState } from '../store/chat'
 import { fill } from './shell-common'
 import { boardApi, readQueueState } from './board-api'
+import { DraftConfirmDialog } from './DraftConfirmDialog'
 import type { BoardCard, BoardQueueState } from '../../../shared/board-protocol'
 import './board-claim.css'
 
@@ -83,7 +86,11 @@ export function BoardClaimBar({
   onOpenCard: (card: BoardCard) => void
 }): React.JSX.Element | null {
   const { t } = useI18n()
+  const toast = useToast()
+  const { sessions } = useChatState()
   const [cards, setCards] = useState<BoardCard[] | null>(null)
+  /** 正在确认的草稿卡；非空 = 弹确认窗。正常卡点胶囊直接跳看板，不进这里。 */
+  const [draftCard, setDraftCard] = useState<BoardCard | null>(null)
   /**
    * 队列状态。`null` = **读失败**（不是「队列空」）。
    *
@@ -145,9 +152,18 @@ export function BoardClaimBar({
     }
   }, [sessionId])
 
-  /* 只看这个会话认领的卡。`claims` 按 lastActiveAt 降序取第一个也够，但多认领要全显示。 */
+  /* 只看这个会话「在管或在本会话里建的」卡：
+     ① claims 含本会话（认领在管）；
+     ② **本会话里 AI 建出来的草稿卡**（`draft && sessionId === 本会话`）——它还没被认领，
+        但用户就是在当前会话里建的，得能在这儿点到它、把它确认转正（否则只能跑去翻看板）。
+     两者取并集。四态 / 胶囊形态 / 点击全不动，只多算这一类草稿卡。 */
   const mine = useMemo(
-    () => (cards ?? []).filter((c) => (c.claims ?? []).some((x) => x.sessionId === sessionId)),
+    () =>
+      (cards ?? []).filter(
+        (c) =>
+          (c.claims ?? []).some((x) => x.sessionId === sessionId) ||
+          (c.draft && c.sessionId === sessionId)
+      ),
     [cards, sessionId]
   )
 
@@ -176,6 +192,8 @@ export function BoardClaimBar({
   const streaming = sessionStates[sessionId]?.streaming === true
 
   const queueOf = (cardId: string): QueueEntry | undefined => mineQueue.get(cardId)
+  /** 当前会话标题（确认草稿时写进 claims，胶囊/评论唤醒要靠这个名字显示）。 */
+  const sessionName = sessions.find((s) => s.id === sessionId)?.title ?? ''
   /**
    * 判「卡住」：**`dueAt` + 宽容之后才算**。
    *
@@ -236,22 +254,38 @@ export function BoardClaimBar({
                    说清「看不到」，读者才知道这个灰点不代表队列是空的。 */
                 ? t('cf.board.claimQueueUnknown')
                 : t('cf.board.claimIdle')
+        const isDraft = card.draft === true
+        /* 草稿卡不是「在管」，是「本会话里 AI 建的、等你确认」——aria 不能说成在管。
+           其余三态只对正常卡有意义（草稿卡还没被认领，不会有队列项）。 */
+        const chipAria = isDraft ? t('cf.board.draftChipTitle') : aria
         return (
           <button
             key={card.id}
             type="button"
             className={`bd-claim__chip${stuck ? ' is-stuck' : ''}${q && q.comments > 0 && !stuck ? ' is-pending' : ''}`}
-            title={aria}
-            aria-label={aria}
-            onClick={() => onOpenCard(card)}
+            title={chipAria}
+            aria-label={chipAria}
+            /* 草稿卡：点开弹确认窗（在会话里就能确认，不用切到看板）。
+               正常卡：维持原行为，跳到看板并打开这张卡。 */
+            onClick={() => (isDraft ? setDraftCard(card) : onOpenCard(card))}
           >
             <span className="bd-claim__seq">#{card.seq}</span>
             <span className="bd-claim__title">{card.title}</span>
-            {badge}
+            {isDraft ? <span className="cf-badge bd-claim__draft">{t('cf.board.draftChip')}</span> : badge}
           </button>
         )
       })}
       {hidden > 0 && <span className="bd-claim__more">{fill(t('cf.board.claimMore'), { n: String(hidden) })}</span>}
+      <DraftConfirmDialog
+        card={draftCard}
+        sessionId={sessionId}
+        sessionName={sessionName}
+        onClose={() => setDraftCard(null)}
+        onConfirmed={() => {
+          setDraftCard(null)
+          toast.show({ variant: 'success', message: t('cf.board.draftConfirmDone') })
+        }}
+      />
     </div>
   )
 }

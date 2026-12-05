@@ -122,33 +122,57 @@ function noticeToBlock(nt: StoredNotice): DisplayBlock {
 }
 
 /**
+ * 重建展示气泡时可选的边车来源。
+ *
+ * **为什么收成一个对象**：这里原有 12 个位置参数（`proposals` / `notices` / `asks` / `autotasks` /
+ * `plans` / `reqproposals` …），其中好几个是同一形状的 `Record<string, …>`。按位置传时**插错位 TS 不报错**
+ * —— 运行期表现是「问答卡的答案显示到定时任务卡上」这种静默错位。改用具名对象后，加边车不可能再错位。
+ *
+ * 每个字段的语义与 `StoredSession` 上同名边车一致（见 `chat-store.ts`）。
+ */
+export interface DisplaySources {
+  proposals?: Record<string, 'accepted' | 'rejected'>
+  notices?: StoredNotice[]
+  asks?: Record<string, { answers: string[] | null }>
+  summaries?: Record<string, string>
+  plans?: NonNullable<StoredSession['plans']>
+  autotasks?: Record<string, { status: 'created' | 'dismissed'; taskId?: string }>
+  todos?: TodoEntry[]
+  /** 子智能体 id → 类型与任务标题（来自子智能体记录索引），给续聊卡补标题。 */
+  subagentLookup?: (id: string) => { agent: string; description: string } | undefined
+  background?: Record<string, 'running' | 'ok' | 'error'>
+  durations?: Record<string, number>
+  /** messages[0] 在整份对话记录里的下标：只转换末尾几条时（如 emitTurnStart）图片的 ref 仍指向记录里的真实位置。 */
+  indexBase?: number
+  /** 成员交差回传的判断与拍板边车（W4，见 StoredSession.reports）。 */
+  reports?: NonNullable<StoredSession['reports']>
+  /** 会话内需求卡的终态边车（M1，见 StoredSession.reqproposals）。 */
+  reqproposals?: NonNullable<StoredSession['reqproposals']>
+}
+
+/**
  * provider Message[] → 展示消息序列（供切换/重开会话时重建气泡）。
  * 工具结果回灌消息不单独成气泡，而是回填上一条 assistant 的工具卡状态；
  * 附件仅重建为「名称 + 类型」的贴片（不回传 base64）。思考块为易逝态，不重建。
  * `notices` 边车（错误红框 / 截断 / 空回合）按 after 位置就地插回——它们不在 messages 里
  * （不属于模型上下文），此处还原后重开对话即可再见，而不再只剩自己发的消息。
  */
-export function toDisplayMessages(
-  messages: Message[],
-  proposals: Record<string, 'accepted' | 'rejected'> = {},
-  notices: StoredNotice[] = [],
-  asks: Record<string, { answers: string[] | null }> = {},
-  summaries: Record<string, string> = {},
-  plans: NonNullable<StoredSession['plans']> = {},
-  autotasks: Record<string, { status: 'created' | 'dismissed'; taskId?: string }> = {},
-  todos: TodoEntry[] = [],
-  /** 子智能体 id → 类型与任务标题（来自子智能体记录索引），给续聊卡补标题。 */
-  subagentLookup?: (id: string) => { agent: string; description: string } | undefined,
-  background: Record<string, 'running' | 'ok' | 'error'> = {},
-  durations: Record<string, number> = {},
-  /** messages[0] 在整份对话记录里的下标：只转换末尾几条时（如 emitTurnStart）图片的 ref 仍指向记录里的真实位置。 */
-  indexBase = 0,
-  /**
-   * 成员交差回传的判断与拍板边车（W4，见 StoredSession.reports）：回传文本体在消息正文里，
-   * 这两样是交差之后才产生的，按 id 合进来挂到 DisplayMessage.report 上。
-   */
-  reports: NonNullable<StoredSession['reports']> = {}
-): DisplayMessage[] {
+export function toDisplayMessages(messages: Message[], sources: DisplaySources = {}): DisplayMessage[] {
+  const {
+    proposals = {},
+    notices = [],
+    asks = {},
+    summaries = {},
+    plans = {},
+    autotasks = {},
+    todos = [],
+    subagentLookup,
+    background = {},
+    durations = {},
+    indexBase = 0,
+    reports = {},
+    reqproposals = {}
+  } = sources
   const out: DisplayMessage[] = []
   /** 正在处理的消息在整份对话记录里的下标（图片附件的 ref 用）。 */
   let curIndex = indexBase
@@ -216,7 +240,11 @@ export function toDisplayMessages(
           // propose_agent 铸成角色名片（惰性提议）；ask_user 铸成提问卡（含答复回填）；其余工具照常铸工具卡。
           // 被输出上限截断的调用一律是普通工具卡（与流式一致）：它参数残缺、从未执行，不是能答复的卡。
           const kind = (p.input as Record<string, unknown> | null)?.[TRUNCATED_FLAG] === true ? '' : p.name
-          if (gatedIds.has(p.id))
+          // 会话内需求卡（M1）：由 `reqproposals` 边车里的重建种子还原，终态一并合回。
+          // 与 `agentcard` / `autotaskcard` 同构——卡片本体来自 tool_use 入参，边车只补之后才产生的部分。
+          const reqCard = reqCardBlock(p.id, kind, p.input, reqproposals)
+          if (reqCard) blocks.push(reqCard)
+          else if (gatedIds.has(p.id))
             blocks.push({
               kind: 'tool',
               id: p.id,
@@ -431,6 +459,108 @@ function noticeHeadline(content: string): string {
 }
 
 /**
+ * 需求卡的重建（M1）：把 `reqproposals` 边车里的种子还原成五种 `DisplayBlock` 之一。
+ *
+ * 与 `agentcard` / `autotaskcard` 同一套做法——**入参 + 边车**：
+ *  · 卡片正文里能从 `tool_use` 入参拿到的（决策结论、stage、推进依据）就现取；
+ *  · 只有「之后才产生的」（卡号、标题快照、用户终态）从边车取。
+ *
+ * 返回 `null` = 这个调用不出卡（不是需求卡的调用，或边车没有它——后者说明是 M1 之前的旧数据）。
+ * 不出的情形要**老老实实退回普通工具卡**，不能凭工具名猜着造一张卡：那会造出空卡（读不到的字段）。
+ */
+function reqCardBlock(
+  toolUseId: string,
+  name: string,
+  input: unknown,
+  reqproposals: NonNullable<DisplaySources['reqproposals']>
+): DisplayBlock | null {
+  const entry = reqproposals[toolUseId]
+  // 没有记录，或记录里缺 `seed`（旧数据 / 边车被别的东西串进来）→ 退回普通工具卡，不造半张卡。
+  if (!entry || !entry.seed) return null
+  const { seed, status } = entry
+  const a = (input ?? {}) as Record<string, unknown>
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+
+  if (seed.kind === 'reqdraft')
+    return {
+      kind: 'reqdraft',
+      id: toolUseId,
+      seq: seed.seq,
+      title: seed.title,
+      columnLabel: seed.columnLabel,
+      sessionTitle: seed.sessionTitle,
+      status: status === 'pending' ? 'pending' : status === 'accepted' ? 'accepted' : 'rejected',
+      cardId: seed.cardId,
+      ...(entry.error ? { error: entry.error } : {})
+    }
+
+  /*
+   * B 建卡确认卡（M2）：板上没有卡，卡面（标题 / 正文 / 类型）**全部从工具入参重解析**
+   * ——边车只存定格项（项目 id / 会话名 / 判重命中），见 `ReqProposalSeed` 的 `reqcard` 分支。
+   *
+   * `status` 的映射：`accepted` = 已建卡（界面显示「已创建并认领」），`rejected` = 不建；
+   * 其余（`held` 等 F 卡的终态）对 B 卡不该出现，一律当 `pending`（可继续点）而不是当成已处置
+   * ——那会让卡永远点不动而用户不知道发生了什么。
+   */
+  if (seed.kind === 'reqcard')
+    return {
+      kind: 'reqcard',
+      id: toolUseId,
+      title: str(a.title),
+      desc: str(a.description),
+      cardKind: a.kind === 'bug' ? 'bug' : 'req',
+      sessionTitle: seed.sessionTitle,
+      /* 判重命中才带 `dup`（与 `entry.error` 同一写法：命中才带、没命中不带键，不是 undefined）。
+         只搬数据，句子由界面按 `draft` / `closed` 选 i18n 词条组装。 */
+      ...(seed.dup ? { dup: seed.dup } : {}),
+      status: status === 'accepted' ? 'accepted' : status === 'rejected' ? 'rejected' : 'pending'
+    }
+
+  if (seed.kind === 'reqdecision')
+    return {
+      kind: 'reqdecision',
+      id: toolUseId,
+      /*
+       * 结论与 stage **优先读种子**（M2 起种子自带这两项），缺则回落工具入参。
+       *
+       * 为什么两条来源都要，而不是只留种子：
+       *  - 种子是**唯一真源**：流式铸卡（`tool_result` 事件）与重开重建（这里）都读它，
+       *    两处形状天然一致，不会出现「流式显示的结论对、重开变成空」；
+       *  - 回落入参是为了**兼容 M1 时期写下的旧边车**：那些 `reqdecision` 种子没有这两项，
+       *    若只读种子，老对话一重开，D 卡结论就变成空白（用户以为决策丢了）。
+       *
+       * 形状上统一按「缺则回落」写，而不是「有就拼两处」：两处合并写法在字段改名时只改一边。
+       */
+      conclusion: seed.conclusion || str(a.conclusion),
+      // 三档与后端 `BoardDecision.stage` 同一套；入参非法时落最后一档（工具侧也是这个兜底）。
+      stage: seed.stage ?? (a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail'),
+      seq: seed.seq,
+      cardTitle: seed.cardTitle,
+      status: status === 'pending' ? 'pending' : status === 'accepted' ? 'accepted' : 'rejected',
+      cardId: seed.cardId,
+      ...(entry.error ? { error: entry.error } : {})
+    }
+
+  if (seed.kind === 'reqadvance' && seed.title && seed.seq !== undefined)
+    return {
+      kind: 'reqadvance',
+      id: toolUseId,
+      cardId: seed.cardId,
+      seq: seed.seq,
+      title: seed.title,
+      from: seed.from,
+      to: seed.to,
+      basis: seed.basis,
+      status: status === 'pending' ? 'pending' : status === 'done' ? 'done' : 'held',
+      ...(entry.error ? { error: entry.error } : {})
+    }
+
+  // 不该到这里（种子一定会补齐 seq/title）；到了就退回普通工具卡，别造半张卡。
+  void name
+  return null
+}
+
+/**
  * send_to_subagent 的展示参数：补上原子智能体的类型（agent）与任务标题（description，本次未给时沿用
  * 原标题），让续聊卡与原 Task 卡同名。只用于展示（实时事件 / 重开重建），不改写入历史的原参数。
  */
@@ -473,19 +603,19 @@ export function loadDisplay(sessionId: string): DisplayMessage[] {
 
 /** 会话 → 展示气泡（载入 / 按轮删除 / 回滚后回传渲染层）：消息 + 各展示边车。 */
 export function displayOf(s: StoredSession): DisplayMessage[] {
-  return toDisplayMessages(
-    s.messages,
-    s.proposals ?? {},
-    s.notices ?? [],
-    s.asks ?? {},
-    s.summaries ?? {},
-    s.plans ?? {},
-    s.autotasks ?? {},
-    s.todos ?? [],
-    (to) => getSubagentMeta(s.id, to),
-    s.background ?? {},
-    s.durations ?? {},
-    0,
-    s.reports ?? {}
-  )
+  return toDisplayMessages(s.messages, {
+    proposals: s.proposals ?? {},
+    notices: s.notices ?? [],
+    asks: s.asks ?? {},
+    summaries: s.summaries ?? {},
+    plans: s.plans ?? {},
+    autotasks: s.autotasks ?? {},
+    todos: s.todos ?? [],
+    subagentLookup: (to) => getSubagentMeta(s.id, to),
+    background: s.background ?? {},
+    durations: s.durations ?? {},
+    indexBase: 0,
+    reports: s.reports ?? {},
+    reqproposals: s.reqproposals ?? {}
+  })
 }

@@ -1,8 +1,15 @@
 import { enqueueBoardComment, notifyBoardClaim } from './board-comments-queue'
 import { getSession } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
-import { type BoardCaller, type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
-import { persist, requireHuman, sessionTitleOf, writableCard } from './board-store'
+import {
+  type BoardCaller,
+  type BoardCard,
+  type BoardCardCreate,
+  type BoardWriteResult
+} from '../../shared/board-protocol'
+import { persist, getCard, requireHuman, sessionTitleOf, writableCard } from './board-store'
+import { confirmDraft, createCard } from './board-card'
+import { transaction } from './board-tx'
 
 /**
  * 看板 · 认领（主进程）：人显式指派 / 撤回某会话对某张卡的管理。
@@ -240,4 +247,113 @@ export function unclaimCard(
    * ——那正好抵消了这次撤回。它下次真有事可做时自然会被别的通道叫醒。
    */
   return { ok: true, card: c }
+}
+
+// ── 会话需求卡的确认写入（M2）────────────────────────────────────────────────
+
+/**
+ * **B 卡「创建并认领」**：建一张正式卡 + 认领给本会话，**一次落盘**。
+ *
+ * ## 为什么必须是一个入口，不能由调用方连调两步
+ *
+ * `createCard` 与 `claimCardByHuman` 各自都 `persist()`。连调的后果：
+ *
+ *  1. 两次落盘、两次广播 → 界面上卡先出现、再变一次，中间那帧是「无主正式卡」；
+ *  2. 第二步失败 → 卡已成正式卡，但 `claims` 是空的。界面显示「创建并认领成功」
+ *     （第一步真成了），认领却悄悄没发生。**用户不会发现，只有数据错。**
+ *  3. `draft: false` 与 `claims: [本会话]` 是同一次用户动作的两面，不该有中间态。
+ *
+ * 做法见 `board-tx.ts`：事务期间 `persist()` 只标记，退出时统一落一次；失败则整体回滚内存。
+ *
+ * ## 认领用「替换」语义（§7-N7 已拍板）
+ *
+ * 新卡刚建出来没有别的认领，所以这里谈不上替换；但**同一个入口也用于「卡已存在、
+ * 已被别的会话认领」的情形吗？——不**。那个情形属于 `board_create` 建草稿后的 C 卡
+ * （`confirmDraftAndClaim`），它才需要替换语义。这里保持单一职责。
+ *
+ * ## 边界
+ *
+ *  - `caller` 必须是 `confirmed`（人点过确认）或 `human`；AI 直接调会被 `createCard` 之外
+ *    的 `claimCardByHuman` 用 `requireHuman` 拒掉——不过那种拒法是「建了卡但没认领」，
+ *    所以**在入口先拦一次**，别让事务先跑半步。
+ *  - 建卡失败（项目不存在等）→ 原样返回它的 `reason`，板上零变化。
+ */
+export function confirmCreateAndClaim(
+  input: BoardCardCreate,
+  sessionId: string,
+  caller: BoardCaller,
+  sessionName?: string
+): BoardWriteResult<BoardCard> {
+  const denied = requireHuman<BoardCard>(caller, '创建正式卡并认领')
+  if (denied) return denied
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!sid) return { ok: false, reason: 'invalid', message: 'sessionId 不能为空' }
+
+  return transaction(() => {
+    /*
+     * `draft: false` 写死在这里：**B 卡的定义就是「建正式卡」**，而 `createCard` 缺省 `draft: true`。
+     * 不写死的话建出来还是草稿，用户点了「创建并认领」看到卡仍是半透明，会以为没生效。
+     */
+    const created = createCard({ ...input, draft: false })
+    if (!created.ok) return created
+    const claimed = claimCardByHuman(created.card.id, sid, sessionName, caller)
+    /*
+     * 认领失败 → 整个事务回滚（新卡会被 `transaction` 撤销）。不能「卡留着、认领失败」：
+     * 那是半成品，而 B 卡的按钮承诺的是「创建**并**认领」。
+     */
+    if (!claimed.ok) return claimed
+    return claimed
+  })
+}
+
+/**
+ * **C 卡「确认成立」**：草稿转正 + 认领给本会话，**一次落盘**。
+ *
+ * ## 「顺带前进一列」为什么保留（§7-N4 已拍板）
+ *
+ * `confirmDraft` 的既有行为是「清 `draft`/`dragged` **并前进一列**」（`board-card.ts:344`），
+ * 末列原地不动、**不刷新 `enteredColumnAt`**。前端 C 卡文案只说「确认成立 / 草稿→正式卡」，
+ * 没提会换列 —— 这是「界面语义与后端行为不一致」，但已拍板**保留后端行为**，
+ * 理由是防止草稿卡长期滞留在 `clarify`（草稿永远在第 1 列，没人推就永远出不去）。
+ *
+ * 所以**不要**为了「让行为与文案一致」在这里改成不前进：那是推翻已定决策，且会让
+ * 草稿卡卡死。要改文案是界面侧的事。
+ *
+ * ## 边界
+ *
+ *  - 卡已不是草稿（别人已转正）→ **不重复转正**。本级判据交给调用方（`chat:resolve-req`
+ *    的 stale 检测），但这里也拦一次：转正两次会在 `clarified → planned` 上多推一列，
+ *    用户看到「确认成立」把卡推了两格，无法解释。
+ *  - 认领失败 → 整个事务回滚（草稿回到 `draft: true` 且列退回去）。理由同上：C 卡的按钮
+ *    承诺「转为正式卡**并关联到本会话**」，两件事要么都成，要么都不成。
+ */
+export function confirmDraftAndClaim(
+  cardId: string,
+  sessionId: string,
+  caller: BoardCaller,
+  sessionName?: string
+): BoardWriteResult<BoardCard> {
+  const denied = requireHuman<BoardCard>(caller, '确认草稿卡并认领')
+  if (denied) return denied
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!sid) return { ok: false, reason: 'invalid', message: 'sessionId 不能为空' }
+
+  /*
+   * 先看当前是不是草稿（事务外只读判断，不写）。已不是草稿 → 直接拒，不进事务。
+   * 用 `getCard` 而不是 `writableCard`：后者在结项 / 回收站时返回的可读拒绝信息更准，
+   * 而这里只想知道「还是不是草稿」。
+   */
+  const pre = getCard(cardId)
+  if (!pre) return { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}` }
+  if (pre.draft !== true) {
+    return { ok: false, reason: 'invalid', message: `#${pre.seq} 已经不是草稿（已被确认过），不重复转正` }
+  }
+
+  return transaction(() => {
+    const confirmed = confirmDraft(cardId, caller)
+    if (!confirmed.ok) return confirmed
+    const claimed = claimCardByHuman(cardId, sid, sessionName, caller)
+    if (!claimed.ok) return claimed
+    return claimed
+  })
 }

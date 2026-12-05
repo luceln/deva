@@ -126,7 +126,17 @@ export {
 
 // ── 认领（board-claim） ─────────────────────────────────────────────────────
 
-export { claimCardByHuman, unclaimCard } from './board-claim'
+export {
+  claimCardByHuman,
+  /* 会话需求卡的确认写入（M2）：多步写收一次落盘，见 board-tx.ts。 */
+  confirmCreateAndClaim,
+  confirmDraftAndClaim,
+  unclaimCard
+} from './board-claim'
+
+// ── 精确判重（board-dup，M2）────────────────────────────────────────────────
+
+export { dupHintOf, findDuplicateCard, normalizeTitleForDup, type DupHit } from './board-dup'
 
 // ── 评论（board-comment） ───────────────────────────────────────────────────
 

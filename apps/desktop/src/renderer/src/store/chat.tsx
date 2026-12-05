@@ -40,11 +40,21 @@ import type {
   DisplayMessage,
   HandoffInfo,
   MemberReport,
-  PendingInsertInfo
+  PendingInsertInfo,
+  /** 会话内需求卡的五个块类型（M1 起由 `shared/chat-protocol.ts` 提供，主进程也会产出）。 */
+  ReqAdvanceBlock,
+  ReqCardBlock,
+  ReqDecision,
+  ReqDecisionBlock,
+  ReqDraftBlock,
+  ReqMoveBlock,
+  ResolveReqResult
 } from '../../../shared/chat-protocol'
 
 /** 交互卡与交接的协议类型：与主进程共用 shared/chat-protocol.ts。 */
 export type { AskOption, AskQuestion, HandoffInfo, MemberReport }
+/** 会话内需求卡的块类型：转出供 `features/chat/RequirementCards.tsx` 使用。 */
+export type { ReqAdvanceBlock, ReqCardBlock, ReqDecisionBlock, ReqDraftBlock, ReqMoveBlock }
 
 /**
  * 会话状态（渲染层）。
@@ -254,6 +264,34 @@ export type ChatBlock =
    * 送达前的消息不在这里，显示在输入框上方的胶囊里（见 pendingInserts）。attachments = 随它送达的附件。
    */
   | { kind: 'insert'; text: string; attachments?: AttachChip[] }
+  /*
+   * ────────────────────────────────────────────────────────────────────────────
+   * 会话内「需求卡」的五种内联形态（B–F）。
+   *
+   * ## 现在它们是协议类型，不再挂在渲染层
+   *
+   * 此前这一段是 prototype：只在渲染层 `ChatBlock` 里定义，理由是「主进程永远不会产出它们，
+   * 加进 `shared/chat-protocol.ts` 会让『协议里有的块，实现里没有』这种假承诺留在代码里」。
+   * **M1 让这个前提不再成立**——主进程的 agent loop 现在真的会登记提议并重建出这五种块，
+   * 于是按当初定的第二条路（搬进协议 + 主进程重建）落地，类型本体在 `shared/chat-protocol.ts`。
+   *
+   * 搬过去顺手解决了原型的那个直通 hack：`displayToMessages()` 里判断「这五个 kind 原样直通」时
+   * 再也不用 `as string` 断言——它们现在是 `DisplayBlock` 的合法成员。
+   *
+   * 字段名与原型逐字一致（界面零改动），差异只有两处，都是「接后端必须改」的：
+   *  · `reqdecision.stage` 第三档 `'acceptance'` → `'detail'`（后端 `BoardDecision.stage` 没有前者）；
+   *  · `reqmove.from/to` 不再含自造的 `'done'`；结项不是列，只由人经 `taskboard:closeout`
+   *    写入 `closedAt`，**不进 E 卡协议**（曾试过加 `closed?: boolean`，因 AI 没有结项入口、
+   *    该字段永远没有产出方，已删除）。
+   *
+   * 终态由 `StoredSession.reqproposals` 边车按 toolUseId 持久化，重建时合回来；
+   * 卡上按钮的本地态与主进程写入（`chat:resolve-req`）留到 M2。
+   */
+  | ReqCardBlock
+  | ReqDraftBlock
+  | ReqDecisionBlock
+  | ReqMoveBlock
+  | ReqAdvanceBlock
 
 /** 成员会话里正等用户处理的交互卡（提问 / 计划 / 选文件夹）：主对话末尾以胶囊 + 卡片呈现，当场处理。 */
 export type PendingCard = Extract<ChatBlock, { kind: 'ask' | 'plan' | 'mount' }>
@@ -406,6 +444,24 @@ function resolveProposalCard(
         : b
     if (b.kind === 'agentcard' && b.id === ev.toolUseId && b.status === 'pending')
       return ev.status === 'accepted' || ev.status === 'rejected' ? { ...b, status: ev.status } : b
+    /*
+     * 会话需求卡（B/C/D/F）在别的窗口被点了（或本端刚发起的回执回来）：同样收成终态。
+     * 已不是 pending 的一律不动 —— 与上面两行同一约定（先到的终态为准）。
+     *
+     * 先按 kind 收窄再碰 `id`/`status`：`ChatBlock` 里有 `text` 这种无 id 的成员，
+     * 先读 `b.id` 会在联合类型上直接报错。
+     */
+    if (
+      b.kind === 'reqcard' ||
+      b.kind === 'reqdraft' ||
+      b.kind === 'reqdecision' ||
+      b.kind === 'reqadvance'
+    ) {
+      if (b.id !== ev.toolUseId || b.status !== 'pending') return b
+      if (b.kind === 'reqadvance')
+        return ev.status === 'done' || ev.status === 'held' ? { ...b, status: ev.status } : b
+      return ev.status === 'accepted' || ev.status === 'rejected' ? { ...b, status: ev.status } : b
+    }
     return b
   })
 }
@@ -561,6 +617,15 @@ interface ChatContextValue {
     action: 'create' | 'dismiss',
     taskInput?: TaskCreateInput
   ) => Promise<ResolveAutotaskResult>
+  /**
+   * 处置一张会话需求卡（B 建卡 / C 草稿转正 / D 决策候选 / F 列推进）：`chat:resolve-req`。
+   *
+   * **成功才收敛终态**（用回执里的 `status`，不自己造字面量）；失败原样返回，让卡片按 `error`
+   * 给具体提示、并**保持 pending 可重试**（`stale` / `locked` / `write-failed` 都是临时性的）。
+   *
+   * 终态同时会由主进程广播的 `card_resolved`（`card: 'req'`）推到别的窗口，本端不等它。
+   */
+  resolveReq: (toolUseId: string, decision: ReqDecision) => Promise<ResolveReqResult>
   /** 当前会话的待办清单状态（输入框上方的进度胶囊 + 清单面板）。无进行中的清单时 active 为 null。 */
   todos: TodoState
   /** 手动取消当前会话的清单（不再进行）：胶囊收起，下一条消息告知模型。回合进行中主进程不受理。 */
@@ -633,6 +698,7 @@ const ACTION_KEYS: Record<ChatActionKey, true> = {
   resolveProposal: true,
   resolveReport: true,
   resolveAutotask: true,
+  resolveReq: true,
   cancelTodoList: true,
   stopSubagent: true,
   removeMember: true,
@@ -746,6 +812,24 @@ function displayToMessages(dms: DisplayMessage[]): ChatMessage[] {
       // 历史回填：回合进行中插入的消息（执行步骤里的一个节点）。
       if (b.kind === 'insert')
         return { kind: 'insert', text: b.text, ...(b.attachments?.length ? { attachments: b.attachments } : {}) }
+      /*
+       * 会话内需求卡（B–F）：**原样直通**——`b` 已经是渲染层形状（两侧共用
+       * `shared/chat-protocol.ts` 的同一份类型）。
+       *
+       * 仍然要显式列出来：下面的兜底分支 `return { kind: 'tool', id: b.id, name: b.name, ... }`
+       * 假定任何未知 kind 都是工具块 —— 这五种卡没有 `name`，会崩在 `TOOL_META[b.name]` 上。
+       *
+       * 与 prototype 时期相比，这里的 `as string` 断言已经删掉了：那时这五个 kind 故意没进协议，
+       * TS 认为 `b.kind` 不可能是这些字面量；现在它们是 `DisplayBlock` 的合法成员，类型系统看得见。
+       */
+      if (
+        b.kind === 'reqcard' ||
+        b.kind === 'reqdraft' ||
+        b.kind === 'reqdecision' ||
+        b.kind === 'reqmove' ||
+        b.kind === 'reqadvance'
+      )
+        return b
       const status: ToolStatus = b.status === 'error' ? 'error' : b.status === 'running' ? 'running' : 'ok'
       // 历史回填：run_subagent / send_to_subagent 复原为折叠 Task 卡（内部子调用不入父历史，故 children
       // 为空、仅存结论）。
@@ -933,6 +1017,21 @@ function reduceBlocks(blocks: ChatBlock[], ev: StreamEvent): ChatBlock[] {
       return next
     case 'todo_done':
       next.push({ kind: 'todolist', id: ev.id, title: ev.title, items: ev.items })
+      return next
+    /*
+     * E 卡（状态回刷通知）：AI 已把某张卡挪了列，事后告知。
+     * 它**不落边车**（主进程不发重建数据），所以刷新后这张卡消失是预期行为——事已写进看板。
+     */
+    case 'reqmove':
+      next.push({
+        kind: 'reqmove',
+        id: ev.id,
+        cardId: ev.cardId,
+        seq: ev.seq,
+        title: ev.title,
+        from: ev.from,
+        to: ev.to
+      })
       return next
     case 'mount_request':
       next.push({
@@ -2752,6 +2851,53 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       return res
     }
 
+    /**
+     * 处置一张会话需求卡：`chat:resolve-req`。
+     *
+     * **只把成功的终态并进块序列**，失败一律原样返回给卡片——卡片据此显示具体原因并保持可点
+     * （`stale` / `locked` / `write-failed` 都是临时性或「请重新看」，收成终态等于骗人）。
+     *
+     * 收终态时用**回执里的 `status`**，不在渲染层映射字面量：主进程已经按卡种把
+     * `accepted` / `rejected` / `done` / `held` 定好了，两端各写一份映射迟早对不上。
+     */
+    const resolveReq = async (toolUseId: string, decision: ReqDecision): Promise<ResolveReqResult> => {
+      const sid = sessionIdRef.current
+      if (!sid) return { ok: false, error: 'no-session' }
+      const res = await window.deva.chat.resolveReq(sid, toolUseId, decision)
+      if (res.ok && res.status) {
+        /*
+         * 就地收敛：需求卡可能落在**任意一条**助手消息里（回合结束后仍可点），
+         * 与 `resolveAutotask` 同样遍历全部消息，不只末条。
+         */
+        patchCardBlocks(sid, (blocks) =>
+          blocks.map((b) => {
+            /* 先按 kind 收窄再碰 `b.id`：`ChatBlock` 含无 id 的 `text` 成员。 */
+            if (
+              b.kind !== 'reqcard' &&
+              b.kind !== 'reqdraft' &&
+              b.kind !== 'reqdecision' &&
+              b.kind !== 'reqadvance'
+            )
+              return b
+            if (b.id !== toolUseId) return b
+            /*
+             * `status` 逐卡收窄：B/C/D 只认 accepted/rejected，F 只认 done/held。
+             * 主进程按卡种给的就是对应那两档，这里再挡一次是为了让 TS 满意，
+             * 顺手也防「边车串了别的卡的终态」。
+             */
+            const st = res.status
+            if (b.kind === 'reqadvance') {
+              if (st !== 'done' && st !== 'held') return b
+              return { ...b, status: st }
+            }
+            if (st !== 'accepted' && st !== 'rejected') return b
+            return { ...b, status: st }
+          })
+        )
+      }
+      return res
+    }
+
     const cancelTodoList = (): void => {
       const sid = sessionIdRef.current
       if (!sid) return
@@ -2806,6 +2952,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       resolveProposal,
       resolveReport,
       resolveAutotask,
+      resolveReq,
       todos: todoStates.get(currentSessionId) ?? EMPTY_TODOS,
       cancelTodoList,
       stopSubagent,

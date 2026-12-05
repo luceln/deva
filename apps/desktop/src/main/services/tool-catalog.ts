@@ -116,6 +116,14 @@ const CATALOG: Record<string, ToolTraits> = {
   board_move: { category: 'edit', member: false },
   board_propose_decision: { category: 'edit', member: false },
   /*
+   * 只想提议、不写盘的建卡入口（M2，方案 §7-N8 的 (a)）。
+   *
+   * 为什么 category 记 `edit` 而不是 `read`：它**不写盘**，但它是「要建一张卡」的前半步，
+   * 与 `board_create` 成对使用。归 read 会让「只读成员」也能提议建卡，而那条提议只有
+   * 能写的一方接得住——分类跟着**意图**走，不跟着副作用走。
+   */
+  board_propose_create: { category: 'edit', member: false },
+  /*
    * 验收留痕 / 子卡状态：**AI 专属写入口**（界面只读）。归 edit 与其它写工具同档。
    *
    * 为什么 `member: false` 与其它 board 写工具一致：成员会话产出经 `report_to_main` 交回，
@@ -128,10 +136,12 @@ const CATALOG: Record<string, ToolTraits> = {
   board_create: { category: 'edit', member: false },
 
   // ── 项目成员（主对话）：由主智能体管理 ──
-  create_member: { subagent: false },
-  member_send: { subagent: false },
-  member_stop: { subagent: false },
-  member_status: { subagent: false },
+  // member: false —— 创建 / 管理成员是主对话的事，成员会话本身不该再创建或指挥别的成员
+  // （那会让「谁管谁」失去边界）。与注释意图一致，落实成标记。
+  create_member: { subagent: false, member: false },
+  member_send: { subagent: false, member: false },
+  member_stop: { subagent: false, member: false },
+  member_status: { subagent: false, member: false },
   /*
    * W4：根会话读过改动后提交「能不能合」的判断。只有主对话有 reports 边车（chat-store.ts）与
    * 「最新一条待判断的回传」上下文，别处调它只会写坏数据或报「没有待判断的交差」。

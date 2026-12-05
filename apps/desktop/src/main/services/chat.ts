@@ -112,6 +112,7 @@ import {
   historyLocked
 } from './chat-state'
 import { loadDisplay, displayOf } from './chat-display'
+import { resolveReq, type ReqDecision, type ResolveReqResult } from './req-resolve'
 import { cancelBackground, wakeForNotices } from './background-tasks'
 import { pendingHandoffs } from './chat-task-handoff'
 import { memberDispatches, memberGroupDone, markMemberSetting, resolveReport, setMemberFolder, setOpenTasks } from './chat-members'
@@ -215,6 +216,7 @@ function deleteTurns(s: StoredSession, turnIndices: number[]): void {
     s.delivered = {}
     s.plans = {}
     s.autotasks = {}
+    s.reqproposals = {}
     s.todos = []
     s.todoCancelled = []
     s.todoCancelNote = undefined
@@ -285,6 +287,8 @@ function deleteTurns(s: StoredSession, turnIndices: number[]): void {
   s.reports = pruneReports(s.messages, s.reports)
   // autotasks 边车随名片 tool_use 存活；删除对话轮不删已创建的定时任务本体（任务独立生命周期，经「定时任务」页管理）。
   s.autotasks = prune(s.autotasks)
+  // 会话内需求卡的提议边车（M1）同样按 toolUseId 记，随 tool_use 存活一并剪掉。
+  s.reqproposals = prune(s.reqproposals)
   // 被删轮的检查点记录随之丢弃：它们的文件改动留在磁盘上，此后不再能经回滚撤回。
   s.checkpoints = prune(s.checkpoints)
   s.background = prune(s.background)
@@ -955,6 +959,46 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
       action: 'create' | 'dismiss',
       taskInput?: TaskCreateInput
     ): ResolveAutotaskResult => resolveAutotask(sessionId, toolUseId, action, taskInput)
+  )
+
+  /*
+   * 会话需求卡（B/C/D/F）的确认写入（M2）：用户在卡上点按钮 → 以 `confirmed` 身份真实落板。
+   *
+   * ## 为什么是**一条**通道而不是四条
+   *
+   * 四张卡的处置动作形状完全一致（`sessionId + toolUseId + decision`），差别只在
+   * 「哪个工具提的、算不算确认」。四条的后果是同一段「查边车 / 查锁 / 分派」写四遍，
+   * 而四份分派迟早会漂成「D 卡查锁了、F 卡忘了」。
+   *
+   * ## `decision` 取值按卡固定（界面按钮与这里的字符串一一对应）
+   *
+   * | 卡 | 确认 | 不确认 |
+   * | --- | --- | --- |
+   * | B `reqcard` | `create` | `dismiss` |
+   * | C `reqdraft` | `confirm` | `cancel` |
+   * | D `reqdecision` | `accept` | `reject` |
+   * | F `reqadvance` | `advance` | `hold` |
+   *
+   * 这里**刻意不把四种动作统一成 accept/reject**：`create` / `confirm` / `advance` 三者
+   * 在回执、幂等、终态名上各不相同，统一命名会让 `resolveReq` 里到处是「这是哪种卡」的判断。
+   *
+   * 逻辑全在 `req-resolve.ts`（`chat.ts` 已 1200+ 行，新功能放新模块）；本处只做参数转交。
+   * 那条链上真正的看板写入是**两个组合入口**（都在 `board-claim.ts`，各自一次落盘 + 失败整体回滚）：
+   *
+   *  - `confirmCreateAndClaim`：B 卡「创建并认领」= 建正式卡 + 认领，取代「调用方连调两步」；
+   *  - `confirmDraftAndClaim`：C 卡「确认成立」= 草稿转正 + 认领，同上。
+   *
+   * 为什么它们**不是** `taskboard:*` 通道：`taskboard:*` 是「人在看板界面上直接操作」，而这两个
+   * 入口的前提是「会话里出过一张确认卡、用户点了它」。做成 `taskboard:*` 会多出一条
+   * 「不经会话确认就能建正式卡」的路，正好绕过「正式卡只能由人确认产生」这条设计。
+   *
+   * 锁检查（`historyLocked()`）在 `resolveReq` 内——**入口那一层的检查在它里面**，
+   * 不在这个 `ipcMain.handle` 回调里，因为真正的「改写会话数据」发生在它内部。
+   */
+  ipcMain.handle(
+    'chat:resolve-req',
+    (_e, sessionId: string, toolUseId: string, decision: ReqDecision): ResolveReqResult =>
+      resolveReq(sessionId, toolUseId, decision)
   )
   // 删绑定任务时连任务对话一起删（tasks.ts deleteTask）：正在跑的一轮由 purgeSession 中止。
   setTaskSessionPurger(purgeSession)
