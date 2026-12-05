@@ -1,9 +1,9 @@
 /**
  * 输入框工具条右侧的模型区：上下文圆环、模型、思考等级三个贴片，各自弹出一个只做一件事的菜单，同一时间只开一个。
  *
- * - 上下文圆环（ContextRing.tsx）：灰色、不带数字，点开看已用/窗口与进度条；没有读数（新对话、模型已删）时不出现。
+ * - 上下文圆环（ContextRing.tsx）：灰色、不带数字，点开看已用/窗口与进度条，底部可切换上下文大小
+ *   （ContextSizePicker.tsx）；没有读数（新对话、模型已删）时不出现。
  * - 模型：只写模型名（不放服务商色点）；点开是全部模型按服务商分组平铺（ModelMenu.tsx），点一下即切换并收起。
- *   已启用服务商的密钥用不了时，菜单里把其名下的模型标成不可选（blocked）。
  * - 思考等级（EffortPicker.tsx）：灯泡 + 档位；模型不支持思考等级时不出现。
  *
  * 切换语义：只改本对话并立即落库（setSessionModel / setSessionEffort），同时记为「最近使用」
@@ -31,6 +31,7 @@ import { useChatActions, useChatState } from '../store/chat'
 import { findActive, useModels } from '../store/models'
 import { useI18n } from '../i18n/i18n'
 import { ContextRing } from './ContextRing'
+import { ContextSizePicker } from './ContextSizePicker'
 import { EffortPicker } from './EffortPicker'
 import { ModelMenu, type ModelGroup } from './ModelMenu'
 import { ModelSwapDialog } from './ModelSwapDialog'
@@ -89,7 +90,7 @@ export function ModelPanel(): React.JSX.Element {
     if (!hasUsage) setOpen((o) => (o === 'context' ? null : o))
   }, [hasUsage])
 
-  // Esc 收起。失效态下开着的是替换对话框，Esc 由它自己的 Modal 处理。
+  // Esc 收起。
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent): void => {
@@ -106,13 +107,15 @@ export function ModelPanel(): React.JSX.Element {
   return (
     <div className="cf-mp">
       {open && <div className="model-pick__backdrop" onClick={() => setOpen(null)} />}
-      {hasUsage && usage && (
-        <ContextRing usage={usage} open={open === 'context'} onToggle={() => toggle('context')} />
+      {hasUsage && active && usage && (
+        <ContextRing usage={usage} open={open === 'context'} onToggle={() => toggle('context')}>
+          <ContextSizePicker provider={active.provider} model={active.model} />
+        </ContextRing>
       )}
       <div className="model-pick">
         {broken.broken ? (
           // 失效：贴片换成红色 / 警示色，点击直接开批量替换（不弹常规模型菜单）。
-          // 沿用上游的 chip 样式类（cf-mp__chip），不引入旧面板视觉。
+          // 沿用上游的 chip 样式类（cf-mp__model），不引入旧面板视觉。
           <BrokenChip
             broken={broken}
             onToggle={() => {
@@ -122,7 +125,7 @@ export function ModelPanel(): React.JSX.Element {
           />
         ) : (
           <button
-            className={`chip cf-mp__chip${open === 'model' ? ' is-open' : ''}`}
+            className={`chip cf-mp__model${open === 'model' ? ' is-open' : ''}`}
             type="button"
             title={open === 'model' ? undefined : modelName}
             aria-label={modelName}
@@ -166,19 +169,24 @@ export function ModelPanel(): React.JSX.Element {
   )
 }
 
+/* ==================== 二开：模型失效标红 + 批量替换（上游无此功能） ==================== */
+
 /**
  * 失效态的模型贴片：危险色（真坏）或警示色（只是密钥的事）+ 一句话 + 受影响会话数徽标。
  *
  * 为什么分两色：`nokey` / `keyunreadable` 是「去设置里填一下密钥就好」，读成「这对话坏了」会让人以为
  * 得换模型；而真坏（模型被删 / 服务商停用 / 引用非法）就该被读成「现在不能用」。徽标恒显示——一个会话
  * 都不受影响时根本走不到这里，有红标就说明至少一处。
+ *
+ * 样式沿用上游贴片基类 `.chip cf-mp__model`（见 model-panel.css 的 .chip.cf-mp__model），
+ * 危险 / 警示配色来自 app.css 的 `.chip.is-broken[*]`，不引入旧面板视觉。
  */
 function BrokenChip({ broken, onToggle }: { broken: BrokenInfo; onToggle: () => void }): React.JSX.Element {
   const { t } = useI18n()
   const hint = t('cf.modelSwap.brokenHint').replace('{n}', String(broken.count))
   return (
     <button
-      className={`chip cf-mp__chip is-broken${broken.onlyNoKey ? ' is-nokey' : ''}`}
+      className={`chip cf-mp__model is-broken${broken.onlyNoKey ? ' is-nokey' : ''}`}
       type="button"
       title={hint}
       aria-label={hint}

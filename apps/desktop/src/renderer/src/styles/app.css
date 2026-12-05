@@ -2538,6 +2538,12 @@ button.tl__line:hover {
   background: var(--bg-elevated);
   color: var(--fg);
   font-weight: 500;
+  /* **按钮文字永远不折行、按钮永远不参与收缩**：这两条是底线。
+     缺了它们，处在 `flex` 行里、旁边又是 `flex: 1 1 auto` 输入框的按钮会被压到
+     「刚好装不下两个字」的宽度，然后折成竖排（实测「解析」被压到 39.4px，
+     显示成「解/析」）。让输入框用 `min-width: 0` 自己让位，而不是挤按钮。 */
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .btn:not(:disabled):hover {
   background: var(--bg-hover);

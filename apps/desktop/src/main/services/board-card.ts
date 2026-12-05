@@ -1,0 +1,789 @@
+import { randomUUID } from 'crypto'
+import {
+  BOARD_ALL_COLUMNS,
+  BOARD_COLUMN_LABEL,
+  BOARD_COLUMN_ORDER,
+  BOARD_KINDS,
+  BOARD_PRIORITIES,
+  MAX_MILESTONES,
+  type BoardCaller,
+  type BoardCard,
+  type BoardCardCreate,
+  type BoardCardDetailPatch,
+  type BoardCardUpdate,
+  type BoardCloseoutValues,
+  type BoardColumn,
+  type BoardKind,
+  type BoardPriority,
+  type BoardWriteResult
+} from '../../shared/board-protocol'
+import {
+  cache,
+  columnIndex,
+  ensureLoaded,
+  isClosed,
+  isDiscarded,
+  isHuman,
+  nextSeq,
+  persist,
+  projectCache,
+  requireHuman,
+  sanitizeActor,
+  touchClaim,
+  writableCard,
+  type BoardClaimSource
+} from './board-store'
+
+/**
+ * 看板 · 卡（主进程）：建 / 改 / 软删 / 草稿确认 / 换列 / 撤销换列 / 详情字段 / 结项。
+ *
+ * ## 为什么单独一个文件
+ *
+ * 从原 3451 行 `board.ts` 里按职责切出来的「卡」这一块。依赖方向单向：
+ * **本文件 → `board-store`**（底层设施），反向不成立。
+ *
+ * ## 认领**不在**这里
+ *
+ * `claimCardByHuman` / `unclaimCard` 在 `board-claim.ts`：指派要补发评论、叫醒会话，
+ * 那三条依赖（评论队列 / 会话表 / 模型解析）与「改卡」无关。自动认领 `touchClaim` 反过来
+ * 留在 `board-store.ts`——它被四个写入口共用，放这里会变成环。
+ */
+
+// ── 卡 CRUD ─────────────────────────────────────────────────────────────────
+
+/**
+ * 新建一张卡。
+ *
+ * `seq` / `id` / 时间戳由主进程铸，**不接受调用方指定**。
+ *
+ * 边界：
+ *  - 标题为空：用 `'（未命名）'` 兜住而不是拒绝——草稿卡常常先落下来再补标题。
+ *  - `creator.id` 缺失 / 空串：拒绝（`invalid`）。每张卡都要能回答「谁提的」。
+ *  - `kind` / `column` 非法值：回落到 `req` / `clarify`，不拒绝——这类字段错了不影响
+ *    这张卡的存在意义，回落比让用户重填一遍好。
+ *  - 并发新建两张：见 `nextSeq()` 的说明（当前不会发生）。
+ */
+export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> {
+  ensureLoaded()
+  if (!input || typeof input !== 'object') return { ok: false, reason: 'invalid', message: '入参不是对象' }
+  const creator = sanitizeActor(input.creator)
+  if (!creator) return { ok: false, reason: 'invalid', message: 'creator.id 不能为空' }
+
+  const now = Date.now()
+  const title = typeof input.title === 'string' ? input.title.trim() : ''
+  const kind: BoardKind = BOARD_KINDS.includes(input.kind) ? input.kind : 'req'
+  const column: BoardColumn = BOARD_ALL_COLUMNS.includes(input.column ?? 'clarify')
+    ? (input.column ?? 'clarify')
+    : 'clarify'
+  const priority = BOARD_PRIORITIES.includes(input.priority as BoardPriority)
+    ? (input.priority as BoardPriority)
+    : undefined
+  const tags = Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()) : []
+  /*
+   * 归属项目：**传了才写，缺省绝不补 `'default'`**。
+   *
+   * 补了会让 `persist()` 把 `projectId: 'default'` 落到每一张旧卡上，那是凭空改写用户数据
+   * （理由与 `normalizeCard` 里同一条）。缺省由读取方按 `DEFAULT_PROJECT_ID` 解释，
+   * 见 `cardsOfProject` 的过滤口径。
+   *
+   * **传了但项目不存在 → `invalid`**：`ensureLoaded` 的占位项目反推只对**文件里已有的卡**
+   * 生效。新建时传一个从未出现过的 id，反推不出来 → 落盘就是一张指向不存在项目的孤儿卡
+   * （那张卡在按项目筛选的界面上永远不会出现，看起来像建丢了）。
+   *
+   * 与 `kind` / `column` 的回落策略**故意不同**：那两个错了不影响卡的存在意义，回落比拒绝好；
+   * 项目归属错了卡会「消失」，必须当场拒绝并说清哪个项目不存在。
+   */
+  const projectId = typeof input.projectId === 'string' ? input.projectId.trim() : ''
+  if (projectId && !projectCache.has(projectId)) {
+    return { ok: false, reason: 'invalid', message: `项目不存在：${projectId}` }
+  }
+
+  /*
+   * ── 建子卡（`parentId`）──
+   *
+   * 三条判断都在这里，理由是「写入侧拦，不只在界面上藏入口」（协议 `parentId` 的注释原文）。
+   * 顺序：不存在 → 父卡自己是子卡（只准一层）→ 父卡已结项/在回收站里。
+   *
+   * **为什么父卡必须存在**：子卡只在父卡的展开态里渲染（`BoardPane` 的 `childrenOf`），
+   * 父卡不存在时这张卡在界面上**永远不会出现**——比落错项目难发现得多（那张至少能被
+   * 项目筛选找出来）。同 `projectId` 那条「不造孤儿」的理由，此处更硬。
+   *
+   * **为什么只准一层是 `invalid` 不是 `forbidden`**：这不是权限，是数据形状。
+   * 协议 `parentId` 处写着「子卡自己不许再有子卡」，理由是三层嵌套在留痕面上读不出结构
+   * （`addComment` 的三层规则也同一口径）。AI 改对 parentId 就能成功，所以报错让它能重试。
+   *
+   * **父卡已结项 / 在回收站里也拒**：往一张已结项或已丢弃的卡下面挂新工作项，
+   * 等于往历史里加内容；而且父卡不在看板上，子卡也跟着看不见。
+   */
+  const parentId = typeof input.parentId === 'string' ? input.parentId.trim() : ''
+  let parent: BoardCard | undefined
+  if (parentId) {
+    parent = cache.get(parentId)
+    if (!parent) {
+      return { ok: false, reason: 'invalid', message: `父卡不存在：${parentId}` }
+    }
+    if (parent.parentId) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `父卡 ${parentId} 自己就是子卡，子卡不许再有子卡（只准一层）`
+      }
+    }
+    if (isClosed(parent)) {
+      return { ok: false, reason: 'invalid', message: `父卡 ${parentId} 已结项，不能再往它下面加子卡` }
+    }
+    if (isDiscarded(parent)) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `父卡 ${parentId} 在回收站里，先恢复再加子卡`
+      }
+    }
+  }
+
+  /*
+   * 子卡**继承**父卡的项目与列，忽略入参里的同名键。
+   *
+   * 为什么不给「子卡换个项目 / 换列」的口子：子卡不占列（协议 `childState` 注释），
+   * `column` 只是为了它作为一张卡仍有那个字段；而跨项目的子卡在界面上没有任何呈现位置
+   * （父卡的展开态只列同一次取数里的子卡，两项目会分两次取）。
+   * 不变量一旦允许一件「做不到正确呈现」的事，后面每处渲染都要处理它。
+   */
+  const finalProjectId = parent ? (parent.projectId ?? '') : projectId
+  const finalColumn: BoardColumn = parent ? parent.column : column
+
+  /*
+   * 子卡的 `childOrder`：**追加在末尾** = 现有兄弟里 `childOrder ?? seq` 的最大值 + 1。
+   *
+   * 为什么显式写而不是省略：省略时界面按 `childOrder ?? seq` 排（`BoardPane.tsx:372`），
+   * 而子卡的 `seq` 是**全局**序号——省略会让子卡的显示顺序由「全仓建卡先后」决定，
+   * 与「拆解时的顺序」无关，插一张新子卡可能排到中间。显式给「末尾 +1」才是「新拆出来的一项加在后面」。
+   *
+   * 为什么用 `?? seq` 而不是只看 `childOrder`：老数据 / mock 里可能只有 `seq`（历史形状），
+   * 与界面那条排序表达式保持同一口径，否则「界面显示的顺序」与「新卡落点」会不一致。
+   */
+  const childOrder = parent
+    ? [...cache.values()]
+        .filter((c) => c.parentId === parentId)
+        .reduce((max, c) => Math.max(max, c.childOrder ?? c.seq), 0) + 1
+    : undefined
+
+  const card: BoardCard = {
+    id: randomUUID(),
+    seq: nextSeq(),
+    title: title || '（未命名）',
+    kind,
+    column: finalColumn,
+    // 缺省 = 草稿（协议约定）：手工新建的卡先落在第 1 列当草稿，点确认才成真卡。
+    draft: input.draft !== false,
+    dragged: false,
+    createdAt: now,
+    updatedAt: now,
+    // 新建卡就落在当前列，此刻即「进列时刻」。停滞天数从此刻开始算。
+    enteredColumnAt: now,
+    comments: [],
+    decisions: [],
+    ...(typeof input.description === 'string' ? { description: input.description } : {}),
+    ...(priority ? { priority } : {}),
+    ...(tags.length ? { tags } : {}),
+    ...(typeof input.sessionId === 'string' && input.sessionId ? { sessionId: input.sessionId } : {}),
+    ...(typeof input.sessionTitle === 'string' && input.sessionTitle ? { sessionTitle: input.sessionTitle } : {}),
+    ...(sanitizeActor(input.owner) ? { owner: sanitizeActor(input.owner) } : {}),
+    ...(finalProjectId ? { projectId: finalProjectId } : {}),
+    ...(parentId ? { parentId } : {}),
+    ...(childOrder !== undefined ? { childOrder } : {}),
+    /* 子卡的初始状态：显式 `pending`（协议四态里「未开始」）。父卡不带这个字段——
+       协议写明「只有子卡有这个字段，父卡不读它」，写了就是往用户文件里塞无用键。 */
+    ...(parentId ? { childState: 'pending' as const } : {}),
+    creator
+  }
+  cache.set(card.id, card)
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card }
+  }
+  return { ok: true, card }
+}
+
+/**
+ * 更新卡（部分字段）。找不到返回 `not-found`。
+ *
+ * **只改传了的字段**：`undefined` 的键不动。`priority: null` 表示「取消优先级」，
+ * 与「不改」（不传）区分开——这两种语义压成一种的话，用户清不掉优先级。
+ *
+ * 边界（如果我错了，怎么看得出来）：
+ *  - **已结项的卡** → `invalid`，什么都不改。结项是终态。
+ *  - `tags` 传空数组 → 清空标签（整体替换，不是合并）。
+ *  - `title` 传空串 → 回落 `'（未命名）'`（与 `createCard` 同口径，不让卡变成无标题）。
+ *  - `column` 传入非法值 → `invalid` 拒绝。**与 `createCard` 的回落不同**：新建时字段
+ *    还没意义，改列是明确动作，静默改成别的列会让卡「跳」到用户没选的地方。
+ */
+export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> {
+  ensureLoaded()
+  if (!input || typeof input !== 'object') return { ok: false, reason: 'invalid', message: '入参不是对象' }
+  const g = writableCard(input.id)
+  if (!g.card) return g.reject
+  const c = g.card
+
+  if (typeof input.title === 'string') c.title = input.title.trim() || '（未命名）'
+  if (BOARD_KINDS.includes(input.kind as BoardKind)) c.kind = input.kind as BoardKind
+  if (input.column !== undefined) {
+    /* 用全部列：`updateCard` 也是「移到已取消」的一条可能路径（AI 不经过它，但脚本/界面可能）。 */
+    if (!BOARD_ALL_COLUMNS.includes(input.column)) {
+      return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(input.column)}` }
+    }
+    // 走 updateCard 改列也要维护「进列时刻」，否则停滞天数不会归零（见协议里 enteredColumnAt 的说明）。
+    if (c.column !== input.column) {
+      c.column = input.column
+      c.enteredColumnAt = Date.now()
+    }
+  }
+  if (typeof input.draft === 'boolean') c.draft = input.draft
+  if (typeof input.dragged === 'boolean') c.dragged = input.dragged
+  if (input.owner === null) delete c.owner
+  else if (sanitizeActor(input.owner)) c.owner = sanitizeActor(input.owner)
+  if (typeof input.description === 'string') c.description = input.description
+  if (input.priority === null) delete c.priority
+  else if (BOARD_PRIORITIES.includes(input.priority as BoardPriority)) c.priority = input.priority as BoardPriority
+  if (Array.isArray(input.tags)) c.tags = input.tags.filter((t): t is string => typeof t === 'string' && !!t.trim())
+
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 删卡。
+ *
+ * **AI 没有这个入口**（五条黑名单之一）：`board_*` 工具里没有删卡工具，
+ * 所以这条函数只被渲染层 IPC 调用，那里恒为人类身份。参数 `caller` 仍然校验一遍，
+ * 不靠「反正只有人类能调」的约定——约定会随重构失效，检查不会。
+ *
+ * 边界：
+ *  - 卡不存在 → `not-found`。
+ *  - 已结项的卡 → 允许删（结项后卡还在文件里，用户要能清掉）。
+ *  - **删卡不删提交**：提交属于 git 仓库，与卡无关。
+ */
+/**
+ * 移入回收站（**软删**）。卡仍在 `board.json` 里，只是带上 `discardedAt`。
+ *
+ * ## 为什么函数名还叫 `deleteCard`
+ *
+ * 渲染层 `boardApi().remove` 一路调到这里，而前端语义就是「移到回收站」——
+ * `BoardPane` 的原话：「移到回收站（**软删除**）。入口在卡面右上角 ⋯ 菜单。… 成功后带一个撤销 toast」。
+ * 改成 `trashCard` 会让 IPC 通道与 preload 都跟着改，而前端不动。**名字保守、行为改对。**
+ *
+ * 早先这里是硬删（`cache.delete(id)`），与前端语义冲突：用户点「移到回收站」，
+ * 卡被真删了，连撤销都无从谈起。
+ *
+ * ## 边界
+ *  - 卡不存在 → `not-found`。
+ *  - **已结项的卡 → `invalid`**（互斥）。结项 =「做完了、留作历史」，回收站 =「这条我不做了」，
+ *    语义互斥，一张卡不能同时是两者。早先允许删结项卡（「用户要能清掉」），
+ *    现在要清掉它只有一条路：先 `reopen` 再丢进回收站。**没有永久删除出口**——
+ *    回收站按 30 天保留期自然过期（见 `board-archive.ts`），数据始终留在 `board.json`。
+ *  - **已在回收站 → `invalid`**（幂等失败，与 `archiveProject` 同口径）。静默成功会让用户
+ *    以为「又丢了一次」刷新了时间戳，而 `discardedAt` 描述的是「什么时候丢的」，不该被改写。
+ *  - **不 `cache.delete`**，也**不动 `seq` / `column`**：恢复时要回原列、号不变。
+ *  - **删卡不删提交**：提交属于 git 仓库，与卡无关。
+ */
+export function deleteCard(id: string, caller?: BoardCaller): BoardWriteResult<null> {
+  ensureLoaded()
+  const denied = requireHuman<null>(caller, '删卡')
+  if (denied) return denied
+  const c = cache.get(id)
+  if (!c) return { ok: false, reason: 'not-found', message: `没有这张卡：${id}` }
+  /*
+   * 这里**不用** `writableCard`：它现在会把回收站里的卡也拦掉（默认 `allowDiscarded=false`），
+   * 而「已经在回收站」要给出比「先恢复再操作」更准确的一句话。
+   * 结项判断仍走 `isClosed`，顺序上先判结项（同 `isDiscarded` 的注释）。
+   */
+  if (isClosed(c)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '已结项的卡不能移到回收站（结项即留作历史；要先退回看板请用「重新打开」）'
+    }
+  }
+  if (isDiscarded(c)) {
+    return { ok: false, reason: 'invalid', message: '这张卡已经在回收站里' }
+  }
+  const now = Date.now()
+  c.discardedAt = now
+  c.updatedAt = now
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已移入回收站，但写入 board.json 失败' }
+  }
+  return { ok: true, card: null }
+}
+
+/**
+ * 确认草稿卡：`draft` / `dragged` 清掉，并前进一列（末列不动）。
+ *
+ * **五条黑名单之一：只有人能确认草稿卡**（`draft → 真卡` 是人的动作）。
+ *
+ * 边界：
+ *  - 卡不存在 → `not-found`。
+ *  - 已结项 → `invalid`。
+ *  - 已经在末列（`building`）→ 原地不动，只清标记。此时**不刷新 `enteredColumnAt`**：
+ *    列没变就不该把停滞天数清零，否则点一次确认那张卡永远显示「刚进列」。
+ *  - 非草稿卡也能调（幂等）：清标记 + 前进一列。界面上的「确认产物」走的就是这条。
+ */
+export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult<BoardCard> {
+  ensureLoaded()
+  const denied = requireHuman<BoardCard>(caller, '确认草稿卡')
+  if (denied) return denied
+  const g = writableCard(id)
+  if (!g.card) return g.reject
+  const c = g.card
+
+  const now = Date.now()
+  c.draft = false
+  c.dragged = false
+  const idx = columnIndex(c.column)
+  if (idx >= 0 && idx < BOARD_COLUMN_ORDER.length - 1) {
+    c.column = BOARD_COLUMN_ORDER[idx + 1]
+    c.enteredColumnAt = now
+  }
+  c.updatedAt = now
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * **换列的核心：校验 + 改内存，不写盘、不发广播。**
+ *
+ * 抽出来是为了让 `setColumn`（只换列）与 `setColumnWithNote`（换列 + 写一条退回依据评论）
+ * 共用**同一份**校验。两份校验迟早漂，漂的方向是「有一条路径放行了不该放行的」
+ * ——仓库明写的禁则，所以这里不是「为了少写几行」而拆。
+ *
+ * 调用方有两种，各自负责剩下的两件事（追加评论、`persist()`）：
+ *  - `setColumn`：不改评论，直接 `persist()`；
+ *  - `setColumnWithNote`：追加一条 `systemNote: 'rollback'` 的评论，再 `persist()`。
+ *
+ * 返回 `{ card }` 表示内存已改好、可以继续；`{ reject }` 表示原样返回给调用方。
+ * **失败时签名为 `BoardWriteResult<BoardCard>`**（与各写入口一致）。
+ *
+ * 边界全在 `setColumn` 的文档里（非法列名 / 卡不存在 / 已结项 / AI 一格 / AI 禁 cancel）；
+ * 这里只多一条：**内存改动前的所有校验都已完成**，返回 `{card}` 后调用方不必再检查什么。
+ */
+function applySetColumn(
+  cardId: string,
+  column: BoardColumn,
+  dragged: boolean,
+  caller?: BoardCaller,
+  claimFrom?: BoardClaimSource
+): { card: BoardCard; reject?: undefined } | { card?: undefined; reject: BoardWriteResult<BoardCard> } {
+  const g = writableCard(cardId)
+  if (!g.card) return g
+  const c = g.card
+  /*
+   * 校验用**全部列**（四列链 + cancel）：前端点「移到已取消」传的就是 `'cancel'`
+   * （`BoardPane` 的 `moveCardToCancel`），用 `BOARD_COLUMN_ORDER` 会把它拒成
+   * 「不是合法的列名」——那正是真机上最明显的一处失效。
+   */
+  if (!BOARD_ALL_COLUMNS.includes(column)) {
+    return { reject: { ok: false, reason: 'invalid', message: `不是合法的列名：${String(column)}` } }
+  }
+  const from = columnIndex(c.column)
+  const to = columnIndex(column)
+  if (!isHuman(caller)) {
+    /*
+     * AI 不能用「已取消」。`columnIndex('cancel') === -1`（它只查四列链），
+     * 所以 `from < 0 || to < 0` 就已经把它排除了；但**必须显式拒绝并说明**——
+     * 否则代码会落到下面的「跨了 N 格」分支（`from === -1` 时 `to - from > 1` 恒真），
+     * 给 AI 一句「跨了 5 格」的误导消息，它会以为「少推几格就行」而反复尝试。
+     *
+     * 语义理由：「不做」是人的判断，不是模型推断的结果。AI 要标注不做，
+     * 应该提一条决策或评论说明理由，由人来点那个按钮。
+     */
+    if (from < 0 || to < 0) {
+      return {
+        reject: {
+          ok: false,
+          reason: 'forbidden',
+          message:
+            '「已取消」是人的判断，AI 不能用它。要标注不做，请提一条决策或评论说明理由，由用户本人移到已取消。'
+        }
+      }
+    }
+    if (to - from > 1) {
+      return {
+        reject: {
+          ok: false,
+          reason: 'forbidden',
+          message: `AI 往前只能推一格（${c.column} → ${column} 跨了 ${to - from} 格）；往回不限，跨格往前要用户本人拖`
+        }
+      }
+    }
+  }
+  const now = Date.now()
+  if (c.column !== column) {
+    c.column = column
+    c.enteredColumnAt = now
+  }
+  c.dragged = dragged === true
+  c.updatedAt = now
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '换列')
+  return { card: c }
+}
+
+/**
+ * 换列（拖动 / AI 往前推一格 / AI 回退）。
+ *
+ * ## 五条黑名单之一：往前只能推一格
+ *
+ * `forward = target - current`：
+ *  - `forward > 1` → 拒绝（`forbidden`）。往前跳格等于绕过确认门。
+ *  - `forward <= 0`（往回 / 原地）→ **不限**，可以跨格（方案 D13）。
+ *    理由：往回跨格只是把事交回给人，方向是安全的。
+ *
+ * 人类调用不受这条限制（人在界面上拖到哪都是他的决定）。
+ *
+ * 边界：
+ *  - 非法列名 → `invalid`。
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`。
+ *  - 列没变（原地拖）→ 允许，**不刷新 `enteredColumnAt`**（拖回原列不该重置停滞计时）。
+ *
+ * 校验与内存改动在 `applySetColumn`（与 `setColumnWithNote` 共用），本函数只负责落盘。
+ */
+export function setColumn(
+  cardId: string,
+  column: BoardColumn,
+  dragged: boolean,
+  caller?: BoardCaller,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  const g = applySetColumn(cardId, column, dragged, caller, claimFrom)
+  if (!g.card) return g.reject
+  const c = g.card
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * **换列 + 记一条退回依据**，只落盘一次、只广播一次。
+ *
+ * ## 为什么必须合成一次 `persist()`
+ *
+ * 若拆成「先 `setColumn` 再 `addComment`」：
+ *  - 顺序正：中间落盘 + 广播一次 → 别的窗口先看到「列变了、没有依据」，再看到「依据补上了」。
+ *  - 顺序反：换列被拒（跨格 `forbidden`）时评论已经写进去 → 留下一条「有依据但没退」的孤儿评论。
+ * 两者都是用户能看见的半途状态。合成之后要么全成、要么全不成。
+ *
+ * ## 为什么不能复用 `addComment`
+ *
+ * `addComment` 自己会 `persist()` 一次，而且会 `enqueueBoardComment(c, comment)` 起唤醒队列。
+ * 退回依据是**系统留痕**，不该唤醒会话去处理它（那会让 AI 对着自己的依据再回一轮）。
+ * 所以这里直接构造一条 `systemNote: 'rollback'` 的评论塞进 `c.comments`——
+ * 与 `addComment` 里那段构造评论的代码是同一形状，但**故意不带入队**。
+ * 协议里 `BoardCommentInput.systemNote` 的注释写明「人写评论不传」，正是这个用途。
+ *
+ * ## 边界
+ *
+ * - 全部换列校验走 `applySetColumn`（**不在这里复制**）：非法列名 / 卡不存在 / 已结项 /
+ *   AI 一格 / AI 禁 cancel，任何一条被拒时**评论一个字都不写**。
+ * - `note.body` trim 后为空 → 直接走 `setColumn`（没依据可写，不该凭空塞一条空评论）。
+ * - `note` 的 `authorId` / `authorName` 由调用方给（`runBoardMove` 用 `aiCaller(ctx)`）。
+ */
+export function setColumnWithNote(
+  cardId: string,
+  column: BoardColumn,
+  note: { authorId: string; authorName: string; body: string },
+  caller?: BoardCaller,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  const body = typeof note?.body === 'string' ? note.body.trim() : ''
+  const authorId = typeof note?.authorId === 'string' ? note.authorId.trim() : ''
+  /* 没有依据可写 → 退回普通换列（不要让调用方各判一次「reason 空不空」）。 */
+  if (!body || !authorId) return setColumn(cardId, column, false, caller, claimFrom)
+
+  const g = applySetColumn(cardId, column, false, caller, claimFrom)
+  if (!g.card) return g.reject
+  const c = g.card
+
+  /*
+   * 追加系统留痕评论。写在 `applySetColumn` 之后：换列已被接受，评论不可能白写。
+   *
+   * `systemNote: 'rollback'` 是协议里已有的值域（`BoardComment.systemNote`），
+   * 语义就是「系统写入的退回依据」，因此**不需要新增协议字段**。
+   */
+  c.comments.push({
+    id: randomUUID(),
+    authorId,
+    authorName: typeof note.authorName === 'string' && note.authorName.trim() ? note.authorName.trim() : authorId,
+    createdAt: Date.now(),
+    body,
+    systemNote: 'rollback',
+    /* 退回依据是系统代笔的事件（与 `systemNote` 分工见协议 `BoardComment.kind`）：细类看
+       `systemNote`（'rollback'），上位类别是 `event`。这里与 `addComment` 的推导口径一致。 */
+    kind: 'event'
+  })
+  c.updatedAt = Date.now()
+
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 撤销一次「推进到下一列」：把 `column` / `enteredColumnAt` / `dragged` 一并还原。
+ *
+ * ## 为什么不能复用 `setColumn` 或 `updateCard`
+ *
+ * 两者都会在「列变了」时把 `enteredColumnAt` 刷成 `Date.now()`
+ * （`setColumn` 见上方 `if (c.column !== column)`；`updateCard` 里同一段），
+ * 并且 `setColumn` 必然重写 `dragged`。撤销回原列，恰恰最不该动这两点：
+ *  - `enteredColumnAt` 被刷新 → 停滞天数归零，「这张卡在列里待了 12 天」这个事实被抹掉；
+ *  - `dragged` 被置 true → 卡面冒出「手工改列，未确认」徽标，还得多点一次「确认留在此列」。
+ * 所以撤销是「还原一个快照」，不是「再做一次换列」。`BoardCardUpdate` 也没有
+ * `enteredColumnAt` 这个字段，走 `update` 拼不出来。
+ *
+ * ## 为什么做成一个服务函数而不是渲染层连调两次 IPC
+ *
+ * 渲染层若先 `setColumn` 再 `update`，中间有一次落盘 + 一次 `emitChanged()` 广播：
+ * 别的窗口会先看到「列变了、时间戳归零、待确认」，再看到「标记清了」。
+ * 合成一个函数后只有一次内存改动、一次 `persist()`、一次广播。
+ *
+ * ## 竞态校验（**这条是安全阀，不能省**）
+ *
+ * 撤销入口挂在 8 秒的 toast 上，这期间用户可能已经对同一张卡做了别的操作
+ * （又推一次、拖走、进详情改列）。撤销是**回写旧快照**，盲写会把用户后来的操作覆盖掉。
+ * 所以调用方必须传 `expectColumn`（撤销时卡应该还在的那一列），
+ * 当前列已经不是它就拒绝（`conflict`）——**放弃撤销比覆盖用户的新操作好**。
+ *
+ * ## 边界
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`（结项的卡不许被撤销动作改列）。
+ *  - `expectColumn` 与当前列不符 → `conflict`，带 `card` 让界面显示现状。
+ *  - `column` 非法 → `invalid`。
+ *  - `enteredColumnAt` 传 `undefined` = **删掉该字段**（回到老数据的「缺省」口径，
+ *    `daysInColumn` 会回退到别的判据）。传数字才写。这是有意的：撤销要还原「当时有没有」，
+ *    而不是统一填一个时间。
+ *  - **不动 `updatedAt` 的旧值**：见下面那段注释——它答「有人在管吗」，撤销本身也是一次活动。
+ */
+export function restoreColumn(
+  cardId: string,
+  snapshot: { column: BoardColumn; enteredColumnAt?: number; dragged?: boolean },
+  expectColumn?: BoardColumn
+): BoardWriteResult<BoardCard> {
+  ensureLoaded()
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  if (!snapshot || !BOARD_ALL_COLUMNS.includes(snapshot.column)) {
+    return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(snapshot && snapshot.column)}` }
+  }
+  if (expectColumn !== undefined && c.column !== expectColumn) {
+    return {
+      ok: false,
+      reason: 'conflict',
+      message: `这张卡现在在「${c.column}」，不在撤销时的那一列，未还原（避免覆盖你后来的操作）`,
+      card: c
+    }
+  }
+  c.column = snapshot.column
+  if (typeof snapshot.enteredColumnAt === 'number' && Number.isFinite(snapshot.enteredColumnAt)) {
+    c.enteredColumnAt = snapshot.enteredColumnAt
+  } else {
+    delete c.enteredColumnAt
+  }
+  /* `dragged` 是必选布尔（`normalizeCard` 缺省为 false），直接赋值即可；
+     快照没给（`undefined`）就落到 false，与读盘口径一致。 */
+  c.dragged = snapshot.dragged === true
+  /*
+   * **`updatedAt` 不还原成旧值**。
+   *
+   * 它答的是「这张卡有人在管吗」（协议 `BoardCard.updatedAt` 的注释），
+   * 而「用户点了推进又撤销」本身就是一次真实的人为动作 —— 把它退回旧值等于声称
+   * 「从没人碰过这张卡」，那是伪造。停滞看的是 `enteredColumnAt`（这一列里待了多久），
+   * 与 `updatedAt` 各答一件事，撤销只需要修前者。
+   */
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已还原，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 保存卡详情那组字段（描述 / 优先级 / 标签）。
+ *
+ * ## 为什么不并进 `updateCard`
+ *
+ * 界面把「协议字段」与「详情字段」分成两个入口调用（`update` 改标题/列/owner，
+ * `saveDetail` 改描述/优先级/标签）。语义上它们都是「改这张卡」，所以这里**直接转发**给
+ * `updateCard`——不另写一套合并逻辑，那必然与 `updateCard` 漂移。
+ *
+ * 为什么还要这个函数：`saveDetail` 的入参是 `Partial<BoardCardDetailFields>`（含 `commits`
+ * 等界面自造字段）。这里只挑出**协议认可**的三个，其余忽略——
+ * 特别是 `enteredColumnAt` 必须忽略：停滞只由换列驱动，任何别的写入把它刷新一遍，
+ * 「23 天没换列」这个信号就没了（见协议里 `enteredColumnAt` 的说明）。
+ *
+ * 边界：
+ *  - `patch` 里有 `commits` → **忽略**。挂提交走 `addCommit`（那里有幂等去重），
+ *    走这条路会把整个数组覆盖掉，两条机制各报一次时后写的把先写的冲掉。
+ *  - `patch` 为空 / 全是被忽略的键 → 仍返回成功（`updatedAt` 会刷新一次）。
+ *    不报错的理由：界面「点一下同优先级取消」会传 `priority: undefined`，那是正常操作。
+ *  - 卡不存在 / 已结项 → 转发 `updateCard` 的结果。
+ */
+export function saveDetail(cardId: string, patch: BoardCardDetailPatch): BoardWriteResult<BoardCard> {
+  ensureLoaded()
+  const input: BoardCardUpdate = { id: cardId }
+  const p = (patch ?? {}) as Record<string, unknown>
+  if (typeof p.description === 'string') input.description = p.description
+  /*
+   * 优先级要区分「键在、值为 undefined」与「键根本不在」：
+   *  - 键在且为 `null` / `undefined` → 取消优先级（界面再点同一档 = 取消，传的就是 undefined）；
+   *  - 键不在（只改 tags / description）→ **不碰**优先级。
+   * 用 `'priority' in p` 判断，不能用 `p.priority === undefined`——后者对两种情形都为真，
+   * 会把「只改标签」变成「顺手清掉优先级」。
+   */
+  if ('priority' in p) {
+    if (p.priority === null || p.priority === undefined) input.priority = null
+    else if (BOARD_PRIORITIES.includes(p.priority as BoardPriority)) input.priority = p.priority as BoardPriority
+  }
+  if (Array.isArray(p.tags)) input.tags = p.tags.filter((t): t is string => typeof t === 'string' && !!t.trim())
+  return updateCard(input)
+}
+
+// ── 结项 ────────────────────────────────────────────────────────────────────
+
+/**
+ * 结项：写入 4 项 + `closedAt`，此后这张卡不再出现在 `listCards()` 与广播里。
+ *
+ * ## 为什么这里**不**查 `historyLocked()`
+ *
+ * `main/services/AGENTS.md` 要求「改写会话历史的入口在自己的入口上查锁」。逐条对照
+ * `chat-locks.ts:28` 那三个集合（`busySessions` / `compacting` / `rewinding`）：
+ *
+ *  - 它们守的是 `StoredSession.messages` —— 回合进行中追加、压缩原地 splice、回滚换新数组，
+ *    三者交错会丢内容。
+ *  - **本函数只改 `~/.deva-plus/board.json` 里的一张卡**，不读也不写任何会话、不碰 `messages`、
+ *    不起轮、不删轮。`BoardCard` 上的 `sessionId` 只是一个**来源标记**（这张卡从哪个对话提出来的），
+ *    结项不写回那个会话。
+ *  - 因此它与会话历史是**两个不相交的存储**，查锁不会带来任何保护，只会造成
+ *    「会话正忙时不让结项」这种用户看不出理由的拒绝。
+ *
+ * 若将来结项要顺手归档进会话、或触发一轮总结，**那时必须回来补锁检查**。
+ *
+ * ## 边界（如果我错了，怎么看得出来）
+ *
+ *  - **卡不存在** → `not-found`。
+ *  - **卡已经结项过** → `invalid`（不是 `forbidden`：这是状态冲突，不是权限问题）。
+ *    **不覆盖原 `closeout`**：结项是终态，4 项是这张卡的结论。重复提交（双击、脚本重跑）
+ *    若覆盖，第一次填的内容会无声消失。
+ *  - **4 项里有空字符串** → 照存，**不拒**。界面提交前已拦，但 IPC 可能被脚本直调；
+ *    主进程这侧的立场是「存下来、别丢用户填的东西」。
+ *  - **并发：结项的同时界面又拖了这张卡** → IPC 串行。结项后 `setColumn` / `updateCard`
+ *    会被 `isClosed` 拦下（`invalid`），不会出现「卡不显示但列变了」。
+ *  - **写入 board.json 失败** → `write-failed` 且带 `card`（内存已标结项）。
+ *    界面此时已把卡从列表拿掉，重开应用后它还会回来——提示「未保存」是对的。
+ */
+export function closeoutCard(cardId: string, values: BoardCloseoutValues): BoardWriteResult<BoardCard> {
+  ensureLoaded()
+  const c = cache.get(cardId)
+  if (!c) return { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}` }
+  if (isClosed(c)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `这张卡已经结项过（${new Date(c.closedAt as number).toLocaleString()}），不覆盖原结论`,
+      card: c
+    }
+  }
+  /*
+   * **回收站里的卡不能结项**。同 `deleteCard`：这里没有用 `writableCard`——它对回收站
+   * 只说「先恢复再操作」，而结项该说的是「它已经不在看板上」。
+   *
+   * 为什么要补这一道：其余写入口都经 `writableCard` 自动被拦，唯独这里自己取卡，
+   * 于是回收站卡能被结项，`closedAt` 与 `discardedAt` 同时存在——违反
+   * `board-archive.ts` 文件头不变量 1（两者互斥）。
+   *
+   * 顺序同 `isDiscarded` 的注释：先判结项（一张两个标记都有的卡按已结项处理，该说的
+   * 是「已经结项过」而不是「在回收站里」）。
+   *
+   * **只能在「实现中」结项**（§5.4）。
+   *
+   * 前端 `isLastColumn()` 只在 building 画结项入口，所以正常点不到别处；这里是后端把关：
+   * 脚本 / 旧版本 / 并发（卡在用户打开结项页期间被人拖回前几列）都能绕过前端。
+   * 允许从任意列结项会让「结项」脱离「这道门已经过了」这个前提，
+   * 变成一张还没开工的卡也能被标记成做完。
+   *
+   * 为什么放在「已结项」判断**之后**：一张已结项的卡（哪怕它在 clarify）重复结项时，
+   * 该说的是「已经结项过、不覆盖原结论」（说得清是哪次），而不是「只能在实现中结项」
+   * （会让用户以为结项没成功、去把列拖到 building 再结一次）。
+   */
+  if (c.column !== 'building') {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `只能在「${BOARD_COLUMN_LABEL.building}」结项（当前在「${BOARD_COLUMN_LABEL[c.column] ?? c.column}」）`,
+      card: c
+    }
+  }
+  if (isDiscarded(c)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `这张卡在回收站里（${new Date(c.discardedAt as number).toLocaleString()} 移入），不能结项`,
+      card: c
+    }
+  }
+  const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+  // `closedAt` 由主进程铸，不信调用方传的值（脚本可能传未来时间，让归档排序错乱）。
+  const now = Date.now()
+  c.closeout = {
+    stable1: s(values?.stable1),
+    stable2: s(values?.stable2),
+    improve1: s(values?.improve1),
+    improve2: s(values?.improve2),
+    closedAt: now
+  }
+  c.closedAt = now
+  c.updatedAt = now
+  /*
+   * **结项自己也回刷一条 `close` 里程碑**（`.deva/art/article.md:129` 那六个节点里的
+   * 「验收通过」之后就是结项；协议的 `stage` 六值里有 `close`）。
+   *
+   * 为什么不交给 AI 去写：结项是**用户点的**，AI 可能根本没参与（脚本 / 旧版本直接调 IPC）。
+   * 让 AI 写的话，一张卡结了项却没有 `close` 事件，时间线就断了——而「结项发生在这个时刻」
+   * 是落盘这一刻的事实，谁触发都该记。
+   *
+   * 与 AI 写的 `close` 不重复：AI 写的那条是「我判断可以结了」（可能带 detail / link），
+   * 这条是「用户确认结了」。两条时间相邻、主体不同，都在时间线上才有意义。
+   * 若 AI 已经写过后再结项，这里**照写不误**——不去猜「上一条是不是就是这件事」，
+   * 因为猜错会丢掉「用户确认」这个事实。
+   *
+   * title 只说事实、不做总结：结项的结论在 `closeout` 四项里，里程碑不是它的副本
+   * （同 `BoardCloseout` 那段「事件不是知识」）。
+   */
+  const milestones = c.milestones ?? []
+  c.milestones = [
+    ...milestones,
+    {
+      id: randomUUID(),
+      at: now,
+      stage: 'close' as const,
+      title: `结项：${BOARD_COLUMN_LABEL.building}列 → 已结项`,
+      detail: `由用户确认收口；结项结论见「已结项」四项`
+    }
+  ].slice(-MAX_MILESTONES)
+  /*
+   * ⚠️ **这里绝不能改 `c.column`**。
+   *
+   * `reopenCard`（`board-archive.ts`）靠「`column` 现值就是结项时那一列」让卡回到原列，
+   * 协议里因此**故意没有** `closedFromColumn` 字段。一旦在结项时顺手挪列（哪怕是「结项后
+   * 自动归到某列」这种看起来无害的规则），重开就会把卡送到一个它从没待过的列，
+   * 而用户看不出原因。真要那么做，必须先在协议里加 `closedFromColumn`。
+   */
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已结项，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}

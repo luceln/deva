@@ -49,6 +49,26 @@ export function mountReceipt(state: 'mounted' | 'skipped' | 'cancelled', root?: 
   return { k: 'receipt', tone: 'off', text: state === 'skipped' ? '已跳过挂载文件夹' : '挂载请求已结束' }
 }
 
+/** 提议派发卡的回执（手机上只能跳过，所以不会有 dispatched 的 ok 态）。 */
+export function dispatchReceipt(state: 'dispatched' | 'declined' | 'failed' | 'cancelled'): WebReceipt {
+  if (state === 'dispatched') return { k: 'receipt', tone: 'ok', text: '已另开一个工作区' }
+  /*
+   * 三态各自的说法必须能分开（与 mobile/cards.tsx 的卡片正文同一措辞）：
+   *   · declined → 已跳过，用户知道是自己没点
+   *   · failed   → 没成功，用户知道是环境问题、不是自己的决定
+   *   · cancelled → 回合被中止，与派发是否成功无关
+   * 早先 failed 与 cancelled 共用「派发请求已结束」，用户读不出「失败了」，
+   * 与「已跳过」也没有明确区分——所以这里把失败单独说出来。
+   */
+  if (state === 'failed')
+    return { k: 'receipt', tone: 'off', text: '派发没成功，已让它继续在原对话里做' }
+  return {
+    k: 'receipt',
+    tone: 'off',
+    text: state === 'declined' ? '已跳过派发，继续在原对话里做' : '派发请求已结束'
+  }
+}
+
 export function autotaskReceipt(title: string, created: boolean): WebReceipt {
   const name = title.trim() || '定时任务'
   return created
@@ -73,6 +93,8 @@ export function promptReceipt(view: PromptView): WebReceipt | null {
       return planReceipt(view.plan, view.state)
     case 'mount':
       return mountReceipt(view.state, view.root)
+    case 'dispatch':
+      return dispatchReceipt(view.state)
     case 'autotask':
       return autotaskReceipt(view.title, view.state === 'created')
     case 'agent':

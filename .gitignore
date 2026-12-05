@@ -25,6 +25,9 @@ Thumbs.db
 !.deva/*.md
 # 上面放开 qa/ 后，qa 内部仍要排掉产物与临时目录
 .deva/qa/dist/
+# 判据的 --html 出图：按需生成、只给人看一眼的状态页（单份 150-320KB），用完即删，不入库。
+# 判据只在这两处写文件，其余 qa 文件仍入库。
+.deva/qa/dispatch-*.html
 # i18n 值快照：只给 --verify-values 手动核对用，不入库（结构基线 i18n-keys.baseline.json 才入库）
 .deva/qa/i18n-values.local.json
 # 体积大、与代码无关，不入库
@@ -34,6 +37,9 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
+# UI 走查产物（截图 + 执行脚本 + 报告，单轮几 MB），一次性交付物，与代码无关
+walkthrough/
+
 # Env / secrets
 .env
 .env.*
@@ -41,3 +47,9 @@ Thumbs.db
 
 # Design mockups
 design/
+
+# grow-loop local state (auto-added)
+.loop/
+
+# grow-loop local state (auto-added)
+.loop-session-board/

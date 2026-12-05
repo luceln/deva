@@ -19,9 +19,8 @@ import { isAutoNudge, isCompactionSummary, isTaskNotification } from './compacti
 import {
   GLOBAL_SCOPE,
   formatMemoryLine,
+  listMemories,
   memoryLimits,
-  readMemories,
-  scopeLabel,
   type MemoryAccess,
   type MemoryEntry,
   type MemoryScope
@@ -189,10 +188,6 @@ function entryLines(e: MemoryEntry, withBody: boolean): string[] {
  * 当前记忆（全局 + 本角色 + 已挂载工作区的项目记忆）与历史里已告知的差异，生成一块记忆索引；一致则返回 null。
  * 只发标题，做事方式类附正文（方案 A）。root 取工具上下文的实时工作区：轮中挂载 / 切换后，新工作区的项目记忆
  * 随下一步附上，旧工作区的记作不再适用。
- *
- * `root` 是**项目记忆根**（不是工作目录）：worktree 会话里它是主仓库根（spec §1.4 的 M8/M9）。传 `ctx.workspaceRoot`
- * 在 worktree 会话里会指向一份空记忆，表现是「提示词说有记忆，每轮下发的清单里没有」——两个自相矛盾的信号，
- * agent 会认定记忆不存在。调用方须传 `ctx.memoryScopeRoot`。
  */
 export function memoryListingPart(history: Message[], access: MemoryAccess, root: string | null): TextPart | null {
   const scopes: { layer: MemoryLayer; scope: MemoryScope }[] = [
@@ -202,27 +197,10 @@ export function memoryListingPart(history: Message[], access: MemoryAccess, root
   ]
   let omitted = 0
   const items: { entry: MemoryEntry; layer: MemoryLayer }[] = []
-  let readError: string | null = null
   for (const { layer, scope } of scopes) {
-    /*
-     * 三态读（P2-14）：读不出来时**不能**当作空索引下发。
-     *
-     * 若折成空集，模型看到的是一份「【记忆更新】以下记忆已删除」——它会以为那些记忆真的被删了，
-     * 于是按「用户已经不要了」继续做事；而真相是那个文件读不出来（被占用 / 半截 JSON）。
-     * 这里改为整块不发（返回 null），并附一句读失败提示，让模型知道「这层暂时看不到」而不是「没有」。
-     */
-    const r = readMemories(scope)
-    if (r.kind === 'unreadable') {
-      readError = `${scopeLabel(scope)}文件读不出来（${r.error}）`
-      break
-    }
-    const b = withinBudget(r.entries, memoryLimits(scope).budget)
-    omitted += b.omitted
-    items.push(...b.kept.map((entry) => ({ entry, layer })))
-  }
-  if (readError) {
-    const text = `【记忆】${readError}，本次无法列出记忆索引。不要据此认为这些记忆已被删除；涉及记忆的操作请先让用户检查该文件。`
-    return { type: 'text', text }
+    const r = withinBudget(listMemories(scope), memoryLimits(scope).budget)
+    omitted += r.omitted
+    items.push(...r.kept.map((entry) => ({ entry, layer })))
   }
   const d = diffListing(history, 'memory', items, (i) => i.entry.id, (i) => memoryDigestText(i.entry))
   if (!d) return null
@@ -234,7 +212,7 @@ export function memoryListingPart(history: Message[], access: MemoryAccess, root
       : '【记忆更新】'
   ]
   const tag = d.initial ? '' : '（新增或内容有更新）'
-const label: Record<MemoryLayer, string> = {
+  const label: Record<MemoryLayer, string> = {
     global: '全局记忆',
     role: `角色记忆（${access.role.name}）`,
     project: `项目记忆（${root ?? ''}）`
