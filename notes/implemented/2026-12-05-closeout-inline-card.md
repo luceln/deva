@@ -81,7 +81,8 @@
 | `renderer/redesign/ReqCloseoutCard.tsx` + `BoardPane.tsx` + `store/chat.tsx` | 结项按钮跳对话、卡接真 IPC、`resolveReq(...,'closeout',{groups})` |
 | `renderer/redesign/BoardCloseout.tsx` | **删除**（全屏结项屏） |
 | `renderer/dev-mock/*` | `closeout` 预览设施删除；补 `board.launchCloseout` 与 `chat.resolveReq` 假实现 |
-| `main/services/board-closeout-ai.ts` / `board-closeout-parse.ts` / `.deva/qa/check-closeout-ai.cjs` | **删除**（旧自拼候选链） |
+<!-- doclink:ignore-next-line -->
+| `main/services/board-closeout-ai.ts` / `board-closeout-parse.ts` / `.deva/qa/check-closeout-ai.cjs`（均已删除） | **删除**（旧自拼候选链） |
 | `main/services/board-closeout-input.ts` | **保留**（`buildCloseoutInput` 仍被 `board-closeout-memory.ts` 的 `buildTrail` 用），删掉仅供旧 parse 用的 `closeoutParseContext` |
 | `main/services/board-closeout-memory.ts` | **保留**（记忆回流），只改一处过时注释 |
 
