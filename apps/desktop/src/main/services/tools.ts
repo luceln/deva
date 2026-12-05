@@ -51,8 +51,8 @@ import {
 } from './board'
 import { resolveCommitChecked } from './board-commits'
 import { isInsideRoot } from './worktree/paths'
-import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, type BoardProject } from '../../shared/board-protocol'
-import type { BoardCaller, BoardCard, BoardWriteResult } from '../../shared/board-protocol'
+import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, type BoardProject } from '../../shared/board-protocol'
+import type { BoardCaller, BoardCard, BoardCloseout, BoardWriteResult } from '../../shared/board-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
 import { OFFICE_EXT, officeText } from './office-text'
@@ -2071,6 +2071,37 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
 
   if (c.description?.trim()) lines.push('', '## 描述', '', c.description.trim())
 
+  /*
+   * **结项结论**：已结项的卡必须把四组内容打出来。
+   *
+   * 不打的后果（本补齐修的就是它）：`board_get` 按 `seq` 能取到结项卡，输出里却只有一行
+   * 「已结项：<时间>」——卡上明明写着结论，AI 一个字也读不到，于是「这件事以前怎么做的、
+   * 踩过什么坑」永远只能靠人复述。结项四组就是为「下次不用重新学」存的，不打出来等于没存。
+   *
+   * 拆条走 `closeoutItems`（`shared/board-protocol.ts`）——**不要在这里另写 split**：
+   * 结项表单用 `\n` 存「一组多条」，拆分口径只有那一处实现。
+   * 空组不打印（`closeoutItems` 返回空数组就是这组没填），避免刷出四个「（空）」。
+   */
+  const closeout = c.closeout
+  if (closeout) {
+    const groups: Array<[string, string]> = [
+      ['稳定知识 1 · 定下来的事实', closeout.stable1],
+      ['稳定知识 2 · 沉淀的做法', closeout.stable2],
+      ['流程改进 1 · 下次该照做的', closeout.improve1],
+      ['流程改进 2 · 下次该避免的', closeout.improve2]
+    ]
+    const rendered = groups
+      .map(([label, raw]) => ({ label, items: closeoutItems(raw) }))
+      .filter((g) => g.items.length > 0)
+    if (rendered.length) {
+      lines.push('', '## 结项结论')
+      for (const g of rendered) {
+        lines.push('', `### ${g.label}`)
+        for (const item of g.items) lines.push(`- ${item}`)
+      }
+    }
+  }
+
   const decisions = c.decisions ?? []
   lines.push('', `## 决策（${decisions.length}）`)
   if (!decisions.length) lines.push('（还没有决策）')
@@ -2122,8 +2153,43 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
 
 /** 已结项的卡（`listCards` 会过滤掉，这里要能取到）。 */
 function allClosedCards(): BoardCard[] {
-  // 不另开查询接口：结项的卡数量少，且只在「按序号查」这一处需要。
+  // 不另开查询接口：结项的卡数量少，且只在「按序号查」「搜索」两处需要。
   return allCards().filter((c) => typeof c.closedAt === 'number' && c.closedAt > 0)
+}
+
+/**
+ * 结项四组里有没有命中关键词（`q` 已小写化）。
+ *
+ * 拆条走 `closeoutItems`，与 `board_get` 的输出口径一致——表单用 `\n` 存多条，
+ * 搜「描述」那种直接 `toLowerCase().includes` 就够，不必精确到条。
+ */
+function closeoutHitsKeyword(c: BoardCloseout, q: string): boolean {
+  return [c.stable1, c.stable2, c.improve1, c.improve2].some((raw) =>
+    closeoutItems(raw).some((item) => item.toLowerCase().includes(q))
+  )
+}
+
+/**
+ * 搜索结果里给结项卡附一行摘要，形如 `（已结项 · 4 条结论）`。
+ *
+ * ## 为什么带摘要但不带全文（我的判断）
+ *
+ * **带全文会把输出撑爆**：一张卡四组最多各 5 条、单条可达 200 字符，全文就是 4KB 起，
+ * 搜出 10 张结项卡就 40KB——搜索是「一次拿一批候选」的工具，不是「读一张卡」的工具，
+ * 那种体量会挤掉同一批里的其它命中，反而更难挑。
+ *
+ * **但完全不提也不对**：只给标题时，AI 没法区分「这是一张在做的卡」和「这是以前做过、
+ * 有 4 条结论的卡」，会照着在读的卡去重新做一遍。题目里说的「搜到了还得再 board_get 一次」
+ * 那个代价是**有意的**：`board_get` 一次只读一张，读者已经决定了要看哪张。
+ *
+ * 所以折中：**告诉它有结论、几条、以及怎么取**。一句话的成本，换掉「不知道有经验可查」。
+ */
+function closeoutSummary(c: BoardCard): string {
+  if (!c.closeout) return ''
+  const n = [c.closeout.stable1, c.closeout.stable2, c.closeout.improve1, c.closeout.improve2]
+    .reduce((acc, raw) => acc + closeoutItems(raw).length, 0)
+  if (!n) return ''
+  return `（已结项 · ${n} 条结论，用 board_get 看全文）`
 }
 
 async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
@@ -2143,7 +2209,17 @@ async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Pro
     if ('error' in resolved) return resolved.error
     projectId = resolved.projectId
   }
-  let cards = listCards()
+  /*
+   * 候选集**包含已结项的卡**（方案 §4.2 第二步）。
+   *
+   * 以前只有 `listCards()`，于是「这件事以前做过吗」永远搜不到做过的那张——恰恰是最该搜到的那张。
+   * 结项卡的结论（`closeout` 四组）就存在这张卡上，搜不到等于那份经验彻底断在这里。
+   *
+   * **与 `board_list` 的分工没有改变**：`board_list` 仍是「现在都有什么事」（结项卡不出现，
+   * `board-store.ts` 那层过滤一个字没动，别改）；`board_search` 是「历史上有没有过」，
+   * 结项卡必须在内。两个工具的语义本来就不同，不是同一份候选集。
+   */
+  let cards = [...listCards(), ...allClosedCards()]
   if (projectId) cards = cards.filter((c) => c.projectId === projectId)
   if (kind) cards = cards.filter((c) => c.kind === kind)
 
@@ -2160,7 +2236,12 @@ async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Pro
     if (c.comments.some((cm) => cm.body.toLowerCase().includes(q))) where.push('评论')
     if ((c.decisions ?? []).some((d) => [d.conclusion, d.reason, d.rejected ?? '', d.scope].join(' ').toLowerCase().includes(q)))
       where.push('决策')
-    if (where.length) hits.push(`${cardLine(c, labelOf(c))}\n  命中：${where.join(' / ')}`)
+    /*
+     * **结项结论也参与匹配**：这是「这件事以前做过吗」的主要落点。之前不搜它，
+     * 等于搜「软删」时找不到那张结项卡上写着「用软删不物理删」的经验。
+     */
+    if (c.closeout && closeoutHitsKeyword(c.closeout, q)) where.push('结项结论')
+    if (where.length) hits.push(`${cardLine(c, labelOf(c))}${closeoutSummary(c)}\n  命中：${where.join(' / ')}`)
   }
   if (!hits.length) {
     return {
