@@ -888,6 +888,114 @@ console.log(JSON.stringify({ state, count: recs.length, wrote }))`
     }
   }
 
+  /* ───────── AC11：删除时分支默认保留（W6）───────── */
+  console.log('\n-- AC11 删除默认保留分支 --')
+  {
+    /*
+     * 这一条在 `remove.ts` 把默认值从 `deleteBranch !== false` 翻转成 `=== true` 之前是红的
+     * （旧实现不传就 `git branch -D`）。本判据里其余四处的 `deleteBranch: false` 都是**显式传**，
+     * 与默认值无关，所以它们不随语义翻转变红 —— 必须有这样一条**不传**的用例才守得住默认值。
+     */
+    const acPath = path.join(M.worktreeRoot(), 'ac11-default-keep')
+    fs.mkdirSync(acPath, { recursive: true })
+    const madeAc = (() => {
+      const { execFileSync } = require('child_process')
+      try {
+        execFileSync('git', ['worktree', 'add', '-b', 'wt/ac11', acPath], { cwd: repoA, stdio: 'ignore' })
+        return true
+      } catch (e) {
+        info('AC11 造 worktree 失败', String(e && e.message))
+        return false
+      }
+    })()
+    if (!madeAc) {
+      bad('AC11 前置', 'git worktree add 失败，AC11 未验')
+    } else {
+      await M.upsertRecord({
+        schemaVersion: 1,
+        path: acPath,
+        compareKey: M.normalizeWorktreePath(acPath).compareKey,
+        repoRoot: repoA,
+        repoKey: repoKeyA,
+        branch: 'wt/ac11',
+        baseSha: 'c'.repeat(40),
+        baseLabel: 'main',
+        targetBranch: 'my/dev',
+        createdAt: Date.now() - 500,
+        phase: 'active',
+        intent: { branchExistedAtStart: false, pathExistedAtStart: false },
+        deps: 'skipped',
+        createdUnderRoot: M.rootKeyOf(M.worktreeRoot())
+      })
+      // **不传 deleteBranch** —— 测的就是默认值
+      const rmAc = await M.removeWorktree({ path: acPath, force: true })
+      const { execFileSync } = require('child_process')
+      const branchAlive =
+        execFileSync('git', ['branch', '--list', 'wt/ac11'], { cwd: repoA, encoding: 'utf8' }).trim() !== ''
+      assert('AC11a 不传 deleteBranch 时 branchRemoved === false', rmAc.branchRemoved === false, String(rmAc.branchRemoved))
+      assert('AC11b 不传 deleteBranch 时分支真的还在', branchAlive, branchAlive ? '分支保留' : '分支被删了（默认值又翻回去了）')
+      assert('AC11c 目录仍被删（保留分支不等于保留目录）', rmAc.dirRemoved === true, String(rmAc.dirRemoved))
+      assert(
+        'AC11d warnings 里明确说了「保留」',
+        rmAc.warnings.some((w) => w.includes('保留')),
+        rmAc.warnings.join(' | ')
+      )
+      if (fs.existsSync(acPath)) fs.rmSync(acPath, { recursive: true, force: true })
+
+      /*
+       * AC11e/f：**显式传 `deleteBranch: false` 与「不传」行为一致**（LOW-4）。
+       *
+       * 上面 AC11a-d 只验了「不传」；`prune` 走的是「显式传 false」。两者必须同效，
+       * 否则「prune 不删分支」的说法就只靠源码里那行字，没有后端行为佐证。
+       * 单独建一个工作区来验，避免与上面那条互相影响。
+       */
+      const acPath2 = path.join(M.worktreeRoot(), 'ac11-explicit-false')
+      const madeAc2 = (() => {
+        try {
+          execFileSync('git', ['worktree', 'add', '-b', 'wt/ac11b', acPath2], { cwd: repoA, stdio: 'ignore' })
+          return true
+        } catch (e) {
+          info('AC11e 造 worktree 失败', String(e && e.message))
+          return false
+        }
+      })()
+      if (!madeAc2) {
+        bad('AC11e 前置', 'git worktree add 失败')
+      } else {
+        await M.upsertRecord({
+          schemaVersion: 1,
+          path: acPath2,
+          compareKey: M.normalizeWorktreePath(acPath2).compareKey,
+          repoRoot: repoA,
+          repoKey: repoKeyA,
+          branch: 'wt/ac11b',
+          baseSha: 'd'.repeat(40),
+          baseLabel: 'main',
+          targetBranch: 'my/dev',
+          createdAt: Date.now() - 400,
+          phase: 'active',
+          intent: { branchExistedAtStart: false, pathExistedAtStart: false },
+          deps: 'skipped',
+          createdUnderRoot: M.rootKeyOf(M.worktreeRoot())
+        })
+        const rmAc2 = await M.removeWorktree({ path: acPath2, force: true, deleteBranch: false })
+        const branchAlive2 =
+          execFileSync('git', ['branch', '--list', 'wt/ac11b'], { cwd: repoA, encoding: 'utf8' }).trim() !== ''
+        assert(
+          'AC11e 显式传 deleteBranch:false 与不传同效（分支仍在）',
+          rmAc2.branchRemoved === false && branchAlive2,
+          `branchRemoved=${String(rmAc2.branchRemoved)} alive=${branchAlive2}`
+        )
+        assert(
+          'AC11f 显式传 false 时 warnings 同样说「保留」',
+          rmAc2.warnings.some((w) => w.includes('保留')),
+          rmAc2.warnings.join(' | ')
+        )
+        if (fs.existsSync(acPath2)) fs.rmSync(acPath2, { recursive: true, force: true })
+      }
+    }
+  }
+
   /* ───────── A24/A25：成员工作区自动受约束 ───────── */
   console.log('\n-- A24/A25 成员工作区 --')
   {

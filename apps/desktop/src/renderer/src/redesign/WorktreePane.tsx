@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   AlertTriangle,
   Archive,
@@ -15,6 +15,7 @@ import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import { useDialog } from '../components/DialogProvider'
 import { MergePanel } from './MergePanel'
+import { RemoveBranchDialog } from './RemoveBranchDialog'
 import { WorktreeRootSetting } from './WorktreeRootSetting'
 import { useWorktree } from '../store/worktree'
 import type {
@@ -237,6 +238,15 @@ function WorktreeCard({ view }: { view: WorktreeListItem }): React.JSX.Element {
   const dialog = useDialog()
   /** 合并面板是否打开（合并是两步：先看检查结果，再决定合不合 / 怎么处理覆盖）。 */
   const [mergeOpen, setMergeOpen] = useState(false)
+  /**
+   * 分支询问框是否打开；`resolve` 是它的 Promise 出口。
+   *
+   * 为什么用 ref 桥接而不是把 `remove` 写成「点一下设 state、渲染里再续」：`remove` 是一条
+   * 顺序流程（确认 → 问分支 → 调 IPC → 可能再问 force），拆成回调会把它切得七零八落、
+   * 且 `alsoBranch` 要在两个阶段之间传。这里保留 `await` 的线性读法，只在需要用户作答时挂起。
+   */
+  const [branchAsk, setBranchAsk] = useState<string | null>(null)
+  const branchAskResolve = useRef<((v: boolean) => void) | null>(null)
   /** 重建 / 移除登记这类会改磁盘的操作进行中：期间禁掉同组按钮，避免重复点。 */
   const [busy, setBusy] = useState(false)
   // 合并成功后要让主进程重算 targetBranch / mergeGate：直接复用 store 的 refresh。
@@ -245,24 +255,50 @@ function WorktreeCard({ view }: { view: WorktreeListItem }): React.JSX.Element {
   /**
    * 删除这个工作区。
    *
-   * 两次确认，因为它的破坏性有两层：
-   *  1. 第一次问「要不要删」——不可逆；
-   *  2. 有未提交改动时，再问一次「确定连这些改动一起丢」——`remove` 不带 `force` 会拒绝，
-   *     所以第二次的答案是「带 force 重试」。
+   * 两层破坏性，各自单独问：
+   *  1. 第一次问「要不要删」，正文里说清**目录会删（含未提交改动）、分支会保留**；
+   *  2. 分支单独一问（`RemoveBranchDialog`）：要连分支一起删必须在那里**明确点**一下，
+   *     默认焦点在「保留分支」上，Enter / Esc 都落在保留；
+   *  3. 有未提交改动时，再问一次「确定连这些改动一起丢」——`remove` 不带 `force` 会拒绝，
+   *     所以这一次的答案是「带 force 重试」。
+   *
+   * **分支默认保留**（W6 / AC11）：主进程的 `deleteBranch` 缺省即保留，这里只在用户明确
+   * 选了「连分支一起删」时才传 `true`。不传就不是删分支——提示语「分支会保留」由此才成立。
    *
    * 删完**必须展示 warnings**：`ok:true` 不代表全删干净（分支可能还被别处检出而保留），
    * 只报「已删除」会让用户以为磁盘清空了。
    */
+  /** 问「分支怎么办」，等用户作答。三条出口都落到「保留」，只有明确点破坏性键才是 `true`。 */
+  const askDeleteBranch = (branch: string): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      branchAskResolve.current = resolve
+      setBranchAsk(branch)
+    })
+
+  const answerBranch = (deleteBranch: boolean): void => {
+    setBranchAsk(null)
+    const resolve = branchAskResolve.current
+    branchAskResolve.current = null
+    resolve?.(deleteBranch)
+  }
+
   const remove = async (): Promise<void> => {
     const ok = await dialog.confirm({
       title: t('cf.wt.remove.title'),
-      message: t('cf.wt.remove.confirm').replace('{path}', view.path),
+      message: t('cf.wt.remove.confirm')
+        .replace('{path}', view.path)
+        .replace('{branch}', view.branch),
       confirmText: t('cf.wt.remove.title'),
       variant: 'danger'
     })
     if (!ok) return
 
-    let res = await window.deva.worktree.remove({ path: view.path })
+    // 分支默认留着。想连它一起删，得在专用对话框里明确点一次——不给默认值，也不并进上一次确认。
+    const alsoBranch = await askDeleteBranch(view.branch)
+
+    let res = await window.deva.worktree.remove(
+      alsoBranch ? { path: view.path, deleteBranch: true } : { path: view.path }
+    )
 
     if (!res.ok && res.reason === 'dirty') {
       const force = await dialog.confirm({
@@ -272,7 +308,11 @@ function WorktreeCard({ view }: { view: WorktreeListItem }): React.JSX.Element {
         variant: 'danger'
       })
       if (!force) return
-      res = await window.deva.worktree.remove({ path: view.path, force: true })
+      res = await window.deva.worktree.remove({
+        path: view.path,
+        force: true,
+        ...(alsoBranch ? { deleteBranch: true } : {})
+      })
     }
 
     if (!res.ok) {
@@ -372,9 +412,12 @@ function WorktreeCard({ view }: { view: WorktreeListItem }): React.JSX.Element {
    * 移除登记（A33 / `state === 'prunable'`）：目录已经不在，只清掉 git 里那条失效的 worktree 登记。
    *
    * 复用 `worktree:remove` 而不另开通道：主进程对「目录不在」的分支本来就是只清登记。
-   * 但**必须显式传 `deleteBranch: false`**：`remove` 的默认语义是「用户要删掉整个工作区」，
-   * 于是 `deleteBranch !== false` → 默认连分支一起删。分支上是用户还没合走的提交，
-   * 清一条失效登记不该把它们带走（这是 A33 与「分支保留」的分界）。
+   *
+   * **仍然显式传 `deleteBranch: false`（W6 之后默认已是保留，这个传参的意义变了但必须留着）**：
+   *  - 翻转前它的作用是「顶住默认删」；
+   *  - 翻转后它与默认值相同，但**保留它是为了让意图显式**：这个入口的语义是「清一条失效登记」，
+   *    一次点击顺带走别人的分支是越界的。将来若默认值再变，这里不会跟着一起出错。
+   * 分支上是用户还没合走的提交（这是 A33 与「分支保留」的分界）。
    */
   const prune = async (): Promise<void> => {
     setBusy(true)
@@ -419,6 +462,21 @@ function WorktreeCard({ view }: { view: WorktreeListItem }): React.JSX.Element {
         {/* state 与「无关联会话」两枚 badge 并列，互不覆盖（§2.5 / A54） */}
         {badState && <span className="cf-wt__badge is-bad">{stateText}</span>}
         {noSession && <span className="cf-wt__badge">{t('cf.wt.noSession')}</span>}
+        {/*
+          W2 / AC2 违规共写：该工作区被**两棵不相干的协作树**同时绑上。
+
+          判 `independentSessionCount` 而不是 `sessionCount`：成员用 `folder='.'` 时
+          `resolveMemberFolder('.', mainRoot)` 就等于主对话目录，于是「主对话 + 它的成员」
+          天然是 `sessionCount === 2` 而 `independentSessionCount === 1` —— 那是设计内的
+          正常用法，按 sessionCount 判会把所有用成员的场景全误报。
+
+          用 `is-bad` 不用 `is-warn`：两者视觉相同，但 is-warn 在本文件只用于 `prunable`
+          （可清理，一种「可以动手」的提示），而违规共写是禁止性约束被违反，
+          与 `badState` / `deps === 'failed'` 同类。
+        */}
+        {view.independentSessionCount >= 2 && (
+          <span className="cf-wt__badge is-bad">{t('cf.wt.sharedWrite')}</span>
+        )}
         {/*
           A11 / A28：是否在**当前**工作区根内（`§10.1b` / `§11.2` / `§10.2`）。
           主进程按当前生效根算、恒给布尔值（老记录也算得出），所以这里判 `=== false` 即可。
@@ -620,6 +678,12 @@ function WorktreeCard({ view }: { view: WorktreeListItem }): React.JSX.Element {
           }}
         />
       )}
+
+      {/*
+        分支询问：自绘 Modal（不是 `dialog.confirm`）——那边确认键硬编码 autoFocus，
+        会把焦点落在「连分支一起删除」上。见 `RemoveBranchDialog` 的注释。
+      */}
+      {branchAsk !== null && <RemoveBranchDialog branch={branchAsk} onDone={answerBranch} />}
     </article>
   )
 }

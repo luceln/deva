@@ -12,9 +12,9 @@ import {
   Cog,
   Folder,
   FolderMinus,
-  GitBranch,
   Globe,
   Check,
+  LayoutGrid,
   ListChecks,
   ListFilter,
   MessageCircle,
@@ -74,7 +74,7 @@ function reorderIds(
 }
 
 /** 图标栏的 tab：对话 / 角色 / 定时任务 / 机器人。 */
-export type RailTab = 'chats' | 'roster' | 'tasks' | 'bots'
+export type RailTab = 'chats' | 'roster' | 'tasks' | 'bots' | 'board'
 
 /* ============================ 最左：图标导航栏（微信式） ============================ */
 /**
@@ -85,16 +85,25 @@ export function IconRail({
   tab,
   onTab,
   listCollapsed,
+  boardSideCollapsed,
+  boardFullWidth,
   onChatsHover,
   onChatsLeave,
   onOpenSettings,
   chatAlert
 }: {
   tab: RailTab
-  /** 点亮着的「对话」图标也回调（由调用方切换会话列表的收起 / 展开）。 */
+  /** 点亮着的「对话」图标也回调（由调用方切换会话列表的收起 / 展开）；看板同理。 */
   onTab: (t: RailTab) => void
   /** 对话页的会话列表已收起：「对话」图标的提示改为「展开会话列表」，红点也显示在它上面。 */
   listCollapsed: boolean
+  /** 看板左栏（筛选栏）已收起：「看板」图标的提示改为「展开筛选栏」。 */
+  boardSideCollapsed: boolean
+  /**
+   * 看板处在整页子屏（详情 / 结项 / 提交详情）：筛选栏已被整页替换、不显示。
+   * 此时「看板」图标不再是收起/展开开关，而是「返回看板列表」。
+   */
+  boardFullWidth: boolean
   /** 悬停 / 离开「对话」图标（收起时据此浮出列表）。 */
   onChatsHover: () => void
   onChatsLeave: () => void
@@ -107,6 +116,15 @@ export function IconRail({
   // 亮着的「对话」图标点了是收起 / 展开，提示写明，免得点了以为列表丢了。
   const chatsLabel =
     tab !== 'chats' ? t('cf.tabChats') : listCollapsed ? t('cf.expandList') : t('cf.collapseList')
+  // 看板同理：列表页是收起 / 展开筛选栏；但在整页子屏里筛选栏不显示，图标改为「返回看板列表」。
+  const boardLabel =
+    tab !== 'board'
+      ? t('cf.board.tab')
+      : boardFullWidth
+        ? t('cf.board.back')
+        : boardSideCollapsed
+          ? t('cf.board.expandSide')
+          : t('cf.board.collapseSide')
   return (
     <nav className="cf-iconrail">
       <button
@@ -152,6 +170,16 @@ export function IconRail({
         onClick={() => onTab('tasks')}
       >
         <AlarmClock size={20} />
+      </button>
+      <button
+        className={`cf-navbtn${tab === 'board' ? ' is-active' : ''}`}
+        title={boardLabel}
+        aria-label={boardLabel}
+        aria-current={tab === 'board'}
+        aria-expanded={tab === 'board' && !boardFullWidth ? !boardSideCollapsed : undefined}
+        onClick={() => onTab('board')}
+      >
+        <LayoutGrid size={20} />
       </button>
       <div className="cf-spacer" />
       <button
@@ -221,7 +249,6 @@ export function Rail({
   onOpenThread,
   onOpenProfile,
   onStartPersona,
-  onNewSessionAt,
   onAddPersona,
   onAddPersonaByChat,
   onNewChatFromThread,
@@ -248,8 +275,6 @@ export function Rail({
   onOpenProfile: (id: string) => void
   /** 以该角色发起一条全新对话（复用 startWith）：角色行右键「开始对话」与搜索行「新建对话」浮层共用。 */
   onStartPersona: (id: string) => void
-  /** 打开「新建会话」对话框（选主目录 / 新工作区）：§7.7 的入口。 */
-  onNewSessionAt: () => void
   onAddPersona: () => void
   onAddPersonaByChat: () => void
   onNewChatFromThread: (id: string) => void
@@ -649,7 +674,6 @@ export function Rail({
               archivedCount={archivedSessions.length}
               archiveHint={archiveHint}
               onStart={(id) => startFresh(() => onStartPersona(id))}
-              onNewSessionAt={() => startFresh(onNewSessionAt)}
               onOpenArchive={() => {
                 setFilterOpen(false)
                 setArchiveView(true)
@@ -874,7 +898,6 @@ function NewChatMenu({
   archivedCount,
   archiveHint,
   onStart,
-  onNewSessionAt,
   onOpenArchive
 }: {
   personas: Persona[]
@@ -882,8 +905,6 @@ function NewChatMenu({
   /** 右键归档的次数（Rail 每归档一次加一）；变化时在 + 右上角短暂亮归档角标。 */
   archiveHint: number
   onStart: (personaId: string) => void
-  /** 打开「新建会话」对话框（选主目录 / 新工作区）。 */
-  onNewSessionAt: () => void
   onOpenArchive: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -962,13 +983,11 @@ function NewChatMenu({
               ))}
             </div>
           )}
-          {/* 「新建会话…」：进入 §7.7 的位置选择对话框（主目录 / 新工作区）。
-              放在角色列表之后、已归档之前——它是「换个地方开新会话」，与「以某个角色开聊」是同一层动作。 */}
-          {personas.length > 0 && <div className="cf-addmenu__sep" />}
-          <button className="cf-addmenu__item" role="menuitem" onClick={() => choose(onNewSessionAt)}>
-            <GitBranch size={15} className="cf-addmenu__icon" />
-            <span className="cf-addmenu__label">{t('cf.new.menuItem')}</span>
-          </button>
+          {/* 「选择位置新建…」已删除（用户拍板 2026-11-27）：新建工作区现在都基于一个已有的
+              根会话——在会话里点「＋ 新工作区」浮出起点选择器，不再从这里另开一个空对话。
+              它上方那条分隔线（`personas.length > 0 &&`）是为这一行加的，故一并删除：
+              留着会变成「角色列表 → 分隔线 → 分隔线 → 已归档」的双线空档。
+              已归档自己那条（下面 `archivedCount > 0` 分支里的）保留。 */}
           {/* 没有已归档对话时连同分隔线一起不显示。 */}
           {archivedCount > 0 && (
             <>

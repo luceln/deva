@@ -1,0 +1,207 @@
+/*
+ * 「＋ 新工作区」起点选择器（NewWorktreePicker.tsx）。
+ *
+ * 为什么需要这个文件：产品的 `.select-menu`（app.css:6171）是 `position: fixed`，
+ * 尺寸与挂载点由 `Select.tsx` 在 JS 里算（它要知道触发元素的 rect）。这里不用
+ * `Select.tsx`——它只能选、不能输入，而本浮层要「能选 + 能填」。
+ * 所以复用它的**外观**（边框/圆角/阴影/底色/padding 全由 `.select-menu` 给），
+ * 本文件只补两件事：
+ *   1. 定位：相对 `.cf-composer`（`position: relative`）向上浮 8px，宽 340px；
+ *   2. 内部排布：小标题 / 输入行 / 候选区 / 状态行 / 只读摘要 / 动作行。
+ * 不在这里定义任何颜色字面量：一律取 tokens.css 的语义变量。
+ */
+
+/* ── 浮层本体 ──
+ * 定位锚是 `.cf-composer__inner`（`position: relative`），与 `.cf-slash` 同一个基准。
+ * `bottom: calc(100% + 8px)`：inner 的顶边就是 `.cf-box` 的顶边，故浮层底部落在
+ * 输入盒上方 8px —— 原型判据里量到的就是这个数。
+ * 宽 340：原型实测尺寸，够放一条 40 字符的分支名 + sha 后缀而不换行。
+ * 不随内容撑开（`.select-menu--inline` 的 width:max-content 会让长分支名把浮层拉很宽，
+ * 那样就不再是「极小」了）。
+ * z-index 用产品既有的 --z-select（与下拉浮层同层），保证不被输入区或胶囊盖住。 */
+.wtpick {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: var(--z-select);
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  /* 不设 flex gap：原型是按「每段自带 padding-bottom 6px」排的（`.proto-field` 等）。
+     用 gap 会让各段间距一致，反而与原型对不上，且底部块自己的 border-top 会挤在一起。 */
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+  /* 不加出现动效：`.select-menu`（本浮层的外观来源）本身也没有动画，
+     而现有 keyframes 都是「向下弹」的（`cf-addmenu-pop` 的 `translateY(-4px)`），
+     套在一个向上浮的浮层上方向是反的。 */
+}
+
+/* ── 小标题：整个浮层的主语（`.select-menu__group` 是候选分组名，语义不同，不借用） ── */
+.wtpick__lead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-subtle);
+}
+
+/* ── 输入行：.cf-input 自带 outline:none 与 focus 光圈（手写 input 会露橙色默认框） ── */
+.wtpick__field {
+  padding: 0 2px 6px;
+}
+.wtpick__field .cf-input {
+  height: 30px;
+  font-size: 12px;
+}
+
+/* ── 候选区：限高 + 内滚。超过 4 条不把浮层撑高（原型判据里断言过这一条） ── */
+.wtpick__list {
+  max-height: 216px;
+  overflow-y: auto;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
+  /* 列表在自己的滚动区里，底部给一点余量，免得最后一条贴着下一段的边框 */
+  padding-bottom: 2px;
+}
+
+/* 选中项右侧的对勾：用既有图标，颜色取主题色，不新造图形 */
+.wtpick__on {
+  flex: none;
+  color: var(--accent);
+}
+
+.wtpick__empty {
+  padding: 8px;
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+}
+
+/* ── 失败行：红左边框 + 淡红底。产品里没有能承载多行错误文本的现成件
+ *    （`.cf-setrow__note` 带 nowrap、`.cf-hint` 是居中灰字、`.cf-badge` 装警告会挤），
+ *    这里只加边框与底色区分层级，结构与行内提示同构。 ── */
+.wtpick__err,
+.wtpick__warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-left-width: 3px;
+  border-radius: var(--radius);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+.wtpick__err {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 6%, transparent);
+}
+/* 警示不是错误：黄而非红。dirty 只警示不拦截，主按钮照常可点。 */
+.wtpick__warn {
+  border-left-color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 7%, transparent);
+}
+.wtpick__err > svg,
+.wtpick__warn > svg {
+  flex: none;
+  margin-top: 1px;
+}
+.wtpick__warnsub {
+  margin-top: 2px;
+  color: var(--fg-subtle);
+}
+
+/* ── 失败给的可点替代（「换一个自动路径」「改用 xxx」）：胶囊边，主题色 ── */
+.wtpick__fix {
+  margin-top: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-full);
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wtpick__checking {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+
+/* ── 底部块：只读摘要 + 动作行。
+ *    原型是一个 `.proto-row`（border-top + 竖排 gap 8px），不拆成两块：
+ *    拆开后摘要自己带一条边框、动作行再带一条，会出现「两条线夹着一行按钮」。 ── */
+.wtpick__foot {
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ── 分支名一行：小标签 + 可编辑输入框 ──
+ *    用户 2026-11-27 拍板要能改名，所以这里从「只读摘要」升成真输入框。
+ *    输入框本身用 `.cf-input`（自带 outline:none 与主题色 focus 光圈），这里只管布局。 */
+.wtpick__namefield {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.wtpick__namelabel {
+  flex: 0 0 auto;
+  user-select: none;
+}
+.wtpick__nameinput {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  /* 比默认 .cf-input 矮一档：这一行是浮层底部的小字区，不是主表单 */
+  height: 26px;
+  padding: 0 var(--space-2);
+}
+
+/* ── 只读路径：把「建在哪」压成一行小字，长路径单行省略（`title` 给全文） ── */
+.wtpick__sum {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+.wtpick__sum b {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 动作行：主按钮 + 取消，靠左。按钮外观全部来自 `.btn` 体系。 ── */
+.wtpick__acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* 浮层里的小标题与摘要不做选中（避免拖动浮层时选中文字） */
+.wtpick__lead,
+.wtpick__sum {
+  user-select: none;
+}

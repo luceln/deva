@@ -1,0 +1,260 @@
+import { randomUUID } from 'crypto'
+import {
+  type BoardCaller,
+  type BoardCard,
+  type BoardDecision,
+  type BoardDecisionHit,
+  type BoardDecisionInput,
+  type BoardDecisionStatusInput,
+  type BoardWriteResult
+} from '../../shared/board-protocol'
+import { cache, ensureLoaded, isHuman, persist, requireHuman, touchClaim, writableCard, type BoardClaimSource } from './board-store'
+
+/**
+ * 看板 · 决策（主进程）：加 / 改状态 / 改层级 / 删 / 按模块反查。
+ *
+ * ## 为什么单独一个文件
+ *
+ * 从原 3451 行 `board.ts` 里按职责切出来的「决策」这一块。依赖方向单向：
+ * **本文件 → `board-store`**，反向不成立。
+ *
+ * 决策是这张板对 AI 的第一价值（`R-ai-read`）：改代码前先查出「这个模块以前被定过什么」。
+ * 所以 `listDecisionsByScope`（跨卡反查）也在这里，与写入口共用同一套 `scope` 口径。
+ */
+
+// ── 决策 ────────────────────────────────────────────────────────────────────
+
+// ── 决策 ────────────────────────────────────────────────────────────────────
+
+/**
+ * 加一条决策。
+ *
+ * ## 三条硬校验（都在写入侧，不能只靠界面）
+ *
+ * 1. **`reason` 不能空**（`C-reason`）。只有结论没有理由的决策一周后没有价值，
+ *    还会被后来的 AI 当成依据。界面拦了不够——AI 也走这条路。
+ * 2. **`conclusion` / `scope` 不能空**。没结论的决策无法执行；没范围的决策查不出来
+ *    （`scope` 是反查的索引键）。
+ * 3. **AI 只能写 `proposed`**（五条黑名单之三，见 `C-ai-no-confirm`）。
+ *    人写 `confirmed` 放行——「你自己想到的决定，直接写进来就是已确认」。
+ *
+ * 边界（如果我错了，怎么看得出来）：
+ *  - `status` 传 `superseded` 但没 `supersedes` → `invalid`。一条「被取代」却不说是被谁取代的
+ *    决策，读者无法顺着找到新的那条，等于把结论弄丢。
+ *  - `stage` 非法 → 回落 `detail`（不回退）。回落方向选「最不激进」的那个：
+ *    误判成 `semantic` 会让卡被建议退回澄清，误判成 `detail` 只是少一次建议。
+ *  - 卡已结项 → `invalid`。结项后不能再改结论。
+ */
+export function addDecision(
+  cardId: string,
+  input: BoardDecisionInput,
+  caller?: BoardCaller,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+
+  const conclusion = typeof input?.conclusion === 'string' ? input.conclusion.trim() : ''
+  const reason = typeof input?.reason === 'string' ? input.reason.trim() : ''
+  const scope = typeof input?.scope === 'string' ? input.scope.trim() : ''
+  if (!conclusion) return { ok: false, reason: 'invalid', message: '决策的结论不能为空' }
+  if (!reason) return { ok: false, reason: 'invalid', message: '决策的理由不能为空（只有结论没法复用）' }
+  if (!scope) return { ok: false, reason: 'invalid', message: '决策的生效范围（scope）不能为空' }
+
+  const status: BoardDecision['status'] = input.status === 'confirmed' ? 'confirmed' : input.status === 'superseded' ? 'superseded' : 'proposed'
+  if (status === 'confirmed') {
+    const denied = requireHuman<BoardCard>(caller, '把决策写成「已确认」')
+    if (denied) return denied
+  }
+  if (status === 'superseded' && !(typeof input.supersedes === 'string' && input.supersedes.trim())) {
+    return { ok: false, reason: 'invalid', message: '标为「已失效」时必须给出被哪条决策取代（supersedes）' }
+  }
+
+  const stage: BoardDecision['stage'] =
+    input.stage === 'semantic' || input.stage === 'scope' ? input.stage : 'detail'
+  const now = Date.now()
+  const decision: BoardDecision = {
+    id: randomUUID(),
+    conclusion,
+    ...(typeof input.rejected === 'string' && input.rejected.trim() ? { rejected: input.rejected.trim() } : {}),
+    reason,
+    scope,
+    stage,
+    status,
+    ...(status === 'superseded' ? { supersedes: input.supersedes!.trim() } : {}),
+    // 谁定的：人类调用恒为 'user'；AI 调用记它自己的 id（角色 id），不冒名顶替。
+    decidedBy: isHuman(caller) ? 'user' : (caller?.id ?? 'user'),
+    createdAt: now
+  }
+  // 顺序约定「按 createdAt 升序」，新条目追加在末尾即可满足（createdAt 单调）。
+  c.decisions = [...(c.decisions ?? []), decision]
+  c.updatedAt = now
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '写决策')
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 改一条决策的状态（确认 / 否掉 / 标失效）。
+ *
+ * ## 五条黑名单之三：AI 不能把决策改成 `confirmed`
+ *
+ * 与 `addDecision` 同一个判据，但**这里更容易漏**：`addDecision` 时 AI 只写 `proposed`，
+ * 而「把已有的一条升成已确认」是一个独立的越权路径。两条路都拦才算拦住了。
+ *
+ * ## 五条黑名单之五：AI 不能改人写的决策
+ *
+ * `decidedBy === 'user'` 的决策，AI 一律不能动（连改成 `superseded` 也不行）。
+ * 判据用 `decidedBy` 而不是「谁在调」：人写的决策归人，AI 写的归 AI。
+ *
+ * 边界（如果我错了，怎么看得出来）：
+ *  - 决策不存在 → `not-found`。
+ *  - `status` 非法 → `invalid`。
+ *  - `superseded` 没给 `supersedes` → `invalid`（同 `addDecision`）。
+ *  - 卡已结项 → `invalid`。
+ */
+export function setDecisionStatus(
+  cardId: string,
+  decisionId: string,
+  input: BoardDecisionStatusInput,
+  caller?: BoardCaller
+): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const list = c.decisions ?? []
+  const d = list.find((x) => x.id === decisionId)
+  if (!d) return { ok: false, reason: 'not-found', message: `这张卡上没有这条决策：${decisionId}` }
+
+  const status = input?.status
+  if (status !== 'proposed' && status !== 'confirmed' && status !== 'superseded') {
+    return { ok: false, reason: 'invalid', message: `不是合法的决策状态：${String(status)}` }
+  }
+  const human = isHuman(caller)
+  if (!human && status === 'confirmed') {
+    return {
+      ok: false,
+      reason: 'forbidden',
+      message: '把决策标成「已确认」需要用户本人点（AI 只能提候选）'
+    }
+  }
+  if (!human && d.decidedBy === 'user') {
+    return {
+      ok: false,
+      reason: 'forbidden',
+      message: '这条决策是用户写的，AI 不能改（包括标失效）'
+    }
+  }
+  const supersedes = typeof input.supersedes === 'string' ? input.supersedes.trim() : ''
+  if (status === 'superseded' && !supersedes) {
+    return { ok: false, reason: 'invalid', message: '标为「已失效」时必须给出被哪条决策取代（supersedes）' }
+  }
+
+  d.status = status
+  if (status === 'superseded') d.supersedes = supersedes
+  else delete d.supersedes
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 改一条决策的层级（语义 / 范围 / 细节）。
+ *
+ * 为什么需要它：退回建议按 `stage` 分流，人工新增的决策默认 `detail`（不回退），
+ * 没有这个入口那条规则在界面上永远触发不了。人得能纠正 AI 的判断。
+ *
+ * 边界：决策不存在 → `not-found`；`stage` 非法 → `invalid`；卡已结项 → `invalid`。
+ */
+export function setDecisionStage(
+  cardId: string,
+  decisionId: string,
+  stage: BoardDecision['stage']
+): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  if (stage !== 'semantic' && stage !== 'scope' && stage !== 'detail') {
+    return { ok: false, reason: 'invalid', message: `不是合法的决策层级：${String(stage)}` }
+  }
+  const d = (c.decisions ?? []).find((x) => x.id === decisionId)
+  if (!d) return { ok: false, reason: 'not-found', message: `这张卡上没有这条决策：${decisionId}` }
+  d.stage = stage
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 删一条决策（记错了要能撤）。
+ *
+ * ## 五条黑名单之五：AI 不能删人写的决策
+ *
+ * 与 `setDecisionStatus` 同一个判据：`decidedBy === 'user'` 的一律不给 AI 动。
+ * 删比改更彻底，所以这条必须拦——不拦的话「不能改」可以靠「删掉重写」绕过。
+ */
+export function removeDecision(cardId: string, decisionId: string, caller?: BoardCaller): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const d = (c.decisions ?? []).find((x) => x.id === decisionId)
+  if (!d) return { ok: false, reason: 'not-found', message: `这张卡上没有这条决策：${decisionId}` }
+  if (!isHuman(caller) && d.decidedBy === 'user') {
+    return { ok: false, reason: 'forbidden', message: '这条决策是用户写的，AI 不能删' }
+  }
+  c.decisions = (c.decisions ?? []).filter((x) => x.id !== decisionId)
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * **按模块查决策（跨卡）**——AI 改代码前必查的那条路。
+ *
+ * ## 为什么它是最关键的一个查询
+ *
+ * 没有它，AI 改某个文件前不知道「这个文件以前被定过什么、有没有被推翻过」，
+ * 于是会反复推翻旧决策。这正是这张板对 AI 的第一价值（见 `R-ai-read`）。
+ *
+ * ## 匹配规则
+ *
+ * `scope` 与查询串做**双向包含**匹配（忽略大小写、去首尾空白）：
+ *  - 查 `BoardCardDetail.tsx` 能命中 `scope: 'renderer/src/redesign/BoardCardDetail.tsx'`
+ *    （查询是完整路径的一部分）；
+ *  - 查 `renderer/src/redesign/BoardCardDetail.tsx` 能命中 `scope: 'BoardCardDetail.tsx'`
+ *    （用户填了短名）。
+ *
+ * 为什么不要求精确相等：协议明确「`scope` 不做文件存在性校验」，AI 写错一个字符这条决策
+ * 就查不出来。双向包含把「写短了 / 写长了」两种偏差都兜住，代价是**可能多命中**几条
+ * 只沾边的决策——对「改代码前先看看」这个用途，多看到一条远比漏掉一条安全。
+ *
+ * 边界（如果我错了，怎么看得出来）：
+ *  - `scope` 为空串 → 返回空数组（不返回全部，那等于没有过滤）。
+ *  - **已结项的卡上的决策仍然返回**：那是历史结论，改代码前更需要知道。
+ *  - 结果按 `createdAt` 升序（老的在前），调用方能看出结论的演变顺序。
+ */
+export function listDecisionsByScope(scope: string): BoardDecisionHit[] {
+  ensureLoaded()
+  const q = typeof scope === 'string' ? scope.trim().toLowerCase() : ''
+  if (!q) return []
+  const hits: BoardDecisionHit[] = []
+  for (const c of cache.values()) {
+    for (const d of c.decisions ?? []) {
+      const s = typeof d.scope === 'string' ? d.scope.trim().toLowerCase() : ''
+      if (!s) continue
+      if (s.includes(q) || q.includes(s)) {
+        hits.push({ cardId: c.id, cardSeq: c.seq, cardTitle: c.title, column: c.column, decision: d })
+      }
+    }
+  }
+  return hits.sort((a, b) => a.decision.createdAt - b.decision.createdAt)
+}

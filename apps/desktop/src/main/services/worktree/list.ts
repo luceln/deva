@@ -6,6 +6,7 @@ import { compareKeyOfPath, repoKeyOf, isKeyInsideRoot, rootKeyOf, worktreeRoot }
 import { parseWorktreeList, type WorktreeEntry } from './git-worktree'
 import { trustRoot } from '../fs-guard'
 import { gitLockHolder } from './lock'
+import { countSessionsByWorkspace, type WorkspaceSessionCount } from './occupancy'
 import { publishWorktreeSize } from '../chat-bus'
 
 /**
@@ -140,28 +141,20 @@ export function computeState(input: {
   return { state: 'ok' }
 }
 
-/** 每个 worktree 的会话数：按 `focusRoot` 归一化后计数。 */
-function sessionCounts(): Map<string, number> {
-  const counts = new Map<string, number>()
-  let sessions: Array<{ focusRoot?: string | null }> = []
+/**
+ * 每个 worktree 的会话统计（关联会话数 + 独立写入者数）。
+ *
+ * 直接复用 `occupancy.ts` 的 `countSessionsByWorkspace`，**不在这里另写一套**：
+ * 「谁算一个写入者」的口径必须与占用判定（`sameTree`）完全一致，否则会出现
+ * 「列表说不违规、挂载却被挡」这种自相矛盾。
+ */
+function sessionCounts(): Map<string, WorkspaceSessionCount> {
   try {
-    // 延迟 require 避免与 chat-store 形成模块环（chat-store 不依赖本模块，但保持单向更稳）
-    const store = require('../chat-store') as typeof import('../chat-store')
-    sessions = store.listSessions()
+    // 延迟 require 避免与 chat-store 形成模块环
+    return countSessionsByWorkspace()
   } catch {
-    return counts
+    return new Map()
   }
-  for (const s of sessions) {
-    const root = s.focusRoot
-    if (!root) continue
-    try {
-      const key = compareKeyOfPath(root)
-      counts.set(key, (counts.get(key) ?? 0) + 1)
-    } catch {
-      /* 畸形路径跳过 */
-    }
-  }
-  return counts
 }
 
 // ── sizeBytes 异步统计（T1.4b）──
@@ -518,7 +511,8 @@ export async function listWorktrees(): Promise<WorktreeSnapshot> {
         ...(actualBranch !== undefined ? { actualBranch } : {}),
         deps: rec.deps,
         ...(rec.depsDetail !== undefined ? { depsDetail: rec.depsDetail } : {}),
-        sessionCount: counts.get(rec.compareKey) ?? 0,
+        sessionCount: counts.get(rec.compareKey)?.total ?? 0,
+        independentSessionCount: counts.get(rec.compareKey)?.independent ?? 0,
         sizeBytes: exists ? sizeBytesOf(rec.path, rec.compareKey) : 0,
         lockHolder: gitLockHolder(rec.path),
         dirtyCount,

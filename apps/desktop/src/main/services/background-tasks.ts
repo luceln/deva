@@ -13,6 +13,7 @@ import { repairDanglingToolUses } from './chat-history'
 import { backgroundSubagents, shuttingDown, pendingUndo, genId, historyLocked } from './chat-state'
 import { commitHandoffs } from './chat-task-handoff'
 import { commitMemberReports } from './chat-members'
+import { flushBoardComments } from './board-comments-queue'
 import { emitTurnStart, runTurn } from './chat-turns'
 
 /** 已有结论（未被用户停止）、还在等同组其余几个的后台子智能体组：最后一个哪怕是被停止的也照样唤醒。 */
@@ -41,6 +42,12 @@ interface PendingNotice {
   remote?: boolean
   /** 后台子智能体的结局：一次唤醒带着好几个时，通知行合写成一句「3 个后台子智能体已完成」（见 notifyHeadline）。 */
   subagent?: 'done' | 'failed' | 'stopped'
+  /**
+   * 成员交差要拍板时带上结构化回传块（W4，见 chat-members.ts deliverPlan）：自动起轮时原样接在轮起点消息正文的
+   * 通知行之后，界面据此画回传卡（members.ts parseReportBlock 解析）。**不参与**「唤不唤醒」的判断——那是 wake
+   * 的事（AC9 分流原样不动）。
+   */
+  reportBlock?: string
 }
 
 export const pendingNotices = new Map<string, PendingNotice[]>()
@@ -122,6 +129,36 @@ export function wakeForNotices(sessionId: string): void {
   commitMemberReports(sessionId)
   // 绑定任务交来的结果：需要处理的在此起一轮（起了就不再看下面的通知队列，它们随那一轮带上）。
   commitHandoffs(sessionId)
+  /*
+   * **看板评论 + 通知合并成一轮**（用户 2026-11-29 拍板）。
+   *
+   * 改之前是「`flushBoardComments` 自己起一轮」+「`pendingNotices` 再起一轮」= 同一会话
+   * 一次指派起 **2 轮**（实测 `__runs = ["sess-A","sess-A"]`），模型要读两遍同一张卡。
+   *
+   * 现在：把「取出通知并拼正文」做成回调交给 `flushBoardComments`，**由它起唯一那一轮**。
+   * 渲染层那边仍是一条 `NOTIFY_MARKER` 用户消息（通知行在前、评论摘要接在后面）。
+   *
+   * 通知队列的删除在回调里做——那里已经是「确定要起轮」的位置；放在回调外会在
+   * 「队列空 / 忙 / 无模型」这些早退分支里把通知吞掉却没起轮（另一种丢触发）。
+   */
+  const flushed = flushBoardComments(sessionId, () => {
+    const q = pendingNotices.get(sessionId)
+    if (!q?.some((n) => n.wake)) return null
+    pendingNotices.delete(sessionId)
+    return (
+      `${notifyHeadline(q)}\n` +
+      // 成员交差要拍板的：把回传块原样接在通知行之后（不参与唤醒判断，只给界面用）。
+      q.filter((n) => n.reportBlock).map((n) => n.reportBlock).join('\n') +
+      (q.some((n) => n.reportBlock) ? '\n' : '') +
+      noticeText(q)
+    )
+  })
+  /*
+   * 评论那一路已经起了轮（它把通知也带上了）→ 这里不能再起第二轮。
+   * 没起轮的情况（队列空 / 忙 / 无模型）继续走下面的通知路径，行为与改之前一致。
+   */
+  if (flushed) return
+
   const queue = pendingNotices.get(sessionId)
   if (!queue?.some((n) => n.wake)) return
   if (historyLocked(sessionId)) return
@@ -131,7 +168,15 @@ export function wakeForNotices(sessionId: string): void {
   repairDanglingToolUses(session)
   session.messages.push({
     role: 'user',
-    content: `${NOTIFY_MARKER}${notifyHeadline(queue)}\n${noticeText(queue)}`
+    content:
+      `${NOTIFY_MARKER}${notifyHeadline(queue)}\n` +
+      // 成员交差要拍板的：把回传块原样接在通知行之后（不参与唤醒判断，只给界面用）。
+      queue
+        .filter((n) => n.reportBlock)
+        .map((n) => n.reportBlock)
+        .join('\n') +
+      (queue.some((n) => n.reportBlock) ? '\n' : '') +
+      noticeText(queue)
   })
   // 新消息落进历史后，撤销上次回滚会把它一并抹掉——撤销快照就此失效（同 chat:send）。
   pendingUndo.delete(sessionId)
