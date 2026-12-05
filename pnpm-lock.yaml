@@ -32,6 +32,9 @@ importers:
       '@lexical/link':
         specifier: 0.52.0
         version: 0.52.0(typescript@5.9.3)
+      '@lexical/list':
+        specifier: 0.52.0
+        version: 0.52.0(typescript@5.9.3)
       '@lexical/markdown':
         specifier: 0.52.0
         version: 0.52.0(typescript@5.9.3)
