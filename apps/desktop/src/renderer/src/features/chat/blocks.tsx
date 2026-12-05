@@ -61,6 +61,14 @@ import {
   MessageSquareReply,
   UsersRound,
   BookOpen,
+  LayoutGrid,
+  KanbanSquare,
+  SearchCheck,
+  GitCommitHorizontal,
+  Gavel,
+  ArrowRightLeft,
+  MessageSquarePlus,
+  FolderPlus,
   type LucideIcon
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
@@ -73,8 +81,10 @@ import { CopyButton, Markdown } from './Markdown'
 import { HumationFace, PersonaFace, USER_AVATAR_SEED, seededShape } from '../../components/humation'
 import { useProfile } from '../../store/profile'
 import { TaskConfirmCard } from './TaskConfirmCard'
+import { ReqAdvanceCard, ReqCloseoutCard, ReqCreateCard, ReqDecisionCard, ReqDraftCard, ReqMoveNotice } from './RequirementCards'
 import { DeliverablesCard } from './DeliverablesCard'
 import { WorkspaceMountCard } from './MountCard'
+import { DispatchRequestCard, type DispatchRespond } from './DispatchRequestCard'
 import { TodoItemList } from './Todos'
 
 /**
@@ -120,7 +130,19 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   member_status: { key: 'memberStatus', icon: UsersRound },
   read_main: { key: 'readMain', icon: MessagesSquare },
   report_to_main: { key: 'reportToMain', icon: Forward },
-  reply_task: { key: 'replyTask', icon: MessageSquareReply }
+  reply_task: { key: 'replyTask', icon: MessageSquareReply },
+  // 看板工具（主进程 board 服务）：时间轴与 tool_search 卡片显示中文名，图标按语义挑。
+  board_projects: { key: 'boardProjects', icon: LayoutGrid },
+  board_list: { key: 'boardList', icon: KanbanSquare },
+  board_get: { key: 'boardGet', icon: FileText },
+  board_search: { key: 'boardSearch', icon: SearchCheck },
+  board_decisions: { key: 'boardDecisions', icon: Lightbulb },
+  board_comment: { key: 'boardComment', icon: MessageSquarePlus },
+  board_resolve: { key: 'boardResolve', icon: CheckCircle2 },
+  board_link_commit: { key: 'boardLinkCommit', icon: GitCommitHorizontal },
+  board_move: { key: 'boardMove', icon: ArrowRightLeft },
+  board_propose_decision: { key: 'boardProposeDecision', icon: Gavel },
+  board_create: { key: 'boardCreate', icon: FolderPlus }
 }
 
 /** browser 工具的各个动作：每个动作有自己的动词与图标（打开网页、查看页面、点击……）。 */
@@ -585,8 +607,10 @@ export function BlockView({
   onAsk,
   onPlan,
   onMountReq,
+  onDispatchReq,
   onOpenProposal,
   onOpenAutotask,
+  onOpenReqCard,
   bare,
   extra,
   hint
@@ -598,10 +622,21 @@ export function BlockView({
   onPlan?: (key: string, decision: 'approve' | 'keep' | 'ignore', feedback?: string) => void
   /** 回应「请求挂载工作区」（path=已选目录 / null=暂不挂载）。缺省 → 卡片只读展示。 */
   onMountReq?: (key: string, path: string | null) => void
+  /**
+   * 回应派发确认卡。模型提议的那张**必须回**，否则模型永久挂住（`timedWait` 无超时）。
+   * 三态（建好并进去 / 先不用 / 建会话失败）见 `DispatchRespond` 的类型注释——那是唯一一份定义。
+   * 缺省 → 卡片只读展示（用户自己点开的那种没有模型在等，可以不给）。
+   */
+  onDispatchReq?: DispatchRespond
   /** 点角色名片 → 打开预填的 PersonaEditor（缺省 → 名片只读展示）。 */
   onOpenProposal?: (block: Extract<ChatBlock, { kind: 'agentcard' }>) => void
   /** created 态定时任务名片「打开任务会话」（缺省 → 不显跳转）。 */
   onOpenAutotask?: (taskId: string) => void
+  /**
+   * 需求卡 E（状态回刷通知）的「查看卡片」：把卡 id 交给外壳定位（缺省 → 不显跳转）。
+   * 与 `onOpenAutotask` 同一约定。
+   */
+  onOpenReqCard?: (cardId: string) => void
   /**
    * 待处理的提问 / 计划 / 挂载卡不画卡头：主对话末尾成员在等你处理时，卡片上方的胶囊已经写明谁在等什么
    * （见 redesign/MemberBar.tsx MemberAsks）。已处理的卡不受影响。
@@ -643,6 +678,23 @@ export function BlockView({
     return <TaskConfirmCard block={block} onOpen={onOpenAutotask} />
   }
 
+  /*
+   * 会话内需求卡 B–G（M1 起由主进程产出，类型在 `shared/chat-protocol.ts`）。
+   * 都是内联在消息流里的卡片，与定时任务名片同骨架。
+   * 处置真的调后端：按钮走 `useChatActions().resolveReq(block.id, decision)` → `chat:resolve-req`，
+   * 成功按回执 `status` 把卡收成终态（G 结项卡确认入库还带 `payload.groups` 四组内容）。
+   *
+   * E 是一个例外：它带「查看卡片」跳转，需要把卡 id 交回外壳 —— 复用定时任务名片那条
+   * `onOpenAutotask` 之外的通道会增加 BlockView 的参数面；先交给 `onOpenReqCard`
+   * （缺省则不显跳转，与 `onOpenAutotask` 同一约定）。
+   */
+  if (block.kind === 'reqcard') return <ReqCreateCard block={block} />
+  if (block.kind === 'reqdraft') return <ReqDraftCard block={block} />
+  if (block.kind === 'reqdecision') return <ReqDecisionCard block={block} />
+  if (block.kind === 'reqmove') return <ReqMoveNotice block={block} onOpenCard={onOpenReqCard} />
+  if (block.kind === 'reqadvance') return <ReqAdvanceCard block={block} />
+  if (block.kind === 'reqcloseout') return <ReqCloseoutCard block={block} />
+
   if (block.kind === 'ask') {
     return <AskCard block={block} onAsk={onAsk} bare={bare} extra={extra} />
   }
@@ -653,6 +705,15 @@ export function BlockView({
 
   if (block.kind === 'mount') {
     return <MountRequestCard block={block} onMountReq={onMountReq} bare={bare} extra={extra} hint={hint} />
+  }
+
+  /*
+   * 派发确认卡（W3）：模型主动提议「带这段讨论新建工作区」时落在这里。
+   * 与用户自己点「带讨论新建」出来的是**同一个组件**，区别只在 block.pending
+   * （模型在等答复 → 两个按钮都必须回；用户自己点开的 → 没人等，关掉即可）。
+   */
+  if (block.kind === 'dispatch') {
+    return <DispatchRequestCard block={block} onRespond={onDispatchReq} bare={bare} />
   }
 
   // 步骤边界标记：只服务于重连时丢残缺尾部的判定，不渲染。
@@ -1948,6 +2009,15 @@ function isPinned(b: ChatBlock): boolean {
     case 'autotaskcard':
     case 'error':
     case 'notice':
+      return true
+    /* 会话内需求卡 B–F：五张都是「要用户看见或处置的结果」，不是过程，
+       必须留在对话流里原位置（否则会被 `splitProcess` 收进「工作过程」折叠条）。 */
+    case 'reqcard':
+    case 'reqdraft':
+    case 'reqdecision':
+    case 'reqmove':
+    case 'reqadvance':
+    case 'reqcloseout':
       return true
     case 'compaction':
       return b.steps === undefined

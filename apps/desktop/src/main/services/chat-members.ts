@@ -16,10 +16,13 @@ import {
   MEMBER_TASK_MARKER,
   NO_FOLDER,
   activeMembers,
+  buildReportBlock,
   buildTaskMessage,
   findMember,
   lastDirectUserText,
   lastReplyText,
+  parseReplySteps,
+  parseReportBlock,
   readMainPage,
   readMainRound,
   recentMainContext,
@@ -30,10 +33,14 @@ import {
   type MemberRunStatus,
   type OpenTask
 } from './members'
+import type { MemberReport } from '../../shared/chat-protocol'
+import { type MemberDiff, diffPaths, formatDiffForModel, readMemberDiff } from './member-diff'
+import { headOf } from './handoff'
 import { NEW_MEMBER_TOKENS } from '../../shared/mention'
 import { withoutQuotes } from '../../shared/quote'
 import { DEFAULT_PERSONA_ID, getPersona, listPersonas, resolvePersonaId } from './personas'
 import { roleHome } from './role-home'
+import { checkWorkspaceFree } from './worktree/occupancy'
 import { notifyReplyDone } from './reply-notify'
 import { ensureSession, getSession, save as saveProject, type StoredSession } from './chat-store'
 import { isEn } from '../locale'
@@ -49,6 +56,7 @@ import {
   pendingAsk,
   pendingPlan,
   pendingMount,
+  pendingDispatch,
   busySessions,
   busySince,
   shuttingDown,
@@ -57,7 +65,8 @@ import {
   personaName,
   getWindow,
   emit,
-  historyLocked
+  historyLocked,
+  compacting
 } from './chat-state'
 import { pendingNotices, enqueueNotice } from './background-tasks'
 import { ownedTasks, findOwnedTask, taskItem, taskStatusBlock, askTask, stopTask } from './chat-task-handoff'
@@ -190,16 +199,31 @@ function noteMemberDone(mainId: string, group: string, sid: string, status: Memb
 }
 
 /**
- * 一次成员交差（见 commitMemberReports）：name 是成员名，headline 是「前端已完成：任务」（只给模型看，界面上
- * 画成该成员的回复、不显示这一行），conclusion 是成员的最终回复。
+ * 排队中的一次成员交差（见 commitMemberReports）：name 是成员名，headline 是「前端已完成：任务」（只给模型看，
+ * 界面上画成该成员的回复、不显示这一行），conclusion 是成员的最终回复。
+ *
+ * 与 shared/chat-protocol.ts 的 `MemberReport`（**已定稿**的结构化回传，编码进消息正文）是两回事，故另起名：
+ * 那个是「交差产出的成品」，这个是「入队待写的原料」。
+ *
+ * W4 追加的两样：
+ *  · needsVerdict — 这次交差要不要根会话拍板（= 派任务时设了 report_to_me）。true 才预取改动、才要判断；
+ *  · diff — 交差时预取的 git 改动（readMemberDiff）；没文件夹 / 不是仓库 / 工作区干净时为 null。
+ * 只有 needsVerdict 的才预取（AC8「读过改动再判断」）：纯汇报那一支不唤醒根会话（AC9），
+ * 给它改动摘要没有意义，还白花一次 git 调用。
  */
-type MemberReport = { name: string; headline: string; conclusion: string }
+type PendingMemberReport = {
+  name: string
+  headline: string
+  conclusion: string
+  needsVerdict: boolean
+  diff: MemberDiff | null
+}
 
 /** 主对话正忙时的成员交差：等主对话这一轮结束再记（不插在主智能体一轮的中间），见 commitMemberReports。 */
-export const pendingMemberReports = new Map<string, MemberReport[]>()
+export const pendingMemberReports = new Map<string, PendingMemberReport[]>()
 
 /** 成员交差：以成员的身份在主对话里回一条（主对话正忙则排队，等空闲再记）。 */
-function addMemberReport(mainId: string, report: MemberReport): void {
+function addMemberReport(mainId: string, report: PendingMemberReport): void {
   const queue = pendingMemberReports.get(mainId)
   if (queue) queue.push(report)
   else pendingMemberReports.set(mainId, [report])
@@ -207,10 +231,129 @@ function addMemberReport(mainId: string, report: MemberReport): void {
 }
 
 /**
+ * 执行交付计划。
+ *
+ * 为什么这里有两种调用方式：
+ *  · 成员用 reply_task 先交回一项时（replyTask）走**同步**——那是模型在工具调用里等着回执，不能让它等 git。
+ *    这一支按定义是「只剩一项之外的其余项」，且 reply_task 的场景极少同时要报告待，所以 needsVerdict 为 false，
+ *    根本不预取，`void` 调用即可。
+ *  · 本轮结束交差（reportMemberTurn，在 runTurn 的 finally 里）走**异步**——那时 `done` 事件已发（chat-turns.ts:865）、
+ *    busySessions 已释放（:908），界面上的「进行中」早就结束了；这里最多多等 8 秒（member-diff.ts GIT_TIMEOUT），
+ *    用户看不出差别，也不会推迟任何界面状态。
+ */
+function deliverPlan(main: StoredSession, plan: ConclusionPlan, memberId: string): void {
+  if (plan.kind === 'report') {
+    // 不唤醒支：纯汇报，不预取改动（AC9），直接入队（commitMemberReports 里编码回传块）。
+    addMemberReport(main.id, { ...plan.report, diff: null })
+    return
+  }
+  if (!plan.report) {
+    enqueueNotice(main.id, plan.notice)
+    return
+  }
+  // 要拍板支：先取改动（最多 8 秒），再连同结构化回传块一起交给根会话（AC8）。
+  const notice = plan.notice
+  const report = plan.report
+  void readMemberDiff(memberFolderOf(memberId))
+    .catch(() => null)
+    .then((diff) => {
+      // 取不到就不带改动摘要——交差照常，不因 git 不可用而卡住。
+      const built = reportBlockOf(report, diff ?? null)
+      const block = buildReportBlock(built)
+      // 交差 id 一并告诉模型：同时有几条待判断时，它得说清自己判的是哪一条（见 recordVerdict 的 target）。
+      const ask =
+        `（这条交差的编号是 ${built.id}。` +
+        (diff
+          ? '以上改动是成员交差时由系统预取的。请你据此判断「能不能合」：读改动本身，不要只看改了几个文件；'
+          : '没能取到工作区改动（成员没有文件夹、不是 git 仓库，或工作区干净）。判断就基于结论本身，并如实说明这一点；') +
+        `说完用 report_merge_verdict 提交结论，report 填 ${built.id}，用户会在卡片上看到它。）`
+      enqueueNotice(main.id, {
+        ...notice,
+        body: (diff ? [notice.body, '', formatDiffForModel(diff), '', ask] : [notice.body, '', ask]).join('\n'),
+        reportBlock: block
+      })
+    })
+}
+
+/** 成员通知的标题行（两种支共用，且 jscpd 会报同文件内的重复写）。 */
+function noticeHead(name: string, label: string, title: string): string {
+  return `成员「${name}」${label}${title ? `：${title}` : ''}`
+}
+
+/** 成员通知正文的开头四行（标记 / 成员 / 任务 / 状态）：出错支与唤醒支共用。 */
+function noticeBodyHead(name: string, title: string, status: string): string[] {
+  return [MEMBER_NOTICE_TAG, `成员：${name}`, ...(title ? [`任务：${title}`] : []), `状态：${status}`]
+}
+
+/** 成员会话当前的文件夹（`focusRoot`）；会话已删则 null。 */
+function memberFolderOf(memberId: string): string | null {
+  return getSession(memberId)?.focusRoot ?? null
+}
+
+/**
+ * 用户在回传卡上拍板（合并 / 先不合）。W4：**只记决定**，不跑 `git merge`（已拍板：真合并属另一个功能，
+ * 风险高且牵涉分支方向规矩）。记下后卡片显示回执，并把决定告诉根会话（它据此说明下一步）。
+ *
+ * 调用方：`chat.ts` 的 `chat:resolve-report` IPC（桌面与手机端共用，同 resolveProposal）。
+ * 本函数落在 chat-members.ts 是为了让「回传」这一整套跟着它走；接线在 chat.ts（不在本轮 scope，见结论）。
+ */
+export function resolveReport(
+  sessionId: string,
+  reportId: string,
+  kind: 'merge' | 'hold'
+): { ok: boolean; error?: string } {
+  const s = getSession(sessionId)
+  if (!s) return { ok: false, error: 'no-session' }
+  /*
+   * 压缩进行中不写边车。真实理由**不是**「怕被随后的落盘覆盖」——压缩是 `msgs.splice` 原地改同一个
+   * StoredSession 对象、再 saveProject 同一对象（compaction.ts:689-695），既不删消息、也不回写旧快照，
+   * 这里写进去的 decision 不会被它盖掉。
+   *
+   * 真实理由是**这一段会话此刻语义上不稳定**：压缩正在把早先的轮换成摘要，回传卡所在那条消息可能正要
+   * 被摘要顶掉（就这一次点击之后正文里再也 parse 不出这个 id）。这属于「历史正在改写」的窗口，
+   * 与删轮 / 回滚同类，一律不往里写——用户看到的会是「点了没反应」，而不是一条指向即将消失的卡的决定。
+   *
+   * 只查 `compacting` 而不用 historyLocked()：后者还含 busySessions——根会话正常跑一轮时它也为真，
+   * 而模型恰恰**是在一轮里**调 report_merge_verdict 提交判断的，用 historyLocked 会把正常路径全拒掉。
+   * 检查点放在本入口，不指望 save 替你拦（AGENTS.md）。
+   */
+  if (compacting.has(sessionId)) return { ok: false, error: 'compacting' }
+  // 认这条交差是不是真的存在（正文里有块）；避免界面传来任意 id 就往边车里塞。
+  const exists = s.messages.some((m) => typeof m.content === 'string' && parseReportBlock(m.content)?.id === reportId)
+  if (!exists) return { ok: false, error: 'no-report' }
+  const prev = s.reports?.[reportId] ?? {}
+  if (prev.decision) return { ok: false, error: 'decided' }
+  s.reports = { ...s.reports, [reportId]: { ...prev, decision: { kind, at: Date.now() } } }
+  saveProject(sessionId)
+  publishSessionsChanged()
+  emit('', sessionId, { type: 'member_report' })
+  return { ok: true }
+}
+
+/** 交差：算分支（同步）→ 执行（异步的只出现在要拍板那一支，见 deliverPlan）。 */
+function deliverConclusion(
+  main: StoredSession,
+  ref: MemberRef,
+  closing: MemberDispatch[],
+  title: string,
+  status: MemberRunStatus,
+  text: string,
+  error: string | undefined,
+  toMain: string | undefined
+): void {
+  const plan = planConclusion(main, ref, closing, title, status, text, error, toMain)
+  deliverPlan(main, plan, ref.sessionId)
+}
+
+/**
  * 主对话空闲时，把排队的成员交差记进主对话：每条是一轮——一条不显示的成员通知（轮的起点，交代给主智能体这是
  * 系统代发的）+ 一条回复「前端已完成：任务」加成员的结论原文。界面上这条回复画成该成员说的话（成员的头像和名字，
  * 不显示标题行，见渲染层 reportOf）。不调用模型：主智能体此后的上下文与用户看到的一致，用户问起时它知道结论；
  * 用户也不必去翻成员的对话。
+ *
+ * W4：轮起点那条消息的正文里另编码一块结构化回传（buildReportBlock）——按步骤、要不要拍板、改动清单。
+ * 界面据此画回传卡（features/chat/MemberReportCard.tsx）。它**不影响**这一轮是否唤醒主智能体：
+ * 唤醒与否仍只看 deliverConclusion 的 wake（AC9 的分流原样不动）。
  */
 export function commitMemberReports(mainId: string): void {
   const queue = pendingMemberReports.get(mainId)
@@ -221,16 +364,19 @@ export function commitMemberReports(mainId: string): void {
   if (!main) return
   repairDanglingToolUses(main)
   for (const r of queue) {
+    const report = reportBlockOf(r, r.diff)
     main.messages.push({
       role: 'user',
       content:
-        `${NOTIFY_MARKER}${r.headline}\n${MEMBER_NOTICE_TAG}\n` +
+        `${NOTIFY_MARKER}${r.headline}\n${buildReportBlock(report)}\n${MEMBER_NOTICE_TAG}\n` +
         `（系统自动发送：成员「${r.name}」交回了结论，下一条就是它的原话，已以它自己的身份（头像和名字）直接显示给用户，不是你说的话。不是用户发来的消息。）\n</成员通知>`
     })
     main.messages.push({
       role: 'assistant',
       content: [{ type: 'text', text: r.conclusion ? `${r.headline}\n\n${r.conclusion}` : r.headline }]
     })
+    // 要拍板的：在边车里先占位，判断（report_merge_verdict）与拍板（chat:resolve-report）按 id 落进来。
+    if (r.needsVerdict) main.reports = { ...main.reports, [report.id]: { ...main.reports?.[report.id] } }
   }
   // 新消息落进历史后，撤销上次回滚会把它一并抹掉——撤销快照就此失效（同 chat:send）。
   pendingUndo.delete(mainId)
@@ -246,6 +392,31 @@ export function commitMemberReports(mainId: string): void {
       title: last.name,
       text: last.conclusion || last.headline
     })
+  }
+}
+
+/**
+ * 由一次交差生成结构化回传（编码进轮起点消息）。id 用 genId 生成、只生成一次：同一成员先后交同名任务两次也不会撞，
+ * 否则第二次的拍板会串到第一次那张卡上。
+ *
+ * 两支共用：纯汇报走 commitMemberReports（diff 恒 null），要拍板走 wakeForNotices（diff 已预取）。
+ */
+function reportBlockOf(
+  r: { name: string; headline: string; conclusion: string; needsVerdict: boolean },
+  diff: MemberDiff | null
+): MemberReport {
+  // 「前端已完成：任务」→ 任务名。没有冒号时整条当标题。
+  const at = r.headline.indexOf('：')
+  const title = at >= 0 ? r.headline.slice(at + 1).trim() : r.headline.trim()
+  return {
+    id: genId('rp'),
+    member: r.name,
+    title,
+    summary: headOf(r.conclusion),
+    steps: parseReplySteps(r.conclusion),
+    needsVerdict: r.needsVerdict,
+    files: diff ? diffPaths(diff) : [],
+    ...(diff?.truncated ? { diffNote: '改动太长，只读了前一部分' } : {})
   }
 }
 
@@ -300,6 +471,19 @@ function addMember(
   if (findMember(main.members, p.name)) return `已有名为「${p.name}」的成员。`
   if (activeMembers(main.members).length >= MAX_MEMBERS)
     return `成员已满 ${MAX_MEMBERS} 个，请先请用户在成员卡片里移除一个。`
+  /*
+   * 占用检查（W2 / AC2）：成员要一个文件夹，等于把这个目录挂给一个新会话。
+   * 用 `main.id` 当发起方：成员与主对话同属一棵树，`findOccupant` 判「同树」会放行
+   * **本对话自己的目录**（这是成员最常见的用法，也是 `@` 请来协助时 root = main.focusRoot 的情形），
+   * 只拦住「另一棵树的会话正占着这个目录」。
+   *
+   * 没有这一处的话，「恢复同名已移除成员 + 这次给了新 root」会直接改写 `sub.focusRoot`
+   * （见下面 `sub.focusRoot = p.root`），绕开 `chat:set-focus` / `chat:send` 上的检查。
+   */
+  if (p.root) {
+    const free = checkWorkspaceFree(p.root, main.id)
+    if (!free.ok) return free.message
+  }
   // 同名的已移除成员：恢复它（保留它的工作记录），职责与文件夹按这次的更新（这次没给的保留原样）。
   const prior = main.members?.find(
     (m) => m.removed && m.name.toLowerCase() === p.name.toLowerCase() && getSession(m.sessionId)
@@ -628,9 +812,11 @@ function memberStatus(main: StoredSession, rawName: string): MemberToolResult {
         ? '在等用户批准计划'
         : [...pendingMount.values()].some((p) => p.sessionId === id)
           ? '在等用户选择文件夹'
-          : browserHasHandoff(id)
-            ? '在等用户在网页上操作（如登录）'
-            : ''
+          : [...pendingDispatch.values()].some((p) => p.sessionId === id)
+            ? '在等用户确认派发'
+            : browserHasHandoff(id)
+              ? '在等用户在网页上操作（如登录）'
+              : ''
   const mainRoot = main.focusRoot ?? null
   const blocks = pick.map((m) => {
     const item = memberItem(m, mainRoot)
@@ -699,6 +885,8 @@ export async function mainMemberTool(
   const a = (tc.args ?? {}) as Record<string, unknown>
   const str = (k: string): string => (typeof a[k] === 'string' ? (a[k] as string).trim() : '')
   if (tc.name === 'member_status') return memberStatus(main, str('member'))
+  // W4：根会话读过改动后提交「能不能合」的判断（落到回传卡的边车）。
+  if (tc.name === 'report_merge_verdict') return recordVerdict(main, tc.args)
   if (tc.name === 'create_member') {
     let folder = str('folder')
     // 不知道文件夹在哪：在对话里弹选择文件夹的卡片请用户点选（复用挂载卡），不让用户打字报路径。
@@ -725,6 +913,121 @@ export async function mainMemberTool(
   }
   if (tc.name === 'member_stop') return stopMember(main, member)
   return sendToMember(main, member, str('task'), str('message'), tc.id, model, a.report_to_me === true, turnId)
+}
+
+/**
+ * report_merge_verdict：根会话读过改动后提交「能不能合」的判断（W4，AC8）。
+ *
+ * 找哪条交差：模型传了编号就按编号找，没传则取主对话里**最后一条**要拍板、还没判断的回传块
+ * （见 chat-members.ts 的 targetReport）。一次交差只会紧跟一条通知，按「最新的那条」定位是稳定兜底。
+ *
+ * ## 重复提交：分两段，不能一刀切禁止
+ * - **用户已拍板（`decision` 存在）→ 拒绝**。拍板不可撤销（同 resolveReport 的 `decided`），
+ *   依据若能在拍板后被换掉，用户看到的第一份判断就不是他据以拍板的那一份了。这条是硬保护。
+ * - **未拍板但已有判断 → 允许覆盖**，且**在回执里明说是覆盖**。这个场景是真实的：模型常先给 hold、
+ *   读过更多改动后改口给 merge。覆盖不是静默的——卡片上的判断永远取自边车当前值
+ *   （chat-display.ts 的 toDisplayMessages），用户看到的就是最后那一份，不存在「显示旧判断」。
+ *
+ * 只在 needsVerdict 的记录上受理（纯汇报的回传块 needsVerdict=false，本工具对它无意义）。
+ */
+export function recordVerdict(main: StoredSession, args: unknown): MemberToolResult {
+  const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>
+  const str = (k: string): string => (typeof a[k] === 'string' ? (a[k] as string).trim() : '')
+  const conclusion = str('conclusion')
+  const why = str('why')
+  if (conclusion !== 'merge' && conclusion !== 'hold')
+    return { content: 'conclusion 只能是 merge（能合）或 hold（先别合）。', summary: '参数不对', isError: true }
+  if (!why) return { content: 'why 必填：写清读到什么、据此说什么。', summary: '缺少依据', isError: true }
+  const rawFiles = Array.isArray(a.files) ? a.files : []
+  const files = rawFiles
+    .map((f) => {
+      const o = (f && typeof f === 'object' ? f : {}) as Record<string, unknown>
+      const path = typeof o.path === 'string' ? o.path.trim() : ''
+      const note = typeof o.note === 'string' ? o.note.trim() : ''
+      return path && note ? { path, note } : null
+    })
+    .filter((f): f is { path: string; note: string } => f !== null)
+  if (!files.length)
+    return {
+      content: 'files 至少一项：读过的每个改动文件各一句「改了什么、为什么」。没读到改动就不要提交判断。',
+      summary: '缺少读过的文件',
+      isError: true
+    }
+
+  const target = targetReport(main, str('report'))
+  if (!target)
+    return {
+      content:
+        '现在没有等你判断的成员交差：没有待判断的回传块，或者这个编号在对话里已经找不到了' +
+        '（编号写错，或那条已被压缩/删掉）。' +
+        '只在收到「请你判断能不能合」的通知时用，report 填通知里给的那个编号。',
+      summary: '没有待判断的交差',
+      isError: true
+    }
+  const prev = main.reports?.[target.id] ?? {}
+  /*
+   * 用户已经拍过板 → 拒绝。拍板不可撤销（同 resolveReport 的 `decided`），
+   * 依据若能在拍板后被改掉，用户看到的第一份判断就不是他据以拍板的那份了。
+   * 这条保护在改 HIGH-1（把提前 return 换成 continue）时丢了：targetReport 只看消息正文、不看 reports，
+   * 已判断的交差永远找得到——所以幂等必须在**这里**做，不能指望定位那一步顺手挡住。
+   */
+  if (prev.decision)
+    return {
+      content:
+        '用户已经对这条交差拍过板了，判断不能再改（拍板是终态，改了依据就与用户看到的对不上）。' +
+        '不要再提交：按用户拍的结果继续做即可。',
+      summary: '已经拍过板，不能改判断',
+      isError: true
+    }
+  // 未拍板但已有判断 = 覆盖。回执里明说，免得模型以为「已经提交过了」而不敢改口。
+  const revised = !!prev.verdict
+  main.reports = {
+    ...main.reports,
+    [target.id]: { ...prev, verdict: { conclusion, why, files, ...(str('risk') ? { risk: str('risk') } : {}) } }
+  }
+  saveProject(main.id)
+  publishSessionsChanged()
+  emit('', main.id, { type: 'member_report' })
+  return {
+    content:
+      `已${revised ? '更新' : '提交'}判断（${conclusion === 'merge' ? '能合' : '先不合'}）` +
+      '，用户会在这项交差的卡片上看到它并拍板合并还是先不合。' +
+      (revised ? '卡片上的判断已换成这一份（前一份不再显示）。' : '') +
+      '用户拍板之后系统会告诉你结果。现在简短说一句你的判断即可，不必复述依据。',
+    summary: (revised ? '判断（已更新）：' : '判断：') + (conclusion === 'merge' ? '能合' : '先别合'),
+    isError: false
+  }
+}
+
+/**
+ * 找出这次判断要落到哪条交差上。
+ *
+ * 模型传了编号就按编号找（通知正文里给了它，同时有几条待判断时靠这个不出错）；
+ * 没传则取主对话里**最后一条**要拍板、还没判断的回传块——一次交差紧跟一条通知，这是唯一稳定的兜底。
+ * 编号传了但找不到（写错、或那条已被压缩掉）就返回 null，不猜。
+ */
+function targetReport(main: StoredSession, id: string): { id: string } | null {
+  for (let i = main.messages.length - 1; i >= 0; i--) {
+    const m = main.messages[i]
+    if (typeof m.content !== 'string') continue
+    const r = parseReportBlock(m.content)
+    if (!r || !r.needsVerdict) continue
+    /*
+     * 传了编号就按编号找：**不能在这里 return null**。同时有几条待判断时，不匹配的只是「这一条不是」，
+     * 不是「整轮找不到」——提前 return 会让模型按通知里的旧编号提交时被无理由拒掉（审查 R1 HIGH-1 实测：
+     * 三条并存时 rp_2 / rp_1 均被拒）。走完整个循环仍没命中时，末尾的 return null 照样覆盖
+     * 「编号写错 / 那条已被压缩掉」。
+     *
+     * 注意这里**只看消息正文、不看 reports**：所以「已判断 / 已拍板」的幂等保护不在这一步，在 recordVerdict
+     * 里按 `reports[id].decision` 判（审查 R2 HIGH：把旧的提前 return 换成 continue 时，那点顺带的幂等保护丢了）。
+     */
+    if (id) {
+      if (r.id === id) return { id: r.id }
+      continue
+    }
+    return { id: r.id }
+  }
+  return null
 }
 
 /**
@@ -811,8 +1114,22 @@ function recordConclusion(
  * 主对话里回一条结论原文（不调用模型，见 commitMemberReports）；出错时不显示，唤醒主智能体处理；被停止的不显示
  * 也不唤醒。派任务时设了 report_to_me 的改为以通知唤醒主智能体处理（同一轮派出的几项等最后一个交差再唤醒一次）；
  * 成员调用了 report_to_main（toMain）的同样唤醒主智能体。
+ *
+ * W4：**分流算在 planConclusion（同步，纯粹根据派发状态），交付在 deliverPlan**。这么拆是为了让
+ * 「谁唤醒、谁不唤醒」一眼可见且不被异步的改动预取污染——AC9 的三支就靠这一层分开：
+ *  · 不唤醒支（纯汇报）：diff 恒为 null，一次 git 都不跑；
+ *  · 唤醒支（要拍板）：才 readMemberDiff 取改动，塞进给根会话的通知里（AC8）。
+ *
+ * 返回值是交付计划，调用方决定同步还是异步执行（见 deliverConclusion）。
  */
-function deliverConclusion(
+type PendingReport = { name: string; headline: string; conclusion: string; needsVerdict: boolean }
+
+type ConclusionPlan =
+  | { kind: 'report'; report: PendingReport }
+  /** notice 原样交给 enqueueNotice；report 有值 = 要拍板那一支（才预取改动、才编码回传块）。 */
+  | { kind: 'notice'; notice: Parameters<typeof enqueueNotice>[1]; report?: PendingReport }
+
+function planConclusion(
   main: StoredSession,
   ref: MemberRef,
   closing: MemberDispatch[],
@@ -821,7 +1138,7 @@ function deliverConclusion(
   text: string,
   error: string | undefined,
   toMain: string | undefined
-): void {
+): ConclusionPlan {
   const owner = personaName(main)
   const conclusion = text.trim() || (error ? `执行出错：${error}` : '（没有给出结论。）')
   const label = status === 'done' ? '已完成' : status === 'stopped' ? '已停止' : '未完成'
@@ -845,63 +1162,64 @@ function deliverConclusion(
       }
     }
   } else if (toMain) wake = true
+  // 只有「唤醒根会话」这一支才需要它读改动给判断（AC8）；不唤醒那一支（纯汇报）不需要，也不预取（AC9）。
+  const needsVerdict = wake && !deferred
+  const headline = isEn()
+    ? `${ref.name} finished${title ? `: ${title}` : ''}`
+    : `${ref.name}已完成${title ? `：${title}` : ''}`
   if (!wake && !deferred) {
     // 不要汇总、正常交回：成员以自己的身份（头像和名字）在主对话里回复（不调用模型，见 commitMemberReports）。
-    if (status === 'done') {
-      addMemberReport(main.id, {
-        name: ref.name,
-        headline: isEn()
-          ? `${ref.name} finished${title ? `: ${title}` : ''}`
-          : `${ref.name}已完成${title ? `：${title}` : ''}`,
-        conclusion: text.trim()
-      })
-      return
-    }
+    if (status === 'done')
+      return {
+        kind: 'report',
+        report: { name: ref.name, headline, conclusion: text.trim(), needsVerdict: false }
+      }
     // 出错：主对话里不显示，唤醒主智能体处理（补救或告诉用户）。被停止的（主智能体或用户叫停的）既不显示
     // 也不唤醒，随主智能体下一次开口一并告诉它。
-    enqueueNotice(main.id, {
-      toolUseId: last.toolUseId,
-      headline: `成员「${ref.name}」${label}${title ? `：${title}` : ''}`,
-      body: [
-        MEMBER_NOTICE_TAG,
-        `成员：${ref.name}`,
-        ...(title ? [`任务：${title}`] : []),
-        `状态：${label}${status === 'failed' && error ? `（${error}）` : ''}`,
-        ...(text.trim() ? ['已有的结论：', text.trim()] : []),
-        status === 'failed'
-          ? '用户看不到这次出错。请你处理：能补救就补救（如换个做法再用 member_send 派一次，或改派给别的成员），补救不了再简短告诉用户原因和你的建议。'
-          : '这项任务已被停止，用户没有看到它的结论；用户问起或需要时再处理。',
-        '</成员通知>'
-      ].join('\n'),
-      wake: status === 'failed',
-      model: last.model
-    })
-    return
+    return {
+      kind: 'notice',
+      notice: {
+        toolUseId: last.toolUseId,
+        headline: noticeHead(ref.name, label, title),
+        body: [
+          ...noticeBodyHead(ref.name, title, `${label}${status === 'failed' && error ? `（${error}）` : ''}`),
+          ...(text.trim() ? ['已有的结论：', text.trim()] : []),
+          status === 'failed'
+            ? '用户看不到这次出错。请你处理：能补救就补救（如换个做法再用 member_send 派一次，或改派给别的成员），补救不了再简短告诉用户原因和你的建议。'
+            : '这项任务已被停止，用户没有看到它的结论；用户问起或需要时再处理。',
+          '</成员通知>'
+        ].join('\n'),
+        wake: status === 'failed',
+        model: last.model
+      }
+    }
   }
   // 要唤醒主智能体处理的（含同组还在等其余几项的）：结论以通知交给它，唤醒后由它回复用户。
-  enqueueNotice(main.id, {
-    toolUseId: last.toolUseId,
-    headline: toMain
-      ? `成员「${ref.name}」请${owner}处理：${toMain}`
-      : `成员「${ref.name}」${label}${title ? `：${title}` : ''}`,
-    body: [
-      MEMBER_NOTICE_TAG,
-      `成员：${ref.name}`,
-      ...(title ? [`任务：${title}`] : []),
-      `状态：${label}${status === 'failed' && error ? `（${error}）` : ''}`,
-      ...(toMain ? [`要你做的事：${toMain}`] : []),
-      '结论：',
-      conclusion,
-      ...(toMain
-        ? [
-            '成员没有直接回复用户，用户还没看到这份结论。请按成员的说明接着处理（只有你能做的事你来做，要别的成员配合的用 member_send 派），再回复用户。'
-          ]
-        : []),
-      '</成员通知>'
-    ].join('\n'),
-    wake,
-    model: last.model
-  })
+  return {
+    kind: 'notice',
+    notice: {
+      toolUseId: last.toolUseId,
+      headline: toMain
+        ? `成员「${ref.name}」请${owner}处理：${toMain}`
+        : noticeHead(ref.name, label, title),
+      body: [
+        ...noticeBodyHead(ref.name, title, `${label}${status === 'failed' && error ? `（${error}）` : ''}`),
+        ...(toMain ? [`要你做的事：${toMain}`] : []),
+        '结论：',
+        conclusion,
+        ...(toMain
+          ? [
+              '成员没有直接回复用户，用户还没看到这份结论。请按成员的说明接着处理（只有你能做的事你来做，要别的成员配合的用 member_send 派），再回复用户。'
+            ]
+          : []),
+        '</成员通知>'
+      ].join('\n'),
+      wake,
+      model: last.model
+    },
+    // 要拍板那一支才带：deliverPlan 据此预取改动并编码回传块（AC8）。
+    ...(needsVerdict ? { report: { name: ref.name, headline, conclusion, needsVerdict: true } } : {})
+  }
 }
 
 /**

@@ -18,6 +18,7 @@ import { modelFirst } from './model-view'
 import { removeToolResults } from './tool-results'
 import type { EffortLevel, Message } from '../providers/types'
 import type { CheckpointRec } from './checkpoints'
+import type { MemberVerdict, ReqProposalEntry } from '../../shared/chat-protocol'
 import type { MemberRef } from './members'
 import type { TodoEntry } from './todos'
 import type { PromptShape } from './context-breakdown'
@@ -211,6 +212,37 @@ export interface StoredSession {
    * 注入即清空（展示层取最后一个 text 块，故不出现在气泡里）。
    */
   restoreNote?: string
+  /**
+   * 成员交差的判断与拍板边车（W4），按交差 id 记录。回传卡的本体（摘要 / 步骤 / 改动清单）编码在主对话
+   * 那条轮起点消息的正文里，跟着消息走；这里只放**之后才产生**的两样：
+   *  - verdict：根会话读过改动后经 report_merge_verdict 提交的判断（能合 / 先不合 + 依据）
+   *  - decision：用户在卡上拍的板（合并 / 先不合）
+   * 按 id 记录，所以**压缩**重排 messages 时无需调整位置（同 proposals/asks）——压缩只是把早先的轮换成
+   * 一条摘要插进去（compaction.ts:689），消息本身不删，回传块所在的那条也还在，id 照样解析得出来。
+   * 会清它的只有**删轮**：整轮删空（chat.ts 里 `s.reports = {}`）与按轮删的 `pruneReports`
+   * （消息正文里再也 parseReportBlock 不出这个 id 就丢掉）。不接这两处的话，记录会跟着会话文件无界累积。
+   * 见 chat-members.ts。
+   */
+  reports?: Record<string, { verdict?: MemberVerdict; decision?: { kind: 'merge' | 'hold'; at: number } }>
+  /**
+   * 会话内需求卡（M1：`reqcard` / `reqdraft` / `reqdecision` / `reqadvance`）的终态边车，按 **toolUseId** 记录。
+   *
+   * 为什么可以只记终态：卡片本体（标题、卡号、结论、列名…）都能从对应 `tool_use` 的入参重解析出来，
+   * 与 `proposals`（角色名片）、`autotasks`（定时任务名片）完全同构。边车只补「之后才产生的」那部分
+   * ——用户批没批、批成之后落到哪张卡上、有没有写盘失败。
+   *
+   * 为什么按 toolUseId 而不是消息下标：压缩只是把早先的轮换成一条摘要插进去，消息本身不删，
+   * tool_use 及其 id 仍在，所以**压缩重排 messages 时无需调整**（同 proposals/asks/summaries）。
+   * 删轮时由 `deleteTurns` 的 `prune(liveUseIds)` 顺手剪掉（键就是 toolUseId，套得进去）。
+   *
+   * 四个终态对应五张卡：
+   *  · `reqcard` / `reqdraft` / `reqdecision`（B/C/D）：`accepted` | `rejected`
+   *  · `reqadvance`（F）：`done`（已推进）| `held`（先不动）
+   *  · `reqmove`（E）：**不进本边车**——它是「AI 已经做完，事后告知」，事已写在 `board.json` 的
+   *    `column` / `closedAt` 里，没有待用户处置的东西，落边车等于把「历史事件」和「待确认事项」混成一张表。
+   * `pending` 入表：重建时要靠它区分「还没处置（显示按钮）」与「边车被清过（旧数据）」。见 chat-display.ts。
+   */
+  reqproposals?: Record<string, ReqProposalEntry>
 }
 
 /** 回合终态提示（持久化边车项）。见 StoredSession.notices。 */
@@ -720,13 +752,32 @@ export function adoptSessionFile(id: string): boolean {
  * `opts.model`：本对话模型引用（快照固定）——新建时写入角色偏好快照；已存在会话显式提供即应用（聊天中
  * 切换模型，与 focusRoot 同为「可变·显式即覆盖」；空串=显式回落全局默认）。见 StoredSession.model。
  * `opts.effort`：本对话思考等级，同 model「可变·显式即覆盖」。见 StoredSession.effort。
+ * `opts.focusRootGuard`：占用校验（W2 / AC2）。**缺省走默认实现**（`worktree/occupancy` 的
+ * `checkWorkspaceFree`），只在最终 `focusRoot` 是非空路径时才跑。调用方传自己的实现是为了
+ * 在同一处复用已算好的结果或换措辞；传 `null` 表示明确跳过（导入、测试等不需要占用语义的场景）。
+ * 默认实现用**延迟 require**：`occupancy.ts` 反过来依赖本模块的 `listSessions`，
+ * 顶层 import 会成环；`worktree/list.ts` 的 `sessionCounts` 同样用这个手法。
+ * 返回非空字符串 = 拒绝挂载，那句话原样作为失败原因抛给调用方。
  */
 export function ensureSession(
   id: string,
-  opts?: { personaId?: string; focusRoot?: string | null; model?: string; effort?: EffortLevel }
+  opts?: {
+    personaId?: string
+    focusRoot?: string | null
+    model?: string
+    effort?: EffortLevel
+    focusRootGuard?: ((root: string) => string | null) | null
+  }
 ): StoredSession {
   let s = loadSessionFile(id)
+  /*
+   * 占用校验要在**改值之前**记下原值：`loadSessionFile` 返回的是缓存里的同一个对象，
+   * 赋值之后再去读只会读到刚写进去的新值，回退等于没退。
+   */
+  const beforeFocusRoot = s ? (s.focusRoot ?? null) : null
+  let created = false
   if (!s) {
+    created = true
     const now = Date.now()
     s = {
       id,
@@ -749,7 +800,56 @@ export function ensureSession(
     if (opts && opts.model !== undefined) s.model = opts.model
     if (opts && opts.effort !== undefined) s.effort = opts.effort
   }
+  /*
+   * 占用校验放在**赋值之后**取最终值、返回之前 —— 这样不必区分「新建 / 更新」两条分支。
+   *
+   * ## 为什么 `created` 时不判（这条最关键，别改回去）
+   *
+   * 新建的会话此刻还没有任何历史、也还没写过那个目录；而**成员建档**正是这条路径：
+   * `chat-members.ts` 先 `ensureSession(...focusRoot...)`、**之后**才 `sub.parentId = main.id`。
+   * 也就是说此刻这个新成员还没挂在主对话名下，`findOccupant` 看不出「同树」，
+   * 会把成员判成被自己的主对话占用 → 成员一建就失败。实测过：不加这个判断时 M1/M2 语义直接崩。
+   *
+   * 新建的准入放在 IPC 入口（`chat:create-session` / `chat:set-focus`）与首发检查（见下），
+   * 那里有足够的上下文（能确定发起方是谁、属于哪棵树）。
+   *
+   * ## 为什么已有会话改挂时要判
+   *
+   * 这是「把一个已经装了历史的会话挪到别人的目录上」，正是 AC2 要防的静默写坏。
+   * 卸载（null）不触发，用户被占住时也能自己卸下来。
+   * 拒绝时把刚写进内存的值退回原样，内存里不留没通过校验的 focusRoot。
+   */
+  if (!created && typeof s.focusRoot === 'string' && s.focusRoot) {
+    const guard =
+      opts?.focusRootGuard === undefined ? defaultFocusRootGuard(id) : opts.focusRootGuard
+    const reason = guard ? guard(s.focusRoot) : null
+    if (reason) {
+      s.focusRoot = beforeFocusRoot
+      throw new Error(reason)
+    }
+  }
   return s
+}
+
+/**
+ * 默认的占用校验实现：延迟 require `worktree/occupancy`（顶层 import 会成环，理由见 `ensureSession` 注释）。
+ *
+ * `selfId` 就是本次 `ensureSession` 的会话 id —— 占用判定要排除它自己（重新挂同一目录不该被自己挡）。
+ *
+ * 拿不到模块（构建裁剪、单测环境）时返回 `null` = 不校验：这是**新增的保护**，
+ * 它自己不可用时应当保持原有行为（能挂上），而不是让用户挂不上任何目录。
+ */
+function defaultFocusRootGuard(selfId: string): ((root: string) => string | null) | null {
+  try {
+    const { findOccupant } = require('./worktree/occupancy') as typeof import('./worktree/occupancy')
+    return (root) => {
+      const occ = findOccupant(root, selfId)
+      if (!occ) return null
+      return `「${root}」已被会话「${occ.title}」（${occ.sessionId}）占用。一个工作区只能归一个会话使用，请换一个工作区，或先在那边卸载。`
+    }
+  } catch {
+    return null
+  }
 }
 
 /**

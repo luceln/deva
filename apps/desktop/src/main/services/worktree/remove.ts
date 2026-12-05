@@ -8,7 +8,10 @@ import { withGitLock } from './lock'
 import { invalidateSize } from './list'
 
 /**
- * 删一个 worktree：解登记 → 删目录 → 删记录 → 删分支。
+ * 删一个 worktree：解登记 → 删目录 → 删记录 →（**只有用户明确要求时**）删分支。
+ *
+ * 最后一步不是默认动作（W6 / AC11）：删工作区 = 不要这个目录了，不等于那些提交也不要了。
+ * 分支默认保留，`deleteBranch: true` 才删——见第 5 步的注释。
  *
  * ## 为什么这个文件必须先于「成员自动建 worktree」存在
  *
@@ -26,7 +29,7 @@ import { invalidateSize } from './list'
  * `pathExistedAtStart` 为真时绝不删。这个的准入凭据是**用户的明确意图**（点删除 / 显式调用），
  * 删的是 `active` 状态的、用户自己的 worktree，因此：
  *  - 必须查脏，除非调用方显式要求 `force`（那会丢未提交改动）
- *  - 分支只在「没有别的 worktree 检出它」时才删
+ *  - 分支**默认保留**；只在调用方显式传 `deleteBranch: true`、且「没有别的 worktree 检出它」时才删
  *  - 目录只在「看起来确实是我们的 worktree 目录」时才用 `rmSync` 兜底
  *
  * ## 删不掉的地方一律进 `warnings`，不静默
@@ -60,10 +63,13 @@ export interface RemoveRequest {
    */
   force?: boolean
   /**
-   * 连分支一起删。
+   * 连分支一起删。**默认 `false`，即默认保留分支**（W6 / AC11）。
    *
-   * 默认 `true`：worktree 和它的分支是一体的，留着分支反而让下次创建同名分支失败。
-   * 传 `false` 时保留分支（用户还想在别处接着用）。
+   * 为什么默认保留：分支上是用户还没合走的提交。删工作区 = 不要这个目录，不等于那些提交也不要了。
+   * 旧默认是 `true`（不传就 `git branch -D`），而界面提示写的是「分支会保留」——
+   * 提示说保留、实际删掉，用户看着第一句点下去，第二句就把提交带走了。
+   *
+   * 要删必须**显式传 `true`**：唯一准入凭据是用户在确认框里明确选了「连分支一起删」。
    */
   deleteBranch?: boolean
 }
@@ -288,8 +294,18 @@ export async function removeWorktree(req: RemoveRequest): Promise<RemoveResult> 
     if (removeRecord(path)) res.recordRemoved = true
     else warnings.push('删 worktrees.json 记录失败（磁盘写不进去）')
 
-    // ── 5. 删分支（默认删，但要先确认没被别人检出）──
-    const wantBranch = req.deleteBranch !== false
+    // ── 5. 删分支（**默认保留**，要删必须显式传 deleteBranch: true）──
+    /*
+     * 默认值的方向：`deleteBranch !== false` → `deleteBranch === true`。
+     *
+     * 为什么翻转（W6/AC11）：这个分支上是用户**还没合走**的提交。删工作区是「不要这个目录了」，
+     * 不等于「那些提交也不要了」——两件事必须分开表态。旧默认把两者绑在一起，一次点击连带
+     * `git branch -D`（强制删，未合并也删），而界面上写的是「分支会保留」，属于**说保留、实际删**。
+     *
+     * 保留是安全侧：分支留着只是多占一个 ref，用户随时能 `git branch -D` 自己清；
+     * 误删则是提交从 `git branch` / `git log` 的常见视角里消失，只能靠 reflog 找回。
+     */
+    const wantBranch = req.deleteBranch === true
     if (!wantBranch) {
       warnings.push(`分支 ${branch} 保留`)
     } else if (await branchInUseElsewhere(rec.repoRoot, branch, path)) {
@@ -303,13 +319,21 @@ export async function removeWorktree(req: RemoveRequest): Promise<RemoveResult> 
       ])
       if (exists.code === 0) {
         /*
-         * **必须 `-D`**：这个分支上的提交通常还没合回主分支，`-d` 会因为「未合并」拒绝。
-         * 准入凭据是用户明确要删这个工作区——分支和它是同一次创建的，留着只会让同名分支建不出来。
+         * 走到这里说明用户**显式**要删分支，所以用 `-D`：这个分支上的提交通常还没合回主分支，
+         * `-d` 会因为「未合并」拒绝。显式选择是唯一的准入凭据。
          *
          * 与失败清理不同，这里**提交可能是有价值的**，所以 `-D` 之前已经把分支名和 HEAD
          * 写进了 warnings（见下），用户事后还能 `git branch <name> <sha>` 找回。
          */
-        const headSha = (await runGitRaw(path, ['rev-parse', 'HEAD'])).stdout.trim()
+        /*
+         * sha 必须从 **repoRoot 里的分支 ref** 读，不能从 `path` 读：走到这一步时工作区目录
+         * 已经在上面第 3 步被删掉了，`runGitRaw(path, ...)` 的 cwd 不存在，恒失败、sha 恒空，
+         * 于是「已删除分支（删前它指向 X）」这条 warning 永远推不出来 —— 而它正是这次不可逆
+         * 删除唯一的事后线索。实测（`.deva/qa/realmachine-ac11` 的 ⑥d）确认过旧写法取不到 sha。
+         *
+         * 直接复用上面那次 `rev-parse --verify` 的输出，不再多跑一次同样的命令。
+         */
+        const headSha = exists.stdout.trim()
         const del = await runGitRaw(rec.repoRoot, ['branch', '-D', branch])
         if (del.code === 0) {
           res.branchRemoved = true

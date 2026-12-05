@@ -603,10 +603,13 @@ function BotDetail({ bot }: { bot: BotView }): React.JSX.Element {
             {t('bots.replyMode')}
             <span className="bots-card__hint">{t(`bots.replyModeHint.${bot.replyMode}`)}</span>
           </div>
-          <div className="cf-seg">
+          <div className="cf-seg" role="radiogroup" aria-label={t('bots.replyMode')}>
             {(['stream', 'final'] as const).map((m) => (
               <button
                 key={m}
+                type="button"
+                role="radio"
+                aria-checked={bot.replyMode === m}
                 className={`cf-seg__opt${bot.replyMode === m ? ' is-on' : ''}`}
                 onClick={() => void window.deva.remote.setReplyMode(bot.id, m)}
               >
@@ -674,10 +677,13 @@ function ScopeCard({ bot }: { bot: BotView }): React.JSX.Element {
           {t('bots.scope')}
           <span className="bots-card__hint">{t(`bots.scopeHint.${scope.mode}`)}</span>
         </div>
-        <div className="cf-seg">
+        <div className="cf-seg" role="radiogroup" aria-label={t('bots.scope')}>
           {(['all', 'personas', 'sessions'] as const).map((m) => (
             <button
               key={m}
+              type="button"
+              role="radio"
+              aria-checked={scope.mode === m}
               className={`cf-seg__opt${scope.mode === m ? ' is-on' : ''}`}
               onClick={() => pickMode(m)}
             >

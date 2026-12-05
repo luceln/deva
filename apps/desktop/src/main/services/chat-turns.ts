@@ -120,6 +120,7 @@ import {
 } from './chat-prompts'
 import { pendingNotices, takeNotices, wakeForNotices } from './background-tasks'
 import { roleHome } from './role-home'
+import { buildOfferDispatchTool } from './dispatch-offer'
 import { buildMountTool } from './workspace-mount'
 import { pendingHandoffs, deliverResult, finishInform, taskAsks, reportTaskAsk } from './chat-task-handoff'
 import {
@@ -221,7 +222,7 @@ export function emitTurnStart(turnId: string, sessionId: string, history: Messag
   // 会重拉列表，故须在发出前落盘。
   if (getSession(sessionId)?.archived) setSessionArchived(sessionId, false)
   // 只转换末条，但图片 ref 要指向它在整份记录里的位置（末条下标）。
-  const [user] = toDisplayMessages(history.slice(-1), {}, [], {}, {}, {}, {}, [], undefined, {}, {}, history.length - 1)
+  const [user] = toDisplayMessages(history.slice(-1), { indexBase: history.length - 1 })
   if (user?.role === 'user') emit(turnId, sessionId, { type: 'turn_start', user })
 }
 
@@ -601,6 +602,14 @@ export async function runTurn(
     const rolePersonaId = resolvePersonaId(session.personaId)
     ctx.personaId = rolePersonaId
     const persona = getPersona(rolePersonaId)
+    /*
+     * 角色**显示名**，给需要人读的地方（看板评论署名）用。与 `personaId` 分开：
+     * id 是身份标识（`general`），不能拿名字替代；但把它当显示名用，
+     * 用户在看板上会看到「general」而不是「Deva」。
+     * `personaName()` 是全仓唯一的取名口径（未绑定时回落默认角色），这里复用它，
+     * 不另写 `getPersona(...)?.name ?? 'Deva'`——两份写法迟早漂。
+     */
+    ctx.personaName = personaName(session)
     // 没挂载工作区时的相对路径基准与 run_command 工作目录：本角色的默认工作区（见 role-home.ts）。
     ctx.homeDir = roleHome(rolePersonaId)
     // 各层记忆的读写方式（方案 design/memory-v2-plan.html）：主对话全可写；项目成员全局与角色记忆只读（用户本人的偏好与
@@ -670,6 +679,8 @@ export async function runTurn(
       buildSkillTool(),
       // 请用户挂载工作区（见 workspace-mount.ts）；定时任务的工具表按目录表剔除它。
       buildMountTool(),
+      // 提议派发（见 dispatch-offer.ts）：只是提议，用户点按钮才建会话。
+      buildOfferDispatchTool(),
       // 查看按需加载工具（browser、create_* 等，见 tool-search.ts）的完整用法；这几个工具在各类对话里至少剩 browser。
       buildToolSearchTool(),
       subagentTool,

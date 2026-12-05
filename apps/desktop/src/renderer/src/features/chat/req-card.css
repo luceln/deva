@@ -1,0 +1,269 @@
+/**
+ * 会话内「需求卡」四种内联形态的样式（`RequirementCards.tsx`，**原型**）。
+ *
+ * ## 为什么只有这几条
+ *
+ * 卡壳、卡头、键值行、底栏**全部复用 `.autotaskcard*`**（`styles/app.css:5632` 起）——
+ * 用户要求「抄定时任务这个方案」，所以视觉上它与定时任务名片是同一族，不该另造一套平行样式。
+ * 本文件只补三处 `.autotaskcard` 里没有的东西：
+ *
+ *   · `.reqcard__badge`   卡头右侧的状态徽标（「草稿，尚未确认」）
+ *   · `.reqcard__note`    键值行里那句说明（允许换行，不像 `.is-clip` 那样省略）
+ *   · `.reqcard__notify*` 通知型卡（E）的单行布局
+ *
+ * 独立成文件（照 `board-claim.css` / `draft-confirm.css` 的先例）：只服务这四张卡，
+ * 塞进 `styles/app.css` 会让那个文件继续膨胀，也看不出「这是原型、可整块删」。
+ */
+
+/* 卡头里的状态徽标：`.cf-badge` 基础上压得更小，免得把卡头挤满。
+   颜色沿用 badge 默认（灰）——草稿不是告警，别用 warn 色。 */
+.reqcard__badge {
+  flex: none;
+  font-size: 10.5px;
+  padding: 0 5px;
+}
+
+/* 「说明」那一格：允许换行。`.autotaskcard__v.is-clip` 是单行省略号，
+   但这里是一句完整的话（「确认后这张卡转为正式卡，并关联到本会话…」），截断就读不懂了。 */
+.reqcard__note {
+  color: var(--fg-muted);
+  line-height: 1.55;
+}
+
+/* 建卡卡里的类型分段控件：`.cf-seg` 自带 `margin-left: auto`（设计成跟在设置行尾部），
+   这里的父级是纵向表单字段，得把它拉回来。 */
+.reqcard__seg {
+  margin-left: 0;
+  align-self: flex-start;
+}
+
+/* 建卡卡用 `__form` 承载字段，底栏的 padding 与 `__cfoot` 对齐。 */
+.reqcard__actions {
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+}
+
+/* 通知型卡（E）不是待确认，用普通描边与底，不抢 accent。 */
+.reqcard--notice {
+  border-color: var(--border);
+  background: var(--bg-elevated);
+}
+
+/* ── E. 通知型卡：单行「图标 + 一句正文 + 右侧跳转」 ──
+   走 `.autotaskcard--card`（继承描边/圆角）但覆盖掉 `__rows` 的网格，
+   因为这里不是键值对，是一句话。
+
+   **三者同一中线**：图标 / 正文 / 按钮都是单行通知的同一行元素，`align-items: center`
+   让它们以行盒中线为共同基准。不要再用 `margin-top` 手工补 cap 高度、也不要给按钮
+   `align-self: center` —— 那三个基准各不相同，必然差 3~4px（实测过：图标 133 / 文字 134 /
+   按钮 138 / 行中心 139）。
+
+   **padding 必须双类压回**：`app.css` 的
+   `.autotaskcard--card.is-done .autotaskcard__rows { padding-bottom: 12px }` 特异性 (0,3,0)，
+   会把这里的 (0,1,0) 压成「上 10 / 下 12」，卡片看着偏上。选择器带上 `--card` 与 `--notice`
+   两个父类即可升到 (0,3,0)，且与它同为三节、写在后面，胜出。 */
+.autotaskcard--card.reqcard--notice .reqcard__notifyrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.reqcard__notifyicon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--fg-subtle);
+}
+.reqcard__notify {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.55;
+  color: var(--fg);
+}
+/* 右边缘与左内边距对称：`btn--ghost` 自带内边距，原来用 `-4px` 负外边距把按钮再往外推，
+   结果右距 9px、左距 13px（含 1px 描边）不对称。归零后右距 = 12px 内边距 + 1px 描边 = 13px，
+   与图标左侧的 13px 一致。 */
+.reqcard__notifybtn {
+  flex: none;
+  margin-right: 0;
+}
+
+/* ── B. 建卡卡里的「防重复」提示：一行小字，弱化。 ──
+   它只是提示（真实现才按相似度判断是否弹「合并还是新建」），所以用 muted 弱化，别抢按钮的注意力。 */
+.reqcard__hint {
+  margin: 0;
+  color: var(--fg-subtle);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* ── F. 列推进卡的「从 → 到」：值格里把两列名与箭头排成一行、垂直居中。 ──
+   `.autotaskcard__v` 默认只是文本容器，这里需要行内 flex 才能让箭头居中不塌。 */
+.reqcard__move {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.reqcard__movearrow {
+  color: var(--fg-subtle);
+  flex: none;
+}
+
+/* ═══════════════ G. 结项提议卡（内嵌原型）═══════════════
+ *
+ * 复用 `.autotaskcard*` 骨架 + `.cf-textarea` / `.btn` 体系；这里只补「四组候选区」这套专属结构。
+ * 命名 `.reqcard__co*`（co = closeout），与整屏那套 `.bd__co-*` 区分——后者在 `redesign/`，
+ * 本目录不能反向 import，所以结构照抄、类名另起，样式落在本文件。
+ */
+
+/* 卡片正文区：四组竖向排开，四周留白与 `.autotaskcard__form` 一致。 */
+.reqcard__co-body {
+  padding: 10px 12px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 降级提示：一行橙字（`.cf-setrow__note--warn` 给色与字号，这里补行内对齐 + 图标）。 */
+.reqcard__co-degraded {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.5;
+}
+.reqcard__co-degraded > svg {
+  flex: none;
+}
+
+/* 单个分区。 */
+.reqcard__co-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reqcard__co-grouphd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* 分区小标题：比正文略重、字号与卡头 kind 一致，不抢卡标题。 */
+.reqcard__co-legend {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+/* 分区引导语（一句灰字，说明这一组该写什么）。 */
+.reqcard__co-guide {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+
+/* 条目列表。 */
+.reqcard__co-cands {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* 单条：文本域 + 右侧删除按钮。删除按钮压在行首右侧、随第一行对齐。 */
+.reqcard__co-cand {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+/* 编辑框：`.cf-textarea` 给了边框与焦点光圈，这里压矮一点（候选一般一两行），去掉大 min-height。 */
+.reqcard__co-edit {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  height: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.reqcard__co-del {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 34px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-subtle);
+  cursor: pointer;
+  transition:
+    color 0.12s ease,
+    background 0.12s ease;
+}
+.reqcard__co-del:hover {
+  color: var(--danger, #d9534f);
+  background: color-mix(in srgb, var(--danger, #d9534f) 10%, transparent);
+}
+
+/* 空组提示（AI 没找到这一组材料时）。 */
+.reqcard__co-empty {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+
+/* 「添加一条」：靠左、透明底按钮（复用 btn--ghost），与条目列表左对齐。 */
+.reqcard__co-add {
+  align-self: flex-start;
+}
+
+/* 底栏：「重新分析」靠左，取消 / 确认入库靠右。`.autotaskcard__cfoot` 是 justify-content:flex-end，
+   这里用中间弹性空隙把「重新分析」顶到最左。 */
+.reqcard__co-foot {
+  align-items: center;
+  padding-top: 4px;
+}
+.reqcard__co-reanalyze {
+  margin-right: auto;
+}
+
+/* ── 分析中态 ── 转圈 + 标题 + 三步行进（照结项屏 .bd__co-analyze 的结构缩进卡里）。 */
+.reqcard__co-analyze {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 22px 12px 20px;
+  text-align: center;
+}
+.reqcard__co-analyze > svg {
+  color: var(--accent);
+}
+.reqcard__co-analyzetitle {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.reqcard__co-steps {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  gap: 14px;
+}
+.reqcard__co-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+}
+.reqcard__co-stepdot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fg-subtle);
+  opacity: 0.5;
+}

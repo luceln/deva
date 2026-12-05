@@ -129,6 +129,14 @@ body.cf-resizing-y * {
 .has-traffic-lights .cf-iconrail {
   padding-top: calc(40px + var(--space-1));
 }
+/* 此处在 `0170ea3` 曾加过「`.has-overlay-buttons .cf-conv { padding-top: 40px }`」，
+   2026-11-30 用户要求撤回：**它作用于所有整页屏**（定时任务 / 手机 / 设置 / 角色 / 对话），
+   把每一屏的头顶都垫高 40px，连同各屏自己的 40px 拖拽条形成 80px 空白带。
+   用户原话：「我要求你撤回更改，要改样式只能动看板页面自己的」。
+   看板的让位改由 `board.css` 里的 `.has-overlay-buttons .bd__main` 自己负责。 */
+/* 此处在 `0170ea3` 曾把看板拖拽条绝对定位到 `.cf-conv` 的 40px padding 里。
+   2026-11-30 一并撤回：那段 padding 已删（见上），拖拽条回到普通 flex 子项，
+   与其它整页屏一致。看板顶部的 40px 让位改由 `.bd__main` 自己给（board.css）。 */
 /* 图标按钮本身不参与拖拽，保证可点击 */
 .cf-navbtn {
   -webkit-app-region: no-drag;
@@ -538,6 +546,9 @@ body.cf-resizing-y * {
   gap: var(--space-2);
   -webkit-app-region: drag;
 }
+/* 此处在 `0170ea3` 曾给 `.cf-rail__top` 加 40px 让位（所有整页屏的左栏顶部）。
+   2026-11-30 撤回：左栏横向在 `x 56~355`，离右上角按钮带（`x W-138` 起）差 1000px 以上，
+   本来就不需要让。看板自己的项目选择器让位保留在 `board-project.css`。 */
 .cf-search {
   flex: 1;
   min-width: 0;
@@ -4540,11 +4551,27 @@ button.cf-mask__pill:hover {
   flex-direction: column;
   gap: var(--space-4);
 }
+/* 表单行：竖排 label + 控件。
+   三个 --select-* 变量供里面的 components/Select 用（下拉框与同表单 .cf-input 同高、同圆角、同底色）。
+   以前这里是两条同名 .cf-field 规则（原版布局 + 二开给 Select 的变量块），
+   同一个选择器既做布局又下发变量，按行区间抽样式时会抽错、复刻出 gap:4px 这类错误值。 */
 .cf-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+}
+/*
+ * 下拉框（components/Select）与同表单的 .cf-input 同高、同圆角、同底色。
+ * 本规则与上面那条 `.cf-field` 同名但语义不同：上面是布局（flex column + gap），
+ * 这里只下发三个变量给 Select 用。两条都是上游原版就有的，不要为了抽取方便合并——
+ * 原型按行区间抽样式时若只取到这一条，会拿到一组与布局无关的变量，正是曾经的踩坑点；
+ * 规避放在 `.deva/design/_build/build-protos.mjs` 的抽段区间里，不改产品样式表。
+ */
+.cf-field {
+  --select-h: 34px;
+  --select-radius: var(--radius);
+  --select-bg: var(--bg);
 }
 .cf-field--row {
   flex-direction: row;
@@ -4578,12 +4605,6 @@ button.cf-mask__pill:hover {
 .cf-input {
   height: 34px;
   padding: 0 10px;
-}
-/* 下拉框（components/Select）与同表单的 .cf-input 同高、同圆角、同底色 */
-.cf-field {
-  --select-h: 34px;
-  --select-radius: var(--radius);
-  --select-bg: var(--bg);
 }
 .cf-textarea {
   padding: 8px 10px;
