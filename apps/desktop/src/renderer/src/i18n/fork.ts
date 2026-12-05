@@ -775,6 +775,16 @@ export const forkZhCN = {
       claimUntitled: '（未命名对话）',
       claimCancel: '取消',
       claimFailed: '指派失败，请重试',
+      /* ── 会话内「草稿卡确认」弹窗（`BoardClaimBar` 点胶囊 → Modal） ──
+         只在胶囊里点到「本会话建的草稿卡」时弹出；正常卡点胶囊仍直接跳看板，不弹此窗。 */
+      draftConfirmTitle: '确认这张草稿卡',
+      draftBadge: '草稿，尚未确认',
+      draftConfirmBody: '确认后这张卡转为正式卡，并关联到本会话，之后评论会唤醒本会话。',
+      draftConfirmAction: '确认成立',
+      draftOpenBoard: '去看板详情',
+      draftConfirmDone: '已确认为正式卡，并关联到本会话',
+      draftChip: '草稿',
+      draftChipTitle: '这张是这个会话里建的草稿卡，点开确认后转正式卡',
       /** 评论报告缺段。原来的 `missingSection` 是产物与评论共用的，产物砍掉后按用途分开：
           评论这条不带「产物」字样（它说的是一份评论报告）。 */
       commentMissingSection: '这份评论缺一段：{name}',
@@ -999,7 +1009,125 @@ export const forkZhCN = {
       setAutoConfirm: '拖到实现中时自动确认',
       setAutoConfirmHint: '关掉后拖进去仍是「手工改列，未确认」，要自己点确认',
       setColumnWidth: '列宽',
-      setDefaultKind: '新建卡默认落在'
+      setDefaultKind: '新建卡默认落在',
+      settingsWriteFailed: '设置没存住',
+      /* ── 【prototype】会话内「需求卡」全部形态（`features/chat/RequirementCards.tsx` +
+         `redesign/RequirementBar.tsx`）──
+         这批只在 dev-mock 预览里出现，接后端时同进度整块搬进正式词条或删除。
+         语气：名词用「需求卡」，动作说清后果（「创建并认领」而不是「确定」）。 */
+      badge: '{n} 张关联需求',
+      badgeOne: '1 张关联需求',
+      currentTag: '当前',
+      /* 需求徽标下拉：非当前行的「切换」按钮 + 状态小指示的无障碍文案。
+         状态小指示沿用 BoardClaimBar 的 claim* 词条（待处理/卡住），此处只补按钮名。 */
+      switchCurrent: '切换',
+      switchCurrentAria: '把 #{seq} 切换为本会话当前在做',
+      currentAria: '#{seq} 是本会话当前在做的需求',
+      /* A 顶部需求徽标：列的显示名（下拉每行右侧那个词）。
+         五种列都要覆盖（`BoardColumn` 有 clarify/clarified/planned/building/cancel,
+         另有历史档 done），否则会退化成默认「待澄清」——正好是最容易看错的那种。 */
+      col_clarify: '待澄清',
+      col_clarified: '澄清确认',
+      col_planned: '方案确认',
+      col_building: '实现中',
+      col_cancel: '已取消',
+      col_done: '已结项',
+      /* B 建卡确认卡 —— kind 文案要能一眼与 C「草稿转正」区分：B=AI 提议新需求。 */
+      createKind: '建卡确认（AI 提议新需求）',
+      createAccept: '创建并认领',
+      createDecline: '不建',
+      createDone: '已创建并认领到本会话',
+      createDismissed: '这张卡没有建，板上不留',
+      /*
+       * 判重命中提示（`board_propose_create` 撞上同主题卡时出）。
+       *
+       * 三句按 `dup.closed` / `dup.draft` 选，**判断顺序与 `main/services/board-dup.ts` 的
+       * `dupHintOf()` 逐条对应**（先 closed 再 draft）——两边结构一致，改一处不会漂。
+       * 主进程只给 `{ seq, title, draft, closed }` 四个数据，句子在这里组装（中英同键）。
+       * 没命中 `dup` 时这行整块不渲染，不留空 `<p>`。
+       */
+      dupDraft: '已有 #{seq}「{title}」是同主题的草稿，合并还是新建？',
+      dupClosed: '已有 #{seq}「{title}」已结项，内容看起来是同一件事——是重做还是新建一张？',
+      dupPlain: '已有 #{seq}「{title}」看起来是同一件事，合并还是新建？',
+      untitled: '（未命名）',
+      fTitle: '标题',
+      fTitlePlaceholder: '这张需求叫什么',
+      fKind: '类型',
+      fDesc: '描述',
+      fDescPlaceholder: '说清哪里不对、期望怎样',
+      kind_req: '需求',
+      kind_bug: 'Bug',
+      rowKind: '类型',
+      rowClaim: '认领会话',
+      /* C 草稿转正确认卡（内联版）—— kind 文案明确「你建的草稿」，与 B「AI 提议新需求」区分。 */
+      draftKind: '草稿转正（你建的草稿）',
+      /* `draftBadge` 复用上面看板域已有的同值同义词条（`cf.board.draftBadge`），
+         不再重复定义——对象字面量重复键会让 tsc 报 TS1117。 */
+      draftBody: '确认后这张卡转为正式卡，并关联到本会话，之后评论会唤醒本会话。',
+      draftConfirm: '确认成立',
+      draftCancel: '取消',
+      draftDone: '已确认为正式卡，并关联到本会话',
+      draftCancelled: '这张草稿卡先不动，仍在看板待澄清列',
+      rowColumn: '所在列',
+      rowState: '状态',
+      /* D 决策候选确认卡 */
+      decisionKind: '决策候选',
+      decisionAccept: '确认入库',
+      decisionRejectAction: '驳回',
+      decisionDone: '已入库为这张卡的决策',
+      decisionRejected: '这条决策候选已驳回，不留痕',
+      rowConclusion: '结论',
+      rowStage: '建议阶段',
+      rowCard: '所属卡',
+      stageSuggested: 'AI 建议',
+      stage_semantic: '语义澄清',
+      stage_scope: '范围议定',
+      /* 第三档跟后端 `BoardDecision.stage` 用同一个 id（`detail`），不再叫 `acceptance`：那是后端 enum
+         里没有的值，发过去会被拒。文案用「实现细节」而不是「验收口径」——验收那一档在卡上是「验收」区块，
+         这一档问的是「这件事的具体做法定没定」，两回事。 */
+      stage_detail: '实现细节',
+      edit: '编辑',
+      collapse: '收起',
+      /* E 状态回刷通知卡 */
+      moveBody: '已把 #{seq}「{title}」从『{from}』移到『{to}』',
+      moveOpen: '查看卡片',
+      /* F 列推进确认卡（推进跨越 clarified/planned/building 三处质量门时才出） */
+      advanceKind: '列推进',
+      advanceAccept: '确认推进',
+      advanceHold: '先不动',
+      /* 终态：确认 → 「已推进到 {to}」；先不动 → 「保留在原列」。 */
+      advanceDoneTo: '已推进到「{to}」',
+      advanceDoneAria: '已确认推进',
+      advanceHeld: '保留在原列，暂不推进',
+      rowMove: '推进',
+      rowBasis: '依据',
+      /*
+       * 需求卡按钮的失败提示（`chat:resolve-req` 的 error 逐档文案化）。
+       *
+       * 规矩（用户明确要求过）：**每种原因都要说清「发生了什么事」，不许一律「操作失败」**；
+       * 尤其 **stale 绝不许显示成成功** —— 卡在用户点之前被别人换了列，此时后端一笔都没写，
+       * 界面若写「已推进」就是在骗人。stale 的正文用后端给的 `message`（它带命中卡号 / 当前列），
+       * 这里只补一句通用的兜底。
+       */
+      errStale: '这张卡已经被改动过，没有写入，请重新查看后再决定',
+      errLocked: '这轮对话正在压缩或回滚，历史暂时锁定，稍后再试',
+      errNoProposal: '这条提议已经失效了（可能那几轮被删过），可以关掉这张卡',
+      errWriteFailed: '没能写进看板，板上没有任何变化，请稍后重试',
+      errBadAction: '这条提议已经处置过了，没有重复执行',
+      errInvalid: '这条提议的内容不完整，没法落板',
+      errNotFound: '这张卡已经不在了（可能被删或被清理）',
+      errForbidden: '没有权限做这个操作',
+      errNoSession: '找不到这个对话，可能已被删除',
+      errUnknown: '操作没有成功，请稍后重试',
+      /*
+       * 「已过期」终态：stale 把卡收成 `held`，卡面必须一眼看出**没成功**。
+       * 与 `advanceHeld`（用户自己点「先不动」）共用同一个 `held` 状态，但文案分开——
+       * 「你选的先不动」与「没写成、请重新看」是两件事，混用会让用户以为自己的动作生效了。
+       */
+      advanceStaleTag: '已过期',
+      advanceStale: '这张卡在你确认前已被改动，没有推进，请重新查看',
+      /* B/C/D 的失败保留可重试：这三张卡没有「第二终态」，失败就回到待确认。 */
+      retryable: '可以再点一次'
     }
   },
   /* 看板工具的中文显示名（时间轴 / tool_search 卡片用）。
@@ -1685,6 +1813,14 @@ export const forkEn = {
       claimUntitled: '(untitled conversation)',
       claimCancel: 'Cancel',
       claimFailed: 'Could not assign; please try again',
+      draftConfirmTitle: 'Confirm this draft card',
+      draftBadge: 'Draft, not confirmed',
+      draftConfirmBody: 'Confirming turns this into a real card and links it to this conversation, so later comments will wake this conversation.',
+      draftConfirmAction: 'Confirm',
+      draftOpenBoard: 'Open in board',
+      draftConfirmDone: 'Confirmed as a real card and linked to this conversation',
+      draftChip: 'Draft',
+      draftChipTitle: 'A draft card created in this conversation; open to confirm it into a real card',
       commentMissingSection: 'This comment is missing a section: {name}',
       commentPlaceholder: 'Write your comment…',
       /* A commit comment is a plain code-review note — no three-section template, so it must not
@@ -1769,7 +1905,7 @@ export const forkEn = {
       decisionSection: 'Decisions',
       decisionAdd: 'Add decision',
       decisionConfirm: 'Confirm',
-      decisionReject: 'Reject',
+      decisionRejectAction: 'Reject',
       decisionProposed: 'Proposed',
       decisionSuperseded: 'Superseded',
       decisionConclusionLabel: 'Conclusion',
@@ -1890,7 +2026,87 @@ export const forkEn = {
       setAutoConfirm: 'Confirm on drop into In progress',
       setAutoConfirmHint: 'When off, a card dropped there stays marked as moved by hand',
       setColumnWidth: 'Column width',
-      setDefaultKind: 'New cards start on'
+      setDefaultKind: 'New cards start on',
+      settingsWriteFailed: 'Setting was not saved',
+      /* ── 【prototype】in-conversation requirement cards (see the zh block above) ── */
+      badge: '{n} linked requirements',
+      badgeOne: '1 linked requirement',
+      currentTag: 'Current',
+      switchCurrent: 'Switch',
+      switchCurrentAria: 'Make #{seq} the current requirement of this conversation',
+      currentAria: '#{seq} is the current requirement of this conversation',
+      col_clarify: 'Clarify',
+      col_clarified: 'Clarified',
+      col_planned: 'Planned',
+      col_building: 'Building',
+      col_cancel: 'Cancelled',
+      col_done: 'Closed',
+      createKind: 'New card (AI proposal)',
+      createAccept: 'Create and claim',
+      createDecline: "Don't create",
+      createDone: 'Created and claimed by this conversation',
+      createDismissed: "Not created — nothing added to the board",
+      /* Duplicate-hit hint for board_propose_create (see the zh block above). */
+      dupDraft: 'There is already draft #{seq} "{title}" on the same topic — merge, or create a new one?',
+      dupClosed: '#{seq} "{title}" is already closed and looks like the same thing — redo it, or create a new card?',
+      dupPlain: '#{seq} "{title}" looks like the same thing — merge, or create a new one?',
+      untitled: '(untitled)',
+      fTitle: 'Title',
+      fTitlePlaceholder: 'What is this requirement called',
+      fKind: 'Type',
+      fDesc: 'Description',
+      fDescPlaceholder: 'What is wrong, and what should happen instead',
+      kind_req: 'Requirement',
+      kind_bug: 'Bug',
+      rowKind: 'Type',
+      rowClaim: 'Claimed by',
+      draftKind: 'Draft to real card (created by you)',
+      draftBody: 'Once confirmed it becomes a real card and is linked to this conversation, so comments wake this conversation.',
+      draftConfirm: 'Confirm',
+      draftCancel: 'Cancel',
+      draftDone: 'Confirmed as a real card and linked to this conversation',
+      draftCancelled: 'Left as is — still in the Clarify column',
+      rowColumn: 'Column',
+      rowState: 'State',
+      decisionKind: 'Proposed decision',
+      decisionAccept: 'Record it',
+      decisionReject: 'Reject',
+      decisionDone: 'Recorded as a decision on this card',
+      decisionRejected: 'Rejected — nothing recorded',
+      rowConclusion: 'Conclusion',
+      rowStage: 'Suggested stage',
+      rowCard: 'Card',
+      stageSuggested: 'AI suggestion',
+      stage_semantic: 'Semantics',
+      stage_scope: 'Scope',
+      /* Third tier uses the backend's own id (`detail`), see the zh-CN block. */
+      stage_detail: 'Implementation detail',
+      edit: 'Edit',
+      collapse: 'Collapse',
+      moveBody: 'Moved #{seq} "{title}" from {from} to {to}',
+      moveOpen: 'View card',
+      /* F advance-confirm card (only when crossing the clarified/planned/building quality gates) */
+      advanceKind: 'Column advance',
+      advanceAccept: 'Confirm advance',
+      advanceHold: 'Not yet',
+      advanceDoneTo: 'Now in "{to}"',
+      advanceDoneAria: 'Advance confirmed',
+      advanceHeld: 'Kept in its original column',
+      rowMove: 'Move',
+      rowBasis: 'Basis',
+      errStale: 'This card changed since it was proposed. Nothing was written — please review it again',
+      errLocked: 'This conversation is being compacted or rewound right now. Try again in a moment',
+      errNoProposal: 'This proposal is no longer valid (its turns may have been deleted). You can close this card',
+      errWriteFailed: 'Could not write to the board. Nothing changed there — please try again',
+      errBadAction: 'This proposal was already handled; nothing was repeated',
+      errInvalid: 'This proposal is incomplete and cannot be written to the board',
+      errNotFound: 'That card is gone (deleted or cleaned up)',
+      errForbidden: 'You do not have permission to do this',
+      errNoSession: 'That conversation could not be found; it may have been deleted',
+      errUnknown: 'The action did not go through. Please try again',
+      advanceStaleTag: 'Expired',
+      advanceStale: 'This card changed before you confirmed, so nothing moved. Please review it again',
+      retryable: 'You can try again'
     }
   },
   /* 看板工具显示名（英文）。与 zh 同步，键同 `blocks.tsx` 的 TOOL_META key。 */

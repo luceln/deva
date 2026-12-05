@@ -81,6 +81,7 @@ import { CopyButton, Markdown } from './Markdown'
 import { HumationFace, PersonaFace, USER_AVATAR_SEED, seededShape } from '../../components/humation'
 import { useProfile } from '../../store/profile'
 import { TaskConfirmCard } from './TaskConfirmCard'
+import { ReqAdvanceCard, ReqCreateCard, ReqDecisionCard, ReqDraftCard, ReqMoveNotice } from './RequirementCards'
 import { DeliverablesCard } from './DeliverablesCard'
 import { WorkspaceMountCard } from './MountCard'
 import { DispatchRequestCard, type DispatchRespond } from './DispatchRequestCard'
@@ -609,6 +610,7 @@ export function BlockView({
   onDispatchReq,
   onOpenProposal,
   onOpenAutotask,
+  onOpenReqCard,
   bare,
   extra,
   hint
@@ -630,6 +632,11 @@ export function BlockView({
   onOpenProposal?: (block: Extract<ChatBlock, { kind: 'agentcard' }>) => void
   /** created 态定时任务名片「打开任务会话」（缺省 → 不显跳转）。 */
   onOpenAutotask?: (taskId: string) => void
+  /**
+   * 需求卡 E（状态回刷通知）的「查看卡片」：把卡 id 交给外壳定位（缺省 → 不显跳转）。
+   * 与 `onOpenAutotask` 同一约定。
+   */
+  onOpenReqCard?: (cardId: string) => void
   /**
    * 待处理的提问 / 计划 / 挂载卡不画卡头：主对话末尾成员在等你处理时，卡片上方的胶囊已经写明谁在等什么
    * （见 redesign/MemberBar.tsx MemberAsks）。已处理的卡不受影响。
@@ -670,6 +677,21 @@ export function BlockView({
   if (block.kind === 'autotaskcard') {
     return <TaskConfirmCard block={block} onOpen={onOpenAutotask} />
   }
+
+  /*
+   * 会话内需求卡 B–F（M1 起由主进程产出，类型在 `shared/chat-protocol.ts`）。
+   * 五张卡都是内联在消息流里的卡片，与定时任务名片同骨架。
+   * 它们的按钮**仍只做本地态变化 + toast**：真正的落板写入走 `chat:resolve-req`，留到 M2。
+   *
+   * E 是一个例外：它带「查看卡片」跳转，需要把卡 id 交回外壳 —— 复用定时任务名片那条
+   * `onOpenAutotask` 之外的通道会增加 BlockView 的参数面；先交给 `onOpenReqCard`
+   * （缺省则不显跳转，与 `onOpenAutotask` 同一约定）。
+   */
+  if (block.kind === 'reqcard') return <ReqCreateCard block={block} />
+  if (block.kind === 'reqdraft') return <ReqDraftCard block={block} />
+  if (block.kind === 'reqdecision') return <ReqDecisionCard block={block} />
+  if (block.kind === 'reqmove') return <ReqMoveNotice block={block} onOpenCard={onOpenReqCard} />
+  if (block.kind === 'reqadvance') return <ReqAdvanceCard block={block} />
 
   if (block.kind === 'ask') {
     return <AskCard block={block} onAsk={onAsk} bare={bare} extra={extra} />
@@ -1985,6 +2007,14 @@ function isPinned(b: ChatBlock): boolean {
     case 'autotaskcard':
     case 'error':
     case 'notice':
+      return true
+    /* 会话内需求卡 B–F：五张都是「要用户看见或处置的结果」，不是过程，
+       必须留在对话流里原位置（否则会被 `splitProcess` 收进「工作过程」折叠条）。 */
+    case 'reqcard':
+    case 'reqdraft':
+    case 'reqdecision':
+    case 'reqmove':
+    case 'reqadvance':
       return true
     case 'compaction':
       return b.steps === undefined

@@ -38,7 +38,7 @@ import { ContextMenu } from './ContextMenu'
 import { type MemberEntry, MemberBar, type MemberWait, MemberAsks } from './MemberBar'
 import type { DispatchReqHandler, MemberCardHandlers } from './member-card-handlers'
 import { TaskBar, TaskLogHead, MemberLogHead } from './TaskBar'
-import { BoardClaimBar } from './BoardClaimBar'
+import { RequirementBar } from './RequirementBar'
 import {
   type MentionLookup,
   MentionContext,
@@ -993,6 +993,9 @@ export function Conversation({
         onDispatchReq={onDispatchReq}
         onOpenProposal={onOpenProposal}
         onOpenAutotask={onOpenAutotask}
+        /* 【prototype】需求卡 E 的「查看卡片」：复用已有的「跳到看板并打开这张卡」通道
+           （与认领胶囊同一个回调），不新增 prop —— 语义完全一致。 */
+        onOpenReqCard={onOpenBoardCard}
       />
     )
   }
@@ -1057,14 +1060,11 @@ export function Conversation({
               onToggle={onToggleTask}
               onDelete={onDeleteTask}
             />
-            {/* 看板认领胶囊：这个会话在管哪些卡、有没有待处理的评论、卡没卡住。
-                放 `TaskBar` 之后（第三条胶囊），形态照 `MemberBar` / `TaskBar`。
-                **草稿会话（无 id）不渲染**，由组件自己判空返回 null。 */}
-            <BoardClaimBar
-              sessionId={currentSessionId}
-              sessionStates={sessionStates}
-              onOpenCard={(card) => onOpenBoardCard(card.id)}
-            />
+            {/* 【prototype】需求徽标：本会话关联的需求有几张、当前在做哪张，每张有没有待处理评论 / 卡住。
+                它是会话头部的**唯一**需求入口——顶部那排并排的卡胶囊（`BoardClaimBar`）已取消，
+                其状态信息（待处理评论数 / 卡住）并入本下拉的每一行。数据自己读 `boardApi()`
+                （与 `BoardClaimBar` 同一份），不另造 mock 数据。 */}
+            <RequirementBar sessionId={currentSessionId} onOpenCard={onOpenBoardCard} />
           </>
         )}
         {!memberView && archived && (

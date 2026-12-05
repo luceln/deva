@@ -5,6 +5,7 @@ import { getDevaHome } from './config'
 import { writeFileAtomic } from './atomic-write'
 import { getSession } from './chat-store'
 import { normalizeCard, normalizeProject } from './board-normalize'
+import { installTxBackend, inTransaction, markTxDirty } from './board-tx'
 import {
   BOARD_CLAIMS_MAX,
   BOARD_COLUMN_ORDER,
@@ -290,6 +291,20 @@ function quarantineCorruptBoard(e: unknown): void {
  */
 export function persist(): boolean {
   /*
+   * **事务期间不写盘，只标记脏**（M2，见 `board-tx.ts`）。
+   *
+   * 为什么不在这里一并写盘再让事务去重：`persist()` 是**全量覆盖**，事务里第一步写完盘，
+   * 第二步失败回滚时就只是把内存改回去了，磁盘上已经留着那份半成品。
+   * 所以事务里必须「一次都不写」，退出时统一落。
+   *
+   * **必须立脏标记**：不标的话事务退出时会以为「没改过」而跳过落盘，是最静默的丢数据。
+   * 放在载入失败守卫**之前**：那件事到底改没改内存，与磁盘能不能写无关。
+   */
+  if (inTransaction()) {
+    markTxDirty()
+    return true
+  }
+  /*
    * **载入失败时拒绝写盘**（数据丢失级守卫，别删）。
    *
    * `persist()` 是**全量覆盖**：把 `cache` 整体回写 board.json。而 `ensureLoaded` 在
@@ -492,16 +507,38 @@ export function columnIndex(col: BoardColumn): number {
 /**
  * 这条调用是不是「人」。**五条黑名单的唯一判据**。
  *
- * 只认 `kind === 'human'` 且 `id === 'user'`：`kind` 由主进程构造（见文件头），
- * 所以模型无法通过工具参数伪造。反过来，任何新增的「人类入口」都必须显式传
- * `BOARD_HUMAN_CALLER`，不能靠「不传就默认是人」——那会让漏传变成提权。
+ * 只认 `kind === 'human' | 'confirmed'` 且 `id === 'user'`：`kind` 与 `id` 都由主进程构造
+ * （见 `BoardCaller` 的说明），所以模型无法通过工具参数伪造。反过来，任何新增的「人类入口」
+ * 都必须显式传 `BOARD_HUMAN_CALLER` 或 `confirmedCaller()`，不能靠「不传就默认是人」
+ * ——那会让漏传变成提权。
+ *
+ * ## 为什么 `confirmed` 也算「人」（M2 新增）
+ *
+ * 用户的点击**就是人的决定**：他看到了那张卡、亲手点了「创建并认领」。不把 `confirmed` 算成人的话，
+ * C 卡（草稿转正）只能靠放宽 `requireHuman`（真破黑名单），或干脆做不出来。
+ * 这不是「主进程冒充人」的理由链，详见 `BoardConfirmedCaller` 的注释。
+ *
+ * ## 语义因此从「requires human caller」变成了「requires human decision」
+ *
+ * 差别：前者问「这个调用是谁发起的」，后者问「这个动作背后有没有一个人的决定」。
+ * `human` 有（用户直接点的 IPC），`confirmed` 有（用户点了会话里的卡，有 `toolUseId` 可溯），
+ * `ai` 没有。**`requireHuman` 的措辞也跟着改了**，否则下一个人会以为 `confirmed` 是个漏洞。
  */
 export function isHuman(caller: BoardCaller | undefined): boolean {
-  return !!caller && caller.kind === 'human' && caller.id === 'user'
+  if (!caller) return false
+  /* `confirmed` 不需要 `id`/`name`：`kind` 就是全部依据（见 `BoardConfirmedCaller`）。 */
+  if (caller.kind === 'confirmed') return true
+  return caller.kind === 'human' && caller.id === 'user'
 }
 
 /**
- * 拒绝非人类调用。返回 `null` 表示放行。
+ * 拒绝「背后没有人的决定」的调用。返回 `null` 表示放行。
+ *
+ * ## 措辞按「决定」而不是「调用者」写（M2 起）
+ *
+ * 放行条件是 `isHuman()`，而它现在也认 `confirmed`（用户点了会话里的确认卡，
+ * 见 `BoardConfirmedCaller`）。所以说「需要用户本人操作」并不精确——那条写入不是用户直接点的 IPC，
+ * 而是他点了卡上的按钮之后主进程代执行的。准确的话是：**这件事要有人的决定才能做**。
  *
  * `what` 进错误消息，让模型 / 用户看懂「哪件事要人来点」，而不是笼统的「无权限」。
  */
@@ -510,7 +547,7 @@ export function requireHuman<T>(caller: BoardCaller | undefined, what: string): 
   return {
     ok: false,
     reason: 'forbidden',
-    message: `${what}需要用户本人操作，AI 不能代做（权限黑名单）`
+    message: `${what}需要人的决定（用户本人点确认），AI 不能代做（权限黑名单）`
   }
 }
 
@@ -674,3 +711,39 @@ export function allCards(): BoardCard[] {
   ensureLoaded()
   return [...cache.values()].sort((a, b) => a.seq - b.seq)
 }
+
+// ── 事务后端（M2，见 `board-tx.ts`）─────────────────────────────────────────
+
+/*
+ * 依赖方向：**store → tx**，`board-tx.ts` 反过来不 import 本文件（那里只有类型 import）。
+ * 用「注入」而不是让 tx 直接 import store，是为了让 tx 保持纯逻辑、可被单测与 QA 判据单独 bundle
+ * ——它要回答的「失败能不能回滚干净」正是最该被独立验证的一件事。
+ */
+installTxBackend({
+  persist,
+  /*
+   * 快照必须**深拷贝卡对象**：九处写入口改的都是 `cache` 里那个对象本身（`c.title = …`、
+   * 树组 `c.claims = …`），不是换对象。浅拷贝一份 Map 出来，回滚时改的仍是同一批对象，等于没回滚。
+   * `structuredClone` 在这里可用（`BoardCard` 全是可序列化的数据，协议里没有函数 / Map / Date），
+   * 且比 `JSON.parse(JSON.stringify())` 少一次字符串往返、保留 `undefined` 的键语义。
+   */
+  snapshot: () => {
+    ensureLoaded()
+    const cards = new Map<string, BoardCard>()
+    for (const [id, c] of cache) cards.set(id, structuredClone(c))
+    const projects = new Map<string, BoardProject>()
+    for (const [id, p] of projectCache) projects.set(id, structuredClone(p))
+    return { cards, projects, lastSeq }
+  },
+  /*
+   * 还原：**原地换内容**（`clear` + 重新 `set`），不换 Map 引用——`cache` 是 `export const`，
+   * 别的模块可能已经持有它（`board-archive.ts` 直接读）。换引用会让它们读到一个回滚前的空表。
+   */
+  restore: (s) => {
+    cache.clear()
+    for (const [id, c] of s.cards) cache.set(id, c)
+    projectCache.clear()
+    for (const [id, p] of s.projects) projectCache.set(id, p)
+    lastSeq = s.lastSeq
+  }
+})

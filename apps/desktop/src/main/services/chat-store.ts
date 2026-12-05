@@ -18,7 +18,7 @@ import { modelFirst } from './model-view'
 import { removeToolResults } from './tool-results'
 import type { EffortLevel, Message } from '../providers/types'
 import type { CheckpointRec } from './checkpoints'
-import type { MemberVerdict } from '../../shared/chat-protocol'
+import type { MemberVerdict, ReqProposalEntry } from '../../shared/chat-protocol'
 import type { MemberRef } from './members'
 import type { TodoEntry } from './todos'
 import type { PromptShape } from './context-breakdown'
@@ -224,6 +224,25 @@ export interface StoredSession {
    * 见 chat-members.ts。
    */
   reports?: Record<string, { verdict?: MemberVerdict; decision?: { kind: 'merge' | 'hold'; at: number } }>
+  /**
+   * 会话内需求卡（M1：`reqcard` / `reqdraft` / `reqdecision` / `reqadvance`）的终态边车，按 **toolUseId** 记录。
+   *
+   * 为什么可以只记终态：卡片本体（标题、卡号、结论、列名…）都能从对应 `tool_use` 的入参重解析出来，
+   * 与 `proposals`（角色名片）、`autotasks`（定时任务名片）完全同构。边车只补「之后才产生的」那部分
+   * ——用户批没批、批成之后落到哪张卡上、有没有写盘失败。
+   *
+   * 为什么按 toolUseId 而不是消息下标：压缩只是把早先的轮换成一条摘要插进去，消息本身不删，
+   * tool_use 及其 id 仍在，所以**压缩重排 messages 时无需调整**（同 proposals/asks/summaries）。
+   * 删轮时由 `deleteTurns` 的 `prune(liveUseIds)` 顺手剪掉（键就是 toolUseId，套得进去）。
+   *
+   * 四个终态对应五张卡：
+   *  · `reqcard` / `reqdraft` / `reqdecision`（B/C/D）：`accepted` | `rejected`
+   *  · `reqadvance`（F）：`done`（已推进）| `held`（先不动）
+   *  · `reqmove`（E）：**不进本边车**——它是「AI 已经做完，事后告知」，事已写在 `board.json` 的
+   *    `column` / `closedAt` 里，没有待用户处置的东西，落边车等于把「历史事件」和「待确认事项」混成一张表。
+   * `pending` 入表：重建时要靠它区分「还没处置（显示按钮）」与「边车被清过（旧数据）」。见 chat-display.ts。
+   */
+  reqproposals?: Record<string, ReqProposalEntry>
 }
 
 /** 回合终态提示（持久化边车项）。见 StoredSession.notices。 */

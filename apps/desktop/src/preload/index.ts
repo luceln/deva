@@ -28,6 +28,8 @@ import type {
   MountResponse,
   DispatchResponse,
   ResolveAutotaskResult,
+  ReqDecision,
+  ResolveReqResult,
   ChatStreamEvent,
   ContextUsage,
   BlockedProviderRef,
@@ -1030,6 +1032,18 @@ const api = {
       taskInput?: TaskCreateInput
     ): Promise<ResolveAutotaskResult> =>
       ipcRenderer.invoke('chat:resolve-autotask', sessionId, toolUseId, action, taskInput),
+    /**
+     * 会话里 B/C/D/F 四张需求卡的处置（M2）：用户在卡上点按钮 → 以 `confirmed` 身份真实落板。
+     *
+     * `decision` 取值按卡固定（见 `ReqDecision`）：B=`create|dismiss`、C=`confirm|cancel`、
+     * D=`accept|reject`、F=`advance|hold`。
+     *
+     * 回执里的 `status` 供**本地立即**把卡收成终态；别的窗口 / 手机端靠 `card_resolved` 广播
+     * （`card: 'req'`）。失败时 `ok:false` 且带 `error` / `message`，界面按 `error` 文案化，
+     * 不要直接显示英文码。
+     */
+    resolveReq: (sessionId: string, toolUseId: string, decision: ReqDecision): Promise<ResolveReqResult> =>
+      ipcRenderer.invoke('chat:resolve-req', sessionId, toolUseId, decision),
     /** 回应 ask_user 询问（每题的选中项标签或自由输入；answers 为 null 表示取消） */
     respondAsk: (payload: AskResponse): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:ask-response', payload),

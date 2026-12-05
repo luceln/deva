@@ -292,7 +292,8 @@ export const ConvMessage = memo(function ConvMessage({
   onMountReq,
   onDispatchReq,
   onOpenProposal,
-  onOpenAutotask
+  onOpenAutotask,
+  onOpenReqCard
 }: {
   msg: ChatMessage
   /** 成员交差的回复：标题行（「前端已完成：任务」）单独画、前面带成员的小头像（msg 里已去掉这一行）。 */
@@ -326,6 +327,8 @@ export const ConvMessage = memo(function ConvMessage({
   onDispatchReq: DispatchReqHandler
   onOpenProposal: (block: Extract<ChatBlock, { kind: 'agentcard' }>) => void
   onOpenAutotask: (taskId: string) => void
+  /** 【prototype】需求卡 E 的「查看卡片」：卡 id 交给外壳定位（见 `BlockView.onOpenReqCard`）。 */
+  onOpenReqCard?: (cardId: string) => void
 }): React.JSX.Element {
   const { t } = useI18n()
   // 「工作过程」是否展开：进行中与结束后都默认收起；用户点开后在本次挂载内保持（跨过回合结束也不变）。
@@ -512,6 +515,7 @@ export const ConvMessage = memo(function ConvMessage({
           onDispatchReq={onDispatchReq}
           onOpenProposal={onOpenProposal}
           onOpenAutotask={onOpenAutotask}
+          onOpenReqCard={onOpenReqCard}
         />
       )
     )

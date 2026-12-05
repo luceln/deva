@@ -1161,17 +1161,90 @@ export interface BoardCommentInput {
  * 由**主进程那一侧**（`chat-turns.ts` 构造 `ToolContext` 时）填，工具层只是转交。
  *
  * 详见 `board.ts` 文件头的「身份可被绕过吗」一节——那里诚实写了这条路能防什么、防不住什么。
+ *
+ * ## 为什么是三个分支的联合类型，而不是一个带 `kind` 字段的 interface
+ *
+ * `confirmed`（第三种身份）**必须**带 `sessionId` + `toolUseId`，而 `human` / `ai` **不许**带
+ * （`human` 带了就是伪造可追溯性）。用一个 interface 装三种，那两个字段只能标成可选，
+ * 于是「`confirmed` 缺 `toolUseId`」这种最该拦的错在类型上就拦不住。联合类型把它变成编译错误。
+ *
+ * ## 各分支都带 `id` / `name` 的理由
+ *
+ * 它们不是「身份标记」，是**留痕所需的作者字段**：`creator`（建卡人）、`decidedBy`（谁定的决策）、
+ * 评论的 `authorId/authorName`、退回依据的作者。每个写入口都要写这几处的某几处，与身份种类无关。
+ * 所以三个分支共有，`isHuman()` 之外的判据都可以直接读，不必先收窄。
+ * （`isHuman` 只认 `human` 分支的 `id === 'user'`，见 `board-store.ts`。）
  */
-export interface BoardCaller {
-  /** `'user'` = 用户本人（唯一能确认草稿、删卡、确认决策的身份）。其余为角色 / 成员 id。 */
+export type BoardCaller = BoardHumanCaller | BoardAiCaller | BoardConfirmedCaller
+
+/** 用户本人在界面上直接操作（渲染层 IPC 恒用这个）。 */
+export interface BoardHumanCaller {
+  /** 恒为 `'user'`：`isHuman()` 的两个条件之一（见 `board-store.ts`）。 */
   id: string
   name: string
-  /** `human` = 用户在界面上直接操作；`ai` = 模型经工具调用。 */
-  kind: 'human' | 'ai'
+  kind: 'human'
+}
+
+/** 模型经工具调用（`tools.ts` 的 `aiCaller(ctx)` 构造）。 */
+export interface BoardAiCaller {
+  /** 角色 / 成员 id，**不是** `'user'`。 */
+  id: string
+  name: string
+  kind: 'ai'
+}
+
+/**
+ * **人通过界面点了确认，主进程代其落盘**（新增的第三种身份，M2）。
+ *
+ * ## 这不是「主进程冒充人」
+ *
+ * 冒充人是指「AI 自己要建正式卡，代码替它填 `BOARD_HUMAN_CALLER`」——那样 `requireHuman`
+ * 形同虚设（`board-store.ts` 明写「任何新增的人类入口都必须显式传 `BOARD_HUMAN_CALLER`」，
+ * 反过来「AI 想变成人」必须无路可走）。
+ *
+ * 这里的事实链是：**用户先在会话里看到了那张卡，然后亲手点了卡上的按钮**，主进程只是替他
+ * 执行「他刚才那一下点击所表达的动作」。所以 `isHuman()` 对它为 true —— 语义上那确实是一个人的决定。
+ *
+ * ## 为什么必须带 `toolUseId`
+ *
+ * 它是「这条写入是谁批的、批的是哪一条提议」的唯一凭据。落盘后能从 `toolUseId` 回到会话边车
+ * （`StoredSession.reqproposals`），答出「哪张卡、AI 什么时候提的、谁在什么时候批的」。
+ * **少了它就等于退化成 `BOARD_HUMAN_CALLER`**（一个匿名的人，无权可溯），所以它是必填。
+ *
+ * ## 边界（如果我错了，怎么看得出来）
+ *
+ *  - 只有 `chat:resolve-req` 的处理函数会构造它。别处（工具层、`board-ipc.ts`）出现
+ *    `kind: 'confirmed'` 就是越界 —— 那意味着一条没有「用户点击」作前提的伪造人类写入。
+ *  - `sessionId` 是**提交确认的那个会话**，用于边车定位与锁检查，不是「卡属于哪个会话」。
+ */
+export interface BoardConfirmedCaller {
+  /**
+   * 恒为 `'user'`：与 `human` 同一口径。**注意 `isHuman()` 不靠它判**——`kind === 'confirmed'`
+   * 本身就是放行依据（见 `board-store.ts`）。保留这个字段是因为 `BoardCaller` 联合类型里
+   * 其余两支都有它，写入侧（`authorId` / `creator`）也统一从这里取。
+   */
+  id: string
+  name: string
+  kind: 'confirmed'
+  /** 提交这次确认的会话 id（边车 `reqproposals` 就在这个会话上）。 */
+  sessionId: string
+  /** 被批准的那条提议的 `tool_use` id —— 可追溯性的全部依据。 */
+  toolUseId: string
 }
 
 /** 用户本人的调用方常量（渲染层 IPC 与主进程内部的人类入口用它）。 */
 export const BOARD_HUMAN_CALLER: BoardCaller = { id: 'user', name: '本机用户', kind: 'human' }
+
+/**
+ * 构造「人确认过」的调用方（**只给 `chat:resolve-req` 用**，见 `BoardConfirmedCaller` 的说明）。
+ *
+ * 为什么做成函数而不是让调用点自己拼字面量：`id: 'user'` 是 `isHuman()` 放行的条件之一，
+ * 散在调用点手写就有写错成别的 id 的可能，而写错的表现是「确认按钮点了没反应」——
+ * 排查起来会跑到 `requireHuman` 那里，看不出真正原因。这里写一次，出错面收敛到一处。
+ */
+export function confirmedCaller(sessionId: string, toolUseId: string): BoardConfirmedCaller {
+  return { id: 'user', name: '本机用户（确认）', kind: 'confirmed', sessionId, toolUseId }
+}
 
 /** 改决策状态的入参。`superseded` 时 `supersedes` 必填（被哪条决策取代）。 */
 export interface BoardDecisionStatusInput {
