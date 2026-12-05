@@ -9,6 +9,12 @@ export type ActionValue =
   | { k: 'ask'; key: string }
   | { k: 'plan'; key: string; d: 'approve' | 'keep' | 'ignore' }
   | { k: 'mount'; key: string }
+  /**
+   * 提议派发卡上的「先不用」（手机端只提供这一个动作）。
+   * 手机上不能「建好并进去」：建会话要带桌面上逐条挑过的 `ChatSeed` + revision，而
+   * `ChatCreateSessionRequest` 没有 `key`，手机上无从知道该带哪张卡的上下文。
+   */
+  | { k: 'dispatch'; key: string }
   | { k: 'use'; sid: string }
   /** /new 角色卡上选中某个角色（pid = 角色 id）。 */
   | { k: 'new'; pid: string }
@@ -69,6 +75,31 @@ export type PromptView =
       root?: string
       /** 为成员选文件夹：成员名（主角色建成员时的 pick_folder，或成员做到一半来要）。 */
       member?: string
+    }
+  /**
+   * 提议派发（模型调用 offer_dispatch）：手机端只**告知**「这件事可以另开一个工作区做」，
+   * 并给一个「先不用」把卡收掉。
+   *
+   * ## 为什么手机端不提供「建好并进去」
+   *
+   * 建会话必须带 `ChatSeed`（用户在桌面卡上逐条挑过的结论 + 提交时的 revision），
+   * 而 `ChatCreateSessionRequest` 里没有 `key`，手机上根本无从知道该带哪张卡的上下文；
+   * 何况「派到哪、带走哪几条」本来就是桌面上的挑选动作。所以手机上这个请求只能**跳过**，
+   * 不能假装能派——回执 `newSessionId: null` 已在 `DispatchResponse` 里表示「没建成」。
+   *
+   * `state` 与桌面侧 `DispatchOutcome` 对齐（见 chat-state.ts）：
+   * open / dispatched / declined / failed / cancelled。
+   */
+  | {
+      kind: 'dispatch'
+      key: string
+      sessionId: string
+      sessionTitle: string
+      /** 模型给的提议理由，显示成加粗问句。 */
+      summary: string
+      /** 模型给的一行灰字补充，空串 = 不显示。 */
+      hint: string
+      state: 'open' | 'dispatched' | 'declined' | 'failed' | 'cancelled'
     }
   /** 定时任务确认名片（key = create_task 的工具调用 id）。 */
   | {

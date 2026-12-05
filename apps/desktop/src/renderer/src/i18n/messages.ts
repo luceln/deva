@@ -341,7 +341,9 @@ const zhCN: MessageTree = {
       createTask: '创建定时任务',
       proposeAgent: '创建角色',
       browser: '操作浏览器',
-      unknown: '调用工具'
+      unknown: '调用工具',
+      // 工具/卡片上的「完成」徽标（与 chat.todo.completed 同义，但那条挂在待办段下，不能跨段复用）
+      completed: '已完成'
     },
     // 交付卡（present_files）
     deliver: {
@@ -723,6 +725,44 @@ const zhCN: MessageTree = {
       memberPicked: '已选择',
       memberSkipped: '不限',
       memberDone: '负责的文件夹：'
+    },
+    /*
+     * W3 派发确认卡。文案原则（与全仓一致）：只给状态与按钮名，不写解释性长句——
+     * 卡上的布局已经把「带哪些上下文 / 可以不要」说清楚了，再补一句「这会让模型知道你在改什么」
+     * 就是口水话。按钮沿用原型用词（先不用 / 建好并进去），不要改成「取消 / 确定」。
+     */
+    dispatch: {
+      title: '新建工作区并带上这段讨论？',
+      sub: '从当前分支起一个新工作区，主目录不受影响。',
+      // 输入框旁那颗（AC6 随时开）：点了直接开空白会话，不弹卡
+      newBlank: '新工作区',
+      newBlankHint: '新工作区',
+      // 清单行头
+      ctxLabel: '带过去的上下文',
+      ctxCount: '{n} 条',
+      ctxNone: '空白开局',
+      // droppedCount > 0：必须明说，静默丢会让人以为带全了
+      ctxDropped: '还有 {n} 条未列出',
+      loading: '正在取上下文…',
+      loadFailed: '取不到上下文，只能空白开局',
+      skip: '先不用',
+      go: '建好并进去',
+      submitting: '正在建…',
+      doneTitle: '已建好',
+      doneKept: '带入 {n} 条',
+      doneBlank: '空白开局',
+      // accepted 终态：建好了，用户会去新对话继续
+      doneAccepted: '新工作区已建好并打开，可以那边继续了。',
+      // 终态：三个「没建成」的理由各说各的（用户不要 / 技术故障 / 回合被中止）
+      declinedTitle: '已跳过',
+      declined: '先不用',
+      declinedBody: '这次没有新建工作区，继续在当前对话里。',
+      failedTitle: '没有建成',
+      failedBadge: '失败',
+      failedBody: '这次没能新建工作区，可以再试一次。',
+      abortedTitle: '已中止',
+      abortedBadge: '已中止',
+      abortedBody: '这一轮已停止，没有再新建工作区。'
     },
     md: { copy: '复制', copied: '已复制' }
   },
@@ -1606,42 +1646,31 @@ const zhCN: MessageTree = {
     skillDeleteConfirm: '技能文件夹（含其中的脚本与资料）将移到回收站，可从回收站还原。',
     skillDeleteConfirmMac: '技能文件夹（含其中的脚本与资料）将移到废纸篓，可从废纸篓还原。',
     skillDeleteFailed: '删除失败：技能文件夹可能正被占用，可稍后重试或在文件夹中手动删除。',
-    // 新建会话（spec §7.7、原型面 1 五屏）。三条硬要求见 NewSessionDialog.tsx 文件头。
-    new: {
-      title: '新建会话',
-      sub: '选择这次对话在哪个目录里进行',
-      primary: '主目录',
-      primaryBranch: '当前分支 {branch}',
-      worktree: '新工作区',
-      worktreeDesc: '从某个提交切出一份独立目录，改动不会碰到主目录',
-      base: '起点',
-      baseHint: '从哪个提交切出。选定后会冻结成 SHA，之后分支前进也不影响这个工作区。',
-      name: '名称',
-      nameHint: '同时用作分支名，会规范成合法分支名；重名时自动加序号，不会复用已有分支。',
-      path: '路径',
-      pathHint: '必须落在仓库外，否则「工作区不在仓库内」这条约束验不出来。',
-      browse: '浏览…',
+    // 「＋ 新工作区」的起点选择器（NewWorktreePicker.tsx）。只留「起点」一个字段，
+    // 名称与路径是 precheck 算出后摊在底部的只读摘要（不让用户填，也不许渲染层自己拼）。
+    wtpick: {
+      lead: '从哪个提交切出',
+      basePlaceholder: '分支名或提交 SHA',
+      groupLocal: '本地分支',
+      groupDetached: '游离 HEAD',
+      groupRemote: '远程分支',
+      detached: 'HEAD（detached，{sha}）',
+      currentBranch: '当前分支，{sha}',
+      nameLabel: '名字',
+      pathLabel: '建在',
+      create: '建好并进去',
+      creating: '正在建…',
+      cancel: '取消',
+      checking: '正在核对…',
+      fixPath: '换一个自动路径',
+      fixBranch: '改用 {name}',
       dirty: '主目录有 {n} 个未提交文件，新工作区不会包含这些改动。',
       dirtySub: '它们会原样留在主目录，也不会被 stash 或提交。',
-      many: '已有 {n} 个独立工作区，每个含一份依赖（约 15-25MB）。',
-      checking: '正在检查…',
-      disabledHint: '先填好名称和路径',
-      start: '开始对话',
-      startWorktree: '创建工作区并开始',
-      menuItem: '选择位置新建…',
-      reason: {
-        'not-a-repo': '这个目录不是 git 仓库。',
-        'bad-base': '起点无效，换一个分支或提交。',
-        'bad-branch': '名称不能用作分支名，换一个。',
-        'branch-exists': '这个分支名已存在。',
-        'path-exists': '这个目录已存在，不会覆盖或删除它。请换一个路径。',
-        'path-too-long': '路径太长，超过上限 180 字符。',
-        'path-inside-repo': '工作区不能放在仓库里面。',
-        'path-outside-root': '工作区必须建在当前 worktree 根目录内。可以在「设置 → 工作区」里改根目录。',
-        'slug-collision': '这个名称和已有工作区冲突，换一个。',
-        'no-git': '没找到 git，请先安装。',
-        error: '检查失败，稍后再试。'
-      }
+      many: '已有 {n} 个独立工作区，每个含一份依赖（约 15-25MB）。'
+      /*
+       * 原先这里的 `reason` 已搬到 fork.ts 的 `cf.wtpick.reason`（二开词条只放 fork.ts）。
+       * 渲染侧按 `cf.wtpick.reason.xxx` 取键，mergeFork 深合并后从 fork 子树取值。
+       */
     }
   },
   // 内置浏览器：「Deva 浏览器」窗口的外框与主窗口输入框上方的胶囊
@@ -2013,7 +2042,8 @@ const en: MessageTree = {
       createTask: 'Create scheduled task',
       proposeAgent: 'Create persona',
       browser: 'Use browser',
-      unknown: 'Call tool'
+      unknown: 'Call tool',
+      completed: 'Completed'
     },
     deliver: {
       title: 'Deliverables',
@@ -2377,6 +2407,36 @@ const en: MessageTree = {
       memberPicked: 'Picked',
       memberSkipped: 'Any',
       memberDone: 'Folder: '
+    },
+    dispatch: {
+      title: 'Create a workspace with this discussion?',
+      sub: 'Starts a new workspace from the current branch. The main folder is untouched.',
+      newBlank: 'New workspace',
+      newBlankHint: 'New workspace',
+      ctxLabel: 'Context to carry over',
+      ctxCount: '{n} items',
+      ctxNone: 'Blank start',
+      ctxDropped: '{n} more not listed',
+      loading: 'Loading context…',
+      loadFailed: 'Could not load context, blank start only',
+      skip: 'Not now',
+      go: 'Create and open',
+      submitting: 'Creating…',
+      doneTitle: 'Workspace created',
+      doneKept: '{n} items carried over',
+      doneBlank: 'Blank start',
+      // accepted end state: created, the user continues in the new conversation
+      doneAccepted: 'The new workspace is created and open. Continue there.',
+      // End states: three distinct reasons for "nothing was created"
+      declinedTitle: 'Skipped',
+      declined: 'Not now',
+      declinedBody: 'No workspace was created. You are still in this conversation.',
+      failedTitle: 'Not created',
+      failedBadge: 'Failed',
+      failedBody: 'The workspace could not be created. You can try again.',
+      abortedTitle: 'Stopped',
+      abortedBadge: 'Stopped',
+      abortedBody: 'This turn was stopped before a workspace was created.'
     },
     md: { copy: 'Copy', copied: 'Copied' }
   },
@@ -3252,41 +3312,29 @@ const en: MessageTree = {
       'The skill folder, including its scripts and files, will be moved to the Trash, where you can restore it.',
     skillDeleteFailed:
       'Could not delete the skill. The folder may be in use; try again later or delete it manually.',
-    new: {
-      title: 'New chat',
-      sub: 'Pick the folder this chat runs in',
-      primary: 'Main folder',
-      primaryBranch: 'on branch {branch}',
-      worktree: 'New worktree',
-      worktreeDesc: 'Cut a separate folder from a commit; changes never touch the main folder',
-      base: 'Start from',
-      baseHint: 'The commit to cut from. It is frozen to a SHA, so later branch moves do not affect this worktree.',
-      name: 'Name',
-      nameHint: 'Also used as the branch name; normalised to a valid branch name. Duplicates get a suffix instead of reusing an existing branch.',
-      path: 'Path',
-      pathHint: 'Must be outside the repo, otherwise the "worktree is not inside the repo" rule cannot hold.',
-      browse: 'Browse…',
+    wtpick: {
+      lead: 'Cut from which commit',
+      basePlaceholder: 'Branch name or commit SHA',
+      groupLocal: 'Local branches',
+      groupDetached: 'Detached HEAD',
+      groupRemote: 'Remote branches',
+      detached: 'HEAD (detached, {sha})',
+      currentBranch: 'current branch, {sha}',
+      nameLabel: 'Name',
+      pathLabel: 'At',
+      create: 'Create and enter',
+      creating: 'Creating…',
+      cancel: 'Cancel',
+      checking: 'Checking…',
+      fixPath: 'Use another automatic path',
+      fixBranch: 'Use {name}',
       dirty: 'The main folder has {n} uncommitted files; the new worktree will not include them.',
       dirtySub: 'They stay in the main folder untouched, not stashed and not committed.',
-      many: 'You already have {n} worktrees, each with its own dependencies (about 15-25MB).',
-      checking: 'Checking…',
-      disabledHint: 'Fill in the name and path first',
-      start: 'Start chat',
-      startWorktree: 'Create worktree and start',
-      menuItem: 'New chat in…',
-      reason: {
-        'not-a-repo': 'This folder is not a git repository.',
-        'bad-base': 'That start point is invalid; pick another branch or commit.',
-        'bad-branch': 'That name cannot be used as a branch name.',
-        'branch-exists': 'That branch name already exists.',
-        'path-exists': 'That folder already exists; it will not be overwritten or deleted. Pick another path.',
-        'path-too-long': 'The path is too long (limit 180 characters).',
-        'path-inside-repo': 'A worktree cannot live inside the repo.',
-        'path-outside-root': 'A worktree must be created inside the current worktree root. You can change the root in Settings → Worktrees.',
-        'slug-collision': 'That name collides with an existing worktree.',
-        'no-git': 'git was not found; install it first.',
-        error: 'Check failed; try again later.'
-      }
+      many: 'You already have {n} worktrees, each with its own dependencies (about 15-25MB).'
+      /*
+       * `reason` moved to fork.ts under `cf.wtpick.reason` (fork-only strings live in fork.ts).
+       * The renderer asks for `cf.wtpick.reason.xxx`; mergeFork deep-merges it back in from the fork tree.
+       */
     }
   },
   browser: {

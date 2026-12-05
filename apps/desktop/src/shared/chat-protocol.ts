@@ -70,6 +70,55 @@ export interface HandoffInfo {
 export type MemberRunStatus = 'done' | 'failed' | 'stopped'
 
 /**
+ * 成员交差的一条「按步骤」记录（W4，AC7）：做了什么、遇到什么、怎么解决。
+ * 没波折的活只有 did 一步——缺掉的那两步本身就是「没出事」的信号，不硬写「遇到什么：没有」。
+ */
+export interface MemberReportStep {
+  label: 'did' | 'hit' | 'fix'
+  text: string
+}
+
+/** 根会话读过改动后的判断（AC8）：能合 / 先不合，依据里必须点出实际改动内容。 */
+export interface MemberVerdict {
+  conclusion: 'merge' | 'hold'
+  /** 判断依据：读到了什么、据此说什么。不是「改了 3 个文件」这种计数。 */
+  why: string
+  /** 读过的每个文件各一句「改了什么、为什么」。 */
+  files: { path: string; note: string }[]
+  /** 一条风险（可缺省）。 */
+  risk?: string
+}
+
+/**
+ * 成员交差的结构化回传（W4）。编码在主对话那条轮起点消息的正文里（见 chat-members.ts buildReportBlock），
+ * 由 toDisplayMessages 解析出来挂到 DisplayMessage.report 上；界面据此渲染回传卡（features/chat/MemberReportCard.tsx）。
+ *
+ * 为什么不放边车：这段数据在交差那一刻就定了，且要跟着消息一起被压缩/重排——编码进正文天然跟着走。
+ * 判断（verdict）与用户拍板（decision）是**之后**才产生的，它们才落边车，按 id 索引。
+ */
+export interface MemberReport {
+  /** 交差 id：判断与拍板边车的键（编码在正文里，压缩重排不影响）。 */
+  id: string
+  /** 成员名。 */
+  member: string
+  /** 任务标题。 */
+  title: string
+  /** 一行摘要（要拍板时显示在卡头下面；纯汇报不用）。 */
+  summary: string
+  steps: MemberReportStep[]
+  /** 要拍板（有判断块与按钮）；false = 纯汇报，一张淡卡。 */
+  needsVerdict: boolean
+  /** 改动涉及的文件（相对仓库根）；空 = 没有改动可取。 */
+  files: string[]
+  /** 改动没取到 / 被截断了，判断只在有限信息上做出（卡片上如实说明）。 */
+  diffNote?: string
+  /** 根会话的判断（边车；没提交时缺省 → 卡片显示「等它看过改动后给判断」）。 */
+  verdict?: MemberVerdict
+  /** 用户拍板的决定（边车；缺省 = 还没拍）。 */
+  decision?: { kind: 'merge' | 'hold'; at: number }
+}
+
+/**
  * 要主智能体汇总的一组派发（同一主轮派出、report_to_me）的进度：主对话里显示「前端已完成」「2 位成员已完成」
  * 的居中提示（带已完成成员的头像），全部交差时整组消失、主智能体开始汇总。items 里已交差的在前（按交差先后），
  * 还在做的（running）在后；sid 是成员会话 id（渲染层据此画头像）。
@@ -191,7 +240,74 @@ export interface ChatCreateSessionRequest {
   personaId?: string
   focusRoot?: string | null
   modelRef?: string
+  /**
+   * 新建时是否带上另一个对话的讨论结论作为首条消息（W3）。
+   *
+   * **必填**：按 `shared/AGENTS.md` 的约定，协议字段宁可必有 + 显式给默认值，也不加可选——
+   * 可选字段等于放宽契约，消费方会假设它必有。缺省语义由 `{ kind: 'none' }` 表达。
+   */
+  seed: ChatSeed
+  /**
+   * `seed.kind === 'dispatch'` 时，预览时拿到的 `revision`（并发防护）。
+   *
+   * 主进程比对：与此刻历史的 revision 不一致 → 拒绝新建。理由：用户在卡上勾选期间
+   * 根会话可能又跑了一轮，`turnIndex` 已偏移，按旧 id 排除会**静默排除错条目**
+   * （用户取消的是第 3 条，实际删掉的是挪位后的另一条）。宁可让他重开卡。
+   *
+   * `kind === 'none'` 时传 0（不校验）。
+   */
+  revision: number
 }
+
+/**
+ * 新建会话时的「带结论开局」方式。
+ *
+ * - `none`：空会话（默认，行为与 W3 之前完全一致）；
+ * - `dispatch`：把 `sourceSessionId` 里的讨论结论作为首条 user 消息写进新会话，
+ *   并跳过用户在卡上取消掉的条目（`excludeIds`）。
+ */
+export type ChatSeed =
+  | { kind: 'none' }
+  | {
+      kind: 'dispatch'
+      /** 结论的来源会话。 */
+      sourceSessionId: string
+      /** 用户取消掉的条目 id（`<turnIndex>:<blockIndex>`）。 */
+      excludeIds: string[]
+    }
+
+/** 一条可取消的结论条目（见 `chat:seed-preview`）。 */
+export interface ChatSeedItem {
+  /**
+   * `<turnIndex>:<blockIndex>`，**与文本内容无关**。
+   *
+   * 不用文本哈希：用户取消几条后重开卡时，同一句话可能在历史里出现两次（模型复述用户请求
+   * 就会这样），哈希会把两条映成同一个 id，取消一条等于取消两条。
+   */
+  id: string
+  /** 已按上限（200 字）截断后的文本。 */
+  text: string
+  /** 截断前的完整长度，界面据此显示省略号。 */
+  fullLength: number
+}
+
+/** 预览请求：只读，不改任何状态。 */
+export interface ChatSeedPreviewRequest {
+  sourceSessionId: string
+}
+
+export interface ChatSeedPreviewResult {
+  items: ChatSeedItem[]
+  /** 被上限（12 条）截掉的条数；`>0` 时界面**必须**显式说明「还有 N 条未列出」。 */
+  droppedCount: number
+  /**
+   * 会话当前的 revision（历史指纹，**不是 `updatedAt`**——同一毫秒跑两轮会撞）。
+   * 提交时比对：不一致说明用户勾选期间根会话又跑了一轮，`turnIndex` 已偏移，
+   * 必须拒绝并让界面重开卡，不能按错位 id 静默排除。
+   */
+  revision: number
+}
+
 
 /** 对话输入框切换本对话模型（立即落库，不等下一次发送）。见 chat:set-model。 */
 export interface ChatSetModelRequest {
@@ -471,6 +587,372 @@ export type DisplayBlock =
   | { kind: 'todolist'; id: string; title: string; items: TodoItem[] }
   /** 回合进行中插入的消息（见 INSERT_MARKER）：执行步骤里的一个节点，排在它送达时的两步之间。 */
   | { kind: 'insert'; text: string; attachments?: AttachmentChip[] }
+  /*
+   * ────────────────────────────────────────────────────────────────────────────
+   * 会话内的五张「需求卡」（M1）。**必须进 shared**，理由与 `agentcard` / `autotaskcard` 相同：
+   *
+   *  · **主进程要产出它们** —— 提议发生在 agent loop 里，`DisplayBlock` 是主进程 → 渲染层 → preload
+   *    → mobile 四方共用的唯一通道。不进协议，主进程产出的块会在渲染层的兜底分支里被做成
+   *    「无名工具卡」（读不存在的 `name`），娱乐性崩溃。
+   *  · **重开要重建终态** —— B/C/D/F 都是「待确认 / 已确认」，重开对话必须还原用户上次批了什么，
+   *    否则卡片退回 pending、还能再点一次。终态存在 `StoredSession.reqproposals` 边车，按 toolUseId。
+   *  · **mobile 要对齐** —— 实测 `mobile/` 不消费 `DisplayBlock`（`grep -rn "DisplayBlock" mobile/`
+   *    零命中，它走 `shared/remote-views.ts` 的 `PromptView`），所以本次只涉及 main + renderer 两侧。
+   *
+   * 字段与渲染层原型（曾只挂在渲染层 `store/chat.tsx` 的 `ChatBlock`）逐字一致——那边的 prototype
+   * 阶段是**临时态**，接后端时按本段搬进了协议，字段名一个都没改，界面因此零改动。
+   *
+   * A（顶部需求徽标）不是消息块，是会话头部的一个入口，见 `redesign/RequirementBar.tsx`。
+   */
+  /**
+   * B 建卡确认卡：AI 提议一个**用户从没提过**的新需求（`board_propose_create`，M2 才有该工具），
+   * 等用户核对后建卡 + 认领本会话。M1 里主进程不会产出它（无对应工具），渲染层已能渲染。
+   */
+  | {
+      kind: 'reqcard'
+      id: string
+      /** 提议的卡标题（可编辑）。 */
+      title: string
+      /** 提议的卡正文（可编辑）。 */
+      desc: string
+      /** 卡类型：需求 / Bug。 */
+      cardKind: 'req' | 'bug'
+      /** 「创建并认领」时写进 claims 的会话名。 */
+      sessionTitle: string
+      /**
+       * 提议时撞上的同主题卡（同 `ReqProposalSeed.reqcard.dup`）。没命中时**不带这个键**。
+       *
+       * 界面按 `draft` / `closed` 选 i18n 词条（先 `closed`、再 `draft`、否则普通）——
+       * **句子在界面组装，主进程只给这份判断依据**（成品句等于中文硬编码，切英文无解）。
+       */
+      dup?: { seq: number; title: string; draft: boolean; closed: boolean }
+      /** 终态（`StoredSession.reqproposals` 边车；缺省 = 待确认）。 */
+      status?: 'pending' | 'accepted' | 'rejected'
+    }
+  /**
+   * C 草稿转正确认卡：本会话里 AI 用 `board_create` 建出的草稿卡（`draft:true`、`claims` 空），
+   * 等用户确认转正 + 关联本会话。**M1 的出卡来源就是这条链路**（N8 已定：草稿已建，等转正）。
+   */
+  | {
+      kind: 'reqdraft'
+      id: string
+      /** 卡号（卡面的 `#N`）。 */
+      seq: number
+      title: string
+      /** 当前所在列的显示名（已本地化，主进程按 `COLUMN_LABEL` 给成品文案）。 */
+      columnLabel: string
+      sessionTitle: string
+      /** 终态（`StoredSession.reqproposals` 边车；缺省 = 待确认）。 */
+      status?: 'pending' | 'accepted' | 'rejected'
+      /** 落板后的真实卡 id（`status=accepted` 时），供「查看卡片」跳转。 */
+      cardId?: string
+      /** 写盘失败原因：界面据此显示「未保存」。 */
+      error?: string
+    }
+  /** D 决策候选确认卡：AI 用 `board_propose_decision` 提的一条决策候选，等用户确认入库 / 驳回。 */
+  | {
+      kind: 'reqdecision'
+      id: string
+      /** 提议的决策结论（可编辑）。 */
+      conclusion: string
+      /**
+       * 建议落在哪个 stage。**三档与后端 `BoardDecision.stage` 同一套**（`semantic` / `scope` / `detail`）：
+       * 早期原型第二档写作 `acceptance`「验收口径」，那是后端 enum 里没有的值，接后端会被拒；
+       * 已拍板改为 `detail`「实现细节」（见方案 §4 的 E1）。
+       */
+      stage: 'semantic' | 'scope' | 'detail'
+      /** 决策归属的那张卡（展示用）。 */
+      seq: number
+      cardTitle: string
+      /** 终态（`StoredSession.reqproposals` 边车；缺省 = 待确认）。 */
+      status?: 'pending' | 'accepted' | 'rejected'
+      /** 落板后的真实卡 id（`status=accepted` 时），供「查看卡片」跳转。 */
+      cardId?: string
+      /** 写盘失败原因：界面据此显示「未保存」。 */
+      error?: string
+    }
+  /**
+   * E 状态回刷通知卡：AI 已把某张卡挪列，事后告知。**不需要用户处置**，所以没有按钮组，只有「查看卡片」。
+   *
+   * 它**不落边车**（`reqproposals` 没有它）：事已经写进 `board.json` 的 `column` / `closedAt`，
+   * 刷新后卡片消失是对的——去板上就能看到新列。若强行落边车，等于把「历史事件」和「待确认事项」混成一张表。
+   */
+  | {
+      kind: 'reqmove'
+      id: string
+      cardId: string
+      seq: number
+      title: string
+      /**
+       * 原列 / 新列（渲染层按 `cf.board.col_*` 本地化）。
+       *
+       * **只允许四个真列**（没有旁路终点 `cancel`）：E 卡只讲「换列」这一件事。
+       *
+       * **结项不进本协议**：结项是卡片的一个终态标记（`closedAt`），由人经
+       * `taskboard:closeout`（`board-card.ts` 的 `closeoutCard`）写入，**不改 `column`**，
+       * 也不会产生 E 卡——AI 没有任何结项入口。「已结项」的展示由看板自己读 `closedAt`，
+       * 不靠会话里的通知卡。
+       *
+       * 早期原型把结项写进过本类型（曾当成一个叫 `done` 的列），但 `BoardColumn` 里没有
+       * 这一列，接后端会被 enum 拒绝；后来试过加一个 `closed` 标记，因其**永远没有产出方**
+       * 一并删除——没有实现路径的协议字段不留「待接入」。
+       */
+      from: 'clarify' | 'clarified' | 'planned' | 'building'
+      to: 'clarify' | 'clarified' | 'planned' | 'building'
+    }
+  /**
+   * F 列推进确认卡：AI 用 `board_move` 把某张卡推进过「关键质量门」时，先要人确认。
+   *
+   * ## 什么时候出这张卡（用户拍板的门控，§7-N5 的注释修正口径）
+   *
+   * 看板列序 `clarify → clarified → planned → building`，`cancel` 不在链上。
+   * **只有目标是 `clarified` / `planned` / `building` 这三处**（质量门）才出卡要人确认。
+   *
+   * ⚠️ 写注释时别写成「其余小步 AI 自己走」：`setColumn` 对 AI 硬拒跨格（`to - from > 1`），
+   * 所以 AI 合法的「往前」只有一格，而**每一格的目标都是质量门**——往前推进 100% 要人确认，
+   * 不存在「免确认的往前小步」。E（`reqmove`）的适用范围实际只有**回退**。
+   */
+  | {
+      kind: 'reqadvance'
+      id: string
+      cardId: string
+      /** 卡号（卡面 `#N`）。 */
+      seq: number
+      title: string
+      /** 起始列（含 `clarified`，故比 E 多这一档）。 */
+      from: 'clarify' | 'clarified' | 'planned' | 'building'
+      /** 目标列（三处质量门之一）。 */
+      to: 'clarified' | 'planned' | 'building'
+      /** 推进依据：AI 给的一句话理由。 */
+      basis: string
+      /** 终态（`StoredSession.reqproposals` 边车；缺省 = 待确认）。done = 已推进，held = 先不动。 */
+      status?: 'pending' | 'done' | 'held'
+      /** 写盘失败原因：界面据此显示「未保存」。 */
+      error?: string
+    }
+  /**
+   * G 结项提议卡：把结项从「独立结项屏」改为「会话内嵌卡」。AI 从这张卡的留痕里拟出四组候选，
+   * 用户逐条改/删/加后确认入库。
+   *
+   * 四组与结项屏 `GROUPS` 同字段、同顺序：`stable1`（这次定下来的事实）/ `stable2`（值得沉淀的做法）/
+   * `improve1`（下次该照做的有效经验）/ `improve2`（下次该避免的弯路）。
+   *
+   * 产出方：AI 调 `board_propose_closeout` 工具（不写盘），返回 `reqcloseout` 提议种子，agent-loop 记进
+   * `StoredSession.reqproposals` 边车、流式铸这张卡。用户点「确认入库」走 `chat:resolve-req`（decision
+   * `closeout`，带用户编辑后的 `payload.groups`）→ `closeoutCard` 落盘；「取消」走 `cancel`，板上零变化。
+   */
+  | {
+      kind: 'reqcloseout'
+      id: string
+      cardId: string
+      /** 卡号（卡面 `#N`）。 */
+      seq: number
+      title: string
+      /**
+       * 终态（缺省 = 待确认 = 分析后候选态）。stale = 分析没结果 / 已过期。
+       *
+       * **「分析中」没有独立取值**：它是 `pending` + 四组全空（`ReqCloseoutCard` 据此转圈）。
+       * 「重新分析」正是把同一块打回这个形态、等新结果原地回填（见 `ReqProposalEntry.refresh`）。
+       */
+      status?: 'pending' | 'done' | 'held' | 'stale'
+      /** 四组候选，键与结项屏 `GroupField` 逐字一致；每格若干条纯文本。 */
+      groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+      /** 降级手填原因：有值 = AI 没分析成功、四组空、顶部亮橙字提示（`stale` 亦用它占位）。 */
+      error?: string
+    }
+
+/**
+ * 五张需求卡的具名别名。联合类型的分支本身没法直接 import，渲染层（`store/chat.tsx` 的
+ * `ChatBlock`）要用 `Extract<…>` 或这些别名来指名某一张卡，故在此各给一个名字。
+ */
+export type ReqCardBlock = Extract<DisplayBlock, { kind: 'reqcard' }>
+export type ReqDraftBlock = Extract<DisplayBlock, { kind: 'reqdraft' }>
+export type ReqDecisionBlock = Extract<DisplayBlock, { kind: 'reqdecision' }>
+export type ReqMoveBlock = Extract<DisplayBlock, { kind: 'reqmove' }>
+export type ReqAdvanceBlock = Extract<DisplayBlock, { kind: 'reqadvance' }>
+export type ReqCloseoutBlock = Extract<DisplayBlock, { kind: 'reqcloseout' }>
+
+/**
+ * 需求卡提议的**重建种子**：`tool_use` 入参里推不出来、必须当时存一份的那几项。
+ *
+ * 存的是**提议时刻的快照**，不是活数据：卡事后被改名、被挪列、被结项，历史卡显示的都还是当时的样子
+ * （否则重开一次对话，历史卡片会跟着看板一起变，用户会以为自己上次批的是另一件事）。
+ *
+ * 为什么 `reqmove`（E）不在这里：它没有待确认的东西，事已写进 `board.json` 的 `column` / `closedAt`
+ * （见方案 §3.5），落边车等于把「历史事件」与「待确认事项」混成一张表。
+ */
+export type ReqProposalSeed =
+  /** C 草稿转正：卡号 / 标题 / 当时的列名 / 关联的会话名。 */
+  | { kind: 'reqdraft'; cardId: string; seq: number; title: string; columnLabel: string; sessionTitle: string }
+  /** D 决策候选：归属卡的卡号与自述标题（结论 / stage 从工具入参取）。 */
+  | {
+      kind: 'reqdecision'
+      cardId: string
+      seq: number
+      title: string
+      cardTitle: string
+      /**
+       * 决策结论原文（M2 补）。**为什么要进种子而不是只从工具入参取**：
+       *
+       * D 卡在流式时（`tool_result` 到达那一刻）与重开时（`chat-display.ts` 重建）都要画同一张卡。
+       * 若流式从事件里的种子取、重开从 `tool_use` 入参取，则两处是**两份数据源**——字段名不一致、
+       * 「用户编辑过结论」只落在一边、旧数据缺字段时行为不同，三种漂移迟早出现。
+       *
+       * 所以定成：**种子是唯一真源**，`reqCardBlock` 读不到时才回落入参（兼容 M1 时期的旧边车）。
+       */
+      conclusion: string
+      /** 决策层级（`semantic` / `scope` / `detail`），同 `conclusion` 的理由进种子。 */
+      stage: 'semantic' | 'scope' | 'detail'
+    }
+  /** F 列推进：卡号 / 标题 / 起止列 / AI 给的一句话依据。 */
+  | {
+      kind: 'reqadvance'
+      cardId: string
+      seq?: number
+      title?: string
+      from: 'clarify' | 'clarified' | 'planned' | 'building'
+      to: 'clarified' | 'planned' | 'building'
+      basis: string
+    }
+  /**
+   * B 建卡确认（**M2 新增**）：`board_propose_create` 不写盘，板上没有卡，所以卡面
+   * （标题 / 正文 / 类型）只能从**工具入参**取；这里只存「推不出来的那几项」：
+   *
+   *  - `projectId`：入参里的 `project` 可能是名字或省略（按挂载目录推导），
+   *    真正落卡时用的是解析后的 id。**必须在提议那一刻定格**——用户确认时挂载目录可能已经变了，
+   *    再解析一次就会落到另一个项目（用户看到的卡与落下的卡不是同一件事）；
+   *  - `sessionTitle`：「创建并认领」写进 `claims.name` 的那行，同理要定格；
+   *  - `dup`：提议时判重命中的结果。**确认时不重新判重**——判重是「提议时刻的事实」，
+   *    确认时再算会让同一张卡前后提示不一致（而且用户已经看过那句提示才点的按钮）。
+   */
+  | {
+      kind: 'reqcard'
+      projectId: string
+      sessionTitle: string
+      /**
+       * 提议时就撞上的同主题卡（`board-dup.ts` 的 `DupHit` 精简版）。没命中时**不带这个键**。
+       *
+       * `draft` / `closed` 是**给界面「选哪句词条」的判断依据**，不是成品句子——
+       * 句子在界面按 i18n 词条组装（界面切英文时同一份数据要换一套英文词条）。
+       * 主进程不许拼面向用户的成品句：那就是中文硬编码，界面换语言时无解。
+       * 判断顺序（与 `dupHintOf()` 逐条对应）：先 `closed`、再 `draft`、否则普通。
+       */
+      dup?: { seq: number; title: string; draft: boolean; closed: boolean }
+    }
+  /**
+   * G 结项提议（`board_propose_closeout`）：不写盘，只登记提议；用户确认后由 `chat:resolve-req` 调
+   * `closeoutCard` 落盘。
+   *
+   *  - `column`：**提议时刻的列**（恒为 `building`，因为结项只允许在实现中），供确认时 stale 比对——
+   *    卡在此期间被人拖离 `building` 就不能再结项；
+   *  - `groups`：提议快照（AI 拟的四组）。确认时**优先用 `payload.groups`（用户编辑后的终稿）**，
+   *    取不到才回落这份快照。种子里的 `groups` 是重开对话重建卡片的唯一来源（工具入参里也有，但
+   *    种子是唯一真源，避免流式与重开两处数据源漂移——同 `reqdecision` 的结论进种子）。
+   */
+  | {
+      kind: 'reqcloseout'
+      cardId: string
+      seq: number
+      title: string
+      /** 提议时刻的列（结项只允许在 `building`，供 stale 比对）。 */
+      column: 'building'
+      /** 四组候选快照（AI 拟）。确认时优先用用户编辑后的 payload.groups。 */
+      groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+    }
+
+/**
+ * 提议边车的一条记录（`StoredSession.reqproposals[<toolUseId>]`）。
+ *
+ * 合在一处的原因：**终态**与**重建字段**必须一起读写——重建时先看 `status` 决定卡片形态，
+ * 再用 `seed` 拼卡片正文；分成两张表会让重建逻辑两处对表，迟早有一处漏。
+ */
+export interface ReqProposalEntry {
+  /** `pending` = 还没处置（重建时显示按钮）；其余为终态。 */
+  status: 'pending' | 'accepted' | 'rejected' | 'done' | 'held'
+  seed: ReqProposalSeed
+  /** 写盘失败等原因：界面据此显示「未保存」而非「已成功」（M2 起会用）。 */
+  error?: string
+  /**
+   * 重算中的指针（只有 G 结项卡用）：`toolUseId` → **让这张卡重算的那次调用**的 id。
+   *
+   * ## 它解决什么
+   *
+   * 「重新分析」是**同一张卡原地换内容**，不新增第二张卡。但 AI 重跑是另一个回合、另一次
+   * `board_propose_closeout` 调用（有自己的 `tool_use` id）。若不记这个指针，新结果只会按新 id
+   * 落进边车、处置时又写到**另一张卡**上，旧卡就永远停在「分析中」——这就是要避免的形态。
+   *
+   * 有了它，`registerReqProposal` 会把新调用的种子**回填到原条目**（`seed` 换新、`status` 回
+   * `pending`、清空 `error`、删掉本指针），于是边车只有一个条目、`chat-display` 重建出来也只有
+   * 一块——历史重放不会残留「旧块 + 新块」两份内容。
+   *
+   * 指针**不随 tool_use 剪枝**：两次调用的 tool_use 都在历史里，指向的那个 id 一定活得比指针久。
+   */
+  refresh?: string
+}
+
+/**
+ * 会话需求卡（B/C/D/F）的处置动作。**取值按卡固定**（界面按钮与此一一对应）：
+ *
+ * | 卡 | 确认 | 不确认 |
+ * | --- | --- | --- |
+ * | B `reqcard` | `create` | `dismiss` |
+ * | C `reqdraft` | `confirm` | `cancel` |
+ * | D `reqdecision` | `accept` | `reject` |
+ * | F `reqadvance` | `advance` | `hold` |
+ * | G `reqcloseout` | `closeout` | `cancel` |
+ *
+ * 刻意不统一成 accept/reject：`create` / `confirm` / `advance` 三者在回执、幂等、终态名上
+ * 各不相同，统一命名会让处置逻辑里到处是「这是哪种卡」的判断。
+ */
+export type ReqDecision =
+  | 'create'
+  | 'dismiss'
+  | 'confirm'
+  | 'cancel'
+  | 'accept'
+  | 'reject'
+  | 'advance'
+  | 'hold'
+  | 'closeout'
+  /**
+   * G 结项卡专有：**同一张卡原地重算四组候选**。
+   *
+   * 不是终态、**不写板**、也不新增第二张卡：主进程把发起时那张提议卡的边车重置成 `pending` +
+   * 空四组（渲染成「分析中」），再往本会话投一条 wake 通知让 AI 重跑（`board_get` →
+   * `board_propose_closeout`），新结果**回填到同一张卡**（见 `ReqProposalEntry.refresh`）。
+   */
+  | 'reanalyze'
+
+/**
+ * `chat:resolve-req` 的回执。
+ *
+ * `ok: false` 的 `error` 取值（界面按此文案化，不要直接显示英文码）：
+ *
+ *  - `no-session` / `no-proposal`：找不到会话或那条提议（旧数据 / 已被清理）；
+ *  - `locked`：会话正在压缩 / 回滚 / 跑回合，历史正在被改写，稍后再点；
+ *  - `bad-action`：这个卡的终态不接受这个动作（例如对已确认的卡再点确认）；
+ *  - `stale`：卡已被别人改动，**没有写入**，需要用户重新看；
+ *  - `forbidden` / `invalid` / `not-found` / `write-failed`：看板写入层的原样拒绝。
+ */
+export interface ResolveReqResult {
+  ok: boolean
+  /** 落定后的边车终态（`ok: true` 时给出），供界面把卡收成终态而**不必**等广播。 */
+  status?: ReqProposalEntry['status']
+  /** 失败码（见上）。 */
+  error?: string
+  /** 给人看的一句话原因（stale / write-failed 用）。 */
+  message?: string
+}
+
+/**
+ * `chat:resolve-req` 的额外载荷（**仅 `reqcloseout` 用**，其它四种卡不传）。
+ *
+ * 结项卡允许用户在卡上逐条改/删/加四组候选，确认时要把**用户编辑后的终稿**送进来落盘——
+ * 种子里的 `groups` 只是 AI 提议时的快照，不是用户认可的终稿。
+ */
+export interface ChatResolveReqPayload {
+  groups?: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+}
 
 export type DisplayMessage =
   | {
@@ -493,6 +975,11 @@ export type DisplayMessage =
        * 的回复）；只是告知的不显示这一行（quiet），其后那条回复以任务的身份显示。
        */
       handoff?: HandoffInfo
+      /**
+       * 成员交差的结构化回传（W4，见 MemberReport）：画成一张回传卡——按步骤列（AC7）+（要拍板时）判断块与
+       * 拍板按钮（AC8/AC9）。带它的这条消息同时是 quiet 的轮起点（不画用户气泡）。
+       */
+      report?: MemberReport
     }
   /** durationMs：本轮耗时（来自 durations 边车），工作过程折叠条据此显示「已处理 X」；未记录则缺省。 */
   | { role: 'assistant'; blocks: DisplayBlock[]; durationMs?: number }
@@ -533,6 +1020,41 @@ export interface PlanResponse {
 export interface MountResponse {
   key: string
   path: string | null
+}
+
+/**
+ * 用户对「提议派发」卡的答复。
+ *
+ * `newSessionId` 由**界面**在用户点「建好并进去」并成功 `chat:create-session` 之后填入；
+ * 点「先不用」时传 `null`。
+ *
+ * 为什么 id 由界面给、不由主进程自己建：建会话的时机必须正好在用户点按钮那一刻
+ * （带着用户刚在卡上取消掉的那几条），而主进程无从知道用户勾了什么。主进程只负责把结果
+ * 交回给模型，并在两边对不上时拒收（`newSessionId` 必须真实存在）。
+ */
+export interface DispatchResponse {
+  key: string
+  /**
+   * 已建好的新会话 id，或 `null`（没建成）。`null` 再按 `reason` 分两种情况：
+   * 没有 `reason` = 用户主动点了「先不用」；有 `reason` = 界面尝试建会话但失败了。
+   */
+  newSessionId: string | null
+  /**
+   * 仅当 `newSessionId` 为 `null` 且**有值**时表示「回执不合格」：界面尝试建会话但失败了
+   * （磁盘写不动、工作区被占等），原因如实带回来。
+   *
+   * 缺省 / 空串 = 用户主动拒绝（「先不用」）。
+   *
+   * ## 为什么这里允许可选（`shared/AGENTS.md` 的例外）
+   *
+   * 该约定要防的是「加了可选字段、消费方却按必有写死」——所以放宽必须与消费方的缺省分支
+   * 同一次改完。这里三态（建成 / 拒绝 / 失败）本来是 `newSessionId: string | null` 表达不了的：
+   * `null` 被「拒绝」占着，用哨兵值冒充「失败」下一个人会当 bug 改掉。
+   *
+   * 缺省语义**明确等于「用户拒绝」**，不是「不知道」——三个消费方（`chat.ts` 的
+   * `answerDispatch`、`preload`、`seed-bridge`）都在同一次改动里按这个缺省写了分支。
+   */
+  reason?: string
 }
 
 // ── 流事件（主进程 → 渲染层 / 远程通道）──
@@ -582,6 +1104,18 @@ export type ChatStreamEvent =
       parent?: string
       /** 后台子智能体：嵌套结果，或（depth 0）它结束时给自己那张 Task 卡定格的壳结果。 */
       bg?: true
+      /**
+       * 流式铸卡用：这条工具结果要铸成一张**会话需求卡**（B/C/D/F）时，附上它的重建种子。
+       *
+       * 与 `StoredSession.reqproposals` 边车**同源**（主进程构造一次，两边都用这份）：渲染层据此
+       * 就地替换那张工具卡（不必等重开对话）；重开时仍由 `chat-display.ts` 的 `reqCardBlock`
+       * 按同一边车还原。两处共用一份形状，就不可能出现「流式显示的卡」与「重开后的卡」字段对不上。
+       *
+       * **缺省 = 该工具不产卡**。注意是「键不存在」而不是 `undefined`：主进程按
+       * `...(seed ? { reqproposal: seed } : {})` 展开，渲染层用 `'reqproposal' in ev` 判断即可，
+       * 不会把「没有」误读成「有但空」。
+       */
+      reqproposal?: ReqProposalSeed
     }
   /** 征求决策/澄清：暂停循环，向用户抛出一个或多个问题，等其一次性作答后回灌为 tool_result。 */
   | { type: 'ask_user'; key: string; questions: AskQuestion[] }
@@ -595,11 +1129,46 @@ export type ChatStreamEvent =
   /** 本次 todo_write 令清单全部完成：在对话流里落一张「已完成清单」卡（与重开时同形）。 */
   | { type: 'todo_done'; id: string; title: string; items: TodoItem[] }
   /**
+   * **E 卡（状态回刷通知）**：AI 已经把某张卡挪了列，事后告知（M1）。
+   *
+   * 为什么它走独立的流事件、而不像 B/C/D/F 那样从 `tool_use` 重建：E 没有「待用户处置」的东西，
+   * 落边车等于把「历史事件」和「待确认事项」混成一张表（方案 §3.5）。所以刷新页面后这张卡消失是对的
+   * ——事已发生，去板上就看得到新列。
+   *
+   * `id` = 那次 `board_move` 的 toolUseId（渲染层拿去当 key，并保证与同轮重建出来的卡不撞）。
+   *
+   * **只讲换列**：`from` / `to` 都是真列，没有 `cancel`、也没有 `closed` 标记。
+   * **结项不进 E 卡**——结项是人经 `taskboard:closeout` 写入 `closedAt`，AI 没有结项入口，
+   * 也不会产生这条事件；口径同 `DisplayBlock.reqmove` 的注释。
+   */
+  | {
+      type: 'reqmove'
+      id: string
+      cardId: string
+      seq: number
+      title: string
+      from: 'clarify' | 'clarified' | 'planned' | 'building'
+      to: 'clarify' | 'clarified' | 'planned' | 'building'
+    }
+  /**
    * 请求挂载工作区：模型调用 mount_workspace（用户要处理某个已有的项目却没挂载），暂停循环等用户选文件夹。
    * question = 卡片上的问句（模型给的，可缺省）。目录只能由用户选，模型给不了路径。
    * member：为成员选择它负责的文件夹（create_member 的 pick_folder，或成员会话里的 mount_workspace）。
    */
   | { type: 'mount_request'; key: string; question?: string; member?: string }
+  /**
+   * 提议派发（模型调用 offer_dispatch）：模型判断「当前讨论的这件事可以派出去独立干」时提议，
+   * 暂停循环等用户点「建好并进去」/「先不用」。
+   *
+   * **只是提议**：用户不点按钮就不会建任何会话，模型也拿不到自己建会话的能力。
+   * 用户确认后新会话由界面走 `chat:create-session`（seed.kind='dispatch'）创建，
+   * 主进程再把新会话 id 回灌给模型（见 `interaction_resolved.kind==='dispatch'` 的 `newSessionId`）。
+   *
+   * - `key`：与 mount_request 同口径，答复时带回；
+   * - `summary`：提议理由，显示成卡上的加粗问句（模型给的，必有）；
+   * - `hint`：一行灰字补充，可空串（必有字段，空串表示不显示）。
+   */
+  | { type: 'dispatch_request'; key: string; summary: string; hint: string }
   /** 用量。input 为总提示 token（含缓存命中/写入）；cacheRead/cacheWrite 供观测缓存是否生效。 */
   | { type: 'usage'; input: number; output: number; cacheRead?: number; cacheWrite?: number }
   /** 连接中断、正在自动重连（transient；attempt/max 供 UI 显示进度）。 */
@@ -634,22 +1203,62 @@ export type ChatStreamEvent =
   | {
       type: 'interaction_resolved'
       key: string
-      kind: 'ask' | 'plan' | 'mount'
+      kind: 'ask' | 'plan' | 'mount' | 'dispatch'
       answers?: string[] | null
       decision?: 'approve' | 'keep' | 'ignore' | null
       /** 计划卡「继续完善」时附的回复。 */
       feedback?: string
       path?: string | null
+      /**
+       * 仅 `kind==='dispatch'`：主进程侧判定为**失败**时的原因。
+       *
+       * 与 `DispatchResponse.reason` 同一语义、同一来源：界面把「建会话失败」的原样原因带回来，
+       * 主进程校验后经此字段再广播给各端。有值即表示这次派发**没派成且不是用户的决定**
+       * （磁盘写不动、工作区被占、回执不合格）。
+       *
+       * 为什么非加不可：`remote-views.ts` 的 `PromptView` 早声明了 `state: '... | failed | ...'`，
+       * `remote-receipts.ts` 也写好了 `failed` 的文案，但 `interaction_resolved` 里没有能让
+       * 各端知道「这是失败」的字段，于是那两处全是**走不到的死代码**，手机上把失败显示成「已跳过」。
+       * 那个语义是错的：用户看到「已跳过」会以为是自己没点，而实际是环境出了问题。
+       */
+      reason?: string
+      /**
+       * 仅 `kind==='dispatch'`：用户确认后新建会话的 id；`null` = 没建成（拒绝或失败，看 `reason`）。
+       *
+       * 放在这里而不是让界面另发一条事件：各端（桌面 / 手机）都要能把同一张卡收成已决态，
+       * 「派了没有、派到哪条会话」是这张卡的结果，两者必须一起到，否则有的端收卡了却不知道派没派。
+       */
+      newSessionId?: string | null
     }
   /**
-   * 角色名片 / 定时任务确认名片已决议（桌面或手机端）。不属于任何回合（名片在回合结束后仍可操作），
-   * 故以空 turnId 发出；各端按 sessionId + toolUseId 把同一张名片收成终态。
+   * 角色名片 / 定时任务确认名片 / **会话需求卡（B/C/D/F）** 已决议（桌面或手机端）。不属于任何回合
+   * （这些卡在回合结束后仍可操作），故以空 turnId 发出；各端按 sessionId + toolUseId 把同一张卡收成终态。
+   *
+   * ## `card` 的取值与需求卡的对应
+   *
+   * `req` 是 M2 新增的第四支，覆盖**四张需求卡**（B `reqcard` / C `reqdraft` / D `reqdecision` /
+   * F `reqadvance`）。不拆成四个取值：界面侧都是「同一个 toolUseId 的那张卡收成终态」，
+   * 而 `status` 已经说清了收成哪一种（见下）。
    */
   | {
       type: 'card_resolved'
-      card: 'agent' | 'autotask'
+      card: 'agent' | 'autotask' | 'req'
       toolUseId: string
-      status: 'accepted' | 'rejected' | 'created' | 'dismissed'
+      /**
+       * 需求卡的终态多两档：
+       *
+       *  - `held`：F 卡「先不动」**以及**任何 stale（卡已被别人改动）。前者是用户选的，
+       *    后者是「没写成，请重新看」；界面一律显示成弱化的「保留在原列 / 已过期」。
+       *  - `done`：F 卡的「已推进」终态（与 B/C/D 的 `accepted` 是同一个意思，用 `done`
+       *    是为了与 `accepted` 的「已确认入库」区分开——F 卡并没有「入库」什么，只是换了列）。
+       *
+       * 其余沿用：`accepted` = B 已建卡 / C 已转正 / D 已入库；`rejected` = 用户选了「不」。
+       */
+      /**
+       * `pending`：需求卡**回到待确认**（目前只有 G 结项卡的「重新分析」用）——同一张卡原地重算，
+       * 四组清空、回到「分析中」。它不是终态：别的窗口收到这条应把同一块的四组清空，而不是收掉卡片。
+       */
+      status: 'accepted' | 'rejected' | 'created' | 'dismissed' | 'held' | 'done' | 'pending'
       taskId?: string
     }
   /**

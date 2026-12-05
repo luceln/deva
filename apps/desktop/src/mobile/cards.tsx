@@ -140,6 +140,37 @@ export function PromptCard({
           <Buttons k={view.key} buttons={[{ label: '暂不挂载', value: { k: 'mount', key: view.key } }]} onAction={onAction} />
         </div>
       )
+    case 'dispatch':
+      /*
+       * 提议派发：手机上只能「先不用」。
+       * 不给「建好并进去」——建会话要带桌面上逐条挑过的结论与提交时的 revision，
+       * 而 `ChatCreateSessionRequest` 里没有 `key`，手机上无从知道该带哪张卡的上下文。
+       */
+      return (
+        <div className="card">
+          {!bare && <From who={who} label={`${name} · 可以另开一个工作区`} />}
+          <div className="card__q">{view.summary}</div>
+          {view.hint && <p className="muted">{view.hint}</p>}
+          {view.state === 'open' ? (
+            <>
+              <p>要另开一个工作区做，需要在电脑上确认。</p>
+              <Buttons
+                k={view.key}
+                buttons={[{ label: '先不用', value: { k: 'dispatch', key: view.key } }]}
+                onAction={onAction}
+              />
+            </>
+          ) : (
+            <p className="muted">
+              {view.state === 'dispatched'
+                ? '已在电脑端另开对话。'
+                : view.state === 'failed'
+                  ? '派发没成功，已让它继续在原对话里做。'
+                  : '已跳过，继续在原对话里做。'}
+            </p>
+          )}
+        </div>
+      )
     case 'autotask':
       return (
         <div className="card">

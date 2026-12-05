@@ -41,6 +41,48 @@ export const pendingMount = new Map<
   { resolve: (path: string | null) => void; turnId: string; sessionId: string }
 >()
 
+/**
+ * 待用户处理的「提议派发」（键 → resolve + 所属轮次 + 提议时刻）。
+ *
+ * `resolve` 收到的是 `DispatchOutcome` 三态：`dispatched`（带校验通过的新会话 id）/
+ * `declined`（用户点了「先不用」）/ `failed`（界面回执不合格，带原因）。
+ *
+ * **模型只能提议**：这里只发事件等用户点按钮，绝不自己建会话。用户在卡上点「建好并进去」
+ * 才会有新会话（走 `chat:create-session`，由界面发起）——「我说派才真派」。
+ *
+ * `askedAt`：提议发出的时刻。用户确认后回传的会话必须**晚于**它才可能是这次派的
+ * （见 `chat.ts` 的 `answerDispatch`），否则界面随便传一个旧会话也能糊过去。
+ */
+export const pendingDispatch = new Map<
+  string,
+  {
+    resolve: (outcome: DispatchOutcome) => void
+    turnId: string
+    sessionId: string
+    askedAt: number
+  }
+>()
+
+/**
+ * 提议派发的处置结果，回灌给模型。
+ *
+ * 四态，语义各不相同（压成两种会让模型误判下一步该干什么）：
+ * - `{ ok: 'dispatched', newSessionId }`：用户确认并真的建好了，活已经分出去；
+ * - `{ ok: 'declined' }`：用户点了「先不用」——**这是用户的决定**，模型继续原对话；
+ * - `{ ok: 'failed', reason }`：界面回执不合格或建会话失败（磁盘写不动、工作区被占、
+ *   会话不存在 / 不是这次建的 / 没带结论）。**不是用户的决定**，是技术问题；
+ * - `{ ok: 'aborted' }`：回合被中止（用户点停止、删会话、应用退出）。既不是拒绝、也不是失败，
+ *   模型这一轮应停手。
+ *
+ * 后三态模型都继续不了「派发」，但措辞与「下一轮还能不能重试」各不相同：
+ * 只有 `declined` 会挡住后续提议（用户已经表明态度），`failed` / `aborted` 不挡。
+ */
+export type DispatchOutcome =
+  | { ok: 'dispatched'; newSessionId: string }
+  | { ok: 'declined' }
+  | { ok: 'failed'; reason: string }
+  | { ok: 'aborted' }
+
 /** 各轮累计在等用户处置（作答 / 批准计划 / 挂载工作区）上的毫秒数：回合耗时要把它扣掉。轮结束即删。 */
 export const turnWaitMs = new Map<string, number>()
 
@@ -108,6 +150,14 @@ export function releasePending(turnId?: string): void {
     if (mine(p)) {
       pendingMount.delete(key)
       p.resolve(null)
+    }
+  // 提议派发按「中止」解开：中止既不是用户拒绝、也不是技术失败。
+  // 解成 declined 会让模型读到「用户选择了先不用」——那会改变它下一步的判断（比如换个方案试探），
+  // 而中止的真实含义只是「这一轮不继续了」。
+  for (const [key, p] of pendingDispatch)
+    if (mine(p)) {
+      pendingDispatch.delete(key)
+      p.resolve({ ok: 'aborted' })
     }
 }
 

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BotsPane } from './BotsPane'
+import { BoardPane } from './BoardPane'
+import type { BoardScreen } from './BoardPane'
 // 关于页的应用图标：直接用安装包图标的源文件，图形只维护一份
 import './redesign.css'
 import type { Persona } from '../mock/extensions'
@@ -11,8 +13,9 @@ import {
   useChatActions
 } from '../store/chat'
 import { useExtensions } from '../store/extensions'
-import { useWorkspace } from '../store/workspace'
 import { useTasks } from '../store/tasks'
+import { useWorkspace } from '../store/workspace'
+import { useWorktree } from '../store/worktree'
 import { useI18n } from '../i18n/i18n'
 import { useDialog } from '../components/DialogProvider'
 import { useToast } from '../components/ToastProvider'
@@ -27,16 +30,16 @@ import {
   saveLayout,
   useViewport
 } from './resizable'
-import { clipName, IS_MAC, DEFAULT_PERSONA_ID, fill } from './shell-common'
+import { clipName, IS_MAC, DEFAULT_PERSONA_ID, fill, resolveWorktreeRepoRoot, samePath } from './shell-common'
 import { type MemberEntry, memberPersona } from './MemberBar'
 import { type RailTab, IconRail, Rail, QuickStart, RosterEmpty } from './Rail'
 import { TasksPane, TaskFormModal } from './TasksPane'
 import { LiveConversation } from './Conversation'
 import { type SlashCommand, type ComposerPrefill, restoreToComposer } from './Composer'
+import { NewWorktreePicker } from './NewWorktreePicker'
 import { registerModelSettingsOpener } from './modelSettingsBus'
 import { type EditorState, ProfileView, PersonaEditor } from './ProfileView'
 import { type SettingsInit, Settings } from './SettingsPane'
-import { NewSessionDialog } from './NewSessionDialog'
 
 /**
  * 「对话优先」外壳（已接真实 store）。
@@ -94,8 +97,10 @@ export function ChatFirstShell(): React.JSX.Element {
     respondAsk,
     respondPlan,
     respondMount,
+    respondDispatch,
     removeMember,
-    onInsertsReturned
+    onInsertsReturned,
+    resolveReport
   } = useChatActions()
   const { personas, remove, reorderPersonas } = useExtensions()
   const { tasks, setStatus: setTaskStatus, runNow: runTaskNow, update: updateTask, remove: removeTask } = useTasks()
@@ -135,6 +140,50 @@ export function ChatFirstShell(): React.JSX.Element {
   // 点会话即切过去（列表留着，可以接着点别的，鼠标离开才收回）——不用先展开就能换对话。
   const [listCollapsed, setListCollapsed] = useState(() => loadLayout().sidebarCollapsed ?? false)
   const collapsed = railTab === 'chats' && listCollapsed
+  /* 看板当前是否停在「整页替换」的子屏（卡详情 / 提交详情 / 关闭页）。由 `BoardPane` 上报：
+     那几屏没有自己的左列表列、整块跨列占满，第二列宽必须归零。
+     **不能按 tab 名一律归零**：`tasks` / `bots` / 看板列表页各自渲染了 `.cf-rail` 列表列，
+     它们就靠第二列吃饭（实测拖动第二列，这三个页面的列表列 300 → 360 跟着变）。 */
+  const [boardFullWidth, setBoardFullWidth] = useState(false)
+  /* 看板左栏（筛选栏）是否被用户**主动**收起。与会话列表的 `listCollapsed` 各自独立：
+     两者的宽度共享 `sidebarWidth`（主流产品默认共享同一侧栏宽度，见任务说明），收起只是布尔、与宽度无关。
+     **不复用 `listCollapsed`**：那只在对话页生效，看板页读的是它自己的这一个。 */
+  const [boardSideCollapsed, setBoardSideCollapsed] = useState(
+    () => loadLayout().boardSideCollapsed ?? false
+  )
+  /*
+   * 看板当前停在哪一屏（`BoardPane` 的受控状态）。
+   *
+   * **为什么提到外壳层**：`BoardPane` 只在 `railTab === 'board'` 时渲染，
+   * 从看板点会话名跳到对话时它会被卸载，组件内 state 随之丢失——
+   * 用户切回看板会落到列表页，找不到刚才那张卡（破坏性跳转）。
+   * 把 `screen` 放在这里，卸载/重挂之间状态还在。
+   *
+   * 重启应用不保留：这是「本次会话内的导航位置」，不是需要落盘的偏好。
+   */
+  const [boardScreen, setBoardScreen] = useState<BoardScreen>(null)
+  /* 第二列（列表列）当前是否有东西占着。判据是**侧栏 DOM 实际存在**，不是 tab 名：
+     - `chats` / `roster`：`Rail` 渲染 `.cf-rail`，展开时占着；
+     - `tasks` / `bots`：各自渲染 `<aside className="cf-rail">` 列表列（实测拖动第二列，列表 300 → 360 跟着变）；
+     - `board`：列表页有自己的筛选栏 `.cf-rail.bd__left`；进了卡详情 / 提交详情 / 关闭页就是整页替换，不再占列。
+       列表页**被用户主动收起**（`boardSideCollapsed`）时也不占列。
+     **只用于决定第二列宽（`--cf-side`）**，不决定手柄。 */
+  const sideColumn = railTab === 'board' ? !boardFullWidth && !boardSideCollapsed : !collapsed
+  /* 拖侧栏手柄是否存在。判据是「这条列表列拖宽有用 / 需要拖拽交互」，与 `sideColumn` 是两个不同的问题，所以分开写：
+     - `chats` / `roster` / `tasks` / `bots`：列表里是会话行、角色行、任务行，拖宽能放下更多条目，
+       有实际收益。`tasks` 是原作者明确共享这个手柄的（见下面 ResizeHandle 处的原注释
+       「定时任务 tab 的列表列同宽同享」）。
+     - `board` 列表页：第 2 列是筛选栏。原来不挂手柄（拖宽只是把等分按钮拉长、挤掉列），但用户要求
+       「像会话列表那样拖到一定宽度收起」，所以**挂上同一个手柄**（复用 `clampSidebar` + 阈值 + 落盘）：
+       拖宽照常生效（主区变窄、五列走横向滚动兜底，这是预期），往左拖过 `SIDEBAR_COLLAPSE_AT` 收起。
+       整页屏（`boardFullWidth`）不挂。
+     - 收起态（`collapsed` / `boardSideCollapsed`）没有可拖的侧栏，手柄卸下。 */
+  const hasSidebar = railTab === 'board' ? !boardFullWidth && !boardSideCollapsed : sideColumn
+  /* 看板左栏主动收起 / 展开：布尔状态与宽度无关（收起只把列归零，宽度仍记着 `sidebarWidth`）。 */
+  const setBoardSideCollapsedPersist = (next: boolean): void => {
+    setBoardSideCollapsed(next)
+    saveLayout({ boardSideCollapsed: next || undefined })
+  }
   const [peek, setPeek] = useState(false)
   const peekTimer = useRef<number | null>(null)
   const clearPeekTimer = (): void => {
@@ -213,11 +262,6 @@ export function ChatFirstShell(): React.JSX.Element {
    */
   const [tasksTarget, setTasksTarget] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  // 新建会话对话框（§7.7）。位置选择（主目录 / 新工作区）只在这一次创建里有效，故用独立开关。
-  const [newSessionOpen, setNewSessionOpen] = useState(false)
-  // 主目录取当前打开的项目：会话的 focusRoot 平时就是它（Composer 挂载同一路径）。
-  const { activeProject } = useWorkspace()
-  const primaryBranch = usePrimaryBranch(activeProject?.path ?? null)  // 打开设置时落在哪一页（资料卡的「能力」直达设置 › 扩展，可直接进某项详情）。
   const [settingsInit, setSettingsInit] = useState<SettingsInit>({})
   /**
    * 每次 `openSettings` 递增，作 `Settings` 的 key。
@@ -447,6 +491,94 @@ export function ChatFirstShell(): React.JSX.Element {
     if (personaId) startWith(personaId)
   }
   /**
+   * 「＋ 新工作区」要建在哪棵主检出上（A7：**永远从主检出取 HEAD**）。
+   *
+   * 推导顺序，每一步都在解一个具体的错：
+   *
+   * 1. 当前会话挂着的目录若**本身就是一个 worktree**，取那条记录的 `repoRoot`。
+   *    这是最常见的情形：用户已经在一条工作区会话里，想再切一个。
+   *    直接用那个目录当 `repoRoot` 会造出 n 层单分支树——`git worktree add` 是允许在
+   *    工作区里再 add 的，错了不报错，只会悄悄长出一棵挂在工作区下面的树。
+   * 2. 否则用当前打开的项目的目录（会话的 `focusRoot` 平时就是它）。
+   * 3. 都没有 → 返回 null，按钮不响应（没有仓库可看，起点列表也就无从谈起）。
+   */
+  const { viewOf, refresh: refreshWorktrees } = useWorktree()
+  const { activeProject } = useWorkspace()
+  /**
+   * 由「＋ 新工作区」建出来的目录 → 它的主检出。**记全部，不只最近一个**。
+   *
+   * **为什么需要它**：`worktreeRepoRoot` 靠 `viewOf(focus)` 判断「当前目录是不是工作区」，
+   * 而 `viewOf` 读的是 store 快照，`refreshWorktrees()` 是异步 IPC。建完立刻再点一次，
+   * 快照还没回来 → `viewOf` 返回 null → 落到「直接用它」那一支，把刚建出的 worktree
+   * 当成主检出 → `git worktree add` 在工作区里再 add 一层（**不报错**，只会悄悄长树）。
+   *
+   * **为什么是 Map 而不是单个值**（R2 finding W7-R2-02）：只留最近一个时，
+   * 「建完 A → 又建 B → 回到 A 再点」这一串里，`fresh` 记的是 B、`focus` 是 A，
+   * 匹配不上就退化成 A 自己，同样长出 n 层。记全部之后每个建过的目录都能认出来。
+   * 条目数就是用户这一次建过的工作区数，几个而已，不需要淘汰。
+   */
+  const freshWorktreesRef = useRef(new Map<string, string>())
+
+  const worktreeRepoRoot = useMemo((): string | null => {
+    const focus = currentBinding.focusRoot
+    /* 刚建的那些按 samePath 逐条比——它已经处理 Windows 大小写与斜杠方向，
+       自己再写一份归一化就是第二套规则（AGENTS.md「能力→唯一实现」）。 */
+    let fresh: { path: string; repoRoot: string } | null = null
+    if (focus) {
+      for (const [p, root] of freshWorktreesRef.current) {
+        if (samePath(p, focus)) {
+          fresh = { path: p, repoRoot: root }
+          break
+        }
+      }
+    }
+    return resolveWorktreeRepoRoot({
+      focus,
+      fresh,
+      hit: focus ? viewOf(focus) : null,
+      activeProjectPath: activeProject?.path ?? null
+    })
+  }, [currentBinding.focusRoot, viewOf, activeProject?.path])
+
+  /** 「＋ 新工作区」的起点选择器是否浮出。 */
+  const [worktreePickerOpen, setWorktreePickerOpen] = useState(false)
+
+  /**
+   * 「＋ 新工作区」：浮出起点选择器（`NewWorktreePicker`），**选完起点才真去建目录**。
+   *
+   * 改之前这里是 `newSession(defaultPersonaId, null, ...)` —— `focusRoot: null` 是
+   * **明确不挂**（主进程用它跳过角色默认工作区回落），所以点这颗按钮只开一条空白会话、
+   * 一个目录都不建。而全应用真正调 `worktree.create` 的界面点只有已删除的
+   * `NewSessionDialog`：那颗按钮名不副实，本步修的就是它。
+   */
+  const openWorktreePicker = (): void => {
+    if (!worktreeRepoRoot) return
+    setWorktreePickerOpen(true)
+  }
+
+  /**
+   * 工作区建好了：开一条**挂在它上面**的空白新会话。
+   *
+   * 与旧路径的三点差别：
+   * 1. `focusRoot` 传**新目录**（而不是 `null`）——挂载 chip 立即出现并闪一下：`Composer`
+   *    的 `wsFlash` 是给「拖入 / 刚挂载」用的，这里走的是 `focusRoot` 从 null 变成新目录，
+   *    chip 首次渲染即「聚焦中」，不需要外壳再单独发一次信号。
+   * 2. 用 `defaultPersonaId` + 角色默认模型，与「＋ 新工作区」原语义一致。
+   * 3. 建失败时浮层留着（关浮层只在成功这一支），用户能看到原因并改起点。
+   */
+  const onWorktreeCreated = (path: string): void => {
+    setWorktreePickerOpen(false)
+    /* 记下「这个路径属于哪棵树」——必须**在 newSession 之前**。
+       之后会话的 focusRoot 就是 path，worktreeRepoRoot 立刻要用这条做判断，
+       而 store 快照要等 refreshWorktrees() 的 IPC 回来，中间那段窗口足以让用户再点一次、
+       把刚建的 worktree 当成主检出再 add 一层（git 不报错，只悄悄长树）。
+       用 Map 记全部而不只最近一个：见 freshWorktreesRef 的注释。 */
+    freshWorktreesRef.current.set(path, worktreeRepoRoot ?? path)
+    newSession(defaultPersonaId, path, defaultPersona?.model)
+    setRailTab('chats')
+    void refreshWorktrees()
+  }
+  /**
    * 「通过对话添加角色」：新建一个绑定兜底身份（通常「通用」）的空对话，把引导语**预填进输入框**，
    * 交由用户自己发送（不自动发出）——用户可先审阅/修改，确认后再发起；Agent 收到后一步步引导澄清
    * 需求、最后调 propose_agent 铸名片供确认（不写盘，接受才落盘）。
@@ -619,7 +751,27 @@ export function ChatFirstShell(): React.JSX.Element {
 
   return (
     <div
-      className={`cf-shell${IS_MAC ? ' is-mac' : ''}${trafficLights ? ' has-traffic-lights' : ''}`}
+      /*
+       * 两个平台类，互为镜像，都是「顶部有一条系统窗口控件占着的带」：
+       *
+       * - `has-traffic-lights`（macOS，且**非全屏**）：红绿灯在**左上角**，`x 0~72 / y 0~40`。
+       *   全屏时红绿灯隐藏，主进程不挂 overlay，所以这个类跟着 `trafficLights` 走（它已含全屏判断）。
+       * - `has-overlay-buttons`（Windows / Linux）：**没有 `trafficLights` 的反面写**——
+       *   `titleBarOverlay: { height: 40 }` 由 `main/index.ts` 的 `overlayOptions()` 显式给出，
+       *   **全屏也仍然存在**（主进程没有在全屏时撤掉 overlay），所以这里只判平台、不判全屏。
+       *   按钮在**右上角**，`x (W-138)~W / y 0~40`。
+       *
+       * **为什么不用 `env(titlebar-area-height)`**：本项目是裸 Vite 页面、没有 web app manifest，
+       * Chromium 不进 WCO 模式，`env()` 全部返回 fallback（实测 `9001px`），
+       * `matchMedia('(display-mode: window-controls-overlay)').matches === false`。
+       * 按 env() 算会得到 0 / 9001px，比不修更糟。**40px 是硬值，与主进程同一个数。**
+       *
+       * 这两个类**只管「有没有这条带」**，具体哪个元素要让位由各屏自己决定（见 redesign.css / board.css）。
+       * 不在这里统一加 padding：图标栏、左栏、内容列对这条带的处理方式本来就不同。
+       */
+      className={`cf-shell${IS_MAC ? ' is-mac' : ''}${
+        trafficLights ? ' has-traffic-lights' : ''
+      }${IS_MAC ? '' : ' has-overlay-buttons'}`}
     >
       {/* 无独立标题栏（微信式）：最小化/最大化/关闭用系统原生窗口控件叠加（titleBarOverlay），
           此处不再自绘按钮，避免与原生按钮重影。拖拽交给图标栏与对话头。 */}
@@ -628,27 +780,38 @@ export function ChatFirstShell(): React.JSX.Element {
         style={
           {
             '--cf-rail-w': `${railW}px`,
-            '--cf-side': `${collapsed ? 0 : sidebarShown}px`,
+            /* 第二列宽跟「这一屏是否真有东西占第 2 列」走（见 `sideColumn` 注释）：
+               没有侧栏也没有自家列表列（看板卡详情 / 提交详情 / 关闭页）时归零，
+               免得网格还留着 300px 空列、变量与实际布局不一致。 */
+            '--cf-side': sideColumn ? `${sidebarShown}px` : '0px',
+            /* 收起态列表要保留展开时的宽度（`.cf-rail.is-collapsed` 用它，浮出时按这个宽度画）：
+               所以这里的语义是「侧栏自己的宽度」，与第二列当前是否被占无关，不跟着归零。 */
             '--cf-side-open': `${sidebarShown}px`
           } as React.CSSProperties
         }
       >
         {/* 面板右缘拖拽手柄（覆盖在分隔线上，绝对定位不占网格单元）；定时任务 tab 的列表列同宽同享。
             对话页：往左拖过下限继续拖即收起（手柄随之卸下、这次拖动结束）。收起后不显示手柄：往外拖要拖够
-            距离才生效、中间没有跟手的反馈，展开交给「对话」图标 / Ctrl+B。 */}
-        {!collapsed && (
+            距离才生效、中间没有跟手的反馈，展开交给「对话」图标 / Ctrl+B。
+            **只在 `hasSidebar` 时渲染**：看板卡详情这类整页替换的屏里没有任何可拖的东西，
+            手柄留着就是一条压在标题上的竖线（cursor 还变 col-resize）。 */}
+        {hasSidebar && (
           <ResizeHandle
             axis="x"
             value={sidebarShown}
             title={t('cf.resizeSidebar')}
             style={{ left: `calc(${railW}px + ${sidebarShown}px)` }}
             onChange={(v) => {
-              if (railTab === 'chats' && v < SIDEBAR_COLLAPSE_AT) {
-                // 收起后手柄卸下、不再走 onCommit：拖到下限前改过的宽度在这里落盘。
+              // 会话列表与看板共用「拖过阈值即收起、拖回阈值右侧即展开」这一套；宽度计算、阈值、落盘全部同一份。
+              // 收起方向各自记各自的布尔：看板 `boardSideCollapsed`、会话列表 `listCollapsed`。
+              if (v < SIDEBAR_COLLAPSE_AT && (railTab === 'chats' || railTab === 'board')) {
+                // 收起后手柄卸下、不再走 onCommit：拖到下限前改过的宽度在这里落盘（宽度共享同一份）。
                 saveLayout({ sidebarWidth: sidebarRef.current })
-                setCollapsed(true)
+                if (railTab === 'board') setBoardSideCollapsedPersist(true)
+                else setCollapsed(true)
                 return
               }
+              // 拖宽 / 拖窄都走这里：clampSidebar 双向夹取（SIDEBAR_MIN…SIDEBAR_MAX），与会话列表完全一致。
               setSidebarW(clampSidebar(v, window.innerWidth, railW))
             }}
             onCommit={() => saveLayout({ sidebarWidth: sidebarRef.current })}
@@ -660,9 +823,22 @@ export function ChatFirstShell(): React.JSX.Element {
         )}
         <IconRail
           tab={railTab}
-          // 点亮着的「对话」图标 = 收起 / 展开会话列表；点别的图标照常切页。
-          onTab={(tab) => (tab === 'chats' && railTab === 'chats' ? setCollapsed(!listCollapsed) : setRailTab(tab))}
+          // 点亮着的「对话」图标 = 收起 / 展开会话列表；点亮着的「看板」图标 = 收起 / 展开筛选栏；点别的图标照常切页。
+          onTab={(tab) => {
+            if (tab === 'chats' && railTab === 'chats') return setCollapsed(!listCollapsed)
+            /* 看板整页子屏（详情 / 结项 / 提交详情）里筛选栏已被整页替换、不显示：
+               此时点「看板」图标是「返回看板列表」，**不能**去切 `boardSideCollapsed`——
+               那样栏不在却改了持久化状态，退回列表才发现筛选栏被偷偷收起（操作与反馈脱节）。
+               只有列表页（筛选栏可能显示）才把该图标当收起/展开开关。 */
+            if (tab === 'board' && railTab === 'board')
+              return boardFullWidth
+                ? setBoardScreen(null)
+                : setBoardSideCollapsedPersist(!boardSideCollapsed)
+            setRailTab(tab)
+          }}
           listCollapsed={collapsed}
+          boardSideCollapsed={boardSideCollapsed}
+          boardFullWidth={boardFullWidth}
           onChatsHover={peekEnter}
           onChatsLeave={peekLeave}
           onOpenSettings={() => openSettings()}
@@ -680,6 +856,17 @@ export function ChatFirstShell(): React.JSX.Element {
             onAddByChat={addTaskByChat}
             onOpenChat={openThread}
           />
+        ) : railTab === 'board' ? (
+          // 「看板」tab：同定时任务，占满列表列 + 右侧内容（筛选栏 + 四列看板 + 卡详情）。
+          <BoardPane
+            onFullWidthChange={setBoardFullWidth}
+            screen={boardScreen}
+            onScreenChange={setBoardScreen}
+            sideCollapsed={boardSideCollapsed}
+            /* 点会话名 → 真的切到对话。`openThread` 会 `selectSession` + `setRailTab('chats')`，
+               `boardScreen` 留在外壳层，所以切回来还在原来那张卡上。 */
+            onOpenSession={openThread}
+          />
         ) : (
           <>
             <Rail
@@ -693,7 +880,6 @@ export function ChatFirstShell(): React.JSX.Element {
               onOpenThread={openThread}
               onOpenProfile={openProfile}
               onStartPersona={startWith}
-              onNewSessionAt={() => setNewSessionOpen(true)}
               onAddPersona={() => setEditor({ mode: 'create' })}
               onAddPersonaByChat={addPersonaByChat}
               onNewChatFromThread={newChatFromThread}
@@ -740,15 +926,34 @@ export function ChatFirstShell(): React.JSX.Element {
                 onAsk={respondAsk}
                 onPlan={respondPlan}
                 onMountReq={respondMount}
+                onDispatchReq={respondDispatch}
                 onOpenProposal={openProposal}
                 onOpenAutotask={openAutotask}
+                onResolveReport={resolveReport}
                 onDeleteTurns={deleteTurnsWithConfirm}
                 archived={!!railSessions.find((s) => s.id === currentSessionId)?.archived}
                 onUnarchive={() => setArchived(currentSessionId, false)}
+                /* 会话头部「看板认领胶囊」点击：跳到看板并打开那张卡。
+                   `boardScreen` 在外壳层（跨卸载保留），所以这里只是两条 setState，
+                   不需要新造导航机制 —— 与看板内部 `openCard` 落到的是同一个 state。 */
+                onOpenBoardCard={(cardId) => {
+                  setBoardScreen({ kind: 'detail', cardId })
+                  setRailTab('board')
+                }}
                 attention={sessionStates[currentSessionId]?.attention ?? false}
                 prefill={composerPrefill}
                 onPrefill={(text, quote) => setComposerPrefill({ text, nonce: Date.now(), quote })}
                 onPrefillConsumed={() => setComposerPrefill(null)}
+                onDispatch={openWorktreePicker}
+                dispatchOverlay={
+                  worktreePickerOpen && worktreeRepoRoot ? (
+                    <NewWorktreePicker
+                      repoRoot={worktreeRepoRoot}
+                      onClose={() => setWorktreePickerOpen(false)}
+                      onCreated={onWorktreeCreated}
+                    />
+                  ) : null
+                }
                 members={currentMembers}
                 formerMembers={formerMembers}
                 sessionStates={sessionStates}
@@ -803,19 +1008,6 @@ export function ChatFirstShell(): React.JSX.Element {
           onClose={() => setSettingsOpen(false)}
         />
       )}
-      {/* 新建会话对话框（§7.7）：选主目录 / 新工作区。主目录取当前打开的项目。 */}
-      {newSessionOpen && (
-        <NewSessionDialog
-          repoRoot={activeProject?.path ?? ''}
-          primaryBranch={primaryBranch}
-          onClose={() => setNewSessionOpen(false)}
-          onDone={(res) => {
-            setNewSessionOpen(false)
-            newSession(defaultPersonaId, res.focusRoot, defaultPersona?.model)
-            setRailTab('chats')
-          }}
-        />
-      )}
       {/* 从任务对话标题栏「编辑任务」打开的表单（同管理页）。不显示运行方式：这里是从某个对话进来的，改到别的对话后
           「返回」就会回到那个对话；运行方式到定时任务页里改。 */}
       {editTask && (
@@ -835,35 +1027,3 @@ export function ChatFirstShell(): React.JSX.Element {
   )
 }
 
-/**
- * 主目录当前分支（detached 时为 null）。
- *
- * 只服务「新建会话」对话框的描述行（`主目录，当前分支 my/dev`）。为什么不去读 worktree 快照：
- * 主目录不是 worktree，`worktree:brief` 对它返回 null；`git.status` 才是这里的事实来源，
- * 而且它已经带了 `detached`，不需要渲染层再自己判断。
- *
- * 拿不到（非 git 目录 / 出错）时返回 null —— 描述行会省掉分支那半句，不是错误态。
- */
-function usePrimaryBranch(root: string | null): string | null {
-  const [branch, setBranch] = useState<string | null>(null)
-  useEffect(() => {
-    if (!root) {
-      setBranch(null)
-      return
-    }
-    let live = true
-    void window.deva.git
-      .status(root)
-      .then((st) => {
-        if (!live) return
-        setBranch(st.isRepo && !st.detached ? st.branch : null)
-      })
-      .catch(() => {
-        if (live) setBranch(null)
-      })
-    return () => {
-      live = false
-    }
-  }, [root])
-  return branch
-}
