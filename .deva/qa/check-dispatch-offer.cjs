@@ -165,7 +165,22 @@ try {
   })
   const code = res.outputFiles[0].text
   const mod = { exports: {} }
-  new Function('module', 'exports', 'require', code)(mod, mod.exports, require)
+  /*
+   * 沙箱里的 `electron` 换成惰性桩，**不读真实二进制**。
+   *
+   * 这份 bundle 经 `chat-seed → model-view → config / secrets / http` 间接 `require('electron')`，
+   * 而 CI 用 `ELECTRON_SKIP_BINARY_DOWNLOAD=1` 不装二进制，直接 require 会抛
+   * 「Electron failed to install correctly」并把这条判据判成失败（真跑 `runOfferDispatchTool` 根本
+   * 用不到任何 electron 能力）。桩只吞掉 require 与属性访问，不改变被验的行为；
+   * 本机装了 electron 时同样走桩，判据结果与之前一致。
+   */
+  const electronStub = new Proxy(function () {}, {
+    get: () => electronStub,
+    apply: () => electronStub,
+    has: () => true
+  })
+  const sandboxRequire = (id) => (id === 'electron' ? electronStub : require(id))
+  new Function('module', 'exports', 'require', code)(mod, mod.exports, sandboxRequire)
   const { runOfferDispatchTool, OFFER_DISPATCH_TOOL, verifyDispatchSession } = mod.exports
 
   check(OFFER_DISPATCH_TOOL === 'offer_dispatch', '工具名 = offer_dispatch', OFFER_DISPATCH_TOOL)
