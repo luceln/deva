@@ -23,7 +23,18 @@ import { getSession } from './chat-store'
 import {
   queueBoardNotice,
   textCardFields,
+  textCommentAdded,
+  textCommentRemoved,
   textCommentResolved,
+  textCommitAdded,
+  textCommitComment,
+  textCommitRemoved,
+  textDecisionAdded,
+  textDecisionRemoved,
+  textDecisionStage,
+  textDiscarded,
+  textReopened,
+  textRestored,
   textConfirmDraft,
   textDecision,
   textMove,
@@ -189,9 +200,19 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle('taskboard:update', (_e, input: BoardCardUpdate): BoardWriteResult<BoardCard> =>
     noticeAfter(updateCard(input), (card) => ({ text: textCardFields(card, fieldLabels(input)), wake: false }))
   )
-  ipcMain.handle('taskboard:remove', (_e, id: string): BoardWriteResult<null> =>
-    deleteCard(id, BOARD_HUMAN_CALLER)
-  )
+  ipcMain.handle('taskboard:remove', (_e, id: string): BoardWriteResult<null> => {
+    /*
+     * 删卡（移进回收站）返回的是 `card: null`，所以不能走 `noticeAfter`——先取一份删除前的卡面
+     * 用来拼文案与找会话。写在**落盘之后**（`ok || write-failed` 同既有口径）：被 `invalid` 拦下
+     * （已结项 / 已在回收站）时板上零变化，不发通知。
+     */
+    const before = getCard(id)
+    const r = deleteCard(id, BOARD_HUMAN_CALLER)
+    if (before && (r.ok || r.reason === 'write-failed')) {
+      queueBoardNotice(before.sessionId, { text: textDiscarded(before), wake: true })
+    }
+    return r
+  })
   ipcMain.handle('taskboard:confirm-draft', (_e, id: string): BoardWriteResult<BoardCard> =>
     noticeAfter(confirmDraft(id, BOARD_HUMAN_CALLER), (card) => ({ text: textConfirmDraft(card), wake: true }))
   )
@@ -221,7 +242,10 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(
     'taskboard:add-comment',
     (_e, cardId: string, input: BoardCommentInput): BoardWriteResult<BoardCard> =>
-      addComment(cardId, input, BOARD_HUMAN_CALLER)
+      noticeAfter(addComment(cardId, input, BOARD_HUMAN_CALLER), (card) => ({
+        text: textCommentAdded(card, input.body),
+        wake: true
+      }))
   )
   /*
    * 删一条评论（人专用；AI 那边没有对应工具，见 `removeComment` 的权限说明）。
@@ -232,7 +256,10 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(
     'taskboard:remove-comment',
     (_e, cardId: string, commentId: string): BoardWriteResult<BoardCard> & { removed?: number } =>
-      removeComment(cardId, commentId, BOARD_HUMAN_CALLER)
+      noticeAfter(removeComment(cardId, commentId, BOARD_HUMAN_CALLER), (card) => ({
+        text: textCommentRemoved(card),
+        wake: true
+      }))
   )
   /*
    * 标记 / 取消标记某条一级评论「已解决」。
@@ -312,7 +339,10 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(
     'taskboard:add-decision',
     (_e, cardId: string, input: BoardDecisionInput): BoardWriteResult<BoardCard> =>
-      addDecision(cardId, input, BOARD_HUMAN_CALLER)
+      noticeAfter(addDecision(cardId, input, BOARD_HUMAN_CALLER), (card) => ({
+        text: textDecisionAdded(card, input.conclusion),
+        wake: true
+      }))
   )
   ipcMain.handle(
     'taskboard:set-decision-status',
@@ -325,19 +355,34 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(
     'taskboard:set-decision-stage',
     (_e, cardId: string, decisionId: string, stage: BoardDecision['stage']): BoardWriteResult<BoardCard> =>
-      setDecisionStage(cardId, decisionId, stage)
+      noticeAfter(setDecisionStage(cardId, decisionId, stage), (card) => ({
+        text: textDecisionStage(card, stage),
+        wake: true
+      }))
   )
   ipcMain.handle(
     'taskboard:remove-decision',
     (_e, cardId: string, decisionId: string): BoardWriteResult<BoardCard> =>
-      removeDecision(cardId, decisionId, BOARD_HUMAN_CALLER)
+      noticeAfter(removeDecision(cardId, decisionId, BOARD_HUMAN_CALLER), (card) => ({
+        text: textDecisionRemoved(card),
+        wake: true
+      }))
   )
   ipcMain.handle(
     'taskboard:add-commit',
-    (_e, cardId: string, commit: BoardCommitRef): BoardWriteResult<BoardCard> => addCommit(cardId, commit)
+    (_e, cardId: string, commit: BoardCommitRef): BoardWriteResult<BoardCard> =>
+      noticeAfter(addCommit(cardId, commit), (card) => ({
+        text: textCommitAdded(card, commit.sha),
+        wake: true
+      }))
   )
-  ipcMain.handle('taskboard:remove-commit', (_e, cardId: string, sha: string): BoardWriteResult<BoardCard> =>
-    removeCommit(cardId, sha)
+  ipcMain.handle(
+    'taskboard:remove-commit',
+    (_e, cardId: string, sha: string): BoardWriteResult<BoardCard> =>
+      noticeAfter(removeCommit(cardId, sha), (card) => ({
+        text: textCommitRemoved(card, sha),
+        wake: true
+      }))
   )
   /*
    * 提交评论：**第 4 个参数是可选的 `parentId`**（二级回复）。
@@ -350,7 +395,10 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(
     'taskboard:add-commit-comment',
     (_e, cardId: string, sha: string, body: string, parentId?: string): BoardWriteResult<BoardCard> =>
-      addCommitComment(cardId, sha, body, BOARD_HUMAN_CALLER.name, parentId)
+      noticeAfter(addCommitComment(cardId, sha, body, BOARD_HUMAN_CALLER.name, parentId), (card) => ({
+        text: textCommitComment(card, sha, body),
+        wake: true
+      }))
   )
   ipcMain.handle(
     'taskboard:closeout',
@@ -408,9 +456,13 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
    * 全部只读或走 `persist()`，没有绕过原子写的地方。
    */
   ipcMain.handle('taskboard:trash', (): BoardCard[] => listTrash())
-  ipcMain.handle('taskboard:restore-discarded', (_e, id: string): BoardWriteResult<BoardCard> => restoreDiscarded(id))
+  ipcMain.handle('taskboard:restore-discarded', (_e, id: string): BoardWriteResult<BoardCard> =>
+    noticeAfter(restoreDiscarded(id), (card) => ({ text: textRestored(card), wake: true }))
+  )
   ipcMain.handle('taskboard:closed', (): BoardCard[] => listClosed())
-  ipcMain.handle('taskboard:reopen', (_e, id: string): BoardWriteResult<BoardCard> => reopenCard(id))
+  ipcMain.handle('taskboard:reopen', (_e, id: string): BoardWriteResult<BoardCard> =>
+    noticeAfter(reopenCard(id), (card) => ({ text: textReopened(card), wake: true }))
+  )
   ipcMain.handle('taskboard:get-settings', (): BoardSettings => readBoardSettings())
   ipcMain.handle('taskboard:set-settings', (_e, patch: Partial<BoardSettings>): BoardWriteResult<BoardSettings> =>
     writeBoardSettings(patch)
