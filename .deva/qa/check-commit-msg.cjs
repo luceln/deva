@@ -4,12 +4,13 @@
  *
  * 规则与 `apps/desktop/src/main/services/board-commit-parse.ts` 的
  * `parseCardSeqs` / `isExemptCommit` **同源**：那边是 TS（主进程运行期用），这边是 JS
- * （hook 不能直接 require TS）。**改规则两处同步**，别只改一边。改完跑 `--self-test`
- * 与 `break-commit-msg.cjs` 双向确认。
+ * （hook 阶段跑的是 node，不能 import TS，双写无法消除）。**改规则两处同步**，别只改一边；
+ * 一致性由 `check-commit-parse-parity.cjs` 用同一批样例逐字比对，改歪一边就红。
  *
  * ## 规则（一句话）
  *
- * 非豁免提交，**中文侧**（首个 ` / ` 之前那段）必须至少有一个 `#N`。
+ * 非豁免提交，**中文侧**（首个 ` / ` 之前那段）必须至少有一个**合规** `#N`
+ * （全角 `＃` 先归一；`#0` 与超过上限的号不算）。
  *
  * 豁免（不需要卡号）：type ∈ `chore|docs|style|ci|build|refactor`；含 `[skip-board]`；
  * `merge` / `revert`；`fixup!` / `squash!`。
@@ -19,12 +20,22 @@
  *   node .deva/qa/check-commit-msg.cjs <msgfile>          # hook：git 传进来的 .git/COMMIT_EDITMSG
  *   node .deva/qa/check-commit-msg.cjs --range <before> <after>   # CI：逐条校验区间内提交
  *   node .deva/qa/check-commit-msg.cjs --self-test        # 内置样例自检
+ *
+ * 作为模块被 `require` 时导出 `{ parseCardSeqs, isExemptCommit, checkMessage }`（一致性判据用）。
  */
 'use strict'
 const fs = require('fs')
 const { execFileSync } = require('child_process')
 
 const EXEMPT_TYPES = new Set(['chore', 'docs', 'style', 'ci', 'build', 'refactor'])
+
+/* 与 board-commit-parse.ts 的 CARD_SEQ_MAX 同值；理由见那边的注释（hook 读不到 board.json，
+ * 只做范围校验，不做存在性校验）。 */
+const CARD_SEQ_MAX = 99999
+
+function normalizeCardHash(text) {
+  return String(text ?? '').replace(/\uFF03/g, '#')
+}
 
 const firstLineOf = (msg) =>
   (String(msg ?? '').split('\n').map((l) => l.trim()).find((l) => l.length > 0)) ?? ''
@@ -48,7 +59,7 @@ function isExemptCommit(msg) {
 function parseCardSeqs(msg) {
   const s = String(msg ?? '')
   if (isExemptCommit(s)) return []
-  const first = firstLineOf(s)
+  const first = normalizeCardHash(firstLineOf(s))
   const sep = first.indexOf(' / ')
   const cn = sep >= 0 ? first.slice(0, sep) : first
   const out = []
@@ -56,12 +67,12 @@ function parseCardSeqs(msg) {
   let m
   while ((m = re.exec(cn)) !== null) {
     const n = Number(m[1])
-    if (Number.isFinite(n) && !out.includes(n)) out.push(n)
+    if (Number.isFinite(n) && n >= 1 && n <= CARD_SEQ_MAX && !out.includes(n)) out.push(n)
   }
   return out
 }
 
-/** 一条消息是否合规：豁免或中文侧带卡号。 */
+/** 一条消息是否合规：豁免或中文侧带合规卡号。 */
 function checkMessage(msg) {
   const seqs = parseCardSeqs(msg)
   if (isExemptCommit(msg)) return { ok: true, reason: 'exempt', seqs }
@@ -118,8 +129,13 @@ function runSelfTest() {
     ['Merge branch dev into main', [], true],
     ['revert: 回退某提交', [], true],
     ['fixup! feat: x #1', [], true],
-    ['docs(readme): 更新说明 #7 / update readme', [], true], // docs 属豁免 type：整体豁免，不抽卡号
-    ['build: 升级依赖', [], true]
+    ['docs(readme): 更新说明 #7 / update readme', [], true], // docs 属豁免 type：整体豁免
+    ['build: 升级依赖', [], true],
+    /* #23 修的两处瑕疵：全角 ＃ 要认；#0 与超号不算合规。 */
+    ['feat: 修 ＃23 / fix full-width', [23], true],
+    ['feat: 修 #0 / zero', [], false],
+    ['feat: 修 #1234567 / huge', [], false],
+    ['feat: 修 #21 #1234567 / huge mixed', [21], true]
   ]
   let fails = 0
   for (const [msg, wantSeqs, wantOk] of cases) {
@@ -167,4 +183,7 @@ function main() {
   process.exit(fails > 0 ? 1 : 0)
 }
 
-main()
+/* 作为模块被 require（一致性判据）时只导出函数，不跑 CLI。 */
+module.exports = { parseCardSeqs, isExemptCommit, isExemptType, checkMessage, CARD_SEQ_MAX }
+
+if (require.main === module) main()

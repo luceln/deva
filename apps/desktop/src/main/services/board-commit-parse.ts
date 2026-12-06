@@ -3,7 +3,8 @@
  *
  * 只做一件事：从一条 commit message 里认出它挂了哪几张看板卡。规则与
  * `.deva/qa/check-commit-msg.cjs`（commit-msg hook / CI 校验）**同源**——那边是 JS 重写一份
- * （hook 不能直接 require TS），改规则时**两处同步**，别只改一边。
+ * （hook 阶段跑的是 node，不能 import TS，所以双写无法消除），改规则时**两处同步**；
+ * 一致性由 `.deva/qa/check-commit-parse-parity.cjs` 用同一批样例逐字比对，改歪一边就红。
  *
  * 为什么放 `main/services` 而不是 `shared/`：消费方只有主进程（`git.ts` 的提交回执、
  * `board-commit-capture.ts`），渲染层不 import 它——符合 `shared/AGENTS.md`
@@ -12,6 +13,24 @@
 
 /** 不要求卡号的 type（提交信息约定里的豁免集）。 */
 const EXEMPT_TYPES = new Set(['chore', 'docs', 'style', 'ci', 'build', 'refactor'])
+
+/**
+ * 卡号上限（超出即视为「不是卡号」）。
+ *
+ * 为什么需要一个上限、又为什么是常数：不设上限时 `#1234567` 这种手滑/引用也能算合规，
+ * hook 就形同放行。判「这张卡真的存在」要读 `board.json`——而 **hook 阶段读不到运行时数据**
+ * （主进程还没起、数据在用户主目录），所以只做**范围**校验，不做存在性校验：存在性交给
+ * `board-commit-capture.ts`（那时主进程在跑，卡不存在会返回 `not-found`）。
+ *
+ * 取值：看板 `seq` 全局递增，当前是个位到几百的规模；99999 是留足几十倍的余量，
+ * 既能挡住明显的超大号，又不会在可预见的使用周期里误伤真卡。
+ */
+const CARD_SEQ_MAX = 99999
+
+/** 中文输入法下常打出全角 `＃`（U+FF03）：归一成半角 `#`，否则用户写 `＃23` 会被误拒。 */
+export function normalizeCardHash(text: string): string {
+  return String(text ?? '').replace(/\uFF03/g, '#')
+}
 
 /** 取第一条非空行（提交标题）。 */
 function firstLineOf(message: string): string {
@@ -58,14 +77,17 @@ export function isExemptCommit(message: string): boolean {
  * 之前的部分再抽 `#N`。这样 `fix(board): 修 #21 / ref #999` 里的 `#999`（英文侧的 PR 引用）
  * 不会被误当成卡号——这是最容易错的一处，判据里有专门的样例钉它。
  *
+ * **归一**：全角 `＃` 先转半角；**范围**：只收 `1..CARD_SEQ_MAX` 的号（`#0`、`#1234567` 丢掉，
+ * 理由见 `CARD_SEQ_MAX`）。
+ *
  * 返回 `[]` 的四种情形：豁免 type、含 `[skip-board]`、`merge` / `revert`、
- * `fixup!` / `squash!`。其余情况若中文侧一个 `#N` 都没有，也返回 `[]`（调用方据此知道
+ * `fixup!` / `squash!`。其余情况若中文侧一个合规 `#N` 都没有，也返回 `[]`（调用方据此知道
  * 「这条提交没声明卡号」，而不是「解析失败」）。
  */
 export function parseCardSeqs(message: string): number[] {
   const msg = String(message ?? '')
   if (isExemptCommit(msg)) return []
-  const first = firstLineOf(msg)
+  const first = normalizeCardHash(firstLineOf(msg))
   const sep = first.indexOf(' / ')
   const cn = sep >= 0 ? first.slice(0, sep) : first
   const out: number[] = []
@@ -73,7 +95,7 @@ export function parseCardSeqs(message: string): number[] {
   let m: RegExpExecArray | null
   while ((m = re.exec(cn)) !== null) {
     const n = Number(m[1])
-    if (Number.isFinite(n) && !out.includes(n)) out.push(n)
+    if (Number.isFinite(n) && n >= 1 && n <= CARD_SEQ_MAX && !out.includes(n)) out.push(n)
   }
   return out
 }
