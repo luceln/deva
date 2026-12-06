@@ -19,6 +19,8 @@
  * | `board-notice.ts` 的 `flushBoardNotices` 改成「每条一个通知」（不合并） | `merge` 的 M1 / `mixed-wake` 的 X1 |
  * | `flushBoardNotices` 的 `wake` 改成只看最后一条 `items[items.length-1].wake` | `mixed-wake` 的 X2 |
  * | 删掉 `board-ipc.ts` `taskboard:set-column` 的 `noticeAfter` | `ipc` 的 P1 |
+ * | 删掉 `board-ipc.ts` `taskboard:add-comment` 的 `noticeAfter` | `human-writes` 的 A1 |
+ * | 删掉 `board-ipc.ts` `taskboard:remove-commit` 的 `noticeAfter` | `human-writes` 的 A8 |
  * | 删掉 `req-resolve.ts` `resolveAdvance` 的 `queueBoardNotice` | `advance` 的 A1 |
  *
  * 用法：node .deva/qa/check-board-action-notice.cjs [--child <场景>]
@@ -306,6 +308,138 @@ async function runChild(scenario) {
     assert('P4 文案陈述「用户在看板上把…移到…」', /用户在看板上把/.test(q[0].body) && /移到/.test(q[0].body), q[0].body.replace(/\n/g, '⏎'))
   }
 
+  // ── human-writes：11 个人工写入口各出一条通知、wake:true ───────────────────
+  if (scenario === 'human-writes') {
+    const SHA = 'a'.repeat(40)
+    const C2 = 'card-n2'
+    const C3 = 'card-n3'
+    const C4 = 'card-n4'
+    writeBoard([
+      card(CARD, 1, {
+        column: 'building',
+        sessionId: SID,
+        comments: [{ id: 'cm1', authorId: 'user', authorName: '本机用户', body: '旧评论', createdAt: NOW, resolved: false }],
+        decisions: [
+          { id: 'd1', conclusion: '用 wheel 方案', reason: 'r', scope: 'renderer', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: NOW }
+        ]
+      }),
+      card(C2, 2, { sessionId: SID, discardedAt: NOW }),
+      card(C3, 3, { sessionId: SID, closedAt: NOW }),
+      card(C4, 4, { sessionId: SID })
+    ])
+    seedSession()
+    lock()
+    M.ipc.registerBoardIpc(() => M.stub.__test.makeWindow('main'))
+    const h = M.stub.__test.ipcHandlers
+    /** 每次调用后立刻 flush 并清空队列，这样每条断言只看这一次动作的通知。 */
+    const flush = () => {
+      M.notice.flushBoardNotices(SID)
+      const q = notices()
+      M.bg.pendingNotices.delete(SID)
+      return q
+    }
+    const one = (label, ch, fn, textRe) => {
+      assert(`W ${ch} 已注册`, typeof h.get(ch) === 'function', typeof h.get(ch))
+      const r = fn()
+      const q = flush()
+      assert(`W ${label}：写成功`, r.ok === true, JSON.stringify(r).slice(0, 80))
+      assert(`W ${label}：恰好一条通知、wake:true`, q.length === 1 && q[0].wake === true, `q=${q.length} wake=${q[0]?.wake}`)
+      assert(`W ${label}：文案陈述用户做了什么`, textRe.test(q[0]?.body ?? ''), (q[0]?.body ?? '').replace(/\n/g, '⏎'))
+      return q[0]?.body ?? ''
+    }
+
+    const bComment = one(
+      'A1 人写评论',
+      'taskboard:add-comment',
+      () =>
+        h.get('taskboard:add-comment')(null, CARD, {
+          authorId: 'user',
+          authorName: '本机用户',
+          body: '这里应该改用 overlay 滚动条方案，否则右边的滚动条会把卡面压窄一圈'
+        }),
+      /用户在看板上给.*写了一条评论/
+    )
+    assert('W A1 评论只带摘要（长正文被截断加省略号）', /…/.test(bComment), bComment.replace(/\n/g, '⏎'))
+
+    one(
+      'A2 人删评论',
+      'taskboard:remove-comment',
+      () => h.get('taskboard:remove-comment')(null, CARD, 'cm1'),
+      /用户删掉了.*上的一条评论/
+    )
+
+    one(
+      'A3 人加决策',
+      'taskboard:add-decision',
+      () =>
+        h.get('taskboard:add-decision')(null, CARD, {
+          conclusion: '改用 overlay 方案',
+          reason: '滚动条压卡面',
+          scope: 'renderer',
+          stage: 'detail',
+          status: 'proposed',
+          decidedBy: 'user'
+        }),
+      /用户给.*加了一条决策「改用 overlay 方案」/
+    )
+
+    one(
+      'A4 人改决策层级',
+      'taskboard:set-decision-stage',
+      () => h.get('taskboard:set-decision-stage')(null, CARD, 'd1', 'scope'),
+      /用户把.*上一条决策的层级改成了「范围」/
+    )
+
+    one(
+      'A5 人删决策',
+      'taskboard:remove-decision',
+      () => h.get('taskboard:remove-decision')(null, CARD, 'd1'),
+      /用户删掉了.*上的一条决策/
+    )
+
+    one(
+      'A6 人挂提交',
+      'taskboard:add-commit',
+      () => h.get('taskboard:add-commit')(null, CARD, { sha: SHA, message: 'feat: x #1 / y' }),
+      /用户手动把提交 aaaaaaaa 挂到了/
+    )
+
+    one(
+      'A7 人给提交回评论',
+      'taskboard:add-commit-comment',
+      () => h.get('taskboard:add-commit-comment')(null, CARD, SHA, '这条提交和卡对不上，删掉它'),
+      /回了一条评论/
+    )
+
+    one(
+      'A8 人删提交关联',
+      'taskboard:remove-commit',
+      () => h.get('taskboard:remove-commit')(null, CARD, SHA),
+      /用户删掉了.*上指向 aaaaaaaa 的提交关联/
+    )
+
+    one(
+      'A9 人从回收站恢复',
+      'taskboard:restore-discarded',
+      () => h.get('taskboard:restore-discarded')(null, C2),
+      /从回收站恢复到了看板/
+    )
+
+    one(
+      'A10 人重新打开结项卡',
+      'taskboard:reopen',
+      () => h.get('taskboard:reopen')(null, C3),
+      /用户重新打开了/
+    )
+
+    one(
+      'A11 人把卡移进回收站',
+      'taskboard:remove',
+      () => h.get('taskboard:remove')(null, C4),
+      /移进了回收站/
+    )
+  }
+
   console.log(`  〔${scenario}〕PASS ${pass} / FAIL ${fail}`)
   try {
     fs.rmSync(ROOT, { recursive: true, force: true })
@@ -336,7 +470,8 @@ function runParent() {
     ['decision', 'D 确认决策 → 唤醒通知'],
     ['draft', 'C 确认草稿 → 唤醒通知'],
     ['hold', 'H 先不动 → 不唤醒但进队列'],
-    ['ipc', 'P 用户拖卡（board-ipc）→ 一条通知']
+    ['ipc', 'P 用户拖卡（board-ipc）→ 一条通知'],
+    ['human-writes', 'W 11 个人工写入口各出一条 wake:true 通知']
   ]
 
   for (const [name, label] of SCENARIOS) {
@@ -369,14 +504,28 @@ function runParent() {
       'taskboard:set-column-with-note',
       'taskboard:restore-column',
       'taskboard:set-decision-status',
-      'taskboard:save-detail'
+      'taskboard:save-detail',
+      /* #24 补漏的 11 个人工写入口 */
+      'taskboard:add-comment',
+      'taskboard:remove-comment',
+      'taskboard:add-decision',
+      'taskboard:remove-decision',
+      'taskboard:set-decision-stage',
+      'taskboard:add-commit',
+      'taskboard:remove-commit',
+      'taskboard:add-commit-comment',
+      'taskboard:restore-discarded',
+      'taskboard:reopen',
+      'taskboard:remove'
     ]
     for (const ch of wired) {
-      /* 取该通道的 handler 片段（从通道名到下一个 ipcMain.handle 之前），看里面有没有 noticeAfter。 */
+      /* 取该通道的 handler 片段（从通道名到下一个 ipcMain.handle 之前），看里面有没有通知调用。 */
       const at = ipc.indexOf(`'${ch}'`)
       const nxt = ipc.indexOf('ipcMain.handle', at + 1)
       const seg = at >= 0 ? ipc.slice(at, nxt < 0 ? undefined : nxt) : ''
-      assert(`S ${ch} 接了通知`, at >= 0 && /noticeAfter\(/.test(seg), at >= 0 ? (/noticeAfter\(/.test(seg) ? 'wired' : '未接') : '通道不存在')
+      /* `taskboard:remove` 返回 `card:null`，走 `queueBoardNotice`（删前先取卡），两种都算接上。 */
+      const hasNotice = /noticeAfter\(|queueBoardNotice\(/.test(seg)
+      assert(`S ${ch} 接了通知`, at >= 0 && hasNotice, at >= 0 ? (hasNotice ? 'wired' : '未接') : '通道不存在')
     }
 
     const notice = stripComments(fs.readFileSync(path.join(SVC, 'board-notice.ts'), 'utf8'))

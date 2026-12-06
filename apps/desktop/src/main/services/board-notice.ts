@@ -39,7 +39,7 @@
  * 而且它们也被 AI 工具面调用，AI 自己的动作不需要给自己发通知。人触发的入口只有两处：
  * 渲染层 IPC（`board-ipc.ts`，身份恒 `BOARD_HUMAN_CALLER`）与会话内需求卡的确认（`req-resolve.ts`）。
  */
-import type { BoardCard, BoardColumn } from '../../shared/board-protocol'
+import type { BoardCard, BoardColumn, BoardDecision } from '../../shared/board-protocol'
 import { BOARD_COLUMN_LABEL } from '../../shared/board-protocol'
 import type { ChatModelConfig } from '../../shared/chat-protocol'
 import { enqueueNotice } from './background-tasks'
@@ -191,4 +191,97 @@ export function textCommentResolved(card: CardRef, resolved: boolean): string {
   return resolved
     ? `用户把 ${cardRef(card)} 上的一条评论标记为已解决`
     : `用户把 ${cardRef(card)} 上的一条评论取消标记了已解决`
+}
+
+/* ── 下面这批：#24 复核时漏掉的「人工写入口」（#24 补漏）──────────────────────
+ *
+ * 判断标准与前一批相同：**用户在看板上自己写下的东西，会话下一轮读卡时会看到**，
+ * 所以都要通知；差别只在文案说清「写了 / 删了 / 改了什么」。
+ *
+ * 评论与提交评论只带正文**摘要**（`brief`），全文留给 AI 下次 `board_get` 去读——
+ * 把几百字塞进通知既撑上下文，也可能过期。
+ */
+
+/** 正文摘要：压掉换行与多余空白，超过 `max` 字就截断加省略号。 */
+function brief(text: string | undefined, max = 32): string {
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim()
+  if (!s) return ''
+  return s.length > max ? `${s.slice(0, max)}…` : s
+}
+
+/** 界面上显示 8 位；通知里同样只给 8 位，够 AI 用它去 `board_get` / `board_link_commit` 对上。 */
+function shortSha(sha: string | undefined): string {
+  const s = String(sha ?? '').trim()
+  return s.length > 8 ? s.slice(0, 8) : s || '（未知提交）'
+}
+
+/** 决策层级的中文名（与 `BoardDecisionBlock.tsx` 的三档短标签一致：语义 / 范围 / 细节）。 */
+const STAGE_LABEL: Record<BoardDecision['stage'], string> = {
+  semantic: '语义',
+  scope: '范围',
+  detail: '细节'
+}
+
+/** 人在卡上写了一条评论（只带摘要，全文让 AI 自己读卡）。 */
+export function textCommentAdded(card: CardRef, body: string): string {
+  const b = brief(body)
+  return b
+    ? `用户在看板上给 ${cardRef(card)} 写了一条评论：${b}`
+    : `用户在看板上给 ${cardRef(card)} 写了一条评论`
+}
+
+/** 人删掉了一条评论（可能正是 AI 自己写的那条，AI 该知道）。 */
+export function textCommentRemoved(card: CardRef): string {
+  return `用户删掉了 ${cardRef(card)} 上的一条评论`
+}
+
+/** 人给某条提交回了一条评论。 */
+export function textCommitComment(card: CardRef, sha: string, body: string): string {
+  const b = brief(body)
+  return b
+    ? `用户在看板上给 ${cardRef(card)} 的提交 ${shortSha(sha)} 回了一条评论：${b}`
+    : `用户在看板上给 ${cardRef(card)} 的提交 ${shortSha(sha)} 回了一条评论`
+}
+
+/** 人新增了一条决策。 */
+export function textDecisionAdded(card: CardRef, conclusion: string): string {
+  const b = brief(conclusion, 40)
+  return b
+    ? `用户给 ${cardRef(card)} 加了一条决策「${b}」`
+    : `用户给 ${cardRef(card)} 加了一条决策`
+}
+
+/** 人删掉了一条决策（AI 的结论可能就此消失，必须通知）。 */
+export function textDecisionRemoved(card: CardRef): string {
+  return `用户删掉了 ${cardRef(card)} 上的一条决策`
+}
+
+/** 人改了一条决策的层级（语义 / 范围 / 细节）。 */
+export function textDecisionStage(card: CardRef, stage: BoardDecision['stage']): string {
+  return `用户把 ${cardRef(card)} 上一条决策的层级改成了「${STAGE_LABEL[stage] ?? stage}」`
+}
+
+/** 人手动挂了一条提交关联。 */
+export function textCommitAdded(card: CardRef, sha: string): string {
+  return `用户手动把提交 ${shortSha(sha)} 挂到了 ${cardRef(card)}`
+}
+
+/** 人删掉了一条提交关联（典型场景：修 amend 留下的死链）。 */
+export function textCommitRemoved(card: CardRef, sha: string): string {
+  return `用户删掉了 ${cardRef(card)} 上指向 ${shortSha(sha)} 的提交关联`
+}
+
+/** 人把卡移进回收站。 */
+export function textDiscarded(card: CardRef): string {
+  return `用户把 ${cardRef(card)} 移进了回收站`
+}
+
+/** 人从回收站恢复了一张卡。 */
+export function textRestored(card: CardRef): string {
+  return `用户把 ${cardRef(card)} 从回收站恢复到了看板`
+}
+
+/** 人重新打开了已结项的卡（它会回到看板、重新可写）。 */
+export function textReopened(card: CardRef): string {
+  return `用户重新打开了 ${cardRef(card)}`
 }
