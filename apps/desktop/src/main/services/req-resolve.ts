@@ -77,6 +77,7 @@ import { reflowCloseoutToMemory } from './board-closeout-memory'
 import { enqueueNotice } from './background-tasks'
 import { injectResult } from './chat-result-inject'
 import { compacting, proposalWriting, rewinding } from './chat-locks'
+import { queueBoardNotice, textAdvance, textAdvanceHold, textConfirmDraft, textDecision } from './board-notice'
 import { emit } from './chat-state'
 import { type StoredSession, getSession, save as saveProject } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull, type ResolvedModel } from './model-resolve'
@@ -271,7 +272,12 @@ function resolveDraft(
   if (seed.kind !== 'reqdraft') return { ok: false, error: 'bad-action' }
   if (!yes) {
     /* 「取消」：板上零变化（草稿还是草稿，留在板上等用户处置）。
-     * 回灌（只陈述事实）：告诉 AI 这次转正被取消，卡仍是草稿。 */
+     * 回灌（只陈述事实）：告诉 AI 这次转正被取消，卡仍是草稿。
+     * 通知（#24）`wake:false`：AI 不需要动，但要知道申请已被否。 */
+    queueBoardNotice(s.id, {
+      text: `用户取消了这个草稿转正的提议，#${seed.seq}「${seed.title}」仍是草稿`,
+      wake: false
+    })
     return finish(s, toolUseId, 'rejected', {
       result: `用户取消了这个草稿转正的提议，#${seed.seq}「${seed.title}」仍是草稿，没有改动。`
     })
@@ -285,6 +291,8 @@ function resolveDraft(
 
   const r = confirmDraftAndClaim(card.id, s.id, caller, seed.sessionTitle || sessionTitleOf(s))
   if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+  /* 通知（#24）：`wake:true` —— 草稿成了正式卡，AI 该按正式卡口径继续做。 */
+  queueBoardNotice(s.id, { text: textConfirmDraft(card), wake: true })
   return finish(s, toolUseId, 'accepted', { cardId: card.id })
 }
 
@@ -325,7 +333,13 @@ function resolveDecision(
      * 用户日后要清掉那条候选，用看板详情页的删除入口（那是人可做的操作）。
      *
      * 回灌（只陈述事实）：告诉 AI 决策候选被驳回、没入库。
+     *
+     * 通知（#24）`wake:true`：用户做了「驳回」这个决定，AI 该知道别再按这条候选往下做。
      */
+    queueBoardNotice(s.id, {
+      text: textDecision({ seq: seed.seq, title: seed.cardTitle }, false, seed.conclusion),
+      wake: true
+    })
     return finish(s, toolUseId, 'rejected', {
       result: `用户驳回了这个决策候选，没有入库。#${seed.seq}「${seed.cardTitle}」。`
     })
@@ -355,6 +369,8 @@ function resolveDecision(
 
   const r = setDecisionStatus(card.id, target.id, { status: 'confirmed' }, caller)
   if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+  /* 通知（#24）：`wake:true` —— 决策入库是真变化，AI 该按已定结论继续做。 */
+  queueBoardNotice(s.id, { text: textDecision(card, true, conclusion || target.conclusion), wake: true })
   return finish(s, toolUseId, 'accepted', { cardId: card.id })
 }
 
@@ -390,7 +406,14 @@ function resolveAdvance(
   if (!yes) {
     /* 「先不动」：板上零变化。
      * 回灌（只陈述事实 + 列没动）：用户点「先不动」**没有给任何意见**，故只写他做了什么，
-     * **不要**写「按用户意见修改」——AI 没意见可依，会凭空猜该改什么。 */
+     * **不要**写「按用户意见修改」——AI 没意见可依，会凭空猜该改什么。
+     *
+     * 通知（#24）：`wake:false` —— 用户只是点了「先不动」，不需要 AI 立刻动；
+     * 但这件事得让它知道，否则下一轮还以为申请在等。 */
+    queueBoardNotice(s.id, {
+      text: textAdvanceHold({ seq: seed.seq ?? 0, title: seed.title ?? '' }, seed.from),
+      wake: false
+    })
     return finish(s, toolUseId, 'held', {
       result: `用户暂不认可这次推进，${cardRef(seed)} 仍停在「${colLabel(seed.from)}」，没有移动。`
     })
@@ -424,6 +447,11 @@ function resolveAdvance(
    */
   const r = setColumn(card.id, seed.to, false, caller)
   if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+  /*
+   * 通知（#24）：`wake:true` —— 推进是真变化，AI 该知道并把后续（里程碑 / 提交 / 子卡）跟上。
+   * 只在写盘成功后发：被 stale / 写失败拦下时板上没变，发出去反而误导。
+   */
+  queueBoardNotice(s.id, { text: textAdvance(card, seed.from, seed.to), wake: true })
   return finish(s, toolUseId, 'done', {
     cardId: card.id,
     /* 回灌（只陈述事实）：告诉 AI 列真的变了（从 seed.from 到 seed.to）。 */
