@@ -1,0 +1,425 @@
+#!/usr/bin/env node
+/**
+ * 判据：#17「看板 ↔ 会话流程同步」（决策 A–G）+ 结项准入校验。
+ *
+ * ## 守什么
+ *
+ * 1. **父卡跟上子卡**（决策 A/C/B）：`board_child_state` 改状态成功后，`clarify` 的父卡当场出一张
+ *    「确认推进」F 卡（一次跳到 `building`）；用户确认后父卡真的在 `building`。
+ * 2. **结项要 AI 自己拟**（决策 D）：子卡全部结算 → 回执让 AI 调 `board_propose_closeout`，
+ *    **不**由聚合函数凭空造四组；那条路正常产出 G 卡种子。
+ * 3. **结项准入两道门**（决策 C/5 + 留痕完整性）：
+ *    · 有未结算子卡 → `closeoutCard` 与 `runBoardProposeCloseout` **都**拒；
+ *    · 单张卡缺决策 / 验收 / 提交 → 拒，文案点名缺哪样；
+ *    · **父卡豁免留痕**（容器卡自己没有提交也能结）。
+ * 4. **锁 L1 拆两段**（决策 E）：长回合进行中点「确认推进」→ `ok:true`；此刻 `messages` **一个字没变**，
+ *    回灌进了延后队列，回合结束 / 下轮开始前才注入。
+ * 5. **同目标档只弹一次**（决策 C 去重）。
+ *
+ * ## 反向验证（跑完判据后手工做，做完必须恢复）
+ *
+ * | 破坏方式 | 应变红的断言 |
+ * | --- | --- |
+ * | `board-child.ts` 的 `aggregateParentAction` 把 `beforeBuilding` 反写成 `!beforeBuilding` | A1 / A4 |
+ * | 删掉 `board-card.ts` 里 `closeoutGate` 那两行 | G1 / G2 / G3 |
+ * | `closeoutGate` 里删掉留痕那段（只留子卡那段） | T2 / T3 |
+ * | `shouldPromptParent` 的返回值恒为 true（去掉去重） | D2 |
+ * | `req-resolve.ts` 的 `finish` 把 `injectResult` 换回 `writeBackResult` | I4 |
+ * | `chat-turns.ts` 删掉两处 `flushPendingResultInject` | I6 / I5（下一轮注入） |
+ *
+ * 为什么一个场景一个子进程：`board-store.ts` 是模块级懒加载（`loaded` 常驻内存），一个进程里
+ * 第二次读到的 `board.json` 不会被重读，断言会假绿（同 `check-req-lock-scope.cjs`）。
+ *
+ * 用法：node .deva/qa/check-board-conversation-sync.cjs [--child <场景>]
+ */
+'use strict'
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const { spawnSync } = require('child_process')
+const { stripComments } = require('./lib/strip-comments.cjs')
+
+const QA = __dirname
+const REPO = path.resolve(QA, '..', '..')
+const SRC = path.join(REPO, 'apps', 'desktop', 'src')
+const SVC = path.join(SRC, 'main', 'services')
+const STUB = path.join(QA, 'stub-electron.cjs')
+
+const NOW = 1700000000000
+const SID = 'sess-sync'
+const TU = 'tu-child-1'
+const PARENT = 'card-parent'
+const CHILD_A = 'card-child-a'
+const CHILD_B = 'card-child-b'
+const SOLO = 'card-solo'
+
+/** 一张卡的面（协议字段一个不缺的骨架；`over` 覆盖差异项）。 */
+const card = (id, seq, over) => ({
+  id,
+  seq,
+  title: `卡 ${seq}`,
+  kind: 'req',
+  column: 'clarify',
+  projectId: 'p1',
+  draft: false,
+  dragged: false,
+  createdAt: NOW,
+  updatedAt: NOW,
+  enteredColumnAt: NOW,
+  comments: [],
+  decisions: [],
+  commits: [],
+  verifications: [],
+  milestones: [],
+  claims: [],
+  creator: { id: 'user', name: '本机用户' },
+  ...over
+})
+
+const child = (id, seq, state) =>
+  card(id, seq, { parentId: PARENT, childState: state, childOrder: seq - 1, column: 'clarify' })
+
+const messagesOf = (tid) => [
+  { role: 'user', content: 'go' },
+  { role: 'assistant', content: [{ type: 'tool_use', id: tid, name: 'board_child_state', input: { cardId: CHILD_A, state: 'doing' } }] },
+  { role: 'user', content: [{ type: 'tool_result', toolUseId: tid, content: '子卡状态已改为 doing', isError: false }] }
+]
+
+// ══ 子进程一侧 ═══════════════════════════════════════════════════════════════
+async function runChild(scenario) {
+  const ROOT = path.join(os.tmpdir(), `deva-board-sync-${process.pid}`)
+  process.env.DEVA_HOME = path.join(ROOT, 'home')
+  process.env.TEST_HOME = process.env.DEVA_HOME
+  process.env.TEST_APPDATA = path.join(ROOT, 'app')
+  process.env.TEST_TMP = ROOT
+  for (const k of ['DEVA_HOME', 'TEST_HOME', 'TEST_APPDATA', 'TEST_TMP'])
+    fs.mkdirSync(process.env[k], { recursive: true })
+  fs.writeFileSync(
+    path.join(process.env.DEVA_HOME, 'config.json'),
+    JSON.stringify({ models: { activeModelId: 'm1:gpt', providers: [] } }, null, 2)
+  )
+
+  let pass = 0
+  let fail = 0
+  const ok = (n, d) => {
+    pass++
+    console.log(`  PASS ${n}${d !== undefined ? ' :: ' + d : ''}`)
+  }
+  const bad = (n, d) => {
+    fail++
+    console.log(`  FAIL ${n}${d !== undefined ? ' :: ' + d : ''}`)
+  }
+  const assert = (n, cond, detail) => (cond ? ok(n, detail) : bad(n, detail))
+
+  const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
+  const outDir = path.join(QA, 'dist', 'board-conversation-sync')
+  fs.mkdirSync(outDir, { recursive: true })
+  const entry = path.join(outDir, `entry-${process.pid}.ts`)
+  const out = path.join(outDir, `bundle-${process.pid}.cjs`)
+  fs.writeFileSync(
+    entry,
+    [
+      `export * as tools from ${JSON.stringify(path.join(SVC, 'tools.ts'))}`,
+      `export * as resolve from ${JSON.stringify(path.join(SVC, 'req-resolve.ts'))}`,
+      `export * as propose from ${JSON.stringify(path.join(SVC, 'req-proposal.ts'))}`,
+      `export * as store from ${JSON.stringify(path.join(SVC, 'chat-store.ts'))}`,
+      `export * as cardMod from ${JSON.stringify(path.join(SVC, 'board-card.ts'))}`,
+      `export * as boardStore from ${JSON.stringify(path.join(SVC, 'board-store.ts'))}`,
+      `export * as childMod from ${JSON.stringify(path.join(SVC, 'board-child.ts'))}`,
+      `export * as inject from ${JSON.stringify(path.join(SVC, 'chat-result-inject.ts'))}`,
+      `export * as locks from ${JSON.stringify(path.join(SVC, 'chat-locks.ts'))}`
+    ].join('\n')
+  )
+  const b = esbuild.buildSync({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    logLevel: 'silent',
+    alias: { electron: STUB },
+    nodePaths: [path.join(REPO, 'node_modules'), path.join(REPO, 'apps', 'desktop', 'node_modules')]
+  })
+  fs.writeFileSync(out, b.outputFiles[0].text)
+  try {
+    fs.unlinkSync(entry)
+  } catch {
+    /* ignore */
+  }
+  const M = require(out)
+  try {
+    fs.unlinkSync(out)
+  } catch {
+    /* ignore */
+  }
+
+  const boardFile = path.join(process.env.DEVA_HOME, 'board.json')
+  const chatsDir = path.join(process.env.DEVA_HOME, 'data', 'chats')
+  const sessionFile = path.join(chatsDir, `${SID}.json`)
+  const CTX = { workspaceRoot: null, memoryScopeRoot: null, sessionId: SID, personaId: 'general' }
+
+  const writeBoard = (cards) => {
+    fs.mkdirSync(chatsDir, { recursive: true })
+    fs.writeFileSync(
+      boardFile,
+      JSON.stringify({ version: 1, cards, projects: [{ id: 'p1', name: '测试项目' }] }, null, 2)
+    )
+  }
+  const diskCard = (id) => JSON.parse(fs.readFileSync(boardFile, 'utf8')).cards.find((c) => c.id === id)
+  const boardBytes = () => (fs.existsSync(boardFile) ? fs.readFileSync(boardFile, 'utf8') : '')
+  const seedSession = (tid) => {
+    M.childMod.resetPromptMemo()
+    const s = M.store.ensureSession(SID, { personaId: 'general' })
+    s.title = '同步会话'
+    s.createdAt = 1
+    s.updatedAt = 1
+    s.messages = messagesOf(tid)
+    s.reqproposals = {}
+    return s
+  }
+
+  // ── A：父卡 clarify + 一张子卡 doing → 出「确认推进」种子，确认后父卡到 building ──
+  if (scenario === 'advance') {
+    writeBoard([
+      card(PARENT, 1, { column: 'clarify' }),
+      child(CHILD_A, 2, 'pending'),
+      child(CHILD_B, 3, 'pending')
+    ])
+    seedSession(TU)
+    const r = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'doing' }, CTX)
+    const seed = r.reqproposal
+    assert('A1 子卡转 doing 时，clarify 的父卡当场出一张推进种子', !!seed && seed.kind === 'reqadvance', JSON.stringify(seed ?? null))
+    assert('A2 目标是 building（一次跳档，决策 B）', seed?.to === 'building', seed?.to)
+    assert('A3 种子指向的是父卡（不是被改的那张子卡）', seed?.cardId === PARENT && seed?.seq === 1, `${seed?.cardId}#${seed?.seq}`)
+    assert('A4 回执里明确让 AI 别再 board_move 父卡', /不要再去 board_move/.test(r.content), r.content.slice(-80))
+
+    /* 模拟 agent-loop：把种子记进边车（`registerReqProposal` 就是做这个）。 */
+    M.propose.registerReqProposal(M.store.getSession(SID), TU, seed)
+    const res = M.resolve.resolveReq(SID, TU, 'advance')
+    assert('A5 用户点「确认推进」→ ok:true', res.ok === true && res.status === 'done', JSON.stringify(res))
+    assert('A6 父卡真的在 building', diskCard(PARENT).column === 'building', diskCard(PARENT).column)
+    assert('A7 没有顺手改子卡所在列（只动父卡）', diskCard(CHILD_A).column === 'clarify', diskCard(CHILD_A).column)
+  }
+
+  // ── D：同目标档只弹一次 ──────────────────────────────────────────────────
+  if (scenario === 'dedupe') {
+    writeBoard([card(PARENT, 1, { column: 'clarify' }), child(CHILD_A, 2, 'pending')])
+    seedSession(TU)
+    const r1 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'doing' }, CTX)
+    const r2 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'doing' }, CTX)
+    assert('D1 第一次改状态出卡', !!r1.reqproposal, JSON.stringify(r1.reqproposal ?? null))
+    assert('D2 状态没再变 → 不再弹第二张（同目标档只弹一次）', !r2.reqproposal, JSON.stringify(r2.reqproposal ?? null))
+    const r3 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'done' }, CTX)
+    assert(
+      'D3 状态再变（唯一一张子卡结算）→ 允许再弹一次，且换口径为「子卡已全部完成」',
+      r3.reqproposal?.basis === '子卡已全部完成',
+      JSON.stringify(r3.reqproposal ?? null)
+    )
+
+    /* 父卡推进到 building 之后，同样「全结算」就变成结项口径（决策 D：让 AI 自己拟四组）。 */
+    M.boardStore.getCard(PARENT).column = 'building'
+    const r4 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'dropped' }, CTX)
+    assert(
+      'D4 父卡在 building + 子卡全结算 → 回执让 AI 调 board_propose_closeout（不凭空造种子）',
+      !r4.reqproposal && /board_propose_closeout/.test(r4.content),
+      r4.summary
+    )
+  }
+
+  // ── C：子卡全结算 → 结项回执 + board_propose_closeout 出 G 卡种子 ─────────
+  if (scenario === 'closeout-ask') {
+    writeBoard([
+      card(PARENT, 1, { column: 'building' }),
+      child(CHILD_A, 2, 'doing'),
+      child(CHILD_B, 3, 'pending')
+    ])
+    seedSession(TU)
+    const r = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'done' }, CTX)
+    const r2 = await M.tools.executeTool('board_child_state', { cardId: CHILD_B, state: 'dropped' }, CTX)
+    /* 只看最后那次调用（最后一张子卡结算时聚合才变成「结项」口径）。 */
+    const asked = /board_propose_closeout/.test(r2.content)
+    assert('C1 子卡全部结算后，回执让 AI 自己拟结项（决策 D）', asked, r2.summary)
+    assert('C2 不凭空造结项种子（四组只能由 AI 拟）', !r.reqproposal && !r2.reqproposal, '无 reqproposal')
+
+    const pr = await M.tools.executeTool(
+      'board_propose_closeout',
+      { cardId: PARENT, groups: { stable1: ['做完了'], stable2: [], improve1: [], improve2: [] } },
+      CTX
+    )
+    assert('C3 调 board_propose_closeout 正常产出 reqcloseout 种子', pr.reqproposal?.kind === 'reqcloseout', JSON.stringify(pr.reqproposal ?? pr.content))
+  }
+
+  // ── G：结项硬拦（未结算子卡）人 / AI 两条路都拒 ────────────────────────────
+  if (scenario === 'gate-children') {
+    writeBoard([
+      card(PARENT, 1, { column: 'building' }),
+      child(CHILD_A, 2, 'done'),
+      child(CHILD_B, 3, 'doing')
+    ])
+    seedSession(TU)
+    const before = boardBytes()
+    const r = M.cardMod.closeoutCard(PARENT, { stable1: 'x', stable2: '', improve1: '', improve2: '' })
+    assert('G1 有未结算子卡 → closeoutCard 拒绝', r.ok === false && r.reason === 'invalid', JSON.stringify(r))
+    assert('G2 拒绝文案给出还差几张', /还有 1 张子卡未完成/.test(r.message ?? ''), r.message)
+    assert('G3 板上一个字节没动（拒绝就是零写入）', boardBytes() === before, boardBytes() === before ? '未写盘' : '被写了')
+
+    const pr = await M.tools.executeTool(
+      'board_propose_closeout',
+      { cardId: PARENT, groups: { stable1: ['x'], stable2: [], improve1: [], improve2: [] } },
+      CTX
+    )
+    assert('G4 会话里提议结项也被同一条判据拦下', pr.isError === true && /子卡未完成/.test(pr.content), pr.content)
+  }
+
+  // ── T：留痕完整性（单张卡缺决策 / 验收 / 提交）──────────────────────────────
+  if (scenario === 'gate-trail') {
+    writeBoard([card(SOLO, 5, { column: 'building' })])
+    seedSession(TU)
+    const groups = { stable1: 'x', stable2: '', improve1: '', improve2: '' }
+    const r0 = M.cardMod.closeoutCard(SOLO, groups)
+    assert(
+      'T1 三样全缺 → 拒绝，文案点名决策 / 验收 / 提交',
+      r0.ok === false && /决策/.test(r0.message) && /验收/.test(r0.message) && /提交/.test(r0.message),
+      r0.message
+    )
+
+    /* 直接改内存里的那张卡：`board-store` 是懒加载，重写文件不会被重读（这正是分进程的原因）。 */
+    M.boardStore.getCard(SOLO).decisions = [
+      { id: 'd1', conclusion: 'c', reason: 'r', scope: 's', stage: 'detail', status: 'confirmed', decidedBy: 'ai', createdAt: NOW }
+    ]
+    const r1 = M.cardMod.closeoutCard(SOLO, groups)
+    assert('T2 补了决策 → 仍拒，缺项只剩验收 / 提交', r1.ok === false && /还缺 2 项留痕，不能结项：验收、提交/.test(r1.message), r1.message)
+
+    M.boardStore.getCard(SOLO).verifications = [{ id: 'v1', title: '跑判据', category: 'positive', result: 'pass', createdAt: NOW }]
+    const r2 = M.cardMod.closeoutCard(SOLO, groups)
+    assert('T3 补了验收 → 仍拒，缺项只剩提交', r2.ok === false && /还缺 1 项留痕，不能结项：提交/.test(r2.message), r2.message)
+
+    M.boardStore.getCard(SOLO).commits = [{ sha: 'abc1234', title: 'fix: x', at: NOW }]
+    const r3 = M.cardMod.closeoutCard(SOLO, groups)
+    assert('T4 三样齐 → 允许结项', r3.ok === true, JSON.stringify(r3).slice(0, 120))
+  }
+
+  // ── P：父卡豁免留痕（容器卡自己没有提交也能结）────────────────────────────
+  if (scenario === 'gate-parent') {
+    writeBoard([
+      card(PARENT, 1, { column: 'building' }),
+      child(CHILD_A, 2, 'done'),
+      child(CHILD_B, 3, 'dropped')
+    ])
+    seedSession(TU)
+    const r = M.cardMod.closeoutCard(PARENT, { stable1: '子项都做完了', stable2: '', improve1: '', improve2: '' })
+    assert('P1 父卡（有子卡）没提交也允许结项（容器豁免）', r.ok === true, JSON.stringify(r))
+  }
+
+  // ── I：锁 L1 —— 长回合里点确认成功，回灌延后到下一轮 ──────────────────────
+  if (scenario === 'inject') {
+    writeBoard([card(PARENT, 1, { column: 'clarify' }), child(CHILD_A, 2, 'doing')])
+    const s = seedSession(TU)
+    M.propose.registerReqProposal(s, TU, {
+      kind: 'reqadvance',
+      cardId: PARENT,
+      seq: 1,
+      title: '卡 1',
+      from: 'clarify',
+      to: 'building',
+      basis: '子卡已开始'
+    })
+    M.locks.busySessions.set(SID, 'turn-x')
+    const msgsBefore = JSON.stringify(s.messages)
+
+    const r = M.resolve.resolveReq(SID, TU, 'advance')
+    assert('I1 回合进行中（busySessions 为真）点「确认推进」→ ok:true', r.ok === true, JSON.stringify(r))
+    assert('I2 父卡已落盘到 building（段 1 立即成功）', diskCard(PARENT).column === 'building', diskCard(PARENT).column)
+    assert('I3 边车终态已落盘', JSON.parse(fs.readFileSync(sessionFile, 'utf8')).reqproposals[TU].status === 'done', JSON.stringify(JSON.parse(fs.readFileSync(sessionFile, 'utf8')).reqproposals[TU]))
+    assert('I4 此刻 messages 一个字没变（回灌延后，段 2）', JSON.stringify(M.store.getSession(SID).messages) === msgsBefore, JSON.stringify(M.store.getSession(SID).messages) === msgsBefore ? '未变' : '被改了')
+    assert('I5 回灌进了延后队列（等下一轮注入）', M.inject.pendingResultInjectCount(SID) === 1, String(M.inject.pendingResultInjectCount(SID)))
+
+    /* 模拟「本轮结束 / 下轮开始前」：忙标记消失后注入。 */
+    M.locks.busySessions.delete(SID)
+    const n = M.inject.flushPendingResultInject(SID)
+    const after = JSON.stringify(M.store.getSession(SID).messages)
+    assert('I6 空闲后注入 1 条', n === 1, String(n))
+    assert('I7 注入后那条 tool_result 变成「用户确认了推进」', /用户确认了推进/.test(after), after.slice(-120))
+    assert('I8 落盘的会话文件也带上了这条回灌', /用户确认了推进/.test(fs.readFileSync(sessionFile, 'utf8')), '已落盘')
+    assert('I9 队列排空（不会重复注入）', M.inject.pendingResultInjectCount(SID) === 0, String(M.inject.pendingResultInjectCount(SID)))
+  }
+
+  console.log(`  〔${scenario}〕PASS ${pass} / FAIL ${fail}`)
+  try {
+    fs.rmSync(ROOT, { recursive: true, force: true })
+  } catch {
+    /* ignore */
+  }
+  process.exit(fail ? 1 : 0)
+}
+
+// ══ 主进程一侧（汇总 + 静态结构）═════════════════════════════════════════════
+
+function runParent() {
+let pass = 0
+let fail = 0
+const ok = (n, d) => {
+  pass++
+  console.log(`  PASS ${n}${d !== undefined ? ' :: ' + d : ''}`)
+}
+const bad = (n, d) => {
+  fail++
+  console.log(`  FAIL ${n}${d !== undefined ? ' :: ' + d : ''}`)
+}
+const assert = (n, cond, detail) => (cond ? ok(n, detail) : bad(n, detail))
+
+const SCENARIOS = [
+  ['advance', 'A 父卡 clarify + 子卡 doing → 出推进卡，确认后到 building'],
+  ['dedupe', 'D 同目标档只弹一次'],
+  ['closeout-ask', 'C 子卡全结算 → 让 AI 自己调 board_propose_closeout'],
+  ['gate-children', 'G 未结算子卡 → 结项两条路都拒'],
+  ['gate-trail', 'T 留痕不齐 → 结项拒（决策 / 验收 / 提交逐项）'],
+  ['gate-parent', 'P 父卡豁免留痕'],
+  ['inject', 'I 锁 L1：忙时确认即时成功、回灌延后']
+]
+
+for (const [name, label] of SCENARIOS) {
+  console.log(`\n${label}`)
+  const r = spawnSync(process.execPath, [__filename, '--child', name], { encoding: 'utf8' })
+  const out = (r.stdout || '') + (r.stderr || '')
+  const p = (out.match(/^\s+PASS /gm) || []).length
+  const f = (out.match(/^\s+FAIL /gm) || []).length
+  for (const line of out.split('\n')) if (/^\s+(PASS|FAIL|〔)/.test(line)) console.log(line)
+  pass += p
+  fail += f
+  if (r.status !== 0 && f === 0) {
+    console.log(out.split('\n').slice(0, 25).join('\n'))
+    bad(`${label} 子进程异常退出`, `code=${r.status}`)
+  }
+  assert(`${label} 有条断言`, p + f > 0, `PASS ${p} / FAIL ${f}`)
+}
+
+console.log('\n静态结构')
+{
+  /* 源码断言先剥注释（元判据 T1 / T8）：注释里写对了、代码里没做，不能算绿。 */
+  const bc = stripComments(fs.readFileSync(path.join(SVC, 'board-child.ts'), 'utf8'))
+  assert('S1 聚合判据是纯函数（`aggregateParentAction` 不读盘）', /export function aggregateParentAction\(/.test(bc), '有')
+  assert('S2 结项准入只有一处实现（`closeoutGate`）', (bc.match(/export function closeoutGate\(/g) || []).length === 1, '一处')
+
+  const cardMod = stripComments(fs.readFileSync(path.join(SVC, 'board-card.ts'), 'utf8'))
+  assert('S3 人拖结项走了准入校验', /closeoutGate\(/.test(cardMod), 'closeoutCard 里调了 closeoutGate')
+
+  const tools = stripComments(fs.readFileSync(path.join(SVC, 'tools.ts'), 'utf8'))
+  assert('S4 会话里提议结项走了同一条准入校验', /const gate = closeoutGate\(c, /.test(tools), 'runBoardProposeCloseout 里调了 closeoutGate')
+
+  const rr = stripComments(fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8'))
+  assert('S5 段 2 走延后注入（`finish` 里是 injectResult 不是 writeBackResult）', /injectResult\(s, toolUseId/.test(rr) && !/writeBackResult\(/.test(rr), 'injectResult')
+  assert('S6 段 1 用的是窄锁 proposalWriting（不是 historyLocked）', /proposalWriting\.add\(sessionId\)/.test(rr) && !/historyLocked\s*\(/.test(rr), '窄锁')
+
+  const turns = stripComments(fs.readFileSync(path.join(SVC, 'chat-turns.ts'), 'utf8'))
+  const flushCalls = (turns.match(/flushPendingResultInject\(sessionId\)/g) || []).length
+  assert('S7 注入有两个落点（本轮结束 / 下轮开始前）', flushCalls === 2, `出现 ${flushCalls} 次`)
+}
+
+console.log(`\n结果：PASS ${pass} / FAIL ${fail}`)
+process.exit(fail ? 1 : 0)
+}
+
+if (process.argv[2] === '--child') void runChild(process.argv[3])
+else runParent()

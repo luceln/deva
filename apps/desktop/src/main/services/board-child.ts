@@ -1,5 +1,5 @@
-import { type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
-import { persist, writableCard, type BoardClaimSource, touchClaim } from './board-store'
+import { BOARD_COLUMN_ORDER, type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
+import { isClosed, isDiscarded, persist, writableCard, type BoardClaimSource, touchClaim } from './board-store'
 
 /**
  * 看板 · 子卡状态（主进程）：**AI 专属的写入口**。
@@ -127,4 +127,185 @@ export function setChildShelved(
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
   return { ok: true, card: c }
+}
+
+// ── 父卡聚合（决策 C）────────────────────────────────────────────────────────
+
+/**
+ * 子卡是否**已结算**：`done` / `dropped`。
+ *
+ * **搁置不算结算**：`shelvedAt` 只表达「这个先不做」，`childState` 一个字都不动（见文件头），
+ * 所以一张搁置中的子卡，它原来的状态仍是「没做完」——放它过去等于让父卡带着未做的工作结项。
+ */
+export function isChildSettled(c: BoardCard): boolean {
+  return c.childState === 'done' || c.childState === 'dropped'
+}
+
+/** 某父卡名下**仍活着**的子卡（已结项 / 回收站的不算：它们已经不在这张板上了）。 */
+export function liveChildren(parentId: string, cards: readonly BoardCard[]): BoardCard[] {
+  return cards.filter((c) => c.parentId === parentId && !isClosed(c) && !isDiscarded(c))
+}
+
+/**
+ * 未结算的子卡（结项硬拦的判据，决策 C/5）。
+ *
+ * `closeoutCard`（人拖结项）与 `runBoardProposeCloseout`（会话提议结项）**都**用它，
+ * 两条路各查一次：一处少查就等于留了一个绕过口。
+ */
+export function unsettledChildren(parentId: string, cards: readonly BoardCard[]): BoardCard[] {
+  return liveChildren(parentId, cards).filter((c) => !isChildSettled(c))
+}
+
+/** 父卡该做什么：只有两件（决策 C），其余一律 `null`（不打扰）。 */
+export type ParentAggregate =
+  | { kind: 'advance'; target: 'building'; basis: string }
+  | { kind: 'closeout'; basis: string }
+  | null
+
+/**
+ * 父卡聚合：**纯函数**，只读入参，不碰盘。
+ *
+ * 规则（方案 `notes/proposed/2026-12-06-board-conversation-sync.md` 的「父子聚合规则」）：
+ *
+ * | 子卡状态 | 父卡当前 | 结果 |
+ * | --- | --- | --- |
+ * | 有 `doing`，或部分已结算 | 早于 building | `advance` → building |
+ * | 全部 `done` / `dropped` | building | `closeout` |
+ * | 全部 `done` / `dropped` | 早于 building | `advance` → building（先推进，下轮再结项） |
+ * | 其余（全 pending、父卡已到 building 但还有没做完的 …） | — | `null` |
+ *
+ * 边界：
+ *  - **草稿父卡不聚合**：草稿还没成真卡，推它等于替用户确认；子卡是草稿同理（跟随父卡）。
+ *  - **父卡已结项 / 在回收站** → `null`。
+ *  - **一张活子卡都没有** → `null`（父卡是分类容器，没装东西就没什么可跟的）。
+ *  - 父卡在 `cancel`（列序 -1）→ `null`，不猜方向。
+ *
+ * 为什么目标列固定 `building` 而不是逐格推：决策 B——父卡是**汇总**，用户点一次就该到位；
+ * 逐格会弹三次卡。`resolveAdvance` 以 confirmed 身份写盘，那位身份不受「AI 一格」限制。
+ */
+export function aggregateParentAction(
+  parent: BoardCard,
+  cards: readonly BoardCard[]
+): ParentAggregate {
+  if (parent.draft) return null
+  if (isClosed(parent) || isDiscarded(parent)) return null
+  const children = liveChildren(parent.id, cards)
+  if (children.length === 0) return null
+  const beforeBuilding =
+    BOARD_COLUMN_ORDER.indexOf(parent.column) >= 0 &&
+    BOARD_COLUMN_ORDER.indexOf('building') > BOARD_COLUMN_ORDER.indexOf(parent.column)
+  const unsettled = children.filter((c) => !isChildSettled(c))
+  if (unsettled.length === 0) {
+    if (parent.column === 'building') return { kind: 'closeout', basis: '子卡已全部完成' }
+    if (beforeBuilding) return { kind: 'advance', target: 'building', basis: '子卡已全部完成' }
+    return null
+  }
+  if (!beforeBuilding) return null
+  const anyDoing = children.some((c) => c.childState === 'doing')
+  const anySettled = children.length !== unsettled.length
+  if (anyDoing) return { kind: 'advance', target: 'building', basis: '子卡已经开始做了' }
+  if (anySettled) return { kind: 'advance', target: 'building', basis: '子卡部分完成' }
+  return null
+}
+
+/**
+ * 子卡状态的指纹：任一子卡的状态 / 搁置 / 结项 / 回收桶变了，指纹就变。
+ *
+ * 用途只有一个——**去重**（决策 C）：「同目标档只弹一次；用户点『先不动』后不再自动弹，
+ * 除非子卡状态再变」。按指纹判，天然覆盖了「held 之后」：用户没理那张卡时指纹不变，
+ * 所以不会重复弹；他真推了子卡，指纹一变就允许再弹一次。
+ *
+ * 故意**不读边车的 `held`**：那个状态在会话侧，工具层读不到，而且「用户点了先不动」与
+ * 「用户直接无视」对父卡来说是一回事——都不该催第二遍。
+ */
+export function childrenSignature(parentId: string, cards: readonly BoardCard[]): string {
+  return cards
+    .filter((c) => c.parentId === parentId)
+    .map(
+      (c) =>
+        `${c.id}:${c.childState ?? '-'}:${c.shelvedAt ?? 0}:${c.closedAt ?? 0}:${c.discardedAt ?? 0}`
+    )
+    .sort()
+    .join('|')
+}
+
+/**
+ * 本进程内「已提示过的目标档」。
+ *
+ * 只活在内存里（不落盘、不加 `board.json` 字段）：这是一次性去重，重启后最多再弹一次，
+ * 比往协议里塞一个跨版本要迁移的字段划算。键是父卡 id，值是「目标档 + 那次提示时的指纹」。
+ */
+const prompted = new Map<string, string>()
+
+/** 该不该为这张父卡弹卡：同目标档 + 同指纹只放行一次。 */
+export function shouldPromptParent(parentId: string, target: string, signature: string): boolean {
+  const key = `${target}|${signature}`
+  if (prompted.get(parentId) === key) return false
+  prompted.set(parentId, key)
+  return true
+}
+
+/** 清空去重记忆（判据用：每个用例都要从「没提示过」开始）。 */
+export function resetPromptMemo(): void {
+  prompted.clear()
+}
+
+// ── 结项准入（决策 C/5 + 留痕完整性）──────────────────────────────────────────
+
+/**
+ * 结项准入校验：**人拖结项**（`board-card.ts` 的 `closeoutCard`）与**会话里提议结项**
+ * （`tools.ts` 的 `runBoardProposeCloseout`）共用这一处判断。
+ *
+ * 两道门：
+ *
+ * 1. **子卡必须结算完**（决策 C/5）：还有 `pending` / `doing` 的子卡就不许结。
+ *    父卡是分类容器，子卡没做完就结项 = 把没干的工作一起埋了。
+ * 2. **留痕要齐**（用户 2026-12 追加：「都要结项了，还很多空寥寥的，什么决策、子项都是空的」）：
+ *    提交 ≥ 1、验收 ≥ 1、决策 ≥ 1。缺哪样说哪样，不做「留痕不完整」这种笼统话。
+ *
+ * ## 两条豁免（**别过度**）
+ *
+ * - **父卡豁免留痕**：有子卡的卡是容器，它的账在子卡上。#1 这类父卡自己没有提交，
+ *   若照拦就永远结不了项。
+ * - **单张卡不要求子项**：没有子卡不是缺陷，是形态。
+ *
+ * 返回的是「能不能结」+ 一句人话原因，不写盘、不判列（列与结项态由调用方先判——
+ * 一张已经结项的卡该说的是「已经结项过」，不是「缺留痕」）。
+ */
+export function closeoutGate(
+  card: BoardCard,
+  cards: readonly BoardCard[]
+):
+  | { ok: true }
+  | { ok: false; message: string } {
+  /* 先判「是不是容器」：有子卡（含已结项的）就是父卡，留痕豁免。 */
+  const isParent = cards.some((c) => c.parentId === card.id)
+  if (!isParent) {
+    const missing: string[] = []
+    if ((card.decisions ?? []).length === 0) missing.push('决策')
+    if ((card.verifications ?? []).length === 0) missing.push('验收')
+    if ((card.commits ?? []).length === 0) missing.push('提交')
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        message:
+          `还缺 ${missing.length} 项留痕，不能结项：${missing.join('、')}都是空的。` +
+          `结项前补齐——决策用 board_propose_decision 记取舍、验收用 board_verify 记证据、提交用 board_link_commit 挂上。`
+      }
+    }
+  }
+  const unfinished = unsettledChildren(card.id, cards)
+  if (unfinished.length > 0) {
+    const seqs = unfinished
+      .slice(0, 5)
+      .map((c) => `#${c.seq}`)
+      .join('、')
+    return {
+      ok: false,
+      message:
+        `还有 ${unfinished.length} 张子卡未完成（${seqs}${unfinished.length > 5 ? ' 等' : ''}），` +
+        `先把它们做到 done 或标 dropped 再结项。`
+    }
+  }
+  return { ok: true }
 }
