@@ -1,5 +1,6 @@
 /**
- * 对话优先外壳各部分共用的小件：路径与时间辅助、头像与头像组、折叠过渡、悬停菜单、分段选择器、开关。
+ * 对话优先外壳各部分共用的小件：路径与时间辅助、头像与头像组、折叠过渡、悬停菜单、分段选择器、
+ * 开关、下拉收起规则与 `.cf-members` 入口胶囊。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Persona } from '../mock/extensions'
@@ -215,15 +216,18 @@ export function Segmented({
   value,
   onChange,
   options,
-  ariaLabel
+  ariaLabel,
+  className
 }: {
   value: string
   onChange: (v: string) => void
   options: Array<{ v: string; label: string }>
   ariaLabel: string
+  /** 额外修饰类（如看板评论 / 提交的 `bd__seg`）。默认只用基础类 `cf-seg`。 */
+  className?: string
 }): React.JSX.Element {
   return (
-    <div className="cf-seg" role="radiogroup" aria-label={ariaLabel}>
+    <div className={className ?? 'cf-seg'} role="radiogroup" aria-label={ariaLabel}>
       {options.map((o) => (
         <button
           key={o.v}
@@ -335,4 +339,95 @@ export function useStableCallback<A extends unknown[], R>(fn: (...args: A) => R)
   const ref = useRef(fn)
   ref.current = fn
   return useCallback((...args: A) => ref.current(...args), [])
+}
+
+/**
+ * 「最早 / 最新」排序分段（`.cf-seg bd__seg`）：看板提交列表与一级评论**共用同一份**。
+ * 两处一旦各写一份，排序方向或选项顺序迟早反着来。`ariaLabel` 由调用方给（读屏要念出在排什么）。
+ */
+export function SortSeg({
+  ariaLabel,
+  newestFirst,
+  onChange
+}: {
+  ariaLabel: string
+  newestFirst: boolean
+  onChange: (newestFirst: boolean) => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <Segmented
+      className="cf-seg bd__seg"
+      ariaLabel={ariaLabel}
+      value={newestFirst ? 'newest' : 'oldest'}
+      onChange={(v) => onChange(v === 'newest')}
+      options={[
+        { v: 'oldest', label: t('cf.board.segOldest') },
+        { v: 'newest', label: t('cf.board.segNewest') }
+      ]}
+    />
+  )
+}
+
+/**
+ * 下拉胶囊的收起规则：点外部、Esc、窗口失焦都收起。开着时给 body 打 `cf-pop-open`，
+ * 把窗口拖动区（`-webkit-app-region: drag`）临时改成可点击（见 `redesign.css`），点标题栏也能收起。
+ *
+ * 成员条 / 定时任务条 / 需求徽标三处是**同一份规则**（原先各抄一遍，改一处容易漏另两处）。
+ * 收起 = `setAt(null)`，故直接收状态设置器；`setState` 本身引用恒定，依赖实际只有 `open`。
+ */
+export function usePopClose(
+  open: boolean,
+  ref: React.RefObject<HTMLElement | null>,
+  setAt: React.Dispatch<React.SetStateAction<number | null>>
+): void {
+  useEffect(() => {
+    if (!open) return
+    const close = (): void => setAt(null)
+    const onDown = (e: MouseEvent): void => {
+      if (!ref.current?.contains(e.target as Node)) close()
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') close()
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('blur', close)
+    document.body.classList.add('cf-pop-open')
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('blur', close)
+      document.body.classList.remove('cf-pop-open')
+    }
+  }, [open, ref, setAt])
+}
+
+/**
+ * `.cf-members` 的入口按钮（成员条 / 定时任务条 / 需求徽标**同一形状**）：
+ * `aria-label` 是数量文案、`aria-expanded` 跟开合，点击把入口的 `offsetLeft` 回报给调用方
+ * （下拉列表据此对齐入口左边）。图标与数量由调用方以 children 给——三处的图标不同。
+ */
+export function MembersPill({
+  open,
+  countText,
+  onToggle,
+  children
+}: {
+  open: boolean
+  countText: string
+  onToggle: (entryLeft: number) => void
+  children?: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      className={`cf-members__entry${open ? ' is-open' : ''}`}
+      aria-label={countText}
+      aria-expanded={open}
+      onClick={(e) => onToggle(e.currentTarget.offsetLeft)}
+    >
+      {children}
+    </button>
+  )
 }

@@ -24,7 +24,7 @@ import { useI18n } from '../i18n/i18n'
 import {
   formatDuration
 } from '../features/chat/blocks'
-import { fill, useShortTime, Avatar } from './shell-common'
+import { fill, useShortTime, Avatar, MembersPill, usePopClose } from './shell-common'
 import { useSchedulePreview } from './TasksPane'
 import { Conversation } from './Conversation'
 
@@ -69,27 +69,8 @@ export function TaskBar({
   const [at, setAt] = useState<number | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   const open = at !== null
-  // 收起规则同成员列表（见 MemberBar）。
-  useEffect(() => {
-    if (!open) return
-    const close = (): void => setAt(null)
-    const onDown = (e: MouseEvent): void => {
-      if (!ref.current?.contains(e.target as Node)) close()
-    }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close()
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    window.addEventListener('blur', close)
-    document.body.classList.add('cf-pop-open')
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-      window.removeEventListener('blur', close)
-      document.body.classList.remove('cf-pop-open')
-    }
-  }, [open])
+  // 收起规则同成员列表（见 MemberBar；共用 `usePopClose`）。
+  usePopClose(open, ref, setAt)
   const anyBusy = tasks.some((x) => sessionStates[x.sessionId]?.streaming)
   const [, setTick] = useState(0)
   useEffect(() => {
@@ -101,17 +82,11 @@ export function TaskBar({
   const countText = fill(t(tasks.length === 1 ? 'cf.task.countOne' : 'cf.task.count'), { n: String(tasks.length) })
   return (
     <div className="cf-members" ref={ref}>
-      <button
-        type="button"
-        className={`cf-members__entry${open ? ' is-open' : ''}`}
-        aria-label={countText}
-        aria-expanded={open}
-        onClick={(e) => setAt(open ? null : e.currentTarget.offsetLeft)}
-      >
+      <MembersPill open={open} countText={countText} onToggle={(left) => setAt(open ? null : left)}>
         {/* 入口用闹钟，与左侧对话行右下角的定时任务徽标一致；点开后的列表行与任务对话才用日历钟 */}
         <AlarmClock size={15} />
         {tasks.length}
-      </button>
+      </MembersPill>
       {open && (
         <div className="cf-members__dd" style={{ left: at }}>
           <div className="cf-members__head">{countText}</div>
