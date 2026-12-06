@@ -298,20 +298,76 @@
   text-overflow: ellipsis;
 }
 .bd__colbody {
-  /* `flex: 1` 是必需的：列是 flex 列、列头 `flex: none`，列体不吃剩余高度的话
-     卡少时列体只按内容高度、贴着列头，空列图标就顶在顶部而不是居中；
-     卡多时也照样要能撑满并滚动。 */
+  /* 列体分两层（见 `BoardColumnScroll.tsx` 顶部说明）：这一层只管尺寸与留白，滚动发生在
+     `.bd__colbody__scroller`，自绘滑块浮在**右侧这条既有留白里**（`padding-right` 就是轨道宽度），
+     所以滚动条不占任何内容宽度——卡面宽度与「有没有滚动条」无关。
+     上一版用 `scrollbar-gutter: stable` 预留槽位，已被撤掉：它只是让所有列一起变窄，
+     且右留白多出一条槽（实测左 8 / 右 16），卡面看着「左贴右宽」，用户明确否掉。 */
+  position: relative;
   flex: 1;
+  min-height: 0;
+  padding: var(--space-2);
+  overflow: hidden;
+}
+.bd__colbody__scroller {
+  /* 真正滚动的层。占满外层内容盒（外层已扣掉四周留白），卡间距仍用 `gap`。 */
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-2);
+  height: 100%;
   min-height: 0;
   overflow-y: auto;
-  /* 始终预留滚动条槽位：卡多到出现纵向滚动条的列，可用宽度会比不滚动的列少一条滚动条（8px），
-     表现为「同一列宽下，滚动那列的卡片明显更窄」（实测 135 vs 143px，右边缘空一截）。
-     `stable` 让所有列都留槽，卡片宽度一致；代价是不滚动的列右侧多一条同宽留白。 */
-  scrollbar-gutter: stable;
+  overflow-x: hidden;
+  /* 原生滚动条彻底藏掉：它的宽度、外观一律交给下面的自绘滑块。
+     `scrollbar-width` 管 Firefox / 新 Chromium，`::-webkit-scrollbar` 管本仓（Electron）实际效果。 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  /* 焦点光圈只在键盘进来时出现（`:focus-visible`），鼠标点进列里不该有框。 */
+  outline: none;
+}
+.bd__colbody__scroller::-webkit-scrollbar {
+  display: none;
+}
+.bd__colbody__scroller:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius);
+}
+
+/* 轨道：竖着铺满滚动层的可视高度，横向落在外层 `padding-right` 这条留白里（不新增留白）。 */
+.bd__colbody__rail {
+  position: absolute;
+  top: var(--space-2);
+  bottom: var(--space-2);
+  right: 0;
+  width: var(--space-2);
+  pointer-events: none;
+}
+/* 不溢出时整条轨道不画（不是画一条空槽）。 */
+.bd__colbody__rail[data-empty] {
+  display: none;
+}
+/* 滑块：宽 4px，在 8px 留白里居中（离卡面 2px、离列边框 2px），不压到卡片。
+   高度与位移由 JS 写 `--thumb-h` / `--thumb-y`（见 `BoardColumnScroll.tsx` 的 `sync`）。 */
+.bd__colbody__thumb {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  width: calc(var(--space-2) - 4px);
+  height: var(--thumb-h, 0px);
+  border-radius: var(--radius-full);
+  background: var(--scrollbar);
+  transform: translateY(var(--thumb-y, 0px));
+  pointer-events: auto;
+  cursor: grab;
+  transition: background 0.12s ease;
+}
+.bd__colbody__thumb:hover {
+  background: var(--fg-subtle);
+}
+.bd__colbody__thumb[data-drag] {
+  background: var(--fg-subtle);
+  cursor: grabbing;
 }
 
 /* 卡面高度**不强求等高** —— 卡多到需要滚动时，flex/grid 都分配不到剩余空间，
@@ -319,7 +375,7 @@
    所以卡高照旧随内容走：有标签的卡高、没标签的矮。
    下面这条只保证 `.bd__cardact` 能贴到卡底——它在内容少的卡里把动作行往下推，
    视觉上比"动作行紧跟在标签后面"稳一点。 */
-.bd__colbody > .bd__card {
+.bd__colbody__scroller > .bd__card {
   /* `flex-shrink: 0` 是关键：卡多时不许把内容压扁（字数一样的卡高度必须一致）。 */
   flex: 0 0 auto;
 }

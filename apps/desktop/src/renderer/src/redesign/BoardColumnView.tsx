@@ -20,6 +20,7 @@ import { MessageCircle, Clock, RotateCcw, MoreHorizontal, Trash2, Ban } from 'lu
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { BoardCardChildren } from './BoardCardChildren'
+import { BoardColumnScroll } from './BoardColumnScroll'
 import {
   COLUMN_LABEL_KEY,
   COLUMN_EMPTY_ICON,
@@ -262,6 +263,10 @@ export function BoardColumnView({
      曾经的「单列空收成 44px 窄条 + 竖排列名」已彻底删除。 */
   const empty = cards.length === 0
   const EmptyIcon = COLUMN_EMPTY_ICON[column]
+  /* 列名与滚动层（卡列表）各一个 id：列名当滚动层的可访问名，滚动层 id 给滑块 `aria-controls`。
+     一列只渲染一次，用列名拼 id 足够唯一，不必 `useId`。 */
+  const labelId = `bd__colname_${column}`
+  const scrollerId = `bd__colbody_${column}`
 
   return (
     <section
@@ -280,11 +285,13 @@ export function BoardColumnView({
       }}
     >
       <div className="bd__colhd">
-        <span className="bd__colname">{t(COLUMN_LABEL_KEY[column])}</span>
+        <span className="bd__colname" id={labelId}>
+          {t(COLUMN_LABEL_KEY[column])}
+        </span>
         {/* 空列不画 `0`：空列里「0」和「暂无卡片」是同一件事说两遍。 */}
         {!empty && <span className="cf-badge">{cards.length}</span>}
       </div>
-      <div className="bd__colbody">
+      <BoardColumnScroll scrollerId={scrollerId} labelId={labelId}>
         {empty ? (
           /* 所有空列走同一种空态：淡色列图标（按列含义区分）+ 一行「暂无卡片」，列内容区垂直居中。
              没有「窄条版」了——空 1 列和空 3 列画法完全一样。 */
@@ -313,7 +320,7 @@ export function BoardColumnView({
             />
           ))
         )}
-      </div>
+      </BoardColumnScroll>
     </section>
   )
 }
