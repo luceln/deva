@@ -1049,11 +1049,9 @@ export const forkZhCN = {
       kind_bug: 'Bug',
       rowKind: '类型',
       rowClaim: '认领会话',
-      /* C 草稿转正确认卡（内联版）—— kind 文案说清「谁建的草稿」，与 B「AI 提议新需求」同一套口径。
-         建卡人是 AI，不是用户：C 卡只由 AI 的 `board_create` 成功时登记（`tools.ts` 的
-         `draftProposal`），用户在界面新建的草稿卡不走这条链路，会话里也不会出这张卡。
-         原文写「你建的草稿」与实际不符，已改。 */
-      draftKind: '草稿转正（AI 建的草稿）',
+      /* C 草稿转正确认卡（内联版）—— kind 只写卡种，不带归属：这条卡必然出现在
+         「AI 用 `board_create` 建了草稿」之后，谁建的对用户没有信息量，写进卡头是废话。 */
+      draftKind: '草稿转正',
       /* `draftBadge` 复用上面看板域已有的同值同义词条（`cf.board.draftBadge`），
          不再重复定义——对象字面量重复键会让 tsc 报 TS1117。 */
       draftBody: '确认后这张卡转为正式卡，并关联到本会话，之后评论会唤醒本会话。',
@@ -2042,7 +2040,7 @@ export const forkEn = {
       kind_bug: 'Bug',
       rowKind: 'Type',
       rowClaim: 'Claimed by',
-      draftKind: 'Draft to real card (created by AI)',
+      draftKind: 'Draft to real card',
       draftBody: 'Once confirmed it becomes a real card and is linked to this conversation, so comments wake this conversation.',
       draftConfirm: 'Confirm',
       draftCancel: 'Cancel',
