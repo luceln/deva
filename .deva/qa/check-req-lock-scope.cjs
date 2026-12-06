@@ -34,6 +34,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { spawnSync } = require('child_process')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -284,6 +285,29 @@ if (process.argv[2] === '--child') {
  */
 if (process.argv[2] === '--child') return
 
+/**
+ * 取「含 `anchor` 的那次调用」的完整实参（含外层圆括号）。
+ *
+ * 用来替代 `'anchor'[\s\S]{0,400}...` 这种长度窗口：锚点往前最近的 `(` 就是这次调用的起始，
+ * 再按圆括号配平到收口，边界由语法决定，不靠调准 N，也不会跨到隔壁调用。
+ * 取不到（锚点不存在 / 配不平）返回 null —— 那说明源码形状变了，断言该红而不是当成「找到了」。
+ */
+function callArgsAt(code, anchor) {
+  const at = code.indexOf(anchor)
+  if (at < 0) return null
+  const open = code.lastIndexOf('(', at)
+  if (open < 0) return null
+  let depth = 0
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === '(') depth += 1
+    else if (code[i] === ')') {
+      depth -= 1
+      if (depth === 0) return code.slice(open, i + 1)
+    }
+  }
+  return null
+}
+
 let pass = 0
 let fail = 0
 const ok = (n, d) => {
@@ -320,15 +344,42 @@ for (const [name, label] of SCENARIOS) {
 
 console.log('\n静态结构')
 {
-  const rr = fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8')
+  /*
+   * 源码断言**一律先剥注释**（`.deva/qa/lib/strip-comments.cjs`）：`req-resolve.ts` 的守卫上方就有
+   * 解释「不用 `historyLocked()`」的注释，`chat.ts` 也一样。不剥的话，把守卫改回宽锁、只在注释里留
+   * 一句正确写法，这两条断言照样绿——正是元判据 `check-qa-no-comment-trap.cjs` 的 T1 拦的假绿形态。
+   */
+  const rr = stripComments(fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8'))
+  /*
+   * 单条语句级锚点，不用 `[\s\S]{0,N}` 那种窗口（元判据 T3）：窗口越大越容易从注释 / 隔壁函数命中，
+   * 而且改一个字就得重新调 N。守卫就一行，直接整行匹配。
+   */
+  const guardLine = rr.split('\n').find((l) => l.includes('compacting.has(sessionId)')) ?? ''
   assert(
     'S1 守卫只拦压缩 / 回滚',
     /if \(compacting\.has\(sessionId\) \|\| rewinding\.has\(sessionId\)\) return \{ ok: false, error: 'locked' \}/.test(rr),
-    '守卫行形状对'
+    guardLine.trim() || '没有这条守卫'
   )
-  assert('S2 守卫没有再用 historyLocked()（它就是含 busySessions 的那个）', !/^\s*if\s*\(\s*historyLocked\(/m.test(rr), '代码里无 historyLocked 守卫')
-  const chat = fs.readFileSync(path.join(SVC, 'chat.ts'), 'utf8')
-  assert('S3 IPC 入口仍把检查交给 resolveReq（不在这里另加宽锁）', /'chat:resolve-req'[\s\S]{0,400}resolveReq\(sessionId, toolUseId, decision, payload\)/.test(chat), '入口只转交')
+  /*
+   * 剥完注释后整个文件里**一处** `historyLocked(` 都不该剩：它一旦回来（无论写成守卫、还是包一层别名），
+   * 就说明「回合进行中也能确认」又被破坏。这比「匹配那行 if」更严，也不依赖格式。
+   */
+  const wideUses = (rr.match(/historyLocked\s*\(/g) || []).length
+  assert('S2 代码里没有再用 historyLocked()（它就是含 busySessions 的那个）', wideUses === 0, `代码里 historyLocked( 出现 ${wideUses} 次`)
+
+  const chat = stripComments(fs.readFileSync(path.join(SVC, 'chat.ts'), 'utf8'))
+  /*
+   * 取出 `ipcMain.handle('chat:resolve-req', …)` 这一次注册的**完整实参**：从锚点往前找最近的 `(`，
+   * 再按圆括号配平到收口。这样既不用长度窗口，也不会跨到隔壁 handler。
+   */
+  const handler = callArgsAt(chat, "'chat:resolve-req'")
+  const passesThrough = !!handler && /resolveReq\(sessionId, toolUseId, decision, payload\)/.test(handler)
+  const locksHere = !!handler && /historyLocked\s*\(/.test(handler)
+  assert(
+    'S3 IPC 入口仍把检查交给 resolveReq（不在这里另加宽锁）',
+    passesThrough && !locksHere,
+    handler === null ? '没找到 chat:resolve-req 注册' : `转交 resolveReq=${passesThrough}，入口自己查锁=${locksHere}`
+  )
 }
 
 console.log(`\n结果：PASS ${pass} / FAIL ${fail}`)
