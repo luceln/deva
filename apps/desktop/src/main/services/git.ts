@@ -7,6 +7,7 @@ import { getConfig, getDevaHome } from './config'
 import { detectShells } from './shells'
 import { loadProjectDoc, PROJECT_DOC_NAME, type ProjectDoc } from './project-doc'
 import { streamChat } from '../providers'
+import { captureCommit } from './board-commit-capture' // [二开] 自动留痕
 
 /**
  * Git 源代码管理服务（主进程）。
@@ -757,7 +758,16 @@ export function registerGitIpc(): void {
     try {
       await fs.writeFile(tmp, message, 'utf8')
       const res = await runGit(dir, ['commit', '-F', tmp])
-      if (res.code === 0) return { ok: true as const }
+      if (res.code === 0) {
+        // [二开] 自动留痕：按 message 里的 #N 把这次提交挂到对应卡上；失败不影响「提交成功」的结论。
+        try {
+          const sha = (await runGit(dir, ['rev-parse', 'HEAD'])).stdout.trim()
+          captureCommit({ dir, message, sha })
+        } catch (err) {
+          console.warn(`[board] 自动留痕失败：${(err as Error)?.message ?? err}`)
+        }
+        return { ok: true as const }
+      }
       return { ok: false as const, reason: classifyCommitError(res.stderr), message: res.stderr.trim() }
     } finally {
       fs.unlink(tmp).catch(() => {})
