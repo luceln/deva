@@ -37,24 +37,17 @@
  *
  * 不做点开看明细、不做配置项、不做手动重试。点胶囊就跳看板并打开那张卡。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useState } from 'react'
 import { CircleAlert, Loader2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import { useChatState } from '../store/chat'
 import { fill } from './shell-common'
-import { boardApi, readQueueState } from './board-api'
+import { useSessionCards } from './use-session-cards'
+import type { QueueEntry } from './use-session-cards'
 import { DraftConfirmDialog } from './DraftConfirmDialog'
-import type { BoardCard, BoardQueueState } from '../../../shared/board-protocol'
+import type { BoardCard } from '../../../shared/board-protocol'
 import './board-claim.css'
-
-/**
- * 队列里「还没起轮」的一条（协议里的 `BoardQueueState['entries'][number]`）。
- *
- * **不本地定义**：那就是协议里那个形状，自己再抄一份必然漂移
- * （曾经抄成 `{cardId, comments, since}`，与实际差了三处）。
- */
-type QueueEntry = BoardQueueState['entries'][number]
 
 /**
  * 「卡住」的宽容时间：`dueAt` 之后再多等这么久才判红。
@@ -88,105 +81,15 @@ export function BoardClaimBar({
   const { t } = useI18n()
   const toast = useToast()
   const { sessions } = useChatState()
-  const [cards, setCards] = useState<BoardCard[] | null>(null)
+  /** 卡 + 队列 + 两处过滤：与 `RequirementBar` 同一份实现（判定口径必须一致）。 */
+  const { cards, queue, mine, mineQueue } = useSessionCards(sessionId)
   /** 正在确认的草稿卡；非空 = 弹确认窗。正常卡点胶囊直接跳看板，不进这里。 */
   const [draftCard, setDraftCard] = useState<BoardCard | null>(null)
-  /**
-   * 队列状态。`null` = **读失败**（不是「队列空」）。
-   *
+
+  /*
    * 三态：`undefined` 还没拉过 / `null` 读失败 / `{entries}` 读成功。
    * 读失败时橙红两态都不出现，但也**不显示成正常的灰点**（见 `readQueueState` 的注释）。
    */
-  const [queue, setQueue] = useState<BoardQueueState | null | undefined>(undefined)
-
-  /* ── 卡与认领：订阅广播（实时） ── */
-  useEffect(() => {
-    let alive = true
-    void boardApi()
-      .list()
-      .then((all) => {
-        if (alive) setCards(all)
-      })
-      .catch(() => {
-        /* 拿不到就当没有认领：宁可不显示，也不显示一张猜的卡。 */
-        if (alive) setCards([])
-      })
-    const off = boardApi().onChanged((all) => {
-      if (alive) setCards(all)
-    })
-    return () => {
-      alive = false
-      off()
-    }
-  }, [])
-
-  /*
-   * ── 队列状态：轮询 ──
-   *
-   * 为什么是轮询而不是订阅：`emitChanged` 只在 `persist()` 里调（卡落盘时），
-   * 而队列的入队 / 起轮 / 清空**都不写盘、也不广播**。
-   * 任务约束写明「不要自己加轮询或改主进程」—— 这里是**唯一的例外**，且必须报备：
-   * 队列状态不轮询就完全拿不到，除非主进程补广播（方案已报给 Deva）。
-   *
-   * 间隔 5 秒：判「卡住」的粒度是 30 秒窗口，5 秒足够；再密对主进程是无谓开销
-   * （每次都要遍历 pending 全表）。
-   * **页面不可见时停掉** —— 后台标签页轮询一个人类看不见的胶囊是纯浪费。
-   */
-  useEffect(() => {
-    if (!sessionId) return
-    let alive = true
-    const pull = (): void => {
-      /* `readQueueState()` 读失败返回 null → 状态变成 `null`（不是空队列）。 */
-      void readQueueState().then((s) => {
-        if (alive) setQueue(s)
-      })
-    }
-    pull()
-    const id = window.setInterval(() => {
-      /* 页面不可见时不轮询：没人看得到这个胶囊。 */
-      if (document.visibilityState === 'visible') pull()
-    }, 5000)
-    return () => {
-      alive = false
-      window.clearInterval(id)
-    }
-  }, [sessionId])
-
-  /* 只看这个会话「在管或在本会话里建的」卡：
-     ① claims 含本会话（认领在管）；
-     ② **本会话里 AI 建出来的草稿卡**（`draft && sessionId === 本会话`）——它还没被认领，
-        但用户就是在当前会话里建的，得能在这儿点到它、把它确认转正（否则只能跑去翻看板）。
-     两者取并集。四态 / 胶囊形态 / 点击全不动，只多算这一类草稿卡。 */
-  const mine = useMemo(
-    () =>
-      (cards ?? []).filter(
-        (c) =>
-          (c.claims ?? []).some((x) => x.sessionId === sessionId) ||
-          (c.draft && c.sessionId === sessionId)
-      ),
-    [cards, sessionId]
-  )
-
-  /**
-   * 只取**挂在这个会话上**的队列项。
-   *
-   * **不能只按 `cardId` 过滤**：队列是 `Map<sessionId, Map<cardId, …>>`，
-   * 而 `enqueueBoardComment` 只投给 `lastActiveAt` 最大的那个会话。
-   * 一张卡的 claims 里可能有多个会话，若只按卡过滤，A 会话会把 B 会话的队列
-   * 当成自己的 —— 橙点/红点张冠李戴（协议里 `BoardQueueState` 的注释写了这条）。
-   *
-   * **这个 `useMemo` 必须在下面那个 early return 之前**：Hooks 的调用顺序每帧必须一致，
-   * 放到 return 之后就变成「首帧没执行、后面帧执行」→ React 抛
-   * `Rendered more hooks than during the previous render`，整个应用白屏（实测踩过）。
-   */
-  const mineQueue = useMemo(() => {
-    const out = new Map<string, QueueEntry>()
-    for (const e of queue?.entries ?? []) {
-      if (e.sessionId === sessionId) out.set(e.cardId, e)
-    }
-    return out
-  }, [queue, sessionId])
-
   if (!sessionId || !cards || mine.length === 0) return null
 
   const streaming = sessionStates[sessionId]?.streaming === true

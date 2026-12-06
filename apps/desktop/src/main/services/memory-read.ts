@@ -12,18 +12,13 @@
  *
  * ## 与上游同源，必须同步
  *
- * 解析口径（`parseEntry` 的 v1 / v2 兼容、`tidy` / `tidyTries` 字段）与上游 `memory.ts` 的 `parseEntry`
- * 保持一致。上游若改了条目格式或 v1 迁移逻辑，这里要跟着改，否则老文件会被误判成「ok 但 0 条」。
- * 这里刻意**不 import 上游未导出的 `parseEntry` / `MemoryFile`**，而是自己实现一份等价逻辑。
+ * 解析口径（`parseEntry` 的 v1 / v2 兼容、`tidy` / `tidyTries` 字段）与上游 `memory.ts` 保持一致。
+ * `parseEntry` 直接从上游 `memory.ts` import（已导出），不再复制一份，避免两边漂移；上游若改了
+ * 条目格式或 v1 迁移逻辑，这里自动跟随。`MemoryFileShape` 仍在本文件本地声明（上游 `MemoryFile`
+ * 接口未导出）。
  */
 import { readFileSync } from 'fs'
-import {
-  MEMORY_TITLE_MAX,
-  isMemoryType,
-  memoryPath,
-  normalizeTitle,
-  type MemoryScope
-} from './memory'
+import { memoryPath, parseEntry, type MemoryScope } from './memory'
 import type { MemoryEntry } from './memory'
 
 /** 记忆文件在盘上的结构（与上游 `MemoryFile` 同口径）。 */
@@ -52,42 +47,6 @@ export type MemoryRead =
 /** 角色 id 是否可直接当文件名（与上游 `memory.ts` 的 `isSafeId` 同源，那边未导出，这里复制一份）。 */
 function isSafeId(id: string): boolean {
   return /^[A-Za-z0-9_-]{1,64}$/.test(id)
-}
-
-/** 旧版一句话 → 标题：取第一句（最多 60 字），太长截断加省略号。与上游 `firstSentence` 同源。 */
-function firstSentence(content: string): string {
-  const text = normalizeTitle(content)
-  const m = text.match(/^.+?[。！？；!?;](?=\s|$|[^\d])/)
-  const s = (m && m[0].length <= MEMORY_TITLE_MAX ? m[0] : text).replace(/[。；;，,、：:]+$/, '')
-  return s.length <= MEMORY_TITLE_MAX ? s : `${s.slice(0, MEMORY_TITLE_MAX - 1)}…`
-}
-
-/** 与上游 `parseEntry` 同源：v2 认 `title` / `body`，v1 认 `content`（转成标题取首句、正文保留原文）。 */
-function parseEntry(raw: unknown): { entry: MemoryEntry; legacy: boolean } | null {
-  if (!raw || typeof raw !== 'object') return null
-  const e = raw as Record<string, unknown>
-  if (typeof e.id !== 'string') return null
-  const createdAt = Number(e.createdAt) || 0
-  const updatedAt = Number(e.updatedAt) || createdAt
-  if (typeof e.title === 'string') {
-    return {
-      entry: {
-        id: e.id,
-        type: isMemoryType(e.type) ? e.type : 'user',
-        title: e.title,
-        body: typeof e.body === 'string' ? e.body : '',
-        createdAt,
-        updatedAt
-      },
-      legacy: false
-    }
-  }
-  // v1：每条一句话 content。
-  if (typeof e.content !== 'string') return null
-  return {
-    entry: { id: e.id, type: 'user', title: firstSentence(e.content), body: e.content, createdAt, updatedAt },
-    legacy: true
-  }
 }
 
 /**
