@@ -13,7 +13,7 @@
  *   三处）时才出，要人确认；其余小步 AI 自己走，事后用 E 通知。
  *
  * B 与 C 都「建/转成正式卡」，卡头 `kind` 文案必须一眼分清：
- * B =「建卡确认 · AI 提议新需求」，C =「草稿转正 · 你建的草稿」。见各自 `kind` 词条。
+ * B =「建卡确认 · AI 提议新需求」，C =「草稿转正 · AI 建的草稿」。见各自 `kind` 词条。
  *
  * ## 为什么在 `features/chat/` 而不是 `redesign/`
  *
@@ -312,7 +312,7 @@ export function ReqCreateCard({
     <div className="autotaskcard autotaskcard--card">
       <div className="autotaskcard__chead">
         <FolderPlus size={15} />
-        {/* B 的 kind：明确「AI 提议新需求」，与 C「你建的草稿」区分开（文案本身已带括注，不再叠中点）。 */}
+        {/* B 的 kind：明确「AI 提议新需求」，与 C「AI 建的草稿」区分开（文案本身已带括注，不再叠中点）。 */}
         <span className="autotaskcard__kind">{t('cf.board.createKind')}</span>
       </div>
       <div className="autotaskcard__form">
@@ -371,7 +371,7 @@ export function ReqCreateCard({
  *
  * 与 B 的区别（卡头文案就写明）：
  *   · B =「建卡确认 · AI 提议新需求」——从无到有新建；
- *   · C =「草稿转正 · 你建的草稿」——针对已存在的一张草稿卡。
+ *   · C =「草稿转正 · AI 建的草稿」——针对 AI 刚建出的那张草稿卡。
  *
  * 保留弹窗版的信息层级（卡号 / 标题 /「待澄清」+「草稿，尚未确认」徽标 / 一句说明 / 两个按钮），
  * 只是搬进消息流、改成卡片骨架。用 #26 那张草稿卡的数据。
