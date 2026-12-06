@@ -1,5 +1,5 @@
 /*
- * W4 · 成员回传卡的界面实证：**真 Chrome 里跑真组件 + 真 CSS**，三形态 × 明暗 = 6 张截图。
+ * W4 · 成员回传卡的界面实证：**真 Chrome 里跑真组件 + 真 CSS**，三形态 × 明暗 = 6 张主力截图，另加判断未出 / 无 diff / owner 未就绪 3 张回归屏。
  *
  * ## 为什么不能只读代码
  *
@@ -21,7 +21,7 @@
  *  · C 读改动：B 的基础上展开「看读了哪些改动」
  *
  * ## 用法
- *   node shoot-w4-report.cjs                   出 6 张图到 .deva/qa/dist/w4-shots/
+ *   node shoot-w4-report.cjs                   出 9 张图到 .deva/qa/dist/w4-shots/（6 主力 + 3 回归）
  *   node shoot-w4-report.cjs --reverse-noowner  反向验证：故意给 noowner 屏传一个有值的 owner，
  *                                               确认「没有空头像圈」那条断言会变红（审查 HIGH-3 的修法要能反向验证）
  */
@@ -108,6 +108,28 @@ const REPORTS = {
       risk:
         '唯一风险：chat-members.ts 的旧调用没传标志位时会默认成「要拍板」，历史会话重放可能多出等待项。已确认历史记录都带这个字段。'
     }
+  },
+  /* 判断还没出来：有可合并改动、但根会话还没读过 → 不该出现可点的决定按钮。 */
+  pending: {
+    id: 'rp_pending',
+    member: 'Deva',
+    title: '交差分流按 needsAction 拆开',
+    summary: '分流改好了，等根会话读过改动再定能不能合。',
+    steps: [
+      { label: 'did', text: '在交差入口按 needsAction 分开处理：要拍板的排队等回答，纯汇报直接进对话。' }
+    ],
+    needsVerdict: true,
+    files: ['main/services/chat-task-handoff.ts', 'main/services/chat-members.ts']
+  },
+  /* 无 diff 的交付（架构方案 / 只读）：即便 needsVerdict 为真，也只该是普通交付卡。 */
+  nodiff: {
+    id: 'rp_nodiff',
+    member: 'Deva',
+    title: '会话卡架构方案',
+    summary: '方案写完了，没有需要合回的代码改动。',
+    steps: [{ label: 'did', text: '梳理了会话卡的状态联动，产出方案文档，未改代码。' }],
+    needsVerdict: true,
+    files: []
   }
 }
 
@@ -118,6 +140,8 @@ import { Avatar } from ${JSON.stringify(SHELL_COMMON.split(path.sep).join('/'))}
 
 const quiet = ${JSON.stringify(REPORTS.quiet)}
 const action = ${JSON.stringify(REPORTS.action)}
+const pending = ${JSON.stringify(REPORTS.pending)}
+const nodiff = ${JSON.stringify(REPORTS.nodiff)}
 
 /*
  * 主角色的最小人造 persona：Avatar 用 seed=persona.id 确定性画 Humation 头像，avatar='' 回落到由 id 生成。
@@ -155,6 +179,22 @@ function Stage() {
         <div className="cf-msg__body">
           <div className="cf-msg__head"><span className="cf-msg__name">{OWNER.name}</span></div>
           <MemberReportCard report={action} onDecide={() => {}} onOpenMember={() => {}} />
+        </div>
+      </div>
+      {/* 判断未出：有 diff、无 verdict → 判断块显示「等它读过」，但**不出决定按钮**（只留跳转）。 */}
+      <div className="cf-msg" data-scene="pending" style={{ marginTop: '24px' }}>
+        <Avatar persona={OWNER} size={32} />
+        <div className="cf-msg__body">
+          <div className="cf-msg__head"><span className="cf-msg__name">{OWNER.name}</span></div>
+          <MemberReportCard report={pending} onDecide={() => {}} onOpenMember={() => {}} />
+        </div>
+      </div>
+      {/* 无 diff（架构方案 / 只读交付）：即便 needsVerdict 真，也只该是普通交付卡。 */}
+      <div className="cf-msg" data-scene="nodiff" style={{ marginTop: '24px' }}>
+        <Avatar persona={OWNER} size={32} />
+        <div className="cf-msg__body">
+          <div className="cf-msg__head"><span className="cf-msg__name">{OWNER.name}</span></div>
+          <MemberReportCard report={nodiff} onDecide={() => {}} onOpenMember={() => {}} />
         </div>
       </div>
       {/*
@@ -293,10 +333,16 @@ const SCENES = [
   { scene: 'action', theme: 'dark', name: 'C-diff-dark', expand: true },
   { scene: 'action', theme: 'light', name: 'C-diff-light', expand: true },
   /*
-   * 第 7 屏不属于「三屏 × 明暗」，是 owner 未就绪分支的**回归屏**：它验的不是视觉，
-   * 而是「头像与名字一起不画」。出图是为了人眼复核，不进交付的 6 张。
+   * D/E/F 三屏不属于「三屏 × 明暗」，是**反馈回归屏**：
+   *  · D owner 未就绪 → 头像与名字一起不画（审查 HIGH-3）
+   *  · E 判断未出 → 不得出现可点的决定按钮（反馈 ①）
+   *  · F 无 diff → 退化成普通交付卡（反馈 ④）
+   * 出图是为了人眼复核，不进交付的 6 张主力截图。
    */
-  { scene: 'noowner', theme: 'dark', name: 'D-noowner-dark', extra: true }
+  { scene: 'noowner', theme: 'dark', name: 'D-noowner-dark', extra: true },
+  /* 反馈回归屏：判断未出（不得有可点决定按钮）与无 diff（退化成普通交付卡）。 */
+  { scene: 'pending', theme: 'dark', name: 'E-pending-dark', extra: true },
+  { scene: 'nodiff', theme: 'dark', name: 'F-nodiff-dark', extra: true }
 ]
 
 async function main() {
@@ -345,10 +391,10 @@ async function main() {
       const d = await page.evaluate(() => {
         const root = document.querySelector('.cf-hf')
         if (!root) return { found: false }
-        const card = root.querySelector('.card')
+        const card = root.querySelector('.autotaskcard') || root.querySelector('.card')
         const cardCs = getComputedStyle(card)
-        const head = root.querySelector('.card__head')
-        const body = root.querySelector('.card__body')
+        const head = root.querySelector('.autotaskcard__chead') || root.querySelector('.card__head')
+        const body = root.querySelector('.reqcard__co-body') || root.querySelector('.card__body')
         const stepText = root.querySelector('.cf-hf__text')
         const hit = root.querySelector('.cf-hf__step.is-hit .cf-hf__text')
         const hitCs = hit ? getComputedStyle(hit) : null
@@ -380,7 +426,7 @@ async function main() {
               svgPaths: svg ? svg.querySelectorAll('path,circle,ellipse,rect,polygon').length : 0
             }
           })(),
-          headBg: getComputedStyle(head).backgroundColor,
+          headBg: getComputedStyle(card).backgroundColor,
           bodyFont: getComputedStyle(body).fontFamily,
           stepColor: stepText ? getComputedStyle(stepText).color : null,
           hitBorderWidth: hitCs ? hitCs.borderInlineStartWidth : null,
@@ -391,6 +437,26 @@ async function main() {
           hasNameRow: !!root.closest('.cf-msg')?.querySelector('.cf-msg__head'),
           judge: !!root.querySelector('.cf-hf__judge'),
           acts: !!root.querySelector('.cf-hf__acts'),
+          verdictText: root.querySelector('.cf-hf__verdict')?.textContent ?? '',
+          dotClass: root.querySelector('.cf-hf__dot')?.className ?? '',
+          /* 顺序：交差详情 → 判断依据 → 决定按钮（判断与按钮收在卡片底部）。 */
+          order: (() => {
+            const j = root.querySelector('.cf-hf__judge')
+            const a = root.querySelector('.cf-hf__acts')
+            const st = root.querySelector('.cf-hf__steps')
+            const before = (x, y) => !!(x && y && x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING)
+            return { stepsBeforeJudge: before(st, j), judgeBeforeActs: before(j, a) }
+          })(),
+          /* 底部按钮组右对齐：沿用 .autotaskcard__cfoot 的 flex-end 排布。 */
+          actsJustify: (() => {
+            const a = root.querySelector('.cf-hf__acts')
+            return a ? getComputedStyle(a).justifyContent : null
+          })(),
+          /* 决定按钮（.btn）：判断未出时应为空；就绪后必须存在且 enabled（反馈 ①②）。 */
+          decideBtns: Array.from(root.querySelectorAll('.cf-hf__acts .btn')).map((b) => ({
+            t: b.textContent.trim(),
+            disabled: b.disabled
+          })),
           diffs: root.querySelectorAll('.cf-hf__diff').length,
           moreVisible: !!root.querySelector('.cf-hf__more')
         }
@@ -421,12 +487,43 @@ async function main() {
         check(!d.hasNameRow, `${s.name} 没有名字行（不与空头像自相矛盾）`)
         check(d.found && d.action, `${s.name} 卡片照常渲染（只是没有头像列）`)
         check(d.acts && d.judge, `${s.name} 内容完整（判断块 + 按钮都在）`)
+      } else if (s.scene === 'pending') {
+        /* 反馈 ①：判断还没出来 → 不得出现可点的决定按钮（只留跳转），且判断块在步骤之前。 */
+        check(d.found && d.action, `${s.name} 是要拍板形态（有 diff、待判断）`)
+        check(d.judge, `${s.name} 有判断块（说明在等）`)
+        check(d.verdictText.includes('等它读过改动再给判断'), `${s.name} 判断位写「等它读过」`, d.verdictText)
+        check(d.dotClass.includes('is-wait'), `${s.name} 判断未出时圆点是中性灰（不是成功色）`, d.dotClass)
+        check(d.decideBtns.length === 0, `${s.name} 判断未出时不出决定按钮`, `btns=${JSON.stringify(d.decideBtns)}`)
+        check(d.order.stepsBeforeJudge, `${s.name} 交差详情在判断依据之前（判断收底部）`)
+      } else if (s.scene === 'nodiff') {
+        /* 反馈 ④：没有可合并改动 → 普通交付卡，不出现判断块与合并按钮。 */
+        check(d.found && d.quiet, `${s.name} 无 diff 退化成普通交付卡（is-quiet）`)
+        check(!d.judge, `${s.name} 无判断块`)
+        check(!d.acts, `${s.name} 无合并不合按钮`)
+        check(d.badgeText.includes('已完成'), `${s.name} 徽标是「已完成」`, d.badgeText)
       } else {
         check(d.found && d.action, `${s.name} 是要拍板形态（is-action）`)
         check(d.judge, `${s.name} 有判断块`)
         /* 徽标文案照原型（page-handoff.html 屏 B 是「待处理」，与 .badge--pending 的警示语义色配套）。 */
         check(d.badgeText.includes('待处理'), `${s.name} 徽标是「待处理」`, d.badgeText)
         check(d.acts, `${s.name} 有拍板按钮行`)
+        /* 反馈 ②：判断已就绪（action 屏带 verdict）→ 两个决定按钮必须存在且不置灰。 */
+        check(
+          d.decideBtns.length === 2 && d.decideBtns.every((b) => !b.disabled),
+          `${s.name} 判断就绪后「合并 / 先不合」可点`,
+          JSON.stringify(d.decideBtns)
+        )
+        /* 反馈 ③（按最新要求）：交差详情 → 判断依据 → 决定按钮，按钮组收在卡片底部并右对齐。 */
+        check(
+          d.order.stepsBeforeJudge && d.order.judgeBeforeActs,
+          `${s.name} 顺序为 详情 → 判断依据 → 按钮（按钮在底部）`,
+          JSON.stringify(d.order)
+        )
+        check(
+          d.actsJustify === 'flex-end' || d.actsJustify === 'flow-end',
+          `${s.name} 底部按钮组右对齐`,
+          d.actsJustify
+        )
         check(d.moreVisible, `${s.name} 有「看读了哪些改动」入口`)
         if (s.expand) check(d.diffs === 3, `${s.name} 展开后有 3 条改动`, `diffs=${d.diffs}`)
         else check(d.diffs === 0, `${s.name} 未展开时没有改动清单`)
@@ -459,21 +556,20 @@ async function main() {
     }
 
     /*
-     * 明暗两套的区分用**要拍板**形态比：它保留了卡头底色（--bg-panel）。
-     * 纯汇报形态按设计把卡头背景设成 transparent（见 member-report-card.css 的 is-quiet 段），
-     * 拿它比会得出「两套一样」——那是断言选错了对象，不是主题没生效。
+     * 明暗两套的区分用**要拍板**形态比：它沿用结项卡的 accent 卡面（default `.autotaskcard--card`），
+     * 明暗主题 token 不同。纯汇报形态走 is-done 的中性卡面，也能比，但这里统一取 action 屏。
      */
     const dark = headBgs['B-action-dark']
     const light = headBgs['B-action-light']
-    check(dark !== light, '明暗两套真的不同（卡头底色不一）', `${dark} vs ${light}`)
-    check(dark !== 'rgba(0, 0, 0, 0)', '暗色卡头底色不是透明（token 真的加载了）', dark)
+    check(dark !== light, '明暗两套真的不同（卡面底色不一）', `${dark} vs ${light}`)
+    check(dark !== 'rgba(0, 0, 0, 0)', '暗色卡面底色不是透明（token 真的加载了）', dark)
   } finally {
     await browser.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
 
   console.log(`\n结论：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
-  console.log(`截图：${path.relative(REPO, SHOTS).split(path.sep).join('/')}/（6 张）`)
+  console.log(`截图：${path.relative(REPO, SHOTS).split(path.sep).join('/')}/（${SCENES.length} 张）`)
   if (fails.length) {
     fails.forEach((f) => console.log(`  红：${f}`))
     process.exit(1)

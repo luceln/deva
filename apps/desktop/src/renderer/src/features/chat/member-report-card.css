@@ -25,13 +25,14 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* 卡体：.card__body 产品默认是等宽字体（给工具输出用的），回传卡是正文，改回正文字体。 */
-.cf-hf .card__body {
+/* 卡体：结项卡的 `.reqcard__co-body` 默认是 flex 竖排 + 14px gap（给四组候选用）。
+   回传卡的内容是摘要 / 步骤 / 判断块，各段自带 margin，这里改回普通块 + 正文 13px。 */
+.cf-hf .reqcard__co-body {
+  display: block;
+  padding: var(--space-3);
   font-family: inherit;
   font-size: 13px;
   color: var(--fg);
-  overflow-x: visible;
-  padding: var(--space-3);
 }
 
 /* ---- 一行摘要 ----
@@ -122,6 +123,10 @@
 .cf-hf__dot.is-no {
   background: var(--warning);
 }
+/* 还没判断：中性灰点。否则「等它读过」旁边一颗成功色圆点，看着像已经判成能合了。 */
+.cf-hf__dot.is-wait {
+  background: var(--fg-subtle);
+}
 .cf-hf__why {
   margin: var(--space-2) 0 0;
   font-size: 12px;
@@ -137,15 +142,20 @@
   border-radius: 3px;
 }
 
-/* ---- 拍板按钮行 ----
- * 左对齐两个按钮，跳转入口紧跟着。跳转**不推右**：卡宽由内容列决定，媒体查询按视口宽度触发、
- * 判不出卡片实际多宽，推右在窄列里会把跳转挤成单独一行。
- * 跳转用文字链而不是按钮：它是「去看看」不是「拍板」，混进按钮组会被当成决策项。 */
+/* ---- 拍板按钮行（底部右对齐）----
+ * 对齐会话内需求卡 / 定时任务确认卡的底部按钮组排布（`.autotaskcard__cfoot`：
+ * `display:flex; justify-content:flex-end`），整块收在卡片最底部，先读分析、最后在底部做决定。
+ * 跳转仍用文字链而不是按钮：它是「去看看」不是「拍板」，混进按钮组会被当成决策项。 */
 .cf-hf__acts {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: var(--space-2);
   flex-wrap: wrap;
+}
+/* 要拍板形态里判断块与按钮已在卡片底部，步骤在其上：不再压步骤的段尾间距（卡体自带 padding）。 */
+.cf-hf.is-action .cf-hf__steps {
+  margin-bottom: var(--space-3);
 }
 .cf-hf__jump {
   display: inline-flex;
@@ -200,18 +210,13 @@
 }
 
 /* ---- 纯汇报形态：整体压弱 ----
- * 与要拍板用同一套卡，靠三处收弱：卡头不铺底色、无判断块、无按钮。
- * 正文**不降色**到 --fg-muted：那会让整块像被禁用了，而它只是「不用你管」，不是「不可用」。
- * 暗色下不能只靠边框：.card 的背景与容器同为 rgb(42,42,46)、边框只差 5 阶，去掉卡头底色后整张卡看不见轮廓
+ * 与要拍板用同一套卡，靠三处收弱：卡头无判断、无按钮、正文降一档。
+ * 暗色下不能只靠边框：中性卡面与容器只差 5 阶，去掉卡头底色后整张卡看不见轮廓
  * （原型里截图确认过）。所以左侧加一道 --border-strong 竖线作为「这是一块独立回传」的边界，明暗都成立。 */
-.cf-hf.is-quiet .card {
+.cf-hf.is-quiet .autotaskcard {
   border-inline-start: 3px solid var(--border-strong);
 }
-.cf-hf.is-quiet .card__head {
-  background: transparent;
-  border-bottom: none;
-}
-.cf-hf.is-quiet .card__body {
+.cf-hf.is-quiet .cf-hf__body {
   padding: 0 var(--space-3) var(--space-3);
 }
 .cf-hf.is-quiet .cf-hf__steps {
@@ -222,11 +227,11 @@
 .cf-hf.is-quiet .cf-hf__text {
   color: var(--fg-muted);
 }
-/* 卡头图标跟状态走：产品 .card__head-icon 固定 --accent，与徽标的语义色会打架。 */
-.cf-hf.is-quiet .card__head-icon {
+/* 卡头图标跟状态走：产品 `.autotaskcard__chead > svg` 固定 --accent，与徽标的语义色会打架。 */
+.cf-hf.is-quiet .autotaskcard__chead > svg {
   color: var(--success);
 }
-.cf-hf.is-action .card__head-icon {
+.cf-hf.is-action .autotaskcard__chead > svg {
   color: var(--warning);
 }
 

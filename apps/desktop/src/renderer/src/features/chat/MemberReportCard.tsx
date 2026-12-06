@@ -4,11 +4,15 @@
  *
  * 两种形态（原型 .loop/artifacts/W4/page-handoff.html 的屏 A / 屏 B）：
  *  · 纯汇报（needsVerdict=false）：一张收弱的卡，只有「做了什么」——没波折的活缺掉的那两行本身就是信号。
- *  · 要拍板（needsVerdict=true）：一行摘要 + 三步骤（撞上 / 解决成对）+ 判断块（结论 + 依据 + 读过哪些改动）
- *    + 合并 / 先不合 + 跳去工作区会话；拍板后的回执落在卡外下方（`.cf-hf__receipt`）。
+ *  · 要拍板（needsVerdict=true）：交差三步骤（做了什么 / 撞上 / 解决）与判断块（结论 + 依据 +
+ *    读过哪些改动）都在卡片正文里，`合并 / 先不合` 收在最底部的按钮栏——先读分析，最后在底部做决定；
+ *    判断没出来前不出可点的决定按钮。
+ *  · 无 diff（`files` 为空）：即便 needsVerdict 为真也退化成纯汇报，不出判断与合并按钮（主进程侧兜底的镜像）。
  *
- * 视觉规格照原型，类名去掉 `proto-` 前缀（`.cf-hf*`，与 `.cf-handoff` 同族但不复用它：那是「一行胶囊 +
- * 点开全文」，装不下步骤列与拍板）。颜色只用 token：--success 能合、--warning 撞上问题与先不合。
+ * 骨架复用看板结项卡 `ReqCloseoutCard`（`RequirementCards.tsx`）：`.autotaskcard--card` 外壳 +
+ * `__chead` 卡头 + `reqcard__co-body` 正文 + `autotaskcard__cfoot reqcard__co-foot` 底部按钮栏，
+ * 与结项卡同族。`.cf-hf*` 只补步骤列 / 判断块 / 改动清单这些本卡专属结构。
+ * 颜色只用 token：--success 能合、--warning 撞上问题与先不合。
  */
 import { useState } from 'react'
 import { AlertTriangle, Check, ChevronDown, ChevronRight } from 'lucide-react'
@@ -36,36 +40,51 @@ export function MemberReportCard({
 }): React.JSX.Element {
   const { t } = useI18n()
   const [openDiff, setOpenDiff] = useState(false)
-  const deciding = report.needsVerdict
+  /*
+   * 只有「真要拍板 + 确实有可合并改动」才画判断与决定按钮。
+   * `files` 为空 = 这单没有可合的 diff（架构方案、只读交付）。主进程在触发侧已把
+   * `needsVerdict` 关掉，这里再做一层兜底：退化成普通交付卡，绝不出现合并按钮（反馈 ④）。
+   */
+  const deciding = report.needsVerdict && report.files.length > 0
   const decided = report.decision?.kind
   const verdict = report.verdict
+  /* 判断没出来之前不出现可点的决定按钮（反馈 ①）；出来了就**始终可点**，不再置灰（反馈 ②）。
+     `onDecide` 缺省 = 只读回放，同样不出按钮，而不是出一个灰按钮。 */
+  const canDecide = !!onDecide && !!verdict && !decided
 
   return (
     <>
       {/* 屏 A 收弱修饰在 .is-quiet，屏 B 在 .is-action（卡头图标跟状态走，见 css）。 */}
       <div className={`cf-hf ${deciding ? 'is-action' : 'is-quiet'}`}>
-        <div className="card">
-          <div className="card__head">
-            <span className="card__head-icon" aria-hidden="true">
-              {deciding ? <AlertTriangle size={13} /> : <Check size={13} />}
-            </span>
-            {/* 卡头只留标题：成员名由外层 .cf-msg__head 显示（竖排两行就在卡头上方一行），
-                卡头再写一遍就重复了。标题已说清是什么事。 */}
-            <span className="card__title" title={report.title}>
+        {/* 与看板结项卡 `ReqCloseoutCard`（features/chat/RequirementCards.tsx）同族：
+            `.autotaskcard--card` 外壳 + `__chead` 卡头 + `reqcard__co-body` 正文 +
+            `autotaskcard__cfoot reqcard__co-foot` 底部按钮栏。
+            分析 / 内容全在 body，`合并 / 先不合` 固定在底部 cfoot，不压在正文上方。
+            纯汇报（is-quiet）复用 `is-done` 的中性卡面。 */}
+        <div className={`autotaskcard autotaskcard--card${deciding ? '' : ' is-done'}`}>
+          <div className="autotaskcard__chead">
+            {deciding ? <AlertTriangle size={15} /> : <Check size={15} />}
+            <span className="autotaskcard__kind">{t('cf.hf.kind')}</span>
+            {/* 卡头只留标题：成员名由外层 .cf-msg__head 显示，卡头再写一遍就重复了。 */}
+            <span className="autotaskcard__ctitle" title={report.title}>
               {report.title || report.member}
             </span>
-            <span className={`card__badge ${deciding && !decided ? 'badge--pending' : 'badge--ok'}`}>
-              {decided
-                ? t(decided === 'merge' ? 'cf.hf.merged' : 'cf.hf.held')
-                : deciding
-                  ? t('cf.hf.pending')
-                  : t('cf.hf.done')}
+            <span className="autotaskcard__headacts">
+              <span className={`card__badge ${deciding && !decided ? 'badge--pending' : 'badge--ok'}`}>
+                {decided
+                  ? t(decided === 'merge' ? 'cf.hf.merged' : 'cf.hf.held')
+                  : deciding
+                    ? t('cf.hf.pending')
+                    : t('cf.hf.done')}
+              </span>
             </span>
           </div>
-          <div className="card__body">
+
+          <div className="reqcard__co-body cf-hf__body">
             {/* 一行摘要：只在要拍板时给——纯汇报的摘要与「做了什么」重复。 */}
             {deciding && report.summary && <p className="cf-hf__sum">{report.summary}</p>}
 
+            {/* 交差详情（做了什么 / 撞上 / 解决）：**先读分析**，判断与决定收在卡片底部。 */}
             <ul className="cf-hf__steps">
               {report.steps.map((s, i) => (
                 <li
@@ -80,11 +99,12 @@ export function MemberReportCard({
               ))}
             </ul>
 
-            {/* 判断块：AC8 的落点。还没有判断时说明「等它读过」——不假装已有结论。 */}
+            {/* 判断块：AC8 的落点，收在正文底部（正文之上、底栏按钮之上）。
+                还没有判断时只说明「等它读过」：不假装已有结论，也不出决定按钮。 */}
             {deciding && (
               <div className="cf-hf__judge">
                 <div className="cf-hf__verdict">
-                  <span className={`cf-hf__dot ${verdict?.conclusion === 'hold' ? 'is-no' : ''}`} aria-hidden="true" />
+                  <span className={`cf-hf__dot ${verdict ? (verdict.conclusion === 'hold' ? 'is-no' : '') : 'is-wait'}`} aria-hidden="true" />
                   {verdict
                     ? t(verdict.conclusion === 'merge' ? 'cf.hf.mergeable' : 'cf.hf.notMergeable')
                     : t('cf.hf.noVerdict')}
@@ -124,35 +144,34 @@ export function MemberReportCard({
                 )}
               </div>
             )}
-
-            {/* 拍板按钮行：只在「要拍板且还没拍」时出现。已拍板的位置留给卡外那行回执。 */}
-            {deciding && !decided && (
-              <div className="cf-hf__acts">
-                <button
-                  type="button"
-                  className="btn btn--sm btn--primary"
-                  onClick={() => onDecide?.(report.id, 'merge')}
-                  disabled={!onDecide}
-                >
-                  {t('cf.hf.merge')}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() => onDecide?.(report.id, 'hold')}
-                  disabled={!onDecide}
-                >
-                  {t('cf.hf.hold')}
-                </button>
-                {onOpenMember && (
-                  <button type="button" className="cf-hf__jump" onClick={() => onOpenMember(report.member)}>
-                    {t('cf.hf.jump')}
-                    <ChevronRight size={11} />
-                  </button>
-                )}
-              </div>
-            )}
           </div>
+
+          {/* 底部按钮栏：照结项卡 `.autotaskcard__cfoot reqcard__co-foot`（右对齐）。
+              **判断就绪前只留「跳去会话」**，就绪后才出「合并 / 先不合」且始终可点。已拍板的位置留给卡外回执。 */}
+          {deciding && !decided && (canDecide || onOpenMember) && (
+            <div className="autotaskcard__cfoot reqcard__co-foot cf-hf__acts">
+              {canDecide && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--primary"
+                    onClick={() => onDecide?.(report.id, 'merge')}
+                  >
+                    {t('cf.hf.merge')}
+                  </button>
+                  <button type="button" className="btn btn--sm" onClick={() => onDecide?.(report.id, 'hold')}>
+                    {t('cf.hf.hold')}
+                  </button>
+                </>
+              )}
+              {onOpenMember && (
+                <button type="button" className="cf-hf__jump" onClick={() => onOpenMember(report.member)}>
+                  {t('cf.hf.jump')}
+                  <ChevronRight size={11} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
