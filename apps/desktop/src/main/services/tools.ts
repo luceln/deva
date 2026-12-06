@@ -57,6 +57,7 @@ import {
   type BoardClaimSource
 } from './board'
 import { resolveCommitChecked } from './board-commits'
+import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
 import { isInsideRoot } from './worktree/paths'
 import {
   classifyMove,
@@ -1761,6 +1762,44 @@ function execCapture(
     child.on('error', (e) => finish(null, (e as Error)?.message ?? String(e)))
     child.on('close', (code) => finish(code)) // close 等 stdio EOF，比 exit 更完整
   })
+}
+
+/**
+ * [二开] `run_command` 里跑了 `git commit` 且成功后，按提交信息里的 `#N` 自动挂到看板卡
+ * （#23 步骤 7）。
+ *
+ * **只在提交成功之后做**：失败的 `git commit` 没有新提交，`rev-parse HEAD` 会拿到旧 HEAD、
+ * 把卡挂错提交。非 commit 命令零开销（正则不命中直接返回，不 spawn 任何进程）。
+ *
+ * 与 `git.ts` 的 `git:commit` 那条路互补：那边是人从 Git 面板提交（无会话上下文），
+ * 这边是 AI 用 `run_command` 提交（带 `ctx.sessionId`，能顺带认领）。
+ */
+const GIT_COMMIT_RE = /\bgit\b[^\n]*?\bcommit\b/
+
+async function autoCaptureCommitFromCommand(
+  command: string,
+  cwd: string,
+  ctx: ToolContext,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!GIT_COMMIT_RE.test(command)) return
+  try {
+    const shaR = await execCapture('git rev-parse HEAD', cwd, 5000, signal)
+    const sha = (shaR.out ?? '').trim()
+    if (shaR.code !== 0 || shaR.spawnError || shaR.aborted || !sha) return
+    const msgR = await execCapture('git log -1 --format=%B', cwd, 5000, signal)
+    if (msgR.code !== 0 || msgR.spawnError || msgR.aborted) return
+    captureCommit({
+      dir: cwd,
+      message: msgR.out,
+      sha,
+      sessionId: ctx.sessionId,
+      personaId: ctx.personaId
+    })
+  } catch (err) {
+    /* 留痕失败绝不影响命令本身的结论（提交已经成功）。 */
+    console.warn(`[board] run_command 自动留痕失败：${(err as Error)?.message ?? err}`)
+  }
 }
 
 /**
@@ -3988,6 +4027,11 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
       EXEC_TIMEOUT_MAX
     )
     const r = await execCapture(command, cwd, timeoutMs, ctx.signal)
+    /* [二开] 命令成功且是 `git commit` → 自动把这次提交挂到看板卡（#23 步骤 7）。
+     * 必须放在成功之后：失败的 commit 没有新提交，rev-parse 会拿到旧 HEAD。非 commit 命令直接返回。 */
+    if (r.code === 0 && !r.spawnError && !r.timedOut && !r.aborted && !r.capped) {
+      await autoCaptureCommitFromCommand(command, cwd, ctx, ctx.signal)
+    }
     // 输出过长：全文存文件，模型只拿开头和结尾（报错与汇总多在结尾）。恒显状态行追加在后，不会被省略。
     const body = spillLongOutput(r.out, EXEC_OUTPUT_MAX, ctx.sessionId, 'command')
     let status: string
