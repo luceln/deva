@@ -625,9 +625,11 @@ export interface BoardArtifact {
  * ## 草稿与「修正·未确认」
  *
  * - `draft: true` —— 草稿卡：直接出现在第 1 列、界面画成半透明，点「确认」才成为真卡
- *   （`confirmDraft` 把 `draft` 置 false）。
+ *   （`confirmDraft` 把 `draft` 置 false，**原地不动**：不换列、不刷新 `enteredColumnAt`）。
  * - `dragged: true` —— 手工拖过列但**还没确认**：界面据此显示「修正·未确认」。
- *   点「确认产物」（`confirmDraft`）才算真确认：标记消失，并前进一列。
+ *   点「确认产物」（`confirmDraft`）才算真确认：标记消失，**列保持不变（不前进）**。
+ *
+ * 转正/确认只是「这张卡成为真卡」或「认可当前这一列」，**不是过质量门**；要推进进度走 F 卡确认或手动拖动。
  *
  * 两个标记互相独立：草稿卡也能被拖动（先拖再确认是允许的），`dragged` 只在真卡上有界面意义。
  *
