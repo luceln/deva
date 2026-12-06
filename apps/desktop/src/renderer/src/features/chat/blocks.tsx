@@ -82,6 +82,7 @@ import { HumationFace, PersonaFace, USER_AVATAR_SEED, seededShape } from '../../
 import { useProfile } from '../../store/profile'
 import { TaskConfirmCard } from './TaskConfirmCard'
 import { ReqAdvanceCard, ReqCloseoutCard, ReqCreateCard, ReqDecisionCard, ReqDraftCard, ReqMoveNotice } from './RequirementCards'
+import { useDecisionHidden } from './DecisionBatchCard'
 import { DeliverablesCard } from './DeliverablesCard'
 import { WorkspaceMountCard } from './MountCard'
 import { DispatchRequestCard, type DispatchRespond } from './DispatchRequestCard'
@@ -648,6 +649,8 @@ export function BlockView({
   hint?: React.ReactNode
 }): React.JSX.Element | null {
   const { t } = useI18n()
+  /* 决策候选聚合卡占据了这张卡的位置时，原位置不再画（见 `DecisionBatchCard`）。 */
+  const decisionHidden = useDecisionHidden(block.kind === 'reqdecision' ? block.id : '')
 
   if (block.kind === 'text') {
     if (!block.text) return null
@@ -690,7 +693,7 @@ export function BlockView({
    */
   if (block.kind === 'reqcard') return <ReqCreateCard block={block} />
   if (block.kind === 'reqdraft') return <ReqDraftCard block={block} />
-  if (block.kind === 'reqdecision') return <ReqDecisionCard block={block} />
+  if (block.kind === 'reqdecision') return decisionHidden ? null : <ReqDecisionCard block={block} />
   if (block.kind === 'reqmove') return <ReqMoveNotice block={block} onOpenCard={onOpenReqCard} />
   if (block.kind === 'reqadvance') return <ReqAdvanceCard block={block} />
   if (block.kind === 'reqcloseout') return <ReqCloseoutCard block={block} />
