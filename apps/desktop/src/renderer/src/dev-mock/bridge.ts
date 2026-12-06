@@ -1301,7 +1301,20 @@ function createMockApi(): Record<string, unknown> {
     import: {},
     backup: { onExportProgress: noopSub, onRestoreProgress: noopSub },
     remote: { getState: () => Promise.resolve({ bots: [] }), onChanged: noopSub, onScan: noopSub },
-    phone: { getState: () => Promise.resolve({ enabled: false, devices: [] }), onChanged: noopSub, onPaired: noopSub }
+    /* 手机版：mock 里当作「已添加、已启用、还没配对设备」，面板能直接点进去看详情。
+       缺 `added` 时列表里没有这一行，详情页也就到不了。 */
+    phone: {
+      getState: () =>
+        Promise.resolve({
+          added: true,
+          enabled: true,
+          lastVia: 'relay',
+          links: { relay: { state: 'off' }, lan: { state: 'off' } },
+          devices: []
+        }),
+      onChanged: noopSub,
+      onPaired: noopSub
+    }
   }
 }
 
