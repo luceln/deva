@@ -46,7 +46,7 @@
 import { useMemo, useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
-import { fill } from './shell-common'
+import { fill, SortSeg } from './shell-common'
 import { missingSectionsOf, relativeTime } from './board-shared'
 import type { BoardComment } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
@@ -216,26 +216,7 @@ export function BoardCommentThread({
         </span>
         {/* 一级评论排序：看板同款 .cf-seg，默认「最早」。只读态不显示。 */}
         {sortable && !readOnly && comments.length > 0 && (
-          <div className="cf-seg bd__seg" role="radiogroup" aria-label={t('cf.board.commentSortLabel')}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={!newestFirst}
-              className={`cf-seg__opt${!newestFirst ? ' is-on' : ''}`}
-              onClick={() => setNewestFirst(false)}
-            >
-              {t('cf.board.segOldest')}
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={newestFirst}
-              className={`cf-seg__opt${newestFirst ? ' is-on' : ''}`}
-              onClick={() => setNewestFirst(true)}
-            >
-              {t('cf.board.segNewest')}
-            </button>
-          </div>
+          <SortSeg ariaLabel={t('cf.board.commentSortLabel')} newestFirst={newestFirst} onChange={setNewestFirst} />
         )}
       </div>
 

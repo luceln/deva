@@ -164,7 +164,12 @@ interface MemoryFile {
   tidyTries?: number
 }
 
-function parseEntry(raw: unknown): { entry: MemoryEntry; legacy: boolean } | null {
+/**
+ * 解析单条记忆（v2 认 `title`/`body`，v1 认 `content` 转首句作标题）。
+ *
+ * 导出供二开的 `memory-read.ts` 复用（三态读需要与上游完全一致的解析口径，复制一份会漂移）。
+ */
+export function parseEntry(raw: unknown): { entry: MemoryEntry; legacy: boolean } | null {
   if (!raw || typeof raw !== 'object') return null
   const e = raw as Record<string, unknown>
   if (typeof e.id !== 'string') return null
