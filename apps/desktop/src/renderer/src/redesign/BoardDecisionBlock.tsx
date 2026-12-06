@@ -138,6 +138,50 @@ export function BoardDecisionBlock({
                   <ConclusionText text={d.conclusion} />
                 </span>
                 <DecisionStatusBadge status={d.status} />
+                {/* 状态操作（确认 / 否掉 / 恢复）**放在决策头右侧**，与状态徽标同一行。
+                    原来它们在底栏 `.bd__decft` 里，而底栏被限宽 520px（scope 240 + 层级说明 99
+                    + 分段控件 + 两个按钮 ≈ 600），`flex-wrap` 一换行就把「否掉」单独甩到下一行最左，
+                    看起来像一颗孤零零的按钮（用户截图）。决策头不换行、结论可收缩，放这里任何宽度都不会孤行。 */}
+                {!readOnly && (
+                  <div className="bd__decacts">
+                    {d.status === 'proposed' && (
+                      <>
+                        <button
+                          className="btn btn--sm"
+                          type="button"
+                          onClick={() => void onSetStatus(d.id, 'confirmed')}
+                        >
+                          {t('cf.board.decisionConfirm')}
+                        </button>
+                        <button
+                          className="btn btn--sm btn--ghost"
+                          type="button"
+                          onClick={() => void onSetStatus(d.id, 'superseded')}
+                        >
+                          {t('cf.board.decisionReject')}
+                        </button>
+                      </>
+                    )}
+                    {d.status === 'confirmed' && (
+                      <button
+                        className="btn btn--sm btn--ghost"
+                        type="button"
+                        onClick={() => void onSetStatus(d.id, 'superseded')}
+                      >
+                        {t('cf.board.decisionReject')}
+                      </button>
+                    )}
+                    {d.status === 'superseded' && (
+                      <button
+                        className="btn btn--sm btn--ghost"
+                        type="button"
+                        onClick={() => void onSetStatus(d.id, 'confirmed')}
+                      >
+                        {t('cf.board.decisionRestore')}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               {/* 被否掉的方案：**空白也算空**——后端可能给 `rejected: ''` 或纯空白，
                   真值判断会让它渲染成一行只有「否掉了」标签、内容为空的错位行（截图 bug）。
@@ -206,44 +250,6 @@ export function BoardDecisionBlock({
                     </button>
                   ))}
                 </div>
-                {/* 状态可切换：`proposed` 能确认也能否掉；已确认的能否掉（推翻）；
-                    已失效的给一个「恢复」(误点了要有退路)，否则只能删掉重记。 */}
-                {d.status === 'proposed' && (
-                  <>
-                    <button
-                      className="btn btn--sm"
-                      type="button"
-                      onClick={() => void onSetStatus(d.id, 'confirmed')}
-                    >
-                      {t('cf.board.decisionConfirm')}
-                    </button>
-                    <button
-                      className="btn btn--sm btn--ghost"
-                      type="button"
-                      onClick={() => void onSetStatus(d.id, 'superseded')}
-                    >
-                      {t('cf.board.decisionReject')}
-                    </button>
-                  </>
-                )}
-                {d.status === 'confirmed' && (
-                  <button
-                    className="btn btn--sm btn--ghost"
-                    type="button"
-                    onClick={() => void onSetStatus(d.id, 'superseded')}
-                  >
-                    {t('cf.board.decisionReject')}
-                  </button>
-                )}
-                {d.status === 'superseded' && (
-                  <button
-                    className="btn btn--sm btn--ghost"
-                    type="button"
-                    onClick={() => void onSetStatus(d.id, 'confirmed')}
-                  >
-                    {t('cf.board.decisionRestore')}
-                  </button>
-                )}
                 </>
                 )}
               </div>

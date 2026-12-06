@@ -3272,9 +3272,19 @@
    纯键盘走到这里完全看不到焦点在哪。照 app.css:1869 既有写法补（2px accent + 1px offset）。
    只作用于决策区，不动通用按钮/分段控件的全局观感。 */
 .bd__decft .btn:focus-visible,
+.bd__decacts .btn:focus-visible,
 .bd__decft .cf-seg__opt:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+/* 状态操作（确认 / 否掉 / 恢复）：挂在决策头右侧，与状态徽标同一行。
+   决策头是 `nowrap` 的行容器、结论可收缩，所以按钮在任何宽度下都不会被甩到单独一行。
+   `flex: none` 保它不被结论挤压。 */
+.bd__decacts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
 }
 /* 模块标签：等宽字体（它是文件路径 / 模块名），一行截断并进 title，不换行。
    长路径换行会把整条决策撑成两倍高，而路径的尾部才是识别信息，截断点选得对。 */
