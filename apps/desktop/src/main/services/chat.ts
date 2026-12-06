@@ -1023,8 +1023,10 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
    * 入口的前提是「会话里出过一张确认卡、用户点了它」。做成 `taskboard:*` 会多出一条
    * 「不经会话确认就能建正式卡」的路，正好绕过「正式卡只能由人确认产生」这条设计。
    *
-   * 锁检查（`historyLocked()`）在 `resolveReq` 内——**入口那一层的检查在它里面**，
-   * 不在这个 `ipcMain.handle` 回调里，因为真正的「改写会话数据」发生在它内部。
+   * 锁检查在 `resolveReq` 内——**入口那一层的检查在它里面**，不在这个 `ipcMain.handle` 回调里，
+   * 因为真正的「改写会话数据」发生在它内部。它只拦**压缩 / 回滚**（`compacting` / `rewinding`），
+   * 不拦回合进行中：这几张卡就是在那一轮里弹出来的，用 `historyLocked()` 会让「确认入库」在整轮跑完前
+   * 一律被拒、还谎报「正在压缩或回滚」（判据见 `.deva/qa/check-req-lock-scope.cjs`）。
    */
   ipcMain.handle(
     'chat:resolve-req',
