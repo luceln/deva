@@ -312,6 +312,20 @@ async function runChild(scenario) {
     assert('P1 父卡（有子卡）没提交也允许结项（容器豁免）', r.ok === true, JSON.stringify(r))
   }
 
+  // ── Q：`dropped` 卡豁免留痕，`done` 卡仍要留痕 ────────────────────────────
+  if (scenario === 'gate-dropped') {
+    writeBoard([
+      card('card-dropped', 7, { column: 'building', childState: 'dropped' }),
+      card('card-done', 8, { column: 'building', childState: 'done' })
+    ])
+    seedSession(TU)
+    const groups = { stable1: '决定不做', stable2: '', improve1: '', improve2: '' }
+    const rd = M.cardMod.closeoutCard('card-dropped', groups)
+    assert('Q1 dropped 卡无留痕也能结项（决定不做本就无提交）', rd.ok === true, JSON.stringify(rd).slice(0, 100))
+    const rn = M.cardMod.closeoutCard('card-done', groups)
+    assert('Q2 done 卡无留痕仍被拒（豁免只给 dropped）', rn.ok === false && /还缺 3 项留痕/.test(rn.message ?? ''), rn.message)
+  }
+
   // ── I：锁 L1 —— 长回合里点确认成功，回灌延后到下一轮 ──────────────────────
   if (scenario === 'inject') {
     writeBoard([card(PARENT, 1, { column: 'clarify' }), child(CHILD_A, 2, 'doing')])
@@ -376,6 +390,7 @@ const SCENARIOS = [
   ['gate-children', 'G 未结算子卡 → 结项两条路都拒'],
   ['gate-trail', 'T 留痕不齐 → 结项拒（决策 / 验收 / 提交逐项）'],
   ['gate-parent', 'P 父卡豁免留痕'],
+    ['gate-dropped', 'Q dropped 豁免留痕、done 仍要'],
   ['inject', 'I 锁 L1：忙时确认即时成功、回灌延后']
 ]
 
