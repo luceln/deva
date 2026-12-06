@@ -3207,6 +3207,8 @@
   color: var(--fg);
   line-height: 1.45;
   min-width: 0;
+  /* 作为 flex 子项**可收缩**：长结论让出宽度给右侧徽标，别把徽标挤到逐字换行。 */
+  flex: 1 1 auto;
   /* 长结论折行，不截断：决策的结论是这条记录的主干，截一半就没法读了。 */
   word-break: break-word;
 }
@@ -3295,6 +3297,12 @@
    保住它的一行三字宽——长结论会把 `.bd__dechd` 里的剩余宽度吃掉，徽标默认
    `flex-shrink:1` 会一路缩到逐字换行（截图反馈 ①）。 */
 .bd__decbadge {
+  flex: none;
+  white-space: nowrap;
+}
+/* 兜底：决策头里任何一个 `.cf-badge` 都不许被长结论挤压收缩。
+   即使某个徽标漏挂 `bd__decbadge`，也保它一行横排（不许「待/确/认」逐字竖排）。 */
+.bd__dechd > .cf-badge {
   flex: none;
   white-space: nowrap;
 }

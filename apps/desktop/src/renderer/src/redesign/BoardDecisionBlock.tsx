@@ -139,7 +139,10 @@ export function BoardDecisionBlock({
                 </span>
                 <DecisionStatusBadge status={d.status} />
               </div>
-              {d.rejected && (
+              {/* 被否掉的方案：**空白也算空**——后端可能给 `rejected: ''` 或纯空白，
+                  真值判断会让它渲染成一行只有「否掉了」标签、内容为空的错位行（截图 bug）。
+                  这里按 `trim()` 判空，空/纯空白一律不渲染。 */}
+              {d.rejected?.trim() && (
                 <div
                   className="bd__decrejected"
                   /* 字段名与值是两段独立文本，中间只有 CSS 的 6px 间距——
