@@ -32,12 +32,13 @@
  * 默认取「实现中」>「方案确认」> 第一张；用户点「切换」后用**本地 state 覆盖**（不冒泡、不落盘）。
  * 真机应取「会话最近 activity / 正在处理的那张」，需后端配合，已在此备查。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowLeftRight, CircleAlert, FolderKanban } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
-import { fill } from './shell-common'
-import { boardApi, readQueueState } from './board-api'
-import type { BoardCard, BoardQueueState } from '../../../shared/board-protocol'
+import { fill, MembersPill, usePopClose } from './shell-common'
+import { useSessionCards } from './use-session-cards'
+import type { QueueEntry } from './use-session-cards'
+import type { BoardCard } from '../../../shared/board-protocol'
 import './req-bar.css'
 
 /** 列 id → 本地化词条后缀（与 `cf.board.col_*` 同键）。覆盖 `BoardColumn` 全部取值。 */
@@ -50,9 +51,6 @@ const COL_KEY: Record<string, string> = {
   /* `done` 不是 `BoardColumn`，是历史/结项态；留作兜底。 */
   done: 'cf.board.col_done'
 }
-
-/** 队列里「还没起轮」的一条（协议形状，不本地重抄）。 */
-type QueueEntry = BoardQueueState['entries'][number]
 
 /**
  * 「卡住」的宽容时间：`dueAt` 之后再多等这么久才判红。
@@ -73,12 +71,8 @@ export function RequirementBar({
   onOpenCard: (cardId: string) => void
 }): React.JSX.Element | null {
   const { t } = useI18n()
-  const [cards, setCards] = useState<BoardCard[] | null>(null)
-  /**
-   * 队列状态。`null` = 读失败（不是「队列空」）；`undefined` = 还没拉过。
-   * 读失败时不显示成「一切正常」，见下方 `queueUnknown`。
-   */
-  const [queue, setQueue] = useState<BoardQueueState | null | undefined>(undefined)
+  /** 卡 + 队列 + 两处过滤：与 `BoardClaimBar` 同一份实现（两处判据必须逐字一致）。 */
+  const { cards, queue, mine, mineQueue } = useSessionCards(sessionId)
   /** 用户手动切换的当前卡：非空即覆盖默认算法（`building>planned>first`）。不冒泡、不落盘。 */
   const [manualCurrent, setManualCurrent] = useState<string | null>(null)
   const [at, setAt] = useState<number | null>(null)
@@ -88,68 +82,8 @@ export function RequirementBar({
   const ddRef = useRef<HTMLDivElement>(null)
   const open = at !== null
 
-  /* ── 卡与认领：订阅广播（实时） ── */
-  useEffect(() => {
-    if (!sessionId) return
-    let alive = true
-    void boardApi()
-      .list()
-      .then((all) => {
-        if (alive) setCards(all)
-      })
-      .catch(() => {
-        /* 拿不到就当没有（宁可不显示，也不显示猜的）。 */
-        if (alive) setCards([])
-      })
-    const off = boardApi().onChanged((all) => {
-      if (alive) setCards(all)
-    })
-    return () => {
-      alive = false
-      off()
-    }
-  }, [sessionId])
-
-  /* ── 队列状态：轮询 5 秒（理由见文件头；与 BoardClaimBar 一致） ── */
-  useEffect(() => {
-    if (!sessionId) return
-    let alive = true
-    const pull = (): void => {
-      void readQueueState().then((s) => {
-        if (alive) setQueue(s)
-      })
-    }
-    pull()
-    const id = window.setInterval(() => {
-      if (document.visibilityState === 'visible') pull()
-    }, 5000)
-    return () => {
-      alive = false
-      window.clearInterval(id)
-    }
-  }, [sessionId])
-
-  /* 收起规则与 TaskBar / MemberBar 一致：点外部、Esc、窗口失焦都收起。 */
-  useEffect(() => {
-    if (!open) return
-    const close = (): void => setAt(null)
-    const onDown = (e: MouseEvent): void => {
-      if (!ref.current?.contains(e.target as Node)) close()
-    }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close()
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    window.addEventListener('blur', close)
-    document.body.classList.add('cf-pop-open')
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-      window.removeEventListener('blur', close)
-      document.body.classList.remove('cf-pop-open')
-    }
-  }, [open])
+  /* 收起规则：点外部、Esc、窗口失焦都收起（与 TaskBar / MemberBar 同一份）。 */
+  usePopClose(open, ref, setAt)
 
   /*
    * 展开后把下拉钳进视口：`.cf-members` 容器往往靠右，460px 宽的面板会伸出右边缘（窄屏必现）。
@@ -179,34 +113,6 @@ export function RequirementBar({
     window.addEventListener('resize', compute)
     return () => window.removeEventListener('resize', compute)
   }, [open, at])
-
-  /* 只看这个会话「在管或在本会话里建的」卡 —— 判据与 `BoardClaimBar.tsx` 的 `mine` 完全相同。 */
-  const mine = useMemo(
-    () =>
-      (cards ?? []).filter(
-        (c) =>
-          (c.claims ?? []).some((x) => x.sessionId === sessionId) ||
-          (c.draft && c.sessionId === sessionId)
-      ),
-    [cards, sessionId]
-  )
-
-  /**
-   * 只取**挂在这个会话上**的队列项（按 `sessionId`，不是只按 `cardId`）。
-   *
-   * 队列是 `Map<sessionId, Map<cardId,…>>`，一张卡的 claims 可能含多个会话；只按卡过滤会把
-   * 别的会话的队列当成这个会话的（橙/红张冠李戴）。理由详见 `BoardClaimBar.tsx` 的同名 useMemo。
-   *
-   * **必须在下面任何 early return 之前**：否则 Hooks 调用顺序每帧不一致，React 抛
-   * `Rendered more hooks than during the previous render`，整个应用白屏。
-   */
-  const mineQueue = useMemo(() => {
-    const out = new Map<string, QueueEntry>()
-    for (const e of queue?.entries ?? []) {
-      if (e.sessionId === sessionId) out.set(e.cardId, e)
-    }
-    return out
-  }, [queue, sessionId])
 
   /* 「当前」：手动切换优先，否则默认 building>planned>first（原型近似，见文件头）。 */
   const currentId = useMemo(() => {
@@ -239,13 +145,7 @@ export function RequirementBar({
 
   return (
     <div className="cf-members" ref={ref}>
-      <button
-        type="button"
-        className={`cf-members__entry${open ? ' is-open' : ''}`}
-        aria-label={countText}
-        aria-expanded={open}
-        onClick={(e) => setAt(open ? null : e.currentTarget.offsetLeft)}
-      >
+      <MembersPill open={open} countText={countText} onToggle={(left) => setAt(open ? null : left)}>
         {/* 用看板图标：与「定时任务」的闹钟、「成员」的头像区分开。 */}
         <FolderKanban size={15} />
         {mine.length}
@@ -253,7 +153,7 @@ export function RequirementBar({
         {(anyStuck || anyPending) && (
           <span className={`reqbar__entrydot${anyStuck ? ' is-stuck' : ' is-pending'}`} aria-hidden />
         )}
-      </button>
+      </MembersPill>
       {open && (
         /* 与 TaskBar 完全同构：`.cf-members__dd`（默认 320px）+ `.cf-members__head`。
            left 沿用 TaskBar 的做法（`at`），再经下面的钳位保证窄窗不越视口；宽度不写死、完全由该类决定。 */

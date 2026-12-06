@@ -224,6 +224,8 @@ export function ensureLoaded(): void {
     for (const c of cache.values()) if (typeof c.seq === 'number' && c.seq > maxFromCards) maxFromCards = c.seq
     const fromFile = typeof parsed.lastSeq === 'number' && parsed.lastSeq > 0 ? parsed.lastSeq : 0
     lastSeq = Math.max(fromFile, maxFromCards)
+    // 子卡草稿跟随父卡：补齐历史存量（幂等，只在真有变化时写盘）。见 alignChildDraft。
+    alignChildDraft()
   } catch (e) {
     /*
      * 文件本身可读（阶段一已过），这里只是内容构建中某处异常。**不按文件损坏处理**：
@@ -232,6 +234,42 @@ export function ensureLoaded(): void {
      */
     console.warn('[board] board.json 内容构建异常（文件本身可读，不按损坏处理）：', (e as Error)?.message ?? e)
   }
+}
+
+/**
+ * 载入期对齐「子卡草稿跟随父卡」——补齐**历史存量**（幂等）。
+ *
+ * ## 为什么要在这里做
+ *
+ * 「子卡状态跟随父卡」的决策只在**新建路径**上落地了（`tools.ts` 建子卡时按父卡定 `draft`）。
+ * 存量里有一批「父卡已转正式、子卡还挂着草稿」的卡：`confirmDraft` 要求人手点（`requireHuman`）
+ * 且只翻自身、不级联，用户不去逐张确认就永远补不上。载入时一次性对齐是最小、幂等的做法。
+ *
+ * ## 规则（只动有 `parentId` 的子卡）
+ *
+ *  - 父卡**正式**（`draft !== true`）且子卡仍草稿 → 子卡 `draft = false`；
+ *  - 父卡仍草稿（`draft === true`）→ 子卡不动（跟随意味着父是草稿子也该是草稿）；
+ *  - 顶层卡（无 `parentId`）→ 不动（「顶层卡恒草稿」规则不变）；
+ *  - 父卡不在 cache（悬空 `parentId`）→ 不臆断，不动。
+ *
+ * ## 只在真有变化时写盘
+ *
+ * 没有任何子卡被改动就不调 `persist()`（避免每次打开都空写一遍 board.json）；因此第二次载入
+ * 结果与第一次一致、且不再写盘。`persist()` 在 `loadFailed` 时会自拒写盘（见其守卫），
+ * 所以文件损坏那一支即使命中也不会覆盖原始文件。
+ */
+function alignChildDraft(): void {
+  let changed = false
+  for (const c of cache.values()) {
+    if (!c.parentId) continue // 顶层卡：恒草稿规则不动
+    if (c.draft !== true) continue // 已经是正式，无变化
+    const parent = cache.get(c.parentId)
+    if (!parent) continue // 悬空 parentId：不知道父卡状态，不臆断
+    if (parent.draft === true) continue // 父卡仍草稿 → 子卡跟随草稿，不动
+    c.draft = false
+    changed = true
+  }
+  if (changed) persist()
 }
 
 /**

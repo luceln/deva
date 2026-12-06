@@ -57,13 +57,20 @@ const GIT_BASE = ['-c', 'core.quotepath=false', '--no-pager']
 const GIT_SUB = ['--no-color', '--no-ext-diff']
 
 /**
- * 取某个文件夹当前未提交的改动（含暂存与未暂存；未跟踪文件只列名字、不读内容）。
+ * 取某个文件夹的改动（未跟踪文件只列名字、不读内容）。
  * @param dir 成员的 `focusRoot`（绝对路径）；null / 空 → 直接 null（成员没有文件夹，无从谈起）。
- * @returns 取不到时 null（不是 git 仓库、git 不可用、命令失败、工作区干净）；这些都不是错误。
+ * @param against 对比基准。缺省 = `HEAD`（只取**未提交**改动，既有行为不变）；传分支名（如合回目标
+ *   `dev`）时用 `git diff <against>`，取「工作树相对该分支的全部差异」——含该分支上已提交的改动
+ *   + 未提交改动，正是「合并会带来的差异」，供合并判断卡用。
+ * @returns 取不到时 null（不是 git 仓库、git 不可用、命令失败、无差异）；这些都不是错误。
  */
-export async function readMemberDiff(dir: string | null | undefined): Promise<MemberDiff | null> {
+export async function readMemberDiff(
+  dir: string | null | undefined,
+  against?: string | null
+): Promise<MemberDiff | null> {
   if (!dir || !dir.trim()) return null
   const start = dir.trim()
+  const base = typeof against === 'string' && against.trim() ? against.trim() : 'HEAD'
 
   const inside = await runGitRaw(start, [...GIT_BASE, 'rev-parse', '--show-toplevel'], GIT_TIMEOUT)
   if (inside.code !== 0) return null
@@ -74,8 +81,8 @@ export async function readMemberDiff(dir: string | null | undefined): Promise<Me
   // `diff HEAD` 在没有提交的空仓库里会失败（HEAD 不存在）——那时 stat/patch 退化为空，
   // 新建的文件靠下面的 ls-files 列出来，信息不至于丢。
   const [statRes, patchRes, untrackedRes] = await Promise.all([
-    runGitRaw(root, [...GIT_BASE, 'diff', 'HEAD', ...GIT_SUB, '--stat=1000'], GIT_TIMEOUT),
-    runGitRaw(root, [...GIT_BASE, 'diff', 'HEAD', ...GIT_SUB, '--unified=3'], GIT_TIMEOUT),
+    runGitRaw(root, [...GIT_BASE, 'diff', base, ...GIT_SUB, '--stat=1000'], GIT_TIMEOUT),
+    runGitRaw(root, [...GIT_BASE, 'diff', base, ...GIT_SUB, '--unified=3'], GIT_TIMEOUT),
     runGitRaw(root, [...GIT_BASE, 'ls-files', '--others', '--exclude-standard'], GIT_TIMEOUT)
   ])
 

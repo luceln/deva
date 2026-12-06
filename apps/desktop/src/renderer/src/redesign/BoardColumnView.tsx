@@ -13,6 +13,7 @@
  * 这里多调一次接口，就会出现两处各自维护卡片副本。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { BoardKind } from '../../../shared/board-protocol'
 import { MessageCircle, Clock, RotateCcw, MoreHorizontal, Trash2, Ban } from 'lucide-react'
@@ -85,6 +86,47 @@ function placePopover(
 }
 
 /**
+ * 卡面两个浮动层（卡菜单 / 「更多标签」）**共用**的定位与收起：
+ * 用 `useLayoutEffect` 在绘制前按锚点与自身尺寸算 fixed 坐标（首帧不闪位），
+ * 点弹层与锚点之外 / Esc 都关闭。
+ *
+ * `closeOnResize` 只给菜单传 true：窗口一改尺寸菜单就该收（否则它停在旧位置）；
+ * 「更多标签」是纯提示、跟着重算位置即可，不关。
+ */
+function useAnchoredPopover(
+  anchor: HTMLElement,
+  onClose: () => void,
+  closeOnResize: boolean
+): { ref: RefObject<HTMLDivElement>; pos: { top: number; left: number } } {
+  const [pos, setPos] = useState({ top: 0, left: 0 })
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const a = anchor.getBoundingClientRect()
+    const h = ref.current?.offsetHeight ?? 0
+    const w = ref.current?.offsetWidth ?? 160
+    setPos(placePopover(a, w, h))
+  }, [anchor])
+  useEffect(() => {
+    const onDown = (e: MouseEvent): void => {
+      const target = e.target as Node
+      if (ref.current && !ref.current.contains(target) && !anchor.contains(target)) onClose()
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    if (closeOnResize) window.addEventListener('resize', onClose)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+      if (closeOnResize) window.removeEventListener('resize', onClose)
+    }
+  }, [anchor, onClose, closeOnResize])
+  return { ref, pos }
+}
+
+/**
  * 卡面 ⋯ 菜单（只读快照上的两个低频动作：移到回收站 / 移到已取消）。
  * portal + fixed 定位，避免被列容器 overflow 裁掉；点外部 / Esc 关闭。
  * 已在「已取消」列时不再出现「移到已取消」（已经在那一列，重复加没有意义）。
@@ -103,31 +145,7 @@ function CardMenu({
   onClose: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
-  const [pos, setPos] = useState({ top: 0, left: 0 })
-  const ref = useRef<HTMLDivElement | null>(null)
-  useLayoutEffect(() => {
-    const a = anchor.getBoundingClientRect()
-    const h = ref.current?.offsetHeight ?? 0
-    const w = ref.current?.offsetWidth ?? 160
-    setPos(placePopover(a, w, h))
-  }, [anchor])
-  useEffect(() => {
-    const onDown = (e: MouseEvent): void => {
-      const target = e.target as Node
-      if (ref.current && !ref.current.contains(target) && !anchor.contains(target)) onClose()
-    }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    window.addEventListener('resize', onClose)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-      window.removeEventListener('resize', onClose)
-    }
-  }, [anchor, onClose])
+  const { ref, pos } = useAnchoredPopover(anchor, onClose, true)
   return createPortal(
     <div
       ref={ref}
@@ -187,29 +205,7 @@ function CardTagMore({
   onPopEnter: () => void
   onPopLeave: () => void
 }): React.JSX.Element {
-  const [pos, setPos] = useState({ top: 0, left: 0 })
-  const ref = useRef<HTMLDivElement | null>(null)
-  useLayoutEffect(() => {
-    const a = anchor.getBoundingClientRect()
-    const h = ref.current?.offsetHeight ?? 0
-    const w = ref.current?.offsetWidth ?? 160
-    setPos(placePopover(a, w, h))
-  }, [anchor])
-  useEffect(() => {
-    const onDown = (e: MouseEvent): void => {
-      const target = e.target as Node
-      if (ref.current && !ref.current.contains(target) && !anchor.contains(target)) onClose()
-    }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [anchor, onClose])
+  const { ref, pos } = useAnchoredPopover(anchor, onClose, false)
   return createPortal(
     <div
       ref={ref}

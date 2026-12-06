@@ -136,6 +136,8 @@ const CATALOG: Record<string, ToolTraits> = {
   /* 里程碑回刷：同上，AI 专属写入口（界面只读）。 */
   board_milestone: { category: 'edit', member: false },
   board_create: { category: 'edit', member: false },
+  /* 更新卡描述正文（可选标题）：AI 专属写入口（界面只读），与其它 board 写工具同档。 */
+  board_update: { category: 'edit', member: false },
 
   // ── 项目成员（主对话）：由主智能体管理 ──
   // member: false —— 创建 / 管理成员是主对话的事，成员会话本身不该再创建或指挥别的成员

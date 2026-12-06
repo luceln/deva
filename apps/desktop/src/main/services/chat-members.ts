@@ -41,6 +41,9 @@ import { withoutQuotes } from '../../shared/quote'
 import { DEFAULT_PERSONA_ID, getPersona, listPersonas, resolvePersonaId } from './personas'
 import { roleHome } from './role-home'
 import { checkWorkspaceFree } from './worktree/occupancy'
+import { worktreeMergeGate, buildMergeNotice } from './worktree/pending'
+import { getRecord, type WorktreeRecord } from './worktree/store'
+import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
 import { notifyReplyDone } from './reply-notify'
 import { ensureSession, getSession, save as saveProject, type StoredSession } from './chat-store'
 import { isEn } from '../locale'
@@ -206,9 +209,11 @@ function noteMemberDone(mainId: string, group: string, sid: string, status: Memb
  * 那个是「交差产出的成品」，这个是「入队待写的原料」。
  *
  * W4 追加的两样：
- *  · needsVerdict — 这次交差要不要根会话拍板（= 派任务时设了 report_to_me）。true 才预取改动、才要判断；
- *  · diff — 交差时预取的 git 改动（readMemberDiff）；没文件夹 / 不是仓库 / 工作区干净时为 null。
- * 只有 needsVerdict 的才预取（AC8「读过改动再判断」）：纯汇报那一支不唤醒根会话（AC9），
+ *  · needsVerdict — 这次交差是否由「要唤醒根会话」触发（= 派任务时设了 report_to_me / 成员调了 report_to_main）。
+ *    true 只是**有资格**出合并判断卡；真正出卡还要在 deliverPlan 里过 `worktreeMergeGate`
+ *    （主工作区 + worktree→dev 确有待合并改动），否则只当普通通知唤醒，不弹卡、不预取 diff。
+ *  · diff — 交差时预取的 git 改动（readMemberDiff）；没文件夹 / 不是仓库 / 无差异时为 null。
+ * 只有 needsVerdict 且过门控的才预取（AC8「读过改动再判断」）：纯汇报那一支不唤醒根会话（AC9），
  * 给它改动摘要没有意义，还白花一次 git 调用。
  */
 type PendingMemberReport = {
@@ -251,27 +256,40 @@ function deliverPlan(main: StoredSession, plan: ConclusionPlan, memberId: string
     enqueueNotice(main.id, plan.notice)
     return
   }
-  // 要拍板支：先取改动（最多 8 秒），再连同结构化回传块一起交给根会话（AC8）。
+  // 要拍板支：只有在「主工作区 + worktree→dev 确有待合并改动」时才出合并判断卡（见 worktreeMergeGate）。
   const notice = plan.notice
   const report = plan.report
-  void readMemberDiff(memberFolderOf(memberId))
-    .catch(() => null)
-    .then((diff) => {
-      // 取不到就不带改动摘要——交差照常，不因 git 不可用而卡住。
-      const built = reportBlockOf(report, diff ?? null)
-      const block = buildReportBlock(built)
-      // 交差 id 一并告诉模型：同时有几条待判断时，它得说清自己判的是哪一条（见 recordVerdict 的 target）。
-      const ask =
-        `（这条交差的编号是 ${built.id}。` +
-        (diff
-          ? '以上改动是成员交差时由系统预取的。请你据此判断「能不能合」：读改动本身，不要只看改了几个文件；'
-          : '没能取到工作区改动（成员没有文件夹、不是 git 仓库，或工作区干净）。判断就基于结论本身，并如实说明这一点；') +
-        `说完用 report_merge_verdict 提交结论，report 填 ${built.id}，用户会在卡片上看到它。）`
-      enqueueNotice(main.id, {
-        ...notice,
-        body: (diff ? [notice.body, '', formatDiffForModel(diff), '', ask] : [notice.body, '', ask]).join('\n'),
-        reportBlock: block
-      })
+  void worktreeMergeGate(main.focusRoot, memberFolderOf(memberId))
+    .catch(() => ({ show: false as const }))
+    .then((gate) => {
+      /*
+       * 不是 worktree→dev 合并场景（单工作区直接改 / 只读 / 无改动 / 无合回目标）：**不出合并卡、不预取 diff**，
+       * 退回普通通知——唤醒与否仍由 plan.notice.wake 决定（report_to_me 的「唤醒我」语义不变）。
+       */
+      if (!gate.show) {
+        enqueueNotice(main.id, plan.notice)
+        return
+      }
+      // 是合并场景：先取改动（对比基准 = 合回目标分支，含已提交+未提交），再连同结构化回传块交给根会话（AC8）。
+      return readMemberDiff(memberFolderOf(memberId), gate.against)
+        .catch(() => null)
+        .then((diff) => {
+          // 取不到就不带改动摘要——交差照常，不因 git 不可用而卡住。
+          const built = reportBlockOf(report, diff ?? null)
+          const block = buildReportBlock(built)
+          // 交差 id 一并告诉模型：同时有几条待判断时，它得说清自己判的是哪一条（见 recordVerdict 的 target）。
+          const ask =
+            `（这条交差的编号是 ${built.id}。` +
+            (diff
+              ? '以上改动是成员交差时由系统预取的。请你据此判断「能不能合」：读改动本身，不要只看改了几个文件；'
+              : '没能取到工作区改动（成员没有文件夹、不是 git 仓库，或工作区干净）。判断就基于结论本身，并如实说明这一点；') +
+            `说完用 report_merge_verdict 提交结论，report 填 ${built.id}，用户会在卡片上看到它。）`
+          enqueueNotice(main.id, {
+            ...notice,
+            body: (diff ? [notice.body, '', formatDiffForModel(diff), '', ask] : [notice.body, '', ask]).join('\n'),
+            reportBlock: block
+          })
+        })
     })
 }
 
@@ -318,16 +336,72 @@ export function resolveReport(
    * 检查点放在本入口，不指望 save 替你拦（AGENTS.md）。
    */
   if (compacting.has(sessionId)) return { ok: false, error: 'compacting' }
-  // 认这条交差是不是真的存在（正文里有块）；避免界面传来任意 id 就往边车里塞。
-  const exists = s.messages.some((m) => typeof m.content === 'string' && parseReportBlock(m.content)?.id === reportId)
-  if (!exists) return { ok: false, error: 'no-report' }
+  // 认这条交差是不是真的存在（正文里有块）；顺带取出成员名（点「合并」时要用）。避免界面传来任意 id 就往边车里塞。
+  let block: MemberReport | null = null
+  for (const m of s.messages) {
+    if (typeof m.content !== 'string') continue
+    const r = parseReportBlock(m.content)
+    if (r?.id === reportId) {
+      block = r
+      break
+    }
+  }
+  if (!block) return { ok: false, error: 'no-report' }
   const prev = s.reports?.[reportId] ?? {}
   if (prev.decision) return { ok: false, error: 'decided' }
   s.reports = { ...s.reports, [reportId]: { ...prev, decision: { kind, at: Date.now() } } }
   saveProject(sessionId)
   publishSessionsChanged()
   emit('', sessionId, { type: 'member_report' })
+  /*
+   * 点「合并」→ 记完决定后**唤醒主会话去执行合并**（不是主进程自己跑 git，见 wakeForMerge）。
+   * 「先不合」只留痕、不唤醒。上面已拦「已拍板（decided）」与「压缩中」，所以不会重复唤醒。
+   */
+  if (kind === 'merge') wakeForMerge(sessionId, reportId, block.member)
   return { ok: true }
+}
+
+/**
+ * 「用户已同意合并」→ 唤醒主会话执行合并。
+ *
+ * 主进程**不自己跑 `git merge`**：不在 main 里操作工作区、不新增合并服务（约束）。这里只把「合哪个分支、
+ * 合回哪、在哪个目录、冲突怎么办」作为一条 **wake 通知**交给主会话，复用 `enqueueNotice → wakeForNotices →
+ * runTurn`，由主智能体在它那一轮里用 git 工具执行——与看板指派通知（board-claim.ts）同一形态；会话忙时
+ * 自动排队到下一次回合末，不丢。
+ *
+ * 取数：成员名来自回传块（`MemberReport.member`）；worktree 目录 / 分支 / 合回目标 / 主仓库从成员
+ * `focusRoot` 反查 worktree 记录（与 `worktree/pending.ts` 的 `worktreeMergeGate` 同源）。任一取不到
+ * （非 worktree、记录已删、未设合回目标）→ **不唤醒**，只留 decision（用户仍看到「已同意」回执，但没有
+ * 可执行的对象）。
+ */
+function wakeForMerge(sessionId: string, reportId: string, memberName: string): void {
+  const s = getSession(sessionId)
+  if (!s) return
+  const ref = findMember(s.members, memberName)
+  let rec: WorktreeRecord | null = null
+  try {
+    const folder = ref ? (getSession(ref.sessionId)?.focusRoot ?? ref.root ?? null) : null
+    rec = folder ? getRecord(folder) : null
+  } catch {
+    rec = null
+  }
+  if (!rec || !rec.targetBranch) return
+  const targetBranch = rec.targetBranch
+  /*
+   * 模型：`PendingNotice.model` 必填，用本会话自己记的模型解析，取不到回落全局默认（同 board-claim.ts）。
+   * `runTurn` 内部还会优先用会话模型，这里只是「万一解析不出」的保底值。
+   */
+  const model =
+    resolveModelRefOrNull(s.model) ??
+    resolveDefaultModel() ?? { adapter: 'openai' as const, providerId: '', baseURL: '', model: '' }
+  if (!model.providerId || !model.model) {
+    console.warn(
+      `[member] 合并通知的模型解析不出（会话 ${sessionId} · 交差 ${reportId}）：` +
+        '通知仍已入队，配置好模型后会在下次回合结束被调起'
+    )
+  }
+  const { headline, body } = buildMergeNotice(memberName, { ...rec, targetBranch })
+  enqueueNotice(sessionId, { toolUseId: `merge-verdict-${reportId}`, headline, body, wake: true, model })
 }
 
 /** 交差：算分支（同步）→ 执行（异步的只出现在要拍板那一支，见 deliverPlan）。 */
