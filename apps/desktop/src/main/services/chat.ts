@@ -46,7 +46,9 @@ import {
   removeSessionSubagents
 } from './subagent-store'
 import {
-  resolveModelRef
+  resolveModelRef,
+  resolveDefaultModel,
+  resolveModelRefOrNull
 } from './model-resolve'
 import { applyModelSwap, scanSessionsByModel } from './model-swap'
 import { listProvidersWithUnusableKey } from './model-availability'
@@ -714,6 +716,33 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
       const free = checkWorkspaceFree(target ?? null, sessionId)
       if (!free.ok) return { ok: false, error: free.message }
       /*
+       * 模型回退（真机 bug）：协议里 `modelRef` 是**可选**的，UI 路径必传所以界面不触发，但远程通道 / 脚本
+       * 这类入口可能不带它。早先直接把 `model: modelRef` 塞进 ensureSession，空串落库 → 之后每轮
+       * `resolveModelRef('', config)` 解析不出、`config` 又缺省时得 undefined → 读 `.providerId` 崩。
+       * 这里保证**落库的 model 一定是可解析的引用**：
+       *   - 有传 → 必须指向存在的模型，否则直接报错**不建档**（不建出一个注定跑不起来的会话）；
+       *   - 没传 / 空 → 回退当前 `activeModelId`（唯一源；`resolveDefaultModel` 就是它的解析，别新造）；
+       *   - 连默认模型都没有 → 报错**不建档**。
+       */
+      const requestedModelRef = typeof modelRef === 'string' ? modelRef.trim() : ''
+      let effectiveModelRef: string
+      if (requestedModelRef) {
+        if (!resolveModelRefOrNull(requestedModelRef))
+          return {
+            ok: false,
+            error: `指定的模型不可用（${requestedModelRef}）：可能已被删除或停用。请在「设置 › 模型」里换一个。`
+          }
+        effectiveModelRef = requestedModelRef
+      } else {
+        const def = resolveDefaultModel()
+        if (!def)
+          return {
+            ok: false,
+            error: '还没有可用的模型：请先在「设置 › 模型」里配置并选择一个模型，再新建对话。'
+          }
+        effectiveModelRef = `${def.providerId}:${def.model}`
+      }
+      /*
        * 带结论开局（W3 / AC4）：主进程**重新**从来源会话取条目、按 excludeIds 自行排除，
        * 再把结果拼成首条 user 消息写进新会话。
        *
@@ -743,7 +772,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
       ensureSession(sessionId, {
         personaId,
         focusRoot: target,
-        model: modelRef,
+        model: effectiveModelRef,
         focusRootGuard: (root) => {
           const r = checkWorkspaceFree(root, sessionId)
           return r.ok ? null : r.message
