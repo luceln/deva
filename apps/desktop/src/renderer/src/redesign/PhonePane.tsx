@@ -368,7 +368,8 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
       </div>
       {/* 自建中转：方式 / 地址 / 怎么搭。原型阶段假数据，见 PhoneRelaySection 文件头。 */}
       <PhoneRelaySection />
-      <p className="bots-warn">{t('phone.security')}</p>
+      {/* `phone-warn` 只补「与上面内容隔开」的间距（见 phone.css）：警告框本身的样式不动。 */}
+      <p className="bots-warn phone-warn">{t('phone.security')}</p>
     </>
   )
 }

@@ -1,11 +1,11 @@
 /*
  * 「Deva 手机版 › 自建中转服务器」原型的截图脚本（mock 预览，127.0.0.1:5173）。
  *
- * 出的三张图对应原型要看的三个形态：收起态 / 展开的服务器端命令 / 展开到底的本地端。
+ * 出的两张图对应用户要确认的两个形态：官方态（只有方式一行）/ 自建态（方式 + 地址 + 折叠指引）。
  * 面板滚动在 `.cf-conv` 内部（不是整页），所以滚动与裁剪都针对那一块，不能用全页截图。
  *
  * 用法：先 `npm run dev:renderer` 起预览，再 node .deva/qa/shoot-phone-relay.cjs
- * 产物：.deva/design/shots/phone-relay-{collapsed,server,client}.png
+ * 产物：.deva/design/shots/phone-relay-{official,self}.png
  */
 const fs = require('fs')
 const path = require('path')
@@ -45,16 +45,6 @@ async function main() {
     await page.waitForSelector('.cf-set', { timeout: 8000 })
     /* 二维码那块默认展开，先收起来，突出中转设置区。 */
     await page.evaluate(() => document.querySelector('.phone-panel__close')?.click())
-    /* 切到「自建中转」并填一个地址：这才是用户实际会停在上面的形态。 */
-    await page.evaluate(() => {
-      const b = [...document.querySelectorAll('.cf-seg__opt')].find((x) => /自建中转/.test(x.textContent || ''))
-      b.click()
-    })
-    await page.waitForSelector('.cf-input:not([disabled])')
-    await page.click('.cf-input')
-    await page.type('.cf-input', 'https://120.46.60.188')
-    await sleep(300)
-
     const shot = async (name) => {
       const box = await page.evaluate(() => {
         const sec = document.querySelector('.cf-set')
@@ -66,34 +56,18 @@ async function main() {
       console.log('shot', `phone-relay-${name}.png`, JSON.stringify(box))
     }
 
-    await shot('collapsed')
+    await shot('official')
 
-    /* 展开折叠区，滚到「① 服务器端」开头。 */
+    /* 切到「自建中转」：地址框与折叠指引才出现。 */
     await page.evaluate(() => {
-      const b = [...document.querySelectorAll('.cf-set button')].find((x) => /看怎么搭/.test(x.textContent || ''))
+      const b = [...document.querySelectorAll('.cf-seg__opt')].find((x) => /自建中转/.test(x.textContent || ''))
       b.click()
     })
-    await sleep(400)
-    await page.evaluate(() => {
-      /* 滚动容器不一定是 `.cf-conv`；从区块往上找第一个真的能滚的祖先。 */
-      const sec = document.querySelector('.cf-set')
-      let pane = sec.parentElement
-      while (pane && pane !== document.body && pane.scrollHeight <= pane.clientHeight + 4) pane = pane.parentElement
-      const target = [...sec.querySelectorAll('.cf-set__label')].find((x) => /服务器端/.test(x.textContent || ''))
-      if (pane && target) pane.scrollTop += target.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12
-    })
+    await page.waitForSelector('.cf-input')
+    await page.click('.cf-input')
+    await page.type('.cf-input', 'https://120.46.60.188')
     await sleep(300)
-    await shot('server')
-
-    /* 滚到底：②本地端。 */
-    await page.evaluate(() => {
-      const sec = document.querySelector('.cf-set')
-      let pane = sec.parentElement
-      while (pane && pane !== document.body && pane.scrollHeight <= pane.clientHeight + 4) pane = pane.parentElement
-      if (pane) pane.scrollTop = pane.scrollHeight
-    })
-    await sleep(300)
-    await shot('client')
+    await shot('self')
   } finally {
     await browser.close()
   }

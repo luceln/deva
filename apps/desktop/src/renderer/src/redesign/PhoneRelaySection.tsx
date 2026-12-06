@@ -197,75 +197,81 @@ export function PhoneRelaySection(): React.JSX.Element {
         </div>
       </div>
 
-      <div className="cf-set__row">
-        <div className="cf-set__label">
-          {t('phone.relay.url')}
-          <span className="cf-set__hint">{t('phone.relay.urlHint')}</span>
-        </div>
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', width: 'min(440px, 50vw)' }}>
-          <input
-            className="cf-input"
-            style={{ flex: 1, minWidth: 0 }}
-            value={url}
-            placeholder={t('phone.relay.urlPlaceholder')}
-            disabled={mode !== 'self'}
-            onChange={(e) => {
-              setUrl(e.target.value)
-              setSaved('')
-            }}
-          />
-          <button className="btn btn--primary btn--sm" disabled={mode !== 'self'} onClick={save}>
-            {t('phone.relay.save')}
-          </button>
-        </div>
-      </div>
-
-      {saved && (
-        <div className="cf-set__row">
-          <span className="cf-set__hint">{saved}</span>
-        </div>
-      )}
-
-      <div className="cf-set__row">
-        <button className="cf-setrow__open" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span className="cf-setrow__name">{t('phone.relay.fold')}</span>
-          <span className="cf-setrow__chevron" style={{ transform: open ? 'rotate(180deg)' : undefined }}>
-            <ChevronDown size={15} />
-          </span>
-        </button>
-      </div>
-
-      {open && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '0 14px 14px' }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-              <span className="cf-set__label">{t('phone.relay.serverTitle')}</span>
-              <span className="cf-set__hint">{t('phone.relay.serverHint')}</span>
+      {/* 官方中转：地址与「怎么搭」都无关，整段不渲染（只留「中转方式」一行）。
+          自建才出现地址框与搭建指引——用户要的是「选官方时界面别多出两行废话」。 */}
+      {mode === 'self' && (
+        <>
+          <div className="cf-set__row">
+            <div className="cf-set__label">
+              {t('phone.relay.url')}
+              <span className="cf-set__hint">{t('phone.relay.urlHint')}</span>
+            </div>
+            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', width: 'min(440px, 50vw)' }}>
+              <input
+                className="cf-input"
+                style={{ flex: 1, minWidth: 0 }}
+                value={url}
+                placeholder={t('phone.relay.urlPlaceholder')}
+                disabled={mode !== 'self'}
+                onChange={(e) => {
+                  setUrl(e.target.value)
+                  setSaved('')
+                }}
+              />
+              <button className="btn btn--primary btn--sm" disabled={mode !== 'self'} onClick={save}>
+                {t('phone.relay.save')}
+              </button>
             </div>
           </div>
-          {STEPS.map((s, i) => (
-            <div key={s.title}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                <span className="cf-badge">{i + 1}</span>
-                <span className="cf-set__label">{t(`phone.relay.${s.title}`)}</span>
+
+          {saved && (
+            <div className="cf-set__row">
+              <span className="cf-set__hint">{saved}</span>
+            </div>
+          )}
+
+          <div className="cf-set__row">
+            <button className="cf-setrow__open" aria-expanded={open} onClick={() => setOpen(!open)}>
+              <span className="cf-setrow__name">{t('phone.relay.fold')}</span>
+              <span className="cf-setrow__chevron" style={{ transform: open ? 'rotate(180deg)' : undefined }}>
+                <ChevronDown size={15} />
+              </span>
+            </button>
+          </div>
+
+          {open && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '0 14px 14px' }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+                  <span className="cf-set__label">{t('phone.relay.serverTitle')}</span>
+                  <span className="cf-set__hint">{t('phone.relay.serverHint')}</span>
+                </div>
               </div>
-              <p className="cf-set__hint" style={{ margin: '0 0 6px' }}>
-                {t(`phone.relay.${s.note}`)}
-              </p>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {s.cmds.map((c) => (
-                  <CommandBlock key={c.text.slice(0, 24)} block={c} />
-                ))}
+              {STEPS.map((s, i) => (
+                <div key={s.title}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+                    <span className="cf-badge">{i + 1}</span>
+                    <span className="cf-set__label">{t(`phone.relay.${s.title}`)}</span>
+                  </div>
+                  <p className="cf-set__hint" style={{ margin: '0 0 6px' }}>
+                    {t(`phone.relay.${s.note}`)}
+                  </p>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {s.cmds.map((c) => (
+                      <CommandBlock key={c.text.slice(0, 24)} block={c} />
+                    ))}
+                  </div>
+                </div>
+              ))}
+              <div>
+                <span className="cf-set__label">{t('phone.relay.clientTitle')}</span>
+                <p className="cf-set__hint" style={{ margin: '4px 0 0' }}>
+                  {t('phone.relay.clientText')}
+                </p>
               </div>
             </div>
-          ))}
-          <div>
-            <span className="cf-set__label">{t('phone.relay.clientTitle')}</span>
-            <p className="cf-set__hint" style={{ margin: '4px 0 0' }}>
-              {t('phone.relay.clientText')}
-            </p>
-          </div>
-        </div>
+          )}
+        </>
       )}
     </section>
   )
