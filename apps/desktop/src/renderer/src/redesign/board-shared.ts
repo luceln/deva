@@ -444,10 +444,14 @@ export function relativeTime(at: number, t: (k: string) => string): string {
 /* ══════════════════════ 搜索 ══════════════════════ */
 
 /**
- * 搜索命中：标题 + 评论正文 + 标签。
+ * 搜索命中：标题 + 评论正文 + 标签，**以及卡号**（输入 `14` 或 `#14` 按 `seq` 匹配）。
  *
  * **评论正文必须搜**（用户第 8 条）：只搜标题是 Trello 被诟病的点，
  * 而这张板里最有信息量的内容恰恰在评论报告里（「关键发现」那些）。
+ *
+ * **卡号也要能搜**：用户报缺陷时张口就是「#14」，只看标题/描述搜不到号，还得自己翻列找。
+ * 只认「纯数字」或「# + 数字」（`^#?\d+$`）才走 seq 精确匹配，避免把标题里的
+ * 「2026」这类数字误当成卡号；非纯数字的查询照旧走文字包含。
  *
  * 大小写不敏感：中文没有大小写，但标签里有英文，用户不会注意大小写。
  * 空白查询返回 true（不筛），由调用方判空，不在这里特判成「全不匹配」。
@@ -455,6 +459,9 @@ export function relativeTime(at: number, t: (k: string) => string): string {
 export function matchesQuery(card: BoardCard, q: string): boolean {
   const needle = q.trim().toLowerCase()
   if (!needle) return true
+  // 卡号：`14` / `#14`（允许中间有空格已被 trim），只按 seq 精确比，不参与文字包含。
+  const seqHit = /^#?(\d+)$/.exec(needle)
+  if (seqHit && String(card.seq) === seqHit[1]) return true
   const hay = [
     card.title,
     ...card.comments.map((c) => c.body),

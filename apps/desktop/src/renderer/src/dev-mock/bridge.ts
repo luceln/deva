@@ -542,10 +542,48 @@ function createMockApi(): Record<string, unknown> {
           }, 1200)
           return Promise.resolve({ ok: true as const, status: 'pending' as const, toolUseId })
         }
-        const status =
-          decision === 'cancel' || decision === 'reject' || decision === 'dismiss' || decision === 'hold'
-            ? ('held' as const)
-            : ('done' as const)
+        /*
+         * 终态按**卡种**给（与 `req-resolve.ts` 一致）：B/C/D 收 `accepted`/`rejected`，
+         * F/G 收 `done`/`held`。此前一律回 `done`/`held`，而 store 的 B/C/D 只认
+         * `accepted`/`rejected`——B/C/D 卡点确认后停在 pending、看着像坏了。
+         * 卡种从种子消息里按 toolUseId 找（与上面 reanalyze 的扫描同法）；找不到就当 B/C/D 档。
+         */
+        let kind = ''
+        for (const m of (messages[sessionId] ?? []) as Array<{
+          role?: string
+          blocks?: Array<Record<string, unknown>>
+        }>) {
+          if (m?.role !== 'assistant' || !Array.isArray(m.blocks)) continue
+          const b = m.blocks.find((x) => x && (x as { id?: string }).id === toolUseId)
+          if (b && typeof (b as { kind?: unknown }).kind === 'string') {
+            kind = (b as { kind: string }).kind
+            break
+          }
+        }
+        const affirmative =
+          decision === 'create' ||
+          decision === 'confirm' ||
+          decision === 'accept' ||
+          decision === 'advance' ||
+          decision === 'closeout'
+        /*
+         * F/G 的卡种**从 decision 就能判定**（`advance`/`hold` → F，`closeout` → G），
+         * 不必依赖上面按 toolUseId 扫消息——预览里注入的合成卡不在 `messages` 里，
+         * 扫不到会把 F 误当 B/C/D 回 `accepted`，store 不认（F/G 只收 done/held）。
+         * 只有 `cancel` 含糊（C 的取消 → rejected，G 的取消 → held），才靠扫到的 kind 分辨。
+         */
+        const isAdvanceOrCloseout =
+          decision === 'advance' ||
+          decision === 'hold' ||
+          decision === 'closeout' ||
+          (decision === 'cancel' && kind === 'reqcloseout')
+        const status = isAdvanceOrCloseout
+          ? affirmative
+            ? ('done' as const)
+            : ('held' as const)
+          : affirmative
+            ? ('accepted' as const)
+            : ('rejected' as const)
         return Promise.resolve({ ok: true as const, status, toolUseId })
       },
       setModel: () => Promise.resolve({ ok: true }),
@@ -822,23 +860,20 @@ function createMockApi(): Record<string, unknown> {
        */
       launchCloseout: (_cardId: string) =>
         delay({ ok: true as const, sessionId: 'sess_preview_1', created: false }),
-      /* confirmDraft 的真实语义（board.ts:342）：draft/dragged 清掉，并前进一列（末列不动）。 */
+      /*
+       * confirmDraft 的真实语义（`board-card.ts:338`，方案 D9 / #15）：只清 `draft`/`dragged`，
+       * **列不动、`enteredColumnAt` 也不动**——转正只表示「这张卡成为真卡」，不是过质量门
+       * （推进是 F 卡确认 / 手动拖动的事）。此前这里错写成「前进一列」，会让点确认的卡
+       * 从「待澄清」自动跳「澄清确认」，与主进程真机行为不符。
+       */
       confirmDraft: (id: string) => {
         const cur = cardById(id)
         if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
-        const order = ['clarify', 'clarified', 'planned', 'building']
-        const idx = order.indexOf(String(cur.column))
-        const movedTo = idx >= 0 && idx < order.length - 1 ? order[idx + 1] : cur.column
         const now = Date.now()
         const next = {
           ...cur,
           draft: false,
           dragged: false,
-          column: movedTo,
-          /* 列真的变了才刷新「进列时刻」；末列原地不动时保留原值，
-             否则点一次确认就把停滞天数清零，那张卡永远显示「刚进列」。
-             **这是停滞归零的唯一入口**（方案 D9「停滞只由换列驱动」）。 */
-          ...(movedTo !== cur.column ? { enteredColumnAt: now } : {}),
           updatedAt: now
         }
         boardCards = boardCards.map((c) => (c.id === id ? next : c))
