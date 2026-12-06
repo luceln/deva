@@ -376,7 +376,7 @@ export function BoardCardView({
      所以它答「有人在管吗」；停滞后答「需求在往前走吗」。两者取的是不同字段，别合并。 */
   const activityDays = Math.floor((Date.now() - card.updatedAt) / 86400000)
   /* 卡面上的出路：**每张卡都得有一条**（用户问的是「这些卡怎么往下走」）。
-     - 草稿：确认成立（前进一列）。**删除已移出卡面**（降到详情页，见 `BoardCardDetail`）。
+     - 草稿：确认成立（原地转正，**列不动**）。**删除已移出卡面**（降到详情页，见 `BoardCardDetail`）。
      - 已取消：重新打开（回待澄清）——它没有下一列，是旁路终点，得给一条回去的路。
      - 拖过的卡：确认这次改列（留在本列）——它已经成立，再前进一格是错的。
      - 普通卡：推进到下一列；末列没有下一列，所以只剩「进详情结项」这条（不在这里画按钮）。
@@ -401,12 +401,18 @@ export function BoardCardView({
          `onDragStart` 里再判一次（双保险：个别路径仍可能触发 dragstart）。 */
       draggable={!card.draft}
       /* 草稿卡 pointerdown：按住想拖它时轻抖 + 弹 toast「要先确认成立才能拖」（别让人以为拖拽坏了）。
+         **必须排除卡内的可点元素**：卡面按钮（「确认成立」/「推进」…）外层只对 `click` 做了
+         stopPropagation，pointerdown 仍会冒泡到这里——不排除的话，点一次「确认成立」会同时
+         弹「要先确认成立才能拖」（橙）和「已确认」（绿）两条互斥提示。
          **不 preventDefault**：否则连整卡点击进详情都一起挡掉。只加视觉与提示。 */
-      onPointerDown={() => {
-        if (card.draft) {
-          setShake(true)
-          onDraftDragAttempt(card.id)
-        }
+      onPointerDown={(e) => {
+        if (!card.draft) return
+        const onControl =
+          e.target instanceof Element &&
+          e.target.closest('button, a, input, select, textarea, [role="menu"], [role="menuitem"], [role="button"]')
+        if (onControl) return
+        setShake(true)
+        onDraftDragAttempt(card.id)
       }}
       onAnimationEnd={(e) => {
         /* 只认卡片自己的抖动动画（避免子元素动画冒泡把状态提前清掉）。 */

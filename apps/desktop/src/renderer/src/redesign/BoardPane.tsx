@@ -466,8 +466,8 @@ export function BoardPane({
     /* 设置「拖到实现中时自动确认」开着且拖进末列 → 这次移动直接算认可（`dragged: false`）。
        关掉时 `dragged: true`，卡上出现「手工改列，未确认」并给出确认入口。
        **已取消列不参与这个判定**：它是旁路终点，没有「留在本列确认」这回事，拖进去不该带未确认徽标。
-       **注意不要在这里调 `confirmDraft`**：那是「草稿转正 + 前进一列」，
-       拿它当「认可这次移动」会把卡又推一格（语义串了，是上一轮遗留的写法）。 */
+       **注意不要在这里调 `confirmDraft`**：那是「草稿原地转正，列不动」，
+       拿它当「认可这次移动」既不会真的改列、语义也串了（上一轮遗留的写法）。 */
     const dragged = isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
     const r = await boardApi().setColumn(cardId, column as BoardColumn, dragged)
     applyWrite(r, 'cf.board.setColumnFailed')
