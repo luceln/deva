@@ -46,6 +46,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { spawnSync } = require('child_process')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -86,7 +87,7 @@ function detectM2() {
   const ipc = readSrc('board-ipc.ts')
   const chat = readSrc('chat.ts')
   const proto = path.join(SRC, 'shared', 'board-protocol.ts')
-  const protoSrc = fs.existsSync(proto) ? fs.readFileSync(proto, 'utf8') : ''
+  const protoSrc = fs.existsSync(proto) ? stripComments(fs.readFileSync(proto, 'utf8')) : ''
   const all = ipc + chat
   return {
     'resolve 通道 chat:resolve-req': /['"]chat:resolve-req['"]/.test(all),
