@@ -331,3 +331,10 @@
 .phone-seg .cf-seg__opt {
   min-width: 64px;
 }
+
+/* 底部安全警告：与上面的卡片/设置区隔开一段，视觉上独立成块。
+   只补间距——`.bots-warn` 的边框与底色是全局口径，这里不改。 */
+/* 双类选择器：`.bots-warn` 的 `margin` 简写在全局样式表里，加载顺序靠后时会盖掉单类。 */
+.bots-warn.phone-warn {
+  margin-top: 18px;
+}
