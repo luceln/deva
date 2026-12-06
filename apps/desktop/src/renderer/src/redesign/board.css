@@ -325,12 +325,36 @@
   /* 焦点光圈只在键盘进来时出现（`:focus-visible`），鼠标点进列里不该有框。 */
   outline: none;
   /* 底部 24px 渐隐：提示「下面还有卡」，不让卡片被底边硬切一刀。
-     滚到底（或本来就不溢出）时由 JS 打 `data-at-bottom` 去掉——否则最后一张卡的下沿会被吃掉一角。 */
+     两头对称共四种状态，见下面四条规则；不能拆成两条独立规则（到顶 / 到底要各自少一边）。
+     `data-at-top` / `data-at-bottom` 由 `sync()` 打，位置在 scroller 自身。 */
   --bd-fade: 24px;
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--bd-fade),
+    #000 calc(100% - var(--bd-fade)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    #000 var(--bd-fade),
+    #000 calc(100% - var(--bd-fade)),
+    transparent
+  );
+}
+/* 到顶：上面没有内容 → 只留底部渐隐。 */
+.bd__colbody__scroller[data-at-top] {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--bd-fade)), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - var(--bd-fade)), transparent);
 }
+/* 到底：下面没有内容 → 只留顶部渐隐（不能把最后一张卡的下沿吃掉）。 */
 .bd__colbody__scroller[data-at-bottom] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--bd-fade));
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--bd-fade));
+}
+/* 两头都到（含本来就不溢出）：全不加。放在最后，靠 `[a][b]` 更高的特异性 + 后写覆盖。 */
+.bd__colbody__scroller[data-at-top][data-at-bottom] {
   -webkit-mask-image: none;
   mask-image: none;
 }
