@@ -73,6 +73,13 @@ function writeBreakCopy() {
     [
       'loadLater()\n    // eslint-disable-next-line react-hooks/exhaustive-deps\n  }, [win])',
       'loadLater()\n    // eslint-disable-next-line react-hooks/exhaustive-deps\n  }, [win, messages])'
+    ],
+    // ⑥ 首次摆放改回「已可见就不动」（#25 修的正是这个）
+    ['if (list.scrollTop !== target) list.scrollTop = target', "item.scrollIntoView({ block: 'nearest' })"],
+    // ⑦ 摘掉指针守卫（在条上时也照样自动滚）
+    [
+      '    if (pointerInsideRef.current) return\n    const list = listRef.current\n',
+      '    const list = listRef.current\n'
     ]
   ]
   for (const [from, to] of subs) {
@@ -162,13 +169,49 @@ function staticChecks() {
   /* 剥注释后再数 messages：注释里提到 messages 不算 */
   chk(!/}, \[win, messages\]\)/.test(code), 'S5c 剥注释后没有 [win, messages] 残留')
 
-  /* S6 索引展开/收起时把高亮项滚进视野 */
-  const into = code.match(/el\?\.scrollIntoView\(\{ block: 'nearest' \}\)\s*\n\s*\}, \[([^\]]*)\]\)/)
-  chk(!!into, 'S6a 找得到 scrollIntoView 的依赖数组')
+  /* S6 索引展开时把当前轮摆到中间；之后只在不可见时才滚 */
+  const center = code.match(
+    /const target = tocCenterTarget\(list, item\)[\s\S]{0,160}?list\.scrollTop = target/
+  )
+  chk(!!center, 'S6a 展开首帧用 tocCenterTarget 算出来并**直接赋 scrollTop**（不是 scrollIntoView）')
+  /* follow effect = 唯一还带 scrollIntoView 的那处（`block: 'nearest'` 语义就是「不可见才滚到最近边缘」） */
+  const into = code.match(/item\.scrollIntoView\(\{ block: 'nearest' \}\)\s*\n\s*\}, \[([^\]]*)\]\)/)
+  chk(!!into, 'S6b 跟随用 scrollIntoView 且找得到它的依赖数组')
   chk(
     !!into && /\bactive\b/.test(into[1]) && /\bopen\b/.test(into[1]),
-    'S6b 依赖含 active 与 open（展开态高度变了也要保证可见）',
+    'S6c 跟随依赖含 active 与 open',
     into ? `[${into[1]}]` : ''
+  )
+  chk(
+    (code.match(/scrollIntoView\(/g) || []).length === 1,
+    'S6d 全文件只剩一处 scrollIntoView（首帧不再靠它）',
+    `出现 ${(code.match(/scrollIntoView\(/g) || []).length} 次`
+  )
+  /* 已可见就不动：先判可见再滚，顺序不能反 */
+  const follow = (() => {
+    const i = code.indexOf('if (!open || !placedRef.current) return')
+    const j = code.indexOf('}, [active, open])', i)
+    return i >= 0 && j > i ? code.slice(i, j) : ''
+  })()
+  chk(follow.length > 0, 'S6e 找得到跟随 effect 的函数体')
+  chk(/if \(tocItemVisible\(list, item\)\) return/.test(follow), 'S6f 已可见就直接 return（不居中、不动）')
+
+  /* S7 指针守卫 + 收起复位 */
+  chk(/if \(pointerInsideRef\.current\) return/.test(follow), 'S7a 跟随里被 pointerInsideRef.current 早退')
+  chk(
+    follow.indexOf('pointerInsideRef.current') < follow.indexOf('scrollIntoView('),
+    'S7b 守卫写在滚之前（写在后面等于没守）'
+  )
+  const openEffect = (() => {
+    const i = code.indexOf('if (!open) {\n      placedRef.current = false')
+    const j = code.indexOf('}, [open])', i)
+    return i >= 0 && j > i ? code.slice(i, j) : ''
+  })()
+  chk(openEffect.length > 0, 'S7c 收起时把 placedRef 复位（下次展开重新居中）')
+  chk(
+    /onPointerEnter=\{\(\) => \{\s*pointerInsideRef\.current = true/.test(code) &&
+      /onPointerLeave=\{\(\) => \{\s*pointerInsideRef\.current = false/.test(code),
+    'S7d onPointerEnter / onPointerLeave 维护 pointerInsideRef'
   )
 }
 
@@ -290,7 +333,11 @@ window.__run = async () => {
     const n = [...el.querySelectorAll('[data-turn]')].find(
       (x) => Number(x.dataset.turn) === turn && /第 \\d+ 个问题/.test(x.textContent || '')
     )
-    if (!n) throw new Error('找不到第 ' + turn + ' 轮的锚点')
+    if (!n)
+      throw new Error(
+        '找不到第 ' + turn + ' 轮的锚点；DOM 里有的：' +
+          [...el.querySelectorAll('[data-turn]')].map((x) => x.dataset.turn).join(',')
+      )
     const cur = n.getBoundingClientRect().top - vTop
     el.scrollTop = el.scrollTop + cur - off
   }
@@ -422,26 +469,190 @@ window.__run = async () => {
     })
   }
 
-  /* ── B5 轮次 > 10 时展开索引，高亮项要在列表可视区内 ── */
+/* ═════ 缩略条展开定位（#25）：首次展开把当前轮摆在中间，之后只在不可见时才滚 ═════ */
+
+  /* React 的 onMouseEnter 由根节点的 mouseover 合成，直接派 mouseenter 不会触发；
+     指针守卫（onPointerEnter）同理走 pointerover。这两个 helper 就是「用鼠标进面板」。 */
+  const toc = () => document.querySelector('.cf-toc')
+  const tocOpen = async () => {
+    toc().dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    await sleep(450)
+    return toc().classList.contains('is-open')
+  }
+  const tocClose = async () => {
+    toc().dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }))
+    await sleep(250)
+    return !toc().classList.contains('is-open')
+  }
+  const tocHoverPointer = async (inside) => {
+    if (inside) toc().dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+    else toc().dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body }))
+    await sleep(80)
+  }
+  /* 列表与当前轮的几何：scrollTop / 上限 / 当前轮中心在可视高度里的相对位置（0=顶 1=底）。 */
+  const tocGeom = () => {
+    const list = document.querySelector('.cf-toc__list')
+    const item = document.querySelector('.cf-toc__item.is-active')
+    if (!list || !item) return null
+    const lr = list.getBoundingClientRect()
+    const ir = item.getBoundingClientRect()
+    const max = Math.max(0, list.scrollHeight - list.clientHeight)
+    const rel = list.clientHeight > 0 ? (ir.top + ir.height / 2 - lr.top) / list.clientHeight : 0
+    return { top: Math.round(list.scrollTop), max: Math.round(max), rel: +rel.toFixed(2), h: list.clientHeight, ch: list.scrollHeight }
+  }
+  /* 让主视图停到「第 turn 轮成为当前轮」的位置（锚点落在判定线下方 6px 处）。 */
+  const makeActive = async (turn) => {
+    const st = state()
+    const off = Math.min(96, st.h * 0.2)
+    setAnchorOff(turn, off - 6)
+    await sleep(200)
+    return activeIndex().turn
+  }
+
+  /* ── B5 首次展开：当前轮在中间，而不是「已可见就不动」把最早 10 条留在视野里 ── */
+  {
+    await boot(20, 600)
+    const act = await makeActive(15)
+    const opened = await tocOpen()
+    const g = tocGeom()
+    out.push({
+      id: 'B5',
+      label: '首次展开把当前轮摆在列表中间（相对位置落在中 1/3）',
+      ok: opened && !!g && g.top > 0 && g.rel >= 0.33 && g.rel <= 0.67,
+      detail: 'opened=' + opened + ' active=' + act + ' ' + JSON.stringify(g) + '（中 1/3 = 0.33~0.67）'
+    })
+    await tocClose()
+  }
+
+  /* ── B6 当前轮是最后一轮：贴底且不越界 ── */
   {
     const el = scroller()
     el.scrollTop = el.scrollHeight
     await sleep(250)
-    const nav = document.querySelector('.cf-toc')
-    nav.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }))
-    await sleep(500)
-    const list = document.querySelector('.cf-toc__list')
-    const item = document.querySelector('.cf-toc__item.is-active')
-    const lr = list.getBoundingClientRect()
-    const ir = item ? item.getBoundingClientRect() : null
+    const opened = await tocOpen()
+    const g = tocGeom()
+    const act = activeIndex().turn
     out.push({
-      id: 'B5',
-      label: '索引展开后高亮项在列表可视区内',
-      ok: !!ir && ir.top >= lr.top - 1 && ir.bottom <= lr.bottom + 1,
-      detail: ir ? 'item ' + Math.round(ir.top) + '~' + Math.round(ir.bottom) + ' / list ' + Math.round(lr.top) + '~' + Math.round(lr.bottom) : '找不到高亮项'
+      id: 'B6',
+      label: '首次展开而当前轮在最后一轮 → 贴底（scrollTop === max），不越界',
+      ok: opened && !!g && act === 19 && g.top === g.max && g.top <= g.max,
+      detail: 'active=' + act + ' ' + JSON.stringify(g)
     })
-    nav.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }))
-    await sleep(200)
+    await tocClose()
+  }
+
+  /* ── B7 当前轮是第一轮：贴顶 0，不出现负值 ── */
+  {
+    const el = scroller()
+    /* 分段渲染只挂最后 10 轮，先一路补到第一轮（补段是异步的，多滚几次） */
+    for (let i = 0; i < 8 && activeIndex().turn !== 0; i++) {
+      el.scrollTop = 0
+      await sleep(300)
+    }
+    const opened = await tocOpen()
+    const g = tocGeom()
+    out.push({
+      id: 'B7',
+      label: '首次展开而当前轮在首条 → scrollTop 为 0（clamp 下界）',
+      ok: opened && !!g && activeIndex().turn === 0 && g.top === 0,
+      detail: 'active=' + activeIndex().turn + ' ' + JSON.stringify(g)
+    })
+    await tocClose()
+  }
+
+  /* ── B8 已可见就不动：主视图继续滚、当前轮仍在这 10 条里 → 列表 scrollTop 不变 ── */
+  {
+    await boot(20, 600)
+    await makeActive(16)
+    await tocOpen()
+    const before = tocGeom()
+    /* 指针离开面板（面板仍展开），再让当前轮变一次但仍落在可视区里 */
+    await tocHoverPointer(false)
+    await makeActive(17)
+    const after = tocGeom()
+    out.push({
+      id: 'B8',
+      label: '当前轮仍可见时不动列表（不每次抢回中间）',
+      ok: !!before && !!after && before.top === after.top && after.rel >= 0 && after.rel <= 1,
+      detail: 'scrollTop ' + (before && before.top) + ' → ' + (after && after.top) + '，新当前轮相对位置 ' + (after && after.rel)
+    })
+    await tocClose()
+  }
+
+  /* ── B9 指针停在面板上：主视图滚到当前轮完全不可见，列表也不许动 ── */
+  {
+    await boot(20, 600)
+    await makeActive(16)
+    await tocOpen()
+    await tocHoverPointer(true)
+    const before = tocGeom()
+    const el = scroller()
+    el.scrollTop = el.scrollHeight
+    await sleep(300)
+    const after = tocGeom()
+    out.push({
+      id: 'B9',
+      label: '指针在面板上时不自动滚（正在点，别让列表自己跑）',
+      ok: !!before && !!after && before.top === after.top && activeIndex().turn === 19,
+      detail: 'scrollTop ' + (before && before.top) + ' → ' + (after && after.top) + '，active=' + activeIndex().turn
+    })
+    await tocHoverPointer(false)
+    await tocClose()
+  }
+
+  /* ── B10 收起再展开要重新居中（placedRef 复位） ── */
+  {
+    await boot(20, 600)
+    await makeActive(15)
+    await tocOpen()
+    const first = tocGeom()
+    await tocClose()
+    await sleep(150)
+    await tocOpen()
+    const second = tocGeom()
+    out.push({
+      id: 'B10',
+      label: '收起再展开 → 重新居中（与首次同一个位置）',
+      ok: !!first && !!second && first.top > 0 && second.top === first.top,
+      detail: '首次 ' + (first && first.top) + ' → 再次 ' + (second && second.top)
+    })
+    await tocClose()
+  }
+
+  /* ── B11 条目不足一屏（≤10 条）：没有内部滚动，不动 ── */
+  {
+    await boot(6, 600)
+    const el = scroller()
+    el.scrollTop = el.scrollHeight
+    await sleep(250)
+    const opened = await tocOpen()
+    const g = tocGeom()
+    out.push({
+      id: 'B11',
+      label: '6 轮（不足一屏）展开 → max=0，scrollTop 保持 0',
+      ok: opened && !!g && g.max === 0 && g.top === 0,
+      detail: JSON.stringify(g)
+    })
+    await tocClose()
+  }
+
+  /* ── B12 幂等：同一状态连算两次居中，第二次算出同一个目标 ── */
+  {
+    await boot(20, 600)
+    await makeActive(15)
+    await tocOpen()
+    const a = tocGeom()
+    await tocClose()
+    await sleep(120)
+    await tocOpen()
+    const b = tocGeom()
+    out.push({
+      id: 'B12',
+      label: '居中可重算且幂等：同一状态两次算出的 scrollTop 相同',
+      ok: !!a && !!b && a.top === b.top && a.top > 0,
+      detail: a && b ? a.top + ' / ' + b.top : '取不到几何'
+    })
+    await tocClose()
   }
 
   return out
@@ -541,8 +752,19 @@ async function main() {
       console.log('\n--- B 行为断言（真实 Conversation，headful）---')
       const rows = await behaviorChecks(page)
       if (!BREAK) {
-        await page.screenshot({ path: path.join(OUT, 'toc-offset.png') })
-        if (rows.some((r) => r.id === 'B2')) console.log('  截图：' + path.join(OUT, 'toc-offset.png'))
+        /* 留一张「展开且当前轮在中间」的图：这是 #25 修的那件事，判据是数字，图给人看。 */
+        await page.evaluate(() => {
+          document.querySelector('.cf-toc')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+        })
+        await new Promise((r) => setTimeout(r, 500))
+        await page.screenshot({ path: path.join(OUT, 'toc-open-centered.png') })
+        await page.evaluate(() => {
+          const list = document.querySelector('.cf-toc__list')
+          const item = document.querySelector('.cf-toc__item.is-active')
+          return list && item ? { top: Math.round(list.scrollTop), max: Math.round(list.scrollHeight - list.clientHeight) } : null
+        })
+        console.log('  截图：' + path.join(OUT, 'toc-open-centered.png'))
+        if (rows.some((r) => r.id === 'B5')) console.log('  截图：' + path.join(OUT, 'toc-offset.png'))
       }
     } finally {
       await browser.close()
