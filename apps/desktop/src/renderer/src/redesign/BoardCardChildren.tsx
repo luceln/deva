@@ -84,13 +84,18 @@ function stateLabel(s: ChildState, t: ReturnType<typeof useI18n>['t']): string {
 }
 
 /** 一块子卡行。`onOpen` 打开子卡自己的详情页。**卡面与详情页共用这一份**，
- *  否则两处各写一套，形状与术语迟早分叉。 */
+ *  否则两处各写一套，形状与术语迟早分叉。
+ *
+ *  `showSeq`：详情页「子项」里每行标题前显示 `#seq`，一眼看出是哪张卡（卡面窄列不显示，
+ *  免得 160px 里把标题挤没——复用同一行、只多一个可选开关）。 */
 export function ChildRow({
   card,
-  onOpen
+  onOpen,
+  showSeq = false
 }: {
   card: BoardCard
   onOpen: (id: string) => void
+  showSeq?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   const s = (card.childState ?? 'pending') as ChildState
@@ -118,6 +123,12 @@ export function ChildRow({
         }}
         title={card.title}
       >
+        {showSeq && (
+          <span className="bd__kidseq">
+            #{card.seq}
+            {' '}
+          </span>
+        )}
         {card.title}
       </button>
       <span className="bd__kidstate" title={hint}>

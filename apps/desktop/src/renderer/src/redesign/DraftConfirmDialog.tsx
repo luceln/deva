@@ -21,7 +21,8 @@ import './draft-confirm.css'
  *
  * ## 确认动作 = 转正 + 关联（用户原话「确认后关联」）
  *
- * 点「确认」做两步：`confirmDraft`（draft→正式卡，前进一列，沿用看板既有语义）
+ * 点「确认」做两步：`confirmDraft`（draft→正式卡，**列不动、落待澄清**——转正≠过质量门，与看板
+ * `board-card.ts:338` 一致）
  * → `claim`（把本会话写进 claims）。这样确认后胶囊里这张卡仍在，只是不再是草稿态。
  *
  * ## 边界
@@ -57,7 +58,7 @@ export function DraftConfirmDialog({
     if (busy) return
     setBusy(true)
     setErr('')
-    /* ① 转正（draft→false，前进一列，与看板卡面「确认成立」同一条通道） */
+    /* ① 转正（draft→false，列不动、落待澄清，与看板卡面「确认成立」同一条通道） */
     const r = await boardApi().confirmDraft(card.id)
     if (!r.ok) {
       setBusy(false)

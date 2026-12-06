@@ -471,7 +471,7 @@ export function BoardCardDetail({
                 用 `--page` 变体把 max-height 放开，让整列显出来。 */}
             <div className="bd__kidlist bd__kidlist--page">
               {kids.map((k) => (
-                <ChildRow key={k.id} card={k} onOpen={onOpenKid} />
+                <ChildRow key={k.id} card={k} onOpen={onOpenKid} showSeq />
               ))}
             </div>
           </>

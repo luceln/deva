@@ -15,7 +15,7 @@
  * 3. **`confirmed` 不画角标**：三态里只有「待确认」和「已失效」是需要人注意的，
  *    每条都挂一个「已确认」会让那两个失去对比。
  */
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import type { BoardColumn, BoardDecision } from '../../../shared/board-protocol'
 import { COLUMN_LABEL_KEY } from './board-shared'
@@ -26,12 +26,36 @@ import { fill } from './shell-common'
 function DecisionStatusBadge({ status }: { status: BoardDecision['status'] }): React.JSX.Element {
   const { t } = useI18n()
   if (status === 'proposed') {
-    return <span className="cf-badge is-accent">{t('cf.board.decisionProposed')}</span>
+    return <span className="cf-badge is-accent bd__decbadge">{t('cf.board.decisionProposed')}</span>
   }
   if (status === 'superseded') {
-    return <span className="cf-badge">{t('cf.board.decisionSuperseded')}</span>
+    return <span className="cf-badge bd__decbadge">{t('cf.board.decisionSuperseded')}</span>
   }
   return <></>
+}
+
+/**
+ * 结论里的 `→` 单独包一层：默认连排时箭头紧贴两侧文字、字重与正文相同，读起来像
+ * 标点没打空格（用户原话「结论里用 `→` 箭头别扭」）。
+ * 这里把箭头降一档灰、两侧留呼吸，正文仍原样不动——只改呈现，不改用户/AI 写下的字。
+ */
+function ConclusionText({ text }: { text: string }): React.JSX.Element {
+  const parts = text.split('→')
+  if (parts.length === 1) return <>{text}</>
+  return (
+    <>
+      {parts.map((p, i) => (
+        <Fragment key={i}>
+          {i > 0 && (
+            <span className="bd__arrow" aria-hidden="true">
+              →
+            </span>
+          )}
+          {p}
+        </Fragment>
+      ))}
+    </>
+  )
 }
 
 /** 决策区块。没有决策时**整块返回 `null`**（连标题一起不出现）。
@@ -110,7 +134,9 @@ export function BoardDecisionBlock({
           {decisions.map((d) => (
             <li key={d.id} className={`bd__dec${d.status === 'superseded' ? ' is-superseded' : ''}`}>
               <div className="bd__dechd">
-                <span className="bd__decconcl">{d.conclusion}</span>
+                <span className="bd__decconcl">
+                  <ConclusionText text={d.conclusion} />
+                </span>
                 <DecisionStatusBadge status={d.status} />
               </div>
               {d.rejected && (
@@ -144,14 +170,21 @@ export function BoardDecisionBlock({
                 <span className="bd__decscope" title={d.scope}>
                   {d.scope}
                 </span>
-                <span className="bd__decby">{d.decidedBy}</span>
-                {/* 层级与状态操作：**只读态隐藏**（归档卡回看裁决内容，不改层级 / 不重新裁决）。 */}
+                {/* 这里**不再裸挂 `decidedBy`**：它存的是内部 id（`user` / `persona-front` /
+                    真机里的 `general`），直接把 id 摆在模块名后面，读起来就是「scope 文案后面
+                    莫名多一个 general」（用户原话）。谁定的对裁决没帮助——状态徽标已经说明
+                    「待人确认 / 已确认」，而「人还是 AI」在板上是常识。 */}
                 {!readOnly && (
                 <>
                 {/* 层级：**可切换**。不给人改的话 AC5 根本没法验——人工新增的决策恒为 `detail`，
                     而 `detail` 不触发退回建议，等于这条规则在界面上永远看不到。
                     三档各给一个短标签（语义 / 范围 / 细节），当前档高亮，点别的档就改过去。
                     用 `.cf-seg` 分段控件而不是新的下拉：三个选项固定、一眼看全，比下拉少一次点击。 */}
+                {/* 层级选择给一行常驻说明：否则「语义 / 范围 / 细节」三个分段钮看着像三个
+                    操作按钮，用户不知道点下去是「改层级」还是「执行某个动作」（截图反馈 ③）。
+                    复用既有 `decisionStageLabel`（这条决策属于哪一层）当说明，读屏的
+                    `aria-label` 也用它，一处文案两处复用。 */}
+                <span className="bd__decstagelabel">{t('cf.board.decisionStageLabel')}</span>
                 <div className="cf-seg bd__decstage" role="radiogroup" aria-label={t('cf.board.decisionStageLabel')}>
                   {(['semantic', 'scope', 'detail'] as const).map((s) => (
                     <button
