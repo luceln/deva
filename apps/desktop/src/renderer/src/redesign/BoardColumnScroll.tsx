@@ -52,14 +52,22 @@ export function BoardColumnScroll({
     const viewH = el.clientHeight
     const contentH = el.scrollHeight
     const maxScroll = contentH - viewH
-    /* 底部渐隐的开关：滚到底（或本来就不溢出）时去掉 bottom 24px 的 mask，否则最后一张卡
-       的下沿会被渐隐吃掉一角。判据用经典 `scrollTop + clientHeight >= scrollHeight - 1`；
-       `maxScroll <= 1` 时直接算「到底」（不溢出就不该有渐隐）。**幂等**：同一 scrollTop 连算两次结果相同。 */
-    if (maxScroll <= 1 || el.scrollTop + el.clientHeight >= el.scrollHeight - 1) {
-      /* 先判再写：MutationObserver 盯了 `attributes`，无变化也写会触发它 → 自己喂自己无限循环。 */
+    /* 两端渐隐的开关（四态，见 `board.css` 的 `.bd__colbody__scroller` 那四条规则）：
+       - `data-at-top`：滚到顶（再往上没内容）→ 去掉顶部渐隐
+       - `data-at-bottom`：滚到底（或本来不溢出）→ 去掉底部渐隐，否则最后一张卡下沿会被吃掉
+       判据：`scrollTop + clientHeight >= scrollHeight - 1` / `scrollTop <= 1`；`maxScroll <= 1` 时两头都算「到」。
+       **写前先判值**：MutationObserver 盯了 `attributes`，无变化也写会自喂成环。**幂等**：同一 scrollTop 连算两次结果相同。 */
+    const atBottom = maxScroll <= 1 || el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+    const atTop = maxScroll <= 1 || el.scrollTop <= 1
+    if (atBottom) {
       if (el.dataset.atBottom !== '1') el.dataset.atBottom = '1'
     } else if (el.hasAttribute('data-at-bottom')) {
       delete el.dataset.atBottom
+    }
+    if (atTop) {
+      if (el.dataset.atTop !== '1') el.dataset.atTop = '1'
+    } else if (el.hasAttribute('data-at-top')) {
+      delete el.dataset.atTop
     }
     /* 没溢出就把轨道藏起来（`scrollbar-gutter: stable` 那套「始终留槽」已彻底不要：
        留槽是为了让内容宽度一致，而 overlay 本来就一致，留着只是多一条空槽）。 */

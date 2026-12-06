@@ -189,6 +189,7 @@ function probeSrc() {
       thumbOpacity: cs ? +(+cs.opacity).toFixed(2) : null,
       thumbBg: cs ? cs.backgroundColor : null,
       railHidden: rail ? getComputedStyle(rail).display === 'none' : null,
+      atTop: sc.hasAttribute('data-at-top'),
       atBottom: sc.hasAttribute('data-at-bottom'),
       mask: scs.maskImage || scs.webkitMaskImage,
       scrollTop: Math.round(sc.scrollTop),
@@ -244,6 +245,10 @@ async function main() {
     await moveAway()
 
     const d0 = await page.evaluate(probeSrc)
+    /* 渐隐判据：computed mask 用 rgba(0,0,0,0) 表示 transparent（Chrome 会把关键字归一成 rgb 形式），
+       所以两端都得认这两种写法。 */
+    const hasTopFade = (m) => /^linear-gradient\(\s*(?:transparent|rgba\(0,\s*0,\s*0,\s*0\))/.test(m || '')
+    const hasBottomFade = (m) => /(?:transparent|rgba\(0,\s*0,\s*0,\s*0\))\s*\)\s*$/.test((m || '').trim())
     console.log('\n--- 基线（左/中列 12 张卡溢出，右列 1 张不溢出）---')
     chk(d0.cols.length === 3, '三列都渲染出来', `n=${d0.cols.length}`)
     chk(d0.cols[0].overflow && d0.cols[1].overflow, '左、中列真的溢出')
@@ -277,7 +282,11 @@ async function main() {
         const sc = document.querySelectorAll('.bd__colbody__scroller')[0]
         return { atBottom: sc.hasAttribute('data-at-bottom'), mask: getComputedStyle(sc).maskImage }
       })
-      chk(atBot.atBottom && (atBot.mask === 'none' || atBot.mask === ''), '反向前提：到底时本应无渐隐', `mask=${atBot.mask}`)
+      chk(
+        atBot.atBottom && (atBot.mask === 'none' || !/(?:transparent|rgba\(0,\s*0,\s*0,\s*0\))\s*\)\s*$/.test(atBot.mask)),
+        '反向前提：到底时本来没有底部渐隐',
+        `mask=${atBot.mask}`
+      )
       await page.evaluate(() => {
         const st = document.createElement('style')
         st.textContent =
@@ -290,9 +299,54 @@ async function main() {
         return getComputedStyle(sc).maskImage
       })
       chk(
-        /linear-gradient/.test(leaked),
+        /(?:transparent|rgba\(0,\s*0,\s*0,\s*0\))\s*\)\s*$/.test(leaked.trim()),
         '判据 3 能红：去掉「到底去渐隐」后，底部渐隐重新出现',
-        `mask=${leaked.slice(0, 40)}`
+        `mask=${leaked.slice(0, 60)}`
+      )
+
+      /* 判据 2 反向：覆盖掉 `[data-at-top]` 那条（到顶只留底部渐隐）→ 到顶时顶部渐隐还在，判据 2 必红。 */
+      await page.evaluate(() => {
+        const sc = document.querySelectorAll('.bd__colbody__scroller')[0]
+        sc.scrollTop = 0
+      })
+      await sleep(200)
+      await page.evaluate(() => {
+        const st = document.createElement('style')
+        st.textContent =
+          '.bd__colbody__scroller[data-at-top]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 24px,#000 calc(100% - 24px),transparent) !important;mask-image:linear-gradient(to bottom,transparent,#000 24px,#000 calc(100% - 24px),transparent) !important}'
+        document.head.appendChild(st)
+      })
+      await sleep(120)
+      const topLeak = await page.evaluate(() => {
+        const sc = document.querySelectorAll('.bd__colbody__scroller')[0]
+        return { atTop: sc.hasAttribute('data-at-top'), mask: getComputedStyle(sc).maskImage }
+      })
+      chk(
+        topLeak.atTop && /^linear-gradient\(\s*(transparent|rgba\(0,\s*0,\s*0,\s*0\))/.test(topLeak.mask),
+        '判据 2 能红：覆盖 [data-at-top] 后，到顶仍有顶部渐隐',
+        `mask=${topLeak.mask.slice(0, 46)}`
+      )
+
+      /* 判据 4 反向：覆盖掉 `[data-at-top][data-at-bottom]` 那条 → 不溢出列也会冒出渐变，判据 4 必红。 */
+      await page.evaluate(() => {
+        const st = document.createElement('style')
+        st.textContent =
+          '.bd__colbody__scroller[data-at-top][data-at-bottom]{-webkit-mask-image:linear-gradient(to bottom,transparent,#000 24px,#000 calc(100% - 24px),transparent) !important;mask-image:linear-gradient(to bottom,transparent,#000 24px,#000 calc(100% - 24px),transparent) !important}'
+        document.head.appendChild(st)
+      })
+      await sleep(120)
+      const emptyLeak = await page.evaluate(() => {
+        const sc = document.querySelectorAll('.bd__colbody__scroller')[2]
+        return {
+          atTop: sc.hasAttribute('data-at-top'),
+          atBottom: sc.hasAttribute('data-at-bottom'),
+          mask: getComputedStyle(sc).maskImage
+        }
+      })
+      chk(
+        emptyLeak.atTop && emptyLeak.atBottom && /linear-gradient/.test(emptyLeak.mask),
+        '判据 4 能红：覆盖 [data-at-top][data-at-bottom] 后，不溢出列也出现渐隐',
+        `mask=${emptyLeak.mask.slice(0, 46)}`
       )
     } else {
       /* 1. 静止态 opacity ≈ 0.35 */
@@ -309,9 +363,9 @@ async function main() {
       )
       /* 5. 不溢出列：轨道隐藏且无渐隐 */
       chk(
-        d0.cols[2].railHidden === true && d0.cols[2].atBottom === true && d0.cols[2].mask === 'none',
-        '不溢出列：滑块轨道 display:none，且无渐隐',
-        `railHidden=${d0.cols[2].railHidden} atBottom=${d0.cols[2].atBottom} mask=${d0.cols[2].mask}`
+        d0.cols[2].railHidden === true && d0.cols[2].atTop === true && d0.cols[2].atBottom === true && d0.cols[2].mask === 'none',
+        '不溢出列：滑块轨道 display:none，两个 data 属性都为真、mask=none',
+        `railHidden=${d0.cols[2].railHidden} atTop=${d0.cols[2].atTop} atBottom=${d0.cols[2].atBottom} mask=${d0.cols[2].mask}`
       )
       await page.screenshot({ path: path.join(OUT, 'static.png'), fullPage: true })
       /* 滑块只有 4px，整页缩略看不出 0.35 是否「还看得见」。把第一列右缘（轨道+滑块）放大截一张。 */
@@ -353,13 +407,14 @@ async function main() {
       await sleep(220)
       const dBot = await page.evaluate(probeSrc)
       chk(
-        dBot.cols[0].atBottom === true && dBot.cols[0].mask === 'none',
-        '滚到底 → data-at-bottom 为真且 mask=none（最后一张卡不被吃角）',
-        `atBottom=${dBot.cols[0].atBottom} mask=${dBot.cols[0].mask}`
+        dBot.cols[0].atBottom === true && dBot.cols[0].atTop === false && !hasBottomFade(dBot.cols[0].mask),
+        '滚到底 → data-at-bottom 真，底部渐隐已去掉（mask 终点是 #000，最后一张卡不被吃角）',
+        `atTop=${dBot.cols[0].atTop} atBottom=${dBot.cols[0].atBottom} mask=${(dBot.cols[0].mask || '').slice(0, 80)}`
       )
       /* 4. 回到中间 → 渐隐恢复 */
       await page.evaluate(() => {
-        document.querySelectorAll('.bd__colbody__scroller')[0].scrollTop = 60
+        const sc = document.querySelectorAll('.bd__colbody__scroller')[0]
+        sc.scrollTop = Math.round((sc.scrollHeight - sc.clientHeight) / 2)
       })
       await sleep(220)
       const dMid = await page.evaluate(probeSrc)
@@ -368,22 +423,56 @@ async function main() {
         '滚到中间 → 无 data-at-bottom，mask 渐变恢复',
         `atBottom=${dMid.cols[0].atBottom}`
       )
-      /* 7. 幂等：同一 scrollTop 连设两次，--thumb-y 相同 */
-      const y1 = await page.evaluate(() => {
-        const sc = document.querySelectorAll('.bd__colbody__scroller')[0]
-        sc.scrollTop = 120
-        sc.dispatchEvent(new Event('scroll'))
-        const rail = document.querySelectorAll('.bd__colbody__rail')[0]
-        return parseInt(getComputedStyle(rail).getPropertyValue('--thumb-y') || '0', 10)
+      /* 新增（#26 追加）：四态里的「中间」——上下两段渐隐都在 */
+      chk(
+        dMid.cols[0].atTop === false && hasTopFade(dMid.cols[0].mask) && hasBottomFade(dMid.cols[0].mask),
+        '中间位置：顶部与底部两段渐隐同时存在',
+        `mask=${(dMid.cols[0].mask || '').slice(0, 90)}`
+      )
+      await page.screenshot({ path: path.join(OUT, 'mid.png'), fullPage: true })
+      /* 新增：滚到顶 → data-at-top 真，mask 起点是 #000（不再有顶部渐隐），终点仍 transparent */
+      await page.evaluate(() => {
+        document.querySelectorAll('.bd__colbody__scroller')[0].scrollTop = 0
       })
-      const y2 = await page.evaluate(() => {
-        const sc = document.querySelectorAll('.bd__colbody__scroller')[0]
-        sc.scrollTop = 120
-        sc.dispatchEvent(new Event('scroll'))
-        const rail = document.querySelectorAll('.bd__colbody__rail')[0]
-        return parseInt(getComputedStyle(rail).getPropertyValue('--thumb-y') || '0', 10)
-      })
-      chk(y1 === y2, '幂等：同一 scrollTop 连算两次 --thumb-y 相同', `${y1} / ${y2}`)
+      await sleep(220)
+      const dTop = await page.evaluate(probeSrc)
+      chk(
+        dTop.cols[0].atTop === true && dTop.cols[0].atBottom === false,
+        '滚到顶 → data-at-top 真、data-at-bottom 假',
+        `atTop=${dTop.cols[0].atTop} atBottom=${dTop.cols[0].atBottom}`
+      )
+      chk(
+        !hasTopFade(dTop.cols[0].mask) && hasBottomFade(dTop.cols[0].mask),
+        '滚到顶 → 无顶部渐隐（mask 起点是 #000）、只留底部渐隐',
+        `mask=${(dTop.cols[0].mask || '').slice(0, 90)}`
+      )
+      await page.screenshot({ path: path.join(OUT, 'top.png'), fullPage: true })
+      /* 新增：滚到底已有 dBot，补一条「终点不是 transparent」→ 顶部那段仍在 */
+      chk(
+        hasTopFade(dBot.cols[0].mask) && !hasBottomFade(dBot.cols[0].mask),
+        '滚到底 → 有顶部渐隐（mask 终点是 #000），底部渐隐已去掉',
+        `mask=${(dBot.cols[0].mask || '').slice(0, 90)}`
+      )
+      /* 7. 幂等：同一 scrollTop 连设两次，--thumb-y 与两个 data 属性都相同 */
+      const snap = () =>
+        page.evaluate(() => {
+          const sc = document.querySelectorAll('.bd__colbody__scroller')[0]
+          sc.scrollTop = 120
+          sc.dispatchEvent(new Event('scroll'))
+          const rail = document.querySelectorAll('.bd__colbody__rail')[0]
+          return {
+            y: parseInt(getComputedStyle(rail).getPropertyValue('--thumb-y') || '0', 10),
+            atTop: sc.hasAttribute('data-at-top'),
+            atBottom: sc.hasAttribute('data-at-bottom')
+          }
+        })
+      const s1 = await snap()
+      const s2 = await snap()
+      chk(
+        s1.y === s2.y && s1.atTop === s2.atTop && s1.atBottom === s2.atBottom,
+        '幂等：同一 scrollTop 连算两次 --thumb-y 与两个 data 属性都相同',
+        `${JSON.stringify(s1)} / ${JSON.stringify(s2)}`
+      )
 
       /* 6. 拖动滑块时保持不透明 */
       await page.evaluate(() => {
@@ -437,7 +526,7 @@ async function main() {
 
     console.log(`\n结论${BREAK ? '[反向验证（期望红）]' : '[正常]'}：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
     if (!BREAK) {
-      console.log('截图：' + ['static.png', 'hover.png', 'dark.png'].map((f) => path.join(OUT, f)).join('\n      '))
+      console.log('截图：' + ['static.png', 'hover.png', 'mid.png', 'top.png', 'dark.png'].map((f) => path.join(OUT, f)).join('\n      '))
     }
     if (fails.length) process.exitCode = 1
   } finally {
