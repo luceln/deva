@@ -2,7 +2,6 @@ import { randomUUID } from 'crypto'
 import {
   BOARD_ALL_COLUMNS,
   BOARD_COLUMN_LABEL,
-  BOARD_COLUMN_ORDER,
   BOARD_KINDS,
   BOARD_PRIORITIES,
   MAX_MILESTONES,
@@ -319,16 +318,21 @@ export function deleteCard(id: string, caller?: BoardCaller): BoardWriteResult<n
 }
 
 /**
- * 确认草稿卡：`draft` / `dragged` 清掉，并前进一列（末列不动）。
+ * 确认草稿卡：只把 `draft` / `dragged` 清掉，**不换列、不刷新 `enteredColumnAt`**。
  *
  * **五条黑名单之一：只有人能确认草稿卡**（`draft → 真卡` 是人的动作）。
+ *
+ * ## 为什么不前进一列
+ *
+ * 原实现会「清标记 + 前进一列」，理由是防草稿卡长期滞留在 `clarify`。但用户实测：点「确认成立」后
+ * 卡被推到「澄清确认」，与界面承诺的「草稿→正式卡」不符，还得手动拖回「待澄清」。改为**原地转正**：
+ * 转正只表示「这张卡成为真卡」，**不是过了一道质量门**（过门是 F 卡确认 / 手动拖动的事）。
+ * 与 B 卡「创建并认领」（新卡落在 `clarify`、不前进）保持一致。
  *
  * 边界：
  *  - 卡不存在 → `not-found`。
  *  - 已结项 → `invalid`。
- *  - 已经在末列（`building`）→ 原地不动，只清标记。此时**不刷新 `enteredColumnAt`**：
- *    列没变就不该把停滞天数清零，否则点一次确认那张卡永远显示「刚进列」。
- *  - 非草稿卡也能调（幂等）：清标记 + 前进一列。界面上的「确认产物」走的就是这条。
+ *  - 非草稿卡也能调（幂等）：只清标记，`column` 与 `enteredColumnAt` 都不动。
  */
 export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult<BoardCard> {
   ensureLoaded()
@@ -341,11 +345,6 @@ export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult
   const now = Date.now()
   c.draft = false
   c.dragged = false
-  const idx = columnIndex(c.column)
-  if (idx >= 0 && idx < BOARD_COLUMN_ORDER.length - 1) {
-    c.column = BOARD_COLUMN_ORDER[idx + 1]
-    c.enteredColumnAt = now
-  }
   c.updatedAt = now
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }

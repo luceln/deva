@@ -111,7 +111,8 @@ async function runScenario(scen) {
     const r = resolveReq(SESSION, 'tu-c', 'confirm')
     eq('C1 resolveReq ok', r.ok, true)
     eq('C2 draft 转正式', cardOf('c-draft').draft, false)
-    eq('C3 顺带前进一列 clarify→clarified', cardOf('c-draft').column, 'clarified')
+    eq('C3 原地转正、不换列（仍 clarify）', cardOf('c-draft').column, 'clarify')
+    eq('C3b enteredColumnAt 未被刷新', cardOf('c-draft').enteredColumnAt, 1700000000000)
     eq('C4 边车终态 accepted', readSession().reqproposals['tu-c'].status, 'accepted')
     return
   }

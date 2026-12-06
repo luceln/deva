@@ -7,7 +7,7 @@
  * 用户点下五种卡上的按钮之后，`board.json` 是不是**恰好**变成界面承诺的样子：
  *
  *   B 卡「创建并认领」→ 新卡 `draft:false`，`claims` 含本会话 id
- *   C 卡「确认成立」  → 原草稿 `draft` 由 true 变 false，**且顺带前进一列**（`confirmDraft` 既有行为）
+ *   C 卡「确认成立」  → 原草稿 `draft` 由 true 变 false，**不换列**（原地转正，与 B 卡「创建并认领」一致）
  *   D 卡「确认入库」  → 卡 `decisions[]` 多**一条**（不多不少）
  *   F 卡「确认推进」  → 卡的 `column` 变成目标列
  *   「先不动」/「不建」/「驳回」→ 板上**一个字节都不变**
@@ -19,7 +19,7 @@
  *   · stale 没检测 → 用户点「确认推进到 planned」，而卡早已被人拖到 building，
  *     界面回一句「已推进」，卡被**倒退回 planned**。用户不会发现，只有数据错。
  *   · 「先不动」误走写入 → 用户点了「不要动」，板子却动了。
- *   · C 卡漏掉「顺带前进一列」→ 卡转正了却永远卡在 clarify。
+ *   · C 卡误把卡推到「澄清确认」→ 用户得手动拖回「待澄清」。
  * 三类在界面上都能演得很像成功，只能比对板子。
  *
  * ## 为什么每个场景必须独立子进程
@@ -37,7 +37,7 @@
  *
  * ## 怎么反向验证
  *
- * `--reverse` 会逐个把被测入口改坏（剥 stale 比对 / 把「不动」接成写入 / 去掉前进一列），
+ * `--reverse` 会逐个把被测入口改坏（剥 stale 比对 / 把「不动」接成写入 / 让 `confirmDraft` 换列），
  * 每个改法都必须让对应断言变红。M2 未落地时这一段只能是 SKIP —— 没有可改的对象，
  * 不许假装验过。
  */
@@ -179,7 +179,8 @@ async function runScenario(scen) {
     eq('C1 返回 ok', r && r.ok, true)
     const c = cardOf('draft1')
     eq('C2 draft 由 true 变 false', c.draft, false)
-    eq('C3 顺带前进一列（clarify → clarified）', c.column, 'clarified')
+    eq('C3 原地转正、不换列（仍 clarify）', c.column, 'clarify')
+    eq('C3b enteredColumnAt 未被刷新', c.enteredColumnAt, 1700000000000)
     eq('C4 认领给本会话', (c.claims || []).map((x) => x.sessionId), [SESSION])
     return
   }
