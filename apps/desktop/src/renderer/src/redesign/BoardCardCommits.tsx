@@ -21,7 +21,7 @@
 import { useEffect, useState } from 'react'
 import { GitCommitHorizontal, Copy, X } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
-import { fill } from './shell-common'
+import { fill, SortSeg } from './shell-common'
 import { activityLabel, absoluteTime, shortSha } from './board-shared'
 import type { BoardCommitRef } from './board-api'
 
@@ -183,26 +183,7 @@ export function BoardCardCommits({
         <span>{fill(t('cf.board.commitsHead'), { n: String(commits.length) })}</span>
         {sortable && commits.length > 0 && (
           /* 排序切换：看板同款 .cf-seg；默认「最新」选中。 */
-          <div className="cf-seg bd__seg" role="radiogroup" aria-label={t('cf.board.activitySortLabel')}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={!newestFirst}
-              className={`cf-seg__opt${!newestFirst ? ' is-on' : ''}`}
-              onClick={() => setNewestFirst(false)}
-            >
-              {t('cf.board.segOldest')}
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={newestFirst}
-              className={`cf-seg__opt${newestFirst ? ' is-on' : ''}`}
-              onClick={() => setNewestFirst(true)}
-            >
-              {t('cf.board.segNewest')}
-            </button>
-          </div>
+          <SortSeg ariaLabel={t('cf.board.activitySortLabel')} newestFirst={newestFirst} onChange={setNewestFirst} />
         )}
       </div>
 

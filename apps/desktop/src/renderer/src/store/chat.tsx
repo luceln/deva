@@ -49,6 +49,7 @@ import type {
   ReqDecisionBlock,
   ReqDraftBlock,
   ReqMoveBlock,
+  ReqProposalSeed,
   ResolveReqResult
 } from '../../../shared/chat-protocol'
 
@@ -945,6 +946,96 @@ function reduceBackground(
   return reduceBlocks(blocks, ev)
 }
 
+/**
+ * 流式铸需求卡（B/C/D/F/G）：`tool_result` 带 `reqproposal` 种子时，把它就地换成对应的
+ * 会话内需求卡——不必等重开对话（此前不消费种子，只能切走再回来靠重建才看得到）。
+ *
+ * 字段映射与重开重建（`main/services/chat-display.ts` 的 `reqCardBlock`）逐字对齐：那边
+ * 「种子 + 工具入参 → DisplayBlock」是唯一真源，协议 `reqproposal` 的注释也这么要求
+ * （流式与重开共用一份形状，否则两处漂移）。渲染层为何另写一份：`chat-display.ts` 在主进程、
+ * 依赖主进程内部类型，import 不到；这里只做这一件纯映射，不碰边车/终态——终态仍由主进程按
+ * `StoredSession.reqproposals` 重建。
+ *
+ * `status` 恒为 `pending`、无 `error`：`tool_result` 到达那一刻必然是「刚提议、待确认」。
+ * 返回 `null` = 这张种子此刻铸不出来（如 F 卡缺 seq/title）→ 调用方退回普通工具卡，绝不造半张卡。
+ */
+function reqBlockFromSeed(
+  toolUseId: string,
+  name: string,
+  args: unknown,
+  seed: ReqProposalSeed
+): ChatBlock | null {
+  const a = (args ?? {}) as Record<string, unknown>
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+
+  if (seed.kind === 'reqdraft')
+    return {
+      kind: 'reqdraft',
+      id: toolUseId,
+      seq: seed.seq,
+      title: seed.title,
+      columnLabel: seed.columnLabel,
+      sessionTitle: seed.sessionTitle,
+      status: 'pending',
+      cardId: seed.cardId
+    }
+
+  if (seed.kind === 'reqcard')
+    return {
+      kind: 'reqcard',
+      id: toolUseId,
+      // 卡面（标题/正文/类型）只能从工具入参取（`board_propose_create` 不写盘，板上没有卡）。
+      title: str(a.title),
+      desc: str(a.description),
+      cardKind: a.kind === 'bug' ? 'bug' : 'req',
+      sessionTitle: seed.sessionTitle,
+      // 判重命中才带 `dup`（命中才带键、没命中不带，与重建同一写法）。
+      ...(seed.dup ? { dup: seed.dup } : {}),
+      status: 'pending'
+    }
+
+  if (seed.kind === 'reqdecision')
+    return {
+      kind: 'reqdecision',
+      id: toolUseId,
+      // 结论/stage 优先读种子（唯一真源），缺则回落工具入参（兼容 M1 旧边车）。
+      conclusion: seed.conclusion || str(a.conclusion),
+      stage: seed.stage ?? (a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail'),
+      seq: seed.seq,
+      cardTitle: seed.cardTitle,
+      status: 'pending',
+      cardId: seed.cardId
+    }
+
+  if (seed.kind === 'reqadvance' && seed.title && seed.seq !== undefined)
+    return {
+      kind: 'reqadvance',
+      id: toolUseId,
+      cardId: seed.cardId,
+      seq: seed.seq,
+      title: seed.title,
+      from: seed.from,
+      to: seed.to,
+      basis: seed.basis,
+      status: 'pending'
+    }
+
+  if (seed.kind === 'reqcloseout')
+    return {
+      kind: 'reqcloseout',
+      id: toolUseId,
+      cardId: seed.cardId,
+      seq: seed.seq,
+      title: seed.title,
+      status: 'pending',
+      groups: seed.groups
+    }
+
+  // 不该到这里（种子一定补齐 seq/title）；到了就退回普通工具卡，别造半张卡。
+  void name
+  return null
+}
+
 /** 把一个流事件并入助手消息的块序列（纯函数，返回新数组）。 */
 function reduceBlocks(blocks: ChatBlock[], ev: StreamEvent): ChatBlock[] {
   const next = blocks.slice()
@@ -1025,6 +1116,27 @@ function reduceBlocks(blocks: ChatBlock[], ev: StreamEvent): ChatBlock[] {
       if (si >= 0) {
         const card = next[si] as Extract<ChatBlock, { kind: 'subagent' }>
         next[si] = { ...card, status: ev.isError ? 'error' : 'ok', summary: ev.summary }
+        return next
+      }
+      /*
+       * 需求卡（B/C/D/F/G）：这条工具结果带了 `reqproposal` 种子 → 把承载它的那张普通工具卡
+       * **就地换成**对应的会话需求卡（当场弹卡，不等重开）。
+       *
+       * 判据按协议约定用 `'reqproposal' in ev`：**键存在**才产卡，缺省 = 该工具不产卡
+       * （主进程 `...(seed ? { reqproposal: seed } : {})` 展开，不会是 `undefined`）。
+       * 找不到承载的 tool 卡 / 种子缺字段 → 原样返回（退回普通工具卡），不凭空 push，
+       * 免得与重排后的事件顺序错位。
+       */
+      if ('reqproposal' in ev && ev.reqproposal) {
+        const ti = next.findIndex((b) => b.kind === 'tool' && b.id === ev.id)
+        if (ti >= 0) {
+          const tb = next[ti] as Extract<ChatBlock, { kind: 'tool' }>
+          const card = reqBlockFromSeed(ev.id, ev.name, tb.args, ev.reqproposal)
+          if (card) {
+            next[ti] = card
+            return next
+          }
+        }
         return next
       }
       const i = next.findIndex((b) => b.kind === 'tool' && b.id === ev.id)

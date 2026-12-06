@@ -543,6 +543,16 @@ export async function runTurn(
   let blockedBeforeStart = false
 
   try {
+    /*
+     * 兜底（真机 bug）：若本对话的模型引用与 `config` 回落**都**解析不出（理论上 startTurn 已兜过；
+     * schedule 等旁路仍可能空），`turnModel` 会是 undefined。早先它一路带到 provider 层读 `.providerId`
+     * 崩成 `Cannot read properties of undefined`。这里在本轮**任何副作用之前**按下「本轮没开始」处理：
+     * 一次性 emit error 让界面收占位、`blockedBeforeStart` 拦住 recordTurnNotice，不落会话消息 / notices。
+     */
+    if (!turnModel) {
+      blockedBeforeStart = true
+      throw new Error('还没有可用的模型：请在「设置 › 模型」里配置并选择一个模型。')
+    }
     // 轮前体检：本对话存的模型引用若已失效（模型被删 / 服务商被禁用 / 密钥丢了），这一轮注定发不出去。与其让
     // provider 层抛一句 400/401，不如先拦下来、说清是哪一类，把用户引到输入框上方那个标红的模型胶囊去换模型。
     // 只管「本对话自己存的引用」——空串（尚未定格，跟随全局默认）交给下面的 resolveModelRef 兜底，不算失效。
@@ -1114,18 +1124,36 @@ async function startTurn(
    * 边界：只管「本对话自己存的引用」；空串交给下面的 resolveModelRef 兜底；定时任务不在此列（无人值守，
    * 拦下只会让任务静默失败，见 runTurn 里保留的同一判断）。
    */
-  if (trigger !== 'schedule' && session.model) {
-    const avail = await resolveAvailability(session.model)
-    if (!avail.ok) {
-      const message = unavailableModelMessage(avail.kind)
+  if (trigger !== 'schedule') {
+    /*
+     * 模型兜底（真机 bug）：`modelRef` 在协议里**可选**，远程通道 / 脚本入口可能不带它，惰性建档的会话
+     * `session.model` 就是空串。空串早先被「跳过体检」、一路带到 runTurn 的 `resolveModelRef('', config)`，
+     * `config` 又缺省时得 undefined → 读 `.providerId` 崩。这里在**落用户消息之前**把空 model 回退到全局
+     * 默认（activeModelId），连默认都没有就按「不可用」一次性报错返回（不 push、不落盘、不写 notices）。
+     */
+    if (!session.model) {
+      const def = resolveDefaultModel()
+      if (def) session.model = `${def.providerId}:${def.model}`
+    }
+    let blockMessage: string | null
+    if (!session.model) {
+      blockMessage = '还没有可用的模型：请先在「设置 › 模型」里配置并选择一个模型。'
+    } else {
+      const avail = await resolveAvailability(session.model)
+      blockMessage = avail.ok ? null : unavailableModelMessage(avail.kind)
+    }
+    if (blockMessage !== null) {
       /*
        * 一次性反馈：发 error + done 事件让界面收掉占位并显示原因，然后**直接返回**。
        * 不复用 runTurn 的 catch 那条路——它会把错误记进 notices 并落盘（正是要避免的）。
        */
       const turnId = genId('turn')
-      emit(turnId, sessionId, { type: 'error', kind: 'unknown', message })
+      emit(turnId, sessionId, { type: 'error', kind: 'unknown', message: blockMessage })
       emit(turnId, sessionId, { type: 'done', stopReason: 'error', durationMs: 0 })
-      return { turnId, done: Promise.resolve({ stopReason: 'error', text: '', errorMessage: message }) }
+      return {
+        turnId,
+        done: Promise.resolve({ stopReason: 'error', text: '', errorMessage: blockMessage })
+      }
     }
   }
   const history = session.messages

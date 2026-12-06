@@ -288,7 +288,7 @@ function mergeConcurrent(before: MemoryEntry[], result: MemoryEntry[], current: 
 }
 
 /** 归纳前的全部条目存一份到记忆文件同目录的 memory-backups/，只留最近几份；返回备份路径。 */
-function backupMemories(scope: MemoryScope, entries: MemoryEntry[]): string {
+export function backupMemories(scope: MemoryScope, entries: MemoryEntry[]): string {
   const dir = join(dirname(memoryPath(scope)), 'memory-backups')
   mkdirSync(dir, { recursive: true })
   const file = join(dir, `memory-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)

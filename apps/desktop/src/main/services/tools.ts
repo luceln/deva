@@ -50,6 +50,7 @@ import {
   setColumn,
   setColumnWithNote,
   setCommentResolved,
+  updateCard,
   type BoardClaimSource
 } from './board'
 import { resolveCommitChecked } from './board-commits'
@@ -879,6 +880,23 @@ const fullToolSpecs: ToolSpec[] = [
         }
       },
       required: ['cardId', 'groups']
+    }
+  },
+  {
+    name: 'board_update',
+    description:
+      '**更新一张卡的描述正文**（可选改标题）。用于把子卡的情况 / 遇到的问题写清、或把讨论结论补进父卡描述。\n\n' +
+      '· **只改你传的字段**：传 `description` 改描述正文（整体替换，不是追加）；传 `title` 改标题；其余字段一概不动。\n' +
+      '· **已结项 / 在回收站里的卡会被拒**（结项、丢弃是终态，改不了）。\n' +
+      '· 这是「补正文」——记决策用 `board_propose_decision`，记进展（阶段/里程碑）用 `board_milestone`，别混用。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '要更新的卡 id（board_get / board_list / board_search 返回）。' },
+        description: { type: 'string', description: '新的描述正文（Markdown）。整体替换，不是追加。' },
+        title: { type: 'string', description: '新标题（可选）。不改就别传；不能传空串。' }
+      },
+      required: ['cardId']
     }
   }
 ]
@@ -2915,6 +2933,27 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
   }
 }
 
+/**
+ * `board_create` 成功后要挂的 C 卡（草稿转正）提议种子（M1）。
+ *
+ * **只有真草稿才出 C 卡**：顶层卡恒草稿，必出；子卡跟随父卡——父卡正式时子卡也正式，
+ * **不出** C 卡（它不是草稿，「确认转正」点了也会被后端判 stale）。所以先看卡的实际
+ * `draft`，不是 `true` 就直接返回 `{}`。
+ *
+ * 会话标题给「关联到本会话」那一行用；取不到会话就传空串。
+ * 返回 `{}`（不是 `{ reqproposal: undefined }`）：不出卡时事件里**不能留这个键**，
+ * 渲染层按 `'reqproposal' in ev` 判断要不要铸卡（见 `toolResultEvent` 的注释）。
+ */
+function draftProposal(ctx: ToolContext, cardId: string): { reqproposal?: ReqProposalSeed } {
+  if (!ctx.sessionId) return {}
+  const card = getCard(cardId)
+  // 只有草稿卡才需要「转正」；正式卡（如父卡已正式时的子卡）不出 C 卡。
+  if (!card || card.draft !== true) return {}
+  const s = getSession(ctx.sessionId)
+  const seed = seedForDraft(cardId, s ? sessionTitleOf(s) : '')
+  return seed ? { reqproposal: seed } : {}
+}
+
 async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const title = typeof a.title === 'string' ? a.title.trim() : ''
   if (!title) return { content: '请给 title。', summary: '参数无效', isError: true }
@@ -2951,20 +2990,24 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
   }
 
   const caller = aiCaller(ctx)
+  /*
+   * **顶层卡恒为草稿**：`board_create` 是「AI 要把讨论落成卡」的入口，顶层产出的必然是
+   * `draft: true`，要用户点确认才成真卡（五条黑名单之一）。
+   *
+   * 这里**不是**「AI 只有这一个建卡入口」的意思了——自 `board_propose_create` 起有两个：
+   *   · `board_create`：要落卡 → 建草稿（本工具，走 C 卡确认）；
+   *   · `board_propose_create`：只想提议、不想在板上留下任何东西 → **不写盘**，只登记提议（走 B 卡确认）。
+   *
+   * **子卡例外：跟随父卡的 `draft`**（不是恒草稿）。子卡是父卡的拆解项——父卡正式则子卡也正式
+   * （直接落卡、不逐个确认），父卡草稿则子卡仍草稿。用户已批「子卡模型」：「AI 只能建草稿」这条
+   * 约束的是**顶层**（凭空建一张正式卡），拆解项跟着父卡状态走不破它。
+   */
+  const parent = parentId ? getCard(parentId) : undefined
+  const draft = parentId ? parent?.draft !== false : true
   const r = createCard({
     title,
     kind: a.kind === 'bug' ? 'bug' : 'req',
-    /*
-     * **本工具恒为草稿**：`board_create` 是「AI 要把讨论落成卡」的入口，产出的必然是
-     * `draft: true`，要用户点确认才成真卡（五条黑名单之一）。
-     *
-     * 这里**不是**「AI 只有这一个建卡入口」的意思了——自 `board_propose_create` 起有两个：
-     *   · `board_create`：要落卡 → 建草稿（本工具，走 C 卡确认）；
-     *   · `board_propose_create`：只想提议、不想在板上留下任何东西 → **不写盘**，只登记提议（走 B 卡确认）。
-     * 两者**都不产出正式卡**，黑名单的实质是该值写死、没有任何参数能放开它，
-     * 而不是「入口只有一个」。要建正式卡，只能由用户在卡上点确认后走 `confirmed` 身份。
-     */
-    draft: true,
+    draft,
     creator: { id: caller.id, name: caller.name },
     ...(projectId ? { projectId } : {}),
     ...(parentId ? { parentId } : {}),
@@ -3002,8 +3045,11 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
       content:
         `已建子卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`），挂在父卡 \`${parentId}\` 下第 ${r.card.childOrder} 位，` +
         `初始状态 pending。项目与列继承自父卡（「${pname}」/ ${r.card.column}）。` +
-        `它同样是草稿，等用户点确认；推进进度用 board_child_state。`,
-      summary: '已建子卡'
+        `${r.card.draft ? '父卡是草稿，所以它也是草稿，等用户点确认；' : '父卡已正式，所以它直接是正式卡（不必逐个确认）；'}` +
+        `推进进度用 board_child_state。`,
+      summary: '已建子卡',
+      /* 子草稿同样要一张 C 卡：与顶层草稿分支共用 `draftProposal`（M1；原来这里漏了，子草稿没卡）。 */
+      ...draftProposal(ctx, r.card.id)
     }
   }
   return {
@@ -3011,18 +3057,8 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
       `已建草稿卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`，项目「${pname}」\`${r.card.projectId}\`）。` +
       `它是草稿：界面上半透明，等用户点确认才成真卡。`,
     summary: '已建草稿卡',
-    /*
-     * C 卡（草稿转正）的登记种子（M1）。**草稿是工具本身建的**，这里只额外挂一条「等用户转正」的提议
-     * ——方案 §7-N8 已定：`board_create` 出 C 卡、不驳回它的建卡行为。
-     * 会话标题要「关联到本会话」那一行用；取不到会话就带 `sessionId` 里给的（或空）。
-     */
-    ...(ctx.sessionId
-      ? (() => {
-          const s = getSession(ctx.sessionId)
-          const seed = seedForDraft(r.card.id, s ? sessionTitleOf(s) : '')
-          return seed ? { reqproposal: seed } : {}
-        })()
-      : {})
+    /* C 卡（草稿转正）的提议种子（M1）：草稿是工具本身建的，这里只额外挂一条「等用户转正」。 */
+    ...draftProposal(ctx, r.card.id)
   }
 }
 
@@ -3397,6 +3433,55 @@ async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): 
       extraNote,
     summary: '已回刷里程碑'
   }
+}
+
+/**
+ * `board_update`：改一张卡的描述正文（可选标题）。
+ *
+ * 复用服务层 `updateCard`（`board-card.ts`）：它已做了 `writableCard` 守卫（结项 / 回收站 →
+ * `invalid`）、`persist()` 落盘与广播、「只改传了的字段」。工具层只补三件它不做的：
+ *  ① 参数收窄——只放 `cardId` / `description` / `title`，不让模型借这个口子改列 / 优先级 / draft；
+ *  ② 「至少给一个可改字段」校验，否则就是一次空调用；
+ *  ③ 拒绝空标题——`updateCard` 会把空串回落成「（未命名）」，那等于让模型把标题改没了。
+ */
+const UPDATE_PARAMS = ['cardId', 'description', 'title'] as const
+
+async function runBoardUpdate(a: Record<string, unknown>): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+
+  const extras = unknownParams(a, UPDATE_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${UPDATE_PARAMS.join(' / ')}。`
+    : ''
+
+  const hasDesc = typeof a.description === 'string'
+  const hasTitle = a.title !== undefined
+  if (!hasDesc && !hasTitle) {
+    return {
+      content: `要给 description 或 title 之一（只改你传的字段）。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  if (hasTitle) {
+    if (typeof a.title !== 'string') {
+      return { content: `title 必须是字符串，收到：${String(a.title)}。${extraNote}`, summary: '参数无效', isError: true }
+    }
+    if (!a.title.trim()) {
+      return { content: `title 不能为空（不能把标题改没）。${extraNote}`, summary: '参数无效', isError: true }
+    }
+  }
+
+  const patch: { id: string; description?: string; title?: string } = { id: cardId }
+  if (hasDesc) patch.description = a.description as string
+  if (hasTitle) patch.title = (a.title as string).trim()
+
+  const r = updateCard(patch)
+  if (!r.ok) return boardFailure(r)
+
+  const what = hasDesc && hasTitle ? '描述和标题' : hasDesc ? '描述' : '标题'
+  return { content: `已更新 #${r.card.seq} ${r.card.title} 的${what}。${extraNote}`, summary: '已更新卡片' }
 }
 
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
@@ -3989,7 +4074,8 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_verify: async (a, ctx) => runBoardVerify(a, ctx),
   board_child_state: async (a, ctx) => runBoardChildState(a, ctx),
   board_milestone: async (a, ctx) => runBoardMilestone(a, ctx),
-  board_create: async (a, ctx) => runBoardCreate(a, ctx)
+  board_create: async (a, ctx) => runBoardCreate(a, ctx),
+  board_update: async (a) => runBoardUpdate(a)
 }
 
 export async function executeTool(

@@ -477,7 +477,7 @@ export function BoardPane({
    *
    * | 卡的状态 | 动作 | 列 |
    * | --- | --- | --- |
-   * | 草稿（draft） | 确认成立（`confirmDraft`） | **前进一列**：草稿的意思是「还没想清，先记下」，成立才进流程 |
+   * | 草稿（draft） | 确认成立（`confirmDraft`） | **列不动（落待澄清）**：转正只表示「成为真卡」，不是过质量门（推进是 F 卡 / 拖动的事） |
    * | 已成立但被拖过（dragged） | 确认这次改列（`confirmColumn`） | **留在本列**：卡早就成立了，点确认只是认可这次移动 |
    * | 已成立、没被拖过 | 推进到下一列（`advance`） | 前进一列：这是正常流转 |
    *
@@ -486,7 +486,7 @@ export function BoardPane({
    * 用户按的是「确认我这次改列」，结果卡又多走一格。所以拖过的卡确认只清 `dragged`。
    */
 
-  /** 草稿转正：清 draft / dragged，并前进一列（`confirmDraft` 的既有语义）。 */
+  /** 草稿转正：清 draft / dragged，**列不动**（`confirmDraft` 的既有语义：转正≠过质量门）。 */
   async function confirmCard(cardId: string): Promise<void> {
     const r = await boardApi().confirmDraft(cardId)
     if (applyWrite(r, 'cf.board.confirmFailed')) {
