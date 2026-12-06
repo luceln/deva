@@ -13,6 +13,8 @@
  */
 const { readFileSync } = require('fs')
 const { join, dirname } = require('path')
+// 断言的对象是源码里的「真实代码」，不是注释——注释里常写出旧类名/旧函数名，不剥就会假绿（见 check-qa-no-comment-trap.cjs）。
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const here = dirname(__filename)
 const repo = join(here, '..', '..')
@@ -67,9 +69,9 @@ const reverseCase = (name) => reverseAll || reverseArg === name
  * ------------------------------------------------------------------------- */
 console.log('\n[1] 登记位置')
 
-const toolsSrc = readFileSync(join(SRC, 'tools.ts'), 'utf8')
-const catalogSrc = readFileSync(join(SRC, 'tool-catalog.ts'), 'utf8')
-const loopSrc = readFileSync(join(SRC, 'agent-loop.ts'), 'utf8')
+const toolsSrc = stripComments(readFileSync(join(SRC, 'tools.ts'), 'utf8'))
+const catalogSrc = stripComments(readFileSync(join(SRC, 'tool-catalog.ts'), 'utf8'))
+const loopSrc = stripComments(readFileSync(join(SRC, 'agent-loop.ts'), 'utf8'))
 
 // 按 AGENTS.md：工具实现在 tools.ts 的 toolHandlers，闸门前处理的在 agent-loop.ts 的 loopTools。
 // 本工具是「等用户点按钮」，必须在闸门前（同 mount_workspace），故断言在 loopTools 而非 toolHandlers。
@@ -103,7 +105,7 @@ check(
  * ------------------------------------------------------------------------- */
 console.log('\n[2] 事件形状（对照 mount_request）')
 
-const protoSrc = readFileSync(join(repo, 'apps/desktop/src/shared/chat-protocol.ts'), 'utf8')
+const protoSrc = stripComments(readFileSync(join(repo, 'apps/desktop/src/shared/chat-protocol.ts'), 'utf8'))
 const reqLine = (protoSrc.match(/\| \{ type: 'dispatch_request'[^\n]*/) || [''])[0]
 check(!!reqLine, 'shared/chat-protocol.ts 有 dispatch_request 定义', reqLine.trim())
 
@@ -258,7 +260,7 @@ try {
       }).then((r2) => ({ r2 }))
     })
     .then(({ r2 }) => {
-      check(/先不用/.test(r2.content) || /接着在当前这条对话/.test(r2.content), 'D3 中止过的会话仍能再次提议（没被 declined 污染）')
+      check(/先不用|接着在当前这条对话/.test(r2.content), 'D3 中止过的会话仍能再次提议（没被 declined 污染）')
 
       // ── 场景 4：summary 为空 ──
       return runOfferDispatchTool({
@@ -301,7 +303,7 @@ try {
       }).then((r2) => ({ r2 }))
     })
     .then(({ r2 }) => {
-      check(/先不用/.test(r2.content) || /接着在当前这条对话/.test(r2.content), 'F6 失败过的会话仍能再次提议（failed 不进 declined）')
+      check(/先不用|接着在当前这条对话/.test(r2.content), 'F6 失败过的会话仍能再次提议（failed 不进 declined）')
 
       /* ── 场景 6：verifyDispatchSession 的回执校验（审查 LOW）── */
       const AT = 1_700_000_000_000
@@ -483,7 +485,7 @@ try {
       check(/pendingDispatch\.set\(key, \{ resolve, turnId, sessionId, askedAt \}\)/.test(loopReq), 'A3 挂进 pendingDispatch，连同提议时刻 askedAt')
       check(/timedWait\(/.test(loopReq), 'A4 与 requestMount 同口径走 timedWait')
 
-      const chatSrc = readFileSync(join(SRC, 'chat.ts'), 'utf8')
+      const chatSrc = stripComments(readFileSync(join(SRC, 'chat.ts'), 'utf8'))
       /*
        * 切完整的 answerDispatch，不用固定长度窗口：本轮加了三态广播的注释后函数变长，
        * `slice(+900)` 会把「发事件」那几行截在外面，断言在源码正确时也变红（假红）。
@@ -507,7 +509,7 @@ try {
         'A13 failed / declined 都不带 id（界面呈现「没新建」）'
       )
 
-      const stateSrc = readFileSync(join(SRC, 'chat-state.ts'), 'utf8')
+      const stateSrc = stripComments(readFileSync(join(SRC, 'chat-state.ts'), 'utf8'))
 
 /*
  * releasePending 的真实行为：抽出该函数源码，在沙箱里跑（chat-state.ts 整体依赖 electron，
@@ -562,7 +564,7 @@ function reverseRp(src) {
 }
 
 
-const offerSrc = readFileSync(join(SRC, 'dispatch-offer.ts'), 'utf8')
+const offerSrc = stripComments(readFileSync(join(SRC, 'dispatch-offer.ts'), 'utf8'))
 check(!/createSession|addSession|ensureSession|writeFile/.test(offerSrc), 'B2 dispatch-offer.ts 不含任何建会话 / 写盘调用')
 
       finish()
