@@ -5,12 +5,14 @@ import {
   MEMORY_BODY_MAX,
   MEMORY_TITLE_MAX,
   MEMORY_TYPES,
+  archivePath,
   deleteMemory,
   formatMemoryLine,
   isMemoryType,
   memoryTypeLabel,
   scopeKindOfId,
   scopeLabel,
+  writeMemory,
   type MemoryAccess,
   type MemoryEntry,
   type MemoryInput,
@@ -18,7 +20,6 @@ import {
 } from './memory'
 import { readMemories } from './memory-read'
 import { memoryDeletedRecord, memoryWrittenRecord } from './listing'
-import { writeMemoryWithConsolidation } from './memory-consolidate'
 
 /**
  * 记忆工具 memory_read / memory_write / memory_delete（方案 design/memory-v2-plan.html 第 6 节）：规格与执行。
@@ -54,7 +55,7 @@ export const MEMORY_TOOL_SPECS: ToolSpec[] = [
       'scope：global = 用户本人、对所有角色都适用；role = 你这个角色做自己这类工作的经验；project = 只在当前工作区有用（须已挂载工作区）。' +
       '不带 id 为新增（type、title 必填）；带已有 id 为更新，省略的字段保持原值，scope 可省略（按 id 前缀定位：m_ 全局、r_ 角色、p_ 项目）。同一主题请带 id 更新，不要重复新增。' +
       '**必须**在写本轮最终回复之前调用（先记再回复，回复里顺带告知），严禁写完回复再补记——回复之后的调用会让整段回复被界面收进过程里。' +
-      `标题 ≤${MEMORY_TITLE_MAX} 字，正文 ≤${MEMORY_BODY_MAX} 字；不得记录密码、密钥等敏感信息或一次性任务细节。写满时系统会先自动归纳旧条目再写入，结果里会说明。` +
+      `标题 ≤${MEMORY_TITLE_MAX} 字，正文 ≤${MEMORY_BODY_MAX} 字；不得记录密码、密钥等敏感信息或一次性任务细节。写满时系统会把最久没更新过的旧记忆整条搬进遗忘区（原文不删、可查回），结果里会说明搬了哪些。` +
       '请始终用本工具写入记忆（会做去重与上限校验），不要用 write_file 等直接改记忆文件。',
     inputSchema: {
       type: 'object',
@@ -215,24 +216,31 @@ export async function memoryWriteTool(a: Record<string, unknown>, ctx: ToolConte
     ...(typeof a.title === 'string' ? { title: a.title } : {}),
     ...(typeof a.body === 'string' ? { body: a.body } : {})
   }
-  // 直调主进程 memory 服务（去重 + 上限在服务内校验）；撞上限时先自动归纳旧条目再写。
-  const w = await writeMemoryWithConsolidation(input, id, scope, ctx.memoryModel, ctx.signal)
-  const r = w.result
-  const c = w.consolidated
-  const note = c
-    ? `${scopeLabel(scope)}已写满，已自动归纳：${c.before.count} 条 / 索引 ${c.before.used} 字 → ${c.after.count} 条 / 索引 ${c.after.used} 字（归纳前的内容已备份到 ${c.backup}；变化会随下一条消息的【记忆更新】告知）。\n`
-    : ''
-  if (!r.ok)
+  // 三态读守卫（原来在 memory-consolidate 的 writeMemoryWithConsolidation 里，归纳下线后搬到这里）：
+  // 文件读不出来时 writeMemory 会把盘上内容当成空，一条新增就覆盖掉整份还能抢救的旧记忆。
+  const peek = readMemories(scope)
+  if (peek.kind === 'unreadable')
     return {
-      content: `${note}${r.error}${w.failure ? `（自动归纳未成功：${w.failure}）` : ''}`,
+      content: `${scopeLabel(scope)}文件读不出来（${peek.error}），为避免覆盖掉原有内容，本次没有写入。请先让用户检查该文件，不要据此重写。`,
       summary: '未写入',
       isError: true
     }
+  // 直调主进程 memory 服务（去重 + 上限在服务内校验）。写满**不再拒写、也不再调模型归纳**：
+  // 服务里把最久未更新的旧条目搬进遗忘区腾位，同步返回（纯文件操作，毫秒级）。
+  const r = writeMemory(input, id, scope)
+  if (!r.ok) return { content: r.error, summary: '未写入', isError: true }
+  const moved = r.moved ?? []
+  const note = moved.length
+    ? `（为腾出空间，已把 ${moved.length} 条最久未更新的旧记忆搬进遗忘区：${moved
+        .slice(0, 5)
+        .map((m) => m.title)
+        .join('、')}${moved.length > 5 ? ` 等 ${moved.length} 条` : ''}。原文完整保留在 ${archivePath(scope)}，需要时用 read_file 查看；主记忆里留了一行索引。）\n`
+    : ''
   // 本结果即告知：挂上记录，记忆索引折叠时视这条为已告知，不再随后重复附带。
   const verb = r.created ? '已记住' : id ? '已更新记忆' : '该记忆已存在'
   return {
     content: `${note}${verb}（${layerName(kind, access, ctx)}）：${formatMemoryLine(r.entry)}`,
-    summary: writeSummary(c ? '已归纳并记住' : r.created ? '已记住' : id ? '已更新' : '已存在', a.title, r.entry.title),
+    summary: writeSummary(moved.length ? '已归档旧记忆并记住' : r.created ? '已记住' : id ? '已更新' : '已存在', a.title, r.entry.title),
     listing: memoryWrittenRecord(r.entry)
   }
 }

@@ -4,6 +4,13 @@ import { createHash, randomBytes } from 'node:crypto'
 import { dirname, join } from 'path'
 import { getDevaHome } from './config'
 import { readMemories } from './memory-read'
+import {
+  ARCHIVE_INDEX_ID,
+  appendArchive,
+  archiveIndexTitle,
+  pickEvictionVictims,
+  type ArchiveEntry
+} from './memory-archive'
 
 /**
  * 记忆（Memory）服务 v2（方案 design/memory-v2-plan.html，借鉴 Claude Code），分三层（scope）：
@@ -15,8 +22,10 @@ import { readMemories } from './memory-read'
  *
  * 每条记忆有类型（user 用户 / feedback 做事方式 / project 进展 / reference 资料）、一句话标题和多行正文。
  * 随消息下发的是标题索引（做事方式类附正文，见 listing.ts），其余正文由模型用 memory_read 按 id 读取——记忆再多
- * 也只占索引的上下文。上限按索引行计：条数与索引总字数两重上限，各层独立；模型写入撞上限时先自动归纳
- * （memory-consolidate.ts）。
+ * 也只占索引的上下文。上限按索引行计：条数与索引总字数两重上限，各层独立；**写满不再拒写**：把最久未更新的
+ * 旧条目整条搬进遗忘区（`memory-archive.json`，原文不丢、不吃上下文预算），主记忆里只留一行索引。
+ * 这一步是同步的纯文件操作，不调模型——旧版「撞上限先调模型归纳」最坏要等 90 秒 ×2，且拒写文案又会引导模型
+ * 「删几条再写」，反复下来一次写记忆能卡好几分钟，已移除。
  *
  * 旧版（v1，每条一句话 content）读到时自动转换：先备份原文件，标题取原文第一句、正文保留原文、类型暂记为 user，
  * 并标记待整理，由下一轮对话用当轮模型补上类型与标题（memory-tidy.ts）。
@@ -115,6 +124,16 @@ export function memoryPath(scope: MemoryScope): string {
     return join(getDevaHome(), 'projects', projectMemoryKey(scope.root), 'memory.json')
   if (scope.kind === 'role') return join(getDevaHome(), 'personas', 'memory', `${scope.personaId}.json`)
   return join(getDevaHome(), 'memory.json')
+}
+
+/**
+ * 某作用域的遗忘区文件（与记忆文件同目录，角色层每角色一份）。
+ * 单独一个文件是「归档不吃注入预算」的前提，见 `memory-archive.ts`。
+ */
+export function archivePath(scope: MemoryScope): string {
+  // 角色层不能沿用 dirname(memoryPath)：那会落成 personas/memory/memory-archive.json，所有角色共用一个归档。
+  if (scope.kind === 'role') return join(getDevaHome(), 'personas', 'memory-archive', `${scope.personaId}.json`)
+  return join(dirname(memoryPath(scope)), 'memory-archive.json')
 }
 
 const TYPE_LABEL: Record<MemoryType, string> = { user: '用户', feedback: '做事方式', project: '进展', reference: '资料' }
@@ -296,15 +315,46 @@ export function memoryUsage(entries: Pick<MemoryEntry, 'id' | 'type' | 'title'>[
 export type MemoryErrorCode = 'empty' | 'tooLong' | 'full' | 'budget' | 'notFound' | 'duplicate' | 'badType' | 'readFailed' | 'writeFailed'
 
 export type MemoryWriteResult =
-  | { ok: true; entry: MemoryEntry; created: boolean }
+  | { ok: true; entry: MemoryEntry; created: boolean; moved?: ArchiveEntry[] }
   | { ok: false; code: MemoryErrorCode; error: string }
 
 function budgetError(scope: MemoryScope, used: number): MemoryWriteResult {
   return {
     ok: false,
     code: 'budget',
-    error: `${scopeLabel(scope)}的索引总量已达上限（写入后 ${used} 字，上限 ${memoryLimits(scope).budget}）：请用 memory_write 带 id 合并相近条目、缩短标题，或用 memory_delete 删除过时条目后再写`
+    error: `${scopeLabel(scope)}的索引总量已达上限（写入后 ${used} 字，上限 ${memoryLimits(scope).budget}），这一条自己就装不下：请缩短标题、或把细节挪进正文 body 后再写`
   }
+}
+
+function fullError(scope: MemoryScope): MemoryWriteResult {
+  return {
+    ok: false,
+    code: 'full',
+    error: `${scopeLabel(scope)}已满（上限 ${memoryLimits(scope).maxEntries} 条），且没有可搬进遗忘区的旧条目：请用 memory_delete 删除过时条目，或用 memory_write 带 id 合并相近条目`
+  }
+}
+
+/**
+ * 把「遗忘区有几条」那一行索引同步进 entries（归档为空就把它删掉）。
+ *
+ * 索引行是**一条合法的 v2 条目**（`type: 'reference'`、id `m_archive` / `r_archive` / `p_archive`），
+ * 所以模型用 `memory_read` 能按 id 读到它、`memory_write` 也能带 id 改它；它照样吃条数与字数预算，
+ * 这一行就是为了把 N 条压成一行。
+ */
+function withArchiveIndex(entries: MemoryEntry[], scope: MemoryScope): MemoryEntry[] {
+  const indexId = ARCHIVE_INDEX_ID[scope.kind]
+  const title = archiveIndexTitle(archivePath(scope))
+  const hit = entries.find((e) => e.id === indexId)
+  if (!title) return hit ? entries.filter((e) => e.id !== indexId) : entries
+  if (hit) {
+    if (hit.title !== title) {
+      hit.title = title
+      hit.updatedAt = Date.now()
+    }
+    return entries
+  }
+  const now = Date.now()
+  return [...entries, { id: indexId, type: 'reference', title, body: '', createdAt: now, updatedAt: now }]
 }
 
 /** 新增（无 id）或按 id 更新一条记忆。 */
@@ -313,7 +363,7 @@ export function writeMemory(input: MemoryInput, id?: string, scope: MemoryScope 
     return { ok: false, code: 'notFound', error: '找不到这个角色的记忆' }
   const lim = memoryLimits(scope)
   const file = readMemoryFile(scope)
-  const entries = file.entries
+  let entries = file.entries
   const hit = id ? entries.find((e) => e.id === id) : undefined
   if (id && !hit)
     return {
@@ -356,18 +406,44 @@ export function writeMemory(input: MemoryInput, id?: string, scope: MemoryScope 
     writeMemoryFile(scope, file)
     return { ok: true, entry: hit, created: false }
   }
-  if (entries.length >= lim.maxEntries)
-    return {
-      ok: false,
-      code: 'full',
-      error: `${scopeLabel(scope)}已满（上限 ${lim.maxEntries} 条）：请先用 memory_delete 删除过时条目，或用 memory_write 带 id 合并相近条目`
-    }
-  const entry: MemoryEntry = { id: newMemoryId(scope, entries), type, title, body, createdAt: now, updatedAt: now }
+  /*
+   * 写满不再拒写，也不再调模型归纳（旧路径会同步等模型，最坏 90 秒 ×2；拒写文案又会引导模型
+   * 「删几条再写」，一轮轮叠加成写一条记忆卡几分钟）。改为**同步、纯文件操作**：把最久未更新的
+   * 旧条目整条搬进遗忘区（原文不丢，可查回），腾出空间再写。淘汰顺序见 memory-archive.ts。
+   */
+  let entry: MemoryEntry = { id: newMemoryId(scope, entries), type, title, body, createdAt: now, updatedAt: now }
+  const moved: ArchiveEntry[] = []
+  for (let round = 0; round < 10; round++) {
+    const needChars = Math.max(0, memoryUsage(entries) + formatMemoryLine(entry).length - lim.budget)
+    const needSlots = Math.max(0, entries.length + 1 - lim.maxEntries)
+    if (needChars === 0 && needSlots === 0) break
+    const victims = pickEvictionVictims(entries, {
+      indexId: ARCHIVE_INDEX_ID[scope.kind],
+      needChars,
+      needSlots,
+      lineLength: (e) => formatMemoryLine(e as MemoryEntry).length
+    })
+    if (victims.length === 0)
+      return needSlots > 0 ? fullError(scope) : budgetError(scope, memoryUsage(entries) + formatMemoryLine(entry).length)
+    // 先落归档、再落主记忆：中途崩掉只会「归档里多一份、主记忆里还在」，不会两边都丢。
+    moved.push(...appendArchive(archivePath(scope), victims, scope.kind, needSlots > 0 ? 'entries' : 'budget'))
+    const gone = new Set(victims.map((v) => v.id))
+    entries = withArchiveIndex(
+      entries.filter((e) => !gone.has(e.id)),
+      scope
+    )
+    file.entries = entries
+    writeMemoryFile(scope, file)
+  }
+  entry = { ...entry, id: newMemoryId(scope, entries) }
   const used = memoryUsage(entries) + formatMemoryLine(entry).length
+  // 十轮还没腾够 = 这一条自己就装不下（标题上限 60 字，正常永远到不了），如实拒写而不是悄悄超限。
   if (used > lim.budget) return budgetError(scope, used)
+  if (entries.length + 1 > lim.maxEntries) return fullError(scope)
   entries.push(entry)
+  file.entries = entries
   writeMemoryFile(scope, file)
-  return { ok: true, entry, created: true }
+  return moved.length ? { ok: true, entry, created: true, moved } : { ok: true, entry, created: true }
 }
 
 /** 删除一条记忆；返回被删条目（不存在则 null）。 */
@@ -381,7 +457,7 @@ export function deleteMemory(id: string, scope: MemoryScope = GLOBAL_SCOPE): Mem
   return removed
 }
 
-/** 整体替换某作用域的全部条目（归纳后写回，见 memory-consolidate.ts）；待整理标记原样保留。 */
+/** 整体替换某作用域的全部条目（「一键整理」压完写回，见 memory-condense.ts）；待整理标记原样保留。 */
 export function replaceMemories(scope: MemoryScope, entries: MemoryEntry[]): void {
   const f = readMemoryFile(scope)
   writeMemoryFile(scope, { ...f, entries })

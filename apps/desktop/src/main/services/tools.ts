@@ -11,7 +11,6 @@ import { skillsDir, upsertSkill } from './skills'
 import type { MemoryAccess } from './memory'
 import { MEMORY_TOOL_SPECS, memoryDeleteTool, memoryReadTool, memoryWriteTool } from './memory-tools'
 import { APP_UA_PREFIX } from '../../shared/brand'
-import type { CompactModelConfig } from './compaction'
 import { upsertServer, type McpValue } from './mcp-config'
 import {
   MAX_IMAGE_SOURCE_BYTES,
@@ -1091,8 +1090,6 @@ export interface ToolContext {
    * 项目可写，定时任务全只读。缺省 = 不能用记忆（子智能体）。
    */
   memoryAccess?: MemoryAccess
-  /** 本轮的模型：memory_write 撞上限时用它把旧记忆归纳一遍再写（见 memory-consolidate.ts）；不传则按原样拒写。 */
-  memoryModel?: CompactModelConfig
 }
 
 export interface ToolResult {
