@@ -22,7 +22,7 @@ import { type PendingCard, type SessionLiveState } from '../store/chat'
 import { useI18n } from '../i18n/i18n'
 import { AUTO_SHAPE, isAvatarShape, serializeAvatarSpec } from '../components/humation'
 import { BlockView, formatDuration } from '../features/chat/blocks'
-import { useRelativeTime, fill, Fold, Avatar } from './shell-common'
+import { useRelativeTime, fill, Fold, Avatar, MembersPill, usePopClose } from './shell-common'
 
 /* ============================ 项目成员（见 design/project-members-plan.html） ============================ */
 
@@ -76,26 +76,7 @@ export function MemberBar({
   const open = at !== null
   // 点列表外、按 Esc、窗口失焦都收起。标题栏等窗口拖动区（-webkit-app-region: drag）上的点击页面收不到，
   // 开着时给 body 打 cf-pop-open，把拖动区临时改成可点击（见 redesign.css），点那里也能收起。
-  useEffect(() => {
-    if (!open) return
-    const close = (): void => setAt(null)
-    const onDown = (e: MouseEvent): void => {
-      if (!ref.current?.contains(e.target as Node)) close()
-    }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close()
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    window.addEventListener('blur', close)
-    document.body.classList.add('cf-pop-open')
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-      window.removeEventListener('blur', close)
-      document.body.classList.remove('cf-pop-open')
-    }
-  }, [open])
+  usePopClose(open, ref, setAt)
   // 列表开着、有成员在工作时每秒刷新用时。
   const anyBusy = members.some((m) => sessionStates[m.meta.sessionId]?.streaming)
   const [, setTick] = useState(0)
@@ -110,16 +91,10 @@ export function MemberBar({
   })
   return (
     <div className="cf-members" ref={ref}>
-      <button
-        type="button"
-        className={`cf-members__entry${open ? ' is-open' : ''}`}
-        aria-label={countText}
-        aria-expanded={open}
-        onClick={(e) => setAt(open ? null : e.currentTarget.offsetLeft)}
-      >
+      <MembersPill open={open} countText={countText} onToggle={(left) => setAt(open ? null : left)}>
         <Users size={15} />
         {members.length}
-      </button>
+      </MembersPill>
       {open && (
         <div className="cf-members__dd" style={{ left: at }}>
           <div className="cf-members__head">{countText}</div>

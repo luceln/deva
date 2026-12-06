@@ -520,6 +520,20 @@ export function RichText({
     return () => document.removeEventListener('selectionchange', syncToolbar)
   }, [syncToolbar, inlineToolbar])
 
+  /**
+   * 两种工具栏（框内常驻 / 选区浮层）**同一套按钮**：只写一份，两处调用。
+   * 按钮自身的 `onMouseDown`+`preventDefault` 约定在 `ToolbarButtons` 里，这里只负责把四个回调
+   * 接到当前编辑器 API 上。两处各写一遍的话，加一个按钮必然漏掉另一处。
+   */
+  const toolbarButtons = (): React.JSX.Element => (
+    <ToolbarButtons
+      onFormat={(f) => apiRef.current?.format(f)}
+      onBlock={(k) => apiRef.current?.block(k)}
+      onLink={() => apiRef.current?.link()}
+      onPasteImage={() => fileRef.current?.click()}
+    />
+  )
+
   return (
     <div ref={hostRef} className={`cf-rich ${className ?? 'bd__richdesc'}${inlineToolbar ? ' cf-rich--inline' : ''}`}>
       <LexicalComposer initialConfig={initialConfig}>
@@ -527,12 +541,7 @@ export function RichText({
             `ToolbarButtons`。按钮仍走 `onMouseDown`+`preventDefault`，点它不夺编辑器焦点。 */}
         {inlineToolbar && (
           <div className="cf-rich__inlinebar" role="toolbar" aria-label={t('cf.board.rich.toolbar')}>
-            <ToolbarButtons
-              onFormat={(f) => apiRef.current?.format(f)}
-              onBlock={(k) => apiRef.current?.block(k)}
-              onLink={() => apiRef.current?.link()}
-              onPasteImage={() => fileRef.current?.click()}
-            />
+            {toolbarButtons()}
           </div>
         )}
         <RichTextPlugin
@@ -571,12 +580,7 @@ export function RichText({
           role="toolbar"
           aria-label={t('cf.board.rich.toolbar')}
         >
-          <ToolbarButtons
-            onFormat={(f) => apiRef.current?.format(f)}
-            onBlock={(k) => apiRef.current?.block(k)}
-            onLink={() => apiRef.current?.link()}
-            onPasteImage={() => fileRef.current?.click()}
-          />
+          {toolbarButtons()}
         </div>
       )}
       {/* 工具栏「贴图」走隐藏文件框，与详情页截图区同一套做法。 */}
