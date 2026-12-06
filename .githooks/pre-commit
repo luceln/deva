@@ -1,0 +1,7 @@
+#!/bin/sh
+# pre-commit hook（#30）：拒绝在 main 上直接提交，只接受合并。
+# 薄封装：真正的规则在 .deva/qa/check-branch-commit.cjs，改规则去那里改，不要改这个文件。
+# 有 MERGE_HEAD（merge 进行中）时放行——发版 dev→main 就是 merge。
+# `git commit --no-verify` 会跳过本 hook，这是已知且接受的绕过。
+ROOT=$(git rev-parse --show-toplevel)
+exec node "$ROOT/.deva/qa/check-branch-commit.cjs"

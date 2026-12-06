@@ -1,0 +1,9 @@
+#!/bin/sh
+# prepare-commit-msg hook（#30）：拦住直接落到 main 的 cherry-pick / revert。
+# 薄封装：真正的规则在 .deva/qa/check-branch-commit.cjs，改规则去那里改，不要改这个文件。
+#
+# 为什么需要它：`git cherry-pick` 不触发 pre-commit，只触发本 hook（实测 git 2.55）。
+# 没有它，main 上的 cherry-pick 会悄悄落提交——这正是 #30 要拦的「把别处的提交直接搬到 main」。
+# 本 hook 与 pre-commit 共用同一套规则：branch === main 且不在 merge 中 → 拒绝。
+ROOT=$(git rev-parse --show-toplevel)
+exec node "$ROOT/.deva/qa/check-branch-commit.cjs" --prepare
