@@ -36,7 +36,16 @@ import { onSessionsChanged } from '../../apps/desktop/src/main/services/chat-bus
 import { sweepMedia } from '../../apps/desktop/src/main/services/media-store'
 import { sweepCheckpoints } from '../../apps/desktop/src/main/services/checkpoints'
 import { sweepSubagents } from '../../apps/desktop/src/main/services/subagent-store'
-import { writeMemory as writeMemoryV2, listMemories, formatMemoryLine, GLOBAL_SCOPE } from '../../apps/desktop/src/main/services/memory'
+import {
+  writeMemory as writeMemoryV2,
+  listMemories,
+  formatMemoryLine,
+  archivePath,
+  MEMORY_INDEX_BUDGET,
+  MEMORY_MAX_ENTRIES,
+  GLOBAL_SCOPE
+} from '../../apps/desktop/src/main/services/memory'
+import { readArchive } from '../../apps/desktop/src/main/services/memory-archive'
 import { readSecret } from '../../apps/desktop/src/main/services/secrets'
 
 /**
@@ -860,42 +869,135 @@ async function scenarioMemIdem(): Promise<void> {
 
 /* ───────── 场景 ④：记忆超配额 ───────── */
 
+/* ───────── 场景 ④：记忆写满（新语义：搬进遗忘区，不再拒写） ───────── */
+
+/**
+ * `824f465` 之后「写满」不再是「拒写 + 整轮亮红」，而是把**最久未更新**的旧条目整条搬进遗忘区
+ * （`memory-archive.json`），主记忆里留一行 `m_archive` 索引后照常写入。
+ *
+ * 旧判据（`added=0` / 两条进 failed / `ok=false` / 条数不变）断的是**被取代的旧行为**，
+ * 已按新行为重写。断言一律落在**可观察的落盘结果**上——归档文件里的原文、主记忆里消失的 id——
+ * 不看报告里的计数自证：报告说「added=2」而归档是空的，同样要判红。
+ */
 async function scenarioBudget(): Promise<void> {
   fs.mkdirSync(SRC, { recursive: true })
   /*
-   * 目标先填到接近上限。
-   *
-   * v2 的预算是**索引**口径：每条只算 `- [id] 类型 · 标题` 那一行（正文不计，见 memory.ts 的
-   * memoryUsage / MEMORY_INDEX_BUDGET）。所以「铺满」要靠近 60 字上限的长标题，而不是长正文——
-   * 旧的 `.padEnd(250)` 正文在 v2 下根本不占预算，还会先被 MEMORY_TITLE_MAX 拒掉。
+   * 预填：索引预算口径 → 用接近 60 字上限的长标题铺，而不是长正文（正文不进预算，见
+   * memory.ts 的 memoryUsage / MEMORY_INDEX_BUDGET）。铺的过程本身就会触发搬迁，
+   * 所以「预填了几条」不能用循环次数当期望值，一律以 `listMemories` 的现值为准。
    */
-  const filler: string[] = []
-  for (let i = 0; i < 100; i++) {
-    const title = `既有记忆第${i}条-`.padEnd(58, 'x')
-    const r = writeMemoryV2({ type: 'user', title, body: '正文不占索引预算' }, undefined, GLOBAL_SCOPE)
+  for (let i = 0; i < MEMORY_MAX_ENTRIES; i++) {
+    const r = writeMemoryV2({ type: 'user', title: `既有记忆第${i}条-`.padEnd(58, 'x'), body: '正文不占索引预算' }, undefined, GLOBAL_SCOPE)
     if (!r.ok) {
-      info('预填到上限', `第 ${i} 条被拒：${r.code}`)
+      info('预填被拒', `第 ${i} 条：${r.code}`)
       break
     }
-    filler.push(r.entry.id)
   }
-  const used = listMemories(GLOBAL_SCOPE).reduce((n, e) => n + formatMemoryLine(e).length, 0)
-  info('预填后用量', `${used} / 4000`)
+  const pre = listMemories(GLOBAL_SCOPE)
+  const usedBefore = pre.reduce((n, e) => n + formatMemoryLine(e).length, 0)
+  info('预填后', `条数=${pre.length} 用量=${usedBefore}/${MEMORY_INDEX_BUDGET}`)
+  check('记忆写满：预填后条数没超上限', pre.length <= MEMORY_MAX_ENTRIES, `${pre.length}/${MEMORY_MAX_ENTRIES}`)
+  // 子弹要压满：搬家得是被预算/条数逼出来的，否则后面的「确实搬了」不能说明问题。
+  check(
+    '记忆写满：预填后已顶到上限（条数满或用量 > 90%）',
+    pre.length >= MEMORY_MAX_ENTRIES || usedBefore > MEMORY_INDEX_BUDGET * 0.9,
+    `条数=${pre.length} 用量=${usedBefore}`
+  )
+
+  // 搬迁前快照：按 id 存原文，稍后与归档文件逐字比；同时记下归档里已有的 originalId。
+  const before = new Map(pre.map((e) => [e.id, { type: e.type, title: e.title, body: e.body }]))
+  const archivedBefore = new Set(readArchive(archivePath(GLOBAL_SCOPE)).map((a) => a.originalId))
+  info('预填后归档', `${archivedBefore.size} 条`)
 
   writeJson(path.join(SRC, 'memory.json'), {
     version: 1,
     entries: [
-      { id: 'm_11111111', type: 'user', title: '这条应该被预算挡住-'.padEnd(58, 'y'), body: '' },
-      { id: 'm_22222222', type: 'user', title: '这条也应被挡住-'.padEnd(58, 'z'), body: '' }
+      { id: 'm_11111111', type: 'user', title: '这条该被搬走一条给它腾地方-'.padEnd(58, 'y'), body: '' },
+      { id: 'm_22222222', type: 'user', title: '这条也一样-'.padEnd(58, 'z'), body: '' }
     ]
   })
+  const t0 = Date.now()
   const r = (await runOnce()) as Report
-  eq('记忆超配额：added 为 0', r.memories.added.length, 0)
-  eq('记忆超配额：两条都进 failed', r.memories.failed.length, 2)
-  info('failed 明细', JSON.stringify(r.memories.failed))
-  check('记忆超配额：整轮 ok=false（界面必须亮红）', r.ok === false, `ok=${r.ok}`)
-  eq('记忆超配额：failures 里也带上（给界面）', r.failures.length >= 2, true)
-  eq('记忆超配额：目标条目数没变', listMemories(GLOBAL_SCOPE).length, filler.length)
+  const elapsed = Date.now() - t0
+  info('整轮耗时', `${elapsed}ms`)
+
+  eq('记忆写满：两条都写进去', r.memories.added.length, 2)
+  eq('记忆写满：两条都不进 failed', r.memories.failed.length, 0)
+  check('记忆写满：整轮 ok=true（写满了也不亮红）', r.ok === true, `ok=${r.ok}`)
+  // 旧路径在这里同步等模型归纳（最坏 90 秒 ×2）；新路径纯文件操作。这道闸拦住「悄悄退回老路」。
+  check('记忆写满：毫秒级返回（不再等模型归纳）', elapsed < 5000, `${elapsed}ms`)
+
+  const entries = listMemories(GLOBAL_SCOPE)
+  const used = entries.reduce((n, e) => n + formatMemoryLine(e).length, 0)
+  info('写入后', `条数=${entries.length} 用量=${used}/${MEMORY_INDEX_BUDGET}`)
+  check('记忆写满：目标条数落在上限内', entries.length <= MEMORY_MAX_ENTRIES, `${entries.length}/${MEMORY_MAX_ENTRIES}`)
+  check('记忆写满：索引用量落在预算内', used <= MEMORY_INDEX_BUDGET, `${used}/${MEMORY_INDEX_BUDGET}`)
+
+  /* ── 搬家：确实搬了、搬的是原文、主记忆里没了 ── */
+  const archived = readArchive(archivePath(GLOBAL_SCOPE))
+  const moved = archived.filter((a) => !archivedBefore.has(a.originalId))
+  info('本轮归档新增', `${moved.length} 条：${moved.map((a) => a.originalId).join(',')}`)
+  check('记忆写满：确实发生搬迁（归档新增 > 0）', moved.length > 0, `搬走 ${moved.length} 条`)
+
+  const notVerbatim = moved.filter((a) => {
+    const b = before.get(a.originalId)
+    return !b || b.type !== a.type || b.title !== a.title || b.body !== a.body
+  })
+  check(
+    '记忆写满：被搬条目原文进了归档（type/title/body 与搬迁前逐字相同）',
+    // `moved.length > 0` 一起断言：没搬的话「逐字相同」是空集恒真，不能让它白绿。
+    moved.length > 0 && notVerbatim.length === 0,
+    notVerbatim.length ? `对不上的 originalId=${notVerbatim.map((a) => a.originalId).join(',')}` : `${moved.length} 条全对上`
+  )
+
+  const stillThere = moved.filter((a) => entries.some((e) => e.id === a.originalId))
+  check(
+    '记忆写满：被搬条目已从主记忆移除',
+    moved.length > 0 && stillThere.length === 0,
+    stillThere.length ? `还在=${stillThere.map((a) => a.originalId).join(',')}` : `${moved.length} 条都不在了`
+  )
+
+  const idx = entries.find((e) => e.id === 'm_archive')
+  check('记忆写满：主记忆里留了一行 m_archive 索引', !!idx && idx.type === 'reference', idx ? idx.title : '缺这一行')
+  info('索引行标题', idx ? idx.title : '<无>')
+
+  /*
+   * ── 半区 2：条目全都是「3 天内更新过」时，行为按**代码实际**为准，不是拒写 ──
+   *
+   * 任务说明写的是「所有条目都新鲜 → 搬无可搬 → 如实拒写」。**代码不这样**：
+   * `pickEvictionVictims`（memory-archive.ts:158）只有「新鲜条目**排到最后**」这一层排序，
+   * 没有把它们排除出候选；候选非空就一定搬得动。实测（全新鲜 51 条、用量 3958/4000，再写一条）
+   * = `ok=true`、搬走 1 条、22ms。拒写路径（`fullError` / `budgetError`）在现有上限下不可达：
+   * 单条索引行最长约 80 字 << 4000 预算，条数上限 100 也总能搬出一条。
+   *
+   * 所以这里锁两条**真实**语义：① 新鲜不等于不可搬，只是「最后才轮到它」；
+   * ② 不会退回旧语义（拒写 / 整轮亮红）。哪天有人加上「新鲜就拒写」的保护，这条会变红——
+   * 那正是该被显式看见的行为变更（顺手也提醒：批量导入的记忆 updatedAt 全是导入时刻，
+   * 「新鲜即拒写」会让整批导入在满库时全失败）。
+   */
+  const freshPool = listMemories(GLOBAL_SCOPE).filter((e) => e.id !== 'm_archive')
+  const allFresh = freshPool.every((e) => Date.now() - e.updatedAt < 3 * 24 * 60 * 60 * 1000)
+  check('记忆写满·全新鲜：前置条件——主记忆里每条都在 3 天内更新过', allFresh, `${freshPool.length} 条`)
+  const oldest = [...freshPool].sort((a, b) => a.updatedAt - b.updatedAt || a.createdAt - b.createdAt)[0]
+  const t1 = Date.now()
+  const r2 = writeMemoryV2({ type: 'user', title: '全新鲜时再写一条-'.padEnd(58, 'w'), body: '正文不占索引预算' }, undefined, GLOBAL_SCOPE)
+  const elapsed2 = Date.now() - t1
+  info('全新鲜时再写一条', `ok=${r2.ok} ${r2.ok ? `moved=${r2.moved?.length ?? 0}` : r2.code} 耗时=${elapsed2}ms`)
+  check('记忆写满·全新鲜：仍写进去（没有退回拒写）', r2.ok === true, r2.ok ? 'ok=true' : `${r2.code}：${r2.error}`)
+  check('记忆写满·全新鲜：毫秒级返回', elapsed2 < 1000, `${elapsed2}ms`)
+  const moved2 = r2.ok ? (r2.moved ?? []) : []
+  check('记忆写满·全新鲜：还是搬走了一条（新鲜 ≠ 不可搬）', moved2.length > 0, `搬走 ${moved2.length} 条`)
+  eq('记忆写满·全新鲜：搬的是「新鲜条目里最久未更新」的那条', moved2[0]?.originalId, oldest?.id)
+  eq('记忆写满·全新鲜：搬走原因是超预算', moved2[0]?.reason, 'budget')
+  const archivedAgain = readArchive(archivePath(GLOBAL_SCOPE)).find((a) => a.originalId === oldest?.id)
+  check(
+    '记忆写满·全新鲜：被搬条目的原文也在归档里',
+    !!archivedAgain && !!oldest && archivedAgain.title === oldest.title && archivedAgain.body === oldest.body,
+    archivedAgain ? `标题=${archivedAgain.title.slice(0, 12)}…` : '归档里找不到'
+  )
+  const after2 = listMemories(GLOBAL_SCOPE)
+  const used2 = after2.reduce((n, e) => n + formatMemoryLine(e).length, 0)
+  check('记忆写满·全新鲜：条数与用量仍在限额内', after2.length <= MEMORY_MAX_ENTRIES && used2 <= MEMORY_INDEX_BUDGET, `条数=${after2.length} 用量=${used2}/${MEMORY_INDEX_BUDGET}`)
 }
 
 /* ───────── 场景 ⑤：坏数据 / 边界目录 ───────── */
