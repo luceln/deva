@@ -98,11 +98,88 @@ export const commitMemberReports = () => { state.commitMemberReportsCalls++ }
 export const commitHandoffs = () => { state.commitHandoffsCalls++ }
 export const emitTurnStart = (...a) => { state.emitTurnStartCalls.push(a) }
 export const runTurn = (...a) => { state.runTurnCalls.push(a); return Promise.resolve({}) }
+/*
+ * 看板评论那一路。产品的 flushBoardComments 在**没有待处理评论**时返回 false
+ * （见 board-comments-queue.ts 的「if (!byCard?.size) return false」）；本判据从不往评论队列
+ * 里排东西，所以这里照同一语义返回 false —— 不是随手写的兜底值。
+ * （漏掉它时副本会在运行时崩成 ReferenceError: flushBoardComments is not defined，
+ *  这是 2026-12-06 踩过的一次；现在由 buildBundle 的自检提前拦住。）
+ */
+export const flushBoardComments = () => false
 `
+
+/**
+ * 重注入的桩 import 清单：被测文件里每个**值** import 都要在这里。
+ *
+ * 为什么单独列成一个数组：这个判据的做法是「把相对 import 整块删掉、再重注入一份固定清单」。
+ * 上游在 `background-tasks.ts` 里新 import 一个模块时，两处都得补——`STUBS` 里声明值、
+ * 这个数组里列名。漏了哪一处，`assertStubsCover()` 会指出名字并 exit 2，
+ * 而不是等运行时崩成 `ReferenceError`（那时 CI 只看到「脚本报错」，与「断言失败」分不出来）。
+ */
+const STUB_IMPORT_LIST = [
+  'state', 'shuttingDown', 'pendingUndo', 'backgroundSubagents', 'NOTIFY_MARKER', 'isEn',
+  'genId', 'historyLocked', 'getSession', 'saveProject', 'repairDanglingToolUses',
+  'commitMemberReports', 'commitHandoffs', 'emitTurnStart', 'runTurn', 'flushBoardComments'
+]
+
+/**
+ * 取被测文件里的**值** import 名：`import type …` 跳过（esbuild 直接抹掉，不需要桩）；
+ * `{ a as b }` 取本地名 `b`（重注入的清单要用本地名才接得上）。
+ */
+function valueImportsOf(src) {
+  const names = new Set()
+  const unsupported = []
+  const clauseRe = /^import\s+(type\s+)?([\s\S]*?)\s+from\s+'(?:\.\/[^']+|\.\.\/[^']+)'$/gm
+  let m
+  while ((m = clauseRe.exec(src))) {
+    if (m[1]) continue
+    const clause = m[2].trim()
+    if (!clause.startsWith('{')) {
+      unsupported.push(clause) // default / namespace import：本判据不支持
+      continue
+    }
+    for (const item of clause.slice(1, -1).split(',')) {
+      const s = item.trim()
+      if (!s || s.startsWith('type ')) continue
+      const as = /^(\S+)\s+as\s+(\S+)$/.exec(s)
+      names.add(as ? as[2] : s)
+    }
+  }
+  return { names, unsupported }
+}
+
+/**
+ * 自检：桩清单是否覆盖被测文件真正 import 的东西。
+ *
+ * 两向比对，缺哪边说哪边：桩里没声明（`STUBS`）→ 值没了；清单里没列（`STUB_IMPORT_LIST`）
+ * → 副本里那个标识符不会被 import，照样 undefined。任一缺失 → 报名字、exit 2。
+ */
+function assertStubsCover(src) {
+  const { names, unsupported } = valueImportsOf(src)
+  const stubExports = new Set()
+  const expRe = /^export\s+(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/gm
+  let e
+  while ((e = expRe.exec(STUBS))) stubExports.add(e[1])
+  const listed = new Set(STUB_IMPORT_LIST)
+  const missingStub = [...names].filter((n) => !stubExports.has(n))
+  const missingList = [...names].filter((n) => !listed.has(n))
+  const problems = []
+  if (unsupported.length) {
+    problems.push(`不支持的 import 形态（default / namespace）：${unsupported.join('、')}——请改成具名 import`)
+  }
+  if (missingStub.length) problems.push(`桩清单缺 ${missingStub.join('、')}，请补：在 STUBS 里声明（值要与产品语义一致）`)
+  if (missingList.length) problems.push(`重注入清单缺 ${missingList.join('、')}，请补：加进 STUB_IMPORT_LIST`)
+  if (problems.length) {
+    console.error(`判据自检失败（不是被测代码的问题）：被测文件 ${SRC}`)
+    for (const p of problems) console.error('  · ' + p)
+    process.exit(2)
+  }
+}
 
 function buildBundle() {
   fs.mkdirSync(OUT_DIR, { recursive: true })
   let src = fs.readFileSync(SRC, 'utf8')
+  assertStubsCover(src)
 
   /*
    * 只改 import：把每个来自 './xxx' 或 '../locale' 的 import 整块换成对 stubs 的 import。
@@ -111,8 +188,9 @@ function buildBundle() {
   const importRe = /^import[\s\S]*?from\s+'(?:\.\/[^']+|\.\.\/[^']+)'$/gm
   src = src.replace(importRe, '')
   // `state` 要在副本里再导出一遍：它由 stubs 提供、被副本 import，不 re-export 的话 bundle 外部看不到。
+  // 清单由 `STUB_IMPORT_LIST` 生成，不再手写——手写的那份漂了就是运行时 undefined。
   src =
-    `import {\n  state, shuttingDown, pendingUndo, backgroundSubagents, NOTIFY_MARKER, isEn,\n  genId, historyLocked, getSession, saveProject, repairDanglingToolUses,\n  commitMemberReports, commitHandoffs, emitTurnStart, runTurn\n} from './stubs'\nexport { state }\n` +
+    `import {\n  ${STUB_IMPORT_LIST.join(', ')}\n} from './stubs'\nexport { state }\n` +
     src
 
   if (reverse) {

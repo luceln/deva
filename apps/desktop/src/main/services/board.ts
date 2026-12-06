@@ -159,7 +159,19 @@ export { addCommit, addCommitComment, removeCommit } from './board-commits'
 // ── 验收 / 子卡状态（board-verify / board-child，AI 专属写入口） ─────────────
 
 export { removeVerification, runVerification, type BoardVerificationInput } from './board-verify'
-export { setChildShelved, setChildState, type BoardChildState } from './board-child'
+export {
+  aggregateParentAction,
+  childrenSignature,
+  closeoutGate,
+  liveChildren,
+  resetPromptMemo,
+  setChildShelved,
+  setChildState,
+  shouldPromptParent,
+  unsettledChildren,
+  type BoardChildState,
+  type ParentAggregate
+} from './board-child'
 
 // ── 里程碑回刷（board-milestone，AI 专属写入口） ────────────────────────────
 

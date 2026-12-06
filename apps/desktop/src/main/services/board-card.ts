@@ -16,6 +16,7 @@ import {
   type BoardPriority,
   type BoardWriteResult
 } from '../../shared/board-protocol'
+import { closeoutGate } from './board-child'
 import {
   cache,
   columnIndex,
@@ -734,6 +735,17 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
       card: c
     }
   }
+  /*
+   * **结项准入**（决策 C/5 + 留痕完整性）：子卡没结算完、留痕缺项 → 拒。
+   *
+   * 与 `tools.ts` 的 `runBoardProposeCloseout` **共用 `closeoutGate`**：人拖结项与会话里提议结项
+   * 是两条路，任何一条少查一次就等于留了一个绕过口。判据见 `.deva/qa/check-board-conversation-sync.cjs`。
+   *
+   * 位置在「列 / 回收站」之后：那些是「这张卡现在根本不该结」的理由，说得更准；
+   * 修完准入条件才能谈缺什么。
+   */
+  const gate = closeoutGate(c, [...cache.values()])
+  if (!gate.ok) return { ok: false, reason: 'invalid', message: gate.message, card: c }
   const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
   // `closedAt` 由主进程铸，不信调用方传的值（脚本可能传未来时间，让归档排序错乱）。
   const now = Date.now()

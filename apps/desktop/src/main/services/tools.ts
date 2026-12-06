@@ -33,6 +33,9 @@ import {
   milestoneReminders,
   BOARD_BRIEF,
   BOARD_GUIDE,
+  aggregateParentAction,
+  childrenSignature,
+  closeoutGate,
   createCard,
   DEFAULT_PROJECT_ID,
   getCard,
@@ -49,10 +52,12 @@ import {
   setColumn,
   setColumnWithNote,
   setCommentResolved,
+  shouldPromptParent,
   updateCard,
   type BoardClaimSource
 } from './board'
 import { resolveCommitChecked } from './board-commits'
+import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
 import { isInsideRoot } from './worktree/paths'
 import {
   classifyMove,
@@ -1760,6 +1765,44 @@ function execCapture(
 }
 
 /**
+ * [二开] `run_command` 里跑了 `git commit` 且成功后，按提交信息里的 `#N` 自动挂到看板卡
+ * （#23 步骤 7）。
+ *
+ * **只在提交成功之后做**：失败的 `git commit` 没有新提交，`rev-parse HEAD` 会拿到旧 HEAD、
+ * 把卡挂错提交。非 commit 命令零开销（正则不命中直接返回，不 spawn 任何进程）。
+ *
+ * 与 `git.ts` 的 `git:commit` 那条路互补：那边是人从 Git 面板提交（无会话上下文），
+ * 这边是 AI 用 `run_command` 提交（带 `ctx.sessionId`，能顺带认领）。
+ */
+const GIT_COMMIT_RE = /\bgit\b[^\n]*?\bcommit\b/
+
+async function autoCaptureCommitFromCommand(
+  command: string,
+  cwd: string,
+  ctx: ToolContext,
+  signal?: AbortSignal
+): Promise<void> {
+  if (!GIT_COMMIT_RE.test(command)) return
+  try {
+    const shaR = await execCapture('git rev-parse HEAD', cwd, 5000, signal)
+    const sha = (shaR.out ?? '').trim()
+    if (shaR.code !== 0 || shaR.spawnError || shaR.aborted || !sha) return
+    const msgR = await execCapture('git log -1 --format=%B', cwd, 5000, signal)
+    if (msgR.code !== 0 || msgR.spawnError || msgR.aborted) return
+    captureCommit({
+      dir: cwd,
+      message: msgR.out,
+      sha,
+      sessionId: ctx.sessionId,
+      personaId: ctx.personaId
+    })
+  } catch (err) {
+    /* 留痕失败绝不影响命令本身的结论（提交已经成功）。 */
+    console.warn(`[board] run_command 自动留痕失败：${(err as Error)?.message ?? err}`)
+  }
+}
+
+/**
  * read_file 的文本结果：按 offset / limit 取一段，带行号返回（超长行截断、超出单次上限报错）。
  * extraNote：附在结尾说明里的一句（如 Office 文件「这是提取的纯文字」）。
  */
@@ -3155,6 +3198,15 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
       isError: true
     }
 
+  /*
+   * **结项准入**：与 `board-card.ts` 的 `closeoutCard` 共用 `closeoutGate`（子卡结算完 + 留痕齐）。
+   *
+   * 两条路必须都查：这里拦的是「AI 提议一张别结的卡」（用户点了确认才在 `closeoutCard` 撞同一个墙，
+   * 那时他已经点了按钮，体验更差）；`closeoutCard` 拦的是「人 / 脚本直接拖过去」。
+   */
+  const gate = closeoutGate(c, [...cache.values()])
+  if (!gate.ok) return { content: gate.message, summary: '结项条件不满足', isError: true }
+
   /* 四组：字符串数组 → 去空白、丢空条、每组截 5（与结项屏 §3.3.2 的每组 1–5 同口径）。 */
   const norm = (v: unknown): string[] =>
     Array.isArray(v)
@@ -3327,7 +3379,88 @@ async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext):
     }
     return boardFailure(r)
   }
-  return { content: `子卡 #${r.card.seq} 的状态已改为 ${state}。${extraNote}`, summary: '已改子卡状态' }
+  /*
+   * 父卡跟上（决策 A/C）：**子卡状态是唯一写入口**，进度变化必然发生在某一轮 AI 回合里，
+   * 所以在这里当场判父卡该不该推进 / 结项，把种子塞进本次工具回执——复用既有会话内提议卡
+   * 与会话边车（`agent-loop` 的 `registerReqProposal`），零新通道。
+   *
+   * 放在 `setChildState` **成功之后**：改状态失败时父卡没理由动，也不该弹卡。
+   */
+  const note = parentFollowUp(r.card)
+  return {
+    content: `子卡 #${r.card.seq} 的状态已改为 ${state}。${note.content}${extraNote}`,
+    summary: note.summary,
+    ...(note.reqproposal ? { reqproposal: note.reqproposal } : {})
+  }
+}
+
+/** `board_child_state` 的收尾回执：父卡要不要跟上（不跟就是空回执）。 */
+interface ParentFollowUp {
+  content: string
+  summary: string
+  reqproposal?: ReqProposalSeed
+}
+
+/**
+ * 子卡状态变了之后，父卡该不该跟上（决策 A / C / B / D）。
+ *
+ * ## 为什么在工具回执里出种子，而不是起个事件 / 新 IPC
+ *
+ * 会话内提议卡要绑一个 `tool_use` 才显示得出来（`chat-display.ts` 遍历 `tool_use` + 边车
+ * `reqproposals` 重建）。子卡状态变化必然发生在本轮某个 `tool_use` 里，所以「当场弹卡」最省的做法
+ * 就是让这个工具**自己**返回 `reqproposal` 种子——卡型 / 渲染 / 写入全复用，零新机制。
+ *
+ * ## 三种出口
+ *
+ * | 聚合结果 | 出口 |
+ * | --- | --- |
+ * | 推进（`clarify` → `building`） | F 卡种子（一次跳档，决策 B） |
+ * | 结项 | **不造种子**，回执让 AI 调 `board_propose_closeout`（决策 D：四组候选只能由 AI 拟） |
+ * | 无需动作 / 已提示过 | 空回执 |
+ *
+ * 质量门「实现中」关着时不出卡（`classifyMove` 返回 null，与 `board_move` 同口径），
+ * 也不在这里替用户写盘——AI 一格限制照旧，回执让它分步 `board_move`。
+ */
+function parentFollowUp(child: BoardCard): ParentFollowUp {
+  const none: ParentFollowUp = { content: '', summary: '已改子卡状态' }
+  if (!child.parentId) return none
+  const parent = getCard(child.parentId)
+  if (!parent) return none
+  const cards = listCards()
+  const action = aggregateParentAction(parent, cards)
+  if (!action) return none
+  /* 去重（决策 C）：「同目标档只弹一次；用户点『先不动』后不再自动弹，除非子卡状态再变」——
+     指纹由子卡状态算，用户真推了子卡就变，所以不必去读会话边的 `held`。 */
+  if (!shouldPromptParent(parent.id, action.kind, childrenSignature(parent.id, cards))) return none
+
+  if (action.kind === 'closeout') {
+    return {
+      content:
+        `\n\n父卡 #${parent.seq}「${parent.title}」的子卡已经全部结算。` +
+        `**现在请调 board_propose_closeout**（cardId \`${parent.id}\`，四组候选）提议结项：` +
+        `结项卡上的内容要你自己拟，不调就没有卡，用户也不会凭空看到一个结项按钮。`,
+      summary: '子卡全部完成，请提议结项'
+    }
+  }
+
+  const gates = readBoardSettings().qualityGates
+  const seed = classifyMove(parent.column, 'building', action.basis, gates)
+  if (!seed || seed.kind !== 'reqadvance') {
+    return {
+      content:
+        `\n\n父卡 #${parent.seq}「${parent.title}」可以推进到「实现中」（${action.basis}）。` +
+        `质量门「实现中」是关的，不会弹确认卡；请分步 board_move 父卡（AI 一次只能推一格）。`,
+      summary: '父卡可推进'
+    }
+  }
+  return {
+    content:
+      `\n\n父卡 #${parent.seq}「${parent.title}」也跟着往前走了一步（${action.basis}）：` +
+      `会话里已为它弹出一张「确认推进」卡（${parent.column} → building）。` +
+      `**不要再去 board_move 推父卡**——用户点「确认推进」就到位，点「先不动」就是现在不推。`,
+    summary: '已提请推进父卡',
+    reqproposal: fillAdvanceSeed(seed, parent.id)
+  }
 }
 
 /**
@@ -3894,6 +4027,11 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
       EXEC_TIMEOUT_MAX
     )
     const r = await execCapture(command, cwd, timeoutMs, ctx.signal)
+    /* [二开] 命令成功且是 `git commit` → 自动把这次提交挂到看板卡（#23 步骤 7）。
+     * 必须放在成功之后：失败的 commit 没有新提交，rev-parse 会拿到旧 HEAD。非 commit 命令直接返回。 */
+    if (r.code === 0 && !r.spawnError && !r.timedOut && !r.aborted && !r.capped) {
+      await autoCaptureCommitFromCommand(command, cwd, ctx, ctx.signal)
+    }
     // 输出过长：全文存文件，模型只拿开头和结尾（报错与汇总多在结尾）。恒显状态行追加在后，不会被省略。
     const body = spillLongOutput(r.out, EXEC_OUTPUT_MAX, ctx.sessionId, 'command')
     let status: string

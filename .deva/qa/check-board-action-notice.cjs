@@ -1,0 +1,552 @@
+#!/usr/bin/env node
+/**
+ * 判据：#24 看板动作回灌会话通知。
+ *
+ * ## 守什么
+ *
+ * 1. **合并**：一次界面操作（可能同时触发两个 handler）、或用户连点几下，**只产一条**通知；
+ *    同一批里只要有一条需要唤醒，合并后的那条就**唤醒**，且正文**不丢任何一条信息**。
+ * 2. **人是唯一触发源**：确认推进 / 确认决策 / 确认草稿走 `req-resolve`，用户拖卡 / 改列 /
+ *    改字段 / 改决策状态 / 撤回认领 / 解评论走 `board-ipc`，两条路都要出通知。
+ * 3. **wake 分级**（照成员通知那套）：需要 AI 接着干的 `wake:true`；只需让它知道的 `wake:false`
+ *    （进 `takeNotices`，下次输入带入）。`wake:false` 必须真进队列、不能被吞。
+ * 4. **文案只陈述用户做了什么**（`m_6bce97f4`）：不出现「用户认可 / 用户希望 / 按用户意见」。
+ *
+ * ## 反向验证（跑完手工做，做完必须恢复）
+ *
+ * | 破坏方式 | 应变红的断言 |
+ * | --- | --- |
+ * | `board-notice.ts` 的 `flushBoardNotices` 改成「每条一个通知」（不合并） | `merge` 的 M1 / `mixed-wake` 的 X1 |
+ * | `flushBoardNotices` 的 `wake` 改成只看最后一条 `items[items.length-1].wake` | `mixed-wake` 的 X2 |
+ * | 删掉 `board-ipc.ts` `taskboard:set-column` 的 `noticeAfter` | `ipc` 的 P1 |
+ * | 删掉 `board-ipc.ts` `taskboard:add-comment` 的 `noticeAfter` | `human-writes` 的 A1 |
+ * | 删掉 `board-ipc.ts` `taskboard:remove-commit` 的 `noticeAfter` | `human-writes` 的 A8 |
+ * | 删掉 `req-resolve.ts` `resolveAdvance` 的 `queueBoardNotice` | `advance` 的 A1 |
+ *
+ * 用法：node .deva/qa/check-board-action-notice.cjs [--child <场景>]
+ */
+'use strict'
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const { spawnSync } = require('child_process')
+const { stripComments } = require('./lib/strip-comments.cjs')
+
+const QA = __dirname
+const REPO = path.resolve(QA, '..', '..')
+const SRC = path.join(REPO, 'apps', 'desktop', 'src')
+const SVC = path.join(SRC, 'main', 'services')
+const STUB = path.join(QA, 'stub-electron.cjs')
+
+const NOW = 1700000000000
+const SID = 'sess-notice'
+
+/** 一张卡的面（协议字段一个不缺；`over` 覆盖差异项）。 */
+const card = (id, seq, over) => ({
+  id,
+  seq,
+  title: `卡 ${seq}`,
+  kind: 'req',
+  column: 'clarify',
+  projectId: 'p1',
+  draft: false,
+  dragged: false,
+  createdAt: NOW,
+  updatedAt: NOW,
+  enteredColumnAt: NOW,
+  comments: [],
+  decisions: [],
+  commits: [],
+  verifications: [],
+  milestones: [],
+  claims: [],
+  creator: { id: 'user', name: '本机用户' },
+  ...over
+})
+
+const CARD = 'card-n1'
+const CARD2 = 'card-n2'
+
+// ══ 子进程一侧 ═══════════════════════════════════════════════════════════════
+async function runChild(scenario) {
+  const ROOT = path.join(os.tmpdir(), `deva-board-notice-${process.pid}`)
+  process.env.DEVA_HOME = path.join(ROOT, 'home')
+  process.env.TEST_HOME = process.env.DEVA_HOME
+  process.env.TEST_APPDATA = path.join(ROOT, 'app')
+  process.env.TEST_TMP = ROOT
+  for (const k of ['DEVA_HOME', 'TEST_HOME', 'TEST_APPDATA', 'TEST_TMP']) fs.mkdirSync(process.env[k], { recursive: true })
+  fs.writeFileSync(
+    path.join(process.env.DEVA_HOME, 'config.json'),
+    JSON.stringify({ models: { activeModelId: 'm1:gpt', providers: [] } }, null, 2)
+  )
+
+  let pass = 0
+  let fail = 0
+  const ok = (n, d) => {
+    pass++
+    console.log(`  PASS ${n}${d !== undefined ? ' :: ' + d : ''}`)
+  }
+  const bad = (n, d) => {
+    fail++
+    console.log(`  FAIL ${n}${d !== undefined ? ' :: ' + d : ''}`)
+  }
+  const assert = (n, cond, detail) => (cond ? ok(n, detail) : bad(n, detail))
+
+  const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
+  const outDir = path.join(QA, 'dist', 'board-action-notice')
+  fs.mkdirSync(outDir, { recursive: true })
+  const entry = path.join(outDir, `entry-${process.pid}.ts`)
+  const out = path.join(outDir, `bundle-${process.pid}.cjs`)
+  fs.writeFileSync(
+    entry,
+    [
+      `export * as notice from ${JSON.stringify(path.join(SVC, 'board-notice.ts'))}`,
+      `export * as bg from ${JSON.stringify(path.join(SVC, 'background-tasks.ts'))}`,
+      `export * as locks from ${JSON.stringify(path.join(SVC, 'chat-locks.ts'))}`,
+      `export * as store from ${JSON.stringify(path.join(SVC, 'chat-store.ts'))}`,
+      `export * as resolve from ${JSON.stringify(path.join(SVC, 'req-resolve.ts'))}`,
+      `export * as propose from ${JSON.stringify(path.join(SVC, 'req-proposal.ts'))}`,
+      `export * as boardStore from ${JSON.stringify(path.join(SVC, 'board-store.ts'))}`,
+      `export * as ipc from ${JSON.stringify(path.join(SVC, 'board-ipc.ts'))}`,
+      `export * as stub from ${JSON.stringify(STUB)}`
+    ].join('\n')
+  )
+  const b = esbuild.buildSync({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    logLevel: 'silent',
+    alias: { electron: STUB },
+    nodePaths: [path.join(REPO, 'node_modules'), path.join(REPO, 'apps', 'desktop', 'node_modules')]
+  })
+  fs.writeFileSync(out, b.outputFiles[0].text)
+  try {
+    fs.unlinkSync(entry)
+  } catch {
+    /* ignore */
+  }
+  const M = require(out)
+  try {
+    fs.unlinkSync(out)
+  } catch {
+    /* ignore */
+  }
+
+  const boardFile = path.join(process.env.DEVA_HOME, 'board.json')
+  const chatsDir = path.join(process.env.DEVA_HOME, 'data', 'chats')
+
+  const writeBoard = (cards) => {
+    fs.mkdirSync(chatsDir, { recursive: true })
+    fs.writeFileSync(boardFile, JSON.stringify({ version: 1, cards, projects: [{ id: 'p1', name: '测试项目' }] }, null, 2))
+  }
+  const seedSession = () => {
+    const s = M.store.ensureSession(SID, { personaId: 'general' })
+    s.title = '通知会话'
+    s.createdAt = 1
+    s.updatedAt = 1
+    s.messages = [{ role: 'user', content: 'go' }]
+    s.reqproposals = {}
+    return s
+  }
+  /* 上锁：让 `flushBoardNotices → enqueueNotice → wakeForNotices` 不把通知消费掉（`historyLocked` 早退，不删）。
+   * 判据要观察「投递出去的那条」本身，而不是让它真的起一轮。 */
+  const lock = () => M.locks.busySessions.set(SID, 'turn-test')
+  const notices = () => M.bg.pendingNotices.get(SID) ?? []
+
+  // ── merge：一次操作两条 handler 记录 → 合成一条 ────────────────────────────
+  if (scenario === 'merge') {
+    writeBoard([card(CARD, 1, { column: 'clarify' })])
+    seedSession()
+    lock()
+    M.notice.queueBoardNotice(SID, { text: '用户在看板上把 #1「卡 1」从「待澄清」移到「实现中」', wake: false })
+    M.notice.queueBoardNotice(SID, { text: '用户改了 #1「卡 1」的优先级', wake: false })
+    const sent = M.notice.flushBoardNotices(SID)
+    const q = notices()
+    assert('M1 一次操作的两处记录只产一条通知', sent === 1 && q.length === 1, `sent=${sent} q=${q.length}`)
+    assert('M2 合并后的正文两条都在（不丢信息）', /移到「实现中」/.test(q[0].body) && /优先级/.test(q[0].body), q[0].body.replace(/\n/g, '⏎'))
+    assert('M3 全是 wake:false → 合并后不唤醒', q[0].wake === false, String(q[0].wake))
+  }
+
+  // ── mixed-wake：一批里混有 true 与 false → 合并后唤醒且不丢信息 ───────────────
+  if (scenario === 'mixed-wake') {
+    writeBoard([card(CARD, 1, { column: 'planned' })])
+    seedSession()
+    lock()
+    M.notice.queueBoardNotice(SID, { text: '用户确认把 #1「卡 1」推进到「实现中」', wake: true })
+    M.notice.queueBoardNotice(SID, { text: '用户把 #1「卡 1」的标签改成了 bug', wake: false })
+    const sent = M.notice.flushBoardNotices(SID)
+    const q = notices()
+    assert('X1 混批只产一条通知', sent === 1 && q.length === 1, `sent=${sent} q=${q.length}`)
+    assert('X2 wake 取并集（有 true 就唤醒）', q[0].wake === true, String(q[0].wake))
+    assert('X3 唤醒的正文里 false 那条也在（不因最后一条 false 被吞）', /推进到/.test(q[0].body) && /标签/.test(q[0].body), q[0].body.replace(/\n/g, '⏎'))
+  }
+
+  // ── advance：确认推进 → wake:true 通知 ─────────────────────────────────────
+  if (scenario === 'advance') {
+    writeBoard([card(CARD, 1, { column: 'clarify' })])
+    const s = seedSession()
+    M.propose.registerReqProposal(s, 'tu-a', {
+      kind: 'reqadvance',
+      cardId: CARD,
+      seq: 1,
+      title: '卡 1',
+      from: 'clarify',
+      to: 'building',
+      basis: '子卡已开始'
+    })
+    lock()
+    const r = M.resolve.resolveReq(SID, 'tu-a', 'advance')
+    M.notice.flushBoardNotices(SID)
+    const q = notices()
+    assert('A1 确认推进成功', r.ok === true, JSON.stringify(r).slice(0, 100))
+    assert('A2 出了一条唤醒通知', q.length === 1 && q[0].wake === true, `q=${q.length} wake=${q[0]?.wake}`)
+    assert('A3 文案陈述「用户确认把…推进到…」', /用户确认把/.test(q[0].body) && /推进到「实现中」/.test(q[0].body), q[0].body.replace(/\n/g, '⏎'))
+  }
+
+  // ── decision：确认决策 → wake:true 通知 ────────────────────────────────────
+  if (scenario === 'decision') {
+    writeBoard([
+      card(CARD, 1, {
+        column: 'planned',
+        decisions: [
+          { id: 'd1', conclusion: '用 overlay 方案', reason: 'r', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: NOW }
+        ]
+      })
+    ])
+    const s = seedSession()
+    s.messages = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-d', name: 'board_propose_decision', input: { cardId: CARD, conclusion: '用 overlay 方案', stage: 'detail' } }] },
+      { role: 'user', content: [{ type: 'tool_result', toolUseId: 'tu-d', content: 'ok', isError: false }] }
+    ]
+    M.propose.registerReqProposal(s, 'tu-d', {
+      kind: 'reqdecision',
+      cardId: CARD,
+      seq: 1,
+      title: '卡 1',
+      cardTitle: '卡 1',
+      conclusion: '用 overlay 方案',
+      stage: 'detail'
+    })
+    lock()
+    const r = M.resolve.resolveReq(SID, 'tu-d', 'accept')
+    M.notice.flushBoardNotices(SID)
+    const q = notices()
+    assert('D1 确认决策成功', r.ok === true, JSON.stringify(r).slice(0, 100))
+    assert('D2 出了一条唤醒通知', q.length === 1 && q[0].wake === true, `q=${q.length} wake=${q[0]?.wake}`)
+    assert('D3 文案陈述「用户确认了…决策」', /用户确认了/.test(q[0].body) && /决策/.test(q[0].body), q[0].body.replace(/\n/g, '⏎'))
+  }
+
+  // ── draft：确认草稿转正 → wake:true 通知 ──────────────────────────────────
+  if (scenario === 'draft') {
+    writeBoard([card(CARD, 1, { column: 'clarify', draft: true })])
+    const s = seedSession()
+    s.messages = [
+      { role: 'user', content: 'go' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-c', name: 'board_propose_create', input: {} }] },
+      { role: 'user', content: [{ type: 'tool_result', toolUseId: 'tu-c', content: 'ok', isError: false }] }
+    ]
+    M.propose.registerReqProposal(s, 'tu-c', {
+      kind: 'reqdraft',
+      cardId: CARD,
+      seq: 1,
+      title: '卡 1',
+      columnLabel: '待澄清',
+      sessionTitle: '通知会话'
+    })
+    lock()
+    const r = M.resolve.resolveReq(SID, 'tu-c', 'confirm')
+    M.notice.flushBoardNotices(SID)
+    /* `confirmDraftAndClaim` 顺带指派给本会话，会另发一条既有的「看板指派」通知——那是另一件事，
+     * 这里只挑「看板动作」那一条（确认草稿本身）验。 */
+    const board = notices().filter((n) => /【看板动作】/.test(n.body))
+    assert('C1 确认草稿转正成功', r.ok === true, JSON.stringify(r).slice(0, 100))
+    assert('C2 出了一条看板动作唤醒通知', board.length === 1 && board[0].wake === true, `board=${board.length} wake=${board[0]?.wake}`)
+    assert('C3 文案陈述「用户确认了草稿卡」', /用户确认了草稿卡/.test(board[0]?.body ?? ''), (board[0]?.body ?? '').replace(/\n/g, '⏎'))
+  }
+
+  // ── hold：先不动 → wake:false 通知（进队列不丢）────────────────────────────
+  if (scenario === 'hold') {
+    writeBoard([card(CARD, 1, { column: 'clarify' })])
+    const s = seedSession()
+    M.propose.registerReqProposal(s, 'tu-h', {
+      kind: 'reqadvance',
+      cardId: CARD,
+      seq: 1,
+      title: '卡 1',
+      from: 'clarify',
+      to: 'building',
+      basis: '子卡已开始'
+    })
+    lock()
+    const r = M.resolve.resolveReq(SID, 'tu-h', 'hold')
+    M.notice.flushBoardNotices(SID)
+    const q = notices()
+    assert('H1 「先不动」成功', r.ok === true, JSON.stringify(r).slice(0, 100))
+    assert('H2 出了不唤醒的通知（wake:false，但仍进队列）', q.length === 1 && q[0].wake === false, `q=${q.length} wake=${q[0]?.wake}`)
+    assert('H3 文案陈述「用户点了先不动」', /先不动/.test(q[0].body), q[0].body.replace(/\n/g, '⏎'))
+  }
+
+  // ── ipc：用户拖卡换列（board-ipc 人工入口）→ 一条合并通知 ─────────────────
+  if (scenario === 'ipc') {
+    writeBoard([card(CARD, 1, { column: 'clarify', sessionId: SID })])
+    seedSession()
+    lock()
+    M.ipc.registerBoardIpc(() => M.stub.__test.makeWindow('main'))
+    const handlers = M.stub.__test.ipcHandlers
+    const setColumn = handlers.get('taskboard:set-column')
+    assert('P0 taskboard:set-column 已注册', typeof setColumn === 'function', typeof setColumn)
+    const r = setColumn(null, CARD, 'planned', true)
+    M.notice.flushBoardNotices(SID)
+    const q = notices()
+    assert('P1 用户拖卡 → ok:true', r.ok === true, JSON.stringify(r).slice(0, 100))
+    assert('P2 出了恰好一条通知', q.length === 1, `q=${q.length}`)
+    assert('P3 wake:false（拖卡只需知道、不必打断）', q[0].wake === false, String(q[0]?.wake))
+    assert('P4 文案陈述「用户在看板上把…移到…」', /用户在看板上把/.test(q[0].body) && /移到/.test(q[0].body), q[0].body.replace(/\n/g, '⏎'))
+  }
+
+  // ── human-writes：11 个人工写入口各出一条通知、wake:true ───────────────────
+  if (scenario === 'human-writes') {
+    const SHA = 'a'.repeat(40)
+    const C2 = 'card-n2'
+    const C3 = 'card-n3'
+    const C4 = 'card-n4'
+    writeBoard([
+      card(CARD, 1, {
+        column: 'building',
+        sessionId: SID,
+        comments: [{ id: 'cm1', authorId: 'user', authorName: '本机用户', body: '旧评论', createdAt: NOW, resolved: false }],
+        decisions: [
+          { id: 'd1', conclusion: '用 wheel 方案', reason: 'r', scope: 'renderer', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: NOW }
+        ]
+      }),
+      card(C2, 2, { sessionId: SID, discardedAt: NOW }),
+      card(C3, 3, { sessionId: SID, closedAt: NOW }),
+      card(C4, 4, { sessionId: SID })
+    ])
+    seedSession()
+    lock()
+    M.ipc.registerBoardIpc(() => M.stub.__test.makeWindow('main'))
+    const h = M.stub.__test.ipcHandlers
+    /** 每次调用后立刻 flush 并清空队列，这样每条断言只看这一次动作的通知。 */
+    const flush = () => {
+      M.notice.flushBoardNotices(SID)
+      const q = notices()
+      M.bg.pendingNotices.delete(SID)
+      return q
+    }
+    const one = (label, ch, fn, textRe) => {
+      assert(`W ${ch} 已注册`, typeof h.get(ch) === 'function', typeof h.get(ch))
+      const r = fn()
+      const q = flush()
+      assert(`W ${label}：写成功`, r.ok === true, JSON.stringify(r).slice(0, 80))
+      assert(`W ${label}：恰好一条通知、wake:true`, q.length === 1 && q[0].wake === true, `q=${q.length} wake=${q[0]?.wake}`)
+      assert(`W ${label}：文案陈述用户做了什么`, textRe.test(q[0]?.body ?? ''), (q[0]?.body ?? '').replace(/\n/g, '⏎'))
+      return q[0]?.body ?? ''
+    }
+
+    const bComment = one(
+      'A1 人写评论',
+      'taskboard:add-comment',
+      () =>
+        h.get('taskboard:add-comment')(null, CARD, {
+          authorId: 'user',
+          authorName: '本机用户',
+          body: '这里应该改用 overlay 滚动条方案，否则右边的滚动条会把卡面压窄一圈'
+        }),
+      /用户在看板上给.*写了一条评论/
+    )
+    assert('W A1 评论只带摘要（长正文被截断加省略号）', /…/.test(bComment), bComment.replace(/\n/g, '⏎'))
+
+    one(
+      'A2 人删评论',
+      'taskboard:remove-comment',
+      () => h.get('taskboard:remove-comment')(null, CARD, 'cm1'),
+      /用户删掉了.*上的一条评论/
+    )
+
+    one(
+      'A3 人加决策',
+      'taskboard:add-decision',
+      () =>
+        h.get('taskboard:add-decision')(null, CARD, {
+          conclusion: '改用 overlay 方案',
+          reason: '滚动条压卡面',
+          scope: 'renderer',
+          stage: 'detail',
+          status: 'proposed',
+          decidedBy: 'user'
+        }),
+      /用户给.*加了一条决策「改用 overlay 方案」/
+    )
+
+    one(
+      'A4 人改决策层级',
+      'taskboard:set-decision-stage',
+      () => h.get('taskboard:set-decision-stage')(null, CARD, 'd1', 'scope'),
+      /用户把.*上一条决策的层级改成了「范围」/
+    )
+
+    one(
+      'A5 人删决策',
+      'taskboard:remove-decision',
+      () => h.get('taskboard:remove-decision')(null, CARD, 'd1'),
+      /用户删掉了.*上的一条决策/
+    )
+
+    one(
+      'A6 人挂提交',
+      'taskboard:add-commit',
+      () => h.get('taskboard:add-commit')(null, CARD, { sha: SHA, message: 'feat: x #1 / y' }),
+      /用户手动把提交 aaaaaaaa 挂到了/
+    )
+
+    one(
+      'A7 人给提交回评论',
+      'taskboard:add-commit-comment',
+      () => h.get('taskboard:add-commit-comment')(null, CARD, SHA, '这条提交和卡对不上，删掉它'),
+      /回了一条评论/
+    )
+
+    one(
+      'A8 人删提交关联',
+      'taskboard:remove-commit',
+      () => h.get('taskboard:remove-commit')(null, CARD, SHA),
+      /用户删掉了.*上指向 aaaaaaaa 的提交关联/
+    )
+
+    one(
+      'A9 人从回收站恢复',
+      'taskboard:restore-discarded',
+      () => h.get('taskboard:restore-discarded')(null, C2),
+      /从回收站恢复到了看板/
+    )
+
+    one(
+      'A10 人重新打开结项卡',
+      'taskboard:reopen',
+      () => h.get('taskboard:reopen')(null, C3),
+      /用户重新打开了/
+    )
+
+    one(
+      'A11 人把卡移进回收站',
+      'taskboard:remove',
+      () => h.get('taskboard:remove')(null, C4),
+      /移进了回收站/
+    )
+  }
+
+  console.log(`  〔${scenario}〕PASS ${pass} / FAIL ${fail}`)
+  try {
+    fs.rmSync(ROOT, { recursive: true, force: true })
+  } catch {
+    /* ignore */
+  }
+  process.exit(fail ? 1 : 0)
+}
+
+// ══ 主进程一侧（汇总 + 静态结构）═════════════════════════════════════════════
+function runParent() {
+  let pass = 0
+  let fail = 0
+  const ok = (n, d) => {
+    pass++
+    console.log(`  PASS ${n}${d !== undefined ? ' :: ' + d : ''}`)
+  }
+  const bad = (n, d) => {
+    fail++
+    console.log(`  FAIL ${n}${d !== undefined ? ' :: ' + d : ''}`)
+  }
+  const assert = (n, cond, detail) => (cond ? ok(n, detail) : bad(n, detail))
+
+  const SCENARIOS = [
+    ['merge', 'M 一次操作两处记录 → 合并成一条'],
+    ['mixed-wake', 'X 混批 wake 取并集、不丢信息'],
+    ['advance', 'A 确认推进 → 唤醒通知'],
+    ['decision', 'D 确认决策 → 唤醒通知'],
+    ['draft', 'C 确认草稿 → 唤醒通知'],
+    ['hold', 'H 先不动 → 不唤醒但进队列'],
+    ['ipc', 'P 用户拖卡（board-ipc）→ 一条通知'],
+    ['human-writes', 'W 11 个人工写入口各出一条 wake:true 通知']
+  ]
+
+  for (const [name, label] of SCENARIOS) {
+    console.log(`\n${label}`)
+    const r = spawnSync(process.execPath, [__filename, '--child', name], { encoding: 'utf8' })
+    const out = (r.stdout || '') + (r.stderr || '')
+    const p = (out.match(/^\s+PASS /gm) || []).length
+    const f = (out.match(/^\s+FAIL /gm) || []).length
+    for (const line of out.split('\n')) if (/^\s+(PASS|FAIL|〔)/.test(line)) console.log(line)
+    pass += p
+    fail += f
+    if (r.status !== 0 && f === 0) {
+      console.log(out.split('\n').slice(0, 30).join('\n'))
+      bad(`${label} 子进程异常退出`, `code=${r.status}`)
+    }
+    assert(`${label} 有条断言`, p + f > 0, `PASS ${p} / FAIL ${f}`)
+  }
+
+  console.log('\n静态结构')
+  {
+    /* 源码断言先剥注释（元判据 T1/T8）。 */
+    const ipc = stripComments(fs.readFileSync(path.join(SVC, 'board-ipc.ts'), 'utf8'))
+    /* 人触发的看板写入口，逐个都要经过 noticeAfter（缺一个就是缺口）。 */
+    const wired = [
+      'taskboard:update',
+      'taskboard:confirm-draft',
+      'taskboard:unclaim',
+      'taskboard:set-comment-resolved',
+      'taskboard:set-column',
+      'taskboard:set-column-with-note',
+      'taskboard:restore-column',
+      'taskboard:set-decision-status',
+      'taskboard:save-detail',
+      /* #24 补漏的 11 个人工写入口 */
+      'taskboard:add-comment',
+      'taskboard:remove-comment',
+      'taskboard:add-decision',
+      'taskboard:remove-decision',
+      'taskboard:set-decision-stage',
+      'taskboard:add-commit',
+      'taskboard:remove-commit',
+      'taskboard:add-commit-comment',
+      'taskboard:restore-discarded',
+      'taskboard:reopen',
+      'taskboard:remove'
+    ]
+    for (const ch of wired) {
+      /* 取该通道的 handler 片段（从通道名到下一个 ipcMain.handle 之前），看里面有没有通知调用。 */
+      const at = ipc.indexOf(`'${ch}'`)
+      const nxt = ipc.indexOf('ipcMain.handle', at + 1)
+      const seg = at >= 0 ? ipc.slice(at, nxt < 0 ? undefined : nxt) : ''
+      /* `taskboard:remove` 返回 `card:null`，走 `queueBoardNotice`（删前先取卡），两种都算接上。 */
+      const hasNotice = /noticeAfter\(|queueBoardNotice\(/.test(seg)
+      assert(`S ${ch} 接了通知`, at >= 0 && hasNotice, at >= 0 ? (hasNotice ? 'wired' : '未接') : '通道不存在')
+    }
+
+    const notice = stripComments(fs.readFileSync(path.join(SVC, 'board-notice.ts'), 'utf8'))
+    assert('S1 通知统一走 enqueueNotice（没自造通道）', /enqueueNotice\(/.test(notice) && !/pendingNotices\.set\(/.test(notice), 'enqueueNotice')
+    assert('S2 合并窗口是「一批一条」：flush 里对每个会话只 enqueueNotice 一次', (notice.match(/enqueueNotice\(/g) || []).length === 1, '一处')
+
+    /* 文案不替用户表态（`m_6bce97f4`）：整个文件不许出现这些词。 */
+    const banned = ['用户认可', '用户希望', '用户认为', '按用户意见', '用户同意']
+    const hit = banned.filter((w) => notice.includes(w))
+    assert('S3 文案不替用户表态（无「认可/希望/认为/按用户意见」）', hit.length === 0, hit.join(',') || '干净')
+
+    const rr = stripComments(fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8'))
+    assert('S4 确认推进发了通知', /queueBoardNotice\(/.test(rr) && /textAdvance\(/.test(rr), 'textAdvance')
+    assert('S5 确认决策发了通知', /textDecision\(/.test(rr), 'textDecision')
+    assert('S6 确认草稿发了通知', /textConfirmDraft\(/.test(rr), 'textConfirmDraft')
+    assert('S7 「先不动」也发了通知（wake:false）', /textAdvanceHold\(/.test(rr), 'textAdvanceHold')
+  }
+
+  console.log(`\n结果：PASS ${pass} / FAIL ${fail}`)
+  process.exit(fail ? 1 : 0)
+}
+
+if (process.argv[2] === '--child') void runChild(process.argv[3])
+else runParent()

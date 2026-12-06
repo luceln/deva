@@ -93,9 +93,24 @@ const mkCard = (extra = {}) => ({
   updatedAt: NOW,
   enteredColumnAt: NOW,
   comments: [],
-  decisions: [],
-  commits: [],
-  verifications: [],
+  /*
+   * 留痕三样各一条：`closeoutCard` 自 #17 起有**结项准入**（决策 / 验收 / 提交 ≥ 1，缺一拒）。
+   * 本判据验的是「四项结项内容怎么写进去」，不是准入，所以夹具必须让准入先过。
+   */
+  decisions: [
+    {
+      id: 'd-c1',
+      conclusion: '结项四项照存',
+      reason: '判据要验原样落盘',
+      scope: 'main/services/board-card.ts',
+      stage: 'detail',
+      status: 'confirmed',
+      decidedBy: 'ai',
+      createdAt: NOW
+    }
+  ],
+  commits: [{ sha: 'a'.repeat(40), message: 'test: 留痕夹具', source: 'agent', at: NOW }],
+  verifications: [{ id: 'v-c1', title: '跑判据', category: 'positive', result: 'pass', createdAt: NOW }],
   milestones: [],
   claims: [],
   creator: { id: 'user', name: '本机用户' },

@@ -120,16 +120,31 @@ const TOC_MIN_TURNS = 4
 
 /**
  * 当前轮判定线：距滚动容器顶边的偏移（px），最后一条越过它的用户消息即当前轮。
- * 须与 {@link TOC_JUMP_PAD} 保持接近——二者之差若超过相邻两条用户消息的最小间距，
+ *
+ * **随视口高度自适应**（`min(96, clientHeight × 0.2)`，取 dsh 网页版口径）：
+ * 写死 48px 时，窗口高到 1200 这份偏移只占 4%，判定线几乎贴着顶边——滚到一段内容的中部，
+ * 高亮仍停在上一轮，用户看到的就是「缩略条位置偏上」。视口矮时又反过来占得太多。
+ * 比例值让判定线始终落在「视野上部约五分之一」的位置；上限 96 防止超高窗口下判定线跑到下一屏。
+ *
+ * 仍须与 {@link TOC_JUMP_PAD} 保持接近——二者之差若超过相邻两条用户消息的最小间距，
  * 跳转落位后下一轮会立刻越线把高亮抢走，表现为「点了 A 却亮 B」。
  */
-const TOC_ACTIVE_OFFSET = 48
+const TOC_ACTIVE_OFFSET_MAX = 96
+const TOC_ACTIVE_OFFSET_RATIO = 0.2
 
 /** 跳转后目标消息距容器顶边的留白（px）。 */
 const TOC_JUMP_PAD = 16
 
 /** 索引项保留的文本长度上限（DOM 体积护栏）；列表里的视觉截断交给 CSS line-clamp。 */
 const TOC_TEXT_MAX = 200
+
+/**
+ * 当前轮判定线离滚动容器顶边多远（px）。按**量到的那一刻**的视口高度算，不做成常量：
+ * 窗口拉窄拉宽后视口高度变了，判定线得跟着变，否则高亮位置又偏（见 {@link TOC_ACTIVE_OFFSET_MAX}）。
+ */
+function tocActiveOffset(el: HTMLElement): number {
+  return Math.min(TOC_ACTIVE_OFFSET_MAX, el.clientHeight * TOC_ACTIVE_OFFSET_RATIO)
+}
 
 /**
  * 索引里有的轮起点（同 tocItems）：用户消息与后台通知行、成员对话里派来的任务。成员交差 / 唤醒主角色那种
@@ -143,6 +158,39 @@ const TOC_ANCHOR = '.cf-msg.is-user[data-turn]:not(.is-quiet), .cf-msg.is-task[d
  * 必须实测第 N 条的底边才不会多显或少显一条。
  */
 const TOC_VISIBLE_MAX = 10
+
+/**
+ * 「当前轮在可视区内」判定的上下留白（px）。等于展开态列表的 `padding`（`--space-2`）：
+ * 贴着边线才算「在里面」的话，条目正好压在边框上时会被判成不可见，于是每滚一格都去微调一次。
+ */
+const TOC_SCROLL_PAD = 8
+
+/**
+ * 把某个索引项摆到列表**正中**所需的 `scrollTop`（越界夹紧）。
+ *
+ * 用实测 `getBoundingClientRect()` 算，不用「条数 × 固定节距」：索引项是文字，1~2 行不定高，
+ * 收起态只剩刻度更矮，任何固定节距在换宽度 / 展开态都会算偏（dsh 用虚拟列表才敢用节距）。
+ *
+ * 幂等：同一布局下连调两次返回同值，所以「首帧量到一半、下一帧再算」可以反复调用而不会漂移。
+ */
+function tocCenterTarget(list: HTMLElement, item: HTMLElement): number {
+  const lr = list.getBoundingClientRect()
+  const ir = item.getBoundingClientRect()
+  /* 条目在**内容坐标**里的顶边：现在离列表顶的视觉距离 + 已滚过的量。 */
+  const itemTop = ir.top - lr.top + list.scrollTop
+  const max = Math.max(0, list.scrollHeight - list.clientHeight)
+  return Math.min(max, Math.max(0, itemTop + ir.height / 2 - list.clientHeight / 2))
+}
+
+/**
+ * 某个索引项是否已在列表可视区内（含上下 {@link TOC_SCROLL_PAD} 留白）。
+ * 用来实现「已可见就不动」——每次把画面抢回中间会让正在读索引的用户没法看。
+ */
+function tocItemVisible(list: HTMLElement, item: HTMLElement): boolean {
+  const lr = list.getBoundingClientRect()
+  const ir = item.getBoundingClientRect()
+  return ir.top >= lr.top + TOC_SCROLL_PAD && ir.bottom <= lr.bottom - TOC_SCROLL_PAD
+}
 
 /**
  * 把展示消息按「轮」分组为连续区间（to 独占）。turn>=0 为可删的对话轮（0 基，每遇一条 user 消息 +1）；
@@ -359,13 +407,13 @@ export function Conversation({
   const loadingRef = useRef(false)
   /**
    * 补段用的元素锚点：补之前记下「首个底边越过视口顶边的那条消息」的 id 与它相对视口顶的偏移，
-   * 补完把它摆回同一位置。
+   * 补完把它摆回同一位置。**同时记下当时的 scrollTop**，见 {@link restoreAnchor}。
    *
    * 为什么不能用「距底距离」：内容是在**上方**插入的，而距底距离把底部的增长也算进补偿里；
    * 更要命的是它与「用户此刻在看哪一行」无关——实测按距底距离落位后，用户视野从第 17 个问题跳到了第 13 个。
    * 元素锚点只受「锚点以上的变化」影响，正是这里想要的语义。
    */
-  const anchorRef = useRef<{ id: string; offset: number } | null>(null)
+  const anchorRef = useRef<{ id: string; offset: number; scrollTop: number } | null>(null)
 
   // 选择态（按轮删除）：selecting=是否在选择模式；selected=选中的轮下标集合（0 基，与 groupTurns 一致）。
   const [selecting, setSelecting] = useState(false)
@@ -440,7 +488,11 @@ export function Conversation({
       const r = n.getBoundingClientRect()
       // 首个「底边还在视口顶边之下」的消息就是视野里的第一条。
       if (r.bottom > vTop) {
-        anchorRef.current = { id: n.dataset.msgId ?? '', offset: r.top - vTop }
+        anchorRef.current = {
+          id: n.dataset.msgId ?? '',
+          offset: r.top - vTop,
+          scrollTop: el.scrollTop
+        }
         return
       }
     }
@@ -452,6 +504,13 @@ export function Conversation({
    *
    * delta 是「锚点现在离视口顶的距离」与「它补段前离视口顶的距离」之差：正值说明它往下跑了，
    * 把 scrollTop 加上这个差值就把它拉回来。不按「距底距离」算，因为底部新增的内容与用户看哪儿无关。
+   *
+   * **落点必须是「抓取那一刻的 scrollTop + delta」，不能是「当前 scrollTop + delta」**：
+   * 抓取（`captureAnchor`）发生在 `loadEarlier` 被触发的那一刻，而真正的渲染与落位要等 React
+   * 走完这一帧——中间用户很可能继续上滚了好几段（惯性滚动、触摸板）。用「当前 scrollTop」当基准，
+   * 等于把抓取之后用户自己滚的那一段一起抹掉，强制拉回抓取时刻的绝对位置——这正是用户报的
+   * 「往上翻看历史时，发消息 / AI 流式输出会突然把视口拽走」。
+   * 没有用户滚动时两者完全等价（当前 scrollTop 仍等于 a.scrollTop），所以这次改动对原行为是安全的。
    */
   const restoreAnchor = (el: HTMLDivElement): void => {
     const a = anchorRef.current
@@ -461,7 +520,7 @@ export function Conversation({
     if (!n) return
     const vTop = el.getBoundingClientRect().top
     const delta = n.getBoundingClientRect().top - vTop - a.offset
-    if (Math.abs(delta) >= 1) writeScrollTop(el, el.scrollTop + delta)
+    if (Math.abs(delta) >= 1) writeScrollTop(el, a.scrollTop + delta)
   }
 
   const loadEarlier = (): void => {
@@ -545,9 +604,17 @@ export function Conversation({
       return
     }
     let hit = -1
-    if (el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD) {
-      // 已滚到底时强制取最后一轮：末轮下方内容往往不足以把它顶过判定线，
-      // 不特判就会出现「点了最后一项却高亮上一轮」。刚跳过去的轮仍在视野里时例外。
+    /*
+     * 「当前是哪一轮」只由**贴底态**判定，不再借 `BOTTOM_THRESHOLD`（200px）这条旁路。
+     *
+     * 200px 是「回到最新」按钮显隐的阈值，属于提示口径，可以宽松；把它当成「在第几轮」的
+     * 身份判据就是错的——距底 200px 完全可能还在倒数第三轮，此时高亮直接跳到最后一轮，
+     * 缩略条上的高亮位置就偏在下面（用户报的「位置偏上」是同一处判据在另一侧的偏差）。
+     *   · 贴底：就是最新轮（末轮下方常没有足够内容把它顶过判定线，必须特判）；
+     *   · 不贴底：走几何判定线，看到哪一轮亮哪一轮。
+     */
+    if (stickRef.current) {
+      // 刚跳过去的轮仍在视野里时例外：末尾几轮很短，跳过去就到了底，贴底规则会「点了 A 却亮 B」。
       const j = jumpedRef.current
       const jumped = j === null ? undefined : [...nodes].find((n) => Number(n.dataset.turn) === j)
       hit =
@@ -556,7 +623,7 @@ export function Conversation({
           : Number(nodes[nodes.length - 1].dataset.turn)
     } else {
       jumpedRef.current = null
-      const line = el.getBoundingClientRect().top + TOC_ACTIVE_OFFSET
+      const line = el.getBoundingClientRect().top + tocActiveOffset(el)
       for (let i = 0; i < nodes.length; i++) {
         if (nodes[i].getBoundingClientRect().top > line) break
         hit = Number(nodes[i].dataset.turn)
@@ -643,6 +710,9 @@ export function Conversation({
       pendingBottomRef.current = false
       writeScrollTop(el, el.scrollHeight)
     }
+    // 换范围后已渲染的轮变了（补段插在上方、跳转换了整段），当前轮得重算一次。
+    // 不加这一步时，补段落位后高亮要靠随后的 scroll 事件才更新，而落位若恰好没产生位移就没有事件。
+    scheduleActive()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [win])
 
@@ -730,15 +800,20 @@ export function Conversation({
     if (el) writeScrollTop(el, el.scrollHeight)
   }, [currentSessionId])
 
-  // 换了渲染范围或消息整份重建后（刚打开 / 刚补过一段 / 刚跳转 / 删轮后）离边缘仍不远（内容填不满一屏等）：
+  // 换了渲染范围后（刚打开 / 刚补过一段 / 刚跳转 / 删轮后）离边缘仍不远（内容填不满一屏等）：
   // 接着补，直到够滚动或到头。排在上面两个滚到底的副作用之后，量的是落位后的位置。
+  //
+  // **只由 `win` 触发，不看 `messages`**：补段是「滚动位置」驱动的事，跟来了几条新消息无关。
+  // 之前把 `messages` 写进依赖，等于流式输出的每个 chunk 都跑一遍「贴边就补一段」——用户正是在
+  // 往上翻历史时被这个副作用（连同上一条的锚点补偿）拽走的。消息变多时若真的还贴着顶边，
+  // 下面 onScroll 会照常补，不靠这里。
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
     if (from > 0 && el.scrollTop < LOAD_MORE_PX) loadEarlier()
     else if (!isTail && el.scrollHeight - el.scrollTop - el.clientHeight < LOAD_MORE_PX) loadLater()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [win, messages])
+  }, [win])
 
   /**
    * 脱离跟随（由**输入方向**驱动，不看位置）。
@@ -833,6 +908,16 @@ export function Conversation({
     /** 上一次观察到内容高度。用来判断这次尺寸变化是「变矮」还是「变高」。 */
     let prevH: number | null = el.scrollHeight
     const ro = new ResizeObserver(() => {
+      /*
+       * 先重算高亮，再处理贴底：下面三条分支都会提前 `return`，写在末尾的话
+       * 「贴底 / 内容变矮」这两条最常见的路径反而漏掉重算。
+       * 为什么 RO 也要算：高亮位置由**高度**决定（判定线 = 视口顶 + 自适应偏移），
+       * 窗口拉窄拉宽、异步 markdown 排版、折叠块改高度都会让同一轮的位置整体移位，
+       * 而这些变化不产生 `scroll` 事件——只靠 onScroll 的话高亮会停在旧轮上。
+       * 这里不需要 MutationObserver：那是「盒子不变、内容变」的场景（#21 自绘滑块），
+       * 轮到判定线的距离完全由高度决定，ResizeObserver 收得到。
+       */
+      scheduleActive()
       // 贴底时可视区变矮（如输入框上方多出一排胶囊：浏览器 / 待办 / 后台任务，消息区底部随之加出留白，内容区变矮）：立刻贴回底部。否则最新的步骤、思考
       // 被挤到可视区下面，要等下一次内容更新才滚回来——Deva 正在执行耗时的步骤时，那一行会一直被挡着
       if (stickRef.current) {
@@ -856,7 +941,8 @@ export function Conversation({
     ro.observe(el)
     ro.observe(inner)
     return () => ro.disconnect()
-  }, [isTail])
+    // scheduleActive 是稳定引用（`recomputeActive` 的依赖为空），列进依赖不会导致重挂 RO。
+  }, [isTail, scheduleActive])
 
   // 回到最新：平滑滚到底并恢复自动跟随。正看着跳转过去的一段时，换回最后几轮直接落到底，不滚过中间。
   const jumpToLatest = (): void => {
@@ -1317,6 +1403,10 @@ function TurnIndex({
   const listRef = useRef<HTMLDivElement>(null)
   // 悬停即展开浮层。展开与否决定索引项高度（收起时无文字），故须在高度实测之前就定下来。
   const [open, setOpen] = useState(false)
+  /** 本次展开是否已经「把当前轮摆到正中」。收起时复位，下次展开重新摆。 */
+  const placedRef = useRef(false)
+  /** 指针是否停在面板上：在条上时自动跟随一律不动（见下方 `[active, open]` 副作用）。 */
+  const pointerInsideRef = useRef(false)
 
   // 一屏只放 TOC_VISIBLE_MAX 条：实测第 N 条底边定上限，其余靠列表自身滚动。
   // 用 layout 副作用（而非 effect）避免先铺满再收窄的一帧抖动。
@@ -1347,11 +1437,64 @@ function TurnIndex({
     return () => ro.disconnect()
   }, [items, open])
 
-  // 轮次多到列表内部要滚动时，保证高亮项始终可见。
+  // 轮次多到列表内部要滚动时，让当前轮待在列表**中间**，而不是「只要在视野里就不动」。
+  //
+  // 为什么不能只靠 `scrollIntoView({ block: 'nearest' })`：它的语义是「已经可见就不动」。
+  // 面板一屏 10 条、初始 scrollTop=0，而当前轮往往就在这 10 条里——于是首次展开看到的是
+  // **最早的 10 条**，用户那句话是「一打开是不知道多久以前的会话了」。最新内容在底部（顺序没错），
+  // 错的是展开时视野停在哪。
+  //
+  // 做法（对齐 dsh `TurnNavigator`）：
+  //   ① 首次展开：把当前轮摆到正中，**直接赋 scrollTop**（瞬时，别用 smooth——面板刚展开就自己滑一段很晃）；
+  //   ② 之后：当前轮已可见就不动，不可见才滚到最近边缘（`block:'nearest'` 正好是这个语义）；
+  //   ③ 指针停在面板上时一律不动（用户正要点，列表自己跑开最烦）。
+  //
+  // 展开态宽度有 0.14s 过渡，条目在这些帧里会换行、变高，**首帧算出的位置会偏**。所以首次摆放
+  // 走一个 rAF 循环：每帧重算并写到同一个目标，直到连续两帧算出的目标与内容高度都不再变化，
+  // 才算「摆好」。`tocCenterTarget` 是幂等的，所以这个循环自然收敛，也不需要猜过渡时长。
   useEffect(() => {
-    const el = listRef.current?.querySelector<HTMLElement>('.cf-toc__item.is-active')
-    el?.scrollIntoView({ block: 'nearest' })
-  }, [active])
+    if (!open) {
+      placedRef.current = false
+      return
+    }
+    let lastTarget = Number.NaN
+    let lastH = -1
+    let raf = 0
+    let frames = 0
+    const step = (): void => {
+      raf = 0
+      const list = listRef.current
+      const item = list?.querySelector<HTMLElement>('.cf-toc__item.is-active')
+      if (!list || !item) return
+      const target = tocCenterTarget(list, item)
+      if (list.scrollTop !== target) list.scrollTop = target
+      const settled = target === lastTarget && list.scrollHeight === lastH
+      lastTarget = target
+      lastH = list.scrollHeight
+      // 30 帧（约半秒）封顶：过渡异常时也得停下来，不能无限占 rAF。
+      if (settled || ++frames > 30) {
+        placedRef.current = true
+        return
+      }
+      raf = requestAnimationFrame(step)
+    }
+    raf = requestAnimationFrame(step)
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+    }
+  }, [open])
+
+  // 之后跟随：当前轮变了（主视图在滚），只在它**不可见**时把它带回视野。
+  // 不每次都居中——那会在用户读索引时不停把画面抢回中间。
+  useEffect(() => {
+    if (!open || !placedRef.current) return
+    if (pointerInsideRef.current) return
+    const list = listRef.current
+    const item = list?.querySelector<HTMLElement>('.cf-toc__item.is-active')
+    if (!list || !item) return
+    if (tocItemVisible(list, item)) return
+    item.scrollIntoView({ block: 'nearest' })
+  }, [active, open])
 
   // 滚轮刻意不转发给对话：面板不在 .cf-msgs 内、列表又有 overscroll-behavior:contain，滚到头即停——
   // 浮层盖在正文之上，看索引时正文在底下跟着乱跑既晃眼、又会把高亮一路带走。
@@ -1361,6 +1504,14 @@ function TurnIndex({
       aria-label={t('cf.toc.title')}
       onMouseEnter={() => setOpen(true)}
       onMouseLeave={() => setOpen(false)}
+      /* 指针守卫单记一份：鼠标进入 / 离开与触摸都覆盖，但不在 `open` 里判断——
+         「指针在条上」是「不要自动滚」的条件，不是「要不要展开」的条件。 */
+      onPointerEnter={() => {
+        pointerInsideRef.current = true
+      }}
+      onPointerLeave={() => {
+        pointerInsideRef.current = false
+      }}
     >
       <div
         className="cf-toc__list"

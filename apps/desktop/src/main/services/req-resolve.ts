@@ -28,6 +28,10 @@
  * 文案一律**只陈述用户做了什么**，不写「用户希望 / 认为 / 按用户意见」这类推断——用户点「先不动」
  * 只是不认可，并没有给出意见，替它表态会让 AI 凭空猜该改什么。
  *
+ * **回灌是延后的**（决策 E 的段 2）：本体只负责「写板 + 落边车终态」并立即返回；把结果写回
+ * `messages` 交给 `chat-result-inject.ts`——空闲立即写、回合进行中入队，本轮结束 / 下轮开始前注入。
+ * 所以 `finish` / `fail` 里调的是 `injectResult`，它可能只是入队。
+ *
  * 边界（有意不处理）：若用户在 AI **还在循环里**时点了「先不动」，AI 那一刻可能不知道；
  * 但它再推时 `stale` 会挡住并回灌「已被改动」，故不额外补特殊逻辑。
  *
@@ -58,7 +62,6 @@ import type {
   ReqProposalEntry,
   ResolveReqResult
 } from '../../shared/chat-protocol'
-import type { ContentPart } from '../providers/types'
 import {
   closeoutCard,
   confirmCreateAndClaim,
@@ -72,7 +75,9 @@ import {
 } from './board'
 import { reflowCloseoutToMemory } from './board-closeout-memory'
 import { enqueueNotice } from './background-tasks'
-import { compacting, rewinding } from './chat-locks'
+import { injectResult } from './chat-result-inject'
+import { compacting, proposalWriting, rewinding } from './chat-locks'
+import { queueBoardNotice, textAdvance, textAdvanceHold, textConfirmDraft, textDecision } from './board-notice'
 import { emit } from './chat-state'
 import { type StoredSession, getSession, save as saveProject } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull, type ResolvedModel } from './model-resolve'
@@ -111,21 +116,24 @@ export function resolveReq(
   /*
    * 锁检查在**这个入口**，不下沉进看板写入（`main/services/AGENTS.md`：检查点必须在调用方）。
    *
-   * 为什么这里需要而看板写入不需要：`finish()` 会回灌 —— `writeBackResult` 把那条 `tool_use` 的
-   * `tool_result` 换成用户的处置结果、再 `saveProject` 落盘，写的是同一份 `StoredSession`；
-   * 压缩 / 回滚正在换 `messages`，交错会互相覆盖。而 `board.json` 是另一份存储，
-   * `board-card.ts` 早有论证（结项不碰 messages，查锁只会造成莫名拒绝）。
+   * 锁 L1 拆成两段（决策 E）：
    *
-   * **只拦 `compacting` / `rewinding`，不用 `historyLocked()`（它还含 `busySessions`）** —— 用户在
-   * 「确认入库」上撞到「正在压缩或回滚」的误报，根因就是这里用宽了：
+   * **段 1（这里，立即成功）**：写 `board.json` + 只更新这笔提议的 `status` 并落盘。守它的是下面那个
+   * **窄锁** `proposalWriting`（同一会话不许并发处置），**不是** `historyLocked()`——用宽锁正是
+   * 「确认卡点不动、还说在压缩」那个误报的根源：
    *
    *  · 卡片本来就是**这一轮里**弹出来的：AI 调 `board_propose_decision` → 工具返回 → 回合继续往下跑，
    *    用户这时点「确认入库」，`busySessions` 恒为真。用宽锁等于「这一轮没跑完之前这张卡一律点不动」，
-   *    而报错还说是「压缩或回滚」——用户根本没在压缩，纯粹被挡。
-   *  · 宽锁防的是「回合往 `messages` 里追加时别把数组换掉」（见 `chat-locks.ts:23` 的说明）。这里
-   *    **不换数组**：`writeBackResult` 只对某一条已有消息做 `content` 换引用，回合手里的
-   *    `messages` 与那条消息是同一批对象，改完它照样看得见、之后照常落盘，不存在「这一轮的输出丢了」。
-   *    真正换 `messages` 的是压缩（切压缩边界）与回滚（截断），所以只拦那两个。
+   *    而报错还说是「压缩或回滚」——用户根本没在压缩。
+   *  · 宽锁真正防的是「回合往 `messages` 里追加时别把数组换掉」（见 `chat-locks.ts` 的说明），
+   *    而段 1 一个字都不改 `messages`。
+   *
+   * **段 2（回灌，可延后）**：`finish` / `fail` 把结果写回那条 `tool_result`，那才是「改写会话历史」，
+   * 交给 `chat-result-inject.ts`——空闲立即写、回合进行中入队，本轮结束 / 下轮开始前统一注入。
+   * 「AI 当前轮暂时看不到刚被确认」是这条拆分的既定代价（决策 E），比交错改写便宜。
+   *
+   * **`compacting` / `rewinding` 仍然照拦**（用户明确拍板：压缩期改写历史有真实的一致性风险，
+   * 那几秒拒一下可接受）。这两个集合与段 2 的延后队列各管一段，互不替代。
    */
   if (compacting.has(sessionId) || rewinding.has(sessionId)) return { ok: false, error: 'locked' }
 
@@ -140,26 +148,37 @@ export function resolveReq(
     return { ok: false, error: 'bad-action', status: entry.status, message: '这条提议已经处置过了' }
   }
 
-  const caller = confirmedCaller(sessionId, toolUseId)
-  const yes = AFFIRMATIVE.has(decision)
+  /*
+   * 窄锁（段 1）：`resolveReq` 整段是同步的，所以它今天只在「同一会话的处置重入」时为真；
+   * 放在幂等判断**之后**：已处置过的卡该回的是「已经处置过了」，不是「正在处置中」。
+   */
+  if (proposalWriting.has(sessionId))
+    return { ok: false, error: 'busy', message: '这条提议正在处置中，稍后重试' }
+  proposalWriting.add(sessionId)
+  try {
+    const caller = confirmedCaller(sessionId, toolUseId)
+    const yes = AFFIRMATIVE.has(decision)
 
-  switch (entry.seed.kind) {
-    case 'reqcard':
-      return resolveCreate(s, toolUseId, entry, decision, yes, caller)
-    case 'reqdraft':
-      return resolveDraft(s, toolUseId, entry, yes, caller)
-    case 'reqdecision':
-      return resolveDecision(s, toolUseId, entry, yes, caller)
-    case 'reqadvance':
-      return resolveAdvance(s, toolUseId, entry, decision, yes, caller)
-    case 'reqcloseout':
-      return resolveCloseout(s, toolUseId, entry, decision, yes, payload)
-    default:
-      /*
-       * 走到这里说明边车里有未知 kind（不同版本混跑 / 手改坏了）。
-       * 不静默成功：那会让界面收成终态而板上什么也没发生。
-       */
-      return { ok: false, error: 'bad-action', message: '无法识别的提议类型' }
+    switch (entry.seed.kind) {
+      case 'reqcard':
+        return resolveCreate(s, toolUseId, entry, decision, yes, caller)
+      case 'reqdraft':
+        return resolveDraft(s, toolUseId, entry, yes, caller)
+      case 'reqdecision':
+        return resolveDecision(s, toolUseId, entry, yes, caller)
+      case 'reqadvance':
+        return resolveAdvance(s, toolUseId, entry, decision, yes, caller)
+      case 'reqcloseout':
+        return resolveCloseout(s, toolUseId, entry, decision, yes, payload)
+      default:
+        /*
+         * 走到这里说明边车里有未知 kind（不同版本混跑 / 手改坏了）。
+         * 不静默成功：那会让界面收成终态而板上什么也没发生。
+         */
+        return { ok: false, error: 'bad-action', message: '无法识别的提议类型' }
+    }
+  } finally {
+    proposalWriting.delete(sessionId)
   }
 }
 
@@ -253,7 +272,12 @@ function resolveDraft(
   if (seed.kind !== 'reqdraft') return { ok: false, error: 'bad-action' }
   if (!yes) {
     /* 「取消」：板上零变化（草稿还是草稿，留在板上等用户处置）。
-     * 回灌（只陈述事实）：告诉 AI 这次转正被取消，卡仍是草稿。 */
+     * 回灌（只陈述事实）：告诉 AI 这次转正被取消，卡仍是草稿。
+     * 通知（#24）`wake:false`：AI 不需要动，但要知道申请已被否。 */
+    queueBoardNotice(s.id, {
+      text: `用户取消了这个草稿转正的提议，#${seed.seq}「${seed.title}」仍是草稿`,
+      wake: false
+    })
     return finish(s, toolUseId, 'rejected', {
       result: `用户取消了这个草稿转正的提议，#${seed.seq}「${seed.title}」仍是草稿，没有改动。`
     })
@@ -267,6 +291,8 @@ function resolveDraft(
 
   const r = confirmDraftAndClaim(card.id, s.id, caller, seed.sessionTitle || sessionTitleOf(s))
   if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+  /* 通知（#24）：`wake:true` —— 草稿成了正式卡，AI 该按正式卡口径继续做。 */
+  queueBoardNotice(s.id, { text: textConfirmDraft(card), wake: true })
   return finish(s, toolUseId, 'accepted', { cardId: card.id })
 }
 
@@ -307,7 +333,13 @@ function resolveDecision(
      * 用户日后要清掉那条候选，用看板详情页的删除入口（那是人可做的操作）。
      *
      * 回灌（只陈述事实）：告诉 AI 决策候选被驳回、没入库。
+     *
+     * 通知（#24）`wake:true`：用户做了「驳回」这个决定，AI 该知道别再按这条候选往下做。
      */
+    queueBoardNotice(s.id, {
+      text: textDecision({ seq: seed.seq, title: seed.cardTitle }, false, seed.conclusion),
+      wake: true
+    })
     return finish(s, toolUseId, 'rejected', {
       result: `用户驳回了这个决策候选，没有入库。#${seed.seq}「${seed.cardTitle}」。`
     })
@@ -337,6 +369,8 @@ function resolveDecision(
 
   const r = setDecisionStatus(card.id, target.id, { status: 'confirmed' }, caller)
   if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+  /* 通知（#24）：`wake:true` —— 决策入库是真变化，AI 该按已定结论继续做。 */
+  queueBoardNotice(s.id, { text: textDecision(card, true, conclusion || target.conclusion), wake: true })
   return finish(s, toolUseId, 'accepted', { cardId: card.id })
 }
 
@@ -372,7 +406,14 @@ function resolveAdvance(
   if (!yes) {
     /* 「先不动」：板上零变化。
      * 回灌（只陈述事实 + 列没动）：用户点「先不动」**没有给任何意见**，故只写他做了什么，
-     * **不要**写「按用户意见修改」——AI 没意见可依，会凭空猜该改什么。 */
+     * **不要**写「按用户意见修改」——AI 没意见可依，会凭空猜该改什么。
+     *
+     * 通知（#24）：`wake:false` —— 用户只是点了「先不动」，不需要 AI 立刻动；
+     * 但这件事得让它知道，否则下一轮还以为申请在等。 */
+    queueBoardNotice(s.id, {
+      text: textAdvanceHold({ seq: seed.seq ?? 0, title: seed.title ?? '' }, seed.from),
+      wake: false
+    })
     return finish(s, toolUseId, 'held', {
       result: `用户暂不认可这次推进，${cardRef(seed)} 仍停在「${colLabel(seed.from)}」，没有移动。`
     })
@@ -406,6 +447,11 @@ function resolveAdvance(
    */
   const r = setColumn(card.id, seed.to, false, caller)
   if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+  /*
+   * 通知（#24）：`wake:true` —— 推进是真变化，AI 该知道并把后续（里程碑 / 提交 / 子卡）跟上。
+   * 只在写盘成功后发：被 stale / 写失败拦下时板上没变，发出去反而误导。
+   */
+  queueBoardNotice(s.id, { text: textAdvance(card, seed.from, seed.to), wake: true })
   return finish(s, toolUseId, 'done', {
     cardId: card.id,
     /* 回灌（只陈述事实）：告诉 AI 列真的变了（从 seed.from 到 seed.to）。 */
@@ -666,7 +712,7 @@ function finish(
     }
     void opts?.cardId
   }
-  if (opts?.result) writeBackResult(s, toolUseId, opts.result)
+  if (opts?.result) injectResult(s, toolUseId, opts.result)
   saveProject(s.id)
   /*
    * 广播（`card_resolved`, card: 'req'）：让别的窗口 / 手机端把同一张卡也收成终态。
@@ -702,7 +748,7 @@ function fail(
       [toolUseId]: { ...cur, status: status ?? cur.status, error: message || error }
     }
   }
-  if (result) writeBackResult(s, toolUseId, result)
+  if (result) injectResult(s, toolUseId, result)
   saveProject(s.id)
   /*
    * 失败也广播：stale / write-failed 之后卡要转成对应形态（过期 / 未保存）。
@@ -713,39 +759,6 @@ function fail(
 }
 
 // ── 小工具 ───────────────────────────────────────────────────────────────────
-
-/**
- * 把结果**就地写回**那条 `tool_use` 对应的 `tool_result`（AI 下一轮据此得知用户做了什么）。
- *
- * 为什么是「改写已有」而不是「新追加」：那条 `tool_use` 在原回合早已有一条 `tool_result`
- * （见文件头）。同 `toolUseId` 出现两条会让 OpenAI/Anthropic 400，故只能找到它改 `content`。
- *
- * 定位方式：先从 `tool_use` 找到它所在的 assistant 消息下标 `i`，再看 `i+1` 这条 user 消息里
- * 有没有该 `toolUseId` 的 `tool_result`（标准布局：assistant(tool_use) 紧跟 user(tool_result)）。
- * 找不到（被压缩 / 结构异常）就**放弃回灌**，绝不新追加一条游离的 result 去破坏结构——
- * 拿不准时保持结构合法比「尽力回灌」更重要。
- */
-function writeBackResult(s: StoredSession, toolUseId: string, text: string): void {
-  const msgs = s.messages
-  for (let i = 0; i < msgs.length; i++) {
-    const m = msgs[i]
-    if (m.role !== 'assistant' || !Array.isArray(m.content)) continue
-    const hasUse = m.content.some((p) => p.type === 'tool_use' && p.id === toolUseId)
-    if (!hasUse) continue
-    const next = msgs[i + 1]
-    if (!next || next.role !== 'user' || !Array.isArray(next.content)) return
-    const idx = next.content.findIndex((p) => p.type === 'tool_result' && p.toolUseId === toolUseId)
-    if (idx < 0) return
-    const part = next.content[idx] as Extract<ContentPart, { type: 'tool_result' }>
-    /* 就地替换成新对象（不原地改 part，保持历史更新走「换引用」的惯例）。isError: false——这是用户的选择，不是错误。 */
-    next.content = [
-      ...next.content.slice(0, idx),
-      { ...part, content: text, isError: false },
-      ...next.content.slice(idx + 1)
-    ]
-    return
-  }
-}
 
 /** `#N「标题」`（F 卡种子里 seq/title 可能缺，缺了给占位，别把 undefined 拼进文案）。 */
 function cardRef(seed: { seq?: number; title?: string }): string {
