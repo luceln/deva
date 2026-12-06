@@ -58,6 +58,7 @@ import {
 } from './board'
 import { resolveCommitChecked } from './board-commits'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
+import { featureProgress } from './board-features'
 import { isInsideRoot } from './worktree/paths'
 import {
   classifyMove,
@@ -2235,6 +2236,24 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   if (c.sessionTitle) lines.push(`- 来源会话：${c.sessionTitle}`)
 
   if (c.description?.trim()) lines.push('', '## 描述', '', c.description.trim())
+
+  /*
+   * **功能点**（#29 独立字段）：按条打状态，让 AI 一眼看出「哪些做了、哪些决定不做、为什么」。
+   *
+   * 不打出来的后果：功能点是这次「这张卡要做到什么」的真值，AI 读不到就只能去描述正文里猜，
+   * 而正文里已经不写功能点了（#29 拍板）——等于这张卡对 AI 隐形一半。
+   * 0 条不显示这一节（不刷「功能点（0/0）」）。
+   */
+  const features = c.features ?? []
+  const featProg = featureProgress(features)
+  if (featProg) {
+    lines.push('', `## 功能点（${featProg.done}/${featProg.total}）`)
+    for (const f of features) {
+      const box = f.status === 'done' ? 'x' : f.status === 'dropped' ? '~' : ' '
+      const why = f.status === 'dropped' && f.dropReason ? `（已废弃：${f.dropReason}）` : ''
+      lines.push(`- [${box}] ${f.text}${why}`)
+    }
+  }
 
   /*
    * **结项结论**：已结项的卡必须把四组内容打出来。

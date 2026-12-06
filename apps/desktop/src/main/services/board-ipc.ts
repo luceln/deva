@@ -19,6 +19,7 @@ import {
   updateCard
 } from './board-card'
 import { claimCardByHuman, unclaimCard } from './board-claim'
+import { addFeature, removeFeature, setFeatureStatus, setFeatureText, toggleFeature } from './board-features'
 import { getSession } from './chat-store'
 import {
   queueBoardNotice,
@@ -67,6 +68,7 @@ import {
   type BoardDecision,
   type BoardDecisionInput,
   type BoardDecisionStatusInput,
+  type BoardFeatureWriteAction,
   type BoardProject,
   type BoardProjectCreate,
   type BoardProjectDeleteMode,
@@ -133,7 +135,9 @@ const FIELD_LABELS: Record<string, string> = {
   kind: '类型',
   dueDate: '截止时间',
   projectId: '所属项目',
-  column: '列'
+  column: '列',
+  /* #29 功能点独立成字段：不加这一行，功能点写入口的通知文案里字段名会退回键名 `features`。 */
+  features: '功能点'
 }
 
 function fieldLabels(patch: object | null | undefined): string[] {
@@ -141,6 +145,35 @@ function fieldLabels(patch: object | null | undefined): string[] {
   return Object.keys(p)
     .filter((k) => p[k] !== undefined)
     .map((k) => FIELD_LABELS[k] ?? k)
+}
+
+/**
+ * 功能点写入口的分派（#29）。放在这里而不是塞进 IPC 回调里，是为了让 `registerBoardIpc`
+ * 那一段保持「每条通道一行」的形状；同时让 `default` 分支能明确回一句 `invalid`。
+ */
+function featureWrite(cardId: string, action: BoardFeatureWriteAction): BoardWriteResult<BoardCard> {
+  switch (action?.action) {
+    case 'add':
+      return addFeature(cardId, action.text)
+    case 'toggle':
+      return toggleFeature(cardId, action.id)
+    case 'remove':
+      return removeFeature(cardId, action.id)
+    case 'set-text':
+      return setFeatureText(cardId, action.id, action.text)
+    case 'set-status':
+      return setFeatureStatus(cardId, action.id, action.status, action.dropReason)
+    default:
+      /*
+       * 不静默返回 `ok`：渲染层与主进程版本不一致时（旧界面调新通道 / 新界面调旧通道），
+       * 静默成功会让用户以为点了生效，而板上什么都没变。
+       */
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `不认识的功能点操作：${String((action as { action?: unknown })?.action)}`
+      }
+  }
 }
 
 /** 撤回认领时文案里的会话名（取不到就写「一个会话」，不把 uuid 甩给 AI）。 */
@@ -479,6 +512,23 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     'taskboard:save-detail',
     (_e, cardId: string, patch: BoardCardDetailPatch): BoardWriteResult<BoardCard> =>
       noticeAfter(saveDetail(cardId, patch), (card) => ({ text: textCardFields(card, fieldLabels(patch)), wake: false }))
+  )
+  /*
+   * 功能点的**局部**写入口（#29）。五件事都走这一条通道、按 `id` 定位：
+   * 新增 / 勾选 / 删除 / 改文本 / 改状态（含「不做」+ 原因）。
+   *
+   * 为什么不复用 `taskboard:save-detail`：那是「详情表单整段存」，一次覆盖全部功能点，
+   * 两个人各改一条时后保存的把先保存的抹掉。这里每一条只动数组里的一个元素。
+   *
+   * `wake: true`：功能点变了 AI 下次读卡看到的内容就变了（与「人在卡上写评论」同一档）。
+   */
+  ipcMain.handle(
+    'taskboard:feature-write',
+    (_e, cardId: string, action: BoardFeatureWriteAction): BoardWriteResult<BoardCard> =>
+      noticeAfter(featureWrite(cardId, action), (card) => ({
+        text: textCardFields(card, [FIELD_LABELS.features]),
+        wake: true
+      }))
   )
   ipcMain.handle(
     'taskboard:resolve-commit',

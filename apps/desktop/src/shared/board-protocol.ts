@@ -619,6 +619,48 @@ export interface BoardArtifact {
   summary?: string
 }
 
+/* ═══════════════════ 功能点（#29 独立字段） ═══════════════════
+ *
+ * 一张卡要做到的若干条目。**以前是描述正文里的 `- [ ]`**，2026-12 用户拍板改成独立字段：
+ *
+ *   「功能点现有，然后描述里面引用的功能点里的才对吧」
+ *   「描述你又不一定只能有编辑区，不能多加个组件引用功能点里面的内容吗？你一定要显示在文本里面吗」
+ *
+ * 为什么不再复用正文解析（#27 的方向，已被本卡推翻）：
+ *  - 正文是**叙述**，功能点是**结构化数据**，两者生命周期不同（正文按段落读，功能点按条勾）；
+ *  - 存正文里就只有一份真值，界面要勾一条、AI 要读一条，都得「改文本 + 解析」，任一环出错就是静默丢改动；
+ *  - 正文里的 `- [ ]` 与「只是举例说明」分不开（围栏代码块、行内代码里的 `- [ ]` 都要靠正则排除）。
+ *
+ * 所以：**真值在 `BoardCard.features`**，正文里不再写功能点。老数据由载入期一次性迁移
+ * （`board-store.ts` 的 `migrateFeaturesIntoFields`）。
+ */
+
+/** 功能点三态。`dropped` = 决定不做（与子卡同口径，进度也算「已了结」）。 */
+export type BoardFeatureStatus = 'todo' | 'done' | 'dropped'
+
+export interface BoardFeaturePoint {
+  /** 主进程铸：`fp_<时间>_<随机>`。**按 id 局部改**，不用数组下标（下标在并发增删下会指错）。 */
+  id: string
+  /** 单行文本。真值在这里，不在描述正文里。 */
+  text: string
+  status: BoardFeatureStatus
+  /** 只有 `status === 'dropped'` 有意义：为什么不做。其余状态带它会被归一清掉。 */
+  dropReason?: string
+}
+
+/**
+ * 功能点的局部写入口（`taskboard:feature-write`）。
+ *
+ * **按 `id` 改，不按下标、也不整段替换**：整段替换（`save-detail`）在两个人同时改不同条目时
+ * 会互相覆盖；按下标则在并发增删后指错条目（删了中间一条，下标全前移）。
+ */
+export type BoardFeatureWriteAction =
+  | { action: 'add'; text: string }
+  | { action: 'toggle'; id: string }
+  | { action: 'remove'; id: string }
+  | { action: 'set-text'; id: string; text: string }
+  | { action: 'set-status'; id: string; status: BoardFeatureStatus; dropReason?: string }
+
 /**
  * 一张卡。
  *
@@ -699,8 +741,21 @@ export interface BoardCard {
   decisions?: BoardDecision[]
   /**
    * 描述正文（Markdown）。卡面上不显示（用户：卡面只放优先级和标签）。
+   *
+   * ⚠️ **功能点不在这里**（#29 拍板）：功能点是独立字段 `features`，本字段只放纯文本叙述。
+   * 2026-12 之前它曾把 `- [ ]` 任务列表当功能点（#27 的方向），已被 #29 推翻——理由见
+   * `BoardFeaturePoint` 的说明。不要再从正文里解析功能点，也不要往正文里写。
    */
   description?: string
+  /**
+   * 功能点：这张卡要做到的若干条目。**独立字段，真值在这里**（用户 #29 拍板）。
+   *
+   * 可选：老卡没有（历史数据在描述正文的 `- [ ]` 里，由载入期一次性迁移，见
+   * `main/services/board-store.ts` 的 `migrateFeaturesIntoFields`）。
+   *
+   * 与子卡 `childStats` 同口径算进度：`(done + dropped) / total`；空数组不写回磁盘。
+   */
+  features?: BoardFeaturePoint[]
   /** 优先级。**卡面上显示**。 */
   priority?: BoardPriority
   /** 标签。**卡面上显示**（最多 2 个 + 「+N」）。 */
@@ -1044,6 +1099,14 @@ export interface BoardCardDetailPatch {
   priority?: BoardPriority | null
   /** 整体替换（传什么就是什么），空数组 = 清空。 */
   tags?: string[]
+  /**
+   * 功能点。**整体替换**（传什么就是什么），空数组 = 清空。
+   *
+   * `save-detail` 是「详情表单一起存」的语义，所以这里跟着整体替换；**单条增删改勾不要走它**，
+   * 走 `taskboard:feature-write`（按 id 局部改，见 `board-features.ts`）——整段替换在两个人
+   * 同时改不同条目时会互相覆盖。
+   */
+  features?: BoardFeaturePoint[]
 }
 
 /**

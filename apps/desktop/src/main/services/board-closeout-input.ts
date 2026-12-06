@@ -99,6 +99,7 @@ export function buildCloseoutInput(card: BoardCard, locale: string, window?: num
   const L = {
     title: zh ? '标题' : 'Title',
     desc: zh ? '需求正文' : 'Description',
+    features: zh ? '功能点' : 'Feature points',
     decisions: zh ? '决策（含被否方案与理由）' : 'Decisions (incl. rejected options & reasons)',
     commits: zh ? '提交' : 'Commits',
     verifications: zh ? '验收' : 'Verifications',
@@ -109,6 +110,18 @@ export function buildCloseoutInput(card: BoardCard, locale: string, window?: num
 
   /* ── 标题 ── */
   lines.push(`## ${L.title}`, card.title.trim() || '(无)', '')
+
+  /* ── 功能点（#29 独立字段）：按条打，让 AI 在结项时看得到「哪些做了、哪些决定不做」 ── */
+  const features = card.features ?? []
+  if (features.length) {
+    lines.push(`## ${L.features}`)
+    for (const f of features) {
+      const box = f.status === 'done' ? 'x' : f.status === 'dropped' ? '~' : ' '
+      const why = f.status === 'dropped' && f.dropReason ? (zh ? `（已废弃：${f.dropReason}）` : ` (dropped: ${f.dropReason})`) : ''
+      lines.push(`- [${box}] ${f.text}${why}`)
+    }
+    lines.push('')
+  }
 
   /* ── 需求正文（截 3000） ── */
   if (card.description && card.description.trim()) {
