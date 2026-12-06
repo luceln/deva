@@ -20,9 +20,6 @@
  * 写回前必须过 `guardSnapshot`（`memory-guard.ts`）：等待模型那几十秒里用户可能改 / 删 / 新增记忆，
  * 与首次快照不一致就整轮拒绝，绝不拿归纳结果覆盖用户刚做的修改。读不出来（`unreadable`）时也拒绝写盘。
  */
-import { mkdirSync, readdirSync, rmSync } from 'fs'
-import { dirname, join } from 'path'
-import { writeFileAtomic } from './atomic-write'
 import type { CompactModelConfig } from './compaction'
 import {
   MEMORY_BODY_MAX,
@@ -40,7 +37,7 @@ import {
   type MemoryEntry,
   type MemoryScope
 } from './memory'
-import { askMemoryModel, parseJsonEntries } from './memory-consolidate'
+import { askMemoryModel, backupMemories, parseJsonEntries } from './memory-consolidate'
 import { contentOf, driftDetail, guardSnapshot, type SkippedEntry } from './memory-guard'
 import { readMemories } from './memory-read'
 
@@ -52,7 +49,6 @@ const TARGET_RATIO = 0.7
 /** 验收线：整理后条数与字数都须低于上限的九成，否则视为没整理到位。 */
 const ACCEPT_RATIO = 0.9
 const ATTEMPTS = 2
-const KEEP_BACKUPS = 5
 
 export interface CondenseStats {
   before: { count: number; used: number }
@@ -268,6 +264,10 @@ function buildCondensePrompt(scope: MemoryScope, entries: MemoryEntry[]): { syst
 /**
  * 解析并校验模型给出的条目（纯压缩口径：没有 incoming，故不做「为新条目预留」的检查）。
  * 不合格（解析不了、有条目超长、整理后仍接近上限）一律不用。
+ *
+ * 下面是上游 `memory-consolidate.ts` 那条映射循环的**行为变体**（少了「跳过 incoming 同名」、
+ * 拒绝文案与「仍接近上限」的判据也不同，因为纯压缩没有 incoming、不做 +1 预留），不能直接共用，
+ * 故整体标 `jscpd:ignore`，与上游的差异是有意的。
  */
 function parseEntries(
   text: string,
@@ -282,6 +282,7 @@ function parseEntries(
   const used = new Set<string>()
   const out: MemoryEntry[] = []
   const now = Date.now()
+  /* jscpd:ignore-start */
   for (const item of list) {
     const o = (item ?? {}) as Record<string, unknown>
     const title = normalizeTitle(typeof o.title === 'string' ? o.title : '')
@@ -303,27 +304,6 @@ function parseEntries(
   // 整理后仍须低于上限的九成：只删一两条就交差，下次写入马上又要整理，白花调用。
   if (out.length > lim.maxEntries * ACCEPT_RATIO || memoryUsage(out) > lim.budget * ACCEPT_RATIO)
     return { ok: false, reason: '整理后仍接近上限' }
+  /* jscpd:ignore-end */
   return { ok: true, entries: out }
-}
-
-/**
- * 整理前的全部条目存一份到记忆文件同目录的 memory-backups/，只留最近几份；返回备份路径。
- *
- * 与上游 `memory-consolidate.ts` 的 `backupMemories` 同源（那边未导出），格式需保持一致。
- */
-function backupMemories(scope: MemoryScope, entries: MemoryEntry[]): string {
-  const dir = join(dirname(memoryPath(scope)), 'memory-backups')
-  mkdirSync(dir, { recursive: true })
-  const file = join(dir, `memory-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
-  const body = {
-    version: 2,
-    ...(scope.kind === 'project' ? { root: scope.root } : scope.kind === 'role' ? { personaId: scope.personaId } : {}),
-    entries
-  }
-  writeFileAtomic(file, JSON.stringify(body, null, 2))
-  const all = readdirSync(dir)
-    .filter((f) => /^memory-\d.+\.json$/.test(f))
-    .sort()
-  for (const f of all.slice(0, Math.max(0, all.length - KEEP_BACKUPS))) rmSync(join(dir, f), { force: true })
-  return file
 }
