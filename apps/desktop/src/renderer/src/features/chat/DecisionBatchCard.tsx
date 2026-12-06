@@ -170,6 +170,14 @@ export function DecisionBatchCard({ decisions }: { decisions: ReqDecisionBlock[]
             </label>
             <span className="reqbatch__concl">{d.conclusion}</span>
             <span className="reqbatch__stage">{t(`cf.board.stage_${d.stage}`)}</span>
+            {/* 理由：**空串不画这一行**（不要「理由：」后面空着）。reason 在协议里必有、缺省空串，
+                老边车由主进程补空串，所以这里只需要判空。 */}
+            {d.reason && (
+              <p className="reqbatch__reason">
+                <span className="reqbatch__reasonk">{t('cf.board.decisionReasonLabel')}：</span>
+                {d.reason}
+              </p>
+            )}
             {failed[d.id] && <p className="reqbatch__err">{failed[d.id]}</p>}
           </li>
         ))}

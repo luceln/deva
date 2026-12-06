@@ -334,3 +334,17 @@
   font-size: 11.5px;
   color: var(--danger);
 }
+
+/* 聚合卡里的「理由」行：独占整行、缩进到结论下面（与勾选框错开），弱于结论一级。 */
+.reqbatch__reason {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  padding-left: 20px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.reqbatch__reasonk {
+  color: var(--fg-subtle);
+}
