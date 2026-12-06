@@ -142,6 +142,63 @@ const GROUPS: { field: GroupField; title: string; guide: string }[] = [
 
 /* ─────────────────────────── B. 建卡确认卡 ─────────────────────────── */
 /**
+ * B（建卡）/ C（草稿转正）两张卡**转终态后**（`is-done`）的同构卡头：
+ * 图标 + 类型词 + 卡名 + 对勾徽标。两处只差这四样，其余逐字相同。
+ *
+ * 就地抽成小件而不是复制 JSX：卡头结构一改（位次、徽标写法）就得同时改两处，
+ * 漏一处就是两张终态卡长得不一样。
+ */
+function DoneCardHead({
+  icon,
+  kindLabel,
+  title,
+  doneLabel
+}: {
+  icon: React.ReactNode
+  kindLabel: string
+  title: React.ReactNode
+  doneLabel: string
+}): React.JSX.Element {
+  return (
+    <div className="autotaskcard__chead">
+      {icon}
+      <span className="autotaskcard__kind">{kindLabel}</span>
+      <span className="autotaskcard__ctitle">{title}</span>
+      <span className="autotaskcard__headacts">
+        <span className="autotaskcard__ok" title={doneLabel} aria-label={doneLabel}>
+          <Check size={15} />
+        </span>
+      </span>
+    </div>
+  )
+}
+
+/**
+ * 同上两张终态卡的**两行元信息**：第一行（类型 / 所在列）+ 认领会话。
+ * 标签与值都由调用方给，因为 B 是「类型 + 类型名」、C 是「所在列 + 列名」。
+ */
+function DoneCardRows({
+  firstLabel,
+  firstValue,
+  claimLabel,
+  sessionTitle
+}: {
+  firstLabel: string
+  firstValue: string
+  claimLabel: string
+  sessionTitle: string
+}): React.JSX.Element {
+  return (
+    <div className="autotaskcard__rows">
+      <span className="autotaskcard__k">{firstLabel}</span>
+      <span className="autotaskcard__v">{firstValue}</span>
+      <span className="autotaskcard__k">{claimLabel}</span>
+      <span className="autotaskcard__v">{sessionTitle}</span>
+    </div>
+  )
+}
+
+/**
  * B. 建卡确认卡：AI 在会话里提议一个**新**需求（从无到有），等用户核对后建卡 + 认领本会话。
  *
  * 与定时任务名片同构：卡头可编辑（标题做成输入框，不做「展开表单」两态——建卡字段只有三个、
@@ -235,22 +292,18 @@ export function ReqCreateCard({
   if (status === 'created') {
     return (
       <div className="autotaskcard autotaskcard--card is-done">
-        <div className="autotaskcard__chead">
-          <FolderPlus size={15} />
-          <span className="autotaskcard__kind">{t('cf.board.createKind')}</span>
-          <span className="autotaskcard__ctitle">{title.trim() || t('cf.board.untitled')}</span>
-          <span className="autotaskcard__headacts">
-            <span className="autotaskcard__ok" title={t('cf.board.createDone')} aria-label={t('cf.board.createDone')}>
-              <Check size={15} />
-            </span>
-          </span>
-        </div>
-        <div className="autotaskcard__rows">
-          <span className="autotaskcard__k">{t('cf.board.rowKind')}</span>
-          <span className="autotaskcard__v">{t(`cf.board.kind_${block.cardKind}`)}</span>
-          <span className="autotaskcard__k">{t('cf.board.rowClaim')}</span>
-          <span className="autotaskcard__v">{block.sessionTitle}</span>
-        </div>
+        <DoneCardHead
+          icon={<FolderPlus size={15} />}
+          kindLabel={t('cf.board.createKind')}
+          title={title.trim() || t('cf.board.untitled')}
+          doneLabel={t('cf.board.createDone')}
+        />
+        <DoneCardRows
+          firstLabel={t('cf.board.rowKind')}
+          firstValue={t(`cf.board.kind_${block.cardKind}`)}
+          claimLabel={t('cf.board.rowClaim')}
+          sessionTitle={block.sessionTitle}
+        />
       </div>
     )
   }
@@ -368,24 +421,22 @@ export function ReqDraftCard({
   if (status === 'confirmed') {
     return (
       <div className="autotaskcard autotaskcard--card is-done">
-        <div className="autotaskcard__chead">
-          <ClipboardList size={15} />
-          <span className="autotaskcard__kind">{t('cf.board.draftKind')}</span>
-          <span className="autotaskcard__ctitle">
-            #{block.seq} {block.title}
-          </span>
-          <span className="autotaskcard__headacts">
-            <span className="autotaskcard__ok" title={t('cf.board.draftDone')} aria-label={t('cf.board.draftDone')}>
-              <Check size={15} />
-            </span>
-          </span>
-        </div>
-        <div className="autotaskcard__rows">
-          <span className="autotaskcard__k">{t('cf.board.rowColumn')}</span>
-          <span className="autotaskcard__v">{block.columnLabel}</span>
-          <span className="autotaskcard__k">{t('cf.board.rowClaim')}</span>
-          <span className="autotaskcard__v">{block.sessionTitle}</span>
-        </div>
+        <DoneCardHead
+          icon={<ClipboardList size={15} />}
+          kindLabel={t('cf.board.draftKind')}
+          title={
+            <>
+              #{block.seq} {block.title}
+            </>
+          }
+          doneLabel={t('cf.board.draftDone')}
+        />
+        <DoneCardRows
+          firstLabel={t('cf.board.rowColumn')}
+          firstValue={block.columnLabel}
+          claimLabel={t('cf.board.rowClaim')}
+          sessionTitle={block.sessionTitle}
+        />
       </div>
     )
   }
