@@ -99,7 +99,7 @@ function fillTo(s: string, to: string): string {
  * `stale` 例外：后端 `message` 里已经写好了人话（含命中卡号、当前列），**优先用它**，
  * 这里的 `errStale` 只是它没给 message 时的兜底。
  */
-function reqErrorKey(error: string | undefined): string {
+export function reqErrorKey(error: string | undefined): string {
   switch (error) {
     case 'stale':
       return 'cf.board.errStale'

@@ -6,6 +6,7 @@ import { Archive, ArchiveRestore, Check, Copy, ListChecks, RotateCcw, TextQuote 
 import type { Persona } from '../mock/extensions'
 import type { MemberMeta, TaskRecord } from '../../../preload'
 import { SubagentProgressNotice } from '../features/chat/BackgroundTasks'
+import { DecisionBatchCard, DecisionBatchGate, batchDecisionsOf } from '../features/chat/DecisionBatchCard'
 import { useBrowserState } from '../features/browser/shared'
 import { ModelSetupCard } from '../features/chat/ModelSetupCard'
 import { MemberReportMessage } from '../features/chat/MemberReportCard'
@@ -352,6 +353,11 @@ export function Conversation({
   }
 }): React.JSX.Element {
   const { t, locale } = useI18n()
+  /* 决策候选批量确认（#28）：本会话所有 pending 的 D 卡收拢成一张，排在最末。
+     只有 1 条时不聚合（单卡原样显示）；做法照 `chat-display.ts` 的 `floatPendingCloseouts`，
+     只是搬的是 `reqdecision`、搬在渲染层（见 `features/chat/DecisionBatchCard.tsx` 文件头）。 */
+  const batchDecisions = useMemo(() => batchDecisionsOf(messages), [messages])
+  const batchIds = useMemo(() => new Set(batchDecisions.map((d) => d.id)), [batchDecisions])
   const scrollRef = useRef<HTMLDivElement>(null)
   // 成员在内置浏览器里等你操作（登录、验证等）：同提问 / 计划，在对话末尾放一枚胶囊提醒（见 MemberAsks）。
   const browserState = useBrowserState()
@@ -1177,6 +1183,7 @@ export function Conversation({
           onContextMenu={onMsgsContextMenu}
         >
           <div className={`cf-msgs__inner${selecting ? ' is-selecting' : ''}`}>
+            <DecisionBatchGate ids={selecting ? NO_DECISION_IDS : batchIds}>
             {messages.length === 0 ? (
               <>
                 <div className="cf-empty">
@@ -1248,6 +1255,10 @@ export function Conversation({
                 {isTail && needModelSetup && !streaming && <ModelSetupCard />}
               </>
             )}
+            </DecisionBatchGate>
+            {/* 聚合卡排在消息之后、滚动内容最末：待确认的决策永远在「手边」，
+                不因为它们在很早的气泡里而被压在下面。 */}
+            {batchDecisions.length > 0 && !selecting && <DecisionBatchCard decisions={batchDecisions} />}
           </div>
         </div>
         {/* 轮次索引：只在轮次够多且非选择态时出现（选择态要让位给勾选交互）。 */}
@@ -1377,6 +1388,9 @@ export function LiveConversation(
   const { messages, streaming, streamStatus } = useChatStream()
   return <Conversation {...props} messages={messages} streaming={streaming} streamStatus={streamStatus} />
 }
+
+/** 选择态不聚合时用的空隐藏表（常量，避免每次渲染新建 Set）。 */
+const NO_DECISION_IDS: ReadonlySet<string> = new Set()
 
 /** 一条轮次索引项：turn 与 turnOf/groupTurns 同源的 0 基轮下标；text 已归一空白并限长。 */
 interface TocItem {
