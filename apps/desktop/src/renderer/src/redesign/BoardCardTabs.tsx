@@ -102,8 +102,9 @@ export function BoardCardTabs({
     ...(closed ? ([['closeout', t('cf.board.closeoutClosedTab'), -1]] as Array<[BoardCardTab, string, number]>) : []),
     /* 描述**没有计数字**：它要么有内容要么没有，一个数字不提供额外信息。 */
     ['desc', t('cf.board.fieldDescription'), -1],
-    /* 子项**恒定存在**（哪怕是子卡自己）。子卡时数字不显示 —— 它不可能有子项。 */
-    ['kids', t('cf.board.kidsTab'), isChild ? 0 : kids],
+    /* 子项**恒定存在**（哪怕是子卡自己）。子卡这一页换成「功能点」——子卡不可能有子卡，
+       那一页原本是死区（见 `BoardCardDetail.renderKids`）；功能点数在页内标题显示，页签不带数字。 */
+    ['kids', isChild ? t('cf.board.featurePointsTab') : t('cf.board.kidsTab'), isChild ? 0 : kids],
     ['decisions', t('cf.board.decisions'), decisionCount],
     ['commits', t('cf.board.commits'), commitCount],
     ['verify', t('cf.board.verifyTab'), verifyCount],

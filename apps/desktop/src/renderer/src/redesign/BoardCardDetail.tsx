@@ -45,6 +45,8 @@ import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import {
   taskProgress,
+  taskItems,
+  toggleTaskItem,
   COLUMN_LABEL_KEY,
   daysInColumn,
   activityLabel,
@@ -316,6 +318,20 @@ export function BoardCardDetail({
     })
   }
 
+  /**
+   * 子卡「功能点」：勾选第 `index` 条 → 把描述正文里**那一行**的 `- [ ]` ↔ `- [x]` 改掉再存。
+   * 只改那一行（按 `taskItems` 给的行号定位，重复文本也不会认错），其余文本原样不动。
+   * 与描述编辑同一份 state（`description`），所以描述区标题的 `2/5` 会同步变。
+   */
+  function toggleFeaturePoint(index: number): void {
+    const next = toggleTaskItem(description, index)
+    if (next === description) return
+    setDescription(next)
+    void saveDetail({ description: next }).catch(() => {
+      toast.show({ variant: 'error', message: t('cf.board.detailSaveFailed') })
+    })
+  }
+
   /** 离开描述编辑态：先存再退回只读。`Esc` / 失焦 / `Ctrl+Enter` / 「完成」都走这里。 */
   function leaveDescription(): void {
     descEditingRef.current = false
@@ -440,16 +456,53 @@ export function BoardCardDetail({
    * `BoardCardTabs` 一次只渲染当前页签，传函数进去才不会把四块都构造一遍。
    * 函数定义在组件内部（不是模块级）——它们要读一堆本组件状态（编辑态、草稿、乐观更新）。 */
 
-  /** 2. 子项：这张卡拆成了什么。
+  /** 2. 子项（父卡）/ 功能点（子卡）。
    *
-   * 三种「没有」用三句不同的话说清，不混成一句：
-   * - **子卡自己**：不许再往下拆（M5 只一层）—— 不能说成「还没拆」，那会让人以为可以加；
-   * - **父卡但没子卡**：还没拆，给空态；
-   * - **父卡且全废弃**：显示计数（`0/3 做完，3 已废弃`），列表照常渲染 —— 看得见比藏起来好。
+   * 父卡：这张卡拆成了什么 —— 三种「没有」用三句不同的话说清（子卡自己 / 还没拆 / 全废弃）。
+   *
+   * 子卡：`board-protocol` 规定只许一层，子卡**不可能有子卡**，所以原来那块「子项」是死区
+   * （永远只有一句「这块本身是子项，不再往下拆」）。改成把描述正文里的 `- [ ]` 清单渲染成
+   * 「功能点」清单：可逐条勾选，勾选写回描述正文（同一份真值，见 `taskItems` / `toggleTaskItem`）。
    */
   function renderKids(): React.ReactNode {
     const isChildCard = Boolean(card.parentId)
     const stats = childStats(kids)
+
+    if (isChildCard) {
+      const points = taskItems(description)
+      return (
+        <section className="bd__dsec">
+          <h2 className="bd__dsechd">
+            {t('cf.board.featurePointsTab')}
+            {points.length > 0 && (
+              <span className="bd__meta bd__stepcount">
+                {points.filter((p) => p.checked).length}/{points.length}
+              </span>
+            )}
+          </h2>
+          {points.length === 0 ? (
+            <div className="cf-empty">{t('cf.board.featurePointsEmpty')}</div>
+          ) : (
+            <ul className="bd__fplist">
+              {points.map((p) => (
+                <li key={p.index} className="bd__fpitem">
+                  <label className="bd__fprow">
+                    <input
+                      type="checkbox"
+                      className="bd__fpbox"
+                      checked={p.checked}
+                      onChange={() => toggleFeaturePoint(p.index)}
+                    />
+                    <span className={`bd__fptext${p.checked ? ' is-done' : ''}`}>{p.text}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )
+    }
+
     return (
       <section className="bd__dsec">
         <h2 className="bd__dsechd">
@@ -460,9 +513,7 @@ export function BoardCardDetail({
             </span>
           )}
         </h2>
-        {isChildCard ? (
-          <div className="cf-empty">{t('cf.board.kidsIsChild')}</div>
-        ) : kids.length === 0 ? (
+        {kids.length === 0 ? (
           <div className="cf-empty">{t('cf.board.kidsEmpty')}</div>
         ) : (
           <>
