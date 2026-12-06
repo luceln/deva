@@ -19,6 +19,17 @@ import {
   updateCard
 } from './board-card'
 import { claimCardByHuman, unclaimCard } from './board-claim'
+import { getSession } from './chat-store'
+import {
+  queueBoardNotice,
+  textCardFields,
+  textCommentResolved,
+  textConfirmDraft,
+  textDecision,
+  textMove,
+  textMoveTo,
+  textUnclaim
+} from './board-notice'
 import { launchCloseoutConversation } from './board-closeout-launch'
 import { reflowCloseoutToMemory } from './board-closeout-memory'
 import {
@@ -83,6 +94,49 @@ import {
  * **不要**在这里接收渲染层传来的 caller——那等于让渲染层自封身份。
  * AI 走的是 `board_*` 工具，那边由 `tools.ts` 从 `ToolContext` 构造 `{kind:'ai'}`。
  */
+/**
+ * 写成功后记一条「用户在界面上做了什么」的看板动作通知（#24）。
+ *
+ * **只在板上真变了之后才发**：`ok` 与 `write-failed` 都算（后者内存已改、只是盘没写成，
+ * 同结项那段 `r.ok || r.reason === 'write-failed'` 的口径）；被 `invalid` / `stale` 拦下时
+ * 板上零变化，发出去反而误导 AI「用户动了」。
+ *
+ * 没有 `sessionId`（卡没人管 / 会话已删）→ `queueBoardNotice` 自己返回 `false`，无副作用。
+ */
+function noticeAfter<T extends BoardWriteResult<BoardCard>>(
+  r: T,
+  build: (card: BoardCard) => { text: string; wake: boolean }
+): T {
+  const card = (r as { card?: BoardCard }).card
+  const reason = (r as { reason?: string }).reason
+  if (card && (r.ok || reason === 'write-failed')) queueBoardNotice(card.sessionId, build(card))
+  return r
+}
+
+/** 详情字段的中文名（`taskboard:update` / `save-detail` 的补丁里出现什么就报什么）。 */
+const FIELD_LABELS: Record<string, string> = {
+  title: '标题',
+  description: '描述',
+  priority: '优先级',
+  tags: '标签',
+  kind: '类型',
+  dueDate: '截止时间',
+  projectId: '所属项目',
+  column: '列'
+}
+
+function fieldLabels(patch: object | null | undefined): string[] {
+  const p = (patch ?? {}) as Record<string, unknown>
+  return Object.keys(p)
+    .filter((k) => p[k] !== undefined)
+    .map((k) => FIELD_LABELS[k] ?? k)
+}
+
+/** 撤回认领时文案里的会话名（取不到就写「一个会话」，不把 uuid 甩给 AI）。 */
+function sessionTitle(sessionId: string): string {
+  return getSession(sessionId)?.title?.trim() || '一个会话'
+}
+
 export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   setBoardWindow(getWindow)
 
@@ -133,13 +187,13 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     createCard(input)
   )
   ipcMain.handle('taskboard:update', (_e, input: BoardCardUpdate): BoardWriteResult<BoardCard> =>
-    updateCard(input)
+    noticeAfter(updateCard(input), (card) => ({ text: textCardFields(card, fieldLabels(input)), wake: false }))
   )
   ipcMain.handle('taskboard:remove', (_e, id: string): BoardWriteResult<null> =>
     deleteCard(id, BOARD_HUMAN_CALLER)
   )
   ipcMain.handle('taskboard:confirm-draft', (_e, id: string): BoardWriteResult<BoardCard> =>
-    confirmDraft(id, BOARD_HUMAN_CALLER)
+    noticeAfter(confirmDraft(id, BOARD_HUMAN_CALLER), (card) => ({ text: textConfirmDraft(card), wake: true }))
   )
   /*
    * 人工指派认领会话：`sessionId` 由界面从会话列表里选（**不是**主进程猜的）。
@@ -159,7 +213,10 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(
     'taskboard:unclaim',
     (_e, cardId: string, sessionId: string): BoardWriteResult<BoardCard> =>
-      unclaimCard(cardId, sessionId, BOARD_HUMAN_CALLER)
+      noticeAfter(unclaimCard(cardId, sessionId, BOARD_HUMAN_CALLER), (card) => ({
+        text: textUnclaim(card, sessionTitle(sessionId)),
+        wake: false
+      }))
   )
   ipcMain.handle(
     'taskboard:add-comment',
@@ -186,12 +243,21 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(
     'taskboard:set-comment-resolved',
     (_e, cardId: string, commentId: string, resolved: boolean): BoardWriteResult<BoardCard> =>
-      setCommentResolved(cardId, commentId, resolved, BOARD_HUMAN_CALLER)
+      noticeAfter(setCommentResolved(cardId, commentId, resolved, BOARD_HUMAN_CALLER), (card) => ({
+        text: textCommentResolved(card, resolved),
+        wake: false
+      }))
   )
   ipcMain.handle(
     'taskboard:set-column',
-    (_e, cardId: string, column: BoardColumn, dragged: boolean): BoardWriteResult<BoardCard> =>
-      setColumn(cardId, column, dragged, BOARD_HUMAN_CALLER)
+    (_e, cardId: string, column: BoardColumn, dragged: boolean): BoardWriteResult<BoardCard> => {
+      const from = getCard(cardId)?.column
+      const r = setColumn(cardId, column, dragged, BOARD_HUMAN_CALLER)
+      return noticeAfter(r, (card) => ({
+        text: from ? textMove(card, from, column) : textMoveTo(card, column),
+        wake: false
+      }))
+    }
   )
   /*
    * 换列 + 记一条退回依据，**一次落盘、一次广播**。
@@ -216,7 +282,14 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
       cardId: string,
       column: BoardColumn,
       note: { authorId: string; authorName: string; body: string }
-    ): BoardWriteResult<BoardCard> => setColumnWithNote(cardId, column, note, BOARD_HUMAN_CALLER)
+    ): BoardWriteResult<BoardCard> => {
+      const from = getCard(cardId)?.column
+      const r = setColumnWithNote(cardId, column, note, BOARD_HUMAN_CALLER)
+      return noticeAfter(r, (card) => ({
+        text: from ? textMove(card, from, column) : textMoveTo(card, column),
+        wake: false
+      }))
+    }
   )
   /*
    * 撤销一次「推进到下一列」：还原列 / 进列时刻 / 待确认标记。
@@ -230,7 +303,11 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
       cardId: string,
       snapshot: { column: BoardColumn; enteredColumnAt?: number; dragged?: boolean },
       expectColumn?: BoardColumn
-    ): BoardWriteResult<BoardCard> => restoreColumn(cardId, snapshot, expectColumn)
+    ): BoardWriteResult<BoardCard> =>
+      noticeAfter(restoreColumn(cardId, snapshot, expectColumn), (card) => ({
+        text: textMoveTo(card, snapshot.column),
+        wake: false
+      }))
   )
   ipcMain.handle(
     'taskboard:add-decision',
@@ -240,7 +317,10 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle(
     'taskboard:set-decision-status',
     (_e, cardId: string, decisionId: string, input: BoardDecisionStatusInput): BoardWriteResult<BoardCard> =>
-      setDecisionStatus(cardId, decisionId, input, BOARD_HUMAN_CALLER)
+      noticeAfter(setDecisionStatus(cardId, decisionId, input, BOARD_HUMAN_CALLER), (card) => {
+        const d = card.decisions?.find((x) => x.id === decisionId)
+        return { text: textDecision(card, input.status === 'confirmed', d?.conclusion ?? ''), wake: true }
+      })
   )
   ipcMain.handle(
     'taskboard:set-decision-stage',
@@ -345,7 +425,8 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
    */
   ipcMain.handle(
     'taskboard:save-detail',
-    (_e, cardId: string, patch: BoardCardDetailPatch): BoardWriteResult<BoardCard> => saveDetail(cardId, patch)
+    (_e, cardId: string, patch: BoardCardDetailPatch): BoardWriteResult<BoardCard> =>
+      noticeAfter(saveDetail(cardId, patch), (card) => ({ text: textCardFields(card, fieldLabels(patch)), wake: false }))
   )
   ipcMain.handle(
     'taskboard:resolve-commit',
