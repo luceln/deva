@@ -324,6 +324,15 @@
   -ms-overflow-style: none;
   /* 焦点光圈只在键盘进来时出现（`:focus-visible`），鼠标点进列里不该有框。 */
   outline: none;
+  /* 底部 24px 渐隐：提示「下面还有卡」，不让卡片被底边硬切一刀。
+     滚到底（或本来就不溢出）时由 JS 打 `data-at-bottom` 去掉——否则最后一张卡的下沿会被吃掉一角。 */
+  --bd-fade: 24px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--bd-fade)), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--bd-fade)), transparent);
+}
+.bd__colbody__scroller[data-at-bottom] {
+  -webkit-mask-image: none;
+  mask-image: none;
 }
 .bd__colbody__scroller::-webkit-scrollbar {
   display: none;
@@ -360,7 +369,17 @@
   transform: translateY(var(--thumb-y, 0px));
   pointer-events: auto;
   cursor: grab;
-  transition: background 0.12s ease;
+  /* 静止态只露个影子：让人看出「这列能滚」，但不抢卡片的注意力。
+     鼠标进入**本列**（或按在滑块上 / 拖动中）才提到全不透明，兄弟列不受影响。 */
+  opacity: 0.35;
+  transition:
+    background 0.12s ease,
+    opacity 0.12s ease;
+}
+.bd__colbody:hover .bd__colbody__thumb,
+.bd__colbody__thumb:hover,
+.bd__colbody__thumb[data-drag] {
+  opacity: 1;
 }
 .bd__colbody__thumb:hover {
   background: var(--fg-subtle);
@@ -368,6 +387,13 @@
 .bd__colbody__thumb[data-drag] {
   background: var(--fg-subtle);
   cursor: grabbing;
+}
+/* 高对比度模式：不靠透明度区分（0.35 可能直接看不见），退回系统文字色且始终不透明。 */
+@media (forced-colors: active) {
+  .bd__colbody__thumb {
+    opacity: 1;
+    background: ButtonText;
+  }
 }
 
 /* 卡面高度**不强求等高** —— 卡多到需要滚动时，flex/grid 都分配不到剩余空间，

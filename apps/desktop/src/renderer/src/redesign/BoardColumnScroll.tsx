@@ -52,6 +52,15 @@ export function BoardColumnScroll({
     const viewH = el.clientHeight
     const contentH = el.scrollHeight
     const maxScroll = contentH - viewH
+    /* 底部渐隐的开关：滚到底（或本来就不溢出）时去掉 bottom 24px 的 mask，否则最后一张卡
+       的下沿会被渐隐吃掉一角。判据用经典 `scrollTop + clientHeight >= scrollHeight - 1`；
+       `maxScroll <= 1` 时直接算「到底」（不溢出就不该有渐隐）。**幂等**：同一 scrollTop 连算两次结果相同。 */
+    if (maxScroll <= 1 || el.scrollTop + el.clientHeight >= el.scrollHeight - 1) {
+      /* 先判再写：MutationObserver 盯了 `attributes`，无变化也写会触发它 → 自己喂自己无限循环。 */
+      if (el.dataset.atBottom !== '1') el.dataset.atBottom = '1'
+    } else if (el.hasAttribute('data-at-bottom')) {
+      delete el.dataset.atBottom
+    }
     /* 没溢出就把轨道藏起来（`scrollbar-gutter: stable` 那套「始终留槽」已彻底不要：
        留槽是为了让内容宽度一致，而 overlay 本来就一致，留着只是多一条空槽）。 */
     if (viewH <= 0 || maxScroll <= 1) {
