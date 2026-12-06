@@ -1,0 +1,5 @@
+#!/bin/sh
+# commit-msg hook（#23）：校验提交信息带卡号（豁免规则见 check-commit-msg.cjs）。
+# 薄封装：真正的规则在 .deva/qa/check-commit-msg.cjs，改规则去那里改，不要改这个文件。
+ROOT=$(git rev-parse --show-toplevel)
+exec node "$ROOT/.deva/qa/check-commit-msg.cjs" "$1"

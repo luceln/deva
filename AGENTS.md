@@ -32,6 +32,9 @@ feat: 新增回复完成与等待输入的系统通知 / add system notification
 - 点击通知跳转到对应对话 / clicking the notification opens the conversation
 ```
 
+- **卡号绑定**：中文说明末尾必须带卡号 `#N`（多卡 `#22 #23`），` / ` 分隔及双语顺序不变。示例：`fix(board): 列滚动条不再挤压卡片 #21 / overlay the column scrollbar`。
+- **豁免**：type 为 `chore/docs/style/ci/build/refactor` 时不要求卡号；任何 type 可在 message 中加 `[skip-board]` 显式豁免；`merge` / `revert` / `fixup!` / `squash!` 提交豁免。
+
 ## 代码组织
 
 以下路径均相对 `apps/desktop/src/`。

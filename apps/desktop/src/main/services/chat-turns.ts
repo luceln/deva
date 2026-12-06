@@ -108,6 +108,7 @@ import {
   notifyPending
 } from './chat-state'
 import { toDisplayMessages } from './chat-display'
+import { flushPendingResultInject } from './chat-result-inject'
 import {
   systemPrompt,
   sealedSystemPrompt,
@@ -909,6 +910,12 @@ export async function runTurn(
     }
     busySessions.delete(sessionId)
     busySince.delete(sessionId)
+    /*
+     * 段 2 的落点之二（决策 E）：本轮期间被延后的「需求卡回灌」在这里兑现——回合已结束，
+     * 历史不再被追加，正好该动它。漏了这一处不影响正确性（下一轮开头还会注入），
+     * 只是会话文件会晚一步才反映「用户已确认」。
+     */
+    if (!blockedBeforeStart) flushPendingResultInject(sessionId)
     // 本轮结束：浏览器窗口 / 胶囊上的「正在操作」立即收起（不等空闲计时）；后台网页从此刻起按短时限计时
     clearBrowserOperating(sessionId)
     markBrowserTurnEnded(sessionId)
@@ -1154,6 +1161,13 @@ async function startTurn(
       }
     }
   }
+  /*
+   * 段 2 的落点之一（决策 E）：上一轮里被延后的「需求卡回灌」在这里兑现——模型这一轮读到的历史
+   * 就已经是「用户确认了」，而不是「已提交申请」。
+   *
+   * 放在体检**之后**：被体检拦下的那一轮不该产生任何落盘（A30），而注入会 `saveProject`。
+   */
+  flushPendingResultInject(sessionId)
   const history = session.messages
 
   // 「/技能名」显式触发（消息开头或正文中间，认法见 shared/slash.ts）：命中本对话角色可用的技能 → 把完整正文

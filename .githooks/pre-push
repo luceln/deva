@@ -1,0 +1,19 @@
+#!/bin/sh
+# pre-push hook（#23）：对待推送的提交**只警告**缺卡号，绝不阻断推送。
+# 规则仍来自 .deva/qa/check-commit-msg.cjs（同源）；这里只把 PASS 行滤掉，留下需要提醒的。
+# 为什么只警告不拒：卡号是可追溯性要求，不是安全边界；在别人已经写好并想推的提交上硬拦，
+# 会把人卡在推送这一步。强制拦截交给 commit-msg hook（写提交时那一下）。
+# 也**不要**在这里查验收证据——pre-push 阶段读不到 board.json（主进程运行时数据在用户主目录），
+# 硬塞会造出「本地有状态、CI 没有」的假判据。
+ROOT=$(git rev-parse --show-toplevel)
+ZERO=0000000000000000000000000000000000000000
+while read local_ref local_sha remote_ref remote_sha; do
+  [ "$local_sha" = "$ZERO" ] && continue
+  if [ "$remote_sha" = "$ZERO" ] || [ -z "$remote_sha" ]; then
+    node "$ROOT/.deva/qa/check-commit-msg.cjs" --range "" "$local_sha" 2>/dev/null | grep -v '^PASS' || true
+  else
+    node "$ROOT/.deva/qa/check-commit-msg.cjs" --range "$remote_sha" "$local_sha" 2>/dev/null | grep -v '^PASS' || true
+  fi
+done
+echo "(pre-push：以上仅为卡号提醒，不阻断推送)"
+exit 0

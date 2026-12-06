@@ -20,6 +20,22 @@ export const compacting = new Set<string>()
 export const rewinding = new Set<string>()
 
 /**
+ * 正在写「这一笔提议的处置结果」的会话（**窄锁**，决策 E 的段 1）。
+ *
+ * 守的不是 `messages`，而是**侧车 `reqproposals` 与 `board.json` 的同一次落定**：
+ * 一条提议从「读到 `pending`」到「写成终态」之间不能插进第二次处置 —— 否则两次都按 `pending`
+ * 起手，各自写一遍板（例如两次 `closeoutCard`，第二次撞「已经结项过」，用户看到一次莫名失败）。
+ *
+ * **它与 `historyLocked()` 是两件事，别合并**：`busySessions` 里的会话恰恰是用户最常点确认卡的
+ * 时候（卡就是在那一轮里弹出来的），拿宽锁拦会造成「这一轮没跑完之前卡片点不动」——
+ * 那是已经修过一次的缺陷（`req-resolve.ts` 入口锁的注释里有全过程）。
+ *
+ * 目前 `resolveReq` 整段是同步的，这个集合实际上只在「同一会话的处置重入」时才为真；
+ * 它存在的意义是把「不许并发处置」写成结构（而不是靠「现在恰好没有 await」这个易碎事实）。
+ */
+export const proposalWriting = new Set<string>()
+
+/**
  * 会话的历史正被改写：回合进行中、手动压缩中、回滚 / 撤销中。三者互斥，删轮也须等它们结束——
  * 回合一直往起轮时拿到的那个 messages 数组里追加，删轮 / 回滚会把 s.messages 换成新数组，交错的话
  * 落盘的是新数组，这一轮的输出就丢了。渲染层发起前也会检查，但挡不住主进程自己起的轮（定时任务、
