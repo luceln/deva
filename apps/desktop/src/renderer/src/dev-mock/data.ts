@@ -240,6 +240,7 @@ export const MESSAGES: Record<string, unknown[]> = {
           kind: 'reqdecision',
           id: 'reqdecision_preview_1',
           conclusion: '失败原因统一用「无法 + 动词」句式，不用「……不了」',
+          reason: '同一个失败在三个页面有四种说法，用户以为是四件不同的事',
           stage: 'semantic',
           seq: 7,
           cardTitle: '失败文案统一改写为规范用语'

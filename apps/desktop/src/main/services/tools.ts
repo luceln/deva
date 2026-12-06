@@ -2937,14 +2937,15 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
 async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
-  /* 结论 / stage 提取一次，两处用（写决策 + 填种子）：两处各算一次会因取值规则改动而漂移。 */
+  /* 结论 / 理由 / stage 提取一次，两处用（写决策 + 填种子）：两处各算一次会因取值规则改动而漂移。 */
   const conclusion = typeof a.conclusion === 'string' ? a.conclusion : ''
+  const reason = typeof a.reason === 'string' ? a.reason : ''
   const stage = a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail'
   const r = addDecision(
     cardId,
     {
       conclusion,
-      reason: typeof a.reason === 'string' ? a.reason : '',
+      reason,
       scope: typeof a.scope === 'string' ? a.scope : '',
       ...(typeof a.rejected === 'string' && a.rejected.trim() ? { rejected: a.rejected } : {}),
       stage,
@@ -2967,7 +2968,7 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
      * `ReqProposalSeed` 的 `reqdecision` 分支说明。
      */
     ...(() => {
-      const seed = seedForDecision(r.card.id, { conclusion, stage })
+      const seed = seedForDecision(r.card.id, { conclusion, reason, stage })
       return seed ? { reqproposal: seed } : {}
     })()
   }
