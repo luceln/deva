@@ -656,6 +656,17 @@ export type DisplayBlock =
       /** 提议的决策结论（可编辑）。 */
       conclusion: string
       /**
+       * 决策理由原文。**必有，缺省空串**——决策 D5「每行必须显示卡号 + conclusion + reason」，
+       * 没有理由的批量确认等于让用户盲点（`BoardDecision.reason` 在后端是必填）。
+       *
+       * 为什么设成必有而不是 `reason?: string`：可选字段是放宽契约，渲染层的批量确认卡会
+       * 按「必有」写死长度与行高；老边车缺这个字段时由主进程重建时补空串（见 `chat-display.ts`），
+       * 渲染层不需要再写缺省分支。
+       *
+       * 只读展示用：确认仍按 `conclusion` 文本认目标，reason 不参与确认逻辑。
+       */
+      reason: string
+      /**
        * 建议落在哪个 stage。**三档与后端 `BoardDecision.stage` 同一套**（`semantic` / `scope` / `detail`）：
        * 早期原型第二档写作 `acceptance`「验收口径」，那是后端 enum 里没有的值，接后端会被拒；
        * 已拍板改为 `detail`「实现细节」（见方案 §4 的 E1）。
@@ -801,6 +812,13 @@ export type ReqProposalSeed =
        * 所以定成：**种子是唯一真源**，`reqCardBlock` 读不到时才回落入参（兼容 M1 时期的旧边车）。
        */
       conclusion: string
+      /**
+       * 决策理由原文。**同 `conclusion` 的理由进种子**：流式铸卡（`tool_result` 事件）与重开重建
+       * （`chat-display.ts`）都读这一份，两处形状天然一致。
+       *
+       * 老边车（M1 / M2 早期）没有这一项，重建时按空串回落，再由 `chat-display.ts` 兜底读工具入参。
+       */
+      reason: string
       /** 决策层级（`semantic` / `scope` / `detail`），同 `conclusion` 的理由进种子。 */
       stage: 'semantic' | 'scope' | 'detail'
     }

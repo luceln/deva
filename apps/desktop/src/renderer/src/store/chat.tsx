@@ -1000,6 +1000,8 @@ function reqBlockFromSeed(
       id: toolUseId,
       // 结论/stage 优先读种子（唯一真源），缺则回落工具入参（兼容 M1 旧边车）。
       conclusion: seed.conclusion || str(a.conclusion),
+      // 理由同理：种子优先，缺则回落入参；两处都空时给空串（协议里 `reason` 是必有字段）。
+      reason: seed.reason || str(a.reason),
       stage: seed.stage ?? (a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail'),
       seq: seed.seq,
       cardTitle: seed.cardTitle,

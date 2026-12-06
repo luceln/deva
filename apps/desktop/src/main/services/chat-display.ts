@@ -532,6 +532,12 @@ function reqCardBlock(
        * 形状上统一按「缺则回落」写，而不是「有就拼两处」：两处合并写法在字段改名时只改一边。
        */
       conclusion: seed.conclusion || str(a.conclusion),
+      /*
+       * 理由：同 `conclusion` 的两处来源口径——种子是唯一真源，缺则回落工具入参
+       * （兼容 M1 / M2 早期写下的、没有 `reason` 的旧边车）。老数据两处都没有时给空串，
+       * 保证协议里的 `reason: string` 恒有值（渲染层不再写缺省分支）。
+       */
+      reason: seed.reason || str(a.reason),
       // 三档与后端 `BoardDecision.stage` 同一套；入参非法时落最后一档（工具侧也是这个兜底）。
       stage: seed.stage ?? (a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail'),
       seq: seed.seq,
