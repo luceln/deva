@@ -594,8 +594,6 @@ export async function runTurn(
       signal: controller.signal,
       sessionId,
       canPromptUser: !taskAsk && (trigger === 'desktop' || trigger === 'member'),
-      // memory_write 撞上限时用本轮模型归纳旧记忆（定时任务记忆只读，用不到）。
-      memoryModel: turnModel,
       // 成员会话：浏览器交接由主对话提醒（记忆的读写方式见下方 memoryAccess）。
       ...(isMember
         ? {

@@ -72,7 +72,7 @@ import {
 } from './board'
 import { reflowCloseoutToMemory } from './board-closeout-memory'
 import { enqueueNotice } from './background-tasks'
-import { historyLocked } from './chat-locks'
+import { compacting, rewinding } from './chat-locks'
 import { emit } from './chat-state'
 import { type StoredSession, getSession, save as saveProject } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull, type ResolvedModel } from './model-resolve'
@@ -92,7 +92,8 @@ const AFFIRMATIVE: ReadonlySet<ReqDecision> = new Set(['create', 'confirm', 'acc
  *
  * 顺序**不能换**（每一步都是前一步的前提）：
  *  1. 会话 / 提议存在性；
- *  2. `historyLocked()` —— 改写会话边车是「改写会话数据」，压缩 / 回滚期间不能做；
+ *  2. 压缩 / 回滚中 —— 改写会话边车与回灌 tool_result 是「改写会话数据」，那两种状态正在换 `messages`，不能做；
+ *     回合进行中**不拦**（卡片就是在那一轮里弹的，用户点它时回合通常还在跑，见下方判断处的说明）；
  *  3. 终态幂等（已处置过的不重复处置）；
  *  4. 按卡的种类分派（stale 比对也在各自分支里，因为「什么算过期」逐卡不同）。
  */
@@ -110,11 +111,23 @@ export function resolveReq(
   /*
    * 锁检查在**这个入口**，不下沉进看板写入（`main/services/AGENTS.md`：检查点必须在调用方）。
    *
-   * 为什么这里需要而看板写入不需要：这里要写 `StoredSession.reqproposals`（会话数据），
-   * 压缩 / 回滚正在改写同一个 `StoredSession`，交错会互相覆盖。而 `board.json` 是另一份存储，
+   * 为什么这里需要而看板写入不需要：`finish()` 会回灌 —— `writeBackResult` 把那条 `tool_use` 的
+   * `tool_result` 换成用户的处置结果、再 `saveProject` 落盘，写的是同一份 `StoredSession`；
+   * 压缩 / 回滚正在换 `messages`，交错会互相覆盖。而 `board.json` 是另一份存储，
    * `board-card.ts` 早有论证（结项不碰 messages，查锁只会造成莫名拒绝）。
+   *
+   * **只拦 `compacting` / `rewinding`，不用 `historyLocked()`（它还含 `busySessions`）** —— 用户在
+   * 「确认入库」上撞到「正在压缩或回滚」的误报，根因就是这里用宽了：
+   *
+   *  · 卡片本来就是**这一轮里**弹出来的：AI 调 `board_propose_decision` → 工具返回 → 回合继续往下跑，
+   *    用户这时点「确认入库」，`busySessions` 恒为真。用宽锁等于「这一轮没跑完之前这张卡一律点不动」，
+   *    而报错还说是「压缩或回滚」——用户根本没在压缩，纯粹被挡。
+   *  · 宽锁防的是「回合往 `messages` 里追加时别把数组换掉」（见 `chat-locks.ts:23` 的说明）。这里
+   *    **不换数组**：`writeBackResult` 只对某一条已有消息做 `content` 换引用，回合手里的
+   *    `messages` 与那条消息是同一批对象，改完它照样看得见、之后照常落盘，不存在「这一轮的输出丢了」。
+   *    真正换 `messages` 的是压缩（切压缩边界）与回滚（截断），所以只拦那两个。
    */
-  if (historyLocked(sessionId)) return { ok: false, error: 'locked' }
+  if (compacting.has(sessionId) || rewinding.has(sessionId)) return { ok: false, error: 'locked' }
 
   /*
    * 幂等：已处置过的卡再点一次，不重复写。界面正常不会允许，但双提交 / 旧界面会。

@@ -20,6 +20,7 @@ import { MessageCircle, Clock, RotateCcw, MoreHorizontal, Trash2, Ban } from 'lu
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { BoardCardChildren } from './BoardCardChildren'
+import { BoardColumnScroll } from './BoardColumnScroll'
 import {
   COLUMN_LABEL_KEY,
   COLUMN_EMPTY_ICON,
@@ -262,6 +263,10 @@ export function BoardColumnView({
      曾经的「单列空收成 44px 窄条 + 竖排列名」已彻底删除。 */
   const empty = cards.length === 0
   const EmptyIcon = COLUMN_EMPTY_ICON[column]
+  /* 列名与滚动层（卡列表）各一个 id：列名当滚动层的可访问名，滚动层 id 给滑块 `aria-controls`。
+     一列只渲染一次，用列名拼 id 足够唯一，不必 `useId`。 */
+  const labelId = `bd__colname_${column}`
+  const scrollerId = `bd__colbody_${column}`
 
   return (
     <section
@@ -280,11 +285,13 @@ export function BoardColumnView({
       }}
     >
       <div className="bd__colhd">
-        <span className="bd__colname">{t(COLUMN_LABEL_KEY[column])}</span>
+        <span className="bd__colname" id={labelId}>
+          {t(COLUMN_LABEL_KEY[column])}
+        </span>
         {/* 空列不画 `0`：空列里「0」和「暂无卡片」是同一件事说两遍。 */}
         {!empty && <span className="cf-badge">{cards.length}</span>}
       </div>
-      <div className="bd__colbody">
+      <BoardColumnScroll scrollerId={scrollerId} labelId={labelId}>
         {empty ? (
           /* 所有空列走同一种空态：淡色列图标（按列含义区分）+ 一行「暂无卡片」，列内容区垂直居中。
              没有「窄条版」了——空 1 列和空 3 列画法完全一样。 */
@@ -313,7 +320,7 @@ export function BoardColumnView({
             />
           ))
         )}
-      </div>
+      </BoardColumnScroll>
     </section>
   )
 }
@@ -376,7 +383,7 @@ export function BoardCardView({
      所以它答「有人在管吗」；停滞后答「需求在往前走吗」。两者取的是不同字段，别合并。 */
   const activityDays = Math.floor((Date.now() - card.updatedAt) / 86400000)
   /* 卡面上的出路：**每张卡都得有一条**（用户问的是「这些卡怎么往下走」）。
-     - 草稿：确认成立（前进一列）。**删除已移出卡面**（降到详情页，见 `BoardCardDetail`）。
+     - 草稿：确认成立（原地转正，**列不动**）。**删除已移出卡面**（降到详情页，见 `BoardCardDetail`）。
      - 已取消：重新打开（回待澄清）——它没有下一列，是旁路终点，得给一条回去的路。
      - 拖过的卡：确认这次改列（留在本列）——它已经成立，再前进一格是错的。
      - 普通卡：推进到下一列；末列没有下一列，所以只剩「进详情结项」这条（不在这里画按钮）。
@@ -401,12 +408,18 @@ export function BoardCardView({
          `onDragStart` 里再判一次（双保险：个别路径仍可能触发 dragstart）。 */
       draggable={!card.draft}
       /* 草稿卡 pointerdown：按住想拖它时轻抖 + 弹 toast「要先确认成立才能拖」（别让人以为拖拽坏了）。
+         **必须排除卡内的可点元素**：卡面按钮（「确认成立」/「推进」…）外层只对 `click` 做了
+         stopPropagation，pointerdown 仍会冒泡到这里——不排除的话，点一次「确认成立」会同时
+         弹「要先确认成立才能拖」（橙）和「已确认」（绿）两条互斥提示。
          **不 preventDefault**：否则连整卡点击进详情都一起挡掉。只加视觉与提示。 */
-      onPointerDown={() => {
-        if (card.draft) {
-          setShake(true)
-          onDraftDragAttempt(card.id)
-        }
+      onPointerDown={(e) => {
+        if (!card.draft) return
+        const onControl =
+          e.target instanceof Element &&
+          e.target.closest('button, a, input, select, textarea, [role="menu"], [role="menuitem"], [role="button"]')
+        if (onControl) return
+        setShake(true)
+        onDraftDragAttempt(card.id)
       }}
       onAnimationEnd={(e) => {
         /* 只认卡片自己的抖动动画（避免子元素动画冒泡把状态提前清掉）。 */
