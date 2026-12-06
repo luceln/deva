@@ -540,6 +540,13 @@ export function ReqDecisionCard({
         <div className="autotaskcard__rows">
           <span className="autotaskcard__k">{t('cf.board.rowStage')}</span>
           <span className="autotaskcard__v">{t(`cf.board.stage_${block.stage}`)}</span>
+          {/* 理由：空串不画这一行（与聚合卡同一口径）。 */}
+          {block.reason && (
+            <>
+              <span className="autotaskcard__k">{t('cf.board.decisionReasonLabel')}</span>
+              <span className="autotaskcard__v">{block.reason}</span>
+            </>
+          )}
           <span className="autotaskcard__k">{t('cf.board.rowCard')}</span>
           <span className="autotaskcard__v">
             #{block.seq} {block.cardTitle}
@@ -574,6 +581,13 @@ export function ReqDecisionCard({
           {t(`cf.board.stage_${block.stage}`)}
           <span className="autotaskcard__dim"> · {t('cf.board.stageSuggested')}</span>
         </span>
+        {/* 理由：空串不画这一行（与聚合卡同一口径）。 */}
+        {block.reason && (
+          <>
+            <span className="autotaskcard__k">{t('cf.board.decisionReasonLabel')}</span>
+            <span className="autotaskcard__v">{block.reason}</span>
+          </>
+        )}
         <span className="autotaskcard__k">{t('cf.board.rowCard')}</span>
         <span className="autotaskcard__v">
           #{block.seq} {block.cardTitle}

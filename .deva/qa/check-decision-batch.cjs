@@ -39,25 +39,31 @@ const CSS = [
 ]
 
 /* 一条 pending 的决策候选块：字段照 `shared/chat-protocol.ts` 的 DisplayBlock.reqdecision。 */
-const dec = (id, seq, cardTitle, conclusion, stage) => ({
+const dec = (id, seq, cardTitle, conclusion, stage, reason) => ({
   kind: 'reqdecision',
   id,
   seq,
   cardTitle,
   conclusion,
-  stage
+  stage,
+  reason
 })
 const msgs = (...blocks) => [{ role: 'assistant', blocks }]
 const THREE = msgs(
-  dec('d1', 7, '决策批量确认', '聚合卡只在本会话范围内收拢', 'scope'),
-  dec('d2', 7, '决策批量确认', '逐条串行确认，不并发', 'detail'),
-  dec('d3', 9, '看板列滚动条', '滚动条做浮层，不挤压卡宽', 'semantic')
+  dec('d1', 7, '决策批量确认', '聚合卡只在本会话范围内收拢', 'scope', '逐条点 7 次太费手'),
+  dec('d2', 7, '决策批量确认', '逐条串行确认，不并发', 'detail', '并发下错误归属看不清'),
+  dec('d3', 9, '看板列滚动条', '滚动条做浮层，不挤压卡宽', 'semantic', '挤压卡宽会让正文换行变乱')
 )
-const ONE = msgs(dec('s1', 7, '决策批量确认', '单条时不聚合', 'scope'))
+const ONE = msgs(dec('s1', 7, '决策批量确认', '单条时不聚合', 'scope', '一条没有批量的必要'))
 const STALE = msgs(
-  dec('k1', 7, '决策批量确认', '第一条会成功', 'scope'),
-  dec('k2', 8, '已被删掉的卡', '第二条会 stale', 'detail'),
-  dec('k3', 9, '看板列滚动条', '第三条会成功', 'semantic')
+  dec('k1', 7, '决策批量确认', '第一条会成功', 'scope', '这条理由会随成功一起消失'),
+  dec('k2', 8, '已被删掉的卡', '第二条会 stale', 'detail', '这条失败的理由要留在行里'),
+  dec('k3', 9, '看板列滚动条', '第三条会成功', 'semantic', '这条也会随成功消失')
+)
+/* 空理由：老边车由主进程补空串，界面**不该画一行空的「理由：」**。 */
+const EMPTY_REASON = msgs(
+  dec('e1', 7, '决策批量确认', '这条有理由', 'scope', '有理由就显示'),
+  dec('e2', 7, '决策批量确认', '这条理由为空串', 'detail', '')
 )
 
 const ENTRY = `
@@ -71,9 +77,11 @@ import { ReqDecisionCard } from ${JSON.stringify(R('features/chat/RequirementCar
 const THREE = ${JSON.stringify(THREE)}
 const ONE = ${JSON.stringify(ONE)}
 const STALE = ${JSON.stringify(STALE)}
+const EMPTY_REASON = ${JSON.stringify(EMPTY_REASON)}
 const batch3 = batchDecisionsOf(THREE)
 const batch1 = batchDecisionsOf(ONE)
 const batchStale = batchDecisionsOf(STALE)
+const batchEmpty = batchDecisionsOf(EMPTY_REASON)
 
 function HiddenProbe() {
   return <span className="probe">{useDecisionHidden('d1') ? 'hidden' : 'shown'}</span>
@@ -96,6 +104,9 @@ function App() {
       <div id="stage-stale" style={{ width: 880 }}>
         <DecisionBatchCard decisions={batchStale} />
       </div>
+      <div id="stage-empty-reason" style={{ width: 880 }}>
+        <DecisionBatchCard decisions={batchEmpty} />
+      </div>
     </div>
   )
 }
@@ -104,9 +115,10 @@ createRoot(document.getElementById('root')).render(<App />)
 
 function patchDetail(src) {
   if (BREAK === 'a') {
-    const a = '  return list.length > 1 ? list : []'
-    if (src.split(a).length - 1 !== 1) throw new Error('聚合口径那一行不唯一，反向 A 有歧义')
-    return src.replace(a, '  return []')
+    /* 反向 A：把 reason 那一行删掉（条件恒假 = 不渲染），判据「每行含 reason」必须红。 */
+    const a = '            {d.reason && ('
+    if (src.split(a).length - 1 !== 1) throw new Error('reason 渲染行不唯一，反向 A 有歧义')
+    return src.replace(a, '            {false && (')
   }
   if (BREAK === 'b') {
     const a = 'picked[id] ?? true'
@@ -228,8 +240,7 @@ async function main() {
     page.on('pageerror', (e) => console.log('  [pageerror]', e.message))
     await page.setViewport({ width: 960, height: 1200, deviceScaleFactor: 2 })
     await page.goto('file://' + path.join(dir, 'index.html').split(path.sep).join('/'), { waitUntil: 'networkidle0' })
-    /* 反向 A 把聚合口径关掉，页面里不会有 `.reqbatch`；等单卡出现即可。 */
-    await page.waitForSelector(BREAK === 'a' ? '#stage-single .autotaskcard' : '#stage-batch .reqbatch')
+    await page.waitForSelector('#stage-batch .reqbatch')
 
     const state = (sel) =>
       page.evaluate((s) => {
@@ -241,6 +252,8 @@ async function main() {
           checked: [...host.querySelectorAll('.reqbatch__box')].map((i) => i.checked),
           cardsText: [...host.querySelectorAll('.reqbatch__card')].map((e) => e.textContent.trim()),
           concls: [...host.querySelectorAll('.reqbatch__concl')].map((e) => e.textContent.trim()),
+          reasons: [...host.querySelectorAll('.reqbatch__reason')].map((e) => e.textContent.trim()),
+          singleReasons: [...host.querySelectorAll('.autotaskcard:not(.reqbatch) .autotaskcard__v')].map((e) => e.textContent.trim()),
           errs: [...host.querySelectorAll('.reqbatch__err')].map((e) => e.textContent.trim()),
           button: host.querySelector('.autotaskcard__cfoot .btn')?.textContent.trim() ?? '',
           singleReqs: host.querySelectorAll('.autotaskcard:not(.reqbatch)').length
@@ -252,8 +265,8 @@ async function main() {
     const hidden = await page.evaluate(() => document.querySelector('#stage-batch .probe')?.textContent ?? '')
 
     if (BREAK === 'a') {
-      console.log('\n--- 反向 A（聚合退回逐条渲染）---')
-      chk(three === null || three.cards === 0 || three.rows !== 3, '判据 1 能红：退回逐条后没有 3 行聚合卡', JSON.stringify(three))
+      console.log('\n--- 反向 A（删掉 reason 渲染行）---')
+      chk(three.reasons.length !== 3, '判据 1 能红：删掉 reason 行后，每行含 reason 的断言不成立', `reasons=${JSON.stringify(three.reasons)}`)
     } else if (BREAK === 'b') {
       console.log('\n--- 反向 B（默认不选）---')
       await page.screenshot({ path: path.join(OUT, 'batch.png'), fullPage: true })
@@ -266,6 +279,16 @@ async function main() {
       chk(/\(3\)/.test(three.button), '按钮写「确认选中 (3)」', three.button)
       chk(three.cardsText[0].startsWith('#7 ') && three.cardsText[2].startsWith('#9 '), '每行带所属卡号', JSON.stringify(three.cardsText))
       chk(hidden === 'hidden', '原位置的 D 卡被隐藏（context 生效）', hidden)
+      chk(
+        three.reasons.length === 3 && /逐条点 7 次太费手/.test(three.reasons[0]),
+        '每行含 reason 文本（结论下方）',
+        JSON.stringify(three.reasons)
+      )
+
+      const er = await state('#stage-empty-reason')
+      chk(er.rows === 2, '空理由场景 2 行', `rows=${er.rows}`)
+      chk(er.reasons.length === 1, '空串那条不画理由行', `reasons=${JSON.stringify(er.reasons)}`)
+      chk(!er.reasons.some((x) => /理由：?$/.test(x)), '不出现空的「理由：」', JSON.stringify(er.reasons))
       await page.screenshot({ path: path.join(OUT, 'batch.png'), fullPage: true })
 
       console.log('\n--- 取消勾选 1 条再确认 ---')
@@ -294,6 +317,7 @@ async function main() {
       console.log('\n--- 1 条 pending ---')
       chk(single.singleReqs === 1, '1 条时按原样单卡显示', `singleReqs=${single.singleReqs}`)
       chk(single.cards === 0, '1 条时不出聚合卡', `batchCards=${single.cards}`)
+      chk(single.singleReasons.includes('一条没有批量的必要'), '单卡也显示 reason', JSON.stringify(single.singleReasons))
 
       console.log('\n--- 一条 stale ---')
       const stale0 = await state('#stage-stale')
