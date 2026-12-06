@@ -50,26 +50,39 @@ const info = (l, v) => console.log(`INFO ${l} :: ${v}`)
 
   S['mem-tri'] = async () => {
     const mem = await import('../../apps/desktop/src/main/services/memory')
+    const memread = await import('../../apps/desktop/src/main/services/memory-read')
     // ① 文件不存在 → absent
-    const r1 = mem.readMemories({ kind: 'global' })
+    const r1 = memread.readMemories({ kind: 'global' })
     info('无文件时', JSON.stringify(r1))
     eq('记忆三态：文件不存在 → absent', r1.kind, 'absent')
     // ② 正常读
     fs.writeFileSync(path.join(DST, 'memory.json'), JSON.stringify({ version: 1, entries: [{ id: 'm_1', content: 'x', createdAt: 1, updatedAt: 1 }] }))
-    const r2 = mem.readMemories({ kind: 'global' })
+    const r2 = memread.readMemories({ kind: 'global' })
     info('正常时', JSON.stringify(r2).slice(0, 200))
     eq('记忆三态：正常文件 → ok', r2.kind, 'ok')
     // ③ 文件坏了 → unreadable（不是 absent）
     fs.writeFileSync(path.join(DST, 'memory.json'), '{ broken')
-    const r3 = mem.readMemories({ kind: 'global' })
+    const r3 = memread.readMemories({ kind: 'global' })
     info('损坏时', JSON.stringify(r3))
     eq('记忆三态：文件损坏 → unreadable（不是 absent）', r3.kind, 'unreadable')
     ok('记忆三态：unreadable 带可读原因', typeof r3.error === 'string' && r3.error.length > 5, r3.error)
-    // ④ 写入路径在 unreadable 时必须拒写，不能覆盖成「只有这一条」
-    const w = mem.writeMemory('新记忆内容', undefined, { kind: 'global' })
-    info('损坏时写入', JSON.stringify(w))
-    ok('记忆三态：读不出时写入必须拒绝（不覆盖成一条）', w.ok === false, JSON.stringify(w))
-    eq('记忆三态：拒绝原因码是 readFailed', w.code, 'readFailed')
+    /*
+     * ④ 写入路径在 unreadable 时必须拒写，不能覆盖成「只有这一条」。
+     * 守卫的位置变过：原来在 `memory-consolidate.ts` 的 `writeMemoryWithConsolidation`（该支路已随
+     * 「归纳移出写入路径」删除），现在在工具层 `memory-tools.ts` 的 `memoryWriteTool`。所以这里必须走
+     * `executeTool('memory_write')`——直接调 `writeMemory` 不会经过守卫，测不到这个语义。
+     */
+    const { executeTool } = await import('../../apps/desktop/src/main/services/tools')
+    const w = (await executeTool(
+      'memory_write',
+      { type: 'user', title: '新记忆标题', body: '新记忆内容' },
+      {
+        workspaceRoot: DST,
+        memoryAccess: { global: 'rw', role: { personaId: 'test', name: 'test', mode: 'rw' }, project: 'rw' }
+      }
+    ))
+    info('损坏时写入', JSON.stringify(w).slice(0, 300))
+    ok('记忆三态：读不出时写入必须拒绝（不覆盖成一条）', w.isError === true && w.summary === '未写入', JSON.stringify(w).slice(0, 200))
     // 原文件必须没被覆盖
     eq('记忆三态：读不出时原文件内容未被覆盖', fs.readFileSync(path.join(DST, 'memory.json'), 'utf8'), '{ broken')
   }
@@ -167,49 +180,23 @@ const info = (l, v) => console.log(`INFO ${l} :: ${v}`)
     fs.mkdirSync(projectDir, { recursive: true })
     fs.writeFileSync(path.join(projectDir, 'memory.json'),
       JSON.stringify({ version: 1, root: mainRepo, entries: [{ id: 'p_1', content: '主仓记忆', createdAt: 1, updatedAt: 1 }] }))
-    const readFromWt = mem.readMemories({ kind: 'project', root: scope.projectMemoryRootOf(wt) })
+    const readFromWt = (await import('../../apps/desktop/src/main/services/memory-read')).readMemories({
+      kind: 'project',
+      root: scope.projectMemoryRootOf(wt)
+    })
     info('从 worktree 读', JSON.stringify(readFromWt).slice(0, 200))
     eq('worktree 会话能读到主仓记忆（不是空的）', readFromWt.kind, 'ok')
     eq('worktree 读到的条目数', readFromWt.entries?.length ?? 0, 1)
   }
 
-  S.consolidate = async () => {
-    const mem = await import('../../apps/desktop/src/main/services/memory')
-    const cons = await import('../../apps/desktop/src/main/services/memory-consolidate')
-    info('memory-consolidate 导出', JSON.stringify(Object.keys(cons)))
-    // 塞满全局记忆到超预算
-    const big = 'x'.repeat(50)
-    const entries = []
-    for (let i = 0; i < 95; i++) entries.push({ id: 'm_' + i, content: big, createdAt: 1, updatedAt: 1 })
-    fs.writeFileSync(path.join(DST, 'memory.json'), JSON.stringify({ version: 1, entries }))
-    const limits = mem.memoryLimits({ kind: 'global' })
-    info('全局上限', JSON.stringify(limits))
-    const used = entries.reduce((n, e) => n + mem.formatMemoryLine(e).length, 0)
-    info('当前占用', String(used) + ' / 预算 ' + limits.budget)
-    ok('前置：确实是满的', used > limits.budget, `${used} > ${limits.budget}`)
-    // 不传模型 → 直接拒写（原行为）
-    const plain = mem.writeMemory('一条新记忆', undefined, { kind: 'global' })
-    info('无模型时写入', JSON.stringify(plain))
-    eq('无模型（定时任务/面板）时仍拒写', plain.ok, false)
-    ok('拒写码是超预算类（budget/full 都表示写满）', plain.code === 'budget' || plain.code === 'full', plain.code)
-    // 真正的归纳：带模型时应先归纳再写（模型桩给个能返回压缩结果的假模型）
-    const cons2 = await import('../../apps/desktop/src/main/services/memory-consolidate')
-    const fakeModel = {
-      async *stream() {
-        // 归纳要求模型返回 JSON 数组：把 95 条压成 2 条
-        yield { type: 'text', text: JSON.stringify([
-          { id: 'm_0', content: '合并后的一条' },
-          { id: 'm_1', content: '合并后的另一条' }
-        ]) }
-      }
-    }
-    const w2 = await cons2.writeMemoryWithConsolidation('新的记忆内容', undefined, { kind: 'global' }, fakeModel)
-    info('带模型写入', JSON.stringify(w2).slice(0, 400))
-    ok('归纳：写满时带模型会先归纳再写（ok 或有明确失败原因）',
-       typeof w2 === 'object' && ('ok' in w2), JSON.stringify(Object.keys(w2 || {})))
-    const after = mem.readMemories({ kind: 'global' })
-    info('归纳后条目数', String(after.entries.length))
-  }
+  /*
+   * 原 S.consolidate（记忆写满自动归纳）已退役，整段删除。两条原因：
+   * ① 它测的入口 `writeMemoryWithConsolidation` 已随「归纳移出写入路径」一起删除（写满改由 memory.ts
+   *    把最久未更新的旧条目搬进遗忘区，见 memory-archive.ts，判据是 .deva/qa/check-memory-archive.cjs）；
+   * ② 它本身早已失效：用的是 v1 的字符串 API（`writeMemory('一条新记忆', …)`）与 v1 条目形状
+   *    （`content` 字段），v2 下 `writeMemory` 要 `MemoryInput` 对象、条目是 type/title/body。
+   * 留着只会一直报红或假装绿，不如删掉——现在跑 `consolidate` 这个 case 会报 unknown case。
+   */
 
   const fn = S[kase]
   if (!fn) { console.error('unknown case', kase); process.exit(2) }

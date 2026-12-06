@@ -36,7 +36,6 @@ const CASES = {
   'sec-tri': { file: 'accept-merge-check.cjs', argv: ['sec-tri'], what: '密钥四态（store-unreadable ≠ absent）' },
   'model-kinds': { file: 'accept-merge-check.cjs', argv: ['model-kinds'], what: '模型失效五类' },
   'wk-mem': { file: 'accept-merge-check.cjs', argv: ['wk-mem'], what: 'worktree 会话读主仓记忆' },
-  consolidate: { file: 'accept-merge-check.cjs', argv: ['consolidate'], what: '记忆写满自动归纳（需真实模型，通常会 SKIP）' },
   'src-readonly': { file: 'accept-src-readonly.cjs', argv: [], what: '导入不碰原版 ~/.deva（需真实数据）' },
   'ipc-pairs': { file: 'accept-ipc-pairs.cjs', argv: [], what: 'preload ↔ 主进程 handler 双向核对' }
 }

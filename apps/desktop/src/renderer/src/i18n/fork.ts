@@ -574,8 +574,8 @@ export const forkZhCN = {
        * 草稿卡的「确认」。**必须说清会去哪**，不能只写「确认」。
        *
        * 原来这里是「确认」两个字，实测用户看了直接问「确认会让用户误导」——
-       * 草稿成立后会**前进一列**，而拖过列那张卡的「确认留在此列」是**留本列**，
-       * 同一个词指向两个相反结果，只能靠上下文猜。所以草稿这边补上「成立」这个后果。
+       * 草稿转正与拖过列那张卡的「确认留在此列」是两个不同后果（转正≠换列，见下条），
+       * 同一个词指向两个不同结果，只能靠上下文猜。所以草稿这边补上「成立」这个后果。
        *
        * 仍然不带列名（不像 `advance` 那样写「推进到{col}」）：草稿的下一列取决于它现在在哪，
        * 而卡面上列名就在左边，写进按钮会与列标题重复，也让按钮在不同列长度不一。
@@ -584,8 +584,8 @@ export const forkZhCN = {
       confirmDraft: '确认成立',
       discardDraft: '丢弃',
       /* 拖过列的卡（dragged: true）与草稿是两种不同的「未确认」：
-         - 草稿 = 这张卡还成不成立（成立才进流程，所以确认时前进一列）
-         - 拖过 = 这次改列算不算数（卡已经成立，确认只清标记，**不前进**）
+         - 草稿 = 这张卡还成不成立（转成正式卡，**列不动**——转正≠过质量门）
+         - 拖过 = 这次改列算不算数（卡已经成立，确认只清标记，**也不换列**）
          两者按钮文案必须分开，否则用户会以为点「确认」都会把卡往下推。 */
       confirmColumn: '确认留在此列',
       columnConfirmed: '已确认留在本列',
@@ -926,7 +926,9 @@ export const forkZhCN = {
       rollbackEvidenceItem: '- 「{conclusion}」（涉及 {scope}，{stage}级）',
       rollbackEvidenceSource:
         '原文依据（`.deva/art/article.md:128`）：「如果评论涉及需求语义或范围变更，会回到 requirements 或 plan 阶段重新确认，而不是在当前层面硬改」。',
-      confirmed: '已确认，卡片进入下一列',
+      /* 草稿转正 = **原地转成正式卡，列不动**（`board-card.ts` 的 `confirmDraft` 只清 draft/dragged）。
+         文案必须如实说「转成正式卡」，不能说「进入下一列」——那会让人以为卡换了列。 */
+      confirmed: '已确认，卡片已转为正式卡',
       confirmFailed: '无法确认这张卡，可能已被改动',
       setColumnFailed: '无法移动这张卡，可能已被改动',
       /* 推进后的「撤销」toast：撤销过期（8 秒内用户又动过这张卡）与撤销失败分开说。 */
@@ -1047,8 +1049,9 @@ export const forkZhCN = {
       kind_bug: 'Bug',
       rowKind: '类型',
       rowClaim: '认领会话',
-      /* C 草稿转正确认卡（内联版）—— kind 文案明确「你建的草稿」，与 B「AI 提议新需求」区分。 */
-      draftKind: '草稿转正（你建的草稿）',
+      /* C 草稿转正确认卡（内联版）—— kind 只写卡种，不带归属：这条卡必然出现在
+         「AI 用 `board_create` 建了草稿」之后，谁建的对用户没有信息量，写进卡头是废话。 */
+      draftKind: '草稿转正',
       /* `draftBadge` 复用上面看板域已有的同值同义词条（`cf.board.draftBadge`），
          不再重复定义——对象字面量重复键会让 tsc 报 TS1117。 */
       draftBody: '确认后这张卡转为正式卡，并关联到本会话，之后评论会唤醒本会话。',
@@ -1938,7 +1941,8 @@ export const forkEn = {
       rollbackEvidenceItem: '- "{conclusion}" ({scope}, {stage} level)',
       rollbackEvidenceSource:
         'Source (`.deva/art/article.md:128`): "if the comment involves a change of requirement semantics or scope, it goes back to the requirements or plan stage for re-confirmation, rather than being patched in place."',
-      confirmed: 'Confirmed; the card moved to the next column',
+      /* Confirming a draft turns it into a regular card **in place, the column does not change**. */
+      confirmed: 'Confirmed; the card is now a regular card',
       confirmFailed: 'Could not confirm this card; it may have changed',
       setColumnFailed: 'Could not move this card; it may have changed',
       undoStale: 'This card has changed since; not undone (avoids overwriting your later changes)',
@@ -2036,7 +2040,7 @@ export const forkEn = {
       kind_bug: 'Bug',
       rowKind: 'Type',
       rowClaim: 'Claimed by',
-      draftKind: 'Draft to real card (created by you)',
+      draftKind: 'Draft to real card',
       draftBody: 'Once confirmed it becomes a real card and is linked to this conversation, so comments wake this conversation.',
       draftConfirm: 'Confirm',
       draftCancel: 'Cancel',

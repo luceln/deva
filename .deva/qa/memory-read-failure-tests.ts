@@ -26,7 +26,7 @@ export async function memoryReadFailure(eq: Eq): Promise<void> {
       })
       return { code: child.status ?? -1, out: `${child.stdout ?? ''}${child.stderr ?? ''}` }
     }
-    for (const name of ['condense', 'panel', 'deleteTool', 'consolidate', 'readTool']) {
+    for (const name of ['condense', 'panel', 'deleteTool', 'writeTool', 'readTool']) {
       const r = run(name)
       eq(`memreadfail/${name}: sub-process exit 0`, r.code, 0)
       if (r.out.includes('FAIL '))
@@ -137,20 +137,26 @@ export async function memoryReadFailure(eq: Eq): Promise<void> {
     )
   }
 
-  if (step === 'consolidate') {
+  if (step === 'writeTool') {
     /*
-     * 撞上限自动归纳这条路：入口同样先 listMemories()。文件损坏时它会把「已满需要归纳」误判成
-     * 「没有可归纳的条目」，于是写不进去的那条被报成普通失败，真正原因（文件坏了）看不到。
+     * 写入这条路：守卫原先在 `memory-consolidate.ts` 的 `writeMemoryWithConsolidation` 里（归纳已下线，
+     * 那条支路整段删除），现在搬到工具层 `memory-tools.ts` 的 `memoryWriteTool`。
+     * 语义不变：文件读不出来时绝不能把盘上内容当空、拿一条新增覆盖掉整份还能抢救的记忆。
      */
-    const { writeMemoryWithConsolidation } = await import('../../apps/desktop/src/main/services/memory-consolidate')
-    const { GLOBAL_SCOPE } = await import('../../apps/desktop/src/main/services/memory')
-    const w = await writeMemoryWithConsolidation(
-      '一条新记忆',
-      undefined,
-      GLOBAL_SCOPE,
-      { adapter: 'openai', providerId: 'x', baseURL: 'http://127.0.0.1:1/v1', model: 'm' } as never
-    )
-    eq('consolidate: 写不进去', w.result.ok, false)
-    eq('consolidate: 失败原因指向读不出来', /读不出/.test(String(w.failure ?? w.result.ok ? '' : w.result.error)), true)
+    const { executeTool } = await import('../../apps/desktop/src/main/services/tools')
+    const before = fs.readFileSync(path.join(home, 'memory.json'), 'utf8')
+    const r = (await executeTool(
+      'memory_write',
+      { type: 'user', title: '新的一条', body: 'x' },
+      {
+        memoryScopeRoot: undefined,
+        workspaceRoot: home,
+        memoryAccess: { global: 'rw', role: { personaId: 'test', name: 'test', mode: 'rw' }, project: 'rw' }
+      } as never
+    )) as { content: string; summary: string; isError?: boolean }
+    eq('writeTool: 失败原因指向读不出来', /读不出/.test(r.content), true)
+    eq('writeTool: 摘要标明未写入（不是 NO_ACCESS 的「不可用」）', r.summary, '未写入')
+    eq('writeTool: 坏文件一个字节都没动', fs.readFileSync(path.join(home, 'memory.json'), 'utf8'), before)
+    eq('writeTool: 没有生成遗忘区文件（说明没走到搬走那一步）', fs.existsSync(path.join(home, 'memory-archive.json')), false)
   }
 }

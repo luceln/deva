@@ -177,7 +177,8 @@ export function BoardPane({
      diff 体积比卡数据大得多，塞进卡对象会让每次广播都拖着它走。 */
   const [commitFiles, setCommitFiles] = useState<BoardCommitFile[]>([])
   /** 详情页返回时要还原的滚动位置。
-   *  看板的滚动实际发生在两处：`.bd__cols`（横向，列多时）与每列内部的 `.bd__colbody`（纵向）。
+   *  看板的滚动实际发生在两处：`.bd__cols`（横向，列多时）与每列内部的
+   *  `.bd__colbody__scroller`（纵向，列体自己是 `overflow: hidden`，见 `BoardColumnScroll`）。
    *  只记容器一个值会「返回后列内还是滚在下面」，所以要按列把纵向位置一起记下来。 */
   const scrollRef = useRef<{ left: number; cols: number[] }>({ left: 0, cols: [] })
   const boardRef = useRef<HTMLDivElement | null>(null)
@@ -438,7 +439,7 @@ export function BoardPane({
     const el = boardRef.current
     scrollRef.current = {
       left: el?.scrollLeft ?? 0,
-      cols: [...(el?.querySelectorAll('.bd__colbody') ?? [])].map((c) => c.scrollTop)
+      cols: [...(el?.querySelectorAll('.bd__colbody__scroller') ?? [])].map((c) => c.scrollTop)
     }
     setDetailTab(id, tab)
     setScreen({ kind: 'detail', cardId: id, fromParentId })
@@ -455,7 +456,7 @@ export function BoardPane({
       const el = boardRef.current
       if (!el) return
       el.scrollLeft = scrollRef.current.left
-      const bodies = [...el.querySelectorAll('.bd__colbody')]
+      const bodies = [...el.querySelectorAll('.bd__colbody__scroller')]
       scrollRef.current.cols.forEach((v, i) => {
         if (bodies[i]) bodies[i].scrollTop = v
       })
@@ -466,8 +467,8 @@ export function BoardPane({
     /* 设置「拖到实现中时自动确认」开着且拖进末列 → 这次移动直接算认可（`dragged: false`）。
        关掉时 `dragged: true`，卡上出现「手工改列，未确认」并给出确认入口。
        **已取消列不参与这个判定**：它是旁路终点，没有「留在本列确认」这回事，拖进去不该带未确认徽标。
-       **注意不要在这里调 `confirmDraft`**：那是「草稿转正 + 前进一列」，
-       拿它当「认可这次移动」会把卡又推一格（语义串了，是上一轮遗留的写法）。 */
+       **注意不要在这里调 `confirmDraft`**：那是「草稿原地转正，列不动」，
+       拿它当「认可这次移动」既不会真的改列、语义也串了（上一轮遗留的写法）。 */
     const dragged = isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
     const r = await boardApi().setColumn(cardId, column as BoardColumn, dragged)
     applyWrite(r, 'cf.board.setColumnFailed')

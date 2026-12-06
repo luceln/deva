@@ -13,9 +13,9 @@ import { projectMemoryRootOf } from './worktree/scope'
  *
  * ## 为什么单独一个模块
  *
- * 归属判定与提示词在 `memory-consolidate.ts`，但「这个模型现在到底能不能用」属于另一件事：
+ * 归属判定与提示词在 `memory-condense.ts`，但「这个模型现在到底能不能用」属于另一件事：
  * 要看配置（provider / model 在不在、是否停用）、还要看密钥能不能读出来。把这些塞进 `memory.ts`
- * 会让那个模块反向依赖 model-resolve / secrets，而 `memory-consolidate` 已经依赖 `memory`——
+ * 会让那个模块反向依赖 model-resolve / secrets，而 `memory-condense` 已经依赖 `memory`——
  * 容易绕成环。这里只做**编排**：判可用性 → 组 CompactModelConfig → 调 condense。
  *
  * ## 为什么模型可用性要提前判，而且判得比 `resolveAvailability` 多一层

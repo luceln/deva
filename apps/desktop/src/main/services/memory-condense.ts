@@ -3,12 +3,12 @@
  *
  * ## 为什么单独一个文件
  *
- * 上游 `memory-consolidate.ts` 只有「撞上限时自动归纳」入口（`writeMemoryWithConsolidation`），
- * 没有用户主动「把已经超限的记忆先压下去」的纯压缩入口。撞上限的自动归纳是「写新条目时顺便整理」，
- * 帮不了「已经超限、只想先压下去」这个场景（导入报告里那个按钮就是它）。这部分是二开独有，随合并取
- * 上游版 `memory-consolidate.ts` 一起消失了，因此在这里按 fork 原实现重建，挂在上游版之上，不改上游主体。
+ * 上游 `memory-consolidate.ts` 原来只有「撞上限时自动归纳」入口（`writeMemoryWithConsolidation`），
+ * 没有用户主动「把已经超限的记忆先压下去」的纯压缩入口；那条自动归纳已下线（写满改由 `memory.ts` 把
+ * 旧条目搬进遗忘区，见 memory-archive.ts），这里保留的是**唯一**需要调模型的整理入口：用户显式点
+ * 「一键整理」时（导入报告里那个按钮）才走。二开独有，不改上游主体。
  *
- * ## 与自动归纳的区别
+ * ## 与自动归纳（已下线）的区别
  *
  * - **不引入任何新内容**：prompt 里没有「即将写入的新记忆」，规则里也没有「和新记忆重复的删掉」。
  *   拿带 incoming 的那份做纯压缩，模型会以为要给某条新内容腾位置而多删。
@@ -107,7 +107,7 @@ const inflight = new Map<string, Promise<CondenseResult>>()
 /**
  * 纯压缩入口：读当前记忆 → 交给模型精简 → 过并发守卫与超限校验 → 备份后写回。
  *
- * 与自动归纳共用 `askMemoryModel` / `parseJsonEntries` / 备份 / 并发守卫，但**不引入新内容**。
+ * 用 `memory-consolidate.ts` 的 `askMemoryModel` / `parseJsonEntries` / 备份，以及 `memory-guard` 的并发守卫，但**不引入新内容**。
  */
 export async function condenseMemories(
   scope: MemoryScope,
@@ -265,9 +265,9 @@ function buildCondensePrompt(scope: MemoryScope, entries: MemoryEntry[]): { syst
  * 解析并校验模型给出的条目（纯压缩口径：没有 incoming，故不做「为新条目预留」的检查）。
  * 不合格（解析不了、有条目超长、整理后仍接近上限）一律不用。
  *
- * 下面是上游 `memory-consolidate.ts` 那条映射循环的**行为变体**（少了「跳过 incoming 同名」、
- * 拒绝文案与「仍接近上限」的判据也不同，因为纯压缩没有 incoming、不做 +1 预留），不能直接共用，
- * 故整体标 `jscpd:ignore`，与上游的差异是有意的。
+ * 下面是原「写满自动归纳」那条映射循环的**行为变体**（那条支路已删，这里保留纯压缩口径：少了「跳过 incoming 同名」、
+ * 拒绝文案与「仍接近上限」的判据也不同，因为纯压缩没有 incoming、不做 +1 预留），
+ * 整体标 `jscpd:ignore`，与当年那版的差异是有意的。
  */
 function parseEntries(
   text: string,

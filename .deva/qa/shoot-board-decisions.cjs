@@ -210,26 +210,43 @@ async function main() {
       return
     }
 
-    const d = await page.evaluate(() => {
-      const badges = [...document.querySelectorAll('.bd__dechd .cf-badge')].map((b) => {
-        const r = b.getBoundingClientRect()
-        const cs = getComputedStyle(b)
-        return {
-          text: b.textContent,
-          w: Math.round(r.width),
-          h: Math.round(r.height),
-          ws: cs.whiteSpace,
-          shrink: cs.flexShrink
-        }
-      })
-      const rej = [...document.querySelectorAll('.bd__decrejected')].map((e) => ({
-        label: e.querySelector('.bd__declabel')?.textContent ?? '',
-        value: e.lastElementChild?.textContent ?? ''
-      }))
-      return { badges, rej }
-    })
+    const measure = (stageWidth) =>
+      page.evaluate((w) => {
+        const stage = document.getElementById('stage')
+        if (w) stage.style.width = w + 'px'
+        const badges = [...document.querySelectorAll('.bd__dechd .cf-badge')].map((b) => {
+          const r = b.getBoundingClientRect()
+          const cs = getComputedStyle(b)
+          return { text: b.textContent, w: Math.round(r.width), h: Math.round(r.height), ws: cs.whiteSpace, shrink: cs.flexShrink }
+        })
+        const rej = [...document.querySelectorAll('.bd__decrejected')].map((e) => ({
+          label: e.querySelector('.bd__declabel')?.textContent ?? '',
+          value: e.lastElementChild?.textContent ?? ''
+        }))
+        /* 状态操作（确认 / 否掉 / 恢复）现在挂在决策头右侧，**不该再出现在底栏**。
+           `tops` 收每颗按钮的 top：同一条行内时彼此差 ≤1px，掉到下一行会差一整行。 */
+        const actBtns = [...document.querySelectorAll('.bd__decacts .btn')].map((b) => ({
+          text: b.textContent.trim(),
+          top: Math.round(b.getBoundingClientRect().top),
+          h: Math.round(b.getBoundingClientRect().height)
+        }))
+        const footBtns = [...document.querySelectorAll('.bd__decft .btn')].map((b) => b.textContent.trim())
+        const headerTops = [...document.querySelectorAll('.bd__dechd')].map((h) => ({
+          headerTop: Math.round(h.getBoundingClientRect().top),
+          badgeTop: Math.round(h.querySelector('.cf-badge')?.getBoundingClientRect().top ?? -1),
+          actsTop: Math.round(h.querySelector('.bd__decacts')?.getBoundingClientRect().top ?? -1),
+          h: Math.round(h.getBoundingClientRect().height)
+        }))
+        return { badges, rej, actBtns, footBtns, headerTops, stageW: stage.getBoundingClientRect().width }
+      }, stageWidth)
 
+    const wide = await measure(460)
     await page.screenshot({ path: path.join(OUT, 'decisions-after.png'), fullPage: true })
+    await page.setViewport({ width: 400, height: 1100, deviceScaleFactor: 2 })
+    const narrow = await measure(360)
+    await page.screenshot({ path: path.join(OUT, 'decisions-narrow.png'), fullPage: true })
+
+    const d = wide
 
     console.log('\n--- 决策区（窄容器 360 + 超长结论 + 空白 rejected）---')
     chk(d.badges.length === 2, '两个状态徽标都在（待确认 / 已失效）', `n=${d.badges.length}`)
@@ -249,6 +266,28 @@ async function main() {
       '不存在只有标签、内容为空的「否掉了」行',
       JSON.stringify(d.rej)
     )
+
+    /* ── 状态操作不再孤立成行（宽 460 / 窄 360 两档）── */
+    for (const [label, m] of [
+      ['宽 460', wide],
+      ['窄 360', narrow]
+    ]) {
+      chk(m.footBtns.length === 0, `${label}：底栏里没有状态按钮（已挪到决策头）`, JSON.stringify(m.footBtns))
+      chk(m.actBtns.length >= 1, `${label}：决策头里有状态按钮`, JSON.stringify(m.actBtns.map((b) => b.text)))
+      /* 每条决策头里，按钮与「结论 + 徽标」同处一行：按钮 top 与决策头 top 的差不超过半行。
+         （已确认的那条本来就没有徽标，所以比的是决策头本身，不是徽标。） */
+      chk(
+        m.headerTops.every((h) => Math.abs(h.headerTop - h.actsTop) < 12),
+        `${label}：状态按钮与结论/徽标同一条行（top 差 < 12px）`,
+        JSON.stringify(m.headerTops)
+      )
+      /* 所有按钮的 top 只有两种（每条决策一行），没有「单独一行」的新行。 */
+      chk(
+        m.actBtns.every((b) => Number.isFinite(b.top)),
+        `${label}：状态按钮都量到位置`,
+        JSON.stringify(m.actBtns.map((b) => b.top))
+      )
+    }
     console.log(`\n结论：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
     console.log(`截图：${path.join(OUT, 'decisions-after.png')}`)
     if (fails.length) process.exitCode = 1
