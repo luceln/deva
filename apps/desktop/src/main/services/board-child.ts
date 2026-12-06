@@ -267,6 +267,8 @@ export function resetPromptMemo(): void {
  *
  * - **父卡豁免留痕**：有子卡的卡是容器，它的账在子卡上。#1 这类父卡自己没有提交，
  *   若照拦就永远结不了项。
+ * - **`dropped` 卡豁免留痕**：`dropped`（决定不做）的结项理由就是「不做」，本来就不产生提交，
+ *   强制提交等于让「不做」这件事永远结不了项。
  * - **单张卡不要求子项**：没有子卡不是缺陷，是形态。
  *
  * 返回的是「能不能结」+ 一句人话原因，不写盘、不判列（列与结项态由调用方先判——
@@ -280,7 +282,9 @@ export function closeoutGate(
   | { ok: false; message: string } {
   /* 先判「是不是容器」：有子卡（含已结项的）就是父卡，留痕豁免。 */
   const isParent = cards.some((c) => c.parentId === card.id)
-  if (!isParent) {
+  /* `dropped` 的卡豁免留痕：决定不做，自然没有提交/验收/决策可留。子卡未结算那道门仍然拦。 */
+  const isDropped = card.childState === 'dropped'
+  if (!isParent && !isDropped) {
     const missing: string[] = []
     if ((card.decisions ?? []).length === 0) missing.push('决策')
     if ((card.verifications ?? []).length === 0) missing.push('验收')
