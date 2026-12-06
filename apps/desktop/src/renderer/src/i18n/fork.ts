@@ -552,10 +552,13 @@ export const forkZhCN = {
       kidDropped: '已废弃',
       kidShelved: '已搁置',
       kidShelvedFrom: '已搁置（原：{state}）',
-      kidsTab: '子项',
-      /* 三种「没有」用三句不同的话说 —— 混成一句会让人以为可以加。 */
-      kidsEmpty: '还没有拆出子项',
-      kidsIsChild: '这块本身是子项，不再往下拆',
+      /* 父卡这页是「子卡」列表；子卡那页换成「功能点」（见 BoardCardDetail.renderKids）。
+         标题用「子卡」比「子项」准确：这一页装的是真卡片，不是抽象条目。 */
+      kidsTab: '子卡',
+      kidsEmpty: '还没有拆出子卡',
+      /* 子卡没有功能点时引导去描述里加清单 —— 功能点的唯一来源是描述正文的 `- [ ]`。 */
+      featurePointsTab: '功能点',
+      featurePointsEmpty: '还没有功能点，在描述里用 - [ ] 加清单',
       /* 窄条专用的 `emptyColNarrow` 已删：空列不再收窄，所有空列都写「暂无卡片」。 */
       emptyBoard: '这张板上还没有卡',
       /* 筛出 0 张时的空态。现在有三个可叠加的条件，点名「哪个筛选下没有」做不到
@@ -1664,9 +1667,10 @@ export const forkEn = {
       kidDropped: 'Dropped',
       kidShelved: 'Shelved',
       kidShelvedFrom: 'Shelved (was: {state})',
-      kidsTab: 'Sub-items',
-      kidsEmpty: 'No sub-items yet',
-      kidsIsChild: 'This is a sub-item, it does not break down further',
+      kidsTab: 'Sub-cards',
+      kidsEmpty: 'No sub-cards yet',
+      featurePointsTab: 'Features',
+      featurePointsEmpty: 'No feature points yet. Add a - [ ] checklist in the description.',
       emptyBoard: 'No cards on this board yet',
       /* Three stackable filter conditions cannot be named in one sentence
          ("search for key AND over 7 days AND no report"), so this just says

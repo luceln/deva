@@ -702,6 +702,47 @@
 
 /* 展开后的列表：自己滚，不把整列撑爆。
    6 行是**估的**（3a 待定项 3），真实卡高量出来再改这个数。 */
+/* 子卡「功能点」：把描述正文的 `- [ ]` 清单渲染成可勾选列表（写回同一段正文，见
+   `board-shared.ts` 的 `taskItems` / `toggleTaskItem`）。长清单自己滚，不把卡片撑破。 */
+.bd__fplist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+.bd__fpitem {
+  margin: 0;
+}
+.bd__fprow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: 4px 2px;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.bd__fprow:hover {
+  background: var(--bg-hover);
+}
+/* 原生勾选框：`forced-colors` 下由系统接管配色，不会因自定义色而看不见。 */
+.bd__fpbox {
+  flex: none;
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+.bd__fptext {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bd__fptext.is-done {
+  color: var(--fg-subtle);
+  text-decoration: line-through;
+}
+
 .bd__kidlist {
   display: flex;
   flex-direction: column;

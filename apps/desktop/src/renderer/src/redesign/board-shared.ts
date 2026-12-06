@@ -269,39 +269,90 @@ export function missingSectionsOf(comment: { authorId: string; body: string; sys
 }
 
 /**
- * 描述正文里任务列表的进度（`- [ ]` / `- [x]`）。
+ * 描述正文里的一条任务项（`- [ ]` / `- [x]`）。
+ * `index` 是「在全部任务项里的序号」（不是行号）；`line` 是原始行号（0 基，`split('\n')` 的坐标）。
+ */
+export interface TaskItem {
+  index: number
+  line: number
+  checked: boolean
+  text: string
+}
+
+/**
+ * 把描述正文解析成任务项列表（`- [ ]` / `- [x]`）。
  *
- * **为什么从正文解析而不是存字段**：步骤已并入描述正文（用户：删独立区块，步骤进描述）。
- * 计数的唯一来源必须是那段正文本身，否则会存在两份真值——正文改了、计数不动。
- * GitHub 对 issue 里的 tasklist 也给同样的进度摘要，这条路有先例。
+ * **这是任务清单的唯一解析入口**：`taskProgress` 也走它，两处（进度计数 / 功能点清单）
+ * 永远同一来源，不会出现「两个数字对不上」的第二份真值。
  *
  * 容错口径（实测这三类都要算上）：
  * - `- [x]`（小写）与 `- [X]`（大写）都算勾上
  * - `*` / `+` 作为列表符号也接受（Markdown 三者等价）
  * - **缩进的子项也算**（`  - [ ] 子步骤`），否则嵌套清单的进度会漏
  * - 行内代码/围栏代码块里的 `- [ ]` **不算**：那不是任务项，只是文本
+ */
+export function taskItems(md: string): TaskItem[] {
+  const out: TaskItem[] = []
+  let inFence = false
+  md.split('\n').forEach((line, lineNo) => {
+    /* 围栏代码块开关：``` 或 ~~~ 起止。块内一切都是文本，不可能是任务项。 */
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence
+      return
+    }
+    if (inFence) return
+    /* 去掉行内代码再匹配：`- [ ]` 若被反引号包着就是示例文本，不是任务。 */
+    const bare = line.replace(/`[^`]*`/g, '')
+    const m = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\S/.exec(bare)
+    if (!m) return
+    out.push({
+      index: out.length,
+      line: lineNo,
+      checked: m[1] !== ' ',
+      /* 文本取**原始行**去掉列表前缀，保留行内 Markdown（与正文同源，不另做渲染决策）。 */
+      text: line.replace(/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/, '')
+    })
+  })
+  return out
+}
+
+/**
+ * 描述正文里任务列表的进度（`- [ ]` / `- [x]`）。
+ *
+ * **为什么从正文解析而不是存字段**：步骤已并入描述正文（用户：删独立区块，步骤进描述）。
+ * 计数的唯一来源必须是那段正文本身，否则会存在两份真值——正文改了、计数不动。
+ * GitHub 对 issue 里的 tasklist 也给同样的进度摘要，这条路有先例。
  *
  * 返回 `null` 表示「正文里没有任务列表」——调用方据此**不显示计数**（不要显示 `0/0`）。
  */
 export function taskProgress(md: string): { done: number; total: number } | null {
-  let inFence = false
-  let done = 0
-  let total = 0
-  for (const line of md.split('\n')) {
-    /* 围栏代码块开关：``` 或 ~~~ 起止。块内一切都是文本，不可能是任务项。 */
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence
-      continue
-    }
-    if (inFence) continue
-    /* 去掉行内代码再匹配：`- [ ]` 若被反引号包着就是示例文本，不是任务。 */
-    const bare = line.replace(/`[^`]*`/g, '')
-    const m = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\S/.exec(bare)
-    if (!m) continue
-    total += 1
-    if (m[1] !== ' ') done += 1
-  }
-  return total > 0 ? { done, total } : null
+  const items = taskItems(md)
+  if (!items.length) return null
+  return { done: items.filter((i) => i.checked).length, total: items.length }
+}
+
+/**
+ * 切换第 `index` 条任务项的勾选状态，**只改那一行**的 `[ ]` / `[x]`：
+ * 不改缩进、不改列表符号、不重排、不动其它文本与 Markdown 结构。
+ *
+ * **为什么按序号而不按文本定位**：两条任务项文本可以完全相同（「- [ ] 测试」出现两次），
+ * 按 `indexOf(text)` 首次匹配会永远改到第一条。这里直接拿 `taskItems` 给出的**行号**定位，
+ * 天然区分重复文本。
+ *
+ * 纯函数、幂等：同一输入连调两次，第二次因为状态已变会切回去（调用方按当前勾选态调用即可），
+ * 不做额外状态缓存。
+ */
+export function toggleTaskItem(md: string, index: number): string {
+  const items = taskItems(md)
+  const target = items[index]
+  if (!target) return md
+  const lines = md.split('\n')
+  /* 锚在行首，只替换第一个 `[ ]`/`[x]` 里的那个字符；后面的一切原样保留。 */
+  lines[target.line] = lines[target.line].replace(
+    /^([ \t]*[-*+][ \t]+\[)([ xX])(\])/,
+    (_m, head: string, mark: string, tail: string) => head + (mark === ' ' ? 'x' : ' ') + tail
+  )
+  return lines.join('\n')
 }
 
 /* ══════════════════════ 停滞（stale） ══════════════════════ */
