@@ -162,18 +162,28 @@ function staticChecks() {
     chk(got === 150, 'S4e 数值：a.scrollTop=100, delta=50, 当前 180 → 落点 150', `实测 ${got}`)
   }
 
-  /* S5 补段 effect 只由 win 驱动 */
-  const eff = code.match(/loadLater\(\)[\s\S]{0,160}?\}, \[([^\]]*)\]\)/)
-  chk(!!eff, 'S5a 找得到补段 effect 的依赖数组')
-  chk(!!eff && eff[1].replace(/\s+/g, '') === 'win', 'S5b 依赖只有 win，不含 messages', eff ? `[${eff[1]}]` : '')
+  /* S5 补段 effect 只由 win 驱动。
+     不用 `[\s\S]{0,160}?` 这类跨行窗口：它能跨过任意 160 个字符，中间夹什么都算过。
+     改成「精确串 + 先后顺序」，位置有歧义就用 indexOf 的第二参数从上一处往后找。 */
+  const iLoadLater = code.indexOf('loadLater()')
+  chk(iLoadLater >= 0, 'S5a 找得到补段 effect 里的 loadLater()')
+  const iWinDeps = iLoadLater >= 0 ? code.indexOf('}, [win])', iLoadLater) : -1
+  chk(iWinDeps > iLoadLater, 'S5b 补段 effect 的依赖数组原文就是 }, [win])', iWinDeps > iLoadLater ? '找到' : '找不到')
   /* 剥注释后再数 messages：注释里提到 messages 不算 */
   chk(!/}, \[win, messages\]\)/.test(code), 'S5c 剥注释后没有 [win, messages] 残留')
 
-  /* S6 索引展开时把当前轮摆到中间；之后只在不可见时才滚 */
-  const center = code.match(
-    /const target = tocCenterTarget\(list, item\)[\s\S]{0,160}?list\.scrollTop = target/
+  /* S6 索引展开时把当前轮摆到中间；之后只在不可见时才滚。
+     同样不用跨行窗口：分别断言「算」和「赋」两件事都在、且先后顺序正确，
+     再补一条真正想说的话——两者之间不许出现 scrollIntoView。 */
+  const iCenter = code.indexOf('const target = tocCenterTarget(list, item)')
+  const iAssign = code.indexOf('list.scrollTop = target')
+  chk(iCenter >= 0, 'S6a 展开首帧用 tocCenterTarget 算出目标')
+  chk(iAssign >= 0, 'S6aa 展开首帧直接把目标赋给 list.scrollTop')
+  chk(iCenter >= 0 && iAssign > iCenter, 'S6ab 先算后赋（顺序不能反）', `center@${iCenter} assign@${iAssign}`)
+  chk(
+    iCenter >= 0 && iAssign > iCenter && !code.slice(iCenter, iAssign).includes('scrollIntoView'),
+    'S6ac 算与赋之间没有 scrollIntoView（首帧不是靠它）'
   )
-  chk(!!center, 'S6a 展开首帧用 tocCenterTarget 算出来并**直接赋 scrollTop**（不是 scrollIntoView）')
   /* follow effect = 唯一还带 scrollIntoView 的那处（`block: 'nearest'` 语义就是「不可见才滚到最近边缘」） */
   const into = code.match(/item\.scrollIntoView\(\{ block: 'nearest' \}\)\s*\n\s*\}, \[([^\]]*)\]\)/)
   chk(!!into, 'S6b 跟随用 scrollIntoView 且找得到它的依赖数组')
