@@ -429,6 +429,7 @@ export const forkZhCN = {
      * 键名短（hf = handoff，与 .cf-hf 类名同族），排查时一眼能对上组件。
      */
     hf: {
+      kind: '成员交差',
       did: '做了什么',
       hit: '遇到什么',
       fix: '怎么解决',
@@ -1564,6 +1565,7 @@ export const forkEn = {
     },
     /* Member handoff report card (W4, features/chat/MemberReportCard.tsx). */
     hf: {
+      kind: 'Member handoff',
       did: 'Did',
       hit: 'Hit',
       fix: 'Fixed',

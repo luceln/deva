@@ -942,8 +942,9 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   )
 
   /*
-   * 成员回传卡的拍板（W4）：用户在卡上点「合并 / 先不合」。只记决定，不跑 git merge
-   * （真合并属另一个功能）。逻辑在 chat-members.ts 的 resolveReport——回传那一整套跟着它走。
+   * 成员回传卡的拍板（W4）：用户在卡上点「合并 / 先不合」。逻辑在 chat-members.ts 的 resolveReport
+   * ——回传那一整套跟着它走。点「合并」在本进程只**记决定 + 唤醒主会话**（enqueueNotice），
+   * 由主智能体在回合内用 git 工具执行合并；主进程不直接跑 git merge。
    */
   ipcMain.handle(
     'chat:resolve-report',
