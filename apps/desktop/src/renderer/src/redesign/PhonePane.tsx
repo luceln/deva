@@ -6,6 +6,7 @@ import { useI18n } from '../i18n/i18n'
 import { useDialog } from '../components/DialogProvider'
 import { useToast } from '../components/ToastProvider'
 import { PlatformLogo } from './PlatformLogo'
+import { PhoneRelaySection } from './PhoneRelaySection'
 import './phone.css'
 
 /**
@@ -365,6 +366,8 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
         )}
         {hasDevices ? <DeviceRows state={state} /> : !panelOpen && <p className="bots-card__empty">{t('phone.rowNone')}</p>}
       </div>
+      {/* 自建中转：方式 / 地址 / 怎么搭。原型阶段假数据，见 PhoneRelaySection 文件头。 */}
+      <PhoneRelaySection />
       <p className="bots-warn">{t('phone.security')}</p>
     </>
   )

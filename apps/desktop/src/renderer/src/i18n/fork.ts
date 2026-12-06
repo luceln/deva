@@ -1194,7 +1194,46 @@ export const forkZhCN = {
         boardCreate: '正在新建看板卡'
       }
     }
-  }
+  },
+  phone: {
+    /* 「Deva 手机版」里的自建中转服务器配置区（本轮是原型，只出界面不写配置）。 */
+    relay: {
+      title: '自建中转服务器',
+      mode: '中转方式',
+      modeHint: '手机扫码后走哪条路',
+      official: '官方中转',
+      self: '自建中转',
+      url: '服务器地址',
+      urlHint: '已配好 https（443）',
+      urlPlaceholder: 'https://你的服务器IP',
+      save: '保存并重新生成二维码',
+      saved: '已保存（原型：假数据，不会写进 config.json）；二维码地址已换成 {url}',
+      emptyUrl: '（还没填）',
+      fold: '还没服务器？看怎么搭',
+      serverTitle: '① 服务器端（Ubuntu）',
+      serverHint: '首次搭建照下面八步做，除第 2 步都在服务器上执行',
+      clientTitle: '② 本地端',
+      clientText: '把上面拿到的 IP 地址填进上面的框 → 保存 → 手机重新扫码即可',
+      copy: '复制',
+      copied: '已复制',
+      s1title: '装 Node.js 20',
+      s1note: '部署脚本会硬校验 Node ≥ 20，先装。',
+      s2title: '部署中转程序',
+      s2note: '这一步在你自己电脑的项目根目录执行；华为云安全组要先放行 80 / 443。',
+      s3title: '让 relay 只听本机',
+      s3note: 'TLS 交给 nginx，8787 不对公网开放。',
+      s4title: '安装 nginx + acme.sh',
+      s4note: '邮箱换成你自己能收信的地址；保留域名（如 example.com）会被拒。',
+      s5title: '签 IP 证书',
+      s5note: '必须是 shortlived 档、按 3 天检查，否则会过期。',
+      s6title: '安装证书 + 配 443 反代',
+      s6note: '先装证书，再把站点配置换成下面这段，最后 reload。',
+      s7title: '验证',
+      s7note: '从外网跑；不加 -k 也能过证书校验才算成。',
+      s8title: '确认自动续期',
+      s8note: '没有 cron 就会在 6 天后过期，必须确认这一条。'
+    }
+  },
 } satisfies MessageTree
 
 export const forkEn = {
@@ -2166,5 +2205,43 @@ export const forkEn = {
         boardCreate: 'Creating card'
       }
     }
-  }
+  },
+  phone: {
+    relay: {
+      title: 'Self-hosted relay',
+      mode: 'Relay mode',
+      modeHint: 'Which route the phone takes after scanning',
+      official: 'Official relay',
+      self: 'Self-hosted',
+      url: 'Server address',
+      urlHint: 'Already serving https (443)',
+      urlPlaceholder: 'https://your-server-ip',
+      save: 'Save and regenerate QR code',
+      saved: 'Saved (prototype: fake data, config.json untouched); QR code now points at {url}',
+      emptyUrl: '(not filled yet)',
+      fold: 'No server yet? Here is how to set it up',
+      serverTitle: '1. Server side (Ubuntu)',
+      serverHint: 'Eight steps for the first setup; all but step 2 run on the server',
+      clientTitle: '2. Local side',
+      clientText: 'Paste the IP address above into the field, save, then scan the new QR code on the phone',
+      copy: 'Copy',
+      copied: 'Copied',
+      s1title: 'Install Node.js 20',
+      s1note: 'The deploy script hard-requires Node ≥ 20.',
+      s2title: 'Deploy the relay program',
+      s2note: 'Run this in your own project root; open TCP 80 / 443 in the cloud security group first.',
+      s3title: 'Make the relay listen locally only',
+      s3note: 'TLS is terminated by nginx; 8787 stays closed to the internet.',
+      s4title: 'Install nginx + acme.sh',
+      s4note: 'Use a mailbox that actually receives mail; reserved domains (example.com) are rejected.',
+      s5title: 'Issue the IP certificate',
+      s5note: 'The shortlived profile and 3-day check are mandatory, otherwise it expires.',
+      s6title: 'Install the certificate and reverse-proxy 443',
+      s6note: 'Install the cert first, replace the site config with the snippet, then reload.',
+      s7title: 'Verify',
+      s7note: 'Run from outside; it only counts if the certificate passes without -k.',
+      s8title: 'Confirm auto-renewal',
+      s8note: 'Without the cron entry it expires in 6 days; this one must be checked.'
+    }
+  },
 } satisfies MessageTree
