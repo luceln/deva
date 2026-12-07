@@ -130,15 +130,18 @@ export function setDecisionStatus(
   if (!d) return { ok: false, reason: 'not-found', message: `这张卡上没有这条决策：${decisionId}` }
 
   const status = input?.status
-  if (status !== 'proposed' && status !== 'confirmed' && status !== 'superseded') {
+  if (status !== 'proposed' && status !== 'confirmed' && status !== 'rejected' && status !== 'superseded') {
     return { ok: false, reason: 'invalid', message: `不是合法的决策状态：${String(status)}` }
   }
   const human = isHuman(caller)
-  if (!human && status === 'confirmed') {
+  if (!human && (status === 'confirmed' || status === 'rejected')) {
     return {
       ok: false,
       reason: 'forbidden',
-      message: '把决策标成「已确认」需要用户本人点（AI 只能提候选）'
+      message:
+        status === 'confirmed'
+          ? '把决策标成「已确认」需要用户本人点（AI 只能提候选）'
+          : '把决策标成「已驳回」需要用户本人点（AI 只能提候选）'
     }
   }
   if (!human && d.decidedBy === 'user') {
@@ -156,6 +159,69 @@ export function setDecisionStatus(
   d.status = status
   if (status === 'superseded') d.supersedes = supersedes
   else delete d.supersedes
+  /*
+   * 驳回理由：只在 `rejected` 时写；切到其它状态一律清掉，避免残留脏值。
+   * 缺失 = 用户未说明 → 不写字段（**绝不补「未说明」这类中文哨兵串**）。
+   */
+  if (status === 'rejected') {
+    const rejectReason = typeof input.rejectReason === 'string' ? input.rejectReason.trim() : ''
+    if (rejectReason) d.rejectReason = rejectReason
+    else delete d.rejectReason
+    /* 驳回是人的动作（上面已拦 AI），这条记录的裁断人记成用户。 */
+    d.decidedBy = 'user'
+  } else {
+    delete d.rejectReason
+  }
+  /*
+   * 确认入库时若带了「用户改过的结论」（D 卡 / 看板里改了再确认），一并写回；一次落盘无中间态。
+   * 空串或非 confirmed 状态一律不动原结论（结论是必填，清空不是合法输入）。
+   */
+  if (status === 'confirmed') {
+    const conclusion = typeof input.conclusion === 'string' ? input.conclusion.trim() : ''
+    if (conclusion) d.conclusion = conclusion
+  }
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 给一条**已被驳回**（`status === 'rejected'`）的决策补 / 改 / 清驳回理由。
+ *
+ * ## 为什么单独一条入口，而不是复用 `setDecisionStatus`
+ *
+ * 复盘时往往是先「点驳回」（当时没写理由）、过一阵回头补「当时为什么否掉」。
+ * 复用 `setDecisionStatus` 得把 `status` 一起传，容易误把它从 `rejected` 改成别的；
+ * 而且「只改一句理由」不该携带状态变更的语义。故单开一条，只碰 `rejectReason`。
+ *
+ * ## 边界
+ *  - 决策不存在 → `not-found`；卡已结项 / 回收站 → `invalid`（走 `writableCard`）。
+ *  - `d.status !== 'rejected'` → `invalid`：没被驳回的决策没有「驳回理由」，先驳回再补。
+ *  - `rejectReason` 去空白后为空 → `delete` 该字段（= 改回「未说明」，不留空串，同 `normalizeCard` 口径）。
+ *  - 不设长度上限（与 `conclusion` / `reason` 同口径）。
+ *  - **必须有人决定**（`requireHuman`）：改的是人对一条候选的否决理由。
+ */
+export function setDecisionRejectReason(
+  cardId: string,
+  decisionId: string,
+  rejectReason: string,
+  caller?: BoardCaller
+): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const denied = requireHuman<BoardCard>(caller, '补决策的驳回理由')
+  if (denied) return denied
+  const c = g.card
+  const d = (c.decisions ?? []).find((x) => x.id === decisionId)
+  if (!d) return { ok: false, reason: 'not-found', message: `这张卡上没有这条决策：${decisionId}` }
+  if (d.status !== 'rejected') {
+    return { ok: false, reason: 'invalid', message: '这条决策还没被驳回，没有「驳回理由」可补（先驳回）' }
+  }
+  const reason = typeof rejectReason === 'string' ? rejectReason.trim() : ''
+  if (reason) d.rejectReason = reason
+  else delete d.rejectReason
   c.updatedAt = Date.now()
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }

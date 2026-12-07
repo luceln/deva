@@ -261,6 +261,14 @@ export function textDecisionStage(card: CardRef, stage: BoardDecision['stage']):
   return `用户把 ${cardRef(card)} 上一条决策的层级改成了「${STAGE_LABEL[stage] ?? stage}」`
 }
 
+/** 人补 / 改了一条被驳回决策的「驳回理由」。 */
+export function textDecisionRejectReason(card: CardRef, conclusion: string): string {
+  const b = brief(conclusion, 40)
+  return b
+    ? `用户给 ${cardRef(card)} 上「${b}」的驳回补了理由`
+    : `用户给 ${cardRef(card)} 上一条被驳回的决策补了理由`
+}
+
 /** 人手动挂了一条提交关联。 */
 export function textCommitAdded(card: CardRef, sha: string): string {
   return `用户手动把提交 ${shortSha(sha)} 挂到了 ${cardRef(card)}`

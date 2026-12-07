@@ -120,6 +120,8 @@ export function BoardCardDetail({
   onChangeColumn,
   onSetDecisionStatus,
   onSetDecisionStage,
+  onSetDecisionRejectReason,
+  onRejectDecision,
   onRollback,
   onClaim,
   onUnclaim,
@@ -167,8 +169,12 @@ export function BoardCardDetail({
   onChangeColumn: (col: BoardColumn) => void
   /** 点提交条目 → 进提交详情页（看文件改动与针对这次提交的评论）。 */
   onOpenCommit: (commit: BoardCommitRef) => void
-  /** 改决策状态（确认 / 否掉）。 */
+  /** 改决策状态（确认 / 驳回 / 重新考虑 / 恢复）。 */
   onSetDecisionStatus: (decisionId: string, status: BoardDecision['status']) => Promise<void>
+  /** 后补 / 改 / 清驳回理由。空串 = 撤回理由。 */
+  onSetDecisionRejectReason: (decisionId: string, rejectReason: string) => Promise<void>
+  /** 驳回一条待确认决策（可带理由）：一个语义动作，写几次由 `BoardPane` 决定。 */
+  onRejectDecision: (decisionId: string, rejectReason: string) => Promise<void>
   /** 改决策层级（语义 / 范围 / 细节）。退回建议按它分流。 */
   onSetDecisionStage: (decisionId: string, stage: BoardDecision['stage']) => Promise<void>
   /**
@@ -649,6 +655,8 @@ export function BoardCardDetail({
           decisions={decisions}
           onSetStatus={onSetDecisionStatus}
           onSetStage={onSetDecisionStage}
+          onSetRejectReason={onSetDecisionRejectReason}
+          onReject={onRejectDecision}
           rollback={rollback}
           onRollback={() => onRollback(rollback!)}
           readOnly={readOnly}
