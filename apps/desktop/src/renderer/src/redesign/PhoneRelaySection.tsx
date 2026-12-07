@@ -53,8 +53,9 @@
  * `margin-bottom: 12px`）。`.cf-set` 是设置/备份面板的表单行体系，密度差一档。所以照本面板写法：
  * 一件事一张 `.bots-card`，卡片自带下边距，连底部安全警告的间隔也由它提供，不另加间距类。
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, ChevronDown, Copy } from 'lucide-react'
+import type { PhoneState } from '../../../shared/phone'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 
@@ -89,6 +90,19 @@ function hostOf(raw: string): string {
     return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`).hostname
   } catch {
     return ''
+  }
+}
+
+/** 地址规范化：只收 http(s)，去掉尾部斜杠；不合法返回 null（界面据此行内提示、不落盘）。 */
+function normalizeRelayUrl(raw: string): string | null {
+  const v = raw.trim()
+  if (!/^https?:\/\//i.test(v)) return null
+  try {
+    const u = new URL(v)
+    if (!u.hostname) return null
+    return v.replace(/\/+$/, '')
+  } catch {
+    return null
   }
 }
 
@@ -292,23 +306,80 @@ function Troubleshoot({ items }: { items: string[] }): React.JSX.Element {
   )
 }
 
-export function PhoneRelaySection(): React.JSX.Element {
+export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.Element {
   const { t } = useI18n()
   const toast = useToast()
-  /* 原型：本地状态。真接的时候 url / email 由 `phone.state` 里的 relayUrl 初始化。 */
-  const [mode, setMode] = useState<RelayMode>('official')
-  const [url, setUrl] = useState('')
+  /* 初值取真实配置：`relayUrl` 非空就是自建，空串走官方。 */
+  const [mode, setMode] = useState<RelayMode>(state.relayUrl ? 'self' : 'official')
+  const [url, setUrl] = useState(state.relayUrl)
+  /* 邮箱只用来拼 acme.sh 那行，一次性输入，不持久化（多存一个字段不值）。 */
   const [email, setEmail] = useState('')
+  /** 行内校验 / 主进程报错的提示；成功保存后清空。 */
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  /* 外部改了地址（另开面板、或本次保存后主进程推送）→ 跟着更新，不覆盖正在输入的内容：
+     `relayUrl` 只在保存时变，所以按它做依赖不会打断打字。 */
+  useEffect(() => {
+    setUrl(state.relayUrl)
+    setMode(state.relayUrl ? 'self' : 'official')
+  }, [state.relayUrl])
 
   /* 命令里要用的变量只在这里算一次，往下都是纯展示。 */
   const ctx: Ctx = { host: hostOf(url), email: email.trim() }
 
-  /* 假保存：只弹一句成功提示，不写配置。 */
-  const save = (): void => {
-    toast.show({
-      variant: 'success',
-      message: t('phone.relay.saved').replace('{url}', ctx.host ? `https://${ctx.host}` : t('phone.relay.emptyUrl'))
-    })
+  /** 写配置并采用主进程回的新状态；报错原样显示（主进程会 throw「中转地址无效，应形如 https://1.2.3.4」）。 */
+  const applyRelay = async (next: string): Promise<boolean> => {
+    setBusy(true)
+    setErr('')
+    try {
+      const s = await window.deva.phone.setRelay(next)
+      setUrl(s.relayUrl)
+      setMode(s.relayUrl ? 'self' : 'official')
+      setErr('')
+      return true
+    } catch (e) {
+      setErr((e as Error)?.message || t('phone.relay.saveFail'))
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const save = async (): Promise<void> => {
+    if (busy) return
+    if (mode === 'official') {
+      if (!(await applyRelay(''))) return
+      toast.show({ variant: 'success', message: t('phone.relay.savedOfficial') })
+      return
+    }
+    if (!url.trim()) {
+      setErr(t('phone.relay.urlEmpty'))
+      return
+    }
+    const normalized = normalizeRelayUrl(url)
+    if (!normalized) {
+      setErr(t('phone.relay.urlInvalid'))
+      return
+    }
+    const before = state.relayUrl
+    if (!(await applyRelay(normalized))) return
+    toast.show({ variant: 'success', message: t('phone.relay.saved').replace('{url}', normalized) })
+    /* 地址变了 → 旧链接作废（devices.ts 同一语义），已配对手机必须重扫。 */
+    if (before !== normalized && state.devices.length > 0) {
+      toast.show({ variant: 'warning', message: t('phone.relay.rescan') })
+    }
+  }
+
+  /* 切回官方要立刻落盘（不是只改本地 state）；切到自建只是露出地址框，等用户点保存。 */
+  const switchMode = async (m: RelayMode): Promise<void> => {
+    if (m === mode || busy) return
+    setMode(m)
+    setErr('')
+    if (m === 'official' && state.relayUrl) {
+      if (await applyRelay('')) toast.show({ variant: 'success', message: t('phone.relay.savedOfficial') })
+      else setMode(state.relayUrl ? 'self' : 'official') // 落盘失败就退回真实状态，别让界面撒谎
+    }
   }
 
   return (
@@ -326,7 +397,7 @@ export function PhoneRelaySection(): React.JSX.Element {
                 role="radio"
                 aria-checked={mode === m}
                 className={`cf-seg__opt${mode === m ? ' is-on' : ''}`}
-                onClick={() => setMode(m)}
+                onClick={() => void switchMode(m)}
               >
                 {m === 'official' ? t('phone.relay.official') : t('phone.relay.self')}
               </button>
@@ -356,7 +427,7 @@ export function PhoneRelaySection(): React.JSX.Element {
                 {t('phone.relay.url')}
                 <span className="bots-card__hint">{t('phone.relay.urlHint')}</span>
               </div>
-              <button className="btn btn--primary btn--sm" onClick={save}>
+              <button className="btn btn--primary btn--sm" onClick={() => void save()} disabled={busy}>
                 {t('phone.relay.save')}
               </button>
             </div>
@@ -364,8 +435,13 @@ export function PhoneRelaySection(): React.JSX.Element {
               className="cf-input"
               value={url}
               placeholder={t('phone.relay.urlPlaceholder')}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(e) => {
+                setUrl(e.target.value)
+                if (err) setErr('')
+              }}
             />
+            {/* 行内提示用既有的 `.cf-setrow__note--warn`（11px 橙字），不用 badge 装警告文案。 */}
+            {err && <div className="cf-setrow__note--warn">{err}</div>}
           </div>
 
           {/* 第 0 步：先看清现在缺什么，避免把整套流程从头再跑一遍。 */}

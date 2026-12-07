@@ -139,6 +139,25 @@ function writeBoardSnapshot(snapshot: BoardPersistSnapshot): void {
 /** 发起「永不触发」的订阅，返回可用的退订函数（组件在清理时一定会调它）。 */
 const noopSub = (): (() => void) => () => {}
 
+/* 「手机版」在预览里的内存状态：`relayUrl` 空串 = 官方中转（与主进程同一语义）。 */
+type PhoneMockState = {
+  added: boolean
+  enabled: boolean
+  lastVia: 'relay' | 'lan'
+  relayUrl: string
+  links: { relay: { state: string }; lan: { state: string } }
+  devices: never[]
+}
+let phoneMock: PhoneMockState = {
+  added: true,
+  enabled: true,
+  lastVia: 'relay',
+  relayUrl: '',
+  links: { relay: { state: 'off' }, lan: { state: 'off' } },
+  devices: []
+}
+const phoneListeners = new Set<(s: PhoneMockState) => void>()
+
 /**
  * 模拟一点点延迟：同步 resolve 会让「加载中」状态一闪而过，看不到骨架屏。
  * 延迟很短（<=60ms），不拖慢打开速度，只让 loading 分支能被看到。
@@ -1302,17 +1321,20 @@ function createMockApi(): Record<string, unknown> {
     backup: { onExportProgress: noopSub, onRestoreProgress: noopSub },
     remote: { getState: () => Promise.resolve({ bots: [] }), onChanged: noopSub, onScan: noopSub },
     /* 手机版：mock 里当作「已添加、已启用、还没配对设备」，面板能直接点进去看详情。
-       缺 `added` 时列表里没有这一行，详情页也就到不了。 */
+       缺 `added` 时列表里没有这一行，详情页也就到不了。
+       `setRelay` 真的改内存里的 `relayUrl` 并推 `onChanged`，这样「保存 → 地址变化 → 提示重扫」
+       在预览里能整条演出来；不落盘，刷新回到官方中转。空串 = 官方中转（与主进程语义一致）。 */
     phone: {
-      getState: () =>
-        Promise.resolve({
-          added: true,
-          enabled: true,
-          lastVia: 'relay',
-          links: { relay: { state: 'off' }, lan: { state: 'off' } },
-          devices: []
-        }),
-      onChanged: noopSub,
+      getState: () => Promise.resolve(phoneMock),
+      setRelay: (relayUrl: string) => {
+        phoneMock = { ...phoneMock, relayUrl }
+        for (const fn of phoneListeners) fn(phoneMock)
+        return Promise.resolve(phoneMock)
+      },
+      onChanged: (fn: (s: PhoneMockState) => void) => {
+        phoneListeners.add(fn)
+        return () => phoneListeners.delete(fn)
+      },
       onPaired: noopSub
     }
   }
