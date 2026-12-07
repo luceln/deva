@@ -154,6 +154,16 @@ async function main() {
     await sleep(250)
     await scrollTo('连上服务器')
     await shot('empty')
+
+    /* ④ 窄窗口下的换行：面板压到 ~1100 视口，看第 7 步那条最长的 cp 备份命令是否完整换行显示 */
+    await page.setViewport({ width: 1100, height: 1500, deviceScaleFactor: 2 })
+    await sleep(400)
+    await scrollTo('配 80 站点')
+    await shot('wrap-site80-narrow')
+    await page.setViewport({ width: 1280, height: 1500, deviceScaleFactor: 2 })
+    await sleep(300)
+    await scrollTo('装 Node.js 20')
+    await shot('wrap-node')
   } finally {
     await browser.close()
   }

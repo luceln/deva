@@ -260,7 +260,7 @@ function CommandBlock({ block }: { block: CmdBlock }): React.JSX.Element {
           {copied ? t('phone.relay.copied') : t('phone.relay.copy')}
         </button>
       </div>
-      <pre className="md-code__body">
+      <pre className="md-code__body relay-cmd">
         <code>{block.text}</code>
       </pre>
     </div>
