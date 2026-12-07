@@ -1,22 +1,34 @@
 /*
- * 决策候选批量确认聚合卡（#28）的真渲染判据。
+ * 决策候选聚合卡（#28）的真渲染判据。
  *
  * 用户原话：「如果一堆决策需要我确认的话，我更希望给一个一键批量确认，你把哪些卡集中一起，
- * 我看完一键确认，不用点半天」。一次工作产出 7 条候选，逐条点 7 次。
+ * 我看完一键确认，不用点半天」；后来追加三件事：
+ *   · 「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，不知道这是哪个看板的决策」
+ *     → 聚合单位从「整个会话」收到「一张看板卡」；
+ *   · 「这个批量卡片有问题…内容超出卡片了」（左右超出）→ 长文本换行 + `min-width: 0` + 12px 内边距；
+ *   · 「现在18条内容，一张卡一直显示在底部的确有点影响我看了」→ 默认收起；
+ *   · 「我取消全选不能点了，那岂不是我必须任何一条决策吗？不能全部否决」→ 全部否决。
  *
  * ## 判据
- *   1. 3 条 pending → 1 张聚合卡、3 行、**默认全选**、按钮写「确认选中 (3)」
- *   2. 1 条 pending → **不聚合**（`batchDecisionsOf` 返回 0 条），原位置仍是单卡
- *   3. 取消勾选 1 条 → 只调 2 次，未勾那条仍在列表里（不被动到）
- *   4. 一条 stale → 该条显示后端那句话，其余成功、成功的从列表移除
+ *   1. 分组：3 张卡各 3-5 条 → 3 张聚合卡，卡头带各自卡号；组内只有 1 条的卡不聚合、原位置单卡
+ *   2. 默认收起：卡里一行都不渲染；点「展开」后 12 行全出来
+ *   3. **溢出**：每张卡、每一行 `scrollWidth <= clientWidth`，760 / 900 / 1100 / 1400 四个宽度都过；
+ *      卡的右边界不超过消息体右边界（真「超出卡片」的判据，不只是被 `overflow:hidden` 裁掉）
+ *   4. 确认作用于勾选项：取消勾选 1 条 → 只调 N-1 次，未勾那条仍在
+ *   5. **全部否决不看勾选**：取消全选后「确认选中」禁用、「全部否决」仍可用；
+ *      二次确认后全部移除、调用全是 `reject`
+ *   6. 混用：一组否决、另一组确认，各自结果正确（不串组）
+ *   7. 一条 stale → 显示后端那句话，其余成功、成功的移除
  *
- * ## 反向（`--break`）
- *   A. 把聚合口径退回逐条渲染（`batchDecisionsOf` 恒返回空）→ 判据 1 红
- *   B. 把「默认全选」改成「默认不选」（`picked[id] ?? false`）→ 判据 1 红
- *   反向用 esbuild onLoad 在打包期替换被编译进去的源码，不改磁盘文件。
+ * ## 反向（`--break=a..e`）证明断言能红，用 esbuild onLoad / CSS 文本替换，不改磁盘文件
+ *   A. `batchDecisionsOf` 退回「一个组装全部」→ 判据 1 红
+ *   B. 默认不选（`picked[id] ?? false`）→ 判据 4 红
+ *   C. 默认展开（`useState(true)`）→ 判据 2 红
+ *   D. 全部否决改成只看勾选 → 判据 5 红
+ *   E. CSS 退回 `flex: none` 且去掉 `min-width: 0` → 判据 3 红（证明溢出断言真的能抓到）
  *
- * 用法：node .deva/qa/check-decision-batch.cjs [--break=a|--break=b]
- * 产物：.deva/qa/dist/decision-batch/{batch.png,unchecked.png}
+ * 用法：node .deva/qa/check-decision-batch.cjs [--break=a|b|c|d|e]
+ * 产物：.deva/qa/dist/decision-batch/{collapsed,expanded,rejected,width-*}.png
  */
 const fs = require('fs')
 const os = require('os')
@@ -31,40 +43,97 @@ const CARD = R('features/chat/DecisionBatchCard.tsx')
 const BREAK_ARG = process.argv.find((a) => a === '--break' || a.startsWith('--break='))
 const BREAK = BREAK_ARG === '--break' ? 'a' : (BREAK_ARG || '').split('=')[1] || ''
 
-const CSS = [
-  R('styles/tokens.css'),
-  R('styles/app.css'),
-  R('redesign/redesign.css'),
-  R('features/chat/req-card.css')
-]
+const CSS_FILES = [R('styles/tokens.css'), R('styles/app.css'), R('redesign/redesign.css'), R('features/chat/req-card.css')]
 
-/* 一条 pending 的决策候选块：字段照 `shared/chat-protocol.ts` 的 DisplayBlock.reqdecision。 */
-const dec = (id, seq, cardTitle, conclusion, stage, reason) => ({
+/* 一条 pending 的决策候选块：字段照 `shared/chat-protocol.ts` 的 DisplayBlock.reqdecision。
+   `cardId` 可选：不传就是「老边车没有这个字段」的形态（分组退 `seq + cardTitle`）。 */
+const dec = (id, seq, cardTitle, conclusion, stage, reason, cardId) => ({
   kind: 'reqdecision',
   id,
   seq,
   cardTitle,
   conclusion,
   stage,
-  reason
+  reason,
+  ...(cardId ? { cardId } : {})
 })
-const msgs = (...blocks) => [{ role: 'assistant', blocks }]
-const THREE = msgs(
-  dec('d1', 7, '决策批量确认', '聚合卡只在本会话范围内收拢', 'scope', '逐条点 7 次太费手'),
-  dec('d2', 7, '决策批量确认', '逐条串行确认，不并发', 'detail', '并发下错误归属看不清'),
-  dec('d3', 9, '看板列滚动条', '滚动条做浮层，不挤压卡宽', 'semantic', '挤压卡宽会让正文换行变乱')
-)
-const ONE = msgs(dec('s1', 7, '决策批量确认', '单条时不聚合', 'scope', '一条没有批量的必要'))
-const STALE = msgs(
-  dec('k1', 7, '决策批量确认', '第一条会成功', 'scope', '这条理由会随成功一起消失'),
-  dec('k2', 8, '已被删掉的卡', '第二条会 stale', 'detail', '这条失败的理由要留在行里'),
-  dec('k3', 9, '看板列滚动条', '第三条会成功', 'semantic', '这条也会随成功消失')
-)
-/* 空理由：老边车由主进程补空串，界面**不该画一行空的「理由：」**。 */
-const EMPTY_REASON = msgs(
-  dec('e1', 7, '决策批量确认', '这条有理由', 'scope', '有理由就显示'),
-  dec('e2', 7, '决策批量确认', '这条理由为空串', 'detail', '')
-)
+
+/* 标题照用户截图那种长度：#18 就是用户截图里那条。 */
+const T18 = '合并判断卡 W4: 只在 worktree→dev 触发 + UI 修（按钮/顺序/只读兜底/回滚路径/失败提示）'
+const T21 = '决策候选批量确认聚合卡（#28）: 一键勾选 + 逐条串行确认 + 失败逐条报 + 全部否决 + 默认收起'
+const T7 = '看板列滚动条改成浮层（不挤压卡宽 / 双击复位 / 拖拽同步 / 窄面板自动换行）'
+
+/* 三张卡：5 + 4 + 3 = 12 条，另加一张只有 1 条的卡（不该聚合）。 */
+const MIXED = [
+  {
+    role: 'assistant',
+    blocks: [
+      dec('a1', 18, T18, '允许换行，不做单行省略：用户要能看清是哪张卡', 'scope', '省略号会把关键区别吃掉', 'card-18'),
+      dec('a2', 18, T18, '加 min-width: 0，flex 子项默认 min-width: auto 是溢出的经典成因', 'detail', '', 'card-18'),
+      dec('a3', 18, T18, '左右内边距对齐卡头卡尾的 12px，不另搞一套数值', 'semantic', '用户说过对齐其他页面的卡片间距', 'card-18'),
+      dec('a4', 18, T18, '短标题', 'scope', '短标题也要能过', 'card-18'),
+      dec('a5', 18, T18, '失败态那条的结论退成弱色，原因单独一行', 'detail', '逐条报结果，不合并成一句', 'card-18'),
+      dec('b1', 21, T21, '聚合单位从整个会话收到一张看板卡', 'scope', '不同看板混一起用户不知道是哪张卡的决策', 'card-21'),
+      dec('b2', 21, T21, '组内 2 条及以上才聚合，1 条原样单卡', 'detail', '一条没有批量的必要', 'card-21'),
+      dec('b3', 21, T21, '组间按各组第一条出现顺序排', 'semantic', '按 seq 排会让往上翻对不上号', 'card-21'),
+      dec('b4', 21, T21, '全部否决作用于所有条目、不看勾选', 'scope', '想整批否决不该被迫先勾一遍', 'card-21'),
+      dec('c1', 7, T7, '滚动条做浮层，不挤压卡宽', 'semantic', '挤压卡宽会让正文换行变乱', 'card-7'),
+      dec('c2', 7, T7, '双击复位到顶部', 'detail', '', 'card-7'),
+      dec('c3', 7, T7, '拖拽时同步两端的滚动位置', 'scope', '不同步会看着像卡住了', 'card-7')
+    ]
+  },
+  { role: 'assistant', blocks: [dec('s1', 33, '单条卡: 不该进聚合卡', '这条只有一条，原样单卡显示', 'scope', '一条没有批量的必要')] }
+]
+/* 只有一张卡 3 条：验「确认选中」与「全部否决」不串组时用（与 MIXED 分开渲染，互不干扰）。 */
+const ONE_GROUP = [
+  {
+    role: 'assistant',
+    blocks: [
+      dec('g1', 5, T18, '第一条结论', 'scope', ''),
+      dec('g2', 5, T18, '第二条结论', 'detail', '有理由'),
+      dec('g3', 5, T18, '第三条结论', 'semantic', '')
+    ]
+  }
+]
+/* 两条 stale：一条失败、一条成功，验失败留存。 */
+/* 三条**同卡**：中间那条后端回 stale。同 `cardId` 才是一组（标题快照不参与认卡）。 */
+const STALE = [
+  {
+    role: 'assistant',
+    blocks: [
+      dec('k1', 7, T7, '第一条会成功', 'scope', '这条理由会随成功一起消失', 'card-7'),
+      dec('k2', 7, T7, '第二条会 stale', 'detail', '这条失败的理由要留在行里', 'card-7'),
+      dec('k3', 7, T7, '第三条会成功', 'semantic', '这条也会随成功消失', 'card-7')
+    ]
+  }
+]
+/*
+ * 卡改名：同一张卡（同 `cardId` / 同 `seq`），两条决策的 `cardTitle` 分别是旧标题与新标题。
+ *
+ * 这是真会发生的场景：用户把卡标题从「待定」改成具体描述，改名之前提的决策带旧快照、
+ * 之后提的带新快照。分组键若用 `seq + cardTitle`，同一条 `seq` 会**分裂成两张聚合卡**
+ * ——同一张卡的决策被拆到两处，用户得各确认一次。
+ */
+const RENAMED = [
+  {
+    role: 'assistant',
+    blocks: [
+      dec('r1', 12, '待定', '改名前提的结论', 'scope', '旧标题快照', 'card-12'),
+      dec('r2', 12, '看板卡详情页的子卡列表每行显示卡号', '改名后提的结论', 'detail', '新标题快照', 'card-12'),
+      dec('r3', 12, '看板卡详情页的子卡列表每行显示卡号', '改名后又提一条', 'semantic', '', 'card-12')
+    ]
+  }
+]
+/* 老边车：没有 `cardId`，只能按 `seq + cardTitle` 认卡——同标题仍要归一组（不能因缺字段就散开）。 */
+const LEGACY = [
+  {
+    role: 'assistant',
+    blocks: [
+      dec('o1', 9, T21, '老边车第一条', 'scope', ''),
+      dec('o2', 9, T21, '老边车第二条', 'detail', '')
+    ]
+  }
+]
 
 const ENTRY = `
 import * as React from 'react'
@@ -74,38 +143,62 @@ import {
 } from ${JSON.stringify(CARD.split(path.sep).join('/'))}
 import { ReqDecisionCard } from ${JSON.stringify(R('features/chat/RequirementCards.tsx').split(path.sep).join('/'))}
 
-const THREE = ${JSON.stringify(THREE)}
-const ONE = ${JSON.stringify(ONE)}
+const MIXED = ${JSON.stringify(MIXED)}
+const ONE_GROUP = ${JSON.stringify(ONE_GROUP)}
 const STALE = ${JSON.stringify(STALE)}
-const EMPTY_REASON = ${JSON.stringify(EMPTY_REASON)}
-const batch3 = batchDecisionsOf(THREE)
-const batch1 = batchDecisionsOf(ONE)
-const batchStale = batchDecisionsOf(STALE)
-const batchEmpty = batchDecisionsOf(EMPTY_REASON)
+const RENAMED = ${JSON.stringify(RENAMED)}
+const LEGACY = ${JSON.stringify(LEGACY)}
+const mixed = batchDecisionsOf(MIXED)
+const one = batchDecisionsOf(ONE_GROUP)
+const stale = batchDecisionsOf(STALE)
+const renamed = batchDecisionsOf(RENAMED)
+const legacy = batchDecisionsOf(LEGACY)
+const single = MIXED[1].blocks[0]
 
 function HiddenProbe() {
-  return <span className="probe">{useDecisionHidden('d1') ? 'hidden' : 'shown'}</span>
+  return <span className="probe-hidden">{useDecisionHidden('a1') ? 'hidden' : 'shown'}/{useDecisionHidden('s1') ? 'hidden' : 'shown'}</span>
 }
 
+/* 照产品结构套外壳：\`--cf-main\` 定义在 \`.cf-shell\` 上，不套外壳列宽会被撑满视口，
+   量出来的「不溢出」是假的（实测：不套外壳时 900 宽下列宽 892，套上才是 780 居中列）。 */
 function App() {
   return (
-    <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 24 }}>
-      <div id="stage-batch" style={{ width: 880 }}>
-        <DecisionBatchGate ids={new Set(batch3.map((d) => d.id))}>
-          <DecisionBatchCard decisions={batch3} />
-          <HiddenProbe />
-        </DecisionBatchGate>
-      </div>
-      <div id="stage-single" style={{ width: 880 }}>
-        <p className="probe">batchOfOne={batch1.length}</p>
-        <ReqDecisionCard block={ONE[0].blocks[0]} />
-        <DecisionBatchCard decisions={batch1} />
-      </div>
-      <div id="stage-stale" style={{ width: 880 }}>
-        <DecisionBatchCard decisions={batchStale} />
-      </div>
-      <div id="stage-empty-reason" style={{ width: 880 }}>
-        <DecisionBatchCard decisions={batchEmpty} />
+    <div className="cf-shell">
+      <div className="cf-msgs">
+        <div className="cf-msgs__inner">
+          <div className="cf-msg">
+            <div className="cf-ava" />
+            <div className="cf-msg__body">
+              <p className="probe-groups">mixed={mixed.length} seqs={mixed.map((g) => g.seq).join(',')} ids={mixed.reduce((a, g) => a + g.decisions.length, 0)}</p>
+              <p className="probe-renamed">renamed={renamed.length} rows={renamed.reduce((a, g) => a + g.decisions.length, 0)} titles={renamed.map((g) => g.cardTitle).join('|')}</p>
+              <p className="probe-legacy">legacy={legacy.length} rows={legacy.reduce((a, g) => a + g.decisions.length, 0)}</p>
+              <DecisionBatchGate ids={new Set(mixed.flatMap((g) => g.decisions.map((x) => x.id)))}>
+                <HiddenProbe />
+                <div id="stage-single">
+                  <ReqDecisionCard block={single} />
+                </div>
+              </DecisionBatchGate>
+            </div>
+          </div>
+            {/* 聚合卡的位置照产品：.cf-msgs__inner 的**直接子**（Conversation.tsx 消息流最末，
+                在 .cf-msg 之外）。放进 .cf-msg__body 就带了 max-width: 80%，
+                放进 .cf-msg 会落进它的 32px 网格列，两种都是假的量测宽度。 */}
+            <div id="stage-mixed">
+              {mixed.map((g) => <DecisionBatchCard key={g.seq + g.cardTitle} group={g} />)}
+            </div>
+            <div id="stage-one">
+              {one.map((g) => <DecisionBatchCard key={g.seq + g.cardTitle} group={g} />)}
+            </div>
+            <div id="stage-stale">
+              {stale.map((g) => <DecisionBatchCard key={g.seq + g.cardTitle} group={g} />)}
+            </div>
+            <div id="stage-renamed">
+              {renamed.map((g) => <DecisionBatchCard key={g.cardId ?? g.seq + g.cardTitle} group={g} />)}
+            </div>
+            <div id="stage-legacy">
+              {legacy.map((g) => <DecisionBatchCard key={g.cardId ?? g.seq + g.cardTitle} group={g} />)}
+            </div>
+        </div>
       </div>
     </div>
   )
@@ -113,19 +206,76 @@ function App() {
 createRoot(document.getElementById('root')).render(<App />)
 `
 
-function patchDetail(src) {
+function patchCard(src) {
   if (BREAK === 'a') {
-    /* 反向 A：把 reason 那一行删掉（条件恒假 = 不渲染），判据「每行含 reason」必须红。 */
-    const a = '            {d.reason && ('
-    if (src.split(a).length - 1 !== 1) throw new Error('reason 渲染行不唯一，反向 A 有歧义')
-    return src.replace(a, '            {false && (')
+    /* 反向 A：所有决策挤进同一组（分组键恒为常量）——判据 1「3 张卡各一张聚合卡」必须红。 */
+    const a = '  return b.cardId ? `id:${b.cardId}` : `${b.seq}\\u0000${b.cardTitle}`'
+    if (src.split(a).length - 1 !== 1) throw new Error('分组键那一处不唯一，反向 A 有歧义')
+    return src.replace(a, '  return "one"')
   }
   if (BREAK === 'b') {
     const a = 'picked[id] ?? true'
     if (src.split(a).length - 1 !== 1) throw new Error('默认全选那一处不唯一，反向 B 有歧义')
     return src.replace(a, 'picked[id] ?? false')
   }
+  if (BREAK === 'c') {
+    const a = 'const [open, setOpen] = useState(false)'
+    if (src.split(a).length - 1 !== 1) throw new Error('收起初值那一处不唯一，反向 C 有歧义')
+    return src.replace(a, 'const [open, setOpen] = useState(true)')
+  }
+  if (BREAK === 'd') {
+    /* 反向 D：全部否决退回「只看勾选」——判据 5（取消全选后仍可否决全部）必须红。 */
+    const a = '    await run(\'reject\', rows)'
+    if (src.split(a).length - 1 !== 1) throw new Error('rejectAll 调用那一处不唯一，反向 D 有歧义')
+    return src.replace(a, "    await run('reject', targets)")
+  }
+  if (BREAK === 'f') {
+    /* 反向 F：分组键退回「只用 seq + cardTitle」——判据 7（卡改名仍归 1 组）必须红。 */
+    const a = '  return b.cardId ? `id:${b.cardId}` : `${b.seq}\\u0000${b.cardTitle}`'
+    if (src.split(a).length - 1 !== 1) throw new Error('分组键那一处不唯一，反向 F 有歧义')
+    return src.replace(a, '  return `${b.seq}\\u0000${b.cardTitle}`')
+  }
+  if (BREAK === 'g') {
+    /*
+     * 反向 G：把「全选」从底栏挪回**自占一行**——判据「同一行 / 底栏只有一行高」必须红。
+     *
+     * 关键是插到 `.autotaskcard__cfoot` **之前**（不是底栏内部包一层 div）：
+     * 包在底栏里它仍是底栏的一行 flex 子项，量出来还是同一水平线，反向不会红。
+     * 那正是修之前的形态：`<div className="reqbatch__bar">` 独立一行，卡头与列表之间多一道空白。
+     */
+    const a = '            <button\n              className="btn btn--ghost btn--sm reqbatch__selectall"'
+    if (src.split(a).length - 1 !== 1) throw new Error('底栏全选按钮那一处不唯一，反向 G 有歧义')
+    const btnStart = src.indexOf(a)
+    const btnEnd = src.indexOf('</button>', btnStart) + 9
+    const btn = src.slice(btnStart, btnEnd)
+    const withoutBtn = src.slice(0, btnStart) + src.slice(btnEnd)
+    /* 先摘掉按钮，再把它整段插到底栏开头之前，包进 `.reqbatch__bar`。 */
+    const footOpen = '          <div className="autotaskcard__cfoot">'
+    if (withoutBtn.split(footOpen).length - 1 !== 1) throw new Error('底栏开头那一处不唯一，反向 G 有歧义')
+    return withoutBtn.replace(
+      footOpen,
+      '          <div className="reqbatch__bar">\n' + btn.replace(' reqbatch__selectall', '') + '\n          </div>\n' + footOpen
+    )
+  }
   return src
+}
+
+/**
+ * 反向 E：把「长标题换行」退回「单行不换行 + 不许收缩」，证明溢出断言能红。
+ *
+ * 为什么反的是卡头而不是行内：修完分组后行内不再重复卡标题（`.reqbatch__card` 已从 JSX 摘掉），
+ * 行内只剩结论，而结论带 `overflow-wrap: anywhere`，即使 `flex: none` 也不会撑破
+ * （实测：只回退 `.reqbatch__pick` 的 `flex: none`，卡与行的 scrollWidth 都还是等宽，判据不会红）。
+ * 现在长文本唯一可能出现的地方是卡头，所以反这里。
+ */
+function patchCss(text, file) {
+  if (BREAK !== 'e') return text
+  if (!/req-card\.css$/.test(file)) return text
+  const before = text
+  text = text.replace(/\.reqbatch__owner \{[^}]*\}/, '.reqbatch__owner { font-weight: 600; white-space: nowrap; }')
+  text = text.replace(/\.reqbatch__ownertitle \{[^}]*\}/, '.reqbatch__ownertitle { font-weight: 600; white-space: nowrap; }')
+  if (text === before) throw new Error('反向 E 没改到 req-card.css，规则形状变了')
+  return text
 }
 
 async function build() {
@@ -152,7 +302,7 @@ async function build() {
       '    resolveReq: async (id: string, decision: string) => {',
       '      ;(window as any).__calls.push({ id, decision })',
       '      const v = (window as any).__verdict[id]',
-      '      return v || { ok: true, status: "accepted" }',
+      '      return v || { ok: true, status: decision === "reject" ? "rejected" : "accepted" }',
       '    }',
       '  }',
       '}',
@@ -169,7 +319,6 @@ async function build() {
     outfile: path.join(dir, 'app.js'),
     jsx: 'automatic',
     logLevel: 'error',
-    loader: { '.ts': 'ts', '.tsx': 'tsx' },
     define: { 'process.env.NODE_ENV': '"development"', __dirname: '"/"' },
     nodePaths: [path.join(REPO, 'node_modules')],
     plugins: [
@@ -180,17 +329,16 @@ async function build() {
           b.onResolve({ filter: /i18n-zh\.cjs$/ }, () => ({ path: path.join(dir, 'i18n-zh-shim.cjs') }))
           b.onResolve({ filter: /i18n\/i18n$/ }, () => ({ path: path.join(QA, '_render', 'stub-env.cjs') }))
           b.onResolve({ filter: /components\/ToastProvider$/ }, () => ({ path: path.join(QA, '_render', 'stub-env.cjs') }))
+          b.onResolve({ filter: /components\/DialogProvider$/ }, () => ({ path: path.join(QA, '_render', 'stub-env.cjs') }))
           b.onResolve({ filter: /store\/chat$/ }, () => ({ path: path.join(dir, 'store-stub.ts') }))
-          if (BREAK) {
-            b.onLoad({ filter: /DecisionBatchCard\.tsx$/ }, (args) =>
-              args.path === CARD ? { contents: patchDetail(fs.readFileSync(CARD, 'utf8')), loader: 'tsx' } : null
-            )
-          }
+          b.onLoad({ filter: /DecisionBatchCard\.tsx$/ }, (args) =>
+            args.path === CARD ? { contents: patchCard(fs.readFileSync(CARD, 'utf8')), loader: 'tsx' } : null
+          )
         }
       }
     ]
   })
-  const css = CSS.map((p) => `/* ==== ${path.basename(p)} ==== */\n` + fs.readFileSync(p, 'utf8')).join('\n')
+  const css = CSS_FILES.map((p) => `/* ==== ${path.basename(p)} ==== */\n` + patchCss(fs.readFileSync(p, 'utf8'), p)).join('\n')
   fs.writeFileSync(
     path.join(dir, 'index.html'),
     [
@@ -217,6 +365,34 @@ function findChrome() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/*
+ * 溢出量测：卡与行两级 `scrollWidth <= clientWidth`，再加「卡右边界不越过容器内容右边界」。
+ *
+ * 容器基准取 `.cf-msgs__inner` 的内容右边界（`right - paddingRight`）。**不能取 `.cf-msg__body`**：
+ * 产品里聚合卡渲染在 `.cf-msgs__inner` 的直接子位置（`Conversation.tsx` 消息流最末），
+ * 而 `.cf-msg__body` 带 `max-width: 80%`——拿它当基准会算出恒定 44px 的假溢出
+ * （真机实测：inner 780 宽 / padding 20 → 内容 740，卡正好 740，`scrollWidth === clientWidth`）。
+ */
+const MEASURE = () => {
+  const cards = [...document.querySelectorAll('.reqbatch')]
+  const rows = [...document.querySelectorAll('.reqbatch__row')]
+  const inner = document.querySelector('.cf-msgs__inner')
+  let limit = Infinity
+  if (inner) {
+    const s = getComputedStyle(inner)
+    limit = inner.getBoundingClientRect().right - parseFloat(s.paddingRight)
+  }
+  return {
+    cardOver: cards.map((c, i) => ({ i, by: c.scrollWidth - c.clientWidth })).filter((x) => x.by > 0),
+    rowOver: rows.map((r, i) => ({ i, by: r.scrollWidth - r.clientWidth })).filter((x) => x.by > 0),
+    cardPastBody: cards.map((c, i) => ({ i, by: Math.round(c.getBoundingClientRect().right - limit) })).filter((x) => x.by > 0),
+    limit: Math.round(limit),
+    docOver: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    cards: cards.length,
+    rows: rows.length
+  }
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
   const chrome = findChrome()
@@ -240,100 +416,301 @@ async function main() {
     page.on('pageerror', (e) => console.log('  [pageerror]', e.message))
     await page.setViewport({ width: 960, height: 1200, deviceScaleFactor: 2 })
     await page.goto('file://' + path.join(dir, 'index.html').split(path.sep).join('/'), { waitUntil: 'networkidle0' })
-    await page.waitForSelector('#stage-batch .reqbatch')
+    await page.waitForSelector('#stage-mixed .reqbatch')
 
-    const state = (sel) =>
-      page.evaluate((s) => {
-        const host = document.querySelector(s)
-        if (!host) return null
-        return {
-          cards: host.querySelectorAll('.reqbatch').length,
-          rows: host.querySelectorAll('.reqbatch__row').length,
-          checked: [...host.querySelectorAll('.reqbatch__box')].map((i) => i.checked),
-          cardsText: [...host.querySelectorAll('.reqbatch__card')].map((e) => e.textContent.trim()),
-          concls: [...host.querySelectorAll('.reqbatch__concl')].map((e) => e.textContent.trim()),
-          reasons: [...host.querySelectorAll('.reqbatch__reason')].map((e) => e.textContent.trim()),
-          singleReasons: [...host.querySelectorAll('.autotaskcard:not(.reqbatch) .autotaskcard__v')].map((e) => e.textContent.trim()),
-          errs: [...host.querySelectorAll('.reqbatch__err')].map((e) => e.textContent.trim()),
-          button: host.querySelector('.autotaskcard__cfoot .btn')?.textContent.trim() ?? '',
-          singleReqs: host.querySelectorAll('.autotaskcard:not(.reqbatch)').length
-        }
-      }, sel)
+    const groups = await page.evaluate(() => document.querySelector('.probe-groups').textContent)
+    const hidden = await page.evaluate(() => document.querySelector('.probe-hidden').textContent)
 
-    const three = await state('#stage-batch')
-    const single = await state('#stage-single')
-    const hidden = await page.evaluate(() => document.querySelector('#stage-batch .probe')?.textContent ?? '')
-
-    if (BREAK === 'a') {
-      console.log('\n--- 反向 A（删掉 reason 渲染行）---')
-      chk(three.reasons.length !== 3, '判据 1 能红：删掉 reason 行后，每行含 reason 的断言不成立', `reasons=${JSON.stringify(three.reasons)}`)
-    } else if (BREAK === 'b') {
-      console.log('\n--- 反向 B（默认不选）---')
-      await page.screenshot({ path: path.join(OUT, 'batch.png'), fullPage: true })
-      chk(three.checked.length === 3 && !three.checked.some(Boolean), '判据 1 能红：默认不选时 3 行都没勾上', JSON.stringify(three.checked))
+    if (BREAK) {
+      /* 反向只跑一条最相关的断言，输出期望红。 */
+      console.log(`\n--- 反向 ${BREAK.toUpperCase()}（期望红）---`)
+      if (BREAK === 'a') {
+        const n = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch').length)
+        chk(n !== 3, '判据 1 能红：退回一个组装全部后，聚合卡数不是 3', `cards=${n} ${groups}`)
+      } else if (BREAK === 'b') {
+        const ck = await page.evaluate(() => {
+          document.querySelector('#stage-mixed .reqbatch__toggle').click()
+          return null
+        })
+        await sleep(150)
+        const checked = await page.evaluate(() => [...document.querySelectorAll('#stage-mixed .reqbatch__box')].map((i) => i.checked))
+        chk(!checked.every(Boolean), '判据 4 能红：默认不选时不是全勾', JSON.stringify(checked) + String(ck))
+      } else if (BREAK === 'c') {
+        const rows = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
+        chk(rows !== 0, '判据 2 能红：默认展开时收起态一行都不渲染不成立', `rows=${rows}`)
+      } else if (BREAK === 'd') {
+        await page.evaluate(() => {
+          const c = document.querySelector('#stage-one .reqbatch')
+          c.querySelector('.reqbatch__toggle').click()
+        })
+        await sleep(150)
+        await page.evaluate(() => {
+          const c = document.querySelector('#stage-one .reqbatch')
+          c.querySelectorAll('.reqbatch__box').forEach((b) => b.click())
+        })
+        await sleep(150)
+        await page.evaluate(() => {
+          const c = document.querySelector('#stage-one .reqbatch')
+          ;[...c.querySelectorAll('.autotaskcard__cfoot .btn')].find((b) => /全部否决/.test(b.textContent))?.click()
+        })
+        await sleep(400)
+        const calls = await page.evaluate(() => window.__calls)
+        chk(calls.length !== 3, '判据 5 能红：退回「只看勾选」后取消全选就否决不到全部', JSON.stringify(calls.map((c) => c.id)))
+      } else if (BREAK === 'e') {
+        await page.evaluate(() => document.querySelectorAll('.reqbatch__toggle').forEach((b) => b.click()))
+        await sleep(200)
+        await page.setViewport({ width: 900, height: 1600, deviceScaleFactor: 2 })
+        await sleep(250)
+        /* 修前截图：同一份数据、同一宽度（900），与 expanded.png 对比。 */
+        await page.screenshot({ path: path.join(OUT, 'before-900.png'), fullPage: false })
+        const m = await page.evaluate(MEASURE)
+        chk(m.rowOver.length > 0 || m.cardOver.length > 0, '判据 3 能红：CSS 退回修复前写法后行/卡真的溢出', JSON.stringify(m))
+      } else if (BREAK === 'f') {
+        /*
+         * 反向 F：分组键退回 seq + cardTitle → 卡改名那组必须分裂。
+         *
+         * 分裂后的形态不是「2 张聚合卡」而是「1 张聚合卡 + 1 张原位置单卡」：
+         * 旧标题只 1 条，**1 条不聚合**（口径见 `batchDecisionsOf`），所以它退回原位置。
+         * 因此判据是「组内收不齐 3 条」（rows 从 3 掉到 2），不是「聚合卡数变了」。
+         */
+        const renamed = await page.evaluate(() => document.querySelector('.probe-renamed').textContent)
+        const cards = await page.evaluate(() => document.querySelectorAll('#stage-renamed .reqbatch').length)
+        chk(!/rows=3/.test(renamed), '判据 7 能红：退回 seq + cardTitle 后旧标题那条被分裂出去（组内收不齐 3 条）', `${renamed} cards=${cards}`)
+      } else if (BREAK === 'g') {
+        /*
+         * 反向 G：全选挪回自占一行 → 判据「同一行 / 底栏只有一行高」必须红。
+         * 只跑这两条几何断言就够，不必重跑全套。
+         * **必须先展开**：底栏在 `{open && ...}` 里，收起态量不到（会得到 footH=null 的假红）。
+         */
+        await page.evaluate(() => {
+          const t = document.querySelector('#stage-mixed .reqbatch .reqbatch__toggle')
+          if (t && t.getAttribute('aria-expanded') === 'false') t.click()
+        })
+        await sleep(250)
+        const geo = await page.evaluate(() => {
+          const c = document.querySelector('#stage-mixed .reqbatch')
+          if (!c) return null
+          const foot = c.querySelector('.autotaskcard__cfoot')
+          const head = c.querySelector('.autotaskcard__chead')
+          const list = c.querySelector('.reqbatch__list')
+          const btns = foot ? [...foot.querySelectorAll('.btn')] : []
+          const tops = btns.map((b) => Math.round(b.getBoundingClientRect().top))
+          return {
+            footH: foot ? Math.round(foot.getBoundingClientRect().height) : null,
+            tops,
+            sameRow: new Set(tops).size === 1,
+            btnCount: btns.length,
+            gapHeadToList: head && list ? Math.round(list.getBoundingClientRect().top - head.getBoundingClientRect().bottom) : null,
+            strayBar: !!c.querySelector('.reqbatch__bar')
+          }
+        })
+        chk(geo && (geo.btnCount === 2 || !geo.sameRow), '判据「三按钮同一行」能红：全选被挪出底栏', JSON.stringify(geo))
+        chk(geo && (geo.strayBar || geo.gapHeadToList > 0), '判据「卡头与列表间无空行」能红：多余那行把两者撑开', JSON.stringify({ strayBar: geo && geo.strayBar, gap: geo && geo.gapHeadToList }))
+      }
     } else {
-      console.log('\n--- 3 条 pending ---')
-      chk(three.cards === 1, '出 1 张聚合卡', `cards=${three.cards}`)
-      chk(three.rows === 3, '卡内 3 行', `rows=${three.rows} cardsText=${JSON.stringify(three.cardsText)}`)
-      chk(JSON.stringify(three.checked) === JSON.stringify([true, true, true]), '默认全选', JSON.stringify(three.checked))
-      chk(/\(3\)/.test(three.button), '按钮写「确认选中 (3)」', three.button)
-      chk(three.cardsText[0].startsWith('#7 ') && three.cardsText[2].startsWith('#9 '), '每行带所属卡号', JSON.stringify(three.cardsText))
-      chk(hidden === 'hidden', '原位置的 D 卡被隐藏（context 生效）', hidden)
-      chk(
-        three.reasons.length === 3 && /逐条点 7 次太费手/.test(three.reasons[0]),
-        '每行含 reason 文本（结论下方）',
-        JSON.stringify(three.reasons)
+      console.log('\n--- 1. 分组：一张看板卡一张聚合卡 ---')
+      chk(/mixed=3 /.test(groups), '3 张卡 → 3 个组', groups)
+      chk(/seqs=18,21,7 /.test(groups), '组间按各组第一条出现的先后排（18,21,7，不按 seq 升序）', groups)
+      const heads = await page.evaluate(() => [...document.querySelectorAll('#stage-mixed .reqbatch__owner')].map((e) => e.textContent.trim()))
+      chk(heads.length === 3 && heads[0].startsWith('#18 ') && heads[1].startsWith('#21 ') && heads[2].startsWith('#7 '), '每张聚合卡卡头写明是哪个卡号', JSON.stringify(heads))
+      chk(heads[0].includes('worktree→dev'), '卡头带完整卡标题（不省略）', heads[0])
+      const singles = await page.evaluate(() => document.querySelectorAll('#stage-single .autotaskcard:not(.reqbatch)').length)
+      chk(singles === 1, '组内只有 1 条的卡不聚合、原位置仍是单卡', `single=${singles}`)
+      chk(hidden === 'hidden/shown', '被聚合的原位置隐藏，没被聚合的照常显示', hidden)
+
+      console.log('\n--- 2. 默认收起 ---')
+      const collapsedRows = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
+      chk(collapsedRows === 0, '收起时卡里一行都不渲染（不是 display:none）', `rows=${collapsedRows}`)
+      const collapsedText = await page.evaluate(() => [...document.querySelectorAll('#stage-mixed .reqbatch')].map((c) => c.textContent.replace(/\s+/g, ' ').trim()))
+      const collapsedFoot = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch .autotaskcard__cfoot').length)
+      chk(collapsedText.every((x) => /待确认/.test(x)) && collapsedFoot === 0, '收起时只有卡头（有卡号 + 条数，没有底栏按钮）', `foot=${collapsedFoot}`)
+      await page.screenshot({ path: path.join(OUT, 'collapsed.png'), fullPage: true })
+      await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__toggle').forEach((b) => b.click()))
+      await sleep(200)
+      const expandedRows = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
+      chk(expandedRows === 12, '点展开后 12 行全出来', `rows=${expandedRows}`)
+      const footButtons = await page.evaluate(() =>
+        [...document.querySelectorAll('#stage-mixed .reqbatch')].map((c) => [...c.querySelectorAll('.autotaskcard__cfoot .btn')].map((b) => b.textContent.trim()))
       )
+      /* 底栏现在三个按钮：全选在最左，然后「全部否决」「确认选中」靠右。
+         全选按钮用 `.reqbatch__selectall` 认（它靠 `margin-right: auto` 顶开右侧两个），
+         后两个按「去掉全选之后剩下的两个」认——不按下标取，以后再加按钮也不会错位。 */
+      chk(
+        footButtons.length === 3 &&
+          footButtons.every((bs) => {
+            const rest = bs.filter((t) => !/全选/.test(t))
+            return /全选/.test(bs[0]) && rest.length === 2 && /全部否决/.test(rest[0]) && /确认选中/.test(rest[1])
+          }),
+        '底栏三个按钮：取消全选（最左）+ 全部否决 + 确认选中',
+        JSON.stringify(footButtons)
+      )
+      /* 全选与另两个按钮**必须同一行**：它原来自占一行（`.reqbatch__bar`，26px 高、
+         只装一个按钮），把卡头和候选列表之间切出一道空白（用户截图里能直接看出来）。
+         判据量两件事：
+           1. 三个按钮在同一水平线（tops 全相等）；
+           2. 卡头与候选列表之间没有多出来的行——`list.top === head.bottom`。 */
+      const footGeom = await page.evaluate(() => {
+        const c = document.querySelector('#stage-mixed .reqbatch')
+        const foot = c.querySelector('.autotaskcard__cfoot')
+        const head = c.querySelector('.autotaskcard__chead')
+        const list = c.querySelector('.reqbatch__list')
+        const bar = c.querySelector('.reqbatch__bar')
+        const btns = [...foot.querySelectorAll('.btn')]
+        const tops = btns.map((b) => Math.round(b.getBoundingClientRect().top))
+        return {
+          footH: Math.round(foot.getBoundingClientRect().height),
+          tops,
+          sameRow: new Set(tops).size === 1,
+          btnCount: btns.length,
+          /* 多余那行存在时它会插在卡头与列表之间，把两者撑开 */
+          gapHeadToList: head && list ? Math.round(list.getBoundingClientRect().top - head.getBoundingClientRect().bottom) : null,
+          strayBar: !!bar
+        }
+      })
+      chk(footGeom.sameRow && footGeom.btnCount === 3, '三个按钮都在底栏同一行（全选不再自占一行）', JSON.stringify(footGeom))
+      chk(footGeom.strayBar === false && footGeom.gapHeadToList === 0, '卡头与候选列表之间没有多出来的空行', JSON.stringify({ strayBar: footGeom.strayBar, gap: footGeom.gapHeadToList }))
+      await page.screenshot({ path: path.join(OUT, 'expanded.png'), fullPage: true })
 
-      const er = await state('#stage-empty-reason')
-      chk(er.rows === 2, '空理由场景 2 行', `rows=${er.rows}`)
-      chk(er.reasons.length === 1, '空串那条不画理由行', `reasons=${JSON.stringify(er.reasons)}`)
-      chk(!er.reasons.some((x) => /理由：?$/.test(x)), '不出现空的「理由：」', JSON.stringify(er.reasons))
-      await page.screenshot({ path: path.join(OUT, 'batch.png'), fullPage: true })
+      console.log('\n--- 3. 溢出：卡与行都不许超 ---')
+      for (const w of [760, 900, 1100, 1400]) {
+        await page.setViewport({ width: w, height: 1600, deviceScaleFactor: 1 })
+        await sleep(250)
+        const m = await page.evaluate(MEASURE)
+        chk(m.cardOver.length === 0, `[${w}] 每张卡 scrollWidth <= clientWidth`, JSON.stringify(m.cardOver))
+        chk(m.rowOver.length === 0, `[${w}] 每一行 scrollWidth <= clientWidth`, JSON.stringify(m.rowOver))
+        chk(m.cardPastBody.length === 0, `[${w}] 卡的右边界不越过消息体（真溢出，不是被 overflow:hidden 裁掉）`, JSON.stringify(m.cardPastBody))
+        chk(m.docOver <= 0, `[${w}] 文档没有横向滚动`, `over=${m.docOver}`)
+        if (w === 900 || w === 760) await page.screenshot({ path: path.join(OUT, `width-${w}.png`), fullPage: false })
+      }
+      /* 行内左右内边距对齐卡头卡尾的 12px。 */
+      await page.setViewport({ width: 1100, height: 1600, deviceScaleFactor: 1 })
+      await sleep(200)
+      const pads = await page.evaluate(() => {
+        const card = document.querySelector('#stage-mixed .reqbatch')
+        const head = card.querySelector('.autotaskcard__chead')
+        const row = card.querySelector('.reqbatch__row')
+        const foot = card.querySelector('.autotaskcard__cfoot')
+        const px = (el) => {
+          const s = getComputedStyle(el)
+          return { l: s.paddingLeft, r: s.paddingRight }
+        }
+        return { head: px(head), row: px(row), foot: px(foot) }
+      })
+      chk(pads.row.l === '12px' && pads.row.r === '12px', '行的左右内边距 = 12px（与卡头卡尾同一套）', JSON.stringify(pads))
+      chk(pads.head.l === '12px' && pads.foot.l === '12px', '卡头 / 卡尾左侧也是 12px（不是另搞一套）', JSON.stringify(pads))
 
-      console.log('\n--- 取消勾选 1 条再确认 ---')
+      console.log('\n--- 4. 确认只作用于勾选项 ---')
       await page.evaluate(() => {
-        document.querySelectorAll('#stage-batch .reqbatch__box')[1].click()
+        const c = document.querySelector('#stage-mixed .reqbatch')
+        c.querySelectorAll('.reqbatch__box')[1].click()
       })
       await sleep(150)
-      const afterPick = await state('#stage-batch')
-      chk(JSON.stringify(afterPick.checked) === JSON.stringify([true, false, true]), '第二行取消勾选', JSON.stringify(afterPick.checked))
-      chk(/\(2\)/.test(afterPick.button), '按钮随之变「确认选中 (2)」', afterPick.button)
-      await page.screenshot({ path: path.join(OUT, 'unchecked.png'), fullPage: true })
-      await page.evaluate(() => {
-        document.querySelector('#stage-batch .autotaskcard__cfoot .btn').click()
+      const afterPick = await page.evaluate(() => {
+        const c = document.querySelector('#stage-mixed .reqbatch')
+        return { checked: [...c.querySelectorAll('.reqbatch__box')].map((i) => i.checked), btn: c.querySelector('.btn--primary').textContent.trim() }
       })
+      chk(afterPick.checked.filter(Boolean).length === 4 && !afterPick.checked[1], '取消勾选第 2 行', JSON.stringify(afterPick.checked))
+      chk(/\(4\)/.test(afterPick.btn), '按钮变「确认选中 (4)」', afterPick.btn)
+      await page.evaluate(() => document.querySelector('#stage-mixed .reqbatch .btn--primary').click())
       await sleep(500)
-      const calls = await page.evaluate(() => window.__calls)
-      chk(calls.length === 2, '只调用 2 次', JSON.stringify(calls.map((c) => c.id)))
-      chk(calls.every((c) => c.decision === 'accept'), '两次都是 accept', JSON.stringify(calls.map((c) => c.decision)))
-      const afterConfirm = await state('#stage-batch')
-      chk(
-        afterConfirm.rows === 1 && /逐条串行/.test(afterConfirm.concls[0] || ''),
-        '未勾那条仍留在聚合卡里（成功两条已移除）',
-        JSON.stringify({ rows: afterConfirm.concls })
-      )
-
-      console.log('\n--- 1 条 pending ---')
-      chk(single.singleReqs === 1, '1 条时按原样单卡显示', `singleReqs=${single.singleReqs}`)
-      chk(single.cards === 0, '1 条时不出聚合卡', `batchCards=${single.cards}`)
-      chk(single.singleReasons.includes('一条没有批量的必要'), '单卡也显示 reason', JSON.stringify(single.singleReasons))
-
-      console.log('\n--- 一条 stale ---')
-      const stale0 = await state('#stage-stale')
-      chk(stale0.rows === 3, 'stale 场景初始 3 行', `rows=${stale0.rows}`)
-      await page.evaluate(() => {
-        document.querySelector('#stage-stale .autotaskcard__cfoot .btn').click()
+      const callsA = await page.evaluate(() => window.__calls)
+      chk(callsA.length === 4 && callsA.every((c) => c.decision === 'accept'), '只确认了 4 条，全是 accept', JSON.stringify(callsA.map((c) => `${c.id}:${c.decision}`)))
+      chk(!callsA.some((c) => c.id === 'b1'), '没勾的那条（b1）没被动到', JSON.stringify(callsA.map((c) => c.id)))
+      const leftRows = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch')[0].querySelectorAll('.reqbatch__row').length)
+      chk(leftRows === 1, '成功的移除，只剩没勾那 1 条', `rows=${leftRows}`)
+      const otherGroup = await page.evaluate(() => {
+        const cs = [...document.querySelectorAll('#stage-mixed .reqbatch')]
+        return cs.slice(1).map((c) => c.querySelectorAll('.reqbatch__row').length)
       })
+      chk(otherGroup.join(',') === '4,3', '别的组一行都没少（不串组）', JSON.stringify(otherGroup))
+
+      console.log('\n--- 5. 全部否决：不看勾选 ---')
+      await page.evaluate(() => {
+        const c = document.querySelector('#stage-one .reqbatch')
+        c.querySelector('.reqbatch__toggle').click()
+      })
+      await sleep(150)
+      await page.evaluate(() => {
+        const c = document.querySelector('#stage-one .reqbatch')
+        c.querySelectorAll('.reqbatch__box').forEach((b) => b.click())
+      })
+      await sleep(150)
+      const afterClear = await page.evaluate(() => {
+        const c = document.querySelector('#stage-one .reqbatch')
+        /* 按类名取，不按下标：底栏最左多了一个「取消全选」，按下标取会全错一位。 */
+        const confirm = c.querySelector('.autotaskcard__cfoot .btn--primary')
+        const reject = [...c.querySelectorAll('.autotaskcard__cfoot .btn')].find((b) => /全部否决/.test(b.textContent))
+        return {
+          checked: [...c.querySelectorAll('.reqbatch__box')].map((i) => i.checked),
+          confirmDisabled: confirm.disabled,
+          rejectDisabled: reject.disabled,
+          rejectText: reject.textContent.trim()
+        }
+      })
+      chk(afterClear.checked.every((x) => !x), '取消全选后一条都没勾', JSON.stringify(afterClear.checked))
+      chk(afterClear.confirmDisabled === true, '「确认选中」禁用（没有可确认的）', String(afterClear.confirmDisabled))
+      chk(afterClear.rejectDisabled === false && /\(3\)/.test(afterClear.rejectText), '「全部否决」仍可用、且作用于全部 3 条', `${afterClear.rejectDisabled} ${afterClear.rejectText}`)
+      const dialogs = await page.evaluate(() => window.__dialogCalls.length)
+      await page.evaluate(() => {
+        const c = document.querySelector('#stage-one .reqbatch')
+        ;[...c.querySelectorAll('.autotaskcard__cfoot .btn')].find((b) => /全部否决/.test(b.textContent))?.click()
+      })
+      await sleep(400)
+      const afterDialog = await page.evaluate(() => ({ dialogs: window.__dialogCalls.length, calls: window.__calls.filter((c) => ['g1', 'g2', 'g3'].includes(c.id)) }))
+      chk(afterDialog.dialogs === dialogs + 1, '点「全部否决」先弹二次确认', `dialogs=${afterDialog.dialogs}`)
+      chk(afterDialog.calls.length === 3 && afterDialog.calls.every((c) => c.decision === 'reject'), '确认后 3 条全部走 reject', JSON.stringify(afterDialog.calls.map((c) => `${c.id}:${c.decision}`)))
+      const oneGone = await page.evaluate(() => document.querySelectorAll('#stage-one .reqbatch').length)
+      chk(oneGone === 0, '全部否决后整张卡消失', `cards=${oneGone}`)
+      await page.screenshot({ path: path.join(OUT, 'rejected.png'), fullPage: true })
+
+      console.log('\n--- 6. 一条 stale ---')
+      await page.evaluate(() => document.querySelector('#stage-stale .reqbatch__toggle').click())
+      await sleep(150)
+      const staleRows0 = await page.evaluate(() => document.querySelectorAll('#stage-stale .reqbatch__row').length)
+      chk(staleRows0 === 3, 'stale 场景初始 3 行（同卡 #7 三条）', `rows=${staleRows0}`)
+      await page.evaluate(() => document.querySelector('#stage-stale .reqbatch .btn--primary').click())
       await sleep(500)
-      const stale1 = await state('#stage-stale')
+      const stale1 = await page.evaluate(() => {
+        const c = document.querySelector('#stage-stale .reqbatch')
+        return {
+          rows: c.querySelectorAll('.reqbatch__row').length,
+          errs: [...c.querySelectorAll('.reqbatch__err')].map((e) => e.textContent.trim()),
+          concls: [...c.querySelectorAll('.reqbatch__concl')].map((e) => e.textContent.trim()),
+          failed: c.querySelectorAll('.reqbatch__row.is-failed').length
+        }
+      })
       chk(stale1.rows === 1, '成功的移除、失败的留存', `rows=${stale1.rows}`)
       chk(/已被删除/.test(stale1.errs[0] || ''), '失败那条显示后端给的原因', JSON.stringify(stale1.errs))
-      chk((stale1.cardsText[0] || '').includes('已被删掉的卡'), '留存的是失败的那条', JSON.stringify(stale1.cardsText))
+      chk(stale1.failed === 1 && /第二条会 stale/.test(stale1.concls[0] || ''), '留存的是失败那条、且带 is-failed', JSON.stringify({ failed: stale1.failed, concls: stale1.concls }))
+
+      console.log('\n--- 7. 分组键：cardId 优先（卡改名不分裂）---')
+      const renamed = await page.evaluate(() => document.querySelector('.probe-renamed').textContent)
+      /*
+       * 三条同 `cardId`、同 `seq`，`cardTitle` 一旧两新（模拟改名）。
+       * 按 `cardId` 认卡 → 1 组 3 条；若退回 `seq + cardTitle` → 会分裂成 2 组
+       * （旧标题 1 条不成组 + 新标题 2 条成组），界面上就是「1 张聚合卡 + 1 张原位置单卡」。
+       */
+      chk(/renamed=1 /.test(renamed), '同卡不同 cardTitle（卡改名）仍归 1 组', renamed)
+      chk(/rows=3/.test(renamed), '这一组收齐 3 条', renamed)
+      const renamedCards = await page.evaluate(() => document.querySelectorAll('#stage-renamed .reqbatch').length)
+      chk(renamedCards === 1, '渲染成 1 张聚合卡（不是 2 张）', `cards=${renamedCards}`)
+      const renamedHead = await page.evaluate(() => document.querySelector('#stage-renamed .reqbatch__owner')?.textContent.replace(/\s+/g, ' ').trim() ?? '')
+      chk(/^#12 /.test(renamedHead), '卡头仍是 #12', renamedHead)
+      /*
+       * 卡头标题取组内**最后一条**的快照：同一张卡的决策按消息流顺序排，最后那条最接近现在的卡名。
+       * 取第一条的话，改名之后卡头会一直停在旧标题（「待定」），用户明明已经把卡改成具体描述了。
+       */
+      chk(renamedHead.includes('子卡列表每行显示卡号') && !renamedHead.includes('待定'), '卡头显示最新标题（不是改名前的旧快照）', renamedHead)
+
+      console.log('\n--- 8. 老边车（没有 cardId）退回 seq + cardTitle ---')
+      const legacy = await page.evaluate(() => document.querySelector('.probe-legacy').textContent)
+      chk(/legacy=1 /.test(legacy) && /rows=2/.test(legacy), '老边车缺 cardId 时同标题仍归 1 组 2 条', legacy)
+      const legacyCards = await page.evaluate(() => document.querySelectorAll('#stage-legacy .reqbatch').length)
+      chk(legacyCards === 1, '老边车也渲染成 1 张聚合卡', `cards=${legacyCards}`)
     }
 
     console.log(`\n结论${BREAK ? '[反向验证（期望红）]' : '[正常]'}：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
-    if (!BREAK) console.log('截图：' + ['batch.png', 'unchecked.png'].map((f) => path.join(OUT, f)).join('\n      '))
+    if (!BREAK) console.log('截图：' + ['collapsed.png', 'expanded.png', 'rejected.png', 'width-760.png', 'width-900.png'].map((f) => path.join(OUT, f)).join('\n      '))
     if (fails.length) process.exitCode = 1
   } finally {
     await browser.close()

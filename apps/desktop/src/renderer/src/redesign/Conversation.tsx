@@ -353,11 +353,14 @@ export function Conversation({
   }
 }): React.JSX.Element {
   const { t, locale } = useI18n()
-  /* 决策候选批量确认（#28）：本会话所有 pending 的 D 卡收拢成一张，排在最末。
-     只有 1 条时不聚合（单卡原样显示）；做法照 `chat-display.ts` 的 `floatPendingCloseouts`，
-     只是搬的是 `reqdecision`、搬在渲染层（见 `features/chat/DecisionBatchCard.tsx` 文件头）。 */
-  const batchDecisions = useMemo(() => batchDecisionsOf(messages), [messages])
-  const batchIds = useMemo(() => new Set(batchDecisions.map((d) => d.id)), [batchDecisions])
+  /* 决策候选批量确认（#28）：**按归属看板卡分组**，每组 2 条以上才收拢成一张聚合卡，排在最末。
+     用户原话：「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，
+     不知道这是哪个看板的决策」——所以聚合单位是一张看板卡，不是整个会话。
+     组内只有 1 条时不聚合（那条按原样单卡显示在原位置）。做法照 `chat-display.ts` 的
+     `floatPendingCloseouts`，只是搬的是 `reqdecision`、搬在渲染层（见 `features/chat/DecisionBatchCard.tsx`）。 */
+  const batchGroups = useMemo(() => batchDecisionsOf(messages), [messages])
+  /* 原位置隐藏要收**所有组**的 id 成一个 Set（隐藏逻辑本身不变，只是集合来源从扁平列表变成多组）。 */
+  const batchIds = useMemo(() => new Set(batchGroups.flatMap((g) => g.decisions.map((d) => d.id))), [batchGroups])
   const scrollRef = useRef<HTMLDivElement>(null)
   // 成员在内置浏览器里等你操作（登录、验证等）：同提问 / 计划，在对话末尾放一枚胶囊提醒（见 MemberAsks）。
   const browserState = useBrowserState()
@@ -1257,8 +1260,10 @@ export function Conversation({
             )}
             </DecisionBatchGate>
             {/* 聚合卡排在消息之后、滚动内容最末：待确认的决策永远在「手边」，
-                不因为它们在很早的气泡里而被压在下面。 */}
-            {batchDecisions.length > 0 && !selecting && <DecisionBatchCard decisions={batchDecisions} />}
+                不因为它们在很早的气泡里而被压在下面。每组一张，卡头写明是哪个卡号。 */}
+            {batchGroups.length > 0 &&
+              !selecting &&
+              batchGroups.map((g) => <DecisionBatchCard key={g.cardId ?? `${g.seq}\u0000${g.cardTitle}`} group={g} />)}
           </div>
         </div>
         {/* 轮次索引：只在轮次够多且非选择态时出现（选择态要让位给勾选交互）。 */}

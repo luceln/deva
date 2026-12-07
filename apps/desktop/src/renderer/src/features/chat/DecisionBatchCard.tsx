@@ -1,6 +1,6 @@
 /**
- * 决策候选**批量确认**卡（#28）：把本会话所有 `pending` 的 D 卡（`reqdecision`）收拢成一张卡，
- * 一次勾选、一次确认。
+ * 决策候选**批量处置**卡（#28）：把**同一张看板卡**的 `pending` D 卡（`reqdecision`）收拢成一张，
+ * 一次勾选、一次确认或一次否决。
  *
  * ## 为什么是界面聚合，而不是后端批量接口
  *
@@ -8,6 +8,13 @@
  * 但 `chat:resolve-req` **只收一条**（`toolUseId: string`），而且 `resolveReq` 整段同步
  * （`req-resolve.ts` 进窄锁 → 出锁），所以这里逐条 `await` 串行调用就是安全的——
  * 不需要事务，也不需要动主进程或工具契约。
+ *
+ * ## 分组口径：一张看板卡一张聚合卡
+ *
+ * 用户原话：「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，
+ * 不知道这是哪个看板的决策」。所以聚合单位是**归属看板卡**，不是整个会话：
+ * 卡头写 `#卡号 卡标题`，用户一眼知道这批属于哪张卡。
+ * 组内只有 1 条时不聚合——单卡原样显示在原位置（聚合卡对一条没有意义，还多一次点击）。
  *
  * ## 复用关系
  *
@@ -17,21 +24,24 @@
  * 它只是**展示顺序**：卡片内容与处置链路都没变，原卡仍按 `block.id` 走同一个 `resolveReq`。
  *
  * 原位置隐藏靠 `DecisionBatchGate`（context 给一组 id），`BlockView` 渲染 D 卡时查这张表。
- * 只有 1 条 pending 时不聚合——单卡原样显示（聚合卡对一条没有意义，还多一次点击）。
  *
  * ## 边界
  *
+ * - **默认收起**：只显示卡头（卡号 + 标题 + N 条），点「展开」才铺开列表；
+ *   不记忆展开状态（会话切走再回来仍收起），避免长卡一直占屏；
  * - **默认全选**，可逐条取消；未勾选的保持 pending，不会被动到；
- * - **逐条串行**确认，不并发（并发下错误归属更难看清）；
+ * - **确认作用于勾选项**，**否决作用于全部**（见 `rejectAll` 注释里的理由）；
+ * - **逐条串行**处置，不并发（并发下错误归属更难看清）；
  * - **逐条报结果**：成功的从列表移除，失败的留在卡里并显示该条的原因（stale / 已确认 / 卡被删）；
- * - 连点两次：`busy` 挡住，已确认的那条后端走幂等拒绝，不重复写；
+ * - 连点两次：`busy` 挡住，已处置的那条后端走幂等拒绝，不重复写；
  * - 通知（`board-notice`）按 session 合并，这里 toast 也**只发一行摘要**，不按条数刷屏。
  */
 import { createContext, useContext, useState } from 'react'
-import { Check, Gavel, X } from 'lucide-react'
+import { Check, ChevronDown, Gavel, X } from 'lucide-react'
 import type { ChatMessage, ChatBlock } from '../../store/chat'
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
+import { useDialog } from '../../components/DialogProvider'
 import { useChatActions } from '../../store/chat'
 import { reqErrorKey } from './RequirementCards'
 
@@ -55,12 +65,75 @@ export function pendingDecisionBlocks(messages: ChatMessage[]): ReqDecisionBlock
 }
 
 /**
- * 聚合口径：**只有 2 条及以上才聚合**。
- * 1 条时聚合卡没有意义（还多一次点击），按原样单卡显示；0 条什么都不出。
+ * 聚合口径：**按归属卡分组，组内 2 条及以上才聚合**。
+ *
+ * 用户原话：「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，
+ * 不知道这是哪个看板的决策」——所以聚合单位从「整个会话」收到「一张看板卡」：
+ * 每张卡一张聚合卡，卡头写明 `#卡号 卡标题`，用户一眼知道这批决策属于哪张卡。
+ *
+ * 组内沿用旧口径：**只有 2 条及以上才聚合**。1 条时聚合卡没有意义（还多一次点击），
+ * 那条按原样单卡显示在原位置；0 条的组不出现。
+ *
+ * ## 分组键：优先 `cardId`，缺了才退 `seq + cardTitle`
+ *
+ * `cardId` 是卡的**稳定身份**；`seq` 与 `cardTitle` 都只是提议那一刻的快照
+ * （`req-proposal.ts` 的 `seedForDecision` 写 `cardTitle: c.title`，`chat-display.ts` 重开时原样还原）。
+ *
+ * 为什么不能只用 `seq`：`seq` 是看板卡号，**只在项目内唯一**——两个项目各有一张 #18 时，
+ * 只按 `seq` 分会把两张卡的决策并进同一张聚合卡。
+ *
+ * 为什么不能只用 `seq + cardTitle`：**卡改名是常事**（标题从「待定」改成具体描述）。
+ * 改名之前提的决策带旧标题、之后提的带新标题，同一条 `seq` 就分裂成两张聚合卡
+ * ——同一张卡的决策被拆到两处，用户得在两个地方各确认一次。
+ *
+ * `cardId` 在 **pending 阶段就有值**（不是 `status=accepted` 之后才有；`chat-protocol.ts` 那句
+ * 「落板后的真实卡 id」是过时注释）。只有 M1/M2 早期写下的老边车缺这个字段，那时退回
+ * `seq + cardTitle`——与改之前的行为一致，不会更差。
+ *
+ * **组间顺序 = 各组第一条在消息流里出现的先后**（`Map` 的插入顺序），不按 `seq` 升序：
+ * 聚合卡排在消息末尾，用户刚往下读完这些卡，按出现顺序摆与刚才读到的次序一致；
+ * 按 `seq` 排则会出现「后提的 #18 排在先提的 #21 上面」，往上翻反而对不上号。
  */
-export function batchDecisionsOf(messages: ChatMessage[]): ReqDecisionBlock[] {
-  const list = pendingDecisionBlocks(messages)
-  return list.length > 1 ? list : []
+export type DecisionGroup = {
+  /** 归属卡的稳定 id（`reqdecision.cardId`）；老边车没有时为 `undefined`。 */
+  cardId?: string
+  /** 归属卡号（`reqdecision.seq`）。 */
+  seq: number
+  /** 归属卡标题（`reqdecision.cardTitle`，提议时刻的快照）。 */
+  cardTitle: string
+  /** 这一组要聚合的条目，恒 ≥2 条。 */
+  decisions: ReqDecisionBlock[]
+}
+
+/** 认卡：有 `cardId` 用它（改名不影响），老边车缺这个字段时退 `seq + cardTitle`。 */
+function groupKeyOf(b: ReqDecisionBlock): string {
+  return b.cardId ? `id:${b.cardId}` : `${b.seq}\u0000${b.cardTitle}`
+}
+
+export function batchDecisionsOf(messages: ChatMessage[]): DecisionGroup[] {
+  const groups = new Map<string, ReqDecisionBlock[]>()
+  for (const b of pendingDecisionBlocks(messages)) {
+    const key = groupKeyOf(b)
+    const g = groups.get(key)
+    if (g) g.push(b)
+    else groups.set(key, [b])
+  }
+  const out: DecisionGroup[] = []
+  for (const ds of groups.values()) {
+    if (ds.length > 1) {
+      /* 卡头标题取**组内最后一条**的快照：同一张卡的决策按消息流顺序排，最后那条的 `cardTitle`
+         最接近现在的卡名。取第一条的话，用户改过名之后卡头会一直显示旧标题（「待定」这种），
+         而他刚才明明已经把卡改成具体描述了。 */
+      const last = ds[ds.length - 1]
+      out.push({
+        ...(last.cardId ? { cardId: last.cardId } : {}),
+        seq: last.seq,
+        cardTitle: last.cardTitle,
+        decisions: ds
+      })
+    }
+  }
+  return out
 }
 
 /* ── 原位置隐藏 ── */
@@ -92,29 +165,42 @@ function n(template: string, n: number): string {
   return template.replace('{n}', String(n))
 }
 
-export function DecisionBatchCard({ decisions }: { decisions: ReqDecisionBlock[] }): React.JSX.Element | null {
+export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JSX.Element | null {
   const { t } = useI18n()
   const toast = useToast()
+  const dialog = useDialog()
   const { resolveReq } = useChatActions()
+  const decisions = group.decisions
   /** 勾选表：**缺省 = 勾上**（默认全选），取消过的才写 `false`，所以新增候选自动是勾上的。 */
   const [picked, setPicked] = useState<Record<string, boolean>>({})
   const [succeeded, setSucceeded] = useState<ReadonlySet<string>>(NO_IDS)
   const [failed, setFailed] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
+  /**
+   * 默认**收起**：一卡一组后条目可能仍有十几条，常驻铺开会把对话压掉大半个屏。
+   * 不记忆展开状态（会话切走再回来仍收起）：上次展开是「当时要看」，下次进来未必，
+   * 记住反而会让长卡一直占屏——这正是用户抱怨的那件事。
+   */
+  const [open, setOpen] = useState(false)
 
   const rows = decisions.filter((d) => !succeeded.has(d.id))
   const checked = (id: string): boolean => picked[id] ?? true
   const targets = rows.filter((d) => checked(d.id))
   const allChecked = rows.length > 0 && targets.length === rows.length
 
-  /** 一次确认选中项：**逐条串行** `await`（`resolveReq` 整段同步，串行即可，不用事务）。 */
-  const confirm = async (): Promise<void> => {
-    if (busy || targets.length === 0) return
+  /**
+   * 逐条串行处置（`resolveReq` 整段同步，串行即可，不用事务）。
+   *
+   * `accept` / `reject` 共用这一条：两者的失败处理完全一样（逐条报、失败的留在列表里），
+   * 只有成功时删哪些行、弹哪句 toast 不同。写两遍必然漂移。
+   */
+  const run = async (decision: 'accept' | 'reject', list: ReqDecisionBlock[]): Promise<void> => {
+    if (busy || list.length === 0) return
     setBusy(true)
     const ok: string[] = []
     const errs: Record<string, string> = {}
-    for (const d of targets) {
-      const res = await resolveReq(d.id, 'accept')
+    for (const d of list) {
+      const res = await resolveReq(d.id, decision)
       if (res.ok) ok.push(d.id)
       /* 失败的留在列表里：`stale`（那条候选已不在）/ `no-proposal` / `write-failed` 等，
          优先用后端写好人话的 message，没有才查表。 */
@@ -123,75 +209,132 @@ export function DecisionBatchCard({ decisions }: { decisions: ReqDecisionBlock[]
     if (ok.length) setSucceeded((prev) => new Set([...prev, ...ok]))
     setFailed((prev) => ({ ...prev, ...errs }))
     setBusy(false)
-    /* **一行摘要**：确认 7 条也只弹一次（对应 N 次 enqueue 由 `board-notice` 按 session 合并）。 */
-    if (!Object.keys(errs).length) {
-      toast.show({ variant: 'success', message: n(t('cf.board.decisionBatchConfirmed'), ok.length) })
-    } else {
-      toast.show({ variant: 'error', message: n(t('cf.board.decisionBatchFailed'), Object.keys(errs).length) })
-    }
+    /* **一行摘要**：处置 7 条也只弹一次（对应 N 次 enqueue 由 `board-notice` 按 session 合并）。 */
+    const key =
+      decision === 'accept'
+        ? Object.keys(errs).length
+          ? 'cf.board.decisionBatchFailed'
+          : 'cf.board.decisionBatchConfirmed'
+        : Object.keys(errs).length
+          ? 'cf.board.decisionBatchRejectFailed'
+          : 'cf.board.decisionBatchRejected'
+    toast.show({
+      variant: Object.keys(errs).length ? 'error' : 'success',
+      message: n(t(key), Object.keys(errs).length ? Object.keys(errs).length : ok.length)
+    })
+  }
+
+  /**
+   * 全部否决：**作用于所有条目，不看勾选**。
+   *
+   * 为什么不跟勾选走：想全否的用户如果被迫「先全选、再点否决」，那两步里任何一步出错
+   * （比如忘了先取消/重选）都会变成部分否决，而他表达的是「这些我一个都不要」。
+   * 勾选是为「挑几条确认」准备的；否决整批是另一种意图，单独一个按钮更直白。
+   * 破坏性操作，先二次确认（条数写进标题，避免误点）。
+   */
+  const rejectAll = async (): Promise<void> => {
+    if (busy || rows.length === 0) return
+    const ok = await dialog.confirm({
+      title: n(t('cf.board.decisionBatchRejectTitle'), rows.length),
+      message: t('cf.board.decisionBatchRejectBody'),
+      confirmText: n(t('cf.board.decisionBatchReject'), rows.length),
+      variant: 'danger'
+    })
+    if (!ok) return
+    await run('reject', rows)
   }
 
   /* 行全清掉（全部成功、或父级把它们都置成终态）后卡片消失。 */
   if (rows.length === 0) return null
 
   return (
-    <div className="autotaskcard autotaskcard--card reqbatch">
+    <div className={`autotaskcard autotaskcard--card reqbatch${open ? ' is-open' : ''}`}>
       <div className="autotaskcard__chead">
         <Gavel size={15} />
-        <span className="autotaskcard__kind">{n(t('cf.board.decisionBatchTitle'), rows.length)}</span>
+        {/* 卡头第一句写「属于哪张卡」：不同看板卡的决策不再混在一张聚合卡里，
+            用户要一眼看出这批是 #18 那张卡的，而不是只看到「N 条待确认」。 */}
+        <span className="reqbatch__owner">
+          #{group.seq} <span className="reqbatch__ownertitle">{group.cardTitle}</span>
+        </span>
+        <span className="autotaskcard__kind reqbatch__count">{n(t('cf.board.decisionBatchTitle'), rows.length)}</span>
         <span className="autotaskcard__headacts">
+          {/* 收起时只留这一个按钮：卡头就要能看出「几张卡、几条」，不展开也知道要不要管。 */}
           <button
-            className="btn btn--ghost btn--sm autotaskcard__headact"
-            disabled={busy}
-            onClick={() => {
-              const next: Record<string, boolean> = { ...picked }
-              for (const d of rows) next[d.id] = !allChecked
-              setPicked(next)
-            }}
+            className="btn btn--ghost btn--sm autotaskcard__headact reqbatch__toggle"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
           >
-            {allChecked ? t('cf.board.decisionBatchUnselectAll') : t('cf.board.decisionBatchSelectAll')}
+            <ChevronDown size={13} className={`reqbatch__chev${open ? ' is-open' : ''}`} />
+            {open ? t('cf.board.decisionBatchCollapse') : n(t('cf.board.decisionBatchExpand'), rows.length)}
           </button>
         </span>
       </div>
-      <ul className="reqbatch__list">
-        {rows.map((d) => (
-          <li key={d.id} className={`reqbatch__row${failed[d.id] ? ' is-failed' : ''}`}>
-            <label className="reqbatch__pick">
-              <input
-                type="checkbox"
-                className="reqbatch__box"
-                checked={checked(d.id)}
-                disabled={busy}
-                onChange={() => setPicked((prev) => ({ ...prev, [d.id]: !checked(d.id) }))}
-              />
-              <span className="reqbatch__card">
-                #{d.seq} {d.cardTitle}
+      {/* 收起时整块不渲染（不是 `display:none`）：列表、底栏、失败提示一起消失，
+          而 `succeeded` / `failed` 存在组件 state 里，收起再展开不丢。 */}
+      {open && (
+        <>
+          <ul className="reqbatch__list">
+            {rows.map((d) => (
+              <li key={d.id} className={`reqbatch__row${failed[d.id] ? ' is-failed' : ''}`}>
+                <label className="reqbatch__pick">
+                  <input
+                    type="checkbox"
+                    className="reqbatch__box"
+                    checked={checked(d.id)}
+                    disabled={busy}
+                    onChange={() => setPicked((prev) => ({ ...prev, [d.id]: !checked(d.id) }))}
+                  />
+                  {/* 行首**不再重复卡号与卡标题**：一张卡一组后，组内每行都是同一张卡，
+                      重复 5 遍只会把结论挤到第二行。卡号与标题在卡头，这里直接给结论。 */}
+                  <span className="reqbatch__concl">{d.conclusion}</span>
+                </label>
+                <span className="reqbatch__stage">{t(`cf.board.stage_${d.stage}`)}</span>
+                {/* 理由：**空串不画这一行**（不要「理由：」后面空着）。reason 在协议里必有、缺省空串，
+                    老边车由主进程补空串，所以这里只需要判空。 */}
+                {d.reason && (
+                  <p className="reqbatch__reason">
+                    <span className="reqbatch__reasonk">{t('cf.board.decisionReasonLabel')}：</span>
+                    {d.reason}
+                  </p>
+                )}
+                {failed[d.id] && <p className="reqbatch__err">{failed[d.id]}</p>}
+              </li>
+            ))}
+          </ul>
+          <div className="autotaskcard__cfoot">
+            {/* 全选 / 取消全选放**底栏最左**，靠 `margin-right: auto` 把右侧按钮推开——
+                照结项卡 `.reqcard__co-reanalyze` 的写法。原来它单独占一行（`.reqbatch__bar`），
+                32px 高、只装一个 66px 的按钮，把卡头和候选列表之间切出一道空白。 */}
+            <button
+              className="btn btn--ghost btn--sm reqbatch__selectall"
+              disabled={busy}
+              onClick={() => {
+                const next: Record<string, boolean> = { ...picked }
+                for (const d of rows) next[d.id] = !allChecked
+                setPicked(next)
+              }}
+            >
+              {allChecked ? t('cf.board.decisionBatchUnselectAll') : t('cf.board.decisionBatchSelectAll')}
+            </button>
+            {Object.keys(failed).length > 0 && (
+              <span className="reqbatch__failhint">
+                <X size={12} /> {n(t('cf.board.decisionBatchKeepTip'), Object.keys(failed).length)}
               </span>
-            </label>
-            <span className="reqbatch__concl">{d.conclusion}</span>
-            <span className="reqbatch__stage">{t(`cf.board.stage_${d.stage}`)}</span>
-            {/* 理由：**空串不画这一行**（不要「理由：」后面空着）。reason 在协议里必有、缺省空串，
-                老边车由主进程补空串，所以这里只需要判空。 */}
-            {d.reason && (
-              <p className="reqbatch__reason">
-                <span className="reqbatch__reasonk">{t('cf.board.decisionReasonLabel')}：</span>
-                {d.reason}
-              </p>
             )}
-            {failed[d.id] && <p className="reqbatch__err">{failed[d.id]}</p>}
-          </li>
-        ))}
-      </ul>
-      <div className="autotaskcard__cfoot">
-        <button className="btn btn--sm" disabled={busy || targets.length === 0} onClick={() => void confirm()}>
-          <Check size={13} /> {n(t('cf.board.decisionBatchConfirm'), targets.length)}
-        </button>
-        {Object.keys(failed).length > 0 && (
-          <span className="reqbatch__failhint">
-            <X size={12} /> {n(t('cf.board.decisionBatchKeepTip'), Object.keys(failed).length)}
-          </span>
-        )}
-      </div>
+            {/* 否决在左、确认在右：破坏性操作靠里，主操作在末尾（与单卡 `RequirementCards` 的排布一致）。 */}
+            <button className="btn btn--sm" disabled={busy} onClick={() => void rejectAll()}>
+              <X size={13} /> {n(t('cf.board.decisionBatchReject'), rows.length)}
+            </button>
+            <button
+              className="btn btn--primary btn--sm"
+              disabled={busy || targets.length === 0}
+              onClick={() => void run('accept', targets)}
+            >
+              <Check size={13} /> {n(t('cf.board.decisionBatchConfirm'), targets.length)}
+            </button>
+          </div>
+        </>
+      )}
     </div>
   )
 }
