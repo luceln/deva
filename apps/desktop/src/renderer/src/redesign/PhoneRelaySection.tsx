@@ -1,30 +1,36 @@
 /**
- * 「Deva 手机版」里的**自建中转服务器**配置区（#28 后续需求，本轮只出无样式骨架）。
+ * 「Deva 手机版」里的**自建中转服务器**配置区（原型阶段，假数据）。
  *
  * ## 为什么需要它
  *
- * 现在「手机版走官方中转还是自建中转」只能改 `~/.deva-plus/config.json` 里
- * `remote.bots[platform=web].settings.relayUrl`，而且**必须先完全退出程序**再改——
- * 用户自己搭了华为云中转（https，公网 IP），每次换地址都被逼着退程序手改文件。
- * 这一块就是把那件事搬到界面上：选方式 → 填地址 → 保存并重出二维码。
+ * 「手机版走官方中转还是自建中转」现在只能改 `~/.deva-plus/config.json` 里
+ * `remote.bots[platform=web].settings.relayUrl`，而且**必须先退出程序**再改。用户自己搭了
+ * 华为云中转（https，公网 IP），每次换地址都被逼着退程序手改文件。这一块把这件事搬到界面上。
+ *
+ * ## 类名为什么是 `.bots-card` 而不是 `.cf-set`
+ *
+ * 这个区块长在「Deva 手机版」详情里，那个面板（`PhonePane` / `BotsPane`）的每张卡都是
+ * `.bots-card`（`padding: 14px 16px`、`margin-bottom: 12px`、一行一个「标签 + 副说明 + 控件」）。
+ * `.cf-set` 是设置/备份/导入那些面板的表单行体系（`padding: 12px 14px`、行间 `border-top`）——
+ * 把它塞进手机面板会和上面的卡差一档内边距，两块卡片密度对不上。
+ * 所以这里**照本面板的写法**：一件事一张 `.bots-card`，卡片自己带 12px 下边距，
+ * 连底部安全警告的间隔也由这张卡的 `margin-bottom` 提供（与 `BotsPane` 一致，不再另加间距类）。
  *
  * ## 本轮的边界（原型）
  *
- * - **不接 IPC、不写配置**：`mode` / `url` 是本地 `useState`，保存只给一句假成功提示。
- * - 只用现有类名：`.cf-set` / `.cf-set__row` / `.cf-set__label` / `.cf-set__hint` /
- *   `.cf-input` / `.cf-seg` / `.cf-badge` / `.btn` / `.md-code`（命令块与复制按钮都借
- *   对话里代码块那一套，等宽与复制行为不另起一份）。骨架阶段的布局用内联样式，
- *   形态定稿后再收进 CSS。
- * - 命令原文来自 `docs/手机版自建服务器接入说明.md` 第三节，一个字符不改（`<公网IP>` 是占位，照原样留）。
+ * - **不接 IPC、不写配置**：`mode` / `url` 是本地 `useState`，保存只弹一句假成功。
+ * - 输入的控件用现成的 `.cf-input` / `.cf-seg` / `.btn`；命令块复用对话里 `.md-code` 那一套
+ *   （等宽 + 复制按钮），等宽与复制行为不另起一份。
+ * - 命令原文来自 `docs/手机版自建服务器接入说明.md` 第三节，一个字符不改（`<公网IP>` 是占位）。
  *
  * ## 折叠区为什么默认收起
  *
- * 「怎么搭」是一次性动作，搭完永远不再看；常驻展开会把「选方式 / 填地址」这两件常做的事
- * 挤到下面。收起态只留一行标题，点开才展开八步。
+ * 「怎么搭」是一次性动作，搭完永远不再看；常驻展开会把「选方式 / 填地址」这两件常做的事挤下去。
  */
 import { useState } from 'react'
 import { Check, ChevronDown, Copy } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
+import { useToast } from '../components/ToastProvider'
 
 type RelayMode = 'official' | 'self'
 
@@ -162,117 +168,121 @@ function CommandBlock({ block }: { block: CmdBlock }): React.JSX.Element {
 
 export function PhoneRelaySection(): React.JSX.Element {
   const { t } = useI18n()
+  const toast = useToast()
   /* 原型：本地状态。真接的时候这两项由 `phone.state` 里的 relayUrl 初始化。 */
   const [mode, setMode] = useState<RelayMode>('official')
   const [url, setUrl] = useState('')
-  const [saved, setSaved] = useState('')
   const [open, setOpen] = useState(false)
 
+  /* 假保存：只弹一句成功提示，不写配置。 */
   const save = (): void => {
-    setSaved(t('phone.relay.saved').replace('{url}', url || t('phone.relay.emptyUrl')))
+    toast.show({
+      variant: 'success',
+      message: t('phone.relay.saved').replace('{url}', url || t('phone.relay.emptyUrl'))
+    })
   }
 
   return (
-    <section className="cf-set" aria-label={t('phone.relay.title')} style={{ marginTop: 12 }}>
-      <div className="cf-set__row">
-        <div className="cf-set__label">
-          {t('phone.relay.mode')}
-          <span className="cf-set__hint">{t('phone.relay.modeHint')}</span>
-        </div>
-        <div className="cf-seg" role="radiogroup" aria-label={t('phone.relay.mode')}>
-          {(['official', 'self'] as RelayMode[]).map((m) => (
-            <button
-              key={m}
-              role="radio"
-              aria-checked={mode === m}
-              className={`cf-seg__opt${mode === m ? ' is-on' : ''}`}
-              onClick={() => {
-                setMode(m)
-                setSaved('')
-              }}
-            >
-              {m === 'official' ? t('phone.relay.official') : t('phone.relay.self')}
-            </button>
-          ))}
+    <>
+      <div className="bots-card">
+        <div className="bots-card__row">
+          <div className="bots-card__label">
+            {t('phone.relay.mode')}
+            <span className="bots-card__hint">{t('phone.relay.modeHint')}</span>
+          </div>
+          <div className="cf-seg" role="radiogroup" aria-label={t('phone.relay.mode')}>
+            {(['official', 'self'] as RelayMode[]).map((m) => (
+              <button
+                key={m}
+                role="radio"
+                aria-checked={mode === m}
+                className={`cf-seg__opt${mode === m ? ' is-on' : ''}`}
+                onClick={() => setMode(m)}
+              >
+                {m === 'official' ? t('phone.relay.official') : t('phone.relay.self')}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* 官方中转：地址与「怎么搭」都无关，整段不渲染（只留「中转方式」一行）。
-          自建才出现地址框与搭建指引——用户要的是「选官方时界面别多出两行废话」。 */}
+      {/* 官方中转：地址与「怎么搭」都无关，整段不渲染（只留上面那张「中转方式」卡）。 */}
       {mode === 'self' && (
-        <>
-          <div className="cf-set__row">
-            <div className="cf-set__label">
+        <div className="bots-card">
+          {/* 输入框不挤在标签旁边：`.cf-input` 本来就是占满一行宽的控件（`width: 100%`），
+              挤进标签行会把「服务器地址」压成两行。照 `phone.connectNew` 那张卡的形状——
+              标签行放行尾动作，宽控件放在行下面的块里。 */}
+          <div className="bots-card__row">
+            <div className="bots-card__label">
               {t('phone.relay.url')}
-              <span className="cf-set__hint">{t('phone.relay.urlHint')}</span>
+              <span className="bots-card__hint">{t('phone.relay.urlHint')}</span>
             </div>
-            <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center', width: 'min(440px, 50vw)' }}>
-              <input
-                className="cf-input"
-                style={{ flex: 1, minWidth: 0 }}
-                value={url}
-                placeholder={t('phone.relay.urlPlaceholder')}
-                disabled={mode !== 'self'}
-                onChange={(e) => {
-                  setUrl(e.target.value)
-                  setSaved('')
-                }}
-              />
-              <button className="btn btn--primary btn--sm" disabled={mode !== 'self'} onClick={save}>
-                {t('phone.relay.save')}
-              </button>
-            </div>
-          </div>
-
-          {saved && (
-            <div className="cf-set__row">
-              <span className="cf-set__hint">{saved}</span>
-            </div>
-          )}
-
-          <div className="cf-set__row">
-            <button className="cf-setrow__open" aria-expanded={open} onClick={() => setOpen(!open)}>
-              <span className="cf-setrow__name">{t('phone.relay.fold')}</span>
-              <span className="cf-setrow__chevron" style={{ transform: open ? 'rotate(180deg)' : undefined }}>
-                <ChevronDown size={15} />
-              </span>
+            <button className="btn btn--primary btn--sm" onClick={save}>
+              {t('phone.relay.save')}
             </button>
           </div>
+          <input
+            className="cf-input"
+            value={url}
+            placeholder={t('phone.relay.urlPlaceholder')}
+            onChange={(e) => setUrl(e.target.value)}
+          />
+        </div>
+      )}
 
-          {open && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '0 14px 14px' }}>
-              <div>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
-                  <span className="cf-set__label">{t('phone.relay.serverTitle')}</span>
-                  <span className="cf-set__hint">{t('phone.relay.serverHint')}</span>
-                </div>
-              </div>
-              {STEPS.map((s, i) => (
-                <div key={s.title}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-                    <span className="cf-badge">{i + 1}</span>
-                    <span className="cf-set__label">{t(`phone.relay.${s.title}`)}</span>
-                  </div>
-                  <p className="cf-set__hint" style={{ margin: '0 0 6px' }}>
-                    {t(`phone.relay.${s.note}`)}
-                  </p>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {s.cmds.map((c) => (
-                      <CommandBlock key={c.text.slice(0, 24)} block={c} />
-                    ))}
-                  </div>
-                </div>
-              ))}
-              <div>
-                <span className="cf-set__label">{t('phone.relay.clientTitle')}</span>
-                <p className="cf-set__hint" style={{ margin: '4px 0 0' }}>
-                  {t('phone.relay.clientText')}
-                </p>
-              </div>
+      {/* 搭建指引：一行标签 + 行尾按钮（与上面「已连接的手机」那张卡的形状一致），
+          展开内容作为同一张卡下面的块。 */}
+      {mode === 'self' && (
+        <div className="bots-card">
+          <div className="bots-card__row">
+            <div className="bots-card__label">
+              {t('phone.relay.guide')}
+              <span className="bots-card__hint">{t('phone.relay.guideHint')}</span>
             </div>
-          )}
+            <button className="bots-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+              {t('phone.relay.fold')}
+              <ChevronDown
+                size={13}
+                className="cf-setrow__chevron"
+                style={{ transform: open ? 'rotate(180deg)' : undefined }}
+              />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === 'self' && open && (
+        <>
+          <div className="bots-card">
+            {/* 说明挂在标签列里（`gap: 3px`），不另用 `<p>` —— 段落自带 UA 外边距，
+                那是不在设计系统里的数值。 */}
+            <div className="bots-card__label">
+              {t('phone.relay.serverTitle')}
+              <span className="bots-card__hint">{t('phone.relay.serverHint')}</span>
+            </div>
+          </div>
+          {STEPS.map((s, i) => (
+            <div className="bots-card" key={s.title}>
+              <div className="bots-card__row">
+                <span className="cf-badge">{i + 1}</span>
+                <div className="bots-card__label">
+                  {t(`phone.relay.${s.title}`)}
+                  <span className="bots-card__hint">{t(`phone.relay.${s.note}`)}</span>
+                </div>
+              </div>
+              {s.cmds.map((c) => (
+                <CommandBlock key={c.text.slice(0, 24)} block={c} />
+              ))}
+            </div>
+          ))}
+          <div className="bots-card">
+            <div className="bots-card__label">
+              {t('phone.relay.clientTitle')}
+              <span className="bots-card__hint">{t('phone.relay.clientText')}</span>
+            </div>
+          </div>
         </>
       )}
-    </section>
+    </>
   )
 }

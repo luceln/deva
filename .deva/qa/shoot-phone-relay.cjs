@@ -42,14 +42,15 @@ async function main() {
     })
     await page.waitForSelector('.phone-row', { timeout: 8000 })
     await page.evaluate(() => document.querySelector('.phone-row').click())
-    await page.waitForSelector('.cf-set', { timeout: 8000 })
+    await page.waitForSelector('.bots-card', { timeout: 8000 })
     /* 二维码那块默认展开，先收起来，突出中转设置区。 */
     await page.evaluate(() => document.querySelector('.phone-panel__close')?.click())
     const shot = async (name) => {
       const box = await page.evaluate(() => {
-        const sec = document.querySelector('.cf-set')
-        const pane = sec.closest('.cf-conv') || sec.closest('.cf-profile') || sec
-        const r = pane.getBoundingClientRect()
+        /* 详情面板的滚动容器是 `.cf-profile`（实测 924×820、overflow:auto）；
+           往上找「能滚」的祖先会先撞上刚好的 `.bots-detail`，所以直接点名。 */
+        const el = document.querySelector('.cf-profile') || document.querySelector('.bots-detail')
+        const r = el.getBoundingClientRect()
         return { x: Math.max(0, r.x), y: Math.max(0, r.y), width: Math.min(r.width, window.innerWidth), height: Math.min(r.height, window.innerHeight) }
       })
       await page.screenshot({ path: path.join(OUT, `phone-relay-${name}.png`), clip: box })
@@ -68,6 +69,20 @@ async function main() {
     await page.type('.cf-input', 'https://120.46.60.188')
     await sleep(300)
     await shot('self')
+
+    /* 第三张（附带）：展开后的搭建指引，看卡片节奏与命令块。 */
+    await page.evaluate(() => {
+      const b = [...document.querySelectorAll('.bots-btn')].find((x) => /看怎么搭/.test(x.textContent || ''))
+      b.click()
+    })
+    await sleep(500)
+    await page.evaluate(() => {
+      const pane = document.querySelector('.cf-profile')
+      const target = [...document.querySelectorAll('.bots-card__label')].find((x) => /服务器端/.test(x.textContent || ''))
+      if (pane && target) pane.scrollTop += target.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12
+    })
+    await sleep(300)
+    await shot('guide')
   } finally {
     await browser.close()
   }
