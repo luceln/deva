@@ -1346,9 +1346,10 @@ const api = {
       cardId: string,
       decisionId: string,
       status: BoardDecision['status'],
-      supersedes?: string
+      supersedes?: string,
+      rejectReason?: string
     ): Promise<BoardWriteResult<BoardCard>> =>
-      ipcRenderer.invoke('taskboard:set-decision-status', cardId, decisionId, { status, supersedes }),
+      ipcRenderer.invoke('taskboard:set-decision-status', cardId, decisionId, { status, supersedes, rejectReason }),
     setDecisionStage: (
       cardId: string,
       decisionId: string,
@@ -1357,6 +1358,13 @@ const api = {
       ipcRenderer.invoke('taskboard:set-decision-stage', cardId, decisionId, stage),
     removeDecision: (cardId: string, decisionId: string): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:remove-decision', cardId, decisionId),
+    /** 给一条已被驳回的决策补 / 改「驳回理由」（空串=改回未说明）。 */
+    setDecisionRejectReason: (
+      cardId: string,
+      decisionId: string,
+      rejectReason: string
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-decision-reject-reason', cardId, decisionId, rejectReason),
     /** 关联提交（同 sha 幂等）。 */
     addCommit: (cardId: string, commit: BoardCommitRef): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:add-commit', cardId, commit),

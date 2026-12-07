@@ -1,6 +1,14 @@
 /* ════════════════════════════ 看板（board） ════════════════════════════ */
 
 /**
+ * 只引**类型**（`import type` 会被整段擦掉，不进 bundle）：`decision()` 的签名与返回值都挂在这上面。
+ *
+ * 这一段是 mock 里唯一允许「跟着协议自动变」的地方——手抄一份 `status` 联合类型的话，
+ * 协议加了新值（比如这轮的 `'rejected'`）既不报错也不跟着变，mock 里就永远造不出那种数据。
+ */
+import type { BoardDecision } from '../../../shared/board-protocol'
+
+/**
  * 看板卡。字段按 `shared/board-protocol.ts` 的 `BoardCard`：
  * id / seq / title / kind / column / draft / dragged / createdAt / updatedAt /
  * comments / owner? / creator。
@@ -98,6 +106,9 @@ const NOW = Date.now()
  * - **只有一条**：验「最少也是一条」的区块形态
  * - **`superseded`**：能显示「已失效」（退回建议是 W3）
  * - **`proposed`**：未确认，界面要能一眼区分，且要能点确认
+ * - **`rejected` 两种都要有**：带 `rejectReason` 的（验「提议理由 / 驳回理由」两行）与
+ *   不带的（验「用户未说明理由」这条 i18n 兜底真的显示）。放在**同一张卡**上，
+ *   这样四种状态徽标能同屏对照——「已驳回」是「从没定过」，「已失效」是「定过被推翻」，不该长得一样
  * - **理由特别长**：验换行与截断
  * - **`stage` 三档都有**：W3 按它分流退回，先存着
  * - **矛盾场景**：决策已失效但卡还在「实现中」
@@ -105,7 +116,12 @@ const NOW = Date.now()
  * 内容照真实议题写。`decidedBy` 用真实 id 口径（`user` 或角色 id）。
  */
 
-/** 一条决策。`at` 用相对 NOW 的小时数倒推，保证列表按时间有先后。 */
+/** 一条决策。`at` 用相对 NOW 的小时数倒推，保证列表按时间有先后。
+ *
+ * 类型**必须从协议引**（`import type` 上面的 `BoardDecision`），不要手抄：
+ * 这里原来手抄了一份 `status: 'proposed' | 'confirmed' | 'superseded'`，
+ * 协议后来加了 `'rejected'`，手抄那份不报错也不跟着变，mock 里就一条驳回决策都造不出来。
+ */
 function decision(
   id: string,
   at: number,
@@ -114,23 +130,13 @@ function decision(
     rejected?: string
     reason: string
     scope: string
-    stage: 'semantic' | 'scope' | 'detail'
-    status?: 'proposed' | 'confirmed' | 'superseded'
+    stage: BoardDecision['stage']
+    status?: BoardDecision['status']
     supersedes?: string
+    rejectReason?: string
     decidedBy?: string
   }
-): {
-  id: string
-  conclusion: string
-  rejected?: string
-  reason: string
-  scope: string
-  stage: 'semantic' | 'scope' | 'detail'
-  status: 'proposed' | 'confirmed' | 'superseded'
-  supersedes?: string
-  decidedBy: string
-  createdAt: number
-} {
+): BoardDecision {
   return {
     id,
     conclusion: d.conclusion,
@@ -140,6 +146,8 @@ function decision(
     stage: d.stage,
     status: d.status ?? 'confirmed',
     ...(d.supersedes ? { supersedes: d.supersedes } : {}),
+    /* 驳回理由**只在用户真写了才带**（缺失 = 未说明）；不带空串，与主进程口径一致。 */
+    ...(d.rejectReason ? { rejectReason: d.rejectReason } : {}),
     decidedBy: d.decidedBy ?? 'user',
     createdAt: NOW - H * at
   }
@@ -605,8 +613,9 @@ export const BOARD_REQ_CARDS = [
         T0 - H * (40 + i)
       )
     ),
-    /* **6 条决策**（W1/W2 边界「很多」）：一条 superseded（验「已失效」）、
-       一条 proposed（验未确认的区分与「确认」入口），其余 confirmed。
+    /* **8 条决策**（W1/W2 边界「很多」）：一条 superseded（验「已失效」）、
+       一条 proposed（验未确认的区分与「确认」入口）、**两条 rejected**（一条带驳回理由、
+       一条不带，见末尾两条），其余 confirmed。
        第 6 条是 mock 里最长的一条理由（验换行与截断）。 */
     decisions: [
       decision('dc_91_1', 140, {
@@ -657,6 +666,28 @@ export const BOARD_REQ_CARDS = [
           '这里要选一个方向说清楚，并且要能禁得住「为什么不反过来」这一问。按时间升序读下来，是一条「这件事怎么一步步定成现在这样」的线：最上面是最早的结论，往下是后来怎么修正的，最底下是现在生效的那条。如果倒序，第一次打开的人会先看到最新的一条，而这条往往是在纠正前面某条——读者不知道它在纠正什么，得先往下翻才知道上下文，等于每次都要倒着读一遍。倒序唯一的优势是「最近发生了什么」上手快，但那件事评论区已经按时间倒序在做了，决策区不必再重复一遍同样的排序逻辑。另一个考虑是新增决策时的观感：升序下新条目追加在末尾，滚到底就能看到，位置稳定；倒序下新条目插在顶部，整个列表会往下推一格，正在读中间某条的人会突然发现眼前的内容变了。这个位移在评论很多的卡上尤其明显（这张卡就有 28 条评论要滚很久）。所以最终定升序，并且写入口负责维持顺序，不让界面每次渲染时再排一次。',
         scope: 'BoardCardDetail.tsx',
         stage: 'detail'
+      }),
+      /* **已驳回（带理由）**：AI 提了、用户否了并写了原因。
+         两行读下来要能看出区别：`reason` 是 AI 当初为什么这么提，`rejectReason` 是人为什么不要。 */
+      decision('dc_91_7', 20, {
+        conclusion: '决策区默认折叠成一行「8 条决策」，点开才展开',
+        rejected: '始终展开全部决策',
+        reason: '卡详情本来就长，决策区夹在描述与提交之间，默认全展会把评论推到很下面。折叠能让人先看到卡的状态。',
+        scope: 'BoardCardDetail.tsx',
+        stage: 'scope',
+        status: 'rejected',
+        rejectReason:
+          '折叠起来就没人看了。这个区块存在的理由恰恰是「半年后打开能一眼看到定了什么」——要的多点一次，等于把它变成需要主动想起来才去看的东西。评论区已经有折叠后无人展开的前例。'
+      }),
+      /* **已驳回（未说明理由）**：只填结论与提议理由，**不填** `rejectReason` ——
+         验界面那句「用户未说明理由」的兜底真的显示出来，而不是留空行或伪造一句。 */
+      decision('dc_91_8', 12, {
+        conclusion: '决策区按模块标签分组，同一模块的决策折在一起',
+        rejected: '平铺成一条时间线',
+        reason: '按模块看更接近「我要改这个文件时想查什么」，也能顺便看出哪个模块的决策特别多。',
+        scope: 'redesign/BoardDecisionBlock.tsx',
+        stage: 'detail',
+        status: 'rejected'
       })
     ],
     owner: BOARD_DEVA,

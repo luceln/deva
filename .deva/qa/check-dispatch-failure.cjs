@@ -22,12 +22,19 @@
  * 用法：node check-dispatch-failure.cjs
  */
 const { readFileSync } = require('fs')
+const { stripComments, sliceBraced } = require('./lib/strip-comments.cjs')
 const { join, dirname } = require('path')
 
 const here = dirname(__filename)
 const R = join(here, '..', '..', 'apps/desktop/src/renderer/src')
-const card = readFileSync(join(R, 'features/chat/DispatchRequestCard.tsx'), 'utf8')
-const store = readFileSync(join(R, 'store/chat.tsx'), 'utf8')
+/*
+ * 读源码后**立刻剥注释**：本脚本全是 `/re/.test(源码)` 的正则断言，而说明「为什么这么写」
+ * 的注释里会原样引用这些片段（`onRespond(key, null,`、`decided: 'aborted' as const` 等）。
+ * 不剥注释 → 把真实调用删掉、注释留着，断言照样绿。
+ */
+const src = (p) => stripComments(readFileSync(join(R, p), 'utf8'))
+const card = src('features/chat/DispatchRequestCard.tsx')
+const store = src('store/chat.tsx')
 
 const fails = []
 /** 断言总数由 check 自己数，不手写——硬编码的「N 项」在新加断言后会骗人。 */
@@ -143,8 +150,18 @@ if (declineBody) {
 /* ── 9. 四态终态显示各自分开，不把 failed/aborted 画成用户拒绝 ── */
 check(/decided\?: 'accepted' \| 'declined' \| 'failed' \| 'aborted'/.test(store),
   'F1 ChatBlock 的 decided 必须四态（accepted/declined/failed/aborted）')
-check(/if \(b\.kind === 'dispatch' && !b\.decided\)[\s\S]{0,200}decided: 'aborted' as const/.test(store),
-  'F2 回合结束（含中止）时未决派发卡必须收成 aborted（否则停在可点但模型已走）')
+/*
+ * F2 按大括号配平取 `if (…未决派发…) { … }` 这一块，再在块内断言 aborted —— 原先用
+ * `[\s\S]{0,200}` 字符窗口，窗口会越过本 if 的 `}` 扫到隔壁分支里同名赋值，等于放宽成
+ * 「store 里任何地方有 aborted 就算过」。
+ */
+const abortedAt = store.indexOf("if (b.kind === 'dispatch' && !b.decided)")
+const abortedBrace = abortedAt < 0 ? -1 : store.indexOf('{', abortedAt)
+const abortedBlock = abortedBrace < 0 ? '' : sliceBraced(store, abortedBrace) ?? ''
+check(
+  abortedBlock.length > 0 && /decided: 'aborted' as const/.test(abortedBlock),
+  'F2 回合结束（含中止）时未决派发卡必须收成 aborted（否则停在可点但模型已走）'
+)
 check(/const failed = state === 'failed'/.test(card), 'F3 卡上要单独识别 failed 态')
 check(/const aborted = state === 'aborted'/.test(card), 'F4 卡上要单独识别 aborted 态')
 // failed 的原因必须来自 failReason（主进程原文），固定文案只能是兜底
@@ -152,7 +169,7 @@ check(/\(block\?\.failReason \|\| t\('chat\.dispatch\.failedBody'\)\)/.test(card
   'F5 failed 态必须优先显示 block.failReason（主进程原文），固定文案仅兜底')
 
 /* ── 10. 用到的 i18n 键必须真的存在（t() 缺键会直接把键名画到界面上） ── */
-const msgs = readFileSync(join(R, 'i18n/messages.ts'), 'utf8')
+const msgs = stripComments(readFileSync(join(R, 'i18n/messages.ts'), 'utf8'))
 for (const k of ['declinedTitle', 'declinedBody', 'failedTitle', 'failedBadge', 'failedBody', 'abortedTitle', 'abortedBadge', 'abortedBody']) {
   const zh = new RegExp(`^\\s{6}${k}: '`, 'm').test(msgs)
   check(zh, `G-${k} 缺少 i18n 键 chat.dispatch.${k}`)

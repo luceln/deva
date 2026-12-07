@@ -27,8 +27,30 @@ const ok = (name, cond, extra) => {
   }
 }
 
-const loop = fs.readFileSync(path.join(SRC, 'main/services/agent-loop.ts'), 'utf8')
-const proto = fs.readFileSync(path.join(SRC, 'shared/chat-protocol.ts'), 'utf8')
+const { stripComments } = require('./lib/strip-comments.cjs')
+
+/*
+ * 一律写成 `const X = stripComments(readFileSync(<带 .ts/.tsx 字面量的路径>))` 这一行式。
+ * **不要**包成 `const readSrc = (rel) => …; const X = readSrc('a.ts')` —— 元判据靠「赋值行里
+ * 有源码路径」来认出「这是源码变量」，包一层之后它认不出，会把整个脚本判成「不对源码做正则
+ * 断言」而**静默跳过**（实测：包一层后连「把剥注释整个去掉」都不会报红）。
+ */
+const loop = stripComments(fs.readFileSync(path.join(SRC, 'main/services/agent-loop.ts'), 'utf8'))
+const proto = stripComments(fs.readFileSync(path.join(SRC, 'shared/chat-protocol.ts'), 'utf8'))
+const displaySrc = stripComments(fs.readFileSync(path.join(SRC, 'main/services/chat-display.ts'), 'utf8'))
+const toolsSrc = stripComments(fs.readFileSync(path.join(SRC, 'main/services/tools.ts'), 'utf8'))
+
+/**
+ * 从 `fromNeedle` 截到**下一个** `endNeedle` 之前 —— 用于「联合类型里某个成员的全部字段」。
+ * 比 `[\s\S]{0,N}` 字符窗口可靠：窗口是「N 个字符内」，成员之间隔着多长的说明注释都会变；
+ * 结构边界（下一个同类成员的判别字段）与注释长短无关，也不会越过成员扫到隔壁。
+ */
+function memberOf(text, fromNeedle, endNeedle) {
+  const a = text.indexOf(fromNeedle)
+  if (a < 0) return ''
+  const b = text.indexOf(endNeedle, a + fromNeedle.length)
+  return text.slice(a, b < 0 ? text.length : b)
+}
 
 // ── 1. 单元：直接调纯函数 ────────────────────────────────────────────────────
 function unit() {
@@ -101,7 +123,7 @@ function unit() {
 // ── 2. 静态结构 ───────────────────────────────────────────────────────────────
 ok(
   'shared 的 tool_result 事件有 reqproposal?: ReqProposalSeed',
-  /type:\s*'tool_result'[\s\S]{0,1200}?reqproposal\?:\s*ReqProposalSeed/.test(proto)
+  /reqproposal\?:\s*ReqProposalSeed/.test(memberOf(proto, "type: 'tool_result'", "type: '"))
 )
 ok(
   'runGatedTool 的 tool_result 走纯函数（没有再手写一遍载荷）',
@@ -118,21 +140,39 @@ ok(
 )
 ok(
   'ReqProposalSeed 的 reqdecision 分支含 conclusion / stage',
-  /kind:\s*'reqdecision'[\s\S]{0,1400}?conclusion:\s*string[\s\S]{0,400}?stage:\s*'semantic'\s*\|\s*'scope'\s*\|\s*'detail'/.test(
-    proto
-  )
+  (() => {
+    const m = memberOf(proto, "kind: 'reqdecision'", "kind: '")
+    return /conclusion:\s*string/.test(m) && /stage:\s*'semantic'\s*\|\s*'scope'\s*\|\s*'detail'/.test(m)
+  })()
 )
 ok(
   'chat-display 的 D 卡优先读 seed、缺则回落入参',
-  /conclusion:\s*seed\.conclusion \|\| str\(a\.conclusion\)/.test(
-    fs.readFileSync(path.join(SRC, 'main/services/chat-display.ts'), 'utf8')
-  )
+  /conclusion:\s*seed\.conclusion \|\| str\(a\.conclusion\)/.test(displaySrc)
 )
 ok(
   'tools.ts 的 seedForDecision 调用传了结论与 stage',
-  /seedForDecision\(r\.card\.id, \{ conclusion, stage \}\)/.test(
-    fs.readFileSync(path.join(SRC, 'main/services/tools.ts'), 'utf8')
-  )
+  /*
+   * 断言口径：`seedForDecision(r.card.id, { … })` 这个入参对象里**必须有** `conclusion` 与
+   * `stage` 两个字段，中间/后面允许任意别的字段。
+   *
+   * 走过的两次弯路：
+   *   · 最初写死 `{ conclusion, stage }` —— 产品补了必有字段 `reason` 后一直红；
+   *   · 改成锁尾的 `{ conclusion, (reason, )?stage }` —— 否决留痕那批又给种子加了
+   *     `...(last ? { decisionId: last.id } : {})`，`stage` 后面不再是 `}`，再次假红。
+   *   两次都是「把不该锁的东西锁死」，产品没错。
+   *
+   * 现在只从调用点切一段（到本行末；产品是一行写完的）再查字段，不关心顺序与尾随。
+   * 它不是空断言：把 `conclusion` 或 `stage` 从调用里拿掉就会红（见本轮反向验证）。
+   */
+  (() => {
+    const at = toolsSrc.indexOf('seedForDecision(r.card.id')
+    if (at < 0) return false
+    const nl = toolsSrc.indexOf('\n', at)
+    const call = toolsSrc.slice(at, nl === -1 ? undefined : nl)
+    const args = /\{\s*([\s\S]*)$/.exec(call)
+    if (!args) return false
+    return /\bconclusion\b\s*[,:}]/.test(args[1]) && /\bstage\b\s*[,:}]/.test(args[1])
+  })()
 )
 
 // ── 3. 真机（可选）──────────────────────────────────────────────────────────

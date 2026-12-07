@@ -35,13 +35,15 @@ const PANE = R('apps/desktop/src/renderer/src/redesign/WorktreePane.tsx')
 const I18N = R('apps/desktop/src/renderer/src/i18n/fork.ts')
 const LIST = R('apps/desktop/src/main/services/worktree/list.ts')
 
-function stripComments(src) {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .split('\n')
-    .map((l) => l.replace(/\/\/.*$/, ''))
-    .join('\n')
-}
+/*
+ * 剥注释改用共用实现（lib/strip-comments.cjs），不再在本地维护一份简化版。
+ *
+ * 原来那份是逐行 `.replace(/\/\/.*$/, '')`：它不认字符串里的 `//`，会把
+ * `'… curl https://get.acme.sh。'` 这类文案从 `https:` 处截断。本脚本要按行取
+ * `fork.ts` 里的中文词条（`rootOutsideNote` 等），截断会让「取到的是不是那条词条」
+ * 与「同键出现几次」都变得不可信。共用实现走状态机，字符串里的 `//` 不当注释。
+ */
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 let pass = 0
 let fail = 0
@@ -55,7 +57,8 @@ const bad = (n, d) => {
 }
 
 const pane = stripComments(fs.readFileSync(PANE, 'utf8'))
-const i18n = fs.readFileSync(I18N, 'utf8')
+/* 与 pane / listSrc 一样剥注释：有几处断言是 `/re/.test(i18n)`，注释里会提到词条名。 */
+const i18n = stripComments(fs.readFileSync(I18N, 'utf8'))
 
 /* ══════════ 1. 条件必须是 `=== false`，绝不能是取反 ══════════ */
 console.log('\n== 1. 判定条件是 `=== false`，不是真值判断 ==')
