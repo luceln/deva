@@ -348,9 +348,15 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
 
   const save = async (): Promise<void> => {
     if (busy) return
+    /* `before` 必须在 `applyRelay` 之前取：它成功后会改 `state.relayUrl`，之后再取就恒等于新值。 */
+    const before = state.relayUrl
     if (mode === 'official') {
       if (!(await applyRelay(''))) return
       toast.show({ variant: 'success', message: t('phone.relay.savedOfficial') })
+      /* 切官方同样 `setRelay('')` → 主进程 `cancelPairTickets(true)` 作废旧票据，已配对手机必须重扫。 */
+      if (before !== '' && state.devices.length > 0) {
+        toast.show({ variant: 'warning', message: t('phone.relay.rescan') })
+      }
       return
     }
     if (!url.trim()) {
@@ -362,7 +368,6 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
       setErr(t('phone.relay.urlInvalid'))
       return
     }
-    const before = state.relayUrl
     if (!(await applyRelay(normalized))) return
     toast.show({ variant: 'success', message: t('phone.relay.saved').replace('{url}', normalized) })
     /* 地址变了 → 旧链接作废（devices.ts 同一语义），已配对手机必须重扫。 */
@@ -374,11 +379,19 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
   /* 切回官方要立刻落盘（不是只改本地 state）；切到自建只是露出地址框，等用户点保存。 */
   const switchMode = async (m: RelayMode): Promise<void> => {
     if (m === mode || busy) return
+    const before = state.relayUrl
     setMode(m)
     setErr('')
     if (m === 'official' && state.relayUrl) {
-      if (await applyRelay('')) toast.show({ variant: 'success', message: t('phone.relay.savedOfficial') })
-      else setMode(state.relayUrl ? 'self' : 'official') // 落盘失败就退回真实状态，别让界面撒谎
+      if (!(await applyRelay(''))) {
+        setMode(state.relayUrl ? 'self' : 'official') // 落盘失败就退回真实状态，别让界面撒谎
+        return
+      }
+      toast.show({ variant: 'success', message: t('phone.relay.savedOfficial') })
+      /* 分段控件直接切也会 `setRelay('')` 作废旧票据 —— 用户常常连保存都不点，最易在这一步断掉手机。 */
+      if (before !== '' && state.devices.length > 0) {
+        toast.show({ variant: 'warning', message: t('phone.relay.rescan') })
+      }
     }
   }
 

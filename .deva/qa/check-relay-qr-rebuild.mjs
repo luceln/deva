@@ -100,7 +100,7 @@ const md5 = (dataUrl) => createHash('md5').update(Buffer.from(dataUrl.split(',')
 /** 在页面里解码二维码（jsQR 注进页面，画到画布上取像素，不落盘）。 */
 const ensureJsQr = () => ev(`(() => { if (!window.jsQR) { ${JSQR}; window.__jsqr = window.jsQR } return typeof window.jsQR })()`)
 const decode = (dataUrl) =>
-  ev(`(async () => {
+  !dataUrl ? null : ev(`(async () => {
     const img = new Image()
     await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = ${JSON.stringify(dataUrl)} })
     const c = document.createElement('canvas')
@@ -145,6 +145,17 @@ const waitNewQr = async (prevMd5, expect, limitMs = 5000) => {
   return { ...(last || { url: null, md5: null, data: null, host: null }), elapsed: Date.now() - t0, timeout: true }
 }
 
+/** 等真二维码出现（面板刚展开/刚切方式时那块是占位图或暂无 img），超时返回 null。 */
+const waitQr = async (limitMs = 8000) => {
+  const t0 = Date.now()
+  while (Date.now() - t0 < limitMs) {
+    const u = await qrDataUrl()
+    if (u) return u
+    await wait(150)
+  }
+  return null
+}
+
 /** host 是否在编码数据里（新码应当包含新 host，不含旧 host）。 */
 const hostOf = (data) => {
   try {
@@ -154,28 +165,56 @@ const hostOf = (data) => {
   }
 }
 
-/* ── 准备：进「手机」面板，添加上 Deva 手机版 ── */
+/* ── 准备：把「手机」面板点到位（幂等） ── */
 await send('Page.navigate', { url: 'http://127.0.0.1:5173/' })
 await wait(5000)
 await ensureJsQr()
 
-let st = await ev(`window.deva.phone.getState()`)
-if (!st.added) {
-  await ev(`Array.from(document.querySelectorAll('.cf-navbtn')).find(b => b.getAttribute('aria-label') === '手机').click()`)
+/**
+ * 幂等就位：不管上次跑完 / 跑挂留下什么状态都能接住。
+ * 反向验证那次（故意回退修复）结束时环境永远不是空的：已添加手机版、`relayUrl` 可能非空、
+ * 二维码区可能收着 —— 这些都要能处理，不能因 `qrDataUrl()` 返回 null 就 `md5(null)` 崩。
+ */
+const ensureReady = async () => {
+  /* 点「手机」图标（图标栏 cf-navbtn，aria-label=手机），重复点无副作用 */
+  await ev(`(() => {
+    const nav = Array.from(document.querySelectorAll('.cf-navbtn')).find(b => b.getAttribute('aria-label') === '手机')
+    if (nav) nav.click()
+  })()`)
   await wait(1200)
-  await ev(`document.querySelector('.cf-rail__addbtn').click()`)
-  await wait(600)
-  ok('加号菜单里有「Deva 手机版」', (await clickText('Deva 手机版', '.cf-addmenu__item')) === 'clicked')
-  await wait(3500)
-  st = await ev(`window.deva.phone.getState()`)
+
+  let st = await ev(`window.deva.phone.getState()`)
+  if (!st.added) {
+    await ev(`document.querySelector('.cf-rail__addbtn').click()`)
+    await wait(600)
+    ok('加号菜单里有「Deva 手机版」', (await clickText('Deva 手机版', '.cf-addmenu__item')) === 'clicked')
+    await wait(3500)
+    st = await ev(`window.deva.phone.getState()`)
+  }
+  ok('已添加并启用 Deva 手机版', st.added === true && st.enabled === true, JSON.stringify({ added: st.added, enabled: st.enabled }))
+
+  /* 二维码区不在（面板收着 / 已配对）→ 点「连接新手机」展开 */
+  if (!(await ev(`!!document.querySelector('.phone-qr')`))) {
+    await clickText('连接新手机')
+    await wait(1000)
+  }
+  ok('.phone-qr 在（二维码区已展开）', (await ev(`!!document.querySelector('.phone-qr')`)) === true)
+
+  /* 归一到官方中转：上次可能停在自建，走界面切回（不直接写 IPC） */
+  if ((await ev(`window.deva.phone.getState()`)).relayUrl !== '') {
+    await clickText('官方中转', '.cf-seg__opt')
+    for (let i = 0; i < 40 && (await ev(`window.deva.phone.getState()`)).relayUrl !== ''; i++) await wait(150)
+    await wait(600)
+  }
+  ok('初始是官方中转', (await ev(`window.deva.phone.getState()`)).relayUrl === '')
 }
-ok('已添加并启用 Deva 手机版', st.added === true && st.enabled === true, JSON.stringify({ added: st.added, enabled: st.enabled }))
-ok('初始是官方中转', st.relayUrl === '', JSON.stringify(st.relayUrl))
+
+await ensureReady()
 
 /* ── ① 官方码（基线） ── */
-const url0 = await qrDataUrl()
+const url0 = await waitQr()
 ok('面板里已经有二维码', !!url0)
-const md0 = md5(url0)
+const md0 = url0 ? md5(url0) : null
 const data0 = await decode(url0)
 ok('官方码能解码', !!data0, data0 ? `${data0.slice(0, 60)}…` : 'null')
 ok('官方码 host 是官方中转', hostOf(data0) !== null && !hostOf(data0).startsWith('127.'), hostOf(data0))
