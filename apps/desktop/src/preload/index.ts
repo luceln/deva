@@ -1628,6 +1628,11 @@ const api = {
     /** 删除 Deva 手机版：已连接的手机全部断开。 */
     remove: (): Promise<PhoneState> => ipcRenderer.invoke('phone:remove'),
     setEnabled: (enabled: boolean): Promise<PhoneState> => ipcRenderer.invoke('phone:set-enabled', enabled),
+    /**
+     * 改中转地址（空串 = 回到官方中转）。地址非法时**抛错**，`message` 就是给人看的那句话。
+     * 改完主进程会重建通道，旧配对链接一并作废。
+     */
+    setRelay: (relayUrl: string): Promise<PhoneState> => ipcRenderer.invoke('phone:set-relay', relayUrl),
     /** 重连出错的通道（不等自动重试）。 */
     retry: (): Promise<{ ok: true }> => ipcRenderer.invoke('phone:retry'),
     /** 新的配对二维码（一次性票据，2 分钟有效）：via = 扫码后手机走哪条路，对应的通道随之开启。 */
