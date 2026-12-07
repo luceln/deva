@@ -29,14 +29,26 @@
  */
 const { readFileSync } = require('fs')
 const { join, dirname } = require('path')
-const { sliceBraced } = require('./lib/strip-comments.cjs')
+const { stripComments, sliceBraced } = require('./lib/strip-comments.cjs')
 
 const here = dirname(__filename)
 const R = join(here, '..', '..', 'apps/desktop/src/renderer/src')
-const card = readFileSync(join(R, 'features/chat/DispatchRequestCard.tsx'), 'utf8')
-const blocks = readFileSync(join(R, 'features/chat/blocks.tsx'), 'utf8')
-const store = readFileSync(join(R, 'store/chat.tsx'), 'utf8')
-const bridge = readFileSync(join(R, 'features/chat/seed-bridge.ts'), 'utf8')
+/*
+ * 四份源码读进来**立刻剥注释**，而且是逐个剥 —— 本脚本对它们全是 `/re/.test(源码)` 的
+ * 正则断言，注释里天然会写出被断言的片段（`dangerouslySetInnerHTML` 就写在 G1 的说明
+ * 注释里；卡片 handler 名、store 的 `decided: 'aborted' as const` 同理）。
+ *
+ * 2026-12-08 之前这里只给 `card` 剥了一份、还只服务 G1 一条断言；其余三份始终是原文，
+ * 靠元判据「有一个变量剥了就算过」蒙混过去。T1 收紧成逐个判之后才暴露。
+ *
+ * 写法必须是「赋值行内带源码路径 + stripComments 包裹」，**不要**包一层
+ * `const read = (p) => …; const card = read('a.tsx')`：元判据靠赋值行认变量，
+ * 包一层它就认不出，会把整个脚本判成「不对源码做正则断言」而静默跳过。
+ */
+const card = stripComments(readFileSync(join(R, 'features/chat/DispatchRequestCard.tsx'), 'utf8'))
+const blocks = stripComments(readFileSync(join(R, 'features/chat/blocks.tsx'), 'utf8'))
+const store = stripComments(readFileSync(join(R, 'store/chat.tsx'), 'utf8'))
+const bridge = stripComments(readFileSync(join(R, 'features/chat/seed-bridge.ts'), 'utf8'))
 
 const fails = []
 const check = (ok, msg) => { if (!ok) fails.push(msg) }
@@ -160,9 +172,9 @@ check(/block\?:/.test(card), 'F2 组件应通过可选 block 支持模型提议�
 check(/pending = block\?\.pending === true/.test(card), 'F3 应由 block.pending 区分「有模型在等」')
 
 /* ── G. 模型给的文案按纯文本处理（不当 HTML 渲染） ── */
-// 先剥注释再查：注释里写了「绝不用 dangerouslySetInnerHTML」，直接查会命中文档本身
-const cardNoComment = card.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
-check(!/dangerouslySetInnerHTML/.test(cardNoComment), 'G1 不应用 dangerouslySetInnerHTML 渲染模型文案')
+/* `card` 读取时已剥注释（注释里就写着「绝不用 dangerouslySetInnerHTML」）。
+   这里不再单独再剥一遍：同一份源码用两种剥法，会让人以为这条断言特殊，其实是全局口径。 */
+check(!/dangerouslySetInnerHTML/.test(card), 'G1 不应用 dangerouslySetInnerHTML 渲染模型文案')
 check(/const question = block\?\.summary/.test(card), 'G2 卡上问句应取模型的 summary')
 check(/const hint = block \? block\.hint/.test(card), 'G3 灰字应取模型的 hint（空串=不显示）')
 

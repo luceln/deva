@@ -21,9 +21,12 @@
  * 只查「真的在拿正则断言源码文本」的脚本 —— 用 `includes` 精确匹配、或 esbuild 驱动真实
  * 函数跑数据的脚本不受注释影响，不该被报红（否则这条判据自己就成了噪音）。
  *
- *   T1  正则断言源码 → 必须剥注释
+ *   T1  正则断言源码 → 必须**逐个变量**剥注释
  *       脚本里出现 `/<re>/.test(<源码变量>)` 且该变量来自 `readFileSync('*.ts(x)')`，
  *       就必须有剥注释的调用（`stripComments(...)` 或等价的块注释 `replace`）。
+ *       **断言里的每一个源码变量都要剥**，不是「有一个剥了就算过」——只剥一半时，
+ *       没剥的那份仍然能被注释骗过，而检查器会报绿（见文件内 T1 处的实测反例）。
+ *       确实要保留原文件的，用 `qa-trap-raw:<变量名> <原因>` 逐个点名放行。
  *   T2  不得用 `||` 兜底正则
  *       `/a/.test(x) || /b/.test(x)` 这种「两个候选命中一个就算过」的写法，等于把两条
  *       断言降级成一条更弱的断言。
@@ -33,9 +36,18 @@
  *
  * 每处命中都可以用 `qa-trap-exempt:` 注释豁免（写清为什么这里不会假绿）。
  *
+ * **读源码的写法有限制**：必须是 `const X = stripComments(readFileSync(<带 .ts/.tsx 字面量的
+ * 路径>))` 这一行式（或同等的单行赋值）。包成 `const read = (p) => …; const X = read('a.ts')`
+ * 时本脚本认不出 `X` 是源码变量，会把整个脚本判成「不对源码做正则断言」而**静默跳过** ——
+ * 实测过：包一层之后，连「把剥注释整个去掉」都不会报红。这不是理论风险，是写判据时要避开
+ * 的具体写法。
+ *
  * ## 它自己怎么被反向验证
  *
- * 把任意一个受查脚本的剥注释删掉（或换成不生效的写法），T1 必须变红。见报告里的实测。
+ * ① 把某脚本的剥注释**整个**删掉 → T1 必须变红；
+ * ② 只删其中**一份**源码的剥注释（「半剥」，`check-crash-log` 的 `logSrc` 留着、`indexSrc`
+ *    去掉）→ 也必须变红，且报错要点名是哪个变量没剥。
+ * 两条都实测过，见 T1 处的注释。
  *
  * ## 两种模式：全量 / 只拦新增
  *
@@ -147,6 +159,30 @@ const DIFF_MODE = BASE_REF !== null && CHANGED !== null
 const { stripComments: stripJsComments } = require('./lib/strip-comments.cjs')
 
 const EXEMPT = /qa-trap-exempt\s*:/
+
+/**
+ * 变量级标注：`qa-trap-raw:<变量名> <原因>`。
+ *
+ * 用途只有一个：某个变量**必须**保留原文件、不能剥注释 —— 典型是反向探针，它要拿
+ * 真实源码做正则替换来造破坏（剥了注释就改不动真实代码）。这类变量被断言用到时，
+ * 按 T1 的字面要求应当剥，但它不该剥。
+ *
+ * 为什么不做成「作者声明一句就放行」的万能后门：
+ *   · 必须**点名**变量（`qa-trap-raw:src` 只豁免 `src` 一个，不豁免同脚本其它源码变量）；
+ *   · 必须**写原因**（变量名后跟一段非空说明；只写 `qa-trap-raw:src` 不给原因 → 不认，照旧报红）；
+ *   · 只豁免 T1，**不**豁免 T2（兜底正则）与 T3（超长窗口）；
+ *   · 豁免了哪些、理由是什么，会打印在 PASS 行里 —— review 时看得见，不会藏在代码里。
+ *
+ * 从**未剥注释的原文**里读，因为剥注释会把标注本身抹成空格。
+ */
+function rawExemptOf(rawText) {
+  const map = new Map()
+  for (const m of rawText.matchAll(/qa-trap-raw\s*:\s*([A-Za-z_$][\w$]*)[ \t]+(\S[^\n*]*)/g)) {
+    const why = m[2].trim()
+    if (why) map.set(m[1], why)
+  }
+  return map
+}
 
 /**
  * 赋值右侧是否说明「该变量已经是剥过注释的文本」。
@@ -313,6 +349,7 @@ for (const name of scripts) {
 
   const { vars, stripped } = sourceVarsOf(code)
   const assertions = regexAssertions(codeLines, vars)
+  const RAW_EXEMPT = rawExemptOf(raw)
   if (DEBUG && name === process.argv[process.argv.indexOf('--debug') + 1]) {
     console.log(`[debug] ${name}`)
     console.log('  vars:', [...vars].join(','))
@@ -325,7 +362,7 @@ for (const name of scripts) {
   }
   checked += 1
 
-  /* ── T1：正则断言源码 → 必须剥注释 ── */
+  /* ── T1：正则断言源码 → 必须剥注释（**逐个变量**判，不是「有一个就算」）── */
   /*
    * 判定「有没有给**源码变量**剥注释」—— 必须**绑定到具体变量**，不能只看文件里
    * 出现过 `stripComments(` 或 `replace(/\/\*.../)`。
@@ -336,54 +373,41 @@ for (const name of scripts) {
    *   · `check-worktree-root-ui.cjs` 里 `replace(/\/\*[\s\S]*?\*\//g,'')` 是给 **CSS** 用的，
    *     按「有内联块注释正则就算剥了」判法会放过它，可它对 `.tsx` 源码根本没剥。
    *
-   * 所以判据改为：存在某个**源码断言变量**，它在赋值链上被 `stripComments(...)` 包裹，
-   * 或被 `replace(/\*...` 处理过 —— 也就是 `stripped` 里确实有成员，且这些成员真的
-   * 被断言用到。
+   * 第三次（2026-12-08）修的是「**半剥**」：原来只要 `stripped` 里有**一个**成员被断言用到
+   * 就整体 PASS，于是读了两份源码、只给其中一份包 `stripComments()` 的脚本照样绿。
+   * 实测反例：`check-crash-log` 保留 `logSrc` 的剥、去掉 `indexSrc` 的剥 → 仍 96 PASS / 0 FAIL。
+   * 那正是本判据要堵的假绿：`indexSrc` 的断言可以完全被注释骗过，而检查器说没问题。
+   *
+   * 现在的口径：**断言里出现的每一个源码变量都必须是剥过注释的**（`offenders` 为空）。
+   * 唯一出口是变量级标注 `qa-trap-raw:<变量名> <原因>`（见下），必须点名、必须写原因。
    */
-  const strippedVars = [...stripped].filter((v) => assertions.some((ln) => {
-    const l = codeLines[ln - 1] || ''
-    const m = /\.test\(\s*([A-Za-z_$][\w$]*)/.exec(l)
-    return m && m[1] === v
-  }))
+  const assertedSourceVars = [...new Set(assertions.map((ln) => {
+    const m = /\.test\(\s*([A-Za-z_$][\w$]*)/.exec(codeLines[ln - 1] || '')
+    return m && vars.has(m[1]) ? m[1] : null
+  }).filter(Boolean))]
+  const unstrippedVars = assertedSourceVars.filter((v) => !stripped.has(v) && !RAW_EXEMPT.has(v))
+  const exemptVars = assertedSourceVars.filter((v) => !stripped.has(v) && RAW_EXEMPT.has(v))
+  const strippedVars = assertedSourceVars.filter((v) => stripped.has(v))
   const usesShared = strippedVars.length > 0 && /stripComments\w*\s*\(/.test(code)
   const usesInline = strippedVars.length > 0 && !usesShared
 
-  /*
-   * 例外：有些脚本**有意**断言注释内容（例如 `check-git-focus.cjs` 的 F7 要验
-   * 「文档注释有没有跟上实现」）。这类断言剥了注释就没什么可查，不该要求它剥。
-   *
-   * 判定标准不是「作者声明一句就算」，而是**全部**正则断言都落在注释变量上：
-   * 找出断言里传给 `.test()` 的标识符，只要有一个来自 `readFileSync` 的**未剥注释**源码，
-   * 就必须剥。全部都不是（如只对注释内容、或只对 i18n 运行时值断言）则豁免。
-   */
-  const assertsOnlyCommentVars = assertions.every((ln) => {
-    const l = codeLines[ln - 1] || ''
-    const m = /\.test\(\s*([A-Za-z_$][\w$]*)/.exec(l)
-    if (!m) return false
-    const v = m[1]
-    // 不是「未剥注释的源码变量」→ 这类断言不受注释陷阱影响
-    return !vars.has(v) || stripped.has(v)
-  })
-
-  if (strippedVars.length > 0) {
-    ok(
-      `${name} T1 剥了注释`,
-      `${usesShared ? '共用 lib/strip-comments.cjs' : '内联块注释正则'}（作用于 ${strippedVars.slice(0, 3).join(',')}）`
-    )
-  } else if (assertsOnlyCommentVars) {
-    ok(
-      `${name} T1 不需剥注释`,
-      `全部 ${assertions.length} 处正则断言的都不是未剥注释的源码（有意查注释内容）`
-    )
-  } else {
+  if (assertedSourceVars.length === 0) {
+    ok(`${name} T1 不需剥注释`, `全部 ${assertions.length} 处正则断言的都不是未剥注释的源码（有意查注释内容）`)
+  } else if (unstrippedVars.length > 0) {
     const offenders = assertions.filter((ln) => {
-      const l = codeLines[ln - 1] || ''
-      const m = /\.test\(\s*([A-Za-z_$][\w$]*)/.exec(l)
-      return !m || (vars.has(m[1]) && !stripped.has(m[1]))
+      const m = /\.test\(\s*([A-Za-z_$][\w$]*)/.exec(codeLines[ln - 1] || '')
+      return !m || (vars.has(m[1]) && !stripped.has(m[1]) && !RAW_EXEMPT.has(m[1]))
     })
     bad(
       `${name} T1 没剥注释`,
-      `${offenders.length} 处正则断言未剥注释的源码（行 ${offenders.slice(0, 6).join(',')}），却没有剥注释调用`
+      `${offenders.length} 处正则断言落在未剥注释的源码变量 ${unstrippedVars.join(', ')} 上（行 ${offenders.slice(0, 6).join(',')}）` +
+        (strippedVars.length > 0 ? `；另有 ${strippedVars.join(', ')} 剥了，但 T1 要求逐个都剥` : '')
+    )
+  } else {
+    ok(
+      `${name} T1 剥了注释`,
+      `${usesShared ? '共用 lib/strip-comments.cjs' : '内联块注释正则'}（逐个覆盖 ${strippedVars.join(',')}）` +
+        (exemptVars.length ? `；标注保留原文件：${exemptVars.map((v) => `${v}（${RAW_EXEMPT.get(v)}）`).join('、')}` : '')
     )
   }
 
