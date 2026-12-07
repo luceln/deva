@@ -25,6 +25,26 @@ const OUT = path.join(QA, 'dist', 'reqbatch-real')
 const CDP = 'http://127.0.0.1:9500'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * 探测 dev 实例在不在（CDP 9500）。**连不上就 SKIP，不是失败**。
+ *
+ * 原来的写法直接 `puppeteer.connect()`：没有实例时抛
+ * `Failed to fetch browser webSocket URL from http://127.0.0.1:9500/json/version`、
+ * 退出码 1，在回归汇总里跟「产品坏了」混在一起，分不清是环境问题还是产品问题。
+ * 而这条判据的价值全在真机表现——实例不在就等于「没跑」（`.deva/qa/AGENTS.md`：跳过必须显式打印）。
+ */
+async function cdpAlive(ms = 1500) {
+  try {
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), ms)
+    const res = await fetch(`${CDP}/json/version`, { signal: ac.signal })
+    clearTimeout(timer)
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 const MEASURE = () => {
   const cards = [...document.querySelectorAll('.reqbatch')]
   const rows = [...document.querySelectorAll('.reqbatch__row')]
@@ -54,6 +74,12 @@ const MEASURE = () => {
 }
 
 async function main() {
+  if (!(await cdpAlive())) {
+    console.log('\n==SKIP== 本判据需要 dev 实例（CDP 9500），本次未跑')
+    console.log('  起实例：pnpm dev -- --remote-debugging-port=9500（主进程启动时读会话索引，改完代码要重启）')
+    console.log('  → 退出码 0，但请把它当作「没跑」，不要当作「全绿」。')
+    process.exit(0)
+  }
   fs.mkdirSync(OUT, { recursive: true })
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
   const browser = await puppeteer.connect({ browserURL: CDP, defaultViewport: null })
@@ -205,20 +231,47 @@ async function main() {
       c.querySelectorAll('.reqbatch__box').forEach((b) => {
         if (b.checked) b.click()
       })
-      const bs = [...c.querySelectorAll('.autotaskcard__cfoot .btn')]
-      return { owner, n, confirmDisabled: bs[1].disabled, rejectText: bs[0].textContent.trim(), rejectDisabled: bs[0].disabled }
+      /*
+       * 底栏**按角色找按钮，不能按下标**：`feat/reqbatch-overflow` 把「全选 / 取消全选」
+       * 从单独一行（`.reqbatch__bar`）挪进了底栏最左，底栏变成
+       * `[全选][否决][确认选中]` 三个按钮。原来写死 `bs[0]`=否决、`bs[1]`=确认，
+       * 于是本条判据把「全选」当成否决读 textContent、把「否决」当成确认读 disabled，
+       * 后续点击也点在「全选」上（不弹确认框），一节 9 条断言全红——判据过时，不是产品错。
+       */
+      const btns = [...c.querySelectorAll('.autotaskcard__cfoot .btn')]
+      const confirmBtn = c.querySelector('.autotaskcard__cfoot .btn--primary')
+      const rejectBtn = btns.find((b) => /否决/.test(b.textContent || ''))
+      const selectAllBtn = c.querySelector('.autotaskcard__cfoot .reqbatch__selectall')
+      return {
+        owner,
+        n,
+        btnCount: btns.length,
+        selectAllText: selectAllBtn ? selectAllBtn.textContent.trim() : null,
+        confirmText: confirmBtn ? confirmBtn.textContent.trim() : null,
+        confirmDisabled: confirmBtn ? confirmBtn.disabled : null,
+        rejectText: rejectBtn ? rejectBtn.textContent.trim() : null,
+        rejectDisabled: rejectBtn ? rejectBtn.disabled : null
+      }
     })
     const seq = target.owner.split(' ')[0]
     chk(/^#\d+ /.test(target.owner), `最后一张聚合卡是 ${seq}，${target.n} 条`, target.owner)
-    chk(target.confirmDisabled === true, '取消全选后「确认选中」禁用', String(target.confirmDisabled))
-    chk(target.rejectDisabled === false && target.rejectText.includes(`(${target.n})`), `「全部否决」仍可用、作用于全部 ${target.n} 条`, `${target.rejectDisabled} ${target.rejectText}`)
+    chk(target.btnCount === 3 && target.selectAllText === '全选', '底栏三个按钮：全选 / 否决 / 确认选中', `btn=${target.btnCount} 全选按钮=${target.selectAllText}`)
+    chk(target.confirmDisabled === true, '取消全选后「确认选中」禁用', `disabled=${target.confirmDisabled} 文案=${target.confirmText}`)
+    chk(
+      target.rejectDisabled === false && (target.rejectText || '').includes(`(${target.n})`),
+      `「全部否决」仍可用、作用于全部 ${target.n} 条`,
+      `disabled=${target.rejectDisabled} 文案=${target.rejectText}`
+    )
 
     /* 记下否决前后的条数，用来验「重开后不再出现」。 */
     const beforeRows = await page.evaluate(() => document.querySelectorAll('.reqbatch__row').length)
     const beforeCards = await page.evaluate(() => document.querySelectorAll('.reqbatch').length)
     await page.evaluate(() => {
       const cards = [...document.querySelectorAll('.reqbatch')]
-      cards[cards.length - 1].querySelector('.autotaskcard__cfoot .btn').click()
+      const c = cards[cards.length - 1]
+      const btn = [...c.querySelectorAll('.autotaskcard__cfoot .btn')].find((b) => /否决/.test(b.textContent || ''))
+      if (!btn) throw new Error('底栏里找不到「否决」按钮')
+      btn.click()
     })
     await sleep(400)
     /* 二次确认框在 Electron 里是页面内 DOM（`useDialog`），点它的确认按钮。 */

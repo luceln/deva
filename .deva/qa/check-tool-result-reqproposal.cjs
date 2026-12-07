@@ -152,13 +152,27 @@ ok(
 ok(
   'tools.ts 的 seedForDecision 调用传了结论与 stage',
   /*
-   * 期望值原本写死成 `{ conclusion, stage }` 三件套 —— 产品随后给 D 卡种子补了必有字段
-   * `reason`（D5「每行必须显示卡号 + conclusion + reason」，没有理由的批量确认等于让用户盲点），
-   * 真实调用变成 `{ conclusion, reason, stage }`，于是这条断言**一直是红的**（与我本轮改动无关，
-   * 改前跑原版同样红）。这里按「conclusion 与 stage 都在、中间可以有别的字段」断言，
-   * 既不锁死字段顺序，也不会再因为加字段而误报。
+   * 断言口径：`seedForDecision(r.card.id, { … })` 这个入参对象里**必须有** `conclusion` 与
+   * `stage` 两个字段，中间/后面允许任意别的字段。
+   *
+   * 走过的两次弯路：
+   *   · 最初写死 `{ conclusion, stage }` —— 产品补了必有字段 `reason` 后一直红；
+   *   · 改成锁尾的 `{ conclusion, (reason, )?stage }` —— 否决留痕那批又给种子加了
+   *     `...(last ? { decisionId: last.id } : {})`，`stage` 后面不再是 `}`，再次假红。
+   *   两次都是「把不该锁的东西锁死」，产品没错。
+   *
+   * 现在只从调用点切一段（到本行末；产品是一行写完的）再查字段，不关心顺序与尾随。
+   * 它不是空断言：把 `conclusion` 或 `stage` 从调用里拿掉就会红（见本轮反向验证）。
    */
-  /seedForDecision\(r\.card\.id, \{ conclusion, (?:reason, )?stage \}\)/.test(toolsSrc)
+  (() => {
+    const at = toolsSrc.indexOf('seedForDecision(r.card.id')
+    if (at < 0) return false
+    const nl = toolsSrc.indexOf('\n', at)
+    const call = toolsSrc.slice(at, nl === -1 ? undefined : nl)
+    const args = /\{\s*([\s\S]*)$/.exec(call)
+    if (!args) return false
+    return /\bconclusion\b\s*[,:}]/.test(args[1]) && /\bstage\b\s*[,:}]/.test(args[1])
+  })()
 )
 
 // ── 3. 真机（可选）──────────────────────────────────────────────────────────
