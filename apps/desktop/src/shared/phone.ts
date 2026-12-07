@@ -33,6 +33,13 @@ export interface PhoneState {
   enabled: boolean
   /** 扫码默认选的方式（上次选的）。 */
   lastVia: PhoneVia
+  /**
+   * 当前中转地址：空串 = 走官方中转；非空 = 自建（形如 `https://1.2.3.4`，无末尾斜杠）。
+   *
+   * 界面上可改（`phone:set-relay`）。**空串与「没设置」是同一件事**，都表示官方中转——
+   * 所以这里用空串而不是 `undefined`，界面不必判两种「没填」。
+   */
+  relayUrl: string
   /** 两条通道各自的状态：有手机在用、或正在显示它的二维码时才运行。 */
   links: Record<PhoneVia, PhoneLinkStatus>
   devices: PhoneDeviceView[]

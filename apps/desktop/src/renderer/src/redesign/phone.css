@@ -331,3 +331,18 @@
 .phone-seg .cf-seg__opt {
   min-width: 64px;
 }
+
+/* 自建中转指引里的命令块：窄面板下自动换行，让 CentOS 内联注释、dnf 安装、cp 备份那几行能看全。
+   只挂在本组件自己的 `pre` 上（不加到 `.md-code` 基础类）——对话里的代码块仍保持横向滚动，
+   那是另一套语义。复制读的是 `block.text` 原文，跟这里的视觉换行无关；续行反斜杠也只是显示层换行。
+   选择器带 `.md-code__body`：`app.css` 的 `.md-code__body code { white-space: pre }` 是 0,1,1，
+   这里用 0,2,1 才不依赖样式表加载顺序。 */
+.md-code__body.relay-cmd {
+  overflow-x: visible;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.md-code__body.relay-cmd code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
