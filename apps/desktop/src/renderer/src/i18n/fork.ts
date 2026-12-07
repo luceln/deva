@@ -628,10 +628,11 @@ export const forkZhCN = {
       /* 三档之外的「没定」态。写成可点的占位而不是「无」：暗示这里能点开选。 */
       priUnset: '没定',
       /* ── 指标卡（只读计数）──
-         详情页标题下的四个只读数：停滞 / 子项完成 / 决策待确认 / 提交。
-         卡里「名称在上、大数字在下」，「天」是停滞数字的单位后缀。 */
+         详情页标题下的四个只读数：停滞 / 子卡完成 / 决策待确认 / 提交。
+         卡里「名称在上、大数字在下」，「天」是停滞数字的单位后缀。
+         术语：这块叫「子卡」不是「子项」（用户拍板；「子项」是 flex 子项的歧义词）。 */
       unitDay: '天',
-      metricKidsDone: '子项完成',
+      metricKidsDone: '子卡完成',
       metricDecisionsPending: '决策待确认',
       /* ── 描述区的富文本工具栏 ── */
       rich: {
@@ -1822,7 +1823,7 @@ export const forkEn = {
       fieldSession: 'From',
       priUnset: 'Not set',
       unitDay: 'd',
-      metricKidsDone: 'Sub-items done',
+      metricKidsDone: 'Sub-cards done',
       metricDecisionsPending: 'Decisions to confirm',
       rich: {
         toolbar: 'Text formatting',
