@@ -269,49 +269,101 @@
 }
 /* ── 决策候选批量确认聚合卡（#28） ──
    一张卡里逐条列待确认的决策候选：勾选 + 所属卡号 + 结论 + 建议层级。
-   骨架沿用 `.autotaskcard`，这里只补行结构；失败行把原因挂在那一行下面。 */
+   骨架沿用 `.autotaskcard`，这里只补行结构；失败行把原因挂在那一行下面。
+
+   分组口径（#31 后续）：**一张看板卡一张聚合卡**，所以卡头第一句是 `#卡号 卡标题`，
+   右边的「N 条待确认」退成次要信息。 */
+.reqbatch__owner {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+}
+/* 卡标题**允许换行、不省略**：一卡一组后组内行不再重复卡标题（重复 5 遍只是噪音），
+   卡头是全文唯一出现的地方，截断就等于用户看不到自己确认的是哪张卡。
+   换行只让卡头长一两行，代价远小于认错卡。 */
+.reqbatch__ownertitle {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.reqbatch__count {
+  flex: none;
+}
+/* 展开后才出现的「全选 / 取消全选」行：左右内边距与卡头卡尾一致（12px），
+   右侧留 8px 与卡头的 `0 8px 0 12px` 对齐按钮边。 */
+.reqbatch__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 8px 0 12px;
+}
+/* 卡头右侧的展开 / 收起按钮：图标与文字对齐靠 `.btn` 的 inline-flex（不另写 vertical-align）。 */
+.reqbatch__toggle {
+  flex: none;
+}
+.reqbatch__chev {
+  transition: transform 0.15s ease;
+}
+.reqbatch__chev.is-open {
+  transform: rotate(180deg);
+}
 .reqbatch__list {
   list-style: none;
   margin: 0;
   padding: 0;
 }
+/* 左右内边距对齐卡头（`0 8px 0 12px`）与底栏（`0 12px 11px`）的 12px：
+   不另搞一套数值，否则内容区与卡头卡尾参差不齐（用户明确要求过「对齐其他页面的卡片间距」）。 */
 .reqbatch__row {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 10px;
-  padding: 8px 0;
+  padding: 8px 12px;
   border-top: 1px solid var(--border);
 }
 .reqbatch__row:first-child {
   border-top: 0;
 }
+/* `min-width: 0` 是修溢出的关键：flex 子项默认 `min-width: auto`（= 内容不可压缩的宽度），
+   `flex: none` 更让它既不能缩也不能长，长文本直接把整行撑出卡片右边界（实测 900 宽下超 30px）。
+   现在勾选框 + 结论都在这个 label 里，它占满剩余宽度、按内容换行，`stage` 才不会被挤到行首。 */
 .reqbatch__pick {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
-  flex: none;
+  flex: 1 1 240px;
+  min-width: 0;
   cursor: pointer;
 }
 /* 原生勾选框：forced-colors 下由系统接管配色，不会因自定义色而看不见。 */
 .reqbatch__box {
   margin: 0;
   accent-color: var(--accent);
+  /* 与首行文字基线对齐：标题可能换行，勾选框留在第一行。 */
+  flex: none;
+  margin-top: 2px;
 }
+/* 长标题**允许换行**（不做单行省略）：用户要能看清是哪张卡，省略号会把「只在 worktree→dev 触发」
+   这类关键区别吃掉。现在它只出现在卡头（`min-width:0` + 换行），组内行不再重复。 */
 .reqbatch__card {
+  min-width: 0;
   font-size: 11.5px;
   color: var(--fg-subtle);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
+/* 结论：行里的主体，独占剩余宽度并允许换行（长结论不该被省略，用户要看清确认的是什么）。 */
 .reqbatch__concl {
-  flex: 1 1 240px;
   min-width: 0;
   font-size: 12.5px;
   color: var(--fg);
   overflow-wrap: anywhere;
 }
+/* 建议层级跟在结论后面靠右，不独占一行。
+   `margin-left: auto` 让它在同一行里贴右；空间不够被挤到下一行时，
+   `margin-left: auto` 仍然把它推到行尾，不会孤零零挂在行首（原来就是这样）。 */
 .reqbatch__stage {
   flex: none;
+  margin-left: auto;
   font-size: 11.5px;
   color: var(--fg-subtle);
 }
@@ -330,7 +382,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-left: 10px;
+  /* 失败提示占住底栏左侧，两个按钮仍靠右（底栏是 `justify-content: flex-end`）。 */
+  margin-right: auto;
   font-size: 11.5px;
   color: var(--danger);
 }

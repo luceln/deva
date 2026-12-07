@@ -1077,6 +1077,17 @@ export const forkZhCN = {
       decisionBatchConfirmed: '已确认 {n} 条决策',
       decisionBatchFailed: '{n} 条未能确认',
       decisionBatchKeepTip: '未确认的仍留在这里',
+      /* 收起 / 展开：18 条铺开会把对话压掉大半屏，默认收起、点开才看。
+         展开按钮上带条数，不展开也知道这一卡要处置多少。 */
+      decisionBatchExpand: '展开 {n} 条',
+      decisionBatchCollapse: '收起',
+      /* 全部否决：**作用于所有条目、不看勾选**。勾选是为「挑几条确认」准备的，
+         想整批否决时不该被迫先勾一遍。破坏性操作，二次确认框里写清条数。 */
+      decisionBatchReject: '全部否决 ({n})',
+      decisionBatchRejectTitle: '否决这 {n} 条决策候选？',
+      decisionBatchRejectBody: '否决后这些候选不再入库，也不会写进这张卡的决策区。这一步不能撤销。',
+      decisionBatchRejected: '已否决 {n} 条决策候选',
+      decisionBatchRejectFailed: '{n} 条未能否决',
       decisionDone: '已入库为这张卡的决策',
       decisionRejected: '这条决策候选已驳回，不留痕',
       rowConclusion: '结论',
@@ -2158,6 +2169,13 @@ export const forkEn = {
       decisionBatchConfirmed: 'Confirmed {n} decisions',
       decisionBatchFailed: '{n} could not be confirmed',
       decisionBatchKeepTip: 'Unconfirmed ones stay here',
+      decisionBatchExpand: 'Show {n}',
+      decisionBatchCollapse: 'Collapse',
+      decisionBatchReject: 'Reject all ({n})',
+      decisionBatchRejectTitle: 'Reject all {n} decision candidates?',
+      decisionBatchRejectBody: 'Rejected candidates are not recorded and will not be written to this card’s decisions. This cannot be undone.',
+      decisionBatchRejected: 'Rejected {n} decision candidates',
+      decisionBatchRejectFailed: '{n} could not be rejected',
       decisionReject: 'Reject',
       decisionDone: 'Recorded as a decision on this card',
       decisionRejected: 'Rejected — nothing recorded',
