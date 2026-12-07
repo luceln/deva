@@ -55,22 +55,34 @@ import { type SlashCommand, type ComposerPrefill, MemberProgressNotice, Composer
 /**
  * 「回到底部」按钮的显隐阈值：距底 ≤ 此像素即隐藏按钮（= 视为已在底部）。
  *
- * 与 {@link STICK_RESUME_PX} 分开是刻意的——以前一个 64 兼两种职责，结果是按钮出现得太晚
+ * 与 {@link AT_BOTTOM_EPS} 分开是刻意的——以前一个 64 兼两种职责，结果是按钮出现得太晚
  * （要滚到离底 64px 才出现，而那时用户其实早就不在底部了）。
  * 200px 的依据：三家实现交叉验证的取值，约等于「一行消息 + 呼吸间距」的视觉距离，
  * 用户在这个范围内仍算「在看最新内容」，不必打扰；一旦超过，按钮就该出现给他退路。
+ *
+ * 本阈值只管「按钮显不显示」（提示语义，宽松），**不参与**「要不要恢复自动跟随」的判定。
  */
 const BOTTOM_THRESHOLD = 200
 
 /**
- * 恢复「自动跟随」的阈值：距底 ≤ 此像素才算真的回到底部。
+ * 「真的贴底」的容差（px）——恢复自动跟随的唯一位置判据。
  *
- * 必须比 {@link BOTTOM_THRESHOLD} 小得多：按钮的显隐是「提示」可以宽松，
- * 恢复跟随是「接管滚动」必须严格——差 200px 就跟上，会让用户明明还在看倒数第二条时被拽走。
- * 8px：取 1px 精确贴底之上一点点，容纳亚像素舍入与滚动条舍入（实测 Chrome 在 125% 缩放下
- * 贴底后 scrollHeight - scrollTop - clientHeight 仍可能是 1~2）。
+ * 取值依据：只吸收**浏览器取整误差**，不吸收任何「用户意图」。贴底之后三者之差实测是
+ * **0.14px**（`scrollHeight`/`clientHeight` 取整，`scrollTop` 带小数；dpr 1 / 1.25 / 1.5 / 2 全一样，
+ * 见 `.deva/qa/check-conv-stream-follow.cjs` 的 B4 说明），永远落在 1px 以内；而哪怕最精细的
+ * 触摸板，一次滚动事件的实际位移也在 2~4px 以上。1px 正好落在两者中间：既不会把「上滚一点点」
+ * 误判成到底，也不会因亚像素取整让跟随永远恢复不了。
+ *
+ * **曾经是 8px，那是个 bug**：上滚 4px（触摸板/惯性尾段的常见单步位移）会被判成「已回到底」，
+ * 于是脱离跟随被当场撤回，下一个流式 chunk 又把视口拽回底部——表现为「输出时一滚动页面就跳」。
+ * 详见 {@link onScroll} 与 {@link detach}。
  */
-const STICK_RESUME_PX = 8
+const AT_BOTTOM_EPS = 1
+
+/** 是否真的贴在底部（含 {@link AT_BOTTOM_EPS} 容差）。内容不足一屏时三者为等值、差 0，同样算贴底。 */
+function atBottomOf(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_EPS
+}
 
 /** 距已渲染内容的顶部不足此像素时补一段更早的历史（见 WINDOW_TURNS）。 */
 const LOAD_MORE_PX = 120
@@ -353,11 +365,14 @@ export function Conversation({
   }
 }): React.JSX.Element {
   const { t, locale } = useI18n()
-  /* 决策候选批量确认（#28）：本会话所有 pending 的 D 卡收拢成一张，排在最末。
-     只有 1 条时不聚合（单卡原样显示）；做法照 `chat-display.ts` 的 `floatPendingCloseouts`，
-     只是搬的是 `reqdecision`、搬在渲染层（见 `features/chat/DecisionBatchCard.tsx` 文件头）。 */
-  const batchDecisions = useMemo(() => batchDecisionsOf(messages), [messages])
-  const batchIds = useMemo(() => new Set(batchDecisions.map((d) => d.id)), [batchDecisions])
+  /* 决策候选批量确认（#28）：**按归属看板卡分组**，每组 2 条以上才收拢成一张聚合卡，排在最末。
+     用户原话：「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，
+     不知道这是哪个看板的决策」——所以聚合单位是一张看板卡，不是整个会话。
+     组内只有 1 条时不聚合（那条按原样单卡显示在原位置）。做法照 `chat-display.ts` 的
+     `floatPendingCloseouts`，只是搬的是 `reqdecision`、搬在渲染层（见 `features/chat/DecisionBatchCard.tsx`）。 */
+  const batchGroups = useMemo(() => batchDecisionsOf(messages), [messages])
+  /* 原位置隐藏要收**所有组**的 id 成一个 Set（隐藏逻辑本身不变，只是集合来源从扁平列表变成多组）。 */
+  const batchIds = useMemo(() => new Set(batchGroups.flatMap((g) => g.decisions.map((d) => d.id))), [batchGroups])
   const scrollRef = useRef<HTMLDivElement>(null)
   // 成员在内置浏览器里等你操作（登录、验证等）：同提问 / 计划，在对话末尾放一枚胶囊提醒（见 MemberAsks）。
   const browserState = useBrowserState()
@@ -508,15 +523,27 @@ export function Conversation({
   /**
    * 把锚点消息摆回补段前的位置（补段渲染后、绘制前调用）。
    *
-   * delta 是「锚点现在离视口顶的距离」与「它补段前离视口顶的距离」之差：正值说明它往下跑了，
-   * 把 scrollTop 加上这个差值就把它拉回来。不按「距底距离」算，因为底部新增的内容与用户看哪儿无关。
+   * 记法约定：抓取时 `scrollTop = T0`、锚点离视口顶 `o0`；上方插入一段后锚点的内容坐标增加 `I`；
+   * 落位这一刻 `scrollTop = T1`。`delta` 是「锚点现在离视口顶的距离」减 `o0`，即
+   * `delta = I - (T1 - T0)`——它把「上方插入了多少」和「这期间视口自己挪了多少」混在一起了。
    *
-   * **落点必须是「抓取那一刻的 scrollTop + delta」，不能是「当前 scrollTop + delta」**：
-   * 抓取（`captureAnchor`）发生在 `loadEarlier` 被触发的那一刻，而真正的渲染与落位要等 React
-   * 走完这一帧——中间用户很可能继续上滚了好几段（惯性滚动、触摸板）。用「当前 scrollTop」当基准，
-   * 等于把抓取之后用户自己滚的那一段一起抹掉，强制拉回抓取时刻的绝对位置——这正是用户报的
-   * 「往上翻看历史时，发消息 / AI 流式输出会突然把视口拽走」。
-   * 没有用户滚动时两者完全等价（当前 scrollTop 仍等于 a.scrollTop），所以这次改动对原行为是安全的。
+   * 于是要摆回原位，落点应当是 `T1 + I`（= 当前 scrollTop 再加回上方插入量）。化成可用量：
+   *
+   * ```
+   *   T1 + I = T1 + delta + (T1 - T0)
+   *          = el.scrollTop + delta + (el.scrollTop - a.scrollTop)
+   * ```
+   *
+   * **为什么要加那个差**：抓取（`captureAnchor`）发生在 `loadEarlier` 触发的那一刻，而真正的渲染与
+   * 落位要等 React 走完这一帧，中间用户常常还在滚（惯性、触摸板连发，实测一帧内就能再加 40px）。
+   * 只用 `el.scrollTop + delta` 会把这一帧里用户自己滚的那段抹掉；只用 `a.scrollTop + delta`
+   * 则把那段**算了两遍**（落成 `T1 + delta + (T0 - T1)` 的形状），视口被多推 `2×` 用户位移——
+   * 这正是「往上翻历史，补一段被拽一次」的成因（#25 那次改动就踩在这里，注释里「不能抹掉用户那段」
+   * 的推理方向是反的）。
+   *
+   * 前提：抓取到落位之间只有用户滚动。这在本路径成立——补段只在「已脱离跟随」时触发，
+   * 而贴底的程序写入（chunk 跟随的 `[messages, streaming]` 副作用）要求 `stickRef` 为真；
+   * 且该副作用声明在本副作用之后，同一次 commit 里后跑，落点仍以它为准（跟随优先）。
    */
   const restoreAnchor = (el: HTMLDivElement): void => {
     const a = anchorRef.current
@@ -526,7 +553,11 @@ export function Conversation({
     if (!n) return
     const vTop = el.getBoundingClientRect().top
     const delta = n.getBoundingClientRect().top - vTop - a.offset
-    if (Math.abs(delta) >= 1) writeScrollTop(el, a.scrollTop + delta)
+    // 读一次当前值：同一条式子里再读会读到写完之后的值。
+    const now = el.scrollTop
+    // 抓取之后视口的净位移（用户滚动；本路径下没有别的写入者，见上方前提）。
+    const drift = now - a.scrollTop
+    if (Math.abs(delta) >= 1 || Math.abs(drift) >= 1) writeScrollTop(el, now + delta + drift)
   }
 
   const loadEarlier = (): void => {
@@ -676,8 +707,8 @@ export function Conversation({
         TOC_JUMP_PAD
     )
     // 贴底态按目标位置同步算，不能等 onScroll 回填：目标与当前位置相同时一次 scroll 都不会触发，
-    // 贴底态会卡在错值（§4.8 流式跟随据此决策）。
-    const atBot = isTail && el.scrollHeight - top - el.clientHeight <= STICK_RESUME_PX
+    // 贴底态会卡在错值（§4.8 流式跟随据此决策）。口径与 onScroll 一致：真贴底才算（见 AT_BOTTOM_EPS）。
+    const atBot = isTail && el.scrollHeight - top - el.clientHeight <= AT_BOTTOM_EPS
     stickRef.current = atBot
     setAtBottom(atBot)
     jumpedRef.current = turn
@@ -890,8 +921,10 @@ export function Conversation({
     const top = el.scrollTop
     // 基线跟上当前位置（这条既是「程序滚动的收尾」，也是兜底方向判断的比较基准）。
     lastTopOf(el, top)
-    // 恢复跟随只看「真的到最底」（STICK_RESUME_PX=8）：差 200px 就跟上会把还在看倒数第二条的用户拽走。
-    const atBot = isTail && dist <= STICK_RESUME_PX
+    // 恢复跟随只看「真的贴底」（AT_BOTTOM_EPS=1px，只容取整误差）：差 200px 就跟上会把还在看
+    // 倒数第二条的用户拽走；而按「差 8px 就算到底」则会把触摸板/惯性尾段的一小步上滚当成回到底，
+    // 脱离被当场撤回、下一个 chunk 又拽回底部——「输出时一滚动页面就跳」就是这条。
+    const atBot = isTail && atBottomOf(el)
     if (atBot) stickRef.current = true
     // 脱离的兜底：拖滚动条不走 wheel / touch / key，只能看方向。
     // 只在「本次 scroll 是往上走的」时判，且不覆盖刚被输入事件 / 贴底恢复设过的状态。
@@ -927,7 +960,7 @@ export function Conversation({
       // 贴底时可视区变矮（如输入框上方多出一排胶囊：浏览器 / 待办 / 后台任务，消息区底部随之加出留白，内容区变矮）：立刻贴回底部。否则最新的步骤、思考
       // 被挤到可视区下面，要等下一次内容更新才滚回来——Deva 正在执行耗时的步骤时，那一行会一直被挡着
       if (stickRef.current) {
-        if (el.scrollHeight - el.scrollTop - el.clientHeight > 1) writeScrollTop(el, el.scrollHeight)
+        if (!atBottomOf(el)) writeScrollTop(el, el.scrollHeight)
         return
       }
       /*
@@ -940,7 +973,7 @@ export function Conversation({
        */
       if (prevH !== null && el.scrollHeight >= prevH) return
       prevH = el.scrollHeight
-      if (el.scrollHeight - el.scrollTop - el.clientHeight > STICK_RESUME_PX) return
+      if (!atBottomOf(el)) return
       stickRef.current = true
       setAtBottom(true)
     })
@@ -1257,8 +1290,10 @@ export function Conversation({
             )}
             </DecisionBatchGate>
             {/* 聚合卡排在消息之后、滚动内容最末：待确认的决策永远在「手边」，
-                不因为它们在很早的气泡里而被压在下面。 */}
-            {batchDecisions.length > 0 && !selecting && <DecisionBatchCard decisions={batchDecisions} />}
+                不因为它们在很早的气泡里而被压在下面。每组一张，卡头写明是哪个卡号。 */}
+            {batchGroups.length > 0 &&
+              !selecting &&
+              batchGroups.map((g) => <DecisionBatchCard key={g.cardId ?? `${g.seq}\u0000${g.cardTitle}`} group={g} />)}
           </div>
         </div>
         {/* 轮次索引：只在轮次够多且非选择态时出现（选择态要让位给勾选交互）。 */}

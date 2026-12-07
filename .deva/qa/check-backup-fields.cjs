@@ -131,16 +131,56 @@ for (const k of KEYS) {
 }
 
 console.log('\n== 不留死词条 ==')
-const used = new Set([...code.matchAll(/t\('cf\.backup\.([A-Za-z0-9]+)'\)/g)].map((m) => m[1]))
-const declared = new Set(
-  [...i18n.matchAll(/^\s{6}(\w+):/gm)].map((m) => m[1]).filter((k) => KEYS.includes(k) || k.startsWith('restore') || k.startsWith('secrets'))
-)
-for (const k of declared) {
-  if (used.has(k) || k === 'restoreDone' || k === 'restoreFailed') continue
-  // secretsRestored 等用 fill 包着，正则兜一下
-  if (new RegExp(`\\b${k}\\b`).test(code)) continue
-  bad(`${k} 在词条表里但没被使用`, '死词条，删掉')
+/*
+ * 「死词条」= **全仓没人引用**，不是「BackupPane 里没人引用」。
+ *
+ * 实测反例：看板键 `restoreDiscarded: '恢复'` 被 `BoardArchive.tsx` 以
+ * `t('cf.board.restoreDiscarded')` 用着。它前缀是 `restore`，被本判据的 `startsWith('restore')`
+ * 一并扫进来，而扫描范围只有 `code`（BackupPane 一个文件）→ 误判成死词条、长期红。
+ *
+ * 所以范围放到整个 `apps/desktop/src`，并且：
+ *   · **排除 i18n 目录** —— 词条表里就有 `restoreDiscarded: '恢复'` 这一行，算进「引用」会让
+ *     这条判据恒绿（等于没有）；
+ *   · **剥注释**（复用共用实现）—— 注释里提到键名不算有人用。
+ *
+ * 判法没放宽：真没人引用的键依然红（见本轮反向验证：把 BoardArchive 里那处 `t(...)` 删掉，
+ * `restoreDiscarded` 立刻被判死词条）。
+ */
+const SRC = path.join(ROOT, 'apps/desktop/src')
+const collectSrc = (dir, out = []) => {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name)
+    if (e.isDirectory()) {
+      if (e.name === 'i18n' || e.name === 'node_modules' || e.name === 'dist') continue
+      collectSrc(p, out)
+    } else if (/\.tsx?$/.test(e.name) && !e.name.endsWith('.d.ts')) {
+      out.push(p)
+    }
+  }
+  return out
 }
+const refCorpus = collectSrc(SRC)
+  .map((f) => stripComments(fs.readFileSync(f, 'utf8')))
+  .join('\n')
+const declared = new Set(
+  [...i18n.matchAll(/^\s{6}(\w+):/gm)]
+    .map((m) => m[1])
+    .filter((k) => KEYS.includes(k) || k.startsWith('restore') || k.startsWith('secrets'))
+)
+/*
+ * 「有人引用」的判法：键名出现在**某个字符串字面量**里。
+ *
+ * 不用裸 `\bkey\b`：同名的主进程函数（`export function restoreDiscarded`）会让每个键都「有引用」，
+ * 判据恒绿。也不用严格的 `t('cf.backup.<k>')`：本仓有 `t(\`cf.backup.${k}\`)` 这类拼接写法，
+ * 严格匹配会假红。取中间口径——引号里出现过这个键，就算有人用。
+ */
+const quotedRef = (k) => new RegExp(`['"\`][^'"\`\\n]*\\b${k}\\b[^'"\`\\n]*['"\`]`).test(refCorpus)
+for (const k of declared) {
+  if (k === 'restoreDone' || k === 'restoreFailed') continue
+  if (quotedRef(k)) continue
+  bad(`${k} 在词条表里但全仓无人引用`, '死词条，删掉（或它该由某个面板渲染却没接上）')
+}
+if (!fail) ok(`死亡词条扫描：${declared.size} 个备份/还原词条都有引用`, '范围 apps/desktop/src（不含 i18n）')
 if (fail === 0) ok('新增词条都有使用点')
 
 console.log(

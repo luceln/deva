@@ -303,8 +303,8 @@ export const forkZhCN = {
           'already-installing': '依赖正在安装，等这一轮结束再看。',
           'no-lockfile': '没有 lockfile，无处可装依赖。',
           'unsupported-language': '这个项目不是 Node 工程，Deva 不代为安装依赖。',
-          'write-failed': '写记录失败，稍后再试。',
-          error: '发起安装失败，稍后再试。'
+          'write-failed': '写记录失败，记录没写进去，刷新列表后重试一次。',
+          error: '发起安装失败，重试一次。'
         }
       },
       remove: {
@@ -448,7 +448,7 @@ export const forkZhCN = {
       receiptHold: '已记下：先不合，留在工作区',
       decidedAlready: '这项已经拍过板了',
       decideFailed: '没找到这项交差，可能是对话已被改动',
-      decideCompacting: '这段对话正在压缩，稍后再点'
+      decideCompacting: '这段对话正在压缩，等压缩完再点'
     },
     /*
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
@@ -616,7 +616,7 @@ export const forkZhCN = {
       tagAdd: '标签',
       tagMore: '展开全部标签',
       attachReadFailed: '读不出这个文件，换一张试试',
-      detailSaveFailed: '无法保存，稍后再试',
+      detailSaveFailed: '没能保存这次修改，板上没有变化，重新填写后再保存',
       /* ── 标题下方的属性行 ──
          右栏已删，属性压成一行；这三个键（`propsTitle` / `propsHide` / `propsShow`）
          随右栏一起删掉，不要留着没人用的文案。 */
@@ -628,10 +628,11 @@ export const forkZhCN = {
       /* 三档之外的「没定」态。写成可点的占位而不是「无」：暗示这里能点开选。 */
       priUnset: '没定',
       /* ── 指标卡（只读计数）──
-         详情页标题下的四个只读数：停滞 / 子项完成 / 决策待确认 / 提交。
-         卡里「名称在上、大数字在下」，「天」是停滞数字的单位后缀。 */
+         详情页标题下的四个只读数：停滞 / 子卡完成 / 决策待确认 / 提交。
+         卡里「名称在上、大数字在下」，「天」是停滞数字的单位后缀。
+         术语：这块叫「子卡」不是「子项」（用户拍板；「子项」是 flex 子项的歧义词）。 */
       unitDay: '天',
-      metricKidsDone: '子项完成',
+      metricKidsDone: '子卡完成',
       metricDecisionsPending: '决策待确认',
       /* ── 描述区的富文本工具栏 ── */
       rich: {
@@ -778,7 +779,7 @@ export const forkZhCN = {
       claimQueueUnknown: '这个会话在管这张卡；队列状态读不到，无法确认有没有待处理评论',
       claimUntitled: '（未命名对话）',
       claimCancel: '取消',
-      claimFailed: '指派失败，请重试',
+      claimFailed: '没能指派这张卡，刷新看板后再试一次',
       /* ── 会话内「草稿卡确认」弹窗（`BoardClaimBar` 点胶囊 → Modal） ──
          只在胶囊里点到「本会话建的草稿卡」时弹出；正常卡点胶囊仍直接跳看板，不弹此窗。 */
       draftConfirmTitle: '确认这张草稿卡',
@@ -858,7 +859,7 @@ export const forkZhCN = {
       decisionsEmpty: '还没有决策。定了什么、否掉了什么、为什么，记在这里。',
       commitAttachOne: '关联提交',
       commitPlaceholder: '粘贴 commit sha 或前几位',
-      commitLookup: '解析',
+      commitLookup: '查找',
       commitAttach: '关联',
       commitRemove: '取消关联',
       /** 复制按钮的可读名：`title` 与 `aria-label` 共用（短 sha 只有 8 字符，静态分不出是复制）。 */
@@ -885,8 +886,23 @@ export const forkZhCN = {
       decisionAdd: '加决策',
       decisionConfirm: '确认',
       decisionReject: '否掉',
+      /** 驳回时展开的理由框占位：**可选**，不填也能驳（事后可去详情页补）。 */
+      decisionRejectReasonHint: '为什么不要它（可选）',
+      /** 理由框下方的确认动作：与「否掉」分开，避免误点即驳。 */
+      decisionRejectConfirm: '确认驳回',
+      /** 已驳回条目上的「撤回这条裁决」，回 `proposed` 重新等人定。 */
+      decisionReconsider: '重新考虑',
       decisionProposed: '待确认',
       decisionSuperseded: '已失效',
+      /* 第四态「已驳回」：**从来就没定过**，与「已失效」的「定过又被推翻」不是一回事，
+         所以给不同徽标，不要合成一个词。 */
+      decisionStatusRejected: '已驳回',
+      /* 「理由」在已驳回条目上要分两行：这句是 AI 当初的提议理由。 */
+      decisionProposeReasonLabel: '提议理由',
+      /* 用户填的驳回理由；缺失时说「用户未说明理由」，不写进数据（主进程不落哨兵串）。 */
+      decisionRejectReasonLabel: '驳回理由',
+      decisionNoRejectReason: '用户未说明理由',
+      decisionRejectReasonEdit: '补充/修改理由',
       decisionConclusionLabel: '结论',
       decisionConclusionHint: '一句话说清定了什么',
       decisionRejectedLabel: '否掉了',
@@ -924,7 +940,7 @@ export const forkZhCN = {
       rollbackDone: '已退回，依据已写进评论',
       rollbackFailed: '没能退回这张卡',
       rollbackEvidenceTitle: '依据已失效，按建议退回',
-      rollbackEvidenceRule: '规则：按变更性质分流——语义级退到澄清确认、范围级退到方案确认、实现细节不回退。这次从{from}退到{target}。',
+      rollbackEvidenceRule: '规则：按变更性质分流：语义级退到澄清确认、范围级退到方案确认、实现细节不回退。这次从{from}退到{target}。',
       rollbackEvidenceDecisions: '失效的决策：',
       rollbackEvidenceItem: '- 「{conclusion}」（涉及 {scope}，{stage}级）',
       rollbackEvidenceSource:
@@ -959,7 +975,7 @@ export const forkZhCN = {
       closeoutEntry: '结项',
       closeoutCancel: '取消',
       closeoutDone: '已结项，这张卡已从看板移出',
-      closeoutUnavailable: '暂时打不开结项对话，请稍后重试',
+      closeoutUnavailable: '没能打开结项对话，这张卡可能已不在进行中，刷新看板后再点一次',
       closeoutNoModel: '还没有可用的模型，请先到设置里选择模型后再结项',
       closeoutStable1: '这次定下来的事实',
       closeoutStable1Guide: '以后可以当前提用的结论，一条一句',
@@ -1040,7 +1056,7 @@ export const forkZhCN = {
        * 没命中 `dup` 时这行整块不渲染，不留空 `<p>`。
        */
       dupDraft: '已有 #{seq}「{title}」是同主题的草稿，合并还是新建？',
-      dupClosed: '已有 #{seq}「{title}」已结项，内容看起来是同一件事——是重做还是新建一张？',
+      dupClosed: '已有 #{seq}「{title}」已结项，内容看起来是同一件事。是重做还是新建一张？',
       dupPlain: '已有 #{seq}「{title}」看起来是同一件事，合并还是新建？',
       untitled: '（未命名）',
       fTitle: '标题',
@@ -1077,8 +1093,19 @@ export const forkZhCN = {
       decisionBatchConfirmed: '已确认 {n} 条决策',
       decisionBatchFailed: '{n} 条未能确认',
       decisionBatchKeepTip: '未确认的仍留在这里',
+      /* 收起 / 展开：18 条铺开会把对话压掉大半屏，默认收起、点开才看。
+         展开按钮上带条数，不展开也知道这一卡要处置多少。 */
+      decisionBatchExpand: '展开 {n} 条',
+      decisionBatchCollapse: '收起',
+      /* 全部否决：**作用于所有条目、不看勾选**。勾选是为「挑几条确认」准备的，
+         想整批否决时不该被迫先勾一遍。破坏性操作，二次确认框里写清条数。 */
+      decisionBatchReject: '全部否决 ({n})',
+      decisionBatchRejectTitle: '否决这 {n} 条决策候选？',
+      decisionBatchRejectBody: '否决后这些候选会记入这张卡的决策区，标为「已驳回」，理由可在卡详情页补。这一步不能撤销。',
+      decisionBatchRejected: '已否决 {n} 条决策候选',
+      decisionBatchRejectFailed: '{n} 条未能否决',
       decisionDone: '已入库为这张卡的决策',
-      decisionRejected: '这条决策候选已驳回，不留痕',
+      decisionRejected: '这条决策候选已驳回，已记入 #{seq} 的决策区',
       rowConclusion: '结论',
       rowStage: '建议阶段',
       rowCard: '所属卡',
@@ -1113,15 +1140,15 @@ export const forkZhCN = {
        * 这里只补一句通用的兜底。
        */
       errStale: '这张卡已经被改动过，没有写入，请重新查看后再决定',
-      errLocked: '这轮对话正在压缩或回滚，历史暂时锁定，稍后再试',
+      errLocked: '这轮对话正在压缩或回滚，历史暂时锁定，等这轮结束后再点一次',
       errNoProposal: '这条提议已经失效了（可能那几轮被删过），可以关掉这张卡',
-      errWriteFailed: '没能写进看板，板上没有任何变化，请稍后重试',
+      errWriteFailed: '没能写进看板，板上没有任何变化，检查磁盘空间或权限后再点一次',
       errBadAction: '这条提议已经处置过了，没有重复执行',
       errInvalid: '这条提议的内容不完整，没法落板',
       errNotFound: '这张卡已经不在了（可能被删或被清理）',
       errForbidden: '没有权限做这个操作',
       errNoSession: '找不到这个对话，可能已被删除',
-      errUnknown: '操作没有成功，请稍后重试',
+      errUnknown: '操作没有成功，板上没有变化，可以再点一次',
       /*
        * 「已过期」终态：stale 把卡收成 `held`，卡面必须一眼看出**没成功**。
        * 与 `advanceHeld`（用户自己点「先不动」）共用同一个 `held` 状态，但文案分开——
@@ -1204,22 +1231,33 @@ export const forkZhCN = {
       official: '官方中转',
       self: '自建中转',
       url: '服务器地址',
-      urlHint: '已配好 https（443）',
+      urlHint: '未装证书前可填 http://',
       urlPlaceholder: 'https://你的服务器IP 或域名',
+      /* 地址协议状态：按当前填的值显示，不再写死「已配好 https」——
+         那行曾让用户填着 http 却被告知已配好 https，扫码报 301 时完全不知道原因。 */
+      httpsOk: 'HTTPS（443）',
+      httpWarn: '请使用 https:// 链接',
+      toHttps: '改成 https://',
       save: '保存并重新生成二维码',
       saved: '已保存，中转地址已更新为 {url}',
       savedOfficial: '已切回官方中转',
       rescan: '地址变了，已配对的手机需要重新扫码连接',
       urlEmpty: '请先填写服务器地址',
       urlInvalid: '地址应形如 https://1.2.3.4 或 https://relay.example.com',
-      saveFail: '保存失败，请稍后重试',
+      saveFail: '没能保存中转地址，确认地址形如 https://1.2.3.4 后再试一次',
       /* 首屏前置三条：只列「必须有」的三样。 */
-      preTitle: '开始前，你手上要有',
-      pre1: '一台能 ssh 的云服务器（拿到公网 IP 和 root 密码 / 密钥）',
-      pre2: '本地有 Node ≥ 20 与 pnpm（部署那步在你自己电脑跑）',
-      pre3: '服务器放行 22 端口；以 Ubuntu 22.04 / 24.04 为准，CentOS / Rocky / EulerOS 差异写在各步里',
-      guide: '完整步骤（11 步）',
-      guideHint: '一次性动作，装好就不再改；命令里的地址跟着上面填的变',
+      preTitle: '开始前需要',
+      pre1: '一台能 ssh 的云服务器，有公网 IP 和 root 密码或密钥',
+      pre2: '本机有 Node ≥ 20 与 pnpm',
+      pre3: '服务器放行 22 端口',
+      guide: '搭建步骤（11 步）',
+      guideHint: '装好后只需重复第 3 步',
+      /* 教程默认全收起：首屏只留「前置三条 + 地址框 + 折叠标题」，点开才展开。 */
+      expand: '展开',
+      collapsing: '收起',
+      /* 切回官方中转：要作废旧票据、重建连接，给个过程而不是瞬间跳变。 */
+      switching: '正在切回官方中转…',
+      switchingSub: '旧链接将失效',
       copy: '复制',
       copied: '已复制',
       failTitle: '⚠️ 没成功？',
@@ -1234,7 +1272,7 @@ export const forkZhCN = {
       s2title: '装 Node.js 20',
       s2note: '部署脚本硬校验 Node ≥ 20；系统源自带的只有 18，务必先加 NodeSource 源',
       s2ok: '✅ 判据：node -v 显示 v20.x 或更高。',
-      s2f1: '第一行 curl 失败 → 服务器访问不了外网，先确认能打通 deb.nodesource.com（CentOS 系是 rpm.nodesource.com）。',
+      s2f1: '第一行 curl 失败 → 服务器无法访问外网，先确认能打通 deb.nodesource.com（CentOS 系是 rpm.nodesource.com）。',
       s2f2: '显示 v18 → 装的是系统源里的旧版：重跑上面两行加 NodeSource 源再装，再用 which -a node 看有没有残留旧版。',
       s3title: '部署中转程序',
       s3note: '在你自己电脑的项目根目录执行，不是服务器上',
@@ -1253,7 +1291,7 @@ export const forkZhCN = {
       s6note: '签发与续期证书用；邮箱只收到期提醒，可留空',
       emailPlaceholder: '你的邮箱（可留空）',
       s6ok: '✅ 判据：~/.acme.sh/acme.sh --version 打印版本。',
-      s6f1: 'curl 失败 → 服务器访问不了外网，先确认能 curl https://get.acme.sh。',
+      s6f1: 'curl 失败 → 服务器无法访问外网，先确认能 curl https://get.acme.sh。',
       s7title: '配 80 站点',
       s7note: '给证书验证留入口；会顺手删掉 nginx 自带的 default 站点',
       s7ok: '✅ 判据：curl -sI http://127.0.0.1/ | head -1 有 HTTP 响应行。',
@@ -1267,7 +1305,7 @@ export const forkZhCN = {
       s9title: '申请证书',
       s9note: '填了域名就签域名，只有 IP 就签 IP',
       s9ok: '✅ 判据：acme.sh --list 有一条、到期约 6 天后；crontab -l | grep acme 有续期任务。',
-      s9f1: '重复执行本步不会申请新证书 —— acme.sh 发现未到期会直接跳过（显示 "Skipping. Next renewal time is: …"）。确需强制重签：命令后加 --force。',
+      s9f1: '重复执行本步不会申请新证书，acme.sh 发现未到期会直接跳过（显示 "Skipping. Next renewal time is: …"）。确需强制重签：命令后加 --force。',
       s9f2: '限流：同一 IP / 域名 7 天内最多签 5 张（Let\'s Encrypt 官方，反复重装排障是主因）。撞了只能等一周。排错先在命令里加 --staging 试跑，不消耗正式配额。',
       s9f3: '报 invalidContact / forbidden domain → 换一个非保留域名（example.com 会被拒）的邮箱。',
       s10title: '安装证书 + 配 443 反代',
@@ -1554,8 +1592,8 @@ export const forkEn = {
           'already-installing': 'Dependencies are installing; check again when this run finishes.',
           'no-lockfile': 'No lockfile, so there is nothing to install.',
           'unsupported-language': 'This is not a Node project, so Deva will not install dependencies for it.',
-          'write-failed': 'Could not write the record; try again later.',
-          error: 'Could not start the install; try again later.'
+          'write-failed': 'Could not write the record. Refresh the list and try again.',
+          error: 'Could not start the install; try it again.'
         }
       },
       remove: {
@@ -1687,7 +1725,7 @@ export const forkEn = {
       receiptHold: 'Recorded: hold, left in the workspace',
       decidedAlready: 'This one has already been decided',
       decideFailed: 'Could not find this handoff; the conversation may have changed',
-      decideCompacting: 'This conversation is being compacted; try again in a moment'
+      decideCompacting: 'This conversation is being compacted; try again once it finishes'
     },
     /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
     board: {
@@ -1806,12 +1844,12 @@ export const forkEn = {
       tagAdd: 'Tag',
       tagMore: 'Show all tags',
       attachReadFailed: 'Could not read that file, try another one',
-      detailSaveFailed: 'Could not save, try again in a moment',
+      detailSaveFailed: 'Could not save this change; the board is unchanged. Fill it in again and save',
       fieldStatus: 'Status',
       fieldSession: 'From',
       priUnset: 'Not set',
       unitDay: 'd',
-      metricKidsDone: 'Sub-items done',
+      metricKidsDone: 'Sub-cards done',
       metricDecisionsPending: 'Decisions to confirm',
       rich: {
         toolbar: 'Text formatting',
@@ -1905,7 +1943,7 @@ export const forkEn = {
         'This conversation manages this card, but the queue state could not be read, so pending comments cannot be confirmed',
       claimUntitled: '(untitled conversation)',
       claimCancel: 'Cancel',
-      claimFailed: 'Could not assign; please try again',
+      claimFailed: 'Could not assign this card; refresh the board and try again',
       draftConfirmTitle: 'Confirm this draft card',
       draftBadge: 'Draft, not confirmed',
       draftConfirmBody: 'Confirming turns this into a real card and links it to this conversation, so later comments will wake this conversation.',
@@ -1999,8 +2037,17 @@ export const forkEn = {
       decisionAdd: 'Add decision',
       decisionConfirm: 'Confirm',
       decisionRejectAction: 'Reject',
+      decisionRejectReasonHint: 'Why you do not want it (optional)',
+      decisionRejectConfirm: 'Confirm rejection',
+      decisionReconsider: 'Reconsider',
       decisionProposed: 'Proposed',
       decisionSuperseded: 'Superseded',
+      /* Fourth state: rejected from the start — different from "superseded" (was settled, then overturned). */
+      decisionStatusRejected: 'Rejected',
+      decisionProposeReasonLabel: 'Proposed because',
+      decisionRejectReasonLabel: 'Rejected because',
+      decisionNoRejectReason: 'No reason given',
+      decisionRejectReasonEdit: 'Add/edit reason',
       decisionConclusionLabel: 'Conclusion',
       decisionConclusionHint: 'One sentence on what was settled',
       decisionRejectedLabel: 'Rejected',
@@ -2067,7 +2114,7 @@ export const forkEn = {
       closeoutEntry: 'Close out',
       closeoutCancel: 'Cancel',
       closeoutDone: 'Closed out, this card is off the board',
-      closeoutUnavailable: 'Cannot open the close-out conversation right now, try again later',
+      closeoutUnavailable: 'Could not open the close-out conversation; the card may no longer be in progress. Refresh the board and try again',
       closeoutNoModel: 'No model is available yet. Pick a model in Settings before closing out.',
       closeoutStable1: 'Facts settled this time',
       closeoutStable1Guide: 'Conclusions you can rely on from now on, one per sentence',
@@ -2158,9 +2205,16 @@ export const forkEn = {
       decisionBatchConfirmed: 'Confirmed {n} decisions',
       decisionBatchFailed: '{n} could not be confirmed',
       decisionBatchKeepTip: 'Unconfirmed ones stay here',
+      decisionBatchExpand: 'Show {n}',
+      decisionBatchCollapse: 'Collapse',
+      decisionBatchReject: 'Reject all ({n})',
+      decisionBatchRejectTitle: 'Reject all {n} decision candidates?',
+      decisionBatchRejectBody: 'Rejected candidates are written to this card’s decisions as rejected; you can add the reason later on the card page. This cannot be undone.',
+      decisionBatchRejected: 'Rejected {n} decision candidates',
+      decisionBatchRejectFailed: '{n} could not be rejected',
       decisionReject: 'Reject',
       decisionDone: 'Recorded as a decision on this card',
-      decisionRejected: 'Rejected — nothing recorded',
+      decisionRejected: 'Candidate rejected — recorded in the decisions of #{seq}',
       rowConclusion: 'Conclusion',
       rowStage: 'Suggested stage',
       rowCard: 'Card',
@@ -2183,15 +2237,15 @@ export const forkEn = {
       rowMove: 'Move',
       rowBasis: 'Basis',
       errStale: 'This card changed since it was proposed. Nothing was written — please review it again',
-      errLocked: 'This conversation is being compacted or rewound right now. Try again in a moment',
+      errLocked: 'This conversation is being compacted or rewound right now. Try again once it finishes',
       errNoProposal: 'This proposal is no longer valid (its turns may have been deleted). You can close this card',
-      errWriteFailed: 'Could not write to the board. Nothing changed there — please try again',
+      errWriteFailed: 'Could not write to the board, so nothing changed there. Check disk space or permissions, then try again',
       errBadAction: 'This proposal was already handled; nothing was repeated',
       errInvalid: 'This proposal is incomplete and cannot be written to the board',
       errNotFound: 'That card is gone (deleted or cleaned up)',
       errForbidden: 'You do not have permission to do this',
       errNoSession: 'That conversation could not be found; it may have been deleted',
-      errUnknown: 'The action did not go through. Please try again',
+      errUnknown: 'The action did not go through and nothing changed on the board; you can try again',
       advanceStaleTag: 'Expired',
       advanceStale: 'This card changed before you confirmed, so nothing moved. Please review it again',
       retryable: 'You can try again'
@@ -2263,21 +2317,29 @@ export const forkEn = {
       official: 'Official relay',
       self: 'Self-hosted',
       url: 'Server address',
-      urlHint: 'Already serving https (443)',
+      urlHint: 'http:// works before the certificate is installed',
       urlPlaceholder: 'https://your-server-ip or domain',
+      httpsOk: 'HTTPS (443)',
+      httpWarn: 'Please use an https:// link',
+      toHttps: 'Switch to https://',
       save: 'Save and regenerate QR code',
       saved: 'Saved. The relay address is now {url}',
       savedOfficial: 'Switched back to the official relay',
       rescan: 'The address changed, so paired phones must scan again',
       urlEmpty: 'Fill in the server address first',
       urlInvalid: 'It should look like https://1.2.3.4 or https://relay.example.com',
-      saveFail: 'Could not save. Try again in a moment.',
-      preTitle: 'Before you start, have these',
-      pre1: 'A cloud server you can ssh into (public IP plus root password or key)',
-      pre2: 'Node ≥ 20 and pnpm on your own machine (the deploy step runs there)',
-      pre3: 'Port 22 open; assuming Ubuntu 22.04 / 24.04, CentOS / Rocky / EulerOS differences noted per step',
-      guide: 'Full walkthrough (11 steps)',
-      guideHint: 'One-off; once it works you never touch it. Addresses in the commands follow the field above.',
+
+      saveFail: 'Could not save the relay address; check it looks like https://1.2.3.4 and try again',
+      preTitle: 'You need',
+      pre1: 'A cloud server you can ssh into, with a public IP and root password or key',
+      pre2: 'Node ≥ 20 and pnpm on this machine',
+      pre3: 'Port 22 open on the server',
+      guide: 'Setup steps (11)',
+      guideHint: 'Once installed, only step 3 needs repeating',
+      expand: 'Expand',
+      collapsing: 'Collapse',
+      switching: 'Switching back to the official relay…',
+      switchingSub: 'Old links will stop working',
       copy: 'Copy',
       copied: 'Copied',
       failTitle: '⚠️ Didn’t work?',
@@ -2292,7 +2354,7 @@ export const forkEn = {
       s2title: 'Install Node.js 20',
       s2note: 'The deploy script hard-requires Node ≥ 20; distro repos ship 18, so add the NodeSource repo first',
       s2ok: '✅ Pass when: node -v prints v20.x or higher.',
-      s2f1: 'The first curl fails → the server can’t reach the internet; confirm deb.nodesource.com is reachable (rpm.nodesource.com on RHEL family).',
+      s2f1: 'The first curl fails → the server cannot reach the internet; confirm deb.nodesource.com is reachable (rpm.nodesource.com on RHEL family).',
       s2f2: 'Still v18 → that is the distro package; rerun the two lines above with the NodeSource repo, then check for stale binaries with which -a node.',
       s3title: 'Deploy the relay',
       s3note: 'Run in your own project root, not on the server',
@@ -2311,7 +2373,7 @@ export const forkEn = {
       s6note: 'Issues and renews the certificate; email is for expiry notices only',
       emailPlaceholder: 'your@email (optional)',
       s6ok: '✅ Pass when: ~/.acme.sh/acme.sh --version prints a version.',
-      s6f1: 'curl fails → the server can’t reach the internet; confirm curl https://get.acme.sh works.',
+      s6f1: 'curl fails → the server cannot reach the internet; confirm curl https://get.acme.sh works.',
       s7title: 'Configure the port-80 site',
       s7note: 'Leaves an entry point for issuance; also removes nginx’s default site',
       s7ok: '✅ Pass when: curl -sI http://127.0.0.1/ | head -1 returns an HTTP status line.',

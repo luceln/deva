@@ -168,6 +168,22 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
         .reduce((max, c) => Math.max(max, c.childOrder ?? c.seq), 0) + 1
     : undefined
 
+  /*
+   * ── 子卡的 `draft` **跟随父卡**，忽略入参（决策 #1：「子卡状态跟随父卡 draft」）──
+   *
+   * 决策原文：父卡正式 → 其下所有子卡（含之后新增）正式；父卡草稿 → 子卡草稿；
+   * **子卡不再独立走草稿确认**；顶层卡仍恒草稿。
+   *
+   * 为什么在服务层拦、不只靠调用方（`tools.ts` 的 `runBoardCreate` 也已经按父卡算好传进来）：
+   * 「子卡不再独立走草稿确认」是一条**不变量**，不是某个入口的约定。只在工具层做的话，
+   * 渲染层手工建子卡、或将来任何新入口都会漏掉——而漏掉的表现是「子卡能单独被确认」，
+   * 与决策直接相反，且不会有任何报错。服务层这一道是唯一能保证不变量的地方。
+   *
+   * 父卡草稿 → `true`；父卡正式 → `false`。`parent` 为空（顶层卡）走原来的
+   * `input.draft !== false`，行为一个字不变。
+   */
+  const draft = parent ? parent.draft !== false : input.draft !== false
+
   const card: BoardCard = {
     id: randomUUID(),
     seq: nextSeq(),
@@ -175,7 +191,7 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     kind,
     column: finalColumn,
     // 缺省 = 草稿（协议约定）：手工新建的卡先落在第 1 列当草稿，点确认才成真卡。
-    draft: input.draft !== false,
+    draft,
     dragged: false,
     createdAt: now,
     updatedAt: now,
@@ -237,7 +253,20 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
       c.enteredColumnAt = Date.now()
     }
   }
-  if (typeof input.draft === 'boolean') c.draft = input.draft
+  /*
+   * `draft` **不在这里改**：草稿只能靠 `confirmDraft` 由草稿→正式（单向），
+   * 新建草稿走 `createCard`（缺省 `draft: true`）。
+   *
+   * 以前这里收 `input.draft`，等于允许把一张**正式卡打回草稿**——那会让「正式」这个状态形同虚设
+   * （用户拍板要修：正式卡不该被 updateCard 打回草稿）。所以删掉这条分支：即便入参带了 `draft`
+   * 也一律忽略（类型 `BoardCardUpdate.draft` 暂留，避免牵动正在并行改的渲染层）。
+   *
+   * **这同时让「子卡与父卡掰开」不可能发生**（#1 决策里点名的第三条路径）：既然 `updateCard`
+   * 完全不改 `draft`，就只剩 `createCard`（跟父卡）与 `confirmDraft`（父卡转正时一并转正）
+   * 两处能改，子卡自然跟随父卡。原 #1 在这里加过「子卡单独改 draft 就返回 invalid」的拦截，
+   * 合并时被本条**取代**——不是丢掉那个决策，而是换成更强的形式：连正式卡都改不了，子卡更无从掰开。
+   * 反过来，若将来有人要恢复「updateCard 能改 draft」，必须同时把 #1 的子卡拦截加回来。
+   */
   if (typeof input.dragged === 'boolean') c.dragged = input.dragged
   if (input.owner === null) delete c.owner
   else if (sanitizeActor(input.owner)) c.owner = sanitizeActor(input.owner)
@@ -330,10 +359,33 @@ export function deleteCard(id: string, caller?: BoardCaller): BoardWriteResult<n
  * 转正只表示「这张卡成为真卡」，**不是过了一道质量门**（过门是 F 卡确认 / 手动拖动的事）。
  * 与 B 卡「创建并认领」（新卡落在 `clarify`、不前进）保持一致。
  *
+ * ## 确认父卡时，其下子卡一并转正（决策 #1）
+ *
+ * 决策：「子卡状态跟随父卡 draft：父卡正式 → 其下所有子卡（含之后新增）正式；父卡草稿 → 子卡草稿；
+ * **子卡不再独立走草稿确认**」。所以父卡转正这一刻必须级联，否则子卡会永远停在草稿——而它们
+ * 又**没有别的转正路径**（本函数对子卡直接拒，见下），等于把子卡锁死。
+ *
+ * 三条刻意的限制：
+ *  - **只做一层**：协议写明「子卡不许再有子卡」，往下一层不存在，不必也不该递归
+ *    （递归会把「只准一层」这条不变量的违背静默吞掉）；
+ *  - **`enteredColumnAt` 一律不动**：本函数的既有语义就是「原地转正、不刷新进列时刻」，
+ *    子卡照此——顺手刷新会让子卡的停滞天数归零，看起来像「刚进列」；
+ *  - **一次 `persist()`**：父卡与所有子卡都改完再写一遍盘。逐张写会写 N+1 次全量 `board.json`，
+ *    中途失败还会留下「父卡正式、部分子卡仍草稿」的半截状态。
+ *
+ * ## 子卡不能单独确认
+ *
+ * 决策说「子卡不再独立走草稿确认」。历史上有两条路能确认一张子卡：IPC 的
+ * `taskboard:confirm-draft`，与 `confirmDraftAndClaim`（C 卡「确认成立」）。两条都走本函数，
+ * 所以拦在这里就都拦住了。给 `invalid` 而不是静默成功：静默会让用户以为点了生效，
+ * 而子卡仍挂在草稿父卡下面。
+ *
  * 边界：
  *  - 卡不存在 → `not-found`。
  *  - 已结项 → `invalid`。
- *  - 非草稿卡也能调（幂等）：只清标记，`column` 与 `enteredColumnAt` 都不动。
+ *  - **子卡（`parentId` 非空）→ `invalid`**，提示去确认父卡（见上）。
+ *  - 非草稿卡也能调（幂等）：只清标记，`column` 与 `enteredColumnAt` 都不动；
+ *    父卡本来就是正式时，级联也只是把「已经是 `false` 的子卡」再置一遍 `false`，结果不变。
  */
 export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult<BoardCard> {
   ensureLoaded()
@@ -343,10 +395,29 @@ export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult
   if (!g.card) return g.reject
   const c = g.card
 
+  /* 子卡没有独立的转正动作（决策 #1）：它的 `draft` 由父卡决定。 */
+  if (c.parentId) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '子卡的草稿状态跟随父卡，不能单独确认；请确认父卡（父卡转正时子卡一并转正）'
+    }
+  }
+
   const now = Date.now()
   c.draft = false
   c.dragged = false
   c.updatedAt = now
+  /*
+   * 级联：只扫一层（`parentId === id` 的子卡）。`cache` 里没有别的层级可扫——协议只准一层。
+   * 不动 `enteredColumnAt`（见函数文档）。
+   */
+  for (const child of cache.values()) {
+    if (child.parentId !== id) continue
+    child.draft = false
+    child.dragged = false
+    child.updatedAt = now
+  }
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }

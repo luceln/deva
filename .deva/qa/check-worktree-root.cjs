@@ -306,14 +306,26 @@ function readConfig() {
    * A7b 的「中英各一处」也可能被注释里的字样凑数。
    */
   const { stripComments: stripCommentsRoot } = require('./lib/strip-comments.cjs')
+  const i18nOf = (f) =>
+    stripCommentsRoot(fs.readFileSync(path.join(APP, 'renderer', 'src', 'i18n', f), 'utf8'))
   const proto = stripCommentsRoot(fs.readFileSync(path.join(APP, 'shared', 'worktree-protocol.ts'), 'utf8'))
-  const msgFile = stripCommentsRoot(
-    fs.readFileSync(path.join(APP, 'renderer', 'src', 'i18n', 'messages.ts'), 'utf8')
-  )
+  /*
+   * 词条可能在 `messages.ts`（上游那棵），也可能在 `fork.ts`（二开那棵）。
+   * `path-outside-root` 这条早在 `534dd70`（55 条失败文案统一收进 fork 模块）就连中英一起搬进
+   * `fork.ts` 了，而这里原来只读 `messages.ts`，于是数出 0 处、A7b 长期假红。
+   * 现在按**两文件合计**判：搬去哪都跟得上，删掉任一语言（合计掉到 1）就红。
+   */
+  const msgFile = i18nOf('messages.ts')
+  const forkFile = i18nOf('fork.ts')
   const protoHits = (proto.match(/path-outside-root/g) || []).length
   const msgHits = (msgFile.match(/'path-outside-root'/g) || []).length
+  const forkHits = (forkFile.match(/'path-outside-root'/g) || []).length
   assert('A7a 协议类型里有 path-outside-root', protoHits >= 1, protoHits + ' 处')
-  assert('A7b i18n 中英各一处', msgHits === 2, msgHits + ' 处')
+  assert(
+    'A7b i18n 中英各一处（messages.ts + fork.ts 合计）',
+    msgHits + forkHits === 2,
+    `messages ${msgHits} + fork ${forkHits}`
+  )
 
   /* ───────── A8：默认路径只有一个来源 ───────── */
   console.log('\n-- A8 默认路径唯一来源 --')

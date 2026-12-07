@@ -23,7 +23,7 @@
  */
 const fs = require('fs')
 const path = require('path')
-const { stripComments, sliceBraced } = require('./lib/strip-comments.cjs')
+const { stripComments, sliceBraced, sliceBracket } = require('./lib/strip-comments.cjs')
 
 const ROOT = path.resolve(__dirname, '..', '..')
 /**
@@ -211,8 +211,13 @@ console.log('\n── F. 指派是替换语义 ──')
    * 反向验证教训：注入 `c.claims = [...(c.claims ?? []), {…}]`（改回追加）后，
    * 只查 `c.claims = [` 的写法**仍然匹配**——判据是假的。真正要抓的是
    * 「赋值右侧只含一个新对象，不展开旧数组」。
+   *
+   * 取赋值右侧用 `sliceBracket` 按方括号配平，不用 `[\s\S]{0,N}` 字符窗口：
+   * 数组里嵌套 `['a']` 时，字符窗口会在**内层**的 `]` 处提前收口，把 `...c.claims`
+   * 截在窗口之外 → F2 假绿。配平取到的是整个数组字面量，与嵌套深度无关。
    */
-  const assign = claim.match(/c\.claims\s*=\s*(\[[\s\S]{0,120}?\])/)?.[1] ?? ''
+  const assignAt = claim.search(/c\.claims\s*=\s*\[/)
+  const assign = assignAt < 0 ? '' : sliceBracket(claim, claim.indexOf('[', assignAt)) ?? ''
   check(!!assign, 'F1 有 claims 赋值')
   /*
    * F3 现在按大括号配平取到的是**本函数**（不再是「到下一个 function」的宽松边界），
@@ -222,10 +227,15 @@ console.log('\n── F. 指派是替换语义 ──')
   check(claim.length > 0, 'F0 claimCardByHuman 函数体非空（别拿空串判「干净」）')
   check(!/\.\.\.\s*\(?\s*c\.claims/.test(assign), 'F2 右侧不展开旧 claims（替换而非追加）', assign.slice(0, 60))
   check(!/rest\.push/.test(claim), 'F3 不再 push 到 rest')
-  // touchClaim 仍可追加
+  // touchClaim 仍可追加：拆成两条精确断言（原先是 `/push/ || /\.\.\./` 兜底，
+  // 命中任一即算过 —— 「从现有 claims 复制」和「push 新条目」缺哪条都能蒙过去）
   const touch = bodyOf(findModuleOf('touchClaim'), 'touchClaim')
   check(touch.length > 0, 'F4a 找到 touchClaim（在 board-store.ts）')
-  check(/push/.test(touch) || /\.\.\./.test(touch), 'F4 touchClaim 仍能追加（多会话共存）')
+  check(
+    /const list = \(c\.claims \?\? \[\]\)\.filter\(/.test(touch),
+    'F4b touchClaim 从现有 claims 复制，只滤掉本会话（其它会话保留）'
+  )
+  check(/list\.push\(/.test(touch), 'F4c touchClaim 把本会话 push 回去（仍能追加）')
 }
 
 console.log('\n── G. removeComment 权限 ──')
@@ -292,7 +302,7 @@ console.log('\n── K. 合并双轮 ──')
   // 主进程用的是**匿名回调**（不是命名参数 mergeNotices），断言实际形态
   check(/flushBoardComments\(sessionId,\s*\(\)\s*=>/.test(fn), 'K1 flush 收到第二参数（回调）')
   check(/const flushed\s*=\s*flushBoardComments\(/.test(fn), 'K1b 用返回值判断是否已起轮')
-  check(/if\s*\(flushed\)/.test(fn) || /flushed\s*\)\s*return/.test(fn), 'K2 评论起轮后不再起第二轮')
+  check(/if\s*\(flushed\)\s*return\b/.test(fn), 'K2 评论起轮后不再起第二轮')
   // 通知的删除必须在回调里（否则早退分支会把通知吞掉）
   const cbStart = fn.indexOf('flushBoardComments(sessionId, () =>')
   const pendingDeleteIdx = fn.indexOf('pendingNotices.delete', cbStart)

@@ -235,7 +235,9 @@ export const MESSAGES: Record<string, unknown[]> = {
           columnLabel: '待澄清',
           sessionTitle: '把导入失败文案统一口径'
         },
-        /* D. 决策候选确认卡：AI 提议把一条决策入库到 #7，并建议落在「语义澄清」阶段。 */
+        /* D. 决策候选确认卡：AI 提议把决策入库到 #7。
+              **给三条**：一条时按设计不聚合（原样单卡），三条才走聚合卡，
+              这样在真实会话流里能直接看到「批量确认」那张卡。 */
         {
           kind: 'reqdecision',
           id: 'reqdecision_preview_1',
@@ -243,7 +245,42 @@ export const MESSAGES: Record<string, unknown[]> = {
           reason: '同一个失败在三个页面有四种说法，用户以为是四件不同的事',
           stage: 'semantic',
           seq: 7,
-          cardTitle: '失败文案统一改写为规范用语'
+          cardTitle: '失败文案统一改写为规范用语',
+          cardId: 'card_req_7'
+        },
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_2',
+          conclusion: '导入面板的失败原因分三列：文件、行号、原因',
+          reason: '一列挤在一起时，长原因会把行号挤到看不见',
+          stage: 'detail',
+          seq: 7,
+          cardTitle: '失败文案统一改写为规范用语',
+          cardId: 'card_req_7'
+        },
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_3',
+          conclusion: '「请稍后重试」这类无条件提示要给出下一步动作',
+          reason: '',
+          stage: 'scope',
+          seq: 7,
+          cardTitle: '失败文案统一改写为规范用语',
+          cardId: 'card_req_7'
+        },
+        /* D 单卡（不聚合的那一档）：同一张卡只提一条时 `batchDecisionsOf` 不聚合（阈值 `ds.length > 1`），
+           原样渲染单卡。专门用来验「驳回先展开一行理由框、展开后藏掉『确认入库』」这条路径——
+           聚合卡走的是「全部否决」，批量场合刻意不弹理由框，两条路不能互相代替。
+           挂 #91（决策留痕那张），与本会话里 #7 的聚合卡分开，互不影响。 */
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_single',
+          conclusion: '决策区保持单一时间顺序，不按模块分组',
+          reason: '复盘时最常问的是「那阵子定了什么」，分组会把同一段时间里的结论拆散到各处。',
+          stage: 'detail',
+          seq: 91,
+          cardTitle: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
+          cardId: 'card_req_comments'
         },
         /* E. 状态回刷通知卡：AI 已把 #7 从「方案确认」挪到「实现中」，事后告知 + 跳转。 */
         {

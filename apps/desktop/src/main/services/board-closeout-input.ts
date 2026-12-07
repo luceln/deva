@@ -115,7 +115,7 @@ export function buildCloseoutInput(card: BoardCard, locale: string, window?: num
     lines.push(`## ${L.desc}`, clip(card.description, MAX_DESCRIPTION), '')
   }
 
-  /* ── 决策：conclusion / rejected / reason / scope / status 全给（含被取代的） ── */
+  /* ── 决策：conclusion / rejected / reason / rejectReason / scope / status 全给（含被取代的） ── */
   const decisions = card.decisions ?? []
   if (decisions.length) {
     lines.push(`## ${L.decisions}`)
@@ -123,6 +123,9 @@ export function buildCloseoutInput(card: BoardCard, locale: string, window?: num
       const parts = [`- [${d.status}] ${d.conclusion.trim()}`]
       if (d.rejected && d.rejected.trim()) parts.push(zh ? `  否掉的方案：${d.rejected.trim()}` : `  Rejected option: ${d.rejected.trim()}`)
       if (d.reason && d.reason.trim()) parts.push(zh ? `  理由：${d.reason.trim()}` : `  Reason: ${d.reason.trim()}`)
+      /* 被用户驳回的候选：把驳回理由也带上——「为什么没采纳」正是复盘「走了弯路」的一等材料。 */
+      if (d.rejectReason && d.rejectReason.trim())
+        parts.push(zh ? `  驳回理由：${d.rejectReason.trim()}` : `  Rejection reason: ${d.rejectReason.trim()}`)
       if (d.scope && d.scope.trim()) parts.push(zh ? `  范围：${d.scope.trim()}` : `  Scope: ${d.scope.trim()}`)
       lines.push(...parts)
     }

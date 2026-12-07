@@ -66,8 +66,8 @@ function writeBreakCopy() {
     ['const TOC_ACTIVE_OFFSET_RATIO = 0.2', 'const TOC_ACTIVE_OFFSET_RATIO = 0'],
     // ② 贴底判据换回 200px 旁路
     ['if (stickRef.current) {', 'if (el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD) {'],
-    // ③ 补段落位换回「当前 scrollTop」
-    ['writeScrollTop(el, a.scrollTop + delta)', 'writeScrollTop(el, el.scrollTop + delta)'],
+    // ③ 补段落位换回「抓取时刻的 scrollTop + delta」（双算式，把窗口内用户滚动算两遍）
+    ['writeScrollTop(el, now + delta + drift)', 'writeScrollTop(el, a.scrollTop + delta)'],
     // ④ 补段 effect 依赖加回 messages。只打 loadLater 之后那一个 `}, [win])`：
     //    layout effect 也以 `}, [win])` 结尾，用裸字符串会替换到错的那一个。
     [
@@ -154,12 +154,23 @@ function staticChecks() {
   chk(/scrollTop: el\.scrollTop/.test(code), 'S4b captureAnchor 记下 el.scrollTop')
   const m = code.match(/writeScrollTop\(el,\s*([^)]+?)\)\s*\n\s*\}\s*\n\s*const loadEarlier/)
   chk(!!m, 'S4c 找得到 restoreAnchor 的落点表达式', m ? m[1] : '(未找到)')
-  chk(!!m && m[1].replace(/\s+/g, '') === 'a.scrollTop+delta', 'S4d 落点 = a.scrollTop + delta')
+  /* 落点必须是「当前 scrollTop + delta + 抓取以来的净位移」，推导见 Conversation.tsx 的 restoreAnchor。
+     旧写法 `a.scrollTop + delta` 把窗口内用户滚的那段算了**两遍**（#25 引入的回归，2026-12-07 修）。 */
+  chk(!!m && m[1].replace(/\s+/g, '') === 'now+delta+drift', 'S4d 落点 = now + delta + drift')
+  chk(code.indexOf('const now = el.scrollTop') >= 0, 'S4e 落位处先把当前 scrollTop 读进 now（同一式子里不重复读）')
+  chk(code.indexOf('const drift = now - a.scrollTop') >= 0, 'S4f drift = now − a.scrollTop（抓取以来的净位移）')
   if (m) {
     /* 数值用例：直接拿源码里那条表达式求值，不另写一份公式（否则测的是脚本不是代码）。 */
-    const f = new Function('a', 'delta', 'el', `return (${m[1]})`)
-    const got = f({ scrollTop: 100 }, 50, { scrollTop: 180 })
-    chk(got === 150, 'S4e 数值：a.scrollTop=100, delta=50, 当前 180 → 落点 150', `实测 ${got}`)
+    const f = new Function('a', 'delta', 'el', 'now', 'drift', `return (${m[1]})`)
+    const calc = (t0, t1, d) => f({ scrollTop: t0 }, d, { scrollTop: t1 }, t1, t1 - t0)
+    const g1 = calc(100, 100, 50)
+    chk(g1 === 150, 'S4g 窗口内没滚动：a=now=100, delta=50 → 150（与旧写法等价）', `实测 ${g1}`)
+    const g2 = calc(100, 60, 50)
+    chk(
+      g2 === 70,
+      'S4h 窗口内用户上滚 40：a=100, now=60, delta=50 → 70（保留用户位移；旧写法给 150）',
+      `实测 ${g2}`
+    )
   }
 
   /* S5 补段 effect 只由 win 驱动。

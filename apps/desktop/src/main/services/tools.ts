@@ -71,7 +71,7 @@ import {
 import { findDuplicateCard } from './board-dup'
 import { getSession } from './chat-store'
 import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, type BoardProject } from '../../shared/board-protocol'
-import type { BoardCaller, BoardCard, BoardCloseout, BoardWriteResult } from '../../shared/board-protocol'
+import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult } from '../../shared/board-protocol'
 import type { ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
@@ -528,12 +528,17 @@ const fullToolSpecs: ToolSpec[] = [
     description:
       '按关键词搜看板：标题、描述、评论正文、决策的结论 / 理由 / 被否方案都参与匹配（不区分大小写）。' +
       '用于「这件事以前是不是提过」。返回命中的卡与命中字段的片段。\n\n' +
+      '**也支持按编号搜**：传 `#14` 或 `14` 会额外匹配 14 号卡，命中里标「编号」。' +
+      '纯数字同时当编号与关键词用（多命中比漏掉好，命中里能分辨）。\n\n' +
       '**默认搜全部项目**——这个工具的用途就是「这事以前在哪个项目里提过」，限死在一个项目里会漏。' +
       '结果每条标明项目。要只搜某个项目就传 `project`。',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: '关键词（会 trim；空串直接返回空结果）。' },
+        query: {
+          type: 'string',
+          description: '关键词（会 trim；空串直接返回空结果）。也可给 `#14` / `14` 按编号搜。'
+        },
         project: { type: 'string', description: '只搜某个项目；省略则搜全部项目。' },
         kind: { type: 'string', enum: ['req', 'bug'], description: '只搜某张板；省略则两张板都搜。' }
       },
@@ -794,7 +799,9 @@ const fullToolSpecs: ToolSpec[] = [
       '**`project` 省略时按当前挂载目录推导；推导不出来会报错要求你显式指定**，不会静默落到默认项目' +
       '（静默落错项目比报错麻烦得多：卡会出现在用户没想到的地方）。\n\n' +
       '**建子卡（拆解一张卡）**：传 `parentId` = 父卡 id。子卡会**继承父卡的项目与列**，初始状态 pending，' +
-      '追加在父卡现有子卡的末尾。只有一层——父卡自己不能是子卡。子卡建完用 `board_child_state` 推进状态。',
+      '追加在父卡现有子卡的末尾。只有一层——父卡自己不能是子卡。子卡建完用 `board_child_state` 推进状态。\n' +
+      '子卡的**草稿状态跟随父卡**（父卡正式则子卡也正式；父卡草稿则子卡也是草稿），不能单独指定、也不能单独确认——' +
+      '父卡转正时它的子卡一并转正。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1963,10 +1970,10 @@ const COLUMN_LABEL = BOARD_COLUMN_LABEL
 /** 一张卡的一行摘要（board_list / board_search 共用）。 */
 function cardLine(c: BoardCard, projectLabel?: string): string {
   /*
-   * **子卡要标明「是哪张卡的第几个子项」**。`listCards()` 里父子平铺（那是对的：广播与
+   * **子卡要标明「是哪张卡的第几个子卡」**。`listCards()` 里父子平铺（那是对的：广播与
    * 界面都拿全量），但列表上直接平铺会让模型以为这是一张独立的需求——它会去给子卡换列、
    * 或者把父卡和它的子卡当成两件不同的事。子卡不占列，`[列]` 与「停滞 N 天」对它都没意义
-   * （那两个描述的是父卡的位置），用子项标记替掉。
+   * （那两个描述的是父卡的位置），用子卡标记替掉。
    */
   const child = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
   const bits = [
@@ -1974,7 +1981,7 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
     `#${c.seq}`,
     c.title,
     c.parentId
-      ? `↳ 子项${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
+      ? `↳ 子卡${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
       : `[${COLUMN_LABEL[c.column]}]`,
     c.priority ? c.priority : '',
     c.draft ? '（草稿）' : '',
@@ -2159,6 +2166,36 @@ async function runBoardProjects(a: Record<string, unknown>, ctx: ToolContext): P
   return { content: `共 ${all.length} 个项目：\n${lines.join('\n')}`, summary: `${all.length} 个项目` }
 }
 
+/**
+ * 一条决策的「状态标题 + 否掉方案 / 理由（含驳回理由）」几行，供 `board_get` 与 `board_decisions` 共用。
+ * （两处曾各写一份 4 态标签 + rejected 两行，触发重复门禁；抽出来后只此一份。）
+ *
+ * `bold`：`board_decisions`（历史查询）里 **已驳回 / 已失效** 加粗强调，`board_get`（单卡详情）不加。
+ */
+function decisionStatusLines(d: BoardDecision, bold = false): string[] {
+  const statusLabel =
+    d.status === 'confirmed'
+      ? '已确认'
+      : d.status === 'rejected'
+        ? bold
+          ? '**已驳回**'
+          : '已驳回'
+        : d.status === 'superseded'
+          ? bold
+            ? '**已失效**'
+            : '已失效'
+          : '待确认'
+  const out = [`### [${statusLabel}] ${d.conclusion}`]
+  if (d.rejected) out.push(`- 否掉了：${d.rejected}`)
+  if (d.status === 'rejected') {
+    out.push(`- 提议理由：${d.reason}`)
+    out.push(`- 驳回理由：${d.rejectReason ?? '（用户未说明）'}`)
+  } else {
+    out.push(`- 理由：${d.reason}`)
+  }
+  return out
+}
+
 async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   const seq = typeof a.seq === 'number' ? a.seq : undefined
@@ -2271,10 +2308,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   lines.push('', `## 决策（${decisions.length}）`)
   if (!decisions.length) lines.push('（还没有决策）')
   for (const d of decisions) {
-    const statusLabel = d.status === 'confirmed' ? '已确认' : d.status === 'superseded' ? '已失效' : '待确认'
-    lines.push('', `### [${statusLabel}] ${d.conclusion}`)
-    if (d.rejected) lines.push(`- 否掉了：${d.rejected}`)
-    lines.push(`- 理由：${d.reason}`)
+    lines.push('', ...decisionStatusLines(d))
     lines.push(`- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）`)
     lines.push(`- 谁定的：${d.decidedBy}；${new Date(d.createdAt).toLocaleString()}`)
     if (d.supersedes) lines.push(`- 取代了决策：${d.supersedes}`)
@@ -2393,9 +2427,30 @@ async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Pro
     return listProjects(true).find((x) => x.id === c.projectId)?.name ?? c.projectId
   }
 
+  /*
+   * **按编号（seq）搜**（决策 #1：「看板搜索支持按 #编号(seq) 匹配」）。
+   *
+   * 两种写法都认：`#14` 与 `14`。用户说「#14 那张卡」时带井号，直接复制界面上的编号时也带；
+   * 但搜「14」时不该漏掉 14 号卡——**多命中比漏掉好**（命中里会标明是「编号」命中，
+   * 用户自己能分辨「这是编号 14」还是「标题里有个 14」）。
+   *
+   * 只在「去掉开头 `#` 后是纯数字」时当编号用：
+   *  - `#abc` / `#` / `#14a` → 不当编号，走原来的文本匹配（`#` 会留在 `q` 里，自然匹配不到东西，
+   *    也不会崩）；
+   *  - 前导 0（`#014`）按十进制解析成 14——`Number('014') === 14`，与界面上 `#14` 是同一张。
+   *
+   * **不是**「数字就当编号」：先剥 `#` 再判纯数字，`/^\d+$/` 上不匹配的（空串、带字母）一律不认。
+   */
+  const seqQuery = (() => {
+    const bare = q.startsWith('#') ? q.slice(1) : q
+    return /^\d+$/.test(bare) ? Number(bare) : null
+  })()
+
   const hits: string[] = []
   for (const c of cards) {
     const where: string[] = []
+    /* 编号命中排最前：用户搜数字时多半就是冲着编号来的。 */
+    if (seqQuery !== null && c.seq === seqQuery) where.push('编号')
     if (c.title.toLowerCase().includes(q)) where.push('标题')
     if ((c.description ?? '').toLowerCase().includes(q)) where.push('描述')
     if (c.comments.some((cm) => cm.body.toLowerCase().includes(q))) where.push('评论')
@@ -2447,10 +2502,7 @@ async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): 
   const lines = [`项目「${p?.name ?? projectId}」里，「${scope}」上查到 ${hits.length} 条历史决策（按时间升序）：`]
   for (const h of hits) {
     const d = h.decision
-    const statusLabel = d.status === 'confirmed' ? '已确认' : d.status === 'superseded' ? '**已失效**' : '待确认'
-    lines.push('', `### [${statusLabel}] ${d.conclusion}`)
-    if (d.rejected) lines.push(`- 否掉了：${d.rejected}`)
-    lines.push(`- 理由：${d.reason}`)
+    lines.push('', ...decisionStatusLines(d, true))
     lines.push(
       `- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）· ${d.decidedBy} · ${new Date(d.createdAt).toLocaleDateString()}`
     )
@@ -2459,6 +2511,9 @@ async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): 
   }
   const superseded = hits.filter((h) => h.decision.status === 'superseded').length
   if (superseded) lines.push('', `⚠️ 其中 ${superseded} 条**已失效**：它们的结论现在不作数，别照着做。`)
+  const rejectedCount = hits.filter((h) => h.decision.status === 'rejected').length
+  if (rejectedCount)
+    lines.push('', `⚠️ 其中 ${rejectedCount} 条**已被否**：不要按它们的结论做（看「驳回理由」了解当初为什么否）。`)
   return { content: lines.join('\n'), summary: `${hits.length} 条决策` }
 }
 
@@ -2968,7 +3023,10 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
      * `ReqProposalSeed` 的 `reqdecision` 分支说明。
      */
     ...(() => {
-      const seed = seedForDecision(r.card.id, { conclusion, reason, stage })
+      /* 取刚追加的那条决策的 id：`addDecision` 追加在 `decisions` 末尾（`createdAt` 单调），
+       * 供 D 卡确认 / 驳回按 id 精确定位，避免按结论文本匹配的歧义。 */
+      const last = r.card.decisions?.[r.card.decisions.length - 1]
+      const seed = seedForDecision(r.card.id, { conclusion, reason, stage, ...(last ? { decisionId: last.id } : {}) })
       return seed ? { reqproposal: seed } : {}
     })()
   }
@@ -2977,9 +3035,15 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
 /**
  * `board_create` 成功后要挂的 C 卡（草稿转正）提议种子（M1）。
  *
- * **只有真草稿才出 C 卡**：顶层卡恒草稿，必出；子卡跟随父卡——父卡正式时子卡也正式，
- * **不出** C 卡（它不是草稿，「确认转正」点了也会被后端判 stale）。所以先看卡的实际
- * `draft`，不是 `true` 就直接返回 `{}`。
+ * **只有真草稿、且不是子卡时才出 C 卡**：
+ *  - 顶层卡恒草稿，必出；
+ *  - 子卡跟随父卡（决策 #1「子卡状态跟随父卡 draft」）：父卡正式时子卡也正式，**不出** C 卡
+ *    （它不是草稿，「确认转正」点了也会被后端判 stale）；
+ *  - **父卡草稿时的子卡也不出**：决策写明「子卡不再独立走草稿确认」，而 `confirmDraft` 现在
+ *    直接拒子卡（`board-card.ts`）。这里若还铸 C 卡，用户点下去会撞上那道拒绝——一张点不出
+ *    结果的卡比没有卡更糟。子卡转正的唯一路径是确认父卡（父卡转正时级联）。
+ *
+ * 所以先看卡的实际 `draft` 与 `parentId`，两个条件任一不满足就返回 `{}`。
  *
  * 会话标题给「关联到本会话」那一行用；取不到会话就传空串。
  * 返回 `{}`（不是 `{ reqproposal: undefined }`）：不出卡时事件里**不能留这个键**，
@@ -2988,8 +3052,9 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
 function draftProposal(ctx: ToolContext, cardId: string): { reqproposal?: ReqProposalSeed } {
   if (!ctx.sessionId) return {}
   const card = getCard(cardId)
-  // 只有草稿卡才需要「转正」；正式卡（如父卡已正式时的子卡）不出 C 卡。
   if (!card || card.draft !== true) return {}
+  /* 子卡没有独立的转正动作（决策 #1）：它的 `draft` 由父卡决定，C 卡点了也只会被拒。 */
+  if (card.parentId) return {}
   const s = getSession(ctx.sessionId)
   const seed = seedForDraft(cardId, s ? sessionTitleOf(s) : '')
   return seed ? { reqproposal: seed } : {}
@@ -3086,10 +3151,14 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
       content:
         `已建子卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`），挂在父卡 \`${parentId}\` 下第 ${r.card.childOrder} 位，` +
         `初始状态 pending。项目与列继承自父卡（「${pname}」/ ${r.card.column}）。` +
-        `${r.card.draft ? '父卡是草稿，所以它也是草稿，等用户点确认；' : '父卡已正式，所以它直接是正式卡（不必逐个确认）；'}` +
+        `${r.card.draft ? '父卡是草稿，所以它也是草稿——确认父卡时它会一并转正，不要单独确认它；' : '父卡已正式，所以它直接是正式卡（不必逐个确认）；'}` +
         `推进进度用 board_child_state。`,
       summary: '已建子卡',
-      /* 子草稿同样要一张 C 卡：与顶层草稿分支共用 `draftProposal`（M1；原来这里漏了，子草稿没卡）。 */
+      /*
+       * 子草稿**不出** C 卡：决策 #1「子卡不再独立走草稿确认」，而 `confirmDraft` 现在直接拒子卡。
+       * 铸出来的卡点了只会撞拒绝，所以 `draftProposal` 里已经按 `parentId` 拦掉了——这里仍统一
+       * 走它（而不是干脆不调），是为了让「出不出 C 卡」只有一处判断。
+       */
       ...draftProposal(ctx, r.card.id)
     }
   }

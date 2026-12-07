@@ -89,7 +89,7 @@ export function seedForDraft(cardId: string, sessionTitle: string): ReqProposalS
 /** `board_propose_decision` → D 卡（决策候选）。卡号 / 标题从卡取；结论与 stage 由调用方传入（M2：进种子）。 */
 export function seedForDecision(
   cardId: string,
-  decision: { conclusion: string; stage: 'semantic' | 'scope' | 'detail'; reason: string }
+  decision: { conclusion: string; stage: 'semantic' | 'scope' | 'detail'; reason: string; decisionId?: string }
 ): ReqProposalSeed | null {
   const c = getCard(cardId)
   if (!c) return null
@@ -102,7 +102,9 @@ export function seedForDecision(
     /* 结论 / 理由 / stage 进种子：流式与重开共用这一份，见 `ReqProposalSeed` 的 `reqdecision` 说明。 */
     conclusion: decision.conclusion,
     reason: decision.reason,
-    stage: decision.stage
+    stage: decision.stage,
+    /* 落板后那条决策的 id，供确认 / 驳回按 id 精确定位（旧边车没有则不写）。 */
+    ...(decision.decisionId ? { decisionId: decision.decisionId } : {})
   }
 }
 

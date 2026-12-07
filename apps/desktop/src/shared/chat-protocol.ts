@@ -821,6 +821,13 @@ export type ReqProposalSeed =
       reason: string
       /** 决策层级（`semantic` / `scope` / `detail`），同 `conclusion` 的理由进种子。 */
       stage: 'semantic' | 'scope' | 'detail'
+      /**
+       * 落板后的**决策条目 id**（`board_propose_decision` 成功时 `addDecision` 铸的 `id`）。
+       *
+       * 确认 / 驳回都优先按它精确定位那一条，避免「按 conclusion 文本匹配」在「用户改了结论文本」
+       * 或「同卡两条同名候选」时认错。旧边车没有这个字段时，`resolveDecision` 回落按文本匹配。
+       */
+      decisionId?: string
     }
   /** F 列推进：卡号 / 标题 / 起止列 / AI 给的一句话依据。 */
   | {
@@ -965,13 +972,30 @@ export interface ResolveReqResult {
 }
 
 /**
- * `chat:resolve-req` 的额外载荷（**仅 `reqcloseout` 用**，其它四种卡不传）。
+ * `chat:resolve-req` 的额外载荷（**仅 D 驳回 与 reqcloseout 用**，其它卡不传）。
  *
  * 结项卡允许用户在卡上逐条改/删/加四组候选，确认时要把**用户编辑后的终稿**送进来落盘——
  * 种子里的 `groups` 只是 AI 提议时的快照，不是用户认可的终稿。
+ *
+ * `rejectReason`：D 决策候选点「驳回」时用户填的理由（可空=未说明）。落进
+ * `BoardDecision.rejectReason`，与 AI 当初的 `reason` 一起进结项材料。
  */
 export interface ChatResolveReqPayload {
   groups?: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+  /** D 卡「驳回」时用户填的理由（可空）。仅 `reqdecision` 驳回分支读取。 */
+  rejectReason?: string
+  /**
+   * B 卡（`reqcard` 创建并认领）用户改过的**标题**。
+   * 给了就覆盖 AI 原值（`toolInputOf` 的 title），不给就沿用工具入参（向后兼容旧前端）。
+   */
+  title?: string
+  /** B 卡用户改过的**描述**；语义同上（给了覆盖、不给沿用工具入参）。 */
+  description?: string
+  /**
+   * D 卡（`reqdecision` 确认入库）用户改过的**结论**。
+   * 给了就覆盖那条决策的 `conclusion`（确认时一并写盘），不给就沿用工具入参。
+   */
+  conclusion?: string
 }
 
 export type DisplayMessage =

@@ -221,22 +221,62 @@ async function main() {
     try { await p.waitForFunction(() => document.querySelector('.bd__ptable'), { timeout: 8000 }) }
     catch (e) { throw new Error('没渲染出 .bd__ptable。报错：' + (errs.join(' | ') || '无')) }
 
-    // 断言 0：宽窗属性表四列、指标卡四列（桌面默认）
-    const wideCols = await p.$eval('.bd__ptable', (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
-    chk(wideCols === 4, '宽窗属性表四列', `列数 ${wideCols}`)
-    const wideKpis = await p.$eval('.bd__kpis', (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
-    chk(wideKpis === 4, '宽窗指标卡四列', `列数 ${wideKpis}`)
+    /*
+     * 断言 0：属性区是「行叠行 × 每行名左值右」的 **flex** 结构，不是网格。
+     *
+     * 2026-12 的详情页改版把四列 grid 换成了 `.bd__ptable`(flex column) >
+     * `.bd__prow`(flex row) > `.bd__pcell`(flex row，名 + 值横排)。旧断言数
+     * `gridTemplateColumns` 的列数：在 flex 容器上它恒为 `none`（split 出 1 段），
+     * 于是「四列/两列」永远红——判的不是产品错，是判据过时。
+     *
+     * 现在按真实布局判：容器方向、每行方向、每格「名在值左且不重叠」、每行不横向溢出。
+     * 这些都能被「改回 grid」「把值塞到名下面」「让内容顶破行宽」各自打红，不是空断言。
+     */
+    const layout = await p.evaluate(() => {
+      const table = document.querySelector('.bd__ptable')
+      const ts = getComputedStyle(table)
+      const rows = [...document.querySelectorAll('.bd__ptable > .bd__prow')]
+      const pairs = []
+      for (const c of document.querySelectorAll('.bd__ptable .bd__pcell')) {
+        const k = c.querySelector('.bd__pcell__k')
+        const v = c.querySelector('.bd__pcell__v')
+        if (k && v) pairs.push(Math.round(v.getBoundingClientRect().left - k.getBoundingClientRect().right))
+      }
+      const kpis = document.querySelector('.bd__kpis')
+      const kd = getComputedStyle(kpis)
+      return {
+        tableDisplay: ts.display,
+        tableDir: ts.flexDirection,
+        rowCount: rows.length,
+        rowDirs: rows.map((r) => getComputedStyle(r).flexDirection),
+        rowOverflow: rows.map((r) => r.scrollWidth - r.clientWidth),
+        pairCount: pairs.length,
+        pairGap: pairs.length ? Math.min(...pairs) : null,
+        kpisDisplay: kd.display,
+        kpisDir: kd.flexDirection
+      }
+    })
+    chk(layout.tableDisplay === 'flex' && layout.tableDir === 'column', '属性区是纵向 flex 表（行叠行）', `${layout.tableDisplay}/${layout.tableDir}`)
+    chk(layout.rowCount >= 2, '属性区至少 2 行（状态+优先级+在管 / 标签）', `行数 ${layout.rowCount}`)
+    chk(layout.rowDirs.every((d) => d === 'row'), '每行内部横排', layout.rowDirs.join(','))
+    chk(
+      layout.pairCount >= 4 && layout.pairGap >= 0,
+      '每格「名在左、值在右」且不重叠（≥4 格）',
+      `格 ${layout.pairCount} 个，名与值最小间隙 ${layout.pairGap}px`
+    )
+    chk(layout.rowOverflow.every((d) => d <= 1), '宽窗每行都不横向溢出', `行溢出 ${layout.rowOverflow.join(',')}`)
+    chk(layout.kpisDisplay === 'flex' && layout.kpisDir === 'row', '指标区是横向 flex（4 张并排）', `${layout.kpisDisplay}/${layout.kpisDir}`)
 
     // 断言 1：四个属性格（状态/优先级/标签/在管），说明停滞/活动已移出属性表
     const cellCount = await p.$$eval('.bd__ptable .bd__pcell', (els) => els.length)
     chk(cellCount === 4, '属性表 4 格（停滞/活动已移出）', `实际 ${cellCount}`)
-    // 断言 2：每格 name 在值之上（label 的 top < value 的 top）
-    const stacked = await p.$$eval('.bd__ptable .bd__pcell', (els) => els.every((c) => {
-      const k = c.querySelector('.bd__pcell__k'); const v = c.querySelector('.bd__pcell__v')
-      if (!k || !v) return false
-      return k.getBoundingClientRect().bottom <= v.getBoundingClientRect().top + 2
+    // 断言 2：指标卡「名在上、值在下」（`.bd__kpi` 是 flex column，与属性格的横排相反）
+    const kpiStacked = await p.$$eval('.bd__kpis .bd__kpi', (els) => els.every((e) => {
+      const k = e.querySelector('.bd__kpi__k'); const n = e.querySelector('.bd__kpi__n')
+      if (!k || !n) return false
+      return k.getBoundingClientRect().bottom <= n.getBoundingClientRect().top + 2
     }))
-    chk(stacked, '每格标签在上、值在下（上名下值）')
+    chk(kpiStacked, '指标卡「名在上、值在下」')
     // 断言 3：指标卡 4 张
     const kpis = await p.$$eval('.bd__kpis .bd__kpi', (els) => els.length)
     chk(kpis === 4, '指标卡 4 张', `实际 ${kpis}`)
@@ -280,14 +320,27 @@ async function main() {
     chk(m.h2Top >= m.tabsTop + 30, '分节标题吸在页签栏下方（不叠）', `h2Top=${m.h2Top} tabsTop=${m.tabsTop}`)
     await p.screenshot({ path: path.join(OUT, 'scroll-sticky.png') })
 
-    // 窄窗：740（<980 断点）→ 属性表两列、指标卡两列
+    // 窄窗：740（<980 断点）→ 属性行放不下时折行，但不许横向溢出
     await p.setViewport({ width: 740, height: 640, deviceScaleFactor: 2 })
     await p.reload({ waitUntil: 'networkidle0' })
     await p.waitForFunction(() => document.querySelector('.bd__ptable'), { timeout: 8000 })
-    const tableCols = await p.$eval('.bd__ptable', (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
-    chk(tableCols === 2, '窄窗属性表两列', `列数 ${tableCols}`)
-    const kpiCols = await p.$eval('.bd__kpis', (el) => getComputedStyle(el).gridTemplateColumns.split(' ').length)
-    chk(kpiCols === 2, '窄窗指标卡两列', `列数 ${kpiCols}`)
+    const narrow = await p.evaluate(() => {
+      const rows = [...document.querySelectorAll('.bd__ptable > .bd__prow')]
+      const pair = document.querySelector('.bd__prow--pair') || rows[0]
+      return {
+        rowOverflow: rows.map((r) => r.scrollWidth - r.clientWidth),
+        tableOverflow: document.querySelector('.bd__ptable').scrollWidth - document.querySelector('.bd__ptable').clientWidth,
+        kpisOverflow: document.querySelector('.bd__kpis').scrollWidth - document.querySelector('.bd__kpis').clientWidth,
+        wrap: pair ? getComputedStyle(pair).flexWrap : 'none'
+      }
+    })
+    chk(
+      narrow.rowOverflow.every((d) => d <= 1) && narrow.tableOverflow <= 1,
+      '窄窗属性行不横向溢出（放不下就折行）',
+      `行溢出 ${narrow.rowOverflow.join(',')} 表溢出 ${narrow.tableOverflow}`
+    )
+    chk(narrow.wrap === 'wrap', '窄窗那行允许折行（flex-wrap: wrap）', narrow.wrap)
+    chk(narrow.kpisOverflow <= 1, '窄窗指标区不横向溢出', String(narrow.kpisOverflow))
     // 断言：窄窗无横向溢出
     const overflow = await p.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)
     chk(!overflow, '窄窗无横向溢出')
