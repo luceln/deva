@@ -62,6 +62,29 @@ function ToastProvider({ children }) {
   return children
 }
 
+/* ── Dialog：confirm 一律返回 true（判据要验「点了之后真发生什么」），调用记录留在 `dialogCalls` ── */
+const dialogCalls = []
+/* 判据从页面上下文读调用记录：模块作用域变量在浏览器打包里取不到，挂到 window 上。 */
+if (typeof window !== 'undefined') window.__dialogCalls = dialogCalls
+function useDialog() {
+  return {
+    confirm: async (o) => {
+      dialogCalls.push(o)
+      return true
+    },
+    alert: async (o) => {
+      dialogCalls.push(o)
+    },
+    prompt: async (o) => {
+      dialogCalls.push(o)
+      return null
+    }
+  }
+}
+function DialogProvider({ children }) {
+  return children
+}
+
 /* ── store/chat：组件用到的字段给空值（不渲染额外内容，不影响按钮/卡片断言） ── */
 let stubState = {
   currentSessionId: 'sess-root',
@@ -141,6 +164,9 @@ module.exports = {
   useToast,
   ToastProvider,
   toastCalls,
+  useDialog,
+  DialogProvider,
+  dialogCalls,
   useChatState,
   useChatActions,
   useChatStream,
