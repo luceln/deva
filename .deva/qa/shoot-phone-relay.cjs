@@ -121,6 +121,14 @@ async function main() {
     await sleep(250)
     await shot('step-deploy')
 
+    /* 第 2 步「装 Node.js 20」：必须先加 NodeSource 源（系统源只有 18） */
+    await scrollTo('装 Node.js 20')
+    await shot('step-node')
+
+    /* 第 7 步「配 80 站点」：先删 nginx 自带 default，否则 duplicate default_server */
+    await scrollTo('配 80 站点')
+    await shot('step-site80')
+
     /* 第 9 步「申请证书」：证书不幂等 + 限流说明 */
     await scrollTo('申请证书')
     await page.evaluate(() => {

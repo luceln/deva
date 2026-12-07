@@ -106,7 +106,14 @@ systemctl is-active nginx deva-relay`
 const SSH = (c: Ctx): CmdBlock[] => [{ lang: 'bash', text: `ssh root@${ip(c)}` }]
 
 const NODE = (): CmdBlock[] => [
-  { lang: 'bash', text: 'sudo apt install -y nodejs        # CentOS / Rocky / EulerOS: sudo dnf install -y nodejs' }
+  {
+    /* Ubuntu 24.04 官方源里的 nodejs 是 18.19.1，而 `install.sh:23-26` 硬校验 ≥20 否则直接退出——
+       所以必须先加 NodeSource 源再装，直接 `apt install nodejs` 装出来的一定不够。 */
+    lang: 'bash',
+    text: `curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+sudo apt install -y nodejs
+# CentOS / Rocky / EulerOS: curl -fsSL https://rpm.nodesource.com/setup_20.x | sudo bash - && sudo dnf install -y nodejs`
+  }
 ]
 
 /** 部署在**自己的电脑**、项目根目录执行（不是服务器上）。 */
@@ -134,11 +141,14 @@ const ACME = (c: Ctx): CmdBlock[] => [
   }
 ]
 
-/** 80 站点：整份文件我们完全掌握，用「先备份 + 覆盖式 heredoc」，不用 `>>` 追加。 */
+/** 80 站点：整份文件我们完全掌握，用「先备份 + 覆盖式 heredoc」，不用 `>>` 追加。
+ *  `rm -f sites-enabled/default` 必须在 heredoc 之前：Ubuntu 装 nginx 自带的那份也是
+ *  `default_server`，与我们这份同时存在会让 `nginx -t` 直接报 duplicate default server。 */
 const SITE80 = (): CmdBlock[] => [
   {
     lang: 'bash',
     text: `sudo cp /etc/nginx/sites-available/deva-relay /etc/nginx/sites-available/deva-relay.bak 2>/dev/null
+sudo rm -f /etc/nginx/sites-enabled/default
 sudo mkdir -p /var/www/letsencrypt/.well-known/acme-challenge
 sudo tee /etc/nginx/sites-available/deva-relay >/dev/null <<'EOF'
 server {
