@@ -74,7 +74,7 @@ export function PhoneRow({ state, active, onClick }: { state: PhoneState | null;
 type Qr = { phase: 'loading' } | { phase: 'ready'; qr: string; expiresAt: number } | { phase: 'failed'; message: string }
 
 /** 二维码：出现即取（同时让主进程开启所选的通道），过期前 15 秒自动换新；换方式 / 卸载时作废。 */
-function useQr(active: boolean, via: PhoneVia): { qr: Qr; refresh: () => void } {
+function useQr(active: boolean, via: PhoneVia, relayUrl: string): { qr: Qr; refresh: () => void } {
   const [qr, setQr] = useState<Qr>({ phase: 'loading' })
   const timer = useRef<number | null>(null)
   const alive = useRef(true)
@@ -110,6 +110,27 @@ function useQr(active: boolean, via: PhoneVia): { qr: Qr; refresh: () => void } 
       void window.deva.phone.qrCancel()
     }
   }, [active, refresh])
+
+  /*
+   * 中转地址变了 → 立刻换码。
+   *
+   * 主进程 `phone:set-relay` 换地址时会 `cancelPairTickets(true)` 把旧票据作废，但渲染层这边
+   * 没有任何东西会重新取码：旧图还挂在那儿，扫出来是**死码**（手机报「二维码已失效」），
+   * 只能等 `refresh` 里的自换码定时器到点才自愈（最长一分多钟）。所以地址一变就得当场换。
+   *
+   * 单独一个 effect，不塞进上面那个的依赖里：那个 effect 的 cleanup 会 `qrCancel()` 并翻 loading，
+   * 把地址塞进去会连带重跑一遍那段清理，改动面更大。
+   * 首次挂载必须跳过（`prevRelay` 守卫），否则每次进面板都多取一次码。
+   */
+  const prevRelay = useRef(relayUrl)
+  useEffect(() => {
+    if (prevRelay.current === relayUrl) return
+    prevRelay.current = relayUrl
+    setQr({ phase: 'loading' })
+    /* 面板收着 / 已配对 / 没启用时不发请求，但 `prevRelay` 已经前进——
+       等展开时上面那个 effect 会因为 `active` 变化自己取码，这里不重复发。 */
+    if (active) refresh()
+  }, [relayUrl, active, refresh])
 
   return { qr, refresh }
 }
@@ -162,7 +183,7 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
   }, [link.state, via])
   const hasDevices = state.devices.length > 0
   const online = state.enabled && (link.state === 'on' || (link.state === 'connecting' && wasOn === via))
-  const { qr, refresh } = useQr(state.enabled && !paired && panelOpen, via)
+  const { qr, refresh } = useQr(state.enabled && !paired && panelOpen, via, state.relayUrl)
   const [retrying, setRetrying] = useState(false)
   const [, setTick] = useState(0)
 
