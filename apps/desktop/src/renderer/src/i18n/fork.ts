@@ -1209,6 +1209,9 @@ export const forkZhCN = {
       save: '保存并重新生成二维码',
       saved: '已保存（原型：假数据，不会写进 config.json）；二维码地址已换成 {url}',
       emptyUrl: '（还没填）',
+      /* 折叠行的左列标签（与上面两行同结构：标签 + 副说明，控件在右侧）。 */
+      guide: '搭建指引',
+      guideHint: '一次性动作，装好就不再改',
       fold: '还没服务器？看怎么搭',
       serverTitle: '① 服务器端（Ubuntu）',
       serverHint: '首次搭建照下面八步做，除第 2 步都在服务器上执行',
@@ -2219,6 +2222,8 @@ export const forkEn = {
       save: 'Save and regenerate QR code',
       saved: 'Saved (prototype: fake data, config.json untouched); QR code now points at {url}',
       emptyUrl: '(not filled yet)',
+      guide: 'Setup guide',
+      guideHint: 'One-off; once it works you never touch it',
       fold: 'No server yet? Here is how to set it up',
       serverTitle: '1. Server side (Ubuntu)',
       serverHint: 'Eight steps for the first setup; all but step 2 run on the server',
