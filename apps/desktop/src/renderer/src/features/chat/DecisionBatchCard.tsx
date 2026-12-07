@@ -74,16 +74,29 @@ export function pendingDecisionBlocks(messages: ChatMessage[]): ReqDecisionBlock
  * 组内沿用旧口径：**只有 2 条及以上才聚合**。1 条时聚合卡没有意义（还多一次点击），
  * 那条按原样单卡显示在原位置；0 条的组不出现。
  *
- * 分组键用 `seq + cardTitle` 而不是只用 `seq`：`seq` 是看板卡号，**只在项目内唯一**，
- * 两个项目各有一张 #18 时只按 `seq` 分会把两张卡的决策并进同一张聚合卡——正是这次要修的「混乱」。
- * 待确认的 D 卡拿不到 `cardId`（`chat-protocol.ts`：`cardId` 只在 `status=accepted` 之后才有），
- * 所以用「卡号 + 提议时刻的标题快照」这一对来认卡。
+ * ## 分组键：优先 `cardId`，缺了才退 `seq + cardTitle`
+ *
+ * `cardId` 是卡的**稳定身份**；`seq` 与 `cardTitle` 都只是提议那一刻的快照
+ * （`req-proposal.ts` 的 `seedForDecision` 写 `cardTitle: c.title`，`chat-display.ts` 重开时原样还原）。
+ *
+ * 为什么不能只用 `seq`：`seq` 是看板卡号，**只在项目内唯一**——两个项目各有一张 #18 时，
+ * 只按 `seq` 分会把两张卡的决策并进同一张聚合卡。
+ *
+ * 为什么不能只用 `seq + cardTitle`：**卡改名是常事**（标题从「待定」改成具体描述）。
+ * 改名之前提的决策带旧标题、之后提的带新标题，同一条 `seq` 就分裂成两张聚合卡
+ * ——同一张卡的决策被拆到两处，用户得在两个地方各确认一次。
+ *
+ * `cardId` 在 **pending 阶段就有值**（不是 `status=accepted` 之后才有；`chat-protocol.ts` 那句
+ * 「落板后的真实卡 id」是过时注释）。只有 M1/M2 早期写下的老边车缺这个字段，那时退回
+ * `seq + cardTitle`——与改之前的行为一致，不会更差。
  *
  * **组间顺序 = 各组第一条在消息流里出现的先后**（`Map` 的插入顺序），不按 `seq` 升序：
  * 聚合卡排在消息末尾，用户刚往下读完这些卡，按出现顺序摆与刚才读到的次序一致；
  * 按 `seq` 排则会出现「后提的 #18 排在先提的 #21 上面」，往上翻反而对不上号。
  */
 export type DecisionGroup = {
+  /** 归属卡的稳定 id（`reqdecision.cardId`）；老边车没有时为 `undefined`。 */
+  cardId?: string
   /** 归属卡号（`reqdecision.seq`）。 */
   seq: number
   /** 归属卡标题（`reqdecision.cardTitle`，提议时刻的快照）。 */
@@ -92,17 +105,33 @@ export type DecisionGroup = {
   decisions: ReqDecisionBlock[]
 }
 
+/** 认卡：有 `cardId` 用它（改名不影响），老边车缺这个字段时退 `seq + cardTitle`。 */
+function groupKeyOf(b: ReqDecisionBlock): string {
+  return b.cardId ? `id:${b.cardId}` : `${b.seq}\u0000${b.cardTitle}`
+}
+
 export function batchDecisionsOf(messages: ChatMessage[]): DecisionGroup[] {
   const groups = new Map<string, ReqDecisionBlock[]>()
   for (const b of pendingDecisionBlocks(messages)) {
-    const key = `${b.seq}\u0000${b.cardTitle}`
+    const key = groupKeyOf(b)
     const g = groups.get(key)
     if (g) g.push(b)
     else groups.set(key, [b])
   }
   const out: DecisionGroup[] = []
   for (const ds of groups.values()) {
-    if (ds.length > 1) out.push({ seq: ds[0].seq, cardTitle: ds[0].cardTitle, decisions: ds })
+    if (ds.length > 1) {
+      /* 卡头标题取**组内最后一条**的快照：同一张卡的决策按消息流顺序排，最后那条的 `cardTitle`
+         最接近现在的卡名。取第一条的话，用户改过名之后卡头会一直显示旧标题（「待定」这种），
+         而他刚才明明已经把卡改成具体描述了。 */
+      const last = ds[ds.length - 1]
+      out.push({
+        ...(last.cardId ? { cardId: last.cardId } : {}),
+        seq: last.seq,
+        cardTitle: last.cardTitle,
+        decisions: ds
+      })
+    }
   }
   return out
 }
