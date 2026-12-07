@@ -9,7 +9,7 @@
  * | --- | --- | --- |
  * | B `reqcard` | 创建并认领 / 不建 | `confirmCreateAndClaim` / 板上零变化 |
  * | C `reqdraft` | 确认成立 / 取消 | `confirmDraftAndClaim` / 板上零变化 |
- * | D `reqdecision` | 确认入库 / 驳回 | `setDecisionStatus(…, 'confirmed')` / 板上零变化 |
+ * | D `reqdecision` | 确认入库 / 驳回 | `setDecisionStatus(…, 'confirmed')` / `setDecisionStatus(…, 'rejected', rejectReason)`（驳回留痕） |
  * | F `reqadvance` | 确认推进 / 先不动 | `setColumn` / 板上零变化 |
  *
  * E（`reqmove`）不在这里：它没有按钮，是「AI 已经做完了」的事后通知，不落边车也不写板。
@@ -37,8 +37,11 @@
  *
  * ## 三条贯穿全文件的规矩
  *
- * 1. **不确认的那一半必须板上零变化**。不是「差不多没变」，是**一次写入口都不调**。
- *    这里靠「早返回」保证：判断为不确认时直接写边车终态 + 返回，不进入任何写入分支。
+ * 1. **不确认的那一半默认板上零变化**。不是「差不多没变」，是**一次写入口都不调**
+ *    （B 卡「不建」、C 卡「取消」、F 卡「先不动」、G 卡「取消」都如此）。
+ *    **唯一例外是 D 卡「驳回」**：用户拍板「被否掉的候选和理由必须留痕」（`.deva/art/article.md:175`
+ *    的「走了弯路」是一等材料），故驳回会把那条候选写成 `status:'rejected'` + `rejectReason`，一次写盘。
+ *    其余不确认分支靠「早返回」保证零写板：判断为不确认时直接写边车终态 + 返回，不进入任何写入分支。
  *    反向验证的办法见 `.deva/qa/check-req-cards-m2-confirm.cjs` 的 `N-noop` 场景。
  *
  * 2. **写入前先比 stale**。卡可能已经被人拖到别的列 / 被别人转正。此时**不许按提议时的意图
@@ -54,7 +57,7 @@
  * 业务判断（四种卡、四种 stale、两种失败），放进去会让那个文件同时背着「会话编排」与
  * 「看板确认写入」两件事。`chat.ts` 只留 IPC 注册那几行。
  */
-import { BOARD_COLUMN_LABEL, type BoardCaller, type BoardCard } from '../../shared/board-protocol'
+import { BOARD_COLUMN_LABEL, type BoardCaller, type BoardCard, type BoardDecision } from '../../shared/board-protocol'
 import { confirmedCaller } from '../../shared/board-protocol'
 import type {
   ChatResolveReqPayload,
@@ -71,6 +74,7 @@ import {
   isClosed,
   isDiscarded,
   setColumn,
+  setDecisionRejectReason,
   setDecisionStatus
 } from './board'
 import { reflowCloseoutToMemory } from './board-closeout-memory'
@@ -161,11 +165,11 @@ export function resolveReq(
 
     switch (entry.seed.kind) {
       case 'reqcard':
-        return resolveCreate(s, toolUseId, entry, decision, yes, caller)
+        return resolveCreate(s, toolUseId, entry, decision, yes, caller, payload)
       case 'reqdraft':
         return resolveDraft(s, toolUseId, entry, yes, caller)
       case 'reqdecision':
-        return resolveDecision(s, toolUseId, entry, yes, caller)
+        return resolveDecision(s, toolUseId, entry, yes, caller, payload)
       case 'reqadvance':
         return resolveAdvance(s, toolUseId, entry, decision, yes, caller)
       case 'reqcloseout':
@@ -201,7 +205,8 @@ function resolveCreate(
   entry: ReqProposalEntry,
   decision: ReqDecision,
   yes: boolean,
-  caller: BoardCaller
+  caller: BoardCaller,
+  payload?: ChatResolveReqPayload
 ): ResolveReqResult {
   if (decision !== 'create' && decision !== 'dismiss') {
     return { ok: false, error: 'bad-action', message: '建卡确认卡只接受「创建并认领」或「不建」' }
@@ -209,7 +214,20 @@ function resolveCreate(
   const seed = entry.seed
   if (seed.kind !== 'reqcard') return { ok: false, error: 'bad-action' }
   const input = toolInputOf(s, toolUseId)
-  const title = typeof input.title === 'string' ? input.title.trim() : ''
+
+  /*
+   * 用户改过的标题 / 描述：payload 带了就覆盖 AI 原值（`toolInputOf`），不带就沿用（向后兼容旧前端）。
+   * B 卡的标题输入框是真的能改的——以前这里只读 `input.title`，用户改的字一个字都不外发。
+   */
+  const rawTitle = typeof input.title === 'string' ? input.title.trim() : ''
+  const title = typeof payload?.title === 'string' ? payload.title.trim() : rawTitle
+  const description =
+    typeof payload?.description === 'string'
+      ? payload.description
+      : typeof input.description === 'string'
+        ? input.description
+        : undefined
+
   if (!yes) {
     /* 「不建」：**一次写入口都不调**。板上本来就没有这张卡（工具没写盘），所以什么都不用做。
      * 回灌（只陈述事实）：告诉 AI 提议被拒，别原地干等或重复提交。B 卡是「还没建的卡」，没有 #N。 */
@@ -220,7 +238,20 @@ function resolveCreate(
     })
   }
 
-  if (!title) return fail(s, toolUseId, 'invalid', '这条提议里没有标题，建不了卡')
+  /*
+   * 标题空值处理：**不静默沿用旧值**。payload 明确给了 title 却清空 → 这是用户要空标题的意图，
+   * 但卡必须有标题，故直接报「标题不能为空」让用户填，而不是偷偷用回 AI 原标题。
+   * （若 payload 没给 title、且工具入参本就没有标题，则维持原来的「提议里没有标题」提示。）
+   */
+  if (!title) {
+    const cleared = typeof payload?.title === 'string' && rawTitle !== ''
+    return fail(
+      s,
+      toolUseId,
+      'invalid',
+      cleared ? '标题不能为空，请填写标题后再确认' : '这条提议里没有标题，建不了卡'
+    )
+  }
 
   const dup = findDuplicateCard({ title, kind: kindOf(input.kind), projectId: seed.projectId })
   if (dup) {
@@ -242,9 +273,7 @@ function resolveCreate(
        * 记成 AI 会让人以为 AI 能自己建正式卡（那正是黑名单要拦的）。
        */
       creator: { id: 'user', name: '本机用户' },
-      ...(typeof input.description === 'string' && input.description.trim()
-        ? { description: input.description }
-        : {})
+      ...(typeof description === 'string' && description.trim() ? { description } : {})
     },
     s.id,
     caller,
@@ -318,48 +347,145 @@ function resolveDecision(
   toolUseId: string,
   entry: ReqProposalEntry,
   yes: boolean,
-  caller: BoardCaller
+  caller: BoardCaller,
+  payload?: ChatResolveReqPayload
 ): ResolveReqResult {
   const seed = entry.seed
   if (seed.kind !== 'reqdecision') return { ok: false, error: 'bad-action' }
-  if (!yes) {
-    /*
-     * 「驳回」：**板上零变化**。
-     *
-     * 那条候选**留在卡上**（`status: 'proposed'`）——它本来就是「AI 提的候选，等人定」，
-     * 用户点驳回的意思是「这条不算数」，但把它删掉等于替用户销毁了「AI 曾经这么想过」的记录。
-     * 而**把它标成 `superseded` 需要给出「被谁取代」**（协议硬要求），驳回没有取代者。
-     * 所以正确做法是：**边车记 `rejected`（这条提议被否了）、板上不动**。
-     * 用户日后要清掉那条候选，用看板详情页的删除入口（那是人可做的操作）。
-     *
-     * 回灌（只陈述事实）：告诉 AI 决策候选被驳回、没入库。
-     *
-     * 通知（#24）`wake:true`：用户做了「驳回」这个决定，AI 该知道别再按这条候选往下做。
-     */
-    queueBoardNotice(s.id, {
-      text: textDecision({ seq: seed.seq, title: seed.cardTitle }, false, seed.conclusion),
-      wake: true
-    })
-    return finish(s, toolUseId, 'rejected', {
-      result: `用户驳回了这个决策候选，没有入库。#${seed.seq}「${seed.cardTitle}」。`
-    })
-  }
 
   const input = toolInputOf(s, toolUseId)
   const conclusion = typeof input.conclusion === 'string' ? input.conclusion.trim() : ''
   const card = getCard(seed.cardId)
-  if (!card) return fail(s, toolUseId, 'not-found', `#${seed.seq} 这张卡不在了`)
 
   /*
-   * 找那条候选：按 `conclusion` 认（AI 提的时候就是这个文本）。为什么不在种子里记 id：
-   * `addDecision` 在工具执行时才生成 id，而种子是执行后构造的 —— 其实能拿到。
-   * 但**记 id 会让「用户改了结论文本」变成找不到**（D 卡允许编辑 `conclusion`）。
-   * 按文本认有个反过来的风险：同卡上两条一模一样的候选会认错。取舍是前者更容易发生
-   * （用户编辑结论是设计内的功能），所以按文本 + 取最后一条（`addDecision` 追加在末尾）。
+   * 定位那条候选：**优先按种子里的 `decisionId`**（`board_propose_decision` 落盘时铸的 id），
+   * 缺它（旧边车）才回落按 `conclusion` 文本匹配。
+   *
+   * 回落规则（旧边车）：**只在「待确认（proposed）」候选里找**，且**命中恰好 1 条才用**。
+   *  - 0 条 → `{}`（调用方按「候选不在了」报 stale）。
+   *  - ≥2 条 → `{ ambiguous: N }`（调用方**明确报错**，不再「取末条」）。
+   *
+   * 为什么不再「取末条」：同卡两条结论文字完全相同时，取末条会**静默认错条目**（改错决策、
+   * 把回灌说成另一条被驳回了）。宁可报错让用户回卡片详情处理，也不猜——猜错的代价是对着
+   * 一条无关的决策写了「已驳回」。
    */
-  const hits = (card.decisions ?? []).filter((d) => (d.conclusion ?? '').trim() === conclusion)
-  const target = hits[hits.length - 1]
+  const locateTarget = (
+    c: BoardCard
+  ): {
+    decision?: BoardDecision
+    present?: BoardDecision
+    ambiguous?: { count: number; source: 'proposed' | 'other'; statuses: BoardDecision['status'][] }
+  } => {
+    if (seed.decisionId) {
+      const byId = (c.decisions ?? []).find((d) => d.id === seed.decisionId)
+      if (byId) return { decision: byId }
+    }
+    const matches = (c.decisions ?? []).filter((d) => (d.conclusion ?? '').trim() === conclusion)
+    const proposed = matches.filter((d) => d.status === 'proposed')
+    if (proposed.length === 1) return { decision: proposed[0] }
+    /*
+     * 两种「歧义」要分开：`proposed` 多条（用户确实能找到那些待确认候选）与
+     * 非 proposed 多条（候选都在、但都不是待确认状态）。二者文案不同——共用一句
+     * 「N 条待确认候选」会让用户在卡里一条都找不到，事实不符。
+     */
+    if (proposed.length >= 2) {
+      return { ambiguous: { count: proposed.length, source: 'proposed', statuses: proposed.map((d) => d.status) } }
+    }
+    /*
+     * 待确认里没有 → 区分「真的不在」与「在、但已不是待确认」（已被驳回 / 已确认 / 已失效）。
+     * 后者不能报「不在卡上」（事实不符），且用户这次带来的新驳回理由不能让它在静默里丢掉；
+     * 由调用方按状态分流（rejected 只补理由、confirmed/superseded 明确说无法驳回/确认）。
+     * 多条非 proposed 同结论同样按 ambiguous 报错——不猜条目，但要带上它们各自的真实状态。
+     */
+    if (matches.length === 0) return {}
+    if (matches.length === 1) return { present: matches[0] }
+    return { ambiguous: { count: matches.length, source: 'other', statuses: matches.map((d) => d.status) } }
+  }
+
+  if (!yes) {
+    /*
+     * 「驳回」：**板上留痕**（有意打破「不确认那半边零变化」——见文件头规矩 1 的例外）。
+     *
+     * 用户拍板：被否掉的候选和理由必须留痕（`.deva/art/article.md:175`「走了弯路」材料）。
+     * 做法：把那条候选写成 `status:'rejected'` + 用户填的 `rejectReason`（可空=未说明），一次写盘。
+     * `conclusion`（原候选原文）/ `reason`（AI 原理由原样）/ `scope` / `stage` / `createdAt` 都不动，
+     * `decidedBy` 由 `setDecisionStatus` 记为 `'user'`。
+     *
+     * 边界：卡已删 / 候选已不在 / 候选已 confirmed 时**不写板**（无从写或不该覆盖），仍把边车标
+     * rejected 并回灌事实——避免「界面收终态、板上留下半截」。
+     *
+     * 回灌（只陈述事实 / 通知 `wake:true`）：用户做了「驳回」这个决定，AI 该知道别再按这条候选往下做。
+     */
+    const rejectReason = typeof payload?.rejectReason === 'string' ? payload.rejectReason : ''
+    const located = card ? locateTarget(card) : {}
+    /* 回落命中多条：**明确报错、不猜**（见 `locateTarget` 的说明）。卡已删时无此说，走下面的「卡不在」。 */
+    if (located.ambiguous) return fail(s, toolUseId, 'invalid', ambiguousMessage(located.ambiguous, '驳回'))
+    const target = located.decision
+    let result: string
+    if (!card) {
+      result = `用户驳回了这个决策候选。#${seed.seq}「${seed.cardTitle}」（该卡已不在看板上，未在板上留痕）。`
+    } else if (located.present) {
+      /* 在卡上、但已不是待确认：按状态给准确事实；已驳回且带了新理由 → 只补理由（不丢用户刚打的字）。 */
+      const p = located.present
+      if (p.status === 'rejected') {
+        if (rejectReason.trim()) {
+          const r = setDecisionRejectReason(card.id, p.id, rejectReason, caller)
+          if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+          result = `用户再次驳回了这个决策候选，它此前已「已驳回」，已更新驳回理由。#${seed.seq}「${seed.cardTitle}」。`
+        } else {
+          result = `用户再次驳回了这个决策候选，它此前已「已驳回」（未填新理由，未改板）。#${seed.seq}「${seed.cardTitle}」。`
+        }
+      } else if (p.status === 'confirmed') {
+        result = `用户要驳回这个决策候选，但它已「已确认」，无法驳回（未改板）。#${seed.seq}「${seed.cardTitle}」。`
+      } else if (p.status === 'superseded') {
+        result = `用户要驳回这个决策候选，但它已「已失效」，无法驳回（未改板）。#${seed.seq}「${seed.cardTitle}」。`
+      } else {
+        result = `用户要驳回这个决策候选，但它当前不是「待确认」，未改板。#${seed.seq}「${seed.cardTitle}」。`
+      }
+    } else if (!target) {
+      result = `用户驳回了这个决策候选。#${seed.seq}「${seed.cardTitle}」（那条候选已不在卡上，未改板）。`
+    } else if (target.status === 'confirmed') {
+      result = `用户驳回了这个决策候选，但它已「已确认」，未改板。#${seed.seq}「${seed.cardTitle}」。`
+    } else if (target.status === 'superseded') {
+      result = `用户驳回了这个决策候选，但它已「已失效」，未改板。#${seed.seq}「${seed.cardTitle}」。`
+    } else if (target.status === 'rejected') {
+      /* 已是驳回（重复驳回 / 板上已驳回但边车还待定）：带了新理由才补写，避免把已有理由清掉。 */
+      if (rejectReason.trim()) {
+        const r = setDecisionStatus(card.id, target.id, { status: 'rejected', rejectReason }, caller)
+        if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+      }
+      result = `用户再次驳回了这个决策候选，板上已是「已驳回」。#${seed.seq}「${seed.cardTitle}」。`
+    } else {
+      /* proposed：真正首次驳回，写板留痕。 */
+      const r = setDecisionStatus(card.id, target.id, { status: 'rejected', rejectReason }, caller)
+      if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+      result = `用户驳回了这个决策候选，已在板上标记「已驳回」。#${seed.seq}「${seed.cardTitle}」。`
+    }
+    queueBoardNotice(s.id, {
+      text: textDecision({ seq: seed.seq, title: seed.cardTitle }, false, seed.conclusion),
+      wake: true
+    })
+    return finish(s, toolUseId, 'rejected', { result })
+  }
+
+  if (!card) return fail(s, toolUseId, 'not-found', `#${seed.seq} 这张卡不在了`)
+
+  const located = locateTarget(card)
+  /* 回落命中多条：**明确报错、不猜**（同驳回分支，见 `locateTarget` 说明）。 */
+  if (located.ambiguous) return fail(s, toolUseId, 'invalid', ambiguousMessage(located.ambiguous, '确认'))
+  const target = located.decision
   if (!target) {
+    if (located.present) {
+      const p = located.present
+      /* 同一决策已经确认过：幂等成功（回落路径也让用户拿到这个结果，别用 stale 误导）。 */
+      if (p.status === 'confirmed') return finish(s, toolUseId, 'accepted', { cardId: card.id })
+      return fail(
+        s,
+        toolUseId,
+        'invalid',
+        `这条决策候选已是「${decisionStatusLabel(p.status)}」，无法确认（未改板）。`
+      )
+    }
     return fail(s, toolUseId, 'stale', `#${card.seq} 上没有找到这条决策候选（可能已被删除）`, 'held')
   }
   if (target.status === 'confirmed') {
@@ -367,10 +493,34 @@ function resolveDecision(
     return finish(s, toolUseId, 'accepted', { cardId: card.id })
   }
 
-  const r = setDecisionStatus(card.id, target.id, { status: 'confirmed' }, caller)
+  /*
+   * 用户改了结论再确认（D 卡的结论输入框）：payload 带了 `conclusion`（非空）就覆盖那条决策的
+   * `conclusion`，**随确认一次写盘**（无中间态）。
+   *
+   * - 空串 = 用户清空了结论 → 结论必填，直接报「结论不能为空」，**不静默沿用旧值**。
+   * - 注意：这里**不改用于定位的文本**。`locateTarget` 按的是工具入参里的**原结论**（与板上记录一致），
+   *   若拿改后的文字去匹配反而会找不到——尤其是旧边车无 `decisionId`、只能按文本回落的场景。
+   *   新提议有 `decisionId` 直接按 id 命中；旧边车回落仍然命中，因为板上的结论此刻还是 AI 原名。
+   *   真命不中（候选被删 / 已被别的流程改成非 proposed）时，`locateTarget` 返回空、上面已 `stale` 报错，
+   *   绝不静默改错条目。
+   */
+  let editedConclusion: string | undefined
+  if (typeof payload?.conclusion === 'string') {
+    const c = payload.conclusion.trim()
+    if (!c) return fail(s, toolUseId, 'invalid', '结论不能为空，请填写结论后再确认')
+    editedConclusion = c
+  }
+  const finalConclusion = editedConclusion ?? target.conclusion
+
+  const r = setDecisionStatus(
+    card.id,
+    target.id,
+    { status: 'confirmed', ...(editedConclusion ? { conclusion: editedConclusion } : {}) },
+    caller
+  )
   if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
   /* 通知（#24）：`wake:true` —— 决策入库是真变化，AI 该按已定结论继续做。 */
-  queueBoardNotice(s.id, { text: textDecision(card, true, conclusion || target.conclusion), wake: true })
+  queueBoardNotice(s.id, { text: textDecision(card, true, finalConclusion || target.conclusion), wake: true })
   return finish(s, toolUseId, 'accepted', { cardId: card.id })
 }
 
@@ -759,6 +909,44 @@ function fail(
 }
 
 // ── 小工具 ───────────────────────────────────────────────────────────────────
+
+/** 决策状态的中文名（回灌 / 报错文案用；本文件一律硬编码中文，0 处 i18n）。 */
+function decisionStatusLabel(status: BoardDecision['status']): string {
+  return status === 'confirmed'
+    ? '已确认'
+    : status === 'rejected'
+      ? '已驳回'
+      : status === 'superseded'
+        ? '已失效'
+        : '待确认'
+}
+
+/** 把若干状态折成「已确认 1 条、已驳回 1 条」这种可读组合（按固定顺序，只列出现过的）。 */
+function decisionStatusesText(statuses: BoardDecision['status'][]): string {
+  const order: BoardDecision['status'][] = ['proposed', 'confirmed', 'rejected', 'superseded']
+  const counts = new Map<BoardDecision['status'], number>()
+  for (const s of statuses) counts.set(s, (counts.get(s) ?? 0) + 1)
+  return order
+    .filter((s) => counts.has(s))
+    .map((s) => `${decisionStatusLabel(s)} ${counts.get(s)} 条`)
+    .join('、')
+}
+
+/**
+ * 「同结论多条、无法确定是哪条」的报错文案。按来源分两种说法：
+ *  - `proposed`：真的是待确认候选 → 让用户去「处理」（删 / 逐个确认）。
+ *  - `other`：都不是待确认状态 → **不能说「待确认候选」**（用户在卡里一条都找不到），
+ *    改成说「结论相同、但都不是待确认」，并把它们各自的真实状态点出来，让用户知道该去哪看。
+ */
+function ambiguousMessage(
+  a: { count: number; source: 'proposed' | 'other'; statuses: BoardDecision['status'][] },
+  verb: '驳回' | '确认'
+): string {
+  if (a.source === 'proposed') {
+    return `这张卡上有 ${a.count} 条结论相同的待确认候选，无法确定${verb}的是哪一条，请先在卡片详情里处理这些候选后再试`
+  }
+  return `这张卡上有 ${a.count} 条结论相同、但都不是「待确认」状态的候选（现状：${decisionStatusesText(a.statuses)}），无法确定${verb}的是哪一条，请先在卡片详情里查看这些候选`
+}
 
 /** `#N「标题」`（F 卡种子里 seq/title 可能缺，缺了给占位，别把 undefined 拼进文案）。 */
 function cardRef(seed: { seq?: number; title?: string }): string {

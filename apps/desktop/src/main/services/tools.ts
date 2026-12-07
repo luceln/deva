@@ -71,7 +71,7 @@ import {
 import { findDuplicateCard } from './board-dup'
 import { getSession } from './chat-store'
 import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, type BoardProject } from '../../shared/board-protocol'
-import type { BoardCaller, BoardCard, BoardCloseout, BoardWriteResult } from '../../shared/board-protocol'
+import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult } from '../../shared/board-protocol'
 import type { ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
@@ -2159,6 +2159,36 @@ async function runBoardProjects(a: Record<string, unknown>, ctx: ToolContext): P
   return { content: `共 ${all.length} 个项目：\n${lines.join('\n')}`, summary: `${all.length} 个项目` }
 }
 
+/**
+ * 一条决策的「状态标题 + 否掉方案 / 理由（含驳回理由）」几行，供 `board_get` 与 `board_decisions` 共用。
+ * （两处曾各写一份 4 态标签 + rejected 两行，触发重复门禁；抽出来后只此一份。）
+ *
+ * `bold`：`board_decisions`（历史查询）里 **已驳回 / 已失效** 加粗强调，`board_get`（单卡详情）不加。
+ */
+function decisionStatusLines(d: BoardDecision, bold = false): string[] {
+  const statusLabel =
+    d.status === 'confirmed'
+      ? '已确认'
+      : d.status === 'rejected'
+        ? bold
+          ? '**已驳回**'
+          : '已驳回'
+        : d.status === 'superseded'
+          ? bold
+            ? '**已失效**'
+            : '已失效'
+          : '待确认'
+  const out = [`### [${statusLabel}] ${d.conclusion}`]
+  if (d.rejected) out.push(`- 否掉了：${d.rejected}`)
+  if (d.status === 'rejected') {
+    out.push(`- 提议理由：${d.reason}`)
+    out.push(`- 驳回理由：${d.rejectReason ?? '（用户未说明）'}`)
+  } else {
+    out.push(`- 理由：${d.reason}`)
+  }
+  return out
+}
+
 async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   const seq = typeof a.seq === 'number' ? a.seq : undefined
@@ -2271,10 +2301,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   lines.push('', `## 决策（${decisions.length}）`)
   if (!decisions.length) lines.push('（还没有决策）')
   for (const d of decisions) {
-    const statusLabel = d.status === 'confirmed' ? '已确认' : d.status === 'superseded' ? '已失效' : '待确认'
-    lines.push('', `### [${statusLabel}] ${d.conclusion}`)
-    if (d.rejected) lines.push(`- 否掉了：${d.rejected}`)
-    lines.push(`- 理由：${d.reason}`)
+    lines.push('', ...decisionStatusLines(d))
     lines.push(`- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）`)
     lines.push(`- 谁定的：${d.decidedBy}；${new Date(d.createdAt).toLocaleString()}`)
     if (d.supersedes) lines.push(`- 取代了决策：${d.supersedes}`)
@@ -2447,10 +2474,7 @@ async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): 
   const lines = [`项目「${p?.name ?? projectId}」里，「${scope}」上查到 ${hits.length} 条历史决策（按时间升序）：`]
   for (const h of hits) {
     const d = h.decision
-    const statusLabel = d.status === 'confirmed' ? '已确认' : d.status === 'superseded' ? '**已失效**' : '待确认'
-    lines.push('', `### [${statusLabel}] ${d.conclusion}`)
-    if (d.rejected) lines.push(`- 否掉了：${d.rejected}`)
-    lines.push(`- 理由：${d.reason}`)
+    lines.push('', ...decisionStatusLines(d, true))
     lines.push(
       `- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）· ${d.decidedBy} · ${new Date(d.createdAt).toLocaleDateString()}`
     )
@@ -2459,6 +2483,9 @@ async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): 
   }
   const superseded = hits.filter((h) => h.decision.status === 'superseded').length
   if (superseded) lines.push('', `⚠️ 其中 ${superseded} 条**已失效**：它们的结论现在不作数，别照着做。`)
+  const rejectedCount = hits.filter((h) => h.decision.status === 'rejected').length
+  if (rejectedCount)
+    lines.push('', `⚠️ 其中 ${rejectedCount} 条**已被否**：不要按它们的结论做（看「驳回理由」了解当初为什么否）。`)
   return { content: lines.join('\n'), summary: `${hits.length} 条决策` }
 }
 
@@ -2968,7 +2995,10 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
      * `ReqProposalSeed` 的 `reqdecision` 分支说明。
      */
     ...(() => {
-      const seed = seedForDecision(r.card.id, { conclusion, reason, stage })
+      /* 取刚追加的那条决策的 id：`addDecision` 追加在 `decisions` 末尾（`createdAt` 单调），
+       * 供 D 卡确认 / 驳回按 id 精确定位，避免按结论文本匹配的歧义。 */
+      const last = r.card.decisions?.[r.card.decisions.length - 1]
+      const seed = seedForDecision(r.card.id, { conclusion, reason, stage, ...(last ? { decisionId: last.id } : {}) })
       return seed ? { reqproposal: seed } : {}
     })()
   }

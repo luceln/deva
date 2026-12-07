@@ -686,13 +686,58 @@ export function BoardPane({
    */
   const writeDeps = { t, toast, reload }
 
-  /** 改决策状态（确认 / 否掉）。失败弹错，列表由 `reload()` 刷新。 */
+  /** 改决策状态（确认 / 驳回 / 重新考虑 / 恢复）。失败弹错，列表由 `reload()` 刷新。
+   *  状态类型**从协议取**（`BoardDecision['status']`）：这里曾手抄四值，协议再加第五个时就漏判。 */
   async function setDecisionStatus(
     cardId: string,
     decisionId: string,
-    status: 'proposed' | 'confirmed' | 'superseded'
+    status: BoardDecision['status']
   ): Promise<void> {
     const r = await boardApi().setDecisionStatus(cardId, decisionId, status)
+    if (r.ok) {
+      await reload()
+    } else {
+      toast.show({ variant: 'error', message: t('cf.board.decisionStatusFailed') })
+    }
+  }
+
+  /**
+   * 驳回一条待确认决策（可带理由）。
+   *
+   * **一次写**：状态与理由同一个载荷交给 `taskboard:set-decision-status`
+   * （preload 的 `setDecisionStatus` 已转发第 5 个参数 `rejectReason`）。
+   * 不走「先落状态、再单独补理由」两步——那中间有一个「已驳回但理由空着」的窗口，
+   * 用户在这一瞬刷新会看到「用户未说明理由」，而其实他刚写过。
+   *
+   * `rejected → rejected` 的「补充/修改理由」是另一件事（只改理由、不碰状态，无竞态），
+   * 仍走 `setDecisionRejectReason`。
+   */
+  async function rejectDecision(
+    cardId: string,
+    decisionId: string,
+    rejectReason: string
+  ): Promise<void> {
+    /* 第 4 个参数是 `supersedes`（只有 `superseded` 才要），驳回不填。 */
+    const r = await boardApi().setDecisionStatus(cardId, decisionId, 'rejected', undefined, rejectReason)
+    if (r.ok) {
+      await reload()
+    } else {
+      toast.show({ variant: 'error', message: t('cf.board.decisionStatusFailed') })
+    }
+  }
+
+  /**
+   * 补 / 改 / 清驳回理由（`taskboard:set-decision-reject-reason`）。
+   *
+   * 空串 = 撤回理由（主进程按「去空白后为空 → 删字段」处理，不留空串脏值）。
+   * 只用于**已被驳回**的决策：没被驳回的没有「驳回理由」，先驳回再补。
+   */
+  async function setDecisionRejectReason(
+    cardId: string,
+    decisionId: string,
+    rejectReason: string
+  ): Promise<void> {
+    const r = await boardApi().setDecisionRejectReason(cardId, decisionId, rejectReason)
     if (r.ok) {
       await reload()
     } else {
@@ -865,6 +910,8 @@ export function BoardPane({
           onChangeColumn={(col) => void setColumn(card.id, col)}
           onSetDecisionStatus={(id, status) => setDecisionStatus(card.id, id, status)}
           onSetDecisionStage={(id, stage) => setDecisionStage(card.id, id, stage)}
+          onSetDecisionRejectReason={(id, reason) => setDecisionRejectReason(card.id, id, reason)}
+          onRejectDecision={(id, reason) => rejectDecision(card.id, id, reason)}
           onRollback={(suggestion) => rollbackBySuggestion(card.id, suggestion)}
           /*
            * 人工指派认领会话：调 `taskboard:claim`（主进程恒按人类身份处理），

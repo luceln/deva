@@ -268,6 +268,20 @@ export const MESSAGES: Record<string, unknown[]> = {
           cardTitle: '失败文案统一改写为规范用语',
           cardId: 'card_req_7'
         },
+        /* D 单卡（不聚合的那一档）：同一张卡只提一条时 `batchDecisionsOf` 不聚合（阈值 `ds.length > 1`），
+           原样渲染单卡。专门用来验「驳回先展开一行理由框、展开后藏掉『确认入库』」这条路径——
+           聚合卡走的是「全部否决」，批量场合刻意不弹理由框，两条路不能互相代替。
+           挂 #91（决策留痕那张），与本会话里 #7 的聚合卡分开，互不影响。 */
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_single',
+          conclusion: '决策区保持单一时间顺序，不按模块分组',
+          reason: '复盘时最常问的是「那阵子定了什么」，分组会把同一段时间里的结论拆散到各处。',
+          stage: 'detail',
+          seq: 91,
+          cardTitle: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
+          cardId: 'card_req_comments'
+        },
         /* E. 状态回刷通知卡：AI 已把 #7 从「方案确认」挪到「实现中」，事后告知 + 跳转。 */
         {
           kind: 'reqmove',

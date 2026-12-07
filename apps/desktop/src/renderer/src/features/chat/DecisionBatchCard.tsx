@@ -231,6 +231,9 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
    * （比如忘了先取消/重选）都会变成部分否决，而他表达的是「这些我一个都不要」。
    * 勾选是为「挑几条确认」准备的；否决整批是另一种意图，单独一个按钮更直白。
    * 破坏性操作，先二次确认（条数写进标题，避免误点）。
+   *
+   * **批量场合不弹理由框**：7 条弹 7 次没法用。所以这里**不带** `rejectReason`，
+   * 逐条驳回全部记为「用户未说明理由」，要补理由去卡详情页的决策区补（那边有「补充/修改理由」）。
    */
   const rejectAll = async (): Promise<void> => {
     if (busy || rows.length === 0) return

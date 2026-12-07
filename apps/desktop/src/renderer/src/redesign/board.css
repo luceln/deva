@@ -3342,6 +3342,16 @@
 .bd__dec.is-superseded .bd__decreason span:last-child {
   color: var(--fg-muted);
 }
+/* 已驳回：**从没定过、提议当场被否**（与「已失效」的「定过又被推翻」是两回事）。
+   结论同样划删除线 + 降灰，徽标见 `.cf-badge.bd__decbadge--rejected`。
+   只灰「提议理由」那一行（AI 写的），**人写的驳回理由保持正文色**——它才是这条记录的正文。 */
+.bd__dec.is-rejected .bd__decconcl {
+  text-decoration: line-through;
+  color: var(--fg-muted);
+}
+.bd__dec.is-rejected .bd__decreason:not(.bd__decreason--reject) span:last-child {
+  color: var(--fg-muted);
+}
 .bd__dechd {
   display: flex;
   align-items: flex-start;
@@ -3385,6 +3395,30 @@
 .bd__decrejected > span:last-child {
   min-width: 0;
   word-break: break-word;
+  /* 用户填的驳回理由带换行：不 pre-wrap 会塌成一行，几行意思挤成一句。 */
+  white-space: pre-wrap;
+}
+/* 驳回理由输入框：`.cf-textarea` 自带边框与焦点光圈（不手写内联样式，免得露出浏览器默认框），
+   这里只压矮——驳回理由一般一两行，不解 `.cf-textarea` 默认的 96px 撑高整条决策。 */
+.bd__decinput {
+  min-height: 54px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+/* 就地编辑块：输入框在上、保存/取消在右下（与卡里其它「改一处」的收尾位置一致）。 */
+.bd__decreasonedit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+}
+.bd__decreasonedit .bd__decacts {
+  align-self: flex-end;
+}
+/* 「驳回理由」这一行：值是**人写的正文**，保持 `--fg`，不跟着「已驳回」降灰。 */
+.bd__decrejectreason {
+  color: var(--fg);
 }
 /* 字段名（「否掉了」「理由」）：固定宽度让两行正文左缘对齐成一条。
    原为 `--fg-subtle`(3.44:1)，达不到 4.5；抬到 `--fg-muted`(6.5:1)。
@@ -3404,10 +3438,12 @@
   /* 明细 → 操作条：比段内 6px 更松，把「可操作的一行」和「要读的正文」分出来。 */
   margin-top: 6px;
   /* **操作条回到与正文同一个阅读栏**：原来 `.cf-seg` 自带 `margin-left: auto`
-     把「语义/范围/细节」分段控件和「否掉」推到整行最右，与它所属的那条决策隔着
+     把「语义/范围/细节」分段控件推到整行最右，与它所属的那条决策隔着
      七百多像素空白，眼睛要在左右两端来回跳——这是「乱」的第二个来源。
-     限宽到正文栏后，模块标签 · 作者 · 层级 · 操作紧随正文左缘排布，归属一目了然；
-     栏内放不下时按 `flex-wrap` 换行（比分推到对岸更好读）。 */
+     限宽到正文栏后，模块标签 · 层级紧随正文左缘排布，归属一目了然；
+     栏内放不下时按 `flex-wrap` 换行（比分推到对岸更好读）。
+     状态按钮不在这里（在 `.bd__decactrow`）：底栏宽度装不下它，`flex-wrap` 一换行
+     就会把「否掉」甩成一颗孤零零的按钮。 */
   max-width: min(100%, 520px);
 }
 /* 决策区里分段控件不推到对岸：它属于这条决策，跟着正文走。 */
@@ -3424,9 +3460,18 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-/* 状态操作（确认 / 否掉 / 恢复）：挂在决策头右侧，与状态徽标同一行。
-   决策头是 `nowrap` 的行容器、结论可收缩，所以按钮在任何宽度下都不会被甩到单独一行。
-   `flex: none` 保它不被结论挤压。 */
+/* 状态操作行：单独一行、靠右，与正文同一个阅读栏（520）——位置在理由之后、元信息之前。
+   **不许把它挂回 `.bd__dechd`**：「已驳回」的徽标 + 两颗按钮 ≈ 260px，标题会被压到两行
+   （截图实证）。靠右与 `.autotaskcard__cfoot` 一致（底部动作行都靠右）。
+   `max-width` 与 `.bd__dechd` / `.bd__decreason` 取同一个值，按钮右缘才跟正文右缘对齐。 */
+.bd__decactrow {
+  display: flex;
+  justify-content: flex-end;
+  max-width: min(100%, 520px);
+}
+/* 状态操作（确认 / 否掉 / 恢复 / 重新考虑）：装在 `.bd__decactrow` 里；
+   `.bd__decreasonedit` 里的输入框收尾按钮也复用它（那边由父级 `align-self: flex-end` 靠右）。
+   `flex: none` 保按钮自身不被压缩。 */
 .bd__decacts {
   display: flex;
   align-items: center;
@@ -3460,6 +3505,13 @@
 .bd__decbadge {
   flex: none;
   white-space: nowrap;
+}
+/* 「已驳回」徽标：danger 红（与「已失效」的中性灰分开——一个是从没定过，一个是定过又被推翻）。
+   **必须双类**：`.cf-badge` 是单类，单靠单类会被基础类按加载顺序压掉（实测会显示成中性灰）。 */
+.cf-badge.bd__decbadge--rejected {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
 }
 /* 兜底：决策头里任何一个 `.cf-badge` 都不许被长结论挤压收缩。
    即使某个徽标漏挂 `bd__decbadge`，也保它一行横排（不许「待/确/认」逐字竖排）。 */
