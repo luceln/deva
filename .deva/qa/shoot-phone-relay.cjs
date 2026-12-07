@@ -107,10 +107,23 @@ async function main() {
     await sleep(300)
     await shot('self-top')
 
-    /* 填地址 → 第 3 步四段式 */
+    /* 非法地址：不调接口，行内提示 */
     await page.evaluate(() => document.querySelectorAll('.cf-input')[0].focus())
-    await page.type('.cf-input', 'https://120.46.60.188')
+    await page.type('.cf-input', 'relay.example.com')
+    await clickText('保存并重新生成二维码', '.btn')
     await sleep(300)
+    await shot('save-invalid')
+    /* 清空重填合法地址 → 保存（真调 phone.setRelay，mock 会改内存 relayUrl 并回推） */
+    await page.evaluate(() => document.querySelectorAll('.cf-input')[0].focus())
+    await page.keyboard.down('Control')
+    await page.keyboard.press('a')
+    await page.keyboard.up('Control')
+    await page.keyboard.press('Backspace')
+    await page.type('.cf-input', 'https://120.46.60.188')
+    await sleep(200)
+    await clickText('保存并重新生成二维码', '.btn')
+    await sleep(500)
+    await shot('save-ok')
     await scrollTo('部署中转程序')
     await page.evaluate(() => {
       const card = [...document.querySelectorAll('.bots-card')].find((c) =>
@@ -164,6 +177,16 @@ async function main() {
     await sleep(300)
     await scrollTo('装 Node.js 20')
     await shot('wrap-node')
+
+    /* ⑤ 切回官方中转要真落盘（不是只改本地 state），地址随之清空 */
+    await page.evaluate(() => {
+      const pane = document.querySelector('.cf-profile')
+      if (pane) pane.scrollTop = 0
+    })
+    await sleep(200)
+    await clickText('官方中转', '.cf-seg__opt')
+    await sleep(500)
+    await shot('switch-official')
   } finally {
     await browser.close()
   }

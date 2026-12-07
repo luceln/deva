@@ -366,8 +366,8 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
         )}
         {hasDevices ? <DeviceRows state={state} /> : !panelOpen && <p className="bots-card__empty">{t('phone.rowNone')}</p>}
       </div>
-      {/* 自建中转：方式 / 地址 / 怎么搭。原型阶段假数据，见 PhoneRelaySection 文件头。 */}
-      <PhoneRelaySection />
+      {/* 自建中转：方式 / 地址 / 怎么搭。读的是本面板同一份 PhoneState（`relayUrl` 非空 = 自建）。 */}
+      <PhoneRelaySection state={state} />
       {/* 与 `BotsPane` 同一条规则：警告自身不加间距，和上方卡片的间隔由最后那张
           `.bots-card` 的 `margin-bottom` 给（见 redesign.css 的 `.bots-card`）。 */}
       <p className="bots-warn">{t('phone.security')}</p>
