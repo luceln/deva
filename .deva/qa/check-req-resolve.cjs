@@ -37,6 +37,12 @@ const readBoard = () => JSON.parse(fs.readFileSync(boardPath(), 'utf8'))
 const cardOf = (id) => readBoard().cards.find((c) => c.id === id)
 const readSession = () => JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'data', 'chats', SESSION + '.json'), 'utf8'))
 const snap = () => JSON.stringify(readBoard())
+/* 比业务字段，不比整份 board 字节：`persist()` 会把 `claims: []` 略掉、`dragged` 补 false、
+ * 项目补 `root: null`，那层序列化归一化会让「什么都没写」也看起来变了。 */
+const bizCard = (c) => ({
+  column: c.column, draft: c.draft, updatedAt: c.updatedAt, closedAt: c.closedAt ?? null,
+  decisions: c.decisions ?? [], claims: c.claims ?? [], comments: c.comments ?? []
+})
 /* 取某 toolUseId 的全部 tool_result part（应当**恰好 1 条**——写回是就地改写，不是追加）。 */
 const resultParts = (toolUseId) => {
   const s = readSession()
@@ -117,6 +123,21 @@ async function runScenario(scen) {
     return
   }
 
+  if (scen === 'D-accept-idempotent') {
+    /* `decisionId` 命中一条**已被确认**的决策：仍走「幂等成功」（回 accepted、不重复写板）。
+     *
+     * 这条专防「为了拒绝歧义把主路径也收紧」：收紧只针对**回落文本匹配**（旧边车），
+     * 新提议有 `decisionId`，按 id 命中是确定的，没有歧义可言，不该被一起拒掉。 */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [{ id: 'dec-1', conclusion: 'QA结论', reason: 'r', scope: 's', stage: 'detail', status: 'confirmed', decidedBy: 'user', createdAt: 1 }] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: 'QA结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'QA结论', stage: 'detail', decisionId: 'dec-1' } }))
+    const before = bizCard(cardOf('d-card'))
+    const r = resolveReq(SESSION, 'tu-d', 'accept')
+    eq('DI1 按 id 命中已确认 → 幂等成功', r.ok, true)
+    eq('DI2 边车 accepted', readSession().reqproposals['tu-d'].status, 'accepted')
+    eq('DI3 板上没被重复写一遍', bizCard(cardOf('d-card')), before)
+    return
+  }
+
   if (scen === 'D-accept') {
     writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [{ id: 'dec-1', conclusion: 'QA结论', reason: 'r', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', decidedAt: 1 }] })],
       sessionFixture('tu-d', { cardId: 'd-card', conclusion: 'QA结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'QA结论', stage: 'detail' } }))
@@ -173,7 +194,9 @@ async function runScenario(scen) {
   }
 
   if (scen === 'N-noop') {
-    /* 四种「不」：不建 / 取消 / 驳回 / 先不动 → 板上必须零变化。四张卡各自的提议都种上。 */
+    /* 四种「不」：不建 / 取消 / 驳回 / 先不动。
+     * **驳回是唯一例外**（#decision-veto-trace）：它要把那条候选就地写成 `rejected` + `rejectReason`，
+     * 其余三种仍然板上零变化。断言因此分成「三种零变化」+「驳回只动那一条」两组，不是整体放宽。 */
     const cards = [
       mkCard({ id: 'b-none', seq: 1, column: 'clarify' }),
       mkCard({ id: 'c-draft', seq: 2, draft: true, column: 'clarify' }),
@@ -195,20 +218,332 @@ async function runScenario(scen) {
     }
     writeHome(cards, session)
     const s0 = snap()
+    const before = JSON.parse(s0)
     const rb = resolveReq(SESSION, 'tu-b', 'dismiss')   // 不建
     const rc = resolveReq(SESSION, 'tu-c', 'cancel')    // 取消
     const rd = resolveReq(SESSION, 'tu-d', 'reject')    // 驳回
     const rf = resolveReq(SESSION, 'tu-f', 'hold')      // 先不动
     eq('N1 四种「不」都返回 ok', [rb.ok, rc.ok, rd.ok, rf.ok], [true, true, true, true])
-    eq('N2 板上一个字节都没变', snap() === s0, true)
+
+    const after = readBoard()
+    const cardB = (id) => before.cards.find((c) => c.id === id)
+    const cardA = (id) => after.cards.find((c) => c.id === id)
+    /* 比业务字段，不比整卡字节：`persist()` 会把 `claims: []` 略掉、`dragged` 补 false、项目补 `root: null`，
+     * 那是序列化归一化，三张卡都会被「改」，拿字节比对会把这层噪音当成产品变化。 */
+    const biz = (c) => ({ column: c.column, draft: c.draft, updatedAt: c.updatedAt, closedAt: c.closedAt ?? null, decisions: c.decisions ?? [], claims: c.claims ?? [], comments: c.comments ?? [] })
+    const untouched = (id) => JSON.stringify(biz(cardB(id))) === JSON.stringify(biz(cardA(id)))
+    eq('N2 不建 / 取消 / 先不动：三张卡的业务字段一个都没变', [untouched('b-none'), untouched('c-draft'), untouched('f-card')], [true, true, true])
+
+    /* 驳回：只把那一张卡的**那一条**决策就地改掉（不追加、不删），其余字段原样。 */
+    const d0 = cardB('d-card').decisions[0]
+    const d1 = cardA('d-card').decisions
+    eq('N2b 驳回留痕：决策条数不变（就地改，不追加不删）', d1.length, 1)
+    eq('N2c 驳回留痕：那条候选标成 rejected', d1[0].status, 'rejected')
+    eq('N2d 驳回不覆盖 AI 当初的提议理由', d1[0].reason, d0.reason)
+    eq('N2e 驳回结论原文不动', d1[0].conclusion, d0.conclusion)
+    eq('N2f 驳回记为用户所为', d1[0].decidedBy, 'user')
+    eq('N2g 没填理由 → 不写 rejectReason（主进程不写中文哨兵串）', 'rejectReason' in d1[0], false)
+
     eq('N3 四张卡各落终态', ['tu-b', 'tu-c', 'tu-d', 'tu-f'].map((t) => readSession().reqproposals[t].status), ['rejected', 'rejected', 'rejected', 'held'])
     /* N4-N7 回灌：四种「不」各写回一条（只陈述事实），且都恰好 1 条 */
     eq('N4 B「不建」回灌含「拒绝了这个建卡提议」', resultText('tu-b').includes('拒绝了这个建卡提议'), true)
     eq('N5 C「取消」回灌含「仍是草稿，没有改动」', resultText('tu-c').includes('仍是草稿，没有改动'), true)
-    eq('N6 D「驳回」回灌含「驳回了这个决策候选，没有入库」', resultText('tu-d').includes('驳回了这个决策候选，没有入库'), true)
+    eq('N6 D「驳回」回灌含「已在板上标记「已驳回」」', resultText('tu-d').includes('已在板上标记「已驳回」'), true)
     eq('N7 F「先不动」回灌含「暂不认可这次推进」且不含「按用户意见」（不替用户表态）',
       { hasFact: resultText('tu-f').includes('暂不认可这次推进'), noOpinion: resultText('tu-f').includes('按用户意见') }, { hasFact: true, noOpinion: false })
     eq('N8 四条回灌都恰好 1 条 tool_result', ['tu-b', 'tu-c', 'tu-d', 'tu-f'].map((t) => resultParts(t).length), [1, 1, 1, 1])
+    return
+  }
+
+  if (scen === 'D-reject') {
+    /* 驳回留痕的**载荷贯通**：用户填的理由要真的落到 `BoardDecision.rejectReason`，
+     * 且 `reason`（AI 当初的提议理由）必须原样保留——两者是两句不同的理由。 */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [{ id: 'dec-1', conclusion: 'QA结论', reason: 'AI 提议因为夜间使用', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: 1 }] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: 'QA结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'QA结论', stage: 'detail', decisionId: 'dec-1' } }))
+    const r = resolveReq(SESSION, 'tu-d', 'reject', { rejectReason: '  首屏看不清  ' })
+    eq('DR1 resolveReq ok', r.ok, true)
+    const d = cardOf('d-card').decisions
+    eq('DR2 决策条数不变（就地改）', d.length, 1)
+    eq('DR3 标成 rejected', d[0].status, 'rejected')
+    eq('DR4 用户理由去空白后落进 rejectReason', d[0].rejectReason, '首屏看不清')
+    eq('DR5 AI 当初的 reason 原样保留（没被驳回理由覆盖）', d[0].reason, 'AI 提议因为夜间使用')
+    eq('DR6 边车终态 rejected', readSession().reqproposals['tu-d'].status, 'rejected')
+    eq('DR7 回灌只有 1 条且含已驳回', { n: resultParts('tu-d').length, has: resultText('tu-d').includes('已在板上标记「已驳回」') }, { n: 1, has: true })
+    return
+  }
+
+  if (scen === 'D-reject-dup') {
+    /* 两条 conclusion 完全相同的候选：种子带 decisionId 时必须点中那一条，不许按文本取末条。 */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [
+      { id: 'dec-A', conclusion: '同名结论', reason: 'rA', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: 1 },
+      { id: 'dec-B', conclusion: '同名结论', reason: 'rB', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: 2 }
+    ] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: '同名结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: '同名结论', stage: 'detail', decisionId: 'dec-A' } }))
+    resolveReq(SESSION, 'tu-d', 'reject', { rejectReason: 'A 那条不要' })
+    const d = cardOf('d-card').decisions
+    eq('DD1 按 decisionId 点中第一条（dec-A）', { A: d[0].status, B: d[1].status }, { A: 'rejected', B: 'proposed' })
+    eq('DD2 理由落在被点中的那条', d[0].rejectReason, 'A 那条不要')
+    eq('DD3 另一条没被写理由', 'rejectReason' in d[1], false)
+    return
+  }
+
+  if (scen === 'D-reject-dup-fallback') {
+    /* 旧边车（无 `decisionId` / id 命不中）+ 同卡两条结论完全相同的**待确认**候选：
+     * 回落匹配返回 `{ ambiguous: 2 }`，**明确报错、不猜**。
+     *
+     * 这条以前钉的是「取末条」，2026-12-08 产品收紧成「唯一才用、多条报错」——理由是取末条会
+     * **静默认错条目**：把一条无关的决策写成「已驳回」，回灌还告诉 AI 是另一条被否了。
+     * 现在宁可不做，也不能做错。
+     *
+     * 边界要求（与产品约定一致）：**不写板 / 边车不转终态 / 卡留在待确认**，
+     * 用户清掉重复候选后可以原地点重试。 */
+    const dupCards = [
+      { id: 'dec-A', conclusion: '同名结论', reason: 'rA', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: 1 },
+      { id: 'dec-B', conclusion: '同名结论', reason: 'rB', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: 2 }
+    ]
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: dupCards })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: '同名结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: '同名结论', stage: 'detail', decisionId: 'dec-NOPE' } }))
+    const before = bizCard(cardOf('d-card'))
+    const r = resolveReq(SESSION, 'tu-d', 'reject', { rejectReason: 'x' })
+    const d = cardOf('d-card').decisions
+    eq('DF1 歧义 → 报 invalid（不再猜某一条）', { ok: r.ok, error: r.error }, { ok: false, error: 'invalid' })
+    eq('DF2 报错说清有几条相同（2 条）', /2 条结论相同/.test(r.message ?? ''), true)
+    eq('DF3 报错文案是「驳回」口径（不是确认口径）', /无法确定驳回的是哪一条/.test(r.message ?? ''), true)
+    /* 这一支是「真·待确认多条」：文案该说「待确认候选」、让用户去「处理」，**不要**串到
+     * 非 proposed 那一支的说法（「都不是「待确认」状态」/「查看」）。两种来源文案分开之后，
+     * 这条是防「两句话被合成一句」或「分支写反」的第一道闸。 */
+    eq('DF3b 文案说「待确认候选」（这一支确实都是待确认）', /2 条结论相同的待确认候选/.test(r.message ?? ''), true)
+    eq('DF3c 不串非待确认那一支的说法', /都不是「待确认」状态/.test(r.message ?? ''), false)
+    eq('DF3d 让用户去「处理」这些候选', /处理这些候选/.test(r.message ?? ''), true)
+    eq('DF4 板上零写入（两条都还是 proposed）', [d[0].status, d[1].status], ['proposed', 'proposed'])
+    eq('DF5 板上没有任何一条被写上驳回理由', ['rejectReason' in d[0], 'rejectReason' in d[1]], [false, false])
+    eq('DF6 整卡业务字段一个都没变', bizCard(cardOf('d-card')), before)
+    eq('DF7 边车不转终态（仍是 pending，可原地点重试）', readSession().reqproposals['tu-d'].status, 'pending')
+    eq('DF8 没有回灌 tool_result（没做任何事，不留假回执）', resultText('tu-d'), 'ok')
+
+    /* 确认那条路同样报错，只是文案换成「确认」口径——两条分支各说各的，不能只改一半。 */
+    const r2 = resolveReq(SESSION, 'tu-d', 'accept')
+    eq('DF9 确认分支也报 invalid', { ok: r2.ok, error: r2.error }, { ok: false, error: 'invalid' })
+    eq('DF10 确认分支文案是「确认」口径', /无法确定确认的是哪一条/.test(r2.message ?? ''), true)
+    eq('DF10b 确认分支同样说「待确认候选」', /2 条结论相同的待确认候选/.test(r2.message ?? ''), true)
+    eq('DF10c 确认分支也不串非待确认那一支', /都不是「待确认」状态/.test(r2.message ?? ''), false)
+    eq('DF11 确认分支同样零写入', cardOf('d-card').decisions.map((x) => x.status), ['proposed', 'proposed'])
+    return
+  }
+
+  if (scen === 'D-locate-unique') {
+    /* 收紧歧义**不能把正常路径一起拒了**：同结论里只有 1 条 `proposed`，其余是
+     * confirmed / superseded / rejected（历史遗留的重名），旧边车回落仍应命中文那条唯一的待确认。
+     * 这也是「命中唯一就正常用」的反向保险。 */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [
+      { id: 'dec-old', conclusion: '同名结论', reason: 'r0', scope: 's', stage: 'detail', status: 'confirmed', decidedBy: 'user', createdAt: 1 },
+      { id: 'dec-sup', conclusion: '同名结论', reason: 'r1', scope: 's', stage: 'detail', status: 'superseded', decidedBy: 'user', createdAt: 2 },
+      { id: 'dec-rej', conclusion: '同名结论', reason: 'r2', scope: 's', stage: 'detail', status: 'rejected', decidedBy: 'user', createdAt: 3 },
+      { id: 'dec-live', conclusion: '同名结论', reason: 'r3', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: 4 }
+    ] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: '同名结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: '同名结论', stage: 'detail' } }))
+    const r = resolveReq(SESSION, 'tu-d', 'reject', { rejectReason: '就是不要它' })
+    eq('DU1 唯一的待确认候选 → 正常驳回', r.ok, true)
+    const d = cardOf('d-card').decisions
+    eq('DU2 只动了那一条待确认的', d.map((x) => x.status), ['confirmed', 'superseded', 'rejected', 'rejected'])
+    eq('DU3 理由落在它身上', d[3].rejectReason, '就是不要它')
+    eq('DU4 历史那三条一个都没被写理由', [0, 1, 2].map((i) => 'rejectReason' in d[i]), [false, false, false])
+    eq('DU5 边车转 rejected', readSession().reqproposals['tu-d'].status, 'rejected')
+    return
+  }
+
+  if (scen === 'D-old-sidecar-confirmed') {
+    /* **旧边车 + 那条决策已经被确认过**：幂等成功（回 accepted、边车 accepted、板上零写入）。
+     *
+     * 这条的期望改过一次，记一下来由：
+     *  - 最早（回落不筛状态、取末条）→ 命中 confirmed → 幂等 accepted。
+     *  - 收紧歧义时改成「回落只在 proposed 里找」→ 0 条 → `stale` + 边车 held。
+     *    **那一版是次优解**：用户看到的是「这条候选可能已被删除」，可它明明还在卡上、而且已经定过了。
+     *    `stale` 的语义是「你手上这张卡过期了」，用在这里是**事实不符**的误导。
+     *  - 现在（`locateTarget` 加了 `present` 一档）→ 认出「在卡上、已 confirmed」→ 回到幂等 accepted。
+     *
+     * 幂等在这里是**正确**语义：用户点「确认入库」想要的终态就是「它是已确认」，现在已经是了，
+     * 该告诉他成功，而不是报一个查无此物的 stale。 */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [
+      { id: 'dec-1', conclusion: 'QA结论', reason: 'r', scope: 's', stage: 'detail', status: 'confirmed', decidedBy: 'user', createdAt: 1 }
+    ] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: 'QA结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'QA结论', stage: 'detail' } }))
+    const before = bizCard(cardOf('d-card'))
+    const r = resolveReq(SESSION, 'tu-d', 'accept')
+    eq('OC1 旧边车 + 已确认 → 幂等 accepted（不再报 stale）', { ok: r.ok, error: r.error }, { ok: true, error: undefined })
+    eq('OC2 边车 accepted', readSession().reqproposals['tu-d'].status, 'accepted')
+    eq('OC3 板上零变化（没被重复写一遍 confirmed）', bizCard(cardOf('d-card')), before)
+    return
+  }
+
+  if (scen === 'D-old-sidecar-rejected') {
+    /* **旧边车 + 该决策已被驳回过 + 驳回时带了新理由**：理由要更新、状态不变。
+     *
+     * 这是上一轮实测到的静默丢失：`locateTarget` 只在 proposed 里找 → 0 条 → 当「候选不在卡上」，
+     * 用户刚敲的那句理由**一个字都没落盘**，回灌还说「已不在卡上」（可它就在卡上，只是已驳回）。
+     * 现在 `present` 一档认出它，走 `setDecisionRejectReason`：**只改理由、不动状态**——
+     * 状态本来就是 rejected，不需要再过一次 `setDecisionStatus`（那会顺带刷 updatedAt / decidedBy）。 */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [
+      { id: 'dec-1', conclusion: 'QA结论', reason: 'AI 当初的提议理由', scope: 's', stage: 'detail', status: 'rejected', decidedBy: 'user', createdAt: 1, rejectReason: '旧理由' }
+    ] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: 'QA结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'QA结论', stage: 'detail' } }))
+    const r = resolveReq(SESSION, 'tu-d', 'reject', { rejectReason: '  用户补的新理由  ' })
+    const d = cardOf('d-card').decisions[0]
+    eq('OR1 仍回 rejected（用户的驳回意图成立）', r.ok, true)
+    eq('OR2 新理由真的落盘（去空白）', d.rejectReason, '用户补的新理由')
+    eq('OR3 状态仍是 rejected（只补理由，不动状态）', d.status, 'rejected')
+    eq('OR4 决策条数不变（没有追加第二条）', cardOf('d-card').decisions.length, 1)
+    eq('OR5 AI 当初的提议理由没被覆盖', d.reason, 'AI 当初的提议理由')
+    eq('OR6 回灌说清「已更新驳回理由」', /已更新驳回理由/.test(resultText('tu-d')), true)
+    eq('OR7 回灌不再说「已不在卡上」（事实不符）', /不在卡上/.test(resultText('tu-d')), false)
+    eq('OR8 边车 rejected', readSession().reqproposals['tu-d'].status, 'rejected')
+    return
+  }
+
+  if (scen === 'D-old-sidecar-rejected-noreason') {
+    /* 同上，但**没填新理由**：不能把已有理由清掉，也不能白写一次盘。
+     * （同进程内 board-store 只加载一次，所以这条单独开一个场景，不跟上面合并。） */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [
+      { id: 'dec-1', conclusion: 'QA结论', reason: 'r', scope: 's', stage: 'detail', status: 'rejected', decidedBy: 'user', createdAt: 1, rejectReason: '旧理由' }
+    ] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: 'QA结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'QA结论', stage: 'detail' } }))
+    const before = bizCard(cardOf('d-card'))
+    const r = resolveReq(SESSION, 'tu-d', 'reject')
+    eq('ON1 不填理由也回 rejected', r.ok, true)
+    eq('ON2 已有理由没被清掉', cardOf('d-card').decisions[0].rejectReason, '旧理由')
+    eq('ON3 板上零写入（连 updatedAt 都不动）', bizCard(cardOf('d-card')), before)
+    eq('ON4 回灌说清「未填新理由，未改板」', /未填新理由/.test(resultText('tu-d')), true)
+    return
+  }
+
+  if (scen === 'D-ambiguous-present') {
+    /* `ambiguous` 未被这次改动带偏：**proposed 0 条、但非 proposed 同结论 ≥2** 时，
+     * 仍然报 ambiguous（不猜条目、不静默），而不是退化成「随便挑一条 present」。
+     * 这是「加了 present 一档」最容易踩的回归：`matches.length === 1` 之外的分支若写漏，
+     * 就会把 2 条里的一条当唯一命中。
+     *
+     * 文案口径（上一轮我**故意没钉**「待确认」这个词——那时产品两处 `ambiguous` 共用一句
+     * 「N 条待确认候选」，而这支的候选一条都不是待确认，钉了等于把错的措辞固化）。
+     * 现在产品按来源分了两句，可以钉死了：这一支必须说「都不是「待确认」状态」+ 真实状态罗列，
+     * 且**不得**出现「待确认候选」——用户照那句去卡里找会一条都找不到。 */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [
+      { id: 'dec-A', conclusion: '同名结论', reason: 'rA', scope: 's', stage: 'detail', status: 'rejected', decidedBy: 'user', createdAt: 1 },
+      { id: 'dec-B', conclusion: '同名结论', reason: 'rB', scope: 's', stage: 'detail', status: 'confirmed', decidedBy: 'user', createdAt: 2 }
+    ] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: '同名结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: '同名结论', stage: 'detail' } }))
+    const before = bizCard(cardOf('d-card'))
+    const r = resolveReq(SESSION, 'tu-d', 'reject', { rejectReason: '不该落盘' })
+    const m = r.message ?? ''
+    eq('AP1 非 proposed 同结论 ≥2 → 仍报 invalid（不猜）', { ok: r.ok, error: r.error }, { ok: false, error: 'invalid' })
+    eq('AP2 说清有几条相同（2 条）', /2 条结论相同/.test(m), true)
+    eq('AP2b 说清这一支都不是待确认', /都不是「待确认」状态的候选/.test(m), true)
+    eq('AP2c 不得出现「待确认候选」（用户会找不到）', /待确认候选/.test(m), false)
+    eq('AP2d 罗列真实状态与条数', { confirmed: /已确认 1 条/.test(m), rejected: /已驳回 1 条/.test(m) }, { confirmed: true, rejected: true })
+    eq('AP2e 状态按固定顺序（已确认 在 已驳回 之前）', m.indexOf('已确认 1 条') < m.indexOf('已驳回 1 条'), true)
+    eq('AP2f 让用户去「查看」而不是「处理」这些候选', { view: /查看这些候选/.test(m), handle: /处理这些候选/.test(m) }, { view: true, handle: false })
+    eq('AP3 板上零写入（没有挑一条补理由）', bizCard(cardOf('d-card')), before)
+    eq('AP4 两条都没被写理由', cardOf('d-card').decisions.map((x) => 'rejectReason' in x), [false, false])
+    eq('AP5 边车不转终态（仍 pending）', readSession().reqproposals['tu-d'].status, 'pending')
+    const r2 = resolveReq(SESSION, 'tu-d', 'accept')
+    const m2 = r2.message ?? ''
+    eq('AP6 确认分支同样报 invalid', { ok: r2.ok, error: r2.error }, { ok: false, error: 'invalid' })
+    eq('AP6b 确认分支同样是「都不是待确认」口径', { other: /都不是「待确认」状态的候选/.test(m2), noStale: /待确认候选/.test(m2) }, { other: true, noStale: false })
+    eq('AP6c 确认分支动词是「确认」', /无法确定确认的是哪一条/.test(m2), true)
+    eq('AP6d 确认分支也罗列真实状态', /已确认 1 条/.test(m2) && /已驳回 1 条/.test(m2), true)
+    eq('AP7 确认分支同样零写入', bizCard(cardOf('d-card')), before)
+    return
+  }
+
+  if (scen === 'D-present-other-status') {
+    /* 已 confirmed / superseded 时点驳回 / 确认：文案要**说出真实状态**，不能再说「可能已被删除」。 */
+    writeHome([
+      mkCard({ id: 'd-conf', seq: 1, column: 'building', decisions: [
+        { id: 'dec-c', conclusion: 'C1', reason: 'r', scope: 's', stage: 'detail', status: 'confirmed', decidedBy: 'user', createdAt: 1 }
+      ] }),
+      mkCard({ id: 'd-sup', seq: 2, column: 'building', decisions: [
+        { id: 'dec-s', conclusion: 'C2', reason: 'r', scope: 's', stage: 'detail', status: 'superseded', decidedBy: 'user', createdAt: 1 }
+      ] })
+    ],
+      (() => {
+        const sess = sessionFixture('tu-c', { cardId: 'd-conf', conclusion: 'C1', stage: 'detail' },
+          { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-conf', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'C1', stage: 'detail' } })
+        sess.reqproposals['tu-s'] = { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-sup', seq: 2, title: 'T2', cardTitle: 'T2', conclusion: 'C2', stage: 'detail' } }
+        sess.messages[1].content.push({ type: 'tool_use', id: 'tu-s', name: 'board_propose_decision', input: { cardId: 'd-sup', conclusion: 'C2', stage: 'detail' } })
+        sess.messages[2].content.push({ type: 'tool_result', toolUseId: 'tu-s', content: 'ok', isError: false })
+        return sess
+      })())
+    const beforeC = bizCard(cardOf('d-conf'))
+    const r1 = resolveReq(SESSION, 'tu-c', 'reject', { rejectReason: '想驳回' })
+    eq('PS1 已 confirmed + 驳回 → 回 rejected（用户的动作被受理）', r1.ok, true)
+    eq('PS2 文案说出「已确认」，而不是「可能已被删除」', { hasConfirmed: /已「已确认」/.test(resultText('tu-c')), hasGone: /可能已被删除|不在卡上/.test(resultText('tu-c')) }, { hasConfirmed: true, hasGone: false })
+    eq('PS3 板上零写入', bizCard(cardOf('d-conf')), beforeC)
+
+    const beforeS = bizCard(cardOf('d-sup'))
+    const r2 = resolveReq(SESSION, 'tu-s', 'accept')
+    eq('PS4 已 superseded + 确认 → invalid（不该幂等成功）', { ok: r2.ok, error: r2.error }, { ok: false, error: 'invalid' })
+    eq('PS5 文案说出「已失效」（不是「可能已被删除」）', { has: /「已失效」/.test(r2.message ?? ''), wrong: /可能已被删除/.test(r2.message ?? '') }, { has: true, wrong: false })
+    eq('PS6 板上零写入', bizCard(cardOf('d-sup')), beforeS)
+    return
+  }
+
+  if (scen === 'B-edit') {
+    /* B 卡编辑框**真的生效**：用户改的标题 / 描述要盖过 AI 工具入参，落到新建的那张卡上。
+     * 只验渲染层载荷不够——载荷传出去了、主进程不读，照样是假的。 */
+    writeHome([], sessionFixture('tu-b', { title: 'AI 原标题', description: 'AI 原描述', kind: 'req', projectId: 'p1' },
+      { status: 'pending', seed: { kind: 'reqcard', projectId: 'p1', sessionTitle: 'QA 会话' } }))
+    const r = resolveReq(SESSION, 'tu-b', 'create', { title: '  用户改的标题  ', description: '用户写的描述' })
+    eq('BE1 resolveReq ok', r.ok, true)
+    const created = readBoard().cards.find((c) => c.title === '用户改的标题')
+    eq('BE2 新卡用的是用户改的标题（trim）', !!created, true)
+    eq('BE3 新卡描述用用户写的', created?.description, '用户写的描述')
+    eq('BE4 没有多建一张 AI 原标题的卡', readBoard().cards.filter((c) => c.title === 'AI 原标题').length, 0)
+    return
+  }
+
+  if (scen === 'B-edit-none') {
+    /* 反向的一半：payload 不带 title 时**必须**沿用工具入参（旧前端向后兼容）。 */
+    writeHome([], sessionFixture('tu-b', { title: 'AI 原标题', description: 'AI 原描述', kind: 'req', projectId: 'p1' },
+      { status: 'pending', seed: { kind: 'reqcard', projectId: 'p1', sessionTitle: 'QA 会话' } }))
+    const r = resolveReq(SESSION, 'tu-b', 'create')
+    eq('BN1 resolveReq ok', r.ok, true)
+    eq('BN2 没带 payload 时沿用 AI 标题', readBoard().cards.filter((c) => c.title === 'AI 原标题').length, 1)
+    return
+  }
+
+  if (scen === 'B-edit-cleared') {
+    /* 标题被清空：**不静默沿用 AI 原值**，直接报「标题不能为空」让用户填。 */
+    writeHome([], sessionFixture('tu-b', { title: 'AI 原标题', kind: 'req', projectId: 'p1' },
+      { status: 'pending', seed: { kind: 'reqcard', projectId: 'p1', sessionTitle: 'QA 会话' } }))
+    const s0 = snap()
+    const r = resolveReq(SESSION, 'tu-b', 'create', { title: '   ' })
+    eq('BC1 清空标题 → 失败', { ok: r.ok, error: r.error }, { ok: false, error: 'invalid' })
+    eq('BC2 提示是「标题不能为空」而不是「提议里没有标题」', /标题不能为空/.test(r.message ?? ''), true)
+    eq('BC3 板上没建出卡（也没偷偷用回 AI 原标题）', snap() === s0, true)
+    return
+  }
+
+  if (scen === 'D-accept-edit') {
+    /* D 卡改了结论再确认：`conclusion` 随确认一次写盘，没改过就保持原值。 */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [{ id: 'dec-1', conclusion: 'AI 原结论', reason: 'r', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: 1 }] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: 'AI 原结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'AI 原结论', stage: 'detail', decisionId: 'dec-1' } }))
+    const r = resolveReq(SESSION, 'tu-d', 'accept', { conclusion: '  用户改过的结论  ' })
+    eq('DE1 resolveReq ok', r.ok, true)
+    const d = cardOf('d-card').decisions
+    eq('DE2 结论被用户改的值覆盖（trim）', d[0].conclusion, '用户改过的结论')
+    eq('DE3 状态升为 confirmed', d[0].status, 'confirmed')
+    eq('DE4 条数不变（就地升格）', d.length, 1)
+    eq('DE5 AI 的提议理由不受结论编辑影响', d[0].reason, 'r')
+    return
+  }
+
+  if (scen === 'D-accept-cleared') {
+    /* 结论被清空：结论必填，报错且不动板（不静默沿用旧值）。 */
+    writeHome([mkCard({ id: 'd-card', seq: 1, column: 'building', decisions: [{ id: 'dec-1', conclusion: 'AI 原结论', reason: 'r', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: 1 }] })],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: 'AI 原结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'AI 原结论', stage: 'detail', decisionId: 'dec-1' } }))
+    const s0 = snap()
+    const r = resolveReq(SESSION, 'tu-d', 'accept', { conclusion: '   ' })
+    eq('DC1 清空结论 → 失败 invalid', { ok: r.ok, error: r.error }, { ok: false, error: 'invalid' })
+    eq('DC2 板上没变（没被升成 confirmed）', snap() === s0, true)
     return
   }
 
@@ -266,7 +601,7 @@ async function runScenario(scen) {
 }
 
 /* ══════════════════ 主控 ══════════════════ */
-const SCENARIOS = ['C-confirm', 'D-accept', 'F-advance', 'F-stale', 'C-stale', 'N-noop', 'N-noop-control', 'DUP-propose', 'DUP-b-stale']
+const SCENARIOS = ['C-confirm', 'D-accept', 'D-accept-idempotent', 'D-accept-edit', 'D-accept-cleared', 'D-reject', 'D-reject-dup', 'D-reject-dup-fallback', 'D-locate-unique', 'D-old-sidecar-confirmed', 'D-old-sidecar-rejected', 'D-old-sidecar-rejected-noreason', 'D-ambiguous-present', 'D-present-other-status', 'B-edit', 'B-edit-none', 'B-edit-cleared', 'F-advance', 'F-stale', 'C-stale', 'N-noop', 'N-noop-control', 'DUP-propose', 'DUP-b-stale']
 
 function runAll() {
   const rows = []
