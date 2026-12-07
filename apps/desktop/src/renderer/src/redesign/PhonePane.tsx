@@ -343,9 +343,6 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
             </button>
           )}
         </div>
-        {/* 安全提示紧贴「已连接的手机」卡头下方：原来放在整页最底部，谁也看不到，
-            而它说的是「这台电脑上的文件、命令都能被手机操作」，必须在人决定扫码之前就看到。 */}
-        <p className="bots-warn phone-warn">{t('phone.security')}</p>
         {panelOpen && (
           <div className={`phone-panel${paired ? '' : ' is-qr'}`}>
             <button className="phone-panel__close" title={t('common.close')} aria-label={t('common.close')} onClick={closePanel}>
@@ -390,6 +387,11 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
         )}
         {hasDevices ? <DeviceRows state={state} /> : !panelOpen && <p className="bots-card__empty">{t('phone.rowNone')}</p>}
       </div>
+      {/* 安全提示：与 `BotsPane` 同一条规则——`.bots-warn` 是**页面级**的一行，和卡片平级，
+          不嵌进任何 `.bots-card`（用户原话：「用回原版的位置，就放扫码卡片的下边，不用嵌在里面」）。
+          原来放在整页最底部，谁也看不到；它说的是「这台电脑上的文件、命令都能被手机操作」，
+          必须在人决定扫码之前就看到，所以紧跟在扫码卡之后。 */}
+      <p className="bots-warn">{t('phone.security')}</p>
       {/* 自建中转：方式 / 地址 / 怎么搭。读的是本面板同一份 PhoneState（`relayUrl` 非空 = 自建）。
           局域网时整块不渲染——局域网直连不走任何服务器，摆在那里只会让人以为还得配。 */}
       <PhoneRelaySection state={state} via={via} />

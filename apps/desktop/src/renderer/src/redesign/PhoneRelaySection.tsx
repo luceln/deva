@@ -54,7 +54,7 @@
  * 一件事一张 `.bots-card`，卡片自带下边距，连底部安全警告的间隔也由它提供，不另加间距类。
  */
 import { useEffect, useState } from 'react'
-import { Check, ChevronDown, Copy, Loader2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Copy, Loader2 } from 'lucide-react'
 import type { PhoneState, PhoneVia } from '../../../shared/phone'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
@@ -467,6 +467,7 @@ export function PhoneRelaySection({
 
   return (
     <>
+      {/* 中转方式：模式开关，不属于教程，留独立一张。 */}
       <div className="bots-card">
         <div className="bots-card__row">
           <div className="bots-card__label">
@@ -491,136 +492,128 @@ export function PhoneRelaySection({
       </div>
 
       {mode === 'self' && (
-        <>
-          {/* ── 首屏（不展开任何折叠就能看到）：前置三条 → 地址框 ── */}
-
-          {/* 前置三条：只列「必须有」的三样，别扩成清单。 */}
-          <div className="bots-card">
-            <div className="bots-card__label">
+        /*
+         * **一张卡**装完整个自建中转教程（前置三条 → 地址 → 第 0 步 → 11 步）。
+         *
+         * 用户原话：「教程卡片有些啰嗦了，一个自建中转教程不就行了？搞这么多卡片」。
+         * 原来每样东西一张 `.bots-card`，一屏能堆六七张卡、每张只装一句话。
+         * 现在卡内用 `.cf-set__row` 分行（它自带 `+ .cf-set__row` 的上分隔线，是设置区现成的行体系），
+         * 只有「中转方式」留在外面独立一张——那是模式开关，不属于教程。
+         */
+        <div className="cf-set relay-tut">
+          {/* 前置三条：只列「必须有」的三样。 */}
+          <div className="cf-set__row">
+            <div className="cf-set__label">
               {t('phone.relay.preTitle')}
-              <span className="bots-card__hint">{t('phone.relay.pre1')}</span>
-              <span className="bots-card__hint">{t('phone.relay.pre2')}</span>
-              <span className="bots-card__hint">{t('phone.relay.pre3')}</span>
+              <span className="cf-set__hint">{t('phone.relay.pre1')}</span>
+              <span className="cf-set__hint">{t('phone.relay.pre2')}</span>
+              <span className="cf-set__hint">{t('phone.relay.pre3')}</span>
             </div>
           </div>
 
-          {/* 服务器地址：输入框自带 100% 宽，标签行只放行尾的保存按钮（照 phone.connectNew）。 */}
-          <div className="bots-card">
-            <div className="bots-card__row">
-              <div className="bots-card__label">
-                {t('phone.relay.url')}
-                {/* 协议状态按实际值显示。原来这行是写死的「已配好 https（443）」，
-                    用户填着 http 也被这么告知，扫码报 301 时完全不知道为什么——那是界面在撒谎。 */}
-                {check.kind === 'ok' && check.proto === 'https' && (
-                  <span className="bots-card__hint">{t('phone.relay.httpsOk')}</span>
-                )}
-                {check.kind === 'ok' && check.proto === 'http' && (
-                  <span className="cf-setrow__note--warn">
-                    {t('phone.relay.httpWarn')}
-                    <button type="button" className="relay-upgrade" onClick={() => setUrl(toHttps(url))}>
-                      {t('phone.relay.toHttps')}
-                    </button>
-                  </span>
-                )}
-                {(check.kind === 'empty' || check.kind === 'invalid') && (
-                  <span className="bots-card__hint">{t('phone.relay.urlHint')}</span>
-                )}
-              </div>
+          {/* 服务器地址：标签 + 状态在上一行，输入框与保存按钮在下一行。
+              保存按钮不放标签行——那会让它看着像标签的一部分，且把「地址」和「动作」挤在一起。 */}
+          <div className="cf-set__row relay-urlrow">
+            <div className="cf-set__label">
+              {t('phone.relay.url')}
+              {/* 协议状态按实际值显示。原来这行是写死的「已配好 https（443）」，
+                  用户填着 http 也被这么告知，扫码报 301 时完全不知道为什么——那是界面在撒谎。 */}
+              {check.kind === 'ok' && check.proto === 'https' && (
+                <span className="cf-set__hint">{t('phone.relay.httpsOk')}</span>
+              )}
+              {(check.kind === 'empty' || check.kind === 'invalid') && (
+                <span className="cf-set__hint">{t('phone.relay.urlHint')}</span>
+              )}
+            </div>
+          </div>
+          <div className="relay-urlbox">
+            <div className="relay-urlbox__field">
+              <input
+                className="cf-input"
+                value={url}
+                placeholder={t('phone.relay.urlPlaceholder')}
+                onChange={(e) => {
+                  setUrl(e.target.value)
+                  if (err) setErr('')
+                }}
+              />
               <button className="btn btn--primary btn--sm" onClick={() => void save()} disabled={!canSave}>
                 {t('phone.relay.save')}
               </button>
             </div>
-            <input
-              className="cf-input"
-              value={url}
-              placeholder={t('phone.relay.urlPlaceholder')}
-              onChange={(e) => {
-                setUrl(e.target.value)
-                if (err) setErr('')
-              }}
-            />
-            {/* 行内提示用既有的 `.cf-setrow__note--warn`（11px 橙字），不用 badge 装警告文案。 */}
-            {shownErr && <div className="cf-setrow__note--warn">{shownErr}</div>}
-          </div>
-
-          {/*
-            地址空着时，教程区域给一块遮罩式提示：命令里的地址会退回 <你的服务器公网IP> 占位，
-            照着复制容易填错，而用户此刻确实还没有这个地址。
-            **展开后就不挡**：第一次搭服务器的人正是先要读这些步骤才知道怎么拿到地址，
-            把他主动点开的内容再糊一层是敌意设计。遮罩只在「收着、还用不了」时站着。
-          */}
-          <div className="relay-guide">
             {/*
-              地址空着、教程还收着时，先给一块「还差什么」：命令里的地址会退回占位符，照着复制容易填错，
-              而用户此刻确实还没有这个地址。
-              **排在两个折叠标题之前**——它是「为什么现在还用不了」的答案，放在步骤后面等于让人先
-              划过两个看不懂的标题才读到。展开后这块不渲染：第一次搭服务器的人正是先要读步骤才知道
-              怎么拿到地址，把他主动点开的内容再糊一层是敌意设计。
+              校验提示放**输入框下面**、红色，形状照日程编辑弹窗的「红字行」（`.cf-schedprev.is-invalid`）：
+              输入框下方一行红字 + 警示图标，阻断保存。`TasksPane.tsx:914` 已经把它复用成通用提交失败提示，
+              不是日程专用样式。橙色 `.cf-setrow__note--warn` 是「风险提示」，校验失败该用红色。
             */}
-            {check.kind === 'empty' && !guideOpen && (
-              <div className="relay-guide__mask">
-                <b>{t('phone.relay.needUrl')}</b>
-                <span>{t('phone.relay.needUrlSub')}</span>
-                <button type="button" className="bots-btn" onClick={() => setGuideOpen(true)}>
-                  {t('phone.relay.expand')}
+            {shownErr && (
+              <div className="cf-schedprev is-invalid">
+                <AlertTriangle size={13} />
+                <span>{shownErr}</span>
+              </div>
+            )}
+            {check.kind === 'ok' && check.proto === 'http' && (
+              <div className="cf-schedprev is-invalid">
+                <AlertTriangle size={13} />
+                <span>{t('phone.relay.httpWarn')}</span>
+                <button type="button" className="relay-upgrade" onClick={() => setUrl(toHttps(url))}>
+                  {t('phone.relay.toHttps')}
                 </button>
               </div>
             )}
+          </div>
 
-            {/* 第 0 步：标题常显（一眼看到「先查缺什么」这件事），命令块折起来。 */}
-            <div className="bots-card">
-              <button
-                type="button"
-                className="relay-fold"
-                aria-expanded={guideOpen}
-                onClick={() => setGuideOpen(!guideOpen)}
-              >
-                <span className="cf-badge">0</span>
-                <span className="bots-card__label">
+          {/*
+            地址框下面**不再有「还没填服务器地址 + 展开」那一行**：紧跟其后的折叠头本身就带「展开」，
+            两个入口指向同一个折叠，用户看到的是同一句话加两个一样的按钮（用户原话：「这个是多余的」）。
+            地址空着这件事，输入框的占位符和 `urlHint`（未装证书前可填 http://）已经说了。
+          */}
+
+          {/* 第 0 步 + 11 步：共用一个开关（都在「完整步骤」这件事里，分两个开关会让人以为要看两遍）。
+              这里**不放步骤编号**——它是标题，编号 0 挂在标题前面会被读成「第 0 号标题」。 */}
+          <button
+            type="button"
+            className="relay-fold"
+            aria-expanded={guideOpen}
+            onClick={() => setGuideOpen(!guideOpen)}
+          >
+            <span className="cf-set__label">
+              {t('phone.relay.guide')}
+              <span className="cf-set__hint">{t('phone.relay.guideHint')}</span>
+            </span>
+            <span className="relay-fold__act">{guideOpen ? t('phone.relay.collapsing') : t('phone.relay.expand')}</span>
+            <ChevronDown size={13} className="cf-setrow__chevron" style={{ transform: guideOpen ? 'rotate(180deg)' : undefined }} />
+          </button>
+
+          {guideOpen && (
+            <div className="relay-steps">
+              {/* 第 0 步：先查缺什么，避免把整套流程从头再跑一遍。
+                  标记用「查」不用数字——它只读不装，标题的「11 步」数的是部署步骤。 */}
+              <div className="cf-set__row relay-step">
+                <span className="cf-badge">查</span>
+                <div className="cf-set__label">
                   {t('phone.relay.s0title')}
-                  <span className="bots-card__hint">{t('phone.relay.s0note')}</span>
-                </span>
-                <ChevronDown size={13} className="cf-setrow__chevron" style={{ transform: guideOpen ? 'rotate(180deg)' : undefined }} />
-              </button>
-            </div>
-
-            {/* 11 步：与第 0 步同一个开关（都在「完整步骤」这件事里，分两个开关会让人以为要看两遍）。 */}
-            <div className="bots-card">
-              <button
-                type="button"
-                className="relay-fold"
-                aria-expanded={guideOpen}
-                onClick={() => setGuideOpen(!guideOpen)}
-              >
-                <span className="bots-card__label">
-                  {t('phone.relay.guide')}
-                  <span className="bots-card__hint">{t('phone.relay.guideHint')}</span>
-                </span>
-                <span className="relay-fold__act">
-                  {guideOpen ? t('phone.relay.collapsing') : t('phone.relay.expand')}
-                </span>
-                <ChevronDown size={13} className="cf-setrow__chevron" style={{ transform: guideOpen ? 'rotate(180deg)' : undefined }} />
-              </button>
-            </div>
-
-            {guideOpen && (
-              <>
-                <div className="bots-card">
-                  {CHECK_STATE().map((c) => (
-                    <CommandBlock key={c.text.slice(0, 24)} block={c} />
-                  ))}
-                  <div className="bots-card__hint">{t('phone.relay.s0ok')}</div>
+                  <span className="cf-set__hint">{t('phone.relay.s0note')}</span>
                 </div>
-                {STEPS.map((s, i) => (
-                  <div className="bots-card" key={s.key}>
-                    <div className="bots-card__row">
-                      <span className="cf-badge">{i + 1}</span>
-                      <div className="bots-card__label">
-                        {t(`phone.relay.${s.key}title`)}
-                        <span className="bots-card__hint">{t(`phone.relay.${s.key}note`)}</span>
-                      </div>
+              </div>
+              <div className="relay-step__body">
+                {CHECK_STATE().map((c) => (
+                  <CommandBlock key={c.text.slice(0, 24)} block={c} />
+                ))}
+                <div className="cf-set__hint">{t('phone.relay.s0ok')}</div>
+              </div>
+
+              {STEPS.map((s, i) => (
+                <div key={s.key}>
+                  <div className="cf-set__row relay-step">
+                    <span className="cf-badge">{i + 1}</span>
+                    <div className="cf-set__label">
+                      {t(`phone.relay.${s.key}title`)}
+                      <span className="cf-set__hint">{t(`phone.relay.${s.key}note`)}</span>
                     </div>
-                    {/* 证书提醒邮箱：只进 acme.sh 那行，放在这一步而不是首屏（首屏只留前置+地址+第 0 步）。 */}
+                  </div>
+                  <div className="relay-step__body">
+                    {/* 证书提醒邮箱：只进 acme.sh 那行，放在这一步而不是首屏。 */}
                     {s.key === 's6' && (
                       <input
                         className="cf-input"
@@ -633,23 +626,24 @@ export function PhoneRelaySection({
                     {s.cmds(ctx).map((c) => (
                       <CommandBlock key={c.text.slice(0, 24)} block={c} />
                     ))}
-                    <div className="bots-card__hint">{t(`phone.relay.${s.key}ok`)}</div>
+                    <div className="cf-set__hint">{t(`phone.relay.${s.key}ok`)}</div>
                     <Troubleshoot items={s.fails} />
                   </div>
-                ))}
-
-                {/* 末尾：已经装好的用户只需重复「部署」这一步，别白重做一遍。 */}
-                <div className="bots-card">
-                  <div className="bots-card__label">
-                    {t('phone.relay.doneTitle')}
-                    <span className="bots-card__hint">{t('phone.relay.doneText')}</span>
-                  </div>
                 </div>
-              </>
-            )}
-          </div>
-        </>
+              ))}
+
+              {/* 末尾：已经装好的用户只需重复「部署」这一步，别白重做一遍。 */}
+              <div className="cf-set__row relay-step">
+                <div className="cf-set__label">
+                  {t('phone.relay.doneTitle')}
+                  <span className="cf-set__hint">{t('phone.relay.doneText')}</span>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       )}
+
 
       {/* 切回官方中转的过程：盖住下方整块，写清在做什么（不是瞬间跳变）。 */}
       {switching && (

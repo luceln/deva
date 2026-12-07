@@ -628,10 +628,10 @@ export const forkZhCN = {
       /* 三档之外的「没定」态。写成可点的占位而不是「无」：暗示这里能点开选。 */
       priUnset: '没定',
       /* ── 指标卡（只读计数）──
-         详情页标题下的四个只读数：停滞 / 子项完成 / 决策待确认 / 提交。
+         详情页标题下的四个只读数：停滞 / 子卡完成 / 决策待确认 / 提交。
          卡里「名称在上、大数字在下」，「天」是停滞数字的单位后缀。 */
       unitDay: '天',
-      metricKidsDone: '子项完成',
+      metricKidsDone: '子卡完成',
       metricDecisionsPending: '决策待确认',
       /* ── 描述区的富文本工具栏 ── */
       rich: {
@@ -1204,12 +1204,12 @@ export const forkZhCN = {
       official: '官方中转',
       self: '自建中转',
       url: '服务器地址',
-      urlHint: '装好证书前可以先填 http://，装好后必须改成 https://',
+      urlHint: '未装证书前可填 http://',
       urlPlaceholder: 'https://你的服务器IP 或域名',
       /* 地址协议状态：按当前填的值显示，不再写死「已配好 https」——
          那行曾让用户填着 http 却被告知已配好 https，扫码报 301 时完全不知道原因。 */
       httpsOk: 'HTTPS（443）',
-      httpWarn: 'HTTP（80）：服务器装好 https 后这个地址会连不上',
+      httpWarn: '请使用 https:// 链接',
       toHttps: '改成 https://',
       save: '保存并重新生成二维码',
       saved: '已保存，中转地址已更新为 {url}',
@@ -1219,21 +1219,18 @@ export const forkZhCN = {
       urlInvalid: '地址应形如 https://1.2.3.4 或 https://relay.example.com',
       saveFail: '保存失败，请稍后重试',
       /* 首屏前置三条：只列「必须有」的三样。 */
-      preTitle: '开始前，你手上要有',
-      pre1: '一台能 ssh 的云服务器（拿到公网 IP 和 root 密码 / 密钥）',
-      pre2: '本地有 Node ≥ 20 与 pnpm（部署那步在你自己电脑跑）',
-      pre3: '服务器放行 22 端口；以 Ubuntu 22.04 / 24.04 为准，CentOS / Rocky / EulerOS 差异写在各步里',
-      guide: '完整步骤（11 步）',
-      guideHint: '一次性动作，装好就不再改；命令里的地址跟着上面填的变',
-      /* 教程默认全收起：首屏只留「前置三条 + 地址框 + 第 0 步标题」，点开才展开。 */
+      preTitle: '开始前需要',
+      pre1: '一台能 ssh 的云服务器，有公网 IP 和 root 密码或密钥',
+      pre2: '本机有 Node ≥ 20 与 pnpm',
+      pre3: '服务器放行 22 端口',
+      guide: '搭建步骤（11 步）',
+      guideHint: '装好后只需重复第 3 步',
+      /* 教程默认全收起：首屏只留「前置三条 + 地址框 + 折叠标题」，点开才展开。 */
       expand: '展开',
       collapsing: '收起',
-      /* 切到自建但地址空着：下方区域遮罩，写清还差什么。 */
-      needUrl: '还没填服务器地址',
-      needUrlSub: '填好上面的地址，按这里的步骤搭好服务器就能用',
       /* 切回官方中转：要作废旧票据、重建连接，给个过程而不是瞬间跳变。 */
       switching: '正在切回官方中转…',
-      switchingSub: '作废旧票据并重建连接',
+      switchingSub: '旧链接将失效',
       copy: '复制',
       copied: '已复制',
       failTitle: '⚠️ 没成功？',
@@ -1825,7 +1822,7 @@ export const forkEn = {
       fieldSession: 'From',
       priUnset: 'Not set',
       unitDay: 'd',
-      metricKidsDone: 'Sub-items done',
+      metricKidsDone: 'Sub-cards done',
       metricDecisionsPending: 'Decisions to confirm',
       rich: {
         toolbar: 'Text formatting',
@@ -2277,10 +2274,10 @@ export const forkEn = {
       official: 'Official relay',
       self: 'Self-hosted',
       url: 'Server address',
-      urlHint: 'http:// works before the certificate; you must switch to https:// once it is installed',
+      urlHint: 'http:// works before the certificate is installed',
       urlPlaceholder: 'https://your-server-ip or domain',
       httpsOk: 'HTTPS (443)',
-      httpWarn: 'HTTP (80): this address stops working once the server serves https',
+      httpWarn: 'Please use an https:// link',
       toHttps: 'Switch to https://',
       save: 'Save and regenerate QR code',
       saved: 'Saved. The relay address is now {url}',
@@ -2289,18 +2286,16 @@ export const forkEn = {
       urlEmpty: 'Fill in the server address first',
       urlInvalid: 'It should look like https://1.2.3.4 or https://relay.example.com',
       saveFail: 'Could not save. Try again in a moment.',
-      preTitle: 'Before you start, have these',
-      pre1: 'A cloud server you can ssh into (public IP plus root password or key)',
-      pre2: 'Node ≥ 20 and pnpm on your own machine (the deploy step runs there)',
-      pre3: 'Port 22 open; assuming Ubuntu 22.04 / 24.04, CentOS / Rocky / EulerOS differences noted per step',
-      guide: 'Full walkthrough (11 steps)',
-      guideHint: 'One-off; once it works you never touch it. Addresses in the commands follow the field above.',
+      preTitle: 'You need',
+      pre1: 'A cloud server you can ssh into, with a public IP and root password or key',
+      pre2: 'Node ≥ 20 and pnpm on this machine',
+      pre3: 'Port 22 open on the server',
+      guide: 'Setup steps (11)',
+      guideHint: 'Once installed, only step 3 needs repeating',
       expand: 'Expand',
       collapsing: 'Collapse',
-      needUrl: 'No server address yet',
-      needUrlSub: 'Fill in the address above, then follow the steps here to set up the server',
       switching: 'Switching back to the official relay…',
-      switchingSub: 'Voiding old tickets and rebuilding the connection',
+      switchingSub: 'Old links will stop working',
       copy: 'Copy',
       copied: 'Copied',
       failTitle: '⚠️ Didn’t work?',
