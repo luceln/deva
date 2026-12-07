@@ -346,3 +346,128 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* 「改成 https://」：一句可点的动作，跟在警告文案后面。
+   用文字按钮而不是 .btn —— 它是一行提示里的一个动作，做成按钮会把整行撑高、看着像主要操作。 */
+.relay-upgrade {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.relay-upgrade:hover {
+  color: var(--fg);
+}
+
+/* 教程折叠头：整行可点（标题 + 说明 + 箭头），不另起一套按钮样式。
+   它长在 `.cf-set` 里（容器无内边距），所以按普通行排版 + 一条上分隔线。 */
+.relay-fold {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  /* 不再用负边距往卡片外撑：这一行长在 `.cf-set` 里，容器没有 padding，
+     负边距只会让内容溢出卡片边缘。改用普通行 + 上分隔线，与上下行同宽。 */
+}
+.relay-fold:hover {
+  background: var(--bg-hover);
+}
+/* 标题块吃掉剩余宽度，把「展开 / 收起」和箭头推到最右——它们是这一行的动作，
+   留在标题旁边会被当成标题的一部分读。 */
+.relay-fold .cf-set__label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.relay-fold__act {
+  flex: none;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--fg-subtle);
+}
+
+/* 切回官方中转的过程：同样是遮罩，写明「在做什么」而不是瞬间跳变。 */
+.relay-switching {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 22px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+.relay-switching b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+/* 服务器地址那一行：标签在左，保存按钮在输入框行尾（见 `.relay-urlbox__field`）。 */
+.relay-urlrow {
+  align-items: flex-start;
+}
+/* 自建中转教程：`.cf-set` 自带行分隔（`.cf-set__row + .cf-set__row`）与圆角边框，
+   正是「一张卡里多行」要的形状；它默认无底色（设置页由上级面板给），
+   而这一栏的兄弟卡是 `.bots-card`（`--bg-panel`），补一层底色与下边距，同栏观感一致。 */
+.bots-detail .cf-set {
+  margin-top: 0;
+  margin-bottom: 12px;
+  background: var(--bg-panel);
+}
+
+/* 地址输入框与它下面的校验提示：左右内边距对齐 14px（同 `.cf-set__row`），
+   顶部不留缝——它紧接上面那行的标签。 */
+.relay-urlbox {
+  padding: 0 14px 12px;
+}
+/* 地址输入框与保存按钮同一行：输入框吃掉剩余宽度，按钮固定在右端不收缩。 */
+.relay-urlbox__field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.relay-urlbox__field .cf-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.relay-urlbox__field .btn {
+  flex: none;
+}
+
+/* 步骤正文（命令块 + 判据）：与标题行同一左边界，右边界对齐行的内边距。 */
+.relay-step__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 14px 14px 42px;
+}
+
+/* 步骤标记定宽居中：数字是半角、第 0 步是「查」是全角，不定宽时后面标题的起点会差几个像素。 */
+.relay-step > .cf-badge {
+  flex: none;
+  width: 20px;
+  padding: 1px 0;
+  text-align: center;
+}
+
+/* 展开后的整段步骤：顶部一条分隔线，把它和折叠头分开。 */
+.relay-steps {
+  border-top: 1px solid var(--border);
+}
+

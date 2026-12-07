@@ -1963,10 +1963,10 @@ const COLUMN_LABEL = BOARD_COLUMN_LABEL
 /** 一张卡的一行摘要（board_list / board_search 共用）。 */
 function cardLine(c: BoardCard, projectLabel?: string): string {
   /*
-   * **子卡要标明「是哪张卡的第几个子项」**。`listCards()` 里父子平铺（那是对的：广播与
+   * **子卡要标明「是哪张卡的第几个子卡」**。`listCards()` 里父子平铺（那是对的：广播与
    * 界面都拿全量），但列表上直接平铺会让模型以为这是一张独立的需求——它会去给子卡换列、
    * 或者把父卡和它的子卡当成两件不同的事。子卡不占列，`[列]` 与「停滞 N 天」对它都没意义
-   * （那两个描述的是父卡的位置），用子项标记替掉。
+   * （那两个描述的是父卡的位置），用子卡标记替掉。
    */
   const child = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
   const bits = [
@@ -1974,7 +1974,7 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
     `#${c.seq}`,
     c.title,
     c.parentId
-      ? `↳ 子项${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
+      ? `↳ 子卡${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
       : `[${COLUMN_LABEL[c.column]}]`,
     c.priority ? c.priority : '',
     c.draft ? '（草稿）' : '',
