@@ -9,11 +9,12 @@
  *
  * ## 覆盖
  *
- *  - 入口②：分段控件直接切「官方中转」（这条连保存都不用点，最易断手机）；
- *  - 入口②'：自建保存按钮换一个新地址；
- *  - 无设备：上面两个入口都**不该**出 warning（只有 success）；
- *  - 入口①：「保存按钮 + official 模式」在当前 UI 下**不可达**（保存按钮长在 `mode === 'self'` 块里），
- *    只能做静态校验（见文件末尾 STATIC 段）：确认那个分支也写了同样的 guard。
+ *  - 切官方：分段控件直接切「官方中转」（这条连保存都不用点，最易断手机，也是切官方的**唯一**入口）；
+ *  - 保存自建：自建保存按钮换一个新地址；
+ *  - 无设备：上面两条都**不该**出 warning（只有 success）。
+ *
+ * 早先 `save()` 里还有一条 `mode === 'official'` 分支，但它被 `{mode === 'self' && …}` 包住、
+ * 永远进不去，已删（切官方一律走 `switchMode`）；原来针对它的 STATIC 校验也一并删了。
  *
  * ## toast 判定
  *
@@ -24,7 +25,7 @@
  *   node .deva/qa/check-relay-rescan-toast.mjs --devices=0
  *   node .deva/qa/check-relay-rescan-toast.mjs --devices=1 [--remove-device] [--cleanup]
  */
-import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 
 const argv = process.argv.slice(2)
 const flag = (name, def = false) => (argv.includes(`--${name}`) ? true : def)
@@ -37,7 +38,6 @@ const REMOVE_DEVICE = flag('remove-device')
 const CLEANUP = flag('cleanup')
 const SHOTS = '.deva/qa/dist/relay-qr'
 const RESCAN = '地址变了，已配对的手机需要重新扫码连接'
-const SAVED_OFFICIAL = '已切回官方中转'
 
 const PORT = 9500
 const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()
@@ -167,21 +167,24 @@ const ensureSelf = async () => {
 await ensureSelf()
 ok('前置：已处于自建中转', (await ev(`window.deva.phone.getState()`)).relayUrl !== '')
 
-/* ── 入口②：分段控件直接切「官方中转」 ── */
+/* ── 切官方（唯一入口）：分段控件直接切「官方中转」 ── */
 await waitToastClear()
 ok('切官方前屏上无 toast', (await ev(`document.querySelectorAll('.toast').length`)) === 0)
 await clickText('官方中转', '.cf-seg__opt')
 const tSeg = await captureToasts()
-ok('入口② 切官方：有 success', hasSuccess(tSeg), JSON.stringify(tSeg))
-ok(`入口② 切官方：${EXPECT_DEVICES > 0 ? '有' : '无'}重扫 warning`, hasWarning(tSeg) === EXPECT_DEVICES > 0, JSON.stringify(tSeg))
+ok('切官方：有 success', hasSuccess(tSeg), JSON.stringify(tSeg))
+ok(`切官方：${EXPECT_DEVICES > 0 ? '有' : '无'}重扫 warning`, hasWarning(tSeg) === EXPECT_DEVICES > 0, JSON.stringify(tSeg))
 if (EXPECT_DEVICES > 0) {
   const w = tSeg.find((t) => t.variant === 'warning')
-  ok('入口② warning 文案是「需重新扫码」', !!w && w.msg.includes(RESCAN), w ? w.msg : 'none')
+  ok('切官方 warning 文案是「需重新扫码」', !!w && w.msg.includes(RESCAN), w ? w.msg : 'none')
 }
 await shot(`toast-seg-official-${EXPECT_DEVICES}`)
-ok('入口② 配置真的切回官方（relayUrl 空）', (await ev(`window.deva.phone.getState()`)).relayUrl === '')
+ok('切官方：配置真的落盘成空串（relayUrl 空）', (await ev(`window.deva.phone.getState()`)).relayUrl === '')
+/* 切官方不依赖保存按钮：自建区整块收起，保存按钮应当**不在** DOM 里（它长在 `{mode === 'self' && …}` 内） */
+const saveBtnInOfficial = await ev(`Array.from(document.querySelectorAll('button')).filter(b => b.textContent.includes('保存并重新生成二维码')).length`)
+ok('切官方后保存按钮已随自建区收起（切官方不靠它）', saveBtnInOfficial === 0, `保存按钮数=${saveBtnInOfficial}`)
 
-/* ── 入口②'：自建保存按钮换一个新地址 ── */
+/* ── 保存自建：保存按钮换一个新地址 ── */
 await waitToastClear()
 await clickText('自建中转', '.cf-seg__opt')
 await wait(400)
@@ -193,8 +196,11 @@ ok('自建地址框可写', (await ev(`(() => {
 })()`)) === 'https://127.0.0.8:9')
 await clickText('保存并重新生成二维码')
 const tSave = await captureToasts()
-ok('入口②\' 保存自建：有 success', hasSuccess(tSave), JSON.stringify(tSave))
-ok(`入口②\' 保存自建：${EXPECT_DEVICES > 0 ? '有' : '无'}重扫 warning`, hasWarning(tSave) === EXPECT_DEVICES > 0, JSON.stringify(tSave))
+ok('保存自建：有 success', hasSuccess(tSave), JSON.stringify(tSave))
+ok(`保存自建：${EXPECT_DEVICES > 0 ? '有' : '无'}重扫 warning`, hasWarning(tSave) === EXPECT_DEVICES > 0, JSON.stringify(tSave))
+/* 保存按钮本身：切到自建时它必须在，且这次保存确实把它按的地址写进去了 */
+ok('自建区保存按钮在（切自建后可见）', (await ev(`Array.from(document.querySelectorAll('button')).filter(b => b.textContent.includes('保存并重新生成二维码')).length`)) === 1)
+ok('保存按钮真的落盘了新地址', (await ev(`window.deva.phone.getState()`)).relayUrl === 'https://127.0.0.8:9')
 await shot(`toast-save-self-${EXPECT_DEVICES}`)
 
 /* ── 可选：移除设备后复验静默（同一会话内，验 devices=0 的静默） ── */
@@ -223,13 +229,6 @@ if (REMOVE_DEVICE) {
   const tSilent2 = await captureToasts()
   ok('无设备：切官方只 success、无 warning', hasSuccess(tSilent2) && !hasWarning(tSilent2), JSON.stringify(tSilent2))
 }
-
-/* ── STATIC：入口①（保存按钮 + official 模式）不可达，只能静态确认分支里也写了 guard ── */
-const src = readFileSync('apps/desktop/src/renderer/src/redesign/PhoneRelaySection.tsx', 'utf8')
-const officialSaveBranch = /if \(mode === 'official'\) \{[\s\S]*?if \(before !== '' && state\.devices\.length > 0\)[\s\S]*?phone\.relay\.rescan[\s\S]*?return\s*\n\s*\}/.test(src)
-ok('STATIC 入口①（save/ official 分支）也带 before + devices 的 guard', officialSaveBranch)
-const segBranch = /if \(m === 'official' && state\.relayUrl\) \{[\s\S]*?if \(before !== '' && state\.devices\.length > 0\)[\s\S]*?phone\.relay\.rescan/.test(src)
-ok('STATIC 入口②（switchMode/ official 分支）带同样 guard', segBranch)
 
 /* ── 清理 ── */
 if (CLEANUP) {

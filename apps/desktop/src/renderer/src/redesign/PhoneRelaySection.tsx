@@ -346,19 +346,14 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
     }
   }
 
+  /**
+   * 保存自建地址。只负责自建：保存按钮长在 `mode === 'self'` 区块里，
+   * 切回官方走分段控件（`switchMode` 里当场落盘），这里不需要 official 分支。
+   */
   const save = async (): Promise<void> => {
     if (busy) return
     /* `before` 必须在 `applyRelay` 之前取：它成功后会改 `state.relayUrl`，之后再取就恒等于新值。 */
     const before = state.relayUrl
-    if (mode === 'official') {
-      if (!(await applyRelay(''))) return
-      toast.show({ variant: 'success', message: t('phone.relay.savedOfficial') })
-      /* 切官方同样 `setRelay('')` → 主进程 `cancelPairTickets(true)` 作废旧票据，已配对手机必须重扫。 */
-      if (before !== '' && state.devices.length > 0) {
-        toast.show({ variant: 'warning', message: t('phone.relay.rescan') })
-      }
-      return
-    }
     if (!url.trim()) {
       setErr(t('phone.relay.urlEmpty'))
       return
