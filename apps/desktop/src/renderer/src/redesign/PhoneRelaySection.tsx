@@ -4,28 +4,54 @@
  * ## 为什么需要它
  *
  * 「手机版走官方中转还是自建中转」现在只能改 `~/.deva-plus/config.json` 里
- * `remote.bots[platform=web].settings.relayUrl`，而且**必须先退出程序**再改。用户自己搭了
- * 华为云中转（https，公网 IP），每次换地址都被逼着退程序手改文件。这一块把这件事搬到界面上。
+ * `remote.bots[platform=web].settings.relayUrl`，而且**必须先退出程序**再改。用户自己搭了一台云服务器
+ * 当中转（https + 公网地址），每次换地址都被逼着退程序手改文件。这一块把这件事搬到界面上。
  *
- * ## 类名为什么是 `.bots-card` 而不是 `.cf-set`
+ * ## 通用性（用户点名的两句）
  *
- * 这个区块长在「Deva 手机版」详情里，那个面板（`PhonePane` / `BotsPane`）的每张卡都是
- * `.bots-card`（`padding: 14px 16px`、`margin-bottom: 12px`、一行一个「标签 + 副说明 + 控件」）。
- * `.cf-set` 是设置/备份/导入那些面板的表单行体系（`padding: 12px 14px`、行间 `border-top`）——
- * 把它塞进手机面板会和上面的卡差一档内边距，两块卡片密度对不上。
- * 所以这里**照本面板的写法**：一件事一张 `.bots-card`，卡片自己带 12px 下边距，
- * 连底部安全警告的间隔也由这张卡的 `margin-bottom` 提供（与 `BotsPane` 一致，不再另加间距类）。
+ * 「你这个是按我们自己服务器写的是吧？能不能做通用的」「我们发了三个端，linux、mac、win 客户端，
+ * 云服务器的系统也不一样」。三处硬绑已解开：
+ *
+ * 1. **地址自动替换**：`<你的服务器公网IP>` 不是死占位符。用户在地址框填 `https://1.2.3.4` 或
+ *    `https://relay.example.com`，下面每段命令里的地址自动换成解析出的 hostname（剥协议 / 路径 / 端口，
+ *    保留域名或 IP）。框空着就还是醒目占位，不会变空白。
+ * 2. **服务器发行版**：**不做 tab**（维护两套整篇指引必漂）。主线 Ubuntu 22.04/24.04，CentOS / Rocky /
+ *    EulerOS 的差异在对应命令行内注明（`# CentOS / Rocky / EulerOS: …`）。防火墙两套都写——那里的差异
+ *    不是一条命令能概括，且最易失败。
+ * 3. **本地客户端三平台**：只影响一条 `ssh` 命令，在「① 连上服务器」下加一句注解即可（Windows 10/11
+ *    自带 ssh，PowerShell 里粘贴；macOS / Linux 用终端）。**不做三平台切换器，也不写三套步骤。**
+ *
+ * ## 结构：第 0 步 + 四段式
+ *
+ * 首屏不展开任何折叠，只放「前置条件三条 + 服务器地址框 + 第 0 步状态检查」，让「我现在到底还差什么」
+ * 一眼可见。之后每一步固定四段：标题 → 一句说明（≤25 字，不讲原理）→ 命令块 → **✅ 看到这个就算成功**
+ * （常显，机器可判定的输出）→ **⚠️ 没成功？**（折叠，2–3 条 症状→修法）。
+ *
+ * 判据一律取「能机器判定的输出」：装 Node 看 `node -v`、部署看 `systemctl is-active`、**放行端口要看
+ * 手机 4G 打开 `http://<IP>` 能出页面**（服务器自己 `curl` 只证明本机，是最常见的假成功）。
+ *
+ * ## 几条硬约束（有出处，别改回去）
+ *
+ * - **申请证书不幂等**：Let's Encrypt 对同一标识符 7 天内最多签 5 张，官方点名「反复重装排障」是主因
+ *   （https://letsencrypt.org/docs/rate-limits/）。这一步必须写明「重跑会跳过、`--force` 才重签、
+ *   排错用 `--staging` 试跑」。
+ * - **配置写盘**：本指引改的整份文件（nginx 站点）用「先备份 + 覆盖式 heredoc」写，不用 `>>` 追加。
+ *   `relay.env` 例外：它是程序生成、含未知变量，覆盖会丢变量，所以用 `sed` 就地改 + `grep` 守卫补行
+ *   （幂等，等价于「缺则补」）。
+ * - **重载用 `nginx -t && systemctl reload`**，不用 `restart`（reload 不中断、语法错自动回滚）。
+ * - **命令块不带 `$` 前缀、不混预期输出**（否则复制下来会报错），预期输出只写在 ✅ 判据行。
+ * - **不为 Win/mac/Linux 做切换器**，也不把三平台命令堆成一坨。
  *
  * ## 本轮的边界（原型）
  *
- * - **不接 IPC、不写配置**：`mode` / `url` 是本地 `useState`，保存只弹一句假成功。
- * - 输入的控件用现成的 `.cf-input` / `.cf-seg` / `.btn`；命令块复用对话里 `.md-code` 那一套
- *   （等宽 + 复制按钮），等宽与复制行为不另起一份。
- * - 命令原文来自 `docs/手机版自建服务器接入说明.md` 第三节，一个字符不改（`<公网IP>` 是占位）。
+ * 不接 IPC、不写配置：`mode` / `url` / 邮箱是本地 `useState`，保存只弹一句假成功。命令与占位符
+ * **不进 i18n**（只翻说明文字）。
  *
- * ## 折叠区为什么默认收起
+ * ## 类名为什么是 `.bots-card`
  *
- * 「怎么搭」是一次性动作，搭完永远不再看；常驻展开会把「选方式 / 填地址」这两件常做的事挤下去。
+ * 这个区块长在「Deva 手机版」详情里，那个面板每张卡都是 `.bots-card`（`padding: 14px 16px`、
+ * `margin-bottom: 12px`）。`.cf-set` 是设置/备份面板的表单行体系，密度差一档。所以照本面板写法：
+ * 一件事一张 `.bots-card`，卡片自带下边距，连底部安全警告的间隔也由它提供，不另加间距类。
  */
 import { useState } from 'react'
 import { Check, ChevronDown, Copy } from 'lucide-react'
@@ -34,59 +60,132 @@ import { useToast } from '../components/ToastProvider'
 
 type RelayMode = 'official' | 'self'
 
-/** 一条可复制的命令块：`lang` 只用于头部标签，`text` 原样喂给剪贴板。 */
+/** 一条可复制的命令块：`lang` 只用于头部标签，`text` 原样喂给剪贴板（不含预期输出）。 */
 type CmdBlock = { lang: string; text: string }
 
-/** 服务器端一步：标题 + 一句说明 + 一到两段命令（nginx 片段与随后那条 reload 是两段）。 */
-type Step = { title: string; note: string; cmds: CmdBlock[] }
+/** 命令生成时能用的变量：地址、证书提醒邮箱。 */
+type Ctx = { host: string; email: string }
 
-const NODE20: CmdBlock = {
-  lang: 'bash',
-  text: `curl -fsSL https://deb.nodesource.com/setup_20.x -o /tmp/nodesource.sh
-bash /tmp/nodesource.sh
-apt-get install -y nodejs
-node -v    # 应 ≥ v20`
+/** 一步：标题 / 说明 / 命令 / 判据（✅）/ 排障（⚠️，i18n key 列表）。 */
+type Step = {
+  key: string
+  cmds: (c: Ctx) => CmdBlock[]
+  fails: string[]
 }
 
-const DEPLOY: CmdBlock = { lang: 'bash', text: 'pnpm relay-node:deploy root@<公网IP>' }
+/** 地址：填了就换成填的，空着保留醒目占位（不能是空白）。 */
+const IP_PLACEHOLDER = '<你的服务器公网IP>'
+const ip = (c: Ctx): string => c.host || IP_PLACEHOLDER
 
-const HOST: CmdBlock = {
-  lang: 'bash',
-  text: `sed -i 's/^#\\? *HOST=.*/HOST=127.0.0.1/' /etc/deva-relay/relay.env
-grep -q '^HOST=' /etc/deva-relay/relay.env || echo 'HOST=127.0.0.1' >> /etc/deva-relay/relay.env
-systemctl restart deva-relay
-ss -lntp | grep 8787    # 应看到 127.0.0.1:8787`
+/**
+ * 从用户填的地址里取出 hostname：`https://1.2.3.4:8443/x` → `1.2.3.4`。
+ * 没写协议也认（`1.2.3.4` 当 `https://1.2.3.4`）；解析不出来就回空串，让占位顶上去。
+ * 用 `URL` 而不是正则：端口、路径、大小写、IPv6 方括号都由它处理，自己写正则会漏。
+ */
+function hostOf(raw: string): string {
+  const v = raw.trim()
+  if (!v) return ''
+  try {
+    return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v : `https://${v}`).hostname
+  } catch {
+    return ''
+  }
 }
 
-const NGINX_ACME: CmdBlock = {
-  lang: 'bash',
-  text: `apt-get update
-apt-get install -y nginx socat cron
-curl -fsS https://get.acme.sh | sh -s email=你的邮箱@example.com`
-}
+/* ── 各步的命令（无 `$` 前缀、不带预期输出；`#` 只用于「换个系统怎么改」，不讲原理） ── */
 
-const SIGN: CmdBlock = {
-  lang: 'bash',
-  text: `~/.acme.sh/acme.sh --issue --server letsencrypt -d <公网IP> \\
-  -w /var/www/letsencrypt --certificate-profile shortlived --days 3`
-}
+/** 第 0 步：一条命令看清服务器现在缺什么。 */
+const CHECK_STATE = (): CmdBlock[] => [
+  {
+    lang: 'bash',
+    text: `for c in node nginx; do printf '%-8s %s\\n' "$c" "$(command -v $c || echo 未安装)"; done
+systemctl is-active nginx deva-relay`
+  }
+]
 
-const INSTALL_CERT: CmdBlock = {
-  lang: 'bash',
-  text: `mkdir -p /etc/nginx/ssl
-~/.acme.sh/acme.sh --install-cert -d <公网IP> --ecc \\
-  --key-file /etc/nginx/ssl/ip.key \\
-  --fullchain-file /etc/nginx/ssl/ip.crt \\
+const SSH = (c: Ctx): CmdBlock[] => [{ lang: 'bash', text: `ssh root@${ip(c)}` }]
+
+const NODE = (): CmdBlock[] => [
+  { lang: 'bash', text: 'sudo apt install -y nodejs        # CentOS / Rocky / EulerOS: sudo dnf install -y nodejs' }
+]
+
+/** 部署在**自己的电脑**、项目根目录执行（不是服务器上）。 */
+const DEPLOY = (c: Ctx): CmdBlock[] => [{ lang: 'bash', text: `pnpm relay-node:deploy root@${ip(c)}` }]
+
+/** 让 relay 只听本机：sed 就地改 + grep 守卫补行（覆盖整份会丢 relay.env 里其它变量）。 */
+const HOST_ONLY = (): CmdBlock[] => [
+  {
+    lang: 'bash',
+    text: `sudo sed -i 's/^#\\? *HOST=.*/HOST=127.0.0.1/' /etc/deva-relay/relay.env
+grep -q '^HOST=' /etc/deva-relay/relay.env || echo 'HOST=127.0.0.1' | sudo tee -a /etc/deva-relay/relay.env
+sudo systemctl restart deva-relay`
+  }
+]
+
+const NGINX = (): CmdBlock[] => [
+  { lang: 'bash', text: 'sudo apt install -y nginx          # CentOS / Rocky / EulerOS: sudo dnf install -y nginx' }
+]
+
+/** acme.sh 官方安装（唯一的官方方式就是 curl | sh，脚本来自 acmesh-official/acme.sh）。 */
+const ACME = (c: Ctx): CmdBlock[] => [
+  {
+    lang: 'bash',
+    text: c.email ? `curl https://get.acme.sh | sh -s email=${c.email}` : 'curl https://get.acme.sh | sh'
+  }
+]
+
+/** 80 站点：整份文件我们完全掌握，用「先备份 + 覆盖式 heredoc」，不用 `>>` 追加。 */
+const SITE80 = (): CmdBlock[] => [
+  {
+    lang: 'bash',
+    text: `sudo cp /etc/nginx/sites-available/deva-relay /etc/nginx/sites-available/deva-relay.bak 2>/dev/null
+sudo mkdir -p /var/www/letsencrypt/.well-known/acme-challenge
+sudo tee /etc/nginx/sites-available/deva-relay >/dev/null <<'EOF'
+server {
+    listen 80 default_server;
+    server_name _;
+    root /var/www/letsencrypt;
+    location /.well-known/acme-challenge/ { try_files $uri =404; }
+    location / { return 404; }
+}
+EOF
+sudo ln -sf /etc/nginx/sites-available/deva-relay /etc/nginx/sites-enabled/deva-relay
+sudo nginx -t && sudo systemctl reload nginx`
+  }
+]
+
+/** 防火墙：两套都写（差异不是一条命令能概括，且这一步最易失败）。 */
+const FIREWALL = (): CmdBlock[] => [
+  { lang: 'bash', text: 'sudo ufw allow 80,443/tcp' },
+  { lang: 'bash', text: 'sudo firewall-cmd --permanent --add-service={http,https} && sudo firewall-cmd --reload' }
+]
+
+/** 申请证书：绝不幂等的那一步（限流说明写在 note / fails 里）。 */
+const ISSUE = (c: Ctx): CmdBlock[] => [
+  {
+    lang: 'bash',
+    text: `sudo ~/.acme.sh/acme.sh --issue -d ${ip(c)} -w /var/www/letsencrypt \\
+  --server letsencrypt --certificate-profile shortlived --days 3`
+  }
+]
+
+/** 安装证书 + 443 反代：同样是整份文件，覆盖式 heredoc。 */
+const CERT443 = (c: Ctx): CmdBlock[] => [
+  {
+    lang: 'bash',
+    text: `sudo mkdir -p /etc/nginx/ssl
+sudo ~/.acme.sh/acme.sh --install-cert -d ${ip(c)} --ecc \\
+  --key-file /etc/nginx/ssl/ip.key --fullchain-file /etc/nginx/ssl/ip.crt \\
   --reloadcmd "systemctl reload nginx"`
-}
-
-const NGINX_443: CmdBlock = {
-  lang: 'nginx',
-  text: `map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+  },
+  {
+    lang: 'bash',
+    text: `sudo cp /etc/nginx/sites-available/deva-relay /etc/nginx/sites-available/deva-relay.bak 2>/dev/null
+sudo tee /etc/nginx/sites-available/deva-relay >/dev/null <<'EOF'
+map $http_upgrade $connection_upgrade { default upgrade; "" close; }
 
 server {
     listen 80 default_server;
-    listen [::]:80 default_server;
     server_name _;
     root /var/www/letsencrypt;
     location /.well-known/acme-challenge/ { try_files $uri =404; }
@@ -95,7 +194,6 @@ server {
 
 server {
     listen 443 ssl http2 default_server;
-    listen [::]:443 ssl http2 default_server;
     server_name _;
     ssl_certificate /etc/nginx/ssl/ip.crt;
     ssl_certificate_key /etc/nginx/ssl/ip.key;
@@ -109,36 +207,29 @@ server {
         proxy_send_timeout 3600s;
         proxy_buffering off;
     }
-}`
 }
-
-const RELOAD: CmdBlock = { lang: 'bash', text: 'nginx -t && systemctl reload nginx' }
-
-const VERIFY: CmdBlock = {
-  lang: 'bash',
-  text: `# 从外网（任意外部机器）：
-curl https://<公网IP>/healthz        # 期望 ok，且不加 -k 也能过证书验证
-curl -I http://<公网IP>/             # 期望 301 跳到 https`
-}
-
-const RENEW: CmdBlock = {
-  lang: 'bash',
-  text: `crontab -l | grep acme      # 应有 48 5,11,17,23 * * * ... --cron
-~/.acme.sh/acme.sh --cron --home /root/.acme.sh   # 演练，应显示下次续期时间`
-}
-
-/** 八步：文案 key 按下标拼（`phone.relay.s1title` / `s1note`），命令块是常量。 */
-const STEPS: Step[] = [
-  { title: 's1title', note: 's1note', cmds: [NODE20] },
-  { title: 's2title', note: 's2note', cmds: [DEPLOY] },
-  { title: 's3title', note: 's3note', cmds: [HOST] },
-  { title: 's4title', note: 's4note', cmds: [NGINX_ACME] },
-  { title: 's5title', note: 's5note', cmds: [SIGN] },
-  { title: 's6title', note: 's6note', cmds: [INSTALL_CERT, NGINX_443, RELOAD] },
-  { title: 's7title', note: 's7note', cmds: [VERIFY] },
-  { title: 's8title', note: 's8note', cmds: [RENEW] }
+EOF
+sudo nginx -t && sudo systemctl reload nginx`
+  }
 ]
 
+/**
+ * 十一步。顺序按「先看清状态 → 连上 → 装依赖 → 部署 → 收紧 → 放行 → 签证书 → 上 https」排；
+ * 「放行端口」必须排在「申请证书」之前，否则 Let's Encrypt 的 80 验证进不来。
+ */
+const STEPS: Step[] = [
+  { key: 's1', cmds: SSH, fails: ['s1f1', 's1f2'] },
+  { key: 's2', cmds: NODE, fails: ['s2f1', 's2f2'] },
+  { key: 's3', cmds: DEPLOY, fails: ['s3f1', 's3f2'] },
+  { key: 's4', cmds: HOST_ONLY, fails: ['s4f1'] },
+  { key: 's5', cmds: NGINX, fails: ['s5f1'] },
+  { key: 's6', cmds: ACME, fails: ['s6f1'] },
+  { key: 's7', cmds: SITE80, fails: ['s7f1', 's7f2'] },
+  { key: 's8', cmds: FIREWALL, fails: ['s8f1', 's8f2'] },
+  { key: 's9', cmds: ISSUE, fails: ['s9f1', 's9f2', 's9f3'] },
+  { key: 's10', cmds: CERT443, fails: ['s10f1', 's10f2'] },
+  { key: 's11', cmds: () => [], fails: ['s11f1'] }
+]
 /** 命令块：结构照对话里的 `.md-code`（头部语言名 + 复制），复制走原生桥、失败回退。 */
 function CommandBlock({ block }: { block: CmdBlock }): React.JSX.Element {
   const { t } = useI18n()
@@ -166,19 +257,47 @@ function CommandBlock({ block }: { block: CmdBlock }): React.JSX.Element {
   )
 }
 
+/** 「⚠️ 没成功？」折叠：只折排障，命令和判据始终常显（不嵌套折叠）。 */
+function Troubleshoot({ items }: { items: string[] }): React.JSX.Element {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" className="bots-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {t('phone.relay.failTitle')}
+        <ChevronDown
+          size={13}
+          className="cf-setrow__chevron"
+          style={{ transform: open ? 'rotate(180deg)' : undefined }}
+        />
+      </button>
+      {open && (
+        <div className="bots-card__hint">
+          {items.map((k) => (
+            <div key={k}>{t(`phone.relay.${k}`)}</div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}
+
 export function PhoneRelaySection(): React.JSX.Element {
   const { t } = useI18n()
   const toast = useToast()
-  /* 原型：本地状态。真接的时候这两项由 `phone.state` 里的 relayUrl 初始化。 */
+  /* 原型：本地状态。真接的时候 url / email 由 `phone.state` 里的 relayUrl 初始化。 */
   const [mode, setMode] = useState<RelayMode>('official')
   const [url, setUrl] = useState('')
-  const [open, setOpen] = useState(false)
+  const [email, setEmail] = useState('')
+
+  /* 命令里要用的变量只在这里算一次，往下都是纯展示。 */
+  const ctx: Ctx = { host: hostOf(url), email: email.trim() }
 
   /* 假保存：只弹一句成功提示，不写配置。 */
   const save = (): void => {
     toast.show({
       variant: 'success',
-      message: t('phone.relay.saved').replace('{url}', url || t('phone.relay.emptyUrl'))
+      message: t('phone.relay.saved').replace('{url}', ctx.host ? `https://${ctx.host}` : t('phone.relay.emptyUrl'))
     })
   }
 
@@ -206,79 +325,94 @@ export function PhoneRelaySection(): React.JSX.Element {
         </div>
       </div>
 
-      {/* 官方中转：地址与「怎么搭」都无关，整段不渲染（只留上面那张「中转方式」卡）。 */}
       {mode === 'self' && (
-        <div className="bots-card">
-          {/* 输入框不挤在标签旁边：`.cf-input` 本来就是占满一行宽的控件（`width: 100%`），
-              挤进标签行会把「服务器地址」压成两行。照 `phone.connectNew` 那张卡的形状——
-              标签行放行尾动作，宽控件放在行下面的块里。 */}
-          <div className="bots-card__row">
-            <div className="bots-card__label">
-              {t('phone.relay.url')}
-              <span className="bots-card__hint">{t('phone.relay.urlHint')}</span>
-            </div>
-            <button className="btn btn--primary btn--sm" onClick={save}>
-              {t('phone.relay.save')}
-            </button>
-          </div>
-          <input
-            className="cf-input"
-            value={url}
-            placeholder={t('phone.relay.urlPlaceholder')}
-            onChange={(e) => setUrl(e.target.value)}
-          />
-        </div>
-      )}
+        <>
+          {/* ── 首屏（不展开任何折叠就能看到）：前置三条 → 地址框 → 第 0 步 ── */}
 
-      {/* 搭建指引：一行标签 + 行尾按钮（与上面「已连接的手机」那张卡的形状一致），
-          展开内容作为同一张卡下面的块。 */}
-      {mode === 'self' && (
-        <div className="bots-card">
-          <div className="bots-card__row">
+          {/* 前置三条：只列「必须有」的三样，别扩成清单。 */}
+          <div className="bots-card">
+            <div className="bots-card__label">
+              {t('phone.relay.preTitle')}
+              <span className="bots-card__hint">{t('phone.relay.pre1')}</span>
+              <span className="bots-card__hint">{t('phone.relay.pre2')}</span>
+              <span className="bots-card__hint">{t('phone.relay.pre3')}</span>
+            </div>
+          </div>
+
+          {/* 服务器地址：输入框自带 100% 宽，标签行只放行尾的保存按钮（照 phone.connectNew）。 */}
+          <div className="bots-card">
+            <div className="bots-card__row">
+              <div className="bots-card__label">
+                {t('phone.relay.url')}
+                <span className="bots-card__hint">{t('phone.relay.urlHint')}</span>
+              </div>
+              <button className="btn btn--primary btn--sm" onClick={save}>
+                {t('phone.relay.save')}
+              </button>
+            </div>
+            <input
+              className="cf-input"
+              value={url}
+              placeholder={t('phone.relay.urlPlaceholder')}
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          </div>
+
+          {/* 第 0 步：先看清现在缺什么，避免把整套流程从头再跑一遍。 */}
+          <div className="bots-card">
+            <div className="bots-card__row">
+              <span className="cf-badge">0</span>
+              <div className="bots-card__label">
+                {t('phone.relay.s0title')}
+                <span className="bots-card__hint">{t('phone.relay.s0note')}</span>
+              </div>
+            </div>
+            {CHECK_STATE().map((c) => (
+              <CommandBlock key={c.text.slice(0, 24)} block={c} />
+            ))}
+            <div className="bots-card__hint">{t('phone.relay.s0ok')}</div>
+          </div>
+
+          {/* ── 下面 11 步全部常显（命令与判据不藏进折叠）；只有排障可折。 ── */}
+          <div className="bots-card">
             <div className="bots-card__label">
               {t('phone.relay.guide')}
               <span className="bots-card__hint">{t('phone.relay.guideHint')}</span>
             </div>
-            <button className="bots-btn" aria-expanded={open} onClick={() => setOpen(!open)}>
-              {t('phone.relay.fold')}
-              <ChevronDown
-                size={13}
-                className="cf-setrow__chevron"
-                style={{ transform: open ? 'rotate(180deg)' : undefined }}
-              />
-            </button>
           </div>
-        </div>
-      )}
 
-      {mode === 'self' && open && (
-        <>
-          <div className="bots-card">
-            {/* 说明挂在标签列里（`gap: 3px`），不另用 `<p>` —— 段落自带 UA 外边距，
-                那是不在设计系统里的数值。 */}
-            <div className="bots-card__label">
-              {t('phone.relay.serverTitle')}
-              <span className="bots-card__hint">{t('phone.relay.serverHint')}</span>
-            </div>
-          </div>
           {STEPS.map((s, i) => (
-            <div className="bots-card" key={s.title}>
+            <div className="bots-card" key={s.key}>
               <div className="bots-card__row">
                 <span className="cf-badge">{i + 1}</span>
                 <div className="bots-card__label">
-                  {t(`phone.relay.${s.title}`)}
-                  <span className="bots-card__hint">{t(`phone.relay.${s.note}`)}</span>
+                  {t(`phone.relay.${s.key}title`)}
+                  <span className="bots-card__hint">{t(`phone.relay.${s.key}note`)}</span>
                 </div>
               </div>
-              {s.cmds.map((c) => (
+              {/* 证书提醒邮箱：只进 acme.sh 那行，放在这一步而不是首屏（首屏只留前置+地址+第 0 步）。 */}
+              {s.key === 's6' && (
+                <input
+                  className="cf-input"
+                  type="email"
+                  value={email}
+                  placeholder={t('phone.relay.emailPlaceholder')}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              )}
+              {s.cmds(ctx).map((c) => (
                 <CommandBlock key={c.text.slice(0, 24)} block={c} />
               ))}
+              <div className="bots-card__hint">{t(`phone.relay.${s.key}ok`)}</div>
+              <Troubleshoot items={s.fails} />
             </div>
           ))}
+
+          {/* 末尾：已经装好的用户只需重复「部署」这一步，别白重做一遍。 */}
           <div className="bots-card">
             <div className="bots-card__label">
-              {t('phone.relay.clientTitle')}
-              <span className="bots-card__hint">{t('phone.relay.clientText')}</span>
+              {t('phone.relay.doneTitle')}
+              <span className="bots-card__hint">{t('phone.relay.doneText')}</span>
             </div>
           </div>
         </>
