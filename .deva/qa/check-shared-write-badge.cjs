@@ -38,7 +38,12 @@ const bad = (n, d) => {
 }
 const check = (cond, n, d) => (cond ? ok(n, d) : bad(n, d))
 
-const src = fs.readFileSync(PANE, 'utf8')
+/*
+ * 读源码后**立刻剥注释**（本文件早已 require 了 stripComments，只是没用在源码上）：
+ * A/B/C 三组都是对 `src` / `i18n` / `occSrc` 做正则断言，注释里同样会出现 `sharedWrite`、
+ * `independentSessionCount` 这些被断言的名字。不剥 → 注释留着、代码删掉，判据照样绿。
+ */
+const src = stripComments(fs.readFileSync(PANE, 'utf8'))
 
 /* ── A. 徽标真的挂上了，且判的是 independentSessionCount ───── */
 const badgeBlock = (() => {
@@ -66,7 +71,7 @@ check(
 )
 
 /* ── B. 词条中英同键 ──────────────────────────────── */
-const i18n = fs.readFileSync(I18N, 'utf8')
+const i18n = stripComments(fs.readFileSync(I18N, 'utf8'))
 check(/sharedWrite:\s*'[^']+'/.test(i18n), 'B1 中文词条存在')
 const enPart = i18n.slice(i18n.indexOf('forkEn'))
 check(/sharedWrite:\s*'[^']+'/.test(enPart), 'B2 英文词条存在（中英同键）')
@@ -135,7 +140,7 @@ check(
  * 这条判据把两种口径各自的期望值钉住，防止以后有人「统一口径」时把 total 改窄。
  */
 const OCC = path.join(ROOT, 'apps/desktop/src/main/services/worktree/occupancy.ts')
-const occSrc = fs.readFileSync(OCC, 'utf8')
+const occSrc = stripComments(fs.readFileSync(OCC, 'utf8'))
 const countFn = (() => {
   const i = occSrc.indexOf('export function countSessionsByWorkspace')
   if (i < 0) return null
