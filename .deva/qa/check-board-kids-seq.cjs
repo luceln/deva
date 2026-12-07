@@ -22,6 +22,26 @@ const OUT = path.join(QA, 'dist', 'board-kids')
 const CDP = 'http://127.0.0.1:9500'
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
+/**
+ * 探测 dev 实例在不在（CDP 9500）。**连不上就 SKIP，不是失败**。
+ *
+ * 原来的写法直接 `puppeteer.connect()`：没有实例时抛
+ * `Failed to fetch browser webSocket URL from http://127.0.0.1:9500/json/version`、
+ * 退出码 1，在回归汇总里跟「产品坏了」混在一起，分不清是环境问题还是产品问题。
+ * 而这条判据的价值全在真机表现——实例不在就等于「没跑」（`.deva/qa/AGENTS.md`：跳过必须显式打印）。
+ */
+async function cdpAlive(ms = 1500) {
+  try {
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), ms)
+    const res = await fetch(`${CDP}/json/version`, { signal: ac.signal })
+    clearTimeout(timer)
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 const MEASURE = () => {
   const rows = [...document.querySelectorAll('.bd__kidlist--page > div')]
   const list = document.querySelector('.bd__kidlist--page')
@@ -54,6 +74,12 @@ const MEASURE = () => {
 }
 
 async function main() {
+  if (!(await cdpAlive())) {
+    console.log('\n==SKIP== 本判据需要 dev 实例（CDP 9500），本次未跑')
+    console.log('  起实例：pnpm dev -- --remote-debugging-port=9500（主进程启动时读会话索引，改完代码要重启）')
+    console.log('  → 退出码 0，但请把它当作「没跑」，不要当作「全绿」。')
+    process.exit(0)
+  }
   fs.mkdirSync(OUT, { recursive: true })
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
   const browser = await puppeteer.connect({ browserURL: CDP, defaultViewport: null })
