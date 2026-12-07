@@ -26,7 +26,13 @@
  *    → 「建子卡跟随」两条红；
  *  - `--break=confirm`：`confirmDraft` 去掉级联循环 → 「确认父卡级联」红；
  *  - `--break=childguard`：`confirmDraft` 去掉「子卡不许单独确认」那道 → 对应用例红；
- *  - `--break=seq`：搜索去掉 seq 匹配 → 两条编号命中红。
+ *  - `--break=seq`：搜索去掉 seq 匹配 → 两条编号命中红；
+ *  - `--break=ccard`：`draftProposal` 去掉子卡拦截 → 子草稿又会出 C 卡；
+ *  - `--break=updguard`：给 `updateCard` **加回**收 `input.draft` 的分支
+ *    （现在的实现是完全忽略 draft）→ F1/F2/F3 三条红。
+ *
+ * 所有破坏都走 `mustReplace()`：锚点不在源码里就抛错，不让它静默空转
+ * （`--break=updguard` 曾因为锚点被删而空转一轮，见该函数注释）。
  *
  * 用法：
  *   node .deva/qa/check-decision-gaps.cjs
@@ -81,11 +87,38 @@ const diskCard = (id) => JSON.parse(fs.readFileSync(BOARD, 'utf8')).cards.find((
 /* 早于「现在」的进列时刻：用来验证级联**没有**顺手刷新它。 */
 const OLD_ENTERED = NOW - 5 * 24 * 3600 * 1000
 
+/** 当前正在处理的产品文件（只在 `--break` 时由 esbuild 的 `onLoad` 写入，供报错指认）。 */
+let CURRENT_FILE = ''
+
+/**
+ * 破坏模式的替换：**锚点必须真的还在源码里**。
+ *
+ * 为什么不能直接 `src.replace(...)`：锚点找不到时 `replace` 静默返回原文 —— 破坏没注入，
+ * 而 `--break` 那轮的判定是「只要有红就算反向成立」，于是变成空转假绿。
+ *
+ * 本轮实测到的就是这个：`--break=updguard` 原来拆的是
+ * `if (c.parentId && c.draft !== input.draft) {`，这段代码在否决留痕那批改动里被删掉了
+ * （`updateCard` 改成完全忽略 `draft`），破坏从此什么都没干，可 `--break=updguard` 仍报
+ * 「反向验证成立」——因为 F1/F4 本身已经因为语义变了而红着，红的是别的东西。
+ *
+ * 所以统一走这里：锚点缺失就抛错，`--break` 那轮明确失败并指出是哪条破坏过期了。
+ */
+const mustReplace = (src, from, to, label) => {
+  if (!src.includes(from)) {
+    throw new Error(
+      `--break=${BREAK} 的锚点已不在源码里（${label}，文件 ${CURRENT_FILE || '?'}）：源码变了，请把这条破坏改成针对新实现。锚点：${JSON.stringify(from.slice(0, 80))}`
+    )
+  }
+  return src.replace(from, to)
+}
+
 function bundle() {
   const patches = {
-    create: (src) => src.replace('const draft = parent ? parent.draft !== false : input.draft !== false', 'const draft = input.draft !== false'),
+    create: (src) =>
+      mustReplace(src, 'const draft = parent ? parent.draft !== false : input.draft !== false', 'const draft = input.draft !== false', 'createCard 子卡跟随父卡'),
     confirm: (src) =>
-      src.replace(
+      mustReplace(
+        src,
         `  for (const child of cache.values()) {
     if (child.parentId !== id) continue
     child.draft = false
@@ -93,10 +126,12 @@ function bundle() {
     child.updatedAt = now
   }
 `,
-        ''
+        '',
+        'confirmDraft 级联循环'
       ),
     childguard: (src) =>
-      src.replace(
+      mustReplace(
+        src,
         `  if (c.parentId) {
     return {
       ok: false,
@@ -105,28 +140,47 @@ function bundle() {
     }
   }
 `,
-        ''
+        '',
+        'confirmDraft 子卡单独确认拦截'
       ),
-    seq: (src) =>
-      src.replace("if (seqQuery !== null && c.seq === seqQuery) where.push('编号')", ''),
+    seq: (src) => mustReplace(src, "if (seqQuery !== null && c.seq === seqQuery) where.push('编号')", '', '搜索按编号匹配'),
     /* 去掉 `draftProposal` 里按 `parentId` 拦子卡那一行 → 子草稿又会出 C 卡。 */
-    ccard: (src) => src.replace("  if (card.parentId) return {}", ''),
-    /* 去掉 `updateCard` 里对子卡 `draft` 的拦截 → 能把子卡与父卡掰开。 */
-    updguard: (src) => src.replace("if (c.parentId && c.draft !== input.draft) {", 'if (false) {')
+    ccard: (src) => mustReplace(src, '  if (card.parentId) return {}', '', 'draftProposal 子卡拦截'),
+    /*
+     * 让 `updateCard` **重新收 `input.draft`** —— 现在的语义是它完全忽略 draft
+     * （见 board-card.ts 里 `draft` 那段注释），所以破坏方式不是「拆掉拦截」，而是
+     * 「把收 draft 的分支加回去」。加回去之后 F1/F2/F3 三条应当同时红。
+     */
+    updguard: (src) =>
+      mustReplace(
+        src,
+        '  if (typeof input.dragged === \'boolean\') c.dragged = input.dragged',
+        '  if (typeof input.draft === \'boolean\') c.draft = input.draft\n  if (typeof input.dragged === \'boolean\') c.dragged = input.dragged',
+        'updateCard 忽略 draft'
+      )
   }
   const plugin = {
     name: 'break',
     setup(build) {
       build.onLoad({ filter: /(board-card|tools)\.ts$/ }, (args) => {
         let contents = fs.readFileSync(args.path, 'utf8')
-        if (args.path.endsWith('board-card.ts')) {
+        CURRENT_FILE = args.path
+        /*
+         * 按**文件名精确**分派，不要用 `endsWith('tools.ts')` —— `memory-tools.ts` 也以
+         * `tools.ts` 结尾，会被同一个 filter 命中。旧写法 `src.replace()` 在它身上是空转
+         * （锚点不存在就原样返回），所以一直没暴露；换成会抛错的 `mustReplace` 之后立刻炸出来。
+         */
+        const base = path.basename(args.path)
+        if (base === 'board-card.ts') {
           if (BREAK === 'create') contents = patches.create(contents)
           if (BREAK === 'confirm') contents = patches.confirm(contents)
           if (BREAK === 'childguard') contents = patches.childguard(contents)
           if (BREAK === 'updguard') contents = patches.updguard(contents)
         }
-        if (BREAK === 'seq' && args.path.endsWith('tools.ts')) contents = patches.seq(contents)
-        if (BREAK === 'ccard' && args.path.endsWith('tools.ts')) contents = patches.ccard(contents)
+        if (base === 'tools.ts') {
+          if (BREAK === 'seq') contents = patches.seq(contents)
+          if (BREAK === 'ccard') contents = patches.ccard(contents)
+        }
         return { contents, loader: 'ts' }
       })
     }
@@ -275,16 +329,37 @@ async function main() {
   assert('E1 顶层草稿卡确认 → ok 且 draft:false', topConf.ok === true && diskCard('top-draft').draft === false)
 
   /*
-   * f) 第三条改 `draft` 的路径：`updateCard`。它能把子卡与父卡掰开（父卡草稿、子卡正式），
-   *    所以要拦；顶层卡照旧能改。
+   * f) 第三条可能改 `draft` 的路径：`updateCard`。
+   *
+   *    **现在的语义是它完全不改 `draft`**（`board-card.ts` 里收 `input.draft` 的分支已删，
+   *    入参带 draft 一律忽略）。#1 当年在这里加过「子卡单独改 draft → invalid」的拦截；
+   *    后来「正式卡不许被打回草稿」那批改动把它换成了**更强的形式**：连顶层卡、连正式卡都
+   *    改不了，子卡自然无从与父卡掰开。所以这里断言新语义，而不是「旧拦截还在」——
+   *    照旧写会变成一条永远红的过时判据（本轮合并后正是这样：F1/F4 红，但产品是对的）。
    */
   const upChild = C.updateCard({ id: 'ch-up', draft: false })
-  assert('F1 updateCard 改子卡 draft → 被拒（invalid）', upChild.ok === false && upChild.reason === 'invalid', JSON.stringify(upChild).slice(0, 110))
-  assert('F2 被拒后子卡仍是草稿', diskCard('ch-up').draft === true)
-  const upChildSame = C.updateCard({ id: 'ch-up', draft: true })
-  assert('F3 updateCard 传与现状相同的 draft → 放行（不算「掰开」，幂等）', upChildSame.ok === true, JSON.stringify(upChildSame).slice(0, 90))
+  assert(
+    'F1 updateCard 带 draft 改子卡 → 不报错，但 draft 不动（子卡仍随父卡草稿）',
+    upChild.ok === true && diskCard('ch-up').draft === true,
+    `ok=${JSON.stringify(upChild.ok)} draft=${diskCard('ch-up').draft}`
+  )
   const upTop = C.updateCard({ id: 'top-up', draft: false })
-  assert('F4 updateCard 改顶层卡 draft 仍然可以（行为未变）', upTop.ok === true && diskCard('top-up').draft === false)
+  assert(
+    'F2 updateCard 带 draft 改顶层卡 → 同样不动（顶层卡也不能改 draft）',
+    upTop.ok === true && diskCard('top-up').draft === true,
+    `ok=${JSON.stringify(upTop.ok)} draft=${diskCard('top-up').draft}`
+  )
+  const upFormal = C.updateCard({ id: 'p-done', draft: true })
+  assert(
+    'F3 正式卡打不回草稿（updateCard 忽略 draft:true）',
+    upFormal.ok === true && diskCard('p-done').draft === false,
+    `ok=${JSON.stringify(upFormal.ok)} draft=${diskCard('p-done').draft}`
+  )
+  assert(
+    'F4 父子 draft 仍然一致（改不动 = 掰不开）',
+    diskCard('ch-up').draft === diskCard('p-up').draft,
+    `${diskCard('ch-up').draft}/${diskCard('p-up').draft}`
+  )
 
   /* ── 二、看板搜索按编号匹配 ─────────────────────────────────────────── */
   console.log('\n二、看板搜索支持按 #编号(seq) 匹配')
