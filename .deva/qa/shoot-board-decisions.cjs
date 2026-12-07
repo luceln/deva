@@ -4,7 +4,8 @@
  *
  * 为什么单独一个脚本：这两个都是**视觉 + 数据边角**问题，typecheck / jscpd 都不会报。
  * 用 esbuild 打包真的 `BoardDecisionBlock`，把产品四份 CSS 原文注进页面，在真 Chrome 里
- * 用**窄容器（360px）+ 超长结论 + rejected 为纯空白**的极端数据渲染，再量 DOM。
+ * 用**窄容器（360px）+ 超长结论 + rejected 为纯空白 + 已驳回两态（有/无理由）**的极端数据渲染，
+ * 再量 DOM，并真点一次「补充/修改理由」确认输入框能开、`.cf-textarea` 在。
  *
  * 用法：
  *   node .deva/qa/shoot-board-decisions.cjs           出 after-*.png 并跑断言
@@ -63,6 +64,35 @@ const DECISIONS = [
     status: 'superseded',
     decidedBy: 'user',
     createdAt: 1
+  },
+  /* 「已驳回」两态：一条带**多行**驳回理由（证明换行不塌成一行），一条没有理由（证明界面兜底
+     「用户未说明理由」而不是把空串画成空行）。两条都给了 `rejected`（旧方案）——
+     已驳回条目**不该**再画那行「否掉了」，否则「这条提议没选的替代方案」会被读成「被否的提议」。 */
+  {
+    id: 'dc_rejected',
+    /* 结论刻意写**20 字**：这是「一条放得下、但经不起两颗按钮挤」的长度。
+       旧布局把徽标 + 重新考虑 + 补充/修改理由全挂在标题行右侧（≈260px），
+       它就会被压成两行（真实卡上的截图）；标题行只剩标题 + 徽标时它一行读完。
+       下面 B 段有一条 `lines === 1` 的断言专门钉这个宽度。 */
+    conclusion: '暗色主题的对比度要在同一档容器里逐个量过',
+    rejected: '跟随系统（旧方案）',
+    reason: '多数使用者长时间在夜间开着它。',
+    rejectReason: '首屏截图要进文档，暗色在打印稿上几乎看不清。\n第二行：证明换行不会被 CSS 塌成一行。',
+    scope: 'redesign/theme.ts',
+    stage: 'detail',
+    status: 'rejected',
+    decidedBy: 'user',
+    createdAt: 0
+  },
+  {
+    id: 'dc_rejected_noreason',
+    conclusion: '决策区放在描述之后、提交之前',
+    reason: '先结论后证据。',
+    scope: 'redesign/BoardDecisionBlock.tsx',
+    stage: 'scope',
+    status: 'rejected',
+    decidedBy: 'user',
+    createdAt: -1
   }
 ]
 
@@ -79,8 +109,10 @@ function Stage() {
       <div id="stage" style={{ width: 360, maxWidth: '100%' }}>
         <BoardDecisionBlock
           decisions={DECISIONS}
-          onSetStatus={async () => {}}
+          onSetStatus={async (id, status) => { (window as any).__writes.push(['status', id, status]) }}
           onSetStage={async () => {}}
+          onSetRejectReason={async (id, reason) => { (window as any).__writes.push(['reason', id, reason]) }}
+          onReject={async (id, reason) => { (window as any).__writes.push(['reject', id, reason]) }}
           rollback={null}
           onRollback={async () => {}}
         />
@@ -138,7 +170,7 @@ async function build() {
     [
       '<!doctype html><html data-theme="light"><head><meta charset="utf-8">',
       `<style>${css}</style>`,
-      '<script>window.deva = { platform: "win32" }</script>',
+      '<script>window.deva = { platform: "win32" }; window.__writes = []</script>',
       '</head><body><div id="root"></div>',
       '<script src="./app.js"></script></body></html>'
     ].join('\n')
@@ -223,21 +255,57 @@ async function main() {
           label: e.querySelector('.bd__declabel')?.textContent ?? '',
           value: e.lastElementChild?.textContent ?? ''
         }))
-        /* 状态操作（确认 / 否掉 / 恢复）现在挂在决策头右侧，**不该再出现在底栏**。
-           `tops` 收每颗按钮的 top：同一条行内时彼此差 ≤1px，掉到下一行会差一整行。 */
-        const actBtns = [...document.querySelectorAll('.bd__decacts .btn')].map((b) => ({
+        /* 状态操作（确认 / 否掉 / 恢复）在**标题行之下**的 `.bd__decactrow` 里，
+           **不该再挂回决策头**（挂回去就会把标题挤成两行，见下一段的 lines 断言）。 */
+        const actBtns = [...document.querySelectorAll('.bd__decactrow .bd__decacts .btn')].map((b) => ({
           text: b.textContent.trim(),
           top: Math.round(b.getBoundingClientRect().top),
           h: Math.round(b.getBoundingClientRect().height)
         }))
         const footBtns = [...document.querySelectorAll('.bd__decft .btn')].map((b) => b.textContent.trim())
-        const headerTops = [...document.querySelectorAll('.bd__dechd')].map((h) => ({
-          headerTop: Math.round(h.getBoundingClientRect().top),
-          badgeTop: Math.round(h.querySelector('.cf-badge')?.getBoundingClientRect().top ?? -1),
-          actsTop: Math.round(h.querySelector('.bd__decacts')?.getBoundingClientRect().top ?? -1),
-          h: Math.round(h.getBoundingClientRect().height)
-        }))
-        return { badges, rej, actBtns, footBtns, headerTops, stageW: stage.getBoundingClientRect().width }
+        /* danger 真值（从 token 取，不写死色值）：拿它比「已驳回」徽标是不是真的红了。 */
+        const probe = document.createElement('span')
+        probe.style.color = 'var(--danger)'
+        document.body.appendChild(probe)
+        const danger = getComputedStyle(probe).color
+        probe.remove()
+        /* 逐条摘要：DOM 顺序与 DECISIONS 一一对应，按结论文字定位条目（比按下标稳）。 */
+        const items = [...document.querySelectorAll('.bd__dec')].map((li) => {
+          const badge = li.querySelector('.cf-badge')
+          const concl = li.querySelector('.bd__decconcl')
+          const hd = li.querySelector('.bd__dechd')
+          const row = li.querySelector('.bd__decactrow')
+          const cRect = concl?.getBoundingClientRect()
+          const lineH = concl ? parseFloat(getComputedStyle(concl).lineHeight) : 0
+          return {
+            concl: concl?.textContent ?? '',
+            badge: badge?.textContent ?? '',
+            badgeColor: badge ? getComputedStyle(badge).color : '',
+            badgeBorder: badge ? getComputedStyle(badge).borderColor : '',
+            acts: [...li.querySelectorAll('.bd__decactrow .bd__decacts .btn')].map((b) => b.textContent.trim()),
+            /* 标题行里还剩几颗按钮：**必须为 0**，否则就是又挤回标题行了。 */
+            hdActs: li.querySelectorAll('.bd__dechd .btn').length,
+            /* 折行数与宽度：标题被控件挤压时这两个值立刻变形（行数 2、宽度掉到 ~250）。 */
+            lines: cRect && lineH ? Math.round(cRect.height / lineH) : 0,
+            conclW: cRect ? Math.round(cRect.width) : 0,
+            conclBottom: cRect ? Math.round(cRect.bottom) : null,
+            actsTop: row ? Math.round(row.getBoundingClientRect().top) : null,
+            actsRight: row ? Math.round(row.getBoundingClientRect().right) : null,
+            hdRight: hd ? Math.round(hd.getBoundingClientRect().right) : null,
+            rows: [...li.querySelectorAll('.bd__decreason')].map((r) => {
+              const v = r.querySelector('span:last-child')
+              return {
+                label: r.querySelector('.bd__declabel')?.textContent ?? '',
+                value: v?.textContent ?? '',
+                ws: v ? getComputedStyle(v).whiteSpace : ''
+              }
+            }),
+            rejRows: li.querySelectorAll('.bd__decrejected').length,
+            line: concl ? getComputedStyle(concl).textDecorationLine : '',
+            danger
+          }
+        })
+        return { badges, rej, actBtns, footBtns, items, stageW: stage.getBoundingClientRect().width }
       }, stageWidth)
 
     const wide = await measure(460)
@@ -249,7 +317,11 @@ async function main() {
     const d = wide
 
     console.log('\n--- 决策区（窄容器 360 + 超长结论 + 空白 rejected）---')
-    chk(d.badges.length === 2, '两个状态徽标都在（待确认 / 已失效）', `n=${d.badges.length}`)
+    chk(
+      d.badges.length === 4,
+      '四个状态徽标都在（待确认 ×1、已失效 ×1、已驳回 ×2）',
+      `n=${d.badges.length} :: ${JSON.stringify(d.badges.map((b) => b.text))}`
+    )
     chk(
       d.badges.every((b) => b.w >= 40 && b.h <= 24),
       '状态徽标横排（宽 ≥40、高 ≤24，未逐字竖排）',
@@ -267,21 +339,177 @@ async function main() {
       JSON.stringify(d.rej)
     )
 
-    /* ── 状态操作不再孤立成行（宽 460 / 窄 360 两档）── */
+    /* ── 第四态「已驳回」：徽标、两行理由、兜底文案、动作、不画旧方案 ── */
+    const rejItems = d.items.filter((i) => i.badge === '已驳回')
+    chk(rejItems.length === 2, '「已驳回」两条都挂上徽标', JSON.stringify(d.items.map((i) => i.badge)))
+    chk(
+      rejItems.length > 0 && rejItems.every((i) => i.badgeColor === i.danger && i.badgeBorder === i.danger),
+      '「已驳回」徽标是 danger 红（与「已失效」的中性灰分开）',
+      JSON.stringify(rejItems.map((i) => ({ c: i.badgeColor, b: i.badgeBorder, d: i.danger })))
+    )
+    chk(
+      rejItems.length > 0 && rejItems.every((i) => i.line === 'line-through'),
+      '「已驳回」结论划删除线',
+      JSON.stringify(rejItems.map((i) => i.line))
+    )
+    chk(
+      rejItems.length > 0 && rejItems.every((i) => i.rejRows === 0),
+      '「已驳回」条目不画「否掉了」（那行说的是没选的替代方案，与「提议被否」不是一回事）',
+      JSON.stringify(rejItems.map((i) => i.rejRows))
+    )
+    chk(
+      rejItems.length > 0 && rejItems.every((i) => i.rows.map((r) => r.label).join('/') === '提议理由/驳回理由'),
+      '「已驳回」条目两行理由：提议理由 + 驳回理由',
+      JSON.stringify(rejItems.map((i) => i.rows.map((r) => r.label)))
+    )
+    const noReasonItem = d.items.find((i) => i.concl.includes('决策区放在描述之后'))
+    const noReasonValue = noReasonItem?.rows.find((r) => r.label === '驳回理由')?.value ?? ''
+    chk(noReasonValue === '用户未说明理由', '没有驳回理由时说「用户未说明理由」，不画空行', JSON.stringify(noReasonValue))
+    const multiLineValue = rejItems.find((i) => i.concl.includes('暗色主题'))?.rows.find((r) => r.label === '驳回理由')?.value ?? ''
+    chk(multiLineValue.includes('\n'), '多行驳回理由原样保留换行', JSON.stringify(multiLineValue))
+    chk(
+      rejItems.every((i) => i.rows.filter((r) => r.label === '驳回理由').every((r) => r.ws === 'pre-wrap')),
+      '驳回理由值 white-space: pre-wrap（换行不塌成一行）',
+      JSON.stringify(rejItems.map((i) => i.rows.map((r) => r.ws)))
+    )
+    chk(
+      rejItems.length > 0 && rejItems.every((i) => i.acts.join('/') === '重新考虑/补充/修改理由'),
+      '「已驳回」动作：重新考虑 + 补充/修改理由',
+      JSON.stringify(rejItems.map((i) => i.acts))
+    )
+    /* ── 标题不许被控件挤成两行（回归钉）────────────────────────────────
+       徽标 + 「重新考虑」+「补充/修改理由」曾经一起挂在标题行右侧，吃掉约 260px，
+       把 20 字的结论压成两行（真实卡截图）。现在按钮挪到标题行之下，
+       所以这里同时钉三件事：标题行里没有按钮、标题行数、标题实际拿到的宽度。 */
+    const longRej = d.items.find((i) => i.concl.includes('对比度'))
+    chk(
+      longRej !== undefined && longRej.lines === 1,
+      '「已驳回」20 字结论在 460 宽度下一行读完（标题行没有按钮挤它）',
+      JSON.stringify({ lines: longRej?.lines, concl: longRej?.concl })
+    )
+    chk(
+      longRej !== undefined && longRej.conclW > 300,
+      '「已驳回」结论拿到整个阅读栏宽度（>300px，未被徽标 + 按钮压窄）',
+      JSON.stringify({ w: longRej?.conclW })
+    )
+    const confirmedItem = d.items.find((i) => i.concl.includes('没有否掉方案时'))
+    chk(confirmedItem?.acts.length === 0, '「已确认」不给「否掉」（缺 supersedes，本期不做推翻）', JSON.stringify(confirmedItem?.acts))
+    const proposedActs = d.items.find((i) => i.badge === '待确认')?.acts.join('/')
+    chk(proposedActs === '确认/否掉', '「待确认」动作：确认 + 否掉', JSON.stringify(proposedActs))
+
+    /* ── 真点一次「补充/修改理由」：输入框能开、用的是 `.cf-textarea`、取消能收 ── */
+    const clickAct = (conclPart, label) =>
+      page.evaluate(
+        async (part, text) => {
+          const li = [...document.querySelectorAll('.bd__dec')].find((x) =>
+            (x.querySelector('.bd__decconcl')?.textContent ?? '').includes(part)
+          )
+          const btn = [...(li?.querySelectorAll('.bd__decacts .btn') ?? [])].find((b) => b.textContent.trim() === text)
+          if (!btn) return { found: false }
+          btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+          await new Promise((r) => setTimeout(r, 80))
+          const ta = li.querySelector('textarea')
+          return {
+            found: true,
+            hasTextarea: !!ta,
+            isCfTextarea: !!ta && ta.classList.contains('cf-textarea'),
+            placeholder: ta?.getAttribute('placeholder') ?? ''
+          }
+        },
+        conclPart,
+        label
+      )
+    const opened = await clickAct('决策区放在描述之后', '补充/修改理由')
+    await page.screenshot({ path: path.join(OUT, 'decisions-edit.png'), fullPage: true })
+    chk(opened.found === true && opened.hasTextarea === true, '点「补充/修改理由」开出驳回理由输入框', JSON.stringify(opened))
+    chk(opened.isCfTextarea === true, '输入框用 `.cf-textarea`（不手写内联样式，免得露浏览器默认框）')
+    chk(opened.placeholder === '为什么不要它（可选）', '输入框占位说清「可选」', JSON.stringify(opened.placeholder))
+    const closed = await page.evaluate(async () => {
+      const li = [...document.querySelectorAll('.bd__dec.is-rejected')].find((x) => x.querySelector('textarea'))
+      const btn = [...(li?.querySelectorAll('.bd__decacts .btn') ?? [])].find((b) => b.textContent.trim() === '取消')
+      if (!btn) return { foundCancel: false }
+      btn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 80))
+      return { foundCancel: true, stillOpen: !!li.querySelector('textarea') }
+    })
+    chk(closed.foundCancel === true && closed.stillOpen === false, '点「取消」收起输入框', JSON.stringify(closed))
+
+    /* ── 看板侧「否掉一条待确认」：当场也能填理由，且**只走一个语义动作** `onReject` ──
+       「是先落状态再补理由、还是合成一次写」属于后端的次序，组件不该知道：
+       所以这里断言点完「确认驳回」只发出一次 `reject` 调用、理由原样外发，
+       而不是断言（旧实现里的）两次写。 */
+    const boardReject = await page.evaluate(async () => {
+      window.__writes.length = 0
+      const li = [...document.querySelectorAll('.bd__dec')].find((x) =>
+        (x.querySelector('.bd__decconcl')?.textContent ?? '').includes('看板卡片详情页的决策结论')
+      )
+      const open = [...(li?.querySelectorAll('.bd__decactrow .bd__decacts .btn') ?? [])].find(
+        (b) => b.textContent.trim() === '否掉'
+      )
+      if (!open) return { foundOpen: false }
+      open.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 80))
+      const ta = li.querySelector('textarea')
+      const confirm = [...li.querySelectorAll('.btn')].find((b) => b.textContent.trim() === '确认驳回')
+      if (!ta || !confirm) return { foundOpen: true, hasTextarea: !!ta, hasConfirm: !!confirm }
+      /* 展开输入框后，状态动作行必须整行收起：否则「确认」（入库）与「确认驳回」两颗
+         含义不同的按钮并排，点错就是两种相反的结果。 */
+      const actsWhileEditing = li.querySelectorAll('.bd__decactrow .btn').length
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+      setter.call(ta, '先落状态再补理由')
+      ta.dispatchEvent(new Event('input', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 60))
+      confirm.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await new Promise((r) => setTimeout(r, 150))
+      return {
+        foundOpen: true,
+        hasTextarea: true,
+        isCfTextarea: ta.classList.contains('cf-textarea'),
+        hasConfirm: true,
+        actsWhileEditing,
+        writes: window.__writes
+      }
+    })
+    chk(boardReject.foundOpen === true, '「待确认」条目上能找到「否掉」')
+    chk(boardReject.hasTextarea === true, '点「否掉」展开理由框（不一步落终态）', JSON.stringify(boardReject))
+    chk(boardReject.isCfTextarea === true, '看板侧理由框也用 `.cf-textarea`')
+    chk(
+      boardReject.actsWhileEditing === 0,
+      '展开理由框时状态动作行整行收起（不出现两颗含义不同的「确认」）',
+      JSON.stringify({ n: boardReject.actsWhileEditing })
+    )
+    chk(
+      JSON.stringify(boardReject.writes) === JSON.stringify([['reject', 'dc_long', '先落状态再补理由']]),
+      '确认驳回只走一次 `onReject`，理由随同外发（写几次由调用方决定）',
+      JSON.stringify(boardReject.writes)
+    )
+    await page.screenshot({ path: path.join(OUT, 'decisions-reject.png'), fullPage: true })
+
+    /* ── 状态操作的位置：**在标题行之下、正文栏之内**（宽 460 / 窄 360 两档）── */
     for (const [label, m] of [
       ['宽 460', wide],
       ['窄 360', narrow]
     ]) {
-      chk(m.footBtns.length === 0, `${label}：底栏里没有状态按钮（已挪到决策头）`, JSON.stringify(m.footBtns))
-      chk(m.actBtns.length >= 1, `${label}：决策头里有状态按钮`, JSON.stringify(m.actBtns.map((b) => b.text)))
-      /* 每条决策头里，按钮与「结论 + 徽标」同处一行：按钮 top 与决策头 top 的差不超过半行。
-         （已确认的那条本来就没有徽标，所以比的是决策头本身，不是徽标。） */
+      chk(m.footBtns.length === 0, `${label}：底栏里没有状态按钮（挪到了独立的动作行）`, JSON.stringify(m.footBtns))
+      chk(m.actBtns.length >= 1, `${label}：动作行里有状态按钮`, JSON.stringify(m.actBtns.map((b) => b.text)))
+      /* 标题行里一颗按钮都不许留：留一颗就把标题按回两行（上面 `lines === 1` 的前提）。 */
       chk(
-        m.headerTops.every((h) => Math.abs(h.headerTop - h.actsTop) < 12),
-        `${label}：状态按钮与结论/徽标同一条行（top 差 < 12px）`,
-        JSON.stringify(m.headerTops)
+        m.items.every((i) => i.hdActs === 0),
+        `${label}：决策头（标题行）里没有按钮`,
+        JSON.stringify(m.items.map((i) => i.hdActs))
       )
-      /* 所有按钮的 top 只有两种（每条决策一行），没有「单独一行」的新行。 */
+      /* 动作行整行落在标题之下，不与标题重叠。 */
+      chk(
+        m.items.every((i) => i.actsTop === null || i.actsTop >= i.conclBottom - 1),
+        `${label}：状态按钮在标题下方（不压标题）`,
+        JSON.stringify(m.items.map((i) => ({ acts: i.actsTop, conclBottom: i.conclBottom })))
+      )
+      /* 动作行不溢出正文栏：右缘与标题栏对齐（超出去就是横向挤压/溢出）。 */
+      chk(
+        m.items.every((i) => i.actsRight === null || i.actsRight <= i.hdRight + 1),
+        `${label}：动作行不超出正文栏右缘`,
+        JSON.stringify(m.items.map((i) => ({ actsRight: i.actsRight, hdRight: i.hdRight })))
+      )
       chk(
         m.actBtns.every((b) => Number.isFinite(b.top)),
         `${label}：状态按钮都量到位置`,
