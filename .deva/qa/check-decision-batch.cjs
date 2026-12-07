@@ -45,15 +45,17 @@ const BREAK = BREAK_ARG === '--break' ? 'a' : (BREAK_ARG || '').split('=')[1] ||
 
 const CSS_FILES = [R('styles/tokens.css'), R('styles/app.css'), R('redesign/redesign.css'), R('features/chat/req-card.css')]
 
-/* 一条 pending 的决策候选块：字段照 `shared/chat-protocol.ts` 的 DisplayBlock.reqdecision。 */
-const dec = (id, seq, cardTitle, conclusion, stage, reason) => ({
+/* 一条 pending 的决策候选块：字段照 `shared/chat-protocol.ts` 的 DisplayBlock.reqdecision。
+   `cardId` 可选：不传就是「老边车没有这个字段」的形态（分组退 `seq + cardTitle`）。 */
+const dec = (id, seq, cardTitle, conclusion, stage, reason, cardId) => ({
   kind: 'reqdecision',
   id,
   seq,
   cardTitle,
   conclusion,
   stage,
-  reason
+  reason,
+  ...(cardId ? { cardId } : {})
 })
 
 /* 标题照用户截图那种长度：#18 就是用户截图里那条。 */
@@ -66,18 +68,18 @@ const MIXED = [
   {
     role: 'assistant',
     blocks: [
-      dec('a1', 18, T18, '允许换行，不做单行省略：用户要能看清是哪张卡', 'scope', '省略号会把关键区别吃掉'),
-      dec('a2', 18, T18, '加 min-width: 0，flex 子项默认 min-width: auto 是溢出的经典成因', 'detail', ''),
-      dec('a3', 18, T18, '左右内边距对齐卡头卡尾的 12px，不另搞一套数值', 'semantic', '用户说过对齐其他页面的卡片间距'),
-      dec('a4', 18, T18, '短标题', 'scope', '短标题也要能过'),
-      dec('a5', 18, T18, '失败态那条的结论退成弱色，原因单独一行', 'detail', '逐条报结果，不合并成一句'),
-      dec('b1', 21, T21, '聚合单位从整个会话收到一张看板卡', 'scope', '不同看板混一起用户不知道是哪张卡的决策'),
-      dec('b2', 21, T21, '组内 2 条及以上才聚合，1 条原样单卡', 'detail', '一条没有批量的必要'),
-      dec('b3', 21, T21, '组间按各组第一条出现顺序排', 'semantic', '按 seq 排会让往上翻对不上号'),
-      dec('b4', 21, T21, '全部否决作用于所有条目、不看勾选', 'scope', '想整批否决不该被迫先勾一遍'),
-      dec('c1', 7, T7, '滚动条做浮层，不挤压卡宽', 'semantic', '挤压卡宽会让正文换行变乱'),
-      dec('c2', 7, T7, '双击复位到顶部', 'detail', ''),
-      dec('c3', 7, T7, '拖拽时同步两端的滚动位置', 'scope', '不同步会看着像卡住了')
+      dec('a1', 18, T18, '允许换行，不做单行省略：用户要能看清是哪张卡', 'scope', '省略号会把关键区别吃掉', 'card-18'),
+      dec('a2', 18, T18, '加 min-width: 0，flex 子项默认 min-width: auto 是溢出的经典成因', 'detail', '', 'card-18'),
+      dec('a3', 18, T18, '左右内边距对齐卡头卡尾的 12px，不另搞一套数值', 'semantic', '用户说过对齐其他页面的卡片间距', 'card-18'),
+      dec('a4', 18, T18, '短标题', 'scope', '短标题也要能过', 'card-18'),
+      dec('a5', 18, T18, '失败态那条的结论退成弱色，原因单独一行', 'detail', '逐条报结果，不合并成一句', 'card-18'),
+      dec('b1', 21, T21, '聚合单位从整个会话收到一张看板卡', 'scope', '不同看板混一起用户不知道是哪张卡的决策', 'card-21'),
+      dec('b2', 21, T21, '组内 2 条及以上才聚合，1 条原样单卡', 'detail', '一条没有批量的必要', 'card-21'),
+      dec('b3', 21, T21, '组间按各组第一条出现顺序排', 'semantic', '按 seq 排会让往上翻对不上号', 'card-21'),
+      dec('b4', 21, T21, '全部否决作用于所有条目、不看勾选', 'scope', '想整批否决不该被迫先勾一遍', 'card-21'),
+      dec('c1', 7, T7, '滚动条做浮层，不挤压卡宽', 'semantic', '挤压卡宽会让正文换行变乱', 'card-7'),
+      dec('c2', 7, T7, '双击复位到顶部', 'detail', '', 'card-7'),
+      dec('c3', 7, T7, '拖拽时同步两端的滚动位置', 'scope', '不同步会看着像卡住了', 'card-7')
     ]
   },
   { role: 'assistant', blocks: [dec('s1', 33, '单条卡: 不该进聚合卡', '这条只有一条，原样单卡显示', 'scope', '一条没有批量的必要')] }
@@ -94,14 +96,41 @@ const ONE_GROUP = [
   }
 ]
 /* 两条 stale：一条失败、一条成功，验失败留存。 */
-/* 三条**同卡同标题**（分组键是 `seq + cardTitle`，不同标题就是不同组）：中间那条后端回 stale。 */
+/* 三条**同卡**：中间那条后端回 stale。同 `cardId` 才是一组（标题快照不参与认卡）。 */
 const STALE = [
   {
     role: 'assistant',
     blocks: [
-      dec('k1', 7, T7, '第一条会成功', 'scope', '这条理由会随成功一起消失'),
-      dec('k2', 7, T7, '第二条会 stale', 'detail', '这条失败的理由要留在行里'),
-      dec('k3', 7, T7, '第三条会成功', 'semantic', '这条也会随成功消失')
+      dec('k1', 7, T7, '第一条会成功', 'scope', '这条理由会随成功一起消失', 'card-7'),
+      dec('k2', 7, T7, '第二条会 stale', 'detail', '这条失败的理由要留在行里', 'card-7'),
+      dec('k3', 7, T7, '第三条会成功', 'semantic', '这条也会随成功消失', 'card-7')
+    ]
+  }
+]
+/*
+ * 卡改名：同一张卡（同 `cardId` / 同 `seq`），两条决策的 `cardTitle` 分别是旧标题与新标题。
+ *
+ * 这是真会发生的场景：用户把卡标题从「待定」改成具体描述，改名之前提的决策带旧快照、
+ * 之后提的带新快照。分组键若用 `seq + cardTitle`，同一条 `seq` 会**分裂成两张聚合卡**
+ * ——同一张卡的决策被拆到两处，用户得各确认一次。
+ */
+const RENAMED = [
+  {
+    role: 'assistant',
+    blocks: [
+      dec('r1', 12, '待定', '改名前提的结论', 'scope', '旧标题快照', 'card-12'),
+      dec('r2', 12, '看板卡详情页的子卡列表每行显示卡号', '改名后提的结论', 'detail', '新标题快照', 'card-12'),
+      dec('r3', 12, '看板卡详情页的子卡列表每行显示卡号', '改名后又提一条', 'semantic', '', 'card-12')
+    ]
+  }
+]
+/* 老边车：没有 `cardId`，只能按 `seq + cardTitle` 认卡——同标题仍要归一组（不能因缺字段就散开）。 */
+const LEGACY = [
+  {
+    role: 'assistant',
+    blocks: [
+      dec('o1', 9, T21, '老边车第一条', 'scope', ''),
+      dec('o2', 9, T21, '老边车第二条', 'detail', '')
     ]
   }
 ]
@@ -117,9 +146,13 @@ import { ReqDecisionCard } from ${JSON.stringify(R('features/chat/RequirementCar
 const MIXED = ${JSON.stringify(MIXED)}
 const ONE_GROUP = ${JSON.stringify(ONE_GROUP)}
 const STALE = ${JSON.stringify(STALE)}
+const RENAMED = ${JSON.stringify(RENAMED)}
+const LEGACY = ${JSON.stringify(LEGACY)}
 const mixed = batchDecisionsOf(MIXED)
 const one = batchDecisionsOf(ONE_GROUP)
 const stale = batchDecisionsOf(STALE)
+const renamed = batchDecisionsOf(RENAMED)
+const legacy = batchDecisionsOf(LEGACY)
 const single = MIXED[1].blocks[0]
 
 function HiddenProbe() {
@@ -137,6 +170,8 @@ function App() {
             <div className="cf-ava" />
             <div className="cf-msg__body">
               <p className="probe-groups">mixed={mixed.length} seqs={mixed.map((g) => g.seq).join(',')} ids={mixed.reduce((a, g) => a + g.decisions.length, 0)}</p>
+              <p className="probe-renamed">renamed={renamed.length} rows={renamed.reduce((a, g) => a + g.decisions.length, 0)} titles={renamed.map((g) => g.cardTitle).join('|')}</p>
+              <p className="probe-legacy">legacy={legacy.length} rows={legacy.reduce((a, g) => a + g.decisions.length, 0)}</p>
               <DecisionBatchGate ids={new Set(mixed.flatMap((g) => g.decisions.map((x) => x.id)))}>
                 <HiddenProbe />
                 <div id="stage-single">
@@ -157,6 +192,12 @@ function App() {
             <div id="stage-stale">
               {stale.map((g) => <DecisionBatchCard key={g.seq + g.cardTitle} group={g} />)}
             </div>
+            <div id="stage-renamed">
+              {renamed.map((g) => <DecisionBatchCard key={g.cardId ?? g.seq + g.cardTitle} group={g} />)}
+            </div>
+            <div id="stage-legacy">
+              {legacy.map((g) => <DecisionBatchCard key={g.cardId ?? g.seq + g.cardTitle} group={g} />)}
+            </div>
         </div>
       </div>
     </div>
@@ -167,10 +208,10 @@ createRoot(document.getElementById('root')).render(<App />)
 
 function patchCard(src) {
   if (BREAK === 'a') {
-    /* 反向 A：退回「一个组装全部」——判据 1（3 张卡、各自卡号）必须红。 */
-    const a = '    if (ds.length > 1) out.push({ seq: ds[0].seq, cardTitle: ds[0].cardTitle, decisions: ds })'
-    if (src.split(a).length - 1 !== 1) throw new Error('分组收尾那行不唯一，反向 A 有歧义')
-    return src.replace(a, '    if (ds.length > 1) { const all = out[0] ? out[0].decisions : []; out.length = 0; out.push({ seq: ds[0].seq, cardTitle: ds[0].cardTitle, decisions: [...all, ...ds] }) }')
+    /* 反向 A：所有决策挤进同一组（分组键恒为常量）——判据 1「3 张卡各一张聚合卡」必须红。 */
+    const a = '  return b.cardId ? `id:${b.cardId}` : `${b.seq}\\u0000${b.cardTitle}`'
+    if (src.split(a).length - 1 !== 1) throw new Error('分组键那一处不唯一，反向 A 有歧义')
+    return src.replace(a, '  return "one"')
   }
   if (BREAK === 'b') {
     const a = 'picked[id] ?? true'
@@ -187,6 +228,12 @@ function patchCard(src) {
     const a = '    await run(\'reject\', rows)'
     if (src.split(a).length - 1 !== 1) throw new Error('rejectAll 调用那一处不唯一，反向 D 有歧义')
     return src.replace(a, "    await run('reject', targets)")
+  }
+  if (BREAK === 'f') {
+    /* 反向 F：分组键退回「只用 seq + cardTitle」——判据 7（卡改名仍归 1 组）必须红。 */
+    const a = '  return b.cardId ? `id:${b.cardId}` : `${b.seq}\\u0000${b.cardTitle}`'
+    if (src.split(a).length - 1 !== 1) throw new Error('分组键那一处不唯一，反向 F 有歧义')
+    return src.replace(a, '  return `${b.seq}\\u0000${b.cardTitle}`')
   }
   return src
 }
@@ -393,6 +440,17 @@ async function main() {
         await page.screenshot({ path: path.join(OUT, 'before-900.png'), fullPage: false })
         const m = await page.evaluate(MEASURE)
         chk(m.rowOver.length > 0 || m.cardOver.length > 0, '判据 3 能红：CSS 退回修复前写法后行/卡真的溢出', JSON.stringify(m))
+      } else if (BREAK === 'f') {
+        /*
+         * 反向 F：分组键退回 seq + cardTitle → 卡改名那组必须分裂。
+         *
+         * 分裂后的形态不是「2 张聚合卡」而是「1 张聚合卡 + 1 张原位置单卡」：
+         * 旧标题只 1 条，**1 条不聚合**（口径见 `batchDecisionsOf`），所以它退回原位置。
+         * 因此判据是「组内收不齐 3 条」（rows 从 3 掉到 2），不是「聚合卡数变了」。
+         */
+        const renamed = await page.evaluate(() => document.querySelector('.probe-renamed').textContent)
+        const cards = await page.evaluate(() => document.querySelectorAll('#stage-renamed .reqbatch').length)
+        chk(!/rows=3/.test(renamed), '判据 7 能红：退回 seq + cardTitle 后旧标题那条被分裂出去（组内收不齐 3 条）', `${renamed} cards=${cards}`)
       }
     } else {
       console.log('\n--- 1. 分组：一张看板卡一张聚合卡 ---')
@@ -527,6 +585,31 @@ async function main() {
       chk(stale1.rows === 1, '成功的移除、失败的留存', `rows=${stale1.rows}`)
       chk(/已被删除/.test(stale1.errs[0] || ''), '失败那条显示后端给的原因', JSON.stringify(stale1.errs))
       chk(stale1.failed === 1 && /第二条会 stale/.test(stale1.concls[0] || ''), '留存的是失败那条、且带 is-failed', JSON.stringify({ failed: stale1.failed, concls: stale1.concls }))
+
+      console.log('\n--- 7. 分组键：cardId 优先（卡改名不分裂）---')
+      const renamed = await page.evaluate(() => document.querySelector('.probe-renamed').textContent)
+      /*
+       * 三条同 `cardId`、同 `seq`，`cardTitle` 一旧两新（模拟改名）。
+       * 按 `cardId` 认卡 → 1 组 3 条；若退回 `seq + cardTitle` → 会分裂成 2 组
+       * （旧标题 1 条不成组 + 新标题 2 条成组），界面上就是「1 张聚合卡 + 1 张原位置单卡」。
+       */
+      chk(/renamed=1 /.test(renamed), '同卡不同 cardTitle（卡改名）仍归 1 组', renamed)
+      chk(/rows=3/.test(renamed), '这一组收齐 3 条', renamed)
+      const renamedCards = await page.evaluate(() => document.querySelectorAll('#stage-renamed .reqbatch').length)
+      chk(renamedCards === 1, '渲染成 1 张聚合卡（不是 2 张）', `cards=${renamedCards}`)
+      const renamedHead = await page.evaluate(() => document.querySelector('#stage-renamed .reqbatch__owner')?.textContent.replace(/\s+/g, ' ').trim() ?? '')
+      chk(/^#12 /.test(renamedHead), '卡头仍是 #12', renamedHead)
+      /*
+       * 卡头标题取组内**最后一条**的快照：同一张卡的决策按消息流顺序排，最后那条最接近现在的卡名。
+       * 取第一条的话，改名之后卡头会一直停在旧标题（「待定」），用户明明已经把卡改成具体描述了。
+       */
+      chk(renamedHead.includes('子卡列表每行显示卡号') && !renamedHead.includes('待定'), '卡头显示最新标题（不是改名前的旧快照）', renamedHead)
+
+      console.log('\n--- 8. 老边车（没有 cardId）退回 seq + cardTitle ---')
+      const legacy = await page.evaluate(() => document.querySelector('.probe-legacy').textContent)
+      chk(/legacy=1 /.test(legacy) && /rows=2/.test(legacy), '老边车缺 cardId 时同标题仍归 1 组 2 条', legacy)
+      const legacyCards = await page.evaluate(() => document.querySelectorAll('#stage-legacy .reqbatch').length)
+      chk(legacyCards === 1, '老边车也渲染成 1 张聚合卡', `cards=${legacyCards}`)
     }
 
     console.log(`\n结论${BREAK ? '[反向验证（期望红）]' : '[正常]'}：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)

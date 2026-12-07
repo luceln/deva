@@ -6,9 +6,9 @@
  *      进程活着时往 `_index.json` 加条目不会被看见）。
  *
  * 判据：
- *   1. 5 张卡各出一张聚合卡、卡头带各自卡号（按各组第一条出现顺序 18,21,17,15,1）
+ *   1. 6 张卡各出一张聚合卡、卡头带各自卡号（按各组第一条出现顺序 18,21,17,15,1,16）
  *   2. 单条那张不聚合，原位置仍是单卡
- *   3. 默认收起：卡里 0 行、无底栏；点展开出 17 行
+ *   3. 默认收起：卡里 0 行、无底栏；点展开出 20 行（21 条里 1 条是单条卡、不进聚合）
  *   4. 溢出：每张卡、每一行 `scrollWidth <= clientWidth`，900 / 1100 / 1400 + 拉窄 760 都过
  *   5. 全部否决：取消全选后仍可用，二次确认后调用全是 reject，条目消失
  *   6. 刷新会话（重开）后被否决的条目不再出现
@@ -75,7 +75,7 @@ async function main() {
 
     /* 点开造好的会话（会话行是 `.cf-thread`，按标题认）。 */
     const opened = await page.evaluate(() => {
-      const el = [...document.querySelectorAll('.cf-thread')].find((e) => /QA 聚合卡 17 条/.test(e.textContent || ''))
+      const el = [...document.querySelectorAll('.cf-thread')].find((e) => /QA 聚合卡 21 条/.test(e.textContent || ''))
       if (!el) return false
       el.click()
       return true
@@ -83,13 +83,28 @@ async function main() {
     if (!opened) throw new Error('左侧列表里找不到造数据会话（先跑 _seed-reqbatch.cjs 并重启 dev 实例）')
     await sleep(1500)
 
+    /*
+     * 前置：判据会真的确认/否决，跑完数据就变了（#1 被否决后不再出现）。
+     * 所以这个脚本**只能在刚 seed 过的实例上跑一次**；不是初始态就直接说清怎么复位，
+     * 别让后面的 `.click()` 抛 `undefined` 让人去猜。
+     */
+    const pristine = await page.evaluate(() => {
+      const owners = [...document.querySelectorAll('.reqbatch__owner')].map((e) => e.textContent.trim().split(' ')[0])
+      return { owners, rows: document.querySelectorAll('.reqbatch__row').length }
+    })
+    if (!pristine.owners.includes('#1'))
+      throw new Error(
+        `数据不是初始态（聚合卡卡头：${pristine.owners.join(',') || '无'}）。` +
+          '本脚本会真的确认/否决，跑完必须复位：node .deva/qa/_seed-reqbatch.cjs 后重启 dev 实例'
+      )
+
     console.log('\n--- 1. 分组 ---')
     const owners = await page.evaluate(() =>
       [...document.querySelectorAll('.reqbatch__owner')].map((e) => e.textContent.replace(/\s+/g, ' ').trim())
     )
-    chk(owners.length === 5, '5 张卡 → 5 张聚合卡', `n=${owners.length}`)
+    chk(owners.length === 6, '6 张卡 → 6 张聚合卡', `n=${owners.length}`)
     chk(
-      owners.map((x) => x.split(' ')[0]).join(',') === '#18,#21,#17,#15,#1',
+      owners.map((x) => x.split(' ')[0]).join(',') === '#18,#21,#17,#15,#1,#16',
       '卡头各写自己的卡号、组间按各组第一条出现顺序',
       JSON.stringify(owners.map((x) => x.split(' ')[0]))
     )
@@ -105,13 +120,26 @@ async function main() {
       foot: document.querySelectorAll('.reqbatch .autotaskcard__cfoot').length,
       heads: document.querySelectorAll('.reqbatch .autotaskcard__chead').length
     }))
-    chk(collapsed.rows === 0 && collapsed.foot === 0 && collapsed.heads === 5, '收起时只有 5 个卡头，没有行与底栏', JSON.stringify(collapsed))
+    chk(collapsed.rows === 0 && collapsed.foot === 0 && collapsed.heads === 6, '收起时只有 6 个卡头，没有行与底栏', JSON.stringify(collapsed))
     await page.screenshot({ path: path.join(OUT, 'real-collapsed.png'), fullPage: false })
 
     await page.evaluate(() => document.querySelectorAll('.reqbatch__toggle').forEach((b) => b.click()))
     await sleep(400)
     const expandedRows = await page.evaluate(() => document.querySelectorAll('.reqbatch__row').length)
-    chk(expandedRows === 17, '展开后 17 行全出来', `rows=${expandedRows}`)
+    chk(expandedRows === 20, '展开后 20 行全出来（21 条 − 1 条单条卡）', `rows=${expandedRows}`)
+
+    /* 卡改名：#16 那张卡先以「待定」提 1 条、改名后又提 2 条，三条同 cardId。 */
+    const renamed = await page.evaluate(() => {
+      const c = [...document.querySelectorAll('.reqbatch')].find((x) => /^#16 /.test(x.querySelector('.reqbatch__owner').textContent.trim()))
+      if (!c) return null
+      return {
+        head: c.querySelector('.reqbatch__owner').textContent.replace(/\s+/g, ' ').trim(),
+        rows: c.querySelectorAll('.reqbatch__row').length
+      }
+    })
+    chk(renamed !== null, '#16 那张卡有一张聚合卡（改名没让它分裂出去）', JSON.stringify(renamed))
+    chk(renamed?.rows === 3, '改名前后提的 3 条都收在同一张卡里', `rows=${renamed?.rows}`)
+    chk(!!renamed && /子卡列表每行显示卡号/.test(renamed.head) && !/待定/.test(renamed.head), '卡头显示改名后的新标题（不是旧快照「待定」）', renamed?.head ?? '')
     await page.screenshot({ path: path.join(OUT, 'real-expanded.png'), fullPage: false })
 
     console.log('\n--- 3. 溢出（多宽度）---')
@@ -230,7 +258,7 @@ async function main() {
     })
     await sleep(1200)
     await page.evaluate(() => {
-      const el = [...document.querySelectorAll('.cf-thread')].find((e) => /QA 聚合卡 17 条/.test(e.textContent || ''))
+      const el = [...document.querySelectorAll('.cf-thread')].find((e) => /QA 聚合卡 21 条/.test(e.textContent || ''))
       if (el) el.click()
     })
     await sleep(1500)

@@ -92,10 +92,43 @@ function build() {
       stage: 'scope'
     }
   }
-  messages.unshift({ role: 'user', content: [{ type: 'text', text: '（QA 造数据）把 17 条待确认决策显示出来' }] })
+  /*
+   * 卡改名：#16 这张卡先以「待定」提了 1 条，改名成具体标题后又提了 2 条。
+   * 三条同 `cardId`（`seed-card-16`）→ 必须归成**一张**聚合卡、卡头显示新标题；
+   * 若按 `seq + cardTitle` 认卡，旧标题那条会分裂出去（退回原位置单卡）。
+   */
+  const RENAMED_CARD = [
+    ['待定', '改名前提的结论（旧标题快照）'],
+    ['看板卡详情页的子卡列表每行显示卡号', '改名后提的第一条'],
+    ['看板卡详情页的子卡列表每行显示卡号', '改名后提的第二条']
+  ]
+  messages.push({
+    role: 'assistant',
+    content: [
+      { type: 'text', text: '#16 这张卡改名前后各提过决策。' },
+      ...RENAMED_CARD.map(([cardTitle, conclusion], k) => {
+        const id = `call_seed_renamed_${k}`
+        reqproposals[id] = {
+          status: 'pending',
+          seed: {
+            kind: 'reqdecision',
+            cardId: 'seed-card-16',
+            seq: 16,
+            title: cardTitle,
+            cardTitle,
+            conclusion,
+            reason: k === 0 ? '这条是改名之前提的' : '',
+            stage: ['scope', 'detail', 'semantic'][k]
+          }
+        }
+        return { type: 'tool_use', id, name: 'board_propose_decision', input: { conclusion, stage: 'scope', reason: '' } }
+      })
+    ]
+  })
+  messages.unshift({ role: 'user', content: [{ type: 'text', text: '（QA 造数据）把 21 条待确认决策显示出来' }] })
   return {
     id: SID,
-    title: 'QA 聚合卡 17 条（溢出/分组/收起/否决）',
+    title: 'QA 聚合卡 21 条（溢出/分组/收起/否决/改名）',
     createdAt: Date.now(),
     updatedAt: Date.now(),
     messages,

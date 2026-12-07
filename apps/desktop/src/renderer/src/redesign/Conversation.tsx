@@ -1263,7 +1263,7 @@ export function Conversation({
                 不因为它们在很早的气泡里而被压在下面。每组一张，卡头写明是哪个卡号。 */}
             {batchGroups.length > 0 &&
               !selecting &&
-              batchGroups.map((g) => <DecisionBatchCard key={`${g.seq}\u0000${g.cardTitle}`} group={g} />)}
+              batchGroups.map((g) => <DecisionBatchCard key={g.cardId ?? `${g.seq}\u0000${g.cardTitle}`} group={g} />)}
           </div>
         </div>
         {/* 轮次索引：只在轮次够多且非选择态时出现（选择态要让位给勾选交互）。 */}
