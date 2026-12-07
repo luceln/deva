@@ -27,8 +27,30 @@ const ok = (name, cond, extra) => {
   }
 }
 
-const loop = fs.readFileSync(path.join(SRC, 'main/services/agent-loop.ts'), 'utf8')
-const proto = fs.readFileSync(path.join(SRC, 'shared/chat-protocol.ts'), 'utf8')
+const { stripComments } = require('./lib/strip-comments.cjs')
+
+/*
+ * 一律写成 `const X = stripComments(readFileSync(<带 .ts/.tsx 字面量的路径>))` 这一行式。
+ * **不要**包成 `const readSrc = (rel) => …; const X = readSrc('a.ts')` —— 元判据靠「赋值行里
+ * 有源码路径」来认出「这是源码变量」，包一层之后它认不出，会把整个脚本判成「不对源码做正则
+ * 断言」而**静默跳过**（实测：包一层后连「把剥注释整个去掉」都不会报红）。
+ */
+const loop = stripComments(fs.readFileSync(path.join(SRC, 'main/services/agent-loop.ts'), 'utf8'))
+const proto = stripComments(fs.readFileSync(path.join(SRC, 'shared/chat-protocol.ts'), 'utf8'))
+const displaySrc = stripComments(fs.readFileSync(path.join(SRC, 'main/services/chat-display.ts'), 'utf8'))
+const toolsSrc = stripComments(fs.readFileSync(path.join(SRC, 'main/services/tools.ts'), 'utf8'))
+
+/**
+ * 从 `fromNeedle` 截到**下一个** `endNeedle` 之前 —— 用于「联合类型里某个成员的全部字段」。
+ * 比 `[\s\S]{0,N}` 字符窗口可靠：窗口是「N 个字符内」，成员之间隔着多长的说明注释都会变；
+ * 结构边界（下一个同类成员的判别字段）与注释长短无关，也不会越过成员扫到隔壁。
+ */
+function memberOf(text, fromNeedle, endNeedle) {
+  const a = text.indexOf(fromNeedle)
+  if (a < 0) return ''
+  const b = text.indexOf(endNeedle, a + fromNeedle.length)
+  return text.slice(a, b < 0 ? text.length : b)
+}
 
 // ── 1. 单元：直接调纯函数 ────────────────────────────────────────────────────
 function unit() {
@@ -101,7 +123,7 @@ function unit() {
 // ── 2. 静态结构 ───────────────────────────────────────────────────────────────
 ok(
   'shared 的 tool_result 事件有 reqproposal?: ReqProposalSeed',
-  /type:\s*'tool_result'[\s\S]{0,1200}?reqproposal\?:\s*ReqProposalSeed/.test(proto)
+  /reqproposal\?:\s*ReqProposalSeed/.test(memberOf(proto, "type: 'tool_result'", "type: '"))
 )
 ok(
   'runGatedTool 的 tool_result 走纯函数（没有再手写一遍载荷）',
@@ -118,21 +140,25 @@ ok(
 )
 ok(
   'ReqProposalSeed 的 reqdecision 分支含 conclusion / stage',
-  /kind:\s*'reqdecision'[\s\S]{0,1400}?conclusion:\s*string[\s\S]{0,400}?stage:\s*'semantic'\s*\|\s*'scope'\s*\|\s*'detail'/.test(
-    proto
-  )
+  (() => {
+    const m = memberOf(proto, "kind: 'reqdecision'", "kind: '")
+    return /conclusion:\s*string/.test(m) && /stage:\s*'semantic'\s*\|\s*'scope'\s*\|\s*'detail'/.test(m)
+  })()
 )
 ok(
   'chat-display 的 D 卡优先读 seed、缺则回落入参',
-  /conclusion:\s*seed\.conclusion \|\| str\(a\.conclusion\)/.test(
-    fs.readFileSync(path.join(SRC, 'main/services/chat-display.ts'), 'utf8')
-  )
+  /conclusion:\s*seed\.conclusion \|\| str\(a\.conclusion\)/.test(displaySrc)
 )
 ok(
   'tools.ts 的 seedForDecision 调用传了结论与 stage',
-  /seedForDecision\(r\.card\.id, \{ conclusion, stage \}\)/.test(
-    fs.readFileSync(path.join(SRC, 'main/services/tools.ts'), 'utf8')
-  )
+  /*
+   * 期望值原本写死成 `{ conclusion, stage }` 三件套 —— 产品随后给 D 卡种子补了必有字段
+   * `reason`（D5「每行必须显示卡号 + conclusion + reason」，没有理由的批量确认等于让用户盲点），
+   * 真实调用变成 `{ conclusion, reason, stage }`，于是这条断言**一直是红的**（与我本轮改动无关，
+   * 改前跑原版同样红）。这里按「conclusion 与 stage 都在、中间可以有别的字段」断言，
+   * 既不锁死字段顺序，也不会再因为加字段而误报。
+   */
+  /seedForDecision\(r\.card\.id, \{ conclusion, (?:reason, )?stage \}\)/.test(toolsSrc)
 )
 
 // ── 3. 真机（可选）──────────────────────────────────────────────────────────

@@ -29,6 +29,7 @@
  */
 const fs = require('fs')
 const path = require('path')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const ROOT = path.resolve(__dirname, '..', '..')
 const CHAT = path.join(ROOT, 'apps/desktop/src/renderer/src/store/chat.tsx')
@@ -45,7 +46,12 @@ const bad = (n, d) => {
 }
 const check = (cond, n, d) => (cond ? ok(n, d) : bad(n, d))
 
-const src = fs.readFileSync(CHAT, 'utf8')
+/*
+ * 读源码后**立刻剥注释**：本脚本对 chat.tsx 全是 `/re/.test(src)` 的正则断言，而说明
+ * 「为什么这么写」的注释里会原样引用 `await window.deva.chat.setFocus(...)` 这类片段。
+ * 不剥注释 → 把真实调用删掉、注释留着，A 组照样绿。
+ */
+const src = stripComments(fs.readFileSync(CHAT, 'utf8'))
 
 /* ── A. 返回值都被读取 ──────────────────────────────────────
  * 裸 `await window.deva.chat.setFocus(...)` / `...createSession(...)` 一行不带赋值 = 丢弃。

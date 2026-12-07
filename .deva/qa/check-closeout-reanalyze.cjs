@@ -30,6 +30,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const { spawnSync } = require('child_process')
+const { stripComments, sliceBraced } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -464,10 +465,17 @@ for (const [name, sub, label] of SCENARIOS) {
 
 console.log('\n静态结构')
 {
-  const proto = fs.readFileSync(path.join(SRC, 'shared', 'chat-protocol.ts'), 'utf8')
-  const rr = fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8')
-  const preload = fs.readFileSync(path.join(SRC, 'preload', 'index.ts'), 'utf8')
-  const prop = fs.readFileSync(path.join(SVC, 'req-proposal.ts'), 'utf8')
+  /*
+   * 读源码后**立刻剥注释**：本段全是 `/re/.test(源码)` 的正则断言，注释里天然会提到
+   * `'reanalyze'`、`refresh` 这类标识（尤其 C6 那段 `registerReqProposal` 的说明注释里
+   * 就写着「只回填…带 `refresh` 指针的目标」）。不剥注释的话，把真正的回填代码删掉、
+   * 注释留着，C6 照样绿 —— 判据被注释骗过。
+   */
+  const read = (p) => stripComments(fs.readFileSync(p, 'utf8'))
+  const proto = read(path.join(SRC, 'shared', 'chat-protocol.ts'))
+  const rr = read(path.join(SVC, 'req-resolve.ts'))
+  const preload = read(path.join(SRC, 'preload', 'index.ts'))
+  const prop = read(path.join(SVC, 'req-proposal.ts'))
 
   assert("C1 协议 ReqDecision 含 'reanalyze'", /\|\s*'reanalyze'/.test(proto), 'ReqDecision 有该取值')
   assert('C2 req-resolve 有 reanalyzeCloseout 实现', /function reanalyzeCloseout/.test(rr), '存在')
@@ -483,7 +491,15 @@ console.log('\n静态结构')
   assert('C4 通知函数用 enqueueNotice 且 wake:true', /enqueueNotice\(/.test(notifyBody) && /wake:\s*true/.test(notifyBody), '有 enqueueNotice + wake')
   assert('C4b 通知函数不碰 closeoutCard（不写板）', !/closeoutCard\(/.test(notifyBody), '无')
   assert('C5 preload 无需为 reanalyze 改签名（走同一个 decision 参数）', /decision: ReqDecision/.test(preload), '签名未变')
-  assert('C6 回填逻辑在 registerReqProposal 里', /export function registerReqProposal[\s\S]{0,1500}?refresh/.test(prop), '有 refresh 分支')
+  /*
+   * C6 原先用 `[\s\S]{0,1500}?refresh` 从函数头一路扫到 `refresh`：1500 字符的窗口既可能
+   * 越过函数尾扫到隔壁函数，也会命中函数内**说明注释**里的 `refresh`。改成按大括号配平取
+   * 函数体，并在体内断言**真正的代码形态** `props[id]?.refresh`（不是随便哪处出现这三个字）。
+   */
+  const propAt = prop.indexOf('export function registerReqProposal')
+  const propBrace = propAt < 0 ? -1 : prop.indexOf('{', propAt)
+  const propBody = propBrace < 0 ? '' : sliceBraced(prop, propBrace) ?? ''
+  assert('C6 回填逻辑在 registerReqProposal 里', propBody.length > 0 && /props\[id\]\?\.refresh/.test(propBody), '函数体内有 props[id]?.refresh')
   /* 零自拼：这两个文件都不许出现 streamChat。 */
   assert('C7 req-resolve 不拼模型请求（无 streamChat）', !/streamChat/.test(rr), '无')
 }
