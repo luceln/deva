@@ -303,8 +303,8 @@ export const forkZhCN = {
           'already-installing': '依赖正在安装，等这一轮结束再看。',
           'no-lockfile': '没有 lockfile，无处可装依赖。',
           'unsupported-language': '这个项目不是 Node 工程，Deva 不代为安装依赖。',
-          'write-failed': '写记录失败，稍后再试。',
-          error: '发起安装失败，稍后再试。'
+          'write-failed': '写记录失败，记录没写进去，刷新列表后重试一次。',
+          error: '发起安装失败，重试一次。'
         }
       },
       remove: {
@@ -448,7 +448,7 @@ export const forkZhCN = {
       receiptHold: '已记下：先不合，留在工作区',
       decidedAlready: '这项已经拍过板了',
       decideFailed: '没找到这项交差，可能是对话已被改动',
-      decideCompacting: '这段对话正在压缩，稍后再点'
+      decideCompacting: '这段对话正在压缩，等压缩完再点'
     },
     /*
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
@@ -616,7 +616,7 @@ export const forkZhCN = {
       tagAdd: '标签',
       tagMore: '展开全部标签',
       attachReadFailed: '读不出这个文件，换一张试试',
-      detailSaveFailed: '无法保存，稍后再试',
+      detailSaveFailed: '没能保存这次修改，板上没有变化，重新填写后再保存',
       /* ── 标题下方的属性行 ──
          右栏已删，属性压成一行；这三个键（`propsTitle` / `propsHide` / `propsShow`）
          随右栏一起删掉，不要留着没人用的文案。 */
@@ -778,7 +778,7 @@ export const forkZhCN = {
       claimQueueUnknown: '这个会话在管这张卡；队列状态读不到，无法确认有没有待处理评论',
       claimUntitled: '（未命名对话）',
       claimCancel: '取消',
-      claimFailed: '指派失败，请重试',
+      claimFailed: '没能指派这张卡，刷新看板后再试一次',
       /* ── 会话内「草稿卡确认」弹窗（`BoardClaimBar` 点胶囊 → Modal） ──
          只在胶囊里点到「本会话建的草稿卡」时弹出；正常卡点胶囊仍直接跳看板，不弹此窗。 */
       draftConfirmTitle: '确认这张草稿卡',
@@ -858,7 +858,7 @@ export const forkZhCN = {
       decisionsEmpty: '还没有决策。定了什么、否掉了什么、为什么，记在这里。',
       commitAttachOne: '关联提交',
       commitPlaceholder: '粘贴 commit sha 或前几位',
-      commitLookup: '解析',
+      commitLookup: '查找',
       commitAttach: '关联',
       commitRemove: '取消关联',
       /** 复制按钮的可读名：`title` 与 `aria-label` 共用（短 sha 只有 8 字符，静态分不出是复制）。 */
@@ -924,7 +924,7 @@ export const forkZhCN = {
       rollbackDone: '已退回，依据已写进评论',
       rollbackFailed: '没能退回这张卡',
       rollbackEvidenceTitle: '依据已失效，按建议退回',
-      rollbackEvidenceRule: '规则：按变更性质分流——语义级退到澄清确认、范围级退到方案确认、实现细节不回退。这次从{from}退到{target}。',
+      rollbackEvidenceRule: '规则：按变更性质分流：语义级退到澄清确认、范围级退到方案确认、实现细节不回退。这次从{from}退到{target}。',
       rollbackEvidenceDecisions: '失效的决策：',
       rollbackEvidenceItem: '- 「{conclusion}」（涉及 {scope}，{stage}级）',
       rollbackEvidenceSource:
@@ -959,7 +959,7 @@ export const forkZhCN = {
       closeoutEntry: '结项',
       closeoutCancel: '取消',
       closeoutDone: '已结项，这张卡已从看板移出',
-      closeoutUnavailable: '暂时打不开结项对话，请稍后重试',
+      closeoutUnavailable: '没能打开结项对话，这张卡可能已不在进行中，刷新看板后再点一次',
       closeoutNoModel: '还没有可用的模型，请先到设置里选择模型后再结项',
       closeoutStable1: '这次定下来的事实',
       closeoutStable1Guide: '以后可以当前提用的结论，一条一句',
@@ -1040,7 +1040,7 @@ export const forkZhCN = {
        * 没命中 `dup` 时这行整块不渲染，不留空 `<p>`。
        */
       dupDraft: '已有 #{seq}「{title}」是同主题的草稿，合并还是新建？',
-      dupClosed: '已有 #{seq}「{title}」已结项，内容看起来是同一件事——是重做还是新建一张？',
+      dupClosed: '已有 #{seq}「{title}」已结项，内容看起来是同一件事。是重做还是新建一张？',
       dupPlain: '已有 #{seq}「{title}」看起来是同一件事，合并还是新建？',
       untitled: '（未命名）',
       fTitle: '标题',
@@ -1113,15 +1113,15 @@ export const forkZhCN = {
        * 这里只补一句通用的兜底。
        */
       errStale: '这张卡已经被改动过，没有写入，请重新查看后再决定',
-      errLocked: '这轮对话正在压缩或回滚，历史暂时锁定，稍后再试',
+      errLocked: '这轮对话正在压缩或回滚，历史暂时锁定，等这轮结束后再点一次',
       errNoProposal: '这条提议已经失效了（可能那几轮被删过），可以关掉这张卡',
-      errWriteFailed: '没能写进看板，板上没有任何变化，请稍后重试',
+      errWriteFailed: '没能写进看板，板上没有任何变化，检查磁盘空间或权限后再点一次',
       errBadAction: '这条提议已经处置过了，没有重复执行',
       errInvalid: '这条提议的内容不完整，没法落板',
       errNotFound: '这张卡已经不在了（可能被删或被清理）',
       errForbidden: '没有权限做这个操作',
       errNoSession: '找不到这个对话，可能已被删除',
-      errUnknown: '操作没有成功，请稍后重试',
+      errUnknown: '操作没有成功，板上没有变化，可以再点一次',
       /*
        * 「已过期」终态：stale 把卡收成 `held`，卡面必须一眼看出**没成功**。
        * 与 `advanceHeld`（用户自己点「先不动」）共用同一个 `held` 状态，但文案分开——
@@ -1212,7 +1212,7 @@ export const forkZhCN = {
       rescan: '地址变了，已配对的手机需要重新扫码连接',
       urlEmpty: '请先填写服务器地址',
       urlInvalid: '地址应形如 https://1.2.3.4 或 https://relay.example.com',
-      saveFail: '保存失败，请稍后重试',
+      saveFail: '没能保存中转地址，确认地址形如 https://1.2.3.4 后再试一次',
       /* 首屏前置三条：只列「必须有」的三样。 */
       preTitle: '开始前，你手上要有',
       pre1: '一台能 ssh 的云服务器（拿到公网 IP 和 root 密码 / 密钥）',
@@ -1234,7 +1234,7 @@ export const forkZhCN = {
       s2title: '装 Node.js 20',
       s2note: '部署脚本硬校验 Node ≥ 20；系统源自带的只有 18，务必先加 NodeSource 源',
       s2ok: '✅ 判据：node -v 显示 v20.x 或更高。',
-      s2f1: '第一行 curl 失败 → 服务器访问不了外网，先确认能打通 deb.nodesource.com（CentOS 系是 rpm.nodesource.com）。',
+      s2f1: '第一行 curl 失败 → 服务器无法访问外网，先确认能打通 deb.nodesource.com（CentOS 系是 rpm.nodesource.com）。',
       s2f2: '显示 v18 → 装的是系统源里的旧版：重跑上面两行加 NodeSource 源再装，再用 which -a node 看有没有残留旧版。',
       s3title: '部署中转程序',
       s3note: '在你自己电脑的项目根目录执行，不是服务器上',
@@ -1253,7 +1253,7 @@ export const forkZhCN = {
       s6note: '签发与续期证书用；邮箱只收到期提醒，可留空',
       emailPlaceholder: '你的邮箱（可留空）',
       s6ok: '✅ 判据：~/.acme.sh/acme.sh --version 打印版本。',
-      s6f1: 'curl 失败 → 服务器访问不了外网，先确认能 curl https://get.acme.sh。',
+      s6f1: 'curl 失败 → 服务器无法访问外网，先确认能 curl https://get.acme.sh。',
       s7title: '配 80 站点',
       s7note: '给证书验证留入口；会顺手删掉 nginx 自带的 default 站点',
       s7ok: '✅ 判据：curl -sI http://127.0.0.1/ | head -1 有 HTTP 响应行。',
@@ -1267,7 +1267,7 @@ export const forkZhCN = {
       s9title: '申请证书',
       s9note: '填了域名就签域名，只有 IP 就签 IP',
       s9ok: '✅ 判据：acme.sh --list 有一条、到期约 6 天后；crontab -l | grep acme 有续期任务。',
-      s9f1: '重复执行本步不会申请新证书 —— acme.sh 发现未到期会直接跳过（显示 "Skipping. Next renewal time is: …"）。确需强制重签：命令后加 --force。',
+      s9f1: '重复执行本步不会申请新证书，acme.sh 发现未到期会直接跳过（显示 "Skipping. Next renewal time is: …"）。确需强制重签：命令后加 --force。',
       s9f2: '限流：同一 IP / 域名 7 天内最多签 5 张（Let\'s Encrypt 官方，反复重装排障是主因）。撞了只能等一周。排错先在命令里加 --staging 试跑，不消耗正式配额。',
       s9f3: '报 invalidContact / forbidden domain → 换一个非保留域名（example.com 会被拒）的邮箱。',
       s10title: '安装证书 + 配 443 反代',
@@ -1554,8 +1554,8 @@ export const forkEn = {
           'already-installing': 'Dependencies are installing; check again when this run finishes.',
           'no-lockfile': 'No lockfile, so there is nothing to install.',
           'unsupported-language': 'This is not a Node project, so Deva will not install dependencies for it.',
-          'write-failed': 'Could not write the record; try again later.',
-          error: 'Could not start the install; try again later.'
+          'write-failed': 'Could not write the record. Refresh the list and try again.',
+          error: 'Could not start the install; try it again.'
         }
       },
       remove: {
@@ -1687,7 +1687,7 @@ export const forkEn = {
       receiptHold: 'Recorded: hold, left in the workspace',
       decidedAlready: 'This one has already been decided',
       decideFailed: 'Could not find this handoff; the conversation may have changed',
-      decideCompacting: 'This conversation is being compacted; try again in a moment'
+      decideCompacting: 'This conversation is being compacted; try again once it finishes'
     },
     /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
     board: {
@@ -1806,7 +1806,7 @@ export const forkEn = {
       tagAdd: 'Tag',
       tagMore: 'Show all tags',
       attachReadFailed: 'Could not read that file, try another one',
-      detailSaveFailed: 'Could not save, try again in a moment',
+      detailSaveFailed: 'Could not save this change; the board is unchanged. Fill it in again and save',
       fieldStatus: 'Status',
       fieldSession: 'From',
       priUnset: 'Not set',
@@ -1905,7 +1905,7 @@ export const forkEn = {
         'This conversation manages this card, but the queue state could not be read, so pending comments cannot be confirmed',
       claimUntitled: '(untitled conversation)',
       claimCancel: 'Cancel',
-      claimFailed: 'Could not assign; please try again',
+      claimFailed: 'Could not assign this card; refresh the board and try again',
       draftConfirmTitle: 'Confirm this draft card',
       draftBadge: 'Draft, not confirmed',
       draftConfirmBody: 'Confirming turns this into a real card and links it to this conversation, so later comments will wake this conversation.',
@@ -2067,7 +2067,7 @@ export const forkEn = {
       closeoutEntry: 'Close out',
       closeoutCancel: 'Cancel',
       closeoutDone: 'Closed out, this card is off the board',
-      closeoutUnavailable: 'Cannot open the close-out conversation right now, try again later',
+      closeoutUnavailable: 'Could not open the close-out conversation; the card may no longer be in progress. Refresh the board and try again',
       closeoutNoModel: 'No model is available yet. Pick a model in Settings before closing out.',
       closeoutStable1: 'Facts settled this time',
       closeoutStable1Guide: 'Conclusions you can rely on from now on, one per sentence',
@@ -2183,15 +2183,15 @@ export const forkEn = {
       rowMove: 'Move',
       rowBasis: 'Basis',
       errStale: 'This card changed since it was proposed. Nothing was written — please review it again',
-      errLocked: 'This conversation is being compacted or rewound right now. Try again in a moment',
+      errLocked: 'This conversation is being compacted or rewound right now. Try again once it finishes',
       errNoProposal: 'This proposal is no longer valid (its turns may have been deleted). You can close this card',
-      errWriteFailed: 'Could not write to the board. Nothing changed there — please try again',
+      errWriteFailed: 'Could not write to the board, so nothing changed there. Check disk space or permissions, then try again',
       errBadAction: 'This proposal was already handled; nothing was repeated',
       errInvalid: 'This proposal is incomplete and cannot be written to the board',
       errNotFound: 'That card is gone (deleted or cleaned up)',
       errForbidden: 'You do not have permission to do this',
       errNoSession: 'That conversation could not be found; it may have been deleted',
-      errUnknown: 'The action did not go through. Please try again',
+      errUnknown: 'The action did not go through and nothing changed on the board; you can try again',
       advanceStaleTag: 'Expired',
       advanceStale: 'This card changed before you confirmed, so nothing moved. Please review it again',
       retryable: 'You can try again'
@@ -2271,7 +2271,7 @@ export const forkEn = {
       rescan: 'The address changed, so paired phones must scan again',
       urlEmpty: 'Fill in the server address first',
       urlInvalid: 'It should look like https://1.2.3.4 or https://relay.example.com',
-      saveFail: 'Could not save. Try again in a moment.',
+      saveFail: 'Could not save the relay address; check it looks like https://1.2.3.4 and try again',
       preTitle: 'Before you start, have these',
       pre1: 'A cloud server you can ssh into (public IP plus root password or key)',
       pre2: 'Node ≥ 20 and pnpm on your own machine (the deploy step runs there)',
@@ -2292,7 +2292,7 @@ export const forkEn = {
       s2title: 'Install Node.js 20',
       s2note: 'The deploy script hard-requires Node ≥ 20; distro repos ship 18, so add the NodeSource repo first',
       s2ok: '✅ Pass when: node -v prints v20.x or higher.',
-      s2f1: 'The first curl fails → the server can’t reach the internet; confirm deb.nodesource.com is reachable (rpm.nodesource.com on RHEL family).',
+      s2f1: 'The first curl fails → the server cannot reach the internet; confirm deb.nodesource.com is reachable (rpm.nodesource.com on RHEL family).',
       s2f2: 'Still v18 → that is the distro package; rerun the two lines above with the NodeSource repo, then check for stale binaries with which -a node.',
       s3title: 'Deploy the relay',
       s3note: 'Run in your own project root, not on the server',
@@ -2311,7 +2311,7 @@ export const forkEn = {
       s6note: 'Issues and renews the certificate; email is for expiry notices only',
       emailPlaceholder: 'your@email (optional)',
       s6ok: '✅ Pass when: ~/.acme.sh/acme.sh --version prints a version.',
-      s6f1: 'curl fails → the server can’t reach the internet; confirm curl https://get.acme.sh works.',
+      s6f1: 'curl fails → the server cannot reach the internet; confirm curl https://get.acme.sh works.',
       s7title: 'Configure the port-80 site',
       s7note: 'Leaves an entry point for issuance; also removes nginx’s default site',
       s7ok: '✅ Pass when: curl -sI http://127.0.0.1/ | head -1 returns an HTTP status line.',
