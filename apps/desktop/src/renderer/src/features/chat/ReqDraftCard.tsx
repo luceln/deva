@@ -1,0 +1,119 @@
+import { useState } from 'react'
+import {
+  Check,
+  ClipboardList,
+} from 'lucide-react'
+import { useI18n } from '../../i18n/i18n'
+import { useToast } from '../../components/ToastProvider'
+import { type ChatBlock, useChatActions } from '../../store/chat'
+import { reqErrorKey, DoneCardHead, DoneCardRows } from './req-cards-shared'
+
+/* ─────────────────────── C. 草稿转正确认卡（内联版） ─────────────────────── */
+
+/**
+ * C. 草稿转正卡：针对**看板上已存在的一张草稿卡**，等你确认转正 ——
+ * `DraftConfirmDialog`（弹窗）的内联版。
+ *
+ * 与 B 的区别（卡头文案就写明）：
+ *   · B =「建卡确认（AI 提议新需求）」——从无到有新建；
+ *   · C =「草稿转正」——把一张已存在的草稿卡转成正式。
+ *
+ * 保留弹窗版的信息层级（卡号 / 标题 /「待澄清」+「草稿，尚未确认」徽标 / 一句说明 / 两个按钮），
+ * 只是搬进消息流、改成卡片骨架。用 #26 那张草稿卡的数据。
+ */
+export function ReqDraftCard({
+  block
+}: {
+  block: Extract<ChatBlock, { kind: 'reqdraft' }>
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const toast = useToast()
+  const { resolveReq } = useChatActions()
+  /** 终态由 `block.status` 派生（后端回执 / 重开重建都在那里），见 B 卡同处注释。 */
+  const status: 'pending' | 'confirmed' | 'cancelled' =
+    block.status === 'accepted' ? 'confirmed' : block.status === 'rejected' ? 'cancelled' : 'pending'
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  /** 处置：C 卡的后端取值是 `confirm` / `cancel`（**不是** accept/reject）。 */
+  const decide = async (decision: 'confirm' | 'cancel'): Promise<void> => {
+    if (busy) return
+    setBusy(true)
+    setErr(null)
+    const res = await resolveReq(block.id, decision)
+    setBusy(false)
+    if (res.ok) {
+      toast.show({ variant: 'success', message: t('cf.board.draftDone') })
+      return
+    }
+    /* 失败保持可点；`stale` 用后端那句（「已经是正式卡了，不用再确认」）而不是自编。 */
+    const msg = res.message || t(reqErrorKey(res.error))
+    setErr(msg)
+    toast.show({ variant: 'error', message: msg })
+  }
+
+  if (status === 'cancelled') {
+    return (
+      <div className="autotaskcard autotaskcard--dismissed">
+        <span className="autotaskcard__icon">
+          <ClipboardList size={16} />
+        </span>
+        <span className="autotaskcard__done-text">{t('cf.board.draftCancelled')}</span>
+      </div>
+    )
+  }
+
+  if (status === 'confirmed') {
+    return (
+      <div className="autotaskcard autotaskcard--card is-done">
+        <DoneCardHead
+          icon={<ClipboardList size={15} />}
+          kindLabel={t('cf.board.draftKind')}
+          title={
+            <>
+              #{block.seq} {block.title}
+            </>
+          }
+          doneLabel={t('cf.board.draftDone')}
+        />
+        <DoneCardRows
+          firstLabel={t('cf.board.rowColumn')}
+          firstValue={block.columnLabel}
+          claimLabel={t('cf.board.rowClaim')}
+          sessionTitle={block.sessionTitle}
+        />
+      </div>
+    )
+  }
+
+  return (
+    <div className="autotaskcard autotaskcard--card">
+      <div className="autotaskcard__chead">
+        <ClipboardList size={15} />
+        <span className="autotaskcard__kind">{t('cf.board.draftKind')}</span>
+        {/* 卡号前置、标题后随：与弹窗版的标题顺序一致（#26 在左）。 */}
+        <span className="autotaskcard__ctitle">
+          #{block.seq} {block.title}
+        </span>
+        <span className="autotaskcard__headacts">
+          <span className="reqcard__badge">{t('cf.board.draftBadge')}</span>
+        </span>
+      </div>
+      <div className="autotaskcard__rows">
+        <span className="autotaskcard__k">{t('cf.board.rowColumn')}</span>
+        <span className="autotaskcard__v">{block.columnLabel}</span>
+        <span className="autotaskcard__k">{t('cf.board.rowState')}</span>
+        <span className="autotaskcard__v reqcard__note">{t('cf.board.draftBody')}</span>
+      </div>
+      {err && <p className="reqcard__hint">{err}</p>}
+      <div className="autotaskcard__cfoot">
+        <button className="btn btn--sm" disabled={busy} onClick={() => void decide('cancel')}>
+          {t('cf.board.draftCancel')}
+        </button>
+        <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('confirm')}>
+          <Check size={13} /> {t('cf.board.draftConfirm')}
+        </button>
+      </div>
+    </div>
+  )
+}
