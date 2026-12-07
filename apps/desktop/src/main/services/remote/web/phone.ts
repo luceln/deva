@@ -18,6 +18,34 @@ import { relayPageUrl, startRelayClient, type RelayClient } from './relay'
 import { lanAddresses, startLanServer, type LanServer } from './server'
 
 /**
+ * 把面板上填的中转地址规范化成**存进配置的那个值**；不合法返回 `null`。
+ *
+ * 规则与 `relay.ts` 的 `relayWsBase` 同一套（先 `new URL`、清掉 `#` 与 `?`、去掉末尾斜杠），
+ * 但**返回值是 http(s)**——存的是「用户填的那个地址」，`ws(s)://` 只在连中转时由 `relayWsBase`
+ * 现推。不能直接调 `relayWsBase`：它返回 `ws://`，存下来会让面板显示 `ws://1.2.3.4`
+ * （用户填的是 https），刷新一次就怀疑自己填错了。
+ *
+ * 清 `?` 与 `#` 是**必要的**：`relayWsBase` 连接时就把它们丢掉了，留着的话面板显示的是
+ * `https://x?a=1`、实际连的是 `https://x`——「显示的」与「实际用的」成了两个值。
+ */
+function normalizeRelayUrl(raw: string): string | null {
+  const t = raw.trim()
+  if (!t) return '' // 空串 = 官方中转，合法
+  let u: URL
+  try {
+    u = new URL(t)
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+  u.hash = ''
+  u.search = ''
+  /* 结尾斜杠去掉（`relayWsBase` 也这么收），`https://a/` 与 `https://a` 存成同一个值。 */
+  const href = u.href.replace(/\/+$/, '')
+  return href || null
+}
+
+/**
  * Deva 手机版的电脑端入口（单例）：「手机」面板（图标栏左下角）里的「Deva 手机版」。
  *
  * 存为一个 platform = 'web' 的机器人（hub 往它推交互卡与通知，已配对用户 = 设备），用户在面板的 + 里添加后才有，最多一个。
@@ -454,6 +482,52 @@ export function registerPhoneIpc(getWindow: () => BrowserWindow | null): void {
     return { ok: true }
   })
 
+  /**
+   * 改中转地址（空串 = 回到官方中转）。
+   *
+   * ## 校验必须在主进程
+   *
+   * 渲染层的校验只是「填的时候就提示」，不能当唯一防线：面板是 `contextBridge` 后面的一层
+   * HTML，任何一处漏判（或 IPC 被直接调）都会把 `ftp://x` 写进配置，之后连中转时才失败，
+   * 而且失败点离用户的操作很远。
+   *
+   * 抛错而不是返回 `{ ok:false }`：这条契约是「成功给新状态、失败抛」，渲染层 `catch` 到的
+   * `message` 就是给人看的那句话（`contextBridge` 会把 Error 的 message 透过去）。
+   *
+   * ## 为什么改完必须重建 channel
+   *
+   * `PhoneChannel` 在构造时把 `settingsOf(bot)` **快照**进去了（`relay` 与 `server` 都用那份），
+   * 只改配置不重建 = 界面显示新地址、实际还连着旧中转。走 `launch()` 是现成的那条路：
+   * 它 `stopChannel` 旧通道 → 按最新 settings `new PhoneChannel(...)` → `startChannel`。
+   */
+  ipcMain.handle('phone:set-relay', async (_e, relayUrl: unknown): Promise<PhoneState> => {
+    const bot = phoneBot()
+    if (!bot) throw new Error('还没有添加「Deva 手机版」，无法设置中转地址')
+    if (typeof relayUrl !== 'string') throw new Error('中转地址无效，应形如 https://1.2.3.4')
+    const next = normalizeRelayUrl(relayUrl)
+    if (next === null) throw new Error('中转地址无效，应形如 https://1.2.3.4')
+    if (next !== settingsOf(bot).relayUrl) {
+      /*
+       * 写 settings 时以 `settingsOf(bot)` 为底，而不是 `...bot.settings`：后者的旧字段
+       * （`mode` / `relay` / `lan` / `tokens`）会被 `settingsOf` 优先认，写进去的 `relayUrl`
+       * 反倒被 `mode: 'official'` 折算成空串——用户填了地址、界面仍显示官方。
+       * `settingsOf` 的返回值就是「归一后的 settings」，用它当底天然没有旧字段。
+       */
+      const settings = { ...settingsOf(bot), relayUrl: next }
+      updateBot(bot.id, (b) => ({ ...b, settings }))
+      /*
+       * 旧配对链接一并作废：`devices.ts` 的 `cancelPairTickets(true)` 就是这个语义
+       * （「改中转地址或端口：链接也一并作废」）。换地址后旧链接指向旧中转，留着必然扫不上，
+       * 让它在扫码时才失败不如当场作废。
+       */
+      cancelPairTickets(true)
+      /* 重建通道：新地址此刻起生效（旧通道里是旧 settings 的快照）。 */
+      await launch()
+    }
+    push()
+    return publicState()
+  })
+
   // 启动时：添加过且启用着就连上。
   void launch().catch((e) => console.warn('[remote/web] 手机访问启动失败：', (e as Error)?.message ?? e))
 }
@@ -462,8 +536,12 @@ export function registerPhoneIpc(getWindow: () => BrowserWindow | null): void {
 export function publicState(): PhoneState {
   const bot = phoneBot()
   const s = settingsOf(bot ?? ({ settings: {} } as BotConfig))
-  // 中转地址、局域网端口不在界面上显示和修改，只在配置文件里改（apps/relay/README.md）。
-  const base = { lastVia: s.lastVia }
+  /*
+   * 中转地址在界面上可改（`phone:set-relay`）。给的是**落到配置里、真正被用的那一个**
+   * （`settingsOf()` 已把旧版 `mode` / `relay` 一并折算进来），不是面板自己存的副本——
+   * 否则「显示的」与「实际连的」会分叉。
+   */
+  const base = { lastVia: s.lastVia, relayUrl: s.relayUrl }
   if (!bot) return { added: false, enabled: false, ...base, links: { relay: OFF, lan: OFF }, devices: [] }
   const online = channel?.onlineDevices() ?? new Set<string>()
   const devices: PhoneDeviceView[] = listDevices(bot.id)
