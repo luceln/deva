@@ -48,8 +48,16 @@ const bad = (n, d) => {
 /** 断言：条件 → PASS/FAIL（不把「条件」当详情传给 ok()，那会让假绿看起来也是绿的）。 */
 const assert = (n, cond, detail) => (cond ? ok(n, detail) : bad(n, detail))
 
-const indexSrc = fs.readFileSync(path.join(SRC, 'main', 'index.ts'), 'utf8')
-const logSrc = fs.readFileSync(path.join(SVC, 'crash-log.ts'), 'utf8')
+/*
+ * 读源码后**立刻剥掉注释**：本脚本对这两个文件全是 `/re/.test(源码)` 的正则断言，
+ * 而注释里天然会写出要断言的片段（`crashReporter.start({`、`logCrash('…')`、
+ * `process.on('uncaughtException'` 都可能在说明「为什么这么写」的注释里出现）。
+ * 不剥注释 → 把真实调用删掉、注释留着，A2–A7 照样绿。
+ */
+const { stripComments } = require('./lib/strip-comments.cjs')
+
+const indexSrc = stripComments(fs.readFileSync(path.join(SRC, 'main', 'index.ts'), 'utf8'))
+const logSrc = stripComments(fs.readFileSync(path.join(SVC, 'crash-log.ts'), 'utf8'))
 
 // ── A. 静态结构：取证必须真的接上了线 ────────────────────────────────────────
 function staticChecks() {

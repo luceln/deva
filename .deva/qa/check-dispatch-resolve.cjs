@@ -29,6 +29,7 @@
  */
 const { readFileSync } = require('fs')
 const { join, dirname } = require('path')
+const { sliceBraced } = require('./lib/strip-comments.cjs')
 
 const here = dirname(__filename)
 const R = join(here, '..', '..', 'apps/desktop/src/renderer/src')
@@ -107,20 +108,43 @@ if (skipBtn) {
 
 /* ── D. 事件 → block → 渲染，链完整 ── */
 check(/case 'dispatch_request':/.test(store), 'D1 store 未处理 dispatch_request 事件')
-check(
-  /case 'dispatch_request':[\s\S]{0,300}pending: true/.test(store),
-  'D2 dispatch_request 必须落成 pending:true 的卡（否则不会回执）'
-)
+/*
+ * D2 原先用 `[\s\S]{0,300}` 从 case 标签往后扫 300 字符：窗口可能越过本 case 的
+ * `return next` 扫到隔壁 case。改成按**结构**截取 —— 从 `case 'dispatch_request':`
+ * 到下一个 `case ` 之前就是这条分支的全部代码，与字符数无关。
+ */
+const d2At = store.indexOf("case 'dispatch_request':")
+const d2End = d2At < 0 ? -1 : store.indexOf('case ', d2At + 1)
+const d2Seg = d2At < 0 ? '' : store.slice(d2At, d2End < 0 ? store.length : d2End)
+check(d2Seg.length > 0 && /pending: true/.test(d2Seg), 'D2 dispatch_request 必须落成 pending:true 的卡（否则不会回执）')
 check(/if \(block\.kind === 'dispatch'\)/.test(blocks), 'D3 blocks.tsx 未注册 dispatch 渲染分支')
 check(/<DispatchRequestCard[^>]*onRespond=\{onDispatchReq\}/.test(blocks), 'D4 卡片未接 onDispatchReq')
-check(/kind: 'dispatch'[\s\S]{0,400}key: string/.test(store), 'D5 ChatBlock 缺 dispatch 类型')
+/*
+ * D5 原用 400 字符窗口跨过类型成员之间的说明注释才够到 `key: string`。改为按**成员**截取：
+ * `kind: 'dispatch'` 到下一个 `kind:` 之间就是这个联合成员的全部字段，剥了注释也不怕变短变长。
+ */
+const d5At = store.indexOf("kind: 'dispatch'")
+const d5End = d5At < 0 ? -1 : store.indexOf('kind:', d5At + 1)
+const d5Member = d5At < 0 ? '' : store.slice(d5At, d5End < 0 ? store.length : d5End)
+check(d5Member.length > 0 && /key: string/.test(d5Member), 'D5 ChatBlock 缺 dispatch 类型')
 
 /* ── E. 回执真的发到主进程（不是只改界面状态） ── */
 check(/respondDispatch/.test(bridge), 'E1 seed-bridge 未封装 respondDispatch')
 check(/window\.deva\.chat\.respondDispatch\(r\)/.test(bridge), 'E2 seed-bridge 未真正调用 IPC')
+/*
+ * E3 原来写的是 `/const respondDispatch = [\s\S]{0,900}A|(B)\)/` —— 那个 `|` 不是
+ * 「A 或 B 二选一」的兜底，而是**把整条断言劈成两半**：第一半是「900 字符内出现 A」，
+ * 第二半退化成一个裸的 `/\{ key, newSessionId \}\)/`，在文件任何位置命中都算过。
+ * 实测：源码里根本没有 `const respondDispatch = `（真实写法带类型标注 `: DispatchReqHandler = `），
+ * 这条一直是靠第二半在别处（`respondDispatchBridge(reason ? … : { key, newSessionId })`）
+ * 命中才绿的。现在按类型标注定位、按大括号配平取函数体，再在体内断言完整转发形态。
+ */
+const e3At = store.indexOf('const respondDispatch: DispatchReqHandler =')
+const e3Arrow = e3At < 0 ? -1 : store.indexOf('=>', e3At)
+const e3Brace = e3Arrow < 0 ? -1 : store.indexOf('{', e3Arrow)
+const e3Body = e3Brace < 0 ? '' : sliceBraced(store, e3Brace) ?? ''
 check(
-  /const respondDispatch = [\s\S]{0,900}respondDispatchBridge\((reason \? \{ key, newSessionId, reason \} : \{ key, newSessionId \})|(\{ key, newSessionId \})\)/
-    .test(store),
+  /respondDispatchBridge\(reason \? \{ key, newSessionId, reason \} : \{ key, newSessionId \}\)/.test(e3Body),
   'E3 store 的 respondDispatch 未把 {key,newSessionId} 转给 IPC 桥（本处只验转发；卡片失败分支让不让 reason 出门归 check-dispatch-failure 的 A5）'
 )
 // 转发层里 reason 的形状必须存在（否则桥收到没有 reason 的回执，主进程读不到第三态）
@@ -143,10 +167,16 @@ check(/const question = block\?\.summary/.test(card), 'G2 卡上问句应取模�
 check(/const hint = block \? block\.hint/.test(card), 'G3 灰字应取模型的 hint（空串=不显示）')
 
 /* ── H. 别处答复（手机端）也能收敛 ── */
-check(
-  /ev\.kind === 'dispatch' && b\.kind === 'dispatch'[\s\S]{0,200}decided: ev\.newSessionId/.test(store),
-  'H1 interaction_resolved 缺 dispatch 分支（手机端答复后桌面卡会一直待处理）'
-)
+/*
+ * H1 的这个分支是**无花括号的单语句 if**（`if (…)
+  return { … }`），配平取不到块，
+ * 所以按「语句边界」截：从条件到紧随其后的 `return b`（同一个 map 回调的兜底返回）。
+ * 原来的 200 字符窗口会越过这条 if，扫到文件别处的 `decided: ev.newSessionId`。
+ */
+const h1At = store.indexOf("ev.kind === 'dispatch' && b.kind === 'dispatch'")
+const h1End = h1At < 0 ? -1 : store.indexOf('return b', h1At)
+const h1Seg = h1At < 0 ? '' : store.slice(h1At, h1End < 0 ? store.length : h1End)
+check(h1Seg.length > 0 && /decided: ev\.newSessionId/.test(h1Seg), 'H1 interaction_resolved 缺 dispatch 分支（手机端答复后桌面卡会一直待处理）')
 
 if (fails.length) {
   console.log('FAIL')

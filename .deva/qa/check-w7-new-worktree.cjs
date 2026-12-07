@@ -22,6 +22,7 @@
 const { join } = require('path')
 const fs = require('fs')
 const { createHash } = require('crypto')
+const { stripComments, sliceBraced } = require(join(__dirname, 'lib', 'strip-comments.cjs'))
 
 const here = __dirname
 const R = join(here, '..', '..', 'apps/desktop/src/renderer/src')
@@ -914,13 +915,28 @@ await probe(
  * 让 P7b 有意义的正是 P7a——它保证产品确实会长成被复刻的那个形状。
  */
 {
-  const shellSrc = fs.readFileSync(SHELL, 'utf8')
+  /*
+   * 读源码后**立刻剥注释**：下面 P7a 那几条都是 `/re/.test(shellSrc)`，而注释里会写出
+   * `for (const [p, root] of freshWorktreesRef.current)`、`samePath(p, focus)` 这些片段
+   * （本仓注释风格就爱写「原来错在哪」）。不剥注释 → 真代码删掉、注释留着，P7a 照样绿。
+   *
+   * 注意：`probe()` 里那个 `src` **不能**剥 —— 反向探针要拿原文件做正则替换造破坏，
+   * 剥了注释反而改不动真实代码。
+   */
+  const shellSrc = stripComments(fs.readFileSync(SHELL, 'utf8'))
   check(
     /freshWorktreesRef\s*=\s*useRef\(new Map<string,\s*string>\(\)\)/.test(shellSrc),
     'P7a 新建的工作区按 Map 记全部（不是只记最近一个）'
   )
+  /*
+   * 按大括号配平取 for 循环体，再在体内断言 samePath 判定 —— 原来用 `[\s\S]{0,120}`
+   * 字符窗口，窗内没有这句就报红、窗再宽松一点又会扫到循环外的同名判断。
+   */
+  const p7LoopAt = shellSrc.indexOf('for (const [p, root] of freshWorktreesRef.current)')
+  const p7LoopBrace = p7LoopAt < 0 ? -1 : shellSrc.indexOf('{', p7LoopAt)
+  const p7LoopBody = p7LoopBrace < 0 ? '' : sliceBraced(shellSrc, p7LoopBrace) ?? ''
   check(
-    /for \(const \[p, root\] of freshWorktreesRef\.current\)[\s\S]{0,120}if \(samePath\(p, focus\)\) \{/.test(shellSrc),
+    p7LoopBody.length > 0 && /if \(samePath\(p, focus\)\) \{/.test(p7LoopBody),
     'P7a 按 samePath 逐条匹配焦点目录（复用唯一实现，不自己写归一化）'
   )
   /* 守卫不得被短路：`if (false && samePath(...))` 形状上仍匹配上面那条正则，
