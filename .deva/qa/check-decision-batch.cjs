@@ -235,6 +235,28 @@ function patchCard(src) {
     if (src.split(a).length - 1 !== 1) throw new Error('分组键那一处不唯一，反向 F 有歧义')
     return src.replace(a, '  return `${b.seq}\\u0000${b.cardTitle}`')
   }
+  if (BREAK === 'g') {
+    /*
+     * 反向 G：把「全选」从底栏挪回**自占一行**——判据「同一行 / 底栏只有一行高」必须红。
+     *
+     * 关键是插到 `.autotaskcard__cfoot` **之前**（不是底栏内部包一层 div）：
+     * 包在底栏里它仍是底栏的一行 flex 子项，量出来还是同一水平线，反向不会红。
+     * 那正是修之前的形态：`<div className="reqbatch__bar">` 独立一行，卡头与列表之间多一道空白。
+     */
+    const a = '            <button\n              className="btn btn--ghost btn--sm reqbatch__selectall"'
+    if (src.split(a).length - 1 !== 1) throw new Error('底栏全选按钮那一处不唯一，反向 G 有歧义')
+    const btnStart = src.indexOf(a)
+    const btnEnd = src.indexOf('</button>', btnStart) + 9
+    const btn = src.slice(btnStart, btnEnd)
+    const withoutBtn = src.slice(0, btnStart) + src.slice(btnEnd)
+    /* 先摘掉按钮，再把它整段插到底栏开头之前，包进 `.reqbatch__bar`。 */
+    const footOpen = '          <div className="autotaskcard__cfoot">'
+    if (withoutBtn.split(footOpen).length - 1 !== 1) throw new Error('底栏开头那一处不唯一，反向 G 有歧义')
+    return withoutBtn.replace(
+      footOpen,
+      '          <div className="reqbatch__bar">\n' + btn.replace(' reqbatch__selectall', '') + '\n          </div>\n' + footOpen
+    )
+  }
   return src
 }
 
@@ -427,7 +449,10 @@ async function main() {
           c.querySelectorAll('.reqbatch__box').forEach((b) => b.click())
         })
         await sleep(150)
-        await page.evaluate(() => document.querySelector('#stage-one .autotaskcard__cfoot .btn').click())
+        await page.evaluate(() => {
+          const c = document.querySelector('#stage-one .reqbatch')
+          ;[...c.querySelectorAll('.autotaskcard__cfoot .btn')].find((b) => /全部否决/.test(b.textContent))?.click()
+        })
         await sleep(400)
         const calls = await page.evaluate(() => window.__calls)
         chk(calls.length !== 3, '判据 5 能红：退回「只看勾选」后取消全选就否决不到全部', JSON.stringify(calls.map((c) => c.id)))
@@ -451,6 +476,36 @@ async function main() {
         const renamed = await page.evaluate(() => document.querySelector('.probe-renamed').textContent)
         const cards = await page.evaluate(() => document.querySelectorAll('#stage-renamed .reqbatch').length)
         chk(!/rows=3/.test(renamed), '判据 7 能红：退回 seq + cardTitle 后旧标题那条被分裂出去（组内收不齐 3 条）', `${renamed} cards=${cards}`)
+      } else if (BREAK === 'g') {
+        /*
+         * 反向 G：全选挪回自占一行 → 判据「同一行 / 底栏只有一行高」必须红。
+         * 只跑这两条几何断言就够，不必重跑全套。
+         * **必须先展开**：底栏在 `{open && ...}` 里，收起态量不到（会得到 footH=null 的假红）。
+         */
+        await page.evaluate(() => {
+          const t = document.querySelector('#stage-mixed .reqbatch .reqbatch__toggle')
+          if (t && t.getAttribute('aria-expanded') === 'false') t.click()
+        })
+        await sleep(250)
+        const geo = await page.evaluate(() => {
+          const c = document.querySelector('#stage-mixed .reqbatch')
+          if (!c) return null
+          const foot = c.querySelector('.autotaskcard__cfoot')
+          const head = c.querySelector('.autotaskcard__chead')
+          const list = c.querySelector('.reqbatch__list')
+          const btns = foot ? [...foot.querySelectorAll('.btn')] : []
+          const tops = btns.map((b) => Math.round(b.getBoundingClientRect().top))
+          return {
+            footH: foot ? Math.round(foot.getBoundingClientRect().height) : null,
+            tops,
+            sameRow: new Set(tops).size === 1,
+            btnCount: btns.length,
+            gapHeadToList: head && list ? Math.round(list.getBoundingClientRect().top - head.getBoundingClientRect().bottom) : null,
+            strayBar: !!c.querySelector('.reqbatch__bar')
+          }
+        })
+        chk(geo && (geo.btnCount === 2 || !geo.sameRow), '判据「三按钮同一行」能红：全选被挪出底栏', JSON.stringify(geo))
+        chk(geo && (geo.strayBar || geo.gapHeadToList > 0), '判据「卡头与列表间无空行」能红：多余那行把两者撑开', JSON.stringify({ strayBar: geo && geo.strayBar, gap: geo && geo.gapHeadToList }))
       }
     } else {
       console.log('\n--- 1. 分组：一张看板卡一张聚合卡 ---')
@@ -477,11 +532,43 @@ async function main() {
       const footButtons = await page.evaluate(() =>
         [...document.querySelectorAll('#stage-mixed .reqbatch')].map((c) => [...c.querySelectorAll('.autotaskcard__cfoot .btn')].map((b) => b.textContent.trim()))
       )
+      /* 底栏现在三个按钮：全选在最左，然后「全部否决」「确认选中」靠右。
+         全选按钮用 `.reqbatch__selectall` 认（它靠 `margin-right: auto` 顶开右侧两个），
+         后两个按「去掉全选之后剩下的两个」认——不按下标取，以后再加按钮也不会错位。 */
       chk(
-        footButtons.length === 3 && footButtons.every((bs) => bs.length === 2 && /全部否决/.test(bs[0]) && /确认选中/.test(bs[1])),
-        '底栏两个按钮：全部否决 + 确认选中',
+        footButtons.length === 3 &&
+          footButtons.every((bs) => {
+            const rest = bs.filter((t) => !/全选/.test(t))
+            return /全选/.test(bs[0]) && rest.length === 2 && /全部否决/.test(rest[0]) && /确认选中/.test(rest[1])
+          }),
+        '底栏三个按钮：取消全选（最左）+ 全部否决 + 确认选中',
         JSON.stringify(footButtons)
       )
+      /* 全选与另两个按钮**必须同一行**：它原来自占一行（`.reqbatch__bar`，26px 高、
+         只装一个按钮），把卡头和候选列表之间切出一道空白（用户截图里能直接看出来）。
+         判据量两件事：
+           1. 三个按钮在同一水平线（tops 全相等）；
+           2. 卡头与候选列表之间没有多出来的行——`list.top === head.bottom`。 */
+      const footGeom = await page.evaluate(() => {
+        const c = document.querySelector('#stage-mixed .reqbatch')
+        const foot = c.querySelector('.autotaskcard__cfoot')
+        const head = c.querySelector('.autotaskcard__chead')
+        const list = c.querySelector('.reqbatch__list')
+        const bar = c.querySelector('.reqbatch__bar')
+        const btns = [...foot.querySelectorAll('.btn')]
+        const tops = btns.map((b) => Math.round(b.getBoundingClientRect().top))
+        return {
+          footH: Math.round(foot.getBoundingClientRect().height),
+          tops,
+          sameRow: new Set(tops).size === 1,
+          btnCount: btns.length,
+          /* 多余那行存在时它会插在卡头与列表之间，把两者撑开 */
+          gapHeadToList: head && list ? Math.round(list.getBoundingClientRect().top - head.getBoundingClientRect().bottom) : null,
+          strayBar: !!bar
+        }
+      })
+      chk(footGeom.sameRow && footGeom.btnCount === 3, '三个按钮都在底栏同一行（全选不再自占一行）', JSON.stringify(footGeom))
+      chk(footGeom.strayBar === false && footGeom.gapHeadToList === 0, '卡头与候选列表之间没有多出来的空行', JSON.stringify({ strayBar: footGeom.strayBar, gap: footGeom.gapHeadToList }))
       await page.screenshot({ path: path.join(OUT, 'expanded.png'), fullPage: true })
 
       console.log('\n--- 3. 溢出：卡与行都不许超 ---')
@@ -550,14 +637,24 @@ async function main() {
       await sleep(150)
       const afterClear = await page.evaluate(() => {
         const c = document.querySelector('#stage-one .reqbatch')
-        const bs = [...c.querySelectorAll('.autotaskcard__cfoot .btn')]
-        return { checked: [...c.querySelectorAll('.reqbatch__box')].map((i) => i.checked), confirmDisabled: bs[1].disabled, rejectDisabled: bs[0].disabled, rejectText: bs[0].textContent.trim() }
+        /* 按类名取，不按下标：底栏最左多了一个「取消全选」，按下标取会全错一位。 */
+        const confirm = c.querySelector('.autotaskcard__cfoot .btn--primary')
+        const reject = [...c.querySelectorAll('.autotaskcard__cfoot .btn')].find((b) => /全部否决/.test(b.textContent))
+        return {
+          checked: [...c.querySelectorAll('.reqbatch__box')].map((i) => i.checked),
+          confirmDisabled: confirm.disabled,
+          rejectDisabled: reject.disabled,
+          rejectText: reject.textContent.trim()
+        }
       })
       chk(afterClear.checked.every((x) => !x), '取消全选后一条都没勾', JSON.stringify(afterClear.checked))
       chk(afterClear.confirmDisabled === true, '「确认选中」禁用（没有可确认的）', String(afterClear.confirmDisabled))
       chk(afterClear.rejectDisabled === false && /\(3\)/.test(afterClear.rejectText), '「全部否决」仍可用、且作用于全部 3 条', `${afterClear.rejectDisabled} ${afterClear.rejectText}`)
       const dialogs = await page.evaluate(() => window.__dialogCalls.length)
-      await page.evaluate(() => document.querySelector('#stage-one .reqbatch .autotaskcard__cfoot .btn').click())
+      await page.evaluate(() => {
+        const c = document.querySelector('#stage-one .reqbatch')
+        ;[...c.querySelectorAll('.autotaskcard__cfoot .btn')].find((b) => /全部否决/.test(b.textContent))?.click()
+      })
       await sleep(400)
       const afterDialog = await page.evaluate(() => ({ dialogs: window.__dialogCalls.length, calls: window.__calls.filter((c) => ['g1', 'g2', 'g3'].includes(c.id)) }))
       chk(afterDialog.dialogs === dialogs + 1, '点「全部否决」先弹二次确认', `dialogs=${afterDialog.dialogs}`)
