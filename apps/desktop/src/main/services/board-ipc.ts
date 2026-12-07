@@ -3,7 +3,7 @@ import { boardCommentQueueState } from './board-comments-queue'
 import { readCommitFiles, resolveCommitRef } from './board-commits'
 import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-archive'
 import { addComment, removeComment, setCommentResolved } from './board-comment'
-import { addDecision, removeDecision, setDecisionStage, setDecisionStatus } from './board-decision'
+import { addDecision, removeDecision, setDecisionRejectReason, setDecisionStage, setDecisionStatus } from './board-decision'
 import { getCard, listCards, setBoardWindow } from './board-store'
 import { readBoardSettings, writeBoardSettings } from './board-settings'
 import { addCommit, addCommitComment, removeCommit } from './board-commits'
@@ -32,6 +32,7 @@ import {
   textDecisionAdded,
   textDecisionRemoved,
   textDecisionStage,
+  textDecisionRejectReason,
   textDiscarded,
   textReopened,
   textRestored,
@@ -350,6 +351,19 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
       noticeAfter(setDecisionStatus(cardId, decisionId, input, BOARD_HUMAN_CALLER), (card) => {
         const d = card.decisions?.find((x) => x.id === decisionId)
         return { text: textDecision(card, input.status === 'confirmed', d?.conclusion ?? ''), wake: true }
+      })
+  )
+  /*
+   * 给一条已被驳回的决策补 / 改「驳回理由」（复盘时补「当时为什么否掉」）。
+   *
+   * `wake:false`：改一句理由不值得起一轮，下次用户输入时由 takeNotices 一并带进去即可。
+   */
+  ipcMain.handle(
+    'taskboard:set-decision-reject-reason',
+    (_e, cardId: string, decisionId: string, rejectReason: string): BoardWriteResult<BoardCard> =>
+      noticeAfter(setDecisionRejectReason(cardId, decisionId, rejectReason, BOARD_HUMAN_CALLER), (card) => {
+        const d = card.decisions?.find((x) => x.id === decisionId)
+        return { text: textDecisionRejectReason(card, d?.conclusion ?? ''), wake: false }
       })
   )
   ipcMain.handle(

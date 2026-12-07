@@ -237,7 +237,14 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
       c.enteredColumnAt = Date.now()
     }
   }
-  if (typeof input.draft === 'boolean') c.draft = input.draft
+  /*
+   * `draft` **不在这里改**：草稿只能靠 `confirmDraft` 由草稿→正式（单向），
+   * 新建草稿走 `createCard`（缺省 `draft: true`）。
+   *
+   * 以前这里收 `input.draft`，等于允许把一张**正式卡打回草稿**——那会让「正式」这个状态形同虚设
+   * （用户拍板要修：正式卡不该被 updateCard 打回草稿）。所以删掉这条分支：即便入参带了 `draft`
+   * 也一律忽略（类型 `BoardCardUpdate.draft` 暂留，避免牵动正在并行改的渲染层）。
+   */
   if (typeof input.dragged === 'boolean') c.dragged = input.dragged
   if (input.owner === null) delete c.owner
   else if (sanitizeActor(input.owner)) c.owner = sanitizeActor(input.owner)

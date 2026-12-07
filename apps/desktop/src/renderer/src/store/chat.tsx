@@ -487,6 +487,28 @@ function resolveProposalCard(
   })
 }
 
+/**
+ * `resolveReq` 的第三个参数：确认时随决策一起交给主进程的「用户编辑值 / 分组」。
+ *
+ * 与 `shared/chat-protocol.ts` 的 `ChatResolveReqPayload` 同义，三个键（`title` / `description` /
+ * `conclusion`）等协议侧补齐后即可删掉这里的分叉；`groups` 放宽成 `Record<string,string[]>`
+ * 是既存需要——结项卡按四组键名现拼，收窄成固定键反而要它去证明「我只有这四个键」。
+ *
+ * 编辑值一律**只在用户真改过时才带**：主进程拿到 `title` 就当「用户认可这版标题」用，
+ * 明文回填一遍会抹掉「有没有改过」这条信息。
+ */
+interface ResolveReqPayload {
+  groups?: Record<string, string[]>
+  /** D 卡驳回时用户填的理由（可空）。 */
+  rejectReason?: string
+  /** B 卡「建卡并认领」时用户改过的标题。 */
+  title?: string
+  /** B 卡「建卡并认领」时用户改过的描述。 */
+  description?: string
+  /** D 卡「确认入库」时用户改过的结论。 */
+  conclusion?: string
+}
+
 interface ChatContextValue {
   sessions: SessionMeta[]
   currentSessionId: string
@@ -652,7 +674,7 @@ interface ChatContextValue {
   resolveReq: (
     toolUseId: string,
     decision: ReqDecision | 'closeout',
-    payload?: { groups?: Record<string, string[]> }
+    payload?: ResolveReqPayload
   ) => Promise<ResolveReqResult>
   /** 当前会话的待办清单状态（输入框上方的进度胶囊 + 清单面板）。无进行中的清单时 active 为 null。 */
   todos: TodoState
@@ -3005,7 +3027,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     const resolveReq = async (
       toolUseId: string,
       decision: ReqDecision | 'closeout',
-      payload?: { groups?: Record<string, string[]> }
+      payload?: ResolveReqPayload
     ): Promise<ResolveReqResult> => {
       const sid = sessionIdRef.current
       if (!sid) return { ok: false, error: 'no-session' }
@@ -3014,7 +3036,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
           sid: string,
           toolUseId: string,
           decision: ReqDecision | 'closeout',
-          payload?: { groups?: Record<string, string[]> }
+          payload?: ResolveReqPayload
         ) => Promise<ResolveReqResult>
       )(sid, toolUseId, decision, payload)
       if (res.ok && res.status) {

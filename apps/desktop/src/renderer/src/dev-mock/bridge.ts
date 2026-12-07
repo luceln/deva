@@ -1062,27 +1062,67 @@ function createMockApi(): Record<string, unknown> {
         return Promise.resolve(okCard(next))
       },
       /* 改状态。`superseded` 允许不给 `supersedes`（mock 里不强求：界面这一轮没有「被哪条取代」
-         的选择控件，W3 才需要）。真实实现要按协议要求必填。 */
+         的选择控件，W3 才需要）。真实实现要按协议要求必填。
+         **第 5 个参数 `rejectReason`** 与主进程 `BoardDecisionStatusInput.rejectReason` 同口径：
+         驳回时把理由并进同一次写；切到别的状态一律丢掉理由（理由只属于「被驳回」那条）。
+         身份校验（AI 不能写 confirmed / rejected）mock 不做——预览里点按钮的永远是人。 */
       setDecisionStatus: (
         cardId: string,
         decisionId: string,
         status: string,
-        supersedes?: string
+        supersedes?: string,
+        rejectReason?: string
       ) =>
         writeCard(cardId, (cur, at) => {
-          const list = ((cur.decisions as Array<Record<string, unknown>>) ?? []).map((d) =>
-            d.id === decisionId
-              ? {
-                  ...d,
-                  status,
-                  ...(supersedes ? { supersedes } : {})
-                }
-              : d
-          )
+          const list = ((cur.decisions as Array<Record<string, unknown>>) ?? []).map((d) => {
+            if (d.id !== decisionId) return d
+            const next: Record<string, unknown> = { ...d, status }
+            if (status === 'superseded' && supersedes) next.supersedes = supersedes
+            else delete next.supersedes
+            if (status === 'rejected') {
+              const reason = typeof rejectReason === 'string' ? rejectReason.trim() : ''
+              /* 缺失 = 用户未说明：不写字段，也不写空串（同主进程）。 */
+              if (reason) next.rejectReason = reason
+              else delete next.rejectReason
+              next.decidedBy = 'user'
+            } else {
+              delete next.rejectReason
+            }
+            return next
+          })
           /* 列表里找不到这条：说明 id 不对，不能装作写成功。 */
           if (!list.some((d) => d.id === decisionId)) return null
           return { ...cur, decisions: list, updatedAt: at }
         }),
+      /* 只给一条**已被驳回**的决策补 / 改 / 清理由（空串 = 撤回，删字段不留空串）。
+         两条边界与主进程 `setDecisionRejectReason` 对齐：决策不存在 → `not-found`；
+         没被驳回 → `invalid`（没被否过就没有「驳回理由」可补，先驳后补）。 */
+      setDecisionRejectReason: (cardId: string, decisionId: string, rejectReason: string) => {
+        const target = ((cardById(cardId)?.decisions as Array<Record<string, unknown>>) ?? []).find(
+          (d) => d.id === decisionId
+        )
+        if (target && target.status !== 'rejected') {
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '这条决策还没被驳回，没有「驳回理由」可补（先驳回）'
+          })
+        }
+        return writeCard(cardId, (cur, at) => {
+          let found = false
+          const list = ((cur.decisions as Array<Record<string, unknown>>) ?? []).map((d) => {
+            if (d.id !== decisionId) return d
+            found = true
+            const reason = typeof rejectReason === 'string' ? rejectReason.trim() : ''
+            const next: Record<string, unknown> = { ...d }
+            if (reason) next.rejectReason = reason
+            else delete next.rejectReason
+            return next
+          })
+          if (!found) return null
+          return { ...cur, decisions: list, updatedAt: at }
+        })
+      },
       /* 删一条决策。删完列表空了也不删区块——空区块由界面按「有没有内容」判断，
          数据层照样返回空数组，免得界面拿不到「原本有几条」。 */
       removeDecision: (cardId: string, decisionId: string) =>
