@@ -235,7 +235,9 @@ export const MESSAGES: Record<string, unknown[]> = {
           columnLabel: '待澄清',
           sessionTitle: '把导入失败文案统一口径'
         },
-        /* D. 决策候选确认卡：AI 提议把一条决策入库到 #7，并建议落在「语义澄清」阶段。 */
+        /* D. 决策候选确认卡：AI 提议把决策入库到 #7。
+              **给三条**：一条时按设计不聚合（原样单卡），三条才走聚合卡，
+              这样在真实会话流里能直接看到「批量确认」那张卡。 */
         {
           kind: 'reqdecision',
           id: 'reqdecision_preview_1',
@@ -243,7 +245,28 @@ export const MESSAGES: Record<string, unknown[]> = {
           reason: '同一个失败在三个页面有四种说法，用户以为是四件不同的事',
           stage: 'semantic',
           seq: 7,
-          cardTitle: '失败文案统一改写为规范用语'
+          cardTitle: '失败文案统一改写为规范用语',
+          cardId: 'card_req_7'
+        },
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_2',
+          conclusion: '导入面板的失败原因分三列：文件、行号、原因',
+          reason: '一列挤在一起时，长原因会把行号挤到看不见',
+          stage: 'detail',
+          seq: 7,
+          cardTitle: '失败文案统一改写为规范用语',
+          cardId: 'card_req_7'
+        },
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_3',
+          conclusion: '「请稍后重试」这类无条件提示要给出下一步动作',
+          reason: '',
+          stage: 'scope',
+          seq: 7,
+          cardTitle: '失败文案统一改写为规范用语',
+          cardId: 'card_req_7'
         },
         /* E. 状态回刷通知卡：AI 已把 #7 从「方案确认」挪到「实现中」，事后告知 + 跳转。 */
         {

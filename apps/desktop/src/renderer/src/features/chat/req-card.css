@@ -288,13 +288,10 @@
 .reqbatch__count {
   flex: none;
 }
-/* 展开后才出现的「全选 / 取消全选」行：左右内边距与卡头卡尾一致（12px），
-   右侧留 8px 与卡头的 `0 8px 0 12px` 对齐按钮边。 */
-.reqbatch__bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 6px 8px 0 12px;
+/* 全选 / 取消全选：底栏最左，`margin-right: auto` 把「全部否决 / 确认选中」推到右侧
+   （照结项卡 `.reqcard__co-reanalyze` 的写法，不自造新的顶开方式）。 */
+.reqbatch__selectall {
+  margin-right: auto;
 }
 /* 卡头右侧的展开 / 收起按钮：图标与文字对齐靠 `.btn` 的 inline-flex（不另写 vertical-align）。 */
 .reqbatch__toggle {

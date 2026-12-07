@@ -273,19 +273,6 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
           而 `succeeded` / `failed` 存在组件 state 里，收起再展开不丢。 */}
       {open && (
         <>
-          <div className="reqbatch__bar">
-            <button
-              className="btn btn--ghost btn--sm"
-              disabled={busy}
-              onClick={() => {
-                const next: Record<string, boolean> = { ...picked }
-                for (const d of rows) next[d.id] = !allChecked
-                setPicked(next)
-              }}
-            >
-              {allChecked ? t('cf.board.decisionBatchUnselectAll') : t('cf.board.decisionBatchSelectAll')}
-            </button>
-          </div>
           <ul className="reqbatch__list">
             {rows.map((d) => (
               <li key={d.id} className={`reqbatch__row${failed[d.id] ? ' is-failed' : ''}`}>
@@ -315,6 +302,20 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
             ))}
           </ul>
           <div className="autotaskcard__cfoot">
+            {/* 全选 / 取消全选放**底栏最左**，靠 `margin-right: auto` 把右侧按钮推开——
+                照结项卡 `.reqcard__co-reanalyze` 的写法。原来它单独占一行（`.reqbatch__bar`），
+                32px 高、只装一个 66px 的按钮，把卡头和候选列表之间切出一道空白。 */}
+            <button
+              className="btn btn--ghost btn--sm reqbatch__selectall"
+              disabled={busy}
+              onClick={() => {
+                const next: Record<string, boolean> = { ...picked }
+                for (const d of rows) next[d.id] = !allChecked
+                setPicked(next)
+              }}
+            >
+              {allChecked ? t('cf.board.decisionBatchUnselectAll') : t('cf.board.decisionBatchSelectAll')}
+            </button>
             {Object.keys(failed).length > 0 && (
               <span className="reqbatch__failhint">
                 <X size={12} /> {n(t('cf.board.decisionBatchKeepTip'), Object.keys(failed).length)}
