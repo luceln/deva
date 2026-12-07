@@ -27,18 +27,18 @@ const ok = (name, cond, extra) => {
   }
 }
 
-/*
- * 读源码后**立刻剥注释**：下面全是 `/re/.test(源码)` 的正则断言，而这些片段的说明注释里
- * 会原样引用它们（`toolResultEvent({`、`reqproposal?: ReqProposalSeed`、
- * `conclusion: seed.conclusion || str(a.conclusion)` 都能在注释里出现）。
- * 不剥注释 → 把真实代码删掉、注释留着，断言照样绿。
- */
 const { stripComments } = require('./lib/strip-comments.cjs')
-const readSrc = (rel) => stripComments(fs.readFileSync(path.join(SRC, rel), 'utf8'))
-const loop = readSrc('main/services/agent-loop.ts')
-const proto = readSrc('shared/chat-protocol.ts')
-const displaySrc = readSrc('main/services/chat-display.ts')
-const toolsSrc = readSrc('main/services/tools.ts')
+
+/*
+ * 一律写成 `const X = stripComments(readFileSync(<带 .ts/.tsx 字面量的路径>))` 这一行式。
+ * **不要**包成 `const readSrc = (rel) => …; const X = readSrc('a.ts')` —— 元判据靠「赋值行里
+ * 有源码路径」来认出「这是源码变量」，包一层之后它认不出，会把整个脚本判成「不对源码做正则
+ * 断言」而**静默跳过**（实测：包一层后连「把剥注释整个去掉」都不会报红）。
+ */
+const loop = stripComments(fs.readFileSync(path.join(SRC, 'main/services/agent-loop.ts'), 'utf8'))
+const proto = stripComments(fs.readFileSync(path.join(SRC, 'shared/chat-protocol.ts'), 'utf8'))
+const displaySrc = stripComments(fs.readFileSync(path.join(SRC, 'main/services/chat-display.ts'), 'utf8'))
+const toolsSrc = stripComments(fs.readFileSync(path.join(SRC, 'main/services/tools.ts'), 'utf8'))
 
 /**
  * 从 `fromNeedle` 截到**下一个** `endNeedle` 之前 —— 用于「联合类型里某个成员的全部字段」。
