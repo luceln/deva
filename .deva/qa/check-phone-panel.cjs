@@ -2,19 +2,30 @@
  * 「Deva 手机版」面板 7 条反馈的真渲染判据（mock 预览，127.0.0.1:5173）。
  *
  * 用户原话与对应判据：
- *   一   「填了 http 却报 301，没人告诉我要改」     → 判据 1：http 显示警告 + 一键改 https
+ *   一   「填了 http 却报 301，没人告诉我要改」     → 判据 1：http 出红字「地址要用 https://」+ 一键改 https
  *   二   「教程没有默认收起」                        → 判据 2：首屏 0 个命令块，点开才出
  *   三   「局域网不应该有官方、中转的区分」          → 判据 3：局域网时整块不渲染
- *   四   「提示的位置有问题，放在最下面谁也看不到」  → 判据 4：安全提示在「已连接的手机」卡内、二维码上方
+ *   四   「提示的位置有问题，放在最下面谁也看不到」  → 判据 4：安全提示在扫码卡之后、教程之前（页面级一行）
  *   五   「自建未填要遮罩；切官方也要遮罩+刷新」     → 判据 5：空地址提示块；切官方有过程态
  *   补   「输入 http 时应该明确校验失败」            → 判据 6：输入即校验、非法/空禁用保存
+ *   新   「『查』比数字宽，标题起点差几像素」        → 判据 7：步骤标记定宽，前三行标题左边界相等
  *
- * ## 反向（`--break`）
- *   g. 把协议状态退回写死的「已配好 https（443）」→ 判据 1 必须红
- *   h. 把教程退回常显（`useState(true)`）→ 判据 2 必须红
- *   i. 把局域网判断去掉（恒渲染）→ 判据 3 必须红
+ * ## 结构（重设计后，断言全按这个找）
+ *   整个自建教程是**一张** `.cf-set.relay-tut`，卡内用 `.cf-set__row` 分行：
+ *     - 地址标签行 `.cf-set__row.relay-urlrow`，协议状态在它的 `.cf-set__hint` 里
+ *     - 输入框 + 保存按钮在 `.relay-urlbox__field`（同一行，按钮在右）
+ *     - 校验/警告是 `.cf-schedprev.is-invalid`（红色，输入框下面）
+ *     - 折叠头**只有一个** `.relay-fold`（第 0 步与 11 步共用）
+ *     - 步骤行 `.relay-step`，标记 `.cf-badge`（第 0 步是「查」，1–11 是数字）
+ *   `.bots-card` 现在只剩「已连接的手机」和「中转方式」两张——**地址卡已经不是 `.bots-card`**。
  *
- * 用法：先 `npm run dev:renderer` 起预览，再 node .deva/qa/check-phone-panel.cjs [--break=g|h|i]
+ * ## 反向（`--break=g|h|i|j`，改磁盘源码后自动还原）
+ *   g. 协议状态退回「https 就显示、http 不显示」→ 判据 1 必须红
+ *   h. 教程退回常显（`useState(true)`）→ 判据 2 必须红
+ *   i. 局域网判断去掉（恒渲染）→ 判据 3 必须红
+ *   j. 步骤标记去掉定宽（`width: 20px` 拿掉）→ 判据 7 必须红
+ *
+ * 用法：先 `npm run dev:renderer` 起预览，再 node .deva/qa/check-phone-panel.cjs [--break=g|h|i|j]
  * 产物：.deva/qa/dist/phone-panel/*.png
  */
 const fs = require('fs')
@@ -44,7 +55,7 @@ function findChrome() {
  */
 function patchSources() {
   const F = path.join(REPO, 'apps/desktop/src/renderer/src/redesign/PhoneRelaySection.tsx')
-  const P = path.join(REPO, 'apps/desktop/src/renderer/src/redesign/PhonePane.tsx')
+  const C = path.join(REPO, 'apps/desktop/src/renderer/src/redesign/phone.css')
   const saved = []
   const edit = (file, from, to) => {
     const src = fs.readFileSync(file, 'utf8')
@@ -62,12 +73,32 @@ function patchSources() {
     plan.push([file, from, to])
   }
   if (BREAK === 'g') {
-    /* 退回写死的静态 hint：不管填什么都显示「已配好 https（443）」。 */
+    /* 退回旧行为：https 显示、http 什么都不显示（「协议状态按实际值提示」被撤掉）。 */
     stage(F, "{check.kind === 'ok' && check.proto === 'https' && (", '{true && (')
     stage(F, "{check.kind === 'ok' && check.proto === 'http' && (", '{false && (')
   }
   if (BREAK === 'h') stage(F, 'const [guideOpen, setGuideOpen] = useState(false)', 'const [guideOpen, setGuideOpen] = useState(true)')
   if (BREAK === 'i') stage(F, "if (via === 'lan') return null", 'if (false) return null')
+  /* j：把步骤标记的定宽拿掉——「查」是全角、比数字宽，标题起点立刻错开。 */
+  if (BREAK === 'j') stage(C, '.relay-step > .cf-badge {\n  flex: none;\n  width: 20px;\n  padding: 1px 0;\n  text-align: center;\n}', '.relay-step > .cf-badge {\n  flex: none;\n  padding: 1px 0;\n  text-align: center;\n}')
+  /*
+   * k：把已删除的「还没填服务器地址 + 展开」提示块加回来——它与折叠头重复，
+   * 判据「地址空着时不再有那块」必须红。插在折叠头注释之前。
+   */
+  if (BREAK === 'k') {
+    stage(
+      F,
+      '          {/* 第 0 步 + 11 步：共用一个开关',
+      '          {check.kind === \'empty\' && !guideOpen && (\n' +
+        '            <div className="relay-guide__mask">\n' +
+        '              <b>还没填服务器地址</b>\n' +
+        '              <button type="button" className="bots-btn" onClick={() => setGuideOpen(true)}>展开</button>\n' +
+        '            </div>\n' +
+        '          )}\n' +
+        '          {/* 第 0 步 + 11 步：共用一个开关'
+    )
+    stage(C, '/* 切回官方中转的过程', '.relay-guide__mask { display: flex; padding: 12px 14px; }\n.relay-guide__mask .bots-btn { margin-left: auto; }\n\n/* 切回官方中转的过程')
+  }
   for (const [file, from, to] of plan) edit(file, from, to)
   return () => {
     for (const [file, src] of saved) fs.writeFileSync(file, src)
@@ -81,14 +112,18 @@ async function main() {
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
 
   /* 反向改的是磁盘源码，**必须无条件还原**：`patchSources` 自己抛异常时 `restore` 根本没赋上值，
-     所以这里先留一个「从备份文件还原」的兜底，再叠上正常路径的还原。 */
+     所以这里先留一个「从备份文件还原」的兜底，再叠上正常路径的还原。
+     反向 `j` 改的是 `phone.css`，两份都要备份。 */
   const F_SRC = path.join(REPO, 'apps/desktop/src/renderer/src/redesign/PhoneRelaySection.tsx')
-  const F_BAK = `${F_SRC}.qa-bak`
-  if (BREAK) fs.copyFileSync(F_SRC, F_BAK)
+  const C_SRC = path.join(REPO, 'apps/desktop/src/renderer/src/redesign/phone.css')
+  const BAKS = [F_SRC, C_SRC].map((f) => [f, `${f}.qa-bak`])
+  if (BREAK) for (const [f, b] of BAKS) fs.copyFileSync(f, b)
   const restoreAll = () => {
-    if (fs.existsSync(F_BAK)) {
-      fs.copyFileSync(F_BAK, F_SRC)
-      fs.unlinkSync(F_BAK)
+    for (const [f, b] of BAKS) {
+      if (fs.existsSync(b)) {
+        fs.copyFileSync(b, f)
+        fs.unlinkSync(b)
+      }
     }
   }
   let restore = () => {}
@@ -116,6 +151,13 @@ async function main() {
     page.on('pageerror', (e) => console.log('  [pageerror]', e.message))
     await page.setViewport({ width: 1280, height: 1400, deviceScaleFactor: 2 })
     await page.goto('http://127.0.0.1:5173/', { waitUntil: 'networkidle0' })
+
+    /**
+     * 截图。必须带 `animations: 'disabled'`：切回官方的过程态里有个 `Loader2` 带
+     * `bots-spin 1s linear infinite`（transform 无限循环），CDP 截图默认等「动画稳定帧」，
+     * 会一路等到 protocolTimeout 超时。动画本来就该一直转，不是产品缺陷，关掉再截即可。
+     */
+    const shot = (name) => page.screenshot({ path: path.join(OUT, name), fullPage: false, animations: 'disabled' })
 
     /* 进「手机」面板。 */
     await page.evaluate(() => {
@@ -145,10 +187,11 @@ async function main() {
       await sleep(300)
     }
 
-    /* 当前 url 输入框（自建态下唯一那个）。 */
+    /* 当前 url 输入框：`.relay-urlbox__field` 里那个（自建态下唯一）。 */
     const setUrl = async (v) => {
       await page.evaluate((val) => {
-        const input = [...document.querySelectorAll('.bots-card input.cf-input')].find((i) => i.type !== 'email')
+        const input = document.querySelector('.relay-urlbox__field input.cf-input')
+        if (!input) throw new Error('找不到地址输入框 .relay-urlbox__field input.cf-input')
         const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
         setter.call(input, val)
         input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -156,20 +199,29 @@ async function main() {
       await sleep(250)
     }
 
-    /** 地址框那一张卡里的状态行（label 下第一条 hint 或警告）。 */
+    /**
+     * 地址那一块的状态：标签行的 hint + 输入框下面的红字 + 保存按钮 + 一键改 https。
+     *
+     * 重设计后地址不再是 `.bots-card`：标签行是 `.relay-urlrow`，红字是 `.relay-urlbox` 里的
+     * `.cf-schedprev.is-invalid`（旧版是橙色 `.cf-setrow__note--warn`，已不存在）。
+     */
     const urlState = () =>
       page.evaluate(() => {
-        const card = [...document.querySelectorAll('.bots-card')].find((c) => c.textContent.includes('服务器地址'))
-        if (!card) return null
-        const warn = card.querySelector('.cf-setrow__note--warn')
-        const hint = card.querySelector('.bots-card__label .bots-card__hint')
-        const btn = card.querySelector('button.btn--primary')
-        const upgrade = card.querySelector('.relay-upgrade')
+        const row = document.querySelector('.relay-urlrow')
+        const box = document.querySelector('.relay-urlbox')
+        if (!row || !box) return null
+        const invalid = [...box.querySelectorAll('.cf-schedprev.is-invalid')].map((e) => e.textContent.replace(/\s+/g, ' ').trim())
+        const btn = box.querySelector('button.btn--primary')
+        const upgrade = box.querySelector('.relay-upgrade')
         return {
-          warn: warn ? warn.textContent.replace(/\s+/g, ' ').trim() : null,
-          hint: hint ? hint.textContent.trim() : null,
+          /* 红字行（校验失败 / http 警告）；没有则 null。 */
+          warn: invalid.length ? invalid.join(' | ') : null,
+          /* 标签行的协议状态（HTTPS（443） / 未装证书前可填 http://）。 */
+          hint: [...row.querySelectorAll('.cf-set__hint')].map((h) => h.textContent.trim()).join(' | ') || null,
           saveDisabled: btn ? btn.disabled : null,
-          upgrade: upgrade ? upgrade.textContent.trim() : null
+          upgrade: upgrade ? upgrade.textContent.trim() : null,
+          /* 旧类名必须已经不存在——防止有人把旧的橙色提示又加回来。 */
+          legacyWarn: document.querySelectorAll('.cf-setrow__note--warn').length
         }
       })
 
@@ -181,26 +233,62 @@ async function main() {
     await scrollTop()
     const collapsed = await page.evaluate(() => ({
       cmds: document.querySelectorAll('.relay-cmd').length,
-      folds: document.querySelectorAll('.relay-fold').length,
-      s0: [...document.querySelectorAll('.relay-fold')].some((b) => b.textContent.includes('先看现在是什么状态')),
-      guide: [...document.querySelectorAll('.relay-fold')].some((b) => b.textContent.includes('完整步骤')),
-      s0expanded: [...document.querySelectorAll('.relay-fold')][0]?.getAttribute('aria-expanded')
+      folds: [...document.querySelectorAll('.relay-fold')].map((f) => (f.textContent || '').replace(/\s+/g, ' ').trim()),
+      tut: !!document.querySelector('.relay-tut'),
+      /* 第 0 步与 11 步共用**一个**折叠头；旧的独立「先看现在是什么状态」标题已不在折叠头里。 */
+      s0InFold: [...document.querySelectorAll('.relay-fold')].some((b) => b.textContent.includes('先看现在是什么状态')),
+      steps: document.querySelectorAll('.relay-step').length,
+      expanded: document.querySelector('.relay-fold')?.getAttribute('aria-expanded')
     }))
     chk(collapsed.cmds === 0, '首屏 0 个命令块（命令全收起）', `cmds=${collapsed.cmds}`)
-    chk(collapsed.s0 && collapsed.guide, '第 0 步与完整步骤两个标题都在首屏', JSON.stringify(collapsed))
-    chk(collapsed.s0expanded === 'false', '折叠头 aria-expanded=false', collapsed.s0expanded)
-    await page.screenshot({ path: path.join(OUT, 'collapsed.png'), fullPage: false })
+    chk(collapsed.tut && collapsed.folds.length === 1, '教程是一张 .relay-tut、折叠头只有 1 个', `folds=${collapsed.folds.length} ${JSON.stringify(collapsed.folds)}`)
+    chk(/搭建步骤/.test(collapsed.folds[0] || ''), '折叠头是「搭建步骤（11 步）」', collapsed.folds[0])
+    chk(collapsed.s0InFold === false, '第 0 步不再单独占一个折叠头（与 11 步合并）', String(collapsed.s0InFold))
+    chk(collapsed.expanded === 'false', '折叠头 aria-expanded=false', collapsed.expanded)
+    chk(collapsed.steps === 0, '收起时步骤行一个都不渲染', `steps=${collapsed.steps}`)
+    await shot('collapsed.png')
 
-    await page.evaluate(() => document.querySelector('.relay-fold').click())
+    await page.evaluate(() => document.querySelector('.relay-fold')?.click())
     await sleep(350)
-    const expanded = await page.evaluate(() => ({
-      cmds: document.querySelectorAll('.relay-cmd').length,
-      steps: [...document.querySelectorAll('.bots-card')].filter((c) => c.querySelector('.cf-badge') && /\d/.test(c.querySelector('.cf-badge').textContent)).length
-    }))
-    chk(expanded.cmds >= 12, '点开后命令块全出来（第 0 步 + 11 步）', `cmds=${expanded.cmds}`)
-    await page.screenshot({ path: path.join(OUT, 'expanded.png'), fullPage: false })
+    const expanded = await page.evaluate(() => {
+      const steps = [...document.querySelectorAll('.relay-step')]
+      const badges = steps.map((s) => s.querySelector('.cf-badge')?.textContent ?? null)
+      return {
+        cmds: document.querySelectorAll('.relay-cmd').length,
+        steps: steps.length,
+        badges,
+        digits: badges.filter((b) => b !== null && /^\d+$/.test(b)).length,
+        check: badges.filter((b) => b === '查').length
+      }
+    })
+    chk(expanded.cmds >= 12, '点开后命令块全出来（查 + 11 步）', `cmds=${expanded.cmds}`)
+    chk(expanded.digits === 11, '11 个数字徽标（1–11）', `digits=${expanded.digits} ${JSON.stringify(expanded.badges)}`)
+    chk(expanded.check === 1, '第 0 步的徽标是「查」（不再是数字 0）', `查×${expanded.check}`)
+    await shot('expanded.png')
+
+    console.log('\n--- 7. 步骤标记定宽对齐 ---')
+    /* 「查」是全角、比半角数字宽：标记不定宽时，后面标题的起点会差几个像素。
+       量前三行 `.cf-set__label` 的 left，必须完全相等。 */
+    const align = await page.evaluate(() => {
+      const steps = [...document.querySelectorAll('.relay-step')].slice(0, 3)
+      return {
+        lefts: steps.map((s) => {
+          const l = s.querySelector('.cf-set__label')
+          return l ? +l.getBoundingClientRect().left.toFixed(2) : null
+        }),
+        badgeWidths: steps.map((s) => {
+          const b = s.querySelector('.cf-badge')
+          return b ? +b.getBoundingClientRect().width.toFixed(2) : null
+        }),
+        badges: steps.map((s) => s.querySelector('.cf-badge')?.textContent ?? null)
+      }
+    })
+    const sameLeft = align.lefts.length === 3 && align.lefts.every((v) => v !== null && v === align.lefts[0])
+    chk(sameLeft, '前三行步骤标题左边界完全相等（「查」与数字对齐）', `${JSON.stringify(align.lefts)} 徽标=${JSON.stringify(align.badges)} 宽=${JSON.stringify(align.badgeWidths)}`)
+    chk(align.badgeWidths.every((w) => w === align.badgeWidths[0]), '步骤标记定宽（前三行同宽）', JSON.stringify(align.badgeWidths))
+
     /* 再点一次收回去：重复操作要能来回。 */
-    await page.evaluate(() => document.querySelector('.relay-fold').click())
+    await page.evaluate(() => document.querySelector('.relay-fold')?.click())
     await sleep(300)
     const reCollapsed = await page.evaluate(() => document.querySelectorAll('.relay-cmd').length)
     chk(reCollapsed === 0, '再点一次收回去（重复操作可用）', `cmds=${reCollapsed}`)
@@ -210,64 +298,88 @@ async function main() {
     const invalid = await urlState()
     chk(/地址应形如/.test(invalid.warn || ''), '输入 abc（无协议）立刻行内报格式错', JSON.stringify(invalid.warn))
     chk(invalid.saveDisabled === true, '格式非法时保存按钮禁用', String(invalid.saveDisabled))
-    await page.screenshot({ path: path.join(OUT, 'url-invalid.png'), fullPage: false })
+    chk(invalid.legacyWarn === 0, '不再用旧的橙色 .cf-setrow__note--warn（校验失败是红色）', `legacy=${invalid.legacyWarn}`)
+    await shot('url-invalid.png')
 
     await setUrl('')
     const empty = await urlState()
     chk(empty.saveDisabled === true, '清空后保存按钮禁用', String(empty.saveDisabled))
     chk(!/地址应形如/.test(empty.warn || ''), '清空时不报格式错（只是还没填）', String(empty.warn))
+    chk(/未装证书前可填 http:\/\//.test(empty.hint || ''), '清空时标签行给「未装证书前可填 http://」', JSON.stringify(empty.hint))
 
     console.log('\n--- 1. http 要明确警告（本次最重要的一条）---')
     await setUrl('http://120.46.60.188')
     const http = await urlState()
-    chk(/HTTP（80）/.test(http.warn || ''), '填 http 时状态行显示 HTTP（80）', JSON.stringify(http.warn))
-    chk(/连不上/.test(http.warn || ''), '并说清后果：服务器装好 https 后这个地址会连不上', JSON.stringify(http.warn))
+    /* 「HTTP（80）」这个文案已经不存在：现在填 http 时标签行不显示协议名，只在输入框下方出红字。
+       文案真值见 i18n `phone.relay.httpWarn`——当前是「请使用 https:// 链接」。 */
+    chk(/请使用 https:\/\//.test(http.warn || ''), '填 http 时输入框下方红字直说要 https', JSON.stringify(http.warn))
+    chk(!/HTTP（80）/.test(`${http.warn || ''}${http.hint || ''}`), '不再显示「HTTP（80）」这类协议名', JSON.stringify([http.hint, http.warn]))
+    chk(!/连不上|失效|301/.test(http.warn || ''), '不再解释失效原理（只说要用 https）', JSON.stringify(http.warn))
     chk(!/已配好 https/.test(`${http.warn || ''}${http.hint || ''}`), '不再出现写死的「已配好 https」', JSON.stringify([http.hint, http.warn]))
     chk(http.upgrade === '改成 https://', '给出一键改 https 的动作', String(http.upgrade))
     chk(http.saveDisabled === false, 'http 不算错，保存仍可用（第 11 步之前填 http 是合法的）', String(http.saveDisabled))
-    await page.screenshot({ path: path.join(OUT, 'url-http.png'), fullPage: false })
+    await shot('url-http.png')
 
-    /* 一键改 https：点一下值就变，状态行跟着变。 */
-    await page.evaluate(() => document.querySelector('.relay-upgrade').click())
+    /* 一键改 https：点一下值就变，状态行跟着变。
+       反向 `g` 下这个按钮不存在（http 分支被关掉）——不抛异常，让它继续跑完剩下的断言，
+       否则崩溃会盖掉后面的结果，看起来像「判据自己坏了」而不是「产品坏了」。 */
+    const upgradeClicked = await page.evaluate(() => {
+      const b = document.querySelector('.relay-upgrade')
+      if (!b) return false
+      b.click()
+      return true
+    })
     await sleep(250)
     const upgraded = await page.evaluate(() => {
-      const input = [...document.querySelectorAll('.bots-card input.cf-input')].find((i) => i.type !== 'email')
-      return input.value
+      const input = document.querySelector('.relay-urlbox__field input.cf-input')
+      return input?.value ?? null
     })
-    chk(upgraded === 'https://120.46.60.188', '点「改成 https://」后地址框值变成 https', upgraded)
+    chk(upgradeClicked && upgraded === 'https://120.46.60.188', '点「改成 https://」后地址框值变成 https', `${upgraded} (clicked=${upgradeClicked})`)
 
     console.log('\n--- 1b. https 正常态 ---')
     const https = await urlState()
-    chk(/HTTPS（443）/.test(https.hint || ''), '填 https 时状态行显示 HTTPS（443）', JSON.stringify(https.hint))
-    chk(https.warn === null, 'https 下没有警告', String(https.warn))
+    chk(/HTTPS（443）/.test(https.hint || ''), '填 https 时标签行显示 HTTPS（443）', JSON.stringify(https.hint))
+    chk(https.warn === null, 'https 下没有红字警告', String(https.warn))
     chk(https.saveDisabled === false, 'https 下保存可用', String(https.saveDisabled))
-    await page.screenshot({ path: path.join(OUT, 'url-https.png'), fullPage: false })
+    await shot('url-https.png')
 
-    console.log('\n--- 5. 空地址时教程区给提示块 ---')
+    console.log('\n--- 5. 空地址时不再有多余的提示块 ---')
     await setUrl('')
     await sleep(250)
+    /*
+     * 这块提示（「还没填服务器地址 + 展开」）**已删除**：紧跟其后的折叠头本身就带「展开」，
+     * 两个入口指向同一个折叠，用户看到的是同一句话加两个一样的按钮（用户原话「这个是多余的」）。
+     * 所以这里反过来断言它不存在——防的是有人把它加回来。
+     */
     const needUrl = await page.evaluate(() => {
       const m = document.querySelector('.relay-guide__mask')
-      return m ? { text: m.textContent.replace(/\s+/g, ' ').trim(), hasBtn: !!m.querySelector('button') } : null
+      const fold = document.querySelector('.relay-fold')
+      return {
+        mask: !!m,
+        /* 空地址时地址框的占位符 + urlHint 已经说了「还没填」，这是删掉提示块的前提。 */
+        placeholder: document.querySelector('.relay-urlbox__field input.cf-input')?.placeholder ?? null,
+        foldExpandBtns: fold ? [...fold.querySelectorAll('button')].length : 0,
+        foldText: fold ? fold.textContent.replace(/\s+/g, ' ').trim() : null
+      }
     })
-    chk(needUrl !== null && /还没填服务器地址/.test(needUrl.text), '地址空着时出现「还没填服务器地址」提示块', JSON.stringify(needUrl))
-    chk(needUrl && needUrl.hasBtn, '提示块里有「展开」按钮（想看步骤的人不用自己找）', JSON.stringify(needUrl))
-    await page.screenshot({ path: path.join(OUT, 'need-url.png'), fullPage: false })
-    /* 展开后提示块要让位：用户主动点开要看步骤，不能还糊一层。 */
-    await page.evaluate(() => document.querySelector('.relay-guide__mask button').click())
+    chk(needUrl.mask === false, '地址空着时不再有「还没填服务器地址 + 展开」那块（与折叠头重复）', JSON.stringify(needUrl))
+    chk(/https/.test(needUrl.placeholder || ''), '地址空着时占位符仍在（删提示块后不能连「要填什么」都没有）', JSON.stringify(needUrl.placeholder))
+    chk(/搭建步骤/.test(needUrl.foldText || '') && /展开/.test(needUrl.foldText || ''), '折叠头本身仍带「展开」，是唯一入口', JSON.stringify(needUrl.foldText))
+    await shot('need-url.png')
+    /* 点折叠头能展开：删掉重复入口后，这个唯一入口必须真的好用。 */
+    await page.evaluate(() => document.querySelector('.relay-fold')?.click())
     await sleep(350)
     const afterExpand = await page.evaluate(() => ({
       mask: !!document.querySelector('.relay-guide__mask'),
       cmds: document.querySelectorAll('.relay-cmd').length
     }))
-    chk(afterExpand.mask === false && afterExpand.cmds > 0, '展开后提示块让位、命令出来', JSON.stringify(afterExpand))
-    await page.evaluate(() => document.querySelector('.relay-fold').click())
+    chk(afterExpand.mask === false && afterExpand.cmds > 0, '点折叠头能展开、命令出来', JSON.stringify(afterExpand))
+    await page.evaluate(() => document.querySelector('.relay-fold')?.click())
     await sleep(250)
 
     console.log('\n--- 3. 局域网不显示中转卡 ---')
     await clickMode('官方中转')
     await sleep(300)
-    const officialCards = await page.evaluate(() => document.querySelectorAll('.bots-card').length)
     /* 远程 + 局域网的分段控件在二维码面板里。面板可能已经展开（有手机时默认收着，没有时默认展开），
        所以先看 `.phone-seg` 在不在，不在才去点「连接新手机」。 */
     const segReady = await page.evaluate(() => !!document.querySelector('.phone-seg'))
@@ -295,13 +407,15 @@ async function main() {
     await sleep(600)
     const lanState = await page.evaluate(() => ({
       relayMode: [...document.querySelectorAll('.bots-card')].some((c) => c.textContent.includes('中转方式')),
-      url: [...document.querySelectorAll('.bots-card')].some((c) => c.textContent.includes('服务器地址')),
-      guide: [...document.querySelectorAll('.bots-card')].some((c) => c.textContent.includes('完整步骤')),
+      /* 地址区与教程现在都在 `.relay-tut` 里（不是 `.bots-card`）。 */
+      tut: !!document.querySelector('.relay-tut'),
+      url: !!document.querySelector('.relay-urlbox__field input.cf-input'),
+      fold: !!document.querySelector('.relay-fold'),
       cards: document.querySelectorAll('.bots-card').length
     }))
     chk(lanState.relayMode === false, '局域网时「中转方式」卡不渲染', JSON.stringify(lanState))
-    chk(lanState.url === false && lanState.guide === false, '局域网时地址框与搭建指引也不渲染', JSON.stringify(lanState))
-    await page.screenshot({ path: path.join(OUT, 'lan-no-relay.png'), fullPage: false })
+    chk(lanState.tut === false && lanState.url === false && lanState.fold === false, '局域网时地址框与搭建指引也不渲染', JSON.stringify(lanState))
+    await shot('lan-no-relay.png')
 
     /* 切回远程：整块回来（重复操作试两次）。 */
     await page.evaluate(() => {
@@ -325,27 +439,31 @@ async function main() {
     chk(twice, '远程→局域网→远程 走两遍仍然正确', String(twice))
 
     console.log('\n--- 4. 安全提示的位置 ---')
+    /* 必须先在**自建态**量：`.relay-tut` 只在自建模式下渲染，官方模式下它不存在，
+       `beforeTut` 会恒为 false——那是判据自己没准备好，不是位置错了。 */
+    await clickMode('自建中转')
+    await sleep(300)
     await scrollTop()
     const warnPos = await page.evaluate(() => {
-      const warn = document.querySelector('.bots-warn.phone-warn')
+      const warn = document.querySelector('.bots-warn')
       if (!warn) return null
-      const card = warn.closest('.bots-card')
-      const qrPanel = document.querySelector('.phone-panel')
-      const head = card?.querySelector('.bots-card__row')
+      const devs = document.querySelector('.phone-devs')
+      const tut = document.querySelector('.relay-tut')
       return {
-        inDevicesCard: !!card && card.classList.contains('phone-devs'),
-        afterHead: !!(head && head.compareDocumentPosition(warn) & Node.DOCUMENT_POSITION_FOLLOWING),
-        aboveQr: !!(qrPanel && warn.compareDocumentPosition(qrPanel) & Node.DOCUMENT_POSITION_FOLLOWING),
+        /* 用户要求「用回原版的位置，就放扫码卡片的下边，不用嵌在里面」→ 页面级一行，不属于任何卡。 */
+        inCard: !!warn.closest('.bots-card'),
+        afterDevs: !!(devs && devs.compareDocumentPosition(warn) & Node.DOCUMENT_POSITION_FOLLOWING),
+        beforeTut: !!(tut && warn.compareDocumentPosition(tut) & Node.DOCUMENT_POSITION_FOLLOWING),
         text: warn.textContent.trim(),
         inViewportTop: warn.getBoundingClientRect().top < window.innerHeight / 2
       }
     })
-    chk(warnPos !== null, '安全提示还在（没被删掉）', JSON.stringify(warnPos?.text))
-    chk(warnPos?.inDevicesCard, '安全提示挪进了「已连接的手机」卡', String(warnPos?.inDevicesCard))
-    chk(warnPos?.afterHead && warnPos?.aboveQr, '位置在卡头之后、二维码面板之前', JSON.stringify(warnPos))
+    chk(warnPos !== null, '安全提示还在（没被删掉）', JSON.stringify(warnPos?.text?.slice(0, 30)))
+    chk(warnPos?.inCard === false, '安全提示是页面级一行，不嵌在任何 .bots-card 里', String(warnPos?.inCard))
+    chk(warnPos?.afterDevs && warnPos?.beforeTut, '位置在扫码卡之后、自建教程之前', JSON.stringify({ afterDevs: warnPos?.afterDevs, beforeTut: warnPos?.beforeTut }))
     chk(warnPos?.inViewportTop, '进面板不用滚动就能看到（在首屏上半屏）', String(warnPos?.inViewportTop))
-    chk(/读写文件、运行命令/.test(warnPos?.text || ''), '文案原样保留', warnPos?.text)
-    await page.screenshot({ path: path.join(OUT, 'security-warn.png'), fullPage: false })
+    chk(/读写文件、运行命令/.test(warnPos?.text || ''), '文案原样保留', warnPos?.text?.slice(0, 40))
+    await shot('security-warn.png')
 
     console.log('\n--- 5b. 切回官方要有过程态 ---')
     /* 先填一个地址存下来，才有「切回官方」可切。 */
@@ -357,12 +475,11 @@ async function main() {
     await clickMode('自建中转')
     await setUrl('https://120.46.60.188')
     await page.evaluate(() => {
-      const card = [...document.querySelectorAll('.bots-card')].find((c) => c.textContent.includes('服务器地址'))
-      card.querySelector('button.btn--primary').click()
+      document.querySelector('.relay-urlbox__field button.btn--primary')?.click()
     })
     await sleep(800)
     const savedUrl = await page.evaluate(() => {
-      const input = [...document.querySelectorAll('.bots-card input.cf-input')].find((i) => i.type !== 'email')
+      const input = document.querySelector('.relay-urlbox__field input.cf-input')
       return input?.value ?? ''
     })
     chk(savedUrl === 'https://120.46.60.188', '自建地址保存成功（切官方才有东西可切）', savedUrl)
@@ -378,7 +495,7 @@ async function main() {
     })
     chk(switchingSeen.shown, '切回官方时出现过程态遮罩', JSON.stringify(switchingSeen))
     chk(/正在切回官方中转/.test(switchingSeen.text || ''), '写清在做什么（不是瞬间跳变）', switchingSeen.text)
-    await page.screenshot({ path: path.join(OUT, 'switching-official.png'), fullPage: false })
+    await shot('switching-official.png')
     await sleep(900)
     const afterSwitch = await page.evaluate(() => ({
       switching: !!document.querySelector('.relay-switching'),
@@ -393,17 +510,20 @@ async function main() {
     await setUrl('http://120.46.60.188')
     const narrow = await page.evaluate(() => {
       const doc = document.documentElement
-      const card = [...document.querySelectorAll('.bots-card')].find((c) => c.textContent.includes('服务器地址'))
+      const tut = document.querySelector('.relay-tut')
+      const invalid = document.querySelector('.relay-urlbox .cf-schedprev.is-invalid')
       return {
         docOver: doc.scrollWidth - doc.clientWidth,
-        cardOver: card ? card.scrollWidth - card.clientWidth : -1,
-        warn: card?.querySelector('.cf-setrow__note--warn')?.textContent.trim() ?? null
+        tutOver: tut ? tut.scrollWidth - tut.clientWidth : -1,
+        warn: invalid ? invalid.textContent.replace(/\s+/g, ' ').trim() : null,
+        invalidOver: invalid ? invalid.scrollWidth - invalid.clientWidth : -1
       }
     })
     chk(narrow.docOver === 0, '[900] 无横向滚动', `over=${narrow.docOver}`)
-    chk(narrow.cardOver === 0, '[900] 地址卡不溢出', `over=${narrow.cardOver}`)
-    chk(/HTTP（80）/.test(narrow.warn || ''), '[900] 警告文案仍完整显示', JSON.stringify(narrow.warn))
-    await page.screenshot({ path: path.join(OUT, 'narrow-900.png'), fullPage: false })
+    chk(narrow.tutOver === 0, '[900] 教程卡不溢出', `over=${narrow.tutOver}`)
+    chk(/请使用 https:\/\//.test(narrow.warn || ''), '[900] 红字警告文案仍完整显示', JSON.stringify(narrow.warn))
+    chk(narrow.invalidOver === 0, '[900] 红字行自身不横向截断', `over=${narrow.invalidOver}`)
+    await shot('narrow-900.png')
 
     console.log(`\n结论${BREAK ? '[反向验证（期望红）]' : '[正常]'}：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
     if (!BREAK)
