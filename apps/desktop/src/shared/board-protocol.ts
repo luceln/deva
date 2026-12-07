@@ -591,10 +591,20 @@ export interface BoardDecision {
   scope: string
   /** 这条决策属于哪一层。W3 的退回建议要用它分流。 */
   stage: 'semantic' | 'scope' | 'detail'
-  /** 状态。**AI 只能写 `proposed`**；`confirmed` 必须是人的动作。 */
-  status: 'proposed' | 'confirmed' | 'superseded'
+  /** 状态。**AI 只能写 `proposed`**；`confirmed` / `rejected` 必须是人的动作。 */
+  status: 'proposed' | 'confirmed' | 'rejected' | 'superseded'
   /** `status === 'superseded'` 时必填：被哪条决策取代（另一条决策的 `id`）。 */
   supersedes?: string
+  /**
+   * 用户**驳回该候选时**填的理由。仅 `status === 'rejected'` 时有意义。
+   *
+   * 缺失 = 用户没说明（绝不在主进程写「未说明」这类中文哨兵串）。
+   *
+   * ⚠️ 与上一个字段 `rejected` **不是一回事**：`rejected` 是「这条决策采纳的方案之外、
+   * 被否掉的替代方案」；本字段是「这条决策候选本身被用户驳回时给的理由」。两句话都要留：
+   * `reason` 保留 AI 当初的提议理由、本字段记用户否决理由，都进结项材料。
+   */
+  rejectReason?: string
   /** 谁定的：`'user'` 或角色 id。 */
   decidedBy: string
   /** 写入时刻 UTC epoch ms。由主进程铸，不信渲染层传的值。 */
@@ -1203,6 +1213,13 @@ export interface BoardDecisionStatusInput {
   status: BoardDecision['status']
   /** `status === 'superseded'` 时必填：被哪条决策取代。 */
   supersedes?: string
+  /** `status === 'rejected'` 时用户填的驳回理由（可空=未说明，绝不在主进程补中文哨兵）。 */
+  rejectReason?: string
+  /**
+   * 确认入库时**一并覆盖结论**（用户在看板 / D 卡改了结论再确认）。
+   * 仅 `status === 'confirmed'` 且给了非空串时生效；不给或空串一律保持原结论不变。
+   */
+  conclusion?: string
 }
 
 /** `listDecisionsByScope` 的返回项：决策 + 它属于哪张卡（跨卡查时要能回到卡上）。 */

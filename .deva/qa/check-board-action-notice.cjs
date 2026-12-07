@@ -528,6 +528,18 @@ function runParent() {
       assert(`S ${ch} 接了通知`, at >= 0 && hasNotice, at >= 0 ? (hasNotice ? 'wired' : '未接') : '通道不存在')
     }
 
+    /* #decision-veto-trace 新开的写入口：**不在上面那组**——那组都是 wake:true，
+     * 而「后补一句驳回理由」只该记进队列、不该起一轮（`wake:false`）。单独钉，别混进 wake:true 组里蒙过去。 */
+    {
+      const CH = 'taskboard:set-decision-reject-reason'
+      const at = ipc.indexOf(`'${CH}'`)
+      const nxt = at >= 0 ? ipc.indexOf('ipcMain.handle', at + 1) : -1
+      const seg = at >= 0 ? ipc.slice(at, nxt < 0 ? undefined : nxt) : ''
+      assert(`S ${CH} 接了通知`, at >= 0 && /noticeAfter\(|queueBoardNotice\(/.test(seg), at >= 0 ? 'wired' : '通道不存在')
+      const wake = seg.match(/wake:\s*(true|false)/)?.[1]
+      assert('S 后补驳回理由 wake:false（补一句备注不值得起一轮）', wake === 'false', wake ?? '未找到 wake')
+    }
+
     const notice = stripComments(fs.readFileSync(path.join(SVC, 'board-notice.ts'), 'utf8'))
     assert('S1 通知统一走 enqueueNotice（没自造通道）', /enqueueNotice\(/.test(notice) && !/pendingNotices\.set\(/.test(notice), 'enqueueNotice')
     assert('S2 合并窗口是「一批一条」：flush 里对每个会话只 enqueueNotice 一次', (notice.match(/enqueueNotice\(/g) || []).length === 1, '一处')

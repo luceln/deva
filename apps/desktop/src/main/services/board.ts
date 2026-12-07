@@ -148,6 +148,7 @@ export {
   addDecision,
   listDecisionsByScope,
   removeDecision,
+  setDecisionRejectReason,
   setDecisionStage,
   setDecisionStatus
 } from './board-decision'
