@@ -27,8 +27,30 @@ const ok = (name, cond, extra) => {
   }
 }
 
-const loop = fs.readFileSync(path.join(SRC, 'main/services/agent-loop.ts'), 'utf8')
-const proto = fs.readFileSync(path.join(SRC, 'shared/chat-protocol.ts'), 'utf8')
+/*
+ * 读源码后**立刻剥注释**：下面全是 `/re/.test(源码)` 的正则断言，而这些片段的说明注释里
+ * 会原样引用它们（`toolResultEvent({`、`reqproposal?: ReqProposalSeed`、
+ * `conclusion: seed.conclusion || str(a.conclusion)` 都能在注释里出现）。
+ * 不剥注释 → 把真实代码删掉、注释留着，断言照样绿。
+ */
+const { stripComments } = require('./lib/strip-comments.cjs')
+const readSrc = (rel) => stripComments(fs.readFileSync(path.join(SRC, rel), 'utf8'))
+const loop = readSrc('main/services/agent-loop.ts')
+const proto = readSrc('shared/chat-protocol.ts')
+const displaySrc = readSrc('main/services/chat-display.ts')
+const toolsSrc = readSrc('main/services/tools.ts')
+
+/**
+ * 从 `fromNeedle` 截到**下一个** `endNeedle` 之前 —— 用于「联合类型里某个成员的全部字段」。
+ * 比 `[\s\S]{0,N}` 字符窗口可靠：窗口是「N 个字符内」，成员之间隔着多长的说明注释都会变；
+ * 结构边界（下一个同类成员的判别字段）与注释长短无关，也不会越过成员扫到隔壁。
+ */
+function memberOf(text, fromNeedle, endNeedle) {
+  const a = text.indexOf(fromNeedle)
+  if (a < 0) return ''
+  const b = text.indexOf(endNeedle, a + fromNeedle.length)
+  return text.slice(a, b < 0 ? text.length : b)
+}
 
 // ── 1. 单元：直接调纯函数 ────────────────────────────────────────────────────
 function unit() {
@@ -101,7 +123,7 @@ function unit() {
 // ── 2. 静态结构 ───────────────────────────────────────────────────────────────
 ok(
   'shared 的 tool_result 事件有 reqproposal?: ReqProposalSeed',
-  /type:\s*'tool_result'[\s\S]{0,1200}?reqproposal\?:\s*ReqProposalSeed/.test(proto)
+  /reqproposal\?:\s*ReqProposalSeed/.test(memberOf(proto, "type: 'tool_result'", "type: '"))
 )
 ok(
   'runGatedTool 的 tool_result 走纯函数（没有再手写一遍载荷）',
@@ -118,21 +140,25 @@ ok(
 )
 ok(
   'ReqProposalSeed 的 reqdecision 分支含 conclusion / stage',
-  /kind:\s*'reqdecision'[\s\S]{0,1400}?conclusion:\s*string[\s\S]{0,400}?stage:\s*'semantic'\s*\|\s*'scope'\s*\|\s*'detail'/.test(
-    proto
-  )
+  (() => {
+    const m = memberOf(proto, "kind: 'reqdecision'", "kind: '")
+    return /conclusion:\s*string/.test(m) && /stage:\s*'semantic'\s*\|\s*'scope'\s*\|\s*'detail'/.test(m)
+  })()
 )
 ok(
   'chat-display 的 D 卡优先读 seed、缺则回落入参',
-  /conclusion:\s*seed\.conclusion \|\| str\(a\.conclusion\)/.test(
-    fs.readFileSync(path.join(SRC, 'main/services/chat-display.ts'), 'utf8')
-  )
+  /conclusion:\s*seed\.conclusion \|\| str\(a\.conclusion\)/.test(displaySrc)
 )
 ok(
   'tools.ts 的 seedForDecision 调用传了结论与 stage',
-  /seedForDecision\(r\.card\.id, \{ conclusion, stage \}\)/.test(
-    fs.readFileSync(path.join(SRC, 'main/services/tools.ts'), 'utf8')
-  )
+  /*
+   * 期望值原本写死成 `{ conclusion, stage }` 三件套 —— 产品随后给 D 卡种子补了必有字段
+   * `reason`（D5「每行必须显示卡号 + conclusion + reason」，没有理由的批量确认等于让用户盲点），
+   * 真实调用变成 `{ conclusion, reason, stage }`，于是这条断言**一直是红的**（与我本轮改动无关，
+   * 改前跑原版同样红）。这里按「conclusion 与 stage 都在、中间可以有别的字段」断言，
+   * 既不锁死字段顺序，也不会再因为加字段而误报。
+   */
+  /seedForDecision\(r\.card\.id, \{ conclusion, (?:reason, )?stage \}\)/.test(toolsSrc)
 )
 
 // ── 3. 真机（可选）──────────────────────────────────────────────────────────
