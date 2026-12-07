@@ -54,8 +54,8 @@
  * 一件事一张 `.bots-card`，卡片自带下边距，连底部安全警告的间隔也由它提供，不另加间距类。
  */
 import { useEffect, useState } from 'react'
-import { Check, ChevronDown, Copy } from 'lucide-react'
-import type { PhoneState } from '../../../shared/phone'
+import { AlertTriangle, Check, ChevronDown, Copy, Loader2 } from 'lucide-react'
+import type { PhoneState, PhoneVia } from '../../../shared/phone'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 
@@ -104,6 +104,34 @@ function normalizeRelayUrl(raw: string): string | null {
   } catch {
     return null
   }
+}
+
+/**
+ * 输入过程中就判地址（不等点保存）。
+ *
+ * 为什么要单独一个函数、而不是只在 `save()` 里判：原来只在保存时校验，用户输完地址看着一切正常，
+ * 点保存才可能报错；而 `normalizeRelayUrl` 认 `http` 与 `https` 两种，填 http 连保存都不报错，
+ * 于是「界面说配好了 → 扫码报 301」——用户完全不知道问题出在哪。
+ *
+ * 三态：
+ * - `empty` 还没填（保存按钮禁用，但不报错——刚切过来就是空的）
+ * - `invalid` 格式不对（没写协议、hostname 空）：行内报错、保存禁用
+ * - `ok` 合法；`proto` 再分 http / https。**http 不算错**：指引第 11 步之前填 http 是合法的
+ *   （那时服务器还没证书），禁掉会让流程走不通。要的是说清「现在什么状态、什么时候必须改」。
+ */
+type UrlCheck = { kind: 'empty' } | { kind: 'invalid' } | { kind: 'ok'; proto: 'http' | 'https'; url: string }
+
+function checkUrl(raw: string): UrlCheck {
+  const v = raw.trim()
+  if (!v) return { kind: 'empty' }
+  const url = normalizeRelayUrl(v)
+  if (!url) return { kind: 'invalid' }
+  return { kind: 'ok', proto: /^https:\/\//i.test(url) ? 'https' : 'http', url }
+}
+
+/** 把 `http://x` 一键改成 `https://x`（已是 https 或没写协议的原样返回，交给校验去报）。 */
+function toHttps(raw: string): string {
+  return raw.trim().replace(/^http:\/\//i, 'https://')
 }
 
 /* ── 各步的命令（无 `$` 前缀、不带预期输出；`#` 只用于「换个系统怎么改」，不讲原理） ── */
@@ -306,7 +334,17 @@ function Troubleshoot({ items }: { items: string[] }): React.JSX.Element {
   )
 }
 
-export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.Element {
+export function PhoneRelaySection({
+  state,
+  via
+}: {
+  state: PhoneState
+  /**
+   * 扫码后手机走哪条路。**局域网时整块不渲染**（连「中转方式」卡都不出现）：
+   * 局域网直连根本不经过任何服务器，把中转配置摆在那里只会让人以为还得配一遍。
+   */
+  via: PhoneVia
+}): React.JSX.Element | null {
   const { t } = useI18n()
   const toast = useToast()
   /* 初值取真实配置：`relayUrl` 非空就是自建，空串走官方。 */
@@ -317,6 +355,19 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
   /** 行内校验 / 主进程报错的提示；成功保存后清空。 */
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  /**
+   * 切回官方中转的过程态：要作废旧票据、重建连接，给一个明确的「在做什么」，
+   * 而不是点一下界面瞬间跳变、用户不知道发生了什么。
+   */
+  const [switching, setSwitching] = useState(false)
+  /**
+   * 教程（第 0 步 + 11 步）是否展开，默认收起。
+   *
+   * 文件头一直写着「首屏不展开任何折叠」，但实际每步都是常显的——第 0 步的命令块直接露在首屏，
+   * 下面 11 步全铺开，用户一进来先看到一屏 bash。收起后首屏只剩前置三条 + 地址框 + 第 0 步标题，
+   * 「我现在还差什么」一眼可见。不记忆：每次进来都从收起开始。
+   */
+  const [guideOpen, setGuideOpen] = useState(false)
 
   /* 外部改了地址（另开面板、或本次保存后主进程推送）→ 跟着更新，不覆盖正在输入的内容：
      `relayUrl` 只在保存时变，所以按它做依赖不会打断打字。 */
@@ -327,6 +378,17 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
 
   /* 命令里要用的变量只在这里算一次，往下都是纯展示。 */
   const ctx: Ctx = { host: hostOf(url), email: email.trim() }
+
+  /**
+   * 输入即校验：每次渲染都按当前 `url` 算一次，用户打字的过程中提示就跟着变，不等点保存。
+   * 纯函数、无副作用，不用 state。
+   */
+  const check = checkUrl(url)
+  /** 主进程报的错（`err`）优先于本地格式错：那是保存之后才知道的真结果。 */
+  const localErr = check.kind === 'invalid' ? t('phone.relay.urlInvalid') : ''
+  const shownErr = err || localErr
+  /** 地址空着或格式非法时不能保存——不让用户点了才知道不行。 */
+  const canSave = !busy && check.kind === 'ok'
 
   /** 写配置并采用主进程回的新状态；报错原样显示（主进程会 throw「中转地址无效，应形如 https://1.2.3.4」）。 */
   const applyRelay = async (next: string): Promise<boolean> => {
@@ -351,18 +413,11 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
    * 切回官方走分段控件（`switchMode` 里当场落盘），这里不需要 official 分支。
    */
   const save = async (): Promise<void> => {
-    if (busy) return
+    if (!canSave) return
     /* `before` 必须在 `applyRelay` 之前取：它成功后会改 `state.relayUrl`，之后再取就恒等于新值。 */
     const before = state.relayUrl
-    if (!url.trim()) {
-      setErr(t('phone.relay.urlEmpty'))
-      return
-    }
-    const normalized = normalizeRelayUrl(url)
-    if (!normalized) {
-      setErr(t('phone.relay.urlInvalid'))
-      return
-    }
+    /* 到这儿 `check.kind` 一定是 `ok`（`canSave` 已经拦住别的），取规范化后的地址。 */
+    const normalized = check.kind === 'ok' ? check.url : ''
     if (!(await applyRelay(normalized))) return
     toast.show({ variant: 'success', message: t('phone.relay.saved').replace('{url}', normalized) })
     /* 地址变了 → 旧链接作废（devices.ts 同一语义），已配对手机必须重扫。 */
@@ -375,23 +430,44 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
   const switchMode = async (m: RelayMode): Promise<void> => {
     if (m === mode || busy) return
     const before = state.relayUrl
-    setMode(m)
     setErr('')
     if (m === 'official' && state.relayUrl) {
-      if (!(await applyRelay(''))) {
-        setMode(state.relayUrl ? 'self' : 'official') // 落盘失败就退回真实状态，别让界面撒谎
-        return
+      /*
+       * 切回官方要给过程：作废旧票据 + 重建连接不是瞬间的事，界面直接跳变会让人以为没生效。
+       *
+       * **最短停留 400ms**：`setRelay` 在真机上走 IPC（几十毫秒到几百毫秒），但快的时候
+       * 一次 await 就回来了，`setSwitching(true)` 与 `finally` 里的 false 会被 React 批到同一帧，
+       * 过程态一帧都没画出来——等于没做。给个下限，让「在做什么」真的能被看见。
+       */
+      const shownAt = Date.now()
+      setSwitching(true)
+      setMode(m)
+      try {
+        if (!(await applyRelay(''))) {
+          setMode(state.relayUrl ? 'self' : 'official') // 落盘失败就退回真实状态，别让界面撒谎
+          return
+        }
+        toast.show({ variant: 'success', message: t('phone.relay.savedOfficial') })
+        /* 分段控件直接切也会 `setRelay('')` 作废旧票据 —— 用户常常连保存都不点，最易在这一步断掉手机。 */
+        if (before !== '' && state.devices.length > 0) {
+          toast.show({ variant: 'warning', message: t('phone.relay.rescan') })
+        }
+      } finally {
+        const left = 400 - (Date.now() - shownAt)
+        if (left > 0) await new Promise((r) => window.setTimeout(r, left))
+        setSwitching(false)
       }
-      toast.show({ variant: 'success', message: t('phone.relay.savedOfficial') })
-      /* 分段控件直接切也会 `setRelay('')` 作废旧票据 —— 用户常常连保存都不点，最易在这一步断掉手机。 */
-      if (before !== '' && state.devices.length > 0) {
-        toast.show({ variant: 'warning', message: t('phone.relay.rescan') })
-      }
+      return
     }
+    setMode(m)
   }
+
+  /* 局域网：整块不渲染（连「中转方式」都不出现）。 */
+  if (via === 'lan') return null
 
   return (
     <>
+      {/* 中转方式：模式开关，不属于教程，留独立一张。 */}
       <div className="bots-card">
         <div className="bots-card__row">
           <div className="bots-card__label">
@@ -405,6 +481,7 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
                 role="radio"
                 aria-checked={mode === m}
                 className={`cf-seg__opt${mode === m ? ' is-on' : ''}`}
+                disabled={switching}
                 onClick={() => void switchMode(m)}
               >
                 {m === 'official' ? t('phone.relay.official') : t('phone.relay.self')}
@@ -415,101 +492,166 @@ export function PhoneRelaySection({ state }: { state: PhoneState }): React.JSX.E
       </div>
 
       {mode === 'self' && (
-        <>
-          {/* ── 首屏（不展开任何折叠就能看到）：前置三条 → 地址框 → 第 0 步 ── */}
-
-          {/* 前置三条：只列「必须有」的三样，别扩成清单。 */}
-          <div className="bots-card">
-            <div className="bots-card__label">
+        /*
+         * **一张卡**装完整个自建中转教程（前置三条 → 地址 → 第 0 步 → 11 步）。
+         *
+         * 用户原话：「教程卡片有些啰嗦了，一个自建中转教程不就行了？搞这么多卡片」。
+         * 原来每样东西一张 `.bots-card`，一屏能堆六七张卡、每张只装一句话。
+         * 现在卡内用 `.cf-set__row` 分行（它自带 `+ .cf-set__row` 的上分隔线，是设置区现成的行体系），
+         * 只有「中转方式」留在外面独立一张——那是模式开关，不属于教程。
+         */
+        <div className="cf-set relay-tut">
+          {/* 前置三条：只列「必须有」的三样。 */}
+          <div className="cf-set__row">
+            <div className="cf-set__label">
               {t('phone.relay.preTitle')}
-              <span className="bots-card__hint">{t('phone.relay.pre1')}</span>
-              <span className="bots-card__hint">{t('phone.relay.pre2')}</span>
-              <span className="bots-card__hint">{t('phone.relay.pre3')}</span>
+              <span className="cf-set__hint">{t('phone.relay.pre1')}</span>
+              <span className="cf-set__hint">{t('phone.relay.pre2')}</span>
+              <span className="cf-set__hint">{t('phone.relay.pre3')}</span>
             </div>
           </div>
 
-          {/* 服务器地址：输入框自带 100% 宽，标签行只放行尾的保存按钮（照 phone.connectNew）。 */}
-          <div className="bots-card">
-            <div className="bots-card__row">
-              <div className="bots-card__label">
-                {t('phone.relay.url')}
-                <span className="bots-card__hint">{t('phone.relay.urlHint')}</span>
-              </div>
-              <button className="btn btn--primary btn--sm" onClick={() => void save()} disabled={busy}>
+          {/* 服务器地址：标签 + 状态在上一行，输入框与保存按钮在下一行。
+              保存按钮不放标签行——那会让它看着像标签的一部分，且把「地址」和「动作」挤在一起。 */}
+          <div className="cf-set__row relay-urlrow">
+            <div className="cf-set__label">
+              {t('phone.relay.url')}
+              {/* 协议状态按实际值显示。原来这行是写死的「已配好 https（443）」，
+                  用户填着 http 也被这么告知，扫码报 301 时完全不知道为什么——那是界面在撒谎。 */}
+              {check.kind === 'ok' && check.proto === 'https' && (
+                <span className="cf-set__hint">{t('phone.relay.httpsOk')}</span>
+              )}
+              {(check.kind === 'empty' || check.kind === 'invalid') && (
+                <span className="cf-set__hint">{t('phone.relay.urlHint')}</span>
+              )}
+            </div>
+          </div>
+          <div className="relay-urlbox">
+            <div className="relay-urlbox__field">
+              <input
+                className="cf-input"
+                value={url}
+                placeholder={t('phone.relay.urlPlaceholder')}
+                onChange={(e) => {
+                  setUrl(e.target.value)
+                  if (err) setErr('')
+                }}
+              />
+              <button className="btn btn--primary btn--sm" onClick={() => void save()} disabled={!canSave}>
                 {t('phone.relay.save')}
               </button>
             </div>
-            <input
-              className="cf-input"
-              value={url}
-              placeholder={t('phone.relay.urlPlaceholder')}
-              onChange={(e) => {
-                setUrl(e.target.value)
-                if (err) setErr('')
-              }}
-            />
-            {/* 行内提示用既有的 `.cf-setrow__note--warn`（11px 橙字），不用 badge 装警告文案。 */}
-            {err && <div className="cf-setrow__note--warn">{err}</div>}
-          </div>
-
-          {/* 第 0 步：先看清现在缺什么，避免把整套流程从头再跑一遍。 */}
-          <div className="bots-card">
-            <div className="bots-card__row">
-              <span className="cf-badge">0</span>
-              <div className="bots-card__label">
-                {t('phone.relay.s0title')}
-                <span className="bots-card__hint">{t('phone.relay.s0note')}</span>
+            {/*
+              校验提示放**输入框下面**、红色，形状照日程编辑弹窗的「红字行」（`.cf-schedprev.is-invalid`）：
+              输入框下方一行红字 + 警示图标，阻断保存。`TasksPane.tsx:914` 已经把它复用成通用提交失败提示，
+              不是日程专用样式。橙色 `.cf-setrow__note--warn` 是「风险提示」，校验失败该用红色。
+            */}
+            {shownErr && (
+              <div className="cf-schedprev is-invalid">
+                <AlertTriangle size={13} />
+                <span>{shownErr}</span>
               </div>
-            </div>
-            {CHECK_STATE().map((c) => (
-              <CommandBlock key={c.text.slice(0, 24)} block={c} />
-            ))}
-            <div className="bots-card__hint">{t('phone.relay.s0ok')}</div>
+            )}
+            {check.kind === 'ok' && check.proto === 'http' && (
+              <div className="cf-schedprev is-invalid">
+                <AlertTriangle size={13} />
+                <span>{t('phone.relay.httpWarn')}</span>
+                <button type="button" className="relay-upgrade" onClick={() => setUrl(toHttps(url))}>
+                  {t('phone.relay.toHttps')}
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* ── 下面 11 步全部常显（命令与判据不藏进折叠）；只有排障可折。 ── */}
-          <div className="bots-card">
-            <div className="bots-card__label">
+          {/*
+            地址框下面**不再有「还没填服务器地址 + 展开」那一行**：紧跟其后的折叠头本身就带「展开」，
+            两个入口指向同一个折叠，用户看到的是同一句话加两个一样的按钮（用户原话：「这个是多余的」）。
+            地址空着这件事，输入框的占位符和 `urlHint`（未装证书前可填 http://）已经说了。
+          */}
+
+          {/* 第 0 步 + 11 步：共用一个开关（都在「完整步骤」这件事里，分两个开关会让人以为要看两遍）。
+              这里**不放步骤编号**——它是标题，编号 0 挂在标题前面会被读成「第 0 号标题」。 */}
+          <button
+            type="button"
+            className="relay-fold"
+            aria-expanded={guideOpen}
+            onClick={() => setGuideOpen(!guideOpen)}
+          >
+            <span className="cf-set__label">
               {t('phone.relay.guide')}
-              <span className="bots-card__hint">{t('phone.relay.guideHint')}</span>
-            </div>
-          </div>
+              <span className="cf-set__hint">{t('phone.relay.guideHint')}</span>
+            </span>
+            <span className="relay-fold__act">{guideOpen ? t('phone.relay.collapsing') : t('phone.relay.expand')}</span>
+            <ChevronDown size={13} className="cf-setrow__chevron" style={{ transform: guideOpen ? 'rotate(180deg)' : undefined }} />
+          </button>
 
-          {STEPS.map((s, i) => (
-            <div className="bots-card" key={s.key}>
-              <div className="bots-card__row">
-                <span className="cf-badge">{i + 1}</span>
-                <div className="bots-card__label">
-                  {t(`phone.relay.${s.key}title`)}
-                  <span className="bots-card__hint">{t(`phone.relay.${s.key}note`)}</span>
+          {guideOpen && (
+            <div className="relay-steps">
+              {/* 第 0 步：先查缺什么，避免把整套流程从头再跑一遍。
+                  标记用「查」不用数字——它只读不装，标题的「11 步」数的是部署步骤。 */}
+              <div className="cf-set__row relay-step">
+                <span className="cf-badge">查</span>
+                <div className="cf-set__label">
+                  {t('phone.relay.s0title')}
+                  <span className="cf-set__hint">{t('phone.relay.s0note')}</span>
                 </div>
               </div>
-              {/* 证书提醒邮箱：只进 acme.sh 那行，放在这一步而不是首屏（首屏只留前置+地址+第 0 步）。 */}
-              {s.key === 's6' && (
-                <input
-                  className="cf-input"
-                  type="email"
-                  value={email}
-                  placeholder={t('phone.relay.emailPlaceholder')}
-                  onChange={(e) => setEmail(e.target.value)}
-                />
-              )}
-              {s.cmds(ctx).map((c) => (
-                <CommandBlock key={c.text.slice(0, 24)} block={c} />
-              ))}
-              <div className="bots-card__hint">{t(`phone.relay.${s.key}ok`)}</div>
-              <Troubleshoot items={s.fails} />
-            </div>
-          ))}
+              <div className="relay-step__body">
+                {CHECK_STATE().map((c) => (
+                  <CommandBlock key={c.text.slice(0, 24)} block={c} />
+                ))}
+                <div className="cf-set__hint">{t('phone.relay.s0ok')}</div>
+              </div>
 
-          {/* 末尾：已经装好的用户只需重复「部署」这一步，别白重做一遍。 */}
-          <div className="bots-card">
-            <div className="bots-card__label">
-              {t('phone.relay.doneTitle')}
-              <span className="bots-card__hint">{t('phone.relay.doneText')}</span>
+              {STEPS.map((s, i) => (
+                <div key={s.key}>
+                  <div className="cf-set__row relay-step">
+                    <span className="cf-badge">{i + 1}</span>
+                    <div className="cf-set__label">
+                      {t(`phone.relay.${s.key}title`)}
+                      <span className="cf-set__hint">{t(`phone.relay.${s.key}note`)}</span>
+                    </div>
+                  </div>
+                  <div className="relay-step__body">
+                    {/* 证书提醒邮箱：只进 acme.sh 那行，放在这一步而不是首屏。 */}
+                    {s.key === 's6' && (
+                      <input
+                        className="cf-input"
+                        type="email"
+                        value={email}
+                        placeholder={t('phone.relay.emailPlaceholder')}
+                        onChange={(e) => setEmail(e.target.value)}
+                      />
+                    )}
+                    {s.cmds(ctx).map((c) => (
+                      <CommandBlock key={c.text.slice(0, 24)} block={c} />
+                    ))}
+                    <div className="cf-set__hint">{t(`phone.relay.${s.key}ok`)}</div>
+                    <Troubleshoot items={s.fails} />
+                  </div>
+                </div>
+              ))}
+
+              {/* 末尾：已经装好的用户只需重复「部署」这一步，别白重做一遍。 */}
+              <div className="cf-set__row relay-step">
+                <div className="cf-set__label">
+                  {t('phone.relay.doneTitle')}
+                  <span className="cf-set__hint">{t('phone.relay.doneText')}</span>
+                </div>
+              </div>
             </div>
-          </div>
-        </>
+          )}
+        </div>
+      )}
+
+
+      {/* 切回官方中转的过程：盖住下方整块，写清在做什么（不是瞬间跳变）。 */}
+      {switching && (
+        <div className="relay-switching" role="status" aria-live="polite">
+          <Loader2 size={20} className="bots-spin" />
+          <b>{t('phone.relay.switching')}</b>
+          <span>{t('phone.relay.switchingSub')}</span>
+        </div>
       )}
     </>
   )
