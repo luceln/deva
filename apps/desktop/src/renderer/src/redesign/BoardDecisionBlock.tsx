@@ -1,43 +1,118 @@
 /**
- * 卡详情的「决策」区块：列表 + 状态切换 + 新增表单。
+ * 卡详情的「决策」区块：列表 + 状态筛选 + 状态切换。
  *
  * ## 为什么单独一个文件
  *
  * `BoardCardDetail.tsx` 在 W2 之前已经接近 800 行（AGENTS.md 的硬线）。决策这一块
- * 自带三态、表单校验和 20 来条文案，塞回主文件会让它一次越过上限并再也降不下来。
+ * 自带四态、筛选、两段可折叠内容和 20 来条文案，塞回主文件会让它一次越过上限。
  *
- * ## 区块的三条形状
+ * ## 一条决策的四层（自上而下）
  *
- * 1. **空就整个不渲染**（含标题）：这张板上大多数卡还没有决策，留着「还没有决策」的空标题
- *    只会把页面撑长。新增入口在卡详情底部的统一操作条上（`.bd__detailfoot`）。
- * 2. **位置在描述之后、提交之前**：决策回答「这件事怎么定的」，提交回答「谁改了什么代码」，
- *    先结论后证据。
- * 3. **`confirmed` 不画角标**：三态里只有「待确认」和「已失效」是需要人注意的，
- *    每条都挂一个「已确认」会让那两个失去对比。
+ * ```
+ * ▎结论（14px/600）                        [待确认]   ← 左侧 2px 状态色轨
+ * ▎主体正文（13px）                                   ← 按状态选：reason / rejectReason
+ * ▎[模块短名]
+ * ▎▸ 未采用此方案                                     ← 折叠，默认收起
+ * ▎    未采用的替代方案 + 范围/层级
+ * ▎                                    [确认] [驳回]
+ * ```
  *
- * ## 第四态 `rejected`（本轮）
+ * **左侧色轨是「状态」的随手可辨标记，四态四色**：待确认＝主题色（accent）、已确认＝成功色
+ * （success）、已驳回＝警示色（danger）、已失效＝灰（border-strong）。**四色都必须不同**——
+ * 判据断的就是这个。
  *
- * 会话里的「驳回」以前是**不留痕**的：候选消失、看板零变化，理由一个字都没地方写。
- * 现在驳回会写进这里（`status: 'rejected'`），并且**理由能后补**——是的，驳回当场也能填，
- * 但批量驳 7 条时没人愿意连填 7 次，所以那一批一律记为「用户未说明理由」，到这张详情页补。
+ * 早期版本让 `confirmed` 既不上轨也不画徽标，理由是「板上多数决策都是它，染色等于满屏噪音」。
+ * 这条在真实数据下失效了：用户本机 `board.json` 里 64 条决策**全是 confirmed**，那一页就是
+ * 64 条零标识、一模一样的条目——「默认态不抢注意力」变成了「状态丢了」，反而更读不懂。
+ * 现在的做法是**给它标记、但把权重压到最低**：色轨用成功色（与待确认的 accent 同强度地细，
+ * 但绿比紫「轻」），徽标只染文字与边框、**不铺淡底**（待确认才铺）。
+ *
+ * ## 三个「别再混回去」的形状
+ *
+ * 1. **删除线只给「已失效」**。`superseded` 是「定过、后来被另一条推翻」，划掉读着对；
+ *    `rejected` 是「从没定过、提议当场被否」，**它根本没被写进结论**，划掉等于说
+ *    「这句话曾经成立过」——旧版两者共用删除线，用户看不出哪条真被否决（截图反馈 ①）。
+ *    已驳回现在用 `✕` + 降灰表示「这条没被采纳」，不划。
+ * 2. **「未采用此方案」不许挡在理由前面**。它说的是「这条决策采纳的方案之外还否掉了什么」，
+ *    不是「这条决策为什么被否」。旧版把它排在理由上方，被误读成否决原因（截图反馈 ②），
+ *    现在下沉进折叠区、排在正文之后。
+ * 3. **主体正文按状态选**：`rejected` 要显示的是**人写的驳回理由**（`rejectReason`），
+ *    不是 AI 当初的提议理由；其余三态显示 `reason`。提议理由在已驳回条目里移进折叠区，
+ *    原样保留、不丢。
  *
  * `rejected` 与 `superseded` 是两种东西，别合并：
- * - `superseded`（已失效）：**定过**，后来被另一条决策推翻。
- * - `rejected`（已驳回）：**从没定过**，提议当场就被否。
- * 所以徽标不同、可执行的动作也不同（已驳回可以「重新考虑」回 `proposed`）。
+ * - `superseded`（已失效）：**定过**，后来被另一条决策推翻，必须能说出「被谁取代」。
+ * - `rejected`（已驳回）：**从没定过**，提议当场就被否，可以「重新考虑」回 `proposed`。
  */
 import { Fragment, useState } from 'react'
-import { AlertTriangle } from 'lucide-react'
+import { AlertTriangle, ChevronRight } from 'lucide-react'
 import type { BoardColumn, BoardDecision } from '../../../shared/board-protocol'
-import { COLUMN_LABEL_KEY } from './board-shared'
+import { absoluteTime, COLUMN_LABEL_KEY, formatDate } from './board-shared'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 
-/** 决策状态的角标。四态四种观感：待确认（accent）、已确认（无角标）、已失效（灰）、已驳回（红）。 */
+/**
+ * 长正文的折叠阈值，**按字符数**（不是行数）。
+ *
+ * 为什么按字符：行数取决于容器宽度，同一段话在宽窗里 2 行、窄窗里 4 行——
+ * 用行数判定会让「同一条决策」在不同宽度下时而有折叠按钮时而没有，看着像 bug。
+ * 240 个汉字在 520px 阅读栏里约 5 行，截到 3 行才开始真的藏住东西。
+ */
+const LONG_TEXT_CHARS = 240
+/** 「被『XX』取代」里引用的结论最多留几个字。 */
+const SUPERSEDE_QUOTE_CHARS = 18
+/** 主行展示的模块短名最多几个字（完整值在 `title` 与折叠区里）。 */
+const SCOPE_SHORT_CHARS = 28
+/** 选取代者时每条候选给的结论字数：比「被『XX』取代」那句（18）长一点，够分辨是哪条。 */
+const SUPERSEDE_PICK_CHARS = 24
+
+/**
+ * 决策 + **原型阶段的临时字段 `decidedAt`**（裁决时刻，UTC epoch ms）。
+ *
+ * 它还没进 `shared/board-protocol.ts`——这一轮先让界面把「什么时候被否的」演示出来，
+ * 等定稿再挪进协议、由主进程铸（改协议要同步 `main/services/board-decision.ts` 的写入与
+ * normalize 白名单，是下一步的事）。所以只在这里断言一次，**读的时候一律按「可能没有」处理**。
+ */
+type DecisionWithDecided = BoardDecision & { decidedAt?: number }
+
+/** 按**字符**数长度（`Array.from` 切，中文/emoji 都算 1，`str.length` 会把 emoji 算成 2）。 */
+function charLen(s: string): number {
+  return Array.from(s).length
+}
+
+/** 超长截断，超出加省略号。 */
+function shorten(s: string, max: number): string {
+  return charLen(s) <= max ? s : `${Array.from(s).slice(0, max).join('')}…`
+}
+
+/**
+ * 模块的**短形式**：只留最后一段路径（`main/services/tools.ts` → `tools.ts`）。
+ *
+ * 主行给个能认出「这条决策落在哪个文件」的标识就够了；完整 scope（有的写得像
+ * `apps/desktop/src/main/services/tools.ts runBoardCreate（子卡分支）`，40+ 字）
+ * 会在主行折两行，把每条决策撑成一大坨——它现在在折叠区里原样保留。
+ */
+function shortScope(scope: string): string {
+  const parts = scope.split(/[\\/]/).filter(Boolean)
+  const base = parts.length > 0 ? parts[parts.length - 1] : scope
+  return shorten(base, SCOPE_SHORT_CHARS)
+}
+
+/** 决策状态的徽标。四态各有标记：待确认（accent 实心淡底）、已确认（绿，只染字与边、不铺底）、
+ * 已失效（灰）、已驳回（红）。**已确认必须有**：真实数据里它常占满整页，没有标记就等于没有状态
+ * （用户本机 64 条全是 confirmed）。 */
 function DecisionStatusBadge({ status }: { status: BoardDecision['status'] }): React.JSX.Element {
   const { t } = useI18n()
   if (status === 'proposed') {
     return <span className="cf-badge is-accent bd__decbadge">{t('cf.board.decisionProposed')}</span>
+  }
+  if (status === 'confirmed') {
+    /* 权重压在待确认之下：同色系但**不铺淡底**、字与边都混了中性色（见 board.css
+       `.cf-badge.bd__decbadge--confirmed`）。它是「已经定了、不用你动手」，不该比
+       「等你确认」还响。 */
+    return (
+      <span className="cf-badge bd__decbadge bd__decbadge--confirmed">{t('cf.board.decisionConfirmed')}</span>
+    )
   }
   if (status === 'superseded') {
     return <span className="cf-badge bd__decbadge">{t('cf.board.decisionSuperseded')}</span>
@@ -73,6 +148,34 @@ function ConclusionText({ text }: { text: string }): React.JSX.Element {
         </Fragment>
       ))}
     </>
+  )
+}
+
+/**
+ * 主体正文：一条决策「实际定的是什么」的那段话。
+ *
+ * 超长时截成 3 行 + 「展开全文」——**必须给展开入口**，否则长理由被永久藏掉一半，
+ * 而决策的理由恰恰是要被读的东西。展开状态是条目内局部状态，不记忆（换页签回来重新收起）。
+ */
+function DecisionBody({ text, muted = false }: { text: string; muted?: boolean }): React.JSX.Element {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const long = charLen(text) >= LONG_TEXT_CHARS
+  const clamped = long && !open
+  return (
+    <div className="bd__decbody">
+      <p className={`bd__decbodytext${clamped ? ' is-clamped' : ''}${muted ? ' is-muted' : ''}`}>{text}</p>
+      {long && (
+        <button
+          className="btn btn--sm btn--ghost bd__decbodymore"
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {t(open ? 'cf.board.decisionCollapseText' : 'cf.board.decisionExpandText')}
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -138,6 +241,7 @@ type RejectHandler = (decisionId: string, rejectReason: string) => Promise<void>
 /** 一条决策。 */
 function DecisionItem({
   d,
+  all,
   readOnly,
   onSetStatus,
   onSetStage,
@@ -145,8 +249,10 @@ function DecisionItem({
   onReject
 }: {
   d: BoardDecision
+  /** 同卡的其它决策：`superseded` 要靠它在卡内查「被谁取代」，选取代者时也从这里挑。 */
+  all: BoardDecision[]
   readOnly: boolean
-  onSetStatus: (decisionId: string, status: BoardDecision['status']) => Promise<void>
+  onSetStatus: (decisionId: string, status: BoardDecision['status'], supersedes?: string) => Promise<void>
   onSetStage: (decisionId: string, stage: BoardDecision['stage']) => Promise<void>
   onSetRejectReason: RejectHandler
   onReject: RejectHandler
@@ -154,8 +260,10 @@ function DecisionItem({
   const { t } = useI18n()
   const status = d.status
   /** 就地开关（与 `RequirementCards.tsx` 里那套一样）：`null` = 不展开任何输入。 */
-  const [mode, setMode] = useState<'reject' | 'reason' | null>(null)
+  const [mode, setMode] = useState<'reject' | 'reason' | 'supersede' | null>(null)
   const [draft, setDraft] = useState('')
+  /** 选中的取代者 id。**不预选**：预选错一条再点「确认」是静默改错数据，宁可让「确认」先禁用。 */
+  const [superseder, setSuperseder] = useState('')
   const [busy, setBusy] = useState(false)
 
   /** 「驳回」不再是 `/` 一步落终态：先展开理由框，`确认驳回` 才真写。 */
@@ -183,91 +291,204 @@ function DecisionItem({
     setDraft('')
   }
 
+  /**
+   * 确认「这条被哪条取代」：状态与取代者**一次写**（`supersedes` 是第 4 个参数）。
+   * 分两步会留一个「已失效但没人取代」的窗口，而协议要求 `superseded` 必须带 `supersedes`。
+   */
+  const submitSupersede = async (): Promise<void> => {
+    if (busy || superseder === '') return
+    setBusy(true)
+    await onSetStatus(d.id, 'superseded', superseder)
+    setBusy(false)
+    setMode(null)
+    setSuperseder('')
+  }
+
+  /**
+   * 被否掉的替代方案：**空白也算空**——后端可能给 `rejected: ''` 或纯空白，
+   * 真值判断会让它渲染成一行只有标签、内容为空的错位行（截图 bug）。
+   * `rejected` 状态**不展示它**：它讲的是「这条提议当初没选的替代方案」，
+   * 配在「这条提议被否了」上读起来是拧的（真正的原因在主体正文的驳回理由里）。
+   */
+  const altText = status === 'rejected' ? '' : d.rejected?.trim() ?? ''
+  const bodyText = status === 'rejected' ? d.rejectReason?.trim() ?? '' : d.reason
+  const bodyMissing = status === 'rejected' && bodyText === ''
+  /**
+   * 可作取代者的候选：本卡其它决策，**排除自己**。
+   *
+   * 四态**全都列**（含已驳回、已失效、待确认）。拦掉任何一档，都得在代码里替用户做一次
+   * 语义判断，而这几种其实都合法：
+   * - 已失效的还能被更新的那条再取代（链式推翻），拦掉就断链；
+   * - 待确认的经常是最常见的取代者——真机上 AI 先提新候选、人再把旧结论推翻，
+   *   这时候新结论还没确认，拦掉等于逼人先去确认再来推翻；
+   * - 已驳回的是一条「没被采纳的方案」，被新的取代在语义上成立。
+   * 每条候选都带着自己的状态徽标，选错的机会成本由徽标兜住，不需要白名单。
+   * 排序只做一件事：**已确认的排前面**（最常被选作取代者），其余保持原顺序。
+   */
+  const candidates = all
+    .filter((x) => x.id !== d.id)
+    .sort((a, b) => Number(a.status !== 'confirmed') - Number(b.status !== 'confirmed'))
+  /**
+   * 裁决时刻的一句话（「确认于 2026-12-07」）。
+   *
+   * 三不显示：`proposed`（还没裁决过）、字段缺失（老数据、以及将来没裁决的记录）、
+   * 值不是个数（防御脏数据）。**不回落成 `createdAt`**——那是提议时刻，拿它冒充裁决时刻
+   * 会让「什么时候被否的」系统性错序，比不显示更糟。
+   * 日期格式复用 `formatDate`（`YYYY-MM-DD`，结项/归档同款），不另写一份；悬停给到分钟。
+   */
+  const decidedAt = (d as DecisionWithDecided).decidedAt
+  /* 收成一个「数或 null」：这样下面 JSX 里 TS 能收窄，不用 `decidedAt ?? 0` 那种假兜底。 */
+  const decidedTs =
+    status !== 'proposed' && typeof decidedAt === 'number' && Number.isFinite(decidedAt) ? decidedAt : null
+  const decidedText =
+    decidedTs === null
+      ? ''
+      : fill(
+          t(
+            status === 'confirmed'
+              ? 'cf.board.decisionDecidedConfirmed'
+              : status === 'rejected'
+                ? 'cf.board.decisionDecidedRejected'
+                : 'cf.board.decisionDecidedSuperseded'
+          ),
+          { date: formatDate(decidedTs) }
+        )
+  /**
+   * 折叠区的标题：它按「里面装了什么」说话，不写死一句和内容对不上的话。
+   *
+   * **折叠头不能说「未采用此方案」**。它是孤立短语——下面没有值跟着，紧挨着上一行
+   * 已确认的结论与理由，读起来是「这条已确认的决策未被采用」，语义正好反了（用户截图：
+   * 两条已确认的决策各挂一个「> 未采用此方案」，像在自我否定）。折叠头只交代体量：
+   * 「还考虑过 1 个方案」。**字段标签仍是「未采用此方案」**——那里后面跟着值，
+   * 读作「未采用此方案：XXX」，上下文足够。
+   *
+   * 计数走参数化词条：`rejected` 现在是单个字符串，所以恒为 1；将来改成数组时
+   * 只改这里的取值，文案不用动。
+   */
+  const moreLabel =
+    status === 'rejected'
+      ? t('cf.board.decisionProposeReasonLabel')
+      : altText
+        ? fill(t('cf.board.decisionAltCount'), { count: String(1) })
+        : t('cf.board.decisionScopeStage')
+  /** 已失效要说出「被谁取代」：`supersedes` 存的是**同卡另一条决策的 id**，在卡内查。 */
+  const supersededBy =
+    status === 'superseded'
+      ? (() => {
+          const target = d.supersedes ? all.find((x) => x.id === d.supersedes) : undefined
+          return target
+            ? fill(t('cf.board.decisionSupersededBy'), { conclusion: shorten(target.conclusion, SUPERSEDE_QUOTE_CHARS) })
+            : t('cf.board.decisionSupersededUnknown')
+        })()
+      : ''
+
   return (
-    <li
-      className={`bd__dec${status === 'superseded' ? ' is-superseded' : ''}${
-        status === 'rejected' ? ' is-rejected' : ''
-      }`}
-    >
-      {/* 决策头**只有「标题 + 状态徽标」两样东西**，任何按钮都不许挂进来。
+    <li className={`bd__dec bd__dec--${status}`}>
+      {/* 决策头**只有「结论 + 状态徽标」两样东西**，任何按钮都不许挂进来。
           曾经把状态操作也摆在这一行右侧，结果是「已驳回」条目（徽标 + 重新考虑 + 补充/修改理由
           ≈ 260px）把标题可用宽度从 520 压到 250，两条结论都被挤成两行（截图实证）。
-          按钮现在单独一行放在理由之后，见下面 `.bd__decactrow`。 */}
+          按钮在最后一行，见下面 `.bd__decactrow`。 */}
       <div className="bd__dechd">
         <span className="bd__decconcl">
+          {/* 「已驳回」打 ✕ 而不划删除线：删除线的语义是「这句曾经成立、现在作废」，
+              而驳回的决策从没成立过。两者共用删除线正是「看不出哪个真被否决」的根因。 */}
+          {status === 'rejected' && (
+            <span className="bd__decx" aria-hidden="true">
+              ✕
+            </span>
+          )}
           <ConclusionText text={d.conclusion} />
         </span>
         <DecisionStatusBadge status={status} />
       </div>
-      {/* 被否掉的方案：**空白也算空**——后端可能给 `rejected: ''` 或纯空白，
-          真值判断会让它渲染成一行只有「否掉了」标签、内容为空的错位行（截图 bug）。
-          这里按 `trim()` 判空，空/纯空白一律不渲染。
-          `rejected` 条目**不画这一行**：它讲的是「这条提议当初没选的替代方案」，
-          配在「这条提议被否了」上读起来是拧的。 */}
-      {status !== 'rejected' && d.rejected?.trim() && (
-        <div
-          className="bd__decrejected"
-          /* 字段名与值是两段独立文本，中间只有 CSS 的 6px 间距——
-             `textContent` 会拼成「否掉了决策独立成一张表」，读屏也读成一句。
-             整行给一个拼好的可读名（冒号走 i18n，不写死标点）。 */
-          aria-label={fill(t('cf.board.decisionFieldValue'), {
-            field: t('cf.board.decisionRejectedLabel'),
-            value: d.rejected
-          })}
-        >
-          <span className="bd__declabel">{t('cf.board.decisionRejectedLabel')}</span>
-          <span>{d.rejected}</span>
+      <DecisionBody
+        text={bodyMissing ? t('cf.board.decisionNoRejectReason') : bodyText}
+        muted={bodyMissing}
+      />
+      {/* 「补充/修改驳回理由」的就地编辑块。**不放进折叠区**：那里默认收起，
+          点开编辑后输入框会藏在收起的面板里（既有判据直接量到「找不到取消按钮」）。
+          编辑态是正在发生的事，不该要求用户再展开一层才看得见。 */}
+      {!readOnly && mode === 'reason' && (
+        <ReasonEditor
+          value={draft}
+          busy={busy}
+          submitText={t('cf.board.descDone')}
+          onChange={setDraft}
+          onCancel={() => {
+            setMode(null)
+            setDraft('')
+          }}
+          onSubmit={() => void submitReason()}
+        />
+      )}
+      {/* 「标记为已失效」的就地选择块：先挑取代者，点「确认失效」才真写。
+          **不预选**——预选错一条再点确认是静默改错数据，宁可让确认按钮先禁用。
+          候选**全部列在本卡内**：`supersedes` 只存同卡决策 id（协议不校验归属，
+          但界面自己能查到的只有本卡，跨卡取代在真机上仍是空的）。 */}
+      {!readOnly && mode === 'supersede' && (
+        <div className="bd__decreason">
+          <span className="bd__declabel">{t('cf.board.decisionSupersedePick')}</span>
+          <span className="bd__decreasonedit">
+            <span className="bd__decsupersedelist" role="radiogroup" aria-label={t('cf.board.decisionSupersedePick')}>
+              {candidates.map((c) => (
+                <label
+                  key={c.id}
+                  className={`bd__decsupersedeopt${superseder === c.id ? ' is-on' : ''}`}
+                >
+                  <input
+                    type="radio"
+                    name={`supersede-${d.id}`}
+                    checked={superseder === c.id}
+                    onChange={() => setSuperseder(c.id)}
+                  />
+                  <span className="bd__decsupersedetext">{shorten(c.conclusion, SUPERSEDE_PICK_CHARS)}</span>
+                  <DecisionStatusBadge status={c.status} />
+                </label>
+              ))}
+            </span>
+            <span className="bd__decacts">
+              <button
+                className="btn btn--sm btn--ghost"
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setMode(null)
+                  setSuperseder('')
+                }}
+              >
+                {t('cf.board.descCancel')}
+              </button>
+              <button
+                className="btn btn--sm"
+                type="button"
+                disabled={busy || superseder === ''}
+                onClick={() => void submitSupersede()}
+              >
+                {t('cf.board.decisionSupersedeConfirm')}
+              </button>
+            </span>
+          </span>
         </div>
       )}
-      {status === 'rejected' ? (
-        <>
-          {/* 两行：这句是 **AI 当初的提议理由**（原样保留）。 */}
-          <div
-            className="bd__decreason"
-            aria-label={fill(t('cf.board.decisionFieldValue'), {
-              field: t('cf.board.decisionProposeReasonLabel'),
-              value: d.reason
-            })}
+      {status === 'superseded' && <div className="bd__decsuccline">{supersededBy}</div>}
+      {/* 主行只留模块短名：认得出落在哪个文件即可，完整 scope 在折叠区里。
+          右侧跟一个裁决时刻（有才显示）——模块名在左、时间在右，扫读时两列各自成线。 */}
+      <div className="bd__decsline">
+        <span className="bd__decscope bd__decscope--short" title={d.scope}>
+          {shortScope(d.scope)}
+        </span>
+        {decidedTs !== null && (
+          <time
+            className="bd__decdecided"
+            dateTime={new Date(decidedTs).toISOString()}
+            title={absoluteTime(decidedTs)}
           >
-            <span className="bd__declabel">{t('cf.board.decisionProposeReasonLabel')}</span>
-            <span>{d.reason}</span>
-          </div>
-          {/* 这一行是**人写的驳回理由**，缺失时说「用户未说明理由」——不伪造一句理由。
-              编辑态整行换成 `ReasonEditor`（它自带行壳与「取消/完成」），展示态才是一行文本。 */}
-          {!readOnly && mode === 'reason' ? (
-            <ReasonEditor
-              value={draft}
-              busy={busy}
-              submitText={t('cf.board.descDone')}
-              onChange={setDraft}
-              onCancel={() => {
-                setMode(null)
-                setDraft('')
-              }}
-              onSubmit={() => void submitReason()}
-            />
-          ) : (
-            <div className="bd__decreason bd__decreason--reject">
-              <span className="bd__declabel">{t('cf.board.decisionRejectReasonLabel')}</span>
-              <span className="bd__decrejectreason">
-                {d.rejectReason?.trim() ? d.rejectReason : t('cf.board.decisionNoRejectReason')}
-              </span>
-            </div>
-          )}
-        </>
-      ) : (
-        <div
-          className="bd__decreason"
-          aria-label={fill(t('cf.board.decisionFieldValue'), {
-            field: t('cf.board.decisionReasonLabel'),
-            value: d.reason
-          })}
-        >
-          <span className="bd__declabel">{t('cf.board.decisionReasonLabel')}</span>
-          <span>{d.reason}</span>
-        </div>
-      )}
-      {/* 驳回当场填的理由框：与「补充理由」同一个就地开关，只是入口不同。 */}
+            {decidedText}
+          </time>
+        )}
+      </div>
+      {/* 驳回当场填的理由框：与「补充理由」同一个就地开关，只是入口不同。
+          **不放进折叠区**——那样点「驳回」还得先展开一层才看得到输入框。 */}
       {!readOnly && status === 'proposed' && mode === 'reject' && (
         <ReasonEditor
           value={draft}
@@ -281,12 +502,92 @@ function DecisionItem({
           onSubmit={() => void submitReject()}
         />
       )}
-      {/* 状态操作（确认 / 否掉 / 恢复 / 重新考虑）**单独一行、靠右**，位置在理由/输入框之后、
-          元信息（模块、层级）之前——与 `.autotaskcard__cfoot` 那类卡片的底部动作行同一个语汇。
-          换到这里的唯一原因是**宽度**：挂在标题行右侧时，「已驳回」的两颗按钮 + 徽标吃掉 260px，
-          标题只剩 250px，一行读不完（截图）；挪下来后标题拿回整个 520 阅读栏。
-          展开输入框时整行藏起来：输入框自带「取消 / 确认驳回」，两对按钮并排会出现两颗含义不同的「确认」
-          （会话里的 D 卡「驳回」也是这条规则）。 */}
+      {/* 折叠区：低频但必须可查的三样——未采用的替代方案、已驳回条目的提议理由、范围与层级。
+          用原生 `<details>`：默认收起、键盘可达、不需要自己管展开状态。
+          为什么下沉：这三样以前全在主行，一条决策占掉 6 行，6 条决策就是一屏半，
+          而人平时只读「结论 + 理由」（用户原话「看的眼花」）。 */}
+      <details className="bd__decmore">
+        <summary className="bd__decmorehd">
+          <ChevronRight size={12} className="bd__decmoreicon" aria-hidden="true" />
+          <span>{moreLabel}</span>
+        </summary>
+        <div className="bd__decmorebody">
+          {altText && (
+            <div
+              className="bd__decrejected"
+              /* 字段名与值是两段独立文本，中间只有 CSS 的 6px 间距——
+                 `textContent` 会拼成「未采用此方案决策独立成一张表」，读屏也读成一句。
+                 整行给一个拼好的可读名（冒号走 i18n，不写死标点）。 */
+              aria-label={fill(t('cf.board.decisionFieldValue'), {
+                field: t('cf.board.decisionRejectedLabel'),
+                value: altText
+              })}
+            >
+              <span className="bd__declabel">{t('cf.board.decisionRejectedLabel')}</span>
+              <span>{altText}</span>
+            </div>
+          )}
+          {/* 已驳回条目：这句是 **AI 当初的提议理由**，原样保留（主体正文换成人的驳回理由）。 */}
+          {status === 'rejected' && (
+            <div
+              className="bd__decreason"
+              aria-label={fill(t('cf.board.decisionFieldValue'), {
+                field: t('cf.board.decisionProposeReasonLabel'),
+                value: d.reason
+              })}
+            >
+              <span className="bd__declabel">{t('cf.board.decisionProposeReasonLabel')}</span>
+              <span>{d.reason}</span>
+            </div>
+          )}
+          <div className="bd__decft">
+            {/* 模块标签：这一轮**只显示文本、不做点击反查**——反查要跨卡查询，
+                属于后端的索引能力（W6）。等它有了再把这里换成按钮。 */}
+            <span className="bd__decscope" title={d.scope}>
+              {d.scope}
+            </span>
+            {/* 这里**不再裸挂 `decidedBy`**：它存的是内部 id（`user` / `persona-front` /
+                真机里的 `general`），直接把 id 摆在模块名后面，读起来就是「scope 文案后面
+                莫名多一个 general」（用户原话）。谁定的对裁决没帮助——状态徽标已经说明
+                「待人确认 / 已确认」，而「人还是 AI」在板上是常识。 */}
+            {!readOnly && (
+              <>
+                {/* 层级：**可切换**。不给人改的话 AC5 根本没法验——人工新增的决策恒为 `detail`，
+                    而 `detail` 不触发退回建议，等于这条规则在界面上永远看不到。
+                    三档各给一个短标签（语义 / 范围 / 细节），当前档高亮，点别的档就改过去。
+                    用 `.cf-seg` 分段控件而不是新的下拉：三个选项固定、一眼看全，比下拉少一次点击。 */}
+                {/* 层级选择给一行常驻说明：否则「语义 / 范围 / 细节」三个分段钮看着像三个
+                    操作按钮，用户不知道点下去是「改层级」还是「执行某个动作」（截图反馈 ③）。
+                    复用既有 `decisionStageLabel`（这条决策属于哪一层）当说明，读屏的
+                    `aria-label` 也用它，一处文案两处复用。 */}
+                <span className="bd__decstagelabel">{t('cf.board.decisionStageLabel')}</span>
+                <div className="cf-seg bd__decstage" role="radiogroup" aria-label={t('cf.board.decisionStageLabel')}>
+                  {(['semantic', 'scope', 'detail'] as const).map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      /* **可读状态**：`is-on` 只是个视觉类，读屏软件读不到「当前选的是哪档」。
+                         照项目既有写法（`EffortPicker.tsx` / `ModelMenu.tsx`）给
+                         `role="radio"` + `aria-checked`。 */
+                      role="radio"
+                      aria-checked={d.stage === s}
+                      className={`cf-seg__opt${d.stage === s ? ' is-on' : ''}`}
+                      title={t(`cf.board.decisionStageHint.${s}`)}
+                      onClick={() => void onSetStage(d.id, s)}
+                    >
+                      {t(`cf.board.decisionStage.${s}`)}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      </details>
+      {/* 状态操作（确认 / 否决 / 恢复 / 重新考虑）**单独一行、靠右**，放在条目最后——
+          与 `.autotaskcard__cfoot` 那类卡片的底部动作行同一个语汇。
+          展开输入框时整行藏起来：输入框自带「取消 / 确认驳回」，两对按钮并排会出现
+          两颗含义不同的「确认」（会话里的 D 卡「驳回」也是这条规则）。 */}
       {!readOnly && mode === null && (
         <div className="bd__decactrow">
           <div className="bd__decacts">
@@ -311,8 +612,25 @@ function DecisionItem({
                 </button>
               </>
             )}
-            {/* `confirmed` 不给「否掉」：否掉一条已确认的必然要求「被谁取代」，而界面没有
-                新增决策的入口，人构造不出取代者——这是本期明确不做的推翻，不是漏了按钮。 */}
+            {/* `confirmed` 给的是「标记为已失效」而不是「否掉」：否掉一条已确认的必须说清
+                「被谁取代」（协议要求 `superseded` 带 `supersedes`），所以按钮先展开候选选择块，
+                选完才落状态。**本卡没有别的决策时按钮禁用**且 `title` 说明原因——
+                点了才报错是最差的一种。
+                已确认的结论因此不需要「否掉」这条流转：它要么被别的决策取代，要么留在原地。 */}
+            {status === 'confirmed' && (
+              <button
+                className="btn btn--sm btn--ghost"
+                type="button"
+                disabled={candidates.length === 0}
+                title={candidates.length === 0 ? t('cf.board.decisionSupersedeNone') : undefined}
+                onClick={() => {
+                  setSuperseder('')
+                  setMode('supersede')
+                }}
+              >
+                {t('cf.board.decisionSupersedeAction')}
+              </button>
+            )}
             {status === 'rejected' && (
               <>
                 <button
@@ -346,49 +664,64 @@ function DecisionItem({
           </div>
         </div>
       )}
-      <div className="bd__decft">
-        {/* 模块标签：这一轮**只显示文本、不做点击反查**——反查要跨卡查询，
-            属于后端的索引能力（W6）。等它有了再把这里换成按钮。 */}
-        <span className="bd__decscope" title={d.scope}>
-          {d.scope}
-        </span>
-        {/* 这里**不再裸挂 `decidedBy`**：它存的是内部 id（`user` / `persona-front` /
-            真机里的 `general`），直接把 id 摆在模块名后面，读起来就是「scope 文案后面
-            莫名多一个 general」（用户原话）。谁定的对裁决没帮助——状态徽标已经说明
-            「待人确认 / 已确认」，而「人还是 AI」在板上是常识。 */}
-        {!readOnly && (
-          <>
-            {/* 层级：**可切换**。不给人改的话 AC5 根本没法验——人工新增的决策恒为 `detail`，
-                而 `detail` 不触发退回建议，等于这条规则在界面上永远看不到。
-                三档各给一个短标签（语义 / 范围 / 细节），当前档高亮，点别的档就改过去。
-                用 `.cf-seg` 分段控件而不是新的下拉：三个选项固定、一眼看全，比下拉少一次点击。 */}
-            {/* 层级选择给一行常驻说明：否则「语义 / 范围 / 细节」三个分段钮看着像三个
-                操作按钮，用户不知道点下去是「改层级」还是「执行某个动作」（截图反馈 ③）。
-                复用既有 `decisionStageLabel`（这条决策属于哪一层）当说明，读屏的
-                `aria-label` 也用它，一处文案两处复用。 */}
-            <span className="bd__decstagelabel">{t('cf.board.decisionStageLabel')}</span>
-            <div className="cf-seg bd__decstage" role="radiogroup" aria-label={t('cf.board.decisionStageLabel')}>
-              {(['semantic', 'scope', 'detail'] as const).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  /* **可读状态**：`is-on` 只是个视觉类，读屏软件读不到「当前选的是哪档」。
-                     照项目既有写法（`EffortPicker.tsx` / `ModelMenu.tsx`）给
-                     `role="radio"` + `aria-checked`。 */
-                  role="radio"
-                  aria-checked={d.stage === s}
-                  className={`cf-seg__opt${d.stage === s ? ' is-on' : ''}`}
-                  title={t(`cf.board.decisionStageHint.${s}`)}
-                  onClick={() => void onSetStage(d.id, s)}
-                >
-                  {t(`cf.board.decisionStage.${s}`)}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
-      </div>
     </li>
+  )
+}
+
+/** 状态筛选用到的四态 + 「全部」。四态现在都有徽标，筛选标签沿用同一套词条，两处口径一致。 */
+type DecisionFilter = 'all' | BoardDecision['status']
+const FILTERS: DecisionFilter[] = ['all', 'proposed', 'confirmed', 'rejected', 'superseded']
+
+/**
+ * 状态筛选 chips。
+ *
+ * 什么时候渲染：**决策 ≥3 条**。1~2 条时筛选没有意义——全屏就看得到，
+ * 多一行 chips 只会让人以为「这里还有别的东西没显示」。
+ *
+ * 0 条的档**不出 chip**：`[已驳回 0]` 点了是个空列表，等于给用户挖坑；
+ * 计数本身就是「这卡上有没有被驳回的决策」的答案，不需要点进去才知道。
+ */
+function DecisionFilterBar({
+  decisions,
+  filter,
+  onChange
+}: {
+  decisions: BoardDecision[]
+  filter: DecisionFilter
+  onChange: (f: DecisionFilter) => void
+}): React.JSX.Element | null {
+  const { t } = useI18n()
+  if (decisions.length < 3) return null
+  const label = (f: DecisionFilter): string =>
+    f === 'all'
+      ? t('cf.board.decisionFilterAll')
+      : f === 'proposed'
+        ? t('cf.board.decisionProposed')
+        : f === 'confirmed'
+          ? t('cf.board.decisionConfirmed')
+          : f === 'rejected'
+            ? t('cf.board.decisionStatusRejected')
+            : t('cf.board.decisionSuperseded')
+  return (
+    <div className="cf-seg bd__decfilter" role="radiogroup" aria-label={t('cf.board.decisionFilterLabel')}>
+      {FILTERS.map((f) => {
+        const n = f === 'all' ? decisions.length : decisions.filter((d) => d.status === f).length
+        if (f !== 'all' && n === 0) return null
+        return (
+          <button
+            key={f}
+            type="button"
+            role="radio"
+            aria-checked={filter === f}
+            className={`cf-seg__opt bd__decfilter__opt${filter === f ? ' is-on' : ''}`}
+            onClick={() => onChange(f)}
+          >
+            {label(f)}
+            <span className="bd__decfilter__n">{n}</span>
+          </button>
+        )
+      })}
+    </div>
   )
 }
 
@@ -413,7 +746,7 @@ export function BoardDecisionBlock({
   readOnly = false
 }: {
   decisions: BoardDecision[]
-  onSetStatus: (decisionId: string, status: BoardDecision['status']) => Promise<void>
+  onSetStatus: (decisionId: string, status: BoardDecision['status'], supersedes?: string) => Promise<void>
   /** 改层级。**必须能改**：界面不新增决策了，但 AI 提的候选要能被人修正层级，
       否则退回建议在界面上永远触发不了（`detail` 不回退）。 */
   onSetStage: (decisionId: string, stage: BoardDecision['stage']) => Promise<void>
@@ -428,14 +761,23 @@ export function BoardDecisionBlock({
   onRollback: () => Promise<void>
   /**
    * 只读态：`true` 时隐藏所有写操作（退回按钮、层级切换、确认/驳回/恢复/补理由），
-   * 只展示决策结论、否掉方案、理由、驳回理由、状态徽标、模块与决定人。
+   * 只展示决策结论、正文、未采用的替代方案、状态徽标、模块与层级。
    * 用于归档（已结项 / 回收站）卡详情——回看决策内容，不改裁决。
    */
   readOnly?: boolean
 }): React.JSX.Element | null {
   const { t } = useI18n()
   const [rollingBack, setRollingBack] = useState(false)
+  const [filter, setFilter] = useState<DecisionFilter>('all')
   if (decisions.length === 0) return null
+
+  /*
+   * 筛选项**派生**，不用 effect 跟：确认/驳回一条之后该状态的条数会归零，
+   * 若当前正停在这一档，`shown` 会变成空列表——点一下卡片上什么也没有，像坏了。
+   * 归零就退回「全部」，这是一次渲染内算得出来的，不需要状态同步。
+   */
+  const effective = filter !== 'all' && !decisions.some((d) => d.status === filter) ? 'all' : filter
+  const shown = effective === 'all' ? decisions : decisions.filter((d) => d.status === effective)
 
   return (
     <section className="bd__dsec">
@@ -465,23 +807,23 @@ export function BoardDecisionBlock({
       )}
       <h2 className="bd__dsechd">
         {t('cf.board.decisionSection')}
-        {decisions.length > 0 && <span className="bd__dseccount">{decisions.length}</span>}
+        <span className="bd__dseccount">{decisions.length}</span>
       </h2>
-      {decisions.length > 0 && (
-        <ul className="bd__decs">
-          {decisions.map((d) => (
-            <DecisionItem
-              key={d.id}
-              d={d}
-              readOnly={readOnly}
-              onSetStatus={onSetStatus}
-              onSetStage={onSetStage}
-              onSetRejectReason={onSetRejectReason}
-              onReject={onReject}
-            />
-          ))}
-        </ul>
-      )}
+      <DecisionFilterBar decisions={decisions} filter={effective} onChange={setFilter} />
+      <ul className="bd__decs">
+        {shown.map((d) => (
+          <DecisionItem
+            key={d.id}
+            d={d}
+            all={decisions}
+            readOnly={readOnly}
+            onSetStatus={onSetStatus}
+            onSetStage={onSetStage}
+            onSetRejectReason={onSetRejectReason}
+            onReject={onReject}
+          />
+        ))}
+      </ul>
     </section>
   )
 }

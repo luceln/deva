@@ -691,9 +691,12 @@ export function BoardPane({
   async function setDecisionStatus(
     cardId: string,
     decisionId: string,
-    status: BoardDecision['status']
+    status: BoardDecision['status'],
+    supersedes?: string
   ): Promise<void> {
-    const r = await boardApi().setDecisionStatus(cardId, decisionId, status)
+    /* 第 4 个参数是 `supersedes`（只有 `superseded` 要）：preload 与主进程早已支持，
+       这里以前没往下递，于是界面根本走不到「已确认 → 已失效」这条流转。 */
+    const r = await boardApi().setDecisionStatus(cardId, decisionId, status, supersedes)
     if (r.ok) {
       await reload()
     } else {
@@ -908,7 +911,7 @@ export function BoardPane({
           }
           /* 属性行里就地改状态：与拖拽走同一条 `setColumn`，不另写一份改列逻辑。 */
           onChangeColumn={(col) => void setColumn(card.id, col)}
-          onSetDecisionStatus={(id, status) => setDecisionStatus(card.id, id, status)}
+          onSetDecisionStatus={(id, status, supersedes) => setDecisionStatus(card.id, id, status, supersedes)}
           onSetDecisionStage={(id, stage) => setDecisionStage(card.id, id, stage)}
           onSetDecisionRejectReason={(id, reason) => setDecisionRejectReason(card.id, id, reason)}
           onRejectDecision={(id, reason) => rejectDecision(card.id, id, reason)}

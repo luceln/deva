@@ -122,6 +122,16 @@ const NOW = Date.now()
  * 这里原来手抄了一份 `status: 'proposed' | 'confirmed' | 'superseded'`，
  * 协议后来加了 `'rejected'`，手抄那份不报错也不跟着变，mock 里就一条驳回决策都造不出来。
  */
+/**
+ * 决策的 mock 形状 = 协议形状 + **`decidedAt`（原型阶段的临时字段）**。
+ *
+ * `decidedAt`（裁决时刻，UTC epoch ms）**还没进 `shared/board-protocol.ts`**——这一轮先按
+ * 「界面先定稿、数据层后跟」的顺序把它演示出来，等界面验收完再挪进协议、由主进程铸。
+ * 用局部扩展而不是改协议：改协议要同步 `main/` 的 `board-decision.ts` 与 normalize 白名单，
+ * 那是下一步的事；这里只让 mock 数据多一个可选字段，界面按「可能没有」来写。
+ */
+type MockDecision = BoardDecision & { decidedAt?: number }
+
 function decision(
   id: string,
   at: number,
@@ -135,8 +145,10 @@ function decision(
     supersedes?: string
     rejectReason?: string
     decidedBy?: string
+    /** 裁决时刻（见 `MockDecision` 注释）。**`proposed` 不要给**——它还没裁决过。 */
+    decidedAt?: number
   }
-): BoardDecision {
+): MockDecision {
   return {
     id,
     conclusion: d.conclusion,
@@ -149,6 +161,8 @@ function decision(
     /* 驳回理由**只在用户真写了才带**（缺失 = 未说明）；不带空串，与主进程口径一致。 */
     ...(d.rejectReason ? { rejectReason: d.rejectReason } : {}),
     decidedBy: d.decidedBy ?? 'user',
+    /* 同样只在真有才带：缺失时界面必须整块不渲染（老数据就是这种），不能回落到 `createdAt`。 */
+    ...(d.decidedAt !== undefined ? { decidedAt: d.decidedAt } : {}),
     createdAt: NOW - H * at
   }
 }
@@ -210,31 +224,65 @@ export const BOARD_REQ_CARDS = [
       /* 另一条一级评论（缺「待确认口径」一段、未解决）——验橙色缺段提示与「未解决」计数。 */
       partialReport(T0 - H * 2)
     ],
-    /* 3 条决策，`stage` 三档各一条；第 3 条的理由特别长（验换行）。
-       第 1 条是方案里给的那条原文，直接当样板。 */
+    /* 5 条决策，**四态各至少一条**（决策页签的筛选 chips 与四种观感要一次看全）：
+       待确认 1 / 已确认 2 / 已驳回 1 / 已失效 1。
+       - `dc_7_1` 待确认：带 `rejected`（折叠区里演示「未采用此方案」），配右侧两颗动作按钮
+       - `dc_7_2` 已驳回：主体正文是人的驳回理由（多行），AI 的提议理由进折叠区
+       - `dc_7_3` 已确认 + **理由 ≥240 字符**：验「折 3 行 + 展开全文」
+       - `dc_7_4` 已失效：`supersedes` 指向同卡的 `dc_7_5`，验「被『XX』取代」
+       - `dc_7_5` 已确认：`dc_7_4` 的取代者，短理由（对照长理由的排版） */
     decisions: [
       decision('dc_7_1', 96, {
         conclusion: '详情页用单列滚动，不做右侧属性栏',
         rejected: '三列布局（左文件、右内容、右评论）',
         reason: '主栏会被永久压掉三分之一宽度，而这页是阅读型的',
         scope: 'BoardCardDetail.tsx',
-        stage: 'semantic'
+        stage: 'semantic',
+        status: 'proposed'
       }),
       decision('dc_7_2', 72, {
         conclusion: '失败原因统一用「无法 + 动词」句式，不用「……不了」',
         rejected: '保留口语化表达（「解析不了」「存不进去」）',
         reason: '原版 48 条 reason 里「无法」出现 26 次、「没能」4 次，而「……不了」全文只 1 处——口语句式是二开混进来的，不是既有写法',
         scope: 'i18n/fork.ts',
-        stage: 'scope'
+        stage: 'scope',
+        status: 'rejected',
+        rejectReason:
+          '这批 reason 是给用户看的报错，不是给判据看的规范文本。用户读「解析不了」比读「无法解析该文件」少一层翻译，出错时人的第一反应也是「怎么不了」。\n统一改写会让 48 条报错一起变长，手机端两行变三行。等真的有人反馈看不懂再说。',
+        decidedBy: 'user',
+        /* 裁决时刻用**本地时间**构造（`formatDate` 按本地时区出 `YYYY-MM-DD`）：
+           2026-12-06 16:05。四条分别落在 12-06 / 12-07 / 12-08 09:00 / 12-08 14:20，
+           错开是因为「什么时候发生的」正是这一轮要给人看的东西。 */
+        decidedAt: new Date(2026, 11, 6, 16, 5).getTime()
       }),
-      decision('dc_7_3', 24, {
+      decision('dc_7_3', 48, {
         conclusion: '对象列显示具体文件名时，原因列不再复述该名字',
         rejected: '原因列一律自带主语（写全「密钥文件 secrets.json 无法保存」）',
         reason:
-          '实测 32 条 import reason 里有 11 条把文件名写了两遍：左边对象列已经是 `secrets.json`，右边再说「secrets.json 无法读取」等于同一句话读两遍，而这一列本来就窄，重复的名字会把真正的原因（为什么读不出来）挤到第二行。反过来，对象列显示 `—`（没有具体对象）的那几条，原因列必须自带主语，否则单独读这一句根本不知道在说什么。这两条是同一个判据的两面：**原因列要能脱离对象列独立读懂，但不得把对象列字符串抄一遍**。所以最终口径不是「一律带主语」也不是「一律不带」，而是看对象列有没有具体值——列里有名字就不重复，列里是破折号就补上去。这个判定写进了 `.deva/design-system.md` §五之三 的第 3 条，并且配了可 grep 的判据：对象列为 `—` 的条目必须匹配 `/无法|没能/` 且含类类别主语（「密钥文件」「会话文件」这类），不匹配的当场报红。',
+          '实测 32 条 import reason 里有 11 条把文件名写了两遍：左边对象列已经是 `secrets.json`，右边再说「secrets.json 无法读取」等于同一句话读两遍，而这一列本来就窄，重复的名字会把真正的原因（为什么读不出来）挤到第二行。反过来，对象列显示 `—`（没有具体对象）的那几条，原因列必须自带主语，否则单独读这一句根本不知道在说什么。这两条是同一个判据的两面：原因列要能脱离对象列独立读懂，但不得把对象列字符串抄一遍。所以最终口径不是「一律带主语」也不是「一律不带」，而是看对象列有没有具体值——列里有名字就不重复，列里是破折号就补上去。这个判定写进了 `.deva/design-system.md` §五之三 的第 3 条，并且配了可 grep 的判据：对象列为 `—` 的条目必须匹配 `/无法|没能/` 且含类类别主语（「密钥文件」「会话文件」这类），不匹配的当场报红。',
         scope: 'board.css',
         stage: 'detail',
-        decidedBy: 'persona-front'
+        decidedBy: 'persona-front',
+        decidedAt: new Date(2026, 11, 7, 9, 10).getTime()
+      }),
+      decision('dc_7_4', 24, {
+        conclusion: '决策条目里「否掉了」排在被否理由前面，方便对照',
+        rejected: '先给理由、再给否掉的替代方案',
+        reason: '当时的想法是「先说否了什么，再说为什么」，读起来像一则裁断。',
+        scope: 'BoardDecisionBlock.tsx',
+        stage: 'detail',
+        status: 'superseded',
+        supersedes: 'dc_7_5',
+        /* 失效时刻：被 dc_7_5 取代的那天（2026-12-08 09:00）。 */
+        decidedAt: new Date(2026, 11, 8, 9, 0).getTime()
+      }),
+      decision('dc_7_5', 12, {
+        conclusion: '未采用的替代方案下沉进折叠区，排在结论之后',
+        rejected: '继续把「未采用此方案」摆在理由上方',
+        reason: '摆在理由上方会被读成「这条决策为什么被否」，与它真正说的「还否掉了哪些替代方案」不符。',
+        scope: 'BoardDecisionBlock.tsx',
+        stage: 'semantic',
+        decidedAt: new Date(2026, 11, 8, 14, 20).getTime()
       })
     ],
     /* 验收留痕（3 条：pass / fail / pending 各一，验三种徽标与命令、证据的排布）。

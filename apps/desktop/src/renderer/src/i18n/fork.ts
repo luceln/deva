@@ -893,7 +893,35 @@ export const forkZhCN = {
       /** 已驳回条目上的「撤回这条裁决」，回 `proposed` 重新等人定。 */
       decisionReconsider: '重新考虑',
       decisionProposed: '待确认',
+      /* 「已确认」只在筛选 chips 上出现（条目里 confirmed **不画徽标**，见 BoardDecisionBlock 文件头）。 */
+      decisionConfirmed: '已确认',
       decisionSuperseded: '已失效',
+      /* 决策区块顶部的状态筛选（决策 ≥3 条才渲染）。 */
+      decisionFilterAll: '全部',
+      decisionFilterLabel: '按状态筛选决策',
+      /* 长正文（≥240 字符）折成 3 行后的开关。 */
+      decisionExpandText: '展开全文',
+      decisionCollapseText: '收起',
+      /* 折叠区标题：条目里既没有未采用的替代方案、也没有两段理由时，里面只剩范围与层级。 */
+      decisionScopeStage: '范围与层级',
+      /* 裁决时刻：主行模块名右侧的一句话（「确认于 2026-12-07」）。
+         缺失时**整块不渲染**——`proposed` 还没裁决过，老数据也没有这个字段；
+         不显示空占位，也不回落成 `createdAt`（那是提议时刻，冒充裁决时刻会系统性错序）。 */
+      decisionDecidedConfirmed: '确认于 {date}',
+      decisionDecidedRejected: '驳回于 {date}',
+      decisionDecidedSuperseded: '失效于 {date}',
+      /* 已确认的失效出口：先选「被哪条取代」，选完才落 `superseded`。
+         取代者只在本卡内选——`supersedes` 存同卡另一条决策的 id，跨卡的界面查不到。 */
+      decisionSupersedeAction: '标记为已失效',
+      decisionSupersedePick: '选择取代它的决策',
+      decisionSupersedeConfirm: '确认失效',
+      decisionSupersedeNone: '本卡没有其他决策可作取代者',
+      /* 折叠头（孤立短语）：只交代「里面有几个替代方案」，不下判断——
+         「未采用此方案」当折叠头会被读成「上面这条决策没被采用」。 */
+      decisionAltCount: '还考虑过 {count} 个方案',
+      /* 已失效的条目要说清「被谁取代」；`supersedes` 查不到时退化成不带名字的这句。 */
+      decisionSupersededBy: '被『{conclusion}』取代',
+      decisionSupersededUnknown: '已被另一条决策取代',
       /* 第四态「已驳回」：**从来就没定过**，与「已失效」的「定过又被推翻」不是一回事，
          所以给不同徽标，不要合成一个词。 */
       decisionStatusRejected: '已驳回',
@@ -905,8 +933,10 @@ export const forkZhCN = {
       decisionRejectReasonEdit: '补充/修改理由',
       decisionConclusionLabel: '结论',
       decisionConclusionHint: '一句话说清定了什么',
-      decisionRejectedLabel: '否掉了',
-      decisionRejectedHint: '被否掉的方案（没有就留空）',
+      /* 标签说的是「这条决策采纳的方案之外、还否掉了什么」，不是「这条决策为什么被否」——
+         旧文案「否掉了」被读成后者（用户反馈），并且它排在理由上方，进一步加重了误读。 */
+      decisionRejectedLabel: '未采用此方案',
+      decisionRejectedHint: '这条决策没采用的替代方案（没有就留空）',
       decisionReasonLabel: '理由',
       decisionReasonHint: '为什么这样定，或者为什么否掉那条',
       decisionReasonRequired: '理由不能空，空了这条决策就没有价值',
@@ -2041,7 +2071,27 @@ export const forkEn = {
       decisionRejectConfirm: 'Confirm rejection',
       decisionReconsider: 'Reconsider',
       decisionProposed: 'Proposed',
+      /* "Confirmed" only shows up in the filter chips — confirmed items carry no badge. */
+      decisionConfirmed: 'Confirmed',
       decisionSuperseded: 'Superseded',
+      decisionFilterAll: 'All',
+      decisionFilterLabel: 'Filter decisions by status',
+      decisionExpandText: 'Show full text',
+      decisionCollapseText: 'Collapse',
+      decisionScopeStage: 'Scope and level',
+      /* Verdict time: one phrase on the right of the module name. Missing → render nothing. */
+      decisionDecidedConfirmed: 'Confirmed {date}',
+      decisionDecidedRejected: 'Rejected {date}',
+      decisionDecidedSuperseded: 'Superseded {date}',
+      /* Exit for a confirmed decision: pick what replaces it, then write `superseded`. */
+      decisionSupersedeAction: 'Mark as superseded',
+      decisionSupersedePick: 'Pick the decision that replaces it',
+      decisionSupersedeConfirm: 'Mark superseded',
+      decisionSupersedeNone: 'No other decision on this card can replace it',
+      /* Fold header (a standalone phrase): says how many alternatives are inside, passes no verdict. */
+      decisionAltCount: 'Also considered {count} option',
+      decisionSupersededBy: 'Replaced by “{conclusion}”',
+      decisionSupersededUnknown: 'Replaced by another decision',
       /* Fourth state: rejected from the start — different from "superseded" (was settled, then overturned). */
       decisionStatusRejected: 'Rejected',
       decisionProposeReasonLabel: 'Proposed because',
@@ -2050,8 +2100,8 @@ export const forkEn = {
       decisionRejectReasonEdit: 'Add/edit reason',
       decisionConclusionLabel: 'Conclusion',
       decisionConclusionHint: 'One sentence on what was settled',
-      decisionRejectedLabel: 'Rejected',
-      decisionRejectedHint: 'The option that lost (leave empty if none)',
+      decisionRejectedLabel: 'Not taken',
+      decisionRejectedHint: 'The alternative this decision did not take (leave empty if none)',
       decisionReasonLabel: 'Reason',
       decisionReasonHint: 'Why this, or why the other one was rejected',
       decisionReasonRequired: 'A reason is required; without it the decision is worthless',

@@ -170,7 +170,7 @@ export function BoardCardDetail({
   /** 点提交条目 → 进提交详情页（看文件改动与针对这次提交的评论）。 */
   onOpenCommit: (commit: BoardCommitRef) => void
   /** 改决策状态（确认 / 驳回 / 重新考虑 / 恢复）。 */
-  onSetDecisionStatus: (decisionId: string, status: BoardDecision['status']) => Promise<void>
+  onSetDecisionStatus: (decisionId: string, status: BoardDecision['status'], supersedes?: string) => Promise<void>
   /** 后补 / 改 / 清驳回理由。空串 = 撤回理由。 */
   onSetDecisionRejectReason: (decisionId: string, rejectReason: string) => Promise<void>
   /** 驳回一条待确认决策（可带理由）：一个语义动作，写几次由 `BoardPane` 决定。 */
