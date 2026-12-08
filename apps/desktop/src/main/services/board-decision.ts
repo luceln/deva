@@ -43,6 +43,8 @@ import { cache, ensureLoaded, isHuman, persist, requireHuman, touchClaim, writab
  *    决策，读者无法顺着找到新的那条，等于把结论弄丢。
  *  - `stage` 非法 → 回落 `detail`（不回退）。回落方向选「最不激进」的那个：
  *    误判成 `semantic` 会让卡被建议退回澄清，误判成 `detail` 只是少一次建议。
+ *  - `replaces` 指向本卡上不存在的决策 → `not-found`。取代只能卡内成链：界面在卡内查取代者，
+ *    跨卡会让「顺着链找到新的那条」这个用途失效。
  *  - 卡已结项 → `invalid`。结项后不能再改结论。
  */
 export function addDecision(
@@ -70,6 +72,15 @@ export function addDecision(
   if (status === 'superseded' && !(typeof input.supersedes === 'string' && input.supersedes.trim())) {
     return { ok: false, reason: 'invalid', message: '标为「已失效」时必须给出被哪条决策取代（supersedes）' }
   }
+  /*
+   * 提议取代（`replaces`，与 `supersedes` 方向相反，见协议里那段注释）：只认**同卡**的另一条决策。
+   * 跨卡的话链是断的——界面在卡内查取代者，查不到就只能显示一条没有名字的「已被取代」，
+   * 而「顺着链找到新的那条」正是这个字段存在的理由。
+   */
+  const replaces = typeof input.replaces === 'string' ? input.replaces.trim() : ''
+  if (replaces && !(c.decisions ?? []).some((x) => x.id === replaces)) {
+    return { ok: false, reason: 'not-found', message: `这张卡上没有要取代的那条决策：${replaces}` }
+  }
 
   const stage: BoardDecision['stage'] =
     input.stage === 'semantic' || input.stage === 'scope' ? input.stage : 'detail'
@@ -83,6 +94,8 @@ export function addDecision(
     stage,
     status,
     ...(status === 'superseded' ? { supersedes: input.supersedes!.trim() } : {}),
+    /* 提议取代：本条（新那条）指向被取代者，方向与 `supersedes` 相反。 */
+    ...(replaces ? { replaces } : {}),
     // 谁定的：人类调用恒为 'user'；AI 调用记它自己的 id（角色 id），不冒名顶替。
     decidedBy: isHuman(caller) ? 'user' : (caller?.id ?? 'user'),
     /*
@@ -119,6 +132,8 @@ export function addDecision(
  *  - 决策不存在 → `not-found`。
  *  - `status` 非法 → `invalid`。
  *  - `superseded` 没给 `supersedes` → `invalid`（同 `addDecision`）。
+ *  - 标 `superseded` 但这条当前是「已驳回」或「已失效」→ `invalid`。已驳回过一次、已在链上过一次，
+ *    再被取代会让取代链断在半路（见函数内注释）。
  *  - 卡已结项 → `invalid`。
  */
 export function setDecisionStatus(
@@ -159,6 +174,23 @@ export function setDecisionStatus(
   const supersedes = typeof input.supersedes === 'string' ? input.supersedes.trim() : ''
   if (status === 'superseded' && !supersedes) {
     return { ok: false, reason: 'invalid', message: '标为「已失效」时必须给出被哪条决策取代（supersedes）' }
+  }
+  /*
+   * 能被取代的只有「待确认」和「已确认」。
+   *
+   * 已驳回 = 这条方案本身被否定过一次；已失效 = 它已经在链上、被别人取代过一次。
+   * 再让它们被取代，取代链会读不通：读者顺着某个条目的「被 X 取代」往上找到 X，
+   * 而 X 自己也是失效的、且没人说 X 又被谁取代——链在这里断掉，反查的人只能猜。
+   * 所以这两种状态直接拒，要改先恢复（由人「重新考虑」）或另提一条新的。
+   *
+   * 顺序要紧：这条判断必须在下面改 `d.status` **之前**，否则判的是自己刚写的值。
+   */
+  if (status === 'superseded' && d.status !== 'proposed' && d.status !== 'confirmed') {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `这条决策当前是「${d.status === 'rejected' ? '已驳回' : '已失效'}」，不能被取代：只有待确认 / 已确认的决策可以标为已失效`
+    }
   }
 
   /*

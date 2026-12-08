@@ -596,6 +596,20 @@ export interface BoardDecision {
   /** `status === 'superseded'` 时必填：被哪条决策取代（另一条决策的 `id`）。 */
   supersedes?: string
   /**
+   * **提议取代**：本条新决策打算取代哪条旧决策（同卡另一条决策的 `id`）。只在 `proposed` 阶段有意义。
+   *
+   * ⚠️ 与 `supersedes` **方向相反**，两个字段别混：
+   *  - `supersedes` 在**被取代者**身上、指向取代它的那条（「我被 X 取代」），`status === 'superseded'` 时必填；
+   *  - `replaces` 在**取代者**身上、指向它要取代的那条（「我要取代 X」）。
+   *
+   * 为什么分成两个字段：AI 只能写 `proposed`（`board-decision.ts` 的黑名单），改不动别人的状态；
+   * 而「标别人为已失效」是人的动作。所以 AI 只能在**自己这条新决策**上记下意图，
+   * 等人在确认时一并把旧条目标成 `superseded`（那时旧条目的 `supersedes` 才指向本条）。
+   * 若把意图也塞进 `supersedes`，同一个字段会按状态有两种方向，读的人必须先看状态才敢解释——
+   * 而且 `setDecisionStatus` 落任何非 `superseded` 状态都会 `delete d.supersedes`，意图会被静默抹掉。
+   */
+  replaces?: string
+  /**
    * 用户**驳回该候选时**填的理由。仅 `status === 'rejected'` 时有意义。
    *
    * 缺失 = 用户没说明（绝不在主进程写「未说明」这类中文哨兵串）。

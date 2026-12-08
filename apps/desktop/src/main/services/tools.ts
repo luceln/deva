@@ -672,7 +672,9 @@ const fullToolSpecs: ToolSpec[] = [
     description:
       '提一条**决策候选**（状态恒为「待确认」，要用户点了才生效）。用于记录「这件事定成什么、否掉了什么、为什么」。' +
       '**reason 必填且不能是空话**——「用方案 B」这种条目一周后没有价值，「用方案 B，因为方案 A 会改公共接口、影响三个下游」才有价值。' +
-      'scope 填生效的模块名或文件路径，将来 AI 改那个文件前能查到这条。',
+      'scope 填生效的模块名或文件路径，将来 AI 改那个文件前能查到这条。' +
+      '\n\n**要推翻一条已确认的决策**：走「提新候选 + `supersedesDecisionId` 指明取代谁」，' +
+      '别去改旧条目的状态——标失效是人的动作，AI 动不了人定的决策。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -686,6 +688,13 @@ const fullToolSpecs: ToolSpec[] = [
           enum: ['semantic', 'scope', 'detail'],
           description:
             '这条决策属于哪一层：semantic=需求语义（被推翻建议退回澄清）、scope=范围（退回方案）、detail=实现细节（不回退）。默认 detail。'
+        },
+        supersedesDecisionId: {
+          type: 'string',
+          description:
+            '要取代的那条旧决策的 id（可选，必须在同一张卡上）。用 `board_get` 看决策段的「决策 id」。' +
+            '这里只记**意图**：旧决策不会立刻失效（那是人的动作），用户确认这条之后才落地。' +
+            '**别去调改状态的东西试图自己标失效**——AI 动不了人定的决策。'
         }
       },
       required: ['cardId', 'conclusion', 'reason', 'scope']
@@ -2185,8 +2194,25 @@ function decisionStatusLines(d: BoardDecision, bold = false): string[] {
             ? '**已失效**'
             : '已失效'
           : '待确认'
-  const out = [`### [${statusLabel}] ${d.conclusion}`]
+  const out = [
+    `### [${statusLabel}] ${d.conclusion}`,
+    /*
+     * 决策 id **必须给**：`supersedes` / `replaces` 都只能填决策 id，AI 看不到 id 就只能靠结论文本
+     * 猜「取代谁」——同一张卡上两条结论相近时必猜错，而填错的链是静默的（写入侧只校验 id 存在）。
+     * 反引号与卡 id 同一写法，方便直接复制进工具入参。
+     */
+    `- 决策 id：\`${d.id}\``
+  ]
   if (d.rejected) out.push(`- 否掉了：${d.rejected}`)
+  /*
+   * 取代链的**两个方向各说各话**，别混：
+   *  - `supersedes` 在**被取代者**身上，指向取代它的那条 → 说「已被 X 取代」；
+   *  - `replaces` 在**取代者**身上，指向它要取代的那条 → 说「要取代 X」。
+   * 这两行以前是「取代了决策：<id>」，方向正好反了：一条 `superseded` 的条目被读成「它取代了别人」，
+   * 于是 AI 顺着链往上游找，找到的其实是下游——链的反查意义全没了。
+   */
+  if (d.supersedes) out.push(`- 已被决策 \`${d.supersedes}\` 取代`)
+  if (d.replaces) out.push(`- 要取代决策 \`${d.replaces}\`（人确认后才落地：届时那条旧决策会被标为已失效）`)
   if (d.status === 'rejected') {
     out.push(`- 提议理由：${d.reason}`)
     out.push(`- 驳回理由：${d.rejectReason ?? '（用户未说明）'}`)
@@ -2338,7 +2364,6 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     lines.push('', ...decisionStatusLines(d))
     lines.push(`- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）`)
     lines.push(`- 谁定的：${d.decidedBy}；${decisionWhenText(d)}`)
-    if (d.supersedes) lines.push(`- 取代了决策：${d.supersedes}`)
   }
 
   const commits = c.commits ?? []
@@ -2534,7 +2559,6 @@ async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): 
       `- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）· ${d.decidedBy} · ${decisionWhenText(d, true)}`
     )
     lines.push(`- 属于卡 #${h.cardSeq} ${h.cardTitle}（${COLUMN_LABEL[h.column]}）\`${h.cardId}\``)
-    if (d.supersedes) lines.push(`- 取代了：${d.supersedes}`)
   }
   const superseded = hits.filter((h) => h.decision.status === 'superseded').length
   if (superseded) lines.push('', `⚠️ 其中 ${superseded} 条**已失效**：它们的结论现在不作数，别照着做。`)
@@ -3023,6 +3047,8 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
   const conclusion = typeof a.conclusion === 'string' ? a.conclusion : ''
   const reason = typeof a.reason === 'string' ? a.reason : ''
   const stage = a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail'
+  /* 要取代的旧决策 id：只记意图，落盘到 `replaces`（方向与 `supersedes` 相反，见协议注释）。 */
+  const replacesDecisionId = typeof a.supersedesDecisionId === 'string' ? a.supersedesDecisionId.trim() : ''
   const r = addDecision(
     cardId,
     {
@@ -3030,6 +3056,7 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
       reason,
       scope: typeof a.scope === 'string' ? a.scope : '',
       ...(typeof a.rejected === 'string' && a.rejected.trim() ? { rejected: a.rejected } : {}),
+      ...(replacesDecisionId ? { replaces: replacesDecisionId } : {}),
       stage,
       // **恒为 proposed**：写死在这里，不接受参数覆盖。人点确认才升 confirmed。
       status: 'proposed',
@@ -3040,7 +3067,11 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
   )
   if (!r.ok) return boardFailure(r)
   return {
-    content: `已提一条决策候选到 #${r.card.seq} ${r.card.title}，状态「待确认」——要用户点了才生效。`,
+    content:
+      `已提一条决策候选到 #${r.card.seq} ${r.card.title}，状态「待确认」——要用户点了才生效。` +
+      (replacesDecisionId
+        ? `\n这条候选打算取代 \`${replacesDecisionId}\`：那条**现在还没失效**（标失效是人的动作），用户确认这条之后才会被标为已失效。`
+        : ''),
     summary: '已提决策候选',
     /*
      * D 卡（决策候选）的登记种子（M1）。`addDecision` 本身已经落盘（`status: 'proposed'`），

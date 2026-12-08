@@ -28,6 +28,14 @@
  *   - `proposed` 也走「提议于」；
  *   - `board_get` 与 `board_decisions` 说同一件事（两处共用 `decisionWhenText`）。
  *
+ *  ## 四、决策取代链
+ *
+ *  守三件事：
+ *   - `board_get` 每条决策都带 `id`（AI 才有可引用的值，否则只能按结论猜「取代谁」）；
+ *   - 提议时带 `supersedesDecisionId` → 落盘成**新条目上的 `replaces`**（方向与 `supersedes` 相反），
+ *     旧条目**不会**立刻失效；指向本卡不存在的 id → `not-found`；
+ *   - `setDecisionStatus` 标 `superseded` 只允许从 `proposed` / `confirmed` 来，已驳回 / 已失效 → `invalid`。
+ *
  *  ## 反向（`--break`）
  *
  *  - `--break=create`：`createCard` 的 `draft` 改回 `input.draft !== false`（不跟随父卡）
@@ -40,6 +48,7 @@
  *    （现在的实现是完全忽略 draft）→ F1/F2/F3 三条红。
  *  - `--break=when`：把 `decisionWhenText` 里的 `decidedAt ?? createdAt` 退回只看 `createdAt`
  *    （= 拿提议时刻冒充裁决时刻）→ T1 红。
+ *  - `--break=supstatus`：去掉「已驳回 / 已失效不能再被取代」那道判断 → N6/N7 红。
  *
  * 所有破坏都走 `mustReplace()`：锚点不在源码里就抛错，不让它静默空转
  * （`--break=updguard` 曾因为锚点被删而空转一轮，见该函数注释）。
@@ -188,12 +197,20 @@ function bundle() {
       ),
     /* 决策时间文案：把「优先 decidedAt」退成只看 createdAt（拿提议时刻冒充裁决时刻）→ T1/T2 红。 */
     when: (src) =>
-      mustReplace(src, 'new Date(d.decidedAt ?? d.createdAt)', 'new Date(d.createdAt)', '决策时间优先 decidedAt')
+      mustReplace(src, 'new Date(d.decidedAt ?? d.createdAt)', 'new Date(d.createdAt)', '决策时间优先 decidedAt'),
+    /* 去掉「已驳回 / 已失效不能再被取代」那道判断 → N6/N7 红。 */
+    supstatus: (src) =>
+      mustReplace(
+        src,
+        "if (status === 'superseded' && d.status !== 'proposed' && d.status !== 'confirmed') {",
+        'if (false) {',
+        'setDecisionStatus 可取代状态约束'
+      )
   }
   const plugin = {
     name: 'break',
     setup(build) {
-      build.onLoad({ filter: /(board-card|tools)\.ts$/ }, (args) => {
+      build.onLoad({ filter: /(board-card|tools|board-decision)\.ts$/ }, (args) => {
         let contents = fs.readFileSync(args.path, 'utf8')
         CURRENT_FILE = args.path
         /*
@@ -213,6 +230,13 @@ function bundle() {
           if (BREAK === 'ccard') contents = patches.ccard(contents)
           if (BREAK === 'when') contents = patches.when(contents)
         }
+        /*
+         * `board-decision.ts` 单独进 filter 之后必须在这里分派：`board-decision` 也以 `board-` 开头、
+         * 且 `board_deadline` 之类将来还会有别的文件，所以按 basename 精确判，别用前缀。
+         */
+        if (base === 'board-decision.ts') {
+          if (BREAK === 'supstatus') contents = patches.supstatus(contents)
+        }
         return { contents, loader: 'ts' }
       })
     }
@@ -223,7 +247,8 @@ function bundle() {
     entry,
     `export * as card from ${JSON.stringify(path.join(SVC, 'board-card.ts'))}\n` +
       `export * as tools from ${JSON.stringify(path.join(SVC, 'tools.ts'))}\n` +
-      `export * as store from ${JSON.stringify(path.join(SVC, 'board-store.ts'))}\n`
+      `export * as store from ${JSON.stringify(path.join(SVC, 'board-store.ts'))}\n` +
+      `export * as decision from ${JSON.stringify(path.join(SVC, 'board-decision.ts'))}\n`
   )
   const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
   return esbuild
@@ -462,6 +487,78 @@ async function main() {
     'T6 board_decisions 与 board_get 同一套说法（两种动词按各条自己的事实出现）',
     /确认于 /.test(listText) && /提议于 /.test(listText),
     (listText.split('\n').find((l) => l.includes('范围：')) ?? '(无)').trim()
+  )
+
+  /* ── 四、决策取代链 ──────────────────────────────────────────────────── */
+  /*
+   * 取代链要能让 AI 顺着走：
+   *  - `board_get` 每条决策都带 `id`，否则 AI 只能按结论文本猜「取代谁」；
+   *  - AI 提议时只能在自己的**新候选**上记「我要取代谁」（`replaces`），旧条目被标 `superseded`
+   *    是人的动作——所以那一步不能立刻生效，回执必须说清；
+   *  - 「已驳回 / 已失效的再被取代」必须拒：那样链断在半路，顺着「被 X 取代」找到的 X 自己也失效。
+   */
+  console.log('\n四、决策取代链（id 可引用 · 提议只记意图 · 失效只标在待确认/已确认上）')
+  const D = M.decision
+  const decOf = (cardId, id) => (diskCard(cardId).decisions ?? []).find((x) => x.id === id)
+
+  const tIds = await gotText('card-dec')
+  assert('N1 board_get 每条决策都带 id（AI 才有可引用的值）', tIds.includes('- 决策 id：`d-new`'), oneLine(tIds))
+
+  const proposed = await T.executeTool(
+    'board_propose_decision',
+    {
+      cardId: 'card-dec',
+      conclusion: '新结论',
+      reason: '旧结论漏了一种边界',
+      scope: 'main/services/tools.ts',
+      supersedesDecisionId: 'd-new'
+    },
+    { ...CTX, sessionId: 'sess-1', personaId: 'ai-1' }
+  )
+  const newDec = (diskCard('card-dec').decisions ?? []).find((x) => x.replaces === 'd-new')
+  const newDecId = newDec ? newDec.id : 'none'
+  assert(
+    'N2 提议带 supersedesDecisionId → 落盘成 replaces（新条目指向被取代者，方向不与 supersedes 混）',
+    proposed.isError !== true && !!newDec && newDec.status === 'proposed' && newDec.supersedes === undefined,
+    JSON.stringify(newDec && { replaces: newDec.replaces, status: newDec.status, supersedes: newDec.supersedes })
+  )
+  assert(
+    'N3 回执说清「旧那条现在还没失效」，免得 AI 以为取代已生效',
+    /现在还没失效/.test(String(proposed.content ?? '')),
+    String(proposed.content ?? '').split('\n')[1] ?? ''
+  )
+
+  const badTarget = await T.executeTool(
+    'board_propose_decision',
+    { cardId: 'card-dec', conclusion: 'x', reason: 'y', scope: 'z', supersedesDecisionId: 'not-there' },
+    { ...CTX, sessionId: 'sess-1', personaId: 'ai-1' }
+  )
+  assert(
+    'N4 指向本卡不存在的决策 → 拒（not-found），不写盘',
+    badTarget.isError === true && /没有要取代的那条决策/.test(String(badTarget.content ?? '')),
+    String(badTarget.content ?? '').slice(0, 90)
+  )
+
+  /* 先走通正路：已确认 → 已失效（人点，带取代者）。约束不能宽到把这条路也拦掉。 */
+  const sup = D.setDecisionStatus('card-dec', 'd-new', { status: 'superseded', supersedes: newDecId }, HUMAN)
+  assert(
+    'N5 已确认的决策可以被标失效（约束不能过宽）',
+    sup.ok === true && decOf('card-dec', 'd-new').supersedes === newDecId,
+    JSON.stringify(sup.ok ? { status: decOf('card-dec', 'd-new').status } : sup).slice(0, 90)
+  )
+  const again = D.setDecisionStatus('card-dec', 'd-new', { status: 'superseded', supersedes: newDecId }, HUMAN)
+  assert(
+    'N6 已失效的再标失效 → invalid（链会断在半路）',
+    again.ok === false && again.reason === 'invalid',
+    JSON.stringify(again).slice(0, 120)
+  )
+
+  D.setDecisionStatus('card-prop', 'd-prop', { status: 'rejected', rejectReason: '先不做' }, HUMAN)
+  const rej = D.setDecisionStatus('card-prop', 'd-prop', { status: 'superseded', supersedes: newDecId }, HUMAN)
+  assert(
+    'N7 已驳回的再标失效 → invalid',
+    rej.ok === false && rej.reason === 'invalid',
+    JSON.stringify(rej).slice(0, 120)
   )
 
   console.log(`\n结果：PASS ${pass} / FAIL ${fail}`)
