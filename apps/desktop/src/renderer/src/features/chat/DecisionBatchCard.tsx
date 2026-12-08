@@ -25,6 +25,11 @@
  *
  * 原位置隐藏靠 `DecisionBatchGate`（context 给一组 id），`BlockView` 渲染 D 卡时查这张表。
  *
+ * 同一张表还承载**待确认的 F 卡（`reqadvance` 列推进确认）**：它不聚合（一张就是一张），
+ * 但要同样浮到末尾——留在原位置时用户得往上翻一百多条才找得到。两种块粒度不同
+ * （D 按 `cardId` 归组、F 单张），「隐藏」却都只按 `block.id` 查表，所以共用一份集合：
+ * 见 `floatingCardIds` 与 `pendingAdvanceBlocks`。新增要浮起来的卡种时并入这里，别另建 context。
+ *
  * ## 边界
  *
  * - **默认展开/收起按条数分档**：`decisions.length <= BATCH_OPEN_MAX`（5 条）默认展开，超过才收起
@@ -50,6 +55,7 @@ import { useChatActions } from '../../store/chat'
 import { reqErrorKey } from './RequirementCards'
 
 type ReqDecisionBlock = Extract<ChatBlock, { kind: 'reqdecision' }>
+type ReqAdvanceBlock = Extract<ChatBlock, { kind: 'reqadvance' }>
 
 /** 本会话里所有**待确认**的决策候选，按消息流出现顺序（同一 `block.id` 只算一次）。 */
 export function pendingDecisionBlocks(messages: ChatMessage[]): ReqDecisionBlock[] {
@@ -66,6 +72,46 @@ export function pendingDecisionBlocks(messages: ChatMessage[]): ReqDecisionBlock
     }
   }
   return out
+}
+
+/**
+ * 本会话里所有**待确认**的 F 卡（列推进确认），按消息流出现顺序（同一 `block.id` 只算一次）。
+ *
+ * 口径与 `pendingDecisionBlocks` 一致：缺省 = 待确认（老边车没有 `status` 的按待确认处理，
+ * 不能当成已完成藏起来——反了会把真正等用户点的那张卡藏掉）。`done` / `held` 不算。
+ *
+ * 为什么要浮起来：F 卡留在它当初那条工具调用旁边，而那条消息可能在一百多条之前——用户得
+ * 一路往上翻才找得到，找到之前甚至以为卡没生成（2026-12-08 用户实测报的）。
+ */
+export function pendingAdvanceBlocks(messages: ChatMessage[]): ReqAdvanceBlock[] {
+  const seen = new Set<string>()
+  const out: ReqAdvanceBlock[] = []
+  for (const m of messages) {
+    for (const b of m.blocks) {
+      if (b.kind !== 'reqadvance') continue
+      if ((b.status ?? 'pending') !== 'pending') continue
+      if (seen.has(b.id)) continue
+      seen.add(b.id)
+      out.push(b)
+    }
+  }
+  return out
+}
+
+/**
+ * 要浮到滚动内容末尾、**原位置不再画**的块 id：D 决策候选（进了聚合卡）+ 待确认 F 推进卡。
+ *
+ * 两者粒度不同（D 按 `cardId` 归组、F 是单张），但「原位置藏起来」只按 `block.id` 查表，
+ * 所以共用同一份集合、共用 `DecisionBatchGate`。`BlockView` 里两种块都查这张表。
+ */
+export function floatingCardIds(
+  groups: { decisions: { id: string }[] }[],
+  advances: { id: string }[]
+): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const g of groups) for (const d of g.decisions) ids.add(d.id)
+  for (const a of advances) ids.add(a.id)
+  return ids
 }
 
 /**
