@@ -379,6 +379,35 @@ function DecisionItem({
             : t('cf.board.decisionSupersededUnknown')
         })()
       : ''
+  /**
+   * 「将取代『旧结论』」——AI 提这条候选时声明要取代同卡哪条（协议 `replaces`，方向与 `supersedes`
+   * **相反**：`supersedes` 是「我被谁取代」，`replaces` 是「我要取代谁」）。
+   *
+   * 为什么渲染在结论下方、按钮上方：它是**确认的后果预告**。确认时主进程在同一事务里把这条升
+   * `confirmed`、顺手把旧条标 `superseded`（见 `board-decision.ts` 的 `setDecisionStatus`），
+   * 所以「按下去会顶掉哪条」必须在按之前、贴着结论让人看见——塞进默认收起的折叠区等于把后果藏起来。
+   *
+   * 只在 `proposed` 上有意义：确认那一刻后端会把 `replaces` 清掉，改由旧条的 `supersedes` 反向指回来。
+   * 被取代者查不到（老数据 / 已被删）时退化成不带名字的一句，绝不静默不显示。
+   */
+  const replacesTarget =
+    status === 'proposed' && d.replaces ? all.find((x) => x.id === d.replaces) : undefined
+  /**
+   * 被取代者**还能不能真被取代**：主进程只接受「待确认 / 已确认」作被取代者（已驳回 = 这条方案本身被否过、
+   * 已失效 = 已在别的链上，再取代会让链断在半路，`setDecisionStatus` 直接跳过并只清意图）。
+   * 所以目标不存在或已不可取代时，**不能**再说「将取代」，否则是在替一次不会发生的写做承诺。
+   */
+  const replacesApplicable =
+    !!replacesTarget && (replacesTarget.status === 'proposed' || replacesTarget.status === 'confirmed')
+  const replacesLine =
+    status === 'proposed' && d.replaces
+      ? replacesTarget
+        ? fill(
+            t(replacesApplicable ? 'cf.board.decisionReplacesLine' : 'cf.board.decisionReplacesStale'),
+            { conclusion: shorten(replacesTarget.conclusion, SUPERSEDE_QUOTE_CHARS) }
+          )
+        : t('cf.board.decisionReplacesUnknown')
+      : ''
 
   return (
     <li className={`bd__dec bd__dec--${status}`}>
@@ -399,6 +428,8 @@ function DecisionItem({
         </span>
         <DecisionStatusBadge status={status} />
       </div>
+      {/* 「将取代『旧结论』」：紧贴结论、在正文与按钮之前——它是确认的后果，不能被折叠区藏起来。 */}
+      {replacesLine && <div className="bd__decreplacesline">{replacesLine}</div>}
       <DecisionBody
         text={bodyMissing ? t('cf.board.decisionNoRejectReason') : bodyText}
         muted={bodyMissing}
@@ -599,12 +630,16 @@ function DecisionItem({
           <div className="bd__decacts">
             {status === 'proposed' && (
               <>
+                {/* 带 `replaces` 且旧条**还能被取代**：按钮直说「确认取代」——主进程确认时会在同一事务里
+                    把旧条标失效，叫「确认」会让人以为只是收下新结论。
+                    旧条不存在 / 已驳回 / 已失效时（`replacesApplicable` 为假）退回普通「确认」：那时
+                    没有任何东西会被顶掉，说「取代」反而是假话（那行提示也换成了「已不适用」）。 */}
                 <button
                   className="btn btn--sm"
                   type="button"
                   onClick={() => void onSetStatus(d.id, 'confirmed')}
                 >
-                  {t('cf.board.decisionConfirm')}
+                  {replacesApplicable ? t('cf.board.decisionConfirmReplace') : t('cf.board.decisionConfirm')}
                 </button>
                 <button
                   className="btn btn--sm btn--ghost"
@@ -622,7 +657,12 @@ function DecisionItem({
                 「被谁取代」（协议要求 `superseded` 带 `supersedes`），所以按钮先展开候选选择块，
                 选完才落状态。**本卡没有别的决策时按钮禁用**且 `title` 说明原因——
                 点了才报错是最差的一种。
-                已确认的结论因此不需要「否掉」这条流转：它要么被别的决策取代，要么留在原地。 */}
+                已确认的结论因此不需要「否掉」这条流转：它要么被别的决策取代，要么留在原地。
+
+                **入口只开在 `confirmed` 上，这是有意的**：`setDecisionStatus` 只允许「待确认 / 已确认」
+                被标失效，已驳回（这条方案本身被否过）和已失效（已在链上）再被取代会让取代链断在半路，
+                主进程直接回 `invalid`。所以那两种状态上**没有也不该有**这颗按钮——别为了让动作行
+                「看起来齐」而把它挂上去，点了只会拿到一句报错。 */}
             {status === 'confirmed' && (
               <button
                 className="btn btn--sm btn--ghost"

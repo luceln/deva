@@ -922,6 +922,15 @@ export const forkZhCN = {
       /* 已失效的条目要说清「被谁取代」；`supersedes` 查不到时退化成不带名字的这句。 */
       decisionSupersededBy: '被『{conclusion}』取代',
       decisionSupersededUnknown: '已被另一条决策取代',
+      /* 待确认的候选声明了要取代谁（协议 `replaces`，方向与 `supersedes` 相反）：这是**确认的后果预告**，
+         必须让人在按「确认」之前看到「按下去会顶掉哪条旧结论」；查不到被取代者时退化成不带名字的这句。
+         目标还在、但已驳回 / 已失效时**不能再承诺「将取代」**（主进程会跳过第二笔写），改用 `decisionReplacesStale`。 */
+      decisionReplacesLine: '将取代『{conclusion}』',
+      decisionReplacesUnknown: '原计划取代的旧决策已不存在，确认后只收下本条',
+      decisionReplacesStale: '原计划取代的『{conclusion}』已不适用，确认后只收下本条',
+      /* 带 `replaces` 的候选，确认按钮改成这三个字：不说「确认」而以「确认取代」直说后果，
+         否则一颗「确认」压上去，用户以为只是把新结论收下、不知道旧结论会被标失效。 */
+      decisionConfirmReplace: '确认取代',
       /* 第四态「已驳回」：**从来就没定过**，与「已失效」的「定过又被推翻」不是一回事，
          所以给不同徽标，不要合成一个词。 */
       decisionStatusRejected: '已驳回',
@@ -2092,6 +2101,15 @@ export const forkEn = {
       decisionAltCount: 'Also considered {count} option',
       decisionSupersededBy: 'Replaced by “{conclusion}”',
       decisionSupersededUnknown: 'Replaced by another decision',
+      /* A proposed candidate that declares what it replaces (`replaces`, opposite direction to `supersedes`):
+         this is the consequence of confirming, so it must be visible before the user presses Confirm.
+         If the target exists but is rejected/superseded, we must not promise a supersede the main process
+         will skip — that case uses `decisionReplacesStale`. */
+      decisionReplacesLine: 'Will supersede “{conclusion}”',
+      decisionReplacesUnknown: 'The decision it meant to replace no longer exists; confirming keeps only this one',
+      decisionReplacesStale: '“{conclusion}” can no longer be superseded; confirming keeps only this one',
+      /* For a candidate carrying `replaces`, the confirm button says what happens instead of a bare "Confirm". */
+      decisionConfirmReplace: 'Confirm and supersede',
       /* Fourth state: rejected from the start — different from "superseded" (was settled, then overturned). */
       decisionStatusRejected: 'Rejected',
       decisionProposeReasonLabel: 'Proposed because',

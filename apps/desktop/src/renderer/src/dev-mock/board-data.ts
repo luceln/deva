@@ -134,6 +134,9 @@ function decision(
     stage: BoardDecision['stage']
     status?: BoardDecision['status']
     supersedes?: string
+    /** 提议取代：本条**候选**打算取代同卡哪条（协议 `replaces`，方向与 `supersedes` 相反）。
+     *  只在 `proposed` 上有意义——人确认时后端会把旧条标失效、并把这里的意图清掉。 */
+    replaces?: string
     rejectReason?: string
     decidedBy?: string
     /** 裁决时刻（协议的 `BoardDecision.decidedAt`）。**`proposed` 不要给**——它还没裁决过。 */
@@ -153,6 +156,7 @@ function decision(
     stage: d.stage,
     status: d.status ?? 'confirmed',
     ...(d.supersedes ? { supersedes: d.supersedes } : {}),
+    ...(d.replaces ? { replaces: d.replaces } : {}),
     /* 驳回理由**只在用户真写了才带**（缺失 = 未说明）；不带空串，与主进程口径一致。 */
     ...(d.rejectReason ? { rejectReason: d.rejectReason } : {}),
     decidedBy: d.decidedBy ?? 'user',
@@ -221,7 +225,7 @@ export const BOARD_REQ_CARDS = [
     ],
     /* 5 条决策，**四态各至少一条**（决策页签的筛选 chips 与四种观感要一次看全）：
        待确认 1 / 已确认 2 / 已驳回 1 / 已失效 1。
-       - `dc_7_1` 待确认：带 `rejected`（折叠区里演示「未采用此方案」），配右侧两颗动作按钮
+       - `dc_7_1` 待确认：带 `rejected`（折叠区里演示「未采用此方案」）**与 `replaces`**（演示「将取代『旧结论』」+「确认取代」），配右侧两颗动作按钮
        - `dc_7_2` 已驳回：主体正文是人的驳回理由（多行），AI 的提议理由进折叠区
        - `dc_7_3` 已确认 + **理由 ≥240 字符**：验「折 3 行 + 展开全文」
        - `dc_7_4` 已失效：`supersedes` 指向同卡的 `dc_7_5`，验「被『XX』取代」
@@ -242,6 +246,10 @@ export const BOARD_REQ_CARDS = [
         scope: 'BoardCardDetail.tsx',
         stage: 'semantic',
         status: 'proposed',
+        /* **提议取代**（协议 `replaces`）：这条候选声明要取代已确认的 `dc_7_3`。
+           用来验「将取代『旧结论』」那一行 + 确认按钮变成「确认取代」；
+           真机确认时主进程会在同一事务里把 `dc_7_3` 标失效、并把这里的意图清掉。 */
+        replaces: 'dc_7_3',
         /* 晚提议：比 `dc_7_3` 的裁决时刻（13:30）早 70 分钟。`at` 被 `createdAt` 覆盖，传 0。 */
         createdAt: new Date(2026, 11, 8, 12, 20).getTime()
       }),

@@ -3455,7 +3455,12 @@
 }
 /* 已失效的「被『XX』取代」：一句话说明它为什么作废，比只有一个灰徽标有用。
    不设 `max-width`，与结论/理由同宽（列表项占满容器，见 `.bd__dechd` 的注释）。 */
-.bd__decsuccline {
+/* 两行「取代关系」共用一档排版，只是方向说法不同：
+     · `.bd__decsuccline`＝已失效条目「被『X』取代」
+     · `.bd__decreplacesline`＝待确认候选「将取代『X』」（确认的后果预告，紧贴结论、在按钮之前）
+   11.5px 弱化行：它是元信息，不能压过结论；但也不进折叠区（后果要被看见）。 */
+.bd__decsuccline,
+.bd__decreplacesline {
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--fg-muted);

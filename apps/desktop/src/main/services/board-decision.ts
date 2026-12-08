@@ -9,6 +9,7 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { cache, ensureLoaded, isHuman, persist, requireHuman, touchClaim, writableCard, type BoardClaimSource } from './board-store'
+import { transaction } from './board-tx'
 
 /**
  * 看板 · 决策（主进程）：加 / 改状态 / 改层级 / 删 / 按模块反查。
@@ -134,6 +135,9 @@ export function addDecision(
  *  - `superseded` 没给 `supersedes` → `invalid`（同 `addDecision`）。
  *  - 标 `superseded` 但这条当前是「已驳回」或「已失效」→ `invalid`。已驳回过一次、已在链上过一次，
  *    再被取代会让取代链断在半路（见函数内注释）。
+ *  - 确认一条带 `replaces` 的候选 → **同一个事务里两笔写**：本条 `confirmed`、`replaces` 指向的那条
+ *    `superseded` 且 `supersedes` 指向本条；任一失败整体回滚。旧条已不可被取代时只清意图、不报错
+ *    （不能因为一条早就没意义的意图让用户确认不了）。
  *  - 卡已结项 → `invalid`。
  */
 export function setDecisionStatus(
@@ -194,49 +198,88 @@ export function setDecisionStatus(
   }
 
   /*
-   * 「状态真的变了」必须在改之前取旧值比较：拿改写后的 `d.status` 判会永远为真，
-   * 于是「confirmed → confirmed 只改结论」也会被当成一次新裁决、把 `decidedAt` 刷成今天。
+   * 确认一条**带 `replaces`** 的候选，实际是两笔写：本条 → 已确认，它声明的旧条 → 已失效。
+   * 所以这种情形收进 `transaction()`（`board-tx.ts`）：期间 `persist()` 只标脏，退出时一次落盘；
+   * 任何一步失败（含最后的落盘失败）整体回滚内存，不留「新的确认了、旧的没标」这种半成品。
+   *
+   * 其余情形（单笔改状态）**不进事务**：事务会给整个看板拍深拷贝快照，为一次改状态付这份代价不值。
    */
-  const changed = d.status !== status
-  d.status = status
-  if (status === 'superseded') d.supersedes = supersedes
-  else delete d.supersedes
-  /*
-   * 裁决时刻：只有状态真的变了才写（见上 `changed`）。
-   * 转回 `proposed`（界面的「重新考虑」）等于撤回裁决，删掉字段——留着会让界面显示一个
-   * 已被推翻的「裁决于 某天」。`superseded` 记的是**标失效那一刻**，不是被取代者当初确认的时刻。
-   */
-  if (changed) {
-    if (status === 'proposed') delete d.decidedAt
-    else d.decidedAt = Date.now()
+  const needsTx = status === 'confirmed' && d.status !== status && !!d.replaces
+
+  const applyChange = (): BoardWriteResult<BoardCard> => {
+    /*
+     * 「状态真的变了」必须在改之前取旧值比较：拿改写后的 `d.status` 判会永远为真，
+     * 于是「confirmed → confirmed 只改结论」也会被当成一次新裁决、把 `decidedAt` 刷成今天。
+     */
+    const changed = d.status !== status
+    d.status = status
+    if (status === 'superseded') d.supersedes = supersedes
+    else delete d.supersedes
+    /*
+     * 裁决时刻：只有状态真的变了才写（见上 `changed`）。
+     * 转回 `proposed`（界面的「重新考虑」）等于撤回裁决，删掉字段——留着会让界面显示一个
+     * 已被推翻的「裁决于 某天」。`superseded` 记的是**标失效那一刻**，不是被取代者当初确认的时刻。
+     */
+    if (changed) {
+      if (status === 'proposed') delete d.decidedAt
+      else d.decidedAt = Date.now()
+    }
+
+    /*
+     * 驳回理由：只在 `rejected` 时写；切到其它状态一律清掉，避免残留脏值。
+     * 缺失 = 用户未说明 → 不写字段（**绝不补「未说明」这类中文哨兵串**）。
+     */
+    if (status === 'rejected') {
+      const rejectReason = typeof input.rejectReason === 'string' ? input.rejectReason.trim() : ''
+      if (rejectReason) d.rejectReason = rejectReason
+      else delete d.rejectReason
+      /* 驳回是人的动作（上面已拦 AI），这条记录的裁断人记成用户。 */
+      d.decidedBy = 'user'
+    } else {
+      delete d.rejectReason
+    }
+    /*
+     * 确认入库时若带了「用户改过的结论」（D 卡 / 看板里改了再确认），一并写回；一次落盘无中间态。
+     * 空串或非 confirmed 状态一律不动原结论（结论是必填，清空不是合法输入）。
+     */
+    if (status === 'confirmed') {
+      const conclusion = typeof input.conclusion === 'string' ? input.conclusion.trim() : ''
+      if (conclusion) d.conclusion = conclusion
+    }
+    c.updatedAt = Date.now()
+
+    /*
+     * 第二笔：把人「取代谁」的意图落地——让旧条失效，并指向本条。
+     *
+     * **顺序是「先新的、再旧的」**（新的上面已经确认完了）：反过来先标旧的话，中途失败会留下
+     * 「旧的已失效、新的还没确认」，那正是取代链断掉的样子，而回滚能否覆盖全靠事务壳，
+     * 不如一开始就不可能。
+     *
+     * 只在旧条**仍可被取代**（待确认 / 已确认）时才做：它若已驳回、或已在别的链上，取代它会让
+     * 链读不通（`setDecisionStatus` 自己也会拒），而这条候选本身仍然该能确认——不能因为一条早已
+     * 没意义的意图把用户卡在「点了没反应」上。目标已被删、指向自己时同理，只清意图。
+     */
+    if (status === 'confirmed' && changed && d.replaces) {
+      const old = list.find((x) => x.id === d.replaces)
+      if (old && old.id !== d.id && (old.status === 'proposed' || old.status === 'confirmed')) {
+        const superseded = setDecisionStatus(cardId, old.id, { status: 'superseded', supersedes: d.id }, caller)
+        /* 旧条没标成 → 整笔失败，由事务回滚新条的确认；不静默留下「只有新的生效」。 */
+        if (!superseded.ok) return superseded
+      }
+      /*
+       * 意图已落地（或已不可能落地）：链只保留在一个方向——旧条上的 `supersedes` 指向本条。
+       * 留着不改方向的话，`board_get` 会对一条**已确认**的决策继续打「人确认后才落地」，那是假话。
+       */
+      delete d.replaces
+    }
+
+    if (!persist()) {
+      return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    }
+    return { ok: true, card: c }
   }
 
-  /*
-   * 驳回理由：只在 `rejected` 时写；切到其它状态一律清掉，避免残留脏值。
-   * 缺失 = 用户未说明 → 不写字段（**绝不补「未说明」这类中文哨兵串**）。
-   */
-  if (status === 'rejected') {
-    const rejectReason = typeof input.rejectReason === 'string' ? input.rejectReason.trim() : ''
-    if (rejectReason) d.rejectReason = rejectReason
-    else delete d.rejectReason
-    /* 驳回是人的动作（上面已拦 AI），这条记录的裁断人记成用户。 */
-    d.decidedBy = 'user'
-  } else {
-    delete d.rejectReason
-  }
-  /*
-   * 确认入库时若带了「用户改过的结论」（D 卡 / 看板里改了再确认），一并写回；一次落盘无中间态。
-   * 空串或非 confirmed 状态一律不动原结论（结论是必填，清空不是合法输入）。
-   */
-  if (status === 'confirmed') {
-    const conclusion = typeof input.conclusion === 'string' ? input.conclusion.trim() : ''
-    if (conclusion) d.conclusion = conclusion
-  }
-  c.updatedAt = Date.now()
-  if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
-  }
-  return { ok: true, card: c }
+  return needsTx ? transaction(applyChange) : applyChange()
 }
 
 /**

@@ -36,6 +36,13 @@
  *     旧条目**不会**立刻失效；指向本卡不存在的 id → `not-found`；
  *   - `setDecisionStatus` 标 `superseded` 只允许从 `proposed` / `confirmed` 来，已驳回 / 已失效 → `invalid`。
  *
+ *  ## 五、确认流消费 `replaces`
+ *
+ *  守三件事（都是「两笔写」这个语义的两面）：
+ *   - 人确认一条声明了取代谁的候选 → 一个事务里**先确认新的、再把旧的标失效并指向新的**；
+ *   - 意图落地后新条不再留 `replaces`（链只存一个方向），`board_get` 从旧条那侧读得出来；
+ *   - 落盘失败 → 整体回滚，内存里一笔都不留（新条仍 `proposed`、旧条状态不动）。
+ *
  *  ## 反向（`--break`）
  *
  *  - `--break=create`：`createCard` 的 `draft` 改回 `input.draft !== false`（不跟随父卡）
@@ -49,6 +56,7 @@
  *  - `--break=when`：把 `decisionWhenText` 里的 `decidedAt ?? createdAt` 退回只看 `createdAt`
  *    （= 拿提议时刻冒充裁决时刻）→ T1 红。
  *  - `--break=supstatus`：去掉「已驳回 / 已失效不能再被取代」那道判断 → N6/N7 红。
+ *  - `--break=supersede`：去掉「确认时连带把旧条标失效」那第二笔 → P3/P4 红。
  *
  * 所有破坏都走 `mustReplace()`：锚点不在源码里就抛错，不让它静默空转
  * （`--break=updguard` 曾因为锚点被删而空转一轮，见该函数注释）。
@@ -205,6 +213,14 @@ function bundle() {
         "if (status === 'superseded' && d.status !== 'proposed' && d.status !== 'confirmed') {",
         'if (false) {',
         'setDecisionStatus 可取代状态约束'
+      ),
+    /* 去掉「确认时连带把旧条标失效」那第二笔 → P3/P4 红（新条照旧确认成功）。 */
+    supersede: (src) =>
+      mustReplace(
+        src,
+        "if (status === 'confirmed' && changed && d.replaces) {",
+        'if (false) {',
+        'setDecisionStatus 确认时连带取代'
       )
   }
   const plugin = {
@@ -236,6 +252,7 @@ function bundle() {
          */
         if (base === 'board-decision.ts') {
           if (BREAK === 'supstatus') contents = patches.supstatus(contents)
+          if (BREAK === 'supersede') contents = patches.supersede(contents)
         }
         return { contents, loader: 'ts' }
       })
@@ -560,6 +577,112 @@ async function main() {
     rej.ok === false && rej.reason === 'invalid',
     JSON.stringify(rej).slice(0, 120)
   )
+
+  /* ── 五、确认流消费 `replaces`（两笔写 + 失败回滚） ─────────────────── */
+  /*
+   * 人确认一条「声明了要取代谁」的候选，实际是两笔写：本条 → 已确认、旧条 → 已失效（指向本条）。
+   * 这两笔在**同一个 `transaction()`** 里：一次落盘，任一失败整体回滚。
+   * 下面用新造的一对决策验正路，再用「把 board.json 换成目录」逼出落盘失败验回滚。
+   */
+  console.log('\n五、确认流消费 replaces（两笔写同事务 · 失败整体回滚）')
+  const S = M.store
+
+  /* 正路：card-14 上先有一条已确认的旧结论，再提一条声明取代它的候选。 */
+  const oldA = D.addDecision('card-14', { conclusion: '旧结论 A', reason: '当初的理由', scope: 'main/services/tools.ts', status: 'confirmed' }, HUMAN)
+  const oldAId = oldA.ok ? oldA.card.decisions[oldA.card.decisions.length - 1].id : 'none'
+  const newB = D.addDecision(
+    'card-14',
+    { conclusion: '新结论 B', reason: 'A 漏了一种边界', scope: 'main/services/tools.ts', status: 'proposed', replaces: oldAId },
+    { id: 'ai-1', name: 'AI', kind: 'agent' }
+  )
+  const newBId = newB.ok ? newB.card.decisions[newB.card.decisions.length - 1].id : 'none'
+  assert(
+    'P0 候选落盘：status=proposed 且带 replaces（方向：取代者 → 被取代者）',
+    newB.ok === true && decOf('card-14', newBId).status === 'proposed' && decOf('card-14', newBId).replaces === oldAId,
+    JSON.stringify(decOf('card-14', newBId) && { status: decOf('card-14', newBId).status, replaces: decOf('card-14', newBId).replaces })
+  )
+
+  const confB = D.setDecisionStatus('card-14', newBId, { status: 'confirmed' }, HUMAN)
+  const bDisk = decOf('card-14', newBId)
+  const aDisk = decOf('card-14', oldAId)
+  assert('P1 确认成功', confB.ok === true, JSON.stringify(confB.ok ? { ok: true } : confB).slice(0, 90))
+  assert(
+    'P2 第一笔：新条 → confirmed，且写了裁决时刻（decidedAt 随状态变化）',
+    bDisk.status === 'confirmed' && typeof bDisk.decidedAt === 'number',
+    JSON.stringify({ status: bDisk.status, decidedAt: bDisk.decidedAt })
+  )
+  assert(
+    'P3 第二笔：旧条 → superseded，且 supersedes 指向新条（链能顺着读）',
+    aDisk.status === 'superseded' && aDisk.supersedes === newBId,
+    JSON.stringify({ status: aDisk.status, supersedes: aDisk.supersedes })
+  )
+  assert(
+    'P4 意图落地后新条不再留 replaces（链只存一个方向，避免 board_get 说「还没落地」）',
+    !('replaces' in bDisk),
+    JSON.stringify(Object.keys(bDisk))
+  )
+  assert(
+    'P5 两笔都落到了磁盘（同一次事务，不是只在内存里）',
+    diskCard('card-14').decisions.filter((d) => d.id === newBId)[0].status === 'confirmed' &&
+      diskCard('card-14').decisions.filter((d) => d.id === oldAId)[0].status === 'superseded',
+    JSON.stringify(diskCard('card-14').decisions.map((d) => `${d.id.slice(0, 4)}:${d.status}`))
+  )
+  const chain = await gotText('card-14')
+  assert(
+    'P6 board_get 把链读得出来：旧条打「已被决策 X 取代」，新条不再打「要取代」',
+    chain.includes(`已被决策 \`${newBId}\` 取代`) && !chain.includes('要取代决策'),
+    (chain.split('\n').find((l) => l.includes('已被决策')) ?? '(无)').trim()
+  )
+
+  /* 旧条已不可被取代时：候选仍然要能确认（不能因为一条早没意义的意图把人卡死）。 */
+  D.setDecisionStatus('card-14', oldAId, { status: 'proposed' }, HUMAN) /* 先撤回裁决，再驳回，造出旧条已驳回 */
+  D.setDecisionStatus('card-14', oldAId, { status: 'rejected', rejectReason: '还是别改了' }, HUMAN)
+  const newC = D.addDecision(
+    'card-14',
+    { conclusion: '新结论 C', reason: '再试一次', scope: 'main/services/tools.ts', status: 'proposed', replaces: oldAId },
+    { id: 'ai-1', name: 'AI', kind: 'agent' }
+  )
+  const newCId = newC.ok ? newC.card.decisions[newC.card.decisions.length - 1].id : 'none'
+  const confC = D.setDecisionStatus('card-14', newCId, { status: 'confirmed' }, HUMAN)
+  assert(
+    'P7 旧条已驳回 → 新条照样能确认（只清意图，不报错、不把用户卡死）',
+    confC.ok === true && decOf('card-14', newCId).status === 'confirmed' && !('replaces' in decOf('card-14', newCId)),
+    JSON.stringify({ ok: confC.ok, status: decOf('card-14', newCId).status, replaces: decOf('card-14', newCId).replaces })
+  )
+  assert('P8 旧条状态没被这条路径改（仍 rejected）', decOf('card-14', oldAId).status === 'rejected', decOf('card-14', oldAId).status)
+
+  /*
+   * 回滚：**把 board.json 换成同名目录**，`writeFileAtomic` 的 rename 必失败 → `persist()` 返回 false
+   * → 事务回滚内存。这是本文件唯一能逼出「落盘失败」的招（其它失败路径要么改代码要么改权限）。
+   * 必须放在整段判据的**最后**：此时 fixture 文件已不存在，之后的断言一律不许读盘。
+   */
+  const boardPath = path.join(process.env.DEVA_HOME, 'board.json')
+  const oldR = D.addDecision('card-15', { conclusion: '回滚用旧条', reason: '理由', scope: 'x/y.ts', status: 'confirmed' }, HUMAN)
+  const oldRId = oldR.ok ? oldR.card.decisions[oldR.card.decisions.length - 1].id : 'none'
+  const newR = D.addDecision(
+    'card-15',
+    { conclusion: '回滚用新条', reason: '理由', scope: 'x/y.ts', status: 'proposed', replaces: oldRId },
+    { id: 'ai-1', name: 'AI', kind: 'agent' }
+  )
+  const newRId = newR.ok ? newR.card.decisions[newR.card.decisions.length - 1].id : 'none'
+
+  fs.rmSync(boardPath)
+  fs.mkdirSync(boardPath)
+  const failed = D.setDecisionStatus('card-15', newRId, { status: 'confirmed' }, HUMAN)
+  const rNew = S.getCard('card-15').decisions.find((d) => d.id === newRId)
+  const rOld = S.getCard('card-15').decisions.find((d) => d.id === oldRId)
+  assert(
+    'P9 落盘失败 → 整体 write-failed（不是「新的成功了、旧的没标」）',
+    failed.ok === false && failed.reason === 'write-failed',
+    JSON.stringify(failed).slice(0, 120)
+  )
+  assert(
+    'P10 回滚后内存里一笔都没留：新条仍 proposed、旧条仍 confirmed、意图仍挂在 replaces 上',
+    rNew.status === 'proposed' && rNew.replaces === oldRId && rOld.status === 'confirmed',
+    JSON.stringify({ new: rNew.status, replaces: rNew.replaces, old: rOld.status })
+  )
+  assert('P11 磁盘上没写出半成品（board.json 那个位置上仍是我们放的目录）', fs.statSync(boardPath).isDirectory())
+  fs.rmdirSync(boardPath)
 
   console.log(`\n结果：PASS ${pass} / FAIL ${fail}`)
   try {
