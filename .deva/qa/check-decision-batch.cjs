@@ -6,12 +6,16 @@
  *   · 「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，不知道这是哪个看板的决策」
  *     → 聚合单位从「整个会话」收到「一张看板卡」；
  *   · 「这个批量卡片有问题…内容超出卡片了」（左右超出）→ 长文本换行 + `min-width: 0` + 12px 内边距；
- *   · 「现在18条内容，一张卡一直显示在底部的确有点影响我看了」→ 默认收起；
+ *   · 「现在18条内容，一张卡一直显示在底部的确有点影响我看了」→ 曾一律默认收起（`3297bb7`）；
+ *   · 「决策批量确认的卡片应该默认展开，而不是收起」→ 改**按条数分档**：≤5 条展开、>5 条收起
+ *     （一卡一组后每组通常只有几条，且这是确认入口，收起时一条结论都看不到）；
  *   · 「我取消全选不能点了，那岂不是我必须任何一条决策吗？不能全部否决」→ 全部否决。
  *
  * ## 判据
  *   1. 分组：3 张卡各 3-5 条 → 3 张聚合卡，卡头带各自卡号；组内只有 1 条的卡不聚合、原位置单卡
- *   2. 默认收起：卡里一行都不渲染；点「展开」后 12 行全出来
+ *   2. **默认展开/收起分档**：≤5 条（mixed 的 5/4/3）一进来 12 行全渲染、底栏在；
+ *      >5 条（stage-long 的 6 条）只有卡头；手动折叠后经一次重渲染仍收起；
+ *      `group` 换成更少条目（6→3，同 key 不重挂载）**不自动展开**
  *   3. **溢出**：每张卡、每一行 `scrollWidth <= clientWidth`，760 / 900 / 1100 / 1400 四个宽度都过；
  *      卡的右边界不超过消息体右边界（真「超出卡片」的判据，不只是被 `overflow:hidden` 裁掉）
  *   4. 确认作用于勾选项：取消勾选 1 条 → 只调 N-1 次，未勾那条仍在
@@ -23,12 +27,15 @@
  * ## 反向（`--break=a..e`）证明断言能红，用 esbuild onLoad / CSS 文本替换，不改磁盘文件
  *   A. `batchDecisionsOf` 退回「一个组装全部」→ 判据 1 红
  *   B. 默认不选（`picked[id] ?? false`）→ 判据 4 红
- *   C. 默认展开（`useState(true)`）→ 判据 2 红
+ *   C. 退回「一律默认收起」（`useState(false)`）→ 判据 2 红（短卡该展开却没展开）
  *   D. 全部否决改成只看勾选 → 判据 5 红
  *   E. CSS 退回 `flex: none` 且去掉 `min-width: 0` → 判据 3 红（证明溢出断言真的能抓到）
+ *   F. 分组键退回 `seq + cardTitle` → 判据 7 红
+ *   G. 全选挪回自占一行 → 底栏几何判据红
+ *   H. 加 `useEffect` 让展开状态跟随条目数 → 判据 2d 红（6 条掉到 3 条时自己弹开）
  *
- * 用法：node .deva/qa/check-decision-batch.cjs [--break=a|b|c|d|e]
- * 产物：.deva/qa/dist/decision-batch/{collapsed,expanded,rejected,width-*}.png
+ * 用法：node .deva/qa/check-decision-batch.cjs [--break=a|b|c|d|e|f|g|h]
+ * 产物：.deva/qa/dist/decision-batch/{default-open,long-collapsed,expanded,rejected,width-*}.png
  */
 const fs = require('fs')
 const os = require('os')
@@ -134,6 +141,23 @@ const LEGACY = [
     ]
   }
 ]
+/*
+ * 6 条同卡：验「超过 5 条默认收起」这条档线。
+ * 5 条那档由 MIXED 的 #18 覆盖（正好是边界值，必须展开）。
+ */
+const LONG = [
+  {
+    role: 'assistant',
+    blocks: [
+      dec('l1', 33, '长卡: 六条决策候选', '第一条结论', 'scope', '第一条理由', 'card-33'),
+      dec('l2', 33, '长卡: 六条决策候选', '第二条结论', 'detail', '', 'card-33'),
+      dec('l3', 33, '长卡: 六条决策候选', '第三条结论', 'semantic', '第三条理由', 'card-33'),
+      dec('l4', 33, '长卡: 六条决策候选', '第四条结论', 'scope', '', 'card-33'),
+      dec('l5', 33, '长卡: 六条决策候选', '第五条结论', 'detail', '第五条理由', 'card-33'),
+      dec('l6', 33, '长卡: 六条决策候选', '第六条结论', 'semantic', '', 'card-33')
+    ]
+  }
+]
 
 const ENTRY = `
 import * as React from 'react'
@@ -148,11 +172,13 @@ const ONE_GROUP = ${JSON.stringify(ONE_GROUP)}
 const STALE = ${JSON.stringify(STALE)}
 const RENAMED = ${JSON.stringify(RENAMED)}
 const LEGACY = ${JSON.stringify(LEGACY)}
+const LONG = ${JSON.stringify(LONG)}
 const mixed = batchDecisionsOf(MIXED)
 const one = batchDecisionsOf(ONE_GROUP)
 const stale = batchDecisionsOf(STALE)
 const renamed = batchDecisionsOf(RENAMED)
 const legacy = batchDecisionsOf(LEGACY)
+const long = batchDecisionsOf(LONG)
 const single = MIXED[1].blocks[0]
 
 function HiddenProbe() {
@@ -162,6 +188,14 @@ function HiddenProbe() {
 /* 照产品结构套外壳：\`--cf-main\` 定义在 \`.cf-shell\` 上，不套外壳列宽会被撑满视口，
    量出来的「不溢出」是假的（实测：不套外壳时 900 宽下列宽 892，套上才是 780 居中列）。 */
 function App() {
+  /*
+   * 长卡条目数可调：验「6 条掉到 3 条时不得自己弹开」。
+   * 改的是 group.decisions（props 变了、key 没变）→ 组件**不重挂载**，useState 初值不会重算，
+   * 正是产品里「用户确认掉几条」的情形。
+   */
+  const [longRows, setLongRows] = React.useState(6)
+  React.useEffect(() => { window.__setLongRows = setLongRows }, [])
+  const longGroup = long[0] ? { ...long[0], decisions: long[0].decisions.slice(0, longRows) } : null
   return (
     <div className="cf-shell">
       <div className="cf-msgs">
@@ -185,6 +219,9 @@ function App() {
                 放进 .cf-msg 会落进它的 32px 网格列，两种都是假的量测宽度。 */}
             <div id="stage-mixed">
               {mixed.map((g) => <DecisionBatchCard key={g.seq + g.cardTitle} group={g} />)}
+            </div>
+            <div id="stage-long">
+              {longGroup ? <DecisionBatchCard key="long" group={longGroup} /> : null}
             </div>
             <div id="stage-one">
               {one.map((g) => <DecisionBatchCard key={g.seq + g.cardTitle} group={g} />)}
@@ -219,9 +256,22 @@ function patchCard(src) {
     return src.replace(a, 'picked[id] ?? false')
   }
   if (BREAK === 'c') {
-    const a = 'const [open, setOpen] = useState(false)'
+    /* 反向 C：退回「一律默认收起」（`3297bb7` 的写法）——判据 2 必须红（短卡该展开却没展开）。 */
+    const a = 'const [open, setOpen] = useState(decisions.length <= BATCH_OPEN_MAX)'
     if (src.split(a).length - 1 !== 1) throw new Error('收起初值那一处不唯一，反向 C 有歧义')
-    return src.replace(a, 'const [open, setOpen] = useState(true)')
+    return src.replace(a, 'const [open, setOpen] = useState(false)')
+  }
+  if (BREAK === 'h') {
+    /*
+     * 反向 H：加一个 effect 让展开状态**跟随条目数**——判据 2d（6 条掉到 3 条不自动展开）必须红。
+     * 这是任务说明里点名要防的写法：用户没点过，状态不该在背后变。
+     */
+    const imp = "import { createContext, useContext, useState } from 'react'"
+    if (src.split(imp).length - 1 !== 1) throw new Error('react import 那一处不唯一，反向 H 有歧义')
+    src = src.replace(imp, "import { createContext, useContext, useEffect, useState } from 'react'")
+    const a = '  const rows = decisions.filter((d) => !succeeded.has(d.id))'
+    if (src.split(a).length - 1 !== 1) throw new Error('rows 定义那一处不唯一，反向 H 有歧义')
+    return src.replace(a, a + '\n  useEffect(() => { setOpen(decisions.length <= BATCH_OPEN_MAX) }, [decisions.length])')
   }
   if (BREAK === 'd') {
     /* 反向 D：全部否决退回「只看勾选」——判据 5（取消全选后仍可否决全部）必须红。 */
@@ -345,6 +395,24 @@ async function build() {
       '<!doctype html><html data-theme="light"><head><meta charset="utf-8">',
       `<style>${css}</style>`,
       '<script>window.__calls = []; window.__verdict = { k2: { ok: false, error: "stale", message: "卡 #8 已被删除，这条候选不在任何待确认卡上了" } }</script>',
+      /* 展开/收起现在按条数分档，判据里不能再假设「一律收起」：
+         需要展开时调 __ensureOpen，需要收起时调 __ensureClosed（幂等，已是目标态就不点）。 */
+      `<script>
+        window.__ensureOpen = (sel) => {
+          const c = document.querySelector(sel)
+          if (!c) return false
+          const t = c.querySelector('.reqbatch__toggle')
+          if (t && t.getAttribute('aria-expanded') === 'false') t.click()
+          return true
+        }
+        window.__ensureClosed = (sel) => {
+          const c = document.querySelector(sel)
+          if (!c) return false
+          const t = c.querySelector('.reqbatch__toggle')
+          if (t && t.getAttribute('aria-expanded') === 'true') t.click()
+          return true
+        }
+      </script>`,
       '</head><body><div id="root"></div>',
       '<script src="./app.js"></script></body></html>'
     ].join('\n')
@@ -428,21 +496,22 @@ async function main() {
         const n = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch').length)
         chk(n !== 3, '判据 1 能红：退回一个组装全部后，聚合卡数不是 3', `cards=${n} ${groups}`)
       } else if (BREAK === 'b') {
-        const ck = await page.evaluate(() => {
-          document.querySelector('#stage-mixed .reqbatch__toggle').click()
-          return null
-        })
+        const ck = await page.evaluate(() => window.__ensureOpen('#stage-mixed .reqbatch'))
         await sleep(150)
         const checked = await page.evaluate(() => [...document.querySelectorAll('#stage-mixed .reqbatch__box')].map((i) => i.checked))
         chk(!checked.every(Boolean), '判据 4 能红：默认不选时不是全勾', JSON.stringify(checked) + String(ck))
       } else if (BREAK === 'c') {
+        /* 反向 C：一律收起 → 5 条的短卡本该展开，卡里却一行都没有。 */
         const rows = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
-        chk(rows !== 0, '判据 2 能红：默认展开时收起态一行都不渲染不成立', `rows=${rows}`)
+        chk(rows !== 12, '判据 2 能红：退回一律收起后短卡（5/4/3 条）不再展开', `rows=${rows}`)
+      } else if (BREAK === 'h') {
+        /* 反向 H：effect 跟随条目数 → 6 条掉到 3 条时自己弹开。 */
+        await page.evaluate(() => window.__setLongRows(3))
+        await sleep(300)
+        const rows = await page.evaluate(() => document.querySelectorAll('#stage-long .reqbatch__row').length)
+        chk(rows !== 0, '判据 2d 能红：展开状态跟随条目数后，长卡掉到 3 条就自己弹开了', `rows=${rows}`)
       } else if (BREAK === 'd') {
-        await page.evaluate(() => {
-          const c = document.querySelector('#stage-one .reqbatch')
-          c.querySelector('.reqbatch__toggle').click()
-        })
+        await page.evaluate(() => window.__ensureOpen('#stage-one .reqbatch'))
         await sleep(150)
         await page.evaluate(() => {
           const c = document.querySelector('#stage-one .reqbatch')
@@ -457,7 +526,11 @@ async function main() {
         const calls = await page.evaluate(() => window.__calls)
         chk(calls.length !== 3, '判据 5 能红：退回「只看勾选」后取消全选就否决不到全部', JSON.stringify(calls.map((c) => c.id)))
       } else if (BREAK === 'e') {
-        await page.evaluate(() => document.querySelectorAll('.reqbatch__toggle').forEach((b) => b.click()))
+        await page.evaluate(() =>
+          ['stage-mixed', 'stage-long', 'stage-one', 'stage-stale', 'stage-renamed', 'stage-legacy'].forEach((id) =>
+            [...document.querySelectorAll('#' + id + ' .reqbatch')].forEach(() => window.__ensureOpen('#' + id + ' .reqbatch'))
+          )
+        )
         await sleep(200)
         await page.setViewport({ width: 900, height: 1600, deviceScaleFactor: 2 })
         await sleep(250)
@@ -518,17 +591,84 @@ async function main() {
       chk(singles === 1, '组内只有 1 条的卡不聚合、原位置仍是单卡', `single=${singles}`)
       chk(hidden === 'hidden/shown', '被聚合的原位置隐藏，没被聚合的照常显示', hidden)
 
-      console.log('\n--- 2. 默认收起 ---')
-      const collapsedRows = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
-      chk(collapsedRows === 0, '收起时卡里一行都不渲染（不是 display:none）', `rows=${collapsedRows}`)
-      const collapsedText = await page.evaluate(() => [...document.querySelectorAll('#stage-mixed .reqbatch')].map((c) => c.textContent.replace(/\s+/g, ' ').trim()))
-      const collapsedFoot = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch .autotaskcard__cfoot').length)
-      chk(collapsedText.every((x) => /待确认/.test(x)) && collapsedFoot === 0, '收起时只有卡头（有卡号 + 条数，没有底栏按钮）', `foot=${collapsedFoot}`)
-      await page.screenshot({ path: path.join(OUT, 'collapsed.png'), fullPage: true })
-      await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__toggle').forEach((b) => b.click()))
+      console.log('\n--- 2. 默认展开/收起按条数分档（≤5 展开、>5 收起）---')
+      /* 2a 短卡默认展开：mixed 的 5/4/3 条一进来就该全部铺开。 */
+      const shortRows = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
+      chk(shortRows === 12, '短卡（5/4/3 条）默认展开：12 行一进来就全渲染', `rows=${shortRows}`)
+      const shortFoot = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch .autotaskcard__cfoot').length)
+      chk(shortFoot === 3, '短卡默认展开时底栏（确认/否决）也在，不用先点一下', `foot=${shortFoot}`)
+      /* 2b 边界：正好 5 条必须展开（口径是 `<=`，不是 `<`）。 */
+      const fiveCard = await page.evaluate(() => {
+        const c = document.querySelector('#stage-mixed .reqbatch')
+        return {
+          rows: c.querySelectorAll('.reqbatch__row').length,
+          open: c.classList.contains('is-open'),
+          expanded: c.querySelector('.reqbatch__toggle').getAttribute('aria-expanded'),
+          concl: c.querySelector('.reqbatch__concl') ? c.querySelector('.reqbatch__concl').textContent.trim() : '',
+          reason: c.querySelector('.reqbatch__reason') ? c.querySelector('.reqbatch__reason').textContent.trim() : ''
+        }
+      })
+      chk(fiveCard.rows === 5 && fiveCard.open && fiveCard.expanded === 'true', '边界：正好 5 条的那张默认展开', JSON.stringify(fiveCard))
+      chk(/允许换行/.test(fiveCard.concl) && /省略号/.test(fiveCard.reason), '展开的短卡里结论与理由都直接可读（收起时一条都看不到）', JSON.stringify({ concl: fiveCard.concl.slice(0, 20), reason: fiveCard.reason.slice(0, 20) }))
+      await page.screenshot({ path: path.join(OUT, 'default-open.png'), fullPage: true })
+      /* 2c 长卡（6 条）默认收起：一行都不渲染，只剩卡头。 */
+      const longCollapsed = await page.evaluate(() => {
+        const c = document.querySelector('#stage-long .reqbatch')
+        return c
+          ? {
+              rows: c.querySelectorAll('.reqbatch__row').length,
+              foot: c.querySelectorAll('.autotaskcard__cfoot').length,
+              open: c.classList.contains('is-open'),
+              head: c.querySelector('.autotaskcard__chead').textContent.replace(/\s+/g, ' ').trim()
+            }
+          : null
+      })
+      chk(longCollapsed && longCollapsed.rows === 0 && longCollapsed.foot === 0 && !longCollapsed.open,
+        '长卡（6 条）默认收起：一行都不渲染、没有底栏', JSON.stringify(longCollapsed))
+      chk(longCollapsed && /6 条待确认/.test(longCollapsed.head), '收起的长卡卡头写明条数（用户据此决定要不要点开）', longCollapsed && longCollapsed.head)
+      /* 滚动容器是 `.cf-msgs`（不是文档），`fullPage` 截不到视口外的卡，所以先把它滚进视口再截。 */
+      await page.evaluate(() => document.querySelector('#stage-long').scrollIntoView({ block: 'center' }))
+      await sleep(250)
+      await page.screenshot({ path: path.join(OUT, 'long-collapsed.png') })
+      await page.evaluate(() => {
+        const el = document.querySelector('.cf-msgs')
+        if (el) el.scrollTop = 0
+      })
       await sleep(200)
-      const expandedRows = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
-      chk(expandedRows === 12, '点展开后 12 行全出来', `rows=${expandedRows}`)
+      /* 2d 条目数变少不得自动展开：6 条掉到 3 条（同 key 不重挂载，只变 props），
+         用户没点过，卡不该自己弹开——初值只在挂载时算一次。 */
+      await page.evaluate(() => window.__setLongRows(3))
+      await sleep(300)
+      const shrunk = await page.evaluate(() => {
+        const c = document.querySelector('#stage-long .reqbatch')
+        return { rows: c.querySelectorAll('.reqbatch__row').length, open: c.classList.contains('is-open') }
+      })
+      chk(shrunk.rows === 0 && !shrunk.open, '条目从 6 掉到 3（未点过）不自动展开：仍是收起态', JSON.stringify(shrunk))
+      /* 2e 用户手动点开长卡 → 以他的操作为准。 */
+      await page.evaluate(() => document.querySelector('#stage-long .reqbatch__toggle').click())
+      await sleep(200)
+      const longOpened = await page.evaluate(() => document.querySelectorAll('#stage-long .reqbatch__row').length)
+      chk(longOpened === 3, '手动点开后长卡铺开（用户操作优先于分档初值）', `rows=${longOpened}`)
+      /* 2f 手动折叠短卡后，父级重渲染不得把它弹回来（展开状态是用户的选择，不是派生值）。
+         触发重渲染用 __setLongRows(6)：App 的 state 变 → 整棵树重渲染，key 不变、组件不重挂载。 */
+      await page.evaluate(() => document.querySelector('#stage-mixed .reqbatch__toggle').click())
+      await sleep(200)
+      const afterManualCollapse = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
+      await page.evaluate(() => window.__setLongRows(6))
+      await sleep(300)
+      const afterRerender = await page.evaluate(() => ({
+        rows: document.querySelectorAll('#stage-mixed .reqbatch__row').length,
+        open: document.querySelector('#stage-mixed .reqbatch').classList.contains('is-open'),
+        longRows: document.querySelectorAll('#stage-long .reqbatch__row').length
+      }))
+      chk(afterManualCollapse === 7 && afterRerender.rows === 7 && !afterRerender.open,
+        '手动折叠短卡后，父级重渲染仍保持收起（7 行 = 另两张 4+3）', JSON.stringify({ afterManualCollapse, ...afterRerender }))
+      chk(afterRerender.longRows === 6, '同一批重渲染里，手动展开过的长卡跟着条目数铺到 6 行', `rows=${afterRerender.longRows}`)
+      /* 恢复短卡第一张展开，供后面的确认/否决判据用。 */
+      await page.evaluate(() => document.querySelector('#stage-mixed .reqbatch__toggle').click())
+      await sleep(200)
+      const restored = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
+      chk(restored === 12, '再点一次展开，12 行回来', `rows=${restored}`)
       const footButtons = await page.evaluate(() =>
         [...document.querySelectorAll('#stage-mixed .reqbatch')].map((c) => [...c.querySelectorAll('.autotaskcard__cfoot .btn')].map((b) => b.textContent.trim()))
       )
@@ -625,10 +765,7 @@ async function main() {
       chk(otherGroup.join(',') === '4,3', '别的组一行都没少（不串组）', JSON.stringify(otherGroup))
 
       console.log('\n--- 5. 全部否决：不看勾选 ---')
-      await page.evaluate(() => {
-        const c = document.querySelector('#stage-one .reqbatch')
-        c.querySelector('.reqbatch__toggle').click()
-      })
+      await page.evaluate(() => window.__ensureOpen('#stage-one .reqbatch'))
       await sleep(150)
       await page.evaluate(() => {
         const c = document.querySelector('#stage-one .reqbatch')
@@ -664,7 +801,7 @@ async function main() {
       await page.screenshot({ path: path.join(OUT, 'rejected.png'), fullPage: true })
 
       console.log('\n--- 6. 一条 stale ---')
-      await page.evaluate(() => document.querySelector('#stage-stale .reqbatch__toggle').click())
+      await page.evaluate(() => window.__ensureOpen('#stage-stale .reqbatch'))
       await sleep(150)
       const staleRows0 = await page.evaluate(() => document.querySelectorAll('#stage-stale .reqbatch__row').length)
       chk(staleRows0 === 3, 'stale 场景初始 3 行（同卡 #7 三条）', `rows=${staleRows0}`)
@@ -710,7 +847,7 @@ async function main() {
     }
 
     console.log(`\n结论${BREAK ? '[反向验证（期望红）]' : '[正常]'}：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
-    if (!BREAK) console.log('截图：' + ['collapsed.png', 'expanded.png', 'rejected.png', 'width-760.png', 'width-900.png'].map((f) => path.join(OUT, f)).join('\n      '))
+    if (!BREAK) console.log('截图：' + ['default-open.png', 'long-collapsed.png', 'expanded.png', 'rejected.png', 'width-760.png', 'width-900.png'].map((f) => path.join(OUT, f)).join('\n      '))
     if (fails.length) process.exitCode = 1
   } finally {
     await browser.close()
