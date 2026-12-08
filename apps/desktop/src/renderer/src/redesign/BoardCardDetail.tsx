@@ -36,7 +36,7 @@
  * 描述区是富文本（见 `RichText.tsx`），存储仍是 Markdown 纯文本。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft } from 'lucide-react'
+import { ChevronLeft, GitCommitHorizontal, MessageSquare, CheckCircle2, Gavel, Flag } from 'lucide-react'
 import type { BoardColumn } from '../../../shared/board-protocol'
 import type { BoardDecision } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
@@ -51,6 +51,9 @@ import {
   daysInColumn,
   activityLabel,
   shortSha,
+  cardTimeline,
+  TIMELINE_PAGE,
+  type TimelineEntry,
   rollbackSuggestionFor,
   gapsOf,
   gapKeyOf,
@@ -63,14 +66,10 @@ import type {
   BoardCardDetailFields,
   BoardCommitRef,
 } from './board-api'
-import type {
-  BoardVerification,
-  BoardVerificationCategory,
-  BoardMilestone
-} from '../../../shared/board-protocol'
+import type { BoardVerification, BoardVerificationCategory } from '../../../shared/board-protocol'
 import { boardApi } from './board-api'
 import { BoardCardCommits } from './BoardCardCommits'
-import { BoardDecisionBlock } from './BoardDecisionBlock'
+import { BoardDecisionBlock, DecisionStatusBadge } from './BoardDecisionBlock'
 import { RichText } from './RichText'
 import { uploadErrorKey, type UploadError } from './media-upload'
 import { BoardCardProps, BoardCardMetrics } from './BoardCardProps'
@@ -83,6 +82,19 @@ import { childStats } from './BoardCardChildren'
 
 /* 验收结果 → 徽标 class 与文案键。**不造新色**：pass 用 accent、fail 用 danger、
    pending 用中性（`.cf-badge` 默认就是中性）。三者都是既有 token。 */
+/* 时间线每类的图标：与页签图标族同源（lucide），尺寸统一 13。**图标只做辅助**，
+   类型靠旁边的文字标签认——颜色与图形都不该是唯一线索。 */
+const TIMELINE_ICON: Record<'milestone' | 'commit' | 'decision' | 'comment' | 'verification', React.JSX.Element> = {
+  milestone: <Flag size={13} />,
+  commit: <GitCommitHorizontal size={13} />,
+  decision: <Gavel size={13} />,
+  comment: <MessageSquare size={13} />,
+  verification: <CheckCircle2 size={13} />
+}
+
+/* 时间线里一行最多显示多少字：再多就把标题撑成一段正文，一条记录占掉三行。悬停看全文。 */
+const TL_TEXT_CHARS = 80
+
 const VERIFY_BADGE_CLASS: Record<BoardVerification['result'], string> = {
   pass: 'cf-badge is-accent',
   fail: 'cf-badge bd__verifybadge--fail',
@@ -99,15 +111,6 @@ const VERIFY_CATEGORY_LABEL_KEY: Record<BoardVerificationCategory, string> = {
   positive: 'cf.board.verifyCatPositive',
   negative: 'cf.board.verifyCatNegative',
   regression: 'cf.board.verifyCatRegression'
-}
-/* 里程碑阶段 → 中文节点标签（英文在 i18n 里同键给英文名）。 */
-const MILESTONE_STAGE_KEY: Record<BoardMilestone['stage'], string> = {
-  clarify: 'cf.board.stageClarify',
-  plan: 'cf.board.stagePlan',
-  build: 'cf.board.stageBuild',
-  cr: 'cf.board.stageCr',
-  verify: 'cf.board.stageVerify',
-  close: 'cf.board.stageClose'
 }
 
 export function BoardCardDetail({
@@ -237,7 +240,8 @@ export function BoardCardDetail({
 
   /* 动态时间线的排序方向。默认正序（最早在上）。**不按卡持久化**——切卡回到默认，
      这是「我现在想怎么看」，不是这张卡的属性。 */
-  const [activityNewestFirst, setActivityNewestFirst] = useState(false)
+  /* 动态页签一次渲染多少条（点「加载更多」翻倍）。见 `TIMELINE_PAGE` 的理由。 */
+  const [activityLimit, setActivityLimit] = useState(TIMELINE_PAGE)
   /* 验收页：哪些用例的历史展开了（存 id）。默认全折叠——旧 fail 只在展开时看得到、不冒头。 */
   const [verifyOpenHistory, setVerifyOpenHistory] = useState<Set<string>>(() => new Set())
   const toggleVerifyHistory = (id: string): void =>
@@ -497,7 +501,6 @@ export function BoardCardDetail({
 
   /* 验收 / 动态（留痕面）：AI 写入，界面只读。缺省按空数组——旧卡没有这两个字段。 */
   const verifications: BoardVerification[] = card.verifications ?? []
-  const milestones: BoardMilestone[] = card.milestones ?? []
 
   /* ── 四个页签面板 ──────────────────────────────────────
    * 每个面板是一个具名函数，不是内联 JSX 块：
@@ -869,74 +872,112 @@ export function BoardCardDetail({
     )
   }
 
-  /** 6. 动态（留痕面）：纵向里程碑时间线，纯只读。
+  /** 6. 动态（留痕面）：**五类留痕合并成一条时间线**，纯只读。
    *
-   * 每条：节点标签（澄清 / 方案 / 实现 / CR / 验收 / 结项）+ 标题 + 时间 + 可选详情 / 链接。
-   * **另写轻量 `bd__` 时间线**，不引聊天区的 ConvMessage Timeline（那是聊天专用）。 */
+   * 里程碑 / 提交 / 决策 / 评论 / 验收各有自己的时刻字段，合并后按时间倒序排（`cardTimeline`），
+   * 才能回答「这张卡上次动是什么时候、动的是哪一块」（用户 2026-12-08 的诉求）。
+   * 换列 / 认领 / 搁置不在数据模型里，不造——换列现在由主进程回刷成里程碑，以里程碑出现。
+   *
+   * **另写轻量 `bd__` 时间线**，不引聊天区的 ConvMessage Timeline（那是聊天专用）。
+   * 条数上限见 `TIMELINE_PAGE`：一次只渲染最近 50 条，再加点「加载更多」。 */
   function renderActivity(): React.ReactNode {
-    /* 按时间排序：默认正序（最早在上）；`activityNewestFirst` 为真时倒序。
-       数据应已有序，手改过的文件可能乱，先按 at 排一版再翻。 */
-    const rows = [...milestones].sort((a, b) =>
-      activityNewestFirst ? b.at - a.at : a.at - b.at
-    )
+    /* 时间顺序**固定倒序**（最新在上）：时间线的读法是「往下翻回过去」，这是它唯一自洽的方向。
+       原来那个「最早 / 最新」分段控件随里程碑单类一起撤了——它只能排里程碑，排不了五类合并后的流，
+       留着会成为一条没有作用的开关。 */
+    const entries = cardTimeline(card)
+    const shown = entries.slice(0, activityLimit)
+    const rest = entries.length - shown.length
     return (
       <section className="bd__dsec">
         <div className="bd__dsechd bd__dsechd--row">
           <span>{t('cf.board.activityTab')}</span>
-          {rows.length > 0 && (
-            /* 排序切换：复用看板「需求 / Bug」同款 `.cf-seg` 分段控件（不是自造按钮）。
-               `role="radiogroup"` + 两个 `role="radio"` + `aria-checked`，与 BoardSidebar 一致；
-               用 `aria-checked` 表达选中，不再需要 `aria-pressed`。 */
-            <div className="cf-seg bd__seg" role="radiogroup" aria-label={t('cf.board.activitySortLabel')}>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={!activityNewestFirst}
-                className={`cf-seg__opt${!activityNewestFirst ? ' is-on' : ''}`}
-                onClick={() => setActivityNewestFirst(false)}
-              >
-                {t('cf.board.segOldest')}
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={activityNewestFirst}
-                className={`cf-seg__opt${activityNewestFirst ? ' is-on' : ''}`}
-                onClick={() => setActivityNewestFirst(true)}
-              >
-                {t('cf.board.segNewest')}
-              </button>
-            </div>
+          {entries.length > 0 && (
+            <span className="bd__tlcount">{fill(t('cf.board.activityCount'), { n: String(entries.length) })}</span>
           )}
         </div>
-        {rows.length === 0 ? (
+        {entries.length === 0 ? (
           <div className="bd__tabempty">{t('cf.board.activityEmpty')}</div>
         ) : (
-          <ol className="bd__timeline">
-            {rows.map((m) => (
-              <li key={m.id} className="bd__tlitem">
-                <span className="bd__tldot" aria-hidden="true" />
-                <div className="bd__tlbody">
-                  <div className="bd__tlhead">
-                    <span className="bd__tlstage">{t(MILESTONE_STAGE_KEY[m.stage])}</span>
-                    <span className="bd__tltitle">{m.title}</span>
-                    <span className="bd__tltime">{activityLabel(m.at, t)}</span>
-                  </div>
-                  {m.detail && <div className="bd__tldetail">{m.detail}</div>}
-                  {m.link && (
-                    <div className="bd__tllink">
-                      {m.link.kind === 'commit'
-                        ? `${t('cf.board.milestoneCommit')} ${shortSha(m.link.ref)}`
-                        : `${t('cf.board.milestoneCr')} ${m.link.ref}`}
+          <>
+            <ol className="bd__timeline">
+              {shown.map((e) => (
+                <li key={e.key} className={`bd__tlitem bd__tlitem--${e.kind}`}>
+                  <span className="bd__tlkind" aria-hidden="true">
+                    {TIMELINE_ICON[e.kind]}
+                  </span>
+                  <div className="bd__tlbody">
+                    <div className="bd__tlhead">
+                      {/* 类型标签用**文字**，不靠颜色区分（色盲可读）；图标只做辅助。 */}
+                      <span className="bd__tltype">{t(`cf.board.tl_${e.kind}`)}</span>
+                      {e.meta && e.kind === 'milestone' && <span className="bd__tlstage">{t(e.meta)}</span>}
+                      <span className="bd__tltime">{activityLabel(e.at, t)}</span>
                     </div>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ol>
+                    <div className="bd__tlrow">
+                      {renderTimelineText(e)}
+                      {e.state && renderTimelineState(e)}
+                    </div>
+                    {/* 作者只对有作者的两类显示（提交 / 评论）；里程碑的 `meta` 是阶段名，已在标题行。 */}
+                    {e.meta && (e.kind === 'commit' || e.kind === 'comment') && (
+                      <div className="bd__tlmeta">{e.meta}</div>
+                    )}
+                    {e.link && (
+                      <div className="bd__tllink">
+                        {e.link.kind === 'commit'
+                          ? `${t('cf.board.milestoneCommit')} ${shortSha(e.link.ref)}`
+                          : `${t('cf.board.milestoneCr')} ${e.link.ref}`}
+                      </div>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ol>
+            {rest > 0 && (
+              <button
+                type="button"
+                className="btn btn--sm bd__tlmore"
+                onClick={() => setActivityLimit((n) => n + TIMELINE_PAGE)}
+              >
+                {fill(t('cf.board.activityMore'), { n: String(rest) })}
+              </button>
+            )}
+          </>
         )}
       </section>
     )
+  }
+
+  /** 时间线主文本：提交的短 sha 用等宽字（要对得上 `git log`），其余按类型截断。
+   *
+   * 截断的是**显示**，不是数据——`title` 里挂原文，鼠标悬停能看到全句。 */
+  function renderTimelineText(e: TimelineEntry): React.ReactNode {
+    if (e.kind === 'commit') {
+      return (
+        <>
+          <code className="bd__tlsha">{shortSha(e.sha ?? '')}</code>
+          <span className="bd__tltitle" title={e.text}>{e.text}</span>
+        </>
+      )
+    }
+    const clipped = e.text.length > TL_TEXT_CHARS ? e.text.slice(0, TL_TEXT_CHARS) + '…' : e.text
+    return (
+      <span className="bd__tltitle" title={e.text}>
+        {clipped}
+      </span>
+    )
+  }
+
+  /** 决策状态徽标 / 验收结果标记。**都复用既有组件与类**，不新造一套：
+   *  决策走 `BoardDecisionBlock` 的 `DecisionStatusBadge`（四态各有标记），
+   *  验收走验收页签同一组 `.cf-badge` 类与文案键。 */
+  function renderTimelineState(e: TimelineEntry): React.ReactNode {
+    if (e.kind === 'decision') {
+      return <DecisionStatusBadge status={e.state as BoardDecision['status']} />
+    }
+    if (e.kind === 'verification') {
+      const result = e.state as BoardVerification['result']
+      return <span className={VERIFY_BADGE_CLASS[result]}>{t(VERIFY_LABEL_KEY[result])}</span>
+    }
+    return null
   }
 
   /** 证据渲染：以 `http(s)://` 开头的整串当作可点链接，其余原样作文本（不猜中间的子串）。 */

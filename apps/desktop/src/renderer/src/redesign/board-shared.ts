@@ -317,6 +317,147 @@ export function gapKeyOf(kind: RecordGap['kind']): string {
   return `cf.board.gap_${kind.replace(/-/g, '_')}`
 }
 
+/* ══════════════════════ 留痕时间线（详情页「动态」页签） ══════════════════════ */
+
+/**
+ * 时间线一条的类型。**顺序即同刻并列时的显示序**（下面的 `KIND_ORDER`）：
+ * 同一毫秒里发生的事，人的因果直觉大致是「先有验证、才落决策、才结项」，其次才是评论。
+ */
+export type TimelineKind = 'milestone' | 'commit' | 'decision' | 'comment' | 'verification'
+
+/** 同刻（`at` 相等）时谁排前面。稳定排序的兜底，避免同一份数据两次渲染顺序不同。 */
+const KIND_ORDER: Record<TimelineKind, number> = {
+  milestone: 0,
+  verification: 1,
+  decision: 2,
+  commit: 3,
+  comment: 4
+}
+
+export interface TimelineEntry {
+  /** React key：`类型:id`。五类 id 空间各自独立，不拼类型会撞。 */
+  key: string
+  kind: TimelineKind
+  at: number
+  /** 主文本（里程碑标题 / 提交信息首行 / 结论 / 评论正文 / 验收标题）。 */
+  text: string
+  /** 次要文本：里程碑阶段名（i18n 键，不在纯函数里翻）/ 提交作者 / 评论作者。 */
+  meta?: string
+  /** 提交的完整 sha。短 sha 是**显示**格式（`shortSha`），渲染层需要原文才能不丢信息。 */
+  sha?: string
+  /** 决策的状态、验收的结果——徽标与 PASS/FAIL 用。 */
+  state?: string
+  /** 里程碑附带的提交或 CR 引用。 */
+  link?: { kind: 'commit' | 'cr'; ref: string }
+}
+
+/**
+ * 五类留痕合并成一条时间线，**按时间倒序**（最新在上）。
+ *
+ * ## 为什么是「合并」而不是再存一份
+ *
+ * 用户 2026-12-08 提：「让 AI 知道自己做的看板，里面的内容都多久没动了。」这个问题的答案
+ * 散在五个数组里，每个数组只回答自己那一格。合并成一条时间线才能一眼看出「上次动是什么时候、
+ * 动的是哪一块」。**零协议改动**：这五类的时刻字段本来就有，不新增 `card.timeline[]`
+ * （多一份就要多一份同步，五处写入方各漏一次就长期不一致）。
+ *
+ * ## 只放「已经发生的事实」，不放状态转移
+ *
+ * 换列 / 认领 / 搁置**不在数据模型里**（协议不存状态转移历史），所以这里不造。
+ * 换列现在是里程碑的一种（主进程在换列时回刷里程碑），以里程碑出现是对的——同一件事
+ * 只该有一个入口，别再单独造一套。
+ *
+ * ## 排序口径
+ *
+ * 严格按 `at` 倒序；`at` 相同按 `KIND_ORDER`。**缺失时刻的条目排最后**（`-Infinity` 不好比较，
+ * 这里用 `at ?? 0` 并把「有没有时刻」单独判断——老提交可能没有 `at`，它仍然该出现在时间线里，
+ * 只是没法定位到某一天）。
+ */
+export function cardTimeline(card: BoardCard): TimelineEntry[] {
+  const out: TimelineEntry[] = []
+
+  for (const m of card.milestones ?? []) {
+    out.push({
+      key: `milestone:${m.id}`,
+      kind: 'milestone',
+      at: m.at,
+      text: m.title,
+      /* 阶段名存 i18n 键，翻译交给渲染层：纯函数里没有 `t`。 */
+      meta: MILESTONE_STAGE_I18N_KEY[m.stage],
+      link: m.link
+    })
+  }
+  for (const c of card.commits ?? []) {
+    out.push({
+      key: `commit:${c.sha}`,
+      kind: 'commit',
+      at: c.at ?? 0,
+      text: firstLine(c.message),
+      meta: c.author,
+      sha: c.sha
+    })
+  }
+  for (const d of card.decisions ?? []) {
+    out.push({
+      key: `decision:${d.id}`,
+      kind: 'decision',
+      at: d.createdAt,
+      text: d.conclusion,
+      state: d.status
+    })
+  }
+  for (const c of card.comments ?? []) {
+    out.push({
+      key: `comment:${c.id}`,
+      kind: 'comment',
+      at: c.createdAt,
+      text: c.body,
+      meta: c.authorName
+    })
+  }
+  for (const v of card.verifications ?? []) {
+    out.push({
+      key: `verification:${v.id}`,
+      kind: 'verification',
+      at: v.createdAt,
+      text: v.title,
+      state: v.result
+    })
+  }
+
+  return out.sort((a, b) => {
+    if (b.at !== a.at) return b.at - a.at
+    return KIND_ORDER[a.kind] - KIND_ORDER[b.kind]
+  })
+}
+
+/** 里程碑阶段 → i18n 键。渲染层拿它调 `t()`；定义留在纯函数模块，免得两处各存一份映射。 */
+export const MILESTONE_STAGE_I18N_KEY: Record<BoardMilestoneStage, string> = {
+  clarify: 'cf.board.stageClarify',
+  plan: 'cf.board.stagePlan',
+  build: 'cf.board.stageBuild',
+  cr: 'cf.board.stageCr',
+  verify: 'cf.board.stageVerify',
+  close: 'cf.board.stageClose'
+}
+
+type BoardMilestoneStage = 'clarify' | 'plan' | 'build' | 'cr' | 'verify' | 'close'
+
+/** 提交信息只取首行：多行正文塞进时间线会把一条记录撑成一段。 */
+function firstLine(text: string): string {
+  const line = text.split(/\r?\n/)[0] ?? ''
+  return line.trim() || text.trim()
+}
+
+/**
+ * 时间线一页显示多少条。
+ *
+ * 为什么要有上限：五类合并后条数会超过任何单个页签——一张活跃卡上可能有 28 条评论 +
+ * 6 条决策 + 一批提交，一次全渲染既慢又没人读到底。50 是「一屏半左右、够看清最近发生了什么」
+ * 的量；再多就点「加载更多」，而不是给时间线装虚拟滚动（那是列表组件的事，这里不值得）。
+ */
+export const TIMELINE_PAGE = 50
+
 /**
  * 描述正文里的一条任务项（`- [ ]` / `- [x]`）。
  * `index` 是「在全部任务项里的序号」（不是行号）；`line` 是原始行号（0 基，`split('\n')` 的坐标）。

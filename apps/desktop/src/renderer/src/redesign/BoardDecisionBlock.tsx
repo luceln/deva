@@ -99,7 +99,7 @@ function shortScope(scope: string): string {
 /** 决策状态的徽标。四态各有标记：待确认（accent 实心淡底）、已确认（绿，只染字与边、不铺底）、
  * 已失效（灰）、已驳回（红）。**已确认必须有**：真实数据里它常占满整页，没有标记就等于没有状态
  * （用户本机 64 条全是 confirmed）。 */
-function DecisionStatusBadge({ status }: { status: BoardDecision['status'] }): React.JSX.Element {
+export function DecisionStatusBadge({ status }: { status: BoardDecision['status'] }): React.JSX.Element {
   const { t } = useI18n()
   if (status === 'proposed') {
     return <span className="cf-badge is-accent bd__decbadge">{t('cf.board.decisionProposed')}</span>
