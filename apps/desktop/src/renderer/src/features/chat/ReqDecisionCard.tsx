@@ -42,28 +42,32 @@ export function ReqDecisionCard({
   const [rejecting, setRejecting] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
 
-  /** 处置：D 卡的后端取值是 `accept` / `reject`；两条路各带各的载荷。 */
-  const decide = async (decision: 'accept' | 'reject'): Promise<void> => {
+  /** 处置：D 卡的后端取值是 `accept` / `reject`；两条路各带各的载荷。
+   *  `replace` 只在「这条候选带 replaces」时有意义：`true`/省略＝确认并让旧结论失效（确认取代），
+   *  `false`＝只采纳新的、旧的原样留着（`ChatResolveReqPayload.replace`，主进程据此跳过第二笔写）。 */
+  const decide = async (decision: 'accept' | 'reject', replace?: boolean): Promise<void> => {
     if (busy) return
     setBusy(true)
     setErr(null)
     const reason = rejectReason.trim()
     /*
-     * 驳回 → 带理由（`rejectReason`）；入库 → 带用户改过的结论（`conclusion`）。
+     * 驳回 → 带理由（`rejectReason`）；入库 → 带用户改过的结论（`conclusion`）+ 可选的 `replace`。
      *
      * 结论**只在真改过时**才带：主进程拿到 `conclusion` 会把它当作入库的那条结论，
      * 回填一遍 AI 原值等于替用户表态「我认可原文」，也让「改没改过」无从判断。
      * 改空了不带（空结论在这条路上没有语义；按钮本身也按空值禁用）。
      */
     const edited = conclusion.trim()
-    const payload =
-      decision === 'reject'
-        ? reason
-          ? { rejectReason: reason }
-          : undefined
-        : edited && edited !== block.conclusion.trim()
-          ? { conclusion: edited }
-          : undefined
+    let payload: { rejectReason?: string; conclusion?: string; replace?: boolean } | undefined
+    if (decision === 'reject') {
+      payload = reason ? { rejectReason: reason } : undefined
+    } else {
+      const p: { conclusion?: string; replace?: boolean } = {}
+      if (edited && edited !== block.conclusion.trim()) p.conclusion = edited
+      /* 只有带 replaces 的候选才有 `replace` 这个概念；无 replaces 时 keys 为空（不带载荷回填）。 */
+      if (replace !== undefined) p.replace = replace
+      payload = Object.keys(p).length > 0 ? p : undefined
+    }
     const res = await resolveReq(block.id, decision, payload)
     setBusy(false)
     if (res.ok) {
@@ -143,6 +147,15 @@ export function ReqDecisionCard({
         ) : (
           <span className="autotaskcard__v">{conclusion}</span>
         )}
+        {/* 后果预告：紧跟结论、落在**值列**（`grid-column: 2`），说明「确认会顶掉哪条旧结论」——
+            不说清这句，下面「确认取代 / 仅采纳新的」两颗按钮的区别就是空话。
+            文案与看板详情页同一键（`decisionReplacesLine`）；会话卡是另一套样式体系，
+            故用 `.reqcard__replaces` 复刻同档视觉（11.5px 弱化行）。 */}
+        {block.replaces && (
+          <p className="reqcard__replaces">
+            {t('cf.board.decisionReplacesLine').replace('{conclusion}', block.replaces.conclusion)}
+          </p>
+        )}
         <span className="autotaskcard__k">{t('cf.board.rowStage')}</span>
         <span className="autotaskcard__v">
           {t(`cf.board.stage_${block.stage}`)}
@@ -203,12 +216,24 @@ export function ReqDecisionCard({
             <button className="btn btn--sm" disabled={busy} onClick={() => setRejecting(true)}>
               <X size={13} /> {t('cf.board.decisionRejectAction')}
             </button>
+            {/* 带 replaces：三颗——驳回 / 仅采纳新的 / 确认取代。无 replaces 时保持原来的
+                「驳回 / 确认入库」两颗（没有旧结论可顶掉，谈「取代」反而是假话）。 */}
+            {block.replaces && (
+              <button
+                className="btn btn--sm btn--ghost"
+                disabled={busy || !conclusion.trim()}
+                onClick={() => void decide('accept', false)}
+              >
+                {t('cf.board.decisionConfirmKeepNew')}
+              </button>
+            )}
             <button
               className="btn btn--primary btn--sm"
               disabled={busy || !conclusion.trim()}
-              onClick={() => void decide('accept')}
+              onClick={() => void decide('accept', block.replaces ? true : undefined)}
             >
-              <Check size={13} /> {t('cf.board.decisionAccept')}
+              <Check size={13} />{' '}
+              {block.replaces ? t('cf.board.decisionConfirmReplace') : t('cf.board.decisionAccept')}
             </button>
           </>
         )}

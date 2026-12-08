@@ -507,6 +507,11 @@ interface ResolveReqPayload {
   description?: string
   /** D 卡「确认入库」时用户改过的结论。 */
   conclusion?: string
+  /**
+   * D 卡「确认取代 / 仅采纳新的」：`false` = 只采纳新的、旧结论不标失效；`true`/省略 = 确认即取代。
+   * 与 `shared/chat-protocol.ts` 的 `ChatResolveReqPayload.replace` 同义（协议已定义，此接口是其子集）。
+   */
+  replace?: boolean
 }
 
 interface ChatContextValue {
@@ -1028,7 +1033,11 @@ function reqBlockFromSeed(
       seq: seed.seq,
       cardTitle: seed.cardTitle,
       status: 'pending',
-      cardId: seed.cardId
+      cardId: seed.cardId,
+      /* `replaces` 是**键在不在**语义（协议注释：缺省不许写 `undefined`）：不带键 = 这条候选没有
+         取代对象。这里必须透传，否则流式铸卡（AI 刚提议那一刻）丢了这个键，卡上不显示「将取代
+         『…』」、也出不了三选项，要重开一次对话走主进程重建才正常。 */
+      ...(seed.replaces ? { replaces: seed.replaces } : {})
     }
 
   if (seed.kind === 'reqadvance' && seed.title && seed.seq !== undefined)

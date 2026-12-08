@@ -280,7 +280,28 @@ export const MESSAGES: Record<string, unknown[]> = {
           stage: 'detail',
           seq: 91,
           cardTitle: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
-          cardId: 'card_req_comments'
+          cardId: 'card_req_comments',
+          /* `replaces` 快照（提议时刻的旧条结论/理由，刻意不带 status）：专门验 D 卡的两条新路径——
+             ① 结论下方一行「将取代『…』」；② 底栏三颗按钮（驳回 / 仅采纳新的 / 确认取代）。
+             没有这个键的卡（上面 #7 那三张、以及 reqbatch 聚合卡）仍是「驳回 / 确认入库」两颗。 */
+          replaces: {
+            id: 'dc_91_1',
+            conclusion: '决策区按模块分组，同一模块的结论排在一起',
+            reason: '按模块分组便于定位某一类结论，复盘时能顺着模块往下看。'
+          }
+        },
+        /* D 单卡的**对照组**：同样「只有一条」但**不带 replaces** —— 底栏应保持两颗
+           （驳回 / 确认入库）。没有这一张，加了 replaces 之后就分不清「两选项」还在不在。
+           用另一张卡（#92）避开上面那张的聚合分组（`batchDecisionsOf` 按 cardId 归并）。 */
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_plain',
+          conclusion: '「否掉了」的替代方案折叠在结论下方，不另起一行主信息',
+          reason: '替代方案是参照系，不是结论本身；放到主行会把一条决策读成两条。',
+          stage: 'scope',
+          seq: 92,
+          cardTitle: '导入面板的失败原因分三列显示',
+          cardId: 'card_req_92'
         },
         /* E. 状态回刷通知卡：AI 已把 #7 从「方案确认」挪到「实现中」，事后告知 + 跳转。 */
         {

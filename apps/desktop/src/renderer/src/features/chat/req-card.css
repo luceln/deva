@@ -98,6 +98,21 @@
   line-height: 1.5;
 }
 
+/* ── D 卡「将取代『旧结论』」：确认的后果预告，**紧跟结论、落在值列**。
+   它挂在 `.autotaskcard__rows`（`grid-template-columns: max-content minmax(0,1fr)`）里当一格，
+   所以用 `grid-column: 2` 对齐结论的值列（不是左边缘的标签列），不再自己加左右内边距——
+   容器已有 `padding: 10px 12px`，另加会与上面的行错开。
+   与看板详情页 `.bd__decreplacesline` 同档视觉（11.5px 弱化行、长结论可断行），只是会话卡
+   用的是 `.autotaskcard` 这套骨架，故另起本地类名、样式落本文件（本目录不能引 redesign 的 css）。 */
+.reqcard__replaces {
+  grid-column: 2;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  word-break: break-word;
+}
+
 /* ── F. 列推进卡的「从 → 到」：值格里把两列名与箭头排成一行、垂直居中。 ──
    `.autotaskcard__v` 默认只是文本容器，这里需要行内 flex 才能让箭头居中不塌。 */
 .reqcard__move {

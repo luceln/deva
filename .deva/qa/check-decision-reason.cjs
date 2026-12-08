@@ -19,7 +19,7 @@
  * ## 取代对象的快照（`replaces`）
  *
  * 同一张 D 卡的另一个字段：这条候选打算取代哪条决策。它走同一条链（`addDecision` 的 `replaces`
- * → `seedForDecision` 的快照 → `DisplayBlock.reqdecision.replaces`），所以 R1–R8 也在这里断言；
+ * → `seedForDecision` 的快照 → `DisplayBlock.reqdecision.replaces`），所以 R1–R9 也在这里断言；
  * 快照不带 `status`、没有取代意图时**键不出现**（渲染层按「在不在」决定出不出三选项）。
  *
  * ## 反向验证（`--break`）
@@ -33,6 +33,8 @@
  *    → R1 / R2 / R4 应红；
  *  - `--break=replacesdisplay`：把 `chat-display.ts` 透传 `seed.replaces` 的那一行删掉
  *    → R4 应红（种子有、块没有 = 重开对话才看得到三选项）。
+ *  - `--break=stream`：把**渲染层** `store/chat.tsx` 的 `reqBlockFromSeed` 里透传 `replaces`
+ *    的那一行删掉 → R9 应红（流式卡静默丢字段，要重开对话才正常）。
  *
  * 破坏后仍全绿 = 这条判据量不到缺陷（假绿），脚本自己报错。
  *
@@ -310,6 +312,23 @@ const oldSidecarBlk = rebuild([toolUse('tu8', { cardId: 'card-1', conclusion: '�
   tu8: { status: 'pending', seed: legacySeed }
 })
 assert('R8 旧边车（种子无 replaces）重建不带这个键，不回落去查板', oldSidecarBlk !== null && !('replaces' in oldSidecarBlk), Object.keys(oldSidecarBlk ?? {}).join(','))
+
+/* ── R9：流式铸卡这条路（**渲染层** `reqBlockFromSeed`）也必须透传 replaces ──
+ * 主进程重建（R4）早就带；但 AI 刚提议那一刻，块是渲染层按种子自己拼的（`store/chat.tsx`）。
+ * `DisplayBlock.replaces` 是可选字段，那条逐字段手抄的路径漏抄它 TS 也不报错——会**静默丢**，
+ * 于是流式卡不显示「将取代『…』」、也出不了三选项，要重开一次对话（走主进程重建）才正常。
+ * 这里钉住那一行透传；`--break=stream` 把它删掉，这条必须变红。 */
+let chatStoreSrc = fs.readFileSync(
+  path.join(REPO, 'apps', 'desktop', 'src', 'renderer', 'src', 'store', 'chat.tsx'),
+  'utf8'
+)
+if (BREAK === 'stream')
+  chatStoreSrc = chatStoreSrc.replace('...(seed.replaces ? { replaces: seed.replaces } : {})', '')
+assert(
+  'R9 流式块（reqBlockFromSeed）透传 replaces，AI 刚提议时不用重开对话',
+  chatStoreSrc.includes('...(seed.replaces ? { replaces: seed.replaces } : {})'),
+  chatStoreSrc.includes('...(seed.replaces ? { replaces: seed.replaces } : {})') ? '有透传行' : '缺 replaces 透传'
+)
 
 try {
   fs.rmSync(ROOT, { recursive: true, force: true })
