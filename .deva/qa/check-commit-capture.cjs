@@ -22,7 +22,7 @@
  *
  * 把 `board-commit-capture.ts` 的源文本做两处破坏后重新打包跑到同一批断言上：
  *  - 删掉「换 sha 时删旧条目」那行 → 第 2 条必须变红；
- *  - 把 `parseCardSeqs` 换成不认识豁免的朴素正则 → 第 4 条必须变红。
+ *  - 把 `parseCardSeqs` 换成不认识豁免、且只认旧写法的朴素正则 → 第 4 条必须变红。
  * 若破坏后仍全绿，说明这套判据量不到缺陷（假绿），判据自己会报错。
  *
  * 用法：
@@ -89,22 +89,27 @@ function writeBoard(cards) {
 const cardOf = (id) => JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'board.json'), 'utf8')).cards.find((c) => c.id === id)
 
 /**
- * 打包 `board-commit-capture.ts`；`breakMode` 时把源文本做两处破坏再打包。
+ * 打包 `board-commit-capture.ts`；`breakMode` 时把源文本做一处破坏再打包
+ * （`'stale'` = 不删旧条目；`'parse'` = 卡号解析换成只认旧写法 `#N` 的朴素正则）。
+ * 两种破坏各自跑一个进程：`board-store` 的 `ensureLoaded()` 是一次性的，同一进程里换盘无效。
  * 临时文件落在 `SVC` 目录里，这样相对的 `./board-commits` 等导入仍能解析（用完即删）。
  */
 function bundleCapture(breakMode) {
   let src = fs.readFileSync(path.join(SVC, 'board-commit-capture.ts'), 'utf8')
-  if (breakMode) {
+  if (breakMode === 'stale') {
     src = src.replace(
       'if (stale) removeCommit(card.id, stale.sha)',
       '/* BREAK: 不再删旧条目，amend 会并存两条 */'
     )
+  }
+  if (breakMode === 'parse') {
     src = src.replace(
       'const seqs = parseCardSeqs(input.message)',
       'const seqs = Array.from(new Set((String(input.message).match(/#\\d+/g) || []).map((s: string) => Number(s.slice(1)))))'
     )
   }
-  const tmp = path.join(SVC, `.__cap_${breakMode ? 'break' : 'real'}_${process.pid}.ts`)
+  const tag = breakMode || 'real'
+  const tmp = path.join(SVC, `.__cap_${tag}_${process.pid}.ts`)
   fs.writeFileSync(tmp, src)
   const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
   fs.mkdirSync(OUT, { recursive: true })
@@ -149,73 +154,84 @@ function runScenarios(cap) {
   }
 
   /* 1. 同 sha 幂等。 */
-  const r1 = cap({ message: 'feat: 做完了 #1 / done', sha: SHA_A })
+  const r1 = cap({ message: 'feat: 做完了 Deva-1 / done', sha: SHA_A })
   assert('同 sha 挂一次成功', r1.length === 1 && r1[0].ok === true, JSON.stringify(r1))
-  cap({ message: 'feat: 做完了 #1 / done', sha: SHA_A })
+  cap({ message: 'feat: 做完了 Deva-1 / done', sha: SHA_A })
   assert('同 sha 再挂幂等（仍一条）', (cardOf('c1').commits || []).length === 1, JSON.stringify((cardOf('c1').commits || []).map((x) => x.sha.slice(0, 1))))
 
   /* 2. amend：同 message、新 sha → 替换旧条目。 */
-  cap({ message: 'feat: 做完了 #1 / done', sha: SHA_B })
+  cap({ message: 'feat: 做完了 Deva-1 / done', sha: SHA_B })
   const cm = cardOf('c1').commits || []
   assert('amend 同 message 换 sha → 用新 sha 替换旧条目', cm.length === 1 && cm[0].sha === SHA_B, JSON.stringify(cm.map((x) => x.sha.slice(0, 1))))
 
   /* 3. 改 message 换 sha → 不替换，并存两条（已知边界，见文件头）。 */
-  cap({ message: 'feat: 做完了并追加一句 #1 / done v2', sha: 'c'.repeat(40) })
+  cap({ message: 'feat: 做完了并追加一句 Deva-1 / done v2', sha: 'c'.repeat(40) })
   assert('改 message 换 sha → 不替换（并存两条，已知边界）', (cardOf('c1').commits || []).length === 2, String((cardOf('c1').commits || []).length))
 
-  /* 4. [skip-board] + 有 #N → 解析为空，根本不挂。 */
-  const r4 = cap({ message: 'feat: 加了东西 #1 [skip-board]', sha: 'd'.repeat(40) })
+  /* 4. [skip-board] + 有卡号 → 解析为空，根本不挂。 */
+  const r4 = cap({ message: 'feat: 加了东西 Deva-1 [skip-board]', sha: 'd'.repeat(40) })
   assert('[skip-board] 提交 → 解析为空、不挂', r4.length === 0, JSON.stringify(r4))
 
   /* 5. 卡不存在 → not-found（不静默）。 */
-  const r5 = cap({ message: 'feat: 不存在 #99 / x', sha: 'e'.repeat(40) })
+  const r5 = cap({ message: 'feat: 不存在 Deva-99 / x', sha: 'e'.repeat(40) })
   assert('卡不存在 → 返回 not-found（不静默吞）', r5[0] && r5[0].ok === false && r5[0].skipped === 'not-found', JSON.stringify(r5))
 
   /* 6. 已结项 → closed（不静默）。 */
-  const r6 = cap({ message: 'feat: 已结项 #2 / x', sha: 'f'.repeat(40) })
+  const r6 = cap({ message: 'feat: 已结项 Deva-2 / x', sha: 'f'.repeat(40) })
   assert('已结项卡 → 返回 closed（不静默吞）', r6[0] && r6[0].ok === false && r6[0].skipped === 'closed', JSON.stringify(r6))
 
-  /* 7. 豁免提交（无 #N）→ 空结果。 */
+  /* 7. 豁免提交（无卡号）→ 空结果。 */
   const r7 = cap({ message: 'chore: 没有卡号 / x', sha: '1'.repeat(40) })
   assert('豁免提交 → 空结果（不挂）', r7.length === 0, JSON.stringify(r7))
 
-  /* 8. #0 / 超号不算卡号（范围校验）。 */
-  const r8 = cap({ message: 'feat: 号不对 #0 #1234567', sha: '2'.repeat(40) })
-  assert('#0 与超号 → 解析为空、不挂', r8.length === 0, JSON.stringify(r8))
+  /* 8. Deva-0 / 超号不算卡号（范围校验）。 */
+  const r8 = cap({ message: 'feat: 号不对 Deva-0 Deva-1234567', sha: '2'.repeat(40) })
+  assert('Deva-0 与超号 → 解析为空、不挂', r8.length === 0, JSON.stringify(r8))
 
   return { pass, fail, lines }
 }
 
 function main() {
-  const ROOT = setupHome(BREAK ? 'break' : 'real')
-  const cap = bundleCapture(BREAK)
-  const r = runScenarios(cap.captureCommit)
-
-  console.log(BREAK ? '反向验证（破坏源文本后，断言应变红）' : '提交自动留痕')
-  for (const l of r.lines) console.log(l)
-
+  /*
+   * 反向模式跑两轮，各自独立进程：一次「不删旧条目」、一次「解析只认旧写法 #N」。
+   * 分成两轮是因为 `board-store` 的 `ensureLoaded()` 是一次性的——同一进程里重新装盘读不到新数据。
+   */
   if (BREAK) {
-    /*
-     * 反向模式：破坏后**必须有断言变红**，否则说明判据量不到缺陷（假绿）——这时要报错，
-     * 而不是把「红」当成通过。
-     */
-    const ok = r.fail > 0
-    console.log(`\n反向验证${ok ? '成立' : '失效（破坏后仍全绿 = 假绿）'}：PASS ${r.pass} / FAIL ${r.fail}`)
+    const a = runMode('stale')
+    const b = runMode('parse')
+    const okA = a.fail > 0
+    const okB = b.fail > 0
+    console.log('反向验证（破坏源文本后，断言应变红）')
+    console.log('\n破坏一：不删旧条目')
+    for (const l of a.lines) console.log(l)
+    console.log('\n破坏二：卡号解析只认旧写法 #N')
+    for (const l of b.lines) console.log(l)
+    console.log(`\n破坏一${okA ? '成立' : '失效（破坏后仍全绿 = 假绿）'}：PASS ${a.pass} / FAIL ${a.fail}`)
+    console.log(`破坏二${okB ? '成立' : '失效（破坏后仍全绿 = 假绿）'}：PASS ${b.pass} / FAIL ${b.fail}`)
+    /* 两处破坏各自必须量到缺陷；一处变红不能替另一处顶账。 */
+    process.exit(okA && okB ? 0 : 1)
+  }
+
+  const r = runMode(null)
+  console.log('提交自动留痕')
+  for (const l of r.lines) console.log(l)
+  console.log(`\n结果：PASS ${r.pass} / FAIL ${r.fail}`)
+  process.exit(r.fail ? 1 : 0)
+}
+
+/** 装一次盘、打包一次、跑一批断言；返回 { pass, fail, lines }。 */
+function runMode(breakMode) {
+  const ROOT = setupHome(breakMode || 'real')
+  try {
+    const cap = bundleCapture(breakMode)
+    return runScenarios(cap.captureCommit)
+  } finally {
     try {
       fs.rmSync(ROOT, { recursive: true, force: true })
     } catch {
       /* ignore */
     }
-    process.exit(ok ? 0 : 1)
   }
-
-  try {
-    fs.rmSync(ROOT, { recursive: true, force: true })
-  } catch {
-    /* ignore */
-  }
-  console.log(`\n结果：PASS ${r.pass} / FAIL ${r.fail}`)
-  process.exit(r.fail ? 1 : 0)
 }
 
 main()

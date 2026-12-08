@@ -42,29 +42,34 @@ const assert = (n, cond, d) => (cond ? ok(n, d) : bad(n, d))
 
 /** 同一批样例喂两份实现。每项 [message, 说明]。 */
 const SAMPLES = [
-  ['feat: 修 #21 / fix x', '单卡'],
-  ['feat: 修 #22 #23 / fix', '多卡'],
+  ['feat: 修 Deva-21 / fix x', '单卡'],
+  ['feat: 修 Deva-22 Deva-23 / fix', '多卡'],
   ['chore: 清理', '豁免 type'],
   ['feat: x [skip-board]', '显式豁免'],
-  ['fix: 修 #9 / ref #999', '英文侧 PR 号不当卡号'],
-  ['feat(board): 列滚动条不再挤压卡片 #21 / overlay the column scrollbar', '真实标题'],
+  ['fix: 修 Deva-9 / ref Deva-999', '英文侧号不当卡号'],
+  ['feat(board): 列滚动条不再挤压卡片 Deva-21 / overlay the column scrollbar', '真实标题'],
   ['feat: 没有卡号 / no card', '无卡号'],
   ['Merge branch dev into main', 'merge'],
   ['revert: 回退某提交', 'revert'],
-  ['fixup! feat: x #1', 'fixup'],
-  ['squash! feat: x #2', 'squash'],
-  ['docs(readme): 更新说明 #7 / update readme', 'docs 豁免'],
-  ['feat!: 破坏性 #31 / breaking', '破坏性 type'],
-  ['feat(test): 有 scope #32 / scoped', '带 scope'],
-  ['feat: 修 ＃23 / full-width', '全角 ＃'],
-  ['feat: 修 ＃24 ＃25 / full-width multi', '全角多卡'],
-  ['feat: 修 #0 / zero', '#0 不算'],
-  ['feat: 修 #1234567 / huge', '超号不算'],
-  ['feat: 修 #21 #1234567 / mixed', '合规号与超号混写'],
-  ['feat: 修 #21 / ref ＃999', '英文侧全角号'],
-  ['feat: 多个 #5 #5 #6', '重复去重'],
+  ['fixup! feat: x Deva-1', 'fixup'],
+  ['squash! feat: x Deva-2', 'squash'],
+  ['docs(readme): 更新说明 Deva-7 / update readme', 'docs 豁免'],
+  ['feat!: 破坏性 Deva-31 / breaking', '破坏性 type'],
+  ['feat(test): 有 scope Deva-32 / scoped', '带 scope'],
+  ['feat: 修 deva-23 / lowercase', '小写容错（算卡号）'],
+  ['feat: 修 Deva-34 / 大小写混写', '规范大写'],
+  ['feat: 修 Deva-0 / zero', 'Deva-0 不算'],
+  ['feat: 修 Deva-1234567 / huge', '超号不算'],
+  ['feat: 修 Deva-21 Deva-1234567 / mixed', '合规号与超号混写'],
+  ['feat: 修 Deva-21 / ref Deva-999', '英文侧号'],
+  ['feat: 多个 Deva-5 Deva-5 Deva-6', '重复去重'],
+  ['feat: 修 #34 / 旧格式已废弃', '旧 #N 不再算卡号'],
+  ['feat: 修 ＃34 / 旧格式全角', '旧 ＃N 不再算卡号'],
+  ['feat: 修 Deva21 / no dash', '缺连字符不算'],
+  ['feat: 修 Devax-12 / glued', '前缀粘连不算'],
+  ['feat: 修 Deva-21，顺带补注释 / cjk after', '数字后紧跟中文'],
   ['', '空消息'],
-  ['feat: 只有英文 #21 side', '无中文分隔（整行都算中文侧）']
+  ['feat: 只有英文 Deva-21 side', '无中文分隔（整行都算中文侧）']
 ]
 
 function loadTs() {
@@ -91,7 +96,33 @@ console.log('双写一致性')
 for (const [msg, label] of SAMPLES) {
   assert(`TS 与 JS 的 parseCardSeqs 一致（${label}）`, JSON.stringify(ts.parseCardSeqs(msg)) === JSON.stringify(js.parseCardSeqs(msg)), `${JSON.stringify(ts.parseCardSeqs(msg))} vs ${JSON.stringify(js.parseCardSeqs(msg))}`)
   assert(`TS 与 JS 的 isExemptCommit 一致（${label}）`, ts.isExemptCommit(msg) === js.isExemptCommit(msg), `${ts.isExemptCommit(msg)} vs ${js.isExemptCommit(msg)}`)
+  /* 读历史提交用的宽松版也要双写一致——它和主正则一样容易改一边忘一边。 */
+  assert(
+    `TS 与 JS 的 parseLegacyCardSeqs 一致（${label}）`,
+    JSON.stringify(ts.parseLegacyCardSeqs(msg)) === JSON.stringify(js.parseLegacyCardSeqs(msg)),
+    `${JSON.stringify(ts.parseLegacyCardSeqs(msg))} vs ${JSON.stringify(js.parseLegacyCardSeqs(msg))}`
+  )
 }
+
+/*
+ * 旧格式已废弃：这条不比对两份实现（它们可能一起错），而是直接钉住**期望结果**。
+ * 只有上面那种「两边一致」的话，两边一起退回 `#N` 也是绿的。
+ */
+console.log('\n卡号格式（直接断言期望，防两份实现一起退回旧写法）')
+const EXPECT = [
+  ['feat: 修 Deva-34 / new', [34]],
+  ['feat: 修 deva-34 / lower', [34]],
+  ['feat: 修 Deva-0 / zero', []],
+  ['feat: 修 Devax-12 / glued', []],
+  ['feat: 修 #34 / old', []],
+  ['feat: 修 ＃34 / old full-width', []]
+]
+for (const [msg, want] of EXPECT) {
+  assert(`parseCardSeqs(${JSON.stringify(msg)}) = ${JSON.stringify(want)}`, JSON.stringify(ts.parseCardSeqs(msg)) === JSON.stringify(want), JSON.stringify(ts.parseCardSeqs(msg)))
+}
+/* 历史宽松版必须两种都认，否则历史提交的自动留痕会断。 */
+assert('历史宽松版认旧格式', JSON.stringify(ts.parseLegacyCardSeqs('feat: 修 #34 / old')) === '[34]', JSON.stringify(ts.parseLegacyCardSeqs('feat: 修 #34 / old')))
+assert('历史宽松版认新格式', JSON.stringify(ts.parseLegacyCardSeqs('feat: 修 Deva-34 / new')) === '[34]', JSON.stringify(ts.parseLegacyCardSeqs('feat: 修 Deva-34 / new')))
 
 /* 上限常数两处同值：改一处不改另一处会静默放宽/收紧。 */
 console.log('\n常数一致')

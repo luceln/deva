@@ -311,7 +311,7 @@ export function unarchiveProject(id: string): BoardWriteResult<BoardProject> {
  * 的作用域是项目」，界面据此弹「卡号变了」的对照清单。
  *
  * **但当前实现里 `seq` 不是按项目编号的**：`lastSeq` 是模块级单值（`let lastSeq = 0`），
- * `nextSeq()` 全局递增，卡号 `#N` 全局唯一。所以迁卡**不改 `seq`**，
+ * `nextSeq()` 全局递增，卡号（提交信息里写作 `Deva-N`）全局唯一。所以迁卡**不改 `seq`**，
  * `moved` 里 `from` 与 `to` **恒相等**。
  *
  * 为什么不「顺手把编号改成按项目」：那会连带改动 `lastSeq` 的语义、`docs/<projectId>/req/0007-`

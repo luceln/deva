@@ -759,7 +759,7 @@ export function registerGitIpc(): void {
       await fs.writeFile(tmp, message, 'utf8')
       const res = await runGit(dir, ['commit', '-F', tmp])
       if (res.code === 0) {
-        // [二开] 自动留痕：按 message 里的 #N 把这次提交挂到对应卡上；失败不影响「提交成功」的结论。
+        // [二开] 自动留痕：按 message 里的卡号（`Deva-N`）把这次提交挂到对应卡上；失败不影响「提交成功」的结论。
         try {
           const sha = (await runGit(dir, ['rev-parse', 'HEAD'])).stdout.trim()
           captureCommit({ dir, message, sha })
