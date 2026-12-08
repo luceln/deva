@@ -1111,10 +1111,10 @@ export interface BoardCardDetailPatch {
  */
 export type BoardWriteResult<T> =
   | { ok: true; card: T }
-  /** `not-found` / `invalid` / `forbidden` / `conflict`：什么都没改。`write-failed`：**内存已改**，带新值。 */
+  /** `not-found` / `invalid-target` / `invalid` / `forbidden` / `conflict`：什么都没改。`write-failed`：**内存已改**，带新值。 */
   | {
       ok: false
-      reason: 'not-found' | 'write-failed' | 'invalid' | 'forbidden' | 'conflict'
+      reason: 'not-found' | 'invalid-target' | 'write-failed' | 'invalid' | 'forbidden' | 'conflict'
       message?: string
       card?: T
     }

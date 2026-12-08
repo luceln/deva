@@ -171,6 +171,8 @@ const assert = (n, cond, d) => {
 async function main() {
   const M = await bundle()
   const AI = { id: 'general', name: 'General' }
+  /* 人：`isHuman` 认 `kind: 'human'` + `id: 'user'`（见 `board-store.ts`）；驳回只能人来点。 */
+  const HUMAN = { kind: 'human', id: 'user', name: '本机用户' }
 const toolUse = (id, args) => ({
   role: 'assistant',
   content: [{ type: 'tool_use', id, name: 'board_propose_decision', input: args }]
@@ -279,9 +281,14 @@ assert(
   JSON.stringify({ conclusion: seedReplacing?.replaces?.conclusion, reason: String(seedReplacing?.replaces?.reason).slice(0, 20) })
 )
 assert(
-  'R3 快照只有 id / conclusion / reason 三个键（状态是活数据，不进快照）',
-  JSON.stringify(Object.keys(seedReplacing?.replaces ?? {}).sort()) === JSON.stringify(['conclusion', 'id', 'reason']),
+  'R3 快照只有 id / conclusion / reason / status 四个键（状态是发起时刻的，不存实时值）',
+  JSON.stringify(Object.keys(seedReplacing?.replaces ?? {}).sort()) === JSON.stringify(['conclusion', 'id', 'reason', 'status']),
   JSON.stringify(Object.keys(seedReplacing?.replaces ?? {}))
+)
+assert(
+  'R3b 快照里的 status 是「待确认」（目标当时的状态）',
+  seedReplacing?.replaces?.status === 'proposed',
+  String(seedReplacing?.replaces?.status)
 )
 const blkReplacing = rebuild([toolUse('tu6', { cardId: 'card-1', conclusion: '改用短句重写失败提示', stage: 'detail' })], {
   tu6: { status: 'pending', seed: seedReplacing }
@@ -347,6 +354,74 @@ assert(
   'R10 批量卡确认带 replaces 的候选时能带 replace:false（仅采纳新的）',
   batchSrc.includes(BATCH_PAYLOAD),
   batchSrc.includes(BATCH_PAYLOAD) ? '有载荷行' : '缺 replace:false 载荷'
+)
+
+/*
+ * ── 11. 拒绝「取代已驳回 / 已失效」的目标（提议阶段就拦）──────────────────────
+ *
+ * 真机复现过的一种静默失效：AI 把一条已驳回的决策 id 传给 `supersedesDecisionId`，提议照样通过，
+ * 卡上还写着「将取代一条已确认决策」；点确认后新条静默落 `confirmed`、旧条一字未动
+ * （确认流里「旧条仍可被取代才做第二笔」那个条件直接跳过），回执只说「已入库」。
+ * 用户以为自己取代了别人，实际什么都没发生——没有任何人告诉他。
+ *
+ * 所以在提议阶段就拒（`invalid-target`，与 `not-found` 分开：后者会让模型以为自己查错板了）。
+ * 判据两条：**被拒** + **磁盘业务字段零变化**（比整份字节：这里没有任何别的写入会掺进来，
+ * 若将来有，改成比 `cards[0].decisions` 的长度与逐条 id）。
+ */
+const rejectDec = M.addDecision(
+  'card-1',
+  { conclusion: '被驳回的决策', reason: '先驳回的理由', scope: 'renderer', stage: 'detail', status: 'proposed' },
+  AI
+)
+assert('Q0 造一条决策再驳回（前提）', rejectDec.ok === true, JSON.stringify(rejectDec).slice(0, 80))
+const rejectId = rejectDec.card.decisions[rejectDec.card.decisions.length - 1].id
+M.setDecisionStatus('card-1', rejectId, { status: 'rejected', rejectReason: '用户先驳回' }, HUMAN)
+const beforeBad = fs.readFileSync(BOARD, 'utf8')
+const badReplaces = M.addDecision(
+  'card-1',
+  {
+    conclusion: '试图取代已驳回',
+    reason: '不该通过的理由',
+    scope: 'renderer',
+    stage: 'detail',
+    status: 'proposed',
+    replaces: rejectId
+  },
+  AI
+)
+assert(
+  'Q1 取代已驳回的决策 → 提议被拒（invalid-target，不静默通过）',
+  badReplaces.ok === false && badReplaces.reason === 'invalid-target',
+  JSON.stringify(badReplaces).slice(0, 140)
+)
+const sameBytes = fs.readFileSync(BOARD, 'utf8') === beforeBad
+assert('Q2 被拒时 board.json 业务字段零变化（没有任何新决策落盘）', sameBytes, sameBytes ? '字节相同' : 'board.json 被改写')
+
+/* 已失效的目标同理（文案要区分「已驳回」与「已失效」，用户才知道该怎么办）。 */
+const supA = M.addDecision(
+  'card-1',
+  { conclusion: '将被标失效的决策', reason: '它的理由', scope: 'renderer', stage: 'detail', status: 'proposed' },
+  AI
+)
+const supB = M.addDecision(
+  'card-1',
+  { conclusion: '取代它的决策', reason: '新理由', scope: 'renderer', stage: 'detail', status: 'proposed' },
+  AI
+)
+const supAId = supA.card.decisions[supA.card.decisions.length - 1].id
+const supBId = supB.card.decisions[supB.card.decisions.length - 1].id
+M.setDecisionStatus('card-1', supAId, { status: 'superseded', supersedes: supBId }, HUMAN)
+const badSuperseded = M.addDecision(
+  'card-1',
+  { conclusion: '试图取代已失效', reason: '不该通过的理由', scope: 'renderer', stage: 'detail', status: 'proposed', replaces: supAId },
+  AI
+)
+assert(
+  'Q3 取代已失效的决策 → 同样 invalid-target，且文案说「已失效」',
+  badSuperseded.ok === false &&
+    badSuperseded.reason === 'invalid-target' &&
+    /已失效/.test(badSuperseded.message ?? ''),
+  JSON.stringify(badSuperseded).slice(0, 140)
 )
 
 try {

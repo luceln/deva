@@ -543,15 +543,16 @@ async function main() {
    * 会话里那张 D 卡要出「仅采纳新的」第三选项，得先说清「将取代『旧结论』」——这个快照必须由
    * `board_propose_decision` 当场写进提议种子（`reqproposal.replaces`），界面才拿得到。
    * 抄的是**旧条**的结论与理由（这里两者都与新候选不同，抄错了一比就露）。
+   * `status` 是发起时刻旧条的状态（这里 d-new 已确认）。
    */
   const replacedSnapshot = proposed.reqproposal ? proposed.reqproposal.replaces : undefined
   assert(
-    'N2b 回执种子里带「将取代」快照（旧条的结论 + 理由，不是新条的）',
+    'N2b 回执种子里带「将取代」快照（旧条的结论 + 理由 + 状态，不是新条的）',
     !!replacedSnapshot &&
       replacedSnapshot.id === 'd-new' &&
+      replacedSnapshot.status === 'confirmed' &&
       replacedSnapshot.conclusion === '决策结论 d-new' &&
-      replacedSnapshot.reason === '理由 d-new' &&
-      !('status' in replacedSnapshot),
+      replacedSnapshot.reason === '理由 d-new',
     JSON.stringify(replacedSnapshot)
   )
   assert(
@@ -649,7 +650,7 @@ async function main() {
     (chain.split('\n').find((l) => l.includes('已被决策')) ?? '(无)').trim()
   )
 
-  /* 旧条已不可被取代时：候选仍然要能确认（不能因为一条早没意义的意图把人卡死）。 */
+  /* 旧条已不可被取代时：**提议阶段就拒**（invalid-target）；确认流那层作为纵深保留——用旧数据验。 */
   D.setDecisionStatus('card-14', oldAId, { status: 'proposed' }, HUMAN) /* 先撤回裁决，再驳回，造出旧条已驳回 */
   D.setDecisionStatus('card-14', oldAId, { status: 'rejected', rejectReason: '还是别改了' }, HUMAN)
   const newC = D.addDecision(
@@ -657,12 +658,28 @@ async function main() {
     { conclusion: '新结论 C', reason: '再试一次', scope: 'main/services/tools.ts', status: 'proposed', replaces: oldAId },
     { id: 'ai-1', name: 'AI', kind: 'agent' }
   )
-  const newCId = newC.ok ? newC.card.decisions[newC.card.decisions.length - 1].id : 'none'
-  const confC = D.setDecisionStatus('card-14', newCId, { status: 'confirmed' }, HUMAN)
   assert(
-    'P7 旧条已驳回 → 新条照样能确认（只清意图，不报错、不把用户卡死）',
-    confC.ok === true && decOf('card-14', newCId).status === 'confirmed' && !('replaces' in decOf('card-14', newCId)),
-    JSON.stringify({ ok: confC.ok, status: decOf('card-14', newCId).status, replaces: decOf('card-14', newCId).replaces })
+    'P7 旧条已驳回 → 提议阶段就拒（invalid-target，不静默通过）',
+    newC.ok === false && newC.reason === 'invalid-target',
+    JSON.stringify(newC).slice(0, 140)
+  )
+  /*
+   * 旧数据（本轮之前落盘的 stale `replaces`）→ 确认时仍然只清意图、不报错。
+   * 这是 `setDecisionStatus` 里的纵深：不能因为一条早没意义的意图把用户卡死。
+   */
+  const staleC = D.addDecision(
+    'card-14',
+    { conclusion: '旧数据 C', reason: '再试一次', scope: 'main/services/tools.ts', status: 'proposed' },
+    { id: 'ai-1', name: 'AI', kind: 'agent' }
+  )
+  const staleCId = staleC.ok ? staleC.card.decisions[staleC.card.decisions.length - 1].id : 'none'
+  staleC.card.decisions.find((d) => d.id === staleCId).replaces = oldAId /* 模拟旧数据残留的取代意图 */
+  const confC = D.setDecisionStatus('card-14', staleCId, { status: 'confirmed' }, HUMAN)
+  const confCNow = staleC.card.decisions.find((d) => d.id === staleCId)
+  assert(
+    'P7b 旧数据带失效目标 → 确认时只清意图、不报错（纵深保留）',
+    confC.ok === true && confCNow.status === 'confirmed' && !('replaces' in confCNow),
+    JSON.stringify({ ok: confC.ok, status: confCNow?.status, replaces: confCNow?.replaces })
   )
   assert('P8 旧条状态没被这条路径改（仍 rejected）', decOf('card-14', oldAId).status === 'rejected', decOf('card-14', oldAId).status)
 

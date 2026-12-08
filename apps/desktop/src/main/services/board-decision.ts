@@ -46,6 +46,9 @@ import { transaction } from './board-tx'
  *    误判成 `semantic` 会让卡被建议退回澄清，误判成 `detail` 只是少一次建议。
  *  - `replaces` 指向本卡上不存在的决策 → `not-found`。取代只能卡内成链：界面在卡内查取代者，
  *    跨卡会让「顺着链找到新的那条」这个用途失效。
+ *  - `replaces` 指向的决策当前是「已驳回」/「已失效」→ **`invalid-target`**（不是 `not-found`）。
+ *    这两种状态已经没有「可被取代」的余地，放进来会在确认时静默丢弃取代意图
+ *    （见函数内注释与 `setDecisionStatus` 的 `replace` 分支）。
  *  - 卡已结项 → `invalid`。结项后不能再改结论。
  */
 export function addDecision(
@@ -79,10 +82,31 @@ export function addDecision(
    * 而「顺着链找到新的那条」正是这个字段存在的理由。
    */
   const replaces = typeof input.replaces === 'string' ? input.replaces.trim() : ''
-  if (replaces && !(c.decisions ?? []).some((x) => x.id === replaces)) {
+  const replaced = replaces ? (c.decisions ?? []).find((x) => x.id === replaces) : undefined
+  if (replaces && !replaced) {
     return { ok: false, reason: 'not-found', message: `这张卡上没有要取代的那条决策：${replaces}` }
   }
-
+  /*
+   * **目标必须还有「可被取代」的余地**：只有待确认 / 已确认的决策能被取代。
+   *
+   * 为什么要在提议阶段就拦（而不是等确认时跳过）：目标是已驳回 / 已失效时，确认流会走到
+   * 「旧条已不可被取代 → 只清掉意图、不报错」那条路（见 `setDecisionStatus`）——新条静默变
+   * 已确认，取代意图被丢弃，而回执还说「已入库」。用户以为自己取代了别人，实际什么都没发生。
+   *
+   * 单独一个 `invalid-target`（不并进 `not-found`）：两者对模型的意义不同。`not-found` 是
+   * 「你查错了 / id 抄错了」，它会回去再查一遍板；`invalid-target` 是「目标存在但状态不对」，
+   * 正确动作是换一个目标（或让用户重新考虑那条），不该重复查板。
+   */
+  if (replaced && replaced.status !== 'proposed' && replaced.status !== 'confirmed') {
+    return {
+      ok: false,
+      reason: 'invalid-target',
+      message:
+        `要取代的那条决策当前是「${replaced.status === 'rejected' ? '已驳回' : '已失效'}」，不能被取代：` +
+        `只有待确认 / 已确认的决策可以。请改用另一条目标；若确实要推翻它，先让用户在会话里把它恢复成待确认。` +
+        `（决策 id：${replaced.id}）`
+    }
+  }
   const stage: BoardDecision['stage'] =
     input.stage === 'semantic' || input.stage === 'scope' ? input.stage : 'detail'
   const now = Date.now()

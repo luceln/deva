@@ -102,18 +102,27 @@ export function seedForDecision(
   const c = getCard(cardId)
   if (!c) return null
   /*
-   * 取代对象的**快照**：按 id 在同一张卡的 `decisions` 里查那条旧决策，抄下当时的结论与理由。
+   * 取代对象的**快照**：按 id 在同一张卡的 `decisions` 里查那条旧决策，抄下当时的结论与理由，
+   * 连同**当时的状态**（界面要按它决定措辞：目标待确认时不能说「将取代一条已确认决策」）。
    * 为什么抄而不是留 id：见 `ReqDecisionReplaces` —— 种子存的是提议时刻的样子，
    * 旧条事后被改 / 被删都不该让这张历史卡变样。
    *
-   * 查不到时**整个键不出现**（不是给个空壳/`undefined`）：界面按 `replaces` 在不在决定要不要
-   * 出三选项，一个 `{ id, conclusion: '', reason: '' }` 的空壳会让它画一句「将取代『』」。
-   * 走到这里查不到，只可能是调用方传了一个已经被删掉的 id——`addDecision` 那边同样按
-   * 「指向不存在的决策」拒掉，两份判断各自兜住自己那一侧。
+   * 查不到、或目标已经不在「待确认 / 已确认」→ **整个 `replaces` 键不出现**（不给半个壳）：
+   * 界面按这个键在不在决定出不出三选项，给个空壳会画出「将取代『』」。
+   * 走到这一步的隐患已经被 `addDecision` 的 `invalid-target` 在提议阶段拦住，这里只是
+   * 读旧数据（导入的板 / 手改的 board.json）时的兜底——两边各兜自己那一侧。
    */
   const target = decision.replacesDecisionId
     ? c.decisions?.find((d) => d.id === decision.replacesDecisionId)
     : undefined
+  /*
+   * 目标必须还有「可被取代」的余地：只有待确认 / 已确认的决策能被取代。
+   * 构造点显式收窄 `status`（协议里 `status` 必填），拿不到就整个键不出现。
+   */
+  const replaces =
+    target && (target.status === 'proposed' || target.status === 'confirmed')
+      ? { id: target.id, status: target.status, conclusion: target.conclusion, reason: target.reason }
+      : undefined
   return {
     kind: 'reqdecision',
     cardId: c.id,
@@ -126,8 +135,8 @@ export function seedForDecision(
     stage: decision.stage,
     /* 落板后那条决策的 id，供确认 / 驳回按 id 精确定位（旧边车没有则不写）。 */
     ...(decision.decisionId ? { decisionId: decision.decisionId } : {}),
-    /* 打算取代的那条（快照）；没这个意图、或按 id 查不到时不带这个键。 */
-    ...(target ? { replaces: { id: target.id, conclusion: target.conclusion, reason: target.reason } } : {})
+    /* 打算取代的那条（快照）；没这个意图、或目标已不可被取代时不带这个键。 */
+    ...(replaces ? { replaces } : {})
   }
 }
 
