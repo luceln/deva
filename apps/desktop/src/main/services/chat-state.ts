@@ -35,6 +35,38 @@ export const pendingPlan = new Map<
   { resolve: (verdict: PlanVerdict | null) => void; turnId: string; sessionId: string }
 >()
 
+/**
+ * 待主智能体答复的 ask_main 求援（键 → resolve + 所属轮次）；`null` 表示取消/中止。
+ *
+ * **与 `pendingAsk` 的区别**：resolve 收到的是一段自然语言指令（可能含「别做这个了，改派给 X」），不是表单答案；
+ * 问的对象也不是用户——入口是成员会话的 `ask_main` 工具，答复走主对话的 `ask_main_reply`，全程不弹用户卡片。
+ * 叫醒主会话由调用方走 `enqueueNotice(wake: true)`（见 chat-members.ts memberSideTool），所以**不受派任务时的
+ * wake 档位影响**：`never` 派来的成员求助也照样叫醒主会话。
+ */
+export const pendingAskMain = new Map<
+  string,
+  { resolve: (answer: string | null) => void; turnId: string; sessionId: string }
+>()
+
+/**
+ * 本轮已经问过主智能体的回合（turnId）：`ask_main` 的「一轮只许问一次」计数。
+ * 键是回合而非会话——成员同一个会话可以有好几轮，每轮各许问一次。轮末在 `chat-turns.ts` 的 finally 里删
+ * （同 `turnWaitMs`），不删会随回合数一直涨。
+ */
+const askMainUsed = new Set<string>()
+
+/** 记下本轮问过主智能体；返回是否首次（false = 这一轮已经问过了，本次调用应拒绝）。 */
+export function markAskMainUsed(turnId: string): boolean {
+  if (askMainUsed.has(turnId)) return false
+  askMainUsed.add(turnId)
+  return true
+}
+
+/** 轮末清理（见 markAskMainUsed）。 */
+export function clearAskMainUsed(turnId: string): void {
+  askMainUsed.delete(turnId)
+}
+
 /** 待用户处理的「请求挂载工作区」（键 → resolve + 所属轮次）；null 表示暂不挂载/取消/中止。 */
 export const pendingMount = new Map<
   string,
@@ -143,6 +175,12 @@ export function releasePending(turnId?: string): void {
   for (const [key, p] of pendingPlan)
     if (mine(p)) {
       pendingPlan.delete(key)
+      p.resolve(null)
+    }
+  // 等主智能体答复的求援同样按「取消」解开（成员那一轮接着收尾）；不清会让被中止的成员永远挂在那一个工具上。
+  for (const [key, p] of pendingAskMain)
+    if (mine(p)) {
+      pendingAskMain.delete(key)
       p.resolve(null)
     }
   // 挂载请求按「未挂载」解开（循环内会先判 aborted 再收尾，不会被误记成用户拒绝）。

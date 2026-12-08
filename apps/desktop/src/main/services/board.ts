@@ -63,6 +63,7 @@ export const BOARD_BRIEF =
 export const BOARD_GUIDE = [
   '- 多项目：几乎所有 board_* 工具都要先知道项目 id。不确定当前项目时先调 board_projects，别猜；项目 id 与看板侧栏的项目一一对应。',
   '- 典型闭环：board_list 看有什么 → board_get 读某张卡的全部内容（评论 / 决策 / 提交 / 验收 / 里程碑）→ 改代码 → board_comment 带 parentId 回复那条未解决评论，同时用 commits 挂这次提交，一次调用做完「写回复 + 挂提交 + 把被回复那条标已解决」。',
+  '- 推列时机：**每一格在它真正发生的那一刻推**，不要攒到最后一起补——澄清对齐完就推 clarified、方案定了就推 planned，**动手写代码之前**先推 building。卡落后多格时补推会让你连调几次 board_move，用户被连续确认好几次，而那些确认都在事情已经做完之后，确认门就失去意义了（它的用处是动手之前拦一下）。',
   '- 动手改代码前先用 board_decisions 查那个模块 / 文件上已经定了什么，别推翻已确认的决策。',
   '- board_propose_decision 记新决策时 reason 必填且要有实际理由：写「用方案 B，因为 A 会改公共接口、影响三个下游」，不写「我觉得 B 好」。scope 填模块名或文件路径，将来改那个文件前能查到。',
   '- board_create 只能建草稿（用户点确认后才成真卡），建前先 board_search 查重。project 省略时按当前挂载目录推导，推导不出会报错要求显式指定——不会静默落到默认项目。',
@@ -70,10 +71,20 @@ export const BOARD_GUIDE = [
   '- seq 是全局唯一编号（#N），跨项目列卡时一定看项目名：#7 在不同项目里是不同的卡。',
   '- 卡的产出物是**提交**（commits），不是产物文件；board_link_commit 把提交挂到卡上。',
   '- 验收用 board_verify 记（**结论由你写，界面只读**，用户发现问题会在评论里说）。按用例维度记：同一个 title 再写一次＝重跑，上一次的结论自动进 history。跑过就写 pass、没跑写 pending、跑失败写 fail 并在 evidence 里放真实输出——这条账是给用户看的，谎报只会让人以为验过了。',
+  '- 每次交付 / 推进后要补的留痕清单（**漏了没有任何人会提醒你，别等用户来问**）：① 里程碑——往前换列已自动回刷一条，需要「为什么 / 卡在哪 / 验证了什么」的细节时再补一次 board_milestone；② 进展评论——做了什么、发现了什么、怎么解决的；③ 验收——跑过就写 pass，没跑写 pending，失败写 fail 并附真实输出。',
   '- 子卡进度用 board_child_state：「先不做」＝shelved: true（**不改变状态**，解冻后回到原状态），「不做了」＝state 取 dropped，两件事别混。已搁置时改状态会被拒，要先解冻。',
   '- 里程碑用 board_milestone 回刷（**你写，界面只读**）：推进到一个阶段就在时间线上记一条「发生了什么事」。同一个 stage 可以写多条（推进被退回又来一次 = 两件事），别为了「去重」把它合并成一条。link 只能带 commit（本版没有 CR 实体）；把「为什么/细节」写进 detail。',
   '- 结项（close）不用你写：用户点结项时系统自动落一条。你写的是「我判断可以结了」。'
 ].join('\n')
+
+// ── 留痕缺口（board-record-gaps） ────────────────────────────────────────────
+
+/*
+ * 判定本身在 `board-record-gaps.ts`（纯函数，与结项准入共用 `missingCoreRecords`）。
+ * 这里再导出一下，让工具层 / 会话层 / 判据只从看板门面取——别处不要直接 import 那个文件，
+ * 否则「判定唯一源」会变成「有一个地方绕过门面」的猜想。
+ */
+export { recordGaps, missingCoreRecords, STALE_DAYS, type RecordGap, type RecordGapKind } from './board-record-gaps'
 
 // ── 存储底层（board-store） ─────────────────────────────────────────────────
 
@@ -121,6 +132,7 @@ export {
   saveDetail,
   setColumn,
   setColumnWithNote,
+  columnMilestoneStage,
   updateCard
 } from './board-card'
 

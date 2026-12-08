@@ -70,9 +70,10 @@ import { COMMIT_MANY } from './board-commits-many'
  * `sess_preview_1` 的演示草稿卡，用来验「胶囊出现 → 点开确认窗 → 转正 + 入 claims」。
  * 从 v6 ↑ v7，让旧 v6 快照自动失效、回落到含这张草稿卡的新种子。旧 v6 还含 `card_req_7` 的认领。
  */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v8'
-/** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。 */
-const BOARD_STORAGE_VERSION = 8
+const BOARD_STORAGE_KEY = 'deva:board-mock:v11'
+/** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
+ *  本轮从 8 ↑ 9：`dc_7_1` 补了 `replaces`（「将取代『旧结论』」那条演示数据），旧快照不失效就看不到。 */
+const BOARD_STORAGE_VERSION = 9
 
 /** 看板持久化快照的形状。`cards` 是原样存的 boardCards（Record 数组）。 */
 interface BoardPersistSnapshot {
@@ -186,8 +187,10 @@ function createMockApi(): Record<string, unknown> {
   /* 配置是唯一一份「跨调用保持」的状态：config.set 写进来，config.getSync 读得到，
      否则改主题/语言后界面会立刻弹回，看起来像坏了。
      **跨刷新也要保持**（与真实主进程写 config.json 一致）：主题、语言、左栏宽度 / 收起态都是用户偏好，
-     刷新就丢会让人以为「改了没生效」。落 localStorage，读到坏数据就回落种子。 */
-  const CONFIG_STORAGE_KEY = 'deva:config-mock:v1'
+     刷新就丢会让人以为「改了没生效」。落 localStorage，读到坏数据就回落种子。
+     v2：旧键里的 models.providers 是历史回写（全 disabled、无模型），会遮住 CONFIG 里
+     新配的可用模型；升版本号让新种子生效。旧键保留不删。 */
+  const CONFIG_STORAGE_KEY = 'deva:config-mock:v2'
   const readConfig = (): Record<string, unknown> => {
     try {
       const raw = localStorage.getItem(CONFIG_STORAGE_KEY)
@@ -1061,9 +1064,18 @@ function createMockApi(): Record<string, unknown> {
         boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
         return Promise.resolve(okCard(next))
       },
-      /* 改状态。`superseded` 允许不给 `supersedes`（mock 里不强求：界面这一轮没有「被哪条取代」
-         的选择控件，W3 才需要）。真实实现要按协议要求必填。
-         **第 5 个参数 `rejectReason`** 与主进程 `BoardDecisionStatusInput.rejectReason` 同口径：
+      /* 改状态。四处与主进程 `board-decision.ts` 的 `setDecisionStatus` **逐条对齐**——别按
+         「mock 宽松点没事」处理：mock 比真机宽松正是这轮踩到的坑（预览里点得通、接真机回 `invalid`，
+         用户以为功能坏了）。对齐的是：
+           1. `superseded` **必须给 `supersedes`**（协议要求，缺了主进程直接 invalid）；
+           2. **只有待确认 / 已确认能被标失效**：已驳回（这条方案本身被否过）、已失效（已在链上）
+              再被取代会让取代链断在半路，主进程回 invalid，mock 也要回；
+           3. 状态真变了才写 `decidedAt`（`confirmed → confirmed` 只改结论不算新裁决）；
+           4. 确认一条带 `replaces` 的候选 = **两笔写**：本条 `confirmed` + 它要取代的旧条 `superseded`
+              （旧条 `supersedes` 反向指向本条），意图随后清掉；旧条已不可被取代时只清意图、不报错
+              （不能因为一条失效的意图让用户确认不了）。`replace === false`（「仅采纳新的」）
+              = **只确认本条、旧条原样留着**，同样把 `replaces` 意图清掉。
+         **第 5 个参数 `rejectReason`** 与 `BoardDecisionStatusInput.rejectReason` 同口径：
          驳回时把理由并进同一次写；切到别的状态一律丢掉理由（理由只属于「被驳回」那条）。
          身份校验（AI 不能写 confirmed / rejected）mock 不做——预览里点按钮的永远是人。 */
       setDecisionStatus: (
@@ -1071,14 +1083,39 @@ function createMockApi(): Record<string, unknown> {
         decisionId: string,
         status: string,
         supersedes?: string,
-        rejectReason?: string
-      ) =>
-        writeCard(cardId, (cur, at) => {
-          const list = ((cur.decisions as Array<Record<string, unknown>>) ?? []).map((d) => {
+        rejectReason?: string,
+        replace?: boolean
+      ) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const target = ((cur.decisions as Array<Record<string, unknown>>) ?? []).find((d) => d.id === decisionId)
+        if (!target) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        /* 语义约束放在写之前：命中就直接回 `invalid`，一个字都不落盘。 */
+        if (status === 'superseded') {
+          if (!supersedes || !String(supersedes).trim())
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: '标为「已失效」时必须给出被哪条决策取代（supersedes）'
+            })
+          if (target.status !== 'proposed' && target.status !== 'confirmed')
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `这条决策当前是「${target.status === 'rejected' ? '已驳回' : '已失效'}」，不能被取代：只有待确认 / 已确认的决策可以标为已失效`
+            })
+        }
+        return writeCard(cardId, (cur2, at) => {
+          const list = ((cur2.decisions as Array<Record<string, unknown>>) ?? []).map((d) => {
             if (d.id !== decisionId) return d
             const next: Record<string, unknown> = { ...d, status }
             if (status === 'superseded' && supersedes) next.supersedes = supersedes
             else delete next.supersedes
+            /* 裁决时刻：状态真变了才写（同主进程）。转回 `proposed`（「重新考虑」）＝撤回裁决，删字段。 */
+            if (d.status !== status) {
+              if (status === 'proposed') delete next.decidedAt
+              else next.decidedAt = at
+            }
             if (status === 'rejected') {
               const reason = typeof rejectReason === 'string' ? rejectReason.trim() : ''
               /* 缺失 = 用户未说明：不写字段，也不写空串（同主进程）。 */
@@ -1091,9 +1128,26 @@ function createMockApi(): Record<string, unknown> {
             return next
           })
           /* 列表里找不到这条：说明 id 不对，不能装作写成功。 */
-          if (!list.some((d) => d.id === decisionId)) return null
-          return { ...cur, decisions: list, updatedAt: at }
-        }),
+          const self = list.find((d) => d.id === decisionId)
+          if (!self) return null
+          /* 第二笔：确认一条带 `replaces` 的候选 → 把旧条标失效。顺序「先新的、再旧的」，同主进程
+             （反过来先标旧的话，中途失败会留下「旧的已失效、新的还没确认」，正是取代链断掉的样子）。
+             `replace === false`（「仅采纳新的」）时**只清意图、不动旧条**——两件事并行成立。 */
+          if (status === 'confirmed' && target.status !== 'confirmed' && typeof self.replaces === 'string') {
+            const oldId = self.replaces
+            if (replace !== false) {
+              const idx = list.findIndex((d) => d.id === oldId)
+              const old = idx >= 0 ? list[idx] : null
+              if (old && oldId !== decisionId && (old.status === 'proposed' || old.status === 'confirmed')) {
+                list[idx] = { ...old, status: 'superseded', supersedes: decisionId, decidedAt: at }
+              }
+            }
+            /* 意图已落地（或人明确不要取代）：清掉，链只留一个方向（旧条的 `supersedes` 指向本条）。 */
+            delete self.replaces
+          }
+          return { ...cur2, decisions: list, updatedAt: at }
+        })
+      },
       /* 只给一条**已被驳回**的决策补 / 改 / 清理由（空串 = 撤回，删字段不留空串）。
          两条边界与主进程 `setDecisionRejectReason` 对齐：决策不存在 → `not-found`；
          没被驳回 → `invalid`（没被否过就没有「驳回理由」可补，先驳后补）。 */

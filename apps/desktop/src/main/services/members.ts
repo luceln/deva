@@ -4,7 +4,8 @@
  * 一个主对话可以有至多 MAX_MEMBERS 个成员。每个成员是一个**独立的成员会话**（真正的对话文件，`parentId`
  * 指向主对话，不进左侧列表），有自己的历史、压缩、待办与回滚；主智能体用 member_send 派任务，成员在后台
  * 干完后把最终回复作为结论：成员以自己的身份（头像和名字）在主对话里回一条结论原文（不调用模型）；出错时不显示，
- * 唤醒主智能体处理。派任务时设了 report_to_me 才唤醒主智能体处理结果（等汇总时主对话里显示带头像的进度提示）。
+ * 唤醒主智能体处理。派任务时 `wake` 不为 `'never'` 才唤醒主智能体处理结果（`'group'` 等同一轮派出的几项都交差、
+ * `'now'` 一交差就唤醒；等汇总时主对话里显示带头像的进度提示）。
  * 成员可直接向用户提问、提交计划（主对话里显示为通知行）。
  *
  * 成员有两种来源：
@@ -252,13 +253,29 @@ export interface MemberRef {
 /**
  * 一项派来、还没交差的任务。toolUseId = 主对话里 member_send 的调用 id；group = 派出它的主轮 id（要汇总的几项
  * 按它合并唤醒）；task = 任务标题（交差时的标题，旧记录没有）。
+ *
+ * `wake` 三态（见 `MemberWake`）。旧会话的记录里没有它、只有布尔 `reportToMe`——**读一律经
+ * `chat-members.ts` 的 `openTaskWake()` 归一**，不要直接读这两个字段。
  */
 export interface OpenTask {
   toolUseId: string
-  reportToMe: boolean
+  wake?: MemberWake
+  /** 旧字段（三态之前，2026-12-08 前落的盘）：只在读旧会话时出现，新写入一律不写它。 */
+  reportToMe?: boolean
   group: string
   task?: string
 }
+
+/**
+ * 成员交差时是否唤醒主智能体，三档：
+ *
+ * - `'never'`（默认）：不唤醒，成员以自己的身份在主对话里直接回复用户。
+ * - `'group'`：等**同一轮派出的**、都要唤醒的几项都交差后，唤醒一次汇总（避免一个成员一完成就打一轮）。
+ * - `'now'`：这一项一交差**立刻**唤醒，不等同组其余项（`group` 的 `deferred` 压制对它不生效）。
+ *
+ * 只在主进程内用（`main/`），渲染层不区分这三档，故不进 `shared/`。
+ */
+export type MemberWake = 'now' | 'group' | 'never'
 
 export type { MemberRunStatus } from '../../shared/chat-protocol'
 
@@ -526,10 +543,12 @@ export const MAIN_MEMBER_TOOLS = new Set([
   'member_stop',
   'member_status',
   // W4：根会话读过改动后提交「能不能合」的判断（见 chat-members.ts recordVerdict）。
-  'report_merge_verdict'
+  'report_merge_verdict',
+  // P2：答复成员的 ask_main 求援（见 chat-members.ts mainMemberTool）。
+  'ask_main_reply'
 ])
 /** 成员会话的成员工具名。 */
-export const MEMBER_SIDE_TOOLS = new Set(['read_main', 'report_to_main', 'reply_task'])
+export const MEMBER_SIDE_TOOLS = new Set(['read_main', 'report_to_main', 'reply_task', 'ask_main'])
 
 /**
  * 按需加载的成员工具（见 tool-search.ts）：没有成员的对话用不上，工具表里只留这句话与参数骨架；有成员时用法随
@@ -579,7 +598,9 @@ export function mainMemberTools(): ToolSpec[] {
         '把任务交给一个成员，成员在后台工作。成员负责的文件夹里的工作（读代码、排查、验证、修改、跑构建）都交给它，不要自己先查一遍再派。' +
         '成员看不到你和用户的对话（只有第一次派任务时附上主对话最近几轮，之后它需要时自己用 read_main 翻），所以在 message 里把任务写完整：要做什么、范围（哪些模块 / 文件）、已知的事实（需求单内容、报错原文、截图位置等原样附上）、约束（如只查不改）和怎样算完成。忠实于用户的要求，不擅自扩大范围。' +
         '成员工作中需要用户回答或批准时，会直接向用户提问、提交计划，不经过你。成员完成后会以自己的身份（头像和名字）在对话里直接回复用户（不经过你、不唤醒你），你的历史里也会有这条，不必再转述；成员出错时用户看不到，系统会唤醒你处理。' +
-        '需要你接着处理结果时（要据此安排下一步、要把几个成员的结果合起来、或用户要你汇总），把 report_to_me 设为 true：成员完成后会唤醒你处理；同一轮里派出的几项都设了 true 时，等最后一个完成才一起唤醒你。成员发现要你处理时（如要用它没有的工具），也会自己把结论交给你并唤醒你。' +
+        '需要你接着处理结果时（要据此安排下一步、要把几个成员的结果合起来、或用户要你汇总），用 wake 选唤醒档位：' +
+        "`wake: 'group'` 等同一轮派出的几项都交差后一起唤醒你（常规选择）；`wake: 'now'` 这一项一交差就立刻唤醒你、不等同组（只有它单独就很急时才用，会让主对话多起几轮）；" +
+        '不传 wake（或传 never）= 不唤醒，成员完成后以自己的身份直接回复用户。成员发现要你处理时（如要用它没有的工具），也会自己把结论交给你并唤醒你。' +
         '成员没有创建角色、技能、MCP、定时任务和呈交文件的工具，这些事你自己做，不要派给成员；用户点名要成员做也一样，由你来做并简短说明。' +
         '派出后不要等待、轮询或猜测它的结果，可以接着派其他成员、做别的事，或先简短回复用户。多个成员可以同时工作。对成员上一次结果的修改意见也用它转交。成员正在忙时，这条会插入它当前的工作。',
       inputSchema: {
@@ -591,10 +612,16 @@ export function mainMemberTools(): ToolSpec[] {
             type: 'string',
             description: '任务说明：要做什么、范围、已知事实（原样附上需求单 / 报错等）、约束和完成标准。成员只看得到这段（与标题），写完整。'
           },
+          wake: {
+            type: 'string',
+            enum: ['now', 'group', 'never'],
+            description:
+              "成员完成后是否唤醒你处理结果。'group'（最常用）：等同一轮派出的几项都交差后一起唤醒你，适合要汇总几项结果、或据此安排下一步；'now'：这一项一交差就立刻唤醒你、不等同组（会让主对话多起一轮，只有它单独就很急时才用）；'never'（默认）：不唤醒，成员以自己的身份直接回复用户。"
+          },
           report_to_me: {
             type: 'boolean',
             description:
-              '成员完成后是否唤醒你处理结果（默认 false：成员以自己的身份直接回复用户）。要据此安排下一步、要合并几个成员的结果、或用户要你汇总时设为 true。'
+              '兼容旧参数，等价于 wake 传 group（true）/ never（false）。新调用不要再传它，用 wake。'
           }
         },
         required: ['member', 'task', 'message']
@@ -661,7 +688,9 @@ export function mainMemberTools(): ToolSpec[] {
         },
         required: ['conclusion', 'why', 'files']
       }
-    }
+    },
+    // P2：答复成员的 ask_main 求援。不按需加载——它只在「成员正在等你」那一刻有用，模型得当场看见它。
+    askMainReplyTool()
   ]
 }
 
@@ -712,7 +741,7 @@ export function reportToMainTool(): ToolSpec {
 
 /**
  * 成员会话的 reply_task 工具：不等本轮结束，先交回其中一项派来的任务的结论（成员正忙时插进来、与手上的任务无关的
- * 那项）。交差方式与本轮结束时相同：以成员的身份回复用户，派任务时要了 report_to_me 的交给主智能体处理（见
+ * 那项）。交差方式与本轮结束时相同：以成员的身份回复用户，派任务时 wake 不是 'never' 的交给主智能体处理（见
  * chat-members.ts replyTask）。补充说明一类的插入不用它，合进最终回复一并交代。
  */
 export function replyTaskTool(): ToolSpec {
@@ -737,6 +766,76 @@ export function replyTaskTool(): ToolSpec {
         }
       },
       required: ['task', 'conclusion']
+    }
+  }
+}
+
+/**
+ * 成员会话的 ask_main 工具：向主智能体求援并**等它答复**，答复到了继续干活（不是交差）。
+ *
+ * 与另外两个工具的分界：
+ * - 问用户 → `ask_user`（成员自己就能问，不用经过主智能体）；
+ * - 交回结论、结束这一轮 → `report_to_main` / `reply_task`；
+ * - **只要一句话（调度、改范围、主智能体才知道的事）且还要接着干 → 本工具**。
+ *
+ * 叫醒主会话与 `wake` 档位无关：`never` 派来的成员求助照样能叫醒它（见 chat-members.ts memberSideTool）。
+ */
+export function askMainTool(): ToolSpec {
+  return {
+    name: 'ask_main',
+    description:
+      '向主 Agent 问一句话、等它答复后继续干活（不结束这一轮）。**只在你不该自己拿主意时用**：' +
+      '① 要做的事超出你这一块的范围（该改哪、要不要改、算不算你的活）；② 需要它调度——派别的成员配合、和别人的改动会撞、谁先做；' +
+      '③ 只有它知道的事（用户的整体意图、它之前跟用户定的方案）。' +
+      '能自己判断的（读代码、查事实、按职责该你决定的）不要问，先自己定；问用户能答的也用 ask_user，不必绕它。' +
+      '一轮只能问一次，问之前把问题写成它能直接回答的一句话，并在 why 里说清为什么非问不可（它要据此决定是自己答还是转问用户）。' +
+      '答复只是话，不是授权：取消列、草稿转正、删卡这类仍需用户在界面上确认。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: {
+          type: 'string',
+          description: '要问主 Agent 什么，写完整（它看不到你这一轮在干什么，只有你这条消息）；一句话能答最好。'
+        },
+        why: {
+          type: 'string',
+          description: '一句话说明为什么非问不可（为什么要它决定 / 为什么不自己定），它会据此判断要不要打断用户。'
+        }
+      },
+      required: ['question', 'why']
+    }
+  }
+}
+
+/**
+ * 主对话的 ask_main_reply 工具：答复某个成员的 `ask_main` 求援。
+ *
+ * 用户拍板的处理口径写在描述里：**你先判断，能自己答就答，答不了再升级给用户（用 ask_user）**——不是每条求助都转手。
+ * 另有一条硬边界：**答复只是话，不是授权**。取消列 / 草稿转正 / 删卡这类走 `requireHuman`（界面上的确认），
+ * 主智能体在答复里写「同意」不能替代用户点那一按。
+ */
+export function askMainReplyTool(): ToolSpec {
+  return {
+    name: 'ask_main_reply',
+    description:
+      '答复成员的 ask_main 求援，成员收到后用你的话继续干活。key 从通知里取（「求援编号」）。' +
+      '**先自己判断要不要答**：它问的是调度、范围、你不知道它那块的具体情况——这种你直接答，不必打扰用户；' +
+      '只有涉及「用户想要什么 / 要不要改用户已经定下的东西 / 取消、转正、删这类要用户拍板的操作」才转去问用户（用 ask_user），' +
+      '拿到用户的答复后再用本工具回给它。内容写具体结论，不要写「你自己看着办」，它没法执行。' +
+      '**你的答复只是话，不是授权**：需要用户确认的操作（取消列、草稿转正、删卡）仍要用户在界面上点，你写「同意」不算数。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: {
+          type: 'string',
+          description: '求援编号：通知里写着「求援编号 xxxxx」，原样填，不要自己编。'
+        },
+        answer: {
+          type: 'string',
+          description: '答复内容：写具体结论或要他怎么做；你转问过用户的，把用户的答复转述给它。'
+        }
+      },
+      required: ['key', 'answer']
     }
   }
 }

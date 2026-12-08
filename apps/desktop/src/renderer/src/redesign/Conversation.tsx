@@ -6,7 +6,14 @@ import { Archive, ArchiveRestore, Check, Copy, ListChecks, RotateCcw, TextQuote 
 import type { Persona } from '../mock/extensions'
 import type { MemberMeta, TaskRecord } from '../../../preload'
 import { SubagentProgressNotice } from '../features/chat/BackgroundTasks'
-import { DecisionBatchCard, DecisionBatchGate, batchDecisionsOf } from '../features/chat/DecisionBatchCard'
+import {
+  DecisionBatchCard,
+  DecisionBatchGate,
+  batchDecisionsOf,
+  floatingCardIds,
+  pendingAdvanceBlocks
+} from '../features/chat/DecisionBatchCard'
+import { ReqAdvanceCard } from '../features/chat/RequirementCards'
 import { useBrowserState } from '../features/browser/shared'
 import { ModelSetupCard } from '../features/chat/ModelSetupCard'
 import { MemberReportMessage } from '../features/chat/MemberReportCard'
@@ -376,8 +383,12 @@ export function Conversation({
      组内只有 1 条时不聚合（那条按原样单卡显示在原位置）。做法照 `chat-display.ts` 的
      `floatPendingCloseouts`，只是搬的是 `reqdecision`、搬在渲染层（见 `features/chat/DecisionBatchCard.tsx`）。 */
   const batchGroups = useMemo(() => batchDecisionsOf(messages), [messages])
-  /* 原位置隐藏要收**所有组**的 id 成一个 Set（隐藏逻辑本身不变，只是集合来源从扁平列表变成多组）。 */
-  const batchIds = useMemo(() => new Set(batchGroups.flatMap((g) => g.decisions.map((d) => d.id))), [batchGroups])
+  /* 待确认 F 卡（列推进确认）：同样浮到滚动内容末尾，但不聚合——它一张就是一张。
+     留在原位置时用户得往上翻一百多条才找得到（2026-12-08 实测），见 `pendingAdvanceBlocks`。 */
+  const pendingAdvances = useMemo(() => pendingAdvanceBlocks(messages), [messages])
+  /* 原位置隐藏要收**所有组**的 id（外加待确认 F 卡）成一个 Set：D 按 `cardId` 归组、F 单张，
+     但隐藏只按 `block.id` 查表，所以共用这一份集合（见 `floatingCardIds`）。 */
+  const floatingIds = useMemo(() => floatingCardIds(batchGroups, pendingAdvances), [batchGroups, pendingAdvances])
   const scrollRef = useRef<HTMLDivElement>(null)
   // 成员在内置浏览器里等你操作（登录、验证等）：同提问 / 计划，在对话末尾放一枚胶囊提醒（见 MemberAsks）。
   const browserState = useBrowserState()
@@ -1231,7 +1242,7 @@ export function Conversation({
           onContextMenu={onMsgsContextMenu}
         >
           <div className={`cf-msgs__inner${selecting ? ' is-selecting' : ''}`}>
-            <DecisionBatchGate ids={selecting ? NO_DECISION_IDS : batchIds}>
+            <DecisionBatchGate ids={selecting ? NO_DECISION_IDS : floatingIds}>
             {messages.length === 0 ? (
               <>
                 <div className="cf-empty">
@@ -1309,6 +1320,9 @@ export function Conversation({
             {batchGroups.length > 0 &&
               !selecting &&
               batchGroups.map((g) => <DecisionBatchCard key={g.cardId ?? `${g.seq}\u0000${g.cardTitle}`} group={g} />)}
+            {/* 待确认的 F 卡（列推进确认）排在聚合卡**之后**：更贴近输入框。聚合卡是成组的、
+                可能十几行，F 卡只有一张——单张放在最后，滚到底第一眼就是它。 */}
+            {!selecting && pendingAdvances.map((b) => <ReqAdvanceCard key={b.id} block={b} />)}
           </div>
         </div>
         {/* 轮次索引：只在轮次够多且非选择态时出现（选择态要让位给勾选交互）。 */}

@@ -515,7 +515,16 @@ function resolveDecision(
   const r = setDecisionStatus(
     card.id,
     target.id,
-    { status: 'confirmed', ...(editedConclusion ? { conclusion: editedConclusion } : {}) },
+    {
+      status: 'confirmed',
+      ...(editedConclusion ? { conclusion: editedConclusion } : {}),
+      /*
+       * 第三选项「仅采纳新的」：`payload.replace === false` 时**不**把旧结论标失效。
+       * 只把 `false` 透传，`undefined` 不进对象——`undefined` 在这里有语义（「没表态 = 照旧取代」），
+       * 显式塞个 undefined 进去会让「用户没选择」和「用户选了 false」在日志里长得一样。
+       */
+      ...(payload?.replace === false ? { replace: false } : {})
+    },
     caller
   )
   if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)

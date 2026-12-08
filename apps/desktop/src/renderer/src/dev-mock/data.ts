@@ -67,6 +67,19 @@ export const PERSONAS = [
 /** 会话清单。story 字段只给 data.ts 内部用，出 bridge 前会剥掉（见 bridge 的 toMeta）。 */
 export const SESSIONS = [
   {
+    /* 专供看「决策卡三形态」的预览会话：放 SESSIONS[0] + `updatedAt: T0`（列表最新）
+       → 打开 5173 默认就落在这条（store 的 `openFirstSession` 取「未归档里 updatedAt 最大」）。 */
+    id: 'sess_preview_5',
+    title: '决策卡三形态预览',
+    createdAt: T0 - 60000,
+    updatedAt: T0,
+    personaId: 'general',
+    focusRoot: 'E:\\deva',
+    model: 'preview:deepseek-v4',
+    effort: 'default',
+    archived: false
+  },
+  {
     id: 'sess_preview_1',
     title: '把导入失败文案统一口径',
     createdAt: T0 - 3600000 * 5,
@@ -136,6 +149,107 @@ export const MEMBERS = [
  * 形状严格按 DisplayMessage：user 要有 attachments（即使空数组），assistant 要有 blocks。
  */
 export const MESSAGES: Record<string, unknown[]> = {
+  /* 专看「决策卡三形态」的预览会话（#93 单卡带取代 / #94 单卡不带 / #95 批量卡含取代）。
+     卡号与 cardId 用 93/94/95，与 `sess_preview_1` 的 #7/#91/#92 错开——`batchDecisionsOf`
+     按 `cardId` 归并，撞了会把两个会话的候选混成一张批量卡。顺序即用户要看的顺序：
+     带取代的单卡在最前（眼睛先撞上），往下是对照单卡与批量卡（批量卡会浮到消息末尾，正好在最后）。 */
+  sess_preview_5: [
+    {
+      role: 'user',
+      text: '这屏专门看决策卡的三种形态：带取代的单卡（最上面）、不带取代的对照单卡、带取代的批量卡。',
+      attachments: []
+    },
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'text',
+          text: '**带取代的单卡**：确认它会推翻一条已确认决策，所以结论下面是一整块取代预告（头行 + 旧结论删除线 + 原理由），底栏三颗按钮。'
+        },
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_5_single',
+          conclusion: '决策区保持单一时间顺序，不按模块分组',
+          reason: '复盘时最常问的是「那阵子定了什么」，分组会把同一段时间里的结论拆散到各处。',
+          stage: 'detail',
+          seq: 93,
+          cardTitle: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
+          cardId: 'card_req_93',
+          replaces: {
+            id: 'dc_93_1',
+            /* 旧条是**已确认**的：#93 头行说「将取代一条已确认决策」。 */
+            status: 'confirmed',
+            conclusion: '决策区按模块分组，同一模块的结论排在一起',
+            reason: '按模块分组便于定位某一类结论，复盘时能顺着模块往下看。'
+          }
+        }
+      ]
+    },
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'text',
+          text: '**不带取代的对照单卡**：没有取代块，底栏只有「驳回 / 确认入库」两颗，视觉应和改版前一模一样。'
+        },
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_5_plain',
+          conclusion: '「否掉了」的替代方案折叠在结论下方，不另起一行主信息',
+          reason: '替代方案是参照系，不是结论本身；放到主行会把一条决策读成两条。',
+          stage: 'scope',
+          seq: 94,
+          cardTitle: '导入面板的失败原因分三列显示',
+          cardId: 'card_req_94'
+        }
+      ]
+    },
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'text',
+          text: '**带取代的批量卡**：同一张卡的三条候选并列，其中第 2 条带取代——展开后那一行会出块和「取代 / 只采纳新的」两选，另两条一行不变。'
+        },
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_5_b1',
+          conclusion: '失败原因统一用「无法 + 动词」句式，不用「……不了」',
+          reason: '同一个失败在三个页面有四种说法，用户以为是四件不同的事',
+          stage: 'semantic',
+          seq: 95,
+          cardTitle: '失败文案统一改写为规范用语',
+          cardId: 'card_req_95'
+        },
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_5_b2',
+          conclusion: '导入面板的失败原因分三列：文件、行号、原因',
+          reason: '一列挤在一起时，长原因会把行号挤到看不见',
+          stage: 'detail',
+          seq: 95,
+          cardTitle: '失败文案统一改写为规范用语',
+          cardId: 'card_req_95',
+          replaces: {
+            id: 'dc_95_1',
+            status: 'confirmed',
+            conclusion: '导入面板的失败原因仍挤在一列里显示',
+            reason: '一个格子里塞文件名、行号和原因，长原因会把行号挤出可视区。'
+          }
+        },
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_5_b3',
+          conclusion: '「请稍后重试」这类无条件提示要给出下一步动作',
+          reason: '',
+          stage: 'scope',
+          seq: 95,
+          cardTitle: '失败文案统一改写为规范用语',
+          cardId: 'card_req_95'
+        }
+      ]
+    }
+  ],
   sess_preview_1: [
     {
       role: 'user',
@@ -256,7 +370,16 @@ export const MESSAGES: Record<string, unknown[]> = {
           stage: 'detail',
           seq: 7,
           cardTitle: '失败文案统一改写为规范用语',
-          cardId: 'card_req_7'
+          cardId: 'card_req_7',
+          /* 批量卡样本：这张卡另两条候选不带 replaces，只这一条带 —— 验「批量卡里**只有一条**
+             出现『将取代』+『仅采纳新的』勾选」，其余两行一字不变（不是每条都加控件）。 */
+          replaces: {
+            id: 'dc_7_old_reason_cols',
+            /* 旧条 `dc_7_3` 在板里是**已确认**的（见 `board-data.ts`），所以这里也是 confirmed。 */
+            status: 'confirmed',
+            conclusion: '导入面板的失败原因仍挤在一列里显示',
+            reason: '一个格子里塞文件名、行号和原因，长原因会把行号挤出可视区。'
+          }
         },
         {
           kind: 'reqdecision',
@@ -280,7 +403,30 @@ export const MESSAGES: Record<string, unknown[]> = {
           stage: 'detail',
           seq: 91,
           cardTitle: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
-          cardId: 'card_req_comments'
+          cardId: 'card_req_comments',
+          /* `replaces` 快照（提议时刻的旧条结论/理由/**状态**——`status` 必填，卡头按它说话）：专门验 D 卡的两条新路径——
+             ① 结论下方一整块取代预告（头行「将取代一条已确认决策」+ 旧结论删除线 + 原理由）；② 底栏三颗按钮
+             （驳回 / 仅采纳新的 / 确认取代）。没有这个键的卡（上面 #7 那三张、以及 reqbatch 聚合卡）仍是两颗。 */
+          replaces: {
+            id: 'dc_91_1',
+            /* 旧条是**已确认**的：#91 头行说「将取代一条已确认决策」。 */
+            status: 'confirmed',
+            conclusion: '决策区按模块分组，同一模块的结论排在一起',
+            reason: '按模块分组便于定位某一类结论，复盘时能顺着模块往下看。'
+          }
+        },
+        /* D 单卡的**对照组**：同样「只有一条」但**不带 replaces** —— 底栏应保持两颗
+           （驳回 / 确认入库）。没有这一张，加了 replaces 之后就分不清「两选项」还在不在。
+           用另一张卡（#92）避开上面那张的聚合分组（`batchDecisionsOf` 按 cardId 归并）。 */
+        {
+          kind: 'reqdecision',
+          id: 'reqdecision_preview_plain',
+          conclusion: '「否掉了」的替代方案折叠在结论下方，不另起一行主信息',
+          reason: '替代方案是参照系，不是结论本身；放到主行会把一条决策读成两条。',
+          stage: 'scope',
+          seq: 92,
+          cardTitle: '导入面板的失败原因分三列显示',
+          cardId: 'card_req_92'
         },
         /* E. 状态回刷通知卡：AI 已把 #7 从「方案确认」挪到「实现中」，事后告知 + 跳转。 */
         {
@@ -513,7 +659,23 @@ export const CONFIG = {
     composerHeight: 80
   },
   models: {
-    providers: [],
+    /* 已配置可用模型（让 `hasUsableModel()` 为真、`needModelSetup` 为假）：
+       预览里不再出现「接入一个 AI 模型」引导卡，但卡片本身与演示数据原样保留。
+       借用种子里的 `deepseek` 服务商（同名会被已保存配置覆盖，不会重复）。 */
+    providers: [
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        kind: 'official',
+        purpose: 'llm',
+        accent: '#4d6bfe',
+        adapter: 'openai',
+        apiHost: 'https://api.deepseek.com',
+        docUrl: 'https://platform.deepseek.com/api_keys',
+        enabled: true,
+        models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', enabled: true }]
+      }
+    ],
     activeModelId: null,
     activeEffort: 'default'
   }

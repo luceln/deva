@@ -596,6 +596,20 @@ export interface BoardDecision {
   /** `status === 'superseded'` 时必填：被哪条决策取代（另一条决策的 `id`）。 */
   supersedes?: string
   /**
+   * **提议取代**：本条新决策打算取代哪条旧决策（同卡另一条决策的 `id`）。只在 `proposed` 阶段有意义。
+   *
+   * ⚠️ 与 `supersedes` **方向相反**，两个字段别混：
+   *  - `supersedes` 在**被取代者**身上、指向取代它的那条（「我被 X 取代」），`status === 'superseded'` 时必填；
+   *  - `replaces` 在**取代者**身上、指向它要取代的那条（「我要取代 X」）。
+   *
+   * 为什么分成两个字段：AI 只能写 `proposed`（`board-decision.ts` 的黑名单），改不动别人的状态；
+   * 而「标别人为已失效」是人的动作。所以 AI 只能在**自己这条新决策**上记下意图，
+   * 等人在确认时一并把旧条目标成 `superseded`（那时旧条目的 `supersedes` 才指向本条）。
+   * 若把意图也塞进 `supersedes`，同一个字段会按状态有两种方向，读的人必须先看状态才敢解释——
+   * 而且 `setDecisionStatus` 落任何非 `superseded` 状态都会 `delete d.supersedes`，意图会被静默抹掉。
+   */
+  replaces?: string
+  /**
    * 用户**驳回该候选时**填的理由。仅 `status === 'rejected'` 时有意义。
    *
    * 缺失 = 用户没说明（绝不在主进程写「未说明」这类中文哨兵串）。
@@ -607,6 +621,22 @@ export interface BoardDecision {
   rejectReason?: string
   /** 谁定的：`'user'` 或角色 id。 */
   decidedBy: string
+  /**
+   * **裁决时刻**（这条决策被确认 / 驳回 / 标失效的 UTC epoch ms）。缺失 = 老数据，或还没裁决过。
+   *
+   * 与 `createdAt` 是两件事，**不要拿 `createdAt` 冒充裁决时间**：
+   *
+   * - `createdAt` = **提议时刻**（AI 提候选那一刻），`proposed` 的条目只有它；
+   * - `decidedAt` = **人拍板那一刻**，与 `decidedBy` 同一时刻产生（见 `decidedBy` 的「谁定的」）。
+   *
+   * 为什么必须分开：界面上「确认于 2026-12-07」显示的是裁决时间（`BoardDecisionBlock.tsx`
+   * 的 `decidedAt` 一行）。候选搁了三天才被确认时，两者差三天；用 `createdAt` 顶替会让
+   * 「什么时候被否的」「什么时候改的主意」这类问题**系统性错序**——把提议顺序当成了决策顺序。
+   *
+   * 也不在每个「状态变了」之外刷新：状态没变（如 confirmed → confirmed 只改结论）不动它，
+   * 那一次不是新的裁决。`superseded` 记的是**标失效那一刻**，不是被取代者确认的时刻。
+   */
+  decidedAt?: number
   /** 写入时刻 UTC epoch ms。由主进程铸，不信渲染层传的值。 */
   createdAt: number
 }
@@ -1081,10 +1111,10 @@ export interface BoardCardDetailPatch {
  */
 export type BoardWriteResult<T> =
   | { ok: true; card: T }
-  /** `not-found` / `invalid` / `forbidden` / `conflict`：什么都没改。`write-failed`：**内存已改**，带新值。 */
+  /** `not-found` / `invalid-target` / `invalid` / `forbidden` / `conflict`：什么都没改。`write-failed`：**内存已改**，带新值。 */
   | {
       ok: false
-      reason: 'not-found' | 'write-failed' | 'invalid' | 'forbidden' | 'conflict'
+      reason: 'not-found' | 'invalid-target' | 'write-failed' | 'invalid' | 'forbidden' | 'conflict'
       message?: string
       card?: T
     }
@@ -1215,6 +1245,14 @@ export interface BoardDecisionStatusInput {
   supersedes?: string
   /** `status === 'rejected'` 时用户填的驳回理由（可空=未说明，绝不在主进程补中文哨兵）。 */
   rejectReason?: string
+  /**
+   * 确认时**要不要**连带把本条 `replaces` 指向的那条旧决策标为已失效。
+   *
+   * **省略 = 是**（默认照旧：确认即取代）。`false` = 「仅采纳新的」——旧结论原样留在板上。
+   * 为什么不是三态字符串：这件事只有「连不连」两面，`undefined` 与 `false` 的差别正好表达
+   * 「没表态（照旧）」与「明确不要」，多造一个枚举只会让调用点写成 `replace: 'yes'`。
+   */
+  replace?: boolean
   /**
    * 确认入库时**一并覆盖结论**（用户在看板 / D 卡改了结论再确认）。
    * 仅 `status === 'confirmed'` 且给了非空串时生效；不给或空串一律保持原结论不变。

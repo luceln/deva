@@ -1347,9 +1347,15 @@ const api = {
       decisionId: string,
       status: BoardDecision['status'],
       supersedes?: string,
-      rejectReason?: string
+      rejectReason?: string,
+      replace?: boolean
     ): Promise<BoardWriteResult<BoardCard>> =>
-      ipcRenderer.invoke('taskboard:set-decision-status', cardId, decisionId, { status, supersedes, rejectReason }),
+      ipcRenderer.invoke('taskboard:set-decision-status', cardId, decisionId, {
+        status,
+        supersedes,
+        rejectReason,
+        replace
+      }),
     setDecisionStage: (
       cardId: string,
       decisionId: string,

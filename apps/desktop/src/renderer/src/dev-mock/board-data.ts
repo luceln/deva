@@ -17,9 +17,10 @@ import type { BoardDecision } from '../../../shared/board-protocol'
  * 「产物文件」这个对象在 2026-11 的 W1 里被删掉了（连同界面上的产物区块、四段校验与产物计数）。
  * 协议字段还留着可选形态，但这里一律不写——新数据不该再出现这个字段。
  *
- * 评论 `body` 是 Markdown，按真实结构化报告写——固定段（## 事实源读取 / ## 关键发现 /
- * ## 待确认口径）是界面解析的依据（见 `BoardCardDetail` 的 `missingReportSections`），
- * **不是**占位文字：写成「评论1」会让「缺段拦截」永远测不出来。
+ * 评论 `body` 是 Markdown，按真实评论写（长评论带小标题、短评论一两句）——**没有段落模板**：
+ * 三段校验（事实源读取 / 关键发现 / 待确认口径）是二开自造的，2026-12-08 按
+ * `.deva/art/article.md` 3.4 的口径删掉了（那里要的是「带 commit link 与验证证据」，不是段数）。
+ * 夹具里长/短两种并存，是为了看真实会话里两种评论混排的样子，不是为了过校验。
  *
  * 数据要覆盖这些边界（W1 验收 AC2）：
  * - 空：只有标题，没有描述 / 提交 / 评论
@@ -36,7 +37,7 @@ const BOARD_DEVA = { id: 'general', name: 'Deva' }
 const BOARD_FRONT = { id: 'persona-front', name: '界面' }
 const BOARD_BACK = { id: 'persona-back', name: '后端' }
 
-/** 一份完整合规的评论（三段都有）。派生函数让时间戳有先后，避免全部相同。 */
+/** 一条较长的 AI 评论（带小标题的叙述）。派生函数让时间戳有先后，避免全部相同。 */
 function fullReport(who: string, at: number, extra?: { risk?: string }) {
   return {
     id: `cm_${at}`,
@@ -62,22 +63,14 @@ function fullReport(who: string, at: number, extra?: { risk?: string }) {
   }
 }
 
-/** 缺「待确认口径」一段的评论：用来验详情页的橙色缺段提示。 */
-function partialReport(at: number) {
+/** 一条短的 AI 评论（一两句话、没有小标题）——「补充说明」型评论的常态。 */
+function shortNote(at: number) {
   return {
     id: `cm_${at}`,
     authorId: 'persona-front',
     authorName: '界面',
     createdAt: at,
-    body: [
-      '## 事实源读取',
-      '',
-      '读了 `i18n/fork.ts` 与 `redesign/ImportPane.tsx`。',
-      '',
-      '## 关键发现',
-      '',
-      '导入面板的 32 个键都能取到，没有悬空引用。'
-    ].join('\n'),
+    body: '读了 `i18n/fork.ts` 与 `redesign/ImportPane.tsx`：导入面板的 32 个键都能取到，没有悬空引用。',
     resolved: false
   }
 }
@@ -116,7 +109,8 @@ const NOW = Date.now()
  * 内容照真实议题写。`decidedBy` 用真实 id 口径（`user` 或角色 id）。
  */
 
-/** 一条决策。`at` 用相对 NOW 的小时数倒推，保证列表按时间有先后。
+/**
+ * 一条决策。`at` 用相对 NOW 的小时数倒推，保证列表按时间有先后。
  *
  * 类型**必须从协议引**（`import type` 上面的 `BoardDecision`），不要手抄：
  * 这里原来手抄了一份 `status: 'proposed' | 'confirmed' | 'superseded'`，
@@ -133,8 +127,17 @@ function decision(
     stage: BoardDecision['stage']
     status?: BoardDecision['status']
     supersedes?: string
+    /** 提议取代：本条**候选**打算取代同卡哪条（协议 `replaces`，方向与 `supersedes` 相反）。
+     *  只在 `proposed` 上有意义——人确认时后端会把旧条标失效、并把这里的意图清掉。 */
+    replaces?: string
     rejectReason?: string
     decidedBy?: string
+    /** 裁决时刻（协议的 `BoardDecision.decidedAt`）。**`proposed` 不要给**——它还没裁决过。 */
+    decidedAt?: number
+    /** 提议时刻的**绝对**值。不给就按 `at` 从 NOW 倒推。
+     *  要拿它造「早提议 / 晚提议」的排序对照：`createdAt` 跟着 NOW 走，隔一天顺序就变了，
+     *  对照也就失效了；写死绝对时刻，排序演示才永远成立。给了它 `at` 就不起作用。 */
+    createdAt?: number
   }
 ): BoardDecision {
   return {
@@ -146,10 +149,13 @@ function decision(
     stage: d.stage,
     status: d.status ?? 'confirmed',
     ...(d.supersedes ? { supersedes: d.supersedes } : {}),
+    ...(d.replaces ? { replaces: d.replaces } : {}),
     /* 驳回理由**只在用户真写了才带**（缺失 = 未说明）；不带空串，与主进程口径一致。 */
     ...(d.rejectReason ? { rejectReason: d.rejectReason } : {}),
     decidedBy: d.decidedBy ?? 'user',
-    createdAt: NOW - H * at
+    /* 同样只在真有才带：缺失时界面必须整块不渲染（老数据就是这种），不能回落到 `createdAt`。 */
+    ...(d.decidedAt !== undefined ? { decidedAt: d.decidedAt } : {}),
+    createdAt: d.createdAt ?? NOW - H * at
   }
 }
 
@@ -184,7 +190,7 @@ export const BOARD_REQ_CARDS = [
     createdAt: T0 - D * 5,
     updatedAt: T0 - H * 2,
     comments: [
-      /* 一级评论（三段完整、已解决）。id = `cm_${T0 - H*4}`（fullReport 内部按 at 生成）。 */
+      /* 一级评论（长评论、已解决）。id = `cm_${T0 - H*4}`（fullReport 内部按 at 生成）。 */
       fullReport('i18n/fork.ts 的 48 条 reason 与 design-system.md §五之三', T0 - H * 4),
       /* 二级回复：挂在上一条一级评论下（`parentId` = 它的 id）。验「一级 / 二级回复」渲染。 */
       {
@@ -207,34 +213,90 @@ export const BOARD_REQ_CARDS = [
         parentId: `cm_${T0 - H * 4}`,
         resolved: false
       },
-      /* 另一条一级评论（缺「待确认口径」一段、未解决）——验橙色缺段提示与「未解决」计数。 */
-      partialReport(T0 - H * 2)
+      /* 另一条一级评论（短评论、未解决）——验「未解决」计数与短评论的排版。 */
+      shortNote(T0 - H * 2)
     ],
-    /* 3 条决策，`stage` 三档各一条；第 3 条的理由特别长（验换行）。
-       第 1 条是方案里给的那条原文，直接当样板。 */
+    /* 5 条决策，**四态各至少一条**（决策页签的筛选 chips 与四种观感要一次看全）：
+       待确认 1 / 已确认 2 / 已驳回 1 / 已失效 1。
+       - `dc_7_1` 待确认：带 `rejected`（折叠区里演示「未采用此方案」）**与 `replaces`**（演示「将取代『旧结论』」+「确认取代」），配右侧两颗动作按钮
+       - `dc_7_2` 已驳回：主体正文是人的驳回理由（多行），AI 的提议理由进折叠区
+       - `dc_7_3` 已确认 + **理由 ≥240 字符**：验「折 3 行 + 展开全文」
+       - `dc_7_4` 已失效：`supersedes` 指向同卡的 `dc_7_5`，验「被『XX』取代」
+       - `dc_7_5` 已确认：`dc_7_4` 的取代者，短理由（对照长理由的排版）
+
+       **排序对照（决策页签默认「最新在上」，键是 `decidedAt ?? createdAt`）**：
+       `dc_7_3` 是「早提议、晚确认」——`createdAt` 12-01（全卡最早），`decidedAt` 12-08 13:30；
+       `dc_7_1` 是「晚提议、还在待确认」——`createdAt` 12-08 12:20（比上面那条的裁决时刻早）。
+       于是「最新在上」时 `dc_7_3` 必须排在 `dc_7_1` **之前**：这一对就是「排序键用的是
+       `decidedAt` 而不是 `createdAt`」的活证据——只按 `createdAt` 排，`dc_7_3` 会掉到倒数第二。
+       两条的 `createdAt` 都写成**绝对时刻**（不用 `NOW - H*at`）：否则隔一天 NOW 前移，
+       这个先后关系自己就反了，对照失效而没人发现。 */
     decisions: [
-      decision('dc_7_1', 96, {
+      decision('dc_7_1', 0, {
         conclusion: '详情页用单列滚动，不做右侧属性栏',
         rejected: '三列布局（左文件、右内容、右评论）',
         reason: '主栏会被永久压掉三分之一宽度，而这页是阅读型的',
         scope: 'BoardCardDetail.tsx',
-        stage: 'semantic'
+        stage: 'semantic',
+        status: 'proposed',
+        /* **提议取代**（协议 `replaces`）：这条候选声明要取代已确认的 `dc_7_3`。
+           用来验「将取代『旧结论』」那一行 + 确认按钮变成「确认取代」；
+           真机确认时主进程会在同一事务里把 `dc_7_3` 标失效、并把这里的意图清掉。 */
+        replaces: 'dc_7_3',
+        /* 晚提议：比 `dc_7_3` 的裁决时刻（13:30）早 70 分钟。`at` 被 `createdAt` 覆盖，传 0。 */
+        createdAt: new Date(2026, 11, 8, 12, 20).getTime()
       }),
       decision('dc_7_2', 72, {
         conclusion: '失败原因统一用「无法 + 动词」句式，不用「……不了」',
         rejected: '保留口语化表达（「解析不了」「存不进去」）',
         reason: '原版 48 条 reason 里「无法」出现 26 次、「没能」4 次，而「……不了」全文只 1 处——口语句式是二开混进来的，不是既有写法',
         scope: 'i18n/fork.ts',
-        stage: 'scope'
+        stage: 'scope',
+        status: 'rejected',
+        rejectReason:
+          '这批 reason 是给用户看的报错，不是给判据看的规范文本。用户读「解析不了」比读「无法解析该文件」少一层翻译，出错时人的第一反应也是「怎么不了」。\n统一改写会让 48 条报错一起变长，手机端两行变三行。等真的有人反馈看不懂再说。',
+        decidedBy: 'user',
+        /* 裁决时刻用**本地时间**构造（`formatDate` 按本地时区出 `YYYY-MM-DD`）：
+           2026-12-06 16:05。四条裁决时刻分别是 12-06 16:05 / 12-08 09:00 / 12-08 13:30 / 12-08 14:20，
+           错开是因为「什么时候发生的」正是这一轮要给人看的东西（也是排序的键）。 */
+        decidedAt: new Date(2026, 11, 6, 16, 5).getTime()
       }),
-      decision('dc_7_3', 24, {
+      decision('dc_7_3', 0, {
         conclusion: '对象列显示具体文件名时，原因列不再复述该名字',
         rejected: '原因列一律自带主语（写全「密钥文件 secrets.json 无法保存」）',
         reason:
-          '实测 32 条 import reason 里有 11 条把文件名写了两遍：左边对象列已经是 `secrets.json`，右边再说「secrets.json 无法读取」等于同一句话读两遍，而这一列本来就窄，重复的名字会把真正的原因（为什么读不出来）挤到第二行。反过来，对象列显示 `—`（没有具体对象）的那几条，原因列必须自带主语，否则单独读这一句根本不知道在说什么。这两条是同一个判据的两面：**原因列要能脱离对象列独立读懂，但不得把对象列字符串抄一遍**。所以最终口径不是「一律带主语」也不是「一律不带」，而是看对象列有没有具体值——列里有名字就不重复，列里是破折号就补上去。这个判定写进了 `.deva/design-system.md` §五之三 的第 3 条，并且配了可 grep 的判据：对象列为 `—` 的条目必须匹配 `/无法|没能/` 且含类类别主语（「密钥文件」「会话文件」这类），不匹配的当场报红。',
+          '实测 32 条 import reason 里有 11 条把文件名写了两遍：左边对象列已经是 `secrets.json`，右边再说「secrets.json 无法读取」等于同一句话读两遍，而这一列本来就窄，重复的名字会把真正的原因（为什么读不出来）挤到第二行。反过来，对象列显示 `—`（没有具体对象）的那几条，原因列必须自带主语，否则单独读这一句根本不知道在说什么。这两条是同一个判据的两面：原因列要能脱离对象列独立读懂，但不得把对象列字符串抄一遍。所以最终口径不是「一律带主语」也不是「一律不带」，而是看对象列有没有具体值——列里有名字就不重复，列里是破折号就补上去。这个判定写进了 `.deva/design-system.md` §五之三 的第 3 条，并且配了可 grep 的判据：对象列为 `—` 的条目必须匹配 `/无法|没能/` 且含类类别主语（「密钥文件」「会话文件」这类），不匹配的当场报红。',
         scope: 'board.css',
         stage: 'detail',
-        decidedBy: 'persona-front'
+        decidedBy: 'persona-front',
+        /* 早提议、晚确认：12-01 就提了，12-08 13:30 才被人确认。
+           `createdAt` 是全卡最早的，「最新在上」却要排到 `dc_7_1`（12:20 才提、还没确认）之前
+           ——这一对专门用来验排序键是 `decidedAt ?? createdAt`。 */
+        createdAt: new Date(2026, 11, 1, 10, 0).getTime(),
+        decidedAt: new Date(2026, 11, 8, 13, 30).getTime()
+      }),
+      decision('dc_7_4', 24, {
+        conclusion: '决策条目里「否掉了」排在被否理由前面，方便对照',
+        rejected: '先给理由、再给否掉的替代方案',
+        reason: '当时的想法是「先说否了什么，再说为什么」，读起来像一则裁断。',
+        scope: 'BoardDecisionBlock.tsx',
+        stage: 'detail',
+        status: 'superseded',
+        supersedes: 'dc_7_5',
+        /* 失效时刻：被 dc_7_5 取代的那天（2026-12-08 09:00）。 */
+        decidedAt: new Date(2026, 11, 8, 9, 0).getTime()
+      }),
+      decision('dc_7_5', 12, {
+        /* 这条结论**故意写长**：它是候选块（取代者选择）里唯一一条超过两行容量的，
+           验「结论折两行 + 超长才截断 + 悬停看全文」；同时它还是 `dc_7_4` 的取代者，
+           顺带验「被『XX』取代」那句在长结论下只截前 18 字。 */
+        conclusion:
+          '未采用的替代方案下沉进折叠区、排在结论之后，同时把「否掉了」这类会与正文混淆的字段名从折叠头里去掉；结论、正文、元信息三行各自成线，扫读时先抓「定了什么」，再决定要不要展开看理由',
+        rejected: '继续把「未采用此方案」摆在理由上方',
+        reason: '摆在理由上方会被读成「这条决策为什么被否」，与它真正说的「还否掉了哪些替代方案」不符。',
+        scope: 'BoardDecisionBlock.tsx',
+        stage: 'semantic',
+        decidedAt: new Date(2026, 11, 8, 14, 20).getTime()
       })
     ],
     /* 验收留痕（3 条：pass / fail / pending 各一，验三种徽标与命令、证据的排布）。
@@ -390,7 +452,7 @@ export const BOARD_REQ_CARDS = [
     enteredColumnAt: NOW - D * 21
   },
   {
-    /* 多条评论（合规 + 缺段 + 带风险）的样板；拖过列未确认。 */
+    /* 多条评论（长 + 短 + 带风险）的样板；拖过列未确认。 */
     id: 'card_req_8',
     seq: 8,
     title: '导入时密钥库损坏要能重试，而不是整批放弃',
@@ -404,7 +466,7 @@ export const BOARD_REQ_CARDS = [
       fullReport('services/secrets.ts 与 importer-ipc.ts', T0 - H * 7, {
         risk: '重试会覆盖原文件：要先改名保留，否则用户丢掉原本还能抢救的密钥。'
       }),
-      partialReport(T0 - H * 8)
+      shortNote(T0 - H * 8)
     ],
     owner: BOARD_BACK,
     creator: BOARD_DEVA,
@@ -439,7 +501,7 @@ export const BOARD_REQ_CARDS = [
       fullReport('`main/services/worktree.ts` 现有建树流程', T0 - H * 12, {
         risk: '远端分支拉取失败时当前直接抛错，没给「改用本地」的退路。'
       }),
-      partialReport(T0 - H * 4)
+      shortNote(T0 - H * 4)
     ],
     creator: BOARD_DEVA,
     description: [
@@ -593,7 +655,7 @@ export const BOARD_REQ_CARDS = [
   },
   {
     /* **几十条评论**（W1 边界「长」的另一半）：评论数多到要滚动。
-       用 `fullReport` 派生，保证每条都合规（不误触缺段提示）。 */
+       用 `fullReport` 派生，保证长评论的正文不是占位文字。 */
     id: 'card_req_comments',
     seq: 91,
     title: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
@@ -733,7 +795,7 @@ export const BOARD_REQ_CARDS = [
     dragged: false,
     createdAt: T0 - D * 2,
     updatedAt: T0 - H * 30,
-    comments: [partialReport(T0 - H * 32)],
+    comments: [shortNote(T0 - H * 32)],
     owner: BOARD_BACK,
     creator: BOARD_DEVA,
     priority: 'P2' as const,
@@ -980,7 +1042,7 @@ export const BOARD_REQ_CARDS = [
     dragged: false,
     createdAt: T0 - D * 9,
     updatedAt: T0 - H * 20,
-    comments: [partialReport(T0 - H * 20)],
+    comments: [shortNote(T0 - H * 20)],
     owner: BOARD_FRONT,
     creator: BOARD_DEVA,
     priority: 'P2' as const,
@@ -1109,7 +1171,7 @@ export const BOARD_REQ_CARDS = [
     dragged: false,
     createdAt: T0 - D * 25,
     updatedAt: T0 - H * 3,
-    comments: [partialReport(T0 - H * 3), partialReport(T0 - H * 40)],
+    comments: [shortNote(T0 - H * 3), shortNote(T0 - H * 40)],
     creator: BOARD_USER,
     priority: 'P1' as const,
     tags: ['卡面', '信息密度'],
@@ -1171,7 +1233,7 @@ export const BOARD_BUG_CARDS = [
     dragged: false,
     createdAt: T0 - H * 30,
     updatedAt: T0 - H * 29,
-    comments: [partialReport(T0 - H * 31)],
+    comments: [shortNote(T0 - H * 31)],
     creator: BOARD_DEVA,
     priority: 'P1' as const,
     tags: ['草稿', '串板'],
@@ -1370,7 +1432,7 @@ export const BOARD_CHILD_CARDS = [
     comments: Array.from({ length: 12 }, (_, i) =>
       i % 3 === 0
         ? fullReport('i18n/fork.ts', T0 - H * (i + 2))
-        : partialReport(T0 - H * (i + 12))
+        : shortNote(T0 - H * (i + 12))
     ),
     enteredColumnAt: NOW - D * 3
   },

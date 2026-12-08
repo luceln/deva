@@ -98,6 +98,53 @@
   line-height: 1.5;
 }
 
+/* ── D 卡「将取代一条已确认决策」：块级重动作预告（不是辅助小字）。
+   画法与批量卡 `.reqbatch__repinfo` 同一套：**整边 + warning tint 底**，不用单边色轨
+   （`.deva/design-system.md` 与 impeccable craft-floor 都禁单边色条）。
+   它挂在 `.autotaskcard__rows`（`grid-template-columns: max-content minmax(0,1fr)`）里，
+   必须 **`grid-column: 1 / -1` 跨两列**，否则只占值列、被挤成窄条。 */
+.reqcard__repblock {
+  grid-column: 1 / -1;
+  margin: 2px 0;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+/* 头行：动作名本身（「将取代一条已确认决策」），不是字段标签。12px / 500。 */
+.reqcard__repblockhd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--warning) 72%, var(--fg));
+}
+/* 旧结论：删除线是「这条要作废」最省字的说法。删除线**不混透明度**——暗色主题下淡线看不见，
+   而它正是「哪条作废」的唯一线索。 */
+.reqcard__repblockold {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+/* 旧结论自己的理由：**必须带标签**——块外还有一条「本条结论的理由」，两段同字号同色，
+   不标清读者分不清这段讲旧的还是新的。 */
+.reqcard__repblockwhy {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.reqcard__repblockwhyk {
+  color: var(--fg-subtle);
+}
+
 /* ── F. 列推进卡的「从 → 到」：值格里把两列名与箭头排成一行、垂直居中。 ──
    `.autotaskcard__v` 默认只是文本容器，这里需要行内 flex 才能让箭头居中不塌。 */
 .reqcard__move {
@@ -397,4 +444,75 @@
 }
 .reqbatch__reasonk {
   color: var(--fg-subtle);
+}
+
+/* ── 批量卡里「带 replaces 的候选」：把「将取代谁」做成一块，而不是一行小字。
+   原来这里是 11.5px muted 的一句话 + 一个反向勾选框，与下面的 `.reqbatch__reason`
+   同一档，用户读不出「推翻一条已确认决策」这个重动作（原话：混杂了取代、用小字、
+   一点区分看不出）。现在给整块 8% warning tint 底 + 完整边框（全仓警告块一贯画法，
+   见 app.css:1964 / redesign.css:3689），头行说动作、旧结论加删除线、两选 radio。
+   **不用单边色轨**：那是装饰性的一侧边框，与仓里「整边 + tint」的语汇不一致。
+   对比度：块内正文一律 `--fg-muted`（浅底上约 5.5:1），不用 `--fg-subtle`（约 3:1，不达标）。 */
+.reqbatch__repinfo {
+  flex-basis: 100%;
+  margin: 10px 0 6px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) 8%, transparent);
+}
+/* 头行：动作名本身，不是字段标签。12px / 500 权重，warning 与正文色混出可读的琥珀。 */
+.reqbatch__repinfohd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--warning) 72%, var(--fg));
+}
+/* 旧结论：删除线是「这条要作废」最省字的说法，比再加一句「取代它」直观。 */
+.reqbatch__repinfoold {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  /* 删除线不混透明度：暗色主题下 55% 淡线直接看不见，而这条线是「哪条作废」的唯一线索。 */
+  text-decoration: line-through;
+  text-decoration-color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+/* 旧结论自己的理由：**必须带标签**。块内还有一条「新结论的理由」在块外，两段文字
+   同字号同颜色，不加标签读者分不清这段在讲旧的还是新的。 */
+.reqbatch__repinfowhy {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.reqbatch__repinfowhyk {
+  color: var(--fg-subtle);
+}
+/* 选择区：一条分隔线把它和「旧的是什么」分开，两选并排、窄窗自动换行。 */
+.reqbatch__repinfopick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--warning) 20%, transparent);
+}
+.reqbatch__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.reqbatch__choice input {
+  margin: 0;
+  flex: none;
+  accent-color: var(--accent);
 }

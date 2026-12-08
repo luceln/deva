@@ -9,12 +9,13 @@ import { getRecord, type WorktreeRecord } from './store'
  * 成员在**独立 worktree** 里干活、那批改动要**合回主工作区的 dev（`targetBranch`）**，且用户正处在
  * **主工作区**会话里。其余情况——单工作区直接改、只读 / 无改动的交差、没有可合并提交——都**不该弹卡**。
  *
- * ## 为什么不能只看 report_to_me
+ * ## 为什么不能只看「要不要唤醒」
  *
- * `report_to_me` 是通用的「完成后唤醒主智能体」（见 `member_send` 参数说明），与「能不能合」无关。
- * 早先 `needsVerdict = wake && !deferred` 把「唤醒」当成了「合并判断」，于是单工作区的只读交差也弹出
- * 合并 / 先不合按钮。现把「唤醒」与「合并卡」拆开：唤醒仍看 report_to_me（`chat-members.ts` 的
- * `planConclusion` 不变），合并卡在 `deliverPlan` 里另按本函数判。
+ * 派任务时的 `wake`（三态：never / group / now）是通用的「完成后唤醒主智能体」（见 `member_send` 参数说明），
+ * 与「能不能合」无关。早先 `needsVerdict = wake && !deferred` 把「唤醒」当成了「合并判断」，于是单工作区的只读
+ * 交差也弹出合并 / 先不合按钮。现把「唤醒」与「合并卡」拆开：唤醒仍看 `wake` / `needsVerdict`（`chat-members.ts`
+ * 的 `planConclusion` 不变；`now` 只是让唤醒不等同组，`needsVerdict` 仍等于 `wake && !deferred`），合并卡在
+ * `deliverPlan` 里另按本函数判。
  *
  * ## 四条判据（任一不满足即不出卡；判不出来时也按「不出」——宁可少弹一张，也不误弹）
  *

@@ -136,9 +136,20 @@ function runScenario(scen) {
     eq('S5 rejected → confirmed 合法', rConf.ok, true)
     eq('S6 切出 rejected 清掉 rejectReason（不留脏值）', 'rejectReason' in decOf('c', 'b'), false)
 
+    /*
+     * S7/S8 由「rejected → superseded 合法」改判「被拒」（2026-12-08，取代链约束落地）：
+     * 已驳回的决策再被标失效是自相矛盾——它的状态本来就在说「这条方案被否了」，
+     * 让别的条目用 `supersedes` 指向它，读者顺着链找到的是一条已被否的条目，链在此断掉。
+     * 现在只允许 `proposed` / `confirmed` 被取代（`board-decision.ts` 的 `setDecisionStatus`）。
+     * 顺带验「被拒时一个字段都没动」：状态与 `rejectReason` 都必须原样留着。
+     */
     const rSup = D.setDecisionStatus('c', 'c2', { status: 'superseded', supersedes: 'b' }, HUMAN)
-    eq('S7 rejected → superseded 合法', rSup.ok, true)
-    eq('S8 切到 superseded 也清 rejectReason', 'rejectReason' in decOf('c', 'c2'), false)
+    eq('S7 rejected → superseded 被拒（invalid）：已驳回的不进取代链', { ok: rSup.ok, reason: rSup.reason }, { ok: false, reason: 'invalid' })
+    eq(
+      'S8 被拒后状态与 rejectReason 都没动（不留半截写入）',
+      { status: decOf('c', 'c2').status, rejectReason: decOf('c', 'c2').rejectReason },
+      { status: 'rejected', rejectReason: '旧理由' }
+    )
     return
   }
 

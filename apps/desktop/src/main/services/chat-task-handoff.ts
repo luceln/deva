@@ -12,7 +12,7 @@ import {
 import {
   type MemberListingItem
 } from './listing'
-import { MEMBER_NOTICE_TAG, NO_FOLDER, buildTaskMessage, findMember } from './members'
+import { MEMBER_NOTICE_TAG, NO_FOLDER, buildTaskMessage, findMember, type MemberWake } from './members'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
 import { findTaskBySession, tasksOwnedBy } from './tasks'
 import type { TaskRecord } from './tasks-types'
@@ -192,10 +192,14 @@ export function finishInform(turnId: string, endReason: StopReason, replyText: s
 /**
  * 主角色用 member_send 转给定时任务的话（键 = 任务对话 id）：任务这一轮在自己的对话里回答，结束时交回主对话
  * （见 reportTaskAsk）。subject = member_send 的任务标题，作交回那条的摘要。
+ *
+ * `wake` 用同一套三态（见 members.ts 的 MemberWake），但**这条线没有「同组」概念**——每次转问各自独立、
+ * 不存在等同一轮其余项的情形，所以 `'now'` 在这里与 `'group'` 行为完全相同：答完立刻唤醒。留着三态是为了
+ * member_send 一个入参口喂两条线，不必让调用方区分成员与定时任务。
  */
 export const taskAsks = new Map<
   string,
-  { mainId: string; toolUseId: string; model: ChatModelConfig; reportToMe: boolean; subject: string }
+  { mainId: string; toolUseId: string; model: ChatModelConfig; wake: MemberWake; subject: string }
 >()
 
 /** 在这个会话中运行的定时任务。与成员同名的让给成员（member_send 按名字找，先找成员）。 */
@@ -267,7 +271,7 @@ export function askTask(
   note: string,
   toolUseId: string,
   model: ChatModelConfig,
-  reportToMe: boolean
+  wake: MemberWake
 ): MemberToolResult {
   const sub = getSession(task.sessionId)
   if (!sub)
@@ -291,7 +295,7 @@ export function askTask(
   })
   sub.updatedAt = Date.now()
   saveProject(sub.id)
-  taskAsks.set(sub.id, { mainId: main.id, toolUseId, model, reportToMe, subject })
+  taskAsks.set(sub.id, { mainId: main.id, toolUseId, model, wake, subject })
   // 用任务自己的模型（同按时运行，见 runScheduledTurn），解析不了才用主角色这一轮的。
   const taskModel = resolveModelRefOrNull(task.auth.modelRef) ?? resolveDefaultModel() ?? model
   const turnId = genId('turn')
@@ -302,9 +306,9 @@ export function askTask(
   return {
     content:
       `已转给定时任务「${task.title}」，它在自己的对话里回答。` +
-      (reportToMe
-        ? '回答后系统会唤醒你处理；'
-        : '回答会以它的身份直接显示给用户（不经过你，你不必转述）；出错时系统会唤醒你处理；') +
+      (wake === 'never'
+        ? '回答会以它的身份直接显示给用户（不经过你，你不必转述）；出错时系统会唤醒你处理；'
+        : '回答后系统会唤醒你处理（这条线没有「同组」，now 与 group 一样是答完就唤醒）；') +
       '在此之前不要等待、轮询或猜测它的回答，可以接着做别的事，或先简短回复用户。',
     summary: `已转给「${task.title}」`,
     isError: false
@@ -322,7 +326,7 @@ export function stopTask(task: TaskRecord): MemberToolResult {
 
 /**
  * 回答转来的问题的那一轮结束（见 askTask）：正常答完、不要求唤醒 → 回答原文以任务的身份发进主对话（同只是告知，
- * 见 commitHandoffs）；要求唤醒（report_to_me）、出错、没答完 → 以通知交给主角色；被停止的不唤醒。
+ * 见 commitHandoffs）；要唤醒（wake 不是 'never'）、出错、没答完 → 以通知交给主角色；被停止的不唤醒。
  */
 export function reportTaskAsk(sub: StoredSession, endReason: StopReason, text: string, error: string | undefined): void {
   const ask = taskAsks.get(sub.id)
@@ -333,7 +337,7 @@ export function reportTaskAsk(sub: StoredSession, endReason: StopReason, text: s
   const stopped = endReason === 'aborted'
   const done =
     !stopped && !['error', 'step_limit', 'repeated', 'degenerate'].includes(endReason) && !!reply
-  if (done && !ask.reportToMe) {
+  if (done && ask.wake === 'never') {
     addHandoff(ask.mainId, {
       title,
       input: { summary: ask.subject, content: reply, needsAction: false },

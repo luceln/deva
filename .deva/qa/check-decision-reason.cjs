@@ -16,6 +16,12 @@
  * 外加两条回落：旧边车（M1 / M2 早期）种子没有 `reason` 时回落工具入参；两处都没有时给空串
  * （协议里 `reason` 是**必有字段**，不许出现 `undefined`——渲染层按必有写，不写缺省分支）。
  *
+ * ## 取代对象的快照（`replaces`）
+ *
+ * 同一张 D 卡的另一个字段：这条候选打算取代哪条决策。它走同一条链（`addDecision` 的 `replaces`
+ * → `seedForDecision` 的快照 → `DisplayBlock.reqdecision.replaces`），所以 R1–R10 也在这里断言；
+ * 快照不带 `status`、没有取代意图时**键不出现**（渲染层按「在不在」决定出不出三选项）。
+ *
  * ## 反向验证（`--break`）
  *
  * 打包期用 esbuild 在内存里改源文本（不动磁盘）：
@@ -23,6 +29,14 @@
  *    → 「重建拿得到 reason」与「回落工具入参」两条应红；
  *  - `--break=seed`：把 `seedForDecision` 里的 `reason: decision.reason` 删掉
  *    → 「种子带 reason」与「重建拿得到 reason」两条应红（重建回落工具入参，若入参也没给就空串）。
+ *  - `--break=replaces`：把 `seedForDecision` 里写 `replaces` 快照的那一行删掉
+ *    → R1 / R2 / R4 应红；
+ *  - `--break=replacesdisplay`：把 `chat-display.ts` 透传 `seed.replaces` 的那一行删掉
+ *    → R4 应红（种子有、块没有 = 重开对话才看得到三选项）。
+ *  - `--break=stream`：把**渲染层** `store/chat.tsx` 的 `reqBlockFromSeed` 里透传 `replaces`
+ *    的那一行删掉 → R9 应红（流式卡静默丢字段，要重开对话才正常）。
+ *  - `--break=batch`：把**渲染层** `DecisionBatchCard.tsx` 里那条 `replace:false` 载荷删掉
+ *    → R10 应红（批量卡里的取代候选只能默认「确认即取代」）。
  *
  * 破坏后仍全绿 = 这条判据量不到缺陷（假绿），脚本自己报错。
  *
@@ -82,7 +96,10 @@ fs.writeFileSync(BOARD, JSON.stringify({ version: 1, projects: [{ id: 'p1', name
 function bundle() {
   const patches = {
     display: (src) => src.replace(/^.*reason: seed\.reason \|\| str\(a\.reason\),.*$/m, ''),
-    seed: (src) => src.replace(/^\s*reason: decision\.reason,$/m, '')
+    seed: (src) => src.replace(/^\s*reason: decision\.reason,$/m, ''),
+    /* 取代快照两跳各一个破坏点：种子不带 → 块也拿不到；只有显示端漏 → 种子有、块没有。 */
+    replaces: (src) => src.replace(/^.*\.\.\.\(target \?.*$/m, ''),
+    replacesdisplay: (src) => src.replace(/^.*\.\.\.\(seed\.replaces \?.*$/m, '')
   }
   /*
    * 用 onLoad 在打包期改源文本：**同步 API（buildSync）不支持 plugin**，所以这里走异步
@@ -95,6 +112,9 @@ function bundle() {
         let contents = fs.readFileSync(args.path, 'utf8')
         if (BREAK === 'display' && args.path.endsWith('chat-display.ts')) contents = patches.display(contents)
         if (BREAK === 'seed' && args.path.endsWith('req-proposal.ts')) contents = patches.seed(contents)
+        if (BREAK === 'replaces' && args.path.endsWith('req-proposal.ts')) contents = patches.replaces(contents)
+        if (BREAK === 'replacesdisplay' && args.path.endsWith('chat-display.ts'))
+          contents = patches.replacesdisplay(contents)
         return { contents, loader: 'ts' }
       })
     }
@@ -151,6 +171,8 @@ const assert = (n, cond, d) => {
 async function main() {
   const M = await bundle()
   const AI = { id: 'general', name: 'General' }
+  /* 人：`isHuman` 认 `kind: 'human'` + `id: 'user'`（见 `board-store.ts`）；驳回只能人来点。 */
+  const HUMAN = { kind: 'human', id: 'user', name: '本机用户' }
 const toolUse = (id, args) => ({
   role: 'assistant',
   content: [{ type: 'tool_use', id, name: 'board_propose_decision', input: args }]
@@ -215,6 +237,192 @@ const stale = rebuild(
   { tu5: { status: 'pending', seed } }
 )
 assert('D10 种子与入参冲突时取种子（单一真源，不是两处拼）', stale?.reason === REASON, String(stale?.reason).slice(0, 40))
+
+/*
+ * ── 8. 取代对象的快照（`replaces`）──────────────────────────────────────────
+ *
+ * 会话里那张 D 卡要说清「将取代『旧结论』」，用户才知道「确认并让旧的失效」与「只采纳新的」
+ * 各自会发生什么。它跟 `reason` 走同一条链，同样必须是**种子里的快照**而不是回查看板：
+ * 旧条事后被改结论 / 被删，历史卡不该跟着变。
+ *
+ * 快照刻意**不带 `status`**：状态是活数据，快照里存一份会让界面按旧值判断
+ * 「这条还能不能被取代」。这里把键集合钉死，多写一个字段就红。
+ */
+const oldDec = disk.decisions[0]
+const added2 = M.addDecision(
+  'card-1',
+  {
+    conclusion: '改用短句重写失败提示',
+    reason: '旧口径在三个页面读起来像四件事',
+    scope: 'renderer/i18n',
+    stage: 'detail',
+    status: 'proposed',
+    replaces: oldDec.id
+  },
+  AI
+)
+assert('R0 新候选带 replaces 写成功（前提）', added2.ok === true, JSON.stringify(added2).slice(0, 80))
+const newDecId = added2.ok ? added2.card.decisions[added2.card.decisions.length - 1].id : 'none'
+const seedReplacing = M.seedForDecision('card-1', {
+  conclusion: '改用短句重写失败提示',
+  reason: '旧口径在三个页面读起来像四件事',
+  stage: 'detail',
+  decisionId: newDecId,
+  replacesDecisionId: oldDec.id
+})
+assert(
+  'R1 种子带上 replaces，id 指向被取代的那条',
+  seedReplacing?.replaces?.id === oldDec.id,
+  JSON.stringify(seedReplacing?.replaces)
+)
+assert(
+  'R2 快照抄的是**旧条**的结论与理由（不是新条的）',
+  seedReplacing?.replaces?.conclusion === oldDec.conclusion && seedReplacing?.replaces?.reason === oldDec.reason,
+  JSON.stringify({ conclusion: seedReplacing?.replaces?.conclusion, reason: String(seedReplacing?.replaces?.reason).slice(0, 20) })
+)
+assert(
+  'R3 快照只有 id / conclusion / reason / status 四个键（状态是发起时刻的，不存实时值）',
+  JSON.stringify(Object.keys(seedReplacing?.replaces ?? {}).sort()) === JSON.stringify(['conclusion', 'id', 'reason', 'status']),
+  JSON.stringify(Object.keys(seedReplacing?.replaces ?? {}))
+)
+assert(
+  'R3b 快照里的 status 是「待确认」（目标当时的状态）',
+  seedReplacing?.replaces?.status === 'proposed',
+  String(seedReplacing?.replaces?.status)
+)
+const blkReplacing = rebuild([toolUse('tu6', { cardId: 'card-1', conclusion: '改用短句重写失败提示', stage: 'detail' })], {
+  tu6: { status: 'pending', seed: seedReplacing }
+})
+assert(
+  'R4 重建的块带着同一份快照（流式与重开看到的是同一句「将取代『…』」）',
+  JSON.stringify(blkReplacing?.replaces) === JSON.stringify(seedReplacing?.replaces),
+  JSON.stringify(blkReplacing?.replaces)
+)
+
+/* 没有取代意图：两处都**不能有这个键**，渲染层要按「在不在」决定出不出三选项。 */
+const seedPlain = M.seedForDecision('card-1', { conclusion: '只采纳新的', reason: '旧的留着', stage: 'detail' })
+assert('R5 没有取代意图 → 种子里没有 replaces 这个键', seedPlain !== null && !('replaces' in seedPlain), Object.keys(seedPlain ?? {}).join(','))
+const blkPlain = rebuild([toolUse('tu7', { cardId: 'card-1', conclusion: '只采纳新的', stage: 'detail' })], {
+  tu7: { status: 'pending', seed: seedPlain }
+})
+assert('R6 块里也没有这个键（不是 `replaces: undefined`）', blkPlain !== null && !('replaces' in blkPlain), Object.keys(blkPlain ?? {}).join(','))
+const seedGhost = M.seedForDecision('card-1', {
+  conclusion: 'x',
+  reason: 'y',
+  stage: 'detail',
+  replacesDecisionId: 'no-such-decision'
+})
+assert('R7 指向不存在的决策 → 不给空壳（键不出现，免得界面画「将取代『』」）', seedGhost !== null && !('replaces' in seedGhost), Object.keys(seedGhost ?? {}).join(','))
+
+/* 旧边车（本轮之前写下的种子整条没有 replaces）→ 块上也没有；D 卡退回两选项，默认行为仍是取代。 */
+const legacySeed = { ...seedReplacing }
+delete legacySeed.replaces
+const oldSidecarBlk = rebuild([toolUse('tu8', { cardId: 'card-1', conclusion: '改用短句重写失败提示', stage: 'detail' })], {
+  tu8: { status: 'pending', seed: legacySeed }
+})
+assert('R8 旧边车（种子无 replaces）重建不带这个键，不回落去查板', oldSidecarBlk !== null && !('replaces' in oldSidecarBlk), Object.keys(oldSidecarBlk ?? {}).join(','))
+
+/* ── R9：流式铸卡这条路（**渲染层** `reqBlockFromSeed`）也必须透传 replaces ──
+ * 主进程重建（R4）早就带；但 AI 刚提议那一刻，块是渲染层按种子自己拼的（`store/chat.tsx`）。
+ * `DisplayBlock.replaces` 是可选字段，那条逐字段手抄的路径漏抄它 TS 也不报错——会**静默丢**，
+ * 于是流式卡不显示「将取代『…』」、也出不了三选项，要重开一次对话（走主进程重建）才正常。
+ * 这里钉住那一行透传；`--break=stream` 把它删掉，这条必须变红。 */
+let chatStoreSrc = fs.readFileSync(
+  path.join(REPO, 'apps', 'desktop', 'src', 'renderer', 'src', 'store', 'chat.tsx'),
+  'utf8'
+)
+if (BREAK === 'stream')
+  chatStoreSrc = chatStoreSrc.replace('...(seed.replaces ? { replaces: seed.replaces } : {})', '')
+assert(
+  'R9 流式块（reqBlockFromSeed）透传 replaces，AI 刚提议时不用重开对话',
+  chatStoreSrc.includes('...(seed.replaces ? { replaces: seed.replaces } : {})'),
+  chatStoreSrc.includes('...(seed.replaces ? { replaces: seed.replaces } : {})') ? '有透传行' : '缺 replaces 透传'
+)
+
+/* ── R10：**批量卡**（`DecisionBatchCard.tsx`）逐条确认时也要能带 `replace:false` ──
+ * 单条卡（R9 那条链）已能选「仅采纳新的」；聚合卡当初逐条 `resolveReq(d.id,'accept')` 不带载荷，
+ * 于是一份批量里出现取代候选时只能默认「确认即取代」，用户没法保留旧结论。这里钉住那一行：
+ * 带 `replaces` 且被勾成「仅采纳新的」的候选，确认时带 `{ replace: false }`。
+ * `--break=batch` 把它删掉，这条必须变红。 */
+let batchSrc = fs.readFileSync(
+  path.join(REPO, 'apps', 'desktop', 'src', 'renderer', 'src', 'features', 'chat', 'DecisionBatchCard.tsx'),
+  'utf8'
+)
+const BATCH_PAYLOAD = "decision === 'accept' && keepNew[d.id] ? { replace: false } : undefined"
+if (BREAK === 'batch') batchSrc = batchSrc.replace(BATCH_PAYLOAD, 'undefined')
+assert(
+  'R10 批量卡确认带 replaces 的候选时能带 replace:false（仅采纳新的）',
+  batchSrc.includes(BATCH_PAYLOAD),
+  batchSrc.includes(BATCH_PAYLOAD) ? '有载荷行' : '缺 replace:false 载荷'
+)
+
+/*
+ * ── 11. 拒绝「取代已驳回 / 已失效」的目标（提议阶段就拦）──────────────────────
+ *
+ * 真机复现过的一种静默失效：AI 把一条已驳回的决策 id 传给 `supersedesDecisionId`，提议照样通过，
+ * 卡上还写着「将取代一条已确认决策」；点确认后新条静默落 `confirmed`、旧条一字未动
+ * （确认流里「旧条仍可被取代才做第二笔」那个条件直接跳过），回执只说「已入库」。
+ * 用户以为自己取代了别人，实际什么都没发生——没有任何人告诉他。
+ *
+ * 所以在提议阶段就拒（`invalid-target`，与 `not-found` 分开：后者会让模型以为自己查错板了）。
+ * 判据两条：**被拒** + **磁盘业务字段零变化**（比整份字节：这里没有任何别的写入会掺进来，
+ * 若将来有，改成比 `cards[0].decisions` 的长度与逐条 id）。
+ */
+const rejectDec = M.addDecision(
+  'card-1',
+  { conclusion: '被驳回的决策', reason: '先驳回的理由', scope: 'renderer', stage: 'detail', status: 'proposed' },
+  AI
+)
+assert('Q0 造一条决策再驳回（前提）', rejectDec.ok === true, JSON.stringify(rejectDec).slice(0, 80))
+const rejectId = rejectDec.card.decisions[rejectDec.card.decisions.length - 1].id
+M.setDecisionStatus('card-1', rejectId, { status: 'rejected', rejectReason: '用户先驳回' }, HUMAN)
+const beforeBad = fs.readFileSync(BOARD, 'utf8')
+const badReplaces = M.addDecision(
+  'card-1',
+  {
+    conclusion: '试图取代已驳回',
+    reason: '不该通过的理由',
+    scope: 'renderer',
+    stage: 'detail',
+    status: 'proposed',
+    replaces: rejectId
+  },
+  AI
+)
+assert(
+  'Q1 取代已驳回的决策 → 提议被拒（invalid-target，不静默通过）',
+  badReplaces.ok === false && badReplaces.reason === 'invalid-target',
+  JSON.stringify(badReplaces).slice(0, 140)
+)
+const sameBytes = fs.readFileSync(BOARD, 'utf8') === beforeBad
+assert('Q2 被拒时 board.json 业务字段零变化（没有任何新决策落盘）', sameBytes, sameBytes ? '字节相同' : 'board.json 被改写')
+
+/* 已失效的目标同理（文案要区分「已驳回」与「已失效」，用户才知道该怎么办）。 */
+const supA = M.addDecision(
+  'card-1',
+  { conclusion: '将被标失效的决策', reason: '它的理由', scope: 'renderer', stage: 'detail', status: 'proposed' },
+  AI
+)
+const supB = M.addDecision(
+  'card-1',
+  { conclusion: '取代它的决策', reason: '新理由', scope: 'renderer', stage: 'detail', status: 'proposed' },
+  AI
+)
+const supAId = supA.card.decisions[supA.card.decisions.length - 1].id
+const supBId = supB.card.decisions[supB.card.decisions.length - 1].id
+M.setDecisionStatus('card-1', supAId, { status: 'superseded', supersedes: supBId }, HUMAN)
+const badSuperseded = M.addDecision(
+  'card-1',
+  { conclusion: '试图取代已失效', reason: '不该通过的理由', scope: 'renderer', stage: 'detail', status: 'proposed', replaces: supAId },
+  AI
+)
+assert(
+  'Q3 取代已失效的决策 → 同样 invalid-target，且文案说「已失效」',
+  badSuperseded.ok === false &&
+    badSuperseded.reason === 'invalid-target' &&
+    /已失效/.test(badSuperseded.message ?? ''),
+  JSON.stringify(badSuperseded).slice(0, 140)
+)
 
 try {
   fs.rmSync(ROOT, { recursive: true, force: true })
