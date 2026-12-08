@@ -8,6 +8,8 @@
  */
 import type { BoardCard, BoardColumn, BoardDecision } from '../../../shared/board-protocol'
 import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
+/* 留痕缺口的判定只在主进程写一份，这里直接复用（`board-record-gaps.ts` 是纯函数、不碰 fs / electron）。 */
+import { recordGaps, STALE_DAYS, type RecordGap } from '../../../main/services/board-record-gaps'
 import type { LucideIcon } from 'lucide-react'
 import { Inbox, MessageCircleQuestion, ClipboardList, Hammer, CircleSlash } from 'lucide-react'
 
@@ -224,6 +226,95 @@ export function commentHasEvidence(body: string): boolean {
   if (/\b[0-9a-f]{7,40}\b/i.test(body)) return true
   if (body.includes('```')) return true
   return /\b(PASS|FAIL)\b/.test(body)
+}
+
+/* ══════════════════════ 留痕缺口（复用主进程同一套判定） ══════════════════════ */
+
+/**
+ * 这张卡该有的留痕，哪些是空的。
+ *
+ * **判定本身一行都不在这里写**：直接调主进程的 `recordGaps`（纯函数，不 import electron / fs，
+ * 渲染层可以安全 import）。缺口口径同时驱动会话回执、看板列表、结项准入与 `board_get`，
+ * 在这里另写一份必然漂移——漂了就是满屏假缺口。
+ *
+ * ## 投放前必须剔父卡
+ *
+ * `recordGaps` 只看单张卡，看不出「谁有子卡」；父卡自己的账在子卡上（`closeoutGate` 对此有豁免），
+ * 不剔就是父卡固定报一串假缺口。**剔除有两道，两处都要有**（实测过：只留一道时父卡仍会漏报或漏剔）：
+ *  - 这里按 `cards[]` 判：有别的卡 `parentId` 指向它 → 父卡；
+ *  - 详情页（`BoardCardDetail`）另按 `kids.length > 0` 判：它手上就是自己的子卡，不依赖整张板。
+ *
+ * 判据是协议的扁平 `parentId` 链，不用 `children` 之类不存在的字段。
+ */
+export function gapsOf(card: BoardCard, _cards: BoardCard[], now: number): RecordGap[] {
+  if (_cards.some((c) => c.parentId === card.id)) return []
+  return recordGaps(card, now)
+}
+
+/**
+ * 卡面徽标：这个缺口值不值得挂到卡上。**只在「实现中」和「已结项」两列 + 只挂硬事实缺口**。
+ *
+ * 两道门槛，缺一个都会刷屏：
+ *  - **列**（用户 2026-12-08 拍板）：待澄清列没有决策、没有提交都是正常的（还没开始谈），
+ *    全列显示会让用户学会忽略徽标，正是要防的「自动痕迹变噪音」。这两列缺留痕才是真问题。
+ *    「已结项」不是一个 column，`closedAt` 有值即可（结项只写 `closedAt`、`column` 不动）。
+ *  - **种类**：`stale` 不挂。它是「7 天没动」的时间流逝，不是漏写；拿它当徽标，任何卡放够一周
+ *    都会亮（含留痕一条不缺的卡），徽标立刻失去区分力。要提醒「很久没动」的是卡面已有的停滞天数，
+ *    不必再加一个徽标说同一件事。
+ */
+export function showsBadgeFor(card: BoardCard, kind: RecordGap['kind']): boolean {
+  /* ⚠️ 列必须按**卡自己的 `column`** 判，不能拿 `BoardColumnView` 传进来的 `column` 参数：
+     那是「这一列在渲染什么」，卡在自己的 `column` 之外也会被渲染到（已结项卡停在「实现中」
+     —— 结项只写 `closedAt`，列不动），判断一混就会出现「同一张卡在两处结论不同」。 */
+  if (card.column !== 'building' && !card.closedAt) return false
+  return kind !== 'stale'
+}
+
+/**
+ * 区块级最近活动（毫秒；该区块一条都没有时返回 `null`）。
+ *
+ * 页签上「多久没动过」全靠它，数据全是现成字段，不新增协议字段。
+ * 决策用 `createdAt`（提议时刻）而不是 `decidedAt`：**这里的口径是「这个区块有没有进新东西」**，
+ * 裁决时刻只出现在被裁决的那条上，用它会让「刚提了新候选」的区块显示成没动过。
+ */
+export type CardBlock = 'decisions' | 'commits' | 'verify' | 'comments' | 'activity'
+
+export function blockLastAt(card: BoardCard, block: CardBlock): number | null {
+  const list: number[] = []
+  const push = (at: number | undefined): void => {
+    if (typeof at === 'number' && Number.isFinite(at)) list.push(at)
+  }
+  if (block === 'decisions') for (const d of card.decisions ?? []) push(d.createdAt)
+  if (block === 'commits') for (const c of card.commits ?? []) push(c.at)
+  if (block === 'verify') for (const v of card.verifications ?? []) push(v.createdAt)
+  if (block === 'comments') for (const c of card.comments ?? []) push(c.createdAt)
+  if (block === 'activity') for (const m of card.milestones ?? []) push(m.at)
+  return list.length ? Math.max(...list) : null
+}
+
+/**
+ * 页签时间要不要**高亮**：该区块落后整卡至少 `STALE_DAYS` 天时才算「明显落后」。
+ *
+ * 阈值**复用 `recordGaps` 的 `STALE_DAYS`**，不在界面另定一个 7——两处各算一次必然漂移。
+ *
+ * 为什么不是每个页签都同等强调：每个页签都挂一个「3 天前」，读者两天就学会无视它；
+ * **时间只有有落差时才是信息**（用户 2026-12-08 的原话转述）。所以只把「落后于整卡」的那块
+ * 挑出来加亮，其余按普通灰字。
+ */
+export function blockLagging(card: BoardCard, block: CardBlock, _now: number): boolean {
+  const at = blockLastAt(card, block)
+  if (at === null) return false
+  const whole = Math.max(card.updatedAt ?? 0, card.createdAt ?? 0)
+  return whole - at >= STALE_DAYS * 86400000
+}
+
+/**
+ * 缺口种类 → i18n 键。**措辞不在判定层写**：`recordGaps` 的 `detail` 是给 AI 看的事实句
+ * （「已推进到「实现中」，卡上还没有任何决策」），界面上要的是短名（「还没有决策」），
+ * 一行里拼四条长句读不动。两处说的是同一件事，各自用自己的语气。
+ */
+export function gapKeyOf(kind: RecordGap['kind']): string {
+  return `cf.board.gap_${kind.replace(/-/g, '_')}`
 }
 
 /**

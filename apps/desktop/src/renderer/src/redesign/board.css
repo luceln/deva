@@ -3960,6 +3960,30 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 页签上的「最后动过」：**普通灰字**，比计数再弱一档（计数是「有多少」，时间是「多久没动」）。
+   只有落后整卡的那块加 `.is-lag` 提一档——凡是加亮过的颜色都会被读者当成「要处理」，
+   每个页签都亮等于一个都不亮（理由见 `board-shared` 的 `blockLagging`）。
+   加亮用 `--warning` 而不新增颜色：design-system 只有单一强调色，风险提示已有既有语义。 */
+.bd__tabt {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bd__tabt.is-lag {
+  color: var(--warning);
+}
+
+/* 详情页的留痕缺口摘要：`.cf-setrow__note--warn` 是 11px 橙字、`flex: none` + `nowrap`
+   （它是给设置行用的），这里是一整句、必须能换行，所以显式放开并给一点上边距。 */
+.bd__gapswarn {
+  display: block;
+  margin-top: 8px;
+  white-space: normal;
+  line-height: 1.55;
+}
+
 /* 内容区：**不再自己滚**。整页滚动由 `.bd__dtabs` 承担（页签栏 sticky 吸附）；
    这里只是正文，随页面一起滚。 */
 .bd__tabbody {

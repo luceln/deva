@@ -42,6 +42,7 @@ export function BoardCardTabs({
   kids,
   isChild,
   closed,
+  blockTimes,
   renderPane
 }: {
   /** 决策条数。**为 0 时页签不显示数字**，但页签本身仍在。 */
@@ -74,6 +75,13 @@ export function BoardCardTabs({
    * 的跳位问题；而不放白占一个几乎永远空的「结项」页签，对在办的卡才是噪音。
    */
   closed: boolean
+  /**
+   * 各页签「最后动过」（`board-shared` 的 `blockLastAt` / `blockLagging` 算好传进来，本组件不判时间）。
+   *
+   * **只有 `lagging` 的那块加亮**：每个页签都挂一个同等强度的「3 天前」，读者两天就学会无视它；
+   * 时间只有相对整卡有落差时才是信息。`label` 为空串 = 这块一条都没有，页签上不显示时间。
+   */
+  blockTimes: Partial<Record<BoardCardTab, { label: string; lagging: boolean }>>
   /**
    * 按页签渲染面板。**传函数而不是 ReactNode 映射**：四个面板若都先构造好，
    * 没显示的三块照样跑一遍 JSX 构造（评论 28 条那种会白跑），
@@ -136,6 +144,15 @@ export function BoardCardTabs({
             {label}
             {/* 计数为 0 时**整段不渲染**（`n > 0`），不留一个「0」。 */}
             {n > 0 && <span className="bd__tabn">{n}</span>}
+            {/* 最后动过：空块不显示；落后整卡的那块用 `.is-lag` 提一档，其余灰字。 */}
+            {blockTimes[key]?.label && (
+              <span
+                className={`bd__tabt${blockTimes[key]?.lagging ? ' is-lag' : ''}`}
+                title={t('cf.board.blockLagTitle')}
+              >
+                {blockTimes[key]?.label}
+              </span>
+            )}
           </button>
         ))}
       </div>

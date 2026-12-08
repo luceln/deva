@@ -51,7 +51,11 @@ import {
   daysInColumn,
   activityLabel,
   shortSha,
-  rollbackSuggestionFor
+  rollbackSuggestionFor,
+  gapsOf,
+  gapKeyOf,
+  blockLastAt,
+  blockLagging
 } from './board-shared'
 import type {
   BoardCardFull,
@@ -449,6 +453,38 @@ export function BoardCardDetail({
 
   /* 停滞天数：**只看换列**（理由见 board-shared 的 `daysInColumn`）。 */
   const staleDays = daysInColumn(card, Date.now())
+
+  /* ── 留痕缺口摘要 ──
+   * 判定来自主进程 `recordGaps`（经 `gapsOf` 剔掉父卡），这里只负责拼一句话。
+   * 父卡不显示：它的账在子卡上，报出来全是假缺口（`recordGaps` 文件头写明这条边界）。
+   * 有子卡 = 父卡（`kids.length > 0`，本组件拿到的子卡就是判据，不用自己再查一遍）。
+   * 只取前四条，多的折成「等 N 项」——一行里塞八种缺口没人读得下去。 */
+  const rawGaps = kids.length > 0 ? [] : gapsOf(card, kids, Date.now())
+  const GAP_MAX = 4
+  const gapsLine =
+    rawGaps.length === 0
+      ? ''
+      : rawGaps.length <= GAP_MAX
+        ? fill(t('cf.board.gapsPrefix'), { list: rawGaps.map((g) => t(gapKeyOf(g.kind))).join(t('cf.board.gapsSep')) })
+        : fill(t('cf.board.gapsPrefix'), {
+            list:
+              rawGaps
+                .slice(0, GAP_MAX)
+                .map((g) => t(gapKeyOf(g.kind)))
+                .join(t('cf.board.gapsSep')) + fill(t('cf.board.gapsMore'), { n: String(rawGaps.length - GAP_MAX) })
+          })
+
+  /* ── 各页签的「最后动过」──
+   * 全现成字段（决策 createdAt / 提交 at / 验收 createdAt / 评论 createdAt / 里程碑 at），不新增协议字段。
+   * 只有**落后整卡**的那块加亮，其余灰字——每个页签都同等强调，读者两天就学会无视。 */
+  const blockTime = (block: 'decisions' | 'commits' | 'verify' | 'comments' | 'activity'): {
+    label: string
+    lagging: boolean
+  } => {
+    const at = blockLastAt(card, block)
+    if (at === null) return { label: '', lagging: false }
+    return { label: activityLabel(at, t), lagging: blockLagging(card, block, Date.now()) }
+  }
   /* 最近活动：任何写入都刷新。与停滞是**两个数**（方案 D9），详情页两个都要显示。 */
   const activityAt = activityLabel(card.updatedAt, t)
 
@@ -991,6 +1027,13 @@ export function BoardCardDetail({
             </span>
           </div>
           <h1 className="bd__detailtitle" title={card.title}>{card.title}</h1>
+          {/* 留痕缺口：**只在有缺口时出现**，齐备时一行不写。橙色风险提示（`.cf-setrow__note--warn`），
+              不用 `.cf-badge` 装警告文案（redesign/AGENTS.md 的约定）。父卡不显示。 */}
+          {gapsLine && (
+            <p className="cf-setrow__note cf-setrow__note--warn bd__gapswarn" role="status">
+              {gapsLine}
+            </p>
+          )}
         </div>
       </div>
 
@@ -1053,6 +1096,13 @@ export function BoardCardDetail({
             kids={kids.length}
             isChild={Boolean(card.parentId)}
             closed={Boolean(card.closedAt)}
+            blockTimes={{
+              decisions: blockTime('decisions'),
+              commits: blockTime('commits'),
+              verify: blockTime('verify'),
+              activity: blockTime('activity'),
+              comments: blockTime('comments')
+            }}
             renderPane={(tab) => {
               if (tab === 'closeout') return card.closeout ? <BoardCloseoutPanel closeout={card.closeout} /> : null
               if (tab === 'desc') return renderDescription()
