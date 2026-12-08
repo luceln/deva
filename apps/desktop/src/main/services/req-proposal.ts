@@ -11,8 +11,9 @@
  * 1. **不新增看板写入路径**。`board_create` 建草稿是**工具本身的既有行为**（方案 §10 的裁定：
  *    那不算 M1 引入的副作用），本文件只额外记一条边车。别在这里调 `createCard` / `setColumn` /
  *    `addDecision`——那三类写入全部留到 M2 的 `chat:resolve-req`。
- * 2. **不进 `pendingAsk` / `pendingPlan`**。这几张卡是「可选确认」，不阻塞本轮继续跑；
- *    真要阻塞，AI 该用 `ask_user` / `exit_plan` 表达。所以同会话可以并存多张。
+ * 2. **不进 `pendingAsk` / `pendingPlan` / `pendingAskMain`**。这几张卡是「可选确认」，不阻塞本轮继续跑；
+ *    真要阻塞，AI 该用 `ask_user` / `exit_plan` 表达；要问主智能体一句话，用 `ask_main`（它走 `pendingAskMain`，
+ *    会挂住那一轮等答复）。所以同会话可以并存多张。
  * 3. **不做确认写入**。`confirmed` caller、`chat:resolve-req`、`confirmCreateAndClaim` 全在 M2。
  *
  * ## 为什么判据是「工具调用事实」而不是 AI 的措辞

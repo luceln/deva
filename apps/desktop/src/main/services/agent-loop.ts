@@ -99,6 +99,8 @@ import {
   pendingPlan,
   pendingMount,
   pendingDispatch,
+  pendingAskMain,
+  markAskMainUsed,
   timedWait,
   genId,
   emit,
@@ -341,6 +343,71 @@ function reviewPlan(
   emit(turnId, sessionId, { type: 'plan_review', key, plan })
   notifyPending(turnId, sessionId, { kind: 'plan' })
   return timedWait(turnId, new Promise((resolve) => pendingPlan.set(key, { resolve, turnId, sessionId })))
+}
+
+/**
+ * ask_main 的结果。`ok:false` = **这次调用本身不受理**（已在等用户 / 这一轮已经问过），调用方要当错误回灌给成员，
+ * 让它看到原因；`ok:true` 且 `answer` 为 null = 回合被中止或取消（成员应停手收尾，别当成「主智能体没回话」）。
+ */
+export type AskMainOutcome = { ok: true; answer: string | null } | { ok: false; content: string }
+
+/**
+ * 成员向主智能体求援（ask_main）：与 `askUser` 同一骨架（发事件 → 挂 Promise → 结果回灌成 tool_result），
+ * 区别是**问的对象不是用户，是主智能体**，且走独立的 `pendingAskMain`（resolve 收一段自然语言指令，不是表单答案）。
+ *
+ * 两道门，先查再拒（不猜）：
+ * - **同一时刻只能挂起在一处**：本会话已有未决的 ask / plan / mount / dispatch → 直接拒。一个人同时等两个结果，
+ *   收尾时谁先到就先解谁，业务上说不清「它到底在等什么」。
+ * - **一轮只许问一次**：问一次是求助，问三次就是没主意。一轮一问逼它把问题攒成一条、并把自己能定的先定掉，
+ *   免得把主智能体当聊天对象。
+ *
+ * **叫醒主会话不在这里做**：调用方（`chat-members.ts` 的 `memberSideTool`）负责 `enqueueNotice(wake: true)`，
+ * 由 `onWaiting` 回调触发——时机是「表里已经有这个 key」之后，早了会出现「主智能体抢先答，表里还没有这条」。
+ * 那样做的另一个理由：会话忙 / 历史锁定时通知留在队列里不丢，直接 `runTurn` 会撞。本函数只管把成员这一轮挂住。
+ *
+ * 事件发在**成员会话**的流上：等在那儿的是成员，主智能体看到的是通知正文（带 key）。渲染层目前没有 `ask_main`
+ * 分支，所以不弹任何用户卡片——这是有意的，求助不是让用户回答。
+ *
+ * 也**不调 `notifyPending`**（`askUser` / `reviewPlan` 会调）：那条是给用户的任务栏/通知提醒，求助不该让用户动手。
+ */
+export async function askMain(
+  turnId: string,
+  sessionId: string,
+  question: string,
+  why: string,
+  /** 已经挂上、开始等之后调用，参数是本次求援的 key（调用方在这里叫醒主会话，见上）。 */
+  onWaiting: (key: string) => void
+): Promise<AskMainOutcome> {
+  const waiting =
+    [...pendingAsk.values()].some((p) => p.sessionId === sessionId) ||
+    [...pendingPlan.values()].some((p) => p.sessionId === sessionId) ||
+    [...pendingMount.values()].some((p) => p.sessionId === sessionId) ||
+    [...pendingDispatch.values()].some((p) => p.sessionId === sessionId)
+  if (waiting)
+    return {
+      ok: false,
+      content:
+        '你已经在等用户回答了（提问 / 计划 / 选文件夹 / 派发确认其中之一），先等那个结果回来；同一时刻只能挂在一处，' +
+        '不要同时问主智能体和用户。'
+    }
+  if (!markAskMainUsed(turnId))
+    return {
+      ok: false,
+      content:
+        '本轮已经问过主智能体一次了（`ask_main` 一轮只许问一次）。把剩下的判断自己做掉：能定的直接做，' +
+        '做不了就带着现有信息收尾，把「还缺什么、卡在哪」写进结论——不要反复问，主智能体不是你的聊天对象。'
+    }
+  const key = genId('askmain')
+  emit(turnId, sessionId, { type: 'ask_main', key, question, why })
+  const answer = await timedWait(
+    turnId,
+    new Promise<string | null>((resolve) => {
+      // executor 同步执行：走到下一行时表里已经有这个 key，主智能体此后才可能答复到它。
+      pendingAskMain.set(key, { resolve, turnId, sessionId })
+      onWaiting(key)
+    })
+  )
+  return { ok: true, answer }
 }
 
 /**

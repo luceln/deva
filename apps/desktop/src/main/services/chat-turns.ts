@@ -27,7 +27,7 @@ import {
 } from './tools'
 import { loadSkillInstructionsByName } from './skills'
 import { buildToolSearchTool, fitToolSearch, skillToolUsages, unknownUsages } from './tool-search'
-import { readMainTool, replyTaskTool, reportToMainTool, rootLabel } from './members'
+import { askMainTool, readMainTool, replyTaskTool, reportToMainTool, rootLabel } from './members'
 import { MEMBER_EXCLUDED, MEMBER_FOLDER_ONLY, UNATTENDED_EXCLUDED } from './tool-catalog'
 import { slashTokens } from '../../shared/slash'
 import { skillInvocationText } from './skill-invoke'
@@ -90,6 +90,7 @@ import {
 import {
   activeTurns,
   turnWaitMs,
+  clearAskMainUsed,
   recordTurnDuration,
   busySessions,
   busySince,
@@ -695,9 +696,9 @@ export async function runTurn(
       subagentTool,
       buildSendToSubagentTool(),
       // 项目成员：主对话的交互轮提供 create_member / member_send / member_stop，成员会话提供 read_main / report_to_main /
-      // reply_task；定时任务都不给。
+      // reply_task / ask_main；定时任务都不给。
       ...(isMember
-        ? [readMainTool(), reportToMainTool(), replyTaskTool()]
+        ? [readMainTool(), reportToMainTool(), replyTaskTool(), askMainTool()]
         : unattended
           ? handoffOwner
             ? [handoffTool(handoffOwner)]
@@ -798,7 +799,7 @@ export async function runTurn(
       // 项目成员：主对话的交互轮附成员名单、受理成员工具；成员会话受理 read_main / report_to_main / reply_task。
       listMembers: !unattended && !isMember ? () => memberListing(sessionId) : undefined,
       memberTool: isMember
-        ? (tc) => memberSideTool(sessionId, tc)
+        ? (tc) => memberSideTool(sessionId, tc, turnId)
         : !unattended
           ? (tc) => mainMemberTool(sessionId, tc, turnModel, turnId)
           : boundTask && ownerSession
@@ -886,6 +887,8 @@ export async function runTurn(
     activeTurns.delete(turnId)
     remoteTurns.delete(turnId)
     turnWaitMs.delete(turnId)
+    // ask_main 的「一轮只许一次」计数同样按轮清理（键是 turnId，不清理会随回合数一直涨）。
+    clearAskMainUsed(turnId)
     // 记录本轮真实输入 token 作为下轮压缩触发依据（比字符估算准，天然覆盖图片/工具）。
     // 缓存命中/写入量是纯观测字段（不参与任何判定），与 token 数同源同步——本轮没拿到真实
     // 用量（如秒中止）就整体不动，免得用 0 覆盖掉上一轮的有效读数。

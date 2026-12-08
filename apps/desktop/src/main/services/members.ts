@@ -543,10 +543,12 @@ export const MAIN_MEMBER_TOOLS = new Set([
   'member_stop',
   'member_status',
   // W4：根会话读过改动后提交「能不能合」的判断（见 chat-members.ts recordVerdict）。
-  'report_merge_verdict'
+  'report_merge_verdict',
+  // P2：答复成员的 ask_main 求援（见 chat-members.ts mainMemberTool）。
+  'ask_main_reply'
 ])
 /** 成员会话的成员工具名。 */
-export const MEMBER_SIDE_TOOLS = new Set(['read_main', 'report_to_main', 'reply_task'])
+export const MEMBER_SIDE_TOOLS = new Set(['read_main', 'report_to_main', 'reply_task', 'ask_main'])
 
 /**
  * 按需加载的成员工具（见 tool-search.ts）：没有成员的对话用不上，工具表里只留这句话与参数骨架；有成员时用法随
@@ -686,7 +688,9 @@ export function mainMemberTools(): ToolSpec[] {
         },
         required: ['conclusion', 'why', 'files']
       }
-    }
+    },
+    // P2：答复成员的 ask_main 求援。不按需加载——它只在「成员正在等你」那一刻有用，模型得当场看见它。
+    askMainReplyTool()
   ]
 }
 
@@ -762,6 +766,76 @@ export function replyTaskTool(): ToolSpec {
         }
       },
       required: ['task', 'conclusion']
+    }
+  }
+}
+
+/**
+ * 成员会话的 ask_main 工具：向主智能体求援并**等它答复**，答复到了继续干活（不是交差）。
+ *
+ * 与另外两个工具的分界：
+ * - 问用户 → `ask_user`（成员自己就能问，不用经过主智能体）；
+ * - 交回结论、结束这一轮 → `report_to_main` / `reply_task`；
+ * - **只要一句话（调度、改范围、主智能体才知道的事）且还要接着干 → 本工具**。
+ *
+ * 叫醒主会话与 `wake` 档位无关：`never` 派来的成员求助照样能叫醒它（见 chat-members.ts memberSideTool）。
+ */
+export function askMainTool(): ToolSpec {
+  return {
+    name: 'ask_main',
+    description:
+      '向主 Agent 问一句话、等它答复后继续干活（不结束这一轮）。**只在你不该自己拿主意时用**：' +
+      '① 要做的事超出你这一块的范围（该改哪、要不要改、算不算你的活）；② 需要它调度——派别的成员配合、和别人的改动会撞、谁先做；' +
+      '③ 只有它知道的事（用户的整体意图、它之前跟用户定的方案）。' +
+      '能自己判断的（读代码、查事实、按职责该你决定的）不要问，先自己定；问用户能答的也用 ask_user，不必绕它。' +
+      '一轮只能问一次，问之前把问题写成它能直接回答的一句话，并在 why 里说清为什么非问不可（它要据此决定是自己答还是转问用户）。' +
+      '答复只是话，不是授权：取消列、草稿转正、删卡这类仍需用户在界面上确认。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: {
+          type: 'string',
+          description: '要问主 Agent 什么，写完整（它看不到你这一轮在干什么，只有你这条消息）；一句话能答最好。'
+        },
+        why: {
+          type: 'string',
+          description: '一句话说明为什么非问不可（为什么要它决定 / 为什么不自己定），它会据此判断要不要打断用户。'
+        }
+      },
+      required: ['question', 'why']
+    }
+  }
+}
+
+/**
+ * 主对话的 ask_main_reply 工具：答复某个成员的 `ask_main` 求援。
+ *
+ * 用户拍板的处理口径写在描述里：**你先判断，能自己答就答，答不了再升级给用户（用 ask_user）**——不是每条求助都转手。
+ * 另有一条硬边界：**答复只是话，不是授权**。取消列 / 草稿转正 / 删卡这类走 `requireHuman`（界面上的确认），
+ * 主智能体在答复里写「同意」不能替代用户点那一按。
+ */
+export function askMainReplyTool(): ToolSpec {
+  return {
+    name: 'ask_main_reply',
+    description:
+      '答复成员的 ask_main 求援，成员收到后用你的话继续干活。key 从通知里取（「求援编号」）。' +
+      '**先自己判断要不要答**：它问的是调度、范围、你不知道它那块的具体情况——这种你直接答，不必打扰用户；' +
+      '只有涉及「用户想要什么 / 要不要改用户已经定下的东西 / 取消、转正、删这类要用户拍板的操作」才转去问用户（用 ask_user），' +
+      '拿到用户的答复后再用本工具回给它。内容写具体结论，不要写「你自己看着办」，它没法执行。' +
+      '**你的答复只是话，不是授权**：需要用户确认的操作（取消列、草稿转正、删卡）仍要用户在界面上点，你写「同意」不算数。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: {
+          type: 'string',
+          description: '求援编号：通知里写着「求援编号 xxxxx」，原样填，不要自己编。'
+        },
+        answer: {
+          type: 'string',
+          description: '答复内容：写具体结论或要他怎么做；你转问过用户的，把用户的答复转述给它。'
+        }
+      },
+      required: ['key', 'answer']
     }
   }
 }

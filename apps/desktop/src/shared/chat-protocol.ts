@@ -1163,6 +1163,14 @@ export type ChatStreamEvent =
     }
   /** 征求决策/澄清：暂停循环，向用户抛出一个或多个问题，等其一次性作答后回灌为 tool_result。 */
   | { type: 'ask_user'; key: string; questions: AskQuestion[] }
+  /**
+   * 成员向**主智能体**求援（`ask_main`）：与 `ask_user` 一样暂停循环等答复，但问的对象不是用户——答复来自主对话的
+   * `ask_main_reply`（见 `chat-members.ts` 的 `mainMemberTool`），回灌为该工具的 tool_result，成员随即继续干活。
+   *
+   * 渲染层**有意不画卡**：求助不是让用户回答的（用户看到的会是主智能体处理后的结论）。这个事件只用于观察与调试，
+   * 落在成员会话的流上。`why` = 成员说明「为什么非问不可」，主智能体据此决定是自己答还是升级给用户。
+   */
+  | { type: 'ask_main'; key: string; question: string; why: string }
   /** 计划审阅：exit_plan 提交计划，暂停循环等用户批准（approve=批准后按计划执行 / keep=继续完善 / 取消）。 */
   | { type: 'plan_review'; key: string; plan: string }
   /**

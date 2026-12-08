@@ -157,7 +157,17 @@ const CATALOG: Record<string, ToolTraits> = {
    * `member: false` 同理（实际不可达：成员走 isMember 支只拿 read_main / report_to_main / reply_task，
    * 不含它；但技能 allowedTools 理论上能绕进来）。按 AGENTS.md「类型上放宽契约就是坑」的口径补齐。
    */
-  report_merge_verdict: { subagent: false, member: false }
+  report_merge_verdict: { subagent: false, member: false },
+
+  /*
+   * P2：成员与主智能体之间的求助/答复。为什么不登记会出事，理由同上面的 report_merge_verdict：
+   * **fork 子智能体沿用主对话完整工具表**，拦它的只有 `SUBAGENT_EXCLUDED`。
+   * - `ask_main`：只有成员会话该调（成员的工具表本来就显式含它），fork 子智能体不该向主对话求援。
+   *   **不能写 `member: false`** —— 那会把成员自己的工具表过滤掉（MEMBER_EXCLUDED 对成员回合的工具表生效）。
+   * - `ask_main_reply`：只有主对话该调；成员拿到它等于自己答复自己，定时任务同理。
+   */
+  ask_main: { subagent: false },
+  ask_main_reply: { subagent: false, member: false, unattended: false }
 }
 
 const traitsOf = (name: string): ToolTraits | undefined =>

@@ -67,6 +67,7 @@ import {
   pendingPlan,
   pendingMount,
   pendingDispatch,
+  pendingAskMain,
   busySessions,
   busySince,
   shuttingDown,
@@ -80,7 +81,7 @@ import {
 } from './chat-state'
 import { pendingNotices, enqueueNotice } from './background-tasks'
 import { ownedTasks, findOwnedTask, taskItem, taskStatusBlock, askTask, stopTask } from './chat-task-handoff'
-import { requestMount } from './agent-loop'
+import { askMain, requestMount } from './agent-loop'
 import { emitTurnStart, insertMessage, runTurn, abortTurn } from './chat-turns'
 
 /** 成员工具的执行结果（见 AgentLoopArgs.memberTool）。 */
@@ -915,15 +916,18 @@ function memberStatus(main: StoredSession, rawName: string): MemberToolResult {
   const waitingOf = (id: string): string =>
     [...pendingAsk.values()].some((p) => p.sessionId === id)
       ? '在等用户回答问题'
-      : [...pendingPlan.values()].some((p) => p.sessionId === id)
-        ? '在等用户批准计划'
-        : [...pendingMount.values()].some((p) => p.sessionId === id)
-          ? '在等用户选择文件夹'
-          : [...pendingDispatch.values()].some((p) => p.sessionId === id)
-            ? '在等用户确认派发'
-            : browserHasHandoff(id)
-              ? '在等用户在网页上操作（如登录）'
-              : ''
+      : // ask_main 与「等用户」并列：都是等一句话才能接着做，只是答复方是主智能体（见 memberSideTool 的 ask_main）。
+        [...pendingAskMain.values()].some((p) => p.sessionId === id)
+        ? '在等主智能体答复它的提问'
+        : [...pendingPlan.values()].some((p) => p.sessionId === id)
+          ? '在等用户批准计划'
+          : [...pendingMount.values()].some((p) => p.sessionId === id)
+            ? '在等用户选择文件夹'
+            : [...pendingDispatch.values()].some((p) => p.sessionId === id)
+              ? '在等用户确认派发'
+              : browserHasHandoff(id)
+                ? '在等用户在网页上操作（如登录）'
+                : ''
   const mainRoot = main.focusRoot ?? null
   const blocks = pick.map((m) => {
     const item = memberItem(m, mainRoot)
@@ -994,6 +998,35 @@ export async function mainMemberTool(
   if (tc.name === 'member_status') return memberStatus(main, str('member'))
   // W4：根会话读过改动后提交「能不能合」的判断（落到回传卡的边车）。
   if (tc.name === 'report_merge_verdict') return recordVerdict(main, tc.args)
+  // P2：答复成员的 ask_main 求援（发起端见 memberSideTool 的 ask_main 一支）。收到答复后成员自己接着干，
+  // 这里只把它解开——不额外通知渲染层，主智能体也不必因此再跑一轮。
+  if (tc.name === 'ask_main_reply') {
+    const key = str('key')
+    const answer = str('answer')
+    if (!key || !answer)
+      return {
+        content: 'key 和 answer 都必须填：key 是通知里写的「求援编号」（原样填，不要自己编），answer 是具体结论。',
+        summary: '缺少参数',
+        isError: true
+      }
+    const p = pendingAskMain.get(key)
+    if (!p)
+      return {
+        content:
+          `求援编号 ${key} 不在等待中（编号写错、已经答复过，或成员那一轮已被中止）。` +
+          '看通知里的编号原样重试；没有在等的求援就不要再调本工具。',
+        summary: '没有待答复的求援',
+        isError: true
+      }
+    pendingAskMain.delete(key)
+    p.resolve(answer)
+    const sub = getSession(p.sessionId)
+    return {
+      content: `已答复成员「${sub ? personaName(sub) : p.sessionId}」，它收到你的话会继续干活（不必向用户转述这条答复）。`,
+      summary: '已答复成员',
+      isError: false
+    }
+  }
   if (tc.name === 'create_member') {
     let folder = str('folder')
     // 不知道文件夹在哪：在对话里弹选择文件夹的卡片请用户点选（复用挂载卡），不让用户打字报路径。
@@ -1139,11 +1172,13 @@ function targetReport(main: StoredSession, id: string): { id: string } | null {
 
 /**
  * 成员会话的成员工具（read_main：往前翻主对话的正文；report_to_main：本轮结论交给主智能体处理；reply_task：先交回
- * 其中一项派来的任务）。
+ * 其中一项派来的任务；ask_main：向主智能体问一句话、等答复后接着干）。
  */
 export async function memberSideTool(
   memberId: string,
-  tc: { id: string; name: string; args: unknown }
+  tc: { id: string; name: string; args: unknown },
+  /** 本回合 id：`ask_main` 的「一轮只许问一次」按它计数（chat-turns.ts 的 memberTool 闭包传进来）。 */
+  turnId: string
 ): Promise<MemberToolResult> {
   const sub = getSession(memberId)
   const main = sub?.parentId ? getSession(sub.parentId) : undefined
@@ -1154,6 +1189,64 @@ export async function memberSideTool(
     const r = (tc.args ?? {}) as { task?: unknown; conclusion?: unknown }
     const str = (v: unknown): string => (typeof v === 'string' ? v : '')
     return replyTask(sub, main, str(r.task), str(r.conclusion))
+  }
+  // 向主智能体求援并等答复（不落用户界面）。叫醒主会话走 enqueueNotice(wake: true)：会话忙 / 历史锁定时它会留在
+  // 队列里，等下一次回合结束被调起，不会丢；也正因为走通知，求助**不受派任务时的 wake 档位影响**——`never` 派来
+  // 的成员照样叫得醒主会话（这是用户拍板的语义：ask_main 是独立于 wake 的通道）。
+  if (tc.name === 'ask_main') {
+    const q = (tc.args ?? {}) as { question?: unknown; why?: unknown }
+    const qs = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+    const question = qs(q.question)
+    const why = qs(q.why)
+    if (!question || !why)
+      return {
+        content: 'question（要问什么）和 why（为什么非问不可）都必须填：主 Agent 靠这两段判断该不该转问用户。',
+        summary: '缺少参数',
+        isError: true
+      }
+    // 事件要带 key，key 由 askMain 生成，所以在「已挂上、开始等」的那一刻发通知（回调里引用 key）。
+    const r = await askMain(
+      turnId,
+      memberId,
+      question,
+      why,
+      (key) => {
+        const model =
+          resolveModelRefOrNull(sub.model) ??
+          resolveDefaultModel() ?? { adapter: 'openai' as const, providerId: '', baseURL: '', model: '' }
+        enqueueNotice(main.id, {
+          toolUseId: '',
+          headline: `成员「${personaName(sub)}」有事要${owner}定`,
+          body: [
+            MEMBER_NOTICE_TAG,
+            `成员「${personaName(sub)}」干到一半停了，在等你一句话才接着做（**这不是交差**，它没有结束这一轮）。`,
+            `它要问的：${question}`,
+            `为什么非问不可：${why}`,
+            `求援编号：${key}（答复时原样填进 ask_main_reply 的 key）`,
+            '',
+            '**先自己判断该不该答**：问的是调度、范围、或只有你知道的事（用户整体意图、你之前定的方案），就你自己答——' +
+              `用 ask_main_reply 回它，它收到后继续干活，不用打扰用户。`,
+            '只有涉及「用户到底想要什么 / 要不要改用户已经定下的东西 / 取消列·草稿转正·删卡这类要用户拍板的操作」才转去问用户' +
+              '（用 ask_user），拿到用户的答复后再用 ask_main_reply 转述给它。',
+            '你的答复只是话，不是授权：要用户确认的操作仍要用户在界面上点。'
+          ].join('\n'),
+          wake: true,
+          model
+        })
+      }
+    )
+    if (!r.ok) return { content: r.content, summary: '不能问', isError: true }
+    if (r.answer === null)
+      return {
+        content: `没等到答复（这一轮被中止或取消了）。不要再问：把手上做到哪儿、还缺什么写进最终回复，按能做的收尾。`,
+        summary: '未等到答复',
+        isError: true
+      }
+    return {
+      content: `「${owner}」的答复：\n${r.answer}\n\n按这个答复继续干活；它只是话，不是授权——要用户确认的操作仍要用户点。`,
+      summary: '已收到答复',
+      isError: false
+    }
   }
   if (tc.name === 'report_to_main') {
     const reason = typeof a.reason === 'string' ? a.reason.trim().replace(/\s+/g, ' ') : ''
