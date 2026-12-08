@@ -17,7 +17,11 @@
  *      >5 条（stage-long 的 6 条）只有卡头；手动折叠后经一次重渲染仍收起；
  *      `group` 换成更少条目（6→3，同 key 不重挂载）**不自动展开**
  *   3. **溢出**：每张卡、每一行 `scrollWidth <= clientWidth`，760 / 900 / 1100 / 1400 四个宽度都过；
- *      卡的右边界不超过消息体右边界（真「超出卡片」的判据，不只是被 `overflow:hidden` 裁掉）
+ *      卡的右边界不超过消息体右边界（真「超出卡片」的判据，不只是被 `overflow:hidden` 裁掉）。
+ *      **带 `replaces` 的候选**（mixed 组第 2 行）另算三项：取代块右缘 < 卡右缘、取代块及其后代
+ *      没有 `scrollWidth > clientWidth`、760 下 `doc.scrollWidth === clientWidth === 760`。
+ *      为什么单列：`#34` 之前这份夹具里 `replaces` 命中数是 0，窄窗下取代块有没有横向溢出
+ *      **没有任何判据覆盖**（真机实测不溢出，但只在一次临时探针里验过）。
  *   4. 确认作用于勾选项：取消勾选 1 条 → 只调 N-1 次，未勾那条仍在
  *   5. **全部否决不看勾选**：取消全选后「确认选中」禁用、「全部否决」仍可用；
  *      二次确认后全部移除、调用全是 `reject`
@@ -33,8 +37,10 @@
  *   F. 分组键退回 `seq + cardTitle` → 判据 7 红
  *   G. 全选挪回自占一行 → 底栏几何判据红
  *   H. 加 `useEffect` 让展开状态跟随条目数 → 判据 2d 红（6 条掉到 3 条时自己弹开）
+ *   W. `.reqbatch__repinfoold` 退回「不换行 + 允许撑宽」→ 判据 3 的取代块溢出项红
+ *      （证明新加的窄窗取代块断言真的能抓到，而不是一条永远绿的空断言）
  *
- * 用法：node .deva/qa/check-decision-batch.cjs [--break=a|b|c|d|e|f|g|h]
+ * 用法：node .deva/qa/check-decision-batch.cjs [--break=a|b|c|d|e|f|g|h|w]
  * 产物：.deva/qa/dist/decision-batch/{default-open,long-collapsed,expanded,rejected,width-*}.png
  */
 const fs = require('fs')
@@ -53,8 +59,9 @@ const BREAK = BREAK_ARG === '--break' ? 'a' : (BREAK_ARG || '').split('=')[1] ||
 const CSS_FILES = [R('styles/tokens.css'), R('styles/app.css'), R('redesign/redesign.css'), R('features/chat/req-card.css')]
 
 /* 一条 pending 的决策候选块：字段照 `shared/chat-protocol.ts` 的 DisplayBlock.reqdecision。
-   `cardId` 可选：不传就是「老边车没有这个字段」的形态（分组退 `seq + cardTitle`）。 */
-const dec = (id, seq, cardTitle, conclusion, stage, reason, cardId) => ({
+   `cardId` 可选：不传就是「老边车没有这个字段」的形态（分组退 `seq + cardTitle`）。
+   `replaces` 可选：传了就是「这条候选打算取代一条已确认决策」——那张卡会多出取代块与三选项。 */
+const dec = (id, seq, cardTitle, conclusion, stage, reason, cardId, replaces) => ({
   kind: 'reqdecision',
   id,
   seq,
@@ -62,7 +69,9 @@ const dec = (id, seq, cardTitle, conclusion, stage, reason, cardId) => ({
   conclusion,
   stage,
   reason,
-  ...(cardId ? { cardId } : {})
+  ...(cardId ? { cardId } : {}),
+  // 键在不在是语义（协议：缺省不许写 `undefined`），所以只在有值时展开这个键。
+  ...(replaces ? { replaces } : {})
 })
 
 /* 标题照用户截图那种长度：#18 就是用户截图里那条。 */
@@ -71,12 +80,27 @@ const T21 = '决策候选批量确认聚合卡（#28）: 一键勾选 + 逐条�
 const T7 = '看板列滚动条改成浮层（不挤压卡宽 / 双击复位 / 拖拽同步 / 窄面板自动换行）'
 
 /* 三张卡：5 + 4 + 3 = 12 条，另加一张只有 1 条的卡（不该聚合）。 */
+/*
+ * `a2` 带 `replaces`：这份夹具同时是**窄窗（760）取代块**的夹具。
+ * 为什么挂在 5 条那组：它正好是「≤5 条默认展开」的边界组，一进来就是展开态，
+ * 取代块（在 `{open && …}` 里）才可量；而**加一个字段不改条数**，5/6 的分档断言不受影响。
+ * 被取代那条的结论与理由都取长一点：窄窗下真正会撑破的是这两段的换行。
+ */
 const MIXED = [
   {
     role: 'assistant',
     blocks: [
       dec('a1', 18, T18, '允许换行，不做单行省略：用户要能看清是哪张卡', 'scope', '省略号会把关键区别吃掉', 'card-18'),
-      dec('a2', 18, T18, '加 min-width: 0，flex 子项默认 min-width: auto 是溢出的经典成因', 'detail', '', 'card-18'),
+      dec('a2', 18, T18, '加 min-width: 0，flex 子项默认 min-width: auto 是溢出的经典成因', 'detail', '', 'card-18', {
+        id: 'dc-18-old',
+        /*
+         * 故意写长（≈90 字）：窄窗下要真会撑破的是这两段。原先是 ~50 字，在 760 下仍能塞进一行，
+         * 反向 W 证明「不换行会溢出」时量不出红——夹具文本太短，判据就成了空断言。
+         */
+        conclusion:
+          '旧结论：滚动条改成 fixed 定位 + transform 偏移，不占卡宽，也不挤压长标题的换行；拖拽时两端同步滚动位置，双击复位到顶部，窄面板下滚动条自动换行而不是浮在卡上挡按钮',
+        reason: '当初的理由是浮层滚动条在窄面板会挡住最后一列的编辑按钮，实测被遮住的是保存键'
+      }),
       dec('a3', 18, T18, '左右内边距对齐卡头卡尾的 12px，不另搞一套数值', 'semantic', '用户说过对齐其他页面的卡片间距', 'card-18'),
       dec('a4', 18, T18, '短标题', 'scope', '短标题也要能过', 'card-18'),
       dec('a5', 18, T18, '失败态那条的结论退成弱色，原因单独一行', 'detail', '逐条报结果，不合并成一句', 'card-18'),
@@ -319,6 +343,22 @@ function patchCard(src) {
  * 现在长文本唯一可能出现的地方是卡头，所以反这里。
  */
 function patchCss(text, file) {
+  if (BREAK === 'w') {
+    /*
+     * 反向 W：旧结论那段退回「不换行」——取代块被长文本撑宽，判据 3 的取代块断言必须红。
+     * 这是这份夹具原先缺覆盖的那一档：窄窗（760）下带了 replaces 的块会不会横向溢出，
+     * 之前 `replaces` 命中数是 0，量不到。
+     *
+     * 实测红的是「右缘越出卡右缘」（`repPastCard`，越出 279px），不是 `repOver`：
+     * 块作为 flex 项被内容顶宽时，它先越出卡，而不是在内部产生滚动溢出。
+     * 两条是互补的——`repOver` 管「块自己内部被撑爆」，`repPastCard` 管「块整体跑出卡」。
+     */
+    if (!/req-card\.css$/.test(file)) return text
+    const before = text
+    text = text.replace(/\.reqbatch__repinfoold \{[^}]*\}/, '.reqbatch__repinfoold { margin: 5px 0 0; font-size: 12px; color: var(--fg-muted); white-space: nowrap; text-decoration: line-through; }')
+    if (text === before) throw new Error('反向 W 没改到 req-card.css 的 .reqbatch__repinfoold，规则形状变了')
+    return text
+  }
   if (BREAK !== 'e') return text
   if (!/req-card\.css$/.test(file)) return text
   const before = text
@@ -450,12 +490,48 @@ const MEASURE = () => {
     const s = getComputedStyle(inner)
     limit = inner.getBoundingClientRect().right - parseFloat(s.paddingRight)
   }
+  /*
+   * 取代块（`.reqbatch__repinfo`）单独量三项：
+   *  - `repOver`：块自身**和块内每个后代**都不许 `scrollWidth > clientWidth`（内部被撑爆）；
+   *  - `repPastCard`：块右缘越到卡右缘之外（真「超出卡片」，不是被哪层 `overflow` 裁掉）；
+   *  - `repCount`：夹具里到底有没有取代块——为 0 时上面两项恒空、断言恒绿，那是假绿。
+   */
+  const reps = [...document.querySelectorAll('.reqbatch__repinfo')]
+  const repOver = reps.flatMap((r, i) =>
+    [r, ...r.querySelectorAll('*')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1)
+      .map((el) => ({ i, c: String(el.className).slice(0, 30), by: el.scrollWidth - el.clientWidth }))
+  )
+  const repPastCard = reps
+    .map((r, i) => {
+      const card = r.closest('.reqbatch')
+      if (!card) return { i, by: -Infinity, why: 'no-card' }
+      return { i, by: Math.round(r.getBoundingClientRect().right - card.getBoundingClientRect().right) }
+    })
+    .filter((x) => x.by > 0)
+  /* 取代块应有的三样东西（缺任何一样，量出来的「不溢出」都没意义）。 */
+  const repShape = reps.map((r) => ({
+    hd: !!r.querySelector('.reqbatch__repinfohd'),
+    old: (r.querySelector('.reqbatch__repinfoold') || {}).textContent || '',
+    why: !!r.querySelector('.reqbatch__repinfowhy'),
+    picks: r.querySelectorAll('.reqbatch__repinfopick input[type=radio]').length,
+    /* 旧结论那段的量测值：红的时候靠这三个数判断是「没换行」还是「根本没量到」。 */
+    oldSw: (r.querySelector('.reqbatch__repinfoold') || {}).scrollWidth ?? null,
+    oldCw: (r.querySelector('.reqbatch__repinfoold') || {}).clientWidth ?? null,
+    ws: r.querySelector('.reqbatch__repinfoold') ? getComputedStyle(r.querySelector('.reqbatch__repinfoold')).whiteSpace : null
+  }))
   return {
     cardOver: cards.map((c, i) => ({ i, by: c.scrollWidth - c.clientWidth })).filter((x) => x.by > 0),
     rowOver: rows.map((r, i) => ({ i, by: r.scrollWidth - r.clientWidth })).filter((x) => x.by > 0),
     cardPastBody: cards.map((c, i) => ({ i, by: Math.round(c.getBoundingClientRect().right - limit) })).filter((x) => x.by > 0),
     limit: Math.round(limit),
     docOver: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    docSw: document.documentElement.scrollWidth,
+    docCw: document.documentElement.clientWidth,
+    repCount: reps.length,
+    repOver,
+    repPastCard,
+    repShape,
     cards: cards.length,
     rows: rows.length
   }
@@ -549,6 +625,19 @@ async function main() {
         const renamed = await page.evaluate(() => document.querySelector('.probe-renamed').textContent)
         const cards = await page.evaluate(() => document.querySelectorAll('#stage-renamed .reqbatch').length)
         chk(!/rows=3/.test(renamed), '判据 7 能红：退回 seq + cardTitle 后旧标题那条被分裂出去（组内收不齐 3 条）', `${renamed} cards=${cards}`)
+      } else if (BREAK === 'w') {
+        /*
+         * 反向 W：取代块被长文本撑宽 → 「取代块右缘不越出卡右缘」+「块内后代不溢出」必须红。
+         * 只量 760（任务点名的窄窗），其余宽度不必重跑。
+         */
+        await page.setViewport({ width: 760, height: 1600, deviceScaleFactor: 1 })
+        await sleep(300)
+        const m = await page.evaluate(MEASURE)
+        chk(
+          m.repOver.length > 0 || m.repPastCard.length > 0,
+          '判据 3 能红：取代块退回不换行后，窄窗下真的溢出',
+          JSON.stringify({ n: m.repCount, shape: m.repShape, over: m.repOver.slice(0, 3), past: m.repPastCard })
+        )
       } else if (BREAK === 'g') {
         /*
          * 反向 G：全选挪回自占一行 → 判据「同一行 / 底栏只有一行高」必须红。
@@ -712,6 +801,15 @@ async function main() {
       await page.screenshot({ path: path.join(OUT, 'expanded.png'), fullPage: true })
 
       console.log('\n--- 3. 溢出：卡与行都不许超 ---')
+      const repShape = await page.evaluate(MEASURE)
+      chk(
+        repShape.repCount === 1 &&
+          repShape.repShape[0]?.hd &&
+          /滚动条改成 fixed 定位/.test(repShape.repShape[0]?.old || '') &&
+          repShape.repShape[0]?.picks === 2,
+        '夹具里有一条带 `replaces` 的候选，取代块齐三样（头行 / 旧结论 / 两选 radio）',
+        JSON.stringify({ n: repShape.repCount, ...(repShape.repShape[0] || {}) })
+      )
       for (const w of [760, 900, 1100, 1400]) {
         await page.setViewport({ width: w, height: 1600, deviceScaleFactor: 1 })
         await sleep(250)
@@ -720,6 +818,10 @@ async function main() {
         chk(m.rowOver.length === 0, `[${w}] 每一行 scrollWidth <= clientWidth`, JSON.stringify(m.rowOver))
         chk(m.cardPastBody.length === 0, `[${w}] 卡的右边界不越过消息体（真溢出，不是被 overflow:hidden 裁掉）`, JSON.stringify(m.cardPastBody))
         chk(m.docOver <= 0, `[${w}] 文档没有横向滚动`, `over=${m.docOver}`)
+        /* 取代块：右缘在卡内、块内后代都不许溢出（窄窗最容易撑破的就是旧结论与理由两段长文本）。 */
+        chk(m.repCount === 1 && m.repPastCard.length === 0, `[${w}] 取代块右缘不越出卡右缘`, JSON.stringify({ n: m.repCount, past: m.repPastCard }))
+        chk(m.repOver.length === 0, `[${w}] 取代块及其后代 scrollWidth <= clientWidth`, JSON.stringify(m.repOver))
+        if (w === 760) chk(m.docSw === 760 && m.docCw === 760, '[760] 文档宽度正好等于视口（无横向溢出）', `${m.docSw}/${m.docCw}`)
         if (w === 900 || w === 760) await page.screenshot({ path: path.join(OUT, `width-${w}.png`), fullPage: false })
       }
       /* 行内左右内边距对齐卡头卡尾的 12px。 */
