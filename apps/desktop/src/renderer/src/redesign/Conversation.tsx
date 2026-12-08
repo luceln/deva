@@ -65,19 +65,24 @@ import { type SlashCommand, type ComposerPrefill, MemberProgressNotice, Composer
 const BOTTOM_THRESHOLD = 200
 
 /**
- * 「真的贴底」的容差（px）——恢复自动跟随的唯一位置判据。
+ * 「真的贴底」的容差（px）——位置判据（**与方向判据一起用**，见 {@link onScroll}）。
  *
  * 取值依据：只吸收**浏览器取整误差**，不吸收任何「用户意图」。贴底之后三者之差实测是
  * **0.14px**（`scrollHeight`/`clientHeight` 取整，`scrollTop` 带小数；dpr 1 / 1.25 / 1.5 / 2 全一样，
- * 见 `.deva/qa/check-conv-stream-follow.cjs` 的 B4 说明），永远落在 1px 以内；而哪怕最精细的
- * 触摸板，一次滚动事件的实际位移也在 2~4px 以上。1px 正好落在两者中间：既不会把「上滚一点点」
- * 误判成到底，也不会因亚像素取整让跟随永远恢复不了。
+ * 见 `.deva/qa/check-conv-stream-follow.cjs` 的 B4 说明）。
+ *
+ * **为什么是 0.5 而不是 1**：浏览器把滚动位移做成分帧平滑动画，首帧位移是亚像素级的——
+ * 真机实测一格 100px 首帧 1.71px。1px 的容差罩不住「中间那些」亚像素步；0.5 能挡住 100px 档的
+ * 1.71px，同时 0.14 的取整误差仍能通过（**不能取 0**：取整误差下永不成立）。
+ *
+ * **但容差挡不住最细的一档**：一格 33px（1 行）时首帧距底差实测只有 **0.43px**，落在 0.5 之内。
+ * 所以位置判据永远不能单独用 —— 恢复跟随还必须带方向条件（见 {@link onScroll}），
+ * 方向那一条才是主判据，这个容差只是收紧次级边界。
  *
  * **曾经是 8px，那是个 bug**：上滚 4px（触摸板/惯性尾段的常见单步位移）会被判成「已回到底」，
  * 于是脱离跟随被当场撤回，下一个流式 chunk 又把视口拽回底部——表现为「输出时一滚动页面就跳」。
- * 详见 {@link onScroll} 与 {@link detach}。
  */
-const AT_BOTTOM_EPS = 1
+const AT_BOTTOM_EPS = 0.5
 
 /** 是否真的贴在底部（含 {@link AT_BOTTOM_EPS} 容差）。内容不足一屏时三者为等值、差 0，同样算贴底。 */
 function atBottomOf(el: HTMLElement): boolean {
@@ -921,14 +926,24 @@ export function Conversation({
     const top = el.scrollTop
     // 基线跟上当前位置（这条既是「程序滚动的收尾」，也是兜底方向判断的比较基准）。
     lastTopOf(el, top)
-    // 恢复跟随只看「真的贴底」（AT_BOTTOM_EPS=1px，只容取整误差）：差 200px 就跟上会把还在看
-    // 倒数第二条的用户拽走；而按「差 8px 就算到底」则会把触摸板/惯性尾段的一小步上滚当成回到底，
-    // 脱离被当场撤回、下一个 chunk 又拽回底部——「输出时一滚动页面就跳」就是这条。
-    const atBot = isTail && atBottomOf(el)
+    /*
+     * 恢复跟随 = **位置贴底 且 本帧不是向上**，两个条件都要。
+     *
+     * 只看位置不行：浏览器把滚轮/触摸板的位移做成分帧平滑动画，头两帧只有 0.5~2px（真机实测
+     * 一格 100px 首帧 1.71px、一格 33px 首帧 0.57px）。用户其实已经往上看了，而那一帧的距底差
+     * 落在容差里 → 跟随被当场撤回、下一个 chunk 又把视口拽回底部，逐档重复就是「输出时页面跳」。
+     * 加上方向条件后，任何一次上滚位移都不再重新武装跟随。
+     *
+     * 方向取自前后 `scrollTop` 之差：拖滚动条不走 wheel / touch / key，但一定产生 `scroll` 事件，
+     * 方向照样算得出来——所以拖到最底仍能恢复跟随（`.deva/qa/check-conv-stream-follow.cjs` 的 B12）。
+     * 方向容差用 0.01 而不是 1：0.57px 这种首帧必须算「向上」，1px 的宽限会把它漏掉。
+     */
+    const movingUp = top < prevTop - 0.01
+    const atBot = isTail && !movingUp && atBottomOf(el)
     if (atBot) stickRef.current = true
     // 脱离的兜底：拖滚动条不走 wheel / touch / key，只能看方向。
     // 只在「本次 scroll 是往上走的」时判，且不覆盖刚被输入事件 / 贴底恢复设过的状态。
-    else if (top < prevTop - 1 && stickRef.current) stickRef.current = false
+    else if (movingUp && stickRef.current) stickRef.current = false
     // 按钮显隐用宽松阈值：它只是给用户一个退路，不该等到快贴底才出现。
     const showJump = !(isTail && dist <= BOTTOM_THRESHOLD)
     setAtBottom(!showJump)
