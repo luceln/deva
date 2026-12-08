@@ -161,10 +161,61 @@ async function runScenario(scen) {
     return
   }
 
+  if (scen === 'auto-milestone') {
+    /*
+     * 往前推进后**自动回刷一条里程碑**（换列是事实，不需要判断）。
+     *
+     * 用户原话：「看板留痕，也是总要我提醒，有时记得有时记不得。」——靠模型自觉写，
+     * 卡走到哪一步这条主线就时有时无。本场景钉住：自动写、stage 按目标列推导、
+     * detail 用换列给的 reason、回执点明「别再重复调 board_milestone」、回退不写。
+     */
+    writeHome(
+      [mkCard({ id: 'c1', seq: 1, column: 'clarify' })],
+      { qualityGates: { clarified: false, planned: false, building: false } }
+    )
+    const r1 = await executeTool('board_move', { cardId: 'c1', column: 'clarified', reason: '边界口径与用户对齐' }, ctx)
+    eq('AM1 换列成功', Boolean(r1.isError), false)
+    const m1 = cardOf('c1').milestones ?? []
+    eq('AM2 前进一格后多一条里程碑', m1.length, 1)
+    eq('AM3 stage 按目标列推导（clarified → clarify）', m1[0] && m1[0].stage, 'clarify')
+    eq('AM4 title 是一句话事实', m1[0] && m1[0].title, '推进到『澄清确认』')
+    eq('AM5 detail 用换列给的 reason', m1[0] && m1[0].detail, '边界口径与用户对齐')
+    eq(
+      'AM6 回执说清已自动回刷、且别为此重复调 board_milestone',
+      r1.content.includes('已自动回刷一条') && r1.content.includes('不要为了「记一条推进」再调 board_milestone'),
+      true
+    )
+
+    await executeTool('board_move', { cardId: 'c1', column: 'planned', reason: '方案定了' }, ctx)
+    eq(
+      'AM7 连续推进两格得两条、stage 各不相同',
+      (cardOf('c1').milestones ?? []).map((m) => m.stage),
+      ['clarify', 'plan']
+    )
+    await executeTool('board_move', { cardId: 'c1', column: 'building' }, ctx)
+    eq(
+      'AM8 没给 reason 时 detail 落「AI 换列，未附说明」',
+      (cardOf('c1').milestones ?? []).slice(-1)[0].detail,
+      'AI 换列，未附说明'
+    )
+
+    /* 回退不自动写：退回依据要留在评论里（`setColumnWithNote`），自动记「退回」会把原因淹掉。 */
+    const beforeBack = (cardOf('c1').milestones ?? []).length
+    const back = await executeTool('board_move', { cardId: 'c1', column: 'planned', reason: '方案还得再改' }, ctx)
+    eq('AM9 回退成功', Boolean(back.isError), false)
+    eq('AM10 回退不自动写里程碑', (cardOf('c1').milestones ?? []).length, beforeBack)
+    eq(
+      'AM11 回退的回执不提「自动回刷」（没写就别让模型以为写了）',
+      back.content.includes('已自动回刷'),
+      false
+    )
+    return
+  }
+
   throw new Error('未知场景 ' + scen)
 }
 
-const SCENARIOS = ['desc-timing', 'gate-on', 'gate-off', 'default-all-on', 'no-dedup', 'held-reapply']
+const SCENARIOS = ['desc-timing', 'auto-milestone', 'gate-on', 'gate-off', 'default-all-on', 'no-dedup', 'held-reapply']
 
 function runAll() {
   const rows = []

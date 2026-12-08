@@ -71,6 +71,7 @@ export const BOARD_GUIDE = [
   '- seq 是全局唯一编号（#N），跨项目列卡时一定看项目名：#7 在不同项目里是不同的卡。',
   '- 卡的产出物是**提交**（commits），不是产物文件；board_link_commit 把提交挂到卡上。',
   '- 验收用 board_verify 记（**结论由你写，界面只读**，用户发现问题会在评论里说）。按用例维度记：同一个 title 再写一次＝重跑，上一次的结论自动进 history。跑过就写 pass、没跑写 pending、跑失败写 fail 并在 evidence 里放真实输出——这条账是给用户看的，谎报只会让人以为验过了。',
+  '- 每次交付 / 推进后要补的留痕清单（**漏了没有任何人会提醒你，别等用户来问**）：① 里程碑——往前换列已自动回刷一条，需要「为什么 / 卡在哪 / 验证了什么」的细节时再补一次 board_milestone；② 进展评论——做了什么、发现了什么、怎么解决的；③ 验收——跑过就写 pass，没跑写 pending，失败写 fail 并附真实输出。',
   '- 子卡进度用 board_child_state：「先不做」＝shelved: true（**不改变状态**，解冻后回到原状态），「不做了」＝state 取 dropped，两件事别混。已搁置时改状态会被拒，要先解冻。',
   '- 里程碑用 board_milestone 回刷（**你写，界面只读**）：推进到一个阶段就在时间线上记一条「发生了什么事」。同一个 stage 可以写多条（推进被退回又来一次 = 两件事），别为了「去重」把它合并成一条。link 只能带 commit（本版没有 CR 实体）；把「为什么/细节」写进 detail。',
   '- 结项（close）不用你写：用户点结项时系统自动落一条。你写的是「我判断可以结了」。'
@@ -122,6 +123,7 @@ export {
   saveDetail,
   setColumn,
   setColumnWithNote,
+  columnMilestoneStage,
   updateCard
 } from './board-card'
 

@@ -51,6 +51,7 @@ import {
   setChildState,
   setColumn,
   setColumnWithNote,
+  columnMilestoneStage,
   setCommentResolved,
   shouldPromptParent,
   updateCard,
@@ -2984,7 +2985,7 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
           caller,
           claimOf(ctx)
         )
-      : setColumn(cardId, column, false, caller, claimOf(ctx))
+      : setColumn(cardId, column, false, caller, claimOf(ctx), { reason })
   if (!r.ok) {
     // 把 forbidden 翻成模型能照做的说明，而不是让它原样重试同一个动作。
     if (r.reason === 'forbidden') {
@@ -3024,13 +3025,23 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
       ? `\n\n退回依据已记在该卡的评论里（系统留痕），用户打开看板就能看到。`
       : `\n\n这条理由只作本次回执，没有落盘（只有「退回」才记依据）。`
   /*
+   * 往前推进会在 `setColumn` 里**自动回刷一条里程碑**（换列是事实，不需要判断）。回执必须
+   * 点出这一条：不说，模型会再调一次 `board_milestone` 写重复条目；说成「已经够了」又会
+   * 让它连该补的细节都不补。所以两头都说：事实有了，细节仍要它自己补。
+   */
+  const autoStage = forward ? columnMilestoneStage(to) : undefined
+  const milestoneNote = autoStage
+    ? `\n\n已自动回刷一条 \`${autoStage}\` 里程碑（「推进到『${COLUMN_LABEL[to]}』」，detail 用的是这次换列给的说明）。` +
+      `**不要为了「记一条推进」再调 board_milestone**；但如果这次推进有值得回溯的细节（为什么推、卡在哪、验证了什么），仍然该调一次把它写进 detail。`
+    : ''
+  /*
    * 走到这里说明**已经真的落盘换列**（质量门开启的推进已在上面提前 return，不会到这）。
    *  · 回退 → E 卡 `reqmove`，纯通知，不进边车；
    *  · 质量门**关着**的推进 → `classifyMove` 返回 null，不带任何卡（已按老行为落盘）。
    */
   return {
     content:
-      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` + reasonNote,
+      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` + reasonNote + milestoneNote,
     summary: !moved ? '列未变' : forward ? `已推到 ${COLUMN_LABEL[to]}` : `已退回 ${COLUMN_LABEL[to]}`,
     ...(proposal && proposal.kind === 'reqmove'
       ? {

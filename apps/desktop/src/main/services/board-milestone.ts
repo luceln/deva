@@ -104,6 +104,36 @@ export const CR_ENTITY_EXISTS = false
  *    这类正常情形下误拒。做法是**软校验**：`ref` 不在卡的 `commits` 里时，回执提醒
  *    「建议先 board_link_commit」，不拒绝（模型可能在同一次回复里先写里程碑后挂提交）。
  */
+/**
+ * 把一条里程碑**就地**追加到卡上：构造字段 + 截断到 `MAX_MILESTONES` + 刷 `updatedAt`。
+ *
+ * **不落盘、不 `touchClaim`、不校验**——给「已经在自己那条写盘路径里」的调用方复用：
+ * 换列自动回刷（`board-card.ts` 的 `setColumn`）必须与换列落在**同一次** `persist()` 里，
+ * 否则别的窗口会先看到「列变了、时间线没动」。`addMilestone` 是「一次写一条」的门面
+ * （校验 + 落盘），两者共用这一处，免得截断口径和字段顺序各写一份、迟早漂移。
+ */
+export function appendMilestone(
+  c: BoardCard,
+  input: { stage: BoardMilestone['stage']; title: string; detail?: string; link?: BoardMilestone['link'] }
+): BoardMilestone {
+  const now = Date.now()
+  const entry: BoardMilestone = {
+    id: randomUUID(),
+    at: now,
+    stage: input.stage,
+    title: input.title,
+    ...(typeof input.detail === 'string' && input.detail.trim() ? { detail: input.detail } : {}),
+    ...(input.link ? { link: input.link } : {})
+  }
+  /*
+   * 追加在**末尾**（时间线顺序 = 写入顺序）。界面按 `at` 自己排（`BoardCardDetail.tsx:780`），
+   * 所以这里顺序只是为了「同一毫秒写入时也有稳定次序」，不承担排序职责。
+   */
+  c.milestones = [...(c.milestones ?? []), entry].slice(-MAX_MILESTONES)
+  c.updatedAt = now
+  return entry
+}
+
 export function addMilestone(
   cardId: string,
   input: BoardMilestoneInput,
@@ -148,23 +178,12 @@ export function addMilestone(
     normalizedLink = { kind: 'commit', ref }
   }
 
-  const now = Date.now()
-  const entry: BoardMilestone = {
-    id: randomUUID(),
-    at: now,
+  appendMilestone(c, {
     stage: stage as BoardMilestone['stage'],
     title,
     ...(typeof input.detail === 'string' && input.detail.trim() ? { detail: input.detail } : {}),
     ...(normalizedLink ? { link: normalizedLink } : {})
-  }
-
-  /*
-   * 追加在**末尾**（时间线顺序 = 写入顺序）。界面按 `at` 自己排（`BoardCardDetail.tsx:780`），
-   * 所以这里顺序只是为了「同一毫秒写入时也有稳定次序」，不承担排序职责。
-   */
-  const list = c.milestones ?? []
-  c.milestones = [...list, entry].slice(-MAX_MILESTONES)
-  c.updatedAt = now
+  })
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '回刷里程碑')
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }

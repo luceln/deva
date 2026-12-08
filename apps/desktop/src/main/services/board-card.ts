@@ -13,10 +13,13 @@ import {
   type BoardCloseoutValues,
   type BoardColumn,
   type BoardKind,
+  type BoardMilestone,
   type BoardPriority,
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { closeoutGate } from './board-child'
+/* 换列自动回刷里程碑：只借「纯内存追加」那一个函数（落盘仍由本文件的 `persist()` 统一做）。 */
+import { appendMilestone } from './board-milestone'
 import {
   cache,
   columnIndex,
@@ -447,7 +450,7 @@ function applySetColumn(
   dragged: boolean,
   caller?: BoardCaller,
   claimFrom?: BoardClaimSource
-): { card: BoardCard; reject?: undefined } | { card?: undefined; reject: BoardWriteResult<BoardCard> } {
+): { card: BoardCard; forward: boolean; reject?: undefined } | { card?: undefined; reject: BoardWriteResult<BoardCard> } {
   const g = writableCard(cardId)
   if (!g.card) return g
   const c = g.card
@@ -499,7 +502,8 @@ function applySetColumn(
   c.dragged = dragged === true
   c.updatedAt = now
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '换列')
-  return { card: c }
+  /* `forward` 只给「换列自动回刷里程碑」用（`setColumn`）：回退 / 同列 / cancel 一律 false。 */
+  return { card: c, forward: from >= 0 && to >= 0 && to > from }
 }
 
 /**
@@ -521,16 +525,57 @@ function applySetColumn(
  *
  * 校验与内存改动在 `applySetColumn`（与 `setColumnWithNote` 共用），本函数只负责落盘。
  */
+/**
+ * 换列自动回刷的里程碑 `stage`：只有「往前推进到某一步」才有，回退 / 同列 / 取消都没有。
+ *
+ * 映射按**目标列**（推进到这个列 = 走完了这一环）：`clarified` 走完澄清 → `clarify`，
+ * `planned` 方案定了 → `plan`，`building` 动手 → `build`。协议里剩下三个 stage
+ * （`cr` / `verify` / `close`）不对应任何列，仍由模型在真正发生时自己回刷。
+ */
+export function columnMilestoneStage(column: BoardColumn): BoardMilestone['stage'] | undefined {
+  if (column === 'clarified') return 'clarify'
+  if (column === 'planned') return 'plan'
+  if (column === 'building') return 'build'
+  return undefined
+}
+
 export function setColumn(
   cardId: string,
   column: BoardColumn,
   dragged: boolean,
   caller?: BoardCaller,
-  claimFrom?: BoardClaimSource
+  claimFrom?: BoardClaimSource,
+  /**
+   * 换列附带的说明（只有 `board_move` 的 `reason` 会给）。**唯一的用途**是写进自动回刷
+   * 那条里程碑的 `detail`：换列是事实，理由是可读性——不传就是「未附说明」，不拦。
+   */
+  opts?: { reason?: string }
 ): BoardWriteResult<BoardCard> {
   const g = applySetColumn(cardId, column, dragged, caller, claimFrom)
   if (!g.card) return g.reject
   const c = g.card
+  /*
+   * ## 往前推进自动回刷一条里程碑
+   *
+   * 换列是**事实**、不需要判断，是里程碑最该自动化的部分（用户 2026-12 原话：
+   * 「看板留痕，也是总要我提醒，有时记得有时记不得」）。靠模型自觉写，主线时间线就会时有时无。
+   *
+   * **只在往前推进时写**：退回是 AI 该在评论里写依据的动作（见 `setColumnWithNote`），
+   * 这里自动记一条「退回」反而会把原因淹掉。
+   *
+   * **与换列同一次 `persist()`**：不在这里调 `addMilestone`——它自己会再落盘、再广播一次，
+   * 别的窗口会先看到「列变了、时间线没动」。所以走 `appendMilestone`（纯内存追加），
+   * 落盘失败与换列一起报 `write-failed`，不会出现「列变了但没人知道」。
+   */
+  const stage = g.forward ? columnMilestoneStage(column) : undefined
+  if (stage) {
+    const reason = typeof opts?.reason === 'string' ? opts.reason.trim() : ''
+    appendMilestone(c, {
+      stage,
+      title: `推进到『${BOARD_COLUMN_LABEL[column] ?? column}』`,
+      detail: reason || (isHuman(caller) ? '用户拖动换列，未附说明' : 'AI 换列，未附说明')
+    })
+  }
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
