@@ -37,7 +37,7 @@
  * - 通知（`board-notice`）按 session 合并，这里 toast 也**只发一行摘要**，不按条数刷屏。
  */
 import { createContext, useContext, useState } from 'react'
-import { Check, ChevronDown, Gavel, X } from 'lucide-react'
+import { Check, ChevronDown, Gavel, Replace, X } from 'lucide-react'
 import type { ChatMessage, ChatBlock } from '../../store/chat'
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
@@ -305,25 +305,49 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
                   <span className="reqbatch__concl">{d.conclusion}</span>
                 </label>
                 <span className="reqbatch__stage">{t(`cf.board.stage_${d.stage}`)}</span>
-                {/* 带 `replaces` 的行：一行「将取代『…』」+「仅采纳新的」勾选（默认不勾＝取代）。
-                    只挂在带取代的候选上——普通候选这行完全不出现，批量卡不会因此变重。
-                    勾上＝确认这条时带 `replace:false`、旧结论保留；不勾＝确认即让旧结论失效。 */}
+                {/* 带 `replaces` 的行：「将取代谁」做成一块，不是一行小字。
+                    原来的形态是 11.5px muted 的一句话 + 一个反向勾选框，和下面的「理由」行
+                    同级，用户读不出这是「推翻一条已确认决策」的重动作（原话：混杂了取代、
+                    用小字、一点区分看不出）。现在：头行给动作名、旧结论加删除线、两选 radio。
+                    不用单边色轨——那是装饰，且与仓里「整边 + tint」的警告块语汇不一致。 */}
                 {d.replaces && (
-                  <p className="reqbatch__repinfo">
-                    <span className="reqbatch__repinfotext">
-                      {t('cf.board.decisionReplacesLine').replace('{conclusion}', d.replaces.conclusion)}
-                    </span>
-                    <label className="reqbatch__keepnew" title={t('cf.board.decisionBatchKeepNewHint')}>
-                      <input
-                        type="checkbox"
-                        className="reqbatch__box"
-                        checked={!!keepNew[d.id]}
-                        disabled={busy}
-                        onChange={() => setKeepNew((prev) => ({ ...prev, [d.id]: !prev[d.id] }))}
-                      />
-                      {t('cf.board.decisionConfirmKeepNew')}
-                    </label>
-                  </p>
+                  <div className="reqbatch__repinfo">
+                    <p className="reqbatch__repinfohd">
+                      <Replace size={13} aria-hidden />
+                      {t('cf.board.decisionReplacesHead')}
+                    </p>
+                    <p className="reqbatch__repinfoold">{d.replaces.conclusion}</p>
+                    {d.replaces.reason && (
+                      <p className="reqbatch__repinfowhy">
+                        <span className="reqbatch__repinfowhyk">
+                          {t('cf.board.decisionReplacesOldReason')}：
+                        </span>
+                        {d.replaces.reason}
+                      </p>
+                    )}
+                    <div className="reqbatch__repinfopick">
+                      <label className="reqbatch__choice">
+                        <input
+                          type="radio"
+                          name={`reqbatch_keep_${d.id}`}
+                          checked={!keepNew[d.id]}
+                          disabled={busy}
+                          onChange={() => setKeepNew((prev) => ({ ...prev, [d.id]: false }))}
+                        />
+                        {t('cf.board.decisionReplacesTakeOver')}
+                      </label>
+                      <label className="reqbatch__choice">
+                        <input
+                          type="radio"
+                          name={`reqbatch_keep_${d.id}`}
+                          checked={!!keepNew[d.id]}
+                          disabled={busy}
+                          onChange={() => setKeepNew((prev) => ({ ...prev, [d.id]: true }))}
+                        />
+                        {t('cf.board.decisionReplacesKeepNew')}
+                      </label>
+                    </div>
+                  </div>
                 )}
                 {/* 理由：**空串不画这一行**（不要「理由：」后面空着）。reason 在协议里必有、缺省空串，
                     老边车由主进程补空串，所以这里只需要判空。 */}

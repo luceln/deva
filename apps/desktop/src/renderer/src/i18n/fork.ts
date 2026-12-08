@@ -934,6 +934,16 @@ export const forkZhCN = {
       /* 第三个选项：只确认本条、**旧结论原样留着**（`replace: false`）。用于「AI 以为自己取代了旧的，
          但人认为两件事并行成立」——不给人这条路，就只能先驳回候选或让旧结论被白白顶掉。 */
       decisionConfirmKeepNew: '仅采纳新的',
+      /* 批量卡里「取代块」的头行：说清这条候选确认后会顶掉一条**已经定过**的决策。
+         块里的旧结论另起一行加删除线，头行只给动作名。 */
+      decisionReplacesHead: '将取代一条已确认决策',
+      /* 取代块里的两个 radio：默认前者（确认即让旧结论失效），后者等价 `replace: false`。
+         不用「勾选＝保留」的反向勾选框——一个没勾的小方框传达不了「另一个才是默认」。 */
+      decisionReplacesTakeOver: '确认后旧的失效',
+      decisionReplacesKeepNew: '只采纳新的、旧的保留',
+      /* 块里那段「旧结论当初为什么那样定」的标签。必须带标签——块外紧跟着还有一段
+         「新结论的理由」，两段同字号同色，不加标签读者分不清在讲旧的还是新的。 */
+      decisionReplacesOldReason: '原理由',
       /* 第四态「已驳回」：**从来就没定过**，与「已失效」的「定过又被推翻」不是一回事，
          所以给不同徽标，不要合成一个词。 */
       decisionStatusRejected: '已驳回',
@@ -2118,6 +2128,16 @@ export const forkEn = {
       decisionConfirmReplace: 'Confirm and supersede',
       /* Third option: confirm only this one and leave the old decision untouched (`replace: false`). */
       decisionConfirmKeepNew: 'Keep only the new decision',
+      /* Head line of the supersede block on the batch card: states that confirming this
+         candidate will overturn a decision that was already settled. */
+      decisionReplacesHead: 'Will supersede a confirmed decision',
+      /* The two radios inside that block: the first is the default (confirm and invalidate
+         the old one), the second is equivalent to `replace: false`. */
+      decisionReplacesTakeOver: 'Confirm and invalidate the old one',
+      decisionReplacesKeepNew: 'Keep only the new one, leave the old',
+      /* Label for the old decision's own reason inside the block: the new decision's reason
+         sits right below the block in the same size and colour. */
+      decisionReplacesOldReason: 'Original reason',
       /* Fourth state: rejected from the start — different from "superseded" (was settled, then overturned). */
       decisionStatusRejected: 'Rejected',
       decisionProposeReasonLabel: 'Proposed because',
