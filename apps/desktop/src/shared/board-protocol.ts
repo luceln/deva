@@ -1246,6 +1246,14 @@ export interface BoardDecisionStatusInput {
   /** `status === 'rejected'` 时用户填的驳回理由（可空=未说明，绝不在主进程补中文哨兵）。 */
   rejectReason?: string
   /**
+   * 确认时**要不要**连带把本条 `replaces` 指向的那条旧决策标为已失效。
+   *
+   * **省略 = 是**（默认照旧：确认即取代）。`false` = 「仅采纳新的」——旧结论原样留在板上。
+   * 为什么不是三态字符串：这件事只有「连不连」两面，`undefined` 与 `false` 的差别正好表达
+   * 「没表态（照旧）」与「明确不要」，多造一个枚举只会让调用点写成 `replace: 'yes'`。
+   */
+  replace?: boolean
+  /**
    * 确认入库时**一并覆盖结论**（用户在看板 / D 卡改了结论再确认）。
    * 仅 `status === 'confirmed'` 且给了非空串时生效；不给或空串一律保持原结论不变。
    */

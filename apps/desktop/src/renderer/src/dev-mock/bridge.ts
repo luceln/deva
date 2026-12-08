@@ -1071,7 +1071,8 @@ function createMockApi(): Record<string, unknown> {
            3. 状态真变了才写 `decidedAt`（`confirmed → confirmed` 只改结论不算新裁决）；
            4. 确认一条带 `replaces` 的候选 = **两笔写**：本条 `confirmed` + 它要取代的旧条 `superseded`
               （旧条 `supersedes` 反向指向本条），意图随后清掉；旧条已不可被取代时只清意图、不报错
-              （不能因为一条失效的意图让用户确认不了）。
+              （不能因为一条失效的意图让用户确认不了）。`replace === false`（「仅采纳新的」）
+              = **只确认本条、旧条原样留着**，同样把 `replaces` 意图清掉。
          **第 5 个参数 `rejectReason`** 与 `BoardDecisionStatusInput.rejectReason` 同口径：
          驳回时把理由并进同一次写；切到别的状态一律丢掉理由（理由只属于「被驳回」那条）。
          身份校验（AI 不能写 confirmed / rejected）mock 不做——预览里点按钮的永远是人。 */
@@ -1080,7 +1081,8 @@ function createMockApi(): Record<string, unknown> {
         decisionId: string,
         status: string,
         supersedes?: string,
-        rejectReason?: string
+        rejectReason?: string,
+        replace?: boolean
       ) => {
         const cur = cardById(cardId)
         if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
@@ -1127,15 +1129,18 @@ function createMockApi(): Record<string, unknown> {
           const self = list.find((d) => d.id === decisionId)
           if (!self) return null
           /* 第二笔：确认一条带 `replaces` 的候选 → 把旧条标失效。顺序「先新的、再旧的」，同主进程
-             （反过来先标旧的话，中途失败会留下「旧的已失效、新的还没确认」，正是取代链断掉的样子）。 */
+             （反过来先标旧的话，中途失败会留下「旧的已失效、新的还没确认」，正是取代链断掉的样子）。
+             `replace === false`（「仅采纳新的」）时**只清意图、不动旧条**——两件事并行成立。 */
           if (status === 'confirmed' && target.status !== 'confirmed' && typeof self.replaces === 'string') {
             const oldId = self.replaces
-            const idx = list.findIndex((d) => d.id === oldId)
-            const old = idx >= 0 ? list[idx] : null
-            if (old && oldId !== decisionId && (old.status === 'proposed' || old.status === 'confirmed')) {
-              list[idx] = { ...old, status: 'superseded', supersedes: decisionId, decidedAt: at }
+            if (replace !== false) {
+              const idx = list.findIndex((d) => d.id === oldId)
+              const old = idx >= 0 ? list[idx] : null
+              if (old && oldId !== decisionId && (old.status === 'proposed' || old.status === 'confirmed')) {
+                list[idx] = { ...old, status: 'superseded', supersedes: decisionId, decidedAt: at }
+              }
             }
-            /* 意图已落地（或已不可能落地）：清掉，链只留一个方向（旧条的 `supersedes` 指向本条）。 */
+            /* 意图已落地（或人明确不要取代）：清掉，链只留一个方向（旧条的 `supersedes` 指向本条）。 */
             delete self.replaces
           }
           return { ...cur2, decisions: list, updatedAt: at }

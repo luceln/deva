@@ -250,7 +250,13 @@ function DecisionItem({
   /** 同卡的其它决策：`superseded` 要靠它在卡内查「被谁取代」，选取代者时也从这里挑。 */
   all: BoardDecision[]
   readOnly: boolean
-  onSetStatus: (decisionId: string, status: BoardDecision['status'], supersedes?: string) => Promise<void>
+  /** `replace`：仅「确认带 `replaces` 的候选」时有意义。`true`/省略＝确认即取代；`false`＝「仅采纳新的」。 */
+  onSetStatus: (
+    decisionId: string,
+    status: BoardDecision['status'],
+    supersedes?: string,
+    replace?: boolean
+  ) => Promise<void>
   onSetStage: (decisionId: string, stage: BoardDecision['stage']) => Promise<void>
   onSetRejectReason: RejectHandler
   onReject: RejectHandler
@@ -312,19 +318,19 @@ function DecisionItem({
   const bodyText = status === 'rejected' ? d.rejectReason?.trim() ?? '' : d.reason
   const bodyMissing = status === 'rejected' && bodyText === ''
   /**
-   * 可作取代者的候选：本卡其它决策，**排除自己**。
+   * 可作取代者的候选：本卡其它决策，**排除自己**，且**只列「待确认 / 已确认」**。
    *
-   * 四态**全都列**（含已驳回、已失效、待确认）。拦掉任何一档，都得在代码里替用户做一次
-   * 语义判断，而这几种其实都合法：
-   * - 已失效的还能被更新的那条再取代（链式推翻），拦掉就断链；
-   * - 待确认的经常是最常见的取代者——真机上 AI 先提新候选、人再把旧结论推翻，
-   *   这时候新结论还没确认，拦掉等于逼人先去确认再来推翻；
-   * - 已驳回的是一条「没被采纳的方案」，被新的取代在语义上成立。
-   * 每条候选都带着自己的状态徽标，选错的机会成本由徽标兜住，不需要白名单。
-   * 排序只做一件事：**已确认的排前面**（最常被选作取代者），其余保持原顺序。
+   * 为什么不再四态全列（上一版曾这么写）：「已驳回」是这条方案本身被否定过一次、从没被采纳，
+   * 「已失效」则已经在别的取代链上——让它们去取代别人，会造出「一条没被采纳的方案取代了某条
+   * 既定结论」这种读不通的链条（协议/主进程对「被取代者」的约束是同一道理，只是方向相反）。
+   * 所以这里与主进程的语义对齐：**只有还成立着的决策能当取代者**。
+   *
+   * 待确认仍然要列：真机上常见「AI 先提新候选、人再把旧结论推翻」，那时新结论还没确认，
+   * 拦掉等于逼人先去确认再来推翻。排序只做一件事：**已确认的排前面**（最常被选作取代者），
+   * 其余保持原顺序。
    */
   const candidates = all
-    .filter((x) => x.id !== d.id)
+    .filter((x) => x.id !== d.id && (x.status === 'proposed' || x.status === 'confirmed'))
     .sort((a, b) => Number(a.status !== 'confirmed') - Number(b.status !== 'confirmed'))
   /**
    * 裁决时刻的一句话（「确认于 2026-12-07」）。
@@ -630,17 +636,28 @@ function DecisionItem({
           <div className="bd__decacts">
             {status === 'proposed' && (
               <>
-                {/* 带 `replaces` 且旧条**还能被取代**：按钮直说「确认取代」——主进程确认时会在同一事务里
-                    把旧条标失效，叫「确认」会让人以为只是收下新结论。
-                    旧条不存在 / 已驳回 / 已失效时（`replacesApplicable` 为假）退回普通「确认」：那时
-                    没有任何东西会被顶掉，说「取代」反而是假话（那行提示也换成了「已不适用」）。 */}
+                {/* 带 `replaces` 且旧条**还能被取代**：三个选项——
+                    ①「确认取代」＝确认本条 + 把旧条标失效（`replace: true`，主进程同事务两笔写）；
+                    ②「仅采纳新的」＝只确认本条、旧条原样留着（`replace: false`）；
+                    ③「驳回」。
+                    旧条不存在 / 已驳回 / 已失效时（`replacesApplicable` 为假）只剩普通「确认」：
+                    那时没有任何东西会被顶掉，说「取代」反而是假话（上方提示也已换成「已不适用」）。 */}
                 <button
                   className="btn btn--sm"
                   type="button"
-                  onClick={() => void onSetStatus(d.id, 'confirmed')}
+                  onClick={() => void onSetStatus(d.id, 'confirmed', undefined, true)}
                 >
                   {replacesApplicable ? t('cf.board.decisionConfirmReplace') : t('cf.board.decisionConfirm')}
                 </button>
+                {replacesApplicable && (
+                  <button
+                    className="btn btn--sm btn--ghost"
+                    type="button"
+                    onClick={() => void onSetStatus(d.id, 'confirmed', undefined, false)}
+                  >
+                    {t('cf.board.decisionConfirmKeepNew')}
+                  </button>
+                )}
                 <button
                   className="btn btn--sm btn--ghost"
                   type="button"
@@ -792,7 +809,13 @@ export function BoardDecisionBlock({
   readOnly = false
 }: {
   decisions: BoardDecision[]
-  onSetStatus: (decisionId: string, status: BoardDecision['status'], supersedes?: string) => Promise<void>
+  /** 改状态。第 4 个 `replace` 只在「确认带 `replaces` 的候选」时有意义（`false`＝仅采纳新的）。 */
+  onSetStatus: (
+    decisionId: string,
+    status: BoardDecision['status'],
+    supersedes?: string,
+    replace?: boolean
+  ) => Promise<void>
   /** 改层级。**必须能改**：界面不新增决策了，但 AI 提的候选要能被人修正层级，
       否则退回建议在界面上永远触发不了（`detail` 不回退）。 */
   onSetStage: (decisionId: string, stage: BoardDecision['stage']) => Promise<void>

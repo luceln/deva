@@ -137,7 +137,8 @@ export function addDecision(
  *    再被取代会让取代链断在半路（见函数内注释）。
  *  - 确认一条带 `replaces` 的候选 → **同一个事务里两笔写**：本条 `confirmed`、`replaces` 指向的那条
  *    `superseded` 且 `supersedes` 指向本条；任一失败整体回滚。旧条已不可被取代时只清意图、不报错
- *    （不能因为一条早就没意义的意图让用户确认不了）。
+ *    （不能因为一条早就没意义的意图让用户确认不了）。**`replace: false` 是明确不要第二笔**——
+ *    只确认本条、旧条原样留着（D 卡的「仅采纳新的」）。
  *  - 卡已结项 → `invalid`。
  */
 export function setDecisionStatus(
@@ -203,8 +204,13 @@ export function setDecisionStatus(
    * 任何一步失败（含最后的落盘失败）整体回滚内存，不留「新的确认了、旧的没标」这种半成品。
    *
    * 其余情形（单笔改状态）**不进事务**：事务会给整个看板拍深拷贝快照，为一次改状态付这份代价不值。
+   *
+   * `input.replace !== false` 这里出现一次、下面第二笔前又出现一次，**不是冗余**：
+   * 真正决定「做不做第二笔」的是下面那处（它决定 `old` 找不找）；这里只是提前把
+   * 「明确不要取代」的情形挡在事务外，省一次用不上的深拷贝快照。两处判据永远是同一个值。
    */
-  const needsTx = status === 'confirmed' && d.status !== status && !!d.replaces
+  const needsTx =
+    status === 'confirmed' && d.status !== status && !!d.replaces && input.replace !== false
 
   const applyChange = (): BoardWriteResult<BoardCard> => {
     /*
@@ -260,7 +266,12 @@ export function setDecisionStatus(
      * 没意义的意图把用户卡在「点了没反应」上。目标已被删、指向自己时同理，只清意图。
      */
     if (status === 'confirmed' && changed && d.replaces) {
-      const old = list.find((x) => x.id === d.replaces)
+      /*
+       * `replace === false` = 人选择了「仅采纳新的」：旧结论原样留着（两件事并行成立，或旧的
+       * 那条本来就不该被推翻）。这时既不标旧条，也**不报错**——第三选项是个正当选择。
+       * 但意图照样清掉：留着的话 `board_get` 会对一条已确认的决策一直打「要取代 X」。
+       */
+      const old = input.replace === false ? undefined : list.find((x) => x.id === d.replaces)
       if (old && old.id !== d.id && (old.status === 'proposed' || old.status === 'confirmed')) {
         const superseded = setDecisionStatus(cardId, old.id, { status: 'superseded', supersedes: d.id }, caller)
         /* 旧条没标成 → 整笔失败，由事务回滚新条的确认；不静默留下「只有新的生效」。 */

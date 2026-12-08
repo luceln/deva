@@ -931,6 +931,9 @@ export const forkZhCN = {
       /* 带 `replaces` 的候选，确认按钮改成这三个字：不说「确认」而以「确认取代」直说后果，
          否则一颗「确认」压上去，用户以为只是把新结论收下、不知道旧结论会被标失效。 */
       decisionConfirmReplace: '确认取代',
+      /* 第三个选项：只确认本条、**旧结论原样留着**（`replace: false`）。用于「AI 以为自己取代了旧的，
+         但人认为两件事并行成立」——不给人这条路，就只能先驳回候选或让旧结论被白白顶掉。 */
+      decisionConfirmKeepNew: '仅采纳新的',
       /* 第四态「已驳回」：**从来就没定过**，与「已失效」的「定过又被推翻」不是一回事，
          所以给不同徽标，不要合成一个词。 */
       decisionStatusRejected: '已驳回',
@@ -2110,6 +2113,8 @@ export const forkEn = {
       decisionReplacesStale: '“{conclusion}” can no longer be superseded; confirming keeps only this one',
       /* For a candidate carrying `replaces`, the confirm button says what happens instead of a bare "Confirm". */
       decisionConfirmReplace: 'Confirm and supersede',
+      /* Third option: confirm only this one and leave the old decision untouched (`replace: false`). */
+      decisionConfirmKeepNew: 'Keep only the new decision',
       /* Fourth state: rejected from the start — different from "superseded" (was settled, then overturned). */
       decisionStatusRejected: 'Rejected',
       decisionProposeReasonLabel: 'Proposed because',

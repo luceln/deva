@@ -996,6 +996,13 @@ export interface ChatResolveReqPayload {
    * 给了就覆盖那条决策的 `conclusion`（确认时一并写盘），不给就沿用工具入参。
    */
   conclusion?: string
+  /**
+   * D 卡第三选项：**要不要连带把旧结论标为已失效**。
+   *
+   * 省略 = 是（这条候选声明了 `replaces` 时，确认即取代）；`false` = 「仅采纳新的，旧的留着」。
+   * 与 `conclusion` 同一个载荷：都是「用户在这一下里多做了个选择」，不该再开一条 IPC。
+   */
+  replace?: boolean
 }
 
 export type DisplayMessage =

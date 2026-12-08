@@ -692,11 +692,14 @@ export function BoardPane({
     cardId: string,
     decisionId: string,
     status: BoardDecision['status'],
-    supersedes?: string
+    supersedes?: string,
+    replace?: boolean
   ): Promise<void> {
-    /* 第 4 个参数是 `supersedes`（只有 `superseded` 要）：preload 与主进程早已支持，
-       这里以前没往下递，于是界面根本走不到「已确认 → 已失效」这条流转。 */
-    const r = await boardApi().setDecisionStatus(cardId, decisionId, status, supersedes)
+    /* 第 4 个参数是 `supersedes`（只有 `superseded` 要）；第 6 个是 `replace`（只有「确认带 replaces 的
+       候选」要，`false` = 仅采纳新的）。`BoardDecisionStatusInput.replace` 已在 shared 定义、主进程按
+       `input.replace !== false` 消费、preload 也已把它塞进 `taskboard:set-decision-status` 的载荷
+       （第 5 个 `rejectReason` 这里不填，确认不需要驳回理由）。 */
+    const r = await boardApi().setDecisionStatus(cardId, decisionId, status, supersedes, undefined, replace)
     if (r.ok) {
       await reload()
     } else {
@@ -911,7 +914,7 @@ export function BoardPane({
           }
           /* 属性行里就地改状态：与拖拽走同一条 `setColumn`，不另写一份改列逻辑。 */
           onChangeColumn={(col) => void setColumn(card.id, col)}
-          onSetDecisionStatus={(id, status, supersedes) => setDecisionStatus(card.id, id, status, supersedes)}
+          onSetDecisionStatus={(id, status, supersedes, replace) => setDecisionStatus(card.id, id, status, supersedes, replace)}
           onSetDecisionStage={(id, stage) => setDecisionStage(card.id, id, stage)}
           onSetDecisionRejectReason={(id, reason) => setDecisionRejectReason(card.id, id, reason)}
           onRejectDecision={(id, reason) => rejectDecision(card.id, id, reason)}

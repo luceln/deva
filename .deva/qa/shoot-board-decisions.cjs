@@ -11,7 +11,7 @@
  * 前置：另开一个终端跑 `npm run dev:renderer`（只有渲染层 + mock 桥，不需要 Electron）。
  * 5173 没起时本判据**显式 SKIP 并 exit 0**（不静默、也不报红）。
  * 换端口调试可用 `PREVIEW_URL=http://127.0.0.1:<port>/` 覆盖（SKIP 分支就是这么验的）。
- * 截图落在 `.deva/design/shots/`：`30-dec-wide.png` … `34-dec-narrow-760.png`。
+ * 截图落在 `.deva/design/shots/`：`30-dec-wide.png` … `35-dec-three-options.png`。
  *
  * ## 覆盖什么（按这一轮的设计条款分组）
  *
@@ -23,6 +23,7 @@
  *   C 折叠头：有 `rejected` → 「还考虑过 N 个方案」，且 N 与该条目折叠区里「未采用此方案」行数一致；
  *     已驳回 → 「提议理由」；**任何折叠头都不许是「未采用此方案」**（它是字段标签）。
  *   D 候选块：点「标记为已失效」后，「选择取代它的决策」独占一行、在列表上方；列表占满整行；
+ *     候选**只列待确认 / 已确认**（已驳回 / 已失效不可作取代者）；
  *     超长结论折两行且没有单行省略号；每条候选 `title` 是全文。
  *   E 排序：默认「最新」、按 `decidedAt ?? createdAt` 倒序；点「最早」完全反转；
  *     与状态筛选共存；切页签回来回到默认（不持久化）。
@@ -252,10 +253,12 @@ const CANDIDATE = () => {
       const t = o.querySelector('.bd__decsupersedetext')
       const cs = t ? getComputedStyle(t) : null
       const lh = cs ? parseFloat(cs.lineHeight) : 0
+      const bd = o.querySelector('.cf-badge')
       return {
         text: t ? t.textContent : null,
         textLen: t ? Array.from(t.textContent).length : 0,
         title: t ? t.getAttribute('title') : null,
+        badge: bd ? bd.textContent.trim() : null,
         lines: t && lh ? Math.round(t.getBoundingClientRect().height / lh) : null,
         textOverflow: cs ? cs.textOverflow : null,
         clamp: cs ? cs.webkitLineClamp : null,
@@ -449,6 +452,30 @@ async function runChecks(page, chk, shot) {
     `${early && early.decided}（该条 createdAt 是 12-01）`
   )
 
+  /* 第三颗按钮：`dc_7_1` 待确认、`replaces` 指向**已确认**的 `dc_7_3`（可落地）→ 应该是三颗：
+     「确认取代 / 仅采纳新的 / 驳回」。中间那颗是「只采纳新的、旧结论不失效」（`replace: false`）；
+     少了它，用户认为「两件事并行成立」时只能驳回候选、或让旧结论被白白顶掉。 */
+  const threeOpts = await page.evaluate(() => {
+    const li = [...document.querySelectorAll('.bd__dec')].find((x) => /bd__dec--proposed/.test(x.className))
+    if (!li) return null
+    const row = li.querySelector('.bd__decactrow')
+    return {
+      replaces: ((li.querySelector('.bd__decreplacesline') || {}).textContent || '').trim(),
+      labels: row ? [...row.querySelectorAll('.btn')].map((b) => (b.textContent || '').trim()) : []
+    }
+  })
+  chk(
+    'B5-three-options',
+    !!threeOpts &&
+      threeOpts.labels.length === 3 &&
+      threeOpts.labels[0] === '确认取代' &&
+      threeOpts.labels[1] === '仅采纳新的' &&
+      threeOpts.labels[2] === '否掉',
+    '带可落地 replaces 的待确认候选有三颗按钮：确认取代 / 仅采纳新的 / 否掉',
+    threeOpts ? `replaces="${threeOpts.replaces}" labels=${JSON.stringify(threeOpts.labels)}` : 'null'
+  )
+  if (shot) await shot('35-dec-three-options.png')
+
   /* ── C 折叠头三个分支 ───────────────────────────────────────────── */
   console.log('\n--- C. 折叠头三分支 ---')
   const withAlt = st.filter((i) => i.status !== 'rejected')
@@ -504,7 +531,7 @@ async function runChecks(page, chk, shot) {
   if (shot) await shot('33-dec-candidate.png')
 
   /* 用户明确要求的是「标签独占一行、列表在下面」，不是左右两列：
-     左列只放 6 个字的标签时，下面四行候选全挤在右列、左边空一大块。
+     左列只放 6 个字的标签时，下面几行候选全挤在右列、左边空一大块。
      三件事一次说完（同一条设计）：标签与列表同列起点、标签在上、两者都占满整行——
      拆成两条的话，改回两列会同时红两条，反证就看不出「只红对应那一条」了。 */
   const stacked = !!cand && !!cand.label && !!cand.list
@@ -532,10 +559,19 @@ async function runChecks(page, chk, shot) {
   chk(
     'D4-title',
     !!cand &&
-      cand.opts.length === 4 &&
+      cand.opts.length === 2 &&
       cand.opts.every((o) => !!o.title && Array.from(o.title).length >= o.textLen && !/…$/.test(o.title.trim())),
     '每条候选都带 title 且是完整结论（悬停可看全文）',
     cand ? cand.opts.map((o) => `title=${Array.from(o.title || '').length}/${o.textLen}`).join(' ') : 'null'
+  )
+  /* 候选**只列「待确认 / 已确认」**：已驳回（这条方案本身被否过）、已失效（已在别的链上）不能当取代者，
+     否则会造出「一条没被采纳的方案取代了某条既定结论」这种读不通的链条。
+     卡 #7 有 1 条待确认（dc_7_1）+ 1 条已确认（dc_7_5）可作 dc_7_3 的取代者 → 恰好 2 条。 */
+  chk(
+    'D5-only-live-candidates',
+    !!cand && cand.opts.length === 2 && cand.opts.every((o) => o.badge === '待确认' || o.badge === '已确认'),
+    '候选只列「待确认 / 已确认」（已驳回 / 已失效不可作取代者）',
+    cand ? cand.opts.map((o) => o.badge).join(',') : 'null'
   )
   /* 收起候选块，后面的排序截图才不会被它撑长。 */
   await page.evaluate(() => {
