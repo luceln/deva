@@ -187,8 +187,10 @@ function createMockApi(): Record<string, unknown> {
   /* 配置是唯一一份「跨调用保持」的状态：config.set 写进来，config.getSync 读得到，
      否则改主题/语言后界面会立刻弹回，看起来像坏了。
      **跨刷新也要保持**（与真实主进程写 config.json 一致）：主题、语言、左栏宽度 / 收起态都是用户偏好，
-     刷新就丢会让人以为「改了没生效」。落 localStorage，读到坏数据就回落种子。 */
-  const CONFIG_STORAGE_KEY = 'deva:config-mock:v1'
+     刷新就丢会让人以为「改了没生效」。落 localStorage，读到坏数据就回落种子。
+     v2：旧键里的 models.providers 是历史回写（全 disabled、无模型），会遮住 CONFIG 里
+     新配的可用模型；升版本号让新种子生效。旧键保留不删。 */
+  const CONFIG_STORAGE_KEY = 'deva:config-mock:v2'
   const readConfig = (): Record<string, unknown> => {
     try {
       const raw = localStorage.getItem(CONFIG_STORAGE_KEY)
