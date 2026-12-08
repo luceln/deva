@@ -38,10 +38,24 @@
  *   8 旧盘归一：`openTasks: [{ reportToMe: true }]` → 'group'，false / 缺省 → 'never'，显式 wake 优先
  *   9 now + stopped：不单独唤醒；同组已在等唤醒时仍唤醒
  *  10 now 唤醒后把该组从 memberGroupsWaiting 清掉（不留欠唤醒），且自己不往里加
+ *  11 「写路径只写 wake」的契约：`sendToMember` 函数体里不再出现 `reportToMe`
+ *
+ * ## 第 11 条为什么是静态契约检查，而不是再插桩
+ *
+ * 上面十条都靠「真调产品函数」验行为；这一条验的是**写进去的字段名**，而写路径（`sendToMember`）
+ * 造一条真派发要会话、成员解析、起轮一堆前置，成本远大于风险：一旦有人把它改回布尔
+ * `reportToMe`，`planConclusion` 读 `d.wake` 会静默拿到 `undefined` 而落到 `'never'`——
+ * 全链路一声不响地不再唤醒主智能体，正是最该挡住的那类回退。静态断言几行就能挡住。
+ *
+ * 位置必须精确到函数体内，不能全文搜：`parseWake` / `openTaskWake` 合法地出现 `reportToMe`
+ * （旧参数 / 旧盘归一），`members.ts` 的注释里也有——所以先**剥注释**，再按「`function sendToMember(`
+ * 到下一个顶层函数」切段，最后还要断言这段确实是它（含 `setOpenTasks(` 与 `setDispatches(`）。
  *
  * ## 反向验证（--reverse）
  *
- * 每条行为都有对应的错误实现，逐个注入、逐个实跑，**列出的每一条都必须变红**（见 MUTATIONS，共 11 条）。
+ * 每条行为都有对应的错误实现，逐个注入、逐个实跑，**列出的每一条都必须变红**（见 MUTATIONS，共 13 条；
+ * 其中 `write-path-comment-mention` 是 `expect: []`，表示「这一处必须**保持全绿**」——它反过来证明
+ * 第 11 条「先剥注释再断言」不是摆设：不剥的话，函数体里一句提到 `reportToMe` 的注释就会让判据假红）。
  * 只注入一处就宣布「反向成立」是不够的：不同行为要各自的红项对得上，才说明断言真落在那段代码上。
  * 写这条判据时实测过一次「注入后一条都没红」——那次的注入（`wake || !deferred`）与产品行为等价，
  * 于是它什么也没证明；后来换成 `= true` / `= wake` 两条，并补了 7c 才真正守住 `!deferred`。
@@ -73,6 +87,9 @@ process.env.TEST_HOME = process.env.TEST_HOME || path.join(OUT, 'home')
 process.env.TEST_APPDATA = process.env.TEST_APPDATA || path.join(OUT, 'appdata')
 
 const md5 = (p) => crypto.createHash('md5').update(fs.readFileSync(p)).digest('hex')
+
+/** 剥注释的共用实现（`.deva/qa/lib/strip-comments.cjs`，走状态机、保护字符串字面量）。 */
+const { stripComments } = require(path.join(QA, 'lib', 'strip-comments.cjs'))
 
 /* --------------------------------------------------------------------------
  * 1. 插桩副本：只补一行 export，函数体不动
@@ -181,10 +198,38 @@ const MAIN = { id: 's_main' }
 const REF = { sessionId: 's_sub', name: '前端', removed: false }
 
 /**
+ * 取顶层函数 `name` 的函数体（已剥注释的源码，按行切）：
+ * 从 `^function name(` 起到**下一个顶层函数**为止。找不到返回 null。
+ *
+ * 为什么按行而不按花括号配对：产品里这个函数含带 `${…}` 的模板串，花括号计数要先写一个
+ * 认字符串的小词法分析器；而本仓顶层函数一律写在行首（`/^(?:export )?(?:async )?function /`），
+ * 按行切既够准又好读。切完还要求它含 `setOpenTasks(` 与 `setDispatches(`（调用方再断言），
+ * 这样「切错段」会当场露出来，而不是变成一条恒绿的断言。
+ */
+function functionBodyOf(code, name) {
+  const lines = code.split('\n')
+  const startRe = new RegExp(`^(?:export\\s+)?(?:async\\s+)?function\\s+${name}\\s*\\(`)
+  const nextRe = /^(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_$]/
+  const start = lines.findIndex((l) => startRe.test(l))
+  if (start < 0) return null
+  let end = lines.length
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (nextRe.test(lines[i])) {
+      end = i
+      break
+    }
+  }
+  return { from: start + 1, lines: end - start, text: lines.slice(start, end).join('\n') }
+}
+
+/**
  * 跑全部场景，返回 `[{id, label, cond, detail}]`。**不改全局、不打日志**——
  * 正向跑一次打印，反向每注入一处再跑一次比对红项。
+ *
+ * `src` 是**这次要验的那份源码**（正向是插桩副本的原料，反向是注入后的副本）：
+ * 第 11 条是静态契约，必须跟着同一份源码走，否则 `--reverse` 注入不到它。
  */
-function evaluate(m) {
+function evaluate(m, src) {
   const out = []
   const say = (id, label, cond, detail) => out.push({ id, label, cond, detail })
   const reset = () => {
@@ -380,6 +425,39 @@ function evaluate(m) {
     say('10b', 'now 自己不进等唤醒（不会留下欠唤醒再多唤一次）', m.__memberGroupsWaiting.size === 0, `waiting=${[...m.__memberGroupsWaiting].join(',') || '空'}`)
   }
 
+  /* ── 11. 写路径契约：sendToMember 只写 wake，不写 reportToMe ─────────
+   * 这一条与上面十条不同：不调函数，读源码。理由见文件头「第 11 条为什么是静态契约检查」。
+   * 源码先剥注释（`members.ts` 与本文件的注释里都提到 reportToMe，不剥会误判），
+   * 再切到 `sendToMember` 函数体（`parseWake` / `openTaskWake` 合法地出现 reportToMe，全文搜会误判）。 */
+  {
+    const code = stripComments(src)
+    const body = functionBodyOf(code, 'sendToMember')
+    const looksRight =
+      !!body && body.text.includes('setOpenTasks(') && body.text.includes('setDispatches(') && !body.text.includes('planConclusion')
+    say(
+      '11a',
+      '切到的是 sendToMember 本体（含 setOpenTasks / setDispatches，不含 planConclusion）',
+      looksRight,
+      body ? `行 ${body.from}–${body.from + body.lines - 1}，共 ${body.lines} 行` : '没找到 function sendToMember('
+    )
+    say(
+      '11b',
+      '写路径不出现 reportToMe（新落盘记录只写 wake）',
+      looksRight && !body.text.includes('reportToMe'),
+      looksRight ? (body.text.includes('reportToMe') ? '函数体里仍有 reportToMe' : '函数体干净') : '段没切对，本条不成立'
+    )
+    /*
+     * 11c 是 11b 的配套：只断言「没有 reportToMe」会被「什么都不写」假绿
+     * （两个字段都不写，planConclusion 照样当 'never'）。所以要求它确实写了 wake。
+     */
+    say(
+      '11c',
+      '写路径确实写了 wake（不是两边都没写）',
+      looksRight && body.text.includes('wake'),
+      looksRight ? (body.text.includes('wake') ? 'wake 在' : '函数体里连 wake 都没有') : '段没切对，本条不成立'
+    )
+  }
+
   return out
 }
 
@@ -468,6 +546,30 @@ const MUTATIONS = [
     expect: ['5a', '5b', '5c', '6b']
   },
   {
+    name: 'write-path-legacy-bool',
+    desc: '写路径改回布尔 `reportToMe`（落盘记录不带 wake → planConclusion 静默当 never）',
+    apply: (src) =>
+      mustReplace(
+        src,
+        'const open: OpenTask = { toolUseId, wake, group, task: title }',
+        'const open: OpenTask = { toolUseId, reportToMe: wake !== \'never\', group, task: title }',
+        'sendToMember 写 OpenTask 的那行（只写 wake）'
+      ),
+    expect: ['11b']
+  },
+  {
+    name: 'write-path-comment-mention',
+    desc: '函数体里加一行提到 reportToMe 的注释（**必须保持全绿**：证明「先剥注释」是这条判据的必要条件）',
+    apply: (src) =>
+      mustReplace(
+        src,
+        'const open: OpenTask = { toolUseId, wake, group, task: title }',
+        '// 旧字段 reportToMe 已废，不要再写它\n  const open: OpenTask = { toolUseId, wake, group, task: title }',
+        'sendToMember 写 OpenTask 的那行（只写 wake）'
+      ),
+    expect: []
+  },
+  {
     name: 'opentask-ignore-legacy',
     desc: 'openTaskWake 不再认旧布尔（旧会话落盘的派发全部降成 never）',
     apply: (src) => mustReplace(src, "return o.reportToMe === true ? 'group' : 'never'", "return 'never'", 'openTaskWake 的旧盘归一'),
@@ -517,7 +619,7 @@ async function main() {
 
   if (!reverseArg) {
     const m = await buildBundle(base, 'base')
-    const results = evaluate(m)
+    const results = evaluate(m, base)
     for (const r of results) check(r.cond, `${r.id} ${r.label}`, r.detail)
     if (md5Before !== md5(SRC)) {
       bad('产品文件未被改动', `md5 变了：${md5Before} → ${md5(SRC)}`)
@@ -543,14 +645,18 @@ async function main() {
   for (const mut of picked) {
     const mutated = mut.apply(base)
     const m = await buildBundle(mutated, mut.name)
-    const results = evaluate(m)
+    const results = evaluate(m, mutated)
     const red = results.filter((r) => !r.cond).map((r) => r.id)
     const missing = mut.expect.filter((id) => !red.includes(id))
     const extra = red.filter((id) => !mut.expect.includes(id))
-    const confirmed = missing.length === 0
+    /*
+     * `expect: []` 的反证表示「这一处**必须保持全绿**」（目前只有 `write-path-comment-mention`：
+     * 函数体里加一行提到 reportToMe 的注释，判据不许因此变红）。对它来说，只要红了一条就算不成立。
+     */
+    const confirmed = missing.length === 0 && (mut.expect.length > 0 || red.length === 0)
     console.log(`  ${confirmed ? '成立' : '不成立'} --reverse=${mut.name}：${mut.desc}`)
     console.log(`    应红：${mut.expect.join(',')}`)
-    console.log(`    实红：${red.join(',') || '（一条都没红——断言没落在这段代码上！）'}`)
+    console.log(`    实红：${red.join(',') || (mut.expect.length ? '（一条都没红——断言没落在这段代码上！）' : '无（本条要求保持全绿）')}`)
     if (missing.length) console.log(`    该红没红：${missing.join(',')}  ← 这条行为没有被判据守住`)
     if (extra.length) console.log(`    额外红了：${extra.join(',')}  ← 期望清单要补上（别当噪音忽略）`)
     if (!confirmed) badCount += 1
