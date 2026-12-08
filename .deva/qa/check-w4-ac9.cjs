@@ -552,7 +552,7 @@ function runMidChain() {
   const mkDispatch = (over) => ({
     toolUseId: 'tu_1',
     model: 'test:model',
-    reportToMe: true,
+    wake: 'group',
     group: 'g1',
     task: '导入面板',
     delivered: true,
@@ -587,7 +587,7 @@ function runMidChain() {
   )
 
   /* ---- S7b：没要 report_to_me → 纯汇报（AC9 不预取改动、不唤醒）---- */
-  const off = { reportToMe: false }
+  const off = { wake: 'never' }
   const p2 = planWith({ dispatches: [mkDispatch(off)], closing: [mkDispatch(off)] })
   check(p2.kind === 'report', 'S7b 纯汇报：走 report 支', `kind=${p2.kind}`)
   check(p2.report ? p2.report.needsVerdict === false : false, 'S7b 纯汇报的 needsVerdict 是 false', `needsVerdict=${p2.report && p2.report.needsVerdict}`)
