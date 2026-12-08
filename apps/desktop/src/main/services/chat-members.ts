@@ -31,8 +31,15 @@ import {
   type MemberProgressGroup,
   type MemberRef,
   type MemberRunStatus,
+  type MemberWake,
   type OpenTask
 } from './members'
+
+/**
+ * 唤醒档位三态定义在 `members.ts`（`OpenTask` 也带它，而那边不能反向 import 本文件），这里转导出，
+ * 让消费方既可以从 members 也可以从 chat-members 取。
+ */
+export type { MemberWake } from './members'
 import type { MemberReport } from '../../shared/chat-protocol'
 import { type MemberDiff, diffPaths, formatDiffForModel, readMemberDiff } from './member-diff'
 import { headOf } from './handoff'
@@ -89,14 +96,15 @@ export interface MemberToolResult {
 
 /**
  * 一次派任务（member_send）：toolUseId 供按轮删除时撤回通知，model（当时主轮的模型）供主智能体空闲时自动起轮。
- * reportToMe = 派任务时要求完成后唤醒主智能体；group = 派出它的主轮 id：同一轮派出、都要唤醒的几项，等最后一个
- * 交差才唤醒一次（见 deliverConclusion）。task = 任务标题（交差标题用）。
+ * wake = 派任务时要求的唤醒档位（三态，见 members.ts 的 MemberWake）；group = 派出它的主轮 id：同一轮派出、
+ * `'group'` 的几项等最后一个交差才唤醒一次，`'now'` 的例外——一交差就唤醒、不等同组（见 planConclusion）。
+ * task = 任务标题（交差标题用）。
  * delivered = 任务消息已到成员手里：空闲时派来的起轮即到；插进来的要等某一步送达，还在插入队列里的不算本轮交差。
  */
 export interface MemberDispatch {
   toolUseId: string
   model: ChatModelConfig
-  reportToMe: boolean
+  wake: MemberWake
   group: string
   task: string
   delivered: boolean
@@ -128,6 +136,26 @@ function openTasksOf(ref: MemberRef): OpenTask[] {
 export function setOpenTasks(ref: MemberRef, list: OpenTask[]): void {
   ref.openTask = undefined
   ref.openTasks = list.length ? list : undefined
+}
+
+/**
+ * 一项名单任务的唤醒档位。`OpenTask` 跟着主对话落盘（`MemberRef.openTasks`），**旧会话里的记录只有布尔
+ * `reportToMe`、没有 `wake`**，所以读一律经这里归一：`reportToMe: true` 等价于 `'group'`（三态之前就是「等汇
+ * 总」），否则 `'never'`。新写入只写 `wake`（见 sendToMember）。
+ */
+function openTaskWake(o: OpenTask): MemberWake {
+  if (o.wake === 'now' || o.wake === 'group' || o.wake === 'never') return o.wake
+  return o.reportToMe === true ? 'group' : 'never'
+}
+
+/**
+ * member_send 入参里的唤醒档位：优先认 `wake`（三态）；没传或传了非法值时回落到旧的
+ * `report_to_me`（`true` = `'group'`、否则 `'never'`），老调用方与老提示词照旧能用。
+ */
+function parseWake(a: Record<string, unknown>): MemberWake {
+  const w = a.wake
+  if (w === 'now' || w === 'group' || w === 'never') return w
+  return a.report_to_me === true ? 'group' : 'never'
 }
 
 /** 成员会话的插入消息送达了模型（见 chat-turns.ts takeInserts）：其中的派发从此算交到成员手里。 */
@@ -174,7 +202,7 @@ function memberProgress(mainId: string): MemberProgressGroup[] {
     const name = nameOf(sid)
     if (!name) continue
     for (const d of list) {
-      if (!d.reportToMe) continue
+      if (d.wake === 'never') continue
       const g = groups.get(d.group) ?? { items: [] }
       // 同组里它还有一项在做：显示为进行中（先交回的那项不单列「已完成」，同一组一人只占一格）。
       if (!g.items.some((i) => i.sid === sid && i.status === 'running'))
@@ -187,7 +215,7 @@ function memberProgress(mainId: string): MemberProgressGroup[] {
 
 /** 推送主对话的成员进度（会话级，空 turnId）；先删去已没人在做的组。 */
 function emitMemberProgress(mainId: string): void {
-  const running = new Set(allDispatches().filter((d) => d.reportToMe).map((d) => d.group))
+  const running = new Set(allDispatches().filter((d) => d.wake !== 'never').map((d) => d.group))
   for (const [g, rec] of memberGroupDone) if (rec.mainId === mainId && !running.has(g)) memberGroupDone.delete(g)
   emit('', mainId, { type: 'member_progress', groups: memberProgress(mainId) })
 }
@@ -209,7 +237,7 @@ function noteMemberDone(mainId: string, group: string, sid: string, status: Memb
  * 那个是「交差产出的成品」，这个是「入队待写的原料」。
  *
  * W4 追加的两样：
- *  · needsVerdict — 这次交差是否由「要唤醒根会话」触发（= 派任务时设了 report_to_me / 成员调了 report_to_main）。
+ *  · needsVerdict — 这次交差是否由「要唤醒根会话」触发（= 派任务时 wake 不是 'never' / 成员调了 report_to_main）。
  *    true 只是**有资格**出合并判断卡；真正出卡还要在 deliverPlan 里过 `worktreeMergeGate`
  *    （主工作区 + worktree→dev 确有待合并改动），否则只当普通通知唤醒，不弹卡、不预取 diff。
  *  · diff — 交差时预取的 git 改动（readMemberDiff）；没文件夹 / 不是仓库 / 无差异时为 null。
@@ -264,7 +292,7 @@ function deliverPlan(main: StoredSession, plan: ConclusionPlan, memberId: string
     .then((gate) => {
       /*
        * 不是 worktree→dev 合并场景（单工作区直接改 / 只读 / 无改动 / 无合回目标）：**不出合并卡、不预取 diff**，
-       * 退回普通通知——唤醒与否仍由 plan.notice.wake 决定（report_to_me 的「唤醒我」语义不变）。
+       * 退回普通通知——唤醒与否仍由 plan.notice.wake 决定（wake 三态里「唤醒我」的语义不变）。
        */
       if (!gate.show) {
         enqueueNotice(main.id, plan.notice)
@@ -601,7 +629,7 @@ function addMember(
 
 /**
  * 用户在成员会话里说话，而主智能体派来的任务还没做完（被停止、出错，或 Deva 重启中断了，见 MemberRef.openTasks）：
- * 这一轮算接着做这几项——任务标题不变，结束时照常交回主对话（成员以自己的身份回复，或按 report_to_me 唤醒主智能体）。
+ * 这一轮算接着做这几项——任务标题不变，结束时照常交回主对话（成员以自己的身份回复，或按派任务时的 wake 档位唤醒主智能体）。
  * 停止时排给主智能体、还没送到的「已停止」通知随之作废。返回是否接上了。
  */
 export function resumeMemberTask(sub: StoredSession, model: ChatModelConfig): boolean {
@@ -615,7 +643,7 @@ export function resumeMemberTask(sub: StoredSession, model: ChatModelConfig): bo
     open.map((o) => ({
       toolUseId: o.toolUseId,
       model,
-      reportToMe: o.reportToMe,
+      wake: openTaskWake(o),
       group: o.group,
       task: o.task ?? ref.task ?? '',
       delivered: true
@@ -746,7 +774,7 @@ function sendToMember(
   note: string,
   toolUseId: string,
   model: ChatModelConfig,
-  reportToMe: boolean,
+  wake: MemberWake,
   group: string
 ): MemberToolResult {
   const sub = getSession(member.sessionId)
@@ -777,13 +805,13 @@ function sendToMember(
   if (!member.effortSet && main.effort) sub.effort = main.effort
   const prevTask = member.task
   const prevOpen = openTasksOf(member)
-  const open: OpenTask = { toolUseId, reportToMe, group, task: title }
+  const open: OpenTask = { toolUseId, wake, group, task: title }
   member.task = title
   // 正忙：追加在手上的任务后面，各自交差；空闲：取代没做完的旧任务（主智能体重新派了）。
   setOpenTasks(member, busy ? [...prevOpen, open] : [open])
   saveProject(main.id)
   const prevDispatches = memberDispatches.get(sub.id) ?? []
-  const dispatch: MemberDispatch = { toolUseId, model, reportToMe, group, task: title, delivered: !busy }
+  const dispatch: MemberDispatch = { toolUseId, model, wake, group, task: title, delivered: !busy }
   setDispatches(sub.id, busy ? [...prevDispatches, dispatch] : [dispatch])
   // 同一组里再派给已交差的成员：它又在做了，从「已完成」里拿掉。
   const groupDone = memberGroupDone.get(group)
@@ -806,9 +834,12 @@ function sendToMember(
     }
     emitMemberProgress(main.id)
     return {
-      content: reportToMe
-        ? `成员「${member.name}」正在处理上一项任务，这条已插入它当前的工作，完成后会唤醒你处理结果。`
-        : `成员「${member.name}」正在处理上一项任务，这条已插入它当前的工作，完成后它会以自己的身份直接回复用户。`,
+      content:
+        wake === 'never'
+          ? `成员「${member.name}」正在处理上一项任务，这条已插入它当前的工作，完成后它会以自己的身份直接回复用户。`
+          : wake === 'now'
+            ? `成员「${member.name}」正在处理上一项任务，这条已插入它当前的工作，这一项完成后会立刻唤醒你处理结果（不等同一轮派出的其他成员）。`
+            : `成员「${member.name}」正在处理上一项任务，这条已插入它当前的工作，完成后会唤醒你处理结果。`,
       summary: `已交给「${member.name}」`,
       isError: false
     }
@@ -826,9 +857,11 @@ function sendToMember(
   return {
     content:
       `已交给成员「${member.name}」，它在后台工作。` +
-      (reportToMe
-        ? '完成后系统会唤醒你处理结果；'
-        : '完成后它会以自己的身份在对话里直接回复用户（不经过你，你不必转述）；出错时系统会唤醒你处理；') +
+      (wake === 'never'
+        ? '完成后它会以自己的身份在对话里直接回复用户（不经过你，你不必转述）；出错时系统会唤醒你处理；'
+        : wake === 'now'
+          ? '这一项完成后系统会立刻唤醒你处理结果（不等同一轮派出的其他成员）；'
+          : '完成后系统会唤醒你处理结果；') +
       '在此之前不要等待、轮询或猜测它的结果，可以接着派其他成员、做别的事，或先简短回复用户（不用复述派了什么，界面上看得到）。',
     summary: `已交给「${member.name}」`,
     isError: false
@@ -978,7 +1011,7 @@ export async function mainMemberTool(
     if (task)
       return tc.name === 'member_stop'
         ? stopTask(task)
-        : askTask(main, task, str('task'), str('message'), tc.id, model, a.report_to_me === true)
+        : askTask(main, task, str('task'), str('message'), tc.id, model, parseWake(a))
     return {
       content: `没有名为「${str('member')}」的成员或定时任务。${rosterNames(main)}`,
       summary: '没有这个成员',
@@ -986,7 +1019,7 @@ export async function mainMemberTool(
     }
   }
   if (tc.name === 'member_stop') return stopMember(main, member)
-  return sendToMember(main, member, str('task'), str('message'), tc.id, model, a.report_to_me === true, turnId)
+  return sendToMember(main, member, str('task'), str('message'), tc.id, model, parseWake(a), turnId)
 }
 
 /**
@@ -1178,7 +1211,7 @@ function recordConclusion(
   saveProject(main.id)
   publishSessionsChanged()
   // 要汇总的组：更新主对话的进度提示（最后一位交差时提示消失，随后唤醒主智能体汇总）。
-  for (const g of new Set(closing.filter((d) => d.reportToMe).map((d) => d.group)))
+  for (const g of new Set(closing.filter((d) => d.wake !== 'never').map((d) => d.group)))
     noteMemberDone(main.id, g, sid, ref.removed ? null : status)
   return title
 }
@@ -1186,8 +1219,8 @@ function recordConclusion(
 /**
  * 把几项派发的结论交回主对话（本轮结束时一起交，或成员用 reply_task 先交回一项）。正常完成时成员以自己的身份在
  * 主对话里回一条结论原文（不调用模型，见 commitMemberReports）；出错时不显示，唤醒主智能体处理；被停止的不显示
- * 也不唤醒。派任务时设了 report_to_me 的改为以通知唤醒主智能体处理（同一轮派出的几项等最后一个交差再唤醒一次）；
- * 成员调用了 report_to_main（toMain）的同样唤醒主智能体。
+ * 也不唤醒。派任务时 wake 不是 'never' 的改为以通知唤醒主智能体处理（'group' 同一轮派出的几项等最后一个交差
+ * 再唤醒一次，'now' 一交差就唤醒、不等同组）；成员调用了 report_to_main（toMain）的同样唤醒主智能体。
  *
  * W4：**分流算在 planConclusion（同步，纯粹根据派发状态），交付在 deliverPlan**。这么拆是为了让
  * 「谁唤醒、谁不唤醒」一眼可见且不被异步的改动预取污染——AC9 的三支就靠这一层分开：
@@ -1218,16 +1251,17 @@ function planConclusion(
   const label = status === 'done' ? '已完成' : status === 'stopped' ? '已停止' : '未完成'
   // 通知挂在最近派来的那项上：所在轮次被删时据此撤回；自动起轮时用它的模型。
   const last = closing[closing.length - 1]
-  // 唤醒主智能体：派任务时要了（report_to_me），且同一轮派出、要唤醒的其余几项都已交差。被停止的单独不唤醒，
+  // 唤醒主智能体：派任务时要了（wake 不是 'never'），且同一轮派出、要唤醒的其余几项都已交差。被停止的单独不唤醒，
   // 但同组已有交差在等它时照样唤醒（不然那几项的结论就没人处理了）。几项分属不同的组时，有一组齐了就唤醒。
   let wake = false
   // 有组还有在做的（含它自己手上同组的另一项）：交给那组最后一个交差的那次唤醒一并处理。
   let deferred = false
-  const groups = new Set(closing.filter((d) => d.reportToMe).map((d) => d.group))
+  // 只有 'group' 参与汇总判定；'now' 一交差就唤醒，不进来（见下面 closingNow 那段）。
+  const groups = new Set(closing.filter((d) => d.wake === 'group').map((d) => d.group))
   if (groups.size) {
     const pending = allDispatches()
     for (const g of groups) {
-      if (pending.some((d) => d.reportToMe && d.group === g)) {
+      if (pending.some((d) => d.wake === 'group' && d.group === g)) {
         deferred = true
         if (status !== 'stopped') memberGroupsWaiting.add(g)
       } else {
@@ -1236,6 +1270,20 @@ function planConclusion(
       }
     }
   } else if (toMain) wake = true
+  /*
+   * 'now'：这一项一交差就唤醒，不等同组其余项。
+   *  - 不参与上面的汇总判定（那圈只认 'group'），也不往 memberGroupsWaiting 里加；
+   *  - 「被停止的不单独唤醒」与 'group' 一样保留（停止不是交差），只是同组已在等唤醒时照样唤醒；
+   *  - 真唤醒时把所属组从 memberGroupsWaiting 删掉：那次「欠唤醒」由本次唤醒兑付（队列里的通知会被一起取走）。
+   */
+  const closingNow = closing.filter((d) => d.wake === 'now')
+  if (closingNow.length) {
+    const nowGroups = new Set(closingNow.map((d) => d.group))
+    if (status !== 'stopped' || [...nowGroups].some((g) => memberGroupsWaiting.has(g))) {
+      wake = true
+      for (const g of nowGroups) memberGroupsWaiting.delete(g)
+    }
+  }
   // 只有「唤醒根会话」这一支才需要它读改动给判断（AC8）；不唤醒那一支（纯汇报）不需要，也不预取（AC9）。
   const needsVerdict = wake && !deferred
   const headline = isEn()
@@ -1324,10 +1372,10 @@ function replyTask(sub: StoredSession, main: StoredSession, rawTask: string, raw
   const owner = personaName(main)
   return {
     content:
-      (hit.reportToMe
+      (hit.wake !== 'never'
         ? `已把「${hit.task}」的结论交给${owner}处理。`
         : `已把「${hit.task}」的结论以你的身份回复用户。`) + '接着做其余的任务；最终回复里不要再重复这项的结论。',
-    summary: hit.reportToMe ? `已交给${owner}` : '已回复用户',
+    summary: hit.wake !== 'never' ? `已交给${owner}` : '已回复用户',
     isError: false
   }
 }
