@@ -2196,6 +2196,33 @@ function decisionStatusLines(d: BoardDecision, bold = false): string[] {
   return out
 }
 
+/** 裁决动作的说法：与界面 `i18n/fork.ts` 的 `decisionDecided*`（确认于 / 驳回于 / 失效于）同一套用词。 */
+const WHEN_VERB: Record<BoardDecision['status'], string> = {
+  proposed: '提议于',
+  confirmed: '确认于',
+  rejected: '驳回于',
+  superseded: '失效于'
+}
+
+/**
+ * 一条决策的**时间**说法——`board_get` 与 `board_decisions` 共用（两处必须说同一件事，
+ * 否则 AI 从不同工具读到的时间会互相打架）。
+ *
+ * **优先裁决时刻 `decidedAt`**：AI 判断「这条现在还作不作数、是不是已经被人定过」，要看的是
+ * 「什么时候定的」，不是「AI 什么时候提的」。候选搁三天才被确认时，两者差三天。
+ *
+ * **老数据没有 `decidedAt`**（字段是后加的），回落 `createdAt`，但**必须换说法**——
+ * 说「提议于」而不是「确认于」。不换的话读的人会以为那条已确认的决策是某个时刻裁决的，
+ * 正是这个字段要消灭的那类错序；而 `proposed` 本来就没有裁决时刻，也走「提议于」。
+ *
+ * `dateOnly`：`board_decisions` 是清单（一行一条），只给日期；`board_get` 是单卡详读，给到时分。
+ */
+function decisionWhenText(d: BoardDecision, dateOnly = false): string {
+  const stamp = new Date(d.decidedAt ?? d.createdAt)
+  const when = dateOnly ? stamp.toLocaleDateString() : stamp.toLocaleString()
+  return `${d.decidedAt === undefined ? WHEN_VERB.proposed : WHEN_VERB[d.status]} ${when}`
+}
+
 async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   const seq = typeof a.seq === 'number' ? a.seq : undefined
@@ -2310,7 +2337,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   for (const d of decisions) {
     lines.push('', ...decisionStatusLines(d))
     lines.push(`- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）`)
-    lines.push(`- 谁定的：${d.decidedBy}；${new Date(d.createdAt).toLocaleString()}`)
+    lines.push(`- 谁定的：${d.decidedBy}；${decisionWhenText(d)}`)
     if (d.supersedes) lines.push(`- 取代了决策：${d.supersedes}`)
   }
 
@@ -2504,7 +2531,7 @@ async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): 
     const d = h.decision
     lines.push('', ...decisionStatusLines(d, true))
     lines.push(
-      `- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）· ${d.decidedBy} · ${new Date(d.createdAt).toLocaleDateString()}`
+      `- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）· ${d.decidedBy} · ${decisionWhenText(d, true)}`
     )
     lines.push(`- 属于卡 #${h.cardSeq} ${h.cardTitle}（${COLUMN_LABEL[h.column]}）\`${h.cardId}\``)
     if (d.supersedes) lines.push(`- 取代了：${d.supersedes}`)

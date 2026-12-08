@@ -1060,7 +1060,10 @@
    `max-width` 是这页好看与否的分水岭：不封顶时正文会拉到 1400px 宽，
    一行 40 多个字，读起来就是「HTML 裸页面」。参考值（按 1568px 宽截图折算）：
    Jira 主栏 ~900px、Linear 正文 ~560px、Notion 正文 ~700px。
-   这里取 900px 并居中：既保住阅读行长，又不至于两侧空太多。 */
+   这里取 900px 并居中：既保住阅读行长，又不至于两侧空太多。
+   **这条只管整页主栏（`.bd__detailwrap`）。** 区块内部不要再按「阅读测度」另加
+   `max-width`：决策列表曾给每条再封一层 520，结果整块内容只占容器左半边、
+   与同页签的提交/动态不一致（见 `.bd__dechd` 的注释）。列表面宽由主栏决定。 */
 .bd__detailwrap {
   display: flex;
   flex: 1;
@@ -3387,8 +3390,12 @@
   align-items: flex-start;
   gap: var(--space-2);
   min-width: 0;
-  /* 结论与正文共用一个阅读栏宽，右缘对齐。 */
-  max-width: min(100%, 520px);
+  /* **不封顶**：决策条目是**列表项**（结论 + 理由 + 元信息），与同一张卡的提交 / 动态同类，
+     占满容器宽度。这里曾写 `max-width: min(100%, 520px)`，结果内容只占容器左边一块、
+     右半边空着（1568 视口下约 520/886），而提交、动态页签都是满宽——用户一眼看出
+     「只有决策这个页签不占满」。
+     **别再改回 520**：那个值来自第 1060 行附近的说明，管的是**描述页签的 Markdown 长文**
+     （阅读型正文，一行太宽会难读）。决策列表不是长文，可读性靠字号、字号档差与折叠控制。 */
 }
 /* 结论 = 这一条的标题。字重从 400 提到 600、字号 13→14，与正文拉开明确一档，
    扫读时先抓「定了什么」。（craft floor：obvious scale and weight steps。） */
@@ -3404,7 +3411,8 @@
   word-break: break-word;
 }
 /* 主体正文：这条决策「实际定的是什么」（已驳回时是「为什么被否」）。
-   13px——比结论小一档、比字段名大一档；1.75 行高，520px 收窄到约 38 汉字/行。
+   13px——比结论小一档、比字段名大一档；行高 1.75，与结论、元信息同宽（不设 `max-width`，
+   见 `.bd__dechd` 的注释）。
    `pre-wrap`：人写的驳回理由带换行，不保留就塌成一行、几层意思挤成一句。 */
 .bd__decbody {
   display: flex;
@@ -3412,7 +3420,6 @@
   align-items: flex-start;
   gap: 2px;
   min-width: 0;
-  max-width: min(100%, 520px);
 }
 .bd__decbodytext {
   margin: 0;
@@ -3446,12 +3453,12 @@
   font-weight: 400;
   color: var(--accent);
 }
-/* 已失效的「被『XX』取代」：一句话说明它为什么作废，比只有一个灰徽标有用。 */
+/* 已失效的「被『XX』取代」：一句话说明它为什么作废，比只有一个灰徽标有用。
+   不设 `max-width`，与结论/理由同宽（列表项占满容器，见 `.bd__dechd` 的注释）。 */
 .bd__decsuccline {
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--fg-muted);
-  max-width: min(100%, 520px);
   word-break: break-word;
 }
 /* 主行的模块短名：认得出落在哪个文件就够，完整 scope 在折叠区里原样保留。 */
@@ -3460,7 +3467,6 @@
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  max-width: min(100%, 520px);
 }
 .bd__decscope--short {
   max-width: 220px;
@@ -3477,10 +3483,10 @@
   white-space: nowrap;
 }
 /* 折叠区（未采用的替代方案 / 提议理由 / 范围与层级）：默认收起。
-   `<details>` 自带展开语义与键盘可达，不自己管状态。 */
+   `<details>` 自带展开语义与键盘可达，不自己管状态。
+   与结论/正文同宽（不设 `max-width`）：折叠区里的字段行左缘必须跟正文左缘一条线。 */
 .bd__decmore {
   min-width: 0;
-  max-width: min(100%, 520px);
 }
 .bd__decmorehd {
   display: inline-flex;
@@ -3518,8 +3524,17 @@
   padding-left: 10px;
   border-left: 1px solid var(--border);
 }
-/* 取代者候选列表（「标记为已失效」展开后）：一行一条，radio 单选。
-   每条 = 结论前 24 字 + 状态徽标；选中行加描边，让「我选的是哪条」不靠 radio 小圆点去看。 */
+/* 取代者选择块：**单列**（标签独占一行、列表拿满整行宽度）。
+   刻意不复用 `.bd__decreason`——那是「字段名：值」的两列语汇，而这里是一整块选择控件：
+   按两列排时左列只有 6 个字的标签、下面四行候选全挤在右列，左边留一大块空白、右边被压窄，
+   候选还得截得更短（用户反馈「左边就空了」）。 */
+.bd__decsupersedebox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+/* 选择块占满整行宽度（它不再是右列的子项），行数多时也不会被挤成窄条。 */
 .bd__decsupersedelist {
   display: flex;
   flex-direction: column;
@@ -3528,7 +3543,7 @@
 }
 .bd__decsupersedeopt {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
   padding: 5px 8px;
@@ -3545,16 +3560,34 @@
   border-color: var(--accent);
   background: var(--accent-tint);
 }
-/* 结论片段占满中间，把徽标推到行尾：几行叠起来时徽标右对齐成一列，扫一眼就能比状态。 */
+/* radio 与徽标顶对齐后，跟第一行文字在一条线上（正文 12.5px/1.5 → 首行中线约 9px）。 */
+.bd__decsupersedeopt > input[type='radio'] {
+  flex: none;
+  margin: 3px 0 0;
+}
+/* 结论片段：**允许折两行**（`-webkit-line-clamp: 2`，同 `.bd__dtabs .bd__detailtitle` 的做法）。
+   一行装 30 来字，多数结论直接看全，不必悬停；超过 `SUPERSEDE_PICK_CHARS` 才截断，
+   截断处靠 `title` 给全文。行高沿用 1.5，两行 ≈ 38px。 */
 .bd__decsupersedetext {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--fg);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+/* 徽标不参与压缩，且在两行行高里居中——它对齐的是整块文字，不是第一行。 */
+.bd__decsupersedeopt .cf-badge {
+  flex: none;
+  align-self: center;
+}
+/* 取消 / 确认落在这块自己的右下角（这里不是 `.bd__decreasonedit` 的子项了）。 */
+.bd__decsupersedebox > .bd__decacts {
+  align-self: flex-end;
+  padding-top: 2px;
 }
 /* 状态筛选 chips：决策 ≥3 条才渲染（见 `DecisionFilterBar` 的注释）。
    复用 `.cf-seg` 的分段语汇——它就是「一组互斥选项」，与层级选择同一个控件，不另造 chip 样式。
@@ -3588,8 +3621,8 @@
   font-size: 12px;
   line-height: 1.65;
   min-width: 0;
-  /* 收窄到可读测度：中文约 38 字/行（用 px 而非 ch——`ch` 是西文数字宽，中文会算成 ~21 字，过窄）。 */
-  max-width: min(100%, 520px);
+  /* 不封顶：与结论/正文同宽。这个组合（`.bd__decreason` / `.bd__decrejected`）是折叠区与
+     驳回理由里的「字段名：值」行，左缘跟正文对齐即可，不需要自己的阅读栏宽度。 */
 }
 /* 理由 = 要读的正文，用正文色（`--fg`，13.1:1），不压灰。 */
 .bd__decreason {
@@ -3649,14 +3682,11 @@
   gap: var(--space-2);
   /* 明细 → 操作条：比段内 6px 更松，把「可操作的一行」和「要读的正文」分出来。 */
   margin-top: 6px;
-  /* **操作条回到与正文同一个阅读栏**：原来 `.cf-seg` 自带 `margin-left: auto`
-     把「语义/范围/细节」分段控件推到整行最右，与它所属的那条决策隔着
-     七百多像素空白，眼睛要在左右两端来回跳——这是「乱」的第二个来源。
-     限宽到正文栏后，模块标签 · 层级紧随正文左缘排布，归属一目了然；
-     栏内放不下时按 `flex-wrap` 换行（比分推到对岸更好读）。
-     状态按钮不在这里（在 `.bd__decactrow`）：底栏宽度装不下它，`flex-wrap` 一换行
-     就会把「否掉」甩成一颗孤零零的按钮。 */
-  max-width: min(100%, 520px);
+  /* **分段控件不许被推到对岸**：`.cf-seg` 自带 `margin-left: auto`，会把「语义/范围/细节」
+     顶到整行最右，与它所属的那条决策隔着几百像素空白，眼睛要在左右两端来回跳——
+     这是「乱」的第二个来源。靠下面 `.bd__decft .bd__decstage { margin-left: 0 }` 收住，
+     不再靠 `max-width` 限宽（限宽是上一版的做法，它顺带把整个决策区压窄了，见 `.bd__dechd`）。
+     状态按钮不在这里（在 `.bd__decactrow`）。 */
 }
 /* 决策区里分段控件不推到对岸：它属于这条决策，跟着正文走。 */
 .bd__decft .bd__decstage {
@@ -3674,14 +3704,15 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-/* 状态操作行：单独一行、靠右，与正文同一个阅读栏（520）——位置在理由之后、元信息之前。
+/* 状态操作行：单独一行、靠右——位置在理由之后、元信息之前。
    **不许把它挂回 `.bd__dechd`**：「已驳回」的徽标 + 两颗按钮 ≈ 260px，标题会被压到两行
    （截图实证）。靠右与 `.autotaskcard__cfoot` 一致（底部动作行都靠右）。
-   `max-width` 与 `.bd__dechd` / `.bd__decreason` 取同一个值，按钮右缘才跟正文右缘对齐。 */
+   不设 `max-width`：`justify-content: flex-end` 让它贴住整条决策的右缘，而结论/正文/折叠区
+   现在也都不封顶，于是按钮右缘与正文右缘天然对齐（上一版靠两边各写一个 520 实现对齐，
+   那个 520 正是把决策区压窄的元凶，见 `.bd__dechd`）。 */
 .bd__decactrow {
   display: flex;
   justify-content: flex-end;
-  max-width: min(100%, 520px);
 }
 /* 状态操作（确认 / 否掉 / 恢复 / 重新考虑）：装在 `.bd__decactrow` 里；
    `.bd__decreasonedit` 里的输入框收尾按钮也复用它（那边由父级 `align-self: flex-end` 靠右）。
@@ -4688,6 +4719,15 @@
 .bd__dsechd--row {
   justify-content: space-between;
   width: 100%;
+}
+/* 标题行里的 `<h2>`：只保留语义，排版交给 `.bd__dsechd`（h2 自带 1.5em 字号与上下 margin，
+   不清掉会在 12px 的小标签行里撑出一个大标题）。 */
+.bd__dsechdtxt {
+  margin: 0;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 /* 标题行里的 `.cf-seg` 要**抹掉从 `.bd__dsechd` 继承来的排版**（uppercase / 字距 / 600 字重），
    否则英文选项被转成大写、选中态与看板顶部分段也不一致。`.cf-seg` 自带 margin-left:auto，

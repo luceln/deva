@@ -116,22 +116,13 @@ const NOW = Date.now()
  * 内容照真实议题写。`decidedBy` 用真实 id 口径（`user` 或角色 id）。
  */
 
-/** 一条决策。`at` 用相对 NOW 的小时数倒推，保证列表按时间有先后。
+/**
+ * 一条决策。`at` 用相对 NOW 的小时数倒推，保证列表按时间有先后。
  *
  * 类型**必须从协议引**（`import type` 上面的 `BoardDecision`），不要手抄：
  * 这里原来手抄了一份 `status: 'proposed' | 'confirmed' | 'superseded'`，
  * 协议后来加了 `'rejected'`，手抄那份不报错也不跟着变，mock 里就一条驳回决策都造不出来。
  */
-/**
- * 决策的 mock 形状 = 协议形状 + **`decidedAt`（原型阶段的临时字段）**。
- *
- * `decidedAt`（裁决时刻，UTC epoch ms）**还没进 `shared/board-protocol.ts`**——这一轮先按
- * 「界面先定稿、数据层后跟」的顺序把它演示出来，等界面验收完再挪进协议、由主进程铸。
- * 用局部扩展而不是改协议：改协议要同步 `main/` 的 `board-decision.ts` 与 normalize 白名单，
- * 那是下一步的事；这里只让 mock 数据多一个可选字段，界面按「可能没有」来写。
- */
-type MockDecision = BoardDecision & { decidedAt?: number }
-
 function decision(
   id: string,
   at: number,
@@ -145,10 +136,14 @@ function decision(
     supersedes?: string
     rejectReason?: string
     decidedBy?: string
-    /** 裁决时刻（见 `MockDecision` 注释）。**`proposed` 不要给**——它还没裁决过。 */
+    /** 裁决时刻（协议的 `BoardDecision.decidedAt`）。**`proposed` 不要给**——它还没裁决过。 */
     decidedAt?: number
+    /** 提议时刻的**绝对**值。不给就按 `at` 从 NOW 倒推。
+     *  要拿它造「早提议 / 晚提议」的排序对照：`createdAt` 跟着 NOW 走，隔一天顺序就变了，
+     *  对照也就失效了；写死绝对时刻，排序演示才永远成立。给了它 `at` 就不起作用。 */
+    createdAt?: number
   }
-): MockDecision {
+): BoardDecision {
   return {
     id,
     conclusion: d.conclusion,
@@ -163,7 +158,7 @@ function decision(
     decidedBy: d.decidedBy ?? 'user',
     /* 同样只在真有才带：缺失时界面必须整块不渲染（老数据就是这种），不能回落到 `createdAt`。 */
     ...(d.decidedAt !== undefined ? { decidedAt: d.decidedAt } : {}),
-    createdAt: NOW - H * at
+    createdAt: d.createdAt ?? NOW - H * at
   }
 }
 
@@ -230,15 +225,25 @@ export const BOARD_REQ_CARDS = [
        - `dc_7_2` 已驳回：主体正文是人的驳回理由（多行），AI 的提议理由进折叠区
        - `dc_7_3` 已确认 + **理由 ≥240 字符**：验「折 3 行 + 展开全文」
        - `dc_7_4` 已失效：`supersedes` 指向同卡的 `dc_7_5`，验「被『XX』取代」
-       - `dc_7_5` 已确认：`dc_7_4` 的取代者，短理由（对照长理由的排版） */
+       - `dc_7_5` 已确认：`dc_7_4` 的取代者，短理由（对照长理由的排版）
+
+       **排序对照（决策页签默认「最新在上」，键是 `decidedAt ?? createdAt`）**：
+       `dc_7_3` 是「早提议、晚确认」——`createdAt` 12-01（全卡最早），`decidedAt` 12-08 13:30；
+       `dc_7_1` 是「晚提议、还在待确认」——`createdAt` 12-08 12:20（比上面那条的裁决时刻早）。
+       于是「最新在上」时 `dc_7_3` 必须排在 `dc_7_1` **之前**：这一对就是「排序键用的是
+       `decidedAt` 而不是 `createdAt`」的活证据——只按 `createdAt` 排，`dc_7_3` 会掉到倒数第二。
+       两条的 `createdAt` 都写成**绝对时刻**（不用 `NOW - H*at`）：否则隔一天 NOW 前移，
+       这个先后关系自己就反了，对照失效而没人发现。 */
     decisions: [
-      decision('dc_7_1', 96, {
+      decision('dc_7_1', 0, {
         conclusion: '详情页用单列滚动，不做右侧属性栏',
         rejected: '三列布局（左文件、右内容、右评论）',
         reason: '主栏会被永久压掉三分之一宽度，而这页是阅读型的',
         scope: 'BoardCardDetail.tsx',
         stage: 'semantic',
-        status: 'proposed'
+        status: 'proposed',
+        /* 晚提议：比 `dc_7_3` 的裁决时刻（13:30）早 70 分钟。`at` 被 `createdAt` 覆盖，传 0。 */
+        createdAt: new Date(2026, 11, 8, 12, 20).getTime()
       }),
       decision('dc_7_2', 72, {
         conclusion: '失败原因统一用「无法 + 动词」句式，不用「……不了」',
@@ -251,11 +256,11 @@ export const BOARD_REQ_CARDS = [
           '这批 reason 是给用户看的报错，不是给判据看的规范文本。用户读「解析不了」比读「无法解析该文件」少一层翻译，出错时人的第一反应也是「怎么不了」。\n统一改写会让 48 条报错一起变长，手机端两行变三行。等真的有人反馈看不懂再说。',
         decidedBy: 'user',
         /* 裁决时刻用**本地时间**构造（`formatDate` 按本地时区出 `YYYY-MM-DD`）：
-           2026-12-06 16:05。四条分别落在 12-06 / 12-07 / 12-08 09:00 / 12-08 14:20，
-           错开是因为「什么时候发生的」正是这一轮要给人看的东西。 */
+           2026-12-06 16:05。四条裁决时刻分别是 12-06 16:05 / 12-08 09:00 / 12-08 13:30 / 12-08 14:20，
+           错开是因为「什么时候发生的」正是这一轮要给人看的东西（也是排序的键）。 */
         decidedAt: new Date(2026, 11, 6, 16, 5).getTime()
       }),
-      decision('dc_7_3', 48, {
+      decision('dc_7_3', 0, {
         conclusion: '对象列显示具体文件名时，原因列不再复述该名字',
         rejected: '原因列一律自带主语（写全「密钥文件 secrets.json 无法保存」）',
         reason:
@@ -263,7 +268,11 @@ export const BOARD_REQ_CARDS = [
         scope: 'board.css',
         stage: 'detail',
         decidedBy: 'persona-front',
-        decidedAt: new Date(2026, 11, 7, 9, 10).getTime()
+        /* 早提议、晚确认：12-01 就提了，12-08 13:30 才被人确认。
+           `createdAt` 是全卡最早的，「最新在上」却要排到 `dc_7_1`（12:20 才提、还没确认）之前
+           ——这一对专门用来验排序键是 `decidedAt ?? createdAt`。 */
+        createdAt: new Date(2026, 11, 1, 10, 0).getTime(),
+        decidedAt: new Date(2026, 11, 8, 13, 30).getTime()
       }),
       decision('dc_7_4', 24, {
         conclusion: '决策条目里「否掉了」排在被否理由前面，方便对照',
@@ -277,7 +286,11 @@ export const BOARD_REQ_CARDS = [
         decidedAt: new Date(2026, 11, 8, 9, 0).getTime()
       }),
       decision('dc_7_5', 12, {
-        conclusion: '未采用的替代方案下沉进折叠区，排在结论之后',
+        /* 这条结论**故意写长**：它是候选块（取代者选择）里唯一一条超过两行容量的，
+           验「结论折两行 + 超长才截断 + 悬停看全文」；同时它还是 `dc_7_4` 的取代者，
+           顺带验「被『XX』取代」那句在长结论下只截前 18 字。 */
+        conclusion:
+          '未采用的替代方案下沉进折叠区、排在结论之后，同时把「否掉了」这类会与正文混淆的字段名从折叠头里去掉；结论、正文、元信息三行各自成线，扫读时先抓「定了什么」，再决定要不要展开看理由',
         rejected: '继续把「未采用此方案」摆在理由上方',
         reason: '摆在理由上方会被读成「这条决策为什么被否」，与它真正说的「还否掉了哪些替代方案」不符。',
         scope: 'BoardDecisionBlock.tsx',

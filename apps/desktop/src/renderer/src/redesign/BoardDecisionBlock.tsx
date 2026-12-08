@@ -49,7 +49,7 @@ import { AlertTriangle, ChevronRight } from 'lucide-react'
 import type { BoardColumn, BoardDecision } from '../../../shared/board-protocol'
 import { absoluteTime, COLUMN_LABEL_KEY, formatDate } from './board-shared'
 import { useI18n } from '../i18n/i18n'
-import { fill } from './shell-common'
+import { fill, SortSeg } from './shell-common'
 
 /**
  * 长正文的折叠阈值，**按字符数**（不是行数）。
@@ -63,19 +63,17 @@ const LONG_TEXT_CHARS = 240
 const SUPERSEDE_QUOTE_CHARS = 18
 /** 主行展示的模块短名最多几个字（完整值在 `title` 与折叠区里）。 */
 const SCOPE_SHORT_CHARS = 28
-/** 选取代者时每条候选给的结论字数：比「被『XX』取代」那句（18）长一点，够分辨是哪条。 */
-const SUPERSEDE_PICK_CHARS = 24
+/** 取代者候选里结论的兜底上限（**字符数**）。
+ *  它只是防止超长结论把 DOM 撑爆的硬上限，不是显示长度：候选行占满整行、允许折两行，
+ *  宽栏（1568 视口 ≈ 790px）一行约 63 字，两行能装 120 上下，所以取 120——常见结论
+ *  （20~60 字）一行或两行都能看全，不必悬停；真超过两行的由 `-webkit-line-clamp: 2`
+ *  收尾加省略号，全文在 `title` 里。**不要再按 24 那种「一行能装多少」去定**：
+ *  候选块从两列改单列之后行宽翻倍，按窄栏定的数会把大半结论白白截掉。 */
+const SUPERSEDE_PICK_CHARS = 120
 
 /**
- * 决策 + **原型阶段的临时字段 `decidedAt`**（裁决时刻，UTC epoch ms）。
- *
- * 它还没进 `shared/board-protocol.ts`——这一轮先让界面把「什么时候被否的」演示出来，
- * 等定稿再挪进协议、由主进程铸（改协议要同步 `main/services/board-decision.ts` 的写入与
- * normalize 白名单，是下一步的事）。所以只在这里断言一次，**读的时候一律按「可能没有」处理**。
+ * 按**字符**数长度（`Array.from` 切，中文/emoji 都算 1，`str.length` 会把 emoji 算成 2）。
  */
-type DecisionWithDecided = BoardDecision & { decidedAt?: number }
-
-/** 按**字符**数长度（`Array.from` 切，中文/emoji 都算 1，`str.length` 会把 emoji 算成 2）。 */
 function charLen(s: string): number {
   return Array.from(s).length
 }
@@ -336,7 +334,7 @@ function DecisionItem({
    * 会让「什么时候被否的」系统性错序，比不显示更糟。
    * 日期格式复用 `formatDate`（`YYYY-MM-DD`，结项/归档同款），不另写一份；悬停给到分钟。
    */
-  const decidedAt = (d as DecisionWithDecided).decidedAt
+  const decidedAt = d.decidedAt
   /* 收成一个「数或 null」：这样下面 JSX 里 TS 能收窄，不用 `decidedAt ?? 0` 那种假兜底。 */
   const decidedTs =
     status !== 'proposed' && typeof decidedAt === 'number' && Number.isFinite(decidedAt) ? decidedAt : null
@@ -424,49 +422,57 @@ function DecisionItem({
       {/* 「标记为已失效」的就地选择块：先挑取代者，点「确认失效」才真写。
           **不预选**——预选错一条再点确认是静默改错数据，宁可让确认按钮先禁用。
           候选**全部列在本卡内**：`supersedes` 只存同卡决策 id（协议不校验归属，
-          但界面自己能查到的只有本卡，跨卡取代在真机上仍是空的）。 */}
+          但界面自己能查到的只有本卡，跨卡取代在真机上仍是空的）。
+
+          **单列，不复用 `.bd__decreason`**：那套是「字段名：值」的两列语汇
+          （`bd__declabel` 定宽 52px + `bd__decreasonedit` 在右）。候选列表不是某个字段的值，
+          而是一整块选择控件——按两列排时左列只有 6 个字的标签，下面四行候选全挤在右列，
+          左边空一大块、右边还被压窄（用户原话「感觉左边就空了」）。标签改成小标题独占一行，
+          列表拿满整行宽度。 */}
       {!readOnly && mode === 'supersede' && (
-        <div className="bd__decreason">
-          <span className="bd__declabel">{t('cf.board.decisionSupersedePick')}</span>
-          <span className="bd__decreasonedit">
-            <span className="bd__decsupersedelist" role="radiogroup" aria-label={t('cf.board.decisionSupersedePick')}>
-              {candidates.map((c) => (
-                <label
-                  key={c.id}
-                  className={`bd__decsupersedeopt${superseder === c.id ? ' is-on' : ''}`}
-                >
-                  <input
-                    type="radio"
-                    name={`supersede-${d.id}`}
-                    checked={superseder === c.id}
-                    onChange={() => setSuperseder(c.id)}
-                  />
-                  <span className="bd__decsupersedetext">{shorten(c.conclusion, SUPERSEDE_PICK_CHARS)}</span>
-                  <DecisionStatusBadge status={c.status} />
-                </label>
-              ))}
-            </span>
-            <span className="bd__decacts">
-              <button
-                className="btn btn--sm btn--ghost"
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setMode(null)
-                  setSuperseder('')
-                }}
+        <div className="bd__decsupersedebox">
+          <span className="bd__decstagelabel">{t('cf.board.decisionSupersedePick')}</span>
+          <span className="bd__decsupersedelist" role="radiogroup" aria-label={t('cf.board.decisionSupersedePick')}>
+            {candidates.map((c) => (
+              <label
+                key={c.id}
+                className={`bd__decsupersedeopt${superseder === c.id ? ' is-on' : ''}`}
               >
-                {t('cf.board.descCancel')}
-              </button>
-              <button
-                className="btn btn--sm"
-                type="button"
-                disabled={busy || superseder === ''}
-                onClick={() => void submitSupersede()}
-              >
-                {t('cf.board.decisionSupersedeConfirm')}
-              </button>
-            </span>
+                <input
+                  type="radio"
+                  name={`supersede-${d.id}`}
+                  checked={superseder === c.id}
+                  onChange={() => setSuperseder(c.id)}
+                />
+                {/* `title` 给全文：`SUPERSEDE_PICK_CHARS` 只是兜底上限，正常长度靠两行折行
+                    就能看全，超长的才截断——截断的那部分要能在悬停时读到。 */}
+                <span className="bd__decsupersedetext" title={c.conclusion}>
+                  {shorten(c.conclusion, SUPERSEDE_PICK_CHARS)}
+                </span>
+                <DecisionStatusBadge status={c.status} />
+              </label>
+            ))}
+          </span>
+          <span className="bd__decacts">
+            <button
+              className="btn btn--sm btn--ghost"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setMode(null)
+                setSuperseder('')
+              }}
+            >
+              {t('cf.board.descCancel')}
+            </button>
+            <button
+              className="btn btn--sm"
+              type="button"
+              disabled={busy || superseder === ''}
+              onClick={() => void submitSupersede()}
+            >
+              {t('cf.board.decisionSupersedeConfirm')}
+            </button>
           </span>
         </div>
       )}
@@ -769,6 +775,9 @@ export function BoardDecisionBlock({
   const { t } = useI18n()
   const [rollingBack, setRollingBack] = useState(false)
   const [filter, setFilter] = useState<DecisionFilter>('all')
+  /** 排序方向。默认「最新」＝最近裁决的在上（决策区的首要问题是「现在定的是什么」）。
+   *  **不按卡持久化**：切卡回到默认，与动态页签同一处理（`BoardCardDetail` 里那处有注释）。 */
+  const [newestFirst, setNewestFirst] = useState(true)
   if (decisions.length === 0) return null
 
   /*
@@ -777,7 +786,27 @@ export function BoardDecisionBlock({
    * 归零就退回「全部」，这是一次渲染内算得出来的，不需要状态同步。
    */
   const effective = filter !== 'all' && !decisions.some((d) => d.status === filter) ? 'all' : filter
-  const shown = effective === 'all' ? decisions : decisions.filter((d) => d.status === effective)
+  /**
+   * 排序键：**`decidedAt ?? createdAt`**。
+   *
+   * 决策区要回答的是「最近**定了**什么」，不是「最近**提了**什么」——一条 12-01 提、
+   * 12-08 才确认的决策，应该排在 12-05 提、还挂着的候选前面。
+   * 但**不能只用 `decidedAt`**：它是后加的字段，老数据一条都没有，纯用它会让老卡片的
+   * 排序全是 `undefined`（`NaN` 比较），顺序变成看引擎脸色的随机结果；待确认的决策本来
+   * 也只有提议时刻，`?? createdAt` 正是它的退路。
+   * 反过来也不能只用 `createdAt`：那样界面按「确认于 12-08」显示、列表却按提议时刻排，
+   * 用户会发现顺序和眼睛看到的时间对不上。
+   */
+  const sortKey = (d: BoardDecision): number => {
+    const at = d.decidedAt
+    return typeof at === 'number' && Number.isFinite(at) ? at : d.createdAt
+  }
+  /* 先筛后排：先把范围缩到要显示的那几条，再排序，别对全量白排一遍。
+     `sort` 在原地改数组，`filter` 已经给了新数组，`all` 那支要自己拷一份，否则会改动传进来的 props。 */
+  const filtered = effective === 'all' ? decisions : decisions.filter((d) => d.status === effective)
+  const shown = [...filtered].sort((a, b) =>
+    newestFirst ? sortKey(b) - sortKey(a) : sortKey(a) - sortKey(b)
+  )
 
   return (
     <section className="bd__dsec">
@@ -805,10 +834,20 @@ export function BoardDecisionBlock({
           </button>
         </div>
       )}
-      <h2 className="bd__dsechd">
-        {t('cf.board.decisionSection')}
-        <span className="bd__dseccount">{decisions.length}</span>
-      </h2>
+      {/* 标题行：左边「决策 5」、右边「最早 | 最新」——与提交页签同构（`.bd__dsechd--row`）。
+          排序**不放**筛选 chips 那一行：chips 是「看哪一档状态」、排序是「按什么顺序看」，
+          两类控件挤一行会分不清哪个管什么。
+          排序组件用 `shell-common` 的 `SortSeg`（提交列表与一级评论共用同一份，别另写一套）；
+          它自带 `cf.board.segOldest` / `segNewest` 词条，不新加文案。 */}
+      <div className="bd__dsechd bd__dsechd--row">
+        {/* 保留 `<h2>`（其余页签的标题行是 `div > span`，这里没有照抄）：决策区是长页面的
+            一个语义分节，读屏靠它跳段。`.bd__dsechdtxt` 只做「把 h2 的默认排版收成容器那一档」。 */}
+        <h2 className="bd__dsechdtxt">
+          {t('cf.board.decisionSection')}
+          <span className="bd__dseccount">{decisions.length}</span>
+        </h2>
+        <SortSeg ariaLabel={t('cf.board.activitySortLabel')} newestFirst={newestFirst} onChange={setNewestFirst} />
+      </div>
       <DecisionFilterBar decisions={decisions} filter={effective} onChange={setFilter} />
       <ul className="bd__decs">
         {shown.map((d) => (

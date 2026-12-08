@@ -85,6 +85,11 @@ export function addDecision(
     ...(status === 'superseded' ? { supersedes: input.supersedes!.trim() } : {}),
     // 谁定的：人类调用恒为 'user'；AI 调用记它自己的 id（角色 id），不冒名顶替。
     decidedBy: isHuman(caller) ? 'user' : (caller?.id ?? 'user'),
+    /*
+     * 裁决时刻：只有**新建即为终态**（人直接写 `confirmed` / `superseded`）才有。
+     * `proposed` 是候选，还没人拍板，不能拿 `createdAt` 顶替（见 `BoardDecision.decidedAt`）。
+     */
+    ...(status === 'proposed' ? {} : { decidedAt: now }),
     createdAt: now
   }
   // 顺序约定「按 createdAt 升序」，新条目追加在末尾即可满足（createdAt 单调）。
@@ -156,9 +161,24 @@ export function setDecisionStatus(
     return { ok: false, reason: 'invalid', message: '标为「已失效」时必须给出被哪条决策取代（supersedes）' }
   }
 
+  /*
+   * 「状态真的变了」必须在改之前取旧值比较：拿改写后的 `d.status` 判会永远为真，
+   * 于是「confirmed → confirmed 只改结论」也会被当成一次新裁决、把 `decidedAt` 刷成今天。
+   */
+  const changed = d.status !== status
   d.status = status
   if (status === 'superseded') d.supersedes = supersedes
   else delete d.supersedes
+  /*
+   * 裁决时刻：只有状态真的变了才写（见上 `changed`）。
+   * 转回 `proposed`（界面的「重新考虑」）等于撤回裁决，删掉字段——留着会让界面显示一个
+   * 已被推翻的「裁决于 某天」。`superseded` 记的是**标失效那一刻**，不是被取代者当初确认的时刻。
+   */
+  if (changed) {
+    if (status === 'proposed') delete d.decidedAt
+    else d.decidedAt = Date.now()
+  }
+
   /*
    * 驳回理由：只在 `rejected` 时写；切到其它状态一律清掉，避免残留脏值。
    * 缺失 = 用户未说明 → 不写字段（**绝不补「未说明」这类中文哨兵串**）。
@@ -222,6 +242,7 @@ export function setDecisionRejectReason(
   const reason = typeof rejectReason === 'string' ? rejectReason.trim() : ''
   if (reason) d.rejectReason = reason
   else delete d.rejectReason
+  /* 不碰 `decidedAt`：这里只补/改/清一句理由，状态仍是 `rejected`，不是一次新的裁决。 */
   c.updatedAt = Date.now()
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }

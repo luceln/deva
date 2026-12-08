@@ -607,6 +607,22 @@ export interface BoardDecision {
   rejectReason?: string
   /** 谁定的：`'user'` 或角色 id。 */
   decidedBy: string
+  /**
+   * **裁决时刻**（这条决策被确认 / 驳回 / 标失效的 UTC epoch ms）。缺失 = 老数据，或还没裁决过。
+   *
+   * 与 `createdAt` 是两件事，**不要拿 `createdAt` 冒充裁决时间**：
+   *
+   * - `createdAt` = **提议时刻**（AI 提候选那一刻），`proposed` 的条目只有它；
+   * - `decidedAt` = **人拍板那一刻**，与 `decidedBy` 同一时刻产生（见 `decidedBy` 的「谁定的」）。
+   *
+   * 为什么必须分开：界面上「确认于 2026-12-07」显示的是裁决时间（`BoardDecisionBlock.tsx`
+   * 的 `decidedAt` 一行）。候选搁了三天才被确认时，两者差三天；用 `createdAt` 顶替会让
+   * 「什么时候被否的」「什么时候改的主意」这类问题**系统性错序**——把提议顺序当成了决策顺序。
+   *
+   * 也不在每个「状态变了」之外刷新：状态没变（如 confirmed → confirmed 只改结论）不动它，
+   * 那一次不是新的裁决。`superseded` 记的是**标失效那一刻**，不是被取代者确认的时刻。
+   */
+  decidedAt?: number
   /** 写入时刻 UTC epoch ms。由主进程铸，不信渲染层传的值。 */
   createdAt: number
 }

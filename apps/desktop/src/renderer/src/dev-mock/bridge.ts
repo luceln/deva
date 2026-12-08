@@ -70,7 +70,7 @@ import { COMMIT_MANY } from './board-commits-many'
  * `sess_preview_1` 的演示草稿卡，用来验「胶囊出现 → 点开确认窗 → 转正 + 入 claims」。
  * 从 v6 ↑ v7，让旧 v6 快照自动失效、回落到含这张草稿卡的新种子。旧 v6 还含 `card_req_7` 的认领。
  */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v9'
+const BOARD_STORAGE_KEY = 'deva:board-mock:v10'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。 */
 const BOARD_STORAGE_VERSION = 8
 

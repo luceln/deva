@@ -20,6 +20,14 @@
  *   - `#abc` / `#` 不当编号，走原逻辑、不崩；
  *   - 纯数字不会**替代**文本匹配（标题里带 14 的卡照样命中）。
  *
+ *  ## 三、决策时间文案（`decidedAt` 优先，回落时换说法）
+ *
+ *  守四件事：
+ *   - 有 `decidedAt` → 说「确认于 / 驳回于 / 失效于」那个时刻；
+ *   - 老数据没有 `decidedAt` → 回落 `createdAt`，但说「**提议于**」——不许拿提议时刻冒充裁决时刻；
+ *   - `proposed` 也走「提议于」；
+ *   - `board_get` 与 `board_decisions` 说同一件事（两处共用 `decisionWhenText`）。
+ *
  *  ## 反向（`--break`）
  *
  *  - `--break=create`：`createCard` 的 `draft` 改回 `input.draft !== false`（不跟随父卡）
@@ -30,6 +38,8 @@
  *  - `--break=ccard`：`draftProposal` 去掉子卡拦截 → 子草稿又会出 C 卡；
  *  - `--break=updguard`：给 `updateCard` **加回**收 `input.draft` 的分支
  *    （现在的实现是完全忽略 draft）→ F1/F2/F3 三条红。
+ *  - `--break=when`：把 `decisionWhenText` 里的 `decidedAt ?? createdAt` 退回只看 `createdAt`
+ *    （= 拿提议时刻冒充裁决时刻）→ T1 红。
  *
  * 所有破坏都走 `mustReplace()`：锚点不在源码里就抛错，不让它静默空转
  * （`--break=updguard` 曾因为锚点被删而空转一轮，见该函数注释）。
@@ -86,6 +96,24 @@ const diskCard = (id) => JSON.parse(fs.readFileSync(BOARD, 'utf8')).cards.find((
 
 /* 早于「现在」的进列时刻：用来验证级联**没有**顺手刷新它。 */
 const OLD_ENTERED = NOW - 5 * 24 * 3600 * 1000
+
+/*
+ * 「决策时间文案」那组用的三个时刻（见夹具里的 card-dec / card-legacy / card-prop）。
+ * 裁决时刻与提议时刻**故意不同**：判据要靠「用的是哪一个」来区分实现，
+ * 两者相等的话，把 `decidedAt ?? createdAt` 写成 `createdAt` 也能全绿（假绿）。
+ */
+const DECIDED_TS = NOW - 24 * 3600 * 1000
+const CREATED_TS = NOW - 3 * 24 * 3600 * 1000
+const LEGACY_TS = NOW - 4 * 24 * 3600 * 1000
+/** 一条决策夹具：只给判据要验的那几个字段，其余给够 `BoardDecision` 的必填项。 */
+const DECISION = (over) => ({
+  conclusion: '决策结论 ' + over.id,
+  reason: '理由 ' + over.id,
+  scope: 'main/services/tools.ts',
+  stage: 'detail',
+  decidedBy: 'user',
+  ...over
+})
 
 /** 当前正在处理的产品文件（只在 `--break` 时由 esbuild 的 `onLoad` 写入，供报错指认）。 */
 let CURRENT_FILE = ''
@@ -157,7 +185,10 @@ function bundle() {
         '  if (typeof input.dragged === \'boolean\') c.dragged = input.dragged',
         '  if (typeof input.draft === \'boolean\') c.draft = input.draft\n  if (typeof input.dragged === \'boolean\') c.dragged = input.dragged',
         'updateCard 忽略 draft'
-      )
+      ),
+    /* 决策时间文案：把「优先 decidedAt」退成只看 createdAt（拿提议时刻冒充裁决时刻）→ T1/T2 红。 */
+    when: (src) =>
+      mustReplace(src, 'new Date(d.decidedAt ?? d.createdAt)', 'new Date(d.createdAt)', '决策时间优先 decidedAt')
   }
   const plugin = {
     name: 'break',
@@ -180,6 +211,7 @@ function bundle() {
         if (base === 'tools.ts') {
           if (BREAK === 'seq') contents = patches.seq(contents)
           if (BREAK === 'ccard') contents = patches.ccard(contents)
+          if (BREAK === 'when') contents = patches.when(contents)
         }
         return { contents, loader: 'ts' }
       })
@@ -265,7 +297,15 @@ async function main() {
     card('ch-up', 41, { parentId: 'p-up', childState: 'pending', draft: true }),
     card('top-up', 42, { draft: true }),
     card('card-14', 14, { title: '滚动条压卡宽', description: '列滚动条不再挤压卡宽' }),
-    card('card-15', 15, { title: '这里标题里有个 14 但编号是 15' })
+    card('card-15', 15, { title: '这里标题里有个 14 但编号是 15' }),
+    /*
+     * 三张供「决策时间文案」用：同一 scope，三种时间状态。
+     * `card-dec` 有裁决时刻（且**故意让 createdAt 与 decidedAt 不同**，好区分用的是哪个）；
+     * `card-legacy` 是协议加字段前的老数据（只有 createdAt）；`card-prop` 还没裁决。
+     */
+    card('card-dec', 16, { decisions: [DECISION({ id: 'd-new', status: 'confirmed', decidedAt: DECIDED_TS, createdAt: CREATED_TS })] }),
+    card('card-legacy', 17, { decisions: [DECISION({ id: 'd-old', status: 'confirmed', createdAt: LEGACY_TS })] }),
+    card('card-prop', 18, { decisions: [DECISION({ id: 'd-prop', status: 'proposed', createdAt: LEGACY_TS })] })
   ])
 
   const M = await bundle()
@@ -386,6 +426,43 @@ async function main() {
   assert('S6 搜 # → 不当编号、不崩（0 条）', /没有卡命中/.test(s4), s4.split('\n')[0])
   const s5 = await search('#014')
   assert('S7 搜 #014 → 前导 0 仍按 14 号命中', /#14[\s\S]*?命中：编号/.test(s5), s5.split('\n')[0])
+
+  /* ── 三、决策时间文案 ────────────────────────────────────────────────── */
+  /*
+   * 「这条决策是什么时候**定的**」——AI 判断它现在还作不作数，靠的是裁决时刻，不是 AI 提议的时刻。
+   * 两个工具（`board_get` 详读、`board_decisions` 清单）必须说同一件事，所以两处都验。
+   */
+  console.log('\n三、决策时间文案（优先 decidedAt，回落 createdAt 时换说法）')
+  const gotText = async (cardId) => String((await T.executeTool('board_get', { cardId }, CTX)).content ?? '')
+  const oneLine = (s) => (s.split('\n').find((l) => l.includes('谁定的')) ?? '(无)').trim()
+
+  const tNew = await gotText('card-dec')
+  assert(
+    'T1 有 decidedAt → 说「确认于」且用的是裁决时刻（不是提议时刻）',
+    tNew.includes(`确认于 ${new Date(DECIDED_TS).toLocaleString()}`) && !tNew.includes(new Date(CREATED_TS).toLocaleString()),
+    oneLine(tNew)
+  )
+  assert('T2 有 decidedAt 时不出现「提议于」（不会两种说法都写）', !/提议于/.test(tNew), oneLine(tNew))
+
+  const tOld = await gotText('card-legacy')
+  assert(
+    'T3 老数据（无 decidedAt）→ 回落 createdAt，但说「提议于」不冒充裁决时刻',
+    tOld.includes(`提议于 ${new Date(LEGACY_TS).toLocaleString()}`),
+    oneLine(tOld)
+  )
+  assert('T4 老数据里不许出现「确认于」', !/确认于/.test(tOld), oneLine(tOld))
+
+  const tProp = await gotText('card-prop')
+  assert('T5 proposed（还没裁决）→ 同样说「提议于」', /提议于/.test(tProp) && !/确认于/.test(tProp), oneLine(tProp))
+
+  const listText = String(
+    (await T.executeTool('board_decisions', { scope: 'main/services/tools.ts', project: 'p1' }, CTX)).content ?? ''
+  )
+  assert(
+    'T6 board_decisions 与 board_get 同一套说法（两种动词按各条自己的事实出现）',
+    /确认于 /.test(listText) && /提议于 /.test(listText),
+    (listText.split('\n').find((l) => l.includes('范围：')) ?? '(无)').trim()
+  )
 
   console.log(`\n结果：PASS ${pass} / FAIL ${fail}`)
   try {
