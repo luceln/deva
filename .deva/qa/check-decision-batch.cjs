@@ -486,8 +486,15 @@ async function main() {
         const checked = await page.evaluate(() => [...document.querySelectorAll('#stage-mixed .reqbatch__box')].map((i) => i.checked))
         chk(!checked.every(Boolean), '判据 4 能红：默认不选时不是全勾', JSON.stringify(checked) + String(ck))
       } else if (BREAK === 'c') {
+        /* 反向 C：一律收起 → 5 条的短卡本该展开，卡里却一行都没有。 */
         const rows = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch__row').length)
-        chk(rows !== 0, '判据 2 能红：默认展开时收起态一行都不渲染不成立', `rows=${rows}`)
+        chk(rows !== 12, '判据 2 能红：退回一律收起后短卡（5/4/3 条）不再展开', `rows=${rows}`)
+      } else if (BREAK === 'h') {
+        /* 反向 H：effect 跟随条目数 → 6 条掉到 3 条时自己弹开。 */
+        await page.evaluate(() => window.__setLongRows(3))
+        await sleep(300)
+        const rows = await page.evaluate(() => document.querySelectorAll('#stage-long .reqbatch__row').length)
+        chk(rows !== 0, '判据 2d 能红：展开状态跟随条目数后，长卡掉到 3 条就自己弹开了', `rows=${rows}`)
       } else if (BREAK === 'd') {
         await page.evaluate(() => {
           const c = document.querySelector('#stage-one .reqbatch')
