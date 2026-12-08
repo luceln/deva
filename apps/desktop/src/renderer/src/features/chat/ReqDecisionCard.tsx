@@ -153,12 +153,18 @@ export function ReqDecisionCard({
             （原话：「混杂了取代，有使用小字，一点区分看不出」）。现与批量卡同一套块状语汇：
             头行给动作名 + 旧结论打删除线 + 旧结论自己的理由。**跨两列**（`grid-column:1/-1`）——
             单卡 rows 是 `max-content minmax(0,1fr)` 两列，只占一列会被挤成窄条。
-            选择（取代 / 仅采纳新的）不在这里，仍由底栏两颗按钮表达（单卡一次只管一条）。 */}
+            选择（取代 / 仅采纳新的）不在这里，仍由底栏两颗按钮表达（单卡一次只管一条）。
+            头行按 `replaces.status` 说话：目标「已确认」才是推翻已定的事，「待确认」只是把一条
+            还没人确认过的候选标失效——写死「已确认」在后者就是假话。 */}
         {block.replaces && (
           <div className="reqcard__repblock">
             <p className="reqcard__repblockhd">
               <Replace size={13} aria-hidden />
-              {t('cf.board.decisionReplacesHead')}
+              {t(
+                block.replaces.status === 'confirmed'
+                  ? 'cf.board.decisionReplacesHead'
+                  : 'cf.board.decisionReplacesHeadProposed'
+              )}
             </p>
             <p className="reqcard__repblockold">{block.replaces.conclusion}</p>
             {block.replaces.reason && (

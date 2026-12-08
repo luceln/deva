@@ -329,12 +329,17 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
                     原来的形态是 11.5px muted 的一句话 + 一个反向勾选框，和下面的「理由」行
                     同级，用户读不出这是「推翻一条已确认决策」的重动作（原话：混杂了取代、
                     用小字、一点区分看不出）。现在：头行给动作名、旧结论加删除线、两选 radio。
-                    不用单边色轨——那是装饰，且与仓里「整边 + tint」的警告块语汇不一致。 */}
+                    不用单边色轨——那是装饰，且与仓里「整边 + tint」的警告块语汇不一致。
+                    头行按 `replaces.status` 分支：待确认的目标不是「推翻已定的事」，不能写「已确认」。 */}
                 {d.replaces && (
                   <div className="reqbatch__repinfo">
                     <p className="reqbatch__repinfohd">
                       <Replace size={13} aria-hidden />
-                      {t('cf.board.decisionReplacesHead')}
+                      {t(
+                        d.replaces.status === 'confirmed'
+                          ? 'cf.board.decisionReplacesHead'
+                          : 'cf.board.decisionReplacesHeadProposed'
+                      )}
                     </p>
                     <p className="reqbatch__repinfoold">{d.replaces.conclusion}</p>
                     {d.replaces.reason && (

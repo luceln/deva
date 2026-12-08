@@ -935,8 +935,11 @@ export const forkZhCN = {
          但人认为两件事并行成立」——不给人这条路，就只能先驳回候选或让旧结论被白白顶掉。 */
       decisionConfirmKeepNew: '仅采纳新的',
       /* 批量卡里「取代块」的头行：说清这条候选确认后会顶掉一条**已经定过**的决策。
-         块里的旧结论另起一行加删除线，头行只给动作名。 */
+         块里的旧结论另起一行加删除线，头行只给动作名。
+         **必须按 `replaces.status` 分支**：目标是「待确认」时说「已确认」是假话——那条还没人确认过，
+         确认后只是把它标失效，没有「推翻已定的事」这个量级。缺 status 的老卡片整个 replaces 键不出现。 */
       decisionReplacesHead: '将取代一条已确认决策',
+      decisionReplacesHeadProposed: '将取代一条待确认的决策',
       /* 取代块里的两个 radio：默认前者（确认即让旧结论失效），后者等价 `replace: false`。
          不用「勾选＝保留」的反向勾选框——一个没勾的小方框传达不了「另一个才是默认」。 */
       decisionReplacesTakeOver: '确认后旧的失效',
@@ -2126,8 +2129,11 @@ export const forkEn = {
       /* Third option: confirm only this one and leave the old decision untouched (`replace: false`). */
       decisionConfirmKeepNew: 'Keep only the new decision',
       /* Head line of the supersede block on the batch card: states that confirming this
-         candidate will overturn a decision that was already settled. */
+         candidate will overturn a decision that was already settled. **Branch on
+         `replaces.status`**: saying "confirmed" about a still-pending target is a lie —
+         it has never been settled. An old card without `status` carries no `replaces` at all. */
       decisionReplacesHead: 'Will supersede a confirmed decision',
+      decisionReplacesHeadProposed: 'Will supersede a pending decision',
       /* The two radios inside that block: the first is the default (confirm and invalidate
          the old one), the second is equivalent to `replace: false`. */
       decisionReplacesTakeOver: 'Confirm and invalidate the old one',

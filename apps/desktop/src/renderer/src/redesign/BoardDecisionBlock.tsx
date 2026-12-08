@@ -398,20 +398,21 @@ function DecisionItem({
    */
   const replacesTarget =
     status === 'proposed' && d.replaces ? all.find((x) => x.id === d.replaces) : undefined
+  const replacesTargetStatus =
+    replacesTarget && (replacesTarget.status === 'proposed' || replacesTarget.status === 'confirmed')
+      ? replacesTarget.status
+      : null
   /**
    * 被取代者**还能不能真被取代**：主进程只接受「待确认 / 已确认」作被取代者（已驳回 = 这条方案本身被否过、
    * 已失效 = 已在别的链上，再取代会让链断在半路，`setDecisionStatus` 直接跳过并只清意图）。
    * 所以目标不存在或已不可取代时，**不能**再说「将取代」，否则是在替一次不会发生的写做承诺。
    */
-  const replacesApplicable =
-    !!replacesTarget && (replacesTarget.status === 'proposed' || replacesTarget.status === 'confirmed')
+  const replacesApplicable = replacesTargetStatus !== null
+  /* 不可取代时只留一句「原计划不行了」；可取代那一档在 JSX 里按状态拼头行 + 引文。 */
   const replacesLine =
-    status === 'proposed' && d.replaces
+    status === 'proposed' && d.replaces && !replacesApplicable
       ? replacesTarget
-        ? fill(
-            t(replacesApplicable ? 'cf.board.decisionReplacesLine' : 'cf.board.decisionReplacesStale'),
-            { conclusion: shorten(replacesTarget.conclusion, SUPERSEDE_QUOTE_CHARS) }
-          )
+        ? fill(t('cf.board.decisionReplacesStale'), { conclusion: shorten(replacesTarget.conclusion, SUPERSEDE_QUOTE_CHARS) })
         : t('cf.board.decisionReplacesUnknown')
       : ''
 
@@ -434,8 +435,22 @@ function DecisionItem({
         </span>
         <DecisionStatusBadge status={status} />
       </div>
-      {/* 「将取代『旧结论』」：紧贴结论、在正文与按钮之前——它是确认的后果，不能被折叠区藏起来。 */}
-      {replacesLine && <div className="bd__decreplacesline">{replacesLine}</div>}
+      {/* 「将取代一条{已确认|待确认}决策『旧结论』」：紧贴结论、在正文与按钮之前——它是确认的后果，
+          不能被折叠区藏起来。**按目标状态分支措辞**（写死「已确认」在待确认目标上是假话），
+          状态只由这句话表达、**不再加徽标**：同一行两个「已确认」会读成两句强调，且结论行的徽标
+          恰恰把 accent 给「待确认」，两种方向放在一起读者得靠上下文猜。 */}
+      {replacesTargetStatus ? (
+        <div className="bd__decreplacesline">
+          {t(
+            replacesTargetStatus === 'confirmed'
+              ? 'cf.board.decisionReplacesHead'
+              : 'cf.board.decisionReplacesHeadProposed'
+          )}
+          {`『${shorten(replacesTarget?.conclusion ?? '', SUPERSEDE_QUOTE_CHARS)}』`}
+        </div>
+      ) : (
+        replacesLine && <div className="bd__decreplacesline">{replacesLine}</div>
+      )}
       <DecisionBody
         text={bodyMissing ? t('cf.board.decisionNoRejectReason') : bodyText}
         muted={bodyMissing}

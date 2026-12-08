@@ -177,6 +177,8 @@ export const MESSAGES: Record<string, unknown[]> = {
           cardId: 'card_req_93',
           replaces: {
             id: 'dc_93_1',
+            /* 旧条是**已确认**的：#93 头行说「将取代一条已确认决策」。 */
+            status: 'confirmed',
             conclusion: '决策区按模块分组，同一模块的结论排在一起',
             reason: '按模块分组便于定位某一类结论，复盘时能顺着模块往下看。'
           }
@@ -230,6 +232,7 @@ export const MESSAGES: Record<string, unknown[]> = {
           cardId: 'card_req_95',
           replaces: {
             id: 'dc_95_1',
+            status: 'confirmed',
             conclusion: '导入面板的失败原因仍挤在一列里显示',
             reason: '一个格子里塞文件名、行号和原因，长原因会把行号挤出可视区。'
           }
@@ -372,6 +375,8 @@ export const MESSAGES: Record<string, unknown[]> = {
              出现『将取代』+『仅采纳新的』勾选」，其余两行一字不变（不是每条都加控件）。 */
           replaces: {
             id: 'dc_7_old_reason_cols',
+            /* 旧条 `dc_7_3` 在板里是**已确认**的（见 `board-data.ts`），所以这里也是 confirmed。 */
+            status: 'confirmed',
             conclusion: '导入面板的失败原因仍挤在一列里显示',
             reason: '一个格子里塞文件名、行号和原因，长原因会把行号挤出可视区。'
           }
@@ -399,11 +404,13 @@ export const MESSAGES: Record<string, unknown[]> = {
           seq: 91,
           cardTitle: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
           cardId: 'card_req_comments',
-          /* `replaces` 快照（提议时刻的旧条结论/理由，刻意不带 status）：专门验 D 卡的两条新路径——
-             ① 结论下方一行「将取代『…』」；② 底栏三颗按钮（驳回 / 仅采纳新的 / 确认取代）。
-             没有这个键的卡（上面 #7 那三张、以及 reqbatch 聚合卡）仍是「驳回 / 确认入库」两颗。 */
+          /* `replaces` 快照（提议时刻的旧条结论/理由/**状态**——`status` 必填，卡头按它说话）：专门验 D 卡的两条新路径——
+             ① 结论下方一整块取代预告（头行「将取代一条已确认决策」+ 旧结论删除线 + 原理由）；② 底栏三颗按钮
+             （驳回 / 仅采纳新的 / 确认取代）。没有这个键的卡（上面 #7 那三张、以及 reqbatch 聚合卡）仍是两颗。 */
           replaces: {
             id: 'dc_91_1',
+            /* 旧条是**已确认**的：#91 头行说「将取代一条已确认决策」。 */
+            status: 'confirmed',
             conclusion: '决策区按模块分组，同一模块的结论排在一起',
             reason: '按模块分组便于定位某一类结论，复盘时能顺着模块往下看。'
           }
