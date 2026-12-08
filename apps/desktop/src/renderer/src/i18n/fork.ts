@@ -1145,9 +1145,6 @@ export const forkZhCN = {
       decisionBatchConfirmed: '已确认 {n} 条决策',
       decisionBatchFailed: '{n} 条未能确认',
       decisionBatchKeepTip: '未确认的仍留在这里',
-      /* 批量卡里「仅采纳新的」勾选的悬停说明：讲清勾/不勾各自发生什么，避免「只收下这条」被读成
-         「整批都只收下」。只在带 replaces 的候选行出现。 */
-      decisionBatchKeepNewHint: '勾选＝只收下这条、旧结论保留；不勾＝确认并让旧结论失效',
       /* 收起 / 展开：18 条铺开会把对话压掉大半屏，默认收起、点开才看。
          展开按钮上带条数，不展开也知道这一卡要处置多少。 */
       decisionBatchExpand: '展开 {n} 条',
@@ -2301,7 +2298,6 @@ export const forkEn = {
       decisionBatchConfirmed: 'Confirmed {n} decisions',
       decisionBatchFailed: '{n} could not be confirmed',
       decisionBatchKeepTip: 'Unconfirmed ones stay here',
-      decisionBatchKeepNewHint: 'Checked: keep only this one and leave the old decision; unchecked: confirm and supersede it',
       decisionBatchExpand: 'Show {n}',
       decisionBatchCollapse: 'Collapse',
       decisionBatchReject: 'Reject all ({n})',

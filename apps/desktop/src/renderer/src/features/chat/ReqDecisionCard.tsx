@@ -3,6 +3,7 @@ import {
   Check,
   Gavel,
   Pencil,
+  Replace,
   X,
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
@@ -147,14 +148,26 @@ export function ReqDecisionCard({
         ) : (
           <span className="autotaskcard__v">{conclusion}</span>
         )}
-        {/* 后果预告：紧跟结论、落在**值列**（`grid-column: 2`），说明「确认会顶掉哪条旧结论」——
-            不说清这句，下面「确认取代 / 仅采纳新的」两颗按钮的区别就是空话。
-            文案与看板详情页同一键（`decisionReplacesLine`）；会话卡是另一套样式体系，
-            故用 `.reqcard__replaces` 复刻同档视觉（11.5px 弱化行）。 */}
+        {/* 后果预告：这不是一句说明，是「确认会推翻一条已确认决策」的**重动作**，必须有块级身份。
+            原来是一行 11.5px muted 灰字，和下面的「理由」「所属卡」同级，用户读不出轻重
+            （原话：「混杂了取代，有使用小字，一点区分看不出」）。现与批量卡同一套块状语汇：
+            头行给动作名 + 旧结论打删除线 + 旧结论自己的理由。**跨两列**（`grid-column:1/-1`）——
+            单卡 rows 是 `max-content minmax(0,1fr)` 两列，只占一列会被挤成窄条。
+            选择（取代 / 仅采纳新的）不在这里，仍由底栏两颗按钮表达（单卡一次只管一条）。 */}
         {block.replaces && (
-          <p className="reqcard__replaces">
-            {t('cf.board.decisionReplacesLine').replace('{conclusion}', block.replaces.conclusion)}
-          </p>
+          <div className="reqcard__repblock">
+            <p className="reqcard__repblockhd">
+              <Replace size={13} aria-hidden />
+              {t('cf.board.decisionReplacesHead')}
+            </p>
+            <p className="reqcard__repblockold">{block.replaces.conclusion}</p>
+            {block.replaces.reason && (
+              <p className="reqcard__repblockwhy">
+                <span className="reqcard__repblockwhyk">{t('cf.board.decisionReplacesOldReason')}：</span>
+                {block.replaces.reason}
+              </p>
+            )}
+          </div>
         )}
         <span className="autotaskcard__k">{t('cf.board.rowStage')}</span>
         <span className="autotaskcard__v">
