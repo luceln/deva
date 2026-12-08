@@ -90,10 +90,30 @@ export function seedForDraft(cardId: string, sessionTitle: string): ReqProposalS
 /** `board_propose_decision` → D 卡（决策候选）。卡号 / 标题从卡取；结论与 stage 由调用方传入（M2：进种子）。 */
 export function seedForDecision(
   cardId: string,
-  decision: { conclusion: string; stage: 'semantic' | 'scope' | 'detail'; reason: string; decisionId?: string }
+  decision: {
+    conclusion: string
+    stage: 'semantic' | 'scope' | 'detail'
+    reason: string
+    decisionId?: string
+    /** 这条候选打算取代的那条决策 id（`board_propose_decision` 的 `supersedesDecisionId`）。 */
+    replacesDecisionId?: string
+  }
 ): ReqProposalSeed | null {
   const c = getCard(cardId)
   if (!c) return null
+  /*
+   * 取代对象的**快照**：按 id 在同一张卡的 `decisions` 里查那条旧决策，抄下当时的结论与理由。
+   * 为什么抄而不是留 id：见 `ReqDecisionReplaces` —— 种子存的是提议时刻的样子，
+   * 旧条事后被改 / 被删都不该让这张历史卡变样。
+   *
+   * 查不到时**整个键不出现**（不是给个空壳/`undefined`）：界面按 `replaces` 在不在决定要不要
+   * 出三选项，一个 `{ id, conclusion: '', reason: '' }` 的空壳会让它画一句「将取代『』」。
+   * 走到这里查不到，只可能是调用方传了一个已经被删掉的 id——`addDecision` 那边同样按
+   * 「指向不存在的决策」拒掉，两份判断各自兜住自己那一侧。
+   */
+  const target = decision.replacesDecisionId
+    ? c.decisions?.find((d) => d.id === decision.replacesDecisionId)
+    : undefined
   return {
     kind: 'reqdecision',
     cardId: c.id,
@@ -105,7 +125,9 @@ export function seedForDecision(
     reason: decision.reason,
     stage: decision.stage,
     /* 落板后那条决策的 id，供确认 / 驳回按 id 精确定位（旧边车没有则不写）。 */
-    ...(decision.decisionId ? { decisionId: decision.decisionId } : {})
+    ...(decision.decisionId ? { decisionId: decision.decisionId } : {}),
+    /* 打算取代的那条（快照）；没这个意图、或按 id 查不到时不带这个键。 */
+    ...(target ? { replaces: { id: target.id, conclusion: target.conclusion, reason: target.reason } } : {})
   }
 }
 

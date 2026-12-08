@@ -16,6 +16,12 @@
  * 外加两条回落：旧边车（M1 / M2 早期）种子没有 `reason` 时回落工具入参；两处都没有时给空串
  * （协议里 `reason` 是**必有字段**，不许出现 `undefined`——渲染层按必有写，不写缺省分支）。
  *
+ * ## 取代对象的快照（`replaces`）
+ *
+ * 同一张 D 卡的另一个字段：这条候选打算取代哪条决策。它走同一条链（`addDecision` 的 `replaces`
+ * → `seedForDecision` 的快照 → `DisplayBlock.reqdecision.replaces`），所以 R1–R8 也在这里断言；
+ * 快照不带 `status`、没有取代意图时**键不出现**（渲染层按「在不在」决定出不出三选项）。
+ *
  * ## 反向验证（`--break`）
  *
  * 打包期用 esbuild 在内存里改源文本（不动磁盘）：
@@ -23,6 +29,10 @@
  *    → 「重建拿得到 reason」与「回落工具入参」两条应红；
  *  - `--break=seed`：把 `seedForDecision` 里的 `reason: decision.reason` 删掉
  *    → 「种子带 reason」与「重建拿得到 reason」两条应红（重建回落工具入参，若入参也没给就空串）。
+ *  - `--break=replaces`：把 `seedForDecision` 里写 `replaces` 快照的那一行删掉
+ *    → R1 / R2 / R4 应红；
+ *  - `--break=replacesdisplay`：把 `chat-display.ts` 透传 `seed.replaces` 的那一行删掉
+ *    → R4 应红（种子有、块没有 = 重开对话才看得到三选项）。
  *
  * 破坏后仍全绿 = 这条判据量不到缺陷（假绿），脚本自己报错。
  *
@@ -82,7 +92,10 @@ fs.writeFileSync(BOARD, JSON.stringify({ version: 1, projects: [{ id: 'p1', name
 function bundle() {
   const patches = {
     display: (src) => src.replace(/^.*reason: seed\.reason \|\| str\(a\.reason\),.*$/m, ''),
-    seed: (src) => src.replace(/^\s*reason: decision\.reason,$/m, '')
+    seed: (src) => src.replace(/^\s*reason: decision\.reason,$/m, ''),
+    /* 取代快照两跳各一个破坏点：种子不带 → 块也拿不到；只有显示端漏 → 种子有、块没有。 */
+    replaces: (src) => src.replace(/^.*\.\.\.\(target \?.*$/m, ''),
+    replacesdisplay: (src) => src.replace(/^.*\.\.\.\(seed\.replaces \?.*$/m, '')
   }
   /*
    * 用 onLoad 在打包期改源文本：**同步 API（buildSync）不支持 plugin**，所以这里走异步
@@ -95,6 +108,9 @@ function bundle() {
         let contents = fs.readFileSync(args.path, 'utf8')
         if (BREAK === 'display' && args.path.endsWith('chat-display.ts')) contents = patches.display(contents)
         if (BREAK === 'seed' && args.path.endsWith('req-proposal.ts')) contents = patches.seed(contents)
+        if (BREAK === 'replaces' && args.path.endsWith('req-proposal.ts')) contents = patches.replaces(contents)
+        if (BREAK === 'replacesdisplay' && args.path.endsWith('chat-display.ts'))
+          contents = patches.replacesdisplay(contents)
         return { contents, loader: 'ts' }
       })
     }
@@ -215,6 +231,85 @@ const stale = rebuild(
   { tu5: { status: 'pending', seed } }
 )
 assert('D10 种子与入参冲突时取种子（单一真源，不是两处拼）', stale?.reason === REASON, String(stale?.reason).slice(0, 40))
+
+/*
+ * ── 8. 取代对象的快照（`replaces`）──────────────────────────────────────────
+ *
+ * 会话里那张 D 卡要说清「将取代『旧结论』」，用户才知道「确认并让旧的失效」与「只采纳新的」
+ * 各自会发生什么。它跟 `reason` 走同一条链，同样必须是**种子里的快照**而不是回查看板：
+ * 旧条事后被改结论 / 被删，历史卡不该跟着变。
+ *
+ * 快照刻意**不带 `status`**：状态是活数据，快照里存一份会让界面按旧值判断
+ * 「这条还能不能被取代」。这里把键集合钉死，多写一个字段就红。
+ */
+const oldDec = disk.decisions[0]
+const added2 = M.addDecision(
+  'card-1',
+  {
+    conclusion: '改用短句重写失败提示',
+    reason: '旧口径在三个页面读起来像四件事',
+    scope: 'renderer/i18n',
+    stage: 'detail',
+    status: 'proposed',
+    replaces: oldDec.id
+  },
+  AI
+)
+assert('R0 新候选带 replaces 写成功（前提）', added2.ok === true, JSON.stringify(added2).slice(0, 80))
+const newDecId = added2.ok ? added2.card.decisions[added2.card.decisions.length - 1].id : 'none'
+const seedReplacing = M.seedForDecision('card-1', {
+  conclusion: '改用短句重写失败提示',
+  reason: '旧口径在三个页面读起来像四件事',
+  stage: 'detail',
+  decisionId: newDecId,
+  replacesDecisionId: oldDec.id
+})
+assert(
+  'R1 种子带上 replaces，id 指向被取代的那条',
+  seedReplacing?.replaces?.id === oldDec.id,
+  JSON.stringify(seedReplacing?.replaces)
+)
+assert(
+  'R2 快照抄的是**旧条**的结论与理由（不是新条的）',
+  seedReplacing?.replaces?.conclusion === oldDec.conclusion && seedReplacing?.replaces?.reason === oldDec.reason,
+  JSON.stringify({ conclusion: seedReplacing?.replaces?.conclusion, reason: String(seedReplacing?.replaces?.reason).slice(0, 20) })
+)
+assert(
+  'R3 快照只有 id / conclusion / reason 三个键（状态是活数据，不进快照）',
+  JSON.stringify(Object.keys(seedReplacing?.replaces ?? {}).sort()) === JSON.stringify(['conclusion', 'id', 'reason']),
+  JSON.stringify(Object.keys(seedReplacing?.replaces ?? {}))
+)
+const blkReplacing = rebuild([toolUse('tu6', { cardId: 'card-1', conclusion: '改用短句重写失败提示', stage: 'detail' })], {
+  tu6: { status: 'pending', seed: seedReplacing }
+})
+assert(
+  'R4 重建的块带着同一份快照（流式与重开看到的是同一句「将取代『…』」）',
+  JSON.stringify(blkReplacing?.replaces) === JSON.stringify(seedReplacing?.replaces),
+  JSON.stringify(blkReplacing?.replaces)
+)
+
+/* 没有取代意图：两处都**不能有这个键**，渲染层要按「在不在」决定出不出三选项。 */
+const seedPlain = M.seedForDecision('card-1', { conclusion: '只采纳新的', reason: '旧的留着', stage: 'detail' })
+assert('R5 没有取代意图 → 种子里没有 replaces 这个键', seedPlain !== null && !('replaces' in seedPlain), Object.keys(seedPlain ?? {}).join(','))
+const blkPlain = rebuild([toolUse('tu7', { cardId: 'card-1', conclusion: '只采纳新的', stage: 'detail' })], {
+  tu7: { status: 'pending', seed: seedPlain }
+})
+assert('R6 块里也没有这个键（不是 `replaces: undefined`）', blkPlain !== null && !('replaces' in blkPlain), Object.keys(blkPlain ?? {}).join(','))
+const seedGhost = M.seedForDecision('card-1', {
+  conclusion: 'x',
+  reason: 'y',
+  stage: 'detail',
+  replacesDecisionId: 'no-such-decision'
+})
+assert('R7 指向不存在的决策 → 不给空壳（键不出现，免得界面画「将取代『』」）', seedGhost !== null && !('replaces' in seedGhost), Object.keys(seedGhost ?? {}).join(','))
+
+/* 旧边车（本轮之前写下的种子整条没有 replaces）→ 块上也没有；D 卡退回两选项，默认行为仍是取代。 */
+const legacySeed = { ...seedReplacing }
+delete legacySeed.replaces
+const oldSidecarBlk = rebuild([toolUse('tu8', { cardId: 'card-1', conclusion: '改用短句重写失败提示', stage: 'detail' })], {
+  tu8: { status: 'pending', seed: legacySeed }
+})
+assert('R8 旧边车（种子无 replaces）重建不带这个键，不回落去查板', oldSidecarBlk !== null && !('replaces' in oldSidecarBlk), Object.keys(oldSidecarBlk ?? {}).join(','))
 
 try {
   fs.rmSync(ROOT, { recursive: true, force: true })

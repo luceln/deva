@@ -539,6 +539,21 @@ async function main() {
     proposed.isError !== true && !!newDec && newDec.status === 'proposed' && newDec.supersedes === undefined,
     JSON.stringify(newDec && { replaces: newDec.replaces, status: newDec.status, supersedes: newDec.supersedes })
   )
+  /*
+   * 会话里那张 D 卡要出「仅采纳新的」第三选项，得先说清「将取代『旧结论』」——这个快照必须由
+   * `board_propose_decision` 当场写进提议种子（`reqproposal.replaces`），界面才拿得到。
+   * 抄的是**旧条**的结论与理由（这里两者都与新候选不同，抄错了一比就露）。
+   */
+  const replacedSnapshot = proposed.reqproposal ? proposed.reqproposal.replaces : undefined
+  assert(
+    'N2b 回执种子里带「将取代」快照（旧条的结论 + 理由，不是新条的）',
+    !!replacedSnapshot &&
+      replacedSnapshot.id === 'd-new' &&
+      replacedSnapshot.conclusion === '决策结论 d-new' &&
+      replacedSnapshot.reason === '理由 d-new' &&
+      !('status' in replacedSnapshot),
+    JSON.stringify(replacedSnapshot)
+  )
   assert(
     'N3 回执说清「旧那条现在还没失效」，免得 AI 以为取代已生效',
     /现在还没失效/.test(String(proposed.content ?? '')),

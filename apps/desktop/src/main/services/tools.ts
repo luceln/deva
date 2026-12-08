@@ -3084,7 +3084,14 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
       /* 取刚追加的那条决策的 id：`addDecision` 追加在 `decisions` 末尾（`createdAt` 单调），
        * 供 D 卡确认 / 驳回按 id 精确定位，避免按结论文本匹配的歧义。 */
       const last = r.card.decisions?.[r.card.decisions.length - 1]
-      const seed = seedForDecision(r.card.id, { conclusion, reason, stage, ...(last ? { decisionId: last.id } : {}) })
+      const seed = seedForDecision(r.card.id, {
+        conclusion,
+        reason,
+        stage,
+        ...(last ? { decisionId: last.id } : {}),
+        /* 取代意图一并进种子（快照在 `seedForDecision` 里按 id 从卡上取）。 */
+        ...(replacesDecisionId ? { replacesDecisionId } : {})
+      })
       return seed ? { reqproposal: seed } : {}
     })()
   }

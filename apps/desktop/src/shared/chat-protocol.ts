@@ -526,6 +526,26 @@ export interface AttachmentChip {
   ref?: string
 }
 
+/**
+ * 「这条候选打算取代哪条决策」的**快照**（提议时刻的结论 + 理由原文）。
+ *
+ * 为什么存快照、不存一个 `replaces: string`（只留 id）：
+ * 协议的既定口径是「种子存提议时刻的快照，不是活数据」（见 `ReqProposalSeed` 的注释）。
+ * 只存 id 的话，界面要显示「将取代『X』」就得实时回查看板——旧决策事后被改结论、被删、
+ * 或卡被结项归档，历史卡就会显示空白或显示成别的内容，用户会以为自己上次批的是另一件事。
+ *
+ * **刻意不带 `status`**：状态是活数据，快照会骗人。旧条此刻是否已失效、还能不能被取代，
+ * 只有看板知道；界面要判断就去看实时数据，不要信这张卡上的旧值。
+ */
+export interface ReqDecisionReplaces {
+  /** 被取代那条决策的 id（仅作标识，不当活引用用）。 */
+  id: string
+  /** 提议时刻那条决策的结论原文。 */
+  conclusion: string
+  /** 提议时刻那条决策的理由原文（必填理由的后端口径，可能是空串）。 */
+  reason: string
+}
+
 /** 重建历史用的展示消息（主进程从 provider Message[] 归约，去掉 base64 负载）。 */
 export type DisplayBlock =
   | { kind: 'text'; text: string }
@@ -666,6 +686,17 @@ export type DisplayBlock =
        * 只读展示用：确认仍按 `conclusion` 文本认目标，reason 不参与确认逻辑。
        */
       reason: string
+      /**
+       * 这条候选**打算取代**哪条决策（提议时刻的快照，形状见 `ReqDecisionReplaces`）。
+       *
+       * 为什么需要它：确认这条候选有两种正当选择——「确认并让旧结论失效」与「只采纳新的、
+       * 旧的留着」。界面得先说清「将取代『旧结论』」，用户才知道那两句按钮各自会发生什么；
+       * 没有这两行，第三选项就是一句空话。
+       *
+       * **不带这个键 = 这条候选没有取代对象**（不是「取代了一个空」）——渲染层按
+       * `replaces` 在不在决定要不要出三选项，所以缺省时**不写 `undefined`**。
+       */
+      replaces?: ReqDecisionReplaces
       /**
        * 建议落在哪个 stage。**三档与后端 `BoardDecision.stage` 同一套**（`semantic` / `scope` / `detail`）：
        * 早期原型第二档写作 `acceptance`「验收口径」，那是后端 enum 里没有的值，接后端会被拒；
@@ -819,6 +850,15 @@ export type ReqProposalSeed =
        * 老边车（M1 / M2 早期）没有这一项，重建时按空串回落，再由 `chat-display.ts` 兜底读工具入参。
        */
       reason: string
+      /**
+       * 这条候选打算取代哪条决策（提议时刻的快照，见 `ReqDecisionReplaces`）。
+       *
+       * **进种子而不是让重建时回查看板**：同 `conclusion` / `reason` 的理由——种子是唯一真源，
+       * 流式铸卡与重开重建读同一份；回查看板会让「重开后的历史卡」跟着看板变（旧条被删就空白）。
+       *
+       * 缺这个键 = 这条候选没有取代对象。**不写 `undefined`**（同 B 卡的 `dup`，见 `chat-display.ts`）。
+       */
+      replaces?: ReqDecisionReplaces
       /** 决策层级（`semantic` / `scope` / `detail`），同 `conclusion` 的理由进种子。 */
       stage: 'semantic' | 'scope' | 'detail'
       /**
