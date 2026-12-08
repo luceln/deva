@@ -6,7 +6,14 @@ import { Archive, ArchiveRestore, Check, Copy, ListChecks, RotateCcw, TextQuote 
 import type { Persona } from '../mock/extensions'
 import type { MemberMeta, TaskRecord } from '../../../preload'
 import { SubagentProgressNotice } from '../features/chat/BackgroundTasks'
-import { DecisionBatchCard, DecisionBatchGate, batchDecisionsOf } from '../features/chat/DecisionBatchCard'
+import {
+  DecisionBatchCard,
+  DecisionBatchGate,
+  batchDecisionsOf,
+  floatingCardIds,
+  pendingAdvanceBlocks
+} from '../features/chat/DecisionBatchCard'
+import { ReqAdvanceCard } from '../features/chat/RequirementCards'
 import { useBrowserState } from '../features/browser/shared'
 import { ModelSetupCard } from '../features/chat/ModelSetupCard'
 import { MemberReportMessage } from '../features/chat/MemberReportCard'
@@ -65,19 +72,24 @@ import { type SlashCommand, type ComposerPrefill, MemberProgressNotice, Composer
 const BOTTOM_THRESHOLD = 200
 
 /**
- * 「真的贴底」的容差（px）——恢复自动跟随的唯一位置判据。
+ * 「真的贴底」的容差（px）——位置判据（**与方向判据一起用**，见 {@link onScroll}）。
  *
  * 取值依据：只吸收**浏览器取整误差**，不吸收任何「用户意图」。贴底之后三者之差实测是
  * **0.14px**（`scrollHeight`/`clientHeight` 取整，`scrollTop` 带小数；dpr 1 / 1.25 / 1.5 / 2 全一样，
- * 见 `.deva/qa/check-conv-stream-follow.cjs` 的 B4 说明），永远落在 1px 以内；而哪怕最精细的
- * 触摸板，一次滚动事件的实际位移也在 2~4px 以上。1px 正好落在两者中间：既不会把「上滚一点点」
- * 误判成到底，也不会因亚像素取整让跟随永远恢复不了。
+ * 见 `.deva/qa/check-conv-stream-follow.cjs` 的 B4 说明）。
+ *
+ * **为什么是 0.5 而不是 1**：浏览器把滚动位移做成分帧平滑动画，首帧位移是亚像素级的——
+ * 真机实测一格 100px 首帧 1.71px。1px 的容差罩不住「中间那些」亚像素步；0.5 能挡住 100px 档的
+ * 1.71px，同时 0.14 的取整误差仍能通过（**不能取 0**：取整误差下永不成立）。
+ *
+ * **但容差挡不住最细的一档**：一格 33px（1 行）时首帧距底差实测只有 **0.43px**，落在 0.5 之内。
+ * 所以位置判据永远不能单独用 —— 恢复跟随还必须带方向条件（见 {@link onScroll}），
+ * 方向那一条才是主判据，这个容差只是收紧次级边界。
  *
  * **曾经是 8px，那是个 bug**：上滚 4px（触摸板/惯性尾段的常见单步位移）会被判成「已回到底」，
  * 于是脱离跟随被当场撤回，下一个流式 chunk 又把视口拽回底部——表现为「输出时一滚动页面就跳」。
- * 详见 {@link onScroll} 与 {@link detach}。
  */
-const AT_BOTTOM_EPS = 1
+const AT_BOTTOM_EPS = 0.5
 
 /** 是否真的贴在底部（含 {@link AT_BOTTOM_EPS} 容差）。内容不足一屏时三者为等值、差 0，同样算贴底。 */
 function atBottomOf(el: HTMLElement): boolean {
@@ -371,8 +383,12 @@ export function Conversation({
      组内只有 1 条时不聚合（那条按原样单卡显示在原位置）。做法照 `chat-display.ts` 的
      `floatPendingCloseouts`，只是搬的是 `reqdecision`、搬在渲染层（见 `features/chat/DecisionBatchCard.tsx`）。 */
   const batchGroups = useMemo(() => batchDecisionsOf(messages), [messages])
-  /* 原位置隐藏要收**所有组**的 id 成一个 Set（隐藏逻辑本身不变，只是集合来源从扁平列表变成多组）。 */
-  const batchIds = useMemo(() => new Set(batchGroups.flatMap((g) => g.decisions.map((d) => d.id))), [batchGroups])
+  /* 待确认 F 卡（列推进确认）：同样浮到滚动内容末尾，但不聚合——它一张就是一张。
+     留在原位置时用户得往上翻一百多条才找得到（2026-12-08 实测），见 `pendingAdvanceBlocks`。 */
+  const pendingAdvances = useMemo(() => pendingAdvanceBlocks(messages), [messages])
+  /* 原位置隐藏要收**所有组**的 id（外加待确认 F 卡）成一个 Set：D 按 `cardId` 归组、F 单张，
+     但隐藏只按 `block.id` 查表，所以共用这一份集合（见 `floatingCardIds`）。 */
+  const floatingIds = useMemo(() => floatingCardIds(batchGroups, pendingAdvances), [batchGroups, pendingAdvances])
   const scrollRef = useRef<HTMLDivElement>(null)
   // 成员在内置浏览器里等你操作（登录、验证等）：同提问 / 计划，在对话末尾放一枚胶囊提醒（见 MemberAsks）。
   const browserState = useBrowserState()
@@ -921,14 +937,24 @@ export function Conversation({
     const top = el.scrollTop
     // 基线跟上当前位置（这条既是「程序滚动的收尾」，也是兜底方向判断的比较基准）。
     lastTopOf(el, top)
-    // 恢复跟随只看「真的贴底」（AT_BOTTOM_EPS=1px，只容取整误差）：差 200px 就跟上会把还在看
-    // 倒数第二条的用户拽走；而按「差 8px 就算到底」则会把触摸板/惯性尾段的一小步上滚当成回到底，
-    // 脱离被当场撤回、下一个 chunk 又拽回底部——「输出时一滚动页面就跳」就是这条。
-    const atBot = isTail && atBottomOf(el)
+    /*
+     * 恢复跟随 = **位置贴底 且 本帧不是向上**，两个条件都要。
+     *
+     * 只看位置不行：浏览器把滚轮/触摸板的位移做成分帧平滑动画，头两帧只有 0.5~2px（真机实测
+     * 一格 100px 首帧 1.71px、一格 33px 首帧 0.57px）。用户其实已经往上看了，而那一帧的距底差
+     * 落在容差里 → 跟随被当场撤回、下一个 chunk 又把视口拽回底部，逐档重复就是「输出时页面跳」。
+     * 加上方向条件后，任何一次上滚位移都不再重新武装跟随。
+     *
+     * 方向取自前后 `scrollTop` 之差：拖滚动条不走 wheel / touch / key，但一定产生 `scroll` 事件，
+     * 方向照样算得出来——所以拖到最底仍能恢复跟随（`.deva/qa/check-conv-stream-follow.cjs` 的 B12）。
+     * 方向容差用 0.01 而不是 1：0.57px 这种首帧必须算「向上」，1px 的宽限会把它漏掉。
+     */
+    const movingUp = top < prevTop - 0.01
+    const atBot = isTail && !movingUp && atBottomOf(el)
     if (atBot) stickRef.current = true
     // 脱离的兜底：拖滚动条不走 wheel / touch / key，只能看方向。
     // 只在「本次 scroll 是往上走的」时判，且不覆盖刚被输入事件 / 贴底恢复设过的状态。
-    else if (top < prevTop - 1 && stickRef.current) stickRef.current = false
+    else if (movingUp && stickRef.current) stickRef.current = false
     // 按钮显隐用宽松阈值：它只是给用户一个退路，不该等到快贴底才出现。
     const showJump = !(isTail && dist <= BOTTOM_THRESHOLD)
     setAtBottom(!showJump)
@@ -1216,7 +1242,7 @@ export function Conversation({
           onContextMenu={onMsgsContextMenu}
         >
           <div className={`cf-msgs__inner${selecting ? ' is-selecting' : ''}`}>
-            <DecisionBatchGate ids={selecting ? NO_DECISION_IDS : batchIds}>
+            <DecisionBatchGate ids={selecting ? NO_DECISION_IDS : floatingIds}>
             {messages.length === 0 ? (
               <>
                 <div className="cf-empty">
@@ -1294,6 +1320,9 @@ export function Conversation({
             {batchGroups.length > 0 &&
               !selecting &&
               batchGroups.map((g) => <DecisionBatchCard key={g.cardId ?? `${g.seq}\u0000${g.cardTitle}`} group={g} />)}
+            {/* 待确认的 F 卡（列推进确认）排在聚合卡**之后**：更贴近输入框。聚合卡是成组的、
+                可能十几行，F 卡只有一张——单张放在最后，滚到底第一眼就是它。 */}
+            {!selecting && pendingAdvances.map((b) => <ReqAdvanceCard key={b.id} block={b} />)}
           </div>
         </div>
         {/* 轮次索引：只在轮次够多且非选择态时出现（选择态要让位给勾选交互）。 */}

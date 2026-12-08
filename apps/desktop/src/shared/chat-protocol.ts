@@ -119,7 +119,7 @@ export interface MemberReport {
 }
 
 /**
- * 要主智能体汇总的一组派发（同一主轮派出、report_to_me）的进度：主对话里显示「前端已完成」「2 位成员已完成」
+ * 要主智能体汇总的一组派发（同一主轮派出、wake 不是 never）的进度：主对话里显示「前端已完成」「2 位成员已完成」
  * 的居中提示（带已完成成员的头像），全部交差时整组消失、主智能体开始汇总。items 里已交差的在前（按交差先后），
  * 还在做的（running）在后；sid 是成员会话 id（渲染层据此画头像）。
  */
@@ -526,6 +526,33 @@ export interface AttachmentChip {
   ref?: string
 }
 
+/**
+ * 「这条候选打算取代哪条决策」的**快照**（提议时刻的结论 + 理由 + 当时的状态）。
+ *
+ * 为什么存快照、不存一个 `replaces: string`（只留 id）：
+ * 协议的既定口径是「种子存提议时刻的快照，不是活数据」（见 `ReqProposalSeed` 的注释）。
+ * 只存 id 的话，界面要显示「将取代『X』」就得实时回查看板——旧决策事后被改结论、被删、
+ * 或卡被结项归档，历史卡就会显示空白或显示成别的内容，用户会以为自己上次批的是另一件事。
+ *
+ * **为什么 `status` 是必填、不是可选**：卡上那句预告不能是睁眼瞎话——目标「待确认」时写
+ * 「将取代一条已确认决策」就是假话（还没有人确认过它）。界面必须按这个值分支措辞。
+ * 可选字段的坑见 `shared/AGENTS.md`：消费方会按必有写死，缺了就当默认值用。这里宁可让
+ * 构造点显式给值（构建点只有 `seedForDecision` 一处），拿不到就整个 `replaces` 键不出现。
+ *
+ * 这个 `status` 是**发起那一刻**的值，之后目标被确认 / 被驳回都不改这张历史卡；
+ * 想判断「现在还能不能取代」去看实时数据，别信这张卡上的旧值。
+ */
+export interface ReqDecisionReplaces {
+  /** 被取代那条决策的 id（仅作标识，不当活引用用）。 */
+  id: string
+  /** 发起那一刻那条决策的状态——只有这两档可以成为取代目标（见 `addDecision` 的 `invalid-target`）。 */
+  status: 'proposed' | 'confirmed'
+  /** 提议时刻那条决策的结论原文。 */
+  conclusion: string
+  /** 提议时刻那条决策的理由原文（必填理由的后端口径，可能是空串）。 */
+  reason: string
+}
+
 /** 重建历史用的展示消息（主进程从 provider Message[] 归约，去掉 base64 负载）。 */
 export type DisplayBlock =
   | { kind: 'text'; text: string }
@@ -666,6 +693,17 @@ export type DisplayBlock =
        * 只读展示用：确认仍按 `conclusion` 文本认目标，reason 不参与确认逻辑。
        */
       reason: string
+      /**
+       * 这条候选**打算取代**哪条决策（提议时刻的快照，形状见 `ReqDecisionReplaces`）。
+       *
+       * 为什么需要它：确认这条候选有两种正当选择——「确认并让旧结论失效」与「只采纳新的、
+       * 旧的留着」。界面得先说清「将取代『旧结论』」，用户才知道那两句按钮各自会发生什么；
+       * 没有这两行，第三选项就是一句空话。
+       *
+       * **不带这个键 = 这条候选没有取代对象**（不是「取代了一个空」）——渲染层按
+       * `replaces` 在不在决定要不要出三选项，所以缺省时**不写 `undefined`**。
+       */
+      replaces?: ReqDecisionReplaces
       /**
        * 建议落在哪个 stage。**三档与后端 `BoardDecision.stage` 同一套**（`semantic` / `scope` / `detail`）：
        * 早期原型第二档写作 `acceptance`「验收口径」，那是后端 enum 里没有的值，接后端会被拒；
@@ -819,6 +857,15 @@ export type ReqProposalSeed =
        * 老边车（M1 / M2 早期）没有这一项，重建时按空串回落，再由 `chat-display.ts` 兜底读工具入参。
        */
       reason: string
+      /**
+       * 这条候选打算取代哪条决策（提议时刻的快照，见 `ReqDecisionReplaces`）。
+       *
+       * **进种子而不是让重建时回查看板**：同 `conclusion` / `reason` 的理由——种子是唯一真源，
+       * 流式铸卡与重开重建读同一份；回查看板会让「重开后的历史卡」跟着看板变（旧条被删就空白）。
+       *
+       * 缺这个键 = 这条候选没有取代对象。**不写 `undefined`**（同 B 卡的 `dup`，见 `chat-display.ts`）。
+       */
+      replaces?: ReqDecisionReplaces
       /** 决策层级（`semantic` / `scope` / `detail`），同 `conclusion` 的理由进种子。 */
       stage: 'semantic' | 'scope' | 'detail'
       /**
@@ -996,6 +1043,13 @@ export interface ChatResolveReqPayload {
    * 给了就覆盖那条决策的 `conclusion`（确认时一并写盘），不给就沿用工具入参。
    */
   conclusion?: string
+  /**
+   * D 卡第三选项：**要不要连带把旧结论标为已失效**。
+   *
+   * 省略 = 是（这条候选声明了 `replaces` 时，确认即取代）；`false` = 「仅采纳新的，旧的留着」。
+   * 与 `conclusion` 同一个载荷：都是「用户在这一下里多做了个选择」，不该再开一条 IPC。
+   */
+  replace?: boolean
 }
 
 export type DisplayMessage =
@@ -1163,6 +1217,14 @@ export type ChatStreamEvent =
     }
   /** 征求决策/澄清：暂停循环，向用户抛出一个或多个问题，等其一次性作答后回灌为 tool_result。 */
   | { type: 'ask_user'; key: string; questions: AskQuestion[] }
+  /**
+   * 成员向**主智能体**求援（`ask_main`）：与 `ask_user` 一样暂停循环等答复，但问的对象不是用户——答复来自主对话的
+   * `ask_main_reply`（见 `chat-members.ts` 的 `mainMemberTool`），回灌为该工具的 tool_result，成员随即继续干活。
+   *
+   * 渲染层**有意不画卡**：求助不是让用户回答的（用户看到的会是主智能体处理后的结论）。这个事件只用于观察与调试，
+   * 落在成员会话的流上。`why` = 成员说明「为什么非问不可」，主智能体据此决定是自己答还是升级给用户。
+   */
+  | { type: 'ask_main'; key: string; question: string; why: string }
   /** 计划审阅：exit_plan 提交计划，暂停循环等用户批准（approve=批准后按计划执行 / keep=继续完善 / 取消）。 */
   | { type: 'plan_review'; key: string; plan: string }
   /**

@@ -150,6 +150,40 @@ async function runScenario(scen) {
     return
   }
 
+  if (scen === 'D-accept-keep-old' || scen === 'D-accept-take-over') {
+    /*
+     * 第三选项「仅采纳新的」：确认带 `replaces` 的候选时，`payload.replace === false` 表示
+     * **不**把旧结论标失效；省略 `replace` 则照旧取代。
+     * 两条场景只差这一个字段 —— 证明这个载荷真的从 `resolveReq` 一路走到 `setDecisionStatus`，
+     * 而不是「服务层支持、入口没接」。
+     */
+    writeHome(
+      [
+        mkCard({
+          id: 'd-card',
+          seq: 1,
+          column: 'building',
+          decisions: [
+            { id: 'dec-0', conclusion: '旧结论', reason: 'r', scope: 's', stage: 'detail', status: 'confirmed', decidedBy: 'user', createdAt: 1, decidedAt: 2 },
+            { id: 'dec-1', conclusion: 'QA结论', reason: 'r', scope: 's', stage: 'detail', status: 'proposed', decidedBy: 'ai', createdAt: 3, replaces: 'dec-0' }
+          ]
+        })
+      ],
+      sessionFixture('tu-d', { cardId: 'd-card', conclusion: 'QA结论', stage: 'detail' }, { status: 'pending', seed: { kind: 'reqdecision', cardId: 'd-card', seq: 1, title: 'T', cardTitle: 'T', conclusion: 'QA结论', stage: 'detail', decisionId: 'dec-1' } })
+    )
+    const keep = scen === 'D-accept-keep-old'
+    const r = resolveReq(SESSION, 'tu-d', 'accept', keep ? { replace: false } : {})
+    eq('R1 resolveReq ok', r.ok, true)
+    const decs = cardOf('d-card').decisions
+    const old = decs.find((d) => d.id === 'dec-0')
+    const cur = decs.find((d) => d.id === 'dec-1')
+    eq('R2 新条都升为 confirmed', cur.status, 'confirmed')
+    eq(keep ? 'R3a 仅采纳新的：旧条仍 confirmed（没被标失效）' : 'R3b 省略 replace：旧条被标 superseded', old.status, keep ? 'confirmed' : 'superseded')
+    eq(keep ? 'R4a 旧条没有被塞 supersedes' : 'R4b 旧条的 supersedes 指向新条', old.supersedes, keep ? undefined : 'dec-1')
+    eq('R5 新条的 replaces 被清掉（链只存一个方向）', cur.replaces, undefined)
+    return
+  }
+
   if (scen === 'F-advance') {
     writeHome([mkCard({ id: 'f-card', seq: 1, column: 'clarify' })],
       sessionFixture('tu-f', { cardId: 'f-card' }, { status: 'pending', seed: { kind: 'reqadvance', cardId: 'f-card', seq: 1, title: 'T', from: 'clarify', to: 'clarified', basis: '' } }))
@@ -601,7 +635,7 @@ async function runScenario(scen) {
 }
 
 /* ══════════════════ 主控 ══════════════════ */
-const SCENARIOS = ['C-confirm', 'D-accept', 'D-accept-idempotent', 'D-accept-edit', 'D-accept-cleared', 'D-reject', 'D-reject-dup', 'D-reject-dup-fallback', 'D-locate-unique', 'D-old-sidecar-confirmed', 'D-old-sidecar-rejected', 'D-old-sidecar-rejected-noreason', 'D-ambiguous-present', 'D-present-other-status', 'B-edit', 'B-edit-none', 'B-edit-cleared', 'F-advance', 'F-stale', 'C-stale', 'N-noop', 'N-noop-control', 'DUP-propose', 'DUP-b-stale']
+const SCENARIOS = ['C-confirm', 'D-accept', 'D-accept-idempotent', 'D-accept-edit', 'D-accept-cleared', 'D-reject', 'D-reject-dup', 'D-reject-dup-fallback', 'D-accept-keep-old', 'D-accept-take-over', 'D-locate-unique', 'D-old-sidecar-confirmed', 'D-old-sidecar-rejected', 'D-old-sidecar-rejected-noreason', 'D-ambiguous-present', 'D-present-other-status', 'B-edit', 'B-edit-none', 'B-edit-cleared', 'F-advance', 'F-stale', 'C-stale', 'N-noop', 'N-noop-control', 'DUP-propose', 'DUP-b-stale']
 
 function runAll() {
   const rows = []

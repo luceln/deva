@@ -161,17 +161,31 @@ ok(
    *     `...(last ? { decisionId: last.id } : {})`，`stage` 后面不再是 `}`，再次假红。
    *   两次都是「把不该锁的东西锁死」，产品没错。
    *
-   * 现在只从调用点切一段（到本行末；产品是一行写完的）再查字段，不关心顺序与尾随。
-   * 它不是空断言：把 `conclusion` 或 `stage` 从调用里拿掉就会红（见本轮反向验证）。
+   *   · 第三次（给 D 卡补「将取代」快照）：`seedForDecision` 的入参对象被写成多行，
+   *     「只取本行」立刻假红——因为断言量的是**排版**，不是行为。
+   *
+   * 所以口径改成：从调用点起取到**配对的那个 `}`**，中间换行、加字段都不影响；
+   * 只查「这两个字段在不在入参对象里」。它不是空断言：把 `conclusion` 或 `stage`
+   * 从调用里拿掉就会红（见本轮反向验证）。
    */
   (() => {
     const at = toolsSrc.indexOf('seedForDecision(r.card.id')
     if (at < 0) return false
-    const nl = toolsSrc.indexOf('\n', at)
-    const call = toolsSrc.slice(at, nl === -1 ? undefined : nl)
-    const args = /\{\s*([\s\S]*)$/.exec(call)
-    if (!args) return false
-    return /\bconclusion\b\s*[,:}]/.test(args[1]) && /\bstage\b\s*[,:}]/.test(args[1])
+    const start = toolsSrc.indexOf('{', at)
+    if (start < 0) return false
+    let depth = 0
+    let end = -1
+    for (let i = start; i < toolsSrc.length; i++) {
+      const ch = toolsSrc[i]
+      if (ch === '{') depth++
+      else if (ch === '}' && --depth === 0) {
+        end = i
+        break
+      }
+    }
+    if (end < 0) return false
+    const args = toolsSrc.slice(start + 1, end)
+    return /\bconclusion\b\s*[,:}]/.test(args) && /\bstage\b\s*[,:}]/.test(args)
   })()
 )
 

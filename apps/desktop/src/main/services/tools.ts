@@ -51,10 +51,13 @@ import {
   setChildState,
   setColumn,
   setColumnWithNote,
+  columnMilestoneStage,
   setCommentResolved,
   shouldPromptParent,
   updateCard,
-  type BoardClaimSource
+  recordGaps,
+  type BoardClaimSource,
+  type RecordGap
 } from './board'
 import { resolveCommitChecked } from './board-commits'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
@@ -70,9 +73,11 @@ import {
 } from './req-proposal'
 import { findDuplicateCard } from './board-dup'
 import { getSession } from './chat-store'
+import { enqueueNotice } from './background-tasks'
+import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
 import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, type BoardProject } from '../../shared/board-protocol'
 import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult } from '../../shared/board-protocol'
-import type { ReqProposalSeed } from '../../shared/chat-protocol'
+import type { ChatModelConfig, ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
 import { OFFICE_EXT, officeText } from './office-text'
@@ -568,8 +573,15 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'board_comment',
     description:
-      '给一张卡写一条评论（报告型：结论 / 依据 / 风险 / 下一步，Markdown）。干完活或查到重要情况时留个记录。' +
-      '评论会署你的角色名。**不能改别人写的评论**，只能新增。\n\n' +
+      '给一张卡写一条评论（Markdown）。评论会署你的角色名。**不能改别人写的评论**，只能新增。\n\n' +
+      '## 什么该写、什么不该写\n' +
+      '**该写**——提交信息、里程碑、决策区都承载不了的东西：取舍过程（试过什么、为什么放弃）、阻塞、关键发现、对用户提问的回复、阶段性交付说明。\n' +
+      '**不该写**——① **纯进度**播报（「开始做了」「继续」「接下来做 X」）：卡上的列和里程碑已经回答了「到哪一步」；' +
+      '② 复述提交内容（提交已经挂在卡上）：这两类写进去就是同一条事实的第二份拷贝，而两份迟早会漂。\n' +
+      '**建议带上证据**（本仓参照的原始做法：「每条评论都带 commit link、CR link 和验证证据，方便后续回溯」）：' +
+      '写进对应的提交 sha、跑过的命令与它的输出结论（`PASS 12 / FAIL 0` 这种）。这是**建议不是硬要求**——' +
+      '补充说明型的评论不必带，别为了凑证据编一段。\n\n' +
+      '**正文不要求固定段落标题**：按内容需要写标题，没必要时一段话说完；不套模板、不为了「看起来完整」补小节。\n\n' +
       '**回复并关闭某条评论（最常用）**：传 `parentId` = 那条评论的 id，同时用 `commits` 带上这次改动对应的提交。' +
       '一次调用做完三件事：写回复 → 挂提交 → 把被回复那条标为已解决。' +
       '这就是「读取未解决评论 → 按内容修改 → 提交 commit → 回复并 resolve」的完整闭环。\n' +
@@ -651,7 +663,12 @@ const fullToolSpecs: ToolSpec[] = [
     description:
       '把一张卡换到另一列（AI 自己往前推进 / 决策失效后退回）。' +
       '**往前只能推一格**（不能从待澄清直接跳到实现中——那等于绕过确认门）；**往回不限**，可以跨格。' +
-      '跨多格往前会被拒绝，退回时在评论里写明依据（方案 R-rollback）。',
+      '跨多格往前会被拒绝，退回时在评论里写明依据（方案 R-rollback）。' +
+      '\n\n**推列的时机和列本身一样要紧：每一格都在它真正发生的那一刻推，不要攒到最后。**' +
+      '**动手写代码之前**就先把卡推到 `building`（实现中）——先推再动手，不是做完再补；' +
+      '澄清对齐完就推 `clarified`，方案定了就推 `planned`，该推哪格推哪格。' +
+      '攒着补推的后果：卡落后好几格时你得连着调好几次 `board_move`，用户被**连续确认**好几次，' +
+      '而且那些确认都发生在事情**已经做完之后**——确认门是动手之前拦一下，这时候它已经没意义了。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -672,7 +689,10 @@ const fullToolSpecs: ToolSpec[] = [
     description:
       '提一条**决策候选**（状态恒为「待确认」，要用户点了才生效）。用于记录「这件事定成什么、否掉了什么、为什么」。' +
       '**reason 必填且不能是空话**——「用方案 B」这种条目一周后没有价值，「用方案 B，因为方案 A 会改公共接口、影响三个下游」才有价值。' +
-      'scope 填生效的模块名或文件路径，将来 AI 改那个文件前能查到这条。',
+      'scope 填生效的模块名或文件路径，将来 AI 改那个文件前能查到这条。' +
+      '\n\n**要推翻一条已确认的决策**：走「提新候选 + `supersedesDecisionId` 指明取代谁」，' +
+      '别去改旧条目的状态——标失效是人的动作，AI 动不了人定的决策。' +
+      '**`supersedesDecisionId` 只能指向「待确认」或「已确认」的决策**：已驳回 / 已失效的不能被取代。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -686,6 +706,14 @@ const fullToolSpecs: ToolSpec[] = [
           enum: ['semantic', 'scope', 'detail'],
           description:
             '这条决策属于哪一层：semantic=需求语义（被推翻建议退回澄清）、scope=范围（退回方案）、detail=实现细节（不回退）。默认 detail。'
+        },
+        supersedesDecisionId: {
+          type: 'string',
+          description:
+            '要取代的那条旧决策的 id（可选，必须在同一张卡上）。用 `board_get` 看决策段的「决策 id」。' +
+            '**只能指向「待确认」或「已确认」的决策**——已驳回 / 已失效的不能被取代（会返回 `invalid-target`）。' +
+            '这里只记**意图**：旧决策不会立刻失效（那是人的动作），用户确认这条之后才落地。' +
+            '**别去调改状态的东西试图自己标失效**——AI 动不了人定的决策。'
         }
       },
       required: ['cardId', 'conclusion', 'reason', 'scope']
@@ -2185,8 +2213,25 @@ function decisionStatusLines(d: BoardDecision, bold = false): string[] {
             ? '**已失效**'
             : '已失效'
           : '待确认'
-  const out = [`### [${statusLabel}] ${d.conclusion}`]
+  const out = [
+    `### [${statusLabel}] ${d.conclusion}`,
+    /*
+     * 决策 id **必须给**：`supersedes` / `replaces` 都只能填决策 id，AI 看不到 id 就只能靠结论文本
+     * 猜「取代谁」——同一张卡上两条结论相近时必猜错，而填错的链是静默的（写入侧只校验 id 存在）。
+     * 反引号与卡 id 同一写法，方便直接复制进工具入参。
+     */
+    `- 决策 id：\`${d.id}\``
+  ]
   if (d.rejected) out.push(`- 否掉了：${d.rejected}`)
+  /*
+   * 取代链的**两个方向各说各话**，别混：
+   *  - `supersedes` 在**被取代者**身上，指向取代它的那条 → 说「已被 X 取代」；
+   *  - `replaces` 在**取代者**身上，指向它要取代的那条 → 说「要取代 X」。
+   * 这两行以前是「取代了决策：<id>」，方向正好反了：一条 `superseded` 的条目被读成「它取代了别人」，
+   * 于是 AI 顺着链往上游找，找到的其实是下游——链的反查意义全没了。
+   */
+  if (d.supersedes) out.push(`- 已被决策 \`${d.supersedes}\` 取代`)
+  if (d.replaces) out.push(`- 要取代决策 \`${d.replaces}\`（人确认后才落地：届时那条旧决策会被标为已失效）`)
   if (d.status === 'rejected') {
     out.push(`- 提议理由：${d.reason}`)
     out.push(`- 驳回理由：${d.rejectReason ?? '（用户未说明）'}`)
@@ -2196,7 +2241,35 @@ function decisionStatusLines(d: BoardDecision, bold = false): string[] {
   return out
 }
 
+/** 裁决动作的说法：与界面 `i18n/fork.ts` 的 `decisionDecided*`（确认于 / 驳回于 / 失效于）同一套用词。 */
+const WHEN_VERB: Record<BoardDecision['status'], string> = {
+  proposed: '提议于',
+  confirmed: '确认于',
+  rejected: '驳回于',
+  superseded: '失效于'
+}
+
+/**
+ * 一条决策的**时间**说法——`board_get` 与 `board_decisions` 共用（两处必须说同一件事，
+ * 否则 AI 从不同工具读到的时间会互相打架）。
+ *
+ * **优先裁决时刻 `decidedAt`**：AI 判断「这条现在还作不作数、是不是已经被人定过」，要看的是
+ * 「什么时候定的」，不是「AI 什么时候提的」。候选搁三天才被确认时，两者差三天。
+ *
+ * **老数据没有 `decidedAt`**（字段是后加的），回落 `createdAt`，但**必须换说法**——
+ * 说「提议于」而不是「确认于」。不换的话读的人会以为那条已确认的决策是某个时刻裁决的，
+ * 正是这个字段要消灭的那类错序；而 `proposed` 本来就没有裁决时刻，也走「提议于」。
+ *
+ * `dateOnly`：`board_decisions` 是清单（一行一条），只给日期；`board_get` 是单卡详读，给到时分。
+ */
+function decisionWhenText(d: BoardDecision, dateOnly = false): string {
+  const stamp = new Date(d.decidedAt ?? d.createdAt)
+  const when = dateOnly ? stamp.toLocaleDateString() : stamp.toLocaleString()
+  return `${d.decidedAt === undefined ? WHEN_VERB.proposed : WHEN_VERB[d.status]} ${when}`
+}
+
 async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  rememberTouchedCard(ctx, a)
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   const seq = typeof a.seq === 'number' ? a.seq : undefined
   let c: BoardCard | null = null
@@ -2310,8 +2383,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   for (const d of decisions) {
     lines.push('', ...decisionStatusLines(d))
     lines.push(`- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）`)
-    lines.push(`- 谁定的：${d.decidedBy}；${new Date(d.createdAt).toLocaleString()}`)
-    if (d.supersedes) lines.push(`- 取代了决策：${d.supersedes}`)
+    lines.push(`- 谁定的：${d.decidedBy}；${decisionWhenText(d)}`)
   }
 
   const commits = c.commits ?? []
@@ -2347,7 +2419,170 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     )
     lines.push(cm.body || '（空）')
   }
-  return { content: lines.join('\n'), summary: `#${c.seq} ${c.title}` }
+  return { content: lines.join('\n') + gapTail(c!), summary: `#${c.seq} ${c.title}` }
+}
+
+/**
+ * 回执末尾的「留痕缺口」段：**只在有缺口时输出，齐备时一个字不加**。
+ *
+ * 每一行 = 一句事实（`recordGaps` 的 `detail`）+ 一句「怎么补」。读者是模型，它要的是下一步
+ * 该调哪个工具，不是被劝一遍；所以这里只拼指路，不写「应该重视留痕」这类说教。
+ *
+ * 挂在 `board_get` 与 `board_propose_decision` 两处，因为这两个是模型「正对着一张卡干活」的
+ * 时刻——回执本来就在它眼前，不需要额外一轮。（`board_claim` 不是工具，认领走
+ * `board-claim.ts` 的人侧 IPC，模型没有这条路径。）
+ */
+function gapTail(card: BoardCard): string {
+  const gaps = gapsForTool(card)
+  if (!gaps.length) return ''
+  return '\n\n## 留痕缺口\n' + gaps.map((g) => `- ${g.detail}${GAP_FIX[g.kind] ?? ''}`).join('\n')
+}
+
+/**
+ * 缺口种类 → 「怎么补」。
+ *
+ * 措辞只在这里写一份：`recordGaps` 只写事实（「还没有决策」），补法是指令、属于投放点。
+ * 界面那边要的是短名（`fork.ts` 的 `gap_no_decision`），两边说的是同一件事、各用自己的语气——
+ * 把它们合并成一份反而会让 AI 的指令语气漏到界面上。
+ */
+const GAP_FIX: Record<RecordGap['kind'], string> = {
+  'no-decision': '——`board_propose_decision` 记一条取舍（reason 写清为什么选它）',
+  'no-milestone': '——往前换列会自动回刷，需要细节时再调 `board_milestone` 补',
+  'no-verification': '——`board_verify` 记一条：跑过写 pass、没跑写 pending，evidence 放真实输出',
+  'no-commit': '——`board_link_commit` 把这次改动对应的提交挂上',
+  'column-mismatch': '——`board_move` 把卡推到它实际在的那一列（先确认该列的质量门）',
+  stale: '——补一条进展（`board_comment` 或 `board_milestone`），或者说明这件事被搁置了'
+}
+
+/**
+ * 一张卡的缺口，**父卡一律当齐备**。
+ *
+ * `recordGaps` 只看单张卡，看不出「谁有子卡」；父卡自己的账在子卡上（结项准入对此有豁免）。
+ * 不剔的话，每张父卡都会固定报一串假缺口——而模型照着补，会往容器卡上塞一堆没意义的留痕。
+ */
+function gapsForTool(card: BoardCard, now: number = Date.now()): RecordGap[] {
+  if (allCards().some((c) => c.parentId === card.id)) return []
+  return recordGaps(card, now)
+}
+
+/* ══════════════ 回合留痕跟踪（S4：哪张卡被动过、提醒到哪一步） ══════════════ */
+
+/**
+ * 本轮碰过哪些卡、上次提醒时的缺口指纹。**进程内存，不落盘**——重启后从头算一次并无损失，
+ * 而落盘会让「上次提醒过什么」变成一份需要迁移格式的新状态。
+ *
+ * `touched` 每轮结束清空；`prints` 保留（它就是跨轮去重的那份记忆）。
+ */
+const touchedCards = new Map<string, Set<string>>()
+const gapPrints = new Map<string, Map<string, string>>()
+/** 同一会话里每张卡已经提醒过几次（上限 `GAP_NOTICE_MAX_PER_CARD`）。 */
+const gapNoticeCount = new Map<string, Map<string, number>>()
+
+/** 每轮最多点名几张卡，其余合并成一行。 */
+const GAP_NOTICE_MAX_PER_TURN = 3
+/** 同一张卡在同一会话里最多提醒几次；超了就静默（补不补是模型的事，不是刷屏能解决的）。 */
+const GAP_NOTICE_MAX_PER_CARD = 3
+
+function sessionKeyOf(ctx: ToolContext): string {
+  return ctx.sessionId ?? ''
+}
+
+/**
+ * 登记「这张卡被碰过」。
+ *
+ * 只认会话不管卡上的 `claims`：`board_get` 是**只读**的（不写 `claims`），靠 `claims` 会漏掉
+ * 「模型读了这张卡」这一大半情形——那正是留痕最容易漏的地方。所以这里只记 `touched`。
+ */
+function rememberTouchedCards(ctx: ToolContext, card: BoardCard): void {
+  const sid = sessionKeyOf(ctx)
+  if (!sid || !card?.id) return
+  const set = touchedCards.get(sid)
+  if (set) set.add(card.id)
+  else touchedCards.set(sid, new Set([card.id]))
+}
+
+/** 所有 `board_*` 工具调用都从这里过：按参数里的 `cardId`（没有就按 `seq`）认出卡。 */
+function rememberTouchedCard(ctx: ToolContext, args: Record<string, unknown>): void {
+  const id = typeof args.cardId === 'string' ? args.cardId.trim() : ''
+  if (id) {
+    const c = getCard(id)
+    if (c) rememberTouchedCards(ctx, c)
+    return
+  }
+  const seq = typeof args.seq === 'number' ? args.seq : undefined
+  if (seq === undefined) return
+  const c = [...listCards(), ...allClosedCards()].find((x) => x.seq === seq)
+  if (c) rememberTouchedCards(ctx, c)
+}
+
+/** 缺口指纹：同卡同缺口集只提醒一次；补了一项或新缺一项才会变。 */
+function gapPrintOf(gaps: RecordGap[]): string {
+  return gaps
+    .map((g) => g.kind)
+    .sort()
+    .join(',')
+}
+
+/**
+ * 回合结束时算一次差集，把需要提醒的缺口攒成一条通知。
+ *
+ * 由 `chat-turns.ts` 在回合收尾调用；`enqueueNotice(wake: false)` 投递——**下一个用户输入时
+ * 带入**，不打断、不额外起一轮。
+ *
+ * `now` 可传（判据要固定时间验 `stale`）；不传就用当前时刻。
+ */
+export function flushTurnGapNotices(sessionId: string, now: number = Date.now()): void {
+  const touched = touchedCards.get(sessionId)
+  touchedCards.delete(sessionId)
+  if (!touched?.size) return
+
+  const prints = gapPrints.get(sessionId) ?? new Map<string, string>()
+  gapPrints.set(sessionId, prints)
+  const counts = gapNoticeCount.get(sessionId) ?? new Map<string, number>()
+  gapNoticeCount.set(sessionId, counts)
+
+  const fresh: Array<{ card: BoardCard; gaps: RecordGap[] }> = []
+  for (const id of touched) {
+    const card = getCard(id) ?? allClosedCards().find((c) => c.id === id)
+    if (!card) continue
+    const gaps = gapsForTool(card, now)
+    const print = gapPrintOf(gaps)
+    /* 缺口集没变（或本来就不缺）→ 不再提醒。没有这条，模型补完一项后集合变了又提醒，
+       来回几轮就是刷屏；「齐备」也走这里，所以齐备的卡永远不会出现在提醒里。 */
+    if (print === (prints.get(id) ?? '')) continue
+    prints.set(id, print)
+    /* 齐备的卡在这里就把指纹落成空串：以后再碰它，指纹仍是空串，一样不会提醒。 */
+    if (!gaps.length) continue
+    /* 同卡计数到顶就静默——但**指纹照常更新**（上面那句），所以「补了几项又缺了新的」
+       不会被当成同一条旧缺口反复催。 */
+    if ((counts.get(id) ?? 0) >= GAP_NOTICE_MAX_PER_CARD) continue
+    counts.set(id, (counts.get(id) ?? 0) + 1)
+    fresh.push({ card, gaps })
+  }
+  if (!fresh.length) return
+
+  const shown = fresh.slice(0, GAP_NOTICE_MAX_PER_TURN)
+  const lines = shown.map(
+    ({ card, gaps }) =>
+      `- #${card.seq} ${card.title}：\n` +
+      gaps.map((g) => `  - ${g.detail}${GAP_FIX[g.kind] ?? ''}`).join('\n')
+  )
+  const rest = fresh.length - shown.length
+  if (rest > 0) lines.push(`- 另有 ${rest} 张卡也缺留痕（同样用 board_get 看缺什么）`)
+
+  enqueueNotice(sessionId, {
+    toolUseId: `board-gaps-${now}-${shown.map((s) => s.card.id).join('-')}`,
+    headline: `本轮碰过的 ${fresh.length} 张卡有留痕缺口`,
+    body: `你这一轮动过的卡里，留痕还没补完：\n${lines.join('\n')}\n\n补不补由你判断；要补就现在补，别等用户来问。`,
+    wake: false,
+    model: gapNoticeModel(sessionId)
+  })
+}
+
+/** 通知里的 `model` 只是 `enqueueNotice` 的形状要求（`wake:false` 时不会被用到），取会话模型兜底。 */
+function gapNoticeModel(sessionId: string): ChatModelConfig {
+  const m = resolveModelRefOrNull(getSession(sessionId)?.model) ?? resolveDefaultModel()
+  return m ?? { adapter: 'openai', providerId: '', baseURL: '', model: '' }
 }
 
 /** 已结项的卡（`listCards` 会过滤掉，这里要能取到）。 */
@@ -2504,10 +2739,9 @@ async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): 
     const d = h.decision
     lines.push('', ...decisionStatusLines(d, true))
     lines.push(
-      `- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）· ${d.decidedBy} · ${new Date(d.createdAt).toLocaleDateString()}`
+      `- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）· ${d.decidedBy} · ${decisionWhenText(d, true)}`
     )
     lines.push(`- 属于卡 #${h.cardSeq} ${h.cardTitle}（${COLUMN_LABEL[h.column]}）\`${h.cardId}\``)
-    if (d.supersedes) lines.push(`- 取代了：${d.supersedes}`)
   }
   const superseded = hits.filter((h) => h.decision.status === 'superseded').length
   if (superseded) lines.push('', `⚠️ 其中 ${superseded} 条**已失效**：它们的结论现在不作数，别照着做。`)
@@ -2926,7 +3160,7 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
           caller,
           claimOf(ctx)
         )
-      : setColumn(cardId, column, false, caller, claimOf(ctx))
+      : setColumn(cardId, column, false, caller, claimOf(ctx), { reason })
   if (!r.ok) {
     // 把 forbidden 翻成模型能照做的说明，而不是让它原样重试同一个动作。
     if (r.reason === 'forbidden') {
@@ -2966,13 +3200,23 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
       ? `\n\n退回依据已记在该卡的评论里（系统留痕），用户打开看板就能看到。`
       : `\n\n这条理由只作本次回执，没有落盘（只有「退回」才记依据）。`
   /*
+   * 往前推进会在 `setColumn` 里**自动回刷一条里程碑**（换列是事实，不需要判断）。回执必须
+   * 点出这一条：不说，模型会再调一次 `board_milestone` 写重复条目；说成「已经够了」又会
+   * 让它连该补的细节都不补。所以两头都说：事实有了，细节仍要它自己补。
+   */
+  const autoStage = forward ? columnMilestoneStage(to) : undefined
+  const milestoneNote = autoStage
+    ? `\n\n已自动回刷一条 \`${autoStage}\` 里程碑（「推进到『${COLUMN_LABEL[to]}』」，detail 用的是这次换列给的说明）。` +
+      `**不要为了「记一条推进」再调 board_milestone**；但如果这次推进有值得回溯的细节（为什么推、卡在哪、验证了什么），仍然该调一次把它写进 detail。`
+    : ''
+  /*
    * 走到这里说明**已经真的落盘换列**（质量门开启的推进已在上面提前 return，不会到这）。
    *  · 回退 → E 卡 `reqmove`，纯通知，不进边车；
    *  · 质量门**关着**的推进 → `classifyMove` 返回 null，不带任何卡（已按老行为落盘）。
    */
   return {
     content:
-      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` + reasonNote,
+      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` + reasonNote + milestoneNote,
     summary: !moved ? '列未变' : forward ? `已推到 ${COLUMN_LABEL[to]}` : `已退回 ${COLUMN_LABEL[to]}`,
     ...(proposal && proposal.kind === 'reqmove'
       ? {
@@ -2992,10 +3236,13 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
 async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  rememberTouchedCards(ctx, { id: cardId } as BoardCard)
   /* 结论 / 理由 / stage 提取一次，两处用（写决策 + 填种子）：两处各算一次会因取值规则改动而漂移。 */
   const conclusion = typeof a.conclusion === 'string' ? a.conclusion : ''
   const reason = typeof a.reason === 'string' ? a.reason : ''
   const stage = a.stage === 'semantic' || a.stage === 'scope' ? a.stage : 'detail'
+  /* 要取代的旧决策 id：只记意图，落盘到 `replaces`（方向与 `supersedes` 相反，见协议注释）。 */
+  const replacesDecisionId = typeof a.supersedesDecisionId === 'string' ? a.supersedesDecisionId.trim() : ''
   const r = addDecision(
     cardId,
     {
@@ -3003,6 +3250,7 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
       reason,
       scope: typeof a.scope === 'string' ? a.scope : '',
       ...(typeof a.rejected === 'string' && a.rejected.trim() ? { rejected: a.rejected } : {}),
+      ...(replacesDecisionId ? { replaces: replacesDecisionId } : {}),
       stage,
       // **恒为 proposed**：写死在这里，不接受参数覆盖。人点确认才升 confirmed。
       status: 'proposed',
@@ -3013,7 +3261,13 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
   )
   if (!r.ok) return boardFailure(r)
   return {
-    content: `已提一条决策候选到 #${r.card.seq} ${r.card.title}，状态「待确认」——要用户点了才生效。`,
+    content:
+      `已提一条决策候选到 #${r.card.seq} ${r.card.title}，状态「待确认」——要用户点了才生效。` +
+      (replacesDecisionId
+        ? `\n这条候选打算取代 \`${replacesDecisionId}\`：那条**现在还没失效**（标失效是人的动作），用户确认这条之后才会被标为已失效。`
+        : '') +
+      /* 刚补完决策，其余缺口在这里一并报出来（齐备时一个字不加）。 */
+      gapTail(r.card),
     summary: '已提决策候选',
     /*
      * D 卡（决策候选）的登记种子（M1）。`addDecision` 本身已经落盘（`status: 'proposed'`），
@@ -3026,7 +3280,14 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
       /* 取刚追加的那条决策的 id：`addDecision` 追加在 `decisions` 末尾（`createdAt` 单调），
        * 供 D 卡确认 / 驳回按 id 精确定位，避免按结论文本匹配的歧义。 */
       const last = r.card.decisions?.[r.card.decisions.length - 1]
-      const seed = seedForDecision(r.card.id, { conclusion, reason, stage, ...(last ? { decisionId: last.id } : {}) })
+      const seed = seedForDecision(r.card.id, {
+        conclusion,
+        reason,
+        stage,
+        ...(last ? { decisionId: last.id } : {}),
+        /* 取代意图一并进种子（快照在 `seedForDecision` 里按 id 从卡上取）。 */
+        ...(replacesDecisionId ? { replacesDecisionId } : {})
+      })
       return seed ? { reqproposal: seed } : {}
     })()
   }
@@ -4292,6 +4553,12 @@ export async function executeTool(
   // 只认自有属性：模型若调用 toString / constructor 之类的名字，不能落到原型链上的方法。
   const run = Object.prototype.hasOwnProperty.call(toolHandlers, name) ? toolHandlers[name] : undefined
   if (!run) return { content: `未知工具：${name}`, summary: '未知工具', isError: true }
+  /*
+   * 所有 `board_*` 调用都从这里登记「本轮碰过哪张卡」——**一处登记，不在 17 个 handler 里逐个
+   * 加一行**。回合收尾要靠这份清单算差集提醒（`flushTurnGapNotices`）：漏登记一张卡，
+   * 它就永远不会被提醒，而且漏是静默的。所以登在唯一的公共路径上，而不是靠后来人记得加。
+   */
+  if (name.startsWith('board_')) rememberTouchedCard(ctx, a)
   try {
     return await run(a, ctx)
   } catch (e) {

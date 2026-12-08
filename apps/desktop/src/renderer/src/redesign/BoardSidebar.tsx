@@ -181,14 +181,14 @@ export function BoardSidebar({
           </div>
         </div>
 
-        {/* 缺失：未写合规报告。不勾就是不筛。 */}
+        {/* 缺失：一条评论都没有。不勾就是不筛。 */}
         <div className="bd__filtergroup">
           <div className="bd__filterlabel">{t('cf.board.filterMissing')}</div>
           <div className="cf-seg bd__segfull" role="radiogroup" aria-label={t('cf.board.filterMissing')}>
             {(
               [
                 [null, 'cf.board.missingNone'],
-                ['noReport', 'cf.board.missingNoReport']
+                ['noComment', 'cf.board.missingNoComment']
               ] as Array<[MissingKind | null, string]>
             ).map(([k, labelKey]) => (
               <button
@@ -214,7 +214,7 @@ export function BoardSidebar({
             **两个选项的语义不能写成「不显示 / 显示」**：`filters.drafts` 为真时
             `BoardPane.tsx:203` 会把非草稿卡滤掉——即**只看草稿**，不是「显示草稿」。
             写成「不显示」会让人读成「把所有卡都不显示」，正好反了。
-            所以是「全部 / 仅草稿 N」，与「不限 / 未写报告」同一句式（前一个是不过滤）。 */}
+            所以是「全部 / 仅草稿 N」，与「不限 / 未写评论」同一句式（前一个是不过滤）。 */}
         {showDrafts && (
           <div className="bd__filtergroup">
             <div className="bd__filterlabel">{t('cf.board.filterDrafts')}</div>

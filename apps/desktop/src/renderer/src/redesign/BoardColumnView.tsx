@@ -30,6 +30,8 @@ import {
   daysInColumn,
   nextColumnOf,
   isCancelColumn,
+  gapsOf,
+  showsBadgeFor,
   type RendererColumn
 } from './board-shared'
 import type { BoardCardFull as BoardCard } from './board-api'
@@ -382,6 +384,10 @@ export function BoardCardView({
   /* 最近活动：与停滞**分开算**（方案 D9）。`updatedAt` 任何写入都刷新，
      所以它答「有人在管吗」；停滞后答「需求在往前走吗」。两者取的是不同字段，别合并。 */
   const activityDays = Math.floor((Date.now() - card.updatedAt) / 86400000)
+  /* 缺留痕徽标：判定与详情页共用主进程 `recordGaps`（经 `gapsOf`），这里只决定「要不要显示」。
+     有子卡的父卡不显示（它的账在子卡上）；哪类缺口值得挂、哪两列才挂，都在 `showsBadgeFor` 里说。 */
+  const gapBadge =
+    !childrenOf.has(card.id) && gapsOf(card, [], Date.now()).some((g) => showsBadgeFor(card, g.kind))
   /* 卡面上的出路：**每张卡都得有一条**（用户问的是「这些卡怎么往下走」）。
      - 草稿：确认成立（原地转正，**列不动**）。**删除已移出卡面**（降到详情页，见 `BoardCardDetail`）。
      - 已取消：重新打开（回待澄清）——它没有下一列，是旁路终点，得给一条回去的路。
@@ -465,6 +471,14 @@ export function BoardCardView({
           /* 长徽标窄列会被 ellipsis 截成「手工改列…」；挂 title 全文，悬浮能看到完整文案。 */
           <span className="cf-badge is-accent bd__draggedbadge" title={t('cf.board.draggedTag')}>
             {t('cf.board.draggedTag')}
+          </span>
+        )}
+        {/* 缺留痕：**只在实现中 / 已结项两列、且只挂硬事实缺口**（`showsBadgeFor` 判，见那里的注释）。
+            全列显示会迅速刷屏、用户学会忽略，正是要防的「自动痕迹变噪音」。
+            不加新颜色（design-system 单一强调色），普通 `.cf-badge` 即可。 */}
+        {gapBadge && (
+          <span className="cf-badge bd__gapbadge" title={t('cf.board.gapBadgeTitle')}>
+            {t('cf.board.gapBadge')}
           </span>
         )}
         {/* 右上角 ⋯：移到回收站 / 移到已取消。**stopPropagation 且 disabled 拖拽**：

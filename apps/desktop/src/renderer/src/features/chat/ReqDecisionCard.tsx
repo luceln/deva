@@ -3,6 +3,7 @@ import {
   Check,
   Gavel,
   Pencil,
+  Replace,
   X,
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
@@ -42,28 +43,32 @@ export function ReqDecisionCard({
   const [rejecting, setRejecting] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
 
-  /** 处置：D 卡的后端取值是 `accept` / `reject`；两条路各带各的载荷。 */
-  const decide = async (decision: 'accept' | 'reject'): Promise<void> => {
+  /** 处置：D 卡的后端取值是 `accept` / `reject`；两条路各带各的载荷。
+   *  `replace` 只在「这条候选带 replaces」时有意义：`true`/省略＝确认并让旧结论失效（确认取代），
+   *  `false`＝只采纳新的、旧的原样留着（`ChatResolveReqPayload.replace`，主进程据此跳过第二笔写）。 */
+  const decide = async (decision: 'accept' | 'reject', replace?: boolean): Promise<void> => {
     if (busy) return
     setBusy(true)
     setErr(null)
     const reason = rejectReason.trim()
     /*
-     * 驳回 → 带理由（`rejectReason`）；入库 → 带用户改过的结论（`conclusion`）。
+     * 驳回 → 带理由（`rejectReason`）；入库 → 带用户改过的结论（`conclusion`）+ 可选的 `replace`。
      *
      * 结论**只在真改过时**才带：主进程拿到 `conclusion` 会把它当作入库的那条结论，
      * 回填一遍 AI 原值等于替用户表态「我认可原文」，也让「改没改过」无从判断。
      * 改空了不带（空结论在这条路上没有语义；按钮本身也按空值禁用）。
      */
     const edited = conclusion.trim()
-    const payload =
-      decision === 'reject'
-        ? reason
-          ? { rejectReason: reason }
-          : undefined
-        : edited && edited !== block.conclusion.trim()
-          ? { conclusion: edited }
-          : undefined
+    let payload: { rejectReason?: string; conclusion?: string; replace?: boolean } | undefined
+    if (decision === 'reject') {
+      payload = reason ? { rejectReason: reason } : undefined
+    } else {
+      const p: { conclusion?: string; replace?: boolean } = {}
+      if (edited && edited !== block.conclusion.trim()) p.conclusion = edited
+      /* 只有带 replaces 的候选才有 `replace` 这个概念；无 replaces 时 keys 为空（不带载荷回填）。 */
+      if (replace !== undefined) p.replace = replace
+      payload = Object.keys(p).length > 0 ? p : undefined
+    }
     const res = await resolveReq(block.id, decision, payload)
     setBusy(false)
     if (res.ok) {
@@ -143,6 +148,33 @@ export function ReqDecisionCard({
         ) : (
           <span className="autotaskcard__v">{conclusion}</span>
         )}
+        {/* 后果预告：这不是一句说明，是「确认会推翻一条已确认决策」的**重动作**，必须有块级身份。
+            原来是一行 11.5px muted 灰字，和下面的「理由」「所属卡」同级，用户读不出轻重
+            （原话：「混杂了取代，有使用小字，一点区分看不出」）。现与批量卡同一套块状语汇：
+            头行给动作名 + 旧结论打删除线 + 旧结论自己的理由。**跨两列**（`grid-column:1/-1`）——
+            单卡 rows 是 `max-content minmax(0,1fr)` 两列，只占一列会被挤成窄条。
+            选择（取代 / 仅采纳新的）不在这里，仍由底栏两颗按钮表达（单卡一次只管一条）。
+            头行按 `replaces.status` 说话：目标「已确认」才是推翻已定的事，「待确认」只是把一条
+            还没人确认过的候选标失效——写死「已确认」在后者就是假话。 */}
+        {block.replaces && (
+          <div className="reqcard__repblock">
+            <p className="reqcard__repblockhd">
+              <Replace size={13} aria-hidden />
+              {t(
+                block.replaces.status === 'confirmed'
+                  ? 'cf.board.decisionReplacesHead'
+                  : 'cf.board.decisionReplacesHeadProposed'
+              )}
+            </p>
+            <p className="reqcard__repblockold">{block.replaces.conclusion}</p>
+            {block.replaces.reason && (
+              <p className="reqcard__repblockwhy">
+                <span className="reqcard__repblockwhyk">{t('cf.board.decisionReplacesOldReason')}：</span>
+                {block.replaces.reason}
+              </p>
+            )}
+          </div>
+        )}
         <span className="autotaskcard__k">{t('cf.board.rowStage')}</span>
         <span className="autotaskcard__v">
           {t(`cf.board.stage_${block.stage}`)}
@@ -203,12 +235,24 @@ export function ReqDecisionCard({
             <button className="btn btn--sm" disabled={busy} onClick={() => setRejecting(true)}>
               <X size={13} /> {t('cf.board.decisionRejectAction')}
             </button>
+            {/* 带 replaces：三颗——驳回 / 仅采纳新的 / 确认取代。无 replaces 时保持原来的
+                「驳回 / 确认入库」两颗（没有旧结论可顶掉，谈「取代」反而是假话）。 */}
+            {block.replaces && (
+              <button
+                className="btn btn--sm btn--ghost"
+                disabled={busy || !conclusion.trim()}
+                onClick={() => void decide('accept', false)}
+              >
+                {t('cf.board.decisionConfirmKeepNew')}
+              </button>
+            )}
             <button
               className="btn btn--primary btn--sm"
               disabled={busy || !conclusion.trim()}
-              onClick={() => void decide('accept')}
+              onClick={() => void decide('accept', block.replaces ? true : undefined)}
             >
-              <Check size={13} /> {t('cf.board.decisionAccept')}
+              <Check size={13} />{' '}
+              {block.replaces ? t('cf.board.decisionConfirmReplace') : t('cf.board.decisionAccept')}
             </button>
           </>
         )}

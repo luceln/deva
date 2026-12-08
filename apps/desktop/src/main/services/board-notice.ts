@@ -12,9 +12,9 @@
  * | 成员通知 | 这里 |
  * | --- | --- |
  * | 结论一律先入 `pendingMemberReports`，**永不丢** | 一律 `enqueueNotice` 入 `pendingNotices` |
- * | `report_to_me:false` → 只进记录、不唤醒 | `wake:false` → 随用户下一次输入由 `takeNotices` 带入 |
- * | `report_to_me:true` → 空闲时唤醒一轮 | `wake:true` → 空闲即起一轮 |
- * | 同组多个 `true` **等全部完成才唤醒一次** | 一次操作产生的多条 / 连点几下 → **窗口内合并成一条** |
+ * | `report_to_me:false`（即 wake 为 never）→ 只进记录、不唤醒 | `wake:false` → 随用户下一次输入由 `takeNotices` 带入 |
+ * | `report_to_me:true`（即 wake 为 group / now）→ 空闲时唤醒一轮 | `wake:true` → 空闲即起一轮 |
+ * | 同组多个 `group` **等全部完成才唤醒一次**（`now` 不等组） | 一次操作产生的多条 / 连点几下 → **窗口内合并成一条** |
  *
  * ## 合并怎么做的
  *

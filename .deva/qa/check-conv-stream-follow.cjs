@@ -7,7 +7,8 @@
  *    `onScroll` 里恢复跟随的条件曾写成 `dist <= 8`。上滚 4px（触摸板/惯性尾段的常见单步位移）
  *    落在 8px 内 → `stickRef` 被当场置回 true → 下一个 chunk 的贴底副作用把位置拽回底部。
  *    实测（本次修复前）：`dist` 轨迹 `0,4,0,4,…`，1 秒内来回 26 次。
- *    现写法：`AT_BOTTOM_EPS = 1`，只容浏览器取整误差（不是用户意图）。
+ *    现写法：**位置 + 方向双条件** —— `isTail && !movingUp && atBottomOf(el)`，
+ *    容差 `AT_BOTTOM_EPS = 0.5`（只容取整误差，实测贴底残差 0.14px），方向取自前后 `scrollTop` 之差。
  *
  * ② **补段落位公式把「插入窗口内用户滚的那段」算了两次**
  *    抓取时 `T0`、落位时 `T1`、上方插入 `I`。`delta = I - (T1 - T0)`。
@@ -18,6 +19,32 @@
  *   S*  源码断言（先剥注释，防注释里的同名字串造成假绿）
  *   B*  真行为断言：把**真实的 `Conversation`** 挂进浏览器（复用 `.deva/qa/stream-scroll/` 的桩），
  *       用受控 messages 与真实滚动量 DOM。
+ *
+ * ## 鼠标滚轮的真实量级（B9 / B10）
+ *
+ * 上面 ① 的窗口不是「触摸板才有」。真滚轮一档 100px（Windows 默认 3 行）在 Chrome 上
+ * 是**分帧动画**：实测 11 帧、约 166ms、首帧位移只有 **1.71px**，中段峰值 16px。
+ * 贴底判据看的是那一帧的距底差，所以「上滚一点点」在鼠标上同样存在 —— 只要首帧位移
+ * 落进阈值，下来的那一拍 chunk 就把视口拽回底部（实测 `scrollTop` 1582 → 2048，一次 +466px）。
+ *
+ * 因此 B9 / B10 不回放 CDP `mouse.wheel` 的「一次到底 100px」，而是**回放实测的逐帧曲线**
+ * （`window.__NOTCH_100`）并在首帧之后塞一拍 chunk。这样旧写法（`dist <= 8`）必红，
+ * 而一次性到底的 100px 在两版上都是绿的 —— 那个量级测不出这个故障。
+ *
+ * ## 已知残留（故意不断言）
+ *
+ * 无。曾经的残留——「细档（1 行 ≈ 33px 一格，首帧 0.57px）下 `AT_BOTTOM_EPS = 1` 也会重新武装，
+ * 13ms 后那一拍 chunk 把 `scrollTop` 从 1582 拽到 2048」——已由方向判据 + 0.5 容差关上，
+ * 由 **B11** 钉住。
+ *
+ * ## 方向判据的风险面：回到底部必须还能恢复跟随
+ *
+ * 恢复跟随改成「位置 + 方向」后，唯一可能被改坏的是「用户自己回到最新」这条路：
+ * 如果加方向后回不去，等于把 bug 换成「永远回不到最新」，比原 bug 更糟。三条入口各有用例：
+ *   B3  程序/用户滚回底部（逐段下滚，只有 scroll 事件）
+ *   B12 拖滚动条到最底（无 wheel / touch / key，只有 scroll 事件；详见下）
+ *   键盘 `Ctrl+End` / `PageDown` 到底 —— 走的是浏览器自身滚动，同样只有 scroll 事件，
+ *   与 B12 同一条路径（另在真机探针里验过，见回报）
  *
  * ## 反向验证（`--break`）
  * 把源码临时改成旧写法（贴底阈值 8px / 落位 `a.scrollTop + delta`），B 类必须变红。
@@ -65,7 +92,9 @@ function writeBreakCopy() {
       'return el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_EPS',
       'return el.scrollHeight - el.scrollTop - el.clientHeight <= 8'
     ],
-    /* ② 落位公式回到双算式 */
+    /* ② 恢复跟随退回「只看位置」（没有方向条件） */
+    ['const atBot = isTail && !movingUp && atBottomOf(el)', 'const atBot = isTail && atBottomOf(el)'],
+    /* ③ 落位公式回到双算式 */
     ['writeScrollTop(el, now + delta + drift)', 'writeScrollTop(el, a.scrollTop + delta)']
   ]
   for (const [from, to] of subs) {
@@ -81,13 +110,22 @@ function staticChecks() {
   const raw = fs.readFileSync(BREAK ? BREAK_FILE : CONV, 'utf8')
   const code = stripComments(raw)
 
-  chk(/const AT_BOTTOM_EPS = 1\b/.test(code) || BREAK, 'S1 贴底容差常量为 1px（只容取整误差）')
+  chk(/const AT_BOTTOM_EPS = 0\.5\b/.test(code) || BREAK, 'S1 贴底容差为 0.5px（挡住 0.57px 的细档首帧，又容得下 0.14px 取整误差）')
   chk(code.includes('return el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_EPS') || BREAK,
     'S2 贴底判据集中在 atBottomOf()，容差走 AT_BOTTOM_EPS')
   /* onScroll 里恢复跟随必须走 atBottomOf，而不是任何像素区间 */
   const iScroll = code.indexOf('const onScroll = ')
-  const iResume = code.indexOf('const atBot = isTail && atBottomOf(el)', iScroll)
+  const iResume = Math.max(
+    code.indexOf('const atBot = isTail && !movingUp && atBottomOf(el)', iScroll),
+    code.indexOf('const atBot = isTail && atBottomOf(el)', iScroll)
+  )
   chk(iScroll > 0 && iResume > iScroll, 'S3 onScroll 用 atBottomOf(el) 判是否贴底')
+  /* 恢复跟随必须是双条件：位置 + 方向。方向由前后 scrollTop 差算出（拖滚动条也会触发 scroll），
+     且比较容差是 0.01 而不是 1 —— 1px 的宽限会把 0.57px 的细档首帧漏成「没在往上」 */
+  const iMovingUp = code.indexOf('const movingUp = top < prevTop - 0.01', iScroll)
+  const iDouble = code.indexOf('const atBot = isTail && !movingUp && atBottomOf(el)', iScroll)
+  chk(iScroll > 0 && iMovingUp > iScroll && iDouble > iMovingUp || BREAK,
+    'S10 恢复跟随 = 位置贴底 且 不是向上（movingUp 取自前后 scrollTop 之差，容差 0.01）')
   /* 反向：源码里不许再出现「<= 8 / <= STICK_RESUME_PX」这类把上滚当贴底的写法 */
   chk(!code.includes('STICK_RESUME_PX'), 'S4 已无 STICK_RESUME_PX（8px 口径彻底移除）')
   chk(!/dist <= [2-9]/.test(code), 'S5 没有把「几像素内」当成贴底的写法')
@@ -223,9 +261,65 @@ window.__bootShort = async (w, h) => {
   return pos()
 }
 window.__state = pos
+/*
+ * ── 真滚轮的逐帧位移曲线 ──
+ *
+ * 鼠标**一档 100px** 在 Chrome 上不是一次跳过去的，而是被浏览器做成分帧动画：
+ * 实测（本机 Windows，user32 mouse_event 打真实 Chrome 窗口，逐帧差分 scrollTop）
+ * 共 11 帧、约 166ms、首帧只有 **1.71px**，中段峰值 16px。
+ * 判据里回放这条曲线，因为「上滚一点点被当成回到底部」的那个窗口，**整个都在这几帧里**：
+ * 一次到底的 100px（CDP mouse.wheel 就是这种）永远跨不过阈值，测不出这个故障。
+ */
+window.__NOTCH_100 = [1.71, 5.15, 8.57, 12, 14.28, 16, 12.29, 12, 9.14, 5.15, 1.71]
+window.__notchCurve = (px) => window.__NOTCH_100.map((d) => d * (px / 100))
+/**
+ * 回放「用户滚一格」：先派真 wheel 事件（组件靠它 detach），再按实测曲线逐帧位移，
+ * 并在**第 1 帧之后**塞一拍 chunk —— 真实流式就是在这个窗口里到达的。
+ *
+ * 位移必须相对当前值减（浏览器动画本来就是相对应用 delta）。写成绝对位置的话，
+ * 被打回底部之后下一帧又被拉回原位，恰好把这个故障盖掉。
+ */
+window.__replayNotch = async (px, opt) => {
+  const o = opt || {}
+  const el = scroller()
+  if (o.reset !== false) {
+    el.scrollTop = el.scrollHeight
+    await sleep(50)
+  }
+  window.dispatchEvent(new WheelEvent('wheel', { deltaY: -px, bubbles: true }))
+  const curve = window.__notchCurve(px)
+  const dists = []
+  const tops = []
+  const at = () => +(el.scrollHeight - el.scrollTop - el.clientHeight).toFixed(2)
+  for (let i = 0; i < curve.length; i++) {
+    el.scrollTop = el.scrollTop - curve[i]
+    await new Promise((r) => requestAnimationFrame(r))
+    dists.push(at())
+    tops.push(+el.scrollTop.toFixed(2))
+    if (i === 0 && o.tick !== false) await window.__tick(9000 + i, 4)
+  }
+  await sleep(60)
+  dists.push(at())
+  tops.push(+el.scrollTop.toFixed(2))
+  /* tops 是判别「被拽回」的硬证据：用户正在往上滚，scrollTop 只该减小；
+     任何一次 +几像素的**跳回底部**都只可能来自「恢复跟随 → 补写贴底」。 */
+  return { dists, tops, btn: !!jumpBtn() }
+}
+
 window.__btn = () => !!jumpBtn()
 window.__top = (v) => { scroller().scrollTop = v }
 window.__toBottom = () => { const el = scroller(); el.scrollTop = el.scrollHeight }
+/* 「拖滚动条」的等价模型：逐段改 scrollTop，**不派 wheel / touch / key**，
+   产生的只有 scroll 事件 —— 与真拖滚动条在事件层面完全一致（真机拖拽另在探针里验过）。 */
+window.__stepDownToBottom = async (step) => {
+  const el = scroller()
+  let guard = 0
+  while (el.scrollHeight - el.scrollTop - el.clientHeight > 0 && guard++ < 200) {
+    el.scrollTop = Math.min(el.scrollHeight, el.scrollTop + (step || 60))
+    await new Promise((r) => requestAnimationFrame(r))
+  }
+  return pos()
+}
 window.__sh = () => scroller().scrollHeight
 window.__sleep = sleep
 window.__ready = true
@@ -426,6 +520,102 @@ async function runCases(page) {
       label: '「回到最新」按钮：距底 4px 不打扰、300px 时出现',
       ok: !near && far,
       detail: `4px 时显示=${near}，300px 时显示=${far}`
+    })
+  }
+
+  /* ── B9 鼠标滚轮一档（100px，按实测的分帧动画回放）：不得被拽回底部 ──
+     为什么必须按帧回放：真滚轮一档 100px 是浏览器分帧动画，首帧位移只有 1.71px。
+     贴底判据看的是**那一帧的距底差**，所以故障窗口整个落在动画头两帧。
+     一次性到底的 100px（CDP mouse.wheel）跨不过阈值，两个版本都「通过」，没有鉴别力。 */
+  {
+    await boot(20, 4, 900, 620)
+    await aim()
+    const r = await page.evaluate(() => window.__replayNotch(100, { tick: true }))
+    const d = r.dists
+    const drops = d.slice(1).map((x, i) => x - d[i]).filter((x) => x < -1)
+    const grew = d[d.length - 1] - d[0]
+    put({
+      id: 'B9',
+      label: '鼠标滚轮上滚一档（100px，真实分帧动画）后继续流式：dist 只涨不跌',
+      ok: drops.length === 0 && grew > 90,
+      detail: `逐帧 dist ${d.join(',')}；共涨 ${round(grew)}px（应 >90），回退帧 ${drops.length} 个（应 0）；一档后距底 131px 未过 200px 提示线，按钮不出现是对的（见 B8）`
+    })
+  }
+
+  /* ── B10 连续 5 档 × 100px：每一档都不得被打回，累计应涨 500px 上下 ── */
+  {
+    await boot(20, 4, 900, 620)
+    await aim()
+    const all = []
+    let btn = false
+    for (let k = 0; k < 5; k++) {
+      const r = await page.evaluate((reset) => window.__replayNotch(100, { tick: true, reset }), k === 0)
+      all.push(...r.dists)
+      btn = r.btn
+    }
+    const drops = all.slice(1).map((x, i) => x - all[i]).filter((x) => x < -1)
+    const grew = all[all.length - 1] - all[0]
+    put({
+      id: 'B10',
+      label: '鼠标连续上滚 5 档（每档 100px）后仍在流式：累计 dist 只涨不跌、按钮出现',
+      ok: drops.length === 0 && grew > 450 && btn,
+      detail: `逐帧 dist 首/末 ${all[0]}→${all[all.length - 1]}，共涨 ${round(grew)}px（应 >450），回退帧 ${drops.length} 个（应 0），按钮=${btn}`
+    })
+  }
+
+  /* ── B11 细档（1 行 ≈ 33px 一格）连滚 3 档：首帧只有 0.57px，旧写法必被拽回 ──
+     这是「位置判据单独用」的残留窗口：0.57px 落在 1px 容差内，13ms 后那一拍 chunk
+     把 scrollTop 从 1582 拽到 2048。方向判据 + 0.5 容差后必须 0 次回退。 */
+  {
+    await boot(20, 4, 900, 620)
+    await aim()
+    const all = []
+    const tops = []
+    let btn = false
+    for (let k = 0; k < 5; k++) {
+      const r = await page.evaluate((reset) => window.__replayNotch(33, { tick: true, reset }), k === 0)
+      all.push(...r.dists)
+      tops.push(...r.tops)
+      btn = r.btn
+    }
+    /* 细档的 dist 判据不够灵敏：拽回只把这一拍的 0.57px + 内容增量一起吃掉，dist 曲线看不出来。
+       硬证据是 scrollTop 有没**往上跳回** —— 用户正在上滚，scrollTop 只该减小。 */
+    const jumps = tops.slice(1).map((x, i) => x - tops[i]).filter((d) => d > 2)
+    const grew = all[all.length - 1] - all[0]
+    put({
+      id: 'B11',
+      label: '细档上滚 5 格（每格 33px，首帧 0.57px）后仍在流式：不被拽回（scrollTop 不得跳回）',
+      ok: jumps.length === 0 && grew > 150,
+      detail: `共涨 ${round(grew)}px（应 >150），拽回跳变 ${jumps.length} 次（应 0，跳回量 ${jumps.map(round).join('/') || '无'}），按钮=${btn}`
+    })
+  }
+
+  /* ── B12 拖滚动条到最底必须能恢复跟随（加方向判据后的主要风险面）──
+     拖滚动条不走 wheel / touch / key，但一定产生 scroll 事件，方向照样算得出来。
+     若这条坏了，等于把「输出时跳」换成「永远回不到最新」，比原 bug 更糟。 */
+  {
+    await boot(20, 4, 900, 620)
+    await aim()
+    await wheel(-300)
+    await sleep(120)
+    const detached = await st()
+    /* 只改 scrollTop、不派任何输入事件 —— 与拖滚动条到底事件层面等价 */
+    const bottom = await page.evaluate(() => window.__stepDownToBottom(60))
+    await sleep(120)
+    /* 恢复跟随后继续流式：每拍都应贴底 */
+    const dists = []
+    for (let k = 0; k < 6; k++) {
+      await sleep(20)
+      await tick(k, 4)
+      dists.push((await st()).dist)
+    }
+    await sleep(60)
+    const end = await st()
+    put({
+      id: 'B12',
+      label: '拖滚动条到最底（只有 scroll 事件、无 wheel/key）恢复自动跟随',
+      ok: detached.dist > 250 && round(bottom.dist) <= 1 && dists.every((d) => d <= 1) && end.dist <= 1,
+      detail: `脱离后 dist=${detached.dist}，滚到底 dist=${round(bottom.dist)}，之后 6 拍流式 dist=${dists.map(round).join(',')}`
     })
   }
 

@@ -97,7 +97,7 @@ export type BoardScreen =
  * - `drafts` 只看草稿（保留原筛选项）
  *
  * 为什么不用原来那种「一个 filter 枚举」：那是**互斥**的（全部/我负责的/我创建的/草稿 只能选一个），
- * 而搜索 + 停滞 + 缺失天生可以叠加（「搜索里含密钥、且停滞超 7 天、且没写报告」是合理诉求）。
+ * 而搜索 + 停滞 + 缺失天生可以叠加（「搜索里含密钥、且停滞超 7 天、且一条评论都没有」是合理诉求）。
  * 互斥枚举做不了这件事，硬塞进去就会出现「点了停滞就丢掉搜索词」。
  */
 interface BoardFilters {
@@ -691,9 +691,15 @@ export function BoardPane({
   async function setDecisionStatus(
     cardId: string,
     decisionId: string,
-    status: BoardDecision['status']
+    status: BoardDecision['status'],
+    supersedes?: string,
+    replace?: boolean
   ): Promise<void> {
-    const r = await boardApi().setDecisionStatus(cardId, decisionId, status)
+    /* 第 4 个参数是 `supersedes`（只有 `superseded` 要）；第 6 个是 `replace`（只有「确认带 replaces 的
+       候选」要，`false` = 仅采纳新的）。`BoardDecisionStatusInput.replace` 已在 shared 定义、主进程按
+       `input.replace !== false` 消费、preload 也已把它塞进 `taskboard:set-decision-status` 的载荷
+       （第 5 个 `rejectReason` 这里不填，确认不需要驳回理由）。 */
+    const r = await boardApi().setDecisionStatus(cardId, decisionId, status, supersedes, undefined, replace)
     if (r.ok) {
       await reload()
     } else {
@@ -812,7 +818,7 @@ export function BoardPane({
     }
   }, [screen])
 
-  /** 给一次提交加评论。**不套三段校验**：这是 CR 式评审意见，不是结构化报告。
+  /** 给一次提交加评论。**不套任何格式校验**：这是 CR 式评审意见，写什么由人定。
    *
    * `parentId` 有值 = 二级回复（回复某条提交评论）。传的是被点的那个 id 原样：
    * 指一级还是二级由服务层归一（与卡评论同口径），界面不重复这层判断。
@@ -908,7 +914,7 @@ export function BoardPane({
           }
           /* 属性行里就地改状态：与拖拽走同一条 `setColumn`，不另写一份改列逻辑。 */
           onChangeColumn={(col) => void setColumn(card.id, col)}
-          onSetDecisionStatus={(id, status) => setDecisionStatus(card.id, id, status)}
+          onSetDecisionStatus={(id, status, supersedes, replace) => setDecisionStatus(card.id, id, status, supersedes, replace)}
           onSetDecisionStage={(id, stage) => setDecisionStage(card.id, id, stage)}
           onSetDecisionRejectReason={(id, reason) => setDecisionRejectReason(card.id, id, reason)}
           onRejectDecision={(id, reason) => rejectDecision(card.id, id, reason)}

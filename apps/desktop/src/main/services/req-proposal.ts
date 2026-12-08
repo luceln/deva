@@ -11,8 +11,9 @@
  * 1. **不新增看板写入路径**。`board_create` 建草稿是**工具本身的既有行为**（方案 §10 的裁定：
  *    那不算 M1 引入的副作用），本文件只额外记一条边车。别在这里调 `createCard` / `setColumn` /
  *    `addDecision`——那三类写入全部留到 M2 的 `chat:resolve-req`。
- * 2. **不进 `pendingAsk` / `pendingPlan`**。这几张卡是「可选确认」，不阻塞本轮继续跑；
- *    真要阻塞，AI 该用 `ask_user` / `exit_plan` 表达。所以同会话可以并存多张。
+ * 2. **不进 `pendingAsk` / `pendingPlan` / `pendingAskMain`**。这几张卡是「可选确认」，不阻塞本轮继续跑；
+ *    真要阻塞，AI 该用 `ask_user` / `exit_plan` 表达；要问主智能体一句话，用 `ask_main`（它走 `pendingAskMain`，
+ *    会挂住那一轮等答复）。所以同会话可以并存多张。
  * 3. **不做确认写入**。`confirmed` caller、`chat:resolve-req`、`confirmCreateAndClaim` 全在 M2。
  *
  * ## 为什么判据是「工具调用事实」而不是 AI 的措辞
@@ -89,10 +90,39 @@ export function seedForDraft(cardId: string, sessionTitle: string): ReqProposalS
 /** `board_propose_decision` → D 卡（决策候选）。卡号 / 标题从卡取；结论与 stage 由调用方传入（M2：进种子）。 */
 export function seedForDecision(
   cardId: string,
-  decision: { conclusion: string; stage: 'semantic' | 'scope' | 'detail'; reason: string; decisionId?: string }
+  decision: {
+    conclusion: string
+    stage: 'semantic' | 'scope' | 'detail'
+    reason: string
+    decisionId?: string
+    /** 这条候选打算取代的那条决策 id（`board_propose_decision` 的 `supersedesDecisionId`）。 */
+    replacesDecisionId?: string
+  }
 ): ReqProposalSeed | null {
   const c = getCard(cardId)
   if (!c) return null
+  /*
+   * 取代对象的**快照**：按 id 在同一张卡的 `decisions` 里查那条旧决策，抄下当时的结论与理由，
+   * 连同**当时的状态**（界面要按它决定措辞：目标待确认时不能说「将取代一条已确认决策」）。
+   * 为什么抄而不是留 id：见 `ReqDecisionReplaces` —— 种子存的是提议时刻的样子，
+   * 旧条事后被改 / 被删都不该让这张历史卡变样。
+   *
+   * 查不到、或目标已经不在「待确认 / 已确认」→ **整个 `replaces` 键不出现**（不给半个壳）：
+   * 界面按这个键在不在决定出不出三选项，给个空壳会画出「将取代『』」。
+   * 走到这一步的隐患已经被 `addDecision` 的 `invalid-target` 在提议阶段拦住，这里只是
+   * 读旧数据（导入的板 / 手改的 board.json）时的兜底——两边各兜自己那一侧。
+   */
+  const target = decision.replacesDecisionId
+    ? c.decisions?.find((d) => d.id === decision.replacesDecisionId)
+    : undefined
+  /*
+   * 目标必须还有「可被取代」的余地：只有待确认 / 已确认的决策能被取代。
+   * 构造点显式收窄 `status`（协议里 `status` 必填），拿不到就整个键不出现。
+   */
+  const replaces =
+    target && (target.status === 'proposed' || target.status === 'confirmed')
+      ? { id: target.id, status: target.status, conclusion: target.conclusion, reason: target.reason }
+      : undefined
   return {
     kind: 'reqdecision',
     cardId: c.id,
@@ -104,7 +134,9 @@ export function seedForDecision(
     reason: decision.reason,
     stage: decision.stage,
     /* 落板后那条决策的 id，供确认 / 驳回按 id 精确定位（旧边车没有则不写）。 */
-    ...(decision.decisionId ? { decisionId: decision.decisionId } : {})
+    ...(decision.decisionId ? { decisionId: decision.decisionId } : {}),
+    /* 打算取代的那条（快照）；没这个意图、或目标已不可被取代时不带这个键。 */
+    ...(replaces ? { replaces } : {})
   }
 }
 

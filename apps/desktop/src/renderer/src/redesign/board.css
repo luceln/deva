@@ -1060,7 +1060,10 @@
    `max-width` 是这页好看与否的分水岭：不封顶时正文会拉到 1400px 宽，
    一行 40 多个字，读起来就是「HTML 裸页面」。参考值（按 1568px 宽截图折算）：
    Jira 主栏 ~900px、Linear 正文 ~560px、Notion 正文 ~700px。
-   这里取 900px 并居中：既保住阅读行长，又不至于两侧空太多。 */
+   这里取 900px 并居中：既保住阅读行长，又不至于两侧空太多。
+   **这条只管整页主栏（`.bd__detailwrap`）。** 区块内部不要再按「阅读测度」另加
+   `max-width`：决策列表曾给每条再封一层 520，结果整块内容只占容器左半边、
+   与同页签的提交/动态不一致（见 `.bd__dechd` 的注释）。列表面宽由主栏决定。 */
 .bd__detailwrap {
   display: flex;
   flex: 1;
@@ -3285,29 +3288,33 @@
   justify-content: flex-end;
 }
 
-/* ══════════════ 决策区块（W2） ══════════════
-   每条决策是一张矮卡片：结论一行（带状态角标），下面被否方案 / 理由两行带标签的小字，
-   底行是模块标签 + 谁定的 + 状态动作。
-   **不做边框卡片**：这一列整体已经是一个区块，每条再包一层框会变成「框里套框」，
-   与评论区的观感不一致（评论区也是无框、靠间距分组）。用一条左侧细线与区块标题区分层次。 */
+/* ══════════════ 决策区块 ══════════════
+   一条决策自上而下四层：结论（14px/600 + 右侧状态徽标）→ 主体正文（13px）→ 模块短名 →
+   折叠起来的「未采用此方案 / 范围与层级」，最后一行靠右是状态动作。
+
+   ## 为什么是这个顺序（三条都来自用户对着截图的反馈）
+
+   1. **「未采用此方案」排在正文之后、并且收进折叠**。它说的是「这条决策采纳的方案之外还
+      否掉了什么」，不是「这条决策为什么被否」；旧版把它排在理由上方，被读成后者
+      （用户原话「否掉了这一行有歧义」）。现在只在要对照时才展开。
+   2. **左侧 2px 色轨按状态上色，`confirmed` 透明**。板上多数决策是已确认，给它染色等于满屏
+      噪音；留着这条轨道是为了让「待确认 / 已驳回 / 已失效」在滚动时能被余光抓到。
+   3. **结论装饰只给两种，且不许共用**：`superseded` 划删除线（定过、被推翻），
+      `rejected` 打 ✕ + 降灰（从没定过）。旧版两者共用删除线，正是「看不出哪个真被否决」的根因。
+
+   ## 为什么不做边框卡片
+   这一列整体已经是一个区块，每条再包一层框会变成「框里套框」，与评论区的观感不一致
+   （评论区也是无框、靠发丝线分组）。 */
 /* ══════════ 决策列表：一份「结论优先」的阅读型日志 ══════════
  *
- * 用户原始反馈：「决策感觉有点乱，看的眼花，数量多了不太行」。诊断出的四条（都是量出来的）：
+ * 用户原始反馈：「决策感觉有点乱，看的眼花，数量多了不太行」。量出来的四条：
+ * 正文一行 69 个汉字（远超中文 35~45 字/行的舒适区）、结论与理由只差 1px 字号、
+ * 条目之间只隔 12px 且竖线对比度 1.54:1、三处次要文字 3.44:1。
  *
- * 1. **正文一行 69 个汉字**（12px 铺满 830px）——远超阅读舒适区（中文约 35~45 字/行），
- *    这是「眼花」的主因。眼睛每行回溯距离太长，几条一叠就糊。
- * 2. **层级没拉开**：结论 13px/400 与理由 12px/400 只差 1px 字号，400 多字的理由在视觉上
- *    反压过结论。扫读时抓不到「这条定了什么」。
- * 3. **分组太弱**：三条之间只隔 12px，左侧那条 `--border-strong` 竖线对比度仅 1.54:1、
- *    几乎看不见，整块糊成一片，数量一多就没有条目边界。
- * 4. **三处次要文字 3.44:1**（`--fg-subtle`），低于正文 4.5:1。
- *
- * 空间主张：主路径是「先扫结论 → 只挑关心那条读理由」。所以
- *   - 结论升为该条的**标题**（14px/600），权重领读；
- *   - 正文收窄到可读测度（约 38 个汉字/行），不再横贯整屏；
- *   - 条目之间用**发丝分隔线 + 大幅纵向留白**（16px）建边界，取代那条看不见的竖线——
- *     复用本项目既有的列表分隔写法（`.cf-setrow + .cf-setrow { border-top }`），不另造；
- *   - 条目内部：结论→明细 6px、明细→底部操作 12px，逐级放松（上紧下松，标题才立得住）。 */
+ * 空间主张（这一轮沿用并加了一条折叠）：主路径是「先扫结论 → 只挑关心那条读理由」。
+ *   - 结论 14px/600 当标题，正文 13px 收窄到约 38 汉字/行；
+ *   - 条目之间发丝线 + 16px 纵向留白建边界（复用 `.cf-setrow + .cf-setrow` 的列表语汇）；
+ *   - 低频但必须可查的（未采用的替代方案、范围与层级）收进 `<details>`，一条决策从 6 行降到 3 行。 */
 .bd__decs {
   list-style: none;
   margin: 0;
@@ -3322,43 +3329,73 @@
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  padding: 16px 0;
+  padding: 16px 0 16px 12px;
   /* 条目分隔：全宽发丝线（`--border`，与 `.cf-setrow` 同一套列表语汇）。 */
   border-top: 1px solid var(--border);
+  /* 状态色轨：**2px 常驻**，四态四色（待确认 accent / 已确认 success / 已驳回 danger /
+     已失效 border-strong）。保留 `transparent` 兜底只是为了让「万一新增第五种状态」时
+     不错位——正文左缘靠这 2px 对齐，删掉会让条目横向参差。 */
+  border-left: 2px solid transparent;
+}
+.bd__dec--proposed {
+  border-left-color: var(--accent);
+}
+/* 「已确认」：真实数据里它常占满整页（用户本机 64 条全是它），不上轨就整页没有状态。
+   用 `--success`（主题里既有语义色，不新调十六进制）：绿在视觉重量上比紫/红轻，
+   排「待确认 > 已驳回 > 已确认 > 已失效」的第三位，符合「已定的不用抢注意力」。 */
+.bd__dec--confirmed {
+  border-left-color: var(--success);
+}
+.bd__dec--rejected {
+  border-left-color: var(--danger);
+}
+.bd__dec--superseded {
+  border-left-color: var(--border-strong);
 }
 /* 第一条不要顶线（上面就是区块标题），上留白也收掉，紧贴标题。 */
 .bd__dec:first-child {
   border-top: 0;
   padding-top: 2px;
 }
-/* 已失效：结论加删除线 + 文字降为 muted。**不再整条 `opacity`**——
- *   整条变淡会把同一条里的「恢复」按钮一起压灰，看起来像禁用（而它其实是误否定后的
- *   唯一退路）；也会让 11px 的字段名跌到 4.5:1 以下。改用「文字降色 + 删除线」，
- *   语义（这条不作数了）不减，控件仍可读可点。 */
-.bd__dec.is-superseded .bd__decconcl {
+/* 已失效：**定过、后来被另一条推翻** → 结论划删除线 + 降灰。
+ *   不整条 `opacity`：那会把同一条里的「恢复」按钮一起压灰，看起来像禁用
+ *   （而它其实是误否定后的唯一退路）；也会让 11px 的字段名跌到 4.5:1 以下。 */
+.bd__dec--superseded .bd__decconcl {
   text-decoration: line-through;
   color: var(--fg-muted);
 }
-.bd__dec.is-superseded .bd__decreason span:last-child {
+.bd__dec--superseded .bd__decreason span:last-child {
   color: var(--fg-muted);
 }
 /* 已驳回：**从没定过、提议当场被否**（与「已失效」的「定过又被推翻」是两回事）。
-   结论同样划删除线 + 降灰，徽标见 `.cf-badge.bd__decbadge--rejected`。
-   只灰「提议理由」那一行（AI 写的），**人写的驳回理由保持正文色**——它才是这条记录的正文。 */
-.bd__dec.is-rejected .bd__decconcl {
-  text-decoration: line-through;
+   **不划删除线**——删除线的语义是「这句曾经成立、现在作废」，而驳回的决策从没成立过；
+   旧版两者共用删除线，用户看不出哪个真被否决。改用结论前的 ✕ + 降灰。
+   降灰只给结论和折叠区里的提议理由（AI 写的），**人写的驳回理由是主体正文，保持正文色**。 */
+.bd__dec--rejected .bd__decconcl {
   color: var(--fg-muted);
 }
-.bd__dec.is-rejected .bd__decreason:not(.bd__decreason--reject) span:last-child {
+.bd__dec--rejected .bd__decreason span:last-child {
   color: var(--fg-muted);
+}
+/* 「这条没被采纳」的叉号：比删除线弱、比什么都没有强。`aria-hidden`——读屏读结论就够，
+   多读一个「叉」是无意义噪音（语义已由徽标「已驳回」承担）。 */
+.bd__decx {
+  margin-right: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--danger);
 }
 .bd__dechd {
   display: flex;
   align-items: flex-start;
   gap: var(--space-2);
   min-width: 0;
-  /* 结论与正文共用一个阅读栏宽，右缘对齐。 */
-  max-width: min(100%, 520px);
+  /* **不封顶**：决策条目是**列表项**（结论 + 理由 + 元信息），与同一张卡的提交 / 动态同类，
+     占满容器宽度。这里曾写 `max-width: min(100%, 520px)`，结果内容只占容器左边一块、
+     右半边空着（1568 视口下约 520/886），而提交、动态页签都是满宽——用户一眼看出
+     「只有决策这个页签不占满」。
+     **别再改回 520**：那个值来自第 1060 行附近的说明，管的是**描述页签的 Markdown 长文**
+     （阅读型正文，一行太宽会难读）。决策列表不是长文，可读性靠字号、字号档差与折叠控制。 */
 }
 /* 结论 = 这一条的标题。字重从 400 提到 600、字号 13→14，与正文拉开明确一档，
    扫读时先抓「定了什么」。（craft floor：obvious scale and weight steps。） */
@@ -3373,6 +3410,215 @@
   /* 长结论折行，不截断：决策的结论是这条记录的主干，截一半就没法读了。 */
   word-break: break-word;
 }
+/* 主体正文：这条决策「实际定的是什么」（已驳回时是「为什么被否」）。
+   13px——比结论小一档、比字段名大一档；行高 1.75，与结论、元信息同宽（不设 `max-width`，
+   见 `.bd__dechd` 的注释）。
+   `pre-wrap`：人写的驳回理由带换行，不保留就塌成一行、几层意思挤成一句。 */
+.bd__decbody {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+.bd__decbodytext {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--fg);
+  min-width: 0;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+/* 缺驳回理由时那句「用户未说明理由」是占位说明，不是正文，降一档灰。 */
+.bd__decbodytext.is-muted {
+  color: var(--fg-muted);
+}
+/* 长正文折 3 行：`-webkit-line-clamp` 是本仓唯一稳的按行截断（只跑 Chromium）。
+   **按字符数决定要不要折**（见 `LONG_TEXT_CHARS`），不按行数——行数随容器宽度变，
+   同一条决策在宽窗窄窗里时而有「展开全文」时而没有，看着像 bug。 */
+.bd__decbodytext.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+/* 「展开全文 / 收起」：`.btn` 的 30px 固定高与左右内距在这里会把一段正文撑开，
+   压成纯文字按钮（仍是 `.btn` 体系，焦点环与禁用态照旧）。 */
+.bd__decbodymore {
+  height: auto;
+  min-height: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--accent);
+}
+/* 已失效的「被『XX』取代」：一句话说明它为什么作废，比只有一个灰徽标有用。
+   不设 `max-width`，与结论/理由同宽（列表项占满容器，见 `.bd__dechd` 的注释）。 */
+/* 两行「取代关系」共用一档排版，只是方向说法不同：
+     · `.bd__decsuccline`＝已失效条目「被『X』取代」
+     · `.bd__decreplacesline`＝待确认候选「将取代『X』」（确认的后果预告，紧贴结论、在按钮之前）
+   11.5px 弱化行：它是元信息，不能压过结论；但也不进折叠区（后果要被看见）。 */
+.bd__decsuccline,
+.bd__decreplacesline {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  word-break: break-word;
+}
+/* 主行的模块短名：认得出落在哪个文件就够，完整 scope 在折叠区里原样保留。 */
+.bd__decsline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.bd__decscope--short {
+  max-width: 220px;
+}
+/* 裁决时刻：主行右侧、与提交区 `.bd__committime` / 验收区 `.bd__verifytime` 同一档
+   （12px、`--fg-subtle`）。`margin-left:auto` 把它推到阅读栏右缘，模块名在左、时间在右，
+   扫读时两列各自成线；`tabular-nums` 让四条日期数字等宽、竖着看不错位。 */
+.bd__decdecided {
+  margin-left: auto;
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 折叠区（未采用的替代方案 / 提议理由 / 范围与层级）：默认收起。
+   `<details>` 自带展开语义与键盘可达，不自己管状态。
+   与结论/正文同宽（不设 `max-width`）：折叠区里的字段行左缘必须跟正文左缘一条线。 */
+.bd__decmore {
+  min-width: 0;
+}
+.bd__decmorehd {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  user-select: none;
+  /* 去掉浏览器默认的三角标记，换成自己的 chevron（默认三角的尺寸/基线各平台不一）。 */
+  list-style: none;
+}
+.bd__decmorehd::-webkit-details-marker {
+  display: none;
+}
+.bd__decmorehd:hover {
+  color: var(--fg);
+}
+/* 图标对齐靠 flex（容器已是 `inline-flex`）：在 flex 行盒里 `vertical-align` 不生效。 */
+.bd__decmoreicon {
+  flex: none;
+  transition: transform 0.12s ease;
+}
+.bd__decmore[open] .bd__decmoreicon {
+  transform: rotate(90deg);
+}
+/* 展开后的内容**缩进一格 + 一条发丝竖线**：读起来是「这条决策的补充材料」，
+   不是又一个兄弟条目（兄弟之间用的是全宽横线，两种线不会混）。 */
+.bd__decmorebody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 0 15px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+/* 取代者选择块：**单列**（标签独占一行、列表拿满整行宽度）。
+   刻意不复用 `.bd__decreason`——那是「字段名：值」的两列语汇，而这里是一整块选择控件：
+   按两列排时左列只有 6 个字的标签、下面四行候选全挤在右列，左边留一大块空白、右边被压窄，
+   候选还得截得更短（用户反馈「左边就空了」）。 */
+.bd__decsupersedebox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+/* 选择块占满整行宽度（它不再是右列的子项），行数多时也不会被挤成窄条。 */
+.bd__decsupersedelist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bd__decsupersedeopt {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  cursor: pointer;
+}
+.bd__decsupersedeopt:hover {
+  border-color: var(--border-strong);
+}
+/* 选中态：主题色描边 + 淡底，与 `.cf-seg__opt.is-on` 同一套语汇（都是「你选了这一个」）。 */
+.bd__decsupersedeopt.is-on {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+/* radio 与徽标顶对齐后，跟第一行文字在一条线上（正文 12.5px/1.5 → 首行中线约 9px）。 */
+.bd__decsupersedeopt > input[type='radio'] {
+  flex: none;
+  margin: 3px 0 0;
+}
+/* 结论片段：**允许折两行**（`-webkit-line-clamp: 2`，同 `.bd__dtabs .bd__detailtitle` 的做法）。
+   一行装 30 来字，多数结论直接看全，不必悬停；超过 `SUPERSEDE_PICK_CHARS` 才截断，
+   截断处靠 `title` 给全文。行高沿用 1.5，两行 ≈ 38px。 */
+.bd__decsupersedetext {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+/* 徽标不参与压缩，且在两行行高里居中——它对齐的是整块文字，不是第一行。 */
+.bd__decsupersedeopt .cf-badge {
+  flex: none;
+  align-self: center;
+}
+/* 取消 / 确认落在这块自己的右下角（这里不是 `.bd__decreasonedit` 的子项了）。 */
+.bd__decsupersedebox > .bd__decacts {
+  align-self: flex-end;
+  padding-top: 2px;
+}
+/* 状态筛选 chips：决策 ≥3 条才渲染（见 `DecisionFilterBar` 的注释）。
+   复用 `.cf-seg` 的分段语汇——它就是「一组互斥选项」，与层级选择同一个控件，不另造 chip 样式。
+   **必须双类**：`.cf-seg` 自带 `margin-left: auto`（它原本是右对齐的层级选择器），
+   单靠 `.bd__decfilter` 是同级选择器、按加载顺序会被它压掉，结果 chips 飞到行尾（实测）。 */
+.cf-seg.bd__decfilter {
+  margin-left: 0;
+  flex-wrap: wrap;
+  align-self: flex-start;
+}
+.bd__decfilter__opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+/* 计数用等宽数字：切换筛选时 chip 宽度不跳，点起来不「跑」。 */
+.bd__decfilter__n {
+  font-size: 11px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.bd__decfilter__opt.is-on .bd__decfilter__n {
+  color: inherit;
+  opacity: 0.7;
+}
 .bd__decrejected,
 .bd__decreason {
   display: flex;
@@ -3380,8 +3626,8 @@
   font-size: 12px;
   line-height: 1.65;
   min-width: 0;
-  /* 收窄到可读测度：中文约 38 字/行（用 px 而非 ch——`ch` 是西文数字宽，中文会算成 ~21 字，过窄）。 */
-  max-width: min(100%, 520px);
+  /* 不封顶：与结论/正文同宽。这个组合（`.bd__decreason` / `.bd__decrejected`）是折叠区与
+     驳回理由里的「字段名：值」行，左缘跟正文对齐即可，不需要自己的阅读栏宽度。 */
 }
 /* 理由 = 要读的正文，用正文色（`--fg`，13.1:1），不压灰。 */
 .bd__decreason {
@@ -3398,12 +3644,17 @@
   /* 用户填的驳回理由带换行：不 pre-wrap 会塌成一行，几行意思挤成一句。 */
   white-space: pre-wrap;
 }
-/* 驳回理由输入框：`.cf-textarea` 自带边框与焦点光圈（不手写内联样式，免得露出浏览器默认框），
-   这里只压矮——驳回理由一般一两行，不解 `.cf-textarea` 默认的 96px 撑高整条决策。 */
-.bd__decinput {
-  min-height: 54px;
+/* 驳回理由输入框：`.cf-textarea` 自带边框与焦点光圈（不手写内联样式，免得露出浏览器默认框）。
+   高度给到 120px：驳回理由常是三四行（实测本机 mock 那条就有 2 段），
+   压到 54px 时第三行以后被裁掉、要滚着看自己写的字，等于看不见正在编辑什么。
+   `resize: vertical` 让更长的理由能手动拉开，不靠猜。 */
+/* **必须双类**：`.cf-textarea` 的 `min-height: 96px` 与本文件的加载顺序竞不过
+   （`board.css` 在 `redesign.css` 之前进 bundle），单靠 `.bd__decinput` 压不动它，实测仍 96px。 */
+.cf-textarea.bd__decinput {
+  min-height: 120px;
   font-size: 12.5px;
   line-height: 1.55;
+  resize: vertical;
 }
 /* 就地编辑块：输入框在上、保存/取消在右下（与卡里其它「改一处」的收尾位置一致）。 */
 .bd__decreasonedit {
@@ -3416,19 +3667,18 @@
 .bd__decreasonedit .bd__decacts {
   align-self: flex-end;
 }
-/* 「驳回理由」这一行：值是**人写的正文**，保持 `--fg`，不跟着「已驳回」降灰。 */
-.bd__decrejectreason {
-  color: var(--fg);
-}
-/* 字段名（「否掉了」「理由」）：固定宽度让两行正文左缘对齐成一条。
-   原为 `--fg-subtle`(3.44:1)，达不到 4.5；抬到 `--fg-muted`(6.5:1)。
-   与正文同色时靠**字号（11 vs 12）与上对齐**区分主次，不靠更淡的灰。 */
+/* 字段名（「未采用此方案」「提议理由」）：与值同一行、不许折行。
+   固定最小宽度的作用变了一半：现在一条决策里最多只有一行带字段名（另一行是主体正文，
+   没有标签），所以不必再追求多行左缘严格对齐，但**必须 `nowrap`**——
+   6 个汉字的「未采用此方案」在 52px 里会折成「未采用此 / 方案」两行（实测）。
+   原为 `--fg-subtle`(3.44:1)，达不到 4.5；抬到 `--fg-muted`(6.5:1)。 */
 .bd__declabel {
   flex: none;
-  width: 52px;
+  min-width: 52px;
   color: var(--fg-muted);
   font-size: 11px;
   padding-top: 1px;
+  white-space: nowrap;
 }
 .bd__decft {
   display: flex;
@@ -3437,14 +3687,11 @@
   gap: var(--space-2);
   /* 明细 → 操作条：比段内 6px 更松，把「可操作的一行」和「要读的正文」分出来。 */
   margin-top: 6px;
-  /* **操作条回到与正文同一个阅读栏**：原来 `.cf-seg` 自带 `margin-left: auto`
-     把「语义/范围/细节」分段控件推到整行最右，与它所属的那条决策隔着
-     七百多像素空白，眼睛要在左右两端来回跳——这是「乱」的第二个来源。
-     限宽到正文栏后，模块标签 · 层级紧随正文左缘排布，归属一目了然；
-     栏内放不下时按 `flex-wrap` 换行（比分推到对岸更好读）。
-     状态按钮不在这里（在 `.bd__decactrow`）：底栏宽度装不下它，`flex-wrap` 一换行
-     就会把「否掉」甩成一颗孤零零的按钮。 */
-  max-width: min(100%, 520px);
+  /* **分段控件不许被推到对岸**：`.cf-seg` 自带 `margin-left: auto`，会把「语义/范围/细节」
+     顶到整行最右，与它所属的那条决策隔着几百像素空白，眼睛要在左右两端来回跳——
+     这是「乱」的第二个来源。靠下面 `.bd__decft .bd__decstage { margin-left: 0 }` 收住，
+     不再靠 `max-width` 限宽（限宽是上一版的做法，它顺带把整个决策区压窄了，见 `.bd__dechd`）。
+     状态按钮不在这里（在 `.bd__decactrow`）。 */
 }
 /* 决策区里分段控件不推到对岸：它属于这条决策，跟着正文走。 */
 .bd__decft .bd__decstage {
@@ -3456,18 +3703,21 @@
    只作用于决策区，不动通用按钮/分段控件的全局观感。 */
 .bd__decft .btn:focus-visible,
 .bd__decacts .btn:focus-visible,
-.bd__decft .cf-seg__opt:focus-visible {
+.bd__decft .cf-seg__opt:focus-visible,
+.bd__decfilter .cf-seg__opt:focus-visible,
+.bd__decmorehd:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-/* 状态操作行：单独一行、靠右，与正文同一个阅读栏（520）——位置在理由之后、元信息之前。
+/* 状态操作行：单独一行、靠右——位置在理由之后、元信息之前。
    **不许把它挂回 `.bd__dechd`**：「已驳回」的徽标 + 两颗按钮 ≈ 260px，标题会被压到两行
    （截图实证）。靠右与 `.autotaskcard__cfoot` 一致（底部动作行都靠右）。
-   `max-width` 与 `.bd__dechd` / `.bd__decreason` 取同一个值，按钮右缘才跟正文右缘对齐。 */
+   不设 `max-width`：`justify-content: flex-end` 让它贴住整条决策的右缘，而结论/正文/折叠区
+   现在也都不封顶，于是按钮右缘与正文右缘天然对齐（上一版靠两边各写一个 520 实现对齐，
+   那个 520 正是把决策区压窄的元凶，见 `.bd__dechd`）。 */
 .bd__decactrow {
   display: flex;
   justify-content: flex-end;
-  max-width: min(100%, 520px);
 }
 /* 状态操作（确认 / 否掉 / 恢复 / 重新考虑）：装在 `.bd__decactrow` 里；
    `.bd__decreasonedit` 里的输入框收尾按钮也复用它（那边由父级 `align-self: flex-end` 靠右）。
@@ -3505,6 +3755,18 @@
 .bd__decbadge {
   flex: none;
   white-space: nowrap;
+}
+/* 「已确认」徽标：success 绿，但**权重压在待确认（`.is-accent`）之下**——
+   已确认是「已经定了、不用你动手」，待确认是唯一等人动作的，不能让前者比后者还响。
+   降权重的手法是「同色系、不铺淡底、中性色往上混」：
+     - 底：`--bg-inset`（中性），而 `.is-accent` 是 accent 实心淡底 → 一眼能分出「实心=待办」；
+     - 字：success 混 28% `--fg-muted`，比纯 success 稳、不刺眼；
+     - 边：success 混 58% `--border`，细看有绿、远看几乎是分隔线。
+   为什么不干脆用纯灰：那就跟「已失效」撞了（灰色是终态中最弱的一档），四态要能互不相同。 */
+.cf-badge.bd__decbadge--confirmed {
+  color: color-mix(in srgb, var(--success) 72%, var(--fg-muted));
+  border-color: color-mix(in srgb, var(--success) 42%, var(--border));
+  background: var(--bg-inset);
 }
 /* 「已驳回」徽标：danger 红（与「已失效」的中性灰分开——一个是从没定过，一个是定过又被推翻）。
    **必须双类**：`.cf-badge` 是单类，单靠单类会被基础类按加载顺序压掉（实测会显示成中性灰）。 */
@@ -3696,6 +3958,30 @@
   font-weight: 400;
   color: var(--fg-subtle);
   font-variant-numeric: tabular-nums;
+}
+
+/* 页签上的「最后动过」：**普通灰字**，比计数再弱一档（计数是「有多少」，时间是「多久没动」）。
+   只有落后整卡的那块加 `.is-lag` 提一档——凡是加亮过的颜色都会被读者当成「要处理」，
+   每个页签都亮等于一个都不亮（理由见 `board-shared` 的 `blockLagging`）。
+   加亮用 `--warning` 而不新增颜色：design-system 只有单一强调色，风险提示已有既有语义。 */
+.bd__tabt {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bd__tabt.is-lag {
+  color: var(--warning);
+}
+
+/* 详情页的留痕缺口摘要：`.cf-setrow__note--warn` 是 11px 橙字、`flex: none` + `nowrap`
+   （它是给设置行用的），这里是一整句、必须能换行，所以显式放开并给一点上边距。 */
+.bd__gapswarn {
+  display: block;
+  margin-top: 8px;
+  white-space: normal;
+  line-height: 1.55;
 }
 
 /* 内容区：**不再自己滚**。整页滚动由 `.bd__dtabs` 承担（页签栏 sticky 吸附）；
@@ -3969,18 +4255,15 @@
 
 /* 缺段警告：安静的小提示块（原型 `.c-warn`：warning 10% 底 + 26% 边 + `--radius-sm`），
    放在元信息下、正文上，不再顶在大标题上。 */
-.bd__cwarn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  align-self: flex-start;
-  font-size: 11.5px;
+/* 提交前的「带证据」提示（`commentHasEvidence`）：**普通灰字**，不是警告。
+   起因：`.deva/art/article.md` 3.4 要的是「评论带 sha / CR link / 验证证据」，只该在提交前
+   提一句。橙色警告会把一条合法评论（补充说明、回复提问）说成「你有问题」，那正是要删掉的形态。
+   长句要能换行：`.cf-setrow__note` 在 `.cf-setrow` 里带 `nowrap`，这里显式放开。 */
+.bd__cevidence {
+  display: block;
+  margin-top: 6px;
+  white-space: normal;
   line-height: 1.5;
-  color: var(--warning);
-  background: color-mix(in oklab, var(--warning) 10%, transparent);
-  border: 1px solid color-mix(in oklab, var(--warning) 26%, transparent);
-  padding: 4px 9px;
-  border-radius: var(--radius-sm);
 }
 
 /* 二级回复：**大幅左缩进 + 整体小一档 + 无任何分隔线**，让人一眼看出「嵌在一级下面的回复组」。
@@ -4378,16 +4661,16 @@
 .bd__tlitem {
   position: relative;
   display: flex;
-  gap: 12px;
-  padding: 0 0 16px 0;
+  gap: 10px;
+  padding: 0 0 14px 0;
   min-width: 0;
 }
 /* 竖线：从当前圆点往下贯穿到下一条（用伪元素 + 绝对定位，最后一条自然不延长） */
 .bd__tlitem::before {
   content: '';
   position: absolute;
-  left: 3px;
-  top: 12px;
+  left: 6px;
+  top: 22px;
   bottom: 0;
   width: 1px;
   background: var(--border);
@@ -4398,16 +4681,22 @@
 .bd__tlitem:last-child::before {
   display: none;
 }
-.bd__tldot {
+/* 类型图标：**只做辅助**，类型靠旁边的文字标签认（色盲可读）。
+   宽 13、`flex: 0 0 auto`，竖线从图标中心（left:6px）往下走——图标窄，线落在字形中间即可。 */
+.bd__tlkind {
   flex: 0 0 auto;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  margin-top: 5px;
-  background: var(--accent);
-  /* 与左侧竖线对齐（线在 left:3px，点直径 7 → 居中于 3.5px）。 */
+  display: block;
+  width: 13px;
+  height: 13px;
+  margin-top: 3px;
+  color: var(--fg-subtle);
   position: relative;
   z-index: 1;
+  /* 竖向虚线从图标后面穿过：给图标补一层底色把它盖住，否则线会切进字形。 */
+  background: var(--bg);
+}
+.bd__tlkind svg {
+  display: block;
 }
 .bd__tlbody {
   min-width: 0;
@@ -4446,6 +4735,46 @@
   color: var(--fg-subtle);
   white-space: nowrap;
 }
+/* 类型标签：**文字优先**（色盲可读），11px、600、中性色。
+   刻意不用 accent 色——里程碑阶段那格已经是 accent，两类标签同色会分不清哪个是「类型」。
+   `one thing one label`：一条记录只挂一个类型标签，阶段名是它的补充信息、排在其后。 */
+.bd__tltype {
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-muted);
+  letter-spacing: 0.02em;
+}
+/* 主文本行：文本 + 状态徽标（决策状态 / 验收结果）。基线对齐，长文本省略而不是换行顶掉徽标。 */
+.bd__tlrow {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+/* 提交的短 sha：等宽，方便和 `git log` 对。 */
+.bd__tlsha {
+  flex: 0 0 auto;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+/* 次要信息（提交作者 / 评论作者）。 */
+.bd__tlmeta {
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+}
+/* 右上角的条数：「共 12 条」。与标题行同一基线，不做成按钮。 */
+.bd__tlcount {
+  font-size: 11px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 「加载更多」：时间线下方居中，与列表左缘留出图标列的空位（13 + 10）。 */
+.bd__tlmore {
+  margin: 4px 0 0 23px;
+}
 .bd__tldetail {
   font-size: 12.5px;
   line-height: 1.55;
@@ -4462,6 +4791,15 @@
 .bd__dsechd--row {
   justify-content: space-between;
   width: 100%;
+}
+/* 标题行里的 `<h2>`：只保留语义，排版交给 `.bd__dsechd`（h2 自带 1.5em 字号与上下 margin，
+   不清掉会在 12px 的小标签行里撑出一个大标题）。 */
+.bd__dsechdtxt {
+  margin: 0;
+  font: inherit;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 /* 标题行里的 `.cf-seg` 要**抹掉从 `.bd__dsechd` 继承来的排版**（uppercase / 字距 / 600 字重），
    否则英文选项被转成大写、选中态与看板顶部分段也不一致。`.cf-seg` 自带 margin-left:auto，

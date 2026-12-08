@@ -208,9 +208,11 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
       lines: [
         { type: 'hunk', text: '@@ -600,3 +600,11 @@' },
         { type: 'ctx', text: "      commentPlaceholder: '写下你的评论…',", oldNo: 600, newNo: 600 },
-        /* 这段 diff 讲的是「补评论缺段提示」那个改动。产物删掉后不能还留着加
-           `artifactExpand` / `artifactAdd` 的词条——那些键在仓库里已不存在，点进提交会自相矛盾。 */
-        { type: 'add', text: "      commentMissingSection: '这份评论缺一段：{name}',", newNo: 601 },
+        /* 这段 diff 讲的是「补评论输入框提示」那个改动。产物删掉后不能还留着加
+           `artifactExpand` / `artifactAdd` 的词条——那些键在仓库里已不存在，点进提交会自相矛盾。
+           2026-12-08 起三段校验整段删了，`commentMissingSection` 也不再存在，这里换成现存的那个键，
+           免得 diff 里出现一个当前源码里查不到的键。 */
+        { type: 'add', text: "      commentEvidenceHint: '没带提交 sha 或验证结果；如果这条只是补充说明，可以直接发。',", newNo: 601 },
         { type: 'add', text: "      commentSubmit: '提交评论',", newNo: 602 },
         { type: 'add', text: "      commentEmpty: '先写点内容再提交',", newNo: 603 }
       ]

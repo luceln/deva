@@ -544,6 +544,8 @@ function reqCardBlock(
       cardTitle: seed.cardTitle,
       status: status === 'pending' ? 'pending' : status === 'accepted' ? 'accepted' : 'rejected',
       cardId: seed.cardId,
+      /* 取代对象是种子里存好的快照，原样搬（没有就整个键不出现）；见 `ReqDecisionReplaces`。 */
+      ...(seed.replaces ? { replaces: seed.replaces } : {}),
       ...(entry.error ? { error: entry.error } : {})
     }
 

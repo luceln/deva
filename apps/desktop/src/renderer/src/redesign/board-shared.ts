@@ -8,6 +8,8 @@
  */
 import type { BoardCard, BoardColumn, BoardDecision } from '../../../shared/board-protocol'
 import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
+/* 留痕缺口的判定只在主进程写一份，这里直接复用（`board-record-gaps.ts` 是纯函数、不碰 fs / electron）。 */
+import { recordGaps, STALE_DAYS, type RecordGap } from '../../../main/services/board-record-gaps'
 import type { LucideIcon } from 'lucide-react'
 import { Inbox, MessageCircleQuestion, ClipboardList, Hammer, CircleSlash } from 'lucide-react'
 
@@ -212,61 +214,249 @@ export const COLUMN_EMPTY_ICON: Record<RendererColumn, LucideIcon> = {
 }
 
 /**
- * 评论报告必须写到的三段（界面约定，不是协议约定——board-protocol.ts:71 明确说协议不定义段数）。
+ * 这条评论带没带「可回溯」的东西：提交 sha、代码块，或 PASS / FAIL 这类验证结论。
  *
- * **每一项既是校验比对的 Markdown 二级标题，也是拦截提示里显示给用户的名字。**
- * 以前这里是 `{ heading, label }` 两个字段：校验比对 `heading`，提示显示 `label`，
- * 结果提示教用户写「读了什么」，而校验只认「事实源读取」——照提示写满三段仍被拦住，
- * 用户卡在死循环里。一个字段从根上没机会不一致：提示说什么，就是该写的标题。
+ * 出处：`.deva/art/article.md` 3.4 的硬要求「每条评论都带 commit link、CR link 和验证证据，
+ * 方便后续回溯」。**只用来在提交前出一句建议，不拦截**——「补充说明」型评论（取舍过程、
+ * 阻塞、回复提问）本来就是合法的一类（用户 2026-12-08 在 #35 确认的口径），不该被格式卡住。
+ *
+ * sha 取 7–40 位十六进制（`git rev-parse --short` 与完整 sha 都在内），大小写都认。
  */
-export const REPORT_SECTIONS: readonly string[] = ['事实源读取', '关键发现', '待确认口径']
-
-/** 从 Markdown 里取出二三级标题正文（`## xxx` / `### xxx`）。
- *  评论报告段用二级标题；这里放宽到三级，是因为正文里常有 `## 段` 下嵌 `### 子项`，
- *  只认二级会把子项当段。一级标题不取：文档大标题不承担「这一段讲什么」的职责。 */
-export function headingsOf(md: string): string[] {
-  const out: string[] = []
-  for (const line of md.split('\n')) {
-    const m = /^#{2,3}\s+(.+?)\s*$/.exec(line)
-    if (m) out.push(m[1])
-  }
-  return out
+export function commentHasEvidence(body: string): boolean {
+  if (/\b[0-9a-f]{7,40}\b/i.test(body)) return true
+  if (body.includes('```')) return true
+  return /\b(PASS|FAIL)\b/.test(body)
 }
 
-/** 评论缺哪几段（返回该写的标题）。空数组表示合规。
- *  空内容不在这里判：`submit()` 已提前用 `commentEmpty` 提示，那段语义不同（还没开始写 vs 写偏了）。 */
-export function missingReportSections(body: string): string[] {
-  const heads = headingsOf(body)
-  return REPORT_SECTIONS.filter((s) => !heads.includes(s))
+/* ══════════════════════ 留痕缺口（复用主进程同一套判定） ══════════════════════ */
+
+/**
+ * 这张卡该有的留痕，哪些是空的。
+ *
+ * **判定本身一行都不在这里写**：直接调主进程的 `recordGaps`（纯函数，不 import electron / fs，
+ * 渲染层可以安全 import）。缺口口径同时驱动会话回执、看板列表、结项准入与 `board_get`，
+ * 在这里另写一份必然漂移——漂了就是满屏假缺口。
+ *
+ * ## 投放前必须剔父卡
+ *
+ * `recordGaps` 只看单张卡，看不出「谁有子卡」；父卡自己的账在子卡上（`closeoutGate` 对此有豁免），
+ * 不剔就是父卡固定报一串假缺口。**剔除有两道，两处都要有**（实测过：只留一道时父卡仍会漏报或漏剔）：
+ *  - 这里按 `cards[]` 判：有别的卡 `parentId` 指向它 → 父卡；
+ *  - 详情页（`BoardCardDetail`）另按 `kids.length > 0` 判：它手上就是自己的子卡，不依赖整张板。
+ *
+ * 判据是协议的扁平 `parentId` 链，不用 `children` 之类不存在的字段。
+ */
+export function gapsOf(card: BoardCard, _cards: BoardCard[], now: number): RecordGap[] {
+  if (_cards.some((c) => c.parentId === card.id)) return []
+  return recordGaps(card, now)
 }
 
 /**
- * **这条评论**缺哪几段——三段模板校验只对 AI 生效。
+ * 卡面徽标：这个缺口值不值得挂到卡上。**只在「实现中」和「已结项」两列 + 只挂硬事实缺口**。
  *
- * ## 为什么人写的不校验
- *
- * 三段模板（`## 事实源读取` / `## 关键发现` / `## 待确认口径`）是**AI 交报告**的约定：
- * 它干完活要说清「读了什么、发现什么、还要你定什么」。人不是来交报告的——
- * 用户原话的场景是「人写一句『这里不对』」，那种句子天生没有这三段。
- *
- * 不改的效果（改前实测）：人写一句「原因列该自带主语」，提交后正文上方挂一条橙色
- * 「这份评论缺一段：事实源读取、关键发现、待确认口径」。那是在用人不理解也不该遵守的格式
- * 去指责人，而人只会照做一次然后不再写评论。
- *
- * ## 判据用 `authorId`
- *
- * 不用 `authorName`（可能被改成中文名）、不用 `systemNote`（那只标系统留痕）。
- * 用户本人的 id 恒为 `'user'`（`BOARD_HUMAN_CALLER`），角色 / 成员的 id 都不是它，
- * 所以「人 vs AI」就等价于「authorId 是不是 user」。**二级回复同样按作者判**：
- * 人回复 AI 的一句「还是不对」一样不该被拦。
+ * 两道门槛，缺一个都会刷屏：
+ *  - **列**（用户 2026-12-08 拍板）：待澄清列没有决策、没有提交都是正常的（还没开始谈），
+ *    全列显示会让用户学会忽略徽标，正是要防的「自动痕迹变噪音」。这两列缺留痕才是真问题。
+ *    「已结项」不是一个 column，`closedAt` 有值即可（结项只写 `closedAt`、`column` 不动）。
+ *  - **种类**：`stale` 不挂。它是「7 天没动」的时间流逝，不是漏写；拿它当徽标，任何卡放够一周
+ *    都会亮（含留痕一条不缺的卡），徽标立刻失去区分力。要提醒「很久没动」的是卡面已有的停滞天数，
+ *    不必再加一个徽标说同一件事。
  */
-export function missingSectionsOf(comment: { authorId: string; body: string; systemNote?: string }): string[] {
-  /* 系统留痕不是报告（理由见 `BoardComment.systemNote`）。 */
-  if (comment.systemNote) return []
-  /* 人写的不套 AI 的报告模板。 */
-  if (comment.authorId === 'user') return []
-  return missingReportSections(comment.body)
+export function showsBadgeFor(card: BoardCard, kind: RecordGap['kind']): boolean {
+  /* ⚠️ 列必须按**卡自己的 `column`** 判，不能拿 `BoardColumnView` 传进来的 `column` 参数：
+     那是「这一列在渲染什么」，卡在自己的 `column` 之外也会被渲染到（已结项卡停在「实现中」
+     —— 结项只写 `closedAt`，列不动），判断一混就会出现「同一张卡在两处结论不同」。 */
+  if (card.column !== 'building' && !card.closedAt) return false
+  return kind !== 'stale'
 }
+
+/**
+ * 区块级最近活动（毫秒；该区块一条都没有时返回 `null`）。
+ *
+ * 页签上「多久没动过」全靠它，数据全是现成字段，不新增协议字段。
+ * 决策用 `createdAt`（提议时刻）而不是 `decidedAt`：**这里的口径是「这个区块有没有进新东西」**，
+ * 裁决时刻只出现在被裁决的那条上，用它会让「刚提了新候选」的区块显示成没动过。
+ */
+export type CardBlock = 'decisions' | 'commits' | 'verify' | 'comments' | 'activity'
+
+export function blockLastAt(card: BoardCard, block: CardBlock): number | null {
+  const list: number[] = []
+  const push = (at: number | undefined): void => {
+    if (typeof at === 'number' && Number.isFinite(at)) list.push(at)
+  }
+  if (block === 'decisions') for (const d of card.decisions ?? []) push(d.createdAt)
+  if (block === 'commits') for (const c of card.commits ?? []) push(c.at)
+  if (block === 'verify') for (const v of card.verifications ?? []) push(v.createdAt)
+  if (block === 'comments') for (const c of card.comments ?? []) push(c.createdAt)
+  if (block === 'activity') for (const m of card.milestones ?? []) push(m.at)
+  return list.length ? Math.max(...list) : null
+}
+
+/**
+ * 页签时间要不要**高亮**：该区块落后整卡至少 `STALE_DAYS` 天时才算「明显落后」。
+ *
+ * 阈值**复用 `recordGaps` 的 `STALE_DAYS`**，不在界面另定一个 7——两处各算一次必然漂移。
+ *
+ * 为什么不是每个页签都同等强调：每个页签都挂一个「3 天前」，读者两天就学会无视它；
+ * **时间只有有落差时才是信息**（用户 2026-12-08 的原话转述）。所以只把「落后于整卡」的那块
+ * 挑出来加亮，其余按普通灰字。
+ */
+export function blockLagging(card: BoardCard, block: CardBlock, _now: number): boolean {
+  const at = blockLastAt(card, block)
+  if (at === null) return false
+  const whole = Math.max(card.updatedAt ?? 0, card.createdAt ?? 0)
+  return whole - at >= STALE_DAYS * 86400000
+}
+
+/**
+ * 缺口种类 → i18n 键。**措辞不在判定层写**：`recordGaps` 的 `detail` 是给 AI 看的事实句
+ * （「已推进到「实现中」，卡上还没有任何决策」），界面上要的是短名（「还没有决策」），
+ * 一行里拼四条长句读不动。两处说的是同一件事，各自用自己的语气。
+ */
+export function gapKeyOf(kind: RecordGap['kind']): string {
+  return `cf.board.gap_${kind.replace(/-/g, '_')}`
+}
+
+/* ══════════════════════ 留痕时间线（详情页「动态」页签） ══════════════════════ */
+
+/**
+ * 时间线一条的类型。**顺序即同刻并列时的显示序**（下面的 `KIND_ORDER`）：
+ * 同一毫秒里发生的事，人的因果直觉大致是「先有验证、才落决策、才结项」，其次才是评论。
+ */
+export type TimelineKind = 'milestone' | 'commit' | 'decision' | 'comment' | 'verification'
+
+/** 同刻（`at` 相等）时谁排前面。稳定排序的兜底，避免同一份数据两次渲染顺序不同。 */
+const KIND_ORDER: Record<TimelineKind, number> = {
+  milestone: 0,
+  verification: 1,
+  decision: 2,
+  commit: 3,
+  comment: 4
+}
+
+export interface TimelineEntry {
+  /** React key：`类型:id`。五类 id 空间各自独立，不拼类型会撞。 */
+  key: string
+  kind: TimelineKind
+  at: number
+  /** 主文本（里程碑标题 / 提交信息首行 / 结论 / 评论正文 / 验收标题）。 */
+  text: string
+  /** 次要文本：里程碑阶段名（i18n 键，不在纯函数里翻）/ 提交作者 / 评论作者。 */
+  meta?: string
+  /** 提交的完整 sha。短 sha 是**显示**格式（`shortSha`），渲染层需要原文才能不丢信息。 */
+  sha?: string
+  /** 决策的状态、验收的结果——徽标与 PASS/FAIL 用。 */
+  state?: string
+  /** 里程碑附带的提交或 CR 引用。 */
+  link?: { kind: 'commit' | 'cr'; ref: string }
+}
+
+/**
+ * 五类留痕合并成一条时间线，**按时间倒序**（最新在上）。
+ *
+ * ## 为什么是「合并」而不是再存一份
+ *
+ * 用户 2026-12-08 提：「让 AI 知道自己做的看板，里面的内容都多久没动了。」这个问题的答案
+ * 散在五个数组里，每个数组只回答自己那一格。合并成一条时间线才能一眼看出「上次动是什么时候、
+ * 动的是哪一块」。**零协议改动**：这五类的时刻字段本来就有，不新增 `card.timeline[]`
+ * （多一份就要多一份同步，五处写入方各漏一次就长期不一致）。
+ *
+ * ## 只放「已经发生的事实」，不放状态转移
+ *
+ * 换列 / 认领 / 搁置**不在数据模型里**（协议不存状态转移历史），所以这里不造。
+ * 换列现在是里程碑的一种（主进程在换列时回刷里程碑），以里程碑出现是对的——同一件事
+ * 只该有一个入口，别再单独造一套。
+ *
+ * ## 排序口径
+ *
+ * 严格按 `at` 倒序；`at` 相同按 `KIND_ORDER`。**缺失时刻的条目排最后**（`-Infinity` 不好比较，
+ * 这里用 `at ?? 0` 并把「有没有时刻」单独判断——老提交可能没有 `at`，它仍然该出现在时间线里，
+ * 只是没法定位到某一天）。
+ */
+export function cardTimeline(card: BoardCard): TimelineEntry[] {
+  const out: TimelineEntry[] = []
+
+  for (const m of card.milestones ?? []) {
+    out.push({
+      key: `milestone:${m.id}`,
+      kind: 'milestone',
+      at: m.at,
+      text: m.title,
+      /* 阶段名存 i18n 键，翻译交给渲染层：纯函数里没有 `t`。 */
+      meta: MILESTONE_STAGE_I18N_KEY[m.stage],
+      link: m.link
+    })
+  }
+  for (const c of card.commits ?? []) {
+    out.push({
+      key: `commit:${c.sha}`,
+      kind: 'commit',
+      at: c.at ?? 0,
+      text: firstLine(c.message),
+      meta: c.author,
+      sha: c.sha
+    })
+  }
+  for (const d of card.decisions ?? []) {
+    out.push({
+      key: `decision:${d.id}`,
+      kind: 'decision',
+      at: d.createdAt,
+      text: d.conclusion,
+      state: d.status
+    })
+  }
+  for (const c of card.comments ?? []) {
+    out.push({
+      key: `comment:${c.id}`,
+      kind: 'comment',
+      at: c.createdAt,
+      text: c.body,
+      meta: c.authorName
+    })
+  }
+  for (const v of card.verifications ?? []) {
+    out.push({
+      key: `verification:${v.id}`,
+      kind: 'verification',
+      at: v.createdAt,
+      text: v.title,
+      state: v.result
+    })
+  }
+
+  return out.sort((a, b) => {
+    if (b.at !== a.at) return b.at - a.at
+    return KIND_ORDER[a.kind] - KIND_ORDER[b.kind]
+  })
+}
+
+/** 里程碑阶段 → i18n 键。渲染层拿它调 `t()`；定义留在纯函数模块，免得两处各存一份映射。 */
+export const MILESTONE_STAGE_I18N_KEY: Record<BoardMilestoneStage, string> = {
+  clarify: 'cf.board.stageClarify',
+  plan: 'cf.board.stagePlan',
+  build: 'cf.board.stageBuild',
+  cr: 'cf.board.stageCr',
+  verify: 'cf.board.stageVerify',
+  close: 'cf.board.stageClose'
+}
+
+type BoardMilestoneStage = 'clarify' | 'plan' | 'build' | 'cr' | 'verify' | 'close'
+
+/** 提交信息只取首行：多行正文塞进时间线会把一条记录撑成一段。 */
+function firstLine(text: string): string {
+  const line = text.split(/\r?\n/)[0] ?? ''
+  return line.trim() || text.trim()
+}
+
+/**
+ * 时间线一页显示多少条。
+ *
+ * 为什么要有上限：五类合并后条数会超过任何单个页签——一张活跃卡上可能有 28 条评论 +
+ * 6 条决策 + 一批提交，一次全渲染既慢又没人读到底。50 是「一屏半左右、够看清最近发生了什么」
+ * 的量；再多就点「加载更多」，而不是给时间线装虚拟滚动（那是列表组件的事，这里不值得）。
+ */
+export const TIMELINE_PAGE = 50
 
 /**
  * 描述正文里的一条任务项（`- [ ]` / `- [x]`）。
@@ -524,21 +714,20 @@ export function matchesQuery(card: BoardCard, q: string): boolean {
 /* ══════════════════════ 缺失（missing） ══════════════════════ */
 
 /** 缺失口径。现在只有一条「该有的东西没有」。 */
-export type MissingKind = 'noReport'
+export type MissingKind = 'noComment'
 
 /**
  * 这张卡缺什么。返回 `null` 表示不缺。
  *
- * - `noReport`：**一条合规评论都没有**。判据用 `missingReportSections`，与详情页的橙色提示同源——
- *   否则会出现「详情页说缺段、筛选说没缺」这种自相矛盾。
+ * - `noComment`：**一条评论都没有**。只数「有没有」，**不判评论写得合不合某个格式**——
+ *   三段模板（事实源读取 / 关键发现 / 待确认口径）是二开时自造的界面约定，`.deva/art/article.md`
+ *   要的是「每条评论带 commit link、CR link 和验证证据」，不是段落标题必须三段；按三段算，
+ *   每条自由叙述的 AI 评论都会被标成「未写报告」（用户实测：所有评论上都挂着一条警告）。
  *
  * （原来的 `noArtifact` 口径随产物一起删掉了：这张板不再有产物这个对象。）
  */
 export function missingKindOf(card: BoardCard): MissingKind | null {
-  /* 口径与详情页同源（`missingSectionsOf`）：人写的一级评论也算「有报告」——
-     否则人写了一句「这里不对」，筛选里这张卡仍被标成「未写报告」，与详情页不显示警告矛盾。 */
-  const hasCompliant = card.comments.some((c) => missingSectionsOf(c).length === 0)
-  if (!hasCompliant) return 'noReport'
+  if (card.comments.length === 0) return 'noComment'
   return null
 }
 

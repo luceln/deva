@@ -23,11 +23,12 @@ import {
   toolSpecs,
   buildPlanTool,
   buildTodoTool,
+  flushTurnGapNotices,
   type ToolContext
 } from './tools'
 import { loadSkillInstructionsByName } from './skills'
 import { buildToolSearchTool, fitToolSearch, skillToolUsages, unknownUsages } from './tool-search'
-import { readMainTool, replyTaskTool, reportToMainTool, rootLabel } from './members'
+import { askMainTool, readMainTool, replyTaskTool, reportToMainTool, rootLabel } from './members'
 import { MEMBER_EXCLUDED, MEMBER_FOLDER_ONLY, UNATTENDED_EXCLUDED } from './tool-catalog'
 import { slashTokens } from '../../shared/slash'
 import { skillInvocationText } from './skill-invoke'
@@ -90,6 +91,7 @@ import {
 import {
   activeTurns,
   turnWaitMs,
+  clearAskMainUsed,
   recordTurnDuration,
   busySessions,
   busySince,
@@ -695,9 +697,9 @@ export async function runTurn(
       subagentTool,
       buildSendToSubagentTool(),
       // 项目成员：主对话的交互轮提供 create_member / member_send / member_stop，成员会话提供 read_main / report_to_main /
-      // reply_task；定时任务都不给。
+      // reply_task / ask_main；定时任务都不给。
       ...(isMember
-        ? [readMainTool(), reportToMainTool(), replyTaskTool()]
+        ? [readMainTool(), reportToMainTool(), replyTaskTool(), askMainTool()]
         : unattended
           ? handoffOwner
             ? [handoffTool(handoffOwner)]
@@ -798,7 +800,7 @@ export async function runTurn(
       // 项目成员：主对话的交互轮附成员名单、受理成员工具；成员会话受理 read_main / report_to_main / reply_task。
       listMembers: !unattended && !isMember ? () => memberListing(sessionId) : undefined,
       memberTool: isMember
-        ? (tc) => memberSideTool(sessionId, tc)
+        ? (tc) => memberSideTool(sessionId, tc, turnId)
         : !unattended
           ? (tc) => mainMemberTool(sessionId, tc, turnModel, turnId)
           : boundTask && ownerSession
@@ -886,6 +888,8 @@ export async function runTurn(
     activeTurns.delete(turnId)
     remoteTurns.delete(turnId)
     turnWaitMs.delete(turnId)
+    // ask_main 的「一轮只许一次」计数同样按轮清理（键是 turnId，不清理会随回合数一直涨）。
+    clearAskMainUsed(turnId)
     // 记录本轮真实输入 token 作为下轮压缩触发依据（比字符估算准，天然覆盖图片/工具）。
     // 缓存命中/写入量是纯观测字段（不参与任何判定），与 token 数同源同步——本轮没拿到真实
     // 用量（如秒中止）就整体不动，免得用 0 覆盖掉上一轮的有效读数。
@@ -966,6 +970,14 @@ export async function runTurn(
     // 本轮最后一步之后才结束的后台子智能体：它们的通知还在队列里，现在为它们起一轮（插入消息已起了一轮的，
     // 通知随那条消息一并带上）。用户刚按了停止就不起——通知留着，随下一条消息带给模型。
     if (endReason !== 'aborted' && !continued) wakeForNotices(sessionId)
+    /*
+     * 留痕缺口差集（#35 S4）：本轮碰过的卡与「上次提醒时的缺口」比一比，变了才入队。
+     *
+     * **必须排在 `wakeForNotices` 之后**：`wake:false` 只是不主动起轮，它照样参与 `takeNotices`
+     * 的合成——放在前面的话，若这一轮正好是为某个后台通知起的，缺口行会插进那次合成的消息里，
+     * 而它本该等用户下一次真实输入。放后面，队列里没有别的通知时它静静躺着，等下次输入带入。
+     */
+    if (endReason !== 'aborted' && !continued) flushTurnGapNotices(sessionId)
     // 成员会话：结论交回主对话（会话被删的不交）。插入的消息接着起了一轮的：本轮已送达的派发由本轮的最终回复交差，
     // 其余的（含用户直接说的话）等那一轮结束再交。
     if (isMember && !continued) {

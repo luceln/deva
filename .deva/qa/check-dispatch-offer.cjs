@@ -14,7 +14,7 @@
 const { readFileSync } = require('fs')
 const { join, dirname } = require('path')
 // 断言的对象是源码里的「真实代码」，不是注释——注释里常写出旧类名/旧函数名，不剥就会假绿（见 check-qa-no-comment-trap.cjs）。
-const { stripComments } = require('./lib/strip-comments.cjs')
+const { stripComments, sliceBraced } = require('./lib/strip-comments.cjs')
 
 const here = dirname(__filename)
 const repo = join(here, '..', '..')
@@ -516,10 +516,34 @@ try {
  * 但 releasePending 本身只用 Map 与 resolve，可以单独执行）。
  * 这样验的是「中止时到底解成什么」，而不是「源码里有这几个字」。
  */
+/*
+ * 边界**按括号配平**取，不再用 `indexOf('\n}')`——那假设函数体里没有顶格的 `}`。
+ * `58ddaff`（成员求援）往函数体里加了带注释的循环；一旦有人把某段写成顶格收尾，
+ * 截断点就落在函数中间：A8 仍「抽出了非空文本」，沙箱执行时才炸成
+ * `pendingAskMain is not defined`（CI #133 就是这条）。
+ * `sliceBraced` 是 `lib/strip-comments.cjs` 里既有的配平实现（`check-board-queue`、
+ * `check-bundle-wiring` 已在用）；`stateSrc` 已剥过注释，剩下的 `}` 都来自代码。
+ */
 const rpStart = stateSrc.indexOf('export function releasePending(')
-const rpEnd = stateSrc.indexOf('\n}', rpStart)
-const rpBody = rpStart >= 0 ? stateSrc.slice(rpStart, rpEnd + 2) : ''
-check(rpBody.length > 0, 'A8 releasePending 源码已抽出')
+const rpBrace = rpStart < 0 ? -1 : stateSrc.indexOf('{', rpStart)
+const rpBraced = rpBrace >= 0 ? sliceBraced(stateSrc, rpBrace) : null
+const rpBody = rpBraced === null ? '' : stateSrc.slice(rpStart, rpBrace) + rpBraced
+check(rpBrace < 0 || rpBraced !== null, 'A8 releasePending 的花括号能配平（函数体边界明确）')
+check(rpBody.length > 0, 'A8 releasePending 源码已抽出（按括号配平，不靠顶格 `}`）')
+
+/*
+ * 防回归：抽出来的函数体必须**完整**——五段循环都得在里面。
+ * 只断言首尾两个名字不够：这次坏掉的正是中间那几段（`pendingAskMain`），
+ * 那样断言仍然全绿。
+ */
+if (rpBody) {
+  const missingLoops = ['pendingAsk', 'pendingPlan', 'pendingAskMain', 'pendingMount', 'pendingDispatch'].filter(
+    (m) => !new RegExp('of\\s+' + m + '\\b').test(rpBody)
+  )
+  check(missingLoops.length === 0, 'A8b 抽出的函数体里五段循环都在（截取没落短）', missingLoops.length ? '缺：' + missingLoops.join(',') : `len=${rpBody.length}`)
+  /* 末尾必须是函数的闭合 `}`：再兜一次「截断点落在函数中间」。 */
+  check(/\}\s*$/.test(rpBody), 'A8c 抽出的函数体以闭合 `}` 收尾', JSON.stringify(rpBody.slice(-12)))
+}
 
 if (rpBody.length > 0) {
   // 反向验证：把 aborted 换回 declined（修复前的行为）
@@ -528,6 +552,7 @@ if (rpBody.length > 0) {
     const maps = {
       pendingAsk: new Map(),
       pendingPlan: new Map(),
+      pendingAskMain: new Map(),
       pendingMount: new Map(),
       pendingDispatch: new Map([
         ['d1', { turnId: 't1', sessionId: 's1', askedAt: 0, resolve: (v) => (got.d1 = v) }],
@@ -538,16 +563,17 @@ if (rpBody.length > 0) {
     const fn = new Function(
       'pendingAsk',
       'pendingPlan',
+      'pendingAskMain',
       'pendingMount',
       'pendingDispatch',
       `${patched}\nreturn releasePending`
-    )(maps.pendingAsk, maps.pendingPlan, maps.pendingMount, maps.pendingDispatch)
+    )(maps.pendingAsk, maps.pendingPlan, maps.pendingAskMain, maps.pendingMount, maps.pendingDispatch)
     fn('t1')
     check(JSON.stringify(got.d1) === JSON.stringify({ ok: 'aborted' }), 'A9 ★ 中止解成 { ok: "aborted" }（不是 declined）', JSON.stringify(got.d1))
     check(got.d2 === undefined, 'A10 只解指定轮次（别的轮次不动）')
     check(maps.pendingDispatch.has('d2') && !maps.pendingDispatch.has('d1'), 'A11 解开的条目从表里删掉')
   } catch (e) {
-    bad('releasePending 沙箱执行失败', e && e.message)
+    bad('releasePending 沙箱执行失败', `${e && e.message}｜抽出 ${rpBody.split('\n').length} 行，末行=${JSON.stringify(rpBody.split('\n').slice(-1)[0])}`)
   }
 }
 

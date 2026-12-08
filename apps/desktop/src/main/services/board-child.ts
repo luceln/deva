@@ -1,5 +1,7 @@
 import { BOARD_COLUMN_ORDER, type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
 import { isClosed, isDiscarded, persist, writableCard, type BoardClaimSource, touchClaim } from './board-store'
+/* 留痕字段判定与缺口检测共用一处（见 `board-record-gaps.ts` 的文件头）。 */
+import { missingCoreRecords } from './board-record-gaps'
 
 /**
  * 看板 · 子卡状态（主进程）：**AI 专属的写入口**。
@@ -285,10 +287,13 @@ export function closeoutGate(
   /* `dropped` 的卡豁免留痕：决定不做，自然没有提交/验收/决策可留。子卡未结算那道门仍然拦。 */
   const isDropped = card.childState === 'dropped'
   if (!isParent && !isDropped) {
-    const missing: string[] = []
-    if ((card.decisions ?? []).length === 0) missing.push('决策')
-    if ((card.verifications ?? []).length === 0) missing.push('验收')
-    if ((card.commits ?? []).length === 0) missing.push('提交')
+    /*
+     * 字段判定**不在这里写**：与缺口检测（`board-record-gaps.ts`）共用同一处
+     * `missingCoreRecords`。两套口径必然漂移，而漂了就是「结项说齐了、列表说缺一样」。
+     */
+    const missing = missingCoreRecords(card).map((k) =>
+      k === 'decision' ? '决策' : k === 'verification' ? '验收' : '提交'
+    )
     if (missing.length > 0) {
       return {
         ok: false,

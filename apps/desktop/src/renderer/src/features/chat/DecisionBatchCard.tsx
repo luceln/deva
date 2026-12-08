@@ -25,10 +25,19 @@
  *
  * 原位置隐藏靠 `DecisionBatchGate`（context 给一组 id），`BlockView` 渲染 D 卡时查这张表。
  *
+ * 同一张表还承载**待确认的 F 卡（`reqadvance` 列推进确认）**：它不聚合（一张就是一张），
+ * 但要同样浮到末尾——留在原位置时用户得往上翻一百多条才找得到。两种块粒度不同
+ * （D 按 `cardId` 归组、F 单张），「隐藏」却都只按 `block.id` 查表，所以共用一份集合：
+ * 见 `floatingCardIds` 与 `pendingAdvanceBlocks`。新增要浮起来的卡种时并入这里，别另建 context。
+ *
  * ## 边界
  *
- * - **默认收起**：只显示卡头（卡号 + 标题 + N 条），点「展开」才铺开列表；
- *   不记忆展开状态（会话切走再回来仍收起），避免长卡一直占屏；
+ * - **默认展开/收起按条数分档**：`decisions.length <= BATCH_OPEN_MAX`（5 条）默认展开，超过才收起
+ *   ——这是**用户确认决策的入口**，收起时卡头只有「N 条」，一条结论都看不到，必须先点一下才知道
+ *   要确认什么；而按卡分组后每组通常只有几条，短卡铺开的占屏有限。长卡（>5 条）仍会压掉大半屏，
+ *   保留折叠能力。分档只在**挂载时**算一次，之后不再跟随行数变化——用户确认几条让行数掉到 5 以下时，
+ *   不该突然自己弹开（他刚看过收起的样子）。
+ * - **不记忆展开状态**（会话切走再回来重新按条数分档）：上次展开是「当时要看」，下次进来未必；
  * - **默认全选**，可逐条取消；未勾选的保持 pending，不会被动到；
  * - **确认作用于勾选项**，**否决作用于全部**（见 `rejectAll` 注释里的理由）；
  * - **逐条串行**处置，不并发（并发下错误归属更难看清）；
@@ -37,7 +46,7 @@
  * - 通知（`board-notice`）按 session 合并，这里 toast 也**只发一行摘要**，不按条数刷屏。
  */
 import { createContext, useContext, useState } from 'react'
-import { Check, ChevronDown, Gavel, X } from 'lucide-react'
+import { Check, ChevronDown, Gavel, Replace, X } from 'lucide-react'
 import type { ChatMessage, ChatBlock } from '../../store/chat'
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
@@ -46,6 +55,7 @@ import { useChatActions } from '../../store/chat'
 import { reqErrorKey } from './RequirementCards'
 
 type ReqDecisionBlock = Extract<ChatBlock, { kind: 'reqdecision' }>
+type ReqAdvanceBlock = Extract<ChatBlock, { kind: 'reqadvance' }>
 
 /** 本会话里所有**待确认**的决策候选，按消息流出现顺序（同一 `block.id` 只算一次）。 */
 export function pendingDecisionBlocks(messages: ChatMessage[]): ReqDecisionBlock[] {
@@ -62,6 +72,46 @@ export function pendingDecisionBlocks(messages: ChatMessage[]): ReqDecisionBlock
     }
   }
   return out
+}
+
+/**
+ * 本会话里所有**待确认**的 F 卡（列推进确认），按消息流出现顺序（同一 `block.id` 只算一次）。
+ *
+ * 口径与 `pendingDecisionBlocks` 一致：缺省 = 待确认（老边车没有 `status` 的按待确认处理，
+ * 不能当成已完成藏起来——反了会把真正等用户点的那张卡藏掉）。`done` / `held` 不算。
+ *
+ * 为什么要浮起来：F 卡留在它当初那条工具调用旁边，而那条消息可能在一百多条之前——用户得
+ * 一路往上翻才找得到，找到之前甚至以为卡没生成（2026-12-08 用户实测报的）。
+ */
+export function pendingAdvanceBlocks(messages: ChatMessage[]): ReqAdvanceBlock[] {
+  const seen = new Set<string>()
+  const out: ReqAdvanceBlock[] = []
+  for (const m of messages) {
+    for (const b of m.blocks) {
+      if (b.kind !== 'reqadvance') continue
+      if ((b.status ?? 'pending') !== 'pending') continue
+      if (seen.has(b.id)) continue
+      seen.add(b.id)
+      out.push(b)
+    }
+  }
+  return out
+}
+
+/**
+ * 要浮到滚动内容末尾、**原位置不再画**的块 id：D 决策候选（进了聚合卡）+ 待确认 F 推进卡。
+ *
+ * 两者粒度不同（D 按 `cardId` 归组、F 是单张），但「原位置藏起来」只按 `block.id` 查表，
+ * 所以共用同一份集合、共用 `DecisionBatchGate`。`BlockView` 里两种块都查这张表。
+ */
+export function floatingCardIds(
+  groups: { decisions: { id: string }[] }[],
+  advances: { id: string }[]
+): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const g of groups) for (const d of g.decisions) ids.add(d.id)
+  for (const a of advances) ids.add(a.id)
+  return ids
 }
 
 /**
@@ -165,6 +215,15 @@ function n(template: string, n: number): string {
   return template.replace('{n}', String(n))
 }
 
+/**
+ * 条目数不超过这个值就**默认展开**（见 `open` 的注释）。
+ *
+ * 5 的依据：按卡分组后每组通常只有几条（实测 5 条），5 条铺开约 5 行结论 + 理由，占屏与
+ * 一张普通消息卡相当，而**这是用户确认决策的入口**——收起来他连一条结论都看不到。
+ * 超过 5 条才有「压掉大半屏」的问题，那种卡保留折叠。
+ */
+const BATCH_OPEN_MAX = 5
+
 export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JSX.Element | null {
   const { t } = useI18n()
   const toast = useToast()
@@ -177,11 +236,28 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
   const [failed, setFailed] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   /**
-   * 默认**收起**：一卡一组后条目可能仍有十几条，常驻铺开会把对话压掉大半个屏。
-   * 不记忆展开状态（会话切走再回来仍收起）：上次展开是「当时要看」，下次进来未必，
-   * 记住反而会让长卡一直占屏——这正是用户抱怨的那件事。
+   * 展开状态：**按挂载时的条数分档**——`<= BATCH_OPEN_MAX`（5 条）默认展开，更多才收起。
+   *
+   * 为什么不一律收起：这是**用户确认决策的入口**，收起时卡头只有「N 条」，一条结论都看不到，
+   * 用户必须先点一下才知道要确认什么；而「一卡一组」之后每组通常只有几条，短卡铺开的占屏
+   * 与一张普通消息卡相当。长卡（>5 条）才真的会压掉大半屏。
+   *
+   * 初值只在**挂载时**算一次，之后不跟随行数变化（没有 effect 去改它）：用户确认掉几条、
+   * 行数从 6 掉到 3 时，卡不该自己弹开——他没点过，那是状态在背后变。
+   *
+   * 不记忆展开状态（会话切走再回来重新分档）：上次展开是「当时要看」，下次未必。
    */
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(decisions.length <= BATCH_OPEN_MAX)
+  /**
+   * 「仅采纳新的」逐条开关：**只对带 `replaces` 的候选**有意义，缺省 `false`（= 确认即取代）。
+   *
+   * 为什么逐条、而不是卡底栏一个整卡开关：这条选择本身是**逐条**的——每条取代的是各自不同的
+   * 旧决策，一份批量里可能一条要取代、另一条要保留；而整卡开关在一份只有一条带 `replaces`
+   * 的批量里，很容易被读成「整批都受影响」。逐条放在**带 `replaces` 的那一行**里，没有这种歧义，
+   * 且**不给没有 `replaces` 的行添任何控件**——批量卡「一次处理多条、少点几次」的价值不受影响：
+   * 底栏仍只有 全选 / 否决 / 确认 三件，勾选框只在极少数带取代的候选旁出现。
+   */
+  const [keepNew, setKeepNew] = useState<Record<string, boolean>>({})
 
   const rows = decisions.filter((d) => !succeeded.has(d.id))
   const checked = (id: string): boolean => picked[id] ?? true
@@ -200,7 +276,10 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
     const ok: string[] = []
     const errs: Record<string, string> = {}
     for (const d of list) {
-      const res = await resolveReq(d.id, decision)
+      /* 带 `replaces` 且这条被勾成「仅采纳新的」→ 确认时带 `replace: false`，旧结论不标失效；
+         其余（含所有不带 `replaces` 的候选）**不带载荷**，行为与聚合卡出现之前一字不差。 */
+      const payload = decision === 'accept' && keepNew[d.id] ? { replace: false } : undefined
+      const res = await resolveReq(d.id, decision, payload)
       if (res.ok) ok.push(d.id)
       /* 失败的留在列表里：`stale`（那条候选已不在）/ `no-proposal` / `write-failed` 等，
          优先用后端写好人话的 message，没有才查表。 */
@@ -292,6 +371,55 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
                   <span className="reqbatch__concl">{d.conclusion}</span>
                 </label>
                 <span className="reqbatch__stage">{t(`cf.board.stage_${d.stage}`)}</span>
+                {/* 带 `replaces` 的行：「将取代谁」做成一块，不是一行小字。
+                    原来的形态是 11.5px muted 的一句话 + 一个反向勾选框，和下面的「理由」行
+                    同级，用户读不出这是「推翻一条已确认决策」的重动作（原话：混杂了取代、
+                    用小字、一点区分看不出）。现在：头行给动作名、旧结论加删除线、两选 radio。
+                    不用单边色轨——那是装饰，且与仓里「整边 + tint」的警告块语汇不一致。
+                    头行按 `replaces.status` 分支：待确认的目标不是「推翻已定的事」，不能写「已确认」。 */}
+                {d.replaces && (
+                  <div className="reqbatch__repinfo">
+                    <p className="reqbatch__repinfohd">
+                      <Replace size={13} aria-hidden />
+                      {t(
+                        d.replaces.status === 'confirmed'
+                          ? 'cf.board.decisionReplacesHead'
+                          : 'cf.board.decisionReplacesHeadProposed'
+                      )}
+                    </p>
+                    <p className="reqbatch__repinfoold">{d.replaces.conclusion}</p>
+                    {d.replaces.reason && (
+                      <p className="reqbatch__repinfowhy">
+                        <span className="reqbatch__repinfowhyk">
+                          {t('cf.board.decisionReplacesOldReason')}：
+                        </span>
+                        {d.replaces.reason}
+                      </p>
+                    )}
+                    <div className="reqbatch__repinfopick">
+                      <label className="reqbatch__choice">
+                        <input
+                          type="radio"
+                          name={`reqbatch_keep_${d.id}`}
+                          checked={!keepNew[d.id]}
+                          disabled={busy}
+                          onChange={() => setKeepNew((prev) => ({ ...prev, [d.id]: false }))}
+                        />
+                        {t('cf.board.decisionReplacesTakeOver')}
+                      </label>
+                      <label className="reqbatch__choice">
+                        <input
+                          type="radio"
+                          name={`reqbatch_keep_${d.id}`}
+                          checked={!!keepNew[d.id]}
+                          disabled={busy}
+                          onChange={() => setKeepNew((prev) => ({ ...prev, [d.id]: true }))}
+                        />
+                        {t('cf.board.decisionReplacesKeepNew')}
+                      </label>
+                    </div>
+                  </div>
+                )}
                 {/* 理由：**空串不画这一行**（不要「理由：」后面空着）。reason 在协议里必有、缺省空串，
                     老边车由主进程补空串，所以这里只需要判空。 */}
                 {d.reason && (

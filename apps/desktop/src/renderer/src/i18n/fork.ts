@@ -493,7 +493,22 @@ export const forkZhCN = {
       /* ── 缺失 ── */
       filterMissing: '缺失',
       missingNone: '不限',
-      missingNoReport: '未写报告',
+      missingNoComment: '未写评论',
+      /* ── 留痕缺口（判定在主进程 `board-record-gaps.ts`，这里只是短名与拼句） ──
+         详情页顶部一句「这张卡缺：A；B」，卡面一个徽标，页签上一句「最后动过」。
+         措辞一律短名：长句是给 AI 看的事实描述（`recordGaps` 的 `detail`），一行里拼四条读不动。 */
+      gapsPrefix: '这张卡缺：{list}',
+      gapsSep: '；',
+      gapsMore: '，等 {n} 项',
+      gap_no_decision: '还没有决策',
+      gap_no_milestone: '一条里程碑都没有',
+      gap_no_verification: '还没有验收记录',
+      gap_no_commit: '已结项但没有提交',
+      gap_column_mismatch: '列与留痕不一致',
+      gap_stale: '很久没有新留痕',
+      gapBadge: '缺留痕',
+      gapBadgeTitle: '这张卡该有的留痕有缺，点开看详情',
+      blockLagTitle: '这一块比其他部分落后很多',
       colClarify: '待澄清',
       colClarified: '澄清确认',
       colPlanned: '方案确认',
@@ -790,9 +805,9 @@ export const forkZhCN = {
       draftConfirmDone: '已确认为正式卡，并关联到本会话',
       draftChip: '草稿',
       draftChipTitle: '这张是这个会话里建的草稿卡，点开确认后转正式卡',
-      /** 评论报告缺段。原来的 `missingSection` 是产物与评论共用的，产物砍掉后按用途分开：
-          评论这条不带「产物」字样（它说的是一份评论报告）。 */
-      commentMissingSection: '这份评论缺一段：{name}',
+      /** 提交前的「带证据」建议：普通灰字、不拦截（`.deva/art/article.md` 3.4 要的是可回溯，
+          不是段落模板）。「补充说明」型评论合法，所以只提示。 */
+      commentEvidenceHint: '没带提交 sha 或验证结果；如果这条只是补充说明，可以直接发。',
       commentPlaceholder: '写下你的评论…',
       /* 提交评论是 CR 式评审意见（针对一次提交，不是针对整张卡），
          所以措辞要写明对象是「这次提交」，不能与卡评论的占位混用。
@@ -846,7 +861,15 @@ export const forkZhCN = {
       commentSortLabel: '评论排序',
       segOldest: '最早',
       segNewest: '最新',
-      activityEmpty: '还没有动态。需求推进过哪些阶段，会按时间记在这里。',
+      activityEmpty: '还没有任何记录。决策、提交、评论、验收和阶段推进，都会按时间记在这里。',
+      /* ── 动态时间线（五类留痕合并） ── */
+      activityCount: '共 {n} 条',
+      activityMore: '加载更多（还有 {n} 条）',
+      tl_milestone: '阶段',
+      tl_commit: '提交',
+      tl_decision: '决策',
+      tl_comment: '评论',
+      tl_verification: '验收',
       stageClarify: '澄清',
       stagePlan: '方案',
       stageBuild: '实现',
@@ -893,7 +916,60 @@ export const forkZhCN = {
       /** 已驳回条目上的「撤回这条裁决」，回 `proposed` 重新等人定。 */
       decisionReconsider: '重新考虑',
       decisionProposed: '待确认',
+      /* 「已确认」只在筛选 chips 上出现（条目里 confirmed **不画徽标**，见 BoardDecisionBlock 文件头）。 */
+      decisionConfirmed: '已确认',
       decisionSuperseded: '已失效',
+      /* 决策区块顶部的状态筛选（决策 ≥3 条才渲染）。 */
+      decisionFilterAll: '全部',
+      decisionFilterLabel: '按状态筛选决策',
+      /* 长正文（≥240 字符）折成 3 行后的开关。 */
+      decisionExpandText: '展开全文',
+      decisionCollapseText: '收起',
+      /* 折叠区标题：条目里既没有未采用的替代方案、也没有两段理由时，里面只剩范围与层级。 */
+      decisionScopeStage: '范围与层级',
+      /* 裁决时刻：主行模块名右侧的一句话（「确认于 2026-12-07」）。
+         缺失时**整块不渲染**——`proposed` 还没裁决过，老数据也没有这个字段；
+         不显示空占位，也不回落成 `createdAt`（那是提议时刻，冒充裁决时刻会系统性错序）。 */
+      decisionDecidedConfirmed: '确认于 {date}',
+      decisionDecidedRejected: '驳回于 {date}',
+      decisionDecidedSuperseded: '失效于 {date}',
+      /* 已确认的失效出口：先选「被哪条取代」，选完才落 `superseded`。
+         取代者只在本卡内选——`supersedes` 存同卡另一条决策的 id，跨卡的界面查不到。 */
+      decisionSupersedeAction: '标记为已失效',
+      decisionSupersedePick: '选择取代它的决策',
+      decisionSupersedeConfirm: '确认失效',
+      decisionSupersedeNone: '本卡没有其他决策可作取代者',
+      /* 折叠头（孤立短语）：只交代「里面有几个替代方案」，不下判断——
+         「未采用此方案」当折叠头会被读成「上面这条决策没被采用」。 */
+      decisionAltCount: '还考虑过 {count} 个方案',
+      /* 已失效的条目要说清「被谁取代」；`supersedes` 查不到时退化成不带名字的这句。 */
+      decisionSupersededBy: '被『{conclusion}』取代',
+      decisionSupersededUnknown: '已被另一条决策取代',
+      /* 待确认的候选声明了要取代谁（协议 `replaces`，方向与 `supersedes` 相反）：这是**确认的后果预告**，
+         必须让人在按「确认」之前看到「按下去会顶掉哪条旧结论」；查不到被取代者时退化成不带名字的这句。
+         目标还在、但已驳回 / 已失效时**不能再承诺「将取代」**（主进程会跳过第二笔写），改用 `decisionReplacesStale`。 */
+      decisionReplacesLine: '将取代『{conclusion}』',
+      decisionReplacesUnknown: '原计划取代的旧决策已不存在，确认后只收下本条',
+      decisionReplacesStale: '原计划取代的『{conclusion}』已不适用，确认后只收下本条',
+      /* 带 `replaces` 的候选，确认按钮改成这三个字：不说「确认」而以「确认取代」直说后果，
+         否则一颗「确认」压上去，用户以为只是把新结论收下、不知道旧结论会被标失效。 */
+      decisionConfirmReplace: '确认取代',
+      /* 第三个选项：只确认本条、**旧结论原样留着**（`replace: false`）。用于「AI 以为自己取代了旧的，
+         但人认为两件事并行成立」——不给人这条路，就只能先驳回候选或让旧结论被白白顶掉。 */
+      decisionConfirmKeepNew: '仅采纳新的',
+      /* 批量卡里「取代块」的头行：说清这条候选确认后会顶掉一条**已经定过**的决策。
+         块里的旧结论另起一行加删除线，头行只给动作名。
+         **必须按 `replaces.status` 分支**：目标是「待确认」时说「已确认」是假话——那条还没人确认过，
+         确认后只是把它标失效，没有「推翻已定的事」这个量级。缺 status 的老卡片整个 replaces 键不出现。 */
+      decisionReplacesHead: '将取代一条已确认决策',
+      decisionReplacesHeadProposed: '将取代一条待确认的决策',
+      /* 取代块里的两个 radio：默认前者（确认即让旧结论失效），后者等价 `replace: false`。
+         不用「勾选＝保留」的反向勾选框——一个没勾的小方框传达不了「另一个才是默认」。 */
+      decisionReplacesTakeOver: '确认后旧的失效',
+      decisionReplacesKeepNew: '只采纳新的、旧的保留',
+      /* 块里那段「旧结论当初为什么那样定」的标签。必须带标签——块外紧跟着还有一段
+         「新结论的理由」，两段同字号同色，不加标签读者分不清在讲旧的还是新的。 */
+      decisionReplacesOldReason: '原理由',
       /* 第四态「已驳回」：**从来就没定过**，与「已失效」的「定过又被推翻」不是一回事，
          所以给不同徽标，不要合成一个词。 */
       decisionStatusRejected: '已驳回',
@@ -905,8 +981,10 @@ export const forkZhCN = {
       decisionRejectReasonEdit: '补充/修改理由',
       decisionConclusionLabel: '结论',
       decisionConclusionHint: '一句话说清定了什么',
-      decisionRejectedLabel: '否掉了',
-      decisionRejectedHint: '被否掉的方案（没有就留空）',
+      /* 标签说的是「这条决策采纳的方案之外、还否掉了什么」，不是「这条决策为什么被否」——
+         旧文案「否掉了」被读成后者（用户反馈），并且它排在理由上方，进一步加重了误读。 */
+      decisionRejectedLabel: '未采用此方案',
+      decisionRejectedHint: '这条决策没采用的替代方案（没有就留空）',
       decisionReasonLabel: '理由',
       decisionReasonHint: '为什么这样定，或者为什么否掉那条',
       decisionReasonRequired: '理由不能空，空了这条决策就没有价值',
@@ -1753,7 +1831,19 @@ export const forkEn = {
       staleTitle: 'Has been in this column for {n} days',
       filterMissing: 'Missing',
       missingNone: 'Any',
-      missingNoReport: 'No report',
+      missingNoComment: 'No comment',
+      gapsPrefix: 'Missing on this card: {list}',
+      gapsSep: '; ',
+      gapsMore: ', and {n} more',
+      gap_no_decision: 'no decision yet',
+      gap_no_milestone: 'no milestone yet',
+      gap_no_verification: 'no verification record',
+      gap_no_commit: 'closed with no commit',
+      gap_column_mismatch: 'column and records disagree',
+      gap_stale: 'no new record for a long time',
+      gapBadge: 'Missing records',
+      gapBadgeTitle: 'This card is missing some records it should have; open it for details',
+      blockLagTitle: 'This section lags well behind the rest',
       colClarify: 'To clarify',
       colClarified: 'Clarified',
       colPlanned: 'Planned',
@@ -1952,7 +2042,7 @@ export const forkEn = {
       draftConfirmDone: 'Confirmed as a real card and linked to this conversation',
       draftChip: 'Draft',
       draftChipTitle: 'A draft card created in this conversation; open to confirm it into a real card',
-      commentMissingSection: 'This comment is missing a section: {name}',
+      commentEvidenceHint: 'No commit sha or verification result included; if this is just a follow-up note, go ahead and post it.',
       commentPlaceholder: 'Write your comment…',
       /* A commit comment is a plain code-review note — no three-section template, so it must not
          reuse `commentPlaceholder`; that wording implies a template that is never enforced. */
@@ -2002,7 +2092,14 @@ export const forkEn = {
       commentSortLabel: 'Comment sort',
       segOldest: 'Oldest',
       segNewest: 'Newest',
-      activityEmpty: 'No activity yet. Stages this request moves through will be recorded here by time.',
+      activityEmpty: 'No records yet. Decisions, commits, comments, verifications and stage progress all land here by time.',
+      activityCount: '{n} records',
+      activityMore: 'Load more ({n} left)',
+      tl_milestone: 'Stage',
+      tl_commit: 'Commit',
+      tl_decision: 'Decision',
+      tl_comment: 'Comment',
+      tl_verification: 'Verification',
       stageClarify: 'Clarify',
       stagePlan: 'Plan',
       stageBuild: 'Build',
@@ -2041,7 +2138,51 @@ export const forkEn = {
       decisionRejectConfirm: 'Confirm rejection',
       decisionReconsider: 'Reconsider',
       decisionProposed: 'Proposed',
+      /* "Confirmed" only shows up in the filter chips — confirmed items carry no badge. */
+      decisionConfirmed: 'Confirmed',
       decisionSuperseded: 'Superseded',
+      decisionFilterAll: 'All',
+      decisionFilterLabel: 'Filter decisions by status',
+      decisionExpandText: 'Show full text',
+      decisionCollapseText: 'Collapse',
+      decisionScopeStage: 'Scope and level',
+      /* Verdict time: one phrase on the right of the module name. Missing → render nothing. */
+      decisionDecidedConfirmed: 'Confirmed {date}',
+      decisionDecidedRejected: 'Rejected {date}',
+      decisionDecidedSuperseded: 'Superseded {date}',
+      /* Exit for a confirmed decision: pick what replaces it, then write `superseded`. */
+      decisionSupersedeAction: 'Mark as superseded',
+      decisionSupersedePick: 'Pick the decision that replaces it',
+      decisionSupersedeConfirm: 'Mark superseded',
+      decisionSupersedeNone: 'No other decision on this card can replace it',
+      /* Fold header (a standalone phrase): says how many alternatives are inside, passes no verdict. */
+      decisionAltCount: 'Also considered {count} option',
+      decisionSupersededBy: 'Replaced by “{conclusion}”',
+      decisionSupersededUnknown: 'Replaced by another decision',
+      /* A proposed candidate that declares what it replaces (`replaces`, opposite direction to `supersedes`):
+         this is the consequence of confirming, so it must be visible before the user presses Confirm.
+         If the target exists but is rejected/superseded, we must not promise a supersede the main process
+         will skip — that case uses `decisionReplacesStale`. */
+      decisionReplacesLine: 'Will supersede “{conclusion}”',
+      decisionReplacesUnknown: 'The decision it meant to replace no longer exists; confirming keeps only this one',
+      decisionReplacesStale: '“{conclusion}” can no longer be superseded; confirming keeps only this one',
+      /* For a candidate carrying `replaces`, the confirm button says what happens instead of a bare "Confirm". */
+      decisionConfirmReplace: 'Confirm and supersede',
+      /* Third option: confirm only this one and leave the old decision untouched (`replace: false`). */
+      decisionConfirmKeepNew: 'Keep only the new decision',
+      /* Head line of the supersede block on the batch card: states that confirming this
+         candidate will overturn a decision that was already settled. **Branch on
+         `replaces.status`**: saying "confirmed" about a still-pending target is a lie —
+         it has never been settled. An old card without `status` carries no `replaces` at all. */
+      decisionReplacesHead: 'Will supersede a confirmed decision',
+      decisionReplacesHeadProposed: 'Will supersede a pending decision',
+      /* The two radios inside that block: the first is the default (confirm and invalidate
+         the old one), the second is equivalent to `replace: false`. */
+      decisionReplacesTakeOver: 'Confirm and invalidate the old one',
+      decisionReplacesKeepNew: 'Keep only the new one, leave the old',
+      /* Label for the old decision's own reason inside the block: the new decision's reason
+         sits right below the block in the same size and colour. */
+      decisionReplacesOldReason: 'Original reason',
       /* Fourth state: rejected from the start — different from "superseded" (was settled, then overturned). */
       decisionStatusRejected: 'Rejected',
       decisionProposeReasonLabel: 'Proposed because',
@@ -2050,8 +2191,8 @@ export const forkEn = {
       decisionRejectReasonEdit: 'Add/edit reason',
       decisionConclusionLabel: 'Conclusion',
       decisionConclusionHint: 'One sentence on what was settled',
-      decisionRejectedLabel: 'Rejected',
-      decisionRejectedHint: 'The option that lost (leave empty if none)',
+      decisionRejectedLabel: 'Not taken',
+      decisionRejectedHint: 'The alternative this decision did not take (leave empty if none)',
       decisionReasonLabel: 'Reason',
       decisionReasonHint: 'Why this, or why the other one was rejected',
       decisionReasonRequired: 'A reason is required; without it the decision is worthless',
