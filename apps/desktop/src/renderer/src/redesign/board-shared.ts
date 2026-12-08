@@ -212,60 +212,18 @@ export const COLUMN_EMPTY_ICON: Record<RendererColumn, LucideIcon> = {
 }
 
 /**
- * 评论报告必须写到的三段（界面约定，不是协议约定——board-protocol.ts:71 明确说协议不定义段数）。
+ * 这条评论带没带「可回溯」的东西：提交 sha、代码块，或 PASS / FAIL 这类验证结论。
  *
- * **每一项既是校验比对的 Markdown 二级标题，也是拦截提示里显示给用户的名字。**
- * 以前这里是 `{ heading, label }` 两个字段：校验比对 `heading`，提示显示 `label`，
- * 结果提示教用户写「读了什么」，而校验只认「事实源读取」——照提示写满三段仍被拦住，
- * 用户卡在死循环里。一个字段从根上没机会不一致：提示说什么，就是该写的标题。
+ * 出处：`.deva/art/article.md` 3.4 的硬要求「每条评论都带 commit link、CR link 和验证证据，
+ * 方便后续回溯」。**只用来在提交前出一句建议，不拦截**——「补充说明」型评论（取舍过程、
+ * 阻塞、回复提问）本来就是合法的一类（用户 2026-12-08 在 #35 确认的口径），不该被格式卡住。
+ *
+ * sha 取 7–40 位十六进制（`git rev-parse --short` 与完整 sha 都在内），大小写都认。
  */
-export const REPORT_SECTIONS: readonly string[] = ['事实源读取', '关键发现', '待确认口径']
-
-/** 从 Markdown 里取出二三级标题正文（`## xxx` / `### xxx`）。
- *  评论报告段用二级标题；这里放宽到三级，是因为正文里常有 `## 段` 下嵌 `### 子项`，
- *  只认二级会把子项当段。一级标题不取：文档大标题不承担「这一段讲什么」的职责。 */
-export function headingsOf(md: string): string[] {
-  const out: string[] = []
-  for (const line of md.split('\n')) {
-    const m = /^#{2,3}\s+(.+?)\s*$/.exec(line)
-    if (m) out.push(m[1])
-  }
-  return out
-}
-
-/** 评论缺哪几段（返回该写的标题）。空数组表示合规。
- *  空内容不在这里判：`submit()` 已提前用 `commentEmpty` 提示，那段语义不同（还没开始写 vs 写偏了）。 */
-export function missingReportSections(body: string): string[] {
-  const heads = headingsOf(body)
-  return REPORT_SECTIONS.filter((s) => !heads.includes(s))
-}
-
-/**
- * **这条评论**缺哪几段——三段模板校验只对 AI 生效。
- *
- * ## 为什么人写的不校验
- *
- * 三段模板（`## 事实源读取` / `## 关键发现` / `## 待确认口径`）是**AI 交报告**的约定：
- * 它干完活要说清「读了什么、发现什么、还要你定什么」。人不是来交报告的——
- * 用户原话的场景是「人写一句『这里不对』」，那种句子天生没有这三段。
- *
- * 不改的效果（改前实测）：人写一句「原因列该自带主语」，提交后正文上方挂一条橙色
- * 「这份评论缺一段：事实源读取、关键发现、待确认口径」。那是在用人不理解也不该遵守的格式
- * 去指责人，而人只会照做一次然后不再写评论。
- *
- * ## 判据用 `authorId`
- *
- * 不用 `authorName`（可能被改成中文名）、不用 `systemNote`（那只标系统留痕）。
- * 用户本人的 id 恒为 `'user'`（`BOARD_HUMAN_CALLER`），角色 / 成员的 id 都不是它，
- * 所以「人 vs AI」就等价于「authorId 是不是 user」。**二级回复同样按作者判**：
- * 人回复 AI 的一句「还是不对」一样不该被拦。
- */
-export function missingSectionsOf(comment: { authorId: string; body: string; systemNote?: string }): string[] {
-  /* 系统留痕不是报告（理由见 `BoardComment.systemNote`）。 */
-  if (comment.systemNote) return []
-  /* 人写的不套 AI 的报告模板。 */
-  if (comment.authorId === 'user') return []
-  return missingReportSections(comment.body)
+export function commentHasEvidence(body: string): boolean {
+  if (/\b[0-9a-f]{7,40}\b/i.test(body)) return true
+  if (body.includes('```')) return true
+  return /\b(PASS|FAIL)\b/.test(body)
 }
 
 /**
@@ -524,21 +482,20 @@ export function matchesQuery(card: BoardCard, q: string): boolean {
 /* ══════════════════════ 缺失（missing） ══════════════════════ */
 
 /** 缺失口径。现在只有一条「该有的东西没有」。 */
-export type MissingKind = 'noReport'
+export type MissingKind = 'noComment'
 
 /**
  * 这张卡缺什么。返回 `null` 表示不缺。
  *
- * - `noReport`：**一条合规评论都没有**。判据用 `missingReportSections`，与详情页的橙色提示同源——
- *   否则会出现「详情页说缺段、筛选说没缺」这种自相矛盾。
+ * - `noComment`：**一条评论都没有**。只数「有没有」，**不判评论写得合不合某个格式**——
+ *   三段模板（事实源读取 / 关键发现 / 待确认口径）是二开时自造的界面约定，`.deva/art/article.md`
+ *   要的是「每条评论带 commit link、CR link 和验证证据」，不是段落标题必须三段；按三段算，
+ *   每条自由叙述的 AI 评论都会被标成「未写报告」（用户实测：所有评论上都挂着一条警告）。
  *
  * （原来的 `noArtifact` 口径随产物一起删掉了：这张板不再有产物这个对象。）
  */
 export function missingKindOf(card: BoardCard): MissingKind | null {
-  /* 口径与详情页同源（`missingSectionsOf`）：人写的一级评论也算「有报告」——
-     否则人写了一句「这里不对」，筛选里这张卡仍被标成「未写报告」，与详情页不显示警告矛盾。 */
-  const hasCompliant = card.comments.some((c) => missingSectionsOf(c).length === 0)
-  if (!hasCompliant) return 'noReport'
+  if (card.comments.length === 0) return 'noComment'
   return null
 }
 

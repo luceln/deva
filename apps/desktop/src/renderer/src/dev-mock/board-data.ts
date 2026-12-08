@@ -17,9 +17,10 @@ import type { BoardDecision } from '../../../shared/board-protocol'
  * 「产物文件」这个对象在 2026-11 的 W1 里被删掉了（连同界面上的产物区块、四段校验与产物计数）。
  * 协议字段还留着可选形态，但这里一律不写——新数据不该再出现这个字段。
  *
- * 评论 `body` 是 Markdown，按真实结构化报告写——固定段（## 事实源读取 / ## 关键发现 /
- * ## 待确认口径）是界面解析的依据（见 `BoardCardDetail` 的 `missingReportSections`），
- * **不是**占位文字：写成「评论1」会让「缺段拦截」永远测不出来。
+ * 评论 `body` 是 Markdown，按真实评论写（长评论带小标题、短评论一两句）——**没有段落模板**：
+ * 三段校验（事实源读取 / 关键发现 / 待确认口径）是二开自造的，2026-12-08 按
+ * `.deva/art/article.md` 3.4 的口径删掉了（那里要的是「带 commit link 与验证证据」，不是段数）。
+ * 夹具里长/短两种并存，是为了看真实会话里两种评论混排的样子，不是为了过校验。
  *
  * 数据要覆盖这些边界（W1 验收 AC2）：
  * - 空：只有标题，没有描述 / 提交 / 评论
@@ -36,7 +37,7 @@ const BOARD_DEVA = { id: 'general', name: 'Deva' }
 const BOARD_FRONT = { id: 'persona-front', name: '界面' }
 const BOARD_BACK = { id: 'persona-back', name: '后端' }
 
-/** 一份完整合规的评论（三段都有）。派生函数让时间戳有先后，避免全部相同。 */
+/** 一条较长的 AI 评论（带小标题的叙述）。派生函数让时间戳有先后，避免全部相同。 */
 function fullReport(who: string, at: number, extra?: { risk?: string }) {
   return {
     id: `cm_${at}`,
@@ -62,22 +63,14 @@ function fullReport(who: string, at: number, extra?: { risk?: string }) {
   }
 }
 
-/** 缺「待确认口径」一段的评论：用来验详情页的橙色缺段提示。 */
-function partialReport(at: number) {
+/** 一条短的 AI 评论（一两句话、没有小标题）——「补充说明」型评论的常态。 */
+function shortNote(at: number) {
   return {
     id: `cm_${at}`,
     authorId: 'persona-front',
     authorName: '界面',
     createdAt: at,
-    body: [
-      '## 事实源读取',
-      '',
-      '读了 `i18n/fork.ts` 与 `redesign/ImportPane.tsx`。',
-      '',
-      '## 关键发现',
-      '',
-      '导入面板的 32 个键都能取到，没有悬空引用。'
-    ].join('\n'),
+    body: '读了 `i18n/fork.ts` 与 `redesign/ImportPane.tsx`：导入面板的 32 个键都能取到，没有悬空引用。',
     resolved: false
   }
 }
@@ -197,7 +190,7 @@ export const BOARD_REQ_CARDS = [
     createdAt: T0 - D * 5,
     updatedAt: T0 - H * 2,
     comments: [
-      /* 一级评论（三段完整、已解决）。id = `cm_${T0 - H*4}`（fullReport 内部按 at 生成）。 */
+      /* 一级评论（长评论、已解决）。id = `cm_${T0 - H*4}`（fullReport 内部按 at 生成）。 */
       fullReport('i18n/fork.ts 的 48 条 reason 与 design-system.md §五之三', T0 - H * 4),
       /* 二级回复：挂在上一条一级评论下（`parentId` = 它的 id）。验「一级 / 二级回复」渲染。 */
       {
@@ -220,8 +213,8 @@ export const BOARD_REQ_CARDS = [
         parentId: `cm_${T0 - H * 4}`,
         resolved: false
       },
-      /* 另一条一级评论（缺「待确认口径」一段、未解决）——验橙色缺段提示与「未解决」计数。 */
-      partialReport(T0 - H * 2)
+      /* 另一条一级评论（短评论、未解决）——验「未解决」计数与短评论的排版。 */
+      shortNote(T0 - H * 2)
     ],
     /* 5 条决策，**四态各至少一条**（决策页签的筛选 chips 与四种观感要一次看全）：
        待确认 1 / 已确认 2 / 已驳回 1 / 已失效 1。
@@ -459,7 +452,7 @@ export const BOARD_REQ_CARDS = [
     enteredColumnAt: NOW - D * 21
   },
   {
-    /* 多条评论（合规 + 缺段 + 带风险）的样板；拖过列未确认。 */
+    /* 多条评论（长 + 短 + 带风险）的样板；拖过列未确认。 */
     id: 'card_req_8',
     seq: 8,
     title: '导入时密钥库损坏要能重试，而不是整批放弃',
@@ -473,7 +466,7 @@ export const BOARD_REQ_CARDS = [
       fullReport('services/secrets.ts 与 importer-ipc.ts', T0 - H * 7, {
         risk: '重试会覆盖原文件：要先改名保留，否则用户丢掉原本还能抢救的密钥。'
       }),
-      partialReport(T0 - H * 8)
+      shortNote(T0 - H * 8)
     ],
     owner: BOARD_BACK,
     creator: BOARD_DEVA,
@@ -508,7 +501,7 @@ export const BOARD_REQ_CARDS = [
       fullReport('`main/services/worktree.ts` 现有建树流程', T0 - H * 12, {
         risk: '远端分支拉取失败时当前直接抛错，没给「改用本地」的退路。'
       }),
-      partialReport(T0 - H * 4)
+      shortNote(T0 - H * 4)
     ],
     creator: BOARD_DEVA,
     description: [
@@ -662,7 +655,7 @@ export const BOARD_REQ_CARDS = [
   },
   {
     /* **几十条评论**（W1 边界「长」的另一半）：评论数多到要滚动。
-       用 `fullReport` 派生，保证每条都合规（不误触缺段提示）。 */
+       用 `fullReport` 派生，保证长评论的正文不是占位文字。 */
     id: 'card_req_comments',
     seq: 91,
     title: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
@@ -802,7 +795,7 @@ export const BOARD_REQ_CARDS = [
     dragged: false,
     createdAt: T0 - D * 2,
     updatedAt: T0 - H * 30,
-    comments: [partialReport(T0 - H * 32)],
+    comments: [shortNote(T0 - H * 32)],
     owner: BOARD_BACK,
     creator: BOARD_DEVA,
     priority: 'P2' as const,
@@ -1049,7 +1042,7 @@ export const BOARD_REQ_CARDS = [
     dragged: false,
     createdAt: T0 - D * 9,
     updatedAt: T0 - H * 20,
-    comments: [partialReport(T0 - H * 20)],
+    comments: [shortNote(T0 - H * 20)],
     owner: BOARD_FRONT,
     creator: BOARD_DEVA,
     priority: 'P2' as const,
@@ -1178,7 +1171,7 @@ export const BOARD_REQ_CARDS = [
     dragged: false,
     createdAt: T0 - D * 25,
     updatedAt: T0 - H * 3,
-    comments: [partialReport(T0 - H * 3), partialReport(T0 - H * 40)],
+    comments: [shortNote(T0 - H * 3), shortNote(T0 - H * 40)],
     creator: BOARD_USER,
     priority: 'P1' as const,
     tags: ['卡面', '信息密度'],
@@ -1240,7 +1233,7 @@ export const BOARD_BUG_CARDS = [
     dragged: false,
     createdAt: T0 - H * 30,
     updatedAt: T0 - H * 29,
-    comments: [partialReport(T0 - H * 31)],
+    comments: [shortNote(T0 - H * 31)],
     creator: BOARD_DEVA,
     priority: 'P1' as const,
     tags: ['草稿', '串板'],
@@ -1439,7 +1432,7 @@ export const BOARD_CHILD_CARDS = [
     comments: Array.from({ length: 12 }, (_, i) =>
       i % 3 === 0
         ? fullReport('i18n/fork.ts', T0 - H * (i + 2))
-        : partialReport(T0 - H * (i + 12))
+        : shortNote(T0 - H * (i + 12))
     ),
     enteredColumnAt: NOW - D * 3
   },

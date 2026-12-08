@@ -47,7 +47,7 @@ import { useMemo, useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill, SortSeg } from './shell-common'
-import { missingSectionsOf, relativeTime } from './board-shared'
+import { commentHasEvidence, relativeTime } from './board-shared'
 import type { BoardComment } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
 import { RichText } from './RichText'
@@ -287,6 +287,13 @@ export function BoardCommentThread({
                     {fill(t('cf.board.commentBlocked'), { names: blocked.join(', ') })}
                   </div>
                 )}
+                {/* 提交前的「带证据」提示：`.deva/art/article.md` 3.4 要的是每条评论带 commit link、
+                    CR link 与验证证据（方便回溯），**不是**段落标题必须三段。所以这里只**建议**、不拦截：
+                    普通灰字、不挂到已有评论上、不用橙色警告——「补充说明」型评论是合法的。
+                    有内容才提示，空框时不叠第二条（空内容已由上面 commentEmpty 管）。 */}
+                {draft.trim() && !commentHasEvidence(draft) && (
+                  <div className="cf-setrow__note bd__cevidence">{t('cf.board.commentEvidenceHint')}</div>
+                )}
               </div>
             ) : (
               /* 收起态：单行占位，整行是个按钮（键盘可达、语义是「开始写」）。 */
@@ -311,7 +318,6 @@ export function BoardCommentThread({
           /* 折叠判据：已解决 **且** 没有未解决的回响。后者在服务层重开时已保证，
              这里再判一次只是防御——手改文件把 resolved 写回 true 而回复还在时，不该藏话。 */
           const collapsed = root.resolved === true && !opened.has(root.id)
-          const miss = missingSectionsOf(root)
           const rootAI = isAI(root.authorId)
           /*
            * 加 @ 的判据：**这一条线有多条二级回复时**才加。
@@ -333,8 +339,7 @@ export function BoardCommentThread({
                 resolvedLabel={t('cf.board.commentResolved')}
                 aiLabel={t('cf.board.commentAi')}
                 body={
-                  /* 折叠态：一行中性摘要（`›` + 省略号摘要），hover 摘要转 `--fg`。正文不压灰。
-                     缺段警告与正文同为「内容」，随折叠一起收。 */
+                  /* 折叠态：一行中性摘要（`›` + 省略号摘要），hover 摘要转 `--fg`。正文不压灰。 */
                   collapsed ? (
                     <button
                       className="bd__ccollapsed"
@@ -346,16 +351,8 @@ export function BoardCommentThread({
                       <span className="bd__csum">{plainPreview(root.body)}</span>
                     </button>
                   ) : (
-                    <>
-                      {miss.length > 0 && (
-                        <div className="bd__cwarn">
-                          <AlertTriangle size={12} aria-hidden="true" />
-                          {fill(t('cf.board.commentMissingSection'), { name: miss.join(', ') })}
-                        </div>
-                      )}
-                      {/* 正文另起一块：评论内的 `##` 标题在这里被降级（CSS 作用域在 `.bd__cbody`）。 */}
-                      <MarkdownWithImages text={root.body} />
-                    </>
+                    /* 正文另起一块：评论内的 `##` 标题在这里被降级（CSS 作用域在 `.bd__cbody`）。 */
+                    <MarkdownWithImages text={root.body} />
                   )
                 }
                 actions={
@@ -494,6 +491,10 @@ export function BoardCommentThread({
                       {t('cf.board.commentSubmit')}
                     </button>
                   </div>
+                  {/* 与一级评论同一个「带证据」提示（只建议、不拦截），理由见顶部 composer 处。 */}
+                  {replyDraft.trim() && !commentHasEvidence(replyDraft) && (
+                    <div className="cf-setrow__note bd__cevidence">{t('cf.board.commentEvidenceHint')}</div>
+                  )}
                 </div>
               )}
             </div>

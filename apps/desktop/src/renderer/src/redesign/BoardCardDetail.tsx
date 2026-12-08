@@ -153,8 +153,9 @@ export function BoardCardDetail({
   /**
    * 加一条评论。`parentId` 有值 = 回复那条（二级）；空 = 一级。
    *
-   * **人写的不做三段校验**（`missingSectionsOf` 只对 AI 生效）：
-   * 三段模板是 AI 交报告的约定，人写「这里不对」天生没有那三段。
+   * **评论内容不做任何格式校验**（没有段落模板）：`.deva/art/article.md` 3.4 要的是
+   * 「带 commit link、CR link 和验证证据」以便回溯，那件事在提交前用一句灰字建议提示，
+   * 不拦、不挂到已有评论上。
    */
   onAddComment: (body: string, parentId?: string) => Promise<void>
   /** 标记 / 取消标记一条一级评论已解决。二级不承载解决状态（服务层会拒）。 */
@@ -383,10 +384,10 @@ export function BoardCardDetail({
       return
     }
     setEmptyWarn(false)
-    /* **不再做三段校验。** 那是 AI 交报告的约定，人写「这里不对」天生没有那三段；
-       改前实测：人写一句就被橙色「这份评论缺一段：事实源读取、关键发现、待确认口径」拦住。
-       现在 AI 写的评论由 `missingSectionsOf` 在**渲染时**标出缺段（那是读者看的提示，
-       不是写入的闸门）——写入侧对人一律放行。 */
+    /* **提交侧不做任何格式校验。** 三段模板是二开时自造的界面约定，`.deva/art/article.md` 3.4
+       要的是「带 commit link、CR link 和验证证据」，不是段落标题必须三段；「补充说明」型评论
+       （取舍过程、阻塞、回复提问）本来就是合法的一类。缺证据只由输入框下方一句灰字建议提示
+       （`commentHasEvidence`），不拦提交。 */
     setBlocked([])
     await onAddComment(draft)
     setDraft('')

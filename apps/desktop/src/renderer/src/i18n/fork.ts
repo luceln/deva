@@ -493,7 +493,7 @@ export const forkZhCN = {
       /* ── 缺失 ── */
       filterMissing: '缺失',
       missingNone: '不限',
-      missingNoReport: '未写报告',
+      missingNoComment: '未写评论',
       colClarify: '待澄清',
       colClarified: '澄清确认',
       colPlanned: '方案确认',
@@ -790,9 +790,9 @@ export const forkZhCN = {
       draftConfirmDone: '已确认为正式卡，并关联到本会话',
       draftChip: '草稿',
       draftChipTitle: '这张是这个会话里建的草稿卡，点开确认后转正式卡',
-      /** 评论报告缺段。原来的 `missingSection` 是产物与评论共用的，产物砍掉后按用途分开：
-          评论这条不带「产物」字样（它说的是一份评论报告）。 */
-      commentMissingSection: '这份评论缺一段：{name}',
+      /** 提交前的「带证据」建议：普通灰字、不拦截（`.deva/art/article.md` 3.4 要的是可回溯，
+          不是段落模板）。「补充说明」型评论合法，所以只提示。 */
+      commentEvidenceHint: '没带提交 sha 或验证结果；如果这条只是补充说明，可以直接发。',
       commentPlaceholder: '写下你的评论…',
       /* 提交评论是 CR 式评审意见（针对一次提交，不是针对整张卡），
          所以措辞要写明对象是「这次提交」，不能与卡评论的占位混用。
@@ -1808,7 +1808,7 @@ export const forkEn = {
       staleTitle: 'Has been in this column for {n} days',
       filterMissing: 'Missing',
       missingNone: 'Any',
-      missingNoReport: 'No report',
+      missingNoComment: 'No comment',
       colClarify: 'To clarify',
       colClarified: 'Clarified',
       colPlanned: 'Planned',
@@ -2007,7 +2007,7 @@ export const forkEn = {
       draftConfirmDone: 'Confirmed as a real card and linked to this conversation',
       draftChip: 'Draft',
       draftChipTitle: 'A draft card created in this conversation; open to confirm it into a real card',
-      commentMissingSection: 'This comment is missing a section: {name}',
+      commentEvidenceHint: 'No commit sha or verification result included; if this is just a follow-up note, go ahead and post it.',
       commentPlaceholder: 'Write your comment…',
       /* A commit comment is a plain code-review note — no three-section template, so it must not
          reuse `commentPlaceholder`; that wording implies a template that is never enforced. */
