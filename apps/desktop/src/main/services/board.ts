@@ -77,6 +77,15 @@ export const BOARD_GUIDE = [
   '- 结项（close）不用你写：用户点结项时系统自动落一条。你写的是「我判断可以结了」。'
 ].join('\n')
 
+// ── 留痕缺口（board-record-gaps） ────────────────────────────────────────────
+
+/*
+ * 判定本身在 `board-record-gaps.ts`（纯函数，与结项准入共用 `missingCoreRecords`）。
+ * 这里再导出一下，让工具层 / 会话层 / 判据只从看板门面取——别处不要直接 import 那个文件，
+ * 否则「判定唯一源」会变成「有一个地方绕过门面」的猜想。
+ */
+export { recordGaps, missingCoreRecords, STALE_DAYS, type RecordGap, type RecordGapKind } from './board-record-gaps'
+
 // ── 存储底层（board-store） ─────────────────────────────────────────────────
 
 export {

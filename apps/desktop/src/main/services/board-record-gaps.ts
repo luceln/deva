@@ -155,8 +155,12 @@ export function recordGaps(card: BoardCard, now: number): RecordGap[] {
    * 「很久没有新留痕」按 `updatedAt` 算：协议里它被定义为「最近活动，任何写入都刷新它
    * （评论、挂提交、改描述、换列、改决策）」，正好是本条要的口径。
    * 不用 `enteredColumnAt`——那个只回答「多久没换列」，一张在天天上评论的卡也会被判停滞。
+   *
+   * ⚠️ **不能取 `Math.max(updatedAt, createdAt)`**：`updatedAt` 是必填字段、老数据缺了也由
+   * `normalizeCard` 补齐，取 max 等于「两者取较晚」，更新时间被创建时间托底——一张 30 天没动、
+   * 3 天前建的卡算出来永远是「3 天没动」，`stale` 永远不报。只有 `updatedAt` 缺失才回退 `createdAt`。
    */
-  const lastAt = Math.max(card.updatedAt ?? 0, card.createdAt ?? 0)
+  const lastAt = card.updatedAt ?? card.createdAt ?? 0
   const days = Math.floor((now - lastAt) / DAY_MS)
   if (days > STALE_DAYS) {
     gaps.push({ kind: 'stale', detail: `距最后一次留痕已 ${days} 天（阈值 ${STALE_DAYS} 天）` })

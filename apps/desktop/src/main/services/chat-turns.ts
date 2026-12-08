@@ -23,6 +23,7 @@ import {
   toolSpecs,
   buildPlanTool,
   buildTodoTool,
+  flushTurnGapNotices,
   type ToolContext
 } from './tools'
 import { loadSkillInstructionsByName } from './skills'
@@ -969,6 +970,14 @@ export async function runTurn(
     // 本轮最后一步之后才结束的后台子智能体：它们的通知还在队列里，现在为它们起一轮（插入消息已起了一轮的，
     // 通知随那条消息一并带上）。用户刚按了停止就不起——通知留着，随下一条消息带给模型。
     if (endReason !== 'aborted' && !continued) wakeForNotices(sessionId)
+    /*
+     * 留痕缺口差集（#35 S4）：本轮碰过的卡与「上次提醒时的缺口」比一比，变了才入队。
+     *
+     * **必须排在 `wakeForNotices` 之后**：`wake:false` 只是不主动起轮，它照样参与 `takeNotices`
+     * 的合成——放在前面的话，若这一轮正好是为某个后台通知起的，缺口行会插进那次合成的消息里，
+     * 而它本该等用户下一次真实输入。放后面，队列里没有别的通知时它静静躺着，等下次输入带入。
+     */
+    if (endReason !== 'aborted' && !continued) flushTurnGapNotices(sessionId)
     // 成员会话：结论交回主对话（会话被删的不交）。插入的消息接着起了一轮的：本轮已送达的派发由本轮的最终回复交差，
     // 其余的（含用户直接说的话）等那一轮结束再交。
     if (isMember && !continued) {

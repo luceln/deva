@@ -137,6 +137,25 @@ console.log('-- 1. 矩阵：每种形态的缺口集合精确相等 --')
     ),
     ['stale']
   )
+
+  /*
+   * 超期按 `updatedAt` 算，**不能拿 `createdAt` 托底**。这张卡建得比活动还晚（创建 3 天前、
+   * 活动 30 天前——旧数据被补过 `updatedAt` 就是这个形状）：若实现取 `max(updatedAt, createdAt)`，
+   * 算出来是「3 天没动」，`stale` 永远不报。它不是构造不出来的边角料，正是老数据的样子。
+   */
+  eq(
+    'G5b 创建时间晚于活动时间，仍按 updatedAt 判超期',
+    kinds(
+      M.recordGaps(
+        card({
+          column: 'building', decisions, milestones, commits, verifications,
+          createdAt: NOW - 3 * DAY, updatedAt: NOW - 30 * DAY
+        }),
+        NOW
+      )
+    ),
+    ['stale']
+  )
 }
 
 console.log('-- 2. 齐备 / 缺省字段不误报 --')
