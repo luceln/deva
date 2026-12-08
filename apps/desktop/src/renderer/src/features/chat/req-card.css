@@ -413,3 +413,35 @@
 .reqbatch__reasonk {
   color: var(--fg-subtle);
 }
+
+/* ── 批量卡里「带 replaces 的那一行」：一行后果预告 + 「仅采纳新的」勾选。
+   整行独占（`flex-basis:100%`），与上面的 `.reqbatch__reason` 同缩进（padding-left:20px，对齐
+   结论文字、避开勾选框），只在带 `replaces` 的候选上出现。`display:flex` + wrap 让长结论换行时
+   勾选框紧跟其后、不掉到孤行。 */
+.reqbatch__repinfo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  padding-left: 20px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+.reqbatch__repinfotext {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.reqbatch__keepnew {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  cursor: pointer;
+  color: var(--fg-muted);
+}
+.reqbatch__keepnew .reqbatch__box {
+  margin: 0;
+}

@@ -182,6 +182,16 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
    * 记住反而会让长卡一直占屏——这正是用户抱怨的那件事。
    */
   const [open, setOpen] = useState(false)
+  /**
+   * 「仅采纳新的」逐条开关：**只对带 `replaces` 的候选**有意义，缺省 `false`（= 确认即取代）。
+   *
+   * 为什么逐条、而不是卡底栏一个整卡开关：这条选择本身是**逐条**的——每条取代的是各自不同的
+   * 旧决策，一份批量里可能一条要取代、另一条要保留；而整卡开关在一份只有一条带 `replaces`
+   * 的批量里，很容易被读成「整批都受影响」。逐条放在**带 `replaces` 的那一行**里，没有这种歧义，
+   * 且**不给没有 `replaces` 的行添任何控件**——批量卡「一次处理多条、少点几次」的价值不受影响：
+   * 底栏仍只有 全选 / 否决 / 确认 三件，勾选框只在极少数带取代的候选旁出现。
+   */
+  const [keepNew, setKeepNew] = useState<Record<string, boolean>>({})
 
   const rows = decisions.filter((d) => !succeeded.has(d.id))
   const checked = (id: string): boolean => picked[id] ?? true
@@ -200,7 +210,10 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
     const ok: string[] = []
     const errs: Record<string, string> = {}
     for (const d of list) {
-      const res = await resolveReq(d.id, decision)
+      /* 带 `replaces` 且这条被勾成「仅采纳新的」→ 确认时带 `replace: false`，旧结论不标失效；
+         其余（含所有不带 `replaces` 的候选）**不带载荷**，行为与聚合卡出现之前一字不差。 */
+      const payload = decision === 'accept' && keepNew[d.id] ? { replace: false } : undefined
+      const res = await resolveReq(d.id, decision, payload)
       if (res.ok) ok.push(d.id)
       /* 失败的留在列表里：`stale`（那条候选已不在）/ `no-proposal` / `write-failed` 等，
          优先用后端写好人话的 message，没有才查表。 */
@@ -292,6 +305,26 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
                   <span className="reqbatch__concl">{d.conclusion}</span>
                 </label>
                 <span className="reqbatch__stage">{t(`cf.board.stage_${d.stage}`)}</span>
+                {/* 带 `replaces` 的行：一行「将取代『…』」+「仅采纳新的」勾选（默认不勾＝取代）。
+                    只挂在带取代的候选上——普通候选这行完全不出现，批量卡不会因此变重。
+                    勾上＝确认这条时带 `replace:false`、旧结论保留；不勾＝确认即让旧结论失效。 */}
+                {d.replaces && (
+                  <p className="reqbatch__repinfo">
+                    <span className="reqbatch__repinfotext">
+                      {t('cf.board.decisionReplacesLine').replace('{conclusion}', d.replaces.conclusion)}
+                    </span>
+                    <label className="reqbatch__keepnew" title={t('cf.board.decisionBatchKeepNewHint')}>
+                      <input
+                        type="checkbox"
+                        className="reqbatch__box"
+                        checked={!!keepNew[d.id]}
+                        disabled={busy}
+                        onChange={() => setKeepNew((prev) => ({ ...prev, [d.id]: !prev[d.id] }))}
+                      />
+                      {t('cf.board.decisionConfirmKeepNew')}
+                    </label>
+                  </p>
+                )}
                 {/* 理由：**空串不画这一行**（不要「理由：」后面空着）。reason 在协议里必有、缺省空串，
                     老边车由主进程补空串，所以这里只需要判空。 */}
                 {d.reason && (

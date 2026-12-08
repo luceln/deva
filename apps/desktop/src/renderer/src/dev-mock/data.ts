@@ -256,7 +256,14 @@ export const MESSAGES: Record<string, unknown[]> = {
           stage: 'detail',
           seq: 7,
           cardTitle: '失败文案统一改写为规范用语',
-          cardId: 'card_req_7'
+          cardId: 'card_req_7',
+          /* 批量卡样本：这张卡另两条候选不带 replaces，只这一条带 —— 验「批量卡里**只有一条**
+             出现『将取代』+『仅采纳新的』勾选」，其余两行一字不变（不是每条都加控件）。 */
+          replaces: {
+            id: 'dc_7_old_reason_cols',
+            conclusion: '导入面板的失败原因仍挤在一列里显示',
+            reason: '一个格子里塞文件名、行号和原因，长原因会把行号挤出可视区。'
+          }
         },
         {
           kind: 'reqdecision',

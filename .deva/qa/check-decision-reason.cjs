@@ -19,7 +19,7 @@
  * ## 取代对象的快照（`replaces`）
  *
  * 同一张 D 卡的另一个字段：这条候选打算取代哪条决策。它走同一条链（`addDecision` 的 `replaces`
- * → `seedForDecision` 的快照 → `DisplayBlock.reqdecision.replaces`），所以 R1–R9 也在这里断言；
+ * → `seedForDecision` 的快照 → `DisplayBlock.reqdecision.replaces`），所以 R1–R10 也在这里断言；
  * 快照不带 `status`、没有取代意图时**键不出现**（渲染层按「在不在」决定出不出三选项）。
  *
  * ## 反向验证（`--break`）
@@ -35,6 +35,8 @@
  *    → R4 应红（种子有、块没有 = 重开对话才看得到三选项）。
  *  - `--break=stream`：把**渲染层** `store/chat.tsx` 的 `reqBlockFromSeed` 里透传 `replaces`
  *    的那一行删掉 → R9 应红（流式卡静默丢字段，要重开对话才正常）。
+ *  - `--break=batch`：把**渲染层** `DecisionBatchCard.tsx` 里那条 `replace:false` 载荷删掉
+ *    → R10 应红（批量卡里的取代候选只能默认「确认即取代」）。
  *
  * 破坏后仍全绿 = 这条判据量不到缺陷（假绿），脚本自己报错。
  *
@@ -328,6 +330,23 @@ assert(
   'R9 流式块（reqBlockFromSeed）透传 replaces，AI 刚提议时不用重开对话',
   chatStoreSrc.includes('...(seed.replaces ? { replaces: seed.replaces } : {})'),
   chatStoreSrc.includes('...(seed.replaces ? { replaces: seed.replaces } : {})') ? '有透传行' : '缺 replaces 透传'
+)
+
+/* ── R10：**批量卡**（`DecisionBatchCard.tsx`）逐条确认时也要能带 `replace:false` ──
+ * 单条卡（R9 那条链）已能选「仅采纳新的」；聚合卡当初逐条 `resolveReq(d.id,'accept')` 不带载荷，
+ * 于是一份批量里出现取代候选时只能默认「确认即取代」，用户没法保留旧结论。这里钉住那一行：
+ * 带 `replaces` 且被勾成「仅采纳新的」的候选，确认时带 `{ replace: false }`。
+ * `--break=batch` 把它删掉，这条必须变红。 */
+let batchSrc = fs.readFileSync(
+  path.join(REPO, 'apps', 'desktop', 'src', 'renderer', 'src', 'features', 'chat', 'DecisionBatchCard.tsx'),
+  'utf8'
+)
+const BATCH_PAYLOAD = "decision === 'accept' && keepNew[d.id] ? { replace: false } : undefined"
+if (BREAK === 'batch') batchSrc = batchSrc.replace(BATCH_PAYLOAD, 'undefined')
+assert(
+  'R10 批量卡确认带 replaces 的候选时能带 replace:false（仅采纳新的）',
+  batchSrc.includes(BATCH_PAYLOAD),
+  batchSrc.includes(BATCH_PAYLOAD) ? '有载荷行' : '缺 replace:false 载荷'
 )
 
 try {
