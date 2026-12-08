@@ -130,6 +130,20 @@ function patchThread(src) {
   return src.split(a).join('className="cf-setrow__note--warn bd__cevidence"')
 }
 
+/**
+ * 反向 R（**证明「超时掩盖崩溃」这条守卫真的会红**）：把渲染改崩——引一个不存在的钩子。
+ *
+ * 现实里这种崩最常见的原因是「删了 import 但变量还在用」或「i18n 键改名没同步」，
+ * 现象都是 `.bd__comments` 永远等不到。以前脚本只会干等 15 秒超时、报一句无头绪的
+ * `Waiting for selector failed`；现在 R1 前置断言要当场红在「页面有未捕获异常」上。
+ */
+function patchThreadCrash(src) {
+  if (BREAK !== 'r') return src
+  const a = '  const { t } = useI18n()'
+  if (src.split(a).length - 1 !== 1) throw new Error('反向 R 的锚点不唯一')
+  return src.replace(a, a + '\n  const boom = useMissingSectionsGone()\n  void boom')
+}
+
 async function build() {
   /* 词条走产品 `messages.ts` 的产物（不手抄）：先确保 `dist/messages.cjs` 在，再打成浏览器能吃的 shim。
      `_render/i18n-zh.cjs` 是运行时 `require`，直接进 bundle 会「Dynamic require not supported」。 */
@@ -177,7 +191,9 @@ async function build() {
           b.onResolve({ filter: /components\/DialogProvider$/ }, () => ({ path: path.join(QA, '_render', 'stub-env.cjs') }))
           b.onResolve({ filter: /store\/chat$/ }, () => ({ path: path.join(dir, 'store-stub.ts') }))
           b.onLoad({ filter: /BoardCommentThread\.tsx$/ }, (args) =>
-            args.path === THREAD ? { contents: patchThread(fs.readFileSync(THREAD, 'utf8')), loader: 'tsx' } : null
+            args.path === THREAD
+              ? { contents: patchThreadCrash(patchThread(fs.readFileSync(THREAD, 'utf8'))), loader: 'tsx' }
+              : null
           )
           b.onLoad({ filter: /board-shared\.ts$/ }, (args) =>
             args.path === SHARED ? { contents: patchShared(fs.readFileSync(SHARED, 'utf8')), loader: 'ts' } : null
@@ -246,12 +262,43 @@ async function main() {
       console.log(`  FAIL ${label}${d ? ` :: ${d}` : ''}`)
     }
   }
+  /* 页面上所有未捕获异常与 console.error 都收在这里：**渲染崩了要当场说崩了**，
+     而不是让 waitForSelector 干等 15 秒超时（本仓踩过多次「超时掩盖崩溃」）。
+     超时那条也在这里判——它只是症状，真正的证据是 pageErrors / consoleErrors。 */
+  const pageErrors = []
+  const consoleErrors = []
   try {
     const page = await browser.newPage()
-    page.on('pageerror', (e) => console.log('  [pageerror]', e.stack || e.message))
+    page.on('pageerror', (e) => {
+      pageErrors.push(String((e && e.stack) || (e && e.message) || e))
+      console.log('  [pageerror]', String((e && e.message) || e))
+    })
+    page.on('console', (m) => {
+      if (m.type() !== 'error') return
+      consoleErrors.push(m.text())
+      console.log('  [console.error]', m.text())
+    })
     await page.setViewport({ width: 900, height: 1000 })
     await page.goto('file://' + path.join(dir, 'index.html').split(path.sep).join('/'), { waitUntil: 'load' })
-    await page.waitForSelector('.bd__comments', { timeout: 15000 })
+    /* R1 前置回归：渲染没崩过。放在所有业务断言之前——崩了后面的断言全无意义。 */
+    const rendered = await page
+      .waitForSelector('.bd__comments', { timeout: 15000 })
+      .then(() => true)
+      .catch(() => false)
+    console.log(`
+R1 → 渲染成功=${rendered} pageErrors=${pageErrors.length} consoleErrors=${consoleErrors.length}`)
+    chk(
+      pageErrors.length === 0,
+      'R1 页面无未捕获异常（渲染没崩）',
+      pageErrors.length ? pageErrors.join(' | ').slice(0, 400) : 'pageErrors=0'
+    )
+    chk(
+      rendered,
+      'R1 评论线程渲染出来了（不是等超时）',
+      rendered ? '.bd__comments 已出现' : '15s 内未出现 .bd__comments'
+    )
+    /* 崩了就没有后续可断言的对象，直接收尾：否则会连出一堆误导性的 FAIL。 */
+    if (!rendered) throw new Error('渲染未完成，后续断言无意义')
 
     /* ── N1：不含三段标题的 AI 评论，页面上不该有任何「缺一段」字样或警告块 ── */
     const n1 = await page.evaluate(() => ({
@@ -316,6 +363,12 @@ async function main() {
     chk(Array.isArray(submitted) && submitted.length === 1, 'N4 没有证据也能直接提交（提示不拦截）', `n=${submitted.length}`)
 
     await page.screenshot({ path: path.join(OUT, BREAK ? `break-${BREAK}.png` : 'hint.png') })
+  } catch (e) {
+    /* 崩了 / 超时：把真正的证据打出来，别只留一句无头绪的超时。 */
+    fails.push(`运行中断：${(e && e.message) || e}`)
+    console.log(`  FAIL 运行中断 :: ${(e && e.message) || e}`)
+    if (pageErrors.length) console.log('  页面异常：\n    ' + pageErrors.join('\n    '))
+    if (consoleErrors.length) console.log('  控制台错误：\n    ' + consoleErrors.join('\n    '))
   } finally {
     await browser.close()
   }
