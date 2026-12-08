@@ -6,12 +6,16 @@
  *   · 「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，不知道这是哪个看板的决策」
  *     → 聚合单位从「整个会话」收到「一张看板卡」；
  *   · 「这个批量卡片有问题…内容超出卡片了」（左右超出）→ 长文本换行 + `min-width: 0` + 12px 内边距；
- *   · 「现在18条内容，一张卡一直显示在底部的确有点影响我看了」→ 默认收起；
+ *   · 「现在18条内容，一张卡一直显示在底部的确有点影响我看了」→ 曾一律默认收起（`3297bb7`）；
+ *   · 「决策批量确认的卡片应该默认展开，而不是收起」→ 改**按条数分档**：≤5 条展开、>5 条收起
+ *     （一卡一组后每组通常只有几条，且这是确认入口，收起时一条结论都看不到）；
  *   · 「我取消全选不能点了，那岂不是我必须任何一条决策吗？不能全部否决」→ 全部否决。
  *
  * ## 判据
  *   1. 分组：3 张卡各 3-5 条 → 3 张聚合卡，卡头带各自卡号；组内只有 1 条的卡不聚合、原位置单卡
- *   2. 默认收起：卡里一行都不渲染；点「展开」后 12 行全出来
+ *   2. **默认展开/收起分档**：≤5 条（mixed 的 5/4/3）一进来 12 行全渲染、底栏在；
+ *      >5 条（stage-long 的 6 条）只有卡头；手动折叠后经一次重渲染仍收起；
+ *      `group` 换成更少条目（6→3，同 key 不重挂载）**不自动展开**
  *   3. **溢出**：每张卡、每一行 `scrollWidth <= clientWidth`，760 / 900 / 1100 / 1400 四个宽度都过；
  *      卡的右边界不超过消息体右边界（真「超出卡片」的判据，不只是被 `overflow:hidden` 裁掉）
  *   4. 确认作用于勾选项：取消勾选 1 条 → 只调 N-1 次，未勾那条仍在
@@ -23,12 +27,15 @@
  * ## 反向（`--break=a..e`）证明断言能红，用 esbuild onLoad / CSS 文本替换，不改磁盘文件
  *   A. `batchDecisionsOf` 退回「一个组装全部」→ 判据 1 红
  *   B. 默认不选（`picked[id] ?? false`）→ 判据 4 红
- *   C. 默认展开（`useState(true)`）→ 判据 2 红
+ *   C. 退回「一律默认收起」（`useState(false)`）→ 判据 2 红（短卡该展开却没展开）
  *   D. 全部否决改成只看勾选 → 判据 5 红
  *   E. CSS 退回 `flex: none` 且去掉 `min-width: 0` → 判据 3 红（证明溢出断言真的能抓到）
+ *   F. 分组键退回 `seq + cardTitle` → 判据 7 红
+ *   G. 全选挪回自占一行 → 底栏几何判据红
+ *   H. 加 `useEffect` 让展开状态跟随条目数 → 判据 2d 红（6 条掉到 3 条时自己弹开）
  *
- * 用法：node .deva/qa/check-decision-batch.cjs [--break=a|b|c|d|e]
- * 产物：.deva/qa/dist/decision-batch/{collapsed,expanded,rejected,width-*}.png
+ * 用法：node .deva/qa/check-decision-batch.cjs [--break=a|b|c|d|e|f|g|h]
+ * 产物：.deva/qa/dist/decision-batch/{default-open,long-collapsed,expanded,rejected,width-*}.png
  */
 const fs = require('fs')
 const os = require('os')
@@ -134,6 +141,23 @@ const LEGACY = [
     ]
   }
 ]
+/*
+ * 6 条同卡：验「超过 5 条默认收起」这条档线。
+ * 5 条那档由 MIXED 的 #18 覆盖（正好是边界值，必须展开）。
+ */
+const LONG = [
+  {
+    role: 'assistant',
+    blocks: [
+      dec('l1', 33, '长卡: 六条决策候选', '第一条结论', 'scope', '第一条理由', 'card-33'),
+      dec('l2', 33, '长卡: 六条决策候选', '第二条结论', 'detail', '', 'card-33'),
+      dec('l3', 33, '长卡: 六条决策候选', '第三条结论', 'semantic', '第三条理由', 'card-33'),
+      dec('l4', 33, '长卡: 六条决策候选', '第四条结论', 'scope', '', 'card-33'),
+      dec('l5', 33, '长卡: 六条决策候选', '第五条结论', 'detail', '第五条理由', 'card-33'),
+      dec('l6', 33, '长卡: 六条决策候选', '第六条结论', 'semantic', '', 'card-33')
+    ]
+  }
+]
 
 const ENTRY = `
 import * as React from 'react'
@@ -148,11 +172,13 @@ const ONE_GROUP = ${JSON.stringify(ONE_GROUP)}
 const STALE = ${JSON.stringify(STALE)}
 const RENAMED = ${JSON.stringify(RENAMED)}
 const LEGACY = ${JSON.stringify(LEGACY)}
+const LONG = ${JSON.stringify(LONG)}
 const mixed = batchDecisionsOf(MIXED)
 const one = batchDecisionsOf(ONE_GROUP)
 const stale = batchDecisionsOf(STALE)
 const renamed = batchDecisionsOf(RENAMED)
 const legacy = batchDecisionsOf(LEGACY)
+const long = batchDecisionsOf(LONG)
 const single = MIXED[1].blocks[0]
 
 function HiddenProbe() {
@@ -162,6 +188,14 @@ function HiddenProbe() {
 /* 照产品结构套外壳：\`--cf-main\` 定义在 \`.cf-shell\` 上，不套外壳列宽会被撑满视口，
    量出来的「不溢出」是假的（实测：不套外壳时 900 宽下列宽 892，套上才是 780 居中列）。 */
 function App() {
+  /*
+   * 长卡条目数可调：验「6 条掉到 3 条时不得自己弹开」。
+   * 改的是 group.decisions（props 变了、key 没变）→ 组件**不重挂载**，useState 初值不会重算，
+   * 正是产品里「用户确认掉几条」的情形。
+   */
+  const [longRows, setLongRows] = React.useState(6)
+  React.useEffect(() => { window.__setLongRows = setLongRows }, [])
+  const longGroup = long[0] ? { ...long[0], decisions: long[0].decisions.slice(0, longRows) } : null
   return (
     <div className="cf-shell">
       <div className="cf-msgs">
@@ -185,6 +219,9 @@ function App() {
                 放进 .cf-msg 会落进它的 32px 网格列，两种都是假的量测宽度。 */}
             <div id="stage-mixed">
               {mixed.map((g) => <DecisionBatchCard key={g.seq + g.cardTitle} group={g} />)}
+            </div>
+            <div id="stage-long">
+              {longGroup ? <DecisionBatchCard key="long" group={longGroup} /> : null}
             </div>
             <div id="stage-one">
               {one.map((g) => <DecisionBatchCard key={g.seq + g.cardTitle} group={g} />)}
@@ -219,9 +256,22 @@ function patchCard(src) {
     return src.replace(a, 'picked[id] ?? false')
   }
   if (BREAK === 'c') {
-    const a = 'const [open, setOpen] = useState(false)'
+    /* 反向 C：退回「一律默认收起」（`3297bb7` 的写法）——判据 2 必须红（短卡该展开却没展开）。 */
+    const a = 'const [open, setOpen] = useState(decisions.length <= BATCH_OPEN_MAX)'
     if (src.split(a).length - 1 !== 1) throw new Error('收起初值那一处不唯一，反向 C 有歧义')
-    return src.replace(a, 'const [open, setOpen] = useState(true)')
+    return src.replace(a, 'const [open, setOpen] = useState(false)')
+  }
+  if (BREAK === 'h') {
+    /*
+     * 反向 H：加一个 effect 让展开状态**跟随条目数**——判据 2d（6 条掉到 3 条不自动展开）必须红。
+     * 这是任务说明里点名要防的写法：用户没点过，状态不该在背后变。
+     */
+    const imp = "import { createContext, useContext, useState } from 'react'"
+    if (src.split(imp).length - 1 !== 1) throw new Error('react import 那一处不唯一，反向 H 有歧义')
+    src = src.replace(imp, "import { createContext, useContext, useEffect, useState } from 'react'")
+    const a = '  const rows = decisions.filter((d) => !succeeded.has(d.id))'
+    if (src.split(a).length - 1 !== 1) throw new Error('rows 定义那一处不唯一，反向 H 有歧义')
+    return src.replace(a, a + '\n  useEffect(() => { setOpen(decisions.length <= BATCH_OPEN_MAX) }, [decisions.length])')
   }
   if (BREAK === 'd') {
     /* 反向 D：全部否决退回「只看勾选」——判据 5（取消全选后仍可否决全部）必须红。 */

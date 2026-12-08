@@ -27,8 +27,12 @@
  *
  * ## 边界
  *
- * - **默认收起**：只显示卡头（卡号 + 标题 + N 条），点「展开」才铺开列表；
- *   不记忆展开状态（会话切走再回来仍收起），避免长卡一直占屏；
+ * - **默认展开/收起按条数分档**：`rows.length <= BATCH_OPEN_MAX`（5 条）默认展开，超过才收起
+ *   ——这是**用户确认决策的入口**，收起时卡头只有「N 条」，一条结论都看不到，必须先点一下才知道
+ *   要确认什么；而按卡分组后每组通常只有几条（实测 5 条），短卡铺开的占屏有限。
+ *   长卡（>5 条）仍会压掉大半屏，保留折叠能力。分档只在**挂载时**算一次，之后不再跟随 `rows`
+ *   变化——用户确认几条让行数掉到 5 以下时，不该突然自己弹开（他刚看过收起的样子）。
+ * - **不记忆展开状态**（会话切走再回来重新按条数分档）：上次展开是「当时要看」，下次未必。
  * - **默认全选**，可逐条取消；未勾选的保持 pending，不会被动到；
  * - **确认作用于勾选项**，**否决作用于全部**（见 `rejectAll` 注释里的理由）；
  * - **逐条串行**处置，不并发（并发下错误归属更难看清）；
@@ -165,6 +169,15 @@ function n(template: string, n: number): string {
   return template.replace('{n}', String(n))
 }
 
+/**
+ * 条目数不超过这个值就**默认展开**（见 `open` 的注释）。
+ *
+ * 5 的依据：按卡分组后每组通常只有几条（#33 实测 5 条），5 条铺开约 5 行结论 + 理由，占屏与
+ * 一张普通消息卡相当，而**这是用户确认决策的入口**——收起来他连一条结论都看不到。
+ * 超过 5 条才有「压掉大半屏」的问题，那种卡保留折叠。
+ */
+const BATCH_OPEN_MAX = 5
+
 export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JSX.Element | null {
   const { t } = useI18n()
   const toast = useToast()
@@ -177,11 +190,21 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
   const [failed, setFailed] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   /**
-   * 默认**收起**：一卡一组后条目可能仍有十几条，常驻铺开会把对话压掉大半个屏。
-   * 不记忆展开状态（会话切走再回来仍收起）：上次展开是「当时要看」，下次进来未必，
-   * 记住反而会让长卡一直占屏——这正是用户抱怨的那件事。
+   * 展开状态：**按挂载时的条数分档**——`<= BATCH_OPEN_MAX`（5 条）默认展开，更多才收起。
+   *
+   * 为什么不一律收起（那是 `3297bb7` 的做法）：这是**用户确认决策的入口**，收起时卡头只有
+   * 「N 条」，一条结论都看不到，用户必须先点一下才知道要确认什么；而「一卡一组」之后每组
+   * 通常只有几条，短卡铺开的占屏与一张普通消息卡相当。长卡（>5 条）才真的会压掉大半屏。
+   *
+   * 初值只在**挂载时**算一次，之后不跟随 `rows` 变化（没有 effect 去改它）：
+   * 用户确认掉几条、行数从 6 掉到 3 时，卡不该自己弹开——他没点过，那是状态在背后变。
+   * （`rows` 在下面才定义；挂载时 `succeeded` 必为空集，所以 `decisions.length` 就是初始
+   * `rows.length`，两者等价。）
+   * 分组键变了导致组件重新挂载时会重算，这没问题（换了另一批决策，重新分档是合理的）。
+   *
+   * 不记忆展开状态（会话切走再回来重新分档）：上次展开是「当时要看」，下次未必。
    */
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(decisions.length <= BATCH_OPEN_MAX)
 
   const rows = decisions.filter((d) => !succeeded.has(d.id))
   const checked = (id: string): boolean => picked[id] ?? true
