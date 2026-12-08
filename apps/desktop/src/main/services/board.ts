@@ -63,6 +63,7 @@ export const BOARD_BRIEF =
 export const BOARD_GUIDE = [
   '- 多项目：几乎所有 board_* 工具都要先知道项目 id。不确定当前项目时先调 board_projects，别猜；项目 id 与看板侧栏的项目一一对应。',
   '- 典型闭环：board_list 看有什么 → board_get 读某张卡的全部内容（评论 / 决策 / 提交 / 验收 / 里程碑）→ 改代码 → board_comment 带 parentId 回复那条未解决评论，同时用 commits 挂这次提交，一次调用做完「写回复 + 挂提交 + 把被回复那条标已解决」。',
+  '- 推列时机：**每一格在它真正发生的那一刻推**，不要攒到最后一起补——澄清对齐完就推 clarified、方案定了就推 planned，**动手写代码之前**先推 building。卡落后多格时补推会让你连调几次 board_move，用户被连续确认好几次，而那些确认都在事情已经做完之后，确认门就失去意义了（它的用处是动手之前拦一下）。',
   '- 动手改代码前先用 board_decisions 查那个模块 / 文件上已经定了什么，别推翻已确认的决策。',
   '- board_propose_decision 记新决策时 reason 必填且要有实际理由：写「用方案 B，因为 A 会改公共接口、影响三个下游」，不写「我觉得 B 好」。scope 填模块名或文件路径，将来改那个文件前能查到。',
   '- board_create 只能建草稿（用户点确认后才成真卡），建前先 board_search 查重。project 省略时按当前挂载目录推导，推导不出会报错要求显式指定——不会静默落到默认项目。',

@@ -49,7 +49,11 @@ function buildTools() {
   fs.mkdirSync(outDir, { recursive: true })
   const out = path.join(outDir, `tools-${process.pid}.cjs`)
   const entry = path.join(outDir, `tools-entry-${process.pid}.ts`)
-  fs.writeFileSync(entry, `export * from ${JSON.stringify(path.join(SRC_MAIN, 'tools'))}\n`)
+  fs.writeFileSync(
+    entry,
+    `export * from ${JSON.stringify(path.join(SRC_MAIN, 'tools'))}\n` +
+      `export { toolUsage } from ${JSON.stringify(path.join(SRC_MAIN, 'tool-search'))}\n`
+  )
   const b = esbuild.buildSync({
     entryPoints: [entry], bundle: true, write: false, platform: 'node', format: 'cjs',
     target: 'node18', logLevel: 'silent', alias: { electron: STUB }
@@ -138,10 +142,29 @@ async function runScenario(scen) {
     return
   }
 
+  if (scen === 'desc-timing') {
+    /*
+     * 描述里必须有**推列时机**，不能只有「往前只能推一格」这条约束。
+     *
+     * 只有约束时的真实后果（用户 #34 复验原话）：「怎么做完才开始给我推，搞得现在要连续点。」
+     * 模型把列推进攒到全部做完才补，一格一张卡 → 用户被连着确认三次，而那些确认都在事情
+     * 已经做完之后；确认门是动手之前拦一下，这时候它已经完全没意义了。
+     *
+     * 看的是 `toolUsage('board_move')` ——模型真正读到的那份（完整定义 + BOARD_GUIDE 拼装），
+     * 不是源码 grep。时机句在**两处**各写一次（工具 description + guide 的推列条目），
+     * 所以按出现次数断言：任一处被删掉都会掉到 1，判据变红。
+     */
+    const usage = T.toolUsage('board_move') || ''
+    eq('D1 「动手写代码之前就推 building」在两处都写了（工具描述 + BOARD_GUIDE）', (usage.match(/动手写代码之前/g) || []).length, 2)
+    eq('D2 说清攒着补推的后果：用户被连续确认好几次', usage.includes('连续确认'), true)
+    eq('D3 「往前只能推一格」这条约束没被这次改动碰掉', usage.includes('往前只能推一格'), true)
+    return
+  }
+
   throw new Error('未知场景 ' + scen)
 }
 
-const SCENARIOS = ['gate-on', 'gate-off', 'default-all-on', 'no-dedup', 'held-reapply']
+const SCENARIOS = ['desc-timing', 'gate-on', 'gate-off', 'default-all-on', 'no-dedup', 'held-reapply']
 
 function runAll() {
   const rows = []
