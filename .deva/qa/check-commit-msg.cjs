@@ -116,13 +116,33 @@ const HINT =
 
 /**
  * `--range <before> <after>`：逐条校验区间内的提交信息。
- * `before` 全 0（首次 push / 新分支）时退化为只查最新一条，不许崩。
+ *
+ * 两种情况退化为只查最新一条，不许崩：
+ * 1. `before` 全 0（首次 push / 新分支）；
+ * 2. `before` **不在** `after` 的历史里——force push / 历史重写之后，
+ *    `github.event.before` 指向的提交已被新历史抛弃，`before..after` 就不再是
+ *    「这次新增了什么」，而退化成「after 能到达的全部提交」。那会把改造之前
+ *    就存在的上千条老提交重新审判一遍（它们本来就没卡号，也不该被追溯），
+ *    报出来的错与这次推送无关。
+ *    判据用 `merge-base --is-ancestor`，它同时覆盖「对象不存在」与「不在链上」。
  */
 function runRange(before, after) {
   const git = (args) => execFileSync('git', args, { encoding: 'utf8' }).trim()
   let shas = []
   const allZero = /^0+$/.test(String(before || '')) || !before
-  if (allZero) {
+  let beforeUsable = !allZero
+  if (beforeUsable) {
+    try {
+      execFileSync('git', ['merge-base', '--is-ancestor', before, after], { stdio: 'ignore' })
+    } catch {
+      beforeUsable = false
+      console.log(
+        `note: ${before.slice(0, 9)} 不在 ${after.slice(0, 9)} 的历史里（force push / 历史重写），` +
+          '退化为只校验最新一条提交'
+      )
+    }
+  }
+  if (!beforeUsable) {
     shas = [git(['rev-list', '-1', after])].filter(Boolean)
   } else {
     const out = git(['rev-list', `${before}..${after}`])
