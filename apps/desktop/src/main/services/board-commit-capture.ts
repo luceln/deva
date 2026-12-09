@@ -1,9 +1,13 @@
 /**
  * 提交 → 看板卡「自动留痕」（#23）。
  *
- * 一次 `git commit` 成功后，主进程按提交信息里的 `#N` 把这次提交挂到对应卡上，
- * 用户不用再来回切到看板手动「关联提交」。实现在这里、由 `git.ts` 的 `git:commit`
- * 成功分支调一行——`git.ts` 是上游文件，改动面压到最小（只加 import + 几行 + 注释标记）。
+ * 一次 `git commit` 成功后，主进程按提交信息里**中文侧**声明的卡号 `Deva-N`（大小写不敏感）
+ * 把这次提交挂到对应卡上，用户不用再来回切到看板手动「关联提交」。实现在这里、由 `git.ts`
+ * 的 `git:commit` 成功分支调一行——`git.ts` 是上游文件，改动面压到最小（只加 import + 几行 + 注释标记）。
+ *
+ * 卡号格式的历史：早先写 `#N`，已废弃（GitHub 会把它当 Issue 引用渲染成上游链接）。
+ * 这里只认新格式；**读历史提交**的宽松解析是另一个函数（`parseLegacyCardSeqs`），
+ * 不在这条路径上——新提交落进来的那一刻，旧写法就该被拒。
  *
  * ## 三条必须守住的语义
  *
@@ -57,11 +61,11 @@ export function captureCommit(input: CaptureInput): CaptureResult[] {
   const results: CaptureResult[] = []
 
   for (const seq of seqs) {
-    /* `allCards()` 含已结项 / 回收站里的卡：这样「#N 指向已结项的卡」能走到 addCommit 被拒、
+    /* `allCards()` 含已结项 / 回收站里的卡：这样「Deva-N 指向已结项的卡」能走到 addCommit 被拒、
      * 拿到 invalid，进而报 `closed`；用 `listCards()` 会直接找不到，说不清是「卡不存在」还是「已结项」。 */
     const card = allCards().find((c) => c.seq === seq)
     if (!card) {
-      results.push({ seq, ok: false, skipped: 'not-found', message: `#${seq} 指向的卡不存在，未挂` })
+      results.push({ seq, ok: false, skipped: 'not-found', message: `Deva-${seq} 指向的卡不存在，未挂` })
       continue
     }
     /* rebase / amend：同 message、不同 sha 的旧条目先记下，新 sha 挂成功后再删它。 */
@@ -71,7 +75,7 @@ export function captureCommit(input: CaptureInput): CaptureResult[] {
     const r = addCommit(card.id, commit, claim)
     if (!r.ok) {
       const skipped = r.reason === 'invalid' ? ('closed' as const) : r.reason === 'not-found' ? ('not-found' as const) : ('write-failed' as const)
-      results.push({ seq, ok: false, skipped, message: `#${seq} ${r.message ?? '未挂'}` })
+      results.push({ seq, ok: false, skipped, message: `Deva-${seq} ${r.message ?? '未挂'}` })
       continue
     }
     if (stale) removeCommit(card.id, stale.sha)

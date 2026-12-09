@@ -38,13 +38,20 @@ function run(msg) {
 }
 
 const shouldPass = [
-  'feat: 修 #21 / fix x',
-  'fix(board): 列滚动条不再挤压卡片 #21 / overlay the column scrollbar',
+  'feat: 修 Deva-21 / fix x',
+  'fix(board): 列滚动条不再挤压卡片 Deva-21 / overlay the column scrollbar',
+  'feat: 修 deva-22 / lowercase ok',
   'chore: 清理',
   'feat: x [skip-board]',
   'Merge branch dev into main'
 ]
-const shouldFail = ['feat: 没有卡号 / no card', 'fix: 只是改了注释 / only comments']
+/* 旧写法 `#N` 也在这里：它**已废弃**，被拒才是对的。 */
+const shouldFail = [
+  'feat: 没有卡号 / no card',
+  'fix: 只是改了注释 / only comments',
+  'feat: 旧格式 #21 / old format is gone',
+  'feat: 旧格式全角 ＃23 / old full-width'
+]
 
 for (const m of shouldPass) {
   const r = run(m)
@@ -57,11 +64,11 @@ for (const m of shouldFail) {
   else bad(`拒绝「${m}」应拒却过`, r.out.trim())
 }
 
-/* 反向：英文侧 #999 不能被当卡号（若被当卡号，缺卡号的中文侧会被误判为合规）。 */
+/* 反向：英文侧 Deva-999 不能被当卡号（若被当卡号，缺卡号的中文侧会被误判为合规）。 */
 {
-  const r = run('fix: 只是改了注释 / ref #999')
-  if (r.code !== 0) ok('英文侧 #999 不顶中文侧卡号（应拒）')
-  else bad('英文侧 #999 被误当卡号（应拒却过）', r.out.trim())
+  const r = run('fix: 只是改了注释 / ref Deva-999')
+  if (r.code !== 0) ok('英文侧 Deva-999 不顶中文侧卡号（应拒）')
+  else bad('英文侧 Deva-999 被误当卡号（应拒却过）', r.out.trim())
 }
 
 try {

@@ -41,7 +41,7 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # 提交信息卡号校验（#23）：区间内的提交都必须在中文侧带 `#N`（豁免规则见脚本）。
+      # 提交信息卡号校验（#23）：区间内的提交都必须在中文侧带 `Deva-N` 卡号（豁免规则见脚本）。
       # `github.event.before` 在首次 push / 新分支时是全 0，脚本会退化为只查最新一条，不崩。
       # 需要 `fetch-depth: 0`（上面 checkout 已给），否则 `git rev-list` 报对象不存在。
       - name: 提交信息卡号校验
