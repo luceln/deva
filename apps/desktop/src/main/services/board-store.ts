@@ -1,10 +1,11 @@
-import { readFileSync, renameSync } from 'fs'
+import { copyFileSync, readFileSync, renameSync } from 'fs'
 import { join } from 'path'
 import type { BrowserWindow } from 'electron'
 import { getDevaHome } from './config'
 import { writeFileAtomic } from './atomic-write'
 import { getSession } from './chat-store'
 import { normalizeCard, normalizeProject } from './board-normalize'
+import { migrateFeaturesIntoFields, pendingFeatureMigrations } from './board-features'
 import { installTxBackend, inTransaction, markTxDirty } from './board-tx'
 import {
   BOARD_CLAIMS_MAX,
@@ -226,6 +227,8 @@ export function ensureLoaded(): void {
     lastSeq = Math.max(fromFile, maxFromCards)
     // 子卡草稿跟随父卡：补齐历史存量（幂等，只在真有变化时写盘）。见 alignChildDraft。
     alignChildDraft()
+    // 功能点从描述正文迁成独立字段（#29，破坏性：会改写描述，先备份）。见 migrateFeatureFields。
+    migrateFeatureFields()
   } catch (e) {
     /*
      * 文件本身可读（阶段一已过），这里只是内容构建中某处异常。**不按文件损坏处理**：
@@ -234,6 +237,47 @@ export function ensureLoaded(): void {
      */
     console.warn('[board] board.json 内容构建异常（文件本身可读，不按损坏处理）：', (e as Error)?.message ?? e)
   }
+}
+
+/**
+ * 载入期一次性迁移：把描述正文里的 `- [ ]` 抽成 `features`（#29）。
+ *
+ * ## 为什么必须在 `ensureLoaded` 里、且必须备份
+ *
+ * 这件事**改写用户已有数据**（把正文里的任务列表搬进字段、并从正文删掉那些行）。所以：
+ *  - **先数后动**：先用 `pendingFeatureMigrations` 判断有没有活；没有就一个字节都不动
+ *    （绝大多数载入走这条，不产生任何磁盘写）；
+ *  - **先备份再改**：真要做才 `copyFileSync` 出 `board.json.bak-<时间戳>`。**备份失败就整个跳过**
+ *    ——在没备份的情况下改写描述，是这次改动唯一可能伤到用户数据的地方，宁可这次不迁；
+ *  - **幂等**：迁完后描述里已无任务列表、`features` 有值 → 第二次载入 `pendingFeatureMigrations`
+ *    返回 0，不改也不再多一份备份（判据钉这一条）。
+ *
+ * ## 为什么不在 `normalizeCard` 里做
+ *
+ * `normalizeCard` 是纯归一（未知 JSON → 协议形状，只 warn 不落盘），每一处调用它的测试都假定
+ * 「读不写」。把改写内容的迁移塞进去，等于让读路径摸磁盘，且没有任何地方能表示「要不要备份」。
+ *
+ * ## 与 `alignChildDraft` 的关系
+ *
+ * 同属「载入期补齐存量」，但那条只翻布尔、不备份；本条会改文本，所以多了一道备份。
+ * 两条都只在**真有变化**时 `persist()`。
+ */
+function migrateFeatureFields(): void {
+  if (!pendingFeatureMigrations(cache.values())) return
+  /* 时间戳用 ISO，`:` / `.` 换成 `-`（Windows 文件名不接受冒号），与 `.corrupt-` 备份同一套命名。 */
+  const backup = `${boardFile()}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}`
+  try {
+    copyFileSync(boardFile(), backup)
+  } catch (e) {
+    console.warn(
+      `[board] 功能点迁移已跳过：备份 board.json 失败（${(e as Error)?.message ?? e}）。` +
+        ' 没有备份就不改写用户描述，下次启动会再试一次。'
+    )
+    return
+  }
+  const n = migrateFeaturesIntoFields(cache.values())
+  console.log(`[board] 功能点迁移：${n} 张卡的任务列表搬进 features 字段，原文件备份在 ${backup}`)
+  persist()
 }
 
 /**

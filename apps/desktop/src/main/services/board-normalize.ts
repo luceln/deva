@@ -13,6 +13,8 @@ import {
   type BoardComment,
   type BoardCommitRef,
   type BoardDecision,
+  type BoardFeaturePoint,
+  type BoardFeatureStatus,
   type BoardKind,
   type BoardMilestone,
   type BoardPriority,
@@ -101,11 +103,20 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'verifications',
   'milestones',
   // 回收站（软删）标记；不进白名单的话回收站重启即失效（见协议里 discardedAt 的说明）
-  'discardedAt'
+  'discardedAt',
+  /* 功能点（#29 独立字段）。
+     注意这个集合的**真实作用只是告警**：字段能不能活下来取决于 `normalizeCard` 的 return 里
+     有没有真的输出它。两处漏法后果不同——漏了 return 才是静默丢字段（本文件丢过 `projectId`
+     与 `verifications`），漏了这个集合只是每次读盘刷一条假的「未识别字段」。
+     判据：`.deva/qa/check-feature-points-fields.cjs` 的「连续重启两次 features 仍在」。 */
+  'features'
 ]
 
 /** 子卡状态的合法取值（协议 `board-protocol.ts:592` 是内联联合，无导出常量，本地兜一份）。 */
 const CHILD_STATES: readonly string[] = ['pending', 'doing', 'done', 'dropped']
+
+/** 功能点三态的合法取值（同 CHILD_STATES：协议里是联合类型，运行时兜一份）。 */
+const FEATURE_STATUSES: readonly string[] = ['todo', 'done', 'dropped']
 
 /** 验收结果 / 类别 / 里程碑阶段的合法值（同上，协议里是内联联合）。 */
 const VERIFICATION_RESULTS: readonly string[] = ['pass', 'fail', 'pending']
@@ -256,6 +267,42 @@ export function normalizeCard(raw: unknown): BoardCard | null {
           }
         })
     : undefined
+  /*
+   * 功能点（#29 独立字段）。归一规则与 `verifications` 同一套：逐条校验、非法条目丢弃、
+   * 只留合法字段。三条要点：
+   *  - **`id` / 非空 `text` / 合法 `status` 缺一不可**：缺 id 就没法按 id 局部改（写入口按 id 定位），
+   *    空文本在界面上是一行空白、用户点不到也删不掉；
+   *  - **`dropReason` 只跟着 `dropped` 走**：`todo` / `done` 上带着它是历史残留，留着会让界面
+   *    显示「已废弃：…」而状态是 `done`，自相矛盾；
+   *  - **`status` 非法 → 整条丢弃**，不回落 `todo`：手改文件写成 `status:'x'` 时，回落会把一条
+   *    可能已经做完的条目标成待做，用户会以为进度退回去了。
+   */
+  const features = Array.isArray(r.features)
+    ? (r.features as unknown[])
+        .filter(
+          (x): x is BoardFeaturePoint =>
+            !!x &&
+            typeof x === 'object' &&
+            typeof (x as BoardFeaturePoint).id === 'string' &&
+            !!(x as BoardFeaturePoint).id &&
+            typeof (x as BoardFeaturePoint).text === 'string' &&
+            !!(x as BoardFeaturePoint).text.trim() &&
+            FEATURE_STATUSES.includes((x as BoardFeaturePoint).status as string)
+        )
+        .map((x): BoardFeaturePoint => {
+          /* 单行：文本里混进换行会让「一行一条」的渲染与迁移回来的描述分裂成两行。 */
+          const text = x.text.replace(/\s*\n\s*/g, ' ').trim()
+          const status = x.status as BoardFeatureStatus
+          return {
+            id: x.id,
+            text,
+            status,
+            ...(status === 'dropped' && typeof x.dropReason === 'string' && x.dropReason.trim()
+              ? { dropReason: x.dropReason.trim() }
+              : {})
+          }
+        })
+    : undefined
   const milestones = Array.isArray(r.milestones)
     ? (r.milestones as unknown[])
         .filter(
@@ -402,6 +449,8 @@ export function normalizeCard(raw: unknown): BoardCard | null {
     /* 留痕面两个页签的数据源。空数组不写回（同 `tags` / `commits`）：没验过就是没验过，
        不该在用户文件里多出一行 `"verifications": []`。 */
     ...(verifications && verifications.length ? { verifications } : {}),
+    /* 功能点：**空数组不写回**（同 `tags` / `commits`）——没有功能点就是没有这个键。 */
+    ...(features && features.length ? { features } : {}),
     ...(milestones && milestones.length ? { milestones } : {}),
     ...(actor(r.owner) ? { owner: actor(r.owner) } : {}),
     creator: actor(r.creator) ?? { id: 'unknown', name: '未知' }
