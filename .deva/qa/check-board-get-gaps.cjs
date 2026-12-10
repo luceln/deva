@@ -53,10 +53,16 @@ const mkCard = (o) => ({
   column: o.column ?? 'building', projectId: 'p1', draft: false, dragged: false,
   createdAt: Date.now() - 3 * DAY, updatedAt: Date.now() - DAY, enteredColumnAt: Date.now() - DAY,
   comments: [], decisions: [], claims: [], creator: { id: 'user', name: '本机用户' },
+  /* 这几个字段**必须从 `o` 里显式搬过来**：`mkCard` 吃的是一个扁平对象，用例是
+   * `mkCard({ ...unevenRecords(), updatedAt })` 这样把各区块摊平传进来的。
+   * 2026-12-08 这里漏了 `comments` 展开，结果「评论 3 条」永远读成 0 条——
+   * 而断言看的是回执文本，数字错了照样「格式对、通过」。 */
+  ...(o.comments ? { comments: o.comments } : {}),
   ...(o.verifications ? { verifications: o.verifications } : {}),
   ...(o.commits ? { commits: o.commits } : {}),
   ...(o.milestones ? { milestones: o.milestones } : {}),
   ...(o.decisions ? { decisions: o.decisions } : {}),
+  ...(o.updatedAt ? { updatedAt: o.updatedAt } : {}),
   ...(o.parentId ? { parentId: o.parentId } : {}),
   ...(o.childState ? { childState: o.childState } : {}),
   ...(o.discardedAt ? { discardedAt: o.discardedAt } : {})
@@ -72,11 +78,58 @@ const fullRecords = () => ({
   decisions: [{ id: 'd0', conclusion: '定了', reason: '因为 X', scope: 'main', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: Date.now() - DAY }],
   verifications: [{ id: 'v0', title: '用例', category: 'positive', result: 'pass', createdAt: Date.now() - DAY, runs: [] }],
   commits: [{ sha: 'abcdef1234', message: 'feat: x', at: Date.now() - DAY }],
-  milestones: [{ id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' }]
+  milestones: [{ id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' }],
+  /* 「齐备」是**五块**齐备：评论也算一块，漏了它这张卡就是「评论 0 条（空）」，
+   * 而 G12 恰恰要验「五块都不缺、一个字不加」。 */
+  comments: [{ id: 'cm0', body: '评论', authorName: 'QA', authorId: 'qa', createdAt: Date.now() - DAY }]
 })
 
-function writeHome(cards) {
-  fs.writeFileSync(boardPath(), JSON.stringify({
+/*
+ * 区块状态要验的三张卡。`NOW` 就是「此刻」：各块写成「N 天前」时，判据读取时刻与造数据时刻
+ * 只差几毫秒，`Math.floor` 不会跨档。**别把 NOW 往前挪**：一挪，「12 天前」就成了「19 天前」，
+ * 整段期望值全得跟着改，而它只是想验「同一把尺子量出来的相对关系」。
+ */
+const NOW = Date.now()
+const ref = (days) => NOW - days * DAY
+
+/* G9/G10：决策 5 条（12 天前）、提交 4 条（1 天前）、验收 0 条、里程碑 2 条（40 天前）、
+ * 评论 3 条（25 天前）。整卡 `updatedAt` = 2 天前（比提交晚一天，所以提交不落后、评论落后 23 天）。 */
+const unevenRecords = () => ({
+  decisions: [0, 1, 2, 3, 4].map((i) => ({
+    id: `d${i}`, conclusion: `定了 ${i}`, reason: '因为 X', scope: 'main', stage: 'scope',
+    status: 'confirmed', decidedBy: 'user', createdAt: ref(12)
+  })),
+  commits: [0, 1, 2, 3].map((i) => ({ sha: `abcdef${1000 + i}`, message: `feat: c${i}`, at: ref(1) })),
+  verifications: [],
+  milestones: [0, 1].map((i) => ({ id: `m${i}`, at: ref(40), stage: 'build', title: `里程碑 ${i}` })),
+  comments: [0, 1, 2].map((i) => ({
+    id: `cm${i}`, body: `评论 ${i}`, authorName: 'QA', authorId: 'qa', createdAt: ref(25)
+  }))
+})
+
+/* G11：五个区块一条不缺，且**最早的那块才落后 `STALE_DAYS` 天**——
+ * 用来验「报不报是看落后天数，不是看空不空」：这里一个空的都没有。 */
+const sturdyRecords = () => ({
+  decisions: [{ id: 'd0', conclusion: '定了', reason: '因为 X', scope: 'main', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: ref(10) }],
+  commits: [{ sha: 'abcdef1234', message: 'feat: x', at: ref(1) }],
+  verifications: [{ id: 'v0', title: '用例', category: 'positive', result: 'pass', createdAt: ref(1), runs: [] }],
+  milestones: [{ id: 'm0', at: ref(9), stage: 'build', title: '推进到实现中' }],
+  comments: [{ id: 'cm0', body: '评论', authorName: 'QA', authorId: 'qa', createdAt: ref(1) }]
+})
+
+/*
+ * G13：「今天」这个词。整卡 `updatedAt` = 2 天前，评论 1 天前（比整卡新，不落后）；
+ * 决策 **6 小时前**（同一天，`daysAgo` 向下取整是 0）。只验这一块落成「今天」而不是「0 天前」。
+ */
+const freshMixRecords = () => ({
+  decisions: [{ id: 'd0', conclusion: '定了', reason: '因为 X', scope: 'main', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: NOW - 6 * 3600000 }],
+  commits: [{ sha: 'abcdef1234', message: 'feat: x', at: ref(10) }],
+  verifications: [{ id: 'v0', title: '用例', category: 'positive', result: 'pass', createdAt: ref(1), runs: [] }],
+  milestones: [{ id: 'm0', at: ref(9), stage: 'build', title: '推进到实现中' }],
+  comments: [{ id: 'cm0', body: '评论', authorName: 'QA', authorId: 'qa', createdAt: ref(1) }]
+})
+
+function writeHome(cards) {  fs.writeFileSync(boardPath(), JSON.stringify({
     version: 1, lastSeq: Math.max(0, ...cards.map((c) => c.seq)),
     projects: [{ id: 'p1', name: '默认项目', createdAt: 1, updatedAt: 1 }], cards
   }, null, 2))
@@ -100,7 +153,9 @@ async function buildTools() {
         let src = fs.readFileSync(args.path, 'utf8')
         if (BREAK === 'a') {
           /* a：`board_get` 的回执不再挂缺口段。 */
-          src = src.replace("return { content: lines.join('\\n') + gapTail(c!),", "return { content: lines.join('\\n'),")
+          const anchor = "lines.join('\\n') + gapTail(c!) + blockTail(c!)"
+          if (!src.includes(anchor)) throw new Error('break a 锚点没命中：回执里拼两段的那一句')
+          src = src.replace(anchor, "lines.join('\\\\n')")
         }
         if (BREAK === 'b') {
           /* b：齐备也拼段。 */
@@ -108,8 +163,42 @@ async function buildTools() {
           src = src.replace("if (!gaps.length) return ''", '')
         }
         if (BREAK === 'c') {
-          /* c：不剔父卡（两处都撤：回执那处与收尾提醒那处，否则只剩收尾那条路还剔着）。 */
+          /* c：不剔父卡（三处都撤：缺口回执、缺口收尾提醒、区块状态段；只撤一处会有另一条路还剔着）。 */
           src = src.replaceAll('if (allCards().some((c) => c.parentId === card.id)) return []', '')
+        }
+        if (BREAK === 'd') {
+          /* d: `blockStates` 恒返回空数组 → 段根本不会出现。 */
+          /* 注意：这个插件只拦 `tools.ts`，`blockStates` 在 `board-record-gaps.ts` 里——
+           * 所以要换的是回执里那一句调用，不是被调方的实现。 */
+          const anchor = 'const states = blockStates(card, now)'
+          if (!src.includes(anchor)) throw new Error('break d 锚点没命中： const states = blockStates(card, now)')
+          src = src.replace(anchor, 'const states = []')
+        }
+        if (BREAK === 'e') {
+          /* e: 首行把五块全算成「要留意」 → G11b 的「有 2 块」变红。 */
+          const anchor = 'const needs = states.filter('
+          if (!src.includes(anchor)) throw new Error('break e 锚点没命中： const needs = states.filter(')
+          src = src.replace(anchor, 'const needs = states.length + 0 * states.filter(')
+        }
+        if (BREAK === 'f') {
+          /* f: 首行永远说「五块都不缺」 → G10 的「有 4 块」变红。 */
+          const anchor = 'needs === 0\n      ?'
+          if (!src.includes(anchor)) throw new Error('break f 锚点没命中')
+          src = src.replace(anchor, 'true\n      ?')
+        }
+        if (BREAK === 'g') {
+          /* g：当天也说成「0 天前」→ G13 变红。 */
+          src = src.replace("const ago = s.daysAgo === 0 ? '今天' : `${s.daysAgo} 天前`", 'const ago = `${s.daysAgo} 天前`')
+        }
+        if (BREAK === 'h') {
+          /* h：`blockTail` 不剔父卡（只撤这一处，缺口那两处不动）→ G14 变红。 */
+          src = src.replace("function blockTail(card: BoardCard, now: number = Date.now()): string {\n  if (allCards().some((c) => c.parentId === card.id)) return ''\n", 'function blockTail(card: BoardCard, now: number = Date.now()): string {\n')
+        }
+        if (BREAK === 'i') {
+          /* i：空块也当成「有记录」 → 说「0 条，最近 今天」而不是「（空）」。 */
+          const anchor = 'if (s.count === 0 || s.lastAt === null) {'
+          if (!src.includes(anchor)) throw new Error('break i 锚点没命中')
+          src = src.replace(anchor, 'if (false) {')
         }
         return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
       })
@@ -128,10 +217,18 @@ async function buildTools() {
 }
 
 const SECTION = '## 留痕缺口'
-const sectionOf = (content) => {
-  const at = String(content).indexOf(SECTION)
-  return at < 0 ? null : String(content).slice(at)
+const BLOCK_SECTION = '## 各区块状态'
+/* 段落到下一个 `## ` 标题为止：缺口段后面现在还跟着「各区块状态」段，不截断会把两段混着数。 */
+const sectionSlice = (content, title) => {
+  const s = String(content)
+  const at = s.indexOf(title)
+  if (at < 0) return null
+  const rest = s.slice(at + title.length)
+  const next = rest.indexOf('\n## ')
+  return title + (next < 0 ? rest : rest.slice(0, next))
 }
+const sectionOf = (content) => sectionSlice(content, SECTION)
+const blockSectionOf = (content) => sectionSlice(content, BLOCK_SECTION)
 
 /* 正向断言都要求「卡真的取到了」：`board_get` 取不到卡时返回的是「没有这张卡：x」，
    那种回执当然不含缺口段，拿它断言「不报缺口」会永远绿。 */
@@ -145,9 +242,15 @@ const cardRead = (r) => r.isError !== true && !String(r.content).startsWith('没
 const ctx = { sessionId: 'sess-gaps', personaId: 'qa', workspaceRoot: null, memoryScopeRoot: null, signal: undefined }
 
 const BREAKS = {
-  a: ['G1', 'G2', 'G3'],
+  a: ['G1', 'G2', 'G3', 'G9', 'G10', 'G11', 'G11b', 'G15'],
   b: ['G5'],
-  c: ['G6']
+  c: ['G6'],
+  d: ['G9', 'G10', 'G11', 'G11b', 'G15'],
+  e: ['G11b'],
+  f: ['G10'],
+  g: ['G13'],
+  h: ['G14'],
+  i: ['G10']
 }
 
 async function main() {
@@ -163,7 +266,10 @@ async function main() {
     mkCard({ id: 'r1', seq: 2, title: '齐备卡', ...fullRecords() }),
     mkCard({ id: 'p9', seq: 3, title: '父卡' }),
     mkCard({ id: 'k9', seq: 4, title: '子卡', parentId: 'p9' }),
-    mkCard({ id: 'x1', seq: 5, title: '回收站卡', discardedAt: Date.now() - DAY })
+    mkCard({ id: 'x1', seq: 5, title: '回收站卡', discardedAt: Date.now() - DAY }),
+    mkCard({ id: 'b1', seq: 6, title: '区块状态卡', ...unevenRecords(), updatedAt: NOW - 2 * DAY }),
+    mkCard({ id: 'b2', seq: 7, title: '稳定落后卡', ...sturdyRecords(), updatedAt: NOW - 2 * DAY }),
+    mkCard({ id: 'b3', seq: 8, title: '新鲜落后卡', ...freshMixRecords(), updatedAt: NOW - 2 * DAY })
   ])
   T.boardCache.loaded = false
   T.boardCache.clear()
@@ -193,6 +299,71 @@ async function main() {
     ctx
   )
   eq('G7 提决策候选后，回执也带段', sectionOf(dec.content) !== null, true)
+
+  /*
+   * G9–G14：区块级状态（每个页签空没空、多久没动）。
+   *
+   * 这些断言**一起排在所有 `board_get` 之后**：`board_propose_decision` 会写盘（给 c1 加候选），
+   * 而 `board-store` 的 `ensureLoaded()` 是一次性的、同进程里换盘不可靠（见文件上方注释）。
+   * 所以先一次性把要读的卡全读完，最后才做写操作。
+   */
+  const blk = await executeTool('board_get', { cardId: 'b1' }, ctx)
+  const blkSec = blockSectionOf(blk.content)
+  eq('G9 有块为空 / 有块落后的卡，回执带「各区块状态」段', [cardRead(blk), blkSec !== null], [true, true])
+  const blkLines = (blkSec ?? '').split('\n').slice(1).filter((l) => l.trim())
+  /* G10：五个区块各一行，且「条数 + 多久没动 + 落后整卡多少天」都算对。
+   *
+   * 整卡 `updatedAt` = `NOW - 2 天`；各块的相对关系固定（提交 1 天前 = 比整卡新，不落后）。
+   * 行尾那半句「——用 `xxx` 补」只出现在**空块或落后 ≥ 7 天**的块上（G9 这张卡是验收空、
+   * 决策 / 里程碑 / 评论落后够了）。 */
+  const wantLines = [
+    '有 4 块要留意（空的，或落后整卡 ≥ 7 天）',
+    '- 决策：5 条，最近 12 天前（落后整卡 10 天）——很久没进东西，用 `board_propose_decision` 补',
+    '- 提交：4 条，最近 1 天前',
+    '- 验收：0 条（空）——还没有内容，用 `board_verify` 补',
+    '- 里程碑：2 条，最近 40 天前（落后整卡 38 天）——很久没进东西，用 `board_milestone` 补',
+    '- 评论：3 条，最近 25 天前（落后整卡 23 天）——很久没进东西，用 `board_comment` 补'
+  ]
+  eq('G10 五块各一行，条数 / 多久没动 / 落后整卡 / 补法都对', blkLines, wantLines)
+
+  /* G11：一个空的都没有，但有一块落后 ≥7 天 → 也报全五块，且只有那块带补法。 */
+  const sturdy = await executeTool('board_get', { cardId: 'b2' }, ctx)
+  const sturdySec = blockSectionOf(sturdy.content)
+  eq('G11 无空块、但有一块落后 ≥7 天时也报', [cardRead(sturdy), sturdySec !== null], [true, true])
+  eq('G11b 五块都列出，两块落后够了的带补法、其余三行不带',
+    (sturdySec ?? '').split('\n').slice(1).filter((l) => l.trim()),
+    [
+      '有 2 块要留意（空的，或落后整卡 ≥ 7 天）',
+      '- 决策：1 条，最近 10 天前（落后整卡 8 天）——很久没进东西，用 `board_propose_decision` 补',
+      '- 提交：1 条，最近 1 天前',
+      '- 验收：1 条，最近 1 天前',
+      '- 里程碑：1 条，最近 9 天前（落后整卡 7 天）——很久没进东西，用 `board_milestone` 补',
+      '- 评论：1 条，最近 1 天前'
+    ])
+
+  /* G12：五块齐备、且没一块落后 ≥7 天 → 首行明说「都不缺」，一个「要留意」都没有。 */
+  const ready2 = await executeTool('board_get', { cardId: 'r1' }, ctx)
+  const readySec = blockSectionOf(ready2.content)
+  eq('G12 齐备且都不落差的卡，首行说「都不缺」，且没有「要留意」',
+    [cardRead(ready2), (readySec ?? '').includes('要留意'), (readySec ?? '').split('\n')[1]?.startsWith('五块都不缺') ?? false],
+    [true, false, true])
+
+  /* G13：同一天（6 小时前）说「今天」，整段不出现「0 天前」（只有决策那行是今天，其余各块都在
+   * 更早以前；整卡 `updatedAt` 2 天前，所以决策不落后，行尾也不该带补法）。 */
+  const fresh = await executeTool('board_get', { cardId: 'b3' }, ctx)
+  const freshSec = blockSectionOf(fresh.content)
+  eq('G13 当天的区块写「今天」，整段不出现「0 天前」',
+    [cardRead(fresh), (freshSec ?? '').includes('最近 今天'), /(?:^|[^\d])0 天前/.test(freshSec ?? '')],
+    [true, true, false])
+
+  /* G14：父卡不报区块状态（账在子卡上，逐块报是噪音）。 */
+  const parent2 = await executeTool('board_get', { cardId: 'p9' }, ctx)
+  eq('G14 父卡不报区块状态', [cardRead(parent2), blockSectionOf(parent2.content)], [true, null])
+
+  /* G15：五个区块一行不少（不含「动态」——它不是独立数据，混进来会把里程碑那块重复计数）。 */
+  eq('G15 恰好五块、顺序固定、没有「动态」这一块',
+    (blkSec ?? '').split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2, l.indexOf('：'))),
+    ['决策', '提交', '验收', '里程碑', '评论'])
 
   console.log(`
 结果：PASS ${pass} / FAIL ${fail}`)

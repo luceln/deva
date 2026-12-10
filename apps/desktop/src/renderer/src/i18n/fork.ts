@@ -508,7 +508,22 @@ export const forkZhCN = {
       gap_stale: '很久没有新留痕',
       gapBadge: '缺留痕',
       gapBadgeTitle: '这张卡该有的留痕有缺，点开看详情',
-      blockLagTitle: '这一块比其他部分落后很多',
+      /* ── 区块标题右边的「最近操作时间」（页签上不显示时间，见 BoardCardDetail.blockNoteFor） ──
+       * 日期**一律绝对**（`YYYY/M/D`，与详情页右上角同一写法）：用户 2026-12-08 指出同一页里
+       * 「12 小时前」和「2026/11/7」并存是两套写法，统一成绝对日期。
+       * 因此「落后整卡」不再有专属句式（原来那句 `{n} 天没有更新` 已删）——它只靠橙色区分，
+       * 措辞与正常态同一句。 */
+      blockRecent: '本区最近 {date} 有更新',
+      /* 落后 1 天单独一句：英文的「1 day」与「N days」是两个词形，不在代码里拼复数。 */
+      blockBehindOne: '本区最近 {date} 有更新，已落后 1 天',
+      blockBehind: '本区最近 {date} 有更新，已落后 {n} 天',
+      /* ≥7 天：**换句式**（档位化说法）+ 转橙。精确天数退到 `blockStaleTitle` 的悬停里。 */
+      blockStale: '本区最近 {date} 有更新，已 7 天以上没动',
+      blockStaleTitle: '已 {n} 天没动',
+      blockNoRecords: '本区还没有记录',
+      /* 描述区：来源是**整卡更新时间**，不是描述专属时间戳，所以措辞不能说「本区」。 */
+      blockLastOp: '最近操作 {date}',
+      blockLastOpTitle: '这是整卡的最后更新时间，不是描述这一块单独的修改时间',
       colClarify: '待澄清',
       colClarified: '澄清确认',
       colPlanned: '方案确认',
@@ -1843,7 +1858,14 @@ export const forkEn = {
       gap_stale: 'no new record for a long time',
       gapBadge: 'Missing records',
       gapBadgeTitle: 'This card is missing some records it should have; open it for details',
-      blockLagTitle: 'This section lags well behind the rest',
+      blockRecent: 'This section was last updated {date}',
+      blockBehindOne: 'This section was last updated {date}, 1 day behind the card',
+      blockBehind: 'This section was last updated {date}, {n} days behind the card',
+      blockStale: 'This section was last updated {date}, no updates for 7+ days',
+      blockStaleTitle: 'No updates for {n} days',
+      blockNoRecords: 'No records in this section yet',
+      blockLastOp: 'Last action {date}',
+      blockLastOpTitle: 'This is the card-wide last-updated time, not a timestamp of the description alone',
       colClarify: 'To clarify',
       colClarified: 'Clarified',
       colPlanned: 'Planned',

@@ -810,6 +810,7 @@ function DecisionFilterBar({
  * 所以这里只留裁决按钮，人工新建表单整个删掉（不是隐藏、不是置灰）。
  */
 export function BoardDecisionBlock({
+  headNote,
   decisions,
   onSetStatus,
   onSetStage,
@@ -819,6 +820,8 @@ export function BoardDecisionBlock({
   onRollback,
   readOnly = false
 }: {
+  /** 标题词右边的「最近操作时间」小标签（由 `BoardCardDetail.blockNoteFor` 产出；本组件不判时间）。 */
+  headNote?: React.ReactNode
   decisions: BoardDecision[]
   /** 改状态。第 4 个 `replace` 只在「确认带 `replaces` 的候选」时有意义（`false`＝仅采纳新的）。 */
   onSetStatus: (
@@ -919,6 +922,8 @@ export function BoardDecisionBlock({
         <h2 className="bd__dsechdtxt">
           {t('cf.board.decisionSection')}
           <span className="bd__dseccount">{decisions.length}</span>
+          {/* 标题词右边那行「最近操作时间」由外面传进来（本组件不判时间，见 `BoardCardDetail.blockNoteFor`）。 */}
+          {headNote}
         </h2>
         <SortSeg ariaLabel={t('cf.board.activitySortLabel')} newestFirst={newestFirst} onChange={setNewestFirst} />
       </div>

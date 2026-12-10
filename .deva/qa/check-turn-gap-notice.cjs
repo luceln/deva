@@ -69,11 +69,15 @@ const mkCard = (o) => ({
   createdAt: Date.now() - 3 * DAY, updatedAt: Date.now() - DAY,
   enteredColumnAt: Date.now() - DAY,
   comments: [], decisions: [], claims: [], creator: { id: 'user', name: '本机用户' },
+  ...(o.comments ? { comments: o.comments } : {}),
   ...(o.verifications ? { verifications: o.verifications } : {}),
   ...(o.commits ? { commits: o.commits } : {}),
   ...(o.milestones ? { milestones: o.milestones } : {}),
   ...(o.decisions ? { decisions: o.decisions } : {}),
-  ...(o.parentId ? { parentId: o.parentId } : {})
+  ...(o.parentId ? { parentId: o.parentId } : {}),
+  /* 时间必须在最后覆盖：`updatedAt` / `createdAt` 决定 `stale` 与区块落后，用例要能精确指定。 */
+  ...(o.updatedAt ? { updatedAt: o.updatedAt } : {}),
+  ...(o.createdAt ? { createdAt: o.createdAt } : {})
 })
 
 function writeHome(cards) {
@@ -90,6 +94,40 @@ const FULL = {
   verifications: [{ id: 'v0', title: '用例', category: 'positive', result: 'pass', createdAt: Date.now() - DAY, runs: [] }],
   commits: [{ sha: 'abcdef1234', message: 'feat: x', at: Date.now() - DAY }],
   milestones: [{ id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' }]
+}
+
+/* ── 区块落后（区块级「多久没动」）用的一组现成块 ──────────────────────────────
+ *
+ * 时刻全部相对 `NOW`（判据传进去的那个 now），不相对真实此刻：`behindDays` / `daysAgo`
+ * 都按 `now` 整除取整，两边用同一个基准才不会被日界差一天。
+ */
+const at = (days) => NOW - days * DAY
+const decisionAt = (days) => ({ id: `d${days}`, conclusion: '定了', reason: '因为 X', scope: 'main', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: at(days) })
+const verifyAt = (days) => ({ id: `v${days}`, title: '用例', category: 'positive', result: 'pass', createdAt: at(days), runs: [] })
+const commitAt = (days) => ({ sha: `abcdef123${days}`, message: 'feat: x', at: at(days) })
+const milestoneAt = (days) => ({ id: `m${days}`, at: at(days), stage: 'build', title: '推进到实现中' })
+const commentAt = (days, id = 'cm0') => ({ id, body: '评论', authorName: 'QA', authorId: 'qa', createdAt: at(days) })
+
+/** 整卡 `updatedAt` 落在 `ago(2)`；其余各块都新（1 天前），只有被指定的块落后。 */
+const freshCard = (o) =>
+  mkCard({
+    column: 'building',
+    updatedAt: at(2),
+    createdAt: at(30),
+    decisions: [decisionAt(1)],
+    verifications: [verifyAt(1)],
+    commits: [commitAt(1)],
+    milestones: [milestoneAt(1)],
+    ...o
+  })
+
+/** 取正文里某张卡那一段（`- #3 ……` 到下一个 `- #` 或结尾），避免断言串到别的卡上。 */
+function cardSection(body, seq) {
+  const start = body.indexOf(`- #${seq} `)
+  if (start < 0) return ''
+  const rest = body.slice(start)
+  const next = rest.indexOf('\n- #', 1)
+  return next < 0 ? rest : rest.slice(0, next)
 }
 
 
@@ -139,6 +177,32 @@ async function buildTools() {
           const end = src.indexOf('\n', at)
           src = src.slice(0, at) + 'const shown = fresh' + src.slice(end)
           src = src.replace('const rest = fresh.length - shown.length', 'const rest = 0')
+        }
+        if (BREAK === 'h') {
+          /* h：区块落后整段失效（恒返回空数组）→ 区块落后的场景全红。 */
+          const anchor = 'return blockStates(card, now).filter((s) => s.behindDays !== null && s.behindDays >= STALE_DAYS)'
+          if (!src.includes(anchor)) throw new Error('break h 锚点没命中：laggingBlocks 的过滤那一句')
+          src = src.replace(anchor, 'return []')
+        }
+        if (BREAK === 'i') {
+          /* i：指纹不含落后区块（只按缺口种类去重）→「又多了一块落后」报不出来。 */
+          const anchor = "lags.map((s) => s.block).sort().join(',')"
+          if (!src.includes(anchor)) throw new Error('break i 锚点没命中：gapPrintOf 里的区块列表')
+          src = src.replace(anchor, "''")
+        }
+        if (BREAK === 'j') {
+          /* j：不管阈值，只要落后就算 → 落后 6 天也报。
+             ⚠️ 锚点必须带 `blockStates(...).filter` 整句：`s.behindDays >= STALE_DAYS` 在
+             `blockTail` / `blockFixOf` 里也出现，`replace` 只换第一处，单用半句会改错地方。 */
+          const anchor = 'return blockStates(card, now).filter((s) => s.behindDays !== null && s.behindDays >= STALE_DAYS)'
+          if (!src.includes(anchor)) throw new Error('break j 锚点没命中：laggingBlocks 的过滤整句')
+          src = src.replace(anchor, 'return blockStates(card, now).filter((s) => s.behindDays !== null && s.behindDays > 0)')
+        }
+        if (BREAK === 'k') {
+          /* k：多块也按「只有一块」那样报 → 合成一行的断言红。 */
+          const anchor = 'if (sorted.length === 1) {'
+          if (!src.includes(anchor)) throw new Error('break k 锚点没命中：blockLagLine 的单块分支')
+          src = src.replace(anchor, 'if (true) {')
         }
         return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
       })
@@ -302,10 +366,140 @@ async function runScenario(scen) {
     return
   }
 
+  if (scen === 'block-lag') {
+    /*
+     * ⑦ 区块落后：单块落后 ≥7 天要报、落后 6 天不报、空块不算落后。
+     *
+     * 三张卡同盘：
+     *  - `c1` 决策 22 天前（整卡 2 天前有更新 → 落后 20 天）→ 必须报
+     *  - `c2` 决策 8 天前（落后 6 天，差一天不够阈值）→ 不许报
+     *  - `c3` 决策为空 → `no-decision` 缺口照报，但**不能说它落后**（空是另一件事）
+     */
+    writeHome([
+      freshCard({ id: 'c1', seq: 1, title: '单块落后卡', decisions: [decisionAt(22)] }),
+      freshCard({ id: 'c2', seq: 2, title: '差一天卡', decisions: [decisionAt(8)] }),
+      freshCard({ id: 'c3', seq: 3, title: '空决策卡', decisions: [] })
+    ]); reload()
+    for (const id of ['c1', 'c2', 'c3']) await executeTool('board_get', { cardId: id }, ctx)
+    T.flushTurnGapNotices('sess-QA', NOW)
+    const body = queueOf()
+    const s1 = cardSection(body, 1)
+    eq('N1 单块落后 ≥7 天要报，且说清哪块、落后多少、最后记录多久前',
+      [s1.includes('决策：已落后整卡 20 天'), s1.includes('该块最后记录 22 天前')],
+      [true, true])
+    eq('N2 报落后时给出补法（与 board_get 那段同一个工具）', s1.includes('board_propose_decision'), true)
+    eq('N3 落后 6 天（未达阈值）不报', body.includes('- #2 '), false)
+    const s3 = cardSection(body, 3)
+    eq('N4 空块照报缺口，但不把它算成「落后」',
+      [s3.includes('还没有任何决策'), s3.includes('已落后整卡')],
+      [true, false])
+    return
+  }
+
+  if (scen === 'block-lag-multi') {
+    /* ⑧ 三个区块都落后 → 只一行，报最严重的那个 + 一句概括（不报三行）。 */
+    writeHome([
+      freshCard({
+        id: 'c1', seq: 1, title: '三块落后卡',
+        decisions: [decisionAt(40)],
+        verifications: [verifyAt(30)],
+        comments: [commentAt(20)]
+      })
+    ]); reload()
+    await executeTool('board_get', { cardId: 'c1' }, ctx)
+    T.flushTurnGapNotices('sess-QA', NOW)
+    const body = queueOf()
+    eq('N5 三块落后合成一行取名「3 个区块落后整卡」', body.includes('有 3 个区块落后整卡'), true)
+    eq('N6 点出最严重的那块', body.includes('最久的是决策（落后 38 天，最后记录 40 天前）'), true)
+    eq('N7 另外两块概括成一句', body.includes('另外还有：验收、评论'), true)
+    eq('N8 只占一行（没有第二行「区块落后整卡」）',
+      body.split('\n').filter((l) => l.includes('区块落后整卡')).length, 1)
+    return
+  }
+
+  if (scen === 'block-print') {
+    /* ⑨ 指纹闸：区块集合没变 → 第二轮不再提。 */
+    writeHome([freshCard({ id: 'c1', seq: 1, title: '单块落后卡', decisions: [decisionAt(22)] })]); reload()
+    await executeTool('board_get', { cardId: 'c1' }, ctx)
+    T.flushTurnGapNotices('sess-QA', NOW)
+    eq('N9 第一次提醒（基线）', queueOf().includes('已落后整卡 20 天'), true)
+    dropQueue()
+    await executeTool('board_get', { cardId: 'c1' }, ctx)
+    T.flushTurnGapNotices('sess-QA', NOW)
+    eq('N10 同一组落后区块 → 第二轮不再提', queueOf(), '')
+    return
+  }
+
+  if (scen === 'block-set-change') {
+    /* ⑩ 集合变化闸：第一轮只决策落后，第二轮验收也落后了 → 必须再提。 */
+    writeHome([freshCard({ id: 'c1', seq: 1, title: '又一块落后', decisions: [decisionAt(22)] })]); reload()
+    await executeTool('board_get', { cardId: 'c1' }, ctx)
+    T.flushTurnGapNotices('sess-QA', NOW)
+    eq('N11 第一轮只报决策落后',
+      [queueOf().includes('决策：已落后整卡 20 天'), queueOf().includes('验收')],
+      [true, false])
+    dropQueue()
+    /* 让验收也落后（同进程只读一次盘，改的就是 cache 里那张卡）。 */
+    const c = T.boardCache.get('c1')
+    c.verifications = [verifyAt(30)]
+    fs.writeFileSync(boardPath(), JSON.stringify({ ...readBoard(), cards: [...T.boardCache.values()] }, null, 2))
+    await executeTool('board_get', { cardId: 'c1' }, ctx)
+    T.flushTurnGapNotices('sess-QA', NOW)
+    const body = queueOf()
+    eq('N12 落后的块多了一个 → 必须再提一次', body.includes('有 2 个区块落后整卡'), true)
+    eq('N13 再提时说清最久的是哪块', body.includes('最久的是验收（落后 28 天'), true)
+    return
+  }
+
+  if (scen === 'block-cap-per-turn') {
+    /* ⑪ 每轮上限闸：5 张卡都落后 → 只点名 3 张 + 一行「另有 2 张」。 */
+    writeHome([1, 2, 3, 4, 5].map((i) => freshCard({ id: `c${i}`, seq: i, title: `落后卡 ${i}`, decisions: [decisionAt(22)] }))); reload()
+    for (let i = 1; i <= 5; i++) await executeTool('board_get', { cardId: `c${i}` }, ctx)
+    T.flushTurnGapNotices('sess-QA', NOW)
+    const body = queueOf()
+    const named = ['#1', '#2', '#3', '#4', '#5'].filter((s) => body.includes(s + ' '))
+    eq('N14 每轮最多点名 3 张（区块落后走同一道上限）', named.length, 3)
+    eq('N15 其余合并成一行「另有 2 张」', body.includes('另有 2 张卡也缺留痕'), true)
+    return
+  }
+
+  if (scen === 'block-cap-per-card') {
+    /* ⑫ 会话封顶闸：同一张卡每次都换一组落后区块，到第 4 次静默。 */
+    writeHome([freshCard({ id: 'c1', seq: 1, title: '一直被催卡', decisions: [decisionAt(22)] })]); reload()
+    await executeTool('board_get', { cardId: 'c1' }, ctx)
+    dropQueue()
+    const c = () => T.boardCache.get('c1')
+    const variants = [
+      () => {},
+      () => { c().verifications = [verifyAt(30)] },
+      () => { c().comments = [commentAt(20)] }
+    ]
+    let notices = 0
+    for (const mutate of variants) {
+      mutate()
+      fs.writeFileSync(boardPath(), JSON.stringify({ ...readBoard(), cards: [...T.boardCache.values()] }, null, 2))
+      await executeTool('board_get', { cardId: 'c1' }, ctx)
+      T.flushTurnGapNotices('sess-QA', NOW)
+      if (queueOf()) notices++
+      dropQueue()
+    }
+    eq('N16 前三次都提醒（基线）', notices, 3)
+    c().commits = [commitAt(30)]
+    fs.writeFileSync(boardPath(), JSON.stringify({ ...readBoard(), cards: [...T.boardCache.values()] }, null, 2))
+    await executeTool('board_get', { cardId: 'c1' }, ctx)
+    T.flushTurnGapNotices('sess-QA', NOW)
+    eq('N17 第 4 次静默（同卡上限 3 次，区块落后不另开一档）', queueOf(), '')
+    return
+  }
+
   throw new Error('未知场景 ' + scen)
 }
 
-const SCENARIOS = ['first-notice', 'fingerprint', 'fixed', 'cap-per-turn', 'cap-per-card', 'parent-and-ready']
+const SCENARIOS = [
+  'first-notice', 'fingerprint', 'fixed', 'cap-per-turn', 'cap-per-card', 'parent-and-ready',
+  /* 区块落后（页签级「多久没动」） */
+  'block-lag', 'block-lag-multi', 'block-print', 'block-set-change', 'block-cap-per-turn', 'block-cap-per-card'
+]
 
 /* 每种注入对应着它必须打红的那几条。`--break` 跑完逐条核对，一处没打红就说明那条断言是假绿的。 */
 const BREAKS = {
@@ -321,7 +515,15 @@ const BREAKS = {
   /* f：缺口段不再判空。 */
   f: ['T14'],
   /* g：回执里的缺口段不再剔父卡。 */
-  g: ['T12']
+  g: ['T12'],
+  /* h：区块落后整段失效（`laggingBlocks` 恒返回空）→ 所有区块落后的场景必须全红。 */
+  h: ['N1', 'N2', 'N5', 'N9', 'N11', 'N12', 'N14'],
+  /* i：指纹不含落后区块 → 「多了一块落后」被当成旧消息吞掉。 */
+  i: ['N12'],
+  /* j：落后阈值失效（>0 天就算）→ 落后 6 天也报。 */
+  j: ['N3'],
+  /* k：多块不合成一行（一律按单块报）→ 只报最严重那条的断言红。 */
+  k: ['N5', 'N6', 'N7', 'N8']
 }
 
 function runAll() {
@@ -342,7 +544,7 @@ function runAll() {
     console.log(`\n-- ${scen} --`)
     console.log(out.trimEnd() || '(无输出)')
     const fails = out.split('\n').filter((l) => l.startsWith('  FAIL ')).length
-    const broke = [...out.matchAll(/  FAIL (T\d+) /g)].map((m) => m[1])
+    const broke = [...out.matchAll(/  FAIL ([TN]\d+) /g)].map((m) => m[1])
     rows.push({ scen, code: child.status, fails, broke })
     try { fs.rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ }
   }

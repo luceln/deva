@@ -43,6 +43,7 @@ function groupByPackage(commits: BoardCommitRef[]): Array<[string | undefined, B
 }
 
 export function BoardCardCommits({
+  headNote,
   commits,
   onAdd,
   onRemove,
@@ -52,6 +53,8 @@ export function BoardCardCommits({
   onAddingChange,
   sortable = false
 }: {
+  /** 标题词右边的「最近操作时间」小标签（由 `BoardCardDetail` 产出；本组件不判时间）。 */
+  headNote?: React.ReactNode
   commits: BoardCommitRef[]
   /**
    * 关联一条（幂等由实现保证：同一 sha 不会出现两次）。
@@ -181,6 +184,8 @@ export function BoardCardCommits({
     <section className="bd__dsec">
       <div className="bd__dsechd bd__dsechd--row">
         <span>{fill(t('cf.board.commitsHead'), { n: String(commits.length) })}</span>
+        {/* 标题右边的「最近操作时间」（由 `BoardCardDetail` 传进来；本组件不判时间）。 */}
+        {headNote}
         {sortable && commits.length > 0 && (
           /* 排序切换：看板同款 .cf-seg；默认「最新」选中。 */
           <SortSeg ariaLabel={t('cf.board.activitySortLabel')} newestFirst={newestFirst} onChange={setNewestFirst} />

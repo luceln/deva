@@ -78,6 +78,12 @@ function shortNote(at: number) {
 const H = 3600000
 const D = 86400000
 
+/** 一条提交（`BoardCommitRef`）。样板卡里只用它造「提交区块最后活动于何时」，
+    所以只填界面会读到的四个字段，不编造 additions/deletions 这类展示细节。 */
+function seedCommit(sha: string, message: string, at: number) {
+  return { sha, message, author: '界面', at }
+}
+
 /** 时间基准与 data.ts 的 T0 同一口径（它是模块内私有常量，这里各自定义一份，不改 data.ts）。 */
 const T0 = 1794000000000
 
@@ -1202,6 +1208,145 @@ export const BOARD_REQ_CARDS = [
     priority: 'P2' as const,
     tags: ['卡面', '响应式'],
     enteredColumnAt: NOW - D * 2
+  },
+
+  /* ══════════════ 区块「最近操作时间」三态样板（96/97/98） ══════════════
+   *
+   * 卡详情页每个页签标题右边有一个「本区最近 X 有更新」小标签（`BoardCardDetail.blockNoteFor`），
+   * 措辞分三档（`blockNoteTier`）：没落后只报日期；落后 1–6 天补「已落后 N 天」；
+   * 落后 ≥ 7 天**换句式**「已 7 天以上没动」并转橙（精确天数在 `title` 悬停里）。
+   * 三张卡把这几档一次摆齐，用同一个整卡 `updatedAt` 基准对比，才知道「哪块该橙、为什么」。
+   * **天数一律留出余量**（如 1 天 1 小时、20 天），正好压在整天数上会因向下取整掉到下一档。
+   *
+   * **时间基准是 `Date.now()`（`NOW`），不是 `T0`**：`T0` 是固定的 2026-11 某日，
+   * 用它倒推出来的「20 天前」其实已经是四十多天前，过几天还会更久——同 `enteredColumnAt` 的理由。
+   * 三张卡的 `updatedAt` 都是 `NOW - H`（1 小时前）：
+   * 于是「区块落后」只由区块自己的时刻决定，与「整卡多久没动」不混在一起。
+   *
+   * 数据全部走上面的 `decision()` / `fullReport()` / `shortNote()`，不手抄字段
+   * （手抄一份就会在协议加字段时静默过期）。`scope` 必填：`DecisionItem` 里会 `scope.split`。
+   */
+  {
+    /* 卡 A —— **五个留痕区块全部落后**：期望五个页签的内容区全橙。 */
+    id: 'card_req_96',
+    seq: 96,
+    title: '三种留痕状态样板：全部落后（橙）',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: NOW - D * 60,
+    updatedAt: NOW - H * 1,
+    enteredColumnAt: NOW - D * 40,
+    comments: [fullReport('区块新旧判定的口径，25 天没动', NOW - D * 25)],
+    decisions: [
+      decision('dc_96_1', 0, {
+        conclusion: '区块落后整卡 7 天以上时，标题右边的时间转橙',
+        reason: '绝对日期读不出「多久没动」，橙色是这一块唯一的「不对劲」信号',
+        scope: 'redesign/BoardCardDetail.tsx',
+        stage: 'scope',
+        createdAt: NOW - D * 20
+      })
+    ],
+    /* 提交这块卡面的提交数据由 `bridge.ts` 的种子逻辑挂给 `BOARD_ALL_CARDS[0]`，
+       所以这里直接写 `commits`（种子只对第一张卡 / 多提交那张卡覆盖 `commits`）。 */
+    commits: [seedCommit('c96a1b2c3d4e5f60718293a4b5c6d7e8f9012345', '给区块标题加时间标签', NOW - D * 15)],
+    verifications: [
+      {
+        id: 'vf_96_1',
+        title: '落后区块的时间标签转橙',
+        category: 'positive' as const,
+        command: 'node .deva/qa/check-board-gaps-ui.cjs',
+        result: 'pass' as const,
+        evidence: 'E1 · warn=true，色值 rgb(217,134,11)',
+        createdAt: NOW - D * 30
+      }
+    ],
+    milestones: [
+      { id: 'ms_96_1', at: NOW - D * 45, stage: 'clarify' as const, title: '需求提出：区块时间标签' },
+      { id: 'ms_96_2', at: NOW - D * 40, stage: 'build' as const, title: '实现：标题行内标签' }
+    ],
+    creator: BOARD_DEVA,
+    priority: 'P1' as const,
+    tags: ['留痕', '样板']
+  },
+  {
+    /* 卡 B —— **五个留痕区块全部新鲜**（都在 1 天内）：期望全灰、完全不显眼。
+       与卡 A 是同一张脸的对照组：同屏切换只差颜色。 */
+    id: 'card_req_97',
+    seq: 97,
+    title: '三种留痕状态样板：全部新鲜（灰）',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: NOW - D * 10,
+    updatedAt: NOW - H * 1,
+    enteredColumnAt: NOW - H * 20,
+    comments: [shortNote(NOW - H * 3)],
+    decisions: [
+      decision('dc_97_1', 0, {
+        conclusion: '正常态的时间标签退到 11px 灰字，不与 12px 的区块标签抢层级',
+        reason: '时间贴着标题走，它不该比标题更响',
+        scope: 'redesign/board.css',
+        stage: 'detail',
+        createdAt: NOW - H * 4
+      })
+    ],
+    commits: [seedCommit('c97f0e1d2c3b4a5968778695a4b3c2d1e0f99887', '区块时间标签退回灰字', NOW - H * 6)],
+    verifications: [
+      {
+        id: 'vf_97_1',
+        title: '正常态不挂 warn 类',
+        category: 'positive' as const,
+        command: 'node .deva/qa/check-board-gaps-ui.cjs',
+        result: 'pass' as const,
+        evidence: 'E2 · warn=false，色值 rgb(138,138,148)',
+        createdAt: NOW - H * 5
+      }
+    ],
+    milestones: [
+      { id: 'ms_97_1', at: NOW - H * 9, stage: 'build' as const, title: '实现：三态口径收进 blockNoteState' },
+      { id: 'ms_97_2', at: NOW - H * 2, stage: 'verify' as const, title: '验收：两态同句式、只差颜色' }
+    ],
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    tags: ['留痕', '样板']
+  },
+  {
+    /* 卡 C —— **同一张卡里四档并排**：决策 stale（换句式 + 橙）/ 提交 behind 1 天 /
+       动态 behind 5 天 / 验收与评论空态。切页签就能直接对比「1 天、5 天、19 天」三种说法，
+       这是 `blockNoteTier` 三档唯一能同屏对照的地方。 */
+    id: 'card_req_98',
+    seq: 98,
+    title: '三种留痕状态样板：混合 + 空态',
+    kind: 'req' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    createdAt: NOW - D * 30,
+    updatedAt: NOW - H * 1,
+    enteredColumnAt: NOW - D * 12,
+    comments: [],
+    decisions: [
+      decision('dc_98_1', 0, {
+        conclusion: '空态说「本区还没有记录」，不显示时间戳',
+        reason: '没有记录就没有「最近」可言，编一个时刻只会误导',
+        scope: 'redesign/BoardCardDetail.tsx',
+        stage: 'semantic',
+        createdAt: NOW - D * 20
+      })
+    ],
+    /* 提交：整卡（1 小时前）比它新 1 天多 → tier=behind、n=1（「已落后 1 天」）。
+       用 1 天 1 小时而不是整 1 天：整 1 天向下取整会退成 0 天、落到 fresh，验不到这一档。 */
+    commits: [seedCommit('c98abcdef0123456789abcdef0123456789abcdef', '补三态样板卡', NOW - D * 1 - H * 1)],
+    verifications: [],
+    /* 动态取的是五类留痕的最晚一条：这里 5 天 1 小时前 → tier=behind、n=5（「已落后 5 天」）。
+       用 5 天而不是 3 天：和「提交」的 1 天拉开，两档数字不同才看得出句子里的 N 是现算的。 */
+    milestones: [{ id: 'ms_98_1', at: NOW - D * 5 - H * 1, stage: 'plan' as const, title: '方案：三张样板卡覆盖三态' }],
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    tags: ['留痕', '样板']
   }
 ]
 export const BOARD_BUG_CARDS = [
