@@ -43,7 +43,12 @@ export function ReqDraftCard({
     const res = await resolveReq(block.id, decision)
     setBusy(false)
     if (res.ok) {
-      toast.show({ variant: 'success', message: t('cf.board.draftDone') })
+      /* 取消**不弹**「已确认」：卡片自己会切到「已取消」灰态（`cf.board.draftCancelled`），
+         再弹一条成功提示是重复告知，而且文案与刚做的动作正好相反。
+         与同族一致——F 卡「先不动」不弹、B 卡 `dismiss` 成功后也不弹，只在正向动作上报表成功。 */
+      if (decision === 'confirm') {
+        toast.show({ variant: 'success', message: t('cf.board.draftDone') })
+      }
       return
     }
     /* 失败保持可点；`stale` 用后端那句（「已经是正式卡了，不用再确认」）而不是自编。 */
