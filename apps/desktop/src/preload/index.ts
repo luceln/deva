@@ -55,6 +55,7 @@ import type {
   BoardCommitRef,
   BoardDecision,
   BoardDecisionInput,
+  BoardFeatureWriteAction,
   BoardProject,
   BoardProjectCreate,
   BoardProjectDeleteMode,
@@ -1420,6 +1421,15 @@ const api = {
     /** 保存卡详情那组字段（描述 / 优先级 / 标签）。`commits` 等界面自造字段被主进程忽略。 */
     saveDetail: (cardId: string, patch: BoardCardDetailPatch): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:save-detail', cardId, patch),
+    /**
+     * 功能点（#29）的**局部**写入口：新增 / 勾选 / 删除 / 改文本 / 改状态，一次只按 `id` 动一条。
+     *
+     * 不复用 `saveDetail`：那是「整段存」，两个人各改一条时后保存的会抹掉先保存的；这里每条
+     * 只动数组里的一个元素。`action` 的五种形态见 `shared/board-protocol.ts` 的
+     * `BoardFeatureWriteAction`。界面那半整体还没做（归 #36 重构），先把通道打通。
+     */
+    features: (cardId: string, action: BoardFeatureWriteAction): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:feature-write', cardId, action),
     /**
      * 解析 sha 前缀 → 提交摘要（手动补入口用，**先给用户确认再写入**）。
      * 不传仓库路径：主进程自己从受信根里找。
