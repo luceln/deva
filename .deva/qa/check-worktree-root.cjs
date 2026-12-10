@@ -1012,9 +1012,10 @@ console.log(JSON.stringify({ state, count: recs.length, wrote }))`
   console.log('\n-- A24/A25 成员工作区 --')
   {
     /*
-     * 成员工作区的路径来自 `precheck` 返回的 `path`（`member-worktree.ts:236`，再传给
-     * `createWorktree` 的 `path`）。所以它自动受约束 —— 这里验的就是那条链路：
-     * 给定一个根外路径，precheck 必须拒，从而成员绑定拿不到 `checkoutRoot`。
+     * 成员工作区的路径来自 `precheck` 返回的 `path`（原 `member-worktree.ts` 里的那条链路，
+ * 该功能已于 `bf30126` revert、`2026-12-10` 决定不做；这里验的是 `precheck` 本身，
+ * 它仍被普通工作区使用），再传给 `createWorktree` 的 `path`。所以它自动受约束 ——
+ * 这里验的就是那条链路：给定一个根外路径，precheck 必须拒。
      *
      * 「绑定时界面提示说得清」属界面，见文件头「看不见的」清单。
      */

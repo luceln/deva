@@ -154,12 +154,15 @@ const SCAFFOLD = new Set([
  * - `worktree-parallel` worktree 并行开发的最初全景图，早于本轮重做，已被取代
  * - `worktree-root-setting-prod` 根目录设置页，实现早已落地并演进过多轮
  * - `backup-pane-prod`  备份面板，实现早已落地
+ * - `member-worktree`   成员工作区原型；该功能 2026-12-10 决定不做
+ *   （`notes/rejected/2026-12-10-member-worktree-dropped.md`），原型保留作参考、不会再被实现
  */
 const LEGACY = new Set([
   'rail-grouping.html',
   'worktree-parallel.html',
   'worktree-root-setting-prod.html',
-  'backup-pane-prod.html'
+  'backup-pane-prod.html',
+  'member-worktree.html'
 ])
 
 /**
@@ -168,11 +171,11 @@ const LEGACY = new Set([
  * `.deva/qa/AGENTS.md` 规定：判据对象属于「只存在于其他分支、尚未合入」的功能时，
  * 必须显式说明未执行，退出码 0，但不能当作「全绿」。
  *
- * `member-worktree` 的实现只在 `feat/member-worktree` 分支（本分支是 main，
- * `MemberWorktreeDialog.tsx` 不存在）。它**不是**历史豁免——
- * 等那个分支合入后，这条原型要重新纳管、把 16 个自造类名清掉。
+ * 目前**为空**：原先唯一的 `member-worktree.html` 依赖的「成员工作区」功能已于 2026-12-10
+ * 决定不做（`notes/rejected/2026-12-10-member-worktree-dropped.md`），原型留着作参考，
+ * 改归下面的 `LEGACY` 历史原型（不再演进、不会被实现）。这个机制留给将来真有待合入分支的原型。
  */
-const OFF_BRANCH = new Map([['member-worktree.html', 'feat/member-worktree 分支，尚未合入']])
+const OFF_BRANCH = new Map()
 
 const css = CSS_FILES.map((f) => {
   const p = path.join(ROOT, f)
