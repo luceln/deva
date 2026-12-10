@@ -141,21 +141,36 @@ function writeBoardSnapshot(snapshot: BoardPersistSnapshot): void {
 const noopSub = (): (() => void) => () => {}
 
 /* 「手机版」在预览里的内存状态：`relayUrl` 空串 = 官方中转（与主进程同一语义）。 */
+type PhoneMockDevice = {
+  id: string
+  name: string
+  kind?: 'browser' | 'standalone'
+  via: 'relay' | 'lan'
+  pairedAt: number
+  lastSeen?: number
+  online: boolean
+  push: boolean
+}
 type PhoneMockState = {
   added: boolean
   enabled: boolean
   lastVia: 'relay' | 'lan'
   relayUrl: string
+  lastSelfRelayUrl: string
   links: { relay: { state: string }; lan: { state: string } }
-  devices: never[]
+  devices: PhoneMockDevice[]
 }
 let phoneMock: PhoneMockState = {
   added: true,
   enabled: true,
   lastVia: 'relay',
   relayUrl: '',
+  lastSelfRelayUrl: '',
   links: { relay: { state: 'off' }, lan: { state: 'off' } },
-  devices: []
+  devices: [
+    { id: 'mock-phone-relay', name: '预览手机（远程）', kind: 'standalone', via: 'relay', pairedAt: Date.now() - 3_600_000, online: true, push: true },
+    { id: 'mock-phone-lan', name: '预览手机（局域网）', kind: 'browser', via: 'lan', pairedAt: Date.now() - 7_200_000, online: false, push: false }
+  ]
 }
 const phoneListeners = new Set<(s: PhoneMockState) => void>()
 
@@ -1421,10 +1436,31 @@ function createMockApi(): Record<string, unknown> {
     phone: {
       getState: () => Promise.resolve(phoneMock),
       setRelay: (relayUrl: string) => {
-        phoneMock = { ...phoneMock, relayUrl }
+        /* 非空才记「上次自建地址」（与主进程 `setRelay` 语义一致，切官方 = 空串不动它）。 */
+        phoneMock = { ...phoneMock, relayUrl, ...(relayUrl ? { lastSelfRelayUrl: relayUrl } : {}) }
         for (const fn of phoneListeners) fn(phoneMock)
         return Promise.resolve(phoneMock)
       },
+      /* 按 via 清设备：切中转时前端只清 relay，局域网设备保留。 */
+      removeDevices: (arg?: { via?: 'relay' | 'lan' }) => {
+        const via = arg?.via
+        phoneMock = {
+          ...phoneMock,
+          devices: via ? phoneMock.devices.filter((d) => d.via !== via) : []
+        }
+        for (const fn of phoneListeners) fn(phoneMock)
+        return Promise.resolve(phoneMock)
+      },
+      /* 假二维码：1×1 透明 PNG，够 QrBox 的 <img> 加载成功并显示占位，预览不需要真能扫。
+         地址不可用（自建未填且无 lastSelf）由前端遮罩成加载态，不会走到这里。 */
+      qr: (_via?: 'relay' | 'lan') =>
+        Promise.resolve({
+          ok: true as const,
+          url: 'https://relay.example.com/',
+          qr: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+          expiresAt: Date.now() + 120_000
+        }),
+      qrCancel: () => Promise.resolve({ ok: true as const }),
       onChanged: (fn: (s: PhoneMockState) => void) => {
         phoneListeners.add(fn)
         return () => phoneListeners.delete(fn)

@@ -1666,6 +1666,12 @@ const api = {
     /** 二维码收起：作废还挂着的配对票据。 */
     qrCancel: (): Promise<{ ok: true }> => ipcRenderer.invoke('phone:qr-cancel'),
     removeDevice: (id: string): Promise<{ ok: true }> => ipcRenderer.invoke('phone:remove-device', id),
+    /**
+     * 批量移除已连接的手机（保留「Deva 手机版」本身）。
+     * `via` 省略 = 全清；传 `'relay'` / `'lan'` 只清走那条路连过的设备（换中转时前端传 `'relay'`）。
+     */
+    removeDevices: (opts?: { via?: PhoneVia }): Promise<PhoneState> =>
+      ipcRenderer.invoke('phone:remove-devices', opts ?? {}),
     onChanged: (cb: (state: PhoneState) => void): (() => void) => {
       const listener = (_e: unknown, state: PhoneState): void => cb(state)
       ipcRenderer.on('phone:changed', listener)

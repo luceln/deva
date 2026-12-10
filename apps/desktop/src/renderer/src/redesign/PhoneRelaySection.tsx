@@ -57,7 +57,15 @@ import { useEffect, useState } from 'react'
 import { AlertTriangle, Check, ChevronDown, Copy, Loader2 } from 'lucide-react'
 import type { PhoneState, PhoneVia } from '../../../shared/phone'
 import { useI18n } from '../i18n/i18n'
+import { useDialog } from '../components/DialogProvider'
 import { useToast } from '../components/ToastProvider'
+
+/**
+ * 地址草稿：跨「组件挂载」存活——用户填了一半、切走再回来（组件重挂载）应当还在。
+ * 放模块级而不是 localStorage：本仓没有用 localStorage 存界面状态的先例，一个面板单例，
+ * 模块变量足够，也不会把用户填的地址留在磁盘上。保存成功后同步为已保存值。
+ */
+let relayDraftUrl: string | null = null
 
 type RelayMode = 'official' | 'self'
 
@@ -336,7 +344,10 @@ function Troubleshoot({ items }: { items: string[] }): React.JSX.Element {
 
 export function PhoneRelaySection({
   state,
-  via
+  via,
+  mode,
+  onModeChange,
+  refresh
 }: {
   state: PhoneState
   /**
@@ -344,12 +355,18 @@ export function PhoneRelaySection({
    * 局域网直连根本不经过任何服务器，把中转配置摆在那里只会让人以为还得配一遍。
    */
   via: PhoneVia
+  /** 当前中转方式。**由 `PhoneDetail` 持有**：二维码的可扫与否要按它判断（自建态地址还没填 → 码不可用），
+   *  两处必须是同一份状态，不能再各存一份。 */
+  mode: RelayMode
+  onModeChange: (m: RelayMode) => void
+  /** 确认切换后重取二维码（`PhoneDetail` 的 `useQr` 回调）。清设备时 `relayUrl` 可能没变，靠值变化间接触发不可靠。 */
+  refresh: () => void
 }): React.JSX.Element | null {
   const { t } = useI18n()
+  const dialog = useDialog()
   const toast = useToast()
-  /* 初值取真实配置：`relayUrl` 非空就是自建，空串走官方。 */
-  const [mode, setMode] = useState<RelayMode>(state.relayUrl ? 'self' : 'official')
-  const [url, setUrl] = useState(state.relayUrl)
+  /* 初值：草稿优先（跨挂载存活）→ 当前生效地址 → 上次合法自建地址（切回自建时预填，官方态 relayUrl 为空）。 */
+  const [url, setUrl] = useState(() => relayDraftUrl ?? (state.relayUrl || state.lastSelfRelayUrl))
   /* 邮箱只用来拼 acme.sh 那行，一次性输入，不持久化（多存一个字段不值）。 */
   const [email, setEmail] = useState('')
   /** 行内校验 / 主进程报错的提示；成功保存后清空。 */
@@ -369,11 +386,13 @@ export function PhoneRelaySection({
    */
   const [guideOpen, setGuideOpen] = useState(false)
 
-  /* 外部改了地址（另开面板、或本次保存后主进程推送）→ 跟着更新，不覆盖正在输入的内容：
-     `relayUrl` 只在保存时变，所以按它做依赖不会打断打字。 */
+  /* 外部改了地址（另开面板、或本次保存后主进程推送）→ 跟着更新。
+     只在「新地址非空」时覆盖草稿：切官方（relayUrl 置空）不能把用户填了一半的草稿抹掉。 */
   useEffect(() => {
-    setUrl(state.relayUrl)
-    setMode(state.relayUrl ? 'self' : 'official')
+    if (state.relayUrl && state.relayUrl !== url) {
+      setUrl(state.relayUrl)
+      relayDraftUrl = state.relayUrl
+    }
   }, [state.relayUrl])
 
   /* 命令里要用的变量只在这里算一次，往下都是纯展示。 */
@@ -396,8 +415,12 @@ export function PhoneRelaySection({
     setErr('')
     try {
       const s = await window.deva.phone.setRelay(next)
-      setUrl(s.relayUrl)
-      setMode(s.relayUrl ? 'self' : 'official')
+      /* 只有非空保存才更新草稿/输入框；切官方（空串）保留草稿，下次切回自建还能带出上次地址。 */
+      if (s.relayUrl) {
+        setUrl(s.relayUrl)
+        relayDraftUrl = s.relayUrl
+      }
+      onModeChange(s.relayUrl ? 'self' : 'official')
       setErr('')
       return true
     } catch (e) {
@@ -426,10 +449,31 @@ export function PhoneRelaySection({
     }
   }
 
-  /* 切回官方要立刻落盘（不是只改本地 state）；切到自建只是露出地址框，等用户点保存。 */
+  /*
+   * 切换中转方式：**先二次确认，再落盘**。两种方向都确认（用户明确要弹窗警告）：
+   * 切官方会立刻重建链路、切断旧码；切自建虽只是露出地址框，但「切了这个就删掉远程的手机」，
+   * 用户要的就是这一下确认。确认后统一清掉「远程」设备（中转只涉及远程，局域网设备不动）。
+   */
   const switchMode = async (m: RelayMode): Promise<void> => {
     if (m === mode || busy) return
-    const before = state.relayUrl
+    const ok = await dialog.confirm({
+      title: t('phone.relay.switchTitle'),
+      message: m === 'official' ? t('phone.relay.switchToOfficial') : t('phone.relay.switchToSelf'),
+      confirmText: t('phone.relay.switchOk'),
+      variant: 'danger'
+    })
+    if (!ok) return
+
+    /* 清「远程」设备。失败就中止切换，别留下一半状态（设备还在、模式已变）。 */
+    try {
+      if (state.devices.some((d) => d.via === 'relay')) {
+        await window.deva.phone.removeDevices({ via: 'relay' })
+      }
+    } catch (e) {
+      toast.show({ variant: 'error', message: (e as Error)?.message || t('phone.relay.switchRemoveFail') })
+      return
+    }
+
     setErr('')
     if (m === 'official' && state.relayUrl) {
       /*
@@ -441,17 +485,15 @@ export function PhoneRelaySection({
        */
       const shownAt = Date.now()
       setSwitching(true)
-      setMode(m)
+      onModeChange(m)
       try {
         if (!(await applyRelay(''))) {
-          setMode(state.relayUrl ? 'self' : 'official') // 落盘失败就退回真实状态，别让界面撒谎
+          onModeChange(state.relayUrl ? 'self' : 'official') // 落盘失败就退回真实状态，别让界面撒谎
           return
         }
         toast.show({ variant: 'success', message: t('phone.relay.savedOfficial') })
-        /* 分段控件直接切也会 `setRelay('')` 作废旧票据 —— 用户常常连保存都不点，最易在这一步断掉手机。 */
-        if (before !== '' && state.devices.length > 0) {
-          toast.show({ variant: 'warning', message: t('phone.relay.rescan') })
-        }
+        /* 设备已在上面清掉，不再提示「需重新扫码」。确认后显式重取码：relayUrl 若未变，值变化触发不可靠。 */
+        refresh()
       } finally {
         const left = 400 - (Date.now() - shownAt)
         if (left > 0) await new Promise((r) => window.setTimeout(r, left))
@@ -459,7 +501,8 @@ export function PhoneRelaySection({
       }
       return
     }
-    setMode(m)
+    onModeChange(m)
+    refresh()
   }
 
   /* 局域网：整块不渲染（连「中转方式」都不出现）。 */
@@ -534,6 +577,7 @@ export function PhoneRelaySection({
                 placeholder={t('phone.relay.urlPlaceholder')}
                 onChange={(e) => {
                   setUrl(e.target.value)
+                  relayDraftUrl = e.target.value
                   if (err) setErr('')
                 }}
               />

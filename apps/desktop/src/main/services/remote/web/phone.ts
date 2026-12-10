@@ -66,6 +66,13 @@ const SECRET_KEY = (id: ChannelId, field: string): string => `remote:${id}:${fie
 
 interface PhoneSettings {
   relayUrl: string
+  /**
+   * **上一次合法的自建地址**（留存用，不是当前生效的地址）。
+   *
+   * `relayUrl` 空串 = 官方中转，切一趟官方再切回来用户填的长地址就没了。这个字段单独存一份，
+   * 切回自建时预填。**切官方（`relayUrl` 置空）时不动它**，只有在填了非空地址时才更新。
+   */
+  lastSelfRelayUrl: string
   port: number
   deskId: string
   /** 扫码默认选的方式（上次选的）。 */
@@ -86,6 +93,11 @@ function settingsOf(bot: BotConfig): PhoneSettings {
           : ''
   return {
     relayUrl,
+    /*
+     * 存量数据没有这个字段：此时**用当前生效的 `relayUrl` 兜底** —— 自建态下它就是用户上次填的地址，
+     * 不兜底等于升级后所有人都要重填一遍。官方态 `relayUrl` 是空串，兜底也自然是空串。
+     */
+    lastSelfRelayUrl: typeof s.lastSelfRelayUrl === 'string' ? s.lastSelfRelayUrl : relayUrl,
     port: typeof s.port === 'number' && s.port >= 1024 && s.port <= 65535 ? Math.floor(s.port) : WEB_PORT_DEFAULT,
     deskId: typeof s.deskId === 'string' && s.deskId ? s.deskId : randomBytes(8).toString('hex'),
     lastVia: s.lastVia === 'lan' || s.lastVia === 'relay' ? s.lastVia : s.mode === 'lan' ? 'lan' : 'relay'
@@ -111,7 +123,14 @@ function phoneBot(): BotConfig | null {
   const s = settingsOf(cur)
   const old = cur.settings
   const legacy = 'mode' in old || 'relay' in old || 'lan' in old || 'tokens' in old
-  if (legacy || old.relayUrl !== s.relayUrl || old.port !== s.port || old.deskId !== s.deskId || old.lastVia !== s.lastVia) {
+  if (
+    legacy ||
+    old.relayUrl !== s.relayUrl ||
+    old.lastSelfRelayUrl !== s.lastSelfRelayUrl ||
+    old.port !== s.port ||
+    old.deskId !== s.deskId ||
+    old.lastVia !== s.lastVia
+  ) {
     // 旧版只运行一种连接方式：已连接的手机都走它，补上 via。
     const oldVia: PhoneVia = old.mode === 'lan' ? 'lan' : 'relay'
     updateBot(cur.id, (b) => ({
@@ -288,7 +307,13 @@ class PhoneChannel extends PhoneAdapter {
   }
 
   private async openRelay(): Promise<void> {
-    const url = this.settings.relayUrl || OFFICIAL_RELAY_URL
+    /*
+     * 与铸二维码那条（`pairLink` 的 `base`）保持同一套回落顺序：当前地址 → 上次填过的自建地址 → 官方。
+     *
+     * 这里必须跟它一致，否则「码里编的是自建地址、桌面却连到官方」：手机从自建中转连过来，
+     * 桌面根本没在那个中转上登记，扫了也是连不上。`lastSelfRelayUrl` 为空串时与只有官方时完全一样。
+     */
+    const url = this.settings.relayUrl || this.settings.lastSelfRelayUrl || OFFICIAL_RELAY_URL
     if (!url) return this.setLink('relay', 'error', '还没有可用的中转地址，请填写自己部署的中转地址，或改用局域网连接。')
     const key = await deskKey(this.id)
     if (!key) return this.setLink('relay', 'error', '系统密钥存储不可用，无法安全保存中转密钥。')
@@ -445,7 +470,14 @@ export function registerPhoneIpc(getWindow: () => BrowserWindow | null): void {
       base = ip ? `http://${ip}:${s.port}/` : null
       if (!base) return { ok: false, error: '没有找到可用的局域网地址，请检查网络连接。' }
     } else {
-      base = relayPageUrl(s.relayUrl || OFFICIAL_RELAY_URL)
+      /*
+       * 取址顺序：当前生效的地址 → **上次填过的自建地址** → 官方。
+       *
+       * 中间那档是为了让「框里预填、但还没点保存」时不出现两张皮：前端预填的是 `lastSelfRelayUrl`，
+       * 二维码却是主进程在铸票据时取址的。少了它，框里显示自建地址、码里编的却是官方地址，
+       * 扫出来走的是另一条链路。`lastSelfRelayUrl` 为空串时这一档自然跳过，行为与只有官方时一致。
+       */
+      base = relayPageUrl(s.relayUrl || s.lastSelfRelayUrl || OFFICIAL_RELAY_URL)
       if (!base) return { ok: false, error: '中转地址无效。' }
     }
     // 记下这次选的方式：下次扫码默认还用它。
@@ -483,6 +515,38 @@ export function registerPhoneIpc(getWindow: () => BrowserWindow | null): void {
   })
 
   /**
+   * 批量移除已连接的手机（**保留「Deva 手机版」本身**，不删配置、不删中转密钥）。
+   *
+   * ## 为什么是 IPC 而不是让前端循环调单台
+   *
+   * 前端循环 = N 次 IPC 往返 + N 次 `phone:changed` 推送；中途失败没有回滚点，用户会看到
+   * 列表删了一半、说不清还剩什么。这里一次清完，只推一次最终状态。
+   *
+   * ## `opts.via`
+   *
+   * 省略 = 全清；传 `'relay'` / `'lan'` 只清**走那条路连过的**设备。换中转地址 / 方式只会废掉
+   * 中转那条链路，局域网手机不该跟着被误伤——前端那条路径会传 `{ via: 'relay' }`。
+   *
+   * 清理动作用的是单台那条现成路径（`dropDevice` 给手机发 `removed` 并断连，`removeDevice` 删白名单、
+   * 绑定与设备密钥），只是把「循环」搬到主进程里。`sync()` 只调一次：清完后按「还有没有设备在用」
+   * 重新裁决两条通道的启停，旧的中转通道会自己关掉。
+   */
+  ipcMain.handle('phone:remove-devices', async (_e, opts: unknown): Promise<PhoneState> => {
+    const bot = phoneBot()
+    if (!bot) return publicState()
+    const raw = opts && typeof opts === 'object' ? (opts as { via?: unknown }).via : undefined
+    const via: PhoneVia | null = raw === 'relay' || raw === 'lan' ? raw : null
+    const targets = listDevices(bot.id).filter((d) => !via || viaOf(d) === via)
+    for (const d of targets) {
+      channel?.dropDevice(d.id)
+      await removeDevice(bot.id, d.id)
+    }
+    await channel?.sync()
+    push()
+    return publicState()
+  })
+
+  /**
    * 改中转地址（空串 = 回到官方中转）。
    *
    * ## 校验必须在主进程
@@ -512,8 +576,13 @@ export function registerPhoneIpc(getWindow: () => BrowserWindow | null): void {
        * （`mode` / `relay` / `lan` / `tokens`）会被 `settingsOf` 优先认，写进去的 `relayUrl`
        * 反倒被 `mode: 'official'` 折算成空串——用户填了地址、界面仍显示官方。
        * `settingsOf` 的返回值就是「归一后的 settings」，用它当底天然没有旧字段。
+       *
+       * 两个地址字段的分工：`relayUrl` = 当前生效的；`lastSelfRelayUrl` = 上次填过的自建地址
+       * （用于切回自建时预填）。**切官方（`next === ''`）只把 `relayUrl` 清空，`lastSelfRelayUrl`
+       * 原样留着** —— 这正是「切走一趟再切回来不用重填」的根据；填了非空地址才顺手更新它。
        */
-      const settings = { ...settingsOf(bot), relayUrl: next }
+      const base = settingsOf(bot)
+      const settings = { ...base, relayUrl: next, lastSelfRelayUrl: next || base.lastSelfRelayUrl }
       updateBot(bot.id, (b) => ({ ...b, settings }))
       /*
        * 旧配对链接一并作废：`devices.ts` 的 `cancelPairTickets(true)` 就是这个语义
@@ -541,7 +610,7 @@ export function publicState(): PhoneState {
    * （`settingsOf()` 已把旧版 `mode` / `relay` 一并折算进来），不是面板自己存的副本——
    * 否则「显示的」与「实际连的」会分叉。
    */
-  const base = { lastVia: s.lastVia, relayUrl: s.relayUrl }
+  const base = { lastVia: s.lastVia, relayUrl: s.relayUrl, lastSelfRelayUrl: s.lastSelfRelayUrl }
   if (!bot) return { added: false, enabled: false, ...base, links: { relay: OFF, lan: OFF }, devices: [] }
   const online = channel?.onlineDevices() ?? new Set<string>()
   const devices: PhoneDeviceView[] = listDevices(bot.id)

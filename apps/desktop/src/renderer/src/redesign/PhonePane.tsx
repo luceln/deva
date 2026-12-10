@@ -173,6 +173,16 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
   const [panelOpen, setPanelOpen] = useState(state.devices.length === 0)
   // 扫码后手机走哪条路：默认上次选的。
   const [via, setVia] = useState<PhoneVia>(state.lastVia)
+  /*
+   * 中转方式（官方 / 自建）**提到这一层持有**：二维码能不能扫要按它判断——自建态但地址还没填时，
+   * 主进程会按官方地址出码（`phone.ts` 的 `relayUrl || OFFICIAL_RELAY_URL`），挂出来会让人以为是自建码。
+   * `PhoneRelaySection` 的分段控件读写同一份，两边不再各存一份。
+   */
+  const [relayMode, setRelayMode] = useState<'official' | 'self'>(state.relayUrl ? 'self' : 'official')
+  useEffect(() => {
+    /* 生效地址变了（保存 / 切官方）才回同步模式；用户点「自建」但还没保存时 relayUrl 没变，不会被弹回官方。 */
+    setRelayMode(state.relayUrl ? 'self' : 'official')
+  }, [state.relayUrl])
   const link = state.links[via]
   const errs = useLinkErrors(state.links)
   // 中转偶尔重连（短暂 connecting）时不收起二维码，免得整块来回切换。
@@ -183,7 +193,11 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
   }, [link.state, via])
   const hasDevices = state.devices.length > 0
   const online = state.enabled && (link.state === 'on' || (link.state === 'connecting' && wasOn === via))
-  const { qr, refresh } = useQr(state.enabled && !paired && panelOpen, via, state.relayUrl)
+  /* 自建态、地址不可用（既没填、也没有上次地址）→ 没有可扫的码，遮罩成「先填地址」的加载态（不取码）。 */
+  const qrUnavailable = relayMode === 'self' && !state.relayUrl && !state.lastSelfRelayUrl
+  /* 自建态、地址只有上次的预填、尚未保存：码可能是上次地址（或后端仍回落官方），提示用户先保存。 */
+  const unsavedSelf = relayMode === 'self' && !state.relayUrl && !!state.lastSelfRelayUrl
+  const { qr, refresh } = useQr(state.enabled && !paired && panelOpen && !qrUnavailable, via, state.relayUrl)
   const [retrying, setRetrying] = useState(false)
   const [, setTick] = useState(0)
 
@@ -255,17 +269,20 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
   const mask: Mask | null =
     view === 'off'
       ? { title: t('phone.qrOff'), tap: t('phone.tapEnable'), onTap: busy ? undefined : () => void toggle() }
-      : view === 'connecting'
-        ? { spin: true, title: t('phone.connectingShort') }
-        : view === 'error'
-          ? link.state === 'connecting' || retrying
-            ? { alert: true, title: t(`phone.linkDown.${via}`), sub: t('phone.retrying') }
-            : { alert: true, title: t(`phone.linkDown.${via}`), tap: t('phone.tapRetry'), onTap: () => void retry() }
-          : qr.phase === 'loading'
-            ? { spin: true, title: t('phone.generating') }
-            : qr.phase === 'failed'
-              ? { alert: true, title: t('phone.qrFailed'), tap: t('phone.tapRetry'), onTap: refresh }
-              : null
+      : qrUnavailable
+        ? /* 自建态还没地址：复用「正在生成」那个加载遮罩（转圈），只换说明，不新造样式/状态。 */
+          { spin: true, title: t('phone.relay.qrNeedAddress') }
+        : view === 'connecting'
+          ? { spin: true, title: t('phone.connectingShort') }
+          : view === 'error'
+            ? link.state === 'connecting' || retrying
+              ? { alert: true, title: t(`phone.linkDown.${via}`), sub: t('phone.retrying') }
+              : { alert: true, title: t(`phone.linkDown.${via}`), tap: t('phone.tapRetry'), onTap: () => void retry() }
+            : qr.phase === 'loading'
+              ? { spin: true, title: t('phone.generating') }
+              : qr.phase === 'failed'
+                ? { alert: true, title: t('phone.qrFailed'), tap: t('phone.tapRetry'), onTap: refresh }
+                : null
 
   const qrReady = view === 'online' && qr.phase === 'ready'
   // 切换远程 / 局域网、换新码时这一行和「复制链接」按钮都留在原处，只有二维码和文字在变：
@@ -373,6 +390,8 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
                   {seg}
                   <h5>{view === 'off' ? t('phone.introTitle') : t('phone.scanTitle')}</h5>
                   <p>{lead}</p>
+                  {/* 自建地址只有预填、尚未保存：码里可能是上次地址（后端还没切过去），提醒先保存再扫。 */}
+                  {unsavedSelf && <p className="phone-hero__err">{t('phone.relay.qrUnsaved')}</p>}
                   {qrErr}
                   {view !== 'off' && (
                     <div className="phone-copy">
@@ -394,7 +413,13 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
       <p className="bots-warn">{t('phone.security')}</p>
       {/* 自建中转：方式 / 地址 / 怎么搭。读的是本面板同一份 PhoneState（`relayUrl` 非空 = 自建）。
           局域网时整块不渲染——局域网直连不走任何服务器，摆在那里只会让人以为还得配。 */}
-      <PhoneRelaySection state={state} via={via} />
+      <PhoneRelaySection
+        state={state}
+        via={via}
+        mode={relayMode}
+        onModeChange={setRelayMode}
+        refresh={refresh}
+      />
     </>
   )
 }
