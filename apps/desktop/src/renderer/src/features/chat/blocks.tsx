@@ -69,6 +69,20 @@ import {
   ArrowRightLeft,
   MessageSquarePlus,
   FolderPlus,
+  FilePlus2,
+  Flag,
+  ListTree,
+  Milestone,
+  PencilLine,
+  ListTodo,
+  BotMessageSquare,
+  SendHorizontal,
+  UserRoundPlus,
+  LifeBuoy,
+  Reply,
+  CalendarPlus,
+  UserRoundSearch,
+  GitMerge,
   type LucideIcon
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
@@ -143,7 +157,32 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   board_link_commit: { key: 'boardLinkCommit', icon: GitCommitHorizontal },
   board_move: { key: 'boardMove', icon: ArrowRightLeft },
   board_propose_decision: { key: 'boardProposeDecision', icon: Gavel },
-  board_create: { key: 'boardCreate', icon: FolderPlus }
+  board_create: { key: 'boardCreate', icon: FolderPlus },
+  /*
+   * 下面 6 个是 2026-12-11 补的：主进程 `tool-catalog.ts` 注册了 17 个 board 工具，这里只配了 11 个，
+   * 漏掉的会退回原始工具名——时间轴上直接显示出 `board_verify` / `board_propose_closeout` 这样的
+   * `snake_case`（用户截图：「已查看用法　看板列表、看板详情、… board_verify、移动看板卡、board_propose_closeout、…」）。
+   * 判据别再靠肉眼：`tool-catalog.ts` 的键与本表做差集必须为空（`.deva/qa/check-tool-meta.cjs`）。
+   */
+  board_verify: { key: 'boardVerify', icon: ClipboardCheck },
+  board_propose_create: { key: 'boardProposeCreate', icon: FilePlus2 },
+  board_propose_closeout: { key: 'boardProposeCloseout', icon: Flag },
+  board_child_state: { key: 'boardChildState', icon: ListTree },
+  board_milestone: { key: 'boardMilestone', icon: Milestone },
+  board_update: { key: 'boardUpdate', icon: PencilLine },
+  // 计划 / 子智能体 / 待办派发 / 名片提议：都可能在时间轴上单列成一步，同样不能露英文名。
+  exit_plan: { key: 'exitPlan', icon: ListTodo },
+  run_subagent: { key: 'runSubagent', icon: BotMessageSquare },
+  send_to_subagent: { key: 'sendToSubagent', icon: SendHorizontal },
+  offer_dispatch: { key: 'offerDispatch', icon: UserRoundPlus },
+  // 成员与主对话之间的求助 / 答复：成员步骤出现在**主对话**的时间轴上（经 report_to_main 交回的步骤）。
+  ask_main: { key: 'askMain', icon: LifeBuoy },
+  ask_main_reply: { key: 'askMainReply', icon: Reply },
+  // 这三条原先只在 `USAGE_NAME_KEY` 里有中文名（tool_search 卡片用），时间轴仍是「已调用」。
+  // 现在并进本表，一处登记、两处共用。
+  create_task: { key: 'createTask', icon: CalendarPlus },
+  propose_agent: { key: 'proposeAgent', icon: UserRoundSearch },
+  report_merge_verdict: { key: 'reportMergeVerdict', icon: GitMerge }
 }
 
 /** browser 工具的各个动作：每个动作有自己的动词与图标（打开网页、查看页面、点击……）。 */
@@ -263,15 +302,27 @@ function useTaskStatusStep(step: { name: string; args: unknown }): boolean {
   return member ? tasks.has(member.who) : tasks.only
 }
 
-/** tool_search 查的是哪些工具：写工具的显示名（不认识的写原名）。不在 TOOL_META 里的名片类工具另有文案键。 */
-const USAGE_NAME_KEY: Record<string, string> = { create_task: 'createTask', propose_agent: 'proposeAgent' }
-
+/**
+ * tool_search 查的是哪些工具：写工具的显示名。
+ *
+ * **查不到映射就原样写工具名**——这不是偷懒，是刻意保留的破绽：`board_verify` 这类
+ * `snake_case` 一眼就能看出「映射漏了」，人看见了会去补；归并成「另 N 个工具」之后界面是好看了，
+ * 但没人知道还有工具没映射，等于用掩盖代替修复（用户 2026-12-11 原话：「另 1 个工具，你这兜底
+ * 怎么感觉不如不修？不修我还看得出问题」）。
+ *
+ * 内置工具的覆盖率由 `.deva/qa/check-tool-meta.cjs` 守（差集必须为 0），漏一个 CI 就红；
+ * 界面难看是第二道提示。**MCP 工具**（`<serverId>__<tool>`，见 `main/services/mcp.ts` 的
+ * `makeFqName`）本来就不是我们起的名字，显示原名是正确的，不算遗漏，也不去前缀——
+ * 前缀就是用户自己配的那个服务名，去掉它反而说不清是谁家的工具。
+ */
 function usageObject(args: unknown, t?: (key: string) => string): { text: string; full: string } | null {
   const raw = (args as { names?: unknown } | null)?.names
   const names = (Array.isArray(raw) ? raw : [raw]).filter((n): n is string => typeof n === 'string' && n.trim() !== '')
   if (!names.length) return null
-  const key = (n: string): string | undefined => TOOL_META[n]?.key ?? USAGE_NAME_KEY[n]
-  const text = names.map((n) => (t && key(n) ? t(`chat.tool.${key(n)}`) : n)).join('、')
+  const text = names.map((n) => {
+    const key = TOOL_META[n]?.key
+    return t && key ? t(`chat.tool.${key}`) : n
+  }).join('、')
   return { text, full: text }
 }
 
@@ -280,6 +331,11 @@ function flowObject(
   args: unknown,
   t?: (key: string) => string
 ): { text: string; full: string } | null {
+  /*
+   * 不认识的工具**原样写工具名**。这是刻意留的可见破绽：内置工具漏了映射时，界面上直接看到
+   * `board_verify`，一眼就知道该补；换成中性说法会把「漏了」这件事藏起来（见 `usageObject` 上方的注释）。
+   * MCP 工具（`<serverId>__<tool>`）走同一条路，那是用户自己配的名字，显示原名是对的。
+   */
   if (!TOOL_META[name]) return { text: name, full: name }
   if (name === 'browser') return browserObject(args)
   if (name === 'tool_search') return usageObject(args, t)
