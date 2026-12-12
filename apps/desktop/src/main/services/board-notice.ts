@@ -151,9 +151,15 @@ export function textMoveTo(card: CardRef, to: BoardColumn): string {
   return `用户在看板上把 ${cardRef(card)} 移到了「${colLabel(to)}」`
 }
 
-/** 草稿转正（IPC 的人工确认，与需求卡 C 的确认是两条路，文案分开）。 */
+/**
+ * 草稿转正（IPC 的人工确认，与需求卡 C 的确认是两条路，文案分开）。
+ *
+ * **「正式卡」不能单独出现**：这条正文直接进 AI 的上下文，在模型眼里就是行为指令。只说
+ * 「它已经是一张正式卡」，模型很容易读成「可以开工了」；而用户点确认表达的是**这张需求成立**。
+ * 推进由用户另外控制（推到「实现中」、或直接说「做」）。所以括注里明说确认 ≠ 开始执行。
+ */
 export function textConfirmDraft(card: BoardCard): string {
-  return `用户确认了草稿卡 ${cardRef(card)}，它已经是一张正式卡`
+  return `用户确认了草稿卡 ${cardRef(card)}，它已经是一张正式卡（确认只表示这张需求成立，不代表现在开始执行）`
 }
 
 /** 决策：人自己改状态（界面留痕面），或从会话里的 D 卡确认 / 驳回。 */
