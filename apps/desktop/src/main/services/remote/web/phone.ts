@@ -71,6 +71,10 @@ interface PhoneSettings {
    *
    * `relayUrl` 空串 = 官方中转，切一趟官方再切回来用户填的长地址就没了。这个字段单独存一份，
    * 切回自建时预填。**切官方（`relayUrl` 置空）时不动它**，只有在填了非空地址时才更新。
+   *
+   * ⚠️ **只用于预填输入框，不参与「当前用哪个中转」的判定**：二维码 / 复制链接（`pairLink`）
+   * 与桌面连接（`openRelay`）都只读 `relayUrl`。让它参与取址就会长出「界面没保存也能出真码」
+   * 的隐藏通路，界面显示与实际连接随之分叉（2026-12-11 那次「切走 tab 回来变回官方」就是它）。
    */
   lastSelfRelayUrl: string
   port: number
@@ -308,12 +312,14 @@ class PhoneChannel extends PhoneAdapter {
 
   private async openRelay(): Promise<void> {
     /*
-     * 与铸二维码那条（`pairLink` 的 `base`）保持同一套回落顺序：当前地址 → 上次填过的自建地址 → 官方。
+     * 取址与铸二维码（`pairLink` 的 `base`）**必须是同一套：只认 `relayUrl`**，空串 = 官方。
      *
-     * 这里必须跟它一致，否则「码里编的是自建地址、桌面却连到官方」：手机从自建中转连过来，
-     * 桌面根本没在那个中转上登记，扫了也是连不上。`lastSelfRelayUrl` 为空串时与只有官方时完全一样。
+     * 这里曾经也带 `lastSelfRelayUrl` 兜底，两边看起来「一致」，但一致的方向是错的：
+     * 只要 `relayUrl` 为空，桌面就连到上次填过的自建中转，而面板按 `relayUrl` 推导显示「官方中转」——
+     * 界面显示 A、实际连 B。删掉兜底之后两边都只认 `relayUrl`，「显示的」与「实际连的」是同一个值，
+     * 不需要再额外透出一个 `effectiveRelayUrl` 之类的第二真相源。
      */
-    const url = this.settings.relayUrl || this.settings.lastSelfRelayUrl || OFFICIAL_RELAY_URL
+    const url = this.settings.relayUrl || OFFICIAL_RELAY_URL
     if (!url) return this.setLink('relay', 'error', '还没有可用的中转地址，请填写自己部署的中转地址，或改用局域网连接。')
     const key = await deskKey(this.id)
     if (!key) return this.setLink('relay', 'error', '系统密钥存储不可用，无法安全保存中转密钥。')
@@ -471,13 +477,19 @@ export function registerPhoneIpc(getWindow: () => BrowserWindow | null): void {
       if (!base) return { ok: false, error: '没有找到可用的局域网地址，请检查网络连接。' }
     } else {
       /*
-       * 取址顺序：当前生效的地址 → **上次填过的自建地址** → 官方。
+       * 取址**只认 `relayUrl`**（空串 = 官方中转），不许拿 `lastSelfRelayUrl` 兜底。
        *
-       * 中间那档是为了让「框里预填、但还没点保存」时不出现两张皮：前端预填的是 `lastSelfRelayUrl`，
-       * 二维码却是主进程在铸票据时取址的。少了它，框里显示自建地址、码里编的却是官方地址，
-       * 扫出来走的是另一条链路。`lastSelfRelayUrl` 为空串时这一档自然跳过，行为与只有官方时一致。
+       * 曾经在这里加过一档 `relayUrl || lastSelfRelayUrl || 官方`，为的是让「框里预填、还没点保存」
+       * 也能出码。后果是出现一条隐藏通路：**界面没保存也能出真码**——码里编自建地址、手机真的连上，
+       * 而 `relayUrl` 仍是空串，面板按 `relayUrl` 推导就显示成「官方中转」（用户 2026-12-11 反馈
+       * 「我是自己中转连接成功的，切走 tab 回来又变回官方」）。`phone:link`（复制链接）同样走这里，
+       * 于是连「复制链接」也能绕过保存。
+       *
+       * 现在只有一条真相：`relayUrl` 是「当前在用的中转」，空 = 官方。写它的地方**只有**
+       * `phone:set-relay`（点保存 / 切到自建时当场保存）。`lastSelfRelayUrl` 只用于预填输入框，
+       * 不参与取址——否则「码里是 A、界面显示 B」这类分叉一定会再长出来。
        */
-      base = relayPageUrl(s.relayUrl || s.lastSelfRelayUrl || OFFICIAL_RELAY_URL)
+      base = relayPageUrl(s.relayUrl || OFFICIAL_RELAY_URL)
       if (!base) return { ok: false, error: '中转地址无效。' }
     }
     // 记下这次选的方式：下次扫码默认还用它。

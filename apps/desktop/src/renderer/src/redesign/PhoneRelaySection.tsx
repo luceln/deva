@@ -502,6 +502,34 @@ export function PhoneRelaySection({
       return
     }
     onModeChange(m)
+    /*
+     * 切到「自建中转」：**当场把地址存下去**，不留「框里预填、配置里没存」的中间态。
+     *
+     * 为什么必须存：出码只认配置里的 `relayUrl`，为空就是官方地址（`lastSelfRelayUrl` 只用来
+     * **预填输入框**，不参与「当前用哪个中转」的判定）。只改本地模式不写配置时，面板的中转方式
+     * （由 `state.relayUrl` 推导，见 `PhonePane` 的 `relayMode`）与实际出码会各说各话，
+     * 切走再回来就掉回「官方中转」——那正是用户 2026-12-11 报的现象（「我是自己中转连接成功的，
+     * 后面切换其他 tab 回来后，又回到默认的官方中转了」）。
+     *
+     * 存下去之后三方口径才对得上：面板显示 = 二维码里的地址 = 配置文件里的 `relayUrl`。
+     * 取址优先用框里当前填的（用户可能刚改过），没有就沿用上次填过的那条预填地址；
+     * 两者都不合法（首次用自建）就不写，照旧露出输入框等用户填——此时二维码遮罩成
+     * 「先填写服务器地址并保存」（`PhonePane` 的 `qrUnavailable`），不会给一张官方码让用户误扫。
+     */
+    if (m === 'self' && !state.relayUrl) {
+      const target = check.kind === 'ok' ? check : checkUrl(state.lastSelfRelayUrl)
+      if (target.kind === 'ok') {
+        if (!(await applyRelay(target.url))) {
+          onModeChange('official') // 落盘失败就退回真实状态，别让界面撒谎
+          return
+        }
+        toast.show({ variant: 'success', message: t('phone.relay.switchedSelf').replace('{url}', target.url) })
+        refresh() // 地址已落盘，取新码
+      }
+      /* 没地址可存（首次用自建）：二维码是「先填写服务器地址」的遮罩态，不取码——
+         取到的会是一张官方码，占着票据却没人能扫；等用户保存后 relayUrl 变了会自己取。 */
+      return
+    }
     refresh()
   }
 
