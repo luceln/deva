@@ -2,6 +2,7 @@ import { app, crashReporter, shell, BrowserWindow, ipcMain, nativeTheme, Tray, M
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { getConfig, getDevaHome, registerConfigIpc } from './services/config'
+import { startConfigWatcher } from './services/config-watch'
 
 import { getAppIcon, getTrayIcon } from './services/tray-icon'
 import { registerWorkspaceIpc } from './services/workspace'
@@ -426,6 +427,8 @@ if (!app.requestSingleInstanceLock()) {
 
   // 应用配置（~/.deva-plus/config.json：主题/语言/模型等非敏感项，可 DEVA_HOME 覆盖）
   registerConfigIpc(() => mainWindow)
+  // 外部（magpie 等插件）改写 config.json 后重载并推送，模型列表不必重启即更新
+  startConfigWatcher()
 
   // 工作区文件服务（打开文件夹 / 读目录 / 读写文件）
   registerWorkspaceIpc(() => mainWindow)

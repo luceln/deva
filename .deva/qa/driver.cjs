@@ -43,6 +43,17 @@ const SCRIPT_SCENARIOS = {
   brandhome: [{ name: '品牌与数据目录', script: path.join(QA, 'check-brand-home.cjs') }]
 }
 
+/**
+ * 一个场景要按步骤各起一个进程时，用这一步表。
+ *
+ * 为什么必须分进程：`config` 的载入态、`lastWritten` 基线、文件监听器都是模块级状态，
+ * 同进程连续跑会读到上一段的结论（本仓库在配置写入守卫上踩过）。
+ * 场景名 `cfgwatch` 展开成 `cfgwatch:<step>`，driver 的 `runOne` 认冒号后半段。
+ */
+const STEPPED_SCENARIOS = {
+  cfgwatch: ['external', 'noloop', 'baseline', 'missing', 'corrupt', 'replace']
+}
+
 /** 跑一个仓库校验脚本，把输出按 driver 的 PASS/FAIL 口径回放，便于汇总行统计。 */
 function runScript(name, script) {
   return new Promise((resolve) => {
@@ -140,7 +151,9 @@ const ENV_OF = {
 
 function runOne(name) {
   return new Promise((resolve) => {
-    const root = path.join(TMP_ROOT, `${name}-${Date.now()}`)
+    // 形如 `cfgwatch:external`：前半段是 test-main 的场景名，后半段是这次要走的分步（经 CFW_STEP 传入）。
+    const [scenario, step] = name.split(':')
+    const root = path.join(TMP_ROOT, `${name.replace(':', '-')}-${Date.now()}`)
     const home = path.join(root, 'home')
     const appdata = path.join(root, 'appdata')
     const dst = path.join(root, 'dst')
@@ -149,10 +162,11 @@ function runOne(name) {
     fs.mkdirSync(appdata, { recursive: true })
     fs.mkdirSync(scratch, { recursive: true })
 
-    const spec = ENV_OF[name] ?? { scenario: name, env: {} }
+    const spec = ENV_OF[name] ?? { scenario, env: {} }
     const env = {
       ...process.env,
       ...spec.env,
+      ...(step ? { CFW_STEP: step } : {}),
       TEST_HOME: home,
       TEST_APPDATA: appdata,
       TEST_TMP: root,
@@ -225,7 +239,17 @@ async function main() {
       continue
     }
     // shape 不跑导入夹具、不需要 bundle：直接调仓库校验脚本（见 SCRIPT_SCENARIOS）。
-    results.push(SCRIPT_SCENARIOS[name] ? await runScriptScenario(name) : await runOne(name))
+    if (SCRIPT_SCENARIOS[name]) {
+      results.push(await runScriptScenario(name))
+      continue
+    }
+    // 分步场景展开成 `名字:步骤`，每一步一个独立进程。
+    const steps = STEPPED_SCENARIOS[name]
+    if (steps) {
+      for (const step of steps) results.push(await runOne(`${name}:${step}`))
+      continue
+    }
+    results.push(await runOne(name))
   }
 
   console.log('\n================ 汇总 ================')
