@@ -35,6 +35,8 @@ const CATALOG = path.join(SRC, 'main/services/tool-catalog.ts')
 const BLOCKS = path.join(SRC, 'renderer/src/features/chat/blocks.tsx')
 const FORK = path.join(SRC, 'renderer/src/i18n/fork.ts')
 const MESSAGES = path.join(SRC, 'renderer/src/i18n/messages.ts')
+// 判据 3 对源码做正则断言，必须先剥注释，否则注释里的同名片段能让断言假绿。
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const fail = (msg) => {
   console.error(`FAIL ${msg}`)
@@ -146,7 +148,7 @@ if (missingKeys.length) {
 }
 
 // ── 判据 3：未登记的工具**必须原样显示标识符**（兜底的价值在于暴露问题，不在于好看） ──
-const blocksSrc = fs.readFileSync(BLOCKS, 'utf8')
+const blocksSrc = stripComments(fs.readFileSync(BLOCKS, 'utf8'))
 const checks = [
   ['flowObject 的未知分支原样返回工具名', /if \(!TOOL_META\[name\]\) return \{ text: name, full: name \}/.test(blocksSrc)],
   ['usageObject 认不出的名字原样写进列表', /return t && key \? t\(`chat\.tool\.\$\{key\}`\) : n/.test(blocksSrc)],
