@@ -22,8 +22,8 @@
  * ThemeProvider   config.getSync().theme            ThemeContext.tsx:26
  *                 window.setOverlaySymbolColor       ThemeContext.tsx:77
  * I18nProvider    config.getSync().locale           i18n.tsx:31
- * ModelsProvider  secrets.list / secrets.available  models.tsx:173
- *                 config.get()                      models.tsx:195
+ * ModelsProvider  secrets.list / secrets.available  models.tsx:153
+ *                 config.get()                      models.tsx:213
  * ExtensionsProv  skills.onChanged / skills.list    extensions.tsx:238
  *                 mcp.onStatus / mcp.list           extensions.tsx:256
  *                 personas.list                     extensions.tsx:294
@@ -353,6 +353,12 @@ function createMockApi(): Record<string, unknown> {
   const chatEmit = (payload: { sessionId: string; event: unknown }): void => {
     chatEventSubs.forEach((f) => f(payload))
   }
+  /* `config:changed` 的订阅者（`config.onChanged` 注册进来）。见 config 命名空间的注释：
+     只有 `__externalChange` 会往里 emit，`set` 不 emit —— 与真实主进程「不广播自己写的盘」一致。 */
+  const configSubs = new Set<(p: { keys: string[]; source: 'import' | 'external' }) => void>()
+  /* 已配置密钥的 providerId。空集合 = 预览里所有服务商都是「未配置密钥」。
+     外部写入用 `secrets.__externalAdd` 模拟，models store 靠窗口重新获得焦点时补读。 */
+  const secretIds = new Set<string>()
   /* 预览态会话消息的**可变副本**：重新分析要就地清空/回填结项卡四组，`loadSession` 需反映最新内容。
      深拷贝自 data.ts 的 MESSAGES（只读种子），避免直接改种子污染下次刷新。 */
   const messages: Record<string, unknown[]> = JSON.parse(JSON.stringify(MESSAGES))
@@ -552,15 +558,76 @@ function createMockApi(): Record<string, unknown> {
         }
         return Promise.resolve({ ok: true })
       },
-      onChanged: noopSub
+      /*
+       * 真订阅（原来这里是 noopSub）。
+       *
+       * 为什么必须是真的：`store/models.tsx` 靠 `config:changed` 递增 reloadNonce 才重读模型配置。
+       * 假订阅让「主进程广播 → 渲染层刷新」这条链在预览里根本不跑，广播丢了也看不出来。
+       *
+       * **`set` 刻意不广播**，与真实主进程一致（自己写的盘不再通知自己，否则
+       * 广播 → 重载 → 回写 → 写盘 会自激）。所以在预览里 `set` 完看不到刷新是对的，
+       * 要演「外部改动」用下面的 `__externalChange`。
+       */
+      onChanged: (cb: (p: { keys: string[]; source: 'import' | 'external' }) => void) => {
+        configSubs.add(cb)
+        return () => configSubs.delete(cb)
+      },
+      /*
+       * 只在浏览器预览存在的桥接：模拟「别处（magpie / 手改 config.json）改了配置」。
+       *
+       * 怎么用（5173 里开控制台）：
+       *   const cur = await window.deva.config.get()
+       *   window.deva.config.__externalChange({
+       *     models: { ...cur.models, activeModelId: 'magpie-probe:hot-1' }
+       *   })
+       * 效果等价于一次真实外部写入：内存与 localStorage 都更新，并广播 `{ keys, source: 'external' }`。
+       * 想还原就把原 `models` 段再传一次（它同样是「整段替换」语义）。
+       *
+       * 不含 `models` 的键照样广播 —— 真实主进程按「真的变了哪些顶层键」发，
+       * 渲染层自己决定认不认（models store 只认 models）。
+       */
+      __externalChange: (patch: Record<string, unknown>) => {
+        const keys: string[] = []
+        for (const [k, v] of Object.entries(patch)) {
+          if (JSON.stringify(config[k]) === JSON.stringify(v)) continue
+          keys.push(k)
+        }
+        config = { ...config, ...patch }
+        try {
+          localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config))
+        } catch {
+          /* 同上 */
+        }
+        if (keys.length > 0) configSubs.forEach((f) => f({ keys, source: 'external' }))
+        return Promise.resolve({ ok: true, keys })
+      }
     },
 
     secrets: {
-      list: () => Promise.resolve([] as string[]),
+      /* 密钥状态可被动变化：`__externalAdd` 模拟「magpie 往 secrets.json 写了钥」。
+         默认空数组 —— 预览里所有服务商显示「未配置密钥」，与真实首次运行一致。 */
+      list: () => Promise.resolve([...secretIds]),
       available: () => Promise.resolve(true),
-      has: () => Promise.resolve(false),
-      set: () => Promise.resolve({ ok: true }),
-      delete: () => Promise.resolve({ ok: true })
+      has: (id: string) => Promise.resolve(secretIds.has(id)),
+      set: (id: string) => {
+        secretIds.add(id)
+        return Promise.resolve({ ok: true })
+      },
+      delete: (id: string) => {
+        secretIds.delete(id)
+        return Promise.resolve({ ok: true })
+      },
+      /*
+       * 只在浏览器预览存在的桥接：模拟「外部进程写了密钥文件」。
+       * 用法：`window.deva.secrets.__externalAdd('deepseek')`，然后让窗口重新获得焦点
+       * （切走再切回来）—— models store 靠 focus / visibilitychange 补读，角标随即消失。
+       * 第二个参数传 false 表示删掉某个 id。
+       */
+      __externalAdd: (id: string, present = true) => {
+        if (present) secretIds.add(id)
+        else secretIds.delete(id)
+        return Promise.resolve([...secretIds])
+      }
     },
 
     personas: {

@@ -750,11 +750,17 @@ const api = {
      * 顶层浅合并补丁（值为 undefined 删除该键）。`models` 段走**合并**语义：渲染层整段回写的是它加载时的快照，
      * 主进程会以当前配置为基准合并（同 id 覆盖、未知 id 保留、新增追加），所以陈旧快照抹不掉别人后来写的 provider。
      *
-     * **删除 provider 必须显式列在 `removedProviders` 里**——合并语义下「incoming 里没有」不等于「用户删了」
-     * （也可能只是快照旧）。不传就删不掉。
+     * 同 id provider 的 `models` 数组也是逐条合并的：磁盘上多出来、这份补丁里没有的模型会被追加保留
+     * （外部写入如 magpie 新增的模型不能被快照抹掉）。
+     *
+     * **删除必须显式声明**：合并语义下「没传」不等于「用户删了」（也可能只是快照旧或者外部刚写进来的）。
+     *  - 删 provider：`removedProviders: string[]`（provider id）
+     *  - 删模型：`removedModels: Record<string, string[]>`（provider id → 该 provider 下要删的 model id）
+     *    键值分开而不是拼 `pid:mid`，因为模型 id 允许含冒号。
+     * 两个键都只是内部簿记，不会落进 config.json。
      */
     set: (
-      patch: Record<string, unknown> & { removedProviders?: string[] }
+      patch: Record<string, unknown> & { removedProviders?: string[]; removedModels?: Record<string, string[]> }
     ): Promise<ConfigSetResult> => ipcRenderer.invoke('config:set', patch),
     /**
      * 订阅「配置被外部批量改动」（如从原版导入并入服务商 / 角色启用态）。

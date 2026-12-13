@@ -64,6 +64,20 @@ git branch -d merge/uninstall-into-dev   # 用完即删
 
 用户明确要求发版后，先确认本次发布范围和对应的验收结果。如果 `dev` 仍含遗留半成品，或含本次不发的内容，不整支合入 `main`；从 `main` 准备发布候选，只纳入本次明确选定、已验收的改动，并验证组合后的候选及其依赖。候选确认后才进入 `main` 并走发布流程。日常集成、回灌和上游同步不以更新 `main` 为目的。
 
+## 发版步骤
+
+发版是一条串行链，**每一步通过后才走下一步**；任何一步红了就停下来修，修完从出错的那一步重新开始：
+
+1. **推 `dev`**：`git push origin dev`（直连 `https://github.com/luceln/deva.git`，不走镜像）。
+2. **等 `dev` 的 CI 绿**：`gh run list --branch dev -R luceln/deva`，直到 `check` 为 `success`。红了先修，修完重推再等。
+3. **合入 `main`**：开临时分支 `merge/dev-into-main`，在它上面合并、跑验证，通过后回 `main` 合入这个临时分支（见「任何合并都在临时分支上做」）。
+4. **推 `main`**：`git push origin main`。
+5. **等 `main` 的 CI 绿**：同上，确认 `main` 上的 `check` 是 `success`。
+6. **打 tag 发版**：`main` CI 绿了才打 `v*` tag 并推送，`release.yml` 由 tag 触发打包。版本号提交本身也要先合进 `main`（`main` 拒收直接提交，走临时分支）。
+7. **构建并交付安装包**。
+
+**为什么不能反过来**：tag 一推上去就触发 `release.yml` 出安装包；tag 打在没过 CI 的提交上，等于把编不过的版本发出去。`main` 直提交拦截与临时分支合并这两道门只在推 `main` 时起作用，所以顺序固定是「CI 先绿、tag 后打」，不是「先打 tag 再说」。
+
 ## CI 触发
 
 `.github/workflows/ci.yml` 对推送到 `main`、`dev` 或匹配 `feat/**` 的分支运行 CI，例如 `feat/member-worktree` 和 `feat/worktree/member`。`pull_request` 触发保持原样，不增加目标分支过滤。以上是 CI 触发规则，不是发布授权；打包与发版仍由 `release.yml` 负责。
