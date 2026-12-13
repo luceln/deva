@@ -176,12 +176,15 @@ function prepareContinueSubagent(
   const label = rec?.agent || to || '子智能体'
   if (!to || !message)
     return { label, note: '', error: '续聊子智能体失败：需要 to（子智能体 ID）与 message。' }
-  if (!rec)
-    return {
-      label,
-      note: '',
-      error: `子智能体 ${to} 已不可用（已被清理、所在轮次被删除，或 ID 有误），请用 run_subagent 重新派发。`
-    }
+  /*
+   * ⚠️ 忙状态必须**先于**「记录不存在」判：两者不是同一件事，且顺序颠倒时最常发生的那种情况会被误报。
+   *
+   * 子智能体在跑的时候记录可能还读不到（`launchBackgroundSubagent` 与前台路径都在 setSubagentBusy 之后
+   * 才 saveSubagent；万一那次写盘失败、或索引还没落，它就是「在跑但读不到」）。旧顺序先判 `!rec`，于是
+   * 「正在后台运行」被报成「已不可用（已被清理）」——用户以为子智能体丢了，实际只需等通知。
+   *
+   * 三种结局的处置完全不同，文案必须分开：等通知 / 等它处理完 / 重新派发。
+   */
   if (isSubagentBusy(sessionId, to))
     return {
       label,
@@ -189,6 +192,12 @@ function prepareContinueSubagent(
       error: [...backgroundSubagents.values()].some((b) => b.sessionId === sessionId && b.subagentId === to)
         ? `子智能体 ${to} 正在后台运行，结束后会自动通知你；请等通知到了再给它发消息。`
         : `子智能体 ${to} 正在处理另一条消息，请等它完成后再发。`
+    }
+  if (!rec)
+    return {
+      label,
+      note: '',
+      error: `子智能体 ${to} 不存在（已被清理、所在轮次被删除，或 ID 有误），请用 run_subagent 重新派发。`
     }
   closeDanglingTail(rec.messages)
   const moved = rec.workspaceRoot !== ctx.workspaceRoot
@@ -306,6 +315,8 @@ export async function runSubagentCall(
   if (prep.rec) {
     // 同步占住（首个 await 之前）：同一步里对同一子智能体的第二条消息会在准备阶段被拒。
     setSubagentBusy(sessionId, prep.rec.id, true)
+    // 前台同样先落一次盘：理由同 launchBackgroundSubagent（续聊要能读到记录，不能等 finally）。
+    saveSubagent(prep.rec)
     const r = await runSubagentLoop(run, prep.rec, tc)
     conclusion =
       prep.note +
@@ -360,6 +371,13 @@ function launchBackgroundSubagent(
     group: turnId
   }
   setSubagentBusy(sessionId, rec.id, true)
+  /*
+   * 先落一次盘，再开跑：`send_to_subagent` 续聊要 `loadSubagent` 读记录与索引，而 finally 里的那次 save
+   * 要等它跑完。不在这里存，整个运行期间索引里都没有这条 → 续聊会读到 undefined（见 prepareContinueSubagent
+   * 的顺序说明）。写的是同一个 rec 对象，运行中累积的 messages / toolIds 都在它身上，finally 再存一次
+   * 不会把中间状态冲掉。
+   */
+  saveSubagent(rec)
   backgroundSubagents.set(tc.id, entry)
   setBackgroundState(sessionId, tc.id, 'running', '后台运行中')
   void runSubagentLoop(run, rec, tc, bg)
