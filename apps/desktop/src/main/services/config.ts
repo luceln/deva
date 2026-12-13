@@ -154,8 +154,9 @@ function rereadForWrite(): { kind: RereadKind; detail?: string; changedKeys: str
   config = next
   loadKind = 'ok'
   baselineEstablished = true
-  // 基线跟着磁盘一起走（同 `reloadConfigFromDisk`）：不同步的话，下一次写这些键必被判「被外部改过」而整次取消。
-  alignLastWritten(changedKeys)
+  // 注意：这里**不**对齐 `lastWritten`。它是「本进程上次写下去的这份值」的历史记录，冲突判定靠它分辨
+  // 「磁盘上这个值是不是我写的」；对齐成磁盘值就等于把这段历史抹掉，`cfgwrite/conflict` 会静默失效。
+  // 渲染层跟上外部改动后的回写有另一个出口（见 `setConfigDetailed` 的「要写的值就等于磁盘值」）。
   return { kind: 'ok', changedKeys }
 }
 
@@ -321,13 +322,22 @@ function topLevelDiffKeys(
  *  - `providers`：以**磁盘（当前内存态）**为基准，`removedProviders` 里点名的删掉；同 id 的用 incoming 那份覆盖
  *    （用户改过的 host / 模型列表要生效）；incoming 里有、磁盘没有的追加（用户新增的）。
  *    → 磁盘有而 incoming 没有的，**保留**（这正是「渲染层删不掉它没见过的」）。
+ *  - 同 id provider 的 `models` 数组**逐条合并**（见 `mergeProviderModels`）：以 incoming 顺序为准，
+ *    磁盘上有、incoming 里没有、且没在 `removedModels` 里声明的条目，**追加到末尾**。
+ *    这是为了让 magpie 这类外部写入新增的模型不被陈旧快照抹掉；
+ *    而用户自己删的模型由 `removedModels` 显式声明，所以删得掉。
  *  - 其余字段（`activeModelId` / `activeEffort` / 将来新增的兄弟字段）：**incoming 胜**。这些是单值选择，
  *    用户点了就是用户的意思，没有「合并」可言。
  *
- * ## 为什么删要靠 `removedProviders` 显式声明
+ * ## 为什么删要靠 `removedProviders` / `removedModels` 显式声明
  *
- * 合并语义下「incoming 里没有」不再等于「用户删了」（也可能只是快照旧）。渲染层必须显式列出本轮主动删掉的 id，
- * 删才生效——所以 `removedProviders` 不是可选优化，是这个语义的必要条件。
+ * 合并语义下「incoming 里没有」不再等于「用户删了」（也可能只是快照旧，或者外部刚写进来的）。
+ * 渲染层必须显式列出本轮主动删掉的东西，删才生效——所以这两个键不是可选优化，是这个语义的必要条件。
+ *
+ * ## `removedModels` 的形状
+ *
+ * `Record<providerId, modelId[]>`，键值分开而不是拼 `pid:mid`：**模型 id 允许含冒号**
+ * （magpie-agent 那批写入失败就是模型 id 带冒号引起的），拼成一个字符串就没法可靠拆回来。
  */
 /**
  * 只读地拿一份「磁盘上现在是什么」用于**合并基准**，不改模块内存态。
@@ -347,6 +357,62 @@ function peekConfigForMerge(): Record<string, unknown> {
   return config
 }
 
+/**
+ * 把补丁里的 `removedModels` 读成 `providerId → 已删 modelId 集合`。
+ *
+ * 形状不对的一律当「没声明」（宁可保守地保留，也不要因为一次脏补丁把模型删光）：
+ * 不是对象、值不是数组、元素不是字符串，都跳过。
+ */
+function asRemovedModels(raw: unknown): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [pid, ids] of Object.entries(raw as Record<string, unknown>)) {
+    if (!Array.isArray(ids)) continue
+    const set = new Set(ids.filter((x): x is string => typeof x === 'string'))
+    if (set.size > 0) out.set(pid, set)
+  }
+  return out
+}
+
+/**
+ * 合并同一个 provider 的 `models` 数组：incoming 顺序为准，磁盘独有的条目追加到末尾。
+ *
+ * - `removed` 里声明的（用户本轮主动删的）不追加——否则用户删不掉模型；
+ * - 只追加**有字符串 id** 的磁盘条目。没有 id 的模型不可寻址（选不中、启用不了），
+ *   而且按「磁盘有就追加」会在每次回写里重复累积一份，所以不在这里搬运这类脏数据；
+ * - incoming 的 `models` / 磁盘的 `models` 任一方不是数组时不做合并，原样用 incoming
+ *   （形状都不对，没有可靠的合并依据）。
+ *
+ * 追加位置统一在**末尾**：外部写入（magpie）新增的条目本来就在数组尾部，与渲染层 `addModels` 的追加语义一致。
+ */
+function mergeProviderModels(
+  incomingProvider: { id?: unknown },
+  diskProvider: { id?: unknown },
+  removed: Set<string> | undefined
+): Record<string, unknown> {
+  const base = incomingProvider as Record<string, unknown>
+  const inModels = base.models
+  const diskModels = (diskProvider as { models?: unknown }).models
+  if (!Array.isArray(inModels) || !Array.isArray(diskModels)) return base
+
+  const have = new Set<string>()
+  for (const m of inModels) {
+    const id = (m as { id?: unknown } | null)?.id
+    if (typeof id === 'string') have.add(id)
+  }
+
+  const extra: unknown[] = []
+  for (const m of diskModels) {
+    const id = (m as { id?: unknown } | null)?.id
+    if (typeof id !== 'string') continue
+    if (have.has(id)) continue
+    if (removed?.has(id)) continue
+    extra.push(m)
+  }
+  if (extra.length === 0) return base
+  return { ...base, models: [...inModels, ...extra] }
+}
+
 export function mergeModelsPatch(patch: Record<string, unknown>): Record<string, unknown> {
   if (!patch || typeof patch !== 'object') return patch
   const incoming = patch.models as Record<string, unknown> | undefined
@@ -363,6 +429,7 @@ export function mergeModelsPatch(patch: Record<string, unknown>): Record<string,
   const removed = new Set(
     Array.isArray(removedRaw) ? removedRaw.filter((x): x is string => typeof x === 'string') : []
   )
+  const removedModels = asRemovedModels(patch.removedModels)
 
   const inById = new Map<string, { id?: unknown }>()
   for (const p of inProviders) if (typeof p?.id === 'string') inById.set(p.id, p)
@@ -377,7 +444,9 @@ export function mergeModelsPatch(patch: Record<string, unknown>): Record<string,
       continue
     }
     if (removed.has(id)) continue // 用户本轮主动删的：不复活
-    merged.push(inById.get(id) ?? p) // 同 id 用 incoming 覆盖，否则保留磁盘那份
+    const fromIncoming = inById.get(id)
+    // 同 id 用 incoming 覆盖，但 models 数组逐条合并（外部新增的模型要留住，用户删的靠 removedModels 声明）
+    merged.push(fromIncoming ? mergeProviderModels(fromIncoming, p, removedModels.get(id)) : p)
     seen.add(id)
   }
   for (const p of inProviders) {
@@ -388,13 +457,13 @@ export function mergeModelsPatch(patch: Record<string, unknown>): Record<string,
   }
 
   /*
-   * ⚠️ `removedProviders` 是**内部簿记键**，不能留在返回值里。
+   * ⚠️ `removedProviders` / `removedModels` 是**内部簿记键**，不能留在返回值里。
    *
    * `setConfig` 是逐键浅合并：留在里面就会被写进用户的 config.json，而且**永远不会自己消失**
    * ——删键的条件是「值为 undefined」，而渲染层清空后是「不再传这个键」，不是传 undefined。
-   * 用户手改 config.json 时会看到一个无文档解释的数组。
+   * 用户手改 config.json 时会看到一个无文档解释的数组 / 对象。
    */
-  const { removedProviders: _drop, ...rest } = patch
+  const { removedProviders: _dropProviders, removedModels: _dropModels, ...rest } = patch
   return { ...rest, models: { ...incoming, providers: merged } }
 }
 
@@ -512,18 +581,28 @@ export function setConfigDetailed(patch: Record<string, unknown>): ConfigWriteRe
   }
 
   /*
-   * 到这一步 `config` 已是磁盘的最新内容（见 rereadForWrite）。冲突判定拿它当基线没有意义——
-   * 基线要的是「上一次成功写盘后，这些键在我这边的值」。用内存态里的旧值比对同样不可靠（它就是被重读覆盖掉的那份），
-   * 故基线由 `lastWritten` 维护：每次写盘成功后更新成「这次写下去的这几个键」。
+   * 冲突判定：patch 要覆盖的键，若**磁盘上的值既不是我上次写下去的那份、又和这次要写的值不一样**，
+   * 说明有第三方在我不知道的时候改过它，整次取消。
+   *
+   * 两个比较缺一不可：
+   *  - 比 `lastWritten`：分辨「磁盘上这个值是不是我写的」。只有本进程写过的键才谈得上「被别人改过」；
+   *    从没写过的键，内存态可能只是没跟上磁盘（`ensureLoaded` 只在首次读盘、`seed` 之后换目录的判据场景），
+   *    拿内存与磁盘的差集当证据会把这种情况误判成冲突（实测把导入的 provider 写入整批取消掉了）。
+   *  - 比「这次要写的值」：外部改完之后渲染层已经重载跟上，这次回写的内容与磁盘一致，覆盖不会丢任何东西，
+   *    不该拦。这条与 `mergeModelsPatch` 的合并语义一起，构成「外部改动 + 回写」不互相打架的闭环。
+   *
+   * 撞上了就整次取消而不是局部跳过：调用方的 patch 是一组有内在一致性的值（例如 `mcp` 整段），
+   * 只写其中一半会让磁盘停在不可能的中间状态。
    */
   for (const key of Object.keys(patch)) {
     const seen = lastWritten.get(key)
-    if (!seen) continue // 本进程从没写过这个键：磁盘内容就是权威，没有「被外部改过」可言
+    if (!seen) continue // 本进程从没写过这个键：没有「被外部改过」可言，磁盘内容就是权威
     const diskValue = Object.prototype.hasOwnProperty.call(config, key) ? config[key] : undefined
-    if (JSON.stringify(diskValue) !== JSON.stringify(seen.value)) {
-      console.warn(`[config] ${key} 在磁盘上已被外部改动，整次写入取消`)
-      return { ok: false, code: 'config-changed-externally', detail: key }
-    }
+    const diskJson = JSON.stringify(diskValue)
+    if (diskJson === JSON.stringify(seen.value)) continue // 磁盘还是我上次写的那份
+    if (diskJson === JSON.stringify(patch[key])) continue // 这次要写的正是磁盘上的值，覆盖是空操作
+    console.warn(`[config] ${key} 在磁盘上已被外部改动，整次写入取消`)
+    return { ok: false, code: 'config-changed-externally', detail: key }
   }
 
   /*
@@ -567,9 +646,11 @@ const lastWritten = new Map<string, { value: unknown }>()
 /**
  * 把 `lastWritten` 里这几个键的基线对齐到当前 `config`。
  *
- * 两处「接管磁盘内容」的地方都要调：`reloadConfigFromDisk`（外部改动被监听收下）与 `rereadForWrite`
- * （任何一次写盘前的即时体检）。内存已经换成磁盘那份，基线若还留着旧值，下一次写这些键就会被判成
- * 「被外部改过」而整次取消——界面上只留一条 console.warn，用户以为改成功了。
+ * 只给 `reloadConfigFromDisk` 用：监听把外部改动收下（内存已换成磁盘那份）之后，基线也必须承认
+ * 「这份就是现在的共同基线」，否则渲染层随后的回写会拿磁盘新值去比旧基线，被判成「被外部改过」整次取消。
+ *
+ * `rereadForWrite` **不能**调它：那里是写盘前的即时体检，基线就是「我上次写的是这份」的历史证据，
+ * 对齐掉冲突判定就失效了（见该函数里的说明）。
  */
 function alignLastWritten(keys: string[]): void {
   for (const key of keys) {

@@ -131,14 +131,37 @@ function normalizeProvider(raw: unknown): Provider | null {
 }
 
 /**
- * 写盘成功后，把「本次已声明的删除」从待删清单里减掉，返回剩下的。
+ * 待删簿记的核心减法：待删 key 减去**本次真正写盘**的 key。
  *
- * 抽成纯函数是为了让规则可测（`npm test` 之外用一次性脚本也能验）。规则本身很关键：
- * 只能减掉**本次真正写盘的那些 id**，不能整体清空——见回写 effect 处的注释（并发写盘互踩）。
+ * 两种簿记（provider 列表 / providerId → modelId 列表）共用这一份，不再复制第二份规则：
+ * 只能减掉本次写盘的那些 key，不能整体清空——删 A 的写盘还在路上时用户又删了 B，会并发发起第二次写盘
+ * （簿记已是 [A,B]）。若 A 先回来就整体清空，B 那次写盘失败时 B 已经丢了，而主进程没删成 B。
  */
-export function settleRemovedProviders(pending: string[], written: string[]): string[] {
+function subtractWritten<T extends string>(pending: readonly T[], written: readonly T[]): T[] {
   const done = new Set(written)
   return pending.filter((x) => !done.has(x))
+}
+
+/**
+ * 写盘成功后，把「本次已声明的删除」从 provider 待删簿记里减掉，返回剩下的。
+ *
+ * 抽成纯函数是为了让规则可测（`npm test` 之外用一次性脚本也能验）。规则本身很关键：见上面 `subtractWritten`。
+ */
+export function settleRemovedProviders(pending: readonly string[], written: readonly string[]): string[] {
+  return subtractWritten(pending, written)
+}
+
+/** 同上，用于 model 待删簿记：按 provider 分桶做同一份减法，减空的桶直接删掉（不在配置里留 `pid: []`）。 */
+export function settleRemovedModels(
+  pending: Readonly<Record<string, string[]>>,
+  written: Readonly<Record<string, string[]>>
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  for (const [pid, ids] of Object.entries(pending)) {
+    const rest = subtractWritten(ids, written[pid] ?? [])
+    if (rest.length > 0) out[pid] = rest
+  }
+  return out
 }
 
 /** 种子服务商的独立副本（模型深拷贝、purpose 落定）：初始清单与删除官方服务商时的复位共用。 */
@@ -193,6 +216,20 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
    * 必须同样往这里记，否则删除不生效（主进程会把它当成「它不知道的 provider」保留下来）。
    */
   const removedProvidersRef = useRef<string[]>([])
+
+  /**
+   * 已删除、但**尚未确认写盘成功**的模型：providerId → modelId 列表。
+   *
+   * 与 `removedProvidersRef` 同形同因：主进程对同一个 provider 的 `models` 数组也是「以补丁为准 + 把磁盘上多
+   * 出来、补丁里没有的模型追加回来」（导入 / magpie 刚写进来的模型不能被旧快照抹掉）。不显式声明删除，
+   * 被删的模型会被当成「别处并进来的」补回末尾——用户删了模型，重启后又回来了。
+   *
+   * 同样是 ref 而不是 state，同样**不能进 effect 的 deps**，生命周期与 provider 那份完全一致：
+   * `removeModel` 里追加 → 写盘成功后减掉本次已声明的那批 → 失败/抛错保留。
+   *
+   * 入口约束：**只有 Trash 那一个删除入口**（`removeModel`）。将来加「批量清空模型」之类的入口必须同样往这里记。
+   */
+  const removedModelsRef = useRef<Record<string, string[]>>({})
 
   // 外部批量改动（导入）后递增，用来重跑下面的载入 effect。
   const [reloadNonce, setReloadNonce] = useState(0)
@@ -292,14 +329,15 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
 
   // 变更后回写（仅在 hydrate 之后）。密钥不在此列——始终只在主进程加密存储。
   //
-  // 补丁里带 `removedProviders`：主进程对 models 段做「整段替换 + 保留它不认识的 provider + 按这里声明删除」，
-  // 不声明删除的话，被删的 provider 会被当成「导入刚并进来的」保留回来。
+  // 补丁里带 `removedProviders` / `removedModels`：主进程对 models 段做「整段替换 + 保留它不认识的 provider +
+  // 按这里声明删除」，不声明删除的话，被删的 provider / 模型会被当成「导入刚并进来的」保留回来。
+  // 两个键都只在有待删项时才带：没有就不传，补丁形态与从前一致，也不给主进程传空数组 / 空对象。
   //
   // 写成 async 并检查返回值：旧契约是 `Promise<{ ok: true }>`，没有失败态，于是写盘失败被默默吞掉——
   // 用户删了服务商，重启后又回来，界面还提示删成功了。现在主进程回 ConfigSetResult，失败要能看见。
   //
   // 回收 ref 的规则（三条都不能动）：
-  //  1. 成功清空，**queued:true 也清**：主进程在导入期间把整个 patch（含 removedProviders）推进队列，
+  //  1. 成功清空，**queued:true 也清**：主进程在导入期间把整个 patch（含两个待删键）推进队列，
   //     drain 时照样会用它；不清的话同一次删除会在后续每次回写里重复声明，让「ref 何时清空」变得不可推理。
   //  2. 失败（ok:false）必须保留：清了等于这次删除永久放弃，而主进程那边没删。
   //  3. 抛异常/通道不可用同样保留，并留 console 出口。
@@ -307,27 +345,29 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
     if (!hydrated) return
     void (async () => {
       const removed = removedProvidersRef.current
+      const removedModels = removedModelsRef.current
       // models 段整块替换（config:set 只做顶层浅合并），新增的兄弟字段必须一并写，漏写即被清掉。
       let r: ConfigSetResult
       try {
         r = await window.deva.config.set({
           models: { providers, activeModelId, activeEffort },
-          // 没有待删项时不写这个键：让补丁形态与从前一致，避免给主进程传一个空数组。
-          ...(removed.length ? { removedProviders: removed } : {})
+          // 没有待删项时不写这两个键：让补丁形态与从前一致，避免给主进程传空数组 / 空对象。
+          ...(removed.length ? { removedProviders: removed } : {}),
+          ...(Object.keys(removedModels).length ? { removedModels } : {})
         })
       } catch (e) {
-        // 通道异常：保住 ref，下次回写继续声明这批删除。
+        // 通道异常：保住两份 ref，下次回写继续声明这批删除。
         console.warn('[models] config write threw', e)
         return
       }
       // 这里**不加 unmounted 守卫**：ref 的回收不依赖组件还在不在，写成功就该收 ——
       // 若因为 effect 被新一轮渲染顶掉（用户连点两次）而跳过清空，那批删除会一直被重复声明。
       //
-      // 清空时**只移除本次真正写盘的那些 id**（不是整个清空）：删 A 的写盘还在路上时用户又删了 B，
-      // 会并发发起第二次写盘（ref 已是 [A,B]）。若 A 先回来就整体清空，B 那次写盘失败时 B 已经丢了——
-      // 而主进程没删成 B。按「从当前 ref 里减去本次已声明的」处理，两个并发写盘互不踩踏。
+      // 回收时**只减掉本次真正写盘的那些 key**（不是整体清空），理由见 `subtractWritten`：
+      // 两次并发写盘互不踩踏。provider 与 model 两份簿记共用同一份减法。
       if (r?.ok) {
         removedProvidersRef.current = settleRemovedProviders(removedProvidersRef.current, removed)
+        removedModelsRef.current = settleRemovedModels(removedModelsRef.current, removedModels)
       } else {
         console.warn('[models] config write failed', r?.error)
       }
@@ -403,6 +443,13 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
           return fresh.length ? { ...p, enabled: true, models: [...p.models, ...fresh] } : p
         }),
       removeModel: (pid, mid) => {
+        // 先记账：同一个 provider 的 models 数组也是「以补丁为准 + 磁盘上多出来的补回末尾」，
+        // 不声明删除，这个模型会被当成「别处并进来的」回来（与 `removeProvider` 同形同因）。
+        // 记的是 ref，不触发渲染——回写由下面 `patchProvider` 引起的那一轮负责带上。
+        removedModelsRef.current = {
+          ...removedModelsRef.current,
+          [pid]: [...new Set([mid, ...(removedModelsRef.current[pid] ?? [])])]
+        }
         patchProvider(pid, (p) => ({ ...p, models: p.models.filter((mm) => mm.id !== mid) }))
         // 删掉的正是当前激活模型 → 不能直接清空（会让新会话落回「选择模型」空态）。
         // 与删/停用服务商同口径：从「删掉该模型后」的 providers 里重选第一个可用模型，无可用才置空。

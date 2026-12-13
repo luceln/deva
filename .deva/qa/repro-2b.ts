@@ -19,6 +19,7 @@ import {
   getConfig,
   mergeModelsPatch,
   registerConfigIpc,
+  reloadConfigFromDisk,
   setConfig
 } from '../../apps/desktop/src/main/services/config'
 
@@ -103,6 +104,13 @@ async function scenarioStaleAfterImport(): Promise<void> {
 
   // #7：主进程造一个不在渲染层快照里的 provider，再让渲染层用旧快照回写
   seed({ src: [], dst: ['local-x'] })
+  /*
+   * 夹具修正：`seed()` 只换磁盘文件，内存还停在**上一个场景**（`ensureLoaded` 只在首次读盘，
+   * `getConfig()` 不会重读）。不先让内存跟上磁盘，下面这次 `setConfig` 会被冲突判定如实拦下——
+   * 因为「内存认为磁盘上有 imp-a、磁盘上却没有」在真实语义里就是「有第三方改过」，
+   * 那样 #7 想模拟的「主进程侧新增 mp-new」根本没发生，断言也就测不到东西了。
+   */
+  reloadConfigFromDisk()
   // 模拟「主进程侧新增了 mp-new」（导入 / 另一窗口 / 任何主进程写入）
   setConfig({ models: { providers: [prov('local-x'), prov('mp-new')], activeModelId: null } })
   const stale7 = { models: { providers: [prov('local-x')], activeModelId: null } }
@@ -184,6 +192,49 @@ function scenarioMergeRules(): void {
    * （删键条件是「值为 undefined」，渲染层清空后是不传这个键）。
    */
   check('#5b 合并结果里没有 removedProviders 键', !('removedProviders' in m5), JSON.stringify(m5))
+
+  /*
+   * model 级合并（`removedModels`）。
+   *
+   * 背景：magpie 这类外部写入会往 config.json 里给某个 provider 增删模型；渲染层整段回写的是它加载时的
+   * 快照，若同 id provider 整份覆盖，外部新增的模型就被抹掉。但「磁盘有、incoming 没有」同时也可以是
+   * 「用户刚在设置页删掉的」，所以必须靠 `removedModels` 声明删除意图才能区分。
+   *
+   * 断言四条：追加保留 / 声明后真删 / incoming 顺序为准 / 簿记键不落盘。
+   */
+  const modelIds = (cfg: any, pid: string): string[] =>
+    ((cfg?.models?.providers ?? []) as any[])
+      .filter((p) => p.id === pid)
+      .flatMap((p) => (Array.isArray(p.models) ? p.models.map((m: any) => m.id) : []))
+  const withModels = (id: string, mids: string[]): any => ({
+    ...prov(id),
+    models: mids.map((m) => ({ id: m, name: m, enabled: true }))
+  })
+  writeJson(path.join(DST, 'config.json'), {
+    models: { providers: [withModels('p', ['a-model', 'b-model'])], activeModelId: null }
+  })
+
+  // ① 没有删除声明：磁盘独有的 b-model 追加到末尾
+  const mm1 = mergeModelsPatch({
+    models: { providers: [withModels('p', ['a-model'])], activeModelId: null }
+  }) as any
+  eq('#7 磁盘新增的模型被追加保留（末尾）', modelIds(mm1, 'p'), ['a-model', 'b-model'])
+
+  // ② 显式声明删除：b-model 不能被「保留」回来
+  const mm2 = mergeModelsPatch({
+    models: { providers: [withModels('p', ['a-model'])], activeModelId: null },
+    removedModels: { p: ['b-model'] }
+  }) as any
+  eq('#7 removedModels 里声明的 b-model 被删', modelIds(mm2, 'p'), ['a-model'])
+
+  // ③ 以 incoming 顺序为准（两边都有的条目按 incoming 排）
+  const mm3 = mergeModelsPatch({
+    models: { providers: [withModels('p', ['b-model', 'a-model'])], activeModelId: null }
+  }) as any
+  eq('#7 同 id provider 的 models 以 incoming 顺序为准', modelIds(mm3, 'p'), ['b-model', 'a-model'])
+
+  // ④ 内部簿记键不落盘
+  check('#7b 合并结果里没有 removedModels 键', !('removedModels' in mm2), JSON.stringify(mm2))
   process.exit(fails ? 1 : 0)
 }
 
