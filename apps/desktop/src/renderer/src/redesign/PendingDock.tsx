@@ -1,10 +1,27 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, Gavel } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import type { ChatBlock } from '../store/chat'
 import type { DecisionGroup } from '../features/chat/DecisionBatchCard'
 import { DecisionBatchCard } from '../features/chat/DecisionBatchCard'
 import { ReqAdvanceCard, ReqCloseoutCard, ReqDraftCard } from '../features/chat/RequirementCards'
+
+/**
+ * 每个会话「已经见过的待确认卡 id」。模块级、不持久化：重启丢失可接受（丢失的后果只是收起的停靠区
+ * 被顶开一次，不会漏卡）。
+ *
+ * 为什么放模块级而不是组件里的 ref：停靠区在空态 / 多选态会整个卸载，切会话也可能重挂，
+ * 放 ref 里等于每次重挂都「第一次见」——那正好就是要修的那个 bug。
+ */
+const seenBySession = new Map<string, Set<string>>()
+
+/** 上一次 effect 看到的会话 id。切换会话的那一帧里，卡数组可能还停在上一个会话（两个 prop 分两次更新），
+    那一帧的卡不能记进新会话的已读集合，否则新会话的真实卡一到就全被当成「新卡」。 */
+let lastSessionId: string | null = null
+
+/** 手动收起态。放模块级而不是 state 单存：停靠区在多选态 / 空态会整个卸载，重挂后要接着上次的收起态，
+    否则「收起 → 进多选 → 退出」就自己展开了。 */
+let userCollapsedMemory = false
 
 /**
  * 待确认停靠区：把「等用户点」的卡从消息流末尾搬到**输入框正上方**。
@@ -41,17 +58,26 @@ import { ReqAdvanceCard, ReqCloseoutCard, ReqDraftCard } from '../features/chat/
  * 自动收起之后用户仍可手动点开，点开就**保持展开**（不因为还矮就弹回去），直到窗口高度回升到
  * 退出阈值之上才重新武装自动收起：边看边弹回原位比一直挤着更烦。
  *
- * ## 新卡到达：解掉「手动收起」
+ * ## 新卡到达：解掉「手动收起」，但按会话记住看过哪些卡
  *
  * 手动收起（`userCollapsed`）是**对当下这些卡**的处置，不是对以后所有卡的处置——用户点了收起，
  * 接着又来了新的待确认项，那些卡却一直藏在收起态里（实测就是这样：收起一次之后，后续来卡全看不见，
- * 直到再点一次或组件被卸载）。所以只要有**新卡**进来就解掉手动收起，让它回到展开。
+ * 直到再点一次或组件被卸载）。所以**本会话**里有新卡进来就解掉手动收起，让它回到展开。
  *
  * 「新卡」按 id 集合判，不按总数：一张处理掉、同时来一张新的，总数不变但确实是新卡。
  * `narrow` 那一路（矮屏自动收成一行）不跟着解——那是刻意的降级，不该被新卡顶开。
  *
- * 代价（有意接受）：收起状态**不跨卡集合变化**。切到另一个有待确认卡的会话，那批卡对你也是新的，
- * 同样会展开；要让它跨会话保留，得按会话记住「哪些卡看过了」，本轮不做（没有用户报这个）。
+ * **已读集合按会话分开记**（`seenBySession`，模块级、不持久化）：进入一个会话时把那批卡记为已读、
+ * 不触发展开，之后只有这个会话自己又来了没见过的卡才展开。用户明确否掉过「切会话就展开」：
+ * 那批卡在别的会话里是旧的，切过去不该被顶开。
+ *
+ * 三个刻意的选择：
+ * - **`userCollapsed` 保持全局单值，不按会话拆，并且存在模块级。** 用户在 A 里收起，切到 B 仍然收着、
+ *   切回 A 还是收着。若按会话各存一份，B 会按自己的默认（false）展开，正好违反用户要的「切过去不展开」。
+ *   放模块级是因为停靠区在多选态 / 空态会整个卸载，重挂后要接着上次的收起态。
+ * - **进入会话的那一帧只当基线，不记也不算。** 同一帧里 `sessionId` 已经换了、卡数组可能还停在上一个会话
+ *   （两个 prop 分两次更新）；把那一帧记进新会话，新会话的真实卡一到就全判成「新卡」，切过去照样被顶开。
+ * - **已读集合不持久化。** 重启丢失的后果只是收起态被顶开一次，不会漏卡。
  *
  * 卡片内部的 `BATCH_OPEN_MAX` 分档保持不变（决策 3f0b7634），这里不碰。
  *
@@ -61,12 +87,15 @@ import { ReqAdvanceCard, ReqCloseoutCard, ReqDraftCard } from '../features/chat/
  * 留一个空槽会把消息区压矮，等于凭空吃掉正文高度。
  */
 export function PendingDock({
+  sessionId,
   groups,
   advances,
   drafts,
   closeouts,
   narrow
 }: {
+  /** 当前会话 id：已读集合按它分开记。空串 = 尚无会话（没有卡可谈，行为与单一集合一致）。 */
+  sessionId: string
   groups: DecisionGroup[]
   advances: Extract<ChatBlock, { kind: 'reqadvance' }>[]
   drafts: Extract<ChatBlock, { kind: 'reqdraft' }>[]
@@ -75,8 +104,12 @@ export function PendingDock({
   narrow: boolean
 }): React.JSX.Element | null {
   const { t } = useI18n()
-  /** 用户手动收起（任何高度都生效）；不记忆，切走再回来按默认展开。 */
-  const [userCollapsed, setUserCollapsed] = useState(false)
+  /** 用户手动收起（任何高度都生效）。全局单值、不分会话：见文件头「新卡到达」一节的理由。 */
+  const [userCollapsed, setUserCollapsedState] = useState(() => userCollapsedMemory)
+  const setUserCollapsed = (v: boolean): void => {
+    userCollapsedMemory = v
+    setUserCollapsedState(v)
+  }
   /** 矮窗口下用户手动点开过：保持展开，直到窗口高度回升。 */
   const [manualOpen, setManualOpen] = useState(false)
 
@@ -100,18 +133,20 @@ export function PendingDock({
     ],
     [drafts, groups, advances, closeouts]
   )
-  /* 上一次见过的卡集合。首帧只当基线：挂载时手上这批不算「新来的」。
-     只要集合里出现没见过的 id 就解掉手动收起 —— 包括「一张处理掉、同时来一张新的」这种总数不变的情形，
-     也包括切到另一个会话（那批卡对你同样是新的）。代价写在文件头的「新卡到达」一节。 */
-  const seenKeysRef = useRef<Set<string> | null>(null)
+  /* 按会话记「这批卡我看过了」。进入会话的那一帧只当基线（不记也不算）：内存里卡数组可能还是上一个会话的，
+     记下来会把新会话的真实卡全判成「新卡」，正好就是切会话被顶开的那个 bug。
+     之后同会话里出现没见过的 id 才解掉手动收起，包括「一张处理掉、同时来一张新的」这种总数不变的情形。 */
   useEffect(() => {
-    const prev = seenKeysRef.current
-    seenKeysRef.current = new Set(cardKeys)
+    const resumed = lastSessionId === sessionId
+    lastSessionId = sessionId
+    if (!resumed) return
+    const prev = seenBySession.get(sessionId)
+    seenBySession.set(sessionId, new Set(cardKeys))
     if (!prev) return
     if (!cardKeys.some((k) => !prev.has(k))) return
     // 只解「手动收起」；`manualOpen` / `narrow` 那一路不动（矮屏降级是刻意的）。
     setUserCollapsed(false)
-  }, [cardKeys])
+  }, [sessionId, cardKeys])
 
   const decisions = groups.reduce((n, g) => n + g.decisions.length, 0)
   const total = decisions + advances.length + drafts.length + closeouts.length
@@ -127,7 +162,7 @@ export function PendingDock({
       setManualOpen(false)
       return
     }
-    setUserCollapsed((v) => !v)
+    setUserCollapsed(!userCollapsed)
   }
 
   return (
