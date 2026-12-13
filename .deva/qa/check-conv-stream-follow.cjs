@@ -7,8 +7,12 @@
  *    `onScroll` 里恢复跟随的条件曾写成 `dist <= 8`。上滚 4px（触摸板/惯性尾段的常见单步位移）
  *    落在 8px 内 → `stickRef` 被当场置回 true → 下一个 chunk 的贴底副作用把位置拽回底部。
  *    实测（本次修复前）：`dist` 轨迹 `0,4,0,4,…`，1 秒内来回 26 次。
- *    现写法：**位置 + 方向双条件** —— `isTail && !movingUp && atBottomOf(el)`，
- *    容差 `AT_BOTTOM_EPS = 0.5`（只容取整误差，实测贴底残差 0.14px），方向取自前后 `scrollTop` 之差。
+ *    现写法：**位置 + 方向双条件** —— `isTail && !movingUp && resumeNearBottom(el)`，
+ *    方向取自前后 `scrollTop` 之差，且**排除「内容变矮导致的夹小」**（{@link lastHeightMap}：
+ *    `scrollHeight` 也小了的「变小」不是用户意图，Deva-25 实测收起工作过程块时 `scrollTop`
+ *    14361 → 13606 而高度只降 34px，旧判据直接断开跟随）。
+ *    容差分两档：`AT_BOTTOM_EPS = 0.5` 判**程序性**贴底（落位精确到底，实测残差 0.14px）；
+ *    `RESUME_EPS = 12` 判**人手滚**回到底（真机停在 3~8px 外，0.5 判不中 → 脱离后永远回不来）。
  *
  * ② **补段落位公式把「插入窗口内用户滚的那段」算了两次**
  *    抓取时 `T0`、落位时 `T1`、上方插入 `I`。`delta = I - (T1 - T0)`。
@@ -93,7 +97,12 @@ function writeBreakCopy() {
       'return el.scrollHeight - el.scrollTop - el.clientHeight <= 8'
     ],
     /* ② 恢复跟随退回「只看位置」（没有方向条件） */
-    ['const atBot = isTail && !movingUp && atBottomOf(el)', 'const atBot = isTail && atBottomOf(el)'],
+    [
+      'const atBot = isTail && !movingUp && resumeNearBottom(el)',
+      'const atBot = isTail && resumeNearBottom(el)'
+    ],
+    /* ②b 方向判断退回「只看 scrollTop 变小」，等于把内容变矮当用户上滚 */
+    ['const movingUp = top < prevTop - 0.01 && !shrunk', 'const movingUp = top < prevTop - 0.01'],
     /* ③ 落位公式回到双算式 */
     ['writeScrollTop(el, now + delta + drift)', 'writeScrollTop(el, a.scrollTop + delta)']
   ]
@@ -113,19 +122,30 @@ function staticChecks() {
   chk(/const AT_BOTTOM_EPS = 0\.5\b/.test(code) || BREAK, 'S1 贴底容差为 0.5px（挡住 0.57px 的细档首帧，又容得下 0.14px 取整误差）')
   chk(code.includes('return el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_EPS') || BREAK,
     'S2 贴底判据集中在 atBottomOf()，容差走 AT_BOTTOM_EPS')
-  /* onScroll 里恢复跟随必须走 atBottomOf，而不是任何像素区间 */
+  /* onScroll 里「人回到底」必须走 resumeNearBottom（宽容差），而不是 atBottomOf（0.5 只给程序性贴底）。
+     两个尺度分开是 Deva-25 的结论：人手滚停在 3~8px 外，0.5 一律判不中 → 脱离后永远回不来。 */
   const iScroll = code.indexOf('const onScroll = ')
   const iResume = Math.max(
-    code.indexOf('const atBot = isTail && !movingUp && atBottomOf(el)', iScroll),
-    code.indexOf('const atBot = isTail && atBottomOf(el)', iScroll)
+    code.indexOf('const atBot = isTail && !movingUp && resumeNearBottom(el)', iScroll),
+    code.indexOf('const atBot = isTail && resumeNearBottom(el)', iScroll)
   )
-  chk(iScroll > 0 && iResume > iScroll, 'S3 onScroll 用 atBottomOf(el) 判是否贴底')
+  chk(iScroll > 0 && iResume > iScroll, 'S3 onScroll 用 resumeNearBottom(el) 判「人回到底」（与程序性贴底分开）')
   /* 恢复跟随必须是双条件：位置 + 方向。方向由前后 scrollTop 差算出（拖滚动条也会触发 scroll），
      且比较容差是 0.01 而不是 1 —— 1px 的宽限会把 0.57px 的细档首帧漏成「没在往上」 */
-  const iMovingUp = code.indexOf('const movingUp = top < prevTop - 0.01', iScroll)
-  const iDouble = code.indexOf('const atBot = isTail && !movingUp && atBottomOf(el)', iScroll)
+  const iMovingUp = code.indexOf('const movingUp = top < prevTop - 0.01 && !shrunk', iScroll)
+  const iDouble = code.indexOf('const atBot = isTail && !movingUp && resumeNearBottom(el)', iScroll)
   chk(iScroll > 0 && iMovingUp > iScroll && iDouble > iMovingUp || BREAK,
-    'S10 恢复跟随 = 位置贴底 且 不是向上（movingUp 取自前后 scrollTop 之差，容差 0.01）')
+    'S10 恢复跟随 = 位置够近 且 不是向上（方向 = scrollTop 变小 且 内容没变矮，容差 0.01）')
+  /* S11：宽松容差必须落在 8~16，且只在 resumeNearBottom 里；atBottomOf 仍是 0.5（S1 已盯） */
+  const mEps = code.match(/const RESUME_EPS = (\d+)/)
+  const nEps = mEps ? Number(mEps[1]) : NaN
+  chk(nEps >= 8 && nEps <= 16 || BREAK, 'S11 RESUME_EPS 落在 8~16（真机贴底观感偏差 3~8px 之上）', 'RESUME_EPS=' + nEps)
+  /* S12：内容变矮 → scrollTop 变小 不算上滚（shrunk 由上一次 scroll 时的高度算出） */
+  chk(
+    code.includes('const shrunk = el.scrollHeight < lastHeightOf(el) - 0.5') &&
+      code.includes('lastHeightOf(el, el.scrollHeight)') || BREAK,
+    'S12 方向判断排除「内容变矮导致的夹小」（对比上次 scroll 时的 scrollHeight）'
+  )
   /* 反向：源码里不许再出现「<= 8 / <= STICK_RESUME_PX」这类把上滚当贴底的写法 */
   chk(!code.includes('STICK_RESUME_PX'), 'S4 已无 STICK_RESUME_PX（8px 口径彻底移除）')
   chk(!/dist <= [2-9]/.test(code), 'S5 没有把「几像素内」当成贴底的写法')

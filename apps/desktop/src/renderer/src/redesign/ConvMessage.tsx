@@ -500,13 +500,23 @@ export const ConvMessage = memo(function ConvMessage({
   const liveBlock = active ? msg.blocks[msg.blocks.length - 1] : undefined
   // 连续的思考 / 工具调用 / 子智能体画成一条时间轴（见 groupBlocks）；其余块逐个原样渲染。
   // notesInline：工作过程里夹着的正文是中间说明，作为时间轴上的说明节点，不打断时间轴。
+  /*
+   * 单个块的 React key 必须用**块的稳定身份**，不能用分组后的下标：卡片处置完会从可见区挪走，
+   * 后面的卡下标左移，React 按 key 复用同一个组件实例，卡里 `useState` 的结论、展开态就留在了
+   * 另一张卡上（实测显示 901 的结论配 #902 的卡号、还带着上一张展开的驳回框）。
+   * `text` / `step` 这类块协议里没有 id，才退回下标。
+   */
+  const blockKey = (block: ChatBlock, index: number): string | number =>
+    'id' in block && typeof (block as { id?: unknown }).id === 'string'
+      ? (block as { id: string }).id
+      : `i${index}`
   const renderBlocks = (blocks: ChatBlock[], notesInline = false): React.ReactNode =>
     groupBlocks(blocks, notesInline).map((item) =>
       item.type === 'timeline' ? (
         <Timeline key={item.key} steps={item.steps} liveBlock={liveBlock} />
       ) : (
         <BlockView
-          key={item.index}
+          key={blockKey(item.block, item.index)}
           block={item.block}
           thinkingDone={item.block !== liveBlock}
           onAsk={onAsk}
