@@ -51,7 +51,7 @@ const SCRIPT_SCENARIOS = {
  * 场景名 `cfgwatch` 展开成 `cfgwatch:<step>`，driver 的 `runOne` 认冒号后半段。
  */
 const STEPPED_SCENARIOS = {
-  cfgwatch: ['external', 'noloop', 'baseline', 'missing', 'corrupt', 'replace']
+  cfgwatch: ['external', 'noloop', 'baseline', 'absorbed', 'missing', 'corrupt', 'replace']
 }
 
 /** 跑一个仓库校验脚本，把输出按 driver 的 PASS/FAIL 口径回放，便于汇总行统计。 */
