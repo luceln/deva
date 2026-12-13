@@ -7,13 +7,15 @@ import type { Persona } from '../mock/extensions'
 import type { MemberMeta, TaskRecord } from '../../../preload'
 import { SubagentProgressNotice } from '../features/chat/BackgroundTasks'
 import {
-  DecisionBatchCard,
   DecisionBatchGate,
   batchDecisionsOf,
   floatingCardIds,
-  pendingAdvanceBlocks
+  pendingAdvanceBlocks,
+  pendingCloseoutBlocks,
+  pendingDraftBlocks
 } from '../features/chat/DecisionBatchCard'
-import { ReqAdvanceCard } from '../features/chat/RequirementCards'
+import { PendingDock } from './PendingDock'
+import { usePendingDockNarrow } from './use-pending-dock-narrow'
 import { useBrowserState } from '../features/browser/shared'
 import { ModelSetupCard } from '../features/chat/ModelSetupCard'
 import { MemberReportMessage } from '../features/chat/MemberReportCard'
@@ -428,9 +430,19 @@ export function Conversation({
   /* 待确认 F 卡（列推进确认）：同样浮到滚动内容末尾，但不聚合——它一张就是一张。
      留在原位置时用户得往上翻一百多条才找得到（2026-12-08 实测），见 `pendingAdvanceBlocks`。 */
   const pendingAdvances = useMemo(() => pendingAdvanceBlocks(messages), [messages])
-  /* 原位置隐藏要收**所有组**的 id（外加待确认 F 卡）成一个 Set：D 按 `cardId` 归组、F 单张，
+  /* 待确认 C 卡（草稿转正）：与 D / F 同族，一起停在输入框上方（见 `pendingDraftBlocks`）。 */
+  const pendingDrafts = useMemo(() => pendingDraftBlocks(messages), [messages])
+  /* 待确认 G 卡（结项确认）：块本身一直在 messages 里（主进程此前只是把它搬到末尾气泡），
+     渲染层按同一口径自己挑，不额外加协议字段（见 `pendingCloseoutBlocks`）。 */
+  const pendingCloseouts = useMemo(() => pendingCloseoutBlocks(messages), [messages])
+  /* 原位置隐藏要收**所有组**的 id（外加待确认 F / C / G 卡）成一个 Set：D 按 `cardId` 归组、其余单张，
      但隐藏只按 `block.id` 查表，所以共用这一份集合（见 `floatingCardIds`）。 */
-  const floatingIds = useMemo(() => floatingCardIds(batchGroups, pendingAdvances), [batchGroups, pendingAdvances])
+  const floatingIds = useMemo(
+    () => floatingCardIds(batchGroups, pendingAdvances, pendingDrafts, pendingCloseouts),
+    [batchGroups, pendingAdvances, pendingDrafts, pendingCloseouts]
+  )
+  /* 会话列是否矮到停靠区该自动收成一行（实测 800×600 只剩 90px 正文，见 `usePendingDockNarrow`）。 */
+  const { convRef, narrow: narrowDock } = usePendingDockNarrow()
   const scrollRef = useRef<HTMLDivElement>(null)
   // 成员在内置浏览器里等你操作（登录、验证等）：同提问 / 计划，在对话末尾放一枚胶囊提醒（见 MemberAsks）。
   const browserState = useBrowserState()
@@ -1227,7 +1239,7 @@ export function Conversation({
       ]
 
   const view = (
-    <main className="cf-conv">
+    <main className="cf-conv" ref={convRef}>
       <div className="cf-conv__head">
         {memberView ? (
           <MemberLogHead view={memberView} streaming={streaming} />
@@ -1368,14 +1380,10 @@ export function Conversation({
               </>
             )}
             </DecisionBatchGate>
-            {/* 聚合卡排在消息之后、滚动内容最末：待确认的决策永远在「手边」，
-                不因为它们在很早的气泡里而被压在下面。每组一张，卡头写明是哪个卡号。 */}
-            {batchGroups.length > 0 &&
-              !selecting &&
-              batchGroups.map((g) => <DecisionBatchCard key={g.cardId ?? `${g.seq}\u0000${g.cardTitle}`} group={g} />)}
-            {/* 待确认的 F 卡（列推进确认）排在聚合卡**之后**：更贴近输入框。聚合卡是成组的、
-                可能十几行，F 卡只有一张——单张放在最后，滚到底第一眼就是它。 */}
-            {!selecting && pendingAdvances.map((b) => <ReqAdvanceCard key={b.id} block={b} />)}
+            {/* 待确认卡（决策聚合卡 + F 卡）已搬到输入框上方的停靠区（见 `PendingDock`）：
+                留在消息流末尾会与流式输出争同一个「活边」，把正在写的正文顶到视口上方。
+                原位置隐藏仍由上面的 `DecisionBatchGate` 负责——`floatingIds` 不变，
+                所以这些卡不会在两处同时出现。 */}
           </div>
         </div>
         {/* 轮次索引：只在轮次够多且非选择态时出现（选择态要让位给勾选交互）。 */}
@@ -1471,6 +1479,18 @@ export function Conversation({
           onPrefillConsumed={onPrefillConsumed}
           onDispatch={onDispatch}
           dispatchOverlay={dispatchOverlay}
+          pendingDock={
+            /* 多选态不出现停靠区：那时输入框本身已换成底栏，停靠区没有可操作对象。 */
+            selecting ? null : (
+              <PendingDock
+                groups={batchGroups}
+                advances={pendingAdvances}
+                drafts={pendingDrafts}
+                closeouts={pendingCloseouts}
+                narrow={narrowDock}
+              />
+            )
+          }
         />
       )}
 

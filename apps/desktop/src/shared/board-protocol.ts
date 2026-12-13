@@ -726,6 +726,32 @@ export interface BoardCard {
   seq: number
   title: string
   kind: BoardKind
+  /**
+   * **这张卡是「归类」还是「工作项」**（`'category'` 归类 / `'item'` 工作项）。
+   *
+   * 与上面的 `kind`（板归属：需求板 / Bug 板）**是两个正交的概念**，别混：一张卡可以同时是
+   * `kind: 'bug'`（在 Bug 板上）与 `cardType: 'item'`（一条具体工作项）。字面量刻意不复用 `'req'`：
+   * `kind: 'req'` 读作「需求板」，`cardType: 'req'` 读作「工作项」，同一个字符串指两件事，
+   * 编译器不会报、review 时会读错。
+   *
+   * ## 为什么要有它
+   *
+   * 归类的身份原来靠「有没有子卡」派生（`allCards.some(c => c.parentId === card.id)`），
+   * 于是同一张卡今天没子卡就进列当普通卡、明天挂了子卡就出列变归类；最后一张子卡被移走时，
+   * 它当场从左栏消失跳回列里。业界 8 个工具里 0 个用「有无子项」判身份，都是显式字段。
+   * 决策与调研见 `notes/implemented/2026-12-11-board-kind-separation.md`。
+   *
+   * ## ⚠️ 技术债：现在是**可选**的
+   *
+   * 前端阶段先设成可选，因为 `main/` 侧的构造点（建卡、工具回执、复制卡）还没跟着动，
+   * 而交互面定稿前不动后端。**缺失一律按 `'item'` 解释**（老数据没有这个字段，天然都是工作项，
+   * 不需要迁移）。接主进程时改成**必有**，并补上 `BoardCard` 的所有构造点；
+   * 那时渲染层的 `isCategory()` 一并改成读这个字段，不再看子卡。
+   *
+   * 归一在 `board-normalize.ts`：只认 `'category'`，其余（缺失、`'item'`、非法值）都不落盘——
+   * 这样老数据与手改文件都不会凭空多出一个字段。
+   */
+  cardType?: 'category' | 'item'
   column: BoardColumn
   /**
    * 所属项目（**可选**，旧数据没有这个字段）。

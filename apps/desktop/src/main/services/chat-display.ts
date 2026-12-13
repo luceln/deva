@@ -638,66 +638,32 @@ export function loadDisplay(sessionId: string): DisplayMessage[] {
   return s ? displayOf(s) : []
 }
 
-/** 会话 → 展示气泡（载入 / 按轮删除 / 回滚后回传渲染层）：消息 + 各展示边车。 */
-export function displayOf(s: StoredSession): DisplayMessage[] {
-  return floatPendingCloseouts(
-    toDisplayMessages(s.messages, {
-      proposals: s.proposals ?? {},
-      notices: s.notices ?? [],
-      asks: s.asks ?? {},
-      summaries: s.summaries ?? {},
-      plans: s.plans ?? {},
-      autotasks: s.autotasks ?? {},
-      todos: s.todos ?? [],
-      subagentLookup: (to) => getSubagentMeta(s.id, to),
-      background: s.background ?? {},
-      durations: s.durations ?? {},
-      indexBase: 0,
-      reports: s.reports ?? {},
-      reqproposals: s.reqproposals ?? {}
-    })
-  )
-}
-
 /**
- * 把**待确认（`pending`）的结项卡**浮到气泡序列最末尾，其余块与顺序一概不动。
+ * 会话 → 展示气泡（载入 / 按轮删除 / 回滚后回传渲染层）：消息 + 各展示边车。
  *
- * ## 为什么需要这一步
+ * **这里不搬任何块**（`loadDisplay`、按轮删除、回滚走的都是这一个入口，改一处三处一致）。
  *
- * `reqcloseout` 块锚定在**最初那次** `board_propose_closeout` 的 `tool_use` 位置（`chat-display`
- * 按 tool_use 位置生成块）。而「重新分析」是**同一张卡原地回填**：新结果写回原 `toolUseId`，重跑那一轮的
- * `tool_use` 只是一张普通工具卡。于是重开 / 刷新重建后，这张**可操作的卡仍停在最早那个气泡里**，
- * 被其后所有轮次的旁白、工具卡压在下面（而且 `splitProcess` 把 `reqcloseout` 当「固定块」，不会折叠、
- * 也浮不上来）。用户期望的是「待确认的卡落在最底部，刷新后直接在上面操作」。
+ * 待确认的结项卡（`reqcloseout`）与 C 草稿转正 / D 决策候选 / F 列推进确认一样，进输入框上方的停靠区：
+ * 渲染层从消息里按 `block.status` 挑出待确认的那些（`PendingDock` 的 `closeouts`），原位靠
+ * `floatingCardIds` 隐藏。停靠区是**唯一**显示位，主进程再把它挪到末尾就会出现两张同一张卡。
  *
- * ## 边界（只做这一件事）
- *
- * - **只搬 `pending` 的 `reqcloseout`**：`done` / `held` / `stale` 是历史记录，**留在原位不动**（已结项 / 已取消的回看语义不变）；
- * - **其它卡片类型（reqcard / reqdraft / reqdecision / reqmove / reqadvance）与所有其它块一概不动**；
- * - 卡被搬走后若某个助手气泡空了，就整条去掉（不留空壳）；末尾若是用户/通知气泡，则新起一条只含卡的气泡。
- *
- * 顺序稳定：多张待确认结项卡按它们原本出现的先后顺序排到末尾。
+ * 这里曾经有个 `floatPendingCloseouts`，把 `pending` 的 `reqcloseout` 挪到末尾气泡——那是停靠区还
+ * 没收 G 卡时的过渡做法。要再挪某种卡，先确认停靠区没接它，否则会重复。
  */
-function floatPendingCloseouts(out: DisplayMessage[]): DisplayMessage[] {
-  const floated: DisplayBlock[] = []
-  let changed = false
-  const stripped = out.map((m) => {
-    if (m.role !== 'assistant') return m
-    const keep: DisplayBlock[] = []
-    for (const b of m.blocks) {
-      if (b.kind === 'reqcloseout' && b.status === 'pending') floated.push(b)
-      else keep.push(b)
-    }
-    if (keep.length === m.blocks.length) return m
-    changed = true
-    return { ...m, blocks: keep }
+export function displayOf(s: StoredSession): DisplayMessage[] {
+  return toDisplayMessages(s.messages, {
+    proposals: s.proposals ?? {},
+    notices: s.notices ?? [],
+    asks: s.asks ?? {},
+    summaries: s.summaries ?? {},
+    plans: s.plans ?? {},
+    autotasks: s.autotasks ?? {},
+    todos: s.todos ?? [],
+    subagentLookup: (to) => getSubagentMeta(s.id, to),
+    background: s.background ?? {},
+    durations: s.durations ?? {},
+    indexBase: 0,
+    reports: s.reports ?? {},
+    reqproposals: s.reqproposals ?? {}
   })
-  if (!changed) return out
-
-  /* 搬空了的助手气泡整条去掉（不留「只剩头像/耗时」的空壳）。 */
-  const cleaned = stripped.filter((m) => m.role !== 'assistant' || m.blocks.length > 0)
-  const last = cleaned[cleaned.length - 1]
-  if (last?.role === 'assistant')
-    return [...cleaned.slice(0, -1), { ...last, blocks: [...last.blocks, ...floated] }]
-  return [...cleaned, { role: 'assistant', blocks: floated }]
 }

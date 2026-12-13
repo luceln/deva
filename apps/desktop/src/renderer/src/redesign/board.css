@@ -7,16 +7,18 @@
  * 面板底色）与 .bd（本面自己的排布），所以下面多数规则是给 .bd 内部结构用的。
  */
 
-/* ---------------------------- 顶部：搜索 / 项目+分段 / 筛选 ---------------------------- */
+/* ---------------------------- 顶部：搜索 / 项目 / 归类 / 筛选 ---------------------------- */
 /* 这里的 `.bd__top`（原「看板」标题 + 需求/Bug 分段）与 `.bd__title` 已删除：
-   左栏本来就在看板 tab 下，标题是重复信息；分段已并入 `.bd__row` 与项目选择同排
-   （用户要求「那个看板文字去掉」）。 */
+   左栏本来就在看板 tab 下，标题是重复信息。
+   需求/Bug 分段也**不再用** `.bd__seg`（数据同排的紧凑版）：它现在自己一行、
+   铺满宽度，用 `.cf-seg.bd__segfull`，与停滞/缺失/草稿同一套。 */
 
-/* .cf-seg 自带 margin-left: auto（设计成跟在设置行尾部），
-   在 `.bd__row` 里正好要它把分段推到右边。
-   `min-height: 32px`：与同排的项目下拉 `.bdp__trigger`（32px）等高。
-   分段自身内容只有 ~31.1px（2px 内距 + 26px 选项 + 1.14px 描边），比触发器矮 1px，
-   用户能看出来。抬到 32 后两者 `getBoundingClientRect().height` 相等。 */
+/* `.bd__seg`：**通用修饰类**，`.cf-seg` 自带 `margin-left: auto`（设计成跟在设置行尾部），
+   这里固定成不伸缩、并抬到 32px 与同排控件等高。
+   `min-height: 32px`：分段自身内容只有 ~31.1px（2px 内距 + 26px 选项 + 1.14px 描边），
+   比 32px 的相邻控件矮 1px，用户能看出来。
+   现在看板里只剩「最早 / 最新」排序在用（`shell-common.tsx` 的 `Segmented`，
+   评论与提交列表共用）。 */
 .bd__seg {
   margin-left: auto;
   flex: none;
@@ -54,20 +56,194 @@
   overflow: hidden;
 }
 
-/* 行4：筛选。搜索已上移到 `.bd__tools`，这里只剩三个可叠加的维度。
+/* 行4：左栏下半段 —— 筛选控制条 + 归类块 + 筛选浮层 + 归档入口。
  *
- * **不再 `flex: 1`**。原来它吃满剩余高度（实测 h668，内容只到 y351），
- * 下方拖出 470px 空白——看着像「下面的东西没画出来」。左栏本来就没有列表，
- * 撑满没有任何收益；改成按内容高度收住（`flex: none`）。
- * 保留 `overflow-y: auto`：窄窗 + 将来再加筛选项时仍可滚，不至于被裁掉。 */
-.bd__filters {
+ * **竖向分工**（第四~六批，用户拍板）：
+ *   搜索+新建（固定）→ 项目（固定）→ **筛选控制条**（小标题「筛选」+ [需求|Bug][更多 ∨]，固定）
+ *   → **归类（flex:1，吃掉剩余高度、内部滚）** → 归档（固定底部）。
+ *   筛选浮层是**浮层**，不占文档流里的任何高度。
+ *
+ * 为什么把停滞/缺失/草稿收进浮层：它们和归类争同一段垂直空间，归类条目一多
+ * 就把筛选顶出视野（用户原话：「如果归类很多，筛选都不方便了」）。
+ * 归类是主导航、要占主要空间；三组低频条件收进「更多」按钮下面的浮层。
+ *
+ * **控制条和需求/Bug 并排一行**：两者都是筛选性质，并排省一行给归类
+ * （用户原话：「你这个筛选不能跟需求、bug 放同一行吗？都算是筛选吧？」），
+ * 整行排在**项目下面**（用户原话：「现在这个位置有点违和，你放项目下边不行吗？」）。
+ * 275px 宽放得下——历史上项目下拉 + 需求 + Bug 就在一行里。
+ *
+ * **滚动一律用自绘浮层滑块**（`BoardColumnScroll`）：原生滚动条一出现就从内容宽度里
+ * 扣 15px，整个左栏的控件一起变窄、右侧留白变小，视觉上跳一下
+ * （用户 2026-12-10 反馈：「不要挤压内容，可以参考看板的滚动条」）。 */
+/* 归类块：**吃掉中间所有剩余高度**（用户原话：「这样归类就占据空间更大」）。
+   列表本身不拉伸（`.bd__catlist` 按内容排），多出来的部分是左栏底色，
+   所以条目只有 3 条时看到的就是 3 行，不会出现一块画出来的空白。
+   放不下时内部滚（`min-height: 0` 让它可以被压缩，滑块才出来）。 */
+.bd__cats {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0 12px;
+}
+/* 「全部」项：**固定在归类块顶部、不跟着滚**（它是「当前没选归类」的锚点，
+   归类一多就滚走的话用户会失去参照）。左右内距 6px 与列表项一致。 */
+.bd__catall {
+  flex: none;
+}
+/* 筛选控制条：小标题「筛选」+ 一行控件（需求/Bug + 更多）。
+   它是**高度固定的一行控制条**，排在项目下面、归类上面**不吃剩余空间**——
+   占空间的主体是归类（`flex: 1`）。
+   放在项目下面而不是归类与归档之间：夹在中间时它像归类块的附属品，看着违和
+   （用户原话：「现在这个位置有点违和，你放项目下边不行吗？」）。
+   内距与项目行同档：左 12px，下 8px（与下面归类块的「归类」小标题拉开）。 */
+.bd__kindrow {
+  flex: none;
+  padding: 0 12px 8px;
+}
+/* 控制条本身：需求/Bug 占**固定宽度**、按钮按内容自然伸缩，两端撑开。
+   根因在这儿：旧版让需求/Bug `flex: 1` 吃剩余空间，按钮一宽（徽标出现）就把它挤窄，
+   整行左右跳；我们去限制按钮宽度是治错了地方。现在反过来——需求/Bug 定宽，
+   让按钮自己变宽（Linear / Notion 的 Filters 就是这个形态：数量直接跟在文字后面）。 */
+.bd__ctrlrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  /* gap 取 6 而不是 8：3 个筛选生效时按钮最宽（`更多 3 ∨` ≈ 78.84），
+     189 + 8 + 78.84 = 275.84 会超出内容宽 275，把分段压掉 0.84px（三态就不等了）。
+     按「优先压 gap、不动需求/Bug 宽度」的口径收到 6：189 + 6 + 78.84 = 273.84，留 1.16px。 */
+  gap: 6px;
+  min-width: 0;
+}
+/* 需求/Bug 分段：**不吃剩余空间，占一个稳定宽度**（不再用 `.bd__segfull`）。
+   189px = 两个选项各 90.5 + 段内 gap 2 + 内距 2×2 + 描边 1×2（实测值，别改成 181：
+   181 是两个选项的宽度和，不含段自己的 gap/内距/描边）。
+   选项仍 `flex: 1` 均分，所以两段永远是 90.5 / 90.5，任何徽标都不会改变它们。
+   `margin-left: 0` 覆盖 `.cf-seg` 自带的 `auto`（那条是「跟在设置行尾部靠右」用的，
+   放在 flex 行里会把整段推到右边、把筛选按钮挤出去）。 */
+.cf-seg.bd__kindseg {
+  /* `flex: 0 1 189px`：常态就是 189px（下面 90.5 + 90.5 一个字都不动），
+     只在窗口把侧栏拖到比默认更窄（`SIDEBAR_MIN` 220px，内容宽只有 196）时才允许收缩——
+     否则整行会溢出、把「更多」挤出可视区。收缩是最后一步，正常宽度下永远不会触发。 */
+  flex: 0 1 189px;
+  width: 189px;
+  margin-left: 0;
+}
+.cf-seg.bd__kindseg > .cf-seg__opt {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  min-height: 24px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* 筛选开关：**按内容自然宽度**（`flex: none`），徽标在按钮里正常排，
+   所以按钮会随徽标出现变宽一点点——这是允许的：旁边需求/Bug 已经定宽，不会被挤动。
+   `align-self: stretch` 让它跟同一行里最高的那项（`.cf-seg` ≈ 29px）齐平，
+   分段档位将来若变，这里自动跟上，不会差半头。 */
+.bd__filtertoggle {
+  display: inline-flex;
+  flex: none;
+  align-self: stretch;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  cursor: pointer;
+}
+.bd__filtertoggle:hover {
+  background: var(--bg-hover);
+}
+/* 「这里动过」：展开中、或有筛选在生效时，文字用正常前景色，不是灰的。 */
+.bd__filtertoggle[data-accent] {
+  color: var(--fg);
+}
+/* 面板：**不占文档流**（`position: fixed` 由 `.select-menu` 给，坐标由
+   `useAnchoredPopover` 按锚点算）。展开时左栏一块都不动——归类块不会变矮、
+   归档入口不会下移（用户原话：「筛选面板应该是悬浮在上面吧？不能挤压原来的左栏」）。
+   宽度取左栏内容宽（275px = 300 - 12*2 左右内距）再放宽到 292px：
+   里面是 4 档「超 7 天 / 超 14 天 / 超 30 天」分段，窄了会换行。
+   外壳视觉（边框 / 底色 / 圆角 / 阴影 / z-index）全部来自 `.select-menu`，不另写一套。 */
+.bd__filterpop {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  flex: none;
+  width: 292px;
+  padding: 10px;
+}
+/* 归类列表的 overlay 滚动（`BoardColumnScroll`，base = `bd__catscroll`）。
+ * 几何与看板列体（`.bd__colbody*`）同思路，差别只有两点：
+ *   1. 外层留白由 `.bd__cats` 的 padding 给，这里不再加 padding；
+ *   2. 不要两端渐隐——左栏顶部紧接项目/搜索行，渐隐会让控件淡出，看着像没画完。 */
+.bd__catscroll {
+  position: relative;
+  flex: 1 1 auto;
   min-height: 0;
-  padding: 0 12px 12px;
+}
+.bd__catscroll__scroller {
+  height: 100%;
+  min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  /* 原生滚动条彻底藏掉，宽度与外观交给下面自绘的滑块（与 `.bd__colbody__scroller` 同理）。 */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  outline: none;
+}
+/* 轨道：竖着铺满滚动层，横向落在 `.bd__cats` 的右内距里（那里已有 12px 留白，滑块不新增留白）。
+ * `-12px` 是因为 `.bd__catscroll` 自己成了定位父级（`position: relative`），它的右边界是
+ * **内容区**右缘，再往外 12px 才是 `.bd__cats` 的内距外沿，滑块就浮在那条内距里。 */
+.bd__catscroll__rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -12px;
+  width: 6px;
+  pointer-events: none;
+}
+/* 不溢出时整条轨道不画（不是画一条空槽）。 */
+.bd__catscroll__rail[data-empty] {
+  display: none;
+}
+/* 滑块：4px 宽，浮在右侧留白里，不压到控件。高度与位移由 JS 写 `--thumb-h` / `--thumb-y`。 */
+.bd__catscroll__thumb {
+  position: absolute;
+  top: 0;
+  right: 1px;
+  width: 4px;
+  height: var(--thumb-h, 0px);
+  border-radius: var(--radius-full);
+  background: var(--scrollbar);
+  transform: translateY(var(--thumb-y, 0px));
+  pointer-events: auto;
+  cursor: grab;
+  opacity: 0.4;
+  transition:
+    background 0.12s ease,
+    opacity 0.12s ease;
+}
+.bd__cats:hover .bd__catscroll__thumb,
+.bd__catscroll__thumb:hover,
+.bd__catscroll__thumb[data-drag] {
+  opacity: 1;
+}
+.bd__catscroll__thumb:hover,
+.bd__catscroll__thumb[data-drag] {
+  background: var(--fg-subtle);
+}
+.bd__catscroll__thumb[data-drag] {
+  cursor: grabbing;
+}
+@media (forced-colors: active) {
+  .bd__catscroll__thumb {
+    opacity: 1;
+  }
 }
 /* 搜索框：图标 + 输入框。图标绝对定位在框内左侧，输入框靠左内边距让位。 */
 .bd__search {
@@ -95,6 +271,21 @@
   height: 32px;
   font-size: 12px;
 }
+/* 左栏底部固定区：归档与回收站入口。
+ * **不在任何滚动区里**——归类每多一项它就往下挤一次，归类多了会被挤出视口
+ * （用户 2026-12-10 反馈）。作为 `.bd__left` 的最后一个子元素，`flex: none` 让它固定在底部，
+ * 而归类块用 `flex: 1 1 auto` 吃掉剩余高度、在内部滚。
+ *
+ * **`margin-top: auto` 不能省**：归类一条都没有时 `.bd__cats` 整块不渲染（`BoardSidebar` 里
+ * `categories.length > 0 && …`），中间没人吃剩余高度，光靠 `flex: none` 就贴在筛选段下面、
+ * 底下留一大片空（用户 2026-12-11 反馈：「没有归类时，已结项与回收站这个上去了，没有固定底部」）。
+ * 用外边距自己贴底，不依赖中间那块是否存在、也不依赖它多高——归类多到要滚动时同样成立。
+ * 左右 12px 内距与滚动区一致，按钮左右边缘与上面的分段控件对齐。 */
+.bd__sidefoot {
+  flex: none;
+  margin-top: auto;
+  padding: 8px 12px 12px;
+}
 /* 一组筛选：小标题 + 分段控件。 */
 .bd__filtergroup {
   display: flex;
@@ -110,6 +301,43 @@
   padding: 0 2px;
   font-size: 11px;
   color: var(--fg-subtle);
+}
+/* 「筛选」小标题带生效数时：横向排、垂直居中（图标/数字对齐用 flex —— 在块容器里
+   `vertical-align: middle` 对不齐，见 redesign/AGENTS.md）。只挂在这个修饰类上，
+   项目 / 归类 / 浮层里那些纯文字小标题保持原样。 */
+.bd__filterlabel--count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* 生效数：**空心圆圈 + 主色数字**（用户要求「圈圈，比如①」）。
+ *
+ * 纯数字（只有 accent + 600）在小标题的 11px 灰字旁边存在感太弱，读起来像
+ * 「筛选 3」这半句话而不是一个状态标记。加一个描边圆之后它是一个独立的计数单元，
+ * 一眼能看出「有 N 项在生效」。
+ *
+ * 用**描边圆 + 主色字**、不用实心填充：小标题是弱色辅助层，实心徽标会把它的
+ * 视觉重量抬到和控制条同级，反而抢眼。
+ *
+ * 尺寸 13px：贴着 11px 小标题的字高走（16px 版比旁边的字大一圈，读起来像另一个控件）。
+ * `padding: 0 3px` 是让一位数时**正好是正圆**（2 边框 + 约 5 的数字 + 6 内距 = 13）；
+ * 给到 4px 会变成 14.14×13 的扁胶囊，横向多出来的 1px 让它看着比实际更大。
+ * 两位数时靠 `min-width` + padding 自然拉成胶囊，不会把数字挤出圆。
+ * `line-height: 1` 是圆内垂直居中的前提，别省。 */
+.bd__filtercount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 9px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
 }
 /* 侧栏里的分段控件铺满宽度（四个档位挤在 284px 里）。 */
 .cf-seg.bd__segfull {
@@ -146,7 +374,7 @@
   font-size: 12px;
   white-space: nowrap;
 }
-/* 「已结项与回收站」入口按钮：放进 `.bd__filters` 后左右边缘已对齐（x=68 / 右=343），
+/* 「已结项与回收站」入口按钮：左右边缘已与筛选区对齐（x=68 / 右=343），
    只剩高度。它是 `.btn--sm`（高 26），比同列的筛选分段（29.1）、项目下拉（32）矮，
    在左栏里看着像另一个系统的控件。
    - `min-height: 29.14px`：精确等于 `.cf-seg.bd__segfull` 的实测高（1.14px 描边 + 2×2 内距
@@ -161,8 +389,210 @@
   justify-content: center;
   gap: 6px;
 }
+/*
+ * 角标（数字）单独下压 0.5px：三个元素几何中心线本来就齐（都是 774.44），但**墨迹**不齐。
+ *
+ * 8 倍像素量出来：图标墨迹中心 774.50、文字 774.81、数字 774.25——数字相对文字高 0.56px，
+ * 更明显的是**基线**：数字底边（也就是它的基线）比汉字基线高约 1.4px，所以看着「2 浮在文字上方」。
+ * 成因是 `.cf-badge` 的 10.5px 数字放在 14px 行盒里，数字没有下伸部、墨迹重心天然偏上。
+ *
+ * 只动这一个元素（图标与文字在 1x 屏上墨迹完全重合，不用补），改完三者在 8x 下墨迹中心落在
+ * 774.50 / 774.81 / 774.75，最大差 0.31px（原本 0.56px，且数字不再是偏上那个）。
+ *
+ * 用 `transform` 而不是 `top: 0.5px`：相对定位的偏移在渲染时被取整（实测 `top:0.5px` 与 `top:1px`
+ * 打出来一模一样），拿不到那半像素；transform 是绘制偏移，小数 DPR 下能真正落在 774.75。
+ */
+.btn.bd__archivebtn .cf-badge {
+  transform: translateY(0.5px);
+}
 /* 草稿原来是这里的 `.bd__filter` 条状按钮，已改成与上下两组同构的「小标题 + 分段」，
    所以这组规则（.bd__filter / :hover / .is-on）一并删除，不留死样式。 */
+
+/* ── 左栏：归类一组（Deva-36，第四次）────────────────────────────────
+ * **形态是「列表条目」，不是「分段选项」。**
+ *
+ * 为什么不用 `.cf-seg` 那个壳：分段控件是给「不限 / 超 7 天 / 全部 / 仅草稿」这种
+ * 2–4 字短标签**横排**设计的，壳里的选项天然等宽、视觉重心均匀。
+ * 归类项装的是「失败文案统一改写为规范用语」（14 字）、
+ * 「新工作区要能选起点分支，别默认从主目录分叉」（22 字，被迫截断）这种长标题，
+ * 同一副壳装进去就闷成一坨（用户原话：「不太行，样式太丑了」）。
+ *
+ * **数值体系仍与上面三组一致**，读起来同属一族：
+ *   行高 24px / 字号 12px / 圆角 `--radius-sm`（6px）/ 选中 `--bg-elevated` + 600 字重。
+ * **差别只在没有外层方框**：左栏已有 4 个框（需求-Bug、停滞、缺失、草稿），
+ * 归类是「切视图」的导航语义而非「筛条件」，不该再叠第 5 个框。
+ *
+ * 行内三段：序号（固定最小宽度、等宽数字、弱色）→ 标题（唯一伸缩、唯一省略）→ 进度（固定右端）。
+ */
+.bd__catlist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.bd__catitem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+}
+.bd__catitem:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+/* 选中（= 当前所在的那一块）：**紫调 tint 底 + accent 色的序号**。
+ *
+ * 上一版用 `--bg-elevated`（#2a2a2e）配 600 字重。那和未选中的差别只有"底上一档灰"，
+ * 在 #191919 的左栏底上几乎读不出来 —— 用户原话：「归位的弱化、高亮难以区分」。
+ *
+ * 改用既有的 `--bg-selected`（rgba(124,124,240,.2)）：它带明确色相，
+ * 和 hover 的中性灰底（`--bg-hover`）不会混，也和 accent 主色同源。
+ *
+ * **不用左侧竖条。** 圆角盒一侧的色条（单边 border / inset shadow / 伪元素）
+ * 是 craft floor 的明确禁止项，任何颜色、任何状态都不行。要强调就用底色 tint，
+ * 或改前导元素 —— 这里两者都用了：tint 底 + 序号染色。
+ *
+ * 序号是每行的起点，染它等于给整行一个明确的锚点，比只换底色信号强，
+ * 又不需要额外的图标或色条。 */
+.bd__catitem.is-on {
+  background: var(--bg-selected);
+  color: var(--fg);
+  font-weight: 600;
+}
+.bd__catitem.is-on .bd__catitemseq,
+.bd__catitem.is-on .bd__catallicon {
+  color: var(--accent);
+}
+/* 选中项的进度也跟着提一档：否则 `1/4` 在紫底上显得脏。 */
+.bd__catitem.is-on .bd__catitemn {
+  color: var(--fg-muted);
+}
+/* 拖拽悬停：整圈主题色描边（单边色轨是本仓明令禁止的画法）。 */
+.bd__catitem.is-drop {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* 序号：固定最小宽度 + 等宽数字 + `--fg-muted` + 右侧间隔。
+   `#7` 与 `#12` 同宽，两条标题左缘才对得齐；和标题之间必须留间隔，
+   否则读成「#7失败文案统一改写为规范用语」一整句（上一版 gap 为 0 就是这个毛病）。
+   用 `--fg-muted` 而非 `--fg-subtle`：见 `.bd__catitemn` 的注释（整行差一档才看得出弱化）。 */
+.bd__catitemseq {
+  flex: none;
+  min-width: 26px;
+  margin-right: 2px;
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+/* 「全部」项的前导图标：占的正是序号位（共用 `.bd__catitemseq` 的最小宽度），
+   所以它的文字左缘与 `#7 …` 的标题左缘对齐。
+   图标对齐用 flex：在块容器里单给 `vertical-align: middle` 对不齐
+   （`redesign/AGENTS.md` 里这条坑）。选中时图标随序号一起染 accent（规则在 `.is-on` 那组）。 */
+.bd__catallicon {
+  display: inline-flex;
+  align-items: center;
+}
+/* 标题：唯一可伸缩、唯一省略。`flex: 1` + `min-width: 0` 缺一不可。 */
+.bd__catitemtitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 进度：固定右端、等宽数字、11px、`--fg-muted`。
+ *
+ * **和标题同色，不再低一档。** 原先这里和序号都用 `--fg-subtle`，
+ * 结果「未选中」与「弱化」只靠标题色区分（#a1a1aa vs #71717a），
+ * 序号和进度两态完全相同 —— 整行亮度几乎不变，截图里 #9(弱化) 和 #24(正常)
+ * 看着一模一样，用户读到的是「弱化、高亮难以区分」。
+ * 现在两种状态**整行**差一档亮，标题与辅助元素同色、靠字号（12 / 11）分层。 */
+.bd__catitemn {
+  flex: none;
+  margin-left: 8px;
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+/* 归类一行 = 选择按钮（`flex:1`） + hover 出的「⋯」。
+   ⋯ **绝对定位在右端**：放进流里会让每个标题少 20px 可用宽度（省略号提前一截），
+   而这颗按钮 90% 的时间都看不见。它只在行悬停 / 键盘聚焦时出现 ——
+   与左栏其它「行尾操作」的显隐口径一致。 */
+.bd__catrow {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.bd__catmore {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-subtle);
+  opacity: 0;
+  /* 不显示时**不可点**：它压在 `N/M` 上，若仍可点，用户点数字会莫名弹出菜单。 */
+  pointer-events: none;
+  cursor: pointer;
+}
+.bd__catrow:hover .bd__catmore,
+.bd__catmore:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* ⋯ 出现时把 `N/M` 让出来：用 `visibility` 而不是 `display`，否则数字一消失
+   标题就跟着变宽、整行文字左右跳一下。 */
+.bd__catrow:hover .bd__catitemn {
+  visibility: hidden;
+}
+.bd__catmore:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+/* 当前需求/Bug 下**一张子卡都没有**的归类：降一档字色。
+ *
+ * **不用 `opacity`。** 上一版压到 0.45，那会把文字、序号、进度一起糊，
+ * 且落在不可预测的中间灰上（0.45 × #a1a1aa ≈ #84848a —— 既不是任何 token，
+ * 也谈不上可控的对比度）。用户读到的就是「弱化和高亮分不清」。
+ *
+ * 改成明确的三档字色，三种状态各自可辨：
+ *   选中   → `--fg` + 600 字重 + 紫底
+ *   未选中 → `--fg-muted`（#a1a1aa，对 #191919 约 6.5:1）
+ *   弱化   → `--fg-subtle`（#71717a，约 3.6:1 —— 它是"当前不可用"的次要项，
+ *            仍可点、hover 会回到 `--fg-muted`，不是要读的正文）
+ *
+ * 弱化项**仍可点**：归类是导航，导航项禁用比空态更让人困惑——
+ * 用户会问「为什么这个点不了」。点进去由空态文案说清是「这个类型下没有」。
+ * 不用 `display:none` —— 归类凭空消失会让人以为数据丢了。
+ * `N/M` 仍按全量子卡算，不因弱化而变。 */
+.bd__catrow.is-weak .bd__catitem {
+  color: var(--fg-subtle);
+}
+.bd__catrow.is-weak .bd__catitem .bd__catitemseq,
+.bd__catrow.is-weak .bd__catitem .bd__catitemn {
+  color: var(--fg-subtle);
+}
+.bd__catrow.is-weak .bd__catitem:hover {
+  color: var(--fg-muted);
+}
 
 /* 四列横排：窗口窄到放不下时**横向滚动**，不换行、不压缩列宽（换行会让「列」这个概念垮掉）。 */
 .bd__cols {
@@ -179,56 +609,57 @@
   min-width: 0;
   min-height: 0;
 }
-/*
- * **只有看板右列需要给右上角的系统按钮（min/max/close）让出 40px。**
+/* ── 顶部一行：主区的「标题行」＋窗口拖拽区（第十八批）──
  *
- * 依据是几何实测，不是观感：右列横向 `x 356~1536`（窗口 1536 宽时），
- * 而按钮带在 `x W-138~W`（≈ `x 1398~1536`）、`y 0~40`——**横向真重叠**，
- * 最右那一列的列头会被按钮压住。
+ * **照会话页 `.cf-conv__head` 抄**（`redesign.css:1087`）：同一高度档、同一条底边线、
+ * 同样右留 140px 给系统窗口控件（`.is-mac` 下窗口控件在左上角，右侧不用让）。
+ * 用户原话是「类似会话左上角那个角色名位置」，指的是主区最顶 `y=0` 那一行。
  *
- * 相比之下左栏（搜索 / 项目选择器 / 标题 / 筛选）横向在 `x 56~355`，
- * 离按钮带 1000px 以上，完全挨不着，所以**左栏一律不让**——这一点 `0170ea3` 曾弄错：
- * 它给 `.cf-conv` 和 `.cf-rail__top` 加了全局 40px，把定时任务 / 手机 / 设置 / 角色
- * 各屏头顶都垫高 40px（叠加各屏自己的 40px 拖拽条后形成 80px 空白带），
- * 同时把看板左栏顶到 y=92、比右列列头低近 40px。用户要求撤回，见
- * `redesign.css` 里那两处撤销注释。
+ * ### 为什么不再用「padding-top 让位 + 绝对定位 DragBar」
  *
- * 现在只给 `.bd__main` 这**一个**容器加，其它整页屏完全没有 `.bd__main`，
- * 所以这条规则不论怎么写都漏不到别处去。
+ * 上一版 `.bd__main` 有 `padding-top: 40px`，`<DragBar/>` 被绝对定位进那块 padding
+ * （`top: 0; height: 40px`），底边线挂在拖拽条自己的 `border-bottom` 上。
+ * 那套的唯一目的是「40px 既是让位留白、又是拖拽区」，代价是这 40px **不可放内容** ——
+ * 于是 tab 只能落在下一行（y=40），离「会话页角色名那一行」差一整行。
+ * 现在 head 进文档流：让位、拖拽、放 tab、画底边线，四件事同一块。
  *
- * ### 那 40px 同时当拖拽区
+ * ### 底边线只有这一条
  *
- * `.bd__main` 是 `flex-direction: column`，`padding-top` 不参与内部伸缩计算
- * （不像给首块加 `margin-top` 会挤压滚动主体）。但 padding 区默认不可拖窗口，
- * 于是把 `<DragBar/>` 绝对定位进这块 padding（`top: 0; height: 40px`）：
- * 40px 既是让位留白、又是窗口拖拽区，一像素不浪费。
+ * 用户要求「看板也仿会话页面的样式，一条横线分割」，指右侧内容区顶部那条线。
+ * 它原来挂在拖拽条上（落在 y=40），现在挂在 head 自己的 `border-bottom`（落在 head 下沿），
+ * 与会话页 `.cf-conv__head` 同一个 token `var(--border)`。
+ * `.has-overlay-buttons .bd__main > .cf-dragbar` 那条旧规则已删除，不留两套。
  *
- * ### 底部那条分隔线
- *
- * 用户要求「看板也仿会话页面的样式，一条横线分割」——指的是**右侧内容区顶部**
- * 那条线，横贯四列之上，与会话页 `.cf-conv__head` 的 `border-bottom` 同一画法、
- * 同一个 token `var(--border)`。
- *
- * 挂在 `.bd__main` 的 `border-bottom`？不行，那是整块底边。这条线要落在拖拽条下沿
- * （让位 40px 的分界处），所以挂在**绝对定位的拖拽条自己的下边框**上：
- * 它的下沿正好是 `y=40`，也就是四列开始的那条线。
- *
- * 不用 `env(titlebar-area-height)` 算：本项目没有 web app manifest，
- * Chromium 不进 window-controls-overlay 模式，`env()` 全部返回 fallback（实测 9001px）。
- * **40px 是硬值，与主进程 `titleBarOverlay.height` 同一个数。**
+ * **40px 是硬值**：主进程 `titleBarOverlay.height` 同数；不用 `env(titlebar-area-height)`
+ * ——本项目没有 web app manifest，Chromium 不进 window-controls-overlay 模式，`env()` 全返 fallback。
  */
-.has-overlay-buttons .bd__main {
-  position: relative;
-  padding-top: 40px;
-}
-.has-overlay-buttons .bd__main > .cf-dragbar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  /* 与会话页 `.cf-conv__head` 同一条线：颜色、粗细都用同一个值。
-     它落在 y=40，正是让位留白与四列内容的分界。 */
+.bd__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  /* 右侧留出系统原生窗口控件（min/max/close 叠加区，约 138px）的位置；整条头部作为拖拽区。 */
+  /* 左内距取 `--space-3`（12px）而**不是**会话页的 `--space-4`（16px）：
+     下面 `.bd__cols` 的左内距是 12px，tab 要跟列头的左缘对齐（会话页左侧没有列，
+     所以那边用 16 无所谓；这里差 4px 就看得出「tab 比列头往外挪了一点」）。 */
+  padding: 6px 140px 6px var(--space-3);
+  /* **高度与会话页那行逐像素一致**（实测 `.cf-conv__head` 46 = 8 + 29 + 8 + 1）。
+     会话页的按钮 29px，这里的 `.cf-seg` 32px —— 若照抄 `--space-2` 上下各 8px，
+     这条头会变成 49px，换屏时那条横线会往下跳 3px。所以上下各收 2px，再钉 `min-height`
+     把 46 固定住：内容再怎么变（tab 文案换语言变宽变窄）都不动这条线。 */
+  min-height: 46px;
   border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
+  flex: none;
+}
+/* macOS 窗口控件在左上角，右侧无需让位。 */
+.is-mac .bd__head {
+  padding-right: var(--space-4);
+}
+/* head 里所有可点元素都要 `no-drag`：`-webkit-app-region: drag` 会吃掉子元素的鼠标事件，
+   不写这一条 tab 点不动（整条都在拖窗口）。 */
+.bd__head .cf-seg,
+.bd__head .cf-seg__opt {
+  -webkit-app-region: no-drag;
 }
 
 /* 一列：宽度取「设置值」与「可用宽度均分四列」中的**较小值**。
@@ -273,6 +704,12 @@
    原来这里有一条 `.bd__col.is-empty { width: 44px }`（单列空收成竖排窄条），
    已彻底删除：空列宽度只由上面 `--bd-col-w` 决定，任何空态都不许改它。
    `.is-empty` 这个类还留着，但它只表示「列体画空态」，不参与宽度。 */
+
+/* 列头里的卡数徽标：与列名拉开间距（右上标题条的 `1/4` 与下面列头的 `4` 挨太近时
+   读起来像 `1/4 4`）。这是用户明确指出的一处，不是我自己加的。 */
+.bd__coln {
+  margin-left: auto;
+}
 
 /* 拖到列上方时的落点反馈。 */
 .bd__col.is-over {
@@ -633,8 +1070,233 @@
   color: var(--fg-subtle);
 }
 
-/* ---------------------------- 子卡折叠区 ----------------------------
- * 父卡卡面里的「拆成了什么」。四条约束写在 BoardCardChildren.tsx 顶部，这里只说样式口径：
+/* ---------------------------- 层级标识（Deva-36） ---------------------------- */
+/* 子卡的「↳ 属于 #7 某标题」。卡面与详情页头部**共用这一份**：
+ * 两处形状必须一致，用户才认得出「这是同一件事」。
+ * 整行是可点的 `button`（点了跳归类），所以按钮默认外观要全部抹掉。
+ * **一行截断**：卡面只有 160~222px 宽，标题 + `#seq` 必然超，靠 `title` 兜全文。 */
+.bd__parentlink {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg-subtle);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+.bd__parentlink:hover {
+  color: var(--accent);
+}
+.bd__parentlink:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-tint);
+  border-radius: var(--radius-sm);
+}
+/* 图标不参与收缩：`↳` 被压成 3px 时整行读起来像「多了一段空格」。 */
+.bd__parentlink > svg {
+  flex: none;
+}
+.bd__parentlinktext {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 详情页头部的层级行：标题下方独占一行，左对齐。
+ * 上距比正文小（它是标题的注解，不是新的一段），下距给指标区留出呼吸。 */
+.bd__relrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+}
+/* 详情页比卡面宽（900px），这里**不截断**：长标题在窄列里才需要省略号，
+ * 在详情页把归类标题截掉会让用户没法确认「跳过去的到底是不是那张」。 */
+.bd__relrow .bd__parentlink {
+  width: auto;
+  max-width: 100%;
+  font-size: 12px;
+}
+.bd__relrow .bd__parentlinktext {
+  flex: 0 1 auto;
+}
+/* 详情页里「下有 N 张子卡」：与上面的归属链同一档字号（12px），
+ * 不用 `.cf-badge`——它不是角标，是这一张卡的身份说明。 */
+.bd__relkids {
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* 归类头部「下有 3 张子卡」右边那个 `1/3`（Deva-36 第十四批）：
+ * 与左栏、标题条同一个派生值（`categoryProgress`）。颜色比那句话重一档 ——
+ * 「做完了几块」是读数，「有几块」是说明。 */
+.bd__relprog {
+  color: var(--fg-subtle);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+/* 归属链尾那个 `×`：把这张子卡移出归类（Deva-36）。
+ * **贴着链尾、不用 `margin-left:auto` 顶到行末**：详情页头部宽 900px，
+ * 一个孤零零的 × 漂在右边缘，用户看不出它作用于哪一行。
+ * 尺寸 18px 是「次级动作」档：比正文的 12px 字略大一点点，手点得到，又不抢归属链的注意力。 */
+.bd__detach {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-subtle);
+  cursor: pointer;
+}
+.bd__detach:hover {
+  color: var(--fg);
+  background: var(--bg-hover);
+}
+.bd__detach:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-tint);
+}
+
+/* ---------------------------- 归类视图（Deva-36） ---------------------------- */
+/* 左栏点了一张归类之后主区那一屏：返回入口 + 通栏标题条 + 四列。
+ * 这里只剩一个「‹ 全部列」按钮——标题与进度都交给下面那条标题条，
+ * 同一屏写两遍是噪音（用户拍板「面包屑只留返回，标题交给标题条」）。
+ * `.bd__crumbtitle` / `.bd__crumbprog` 随之删除，不留死样式。 */
+.bd__crumb {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 16px 0;
+}
+.bd__crumbback {
+  flex: none;
+}
+/* 「这张归类下没有匹配的需求」：筛选筛空时的一句提示。
+ * 用 `cf-setrow__note` 的既有口径（11px 弱色），不另起字号。 */
+.bd__catfilterempty {
+  margin: 6px var(--space-3) 0;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.bd__catview {
+  display: flex;
+  /* **上下两行**：标题条在上、四列在下。上一版把归类头卡与列并排，五列的可用宽度
+     被卡吃掉 240px + 列距，1400 窗口下连 160px 下限都装不下，被迫横向滚动
+     （实测内容 848 装进 768）。上下排之后列区拿回整幅宽度，与正常看板一致。 */
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  flex: 1;
+  /* 主区不留左右内距：`.bd__cols` 自带 `--space-3`，这里重复加会让列区比看板窄一圈。 */
+  padding: 0;
+  overflow: hidden;
+}
+/* ── 归类标题条（Deva-36）──
+ *
+ * **它是一条标题行，不是卡**（用户拍板「改成整行标题条」）：通栏、无圆角、无阴影、
+ * 无边框围合，只有底边一条分隔线，四列紧贴其下。
+ * 左右内距取 `--space-3`，与下方 `.bd__cols`（`.bd__cols` 自带同值 padding）**逐像素对齐**，
+ * 标题的 `#N` 正好落在第一列的左缘上方。
+ *
+ * 高度只比列头（`.bd__colhd`）略高一点：它是这一屏的标题，不该做成一块大方块。
+ */
+.bd__cathead {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  min-width: 0;
+  padding: 0 var(--space-3);
+  /* 底边分隔线：用 `--border`，与全站分隔线同一档。 */
+  border-bottom: 1px solid var(--border);
+}
+/* 整条可点（点 = 回这张归类的详情）。做成 button 是为了键盘可达与语义，
+   视觉上**必须看不出是按钮**：透明底、无边框、内距由外层统一给。
+   **它与面包屑是两个不同含义的口**：这里进详情，面包屑「‹ 全部看板」退出筛选。 */
+.bd__catheadbtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* 标题按钮吃满剩余宽度，右侧「归类详情」按钮 `flex: none`：
+     标题仍是唯一可省略的一格，按钮不会被长标题挤走。 */
+  flex: 1;
+  min-width: 0;
+  /* 比列头略高：列头 32px 左右，这里 40px 让标题成为这一屏真正的头。 */
+  min-height: 40px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.bd__catheadbtn:hover .bd__catheadtitle {
+  /* 悬停只给标题一点反馈，整条不变底色——它是标题行，整行刷色会像可选项。 */
+  color: var(--accent);
+}
+/* 序号：弱色、等宽数字，字号比标题小一档（它是定位信息，不是标题的一部分）。 */
+.bd__catheadseq {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+/* 标题：**唯一可伸缩、唯一省略**的那一格（`min-width: 0` 与 `flex: 1` 缺一不可）。 */
+.bd__catheadtitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 归类详情按钮（第十七批）：标题条右端，垂直居中、与标题之间留一格间距。
+   高度不撑满整条 —— 它是一颗按钮，不是标题行的一部分。 */
+.bd__catheaddetail {
+  flex: none;
+  align-self: center;
+  margin-left: var(--space-3);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* 进度：右端固定、等宽数字、弱色小字。 */
+.bd__catheadn {
+  flex: none;
+  color: var(--fg-subtle);
+  font-size: 12px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+/* 归类视图里的四列：**直接是 `.bd__cols`**（列宽、列距、横向滚动、空列等宽全复用）。
+ * 上一版是「归类卡 + 一条 240px 竖列」，右侧 2/3 全空——用户原话「归类后就没了列概念」。
+ * 列宽**不再另算**：它与四列视图用同一套公式，宽度上限由用户设置决定，
+ * 窗口放不下时同样横向滚动（这是四列视图既有的行为，不在这里改）。 */
+.bd__cols.bd__catcols {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  /* 上下内距由外层 `.bd__catview` 的 gap 与 `.bd__cols` 自己的 padding 决定。 */
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+/* ---------------------------- 子卡折叠区 ---------------------------- * 父卡卡面里的「拆成了什么」。四条约束写在 BoardCardChildren.tsx 顶部，这里只说样式口径：
  * - **不碰任何 width**：列宽只由 `--bd-col-w` 决定，展开/收起不许改它（B5/B6，三处登记过）。
  * - **状态不用颜色**：四态靠边框形状 + 文字区分（界面铁律 3）。搁置用透明度叠出来。
  * - **最窄 160px 下不撑破**：标题单行截断 + title 兜全文（B7）。
@@ -710,7 +1372,9 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  /* 4px 而不是 2px：有「不做」的第二行原因之后，2px 会让相邻两条粘成一块，
+     分不清「这句原因属于上面那条还是下面那条」。 */
+  gap: 4px;
   max-height: 320px;
   overflow-y: auto;
 }
@@ -728,18 +1392,86 @@
 .bd__fprow:hover {
   background: var(--bg-hover);
 }
+/* 文字 + 原因两行：容器吃满剩余宽度，长句才能换行（不让它把行撑长）。 */
+.bd__fptextwrap {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+}
+/* 「不做」的原因：尺寸与颜色沿用 `.cf-setrow__note`（11px + `--fg-subtle`），
+   这里只覆盖两处**必须改**的：那个基类带 `white-space: nowrap` + `flex: none`
+   ——正是它让一整句原因横在行尾、把一行撑长（用户截图里那条）。
+   现在它是文字下方的一行，要能换行、能占满宽。 */
+.cf-setrow__note.bd__fpreason {
+  flex: 1 1 auto;
+  white-space: normal;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* 右侧操作（不做 / 恢复 / 删除）：**悬停或键盘聚焦时才出现**。
+   三个图标常驻 = 一行里四五个可点目标，太吵（用户：「完全看不清」）。
+   `pointer-events: none` 必须跟着一起关：透明但仍可点的按钮点下去照样触发，比看不见更糟。
+   `:focus-within` 这条**不能省**——Tab 进来的键盘用户如果看不到按钮就没法用，
+   透明度只是视觉，焦点是真的。 */
+.bd__fpacts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+}
+.bd__fprow:hover .bd__fpacts,
+.bd__fprow:focus-within .bd__fpacts {
+  opacity: 1;
+  pointer-events: auto;
+}
 /* 原生勾选框：`forced-colors` 下由系统接管配色，不会因自定义色而看不见。 */
 .bd__fpbox {
   flex: none;
   margin-top: 3px;
   accent-color: var(--accent);
 }
+/* 文本本身也是一个按钮（点击就地编辑）。**必须把 UA 的按钮外观全部清掉**：
+   不写这几行，`<button>` 会带着浏览器默认的 `buttonface` 灰底和自带字体——
+   于是每条功能点顶着一块灰底，字号也不跟正文（实测是 UA 的 13.33px Arial，
+   而这里正文是 13px 的界面字体），整块看着像表单控件堆而不是清单。
+   `cursor: text` 提示「点了能改」，不是按钮那种手型。 */
+button.bd__fptext {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: text;
+}
 .bd__fptext {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* 已完成：删除线 + `--fg-muted`。
+ *
+ * 原来这里是 `--fg-subtle`（#71717a，对 `--bg-panel` 只有 3.44:1）——
+ * 13px 正文低于 4.5:1 的下限，用户的原话是「完全看不清」。
+ * 旁边的 `.is-dropped` 早就改成 `--fg-muted` 并写了理由，这条被漏掉了。
+ *
+ * 「完成」的语义由勾选框和删除线承担，不需要再靠压暗文字表达；
+ * 压暗的代价是那行字读不出来，而清单的价值恰恰是「能读清当初要做的是什么」。
+ * 删除线用实色 `currentColor`（默认值），别混透明度——暗色主题下会几乎看不见。 */
 .bd__fptext.is-done {
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
+  text-decoration: line-through;
+}
+/* 「不做」（dropped）：与子卡的 `is-dropped` 同一套语汇——删除线 + 灰字表明终态。
+   颜色用 `--fg-muted`（#a1a1aa，5.4:1）而不是 `--fg-subtle`（#71717a，3.44:1）：
+   详情页正文是 13px，低于 4.5:1 读不清，而「决定不做」这一行仍要能读清当初写的是什么。
+   与 `.bd__kidlist--page .bd__kid.is-dropped .bd__kidtitle` 那条的理由完全一致。 */
+.bd__fptext.is-dropped {
+  color: var(--fg-muted);
   text-decoration: line-through;
 }
 
@@ -888,8 +1620,37 @@
   outline-offset: 1px;
   border-radius: 2px;
 }
-/* 状态文字：**不许被截断**（截成「未…」还不如不显示）。
-   窄列下让标题先缩，状态保住 —— 标题本身有 `title` 兜全文，丢不掉信息。
+/* 子卡行内动作（**只在详情页出现**，卡面不传回调就不渲染）。
+   位置：夹在标题与状态词之间，视觉上读作「（改状态 / 搁置）未开始 标题」。
+   `flex: none` + 不许截断：它是入口，不是内容，宁可让标题先缩。
+   两个按钮紧挨成一组，组内 2px：它们属于同一件事（改这张子卡），与状态词之间才是 6px。 */
+.bd__kidacts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  /* 视觉上排在状态词之后（状态词是 `order: -1`，本组默认 0）→
+     实际读作「未开始 标题 （入口）」。入口贴右边，不打断「状态 → 标题」的对齐栏。 */
+  margin-left: auto;
+}/* 行内小按钮：低于 `.btn--sm` 一档 —— 子卡行高 36px，用标准按钮会把行撑到 44px，
+   四行叠起来比内容本身还重。这里只保留可点面积（不小于 22px 高）。 */
+.bd__kidact {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 1px 6px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+/* 状态菜单里那一列状态词：定宽 3em，与行内状态栏同宽，
+   扫一眼就能对上「这行原来是哪一档」。 */
+.bd__kidmenustate {
+  flex: 1 1 auto;
+}
+
    ⚠️ 之前的 `max-width: 50%` 是错的：50% 在 200px 行里只剩 100px，
    「已搁置（原：已完成）」必然截断，而状态正是这一行里唯一不能省略的信息。 */
 .bd__kidstate {
@@ -4803,10 +5564,15 @@
   font-family: var(--font-mono, monospace);
   color: var(--fg-subtle);
 }
-/* 动态区的标题行：左「动态」标签 + 右排序切换按钮。沿用 `.bd__dsechd` 的 sticky 与灰标签观感，
-   只把它们横向撑开——`space-between` 让按钮落到右上角。 */
+/* 动态区的标题行：左「动态」标签 + 「最近…有更新」+ 右排序切换按钮。
+   沿用 `.bd__dsechd` 的 sticky 与灰标签观感，只把它们横向撑开。
+
+   **不要 `justify-content: space-between`。** 那会把中间的 `bd__blocknote`
+   甩到行中间（实测：动态 x=759、评论 x=1204，而描述/验收是 x=414 ——
+   同一句「最近 X 有更新」在六个页签里三个位置）。
+   右端的控件本来就有 `margin-left: auto`（`.cf-seg` 自带），靠右不需要 space-between。
+   保持默认 `flex-start`：标题 → note 紧跟它 → 控件被 auto 推到最后。 */
 .bd__dsechd--row {
-  justify-content: space-between;
   width: 100%;
 }
 /* 标题行里的 `<h2>`：只保留语义，排版交给 `.bd__dsechd`（h2 自带 1.5em 字号与上下 margin，
@@ -4911,4 +5677,562 @@
   height: 4px;
   border-radius: var(--radius-full);
   background: var(--fg-subtle);
+}
+
+/* ══════════════════════ 归类看板（第十六批）══════════════════════ */
+
+/* 主区顶部的视图切换：需求看板 / 归类看板。
+ *
+ * **它不是列头的一部分**：上面一行 tab、下面才是列头，两行各自完整。用 `.cf-seg`
+ * 与左栏需求/Bug 同一套控件（用户要求「别自造」），只补这一行的内外距。
+ * 第十八批起它住在 `.bd__head` 里（主区最顶那一行），**不再自带内距**：
+ * 上下左右的空间全由 head 的 padding 决定，否则 head 的高度会比会话页那行高一圈。 */
+.bd__viewtabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+/* `.cf-seg` 自带 `margin-left: auto`（它原本只用在左栏控制条那种「靠右收尾」的位置，
+   见 redesign.css:3430）。这一行是主区自己的视图导航，**必须靠左与列头对齐** ——
+   靠右会孤零零飘在 1100px 宽区域的右上角，看着像浮层。 */
+.bd__viewtabs .cf-seg {
+  margin-left: 0;
+}
+
+/* 归类卡片网格的外框：吃满剩余高度、**自己纵向滚**（归类多了不该把主区撑长）。 */
+.bd__catboard {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-3);
+}
+
+/* 网格：宽 280px 起，能塞几列塞几列。窗口缩到 900px（内容区约 528px）时自然降成 1 列。 */
+.bd__catgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: var(--space-3);
+  align-items: start;
+}
+
+/* 一张归类卡。**整张是 `<button>`**：它是这一屏唯一的入口，键盘可 Tab、Enter 可进，
+   不用给内部再挂点击区。内部全是 `<span>`（button 里不能放 div）。 */
+.bd__catcard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.bd__catcard:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+/* 聚焦光圈与 `.cf-input` 同一条口径（`.cf-input` 自带 `outline:none` + box-shadow 圈），
+   这里也必须是光圈而不是浏览器默认外框。 */
+.bd__catcard:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+
+.bd__catcardhd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.bd__catcardseq {
+  font-weight: 600;
+}
+.bd__catcardn {
+  white-space: nowrap;
+}
+
+/* 标题：最多两行，超出省略。`-webkit-line-clamp` 是这套截断的既定写法（卡面标题同款）。
+ *
+ * **`min-height` 按两行固定**：一行的标题与两行的标题会让整张卡少 19px，
+ * 网格里四张卡就高矮不齐（用户实测 #95 171px vs 其余 202px）。
+ * 这里与下面的摘要、标签行一起把「卡的内容区」钉成固定高度 —— 只给卡片整体写
+ * `min-height` 不够：内容比它短时仍会矮出 19px，内容比它长时它管不住。 */
+.bd__catcardtitle {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 2.8em; /* 2 行 × line-height 1.4 */
+  font-size: 13.5px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+/* 描述摘要：固定最多两行。与标题同一套截断，字号小一档、颜色弱一档 ——
+   扫读时先看标题，摘要只在需要时读。
+   **没有描述时照样渲染、照样占两行**（`min-height`）：理由同上，空白比高矮不齐便宜。 */
+.bd__catcardsum {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 3em; /* 2 行 × line-height 1.5 */
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+
+/* 进度行：条 + 数字。条撑满剩余宽度，数字不伸缩。 */
+.bd__catcardprog {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+/* 进度条：**完整一条**（不是单边色轨），底色 `--bg-inset`、填充 `--accent`，高 4px。
+   圆角跟着高度走一半，读起来是一条量尺而不是一个槽。
+   **`--bg-inset` 之外还压一圈 `--border` 内描边**：暗色主题下卡片是 `--bg-elevated`、
+   槽是 `--bg-inset`，两者只差一档灰，4px 高的空槽在实测截图里几乎看不见 ——
+   于是 `1/5` 看着像「条只有那么长」，而不是「条是满的、只填了 1/5」。描边把量尺的两端钉出来。 */
+.bd__catcardbar {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-inset);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
+}
+.bd__catcardfill {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  /* 进度变化时不要动画：这一屏是概览，动画会把「扫一眼」变成「盯着看」。 */
+}
+.bd__catcardptext {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 标签行同样恒定占位：`.cf-badge` 实测高 20px（10.5px 字 + 内边距 + 1px 边框），
+   没有标签时这一行留 20px 空白 —— 差值必须给足，少 2px 整张卡就矮 2px。
+   不换行（`nowrap`）：换到第二行就又多一行高度，等高就白做了；卡最少 280px 宽、
+   最多 3 个标签，实测放得下。 */
+.bd__catcardtags {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 20px;
+  overflow: hidden;
+}
+
+/* 卡底「最近活动 X」：与卡面 `.bd__activity` 同档（11.5px 淡色），但它在这张卡里是
+   **最后一行、永远显示**（归类卡上不显示时间就分不出哪张还在动）。 */
+.bd__catcardact {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+/* ══════════════════════ 归类详情：两栏骨架（第二十一批）══════════════════════
+ *
+ * 与需求详情共用的是**外壳**（`.bd__detailtop` / `.bd__dtabs` / `.bd__dcol` / `.bd__tabs`），
+ * 这里只加归类独有的三块：标题前图标、概览条、左右两栏。前缀统一 `.bd__catd__`。
+ *
+ * **不画单边色轨**（`.deva/design-system.md` + craft-floor）：概览条是四边 `--border` 的
+ * 一整块，不是「左侧一条 accent 竖条」——那种写法在本仓已被列为禁止项。
+ */
+
+/* 归类的标题块**不套 900px 居中列**：整屏是两栏，标题若居中会与下面的通栏概览条错开
+   （实测标题起点 320px、概览条 76px，像两页拼在一起）。 */
+.bd__catd__head {
+  max-width: none;
+  margin: 0;
+}
+
+/*
+ * 标题：容器图标 + 文字。
+ *
+ * ⚠️ 必须用 `.bd__dtabs .bd__detailtitle.bd__catd__title` 这个**三级选择器**压掉
+ * `.bd__dtabs .bd__detailtitle`（它把 h1 设成 `display:-webkit-box` 做两行截断）。
+ * 只写 `.bd__catd__title{display:flex}` 会被那条压回去，结果是图标与文字挨在一起、
+ * 基线也不齐（实测第一版就是这样：图标贴在「失」字左边）。
+ * 两行截断改到内层 span 上，效果不变。
+ */
+.bd__dtabs .bd__detailtitle.bd__catd__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.bd__catd__titletext {
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* 图标不参与压缩、往下压半像素与 26px 标题的墨迹中心对齐（与左栏那行角标同一个道理）
+   ——但这里用整像素：标题字号大，半像素在大字号上反而更容易看出模糊。 */
+.bd__catd__titleicon {
+  flex: none;
+  color: var(--fg-muted);
+}
+
+/* ── 标签行（标题下、概览条上）─────────────────────────────────────────
+ * 只有一个 `+ 标签` 入口 + 已选胶囊，复用 `.bd__tagbox` / `.bd__tag` / `.bd__addbtn`
+ * 那一套（`BoardCardTags`）。这里只把「属性表行」的外壳剥掉：
+ * 属性表里 `.bd__pcell` 是「左标签右值」的网格单元，详情页这一行没有标签列。
+ */
+.bd__catd__tagswrap {
+  flex: none;
+  padding: 0 20px;
+  min-width: 0;
+}
+.bd__catd__tagswrap .bd__pcell--tags {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0;
+  min-height: 24px;
+}
+/* 值区撑满剩余宽度：`+ 标签` 要跟在最后一个胶囊后面，而不是被推到行尾。 */
+.bd__catd__tagswrap .bd__pcell__v {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ── 概览条 ── */
+.bd__catd__ovwrap {
+  flex: none;
+  padding: 0 20px;
+  min-width: 0;
+}
+.bd__catd__ov {
+  display: flex;
+  align-items: center;
+  /* 工具条式：左「5 张子卡 / 1/5 / 条」是一组数据，右「看板视图 / 添加子卡」是动作，
+     中间靠按钮组的 `margin-left: auto` 推开的留白就是留白，不塞东西。
+     组内三段各 12–16px（12 + 进度条前 4px），不挤成一串。 */
+  gap: 12px;
+  min-height: 44px;
+  padding: 6px 10px 6px 14px;
+  border: 1px solid var(--border);
+  /* 圆角用 `--radius-lg`（12px）：仓里没有 `--radius-md`，写成它会静默解析成 0（实测 0px）。 */
+  border-radius: var(--radius-lg);
+  background: var(--bg-inset);
+  min-width: 0;
+}
+.bd__catd__ovkids {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.bd__catd__ovprog {
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+/* 进度条宽度不撑满（撑满会变成一条通栏装饰线）：给它一段固定占位，
+   右侧按钮组靠 `margin-left:auto` 顶到右缘。 */
+/* 进度条是这条概览条里**最宽的元素**：归类的完成度就是这一屏的核心读数，
+   原来给死 160px（实测只有 85px 可用）读着像装饰。
+   现在 `flex: 1` 吃掉「1/5」与按钮组之间的全部宽度 —— 不设上限：
+   设了 360px 上限后，1568px 窗口里条右边仍留下 631px 空档，比原来更空。 */
+.bd__catd__ovbar {
+  /* **固定 260px，不随窗口拉伸。**
+     试过 `flex: 1` 铺满：1568 窗口里条长到 1149px，比右栏正文（730px）还宽 ——
+     它成了整屏最横的一条线，把「左数据右动作」又粘成一整条，且 1/5 的完成度配一条
+     横贯全屏的线，信息比例也不对。条的子元素 `.bd__catcardfill` 是百分比宽度，
+     父级定宽它才落得准。 */
+  flex: 0 0 260px;
+  width: 260px;
+  max-width: 260px;
+}
+/* 数字↔条 16px（组内其余两段 12px）：三段都等距也读得出分组，这里只是让数据段
+   与条之间松一点，条不贴着数字。 */
+.bd__catd__ovprog {
+  margin-right: 4px;
+}
+.bd__catd__ovacts {
+  /* 按钮组推到右端：条已定宽，`auto` 吃掉的正是中间那段留白（工具条式布局）。 */
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+
+/* ── 两栏 ── */
+.bd__catd__cols {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: 0 20px;
+  min-width: 0;
+  flex: 1;
+  min-height: 0;
+}
+/* 左栏约 40%、最小 320px：再窄「#71 + 一行标题」就要把标题压成两三个字。 */
+.bd__catd__kids {
+  flex: 0 0 40%;
+  min-width: 320px;
+  max-width: 520px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  /*
+   * **左栏自己滚**，右栏跟随整页滚动（`.bd__dtabs` 是滚动容器，页签栏在里面 sticky）。
+   *
+   * 子卡多到二三十张时，两边一起滚会让「右栏读到一半、左栏已经滚没了」；
+   * 而左栏全展开又会把右栏内容顶到很下面。所以左栏 sticky 贴住滚动容器顶端、
+   * 内部溢出时自己滚（与右侧页签栏的 sticky 同一个参照物）。
+   *
+   * `max-height` 用视口高度减顶栏（`.bd__detailtop` 44px）与上下呼吸：
+   * 滚动容器的高度不含顶栏，不能让左栏长过它。
+   * `overflow-y: auto` 一旦有值，`position: sticky` 仍在同一元素上生效（sticky 与滚动
+   * 可以同体：它就是「粘住自己、滚自己」）。
+   */
+  position: sticky;
+  top: 0;
+  align-self: flex-start;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  /* 滚动条内嵌，避免它出现时把行宽挤窄导致标题换行。 */
+  scrollbar-gutter: stable;
+  padding-right: 2px;
+}
+.bd__catd__empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--fg-muted);
+  padding: 2px 0;
+}
+.bd__catd__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+/* 分组标题：列名 + 计数。与页签的区块标签同档（12px 粗体），不加底色不加边框 ——
+   四五个分组各带一块底色会把左栏变成一堆盒子。 */
+.bd__catd__grouphd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.bd__catd__groupn {
+  font-weight: 400;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.bd__catd__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+/* 一行子卡：`#N` + 单行截断的标题。整行可点（进那张卡），悬停给底色 ——
+   与左栏归类条目一致的「列表条目」形态，不画卡片。 */
+.bd__catd__row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  font-size: 13px;
+}
+.bd__catd__row:hover {
+  /* 用 `--bg-hover`（交互反馈专用 token），不用 `--bg-inset`：后者是「凹槽 / 输入框底」，
+     在深色主题下与普通底几乎同色，悬停时看不出这一行能点（用户反馈过「像纯文本」）。 */
+  background: var(--bg-hover);
+}
+.bd__catd__seq {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.bd__catd__rowtitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 右栏：正文最宽 720px（阅读测度）。**不拉满**——两栏时右栏若跟着窗口走，
+   1568px 上会变成一行一百多字的通栏。 */
+.bd__catd__main {
+  flex: 1;
+  min-width: 0;
+  max-width: 720px;
+  /* 页签栏自己要 sticky 到滚动容器上，这里不能有任何 overflow（会另起滚动上下文）。 */
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ── 窄窗（< 1100px）：单栏纵向堆叠，子卡在上、页签在下 ──
+   900px 窗口下两栏会让右栏正文只剩 400px 左右，中文一行十来个字，读不下去。 */
+@media (max-width: 1100px) {
+  .bd__catd__cols {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  /* 单栏堆叠：左栏不再 sticky、也不再自己滚 —— 上下两块一起随页面滚才对得上。 */
+  .bd__catd__kids {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+  .bd__catd__kids {
+    flex: none;
+    min-width: 0;
+    max-width: none;
+    /* 堆叠后左栏不再占 40%，但也不能整宽拉到 1500px：给一个阅读宽度上限。 */
+    width: 100%;
+  }
+  .bd__catd__main {
+    max-width: none;
+    width: 100%;
+  }
+  .bd__catd__ov {
+    flex-wrap: wrap;
+  }
+}
+
+/* ── 添加子卡弹层 ───────────────────────────────────────────────────── */
+.bd__catd__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  /* `.cf-input` 是给 `<input>` 用的：这里包了一层 label + 图标，退掉它自己的边框与内距，
+     否则会出现「框里还有一层框」。 */
+  padding: 6px 10px;
+  min-height: 32px;
+}
+.bd__catd__search > svg {
+  flex: none;
+  color: var(--fg-subtle);
+}
+.bd__catd__search > input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: none;
+  color: var(--fg);
+  font-size: 13px;
+}
+.bd__catd__hd {
+  margin: 12px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.bd__catd__cands {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  /* 候选可能几十条：弹层内部滚动，不把弹层撑到屏幕外。 */
+  max-height: 46vh;
+  overflow-y: auto;
+}
+.bd__catd__cand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 13px;
+  min-width: 0;
+}
+.bd__catd__cand:hover {
+  background: var(--bg-inset);
+}
+.bd__catd__cand.is-on {
+  /* 选中行只给淡底：勾选框已经表达了状态，再加边框就是两套强调。 */
+  background: var(--accent-tint);
+}
+.bd__catd__cand > input {
+  flex: none;
+  margin: 0;
+}
+.bd__catd__candseq {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.bd__catd__candtitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bd__catd__candnote {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+/* 「或」分隔：左右两条细线 + 中间的字，不用渐变、不用色块。 */
+.bd__catd__or {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 10px;
+  color: var(--fg-subtle);
+  font-size: 11px;
+}
+.bd__catd__or::before,
+.bd__catd__or::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.bd__catd__nores {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0 4px;
 }

@@ -12,26 +12,27 @@
  * （它维护卡列表与广播覆盖的那套状态机，见 `BoardPane.tsx` 顶部注释）。
  * 这里多调一次接口，就会出现两处各自维护卡片副本。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { BoardKind } from '../../../shared/board-protocol'
-import { MessageCircle, Clock, RotateCcw, MoreHorizontal, Trash2, Ban } from 'lucide-react'
+import { Ban, Clock, CornerDownRight, MessageCircle, MoreHorizontal, PanelRight, RotateCcw, Trash2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
-import { BoardCardChildren } from './BoardCardChildren'
 import { BoardColumnScroll } from './BoardColumnScroll'
 import {
   COLUMN_LABEL_KEY,
   COLUMN_EMPTY_ICON,
   CARD_TAG_LIMIT,
   STALE_THRESHOLDS,
+  RENDERER_COLUMN_ORDER,
   activityLabel,
   daysInColumn,
   nextColumnOf,
   isCancelColumn,
+  isLastColumn,
   gapsOf,
   showsBadgeFor,
+  categoryProgress,
   type RendererColumn
 } from './board-shared'
 import type { BoardCardFull as BoardCard } from './board-api'
@@ -42,7 +43,7 @@ import type { BoardCardFull as BoardCard } from './board-api'
  *
  * 边界说明：`onDropCard` 只在列容器上（拖放落在列体），卡上不需要。
  */
-type CardActions = {
+export type CardActions = {
   onOpen: (id: string) => void
   onConfirm: (id: string) => void
   onConfirmColumn: (id: string) => void
@@ -58,6 +59,11 @@ type CardActions = {
   /** 卡面 ⋯ 菜单：移到「已取消」列（旁路终点列）。 */
   onMoveToCancel: (id: string) => void
   /**
+   * 卡面 ⋯ 菜单：**移出归类**（`parentId` 置空，回到「独立需求」）。
+   * 只对子卡有意义，独立需求上菜单项不渲染。摘出**不改 `draft`**（那是人的动作）。
+   */
+  onDetach: (id: string) => void
+  /**
    * 卡面「结项」按钮（实现中列的卡才有）。**可选**：非末列传 `undefined`，按钮就不渲染。
    *
    * 点它 → 打开这张卡的结项对话（`BoardPane` 的 `openCloseoutConversation`：调
@@ -69,65 +75,13 @@ type CardActions = {
 }
 
 /**
- * 浮动层的「向上/向下」定位：锚点下方放不下、上方放得下 → 翻到上方。
- * 横向右缘夹在视口内。返回 fixed 坐标（配合 portal，避免被 `.bd__col` / `.bd__cols` 的 overflow 裁掉）。
- */
-function placePopover(
-  anchor: DOMRect,
-  popW: number,
-  popH: number,
-  gap = 4
-): { top: number; left: number } {
-  const below = anchor.bottom + gap
-  const above = anchor.top - gap - popH
-  const fitsBelow = below + popH <= window.innerHeight - 8
-  const top = fitsBelow || above < 8 ? below : above
-  let left = anchor.left
-  if (left + popW > window.innerWidth - 8) left = window.innerWidth - 8 - popW
-  if (left < 8) left = 8
-  return { top, left }
-}
-
-/**
- * 卡面两个浮动层（卡菜单 / 「更多标签」）**共用**的定位与收起：
- * 用 `useLayoutEffect` 在绘制前按锚点与自身尺寸算 fixed 坐标（首帧不闪位），
- * 点弹层与锚点之外 / Esc 都关闭。
+ * 卡面两个浮动层（卡菜单 / 「更多标签」）**共用**的定位与收起。
  *
- * `closeOnResize` 只给菜单传 true：窗口一改尺寸菜单就该收（否则它停在旧位置）；
- * 「更多标签」是纯提示、跟着重算位置即可，不关。
+ * 实现搬到了 `use-anchored-popover.ts`（Deva-36）：子卡状态菜单也要用同一套，
+ * 而 `BoardCardChildren` 与本文件是同层互相引用关系，只有把 hook 提到公共文件才不会成环。
+ * 同一屏幕上两种浮层的位置算法或收起时机不一致，用户就会觉得其中一个坏了。
  */
-function useAnchoredPopover(
-  anchor: HTMLElement,
-  onClose: () => void,
-  closeOnResize: boolean
-): { ref: RefObject<HTMLDivElement>; pos: { top: number; left: number } } {
-  const [pos, setPos] = useState({ top: 0, left: 0 })
-  const ref = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const a = anchor.getBoundingClientRect()
-    const h = ref.current?.offsetHeight ?? 0
-    const w = ref.current?.offsetWidth ?? 160
-    setPos(placePopover(a, w, h))
-  }, [anchor])
-  useEffect(() => {
-    const onDown = (e: MouseEvent): void => {
-      const target = e.target as Node
-      if (ref.current && !ref.current.contains(target) && !anchor.contains(target)) onClose()
-    }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    if (closeOnResize) window.addEventListener('resize', onClose)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-      if (closeOnResize) window.removeEventListener('resize', onClose)
-    }
-  }, [anchor, onClose, closeOnResize])
-  return { ref, pos }
-}
+import { useAnchoredPopover } from './use-anchored-popover'
 
 /**
  * 卡面 ⋯ 菜单（只读快照上的两个低频动作：移到回收站 / 移到已取消）。
@@ -137,12 +91,17 @@ function useAnchoredPopover(
 function CardMenu({
   anchor,
   isCancel,
+  /** 这张卡属于某个归类（`parentId` 非空）→ 才出现「移出归类」。 */
+  inCategory,
+  onDetach,
   onTrash,
   onMoveToCancel,
   onClose
 }: {
   anchor: HTMLElement
   isCancel: boolean
+  inCategory: boolean
+  onDetach: () => void
   onTrash: () => void
   onMoveToCancel: () => void
   onClose: () => void
@@ -158,6 +117,21 @@ function CardMenu({
       /* 卡面本身 draggable；菜单是自己的浮层，禁掉拖拽起点，菜单里拖动不会拖着卡。 */
       onPointerDown={(e) => e.stopPropagation()}
     >
+      {/* 只在子卡上出现：独立需求没有「归属」可移，摆一个永远灰着的项是噪音。 */}
+      {inCategory && (
+        <button
+          type="button"
+          role="menuitem"
+          className="bd__cardmenu__item"
+          onClick={() => {
+            onDetach()
+            onClose()
+          }}
+        >
+          <CornerDownRight size={13} aria-hidden />
+          {t('cf.board.detachFromCategory')}
+        </button>
+      )}
       <button
         type="button"
         role="menuitem"
@@ -244,19 +218,20 @@ export function BoardColumnView({
   onCloseout,
   onTrash,
   onMoveToCancel,
-  childrenOf,
-  openKids,
-  onToggleKids
+  onDetach,
+  parentsOf
 }: CardActions & {
   column: RendererColumn
   cards: BoardCard[]
   /** 拖放落在列体上，只有列容器收这个回调。 */
   onDropCard: (id: string) => void
-  /** 父卡 id → 它的子卡。子卡不进列分组（B1），靠这张索引挂回父卡。 */
-  childrenOf: Map<string, BoardCard[]>
-  /** 已展开的父卡 id 集合。放在 BoardPane 里，切屏回来能保住。 */
-  openKids: Set<string>
-  onToggleKids: (parentId: string) => void
+  /**
+   * 子卡 id → 它所属的归类（父卡）。子卡卡面的「↳ 属于 #7 …」读它。
+   *
+   * 由 `BoardPane` 一次算好传下来：卡面只拿得到自己那一张卡，
+   * 要显示归属就必须有人先知道「这张卡的 parentId 指的那张卡长什么样」。
+   */
+  parentsOf: Map<string, BoardCard>
 }): React.JSX.Element {
   const { t } = useI18n()
   const [over, setOver] = useState(false)
@@ -291,7 +266,7 @@ export function BoardColumnView({
           {t(COLUMN_LABEL_KEY[column])}
         </span>
         {/* 空列不画 `0`：空列里「0」和「暂无卡片」是同一件事说两遍。 */}
-        {!empty && <span className="cf-badge">{cards.length}</span>}
+        {!empty && <span className="cf-badge bd__coln">{cards.length}</span>}
       </div>
       <BoardColumnScroll scrollerId={scrollerId} labelId={labelId}>
         {empty ? (
@@ -314,11 +289,11 @@ export function BoardColumnView({
               onCloseout={onCloseout}
               onTrash={onTrash}
               onMoveToCancel={onMoveToCancel}
+              onDetach={onDetach}
               onOpenComments={onOpenComments}
               onDraftDragAttempt={onDraftDragAttempt}
-              childrenOf={childrenOf}
-              openKids={openKids}
-              onToggleKids={onToggleKids}
+              /* 归属行只在子卡上出现（`parentsOf` 只收 parentId 非空的卡）。 */
+              parentCard={parentsOf.get(c.id)}
             />
           ))
         )}
@@ -341,14 +316,19 @@ export function BoardCardView({
   onCloseout,
   onTrash,
   onMoveToCancel,
-  childrenOf,
-  openKids,
-  onToggleKids
+  onDetach,
+  parentCard
 }: CardActions & {
   card: BoardCard
-  childrenOf: Map<string, BoardCard[]>
-  openKids: Set<string>
-  onToggleKids: (parentId: string) => void
+  /**
+   * 这张卡所属的归类（父卡）。**只有子卡有**，叶子需求与归类本身都是 `undefined`。
+   *
+   * 为什么由上层算好传进来、而不是这里查：卡面拿不到「本项目全部卡」，
+   * 自己查就得把整张卡列表穿三层传下来。判定在 `BoardColumnView` 里做，
+   * 本组件只管显示。父卡找不到时上层传 `undefined`，归属行整行不渲染
+   * （不写「属于 #undefined」）。
+   */
+  parentCard?: BoardCard
 }): React.JSX.Element {
   const { t } = useI18n()
   /* 卡面 ⋯ 菜单与 +N 只读浮层的开关。两者都 portal 化，用 anchorRef 取触发点坐标。 */
@@ -385,9 +365,8 @@ export function BoardCardView({
      所以它答「有人在管吗」；停滞后答「需求在往前走吗」。两者取的是不同字段，别合并。 */
   const activityDays = Math.floor((Date.now() - card.updatedAt) / 86400000)
   /* 缺留痕徽标：判定与详情页共用主进程 `recordGaps`（经 `gapsOf`），这里只决定「要不要显示」。
-     有子卡的父卡不显示（它的账在子卡上）；哪类缺口值得挂、哪两列才挂，都在 `showsBadgeFor` 里说。 */
-  const gapBadge =
-    !childrenOf.has(card.id) && gapsOf(card, [], Date.now()).some((g) => showsBadgeFor(card, g.kind))
+     归类不显示（它的账在子卡上，报出来全是假缺口）；哪类缺口值得挂、哪两列才挂，都在 `showsBadgeFor` 里说。 */
+  const gapBadge = gapsOf(card, [], Date.now()).some((g) => showsBadgeFor(card, g.kind))
   /* 卡面上的出路：**每张卡都得有一条**（用户问的是「这些卡怎么往下走」）。
      - 草稿：确认成立（原地转正，**列不动**）。**删除已移出卡面**（降到详情页，见 `BoardCardDetail`）。
      - 已取消：重新打开（回待澄清）——它没有下一列，是旁路终点，得给一条回去的路。
@@ -505,6 +484,26 @@ export function BoardCardView({
           <MoreHorizontal size={14} aria-hidden />
         </button>
       </div>
+      {/* 归属行（Deva-36）：**子卡才有**，写在标题正上方 —— 先读「这是哪张归类拆出来的」，
+          再读「它要做什么」。用 `↳` 而不是缩进 / 色轨：卡面只有 160~222px 宽，
+          缩进会吃掉标题的宽度，色轨又是被否掉过的画法（见 redesign/AGENTS.md 的块级提示口径）。
+          整行是个 button：点它跳归类，`stopPropagation` 免得同时触发「打开本卡详情」。 */}
+      {parentCard && (
+        <button
+          type="button"
+          className="bd__parentlink"
+          title={fill(t('cf.board.categoryJump'), { seq: String(parentCard.seq) })}
+          onClick={(e) => {
+            e.stopPropagation()
+            onOpen(parentCard.id)
+          }}
+        >
+          <CornerDownRight size={11} aria-hidden />
+          <span className="bd__parentlinktext">
+            {fill(t('cf.board.kidBelongsTo'), { card: `#${parentCard.seq} ${parentCard.title}` })}
+          </span>
+        </button>
+      )}
       <button
         type="button"
         className="bd__cardtitle"
@@ -557,22 +556,6 @@ export function BoardCardView({
         </div>
       )}
       <div className="bd__cardft">
-        {/* 子卡折叠区放在卡面**信息行之后、动作行之前**：
-            它属于「这张卡拆成了什么」，是阅读信息；而下面那排是「往下走」的动作（C2 的互斥链）。
-            插在动作行后面会让「推进到下一列」和子卡列表连成一片，分不清哪些按钮改列、哪些不改。 */}
-        {(() => {
-          const kids = childrenOf.get(card.id)
-          /* 没有子卡时整段**不渲染**，不留空行（B4 的「渲染前直接判断」口径）。 */
-          if (!kids || kids.length === 0) return null
-          return (
-            <BoardCardChildren
-              children={kids}
-              open={openKids.has(card.id)}
-              onToggle={() => onToggleKids(card.id)}
-              onOpenChild={onOpen}
-            />
-          )
-        })()}
         {/* 产物计数已随产物一起删掉：卡的产出物现在就是提交（在详情页里看）。
             评论数**单独可点**：点它 → 打开详情并直达「评论」页签（区别于整卡点击落默认页签）。
             `stopPropagation` 防止冒泡到整卡 onClick 再开一次（重复/冲突）。0 条也可点，进评论页签空态。 */}
@@ -660,6 +643,8 @@ export function BoardCardView({
        * 只在 `onCloseout` 有值时渲染，而上层只对末列传它 —— 所以「只在实现中出现」
        * 是调用方的约束，不是在卡里判列名（判列名会让列序变更时这里悄悄错）。
        */}
+      {/* 结项：**列级判据在调用方**（只有末列传 `onCloseout`），卡里只管画。
+          归类视图逐列判过再传，见 `BoardCategoryView` 里的说明。 */}
       {onCloseout && (
         <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
           <button className="btn btn--sm" type="button" onClick={() => onCloseout(card.id)}>
@@ -671,6 +656,8 @@ export function BoardCardView({
         <CardMenu
           anchor={menuBtnRef.current}
           isCancel={isCancel}
+          inCategory={!!card.parentId}
+          onDetach={() => onDetach(card.id)}
           onTrash={() => onTrash(card.id)}
           onMoveToCancel={() => onMoveToCancel(card.id)}
           onClose={() => setMenuOpen(false)}
@@ -689,32 +676,201 @@ export function BoardCardView({
   )
 }
 
+/* ============================ 归类视图（标题条 + 四列） ============================ */
+
+/**
+ * 归类详情页里点「看板视图」之后显示的那一屏：通栏标题条 + 四列（只含这张归类名下的需求）。
+ * （第十五批之前它是左栏点归类后的直接落点；现在左栏进的是归类详情，它是详情里的一个视图。）
+ *
+ * ## 为什么是四列，不是「一张大卡 + 一列」
+ *
+ * 第一版把名下的卡塞进一条 240px 宽的竖列，右边 2/3 全空——用户原话「归类后就没了列概念了？
+ * 空白一片」。归类是**过滤条件**，不是另一种版面：它名下的需求仍该按四列排，
+ * 用户不该为了看一张归类去学第二套布局。所以这里**直接复用 `.bd__cols` + `BoardColumnView`**，
+ * 只把数据源换成 `kids`。
+ *
+ * ## 为什么头是一条标题条，不是一张卡
+ *
+ * 第二版把归类本身画成一张真卡（240px）放在左上角，右边一大片空白、四列还被挤到下方——
+ * 用户原话「这里有点奇怪，优化视觉设计」，并拍板「改成整行标题条」。
+ * 现在它只是一行：`#N` + 标题（过长单行省略、`title` 兜全文）+ `N/M` 进度，底边一条分隔线。
+ * 它不是卡：无圆角、无阴影、无边框围合，不可拖、无动作按钮（进度由子卡决定）。
+ */
+export function BoardCategoryView({
+  category,
+  kids,
+  parentsOf,
+  onOpen,
+  onOpenComments,
+  onDropCard,
+  onOpenDetail,
+  ...actions
+}: CardActions & {
+  category: BoardCard
+  /** 这张归类名下、进得了列的需求（已按筛选与 `childOrder` 排好）。 */
+  kids: BoardCard[]
+  parentsOf: Map<string, BoardCard>
+  /** 拖到某一列上：把那张卡改成属于本归类并把列设成落点列。`null` = 落在空白处，只改归属。 */
+  onDropCard: (id: string, column: RendererColumn | null) => void
+  /**
+   * 点标题条 → 回**这张归类自己的详情页**（第十五批）。
+   *
+   * 以前是回全部列。改了以后标题条与面包屑是同一个落点：这一屏是详情页里的「看板视图」，
+   * 两个返回口都该回到它的父级，留一个回列表的就成了半个单向路。
+   */
+  onOpenDetail?: () => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  /* 按列分桶。**与四列视图同一个容器类 `.bd__cols`**：列宽、列距、横向滚动、
+     空列等宽全部由那套 CSS 决定，这里不许另写一套（用户原话「归类后就没了列概念，
+     空白一片」——上一版把 4 张卡塞进一条 240px 竖列，右边 2/3 全空）。 */
+  const byColumn = useMemo(() => {
+    const map = {} as Record<RendererColumn, BoardCard[]>
+    for (const col of RENDERER_COLUMN_ORDER) map[col] = []
+    for (const k of kids) map[k.column as RendererColumn]?.push(k)
+    return map
+  }, [kids])
+  const empty = kids.length === 0
+  /* 归类进度：**唯一实现**是 `categoryProgress()`，左栏、标题条、详情页头部共用它。
+     这里现算一次（它依赖 `kids`，`kids` 变了就重算，所以子卡改状态后数字会跟着变）。 */
+  const progress = categoryProgress(kids)
+  /* 一整屏都是落点：拖到任意位置都算「放进这个归类」。
+     落到**列体**上时还要顺带把列改过去（否则卡归了这个归类、却还留在别的列里，
+     用户拖过去看不到它，会以为没成功）。落到归类头卡以外的地方按「只改归属」处理。 */
+  return (
+    <div
+      className="bd__catview"
+      onDragOver={(e) => {
+        /* preventDefault 才允许 drop；不写这行浏览器会拒绝投放。 */
+        e.preventDefault()
+      }}
+      onDrop={(e) => {
+        e.preventDefault()
+        const id = e.dataTransfer.getData('text/board-card')
+        /* 拖的是归类自己 → 什么都不做（不能把自己挂到自己名下）。 */
+        if (id && id !== category.id) onDropCard(id, null)
+      }}
+    >
+{/* 归类头：**一条通栏标题条，不是卡**（用户已拍板「改成整行标题条」）。
+              上一版这里画的是一张真卡（240px 宽），右边留一大片空白、四列还被挤到下方，
+              用户截图反馈「头卡孤零零占左上角」。现在只是一行：
+              左 `#N` + 标题（过长单行省略、`title` 兜全文），右 `N/M` 进度，底边一条分隔线。
+              **整条不可拖**：归类的进度由子卡决定，它自己不参与流程。
+              点标题 = 回这张归类的详情（与右侧那个「归类详情」按钮同一落点 `onOpenDetail`）。
+              这是**快捷方式**，用户明确认可「标题可以点啊」；它不承担「退出」的职责 ——
+              退出筛选是面包屑「‹ 全部看板」的事，两个口含义不同。 */}
+          <div className="bd__cathead">
+            <button
+              type="button"
+              className="bd__catheadbtn"
+              title={category.title}
+              onClick={() => onOpenDetail?.()}
+            >
+              <span className="bd__catheadseq">#{category.seq}</span>
+              <span className="bd__catheadtitle">{category.title}</span>
+              <span className="bd__catheadn">
+                {/* 进度**必须走 `categoryProgress()`**（`board-shared.ts:135`）：
+                    归类完成态是派生值（看子卡的 `childState`），不写 `closedAt`。
+                    这里曾自己写一套 `kids.filter(k => k.closedAt).length`，于是永远算出 `0/4`，
+                    而左栏同一个数字是 `1/4`——同一个量两套算法，必然对不上。 */}
+                {fill(t('cf.board.categoryProgress'), {
+                  done: String(progress.settled),
+                  total: String(progress.total)
+                })}
+              </span>
+            </button>
+            {/* 归类详情的**显式入口**（第十七批）。左栏点归类改成进看板视图之后，
+                详情不能再只靠「点标题条」这种暗入口 —— 用户要的是看得见的一颗按钮。
+                位置：标题条右端、进度 `N/M` 之后；样式用 `.btn`（列表里点得动的那档），
+                不用 `btn--ghost`：它是这一屏唯一的「进详情」动作，弱化到隐形的程度就白加了。 */}
+            {onOpenDetail && (
+              <button
+                type="button"
+                className="btn btn--sm bd__catheaddetail"
+                onClick={() => onOpenDetail()}
+              >
+                <PanelRight size={13} aria-hidden />
+                {t('cf.board.categoryOpenDetail')}
+              </button>
+            )}
+          </div>
+      {/* 四列：**复用 `BoardColumnView`**，只换数据源（这张归类名下的需求）。
+          列头、计数、空态、滚动条、拖放高亮全走同一份实现，不另造。 */}
+      <div className="bd__cols bd__catcols">
+        {RENDERER_COLUMN_ORDER.map((col) => (
+          <BoardColumnView
+            key={col}
+            column={col}
+            cards={byColumn[col]}
+            parentsOf={parentsOf}
+            onOpen={onOpen}
+            onOpenComments={onOpenComments}
+            onDraftDragAttempt={actions.onDraftDragAttempt}
+            onDropCard={(id) => onDropCard(id, col)}
+            onConfirm={actions.onConfirm}
+            onConfirmColumn={actions.onConfirmColumn}
+            onAdvance={actions.onAdvance}
+            onReopen={actions.onReopen}
+            onTrash={actions.onTrash}
+            onMoveToCancel={actions.onMoveToCancel}
+            onDetach={actions.onDetach}
+            /* 结项只给末列，与四列视图同一判据。**必须在这里判**：`actions.onCloseout`
+             由 `BoardPane` 统一传入（它不区分列），四列视图是逐列判过再传的；
+             归类视图若原样传下去，待澄清列里的卡也会长出「结项」按钮（实测踩过）。 */
+            onCloseout={isLastColumn(col) ? actions.onCloseout : undefined}
+          />
+        ))}
+      </div>
+      {empty && <div className="bd__catfilterempty">{t('cf.board.categoryEmpty')}</div>}
+    </div>
+  )
+}
+
 /* ============================ 新建卡 ============================ */
 
-/** 建卡要带的四个字段。标题必填，其余给好默认值即可提交。 */
+/**
+ * 建卡要带的字段。标题必填，其余给好默认值即可提交。
+ *
+ * `cardType` 是**归类 / 工作项**的分野（Deva-36 第十四批，字段定义见
+ * `shared/board-protocol.ts` 的 `cardType`）：创建时定死，之后不转。
+ * 注意它和 `kind` 是两件事：`kind` 是「这块卡属于需求板还是 Bug 板」。
+ */
 interface NewCardInput {
   title: string
   kind: BoardKind
+  cardType: 'category' | 'item'
   draft: boolean
   owner: string
 }
 
 export function NewCardDialog({
   kind,
+  fixedType,
   onClose,
   onCreate
 }: {
   kind: BoardKind
+  /**
+   * 非空 = 这次只能建这一种，**不显示类型选择**。
+   *
+   * 目前只有一个调用方用到：归类详情页的「+ 添加子卡」——归类下加的一定是工作项，
+   * 给了「归类」选项就会造出三层（协议只准一层，写入侧会拒）。
+   */
+  fixedType?: 'category' | 'item'
   onClose: () => void
   onCreate: (input: NewCardInput) => Promise<void>
 }): React.JSX.Element {
   const { t } = useI18n()
   const [title, setTitle] = useState('')
   const [formKind, setFormKind] = useState<BoardKind>(kind)
+  /* 默认建**工作项**：绝大多数新建都是工作项，归类是少数情况。 */
+  const [formType, setFormType] = useState<'category' | 'item'>(fixedType ?? 'item')
   /* 新卡默认建成草稿：卡还没确认过，直接算「澄清完成」会把不准的东西推进流程。 */
   const [draft, setDraft] = useState(true)
   const [owner, setOwner] = useState('')
   const ok = title.trim().length > 0
+  /* 建归类时只留标题：归类不进列（草稿对它没有意义）、没有负责人、也没有板归属。 */
+  const isCategoryForm = formType === 'category'
 
   return (
     /* 复用产品弹窗骨架（与任务表单 `TasksPane` 同一套）：`.cf-modal is-editor` 是自适应高度的
@@ -736,6 +892,27 @@ export function NewCardDialog({
           </button>
         </div>
         <div className="cf-editor">
+          {/* 类型：归类是**另一种对象**（有子卡、不进列、没有状态），不是卡上的一个开关，
+              所以放在最上面先定。`fixedType` 有值时整段不渲染（归类下加子卡）。 */}
+          {!fixedType && (
+            <div className="cf-field">
+              <label className="cf-field__label">{t('cf.board.addCardType')}</label>
+              <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.addCardType')}>
+                {(['item', 'category'] as const).map((tp) => (
+                  <button
+                    key={tp}
+                    type="button"
+                    role="radio"
+                    aria-checked={formType === tp}
+                    className={`cf-seg__opt${formType === tp ? ' is-on' : ''}`}
+                    onClick={() => setFormType(tp)}
+                  >
+                    {tp === 'item' ? t('cf.board.addCardTypeItem') : t('cf.board.addCardTypeCategory')}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="cf-field">
             <label className="cf-field__label">{t('cf.board.addCardTitle')}</label>
             <input
@@ -745,55 +922,64 @@ export function NewCardDialog({
               onChange={(e) => setTitle(e.target.value)}
             />
           </div>
-          <div className="cf-field">
-            <label className="cf-field__label">{t('cf.board.addCardKind')}</label>
-            <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.addCardKind')}>
-              {(['req', 'bug'] as const).map((k) => (
+          {/* 板归属（需求板 / Bug 板）：归类**不跟着它筛**（左栏归类组始终全显示），
+              建归类时这一栏没有意义，直接不给。 */}
+          {!isCategoryForm && (
+            <div className="cf-field">
+              <label className="cf-field__label">{t('cf.board.addCardKind')}</label>
+              <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.addCardKind')}>
+                {(['req', 'bug'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={formKind === k}
+                    className={`cf-seg__opt${formKind === k ? ' is-on' : ''}`}
+                    onClick={() => setFormKind(k)}
+                  >
+                    {k === 'req' ? t('cf.board.subReq') : t('cf.board.subBug')}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {!isCategoryForm && (
+            <div className="cf-field">
+              <label className="cf-field__label">{t('cf.board.addCardOwner')}</label>
+              <input
+                className="cf-input"
+                value={owner}
+                placeholder={t('cf.board.ownerPlaceholder')}
+                onChange={(e) => setOwner(e.target.value)}
+              />
+            </div>
+          )}
+          {/* 草稿是「这张卡还没确认、先放进第 1 列」的概念，归类不进列，所以不给。 */}
+          {!isCategoryForm && (
+            <div className="cf-field">
+              <label className="cf-field__label">{t('cf.board.addCardDraft')}</label>
+              <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.addCardDraft')}>
                 <button
-                  key={k}
+                  className={`cf-seg__opt${draft ? ' is-on' : ''}`}
                   type="button"
                   role="radio"
-                  aria-checked={formKind === k}
-                  className={`cf-seg__opt${formKind === k ? ' is-on' : ''}`}
-                  onClick={() => setFormKind(k)}
+                  aria-checked={draft}
+                  onClick={() => setDraft(true)}
                 >
-                  {k === 'req' ? t('cf.board.subReq') : t('cf.board.subBug')}
+                  {t('cf.board.draftTag')}
                 </button>
-              ))}
+                <button
+                  className={`cf-seg__opt${draft ? '' : ' is-on'}`}
+                  type="button"
+                  role="radio"
+                  aria-checked={!draft}
+                  onClick={() => setDraft(false)}
+                >
+                  {t('cf.board.confirmDraft')}
+                </button>
+              </div>
             </div>
-          </div>
-          <div className="cf-field">
-            <label className="cf-field__label">{t('cf.board.addCardOwner')}</label>
-            <input
-              className="cf-input"
-              value={owner}
-              placeholder={t('cf.board.ownerPlaceholder')}
-              onChange={(e) => setOwner(e.target.value)}
-            />
-          </div>
-          <div className="cf-field">
-            <label className="cf-field__label">{t('cf.board.addCardDraft')}</label>
-            <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.addCardDraft')}>
-              <button
-                className={`cf-seg__opt${draft ? ' is-on' : ''}`}
-                type="button"
-                role="radio"
-                aria-checked={draft}
-                onClick={() => setDraft(true)}
-              >
-                {t('cf.board.draftTag')}
-              </button>
-              <button
-                className={`cf-seg__opt${draft ? '' : ' is-on'}`}
-                type="button"
-                role="radio"
-                aria-checked={!draft}
-                onClick={() => setDraft(false)}
-              >
-                {t('cf.board.confirmDraft')}
-              </button>
-            </div>
-          </div>
+          )}
           <div className="cf-editor__actions">
             <button className="btn btn--sm" type="button" onClick={onClose}>
               {t('cf.board.addCardCancel')}
@@ -803,7 +989,16 @@ export function NewCardDialog({
               type="button"
               disabled={!ok}
               onClick={() =>
-                void onCreate({ title: title.trim(), kind: formKind, draft, owner: owner.trim() })
+                void onCreate({
+                  title: title.trim(),
+                  /* 建归类时板归属沿用当前板的 `kind`：归类不按板筛，这个值不影响显示，
+                     但协议里 `kind` 是必有字段，得给一个。 */
+                  kind: isCategoryForm ? kind : formKind,
+                  cardType: formType,
+                  /* 归类不进列、不需要「确认成真卡」，所以恒非草稿；负责人也一并留空。 */
+                  draft: isCategoryForm ? false : draft,
+                  owner: isCategoryForm ? '' : owner.trim()
+                })
               }
             >
               {t('cf.board.addCardSubmit')}

@@ -32,6 +32,9 @@ import type {
   BoardDecision,
   BoardDecisionInput,
   BoardDiffLine,
+  BoardFeaturePoint,
+  BoardFeatureStatus,
+  BoardFeatureWriteAction,
   BoardPriority,
   BoardQueueState,
   BoardSettings
@@ -50,6 +53,9 @@ export type {
   BoardDecision,
   BoardDecisionInput,
   BoardDiffLine,
+  BoardFeaturePoint,
+  BoardFeatureStatus,
+  BoardFeatureWriteAction,
   BoardPriority
 }
 
@@ -157,6 +163,58 @@ export function commitReplyChannel(): BoardCommitReplyChannel | null {
  * 再把 `discardedAt` 提到协议、这里删掉这个别名。
  */
 export type BoardArchiveCard = BoardCard & { discardedAt?: number }
+
+/**
+ * 预览期专用的两条**写**通道：子卡状态 / 搁置、改归属。
+ *
+ * ## 为什么单独一个接口、不进 `BoardMockApi`
+ *
+ * `BoardMockApi` 那一组的语义是「真机调它会 reject，界面据此说明『仅预览可用』」。
+ * 这两条是**真功能**——界面按最终形态写好了，只是主进程还没建这两个 IPC
+ * （`board_child_state` 工具已有、通道没有；改归属完全没有）。它们接上真后端后，
+ * 调用点只换一个取法，界面一行不改。
+ *
+ * ## 接真后端时要做的两件事（已列进 Deva-36 交付说明）
+ *
+ * 1. `preload/index.ts` 的 `board` 加 `childState({ cardId, state? | shelved? })` 与
+ *    `assignChild({ cardId, parentId | null })`，各自转发 `taskboard:child-state` /
+ *    `taskboard:assign-child`；
+ * 2. 主进程把 `board-child.ts` 的 `setChildState` / `setChildShelved` 与一个改 `parentId` 的
+ *    写函数挂到这两个通道上（校验已在 `board-child.ts` 里，mock 是照抄的）。
+ *
+ * 接上之后 `boardWindowApi()` 里把 `.childState` / `.assignChild` 的来源换成
+ * `boardApi().childState` 即可，`BoardPane` 的调用点不用动。
+ */
+export interface BoardWindowChannelApi {
+  childState: (arg: {
+    cardId: string
+    state?: 'pending' | 'doing' | 'done' | 'dropped'
+    shelved?: boolean
+  }) => Promise<{ ok: boolean; card?: BoardCard; reason?: string; message?: string }>
+  assignChild: (arg: {
+    cardId: string
+    parentId?: string | null
+  }) => Promise<{ ok: boolean; card?: BoardCard; reason?: string; message?: string }>
+}
+
+/**
+ * 取「子卡状态 / 改归属」这两条通道。
+ *
+ * 现在**恒返回可用实现**（运行期只有 dev-mock 提供），与 `commitReplyChannel()` 同一个套路：
+ * 取不到就不渲染入口的做法会让用户在真机上看不到这两个动作，而它们本来就该有——
+ * 所以这里先按有实现写，接真后端时换来源即可。
+ */
+export function boardWindowApi(): BoardWindowChannelApi {
+  /* 类型上 `board` 没有这两条（preload 未定义），运行期 dev-mock 才有。
+     用 `as unknown as` 取宽松视图，缺了就回一个明确的 reject —— 不静默当成成功。 */
+  const raw = window.deva.board as unknown as Partial<BoardWindowChannelApi>
+  const missing = (name: string) =>
+    () => Promise.reject(new Error(`board.${name} 还没接：预览态由 dev-mock 提供，真机待主进程建通道`))
+  return {
+    childState: raw.childState ?? missing('childState'),
+    assignChild: raw.assignChild ?? missing('assignChild')
+  }
+}
 
 export function boardMockApi(): BoardMockApi {
   /* `window.deva.board` 类型上没有 `resetToSeed`，运行期 dev-mock 才有。

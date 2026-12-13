@@ -4,6 +4,7 @@ import type { UpdateState } from '../shared/update'
 import type { DeliverableInfo } from '../shared/deliverables'
 import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, PhoneVia } from '../shared/phone'
 import type { AgentDraft, AutotaskDraft } from '../shared/drafts'
+import type { ItemsOverview } from '../shared/items-overview'
 import type { BrowserLiveFrame, BrowserUiState } from '../shared/browser'
 import type {
   ChatSendRequest,
@@ -1510,6 +1511,18 @@ const api = {
       ipcRenderer.on('taskboard:changed', listener)
       return () => ipcRenderer.removeListener('taskboard:changed', listener)
     }
+  },
+  /**
+   * 事项总览（只读聚合）。见 `main/services/items-overview.ts` 与 `shared/items-overview.ts`。
+   *
+   * 单独一个 `items:` 命名空间，不塞进 `board` 或 `chat`：它跨这两个域取数（会话清单 + 看板卡），
+   * 挂在任何一边都会让那一边的语义变糊。
+   *
+   * 没有 `onChanged`：这条通道只读、主进程不广播，何时重取由界面自己定（切回总览、回合结束时）。
+   */
+  items: {
+    /** 一次拿到：各会话当前清单 + 看板未结卡 + 最近结项（`staleDays` 天以内）。 */
+    overview: (): Promise<ItemsOverview> => ipcRenderer.invoke('items:overview')
   },
   /**
    * 系统剪贴板纯文本读写（走主进程原生 clipboard）。

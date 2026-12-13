@@ -28,9 +28,18 @@
  */
 import { useI18n } from '../i18n/i18n'
 
-/** 七个固定页签 + 结项（仅结项卡出现）。顺序即显示顺序：读这张卡从「要做什么」开始，
+/** 八个固定页签 + 结项（仅结项卡出现）。顺序即显示顺序：读这张卡从「要做什么」开始，
     然后是「拆成了什么」，最后是留痕面；结项页签由 `BoardCardTabs` 依据 `closed` 前插在最前。 */
-export type BoardCardTab = 'desc' | 'kids' | 'decisions' | 'commits' | 'verify' | 'activity' | 'comments' | 'closeout'
+export type BoardCardTab =
+  | 'desc'
+  | 'features'
+  | 'kids'
+  | 'decisions'
+  | 'commits'
+  | 'verify'
+  | 'activity'
+  | 'comments'
+  | 'closeout'
 
 export function BoardCardTabs({
   tab,
@@ -39,9 +48,11 @@ export function BoardCardTabs({
   commits: commitCount,
   verifications: verifyCount,
   comments: commentCount,
+  features,
   kids,
-  isChild,
   closed,
+  category,
+  hideKids = false,
   renderPane
 }: {
   /** 决策条数。**为 0 时页签不显示数字**，但页签本身仍在。 */
@@ -51,21 +62,23 @@ export function BoardCardTabs({
   verifications: number
   comments: number
   /**
-   * 子卡条数。**页签恒定存在**：父卡、以及没有子卡的卡，都显示这个页签。
+   * 功能点条数（`card.features` 的长度）。**为 0 时页签仍在、只是不带数字**：
+   * 「这张卡一件件列出来了没有」本身是有效信息，页签忽隐忽现会让位置跳动。
+   */
+  features: number
+  /**
+   * 子卡条数。**`0` 时这个页签整个不出现**（Deva-36 改的口径，与文件头边界 3 相反——原因见下）。
    *
-   * ⚠️ 这条不是可有可无：页签数量随数据变化的话，用户每次开卡都要重新找
-   * 「评论」在哪（原文见文件头第 3 条边界）。所以「这张卡没有子卡」时
-   * 不是把页签去掉，而是点进去给空态。
+   * 旧规则是「页签恒定存在，没有子卡就点进去给空态」，前提是**每张卡都可能是父卡**。
+   * 现在分层了：子卡自己不可能有子卡（协议只准一层），叶子需求也没有——
+   * 对这两种卡，「子卡」页签是个永远空的假入口，用户会以为点进去能加。
+   * 所以改成「只有真有子卡才出现」。
+   *
+   * 位置跳动这一条仍要顾：`kids` 只在「这张卡拆出了子卡」之后才从 0 变正数，
+   * 那是一次真实的写入、用户正盯着看，页签多出来不构成「每次开卡都要重新找页签」。
+   * 注意它**比「结项」约束更强**：结项是终态，子卡数是过程，可能来回变（子卡删光又变 0）。
    */
   kids: number
-  /**
-   * 当前卡**自己**是子卡（`parentId` 非空）时为真。
-   *
-   * 子卡没有自己的子项（只许一层），所以它的「子项」页签里写的不是空态，
-   * 而是说清「这块是子项，不再往下拆」。用两句话区分两种「没有」：
-   * 「还没拆」和「不许再拆」是不同的事，混成同一句会让人以为可以加。
-   */
-  isChild: boolean
   /**
    * 卡是否已结项（`card.closedAt` 存在）。**仅在为真时**最前面多出「结项」页签。
    *
@@ -74,6 +87,23 @@ export function BoardCardTabs({
    * 的跳位问题；而不放白占一个几乎永远空的「结项」页签，对在办的卡才是噪音。
    */
   closed: boolean
+  /**
+   * 这是一张**归类**（`cardType === 'category'`，Deva-36 第十四批）。
+   *
+   * 归类的页签是「描述 / 子卡 / 决策 / 动态 / 评论」：**没有功能点、提交、验收** ——
+   * 那三样都由子卡各自承担，归类上再列一遍就是两套账（决策记录
+   * `notes/implemented/2026-12-11-board-category-separation.md`）。
+   * 另外归类的「子卡」页签**恒定出现**（哪怕 0 张）：它是往归类里加东西的唯一入口，
+   * 藏起来就成了空壳。
+   */
+  category?: boolean
+  /**
+   * 归类**详情页**专用：页签里去掉「子卡」。
+   *
+   * 详情页的左栏就是子卡清单（按列分组、可点进每张卡），页签再挂一个「子卡」
+   * 是同一份数据两条入口。卡面 / 其它复用 `BoardCardTabs` 的地方不传，行为不变。
+   */
+  hideKids?: boolean
   /**
    * 按页签渲染面板。**传函数而不是 ReactNode 映射**：四个面板若都先构造好，
    * 没显示的三块照样跑一遍 JSX 构造（评论 28 条那种会白跑），
@@ -97,14 +127,25 @@ export function BoardCardTabs({
 }): React.JSX.Element {
   const { t } = useI18n()
 
+  /* 归类能看的页签（顺序与人读的顺序一致）：描述 → 子卡 → 决策 → 动态 → 评论。
+     `-1` = 不带数字：描述没计数；子卡的条数走下面分支单独给。 */
+  const CATEGORY_PANES: ReadonlyArray<BoardCardTab> = ['desc', 'kids', 'decisions', 'activity', 'comments']
+
   const PANES: Array<[BoardCardTab, string, number]> = [
     /* 结项**仅结项卡出现、无计数、放最前**：终态卡最想先看「当初留下了什么」。 */
     ...(closed ? ([['closeout', t('cf.board.closeoutClosedTab'), -1]] as Array<[BoardCardTab, string, number]>) : []),
     /* 描述**没有计数字**：它要么有内容要么没有，一个数字不提供额外信息。 */
     ['desc', t('cf.board.fieldDescription'), -1],
-    /* 子项**恒定存在**（哪怕是子卡自己）。子卡这一页换成「功能点」——子卡不可能有子卡，
-       那一页原本是死区（见 `BoardCardDetail.renderKids`）；功能点数在页内标题显示，页签不带数字。 */
-    ['kids', isChild ? t('cf.board.featurePointsTab') : t('cf.board.kidsTab'), isChild ? 0 : kids],
+    /* 功能点**独立成一个页签**（#29）：真值是 `card.features` 字段，与「子卡」是两件事，
+       不再共用一个页签。页签恒定存在（计数为 0 只是不带数字，见文件头边界 3）。
+       放在「子卡」之前：先看「这张卡自己要做哪几件事」，再看「拆成了哪几张卡」。 */
+    ['features', t('cf.board.featurePointsTab'), features],
+    /* 子卡**只在 `kids > 0` 时出现**（Deva-36）：子卡自己没有子卡、叶子需求也没有，
+       常驻一个永远空的页签是假入口。旧注释「页签恒定存在防止位置跳动」的前提
+       （所有卡都可能是父卡）已经随分层失效，理由见 `kids` 参数上的说明。 */
+    ...(kids > 0 || category
+      ? ([['kids', t('cf.board.kidsTab'), kids]] as Array<[BoardCardTab, string, number]>)
+      : []),
     ['decisions', t('cf.board.decisions'), decisionCount],
     ['commits', t('cf.board.commits'), commitCount],
     ['verify', t('cf.board.verifyTab'), verifyCount],
@@ -114,6 +155,13 @@ export function BoardCardTabs({
     ['comments', t('cf.board.comments'), commentCount]
   ]
 
+  /* 归类：按白名单削，而不是「在每一项上加 if」——白名单漏掉一项是「少显示」，
+     黑名单写反是「把工作项才有的页签漏给归类」。子卡页签在归类上恒定出现。
+     例外是归类**详情页**：那一屏子卡已提成左栏主位（`hideKids`），页签里再来一个是同一份数据两处入口。 */
+  const panes = category
+    ? PANES.filter(([key]) => CATEGORY_PANES.includes(key) && !(hideKids && key === 'kids'))
+    : PANES
+
   function pick(next: BoardCardTab): void {
     if (next === tab) return
     onTabChange(next)
@@ -122,7 +170,7 @@ export function BoardCardTabs({
   return (
     <>
       <div className="bd__tabs" role="tablist">
-        {PANES.map(([key, label, n]) => (
+        {panes.map(([key, label, n]) => (
           <button
             key={key}
             type="button"

@@ -163,6 +163,8 @@ export function saveSubagent(rec: SubagentRecord): void {
 
 function dropRecord(sessionId: string, id: string): void {
   records.delete(key(sessionId, id))
+  // 排队消息跟着记录一起作废：记录都没了，那些消息再没有能交给的对象。
+  followups.delete(key(sessionId, id))
   loadIndex(sessionId).delete(id)
   const file = recordFile(sessionId, id)
   if (file) {
@@ -191,6 +193,53 @@ export function isSubagentBusy(sessionId: string, id: string): boolean {
   return busy.has(key(sessionId, id))
 }
 
+export interface SubagentFollowup {
+  text: string
+}
+
+/** 单个子智能体待处理追加消息的上限（对标 Claude Code 接收侧最多排 50 条，这里留一半余量）。 */
+export const FOLLOWUP_LIMIT = 20
+
+/*
+ * 运行中追加消息的队列：**只在内存里**，不落盘。
+ *
+ * 为什么不持久化：排队消息的生命周期只有「当前这一步跑完」这么长，进程重启时那条子智能体回合本身已经没了，
+ * 把消息捞回来也无处可交（重新起一轮跑它等于凭空续命）。代价是重启会丢已排队的消息，这是明知的选择。
+ *
+ * 与 `busy` 放在一起，是因为生命周期完全一致：记录被删（剪枝 / 删会话 / 超上限淘汰）时队列必须一起清掉，
+ * 否则 key 会一直挂在内存里。
+ */
+const followups = new Map<string, SubagentFollowup[]>()
+
+/**
+ * 给正在运行的子智能体排一条消息。满了返回 error（不静默丢），否则返回排完之后的条数。
+ * 不做去重：同一句话被发两次是两次真实的追加请求。
+ */
+export function enqueueFollowup(
+  sessionId: string,
+  id: string,
+  item: SubagentFollowup
+): { queued: number } | { error: string } {
+  const k = key(sessionId, id)
+  const list = followups.get(k) ?? []
+  if (list.length >= FOLLOWUP_LIMIT)
+    return {
+      error: `子智能体 ${id} 的待处理消息已满（上限 ${FOLLOWUP_LIMIT} 条），这条没有排进去；等它处理完当前的工作再发。`
+    }
+  list.push(item)
+  followups.set(k, list)
+  return { queued: list.length }
+}
+
+/** 取走并清空该子智能体的待处理消息（取用即消费，与 pendingNotices 的 takeNotices 同语义）。 */
+export function takeFollowups(sessionId: string, id: string): SubagentFollowup[] {
+  const k = key(sessionId, id)
+  const list = followups.get(k)
+  if (!list || list.length === 0) return []
+  followups.delete(k)
+  return list
+}
+
 export function setSubagentBusy(sessionId: string, id: string, on: boolean): void {
   if (on) busy.add(key(sessionId, id))
   else busy.delete(key(sessionId, id))
@@ -215,7 +264,10 @@ export function pruneSubagents(sessionId: string, liveToolIds: Set<string>): voi
 
 /** 删会话 / 清空对话：整目录删除并清掉内存缓存。 */
 export function removeSessionSubagents(sessionId: string): void {
-  for (const id of loadIndex(sessionId).keys()) records.delete(key(sessionId, id))
+  for (const id of loadIndex(sessionId).keys()) {
+    records.delete(key(sessionId, id))
+    followups.delete(key(sessionId, id))
+  }
   indexes.delete(sessionId)
   const dir = sessionDir(sessionId)
   if (!dir) return

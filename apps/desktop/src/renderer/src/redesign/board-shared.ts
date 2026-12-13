@@ -84,6 +84,82 @@ export function isLastColumn(col: RendererColumn): boolean {
   return !isCancelColumn(col) && nextColumnOf(col) === null
 }
 
+/* ══════════════════════ 层级：归类 / 需求（Deva-36） ══════════════════════ */
+
+/**
+ * 这张卡是不是**归类**（原「父卡」）。判据是显式字段 `cardType`，**不看它有没有子卡**。
+ *
+ * 为什么从「有子卡」改成字段（Deva-36 第十四批，见
+ * `notes/implemented/2026-12-11-board-category-separation.md`）：派生式身份会**漂移** ——
+ * 同一张卡今天没子卡就进列当普通卡，明天挂了子卡就出列变左栏的归类；把最后一张子卡移走，
+ * 它当场从左栏消失、带着旧 `column` 跳回列里（用户看到的「普通卡跟归类混杂在一起」）。
+ * 8 个主流工具里 0 个用「有无子项」决定对象身份，容器一律不进工作项列表。
+ *
+ * **缺失即工作项**：`cardType` 目前是可选字段（接主进程时改必有），不写 `?? 'item'` 兜底 ——
+ * `=== 'category'` 这一句已经覆盖了缺失的情形，再兜一层只是多一种写法。
+ *
+ * 接主进程后改成 import `main/` 的同名判据，删掉这里。
+ */
+export function isCategory(card: BoardCard): boolean {
+  return card.cardType === 'category'
+}
+
+/**
+ * 这张卡**下面有没有子卡** —— 只回答「有没有」，**不再是身份判据**（那是 `isCategory`）。
+ *
+ * 展示用：归类的 `N/M` 进度、左栏「解散归类」、mock 删卡前的「先摘出子卡」校验。
+ * 归类即使子卡被全部移走也还是归类（`cardType` 没变），只是这张卡下面空了。
+ *
+ * 入参是最小形状 `{ id }[]`：mock（`dev-mock/bridge.ts`）手里的卡是
+ * `Record<string, unknown>`，套不进 `BoardCard[]`，但它需要与界面同一条判据 ——
+ * 界面按 A 算、mock 按 B 算，就会出现「mock 允许拖、界面不显示那张卡」这类对不上的现象。
+ */
+export function hasChildren(
+  card: { id?: unknown },
+  allCards: readonly { id?: unknown; parentId?: unknown }[]
+): boolean {
+  return allCards.some((c) => c.parentId === card.id)
+}
+
+/**
+ * 子卡状态的四个值。**与协议 `BoardCard.childState` 同形**（`shared/board-protocol.ts:863`）。
+ *
+ * 为什么在渲染层单列一个名字：这个值有四个界面消费方（卡面归属行、归类详情页的行内动作、
+ * 归类的 `N/M` 进度、详情页的完成计数），各写 `'pending' | 'doing' | 'done' | 'dropped'`
+ * 迟早有一处漏加。留在这里让它们共用一个类型。
+ */
+export type BoardKidState = 'pending' | 'doing' | 'done' | 'dropped'
+
+/**
+ * 归类的完成进度：子卡**全部结算**（done / dropped，且未搁置）才叫做完。
+ *
+ * 口径与 `BoardCardChildren.isChildSettled` 完全一致，**不另立一套**：
+ * 搁置中的子卡不算完成（它可能解冻后继续做，算进来会让「4/4 做完，可以结项」提前出现）。
+ * 这里不 import `isChildSettled` 是为了让本文件不依赖组件文件（依赖方向：组件 → shared）。
+ *
+ * @returns `settled` 已结算数 / `total` 子卡总数。`total` 为 0 时调用方不该显示进度。
+ */
+export function categoryProgress(kids: BoardCard[]): { settled: number; total: number } {
+  let settled = 0
+  for (const k of kids) {
+    if (k.shelvedAt) continue
+    const s = k.childState ?? 'pending'
+    if (s === 'done' || s === 'dropped') settled++
+  }
+  return { settled, total: kids.length }
+}
+
+/**
+ * 子卡 → 它所属的归类（父卡）。没有父卡、或父卡不在这一批卡里（手改过文件）时返回 `null`。
+ *
+ * 为什么要有「父卡不在」这一支：`cards` 是当前项目的全量卡，但子卡的 `parentId` 可能指向
+ * 一张已结项 / 已删的卡。那时卡面不能写「属于 #undefined」，退回不显示归属行。
+ */
+export function parentOf(card: BoardCard, allCards: BoardCard[]): BoardCard | null {
+  if (!card.parentId) return null
+  return allCards.find((c) => c.id === card.parentId) ?? null
+}
+
 /* ══════════════════════ 决策失效 → 退回建议（W3） ══════════════════════ */
 
 /**
@@ -520,101 +596,6 @@ function firstLine(text: string): string {
  * 的量；再多就点「加载更多」，而不是给时间线装虚拟滚动（那是列表组件的事，这里不值得）。
  */
 export const TIMELINE_PAGE = 50
-
-/**
- * 描述正文里的一条任务项（`- [ ]` / `- [x]`）。
- * `index` 是「在全部任务项里的序号」（不是行号）；`line` 是原始行号（0 基，`split('\n')` 的坐标）。
- */
-export interface TaskItem {
-  index: number
-  line: number
-  checked: boolean
-  text: string
-}
-
-/**
- * 把描述正文解析成任务项列表（`- [ ]` / `- [x]`）。
- *
- * **这是任务清单的唯一解析入口**：`taskProgress` 也走它，两处（进度计数 / 功能点清单）
- * 永远同一来源，不会出现「两个数字对不上」的第二份真值。
- *
- * 容错口径（实测这三类都要算上）：
- * - `- [x]`（小写）与 `- [X]`（大写）都算勾上
- * - `*` / `+` 作为列表符号也接受（Markdown 三者等价）
- * - **缩进的子项也算**（`  - [ ] 子步骤`），否则嵌套清单的进度会漏
- * - 行内代码/围栏代码块里的 `- [ ]` **不算**：那不是任务项，只是文本
- */
-export function taskItems(md: string): TaskItem[] {
-  const out: TaskItem[] = []
-  let inFence = false
-  md.split('\n').forEach((line, lineNo) => {
-    /* 围栏代码块开关：``` 或 ~~~ 起止。块内一切都是文本，不可能是任务项。 */
-    if (/^\s*(```|~~~)/.test(line)) {
-      inFence = !inFence
-      return
-    }
-    if (inFence) return
-    /* 去掉行内代码再匹配：`- [ ]` 若被反引号包着就是示例文本，不是任务。 */
-    const bare = line.replace(/`[^`]*`/g, '')
-    const m = /^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+\S/.exec(bare)
-    if (!m) return
-    out.push({
-      index: out.length,
-      line: lineNo,
-      checked: m[1] !== ' ',
-      /* 文本取**原始行**去掉列表前缀，保留行内 Markdown（与正文同源，不另做渲染决策）。 */
-      text: line.replace(/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/, '')
-    })
-  })
-  return out
-}
-
-/**
- * 描述正文里任务列表的进度（`- [ ]` / `- [x]`）。
- *
- * ⚠️ **这不是功能点的真值**（#29 拍板）。功能点已独立成字段 `BoardCard.features`，真值在那边：
- * 「描述是纯文本叙述，功能点是结构化字段，两者分开」（用户原话：「描述你又不一定只能有编辑区，
- * 不能多加个组件引用功能点里面的内容吗？你一定要显示在文本里面吗」）。
- *
- * 本函数 + `taskItems` 只服务**过渡期**的存量正文：老对话 / 老描述里还留着 `- [ ]` 列表，
- * 主进程载入期已把可迁移的那部分抽进 `features`（`migrateFeaturesIntoFields`），
- * 剩下的（围栏代码块里的示例、用户后手写进正文的）界面仍按文本渲染。界面改完读 `features`
- * 之后，这一组函数就该删掉。
- *
- * **曾经的注释说「步骤已并入描述正文（用户：删独立区块，步骤进描述）」——那条已被 #29 推翻**，
- * 别再照它把功能点塞回正文。
- *
- * 返回 `null` 表示「正文里没有任务列表」——调用方据此**不显示计数**（不要显示 `0/0`）。
- */
-export function taskProgress(md: string): { done: number; total: number } | null {
-  const items = taskItems(md)
-  if (!items.length) return null
-  return { done: items.filter((i) => i.checked).length, total: items.length }
-}
-
-/**
- * 切换第 `index` 条任务项的勾选状态，**只改那一行**的 `[ ]` / `[x]`：
- * 不改缩进、不改列表符号、不重排、不动其它文本与 Markdown 结构。
- *
- * **为什么按序号而不按文本定位**：两条任务项文本可以完全相同（「- [ ] 测试」出现两次），
- * 按 `indexOf(text)` 首次匹配会永远改到第一条。这里直接拿 `taskItems` 给出的**行号**定位，
- * 天然区分重复文本。
- *
- * 纯函数、幂等：同一输入连调两次，第二次因为状态已变会切回去（调用方按当前勾选态调用即可），
- * 不做额外状态缓存。
- */
-export function toggleTaskItem(md: string, index: number): string {
-  const items = taskItems(md)
-  const target = items[index]
-  if (!target) return md
-  const lines = md.split('\n')
-  /* 锚在行首，只替换第一个 `[ ]`/`[x]` 里的那个字符；后面的一切原样保留。 */
-  lines[target.line] = lines[target.line].replace(
-    /^([ \t]*[-*+][ \t]+\[)([ xX])(\])/,
-    (_m, head: string, mark: string, tail: string) => head + (mark === ' ' ? 'x' : ' ') + tail
-  )
-  return lines.join('\n')
-}
 
 /* ══════════════════════ 停滞（stale） ══════════════════════ */
 

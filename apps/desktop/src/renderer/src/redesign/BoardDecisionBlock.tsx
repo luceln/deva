@@ -922,9 +922,12 @@ export function BoardDecisionBlock({
         <h2 className="bd__dsechdtxt">
           {t('cf.board.decisionSection')}
           <span className="bd__dseccount">{decisions.length}</span>
-          {/* 标题词右边那行「最近操作时间」由外面传进来（本组件不判时间，见 `BoardCardDetail.blockNoteFor`）。 */}
-          {headNote}
         </h2>
+        {/* 「最近操作时间」**必须在 `<h2>` 外面**。放进 h2 里时它继承 h2 的排版盒，
+            实测落在 x=429/y=332，而其它五个页签是 x=414/y=325 —— 同一句话六个页签
+            三个位置（用户反馈「多少天没动，位置怎么不同页签位置不同」）。
+            放在 `.bd__dsechd` 的直接子层，与提交 / 评论 / 动态三个页签同构。 */}
+        {headNote}
         <SortSeg ariaLabel={t('cf.board.activitySortLabel')} newestFirst={newestFirst} onChange={setNewestFirst} />
       </div>
       <DecisionFilterBar decisions={decisions} filter={effective} onChange={setFilter} />

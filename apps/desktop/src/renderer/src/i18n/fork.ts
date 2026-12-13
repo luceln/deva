@@ -454,6 +454,33 @@ export const forkZhCN = {
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
      * 列名与「谁负责」是本面自己的词，不复用 tasks.*（那是定时任务，语义不同）。
      */
+    /*
+     * 事项总览（redesign/ItemsOverviewPane.tsx）：左栏的「最近事项」面板，数据跨会话与看板两边。
+     * **不挂在 `cf.board.*` 下**——它不是看板的一面，挂在看板名字下会让人以为它只关于看板。
+     */
+    items: {
+      title: '最近事项',
+      groupWait: '等你处理',
+      groupActive: '进行中',
+      groupDone: '最近完成',
+      /* 阈值来自主进程的 `staleDays`（`STALE_DAYS`），界面不写死 7，只留占位。 */
+      groupStale: '{n} 天以上没动',
+      /* 「等你处理」这组只说清三件事：卡只取待澄清列（其他列等拍板的卡不在此列）、
+         会话那半边是真信号（有提问或计划待你回答）、会话只覆盖本次运行打开过的。
+         不写这些就等于暗示「全局所有卡都在这儿」。 */
+      scopeSessions: '卡只含待澄清列；会话含提问或计划待你答的（仅本次运行打开过的）',
+      empty: '还没有在推进的事。在对话里聊起一件以后，这里会列出来。',
+      loadFailed: '读不到事项总览',
+      retry: '重试',
+      more: '还有 {n} 条',
+      running: '在跑',
+      today: '今天',
+      daysAgo: '{n} 天前',
+      doneAgo: '{n} 天前完成',
+      childCount: '{n} 个子卡',
+      claimed: '在做：{name}',
+      todoProgress: '{done}/{total}'
+    },
     board: {
       tab: '看板',
       title: '看板',
@@ -582,13 +609,141 @@ export const forkZhCN = {
       kidDropped: '已废弃',
       kidShelved: '已搁置',
       kidShelvedFrom: '已搁置（原：{state}）',
+      /* 子卡行的两个动作：搁置 / 解冻。**文案不带「子卡」二字**——它就在子卡行上，
+         主语是那一行，加上去反而像在说别的卡。 */
+      kidShelve: '搁置',
+      kidUnshelve: '解冻',
+      kidStateMenu: '改状态',
       /* 父卡这页是「子卡」列表；子卡那页换成「功能点」（见 BoardCardDetail.renderKids）。
          标题用「子卡」比「子项」准确：这一页装的是真卡片，不是抽象条目。 */
       kidsTab: '子卡',
       kidsEmpty: '还没有拆出子卡',
+      /* ── 层级标识（Deva-36）──
+         术语：**「归类」只归到左栏那一组与主区面包屑里**——那是用户要点的入口，必须有名字；
+         卡面与详情页头部一律用中性表述（「属于 / 下有 N 张子卡」），
+         因为层级模型还没切，一上来写「归类」用户读不懂这词指什么。
+         两处都不许出现「父卡 / 子卡」这一对当标签用：「子卡」是既有术语、
+         「父卡」不是（界面里从来没这么叫过）。 */
+      /* 归类的左栏分组标题 + 面包屑根。 */
+      categoryGroup: '归类',
+      /* 左栏筛选区的可访问名（`role="group"` 没有名字时读屏只会念「组」）。 */
+      filtersLabel: '筛选',
+      /* 「筛选」小标题后面的生效数（第 4 版：数字不占控制条）。
+         仅作读屏文案，视觉上就是标题后跟一个数字。 */
+      filtersActive: '已启用 {n} 个筛选条件',
+      /* 详情页标题下的「+ 添加子卡」：归类之下加工作项的入口（第十四批起只对归类出现）。 */
+      addKid: '添加子卡',
+      /* 详情页头部徽标 / 新建对话框的类型选项：归类是一种**独立对象**，不是卡上的开关。 */
+      categoryTag: '归类',
+      /* 新建对话框最上面那一栏：先定「建归类还是建需求」。 */
+      addCardType: '建什么',
+      addCardTypeItem: '需求',
+      addCardTypeCategory: '归类',
+      /* 主区面包屑：`← 全部列`。返回全部列视图。 */
+      /* 归类视图面包屑：回到**这张归类自己的详情页**，带序号。只有一个占位符 `{seq}`。 */
+      categoryBackToDetail: '返回 #{seq}',
+      /* 归类详情页层级行里的「看板视图」：进这张归类名下需求的四列过滤视图。 */
+      categoryBoardView: '看板视图',
+      /* 归类视图标题条右端那颗按钮：进这张归类的详情页（第十七批）。 */
+      categoryOpenDetail: '归类详情',
+      /* 归类视图面包屑（第二十批）：退出筛选、回全部四列。**不带序号** —— 带 `#7` 会让人
+         以为要去「#7」那个地方，实际是离开它。 */
+      categoryBackAll: '全部看板',
+      /* 主区顶部的视图切换（第十六批）：需求看板 = 四列；归类看板 = 归类卡片网格。 */
+      viewTabsLabel: '主区视图',
+      viewItems: '需求看板',
+      viewCategories: '归类看板',
+      workspaceItems: '工作项看板',
+      backToItems: '返回工作项看板',
+      backToCancelled: '返回已取消',
+      searchCategories: '搜索归类',
+      retryLoad: '重试加载',
+      loadingItems: '正在加载看板',
+      expandDetail: '展开完整详情',
+      /* 归类看板一张归类都没有时的空态：必须说清下一步去哪建。 */
+      categoryBoardEmpty: '还没有归类。点「新建」，在「建什么」里选「归类」建一张。',
+      /* 归类卡上 0 张子卡时的进度说明。不写 `0/0`：它和满进度在空条上几乎一样，扫不出来。 */
+      categoryNoKids: '未拆解',
+      /* 归类卡底部：「最近活动 2 天前」。`{at}` 由 `activityLabel()` 给。 */
+      categoryLastActivity: '最近活动 {at}',
+      /* 卡面 / 详情页头部：子卡写「↳ 属于 #7 某标题」。只有一个占位符 `{card}`，
+         由调用方拼成 `#7 标题`——两个占位符会让「标题为空」时留下一个孤零零的 `#7 · `。 */
+      kidBelongsTo: '属于 {card}',
+      /* 卡面 / 详情页头部：归类写「下有 3 张子卡」。 */
+      categoryKids: '下有 {n} 张子卡',
+      /* ── 归类详情（两栏骨架 + 添加子卡弹层，第二十一批）────────────── */
+      /* 概览条左端：「5 张子卡」。与 `categoryKids`（下有 N 张子卡）分开：
+         概览条里前面没有主语，「下有」在这里读着接不上。 */
+      catdKidsCount: '{n} 张子卡',
+      /* 左栏的读屏名（`role=region`/`aside` 没有名字时只会念「区域」）。 */
+      catdKidsPane: '子卡',
+      /* 左栏空态：必须带下一步（去点上面的按钮），只说「还没有」不解决任何问题。 */
+      catdKidsEmpty: '还没有子卡，点上方「添加子卡」',
+      /* 归档只读态：没有添加入口，就别指向一个不存在的按钮。 */
+      catdKidsEmptyReadOnly: '这张归类下没有子卡',
+      /* 添加子卡弹层。 */
+      catdAddTitle: '添加子卡',
+      catdSearch: '搜索已有卡…',
+      catdExisting: '已有卡',
+      /* 行尾标记：这张卡已属于别的归类。**不禁用**，挂过来就是改归属。 */
+      catdInOther: '已在 #{seq}',
+      catdAddN: '添加 {n} 张',
+      catdAddOne: '添加',
+      catdOr: '或',
+      catdCreateNew: '新建一张子卡',
+      /* 候选为空（本板没有可挂的卡）与「搜索没命中」是两种情况，文案分开写。 */
+      catdNoCandidates: '没有可添加的卡，新建一张？',
+      catdNoMatch: '没有匹配的卡',
+      catdCancel: '取消',
+      /* 挂上成功后的提示：一次可能挂多张，说清挂了几张。 */
+      catdAddDone: '已添加 {n} 张子卡',
+      /* 左栏归类项与详情页头部的进度。与 `kidsProgress` 的「{done}/{total} 做完」分开：
+         左栏一行里前面已经有标题，再写「做完」会把宽度吃光（左栏只有 300px，减去内距不到 284px）。 */
+      categoryProgress: '{done}/{total}',
+      /* 跳到归类的 title（悬停说明这一下会去哪）。 */
+      categoryJump: '打开 #{seq} 查看这张归类',
+      /* 归类视图里，筛选后一张需求都不剩时的空态（与整板空态区分：
+         这张归类下确实有需求，只是都被筛掉了）。 */
+      categoryEmpty: '这张归类下没有匹配的需求',
+      /* 归类里**当前类型下一张都没有**（但它在别的类型下有子卡）。与上面那条的差别：
+         上面是「筛掉了」，这条是「这个板里本来就没有这个类型的内容」——
+         用户切到 Bug 视图点开一个只有需求的归类，要能立刻知道不是东西丢了。 */
+      categoryKindEmpty: '这个类型下没有内容，切回另一个类型看看',
+      /* 左栏归类组的第一项：不选任何归类 = 看全部列。
+         以前「取消选中」只能再点一次已选中的那条，属隐藏交互，用户发现不了。 */
+      categoryAll: '全部',
+      /* 左栏筛选控制条上那个按钮：「筛选 ∨」。 */
+      more: '更多',
+      /* 卡面 ⋯ 菜单 / 详情页归属行：把这张子卡从归类里摘出来，变回独立需求。 */
+      detachFromCategory: '移出归类',
+      detachDone: '已移出归类，它现在是独立需求',
+      detachFailed: '无法把这张卡移出归类',
+      /* 左栏归类项的 ⋯ 菜单：解散 = 把所有子卡摘出来，归类本身留成普通需求。 */
+      dissolveCategory: '解散归类',
+      dissolveConfirm: '解散后，名下 {n} 张需求会变回独立需求，这张归类本身保留为普通需求。继续吗？',
+      dissolveDone: '已解散，{n} 张需求已变回独立需求',
+      dissolveFailed: '无法解散这个归类',
+      /* 归类视图里把需求拖进来 = 改它的归属（`assignChild`），成功后告知落到了哪张归类。
+         带卡号 + 标题：拖放这种手势最容易「看着像成功了，其实没动」，
+         把结果说出来用户才知道改的是哪一张。 */
+      assignDone: '已归到 #{seq} {title} 名下',
+      assignFailed: '无法改这张卡的归属',
+      /* 子卡状态 / 搁置的失败兜底。后端给了具体理由时用后端那句（「已搁置，先解冻再改状态」），
+         这条只在后端没给话时用。 */
+      kidStateFailed: '无法改这张子卡的状态',
       /* 子卡没有功能点时引导去描述里加清单 —— 功能点的唯一来源是描述正文的 `- [ ]`。 */
       featurePointsTab: '功能点',
-      featurePointsEmpty: '还没有功能点，在描述里用 - [ ] 加清单',
+      /* 空态只陈述事实 + 指路：**不再教「在描述里用 - [ ] 加清单」**——真值已改成
+         独立字段（#29），描述正文里写清单已经不会被当功能点读，那句话会把人引到错的地方。 */
+      featurePointsEmpty: '还没有功能点',
+      featureProgress: '{done}/{total}',
+      featureAdd: '加一条功能点',
+      featureEmptyAction: '加一条',
+      featureDrop: '不做',
+      featureDropReason: '为什么不做（可不填）',
+      featureRestore: '恢复为待办',
+      featureDelete: '删除这条功能点',
+      featureEditHint: '点击修改内容',
       /* 窄条专用的 `emptyColNarrow` 已删：空列不再收窄，所有空列都写「暂无卡片」。 */
       emptyBoard: '这张板上还没有卡',
       /* 筛出 0 张时的空态。现在有三个可叠加的条件，点名「哪个筛选下没有」做不到
@@ -1053,7 +1208,7 @@ export const forkZhCN = {
       imageBroken: '图片已失效',
       addCardTitle: '标题',
       addCardTitlePlaceholder: '一句话说清要做什么',
-      addCardKind: '类型',
+      addCardKind: '所属板',
       addCardOwner: '负责人',
       addCardDraft: '先建成草稿',
       addCardSubmit: '创建',
@@ -1190,6 +1345,11 @@ export const forkZhCN = {
          展开按钮上带条数，不展开也知道这一卡要处置多少。 */
       decisionBatchExpand: '展开 {n} 条',
       decisionBatchCollapse: '收起',
+      /* 输入框上方的待确认停靠区（决策聚合卡 + 待确认 F 卡）。标题是**区块名**，条数在徽标里，
+         所以这里不带 `{n}`：同一个数字出现两次只会让人怀疑哪个是对的。 */
+      pendingDockTitle: '待你确认',
+      pendingDockExpand: '展开',
+      pendingDockCollapse: '收起',
       /* 全部否决：**作用于所有条目、不看勾选**。勾选是为「挑几条确认」准备的，
          想整批否决时不该被迫先勾一遍。破坏性操作，二次确认框里写清条数。 */
       decisionBatchReject: '全部否决 ({n})',
@@ -1887,6 +2047,27 @@ export const forkEn = {
       decideFailed: 'Could not find this handoff; the conversation may have changed',
       decideCompacting: 'This conversation is being compacted; try again once it finishes'
     },
+    /* Items overview (redesign/ItemsOverviewPane.tsx): reads chats and the board both,
+       so it does not live under `cf.board.*`. */
+    items: {
+      title: 'Recent items',
+      groupWait: 'Needs you',
+      groupActive: 'In progress',
+      groupDone: 'Recently done',
+      groupStale: 'Idle for over {n} days',
+      scopeSessions: 'Cards: clarify column only. Chats: question or plan awaiting your answer (opened this run only).',
+      empty: 'Nothing in progress yet. Once you start something in a chat, it shows up here.',
+      loadFailed: 'Could not load the overview.',
+      retry: 'Retry',
+      more: '{n} more',
+      running: 'Running',
+      today: 'today',
+      daysAgo: '{n}d ago',
+      doneAgo: 'done {n}d ago',
+      childCount: '{n} sub-cards',
+      claimed: 'On it: {name}',
+      todoProgress: '{done}/{total}'
+    },
     /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
     board: {
       tab: 'Board',
@@ -1981,10 +2162,81 @@ export const forkEn = {
       kidDropped: 'Dropped',
       kidShelved: 'Shelved',
       kidShelvedFrom: 'Shelved (was: {state})',
+      kidShelve: 'Shelve',
+      kidUnshelve: 'Unshelve',
+      kidStateMenu: 'Change state',
       kidsTab: 'Sub-cards',
       kidsEmpty: 'No sub-cards yet',
+      categoryGroup: 'Groups',
+      filtersLabel: 'Filters',
+      filtersActive: '{n} filters active',
+      addKid: 'Add sub-card',
+      categoryTag: 'Category',
+      addCardType: 'Create',
+      addCardTypeItem: 'Item',
+      addCardTypeCategory: 'Category',
+      categoryBackToDetail: 'Back to #{seq}',
+      categoryBoardView: 'Board view',
+      categoryOpenDetail: 'Category details',
+      categoryBackAll: 'All items',
+      viewTabsLabel: 'Main view',
+      viewItems: 'Items board',
+      viewCategories: 'Category board',
+      workspaceItems: 'Items board',
+      backToItems: 'Back to items board',
+      backToCancelled: 'Back to cancelled',
+      searchCategories: 'Search groups',
+      retryLoad: 'Retry loading',
+      loadingItems: 'Loading board',
+      expandDetail: 'Open full details',
+      categoryBoardEmpty: 'No categories yet. Click "New" and pick "Category".',
+      categoryNoKids: 'Not broken down',
+      categoryLastActivity: 'Last active {at}',
+      kidBelongsTo: 'Under {card}',
+      categoryKids: '{n} sub-cards',
+      catdKidsCount: '{n} sub-cards',
+      catdKidsPane: 'Sub-cards',
+      catdKidsEmpty: 'No sub-cards yet — use "Add sub-card" above',
+      catdKidsEmptyReadOnly: 'This category has no sub-cards',
+      catdAddTitle: 'Add sub-card',
+      catdSearch: 'Search existing cards…',
+      catdExisting: 'Existing cards',
+      catdInOther: 'In #{seq}',
+      catdAddN: 'Add {n}',
+      catdAddOne: 'Add',
+      catdOr: 'or',
+      catdCreateNew: 'Create a new sub-card',
+      catdNoCandidates: 'No cards to add here. Create one?',
+      catdNoMatch: 'No matching cards',
+      catdCancel: 'Cancel',
+      catdAddDone: 'Added {n} sub-cards',
+      categoryProgress: '{done}/{total}',
+      categoryJump: 'Open #{seq} to see this group',
+      categoryEmpty: 'No matching requests in this group',
+      categoryKindEmpty: 'Nothing of this type here — switch back to check the other type',
+      categoryAll: 'All',
+      more: 'More',
+      detachFromCategory: 'Move out of group',
+      detachDone: 'Moved out of the group — it is a standalone request now',
+      detachFailed: 'Could not move this card out of the group',
+      dissolveCategory: 'Dissolve group',
+      dissolveConfirm:
+        '{n} requests will become standalone requests; the group card itself stays as a regular request. Continue?',
+      dissolveDone: 'Group dissolved — {n} requests are standalone now',
+      dissolveFailed: 'Could not dissolve this group',
+      assignDone: 'Moved under #{seq} {title}',
+      assignFailed: 'Could not change which group this card belongs to',
+      kidStateFailed: 'Could not change this sub-card state',
       featurePointsTab: 'Features',
-      featurePointsEmpty: 'No feature points yet. Add a - [ ] checklist in the description.',
+      featurePointsEmpty: 'No feature points yet',
+      featureProgress: '{done}/{total}',
+      featureAdd: 'Add a feature point',
+      featureEmptyAction: 'Add',
+      featureDrop: 'Not doing',
+      featureDropReason: 'Why not (optional)',
+      featureRestore: 'Restore to to-do',
+      featureDelete: 'Delete this feature point',
+      featureEditHint: 'Click to edit',
       emptyBoard: 'No cards on this board yet',
       /* Three stackable filter conditions cannot be named in one sentence
          ("search for key AND over 7 days AND no report"), so this just says
@@ -2332,7 +2584,7 @@ export const forkEn = {
       imageBroken: 'This image is no longer available',
       addCardTitle: 'Title',
       addCardTitlePlaceholder: 'One line on what needs doing',
-      addCardKind: 'Kind',
+      addCardKind: 'Board',
       addCardOwner: 'Owner',
       addCardDraft: 'Save as draft first',
       addCardSubmit: 'Create',
@@ -2437,6 +2689,9 @@ export const forkEn = {
       decisionBatchKeepTip: 'Unconfirmed ones stay here',
       decisionBatchExpand: 'Show {n}',
       decisionBatchCollapse: 'Collapse',
+      pendingDockTitle: 'Waiting for you',
+      pendingDockExpand: 'Expand',
+      pendingDockCollapse: 'Collapse',
       decisionBatchReject: 'Reject all ({n})',
       decisionBatchRejectTitle: 'Reject all {n} decision candidates?',
       decisionBatchRejectBody: 'Rejected candidates are written to this card’s decisions as rejected; you can add the reason later on the card page. This cannot be undone.',

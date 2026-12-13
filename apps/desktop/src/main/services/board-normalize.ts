@@ -72,6 +72,7 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'seq',
   'title',
   'kind',
+  'cardType',
   'column',
   'projectId',
   'draft',
@@ -377,6 +378,17 @@ export function normalizeCard(raw: unknown): BoardCard | null {
     seq: num(r.seq) ?? 0,
     title: typeof r.title === 'string' && r.title.trim() ? r.title : '（未命名）',
     kind,
+    /*
+     * 归类 / 工作项（协议 `BoardCard.cardType`）。**只放行 `'category'`**，其余（缺失、`'item'`、
+     * 非法值）一律不输出。
+     *
+     * 为什么只写 `'category'`：缺失按 `'item'` 解释，所以把 `'item'` 也写回等于给每一张老卡
+     * 凭空添一个字段，`persist()` 之后 `board.json` 全体变样；非法值写回则会让渲染层按未知类别
+     * 分支什么都不画（与上面评论 `kind` 的归一同一个道理）。
+     *
+     * 与 `kind`（板归属 req/bug）正交：`kind: 'bug'` 的卡照样可以是 `cardType: 'item'`。
+     */
+    ...(r.cardType === 'category' ? { cardType: 'category' as const } : {}),
     column,
     /* 项目归属：只有非空字符串才写回。旧数据没有这个键时**不补默认值**——
        补了会让 `persist()` 把 `projectId: 'default'` 落到每一张旧卡上，

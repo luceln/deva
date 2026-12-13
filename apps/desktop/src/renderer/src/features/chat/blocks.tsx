@@ -705,10 +705,15 @@ export function BlockView({
   hint?: React.ReactNode
 }): React.JSX.Element | null {
   const { t } = useI18n()
-  /* 这张卡已被搬到滚动内容末尾（D 决策候选进了聚合卡 / 待确认 F 推进卡浮到末尾）时，原位置不再画，
-     否则同一张卡会出现两次、点了一张另一张还在。见 `DecisionBatchCard` 的 `floatingCardIds`。 */
+  /* 这张卡已被搬到输入框上方的停靠区（D 决策候选进了聚合卡 / F 推进卡 / C 草稿转正 / G 结项卡）时，
+     原位置不再画，否则同一张卡会出现两次、点了一张另一张还在。见 `DecisionBatchCard` 的 `floatingCardIds`。 */
   const floatingHidden = useDecisionHidden(
-    block.kind === 'reqdecision' || block.kind === 'reqadvance' ? block.id : ''
+    block.kind === 'reqdecision' ||
+      block.kind === 'reqadvance' ||
+      block.kind === 'reqdraft' ||
+      block.kind === 'reqcloseout'
+      ? block.id
+      : ''
   )
 
   if (block.kind === 'text') {
@@ -751,11 +756,11 @@ export function BlockView({
    * （缺省则不显跳转，与 `onOpenAutotask` 同一约定）。
    */
   if (block.kind === 'reqcard') return <ReqCreateCard block={block} />
-  if (block.kind === 'reqdraft') return <ReqDraftCard block={block} />
+  if (block.kind === 'reqdraft') return floatingHidden ? null : <ReqDraftCard block={block} />
   if (block.kind === 'reqdecision') return floatingHidden ? null : <ReqDecisionCard block={block} />
   if (block.kind === 'reqmove') return <ReqMoveNotice block={block} onOpenCard={onOpenReqCard} />
   if (block.kind === 'reqadvance') return floatingHidden ? null : <ReqAdvanceCard block={block} />
-  if (block.kind === 'reqcloseout') return <ReqCloseoutCard block={block} />
+  if (block.kind === 'reqcloseout') return floatingHidden ? null : <ReqCloseoutCard block={block} />
 
   if (block.kind === 'ask') {
     return <AskCard block={block} onAsk={onAsk} bare={bare} extra={extra} />
