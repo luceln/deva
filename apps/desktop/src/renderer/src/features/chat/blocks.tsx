@@ -1750,6 +1750,55 @@ function TimelinePlan({ block }: { block: Extract<ChatBlock, { kind: 'plan' }> }
 }
 
 /**
+ * 时间轴上已处置的决策候选（D 卡）：确认 / 驳回之后它就是这一轮的一步记录，不再是等你点的卡。
+ * 与 `TimelinePlan` / `TimelineAsk` 同构：一行「动词 + 结论」，点开看理由与所属卡——
+ * 结论文本是用户确认的那个结论，与卡号在同一份 `block` 里取，不会串到别的卡。
+ */
+function TimelineDecision({
+  block
+}: {
+  block: Extract<ChatBlock, { kind: 'reqdecision' }>
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const accepted = block.status === 'accepted'
+  return (
+    <li className={`tl__item${open ? ' is-open' : ''}`}>
+      <span className="tl__node">
+        {accepted ? <Check size={14} /> : <Gavel size={14} />}
+      </span>
+      <div className="tl__main">
+        <button
+          type="button"
+          className="tl__line"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <span className="tl__text">
+            <span className="tl__verb">{t(accepted ? 'chat.flow.decision.accepted' : 'chat.flow.decision.rejected')}</span>
+            <span>{block.conclusion}</span>
+          </span>
+          <ChevronRight size={12} className="tl__caret" />
+        </button>
+        {open && (
+          <div className="tl__body">
+            {block.reason && (
+              <div className="tl__feedback">
+                <span className="tl__feedback-label">{t('cf.board.decisionReasonLabel')}</span>
+                {block.reason}
+              </div>
+            )}
+            <div className="tl__feedback">
+              <span className="tl__feedback-label">{t('cf.board.rowCard')}</span>#{block.seq} {block.cardTitle}
+            </div>
+          </div>
+        )}
+      </div>
+    </li>
+  )
+}
+
+/**
  * 时间轴上已完成的待办清单：「已完成清单 + 标题 + 条目数」，点开看全部条目。清单全部完成时落在对话流里
  * （输入框上方的进度胶囊随之收起）。纯展示，不进模型上下文。
  */
@@ -1968,6 +2017,7 @@ export function Timeline({
         if (b.kind === 'ask') return <TimelineAsk key={b.key} block={b} />
         if (b.kind === 'plan') return <TimelinePlan key={b.key} block={b} />
         if (b.kind === 'mount') return <TimelineMount key={b.key} block={b} />
+        if (b.kind === 'reqdecision') return <TimelineDecision key={b.id} block={b} />
         if (b.kind === 'todolist') return <TimelineTodo key={b.id} block={b} />
         if (b.kind === 'insert')
           return <TimelineInsert key={`i${index}`} text={b.text} attachments={b.attachments} />
@@ -2019,6 +2069,10 @@ function isTimelineStep(b: ChatBlock): boolean {
     case 'plan':
     case 'mount':
       return Boolean(b.decided)
+    /* 已处置的决策候选与上面三档同一口径：确认 / 否决后它只是一步记录，随回合过程一起收进
+       「工作过程」折叠条，不再作为固定块占着消息末尾。未决时它仍在 `isPinned` 里常驻可见。 */
+    case 'reqdecision':
+      return (b.status ?? 'pending') !== 'pending'
     default:
       return false
   }
@@ -2076,11 +2130,19 @@ function isPinned(b: ChatBlock): boolean {
        必须留在对话流里原位置（否则会被 `splitProcess` 收进「工作过程」折叠条）。 */
     case 'reqcard':
     case 'reqdraft':
-    case 'reqdecision':
     case 'reqmove':
     case 'reqadvance':
     case 'reqcloseout':
       return true
+    /*
+     * 决策候选（D）**处置完就不再是固定块**：与上面 `plan` / `mount` 的 `!b.decided` 同一口径。
+     * 未决时它是「等你点的结果」，必须留在外面；确认 / 否决之后它只是这条决策的记录，
+     * 再钉在外面就会永远占着消息末尾那一块，用户读输出时被它挡住
+     * （2026-12 用户报：「我点击确定，这些卡片还一直滞留在底部影响视线」）。
+     * 收进「工作过程」后它随信息流上移，展开折叠条仍能翻到。
+     */
+    case 'reqdecision':
+      return (b.status ?? 'pending') === 'pending'
     case 'compaction':
       return b.steps === undefined
     case 'ask':

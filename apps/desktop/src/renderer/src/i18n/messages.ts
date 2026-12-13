@@ -569,6 +569,11 @@ const zhCN: MessageTree = {
       mount: {
         memberPicked: '已为成员 {name} 选择文件夹',
         memberSkipped: '成员 {name} 未指定文件夹'
+      },
+      /* 处置过的决策候选收进工作过程后的节点文字：确认 / 驳回两档（老边车缺 `status` 时不进时间轴）。 */
+      decision: {
+        accepted: '已入库决策',
+        rejected: '已驳回决策候选'
       }
     },
     process: {
@@ -2256,6 +2261,10 @@ const en: MessageTree = {
       mount: {
         memberPicked: 'Picked a folder for member {name}',
         memberSkipped: 'No folder for member {name}'
+      },
+      decision: {
+        accepted: 'Decision recorded',
+        rejected: 'Decision candidate rejected'
       }
     },
     process: {
