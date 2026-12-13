@@ -18,6 +18,11 @@ import {
   type TodoEntry
 } from './todos'
 import { getSession, save as saveProject, type StoredNotice, type StoredSession } from './chat-store'
+/*
+ * 只看一张卡（不列全表）：草稿转正卡的状态要以**卡本身**为准，见 `reqCardBlock` 的 reqdraft 分支。
+ * 这里依赖方向是 display → store → chat-store，与 chat-store 无环。
+ */
+import { getCard } from './board-store'
 import {
   ATTACH_FOLDER_PREFIX,
   ATTACH_PATH_PREFIX,
@@ -481,7 +486,23 @@ function reqCardBlock(
   const a = (input ?? {}) as Record<string, unknown>
   const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
-  if (seed.kind === 'reqdraft')
+  if (seed.kind === 'reqdraft') {
+    /*
+     * 终态**以卡本身为准**，边车只当「用户当时点过什么」的记录。
+     *
+     * 草稿转正有两条路，只有一条会回写边车：
+     *  · 点会话里的 C 卡 → 走 `req-resolve` 的 `resolveDraft`，边车标 `accepted`；
+     *  · 在看板上点「确认成立」→ 走 `board-card.ts` 的 `confirmDraft`，**只改 `card.draft`**，
+     *    会话边车停在 `pending`（`board-notice.ts` 明写领域写操作不该知道会话，所以那边不写）。
+     *
+     * 后一条路会让停靠区一直挂着一张「草稿，尚未确认」的死卡：卡早已是正式卡，点下去只会
+     * 回「已经是正式卡了」。所以 `pending` 时补问一次卡：卡已转正就按 `accepted` 呈现。
+     *
+     * 只覆盖 `pending`：`accepted` / `rejected` 是用户当时的真实动作，不复算、不覆盖。
+     * 卡被删了（`getCard` 返回 null）就保持 `pending`——那时该让用户点「取消」，不是替她判定。
+     */
+    const live = status === 'pending' && seed.cardId ? getCard(seed.cardId) : null
+    const resolved = live && live.draft === false ? 'accepted' : status
     return {
       kind: 'reqdraft',
       id: toolUseId,
@@ -489,10 +510,11 @@ function reqCardBlock(
       title: seed.title,
       columnLabel: seed.columnLabel,
       sessionTitle: seed.sessionTitle,
-      status: status === 'pending' ? 'pending' : status === 'accepted' ? 'accepted' : 'rejected',
+      status: resolved === 'pending' ? 'pending' : resolved === 'accepted' ? 'accepted' : 'rejected',
       cardId: seed.cardId,
       ...(entry.error ? { error: entry.error } : {})
     }
+  }
 
   /*
    * B 建卡确认卡（M2）：板上没有卡，卡面（标题 / 正文 / 类型）**全部从工具入参重解析**
