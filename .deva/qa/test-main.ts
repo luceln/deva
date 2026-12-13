@@ -20,6 +20,7 @@ import { acquireLock, isLockLive, readLockPid, releaseLock, LOCK_FILE } from '..
 import { importSessions } from '../../apps/desktop/src/main/importer-sessions'
 import { importActive, importHistoryConflict, importDependencyRetry, importMedia } from './import-history-tests'
 import { configWriteGuard } from './config-memory-index-tests'
+import { configWatch } from './config-watch-tests'
 import { indexRecovery } from './index-recovery-tests'
 import { swapIdentity } from './swap-identity-tests'
 import { swapBinding } from './swap-binding-tests'
@@ -6558,6 +6559,7 @@ const SCENARIOS: Record<string, () => Promise<void> | void> = {
   importretry: () => importDependencyRetry(eq),
   importmedia: () => importMedia(eq),
   cfgwrite: () => configWriteGuard(eq),
+  cfgwatch: () => configWatch(eq),
   idxrecover: () => indexRecovery(eq),
   swapidentity: () => swapIdentity(eq),
   swapbinding: () => swapBinding(eq),

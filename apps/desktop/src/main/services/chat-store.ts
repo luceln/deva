@@ -689,6 +689,37 @@ export function getSession(id: string): StoredSession | undefined {
 }
 
 /**
+ * 只取某对话的待办日志与取消表（`items:overview` 用）。
+ *
+ * ## 为什么不用 `getSession`
+ *
+ * `getSession` 会把**整条对话**（含全部消息）读进 `sessionCache` 常驻。总览要遍历用户所有会话，
+ * 用它等于「点一下总览，把全部历史塞进内存」——几百条会话就是几百 MB 常驻，而且永不释放。
+ * 这里只解析文件、只取两个字段，解析出来的对象用完即弃（不进 `sessionCache`）。
+ *
+ * ## 边界
+ *
+ * - 已在缓存里的会话直接读缓存（不重复读盘）：它就在内存里，何必再读一次文件。
+ * - 文件不存在 / 解析失败 / 字段形状不对 → 空值。**总览是只读旁路，不该因为它报错**：
+ *   一条坏会话文件拖垮整张总览，比少一行清单更糟。
+ * - 读的是**磁盘上的现值**，与缓存里的对象可能差一步（缓存里刚写、还没落盘）：那种时候会话正在跑，
+ *   调用方（总览）本来就会把 `running` 标出来，清单落后一步不影响判断。
+ */
+export function peekTodos(id: string): { todos: TodoEntry[]; cancelled: string[] } {
+  const cached = sessionCache.get(id)
+  if (cached) return { todos: cached.todos ?? [], cancelled: cached.todoCancelled ?? [] }
+  try {
+    const s = JSON.parse(readFileSync(fileForId(id), 'utf8')) as StoredSession
+    return {
+      todos: Array.isArray(s?.todos) ? s.todos : [],
+      cancelled: Array.isArray(s?.todoCancelled) ? s.todoCancelled : []
+    }
+  } catch {
+    return { todos: [], cancelled: [] }
+  }
+}
+
+/**
  * 外部（导入器）刚改写了磁盘上的会话文件时，把它**已载入的缓存对象**换成磁盘上的新内容。
  *
  * ## 为什么不能直接 copyFileSync 了事（P1-①）

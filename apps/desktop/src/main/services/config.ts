@@ -37,7 +37,7 @@ export function getDevaHome(): string {
   return home
 }
 
-function configPath(): string {
+export function configPath(): string {
   return join(getDevaHome(), 'config.json')
 }
 
@@ -216,29 +216,82 @@ export function getConfig(): Record<string, unknown> {
  * 「用户主动删除则不复活」的语义。这里是**用户明确要求**把磁盘上的那份接管过来，缺失也允许
  * （交给下次 `ensureLoaded` 建基线）。
  */
-export function reloadConfigFromDisk(): { ok: true } | { ok: false; reason: string } {
+export function reloadConfigFromDisk(options?: {
+  /**
+   * 文件不存在时**保持内存态不动**。
+   *
+   * 给文件监听用：原子写是 tmp + rename，中间可能读到瞬时的 ENOENT。默认语义（清空）是给备份还原的
+   * （还原包里没有配置就该承认没有），用在监听上却会把全库会话判成「模型不存在」。
+   */
+  keepOnMissing?: boolean
+}): ReloadResult {
   try {
     const raw = readFileSync(configPath(), 'utf8')
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return { ok: false, reason: 'config.json 顶层不是对象' }
     }
-    config = parsed as Record<string, unknown>
+    /*
+     * 只回报「哪些顶层键的值真的变了」，供调用方决定要不要广播。
+     *
+     * 为什么不能一律广播：渲染层 `store/models.tsx` 在 providers 变化时整段回写 `models`，
+     * 每次写盘都会再触发一次文件事件。只有「内容确实不同」才值得惊动渲染层，
+     * 否则一次纯读取也会被当成外部改动，进而写盘、再触发，转成自激循环。
+     */
+    const before = config
+    const next = parsed as Record<string, unknown>
+    const changedKeys = topLevelDiffKeys(before, next)
+    config = next
     loadKind = 'ok'
     baselineEstablished = true
     loaded = true
-    return { ok: true }
+    /*
+     * 写入基线跟着磁盘一起走。
+     *
+     * `lastWritten` 记的是「本进程上次写成功后这些键的值」，`setConfigDetailed` 拿它判「磁盘是否被外部改过」。
+     * 外部改动被接管后若不同步更新基线，下一次渲染层回写必然对不上旧基线，被判成
+     * `config-changed-externally` 并整次取消——而渲染层只 console.warn，用户那次编辑就静默丢了。
+     * 这里按新内容重置，等于承认「这份就是现在的共同基线」。
+     */
+    for (const key of changedKeys) {
+      lastWritten.set(key, { value: structuredClone(hasOwn(config, key) ? config[key] : undefined) })
+    }
+    return { ok: true, changedKeys }
   } catch (e) {
     const code = (e as NodeJS.ErrnoException)?.code
     if (code === 'ENOENT') {
+      if (options?.keepOnMissing) {
+        // 瞬时的「文件不在了」：可能是原子写的 rename 还没落定，也可能磁盘被临时占用。
+        // 不接管，下一轮事件再来；真被用户删掉了，重启后的首次载入会如实记 absent。
+        return { ok: false, reason: 'config.json 暂时读不到' }
+      }
       // 还原包里没有 config.json（不该发生，但真发生了也不能留着一份旧内存态）
+      const changedKeys = Object.keys(config)
       config = {}
       loadKind = 'absent'
       loaded = true
-      return { ok: true }
+      return { ok: true, changedKeys }
     }
     return { ok: false, reason: `重读配置失败：${(e as Error)?.message ?? e}` }
   }
+}
+
+/** `reloadConfigFromDisk` 的结论。`changedKeys` 为真的变了的顶层键（内容相同 = 空数组）。 */
+export type ReloadResult = { ok: true; changedKeys: string[] } | { ok: false; reason: string }
+
+/** 逐顶层键深比较，返回值不同的键。用 JSON 序列化比，因为配置内容本来就只允许 JSON 数据。 */
+function topLevelDiffKeys(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>
+): string[] {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)])
+  const changed: string[] = []
+  for (const key of keys) {
+    const a = hasOwn(before, key) ? before[key] : undefined
+    const b = hasOwn(after, key) ? after[key] : undefined
+    if (JSON.stringify(a) !== JSON.stringify(b)) changed.push(key)
+  }
+  return changed
 }
 
 /**

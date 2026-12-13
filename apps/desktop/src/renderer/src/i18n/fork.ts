@@ -451,6 +451,33 @@ export const forkZhCN = {
       decideCompacting: '这段对话正在压缩，等压缩完再点'
     },
     /*
+     * 事项总览（redesign/ItemsOverviewPane.tsx）：左栏的「最近事项」面板，数据跨会话与看板两边。
+     * **不挂在 `cf.board.*` 下**——它不是看板的一面，挂在看板名字下会让人以为它只关于看板。
+     */
+    items: {
+      title: '最近事项',
+      groupWait: '等你处理',
+      groupActive: '进行中',
+      groupDone: '最近完成',
+      /* 阈值来自主进程的 `staleDays`（`STALE_DAYS`），界面不写死 7，只留占位。 */
+      groupStale: '{n} 天以上没动',
+      /* 「等你处理」这组只说清三件事：卡只取待澄清列（其他列等拍板的卡不在此列）、
+         会话那半边是真信号（有提问或计划待你回答）、会话只覆盖本次运行打开过的。
+         不写这些就等于暗示「全局所有卡都在这儿」。 */
+      scopeSessions: '卡只含待澄清列；会话含提问或计划待你答的（仅本次运行打开过的）',
+      empty: '还没有在推进的事。在对话里聊起一件以后，这里会列出来。',
+      loadFailed: '读不到事项总览',
+      retry: '重试',
+      more: '还有 {n} 条',
+      running: '在跑',
+      today: '今天',
+      daysAgo: '{n} 天前',
+      doneAgo: '{n} 天前完成',
+      childCount: '{n} 个子卡',
+      claimed: '在做：{name}',
+      todoProgress: '{done}/{total}'
+    },
+    /*
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
      * 列名与「谁负责」是本面自己的词，不复用 tasks.*（那是定时任务，语义不同）。
      */
@@ -1190,6 +1217,11 @@ export const forkZhCN = {
          展开按钮上带条数，不展开也知道这一卡要处置多少。 */
       decisionBatchExpand: '展开 {n} 条',
       decisionBatchCollapse: '收起',
+      /* 输入框上方的待确认停靠区（决策聚合卡 + 待确认 F 卡）。标题是**区块名**，条数在徽标里，
+         所以这里不带 `{n}`：同一个数字出现两次只会让人怀疑哪个是对的。 */
+      pendingDockTitle: '待你确认',
+      pendingDockExpand: '展开',
+      pendingDockCollapse: '收起',
       /* 全部否决：**作用于所有条目、不看勾选**。勾选是为「挑几条确认」准备的，
          想整批否决时不该被迫先勾一遍。破坏性操作，二次确认框里写清条数。 */
       decisionBatchReject: '全部否决 ({n})',
@@ -1268,7 +1300,20 @@ export const forkZhCN = {
       boardLinkCommit: '关联提交',
       boardMove: '移动看板卡',
       boardProposeDecision: '提议决策',
-      boardCreate: '新建看板卡'
+      boardCreate: '新建看板卡',
+      boardVerify: '记验收',
+      boardProposeCreate: '提议建卡',
+      boardProposeCloseout: '提议结项',
+      boardChildState: '推进子卡',
+      boardMilestone: '记里程碑',
+      boardUpdate: '改卡片正文',
+      exitPlan: '提交计划',
+      runSubagent: '派子任务',
+      sendToSubagent: '追加子任务',
+      offerDispatch: '提议派工',
+      askMain: '向主对话求助',
+      askMainReply: '答复成员',
+      reportMergeVerdict: '合并判定',
     },
     /* 看板工具的**步骤动词**（时间轴「已处理 N 步」里的动词）。键 = 工具 key，
        与 `chat.tool` 同套；三态对应 ToolText 的 doing / base(失败) / done。
@@ -1285,7 +1330,22 @@ export const forkZhCN = {
         boardLinkCommit: '关联提交',
         boardMove: '移动看板卡',
         boardProposeDecision: '提议决策',
-        boardCreate: '新建看板卡'
+        boardCreate: '新建看板卡',
+        boardVerify: '记验收结果',
+        boardProposeCreate: '提议建卡',
+        boardProposeCloseout: '提议结项',
+        boardChildState: '推进子卡',
+        boardMilestone: '记里程碑',
+        boardUpdate: '改卡片正文',
+        exitPlan: '提交计划',
+        runSubagent: '派子任务',
+        sendToSubagent: '追加子任务',
+        offerDispatch: '提议派工',
+        askMain: '向主对话求助',
+        askMainReply: '答复成员',
+        createTask: '建定时任务',
+        proposeAgent: '提议新角色',
+        reportMergeVerdict: '合并判定'
       },
       done: {
         boardProjects: '已查看看板项目',
@@ -1298,7 +1358,22 @@ export const forkZhCN = {
         boardLinkCommit: '已关联提交',
         boardMove: '已移动看板卡',
         boardProposeDecision: '已提议决策',
-        boardCreate: '已新建看板卡'
+        boardCreate: '已新建看板卡',
+        boardVerify: '已记验收',
+        boardProposeCreate: '已提议建卡',
+        boardProposeCloseout: '已提议结项',
+        boardChildState: '已推进子卡',
+        boardMilestone: '已记里程碑',
+        boardUpdate: '已改卡片正文',
+        exitPlan: '已提交计划',
+        runSubagent: '已派子任务',
+        sendToSubagent: '已追加子任务',
+        offerDispatch: '已提议派工',
+        askMain: '已向主对话求助',
+        askMainReply: '已答复成员',
+        createTask: '已建定时任务',
+        proposeAgent: '已提议新角色',
+        reportMergeVerdict: '已提交合并判定'
       },
       doing: {
         boardProjects: '正在查看看板项目',
@@ -1311,7 +1386,22 @@ export const forkZhCN = {
         boardLinkCommit: '正在关联提交',
         boardMove: '正在移动看板卡',
         boardProposeDecision: '正在提议决策',
-        boardCreate: '正在新建看板卡'
+        boardCreate: '正在新建看板卡',
+        boardVerify: '正在记验收',
+        boardProposeCreate: '正在提议建卡',
+        boardProposeCloseout: '正在提议结项',
+        boardChildState: '正在推进子卡',
+        boardMilestone: '正在记里程碑',
+        boardUpdate: '正在改卡片正文',
+        exitPlan: '正在提交计划',
+        runSubagent: '正在派子任务',
+        sendToSubagent: '正在追加子任务',
+        offerDispatch: '正在提议派工',
+        askMain: '正在向主对话求助',
+        askMainReply: '正在答复成员',
+        createTask: '正在建定时任务',
+        proposeAgent: '正在提议新角色',
+        reportMergeVerdict: '正在提交合并判定'
       }
     }
   },
@@ -1334,6 +1424,7 @@ export const forkZhCN = {
       save: '保存并重新生成二维码',
       saved: '已保存，中转地址已更新为 {url}',
       savedOfficial: '已切回官方中转',
+      switchedSelf: '已切到自建中转 {url}',
       rescan: '地址变了，已配对的手机需要重新扫码连接',
       urlEmpty: '请先填写服务器地址',
       urlInvalid: '地址应形如 https://1.2.3.4 或 https://relay.example.com',
@@ -1359,7 +1450,6 @@ export const forkZhCN = {
       switchRemoveFail: '没能移除已连接的远程手机，请重试',
       /* 二维码：自建态地址未填 / 未保存时的空态与提醒。 */
       qrNeedAddress: '先填写服务器地址并保存',
-      qrUnsaved: '地址尚未保存，扫码前请先保存',
       copy: '复制',
       copied: '已复制',
       failTitle: '⚠️ 没成功？',
@@ -1828,6 +1918,27 @@ export const forkEn = {
       decidedAlready: 'This one has already been decided',
       decideFailed: 'Could not find this handoff; the conversation may have changed',
       decideCompacting: 'This conversation is being compacted; try again once it finishes'
+    },
+    /* Items overview (redesign/ItemsOverviewPane.tsx): reads chats and the board both,
+       so it does not live under `cf.board.*`. */
+    items: {
+      title: 'Recent items',
+      groupWait: 'Needs you',
+      groupActive: 'In progress',
+      groupDone: 'Recently done',
+      groupStale: 'Idle for over {n} days',
+      scopeSessions: 'Cards: clarify column only. Chats: question or plan awaiting your answer (opened this run only).',
+      empty: 'Nothing in progress yet. Once you start something in a chat, it shows up here.',
+      loadFailed: 'Could not load the overview.',
+      retry: 'Retry',
+      more: '{n} more',
+      running: 'Running',
+      today: 'today',
+      daysAgo: '{n}d ago',
+      doneAgo: 'done {n}d ago',
+      childCount: '{n} sub-cards',
+      claimed: 'On it: {name}',
+      todoProgress: '{done}/{total}'
     },
     /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
     board: {
@@ -2379,6 +2490,9 @@ export const forkEn = {
       decisionBatchKeepTip: 'Unconfirmed ones stay here',
       decisionBatchExpand: 'Show {n}',
       decisionBatchCollapse: 'Collapse',
+      pendingDockTitle: 'Waiting for you',
+      pendingDockExpand: 'Expand',
+      pendingDockCollapse: 'Collapse',
       decisionBatchReject: 'Reject all ({n})',
       decisionBatchRejectTitle: 'Reject all {n} decision candidates?',
       decisionBatchRejectBody: 'Rejected candidates are written to this card’s decisions as rejected; you can add the reason later on the card page. This cannot be undone.',
@@ -2436,7 +2550,20 @@ export const forkEn = {
       boardLinkCommit: 'Link commit',
       boardMove: 'Move card',
       boardProposeDecision: 'Propose decision',
-      boardCreate: 'Create card'
+      boardCreate: 'Create card',
+      boardVerify: 'Log acceptance',
+      boardProposeCreate: 'Propose card',
+      boardProposeCloseout: 'Propose close-out',
+      boardChildState: 'Advance sub-card',
+      boardMilestone: 'Log milestone',
+      boardUpdate: 'Edit card body',
+      exitPlan: 'Submit plan',
+      runSubagent: 'Run subtask',
+      sendToSubagent: 'Message subtask',
+      offerDispatch: 'Offer to dispatch',
+      askMain: 'Ask main chat',
+      askMainReply: 'Answer member',
+      reportMergeVerdict: 'Report merge verdict',
     },
     /* 看板工具的步骤动词（英文）。与 zh 同步。 */
     flow: {
@@ -2451,7 +2578,22 @@ export const forkEn = {
         boardLinkCommit: 'Link commit',
         boardMove: 'Move card',
         boardProposeDecision: 'Propose decision',
-        boardCreate: 'Create card'
+        boardCreate: 'Create card',
+        boardVerify: 'Log acceptance',
+        boardProposeCreate: 'Propose card',
+        boardProposeCloseout: 'Propose close-out',
+        boardChildState: 'Advance sub-card',
+        boardMilestone: 'Log milestone',
+        boardUpdate: 'Edit card body',
+        exitPlan: 'Submit plan',
+        runSubagent: 'Run subtask',
+        sendToSubagent: 'Message subtask',
+        offerDispatch: 'Offer to dispatch',
+        askMain: 'Ask main chat',
+        askMainReply: 'Answer member',
+        createTask: 'Create scheduled task',
+        proposeAgent: 'Propose persona',
+        reportMergeVerdict: 'Report merge verdict'
       },
       done: {
         boardProjects: 'Viewed board projects',
@@ -2464,7 +2606,22 @@ export const forkEn = {
         boardLinkCommit: 'Linked commit',
         boardMove: 'Moved card',
         boardProposeDecision: 'Proposed decision',
-        boardCreate: 'Created card'
+        boardCreate: 'Created card',
+        boardVerify: 'Logged acceptance',
+        boardProposeCreate: 'Proposed card',
+        boardProposeCloseout: 'Proposed close-out',
+        boardChildState: 'Advanced sub-card',
+        boardMilestone: 'Logged milestone',
+        boardUpdate: 'Edited card body',
+        exitPlan: 'Submitted plan',
+        runSubagent: 'Ran subtask',
+        sendToSubagent: 'Messaged subtask',
+        offerDispatch: 'Offered to dispatch',
+        askMain: 'Asked main chat',
+        askMainReply: 'Answered member',
+        createTask: 'Created scheduled task',
+        proposeAgent: 'Proposed persona',
+        reportMergeVerdict: 'Reported merge verdict'
       },
       doing: {
         boardProjects: 'Viewing board projects',
@@ -2477,7 +2634,22 @@ export const forkEn = {
         boardLinkCommit: 'Linking commit',
         boardMove: 'Moving card',
         boardProposeDecision: 'Proposing decision',
-        boardCreate: 'Creating card'
+        boardCreate: 'Creating card',
+        boardVerify: 'Logging acceptance',
+        boardProposeCreate: 'Proposing card',
+        boardProposeCloseout: 'Proposing close-out',
+        boardChildState: 'Advancing sub-card',
+        boardMilestone: 'Logging milestone',
+        boardUpdate: 'Editing card body',
+        exitPlan: 'Submitting plan',
+        runSubagent: 'Running subtask',
+        sendToSubagent: 'Messaging subtask',
+        offerDispatch: 'Offering to dispatch',
+        askMain: 'Asking main chat',
+        askMainReply: 'Answering member',
+        createTask: 'Creating scheduled task',
+        proposeAgent: 'Proposing persona',
+        reportMergeVerdict: 'Reporting merge verdict'
       }
     }
   },
@@ -2497,6 +2669,7 @@ export const forkEn = {
       save: 'Save and regenerate QR code',
       saved: 'Saved. The relay address is now {url}',
       savedOfficial: 'Switched back to the official relay',
+      switchedSelf: 'Switched to the self-hosted relay {url}',
       rescan: 'The address changed, so paired phones must scan again',
       urlEmpty: 'Fill in the server address first',
       urlInvalid: 'It should look like https://1.2.3.4 or https://relay.example.com',
@@ -2518,7 +2691,6 @@ export const forkEn = {
       switchOk: 'Switch',
       switchRemoveFail: 'Couldn’t remove the connected remote phones — try again',
       qrNeedAddress: 'Enter the server address and save first',
-      qrUnsaved: 'Address not saved yet — save before scanning',
       copy: 'Copy',
       copied: 'Copied',
       failTitle: '⚠️ Didn’t work?',

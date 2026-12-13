@@ -879,6 +879,11 @@ export function ChatFirstShell(): React.JSX.Element {
               viewPersonaId={viewPersonaId}
               onOpenThread={openThread}
               onOpenProfile={openProfile}
+              /* 与会话头部「看板认领胶囊」同一条路：跳到看板并打开那张卡（`boardScreen` 在外壳层，跨卸载保留）。 */
+              onOpenBoardCard={(cardId) => {
+                setBoardScreen({ kind: 'detail', cardId })
+                setRailTab('board')
+              }}
               onStartPersona={startWith}
               onAddPersona={() => setEditor({ mode: 'create' })}
               onAddPersonaByChat={addPersonaByChat}

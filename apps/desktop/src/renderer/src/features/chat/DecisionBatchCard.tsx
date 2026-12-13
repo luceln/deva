@@ -56,6 +56,8 @@ import { reqErrorKey } from './RequirementCards'
 
 type ReqDecisionBlock = Extract<ChatBlock, { kind: 'reqdecision' }>
 type ReqAdvanceBlock = Extract<ChatBlock, { kind: 'reqadvance' }>
+type ReqDraftBlock = Extract<ChatBlock, { kind: 'reqdraft' }>
+type ReqCloseoutBlock = Extract<ChatBlock, { kind: 'reqcloseout' }>
 
 /** 本会话里所有**待确认**的决策候选，按消息流出现顺序（同一 `block.id` 只算一次）。 */
 export function pendingDecisionBlocks(messages: ChatMessage[]): ReqDecisionBlock[] {
@@ -106,12 +108,67 @@ export function pendingAdvanceBlocks(messages: ChatMessage[]): ReqAdvanceBlock[]
  */
 export function floatingCardIds(
   groups: { decisions: { id: string }[] }[],
-  advances: { id: string }[]
+  advances: { id: string }[],
+  drafts: { id: string }[] = [],
+  closeouts: { id: string }[] = []
 ): ReadonlySet<string> {
   const ids = new Set<string>()
   for (const g of groups) for (const d of g.decisions) ids.add(d.id)
   for (const a of advances) ids.add(a.id)
+  for (const d of drafts) ids.add(d.id)
+  for (const c of closeouts) ids.add(c.id)
   return ids
+}
+
+/**
+ * 本会话里所有**待确认**的草稿转正卡（C 卡），按消息流出现顺序（同一 `block.id` 只算一次）。
+ *
+ * 口径与 D / F 一致：缺省 = 待确认；`accepted`（已转正）/ `rejected`（已取消）不算。
+ * C 与 D、F 同属「看板相关、等你拍板才能往下走」的一族（`shared/chat-protocol.ts` 的 `ReqProposalSeed`），
+ * 所以和它们一起停在输入框上方，而不是留在消息流里被后面的输出顶走。
+ */
+export function pendingDraftBlocks(messages: ChatMessage[]): ReqDraftBlock[] {
+  const seen = new Set<string>()
+  const out: ReqDraftBlock[] = []
+  for (const m of messages) {
+    for (const b of m.blocks) {
+      if (b.kind !== 'reqdraft') continue
+      if (b.status === 'accepted' || b.status === 'rejected') continue
+      if (seen.has(b.id)) continue
+      seen.add(b.id)
+      out.push(b)
+    }
+  }
+  return out
+}
+
+/**
+ * 本会话里所有**待确认**的结项卡（G 卡，`reqcloseout`），按消息流出现顺序（同一 `block.id` 只算一次）。
+ *
+ * ## 为什么渲染层自己挑，不等主进程下发
+ *
+ * G 卡本来由主进程 `chat-display.ts` 的 `floatPendingCloseouts` 搬进最后一轮气泡——那是「搬位置」，
+ * 块本身一直留在 `messages` 里。既然块在，渲染层就能和 D / C / F 用**同一个口径**自己挑
+ * （`status === 'pending'`），不必为它加一条协议字段：多一个字段就多一处「两边各写各的」的机会。
+ *
+ * 主进程那边因此只需要**不再搬**（把 `floatPendingCloseouts` 摘掉），不需要新增任何东西；
+ * 搬与不搬对界面都没有副作用——搬到停靠区后原位置由 `useDecisionHidden` 隐藏，不会出现两张。
+ *
+ * `done` / `held` / `stale` 不算：那是历史记录，留在原位置（已结项 / 已取消的回看语义不变）。
+ */
+export function pendingCloseoutBlocks(messages: ChatMessage[]): ReqCloseoutBlock[] {
+  const seen = new Set<string>()
+  const out: ReqCloseoutBlock[] = []
+  for (const m of messages) {
+    for (const b of m.blocks) {
+      if (b.kind !== 'reqcloseout') continue
+      if ((b.status ?? 'pending') !== 'pending') continue
+      if (seen.has(b.id)) continue
+      seen.add(b.id)
+      out.push(b)
+    }
+  }
+  return out
 }
 
 /**

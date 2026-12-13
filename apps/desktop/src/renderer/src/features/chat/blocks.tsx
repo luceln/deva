@@ -69,6 +69,20 @@ import {
   ArrowRightLeft,
   MessageSquarePlus,
   FolderPlus,
+  FilePlus2,
+  Flag,
+  ListTree,
+  Milestone,
+  PencilLine,
+  ListTodo,
+  BotMessageSquare,
+  SendHorizontal,
+  UserRoundPlus,
+  LifeBuoy,
+  Reply,
+  CalendarPlus,
+  UserRoundSearch,
+  GitMerge,
   type LucideIcon
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
@@ -143,7 +157,32 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   board_link_commit: { key: 'boardLinkCommit', icon: GitCommitHorizontal },
   board_move: { key: 'boardMove', icon: ArrowRightLeft },
   board_propose_decision: { key: 'boardProposeDecision', icon: Gavel },
-  board_create: { key: 'boardCreate', icon: FolderPlus }
+  board_create: { key: 'boardCreate', icon: FolderPlus },
+  /*
+   * 下面 6 个是 2026-12-11 补的：主进程 `tool-catalog.ts` 注册了 17 个 board 工具，这里只配了 11 个，
+   * 漏掉的会退回原始工具名——时间轴上直接显示出 `board_verify` / `board_propose_closeout` 这样的
+   * `snake_case`（用户截图：「已查看用法　看板列表、看板详情、… board_verify、移动看板卡、board_propose_closeout、…」）。
+   * 判据别再靠肉眼：`tool-catalog.ts` 的键与本表做差集必须为空（`.deva/qa/check-tool-meta.cjs`）。
+   */
+  board_verify: { key: 'boardVerify', icon: ClipboardCheck },
+  board_propose_create: { key: 'boardProposeCreate', icon: FilePlus2 },
+  board_propose_closeout: { key: 'boardProposeCloseout', icon: Flag },
+  board_child_state: { key: 'boardChildState', icon: ListTree },
+  board_milestone: { key: 'boardMilestone', icon: Milestone },
+  board_update: { key: 'boardUpdate', icon: PencilLine },
+  // 计划 / 子智能体 / 待办派发 / 名片提议：都可能在时间轴上单列成一步，同样不能露英文名。
+  exit_plan: { key: 'exitPlan', icon: ListTodo },
+  run_subagent: { key: 'runSubagent', icon: BotMessageSquare },
+  send_to_subagent: { key: 'sendToSubagent', icon: SendHorizontal },
+  offer_dispatch: { key: 'offerDispatch', icon: UserRoundPlus },
+  // 成员与主对话之间的求助 / 答复：成员步骤出现在**主对话**的时间轴上（经 report_to_main 交回的步骤）。
+  ask_main: { key: 'askMain', icon: LifeBuoy },
+  ask_main_reply: { key: 'askMainReply', icon: Reply },
+  // 这三条原先只在 `USAGE_NAME_KEY` 里有中文名（tool_search 卡片用），时间轴仍是「已调用」。
+  // 现在并进本表，一处登记、两处共用。
+  create_task: { key: 'createTask', icon: CalendarPlus },
+  propose_agent: { key: 'proposeAgent', icon: UserRoundSearch },
+  report_merge_verdict: { key: 'reportMergeVerdict', icon: GitMerge }
 }
 
 /** browser 工具的各个动作：每个动作有自己的动词与图标（打开网页、查看页面、点击……）。 */
@@ -263,15 +302,27 @@ function useTaskStatusStep(step: { name: string; args: unknown }): boolean {
   return member ? tasks.has(member.who) : tasks.only
 }
 
-/** tool_search 查的是哪些工具：写工具的显示名（不认识的写原名）。不在 TOOL_META 里的名片类工具另有文案键。 */
-const USAGE_NAME_KEY: Record<string, string> = { create_task: 'createTask', propose_agent: 'proposeAgent' }
-
+/**
+ * tool_search 查的是哪些工具：写工具的显示名。
+ *
+ * **查不到映射就原样写工具名**——这不是偷懒，是刻意保留的破绽：`board_verify` 这类
+ * `snake_case` 一眼就能看出「映射漏了」，人看见了会去补；归并成「另 N 个工具」之后界面是好看了，
+ * 但没人知道还有工具没映射，等于用掩盖代替修复（用户 2026-12-11 原话：「另 1 个工具，你这兜底
+ * 怎么感觉不如不修？不修我还看得出问题」）。
+ *
+ * 内置工具的覆盖率由 `.deva/qa/check-tool-meta.cjs` 守（差集必须为 0），漏一个 CI 就红；
+ * 界面难看是第二道提示。**MCP 工具**（`<serverId>__<tool>`，见 `main/services/mcp.ts` 的
+ * `makeFqName`）本来就不是我们起的名字，显示原名是正确的，不算遗漏，也不去前缀——
+ * 前缀就是用户自己配的那个服务名，去掉它反而说不清是谁家的工具。
+ */
 function usageObject(args: unknown, t?: (key: string) => string): { text: string; full: string } | null {
   const raw = (args as { names?: unknown } | null)?.names
   const names = (Array.isArray(raw) ? raw : [raw]).filter((n): n is string => typeof n === 'string' && n.trim() !== '')
   if (!names.length) return null
-  const key = (n: string): string | undefined => TOOL_META[n]?.key ?? USAGE_NAME_KEY[n]
-  const text = names.map((n) => (t && key(n) ? t(`chat.tool.${key(n)}`) : n)).join('、')
+  const text = names.map((n) => {
+    const key = TOOL_META[n]?.key
+    return t && key ? t(`chat.tool.${key}`) : n
+  }).join('、')
   return { text, full: text }
 }
 
@@ -280,6 +331,11 @@ function flowObject(
   args: unknown,
   t?: (key: string) => string
 ): { text: string; full: string } | null {
+  /*
+   * 不认识的工具**原样写工具名**。这是刻意留的可见破绽：内置工具漏了映射时，界面上直接看到
+   * `board_verify`，一眼就知道该补；换成中性说法会把「漏了」这件事藏起来（见 `usageObject` 上方的注释）。
+   * MCP 工具（`<serverId>__<tool>`）走同一条路，那是用户自己配的名字，显示原名是对的。
+   */
   if (!TOOL_META[name]) return { text: name, full: name }
   if (name === 'browser') return browserObject(args)
   if (name === 'tool_search') return usageObject(args, t)
@@ -649,10 +705,15 @@ export function BlockView({
   hint?: React.ReactNode
 }): React.JSX.Element | null {
   const { t } = useI18n()
-  /* 这张卡已被搬到滚动内容末尾（D 决策候选进了聚合卡 / 待确认 F 推进卡浮到末尾）时，原位置不再画，
-     否则同一张卡会出现两次、点了一张另一张还在。见 `DecisionBatchCard` 的 `floatingCardIds`。 */
+  /* 这张卡已被搬到输入框上方的停靠区（D 决策候选进了聚合卡 / F 推进卡 / C 草稿转正 / G 结项卡）时，
+     原位置不再画，否则同一张卡会出现两次、点了一张另一张还在。见 `DecisionBatchCard` 的 `floatingCardIds`。 */
   const floatingHidden = useDecisionHidden(
-    block.kind === 'reqdecision' || block.kind === 'reqadvance' ? block.id : ''
+    block.kind === 'reqdecision' ||
+      block.kind === 'reqadvance' ||
+      block.kind === 'reqdraft' ||
+      block.kind === 'reqcloseout'
+      ? block.id
+      : ''
   )
 
   if (block.kind === 'text') {
@@ -695,11 +756,11 @@ export function BlockView({
    * （缺省则不显跳转，与 `onOpenAutotask` 同一约定）。
    */
   if (block.kind === 'reqcard') return <ReqCreateCard block={block} />
-  if (block.kind === 'reqdraft') return <ReqDraftCard block={block} />
+  if (block.kind === 'reqdraft') return floatingHidden ? null : <ReqDraftCard block={block} />
   if (block.kind === 'reqdecision') return floatingHidden ? null : <ReqDecisionCard block={block} />
   if (block.kind === 'reqmove') return <ReqMoveNotice block={block} onOpenCard={onOpenReqCard} />
   if (block.kind === 'reqadvance') return floatingHidden ? null : <ReqAdvanceCard block={block} />
-  if (block.kind === 'reqcloseout') return <ReqCloseoutCard block={block} />
+  if (block.kind === 'reqcloseout') return floatingHidden ? null : <ReqCloseoutCard block={block} />
 
   if (block.kind === 'ask') {
     return <AskCard block={block} onAsk={onAsk} bare={bare} extra={extra} />
@@ -1694,6 +1755,55 @@ function TimelinePlan({ block }: { block: Extract<ChatBlock, { kind: 'plan' }> }
 }
 
 /**
+ * 时间轴上已处置的决策候选（D 卡）：确认 / 驳回之后它就是这一轮的一步记录，不再是等你点的卡。
+ * 与 `TimelinePlan` / `TimelineAsk` 同构：一行「动词 + 结论」，点开看理由与所属卡——
+ * 结论文本是用户确认的那个结论，与卡号在同一份 `block` 里取，不会串到别的卡。
+ */
+function TimelineDecision({
+  block
+}: {
+  block: Extract<ChatBlock, { kind: 'reqdecision' }>
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const accepted = block.status === 'accepted'
+  return (
+    <li className={`tl__item${open ? ' is-open' : ''}`}>
+      <span className="tl__node">
+        {accepted ? <Check size={14} /> : <Gavel size={14} />}
+      </span>
+      <div className="tl__main">
+        <button
+          type="button"
+          className="tl__line"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <span className="tl__text">
+            <span className="tl__verb">{t(accepted ? 'chat.flow.decision.accepted' : 'chat.flow.decision.rejected')}</span>
+            <span>{block.conclusion}</span>
+          </span>
+          <ChevronRight size={12} className="tl__caret" />
+        </button>
+        {open && (
+          <div className="tl__body">
+            {block.reason && (
+              <div className="tl__feedback">
+                <span className="tl__feedback-label">{t('cf.board.decisionReasonLabel')}</span>
+                {block.reason}
+              </div>
+            )}
+            <div className="tl__feedback">
+              <span className="tl__feedback-label">{t('cf.board.rowCard')}</span>#{block.seq} {block.cardTitle}
+            </div>
+          </div>
+        )}
+      </div>
+    </li>
+  )
+}
+
+/**
  * 时间轴上已完成的待办清单：「已完成清单 + 标题 + 条目数」，点开看全部条目。清单全部完成时落在对话流里
  * （输入框上方的进度胶囊随之收起）。纯展示，不进模型上下文。
  */
@@ -1912,6 +2022,7 @@ export function Timeline({
         if (b.kind === 'ask') return <TimelineAsk key={b.key} block={b} />
         if (b.kind === 'plan') return <TimelinePlan key={b.key} block={b} />
         if (b.kind === 'mount') return <TimelineMount key={b.key} block={b} />
+        if (b.kind === 'reqdecision') return <TimelineDecision key={b.id} block={b} />
         if (b.kind === 'todolist') return <TimelineTodo key={b.id} block={b} />
         if (b.kind === 'insert')
           return <TimelineInsert key={`i${index}`} text={b.text} attachments={b.attachments} />
@@ -1963,6 +2074,10 @@ function isTimelineStep(b: ChatBlock): boolean {
     case 'plan':
     case 'mount':
       return Boolean(b.decided)
+    /* 已处置的决策候选与上面三档同一口径：确认 / 否决后它只是一步记录，随回合过程一起收进
+       「工作过程」折叠条，不再作为固定块占着消息末尾。未决时它仍在 `isPinned` 里常驻可见。 */
+    case 'reqdecision':
+      return (b.status ?? 'pending') !== 'pending'
     default:
       return false
   }
@@ -2020,11 +2135,19 @@ function isPinned(b: ChatBlock): boolean {
        必须留在对话流里原位置（否则会被 `splitProcess` 收进「工作过程」折叠条）。 */
     case 'reqcard':
     case 'reqdraft':
-    case 'reqdecision':
     case 'reqmove':
     case 'reqadvance':
     case 'reqcloseout':
       return true
+    /*
+     * 决策候选（D）**处置完就不再是固定块**：与上面 `plan` / `mount` 的 `!b.decided` 同一口径。
+     * 未决时它是「等你点的结果」，必须留在外面；确认 / 否决之后它只是这条决策的记录，
+     * 再钉在外面就会永远占着消息末尾那一块，用户读输出时被它挡住
+     * （2026-12 用户报：「我点击确定，这些卡片还一直滞留在底部影响视线」）。
+     * 收进「工作过程」后它随信息流上移，展开折叠条仍能翻到。
+     */
+    case 'reqdecision':
+      return (b.status ?? 'pending') === 'pending'
     case 'compaction':
       return b.steps === undefined
     case 'ask':

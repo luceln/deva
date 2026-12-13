@@ -748,9 +748,203 @@ body.cf-resizing-y * {
   font-variant-numeric: tabular-nums;
 }
 
-/* 列表区（消息或角色共用滚动容器） */
-.cf-list {
+/* ── 最近事项：左栏整列替换的总览面板（`ItemsOverviewPane`）──
+   结构照「已归档对话」那一套：顶行换 ← 标题 计数，列表区整块替换，不新增列、不改列宽。 */
+
+/* 入口行：常驻在 `.cf-list` 之外（放进去会随列表滚走，而它带着「有多少件在推」的计数）。
+   左右外边距与 `.cf-list` 的水平内边距对齐，行首图标与对话行头像左缘不齐是刻意的——
+   这里是一枚入口，不是一条对话。 */
+.cf-items__entry {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 var(--space-2) var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.cf-items__entry:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.cf-items__entry > svg {
+  flex: none;
+  color: var(--fg-subtle);
+}
+.cf-items__entryt {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-items {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-1);
+}
+.cf-items__group {
+  display: flex;
+  flex-direction: column;
+}
+.cf-items__hd {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+}
+/* 「最近完成」的组头是折叠开关：同一形态（整行、悬停出底色），不另造控件。 */
+.cf-items__hd.is-btn {
+  width: 100%;
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.cf-items__hd.is-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+}
+.cf-items__hdt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-items__hdc {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+/* 「等你处理」是唯一需要你动手的一组，组头用主题色区分；不是警告，故不套 `.cf-setrow__note--warn`。 */
+.cf-items__group.is-wait .cf-items__hd {
+  color: var(--accent);
+}
+.cf-items__rows {
+  display: flex;
+  flex-direction: column;
+}
+.cf-items__row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cf-items__row:hover {
+  background: var(--bg-hover);
+}
+.cf-items__title {
+  display: flex;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-items__seq {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.cf-items__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+/* 行内元信息（列名 / 子卡数 / 谁在做）用纯文字，不套 `.cf-badge`：
+   徽标是角标语义（10.5px 全圆边框），一行里放三四枚会把行压成一排小盒子。 */
+.cf-items__chip {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-items__chip.is-live {
+  color: var(--accent);
+}
+.cf-items__age {
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+/* 口径说明（「等你处理」里会话那半边是真信号，但卡只取待澄清列、会话只覆盖本次运行打开过的）：
+   允许折成两三行，**不用单行省略号**——省略掉的正好是「仅本次运行打开过的」这类限定语。 */
+.cf-items__note {
+  margin-top: calc(-1 * var(--space-2));
+  padding: 0 var(--space-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+/* 「最近完成」展开后只占剩余高度：内部滚动，绝不把上面三组顶出视野。 */
+.cf-items__rows.is-done {
+  max-height: min(38vh, 300px);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.cf-items__more {
+  padding: var(--space-1) var(--space-3);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.cf-items__more:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+/* 7 天以上没动：灰化但**不隐藏**（用户要看得出「这件被我忘了」）。 */
+.cf-items__group.is-stale .cf-items__row {
+  opacity: 0.72;
+}
+/* 视口矮：组头与行压成单行高度，「最近完成」只留一小截，三组在动的事不被完成记录挤掉。 */
+@media (max-height: 620px) {
+  .cf-items {
+    gap: var(--space-2);
+  }
+  .cf-items__hd {
+    padding: var(--space-1) var(--space-3) 2px;
+  }
+  .cf-items__row {
+    padding: var(--space-1) var(--space-3);
+  }
+  .cf-items__rows.is-done {
+    max-height: 20vh;
+  }
+}
+
+/* 列表区（消息或角色共用滚动容器） */
+.cf-list {  flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 0 var(--space-2) var(--space-2);
@@ -2416,6 +2610,117 @@ button.cf-mask__pill:hover {
   width: 100%;
   max-width: var(--cf-main);
   margin: 0 auto;
+}
+/*
+ * 待确认停靠区（见 redesign/PendingDock.tsx）：输入盒正上方的常规流块，**参与高度分配**。
+ *
+ * 为什么不浮层：浮层不占高，卡片会把消息区底部盖住，正在流式输出的正文仍被压到其后；
+ * 占高之后消息区相应变矮，输出区始终留在可视区内。
+ *
+ * 高度预算只有这一个，不按卡种分：`min(300px, 45vh)`，展开抬到 `min(650px, 70vh)`
+ * （与 VS Code 1.116 工具确认轮播同量级）。超预算时整块一个滚动容器，卡片内部不再各自滚。
+ * 外框与卡头沿用 `.autotaskcard--card` 的观感（同样的 12px 圆角与 38px 行高），不另造一套卡片外观。
+ */
+.cf-pending {
+  /* 与 `.cf-composer__inner` 同宽同心：它在 `.cf-composer` 的常规流里，不吃那边的水平 padding，这里自己补。 */
+  width: calc(100% - 2 * var(--space-4));
+  max-width: var(--cf-main);
+  margin: 0 auto var(--space-2);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+.cf-pending.is-collapsed {
+  /* 收起只留卡头那一行：预算仍由这一行自己撑着，不靠 `max-height` 硬裁，
+     否则边框与圆角会被裁掉一半。 */
+  max-height: none;
+}
+/*
+ * 有胶囊排时给它让出高度。
+ *
+ * `.cf-dock` 是 `bottom:100%` 锚在 `.cf-composer__inner` 上的浮层，不占流；停靠区排在 `.cf-composer__inner`
+ * 之前，两者的底边原本落在同一个位置（实测 703–733 完全重合 30px），胶囊排会盖住停靠区最后一张卡的下沿。
+ * 让出的就是 `--cf-dock-room`（胶囊 30px + 与输入盒间距 8px），与 `.cf-msgs` 的 padding-bottom 用同一个量。
+ */
+.cf-composer:has(> .cf-composer__inner .cf-dock:not(:empty)) > .cf-pending {
+  margin-bottom: calc(var(--space-2) + var(--cf-dock-room));
+}
+.cf-pending__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+  min-height: 38px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--fg-muted);
+}
+.cf-pending.is-collapsed .cf-pending__head {
+  border-bottom: 0;
+}
+.cf-pending__head > svg {
+  flex: none;
+  color: var(--accent);
+}
+.cf-pending__title {
+  font-weight: 600;
+  color: var(--fg);
+}
+/* 收起按钮靠右：条数徽标紧跟标题，操作在一行末尾（与 `.autotaskcard__headacts` 同一位置语义）。 */
+.cf-pending__toggle {
+  margin-left: auto;
+  flex: none;
+}
+/* 折叠箭头用与 `DecisionBatchCard` 相同的旋转基线（`.reqbatch__chev`），不自造新动效。 */
+.cf-pending__chev {
+  transition: transform 0.15s ease;
+}
+.cf-pending__chev.is-open {
+  transform: rotate(180deg);
+}
+/*
+ * 整块滚动：`overflow-y: auto` 只加在这一层，卡片内部的 `.reqbatch__list` 等一概不设高度，
+ * 避免出现两条独立滚动条（VS Code 踩过这个坑）。
+ * `max-height` 用 `min()` 双约束：矮窗口下按 45vh 收，宽屏高窗口下按 300px 收。
+ */
+.cf-pending__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  padding: var(--space-2);
+  overflow-y: auto;
+  /*
+   * 三重约束（全部作用于同一个预算，不按卡种分）：
+   *  - 宽屏高窗口按 300px 收；
+   *  - 矮窗口按 45vh 收；
+   *  - 极矮窗口（实测 481px 高）下 45vh 仍有 216px，而消息区只剩 52px——用 `calc(100vh - 320px)`
+   *    留出头部、输入盒与最小阅读高度的余地，让它先让位给正文。
+   * 最外层再套一个 `max(120px, …)` 下限：最后那项在 320px 以下的窗口会算出负数，而**负的
+   * `max-height` 会让整条声明失效**（`none`），那时手动展开的停靠区反而完全没有上限，比挤还糟。
+   *
+   * `calc(100vh - 520px)` 这一项是「620～750 这段别整块收起」的代价补偿（实测 1280×720 与 700×700
+   * 展开态消息区只剩 146~166px）。算式：头部 38 + 胶囊排 30 + 输入盒 145 + 正文至少 200 + 间距约 30 ≈ 443，
+   * 取 520 是因为 100vh 含标题栏 ~45 与外层内边距，按实测反算。它只在这一段起作用：
+   * 901 高以上算出来超过 300，被 300 压住，行为与改动前完全一致。
+   */
+  max-height: max(120px, min(300px, 45vh, calc(100vh - 520px)));
+  scrollbar-gutter: stable;
+}
+/* 停靠区里的卡自己不再留上外边距：间距由 `.cf-pending__body` 的 gap 统一给，否则第一张卡多出一截。 */
+.cf-pending__body > .autotaskcard {
+  margin-top: 0;
+  /*
+   * **必须 `flex: none`**：`.cf-pending__body` 是列向 flex，子项默认 `flex-shrink: 1`，
+   * 内容超高时浏览器把每张卡压成一条 22px 的横杠（实测 9 张卡被压到 22px、内容溢出但不滚）。
+   * 限定高度是整块的事，不是每张卡自己缩。
+   */
+  flex: none;
 }
 /* 「/ 指令」联想：浮在输入盒正上方、与其同宽；仅在输入直接以 / 开头且尚未带参数时出现。 */
 .cf-slash {

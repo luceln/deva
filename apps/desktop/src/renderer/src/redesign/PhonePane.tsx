@@ -78,8 +78,16 @@ function useQr(active: boolean, via: PhoneVia, relayUrl: string): { qr: Qr; refr
   const [qr, setQr] = useState<Qr>({ phase: 'loading' })
   const timer = useRef<number | null>(null)
   const alive = useRef(true)
+  /*
+   * `refresh` 由外面（中转切换、重试遮罩）直接调用，绕过 `active`——不挡的话，
+   * 「选了自建但地址还没保存」时遮罩明明写着「先填写服务器地址」，底下却照样向主进程取了码
+   * （主进程还会为此占住一张配对票据）。遮罩态就是「现在没有可扫的码」，取码也要一起停。
+   */
+  const activeRef = useRef(active)
+  activeRef.current = active
 
   const refresh = useCallback(() => {
+    if (!activeRef.current) return
     if (timer.current !== null) window.clearTimeout(timer.current)
     timer.current = null
     // 换新码时旧码留在原处，新码到手再替换（不闪加载圈）；只有第一次 / 失败后重试才显示加载。
@@ -193,10 +201,16 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
   }, [link.state, via])
   const hasDevices = state.devices.length > 0
   const online = state.enabled && (link.state === 'on' || (link.state === 'connecting' && wasOn === via))
-  /* 自建态、地址不可用（既没填、也没有上次地址）→ 没有可扫的码，遮罩成「先填地址」的加载态（不取码）。 */
-  const qrUnavailable = relayMode === 'self' && !state.relayUrl && !state.lastSelfRelayUrl
-  /* 自建态、地址只有上次的预填、尚未保存：码可能是上次地址（或后端仍回落官方），提示用户先保存。 */
-  const unsavedSelf = relayMode === 'self' && !state.relayUrl && !!state.lastSelfRelayUrl
+  /*
+   * 选了「自建中转」但配置里还没有地址（`relayUrl` 空）→ 遮罩成「先填地址」，不取码。
+   *
+   * 主进程出码只认 `relayUrl`，为空就是官方地址（`lastSelfRelayUrl` 只用来**预填输入框**，
+   * 不参与「当前用哪个中转」的判定）。所以这里不能放行成「出一个官方码」：
+   * 那会让面板写着「自建中转」、二维码扫出来却连官方——正是我们刚删掉的那种「显示与实际不一致」
+   * （用户 2026-12-11：「我是自己中转连接成功的，切 tab 回来变回官方」）。
+   * 宁可不给码，也不给一张会被误解的码：用户填好保存后 `relayUrl` 有值，码自然出来。
+   */
+  const qrUnavailable = relayMode === 'self' && !state.relayUrl
   const { qr, refresh } = useQr(state.enabled && !paired && panelOpen && !qrUnavailable, via, state.relayUrl)
   const [retrying, setRetrying] = useState(false)
   const [, setTick] = useState(0)
@@ -210,6 +224,31 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
       }),
     []
   )
+  /*
+   * 「已连接」要跟着设备列表失效，不能只靠卸载。
+   *
+   * `paired` 是本地一次性状态，只由 `phone:paired` 写。切换中转方式会先
+   * `removeDevices({ via: 'relay' })` 把那台手机删掉（`PhoneRelaySection` 的 `switchMode`），
+   * 主进程 `phone:changed` 也推了新的空列表——但渲染层没人清 `paired`，面板就一直挂着
+   * 「已连接」、`useQr` 的 `active` 也一直是 false，二维码再也不出来。切左栏别的 tab 再回来之所以
+   * 能恢复，只是靠 `PhoneDetail` 卸载重挂把这状态丢了。
+   *
+   * 判据用「曾经在列表里、现在不在了」而不是「现在不在列表里」：主进程是
+   * 先发 `phone:paired` 再 `devicesChanged()` 推新列表（`adapter.ts:264` 与 `:267`），
+   * 直接按「不在列表」判会把刚配对成功的那一下当场清掉，二维码又冒出来。
+   */
+  const pairedSeen = useRef(false)
+  useEffect(() => {
+    if (!paired) {
+      pairedSeen.current = false
+      return
+    }
+    if (state.devices.some((d) => d.id === paired.id)) {
+      pairedSeen.current = true
+      return
+    }
+    if (pairedSeen.current) setPaired(null)
+  }, [state.devices, paired])
   // 二维码倒计时。
   useEffect(() => {
     if (qr.phase !== 'ready') return
@@ -385,13 +424,13 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
               </>
             ) : (
               <>
-                <QrBox src={qr.phase === 'ready' ? qr.qr : null} mask={mask} />
+                {/* 遮罩态不给真码：`qr` 里可能还留着上一次（官方）那张，挂在遮罩底下还能被扫到——
+                    那正是「面板说自建、扫出来连官方」。遮罩时只放占位图。 */}
+                <QrBox src={!qrUnavailable && qr.phase === 'ready' ? qr.qr : null} mask={mask} />
                 <div className="phone-hero__text">
                   {seg}
                   <h5>{view === 'off' ? t('phone.introTitle') : t('phone.scanTitle')}</h5>
                   <p>{lead}</p>
-                  {/* 自建地址只有预填、尚未保存：码里可能是上次地址（后端还没切过去），提醒先保存再扫。 */}
-                  {unsavedSelf && <p className="phone-hero__err">{t('phone.relay.qrUnsaved')}</p>}
                   {qrErr}
                   {view !== 'off' && (
                     <div className="phone-copy">
