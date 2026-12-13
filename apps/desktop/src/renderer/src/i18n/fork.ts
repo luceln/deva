@@ -481,33 +481,6 @@ export const forkZhCN = {
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
      * 列名与「谁负责」是本面自己的词，不复用 tasks.*（那是定时任务，语义不同）。
      */
-    /*
-     * 事项总览（redesign/ItemsOverviewPane.tsx）：左栏的「最近事项」面板，数据跨会话与看板两边。
-     * **不挂在 `cf.board.*` 下**——它不是看板的一面，挂在看板名字下会让人以为它只关于看板。
-     */
-    items: {
-      title: '最近事项',
-      groupWait: '等你处理',
-      groupActive: '进行中',
-      groupDone: '最近完成',
-      /* 阈值来自主进程的 `staleDays`（`STALE_DAYS`），界面不写死 7，只留占位。 */
-      groupStale: '{n} 天以上没动',
-      /* 「等你处理」这组只说清三件事：卡只取待澄清列（其他列等拍板的卡不在此列）、
-         会话那半边是真信号（有提问或计划待你回答）、会话只覆盖本次运行打开过的。
-         不写这些就等于暗示「全局所有卡都在这儿」。 */
-      scopeSessions: '卡只含待澄清列；会话含提问或计划待你答的（仅本次运行打开过的）',
-      empty: '还没有在推进的事。在对话里聊起一件以后，这里会列出来。',
-      loadFailed: '读不到事项总览',
-      retry: '重试',
-      more: '还有 {n} 条',
-      running: '在跑',
-      today: '今天',
-      daysAgo: '{n} 天前',
-      doneAgo: '{n} 天前完成',
-      childCount: '{n} 个子卡',
-      claimed: '在做：{name}',
-      todoProgress: '{done}/{total}'
-    },
     board: {
       tab: '看板',
       title: '看板',
