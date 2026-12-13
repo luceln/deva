@@ -12,6 +12,7 @@ import {
   subagentSummaries
 } from './subagents'
 import {
+  enqueueFollowup,
   isSubagentBusy,
   loadSubagent,
   newSubagentId,
@@ -19,6 +20,7 @@ import {
   removeSessionSubagents,
   saveSubagent,
   setSubagentBusy,
+  takeFollowups,
   type SubagentRecord
 } from './subagent-store'
 import { getSession } from './chat-store'
@@ -177,22 +179,27 @@ function prepareContinueSubagent(
   if (!to || !message)
     return { label, note: '', error: '续聊子智能体失败：需要 to（子智能体 ID）与 message。' }
   /*
+   * 运行中收到的追加消息：**排队，不拒绝**（对标 Claude Code 的 SendMessage / Codex 的 followup_task：
+   * 新消息先入队，在子智能体下一个工具边界交给它，共用同一份上下文）。
+   *
    * ⚠️ 忙状态必须**先于**「记录不存在」判：两者不是同一件事，且顺序颠倒时最常发生的那种情况会被误报。
+   * 子智能体在跑的时候记录本应可读（派出时会先落一次盘），但写盘失败或索引没落时它就是「在跑但读不到」；
+   * 旧顺序先判 `!rec`，于是「正在后台运行」被报成「已不可用（已被清理）」——用户以为子智能体丢了。
    *
-   * 子智能体在跑的时候记录可能还读不到（`launchBackgroundSubagent` 与前台路径都在 setSubagentBusy 之后
-   * 才 saveSubagent；万一那次写盘失败、或索引还没落，它就是「在跑但读不到」）。旧顺序先判 `!rec`，于是
-   * 「正在后台运行」被报成「已不可用（已被清理）」——用户以为子智能体丢了，实际只需等通知。
-   *
-   * 三种结局的处置完全不同，文案必须分开：等通知 / 等它处理完 / 重新派发。
+   * 三种结局的处置完全不同：排队（在跑）/ 直接续聊（空闲）/ 重新派发（真没有）。文案必须分开。
    */
-  if (isSubagentBusy(sessionId, to))
+  if (isSubagentBusy(sessionId, to)) {
+    const q = enqueueFollowup(sessionId, to, { text: message })
+    if ('error' in q) return { label, note: '', error: q.error }
+    const where = [...backgroundSubagents.values()].some((b) => b.sessionId === sessionId && b.subagentId === to)
+      ? '正在后台运行'
+      : '正在处理上一条消息'
+    // 走 note 而非 error：消息真的排上了，Task 卡不该标成失败（见 runSubagentCall 的 queued）。
     return {
       label,
-      note: '',
-      error: [...backgroundSubagents.values()].some((b) => b.sessionId === sessionId && b.subagentId === to)
-        ? `子智能体 ${to} 正在后台运行，结束后会自动通知你；请等通知到了再给它发消息。`
-        : `子智能体 ${to} 正在处理另一条消息，请等它完成后再发。`
+      note: `已排队：子智能体 ${to} ${where}，这条消息会在它处理完当前这一步后交给它（不会打断它正在进行的工作）。等它这一轮结束会照常通知你。`
     }
+  }
   if (!rec)
     return {
       label,
@@ -213,6 +220,22 @@ function prepareContinueSubagent(
 }
 
 /**
+ * 把取到的追加消息拼成交给模型的一段文本；没有则 null（零开销、零行为变化）。
+ * 措辞按「主智能体在子智能体运行中追加了要求」写：它要明白这是中途补的指令，且手上的活接着做、不必重头开始。
+ */
+function followupText(list: { text: string }[]): string | null {
+  if (list.length === 0) return null
+  const body = list.map((f) => f.text).join('\n\n---\n\n')
+  return (
+    '<运行中追加的消息>\n' +
+    '主智能体在你工作的过程中又发来了下面这些内容。把手上正在进行的工作做完，然后按下面这些一并调整' +
+    '（不要推翻已有的进度重新开始，也不要重复已经做完的部分）：\n\n' +
+    body +
+    '\n</运行中追加的消息>'
+  )
+}
+
+/**
  * 在子智能体记录自己的历史上跑一次 runAgentLoop（新派出与续聊共用），把结果映射成交回父轮的结论。
  * 派生本身不设闸——子智能体的每一次嵌套工具调用仍在其 runAgentLoop 内照常过同一道闸门（无后门）。
  * 递归深度上限 1：子轮 allowSubagents=false，杜绝子派生子。结束后（含中止 / 出错）落盘并解除忙状态。
@@ -227,6 +250,13 @@ async function runSubagentLoop(
   const { turnId, sessionId, personaId, model, effort, ctx, controller, maxSteps, depth, interactive } = run.args
   const args = run.args
   const label = rec.agent
+  // 结局在这里先占住，finally 还要往里补「有几条消息没赶上处理」——不能直接从 try 里 return。
+  // 默认值等于「什么都没跑成」：只用于类型上闭合，正常路径上 try / catch 一定会覆盖它。
+  let outcome: { conclusion: string; isErr: boolean; aborted: boolean } = {
+    conclusion: `子智能体「${label}」未产生结论。`,
+    isErr: true,
+    aborted: false
+  }
   try {
     const sub = await runAgentLoop({
       turnId: bg ? '' : turnId,
@@ -262,7 +292,12 @@ async function runSubagentLoop(
       parentToolId: tc.id,
       background: !!bg,
       // 子轮写入归到本次调用的 id（见 agent-loop.ts runGatedTool 的 owner），随父轮一起回滚。
-      recorder: args.recorder
+      recorder: args.recorder,
+      /*
+       * 运行中收到的追加消息：在**工具边界**取出交给模型（见 agent-loop.ts 回灌处），不在流式输出中途插——
+       * 那会打断正在进行的工具调用。每步都会带上，所以「一次攒了几条」也能先后被看到。
+       */
+      takeFollowups: () => followupText(takeFollowups(sessionId, rec.id))
     })
     const aborted = sub.stopReason === 'aborted'
     const degenerate = sub.stopReason === 'degenerate'
@@ -279,18 +314,33 @@ async function runSubagentLoop(
         (isErr && sub.errorMessage
           ? `子智能体「${label}」执行失败：${sub.errorMessage}`
           : '（子智能体未产生文本结论。）')
-    return { conclusion, isErr, aborted }
+    outcome = { conclusion, isErr, aborted }
   } catch (e) {
-    return {
+    outcome = {
       conclusion: `子智能体「${label}」执行出错：${(e as Error)?.message ?? String(e)}`,
       isErr: true,
       aborted: false
     }
   } finally {
+    /*
+     * 先取走残余的排队消息，再解除忙状态。本段是同步的，本来就无法被别的调用插进来；顺序上也把
+     * 「先清忙 → 别人把它当空闲另起一轮 → 这条消息在新一轮里被取走」这条路径彻底排除，消息只归一处。
+     */
+    const missed = takeFollowups(sessionId, rec.id)
     closeDanglingTail(rec.messages)
     saveSubagent(rec)
     setSubagentBusy(sessionId, rec.id, false)
+    /*
+     * 收尾时队列里还剩消息：说明它们排进来时子智能体已经在收尾了，这一轮没机会看到。
+     * 不能静默丢——明确告诉父轮「这几条没被处理」，它才知道要不要重发。
+     */
+    if (missed.length)
+      outcome.conclusion +=
+        `\n\n[注意] 你在它收尾时又发来 ${missed.length} 条消息，这一轮已经来不及处理，它们没有被执行：\n` +
+        missed.map((f) => `· ${f.text}`).join('\n') +
+        '\n请用 send_to_subagent 重新发给它（它现在空闲，会立刻开始处理）。'
   }
+  return outcome
 }
 
 /**
@@ -312,8 +362,10 @@ export async function runSubagentCall(
   let conclusion: string
   let isErr = true
   let aborted = false
+  // 这次调用只是把消息排进了运行中子智能体的队列（没有真的开跑）——界面上不该显示成「已完成」。
+  let queued = false
   if (prep.rec) {
-    // 同步占住（首个 await 之前）：同一步里对同一子智能体的第二条消息会在准备阶段被拒。
+    // 同步占住（首个 await 之前）：同一步里对同一子智能体的第二条消息会在准备阶段排进队列。
     setSubagentBusy(sessionId, prep.rec.id, true)
     // 前台同样先落一次盘：理由同 launchBackgroundSubagent（续聊要能读到记录，不能等 finally）。
     saveSubagent(prep.rec)
@@ -326,11 +378,17 @@ export async function runSubagentCall(
     aborted = r.aborted
   } else {
     conclusion = prep.note + (prep.error ?? '')
+    /*
+     * 排队成功不是失败：那种调用没有 rec（不在这里跑），note 带着「已排队」的说明回来、error 为空。
+     * 若照旧把 isErr 留 true，Task 卡会打一个「未完成」——明明消息已经排上了。
+     */
+    isErr = !!prep.error
+    queued = !prep.error
   }
 
   // 摘要只写结局：界面上它紧挨着子智能体的名称显示，再带上名称就重复了。
-  const subSummary = aborted ? '已中止' : isErr ? '未完成' : '已完成'
-  args.onToolSummary?.(tc.id, subSummary)
+  const subSummary = queued ? '已排队' : aborted ? '已中止' : isErr ? '未完成' : '已完成'
+  if (!queued) args.onToolSummary?.(tc.id, subSummary)
   // 父轮（depth 0）事件不盖戳：run_subagent 这张卡本身即 Task 卡的「壳」，
   // 其内部嵌套事件已在递归调用里各自盖了 depth+parent 戳并折叠进来。
   emit(turnId, sessionId, {

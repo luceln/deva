@@ -172,6 +172,12 @@ interface AgentLoopArgs {
    */
   takeNotices?: () => string | null
   /**
+   * 取走本子智能体待处理的追加消息（见 subagent-store 的 enqueueFollowup）：每步工具结果回灌前调用（排在通知之后），
+   * 有则作为一段文本附进同一条回灌消息，模型下一步按新指令继续。仅子轮传入——主对话的「回合中插入」走 takeInserts，
+   * 否则两套排队会互相截胡。
+   */
+  takeFollowups?: () => string | null
+  /**
    * 取走本会话待送达的插入消息（见 pendingInserts），返回合并后的原文与附件内容块（没有则 null，见
    * chat-inserts.ts）：每步工具结果回灌前、取完通知之后调用，有则附在最后（附件在前、原文在后），并发 insert 事件。
    * 仅主轮传入。
@@ -1188,6 +1194,10 @@ async function runStepTools(run: LoopRun, st: ModelStep): Promise<LoopResult | n
   // 中止时不取，留给下一轮。
   const notices = abortedHere ? null : (args.takeNotices?.() ?? null)
   if (notices) resultParts.push({ type: 'text', text: notices })
+  // 子智能体运行中收到的追加消息：同样在本步工具结果之后交给它，模型下一步即按新指令继续。
+  // 与下面的「回合中插入」互斥（takeFollowups 只在子轮传，takeInserts 只在主轮传），不会互相截胡。
+  const followup = abortedHere ? null : (args.takeFollowups?.() ?? null)
+  if (followup) resultParts.push({ type: 'text', text: followup })
   // 回合进行中用户插入的消息：同样附在本步工具结果之后（排在通知后面，离模型的下一步最近）。中止时不取，
   // 由回合收尾退回输入框。
   const inserted = abortedHere ? null : ((await args.takeInserts?.()) ?? null)
