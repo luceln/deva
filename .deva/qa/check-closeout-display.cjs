@@ -16,9 +16,15 @@
  *  2. **四组取自种子**（不是 tool_use 入参里的 groups——那是两处数据源，必须只认种子，否则漂）；
  *  3. status 映射四态：`pending→pending` / `done→done` / `held+无 error→held` /
  *     `held+有 error→stale`；`pending+error`（写盘失败）仍是 `pending` 且带 error；
- *  4. 缺 seed / 边车无此项 → 退回普通工具卡（不造半张空卡）。
+ *  4. 缺 seed / 边车无此项 → 退回普通工具卡（不造半张空卡）；
+ *  5. **不搬任何块**：待确认的 `reqcloseout` 留在它原来那个 tool_use 的位置，不被挪到末尾气泡
+ *     ——它和 C / D / F 一样由渲染层的停靠区显示（`PendingDock` 的 `closeouts`），主进程再搬一次
+ *     就会让同一张卡出现两次。
  *
  * ## 反向验证
+ *
+ *  `break-closeout-norefloat.cjs` 往 `displayOf` 上重新加回「搬到末尾」的旧实现（以及「不判 status
+ *  一起搬」的放宽版），确认第 4 节那几条变红。
  *
  *  - 把 `groups: seed.groups` 改成 `groups: (input as any).groups`（改读入参而非种子）→
  *    DB2 变红（种子真源被绕过）；
@@ -144,11 +150,14 @@ function main() {
   }
 
   /*
-   * ── 4. 待确认结项卡「浮底」─────────────────────────────────────────────────
+   * ── 4. 待确认结项卡**留在原锚点**（主进程不再搬）───────────────────────────────
    *
-   * 结项卡锚在**最初那次** board_propose_closeout 的位置；重新分析是原地回填（新结果写回原 toolUseId，
-   * 重跑那次的 tool_use 只是普通工具卡）。于是重建后这张可操作的卡仍停在最早的气泡里、被后面的旁白埋住。
-   * `displayOf` 的 `floatPendingCloseouts` 把 pending 的 reqcloseout 挪到末尾；done/held 及别的卡不动。
+   * G 卡与 C / D / F 一样进输入框上方的停靠区：渲染层按 `status === 'pending'` 从消息里挑出来
+   * （`features/chat/DecisionBatchCard.tsx` 的 `pendingCloseoutBlocks`），原位由 `floatingCardIds`
+   * 隐藏。**显示位只有停靠区一个**，主进程若再把它挪到末尾，同一张卡就会出现两次。
+   *
+   * `displayOf` 以前有个 `floatPendingCloseouts` 干这件事，已撤掉（见该函数上方的注释）。
+   * 这里钉住「没搬」：块仍在它最初那次 `board_propose_closeout` 的位置，即第二轮旁白之前。
    */
   {
     const NOTICE = '⟦deva:notify⟧重新分析结项：#7 结项卡标题'
@@ -172,39 +181,42 @@ function main() {
       /* 只有 tu-orig 一条（回填后 tu-new 没另开条目）→ tu-new 退成普通工具卡。 */
       reqproposals: { 'tu-orig': { status: 'pending', seed: seedOf() } }
     }
+    const TEXT2 = '已重新分析并回填，四组共 9 条。'
 
-    /* pending：卡必须落到最末尾（在第二轮旁白之后）。 */
+    /* pending：卡留在原位（第二轮旁白之前），不被搬到末尾。 */
     const flatP = blocksOf(displayOf, reanalyzed)
     const coP = flatP.filter((x) => x.kind === 'reqcloseout')
-    eq('DB14 pending 结项卡仍只有一块', coP.length, 1)
+    eq('DB14 pending 结项卡仍只有一块（不重复）', coP.length, 1)
     eq('DB15 pending 结项卡块 id 仍是原 toolUseId（tu-orig）', coP[0]?.id, 'tu-orig')
-    eq('DB16 pending 结项卡在块序列最末尾', flatP[flatP.length - 1]?.kind, 'reqcloseout')
-    eq('DB17 末尾那块就是这张结项卡', flatP[flatP.length - 1]?.id, 'tu-orig')
-    /* 两轮的旁白都在卡之前（没被卡埋）。 */
+    const idxP = flatP.findIndex((x) => x.kind === 'reqcloseout')
+    eq('DB16 pending 结项卡不在块序列末尾（没被搬到末尾）', idxP >= 0 && idxP !== flatP.length - 1, true)
+    const idxText2 = flatP.findIndex((x) => x.kind === 'text' && x.text === TEXT2)
+    eq('DB17 pending 卡仍在第二轮旁白之前（留在原锚点）', idxP >= 0 && idxText2 > idxP, true)
+    /* 两轮的旁白都在，顺序未被搬动。 */
     const textsP = flatP.filter((x) => x.kind === 'text').map((x) => x.text)
-    eq('DB18 两轮旁白都在卡之前（卡没把它们压到下面）', textsP, [
-      '已生成结项候选，四组共 12 条，看板尚未发生变化。',
-      '已重新分析并回填，四组共 9 条。'
-    ])
+    eq('DB18 两轮旁白顺序不变', textsP, ['已生成结项候选，四组共 12 条，看板尚未发生变化。', TEXT2])
 
-    /* done：确认入库后不再浮底，回原位（第一气泡里、在它后面的旁白之前），status=done。 */
+    /* done：确认入库后同样不搬，状态保持 done。 */
     const doneSession = { ...reanalyzed, reqproposals: { 'tu-orig': { status: 'done', seed: seedOf() } } }
     const flatD = blocksOf(displayOf, doneSession)
     const idxD = flatD.findIndex((x) => x.kind === 'reqcloseout')
-    eq('DB19 done 结项卡不会被浮到末尾', idxD >= 0 && idxD !== flatD.length - 1, true)
+    const idxText2D = flatD.findIndex((x) => x.kind === 'text' && x.text === TEXT2)
+    eq('DB19 done 结项卡也在原位（第二轮旁白之前）', idxD >= 0 && idxText2D > idxD, true)
     eq('DB20 done 状态保持 done', flatD[idxD]?.status, 'done')
 
-    /* held：取消后同样回原位、不浮底。 */
+    /* held：取消后同样在原位、状态保持 held。 */
     const heldSession = { ...reanalyzed, reqproposals: { 'tu-orig': { status: 'held', seed: seedOf() } } }
     const flatH = blocksOf(displayOf, heldSession)
     const idxH = flatH.findIndex((x) => x.kind === 'reqcloseout')
-    eq('DB21 held 结项卡不会被浮到末尾', idxH >= 0 && idxH !== flatH.length - 1, true)
+    const idxText2H = flatH.findIndex((x) => x.kind === 'text' && x.text === TEXT2)
+    eq('DB21 held 结项卡也在原位（第二轮旁白之前）', idxH >= 0 && idxText2H > idxH, true)
+    eq('DB21b held 状态保持 held', flatH[idxH]?.status, 'held')
   }
 
   /*
-   * ── 5. 回归：浮底只针对 pending 的 reqcloseout，别的卡不搬──────────────────
+   * ── 5. 回归：`displayOf` 什么块都不搬──────────────────────────────────────
    *
-   * 一张 pending 的 B 建卡确认卡（reqcard）停在前面的气泡里，其后有较新的旁白——它**不该**被挪到末尾。
+   * 一张 pending 的 B 建卡确认卡（reqcard）停在前面的气泡里，其后有较新的旁白——它不该被挪动。
    */
   {
     const bCardSession = {
@@ -223,7 +235,7 @@ function main() {
     const flatB = blocksOf(displayOf, bCardSession)
     const reqB = flatB.find((x) => x.kind === 'reqcard')
     eq('DB22 pending 的 B 卡能被重建出来', !!reqB, true)
-    eq('DB23 B 卡没有被浮到末尾（保持原位）', flatB[flatB.length - 1]?.kind === 'reqcard', false)
+    eq('DB23 B 卡没有被搬走（末块不是它）', flatB[flatB.length - 1]?.kind === 'reqcard', false)
     const idxB = flatB.findIndex((x) => x.kind === 'reqcard')
     const idxLastText = flatB.map((x) => x.kind).lastIndexOf('text')
     eq('DB24 B 卡仍在最新旁白之前', idxB >= 0 && idxB < idxLastText, true)

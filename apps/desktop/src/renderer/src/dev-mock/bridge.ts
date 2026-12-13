@@ -50,6 +50,9 @@ import {
 import { BOARD_ALL_CARDS, BOARD_META } from './board-data'
 import { COMMIT_DEMO, COMMIT_FILES, findDemoCommit } from './board-commits'
 import { COMMIT_MANY } from './board-commits-many'
+/* 事项总览的假数据按真实协议类型给出（`shared/items-overview.ts`）：
+   协议加字段时这里会编译报错，不会悄悄造出一份形状过时的假数据。 */
+import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared/items-overview'
 
 /* ══════════════ 看板持久化（预览态） ══════════════
  *
@@ -141,21 +144,36 @@ function writeBoardSnapshot(snapshot: BoardPersistSnapshot): void {
 const noopSub = (): (() => void) => () => {}
 
 /* 「手机版」在预览里的内存状态：`relayUrl` 空串 = 官方中转（与主进程同一语义）。 */
+type PhoneMockDevice = {
+  id: string
+  name: string
+  kind?: 'browser' | 'standalone'
+  via: 'relay' | 'lan'
+  pairedAt: number
+  lastSeen?: number
+  online: boolean
+  push: boolean
+}
 type PhoneMockState = {
   added: boolean
   enabled: boolean
   lastVia: 'relay' | 'lan'
   relayUrl: string
+  lastSelfRelayUrl: string
   links: { relay: { state: string }; lan: { state: string } }
-  devices: never[]
+  devices: PhoneMockDevice[]
 }
 let phoneMock: PhoneMockState = {
   added: true,
   enabled: true,
   lastVia: 'relay',
   relayUrl: '',
+  lastSelfRelayUrl: '',
   links: { relay: { state: 'off' }, lan: { state: 'off' } },
-  devices: []
+  devices: [
+    { id: 'mock-phone-relay', name: '预览手机（远程）', kind: 'standalone', via: 'relay', pairedAt: Date.now() - 3_600_000, online: true, push: true },
+    { id: 'mock-phone-lan', name: '预览手机（局域网）', kind: 'browser', via: 'lan', pairedAt: Date.now() - 7_200_000, online: false, push: false }
+  ]
 }
 const phoneListeners = new Set<(s: PhoneMockState) => void>()
 
@@ -181,6 +199,106 @@ const sessionList = () =>
  * 是最像真机「刚卡住」的说法（90 秒会被 ceil 成 2 分钟，显得夸张）。
  */
 const STUCK_SEED_AT = Date.now() - 30_000
+
+/**
+ * 事项总览的假数据（`items:overview`）。
+ *
+ * 覆盖验收要看的四类 + 三条边界：
+ *  - 两个带清单的会话（一个在跑、一个不在跑）；
+ *  - 四张未结卡：一张卡在澄清列、两张在推进、一张 30 天没动；
+ *  - 五张近 7 天结项（正好试「还有 N 条」那道折叠）；
+ *  - 边界一：`card_req_7_c1` 是 `card_req_7` 的子卡 → 不该单独成行，只在父卡上标「1 个子卡」；
+ *  - 边界二：`card_req_cancelled` 在已取消列 → 四组都不出现；
+ *  - 边界三：`daysAgo` / `stale` / `staleDays` 一律照主进程口径写在数据里，界面不再自己算。
+ *
+ * id 全用 `board-data.ts` 里真实存在的卡，点一行能真的落到那张卡的详情页。
+ */
+function itemsOverviewMock(): ItemsOverview {
+  const now = Date.now()
+  const H = 60 * 60 * 1000
+  const D = 24 * H
+  const card = (c: {
+    id: string
+    seq: number
+    title: string
+    column: OverviewCard['column']
+    daysAgo: number
+    closedAt?: number
+    parentId?: string
+    claims?: OverviewClaim[]
+  }): OverviewCard => ({
+    id: c.id,
+    seq: c.seq,
+    title: c.title,
+    kind: 'req',
+    column: c.column,
+    priority: '',
+    parentId: c.parentId ?? '',
+    daysAgo: c.daysAgo,
+    stale: !c.closedAt && c.daysAgo >= 7,
+    closedAt: c.closedAt ?? 0,
+    claims: c.claims ?? []
+  })
+  return {
+    at: now,
+    staleDays: 7,
+    sessions: [
+      {
+        id: 'sess_preview_5',
+        title: '决策卡三形态预览',
+        updatedAt: now - 6 * 60 * 1000,
+        parentId: '',
+        running: true,
+        todos: {
+          id: 'td_preview_1',
+          title: '待确认停靠区',
+          items: [
+            { content: '矮窗口收成一行', status: 'completed' },
+            { content: 'G 卡搬进停靠区', status: 'in_progress' },
+            { content: '事项总览面板', status: 'pending' }
+          ]
+        }
+      },
+      {
+        id: 'sess_preview_1',
+        title: '把导入失败文案统一口径',
+        updatedAt: now - 3 * H,
+        parentId: '',
+        running: false,
+        todos: {
+          id: 'td_preview_2',
+          title: '文案规范自查',
+          items: [
+            { content: '取同族样本做对照统计', status: 'completed' },
+            { content: '逐行扫正文核对上下文', status: 'pending' }
+          ]
+        }
+      }
+    ],
+    openCards: [
+      card({ id: 'card_req_15', seq: 15, title: '记忆归纳期间被改动时不要覆盖用户的手改', column: 'clarify', daysAgo: 1 }),
+      card({
+        id: 'card_req_9',
+        seq: 9,
+        title: '新工作区要能选起点分支，别默认从主目录分叉',
+        column: 'building',
+        daysAgo: 0,
+        claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: now - 3 * H }]
+      }),
+      card({ id: 'card_req_7', seq: 7, title: '失败文案统一改写为规范用语', column: 'planned', daysAgo: 4 }),
+      card({ id: 'card_req_7_c1', seq: 78, title: '子卡：48 条 reason 逐条改写', column: 'planned', daysAgo: 4, parentId: 'card_req_7' }),
+      card({ id: 'card_req_8', seq: 8, title: '导入时密钥库损坏要能重试，而不是整批放弃', column: 'planned', daysAgo: 30 }),
+      card({ id: 'card_req_cancelled', seq: 62, title: '已取消的卡不该出现在任何一组里', column: 'cancel', daysAgo: 9 })
+    ],
+    closedCards: [
+      card({ id: 'card_req_closed', seq: 6, title: '手机面板二维码换地址要手动重取', column: 'building', daysAgo: 3, closedAt: now - 3 * D }),
+      card({ id: 'card_req_10', seq: 10, title: '列滚动条不再挤压卡片', column: 'building', daysAgo: 1, closedAt: now - D }),
+      card({ id: 'card_req_11', seq: 11, title: '看板详情页决策区按 decidedAt 排序', column: 'building', daysAgo: 2, closedAt: now - 2 * D }),
+      card({ id: 'card_req_13', seq: 13, title: '成员卡片显示「正在做 · N 秒」', column: 'building', daysAgo: 5, closedAt: now - 5 * D }),
+      card({ id: 'card_req_96', seq: 96, title: '工具名未映射时原样显示' , column: 'building', daysAgo: 6, closedAt: now - 6 * D })
+    ]
+  }
+}
 
 /** 假桥。命名空间与方法的形状照 `preload/index.ts:678` 的 `api`，返回类型照各自真实声明。 */
 function createMockApi(): Record<string, unknown> {
@@ -731,6 +849,11 @@ function createMockApi(): Record<string, unknown> {
     clipboard: {
       readText: () => Promise.resolve(''),
       writeText: () => Promise.resolve({ ok: true })
+    },
+
+    /* 事项总览（`items:overview`）。只读聚合，预览里给一份固定假数据（见 `itemsOverviewMock`）。 */
+    items: {
+      overview: () => delay(itemsOverviewMock())
     },
 
     fs: {
@@ -1421,10 +1544,31 @@ function createMockApi(): Record<string, unknown> {
     phone: {
       getState: () => Promise.resolve(phoneMock),
       setRelay: (relayUrl: string) => {
-        phoneMock = { ...phoneMock, relayUrl }
+        /* 非空才记「上次自建地址」（与主进程 `setRelay` 语义一致，切官方 = 空串不动它）。 */
+        phoneMock = { ...phoneMock, relayUrl, ...(relayUrl ? { lastSelfRelayUrl: relayUrl } : {}) }
         for (const fn of phoneListeners) fn(phoneMock)
         return Promise.resolve(phoneMock)
       },
+      /* 按 via 清设备：切中转时前端只清 relay，局域网设备保留。 */
+      removeDevices: (arg?: { via?: 'relay' | 'lan' }) => {
+        const via = arg?.via
+        phoneMock = {
+          ...phoneMock,
+          devices: via ? phoneMock.devices.filter((d) => d.via !== via) : []
+        }
+        for (const fn of phoneListeners) fn(phoneMock)
+        return Promise.resolve(phoneMock)
+      },
+      /* 假二维码：1×1 透明 PNG，够 QrBox 的 <img> 加载成功并显示占位，预览不需要真能扫。
+         地址不可用（自建未填且无 lastSelf）由前端遮罩成加载态，不会走到这里。 */
+      qr: (_via?: 'relay' | 'lan') =>
+        Promise.resolve({
+          ok: true as const,
+          url: 'https://relay.example.com/',
+          qr: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+          expiresAt: Date.now() + 120_000
+        }),
+      qrCancel: () => Promise.resolve({ ok: true as const }),
       onChanged: (fn: (s: PhoneMockState) => void) => {
         phoneListeners.add(fn)
         return () => phoneListeners.delete(fn)

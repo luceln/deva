@@ -66,6 +66,17 @@ const SECRET_KEY = (id: ChannelId, field: string): string => `remote:${id}:${fie
 
 interface PhoneSettings {
   relayUrl: string
+  /**
+   * **上一次合法的自建地址**（留存用，不是当前生效的地址）。
+   *
+   * `relayUrl` 空串 = 官方中转，切一趟官方再切回来用户填的长地址就没了。这个字段单独存一份，
+   * 切回自建时预填。**切官方（`relayUrl` 置空）时不动它**，只有在填了非空地址时才更新。
+   *
+   * ⚠️ **只用于预填输入框，不参与「当前用哪个中转」的判定**：二维码 / 复制链接（`pairLink`）
+   * 与桌面连接（`openRelay`）都只读 `relayUrl`。让它参与取址就会长出「界面没保存也能出真码」
+   * 的隐藏通路，界面显示与实际连接随之分叉（2026-12-11 那次「切走 tab 回来变回官方」就是它）。
+   */
+  lastSelfRelayUrl: string
   port: number
   deskId: string
   /** 扫码默认选的方式（上次选的）。 */
@@ -86,6 +97,11 @@ function settingsOf(bot: BotConfig): PhoneSettings {
           : ''
   return {
     relayUrl,
+    /*
+     * 存量数据没有这个字段：此时**用当前生效的 `relayUrl` 兜底** —— 自建态下它就是用户上次填的地址，
+     * 不兜底等于升级后所有人都要重填一遍。官方态 `relayUrl` 是空串，兜底也自然是空串。
+     */
+    lastSelfRelayUrl: typeof s.lastSelfRelayUrl === 'string' ? s.lastSelfRelayUrl : relayUrl,
     port: typeof s.port === 'number' && s.port >= 1024 && s.port <= 65535 ? Math.floor(s.port) : WEB_PORT_DEFAULT,
     deskId: typeof s.deskId === 'string' && s.deskId ? s.deskId : randomBytes(8).toString('hex'),
     lastVia: s.lastVia === 'lan' || s.lastVia === 'relay' ? s.lastVia : s.mode === 'lan' ? 'lan' : 'relay'
@@ -111,7 +127,14 @@ function phoneBot(): BotConfig | null {
   const s = settingsOf(cur)
   const old = cur.settings
   const legacy = 'mode' in old || 'relay' in old || 'lan' in old || 'tokens' in old
-  if (legacy || old.relayUrl !== s.relayUrl || old.port !== s.port || old.deskId !== s.deskId || old.lastVia !== s.lastVia) {
+  if (
+    legacy ||
+    old.relayUrl !== s.relayUrl ||
+    old.lastSelfRelayUrl !== s.lastSelfRelayUrl ||
+    old.port !== s.port ||
+    old.deskId !== s.deskId ||
+    old.lastVia !== s.lastVia
+  ) {
     // 旧版只运行一种连接方式：已连接的手机都走它，补上 via。
     const oldVia: PhoneVia = old.mode === 'lan' ? 'lan' : 'relay'
     updateBot(cur.id, (b) => ({
@@ -288,6 +311,14 @@ class PhoneChannel extends PhoneAdapter {
   }
 
   private async openRelay(): Promise<void> {
+    /*
+     * 取址与铸二维码（`pairLink` 的 `base`）**必须是同一套：只认 `relayUrl`**，空串 = 官方。
+     *
+     * 这里曾经也带 `lastSelfRelayUrl` 兜底，两边看起来「一致」，但一致的方向是错的：
+     * 只要 `relayUrl` 为空，桌面就连到上次填过的自建中转，而面板按 `relayUrl` 推导显示「官方中转」——
+     * 界面显示 A、实际连 B。删掉兜底之后两边都只认 `relayUrl`，「显示的」与「实际连的」是同一个值，
+     * 不需要再额外透出一个 `effectiveRelayUrl` 之类的第二真相源。
+     */
     const url = this.settings.relayUrl || OFFICIAL_RELAY_URL
     if (!url) return this.setLink('relay', 'error', '还没有可用的中转地址，请填写自己部署的中转地址，或改用局域网连接。')
     const key = await deskKey(this.id)
@@ -445,6 +476,19 @@ export function registerPhoneIpc(getWindow: () => BrowserWindow | null): void {
       base = ip ? `http://${ip}:${s.port}/` : null
       if (!base) return { ok: false, error: '没有找到可用的局域网地址，请检查网络连接。' }
     } else {
+      /*
+       * 取址**只认 `relayUrl`**（空串 = 官方中转），不许拿 `lastSelfRelayUrl` 兜底。
+       *
+       * 曾经在这里加过一档 `relayUrl || lastSelfRelayUrl || 官方`，为的是让「框里预填、还没点保存」
+       * 也能出码。后果是出现一条隐藏通路：**界面没保存也能出真码**——码里编自建地址、手机真的连上，
+       * 而 `relayUrl` 仍是空串，面板按 `relayUrl` 推导就显示成「官方中转」（用户 2026-12-11 反馈
+       * 「我是自己中转连接成功的，切走 tab 回来又变回官方」）。`phone:link`（复制链接）同样走这里，
+       * 于是连「复制链接」也能绕过保存。
+       *
+       * 现在只有一条真相：`relayUrl` 是「当前在用的中转」，空 = 官方。写它的地方**只有**
+       * `phone:set-relay`（点保存 / 切到自建时当场保存）。`lastSelfRelayUrl` 只用于预填输入框，
+       * 不参与取址——否则「码里是 A、界面显示 B」这类分叉一定会再长出来。
+       */
       base = relayPageUrl(s.relayUrl || OFFICIAL_RELAY_URL)
       if (!base) return { ok: false, error: '中转地址无效。' }
     }
@@ -483,6 +527,38 @@ export function registerPhoneIpc(getWindow: () => BrowserWindow | null): void {
   })
 
   /**
+   * 批量移除已连接的手机（**保留「Deva 手机版」本身**，不删配置、不删中转密钥）。
+   *
+   * ## 为什么是 IPC 而不是让前端循环调单台
+   *
+   * 前端循环 = N 次 IPC 往返 + N 次 `phone:changed` 推送；中途失败没有回滚点，用户会看到
+   * 列表删了一半、说不清还剩什么。这里一次清完，只推一次最终状态。
+   *
+   * ## `opts.via`
+   *
+   * 省略 = 全清；传 `'relay'` / `'lan'` 只清**走那条路连过的**设备。换中转地址 / 方式只会废掉
+   * 中转那条链路，局域网手机不该跟着被误伤——前端那条路径会传 `{ via: 'relay' }`。
+   *
+   * 清理动作用的是单台那条现成路径（`dropDevice` 给手机发 `removed` 并断连，`removeDevice` 删白名单、
+   * 绑定与设备密钥），只是把「循环」搬到主进程里。`sync()` 只调一次：清完后按「还有没有设备在用」
+   * 重新裁决两条通道的启停，旧的中转通道会自己关掉。
+   */
+  ipcMain.handle('phone:remove-devices', async (_e, opts: unknown): Promise<PhoneState> => {
+    const bot = phoneBot()
+    if (!bot) return publicState()
+    const raw = opts && typeof opts === 'object' ? (opts as { via?: unknown }).via : undefined
+    const via: PhoneVia | null = raw === 'relay' || raw === 'lan' ? raw : null
+    const targets = listDevices(bot.id).filter((d) => !via || viaOf(d) === via)
+    for (const d of targets) {
+      channel?.dropDevice(d.id)
+      await removeDevice(bot.id, d.id)
+    }
+    await channel?.sync()
+    push()
+    return publicState()
+  })
+
+  /**
    * 改中转地址（空串 = 回到官方中转）。
    *
    * ## 校验必须在主进程
@@ -512,8 +588,13 @@ export function registerPhoneIpc(getWindow: () => BrowserWindow | null): void {
        * （`mode` / `relay` / `lan` / `tokens`）会被 `settingsOf` 优先认，写进去的 `relayUrl`
        * 反倒被 `mode: 'official'` 折算成空串——用户填了地址、界面仍显示官方。
        * `settingsOf` 的返回值就是「归一后的 settings」，用它当底天然没有旧字段。
+       *
+       * 两个地址字段的分工：`relayUrl` = 当前生效的；`lastSelfRelayUrl` = 上次填过的自建地址
+       * （用于切回自建时预填）。**切官方（`next === ''`）只把 `relayUrl` 清空，`lastSelfRelayUrl`
+       * 原样留着** —— 这正是「切走一趟再切回来不用重填」的根据；填了非空地址才顺手更新它。
        */
-      const settings = { ...settingsOf(bot), relayUrl: next }
+      const base = settingsOf(bot)
+      const settings = { ...base, relayUrl: next, lastSelfRelayUrl: next || base.lastSelfRelayUrl }
       updateBot(bot.id, (b) => ({ ...b, settings }))
       /*
        * 旧配对链接一并作废：`devices.ts` 的 `cancelPairTickets(true)` 就是这个语义
@@ -541,7 +622,7 @@ export function publicState(): PhoneState {
    * （`settingsOf()` 已把旧版 `mode` / `relay` 一并折算进来），不是面板自己存的副本——
    * 否则「显示的」与「实际连的」会分叉。
    */
-  const base = { lastVia: s.lastVia, relayUrl: s.relayUrl }
+  const base = { lastVia: s.lastVia, relayUrl: s.relayUrl, lastSelfRelayUrl: s.lastSelfRelayUrl }
   if (!bot) return { added: false, enabled: false, ...base, links: { relay: OFF, lan: OFF }, devices: [] }
   const online = channel?.onlineDevices() ?? new Set<string>()
   const devices: PhoneDeviceView[] = listDevices(bot.id)

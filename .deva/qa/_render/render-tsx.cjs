@@ -179,6 +179,7 @@ module.exports = {
   makeRenderer,
   ensureMessages,
   ensureRealModels,
+  stubPlugin,
   stub,
   react,
   server

@@ -27,7 +27,7 @@ window.deva = createMockDeva()  // 浏览器里：挂假桥
 | 文件 | 管什么 |
 |---|---|
 | `data.ts` | 假数据。字段全部按真实类型抄，见各常量上方注释指向的行号 |
-| `board-data.ts` | 看板假数据（`BOARD_CARDS` / `BOARD_META`）。需求 11 张、Bug 4 张，含空列、草稿卡、手工改列卡、超长标题 |
+| `board-data.ts` | 看板假数据（`BOARD_CARDS` / `BOARD_META`）。需求 14 张、Bug 4 张，含空列、草稿卡、手工改列卡、超长标题；#96/#97/#98 是三张「区块最近操作时间」三态样板卡（全橙 / 全灰 / 混合+空态） |
 | `bridge.ts` | 26 个命名空间的实现 + Proxy 兜底，`createMockDeva()` |
 | `install.ts` | 注入 + 时序说明（**为什么必须是第一个 import**） |
 

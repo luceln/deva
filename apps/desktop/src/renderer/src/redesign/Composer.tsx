@@ -358,7 +358,8 @@ export const Composer = memo(function Composer({
   prefill,
   onPrefillConsumed,
   onDispatch,
-  dispatchOverlay
+  dispatchOverlay,
+  pendingDock
 }: {
   /** 当前会话：输入框里的草稿按它分开保存（见 composerDrafts）。 */
   sessionId: string
@@ -396,6 +397,15 @@ export const Composer = memo(function Composer({
    * 在浮层的输入框上，那是个假焦点反馈。
    */
   dispatchOverlay?: React.ReactNode
+  /**
+   * 待确认停靠区（决策聚合卡 + 待确认 F 卡）。由外壳算好塞进来，Composer 只负责挂到输入盒**正上方**。
+   *
+   * 为什么不放在消息流末尾：那块位置与流式输出争同一个「活边」，卡一多就把正在写的正文顶到视口上方
+   * （VS Code 1.116 的工具确认轮播同理，放在输入框上方，用户不必滚对话就能看到）。
+   * 挂在 `.cf-composer__inner` 的常规流里（不是 `bottom:100%` 浮层）才真正占高，消息区相应变矮，
+   * 输出区因此始终可见。
+   */
+  pendingDock?: React.ReactNode
 }): React.JSX.Element {
   const { t, locale } = useI18n()
   const { skills: allSkills } = useExtensions()
@@ -906,6 +916,15 @@ export const Composer = memo(function Composer({
           <ChevronDown size={18} />
         </button>
       )}
+      {/*
+       * 待确认停靠区（见 `PendingDock`）：**在 `.cf-composer__inner` 之外**，是 `.cf-composer` 的常规流块。
+       *
+       * 为什么不能放 `.cf-composer__inner` 里：`.cf-dock`（胶囊排）与 `.cf-slash`（/ 联想）都用
+       * `bottom: 100%` 锚在那个容器上——停靠区一旦进容器，这两个浮层会被顶到停靠区**上方**
+       * （实测胶囊排被推到 300px 之外），/ 联想面板也离输入框一大截。
+       * 放在容器之外后，容器底边仍是「输入盒上沿」，两个浮层的相对位置一点没变。
+       */}
+      {pendingDock}
       <div className="cf-composer__inner">
         {slashOpen && (
           <div className="cf-slash" ref={slashRef}>

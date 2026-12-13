@@ -38,6 +38,8 @@ import {
 import { useI18n } from '../i18n/i18n'
 import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { ProfilePanel } from './ProfilePanel'
+import { ItemsOverviewPane, groupOverview } from './ItemsOverviewPane'
+import { useItemsOverview } from './use-items-overview'
 import {
   basename,
   DragBar,
@@ -248,6 +250,7 @@ export function Rail({
   viewPersonaId,
   onOpenThread,
   onOpenProfile,
+  onOpenBoardCard,
   onStartPersona,
   onAddPersona,
   onAddPersonaByChat,
@@ -273,6 +276,8 @@ export function Rail({
   viewPersonaId: string | null
   onOpenThread: (id: string) => void
   onOpenProfile: (id: string) => void
+  /** 打开某张看板卡的详情（「最近事项」里点一行卡就落到这里，与看板认领胶囊同一条路）。 */
+  onOpenBoardCard: (cardId: string) => void
   /** 以该角色发起一条全新对话（复用 startWith）：角色行右键「开始对话」与搜索行「新建对话」浮层共用。 */
   onStartPersona: (id: string) => void
   onAddPersona: () => void
@@ -311,6 +316,8 @@ export function Rail({
   const [filterOpen, setFilterOpen] = useState(false)
   // 已归档对话：从「新建对话」浮层底部进入，在列表这一栏里列出，顶部「←」返回。已归档的不进列表、搜索与筛选。
   const [archiveView, setArchiveView] = useState(false)
+  // 最近事项：左栏顶部一行入口，点开整列替换成总览（与 archiveView 同一套结构，不新增列、不改列宽）。
+  const [overviewView, setOverviewView] = useState(false)
   // 右键归档的次数：每归档一次加一，NewChatMenu 据此在 + 右上角短暂亮一枚归档角标，提示去这里找回。
   const [archiveHint, setArchiveHint] = useState(0)
   // 各对话在内置浏览器里开着几个网页（对话行上打地球徽标）；整栏订阅一次，不让每行各自监听
@@ -330,6 +337,17 @@ export function Rail({
   const archivedSessions = useMemo(
     () => sessions.filter((s) => s.archived).sort((a, b) => b.updatedAt - a.updatedAt),
     [sessions]
+  )
+  /* 最近事项：入口行的计数要一直在，所以挂载就取一次；打开面板时重取（时机见 `useItemsOverview`）。 */
+  const anyStreaming = useMemo(
+    () => Object.values(sessionStates).some((s) => s.streaming),
+    [sessionStates]
+  )
+  const overview = useItemsOverview(overviewView, anyStreaming)
+  /* 顶行与入口行显示的是「还没结束的事」：等你处理 + 进行中 + 停滞，不含最近完成。 */
+  const overviewCount = useMemo(
+    () => (overview.data ? groupOverview(overview.data, sessionStates).total : 0),
+    [overview.data, sessionStates]
   )
   // 最后一个已归档对话被移回或删除：入口随之隐藏，自动回到对话列表。
   useEffect(() => {
@@ -351,6 +369,7 @@ export function Rail({
   // 切 tab 只收起筛选面板（面板只属于消息 tab），搜索词与筛选都保留。
   useEffect(() => {
     setFilterOpen(false)
+    setOverviewView(false)
   }, [tab])
   const asideRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -363,6 +382,7 @@ export function Rail({
     setQuery('')
     clearFilters()
     setArchiveView(false)
+    setOverviewView(false)
     const el = document.activeElement
     if (el instanceof HTMLElement && asideRef.current?.contains(el)) el.blur()
   }, [collapsed, peek])
@@ -493,7 +513,7 @@ export function Rail({
   const batch = useThreadBatch(select, listed, sessionStates)
   // 换到角色 tab、进出已归档对话、浮出的列表收回：都退出多选（选的是另一份列表了）。
   const exitSelect = select.exit
-  useEffect(() => exitSelect(), [tab, archiveView, exitSelect])
+  useEffect(() => exitSelect(), [tab, archiveView, overviewView, exitSelect])
   useEffect(() => {
     if (collapsed && !peek) exitSelect()
   }, [collapsed, peek, exitSelect])
@@ -609,7 +629,22 @@ export function Rail({
           消息 tab 的搜索框最左是筛选按钮（代替放大镜）；选了条件后换成已选的角色头像（堆叠）与文件夹（多个时标数字），
           点它们同样打开筛选面板。 */}
       <div className="cf-rail__top">
-        {tab === 'chats' && archiveView ? (
+        {tab === 'chats' && overviewView ? (
+          // 最近事项：顶行换成「← 最近事项 N」，与已归档对话同一套结构。返回即回到会话列表。
+          <>
+            <button
+              className="cf-rail__back"
+              title={t('cf.backToChats')}
+              aria-label={t('cf.backToChats')}
+              onClick={() => setOverviewView(false)}
+            >
+              <ArrowLeft size={16} />
+            </button>
+            <span className="cf-rail__title">{t('cf.items.title')}</span>
+            {/* 取不到数据时不显示「0」：0 会被读成「一件在推的都没有」，与「读不到」是两件事。 */}
+            {overview.data && <span className="cf-rail__count">{overviewCount}</span>}
+          </>
+        ) : tab === 'chats' && archiveView ? (
           // 已归档对话：顶行换成「← 已归档对话 N」，返回即回到对话列表（搜索词与筛选原样保留）。
           <>
             <button
@@ -751,9 +786,30 @@ export function Rail({
         )}
       </div>
 
+      {/* 入口行常驻在列表外：放进列表会随滚动走掉，而它带着「有多少件在推」的计数。 */}
+      {tab === 'chats' && !archiveView && !overviewView && (
+        <button className="cf-items__entry" onClick={() => setOverviewView(true)}>
+          <ListChecks size={15} aria-hidden />
+          <span className="cf-items__entryt">{t('cf.items.title')}</span>
+          {overviewCount > 0 && <span className="cf-badge is-accent">{overviewCount}</span>}
+        </button>
+      )}
+
       {/* 角色 tab：角色为空只会是还没加载完（默认角色 Deva 删不掉），先留空，不落到「未找到匹配项」。 */}
       <div className="cf-list" ref={listRef}>
-        {tab === 'chats' && archiveView ? (
+        {tab === 'chats' && overviewView ? (
+          <ItemsOverviewPane
+            data={overview.data}
+            failed={overview.failed}
+            sessionStates={sessionStates}
+            onRetry={overview.reload}
+            onOpenThread={(id) => {
+              setOverviewView(false)
+              onOpenThread(id)
+            }}
+            onOpenBoardCard={onOpenBoardCard}
+          />
+        ) : tab === 'chats' && archiveView ? (
           archivedSessions.map(threadRow)
         ) : tab === 'chats' ? (
           ordered.length === 0 ? (

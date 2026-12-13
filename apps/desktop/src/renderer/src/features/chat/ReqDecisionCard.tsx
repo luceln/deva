@@ -72,7 +72,12 @@ export function ReqDecisionCard({
     const res = await resolveReq(block.id, decision, payload)
     setBusy(false)
     if (res.ok) {
-      toast.show({ variant: 'success', message: t('cf.board.decisionDone') })
+      /* 驳回**不弹**「已入库为这张卡的决策」：被驳回的候选不会成为这张卡的决策，弹它是与操作相反的成功提示。
+         驳回后的终态卡本身已经显示 `cf.board.decisionRejected`（「已驳回，已记入决策区」），再叠一条是重复。
+         与 F 卡「先不动」同口径：只在采纳这一条正向路径上报成功。 */
+      if (decision === 'accept') {
+        toast.show({ variant: 'success', message: t('cf.board.decisionDone') })
+      }
       return
     }
     /* 失败保持可点（`stale` = 那条候选被人删了 / `write-failed` = 没写进去）。 */

@@ -7,13 +7,15 @@ import type { Persona } from '../mock/extensions'
 import type { MemberMeta, TaskRecord } from '../../../preload'
 import { SubagentProgressNotice } from '../features/chat/BackgroundTasks'
 import {
-  DecisionBatchCard,
   DecisionBatchGate,
   batchDecisionsOf,
   floatingCardIds,
-  pendingAdvanceBlocks
+  pendingAdvanceBlocks,
+  pendingCloseoutBlocks,
+  pendingDraftBlocks
 } from '../features/chat/DecisionBatchCard'
-import { ReqAdvanceCard } from '../features/chat/RequirementCards'
+import { PendingDock } from './PendingDock'
+import { usePendingDockNarrow } from './use-pending-dock-narrow'
 import { useBrowserState } from '../features/browser/shared'
 import { ModelSetupCard } from '../features/chat/ModelSetupCard'
 import { MemberReportMessage } from '../features/chat/MemberReportCard'
@@ -96,8 +98,32 @@ function atBottomOf(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_EPS
 }
 
+/**
+ * **恢复跟随**用的位置容差，只给 `onScroll` 用（{@link resumeNearBottom}）。
+ *
+ * 与 {@link AT_BOTTOM_EPS}（0.5，判「是否真的贴底」）分开：那个还被程序性贴底判定用着，
+ * 要的就是严格；这个判的是「人滚到这儿算不算想看最新」。
+ *
+ * **为什么必须比 0.5 宽**（实测，Deva-25）：滚轮追到底时浏览器会把 `scrollTop` 夹到 max，
+ * dist 能到 0；但真机用户停在「最后一行刚好看得见」时 dist 常见 3~8px，`0.5` 一律判不中。
+ * 于是脱开跟随后**手动滚到底永远恢复不了**，只剩「点箭头」那条精确路径
+ * （用户原话：「我哪怕手动滚动到底部，还是无法自动跟随，现在只能先向上滚动到出现那个向下图标」）。
+ * 实测序列：dist 1200 → 4，`movingUp:false`、`stick` 仍是 false。
+ *
+ * **放宽为什么不会退回「上滚 4px 被撤回」**：那条判据现在由**方向**把着（`movingUp`），
+ * 上滚 4px 时 `scrollTop` 变小、`scrollHeight` 不变 → `movingUp` 为真 → `atBot` 直接 false，
+ * 容差多宽都够不着。容差只管「往下滚、离底多近算到了」。
+ * 取 12：一格滚轮 ~100px、惯性尾段 ~4px、贴底观感偏差实测 3~8px，12 能罩住且不到半行正文。
+ */
+const RESUME_EPS = 12
+
 /** 距已渲染内容的顶部不足此像素时补一段更早的历史（见 WINDOW_TURNS）。 */
 const LOAD_MORE_PX = 120
+
+/** 「人滚到这儿算回到底了」——用 {@link RESUME_EPS}，**不要**拿它判断程序性贴底。 */
+function resumeNearBottom(el: HTMLElement): boolean {
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= RESUME_EPS
+}
 
 /**
  * 长对话分段渲染：打开对话时只渲染最后 WINDOW_TURNS 轮，滚到离已渲染内容的顶边（或跳转后的底边）
@@ -121,6 +147,24 @@ function writeScrollTop(el: HTMLDivElement, top: number): void {
   // 记的是**浏览器实际采纳的值**，不是传进来的：越界值会被夹到 [0, scrollHeight - clientHeight]，
   // 记原值会让基线偏大，下一个 scroll 事件就误判成「用户往下滚了」。
   lastTopOf(el, el.scrollTop)
+}
+
+/**
+ * 每个滚动容器「上一次 scroll 事件时看到的内容高度」。
+ *
+ * 用来区分「`scrollTop` 变小」的两种来源：用户往上滚（高度不变），还是内容变矮后浏览器把
+ * `scrollTop` 夹小（高度也小了）。后者不是用户意图，却被 {@link onScroll} 的方向判断误当成上滚，
+ * 于是 `stickRef` 被置 false —— 用户「明明没滚动」却被甩在后面。
+ * 实测（Deva-25）：展开/收起工作过程块时 `scrollTop` 14361 → 13606，而 `scrollHeight` 只从
+ * 15102 降到 15068，`movingUp` 判成 true、`stickRef` 直接变 false。
+ */
+const lastHeightMap = new WeakMap<HTMLElement, number>()
+function lastHeightOf(el: HTMLElement, next?: number): number {
+  if (next !== undefined) {
+    lastHeightMap.set(el, next)
+    return next
+  }
+  return lastHeightMap.get(el) ?? el.scrollHeight
 }
 
 /**
@@ -386,9 +430,19 @@ export function Conversation({
   /* 待确认 F 卡（列推进确认）：同样浮到滚动内容末尾，但不聚合——它一张就是一张。
      留在原位置时用户得往上翻一百多条才找得到（2026-12-08 实测），见 `pendingAdvanceBlocks`。 */
   const pendingAdvances = useMemo(() => pendingAdvanceBlocks(messages), [messages])
-  /* 原位置隐藏要收**所有组**的 id（外加待确认 F 卡）成一个 Set：D 按 `cardId` 归组、F 单张，
+  /* 待确认 C 卡（草稿转正）：与 D / F 同族，一起停在输入框上方（见 `pendingDraftBlocks`）。 */
+  const pendingDrafts = useMemo(() => pendingDraftBlocks(messages), [messages])
+  /* 待确认 G 卡（结项确认）：块本身一直在 messages 里（主进程此前只是把它搬到末尾气泡），
+     渲染层按同一口径自己挑，不额外加协议字段（见 `pendingCloseoutBlocks`）。 */
+  const pendingCloseouts = useMemo(() => pendingCloseoutBlocks(messages), [messages])
+  /* 原位置隐藏要收**所有组**的 id（外加待确认 F / C / G 卡）成一个 Set：D 按 `cardId` 归组、其余单张，
      但隐藏只按 `block.id` 查表，所以共用这一份集合（见 `floatingCardIds`）。 */
-  const floatingIds = useMemo(() => floatingCardIds(batchGroups, pendingAdvances), [batchGroups, pendingAdvances])
+  const floatingIds = useMemo(
+    () => floatingCardIds(batchGroups, pendingAdvances, pendingDrafts, pendingCloseouts),
+    [batchGroups, pendingAdvances, pendingDrafts, pendingCloseouts]
+  )
+  /* 会话列是否矮到停靠区该自动收成一行（实测 800×600 只剩 90px 正文，见 `usePendingDockNarrow`）。 */
+  const { convRef, narrow: narrowDock } = usePendingDockNarrow()
   const scrollRef = useRef<HTMLDivElement>(null)
   // 成员在内置浏览器里等你操作（登录、验证等）：同提问 / 计划，在对话末尾放一枚胶囊提醒（见 MemberAsks）。
   const browserState = useBrowserState()
@@ -723,7 +777,8 @@ export function Conversation({
         TOC_JUMP_PAD
     )
     // 贴底态按目标位置同步算，不能等 onScroll 回填：目标与当前位置相同时一次 scroll 都不会触发，
-    // 贴底态会卡在错值（§4.8 流式跟随据此决策）。口径与 onScroll 一致：真贴底才算（见 AT_BOTTOM_EPS）。
+    // 贴底态会卡在错值（§4.8 流式跟随据此决策）。这里用**严格**的 `AT_BOTTOM_EPS`：落点是程序算的、
+    // 精确到底，不像人手滚那样停在 3~8px 外（那个尺度归 onScroll 的 `resumeNearBottom` 管）。
     const atBot = isTail && el.scrollHeight - top - el.clientHeight <= AT_BOTTOM_EPS
     stickRef.current = atBot
     setAtBottom(atBot)
@@ -938,6 +993,16 @@ export function Conversation({
     // 基线跟上当前位置（这条既是「程序滚动的收尾」，也是兜底方向判断的比较基准）。
     lastTopOf(el, top)
     /*
+     * 内容是否**变矮**了：这一条决定「scrollTop 变小」还算不算「用户往上滚」。
+     *
+     * 内容变矮时（收起思考 / 工作过程块、流式结束时定稿替换、窗口变高），浏览器会把 `scrollTop`
+     * 夹到新的 maxScroll，凭空产生一次「变小」的 scroll 事件 —— 用户手都没动。把它算作上滚，
+     * 就会出现「明明没滚动，跟随却断了，之后只能点箭头回来」（Deva-25 实测见 lastHeightMap 注释）。
+     * 高度没变小才认方向：那是真位移。
+     */
+    const shrunk = el.scrollHeight < lastHeightOf(el) - 0.5
+    lastHeightOf(el, el.scrollHeight)
+    /*
      * 恢复跟随 = **位置贴底 且 本帧不是向上**，两个条件都要。
      *
      * 只看位置不行：浏览器把滚轮/触摸板的位移做成分帧平滑动画，头两帧只有 0.5~2px（真机实测
@@ -949,8 +1014,8 @@ export function Conversation({
      * 方向照样算得出来——所以拖到最底仍能恢复跟随（`.deva/qa/check-conv-stream-follow.cjs` 的 B12）。
      * 方向容差用 0.01 而不是 1：0.57px 这种首帧必须算「向上」，1px 的宽限会把它漏掉。
      */
-    const movingUp = top < prevTop - 0.01
-    const atBot = isTail && !movingUp && atBottomOf(el)
+    const movingUp = top < prevTop - 0.01 && !shrunk
+    const atBot = isTail && !movingUp && resumeNearBottom(el)
     if (atBot) stickRef.current = true
     // 脱离的兜底：拖滚动条不走 wheel / touch / key，只能看方向。
     // 只在「本次 scroll 是往上走的」时判，且不覆盖刚被输入事件 / 贴底恢复设过的状态。
@@ -1174,7 +1239,7 @@ export function Conversation({
       ]
 
   const view = (
-    <main className="cf-conv">
+    <main className="cf-conv" ref={convRef}>
       <div className="cf-conv__head">
         {memberView ? (
           <MemberLogHead view={memberView} streaming={streaming} />
@@ -1315,14 +1380,10 @@ export function Conversation({
               </>
             )}
             </DecisionBatchGate>
-            {/* 聚合卡排在消息之后、滚动内容最末：待确认的决策永远在「手边」，
-                不因为它们在很早的气泡里而被压在下面。每组一张，卡头写明是哪个卡号。 */}
-            {batchGroups.length > 0 &&
-              !selecting &&
-              batchGroups.map((g) => <DecisionBatchCard key={g.cardId ?? `${g.seq}\u0000${g.cardTitle}`} group={g} />)}
-            {/* 待确认的 F 卡（列推进确认）排在聚合卡**之后**：更贴近输入框。聚合卡是成组的、
-                可能十几行，F 卡只有一张——单张放在最后，滚到底第一眼就是它。 */}
-            {!selecting && pendingAdvances.map((b) => <ReqAdvanceCard key={b.id} block={b} />)}
+            {/* 待确认卡（决策聚合卡 + F 卡）已搬到输入框上方的停靠区（见 `PendingDock`）：
+                留在消息流末尾会与流式输出争同一个「活边」，把正在写的正文顶到视口上方。
+                原位置隐藏仍由上面的 `DecisionBatchGate` 负责——`floatingIds` 不变，
+                所以这些卡不会在两处同时出现。 */}
           </div>
         </div>
         {/* 轮次索引：只在轮次够多且非选择态时出现（选择态要让位给勾选交互）。 */}
@@ -1418,6 +1479,18 @@ export function Conversation({
           onPrefillConsumed={onPrefillConsumed}
           onDispatch={onDispatch}
           dispatchOverlay={dispatchOverlay}
+          pendingDock={
+            /* 多选态不出现停靠区：那时输入框本身已换成底栏，停靠区没有可操作对象。 */
+            selecting ? null : (
+              <PendingDock
+                groups={batchGroups}
+                advances={pendingAdvances}
+                drafts={pendingDrafts}
+                closeouts={pendingCloseouts}
+                narrow={narrowDock}
+              />
+            )
+          }
         />
       )}
 

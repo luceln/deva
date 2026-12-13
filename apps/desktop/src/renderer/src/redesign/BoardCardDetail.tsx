@@ -58,7 +58,12 @@ import {
   gapsOf,
   gapKeyOf,
   blockLastAt,
-  blockLagging
+  blockNoteState,
+  cardLastAt,
+  formatDaySlash,
+  timelineLastAt,
+  blockBehindDays,
+  blockNoteTier
 } from './board-shared'
 import type {
   BoardCardFull,
@@ -478,17 +483,89 @@ export function BoardCardDetail({
                 .join(t('cf.board.gapsSep')) + fill(t('cf.board.gapsMore'), { n: String(rawGaps.length - GAP_MAX) })
           })
 
-  /* ── 各页签的「最后动过」──
-   * 全现成字段（决策 createdAt / 提交 at / 验收 createdAt / 评论 createdAt / 里程碑 at），不新增协议字段。
-   * 只有**落后整卡**的那块加亮，其余灰字——每个页签都同等强调，读者两天就学会无视。 */
-  const blockTime = (block: 'decisions' | 'commits' | 'verify' | 'comments' | 'activity'): {
-    label: string
-    lagging: boolean
-  } => {
-    const at = blockLastAt(card, block)
-    if (at === null) return { label: '', lagging: false }
-    return { label: activityLabel(at, t), lagging: blockLagging(card, block, Date.now()) }
+  /* ── 区块标题右边的「最近操作时间」──
+   * **位置在内容区开头那个标题词的右边**，不独占一行。用户 2026-12-08 的两句话定的：
+   *  - 「位置不太对，独占了一行。感觉可以放开头的那个词的右边」；
+   *  - 「描述、子卡为啥没有，最近操作时间？最后操作时间？」——这是**通用**的最后操作时间，
+   *    不是只有留痕类区块才有。
+   *
+   * 所以这里产出的是一个行内小标签，由各区块**插进自己的标题行**（见 `renderDescription` /
+   * `renderKids` / `renderVerify` / `renderActivity`，以及决策 / 提交 / 评论三个子组件的 `headNote`）。
+   * 三态措辞与阈值来自 `blockNoteState`，本组件只管取时刻和挑文案键。
+   *
+   * ## 各区块的「最后活动」取自哪
+   *  - 决策 / 提交 / 验收 / 评论 / 动态：`blockLastAt`（现成字段，见 `board-shared`）；
+   *  - **描述**：`card.updatedAt`。⚠️ **这是整卡更新时间，不是描述单独的时间戳**——
+   *    协议里没有「描述最后改于何时」这个字段（`BoardCard.description` 就是个字符串），
+   *    任何保存都会刷 `updatedAt`。所以它的措辞也不能说成「本区」：用「最近操作 X」
+   *    （用户就是这么问的），免得让人以为这是描述专属时间。
+   *  - **子卡**：所有子卡 `updatedAt` 的最大值（子卡自己没有 `updatedAt` 时退回整卡时间，
+   *    不硬编一个「刚刚」）；没有子卡时不给这句话（空态已经说「还没有拆」了）。
+   */
+  function blockNoteFor(tab: BoardCardTab): React.ReactNode {
+    let at: number | null = null
+    /* 描述 / 子卡两种区块的时刻来源与其余五类不同，单独取。 */
+    if (tab === 'desc') {
+      at = card.updatedAt ?? card.createdAt ?? null
+      if (at === null) return null
+      /* 描述这块永远只说「最近操作 X」：`at` 就是整卡时间，套「本区最近…有更新」会说不清是谁的时间。 */
+      return (
+        <span className="cf-setrow__note bd__blocknote" title={t('cf.board.blockLastOpTitle')}>
+          {fill(t('cf.board.blockLastOp'), { date: formatDaySlash(at) })}
+        </span>
+      )
+    }
+    if (tab === 'kids') {
+      if (kids.length === 0) return null
+      const ats = kids.map((k) => k.updatedAt).filter((n): n is number => typeof n === 'number')
+      at = ats.length > 0 ? Math.max(...ats) : cardLastAt(card)
+    } else if (tab === 'activity') {
+      /* 动态页签：五类留痕合并的时间线，取最晚的一个（它没有自己的数组，不能走 `blockLastAt`；
+         走里程碑那块会让「36 条动态」上面写「本区还没有记录」）。 */
+      at = timelineLastAt(card)
+    } else if (tab === 'decisions' || tab === 'commits' || tab === 'verify' || tab === 'comments') {
+      at = blockLastAt(card, tab)
+    } else {
+      /* 结项页签**不加**（用户没提，先不动）。 */
+      return null
+    }
+
+    const state = blockNoteState(at, cardLastAt(card))
+    if (state === 'none') {
+      return <span className="cf-setrow__note bd__blocknote">{t('cf.board.blockNoRecords')}</span>
+    }
+    /* **三档措辞**（用户 2026-12-08 拍板）：
+     *  - 没落后：只说日期；
+     *  - 落后 1–6 天：日期 + 精确天数「已落后 N 天」；
+     *  - 落后 ≥7 天：**换句式**「已 7 天以上没动」+ 转橙，精确天数退到 `title` 悬停里。
+     * 第 6→7 天换句式，是为了让「颜色」不独自承担「这块废了」的信号——色觉障碍下也读得出来。
+     * 三个天数（1 / N / ≥7）都来自 `blockBehindDays`，与 `blockNoteState` 同一把尺子。 */
+    const date = formatDaySlash(at as number)
+    const tier = blockNoteTier(at as number, cardLastAt(card))
+    if (tier === 'stale') {
+      const days = blockBehindDays(at as number, cardLastAt(card))
+      return (
+        <span
+          className="cf-setrow__note cf-setrow__note--warn bd__blocknote"
+          title={fill(t('cf.board.blockStaleTitle'), { n: String(days) })}
+        >
+          {fill(t('cf.board.blockStale'), { date })}
+        </span>
+      )
+    }
+    if (tier === 'behind') {
+      const days = blockBehindDays(at as number, cardLastAt(card))
+      /* 英文的「1 day / N days」靠两句分别写死，不在代码里拼复数（i18n 里该可见的东西不藏进 JS）。 */
+      const key = days === 1 ? 'cf.board.blockBehindOne' : 'cf.board.blockBehind'
+      return (
+        <span className="cf-setrow__note bd__blocknote">{fill(t(key), { date, n: String(days) })}</span>
+      )
+    }
+    return (
+      <span className="cf-setrow__note bd__blocknote">{fill(t('cf.board.blockRecent'), { date })}</span>
+    )
   }
+
   /* 最近活动：任何写入都刷新。与停滞是**两个数**（方案 D9），详情页两个都要显示。 */
   const activityAt = activityLabel(card.updatedAt, t)
 
@@ -530,6 +607,7 @@ export function BoardCardDetail({
                 {points.filter((p) => p.checked).length}/{points.length}
               </span>
             )}
+            {blockNoteFor('kids')}
           </h2>
           {points.length === 0 ? (
             <div className="cf-empty">{t('cf.board.featurePointsEmpty')}</div>
@@ -563,6 +641,7 @@ export function BoardCardDetail({
               {stats.settled}/{stats.total}
             </span>
           )}
+          {blockNoteFor('kids')}
         </h2>
         {kids.length === 0 ? (
           <div className="cf-empty">{t('cf.board.kidsEmpty')}</div>
@@ -595,6 +674,7 @@ export function BoardCardDetail({
               {progress.done}/{progress.total}
             </span>
           )}
+          {blockNoteFor('desc')}
         </h2>
         {descEditing ? (
               /* 编辑态外壳：可见边框 + 聚焦主题色光圈（照 `.cf-input:focus` 同一组变量），
@@ -697,6 +777,7 @@ export function BoardCardDetail({
           <div className="bd__tabempty">{t('cf.board.decisionsEmpty')}</div>
         )}
         <BoardDecisionBlock
+          headNote={blockNoteFor('decisions')}
           decisions={decisions}
           onSetStatus={onSetDecisionStatus}
           onSetStage={onSetDecisionStage}
@@ -728,6 +809,7 @@ export function BoardCardDetail({
           <div className="bd__tabempty">{t('cf.board.commitsEmpty')}</div>
         )}
         <BoardCardCommits
+          headNote={blockNoteFor('commits')}
           commits={commits}
           onResolve={(prefix) => boardApi().resolveCommit(prefix)}
           onOpen={onOpenCommit}
@@ -742,6 +824,7 @@ export function BoardCardDetail({
     return (
       <section className="bd__dsec">
         <BoardCommentThread
+          headNote={blockNoteFor('comments')}
           comments={card.comments}
           draft={draft}
           onDraftChange={(md) => {
@@ -787,7 +870,10 @@ export function BoardCardDetail({
     })).filter((g) => g.items.length > 0)
     return (
       <section className="bd__dsec">
-        <h2 className="bd__dsechd">{t('cf.board.verifyTab')}</h2>
+        <h2 className="bd__dsechd">
+          {t('cf.board.verifyTab')}
+          {blockNoteFor('verify')}
+        </h2>
         {verifications.length === 0 ? (
           <div className="bd__tabempty">{t('cf.board.verifyEmpty')}</div>
         ) : (
@@ -891,6 +977,7 @@ export function BoardCardDetail({
       <section className="bd__dsec">
         <div className="bd__dsechd bd__dsechd--row">
           <span>{t('cf.board.activityTab')}</span>
+          {blockNoteFor('activity')}
           {entries.length > 0 && (
             <span className="bd__tlcount">{fill(t('cf.board.activityCount'), { n: String(entries.length) })}</span>
           )}
@@ -1137,14 +1224,9 @@ export function BoardCardDetail({
             kids={kids.length}
             isChild={Boolean(card.parentId)}
             closed={Boolean(card.closedAt)}
-            blockTimes={{
-              decisions: blockTime('decisions'),
-              commits: blockTime('commits'),
-              verify: blockTime('verify'),
-              activity: blockTime('activity'),
-              comments: blockTime('comments')
-            }}
             renderPane={(tab) => {
+              /* 「最近操作时间」**跟着各区块自己的标题行走**（由上面那几个 render 函数插进标题里），
+                 不在这里另起一行——它一旦单独成行就会独占一行，用户已经否掉那个形态。 */
               if (tab === 'closeout') return card.closeout ? <BoardCloseoutPanel closeout={card.closeout} /> : null
               if (tab === 'desc') return renderDescription()
               if (tab === 'kids') return renderKids()

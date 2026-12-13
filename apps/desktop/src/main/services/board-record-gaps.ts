@@ -94,6 +94,117 @@ export function missingCoreRecords(card: BoardCard): Array<'decision' | 'verific
   return out
 }
 
+/* ── 区块级状态（页签空没空 / 多久没动） ─────────────────────────────────── */
+
+/**
+ * 卡上的**区块**（= 详情页的页签），区块状态要逐块回答「空没空、多久没动」。
+ *
+ * 与 `recordGaps` 的「整卡」维度是两回事：`stale` 只说「这张卡整体 7 天没动」，
+ * 而用户的原话是「不然 ai 怎么知道每个 tab 到底空没空，多久没动」——一张卡天天有人写评论，
+ * 决策区照样可能两个月一条没进。
+ *
+ * **`activity`（动态页签）不进这里**：它只是其余五类的合并时间线，没有自己的数据；
+ * 把它也算成一块，会让「里程碑」那一块被重复计数（提交 / 决策 / 评论全混进去），
+ * 用户一眼看到的「里程碑 14 条」根本不是里程碑的条数。动态页签的「多久没动」由
+ * 渲染层用 `timelineLastAt` 另算，不参与 `board_get` 的区块报告。
+ */
+export type BlockName = 'decisions' | 'commits' | 'verify' | 'milestones' | 'comments'
+
+/** 区块顺序 = 详情页页签顺序：决策 → 提交 → 验收 → 里程碑 → 评论。 */
+export const BLOCK_ORDER: readonly BlockName[] = [
+  'decisions',
+  'commits',
+  'verify',
+  'milestones',
+  'comments'
+] as const
+
+export interface BlockState {
+  block: BlockName
+  /** 该区块的条数。 */
+  count: number
+  /** 该区块最后一条记录的时间；一条都没有则 `null`。 */
+  lastAt: number | null
+  /** 距 `now` 多少天（向下取整）；空则 `null`。 */
+  daysAgo: number | null
+  /** 比整卡最后活动落后多少天；未落后整卡或空则 `null`。 */
+  behindDays: number | null
+}
+
+function pushAt(list: number[], at: number | undefined): void {
+  if (typeof at === 'number' && Number.isFinite(at)) list.push(at)
+}
+
+/**
+ * 本区块各条记录的时刻（毫秒）。
+ *
+ * 取哪些字段：
+ * - 决策用 `createdAt`（提议时刻）而不是 `decidedAt`：本区块的口径是「有没有进新东西」，
+ *   裁决时刻只出现在被裁决的那条上，拿它会让「刚提了新候选」的区块显示成没动过。
+ * - 提交用 `at`（`BoardCommitRef.at`）。
+ * - 验收 / 评论用 `createdAt`，里程碑用 `at`。
+ */
+function blockTimesOf(card: BoardCard, block: BlockName): number[] {
+  const list: number[] = []
+  if (block === 'decisions') for (const d of card.decisions ?? []) pushAt(list, d.createdAt)
+  if (block === 'commits') for (const c of card.commits ?? []) pushAt(list, c.at)
+  if (block === 'verify') for (const v of card.verifications ?? []) pushAt(list, v.createdAt)
+  if (block === 'milestones') for (const m of card.milestones ?? []) pushAt(list, m.at)
+  if (block === 'comments') for (const c of card.comments ?? []) pushAt(list, c.createdAt)
+  return list
+}
+
+/** 该区块最后一条记录的时刻（毫秒）；一条都没有时 `null`。 */
+export function blockLastAt(card: BoardCard, block: BlockName): number | null {
+  const list = blockTimesOf(card, block)
+  return list.length ? Math.max(...list) : null
+}
+
+/**
+ * 整卡「最近动过」的时刻（区块落后判定与它比）。
+ *
+ * **严格取 `updatedAt`，缺了才退回 `createdAt`**——与 `recordGaps` 里 `stale` 那条同一口径，
+ * 理由也同一个：`updatedAt` 是「任何写入都会刷新」的那个时间戳，任何写入都不该比它更晚。
+ *
+ * ⚠️ **不能写成 `Math.max(updatedAt, createdAt)`**：老数据里 `createdAt` 常常比 `updatedAt` 还晚
+ * （迁移、手改、或干脆是判据里造卡的字段顺序使然），取 max 会让整卡时间凭空往后跳几十天，
+ * 于是每一块都「落后整卡 N 天」——判据第一版就是这么假红的。
+ */
+export function cardLastAt(card: BoardCard): number {
+  return card.updatedAt ?? card.createdAt ?? 0
+}
+
+/**
+ * 每个区块的状态：条数 + 最后活动 + 距今天数 + 落后整卡多少天。
+ *
+ * `count` 与 `lastAt` 是两件事：一条记录也可能**全都没有时刻**（老提交缺 `at`）——
+ * 那时 `count > 0` 而 `lastAt === null`，投放点要能分开说「一条都没有」和「有但不知道时间」。
+ *
+ * `behindDays`：整卡比本块晚 ≥ 1 天才算落后（同一天内的先后顺序不值得报）；
+ * 落后整天数向下取整、最小 1。
+ *
+ * 回收站卡与「决定不做」的子卡返回空数组，与 `recordGaps` 保持一致（它们不进看板视图，
+ * 报状态只是噪音）。
+ */
+export function blockStates(card: BoardCard, now: number): BlockState[] {
+  if (card.discardedAt) return []
+  if (card.childState === 'dropped') return []
+
+  const whole = cardLastAt(card)
+  return BLOCK_ORDER.map((block) => {
+    const times = blockTimesOf(card, block)
+    const lastAt = times.length ? Math.max(...times) : null
+    if (lastAt === null) {
+      return { block, count: times.length, lastAt: null, daysAgo: null, behindDays: null }
+    }
+    const daysAgo = Math.max(0, Math.floor((now - lastAt) / DAY_MS))
+    const lag = whole - lastAt
+    /* 没落后整卡（本块就是最新的那块，或比整卡还新）时给 `null`，别把 0 天说成「落后」。 */
+    const behindDays = lag >= DAY_MS ? Math.max(1, Math.floor(lag / DAY_MS)) : null
+    return { block, count: times.length, lastAt, daysAgo, behindDays }
+  })
+}
+
 /* ── 判定 ─────────────────────────────────────────────────────────────────── */
 
 /** 已「动过」这张卡：被会话认领，或者已经推进过一格（不在 `clarify` 了）。 */

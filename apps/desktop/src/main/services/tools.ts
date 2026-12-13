@@ -56,11 +56,15 @@ import {
   shouldPromptParent,
   updateCard,
   recordGaps,
+  blockStates,
+  STALE_DAYS,
+  type BlockState,
   type BoardClaimSource,
   type RecordGap
 } from './board'
 import { resolveCommitChecked } from './board-commits'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
+import { featureProgress } from './board-features'
 import { isInsideRoot } from './worktree/paths'
 import {
   classifyMove,
@@ -2347,6 +2351,24 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   if (c.description?.trim()) lines.push('', '## 描述', '', c.description.trim())
 
   /*
+   * **功能点**（#29 独立字段）：按条打状态，让 AI 一眼看出「哪些做了、哪些决定不做、为什么」。
+   *
+   * 不打出来的后果：功能点是这次「这张卡要做到什么」的真值，AI 读不到就只能去描述正文里猜，
+   * 而正文里已经不写功能点了（#29 拍板）——等于这张卡对 AI 隐形一半。
+   * 0 条不显示这一节（不刷「功能点（0/0）」）。
+   */
+  const features = c.features ?? []
+  const featProg = featureProgress(features)
+  if (featProg) {
+    lines.push('', `## 功能点（${featProg.done}/${featProg.total}）`)
+    for (const f of features) {
+      const box = f.status === 'done' ? 'x' : f.status === 'dropped' ? '~' : ' '
+      const why = f.status === 'dropped' && f.dropReason ? `（已废弃：${f.dropReason}）` : ''
+      lines.push(`- [${box}] ${f.text}${why}`)
+    }
+  }
+
+  /*
    * **结项结论**：已结项的卡必须把四组内容打出来。
    *
    * 不打的后果（本补齐修的就是它）：`board_get` 按 `seq` 能取到结项卡，输出里却只有一行
@@ -2419,7 +2441,10 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     )
     lines.push(cm.body || '（空）')
   }
-  return { content: lines.join('\n') + gapTail(c!), summary: `#${c.seq} ${c.title}` }
+  return {
+    content: lines.join('\n') + gapTail(c!) + blockTail(c!),
+    summary: `#${c.seq} ${c.title}`
+  }
 }
 
 /**
@@ -2436,6 +2461,77 @@ function gapTail(card: BoardCard): string {
   const gaps = gapsForTool(card)
   if (!gaps.length) return ''
   return '\n\n## 留痕缺口\n' + gaps.map((g) => `- ${g.detail}${GAP_FIX[g.kind] ?? ''}`).join('\n')
+}
+
+/**
+ * 回执里的「各区块状态」段：**逐块一行、五块全列**（用户口径：每个 tab 空没空、多久没动，一眼看全）。
+ *
+ * 用户要的是这个：**「不然 ai 怎么知道每个 tab 到底空没空，多久没动」**。`recordGaps` 只判整卡
+ * （「这张卡 7 天没动」），答不了「决策区两个月没进东西、评论区天天在写」这种局面——
+ * AI 于是永远以为卡很活跃。
+ *
+ * 为什么只报天数不给日期：读的人要拿来决定「这件事还推不推」，天数直接可用；
+ * 绝对日期还得自己减一遍，等于让模型替我们做算术。
+ *
+ * 为什么不做成「只列有问题的块」：只列问题时，读者分不清「这块正常」和「这块没被检查」——
+ * 而「决策区很旧、评论区很新」正是靠这个对比才读得出来。首行已经把「有几块要留意」说了。
+ *
+ * 父卡与 `gapTail` 同口径剔除：父卡的账在子卡上，逐块报状态同样是噪音。
+ */
+function blockTail(card: BoardCard, now: number = Date.now()): string {
+  if (allCards().some((c) => c.parentId === card.id)) return ''
+  const states = blockStates(card, now)
+  if (!states.length) return ''
+  /* 「需要留意」的两种：空的（`count === 0`）；有内容但落后整卡 ≥ 阈值（与界面同一个数）。 */
+  const needs = states.filter(
+    (s) => s.count === 0 || (s.behindDays !== null && s.behindDays >= STALE_DAYS)
+  ).length
+  const head =
+    needs === 0
+      ? `五块都不缺，也没有落后超过 ${STALE_DAYS} 天的块`
+      : `有 ${needs} 块要留意（空的，或落后整卡 ≥ ${STALE_DAYS} 天）`
+  return (
+    '\n\n## 各区块状态\n' +
+    head +
+    '\n' +
+    states.map((s) => `- ${blockLineOf(s)}${blockFixOf(s)}`).join('\n')
+  )
+}
+
+/** 空区块或明显落后的块，附一句「下一步调哪个工具」——只报现状不给下一步，模型会自己挑一个。 */
+function blockFixOf(s: BlockState): string {
+  const empty = s.count === 0
+  const lagging = s.behindDays !== null && s.behindDays >= STALE_DAYS
+  if (!empty && !lagging) return ''
+  return `——${empty ? '还没有内容，' : '很久没进东西，'}用 ${BLOCK_FIX[s.block]} 补`
+}
+
+const BLOCK_LABEL: Record<BlockState['block'], string> = {
+  decisions: '决策',
+  commits: '提交',
+  verify: '验收',
+  milestones: '里程碑',
+  comments: '评论'
+}
+
+const BLOCK_FIX: Record<BlockState['block'], string> = {
+  decisions: '`board_propose_decision`',
+  commits: '`board_link_commit`',
+  verify: '`board_verify`',
+  milestones: '`board_milestone`',
+  comments: '`board_comment`'
+}
+
+/** 一行：`决策：5 条，最近 12 天前（落后整卡 10 天）` / `验收：0 条（空）`。 */
+function blockLineOf(s: BlockState): string {
+  const name = BLOCK_LABEL[s.block]
+  if (s.count === 0 || s.lastAt === null) {
+    /* `count > 0` 但一条都没时刻（老提交缺 `at`）：别说成「空」，那会诱使模型重复写一遍。 */
+    return s.count === 0 ? `${name}：0 条（空）` : `${name}：${s.count} 条（都没有记录时间）`
+  }
+  const ago = s.daysAgo === 0 ? '今天' : `${s.daysAgo} 天前`
+  const behind = s.behindDays !== null ? `（落后整卡 ${s.behindDays} 天）` : ''
+  return `${name}：${s.count} 条，最近 ${ago}${behind}`
 }
 
 /**
@@ -2516,18 +2612,60 @@ function rememberTouchedCard(ctx: ToolContext, args: Record<string, unknown>): v
 }
 
 /** 缺口指纹：同卡同缺口集只提醒一次；补了一项或新缺一项才会变。 */
-function gapPrintOf(gaps: RecordGap[]): string {
-  return gaps
-    .map((g) => g.kind)
-    .sort()
-    .join(',')
+function gapPrintOf(gaps: RecordGap[], lags: BlockState[] = []): string {
+  return (
+    gaps.map((g) => g.kind).sort().join(',') +
+    '|blk:' +
+    lags.map((s) => s.block).sort().join(',')
+  )
+}
+
+/**
+ * 落后整卡 ≥ `STALE_DAYS` 的区块（页签）：回答「这一块多久没动了」。
+ *
+ * 与 `recordGaps` 的 `stale` 互补、不重叠：`stale` 判**整卡**停没停（只在 `updatedAt` 老到
+ * 阈值时才报），这里判**单块**跟不上整卡。一张卡天天有人写评论、决策区两个月没进东西时，
+ * `stale` 不会响，而模型正是需要知道「决策这块该补了」。
+ *
+ * 空块**不算落后**（`behindDays` 为 `null`）：空是另一件事，已经有 `no-decision` 这类缺口在报，
+ * 两边都报就成了同一件事说两遍。
+ */
+function laggingBlocks(card: BoardCard, now: number = Date.now()): BlockState[] {
+  /* 已结项的卡不再催留痕：账已收口，再提醒只会让模型往历史卡上写。 */
+  if (card.closedAt) return []
+  /* 父卡的账记在子卡上（同 `gapTail` / `gapsForTool`）：逐块催它补，等于催模型往容器卡塞留痕。 */
+  if (allCards().some((c) => c.parentId === card.id)) return []
+  return blockStates(card, now).filter((s) => s.behindDays !== null && s.behindDays >= STALE_DAYS)
+}
+
+/**
+ * 区块落后的**一句话**：一块时点名它，多块时只报最严重的那个 + 一句概括。
+ *
+ * 粒度是刻意压的：一张卡三块都落后就报三行，三轮下来通知比正文还长，模型会开始忽略它。
+ */
+function blockLagLine(lags: BlockState[]): string {
+  const sorted = [...lags].sort((a, b) => (b.behindDays ?? 0) - (a.behindDays ?? 0))
+  const worst = sorted[0]
+  const fix = BLOCK_FIX[worst.block]
+  const ago = worst.daysAgo === 0 ? '今天' : `${worst.daysAgo} 天前`
+  if (sorted.length === 1) {
+    return `${BLOCK_LABEL[worst.block]}：已落后整卡 ${worst.behindDays} 天（该块最后记录 ${ago}）——${fix} 补一条`
+  }
+  const others = sorted.slice(1).map((s) => BLOCK_LABEL[s.block]).join('、')
+  return (
+    `有 ${sorted.length} 个区块落后整卡，最久的是${BLOCK_LABEL[worst.block]}` +
+    `（落后 ${worst.behindDays} 天，最后记录 ${ago}）——先 ${fix} 补；另外还有：${others}`
+  )
 }
 
 /**
  * 回合结束时算一次差集，把需要提醒的缺口攒成一条通知。
  *
  * 由 `chat-turns.ts` 在回合收尾调用；`enqueueNotice(wake: false)` 投递——**下一个用户输入时
- * 带入**，不打断、不额外起一轮。
+ * 带入**，不打断、不额外起一轮。**用户看不到这条**（`wake:false` 不成消息，`takeNotices`
+ * 只把它拼进下一轮请求的系统文本块），所以措辞是给模型看的：可以出现工具名。
+ *
+ * 报两类：整卡缺口（`recordGaps`）与**区块落后**（`laggingBlocks`，某块跟不上整卡 ≥ 阈值）。
  *
  * `now` 可传（判据要固定时间验 `stale`）；不传就用当前时刻。
  */
@@ -2541,38 +2679,52 @@ export function flushTurnGapNotices(sessionId: string, now: number = Date.now())
   const counts = gapNoticeCount.get(sessionId) ?? new Map<string, number>()
   gapNoticeCount.set(sessionId, counts)
 
-  const fresh: Array<{ card: BoardCard; gaps: RecordGap[] }> = []
+  const fresh: Array<{ card: BoardCard; gaps: RecordGap[]; lags: BlockState[] }> = []
   for (const id of touched) {
     const card = getCard(id) ?? allClosedCards().find((c) => c.id === id)
     if (!card) continue
     const gaps = gapsForTool(card, now)
-    const print = gapPrintOf(gaps)
-    /* 缺口集没变（或本来就不缺）→ 不再提醒。没有这条，模型补完一项后集合变了又提醒，
-       来回几轮就是刷屏；「齐备」也走这里，所以齐备的卡永远不会出现在提醒里。 */
+    const lags = laggingBlocks(card, now)
+    const print = gapPrintOf(gaps, lags)
+    /* 指纹里**同时**含缺口种类与落后区块：缺口没变但「验收区也开始落后了」必须再提一次，
+       只按缺口去重会把新出现的落后当成旧消息吞掉。 */
     if (print === (prints.get(id) ?? '')) continue
     prints.set(id, print)
-    /* 齐备的卡在这里就把指纹落成空串：以后再碰它，指纹仍是空串，一样不会提醒。 */
-    if (!gaps.length) continue
+    /* 齐备的卡在这里也把指纹落下了：以后再碰它指纹不变，一样不会提醒。 */
+    if (!gaps.length && !lags.length) continue
     /* 同卡计数到顶就静默——但**指纹照常更新**（上面那句），所以「补了几项又缺了新的」
        不会被当成同一条旧缺口反复催。 */
     if ((counts.get(id) ?? 0) >= GAP_NOTICE_MAX_PER_CARD) continue
     counts.set(id, (counts.get(id) ?? 0) + 1)
-    fresh.push({ card, gaps })
+    fresh.push({ card, gaps, lags })
   }
   if (!fresh.length) return
 
   const shown = fresh.slice(0, GAP_NOTICE_MAX_PER_TURN)
-  const lines = shown.map(
-    ({ card, gaps }) =>
-      `- #${card.seq} ${card.title}：\n` +
-      gaps.map((g) => `  - ${g.detail}${GAP_FIX[g.kind] ?? ''}`).join('\n')
-  )
+  const lines = shown.map(({ card, gaps, lags }) => {
+    /* 卡头一行、细项缩进：缺口与区块落后共用同一张卡的标题，不各起一段。 */
+    const items = [
+      ...gaps.map((g) => `${g.detail}${GAP_FIX[g.kind] ?? ''}`),
+      ...(lags.length ? [blockLagLine(lags)] : [])
+    ]
+    return `- #${card.seq} ${card.title}：\n` + items.map((t) => `  - ${t}`).join('\n')
+  })
   const rest = fresh.length - shown.length
   if (rest > 0) lines.push(`- 另有 ${rest} 张卡也缺留痕（同样用 board_get 看缺什么）`)
 
+  /* 标题按实际报了哪一类写：只落后没缺口时说成「有留痕缺口」，模型会对着一份没缺口的清单找缺口。 */
+  const anyGaps = shown.some((f) => f.gaps.length)
+  const anyLags = shown.some((f) => f.lags.length)
+  const headline =
+    anyLags && !anyGaps
+      ? `本轮碰过的 ${fresh.length} 张卡有区块落后`
+      : anyLags
+        ? `本轮碰过的 ${fresh.length} 张卡留痕待补（缺口 + 区块落后）`
+        : `本轮碰过的 ${fresh.length} 张卡有留痕缺口`
+
   enqueueNotice(sessionId, {
     toolUseId: `board-gaps-${now}-${shown.map((s) => s.card.id).join('-')}`,
-    headline: `本轮碰过的 ${fresh.length} 张卡有留痕缺口`,
+    headline,
     body: `你这一轮动过的卡里，留痕还没补完：\n${lines.join('\n')}\n\n补不补由你判断；要补就现在补，别等用户来问。`,
     wake: false,
     model: gapNoticeModel(sessionId)

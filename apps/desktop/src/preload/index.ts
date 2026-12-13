@@ -4,6 +4,7 @@ import type { UpdateState } from '../shared/update'
 import type { DeliverableInfo } from '../shared/deliverables'
 import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, PhoneVia } from '../shared/phone'
 import type { AgentDraft, AutotaskDraft } from '../shared/drafts'
+import type { ItemsOverview } from '../shared/items-overview'
 import type { BrowserLiveFrame, BrowserUiState } from '../shared/browser'
 import type {
   ChatSendRequest,
@@ -55,6 +56,7 @@ import type {
   BoardCommitRef,
   BoardDecision,
   BoardDecisionInput,
+  BoardFeatureWriteAction,
   BoardProject,
   BoardProjectCreate,
   BoardProjectDeleteMode,
@@ -1421,6 +1423,15 @@ const api = {
     saveDetail: (cardId: string, patch: BoardCardDetailPatch): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:save-detail', cardId, patch),
     /**
+     * 功能点（#29）的**局部**写入口：新增 / 勾选 / 删除 / 改文本 / 改状态，一次只按 `id` 动一条。
+     *
+     * 不复用 `saveDetail`：那是「整段存」，两个人各改一条时后保存的会抹掉先保存的；这里每条
+     * 只动数组里的一个元素。`action` 的五种形态见 `shared/board-protocol.ts` 的
+     * `BoardFeatureWriteAction`。界面那半整体还没做（归 #36 重构），先把通道打通。
+     */
+    features: (cardId: string, action: BoardFeatureWriteAction): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:feature-write', cardId, action),
+    /**
      * 解析 sha 前缀 → 提交摘要（手动补入口用，**先给用户确认再写入**）。
      * 不传仓库路径：主进程自己从受信根里找。
      */
@@ -1500,6 +1511,18 @@ const api = {
       ipcRenderer.on('taskboard:changed', listener)
       return () => ipcRenderer.removeListener('taskboard:changed', listener)
     }
+  },
+  /**
+   * 事项总览（只读聚合）。见 `main/services/items-overview.ts` 与 `shared/items-overview.ts`。
+   *
+   * 单独一个 `items:` 命名空间，不塞进 `board` 或 `chat`：它跨这两个域取数（会话清单 + 看板卡），
+   * 挂在任何一边都会让那一边的语义变糊。
+   *
+   * 没有 `onChanged`：这条通道只读、主进程不广播，何时重取由界面自己定（切回总览、回合结束时）。
+   */
+  items: {
+    /** 一次拿到：各会话当前清单 + 看板未结卡 + 最近结项（`staleDays` 天以内）。 */
+    overview: (): Promise<ItemsOverview> => ipcRenderer.invoke('items:overview')
   },
   /**
    * 系统剪贴板纯文本读写（走主进程原生 clipboard）。
@@ -1656,6 +1679,12 @@ const api = {
     /** 二维码收起：作废还挂着的配对票据。 */
     qrCancel: (): Promise<{ ok: true }> => ipcRenderer.invoke('phone:qr-cancel'),
     removeDevice: (id: string): Promise<{ ok: true }> => ipcRenderer.invoke('phone:remove-device', id),
+    /**
+     * 批量移除已连接的手机（保留「Deva 手机版」本身）。
+     * `via` 省略 = 全清；传 `'relay'` / `'lan'` 只清走那条路连过的设备（换中转时前端传 `'relay'`）。
+     */
+    removeDevices: (opts?: { via?: PhoneVia }): Promise<PhoneState> =>
+      ipcRenderer.invoke('phone:remove-devices', opts ?? {}),
     onChanged: (cb: (state: PhoneState) => void): (() => void) => {
       const listener = (_e: unknown, state: PhoneState): void => cb(state)
       ipcRenderer.on('phone:changed', listener)

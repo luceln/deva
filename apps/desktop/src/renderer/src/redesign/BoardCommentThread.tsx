@@ -54,6 +54,7 @@ import { RichText } from './RichText'
 import { CommentAvatar, CommentItem, isAI, threadsOf } from './BoardCommentItems'
 
 export function BoardCommentThread({
+  headNote,
   comments,
   draft,
   onDraftChange,
@@ -68,6 +69,8 @@ export function BoardCommentThread({
   readOnly = false,
   sortable = false
 }: {
+  /** 标题词右边的「最近操作时间」小标签（由 `BoardCardDetail` 产出；本组件不判时间）。 */
+  headNote?: React.ReactNode
   comments: BoardComment[]
   draft: string
   onDraftChange: (md: string) => void
@@ -214,6 +217,8 @@ export function BoardCommentThread({
               : fill(t('cf.board.sideCommentsDone'), { total: String(comments.length) })
             : t('cf.board.comments')}
         </span>
+        {/* 标题右边的「最近操作时间」（由 `BoardCardDetail` 传进来；本组件不判时间）。 */}
+        {headNote}
         {/* 一级评论排序：看板同款 .cf-seg，默认「最早」。只读态不显示。 */}
         {sortable && !readOnly && comments.length > 0 && (
           <SortSeg ariaLabel={t('cf.board.commentSortLabel')} newestFirst={newestFirst} onChange={setNewestFirst} />

@@ -8,8 +8,17 @@
  */
 import type { BoardCard, BoardColumn, BoardDecision } from '../../../shared/board-protocol'
 import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
-/* 留痕缺口的判定只在主进程写一份，这里直接复用（`board-record-gaps.ts` 是纯函数、不碰 fs / electron）。 */
-import { recordGaps, STALE_DAYS, type RecordGap } from '../../../main/services/board-record-gaps'
+/* 留痕缺口的判定只在主进程写一份，这里直接复用（`board-record-gaps.ts` 是纯函数、不碰 fs / electron）。
+ * 区块级状态（哪块空、多久没动）同理：`blockLastAt` / `cardLastAt` 也在那边算，
+ * 因为 `board_get` 回执要用同一把尺子给 AI 报「每个页签空没空、多久没动」。 */
+import {
+  recordGaps,
+  STALE_DAYS,
+  blockLastAt as blockLastAtOf,
+  cardLastAt as cardLastAtOf,
+  type BlockName,
+  type RecordGap
+} from '../../../main/services/board-record-gaps'
 import type { LucideIcon } from 'lucide-react'
 import { Inbox, MessageCircleQuestion, ClipboardList, Hammer, CircleSlash } from 'lucide-react'
 
@@ -271,41 +280,95 @@ export function showsBadgeFor(card: BoardCard, kind: RecordGap['kind']): boolean
 }
 
 /**
- * 区块级最近活动（毫秒；该区块一条都没有时返回 `null`）。
+ * 卡上的区块名——**指的就是详情页的页签**，枚举与 `board-record-gaps.ts` 的 `BlockName` 同一份。
  *
- * 页签上「多久没动过」全靠它，数据全是现成字段，不新增协议字段。
- * 决策用 `createdAt`（提议时刻）而不是 `decidedAt`：**这里的口径是「这个区块有没有进新东西」**，
- * 裁决时刻只出现在被裁决的那条上，用它会让「刚提了新候选」的区块显示成没动过。
+ * `activity`（动态页签）**不是一块独立数据**：它是五类留痕合并成的时间线，没有自己的数组，
+ * 所以它不做「本块 N 条」这种统计（会与里程碑那块的条数打架），只有「最近一次是什么时候」，
+ * 由渲染层的 `timelineLastAt` 现算。
  */
-export type CardBlock = 'decisions' | 'commits' | 'verify' | 'comments' | 'activity'
+export type CardBlock = BlockName
 
 export function blockLastAt(card: BoardCard, block: CardBlock): number | null {
-  const list: number[] = []
-  const push = (at: number | undefined): void => {
-    if (typeof at === 'number' && Number.isFinite(at)) list.push(at)
-  }
-  if (block === 'decisions') for (const d of card.decisions ?? []) push(d.createdAt)
-  if (block === 'commits') for (const c of card.commits ?? []) push(c.at)
-  if (block === 'verify') for (const v of card.verifications ?? []) push(v.createdAt)
-  if (block === 'comments') for (const c of card.comments ?? []) push(c.createdAt)
-  if (block === 'activity') for (const m of card.milestones ?? []) push(m.at)
-  return list.length ? Math.max(...list) : null
+  return blockLastAtOf(card, block)
 }
 
 /**
- * 页签时间要不要**高亮**：该区块落后整卡至少 `STALE_DAYS` 天时才算「明显落后」。
+ * 动态页签的「最近操作」：**五类留痕里最晚的那一个**。
  *
- * 阈值**复用 `recordGaps` 的 `STALE_DAYS`**，不在界面另定一个 7——两处各算一次必然漂移。
- *
- * 为什么不是每个页签都同等强调：每个页签都挂一个「3 天前」，读者两天就学会无视它；
- * **时间只有有落差时才是信息**（用户 2026-12-08 的原话转述）。所以只把「落后于整卡」的那块
- * 挑出来加亮，其余按普通灰字。
+ * 动态页签没有自己的数据数组（它是 `cardTimeline` 合并出来的时间线），所以不能只问
+ * `blockLastAt(card, 'milestones')`——那样页签里列着 36 条，标题右边却写「本区还没有记录」
+ * （2026-12-08 在 5173 上实测到）。**标题必须与内容同源**，这里就按时间线的五类取最晚的一个。
  */
+export function timelineLastAt(card: BoardCard): number | null {
+  let max: number | null = null
+  for (const block of ['milestones', 'commits', 'decisions', 'comments', 'verify'] as CardBlock[]) {
+    const at = blockLastAt(card, block)
+    if (at !== null && (max === null || at > max)) max = at
+  }
+  return max
+}
+
+/**
+ * 整卡「最近动过」的时刻（区块落后判定与它比）。
+ *
+ * 实现在主进程 `board-record-gaps.ts`（`updatedAt` 缺失时退回 `createdAt`），此处只转导出——
+ * 与 `board_get` 报「落后整卡 N 天」共用同一个基线，两处口径不会漂。
+ */
+export function cardLastAt(card: BoardCard): number {
+  return cardLastAtOf(card)
+}
+
+/**
+ * 「这块多久没动」的口径，三态。**阈值只在这里出现一次**（`STALE_DAYS`，复用 `recordGaps` 的）：
+ *  - `none`：一条记录都没有（`at === null`）→ 说「本区还没有记录」；
+ *  - `idle`：落后整卡 ≥ `STALE_DAYS` 天 → **只换颜色（橙）**，措辞与 `recent` 同一句；
+ *  - `recent`：其余 → 灰字。
+ *
+ * **三态最终落成三档措辞**（用户 2026-12-08 拍板，`blockNoteTier`）：日期统一成绝对日期后
+ * 读不出「落后」，所以落后量要写进句子；但精确天数只说到第 6 天——再往上是「多久以前」已经
+ * 不重要，重要的是「这块废了」。于是 `idle` 换成档位化的说法（`{n} 天以上没动`）并转橙：
+ * **换句式是第一重信号，颜色是第二重**，不让颜色独自承担区分。
+ *
+ * 为什么要有这道门槛：每块都挂一个时间戳，读者两天就学会无视它；**时间只有有落差时才是信息**
+ * （用户 2026-12-08 的原话转述）。所以把「落后于整卡」的那块标出来。
+ *
+ * 为什么描述 / 子卡也走这个函数：它们的「最后活动」不是留痕数组，但**同一把尺子**要量
+ * （否则会出现「这块 20 天没动不橙、那块 8 天就橙」）。调用方只管传进来一个时刻。
+ */
+export function blockNoteState(at: number | null, whole: number): 'none' | 'idle' | 'recent' {
+  if (at === null) return 'none'
+  return whole - at >= STALE_DAYS * 86400000 ? 'idle' : 'recent'
+}
+
+/**
+ * 落后了多少天（整卡最后活动 − 本区最后活动，按天向下取整，最小 1）。
+ *
+ * **与 `blockNoteState` 同一把尺子**：两者都拿 `whole - at` 与 `STALE_DAYS` 比，
+ * 所以「`blockNoteTier` 说 stale 的天数」与「`blockNoteState` 说 idle」不会互相矛盾。
+ * 只在 `at !== null` 时有意义（调用方先过 `blockNoteState`）。
+ */
+export function blockBehindDays(at: number, whole: number): number {
+  return Math.max(1, Math.floor((whole - at) / 86400000))
+}
+
+/**
+ * 措辞档位。**精确天数只到第 6 天**，第 7 天起换句式（`stale`）：
+ *  - `fresh`：没有落后（整卡并不比这块新）；
+ *  - `behind`：落后 1–(STALE_DAYS-1) 天，句子里带精确天数；
+ *  - `stale`：落后 ≥ `STALE_DAYS` 天，句子换成「{n} 天以上没动」，颜色转橙，
+ *    精确天数退到 `title` 悬停里（想查的人能查到，不想查的人不被它烦）。
+ *
+ * 为什么不把 `stale` 也写成精确天数：那和第 6 天只差一个数字，读者要靠颜色才能分辨；
+ * 而**句式变了本身就是「这块不对劲」的提示**，色觉障碍下也读得出来。
+ */
+export function blockNoteTier(at: number, whole: number): 'fresh' | 'behind' | 'stale' {
+  if (whole - at < 86400000) return 'fresh'
+  return whole - at >= STALE_DAYS * 86400000 ? 'stale' : 'behind'
+}
+
+/** 这一块是不是**明显落后**整卡（`blockNoteState` 的布尔形态，判定口径同一处）。 */
 export function blockLagging(card: BoardCard, block: CardBlock, _now: number): boolean {
-  const at = blockLastAt(card, block)
-  if (at === null) return false
-  const whole = Math.max(card.updatedAt ?? 0, card.createdAt ?? 0)
-  return whole - at >= STALE_DAYS * 86400000
+  return blockNoteState(blockLastAt(card, block), cardLastAt(card)) === 'idle'
 }
 
 /**
@@ -509,9 +572,17 @@ export function taskItems(md: string): TaskItem[] {
 /**
  * 描述正文里任务列表的进度（`- [ ]` / `- [x]`）。
  *
- * **为什么从正文解析而不是存字段**：步骤已并入描述正文（用户：删独立区块，步骤进描述）。
- * 计数的唯一来源必须是那段正文本身，否则会存在两份真值——正文改了、计数不动。
- * GitHub 对 issue 里的 tasklist 也给同样的进度摘要，这条路有先例。
+ * ⚠️ **这不是功能点的真值**（#29 拍板）。功能点已独立成字段 `BoardCard.features`，真值在那边：
+ * 「描述是纯文本叙述，功能点是结构化字段，两者分开」（用户原话：「描述你又不一定只能有编辑区，
+ * 不能多加个组件引用功能点里面的内容吗？你一定要显示在文本里面吗」）。
+ *
+ * 本函数 + `taskItems` 只服务**过渡期**的存量正文：老对话 / 老描述里还留着 `- [ ]` 列表，
+ * 主进程载入期已把可迁移的那部分抽进 `features`（`migrateFeaturesIntoFields`），
+ * 剩下的（围栏代码块里的示例、用户后手写进正文的）界面仍按文本渲染。界面改完读 `features`
+ * 之后，这一组函数就该删掉。
+ *
+ * **曾经的注释说「步骤已并入描述正文（用户：删独立区块，步骤进描述）」——那条已被 #29 推翻**，
+ * 别再照它把功能点塞回正文。
  *
  * 返回 `null` 表示「正文里没有任务列表」——调用方据此**不显示计数**（不要显示 `0/0`）。
  */
@@ -646,6 +717,21 @@ export function activityLabel(at: number, t: (k: string) => string): string {
   const day = daysSince(at)
   if (day < 30) return subPlaceholders(t('cf.board.timeDays'), { n: String(day) })
   return new Date(at).toLocaleDateString()
+}
+
+/**
+ * 时间戳 → `YYYY/M/D`（**不补零**），给「本区最近 X 有更新」这类一句话里的日期用。
+ *
+ * 为什么不直接用 `toLocaleDateString()`：它按系统语言给顺序和分隔符——中文是 `2026/11/7`、
+ * 英文会变成 `11/7/2026`，同一个界面换个语言日期就换个读法。也不走 `formatDate`
+ * （那个是 `YYYY-MM-DD`，给结项 / 归档这类元信息用，补零、带连字符）。
+ *
+ * 与右上角「最近活动」的日期**长得一样**（中文环境下它就是 `toLocaleDateString()` 的输出）：
+ * 用户 2026-12-08 指出的就是同一页两套时间写法，这里对齐它。
+ */
+export function formatDaySlash(ts: number): string {
+  const d = new Date(ts)
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`
 }
 
 /**

@@ -46,8 +46,14 @@ function I18nProvider({ children }) {
   return children
 }
 
-/* ── Toast：记录调用，判据可断言「弹没弹、弹的什么」 ── */
-const toastCalls = []
+/* ── Toast：记录调用，判据可断言「弹没弹、弹的什么」 ──
+ *
+ * **必须挂在 `globalThis` 上**：判据 `require` 的是本文件的一份实例，而组件里的那份是
+ * esbuild 内联进 bundle 的**另一份**实例——两份模块作用域互不相通，各记各的数组。
+ * 挂 local 时判据永远读到空数组，于是「断言了 toast 但从没验到」——正是本仓判据假绿的经典形态
+ * （2026-12-10 写 `check-card-toast-direction.cjs` 时踩到：`resolveReq` 也是同一个原因）。
+ */
+const toastCalls = (globalThis.__qaToastCalls ||= [])
 function useToast() {
   return {
     show: (o) => {
@@ -63,7 +69,7 @@ function ToastProvider({ children }) {
 }
 
 /* ── Dialog：confirm 一律返回 true（判据要验「点了之后真发生什么」），调用记录留在 `dialogCalls` ── */
-const dialogCalls = []
+const dialogCalls = (globalThis.__qaDialogCalls ||= [])
 /* 判据从页面上下文读调用记录：模块作用域变量在浏览器打包里取不到，挂到 window 上。 */
 if (typeof window !== 'undefined') window.__dialogCalls = dialogCalls
 function useDialog() {
@@ -95,7 +101,9 @@ let stubState = {
   sessions: [],
   brokenModels: []
 }
-const stubActions = {
+/* 与 `toastCalls` 同一个理由：判据 `setStubAction('resolveReq', …)` 改的是自己那份，
+   组件里的那份要真被改到，只能共用 `globalThis` 上的同一张表。 */
+const stubActions = (globalThis.__qaStubActions ||= {
   dispatchSession: async () => ({ ok: true, sessionId: 'sess-new' }),
   cancelTodoList: () => {},
   withdrawInserts: () => {},
@@ -103,7 +111,7 @@ const stubActions = {
   setSessionModel: () => {},
   setSessionEffort: () => {},
   respondDispatch: () => {}
-}
+})
 function useChatState() {
   return stubState
 }

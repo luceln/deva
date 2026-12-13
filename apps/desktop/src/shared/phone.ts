@@ -40,6 +40,16 @@ export interface PhoneState {
    * 所以这里用空串而不是 `undefined`，界面不必判两种「没填」。
    */
   relayUrl: string
+  /**
+   * **上一次合法的自建地址**（不是当前生效的地址——当前生效的仍是 `relayUrl`）。
+   *
+   * 只用于「切回自建中转」时预填输入框：`relayUrl` 在官方态是空串，切走一趟就没了，
+   * 而用户填的地址通常很长、记不住。切官方时**不清它**，`setRelay(非空)` 时顺手更新。
+   *
+   * ⚠️ **它不参与「当前用哪个中转」的判定**：二维码 / 复制链接 / 实际连接一律只认 `relayUrl`。
+   * 别拿它兜底出码或连接——那会造出「界面显示官方、实际连着自建」的分叉。
+   */
+  lastSelfRelayUrl: string
   /** 两条通道各自的状态：有手机在用、或正在显示它的二维码时才运行。 */
   links: Record<PhoneVia, PhoneLinkStatus>
   devices: PhoneDeviceView[]
