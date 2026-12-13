@@ -119,10 +119,14 @@ export function getConfigLoadKind(): ConfigLoadKind {
  *
  * 注意这里**不改** `loadKind` 的既有语义（那是启动时那一次载入的历史事实，可用性判定依赖它）；
  * 本函数只是写入路径的即时体检，结论装在返回值里。
+ *
+ * `changedKeys` 是「这次接管把哪些顶层键换掉了」（内存旧值 vs 磁盘新值，空数组 = 内容一样）。
+ * 它必须往外传：接管之后内存已等于磁盘，`config-watch` 随后的文件事件 diff 为空、不会再广播——
+ * 那些键的变动只能由调用方补发（见 `setConfigDetailed` 的 `announceAbsorbed`）。
  */
 type RereadKind = 'ok' | 'corrupt' | 'missing' | 'unreadable'
 
-function rereadForWrite(): { kind: RereadKind; detail?: string } {
+function rereadForWrite(): { kind: RereadKind; detail?: string; changedKeys: string[] } {
   let raw: string
   try {
     raw = readFileSync(configPath(), 'utf8')
@@ -130,23 +134,29 @@ function rereadForWrite(): { kind: RereadKind; detail?: string } {
     const code = (e as NodeJS.ErrnoException)?.code
     if (code === 'ENOENT') {
       // 从来没有过基线 = 真的首次初始化；有过基线 = 用户主动删了，不能替他重建。
-      return baselineEstablished ? { kind: 'missing' } : { kind: 'ok' }
+      return baselineEstablished
+        ? { kind: 'missing', changedKeys: [] }
+        : { kind: 'ok', changedKeys: [] }
     }
-    return { kind: 'unreadable', detail: (e as Error)?.message ?? String(e) }
+    return { kind: 'unreadable', detail: (e as Error)?.message ?? String(e), changedKeys: [] }
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch (e) {
-    return { kind: 'corrupt', detail: (e as Error)?.message ?? String(e) }
+    return { kind: 'corrupt', detail: (e as Error)?.message ?? String(e), changedKeys: [] }
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-    return { kind: 'corrupt', detail: 'config.json 顶层不是对象' }
+    return { kind: 'corrupt', detail: 'config.json 顶层不是对象', changedKeys: [] }
   // 写回以磁盘为基准：别的进程 / 用户加进来的键必须留住。
-  config = parsed as Record<string, unknown>
+  const next = parsed as Record<string, unknown>
+  const changedKeys = topLevelDiffKeys(config, next)
+  config = next
   loadKind = 'ok'
   baselineEstablished = true
-  return { kind: 'ok' }
+  // 基线跟着磁盘一起走（同 `reloadConfigFromDisk`）：不同步的话，下一次写这些键必被判「被外部改过」而整次取消。
+  alignLastWritten(changedKeys)
+  return { kind: 'ok', changedKeys }
 }
 
 /**
@@ -253,9 +263,7 @@ export function reloadConfigFromDisk(options?: {
      * `config-changed-externally` 并整次取消——而渲染层只 console.warn，用户那次编辑就静默丢了。
      * 这里按新内容重置，等于承认「这份就是现在的共同基线」。
      */
-    for (const key of changedKeys) {
-      lastWritten.set(key, { value: structuredClone(hasOwn(config, key) ? config[key] : undefined) })
-    }
+    alignLastWritten(changedKeys)
     return { ok: true, changedKeys }
   } catch (e) {
     const code = (e as NodeJS.ErrnoException)?.code
@@ -483,6 +491,27 @@ export function setConfigDetailed(patch: Record<string, unknown>): ConfigWriteRe
   }
 
   /*
+   * 这次重读可能已经**静默接管**了磁盘上的外部改动（见 `rereadForWrite` 里的 `config = next`）。
+   * 接管之后内存已等于磁盘，`config-watch` 随后收到文件事件时 diff 为空、不会再广播——那些键的变动
+   * 就只剩这里有机会报出去（否则用户在 magpie 里勾完模型，当前会话的模型列表一直不动）。
+   *
+   * 只报「不是本次 patch 要写的」键：patch 里的键由本次写入决定，渲染层发起方本来就知道。
+   */
+  const externalKeys = fresh.changedKeys.filter((k) => !Object.prototype.hasOwnProperty.call(patch, k))
+
+  /**
+   * 补发本次「被静默接管」的变动。
+   *
+   * **为什么放在写盘之后**：渲染层 `store/models.tsx` 收到 `models` 就重跑载入，`providers` 一变又整段
+   * 回写 `config:set`。若在写盘之前广播，回写会叠在本次写入之上，形成「广播 → 回写 → 写盘 → 广播」的
+   * 自激（见 `setConfig` 上方的告警）。放到写盘之后、且 `lastWritten` 已对齐新内容，回写那一次重读的
+   * diff 必然为空、不会再广播，循环起不来。
+   */
+  const announceAbsorbed = (): void => {
+    if (externalKeys.length > 0) publishConfigChanged({ keys: externalKeys, source: 'external' })
+  }
+
+  /*
    * 到这一步 `config` 已是磁盘的最新内容（见 rereadForWrite）。冲突判定拿它当基线没有意义——
    * 基线要的是「上一次成功写盘后，这些键在我这边的值」。用内存态里的旧值比对同样不可靠（它就是被重读覆盖掉的那份），
    * 故基线由 `lastWritten` 维护：每次写盘成功后更新成「这次写下去的这几个键」。
@@ -517,6 +546,7 @@ export function setConfigDetailed(patch: Record<string, unknown>): ConfigWriteRe
       lastWritten.set(k, { value: structuredClone(hasOwn(config, k) ? config[k] : undefined) })
     }
     baselineEstablished = true
+    announceAbsorbed()
     return { ok: true }
   }
   // 写盘失败：把内存恢复成写之前的样貌，让「内存态」与「磁盘」一致（见上方说明）
@@ -533,6 +563,34 @@ function hasOwn(o: Record<string, unknown>, k: string): boolean {
 
 /** 本进程上次成功写盘时，各键写下去的值（冲突判定的基线）。 */
 const lastWritten = new Map<string, { value: unknown }>()
+
+/**
+ * 把 `lastWritten` 里这几个键的基线对齐到当前 `config`。
+ *
+ * 两处「接管磁盘内容」的地方都要调：`reloadConfigFromDisk`（外部改动被监听收下）与 `rereadForWrite`
+ * （任何一次写盘前的即时体检）。内存已经换成磁盘那份，基线若还留着旧值，下一次写这些键就会被判成
+ * 「被外部改过」而整次取消——界面上只留一条 console.warn，用户以为改成功了。
+ */
+function alignLastWritten(keys: string[]): void {
+  for (const key of keys) {
+    lastWritten.set(key, { value: structuredClone(hasOwn(config, key) ? config[key] : undefined) })
+  }
+}
+
+/**
+ * 诊断快照：当前配置的顶层键，以及其中哪些键的值与 `lastWritten` 基线一致。
+ *
+ * 只给 `config-watch` 的「有事件但不广播」分支用。那条分支正是外部改动静默消失的位置，
+ * 没有这行痕迹，主进程侧完全看不出「读到了、为什么没发」。
+ */
+export function configWriteDiagnostics(): { keys: string[]; baselined: string[] } {
+  const keys = Object.keys(config)
+  const baselined = keys.filter((k) => {
+    const seen = lastWritten.get(k)
+    return seen ? JSON.stringify(seen.value) === JSON.stringify(config[k]) : false
+  })
+  return { keys, baselined }
+}
 
 /** 布尔投影：既有调用方只看成功与否。 */
 export function setConfig(patch: Record<string, unknown>): boolean {

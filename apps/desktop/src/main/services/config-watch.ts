@@ -1,6 +1,6 @@
 import { watch, type FSWatcher } from 'fs'
 import { basename } from 'path'
-import { configPath, getDevaHome, publishConfigChanged, reloadConfigFromDisk } from './config'
+import { configPath, configWriteDiagnostics, getDevaHome, publishConfigChanged, reloadConfigFromDisk } from './config'
 
 /** 一串文件事件（原子写的 tmp + rename 会连发数个）合并成一次重读的防抖时长。 */
 const WATCH_DEBOUNCE_MS = 300
@@ -57,7 +57,26 @@ export function startConfigWatcher(): void {
       console.warn('[config] 外部改动未接管，保留当前配置：', result.reason)
       return
     }
-    if (result.changedKeys.length === 0) return
+    if (result.changedKeys.length === 0) {
+      /*
+       * 读到了、但顶层内容与内存一模一样 —— 不广播。
+       *
+       * 这条分支是外部改动「静默消失」的主要位置，必须留痕：任何一次 `config:set` 都会先走
+       * `config.ts` 的 `rereadForWrite()`，把磁盘内容接管进内存，等这里的文件事件到达时 diff 已经为空。
+       * 那种情况下补发广播的责任在 `setConfigDetailed`（写盘后补一次 `config:changed`），这里只记录、
+       * 不再发，否则同一次改动会被广播两遍。
+       *
+       * 记的是「重读到哪些顶层键」与「其中哪些命中 `lastWritten` 基线」：全都命中 = 这确实是自己写的，
+       * 有没命中的键 = 有内容是被别处接管进来的，值得追。
+       */
+      const diag = configWriteDiagnostics()
+      const noBaseline = diag.keys.filter((k) => !diag.baselined.includes(k))
+      console.info(
+        `[config] config.json 有事件，但顶层内容与内存一致（不广播）：键 ${diag.keys.length} 个，` +
+          `命中 lastWritten 基线 ${diag.baselined.length} 个，无基线 [${noBaseline.join(', ')}]`
+      )
+      return
+    }
     // 窗口是否还在由 registerConfigIpc 里的订阅者判断，这里不重复检查。
     publishConfigChanged({ keys: result.changedKeys, source: 'external' })
   }
