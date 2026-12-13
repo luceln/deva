@@ -192,6 +192,65 @@ export async function configWatch(eq: Eq): Promise<void> {
     })
     eq('replace: 删后重建仍能收到', await until(() => providerModels(cfg, 'magpie') === 3), true)
   }
+  if (step === 'absorbed') {
+    /*
+     * 外部改动撞上「本进程恰好也在写」的时序 —— 这正是 magpie 写模型时 DevaPlus 的真实处境：
+     * 勾完模型那一刻，界面里任何一次 `config:set`（改主题、切会话把最近使用模型记账）都会先走
+     * `rereadForWrite()`，把磁盘内容接管进内存。接管之后内存已等于磁盘，`config-watch` 收到文件事件
+     * 时 `changedKeys` 为空、不再广播 —— 旧实现到此为止，渲染层永远收不到这次变化（用户看到的正是
+     * 「magpie 里勾完模型，当前会话没动静，切个会话回来才刷新」）。
+     *
+     * 两条断言分别咬住两个修复点：
+     *  a. 接管后补发广播（否则这次 models 变动没有任何人报）；
+     *  b. 接管时同步 `lastWritten` 基线（否则渲染层随后回写 models 会被判「被外部改过」而整次取消）。
+     */
+    writeDisk({
+      models: { providers: [provider('magpie', ['a-model'])], activeModelId: 'magpie:a-model' },
+      theme: 'light'
+    })
+    cfg.getConfig()
+    // 先成功写一次：建立 theme / models 的 lastWritten 基线，才有「本进程写过这些键」的前提。
+    eq('absorbed: 建立基线', cfg.setConfig({ theme: 'light', models: cfg.getConfig().models }), true)
+
+    const seenEvents: Array<{ keys: string[]; source: string }> = []
+    cfg.onConfigChanged((p) => seenEvents.push({ keys: p.keys, source: p.source }))
+    watchMod.startConfigWatcher()
+    await sleep(400)
+    eq('absorbed: 监听就绪前没有广播', seenEvents.length, 0)
+
+    // 时序：插件写盘（加一个模型）→ 不等 300ms 防抖，本进程立刻写一个不相干的键。
+    // 这一下 `setConfig` 里的 rereadForWrite 就会把磁盘那份静默接管进内存。
+    writeDisk({
+      models: { providers: [provider('magpie', ['a-model', 'b-model'])], activeModelId: 'magpie:a-model' },
+      theme: 'light'
+    })
+    eq('absorbed: 不相干的写入本身成功', cfg.setConfig({ theme: 'dark' }), true)
+    eq('absorbed: 接管后内存里已有插件加的模型', providerModels(cfg, 'magpie'), 2)
+
+    const got = await until(() => seenEvents.some((e) => e.keys.includes('models')))
+    eq('absorbed(a): 被接管的外部改动仍然广播了 models', got, true)
+    eq('absorbed(a): 广播来源标为 external', seenEvents.find((e) => e.keys.includes('models'))?.source, 'external')
+
+    // 落盘内容不能丢插件加的模型（接管是「以磁盘为基准」写的）。
+    const onDisk = JSON.parse(fs.readFileSync(cfgFile(), 'utf8')) as {
+      models?: { providers?: Array<{ id?: string; models?: unknown[] }> }
+      theme?: string
+    }
+    eq('absorbed: 磁盘上插件加的模型还在', onDisk.models?.providers?.[0]?.models?.length, 2)
+    eq('absorbed: 本次 patch 的 theme 也落盘了', onDisk.theme, 'dark')
+
+    // b. 基线已对齐：渲染层式的 models 回写不能再被判「被外部改过」。
+    const echo = cfg.setConfigDetailed({
+      models: { providers: [provider('magpie', ['a-model', 'b-model'])], activeModelId: 'magpie:a-model' }
+    })
+    eq('absorbed(b): 接管后回写 models 不被判外部改动', echo.ok, true)
+    eq('absorbed(b): 失败原因', echo.ok ? null : echo.code, null)
+
+    // 防自激：广播不能卷成「广播 → 回写 → 写盘 → 广播」，等一轮防抖再看有没有新增。
+    const settled = seenEvents.length
+    await sleep(1200)
+    eq('absorbed: 之后没有重复广播（不自激）', seenEvents.length, settled)
+  }
 }
 
 /** 从主进程内存态里数某个 provider 的模型数（读的就是发送链路真正用的那份）。 */

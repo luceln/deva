@@ -1483,6 +1483,7 @@ export function Conversation({
             /* 多选态不出现停靠区：那时输入框本身已换成底栏，停靠区没有可操作对象。 */
             selecting ? null : (
               <PendingDock
+                sessionId={currentSessionId}
                 groups={batchGroups}
                 advances={pendingAdvances}
                 drafts={pendingDrafts}
