@@ -146,6 +146,20 @@ function freshSeed(p: Provider): Provider {
   return { ...p, purpose: p.purpose ?? 'llm', models: p.models.map((mm) => ({ ...mm })) }
 }
 
+/** 读主进程的密钥状态：已配置密钥的 providerId 列表 + 加密存储是否可用。读不出来返回 null（调用方保持原样）。 */
+async function readSecretState(): Promise<{ ids: string[]; available: boolean } | null> {
+  try {
+    const [ids, available] = await Promise.all([
+      window.deva.secrets.list(),
+      window.deva.secrets.available()
+    ])
+    return { ids, available }
+  } catch {
+    /* 首次运行或不可用 */
+    return null
+  }
+}
+
 export function ModelsProvider({ children }: { children: ReactNode }): React.JSX.Element {
   const [providers, setProviders] = useState<Provider[]>(() => seedProviders.map(freshSeed))
   const [selectedProviderId, setSelectedProviderId] = useState<string>(seedProviders[0].id)
@@ -183,38 +197,31 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
   // 外部批量改动（导入）后递增，用来重跑下面的载入 effect。
   const [reloadNonce, setReloadNonce] = useState(0)
 
-  useEffect(() => {
-    let alive = true
-    void (async () => {
-      try {
-        const [ids, available] = await Promise.all([
-          window.deva.secrets.list(),
-          window.deva.secrets.available()
-        ])
-        if (!alive) return
-        setKeyStatus(Object.fromEntries(ids.map((id) => [id, true])))
-        setSecretsAvailable(available)
-      } catch {
-        /* 首次运行或不可用：保持空态 */
-      }
-    })()
-    return () => {
-      alive = false
-    }
-  }, [])
-
   // 载入持久化的模型配置（~/.deva-plus/config.json 的 models 段），与默认种子合并。
   // reloadNonce 变化时重跑：主进程「从原版导入」这类外部批量改动会经 config:changed 递增它，
   // 否则本 store 只在挂载时读一次，用户会看到「导完了模型列表还是空的」。
+  //
+  // **密钥状态并在这里一起读**（原先是 deps 为 [] 的独立 effect，全进程只读一次）：
+  // magpie 之类插件把 apiKey 写进 secrets.json 后，「未配置密钥」的角标必须跟着消失，
+  // 而这件事只有跟着这次重载一起读才可能发生。两份数据并行取、各自独立失败：
+  // 密钥读不出来不该让模型列表退回默认种子，配置读不出来也不该让密钥状态留在空态。
   useEffect(() => {
     let alive = true
     void (async () => {
+      const [cfg, secret] = await Promise.all([
+        /* 读配置失败：`cfg` 为 null，下游全部走「沿用默认种子」分支，等价于原来的 catch。 */
+        window.deva.config.get().catch(() => null),
+        readSecretState()
+      ])
+      if (!alive) return
+      if (secret) {
+        setKeyStatus(Object.fromEntries(secret.ids.map((id) => [id, true])))
+        setSecretsAvailable(secret.available)
+      }
       try {
-        const cfg = await window.deva.config.get()
         const saved = cfg?.models as
           | { providers?: unknown; activeModelId?: unknown; activeEffort?: EffortLevel }
           | undefined
-        if (!alive) return
         const savedProviders = Array.isArray(saved?.providers)
           ? saved.providers.map(normalizeProvider).filter((p): p is Provider => p !== null)
           : []
@@ -238,13 +245,38 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
       } catch {
         /* 无配置 / 读取失败：沿用默认种子 */
       } finally {
-        if (alive) setHydrated(true)
+        setHydrated(true)
       }
     })()
     return () => {
       alive = false
     }
   }, [reloadNonce])
+
+  // 窗口重新可见 / 重新获得焦点时补读一次密钥状态。
+  //
+  // 为什么必须有这一路：只写密钥、不动 config.json 的改动**不产生任何事件**——
+  // config-watch 只盯 config.json，secrets.json 无人监听，preload 的 secrets 命名空间也全是 invoke、
+  // 没有订阅通道。用户在 magpie 里重新连好账号再切回 Deva，角标就会一直挂着。
+  // 只更新 keyStatus / secretsAvailable，不碰 providers，因此不会引发下面的回写 effect。
+  useEffect(() => {
+    let alive = true
+    const reread = (): void => {
+      if (document.visibilityState === 'hidden') return
+      void readSecretState().then((s) => {
+        if (!alive || !s) return
+        setKeyStatus(Object.fromEntries(s.ids.map((id) => [id, true])))
+        setSecretsAvailable(s.available)
+      })
+    }
+    window.addEventListener('focus', reread)
+    document.addEventListener('visibilitychange', reread)
+    return () => {
+      alive = false
+      window.removeEventListener('focus', reread)
+      document.removeEventListener('visibilitychange', reread)
+    }
+  }, [])
 
   // 主进程外部批量改动（导入）后重载。只认 models 段：别的键（layout 等）与本 store 无关，
   // 跟着重载会让下面的回写 effect 白跑一次。
