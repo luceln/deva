@@ -39,6 +39,17 @@ const bad = (n, d) => { fail++; console.log(`  FAIL ${n}${d !== undefined ? ' ::
 const eq = (l, a, e) => { const A = JSON.stringify(a), E = JSON.stringify(e); A === E ? ok(l, A) : bad(l, `实际=${A} 期望=${E}`) }
 
 const SESSION = ''
+/** #57 目标卡快照：每次按当前磁盘状态现算，避免「第二次写入 revision 变了」把自己写死。 */
+const tg = (id) => {
+  const c = cardOf(id)
+  return {
+    cardId: id,
+    projectId: (c && c.projectId) || 'p1',
+    cardType: (c && c.cardType) || 'item',
+    parentId: (c && c.parentId) || null,
+    revision: (c && typeof c.revision === 'number' ? c.revision : 0)
+  }
+}
 const boardPath = () => path.join(process.env.DEVA_HOME, 'board.json')
 const readBoard = () => JSON.parse(fs.readFileSync(boardPath(), 'utf8'))
 const cardOf = (id) => readBoard().cards.find((c) => c.id === id)
@@ -91,7 +102,7 @@ async function runScenario(scen) {
     /* 质量门全开（默认）。board_move clarify→clarified：列不变、出 F 卡。 */
     writeHome([mkCard({ id: 'c1', seq: 1, column: 'clarify' })], { qualityGates: { clarified: true, planned: true, building: true } })
     const before = cardOf('c1').column
-    const r = await executeTool('board_move', { cardId: 'c1', column: 'clarified' }, ctx)
+    const r = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'clarified' }, ctx)
     eq('ON1 回执 ok（非 isError）', Boolean(r.isError), false)
     eq('ON2 列不变（clarify，没落盘）', { before, after: cardOf('c1').column }, { before: 'clarify', after: 'clarify' })
     eq('ON3 带 reqproposal 且 kind=reqadvance', r.reqproposal && r.reqproposal.kind, 'reqadvance')
@@ -104,7 +115,7 @@ async function runScenario(scen) {
   if (scen === 'gate-off') {
     /* 关掉 planned。board_move 从 clarified→planned：必须真落盘、且不出 F 卡。 */
     writeHome([mkCard({ id: 'c1', seq: 1, column: 'clarified' })], { qualityGates: { clarified: true, planned: false, building: true } })
-    const r = await executeTool('board_move', { cardId: 'c1', column: 'planned' }, ctx)
+    const r = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'planned' }, ctx)
     eq('OFF1 回执 ok', Boolean(r.isError), false)
     eq('OFF2 列变成 planned（真落盘）', cardOf('c1').column, 'planned')
     eq('OFF3 不出 F 卡（无 reqproposal）', r.reqproposal === undefined, true)
@@ -114,7 +125,7 @@ async function runScenario(scen) {
   if (scen === 'default-all-on') {
     /* 不给 board-settings.json（缺文件）→ 默认全开。planned 也应是「门开着」。 */
     writeHome([mkCard({ id: 'c1', seq: 1, column: 'clarified' })], null)
-    const r = await executeTool('board_move', { cardId: 'c1', column: 'planned' }, ctx)
+    const r = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'planned' }, ctx)
     eq('DEF1 缺配置文件默认全开 → planned 不出列（仍是 clarified）', cardOf('c1').column, 'clarified')
     eq('DEF2 缺配置文件默认全开 → 出 F 卡', r.reqproposal && r.reqproposal.kind, 'reqadvance')
     return
@@ -123,8 +134,8 @@ async function runScenario(scen) {
   if (scen === 'no-dedup') {
     /* 门开着，连调两次 → 两次都返回 reqproposal（第二次不被吞）。 */
     writeHome([mkCard({ id: 'c1', seq: 1, column: 'clarify' })], { qualityGates: { clarified: true, planned: true, building: true } })
-    const r1 = await executeTool('board_move', { cardId: 'c1', column: 'clarified' }, ctx)
-    const r2 = await executeTool('board_move', { cardId: 'c1', column: 'clarified' }, ctx)
+    const r1 = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'clarified' }, ctx)
+    const r2 = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'clarified' }, ctx)
     eq('ND1 第一次出 F 卡', r1.reqproposal && r1.reqproposal.kind, 'reqadvance')
     eq('ND2 第二次也出 F 卡（不拦截重复）', r2.reqproposal && r2.reqproposal.kind, 'reqadvance')
     eq('ND3 两次都没落盘（仍 clarify）', cardOf('c1').column, 'clarify')
@@ -136,7 +147,7 @@ async function runScenario(scen) {
      * 有没有同目标列的旧提议（也不查它的状态），所以再申请必出新 F 卡。
      * 完整的「held → 再申请 → 点确认 → 列真的变」在真机验证（本判据与 F-advance 合起来覆盖各半）。 */
     writeHome([mkCard({ id: 'c1', seq: 1, column: 'clarify' })], { qualityGates: { clarified: true, planned: true, building: true } })
-    const r = await executeTool('board_move', { cardId: 'c1', column: 'clarified' }, ctx)
+    const r = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'clarified' }, ctx)
     eq('HR1 held 后再申请照常出 F 卡', r.reqproposal && r.reqproposal.kind, 'reqadvance')
     eq('HR2 列仍未变（等下确认）', cardOf('c1').column, 'clarify')
     return
@@ -173,7 +184,7 @@ async function runScenario(scen) {
       [mkCard({ id: 'c1', seq: 1, column: 'clarify' })],
       { qualityGates: { clarified: false, planned: false, building: false } }
     )
-    const r1 = await executeTool('board_move', { cardId: 'c1', column: 'clarified', reason: '边界口径与用户对齐' }, ctx)
+    const r1 = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'clarified', reason: '边界口径与用户对齐' }, ctx)
     eq('AM1 换列成功', Boolean(r1.isError), false)
     const m1 = cardOf('c1').milestones ?? []
     eq('AM2 前进一格后多一条里程碑', m1.length, 1)
@@ -186,13 +197,13 @@ async function runScenario(scen) {
       true
     )
 
-    await executeTool('board_move', { cardId: 'c1', column: 'planned', reason: '方案定了' }, ctx)
+    await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'planned', reason: '方案定了' }, ctx)
     eq(
       'AM7 连续推进两格得两条、stage 各不相同',
       (cardOf('c1').milestones ?? []).map((m) => m.stage),
       ['clarify', 'plan']
     )
-    await executeTool('board_move', { cardId: 'c1', column: 'building' }, ctx)
+    await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'building' }, ctx)
     eq(
       'AM8 没给 reason 时 detail 落「AI 换列，未附说明」',
       (cardOf('c1').milestones ?? []).slice(-1)[0].detail,
@@ -201,7 +212,7 @@ async function runScenario(scen) {
 
     /* 回退不自动写：退回依据要留在评论里（`setColumnWithNote`），自动记「退回」会把原因淹掉。 */
     const beforeBack = (cardOf('c1').milestones ?? []).length
-    const back = await executeTool('board_move', { cardId: 'c1', column: 'planned', reason: '方案还得再改' }, ctx)
+    const back = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'planned', reason: '方案还得再改' }, ctx)
     eq('AM9 回退成功', Boolean(back.isError), false)
     eq('AM10 回退不自动写里程碑', (cardOf('c1').milestones ?? []).length, beforeBack)
     eq(

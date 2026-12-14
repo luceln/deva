@@ -135,6 +135,8 @@ const CATALOG: Record<string, ToolTraits> = {
   board_child_state: { category: 'edit', member: false },
   /* 里程碑回刷：同上，AI 专属写入口（界面只读）。 */
   board_milestone: { category: 'edit', member: false },
+  /* #57 误挂纠正「提议」：只登记提议不写盘，与其它 board 写工具同档（AI 专属，界面只读）。 */
+  board_propose_correction: { category: 'edit', member: false },
   board_create: { category: 'edit', member: false },
   /* 更新卡描述正文（可选标题）：AI 专属写入口（界面只读），与其它 board 写工具同档。 */
   board_update: { category: 'edit', member: false },

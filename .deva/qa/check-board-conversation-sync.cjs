@@ -79,9 +79,21 @@ const card = (id, seq, over) => ({
 const child = (id, seq, state) =>
   card(id, seq, { parentId: PARENT, childState: state, childOrder: seq - 1, column: 'clarify' })
 
+/** #57 目标卡快照：按当前磁盘状态现算（child_state 每次写入都会改 revision）。 */
+const tg = (id) => {
+  const c = JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'board.json'), 'utf8')).cards.find((x) => x.id === id) || {}
+  return {
+    cardId: id,
+    projectId: c.projectId ?? 'p1',
+    cardType: c.cardType ?? 'item',
+    parentId: c.parentId ?? null,
+    revision: c.revision ?? 0
+  }
+}
+
 const messagesOf = (tid) => [
   { role: 'user', content: 'go' },
-  { role: 'assistant', content: [{ type: 'tool_use', id: tid, name: 'board_child_state', input: { cardId: CHILD_A, state: 'doing' } }] },
+  { role: 'assistant', content: [{ type: 'tool_use', id: tid, name: 'board_child_state', input: { cardId: CHILD_A, target: tg(CHILD_A), state: 'doing' } }] },
   { role: 'user', content: [{ type: 'tool_result', toolUseId: tid, content: '子卡状态已改为 doing', isError: false }] }
 ]
 
@@ -187,7 +199,7 @@ async function runChild(scenario) {
       child(CHILD_B, 3, 'pending')
     ])
     seedSession(TU)
-    const r = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'doing' }, CTX)
+    const r = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'doing' }, CTX)
     const seed = r.reqproposal
     assert('A1 子卡转 doing 时，clarify 的父卡当场出一张推进种子', !!seed && seed.kind === 'reqadvance', JSON.stringify(seed ?? null))
     assert('A2 目标是 building（一次跳档，决策 B）', seed?.to === 'building', seed?.to)
@@ -206,11 +218,11 @@ async function runChild(scenario) {
   if (scenario === 'dedupe') {
     writeBoard([card(PARENT, 1, { column: 'clarify' }), child(CHILD_A, 2, 'pending')])
     seedSession(TU)
-    const r1 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'doing' }, CTX)
-    const r2 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'doing' }, CTX)
+    const r1 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'doing' }, CTX)
+    const r2 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'doing' }, CTX)
     assert('D1 第一次改状态出卡', !!r1.reqproposal, JSON.stringify(r1.reqproposal ?? null))
     assert('D2 状态没再变 → 不再弹第二张（同目标档只弹一次）', !r2.reqproposal, JSON.stringify(r2.reqproposal ?? null))
-    const r3 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'done' }, CTX)
+    const r3 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'done' }, CTX)
     assert(
       'D3 状态再变（唯一一张子卡结算）→ 允许再弹一次，且换口径为「子卡已全部完成」',
       r3.reqproposal?.basis === '子卡已全部完成',
@@ -219,7 +231,7 @@ async function runChild(scenario) {
 
     /* 父卡推进到 building 之后，同样「全结算」就变成结项口径（决策 D：让 AI 自己拟四组）。 */
     M.boardStore.getCard(PARENT).column = 'building'
-    const r4 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'dropped' }, CTX)
+    const r4 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'dropped' }, CTX)
     assert(
       'D4 父卡在 building + 子卡全结算 → 回执让 AI 调 board_propose_closeout（不凭空造种子）',
       !r4.reqproposal && /board_propose_closeout/.test(r4.content),
@@ -235,8 +247,8 @@ async function runChild(scenario) {
       child(CHILD_B, 3, 'pending')
     ])
     seedSession(TU)
-    const r = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, state: 'done' }, CTX)
-    const r2 = await M.tools.executeTool('board_child_state', { cardId: CHILD_B, state: 'dropped' }, CTX)
+    const r = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'done' }, CTX)
+    const r2 = await M.tools.executeTool('board_child_state', { cardId: CHILD_B, target: tg(CHILD_B), state: 'dropped' }, CTX)
     /* 只看最后那次调用（最后一张子卡结算时聚合才变成「结项」口径）。 */
     const asked = /board_propose_closeout/.test(r2.content)
     assert('C1 子卡全部结算后，回执让 AI 自己拟结项（决策 D）', asked, r2.summary)

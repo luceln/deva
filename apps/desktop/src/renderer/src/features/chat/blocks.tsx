@@ -169,6 +169,7 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   board_propose_closeout: { key: 'boardProposeCloseout', icon: Flag },
   board_child_state: { key: 'boardChildState', icon: ListTree },
   board_milestone: { key: 'boardMilestone', icon: Milestone },
+  board_propose_correction: { key: 'boardProposeCorrection', icon: PencilLine },
   board_update: { key: 'boardUpdate', icon: PencilLine },
   // 计划 / 子智能体 / 待办派发 / 名片提议：都可能在时间轴上单列成一步，同样不能露英文名。
   exit_plan: { key: 'exitPlan', icon: ListTodo },

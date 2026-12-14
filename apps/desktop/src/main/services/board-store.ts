@@ -101,6 +101,28 @@ import {
  */
 export const cache = new Map<string, BoardCard>()
 
+/**
+ * 每张卡上一次落盘时的**内容指纹**（去掉 `revision` 后序列化），#57。
+ *
+ * `persist()` 是全量写：它不知道这次是哪个写入口动了哪张卡。用「指纹变了就 revision+1」
+ * 在**一个地方**统一维护修订号，避免十几个写入口各写一遍 `c.revision++`（早晚漏一处，
+ * 而漏的表现是「那张卡 revision 从不增长 → 快照永远不 stale → 防错门形同虚设」）。
+ * 载入时先用磁盘内容灌满一次，避免首次写入把整板卡都误判成「刚改过」。
+ */
+const cardContentHashes = new Map<string, string>()
+
+/** 卡内容指纹：去掉 `revision` 后序列化（键序稳定，同一进程内可比）。 */
+function contentHashOf(c: BoardCard): string {
+  const { revision: _rev, ...rest } = c
+  return JSON.stringify(rest)
+}
+
+/** 载入后把现有卡的内容指纹灌一遍，作为后续 `persist()` 的「改动基线」。 */
+function hydrateRevisionHashes(): void {
+  cardContentHashes.clear()
+  for (const c of cache.values()) cardContentHashes.set(c.id, contentHashOf(c))
+}
+
 /** 已发放的最大序号（删卡不复用，见 `nextSeq()`）。 */
 let lastSeq = 0
 
@@ -225,6 +247,8 @@ export function ensureLoaded(): void {
     for (const c of cache.values()) if (typeof c.seq === 'number' && c.seq > maxFromCards) maxFromCards = c.seq
     const fromFile = typeof parsed.lastSeq === 'number' && parsed.lastSeq > 0 ? parsed.lastSeq : 0
     lastSeq = Math.max(fromFile, maxFromCards)
+    // #57：灌入内容指纹基线（在载入期迁移之前，让迁移若真改内容也能被 persist 正确记成一次改动）。
+    hydrateRevisionHashes()
     // 子卡草稿跟随父卡：补齐历史存量（幂等，只在真有变化时写盘）。见 alignChildDraft。
     alignChildDraft()
     // 功能点从描述正文迁成独立字段（#29，破坏性：会改写描述，先备份）。见 migrateFeatureFields。
@@ -418,6 +442,21 @@ export function persist(): boolean {
   }
   let ok = true
   try {
+    /*
+     * #57：按内容指纹给「这次真的被改过」的卡递增 `revision`。
+     * 放在写盘前、遍历全量 cache：任何写入口动了哪张卡，这里都能一致地记一次修订，
+     * 无需每个入口各自 `revision++`（见 `cardContentHashes` 注释）。写盘失败也不回退这个
+     * 增量——内存是新值，下次成功写入会把它落盘，与 `write-failed` 的「内存已改」口径一致。
+     */
+    for (const c of cache.values()) {
+      const h = contentHashOf(c)
+      const prev = cardContentHashes.get(c.id)
+      if (prev === undefined) cardContentHashes.set(c.id, h)
+      else if (prev !== h) {
+        c.revision = (c.revision ?? 0) + 1
+        cardContentHashes.set(c.id, h)
+      }
+    }
     /*
      * **`projects` 必须写**。`BoardFile.projects` 是可选的，`ensureLoaded` 会读它（`ensureLoaded()`），
      * 但这里曾经漏写——后果是**用户改的项目名每次落盘都从文件里消失**，重启后 `ensureLoaded`

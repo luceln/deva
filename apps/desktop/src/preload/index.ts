@@ -1401,6 +1401,12 @@ const api = {
     /** 结项：写 4 项 + closedAt（时刻由主进程铸），此后这张卡从列表与广播里消失。 */
     closeout: (cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:closeout', cardId, values),
+    /** #57 误挂纠正：列出某会话待确认的提议（只读，不写板）。 */
+    correctionList: (sessionId: string): Promise<unknown[]> =>
+      ipcRenderer.invoke('taskboard:correction-list', sessionId),
+    /** #57 误挂纠正：用户确认后执行迁移（服务层复核 revision，原子搬运）。 */
+    correctionConfirm: (proposalId: string): Promise<unknown> =>
+      ipcRenderer.invoke('taskboard:correction-confirm', proposalId),
     /**
      * 打开这张卡的**结项对话**（不再有全屏结项页 / AI 候选通道）。
      *

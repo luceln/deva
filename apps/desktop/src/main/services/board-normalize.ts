@@ -70,6 +70,7 @@ import {
 const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'id',
   'seq',
+  'revision',
   'title',
   'kind',
   'cardType',
@@ -376,19 +377,18 @@ export function normalizeCard(raw: unknown): BoardCard | null {
   return {
     id,
     seq: num(r.seq) ?? 0,
+    /* 修订号（#57 乐观并发基准）。缺省不写回：老卡没有这个键，第一次写入后才从 1 起。 */
+    ...(num(r.revision) !== undefined ? { revision: num(r.revision) } : {}),
     title: typeof r.title === 'string' && r.title.trim() ? r.title : '（未命名）',
     kind,
     /*
-     * 归类 / 工作项（协议 `BoardCard.cardType`）。**只放行 `'category'`**，其余（缺失、`'item'`、
-     * 非法值）一律不输出。
+     * 归类 / 工作项（协议 `BoardCard.cardType`）。#57 起**显式写了的 'category' / 'item' 都保留**，
+     * 缺失（老数据）仍按 `'item'` 解释、不写回（不凭空给每张老卡添字段）。
      *
-     * 为什么只写 `'category'`：缺失按 `'item'` 解释，所以把 `'item'` 也写回等于给每一张老卡
-     * 凭空添一个字段，`persist()` 之后 `board.json` 全体变样；非法值写回则会让渲染层按未知类别
-     * 分支什么都不画（与上面评论 `kind` 的归一同一个道理）。
-     *
-     * 与 `kind`（板归属 req/bug）正交：`kind: 'bug'` 的卡照样可以是 `cardType: 'item'`。
+     * 早期只放行 `'category'`，是因为主进程还没接 cardType；现在新建卡必填 cardType，
+     * `'item'` 必须能落盘，否则新建的工作项读一次就丢、被当成「未设置」。
      */
-    ...(r.cardType === 'category' ? { cardType: 'category' as const } : {}),
+    ...(r.cardType === 'category' || r.cardType === 'item' ? { cardType: r.cardType as 'category' | 'item' } : {}),
     column,
     /* 项目归属：只有非空字符串才写回。旧数据没有这个键时**不补默认值**——
        补了会让 `persist()` 把 `projectId: 'default'` 落到每一张旧卡上，

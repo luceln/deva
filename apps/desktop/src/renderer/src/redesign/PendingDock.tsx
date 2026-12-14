@@ -5,6 +5,8 @@ import type { ChatBlock } from '../store/chat'
 import type { DecisionGroup } from '../features/chat/DecisionBatchCard'
 import { DecisionBatchCard } from '../features/chat/DecisionBatchCard'
 import { ReqAdvanceCard, ReqCloseoutCard, ReqDraftCard } from '../features/chat/RequirementCards'
+import { useBoardCorrections } from './board-correction'
+import { BoardCorrectionCard } from './BoardCorrectionCard'
 
 /**
  * 每个会话「已经见过的待确认卡 id」。模块级、不持久化：重启丢失可接受（丢失的后果只是收起的停靠区
@@ -38,6 +40,10 @@ let userCollapsedMemory = false
  * 进来的是 `ReqProposalSeed` 那一族里「卡在某个状态、你不点就走不下去」的四种：
  * 草稿转正（`reqdraft`）、决策候选（`reqdecision`，按看板卡聚合）、列推进确认（`reqadvance`）、
  * 结项确认（`reqcloseout`）。
+ *
+ * **第五种是 #57 误挂纠正卡**：AI 提议把某张卡上的记录迁到另一张卡（`board_propose_correction`）。
+ * 它不在消息流里、也不写 board.json，只能走 IPC `correctionList(sessionId)` 拿，所以由
+ * `useBoardCorrections` 单独读、单独轮询；这里把它并入同一块停靠区与同一个高度预算。
  *
  * **不进的有**：`reqmove`（纯通知，没有待确认的东西）、`reqcard`（提议**新建**一条需求——
  * 答完即永久结束、不产生后续阻塞，而且自带近 300px 的编辑表单，放进来会挤掉真正阻塞的卡），
@@ -104,6 +110,8 @@ export function PendingDock({
   narrow: boolean
 }): React.JSX.Element | null {
   const { t } = useI18n()
+  /** #57 误挂纠正提议（走 IPC 读，不在消息流里；见文件头「只收看板相关的待确认卡」）。 */
+  const { items: corrections, remove: removeCorrection, dismiss: dismissCorrection } = useBoardCorrections(sessionId)
   /** 用户手动收起（任何高度都生效）。全局单值、不分会话：见文件头「新卡到达」一节的理由。 */
   const [userCollapsed, setUserCollapsedState] = useState(() => userCollapsedMemory)
   const setUserCollapsed = (v: boolean): void => {
@@ -122,16 +130,17 @@ export function PendingDock({
   const autoCollapsed = narrow && !manualOpen
   const collapsed = userCollapsed || autoCollapsed
 
-  /* 当前这批卡的 id 指纹（四类各自的前缀区分来源，避免不同类里撞 id）。顺序与渲染顺序一致，
+  /* 当前这批卡的 id 指纹（每类各自的前缀区分来源，避免不同类里撞 id）。顺序与渲染顺序一致，
      但判「有没有新卡」只看集合差，不看顺序。 */
   const cardKeys = useMemo(
     () => [
       ...drafts.map((b) => `d:${b.id}`),
       ...groups.map((g) => `g:${g.cardId ?? `${g.seq}\u0000${g.cardTitle}`}`),
       ...advances.map((b) => `a:${b.id}`),
-      ...closeouts.map((b) => `c:${b.id}`)
+      ...closeouts.map((b) => `c:${b.id}`),
+      ...corrections.map((c) => `x:${c.proposal.proposalId}`)
     ],
-    [drafts, groups, advances, closeouts]
+    [drafts, groups, advances, closeouts, corrections]
   )
   /* 按会话记「这批卡我看过了」。进入会话的那一帧只当基线（不记也不算）：内存里卡数组可能还是上一个会话的，
      记下来会把新会话的真实卡全判成「新卡」，正好就是切会话被顶开的那个 bug。
@@ -149,7 +158,7 @@ export function PendingDock({
   }, [sessionId, cardKeys])
 
   const decisions = groups.reduce((n, g) => n + g.decisions.length, 0)
-  const total = decisions + advances.length + drafts.length + closeouts.length
+  const total = decisions + advances.length + drafts.length + closeouts.length + corrections.length
   if (total === 0) return null
 
   const toggle = (): void => {
@@ -185,8 +194,17 @@ export function PendingDock({
       </div>
       {!collapsed && (
         /* 整块一个滚动容器：卡片内部不再各自设 max-height。
-           顺序 C → D → F → G：前面是「要不要动这张卡」，G 是这张卡的收尾动作，压在最下面。 */
+           顺序 X → C → D → F → G：X 是 #57 误挂纠正（迁记录是重动作，先给），
+           接着是「要不要动这张卡」，G 是这张卡的收尾动作，压在最下面。 */
         <div className="cf-pending__body">
+          {corrections.map((c) => (
+            <BoardCorrectionCard
+              key={c.proposal.proposalId}
+              item={c}
+              onConfirmed={removeCorrection}
+              onDismissed={dismissCorrection}
+            />
+          ))}
           {drafts.map((b) => (
             <ReqDraftCard key={b.id} block={b} />
           ))}

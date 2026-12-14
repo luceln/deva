@@ -190,8 +190,13 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
   const card: BoardCard = {
     id: randomUUID(),
     seq: nextSeq(),
+    // #57 乐观并发基准：新建从 0 起，之后每写一次由 persist() 递增。
+    revision: 0,
     title: title || '（未命名）',
     kind,
+    /* #57：新建卡显式落 cardType。工具层要求模型必选；内部调用缺省按「工作项」。
+       归类卡与子卡的关系由创建方传 'category' 明确表达，不再靠「有没有子卡」倒推。 */
+    cardType: input.cardType === 'category' ? 'category' : 'item',
     column: finalColumn,
     // 缺省 = 草稿（协议约定）：手工新建的卡先落在第 1 列当草稿，点确认才成真卡。
     draft,

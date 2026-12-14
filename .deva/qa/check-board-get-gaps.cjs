@@ -293,9 +293,22 @@ async function main() {
   eq('G8 回收站的卡不报缺口', [cardRead(gone), sectionOf(gone.content)], [true, null])
 
   /* G7：`board_propose_decision` 回执同样带段（刚补完决策，其余缺口顺手报出来）。 */
+  const c1Disk = JSON.parse(fs.readFileSync(boardPath(), 'utf8')).cards.find((c) => c.id === 'c1')
   const dec = await executeTool(
     'board_propose_decision',
-    { cardId: 'c1', conclusion: '用方案 A', reason: '改动面小，回滚容易', scope: 'main' },
+    {
+      cardId: 'c1',
+      target: {
+        cardId: 'c1',
+        projectId: c1Disk.projectId ?? 'p1',
+        cardType: c1Disk.cardType ?? 'item',
+        parentId: c1Disk.parentId ?? null,
+        revision: c1Disk.revision ?? 0
+      },
+      conclusion: '用方案 A',
+      reason: '改动面小，回滚容易',
+      scope: 'main'
+    },
     ctx
   )
   eq('G7 提决策候选后，回执也带段', sectionOf(dec.content) !== null, true)

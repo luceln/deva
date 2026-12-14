@@ -3,6 +3,7 @@ import { boardCommentQueueState } from './board-comments-queue'
 import { readCommitFiles, resolveCommitRef } from './board-commits'
 import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-archive'
 import { addComment, removeComment, setCommentResolved } from './board-comment'
+import { confirmBoardCorrection, listBoardCorrections } from './board-correction'
 import { addDecision, removeDecision, setDecisionRejectReason, setDecisionStage, setDecisionStatus } from './board-decision'
 import { getCard, listCards, setBoardWindow } from './board-store'
 import { readBoardSettings, writeBoardSettings } from './board-settings'
@@ -446,6 +447,14 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
         text: textCommitComment(card, sha, body),
         wake: true
       }))
+  )
+  ipcMain.handle(
+    'taskboard:correction-confirm',
+    (_e, proposalId: string) => confirmBoardCorrection(proposalId)
+  )
+  ipcMain.handle(
+    'taskboard:correction-list',
+    (_e, sessionId: string) => listBoardCorrections(sessionId)
   )
   ipcMain.handle(
     'taskboard:closeout',

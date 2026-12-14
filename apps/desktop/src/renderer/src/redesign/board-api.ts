@@ -37,7 +37,8 @@ import type {
   BoardFeatureWriteAction,
   BoardPriority,
   BoardQueueState,
-  BoardSettings
+  BoardSettings,
+  BoardTargetSnapshot
 } from '../../../shared/board-protocol'
 
 /* ══════════════════════ 类型转发 ══════════════════════
@@ -56,7 +57,8 @@ export type {
   BoardFeaturePoint,
   BoardFeatureStatus,
   BoardFeatureWriteAction,
-  BoardPriority
+  BoardPriority,
+  BoardTargetSnapshot
 }
 
 /**
@@ -99,6 +101,57 @@ export type { BoardQueueState } from '../../../shared/board-protocol'
  */
 export function boardApi(): DevaApi['board'] {
   return window.deva.board
+}
+
+/* ══════════════════════ #57 误挂纠正 ══════════════════════
+ *
+ * AI 通过 `board_propose_correction` 提议「把某张卡上的几条记录迁到另一张卡」，提议只活在主进程
+ * 内存里（`main/services/board-correction.ts`），**不改 board.json**。界面在这里列出来、由用户点确认。
+ *
+ * ## 为什么这几个类型写在本文件、而不是从 shared 转发
+ *
+ * `preload/index.ts` 给 `correctionList` / `correctionConfirm` 的返回类型是 `unknown[]` / `unknown`
+ * （主进程那侧的形状还没提到共享协议）。渲染层不能 import `main/`，所以在这里**照主进程的形状
+ * 先本地声明一份**：唯一真源是 `main/services/board-correction.ts` 的 `BoardCorrectionProposal` /
+ * `ConfirmCorrectionResult`。等协议补齐后再像上面那批一样改成 `export type { … } from`。
+ *
+ * `source` / `target` 用的是协议里的 `BoardTargetSnapshot`（**只有身份字段：cardId / revision 等，
+ * 没有 seq / 标题**）——所以卡片标题、记录摘要要另外按 cardId 去 `get()` 卡来查，不能指望提议自带。
+ */
+export type BoardCorrectionKind = 'comment' | 'decision' | 'verification' | 'milestone' | 'commit'
+
+export interface BoardCorrectionRecordRef {
+  kind: BoardCorrectionKind
+  /** 记录 id（评论 / 决策 / 验收 / 里程碑用 id；提交用 sha）。 */
+  recordId: string
+}
+
+export interface BoardCorrectionProposal {
+  proposalId: string
+  sessionId: string
+  createdAt: number
+  reason?: string
+  source: BoardTargetSnapshot
+  target: BoardTargetSnapshot
+  records: BoardCorrectionRecordRef[]
+  appliedAt?: number
+}
+
+/** 确认结果（服务层复核 revision 后原子迁移；失败给出人话 `message` 与原因码）。 */
+export interface BoardCorrectionConfirmResult {
+  ok: boolean
+  reason?: 'not-found' | 'stale' | 'invalid' | 'write-failed'
+  message: string
+}
+
+/** 列出某会话待确认的纠正提议（只读，不写板）。 */
+export function listBoardCorrections(sessionId: string): Promise<BoardCorrectionProposal[]> {
+  return boardApi().correctionList(sessionId) as Promise<BoardCorrectionProposal[]>
+}
+
+/** 用户确认后执行迁移：服务层复核 source / target revision，原子搬运并追加审计评论（按 proposalId 幂等）。 */
+export function confirmBoardCorrection(proposalId: string): Promise<BoardCorrectionConfirmResult> {
+  return boardApi().correctionConfirm(proposalId) as Promise<BoardCorrectionConfirmResult>
 }
 
 /* ══════════════════════ 预览期专用通道（仅 dev-mock 有实现） ══════════════════════

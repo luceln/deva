@@ -110,6 +110,17 @@ const BOARD = path.join(process.env.DEVA_HOME, 'board.json')
 const writeBoard = (cards) =>
   fs.writeFileSync(BOARD, JSON.stringify({ version: 1, projects: [{ id: 'p1', name: 'P' }], cards }, null, 2))
 const diskCard = (id) => JSON.parse(fs.readFileSync(BOARD, 'utf8')).cards.find((c) => c.id === id)
+/** #57 目标卡快照：按当前磁盘状态现算（提议/写决策都会改 revision）。 */
+const tgCard = (id) => {
+  const c = diskCard(id) || {}
+  return {
+    cardId: id,
+    projectId: c.projectId ?? 'p1',
+    cardType: c.cardType ?? 'item',
+    parentId: c.parentId ?? null,
+    revision: typeof c.revision === 'number' ? c.revision : 0
+  }
+}
 
 /* 早于「现在」的进列时刻：用来验证级联**没有**顺手刷新它。 */
 const OLD_ENTERED = NOW - 5 * 24 * 3600 * 1000
@@ -525,6 +536,7 @@ async function main() {
     'board_propose_decision',
     {
       cardId: 'card-dec',
+      target: tgCard('card-dec'),
       conclusion: '新结论',
       reason: '旧结论漏了一种边界',
       scope: 'main/services/tools.ts',
@@ -563,7 +575,7 @@ async function main() {
 
   const badTarget = await T.executeTool(
     'board_propose_decision',
-    { cardId: 'card-dec', conclusion: 'x', reason: 'y', scope: 'z', supersedesDecisionId: 'not-there' },
+    { cardId: 'card-dec', target: tgCard('card-dec'), conclusion: 'x', reason: 'y', scope: 'z', supersedesDecisionId: 'not-there' },
     { ...CTX, sessionId: 'sess-1', personaId: 'ai-1' }
   )
   assert(

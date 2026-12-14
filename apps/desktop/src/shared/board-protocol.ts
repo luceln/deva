@@ -724,6 +724,17 @@ export interface BoardCard {
   id: string
   /** 序号（`7` → 产物 `docs/req/0007-….md`）。全局唯一，跨两张板共享一套序号。 */
   seq: number
+  /**
+   * 修订号（乐观并发的比较基准，#57）。
+   *
+   * **每写一次这张卡就 +1**（由 `board-store.ts` 的 `persist()` 按内容变化统一递增，见那里注释）。
+   * AI 写工具拿 `board_get` 读到的 `revision` 作「目标快照」的一部分回传，服务层比对：
+   * 磁盘上的卡已被别人改过（revision 不一致）→ `stale`，拒绝写入，避免用旧快照覆盖新改动。
+   *
+   * **可选、缺省按 0 读**：老数据没有这个字段，第一次写入后从 1 开始递增。不补默认值
+   * （补 0 会让 `persist()` 给每张老卡凭空添一个键）。
+   */
+  revision?: number
   title: string
   kind: BoardKind
   /**
@@ -1076,6 +1087,14 @@ export interface BoardFile {  version: 1
 export interface BoardCardCreate {
   title: string
   kind: BoardKind
+  /**
+   * 这张卡是「归类」还是「工作项」（#57 起**新建必填**）。
+   *
+   * 归类卡（`'category'`）是顶层需求归类；工作项（`'item'`）是具体要做的一件事。
+   * 工具层（`board_create`）把 `cardType` 列进 `required`，模型必须显式选一个；
+   * 服务层 `createCard` 缺省按 `'item'` 兜底（内部调用 / 旧脚本），避免造不出卡。
+   */
+  cardType?: 'category' | 'item'
   /** 缺省 `clarify`（第 1 列）。 */
   column?: BoardColumn
   /** 缺省 `true`：手工新建的卡先当草稿，确认后才成真卡。 */
@@ -1207,6 +1226,40 @@ export type BoardWriteResult<T> =
       message?: string
       card?: T
     }
+
+/**
+ * AI 写工具的**目标卡快照**（#57 防误挂硬门的入参）。
+ *
+ * 读卡（`board_get` / `board_list` / `board_search`）时连同这些身份字段一起给出；AI 写回时
+ * 原样带回，服务层 `assertBoardTarget()` 逐项比对后才写入。任一不一致 → 拒绝（`invalid-target` 或 `stale`），
+ * 从而挡住「拿着 A 卡的结论写到 B 卡」「卡已被别人改名/换项目/搬走后再拿旧快照覆盖」。
+ *
+ * 只放**比对身份**，不放要写的内容。所有字段都有出处：读卡输出里都能拿到。
+ */
+export interface BoardTargetSnapshot {
+  /** 目标卡 id（必填：写操作本来就靠它定位）。 */
+  cardId: string
+  /** 读卡时看到它属于哪个项目（缺省 `default`）。 */
+  projectId?: string
+  /** 读卡时看到的有效 cardType（缺省按 `'item'`）。 */
+  cardType?: 'category' | 'item'
+  /** 读卡时看到的父卡 id（顶层卡为 `null` / 省略）。 */
+  parentId?: string | null
+  /** 读卡时看到的 `revision`（缺省按 0）。 */
+  revision?: number
+}
+
+/**
+ * 目标快照校验的两档失败（服务层 `assertBoardTarget` 的返回）。
+ *
+ * - `invalid-target`：身份对不上（卡不存在 / project / cardType / parentId 不符）——多半是**写错了卡**；
+ * - `stale`：卡的 `revision` 已变——卡本身没错，但你读到的是旧快照，需要重新读一遍再写。
+ *
+ * 两档分开是为了给模型不同提示：前者让它核对是不是找错卡，后者让它重读再试，不要盲目重发。
+ */
+export type BoardTargetCheck =
+  | { ok: true }
+  | { ok: false; reason: 'invalid-target' | 'stale'; message: string }
 
 /** `addComment` 的入参（`cardId` 单独一个参数传，与其它写操作一致）。 */
 export interface BoardCommentInput {

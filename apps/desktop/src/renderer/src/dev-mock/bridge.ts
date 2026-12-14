@@ -430,6 +430,52 @@ function createMockApi(): Record<string, unknown> {
     return { ok: true as const, card }
   }
   const cardById = (id: string) => boardCards.find((c) => c.id === id)
+  /* #57 误挂纠正的预览数据：一条能真的迁（确认后改 mock 卡并广播），一条确认会被拒（演示失败路径）。
+     形状照 `main/services/board-correction.ts` 的 `BoardCorrectionProposal`。预览态不按 sessionId 过滤，
+     这样无论打开哪个会话都看得到这两条（真机按会话过滤）。 */
+  const mockCorrections: Array<{
+    proposalId: string
+    sessionId: string
+    createdAt: number
+    reason?: string
+    source: { cardId: string }
+    target: { cardId: string }
+    records: Array<{ kind: 'comment' | 'decision' | 'verification' | 'milestone' | 'commit'; recordId: string }>
+    appliedAt?: number
+  }> = [
+    {
+      proposalId: 'corr_preview_migrate',
+      sessionId: 'sess_preview_1',
+      createdAt: Date.now() - 60_000,
+      reason: '这两条是 #8 的验收与里程碑，被误记到了 #7',
+      source: { cardId: 'card_req_7' },
+      target: { cardId: 'card_req_8' },
+      records: [
+        { kind: 'milestone', recordId: 'ms_7_1' },
+        { kind: 'verification', recordId: 'vf_7_1' }
+      ]
+    },
+    {
+      proposalId: 'corr_preview_reject',
+      sessionId: 'sess_preview_1',
+      createdAt: Date.now() - 30_000,
+      reason: '这条验收挂在 #9，但目标卡看着像 #8',
+      source: { cardId: 'card_req_9' },
+      target: { cardId: 'card_req_8' },
+      records: [{ kind: 'verification', recordId: 'vf_9_1' }]
+    }
+  ]
+  /* 记录种类 → 卡上的数组字段（照 `board-correction.ts` 的 `pushRecord` / `dropRecord`）。 */
+  const CORRECTION_ARRAY: Record<string, string> = {
+    comment: 'comments',
+    decision: 'decisions',
+    verification: 'verifications',
+    milestone: 'milestones',
+    commit: 'commits'
+  }
+  const correctionIdOf = (kind: string, item: Record<string, unknown>): string =>
+    kind === 'commit' ? String(item.sha ?? '') : String(item.id ?? '')
+
   /**
    * 结项准入（`board-child.ts:279` 的 `closeoutGate`）。**逐条照抄，拒绝文案也是原文。**
    *
@@ -1066,6 +1112,65 @@ function createMockApi(): Record<string, unknown> {
             .map((c) => ({ ...c }))
         ),
       get: (id: string) => Promise.resolve(cardById(id) ?? null),
+      /* ── #57 误挂纠正 ──
+       * 预览态不按 sessionId 过滤（见 `mockCorrections` 注释），保证打开哪个会话都看得到演示数据。
+       * 一条能真迁（改 mock 卡 + 广播），一条固定回 stale（演示失败路径）。 */
+      correctionList: (_sessionId: string) =>
+        delay(mockCorrections.filter((p) => !p.appliedAt).map((p) => ({ ...p }))),
+      correctionConfirm: (proposalId: string) => {
+        const p = mockCorrections.find((x) => x.proposalId === proposalId)
+        if (!p) return delay({ ok: false, reason: 'not-found', message: `没有这条纠正提议：${proposalId}` })
+        if (p.appliedAt) return delay({ ok: true, message: '这条纠正已经执行过，不重复迁移' })
+        if (p.proposalId === 'corr_preview_reject')
+          return delay({ ok: false, reason: 'stale', message: '源卡已变化：提议之后被修改，请让 AI 重新提议' })
+        const src = cardById(p.source.cardId)
+        const tgt = cardById(p.target.cardId)
+        if (!src || !tgt)
+          return delay({ ok: false, reason: 'not-found', message: '源卡或目标卡已不存在，纠正作废' })
+        /* **在副本上改、再整体替换回 `boardCards`**：种子卡对象被 `board-data.ts` 按引用复用，
+           直接 `splice` 会连种子一起改掉，`resetToSeed()` 也救不回来（实测）。 */
+        const srcNext: Record<string, unknown> = { ...src }
+        const tgtNext: Record<string, unknown> = { ...tgt }
+        for (const r of p.records) {
+          const field = CORRECTION_ARRAY[r.kind]
+          if (!field) continue
+          const from = Array.isArray(srcNext[field]) ? (srcNext[field] as Array<Record<string, unknown>>) : []
+          /* 评论连带整条回复线程（一级 + 它的直接回复），与真机 `planMove` 同口径。 */
+          const moving =
+            r.kind === 'comment'
+              ? from.filter((c) => correctionIdOf('comment', c) === r.recordId || c.parentId === r.recordId)
+              : from.filter((c) => correctionIdOf(r.kind, c) === r.recordId)
+          if (!moving.length) continue
+          srcNext[field] = from.filter((c) => !moving.includes(c))
+          const to = Array.isArray(tgtNext[field]) ? (tgtNext[field] as Array<Record<string, unknown>>) : []
+          tgtNext[field] = [...to, ...moving]
+        }
+        const now = Date.now()
+        const comments = Array.isArray(tgtNext.comments)
+          ? (tgtNext.comments as Array<Record<string, unknown>>)
+          : []
+        tgtNext.comments = [
+          ...comments,
+          {
+            id: `corr_${proposalId}`,
+            authorId: 'deva-correction',
+            authorName: '看板归属纠正',
+            createdAt: now,
+            body: `【看板归属纠正】从 #${String(src.seq)}「${String(src.title)}」迁移了 ${p.records.length} 项记录到本卡。`
+          }
+        ]
+        srcNext.updatedAt = now
+        tgtNext.updatedAt = now
+        boardCards = boardCards.map((c) =>
+          c.id === srcNext.id ? srcNext : c.id === tgtNext.id ? tgtNext : c
+        )
+        p.appliedAt = now
+        notifyBoard()
+        return delay({
+          ok: true,
+          message: `已把 ${p.records.length} 项记录从 #${String(src.seq)} 迁移到 #${String(tgt.seq)}「${String(tgt.title)}」`
+        })
+      },
       /* ── 项目（多项目）──
        * ⚠️ **必须显式实现，不能靠 Proxy 兜底。**
        * 兜底返回 `Promise.resolve(null)`：对 `listProjects` 就是「零项目」→ 选择器

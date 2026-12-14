@@ -282,8 +282,16 @@ export function closeoutGate(
 ):
   | { ok: true }
   | { ok: false; message: string } {
-  /* 先判「是不是容器」：有子卡（含已结项的）就是父卡，留痕豁免。 */
-  const isParent = cards.some((c) => c.parentId === card.id)
+  /*
+   * 先判「是不是容器」：**按有效 cardType**（#57），不再只看子卡数。
+   *
+   * `cardType` 缺失（老数据）时才回退到「有没有子卡」推导——这是「旧数据兼容读取」那一条：
+   * 老的父卡没有 cardType，若硬按 item 判，它们的留痕豁免会消失、结项当场被拦（回归）。
+   * 显式标了 cardType 的卡以 cardType 为准，不会再因「子卡被移走」而身份漂移。
+   */
+  const hasChildren = cards.some((c) => c.parentId === card.id)
+  const effectiveCardType: 'category' | 'item' = card.cardType ?? (hasChildren ? 'category' : 'item')
+  const isParent = effectiveCardType === 'category'
   /* `dropped` 的卡豁免留痕：决定不做，自然没有提交/验收/决策可留。子卡未结算那道门仍然拦。 */
   const isDropped = card.childState === 'dropped'
   if (!isParent && !isDropped) {
