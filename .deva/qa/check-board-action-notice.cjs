@@ -184,6 +184,54 @@ async function runChild(scenario) {
     assert('X3 唤醒的正文里 false 那条也在（不因最后一条 false 被吞）', /推进到/.test(q[0].body) && /标签/.test(q[0].body), q[0].body.replace(/\n/g, '⏎'))
   }
 
+  // ── text-split：收尾提示只进「专为通知起的一轮」，绝不进注入进行中的轮 ─────────────
+  if (scenario === 'text-split') {
+    writeBoard([card(CARD, 1, { column: 'planned' })])
+    seedSession()
+    lock()
+    M.notice.queueBoardNotice(SID, { text: '用户确认把 #1「卡 1」推进到「实现中」', wake: true })
+    M.notice.flushBoardNotices(SID)
+    const q = notices()
+    const ACK = /结束本轮/
+    const flat = (s) => (s ?? '').replace(/\n/g, '⏎')
+    assert('T1 唤醒通知的 body 不含收尾指令', q.length === 1 && !ACK.test(q[0].body), flat(q[0]?.body))
+    assert('T2 body 里没有「停止 / 暂停」这类指令', !/(停止|暂停)/.test(q[0]?.body ?? ''), flat(q[0]?.body))
+    assert('T3 唤醒通知带上 ackTurnEnd 标记', q[0]?.ackTurnEnd === true, String(q[0]?.ackTurnEnd))
+
+    /* 会话忙（上面已上锁）→ 通知随工具结果注入**正在进行的**那一轮，走的就是 takeNotices。
+     * 这一条咬的是「主任务被通知停掉」那个缺陷，别再被 body 顺带带回来。 */
+    const injected = M.bg.takeNotices(SID)
+    assert('T4 忙时注入的正文不含收尾指令', !!injected && !ACK.test(injected), flat(injected))
+    assert('T5 忙时注入仍带通用尾注「请据此继续推进原来的任务」', /请据此继续推进原来的任务/.test(injected ?? ''), flat(injected))
+    assert('T6 注入后队列清空（既有语义不变）', notices().length === 0, String(notices().length))
+
+    /* 专为通知起一轮：那一轮上下文只有这条通知，收尾提示必须还在（否则模型会自己找活干）。 */
+    const model = { adapter: 'openai', providerId: '', baseURL: '', model: '' }
+    const fresh = M.bg.noticeTurnContent([
+      {
+        toolUseId: 'tu-t7',
+        headline: '看板动作',
+        body: '【看板动作】用户刚刚在界面上做了这些事：\n· 用户确认把 #1「卡 1」推进到「实现中」',
+        wake: true,
+        ackTurnEnd: true,
+        model
+      }
+    ])
+    assert('T7 专为通知起的那一轮带收尾提示', ACK.test(fresh), flat(fresh))
+    assert('T8 起轮正文同样保留通用尾注', /请据此继续推进原来的任务/.test(fresh), flat(fresh))
+
+    /* shown 分支（内容已直接显示给用户）文案不许被这次改动碰坏。 */
+    const shownText = M.bg.noticeTurnContent([
+      { toolUseId: 'tu-t9', headline: '成员已完成', body: '成员：前端\n状态：已完成', wake: false, shown: true, model }
+    ])
+    assert(
+      'T9 shown 分支仍用「不必转述」尾注',
+      /不必转述/.test(shownText) && !/请据此继续推进原来的任务/.test(shownText),
+      flat(shownText)
+    )
+    assert('T10 shown 通知没有 ackTurnEnd 时不拼收尾指令', !ACK.test(shownText), flat(shownText))
+  }
+
   // ── advance：确认推进 → wake:true 通知 ─────────────────────────────────────
   if (scenario === 'advance') {
     writeBoard([card(CARD, 1, { column: 'clarify' })])
@@ -466,6 +514,7 @@ function runParent() {
   const SCENARIOS = [
     ['merge', 'M 一次操作两处记录 → 合并成一条'],
     ['mixed-wake', 'X 混批 wake 取并集、不丢信息'],
+    ['text-split', 'T 收尾提示只进专为通知起的那一轮（忙时注入不带）'],
     ['advance', 'A 确认推进 → 唤醒通知'],
     ['decision', 'D 确认决策 → 唤醒通知'],
     ['draft', 'C 确认草稿 → 唤醒通知'],

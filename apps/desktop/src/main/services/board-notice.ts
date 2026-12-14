@@ -31,7 +31,11 @@
  * ## 文案
  *
  * 只陈述**用户实际做了什么**（`m_6bce97f4`）：不写「用户认可 / 希望 / 按用户意见」。
- * 需要 AI 动时也只写「确认收到后结束本轮，等待用户下一步指示」这种原版写法。
+ *
+ * 需要 AI 收尾时**不写进正文**：正文有两条投递路径（专为它起一轮 / 会话忙时注入正在进行的轮），
+ * 写进去会让后者那轮把主任务停掉。改用 `ackTurnEnd` 标记，由 `background-tasks.ts` 的
+ * `noticeTurnContent`（只用于起新轮）拼上「请用一句话确认收到后结束本轮」。
+ * 这句本身是照上游 `agent-loop.ts` 里「用户忽略了这份计划」那条的写法。
  *
  * ## 为什么放 IPC 层与 `req-resolve` 层，不放领域写函数
  *
@@ -112,15 +116,23 @@ export function flushBoardNotices(sessionId?: string): number {
     const wake = batch.items.some((w) => w.wake)
     const head =
       batch.items.length === 1 ? '看板动作' : `看板动作（${batch.items.length} 件）`
+    /*
+     * 正文**只放「用户做了什么」**，不放任何收尾 / 停止指令。
+     *
+     * 这条 body 有两条投递路径：专为通知起一轮（`noticeTurnContent`）、以及会话忙时随工具结果注入
+     * **正在进行的**那一轮（`takeNotices` → `noticeText`）。后者是同一个字符串，写在这里就等于让
+     * 「正在干活的那一轮」收到「结束本轮」——实测会把主任务当场停掉。
+     * 要模型收尾时用 `ackTurnEnd` 标记，由 `background-tasks.ts` 只在起新轮那处拼上（见该字段注释）。
+     */
     const body =
       '【看板动作】用户刚刚在界面上做了这些事：\n' +
-      batch.items.map((w) => `· ${w.text}`).join('\n') +
-      (wake ? '\n\n请用一句话确认收到后结束本轮，等待用户下一步指示。' : '')
+      batch.items.map((w) => `· ${w.text}`).join('\n')
     enqueueNotice(sid, {
       toolUseId: `board-actions-${Date.now()}-${++batchSeq}`,
       headline: head,
       body,
       wake,
+      ackTurnEnd: wake,
       model: modelOf(sid)
     })
     sent++
