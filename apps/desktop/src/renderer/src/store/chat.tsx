@@ -516,6 +516,11 @@ interface ResolveReqPayload {
 
 interface ChatContextValue {
   sessions: SessionMeta[]
+  /**
+   * 全部会话，**含成员会话**（`parentId` 非空，各自带 `model`）。
+   * 左侧列表用 `sessions`（已去掉成员），模型总览要读每个成员会话自己的模型，故另给这一份。
+   */
+  allSessions: SessionMeta[]
   currentSessionId: string
   messages: ChatMessage[]
   streaming: boolean
@@ -3104,6 +3109,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
 
     return {
       sessions,
+      allSessions,
       currentSessionId,
       messages,
       streaming,
@@ -3189,6 +3195,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
   const state = useMemo<ChatState>(
     () => ({
       sessions: value.sessions,
+      allSessions: value.allSessions,
       currentSessionId: value.currentSessionId,
       streaming: value.streaming,
       sessionStates: value.sessionStates,

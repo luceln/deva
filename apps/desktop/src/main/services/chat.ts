@@ -11,6 +11,7 @@ import type {
   ChatModelConfig,
   ChatModelSwapApplyRequest,
   ChatModelSwapScanRequest,
+  ChatMemberModelAutonomySetRequest,
   ChatRenameSessionRequest,
   ChatResolveReqPayload,
   ChatRewindApplyRequest,
@@ -51,6 +52,7 @@ import {
   resolveModelRefOrNull
 } from './model-resolve'
 import { applyModelSwap, scanSessionsByModel } from './model-swap'
+import { getMemberModelAutonomy, setMemberModelAutonomy } from './member-model-autonomy'
 import { listProvidersWithUnusableKey } from './model-availability'
 import {
   createTask,
@@ -853,6 +855,23 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
       if (!('error' in r) && r.changed.length) publishSessionsChanged()
       return r
     }
+  )
+
+  /*
+   * #44「允许 AI 自主切换成员模型」的会话级授权开关（界面读写这一格布尔）。
+   *
+   * 这是**授权**，不是动作：set 只改布尔并落盘，不触发任何换模（开启不代表立刻批量改）。
+   * 真正的切换由主智能体调 set_member_model 工具，服务层在这里读同一个布尔做守卫（见 member-model-autonomy.ts）。
+   * 判定不放渲染层：界面态可被伪造，必须是主进程这一格。
+   */
+  ipcMain.handle('chat:member-model-autonomy-get', (_e, payload: { mainId?: string }): boolean =>
+    getMemberModelAutonomy(payload?.mainId ?? '')
+  )
+  ipcMain.handle(
+    'chat:member-model-autonomy-set',
+    (_e, payload: ChatMemberModelAutonomySetRequest): { ok: boolean } => ({
+      ok: setMemberModelAutonomy(payload?.mainId ?? '', payload?.enabled === true)
+    })
   )
 
   // 对话输入框切换思考等级：同 set-model——立即落库到本对话，惰性未建档的会话跳过（随首发落库），不改 updatedAt。

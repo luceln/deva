@@ -28,10 +28,15 @@ export function Modal({
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        onClose()
-      }
+      if (e.key !== 'Escape') return
+      /*
+       * 模态里开着下拉（`components/Select`）时先让给它：Select 的 Esc 监听注册得比本模态晚，
+       * 捕获阶段会排在本处理之后；不让行的话，按一下 Esc 会把整个对话框关掉，只丢了下拉。
+       * `.select-menu` 是 Select 浮层的根类（portal 到 body，与本模态并列）。
+       */
+      if (document.querySelector('.select-menu')) return
+      e.stopPropagation()
+      onClose()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)

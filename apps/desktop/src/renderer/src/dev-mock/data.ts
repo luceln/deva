@@ -97,7 +97,9 @@ export const SESSIONS = [
     updatedAt: T0 - 3600000 * 3,
     personaId: 'persona-front',
     focusRoot: 'E:\\deva',
-    model: 'preview:deepseek-v4',
+    /* 这个会话故意指向一个**已被删掉的模型**：打开它，输入框贴片就是红的，点一下直接进
+       「模型总览」（预选失效行）。模型总览的两个入口要靠它才都能点出来。 */
+    model: 'anthropic:claude-sonnet-3-7',
     effort: 'high',
     archived: false
   },
@@ -124,7 +126,11 @@ export const SESSIONS = [
 ]
 
 /** 成员名单（挂在主会话上；成员会话本身不进 sessions，见 SessionMeta.members）。
- *  字段按 preload/index.ts:137 的 `MemberMeta`：sessionId / name / origin / personaId / root / duty。 */
+ *  字段按 preload/index.ts:137 的 `MemberMeta`：sessionId / name / origin / personaId / root / duty。
+ *
+ *  预览里放 5 位：够演示「全部 / 仅失效」筛选、多选、逐行指定，也够撞上窄窗滚动。
+ *  各自的模型不写在这里（MemberMeta 没有 model 字段），在 `MEMBER_SESSIONS` 里 —— 真机上
+ *  成员会话的模型就在它自己的会话文件里，模型总览读的是那个，不是名单。 */
 export const MEMBERS = [
   {
     sessionId: 'mem_preview_a',
@@ -141,6 +147,104 @@ export const MEMBERS = [
     personaId: 'persona-back',
     root: 'E:\\deva',
     duty: '主进程'
+  },
+  {
+    sessionId: 'mem_preview_design',
+    name: '设计',
+    origin: 'created' as const,
+    personaId: 'persona-front',
+    root: 'E:\\deva',
+    duty: '视觉与交互'
+  },
+  {
+    sessionId: 'mem_preview_qa',
+    name: '测试',
+    origin: 'created' as const,
+    personaId: 'persona-back',
+    root: 'E:\\deva',
+    duty: '用例与验收'
+  },
+  {
+    sessionId: 'mem_preview_docs',
+    name: '文档',
+    origin: 'mention' as const,
+    personaId: 'general',
+    root: null,
+    duty: '说明与变更记录'
+  }
+]
+
+/**
+ * 成员会话（`ChatSessionMeta` + `parentId`）。**不进左侧列表**（store 按 `parentId` 过滤），
+ * 但 `allSessions` 里有它们 —— 模型总览的「当前模型」列读的就是这里。
+ *
+ * 故意做成四种状态，好让预览一眼看到表格要处理的情形：
+ *  - `mem_preview_a`：正常可用模型（DeepSeek V4）。
+ *  - `mem_preview_b`：`model` 空串 = **跟随主对话**（副行写「实际使用 X」）。
+ *  - `mem_preview_design`：指向一个**已被删掉**的模型（`anthropic:claude-sonnet-3-7`）→ 失效。
+ *  - `mem_preview_qa`：一个**很长的自建模型名**（省略号 + 悬停看全名）。
+ *  - `mem_preview_docs`：服务商存在但**没填密钥**（`google`）→ 失效，原因与「模型被删」不同。
+ */
+export const MEMBER_SESSIONS = [
+  {
+    id: 'mem_preview_a',
+    title: '界面',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 600000,
+    personaId: 'persona-front',
+    focusRoot: 'E:\\deva',
+    model: 'preview:deepseek-v4',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
+  },
+  {
+    id: 'mem_preview_b',
+    title: '后端',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 900000,
+    personaId: 'persona-back',
+    focusRoot: 'E:\\deva',
+    model: '',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
+  },
+  {
+    id: 'mem_preview_design',
+    title: '设计',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 1200000,
+    personaId: 'persona-front',
+    focusRoot: 'E:\\deva',
+    model: 'anthropic:claude-sonnet-3-7',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
+  },
+  {
+    id: 'mem_preview_qa',
+    title: '测试',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 1500000,
+    personaId: 'persona-back',
+    focusRoot: 'E:\\deva',
+    model: 'qwen:qwen3-coder-480b-a35b-instruct-2025-09',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
+  },
+  {
+    id: 'mem_preview_docs',
+    title: '文档',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 1800000,
+    personaId: 'general',
+    focusRoot: null,
+    model: 'google:gemini-2-5-pro',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
   }
 ]
 
@@ -661,10 +765,14 @@ export const CONFIG = {
   models: {
     /* 已配置可用模型（让 `hasUsableModel()` 为真、`needModelSetup` 为假）：
        预览里不再出现「接入一个 AI 模型」引导卡，但卡片本身与演示数据原样保留。
-       借用种子里的 `deepseek` 服务商（同名会被已保存配置覆盖，不会重复）。 */
+       借用种子里的 `deepseek` 服务商（同名会被已保存配置覆盖，不会重复）。
+
+       **模型总览的预览需要几家不同的服务商**（`cf.modelRoster`）：候选里要有正常的、
+       有长名的、以及一个「没填密钥」的（它的模型列出来但不可选）。
+       `preview` 就是种子会话引用的那家（`preview:deepseek-v4`），加上它后演示会话不再是失效态。 */
     providers: [
       {
-        id: 'deepseek',
+        id: 'preview',
         name: 'DeepSeek',
         kind: 'official',
         purpose: 'llm',
@@ -673,10 +781,72 @@ export const CONFIG = {
         apiHost: 'https://api.deepseek.com',
         docUrl: 'https://platform.deepseek.com/api_keys',
         enabled: true,
+        models: [
+          { id: 'deepseek-v4', name: 'DeepSeek V4', enabled: true },
+          { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', enabled: true }
+        ]
+      },
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        kind: 'official',
+        purpose: 'llm',
+        accent: '#c96442',
+        adapter: 'anthropic',
+        apiHost: 'https://api.anthropic.com',
+        enabled: true,
+        models: [
+          { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', enabled: true },
+          { id: 'claude-haiku-4', name: 'Claude Haiku 4', enabled: true }
+        ]
+      },
+      {
+        /* 自建服务：模型名很长，专门验「省略号 + 悬停看全名」在 240px 列里不塌。 */
+        id: 'qwen',
+        name: '自建服务',
+        kind: 'custom',
+        purpose: 'llm',
+        accent: '#8e4ec6',
+        adapter: 'openai',
+        apiHost: 'http://127.0.0.1:8080/v1',
+        enabled: true,
+        models: [
+          {
+            id: 'qwen3-coder-480b-a35b-instruct-2025-09',
+            name: 'Qwen3-Coder-480B-A35B-Instruct-2025-09-Optimized',
+            enabled: true
+          }
+        ]
+      },
+      {
+        id: 'deepseek',
+        name: 'DeepSeek（旧）',
+        kind: 'official',
+        purpose: 'llm',
+        accent: '#4d6bfe',
+        adapter: 'openai',
+        apiHost: 'https://api.deepseek.com',
+        docUrl: 'https://platform.deepseek.com/api_keys',
+        enabled: true,
         models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', enabled: true }]
+      },
+      {
+        /* 没填密钥的服务商：候选里列出来但不可选，写明原因（不静默删掉）。 */
+        id: 'google',
+        name: 'Google',
+        kind: 'official',
+        purpose: 'llm',
+        accent: '#2f6fdb',
+        adapter: 'openai',
+        apiHost: 'https://generativelanguage.googleapis.com',
+        enabled: true,
+        models: [{ id: 'gemini-2-5-pro', name: 'Gemini 2.5 Pro', enabled: true }]
       }
     ],
-    activeModelId: null,
+    /* 「最近使用的模型」= 新对话没选模型时的默认。种子给一个真实值：
+       模型总览里 `model` 为空串的行（跟随默认）要能写出「实际使用 X」，否则那一格只有「跟随默认」四个字，
+       看不出到底会用哪个。 */
+    activeModelId: 'preview:deepseek-v4',
     activeEffort: 'default'
   }
 }

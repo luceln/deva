@@ -10,18 +10,17 @@
  * （setActiveModel / setActiveEffort），新对话未选时沿用最近使用。显示的是本对话生效模型：
  * 本对话已选 → 否则回落最近使用（与主进程 resolveModelRef 的兜底一致）。
  *
- * ## 失效标红 + 批量替换（二开专有，上游这条线没有这块功能）
+ * ## 失效标红 + 模型总览（二开专有，上游这条线没有这块功能）
  *
  * 解析不到（模型被删 / 服务商或模型被停用 / 缺密钥 / 引用本身坏了）**不再静默回落**：模型贴片标红、
- * 文案换成「模型不可用」/「缺少密钥」、右侧挂受影响会话数，点它直接打开批量替换对话框——用户此刻
+ * 文案换成「模型不可用」/「缺少密钥」、右侧挂受影响会话数，点它直接打开「模型总览」——用户此刻
  * 唯一要处理的就是它，再弹常规模型菜单只会多一层。是否失效一处都不在这里算：结论来自主进程的 scan
  * （store 的 brokenModels），渲染层自己按 providers 推一遍必然与主进程漂移。
  *
- * ⚠️ **批量替换的范围固定在打开那一刻**（`swapTarget = { mainId, fromRef }`，见 `03bbff0`）：替换动作
- * 返回结果前会清空并重扫失效缓存、列表刷新期间 `broken` 会瞬间变成 `false`。若弹窗的开关直接绑在
- * `broken` 上，它会在用户看到结果之前自己消失——所以打开时把引用固定成一份快照，弹窗只看这份快照。
- * `indexStale` / `superseded` / `failed` 的逐项结果由 ModelSwapDialog 渲染，与这份快照无关，因此
- * 缓存清空、列表刷新、重扫期间结果的可见性不受影响。
+ * 总览有两个入口，都是同一张表（`ModelRosterDialog`）：
+ * - 红色失效贴片 → `preset: 'invalid'`（预选所有失效对象）；
+ * - 常规模型菜单底部的「模型总览」→ `preset: 'current'`（预选当前对话自己）。
+ * 贴片与菜单的**单击**仍然只换当前对话这一个（单一切换入口没有变）。
  */
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
@@ -34,7 +33,7 @@ import { ContextRing } from './ContextRing'
 import { ContextSizePicker } from './ContextSizePicker'
 import { EffortPicker } from './EffortPicker'
 import { ModelMenu, type ModelGroup } from './ModelMenu'
-import { ModelSwapDialog } from './ModelSwapDialog'
+import { ModelRosterDialog } from './ModelRosterDialog'
 import { useContextUsage } from './context-usage'
 import './model-panel.css'
 
@@ -46,8 +45,13 @@ export function ModelPanel(): React.JSX.Element {
   const { currentBinding, currentSessionId, sessions, brokenModels } = useChatState()
   const { setSessionModel, setSessionEffort } = useChatActions()
   const [open, setOpen] = useState<Menu | null>(null)
-  /** 批量替换对话框打开时的引用快照；null = 未打开。**不随 broken 变化**（见文件头说明）。 */
-  const [swapTarget, setSwapTarget] = useState<{ mainId: string; fromRef: string } | null>(null)
+  /**
+   * 模型总览对话框。`preset` 决定预选谁：
+   * - `invalid` = 从红色失效贴片进来（用户此刻要处理的就是那些失效对象）；
+   * - `current` = 从常规模型菜单进来（预选当前对话自己）。
+   * 打开后不随 `broken` 变化（替换动作会清缓存重扫，见文件头）。
+   */
+  const [roster, setRoster] = useState<{ preset: 'invalid' | 'current' } | null>(null)
   const toggle = (m: Menu): void => setOpen((o) => (o === m ? null : m))
 
   // 只列对话模型（purpose==='llm'）：决策模型（如 Jev）不生成文本，绝不可被选为对话模型。
@@ -120,7 +124,7 @@ export function ModelPanel(): React.JSX.Element {
             broken={broken}
             onToggle={() => {
               setOpen(null)
-              setSwapTarget({ mainId: broken.mainId, fromRef: broken.swapFromRef })
+              setRoster({ preset: 'invalid' })
             }}
           />
         ) : (
@@ -137,8 +141,15 @@ export function ModelPanel(): React.JSX.Element {
             <ChevronDown size={13} className="chip__caret" />
           </button>
         )}
-        {/* 替换 action 在返回结果前会清空并重扫失效缓存；弹窗范围固定为打开时的引用。 */}
-        {swapTarget && <ModelSwapDialog {...swapTarget} onClose={() => setSwapTarget(null)} />}
+        {/* 总览范围 = 当前所属的主对话（成员会话也一样）；预选由入口决定。 */}
+        {roster && (
+          <ModelRosterDialog
+            mainId={broken.mainId}
+            currentSessionId={currentSessionId}
+            preset={roster.preset}
+            onClose={() => setRoster(null)}
+          />
+        )}
         {!broken.broken && open === 'model' && (
           <ModelMenu
             groups={groups}
@@ -150,6 +161,10 @@ export function ModelPanel(): React.JSX.Element {
               setSessionModel(`${pid}:${mid}`)
               setActiveModel(pid, mid)
               setOpen(null)
+            }}
+            onOpenRoster={() => {
+              setOpen(null)
+              setRoster({ preset: 'current' })
             }}
           />
         )}

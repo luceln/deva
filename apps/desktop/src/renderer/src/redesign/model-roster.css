@@ -1,0 +1,625 @@
+/**
+ * 模型总览（A · 紧凑表格）的样式。类名一律 `mr__` 前缀，只在本组件用。
+ *
+ * 尺寸口径沿用本仓：正文 13、辅助 12、元信息 11；圆角 / 间距 / 颜色只取 token。
+ *
+ * ## 这个对话框的第一原则：外框静止
+ *
+ * 它开在遮罩的 `align-items:center` 里（`app.css` 的 `.modal__backdrop`），
+ * **卡片高度一变，整块就上下移动**。实测过：切换筛选后高度 579↔936、top 位移 161→32，
+ * 看着就是「布局在动」。所以这里逐块把高度钉死：
+ *
+ *   head(固定) / note(固定) / filters(固定) / batch(固定) / 表格(唯一滚动区) / autonomy(固定) / foot(固定)
+ *
+ * 只允许表格内部滚动。任何「内容多了就长高」的写法都会让卡片跳，别加回来。
+ * 行高同理：目标下拉 32 + 状态槽 18 是固定组合，状态文字只换内容不换高度。
+ */
+
+.modal__card:has(> .mr__head) {
+  /*
+   * 高度取「视口内可用」与 680 的较小值：矮窗（761px 高）不会被裁，高窗也不会撑到满屏。
+   * 48 = 遮罩自身 padding(var(--space-4)×2 = 32) + 8 的呼吸余量。
+   * 用 height 而不是 max-height —— max-height 只是上限，内容少了照样缩回 579。
+   */
+  height: min(680px, calc(100vh - 48px));
+  max-width: calc(100vw - 32px);
+  /*
+   * 掀掉 `.modal__card` 的 padding:20 与 gap:12：各分区自己带左右 20 内边距，
+   * 两层叠加会让标题左边距 41、分隔线左边 21、底部多出 33 的错位空档。
+   */
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── 固定高度的头部三段 ── */
+
+.mr__head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-4) 20px 0;
+}
+.mr__heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* 对话框标题用 13px/600：与看板详情、设置行同一档。
+   20px 只给「整页大标题」，一个对话框的标题不该比内容大两级。 */
+.mr__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+/* 范围说明：一句话，单行省略，不折行（折行会改头部高度）。 */
+.mr__note {
+  flex: none;
+  margin: 0;
+  padding: 6px 20px 10px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 筛选条：高度固定 44，分隔线铺满卡片宽。 */
+.mr__filters {
+  flex: none;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+/* `.cf-seg` 自带 `margin-left: auto`（它原本总在工具的右端）。这里筛选在左、清除在右，
+   两个 auto 边距会把 seg 挤到中间，先掀掉。 */
+.mr__filters .cf-seg {
+  margin-left: 0;
+  flex: none;
+}
+.mr__running {
+  font-size: 11.5px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mr__clear {
+  margin-left: auto;
+  flex: none;
+}
+
+/* ── 唯一可伸缩区 ── */
+.mr__work {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 批量条：高度固定。计数与标题同一行，不另起一行（另起一行是 +3px 来源）。 */
+.mr__batch {
+  flex: none;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 20px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+.mr__batchlabel {
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+/* 已选计数：常驻一格，0 时为空。占位但不改高度。 */
+.mr__count {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mr__batchsel {
+  flex: none;
+  min-width: 200px;
+}
+
+/*
+ * 表格容器：**唯一**滚动区，滚动条槽常驻。
+ * 少了 scrollbar-gutter，滚动条开关一次（切筛选、行变高都会触发）内容宽 739↔731，
+ * 每列抖 4px，所有模型名重新省略一遍 —— 这就是用户说的「文字被挤压」。
+ */
+.mr__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  position: relative;
+}
+/* 行高 68 与任意容器高度几乎不可能整除，底边总有一行被切一半。用一条吸底的渐隐
+   让「下面还有」读起来是有意的，而不是像内容被裁坏。用 sticky 伪元素而不是 mask：
+   mask 会把原生滚动条一起淡掉。 */
+.mr__scroll::after {
+  content: '';
+  position: sticky;
+  bottom: 0;
+  display: block;
+  height: 12px;
+  margin-top: -12px;
+  pointer-events: none;
+  background: linear-gradient(to top, var(--bg-elevated), transparent);
+}
+.mr__table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.mr__table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 30px;
+  padding: 0 var(--space-2);
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-subtle);
+  text-align: left;
+  white-space: nowrap;
+}
+.mr__checkcol {
+  width: 36px;
+  padding-left: 20px !important;
+}
+.mr__targetcol {
+  width: 220px;
+  padding-right: 20px !important;
+}
+/* 每行高度 = 8 + 32(下拉) + 2 + 18(状态槽) + 8 = 68，任何状态都一样高。 */
+.mr__table tbody td {
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+  font-size: 13px;
+}
+.mr__table tbody tr:last-child td {
+  /* 只把线画成透明、不删掉这条边：删了最后一行会矮 1px（实测 68.57 → 68.29），
+     行高不一致就谈不上「行高恒定」。 */
+  border-bottom-color: transparent;
+}
+/* 选中行只加一层极淡的主题底色（不是左边色条 —— 那被列为禁止画法）。 */
+.mr__table tbody tr.is-selected {
+  background: var(--accent-tint);
+}
+.mr__table tbody tr.is-running {
+  color: var(--fg-muted);
+}
+.mr__table input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.mr__table input[type='checkbox']:disabled {
+  cursor: not-allowed;
+}
+
+.mr__object {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* 首字方块：只用来区分「主对话 / 某位成员」，不引头像（成员头像在成员条那边，尺寸不一）。 */
+.mr__ava {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.mr__ava.is-main {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.mr__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.mr__role {
+  margin-top: 2px;
+  padding-left: 28px;
+  font-size: 11px;
+  color: var(--fg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mr__model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 副行：服务商名 / 失效短标签 / 运行中。11px，单行、永不折行。 */
+.mr__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  height: 16px;
+  font-size: 11px;
+  color: var(--fg-subtle);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.mr__meta > span:not(.mr__status) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mr__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  font-weight: 500;
+}
+/* 图标不被压缩，文字自己省略（整句见 title）。 */
+.mr__status > svg {
+  flex: none;
+}
+.mr__statustext {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 失效用 danger，运行中用 warning：前者是「要去处理」，后者是「等一下就好」。 */
+.mr__status.is-invalid {
+  color: var(--danger);
+}
+.mr__status.is-running {
+  color: var(--warning);
+}
+
+/* 窄窗才显示的列内标签（宽窗的列头已经在 table thead 里）。 */
+.mr__collabel {
+  display: none;
+}
+
+.mr__rowsel {
+  display: block;
+  width: 100%;
+}
+/*
+ * 禁用态的静态框必须和 `Select` 触发框同高 32px：它们是同一个位置的两种形态，
+ * 高度差 1px 就是「运行中那一行矮了一点」，下游整行跟着动。
+ */
+.mr__rowsel.is-disabled {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--fg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * 行内状态槽：**永远存在**（没有状态时是空的高度 18 的盒子）。
+ * 待应用 / 已更换 / 失败 / 运行中说明都只在这里换文字，槽位高度不变，行高才不变。
+ */
+.mr__slot {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  margin-top: 2px;
+  font-size: 11px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.mr__slot > svg {
+  flex: none;
+}
+.mr__slottext {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mr__slot.is-changed {
+  color: var(--success);
+}
+.mr__slot.is-failed {
+  color: var(--danger);
+}
+.mr__slot.is-pending,
+.mr__slot.is-unchanged {
+  color: var(--fg-subtle);
+}
+
+.mr__empty {
+  height: 120px;
+  text-align: center;
+  vertical-align: middle !important;
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+.mr__empty .btn {
+  margin-left: var(--space-2);
+}
+
+/* ── 授权开关：高度固定 ── */
+.mr__autonomy {
+  flex: none;
+  height: 100px;
+  margin: 0 20px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+.mr__autonomyrow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  /* 不锁高度：锁成 22px 时，说明文本会溢出这一行、与下面的副行叠在一起（实测两行字压成一团）。 */
+}
+.mr__autonomycopy {
+  min-width: 0;
+}
+.mr__autonomytitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 说明固定占两行高（36 = 18 × 2），超出裁掉、全文在 title 上。
+   高度写死而不是靠 line-clamp 自然撑开：英文文案在窄窗会到 4 行，把表格挤扁、页面高度又变了。 */
+.mr__autonomydesc {
+  margin: 4px 0 0;
+  height: 36px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-muted);
+  overflow: hidden;
+}
+.mr__autonomynote {
+  margin: 4px 0 0;
+  height: 15px;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--fg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 页脚：高度固定，左侧状态区是预留位 ── */
+.mr__foot {
+  flex: none;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 0 20px;
+  border-top: 1px solid var(--border);
+}
+.mr__footstatus {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.mr__footsum {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mr__footsum.is-warn {
+  color: var(--danger);
+}
+.mr__footsum > svg {
+  flex: none;
+}
+.mr__footbtns {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+}
+
+/*
+ * ── 窄窗：改行结构，不靠压缩列宽 ──────────────────────────────────────────
+ * 实测 501px 视口下：卡片 469、当前模型列只剩 97px，6 行模型名全被省略号截断，
+ * 失效原因可见 67px（整句 275 至 351px）。压列宽到这一步已经不是「紧」而是「读不出」，
+ * 所以在 760 以下把每一行拆成三段，各占整行宽：对象 / 当前模型 / 改成。
+ * 不设 min-width 强迫横向滚动 —— 500px 窗口里出现横向滚动条比换行更糟。
+ * 每段用一个 11px 的行内标签起头（列头在窄窗不显示，靠它读出「这是当前模型 / 这是改成」）。
+ */
+@media (max-width: 760px) {
+  .mr__table thead {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg-elevated);
+  }
+  .mr__table thead tr {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    align-items: center;
+    height: 30px;
+    padding: 0 20px;
+  }
+  .mr__table thead th {
+    display: none;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .mr__table thead th.mr__checkcol {
+    display: block;
+    width: auto;
+    padding-left: 0 !important;
+  }
+  .mr__table,
+  .mr__table tbody {
+    display: block;
+  }
+  .mr__table tbody tr {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    column-gap: 10px;
+    row-gap: 4px;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--border);
+    align-items: center;
+  }
+  .mr__table tbody td {
+    padding: 0;
+    border: 0;
+  }
+  .mr__table tbody td.mr__checkcol {
+    grid-column: 1;
+    grid-row: 1;
+    width: auto;
+    padding-left: 0 !important;
+  }
+  .mr__table tbody td:nth-of-type(2) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .mr__table tbody td:nth-of-type(3) {
+    grid-column: 2;
+    grid-row: 2;
+    height: 20px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .mr__table tbody td:nth-of-type(4) {
+    grid-column: 2;
+    grid-row: 3;
+    width: auto;
+    padding-right: 0 !important;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  /* 岗位（渲染层 / 主进程）在窄窗省掉：姓名 + 首字方块已经能认出是谁，把这一行留给模型名。 */
+  .mr__role {
+    display: none;
+  }
+  /* 段落标签：与内容同行，11px 弱色。 */
+  .mr__collabel {
+    display: inline;
+    margin-right: 6px;
+    font-size: 11px;
+    color: var(--fg-subtle);
+  }
+  .mr__model {
+    display: inline;
+  }
+  .mr__meta {
+    display: inline-flex;
+    vertical-align: baseline;
+    margin-top: 0;
+    margin-left: 6px;
+  }
+  /* 改成这一段的标签放在下拉前，与下拉同一行。 */
+  .mr__table tbody td:nth-of-type(4) .mr__collabel {
+    flex: none;
+    margin-right: 0;
+  }
+  .mr__table tbody td:nth-of-type(4) .mr__rowsel {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  /* 状态槽按需占宽（空时 0 宽，下拉自动铺满；有状态时收窄下拉）。
+     不写死宽度，也不允许被压到 0（shrink 0）：状态文字被裁成「已…」就等于没有状态。
+     纵向高度仍由槽的 18px 固定。 */
+  .mr__table tbody td:nth-of-type(4) .mr__slot {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: 52%;
+    margin-top: 0;
+  }
+  .mr__empty {
+    grid-column: 1 / -1 !important;
+    height: 100px;
+    padding: 0 !important;
+  }
+  .mr__batch {
+    /* 窄窗也不换行：换行会让「已选计数出现」变成新起一行，批量条高度跟着跳。 */
+    height: 52px;
+    flex-wrap: nowrap;
+    padding: 0 20px;
+  }
+  .mr__count {
+    flex: 1 1 auto;
+  }
+  .mr__batchsel {
+    flex: 0 1 170px;
+    min-width: 110px;
+  }
+  .mr__note {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+}

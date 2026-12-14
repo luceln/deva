@@ -4101,6 +4101,10 @@ button.tl__line:hover {
 .switch.is-on {
   background: var(--accent);
 }
+.switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .switch__knob {
   position: absolute;
   top: 2px;

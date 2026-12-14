@@ -20,6 +20,7 @@ import type {
   ChatSetFocusRequest,
   ChatModelSwapApplyRequest,
   ChatModelSwapScanRequest,
+  ChatMemberModelAutonomySetRequest,
   ChatRenameSessionRequest,
   ChatRemoteChange,
   DisplayMessage,
@@ -942,6 +943,15 @@ const api = {
      */
     applyModelSwap: (req: ChatModelSwapApplyRequest): Promise<ModelSwapResult | { error: string }> =>
       ipcRenderer.invoke('chat:model-swap-apply', req),
+    /** #44：本对话是否已授权 AI 自主切换成员模型（默认关闭）。只读，界面据此显示开关状态。 */
+    memberModelAutonomyGet: (mainId: string): Promise<boolean> =>
+      ipcRenderer.invoke('chat:member-model-autonomy-get', { mainId }),
+    /**
+     * #44：开关「允许 AI 自主切换成员模型」。只改授权布尔、不触发任何换模；关闭不回滚已换的模型。
+     * ok=false 表示没落盘（内存已回滚），界面应提示稍后重试。
+     */
+    memberModelAutonomySet: (req: ChatMemberModelAutonomySetRequest): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('chat:member-model-autonomy-set', req),
     /** 切换本对话思考等级并立即落库（不等下一次发送）。 */
     setEffort: (req: ChatSetEffortRequest): Promise<{ ok: true }> =>
       ipcRenderer.invoke('chat:set-effort', req),

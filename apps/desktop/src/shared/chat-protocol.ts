@@ -481,6 +481,74 @@ export interface ChatModelSwapApplyRequest {
 }
 
 /**
+ * 「允许 AI 按任务自主切换本对话成员模型」的授权开关（#44）。
+ *
+ * 语义（用户已拍板，界面与主进程都要照此讲）：
+ *  - 只管**成员**模型；不连带主对话、全局默认、角色偏好；
+ *  - 开启**不立即**批量换模，只表示「以后可以」；
+ *  - 关闭只阻止新的自主切换，**不回滚**已经换过的；
+ *  - 手动选过模型**不**隐式锁定本开关，它始终是一个看得见的独立开关；
+ *  - 默认关闭。
+ *
+ * 存在会话属性上（`StoredSession.memberModelAutonomy`），不是全局配置：一个对话一个授权。
+ */
+export interface ChatMemberModelAutonomySetRequest {
+  mainId: string
+  enabled: boolean
+}
+
+/**
+ * 切换单个成员模型的结果（服务层唯一判定，见 chat-members.ts switchMemberModel）。
+ *
+ * 刻意做成带 `status` 的判别联合而不是布尔：用户与模型都要能分清
+ * 「真的换了 / 本来就是它（无需更改）/ 被拒 / 没换成 / 换了但绑定没落盘」，
+ * 不能把任何一种失败报成成功。
+ */
+export type MemberModelSwitchStatus =
+  /** 已成功换成目标模型（成员会话已落盘）。 */
+  | 'ok'
+  /** 已经是这个模型，什么都没改。 */
+  | 'unchanged'
+  /** 本对话没有授权 AI 自主切换成员模型（开关关闭）。 */
+  | 'denied'
+  /** 没换成（原因见 `reason`）。 */
+  | 'failed'
+  /**
+   * 模型已换、成员会话已落盘，但「用户定过模型」（modelSet）标记没存下去：
+   * 重启后派任务可能被主对话模型覆盖。不是完整成功，也不能当失败回滚（磁盘已是新模型）。
+   */
+  | 'unbound'
+
+export interface MemberModelSwitchResult {
+  status: MemberModelSwitchStatus
+  /** 成员名（回给模型 / 界面）。 */
+  member: string
+  /** 切换前的引用（ok / unbound 时给出）。 */
+  fromRef?: string
+  /** 切换后的引用（ok / unbound 时给出）。 */
+  toRef?: string
+  /** `failed` 的细分原因；其余状态缺省。 */
+  reason?: 'not-found' | 'session-missing' | 'target-unavailable' | 'bad-ref' | 'write-failed'
+  /** 技术定位（给日志 / 排查用），面向用户的文案由调用方按 status/reason 出。 */
+  detail?: string
+  /**
+   * #57 结构化操作摘要：每次切换给一个稳定 `operationId`，便于与看板留痕（审计评论）对账。
+   * `ok` / `unbound` / `unchanged` 时给出。
+   */
+  operationId?: string
+  /**
+   * #57 看板留痕结果。**只有在调用方显式给了目标卡快照时才写板**（`applied: true`）；
+   * 没给目标 → `{ cardId: '', applied: false, reason: 'no-target' }`，不落到任何默认卡，
+   * 也不按标题匹配（避免「默认落到某张流程卡」这种误挂）。
+   */
+  boardTrace?: {
+    cardId: string
+    applied: boolean
+    reason?: 'no-target' | 'invalid-target' | 'stale' | 'write-failed'
+  }
+}
+
+/**
  * 手机等别的设备对对话做的改动，主进程转给渲染层同步（chat:remote-change）：
  * read = 已在别处看过（清掉未读红点）；deleted / archived = 已删除 / 归档（正开着就离开）；
  * model = 模型已改（撤掉本地记的模型，以对话里存的为准）。

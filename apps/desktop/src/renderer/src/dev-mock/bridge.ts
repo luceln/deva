@@ -38,6 +38,7 @@
  */
 import {
   CONFIG,
+  MEMBER_SESSIONS,
   MEMBERS,
   MESSAGES,
   MODELS,
@@ -194,10 +195,6 @@ const phoneListeners = new Set<(s: PhoneMockState) => void>()
 const delay = <T,>(v: T, ms = 40): Promise<T> =>
   new Promise((r) => setTimeout(() => r(v), ms))
 
-/** 会话清单：剥掉成员会话（真实主进程的 sessions 不含成员会话，见 SessionMeta.parentId 注释）。 */
-const sessionList = () =>
-  SESSIONS.filter((s) => !s.archived).map((s) => ({ ...s }))
-
 /**
  * 「卡住」红点那条队列项的 `dueAt`：**模块级常量，装载时定一次，之后不再变**。
  *
@@ -332,7 +329,10 @@ function createMockApi(): Record<string, unknown> {
      刷新就丢会让人以为「改了没生效」。落 localStorage，读到坏数据就回落种子。
      v2：旧键里的 models.providers 是历史回写（全 disabled、无模型），会遮住 CONFIG 里
      新配的可用模型；升版本号让新种子生效。旧键保留不删。 */
-  const CONFIG_STORAGE_KEY = 'deva:config-mock:v2'
+  /* v4：模型总览的预览需要多家服务商（正常 / 长名 / 缺密钥各一家）与一个真实默认模型。
+     旧键里 `models` 整段会盖掉新种子（v3 只有一家 DeepSeek、且 `activeModelId` 为 null）——
+     与 v2 同理由，升版本号让新种子生效，旧键保留不删。 */
+  const CONFIG_STORAGE_KEY = 'deva:config-mock:v4'
   const readConfig = (): Record<string, unknown> => {
     try {
       const raw = localStorage.getItem(CONFIG_STORAGE_KEY)
@@ -381,8 +381,62 @@ function createMockApi(): Record<string, unknown> {
      只有 `__externalChange` 会往里 emit，`set` 不 emit —— 与真实主进程「不广播自己写的盘」一致。 */
   const configSubs = new Set<(p: { keys: string[]; source: 'import' | 'external' }) => void>()
   /* 已配置密钥的 providerId。空集合 = 预览里所有服务商都是「未配置密钥」。
-     外部写入用 `secrets.__externalAdd` 模拟，models store 靠窗口重新获得焦点时补读。 */
-  const secretIds = new Set<string>()
+     外部写入用 `secrets.__externalAdd` 模拟，models store 靠窗口重新获得焦点时补读。
+
+     **预览给三家种子密钥**（preview / anthropic / qwen）：模型总览的候选里要有能选的模型，
+     否则一整列都是「这个服务商还没填密钥」，看不出表格本身长什么样。
+     `google` 与旧的 `deepseek` 故意不给 —— 一个演示「服务商在、密钥没填」的失效原因，
+     一个演示候选里「列出来但不可选」的写法。 */
+  const secretIds = new Set<string>(['preview', 'anthropic', 'qwen'])
+  /* 预览态会话清单的**可变副本**：模型总览换模型要真的改掉（否则点完弹回旧值，看不出通没通）。
+     与 messages 同法，深拷贝种子。 */
+  const mockSessions: Array<Record<string, unknown>> = [
+    /* 成员名单挂在主对话上（`ChatSessionMeta.members`）——模型总览按它列出「主对话 + 每位成员」。 */
+    { ...SESSIONS[0], members: MEMBERS },
+    ...SESSIONS.slice(1).map((s) => ({ ...s })),
+    ...MEMBER_SESSIONS.map((s) => ({ ...s }))
+  ]
+  /**
+   * 模型引用能不能用 —— 与主进程 `model-availability.ts` 的**分类口径**一致（只做预览够用的四种）：
+   * missing（服务商或模型不在配置里）/ disabled（服务商停用）/ model-disabled（模型停用）/ nokey（服务商没密钥）。
+   * malformed 也需要：老数据里可能是手改的 `" p:m "` 这种。
+   *
+   * 为什么不复用渲染层的 `findActive`：那是按 store 的 providers 找到模型对象，判不出
+   * 「服务商停用」和「密钥没填」两类不同出路。这里按 config 判，恰好是主进程读的同一份配置。
+   */
+  const availabilityOf = (
+    ref: string
+  ): { ok: boolean; kind?: 'malformed' | 'missing' | 'disabled' | 'model-disabled' | 'nokey' } => {
+    if (!ref) return { ok: true }
+    const trimmed = ref.trim()
+    const at = trimmed.indexOf(':')
+    if (at <= 0 || at === trimmed.length - 1) return { ok: false, kind: 'malformed' }
+    const pid = trimmed.slice(0, at)
+    const mid = trimmed.slice(at + 1)
+    const models = config.models as { providers?: Array<Record<string, unknown>> } | undefined
+    const providers = models?.providers ?? []
+    const p = providers.find((x) => x.id === pid)
+    if (!p) return { ok: false, kind: 'missing' }
+    if (p.enabled === false) return { ok: false, kind: 'disabled' }
+    const m = (p.models as Array<Record<string, unknown>> | undefined)?.find((x) => x.id === mid)
+    if (!m) return { ok: false, kind: 'missing' }
+    if (m.enabled === false) return { ok: false, kind: 'model-disabled' }
+    if (p.apiHost && !secretIds.has(pid)) return { ok: false, kind: 'nokey' }
+    return { ok: true }
+  }
+  /** 会话变更订阅（`chat.onSessionsChanged`）。真主进程每次改会话属性都广播，渲染层据此重拉清单。 */
+  const sessionSubs = new Set<() => void>()
+  /** 只失败一次的会话（演示「部分成功 + 重试」用，见 `chat.setModel`）。 */
+  const failedOnce = new Set<string>()
+  /** 授权开关「写失败一次」的演示位：`__previewAutonomyFailOnce()` 置位，下次 Set 回 ok:false。 */
+  let autonomyFailOnce = false
+  const publishSessions = (): void => {
+    sessionSubs.forEach((f) => f())
+  }
+  /** 授权开关读写定位到的会话行（预览态就是 mockSessions 里那一条）。 */
+  const autonomyRow = (mainId: string): Record<string, unknown> | undefined =>
+    mockSessions.find((x) => x.id === mainId)
+
   /* 预览态会话消息的**可变副本**：重新分析要就地清空/回填结项卡四组，`loadSession` 需反映最新内容。
      深拷贝自 data.ts 的 MESSAGES（只读种子），避免直接改种子污染下次刷新。 */
   const messages: Record<string, unknown[]> = JSON.parse(JSON.stringify(MESSAGES))
@@ -805,7 +859,7 @@ function createMockApi(): Record<string, unknown> {
     },
 
     chat: {
-      listSessions: () => delay(sessionList()),
+      listSessions: () => delay(mockSessions.filter((s) => !s.archived).map((s) => ({ ...s }))),
       /* 会话内容：返回 DisplayMessage[]（形状见 shared/chat-protocol.ts:573）。 */
       loadSession: (id: string) => delay(messages[id] ?? []),
       /* 首次打开会话时主进程会把轮次 id / 开始时刻一起给回来（chat.tsx:1307 解构）。 */
@@ -817,7 +871,12 @@ function createMockApi(): Record<string, unknown> {
         chatEventSubs.add(cb)
         return () => chatEventSubs.delete(cb)
       },
-      onSessionsChanged: noopSub,
+      /* 真订阅：`setModel` 改完会话属性要广播，store 才会重拉清单、模型总览的「当前模型」列才跟着变。
+         原来这里是 noopSub，于是预览里换完模型界面纹丝不动（看着像没生效）。 */
+      onSessionsChanged: (cb: () => void) => {
+        sessionSubs.add(cb)
+        return () => sessionSubs.delete(cb)
+      },
       /* remote-sync.ts:36 直接 `useEffect(() => window.deva.chat.onRemoteChange(...))`。
          不补这个，Proxy 兜底会返回 Promise.resolve(null)，React 拿它当 cleanup 调用 → 整棵树卸载
          （表现为「一点 tab 就白屏」，且报错只有 destroy is not a function，误导性极强）。 */
@@ -829,7 +888,9 @@ function createMockApi(): Record<string, unknown> {
       listAllSessions: () =>
         delay([
           { ...SESSIONS[0], members: MEMBERS },
-          ...SESSIONS.slice(1).map((s) => ({ ...s }))
+          ...SESSIONS.slice(1).map((s) => ({ ...s })),
+          /* 成员会话也在这份全量里（带 parentId + model）——模型总览读它。 */
+          ...MEMBER_SESSIONS.map((s) => ({ ...s }))
         ]),
       send: () => Promise.resolve({ turnId: null }),
       abort: () => Promise.resolve({ ok: true }),
@@ -948,18 +1009,109 @@ function createMockApi(): Record<string, unknown> {
             : ('rejected' as const)
         return Promise.resolve({ ok: true as const, status, toolUseId })
       },
-      setModel: () => Promise.resolve({ ok: true }),
+      /*
+       * 换某个会话的模型并落库（真实现见 main/services/chat.ts 的 setSessionModel：主对话、成员会话都吃，
+       * 成员会话还会记 `modelSet`，此后派任务不再按主对话覆盖）。
+       *
+       * 预览里真的改 `mockSessions` 并广播 —— 否则「点应用 → 表格没变」看不出这条链通没通。
+       *
+       * **`mem_preview_b` 第一次故意失败一次**（原型里也用「一项失败」演出部分成功）：
+       * 不制造一次失败，就永远看不到「部分成功 + 重试失败项」这一屏。第二次会成功，重试路径可验。
+       */
+      setModel: (req: { sessionId: string; modelRef: string }) => {
+        const row = mockSessions.find((x) => x.id === req?.sessionId)
+        if (!row) return Promise.resolve({ ok: false })
+        if (req.sessionId === 'mem_preview_b' && !failedOnce.has(req.sessionId)) {
+          failedOnce.add(req.sessionId)
+          return delay({ ok: false })
+        }
+        row.model = req.modelRef
+        row.updatedAt = Date.now()
+        publishSessions()
+        return delay({ ok: true })
+      },
       setEffort: () => Promise.resolve({ ok: true }),
       createSession: () => Promise.resolve({ id: 'sess_preview_new', error: null }),
       renameSession: () => Promise.resolve({ ok: true }),
       setArchived: () => Promise.resolve({ ok: true }),
       deleteSession: () => Promise.resolve({ ok: true }),
       markRead: () => Promise.resolve({ ok: true }),
-      /* chat.tsx:1430 里 `const list = await scanModelSwap(mainId)` 紧接着读 `list.length`。
-         这个方法不在 mock 里时会被 Proxy 兜底成 Promise.resolve(null)，于是 list 是 null → 崩在 `.length`。
-         真实签名见 preload:936，返回 BrokenRef[]，没有失效引用时就是空数组。 */
-      scanModelSwap: () => Promise.resolve([]),
-      applyModelSwap: () => Promise.resolve({ updated: 0, sessions: [] }),
+      /* 扫本对话（主对话 + 未移除成员）里模型引用失效的会话。形状见 shared/chat-protocol.ts 的 BrokenRef。
+         判据走上面那份 `availabilityOf`（与主进程同一套分类），渲染层不再自己推一遍。 */
+      scanModelSwap: (req: { mainId: string }) => {
+        const mainId = req?.mainId ?? ''
+        const main = mockSessions.find((x) => x.id === mainId)
+        const ids = [mainId, ...((main?.members as Array<{ sessionId: string; removed?: boolean }> | undefined) ?? [])
+          .filter((m) => !m.removed)
+          .map((m) => m.sessionId)]
+        const out = ids.flatMap((id) => {
+          const s = mockSessions.find((x) => x.id === id)
+          if (!s) return []
+          const ref = String(s.model ?? '')
+          const a = availabilityOf(ref)
+          if (a.ok) return []
+          const name =
+            id === mainId
+              ? String(s.title ?? '')
+              : String(
+                  ((main?.members as Array<{ sessionId: string; name: string }> | undefined) ?? []).find(
+                    (m) => m.sessionId === id
+                  )?.name ?? s.title ?? ''
+                )
+          return [{ sessionId: id, name, ref, kind: a.kind }]
+        })
+        return delay(out)
+      },
+      /* 密钥用不了的服务商（全量，不管有没有会话引用它）：候选里把它们名下的模型标成不可选。
+         名字按 preload 的 `chat.blockedProviders`（不是 modelSwapBlockedProviders）。 */
+      blockedProviders: () => {
+        const models = config.models as { providers?: Array<Record<string, unknown>> } | undefined
+        return Promise.resolve(
+          (models?.providers ?? [])
+            .filter((p) => p.purpose !== 'design' && p.enabled !== false && p.apiHost && !secretIds.has(String(p.id)))
+            .map((p) => ({ id: String(p.id), kind: 'nokey' as const }))
+        )
+      },
+      applyModelSwap: () => Promise.resolve({ changed: [], skipped: [], failed: [] }),
+      /*
+       * #44 会话级授权开关（真实现见 main/services/member-model-autonomy.ts）。预览里存在会话属性上，
+       * 读默认 false；Set 真写 `mockSessions` 并广播，界面读回、开关翻转才成立。
+       * `__previewAutonomyFailOnce()` 让下一次 Set 回 ok:false，验失败保留原值 + toast。
+       */
+      memberModelAutonomyGet: (mainId: string) =>
+        delay(autonomyRow(mainId)?.memberModelAutonomy === true),
+      memberModelAutonomySet: (req: { mainId: string; enabled: boolean }) => {
+        const row = autonomyRow(req?.mainId ?? '')
+        if (!row) return delay({ ok: false })
+        if (autonomyFailOnce) {
+          autonomyFailOnce = false
+          return delay({ ok: false })
+        }
+        row.memberModelAutonomy = req?.enabled === true
+        publishSessions()
+        return delay({ ok: true })
+      },
+      __previewAutonomyFailOnce: () => {
+        autonomyFailOnce = true
+        return Promise.resolve(true)
+      },
+      /*
+       * **只在预览存在**：演一个成员「正在运行」，验模型总览里那行禁用 + 「运行中」状态。
+       * 用法（5173 控制台）：`window.deva.chat.__previewRunning('mem_preview_qa', true)`。
+       * 走真实事件通道（`turn_start` / `done`），store 的 `sessionStates[].streaming` 才会变 ——
+       * 直接改渲染层状态就验不到「别的入口也按同一份活动态禁用」这条。
+       */
+      __previewRunning: (sessionId: string, running = true) => {
+        if (running) {
+          chatEmit({
+            sessionId,
+            event: { type: 'turn_start', user: { text: '正在执行任务…', attachments: [] } }
+          })
+        } else {
+          chatEmit({ sessionId, event: { type: 'done' } })
+        }
+        return Promise.resolve(running)
+      },
       attachmentImage: () => Promise.resolve(null)
     },
 

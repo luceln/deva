@@ -149,6 +149,11 @@ const CATALOG: Record<string, ToolTraits> = {
   member_stop: { subagent: false, member: false },
   member_status: { subagent: false, member: false },
   /*
+   * #44：AI 按任务切换**成员**模型。只对主对话有意义（成员会话不该改自己或别的成员的模型，边界同上面几条）；
+   * 无人值守回合不给——授权开关是用户在界面上的显式动作，定时任务里无法得到，且改模型属于会影响后续行为的写操作。
+   */
+  set_member_model: { subagent: false, unattended: false, member: false },
+  /*
    * W4：根会话读过改动后提交「能不能合」的判断。只有主对话有 reports 边车（chat-store.ts）与
    * 「最新一条待判断的回传」上下文，别处调它只会写坏数据或报「没有待判断的交差」。
    *

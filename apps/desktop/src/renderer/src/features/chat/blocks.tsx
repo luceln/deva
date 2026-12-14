@@ -143,6 +143,8 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   member_send: { key: 'memberSend', icon: Send },
   member_stop: { key: 'memberStop', icon: CircleStop },
   member_status: { key: 'memberStatus', icon: UsersRound },
+  // #44：AI 按任务把一个成员换到更合适的模型（服务层按授权开关判定）。
+  set_member_model: { key: 'setMemberModel', icon: ArrowRightLeft },
   read_main: { key: 'readMain', icon: MessagesSquare },
   report_to_main: { key: 'reportToMain', icon: Forward },
   reply_task: { key: 'replyTask', icon: MessageSquareReply },

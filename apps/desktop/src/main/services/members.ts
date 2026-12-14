@@ -557,7 +557,9 @@ export const MEMBER_SIDE_TOOLS = new Set(['read_main', 'report_to_main', 'reply_
  */
 export const DEFERRED_MEMBER_TOOLS: Record<string, string> = {
   member_send: '把任务（或对上次结果的修改意见）交给一个项目成员，成员在后台完成。',
-  member_status: '查看项目成员的当前状态与最近一次结论。'
+  member_status: '查看项目成员的当前状态与最近一次结论。',
+  set_member_model:
+    '把一个成员按任务需要换到更合适的模型（仅在本对话授权 AI 自主切换成员模型时生效）。'
 }
 
 /**
@@ -644,6 +646,36 @@ export function mainMemberTools(): ToolSpec[] {
       inputSchema: {
         type: 'object',
         properties: { member: { type: 'string', description: '可选：只看这个成员；省略则看全部成员。' } }
+      }
+    },
+    {
+      name: 'set_member_model',
+      description:
+        '把一个成员换到更合适的模型（按这项任务的能力 / 成本需要）。' +
+        '只有本对话已授权「允许 AI 自主切换成员模型」时才会生效；未授权会被拒绝（那时请让用户决定，不要反复尝试）。' +
+        '只改这个成员的模型，不动你自己（主对话）的模型、全局默认和角色偏好；换完从它下一轮开始生效，不影响正在进行的这一轮。' +
+        '目标必须是已配置且当前可用的模型（用 providerId:modelId 的引用）；已经是这个模型时无需调用。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          member: { type: 'string', description: '成员名（见【成员名单】）。' },
+          model: {
+            type: 'string',
+            description: '要换成的模型引用 `providerId:modelId`（从已配置的可用模型里选）。'
+          },
+          target: {
+            type: 'object',
+            description:
+              '可选：这次切换是为了哪张**工作项（item）卡**。给了就在那张卡上留一条带 operationId 的留痕；' +
+              '不给就不写看板（绝不默认落到某张流程卡，也不按标题匹配）。只填 board_get 读到的 cardId 与 revision。',
+            properties: {
+              cardId: { type: 'string', description: '目标工作项卡的 id。' },
+              revision: { type: 'number', description: '读卡时看到的 revision。' }
+            },
+            required: ['cardId']
+          }
+        },
+        required: ['member', 'model']
       }
     },
     {

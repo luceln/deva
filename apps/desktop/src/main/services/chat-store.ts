@@ -104,6 +104,13 @@ export interface StoredSession {
    */
   archived?: boolean
   /**
+   * 「允许 AI 按任务自主切换本对话成员模型」的授权开关（#44）。缺省 = 关闭。
+   *
+   * 只存一个布尔、只在本对话生效：不连带主对话模型、全局默认、角色偏好。关闭只阻止新的自主切换，
+   * 不回滚已经换过的。判定在服务层读它（见 member-model-autonomy.ts），不靠提示词。
+   */
+  memberModelAutonomy?: boolean
+  /**
    * 项目成员名单（主对话上；见 services/members.ts）。存在对话属性里而不在消息里：压缩、按轮删除都不影响；
    * 移除只做标记（removed），成员会话保留。缺省 = 没有成员。
    */
