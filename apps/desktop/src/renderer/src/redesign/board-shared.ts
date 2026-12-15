@@ -7,7 +7,7 @@
  * 纯逻辑，不 import 任何 React / 产品组件，便于单独看清单条规则。
  */
 import type { BoardCard, BoardColumn, BoardDecision } from '../../../shared/board-protocol'
-import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
+import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
 /* 留痕缺口的判定只在主进程写一份，这里直接复用（`board-record-gaps.ts` 是纯函数、不碰 fs / electron）。
  * 区块级状态（哪块空、多久没动）同理：`blockLastAt` / `cardLastAt` 也在那边算，
  * 因为 `board_get` 回执要用同一把尺子给 AI 报「每个页签空没空、多久没动」。 */
@@ -87,21 +87,20 @@ export function isLastColumn(col: RendererColumn): boolean {
 /* ══════════════════════ 层级：归类 / 需求（Deva-36） ══════════════════════ */
 
 /**
- * 这张卡是不是**归类**（原「父卡」）。判据是显式字段 `cardType`，**不看它有没有子卡**。
+ * 这张卡是不是**归类**（原「父卡」）。
  *
- * 为什么从「有子卡」改成字段（Deva-36 第十四批，见
+ * 判据与主进程共用 `shared/board-protocol.ts` 的 `effectiveCardType`：显式 `cardType`
+ * 优先；老数据缺失时按「有没有子卡」推断（有子卡按归类，否则工作项）。调用方传
+ * `hasChildren(card, allCards)` 的结果，避免两边各写一套在旧数据上打架。
+ *
+ * 为什么不只看子卡数（Deva-36 第十四批，见
  * `notes/implemented/2026-12-11-board-category-separation.md`）：派生式身份会**漂移** ——
  * 同一张卡今天没子卡就进列当普通卡，明天挂了子卡就出列变左栏的归类；把最后一张子卡移走，
  * 它当场从左栏消失、带着旧 `column` 跳回列里（用户看到的「普通卡跟归类混杂在一起」）。
  * 8 个主流工具里 0 个用「有无子项」决定对象身份，容器一律不进工作项列表。
- *
- * **缺失即工作项**：`cardType` 目前是可选字段（接主进程时改必有），不写 `?? 'item'` 兜底 ——
- * `=== 'category'` 这一句已经覆盖了缺失的情形，再兜一层只是多一种写法。
- *
- * 接主进程后改成 import `main/` 的同名判据，删掉这里。
  */
-export function isCategory(card: BoardCard): boolean {
-  return card.cardType === 'category'
+export function isCategory(card: BoardCard, withKids: boolean): boolean {
+  return effectiveCardType(card, withKids) === 'category'
 }
 
 /**

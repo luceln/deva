@@ -112,11 +112,6 @@ export function ChildRow({
 }): React.JSX.Element {
   const { t } = useI18n()
   const s = (card.childState ?? 'pending') as ChildState
-  const [menuOpen, setMenuOpen] = useState(false)
-  /* 浮层锚点是**按钮本身**（`useAnchoredPopover` 收 HTMLElement）：它自己量位置、
-     自己管点外关闭与 Esc，不必在这里再算坐标。 */
-  const btnRef = useRef<HTMLButtonElement | null>(null)
-  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   /* 搁置：「原状态」是**读 state 得来的**，不是另存快照 —— 解冻后什么都不用恢复
      （3a 的 §「恢复原状态是个伪动作」）。
      ⚠️ 但**行内只写「已搁置」**，「原：X」放在 `title` 里。
@@ -127,14 +122,6 @@ export function ChildRow({
   const label = card.shelvedAt ? t('cf.board.kidShelved') : stateText
   const hint = card.shelvedAt ? fill(t('cf.board.kidShelvedFrom'), { state: stateText }) : undefined
   const shelved = !!card.shelvedAt
-  /* 搁置中的卡**不许改状态**（`board-child.ts:78` 同口径），所以菜单入口直接不出现——
-     让用户点开再被拒，不如一开始就不给。 */
-  const canSetState = !!onSetState && !shelved
-  const openMenu = (): void => {
-    if (!btnRef.current) return
-    setMenuAnchor(btnRef.current)
-    setMenuOpen(true)
-  }
   return (
     <div className={`${stateClass(s)}${shelved ? ' is-shelved' : ''}`}>
       <button
@@ -158,41 +145,71 @@ export function ChildRow({
       </button>
       {/* 行内动作：只在详情页出现（卡面不传回调）。放 `order: -1` 之后、状态词之前，
           视觉上是「（入口）状态 标题」，与状态列左对齐的版式一致。 */}
-      {(canSetState || onSetShelved) && (
-        <span className="bd__kidacts">
-          {canSetState && (
-            <button
-              ref={btnRef}
-              type="button"
-              className="btn btn--sm btn--ghost bd__kidact"
-              onClick={(e) => {
-                e.stopPropagation()
-                openMenu()
-              }}
-              title={t('cf.board.kidStateMenu')}
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-            >
-              <ChevronDown size={12} aria-hidden />
-            </button>
-          )}
-          {onSetShelved && (
-            <button
-              type="button"
-              className="btn btn--sm btn--ghost bd__kidact"
-              onClick={(e) => {
-                e.stopPropagation()
-                onSetShelved(card.id, !shelved)
-              }}
-            >
-              {shelved ? t('cf.board.kidUnshelve') : t('cf.board.kidShelve')}
-            </button>
-          )}
-        </span>
-      )}
+      <KidStateActions card={card} onSetState={onSetState} onSetShelved={onSetShelved} />
       <span className="bd__kidstate" title={hint}>
         {label}
       </span>
+    </div>
+  )
+}
+
+/**
+ * 子卡行内动作（改状态 / 搁置）。`ChildRow` 与归类详情子卡列表共用一份：
+ * 状态菜单的浮层、已搁置时禁改状态的口径只写一处。
+ */
+export function KidStateActions({
+  card,
+  onSetState,
+  onSetShelved
+}: {
+  card: BoardCard
+  onSetState?: (id: string, state: ChildState) => void
+  onSetShelved?: (id: string, shelved: boolean) => void
+}): React.JSX.Element | null {
+  const { t } = useI18n()
+  const s = (card.childState ?? 'pending') as ChildState
+  const shelved = !!card.shelvedAt
+  const [menuOpen, setMenuOpen] = useState(false)
+  /* 浮层锚点是**按钮本身**（`useAnchoredPopover` 收 HTMLElement）：它自己量位置、
+     自己管点外关闭与 Esc，不必在这里再算坐标。 */
+  const btnRef = useRef<HTMLButtonElement | null>(null)
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  /* 搁置中的卡**不许改状态**（`board-child.ts:78` 同口径），所以菜单入口直接不出现——
+     让用户点开再被拒，不如一开始就不给。 */
+  const canSetState = !!onSetState && !shelved
+  if (!canSetState && !onSetShelved) return null
+  return (
+    <span className="bd__kidacts">
+      {canSetState && (
+        <button
+          ref={btnRef}
+          type="button"
+          className="btn btn--sm btn--ghost bd__kidact"
+          onClick={(e) => {
+            e.stopPropagation()
+            if (!btnRef.current) return
+            setMenuAnchor(btnRef.current)
+            setMenuOpen(true)
+          }}
+          title={t('cf.board.kidStateMenu')}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+        >
+          <ChevronDown size={12} aria-hidden />
+        </button>
+      )}
+      {onSetShelved && (
+        <button
+          type="button"
+          className="btn btn--sm btn--ghost bd__kidact"
+          onClick={(e) => {
+            e.stopPropagation()
+            onSetShelved(card.id, !shelved)
+          }}
+        >
+          {shelved ? t('cf.board.kidUnshelve') : t('cf.board.kidShelve')}
+        </button>
+      )}
       {menuOpen && menuAnchor && (
         <KidStateMenu
           anchor={menuAnchor}
@@ -204,7 +221,7 @@ export function ChildRow({
           onClose={() => setMenuOpen(false)}
         />
       )}
-    </div>
+    </span>
   )
 }
 

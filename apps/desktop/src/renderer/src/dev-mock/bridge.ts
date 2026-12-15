@@ -55,6 +55,7 @@ import { COMMIT_MANY } from './board-commits-many'
    界面按它决定卡进不进列，mock 按它决定拦不拦换列。两边各写一套
    就会出现「mock 允许拖、界面里那张卡不在任何列」这种对不上的现象。 */
 import { hasChildren } from '../redesign/board-shared'
+import { effectiveCardType } from '../../../shared/board-protocol'
 /* 事项总览的假数据按真实协议类型给出（`shared/items-overview.ts`）：
    协议加字段时这里会编译报错，不会悄悄造出一份形状过时的假数据。 */
 import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared/items-overview'
@@ -530,12 +531,16 @@ function createMockApi(): Record<string, unknown> {
   const correctionIdOf = (kind: string, item: Record<string, unknown>): string =>
     kind === 'commit' ? String(item.sha ?? '') : String(item.id ?? '')
 
+  /** 与界面 / 主进程同一条有效类型判据：显式 `cardType` 优先，老数据缺省时看有无子卡。 */
+  const effectiveTypeOf = (card: Record<string, unknown>): 'category' | 'item' =>
+    effectiveCardType(card as { cardType?: 'category' | 'item' }, hasChildren(card, boardCards))
+
   /**
    * 结项准入（`board-child.ts:279` 的 `closeoutGate`）。**逐条照抄，拒绝文案也是原文。**
    *
    * 两道门：
    * 1. **留痕要齐**：决策 / 验收 / 提交各 ≥1（`board-record-gaps.ts:89` 的 `missingCoreRecords`）。
-   *    两条豁免：**有子卡的卡**（容器，账在子卡上）、**`childState === 'dropped'`**（决定不做）。
+   *    两条豁免：**归类**（容器，账在子卡上）、**`childState === 'dropped'`**（决定不做）。
    * 2. **子卡全结算**：活子卡（未结项、不在回收站）必须全 `done` / `dropped`。
    *
    * 主进程改了这里，`closeout` / 未来的子卡结项入口都要跟上——判据在
@@ -543,7 +548,7 @@ function createMockApi(): Record<string, unknown> {
    */
   const closeoutGate = (card: Record<string, unknown>): { ok: true } | { ok: false; message: string } => {
     const count = (v: unknown): number => (Array.isArray(v) ? v.length : 0)
-    const isParent = boardCards.some((c) => c.parentId === card.id)
+    const isParent = effectiveTypeOf(card) === 'category'
     const isDropped = card.childState === 'dropped'
     if (!isParent && !isDropped) {
       const missing: string[] = []
@@ -1532,8 +1537,8 @@ function createMockApi(): Record<string, unknown> {
         return Promise.resolve(okCard(next))
       },
       /*
-       * 子卡状态 / 搁置。**真后端还没有这个 IPC（`board_child_state` 工具已有、IPC 通道没有），
-       * mock 先行**，签名按任务口径 `{ cardId, state? | shelved? }`。
+       * 子卡状态 / 搁置。真机走 `taskboard:child-state`，preload 暴露 `board.childState`；
+       * 这里保持同名同形，签名 `{ cardId, state? | shelved? }`。
        *
        * 校验逐条照抄 `main/services/board-child.ts`，包括拒绝文案：
        * - 不是子卡 → `invalid`「这张卡不是子卡（没有 parentId）…」（board-child.ts:62）
@@ -1542,6 +1547,8 @@ function createMockApi(): Record<string, unknown> {
        *   注意主进程的顺序：先判四态、后判搁置，所以「搁置中 + 传个非法状态」报的是状态非法。
        * - 改成同一个状态 → **照常成功**（幂等，board-child.ts:52）
        * - 搁置：幂等时**不刷新时间戳**、不落盘（board-child.ts:120）；`childState` 一个字都不动。
+       * - `state` 与 `shelved` 同时传 → `invalid`（与工具层 `runBoardChildState` 同口径，
+       *   不能静默挑一个）。
        *
        * **两处与主进程的差异，都是我特意没复刻的**：
        * ① 主进程 `writableCard` 会拦「已结项 / 在回收站里」（board-store.ts:565），mock 没有结项中的
@@ -1563,6 +1570,14 @@ function createMockApi(): Record<string, unknown> {
             ok: false as const,
             reason: 'invalid',
             message: '这张卡在回收站里，先恢复再操作',
+            card: cur
+          })
+        if (arg?.state !== undefined && arg?.shelved !== undefined)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message:
+              'state 与 shelved 只能给一个：state 是「做到哪」（做完了 / 不做了），shelved 是「先不做」。',
             card: cur
           })
         if (!cur.parentId)
@@ -1603,7 +1618,8 @@ function createMockApi(): Record<string, unknown> {
         return Promise.resolve(okCard(next))
       },
       /*
-       * 改归属（拖进 / 拖出归类）。**真后端还没有这个 IPC，mock 先行。**
+       * 改归属（拖进 / 拖出归类）。真机走 `taskboard:assign-child`，preload 暴露
+       * `board.assignChild`；这里保持同名同形。
        *
        * 主进程建子卡走 `createCard({ parentId })`（board-card.ts:175 一段），那里对新子卡的
        * 归一规则我在这里照抄：
@@ -1613,7 +1629,7 @@ function createMockApi(): Record<string, unknown> {
        *
        * 三条校验，缺一条都会造出界面上没法解释的数据：
        * ① 目标归类必须存在、且**自己不是子卡**（协议只准一层，parentId 指向的卡不能有父）；
-       * ② 不许挂到自己身上；③ 自己**已经有子卡时不许再挂上去**（它已经是归类了）。
+       * ② 不许挂到自己身上；③ 自己已经是归类时不许再挂上去（判据走 `effectiveCardType`）。
        */
       assignChild: (arg: { cardId?: string; parentId?: string | null }) => {
         const cur = cardById(String(arg?.cardId ?? ''))
@@ -1658,11 +1674,11 @@ function createMockApi(): Record<string, unknown> {
             message: '只能挂到一张不属于任何归类的卡下面（父子只有一层）',
             card: cur
           })
-        if (hasChildren(cur, boardCards))
+        if (hasChildren(cur, boardCards) || effectiveTypeOf(cur) === 'category')
           return Promise.resolve({
             ok: false as const,
             reason: 'invalid',
-            message: '这张卡自己名下有子卡，不能再挂到别的归类下',
+            message: '这张卡自己是归类（名下已有子卡），不能再挂到别的归类下',
             card: cur
           })
         const siblings = boardCards.filter((c) => c.parentId === pid && c.id !== cur.id)

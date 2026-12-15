@@ -47,6 +47,7 @@ import {
   RENDERER_COLUMN_ORDER,
   cardLastAt,
   categoryProgress,
+  hasChildren,
   isCategory,
   isLastColumn,
   isCancelColumn,
@@ -453,7 +454,10 @@ export function BoardPane({
    *  **拒绝理由优先用后端给的那句话**（`BoardWriteResult.message`）：主进程的拒绝文案是
    *  按场景写的（「只能在『实现中』结项（当前在『待澄清』）」「还有 2 张子卡未完成（#71 等）」），
    *  比 `failKey` 那条通用兜底有用得多——用户看了要知道下一步该做什么。
-   *  `failKey` 只在后端没给话时兜底（`not-found` 之外的罕见路径）。 */
+   *  `failKey` 只在后端没给话时兜底（`not-found` 之外的罕见路径）。
+   *
+   *  `write-failed` 也返回 `false`：内存已改但没存盘，调用方不该再弹成功提示
+   *  （否则同一次操作会出现「警告 + 成功」两条 toast）。 */
   const applyWrite = useCallback(
     (
       r: { ok: boolean; card?: unknown; reason?: string; message?: string },
@@ -466,7 +470,7 @@ export function BoardPane({
       if (r.reason === 'write-failed' && r.card) {
         void reload()
         toast.show({ variant: 'warning', message: t('cf.board.confirmFailed') })
-        return true
+        return false
       }
       /* `conflict` 不是「你操作错了」，是「状态已变」——语气用 warning，与「撤销过期」一致。 */
       toast.show({
@@ -476,6 +480,22 @@ export function BoardPane({
       return false
     },
     [reload, t, toast]
+  )
+
+  /** 写调用统一兜底：结果走 `applyWrite`，IPC reject 也弹同口径错误 toast，不再静默 reject。 */
+  const applyWriteAsync = useCallback(
+    async (
+      write: () => Promise<{ ok: boolean; card?: unknown; reason?: string; message?: string }>,
+      failKey: string
+    ): Promise<boolean> => {
+      try {
+        return applyWrite(await write(), failKey)
+      } catch {
+        toast.show({ variant: 'error', message: t(failKey) })
+        return false
+      }
+    },
+    [applyWrite, t, toast]
   )
 
   /* 基础集合：本板 + 全局「草稿卡是否显示」。 */
@@ -536,7 +556,7 @@ export function BoardPane({
   )
 
   /**
-   * 归类 = `cardType === 'category'` 且与当前看板**同一 kind**（Deva-36 第十四批 + 十六批补）。
+   * 归类 = 有效类型为 `'category'` 且与当前看板**同一 kind**（Deva-36 第十四批 + 十六批补）。
    * 归类**不进列**：它是「装需求的口袋」，自己不处在任何工作流阶段上。左栏单列一组，
    * 点开看它名下的需求。
    *
@@ -549,22 +569,22 @@ export function BoardPane({
    * 身份是字段、不是派生值，子卡被全部移走也不会让归类掉回列里。
    */
   const categories = useMemo(
-    () => projectCards.filter((c) => isCategory(c) && c.kind === kind),
+    () => projectCards.filter((c) => isCategory(c, hasChildren(c, projectCards)) && c.kind === kind),
     [projectCards, kind]
   )
 
   const byColumn = useMemo(() => {
     const map = {} as Record<RendererColumn, BoardCard[]>
     for (const col of RENDERER_COLUMN_ORDER) map[col] = []
-    /* 列里只放**工作项**（`cardType !== 'category'`）：子卡与独立卡都算工作项，
-       归类**永远**不进列（Deva-36 第十四批）。以前按「有没有子卡」判，于是把最后一张
-       子卡移走后归类会带着旧 `column` 跳回列里；现在身份是字段，移空也还是归类。 */
+    /* 列里只放**工作项**（有效类型不是归类）：子卡与独立卡都算工作项，
+       归类**永远**不进列（Deva-36 第十四批）。老数据缺 `cardType` 时由
+       `effectiveCardType` 按有无子卡推断，显式标了归类的卡移空也还是归类。 */
     for (const c of visible) {
-      if (c.cardType === 'category') continue
+      if (isCategory(c, hasChildren(c, projectCards))) continue
       map[c.column as RendererColumn]?.push(c)
     }
     return map
-  }, [visible])
+  }, [visible, projectCards])
 
   /**
    * 归类 id → 它的子卡（按 childOrder，缺省回落 seq）。只算归类下的，不管筛选。
@@ -713,7 +733,7 @@ export function BoardPane({
         : undefined
 
   const fullDetail = screen?.kind === 'detail' && openCard !== undefined &&
-    (detailExpanded || !canInspect || openCard.cardType === 'category')
+    (detailExpanded || !canInspect || isCategory(openCard, hasChildren(openCard, cards)))
   /* 检查栏保留导航，只有完整详情、提交与归档占满主区；与外壳第二列及拖动手柄同步。 */
   const fullWidth =
     fullDetail || screen?.kind === 'archive' ||
@@ -738,8 +758,9 @@ export function BoardPane({
       left: el?.scrollLeft ?? 0,
       cols: [...(el?.querySelectorAll('.bd__colbody__scroller') ?? [])].map((c) => c.scrollTop)
     }
+    const target = cards.find((c) => c.id === id)
     const landingTab: BoardCardTab =
-      tab ?? (cards.find((c) => c.id === id)?.cardType === 'category' ? 'kids' : 'desc')
+      tab ?? (target && isCategory(target, hasChildren(target, cards)) ? 'kids' : 'desc')
     /* 父卡里点子卡属于详情内部下钻，保留最初触发详情的那张卡用于最终返回还焦。 */
     if (!fromParentId) rememberDetailTrigger(id)
     setDetailTab(id, landingTab)
@@ -1026,14 +1047,18 @@ export function BoardPane({
    * 拒绝理由照用后端那句（「这张子卡已搁置，先解冻再改状态」），不换成通用文案。
    */
   async function setKidState(kidId: string, state: BoardKidState): Promise<void> {
-    const r = await boardWindowApi().childState({ cardId: kidId, state })
-    applyWrite(r as { ok: boolean; card?: unknown; reason?: string; message?: string }, 'cf.board.kidStateFailed')
+    await applyWriteAsync(
+      () => boardWindowApi().childState({ cardId: kidId, state }),
+      'cf.board.kidStateFailed'
+    )
   }
 
   /** 搁置 / 解冻一张子卡。`childState` 不动（「原状态」读它得来，不另存快照）。 */
   async function setKidShelved(kidId: string, shelved: boolean): Promise<void> {
-    const r = await boardWindowApi().childState({ cardId: kidId, shelved })
-    applyWrite(r as { ok: boolean; card?: unknown; reason?: string; message?: string }, 'cf.board.kidStateFailed')
+    await applyWriteAsync(
+      () => boardWindowApi().childState({ cardId: kidId, shelved }),
+      'cf.board.kidStateFailed'
+    )
   }
 
   /**
@@ -1057,21 +1082,22 @@ export function BoardPane({
     const parent = cards.find((c) => c.id === parentId)
     const moved = cards.find((c) => c.id === cardId)
     if (column && moved && moved.column !== column) {
-      const r = await boardApi().setColumn(
-        cardId,
-        column as BoardColumn,
-        isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
+      const ok = await applyWriteAsync(
+        () =>
+          boardApi().setColumn(
+            cardId,
+            column as BoardColumn,
+            isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
+          ),
+        'cf.board.setColumnFailed'
       )
-      if (!applyWrite(r, 'cf.board.setColumnFailed')) return
+      if (!ok) return
     }
-    const r = await boardWindowApi().assignChild({ cardId, parentId })
-    if (
-      !applyWrite(
-        r as { ok: boolean; card?: unknown; reason?: string; message?: string },
-        'cf.board.assignFailed'
-      )
+    const ok = await applyWriteAsync(
+      () => boardWindowApi().assignChild({ cardId, parentId }),
+      'cf.board.assignFailed'
     )
-      return
+    if (!ok) return
     toast.show({
       variant: 'success',
       message: fill(t('cf.board.assignDone'), {
@@ -1090,14 +1116,11 @@ export function BoardPane({
    * 两个入口都走这里：卡面 ⋯ 菜单、详情页「归属」行的 `×`。
    */
   async function detachFromCategory(cardId: string): Promise<void> {
-    const r = await boardWindowApi().assignChild({ cardId, parentId: null })
-    if (
-      !applyWrite(
-        r as { ok: boolean; card?: unknown; reason?: string; message?: string },
-        'cf.board.detachFailed'
-      )
+    const ok = await applyWriteAsync(
+      () => boardWindowApi().assignChild({ cardId, parentId: null }),
+      'cf.board.detachFailed'
     )
-      return
+    if (!ok) return
     toast.show({ variant: 'success', message: t('cf.board.detachDone') })
   }
 
@@ -1105,8 +1128,8 @@ export function BoardPane({
    * 打开「新建卡」对话框。`forParentId` 非空 = 这次建的是**那张卡的子卡**
    * （详情页标题下「+ 添加子卡」的唯一入口）。
    *
-   * 子卡建好后父卡就「有子卡」了，于是它自己变成归类：从列里消失、出现在左栏归类组。
-   * 这不是另设一个「转成归类」的动作，而是 `isCategory()` = 有子卡的直接结果。
+   * 子卡建好后，老数据缺 `cardType` 的父卡会被 `effectiveCardType` 按「有子卡」推断成归类：
+   * 从列里消失、出现在左栏归类组；显式标了 `cardType` 的卡以字段为准。
    */
   /**
    * 「添加子卡」弹层：目标归类 id。`null` = 关着。
@@ -1136,7 +1159,10 @@ export function BoardPane({
     return projectCards
       .filter(
         (c) =>
-          c.cardType !== 'category' && c.id !== addingKidFor && c.parentId !== addingKidFor && !c.closedAt
+          !isCategory(c, hasChildren(c, projectCards)) &&
+          c.id !== addingKidFor &&
+          c.parentId !== addingKidFor &&
+          !c.closedAt
       )
       .sort((a, b) => cardLastAt(b) - cardLastAt(a))
       .map((card) => ({ card, parentSeq: parentsOf.get(card.id)?.seq }))
@@ -1151,16 +1177,19 @@ export function BoardPane({
   async function attachKids(parentId: string, ids: string[]): Promise<void> {
     if (ids.length === 0) return
     setAddingKidBusy(true)
-    for (const id of ids) {
-      const r = await boardWindowApi().assignChild({ cardId: id, parentId })
-      if (!applyWrite(r as { ok: boolean; card?: unknown; reason?: string; message?: string }, 'cf.board.assignFailed')) {
-        setAddingKidBusy(false)
-        return
+    try {
+      for (const id of ids) {
+        const ok = await applyWriteAsync(
+          () => boardWindowApi().assignChild({ cardId: id, parentId }),
+          'cf.board.assignFailed'
+        )
+        if (!ok) return
       }
+      setAddingKidFor(null)
+      toast.show({ variant: 'success', message: fill(t('cf.board.catdAddDone'), { n: String(ids.length) }) })
+    } finally {
+      setAddingKidBusy(false)
     }
-    setAddingKidBusy(false)
-    setAddingKidFor(null)
-    toast.show({ variant: 'success', message: fill(t('cf.board.catdAddDone'), { n: String(ids.length) }) })
   }
 
   function openCreate(forParentId: string | null = null): void {
@@ -1183,7 +1212,7 @@ export function BoardPane({
   async function dissolveCategoryWithConfirm(categoryId: string): Promise<void> {
     const cat = categories.find((c) => c.id === categoryId)
     const kids = childrenOf.get(categoryId) ?? []
-    /* 空归类是正常状态（第十四批起身份由 `cardType` 定，不看有没有子卡）；左栏对 0 子卡
+    /* 空归类是正常状态（有效类型由 `effectiveCardType` 判，不看有没有子卡）；左栏对 0 子卡
        不渲染「解散」入口，这里再挡一次，避免从别处调用时弹一个「解散 0 项」的空确认。 */
     if (!cat || kids.length === 0) return
     const ok = await dialog.confirm({
@@ -1193,14 +1222,11 @@ export function BoardPane({
     })
     if (!ok) return
     for (const kid of kids) {
-      const r = await boardWindowApi().assignChild({ cardId: kid.id, parentId: null })
-      if (
-        !applyWrite(
-          r as { ok: boolean; card?: unknown; reason?: string; message?: string },
-          'cf.board.dissolveFailed'
-        )
+      const ok = await applyWriteAsync(
+        () => boardWindowApi().assignChild({ cardId: kid.id, parentId: null }),
+        'cf.board.dissolveFailed'
       )
-        return
+      if (!ok) return
     }
     toast.show({
       variant: 'success',
@@ -1397,10 +1423,7 @@ export function BoardPane({
           const r = await boardApi().create({
             title: input.title,
             kind: input.kind,
-            /* `cardType` 目前**没有** preload 参数位（接主进程时一起加，见
-               `dev-mock/bridge.ts` 里那条注释），所以这里按协议形状透传、由 mock 接住；
-               真机上它会被 preload 的安全过滤丢掉，届时建出来一律是工作项。 */
-            ...({ cardType: input.cardType } as Record<string, unknown>),
+            cardType: input.cardType,
             column: 'clarify',
             draft: input.draft,
             creator: { id: userId, name: t('cf.localUser') },
@@ -1426,14 +1449,27 @@ export function BoardPane({
                **失败必须说出来**：卡已经建出来了，静默会让用户以为「没建」或「已挂上」，
                实际上它现在是一张独立的普通卡，还躺在列表里。 */
             if (creatingParentId) {
-              const a = await boardWindowApi().assignChild({
-                cardId: created.id,
-                parentId: creatingParentId
-              })
-              applyWrite(
-                a as { ok: boolean; card?: unknown; reason?: string; message?: string },
-                'cf.board.assignFailed'
-              )
+              try {
+                const a = await boardWindowApi().assignChild({
+                  cardId: created.id,
+                  parentId: creatingParentId
+                })
+                if (a.ok) {
+                  void reload()
+                } else {
+                  const reason = a.message?.trim() || t('cf.board.assignFailed')
+                  toast.show({
+                    variant: a.reason === 'conflict' || a.reason === 'write-failed' ? 'warning' : 'error',
+                    message: fill(t('cf.board.assignAfterCreateFailed'), { reason })
+                  })
+                  if (a.reason === 'write-failed') void reload()
+                }
+              } catch {
+                toast.show({
+                  variant: 'error',
+                  message: fill(t('cf.board.assignAfterCreateFailed'), { reason: t('cf.board.assignFailed') })
+                })
+              }
             }
             /* 新建的卡必然是草稿（`draft` 默认 true），而草稿可能被设置藏起来。
                先保证它可见，否则用户会「进了详情页，返回却找不到这张卡」。 */
@@ -1462,6 +1498,7 @@ export function BoardPane({
       else backToBoard()
     }
     const newCardDialog = renderNewCardDialog()
+    const categoryCard = isCategory(card, hasChildren(card, cards))
     /* 归档只读详情整屏替换看板，用 main 作为主区地标；普通卡详情仍由 BoardWorkspace 的 main 承载。 */
     const DetailRoot = isArchiveReadOnly ? 'main' : 'div'
 
@@ -1476,7 +1513,7 @@ export function BoardPane({
           readOnly={isArchiveReadOnly}
           /* 页签按卡记忆：这张卡自己的记录，没看过就给默认「描述」。
              **父子互不影响**：子卡里切到「决策」写的是子卡那条，父卡那条不动。 */
-          tab={detailTabOf(card.id, Boolean(card.closedAt), card.cardType === 'category')}
+          tab={detailTabOf(card.id, Boolean(card.closedAt), categoryCard)}
           onTabChange={(tab) => setDetailTab(card.id, tab)}
           kids={isArchiveReadOnly ? [] : (childrenOf.get(card.id) ?? [])}
           /* 子卡详情头部的「↳ 属于 #7 …」。归档只读态不传：归档视图里父卡可能不在，
@@ -1485,18 +1522,18 @@ export function BoardPane({
           /* 归属行的 `×` = 移出归类。归档只读态不给（那里一个字都不许改）。 */
           onDetach={isArchiveReadOnly ? undefined : () => void detachFromCategory(card.id)}
           /* 「+ 添加子卡」只对**归类**出现（Deva-36 第十四批）：
-             归类与需求是两种对象，身份由 `cardType` 定 —— 需求不会因为「加了子卡」变成归类，
+             归类与需求是两种对象，有效类型由 `effectiveCardType` 定 —— 显式标成工作项的卡不会因为「加了子卡」变成归类，
              所以普通需求上不给这个入口（给了会造出一张没有身份的卡）。
              已经属于某张归类的子卡也不给（协议只准一层，那会造出三层）。 */
           onAddChild={
-            isArchiveReadOnly || card.cardType !== 'category' ? undefined : () => setAddingKidFor(card.id)
+            isArchiveReadOnly || !categoryCard ? undefined : () => setAddingKidFor(card.id)
           }
           /* 「看板视图」：这张归类名下需求的四列过滤视图（第十五批，归类视图降级成它的一个视图）。
              归档只读态不给 —— 归档里的旧归类点进去，上下文是残缺的，不如不给这个出口。
              **0 张子卡也给**：进去是空视图（有空态），比「按钮有时在有时不在」好懂。 */
           onExpand={screen?.kind === 'detail' && !fullDetail ? () => setDetailExpanded(true) : undefined}
           onOpenBoardView={
-            isArchiveReadOnly || card.cardType !== 'category'
+            isArchiveReadOnly || !categoryCard
               ? undefined
               : () => {
                   setScreen(null)
@@ -1681,7 +1718,7 @@ export function BoardPane({
         onDropCard={(cardId, categoryId) => void assignToCategory(cardId, categoryId)}
         onDissolveCategory={(id) => void dissolveCategoryWithConfirm(id)}
         collapsed={sideCollapsed}
-        itemCount={mine.filter((c) => c.cardType !== 'category' && c.column !== 'cancel').length}
+        itemCount={mine.filter((c) => !isCategory(c, hasChildren(c, projectCards)) && c.column !== 'cancel').length}
       />}
       <BoardWorkspace
         workspaceRef={workspaceRef}

@@ -21,8 +21,10 @@ import {
   RENDERER_COLUMN_ORDER,
   activityLabel,
   categoryProgress,
+  type BoardKidState,
   type RendererColumn
 } from './board-shared'
+import { KID_STATE_KEY, KidStateActions } from './BoardCardChildren'
 import { fill } from './shell-common'
 import type { BoardCardFull } from './board-api'
 
@@ -43,6 +45,8 @@ export function BoardCategoryDetail({
   projectName,
   kids,
   onOpenKid,
+  onSetKidState,
+  onSetKidShelved,
   tab,
   onTabChange,
   decisions,
@@ -63,6 +67,9 @@ export function BoardCategoryDetail({
   projectName?: string
   kids: BoardCardFull[]
   onOpenKid: (id: string) => void
+  /** 子卡行内改状态 / 搁置。归档只读态不传，此时行内不渲染动作。 */
+  onSetKidState?: (id: string, state: BoardKidState) => void
+  onSetKidShelved?: (id: string, shelved: boolean) => void
   tab: BoardCardTab
   onTabChange: (tab: BoardCardTab) => void
   decisions: number
@@ -154,6 +161,16 @@ export function BoardCategoryDetail({
     )
   }
 
+  /** 子卡状态词；搁置时显示「已搁置」，原状态放悬停。与 `ChildRow` 同一口径。 */
+  function kidStateText(kid: BoardCardFull): { text: string; hint?: string } {
+    const s = (kid.childState ?? 'pending') as BoardKidState
+    const stateText = t(KID_STATE_KEY[s])
+    if (kid.shelvedAt) {
+      return { text: t('cf.board.kidShelved'), hint: fill(t('cf.board.kidShelvedFrom'), { state: stateText }) }
+    }
+    return { text: stateText }
+  }
+
   /** 子卡页签：列表 / 阶段轨道切换。 */
   function renderKidsPane(): React.ReactNode {
     return (
@@ -202,8 +219,9 @@ export function BoardCategoryDetail({
           <ul className="bd-catd__rows">
             {sortedKids.map((kid) => {
               const fp = kidFeatureProgress(kid)
+              const st = kidStateText(kid)
               return (
-                <li key={kid.id}>
+                <li key={kid.id} className="bd-catd__row">
                   <button
                     type="button"
                     className="bd-catd__kidrow"
@@ -229,9 +247,11 @@ export function BoardCategoryDetail({
                         </span>
                       </span>
                     )}
+                    <span className="bd__kidstate bd-catd__kidstate" title={st.hint}>{st.text}</span>
                     <span className="cf-badge bd-catd__kidstage">{t(COLUMN_LABEL_KEY[kid.column])}</span>
                     <ChevronRight size={15} className="bd-catd__kidchev" aria-hidden />
                   </button>
+                  <KidStateActions card={kid} onSetState={onSetKidState} onSetShelved={onSetKidShelved} />
                 </li>
               )
             })}
@@ -250,26 +270,30 @@ export function BoardCategoryDetail({
                   ) : (
                     cards.map((kid) => {
                       const fp = kidFeatureProgress(kid)
+                      const st = kidStateText(kid)
                       return (
-                        <button
-                          key={kid.id}
-                          type="button"
-                          className="bd-catd__railcard"
-                          title={kid.title}
-                          aria-label={`${t('cf.board.catdOpenKid')} #${kid.seq} ${kid.title}`}
-                          onClick={() => onOpenKid(kid.id)}
-                        >
-                          <span className="bd-catd__railseq">#{kid.seq}</span>
-                          <span className="bd-catd__railtitle">{kid.title}</span>
-                          {fp && (
-                            <span className="bd-catd__railprog">
-                              <span className="bd-catd__kidprogbar" aria-hidden="true">
-                                <span style={{ width: `${fp.pct}%` }} />
+                        <div key={kid.id} className="bd-catd__railitem">
+                          <button
+                            type="button"
+                            className="bd-catd__railcard"
+                            title={kid.title}
+                            aria-label={`${t('cf.board.catdOpenKid')} #${kid.seq} ${kid.title}`}
+                            onClick={() => onOpenKid(kid.id)}
+                          >
+                            <span className="bd-catd__railseq">#{kid.seq}</span>
+                            <span className="bd-catd__railtitle">{kid.title}</span>
+                            {fp && (
+                              <span className="bd-catd__railprog">
+                                <span className="bd-catd__kidprogbar" aria-hidden="true">
+                                  <span style={{ width: `${fp.pct}%` }} />
+                                </span>
+                                {fill(t('cf.board.catdProgressOf'), { pct: String(fp.pct) })}
                               </span>
-                              {fill(t('cf.board.catdProgressOf'), { pct: String(fp.pct) })}
-                            </span>
-                          )}
-                        </button>
+                            )}
+                            <span className="bd__kidstate bd-catd__railstate" title={st.hint}>{st.text}</span>
+                          </button>
+                          <KidStateActions card={kid} onSetState={onSetKidState} onSetShelved={onSetKidShelved} />
+                        </div>
                       )
                     })
                   )}

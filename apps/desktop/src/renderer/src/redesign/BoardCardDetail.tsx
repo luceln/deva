@@ -45,7 +45,8 @@ import {
   formatDaySlash,
   timelineLastAt,
   blockBehindDays,
-  blockNoteTier
+  blockNoteTier,
+  isCategory
 } from './board-shared'
 import type {
   BoardCardFull,
@@ -244,9 +245,9 @@ export function BoardCardDetail({
   /**
    * 「＋ 添加子卡」：点开新建卡对话框，建好后挂到这张归类名下。
    *
-   * **只有 `cardType === 'category'` 且非归档只读时才由上层传**（`BoardPane` 判）。
-   * 第十四批起归类与需求是两种对象（身份由 `cardType` 定，不再靠「有子卡」推断），
-   * 所以普通需求不给这个入口；不传时按钮不渲染。
+   * **只有有效类型是归类且非归档只读时才由上层传**（`BoardPane` 判）。
+   * 第十四批起归类与需求是两种对象（身份按 `effectiveCardType` 判：显式 `cardType`
+   * 优先，老数据缺省时看有没有子卡），所以普通需求不给这个入口；不传时按钮不渲染。
    */
   onAddChild?: () => void
   /**
@@ -493,13 +494,13 @@ export function BoardCardDetail({
   )
 
   /**
-   * 归类还是工作项（Deva-36 第十四批）。判据是显式字段 `cardType`，不看它有没有子卡
-   * （理由见 `board-shared.ts` 的 `isCategory`）。
+   * 归类还是工作项（Deva-36 第十四批）。判据与主进程共用 `effectiveCardType`：
+   * 显式 `cardType` 优先，老数据缺失时看有没有子卡（理由见 `board-shared.ts` 的 `isCategory`）。
    *
    * 归类的详情页比工作项少一大截：没有状态 / 优先级 / 在管 / 停滞天数 / 指标读数，
    * 页签也去掉功能点、提交、验收 —— 那些都由子卡承担，归类上再出现一遍是两套账。
    */
-  const isCategoryCard = card.cardType === 'category'
+  const isCategoryCard = isCategory(card, kids.length > 0)
 
   /* 停滞天数：**只看换列**（理由见 board-shared 的 `daysInColumn`）。
      已结项卡已经离开流程，不再显示「停滞」——它停在那一天是结项的必然，不是异常。 */
@@ -1227,6 +1228,8 @@ export function BoardCardDetail({
         projectName={projectName}
         kids={kids}
         onOpenKid={onOpenKid}
+        onSetKidState={onSetKidState}
+        onSetKidShelved={onSetKidShelved}
         tab={tab}
         onTabChange={onTabChange}
         decisions={decisions.length}

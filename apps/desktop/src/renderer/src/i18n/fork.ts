@@ -809,6 +809,9 @@ export const forkZhCN = {
          把结果说出来用户才知道改的是哪一张。 */
       assignDone: '已归到 #{seq} {title} 名下',
       assignFailed: '无法改这张卡的归属',
+      /* 新建子卡分两步：卡已经建好，但第二步挂到归类下失败。必须把「卡还在」说出来，
+         否则用户会以为整件事没做成。 */
+      assignAfterCreateFailed: '子卡已创建，但未能挂到归类下：{reason}',
       /* 子卡状态 / 搁置的失败兜底。后端给了具体理由时用后端那句（「已搁置，先解冻再改状态」），
          这条只在后端没给话时用。 */
       kidStateFailed: '无法改这张子卡的状态',
@@ -2439,6 +2442,7 @@ export const forkEn = {
       dissolveFailed: 'Could not dissolve this group',
       assignDone: 'Moved under #{seq} {title}',
       assignFailed: 'Could not change which group this card belongs to',
+      assignAfterCreateFailed: 'Sub-card created, but it could not be added to the group: {reason}',
       kidStateFailed: 'Could not change this sub-card state',
       featurePointsTab: 'Features',
       featurePointsEmpty: 'No feature points yet',
