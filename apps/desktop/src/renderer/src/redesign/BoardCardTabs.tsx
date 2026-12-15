@@ -186,19 +186,42 @@ export function BoardCardTabs({
     onTabChange(next)
   }
 
+  /* roving tabindex：Tab 只停在当前项，左右（及上下）方向键在页签间移动并立即激活，
+     Home / End 直达首尾。激活与焦点同步，读屏报出的 aria-selected 不会落后一格。 */
+  function moveTab(index: number, key: string): void {
+    const count = panes.length
+    if (count === 0) return
+    let next = index
+    if (key === 'ArrowRight' || key === 'ArrowDown') next = (index + 1) % count
+    else if (key === 'ArrowLeft' || key === 'ArrowUp') next = (index - 1 + count) % count
+    else if (key === 'Home') next = 0
+    else if (key === 'End') next = count - 1
+    else return
+    const [nextKey] = panes[next]
+    pick(nextKey)
+    document.getElementById(`bd-tab-${nextKey}`)?.focus()
+  }
+
   return (
     <>
-      <div className="bd__tabs" role="tablist">
-        {panes.map(([key, label, n]) => (
+      <div className="bd__tabs" role="tablist" aria-orientation="horizontal" aria-label={t('cf.board.detailEvidence')}>
+        {panes.map(([key, label, n], index) => (
           <button
             key={key}
             type="button"
             role="tab"
             id={`bd-tab-${key}`}
             aria-selected={activeTab === key}
-            aria-controls={`bd-tabpanel-${key}`}
+            aria-controls={activeTab === key ? `bd-tabpanel-${key}` : undefined}
+            tabIndex={activeTab === key ? 0 : -1}
             className={`bd__tab${activeTab === key ? ' is-on' : ''}`}
             onClick={() => pick(key)}
+            onKeyDown={(e) => {
+              const handled = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End']
+              if (!handled.includes(e.key)) return
+              e.preventDefault()
+              moveTab(index, e.key)
+            }}
           >
             {label}
             {/* 计数为 0 时**整段不渲染**（`n > 0`），不留一个「0」。 */}

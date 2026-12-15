@@ -888,7 +888,7 @@
   text-align: center;
   font-size: 12px;
   line-height: 1.6;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 .bd__empty--tall {
   /* 吃掉列体剩余高度，图标 + 文字在中间。
@@ -979,7 +979,7 @@
 }
 .bd__seq {
   font-size: 11px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   flex: none;
   font-variant-numeric: tabular-nums;
 }
@@ -995,7 +995,7 @@
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
@@ -1064,7 +1064,7 @@
   font-size: 11px;
   /* 等宽数字：评论数与「N 天」变化时行宽不抖。 */
   font-variant-numeric: tabular-nums;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   /* 右端留 4px 给浮起的推进按钮（`.bd__cardact.is-transient`），
      否则它出现时会压住「最近活动」那一小段。**这一条原来在文件另一处重复定义过**，
      两份 `.bd__cardft` 会让「改一条不生效」，现已合并到这里。 */
@@ -1125,7 +1125,7 @@
   background: transparent;
 }
 .cf-badge.bd__pri--p2 {
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   border-color: var(--border);
   background: transparent;
 }
@@ -1166,7 +1166,7 @@
   border: none;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--fg) 8%, transparent);
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   padding: 1px 6px;
   font: inherit;
   font-size: 11px;
@@ -1192,7 +1192,7 @@
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   font-size: 11px;
   line-height: 1.4;
   text-align: left;
@@ -1249,7 +1249,7 @@
  * 与左栏、标题条同一个派生值（`categoryProgress`）。颜色比那句话重一档 ——
  * 「做完了几块」是读数，「有几块」是说明。 */
 .bd__relprog {
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -1299,8 +1299,8 @@
  * 用 `cf-setrow__note` 的既有口径（11px 弱色），不另起字号。 */
 .bd__catfilterempty {
   margin: 6px var(--space-3) 0;
-  font-size: 11px;
-  color: var(--fg-subtle);
+  font-size: 12px;
+  color: var(--fg-muted);
 }
 .bd__catview {
   display: flex;
@@ -2008,7 +2008,7 @@ button.bd__fptext {
    曾经就是裸写的，于是卡面序号丢了 `tabular-nums`，数字宽度会随位数跳。 */
 .bd__detailtop .bd__seq {
   font-size: 11px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 /* ── 主栏：整页滚动（右栏已删，属性改为标题下方一行，见 `bd__attrrow`） ──
@@ -2073,7 +2073,7 @@ button.bd__fptext {
   align-items: center;
   gap: 6px;
   font-size: 11px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 /*
  * 项目名，紧跟 `#seq`。
@@ -2092,7 +2092,7 @@ button.bd__fptext {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 .bd__detailtitle {
   margin: 0;
@@ -3064,7 +3064,7 @@ button.bd__fptext {
 .bd__pcell__k {
   flex: none;
   font-size: 11px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   /* `1` 而非 `1.6`：行高 1.6 会把行撑到 17.6px，三行高度就不齐了。 */
   line-height: 1;
   letter-spacing: 0.02em;
@@ -3171,7 +3171,7 @@ button.bd__fptext {
 }
 .bd__kpi__k {
   font-size: 12px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   white-space: nowrap;
 }
 /* 数值 17px / 600：参考图里「21 天」「1 / 4」比名称明显重一档，是这一块的读数焦点。
@@ -3192,13 +3192,13 @@ button.bd__fptext {
   color: var(--warning);
 }
 .bd__kpi__n.is-muted {
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   font-weight: 500;
 }
 .bd__kpi__u {
   font-size: 12px;
   font-weight: 500;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 /* 窄窗（≤860px）：属性在上、指标在下，竖线改横线。
@@ -4824,9 +4824,10 @@ button.bd__fptext {
 /* ── 最近活动（W4：与停滞分开的两个数） ──
    卡面：`-n 天没动`，淡色、无图标（222px 宽的底栏里再放一个图标会挤掉评论数）。
    详情页：与停滞徽标并排一行，中间用间隔分开。
-   颜色比停滞淡一档：停滞是「该看一眼了」的信号，最近活动只是背景信息。 */
+   颜色比停滞淡一档：停滞是「该看一眼了」的信号，最近活动只是背景信息。
+   但「淡」仍要达正文 AA：统一用 --fg-muted，不用 --fg-subtle。 */
 .bd__activity {
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 /* 详情页顶栏的两个时间并排：停滞在左、最近活动在右，纵向居中。 */
 /* ══════════════════════════ 卡详情：Tabs 结构 ══════════════════════════
@@ -4935,7 +4936,7 @@ button.bd__fptext {
 /* 计数：与标签同色系降一档，等宽数字（切页签时宽度不抖）。 */
 .bd__tabn {
   font-weight: 400;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -5438,10 +5439,10 @@ button.bd__fptext {
 }
 /* 归档页顶部：在 `.bd__detailtop` 的窗口按钮让位基础上，补一条标题与 tab。 */
 .bd__archivetitle {
+  margin: 0 0 0 4px;
   font-size: 13px;
   font-weight: 600;
   color: var(--fg);
-  margin-left: 4px;
 }
 .bd__archiveseg {
   padding: 8px 12px;

@@ -33,6 +33,8 @@ export interface WorkspaceProps {
   onToggleSide?: () => void
   categoryContent?: React.ReactNode
   context?: React.ReactNode
+  /** context 自己已经渲染了整块空态（归类下当前无匹配项）：主区不再补一列空态。 */
+  contextEmpty?: boolean
   detail?: React.ReactNode
   fullDetail: boolean
   selectedId?: string
@@ -49,20 +51,58 @@ export function BoardWorkspace({
   view, kind, onPickKind, filters, onFiltersChange,
   showDrafts, draftCount, onCreate, cancelled, onCancelledChange, cancelCount,
   cards, parentsOf, actions, onSetColumn, boardRef, sideCollapsed, onToggleSide,
-  categoryContent, context, detail, fullDetail, selectedId, loadError, loading, onReload, workspaceRef,
+  categoryContent, context, contextEmpty, detail, fullDetail, selectedId, loadError, loading, onReload, workspaceRef,
   onCloseInspection
 }: WorkspaceProps): React.JSX.Element {
   const { t } = useI18n()
   const inspectionOpen = Boolean(detail && !fullDetail)
   const [filterAnchor, setFilterAnchor] = useState<HTMLElement | null>(null)
   const categoryMode = view === 'categories'
-  // 工具条消失时丢弃锚点，不能在切回后重开旧元素上的浮层。
+  const detailRef = useRef<HTMLDivElement | null>(null)
+  /* 工具条消失时丢弃锚点，不能在切回后重开旧元素上的浮层。 */
   useEffect(() => setFilterAnchor(null), [categoryMode, fullDetail, kind])
   const activeCount = Number(filters.stale > 0) + Number(filters.missing !== null) + Number(filters.drafts)
   const active = activeCount > 0 || filters.query.trim() !== ''
+  const clearAllFilters = (): void =>
+    onFiltersChange({ ...filters, query: '', stale: 0, missing: null, drafts: false })
   /* 窄窗只显示当前阶段这一条轨道（选哪条由阶段选择条切）；宽窗四轨并排时这个状态不参与渲染。 */
   const [stageTab, setStageTab] = useState<RendererColumn>('clarify')
   const totalCards = BOARD_COLUMN_ORDER.reduce((sum, column) => sum + cards[column].length, 0)
+  /* 打开详情时焦点进入详情区（返回按钮优先）；切换卡片也重新进入，同一张卡展开/收起不抢焦点。 */
+  const detailFocusKey = detail ? (selectedId ?? 'detail') : null
+  useEffect(() => {
+    if (!detailFocusKey) return
+    const raf = requestAnimationFrame(() => {
+      const root = detailRef.current
+      if (!root) return
+      const target =
+        root.querySelector<HTMLElement>('.bd__backbtn:not([disabled])') ??
+        root.querySelector<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), [tabindex]') ??
+        root
+      target.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [detailFocusKey])
+  /* 宽窗检查栏：Esc 只关检查栏；焦点在输入框 / 内部弹层 / 菜单时不误关（由它们自己处理 Esc）。 */
+  useEffect(() => {
+    if (!inspectionOpen || !onCloseInspection) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest(
+        'input, textarea, select, [contenteditable="true"], [role="textbox"], [role="menu"], [role="listbox"], ' +
+        '.select-menu, .bd__cardmenu, .bd__filterpop, .bd__attrpop, .cf-ctx, .cf-modal, .modal__backdrop, .cf-modal__backdrop, .bdp__menu'
+      )) return
+      if (document.querySelector(
+        '.select-menu, .bd__cardmenu, .bd__filterpop, .bd__attrpop, .cf-ctx, .cf-modal, .modal__backdrop, .cf-modal__backdrop, .bdp__menu, [role="menu"]'
+      )) return
+      event.preventDefault()
+      onCloseInspection()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [inspectionOpen, onCloseInspection])
+  const hasContext = Boolean(context)
   return (
     <main ref={workspaceRef} className={`cf-conv bd-workspace${detail && !fullDetail ? ' has-inspection' : ''}${fullDetail ? ' is-detail' : ''}`}>
       {!fullDetail && <div
@@ -95,7 +135,7 @@ export function BoardWorkspace({
               </button>
               <div className="bd-workspace__cancel-title">
                 <CircleSlash className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />
-                <span>{t(COLUMN_LABEL_KEY.cancel)}</span><span className="cf-badge">{cancelCount}</span>
+                <h1 className="bd-workspace__title">{t(COLUMN_LABEL_KEY.cancel)}</h1><span className="cf-badge">{cancelCount}</span>
               </div>
             </div>
           ) : (
@@ -104,7 +144,7 @@ export function BoardWorkspace({
               {categoryMode
                 ? <Layers className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />
                 : <Columns3 className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />}
-              <span className="bd-workspace__title">{categoryMode ? t('cf.board.categoryGroup') : t('cf.board.workspaceItems')}</span>
+              <h1 className="bd-workspace__title">{categoryMode ? t('cf.board.categoryGroup') : t('cf.board.workspaceItems')}</h1>
               {!categoryMode && <span className="cf-badge bd-workspace__total">{totalCards}</span>}
             </div>
           )}
@@ -180,15 +220,34 @@ export function BoardWorkspace({
         {context}
         {loadError ? (
           <div className="bd-workspace__feedback" role="alert">
-            <span>{loadError}</span><button type="button" className="btn btn--sm" onClick={onReload}>{t('cf.board.retryLoad')}</button>
+            <Columns3 className="bd__allmticon" size={28} strokeWidth={1.5} aria-hidden />
+            <p className="cf-empty">{loadError}</p>
+            <p className="bd-workspace__feedbackhint">{t('cf.board.loadFailedHint')}</p>
+            <div className="bd__allmtacts">
+              <button type="button" className="btn btn--sm" onClick={onReload}>{t('cf.board.retryLoad')}</button>
+            </div>
           </div>
-        ) : loading ? <div className="cf-empty" role="status">{t('cf.board.loadingItems')}</div> : null}
-        {categoryMode ? categoryContent : (
+        ) : loading ? (
+          <div className="bd-workspace__feedback" role="status">
+            <p className="cf-empty">{t('cf.board.loadingItems')}</p>
+          </div>
+        ) : categoryMode ? categoryContent : (
           <>
             {cancelled ? (
               <div className="bd-workspace__cancel-list" ref={boardRef}>
-                {cards.cancel.length === 0 ? <div className="cf-empty">{t(active ? 'cf.board.emptyFilter' : 'cf.board.emptyCol')}</div> : cards.cancel.map((card) => (
-                  <div key={card.id} className={`bd-workspace__cancel-row${selectedId === card.id ? ' is-selected' : ''}`}>
+                {cards.cancel.length === 0 ? (
+                  <WorkspaceEmpty
+                    icon={<CircleSlash className="bd__allmticon" size={28} strokeWidth={1.5} aria-hidden />}
+                    title={t(active ? 'cf.board.emptyFilter' : 'cf.board.cancelEmpty')}
+                    hint={t(active ? 'cf.board.emptyFilterHint' : 'cf.board.cancelEmptyHint')}
+                    action={active ? (
+                      <button type="button" className="btn btn--sm" onClick={clearAllFilters}>
+                        {t(activeCount > 0 ? 'cf.board.clearFilters' : 'cf.board.clearSearch')}
+                      </button>
+                    ) : undefined}
+                  />
+                ) : cards.cancel.map((card) => (
+                  <div key={card.id} className={`bd-workspace__cancel-row${selectedId === card.id ? ' is-selected' : ''}`} data-board-card={card.id}>
                     <button type="button" className="btn btn--ghost bd-workspace__cancel-open" onClick={() => actions.onOpen(card.id)}>
                       <span className="bd__seq">#{card.seq}</span><span>{card.title}</span>
                     </button>
@@ -199,7 +258,22 @@ export function BoardWorkspace({
                   </div>
                 ))}
               </div>
-            ) : (
+            ) : totalCards === 0 && !hasContext ? (
+              <WorkspaceEmpty
+                icon={<Columns3 className="bd__allmticon" size={28} strokeWidth={1.5} aria-hidden />}
+                title={t(active ? 'cf.board.emptyFilter' : 'cf.board.emptyBoard')}
+                hint={t(active ? 'cf.board.emptyFilterHint' : 'cf.board.emptyBoardHint')}
+                action={active ? (
+                  <button type="button" className="btn btn--sm" onClick={clearAllFilters}>
+                    {t(activeCount > 0 ? 'cf.board.clearFilters' : 'cf.board.clearSearch')}
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn--sm btn--primary" onClick={onCreate}>
+                    <Plus size={14} aria-hidden />{t('cf.board.newCard')}
+                  </button>
+                )}
+              />
+            ) : contextEmpty ? null : (
               <>
                 {/* 阶段选择条：只在窄容器显示（见 board-stage.css 的容器查询）。
                     宽窗四轨并排时它 display:none，不占一行高度。 */}
@@ -233,11 +307,40 @@ export function BoardWorkspace({
           </>
         )}
       </div>}
-      {detail && <div key="detail" className={`bd-workspace__detail${fullDetail ? ' is-full' : ' is-inspection'}`}>{detail}</div>}
+      {detail && (
+        <div
+          key="detail"
+          ref={detailRef}
+          role={fullDetail ? 'region' : 'dialog'}
+          aria-modal={fullDetail ? undefined : 'false'}
+          aria-label={t(fullDetail ? 'cf.board.detailRegion' : 'cf.board.inspectionRegion')}
+          tabIndex={-1}
+          className={`bd-workspace__detail${fullDetail ? ' is-full' : ' is-inspection'}`}
+        >
+          {detail}
+        </div>
+      )}
       {filterAnchor && !categoryMode && !fullDetail && (
         <BoardFilterPanel anchor={filterAnchor} filters={filters} onFiltersChange={onFiltersChange} showDrafts={showDrafts} draftCount={draftCount} onClose={() => setFilterAnchor(null)} />
       )}
     </main>
+  )
+}
+
+/** 整块空态：沿用 `.bd__allmt` 的居中版式，统一「没有数据」与「当前条件无匹配」两种提示。 */
+function WorkspaceEmpty({ icon, title, hint, action }: {
+  icon: React.ReactNode
+  title: string
+  hint?: string
+  action?: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <div className="bd__allmt" role="status">
+      {icon}
+      <p className="cf-empty">{title}</p>
+      {hint && <p className="bd-workspace__emptyhint">{hint}</p>}
+      {action && <div className="bd__allmtacts">{action}</div>}
+    </div>
   )
 }
 
@@ -247,10 +350,21 @@ export function BoardDetailSurface({ children, inspection, cardId }: {
   inspection: boolean
   cardId: string
 }): React.JSX.Element {
+  const { t } = useI18n()
   const ref = useRef<HTMLElement>(null)
   useEffect(() => {
     const scroll = ref.current?.querySelector('.bd__dtabs')
     if (scroll) scroll.scrollTop = 0
   }, [cardId])
-  return <section ref={ref} className={`bd-workspace__detail${inspection ? ' is-inspection' : ''}`} aria-label={undefined}>{children}</section>
+  return (
+    <section
+      ref={ref}
+      className={`bd-workspace__detail${inspection ? ' is-inspection' : ''}`}
+      role={inspection ? 'dialog' : 'region'}
+      aria-modal={inspection ? 'false' : undefined}
+      aria-label={t(inspection ? 'cf.board.inspectionRegion' : 'cf.board.detailRegion')}
+    >
+      {children}
+    </section>
+  )
 }

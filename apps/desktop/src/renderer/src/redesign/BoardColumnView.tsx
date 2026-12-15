@@ -452,6 +452,8 @@ export function BoardCardView({
   return (
     <article
       className={`bd__card${card.draft ? ' is-draft' : ''}${shake ? ' is-shake' : ''}`}
+      data-board-card={card.id}
+      tabIndex={-1}
       /* 拖拽走 HTML5 原生 draggable，不引依赖。类型名带面板前缀，避免和别的拖拽源串。
          **草稿卡（draft）禁止拖拽**：它还没「确认成立」，不该被拖进别的工作流列，
          必须先点「确认成立」变成正式卡再按流程推进。`draggable={!card.draft}` 且

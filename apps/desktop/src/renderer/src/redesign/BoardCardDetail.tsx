@@ -36,7 +36,7 @@
  * 描述区是富文本（见 `RichText.tsx`），存储仍是 Markdown 纯文本。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, CheckCircle2, ChevronLeft, Columns3, CornerDownRight, Flag, FolderOutput, Gavel, GitCommitHorizontal, Maximize2, MessageSquare, Plus } from 'lucide-react'
+import { BookOpen, CheckCircle2, ChevronLeft, CornerDownRight, Flag, FolderOutput, Gavel, GitCommitHorizontal, Maximize2, MessageSquare } from 'lucide-react'
 import type { BoardColumn } from '../../../shared/board-protocol'
 import type { BoardDecision } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
@@ -86,7 +86,6 @@ import { BoardCommentThread } from './BoardCommentThread'
 import { ClaimSessionDialog } from './ClaimSessionDialog'
 import { ChildRow } from './BoardCardChildren'
 import { childStats } from './BoardCardChildren'
-import { categoryProgress } from './board-shared'
 import type { BoardKidState } from './board-shared'
 
 /* 验收结果 → 徽标 class 与文案键。**不造新色**：pass 用 accent、fail 用 danger、
@@ -510,8 +509,9 @@ export function BoardCardDetail({
    */
   const isCategoryCard = card.cardType === 'category'
 
-  /* 停滞天数：**只看换列**（理由见 board-shared 的 `daysInColumn`）。 */
-  const staleDays = daysInColumn(card, Date.now())
+  /* 停滞天数：**只看换列**（理由见 board-shared 的 `daysInColumn`）。
+     已结项卡已经离开流程，不再显示「停滞」——它停在那一天是结项的必然，不是异常。 */
+  const staleDays = card.closedAt ? 0 : daysInColumn(card, Date.now())
 
   /* ── 留痕缺口摘要 ──
    * 判定来自主进程 `recordGaps`（经 `gapsOf` 剔掉父卡），这里只负责拼一句话。
@@ -1167,85 +1167,84 @@ export function BoardCardDetail({
           所以这里只有导航与标识。**改列去卡面点，或者拖。**
 
           右侧空出的那 138px 是系统窗口按钮的位置，**不要往里放任何东西**（`padding-right` 已经算好让位，放什么都盖在按钮下面）。 */}
-      <div className="bd__detailtop bd__detailtop--v2">
-        <button className="btn btn--sm btn--ghost bd__backbtn" type="button" onClick={onBack}>
-          <ChevronLeft size={14} />
-          {backLabel ?? t('cf.board.back')}
-        </button>
-        {/* 顶部固定身份：`#seq` + 项目 + 来源会话。长标题在下面正文里折行，不把这条挤乱。 */}
-        <div className="bd__topid">
-          <span className="bd__topseq">#{card.seq}</span>
-          {projectName && <span className="bd__dheadproj" title={projectName}>{projectName}</span>}
-          {!isCategoryCard && card.sessionId && (
-            <button
-              className="bd__dsrc"
-              type="button"
-              onClick={() => onOpenSession(card.sessionId as string)}
-              title={t('cf.board.sessionOpen')}
-            >
-              {t('cf.board.fieldSession')} {card.sessionTitle || card.sessionId}
-            </button>
-          )}
-        </div>
-        {/* 顶部固定阶段 + 未确认徽标（全屏只出现这一处状态控件）。 */}
-        <div className="bd__topstage">
-          {isCategoryCard ? (
-            <span className="cf-badge bd__colbadge">{t('cf.board.categoryTag')}</span>
-          ) : card.closedAt ? (
-            <span
-              className="cf-badge bd__colbadge bd__colbadge--closed"
-              title={fill(t('cf.board.closedFromCol'), { col: t(COLUMN_LABEL_KEY[card.column]) })}
-            >
-              {t('cf.board.closedStatus')}
-            </span>
-          ) : readOnly ? (
-            <span className="cf-badge bd__colbadge">{t(COLUMN_LABEL_KEY[card.column])}</span>
-          ) : (
-            <Select
-              inline
-              className="bd__statuscapsule"
-              aria-label={t('cf.board.fieldStatus')}
-              items={BOARD_COLUMN_ORDER.map((col) => ({ value: col, label: t(COLUMN_LABEL_KEY[col]) }))}
-              value={card.column}
-              onChange={(col) => onChangeColumn(col)}
-              display={<span>{t(COLUMN_LABEL_KEY[card.column])}</span>}
-            />
-          )}
-          {!isCategoryCard && card.draft && (
-            <span className="cf-badge is-accent">{t('cf.board.draftTag')}</span>
-          )}
-          {!isCategoryCard && card.dragged && (
-            <span className="cf-badge is-accent">{t('cf.board.draggedTag')}</span>
-          )}
-        </div>
-        {onExpand && (
-          <div className="bd__topacts">
-            <button type="button" className="btn btn--sm bd__expand" onClick={onExpand} title={t('cf.board.expandDetail')} aria-label={t('cf.board.expandDetail')}>
-              <Maximize2 size={14} aria-hidden />
-              <span className="bd__topactlabel">{t('cf.board.expandDetail')}</span>
-            </button>
+      <div className="bd__detailtop bd__detailtop--v2 bd__detailtop--card">
+        <div className="bd__detailbar">
+          <button className="btn btn--sm btn--ghost bd__backbtn" type="button" onClick={onBack}>
+            <ChevronLeft size={14} />
+            {backLabel ?? t('cf.board.back')}
+          </button>
+          <div className="bd__topid">
+            <span className="bd__topseq">#{card.seq}</span>
+            {!isCategoryCard && (
+              <span className="cf-badge bd__kindbadge">
+                {t(card.kind === 'bug' ? 'cf.board.subBug' : 'cf.board.subReq')}
+              </span>
+            )}
+            {projectName && <span className="bd__dheadproj" title={projectName}>{projectName}</span>}
+            {!isCategoryCard && card.sessionId && (
+              <button
+                className="bd__dsrc"
+                type="button"
+                onClick={() => onOpenSession(card.sessionId as string)}
+                title={t('cf.board.sessionOpen')}
+              >
+                {t('cf.board.fieldSession')} {card.sessionTitle || card.sessionId}
+              </button>
+            )}
           </div>
-        )}
+          <div className="bd__topstage">
+            {card.closedAt ? (
+              <span
+                className="cf-badge bd__colbadge bd__colbadge--closed"
+                title={fill(t('cf.board.closedFromCol'), { col: t(COLUMN_LABEL_KEY[card.column]) })}
+              >
+                {t('cf.board.closedStatus')}
+              </span>
+            ) : readOnly ? (
+              <span className="cf-badge bd__colbadge">{t(COLUMN_LABEL_KEY[card.column])}</span>
+            ) : (
+              <Select
+                inline
+                className="bd__statuscapsule"
+                aria-label={t('cf.board.fieldStatus')}
+                items={BOARD_COLUMN_ORDER.map((col) => ({ value: col, label: t(COLUMN_LABEL_KEY[col]) }))}
+                value={card.column}
+                onChange={(col) => onChangeColumn(col)}
+                display={<span>{t(COLUMN_LABEL_KEY[card.column])}</span>}
+              />
+            )}
+            {priority && (
+              <span className={`cf-badge bd__pri bd__pri--${priority.toLowerCase()}`}>{priority}</span>
+            )}
+            {card.draft && <span className="cf-badge is-accent">{t('cf.board.draftTag')}</span>}
+            {card.dragged && <span className="cf-badge is-accent">{t('cf.board.draggedTag')}</span>}
+          </div>
+          {onExpand && (
+            <div className="bd__topacts">
+              <button type="button" className="btn btn--sm bd__expand" onClick={onExpand} title={t('cf.board.expandDetail')} aria-label={t('cf.board.expandDetail')}>
+                <Maximize2 size={14} aria-hidden />
+                <span className="bd__topactlabel">{t('cf.board.expandDetail')}</span>
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="bd__detailtitlerow">
+          <h1 className="bd__detailtitle" title={card.title}>{card.title}</h1>
+          <span className="bd__dactivity" title={t('cf.board.activityTitleFull')}>
+            {t('cf.board.fieldActivity')} {activityAt}
+          </span>
+        </div>
       </div>
 
       {/* ── 滚动区：整页从这里往下滚，证据页签栏滚到顶就吸附 ── */}
       <div className="bd__dtabs">
 
-      {/* ── 主阅读轨道头部：类型 + 最近活动 → 大标题 → 关系行 ── */}
-      <div className="bd__dtitlewrap bd__hero">
-        <div className="bd__dcol bd__dcol--head bd__hero__main">
-          <div className="bd__heroeyebrow">
-            {!isCategoryCard && (
-              <span className="cf-badge">{t(card.kind === 'bug' ? 'cf.board.subBug' : 'cf.board.subReq')}</span>
-            )}
-            <span className="bd__dactivity" title={t('cf.board.activityTitleFull')}>
-              {t('cf.board.fieldActivity')} {activityAt}
-            </span>
-          </div>
-          <h1 className="bd__detailtitle" title={card.title}>{card.title}</h1>
-          {(parentCard || kids.length > 0 || onAddChild || onOpenBoardView) && (
+      {/* ── 关系条：归属 / 子卡入口（有内容才出现） ── */}
+      {(parentCard || kids.length > 0) && (
+        <div className="bd__dtitlewrap bd__relbar">
+          <div className="bd__dcol">
             <div className="bd__relrow">
-              {parentCard ? (
+              {parentCard && (
                 <>
                   <button
                     type="button"
@@ -1270,81 +1269,55 @@ export function BoardCardDetail({
                     </button>
                   )}
                 </>
-              ) : (
-                <>
-                  {kids.length > 0 && (
-                    <span className="bd__relkids">
-                      {fill(t('cf.board.categoryKids'), { n: String(kids.length) })}
-                    </span>
-                  )}
-                  {isCategoryCard && kids.length > 0 && (
-                    <span className="bd__relprog">
-                      {fill(t('cf.board.categoryProgress'), {
-                        done: String(categoryProgress(kids).settled),
-                        total: String(categoryProgress(kids).total)
-                      })}
-                    </span>
-                  )}
-                  {onAddChild && (
-                    <button type="button" className="btn btn--sm btn--ghost" onClick={onAddChild}>
-                      <Plus size={13} aria-hidden />
-                      {t('cf.board.addKid')}
-                    </button>
-                  )}
-                  {onOpenBoardView && (
-                    <button
-                      type="button"
-                      className="btn btn--sm btn--ghost"
-                      onClick={onOpenBoardView}
-                    >
-                      <Columns3 size={13} aria-hidden />
-                      {t('cf.board.categoryBoardView')}
-                    </button>
-                  )}
-                </>
+              )}
+              {kids.length > 0 && (
+                <span className="bd__relkids">
+                  {fill(t('cf.board.categoryKids'), { n: String(kids.length) })}
+                </span>
               )}
             </div>
-          )}
-          {gapsLine && (
-            <p className="cf-setrow__note cf-setrow__note--warn bd__gapswarn" role="status">
-              {gapsLine}
-            </p>
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* ── 属性带：可改配置 + 只读读数并排一段 ── */}
-      <div className="bd__metrics bd__propsband">
+      {/* ── 概览：可改属性与当前状态分成两块，指标不与正文混在一起 ── */}
+      <div className="bd__metrics bd__propsband bd__overview">
         <div className="bd__dcol bd__dcol--metrics">
-          <div className="bd__props">
-            <BoardCardProps
-              card={card}
-              hideWorkFields={isCategoryCard}
-              priority={priority}
-              tags={tags}
-              tagInput={tagInput}
-              onTagInput={setTagInput}
-              onAddTags={addTags}
-              onRemoveTag={removeTag}
-              onPickPriority={pickPriority}
-              onOpenSession={onOpenSession}
-              onClaim={() => setClaimOpen(true)}
-              onUnclaim={onUnclaim}
-              readOnly={readOnly}
-            />
-            {!isCategoryCard && (
-              <>
-                <span className="bd__propssep" aria-hidden />
-                <BoardCardMetrics
-                  staleDays={staleDays}
-                  staleTitle={fill(t('cf.board.staleTitle'), { n: String(staleDays) })}
-                  kidsSettled={kidStats.settled}
-                  kidsTotal={kidStats.total}
-                  decisionsPending={decisionsPending}
-                  decisionsTotal={decisions.length}
-                />
-              </>
-            )}
+          <div className="bd__overviewgrid">
+            <section className="bd__zonecard" aria-labelledby="bd-detail-fields">
+              <h2 className="bd__zonehd" id="bd-detail-fields">{t('cf.board.detailPropsZone')}</h2>
+              <BoardCardProps
+                card={card}
+                hideWorkFields={false}
+                priority={priority}
+                tags={tags}
+                tagInput={tagInput}
+                onTagInput={setTagInput}
+                onAddTags={addTags}
+                onRemoveTag={removeTag}
+                onPickPriority={pickPriority}
+                onOpenSession={onOpenSession}
+                onClaim={() => setClaimOpen(true)}
+                onUnclaim={onUnclaim}
+                readOnly={readOnly}
+              />
+            </section>
+            <section className="bd__zonecard" aria-labelledby="bd-detail-status">
+              <h2 className="bd__zonehd" id="bd-detail-status">{t('cf.board.detailStatusZone')}</h2>
+              <BoardCardMetrics
+                staleDays={staleDays}
+                staleTitle={fill(t('cf.board.staleTitle'), { n: String(staleDays) })}
+                kidsSettled={kidStats.settled}
+                kidsTotal={kidStats.total}
+                decisionsPending={decisionsPending}
+                decisionsTotal={decisions.length}
+              />
+              {gapsLine && (
+                <p className="cf-setrow__note cf-setrow__note--warn bd__gapswarn" role="status">
+                  {gapsLine}
+                </p>
+              )}
+            </section>
           </div>
         </div>
       </div>
@@ -1353,13 +1326,10 @@ export function BoardCardDetail({
       <div className="bd__readtrack">
         <div className="bd__dcol">
           <div className="bd__readtrackhd">
-            <span className="bd__readtracktitle">
+            <h2 className="bd__readtracktitle">
               <BookOpen size={14} aria-hidden />
               {t('cf.board.detailReadingTrack')}
-            </span>
-            <span className="bd__readtrackmeta">
-              {t('cf.board.fieldDescription')} / {t('cf.board.featurePointsTab')}
-            </span>
+            </h2>
           </div>
           <div className="bd__readtrackbody">
             {renderDescription()}

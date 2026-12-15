@@ -26,6 +26,14 @@ import type { BoardCardFull } from './board-api'
 
 type KidView = 'list' | 'rail'
 
+/** 子卡功能点进度：与 BoardCardFeatures 同算法（done + dropped 算已了结）。没有功能点返回 null。 */
+function kidFeatureProgress(kid: BoardCardFull): { settled: number; total: number; pct: number } | null {
+  const features = kid.features ?? []
+  if (features.length === 0) return null
+  const settled = features.filter((f) => f.status === 'done' || f.status === 'dropped').length
+  return { settled, total: features.length, pct: Math.round((settled / features.length) * 100) }
+}
+
 export function BoardCategoryDetail({
   card,
   onBack,
@@ -133,22 +141,22 @@ export function BoardCategoryDetail({
       </div>
 
       <div className="bd__dtabs bd-catd__scroll">
-        {/* ── 归类身份：图标 / 序号 / 项目 / 活动 / 标题 / 标签 ── */}
-        <section className="bd-catd__hero">
-          <div className="bd-catd__herotop">
+        {/* ── 归类身份：图标 + 名称 + 项目 / 序号 / 活动 + 标签 ── */}
+        <section className="bd-catd__hero" aria-labelledby="bd-catd-title">
+          <div className="bd-catd__heroidrow">
             <span className="bd-catd__icon" aria-hidden="true"><Layers size={22} /></span>
             <div className="bd-catd__heroid">
               <span className="bd-catd__kicker">{t('cf.board.catdIdentity')}</span>
-              <div className="bd-catd__metaline">
-                <span className="bd__dheadseq">#{card.seq}</span>
-                {projectName && <span className="bd__dheadproj" title={projectName}>{projectName}</span>}
-                <span className="bd__dactivity" title={t('cf.board.activityTitleFull')}>
-                  {t('cf.board.fieldActivity')} {activityLabel(card.updatedAt, t)}
-                </span>
-              </div>
+              <h1 className="bd-catd__title" id="bd-catd-title" title={card.title}>{card.title}</h1>
             </div>
           </div>
-          <h1 className="bd-catd__title" title={card.title}>{card.title}</h1>
+          <div className="bd-catd__metaline">
+            <span className="bd__dheadseq">#{card.seq}</span>
+            {projectName && <span className="bd__dheadproj" title={projectName}>{projectName}</span>}
+            <span className="bd__dactivity" title={t('cf.board.activityTitleFull')}>
+              {t('cf.board.fieldActivity')} {activityLabel(card.updatedAt, t)}
+            </span>
+          </div>
           <div className="bd-catd__tagsrow">
             <BoardCardTags
               tags={tags}
@@ -162,11 +170,11 @@ export function BoardCategoryDetail({
           </div>
         </section>
 
-        {/* ── 派生进度：由子卡状态与阶段汇总，不单独维护 ── */}
-        <section className="bd-catd__derived" aria-label={t('cf.board.catdDerivedProgress')}>
+        {/* ── 完成进度：由子卡状态与阶段汇总，不单独维护 ── */}
+        <section className="bd-catd__derived" aria-labelledby="bd-catd-derived-title">
           <div className="bd-catd__derivedhd">
             <div className="bd-catd__derivedtitle">
-              <span className="bd-catd__kicker">{t('cf.board.catdDerivedProgress')}</span>
+              <h2 className="bd-catd__kicker" id="bd-catd-derived-title">{t('cf.board.catdDerivedProgress')}</h2>
               <p className="bd-catd__derivedhint">{t('cf.board.catdDerivedHint')}</p>
             </div>
             <div className="bd-catd__derivednum">
@@ -174,7 +182,14 @@ export function BoardCategoryDetail({
               <span>{progress.total > 0 ? fill(t('cf.board.catdProgressOf'), { pct: String(pct) }) : t('cf.board.categoryNoKids')}</span>
             </div>
           </div>
-          <div className="bd-catd__bar" aria-hidden="true">
+          <div
+            className="bd-catd__bar"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={pct}
+            aria-label={t('cf.board.catdDerivedProgress')}
+          >
             <span className="bd-catd__barfill" style={{ width: `${pct}%` }} />
           </div>
           <div className="bd-catd__breakdown">
@@ -191,15 +206,15 @@ export function BoardCategoryDetail({
           </div>
         </section>
 
-        {/* ── 子卡阅读区：列表 / 阶段轨道切换 ── */}
-        <section className="bd-catd__kids" aria-label={t('cf.board.catdKidsReading')}>
+        {/* ── 子卡区：列表 / 阶段轨道切换 ── */}
+        <section className="bd-catd__kids" aria-labelledby="bd-catd-kids-title">
           <div className="bd-catd__kidhd">
             <div className="bd-catd__kidth">
-              <h2 className="bd-catd__sectiontitle">{t('cf.board.catdKidsReading')}</h2>
+              <h2 className="bd-catd__sectiontitle" id="bd-catd-kids-title">{t('cf.board.catdKidsPane')}</h2>
               <span className="bd__meta bd-catd__kidn">{fill(t('cf.board.catdKidsCount'), { n: String(progress.total) })}</span>
             </div>
             {kids.length > 0 && (
-              <div className="cf-seg bd-catd__viewtoggle" role="group" aria-label={t('cf.board.catdKidsReading')}>
+              <div className="cf-seg bd-catd__viewtoggle" role="group" aria-label={t('cf.board.catdKidsPane')}>
                 <button
                   type="button"
                   className={`cf-seg__opt${kidView === 'list' ? ' is-on' : ''}`}
@@ -235,22 +250,41 @@ export function BoardCategoryDetail({
             </div>
           ) : kidView === 'list' ? (
             <ul className="bd-catd__rows">
-              {sortedKids.map((kid) => (
-                <li key={kid.id}>
-                  <button
-                    type="button"
-                    className="bd-catd__kidrow"
-                    title={kid.title}
-                    aria-label={`${t('cf.board.catdOpenKid')} #${kid.seq} ${kid.title}`}
-                    onClick={() => onOpenKid(kid.id)}
-                  >
-                    <span className="bd-catd__kidseq">#{kid.seq}</span>
-                    <span className="bd-catd__kidtitle">{kid.title}</span>
-                    <span className="cf-badge bd-catd__kidstage">{t(COLUMN_LABEL_KEY[kid.column])}</span>
-                    <ChevronRight size={15} className="bd-catd__kidchev" aria-hidden />
-                  </button>
-                </li>
-              ))}
+              {sortedKids.map((kid) => {
+                const fp = kidFeatureProgress(kid)
+                return (
+                  <li key={kid.id}>
+                    <button
+                      type="button"
+                      className="bd-catd__kidrow"
+                      title={kid.title}
+                      aria-label={`${t('cf.board.catdOpenKid')} #${kid.seq} ${kid.title}`}
+                      onClick={() => onOpenKid(kid.id)}
+                    >
+                      <span className="bd-catd__kidseq">#{kid.seq}</span>
+                      <span className="bd-catd__kidtitle">{kid.title}</span>
+                      {fp && (
+                        <span
+                          className="bd-catd__kidprog"
+                          title={`${t('cf.board.featurePointsTab')} ${fill(t('cf.board.featureProgress'), {
+                            done: String(fp.settled),
+                            total: String(fp.total)
+                          })}`}
+                        >
+                          <span className="bd-catd__kidprogbar" aria-hidden="true">
+                            <span style={{ width: `${fp.pct}%` }} />
+                          </span>
+                          <span className="bd-catd__kidprogpct">
+                            {fill(t('cf.board.catdProgressOf'), { pct: String(fp.pct) })}
+                          </span>
+                        </span>
+                      )}
+                      <span className="cf-badge bd-catd__kidstage">{t(COLUMN_LABEL_KEY[kid.column])}</span>
+                      <ChevronRight size={15} className="bd-catd__kidchev" aria-hidden />
+                    </button>
+                  </li>
+                )
+              })}
             </ul>
           ) : (
             <div className="bd-catd__railtrack">
@@ -264,18 +298,30 @@ export function BoardCategoryDetail({
                     {cards.length === 0 ? (
                       <span className="bd-catd__railempty">{t('cf.board.catdStageEmpty')}</span>
                     ) : (
-                      cards.map((kid) => (
-                        <button
-                          key={kid.id}
-                          type="button"
-                          className="bd-catd__railcard"
-                          title={kid.title}
-                          onClick={() => onOpenKid(kid.id)}
-                        >
-                          <span className="bd-catd__railseq">#{kid.seq}</span>
-                          <span className="bd-catd__railtitle">{kid.title}</span>
-                        </button>
-                      ))
+                      cards.map((kid) => {
+                        const fp = kidFeatureProgress(kid)
+                        return (
+                          <button
+                            key={kid.id}
+                            type="button"
+                            className="bd-catd__railcard"
+                            title={kid.title}
+                            aria-label={`${t('cf.board.catdOpenKid')} #${kid.seq} ${kid.title}`}
+                            onClick={() => onOpenKid(kid.id)}
+                          >
+                            <span className="bd-catd__railseq">#{kid.seq}</span>
+                            <span className="bd-catd__railtitle">{kid.title}</span>
+                            {fp && (
+                              <span className="bd-catd__railprog">
+                                <span className="bd-catd__kidprogbar" aria-hidden="true">
+                                  <span style={{ width: `${fp.pct}%` }} />
+                                </span>
+                                {fill(t('cf.board.catdProgressOf'), { pct: String(fp.pct) })}
+                              </span>
+                            )}
+                          </button>
+                        )
+                      })
                     )}
                   </div>
                 </div>
@@ -285,9 +331,9 @@ export function BoardCategoryDetail({
         </section>
 
         {/* ── 证据区：描述 / 决策 / 动态 / 评论 ── */}
-        <section className="bd-catd__evidence" aria-label={t('cf.board.detailEvidence')}>
+        <section className="bd-catd__evidence" aria-labelledby="bd-catd-evidence-title">
           <div className="bd-catd__evhd">
-            <h2 className="bd-catd__sectiontitle">{t('cf.board.detailEvidence')}</h2>
+            <h2 className="bd-catd__sectiontitle" id="bd-catd-evidence-title">{t('cf.board.detailEvidence')}</h2>
             <span className="bd-catd__evhint">{t('cf.board.catdEvidenceHint')}</span>
           </div>
           <BoardCardTabs

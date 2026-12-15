@@ -28,6 +28,7 @@
  * 并提示「改动没存到磁盘」。当纯失败回滚会让界面跳回旧值，下次广播又变回去，表现为「点一下闪一下」。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Layers } from 'lucide-react'
 import type { BoardColumn, BoardKind, BoardDecision } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
@@ -118,6 +119,20 @@ interface BoardFilters {
 }
 
 const EMPTY_FILTERS: BoardFilters = { query: '', stale: 0, missing: null, drafts: false }
+const DETAIL_FOCUSABLE = 'button, a, input, select, textarea, [tabindex]'
+
+/** 关闭详情时把焦点还给触发卡（或其内部第一个可点元素）；同一元素已重建时优先用 data-board-card 找回。 */
+function focusDetailTrigger(element: HTMLElement | null): void {
+  if (!element || !element.isConnected) return
+  const target =
+    element.matches(DETAIL_FOCUSABLE)
+      ? element
+      : element.querySelector<HTMLElement>(DETAIL_FOCUSABLE) ?? element
+  if (!target.matches(DETAIL_FOCUSABLE) && !target.hasAttribute('tabindex')) {
+    target.setAttribute('tabindex', '-1')
+  }
+  target.focus({ preventScroll: true })
+}
 
 interface BoardPaneProps {
   /** 当前用户 id。**现在只用于新建卡的 creator**：用户删掉了「我负责的/我创建的」两个筛选。 */
@@ -152,6 +167,11 @@ export function BoardPane({
   const toast = useToast()
   const dialog = useDialog()
   const [cards, setCards] = useState<BoardCard[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
+  const loadedRef = useRef(false)
+  const loadFailedRef = useRef(false)
+  const detailReturnRef = useRef<{ el: HTMLElement | null; cardId?: string }>({ el: null })
   /* 归档与回收站的总条目数（已结项 + 回收站），给左栏入口的角标用。
      这两份数据不在 `cards`（看板列）里，所以单独取、单独刷。 */
   const [archiveCount, setArchiveCount] = useState(0)
@@ -265,8 +285,21 @@ export function BoardPane({
   }, [])
 
   const reload = useCallback(async () => {
-    const list = await boardApi().list()
-    setCards(list)
+    /* 首次加载，以及失败后的重试，都要明确给出加载态；已有列表的后台刷新不闪回骨架。 */
+    if (!loadedRef.current || loadFailedRef.current) setLoading(true)
+    try {
+      const list = await boardApi().list()
+      loadedRef.current = true
+      loadFailedRef.current = false
+      setLoadError(false)
+      setCards(list)
+    } catch {
+      /* 主列表失败不能伪装成「恰好没有卡」：保留当前项目与筛选状态，进入错误态等待重试。 */
+      loadFailedRef.current = true
+      setLoadError(true)
+    } finally {
+      setLoading(false)
+    }
     /* 顺带刷归档角标：已结项 + 回收站，走真通道（`taskboard:closed` / `taskboard:trash`）。
        读失败就保持原值（角标不是关键路径，失败静默——但**不再恒为 0**：通道已接，
        三种情况是真实数量、真实数量、读失败保持旧值）。 */
@@ -283,9 +316,88 @@ export function BoardPane({
 
   useEffect(() => {
     void reload()
-    /* 广播带全量卡，直接整体替换（不拼增量）。 */
-    return boardApi().onChanged((list) => setCards(list))
+    /* 广播带全量卡，直接整体替换（不拼增量）。广播到达也意味着连接恢复，清掉错误态。 */
+    return boardApi().onChanged((list) => {
+      loadedRef.current = true
+      loadFailedRef.current = false
+      setLoadError(false)
+      setLoading(false)
+      setCards(list)
+    })
   }, [reload])
+
+  /* 进出详情（含提交、归档详情）时还焦到触发卡；宽窗检查栏与窄窗完整详情共用这套记法。 */
+  const inDetailStage =
+    screen?.kind === 'detail' || screen?.kind === 'commit' || screen?.kind === 'archiveDetail'
+  const wasInDetailStage = useRef(false)
+  useEffect(() => {
+    const was = wasInDetailStage.current
+    wasInDetailStage.current = inDetailStage
+    if (!was || inDetailStage) return
+    const ret = detailReturnRef.current
+    detailReturnRef.current = { el: null }
+    if (!ret.el && !ret.cardId) return
+    /* 归档列表是异步取数的：返回时目标行可能过几帧才挂回 DOM。
+       目标没找到且焦点仍在 body 时短轮询，最多 1 秒；用户已经焦点到别处就停手。 */
+    let timer: number | undefined
+    let tries = 0
+    const attempt = (): void => {
+      let target = ret.el && ret.el.isConnected ? ret.el : null
+      if (!target && ret.cardId) {
+        target = document.querySelector<HTMLElement>(`[data-board-card="${CSS.escape(ret.cardId)}"]`)
+      }
+      if (target) {
+        focusDetailTrigger(target)
+        return
+      }
+      if (tries++ >= 20) return
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      timer = window.setTimeout(attempt, 50)
+    }
+    attempt()
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [inDetailStage])
+
+  /* 归档只读详情是独立整页，不走 BoardWorkspace 的详情容器；进入时也把焦点送进返回按钮。 */
+  const archiveDetailKey = screen?.kind === 'archiveDetail' && archiveCard ? screen.cardId : null
+  useEffect(() => {
+    if (!archiveDetailKey) return
+    const raf = requestAnimationFrame(() => {
+      const root = document.querySelector<HTMLElement>('.bd__detailwrap')
+      if (!root) return
+      const target =
+        root.querySelector<HTMLElement>('.bd__backbtn:not([disabled])') ??
+        root.querySelector<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), [tabindex]') ??
+        root
+      target.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [archiveDetailKey])
+
+  const rememberDetailTrigger = useCallback((cardId?: string) => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const card = active?.closest<HTMLElement>('[data-board-card], .bd__archiverowmain') ?? null
+    if (active && active !== document.body && card) {
+      detailReturnRef.current = {
+        el: active.matches(DETAIL_FOCUSABLE) ? active : card,
+        cardId: card.getAttribute('data-board-card') ?? cardId
+      }
+      return
+    }
+    if (cardId) {
+      const cardByAttr = document.querySelector<HTMLElement>(`[data-board-card="${CSS.escape(cardId)}"]`)
+      if (cardByAttr) {
+        detailReturnRef.current = { el: cardByAttr, cardId }
+        return
+      }
+    }
+    if (active && active !== document.body) {
+      detailReturnRef.current = { el: active, cardId }
+    }
+  }, [])
 
   /* 离开归档详情屏就丢掉本地卡快照：它只为那一屏服务，留着会在切到别的屏时误用。
      切到非 archiveDetail 的任何屏（含归档列表本身）都清。 */
@@ -614,6 +726,8 @@ export function BoardPane({
       left: el?.scrollLeft ?? 0,
       cols: [...(el?.querySelectorAll('.bd__colbody__scroller') ?? [])].map((c) => c.scrollTop)
     }
+    /* 父卡里点子卡属于详情内部下钻，保留最初触发详情的那张卡用于最终返回还焦。 */
+    if (!fromParentId) rememberDetailTrigger(id)
     setDetailTab(id, tab)
     setScreen({ kind: 'detail', cardId: id, fromParentId })
   }
@@ -1334,10 +1448,15 @@ export function BoardPane({
       else backToBoard()
     }
     const newCardDialog = renderNewCardDialog()
+    /* 归档只读详情整屏替换看板，用 main 作为主区地标；普通卡详情仍由 BoardWorkspace 的 main 承载。 */
+    const DetailRoot = isArchiveReadOnly ? 'main' : 'div'
 
     return (
       <>
-      <div className="cf-conv bd bd__detailwrap">
+      <DetailRoot
+        className="cf-conv bd bd__detailwrap"
+        aria-label={isArchiveReadOnly ? t('cf.board.detailRegion') : undefined}
+      >
         <BoardCardDetail
           card={card}
           readOnly={isArchiveReadOnly}
@@ -1448,7 +1567,7 @@ export function BoardPane({
           }}
           onUnclaim={(sessionId) => unclaimCard(writeDeps, card.id, sessionId)}
         />
-      </div>
+      </DetailRoot>
       {newCardDialog}
       {/* 「添加子卡」弹层：挂已有的卡。目标归类按 id 现查（弹层开着时列表可能被广播更新）。
           「新建一张子卡」→ 关掉它、走**现有的**新建对话框（不在这里再造一套新建）。 */}
@@ -1482,6 +1601,7 @@ export function BoardPane({
         onOpenCard={async (id, tab) => {
           /* 归档卡的完整内容不在看板列表里：单独按 id 取全量卡（含描述/子项/决策/提交/评论），
              取到再进只读详情。取不到就什么都不做（用户可再点一次）。 */
+          rememberDetailTrigger(id)
           const full = await boardApi().get(id)
           if (full) {
             setArchiveCard(full)
@@ -1609,22 +1729,47 @@ export function BoardPane({
                 onOpenDetail={() => goDetail(openCategory.id)}
                 onBack={exitCategoryFilter}
               />
-              {/* 归类下 0 张要分三种说法：都被筛掉了 / 只有另一个类型 / 这张归类还没拆。 */}
-              {categoryItems.length === 0 && (
-                <div className="bd__catfilterempty">
-                  {openCategoryHasKindKids
-                    ? t('cf.board.categoryEmpty')
-                    : openCategoryHasAnyKids
-                      ? t('cf.board.categoryKindEmpty')
-                      : t('cf.board.categoryNoKidsHint')}
+              {/* 归类下 0 张要分三种说法：都被筛掉了 / 只有另一个类型 / 这张归类还没拆。
+                  空态不只放一行淡字：整块补齐图标、说明与清筛选出路，和主看板空态同形。 */}
+              {!loading && !loadError && categoryItems.length === 0 && (
+                <div className="bd__allmt" role="status">
+                  <Layers className="bd__allmticon" size={28} strokeWidth={1.5} aria-hidden />
+                  <p className="cf-empty">
+                    {openCategoryHasKindKids
+                      ? t('cf.board.categoryEmpty')
+                      : openCategoryHasAnyKids
+                        ? t('cf.board.categoryKindEmpty')
+                        : t('cf.board.categoryNoKidsHint')}
+                  </p>
+                  {openCategoryHasKindKids && (
+                    <>
+                      <p className="bd-workspace__emptyhint">{t('cf.board.emptyFilterHint')}</p>
+                      <div className="bd__allmtacts">
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          onClick={() => setFilters(EMPTY_FILTERS)}
+                        >
+                          {t(Number(filters.stale > 0) + Number(filters.missing !== null) + Number(filters.drafts) > 0
+                            ? 'cf.board.clearFilters'
+                            : 'cf.board.clearSearch')}
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </>
           ) : undefined
         }
+        contextEmpty={
+          Boolean(openCategory) && !loading && !loadError && categoryItems.length === 0
+        }
         fullDetail={fullDetail}
         detail={screen?.kind === 'detail' && openCard ? renderDetail(openCard) : undefined}
         selectedId={screen?.kind === 'detail' ? screen.cardId : undefined}
+        loadError={loadError ? t('cf.board.loadFailed') : null}
+        loading={loading}
         onReload={() => void reload()}
         onCloseInspection={() => setScreen(null)}
       />

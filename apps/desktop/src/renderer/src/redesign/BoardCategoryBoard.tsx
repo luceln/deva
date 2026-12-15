@@ -145,10 +145,10 @@ export function BoardCategoryBoard({
         <div className="bd-catb__empty">
           <span className="bd-catb__emptyicon" aria-hidden="true"><Layers size={24} /></span>
           <h3 className="bd-catb__emptytitle">
-            {searching ? t('cf.board.categorySearchEmpty') : t('cf.board.categoryGroup')}
+            {searching ? t('cf.board.categorySearchEmpty') : t('cf.board.navCategoriesEmpty')}
           </h3>
           <p className="bd-catb__emptytext">
-            {searching ? t('cf.board.categoryNoMatchHint') : t('cf.board.categoryBoardEmpty')}
+            {searching ? t('cf.board.categoryNoMatchHint') : t('cf.board.categoryEmptyHint')}
           </p>
           {searching && (
             <button type="button" className="btn btn--sm" onClick={clear}>
@@ -167,6 +167,7 @@ export function BoardCategoryBoard({
                 key={card.id}
                 type="button"
                 className={`bd-catb__card${isEmpty ? ' is-empty' : ''}`}
+                data-board-card={card.id}
                 title={card.title}
                 onClick={() => onOpen(card.id)}
               >

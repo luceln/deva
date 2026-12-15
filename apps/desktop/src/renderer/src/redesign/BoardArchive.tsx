@@ -143,7 +143,7 @@ export function BoardArchive({
           <ChevronLeft size={14} />
           {t('cf.board.back')}
         </button>
-        <span className="bd__archivetitle">{t('cf.board.archiveTitle')}</span>
+        <h1 className="bd__archivetitle">{t('cf.board.archiveTitle')}</h1>
       </div>
 
       <div className="bd__archiveseg">
@@ -170,7 +170,17 @@ export function BoardArchive({
       </div>
 
       <div className="bd__archivelist">
-        {loading ? null : failed || cards.length === 0 ? (
+        {loading ? (
+          <div className="cf-empty" role="status">{t('cf.board.loadingItems')}</div>
+        ) : failed ? (
+          <div className="bd-workspace__feedback" role="alert">
+            <span className="cf-empty">{t('cf.board.archiveLoadFailed')}</span>
+            <span className="bd-workspace__feedbackhint">{t('cf.board.loadFailedHint')}</span>
+            <button type="button" className="btn btn--sm" onClick={() => void load(tab)}>
+              {t('cf.board.retryLoad')}
+            </button>
+          </div>
+        ) : cards.length === 0 ? (
           <div className="cf-empty">
             {emptyTitle}
             <br />
@@ -224,7 +234,7 @@ function ArchiveRow({
     <div className="bd__archiverow">
       {/* 主区整行可点：进只读详情看内容再决定要不要重新打开 / 恢复。
           做成 `<button>` 而非 div+onClick：键盘可 Tab、Enter/Space 可触发，无障碍语义正确。 */}
-      <button type="button" className="bd__archiverowmain" onClick={onOpen} title={t('cf.board.openArchiveDetail')}>
+      <button type="button" className="bd__archiverowmain" data-board-card={card.id} onClick={onOpen} title={t('cf.board.openArchiveDetail')}>
         <span className="bd__archiverowtitle" title={card.title}>
           #{card.seq} {card.title}
         </span>
