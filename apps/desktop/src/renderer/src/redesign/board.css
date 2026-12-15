@@ -1225,6 +1225,8 @@
   gap: 6px;
   min-width: 0;
   margin-top: 2px;
+  /* 整行 12px：原先没写字号，继承到的 13px 与行内各段（12px）不同档。 */
+  font-size: 12px;
 }
 /* 详情页比卡面宽（900px），这里**不截断**：长标题在窄列里才需要省略号，
  * 在详情页把归类标题截掉会让用户没法确认「跳过去的到底是不是那张」。 */
@@ -4912,6 +4914,10 @@ button.bd__fptext {
   border-bottom: 2px solid transparent;
   color: var(--fg-muted);
   font-size: 13px;
+  /* 行高钉 20：页签栏实测 38（20 + 上下内距 16 + 底边 2），与 `.bd__dtabs` 的
+     `--bd-tab-bar-h: 38px` 对上；原来没写行高，13px 走默认 17，栏高只 35，
+     吸顶的区块标题会往下错 3px 露一条缝（#36 详情页梳理）。 */
+  line-height: 20px;
   font-weight: 600;
   cursor: pointer;
   display: inline-flex;
@@ -5702,8 +5708,9 @@ button.bd__fptext {
 .bd__tlitem {
   position: relative;
   display: flex;
-  gap: 10px;
-  padding: 0 0 14px 0;
+  /* 图标列 13 + 8（行内 gap 刻度）= 21，`.bd__tlmore` 的左缩进按同一数对齐（#36 梳理）。 */
+  gap: 8px;
+  padding: 0 0 12px 0;
   min-width: 0;
 }
 /* 竖线：从当前圆点往下贯穿到下一条（用伪元素 + 绝对定位，最后一条自然不延长） */
@@ -5743,7 +5750,7 @@ button.bd__fptext {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   flex: 1 1 auto;
 }
 .bd__tlhead {
@@ -5812,9 +5819,9 @@ button.bd__fptext {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* 「加载更多」：时间线下方居中，与列表左缘留出图标列的空位（13 + 10）。 */
+/* 「加载更多」：时间线下方居中，与列表左缘留出图标列的空位（13 + 8）。 */
 .bd__tlmore {
-  margin: 4px 0 0 23px;
+  margin: 4px 0 0 21px;
 }
 .bd__tldetail {
   font-size: 12px;
@@ -6189,8 +6196,10 @@ button.bd__fptext {
      中间靠按钮组的 `margin-left: auto` 推开的留白就是留白，不塞东西。
      组内三段各 12–16px（12 + 进度条前 4px），不挤成一串。 */
   gap: 12px;
+  /* 高 44（与详情顶栏同档）；内距 8/12 对齐列头刻度（原 `6px 10px 6px 14px` 是 6/10/14 三个裸值，
+     #36 详情/归类梳理统一到 8 与 12）。 */
   min-height: 44px;
-  padding: 6px 10px 6px 14px;
+  padding: 8px 12px;
   border: 1px solid var(--border);
   /* 圆角用 `--radius-lg`（12px）：仓里没有 `--radius-md`，写成它会静默解析成 0（实测 0px）。 */
   border-radius: var(--radius-lg);
