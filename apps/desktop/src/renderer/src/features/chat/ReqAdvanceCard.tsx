@@ -1,12 +1,10 @@
 import { useState } from 'react'
-import {
-  ArrowRight,
-  MoveRight,
-  Check,
-} from 'lucide-react'
+import { ArrowRight, Check, MoveRight, X } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
+import { Select } from '../../components/Select'
 import { type ChatBlock, useChatActions } from '../../store/chat'
+import type { BoardColumn } from '../../../../shared/board-protocol'
 import { fillTo, reqErrorKey } from './req-cards-shared'
 
 /* ─────────────────────── F. 列推进确认卡（新增） ─────────────────────── */
@@ -19,6 +17,12 @@ import { fillTo, reqErrorKey } from './req-cards-shared'
  * 看板列序 `clarify → clarified → planned → building → cancel`。**只有目标是 `clarified` /
  * `planned` / `building` 三处**才出这张卡；其余小步（结项、取消等）AI 自己走，事后用 E 通知。
  * 依据 D8/D13：一次只推一列、不跳列。
+ *
+ * ## #51 证据门
+ *
+ * 新种子带 `gates`（`to` 的逐门证据）与 `targets`（所有 `> from` 的合法目标及逐门结果）。
+ * 有 `targets` 时目标列可下拉改选，确认时把 `target` 回传给主进程；`seed.gates` 只是快照，
+ * 服务层会当场重评。旧 F 卡没有这两个字段时退回旧的静态「从 → 到」与无 payload 调用。
  *
  * ## 形态与 B/C/D 同族
  *
@@ -45,19 +49,34 @@ export function ReqAdvanceCard({
   const [stale, setStale] = useState(false)
   const [err, setErr] = useState<string | null>(null)
 
+  const targets = block.targets ?? []
+  const hasTargets = targets.length > 0
+  const upTo = block.to as 'clarified' | 'planned' | 'building'
+  const [selectedTarget, setSelectedTarget] = useState<BoardColumn>(upTo)
+  /** 选定目标列的逐门结果：有 targets 用它的，旧卡只有 gates 时用静态 gates。 */
+  const shownGates = hasTargets
+    ? (targets.find((x) => x.to === selectedTarget)?.gates ?? block.gates ?? [])
+    : (block.gates ?? [])
+  const showGates = hasTargets || (block.gates?.length ?? 0) > 0
+  const doneTarget = hasTargets ? selectedTarget : block.to
+
   /** 处置：F 卡的后端取值是 `advance` / `hold`。 */
   const decide = async (decision: 'advance' | 'hold'): Promise<void> => {
     if (busy) return
     setBusy(true)
     setErr(null)
-    const res = await resolveReq(block.id, decision)
+    const payload =
+      decision === 'advance' && hasTargets && selectedTarget !== 'cancel' && selectedTarget !== 'clarify'
+        ? { target: selectedTarget }
+        : undefined
+    const res = await resolveReq(block.id, decision, payload)
     setBusy(false)
     if (res.ok) {
       /* 成功：store 按回执 `status`（done / held）把本块收成终态。 */
       if (decision === 'advance') {
         toast.show({
           variant: 'success',
-          message: fillTo(t('cf.board.advanceDoneTo'), t(`cf.board.col_${block.to}`))
+          message: fillTo(t('cf.board.advanceDoneTo'), t(`cf.board.col_${doneTarget}`))
         })
       }
       return
@@ -107,7 +126,7 @@ export function ReqAdvanceCard({
         <div className="autotaskcard__rows">
           <span className="autotaskcard__k">{t('cf.board.rowMove')}</span>
           <span className="autotaskcard__v">
-            {fillTo(t('cf.board.advanceDoneTo'), t(`cf.board.col_${block.to}`))}
+            {fillTo(t('cf.board.advanceDoneTo'), t(`cf.board.col_${doneTarget}`))}
           </span>
         </div>
       </div>
@@ -128,11 +147,59 @@ export function ReqAdvanceCard({
         <span className="autotaskcard__v reqcard__move">
           {t(`cf.board.col_${block.from}`)}
           <ArrowRight size={12} className="reqcard__movearrow" aria-hidden />
-          {t(`cf.board.col_${block.to}`)}
+          {hasTargets ? (
+            <Select
+              inline
+              aria-label={t('cf.board.advanceTargetLabel')}
+              items={targets.map((tg) => ({
+                value: tg.to,
+                label: t(`cf.board.col_${tg.to}`),
+                sub: tg.ok ? t('cf.board.advanceGateMet') : t('cf.board.advanceGateMissing')
+              }))}
+              value={selectedTarget}
+              onChange={(to) => setSelectedTarget(to)}
+            />
+          ) : (
+            t(`cf.board.col_${block.to}`)
+          )}
         </span>
         <span className="autotaskcard__k">{t('cf.board.rowBasis')}</span>
         <span className="autotaskcard__v reqcard__note">{block.basis}</span>
       </div>
+      {showGates && (
+        <div className="reqcard__gates" aria-label={t('cf.board.advanceGatesTitle')}>
+          <div className="reqcard__gateshd">{t('cf.board.advanceGatesTitle')}</div>
+          {shownGates.map((g) => (
+            <div key={g.column} className={`reqcard__gate${g.ok ? ' is-ok' : ' is-missing'}`}>
+              <div className="reqcard__gatehd">
+                <span className="reqcard__gatemark" aria-hidden="true">
+                  {g.ok ? <Check size={13} /> : <X size={13} />}
+                </span>
+                <span className="reqcard__gatecol">{t(`cf.board.col_${g.column}`)}</span>
+                <span className="reqcard__gatestatus">
+                  {g.ok ? t('cf.board.advanceGateMet') : t('cf.board.advanceGateMissing')}
+                </span>
+              </div>
+              {g.ok
+                ? g.evidence.map((line, i) => (
+                    <div key={`ev-${i}`} className="reqcard__gatefact">
+                      {line}
+                    </div>
+                  ))
+                : g.missing.map((line, i) => (
+                    <div key={`mi-${i}`} className="reqcard__gatefact reqcard__gatefact--missing">
+                      {line}
+                    </div>
+                  ))}
+              {!g.ok && g.evidence.length > 0 && (
+                <div className="reqcard__gatefact reqcard__gatefact--evidence">
+                  {t('cf.board.advanceEvidence')}：{g.evidence.join('；')}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       {err && <p className="reqcard__hint">{err}</p>}
       <div className="autotaskcard__cfoot">
         <button className="btn btn--sm" disabled={busy} onClick={() => void decide('hold')}>

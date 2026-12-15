@@ -6403,3 +6403,61 @@ button.bd__fptext {
   font-size: 11px;
   padding: 1px 6px;
 }
+
+/* ── #51 推进门缺口确认框（BoardAdvanceForce 的 ConfirmOptions.message 内容） ── */
+.bd__gateconfirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bd__gateconfirm > p {
+  margin: 0;
+  line-height: 1.55;
+}
+.bd__gateconfirmlist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+.bd__gateconfirmrow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bd__gateconfirmhd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.bd__gateconfirmmark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.bd__gateconfirmrow.is-ok .bd__gateconfirmmark,
+.bd__gateconfirmrow.is-ok .bd__gateconfirmstatus {
+  color: var(--success, #3a9a5b);
+}
+.bd__gateconfirmrow.is-missing .bd__gateconfirmmark,
+.bd__gateconfirmrow.is-missing .bd__gateconfirmstatus {
+  color: var(--warning, #b26a00);
+}
+.bd__gateconfirmstatus {
+  margin-left: auto;
+  font-size: 11.5px;
+}
+.bd__gateconfirmfact {
+  padding-left: 19px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.bd__gateconfirmmax {
+  color: var(--fg-subtle);
+  font-size: 12px;
+}

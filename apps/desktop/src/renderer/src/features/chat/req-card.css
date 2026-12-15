@@ -516,3 +516,66 @@
   flex: none;
   accent-color: var(--accent);
 }
+
+/* ── F 卡 #51 逐门证据区：每道门一行状态 + 证据/缺口小字 ── */
+.reqcard__gates {
+  margin: 0 12px 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reqcard__gateshd {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.reqcard__gate {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.reqcard__gatehd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.reqcard__gatemark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.reqcard__gate.is-ok .reqcard__gatemark,
+.reqcard__gate.is-ok .reqcard__gatestatus {
+  color: var(--success, #3a9a5b);
+}
+.reqcard__gate.is-missing .reqcard__gatemark,
+.reqcard__gate.is-missing .reqcard__gatestatus {
+  color: var(--warning, #b26a00);
+}
+.reqcard__gatecol {
+  font-weight: 500;
+  color: var(--fg);
+}
+.reqcard__gatestatus {
+  margin-left: auto;
+  font-size: 11px;
+}
+.reqcard__gatefact {
+  padding-left: 19px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.reqcard__gatefact--missing {
+  color: var(--fg);
+}
+.reqcard__gatefact--evidence {
+  color: var(--fg-subtle);
+}

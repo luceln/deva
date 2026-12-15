@@ -23,6 +23,10 @@
  */
 import type { DevaApi } from '../../../preload'
 import type {
+  BoardAdvanceGate,
+  BoardAdvancePreview,
+  BoardAdvanceResult,
+  BoardAdvanceTarget,
   BoardCard,
   BoardCardDetailPatch,
   BoardCloseoutValues,
@@ -48,6 +52,10 @@ import type {
  * `BoardCard` 这类名字时另有一条 `import type`（上面）。两条都要写。
  */
 export type {
+  BoardAdvanceGate,
+  BoardAdvancePreview,
+  BoardAdvanceResult,
+  BoardAdvanceTarget,
   BoardCloseoutValues,
   BoardCommitComment,
   BoardCommitFile,

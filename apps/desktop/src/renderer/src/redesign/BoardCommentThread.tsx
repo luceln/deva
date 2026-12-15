@@ -343,6 +343,11 @@ export function BoardCommentThread({
                 resolved={root.resolved === true}
                 resolvedLabel={t('cf.board.commentResolved')}
                 aiLabel={t('cf.board.commentAi')}
+                badge={
+                  root.systemNote === 'advance-force'
+                    ? t('cf.board.advanceForceNoteTitle')
+                    : undefined
+                }
                 body={
                   /* 折叠态：一行中性摘要（`›` + 省略号摘要），hover 摘要转 `--fg`。正文不压灰。 */
                   collapsed ? (
@@ -429,6 +434,11 @@ export function BoardCommentThread({
                       name={r.authorName}
                       ai={isAI(r.authorId)}
                       aiLabel={t('cf.board.commentAi')}
+                      badge={
+                        r.systemNote === 'advance-force'
+                          ? t('cf.board.advanceForceNoteTitle')
+                          : undefined
+                      }
                       time={relativeTime(r.createdAt, t)}
                       /* @ 被回复的人：多条二级时才加（单条上下文明摆着是回给谁的）。
                          强调用 accent 色 + 600 字重，不另造颜色。 */

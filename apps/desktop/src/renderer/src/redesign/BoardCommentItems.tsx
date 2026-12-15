@@ -128,7 +128,8 @@ export function CommentMeta({
   ai = false,
   resolved = false,
   resolvedLabel,
-  aiLabel
+  aiLabel,
+  badge
 }: {
   name: string
   ai?: boolean
@@ -137,12 +138,16 @@ export function CommentMeta({
   resolvedLabel?: string
   /** 「AI」文案（i18n）。不传就不画 AI 徽标。 */
   aiLabel?: string
+  /** 系统留痕标题（如 #51 强推记录）。 */
+  badge?: string
 }): React.JSX.Element {
   return (
     <div className="bd__cmeta">
       <CommentAvatar name={name} ai={ai} />
       <span className="bd__cauthor">{name}</span>
-      {resolved && resolvedLabel ? (
+      {badge ? (
+        <span className="bd__cstate">{badge}</span>
+      ) : resolved && resolvedLabel ? (
         <span className="bd__cstate">{resolvedLabel}</span>
       ) : ai && aiLabel ? (
         <span className="bd__cstate is-ai">{aiLabel}</span>
@@ -191,6 +196,7 @@ export function CommentItem({
   resolved = false,
   resolvedLabel,
   aiLabel,
+  badge,
   at,
   actions,
   reply = false,
@@ -204,6 +210,7 @@ export function CommentItem({
   resolved?: boolean
   resolvedLabel?: string
   aiLabel?: string
+  badge?: string
   at?: ReactNode
   actions?: ReactNode
   /** 二级回复：加 `.bd__comment--reply`（字号/内距/头像/按钮全部小一档）。 */
@@ -226,6 +233,7 @@ export function CommentItem({
         resolved={resolved}
         resolvedLabel={resolvedLabel}
         aiLabel={aiLabel}
+        badge={badge}
       />
       <div className="bd__cbody">
         {at}

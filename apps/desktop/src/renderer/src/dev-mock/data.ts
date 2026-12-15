@@ -542,17 +542,72 @@ export const MESSAGES: Record<string, unknown[]> = {
           from: 'planned',
           to: 'building'
         },
-        /* F. 列推进确认卡：AI 要把 #92 从「方案确认」推进到「实现中」——这是跨质量门
-           （目标列 building），所以要人确认。依据给一句 AI 的推进理由。 */
+        /* F. 列推进确认卡（#51）：默认目标 planned 缺 confirmed 决策（证据门不齐，确认会被拒），
+           下拉改选 clarified 这一档就能通过——用来验 target 改选真的生效。 */
         {
           kind: 'reqadvance',
           id: 'reqadvance_preview_1',
-          cardId: 'card_req_scope',
-          seq: 92,
-          title: '导入面板的失败原因分三列显示',
-          from: 'planned',
-          to: 'building',
-          basis: '对照表与 48 条口径都已确认，验收判据也已齐，可以进实现。'
+          cardId: 'card_req_15',
+          seq: 15,
+          title: '记忆归纳期间被改动时不要覆盖用户的手改',
+          from: 'clarify',
+          to: 'planned',
+          basis: '这条只差确认一条方案决策；目标列可改选为「澄清确认」先落一步。',
+          gates: [
+            {
+              column: 'clarified',
+              ok: true,
+              evidence: ['没有未解决的一级评论'],
+              missing: []
+            },
+            {
+              column: 'planned',
+              ok: false,
+              evidence: [],
+              missing: ['还没有方案决策，至少需要 1 条 confirmed 决策']
+            }
+          ],
+          targets: [
+            {
+              to: 'clarified',
+              ok: true,
+              gates: [
+                { column: 'clarified', ok: true, evidence: ['没有未解决的一级评论'], missing: [] }
+              ]
+            },
+            {
+              to: 'planned',
+              ok: false,
+              gates: [
+                { column: 'clarified', ok: true, evidence: ['没有未解决的一级评论'], missing: [] },
+                {
+                  column: 'planned',
+                  ok: false,
+                  evidence: [],
+                  missing: ['还没有方案决策，至少需要 1 条 confirmed 决策']
+                }
+              ]
+            },
+            {
+              to: 'building',
+              ok: false,
+              gates: [
+                { column: 'clarified', ok: true, evidence: ['没有未解决的一级评论'], missing: [] },
+                {
+                  column: 'planned',
+                  ok: false,
+                  evidence: [],
+                  missing: ['还没有方案决策，至少需要 1 条 confirmed 决策']
+                },
+                {
+                  column: 'building',
+                  ok: false,
+                  evidence: [],
+                  missing: ['还没有方案决策，至少需要 1 条 confirmed 决策']
+                }
+              ]
+            }
+          ]
         },
         /* G 结项提议卡：结项在会话里完成（不再有独立结项屏），四组候选可逐条改、确认后走 IPC 入库。
            三态各一条，用 `groups` 是否为空 + 有无 `error` 区分（见 ReqCloseoutCard 注释）：

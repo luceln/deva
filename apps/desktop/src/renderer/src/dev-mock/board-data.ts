@@ -1468,6 +1468,24 @@ export const BOARD_BUG_CARDS = [
     enteredColumnAt: NOW - D * 6
   },
   {
+    /* #51 兼容样本：旧数据没有 `cardType`、名下只剩一张已结项子卡。
+       主进程按全量卡（含结项 / 回收站）判 `effectiveCardType` → 归类；
+       渲染层必须把 listClosed()/listTrash() 并进判定底集才不会把它误画进 clarify 列。 */
+    id: 'card_req_legacy_cat',
+    seq: 89,
+    title: '旧归类：名下只剩已结项子卡',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 20,
+    updatedAt: T0 - D * 2,
+    comments: [],
+    creator: BOARD_USER,
+    tags: ['兼容'],
+    enteredColumnAt: NOW - D * 20
+  },
+  {
     /* 归类**一张子卡都没有**的形态（Deva-36 第十四批）：身份由 `cardType` 决定，
        不再由「有没有子卡」派生。这张卡验两件事：
        ① 它出现在左栏归类组；② 它在任何列里都不出现（`column` 是历史残留字段，
@@ -1867,6 +1885,32 @@ export const BOARD_CARDS = [...BOARD_REQ_CARDS, ...BOARD_BUG_CARDS, ...BOARD_CHI
  */
 export const BOARD_ARCHIVE_DEMO_CARDS = [
   {
+    /* #51 兼容样本的已结项子卡：只在 listClosed() 里，不在 list()。 */
+    id: 'card_req_legacy_cat_c1',
+    seq: 8901,
+    title: '旧归类名下已结项的子卡',
+    kind: 'req' as const,
+    cardType: 'item' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    parentId: 'card_req_legacy_cat',
+    childState: 'done' as const,
+    createdAt: T0 - D * 19,
+    updatedAt: T0 - D * 2,
+    enteredColumnAt: T0 - D * 5,
+    comments: [],
+    creator: BOARD_USER,
+    closedAt: T0 - D * 2,
+    closeout: {
+      stable1: '旧归类下最后一张子卡已结项',
+      stable2: '归类身份不靠活子卡数推导',
+      improve1: '判定底集要含已结项子卡',
+      improve2: '别只数 list()',
+      closedAt: T0 - D * 2
+    }
+  },
+  {
     id: 'card_req_cancelled',
     seq: 60,
     title: '旧版导出 PDF 的功能（决定不做）',
@@ -1952,5 +1996,5 @@ export const BOARD_ALL_CARDS = [...BOARD_CARDS, ...BOARD_ARCHIVE_DEMO_CARDS]
  * 不编造协议里没有的字段：只保留 `BoardFile` 里真实存在的 `lastSeq`。
  */
 export const BOARD_META = {
-  lastSeq: 95 /* 演示草稿卡 card_req_26 手动给 seq 26，不占自增号；card_req_95 是空归类样板 */
+  lastSeq: 98 /* 演示草稿卡 card_req_26 手动给 seq 26，不占自增号；card_req_95 是空归类样板 */
 }

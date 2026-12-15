@@ -134,6 +134,8 @@ export function BoardCardDetail({
   onDetach,
   onAddChild,
   onOpenBoardView,
+  onCloseout,
+  category,
   onExpand,
   backLabel,
   readOnly = false
@@ -257,6 +259,15 @@ export function BoardCardDetail({
    * 所以它和「＋ 添加子卡」并排 —— 一个进一个出，都是这张归类对外的动作。
    */
   onOpenBoardView?: () => void
+  /** 归类结项入口（#51）：归类不占列、不要求 building，详情头部给结项按钮；归档只读态不传。 */
+  onCloseout?: () => void
+  /**
+   * 上层按全量卡（含已结项 / 回收站）判出来的归类身份。
+   *
+   * 不传时退回按 `kids.length > 0` 推——但旧归类只剩结项子卡时 `kids` 为空（`list()` 不含
+   * 已结项子卡），会把归类误画成工作项；`BoardPane` 会传，与主进程 `allCards()` 同口径。
+   */
+  category?: boolean
   /** 宽度不足时由容器提升为完整页，详情本体不因布局模式改变内容。 */
   onExpand?: () => void
   /** 这张卡所属项目的显示名。多项目后必须显示 —— `seq` 按项目独立编号，
@@ -500,7 +511,7 @@ export function BoardCardDetail({
    * 归类的详情页比工作项少一大截：没有状态 / 优先级 / 在管 / 停滞天数 / 指标读数，
    * 页签也去掉功能点、提交、验收 —— 那些都由子卡承担，归类上再出现一遍是两套账。
    */
-  const isCategoryCard = isCategory(card, kids.length > 0)
+  const isCategoryCard = category ?? isCategory(card, kids.length > 0)
 
   /* 停滞天数：**只看换列**（理由见 board-shared 的 `daysInColumn`）。
      已结项卡已经离开流程，不再显示「停滞」——它停在那一天是结项的必然，不是异常。 */
@@ -999,7 +1010,11 @@ export function BoardCardDetail({
                   <div className="bd__tlbody">
                     <div className="bd__tlhead">
                       {/* 类型标签用**文字**，不靠颜色区分（色盲可读）；图标只做辅助。 */}
-                      <span className="bd__tltype">{t(`cf.board.tl_${e.kind}`)}</span>
+                      <span className="bd__tltype">
+                        {e.kind === 'comment' && e.systemNote === 'advance-force'
+                          ? t('cf.board.advanceForceNoteTitle')
+                          : t(`cf.board.tl_${e.kind}`)}
+                      </span>
                       {e.meta && e.kind === 'milestone' && <span className="bd__tlstage">{t(e.meta)}</span>}
                       <span className="bd__tltime">{activityLabel(e.at, t)}</span>
                     </div>
@@ -1237,6 +1252,7 @@ export function BoardCardDetail({
         renderPane={renderPane}
         onAddChild={onAddChild}
         onOpenBoardView={onOpenBoardView}
+        onCloseout={onCloseout}
         /* 标签：与工作项那一支共用本组件里的同一份本地状态（`tags` / `tagInput`），
            落盘也走同一个 `saveDetail` —— 不另开一份 state，否则归类与需求的标签会两套。 */
         tags={tags}

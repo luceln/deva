@@ -487,6 +487,8 @@ export interface TimelineEntry {
   state?: string
   /** 里程碑附带的提交或 CR 引用。 */
   link?: { kind: 'commit' | 'cr'; ref: string }
+  /** 评论上的系统留痕标记（#51）：`advance-force` 之类显示专用标题。 */
+  systemNote?: 'rollback' | 'advance-force'
 }
 
 /**
@@ -550,7 +552,8 @@ export function cardTimeline(card: BoardCard): TimelineEntry[] {
       kind: 'comment',
       at: c.createdAt,
       text: c.body,
-      meta: c.authorName
+      meta: c.authorName,
+      ...(c.systemNote ? { systemNote: c.systemNote } : {})
     })
   }
   for (const v of card.verifications ?? []) {

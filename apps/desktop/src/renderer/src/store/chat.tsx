@@ -512,6 +512,8 @@ interface ResolveReqPayload {
    * 与 `shared/chat-protocol.ts` 的 `ChatResolveReqPayload.replace` 同义（协议已定义，此接口是其子集）。
    */
   replace?: boolean
+  /** F 卡（列推进）改选目标列（#51）：必须严格在当前列之后，不传沿用提议的 `to`。 */
+  target?: 'clarified' | 'planned' | 'building'
 }
 
 interface ChatContextValue {

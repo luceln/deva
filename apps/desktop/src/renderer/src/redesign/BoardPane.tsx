@@ -29,13 +29,14 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Layers } from 'lucide-react'
-import type { BoardColumn, BoardKind, BoardDecision } from '../../../shared/board-protocol'
+import { BOARD_COLUMN_ORDER, type BoardColumn, type BoardKind, type BoardDecision } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import { useDialog } from '../components/DialogProvider'
 import { fill } from './shell-common'
 import { removeComment, unclaimCard } from './board-write-actions'
 import { BoardCardDetail } from './BoardCardDetail'
+import { reviewAdvanceGate } from './BoardAdvanceForce'
 import { BoardAddChildDialog } from './BoardAddChildDialog'
 import type { BoardCardTab } from './BoardCardTabs'
 import { BoardSidebar } from './BoardSidebar'
@@ -179,6 +180,10 @@ export function BoardPane({
   /* 从归档打开的只读卡快照。归档卡不在 `cards`（看板列）里——`list()` 过滤了已结项 / 回收站，
      所以打开归档卡时用这份本地快照渲染 `BoardCardDetail`，不依赖看板列表。切走屏 / reload 时清掉。 */
   const [archiveCard, setArchiveCard] = useState<BoardCard | null>(null)
+  /* 已结项 + 回收站的卡列表。除了角标，还作为归类判定的底集：主进程数「有没有子卡」
+     看的是全量卡（含结项 / 回收站），渲染层只数 `list()` 会把只剩结项子卡的旧归类
+     误当成工作项画进列里（#51 兼容修复）。 */
+  const [archiveCards, setArchiveCards] = useState<BoardCard[]>([])
   /*
    * 新建卡落哪块板（「需求」/「Bug」）：初值 `req`，**随后跟随设置里的 `defaultKind`**。
    *
@@ -314,6 +319,7 @@ export function BoardPane({
         boardApi().listClosed(),
         boardApi().listTrash()
       ])
+      setArchiveCards([...closed, ...trash])
       setArchiveCount(closed.length + trash.length)
     } catch {
       /* 读失败保持原值，不把角标清零（清零会假装「没有归档卡」）。 */
@@ -513,6 +519,17 @@ export function BoardPane({
     [cards, currentProjectId]
   )
 
+  /* 归类判定底集：本项目的活卡 + 已结项 / 回收站卡（#51 与主进程 `allCards()` 同口径）。
+     只看 `list()` 的话，「子卡都结项 / 进回收站了」的旧归类会被判成没有子卡的有效类型 item，
+     直接画进它原来那一列；主进程仍当它是归类，两边列布局对不上。
+     归档快照 `archiveCard` 也要并进来（它是从归档单独取的，可能不在 archiveCards 里）。 */
+  const catalogCards = useMemo(() => {
+    const archived = archiveCards.filter((c) => (c.projectId ?? 'default') === currentProjectId)
+    const base = [...projectCards, ...archived]
+    if (archiveCard && !base.some((c) => c.id === archiveCard.id)) base.push(archiveCard)
+    return base
+  }, [projectCards, archiveCards, archiveCard, currentProjectId])
+
   /** 本板（+ 当前需求/Bug）的卡：列里能出现的东西。 */
   const sameBoardCards = useMemo(
     () => projectCards.filter((c) => c.kind === kind),
@@ -570,8 +587,8 @@ export function BoardPane({
    * 身份是字段、不是派生值，子卡被全部移走也不会让归类掉回列里。
    */
   const categories = useMemo(
-    () => projectCards.filter((c) => isCategory(c, hasChildren(c, projectCards)) && c.kind === kind),
-    [projectCards, kind]
+    () => projectCards.filter((c) => isCategory(c, hasChildren(c, catalogCards)) && c.kind === kind),
+    [projectCards, catalogCards, kind]
   )
 
   const byColumn = useMemo(() => {
@@ -581,11 +598,11 @@ export function BoardPane({
        归类**永远**不进列（Deva-36 第十四批）。老数据缺 `cardType` 时由
        `effectiveCardType` 按有无子卡推断，显式标了归类的卡移空也还是归类。 */
     for (const c of visible) {
-      if (isCategory(c, hasChildren(c, projectCards))) continue
+      if (isCategory(c, hasChildren(c, catalogCards))) continue
       map[c.column as RendererColumn]?.push(c)
     }
     return map
-  }, [visible, projectCards])
+  }, [visible, catalogCards])
 
   /**
    * 归类 id → 它的子卡（按 childOrder，缺省回落 seq）。只算归类下的，不管筛选。
@@ -734,7 +751,7 @@ export function BoardPane({
         : undefined
 
   const fullDetail = screen?.kind === 'detail' && openCard !== undefined &&
-    (detailExpanded || !canInspect || isCategory(openCard, hasChildren(openCard, cards)))
+    (detailExpanded || !canInspect || isCategory(openCard, hasChildren(openCard, catalogCards)))
   /* 停在某张卡的详情页，而这张卡被外部 IPC / 另一窗口 / AI 会话结项（或删除）后，
      它会从 `cards` 里消失。等首屏加载完确认找不到时退回列表，避免整屏空白。
      不能在渲染阶段直接 setScreen，所以放到 effect 里。 */
@@ -768,7 +785,7 @@ export function BoardPane({
     }
     const target = cards.find((c) => c.id === id)
     const landingTab: BoardCardTab =
-      tab ?? (target && isCategory(target, hasChildren(target, cards)) ? 'kids' : 'desc')
+      tab ?? (target && isCategory(target, hasChildren(target, catalogCards)) ? 'kids' : 'desc')
     /* 父卡里点子卡属于详情内部下钻，保留最初触发详情的那张卡用于最终返回还焦。 */
     if (!fromParentId) rememberDetailTrigger(id)
     setDetailTab(id, landingTab)
@@ -829,6 +846,19 @@ export function BoardPane({
        **注意不要在这里调 `confirmDraft`**：那是「草稿原地转正，列不动」，
        拿它当「认可这次移动」既不会真的改列、语义也串了（上一轮遗留的写法）。 */
     const dragged = isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
+    const moved = cards.find((c) => c.id === cardId)
+    const fromIdx = moved ? BOARD_COLUMN_ORDER.indexOf(moved.column as BoardColumn) : -1
+    const toIdx = BOARD_COLUMN_ORDER.indexOf(column as BoardColumn)
+    if (moved && fromIdx >= 0 && toIdx > fromIdx) {
+      /* 向前改列先过证据门（#51）：门齐继续普通 setColumn；门缺弹缺口确认，确认后强推。 */
+      const outcome = await reviewAdvanceGate({
+        deps: { t, dialog, toast, applyWrite },
+        cardId,
+        to: column as BoardColumn,
+        dragged
+      })
+      if (outcome !== 'proceed') return
+    }
     const r = await boardApi().setColumn(cardId, column as BoardColumn, dragged)
     applyWrite(r, 'cf.board.setColumnFailed')
   }
@@ -884,6 +914,14 @@ export function BoardPane({
       ...(card.enteredColumnAt !== undefined ? { enteredColumnAt: card.enteredColumnAt } : {}),
       ...(card.dragged !== undefined ? { dragged: card.dragged } : {})
     }
+    /* 卡面推进也先过证据门：缺口弹出逐门说明，强推成功后直接返回（已在 helper 里写板 + 提示）。 */
+    const gateOutcome = await reviewAdvanceGate({
+      deps: { t, dialog, toast, applyWrite },
+      cardId,
+      to: next,
+      dragged: false
+    })
+    if (gateOutcome !== 'proceed') return
     const r = await boardApi().setColumn(cardId, next, false)
     /* 手动推进不是「拖拽」，所以 `dragged` 传 false：卡是被正常推下去的，不该带「未确认」标记。 */
     if (!applyWrite(r, 'cf.board.setColumnFailed')) return
@@ -1090,16 +1128,28 @@ export function BoardPane({
     const parent = cards.find((c) => c.id === parentId)
     const moved = cards.find((c) => c.id === cardId)
     if (column && moved && moved.column !== column) {
-      const ok = await applyWriteAsync(
-        () =>
-          boardApi().setColumn(
-            cardId,
-            column as BoardColumn,
-            isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
-          ),
-        'cf.board.setColumnFailed'
-      )
-      if (!ok) return
+      const dragged = isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
+      const fromIdx = BOARD_COLUMN_ORDER.indexOf(moved.column as BoardColumn)
+      const toIdx = BOARD_COLUMN_ORDER.indexOf(column as BoardColumn)
+      let proceed = true
+      if (fromIdx >= 0 && toIdx > fromIdx) {
+        const outcome = await reviewAdvanceGate({
+          deps: { t, dialog, toast, applyWrite },
+          cardId,
+          to: column as BoardColumn,
+          dragged
+        })
+        if (outcome === 'stop') return
+        /* 'forced' 已经由 helper 完成改列，后面只剩挂归类；'proceed' 还要走普通 setColumn。 */
+        proceed = outcome === 'proceed'
+      }
+      if (proceed) {
+        const ok = await applyWriteAsync(
+          () => boardApi().setColumn(cardId, column as BoardColumn, dragged),
+          'cf.board.setColumnFailed'
+        )
+        if (!ok) return
+      }
     }
     const ok = await applyWriteAsync(
       () => boardWindowApi().assignChild({ cardId, parentId }),
@@ -1167,14 +1217,14 @@ export function BoardPane({
     return projectCards
       .filter(
         (c) =>
-          !isCategory(c, hasChildren(c, projectCards)) &&
+          !isCategory(c, hasChildren(c, catalogCards)) &&
           c.id !== addingKidFor &&
           c.parentId !== addingKidFor &&
           !c.closedAt
       )
       .sort((a, b) => cardLastAt(b) - cardLastAt(a))
       .map((card) => ({ card, parentSeq: parentsOf.get(card.id)?.seq }))
-  }, [addingKidFor, projectCards, parentsOf])
+  }, [addingKidFor, projectCards, catalogCards, parentsOf])
 
   /**
    * 把选中的卡挂到目标归类下：**逐张** `assignChild`（协议里只有这一个改归属的动作）。
@@ -1495,7 +1545,7 @@ export function BoardPane({
       if (parent) setScreen({ kind: 'detail', cardId: parent })
       else backToBoard()
     }
-    const categoryCard = isCategory(card, hasChildren(card, cards))
+    const categoryCard = isCategory(card, hasChildren(card, catalogCards))
     /* 归档只读详情整屏替换看板，用 main 作为主区地标；普通卡详情仍由 BoardWorkspace 的 main 承载。 */
     const DetailRoot = isArchiveReadOnly ? 'main' : 'div'
 
@@ -1508,6 +1558,8 @@ export function BoardPane({
         <BoardCardDetail
           card={card}
           readOnly={isArchiveReadOnly}
+          category={categoryCard}
+          onCloseout={isArchiveReadOnly ? undefined : () => void openCloseoutConversation(card.id)}
           /* 页签按卡记忆：这张卡自己的记录，没看过就给默认「描述」。
              **父子互不影响**：子卡里切到「决策」写的是子卡那条，父卡那条不动。 */
           tab={detailTabOf(card.id, Boolean(card.closedAt), categoryCard)}
@@ -1715,7 +1767,7 @@ export function BoardPane({
         onDropCard={(cardId, categoryId) => void assignToCategory(cardId, categoryId)}
         onDissolveCategory={(id) => void dissolveCategoryWithConfirm(id)}
         collapsed={sideCollapsed}
-        itemCount={mine.filter((c) => !isCategory(c, hasChildren(c, projectCards)) && c.column !== 'cancel').length}
+        itemCount={mine.filter((c) => !isCategory(c, hasChildren(c, catalogCards)) && c.column !== 'cancel').length}
       />}
       <BoardWorkspace
         workspaceRef={workspaceRef}

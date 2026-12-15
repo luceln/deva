@@ -55,7 +55,7 @@ import { COMMIT_MANY } from './board-commits-many'
    界面按它决定卡进不进列，mock 按它决定拦不拦换列。两边各写一套
    就会出现「mock 允许拖、界面里那张卡不在任何列」这种对不上的现象。 */
 import { hasChildren } from '../redesign/board-shared'
-import { effectiveCardType } from '../../../shared/board-protocol'
+import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
 /* 事项总览的假数据按真实协议类型给出（`shared/items-overview.ts`）：
    协议加字段时这里会编译报错，不会悄悄造出一份形状过时的假数据。 */
 import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared/items-overview'
@@ -79,7 +79,7 @@ import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared
  * `sess_preview_1` 的演示草稿卡，用来验「胶囊出现 → 点开确认窗 → 转正 + 入 claims」。
  * 从 v6 ↑ v7，让旧 v6 快照自动失效、回落到含这张草稿卡的新种子。旧 v6 还含 `card_req_7` 的认领。
  */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v14'
+const BOARD_STORAGE_KEY = 'deva:board-mock:v15'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
  *  本轮从 12 ↑ 13（#36 第十四批收尾）：`card_req_7`（归类）描述里那段 Markdown 任务列表挪到
  *  `card_req_scope`（#92）—— 归类已经没有功能点页签，描述里再挂着四个勾选框，会被读成
@@ -88,7 +88,7 @@ const BOARD_STORAGE_KEY = 'deva:board-mock:v14'
  *  上一轮 11 ↑ 12：种子给**每一张卡**补了 `cardType`（有子卡的三张是 `'category'`，其余
  *  `'item'`），另加一张无子卡的空归类 `card_req_95`。旧快照里没有 `cardType`，界面按 `'item'`
  *  处理 —— 于是 #7 / #9 / #24 会同时出现在左栏归类组和列里，看着像「归类又混进列了」。 */
-const BOARD_STORAGE_VERSION = 13
+const BOARD_STORAGE_VERSION = 15
 
 /** 看板持久化快照的形状。`cards` 是原样存的 boardCards（Record 数组）。 */
 interface BoardPersistSnapshot {
@@ -555,16 +555,53 @@ function createMockApi(): Record<string, unknown> {
     const isParent = effectiveTypeOf(card) === 'category'
     const isDropped = card.childState === 'dropped'
     if (!isParent && !isDropped) {
-      const missing: string[] = []
-      if (count(card.decisions) === 0) missing.push('决策')
-      if (count(card.verifications) === 0) missing.push('验收')
-      if (count(card.commits) === 0) missing.push('提交')
-      if (missing.length > 0) {
+      /* #51 完成门（与 `board-gates.ts` 的 `closeoutItemGaps` 同口径）：
+         决策 / 验收 / 提交各 ≥1，且要 build / cr / verify 三阶段里程碑 + 至少一条 pass 验收。 */
+      const gaps: Array<{ label: string; detail: string; fix: string }> = []
+      const decisions = Array.isArray(card.decisions) ? card.decisions : []
+      const verifications = Array.isArray(card.verifications)
+        ? (card.verifications as Array<Record<string, unknown>>)
+        : []
+      const commits = Array.isArray(card.commits) ? card.commits : []
+      if (count(decisions) === 0)
+        gaps.push({ label: '决策', detail: '还没有任何决策', fix: '决策用 board_propose_decision 记取舍' })
+      if (count(verifications) === 0)
+        gaps.push({ label: '验收', detail: '还没有任何验收', fix: '验收用 board_verify 记证据' })
+      if (count(commits) === 0)
+        gaps.push({ label: '提交', detail: '还没有关联任何提交', fix: '提交用 board_link_commit 挂上' })
+      const stages = new Set(
+        (Array.isArray(card.milestones) ? (card.milestones as Array<Record<string, unknown>>) : []).map((m) =>
+          String(m.stage ?? '')
+        )
+      )
+      const stageGaps: Array<[string, string, string]> = [
+        ['build', 'build 阶段里程碑', '用 board_milestone 补一条 build 阶段里程碑'],
+        ['cr', 'cr 阶段里程碑', '用 board_milestone 补一条 cr 阶段里程碑'],
+        ['verify', 'verify 阶段里程碑', '用 board_milestone 补一条 verify 阶段里程碑']
+      ]
+      for (const [stage, label, fix] of stageGaps) {
+        if (!stages.has(stage)) gaps.push({ label, detail: `缺少 ${stage} 阶段的里程碑`, fix })
+      }
+      if (!verifications.some((v) => v.result === 'pass')) {
+        gaps.push({
+          label: 'pass 验收',
+          detail:
+            verifications.length > 0
+              ? `现有 ${verifications.length} 条验收里没有一条 result=pass`
+              : '还没有通过验收（result=pass）',
+          fix: '用 board_verify 跑一条通过（result=pass）'
+        })
+      }
+      if (gaps.length > 0) {
+        const labels = gaps.map((g) => g.label)
+        const fixes = [...new Set(gaps.map((g) => g.fix))]
         return {
           ok: false,
           message:
-            `还缺 ${missing.length} 项留痕，不能结项：${missing.join('、')}都是空的。` +
-            `结项前补齐——决策用 board_propose_decision 记取舍、验收用 board_verify 记证据、提交用 board_link_commit 挂上。`
+            `还缺 ${gaps.length} 项结项条件，不能结项：${labels.join('、')}。` +
+            `缺口：${gaps.map((g) => g.detail).join('；')}。` +
+            `结项前补齐——${fixes.join('、')}。` +
+            `人在看板上被这句拦住时，点「结项」打开结项会话，由会话里的 AI 补齐留痕后再确认入库。`
         }
       }
     }
@@ -585,6 +622,104 @@ function createMockApi(): Record<string, unknown> {
     }
     return { ok: true }
   }
+  /* ── #51 推进门（与 `main/services/board-gates.ts` 同口径的预览实现） ── */
+  const ADVANCE_GATE_COLUMNS = ['clarified', 'planned', 'building'] as const
+  type MockGate = { column: string; ok: boolean; evidence: string[]; missing: string[] }
+  const evaluateGate = (card: Record<string, unknown>, column: string): MockGate => {
+    if (column === 'clarified') {
+      const comments = Array.isArray(card.comments) ? (card.comments as Array<Record<string, unknown>>) : []
+      const top = comments.filter((c) => !c.parentId && !c.systemNote)
+      const open = top.filter((c) => c.resolved !== true)
+      if (open.length === 0) {
+        return {
+          column,
+          ok: true,
+          evidence: [top.length > 0 ? `一级评论 ${top.length} 条全部已解决` : '没有未解决的一级评论'],
+          missing: []
+        }
+      }
+      const sample = open.slice(0, 3).map((c) => String(c.id)).join('、')
+      return {
+        column,
+        ok: false,
+        evidence: [`一级评论 ${top.length} 条，其中 ${open.length} 条未解决`],
+        missing: [`还有 ${open.length} 条未解决的一级评论（${sample}${open.length > 3 ? ' 等' : ''}）`]
+      }
+    }
+    if (column === 'planned' || column === 'building') {
+      const decisions = Array.isArray(card.decisions) ? (card.decisions as Array<Record<string, unknown>>) : []
+      const confirmed = decisions.filter((d) => d.status === 'confirmed')
+      const proposed = decisions.filter((d) => d.status === 'proposed')
+      if (confirmed.length > 0) {
+        return {
+          column,
+          ok: true,
+          evidence: [`已有 ${confirmed.length} 条 confirmed 决策`],
+          missing: []
+        }
+      }
+      const missing =
+        proposed.length > 0
+          ? [`方案确认只有 ${proposed.length} 条 proposed，还没有 confirmed 决策`]
+          : decisions.length > 0
+            ? [`现有 ${decisions.length} 条决策都不是 confirmed（没有有效方案确认）`]
+            : ['还没有方案决策，至少需要 1 条 confirmed 决策']
+      return { column, ok: false, evidence: [], missing }
+    }
+    return { column, ok: true, evidence: ['该列不设推进门'], missing: [] }
+  }
+  const gatesBetween = (card: Record<string, unknown>, target: string) => {
+    const fromIdx = BOARD_COLUMN_ORDER.indexOf(card.column as never)
+    const toIdx = BOARD_COLUMN_ORDER.indexOf(target as never)
+    if (fromIdx < 0 || toIdx <= fromIdx) return []
+    const out: MockGate[] = []
+    for (let i = fromIdx + 1; i <= toIdx; i++) {
+      const col = BOARD_COLUMN_ORDER[i]
+      if ((ADVANCE_GATE_COLUMNS as readonly string[]).includes(col)) out.push(evaluateGate(card, col))
+    }
+    return out
+  }
+  const evaluateAdvanceTargets = (card: Record<string, unknown>) => {
+    const fromIdx = BOARD_COLUMN_ORDER.indexOf(card.column as never)
+    if (fromIdx < 0) return { targets: [], maxReachable: null }
+    const targets: Array<{ to: string; ok: boolean; gates: MockGate[] }> = []
+    let maxReachable: string | null = String(card.column)
+    for (let i = fromIdx + 1; i < BOARD_COLUMN_ORDER.length; i++) {
+      const to = BOARD_COLUMN_ORDER[i]
+      const gates: MockGate[] = []
+      for (let j = fromIdx + 1; j <= i; j++) {
+        const col = BOARD_COLUMN_ORDER[j]
+        if ((ADVANCE_GATE_COLUMNS as readonly string[]).includes(col)) gates.push(evaluateGate(card, col))
+      }
+      const ok = gates.every((g) => g.ok)
+      targets.push({ to, ok, gates })
+      if (ok) maxReachable = to
+    }
+    return { targets, maxReachable }
+  }
+  const evaluateAdvance = (card: Record<string, unknown>, target: string) => {
+    const gates = gatesBetween(card, target)
+    const { maxReachable } = evaluateAdvanceTargets(card)
+    return { ok: gates.length > 0 && gates.every((g) => g.ok), gates, maxReachable }
+  }
+  const formatAdvanceBlockReport = (
+    target: string,
+    check: ReturnType<typeof evaluateAdvance>
+  ): string => {
+    const lines: string[] = []
+    for (const g of check.gates) {
+      const mark = g.ok ? '✓' : '✗'
+      const facts = g.ok ? g.evidence : g.missing
+      lines.push(`${mark} ${g.column}${facts.length ? `：${facts.join('；')}` : ''}`)
+      if (!g.ok && g.evidence.length > 0) lines.push(`  现状：${g.evidence.join('；')}`)
+    }
+    return [
+      `推进到「${target}」被证据门拦下（证据不齐，整列拒绝，未做任何写入）：`,
+      ...lines,
+      `maxReachable: ${check.maxReachable ?? '无'}`
+    ].join('\n')
+  }
+
   /**
    * 写一条**提交评论**（一级或二级）。两条通道（`addCommitComment` / `addCommitReply`）
    * 共用这一份实现：真实主进程里也是一条链路，只是 preload 目前只暴露了不带 parentId 的那个。
@@ -747,6 +882,178 @@ function createMockApi(): Record<string, unknown> {
     }
     boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
     return { ok: true, card: next }
+  }
+
+  /* #51 向前推进的唯一写入口（与 `main/services/board-advance.ts` 的 advanceCard 同口径）：
+     证据不齐整段拒绝（除非 force），经过的每个列补一条里程碑；强推额外写一条系统留痕评论。 */
+  const advanceCardMock = (
+    cardId: string,
+    target: string,
+    dragged: boolean,
+    force: boolean,
+    reason?: string
+  ):
+    | { ok: true; card: Record<string, unknown>; gates: MockGate[]; forced?: boolean }
+    | {
+        ok: false
+        reason: string
+        message?: string
+        card?: Record<string, unknown>
+        gates: MockGate[]
+        maxReachable: string | null
+      } => {
+    const cur = cardById(cardId)
+    if (!cur)
+      return { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}`, gates: [], maxReachable: null }
+    if (cur.closedAt)
+      return { ok: false, reason: 'invalid', message: '这张卡已经结项，不能再改', card: cur, gates: [], maxReachable: null }
+    if (cur.discardedAt)
+      return { ok: false, reason: 'invalid', message: '这张卡在回收站里，先恢复再操作', card: cur, gates: [], maxReachable: null }
+    if (effectiveTypeOf(cur) === 'category')
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `#${String(cur.seq)} 是归类卡（不占列），不按列推进；进度由子卡汇总`,
+        card: cur,
+        gates: [],
+        maxReachable: null
+      }
+    if (!COLUMN_LABEL[target])
+      return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(target)}`, card: cur, gates: [], maxReachable: null }
+    const fromIdx = BOARD_COLUMN_ORDER.indexOf(cur.column as never)
+    const toIdx = BOARD_COLUMN_ORDER.indexOf(target as never)
+    if (toIdx < 0 || fromIdx < 0 || toIdx <= fromIdx)
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `目标列「${String(target)}」不在当前列「${String(cur.column)}」之后（推进只处理向前移动；回退 / 取消走 setColumn）`,
+        card: cur,
+        gates: [],
+        maxReachable: String(cur.column)
+      }
+    if (cur.draft === true && target !== 'clarify')
+      return {
+        ok: false,
+        reason: 'forbidden',
+        message: '草稿卡只能留在「待澄清」，先确认成立再推进',
+        card: cur,
+        gates: [],
+        maxReachable: null
+      }
+    const check = evaluateAdvance(cur, target)
+    const forced = !check.ok && force === true
+    if (!check.ok && !forced)
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: formatAdvanceBlockReport(target, check),
+        card: cur,
+        gates: check.gates,
+        maxReachable: check.maxReachable
+      }
+    const now = Date.now()
+    const next: Record<string, unknown> = { ...cur }
+    if (forced) {
+      const failed = check.gates.filter((gate) => !gate.ok)
+      const labels = {
+        clarify: COLUMN_LABEL.clarify,
+        clarified: COLUMN_LABEL.clarified,
+        planned: COLUMN_LABEL.planned,
+        building: COLUMN_LABEL.building,
+        cancel: COLUMN_LABEL.cancel
+      }
+      const bodyLines = [
+        `**强推记录**：用户带缺口把 #${String(cur.seq)} 从「${labels[String(cur.column) as keyof typeof labels] ?? String(cur.column)}」强推到「${labels[target as keyof typeof labels] ?? target}」`,
+        ...failed.map((gate) => `- ${gate.column}：${gate.missing.join('；')}`),
+        ...(reason && reason.trim() ? [`说明：${reason.trim()}`] : [])
+      ]
+      const comments = Array.isArray(next.comments)
+        ? (next.comments as Array<Record<string, unknown>>).slice()
+        : []
+      comments.push({
+        id: nextMockId('cm_mock'),
+        authorId: 'user',
+        authorName: '本机用户',
+        createdAt: now,
+        body: bodyLines.join('\n'),
+        systemNote: 'advance-force',
+        kind: 'event'
+      })
+      next.comments = comments
+    }
+    const milestones = Array.isArray(next.milestones)
+      ? (next.milestones as Array<Record<string, unknown>>).slice()
+      : []
+    const fallbackDetail = dragged
+      ? '用户拖动换列，未附说明'
+      : forced
+        ? '用户带缺口强推，未附说明'
+        : '用户确认推进，未附说明'
+    for (let i = fromIdx + 1; i <= toIdx; i++) {
+      const col = BOARD_COLUMN_ORDER[i]
+      const stage = col === 'clarified' ? 'clarify' : col === 'planned' ? 'plan' : col === 'building' ? 'build' : undefined
+      if (!stage) continue
+      milestones.push({
+        id: nextMockId('ms_mock'),
+        at: now,
+        stage,
+        title: `推进到『${COLUMN_LABEL[col] ?? col}』`,
+        detail: reason && reason.trim() ? reason.trim() : fallbackDetail
+      })
+    }
+    next.milestones = milestones
+    next.column = target
+    next.enteredColumnAt = now
+    next.dragged = dragged === true
+    next.updatedAt = now
+    boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+    const base = okCard(next) as { ok: true; card: Record<string, unknown> }
+    return { ...base, gates: check.gates, ...(forced ? { forced: true } : {}) }
+  }
+
+  const advancePreviewMock = (cardId: string, to?: string) => {
+    const cur = cardById(cardId)
+    if (!cur)
+      return { ok: false, gatesOk: false, gates: [], targets: [], maxReachable: null, message: `没有这张卡：${cardId}` }
+    if (cur.closedAt)
+      return { ok: false, gatesOk: false, from: cur.column, gates: [], targets: [], maxReachable: null, message: '这张卡已经结项，不能再改' }
+    if (cur.discardedAt)
+      return { ok: false, gatesOk: false, from: cur.column, gates: [], targets: [], maxReachable: null, message: '这张卡在回收站里，先恢复再操作' }
+    if (effectiveTypeOf(cur) === 'category')
+      return {
+        ok: false,
+        gatesOk: false,
+        from: cur.column,
+        gates: [],
+        targets: [],
+        maxReachable: null,
+        message: `#${String(cur.seq)} 是归类卡（不占列），不按列推进；进度由子卡汇总`
+      }
+    const { targets, maxReachable } = evaluateAdvanceTargets(cur)
+    if (to === undefined) return { ok: true, gatesOk: false, from: cur.column, gates: [], targets, maxReachable }
+    const fromIdx = BOARD_COLUMN_ORDER.indexOf(cur.column as never)
+    const toIdx = BOARD_COLUMN_ORDER.indexOf(to as never)
+    if (toIdx < 0 || fromIdx < 0 || toIdx <= fromIdx)
+      return {
+        ok: false,
+        gatesOk: false,
+        from: cur.column,
+        to,
+        gates: [],
+        targets,
+        maxReachable,
+        message: `目标列「${String(to)}」不在当前列「${String(cur.column)}」之后`
+      }
+    const gates = gatesBetween(cur, to)
+    return {
+      ok: true,
+      gatesOk: gates.length > 0 && gates.every((g) => g.ok),
+      from: cur.column,
+      to,
+      gates,
+      targets,
+      maxReachable
+    }
   }
 
   return {
@@ -932,7 +1239,7 @@ function createMockApi(): Record<string, unknown> {
         sessionId: string,
         toolUseId: string,
         decision: string,
-        _payload?: { groups?: Record<string, string[]> }
+        _payload?: { groups?: Record<string, string[]>; target?: string }
       ) => {
         /* 「重新分析」：复刻主进程两段演出，让「分析中 → 回填」在预览里真能看到。
            ① 立刻 emit `card_resolved: pending`（store 据此把同块四组清空 → 转「分析中」）；
@@ -973,6 +1280,72 @@ function createMockApi(): Record<string, unknown> {
             chatEmit({ sessionId: sid, event: { type: 'done', stopReason: 'end_turn' } })
           }, 1200)
           return Promise.resolve({ ok: true as const, status: 'pending' as const, toolUseId })
+        }
+        /* F 卡（列推进，#51）：确认时按 payload.target（缺省 seed.to）重评证据并真正推进；
+           先不动只收 held、板上零变化；卡已被改列 → stale。 */
+        let reqAdvanceBlock: Record<string, unknown> | undefined
+        for (const m of (messages[sessionId] ?? []) as Array<{
+          role?: string
+          blocks?: Array<Record<string, unknown>>
+        }>) {
+          if (m?.role !== 'assistant' || !Array.isArray(m.blocks)) continue
+          const b = m.blocks.find(
+            (x) => x && (x as { id?: string }).id === toolUseId && (x as { kind?: string }).kind === 'reqadvance'
+          )
+          if (b) {
+            reqAdvanceBlock = b as Record<string, unknown>
+            break
+          }
+        }
+        if (reqAdvanceBlock && (decision === 'advance' || decision === 'hold')) {
+          if (decision === 'hold') {
+            reqAdvanceBlock.status = 'held'
+            return Promise.resolve({ ok: true as const, status: 'held' as const, toolUseId })
+          }
+          const cardId = String(reqAdvanceBlock.cardId ?? '')
+          const card = cardById(cardId)
+          if (!card)
+            return Promise.resolve({
+              ok: false as const,
+              error: 'not-found',
+              message: `#${String(reqAdvanceBlock.seq ?? '?')} 这张卡不在了`
+            })
+          if (card.column !== reqAdvanceBlock.from) {
+            reqAdvanceBlock.status = 'held'
+            const nowLabel = COLUMN_LABEL[String(card.column)] ?? String(card.column)
+            const wasLabel = COLUMN_LABEL[String(reqAdvanceBlock.from)] ?? String(reqAdvanceBlock.from)
+            return Promise.resolve({
+              ok: false as const,
+              error: 'stale',
+              message: `#${String(card.seq)}「${String(card.title)}」已被改动（现在在「${nowLabel}」，提议时在「${wasLabel}」），没有推进，请重新看`
+            })
+          }
+          let target = String(reqAdvanceBlock.to)
+          if (_payload?.target !== undefined) {
+            const fromIdx = BOARD_COLUMN_ORDER.indexOf(String(reqAdvanceBlock.from) as never)
+            const toIdx = BOARD_COLUMN_ORDER.indexOf(String(_payload.target) as never)
+            if (toIdx < 0 || fromIdx < 0 || toIdx <= fromIdx) {
+              const wasLabel = COLUMN_LABEL[String(reqAdvanceBlock.from)] ?? String(reqAdvanceBlock.from)
+              return Promise.resolve({
+                ok: false as const,
+                error: 'invalid',
+                message: `目标列「${String(_payload.target)}」不在提议起始列「${wasLabel}」之后，没有推进`
+              })
+            }
+            target = String(_payload.target)
+          }
+          const adv = advanceCardMock(cardId, target, false, false, String(reqAdvanceBlock.basis ?? ''))
+          if (!adv.ok) {
+            reqAdvanceBlock.status = 'held'
+            return Promise.resolve({
+              ok: false as const,
+              error: adv.reason ?? 'invalid',
+              message: adv.message
+            })
+          }
+          reqAdvanceBlock.status = 'done'
+          reqAdvanceBlock.to = target
+          return Promise.resolve({ ok: true as const, status: 'done' as const, toolUseId })
         }
         /*
          * 终态按**卡种**给（与 `req-resolve.ts` 一致）：B/C/D 收 `accepted`/`rejected`，
@@ -1563,7 +1936,7 @@ function createMockApi(): Record<string, unknown> {
             message: '这张卡已经结项过，不覆盖原结论',
             card: cur
           })
-        if (cur.column !== 'building')
+        if (effectiveTypeOf(cur) !== 'category' && cur.column !== 'building')
           return Promise.resolve({
             ok: false as const,
             reason: 'invalid',
@@ -2126,10 +2499,22 @@ function createMockApi(): Record<string, unknown> {
          连它的 `message` 一起原样回传——界面把这句话直接显示给用户，
          所以拒绝理由必须与主进程同一句，不能换成「操作失败」。 */
       setColumn: (cardId: string, column: string, dragged: boolean) => {
+        /* 向前移动已改走 advanceCard（#51）：证据门不齐整段拒绝；回退 / 取消仍走 applyColumnMove。 */
+        const cur = cardById(cardId)
+        const fromIdx = cur ? BOARD_COLUMN_ORDER.indexOf(cur.column as never) : -1
+        const toIdx = BOARD_COLUMN_ORDER.indexOf(column as never)
+        if (cur && fromIdx >= 0 && toIdx > fromIdx) {
+          return Promise.resolve(advanceCardMock(cardId, column, dragged, false))
+        }
         const g = applyColumnMove(cardId, column, dragged)
         if (!g.ok) return Promise.resolve(g)
         return Promise.resolve(okCard(g.card))
       },
+      /* #51 推进预检（只读）：返回逐门缺口、所有合法目标列与 maxReachable。 */
+      advanceCheck: (cardId: string, to?: string) => Promise.resolve(advancePreviewMock(cardId, to)),
+      /* #51 人类带缺口强推：写一条 systemNote: 'advance-force' 的系统留痕并广播。 */
+      advanceForce: (cardId: string, column: string, dragged = false) =>
+        Promise.resolve(advanceCardMock(cardId, column, dragged, true)),
       /* setColumnWithNote(cardId, column, note) —— 对齐主进程 M2 的**合成语义**：
          「换列 + 写依据评论」一次成型，消灭「先 addComment 再 setColumn」两次调用之间
          那次落盘 + 广播留下的半成品窗口（别的窗口先看到「列没变但有依据」，或换列被拒时

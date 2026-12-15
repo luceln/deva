@@ -11,7 +11,7 @@
  * 页签栏固定在顶栏下方，`.bd__dtabs` 只滚当前页签面板；空归类与长列表都不会把记录入口推到页面底部。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Columns3, Layers, List, Plus } from 'lucide-react'
+import { CheckCheck, ChevronLeft, ChevronRight, Columns3, Layers, List, Plus } from 'lucide-react'
 import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import { BoardCardTabList, BoardCardTabPanel, type BoardCardTab } from './BoardCardTabs'
@@ -54,6 +54,7 @@ export function BoardCategoryDetail({
   renderPane,
   onAddChild,
   onOpenBoardView,
+  onCloseout,
   tags,
   tagInput,
   onTagInput,
@@ -77,6 +78,8 @@ export function BoardCategoryDetail({
   renderPane: (tab: BoardCardTab) => React.ReactNode
   onAddChild?: () => void
   onOpenBoardView?: () => void
+  /** 归类结项入口（#51）：归类不占列、不要求 building，随时可发起结项。 */
+  onCloseout?: () => void
   tags: string[]
   tagInput: string
   onTagInput: (v: string) => void
@@ -349,6 +352,12 @@ export function BoardCategoryDetail({
             <button type="button" className="btn btn--sm bd__catd__topbtn" onClick={onOpenBoardView}>
               <Columns3 size={13} aria-hidden />
               <span className="bd__topactlabel">{t('cf.board.categoryBoardView')}</span>
+            </button>
+          )}
+          {onCloseout && !card.closedAt && (
+            <button type="button" className="btn btn--sm" onClick={onCloseout}>
+              <CheckCheck size={13} aria-hidden />
+              {t('cf.board.closeoutEntry')}
             </button>
           )}
           {onAddChild && (
