@@ -111,7 +111,12 @@ const mkCard = (extra = {}) => ({
   ],
   commits: [{ sha: 'a'.repeat(40), message: 'test: 留痕夹具', source: 'agent', at: NOW }],
   verifications: [{ id: 'v-c1', title: '跑判据', category: 'positive', result: 'pass', createdAt: NOW }],
-  milestones: [],
+  /* #51 完成门：build / cr / verify 三个阶段里程碑与 pass 验收。 */
+  milestones: [
+    { id: 'm-build', at: NOW, stage: 'build', title: '推进到『实现中』' },
+    { id: 'm-cr', at: NOW, stage: 'cr', title: 'CR 完成' },
+    { id: 'm-verify', at: NOW, stage: 'verify', title: '验收通过' }
+  ],
   claims: [],
   creator: { id: 'user', name: '本机用户' },
   ...extra

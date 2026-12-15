@@ -153,3 +153,80 @@ export function formatAdvanceBlockReport(
     tail
   ].join('\n')
 }
+
+// ── 完成门（结项条件）────────────────────────────────────────────────────────
+
+export interface CloseoutItemGap {
+  key:
+    | 'decision'
+    | 'verification'
+    | 'commit'
+    | 'milestone-build'
+    | 'milestone-cr'
+    | 'milestone-verify'
+    | 'verification-pass'
+  label: string
+  detail: string
+  fix: string
+}
+
+/**
+ * 单张卡的结项条件缺口；返回空数组 = 满足全部条件。
+ *
+ * 判定口径（#51）：提交 ≥1、`cr` 阶段里程碑、`verify` 阶段里程碑、`build` 阶段里程碑、
+ * 至少一条 `result === 'pass'` 的验收；原有决策 / 验收 / 提交存在性检查保留。
+ * 父卡（归类）与回收站 / 已丢弃卡的豁免在 `board-child.ts` 的 `closeoutGate` 入口处理。
+ */
+export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
+  const gaps: CloseoutItemGap[] = []
+  const core = missingCoreRecords(card)
+  if (core.includes('decision')) {
+    gaps.push({
+      key: 'decision',
+      label: '决策',
+      detail: '还没有任何决策',
+      fix: '决策用 board_propose_decision 记取舍'
+    })
+  }
+  if (core.includes('verification')) {
+    gaps.push({
+      key: 'verification',
+      label: '验收',
+      detail: '还没有任何验收',
+      fix: '验收用 board_verify 记证据'
+    })
+  }
+  if (core.includes('commit')) {
+    gaps.push({
+      key: 'commit',
+      label: '提交',
+      detail: '还没有关联任何提交',
+      fix: '提交用 board_link_commit 挂上'
+    })
+  }
+
+  const stages = new Set((card.milestones ?? []).map((m) => m.stage))
+  const stageGaps: Array<[CloseoutItemGap['key'], string, string, string]> = [
+    ['milestone-build', 'build 阶段里程碑', '缺少 build 阶段的里程碑', '用 board_milestone 补一条 build 阶段里程碑'],
+    ['milestone-cr', 'cr 阶段里程碑', '缺少 cr 阶段的里程碑', '用 board_milestone 补一条 cr 阶段里程碑'],
+    ['milestone-verify', 'verify 阶段里程碑', '缺少 verify 阶段的里程碑', '用 board_milestone 补一条 verify 阶段里程碑']
+  ]
+  for (const [key, label, detail, fix] of stageGaps) {
+    const stage = key.split('-')[1]
+    if (!stages.has(stage as never)) gaps.push({ key, label, detail, fix })
+  }
+
+  const verifications = card.verifications ?? []
+  if (!verifications.some((v) => v.result === 'pass')) {
+    gaps.push({
+      key: 'verification-pass',
+      label: 'pass 验收',
+      detail:
+        verifications.length > 0
+          ? `现有 ${verifications.length} 条验收里没有一条 result=pass`
+          : '还没有通过验收（result=pass）',
+      fix: '用 board_verify 跑一条通过（result=pass）'
+    })
+  }
+  return gaps
+}

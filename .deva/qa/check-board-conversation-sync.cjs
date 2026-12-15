@@ -4,11 +4,11 @@
  *
  * ## 守什么
  *
- * 1. **父卡跟上子卡**（决策 A/C/B）：`board_child_state` 改状态成功后，`clarify` 的父卡当场出一张
- *    「确认推进」F 卡（一次跳到 `building`）；用户确认后父卡真的在 `building`。
+ * 1. **归类卡不随子卡换列**（#51）：归类卡（`effectiveCardType === 'category'`）不占列、不接受列推进；
+ *    子卡进度只汇集到「全部结算 → 让 AI 调 board_propose_closeout」。
  * 2. **结项要 AI 自己拟**（决策 D）：子卡全部结算 → 回执让 AI 调 `board_propose_closeout`，
- *    **不**由聚合函数凭空造四组；那条路正常产出 G 卡种子。
- * 3. **结项准入两道门**（决策 C/5 + 留痕完整性）：
+ *    **不**由聚合函数凭空造四组；那条路正常产出 G 卡种子（归类卡结项不依赖 `column === 'building'`）。
+ * 3. **结项准入两道门**（决策 C/5 + #51 完成门）：
  *    · 有未结算子卡 → `closeoutCard` 与 `runBoardProposeCloseout` **都**拒；
  *    · 单张卡缺决策 / 验收 / 提交 → 拒，文案点名缺哪样；
  *    · **父卡豁免留痕**（容器卡自己没有提交也能结）。
@@ -191,7 +191,7 @@ async function runChild(scenario) {
     return s
   }
 
-  // ── A：父卡 clarify + 一张子卡 doing → 出「确认推进」种子，确认后父卡到 building ──
+  // ── A：归类卡不随子卡推列（#51）；即使手工塞一张 F 提议，确认也会被拒且板上零变化 ──
   if (scenario === 'advance') {
     writeBoard([
       card(PARENT, 1, { column: 'clarify' }),
@@ -200,49 +200,49 @@ async function runChild(scenario) {
     ])
     seedSession(TU)
     const r = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'doing' }, CTX)
-    const seed = r.reqproposal
-    assert('A1 子卡转 doing 时，clarify 的父卡当场出一张推进种子', !!seed && seed.kind === 'reqadvance', JSON.stringify(seed ?? null))
-    assert('A2 目标是 building（一次跳档，决策 B）', seed?.to === 'building', seed?.to)
-    assert('A3 种子指向的是父卡（不是被改的那张子卡）', seed?.cardId === PARENT && seed?.seq === 1, `${seed?.cardId}#${seed?.seq}`)
-    assert('A4 回执里明确让 AI 别再 board_move 父卡', /不要再去 board_move/.test(r.content), r.content.slice(-80))
+    assert('A1 归类卡子卡转 doing 时不再出推进种子（归类卡不占列）', r.reqproposal === undefined, JSON.stringify(r.reqproposal ?? null))
+    assert('A2 归类卡仍在 clarify（不随子卡换列）', diskCard(PARENT).column === 'clarify', diskCard(PARENT).column)
+    assert('A3 子卡自己的状态确实变了（doing）', diskCard(CHILD_A).childState === 'doing', diskCard(CHILD_A).childState)
 
-    /* 模拟 agent-loop：把种子记进边车（`registerReqProposal` 就是做这个）。 */
-    M.propose.registerReqProposal(M.store.getSession(SID), TU, seed)
+    /* 归类卡不接受 `advanceCard`：按老协议手动登记一张 F 提议，确认时必须拒绝、卡落 held、板上零变化。 */
+    const s = M.store.getSession(SID)
+    M.propose.registerReqProposal(s, TU, {
+      kind: 'reqadvance', cardId: PARENT, seq: 1, title: '卡 1', from: 'clarify', to: 'building', basis: '子卡已开始'
+    })
+    const before = boardBytes()
     const res = M.resolve.resolveReq(SID, TU, 'advance')
-    assert('A5 用户点「确认推进」→ ok:true', res.ok === true && res.status === 'done', JSON.stringify(res))
-    assert('A6 父卡真的在 building', diskCard(PARENT).column === 'building', diskCard(PARENT).column)
-    assert('A7 没有顺手改子卡所在列（只动父卡）', diskCard(CHILD_A).column === 'clarify', diskCard(CHILD_A).column)
+    assert('A4 归类卡确认推进被拒（invalid）且落 held', res.ok === false && res.error === 'invalid' && res.status === 'held', JSON.stringify(res))
+    assert('A5 归类卡列没变', diskCard(PARENT).column === 'clarify', diskCard(PARENT).column)
+    assert('A6 确认被拒后 board.json 零写入', boardBytes() === before, boardBytes() === before ? '未写盘' : '被写了')
+    assert('A7 子卡所在列没被顺手改（只动父卡这条老逻辑已随归类卡推进删掉）', diskCard(CHILD_A).column === 'clarify', diskCard(CHILD_A).column)
   }
 
-  // ── D：同目标档只弹一次 ──────────────────────────────────────────────────
+  // ── D：同目标档只弹一次（归类卡只汇集到「全部结算 → 提议结项」）────────────
   if (scenario === 'dedupe') {
     writeBoard([card(PARENT, 1, { column: 'clarify' }), child(CHILD_A, 2, 'pending')])
     seedSession(TU)
     const r1 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'doing' }, CTX)
     const r2 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'doing' }, CTX)
-    assert('D1 第一次改状态出卡', !!r1.reqproposal, JSON.stringify(r1.reqproposal ?? null))
-    assert('D2 状态没再变 → 不再弹第二张（同目标档只弹一次）', !r2.reqproposal, JSON.stringify(r2.reqproposal ?? null))
+    assert('D1 子卡未结算时，归类父卡不弹推进卡也不提结项', !r1.reqproposal && !/board_propose_closeout/.test(r1.content), r1.summary)
+    assert('D2 状态没再变 → 仍不提结项', !r2.reqproposal && !/board_propose_closeout/.test(r2.content), r2.summary)
     const r3 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'done' }, CTX)
     assert(
-      'D3 状态再变（唯一一张子卡结算）→ 允许再弹一次，且换口径为「子卡已全部完成」',
-      r3.reqproposal?.basis === '子卡已全部完成',
-      JSON.stringify(r3.reqproposal ?? null)
+      'D3 子卡全结算 → 回执让 AI 调 board_propose_closeout（不凭空造种子，也不看归类卡所在列）',
+      !r3.reqproposal && /board_propose_closeout/.test(r3.content),
+      r3.summary
     )
-
-    /* 父卡推进到 building 之后，同样「全结算」就变成结项口径（决策 D：让 AI 自己拟四组）。 */
-    M.boardStore.getCard(PARENT).column = 'building'
-    const r4 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'dropped' }, CTX)
-    assert(
-      'D4 父卡在 building + 子卡全结算 → 回执让 AI 调 board_propose_closeout（不凭空造种子）',
-      !r4.reqproposal && /board_propose_closeout/.test(r4.content),
-      r4.summary
-    )
+    assert('D4 归类卡仍在 clarify（结项不依赖 building）', diskCard(PARENT).column === 'clarify', diskCard(PARENT).column)
+    const r4 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'done' }, CTX)
+    assert('D5 状态没再变 → 同目标档不重复催（去重生效）', !/board_propose_closeout/.test(r4.content), r4.summary)
+    const r5 = await M.tools.executeTool('board_child_state', { cardId: CHILD_A, target: tg(CHILD_A), state: 'dropped' }, CTX)
+    assert('D6 子卡状态再变 → 允许再提一次', /board_propose_closeout/.test(r5.content), r5.summary)
   }
 
   // ── C：子卡全结算 → 结项回执 + board_propose_closeout 出 G 卡种子 ─────────
   if (scenario === 'closeout-ask') {
     writeBoard([
-      card(PARENT, 1, { column: 'building' }),
+      /* 归类卡不在 building 列也能结项（#51：旧归类卡根本不在列里，不要求 column === 'building'）。 */
+      card(PARENT, 1, { column: 'clarify' }),
       child(CHILD_A, 2, 'doing'),
       child(CHILD_B, 3, 'pending')
     ])
@@ -301,15 +301,36 @@ async function runChild(scenario) {
       { id: 'd1', conclusion: 'c', reason: 'r', scope: 's', stage: 'detail', status: 'confirmed', decidedBy: 'ai', createdAt: NOW }
     ]
     const r1 = M.cardMod.closeoutCard(SOLO, groups)
-    assert('T2 补了决策 → 仍拒，缺项只剩验收 / 提交', r1.ok === false && /还缺 2 项留痕，不能结项：验收、提交/.test(r1.message), r1.message)
+    assert(
+      'T2 补了决策 → 仍拒，缺项剩验收 / 提交与 build/cr/verify 里程碑、pass 验收',
+      r1.ok === false &&
+        /还缺 6 项结项条件，不能结项：验收、提交、build 阶段里程碑、cr 阶段里程碑、verify 阶段里程碑、pass 验收/.test(r1.message),
+      r1.message
+    )
 
     M.boardStore.getCard(SOLO).verifications = [{ id: 'v1', title: '跑判据', category: 'positive', result: 'pass', createdAt: NOW }]
     const r2 = M.cardMod.closeoutCard(SOLO, groups)
-    assert('T3 补了验收 → 仍拒，缺项只剩提交', r2.ok === false && /还缺 1 项留痕，不能结项：提交/.test(r2.message), r2.message)
+    assert(
+      'T3 补了 pass 验收 → 仍拒，剩提交与三个里程碑',
+      r2.ok === false && /还缺 4 项结项条件，不能结项：提交、build 阶段里程碑、cr 阶段里程碑、verify 阶段里程碑/.test(r2.message),
+      r2.message
+    )
 
     M.boardStore.getCard(SOLO).commits = [{ sha: 'abc1234', title: 'fix: x', at: NOW }]
+    const r2b = M.cardMod.closeoutCard(SOLO, groups)
+    assert(
+      'T3b 补了提交 → 仍拒，只缺 build/cr/verify 三个阶段里程碑',
+      r2b.ok === false && /还缺 3 项结项条件，不能结项：build 阶段里程碑、cr 阶段里程碑、verify 阶段里程碑/.test(r2b.message),
+      r2b.message
+    )
+
+    M.boardStore.getCard(SOLO).milestones = [
+      { id: 'm1', at: NOW, stage: 'build', title: '推进到『实现中』' },
+      { id: 'm2', at: NOW, stage: 'cr', title: 'CR 完成' },
+      { id: 'm3', at: NOW, stage: 'verify', title: '验收通过' }
+    ]
     const r3 = M.cardMod.closeoutCard(SOLO, groups)
-    assert('T4 三样齐 → 允许结项', r3.ok === true, JSON.stringify(r3).slice(0, 120))
+    assert('T4 全齐（含 build/cr/verify 里程碑与 pass 验收）→ 允许结项', r3.ok === true, JSON.stringify(r3).slice(0, 120))
   }
 
   // ── P：父卡豁免留痕（容器卡自己没有提交也能结）────────────────────────────
@@ -335,12 +356,22 @@ async function runChild(scenario) {
     const rd = M.cardMod.closeoutCard('card-dropped', groups)
     assert('Q1 dropped 卡无留痕也能结项（决定不做本就无提交）', rd.ok === true, JSON.stringify(rd).slice(0, 100))
     const rn = M.cardMod.closeoutCard('card-done', groups)
-    assert('Q2 done 卡无留痕仍被拒（豁免只给 dropped）', rn.ok === false && /还缺 3 项留痕/.test(rn.message ?? ''), rn.message)
+    assert('Q2 done 卡无留痕仍被拒（豁免只给 dropped）', rn.ok === false && /还缺 7 项结项条件/.test(rn.message ?? ''), rn.message)
   }
 
   // ── I：锁 L1 —— 长回合里点确认成功，回灌延后到下一轮 ──────────────────────
   if (scenario === 'inject') {
-    writeBoard([card(PARENT, 1, { column: 'clarify' }), child(CHILD_A, 2, 'doing')])
+    /* #51 推进门：进 building 需要 confirmed 决策；这里用显式工作项（非归类卡）才能走 advanceCard。 */
+    writeBoard([
+      card(PARENT, 1, {
+        column: 'clarify',
+        cardType: 'item',
+        decisions: [
+          { id: 'd1', conclusion: '方案确认', reason: 'r', scope: 's', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: NOW }
+        ]
+      }),
+      child(CHILD_A, 2, 'doing')
+    ])
     const s = seedSession(TU)
     M.propose.registerReqProposal(s, TU, {
       kind: 'reqadvance',
@@ -433,7 +464,7 @@ console.log('\n静态结构')
   assert('S3 人拖结项走了准入校验', /closeoutGate\(/.test(cardMod), 'closeoutCard 里调了 closeoutGate')
 
   const tools = stripComments(fs.readFileSync(path.join(SVC, 'tools.ts'), 'utf8'))
-  assert('S4 会话里提议结项走了同一条准入校验', /const gate = closeoutGate\(c, /.test(tools), 'runBoardProposeCloseout 里调了 closeoutGate')
+  assert('S4 会话里提议结项走了同一条准入校验', /const gate = closeoutGate\(c, cards\)/.test(tools), 'runBoardProposeCloseout 里调了 closeoutGate')
 
   const rr = stripComments(fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8'))
   assert('S5 段 2 走延后注入（`finish` 里是 injectResult 不是 writeBackResult）', /injectResult\(s, toolUseId/.test(rr) && !/writeBackResult\(/.test(rr), 'injectResult')

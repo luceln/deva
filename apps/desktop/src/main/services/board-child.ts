@@ -9,8 +9,8 @@ import {
   type BoardClaimSource,
   touchClaim
 } from './board-store'
-/* 留痕字段判定与缺口检测共用一处（见 `board-record-gaps.ts` 的文件头）。 */
-import { missingCoreRecords } from './board-record-gaps'
+/* 结项条件判定与缺口提示共用 `board-gates.ts`（#51）；`missingCoreRecords` 只在那边用。 */
+import { closeoutItemGaps } from './board-gates'
 
 /**
  * 看板 · 子卡与归属（主进程）：子卡状态 / 搁置 / 改归属的写入口。
@@ -335,6 +335,14 @@ export function aggregateParentAction(
     BOARD_COLUMN_ORDER.indexOf(parent.column) >= 0 &&
     BOARD_COLUMN_ORDER.indexOf('building') > BOARD_COLUMN_ORDER.indexOf(parent.column)
   const unsettled = children.filter((c) => !isChildSettled(c))
+  /*
+   * 归类卡（#51）：不占列、不接受列推进——子卡进度只汇集到「全部结算 → 提议结项」这一件事上，
+   * 且结项不再要求 `parent.column === 'building'`（旧归类卡根本不在列里）。
+   */
+  const isCategory = effectiveCardType(parent, cards.some((c) => c.parentId === parent.id)) === 'category'
+  if (isCategory) {
+    return unsettled.length === 0 ? { kind: 'closeout', basis: '子卡已全部完成' } : null
+  }
   if (unsettled.length === 0) {
     if (parent.column === 'building') return { kind: 'closeout', basis: '子卡已全部完成' }
     if (beforeBuilding) return { kind: 'advance', target: 'building', basis: '子卡已全部完成' }
@@ -400,19 +408,21 @@ export function resetPromptMemo(): void {
  *
  * 1. **子卡必须结算完**（决策 C/5）：还有 `pending` / `doing` 的子卡就不许结。
  *    父卡是分类容器，子卡没做完就结项 = 把没干的工作一起埋了。
- * 2. **留痕要齐**（用户 2026-12 追加：「都要结项了，还很多空寥寥的，什么决策、子项都是空的」）：
- *    提交 ≥ 1、验收 ≥ 1、决策 ≥ 1。缺哪样说哪样，不做「留痕不完整」这种笼统话。
+ * 2. **结项条件要齐**（#51 起与 `board_get` 缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`）：
+ *    决策 ≥ 1、验收 ≥ 1、提交 ≥ 1、至少一条 `result === 'pass'` 的验收、且 `build` / `cr` / `verify`
+ *    三个阶段里程碑各至少一条。缺哪样说哪样，不做「留痕不完整」这种笼统话。
  *
- * ## 两条豁免（**别过度**）
+ * ## 四条豁免（**别过度**）
  *
- * - **父卡豁免留痕**：有子卡的卡是容器，它的账在子卡上。#1 这类父卡自己没有提交，
+ * - **父卡豁免结项条件**：有子卡的卡是容器，它的账在子卡上。#1 这类父卡自己没有提交，
  *   若照拦就永远结不了项。
- * - **`dropped` 卡豁免留痕**：`dropped`（决定不做）的结项理由就是「不做」，本来就不产生提交，
+ * - **`dropped` 卡豁免结项条件**：`dropped`（决定不做）的结项理由就是「不做」，本来就不产生提交，
  *   强制提交等于让「不做」这件事永远结不了项。
+ * - **回收站卡豁免结项条件**：已丢弃的卡不参与结项条件检查（写入口会先拒掉它，这里只保持口径一致）。
  * - **单张卡不要求子项**：没有子卡不是缺陷，是形态。
  *
  * 返回的是「能不能结」+ 一句人话原因，不写盘、不判列（列与结项态由调用方先判——
- * 一张已经结项的卡该说的是「已经结项过」，不是「缺留痕」）。
+ * 一张已经结项的卡该说的是「已经结项过」，不是「缺结项条件」；归类卡的列豁免也在调用方）。
  */
 export function closeoutGate(
   card: BoardCard,
@@ -430,22 +440,24 @@ export function closeoutGate(
    */
   const hasChildren = cards.some((c) => c.parentId === card.id)
   const isParent = effectiveCardType(card, hasChildren) === 'category'
-  /* `dropped` 的卡豁免留痕：决定不做，自然没有提交/验收/决策可留。子卡未结算那道门仍然拦。 */
+  /* `dropped` 的卡豁免结项条件：决定不做，自然没有提交/验收/决策可留。子卡未结算那道门仍然拦。 */
   const isDropped = card.childState === 'dropped'
-  if (!isParent && !isDropped) {
+  const isDiscardedCard = isDiscarded(card)
+  if (!isParent && !isDropped && !isDiscardedCard) {
     /*
-     * 字段判定**不在这里写**：与缺口检测（`board-record-gaps.ts`）共用同一处
-     * `missingCoreRecords`。两套口径必然漂移，而漂了就是「结项说齐了、列表说缺一样」。
+     * 判定**不在这里写**：与 `board_get` 的缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`。
+     * 两套口径必然漂移，而漂了就是「结项说齐了、列表说缺一样」。
      */
-    const missing = missingCoreRecords(card).map((k) =>
-      k === 'decision' ? '决策' : k === 'verification' ? '验收' : '提交'
-    )
-    if (missing.length > 0) {
+    const gaps = closeoutItemGaps(card)
+    if (gaps.length > 0) {
+      const labels = gaps.map((g) => g.label)
+      const fixes = [...new Set(gaps.map((g) => g.fix))]
       return {
         ok: false,
         message:
-          `还缺 ${missing.length} 项留痕，不能结项：${missing.join('、')}都是空的。` +
-          `结项前补齐——决策用 board_propose_decision 记取舍、验收用 board_verify 记证据、提交用 board_link_commit 挂上。` +
+          `还缺 ${gaps.length} 项结项条件，不能结项：${labels.join('、')}。` +
+          `缺口：${gaps.map((g) => g.detail).join('；')}。` +
+          `结项前补齐——${fixes.join('、')}。` +
           `人在看板上被这句拦住时，点「结项」打开结项会话，由会话里的 AI 补齐留痕后再确认入库。`
       }
     }

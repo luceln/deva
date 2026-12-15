@@ -78,7 +78,12 @@ const fullRecords = () => ({
   decisions: [{ id: 'd0', conclusion: '定了', reason: '因为 X', scope: 'main', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: Date.now() - DAY }],
   verifications: [{ id: 'v0', title: '用例', category: 'positive', result: 'pass', createdAt: Date.now() - DAY, runs: [] }],
   commits: [{ sha: 'abcdef1234', message: 'feat: x', at: Date.now() - DAY }],
-  milestones: [{ id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' }],
+  /* #51 结项条件也齐：build / cr / verify 三个阶段里程碑 + 至少一条 pass 验收。 */
+  milestones: [
+    { id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' },
+    { id: 'm1', at: Date.now() - DAY, stage: 'cr', title: 'CR 完成' },
+    { id: 'm2', at: Date.now() - DAY, stage: 'verify', title: '验收通过' }
+  ],
   /* 「齐备」是**五块**齐备：评论也算一块，漏了它这张卡就是「评论 0 条（空）」，
    * 而 G12 恰恰要验「五块都不缺、一个字不加」。 */
   comments: [{ id: 'cm0', body: '评论', authorName: 'QA', authorId: 'qa', createdAt: Date.now() - DAY }]
@@ -159,8 +164,10 @@ async function buildTools() {
         }
         if (BREAK === 'b') {
           /* b：齐备也拼段。 */
-          /* 直接掐掉「没有缺口就返回空串」这个守卫——保留它后面的收尾 `}`。 */
-          src = src.replace("if (!gaps.length) return ''", '')
+          /* 直接掐掉「两处都没有缺口就返回空串」这个守卫——保留它后面的收尾 `}`。 */
+          const anchor = "if (!gaps.length && !closeoutGaps.length) return ''"
+          if (!src.includes(anchor)) throw new Error('break b 锚点没命中：缺口空守卫')
+          src = src.replace(anchor, '')
         }
         if (BREAK === 'c') {
           /* c：不剔父卡（三处都撤：缺口回执、缺口收尾提醒、区块状态段；只撤一处会有另一条路还剔着）。 */

@@ -60,6 +60,7 @@
 import {
   BOARD_COLUMN_LABEL,
   BOARD_COLUMN_ORDER,
+  effectiveCardType,
   type BoardCaller,
   type BoardCard,
   type BoardDecision
@@ -72,6 +73,7 @@ import type {
   ResolveReqResult
 } from '../../shared/chat-protocol'
 import {
+  allCards,
   closeoutCard,
   confirmCreateAndClaim,
   confirmDraftAndClaim,
@@ -813,7 +815,9 @@ function reanalyzeCloseout(
     return fail(s, toolUseId, 'closed', `#${card.seq}「${card.title}」已经结项过了，不需要重新分析`)
   if (isDiscarded(card))
     return fail(s, toolUseId, 'discarded', `#${card.seq}「${card.title}」在回收站里，不能重新分析`)
-  if (card.column !== 'building')
+  const isCategory =
+    effectiveCardType(card, allCards().some((c) => c.parentId === card.id)) === 'category'
+  if (!isCategory && card.column !== 'building')
     return fail(
       s,
       toolUseId,

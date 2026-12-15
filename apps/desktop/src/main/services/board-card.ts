@@ -919,7 +919,8 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 顺序同 `isDiscarded` 的注释：先判结项（一张两个标记都有的卡按已结项处理，该说的
    * 是「已经结项过」而不是「在回收站里」）。
    *
-   * **只能在「实现中」结项**（§5.4）。
+   * **只能在「实现中」结项**（§5.4），**归类卡除外**（#51：归类卡不占列，旧归类卡可能停在
+   * `clarify` 之类的列里，结项不依赖列）。
    *
    * 前端 `isLastColumn()` 只在 building 画结项入口，所以正常点不到别处；这里是后端把关：
    * 脚本 / 旧版本 / 并发（卡在用户打开结项页期间被人拖回前几列）都能绕过前端。
@@ -930,7 +931,10 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 该说的是「已经结项过、不覆盖原结论」（说得清是哪次），而不是「只能在实现中结项」
    * （会让用户以为结项没成功、去把列拖到 building 再结一次）。
    */
-  if (c.column !== 'building') {
+  const cards = [...cache.values()]
+  const isCategory =
+    effectiveCardType(c, cards.some((x) => x.parentId === c.id)) === 'category'
+  if (!isCategory && c.column !== 'building') {
     return {
       ok: false,
       reason: 'invalid',
@@ -955,7 +959,7 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 位置在「列 / 回收站」之后：那些是「这张卡现在根本不该结」的理由，说得更准；
    * 修完准入条件才能谈缺什么。
    */
-  const gate = closeoutGate(c, [...cache.values()])
+  const gate = closeoutGate(c, cards)
   if (!gate.ok) return { ok: false, reason: 'invalid', message: gate.message, card: c }
   const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
   // `closedAt` 由主进程铸，不信调用方传的值（脚本可能传未来时间，让归档排序错乱）。

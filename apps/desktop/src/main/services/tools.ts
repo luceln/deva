@@ -66,7 +66,7 @@ import {
 } from './board'
 import { resolveCommitChecked } from './board-commits'
 import { advanceCard } from './board-advance'
-import { evaluateAdvance, formatAdvanceBlockReport } from './board-gates'
+import { closeoutItemGaps, evaluateAdvance, formatAdvanceBlockReport } from './board-gates'
 import { assertBoardTarget } from './board-target'
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
@@ -2681,8 +2681,30 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
  */
 function gapTail(card: BoardCard): string {
   const gaps = gapsForTool(card)
-  if (!gaps.length) return ''
-  return '\n\n## 留痕缺口\n' + gaps.map((g) => `- ${g.detail}${GAP_FIX[g.kind] ?? ''}`).join('\n')
+  /*
+   * #51：结项条件缺口与结项确认卡共用 `board-gates.ts` 的 `closeoutItemGaps`（同一判定，不写两套）。
+   * 父卡（账在子卡上）、已结项、回收站、dropped 卡不报；已被 `recordGaps` 覆盖的同类核心缺口
+   * （决策 / 验收）不重复列，只补它没覆盖到的结项条件（里程碑阶段 / pass 验收等）。
+   */
+  const skipCloseout =
+    allCards().some((c) => c.parentId === card.id) ||
+    card.discardedAt ||
+    card.closedAt ||
+    card.childState === 'dropped'
+  const covered = new Set<string>(gaps.map((g) => g.kind))
+  const closeoutGaps = skipCloseout
+    ? []
+    : closeoutItemGaps(card).filter((g) => {
+        if (g.key === 'decision' && covered.has('no-decision')) return false
+        if (g.key === 'verification' && covered.has('no-verification')) return false
+        return true
+      })
+  if (!gaps.length && !closeoutGaps.length) return ''
+  const lines = gaps.map((g) => `- ${g.detail}${GAP_FIX[g.kind] ?? ''}`)
+  for (const g of closeoutGaps) {
+    lines.push(`- 结项还缺「${g.label}」：${g.detail}——${g.fix}`)
+  }
+  return '\n\n## 留痕缺口\n' + lines.join('\n')
 }
 
 /**
@@ -3978,7 +4000,10 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
   if (!c) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
   if (isClosed(c)) return { content: `#${c.seq} 已经结项过了，不覆盖原结论。`, summary: '已结项', isError: true }
   if (isDiscarded(c)) return { content: `#${c.seq} 在回收站里，不能结项。`, summary: '已丢弃', isError: true }
-  if (c.column !== 'building')
+  const cards = [...cache.values()]
+  const isCategory =
+    effectiveCardType(c, cards.some((x) => x.parentId === c.id)) === 'category'
+  if (!isCategory && c.column !== 'building')
     return {
       content: `只能在「实现中」结项，#${c.seq}「${c.title}」当前不在实现中。`,
       summary: '不在实现中',
@@ -3992,7 +4017,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
    * 两条路必须都查：这里拦的是「AI 提议一张别结的卡」（用户点了确认才在 `closeoutCard` 撞同一个墙，
    * 那时他已经点了按钮，体验更差）；`closeoutCard` 拦的是「人 / 脚本直接拖过去」。
    */
-  const gate = closeoutGate(c, [...cache.values()])
+  const gate = closeoutGate(c, cards)
   if (!gate.ok) return { content: gate.message, summary: '结项条件不满足', isError: true }
 
   /* 四组：字符串数组 → 去空白、丢空条、每组截 5（与结项屏 §3.3.2 的每组 1–5 同口径）。 */

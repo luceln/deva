@@ -164,6 +164,7 @@ export {
 } from './board-advance'
 export {
   ADVANCE_GATE_COLUMNS,
+  closeoutItemGaps,
   evaluateAdvance,
   evaluateAdvanceTargets,
   evaluateGate,
@@ -171,6 +172,7 @@ export {
   formatGateLines,
   gatesBetween,
   type AdvanceCheck,
+  type CloseoutItemGap
 } from './board-gates'
 
 // ── 认领（board-claim） ─────────────────────────────────────────────────────
