@@ -5,10 +5,11 @@
  * 归类网格 / 评论区，旧列与旧卡样式是上一版「四列面板」口径。这里用后加载的覆盖层
  * （BoardPane.tsx 在 board.css / board-workspace.css 之后 import）换掉主屏构图：
  *
- *   ① 顶部稳定工作上下文栏：范围标题带标记与总数，工具条搜索框统一成一颗控件，
- *      筛选与「已取消」旁路用分隔线分组，新建是唯一主按钮。
- *   ② 四阶段是带身份的阶段轨道：每列有 01–04 序号牌 + 阶段图标 + 列名 + 计数；
- *      末列（实现中）序号牌用主题色点出交付终点；「已取消」仍是工具条里的旁路入口，
+ *   ① 顶部稳定工作上下文栏：范围标题复用左栏同一语义图标（看板 Columns3 / 归类 Layers），
+ *      工具条搜索框统一成一颗控件，筛选 / 已取消 / 新建全部直接使用 `.btn` 体系，
+ *      「已取消」旁路与左侧筛选组用分隔线分开，新建是唯一主按钮。
+ *   ② 四阶段是带身份的阶段轨道：每列有 01–04 序号牌 + 阶段图标 + 列名 + 计数，
+ *      四列同构同档，不单独强调某一列；「已取消」仍是工具条里的旁路入口，
  *      不占列、不算第五阶段。
  *   ③ 卡面三段：身份行 + 标题（固定两行高）→ 固定 22px 的「状态 / 进度区」→
  *      单行底行（评论 / 停滞 + 右侧常驻流转动作）。标签、徽标、操作都不参与标题排版，
@@ -35,14 +36,12 @@
   gap: 8px;
   min-width: 0;
 }
-/* 范围标记：一颗主题色小方块 + 淡光圈，替上一版纯文字页头给一个「当前在哪个工作区」的锚点。 */
-.bd-workspace__mark {
+/* 范围标题图标：与左栏工作区入口同一枚语义图标（看板 Columns3 / 归类 Layers），
+   不再是装饰性色块。 */
+.bd-workspace__scopeicon {
+  display: block;
   flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-tint);
+  color: var(--fg-muted);
 }
 .bd-workspace__title {
   font-size: 13px;
@@ -121,50 +120,13 @@
 
 .bd-workspace__actions {
   flex-wrap: nowrap;
-  gap: 6px;
+  gap: var(--space-2);
   margin-left: auto;
 }
-.bd-workspace__toolbar .btn--sm {
-  height: 30px;
-  padding: 0 10px;
-  gap: 6px;
-  border-radius: var(--radius);
-}
+/* 分段选择器只去掉 `.cf-seg` 默认的 `margin-left:auto`（它在动作组里已有布局位置），
+   高度、内距、选中态全部沿用原版 `.cf-seg` / `.cf-seg__opt`。 */
 .cf-seg.bd-workspace__kind {
-  flex: none;
-  align-items: center;
-  height: 30px;
   margin-left: 0;
-  padding: 2px;
-  background: var(--bg-panel);
-}
-.bd-workspace__kind .cf-seg__opt {
-  height: 24px;
-  padding: 0 12px;
-  line-height: 24px;
-  border-radius: var(--radius-sm);
-}
-.bd-workspace__kind .cf-seg__opt.is-on {
-  border: 1px solid var(--border);
-  box-shadow: none;
-}
-/* 按钮内徽标：更小的内联计数块，不与主按钮的空隙抢位置。 */
-.bd-workspace__toolbar .btn .cf-badge {
-  padding: 0 5px;
-  border-color: transparent;
-  background: color-mix(in srgb, var(--fg) 9%, transparent);
-  color: inherit;
-  font-size: 10px;
-  line-height: 15px;
-  font-variant-numeric: tabular-nums;
-}
-.bd-workspace__filter.is-active {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-  color: var(--fg);
-}
-.bd-workspace__filter.is-active .cf-badge {
-  background: var(--accent-tint);
-  color: var(--accent);
 }
 .bd-workspace__divider {
   flex: none;
@@ -173,31 +135,12 @@
   margin: 0 2px;
   background: var(--border-strong);
 }
-/* 「已取消」是旁路终点入口：描边 + 图标 + 计数，与左边筛选组用分隔线分开。 */
-.bd-workspace__cancelroute {
-  border-color: var(--border);
-  background: transparent;
-  color: var(--fg-muted);
-}
-.bd-workspace__cancelroute:hover {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-  color: var(--fg);
-}
-.bd-workspace__new {
-  padding: 0 12px;
-}
 
 .bd-workspace__conditions {
   gap: 6px 10px;
   padding: 6px var(--space-3);
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--accent) 6%, var(--bg));
-  font-size: 11.5px;
-}
-.bd-workspace__conditions .btn--sm {
-  height: 24px;
-  padding: 0 8px;
   font-size: 11.5px;
 }
 
@@ -265,12 +208,6 @@
   letter-spacing: 0.02em;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-}
-/* 末列（实现中）= 流程交付终点：序号牌给主题色，其余列保持中性。 */
-.bd__col.is-final .bd__colstep {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: var(--accent-tint);
-  color: var(--accent);
 }
 .bd__colicon {
   display: block;
@@ -566,22 +503,6 @@
   .bd-workspace__search .cf-input {
     height: 28px;
   }
-  .bd-workspace__btnlabel {
-    display: none;
-  }
-  .bd-workspace__toolbar .btn--sm {
-    height: 28px;
-    gap: 4px;
-    padding: 0 8px;
-  }
-  .cf-seg.bd-workspace__kind {
-    height: 28px;
-  }
-  .bd-workspace__kind .cf-seg__opt {
-    height: 22px;
-    padding: 0 10px;
-    line-height: 22px;
-  }
 }
 
 /* 窄窗（≤ 859）：不压缩四列，改成阶段选择条 + 当前阶段单轨道。 */
@@ -714,7 +635,7 @@
     width: 100%;
     margin-left: 0;
   }
-  .bd-workspace__actions .bd-workspace__new {
+  .bd-workspace__actions .btn--primary {
     margin-left: auto;
   }
 }

@@ -199,10 +199,10 @@ export function BoardCategoryDetail({
               <span className="bd__meta bd-catd__kidn">{fill(t('cf.board.catdKidsCount'), { n: String(progress.total) })}</span>
             </div>
             {kids.length > 0 && (
-              <div className="bd-catd__viewtoggle" role="group" aria-label={t('cf.board.catdKidsReading')}>
+              <div className="cf-seg bd-catd__viewtoggle" role="group" aria-label={t('cf.board.catdKidsReading')}>
                 <button
                   type="button"
-                  className={`btn btn--sm bd-catd__viewbtn${kidView === 'list' ? ' is-on' : ''}`}
+                  className={`cf-seg__opt${kidView === 'list' ? ' is-on' : ''}`}
                   aria-pressed={kidView === 'list'}
                   onClick={() => setKidView('list')}
                 >
@@ -210,7 +210,7 @@ export function BoardCategoryDetail({
                 </button>
                 <button
                   type="button"
-                  className={`btn btn--sm bd-catd__viewbtn${kidView === 'rail' ? ' is-on' : ''}`}
+                  className={`cf-seg__opt${kidView === 'rail' ? ' is-on' : ''}`}
                   aria-pressed={kidView === 'rail'}
                   onClick={() => setKidView('rail')}
                 >

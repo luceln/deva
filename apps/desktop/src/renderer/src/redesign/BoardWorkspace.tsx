@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { ChevronLeft, CircleSlash, Filter, FilterX, PanelLeftOpen, Plus, RotateCcw, Search } from 'lucide-react'
+import { ChevronLeft, CircleSlash, Columns3, Filter, FilterX, Layers, PanelLeftOpen, Plus, RotateCcw, Search } from 'lucide-react'
 import { BOARD_COLUMN_ORDER, type BoardKind } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import type { BoardCardFull } from './board-api'
@@ -94,12 +94,16 @@ export function BoardWorkspace({
                 <ChevronLeft size={14} aria-hidden />{t('cf.board.backToItems')}
               </button>
               <div className="bd-workspace__cancel-title">
+                <CircleSlash className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />
                 <span>{t(COLUMN_LABEL_KEY.cancel)}</span><span className="cf-badge">{cancelCount}</span>
               </div>
             </div>
           ) : (
             <div className="bd-workspace__scope">
-              <span className="bd-workspace__mark" aria-hidden="true" />
+              {/* 标题图标与左栏同一来源：工作项看板用 Columns3，归类用 Layers；已取消用 CircleSlash。 */}
+              {categoryMode
+                ? <Layers className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />
+                : <Columns3 className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />}
               <span className="bd-workspace__title">{categoryMode ? t('cf.board.categoryGroup') : t('cf.board.workspaceItems')}</span>
               {!categoryMode && <span className="cf-badge bd-workspace__total">{totalCards}</span>}
             </div>
@@ -128,7 +132,7 @@ export function BoardWorkspace({
                 </div>
                 <button
                   type="button"
-                  className={`btn btn--sm bd-workspace__filter${filterAnchor !== null || activeCount > 0 ? ' is-active' : ''}`}
+                  className="btn btn--sm"
                   aria-label={t('cf.board.filtersLabel')}
                   title={t('cf.board.filtersLabel')}
                   aria-expanded={filterAnchor !== null}
@@ -136,7 +140,7 @@ export function BoardWorkspace({
                   onClick={(event) => { const anchor = event.currentTarget; setFilterAnchor((prev) => prev ? null : anchor) }}
                 >
                   <Filter size={14} aria-hidden />
-                  <span className="bd-workspace__btnlabel">{t('cf.board.filtersLabel')}</span>
+                  <span>{t('cf.board.filtersLabel')}</span>
                   {activeCount > 0 && <span className="cf-badge">{activeCount}</span>}
                 </button>
                 {/* 「已取消」是旁路终点列，不是筛选项：单独用分隔线与筛选控件分开，
@@ -146,18 +150,18 @@ export function BoardWorkspace({
                     <span className="bd-workspace__divider" aria-hidden="true" />
                     <button
                       type="button"
-                      className="btn btn--sm bd-workspace__cancelroute"
+                      className="btn btn--sm"
                       aria-label={t(COLUMN_LABEL_KEY.cancel)}
                       title={t(COLUMN_LABEL_KEY.cancel)}
                       onClick={() => onCancelledChange(true)}
                     >
                       <CircleSlash size={14} aria-hidden />
-                      <span className="bd-workspace__btnlabel">{t(COLUMN_LABEL_KEY.cancel)}</span>
+                      <span>{t(COLUMN_LABEL_KEY.cancel)}</span>
                       {cancelCount > 0 && <span className="cf-badge">{cancelCount}</span>}
                     </button>
                   </>
                 )}
-            <button className="btn btn--sm btn--primary bd-workspace__new" type="button" onClick={onCreate}>
+            <button className="btn btn--sm btn--primary" type="button" onClick={onCreate}>
               <Plus size={14} aria-hidden />{t('cf.board.newCard')}
             </button>
           </div>

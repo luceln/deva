@@ -298,7 +298,7 @@ export function BoardColumnView({
 
   return (
     <section
-      className={`bd__col${empty ? ' is-empty' : ''}${over ? ' is-over' : ''}${isLastColumn(column) ? ' is-final' : ''}${active ? ' is-stage-active' : ''}`}
+      className={`bd__col${empty ? ' is-empty' : ''}${over ? ' is-over' : ''}${active ? ' is-stage-active' : ''}`}
       onDragOver={(e) => {
         /* preventDefault 才允许 drop；不写这行浏览器会拒绝投放。
            **stopPropagation 必须有**：归类视图（`BoardCategoryView`）整屏是一个大落点，

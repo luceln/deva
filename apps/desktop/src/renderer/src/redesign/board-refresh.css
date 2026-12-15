@@ -74,9 +74,6 @@
 }
 .bd__detailtop--v2 .bd__backbtn {
   flex: none;
-  gap: 4px;
-  padding-left: 6px;
-  padding-right: 8px;
 }
 .bd__topid {
   display: flex;
@@ -125,9 +122,6 @@
   margin-left: auto;
 }
 .bd__detailtop--v2 .bd__expand {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   margin-left: 0;
 }
 .bd__detailtop--v2 .bd__catd__kindbadge {
@@ -1000,41 +994,20 @@
   color: var(--fg-subtle);
   font-variant-numeric: tabular-nums;
 }
-.bd-catd__viewtoggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-inset);
+/* 子卡视图切换：复用原版 `.cf-seg` / `.cf-seg__opt`，这里只补图标与文案的行内对齐，
+   不再用 `.btn` 覆写成另一套 24px 无边框按钮。 */
+.cf-seg.bd-catd__viewtoggle {
+  margin-left: 0;
   flex: none;
 }
-.bd-catd__viewbtn {
+.bd-catd__viewtoggle .cf-seg__opt {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--fg-muted);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
 }
-.bd-catd__viewbtn:hover {
-  color: var(--fg);
-}
-.bd-catd__viewbtn.is-on {
-  background: var(--bg-elevated);
-  color: var(--fg);
-  box-shadow: 0 0 0 1px var(--border);
-}
-.bd-catd__viewbtn:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--accent);
+.bd-catd__viewtoggle .cf-seg__opt > svg {
+  display: block;
+  flex: none;
 }
 .bd-catd__rows {
   list-style: none;
