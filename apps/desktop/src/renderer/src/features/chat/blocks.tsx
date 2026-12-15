@@ -91,6 +91,8 @@ import {
   CalendarPlus,
   UserRoundSearch,
   GitMerge,
+  Tags,
+  Network,
   type LucideIcon
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
@@ -190,6 +192,11 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
      后者是编辑这张卡（`PencilLine`）。原先两者同一个图标，看板上分不出「改了内容」还是「换了归属」。 */
   board_propose_correction: { key: 'boardProposeCorrection', icon: FolderInput },
   board_update: { key: 'boardUpdate', icon: PencilLine },
+  /* #40：改卡类型（归类 ↔ 工作项）与改归属（挂入 / 移出 / 换归类）是两件事。
+     前者用 `Tags` 表示卡片分类，后者用 `Network` 表示层级归属；别和 `board_propose_correction`
+     的「把记录挪到另一张卡」混成同一个图标。 */
+  board_set_card_type: { key: 'boardSetCardType', icon: Tags },
+  board_assign_child: { key: 'boardAssignChild', icon: Network },
   // 计划 / 子智能体 / 待办派发 / 名片提议：都可能在时间轴上单列成一步，同样不能露英文名。
   exit_plan: { key: 'exitPlan', icon: ListTodo },
   run_subagent: { key: 'runSubagent', icon: BotMessageSquare },
