@@ -424,10 +424,15 @@ export function BoardPane({
     setKind(settings.defaultKind)
   }, [settings.defaultKind])
 
-  /* 多项目：项目列表与当前选中的项目。
-     ⚠️ 主进程的项目读写**还没实现**（协议类型本轮才补上）。所以这里拿到的
-     大概率只有默认项目；接实现是下一步。界面结构先按多项目排好，不然后面还要重排左栏。 */
-  const { projects, currentId: currentProjectId, reload: reloadProjects, pick: pickProject } = useBoardProjects()
+  /* 多项目：项目列表与当前选中的项目。主进程零项目时 hook 给一个虚拟占位
+     （`isVirtualDefault = true`），只用于选择器展示；建卡时不能把这个占位 id 传下去。 */
+  const {
+    projects,
+    currentId: currentProjectId,
+    isVirtualDefault,
+    reload: reloadProjects,
+    pick: pickProject
+  } = useBoardProjects()
   const [managingProjects, setManagingProjects] = useState(false)
 
   /** 边界：开关把草稿藏起来时，正勾着「只看草稿」的用户会被丢在一个恒空的屏上。
@@ -1391,11 +1396,11 @@ export function BoardPane({
             draft: input.draft,
             creator: { id: userId, name: t('cf.localUser') },
             owner: input.owner ? { id: input.owner, name: input.owner } : undefined,
-            /* 明确归属**当前项目**：不传的话主进程 `createCard` 按缺省落到 default，
-               而看板按 `(c.projectId ?? 'default') === currentProjectId` 过滤，
-               于是当前项目非「默认项目」时新建的卡只会在默认项目下冒出来，像「建完就消失」。
-               传 `'default'` 也对——语义就是「归当前项目」，与缺省过滤口径一致。 */
-            projectId: currentProjectId
+            /* 当前项目是真实项目时显式归属，避免卡落到默认项目下「建完就消失」。
+               主进程零项目时界面只有虚拟占位 `default`，它不是真实项目 id，
+               传过去会被 `createCard` 按「项目不存在」拒绝，必须省略该字段；
+               省略后由读取侧按 DEFAULT_PROJECT_ID 解释，仍归在默认项目下。 */
+            ...(isVirtualDefault ? {} : { projectId: currentProjectId })
           })
           const ok = applyWrite(
             r as { ok: boolean; card?: unknown; reason?: string; message?: string },

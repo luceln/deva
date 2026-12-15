@@ -28,6 +28,12 @@ function writeStored(id: string): void {
   }
 }
 
+/** 零项目时给选择器用的虚拟占位 id。它不是真实项目，不能作为 projectId 传给写接口。 */
+const VIRTUAL_DEFAULT_ID = 'default'
+
+/** 项目条目 + 界面私有的占位标记；`isVirtual` 不会来自主进程。 */
+type BoardProjectEntry = BoardProjectLite & { isVirtual?: true }
+
 /**
  * 多项目：列表 + 当前项目 + 切换。
  *
@@ -40,15 +46,23 @@ function writeStored(id: string): void {
  *
  * 存着的 id 可能指向一个已被归档或删除的项目（另一个窗口删的、或自己刚删的）。
  * 这时**必须回落到第一个未归档项目**，不能停在空板上 —— 空板会让人以为卡全没了。
+ *
+ * ## 零项目时的虚拟占位
+ *
+ * 主进程按设计不会凭空建默认项目，空 DEVA_HOME 的 `listProjects()` 正常返回 `[]`。
+ * 选择器仍需要一个可展示的当前项，所以界面放一个带 `isVirtual` 标记的占位。
+ * 调用方通过 `isVirtualDefault` 得知当前项是否这个占位，建卡时必须省略 `projectId`。
  */
 export function useBoardProjects(): {
   projects: BoardProjectLite[]
   currentId: string
+  /** 当前项目是零项目时的虚拟占位，不是主进程里的真实项目。 */
+  isVirtualDefault: boolean
   reload: () => Promise<void>
   pick: (id: string) => void
 } {
-  const [projects, setProjects] = useState<BoardProjectLite[]>([])
-  const [currentId, setCurrentId] = useState<string>(() => readStored() ?? 'default')
+  const [projects, setProjects] = useState<BoardProjectEntry[]>([])
+  const [currentId, setCurrentId] = useState<string>(() => readStored() ?? VIRTUAL_DEFAULT_ID)
   const { t } = useI18n()
   /** 上一次 reload 的**发起**时刻 + 那次的结果 Promise，供短窗口内复用（见下方去重注释）。 */
   const lastReloadAt = useRef(0)
@@ -75,29 +89,36 @@ export function useBoardProjects(): {
     }
     lastReloadAt.current = now
     const p = (async (): Promise<void> => {
-      let list: BoardProjectLite[] = []
+      let list: BoardProjectEntry[] = []
       try {
         /* **只取未归档的**：归档项目的语义是「退出默认视图」，仍能恢复但不该出现在选择器里。
            归档管理留给设置/管理弹层（`listProjects(true)` 在那用）。 */
-        list = (await boardApi().listProjects(false)) as BoardProjectLite[]
+        list = (await boardApi().listProjects(false)) as BoardProjectEntry[]
       } catch {
         /* 通道未注册 / 主进程异常：保持上一次的列表，不要清空 ——
            清空会让界面突然变成「零项目」的空态，比「列表没刷新」更吓人。 */
         return
       }
-      /* 主进程的项目通道还没接（preload 声明了、`board.ts` 里没有 handler，
-         所以上面 `listProjects` 必然抛错）。此时给一个占位项目，
-         让左栏的项目行有东西可显示 —— 前端 mock 阶段要看到真实排版，
-         而不是一行空白。接上实现后这段自然被真实列表覆盖。 */
+      /* 主进程零项目（空 DEVA_HOME 的正常返回）时，给选择器一个带 `isVirtual`
+         标记的虚拟占位。它只供界面展示，**不是真实项目**：建卡时传它的 id
+         会被主进程按「项目不存在」拒绝，调用方必须省略 `projectId`。 */
       if (list.length === 0) {
-        list = [{ id: 'default', name: t('cf.board.projectDefaultName'), root: null, createdAt: 0 }]
+        list = [
+          {
+            id: VIRTUAL_DEFAULT_ID,
+            name: t('cf.board.projectDefaultName'),
+            root: null,
+            createdAt: 0,
+            isVirtual: true
+          }
+        ]
       }
       setProjects(list)
       /* 当前项目不在列表里（被归档 / 被删）：回落到第一个。
          `setCurrentId` 里做判断而不是依赖 effect，避免多渲染一轮空板。 */
       setCurrentId((cur) => {
         if (list.some((p) => p.id === cur)) return cur
-        const next = list[0]?.id ?? 'default'
+        const next = list[0]?.id ?? VIRTUAL_DEFAULT_ID
         writeStored(next)
         return next
       })
@@ -140,11 +161,10 @@ export function useBoardProjects(): {
    * 300ms 远小于人手动做第二个操作的时间；真漏了也在下次变更时补上。
    */
   useEffect(() => {
-    /* **能力探测，不是 try/catch**：`onProjectsChanged` 是 preload 新声明的通道，
-       主进程还没注册（多项目未落地）。缺失时直接调会抛 TypeError，把整个 effect 打断 ——
-       实测症状是 `destroy is not a function` + `BoardPane` 整块白屏崩溃。
-       这里判掉「有没有这个函数」：没有就不订阅（选择器仍能靠 `reload` 拉到占位项目），
-       不吞错、也不崩。接上实现后自动开始订阅。 */
+    /* **能力探测，不是 try/catch**：旧 preload / 隔离环境里可能没有 `onProjectsChanged`。
+       缺失时直接调会抛 TypeError，把整个 effect 打断 —— 实测症状是
+       `destroy is not a function` + `BoardPane` 整块白屏崩溃。这里判掉「有没有这个函数」：
+       没有就不订阅，选择器仍能靠 `reload` 拉到真实项目或虚拟占位。 */
     const api = boardApi() as ReturnType<typeof boardApi> & {
       onProjectsChanged?: (cb: () => void) => unknown
     }
@@ -168,21 +188,37 @@ export function useBoardProjects(): {
     writeStored(id)
   }, [])
 
-  return { projects, currentId, reload, pick }
+  /* 首次 listProjects 返回前，存着的 id 或初始回落值若正好是 `default`，也按虚拟占位
+     处理：真项目 id 由主进程用 randomUUID 生成，不会撞上这个保留值。真正列出项目后，
+     只有仍带 `isVirtual` 标记的条目才算占位，真实项目即使 id 恰好叫 default 也照常传 id。 */
+  const hasRealDefault = projects.some((p) => p.id === VIRTUAL_DEFAULT_ID && !p.isVirtual)
+  const isVirtualDefault = currentId === VIRTUAL_DEFAULT_ID && !hasRealDefault
+
+  return { projects, currentId, isVirtualDefault, reload, pick }
 }
 
 /**
  * 建卡时把当前项目塞进去。
  *
- * **为什么要有这层**：`boardApi().create()` 不带 `projectId` 时会落到 `default`，
- * 于是「在 B 项目下建卡 → 建完就消失」（卡在 default 里）。这个字段必须在**每一处**
+ * **为什么要有这层**：`boardApi().create()` 不带 `projectId` 时主进程不写该字段，
+ * 读取侧按 `DEFAULT_PROJECT_ID` 解释；传了错误 id 则会被拒绝。所以在 B 项目下建卡
+ * 必须带上真实 projectId，否则卡只会在默认项目下冒出来。这个字段必须在**每一处**
  * 建卡调用上带对，散着写迟早漏一处。包一层之后，「当前项目」只有这一个来源。
+ *
+ * **虚拟占位例外**：`isVirtualDefault = true` 时当前项目只是界面占位，传 `'default'`
+ * 会被主进程按「项目不存在」拒绝；这时必须显式省略 `projectId`，让读取侧按默认口径解释。
  *
  * 放这里而不是 `BoardPane`：那个文件已经贴着 800 行硬线，多一行都是负债。
  */
 export async function createCardInProject(
   projectId: string,
-  input: Parameters<ReturnType<typeof boardApi>['create']>[0]
+  input: Parameters<ReturnType<typeof boardApi>['create']>[0],
+  isVirtualDefault: boolean
 ): ReturnType<ReturnType<typeof boardApi>['create']> {
+  if (isVirtualDefault) {
+    const payload = { ...input }
+    delete payload.projectId
+    return boardApi().create(payload)
+  }
   return boardApi().create({ ...input, projectId })
 }
