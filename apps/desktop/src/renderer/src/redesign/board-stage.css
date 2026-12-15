@@ -1,0 +1,720 @@
+/*
+ * 阶段轨道工作台 —— 看板主屏的视觉层（Deva-36）。
+ *
+ * 为什么单独一个文件而不是继续往 board.css 里补：board.css 已 6500+ 行、同时承载详情页 /
+ * 归类网格 / 评论区，旧列与旧卡样式是上一版「四列面板」口径。这里用后加载的覆盖层
+ * （BoardPane.tsx 在 board.css / board-workspace.css 之后 import）换掉主屏构图：
+ *
+ *   ① 顶部稳定工作上下文栏：范围标题带标记与总数，工具条搜索框统一成一颗控件，
+ *      筛选与「已取消」旁路用分隔线分组，新建是唯一主按钮。
+ *   ② 四阶段是带身份的阶段轨道：每列有 01–04 序号牌 + 阶段图标 + 列名 + 计数；
+ *      末列（实现中）序号牌用主题色点出交付终点；「已取消」仍是工具条里的旁路入口，
+ *      不占列、不算第五阶段。
+ *   ③ 卡面三段：身份行 + 标题（固定两行高）→ 固定 22px 的「状态 / 进度区」→
+ *      单行底行（评论 / 停滞 + 右侧常驻流转动作）。标签、徽标、操作都不参与标题排版，
+ *      窄宽下卡高不随机跳动。
+ *   ④ 响应式按内容区宽度（容器查询 bd-ws）：
+ *      ≥ 1040      宽窗：四轨道并排，工具条完整；
+ *      860–1039    中窗：工具栏收纳（筛选 / 已取消收成图标 + 计数），四轨道保持扫描；
+ *      ≤ 859       窄窗：不再压缩四列，改为阶段选择条 + 当前阶段单轨道（卡在轨道内按网格排）。
+ *
+ * 不改数据、操作与路由：元素仍是 BoardWorkspace / BoardColumnView 原有结构，只重排类名与样式。
+ */
+
+/* ── ① 顶部上下文栏 ─────────────────────────────────────────────── */
+
+.bd-workspace__head {
+  min-height: 42px;
+  gap: 10px;
+  padding: 0 140px 0 var(--space-4);
+  background: color-mix(in srgb, var(--bg-panel), var(--bg) 30%);
+}
+.bd-workspace__scope {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+/* 范围标记：一颗主题色小方块 + 淡光圈，替上一版纯文字页头给一个「当前在哪个工作区」的锚点。 */
+.bd-workspace__mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+.bd-workspace__title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+/* 计数徽标：双类选择器压掉 .cf-badge 的默认药丸底（同 r_d32133d6 的坑）。 */
+.cf-badge.bd-workspace__total {
+  padding: 0 6px;
+  border-color: var(--border);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── ② 工具条：搜索为主动作，筛选 / 已取消旁路分组，新建唯一主按钮 ───────── */
+
+.bd-workspace__toolbar {
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: 8px var(--space-3);
+  background: var(--bg);
+}
+/* 搜索框：外层 label 当控件本体（边框 + 聚焦光圈），内层 .cf-input 去掉自己的框，
+   否则双层边框与 .cf-input:focus 的 box-shadow 会叠出两个光圈。 */
+.bd-workspace__search {
+  flex: 0 1 320px;
+  align-items: center;
+  gap: 8px;
+  min-width: 240px;
+  max-width: 360px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  color: var(--fg-subtle);
+  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+}
+.bd-workspace__search:focus-within {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+.bd-workspace__search > svg {
+  display: block;
+  flex: none;
+}
+.bd-workspace__search .cf-input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 12.5px;
+  outline: none;
+  box-shadow: none;
+}
+.bd-workspace__search .cf-input:focus {
+  border-color: transparent;
+  box-shadow: none;
+}
+.bd-workspace__search .cf-input::placeholder {
+  color: var(--fg-subtle);
+}
+
+.bd-workspace__actions {
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-left: auto;
+}
+.bd-workspace__toolbar .btn--sm {
+  height: 30px;
+  padding: 0 10px;
+  gap: 6px;
+  border-radius: var(--radius);
+}
+.cf-seg.bd-workspace__kind {
+  flex: none;
+  align-items: center;
+  height: 30px;
+  margin-left: 0;
+  padding: 2px;
+  background: var(--bg-panel);
+}
+.bd-workspace__kind .cf-seg__opt {
+  height: 24px;
+  padding: 0 12px;
+  line-height: 24px;
+  border-radius: var(--radius-sm);
+}
+.bd-workspace__kind .cf-seg__opt.is-on {
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+/* 按钮内徽标：更小的内联计数块，不与主按钮的空隙抢位置。 */
+.bd-workspace__toolbar .btn .cf-badge {
+  padding: 0 5px;
+  border-color: transparent;
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  color: inherit;
+  font-size: 10px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.bd-workspace__filter.is-active {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  color: var(--fg);
+}
+.bd-workspace__filter.is-active .cf-badge {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.bd-workspace__divider {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--border-strong);
+}
+/* 「已取消」是旁路终点入口：描边 + 图标 + 计数，与左边筛选组用分隔线分开。 */
+.bd-workspace__cancelroute {
+  border-color: var(--border);
+  background: transparent;
+  color: var(--fg-muted);
+}
+.bd-workspace__cancelroute:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.bd-workspace__new {
+  padding: 0 12px;
+}
+
+.bd-workspace__conditions {
+  gap: 6px 10px;
+  padding: 6px var(--space-3);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+  font-size: 11.5px;
+}
+.bd-workspace__conditions .btn--sm {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+/* 取消视图标题行：返回 + 标题 + 计数并成一行（原先是竖排两行）。 */
+.bd-workspace__cancel-heading {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-2);
+}
+.bd-workspace__cancel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+/* ── ③ 阶段选择条（默认隐藏，窄容器才出现） ─────────────────────────── */
+
+.bd-stagebar {
+  display: none;
+}
+
+/* ── ④ 四阶段轨道 ───────────────────────────────────────────────── */
+
+.bd-workspace__stages.bd__cols {
+  align-items: stretch;
+  gap: 12px;
+  padding: 12px;
+  background: var(--bg);
+}
+/* 轨道底面比卡片低一档、比页面底高一档：边框弱化，避免「框套框」。 */
+.bd__col {
+  border: 1px solid color-mix(in srgb, var(--border), transparent 40%);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--bg-panel), var(--bg) 38%);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.bd__col.is-over {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-panel));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+/* 列头 = 轨道站点：序号牌 + 阶段图标 + 列名 + 计数，高 44（与详情顶同一档）。 */
+.bd__colhd {
+  height: 44px;
+  gap: 8px;
+  padding: 9px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border), transparent 30%);
+  background: color-mix(in srgb, var(--fg) 2.5%, transparent);
+}
+.bd__colstep {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+/* 末列（实现中）= 流程交付终点：序号牌给主题色，其余列保持中性。 */
+.bd__col.is-final .bd__colstep {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.bd__colicon {
+  display: block;
+  flex: none;
+  color: var(--fg-muted);
+}
+.bd__col:hover .bd__colicon {
+  color: var(--fg);
+}
+.bd__colname {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+/* 列头计数：小号等宽数字块，右端对齐。 */
+.bd__colhd .cf-badge.bd__coln {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.bd__colbody {
+  padding: 8px;
+}
+.bd__colbody__scroller {
+  gap: 8px;
+}
+
+/* ── ⑤ 卡面：身份行 + 两行标题 + 固定状态/进度区 + 单行底行 ─────────────── */
+
+.bd__card {
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.bd__card:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--fg) 4%, var(--bg-elevated));
+}
+.bd__card:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.bd__card.is-draft {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: transparent;
+}
+.bd__cardhd {
+  gap: 6px;
+  min-height: 16px;
+}
+.bd__cardhd .bd__cardmenubtn {
+  margin-left: auto;
+}
+/* 标题固定占两行高：一行标题的卡与两行标题的卡底行落在同一条横轨上。 */
+.bd__cardtitle {
+  min-height: 2.84em;
+  max-height: 2.84em;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.42;
+}
+
+/* 固定「状态 / 进度」区：22px 恒定高度。 */
+.bd__cardmid {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 22px;
+  min-width: 0;
+  overflow: hidden;
+}
+.bd__cardmidflow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.bd__cardmidflow .cf-badge {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  line-height: 18px;
+}
+.bd__cardmidflow .cf-badge.bd__draggedbadge {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bd__cardmid .bd__tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 20px;
+  overflow: hidden;
+}
+.bd__cardmid .cf-badge.bd__tag {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  max-width: 84px;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg-muted);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bd__cardmid .bd__tagmore {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 20px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  line-height: 1;
+}
+/* 功能点进度：细条 + 等宽读数，固定在状态区右端。 */
+.bd__cardprog {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  margin-left: auto;
+  height: 20px;
+  color: var(--fg-muted);
+  font-size: 10.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bd__cardprog > svg {
+  display: block;
+  flex: none;
+  color: var(--fg-subtle);
+}
+.bd__cardprogbar {
+  display: block;
+  width: 32px;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  overflow: hidden;
+}
+.bd__cardprogfill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+
+/* 单行底行：左侧元信息（可截断），右侧常驻流转动作。 */
+.bd__cardft {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  padding-right: 0;
+  line-height: 16px;
+  font-size: 11px;
+}
+.bd__cardftmeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.bd__cardftmeta .bd__meta {
+  flex: none;
+}
+/* 旧规则在悬停 / 聚焦卡片时把底行元信息藏掉给浮起的「推进」按钮让位；
+   新版动作常驻底行右侧，不需要再让位，这里恢复常显。 */
+.bd__card:hover .bd__cardft .bd__meta,
+.bd__card:focus-within .bd__cardft .bd__meta {
+  opacity: 1;
+  pointer-events: auto;
+}
+.bd__cardft .bd__cardact {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
+}
+.bd__cardft .bd__cardact .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  overflow: hidden;
+}
+.bd__cardft .bd__cardact .btn:hover {
+  border-color: var(--border);
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.bd__cardft .bd__cardact .btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-tint);
+  color: var(--fg);
+}
+.bd__cardft .bd__cardact .btn svg {
+  display: block;
+  flex: none;
+}
+.bd__cardactlabel {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── ⑥ 已取消旁路列表 ───────────────────────────────────────────── */
+
+.bd-workspace__cancel-list {
+  gap: 8px;
+  padding: 12px;
+}
+.bd-workspace__cancel-row {
+  min-height: 44px;
+  padding: 8px 10px;
+  border-color: var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+}
+.bd-workspace__cancel-row:hover {
+  border-color: var(--border-strong);
+}
+.bd-workspace__cancel-row.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-tint);
+}
+.bd-workspace__cancel-open {
+  font-weight: 500;
+}
+
+/* ── ⑦ 响应式：按内容区（bd-ws）宽度分三档 ─────────────────────── */
+
+/* 中窗（860–1039）：四轨道保留，工具栏收纳成图标 + 计数，行高不换。 */
+@container bd-ws (max-width: 1039px) {
+  .bd-workspace__head {
+    gap: 8px;
+    padding-left: 12px;
+  }
+  .bd-workspace__toolbar {
+    gap: 6px;
+    padding: 8px 10px;
+  }
+  .bd-workspace__search {
+    flex: 1 1 180px;
+    min-width: 140px;
+    max-width: 300px;
+    height: 30px;
+  }
+  .bd-workspace__search .cf-input {
+    height: 28px;
+  }
+  .bd-workspace__btnlabel {
+    display: none;
+  }
+  .bd-workspace__toolbar .btn--sm {
+    height: 28px;
+    gap: 4px;
+    padding: 0 8px;
+  }
+  .cf-seg.bd-workspace__kind {
+    height: 28px;
+  }
+  .bd-workspace__kind .cf-seg__opt {
+    height: 22px;
+    padding: 0 10px;
+    line-height: 22px;
+  }
+}
+
+/* 窄窗（≤ 859）：不压缩四列，改成阶段选择条 + 当前阶段单轨道。 */
+@container bd-ws (max-width: 859px) {
+  .bd-stagebar {
+    display: flex;
+    flex: none;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .bd-stagebar::-webkit-scrollbar {
+    display: none;
+  }
+  .bd-stagebar__btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 0 auto;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-panel);
+    color: var(--fg-muted);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .bd-stagebar__btn:hover {
+    border-color: var(--border-strong);
+    color: var(--fg);
+  }
+  .bd-stagebar__btn:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-tint);
+  }
+  .bd-stagebar__btn.is-on {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .bd-stagebar__idx {
+    color: var(--fg-subtle);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .bd-stagebar__btn.is-on .bd-stagebar__idx {
+    color: var(--accent);
+  }
+  .bd-stagebar__btn > svg {
+    display: block;
+    flex: none;
+  }
+  .bd-stagebar__n {
+    margin-left: auto;
+    padding: 1px 5px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--fg) 8%, transparent);
+    color: var(--fg-muted);
+    font-size: 10.5px;
+    line-height: 15px;
+    font-variant-numeric: tabular-nums;
+  }
+  .bd-stagebar__btn.is-on .bd-stagebar__n {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--fg);
+  }
+
+  .bd-workspace__search {
+    flex: 1 1 200px;
+    max-width: none;
+  }
+  .bd-workspace__stages.bd__cols {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 10px 12px 12px;
+    overflow: hidden;
+  }
+  .bd-workspace__stages .bd__col {
+    display: none;
+  }
+  .bd-workspace__stages .bd__col.is-stage-active {
+    display: flex;
+    flex: 1 1 auto;
+    width: 100%;
+    min-height: 0;
+  }
+  /* 单轨道里卡按网格铺开：轨道铺满整宽时，一张卡独占整行会拉成长条。 */
+  .bd-workspace__stages .bd__colbody {
+    padding: 10px;
+  }
+  .bd-workspace__stages .bd__colbody__scroller {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+    align-content: start;
+    gap: 10px;
+  }
+  .bd-workspace__stages .bd__colbody__scroller > .bd__card {
+    flex: none;
+  }
+  .bd-workspace__stages .bd__colbody__scroller > .bd__card .bd__cardft {
+    margin-top: auto;
+  }
+  .bd-workspace__stages .bd__empty--tall {
+    grid-column: 1 / -1;
+  }
+}
+
+/* 更窄：搜索独占一行，动作组仍在同一行。 */
+@container bd-ws (max-width: 560px) {
+  .bd-workspace__toolbar {
+    flex-wrap: wrap;
+  }
+  .bd-workspace__search {
+    flex-basis: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .bd-workspace__actions {
+    width: 100%;
+    margin-left: 0;
+  }
+  .bd-workspace__actions .bd-workspace__new {
+    margin-left: auto;
+  }
+}

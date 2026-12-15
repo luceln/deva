@@ -75,6 +75,7 @@ import { useBoardDetailLayout } from './use-board-detail-layout'
 import { useBoardSettings } from './board-settings'
 import './board.css'
 import './board-workspace.css'
+import './board-stage.css'
 
 /** 主屏之外还有哪几屏。`null` 是主屏本身。
  *  看板设置不在其中：它是产品设置弹窗里的一个分区，不是看板自己的一屏。

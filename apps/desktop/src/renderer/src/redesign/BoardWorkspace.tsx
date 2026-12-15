@@ -6,7 +6,7 @@ import { useI18n } from '../i18n/i18n'
 import type { BoardCardFull } from './board-api'
 import { BoardColumnView, type CardActions } from './BoardColumnView'
 import { BoardFilterPanel } from './BoardFilterPanel'
-import { COLUMN_LABEL_KEY, isLastColumn, type BoardFilters, type RendererColumn } from './board-shared'
+import { COLUMN_EMPTY_ICON, COLUMN_LABEL_KEY, isLastColumn, type BoardFilters, type RendererColumn } from './board-shared'
 import { fill } from './shell-common'
 import './board-workspace.css'
 
@@ -56,6 +56,9 @@ export function BoardWorkspace({
   useEffect(() => setFilterAnchor(null), [categoryMode, fullDetail, kind])
   const activeCount = Number(filters.stale > 0) + Number(filters.missing !== null) + Number(filters.drafts)
   const active = activeCount > 0 || filters.query.trim() !== ''
+  /* 窄窗只显示当前阶段这一条轨道（选哪条由阶段选择条切）；宽窗四轨并排时这个状态不参与渲染。 */
+  const [stageTab, setStageTab] = useState<RendererColumn>('clarify')
+  const totalCards = BOARD_COLUMN_ORDER.reduce((sum, column) => sum + cards[column].length, 0)
   return (
     <main ref={workspaceRef} className={`cf-conv bd-workspace${detail && !fullDetail ? ' has-inspection' : ''}${fullDetail ? ' is-detail' : ''}`}>
       {!fullDetail && <div key="results" className="bd-workspace__results">
@@ -74,7 +77,13 @@ export function BoardWorkspace({
                 <span>{t(COLUMN_LABEL_KEY.cancel)}</span><span className="cf-badge">{cancelCount}</span>
               </div>
             </div>
-          ) : <span className="bd-workspace__title">{categoryMode ? t('cf.board.categoryGroup') : t('cf.board.workspaceItems')}</span>}
+          ) : (
+            <div className="bd-workspace__scope">
+              <span className="bd-workspace__mark" aria-hidden="true" />
+              <span className="bd-workspace__title">{categoryMode ? t('cf.board.categoryGroup') : t('cf.board.workspaceItems')}</span>
+              {!categoryMode && <span className="cf-badge bd-workspace__total">{totalCards}</span>}
+            </div>
+          )}
         </header>
         <div className="bd-workspace__toolbar">
           <label className="bd-workspace__search">
@@ -91,7 +100,7 @@ export function BoardWorkspace({
           <div className="bd-workspace__actions">
             {!categoryMode && (
               <>
-                <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.kindLabel')}>
+                <div className="cf-seg bd-workspace__kind" role="radiogroup" aria-label={t('cf.board.kindLabel')}>
                   {(['req', 'bug'] as const).map((value) => (
                     <button key={value} type="button" role="radio" aria-checked={value === kind} className={`cf-seg__opt${value === kind ? ' is-on' : ''}`} onClick={() => onPickKind(value)}>
                       {t(value === 'req' ? 'cf.board.subReq' : 'cf.board.subBug')}
@@ -99,25 +108,39 @@ export function BoardWorkspace({
                   ))}
                 </div>
                 <button
-                  type="button" className="btn btn--sm" aria-expanded={filterAnchor !== null}
+                  type="button"
+                  className={`btn btn--sm bd-workspace__filter${filterAnchor !== null || activeCount > 0 ? ' is-active' : ''}`}
+                  aria-label={t('cf.board.filtersLabel')}
+                  title={t('cf.board.filtersLabel')}
+                  aria-expanded={filterAnchor !== null}
                   aria-controls="bd__filters_body"
                   onClick={(event) => { const anchor = event.currentTarget; setFilterAnchor((prev) => prev ? null : anchor) }}
                 >
-                  <Filter size={14} aria-hidden />{t('cf.board.filtersLabel')}
+                  <Filter size={14} aria-hidden />
+                  <span className="bd-workspace__btnlabel">{t('cf.board.filtersLabel')}</span>
                   {activeCount > 0 && <span className="cf-badge">{activeCount}</span>}
                 </button>
-                {/* 「已取消」是旁路终点列，不是筛选项：它是**去哪一屏**，所以放在动作组、
-                    与「新建卡」同一排，不单独占一行横条。 */}
+                {/* 「已取消」是旁路终点列，不是筛选项：单独用分隔线与筛选控件分开，
+                    标明它是「去哪一屏」的旁路入口，而不是第五个阶段或第四个筛选项。 */}
                 {!cancelled && (
-                  <button type="button" className="btn btn--sm btn--ghost" onClick={() => onCancelledChange(true)}>
-                    <CircleSlash size={14} aria-hidden />{t(COLUMN_LABEL_KEY.cancel)}
-                    {/* 计数为 0 时不挂角标：一颗写着「0」的徽标既占位又像坏事发生了。 */}
-                    {cancelCount > 0 && <span className="cf-badge">{cancelCount}</span>}
-                  </button>
+                  <>
+                    <span className="bd-workspace__divider" aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="btn btn--sm bd-workspace__cancelroute"
+                      aria-label={t(COLUMN_LABEL_KEY.cancel)}
+                      title={t(COLUMN_LABEL_KEY.cancel)}
+                      onClick={() => onCancelledChange(true)}
+                    >
+                      <CircleSlash size={14} aria-hidden />
+                      <span className="bd-workspace__btnlabel">{t(COLUMN_LABEL_KEY.cancel)}</span>
+                      {cancelCount > 0 && <span className="cf-badge">{cancelCount}</span>}
+                    </button>
+                  </>
                 )}
               </>
             )}
-            <button className="btn btn--sm btn--primary" type="button" onClick={onCreate}>
+            <button className="btn btn--sm btn--primary bd-workspace__new" type="button" onClick={onCreate}>
               <Plus size={14} aria-hidden />{t('cf.board.newCard')}
             </button>
           </div>
@@ -155,11 +178,35 @@ export function BoardWorkspace({
                 ))}
               </div>
             ) : (
-              <div className="bd__cols bd-workspace__stages" ref={boardRef}>
-                {BOARD_COLUMN_ORDER.map((column) => (
-                  <BoardColumnView key={column} column={column} cards={cards[column]} parentsOf={parentsOf} {...actions} onDropCard={(id) => onSetColumn(id, column)} onCloseout={isLastColumn(column) ? actions.onCloseout : undefined} />
-                ))}
-              </div>
+              <>
+                {/* 阶段选择条：只在窄容器显示（见 board-stage.css 的容器查询）。
+                    宽窗四轨并排时它 display:none，不占一行高度。 */}
+                <div className="bd-stagebar" role="group" aria-label={t('cf.board.workspaceItems')}>
+                  {BOARD_COLUMN_ORDER.map((column, index) => {
+                    const ColumnIcon = COLUMN_EMPTY_ICON[column]
+                    const on = column === stageTab
+                    return (
+                      <button
+                        key={column}
+                        type="button"
+                        className={`bd-stagebar__btn${on ? ' is-on' : ''}`}
+                        aria-pressed={on}
+                        onClick={() => setStageTab(column)}
+                      >
+                        <span className="bd-stagebar__idx" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+                        <ColumnIcon size={14} aria-hidden />
+                        <span className="bd-stagebar__name">{t(COLUMN_LABEL_KEY[column])}</span>
+                        <span className="bd-stagebar__n">{cards[column].length}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="bd__cols bd-workspace__stages" ref={boardRef}>
+                  {BOARD_COLUMN_ORDER.map((column, index) => (
+                    <BoardColumnView key={column} column={column} step={index + 1} active={column === stageTab} cards={cards[column]} parentsOf={parentsOf} {...actions} onDropCard={(id) => onSetColumn(id, column)} onCloseout={isLastColumn(column) ? actions.onCloseout : undefined} />
+                  ))}
+                </div>
+              </>
             )}
           </>
         )}

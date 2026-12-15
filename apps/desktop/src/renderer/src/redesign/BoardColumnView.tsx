@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { BoardKind } from '../../../shared/board-protocol'
-import { CheckCheck, CircleSlash, Clock, CornerDownRight, FolderOutput, MessageSquare, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react'
+import { CheckCheck, CircleSlash, Clock, CornerDownRight, FolderOutput, ListChecks, MessageSquare, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { BoardColumnScroll } from './BoardColumnScroll'
@@ -260,7 +260,9 @@ export function BoardColumnView({
   onTrash,
   onMoveToCancel,
   onDetach,
-  parentsOf
+  parentsOf,
+  step,
+  active
 }: CardActions & {
   column: RendererColumn
   cards: BoardCard[]
@@ -273,6 +275,10 @@ export function BoardColumnView({
    * 要显示归属就必须有人先知道「这张卡的 parentId 指的那张卡长什么样」。
    */
   parentsOf: Map<string, BoardCard>
+  /** 阶段序号（01–04）：列头与窄窗阶段选择条共用同一序号，缺省按列序推算。 */
+  step?: number
+  /** 窄窗当前选中的阶段轨道（宽窗不参与显示，只在容器宽度不足时生效）。 */
+  active?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   const [over, setOver] = useState(false)
@@ -287,10 +293,11 @@ export function BoardColumnView({
      一列只渲染一次，用列名拼 id 足够唯一，不必 `useId`。 */
   const labelId = `bd__colname_${column}`
   const scrollerId = `bd__colbody_${column}`
+  const stageNo = String(step ?? RENDERER_COLUMN_ORDER.indexOf(column) + 1).padStart(2, '0')
 
   return (
     <section
-      className={`bd__col${empty ? ' is-empty' : ''}${over ? ' is-over' : ''}`}
+      className={`bd__col${empty ? ' is-empty' : ''}${over ? ' is-over' : ''}${isLastColumn(column) ? ' is-final' : ''}${active ? ' is-stage-active' : ''}`}
       onDragOver={(e) => {
         /* preventDefault 才允许 drop；不写这行浏览器会拒绝投放。
            **stopPropagation 必须有**：归类视图（`BoardCategoryView`）整屏是一个大落点，
@@ -310,7 +317,9 @@ export function BoardColumnView({
       }}
     >
       <div className="bd__colhd">
-        <ColumnIcon className="bd__colicon" size={13} strokeWidth={1.8} aria-hidden />
+        {/* 阶段序号牌：轨道上的「站点」——四阶段先给编号，再给图标与列名。 */}
+        <span className="bd__colstep" aria-hidden="true">{stageNo}</span>
+        <ColumnIcon className="bd__colicon" size={14} strokeWidth={1.8} aria-hidden />
         <span className="bd__colname" id={labelId}>
           {t(COLUMN_LABEL_KEY[column])}
         </span>
@@ -433,6 +442,12 @@ export function BoardCardView({
         : next
           ? 'advance'
           : null
+  /* 功能点进度：`(done + dropped) / total`（算法同 `BoardCardFeatures.tsx` 的 `progressOf`）。
+     卡面放一条细进度条 + 等宽读数；没有功能点的卡不显示这一项。 */
+  const features = card.features ?? []
+  const featureTotal = features.length
+  const featureSettled = features.filter((f) => f.status === 'done' || f.status === 'dropped').length
+  const featurePct = featureTotal ? Math.round((featureSettled / featureTotal) * 100) : 0
   return (
     <article
       className={`bd__card${card.draft ? ' is-draft' : ''}${shake ? ' is-shake' : ''}`}
@@ -510,23 +525,11 @@ export function BoardCardView({
             {card.priority}
           </span>
         )}
-        {card.draft && (
-          <span className="cf-badge is-accent bd__draftbadge">{t('cf.board.draftTag')}</span>
-        )}
-        {card.dragged && (
-          /* 长徽标窄列会被 ellipsis 截成「手工改列…」；挂 title 全文，悬浮能看到完整文案。 */
-          <span className="cf-badge is-accent bd__draggedbadge" title={t('cf.board.draggedTag')}>
-            {t('cf.board.draggedTag')}
-          </span>
-        )}
+        {/* 状态徽标（草稿 / 手工改列 / 缺留痕）移到下方「状态 / 进度区」，卡头只留身份：
+            序号、归属链接、优先级与 ⋯。 */}
         {/* 缺留痕：**只在实现中 / 已结项两列、且只挂硬事实缺口**（`showsBadgeFor` 判，见那里的注释）。
             全列显示会迅速刷屏、用户学会忽略，正是要防的「自动痕迹变噪音」。
             不加新颜色（design-system 单一强调色），普通 `.cf-badge` 即可。 */}
-        {gapBadge && (
-          <span className="cf-badge bd__gapbadge" title={t('cf.board.gapBadgeTitle')}>
-            {t('cf.board.gapBadge')}
-          </span>
-        )}
         {/* 右上角 ⋯：移到回收站 / 移到已取消。**stopPropagation 且 disabled 拖拽**：
             卡是 draggable，按住 ⋯ 不能触发拖拽（否则一按就开始拖卡、菜单点不出来）。
             卡面其他区域照常拖。 */}
@@ -564,10 +567,27 @@ export function BoardCardView({
       >
         {card.title}
       </button>
-      {/* 标签行：最多 2 个 + 「+N」。再多就折成全角数字标记，不换行、不撑高卡片。
-          没有标签时整行不渲染（不画空气）。 */}
-      {card.tags && card.tags.length > 0 && (
-        <div className="bd__tags">
+      {/* 固定「状态 / 进度」区：高度恒定（22px），不随标签或徽标增减撑高卡片。
+          左 = 状态徽标 + 标签（一行截断），右 = 功能点进度条 + 读数（有功能点才出现）。
+          没有内容时这一格仍占位，四列卡片的标题与底行才落在同一条横轨上。 */}
+      <div className="bd__cardmid">
+        <div className="bd__cardmidflow">
+          {card.draft && (
+            <span className="cf-badge is-accent bd__draftbadge">{t('cf.board.draftTag')}</span>
+          )}
+          {card.dragged && (
+            /* 长徽标窄列会截断；挂 title 全文，悬浮能看到完整文案。 */
+            <span className="cf-badge is-accent bd__draggedbadge" title={t('cf.board.draggedTag')}>
+              {t('cf.board.draggedTag')}
+            </span>
+          )}
+          {gapBadge && (
+            <span className="cf-badge bd__gapbadge" title={t('cf.board.gapBadgeTitle')}>
+              {t('cf.board.gapBadge')}
+            </span>
+          )}
+          {card.tags && card.tags.length > 0 && (
+            <div className="bd__tags">
           {card.tags.slice(0, CARD_TAG_LIMIT).map((tag) => (
             <span key={tag} className="cf-badge bd__tag" title={tag}>
               {tag}
@@ -600,9 +620,24 @@ export function BoardCardView({
               +{card.tags.length - CARD_TAG_LIMIT}
             </button>
           )}
+            </div>
+          )}
         </div>
-      )}
+        {featureTotal > 0 && (
+          <span
+            className="bd__cardprog"
+            title={`${t('cf.board.featurePointsTab')} ${fill(t('cf.board.featureProgress'), { done: String(featureSettled), total: String(featureTotal) })}`}
+          >
+            <ListChecks size={12} aria-hidden />
+            <span className="bd__cardprogbar" aria-hidden="true">
+              <span className="bd__cardprogfill" style={{ width: `${featurePct}%` }} />
+            </span>
+            {featureSettled}/{featureTotal}
+          </span>
+        )}
+      </div>
       <div className="bd__cardft">
+        <span className="bd__cardftmeta">
         {/* 产物计数已随产物一起删掉：卡的产出物现在就是提交（在详情页里看）。
             评论数**单独可点**：点它 → 打开详情并直达「评论」页签（区别于整卡点击落默认页签）。
             `stopPropagation` 防止冒泡到整卡 onClick 再开一次（重复/冲突）。0 条也可点，进评论页签空态。 */}
@@ -643,40 +678,41 @@ export function BoardCardView({
           </span>
         ) : null}
         {/* owner 不再显示：用户删掉了「我负责的」，卡面上留一个没人看得懂的人名没有意义。 */}
+        </span>
+        {action === 'draft' && (
+          <span className="bd__cardact" onClick={(e) => e.stopPropagation()}>
+            <button className="btn btn--sm btn--ghost bd__cardactbtn" type="button" onClick={() => onConfirm(card.id)}>
+              <span className="bd__cardactlabel">{t('cf.board.confirmDraft')}</span>
+            </button>
+          </span>
+        )}
+        {action === 'cancel' && (
+          /* 已取消是旁路终点：没有下一列，给一条回到待澄清的路。不是「推进」，措辞叫「重新打开」——
+             它当初是被判不做的，重新走一遍流程是从头确认，不是接着往下推。 */
+          <span className="bd__cardact" onClick={(e) => e.stopPropagation()}>
+            <button className="btn btn--sm btn--ghost bd__cardactbtn" type="button" onClick={() => onReopen(card.id)}>
+              <RotateCcw size={12} aria-hidden />
+              <span className="bd__cardactlabel">{t('cf.board.reopen')}</span>
+            </button>
+          </span>
+        )}
+        {action === 'dragged' && (
+          <span className="bd__cardact" onClick={(e) => e.stopPropagation()}>
+            <button className="btn btn--sm btn--ghost bd__cardactbtn" type="button" onClick={() => onConfirmColumn(card.id)}>
+              <span className="bd__cardactlabel">{t('cf.board.confirmColumn')}</span>
+            </button>
+          </span>
+        )}
+        {/* 普通卡的流转入口常驻底行右侧（不再悬停浮出）：位置固定、卡高不跳；
+            窄卡里底行左侧元信息先让位，按钮文字写清「会去哪一列」，用户不用猜。 */}
+        {action === 'advance' && next && (
+          <span className="bd__cardact" onClick={(e) => e.stopPropagation()}>
+            <button className="btn btn--sm btn--ghost bd__cardactbtn" type="button" onClick={() => onAdvance(card.id)}>
+              <span className="bd__cardactlabel">{fill(t('cf.board.advance'), { col: t(COLUMN_LABEL_KEY[next]) })}</span>
+            </button>
+          </span>
+        )}
       </div>
-      {action === 'draft' && (
-        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
-          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onConfirm(card.id)}>
-            {t('cf.board.confirmDraft')}
-          </button>
-        </div>
-      )}
-      {action === 'cancel' && (
-        /* 已取消是旁路终点：没有下一列，给一条回到待澄清的路。不是「推进」，措辞叫「重新打开」——
-           它当初是被判不做的，重新走一遍流程是从头确认，不是接着往下推。 */
-        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
-          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onReopen(card.id)}>
-            <RotateCcw size={12} />
-            {t('cf.board.reopen')}
-          </button>
-        </div>
-      )}
-      {action === 'dragged' && (
-        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
-          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onConfirmColumn(card.id)}>
-            {t('cf.board.confirmColumn')}
-          </button>
-        </div>
-      )}
-      {/* 普通卡的流转入口。按钮文字说清「会去哪一列」，用户不用猜。
-          `is-transient`：默认隐形，悬停/键盘焦点时出现（见 board.css 里的说明）。 */}
-      {action === 'advance' && next && (
-        <div className="bd__cardact is-transient" onClick={(e) => e.stopPropagation()}>
-          <button className="btn btn--sm btn--ghost" type="button" onClick={() => onAdvance(card.id)}>
-            {fill(t('cf.board.advance'), { col: t(COLUMN_LABEL_KEY[next]) })}
-          </button>
-        </div>
-      )}
       {/*
        * **结项（实现中列）**。位置在卡底动作区的最下面一行 —— 它是这条流程的终点，
        * 放在「推进」之后读下来是顺的。
