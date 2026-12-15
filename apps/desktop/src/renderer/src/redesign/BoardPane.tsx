@@ -385,7 +385,7 @@ export function BoardPane({
 
   const rememberDetailTrigger = useCallback((cardId?: string) => {
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const card = active?.closest<HTMLElement>('[data-board-card], .bd__archiverowmain') ?? null
+    const card = active?.closest<HTMLElement>('[data-board-card], .bd-archive__rowmain') ?? null
     if (active && active !== document.body && card) {
       detailReturnRef.current = {
         el: active.matches(DETAIL_FOCUSABLE) ? active : card,
