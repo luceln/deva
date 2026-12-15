@@ -207,6 +207,9 @@ export function assignChild(
   if (parent.id === c.id) {
     return { ok: false, reason: 'invalid', message: '不能把一张卡挂到它自己下面', card: c }
   }
+  if (parent.parentId === c.id) {
+    return { ok: false, reason: 'invalid', message: `父卡 ${pid} 是这张卡自己的子卡，不能挂到它下面（会造出环）`, card: c }
+  }
   if (parent.parentId) {
     return {
       ok: false,

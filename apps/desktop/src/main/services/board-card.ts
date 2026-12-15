@@ -305,6 +305,74 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
 }
 
 /**
+ * 设卡的 `cardType`（`category` 归类 / `item` 工作项）——#40：给已有看板做迁移用。
+ *
+ * 什么时候需要：老看板里「父卡没有 cardType 字段」（读侧靠有子卡推断成归类），要显式改成归类；
+ * 或者标反了的卡要改回来。
+ *
+ * ## 两条不变量守卫
+ *
+ *  - **category → item：名下还有子卡就拒**（`invalid`）。降级后那些子卡会变成挂在「工作项」下的
+ *    孤儿（`assignChild` / `createCard` 都要求父卡是有效归类），读侧也解释不了。错误信息要点名
+ *    还有哪几张子卡、下一步该调什么工具——**不替它自动移出**：改类型与改归属是两件事。
+ *  - **item → category：这张卡自己是子卡就拒**（`invalid`）。子卡恒为 `item`、只准一层；
+ *    `category` 卡带 `parentId` 会同时破坏这两条。先 `board_assign_child` 移出再改。
+ *
+ * ## 幂等与老数据
+ *
+ *  - 已是**显式**同一个 `cardType`：幂等返回 ok、不写盘。
+ *  - 老父卡（无 `cardType` 字段、读侧推断成归类）设 `category`：**会显式写盘**，把推断钉成事实
+ *    ——这正是迁移要做的事，别当成 noop 跳过（否则老父卡永远没有字段）。
+ *  - 其它字段一概不动（不写 `column` / `draft` / `parentId`）；结项 / 回收站由 `writableCard` 拒。
+ */
+export function setCardType(
+  cardId: string,
+  cardType: 'category' | 'item',
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  if (cardType !== 'category' && cardType !== 'item') {
+    return { ok: false, reason: 'invalid', message: `cardType 只能是 category 或 item，收到：${String(cardType)}` }
+  }
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  if (c.cardType === cardType) return { ok: true, card: c }
+
+  if (cardType === 'item') {
+    const kids = [...cache.values()]
+      .filter((x) => x.parentId === c.id)
+      .sort((a, b) => (a.childOrder ?? a.seq) - (b.childOrder ?? b.seq))
+    if (kids.length > 0) {
+      const list = kids.map((k) => `#${k.seq}「${k.title}」`).join('、')
+      return {
+        ok: false,
+        reason: 'invalid',
+        message:
+          `#${c.seq} 名下还有 ${kids.length} 张子卡（${list}），不能改成工作项：子卡只能挂在归类下。` +
+          `先逐张移出（board_assign_child 传 parentId: null）或换到另一张归类（parentId 传目标归类 id），再改类型`
+      }
+    }
+  } else if (c.parentId) {
+    const p = cache.get(c.parentId)
+    return {
+      ok: false,
+      reason: 'invalid',
+      message:
+        `#${c.seq} 现在是归类 ${p ? `#${p.seq}「${p.title}」` : c.parentId} 的子卡，子卡只能是工作项，不能改成归类。` +
+        `先把它移出归类（board_assign_child 传 parentId: null），再改类型`
+    }
+  }
+
+  c.cardType = cardType
+  c.updatedAt = Date.now()
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, cardType === 'category' ? '改成归类' : '改成工作项')
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
  * 删卡。
  *
  * **AI 没有这个入口**（五条黑名单之一）：`board_*` 工具里没有删卡工具，

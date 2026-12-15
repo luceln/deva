@@ -17,7 +17,7 @@
  * | `board-comment.ts` | 卡评论（加 / 标已解决 / 删） |
  * | `board-decision.ts` | 决策（加 / 改 / 删 / 按模块反查） |
  * | `board-commits.ts` | 提交（读 git + 挂 / 摘 / 评论） |
-| `board-verify.ts` / `board-child.ts` | 验收留痕 / 子卡状态（**AI 专属写入口**，界面只读） |
+| `board-verify.ts` / `board-child.ts` | 验收留痕 / 子卡状态与归属（AI 与人工共用写入口） |
  * | `board-ipc.ts` | `taskboard:*` 41 条通道注册 |
  * | `board-archive.ts` / `board-comments-queue.ts` | （更早拆出的）回收站归档 / 评论唤醒队列 |
  *
@@ -74,6 +74,7 @@ export const BOARD_GUIDE = [
   '- 验收用 board_verify 记（**结论由你写，界面只读**，用户发现问题会在评论里说）。按用例维度记：同一个 title 再写一次＝重跑，上一次的结论自动进 history。跑过就写 pass、没跑写 pending、跑失败写 fail 并在 evidence 里放真实输出——这条账是给用户看的，谎报只会让人以为验过了。',
   '- 每次交付 / 推进后要补的留痕清单（**回合收尾会替你查一遍缺口、以及「哪一块多久没动」，但那要等用户下一次开口才带进来，别拿它当兜底**）：① 决策——方案定了就用 board_propose_decision 记一条，reason 写清为什么选它；② 里程碑——往前换列已自动回刷一条，需要「为什么 / 卡在哪 / 验证了什么」的细节时再补一次 board_milestone；③ 进展评论——做了什么、发现了什么、怎么解决的；④ 验收——跑过就写 pass，没跑写 pending，失败写 fail 并附真实输出。',
   '- 子卡进度用 board_child_state：「先不做」＝shelved: true（**不改变状态**，解冻后回到原状态），「不做了」＝state 取 dropped，两件事别混。已搁置时改状态会被拒，要先解冻。',
+  '- 整理已有看板（迁移）：老父卡（没有 cardType 字段、因有子卡被读成归类）用 board_set_card_type 显式改成 category；散卡挂上归类 / 从归类移出 / 换归类用 board_assign_child（parentId 传归类卡 id，移出传 null）。两者都按 target 快照校验；归类下还有子卡时不能改成工作项，要先逐张移出或换归类。',
   '- 里程碑用 board_milestone 回刷（**你写，界面只读**）：推进到一个阶段就在时间线上记一条「发生了什么事」。同一个 stage 可以写多条（推进被退回又来一次 = 两件事），别为了「去重」把它合并成一条。link 只能带 commit（本版没有 CR 实体）；把「为什么/细节」写进 detail。',
   '- 结项（close）不用你写：用户点结项时系统自动落一条。你写的是「我判断可以结了」。'
 ].join('\n')
@@ -143,6 +144,7 @@ export {
   saveDetail,
   setColumn,
   setColumnWithNote,
+  setCardType,
   columnMilestoneStage,
   updateCard
 } from './board-card'
@@ -180,11 +182,12 @@ export {
 
 export { addCommit, addCommitComment, removeCommit } from './board-commits'
 
-// ── 验收 / 子卡状态（board-verify / board-child，AI 专属写入口） ─────────────
+// ── 验收 / 子卡状态与归属（board-verify / board-child） ──────────────────────
 
 export { removeVerification, runVerification, type BoardVerificationInput } from './board-verify'
 export {
   aggregateParentAction,
+  assignChild,
   childrenSignature,
   closeoutGate,
   liveChildren,
