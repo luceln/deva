@@ -52,14 +52,26 @@ export function useAnchoredPopover(
   const [pos, setPos] = useState({ top: 0, left: 0 })
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
+    /* 锚点已经不在文档里（切视图 / 换项目把那颗按钮换成了新节点，状态里还留着旧的引用）：
+       直接收起。按脱离文档的元素量坐标只会得到 (0,0)，浮层会贴到左上角，看着像「错位」。
+       调用方通常自己也会在视图切换时清锚点，这里是所有浮层共用的一道兜底。 */
+    if (!anchor.isConnected) {
+      onClose()
+      return
+    }
     const a = anchor.getBoundingClientRect()
     const h = ref.current?.offsetHeight ?? 0
     const w = ref.current?.offsetWidth ?? 160
     setPos(placePopover(a, w, h))
-  }, [anchor])
+  }, [anchor, onClose])
   useEffect(() => {
     const onDown = (e: MouseEvent): void => {
       const target = e.target as Node
+      /* 锚点脱离文档时「点没点在外面」无从判断（`contains` 恒 false），按点外面处理。 */
+      if (!anchor.isConnected) {
+        onClose()
+        return
+      }
       if (ref.current && !ref.current.contains(target) && !anchor.contains(target)) onClose()
     }
     const onKey = (e: KeyboardEvent): void => {
