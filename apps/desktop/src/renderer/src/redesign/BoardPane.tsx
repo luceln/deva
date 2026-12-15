@@ -264,14 +264,21 @@ export function BoardPane({
    * 跨重启恢复会让用户「不知道为什么自己在半路」。关窗即丢是刻意的。
    *
    * 用 state 而不是 ref：页签变化要驱动重渲染（详情页是受控的）。
-   * 没记录过的卡走下面的 `detailTabOf` 默认给「描述」。 */
+   * 没记录过的卡按类型给默认：需求给「概览」，归类给「子卡」（归类主视图）。 */
   const [detailTabs, setDetailTabs] = useState<Map<string, BoardCardTab>>(() => new Map())
-  /* 没记录过的卡：已结项卡默认落「结项」，其余默认「描述」。
-     防一条：已重开的卡若还记着「结项」页签——这里再兜一次，避免落到不存在的页签。 */
-  const detailTabOf = (cardId: string, closed: boolean): BoardCardTab => {
+  /* 没记录过的卡：已结项需求默认落「结项」，未结项需求默认「概览」，归类默认「子卡」。
+     防两条：已重开的卡若还记着「结项」页签，这里兜回「概览」；
+     归类记住不支持的旧页签时也兜回「子卡」。 */
+  const detailTabOf = (cardId: string, closed: boolean, category = false): BoardCardTab => {
     const remembered = detailTabs.get(cardId)
+    if (category) {
+      const categoryTabs: BoardCardTab[] = ['kids', 'desc', 'decisions', 'activity', 'comments']
+      if (remembered === undefined || !categoryTabs.includes(remembered)) return 'kids'
+      return remembered
+    }
     if (remembered === undefined) return closed ? 'closeout' : 'desc'
     if (!closed && remembered === 'closeout') return 'desc'
+    if (remembered === 'features' || remembered === 'kids') return closed ? 'closeout' : 'desc'
     return remembered
   }
   const setDetailTab = useCallback((cardId: string, tab: BoardCardTab) => {
@@ -722,18 +729,20 @@ export function BoardPane({
    * `fromParentId` 只在「从父卡的子项里点子卡」时传 —— 见 `BoardScreen` 上那段说明。
    * 从看板列表直接点卡不传，返回回到列表。
    *
-   * `tab` 是**这次进入**的落点页签，默认「描述」。显式指定（不靠 `detailTabOf` 的残留记忆）：
-   * 否则一张卡先被「点评论数」深链到「评论」、返回后再点它标题，会因为 Map 里还记着 comments
-   * 而错误地又停在「评论」——普通打开必须落默认页签。 */
-  const goDetail = (id: string, fromParentId?: string, tab: BoardCardTab = 'desc'): void => {
+   * `tab` 是**这次进入**的落点页签，缺省按卡类型决定：需求落「概览」、归类落「子卡」。
+   * 显式指定（不靠 `detailTabOf` 的残留记忆）：否则一张卡先被「点评论数」深链到「评论」、
+   * 返回后再点它标题，会因为 Map 里还记着 comments 而错误地又停在「评论」——普通打开必须落默认页签。 */
+  const goDetail = (id: string, fromParentId?: string, tab?: BoardCardTab): void => {
     const el = boardRef.current
     scrollRef.current = {
       left: el?.scrollLeft ?? 0,
       cols: [...(el?.querySelectorAll('.bd__colbody__scroller') ?? [])].map((c) => c.scrollTop)
     }
+    const landingTab: BoardCardTab =
+      tab ?? (cards.find((c) => c.id === id)?.cardType === 'category' ? 'kids' : 'desc')
     /* 父卡里点子卡属于详情内部下钻，保留最初触发详情的那张卡用于最终返回还焦。 */
     if (!fromParentId) rememberDetailTrigger(id)
-    setDetailTab(id, tab)
+    setDetailTab(id, landingTab)
     setScreen({ kind: 'detail', cardId: id, fromParentId })
   }
   /* 点卡面「评论数」：打开详情并直达「评论」页签。其余打开路径走 `goDetail` 的默认 tab = desc。 */
@@ -1467,7 +1476,7 @@ export function BoardPane({
           readOnly={isArchiveReadOnly}
           /* 页签按卡记忆：这张卡自己的记录，没看过就给默认「描述」。
              **父子互不影响**：子卡里切到「决策」写的是子卡那条，父卡那条不动。 */
-          tab={detailTabOf(card.id, Boolean(card.closedAt))}
+          tab={detailTabOf(card.id, Boolean(card.closedAt), card.cardType === 'category')}
           onTabChange={(tab) => setDetailTab(card.id, tab)}
           kids={isArchiveReadOnly ? [] : (childrenOf.get(card.id) ?? [])}
           /* 子卡详情头部的「↳ 属于 #7 …」。归档只读态不传：归档视图里父卡可能不在，

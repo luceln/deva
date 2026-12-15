@@ -51,7 +51,7 @@
   background: var(--bg-elevated);
 }
 .bd-workspace__detail.is-inspection .bd__detailtop,
-.bd-workspace__detail.is-inspection .bd__tabs {
+.bd-workspace__detail.is-inspection .bd__tabbar {
   background: var(--bg-elevated);
 }
 
@@ -192,9 +192,11 @@
   flex: none;
 }
 
-/* ── 3. 卡详情：阅读工作区 ───────────────────────────────────────────── */
+/* ── 3. 卡详情：固定页签 + 当前面板阅读工作区 ─────────────────────────── */
 .bd__detailwrap .bd__dtabs {
-  gap: 0;
+  background: var(--bg);
+}
+.bd__detailwrap .bd__tabbar {
   background: var(--bg);
 }
 .bd__detailwrap .bd__dtitlewrap.bd__hero {
@@ -244,7 +246,7 @@
 /* 关系条：归属与子卡数，独立于概览属性带 */
 .bd__detailwrap .bd__dtitlewrap.bd__relbar {
   flex: none;
-  padding: 12px 20px 0;
+  padding: 0;
   min-width: 0;
 }
 .bd__relbar .bd__dcol {
@@ -263,7 +265,7 @@
 /* 属性带：可改属性与当前状态分成两张卡 */
 .bd__detailwrap .bd__metrics.bd__propsband {
   flex: none;
-  padding: 12px 20px 0;
+  padding: 0;
   min-width: 0;
 }
 .bd__propsband .bd__dcol--metrics {
@@ -327,7 +329,7 @@
 /* 阅读轨道：描述与功能点是主阅读内容，常驻不藏页签 */
 .bd__readtrack {
   flex: none;
-  padding: 16px 20px 0;
+  padding: 0;
   min-width: 0;
 }
 .bd__readtrack > .bd__dcol {
@@ -410,56 +412,13 @@
   max-height: none;
 }
 
-/* 证据区：可切换的决策 / 提交 / 验收 / 动态 / 评论 */
-.bd__detailwrap .bd__dtabwrap.bd__evidence {
-  flex: none;
-  padding: 20px 20px 40px;
-  min-width: 0;
+/* 各页签面板：决策 / 提交 / 验收 / 动态 / 评论直接进入内容，不再套证据区标题。
+   面板统一由 `.bd__tabbody` 排纵向节奏，区块标题的贴顶吸附相对 `.bd__dtabs` 顶边。 */
+.bd__detailwrap .bd__tabbody .bd__dsec {
+  padding-top: 0;
 }
-.bd__evidence .bd__dcol--tabs {
-  max-width: 900px;
-  margin: 0 auto;
-  gap: 0;
-}
-.bd__evidencehd {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 4px;
-  min-width: 0;
-}
-.bd__evidencetitlewrap {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-.bd__evidencetitle {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--fg);
-}
-.bd__evidencehint {
-  font-size: 12px;
-  color: var(--fg-muted);
-}
-.bd__evidence .bd__tabs {
-  background: var(--bg);
-}
-.bd__evidence .bd__tabbody {
-  min-width: 0;
-}
-.bd__evidence .bd__tabbody > * {
-  min-width: 0;
-}
-.bd__evidence .bd__tabbody .bd__dsec {
-  padding-top: 16px;
-}
-.bd__evidence .bd__tabbody .bd__dsec:first-child > .bd__dsechd {
-  margin-top: 8px;
+.bd__detailwrap .bd__tabbody .bd__dsec:first-child > .bd__dsechd {
+  margin-top: 0;
 }
 
 /* 评论 28+ 条：长文本 / 长用户名不撑破布局，滚动交给外层 */
@@ -480,11 +439,9 @@
   .bd__detailwrap .bd__detailtop.bd__detailtop--v2 {
     gap: 6px;
   }
-  .bd__detailwrap .bd__dtitlewrap.bd__hero,
-  .bd__detailwrap .bd__dtitlewrap.bd__relbar,
-  .bd__detailwrap .bd__metrics.bd__propsband,
-  .bd__readtrack,
-  .bd__detailwrap .bd__dtabwrap.bd__evidence {
+  .bd__detailwrap .bd__tabbar,
+  .bd__detailwrap .bd__dtabs,
+  .bd-catd__hero {
     padding-left: 12px;
     padding-right: 12px;
   }
@@ -866,7 +823,7 @@
   }
 }
 
-/* ── 5. 归类详情：归类身份 / 派生进度 / 子卡阅读区 / 证据区 ───────────── */
+/* ── 5. 归类详情：固定身份顶栏 / 固定页签 / 子卡与概览面板 ─────────────── */
 .bd__detailwrap .bd__detailtop.bd-catd__top {
   background: var(--bg-elevated);
 }
@@ -878,27 +835,28 @@
 }
 .bd__detailwrap .bd__dtabs.bd-catd__scroll {
   background: var(--bg);
-  gap: 0;
-  padding: 0 0 40px;
 }
-.bd-catd__hero,
-.bd-catd__derived,
-.bd-catd__kids,
-.bd-catd__evidence {
+/* 归类身份（标题 / 标签）固定在顶栏下、页签之上：切到「子卡」或记录页签时仍能确认在看哪张归类。 */
+.bd-catd__hero {
+  flex: none;
   width: 100%;
   max-width: 900px;
   margin: 0 auto;
-  padding-left: 20px;
-  padding-right: 20px;
+  padding: 12px 20px 8px;
   min-width: 0;
-  flex: none;
-}
-.bd-catd__hero {
-  padding-top: 20px;
-  padding-bottom: 4px;
+  background: var(--bg);
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+/* 页签面板内的派生进度 / 子卡区：宽度交给 `.bd__tabbody`（900 列 + 固定页签区的左右留白）。 */
+.bd-catd__derived,
+.bd-catd__kids {
+  flex: none;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  min-width: 0;
 }
 .bd-catd__heroidrow {
   display: flex;
@@ -977,7 +935,7 @@
 
 /* 派生进度 */
 .bd-catd__derived {
-  margin-top: 16px;
+  margin-top: 0;
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -1067,9 +1025,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 子卡区：主体阅读面做成独立面板，与进度卡、证据区分层 */
+/* 子卡区：归类的主视图面板（列表 / 阶段轨道），随当前页签面板一起滚 */
 .bd-catd__kids {
-  margin-top: 20px;
+  margin-top: 0;
   padding: 14px 16px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -1352,42 +1310,19 @@
   color: var(--fg-muted);
 }
 
-/* 证据区 */
-.bd-catd__evidence {
-  margin-top: 24px;
-  padding-top: 18px;
-  border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-.bd-catd__evhd {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-bottom: 4px;
-  min-width: 0;
-}
-.bd-catd__evhint {
-  font-size: 12px;
-  color: var(--fg-muted);
-}
-.bd-catd__evidence .bd__tabs {
-  background: var(--bg);
-}
-.bd-catd__evidence .bd__tabbody .bd__dsec {
-  padding-top: 16px;
+/* 归类记录页签（决策 / 动态 / 评论）直接显示内容，不再另起证据区标题或分隔线。 */
+.bd__detailwrap .bd__tabbody .bd__dsec {
+  padding-top: 0;
 }
 
-@container bd-detail (max-width: 640px) {
-  .bd-catd__hero,
-  .bd-catd__derived,
-  .bd-catd__kids,
-  .bd-catd__evidence {
+@container bd-detail (max-width: 980px) {
+  .bd-catd__hero {
     padding-left: 12px;
     padding-right: 12px;
   }
+}
+
+@container bd-detail (max-width: 640px) {
   .bd-catd__derivedhd {
     align-items: flex-start;
     flex-direction: column;

@@ -2271,12 +2271,8 @@ button.bd__fptext {
   text-transform: uppercase;
   color: var(--fg-muted);
 }
-/* 卡详情页：顶部有吸附的页签栏（`.bd__tabs`，高 `--bd-tab-bar-h`）。分节标题的吸附点要
-   下移到页签栏之下，否则滚上去会和页签栏叠在一起。**只作用于卡详情**——结项屏 / 提交详情
-   没有吸顶页签栏，`top:0` 才对，所以不加作用域会压错它们。 */
-.bd__dtabs .bd__dsechd {
-  top: var(--bd-tab-bar-h);
-}
+/* 卡详情页：页签栏固定在滚动容器之外，分节标题直接贴滚动区顶端吸附（`top: 0` 由
+   `.bd__dsechd` 基础规则给出），不再需要为旧 sticky 页签栏让出高度。 */
 /* （空的区块现在整块不渲染，连标题一起不出现——所以这里不再需要 `.is-empty` 收间距的规则。
    入口统一在 `BoardCardDetail` 底部的 `.bd__detailfoot` 上。） */
 /* 区块内空态**不撑高**：只占一行（约 40px），文字淡灰。
@@ -4830,34 +4826,27 @@ button.bd__fptext {
   color: var(--fg-muted);
 }
 /* 详情页顶栏的两个时间并排：停滞在左、最近活动在右，纵向居中。 */
-/* ══════════════════════════ 卡详情：Tabs 结构 ══════════════════════════
+/* ══════════════════════════ 卡详情：固定页签 + 单一滚动区 ══════════════════════════
  *
- * 结构照 Ludi-Herry「高级协同详情」模板：
- *   DetailHeader（返回 | 状态徽标 | 操作）
- *   → 卡号 + 标题
- *   → MetricsRow（属性行：状态 / 优先级 / 标签 / 来源 + 停滞 / 最近活动）
- *   → TabsContainer（描述 / 决策 / 提交 / 评论）
+ * 结构：
+ *   DetailHeader（固定身份顶栏 / 返回 / 状态 / 主操作）
+ *   → 固定页签导航（`.bd__tabbar`，在 `.bd__dtabs` 之外）
+ *   → 当前页签面板（`.bd__dtabs` 是唯一纵向滚动容器）
  *
- * **整页不滚，只有页签内容区滚**：`bd__dtabs` 是 flex 竖列且 `overflow: hidden`，
- * 页签栏 `flex: none` 固定，内容区 `flex: 1; min-height: 0` 吃掉剩余高度并自己滚。
- * 这样切页签时 `window.scrollY` 恒为 0（实测），用户不会「换一个页签，页面跳回顶部」。
+ * 页签位置不随内容高度或旧 `scrollTop` 变化；切页签由详情把 `.bd__dtabs` 的 `scrollTop`
+ * 归零。不再使用 sticky 页签栏，也不再让正文与证据区共用一个滚动体。
  */
 
 .bd__dtabs {
-  display: flex;
-  flex-direction: column;
   flex: 1;
   min-height: 0;
-  /* **整页一个滚动区**：标题、属性表、指标卡、页签内容一起滚（原来只有 tab 内容自己滚，
-     顶部那块钉死，半屏滚不动，用户「看东西都不方便」）。
-     页签栏 `position: sticky; top: 0` 滚到顶就吸附，方便切 tab。 */
+  min-width: 0;
+  /* **唯一纵向滚动容器**：只滚当前页签面板。 */
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
-  /* 纵向节奏：标题 / 属性表 / 指标卡 / 页签之间统一 16px。 */
-  gap: var(--space-4);
-  /* 页签栏吸附高度（`.bd__tabs` 实测高度）。`.bd__dsechd` 据此下移，避免撞在页签栏上。 */
-  --bd-tab-bar-h: 38px;
+  /* 内容列左右留白；内部 `.bd__tabbody` 限宽 900 并居中。 */
+  padding: 0 20px;
 }
 
 /* 卡号 + 标题：与下面三段共用同一个 900px 居中列 */
@@ -4883,21 +4872,25 @@ button.bd__fptext {
   gap: 6px;
 }
 
-/* 页签栏：下边线贯穿整列（`--border`），选中项下边线 `--accent`。
+/* 固定页签区：顶栏下方、滚动区之外，自带底色与底部分隔线。
+   下边线贯穿整列（`--border`），选中项下边线 `--accent`。
    样式照产品已有的 `.cf-ptabs`（`ProfileView.tsx`），**不自造颜色**。 */
+.bd__tabbar {
+  flex: none;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  padding: 0 20px;
+  min-width: 0;
+}
 .bd__tabs {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  border-bottom: 1px solid var(--border);
-  /* 滚到顶就吸附（用户要求）：`.bd__dtabs` 是滚动容器，这里 sticky 贴其顶部。
-     背景必须是实色 `--bg`，否则滚过去的正文会从页签底下透出来。 */
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  background: var(--bg);
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
   /* 窄窗时页签横向滚动而不是折行：折行会让页签变两行、下方内容跟着上下跳，
-     而「描述 / 决策 / 提交 / 评论」是平级入口，保持一行更像一组。 */
+     而「概览 / 决策 / 提交 / 评论」是平级入口，保持一行更像一组。 */
   overflow-x: auto;
   scrollbar-width: none;
   /* 不让 flex 子项被压缩成挤在一起的短标签 */
@@ -4911,13 +4904,11 @@ button.bd__fptext {
   border: none;
   background: none;
   padding: 8px 4px;
-  margin-bottom: -1px;
+  margin-bottom: 0;
   border-bottom: 2px solid transparent;
   color: var(--fg-muted);
   font-size: 13px;
-  /* 行高钉 20：页签栏实测 38（20 + 上下内距 16 + 底边 2），与 `.bd__dtabs` 的
-     `--bd-tab-bar-h: 38px` 对上；原来没写行高，13px 走默认 17，栏高只 35，
-     吸顶的区块标题会往下错 3px 露一条缝（#36 详情页梳理）。 */
+  /* 行高钉 20：页签栏稳定在 20 + 上下内距 16 + 底边 2；页签切换时高度不随内容变化。 */
   line-height: 20px;
   font-weight: 600;
   cursor: pointer;
@@ -4981,31 +4972,28 @@ button.bd__fptext {
   line-height: 1.55;
 }
 
-/* 内容区：**不再自己滚**。整页滚动由 `.bd__dtabs` 承担（页签栏 sticky 吸附）；
-   这里只是正文，随页面一起滚。 */
+/* 当前页签内容：随 `.bd__dtabs` 滚动，不再自己滚。
+   宽度封顶 900 并居中（`.bd__dtabs` 负责左右留白），各项之间统一 20px 节奏。 */
 .bd__tabbody {
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
   padding: 0 0 32px;
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
   /* 页签正文（决策 / 提交 / 评论）也是阅读型内容，同样要能选中复制。
      `body` 的全局 `user-select: none` 会继承到这里，不显式放开就一个字都选不中。
      只管正文容器，标题行、页签按钮、卡片操作区仍是不可选。 */
   user-select: text;
 }
-.bd__dcol--tabs {
-  gap: 0;
+.bd__tabbody > * {
+  min-width: 0;
 }
-/* 首个区块给 24px 上边距：正文从页签栏下方留一点呼吸。 */
+/* 首个区块给 20px 上边距：正文从固定页签栏下方留一点呼吸。 */
 .bd__tabbody > :first-child {
   margin-top: 20px;
-}
-/* 页签区随整页滚动，不再 `flex: 1` 撑满高度（撑满会让内容无法自然增长）。 */
-.bd__dtabwrap {
-  display: flex;
-  flex: none;
-  min-height: 0;
-  padding-bottom: 0;
 }
 
 /* 页签内的底部入口条：与正文同宽，轻量链接式按钮，无边框无底色 */
@@ -5086,30 +5074,20 @@ button.bd__fptext {
   opacity: 1;
 }
 
-/* 窄容器（≤980px，与详情页既有断点一致）：页签栏继续横向滚，内容区 padding 收窄，
+/* 窄容器（≤980px，与详情页既有断点一致）：页签栏继续横向滚，内容区左右留白收窄到 12，
    避免 900px 列 + 左右 20px 在 600px 窗口上溢出。
    按 `.bd__detailwrap` 的容器宽判断（#36 P1-2：布局断点不用 @media，改容器查询）。 */
 @container bd-detail (max-width: 980px) {
-  .bd__dtitlewrap,
-  .bd__metrics,
-  .bd__kpiwrap,
-  .bd__dtabwrap,
-  .bd__catd__tagswrap,
-  .bd__catd__ovwrap,
-  .bd__catd__cols {
+  .bd__dtabs,
+  .bd__tabbar {
     padding-left: 12px;
     padding-right: 12px;
   }
   /*
-   * **这里不能给 `.bd__tabbody` 加 `padding-top`。**
+   * **这里不能给 `.bd__tabbody` 或 `.bd__dtabs` 加上内距。**
    *
-   * 曾经在这写过 `padding-top: 16px`（想让窄窗的首屏呼吸跟宽窗一致），
-   * 结果是 sticky 标题露缝：`.bd__dsechd` 的 `top: 0` 相对**滚动容器的 padding box**，
-   * 容器有了上内距，吸附点就落到内距之下 —— 实测 980px 下 `bodyTop=221 / hdTop=237`，
-   * 标题上方留 16px 缝，滚动的评论摘要从缝里透出来。
-   *
-   * 呼吸已由 `.bd__tabbody > :first-child { margin-top: 24px }` 承担（宽窗同一做法），
-   * 窄窗不需要另加：字符串一样是「内容上留白」，但它在 padding box 之外，不会影响吸附点。
+   * 上内距会让分节标题 `top: 0` 的吸附点落到内距之下，滚动内容从缝里透出来；
+   * 首屏呼吸由 `.bd__tabbody > :first-child { margin-top: 20px }` 承担。
    */
 }
 /* ══════════════════ 评论区：两级结构 / 已解决折叠 / 就地回复 ══════════════════
