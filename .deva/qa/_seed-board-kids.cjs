@@ -5,13 +5,14 @@
  *   node .deva/qa/_seed-board-kids.cjs            造数据
  *   node .deva/qa/_seed-board-kids.cjs --cleanup  删掉造出来的卡
  *
- * 只碰 `C:/Users/lucel/.deva-plus-dev/board.json`（dev 数据目录），绝不碰用户安装版的 `.deva-plus`。
+ * 只碰 dev 数据目录的 `board.json`（`DEVA_HOME` 指哪写哪，缺省 `C:/Users/lucel/.deva-plus-dev`），
+ * 绝不碰用户安装版的 `.deva-plus`。
  * **先停 dev 实例再跑**（主进程把 board.json 读进内存，活着时改盘会被覆盖）。
  */
 const fs = require('fs')
 const path = require('path')
 
-const FILE = 'C:/Users/lucel/.deva-plus-dev/board.json'
+const FILE = path.join(process.env.DEVA_HOME?.trim() || 'C:/Users/lucel/.deva-plus-dev', 'board.json')
 const PREFIX = 'QA-KIDS'
 const cleanup = process.argv.includes('--cleanup')
 
