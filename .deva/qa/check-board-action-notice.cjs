@@ -22,9 +22,11 @@
  * | 删掉 `board-ipc.ts` `taskboard:add-comment` 的 `noticeAfter` | `human-writes` 的 A1 |
  * | 删掉 `board-ipc.ts` `taskboard:remove-commit` 的 `noticeAfter` | `human-writes` 的 A8 |
  * | 删掉 `board-ipc.ts` `taskboard:child-state` 的 `noticeAfter` | `human-writes` 的 W A12、静态 `S taskboard:child-state 接了通知` |
- * | 把 `taskboard:child-state` 的 `shelved` 分支 wake 改成 `true` | 静态 `S 搁置/解冻 wake:false`、`human-writes` 的 W A13 |
+ * | 把 `taskboard:child-state` 的 `shelved` 分支 wake 改成 `true` | 静态 `S child-state 的 wake 分档两档都在`、`human-writes` 的 W A13 |
  * | 删掉 `board-ipc.ts` `taskboard:assign-child` 的 `noticeAfter` | `human-writes` 的 W A15、静态 `S taskboard:assign-child 接了通知` |
- * | 把 `taskboard:assign-child` 的 `wake: false` 改成 `true` | 静态 `S 改归属 wake:false`、`human-writes` 的 W A15 |
+ * | 把 `taskboard:assign-child` 的 `wake: false` 改成 `true` | 静态 `S 改归属恒 wake:false`、`human-writes` 的 W A15 |
+ * | 把 `board-ipc.ts` `child-state` 的 `childStateNoop` 改成恒返回 false（或删掉 `if (!r.ok || noop) return r` 里的 `noop`） | `human-writes` 的 W A21（同值改状态）、A23（重复搁置）、A25（重复解冻） |
+ * | 把 `board-ipc.ts` `assign-child` 的 `noop` 改成恒 false（或删掉 `if (!r.ok || noop) return r` 里的 `noop`） | `human-writes` 的 W A26–A28（独立卡移出）、A30（同父重复挂入） |
  * | 删掉 `req-resolve.ts` `resolveAdvance` 的 `queueBoardNotice` | `advance` 的 A1 |
  *
  * 用法：node .deva/qa/check-board-action-notice.cjs [--child <场景>]
@@ -592,6 +594,61 @@ async function runChild(scenario) {
         `ok=${neither.ok} reason=${neither.reason} q=${qNeither.length}`
       )
     }
+
+    /* ── #36 幂等空操作（4979366）：同值改状态 / 重复搁置 / 重复解冻 / 同父重复挂入 / 独立卡移出 ──
+     * 服务层照旧返回 ok，handler 据此**不发通知**（卡上一个字没变，发了只会让 AI 以为用户又操作了一次）。
+     * 每条空操作都用「先来一次真变化」做对照（oneWake 那条），0 通知才不是通道失灵造成的假绿。 */
+    const noop = (label, fn) => {
+      const r = fn()
+      const q = flush()
+      assert(`W ${label}：返回 ok 且不发通知`, r.ok === true && q.length === 0, `ok=${r.ok} reason=${r.reason} q=${q.length}`)
+      return r
+    }
+    const setState = (cardId, state) => () => h.get('taskboard:child-state')(null, { cardId, state })
+    const setShelved = (cardId, shelved) => () => h.get('taskboard:child-state')(null, { cardId, shelved })
+    const assign = (arg) => () => h.get('taskboard:assign-child')(null, arg)
+
+    /* 同值改状态：C6 在 A12 已改成 doing，再传一次 doing。 */
+    noop('A21 同值改状态（C6 再设 doing）', setState(C6, 'doing'))
+
+    /* 重复搁置：先真搁置一次（对照，出 1 条 wake:false），再重复搁置（0 条）。 */
+    oneWake(
+      'A22 对照：C7 真搁置（真变化）',
+      'taskboard:child-state',
+      setShelved(C7, true),
+      false,
+      /用户把子卡 #7「卡 7」 搁置了（状态保持不变）/
+    )
+    noop('A23 重复搁置（C7 已搁置再搁置）', setShelved(C7, true))
+
+    /* 重复解冻：先真解冻一次（对照），再重复解冻（0 条）。 */
+    oneWake('A24 对照：C7 真解冻（真变化）', 'taskboard:child-state', setShelved(C7, false), false, /用户把子卡 #7「卡 7」 解冻了/)
+    noop('A25 重复解冻（C7 已解冻再解冻）', setShelved(C7, false))
+
+    /* 独立卡（C8 在 A18 已移出）再传移出：null / 省略 / 空串三种写法都是空操作。 */
+    noop('A26 独立卡移出（parentId:null）', assign({ cardId: C8, parentId: null }))
+    noop('A27 独立卡移出（省略 parentId）', assign({ cardId: C8 }))
+    noop('A28 独立卡移出（parentId 空串）', assign({ cardId: C8, parentId: '' }))
+
+    /* 同父重复挂入：先真挂一次（对照），再挂同一父卡（0 条），且卡上的归属字段一个没变。 */
+    oneWake(
+      'A29 对照：C8 真挂到归类 C5（真变化）',
+      'taskboard:assign-child',
+      assign({ cardId: C8, parentId: C5 }),
+      false,
+      /用户把 #8「卡 8」 挂到了归类 #5「卡 5」 下/
+    )
+    const beforeRepeat = M.boardStore.getCard(C8)
+    const beforeSnap = { parentId: beforeRepeat.parentId, childOrder: beforeRepeat.childOrder, updatedAt: beforeRepeat.updatedAt }
+    noop('A30 同父重复挂入（C8 再挂 C5）', assign({ cardId: C8, parentId: C5 }))
+    const afterRepeat = M.boardStore.getCard(C8)
+    assert(
+      'W A30 同父重复挂入不重排、不刷时间戳',
+      afterRepeat.parentId === beforeSnap.parentId &&
+        afterRepeat.childOrder === beforeSnap.childOrder &&
+        afterRepeat.updatedAt === beforeSnap.updatedAt,
+      JSON.stringify({ parentId: afterRepeat.parentId, childOrder: afterRepeat.childOrder, before: beforeSnap })
+    )
   }
 
   console.log(`  〔${scenario}〕PASS ${pass} / FAIL ${fail}`)
@@ -601,6 +658,113 @@ async function runChild(scenario) {
     /* ignore */
   }
   process.exit(fail ? 1 : 0)
+}
+
+/**
+ * 从一段（已剥注释的）源码里抠出所有对象字面量片段：按花括号配平，跳过字符串与模板字面量里的花括号。
+ * 静态检查读 `wake:` 时用它，免得依赖「一个分支一行」「函数名在 text: 后面」这类排版细节。
+ */
+function objectLiterals(src) {
+  const out = []
+  const stack = []
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]
+    if (ch === "'" || ch === '"') {
+      for (i++; i < src.length; i++) {
+        if (src[i] === '\\') {
+          i++
+          continue
+        }
+        if (src[i] === ch) break
+      }
+      continue
+    }
+    if (ch === '`') {
+      let depth = 0
+      for (i++; i < src.length; i++) {
+        if (src[i] === '\\') {
+          i++
+          continue
+        }
+        if (src[i] === '$' && src[i + 1] === '{') {
+          depth++
+          i++
+          continue
+        }
+        if (src[i] === '}' && depth > 0) {
+          depth--
+          continue
+        }
+        if (src[i] === '`' && depth === 0) break
+      }
+      continue
+    }
+    if (ch === '{') stack.push(i)
+    else if (ch === '}') {
+      const start = stack.pop()
+      if (start !== undefined) out.push(src.slice(start, i + 1))
+    }
+  }
+  return out
+}
+
+/**
+ * 取一个对象字面量的**顶层字段**（只看第一层花括号，嵌套对象 / 字符串里的 `wake:` 不算）。
+ * 只认 `key: value` 写法；解构、简写属性、函数体块都自然落空。
+ */
+function topLevelFields(lit) {
+  let i = 0
+  const n = lit.length
+  while (i < n && lit[i] !== '{') i++
+  i++
+  const fields = []
+  let depth = 0
+  let buf = ''
+  for (; i < n; i++) {
+    const ch = lit[i]
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const q = ch
+      buf += ch
+      for (i++; i < n; i++) {
+        buf += lit[i]
+        if (lit[i] === '\\') {
+          i++
+          if (i < n) buf += lit[i]
+          continue
+        }
+        if (lit[i] === q) break
+      }
+      continue
+    }
+    if (ch === '{' || ch === '[' || ch === '(') {
+      depth++
+      buf += ch
+      continue
+    }
+    if (ch === '}' || ch === ']' || ch === ')') {
+      if (depth === 0 && ch === '}') {
+        fields.push(buf)
+        buf = ''
+        break
+      }
+      depth--
+      buf += ch
+      continue
+    }
+    if (ch === ',' && depth === 0) {
+      fields.push(buf)
+      buf = ''
+      continue
+    }
+    buf += ch
+  }
+  if (buf.trim()) fields.push(buf)
+  const props = {}
+  for (const f of fields) {
+    const m = f.match(/^\s*([A-Za-z_$][\w$]*)\s*:\s*([\s\S]+?)\s*$/)
+    if (m) props[m[1]] = m[2]
+  }
+  return props
 }
 
 // ══ 主进程一侧（汇总 + 静态结构）═════════════════════════════════════════════
@@ -626,7 +790,7 @@ function runParent() {
     ['draft', 'C 确认草稿 → 唤醒通知'],
     ['hold', 'H 先不动 → 不唤醒但进队列'],
     ['ipc', 'P 用户拖卡（board-ipc）→ 一条通知'],
-    ['human-writes', 'W 人工写入口（含 #36 两条新通道）各出一条通知、wake 分档正确']
+    ['human-writes', 'W 人工写入口（含 #36 两条新通道）各出一条通知、wake 分档正确、幂等空操作不发通知']
   ]
 
   for (const [name, label] of SCENARIOS) {
@@ -699,21 +863,34 @@ function runParent() {
     }
 
     /* #36 新开的两条人工写通道：wake 分档不是一刀切——
-     * `child-state` 的 state 分支唤醒（进度变了），shelved 分支不唤醒；`assign-child` 恒不唤醒。
-     * 同样单独钉，别混进 wake:true 那组。 */
+     * `child-state` 有唤醒（改状态）与不唤醒（搁置/解冻）两个分支；`assign-child` 恒不唤醒。
+     * 这里按**对象字面量的顶层字段**读 `wake`（嵌套对象 / 解构 / 函数体块都不算；不依赖单行格式、
+     * 文案函数名与 `wake:` 出现次数），哪个分支对应哪种调用由 `human-writes` 的动态断言
+     * （A12/A13/A14/A15）钉死。 */
+    const wakeLiterals = (seg) =>
+      objectLiterals(seg)
+        .map((o) => topLevelFields(o))
+        .filter((p) => 'wake' in p)
+        .map((p) => ({
+          hasText: 'text' in p,
+          wake: /^(true|false)$/.test(p.wake) ? p.wake : null
+        }))
     {
       const CH = 'taskboard:child-state'
       const at = ipc.indexOf(`'${CH}'`)
       const nxt = at >= 0 ? ipc.indexOf('ipcMain.handle', at + 1) : -1
       const seg = at >= 0 ? ipc.slice(at, nxt < 0 ? undefined : nxt) : ''
       assert(`S ${CH} 接了通知`, at >= 0 && /noticeAfter\(|queueBoardNotice\(/.test(seg), at >= 0 ? 'wired' : '通道不存在')
-      /* 文案函数与 wake 在同一个对象字面量里、一个分支一行：按行取，避免跨分支串读。 */
-      const wakeOf = (fn) => {
-        const line = seg.split('\n').find((l) => l.includes(`text: ${fn}(`)) ?? ''
-        return line.match(/wake:\s*(true|false)/)?.[1] ?? null
-      }
-      assert('S 改子卡状态 wake:true（进度变了，AI 要读到）', wakeOf('textChildState') === 'true', wakeOf('textChildState') ?? '未找到')
-      assert('S 搁置/解冻 wake:false（不值得起一轮）', wakeOf('textChildShelved') === 'false', wakeOf('textChildShelved') ?? '未找到')
+      const wl = wakeLiterals(seg)
+      const wakes = new Set(wl.map((x) => x.wake))
+      assert(
+        'S child-state 的 wake 分档两档都在（true 与 false 各有一个带 text 的对象字面量）',
+        wl.length >= 2 &&
+          wl.every((x) => x.hasText && (x.wake === 'true' || x.wake === 'false')) &&
+          wakes.has('true') &&
+          wakes.has('false'),
+        wl.map((x) => `${x.wake}${x.hasText ? '' : '(无 text)'}`).join(',') || '未找到 wake 字面量'
+      )
     }
     {
       const CH = 'taskboard:assign-child'
@@ -721,9 +898,12 @@ function runParent() {
       const nxt = at >= 0 ? ipc.indexOf('ipcMain.handle', at + 1) : -1
       const seg = at >= 0 ? ipc.slice(at, nxt < 0 ? undefined : nxt) : ''
       assert(`S ${CH} 接了通知`, at >= 0 && /noticeAfter\(|queueBoardNotice\(/.test(seg), at >= 0 ? 'wired' : '通道不存在')
-      const wakes = seg.match(/wake:\s*(true|false)/g) ?? []
-      assert('S 改归属 wake:false（同字段编辑，不值得起一轮）', wakes.length === 1 && /false/.test(wakes[0]), wakes.join(',') || '未找到 wake')
-      assert('S 改归属通知文案走 textAssignChild', /textAssignChild\(/.test(seg), /textAssignChild\(/.test(seg) ? 'textAssignChild' : '未找到')
+      const wl = wakeLiterals(seg)
+      assert(
+        'S 改归属恒 wake:false（带 text 的对象字面量里 wake 全是 false）',
+        wl.length >= 1 && wl.every((x) => x.wake === 'false' && x.hasText),
+        wl.map((x) => `${x.wake}${x.hasText ? '' : '(无 text)'}`).join(',') || '未找到 wake 字面量'
+      )
     }
 
     const notice = stripComments(fs.readFileSync(path.join(SVC, 'board-notice.ts'), 'utf8'))
