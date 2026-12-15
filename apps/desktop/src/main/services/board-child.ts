@@ -13,7 +13,10 @@ import {
 import { missingCoreRecords } from './board-record-gaps'
 
 /**
- * 看板 · 子卡状态（主进程）：**AI 专属的写入口**。
+ * 看板 · 子卡与归属（主进程）：子卡状态 / 搁置 / 改归属的写入口。
+ *
+ * **不是 AI 专属**：`board_child_state` 工具（AI）与 `taskboard:child-state` / `taskboard:assign-child`
+ * （人工 IPC，`board-ipc.ts`）都调本模块；区别只在认领来源（`claimFrom`），校验只有这一份。
  *
  * ## 管什么，不管什么
  *
@@ -35,12 +38,11 @@ import { missingCoreRecords } from './board-record-gaps'
  * 用户当场指出过：「子卡的上一个状态要记住，不然之前是已完成、变成搁置的话，
  * 后续还保留这张卡怎么还原状态」。界面显示「已搁置（原：已完成）」，那个「原」读的就是这里。
  *
- * ## 只有一层
+ * ## 只有一层，且父卡必须是归类
  *
- * 协议：子卡自己不许再有子卡。**那条判据在建卡侧**（`board-card.ts` 的 `createCard`：
- * `parentId` 指向的卡自己必须没有 `parentId`，否则 `invalid`）——不在这里，
- * 因为这里根本不涉及「建」这件事。所以本模块只处理「已经是子卡的卡」，不做这层校验。
- * 将来若加「子卡转父卡」这类入口，判据同样加在**那个入口**上，别往这里堆。
+ * 协议：子卡自己不许再有子卡。**判据在两个写入入口**：`board-card.ts` 的 `createCard`（建子卡）
+ * 与本模块的 `assignChild`（挂入归类）——`parentId` 指向的卡自己必须没有 `parentId`，且
+ * `effectiveCardType` 必须是 `'category'`。改状态 / 搁置只处理「已经是子卡的卡」，不碰归属。
  */
 
 /** 四态。与 `board-normalize.ts` 的 `CHILD_STATES` 同一组值（那份是读盘白名单）。 */
@@ -58,7 +60,8 @@ const CHILD_STATES: readonly string[] = ['pending', 'doing', 'done', 'dropped']
  *  - **已搁置 → `invalid`**，提示先解冻。不静默放行：搁置是「这个先不做」，
  *    此时推进状态等于推翻那个决定，而且界面此时不显示状态编辑入口。
  *  - `state` 不在四态里 → `invalid`，不回落（写错一个状态会让「做完了」看起来像「没开始」）。
- *  - 改成同一个状态：**照常成功并刷 `updatedAt`**（幂等，不报错——AI 反复确认同一件事很常见）。
+ *  - 改成同一个状态：**照常成功并刷 `updatedAt`**（幂等，不报错——AI 反复确认同一件事很常见）；
+ *    IPC 层对同值调用不发通知（`board-ipc.ts` 的 `childStateNoop`），不唤醒 AI。
  */
 export function setChildState(
   cardId: string,
@@ -110,7 +113,8 @@ export function setChildState(
  *  - 卡不存在 → `not-found`；已结项 / 回收站 → `invalid`。
  *  - 不是子卡 → `invalid`（同 `setChildState`）。
  *  - 重复搁置 / 重复解冻：**不刷新时间戳、不报错**（幂等）。重复搁置刷新时间会让
- *    「搁置了多久」变成「最后一次点它是什么时候」，那个数字就没意义了。
+ *    「搁置了多久」变成「最后一次点它是什么时候」，那个数字就没意义了。IPC 层对这类空操作
+ *    也不发通知（`board-ipc.ts` 的 `childStateNoop`）。
  *  - **已结算（done / dropped）也能搁置**：那正是「做完了但这个先不推进」的语义，
  *    状态被保留着，解冻后照旧。
  */
@@ -157,6 +161,8 @@ export function setChildShelved(
  * 与 `createCard` 的建子卡同一套约束，外加「这张卡自己是归类时不许再挂」：
  *  - 父卡必须存在、不能是自己、**父卡本身不能是子卡**（只准一层，同 `createCard`）；
  *  - 父卡已结项 / 在回收站 → `invalid`（与 `createCard` 对齐：往历史里加内容、挂上去也看不见）；
+ *  - **父卡必须是归类**（`effectiveCardType`）：显式 `item` 即使有子卡也拒（否则造出「工作项带子卡」），
+ *    老父卡（无 `cardType`、有子卡）推断为 category 照常通过；
  *  - **父卡是草稿 → `forbidden`**：子卡 `draft` 跟随父卡，把一张正式卡挂进草稿归类会悄悄把它变草稿
  *    （草稿开关关着时从列里消失）。草稿转正是人的动作，不能借挂卡绕过；
  *  - 自己名下已有子卡，或显式 `cardType === 'category'` → `invalid`：挂过去会造出三层，
@@ -167,7 +173,8 @@ export function setChildShelved(
  *  - `childState` 缺省 `pending`；从别的归类搬来时保留原状态（搬家不该把「做完了」变回「没开始」）；
  *  - `draft` 跟随父卡（同 `createCard`）；
  *  - **已在同一父卡下 → 幂等返回、不重排**（重复点击 / 重试不该把卡片挪到末尾）；
- *  - `column` 不动（子卡不占列，`column` 只是它作为一张卡仍有那个字段）。
+ *  - `column` 不动：子卡在归类详情里按 `column` 显示所在阶段（阶段轨道 / 行内阶段徽标），
+ *    挂入时保持原值，不跟着父卡改（只有 `createCard` 建子卡才继承父卡的列）。
  */
 export function assignChild(
   cardId: string,
@@ -214,6 +221,10 @@ export function assignChild(
   if (isDiscarded(parent)) {
     return { ok: false, reason: 'invalid', message: `父卡 ${pid} 在回收站里，先恢复再挂卡`, card: c }
   }
+  const parentHasChildren = [...cache.values()].some((x) => x.parentId === parent.id)
+  if (effectiveCardType(parent, parentHasChildren) !== 'category') {
+    return { ok: false, reason: 'invalid', message: `父卡 ${pid} 不是归类（工作项不能挂子卡）`, card: c }
+  }
   const parentDraft = parent.draft === true
   if (parentDraft) {
     return { ok: false, reason: 'forbidden', message: '这张归类还是草稿，先确认它再往里挂', card: c }
@@ -244,6 +255,8 @@ export function assignChild(
       .filter((x) => x.parentId === pid && x.id !== c.id)
       .reduce((max, x) => Math.max(max, x.childOrder ?? x.seq), 0) + 1
   c.childState = c.childState ?? 'pending'
+  /* 有意把挂入的卡转正（`draft = false`）：能走到这里的父卡必是正式归类（草稿上面已拒），
+     子卡 `draft` 跟随父卡；移出时不还原 `draft`，不替用户转正。不是漏改。 */
   c.draft = parentDraft
   c.updatedAt = Date.now()
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '挂到归类')

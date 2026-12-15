@@ -750,7 +750,7 @@ export interface BoardCard {
    * 归类的身份原来靠「有没有子卡」派生（`allCards.some(c => c.parentId === card.id)`），
    * 于是同一张卡今天没子卡就进列当普通卡、明天挂了子卡就出列变归类；最后一张子卡被移走时，
    * 它当场从左栏消失跳回列里。业界 8 个工具里 0 个用「有无子项」判身份，都是显式字段。
-   * 决策与调研见 `notes/implemented/2026-12-11-board-kind-separation.md`。
+   * 决策与调研见 `notes/implemented/2026-12-11-board-category-separation.md`。
    *
    * ## 字段可选，身份统一由 `effectiveCardType()` 判
    *
@@ -876,15 +876,16 @@ export interface BoardCard {
    * 而 `persist()` 会把结果写回磁盘 —— 静默且不可逆（A1 / A2）。
    *
    * 现在是全通的：建子卡走 `createCard({ parentId })`（继承父卡的项目与列、初始 `pending`、
-   * `childOrder` 追加末尾），改状态 / 搁置走 `board_child_state`（`board-child.ts`）。
-   * 界面对这几个字段**只读**。
+   * `childOrder` 追加末尾），改归属走 `assignChild`（`taskboard:assign-child`），改状态 / 搁置走
+   * `board_child_state` / `taskboard:child-state`——AI 与人工共用 `board-child.ts` 的同一套校验。
    */
 
   /**
    * 父卡 id。空 / 缺省 ＝ 这是一张父卡（或一张独立的普通卡）。
    *
-   * ⚠️ **只有一层**：子卡自己不许再有子卡。判据在写入侧拦（`parentId` 指向的卡自己
-   * 必须 `parentId` 为空），不只在界面上藏入口。
+   * ⚠️ **只有一层**：子卡自己不许再有子卡，且父卡必须是归类（`effectiveCardType`）。判据在
+   * 写入侧拦（`createCard` 与 `assignChild`：`parentId` 指向的卡自己必须 `parentId` 为空、有效类型是
+   * `category`），不只在界面上藏入口。
    */
   parentId?: string
   /**

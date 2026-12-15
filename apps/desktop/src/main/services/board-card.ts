@@ -4,6 +4,7 @@ import {
   BOARD_COLUMN_LABEL,
   BOARD_KINDS,
   BOARD_PRIORITIES,
+  effectiveCardType,
   MAX_MILESTONES,
   type BoardCaller,
   type BoardCard,
@@ -104,8 +105,8 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
   /*
    * ── 建子卡（`parentId`）──
    *
-   * 三条判断都在这里，理由是「写入侧拦，不只在界面上藏入口」（协议 `parentId` 的注释原文）。
-   * 顺序：不存在 → 父卡自己是子卡（只准一层）→ 父卡已结项/在回收站里。
+   * 四条判断都在这里，理由是「写入侧拦，不只在界面上藏入口」（协议 `parentId` 的注释原文）。
+   * 顺序：不存在 → 父卡自己是子卡（只准一层）→ 父卡已结项/在回收站里 → 父卡必须是归类。
    *
    * **为什么父卡必须存在**：子卡只在父卡的展开态里渲染（`BoardPane` 的 `childrenOf`），
    * 父卡不存在时这张卡在界面上**永远不会出现**——比落错项目难发现得多（那张至少能被
@@ -117,6 +118,11 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
    *
    * **父卡已结项 / 在回收站里也拒**：往一张已结项或已丢弃的卡下面挂新工作项，
    * 等于往历史里加内容；而且父卡不在看板上，子卡也跟着看不见。
+   *
+   * **父卡必须是归类**（`effectiveCardType`）：显式 `item` 即使名下有子卡也拒，否则会造出
+   * 「工作项带子卡」（读侧按显式字段判它是 item，子卡却挂在它下面）；老父卡（无 `cardType`、
+   * 有子卡）推断为 category，照常通过。**草稿父卡这里不拒**：子卡 `draft` 跟随父卡，
+   * 界面新建子卡走这一步。
    */
   const parentId = typeof input.parentId === 'string' ? input.parentId.trim() : ''
   let parent: BoardCard | undefined
@@ -140,6 +146,14 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
         ok: false,
         reason: 'invalid',
         message: `父卡 ${parentId} 在回收站里，先恢复再加子卡`
+      }
+    }
+    const parentHasChildren = [...cache.values()].some((x) => x.parentId === parentId)
+    if (effectiveCardType(parent, parentHasChildren) !== 'category') {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `父卡 ${parentId} 不是归类（工作项不能挂子卡）`
       }
     }
   }

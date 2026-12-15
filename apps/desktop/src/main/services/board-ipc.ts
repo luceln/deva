@@ -231,21 +231,50 @@ function childStateWrite(arg: unknown): BoardWriteResult<BoardCard> {
  *
  * `parentId` 省略 / `null` / 空串都表示**移出归类**；传了别的类型就拒绝，不猜。
  * 父卡在写之前先取一份：通知文案要「挂到了哪个归类下」，而写成功后卡上只剩 id。
+ *
+ * `noop`：这次是幂等空操作（已在同一父卡下，或独立卡再传移出）——服务层照旧返回 ok，
+ * handler 据此**不发通知**（状态一个字没变，发了只会让 AI 以为用户又挂了一次）。
  */
-function assignChildWrite(arg: unknown): { r: BoardWriteResult<BoardCard>; parent: BoardCard | null } {
+function assignChildWrite(arg: unknown): {
+  r: BoardWriteResult<BoardCard>
+  parent: BoardCard | null
+  noop: boolean
+} {
   const o = (arg ?? {}) as { cardId?: unknown; parentId?: unknown }
   const cardId = typeof o.cardId === 'string' ? o.cardId.trim() : ''
-  if (!cardId) return { r: { ok: false, reason: 'invalid', message: '缺少 cardId' }, parent: null }
+  if (!cardId) return { r: { ok: false, reason: 'invalid', message: '缺少 cardId' }, parent: null, noop: false }
   const raw = o.parentId
   if (raw !== undefined && raw !== null && typeof raw !== 'string') {
     return {
       r: { ok: false, reason: 'invalid', message: `parentId 必须是卡 id 或 null，收到：${String(raw)}` },
-      parent: null
+      parent: null,
+      noop: false
     }
   }
   const pid = typeof raw === 'string' ? raw.trim() : ''
+  const before = getCard(cardId)
   const parent = pid ? getCard(pid) : null
-  return { r: assignChild(cardId, pid || null), parent }
+  const noop = !!before && (before.parentId ?? '') === pid
+  return { r: assignChild(cardId, pid || null), parent, noop }
+}
+
+/**
+ * 这次 `child-state` 调用是不是幂等空操作（同值改状态 / 重复搁置 / 重复解冻）。
+ *
+ * 必须在写之前调（读的是写前的卡）：空操作服务层照旧返回 ok，但 handler 不发通知——
+ * 否则同值改一次状态就给 AI 起一轮，平白唤醒。老数据 `childState` 缺省视为 `pending`（协议口径）。
+ */
+function childStateNoop(arg: unknown): boolean {
+  const o = (arg ?? {}) as { cardId?: unknown; state?: unknown; shelved?: unknown }
+  const cardId = typeof o.cardId === 'string' ? o.cardId.trim() : ''
+  const before = cardId ? getCard(cardId) : null
+  if (!before) return false
+  if (typeof o.shelved === 'boolean') {
+    const isShelved = typeof before.shelvedAt === 'number' && before.shelvedAt > 0
+    return isShelved === o.shelved
+  }
+  if (typeof o.state === 'string') return (before.childState ?? 'pending') === o.state
+  return false
 }
 
 /** 撤回认领时文案里的会话名（取不到就写「一个会话」，不把 uuid 甩给 AI）。 */
@@ -631,7 +660,10 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
    * 搁置 / 解冻与改归属 `wake:false`（同「先不做」与字段编辑，不值得为它起一轮）。
    */
   ipcMain.handle('taskboard:child-state', (_e, arg: unknown): BoardWriteResult<BoardCard> => {
+    /* 先判空操作（读写前的卡），再写：同值改状态 / 重复搁置解冻不发通知，也不唤醒 AI。 */
+    const noop = childStateNoop(arg)
     const r = childStateWrite(arg)
+    if (!r.ok || noop) return r
     const shelved = (arg as { shelved?: unknown } | null | undefined)?.shelved
     return noticeAfter(r, (card) =>
       typeof shelved === 'boolean'
@@ -640,7 +672,9 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     )
   })
   ipcMain.handle('taskboard:assign-child', (_e, arg: unknown): BoardWriteResult<BoardCard> => {
-    const { r, parent } = assignChildWrite(arg)
+    const { r, parent, noop } = assignChildWrite(arg)
+    /* 幂等空操作（同父重复挂 / 独立卡再传移出）不发通知：卡上一个字没变。 */
+    if (!r.ok || noop) return r
     return noticeAfter(r, (card) => ({
       text: textAssignChild(card, parent ? { seq: parent.seq, title: parent.title } : null),
       wake: false
