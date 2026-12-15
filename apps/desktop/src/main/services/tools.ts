@@ -81,7 +81,7 @@ import { findDuplicateCard } from './board-dup'
 import { getSession } from './chat-store'
 import { enqueueNotice } from './background-tasks'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
-import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, type BoardProject } from '../../shared/board-protocol'
+import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, effectiveCardType, type BoardProject } from '../../shared/board-protocol'
 import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
 import type { ChatModelConfig, ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
@@ -2086,16 +2086,11 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
    */
   const child = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
   /* #57：有效 cardType 与子卡数一起进列表——模型据此分清「归类容器」与「具体工作项」，别再靠猜。
-     老卡（无 cardType）有子卡时按「归类（旧数据推断）」显示，与 board_get / closeoutGate 同口径。 */
+     老卡（无 cardType）有子卡时按「归类（旧数据推断）」显示，与 board_get / closeoutGate 同口径
+     （判法在 `shared/board-protocol.ts` 的 `effectiveCardType`）。 */
   const childCount = c.parentId ? 0 : [...cache.values()].filter((x) => x.parentId === c.id).length
-  const typeInferred = !c.cardType && !c.parentId && childCount > 0
-  const effectiveType: 'category' | 'item' = c.cardType
-    ? c.cardType === 'category'
-      ? 'category'
-      : 'item'
-    : typeInferred
-      ? 'category'
-      : 'item'
+  const effectiveType = effectiveCardType(c, childCount > 0)
+  const typeInferred = !c.cardType && effectiveType === 'category'
   const bits = [
     projectLabel ? `[${projectLabel}]` : '',
     `#${c.seq}`,
@@ -2471,14 +2466,11 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
    * 不这样的话，board_get 对同一张卡说「工作项」、结项却按「归类」豁免留痕，两处打架会让模型误判。
    * 显式标了 cardType 的卡不受影响；推断出来的归类会标注「旧数据推断」，不冒充用户的选择。
    */
-  const typeInferred = !c.cardType
-  const effType: 'category' | 'item' = c.cardType
-    ? c.cardType === 'category'
-      ? 'category'
-      : 'item'
-    : childCount > 0
-      ? 'category'
-      : 'item'
+  const effType = effectiveCardType(c, childCount > 0)
+  const typeInferred = !c.cardType && effType === 'category'
+  const parentIsCategory = parentCard
+    ? effectiveCardType(parentCard, [...cache.values()].some((x) => x.parentId === parentCard.id)) === 'category'
+    : false
   const closed = typeof c.closedAt === 'number' && c.closedAt > 0
   const discarded = typeof c.discardedAt === 'number' && c.discardedAt > 0
   const lines: string[] = [
@@ -2489,7 +2481,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     /* #57 身份行：模型写回时把这些原样放进 `target`（board-target.ts 逐项比对，挡住误挂与旧快照覆盖）。 */
     `- 类型：${effType === 'category' ? (typeInferred ? '归类（旧数据推断：有子卡）' : '归类（容器，装子卡）') : '工作项'}` +
       (c.parentId
-        ? `；父卡：${parentCard ? `#${parentCard.seq} ${parentCard.title}（${parentCard.cardType === 'category' ? '归类' : '工作项'} · \`${parentCard.id}\`）` : `\`${c.parentId}\`（父卡已不在板上）`}`
+        ? `；父卡：${parentCard ? `#${parentCard.seq} ${parentCard.title}（${parentIsCategory ? '归类' : '工作项'} · \`${parentCard.id}\`）` : `\`${c.parentId}\`（父卡已不在板上）`}`
         : `；子卡 ${childCount} 张`),
     `- 修订：${c.revision ?? 0}（写回的 \`target.revision\` 用这个数；卡被别人改过后它会变）`,
     `- 可写：${closed ? '否（已结项）' : discarded ? '否（在回收站）' : '是'}`,

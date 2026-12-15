@@ -21,12 +21,18 @@
  * 十几个写入口各写一遍「取卡 + 比 project + 比 revision」必然漂（漏一处 = 那个入口的门形同虚设）。
  * 这里只做**读与比**，不含任何写入——各写入口在动手前调一次即可，写不写、怎么写仍由它们自己负责。
  */
-import type { BoardCard, BoardTargetCheck, BoardTargetSnapshot } from '../../shared/board-protocol'
-import { DEFAULT_PROJECT_ID, getCard, isClosed, isDiscarded } from './board-store'
+import { effectiveCardType, type BoardCard, type BoardTargetCheck, type BoardTargetSnapshot } from '../../shared/board-protocol'
+import { allCards, DEFAULT_PROJECT_ID, getCard, isClosed, isDiscarded } from './board-store'
 
-/** 有效 cardType：缺省按 `'item'`（协议约定：老数据没有这个字段天然都是工作项）。 */
-export function effectiveCardType(c: BoardCard): 'category' | 'item' {
-  return c.cardType === 'category' ? 'category' : 'item'
+/**
+ * 有效 cardType：**与 `board_get` / `closeoutGate` 同一个函数**（`shared/board-protocol.ts`）。
+ *
+ * 曾经这里写「缺省按 item」，而 `board_get` 对老父卡按「有子卡 = 归类」显示，两边打架：
+ * 模型照 `board_get` 回传 `category`，这里按 item 比对 → `invalid-target`，那张老父卡写不进去。
+ * 现在两处都调 `effectiveCardType(card, hasChildren)`，不会再分叉。
+ */
+function cardTypeOf(c: BoardCard): 'category' | 'item' {
+  return effectiveCardType(c, allCards().some((x) => x.parentId === c.id))
 }
 
 /** 有效 projectId：空按 `DEFAULT_PROJECT_ID`（协议约定：多项目之前建的卡都属于默认项目）。 */
@@ -39,7 +45,7 @@ export function snapshotOf(c: BoardCard): Required<Pick<BoardTargetSnapshot, 'ca
   return {
     cardId: c.id,
     projectId: effectiveProjectId(c),
-    cardType: effectiveCardType(c),
+    cardType: cardTypeOf(c),
     parentId: c.parentId && c.parentId.trim() ? c.parentId.trim() : null,
     revision: c.revision ?? 0
   }
@@ -73,11 +79,12 @@ export function assertBoardTarget(target: BoardTargetSnapshot | undefined | null
     }
   }
   if (target.cardType !== undefined && target.cardType !== null) {
-    if (target.cardType !== effectiveCardType(c)) {
+    const actualType = cardTypeOf(c)
+    if (target.cardType !== actualType) {
       return {
         ok: false,
         reason: 'invalid-target',
-        message: `卡类型不符：快照是 ${target.cardType}，这张卡实际是 ${effectiveCardType(c)}`
+        message: `卡类型不符：快照是 ${target.cardType}，这张卡实际是 ${actualType}`
       }
     }
   }

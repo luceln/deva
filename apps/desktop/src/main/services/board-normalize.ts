@@ -383,7 +383,8 @@ export function normalizeCard(raw: unknown): BoardCard | null {
     kind,
     /*
      * 归类 / 工作项（协议 `BoardCard.cardType`）。#57 起**显式写了的 'category' / 'item' 都保留**，
-     * 缺失（老数据）仍按 `'item'` 解释、不写回（不凭空给每张老卡添字段）。
+     * 缺失（老数据）不写回（不凭空给每张老卡添字段），身份由 `effectiveCardType()` 判：
+     * 有子卡按归类（旧数据推断），否则工作项。
      *
      * 早期只放行 `'category'`，是因为主进程还没接 cardType；现在新建卡必填 cardType，
      * `'item'` 必须能落盘，否则新建的工作项读一次就丢、被当成「未设置」。

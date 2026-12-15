@@ -752,14 +752,18 @@ export interface BoardCard {
    * 它当场从左栏消失跳回列里。业界 8 个工具里 0 个用「有无子项」判身份，都是显式字段。
    * 决策与调研见 `notes/implemented/2026-12-11-board-kind-separation.md`。
    *
-   * ## ⚠️ 技术债：现在是**可选**的
+   * ## 字段可选，身份统一由 `effectiveCardType()` 判
    *
-   * 前端阶段先设成可选，因为 `main/` 侧的构造点（建卡、工具回执、复制卡）还没跟着动，
-   * 而交互面定稿前不动后端。**缺失一律按 `'item'` 解释**（老数据没有这个字段，天然都是工作项，
-   * 不需要迁移）。接主进程时改成**必有**，并补上 `BoardCard` 的所有构造点；
-   * 那时渲染层的 `isCategory()` 一并改成读这个字段，不再看子卡。
+   * 老数据没有这个字段，所以协议里保持可选、**不做写盘回填**（回填会把「子卡后来被删光」
+   * 的卡永久钉成归类，与「按子卡推断」自相矛盾）。判身份一律调 `effectiveCardType(card, hasChildren)`：
+   * 显式写了以它为准；缺失时**有子卡按归类**（旧数据推断，显示上标「旧数据推断」），否则工作项。
    *
-   * 归一在 `board-normalize.ts`：只认 `'category'`，其余（缺失、`'item'`、非法值）都不落盘——
+   * 主进程的 `closeoutGate` / `board_get` / `board_list` / `board-target` 与渲染层的 `isCategory`
+   * 都走这一个函数。各写各的必然在「老父卡」上打架——曾出现：`board_get` 把老父卡显示成归类，
+   * AI 按它回传 `cardType:'category'`，`board-target` 却按「缺失 = item」判成 `invalid-target`，
+   * 这张卡从此写不进去。
+   *
+   * 归一在 `board-normalize.ts`：只认 `'category'` / `'item'`，其余（缺失、非法值）都不落盘——
    * 这样老数据与手改文件都不会凭空多出一个字段。
    */
   cardType?: 'category' | 'item'
@@ -971,6 +975,24 @@ export interface BoardCard {
   owner?: BoardActor
   /** 创建者。必填：每张卡都要能回答「谁提的」。 */
   creator: BoardActor
+}
+
+/**
+ * 一张卡的**有效类型**（`'category'` 归类 / `'item'` 工作项）。
+ *
+ * 显式 `cardType` 优先；缺失（老数据）时看有没有子卡：有子卡按 `'category'` 推断，否则 `'item'`。
+ * 老父卡若硬按 item 判，它们的留痕豁免会消失、结项当场被拦；反过来显式标了 `cardType` 的卡
+ * 以字段为准，不会因为「子卡被移走」而身份漂移。
+ *
+ * `hasChildren` 由调用方给（主进程从 `allCards()` 数，渲染层从 `childrenOf` 数）：这里只放纯逻辑，
+ * 不碰任何数据源。主进程与渲染层共用这一份，别在两边各写一套判法。
+ */
+export function effectiveCardType(
+  card: Pick<BoardCard, 'cardType'>,
+  hasChildren: boolean
+): 'category' | 'item' {
+  if (card.cardType === 'category' || card.cardType === 'item') return card.cardType
+  return hasChildren ? 'category' : 'item'
 }
 
 /**
@@ -1241,7 +1263,7 @@ export interface BoardTargetSnapshot {
   cardId: string
   /** 读卡时看到它属于哪个项目（缺省 `default`）。 */
   projectId?: string
-  /** 读卡时看到的有效 cardType（缺省按 `'item'`）。 */
+  /** 读卡时看到的有效 cardType（`effectiveCardType()`：显式优先，缺失时有子卡按归类推断）。 */
   cardType?: 'category' | 'item'
   /** 读卡时看到的父卡 id（顶层卡为 `null` / 省略）。 */
   parentId?: string | null

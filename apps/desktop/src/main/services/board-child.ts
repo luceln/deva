@@ -1,4 +1,4 @@
-import { BOARD_COLUMN_ORDER, type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
+import { BOARD_COLUMN_ORDER, effectiveCardType, type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
 import { isClosed, isDiscarded, persist, writableCard, type BoardClaimSource, touchClaim } from './board-store'
 /* 留痕字段判定与缺口检测共用一处（见 `board-record-gaps.ts` 的文件头）。 */
 import { missingCoreRecords } from './board-record-gaps'
@@ -288,10 +288,10 @@ export function closeoutGate(
    * `cardType` 缺失（老数据）时才回退到「有没有子卡」推导——这是「旧数据兼容读取」那一条：
    * 老的父卡没有 cardType，若硬按 item 判，它们的留痕豁免会消失、结项当场被拦（回归）。
    * 显式标了 cardType 的卡以 cardType 为准，不会再因「子卡被移走」而身份漂移。
+   * 判法在 `shared/board-protocol.ts` 的 `effectiveCardType`，与 `board_get` / `board-target` 共用一份。
    */
   const hasChildren = cards.some((c) => c.parentId === card.id)
-  const effectiveCardType: 'category' | 'item' = card.cardType ?? (hasChildren ? 'category' : 'item')
-  const isParent = effectiveCardType === 'category'
+  const isParent = effectiveCardType(card, hasChildren) === 'category'
   /* `dropped` 的卡豁免留痕：决定不做，自然没有提交/验收/决策可留。子卡未结算那道门仍然拦。 */
   const isDropped = card.childState === 'dropped'
   if (!isParent && !isDropped) {
