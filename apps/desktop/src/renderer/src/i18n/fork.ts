@@ -729,6 +729,8 @@ export const forkZhCN = {
       expandDetail: '展开完整详情',
       /* 归类看板一张归类都没有时的空态：必须说清下一步去哪建。 */
       categoryBoardEmpty: '还没有归类。点「新建」，在「建什么」里选「归类」建一张。',
+      /* 归类网格搜索没命中：与「还没有归类」分开说，否则搜一次就以为归类没了。 */
+      categorySearchEmpty: '没有匹配的归类',
       /* 归类卡上 0 张子卡时的进度说明。不写 `0/0`：它和满进度在空条上几乎一样，扫不出来。 */
       categoryNoKids: '未拆解',
       /* 归类卡底部：「最近活动 2 天前」。`{at}` 由 `activityLabel()` 给。 */
@@ -776,6 +778,9 @@ export const forkZhCN = {
          上面是「筛掉了」，这条是「这个板里本来就没有这个类型的内容」——
          用户切到 Bug 视图点开一个只有需求的归类，要能立刻知道不是东西丢了。 */
       categoryKindEmpty: '这个类型下没有内容，切回另一个类型看看',
+      /* 归类一张子卡都没有（空归类）。**不能沿用上面两条**：那两条都在说「换个类型 / 清筛选」，
+         而空归类里切页签、清搜索都还是空的，只会让人以为功能坏了。这里给唯一的下一步：去详情添加。 */
+      categoryNoKidsHint: '这张归类还没有子卡。打开「归类详情」可以添加。',
       /* 左栏归类组的第一项：不选任何归类 = 看全部列。
          以前「取消选中」只能再点一次已选中的那条，属隐藏交互，用户发现不了。 */
       categoryAll: '全部',
@@ -2344,6 +2349,7 @@ export const forkEn = {
       loadingItems: 'Loading board',
       expandDetail: 'Open full details',
       categoryBoardEmpty: 'No categories yet. Click "New" and pick "Category".',
+      categorySearchEmpty: 'No matching groups',
       categoryNoKids: 'Not broken down',
       categoryLastActivity: 'Last active {at}',
       kidBelongsTo: 'Under {card}',
@@ -2368,6 +2374,7 @@ export const forkEn = {
       categoryJump: 'Open #{seq} to see this group',
       categoryEmpty: 'No matching requests in this group',
       categoryKindEmpty: 'Nothing of this type here — switch back to check the other type',
+      categoryNoKidsHint: 'No sub-cards in this category yet. Open "Category details" to add some.',
       categoryAll: 'All',
       more: 'More',
       detachFromCategory: 'Move out of group',

@@ -29,12 +29,15 @@ import { fill } from './shell-common'
 export function BoardCategoryBoard({
   categories,
   kidsOf,
+  searching = false,
   onOpen
 }: {
-  /** 当前板上的全部归类（已按需求/Bug 板分好，未受搜索/筛选影响——与左栏归类组同一份）。 */
+  /** 要展示的归类。**调用方已按搜索词筛过**（未筛时就是当前板的全部归类）。 */
   categories: BoardCard[]
   /** 归类 id → 它的子卡。与列视图共用 `BoardPane.childrenOf`，不另算一份。 */
   kidsOf: Map<string, BoardCard[]>
+  /** 是否处在「有搜索词」的状态：决定空态说「还没有归类」还是「没有匹配的归类」。 */
+  searching?: boolean
   /** 点整张卡 → 进这张归类的详情页。 */
   onOpen: (id: string) => void
 }): React.JSX.Element {
@@ -54,8 +57,12 @@ export function BoardCategoryBoard({
     return (
       <div className="bd__allmt">
         {/* 空态复用整板空态那一套（`.bd__allmt` + `.cf-empty`）：同一屏里「没东西」长一个样，
-            用户不用学两种空。文案必须说清下一步 —— 「还没有归类」本身不解决任何问题。 */}
-        <div className="cf-empty">{t('cf.board.categoryBoardEmpty')}</div>
+            用户不用学两种空。文案必须说清下一步 —— 「还没有归类」本身不解决任何问题。
+            **两种情况分开说**：一张归类都没有（给下一步：去新建），还是搜索没命中
+            （给下一步：清掉搜索词）。以前两者都写「还没有归类」，搜一次就以为归类没了。 */}
+        <div className="cf-empty">
+          {searching ? t('cf.board.categorySearchEmpty') : t('cf.board.categoryBoardEmpty')}
+        </div>
       </div>
     )
   }
