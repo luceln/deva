@@ -1495,7 +1495,6 @@ export function BoardPane({
       if (parent) setScreen({ kind: 'detail', cardId: parent })
       else backToBoard()
     }
-    const newCardDialog = renderNewCardDialog()
     const categoryCard = isCategory(card, hasChildren(card, cards))
     /* 归档只读详情整屏替换看板，用 main 作为主区地标；普通卡详情仍由 BoardWorkspace 的 main 承载。 */
     const DetailRoot = isArchiveReadOnly ? 'main' : 'div'
@@ -1617,7 +1616,6 @@ export function BoardPane({
           onUnclaim={(sessionId) => unclaimCard(writeDeps, card.id, sessionId)}
         />
       </DetailRoot>
-      {newCardDialog}
       {/* 「添加子卡」弹层：挂已有的卡。目标归类按 id 现查（弹层开着时列表可能被广播更新）。
           「新建一张子卡」→ 关掉它、走**现有的**新建对话框（不在这里再造一套新建）。 */}
       {addingKidFor !== null && (

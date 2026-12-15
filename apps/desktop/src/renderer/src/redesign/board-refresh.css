@@ -13,8 +13,12 @@
   flex: none;
   padding-bottom: 4px;
 }
-/* 新卡弹窗：标题固定、表单区内部滚动，表单很长时不会把整张卡顶出视口。 */
+/* 新卡弹窗：标题固定、表单区内部滚动，表单很长时不会把整张卡顶出视口。
+   内边距与垂直间距比通用 `.modal__card` / `.cf-editor` 各收一档（token 逐级）：
+   卡片 20→16、卡内间隙 12→8、表单区 16/20→12/16、字段间距 16→12。 */
 .modal__card.bd-newcard {
+  gap: var(--space-2);
+  padding: var(--space-4);
   overflow: hidden;
 }
 .modal__card.bd-newcard > .cf-modal__head {
@@ -22,6 +26,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-top: var(--space-2);
   cursor: grab;
 }
 .modal__card.bd-newcard > .cf-editor {
@@ -29,7 +34,8 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-right: 2px;
+  padding: var(--space-3) var(--space-4);
+  gap: var(--space-3);
 }
 
 /* ── 1. 检查栏：与后面的看板明显分层，但不拦截看板点击 ─────────────── */

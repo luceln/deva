@@ -19,6 +19,7 @@ import { CheckCheck, CircleSlash, Clock, CornerDownRight, FolderOutput, ListChec
 import { useI18n } from '../i18n/i18n'
 import { Modal } from '../components/Modal'
 import { fill } from './shell-common'
+import { useImeComposing } from './use-ime-composing'
 import { BoardColumnScroll } from './BoardColumnScroll'
 import { BoardCategoryHeader } from './BoardCategoryHeader'
 import {
@@ -914,6 +915,21 @@ export function NewCardDialog({
   const ok = title.trim().length > 0
   /* 建归类时只留标题：归类不进列（草稿对它没有意义）、没有负责人、也没有板归属。 */
   const isCategoryForm = formType === 'category'
+  const { compositionHandlers, blocksSubmit } = useImeComposing()
+  /* 按钮与标题回车共用同一个提交入口：字段口径只维护这一份。 */
+  const submit = (): void => {
+    if (!ok) return
+    void onCreate({
+      title: title.trim(),
+      /* 建归类时板归属沿用当前板的 `kind`：归类不按板筛，这个值不影响显示，
+         但协议里 `kind` 是必有字段，得给一个。 */
+      kind: isCategoryForm ? kind : formKind,
+      cardType: formType,
+      /* 归类不进列、不需要「确认成真卡」，所以恒非草稿；负责人也一并留空。 */
+      draft: isCategoryForm ? false : draft,
+      owner: isCategoryForm ? '' : owner.trim()
+    })
+  }
 
   return (
     /* 复用产品 `Modal` 基座（居中 / 内部滚动 / 标题栏拖动 / Esc / 焦点圈）。
@@ -954,6 +970,12 @@ export function NewCardDialog({
               value={title}
               placeholder={t('cf.board.addCardTitlePlaceholder')}
               onChange={(e) => setTitle(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== 'Enter' || blocksSubmit(e)) return
+                e.preventDefault()
+                submit()
+              }}
+              {...compositionHandlers}
             />
           </div>
           {/* 板归属（需求板 / Bug 板）：归类**不跟着它筛**（左栏归类组始终全显示），
@@ -1022,18 +1044,7 @@ export function NewCardDialog({
               className="btn btn--sm btn--primary"
               type="button"
               disabled={!ok}
-              onClick={() =>
-                void onCreate({
-                  title: title.trim(),
-                  /* 建归类时板归属沿用当前板的 `kind`：归类不按板筛，这个值不影响显示，
-                     但协议里 `kind` 是必有字段，得给一个。 */
-                  kind: isCategoryForm ? kind : formKind,
-                  cardType: formType,
-                  /* 归类不进列、不需要「确认成真卡」，所以恒非草稿；负责人也一并留空。 */
-                  draft: isCategoryForm ? false : draft,
-                  owner: isCategoryForm ? '' : owner.trim()
-                })
-              }
+              onClick={submit}
             >
               {t('cf.board.addCardSubmit')}
             </button>

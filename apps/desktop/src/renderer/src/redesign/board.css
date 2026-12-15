@@ -3382,11 +3382,11 @@ button.bd__fptext {
    复用产品 `.cf-modal is-editor`（见 BoardPane 的 NewCardDialog），
    原自拼的 .bd__modal* 已删——那套只服务这一个弹窗，且宽度、圆角、阴影都是另抄一份。 */
 
-/* `.cf-seg` 自带 `margin-left: auto`（redesign.css:3420），那是给**横排**设置行
+/* `.cf-seg` 自带 `margin-left: auto`（redesign.css:3736），那是给**横排**设置行
    「把控件推到右边」用的。本弹窗是竖排表单（`.cf-field`），这个 auto 会把分段控件
    推到右侧、与上方输入框的左边界错开（实测截图里「类型」「先建成草稿」两个分段控件偏右）。
    在弹窗范围内归零，让控件与输入框左边对齐。 */
-.bd__newcard .cf-field > .cf-seg {
+.bd-newcard .cf-field > .cf-seg {
   margin-left: 0;
   align-self: flex-start;
 }
