@@ -1,5 +1,14 @@
 import { BOARD_COLUMN_ORDER, effectiveCardType, type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
-import { isClosed, isDiscarded, persist, writableCard, type BoardClaimSource, touchClaim } from './board-store'
+import {
+  cache,
+  DEFAULT_PROJECT_ID,
+  isClosed,
+  isDiscarded,
+  persist,
+  writableCard,
+  type BoardClaimSource,
+  touchClaim
+} from './board-store'
 /* 留痕字段判定与缺口检测共用一处（见 `board-record-gaps.ts` 的文件头）。 */
 import { missingCoreRecords } from './board-record-gaps'
 
@@ -125,6 +134,119 @@ export function setChildShelved(
   else delete c.shelvedAt
   c.updatedAt = Date.now()
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, shelved ? '搁置子卡' : '解冻子卡')
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 改归属：把一张卡挂到某个归类下，或从归类里摘出来（改 `parentId`）。
+ *
+ * 这是「挂入 / 移出归类」的**唯一**写入口：界面的拖进拖出、多选挂卡、解散归类、
+ * 建子卡后的第二步都走它（`board-ipc.ts` 的 `taskboard:assign-child`）。
+ *
+ * ## 移出（`parentId` 为空）
+ *
+ * 清掉子卡专属字段 `parentId` / `childOrder` / `childState` / `shelvedAt`，**`draft` 不动**：
+ * 它是从归类继承来的，摘出只表示「不再属于这个归类」，不是「这张卡成立」——转正是人的动作
+ * （`confirmDraft`），不能顺手替用户做。本来就不在任何归类下 → 幂等返回，不落盘。
+ *
+ * ## 挂入（`parentId` 非空）
+ *
+ * 与 `createCard` 的建子卡同一套约束，外加「这张卡自己是归类时不许再挂」：
+ *  - 父卡必须存在、不能是自己、**父卡本身不能是子卡**（只准一层，同 `createCard`）；
+ *  - 父卡已结项 / 在回收站 → `invalid`（与 `createCard` 对齐：往历史里加内容、挂上去也看不见）；
+ *  - **父卡是草稿 → `forbidden`**：子卡 `draft` 跟随父卡，把一张正式卡挂进草稿归类会悄悄把它变草稿
+ *    （草稿开关关着时从列里消失）。草稿转正是人的动作，不能借挂卡绕过；
+ *  - 自己名下已有子卡，或显式 `cardType === 'category'` → `invalid`：挂过去会造出三层，
+ *    而且「归类」与「子卡」两种身份同时成立，界面上没法解释；
+ *  - **跨项目 → `invalid`**：子卡只出现在父卡所属项目的归类视图里（`childrenOf` 按项目过滤），
+ *    挂到别的项目等于让它从界面上消失；
+ *  - `childOrder` 追加在现有兄弟末尾（`childOrder ?? seq` 最大值 + 1，与 `createCard` 同口径）；
+ *  - `childState` 缺省 `pending`；从别的归类搬来时保留原状态（搬家不该把「做完了」变回「没开始」）；
+ *  - `draft` 跟随父卡（同 `createCard`）；
+ *  - **已在同一父卡下 → 幂等返回、不重排**（重复点击 / 重试不该把卡片挪到末尾）；
+ *  - `column` 不动（子卡不占列，`column` 只是它作为一张卡仍有那个字段）。
+ */
+export function assignChild(
+  cardId: string,
+  parentId: string | null | undefined,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const pid = typeof parentId === 'string' ? parentId.trim() : ''
+
+  if (!pid) {
+    if (!c.parentId) return { ok: true, card: c }
+    delete c.parentId
+    delete c.childOrder
+    delete c.childState
+    delete c.shelvedAt
+    c.updatedAt = Date.now()
+    touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '移出归类')
+    if (!persist()) {
+      return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    }
+    return { ok: true, card: c }
+  }
+
+  if (c.parentId === pid) return { ok: true, card: c }
+
+  const parent = cache.get(pid)
+  if (!parent) return { ok: false, reason: 'invalid', message: `父卡不存在：${pid}`, card: c }
+  if (parent.id === c.id) {
+    return { ok: false, reason: 'invalid', message: '不能把一张卡挂到它自己下面', card: c }
+  }
+  if (parent.parentId) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `父卡 ${pid} 自己就是子卡，子卡不许再有子卡（只准一层）`,
+      card: c
+    }
+  }
+  if (isClosed(parent)) {
+    return { ok: false, reason: 'invalid', message: `父卡 ${pid} 已结项，不能再往它下面挂卡`, card: c }
+  }
+  if (isDiscarded(parent)) {
+    return { ok: false, reason: 'invalid', message: `父卡 ${pid} 在回收站里，先恢复再挂卡`, card: c }
+  }
+  const parentDraft = parent.draft === true
+  if (parentDraft) {
+    return { ok: false, reason: 'forbidden', message: '这张归类还是草稿，先确认它再往里挂', card: c }
+  }
+  const hasChildren = [...cache.values()].some((x) => x.parentId === c.id)
+  if (hasChildren || effectiveCardType(c, hasChildren) === 'category') {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '这张卡自己是归类（名下已有子卡），不能再挂到别的归类下',
+      card: c
+    }
+  }
+  const projectOf = (x: BoardCard): string =>
+    typeof x.projectId === 'string' && x.projectId.trim() ? x.projectId.trim() : DEFAULT_PROJECT_ID
+  if (projectOf(parent) !== projectOf(c)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `不能跨项目挂：这张卡属于 ${projectOf(c)}，父卡属于 ${projectOf(parent)}`,
+      card: c
+    }
+  }
+
+  c.parentId = pid
+  c.childOrder =
+    [...cache.values()]
+      .filter((x) => x.parentId === pid && x.id !== c.id)
+      .reduce((max, x) => Math.max(max, x.childOrder ?? x.seq), 0) + 1
+  c.childState = c.childState ?? 'pending'
+  c.draft = parentDraft
+  c.updatedAt = Date.now()
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '挂到归类')
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
@@ -307,7 +429,8 @@ export function closeoutGate(
         ok: false,
         message:
           `还缺 ${missing.length} 项留痕，不能结项：${missing.join('、')}都是空的。` +
-          `结项前补齐——决策用 board_propose_decision 记取舍、验收用 board_verify 记证据、提交用 board_link_commit 挂上。`
+          `结项前补齐——决策用 board_propose_decision 记取舍、验收用 board_verify 记证据、提交用 board_link_commit 挂上。` +
+          `人在看板上被这句拦住时，点「结项」打开结项会话，由会话里的 AI 补齐留痕后再确认入库。`
       }
     }
   }

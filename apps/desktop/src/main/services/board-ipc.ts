@@ -20,11 +20,15 @@ import {
   updateCard
 } from './board-card'
 import { claimCardByHuman, unclaimCard } from './board-claim'
+import { assignChild, setChildShelved, setChildState } from './board-child'
 import { addFeature, removeFeature, setFeatureStatus, setFeatureText, toggleFeature } from './board-features'
 import { getSession } from './chat-store'
 import {
   queueBoardNotice,
+  textAssignChild,
   textCardFields,
+  textChildShelved,
+  textChildState,
   textCommentAdded,
   textCommentRemoved,
   textCommentResolved,
@@ -176,6 +180,72 @@ function featureWrite(cardId: string, action: BoardFeatureWriteAction): BoardWri
         message: `不认识的功能点操作：${String((action as { action?: unknown })?.action)}`
       }
   }
+}
+
+/**
+ * `taskboard:child-state` 的分派（#36）。
+ *
+ * 参数形状按 `preload/index.ts` 的 `childState({ cardId, state? | shelved? })`。
+ * `state`（做到哪）与 `shelved`（先不做）**只能给一个**：都缺或都给一律 `invalid`，不猜优先级
+ * （与 `board_child_state` 工具同口径）。这里只管分派与参数形状，边界校验仍在 `board-child.ts`。
+ */
+function childStateWrite(arg: unknown): BoardWriteResult<BoardCard> {
+  const o = (arg ?? {}) as { cardId?: unknown; state?: unknown; shelved?: unknown }
+  const cardId = typeof o.cardId === 'string' ? o.cardId.trim() : ''
+  if (!cardId) return { ok: false, reason: 'invalid', message: '缺少 cardId' }
+  const hasState = o.state !== undefined
+  const hasShelved = o.shelved !== undefined
+  if (!hasState && !hasShelved) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '要给 state（pending / doing / done / dropped）或 shelved（true / false）之一'
+    }
+  }
+  if (hasState && hasShelved) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: 'state 与 shelved 只能给一个：state 是「做到哪」，shelved 是「先不做」，请分开调'
+    }
+  }
+  if (hasShelved) {
+    if (typeof o.shelved !== 'boolean') {
+      return { ok: false, reason: 'invalid', message: `shelved 必须是 true 或 false，收到：${String(o.shelved)}` }
+    }
+    return setChildShelved(cardId, o.shelved)
+  }
+  const state = o.state
+  if (state !== 'pending' && state !== 'doing' && state !== 'done' && state !== 'dropped') {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `状态只能是 pending / doing / done / dropped 之一，收到：${String(state)}`
+    }
+  }
+  return setChildState(cardId, state)
+}
+
+/**
+ * `taskboard:assign-child` 的分派（#36）。
+ *
+ * `parentId` 省略 / `null` / 空串都表示**移出归类**；传了别的类型就拒绝，不猜。
+ * 父卡在写之前先取一份：通知文案要「挂到了哪个归类下」，而写成功后卡上只剩 id。
+ */
+function assignChildWrite(arg: unknown): { r: BoardWriteResult<BoardCard>; parent: BoardCard | null } {
+  const o = (arg ?? {}) as { cardId?: unknown; parentId?: unknown }
+  const cardId = typeof o.cardId === 'string' ? o.cardId.trim() : ''
+  if (!cardId) return { r: { ok: false, reason: 'invalid', message: '缺少 cardId' }, parent: null }
+  const raw = o.parentId
+  if (raw !== undefined && raw !== null && typeof raw !== 'string') {
+    return {
+      r: { ok: false, reason: 'invalid', message: `parentId 必须是卡 id 或 null，收到：${String(raw)}` },
+      parent: null
+    }
+  }
+  const pid = typeof raw === 'string' ? raw.trim() : ''
+  const parent = pid ? getCard(pid) : null
+  return { r: assignChild(cardId, pid || null), parent }
 }
 
 /** 撤回认领时文案里的会话名（取不到就写「一个会话」，不把 uuid 甩给 AI）。 */
@@ -553,6 +623,29 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
         wake: true
       }))
   )
+  /*
+   * 子卡状态 / 搁置与改归属（#36 的两条人工写通道）。
+   *
+   * 身份恒为人类：服务层不接 caller、只记认领来源，**不接受渲染层传的 caller**。
+   * 文案与 wake 档：改状态 `wake:true`（进度变了，AI 读卡会看到，父卡聚合也依赖它）；
+   * 搁置 / 解冻与改归属 `wake:false`（同「先不做」与字段编辑，不值得为它起一轮）。
+   */
+  ipcMain.handle('taskboard:child-state', (_e, arg: unknown): BoardWriteResult<BoardCard> => {
+    const r = childStateWrite(arg)
+    const shelved = (arg as { shelved?: unknown } | null | undefined)?.shelved
+    return noticeAfter(r, (card) =>
+      typeof shelved === 'boolean'
+        ? { text: textChildShelved(card, shelved), wake: false }
+        : { text: textChildState(card, String((arg as { state?: unknown } | null | undefined)?.state ?? '')), wake: true }
+    )
+  })
+  ipcMain.handle('taskboard:assign-child', (_e, arg: unknown): BoardWriteResult<BoardCard> => {
+    const { r, parent } = assignChildWrite(arg)
+    return noticeAfter(r, (card) => ({
+      text: textAssignChild(card, parent ? { seq: parent.seq, title: parent.title } : null),
+      wake: false
+    }))
+  })
   ipcMain.handle(
     'taskboard:resolve-commit',
     (_e, shaPrefix: string): Promise<BoardCommitRef | null> => resolveCommitRef(shaPrefix)

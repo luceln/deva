@@ -1411,6 +1411,27 @@ const api = {
     /** 结项：写 4 项 + closedAt（时刻由主进程铸），此后这张卡从列表与广播里消失。 */
     closeout: (cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:closeout', cardId, values),
+    /**
+     * 改子卡状态 / 搁置（#36）。`state` 与 `shelved` 二选一：都给或都缺会被主进程拒（`invalid`）。
+     *
+     * 通道 `taskboard:child-state`，服务层是 `board-child.ts` 的 `setChildState` / `setChildShelved`。
+     * 返回的 `card` 是改后的卡（失败时 `message` 就是给人看的那句理由）。
+     */
+    childState: (arg: {
+      cardId: string
+      state?: 'pending' | 'doing' | 'done' | 'dropped'
+      shelved?: boolean
+    }): Promise<BoardWriteResult<BoardCard>> => ipcRenderer.invoke('taskboard:child-state', arg),
+    /**
+     * 改归属（#36）：把一张卡挂到某个归类下，或从归类里摘出来（`parentId: null`）。
+     *
+     * 通道 `taskboard:assign-child`，服务层是 `board-child.ts` 的 `assignChild`。
+     * 校验（只准一层 / 草稿归类不收 / 跨项目不收 / 自己是归类不能再挂）都在服务层，界面不必预判。
+     */
+    assignChild: (arg: {
+      cardId: string
+      parentId?: string | null
+    }): Promise<BoardWriteResult<BoardCard>> => ipcRenderer.invoke('taskboard:assign-child', arg),
     /** #57 误挂纠正：列出某会话待确认的提议（只读，不写板）。 */
     correctionList: (sessionId: string): Promise<unknown[]> =>
       ipcRenderer.invoke('taskboard:correction-list', sessionId),

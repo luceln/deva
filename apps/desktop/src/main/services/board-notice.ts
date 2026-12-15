@@ -311,3 +311,32 @@ export function textRestored(card: CardRef): string {
 export function textReopened(card: CardRef): string {
   return `用户重新打开了 ${cardRef(card)}`
 }
+
+/* ── 子卡状态 / 归属（#36 接后端补的两条人工写入口）────────────────────────── */
+
+/** 子卡四态的中文名，与界面（`fork.ts` 的 kidPending / kidDoing / kidDone / kidDropped）同一组词。 */
+const CHILD_STATE_LABEL: Record<string, string> = {
+  pending: '未开始',
+  doing: '进行中',
+  done: '已完成',
+  dropped: '已废弃'
+}
+
+/** 人在归类详情页改了子卡状态。 */
+export function textChildState(card: CardRef, state: string): string {
+  return `用户把子卡 ${cardRef(card)} 的状态改成了「${CHILD_STATE_LABEL[state] ?? state}」`
+}
+
+/** 人搁置 / 解冻了一张子卡（`childState` 一个字都不动，所以文案里明说状态保持不变）。 */
+export function textChildShelved(card: CardRef, shelved: boolean): string {
+  return shelved
+    ? `用户把子卡 ${cardRef(card)} 搁置了（状态保持不变）`
+    : `用户把子卡 ${cardRef(card)} 解冻了`
+}
+
+/** 人把一张卡挂到某个归类下，或从归类里摘出来（`parent` 为 `null` = 移出）。 */
+export function textAssignChild(card: CardRef, parent: CardRef | null): string {
+  return parent
+    ? `用户把 ${cardRef(card)} 挂到了归类 ${cardRef(parent)} 下`
+    : `用户把 ${cardRef(card)} 从归类里移出来了`
+}
