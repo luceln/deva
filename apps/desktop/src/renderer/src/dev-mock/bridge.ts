@@ -535,6 +535,10 @@ function createMockApi(): Record<string, unknown> {
   const effectiveTypeOf = (card: Record<string, unknown>): 'category' | 'item' =>
     effectiveCardType(card as { cardType?: 'category' | 'item' }, hasChildren(card, boardCards))
 
+  /** 有效项目 id：空按主进程 `DEFAULT_PROJECT_ID`（`'default'`）口径。 */
+  const projectOf = (card: Record<string, unknown>): string =>
+    typeof card.projectId === 'string' && card.projectId.trim() ? card.projectId.trim() : 'default'
+
   /**
    * 结项准入（`board-child.ts:279` 的 `closeoutGate`）。**逐条照抄，拒绝文案也是原文。**
    *
@@ -1356,9 +1360,62 @@ function createMockApi(): Record<string, unknown> {
       /** 订阅类**一律 `noopSub`**：返回值必须是函数（见文件头第 15 行）。 */
       onProjectsChanged: noopSub,
       create: (input: Record<string, unknown>) => {
+        const parentId = typeof input?.parentId === 'string' ? input.parentId.trim() : ''
+        let parent: Record<string, unknown> | undefined
+        if (parentId) {
+          parent = cardById(parentId)
+          if (!parent)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `父卡不存在：${parentId}`
+            })
+          if (parent.parentId)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `父卡 ${parentId} 自己就是子卡，子卡不许再有子卡（只准一层）`
+            })
+          if (parent.closedAt)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `父卡 ${parentId} 已结项，不能再往它下面加子卡`
+            })
+          if (parent.discardedAt)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `父卡 ${parentId} 在回收站里，先恢复再加子卡`
+            })
+        }
         lastSeq += 1
         const seq = lastSeq
         const now = Date.now()
+        /* 建子卡的归一规则照抄主进程 `createCard`：继承父卡列与项目、`childOrder` 追加末尾
+           （`childOrder ?? seq` 最大值 +1）、`childState` 缺省 `pending`、`draft` 跟随父卡
+           （草稿父卡允许建子卡，子卡一起草稿）。 */
+        const childOrder = parent
+          ? boardCards
+              .filter((c) => c.parentId === parentId)
+              .reduce(
+                (max, c) =>
+                  Math.max(
+                    max,
+                    (c.childOrder as number | undefined) ?? (c.seq as number | undefined) ?? 0
+                  ),
+                0
+              ) + 1
+          : undefined
+        const draft = parent ? parent.draft !== false : input?.draft !== false
+        const column = parent ? (parent.column as string) : ((input?.column as string) ?? 'clarify')
+        const projectId = parent
+          ? typeof parent.projectId === 'string'
+            ? parent.projectId
+            : ''
+          : typeof input?.projectId === 'string'
+            ? input.projectId
+            : ''
         const card = {
           id: `card_mock_${now}`,
           seq,
@@ -1368,8 +1425,8 @@ function createMockApi(): Record<string, unknown> {
              AI 建卡）都没有这个概念，一律当工作项，不能因为少个字段就变成归类。
              `kind`（需求板 / Bug 板）与本字段无关，两个都要写 —— 一张归类照样属于某块板。 */
           cardType: input?.cardType === 'category' ? 'category' : 'item',
-          column: (input?.column as string) ?? 'clarify',
-          draft: input?.draft !== false,
+          column,
+          draft,
           dragged: false,
           createdAt: now,
           updatedAt: now,
@@ -1378,6 +1435,10 @@ function createMockApi(): Record<string, unknown> {
           enteredColumnAt: now,
           comments: [],
           creator: input?.creator ?? { id: 'user', name: '本机用户' },
+          ...(projectId ? { projectId } : {}),
+          ...(parentId ? { parentId } : {}),
+          ...(childOrder !== undefined ? { childOrder } : {}),
+          ...(parentId ? { childState: 'pending' as const } : {}),
           /* 来源会话（谁建的这张卡）。AI 用 board_create 建卡时会带上，
              界面上靠 `draft && sessionId === 当前会话` 判「本会话建的草稿」。缺省不写。 */
           ...(typeof input?.sessionId === 'string' && input.sessionId ? { sessionId: input.sessionId } : {}),
@@ -1621,15 +1682,13 @@ function createMockApi(): Record<string, unknown> {
        * 改归属（拖进 / 拖出归类）。真机走 `taskboard:assign-child`，preload 暴露
        * `board.assignChild`；这里保持同名同形。
        *
-       * 主进程建子卡走 `createCard({ parentId })`（board-card.ts:175 一段），那里对新子卡的
-       * 归一规则我在这里照抄：
-       * - `childState` 缺省 `pending`（board-protocol.ts:1078）
-       * - `childOrder` 追加末尾 = 现有兄弟最大 `childOrder` +1（board-protocol.ts:1079）
-       * - **子卡的 `draft` 跟随父卡**（board-card.ts:188）
-       *
-       * 三条校验，缺一条都会造出界面上没法解释的数据：
-       * ① 目标归类必须存在、且**自己不是子卡**（协议只准一层，parentId 指向的卡不能有父）；
-       * ② 不许挂到自己身上；③ 自己已经是归类时不许再挂上去（判据走 `effectiveCardType`）。
+       * 校验与归一逐条对齐主进程 `board-child.ts` 的 `assignChild`：
+       * - 同父重复挂入 → 幂等返回、**不重排**；独立卡再移出 → 幂等返回；
+       * - 父卡必须存在、不是自己、不是子卡；已结项 / 在回收站 → `invalid`；
+       * - **父卡必须是归类**（`effectiveCardType`），草稿归类 → `forbidden`；
+       * - 自己名下已有子卡或自己是归类 → `invalid`；跨项目 → `invalid`；
+       * - `childOrder` 追加末尾 = 现有兄弟最大 `childOrder ?? seq` + 1；
+       * - `childState` 缺省 `pending`（已有状态保留）；`draft` 跟随父卡。
        */
       assignChild: (arg: { cardId?: string; parentId?: string | null }) => {
         const cur = cardById(String(arg?.cardId ?? ''))
@@ -1644,6 +1703,7 @@ function createMockApi(): Record<string, unknown> {
         const pid = typeof arg?.parentId === 'string' ? arg.parentId.trim() : ''
         const now = Date.now()
         if (!pid) {
+          if (!cur.parentId) return Promise.resolve({ ok: true as const, card: cur })
           /* 脱离归类：清掉子卡专属字段，避免留下「没有父卡的子卡」（那种卡界面上说不通）。
              **`draft` 不动**：它是从归类继承来的，摘出只是「不再属于这个归类」，
              不是「这张卡成立」——转正是人的动作（`confirmDraft`），不能顺手替用户做。 */
@@ -1655,8 +1715,51 @@ function createMockApi(): Record<string, unknown> {
           boardCards = boardCards.map((c) => (c.id === cur.id ? next : c))
           return Promise.resolve(okCard(next))
         }
+        /* 同父幂等：重复点击 / 重试不该把卡片挪到末尾。 */
+        if (cur.parentId === pid) return Promise.resolve({ ok: true as const, card: cur })
         const parent = cardById(pid)
-        if (!parent) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        if (!parent)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡不存在：${pid}`,
+            card: cur
+          })
+        if (parent.id === cur.id)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '不能把一张卡挂到它自己下面',
+            card: cur
+          })
+        if (parent.parentId)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡 ${pid} 自己就是子卡，子卡不许再有子卡（只准一层）`,
+            card: cur
+          })
+        if (parent.closedAt)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡 ${pid} 已结项，不能再往它下面挂卡`,
+            card: cur
+          })
+        if (parent.discardedAt)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡 ${pid} 在回收站里，先恢复再挂卡`,
+            card: cur
+          })
+        if (effectiveTypeOf(parent) !== 'category')
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡 ${pid} 不是归类（工作项不能挂子卡）`,
+            card: cur
+          })
         /* **草稿归类不许挂卡**：子卡的 `draft` 跟随父卡（见下方 `draft: parent.draft`），
            挂进去会跟着变草稿、从列里消失（草稿开关），用户会以为「东西丢了」。
            而草稿转正是人的动作（`confirmDraft`），不能借挂一张卡绕过这一步。 */
@@ -1667,13 +1770,6 @@ function createMockApi(): Record<string, unknown> {
             message: '这张归类还是草稿，先确认它再往里挂',
             card: cur
           })
-        if (parent.id === cur.id || parent.parentId)
-          return Promise.resolve({
-            ok: false as const,
-            reason: 'invalid',
-            message: '只能挂到一张不属于任何归类的卡下面（父子只有一层）',
-            card: cur
-          })
         if (hasChildren(cur, boardCards) || effectiveTypeOf(cur) === 'category')
           return Promise.resolve({
             ok: false as const,
@@ -1681,9 +1777,20 @@ function createMockApi(): Record<string, unknown> {
             message: '这张卡自己是归类（名下已有子卡），不能再挂到别的归类下',
             card: cur
           })
+        if (projectOf(parent) !== projectOf(cur))
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `不能跨项目挂：这张卡属于 ${projectOf(cur)}，父卡属于 ${projectOf(parent)}`,
+            card: cur
+          })
         const siblings = boardCards.filter((c) => c.parentId === pid && c.id !== cur.id)
         const maxOrder = siblings.reduce(
-          (m, c) => Math.max(m, typeof c.childOrder === 'number' ? c.childOrder : 0),
+          (m, c) =>
+            Math.max(
+              m,
+              (c.childOrder as number | undefined) ?? (c.seq as number | undefined) ?? 0
+            ),
           0
         )
         const next = {

@@ -136,6 +136,9 @@ function CardMenu({
       style={{ position: 'fixed', top: pos.top, left: pos.left }}
       /* 卡面本身 draggable；菜单是自己的浮层，禁掉拖拽起点，菜单里拖动不会拖着卡。 */
       onPointerDown={(e) => e.stopPropagation()}
+      /* portal 的 React 事件仍沿组件树冒泡回卡面 `<article onClick>`；不拦住的话点「结项」
+         「移出归类」等菜单项会顺带打开这张卡的详情。整层拦住，菜单项自己的动作照常执行。 */
+      onClick={(e) => e.stopPropagation()}
       onKeyDown={onMenuKeyDown}
     >
       {/* 只在子卡上出现：独立需求没有「归属」可移，摆一个永远灰着的项是噪音。 */}

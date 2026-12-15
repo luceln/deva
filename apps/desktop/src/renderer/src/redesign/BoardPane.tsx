@@ -228,10 +228,8 @@ export function BoardPane({
   /**
    * 「新建卡」这次是为谁建的：`null` = 普通新建；非空 = 建**这张卡的子卡**。
    *
-   * 子卡做成**两步**：先按现有流程建一张普通卡，再用返回的 id 调 `assignChild` 挂上去。
-   * 为什么不能一步：preload 暴露的建卡方法**没有 `parentId` 参数位**（真主进程的
-   * `createCard({ parentId })` 一条链路建完，但那要等接主进程时一起开）。
-   * 现在改 preload / 协议只会多出一份没有产出方的东西。
+   * 子卡在 `create` 时直接带 `parentId` 一次建完（主进程 `createCard` 允许草稿父卡，
+   * 子卡 `draft` 跟随父卡）；不再建完再调 `assignChild`——那条会拒绝草稿父卡。
    */
   const [creatingParentId, setCreatingParentId] = useState<string | null>(null)
 
@@ -469,7 +467,10 @@ export function BoardPane({
       }
       if (r.reason === 'write-failed' && r.card) {
         void reload()
-        toast.show({ variant: 'warning', message: t('cf.board.confirmFailed') })
+        toast.show({
+          variant: 'warning',
+          message: r.message?.trim() ? r.message : t('cf.board.confirmFailed')
+        })
         return false
       }
       /* `conflict` 不是「你操作错了」，是「状态已变」——语气用 warning，与「撤销过期」一致。 */
@@ -734,6 +735,13 @@ export function BoardPane({
 
   const fullDetail = screen?.kind === 'detail' && openCard !== undefined &&
     (detailExpanded || !canInspect || isCategory(openCard, hasChildren(openCard, cards)))
+  /* 停在某张卡的详情页，而这张卡被外部 IPC / 另一窗口 / AI 会话结项（或删除）后，
+     它会从 `cards` 里消失。等首屏加载完确认找不到时退回列表，避免整屏空白。
+     不能在渲染阶段直接 setScreen，所以放到 effect 里。 */
+  useEffect(() => {
+    if (loading || screen?.kind !== 'detail' || openCard) return
+    setScreen(null)
+  }, [loading, openCard, screen, setScreen])
   /* 检查栏保留导航，只有完整详情、提交与归档占满主区；与外壳第二列及拖动手柄同步。 */
   const fullWidth =
     fullDetail || screen?.kind === 'archive' ||
@@ -1420,23 +1428,32 @@ export function BoardPane({
         fixedType={creatingParentId ? 'item' : undefined}
         onClose={closeCreate}
         onCreate={async (input) => {
-          const r = await boardApi().create({
-            title: input.title,
-            kind: input.kind,
-            cardType: input.cardType,
-            column: 'clarify',
-            draft: input.draft,
-            creator: { id: userId, name: t('cf.localUser') },
-            owner: input.owner ? { id: input.owner, name: input.owner } : undefined,
-            /* 当前项目是真实项目时显式归属，避免卡落到默认项目下「建完就消失」。
-               主进程零项目时界面只有虚拟占位 `default`，它不是真实项目 id，
-               传过去会被 `createCard` 按「项目不存在」拒绝，必须省略该字段；
-               省略后由读取侧按 DEFAULT_PROJECT_ID 解释，仍归在默认项目下。 */
-            ...(isVirtualDefault ? {} : { projectId: currentProjectId })
-          })
+          let r: Awaited<ReturnType<ReturnType<typeof boardApi>['create']>>
+          try {
+            r = await boardApi().create({
+              title: input.title,
+              kind: input.kind,
+              cardType: input.cardType,
+              column: 'clarify',
+              draft: input.draft,
+              creator: { id: userId, name: t('cf.localUser') },
+              owner: input.owner ? { id: input.owner, name: input.owner } : undefined,
+              /* 当前项目是真实项目时显式归属，避免卡落到默认项目下「建完就消失」。
+                 主进程零项目时界面只有虚拟占位 `default`，它不是真实项目 id，
+                 传过去会被 `createCard` 按「项目不存在」拒绝，必须省略该字段；
+                 省略后由读取侧按 DEFAULT_PROJECT_ID 解释，仍归在默认项目下。 */
+              ...(isVirtualDefault ? {} : { projectId: currentProjectId }),
+              /* 子卡一次建到位：主进程 `createCard` 允许草稿父卡，且子卡 `draft` 跟随父卡。
+                 不再建完再调 `assignChild`（那条会拒绝草稿父卡，草稿归类下新建必失败）。 */
+              ...(creatingParentId ? { parentId: creatingParentId } : {})
+            })
+          } catch {
+            toast.show({ variant: 'error', message: t('cf.board.createFailed') })
+            return
+          }
           const ok = applyWrite(
             r as { ok: boolean; card?: unknown; reason?: string; message?: string },
-            'cf.board.confirmFailed'
+            'cf.board.createFailed'
           )
           closeCreate()
           /* 建完**直接进详情页**（用户第 2 条）：新建的卡只有标题，
@@ -1444,33 +1461,14 @@ export function BoardPane({
              这里读返回的卡 id，不靠 `reload()` 之后再从列表里按标题猜——
              标题可能重名，猜错就进了别人的卡。 */
           const created = (r as { card?: { id?: string } }).card
-          if (ok && created?.id) {
-            /* 建子卡的第二半：把刚建的卡挂到父卡下面（`assignChild`）。
-               **失败必须说出来**：卡已经建出来了，静默会让用户以为「没建」或「已挂上」，
-               实际上它现在是一张独立的普通卡，还躺在列表里。 */
-            if (creatingParentId) {
-              try {
-                const a = await boardWindowApi().assignChild({
-                  cardId: created.id,
-                  parentId: creatingParentId
-                })
-                if (a.ok) {
-                  void reload()
-                } else {
-                  const reason = a.message?.trim() || t('cf.board.assignFailed')
-                  toast.show({
-                    variant: a.reason === 'conflict' || a.reason === 'write-failed' ? 'warning' : 'error',
-                    message: fill(t('cf.board.assignAfterCreateFailed'), { reason })
-                  })
-                  if (a.reason === 'write-failed') void reload()
-                }
-              } catch {
-                toast.show({
-                  variant: 'error',
-                  message: fill(t('cf.board.assignAfterCreateFailed'), { reason: t('cf.board.assignFailed') })
-                })
-              }
-            }
+          /* `write-failed` 时主进程已把卡放进内存并带回来：卡确实建出来了，流程继续走；
+             `applyWrite` 已经弹过「未存盘」警告，这里不能再把它当成没创建。 */
+          const createdOk =
+            ok || ((r as { reason?: string }).reason === 'write-failed' && !!created)
+          if (createdOk && created?.id) {
+            /* `write-failed` 时 `applyWrite` 只起了异步 `reload()`；先等刷新把带回来的卡放进
+               `cards` 再切详情，否则详情 effect 会因暂时查不到这张卡而回落列表。 */
+            if ((r as { reason?: string }).reason === 'write-failed') await reload()
             /* 新建的卡必然是草稿（`draft` 默认 true），而草稿可能被设置藏起来。
                先保证它可见，否则用户会「进了详情页，返回却找不到这张卡」。 */
             if (!settings.showDrafts) setFilters((f) => ({ ...f, drafts: false }))
@@ -1691,7 +1689,8 @@ export function BoardPane({
       />
     )
   }
-  if (screen?.kind === 'detail' && !openCard) return <main className="cf-conv bd" />
+  /* 详情停留期间卡被外部结项 / 丢弃（另一窗口、AI 会话或广播）时，列表里已经没有它。
+     这里不再渲染空 `<main>`，直接落回看板；effect 负责把受控 screen 清成 null。 */
 
   return (
     <>
@@ -1818,7 +1817,7 @@ export function BoardPane({
         }
         fullDetail={fullDetail}
         detail={screen?.kind === 'detail' && openCard ? renderDetail(openCard) : undefined}
-        selectedId={screen?.kind === 'detail' ? screen.cardId : undefined}
+        selectedId={screen?.kind === 'detail' && openCard ? screen.cardId : undefined}
         loadError={loadError ? t('cf.board.loadFailed') : null}
         loading={loading}
         onReload={() => void reload()}
