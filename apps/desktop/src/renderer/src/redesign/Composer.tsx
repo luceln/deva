@@ -17,7 +17,7 @@ import {
   Paperclip,
   Plus,
   Puzzle,
-  RotateCcw,
+  History,
   Shrink,
   Square,
   X
@@ -55,7 +55,7 @@ import { samePath, DEFAULT_PERSONA_ID, fill, AvatarStack, Avatar } from './shell
 import { GitWidget, WorkspaceMenu } from './GitWidget'
 // 模型与思考等级、上下文占用在同一块 ModelPanel 里（上游 9daa64f 重写）。
 // 二开的「模型失效标红 + 批量替换」已嫁接到上游三贴片形态上（见 ModelPanel.tsx）：失效时模型贴片换成
-// BrokenChip（chip is-broken）并直接开 ModelSwapDialog；密钥用不了的服务商由 ModelMenu 的 blocked 标成不可选。
+// BrokenChip（chip is-broken）并直接开「模型总览」对话框；密钥用不了的服务商由 ModelMenu 的 blocked 标成不可选。
 import { leadingQuote, withQuote, quotePlain } from './ConvMessage'
 import { ModelPanel } from './ModelPanel'
 
@@ -961,7 +961,8 @@ export const Composer = memo(function Composer({
                     ) : c.kind === 'skill' ? (
                       <Puzzle size={14} />
                     ) : c.name === 'rewind' ? (
-                      <RotateCcw size={14} />
+                      /* 回退到某一轮 = 翻回历史，用 `History`；`RotateCcw` 在本面表示「重置/重试」。 */
+                      <History size={14} />
                     ) : (
                       <Shrink size={14} />
                     )}

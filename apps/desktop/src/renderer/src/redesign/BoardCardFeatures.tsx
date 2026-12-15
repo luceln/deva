@@ -35,9 +35,10 @@
  * `is-dropped` 修饰类（在同一套 `.bd__fptext` 上），不另起一套行结构。
  */
 import { useState } from 'react'
-import { Ban, RotateCcw, Trash2 } from 'lucide-react'
+import { Ban, Undo2, Trash2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
+import { useImeComposing } from './use-ime-composing'
 import type { BoardFeaturePoint, BoardFeatureWriteAction } from './board-api'
 
 /** 写一条的结果由上层转成布尔：`false` 时本组件把失败提示挂出来（文案由上层 toast 同口径给）。 */
@@ -67,6 +68,8 @@ export function BoardCardFeatures({
   readOnly?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
+  /* 三个「回车提交」输入框共用一份输入法合成态（中文输入时回车是选词，不是提交）。 */
+  const ime = useImeComposing()
   /* 正在就地改文本的那条 id；`null` = 没有在改。同一时刻只改一条。 */
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
@@ -162,8 +165,9 @@ export function BoardCardFeatures({
                       value={draft}
                       autoFocus
                       onChange={(e) => setDraft(e.target.value)}
+                      {...ime.compositionHandlers}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' && !ime.blocksSubmit(e)) {
                           e.preventDefault()
                           void submitEdit(f)
                         }
@@ -237,7 +241,9 @@ export function BoardCardFeatures({
                             <Ban size={12} aria-hidden />
                           </button>
                         )}
-                        {/* 恢复：只在 `dropped` 行出现。服务层 `set-status` 支持从废弃回到 todo。 */}
+                        {/* 恢复：只在 `dropped` 行出现。服务层 `set-status` 支持从废弃回到 todo。
+                            图标用 `Undo2`（撤销那一下），不用 `RotateCcw`（循环箭头）：
+                            后者在本面已被「重新打开」「重置」占用，同一个箭头读三种意思。 */}
                         {dropped && (
                           <button
                             className="btn btn--sm btn--ghost"
@@ -246,7 +252,7 @@ export function BoardCardFeatures({
                             aria-label={t('cf.board.featureRestore')}
                             onClick={() => void write({ action: 'set-status', id: f.id, status: 'todo' })}
                           >
-                            <RotateCcw size={12} aria-hidden />
+                            <Undo2 size={12} aria-hidden />
                           </button>
                         )}
                         <button
@@ -271,8 +277,9 @@ export function BoardCardFeatures({
                       autoFocus
                       placeholder={t('cf.board.featureDropReason')}
                       onChange={(e) => setDropReason(e.target.value)}
+                      {...ime.compositionHandlers}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' && !ime.blocksSubmit(e)) {
                           e.preventDefault()
                           void submitDrop(f)
                         }
@@ -304,8 +311,9 @@ export function BoardCardFeatures({
             value={adding}
             placeholder={t('cf.board.featureAdd')}
             onChange={(e) => setAdding(e.target.value)}
+            {...ime.compositionHandlers}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') {
+              if (e.key === 'Enter' && !ime.blocksSubmit(e)) {
                 e.preventDefault()
                 void submitAdd()
               }

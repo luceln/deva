@@ -29,6 +29,10 @@ import {
   ClipboardList,
   ClipboardCheck,
   Brain,
+  NotebookPen,
+  Eraser,
+  FolderInput,
+  CloudDownload,
   FolderOpen,
   ListChecks,
   Package,
@@ -44,6 +48,9 @@ import {
   Hourglass,
   Code,
   AppWindow,
+  PanelsTopLeft,
+  PanelTopClose,
+  Command,
   ArrowDownUp,
   ListFilter,
   KeyRound,
@@ -116,16 +123,23 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   list_dir: { key: 'listDir', icon: FolderTree },
   glob: { key: 'glob', icon: FileSearch },
   grep: { key: 'grep', icon: Search },
-  web_fetch: { key: 'webFetch', icon: Globe },
+  /* web_fetch 是「把远端内容取回来」（`CloudDownload`），与 browser/open/show 的「开浏览器窗口/网页」
+     （`Globe`）分开：前者要的是内容，后者要的是那个页面。 */
+  web_fetch: { key: 'webFetch', icon: CloudDownload },
   write_file: { key: 'writeFile', icon: FilePlus },
   edit_file: { key: 'editFile', icon: FilePen },
   run_command: { key: 'runCommand', icon: SquareTerminal },
   ask_user: { key: 'askUser', icon: MessageCircleQuestion },
   create_skill: { key: 'createSkill', icon: Sparkles },
   create_mcp: { key: 'createMcp', icon: Plug },
+  /* 记忆三件套**各给一个图标**（原先是同一个 `Brain`，时间轴上一排记忆步骤长得一模一样，
+     分不出「读」还是「写」）。选型按动作：
+     - 读：`Brain` 取用已有记忆（保留）
+     - 写：`NotebookPen` 记下一条
+     - 删：`Eraser` 擦掉一条 */
   memory_read: { key: 'memoryRead', icon: Brain },
-  memory_write: { key: 'memoryWrite', icon: Brain },
-  memory_delete: { key: 'memoryDelete', icon: Brain },
+  memory_write: { key: 'memoryWrite', icon: NotebookPen },
+  memory_delete: { key: 'memoryDelete', icon: Eraser },
   // 正常的 todo_write 不画工具节点（进度在胶囊里）；只有参数被输出上限截断的那次会以普通工具节点出现。
   todo_write: { key: 'todoWrite', icon: ListChecks },
   // present_files 在时间轴上与普通工具一样是一步；成功的交付另在回合结束后于回复末尾画交付卡（见 deliveries）。
@@ -171,7 +185,9 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   board_propose_closeout: { key: 'boardProposeCloseout', icon: Flag },
   board_child_state: { key: 'boardChildState', icon: ListTree },
   board_milestone: { key: 'boardMilestone', icon: Milestone },
-  board_propose_correction: { key: 'boardProposeCorrection', icon: PencilLine },
+  /* 误挂纠正与改卡内容**不是一回事**：前者是把记录从一张卡挪到另一张（`FolderInput`），
+     后者是编辑这张卡（`PencilLine`）。原先两者同一个图标，看板上分不出「改了内容」还是「换了归属」。 */
+  board_propose_correction: { key: 'boardProposeCorrection', icon: FolderInput },
   board_update: { key: 'boardUpdate', icon: PencilLine },
   // 计划 / 子智能体 / 待办派发 / 名片提议：都可能在时间轴上单列成一步，同样不能露英文名。
   exit_plan: { key: 'exitPlan', icon: ListTodo },
@@ -190,12 +206,15 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
 
 /** browser 工具的各个动作：每个动作有自己的动词与图标（打开网页、查看页面、点击……）。 */
 const BROWSER_META: Record<string, { key: string; icon: LucideIcon }> = {
+  /* open / show 共用 `browserOpen` 文案键，本就是「打开网页给人看」同一个动作的两个入口名，
+     共用 `Globe` 是合理的同语义复用；`web_fetch`（CloudDownload，取内容）才是另一件事。 */
   open: { key: 'browserOpen', icon: Globe },
   snapshot: { key: 'browserRead', icon: ScanText },
   click: { key: 'browserClick', icon: MousePointerClick },
+  /* 打字与按键分开：type 是往输入框里写（`Keyboard`），press 是敲一个键（`Command`）。 */
   type: { key: 'browserType', icon: Keyboard },
   select: { key: 'browserSelect', icon: ListFilter },
-  press: { key: 'browserPress', icon: Keyboard },
+  press: { key: 'browserPress', icon: Command },
   scroll: { key: 'browserScroll', icon: ArrowDownUp },
   back: { key: 'browserBack', icon: ArrowLeft },
   forward: { key: 'browserForward', icon: ArrowRight },
@@ -203,10 +222,11 @@ const BROWSER_META: Record<string, { key: string; icon: LucideIcon }> = {
   wait: { key: 'browserWait', icon: Hourglass },
   screenshot: { key: 'browserShot', icon: Camera },
   evaluate: { key: 'browserEval', icon: Code },
+  /* 标签页三件事三个图标：列举（`AppWindow`）/ 切换（`PanelsTopLeft`）/ 关闭（`PanelTopClose`）。
+     原先全是 `AppWindow`，一串标签页步骤读下来分不出做了哪一种。 */
   tabs: { key: 'browserTabs', icon: AppWindow },
-  switch_tab: { key: 'browserSwitchTab', icon: AppWindow },
-  close_tab: { key: 'browserCloseTab', icon: AppWindow },
-  // 把窗口弹给用户看：对用户来说就是「打开网页」（结果说明里是网页标题）
+  switch_tab: { key: 'browserSwitchTab', icon: PanelsTopLeft },
+  close_tab: { key: 'browserCloseTab', icon: PanelTopClose },
   show: { key: 'browserOpen', icon: Globe },
   dialog: { key: 'browserDialog', icon: MessageSquare }
 }

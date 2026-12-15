@@ -82,6 +82,8 @@ export function BoardSidebar({
       </div>
       <nav className="bd-workspace-nav__routes" aria-label={t('cf.board.title')}>
         <button className={`btn btn--sm btn--ghost${view === 'items' && !currentCategoryId ? ' is-on' : ''}`} type="button" aria-current={view === 'items' && !currentCategoryId ? 'page' : undefined} onClick={() => onPickView('items')}>
+          {/* 看板对象全站同一枚 `Columns3`（Rail / BoardPane / SettingsPane / 本处）：
+              同一个东西必须同一枚图标，判断"导航 vs 视图切换"靠文案与位置，不靠换图标。 */}
           <Columns3 size={15} aria-hidden />{t('cf.board.workspaceItems')}
         </button>
         <button className={`btn btn--sm btn--ghost${view === 'categories' && !currentCategoryId ? ' is-on' : ''}`} type="button" aria-current={view === 'categories' && !currentCategoryId ? 'page' : undefined} onClick={() => onPickView('categories')}>
@@ -116,9 +118,13 @@ export function BoardSidebar({
                     {category.total > 0 ? fill(t('cf.board.categoryProgress'), { done: String(category.done), total: String(category.total) }) : t('cf.board.categoryNoKids')}
                   </span>
                 </button>
-                <button type="button" className="bd__catmore" onClick={(event) => setMenu({ id: category.id, anchor: event.currentTarget })} aria-label={t('cf.board.dissolveCategory')} title={t('cf.board.dissolveCategory')}>
-                  <MoreHorizontal size={13} aria-hidden />
-                </button>
+                {/* 0 张子卡的归类没有「解散」可做：后端是逐张 `assignChild` 摘出来，
+                    空转一次什么都不会发生。不渲染这颗 ⋯，右端直接留「未拆解」。 */}
+                {category.total > 0 && (
+                  <button type="button" className="bd__catmore" onClick={(event) => setMenu({ id: category.id, anchor: event.currentTarget })} aria-label={t('cf.board.dissolveCategory')} title={t('cf.board.dissolveCategory')}>
+                    <MoreHorizontal size={13} aria-hidden />
+                  </button>
+                )}
               </div>
             ))}
           </div>

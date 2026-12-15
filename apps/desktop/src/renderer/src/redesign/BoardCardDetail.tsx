@@ -36,10 +36,12 @@
  * 描述区是富文本（见 `RichText.tsx`），存储仍是 Markdown 纯文本。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, GitCommitHorizontal, MessageSquare, CheckCircle2, Gavel, Flag, CornerDownRight, X, Plus, Columns3, Maximize2 } from 'lucide-react'
+import { ChevronLeft, FolderOutput, GitCommitHorizontal, MessageSquare, CheckCircle2, Gavel, Flag, CornerDownRight, Plus, Columns3, Maximize2 } from 'lucide-react'
 import type { BoardColumn } from '../../../shared/board-protocol'
 import type { BoardDecision } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
+import { Select } from '../components/Select'
+import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import { fill } from './shell-common'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
@@ -556,14 +558,10 @@ export function BoardCardDetail({
     let at: number | null = null
     /* 描述 / 子卡两种区块的时刻来源与其余五类不同，单独取。 */
     if (tab === 'desc') {
-      at = card.updatedAt ?? card.createdAt ?? null
-      if (at === null) return null
-      /* 描述这块永远只说「最近操作 X」：`at` 就是整卡时间，套「本区最近…有更新」会说不清是谁的时间。 */
-      return (
-        <span className="cf-setrow__note bd__blocknote" title={t('cf.board.blockLastOpTitle')}>
-          {fill(t('cf.board.blockLastOp'), { date: formatDaySlash(at) })}
-        </span>
-      )
+      /* **描述页签不再挂「最近操作 X」**：它取的就是 `card.updatedAt`，
+         与标题行右上那颗「最近活动 X」是同一个时间戳，同一屏出现两遍。
+         其他页签的时刻来自各自留痕（`blockLastAt`），不是重复，保留。 */
+      return null
     }
     if (tab === 'kids') {
       if (kids.length === 0) return null
@@ -1183,14 +1181,39 @@ export function BoardCardDetail({
             <Maximize2 size={14} aria-hidden />
           </button>
         )}
+        {/* **「当前列 / 状态」全屏只出现这一处**（换列控件就是这颗胶囊本身）。
+            它原来是只读徽标 + 属性区里另一格同值的下拉，同一屏写两遍。
+            现在并成一个：徽标样式不变，点开是列切换（与属性区原来那个 `Select` 同一个动作）。
+            归类没有工作流状态；已结项不进列，`column` 只留在悬停提示里。 */}
         {isCategoryCard ? (
-          /* 归类**没有工作流状态**（Deva-36 第十四批）：它不进列，`column` 只是历史残留字段，
-             按列名显示会写出「实现中」，而归类从来没有「进行中」这件事。 */
           <span className="cf-badge bd__colbadge">{t('cf.board.categoryTag')}</span>
         ) : card.closedAt ? (
-          <span className="cf-badge bd__colbadge bd__colbadge--closed">{t('cf.board.closedStatus')}</span>
-        ) : (
+          <span
+            className="cf-badge bd__colbadge bd__colbadge--closed"
+            title={fill(t('cf.board.closedFromCol'), { col: t(COLUMN_LABEL_KEY[card.column]) })}
+          >
+            {t('cf.board.closedStatus')}
+          </span>
+        ) : readOnly ? (
           <span className="cf-badge bd__colbadge">{t(COLUMN_LABEL_KEY[card.column])}</span>
+        ) : (
+          <Select
+            inline
+            className="bd__statuscapsule"
+            aria-label={t('cf.board.fieldStatus')}
+            items={BOARD_COLUMN_ORDER.map((col) => ({ value: col, label: t(COLUMN_LABEL_KEY[col]) }))}
+            value={card.column}
+            onChange={(col) => onChangeColumn(col)}
+            display={<span>{t(COLUMN_LABEL_KEY[card.column])}</span>}
+          />
+        )}
+        {/* 草稿 / 手工改列这两个「未确认」状态原本挂在属性区的状态格里，
+            状态格没了就跟着上移到顶栏：它们最该出现在第一眼。 */}
+        {!isCategoryCard && card.draft && (
+          <span className="cf-badge is-accent">{t('cf.board.draftTag')}</span>
+        )}
+        {!isCategoryCard && card.dragged && (
+          <span className="cf-badge is-accent">{t('cf.board.draggedTag')}</span>
         )}
       </div>
 
@@ -1266,7 +1289,8 @@ export function BoardCardDetail({
                       title={t('cf.board.detachFromCategory')}
                       aria-label={t('cf.board.detachFromCategory')}
                     >
-                      <X size={12} aria-hidden />
+                      {/* 与卡菜单「移出归类」同一颗 `FolderOutput`：同一个动作在两处必须是同一个符号。 */}
+                      <FolderOutput size={12} aria-hidden />
                     </button>
                   )}
                 </>
@@ -1345,7 +1369,6 @@ export function BoardCardDetail({
               onAddTags={addTags}
               onRemoveTag={removeTag}
               onPickPriority={pickPriority}
-              onChangeColumn={onChangeColumn}
               onOpenSession={onOpenSession}
               onClaim={() => setClaimOpen(true)}
               onUnclaim={onUnclaim}
@@ -1365,7 +1388,6 @@ export function BoardCardDetail({
                   kidsTotal={kidStats.total}
                   decisionsPending={decisionsPending}
                   decisionsTotal={decisions.length}
-                  commitsCount={commits.length}
                 />
               </>
             )}

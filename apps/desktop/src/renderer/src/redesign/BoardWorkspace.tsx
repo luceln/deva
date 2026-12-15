@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { Ban, ChevronLeft, Filter, FilterX, PanelLeftOpen, Plus, RotateCcw, Search } from 'lucide-react'
+import { ChevronLeft, CircleSlash, Filter, FilterX, PanelLeftOpen, Plus, RotateCcw, Search } from 'lucide-react'
 import { BOARD_COLUMN_ORDER, type BoardKind } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import type { BoardCardFull } from './board-api'
@@ -74,7 +74,7 @@ export function BoardWorkspace({
                 <span>{t(COLUMN_LABEL_KEY.cancel)}</span><span className="cf-badge">{cancelCount}</span>
               </div>
             </div>
-          ) : <span>{categoryMode ? t('cf.board.categoryGroup') : t('cf.board.workspaceItems')}</span>}
+          ) : <span className="bd-workspace__title">{categoryMode ? t('cf.board.categoryGroup') : t('cf.board.workspaceItems')}</span>}
         </header>
         <div className="bd-workspace__toolbar">
           <label className="bd-workspace__search">
@@ -88,28 +88,39 @@ export function BoardWorkspace({
               onChange={(event) => categoryMode ? onCategoryQuery(event.target.value) : onFiltersChange({ ...filters, query: event.target.value })}
             />
           </label>
-          {!categoryMode && (
-            <>
-              <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.kindLabel')}>
-                {(['req', 'bug'] as const).map((value) => (
-                  <button key={value} type="button" role="radio" aria-checked={value === kind} className={`cf-seg__opt${value === kind ? ' is-on' : ''}`} onClick={() => onPickKind(value)}>
-                    {t(value === 'req' ? 'cf.board.subReq' : 'cf.board.subBug')}
+          <div className="bd-workspace__actions">
+            {!categoryMode && (
+              <>
+                <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.kindLabel')}>
+                  {(['req', 'bug'] as const).map((value) => (
+                    <button key={value} type="button" role="radio" aria-checked={value === kind} className={`cf-seg__opt${value === kind ? ' is-on' : ''}`} onClick={() => onPickKind(value)}>
+                      {t(value === 'req' ? 'cf.board.subReq' : 'cf.board.subBug')}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button" className="btn btn--sm" aria-expanded={filterAnchor !== null}
+                  aria-controls="bd__filters_body"
+                  onClick={(event) => { const anchor = event.currentTarget; setFilterAnchor((prev) => prev ? null : anchor) }}
+                >
+                  <Filter size={14} aria-hidden />{t('cf.board.filtersLabel')}
+                  {activeCount > 0 && <span className="cf-badge">{activeCount}</span>}
+                </button>
+                {/* 「已取消」是旁路终点列，不是筛选项：它是**去哪一屏**，所以放在动作组、
+                    与「新建卡」同一排，不单独占一行横条。 */}
+                {!cancelled && (
+                  <button type="button" className="btn btn--sm btn--ghost" onClick={() => onCancelledChange(true)}>
+                    <CircleSlash size={14} aria-hidden />{t(COLUMN_LABEL_KEY.cancel)}
+                    {/* 计数为 0 时不挂角标：一颗写着「0」的徽标既占位又像坏事发生了。 */}
+                    {cancelCount > 0 && <span className="cf-badge">{cancelCount}</span>}
                   </button>
-                ))}
-              </div>
-              <button
-                type="button" className="btn btn--sm" aria-expanded={filterAnchor !== null}
-                aria-controls="bd__filters_body"
-                onClick={(event) => { const anchor = event.currentTarget; setFilterAnchor((prev) => prev ? null : anchor) }}
-              >
-                <Filter size={14} aria-hidden />{t('cf.board.filtersLabel')}
-                {activeCount > 0 && <span className="cf-badge">{activeCount}</span>}
-              </button>
-            </>
-          )}
-          <button className="btn btn--sm btn--primary" type="button" onClick={onCreate}>
-            <Plus size={14} aria-hidden />{t('cf.board.newCard')}
-          </button>
+                )}
+              </>
+            )}
+            <button className="btn btn--sm btn--primary" type="button" onClick={onCreate}>
+              <Plus size={14} aria-hidden />{t('cf.board.newCard')}
+            </button>
+          </div>
         </div>
         {!categoryMode && activeCount > 0 && (
           <div className="bd-workspace__conditions">
@@ -129,11 +140,6 @@ export function BoardWorkspace({
         ) : loading ? <div className="cf-empty" role="status">{t('cf.board.loadingItems')}</div> : null}
         {categoryMode ? categoryContent : (
           <>
-            {!cancelled && <div className="bd-workspace__routes">
-              <button type="button" className="btn btn--sm btn--ghost" onClick={() => onCancelledChange(true)}>
-                <Ban size={14} aria-hidden />{t(COLUMN_LABEL_KEY.cancel)}<span className="cf-badge">{cancelCount}</span>
-              </button>
-            </div>}
             {cancelled ? (
               <div className="bd-workspace__cancel-list" ref={boardRef}>
                 {cards.cancel.length === 0 ? <div className="cf-empty">{t(active ? 'cf.board.emptyFilter' : 'cf.board.emptyCol')}</div> : cards.cancel.map((card) => (

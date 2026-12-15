@@ -15,10 +15,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { BoardKind } from '../../../shared/board-protocol'
-import { Ban, Clock, CornerDownRight, MessageCircle, MoreHorizontal, PanelRight, RotateCcw, Trash2 } from 'lucide-react'
+import { CheckCheck, CircleSlash, Clock, CornerDownRight, FolderOutput, MessageCircle, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { BoardColumnScroll } from './BoardColumnScroll'
+import { BoardCategoryHeader } from './BoardCategoryHeader'
 import {
   COLUMN_LABEL_KEY,
   COLUMN_EMPTY_ICON,
@@ -32,7 +33,6 @@ import {
   isLastColumn,
   gapsOf,
   showsBadgeFor,
-  categoryProgress,
   type RendererColumn
 } from './board-shared'
 import type { BoardCardFull as BoardCard } from './board-api'
@@ -96,6 +96,8 @@ function CardMenu({
   onDetach,
   onTrash,
   onMoveToCancel,
+  /** 结项入口：只有末列的卡有（调用方不给就不渲染这一项）。 */
+  onCloseout,
   onClose
 }: {
   anchor: HTMLElement
@@ -104,10 +106,27 @@ function CardMenu({
   onDetach: () => void
   onTrash: () => void
   onMoveToCancel: () => void
+  onCloseout?: () => void
   onClose: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const { ref, pos } = useAnchoredPopover(anchor, onClose, true)
+  /* 打开就把焦点放进第一项：菜单是 portal 到 body 末尾的，只靠 Tab 要绕整页才能到，
+     等于「键盘进不去」。Esc 已由浮层 hook 收起；这里补上「关掉后焦点回原按钮」。 */
+  useEffect(() => {
+    ref.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+    return () => anchor.focus()
+  }, [anchor, ref])
+  /* 上下键在菜单项之间移动（菜单的标准键盘行为，Enter/Space 由按钮自己处理）。 */
+  function onMenuKeyDown(e: React.KeyboardEvent<HTMLDivElement>): void {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    const items = [...(ref.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])]
+    if (items.length === 0) return
+    e.preventDefault()
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    const next = e.key === 'ArrowDown' ? (at + 1 + items.length) % items.length : (at - 1 + items.length) % items.length
+    items[next].focus()
+  }
   return createPortal(
     <div
       ref={ref}
@@ -116,6 +135,7 @@ function CardMenu({
       style={{ position: 'fixed', top: pos.top, left: pos.left }}
       /* 卡面本身 draggable；菜单是自己的浮层，禁掉拖拽起点，菜单里拖动不会拖着卡。 */
       onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={onMenuKeyDown}
     >
       {/* 只在子卡上出现：独立需求没有「归属」可移，摆一个永远灰着的项是噪音。 */}
       {inCategory && (
@@ -128,8 +148,26 @@ function CardMenu({
             onClose()
           }}
         >
-          <CornerDownRight size={13} aria-hidden />
+          {/* 移出归类用 `FolderOutput`（从文件夹里拿出），与卡面「↳ 属于 #N」的 `CornerDownRight`
+              （归属指向）区分；详情页那颗「移出」也用同一个 `FolderOutput`，动作跨页同图标。 */}
+          <FolderOutput size={13} aria-hidden />
           {t('cf.board.detachFromCategory')}
+        </button>
+      )}
+      {/* 结项：末列卡才有的流程终点。放进菜单后它是**键盘可达的 menuitem**（Tab + Enter），
+          不再依赖卡底那颗常驻按钮；它也不做破坏性动作的直接执行入口——点了进的是二次确认屏。 */}
+      {onCloseout && (
+        <button
+          type="button"
+          role="menuitem"
+          className="bd__cardmenu__item"
+          onClick={() => {
+            onCloseout()
+            onClose()
+          }}
+        >
+          <CheckCheck size={13} aria-hidden />
+          {t('cf.board.closeoutEntry')}
         </button>
       )}
       <button
@@ -154,7 +192,10 @@ function CardMenu({
             onClose()
           }}
         >
-          <Ban size={13} aria-hidden />
+          {/* 「移到已取消」用 `CircleSlash`（划掉），与「已取消」列空态图标同款
+              （`COLUMN_EMPTY_ICON.cancel`）。`Ban` 留给功能点的「不做」，两者不是同一件事：
+              一个是这张卡不做了，一个是这条功能点不采用。 */}
+          <CircleSlash size={13} aria-hidden />
           {t('cf.board.moveToCancel')}
         </button>
       )}
@@ -239,7 +280,9 @@ export function BoardColumnView({
      只在列体里换成淡色列图标 +「暂无卡片」。
      曾经的「单列空收成 44px 窄条 + 竖排列名」已彻底删除。 */
   const empty = cards.length === 0
-  const EmptyIcon = COLUMN_EMPTY_ICON[column]
+  /* 列图标：**列头与空态共用同一份映射**（`COLUMN_EMPTY_ICON`，选型按列在做的事，不按列名猜字面）。
+     以前它只在空列里出现，四列列头全是纯文字，扫一眼分不出哪列在做哪一步。 */
+  const ColumnIcon = COLUMN_EMPTY_ICON[column]
   /* 列名与滚动层（卡列表）各一个 id：列名当滚动层的可访问名，滚动层 id 给滑块 `aria-controls`。
      一列只渲染一次，用列名拼 id 足够唯一，不必 `useId`。 */
   const labelId = `bd__colname_${column}`
@@ -249,19 +292,25 @@ export function BoardColumnView({
     <section
       className={`bd__col${empty ? ' is-empty' : ''}${over ? ' is-over' : ''}`}
       onDragOver={(e) => {
-        /* preventDefault 才允许 drop；不写这行浏览器会拒绝投放。 */
+        /* preventDefault 才允许 drop；不写这行浏览器会拒绝投放。
+           **stopPropagation 必须有**：归类视图（`BoardCategoryView`）整屏是一个大落点，
+           冒泡上去会再处理一次，「拖进某列」被后一遍的「只改归属」覆盖掉（实测换列后归属被抹）。 */
         e.preventDefault()
+        e.stopPropagation()
         if (!over) setOver(true)
       }}
       onDragLeave={() => setOver(false)}
       onDrop={(e) => {
         e.preventDefault()
+        /* 同上：一次拖放只由最内层处理，外层归类容器不再接一遍。 */
+        e.stopPropagation()
         setOver(false)
         const id = e.dataTransfer.getData('text/board-card')
         if (id) onDropCard(id)
       }}
     >
       <div className="bd__colhd">
+        <ColumnIcon className="bd__colicon" size={13} strokeWidth={1.8} aria-hidden />
         <span className="bd__colname" id={labelId}>
           {t(COLUMN_LABEL_KEY[column])}
         </span>
@@ -273,7 +322,7 @@ export function BoardColumnView({
           /* 所有空列走同一种空态：淡色列图标（按列含义区分）+ 一行「暂无卡片」，列内容区垂直居中。
              没有「窄条版」了——空 1 列和空 3 列画法完全一样。 */
           <div className="bd__empty bd__empty--tall">
-            <EmptyIcon size={22} strokeWidth={1.6} aria-hidden />
+            <ColumnIcon size={22} strokeWidth={1.6} aria-hidden />
             <span>{t('cf.board.emptyCol')}</span>
           </div>
         ) : (
@@ -437,6 +486,24 @@ export function BoardCardView({
     >
       <div className="bd__cardhd">
         <span className="bd__seq">#{card.seq}</span>
+        {/* 归属（Deva-36）：**子卡才有**，压在序号右侧的弱链接 `↳#7`。
+            原来它是标题上方**独占一带**的一行（11px + 图标 + 整句「属于 #7 某某」），
+            每张子卡凭空多 16px 高，而且它重复了标题里已有的信息；
+            压进卡头后「这是谁拆出来的」仍在，卡高只随标题行数变。
+            整句仍在 title / 详情里；点它跳归类，`stopPropagation` 免得连带打开本卡。 */}
+        {parentCard && (
+          <button
+            type="button"
+            className="bd__hier"
+            title={fill(t('cf.board.kidBelongsTo'), { card: `#${parentCard.seq} ${parentCard.title}` })}
+            onClick={(e) => {
+              e.stopPropagation()
+              onOpen(parentCard.id)
+            }}
+          >
+            <CornerDownRight size={11} aria-hidden />#{parentCard.seq}
+          </button>
+        )}
         {/* 优先级放头部、紧跟序号：这是 222px 宽里最值钱的位置，用户扫一眼就知道先做哪张。 */}
         {card.priority && (
           <span className={`cf-badge bd__pri bd__pri--${card.priority.toLowerCase()}`}>
@@ -484,26 +551,6 @@ export function BoardCardView({
           <MoreHorizontal size={14} aria-hidden />
         </button>
       </div>
-      {/* 归属行（Deva-36）：**子卡才有**，写在标题正上方 —— 先读「这是哪张归类拆出来的」，
-          再读「它要做什么」。用 `↳` 而不是缩进 / 色轨：卡面只有 160~222px 宽，
-          缩进会吃掉标题的宽度，色轨又是被否掉过的画法（见 redesign/AGENTS.md 的块级提示口径）。
-          整行是个 button：点它跳归类，`stopPropagation` 免得同时触发「打开本卡详情」。 */}
-      {parentCard && (
-        <button
-          type="button"
-          className="bd__parentlink"
-          title={fill(t('cf.board.categoryJump'), { seq: String(parentCard.seq) })}
-          onClick={(e) => {
-            e.stopPropagation()
-            onOpen(parentCard.id)
-          }}
-        >
-          <CornerDownRight size={11} aria-hidden />
-          <span className="bd__parentlinktext">
-            {fill(t('cf.board.kidBelongsTo'), { card: `#${parentCard.seq} ${parentCard.title}` })}
-          </span>
-        </button>
-      )}
       <button
         type="button"
         className="bd__cardtitle"
@@ -571,33 +618,30 @@ export function BoardCardView({
           <MessageCircle size={12} />
           {card.comments.length}
         </button>
-        {/* 停滞记号（用户第 4 条）：「卡面有记号 + 能筛」两件都要。
-            颜色用 warning 而不是 danger：停滞不是错误，是「该看一眼了」。
-            **它只由换列驱动**：AI 写一堆评论也不会让它归零（见 `daysInColumn`）。 */}
-        {shownStale > 0 && (
+        {/* 底行**只有一个异常位**：停滞与最近活动都是「多久没动」，两个一起写时
+            窄列里必然折成第二行、卡高从 137 跳到 183（实测）。
+            取更重要的那个：**停滞 > 最近活动** —— 停滞由换列驱动，直接回答「需求卡住了吗」；
+            最近活动只在「有人碰过但没换列」时才补位。没上卡的那个仍在悬停提示里。 */}
+        {shownStale > 0 ? (
           <span
             className="bd__meta bd__stale"
-            title={fill(t('cf.board.staleTitle'), { n: String(shownStale) })}
+            title={
+              activityDays >= 1
+                ? `${fill(t('cf.board.staleTitle'), { n: String(shownStale) })} · ${fill(t('cf.board.activityTitle'), { at: activityLabel(card.updatedAt, t) })}`
+                : fill(t('cf.board.staleTitle'), { n: String(shownStale) })
+            }
           >
             <Clock size={12} />
             {fill(t('cf.board.staleDays'), { n: String(shownStale) })}
           </span>
-        )}
-        {/* **最近活动**：任何写入都刷新（评论 / 提交 / 改描述 / 换列）。
-            与左边停滞记号是**两个数**：左边答「需求在往前走吗」，这里答「有人在管吗」。
-            卡面只有 222px 宽，所以不加图标、只留一条淡色文字；完整说明在 hover 的 title 里。
-            **不显示「刚刚」**：卡面上一堆「刚刚」是噪音，没有信息的时刻不值得占位置——
-            这也是它和停滞记号的区别：停滞要主动提示，活动只在「有一阵没动了」时才有意义。 */}
-        {activityDays >= 1 && (
+        ) : activityDays >= 1 ? (
           <span
             className="bd__meta bd__activity"
-            title={fill(t('cf.board.activityTitle'), {
-              at: activityLabel(card.updatedAt, t)
-            })}
+            title={fill(t('cf.board.activityTitle'), { at: activityLabel(card.updatedAt, t) })}
           >
             {fill(t('cf.board.activityDays'), { n: String(activityDays) })}
           </span>
-        )}
+        ) : null}
         {/* owner 不再显示：用户删掉了「我负责的」，卡面上留一个没人看得懂的人名没有意义。 */}
       </div>
       {action === 'draft' && (
@@ -624,9 +668,10 @@ export function BoardCardView({
           </button>
         </div>
       )}
-      {/* 普通卡的流转入口。按钮文字说清「会去哪一列」，用户不用猜。 */}
+      {/* 普通卡的流转入口。按钮文字说清「会去哪一列」，用户不用猜。
+          `is-transient`：默认隐形，悬停/键盘焦点时出现（见 board.css 里的说明）。 */}
       {action === 'advance' && next && (
-        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
+        <div className="bd__cardact is-transient" onClick={(e) => e.stopPropagation()}>
           <button className="btn btn--sm btn--ghost" type="button" onClick={() => onAdvance(card.id)}>
             {fill(t('cf.board.advance'), { col: t(COLUMN_LABEL_KEY[next]) })}
           </button>
@@ -643,15 +688,8 @@ export function BoardCardView({
        * 只在 `onCloseout` 有值时渲染，而上层只对末列传它 —— 所以「只在实现中出现」
        * 是调用方的约束，不是在卡里判列名（判列名会让列序变更时这里悄悄错）。
        */}
-      {/* 结项：**列级判据在调用方**（只有末列传 `onCloseout`），卡里只管画。
-          归类视图逐列判过再传，见 `BoardCategoryView` 里的说明。 */}
-      {onCloseout && (
-        <div className="bd__cardact" onClick={(e) => e.stopPropagation()}>
-          <button className="btn btn--sm" type="button" onClick={() => onCloseout(card.id)}>
-            {t('cf.board.closeoutEntry')}
-          </button>
-        </div>
-      )}
+      {/* 结项**不再常驻卡底**：末列 9 张卡各挂一颗描边按钮，整列看起来像一排表单提交。
+          它进 ⋯ 菜单（键盘可达的 `menuitem`），列级判据仍在调用方 —— 只有末列传 `onCloseout`。 */}
       {menuOpen && menuBtnRef.current && (
         <CardMenu
           anchor={menuBtnRef.current}
@@ -660,6 +698,7 @@ export function BoardCardView({
           onDetach={() => onDetach(card.id)}
           onTrash={() => onTrash(card.id)}
           onMoveToCancel={() => onMoveToCancel(card.id)}
+          onCloseout={onCloseout ? () => onCloseout(card.id) : undefined}
           onClose={() => setMenuOpen(false)}
         />
       )}
@@ -699,6 +738,7 @@ export function BoardCardView({
 export function BoardCategoryView({
   category,
   kids,
+  progress,
   parentsOf,
   onOpen,
   onOpenComments,
@@ -709,6 +749,8 @@ export function BoardCategoryView({
   category: BoardCard
   /** 这张归类名下、进得了列的需求（已按筛选与 `childOrder` 排好）。 */
   kids: BoardCard[]
+  /** 归类标题条的进度：**未筛选**的整体进度（搜索时 `1/2` 不许变成 `1/1`）。 */
+  progress: { settled: number; total: number }
   parentsOf: Map<string, BoardCard>
   /** 拖到某一列上：把那张卡改成属于本归类并把列设成落点列。`null` = 落在空白处，只改归属。 */
   onDropCard: (id: string, column: RendererColumn | null) => void
@@ -731,12 +773,11 @@ export function BoardCategoryView({
     return map
   }, [kids])
   const empty = kids.length === 0
-  /* 归类进度：**唯一实现**是 `categoryProgress()`，左栏、标题条、详情页头部共用它。
-     这里现算一次（它依赖 `kids`，`kids` 变了就重算，所以子卡改状态后数字会跟着变）。 */
-  const progress = categoryProgress(kids)
   /* 一整屏都是落点：拖到任意位置都算「放进这个归类」。
      落到**列体**上时还要顺带把列改过去（否则卡归了这个归类、却还留在别的列里，
-     用户拖过去看不到它，会以为没成功）。落到归类头卡以外的地方按「只改归属」处理。 */
+     用户拖过去看不到它，会以为没成功）。落到列以外的地方按「只改归属」处理。
+     **代价**：内层列自己也处理 drop，所以 `BoardColumnView` 里必须 `stopPropagation`，
+     否则一次拖放会被处理两遍（先设列、再被这里按「只改归属」覆盖）。 */
   return (
     <div
       className="bd__catview"
@@ -751,49 +792,9 @@ export function BoardCategoryView({
         if (id && id !== category.id) onDropCard(id, null)
       }}
     >
-{/* 归类头：**一条通栏标题条，不是卡**（用户已拍板「改成整行标题条」）。
-              上一版这里画的是一张真卡（240px 宽），右边留一大片空白、四列还被挤到下方，
-              用户截图反馈「头卡孤零零占左上角」。现在只是一行：
-              左 `#N` + 标题（过长单行省略、`title` 兜全文），右 `N/M` 进度，底边一条分隔线。
-              **整条不可拖**：归类的进度由子卡决定，它自己不参与流程。
-              点标题 = 回这张归类的详情（与右侧那个「归类详情」按钮同一落点 `onOpenDetail`）。
-              这是**快捷方式**，用户明确认可「标题可以点啊」；它不承担「退出」的职责 ——
-              退出筛选是面包屑「‹ 全部看板」的事，两个口含义不同。 */}
-          <div className="bd__cathead">
-            <button
-              type="button"
-              className="bd__catheadbtn"
-              title={category.title}
-              onClick={() => onOpenDetail?.()}
-            >
-              <span className="bd__catheadseq">#{category.seq}</span>
-              <span className="bd__catheadtitle">{category.title}</span>
-              <span className="bd__catheadn">
-                {/* 进度**必须走 `categoryProgress()`**（`board-shared.ts:135`）：
-                    归类完成态是派生值（看子卡的 `childState`），不写 `closedAt`。
-                    这里曾自己写一套 `kids.filter(k => k.closedAt).length`，于是永远算出 `0/4`，
-                    而左栏同一个数字是 `1/4`——同一个量两套算法，必然对不上。 */}
-                {fill(t('cf.board.categoryProgress'), {
-                  done: String(progress.settled),
-                  total: String(progress.total)
-                })}
-              </span>
-            </button>
-            {/* 归类详情的**显式入口**（第十七批）。左栏点归类改成进看板视图之后，
-                详情不能再只靠「点标题条」这种暗入口 —— 用户要的是看得见的一颗按钮。
-                位置：标题条右端、进度 `N/M` 之后；样式用 `.btn`（列表里点得动的那档），
-                不用 `btn--ghost`：它是这一屏唯一的「进详情」动作，弱化到隐形的程度就白加了。 */}
-            {onOpenDetail && (
-              <button
-                type="button"
-                className="btn btn--sm bd__catheaddetail"
-                onClick={() => onOpenDetail()}
-              >
-                <PanelRight size={13} aria-hidden />
-                {t('cf.board.categoryOpenDetail')}
-              </button>
-            )}
-          </div>
+{/* 归类头（第二十二批：抽成 `BoardCategoryHeader`，主区与这里共用一份）。 */}
+          <BoardCategoryHeader category={category} progress={progress} onOpenDetail={onOpenDetail} />
+
       {/* 四列：**复用 `BoardColumnView`**，只换数据源（这张归类名下的需求）。
           列头、计数、空态、滚动条、拖放高亮全走同一份实现，不另造。 */}
       <div className="bd__cols bd__catcols">
