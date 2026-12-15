@@ -34,6 +34,7 @@ import {
   BOARD_BRIEF,
   BOARD_GUIDE,
   aggregateParentAction,
+  assignChild,
   childrenSignature,
   closeoutGate,
   createCard,
@@ -49,6 +50,7 @@ import {
   runVerification,
   setChildShelved,
   setChildState,
+  setCardType,
   setColumn,
   setColumnWithNote,
   columnMilestoneStage,
@@ -1017,6 +1019,65 @@ const fullToolSpecs: ToolSpec[] = [
       },
       required: ['cardId', 'target']
     }
+  },
+  {
+    name: 'board_set_card_type',
+    description:
+      '改一张卡的**类型**：归类（`category`，装子卡的容器）还是工作项（`item`，具体工作）。' +
+      '用于整理已有看板：把老看板里「没有 `cardType` 字段、因有子卡被读成归类」的父卡显式改成归类，' +
+      '或把标反了的卡改回来。\n\n' +
+      '**什么时候用**：要给老父卡补写 `cardType: "category"`、或把一张卡在工作项与归类之间切换。' +
+      '**别用它**改列（`board_move`）、改标题/描述（`board_update`）或改归属（`board_assign_child`）。\n\n' +
+      '**会被拒的情况（按提示补救后再调）**：\n' +
+      '· `category` → `item` 但名下还有子卡：子卡只能挂在归类下，先把它们逐张移出' +
+      '（`board_assign_child` 传 `parentId: null`）或换到另一张归类（`parentId` 传目标归类 id），再改类型。\n' +
+      '· `item` → `category` 但这张卡自己是某张归类的子卡：子卡只能是工作项、且只准一层，' +
+      '先用 `board_assign_child` 传 `parentId: null` 把它移出，再改类型。\n' +
+      '· 已结项 / 在回收站里的卡不能改（先恢复）。\n' +
+      '· `target` 快照与卡当前状态不符会被拒（`invalid-target` 核对卡号，`stale` 重新 `board_get`）。\n\n' +
+      '**幂等**：已是目标类型（且字段已显式写入）时原样返回、不写盘；老卡没有字段时设成对应类型会显式写盘。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '要改类型的卡 id（board_get / board_list / board_search 返回）。' },
+        target: BOARD_TARGET_PROP,
+        cardType: {
+          type: 'string',
+          enum: ['category', 'item'],
+          description: '目标类型：category=归类（容器，可挂子卡）/ item=工作项。'
+        }
+      },
+      required: ['cardId', 'cardType', 'target']
+    }
+  },
+  {
+    name: 'board_assign_child',
+    description:
+      '改一张卡的**归属**：把工作项挂进某张归类（`parentId` = 归类卡 id）、从归类里移出（`parentId: null`）、' +
+      '或换到另一张归类。用于整理已有看板（散卡挂回该属于的归类）或调整拆卡归属。\n\n' +
+      '**什么时候用**：给已有卡设 / 清 / 换归属。**建子卡**不用它——`board_create` 传 `parentId` 一步建好。\n\n' +
+      '**参数**：`parentId` 必传——`null` 明确表示移出归类；省略或空串会被拒（不猜你是要移出还是忘了填）。' +
+      '`target` 是**这张卡当前的**快照（`board_get` 给的五项）；参数 `parentId` 是它要挂过去的目标归类，别把两者看混。\n\n' +
+      '**会被拒的情况（按提示补救后再调）**：\n' +
+      '· 目标不是有效归类（工作项 / 老数据里无子卡的卡都不能当归类）、目标是自己或自己的子卡 → 拒绝；\n' +
+      '· 这张卡自己是归类（名下已有子卡）→ 不能再挂到别的归类下；\n' +
+      '· 目标归类还是草稿 → 先让用户确认那张归类再挂；已结项 / 回收站 → 先恢复；\n' +
+      '· 跨项目 → 不能挂。\n\n' +
+      '**效果**：挂入时排在目标归类现有子卡末尾，子卡状态缺省 `pending`（从别的归类换过来则保留原状态）、' +
+      '`draft` 跟随父卡、`column` 不变；移出会清掉 `parentId` / `childOrder` / `childState` / `shelvedAt`，' +
+      '**不删卡、不改 `draft` 与 `column`**。已在目标归类下时幂等返回、不重排。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '要改归属的卡 id（board_get / board_list / board_search 返回）。' },
+        target: BOARD_TARGET_PROP,
+        parentId: {
+          type: ['string', 'null'],
+          description: '目标归类卡 id；传 null 表示从当前归类移出（变成独立卡）。必传，不能省略或传空串。'
+        }
+      },
+      required: ['cardId', 'parentId', 'target']
+    }
   }
 ]
 
@@ -1034,10 +1095,10 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   },
   create_mcp: { brief: '把一个 MCP 服务接入 Deva：写入配置并启用。仅在用户明确想接入某个 MCP 服务时使用。' },
 
-  /* ── 看板（13 个）──
+  /* ── 看板（19 个；board_update 目前不在按需加载表里）──
    * 与 browser 同一套做法：工具表里只放一句话 + 参数骨架，完整定义与 `BOARD_GUIDE` 由 tool_search
    * 在第一次调用前给出（没查就调用会被拦下并附上用法）。理由见 `board.ts` 的 `BOARD_BRIEF` 注释：
-   * 13 个工具全量展开约 8k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
+   * 全量展开约 8k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
    *
    * 为什么全都 defer 而不用「只对长描述的几个 defer」：`tool_search` 一次可查多个，
    * 模型看到任何一个 board_* 上没写完整用法就会先查一次，查一次就拿到全部——留一半常驻会让
@@ -1060,7 +1121,10 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   board_child_state: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_milestone: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_propose_correction: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
+  board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  /* #40 已有看板迁移：改卡类型 / 设清归属，与其它 board_* 同走按需加载。 */
+  board_set_card_type: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_assign_child: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
 }
 
 export const toolSpecs: ToolSpec[] = fullToolSpecs.map((t) => {
@@ -4314,6 +4378,170 @@ async function runBoardUpdate(a: Record<string, unknown>): Promise<ToolResult> {
   return { content: `已更新 #${r.card.seq} ${r.card.title} 的${what}。${extraNote}`, summary: '已更新卡片' }
 }
 
+/**
+ * `board_set_card_type`：改一张卡的 `cardType`（#40 已有看板迁移）。
+ *
+ * 守卫全在服务层 `setCardType`（结项/回收站拒、有子卡不许降级、子卡不许升归类、幂等），
+ * 这里只做参数收窄与「之前是什么、之后是什么」的回执。
+ */
+const SET_CARD_TYPE_PARAMS = ['cardId', 'cardType', 'target'] as const
+
+async function runBoardSetCardType(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
+
+  const extras = unknownParams(a, SET_CARD_TYPE_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${SET_CARD_TYPE_PARAMS.join(' / ')}。`
+    : ''
+
+  const cardType = a.cardType
+  if (cardType !== 'category' && cardType !== 'item') {
+    return {
+      content: `cardType 只能是 category（归类）或 item（工作项），收到：${String(cardType)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const before = getCard(cardId)
+  if (!before) return { content: `没有这张卡：${cardId}`, summary: '参数无效', isError: true }
+  /* 先取快照值：服务层是原地改 cache 里的同一个对象，调完再读 before 就已经是新值了。 */
+  const beforeExplicit = before.cardType
+  const beforeKids = [...cache.values()].filter((x) => x.parentId === before.id)
+  const beforeEff = effectiveCardType(before, beforeKids.length > 0)
+  const kidsBefore = beforeKids.length
+
+  const r = setCardType(cardId, cardType, claimOf(ctx))
+  if (!r.ok) return boardFailure(r)
+
+  const toLabel = cardType === 'category' ? '归类' : '工作项'
+  if (beforeExplicit === cardType) {
+    return {
+      content: `#${r.card.seq}「${r.card.title}」的 cardType 已经是 ${cardType}（${toLabel}），未改动。${extraNote}`,
+      summary: '类型未变'
+    }
+  }
+  const hint =
+    cardType === 'category'
+      ? `接下来可以用 board_assign_child 把散卡挂到这张归类下（parentId 传 \`${r.card.id}\`）。`
+      : '它现在是工作项；要挂进归类用 board_assign_child。'
+  if (!beforeExplicit) {
+    const prevDesc =
+      beforeEff === 'category'
+        ? `之前没有 cardType 字段，因有 ${kidsBefore} 张子卡被读成归类`
+        : '之前没有 cardType 字段，按工作项显示'
+    return {
+      content: `已给 #${r.card.seq}「${r.card.title}」显式写入 cardType: ${cardType}（${toLabel}）：${prevDesc}。${hint}${extraNote}`,
+      summary: '已写入卡片类型'
+    }
+  }
+  const fromLabel = beforeExplicit === 'category' ? '归类' : '工作项'
+  return {
+    content: `已把 #${r.card.seq}「${r.card.title}」从${fromLabel}改为${toLabel}（cardType: ${cardType}）。${hint}${extraNote}`,
+    summary: '已改卡片类型'
+  }
+}
+
+/**
+ * `board_assign_child`：设 / 清 / 换一张卡的归类归属（#40 已有看板迁移）。
+ *
+ * 校验与写入全复用服务层 `assignChild`（父卡须是有效归类、不能挂自己或子卡、只准一层、
+ * 草稿父卡 forbidden、跨项目拒、幂等、移出清 parentId/childOrder/childState/shelvedAt），
+ * 这里只做 `parentId` 的显式语义校验与回执。`parentId` 缺省不当作 null：不猜是移出还是漏填。
+ */
+const ASSIGN_CHILD_PARAMS = ['cardId', 'parentId', 'target'] as const
+
+async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
+
+  const extras = unknownParams(a, ASSIGN_CHILD_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${ASSIGN_CHILD_PARAMS.join(' / ')}。`
+    : ''
+
+  if (!('parentId' in a) || a.parentId === undefined) {
+    return {
+      content:
+        'parentId 必传：要移出归类传 null，要挂入 / 换归类传归类卡 id（不能省略——不猜你是要移出还是忘了填）。' +
+        extraNote,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  if (a.parentId !== null && typeof a.parentId !== 'string') {
+    return {
+      content: `parentId 必须是归类卡 id（字符串）或 null，收到：${String(a.parentId)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  const targetPid = a.parentId === null ? null : (a.parentId as string).trim()
+  if (targetPid === '') {
+    return {
+      content: `parentId 不能是空串：要移出归类请传 null，要挂入 / 换归类请传归类卡 id。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const before = getCard(cardId)
+  if (!before) return { content: `没有这张卡：${cardId}`, summary: '参数无效', isError: true }
+  const beforePid = before.parentId && before.parentId.trim() ? before.parentId.trim() : null
+  /* 同上：服务层原地改同一个对象，移出时会删掉 shelvedAt，必须在调之前记下。 */
+  const beforeShelved = typeof before.shelvedAt === 'number'
+
+  const r = assignChild(cardId, targetPid, claimOf(ctx))
+  if (!r.ok) return boardFailure(r)
+
+  const cardLabel = (id: string | null): string => {
+    if (!id) return '（独立卡）'
+    const p = getCard(id)
+    return p ? `#${p.seq}「${p.title}」` : `\`${id}\``
+  }
+  const after = r.card
+
+  if (beforePid === targetPid) {
+    return {
+      content: targetPid
+        ? `#${after.seq}「${after.title}」已经在归类 ${cardLabel(targetPid)} 下，未改动。${extraNote}`
+        : `#${after.seq}「${after.title}」本来就是独立卡（不属于任何归类），未改动。${extraNote}`,
+      summary: '归属未变'
+    }
+  }
+  if (targetPid === null) {
+    return {
+      content:
+        `已把 #${after.seq}「${after.title}」从归类 ${cardLabel(beforePid)} 移出：` +
+        `已清 parentId / childOrder / childState / shelvedAt，卡本身保留（${after.draft ? '草稿' : '正式'}，列不变）` +
+        `${beforeShelved ? '，原搁置标记一并清除' : ''}。` +
+        `它现在是独立卡，可再用 board_set_card_type 改成归类，或用 board_assign_child 挂到别的归类。${extraNote}`,
+      summary: '已移出归类'
+    }
+  }
+  if (beforePid === null) {
+    return {
+      content:
+        `已把 #${after.seq}「${after.title}」挂到归类 ${cardLabel(targetPid)} 下：` +
+        `第 ${after.childOrder} 位，子卡状态 ${childStateLabel(after.childState ?? 'pending')}，` +
+        `draft 跟随归类（${after.draft ? '草稿' : '正式'}）。${extraNote}`,
+      summary: '已挂入归类'
+    }
+  }
+  return {
+    content:
+      `已把 #${after.seq}「${after.title}」从归类 ${cardLabel(beforePid)} 换到 ${cardLabel(targetPid)}：` +
+      `第 ${after.childOrder} 位，状态 ${childStateLabel(after.childState ?? 'pending')} 保留` +
+      `${after.shelvedAt ? '，仍处于搁置' : ''}。${extraNote}`,
+    summary: '已换归类'
+  }
+}
+
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
   browser: (a, ctx) => runBrowserTool(a, ctx),
   read_file: async (a, ctx) => {
@@ -4911,7 +5139,9 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_milestone: async (a, ctx) => runBoardMilestone(a, ctx),
   board_propose_correction: async (a, ctx) => runBoardProposeCorrection(a, ctx),
   board_create: async (a, ctx) => runBoardCreate(a, ctx),
-  board_update: async (a) => runBoardUpdate(a)
+  board_update: async (a) => runBoardUpdate(a),
+  board_set_card_type: async (a, ctx) => runBoardSetCardType(a, ctx),
+  board_assign_child: async (a, ctx) => runBoardAssignChild(a, ctx)
 }
 
 export async function executeTool(
