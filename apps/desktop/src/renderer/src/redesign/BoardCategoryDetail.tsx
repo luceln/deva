@@ -38,7 +38,7 @@
  * 640px 才读着不挤，加上左栏最小 320px 与栏间距，1100px 是两者的分界。
  */
 import { useMemo } from 'react'
-import { Boxes, ChevronLeft, Columns3, Plus } from 'lucide-react'
+import { ChevronLeft, Columns3, Layers, Plus } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { BoardCardTabs, type BoardCardTab } from './BoardCardTabs'
 import { BoardCardTags } from './BoardCardProps'
@@ -142,7 +142,7 @@ export function BoardCategoryDetail({
             <h1 className="bd__detailtitle bd__catd__title" title={card.title}>
               {/* 容器图标：一眼分出「这是一个装东西的归类」而不是一条需求。
                   区分靠结构（图标 / 概览条 / 左栏），不靠配色（用户本轮明确要求）。 */}
-              <Boxes size={22} aria-hidden className="bd__catd__titleicon" />
+              <Layers size={22} aria-hidden className="bd__catd__titleicon" />
               <span className="bd__catd__titletext">{card.title}</span>
             </h1>
           </div>

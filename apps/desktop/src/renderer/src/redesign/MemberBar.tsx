@@ -3,9 +3,9 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import {
-  AlertCircle,
+  CircleAlert,
   Loader2,
-  MessageSquare,
+  MessageCircle,
   Check,
   ChevronDown,
   ClipboardList,
@@ -130,7 +130,7 @@ export function MemberBar({
                   {done ? (
                     <ClipboardList size={12} className="cf-members__task" />
                   ) : (
-                    <AlertCircle size={12} className="cf-members__bad" />
+                    <CircleAlert size={12} className="cf-members__bad" />
                   )}
                   <span className="cf-members__text">{last.task || meta.task || t(word)}</span>
                   <span className="cf-members__time">{rel(last.at)}</span>
@@ -422,7 +422,7 @@ export function MemberAsks({
                   extra={
                     isNew ? undefined : (
                       <button type="button" className="cf-mask__open" onClick={() => live && onOpenMember(sid)}>
-                        <MessageSquare size={12} />
+                        <MessageCircle size={12} />
                         {t('cf.member.viewLog')}
                       </button>
                     )

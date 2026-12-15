@@ -15,7 +15,7 @@
  * 颜色只用 token：--success 能合、--warning 撞上问题与先不合。
  */
 import { useState } from 'react'
-import { AlertTriangle, Check, ChevronDown, ChevronRight } from 'lucide-react'
+import { TriangleAlert, Check, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
 import type { MemberReport } from '../../../../shared/chat-protocol'
 import './member-report-card.css'
@@ -63,7 +63,7 @@ export function MemberReportCard({
             纯汇报（is-quiet）复用 `is-done` 的中性卡面。 */}
         <div className={`autotaskcard autotaskcard--card${deciding ? '' : ' is-done'}`}>
           <div className="autotaskcard__chead">
-            {deciding ? <AlertTriangle size={15} /> : <Check size={15} />}
+            {deciding ? <TriangleAlert size={15} /> : <Check size={15} />}
             <span className="autotaskcard__kind">{t('cf.hf.kind')}</span>
             {/* 卡头只留标题：成员名由外层 .cf-msg__head 显示，卡头再写一遍就重复了。 */}
             <span className="autotaskcard__ctitle" title={report.title}>

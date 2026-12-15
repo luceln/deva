@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Download, ExternalLink, Loader2, RefreshCw, RotateCw } from 'lucide-react'
+import { TriangleAlert, CheckCircle2, Download, ExternalLink, Loader2, RefreshCw, RotateCw } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { RELEASES_URL, type UpdateState } from '../../../shared/update'
 
@@ -111,7 +111,7 @@ export function UpdateSection(): React.JSX.Element {
     return (
       <div className="cf-update">
         <div className="cf-update__status is-error">
-          <AlertTriangle size={13} />
+          <TriangleAlert size={13} />
           {failedDownload ? t('settings.update.downloadFailed') : t('settings.update.checkFailed')}
         </div>
         <p className="cf-update__hint cf-update__hint--mono">{state.message}</p>

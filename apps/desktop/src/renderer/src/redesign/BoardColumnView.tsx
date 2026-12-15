@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { BoardKind } from '../../../shared/board-protocol'
-import { CheckCheck, CircleSlash, Clock, CornerDownRight, FolderOutput, MessageCircle, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react'
+import { CheckCheck, CircleSlash, Clock, CornerDownRight, FolderOutput, MessageSquare, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { BoardColumnScroll } from './BoardColumnScroll'
@@ -615,7 +615,7 @@ export function BoardCardView({
             onOpenComments(card.id)
           }}
         >
-          <MessageCircle size={12} />
+          <MessageSquare size={12} />
           {card.comments.length}
         </button>
         {/* 底行**只有一个异常位**：停滞与最近活动都是「多久没动」，两个一起写时

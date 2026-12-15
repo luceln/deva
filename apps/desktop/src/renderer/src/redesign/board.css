@@ -26,7 +26,7 @@
  * **圆角**：列 `--radius-lg`(12) / 卡 `--radius`(8) / chip 与按钮 `--radius-sm`(6) /
  * 进度条与滚动条按高度取半。嵌套时内层 = 外层 − 内距（Ludi-Herry 同心圆角口径）。
  *
- * **间距**：列距 12、列内距 8、卡内距 10、卡内 gap 6、行内 gap 8。
+ * **间距**：列距 12、列内距 8、卡内距 10/12（上下 10、左右 12）、卡内 gap 8、行内 gap 8。
  * 与 design-system §1.5 一致（`--space-*` + 事实刻度 6/10/2），不再引入第四个裸值。
  *
  * **边框与阴影**：一律 1px `--border`；面板与卡片**无阴影**（层级靠
@@ -640,58 +640,8 @@
   min-width: 0;
   min-height: 0;
 }
-/* ── 顶部一行：主区的「标题行」＋窗口拖拽区（第十八批）──
- *
- * **照会话页 `.cf-conv__head` 抄**（`redesign.css:1087`）：同一高度档、同一条底边线、
- * 同样右留 140px 给系统窗口控件（`.is-mac` 下窗口控件在左上角，右侧不用让）。
- * 用户原话是「类似会话左上角那个角色名位置」，指的是主区最顶 `y=0` 那一行。
- *
- * ### 为什么不再用「padding-top 让位 + 绝对定位 DragBar」
- *
- * 上一版 `.bd__main` 有 `padding-top: 40px`，`<DragBar/>` 被绝对定位进那块 padding
- * （`top: 0; height: 40px`），底边线挂在拖拽条自己的 `border-bottom` 上。
- * 那套的唯一目的是「40px 既是让位留白、又是拖拽区」，代价是这 40px **不可放内容** ——
- * 于是 tab 只能落在下一行（y=40），离「会话页角色名那一行」差一整行。
- * 现在 head 进文档流：让位、拖拽、放 tab、画底边线，四件事同一块。
- *
- * ### 底边线只有这一条
- *
- * 用户要求「看板也仿会话页面的样式，一条横线分割」，指右侧内容区顶部那条线。
- * 它原来挂在拖拽条上（落在 y=40），现在挂在 head 自己的 `border-bottom`（落在 head 下沿），
- * 与会话页 `.cf-conv__head` 同一个 token `var(--border)`。
- * `.has-overlay-buttons .bd__main > .cf-dragbar` 那条旧规则已删除，不留两套。
- *
- * **40px 是硬值**：主进程 `titleBarOverlay.height` 同数；不用 `env(titlebar-area-height)`
- * ——本项目没有 web app manifest，Chromium 不进 window-controls-overlay 模式，`env()` 全返 fallback。
- */
-.bd__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  /* 右侧留出系统原生窗口控件（min/max/close 叠加区，约 138px）的位置；整条头部作为拖拽区。 */
-  /* 左内距取 `--space-3`（12px）而**不是**会话页的 `--space-4`（16px）：
-     下面 `.bd__cols` 的左内距是 12px，tab 要跟列头的左缘对齐（会话页左侧没有列，
-     所以那边用 16 无所谓；这里差 4px 就看得出「tab 比列头往外挪了一点」）。 */
-  padding: 6px 140px 6px var(--space-3);
-  /* **高度与会话页那行逐像素一致**（实测 `.cf-conv__head` 46 = 8 + 29 + 8 + 1）。
-     会话页的按钮 29px，这里的 `.cf-seg` 32px —— 若照抄 `--space-2` 上下各 8px，
-     这条头会变成 49px，换屏时那条横线会往下跳 3px。所以上下各收 2px，再钉 `min-height`
-     把 46 固定住：内容再怎么变（tab 文案换语言变宽变窄）都不动这条线。 */
-  min-height: 46px;
-  border-bottom: 1px solid var(--border);
-  -webkit-app-region: drag;
-  flex: none;
-}
-/* macOS 窗口控件在左上角，右侧无需让位。 */
-.is-mac .bd__head {
-  padding-right: var(--space-4);
-}
-/* head 里所有可点元素都要 `no-drag`：`-webkit-app-region: drag` 会吃掉子元素的鼠标事件，
-   不写这一条 tab 点不动（整条都在拖窗口）。 */
-.bd__head .cf-seg,
-.bd__head .cf-seg__opt {
-  -webkit-app-region: no-drag;
-}
+/* 旧板头 .bd__head（46px）已随旧壳一起删除：主屏页头由 .bd-workspace__head（40px）承担，
+   它的 46 与各页头的 40/36/44 没有消费者，留着只会让人误以为还在用。 */
 
 /* 一列：宽度取「设置值」与「可用宽度均分四列」中的**较小值**。
  *
@@ -710,9 +660,9 @@
  * 所以减 `3×gap` 就是四列的总可用宽度。CSS 自己算，窗口缩放时不需要
  * resize 监听、不重渲染、不会出现「量完还没来得及更新」的一帧错位。
  *
- * **下限 160px**：设置允许的最小列宽。再窄卡面就装不下标题 + 状态一行
- * （`bd__kid` 在 160px 下状态已经要换行），所以宁可出现横向滚动也不压到 160 以下。
- * `max()` 把下限兜住；窗口窄到连 160×4 都放不下时，`.bd__cols` 本来就 `overflow:auto`，
+ * **下限 200px**（#36 P1-2）：与列宽设置三档（200 / 240 / 280）的最小档对齐，不再自造 160。
+ * 窄于 200 时标题 + 状态一行必然换行、卡面看起来像被压扁，宁可横向滚动。
+ * `max()` 把下限兜住；窗口窄到连 200×4 都放不下时，`.bd__cols` 本来就 `overflow:auto`，
  * 滚动条自然出现 —— 这是极限情况下的正确退路，不是缺陷。
  */
 .bd__col {
@@ -724,7 +674,7 @@
      **除数必须等于实际列数**：上一版留着五列实验的 `(100% - 48px) / 5`，四列时
      每列只拿到 1/5 宽度，右侧凭空空出 214px（1441 实测），列也窄得卡面只能塞下截断标题。
      窄窗放不下时由 `.bd__cols` 的 `overflow:auto` 横向滚动兜底。 */
-  width: max(160px, min(var(--bd-col-w, 240px), (100% - 36px) / 4));
+  width: max(200px, min(var(--bd-col-w, 240px), (100% - 36px) / 4));
   flex: none;
   min-height: 0;
   background: var(--bg-panel);
@@ -770,7 +720,13 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 9px 10px;
+  /* 头高并轨（#36 P0-3）：页头 40 / 归类头 40 / 详情顶 44 不变，列头收到 36。
+     8+8 内距 + 20 行高 = 36；内距左右 12 与 `.bd__cols`、工具条同一条轨道。 */
+  padding: 8px 12px;
+  line-height: 20px;
+  /* `height` 而不是 `min-height`：border-box 下 8+20+8+1(border)=37，`min-height:36` 会被
+     内容撑到 37；钉死 36 让这条与 40/40/44 同一把尺。 */
+  height: 36px;
   border-bottom: 1px solid var(--border);
   flex: none;
 }
@@ -942,8 +898,8 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  /* 图标与文字间距 8~10px（用户给的区间，取 9 落中间）。 */
-  gap: 9px;
+  /* 图标与文字间距 10px（事实刻度；原 9 不在刻度上，#36 P1-1 清掉）。 */
+  gap: 10px;
   padding: var(--space-4) var(--space-3);
 }
 /* 图标单独一条：`inline-flex + align-items` 让图标和它的行盒居中对齐，
@@ -962,10 +918,11 @@
 .bd__card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  /* 卡内间距对齐刻度（#36 P1-1）：上下 10（事实刻度）、左右 12（与列头 8/12、列内距同轨道）。 */
+  gap: 8px;
   /* 卡底「推进」是绝对定位的浮起一层（见 `.bd__cardact.is-transient`），需要卡做定位上下文。 */
   position: relative;
-  padding: 9px 10px;
+  padding: 10px 12px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -1101,7 +1058,12 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   min-width: 0;
+  /* 行高钉 16（#36 P2-5）：元信息里 svg 12、文本 11px 各自的行盒原在 17/19 混排，
+     差 2px 的基线肉眼可见。统一 16px 行盒 + svg `display:block` 消掉这段差。 */
+  line-height: 16px;
   font-size: 11px;
+  /* 等宽数字：评论数与「N 天」变化时行宽不抖。 */
+  font-variant-numeric: tabular-nums;
   color: var(--fg-subtle);
   /* 右端留 4px 给浮起的推进按钮（`.bd__cardact.is-transient`），
      否则它出现时会压住「最近活动」那一小段。**这一条原来在文件另一处重复定义过**，
@@ -1109,11 +1071,18 @@
   padding-right: 4px;
 }
 /* 图标 + 数字用 flex 对齐（redesign/AGENTS.md：图标在 block 容器里 vertical-align 不够）。 */
+.bd__cardft svg {
+  display: block;
+  flex: none;
+}
 .bd__meta {
   display: inline-flex;
   align-items: center;
   gap: 3px;
   flex: none;
+  /* 悬停时底行元信息要让位给浮起的「推进」按钮（规则在 `.bd__cardact.is-transient` 旁），
+     这里给透明度一个同节奏的过渡，避免瞬间闪没。 */
+  transition: opacity 0.12s ease;
 }
 /* 评论数是卡面上唯一的「深链」：点它打开详情、直接停在「评论」页签。
    用 `<button>` 承载（可点语义 + 键盘可达），此处抹掉按钮默认外观，让它看起来仍是元信息。 */
@@ -1136,9 +1105,11 @@
   outline: none;
   box-shadow: 0 0 0 2px var(--accent-tint);
 }
-/* 优先级徽标：三档递减。
-   P0 用 danger（最紧），P1 用 warning，P2 用 muted。
-   不造新颜色——三档都取自 tokens.css 既有语义色，明暗两套自动翻转。 */
+/* 优先级徽标：三档递减（#36 P1-4）。
+   P0 用 danger（最紧）；**P1 / P2 统一中性灰**（P1 `--fg-muted`、P2 `--fg-subtle`），
+   不再用 `--warning` 黄——黄色在这一屏只留给停滞 / 异常（`.bd__stale`、`.bd__kpi__n.is-warn`）。
+   原来 P1 黄与「停滞 6 天」黄同屏并排，读起来像同一类警报（依据 desktop-agent-ui：
+   仅一个强调色，状态 Badge 收敛中性灰）。 */
 .bd__pri {
   font-variant-numeric: tabular-nums;
 }
@@ -1149,8 +1120,8 @@
   font-weight: 700;
 }
 .cf-badge.bd__pri--p1 {
-  color: var(--warning);
-  border-color: var(--warning);
+  color: var(--fg-muted);
+  border-color: var(--border);
   background: transparent;
 }
 .cf-badge.bd__pri--p2 {
@@ -1159,7 +1130,7 @@
   background: transparent;
 }
 
-/* 标签行：最多 2 个 + 「+N」，不换行。222px 卡宽里塞不下更多（实测）。 */
+/* 标签行：最多 1 个 + 「+N」，不换行。卡宽 140px 内还要给优先级/状态徽标让位（#36 P0-2）。 */
 .bd__tags {
   display: flex;
   align-items: center;
@@ -1186,9 +1157,25 @@
   color: var(--fg-muted);
   font-weight: 400;
 }
+/* 卡面标签行的「+N」：**可点**的 button（点了打开折叠标签浮层，不是只读）。
+   与 `.bd__tag` 同形（浅底、小圆角）；必须自带完整按钮重置——
+   上一轮把与详情共用的 `.bd__tagmore` 规则加了 `.bd__tagbox` 前缀后，这条只剩 color，
+   卡面 +N 就退回原生按钮（灰底 outset 边框，实测截图里一块灰方块）。 */
 .bd__tagmore {
   flex: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
   color: var(--fg-subtle);
+  padding: 1px 6px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.bd__tagmore:hover {
+  color: var(--fg);
 }
 
 /* ---------------------------- 层级标识（Deva-36） ---------------------------- */
@@ -1885,7 +1872,10 @@ button.bd__fptext {
 .bd__cardact.is-transient {
   position: absolute;
   right: 8px;
-  bottom: 7px;
+  /* 与底行垂直居中对齐：底行 17px 高，按钮 32px 高（含 padding/border），
+     按钮中心要落在底行中心上（实测底行中心距卡底 ~17.5px）。原来的 `bottom:7px`
+     把按钮整体顶到 y413-444，约盖住底行（y426-443）整整一条。 */
+  bottom: 2px;
   z-index: 1;
   padding: 2px;
   border-radius: var(--radius-sm);
@@ -1897,10 +1887,30 @@ button.bd__fptext {
   pointer-events: none;
   transition: opacity 0.12s ease;
 }
+/* 按钮左侧的渐隐过渡带：不透明底会硬切掉底行文字，加一段 10px 的渐变让边缘不刺眼。 */
+.bd__cardact.is-transient::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 100%;
+  width: 10px;
+  background: linear-gradient(to left, var(--bg-elevated), transparent);
+  pointer-events: none;
+}
 .bd__card:hover .bd__cardact.is-transient,
 .bd__card:focus-within .bd__cardact.is-transient {
   opacity: 1;
   pointer-events: auto;
+}
+/* 按钮出现时把底行元信息（评论数 / 停滞 / 最近活动）藏起来、连同指针一起关掉：
+   两层文字重叠才是「压住卡底」的观感来源；藏掉一层以后按钮就等于替换了底行右侧，
+   底行高度仍是 17px（不占流），卡高不会跳。
+   `:focus-within` 也带上：键盘 Tab 进卡片时，底行要同样给按钮让位。 */
+.bd__card:hover .bd__cardft .bd__meta,
+.bd__card:focus-within .bd__cardft .bd__meta {
+  opacity: 0;
+  pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .bd__cardact.is-transient {
@@ -2012,6 +2022,13 @@ button.bd__fptext {
   flex: 1;
   min-height: 0;
   min-width: 0;
+  /* 详情页自己的宽度是布局断点的正确参照：检查栏 500px 与整页 1200px 是两种排布，
+     原先按视口宽（@media）判断，检查栏在 1500 窗口里永远走「宽」分支（#36 P1-2）。
+     同时 `container-type` 让 `@container bd-detail (max-width: …)` 能按 pane 宽度收折。 */
+  container: bd-detail / inline-size;
+  /* 顶左边界（#36 P2-6）：整页详情贴左侧与主区之间只有 1px 细线（不用整块阴影——那像弹窗）；
+     检查栏态由外层 `.is-inspection` 的向左投影负责浮层感（见 board-workspace.css）。 */
+  border-left: 1px solid var(--border);
 }
 .bd__detailscroll {
   flex: 1;
@@ -3192,7 +3209,7 @@ button.bd__fptext {
    这一块会到 ~180px。**这个取舍是有意的**：窄窗下信息完整（三行属性 + 四项指标
    全部可读、不折行、不横向滚动）比省那 20px 高更重要。判据因此是
    「不横向溢出、不出现横向滚动条、属性与指标都完整可读」，不是高度数字。 */
-@media (max-width: 860px) {
+@container bd-detail (max-width: 860px) {
   .bd__props {
     flex-direction: column;
     align-items: stretch;
@@ -4849,6 +4866,13 @@ button.bd__fptext {
   padding: 0 20px;
   min-width: 0;
 }
+/* 归类详情的三段（标签行 / 概览条 / 两栏）与卡详情共用同一横向内距 20，
+   窄容器时由下方 `@container bd-detail (max-width: 980px)` 一起收到 12（#36）。 */
+.bd__catd__tagswrap,
+.bd__catd__ovwrap,
+.bd__catd__cols {
+  padding: 0 20px;
+}
 .bd__dtitlewrap {
   padding-top: 16px;
 }
@@ -5055,13 +5079,17 @@ button.bd__fptext {
   opacity: 1;
 }
 
-/* 窄窗（≤980px，与详情页既有断点一致）：页签栏继续横向滚，内容区 padding 收窄，
-   避免 900px 列 + 左右 20px 在 600px 窗口上溢出。 */
-@media (max-width: 980px) {
+/* 窄容器（≤980px，与详情页既有断点一致）：页签栏继续横向滚，内容区 padding 收窄，
+   避免 900px 列 + 左右 20px 在 600px 窗口上溢出。
+   按 `.bd__detailwrap` 的容器宽判断（#36 P1-2：布局断点不用 @media，改容器查询）。 */
+@container bd-detail (max-width: 980px) {
   .bd__dtitlewrap,
   .bd__metrics,
   .bd__kpiwrap,
-  .bd__dtabwrap {
+  .bd__dtabwrap,
+  .bd__catd__tagswrap,
+  .bd__catd__ovwrap,
+  .bd__catd__cols {
     padding-left: 12px;
     padding-right: 12px;
   }
@@ -5425,7 +5453,8 @@ button.bd__fptext {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 9px 0;
+  /* 上下 10（事实刻度；原 9 不在刻度上，#36 P1-1 清掉）。 */
+  padding: 10px 0;
   border-bottom: 1px solid var(--border);
 }
 .bd__archiverow:last-child {
@@ -6133,7 +6162,6 @@ button.bd__fptext {
  */
 .bd__catd__tagswrap {
   flex: none;
-  padding: 0 20px;
   min-width: 0;
 }
 .bd__catd__tagswrap .bd__pcell--tags {
@@ -6152,7 +6180,6 @@ button.bd__fptext {
 /* ── 概览条 ── */
 .bd__catd__ovwrap {
   flex: none;
-  padding: 0 20px;
   min-width: 0;
 }
 .bd__catd__ov {
@@ -6218,7 +6245,6 @@ button.bd__fptext {
   display: flex;
   align-items: flex-start;
   gap: var(--space-4);
-  padding: 0 20px;
   min-width: 0;
   flex: 1;
   min-height: 0;
@@ -6338,9 +6364,10 @@ button.bd__fptext {
   min-height: 0;
 }
 
-/* ── 窄窗（< 1100px）：单栏纵向堆叠，子卡在上、页签在下 ──
-   900px 窗口下两栏会让右栏正文只剩 400px 左右，中文一行十来个字，读不下去。 */
-@media (max-width: 1100px) {
+/* ── 窄容器（≤1100px）：单栏纵向堆叠，子卡在上、页签在下 ──
+   容器宽 900px 时两栏会让右栏正文只剩 400px 左右，中文一行十来个字，读不下去。
+   按 `.bd__detailwrap` 的容器宽判断（#36 P1-2）。 */
+@container bd-detail (max-width: 1100px) {
   .bd__catd__cols {
     flex-direction: column;
     align-items: stretch;
@@ -6469,4 +6496,17 @@ button.bd__fptext {
   align-items: flex-start;
   gap: 8px;
   margin: 12px 0 4px;
+}
+
+/* ══════════════════════ 徽标档位：看板作用域统一（#36 P0-2）══════════════════════
+ * 基础 `.cf-badge` 是 10.5px（redesign.css:3844），低于 design-system §五之二「徽标最小 11px」。
+ * 一屏几十个徽标时，这半像素就是「密密麻麻」的直接来源。
+ * 作用域写 `.bd-workspace`（BoardWorkspace 根 `<main class="cf-conv bd-workspace">`）——
+ * 看板没有 `.bd` 这个根类（旧壳删掉后就没有了），写成 `.bd .cf-badge` 不会命中。
+ * 只在看板作用域覆盖：其它页面的徽标档位另有裁决，要改得单独议。
+ * 放文件末尾、只设 font-size 与 padding —— 双类规则（`.cf-badge.bd__pri--*`）的
+ * font-size/padding 都未声明，不会被这里压掉；配色/边框各自仍生效。 */
+.bd-workspace .cf-badge {
+  font-size: 11px;
+  padding: 1px 6px;
 }

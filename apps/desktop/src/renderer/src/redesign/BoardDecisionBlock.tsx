@@ -45,7 +45,7 @@
  * - `rejected`（已驳回）：**从没定过**，提议当场就被否，可以「重新考虑」回 `proposed`。
  */
 import { Fragment, useState } from 'react'
-import { AlertTriangle, ChevronRight } from 'lucide-react'
+import { TriangleAlert, ChevronRight } from 'lucide-react'
 import type { BoardColumn, BoardDecision } from '../../../shared/board-protocol'
 import { absoluteTime, COLUMN_LABEL_KEY, formatDate } from './board-shared'
 import { useI18n } from '../i18n/i18n'
@@ -892,7 +892,7 @@ export function BoardDecisionBlock({
           `依据已失效，建议退回 X` + 一个按钮；**点了才真退**，不自动动卡。 */}
       {rollback && !readOnly && (
         <div className="cf-setrow__note--warn bd__rollback">
-          <AlertTriangle size={12} />
+          <TriangleAlert size={12} />
           <span className="bd__rollbacktext">
             {fill(t('cf.board.rollbackSuggestion'), {
               target: t(COLUMN_LABEL_KEY[rollback.target])

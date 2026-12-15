@@ -13,6 +13,8 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  /* 工具条 / 取消列表的窄宽折行按内容区自己的宽判断（#36 P1-2：布局断点不用 @media）。 */
+  container: bd-ws / inline-size;
 }
 .bd-workspace.is-detail { grid-column: 2 / -1; }
 .bd-workspace__head {
@@ -126,7 +128,9 @@
   width: 500px;
   max-width: 100%;
   background: var(--bg);
-  box-shadow: var(--shadow);
+  /* 浮层口径（#36 P2-6）：只向左投影，像「从右边滑出的面板」；
+     用整块 `--shadow`（0 8px 30px 全向投影）会让它看着像弹窗。 */
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.18);
 }
 .bd-workspace__detail > .bd__detailwrap {
   flex: 1 1 auto;
@@ -134,6 +138,8 @@
   min-width: 0;
   min-height: 0;
 }
+/* 检查栏自己已有向左投影（见 `.is-inspection`），内层详情不再叠一条 1px 左边界线。 */
+.bd-workspace__detail.is-inspection .bd__detailwrap { border-left: 0; }
 .bd__expand { margin-left: auto; }
 .bd-workspace.is-detail .bd-workspace__detail,
 .bd-workspace__detail.is-full { flex: 1 1 auto; width: 100%; border-left: 0; }
@@ -171,7 +177,8 @@
   font-weight: 500;
 }
 .bd__sidefoot { flex: none; }
-@media (max-width: 620px) {
+/* 窄容器：搜索独占一行、取消行纵排（原 `@media (max-width: 620px)`，改按内容区宽，#36 P1-2）。 */
+@container bd-ws (max-width: 620px) {
   .bd-workspace__toolbar { align-items: stretch; }
   .bd-workspace__search { flex-basis: 100%; max-width: none; }
   .bd-workspace__cancel-row { align-items: stretch; flex-direction: column; }

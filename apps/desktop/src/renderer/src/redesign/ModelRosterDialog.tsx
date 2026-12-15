@@ -32,7 +32,7 @@
  * - 结果摘要只放页脚预留出的这一行，不插在表格与授权块之间（那会把两者一起往下顶）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check } from 'lucide-react'
+import { TriangleAlert, Check } from 'lucide-react'
 import { Modal } from '../components/Modal'
 import { useToast } from '../components/ToastProvider'
 import { Select, type SelectEntry } from '../components/Select'
@@ -484,7 +484,7 @@ export function ModelRosterDialog({
                             /* 行内只放短标签（整句 26 个字塞进 11px 的小字里，宽窗也只剩省略号，窄窗更读不出）；
                                完整句子走 title —— 它指向具体动作，不能省。 */
                             <span className="mr__status is-invalid" title={t(`cf.modelSwap.kind.${kind}`)}>
-                              <AlertTriangle size={11} aria-hidden />
+                              <TriangleAlert size={11} aria-hidden />
                               <span className="mr__statustext">{t(`cf.modelRoster.kindShort.${kind}`)}</span>
                             </span>
                           ) : r.running ? (
@@ -598,7 +598,7 @@ export function ModelRosterDialog({
           <span className={`mr__footsum${hasFailed ? ' is-warn' : ''}`} role="status" aria-live="polite">
             {summary ? (
               <>
-                {hasFailed && <AlertTriangle size={12} aria-hidden />}
+                {hasFailed && <TriangleAlert size={12} aria-hidden />}
                 {summary}
               </>
             ) : busy ? (

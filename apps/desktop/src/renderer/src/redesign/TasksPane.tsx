@@ -3,7 +3,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import {
-  AlertTriangle,
+  TriangleAlert,
   CalendarClock,
   ChevronRight,
   Clock,
@@ -872,7 +872,7 @@ export function TaskFormModal({
             <div className={`cf-schedprev${scheduleInvalid ? ' is-invalid' : ''}`}>
               {scheduleInvalid ? (
                 <>
-                  <AlertTriangle size={13} />
+                  <TriangleAlert size={13} />
                   <span>{t('tasks.previewInvalid')}</span>
                 </>
               ) : preview && preview.ok ? (
@@ -912,7 +912,7 @@ export function TaskFormModal({
           {/* 提交失败（主进程校验未过）：复用日程预览的红字行就地提示，弹窗保持打开。 */}
           {err && (
             <div className="cf-schedprev is-invalid">
-              <AlertTriangle size={13} />
+              <TriangleAlert size={13} />
               <span>{t(err)}</span>
             </div>
           )}

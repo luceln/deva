@@ -44,7 +44,7 @@
  * **回执成功就重新拉一遍卡**，让重开效果由数据驱动。
  */
 import { useMemo, useState } from 'react'
-import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
+import { TriangleAlert, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill, SortSeg } from './shell-common'
 import { commentHasEvidence, relativeTime } from './board-shared'
@@ -282,13 +282,13 @@ export function BoardCommentThread({
                 </div>
                 {emptyWarn && (
                   <div className="cf-setrow__note--warn">
-                    <AlertTriangle size={12} />
+                    <TriangleAlert size={12} />
                     {t('cf.board.commentEmpty')}
                   </div>
                 )}
                 {blocked.length > 0 && (
                   <div className="cf-setrow__note--warn">
-                    <AlertTriangle size={12} />
+                    <TriangleAlert size={12} />
                     {fill(t('cf.board.commentBlocked'), { names: blocked.join(', ') })}
                   </div>
                 )}

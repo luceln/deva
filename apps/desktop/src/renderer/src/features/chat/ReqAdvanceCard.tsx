@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import {
   ArrowRight,
-  ArrowRightLeft,
+  MoveRight,
   Check,
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
@@ -78,7 +78,7 @@ export function ReqAdvanceCard({
     return (
       <div className="autotaskcard autotaskcard--dismissed">
         <span className="autotaskcard__icon">
-          <ArrowRightLeft size={16} />
+          <MoveRight size={16} />
         </span>
         {/* stale 与「先不动」共用 held 外观，但显示各自那句：过期要说清「没推进」。 */}
         <span className="autotaskcard__done-text">
@@ -93,7 +93,7 @@ export function ReqAdvanceCard({
     return (
       <div className="autotaskcard autotaskcard--card is-done">
         <div className="autotaskcard__chead">
-          <ArrowRightLeft size={15} />
+          <MoveRight size={15} />
           <span className="autotaskcard__kind">{t('cf.board.advanceKind')}</span>
           <span className="autotaskcard__ctitle">
             #{block.seq} {block.title}
@@ -117,7 +117,7 @@ export function ReqAdvanceCard({
   return (
     <div className="autotaskcard autotaskcard--card">
       <div className="autotaskcard__chead">
-        <ArrowRightLeft size={15} />
+        <MoveRight size={15} />
         <span className="autotaskcard__kind">{t('cf.board.advanceKind')}</span>
         <span className="autotaskcard__ctitle">
           #{block.seq} {block.title}

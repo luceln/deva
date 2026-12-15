@@ -18,7 +18,7 @@ import {
   CheckCircle2,
   XCircle,
   Loader2,
-  AlertTriangle,
+  TriangleAlert,
   Info,
   MessageCircleQuestion,
   Bot,
@@ -69,11 +69,12 @@ import {
   UsersRound,
   BookOpen,
   LayoutGrid,
-  KanbanSquare,
+  SquareKanban,
   SearchCheck,
   GitCommitHorizontal,
   Gavel,
-  ArrowRightLeft,
+  Repeat2,
+  MoveRight,
   MessageSquarePlus,
   FolderPlus,
   FilePlus2,
@@ -158,20 +159,20 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   member_stop: { key: 'memberStop', icon: CircleStop },
   member_status: { key: 'memberStatus', icon: UsersRound },
   // #44：AI 按任务把一个成员换到更合适的模型（服务层按授权开关判定）。
-  set_member_model: { key: 'setMemberModel', icon: ArrowRightLeft },
+  set_member_model: { key: 'setMemberModel', icon: Repeat2 },
   read_main: { key: 'readMain', icon: MessagesSquare },
   report_to_main: { key: 'reportToMain', icon: Forward },
   reply_task: { key: 'replyTask', icon: MessageSquareReply },
   // 看板工具（主进程 board 服务）：时间轴与 tool_search 卡片显示中文名，图标按语义挑。
   board_projects: { key: 'boardProjects', icon: LayoutGrid },
-  board_list: { key: 'boardList', icon: KanbanSquare },
+  board_list: { key: 'boardList', icon: SquareKanban },
   board_get: { key: 'boardGet', icon: FileText },
   board_search: { key: 'boardSearch', icon: SearchCheck },
   board_decisions: { key: 'boardDecisions', icon: Lightbulb },
   board_comment: { key: 'boardComment', icon: MessageSquarePlus },
   board_resolve: { key: 'boardResolve', icon: CheckCircle2 },
   board_link_commit: { key: 'boardLinkCommit', icon: GitCommitHorizontal },
-  board_move: { key: 'boardMove', icon: ArrowRightLeft },
+  board_move: { key: 'boardMove', icon: MoveRight },
   board_propose_decision: { key: 'boardProposeDecision', icon: Gavel },
   board_create: { key: 'boardCreate', icon: FolderPlus },
   /*
@@ -836,7 +837,7 @@ export function BlockView({
   // error：红色图标 + 红色报错原文一行（文案由主进程按界面语言生成；原文为空时兜底「出错了」）
   return (
     <div className="msg__error">
-      <AlertTriangle size={14} />
+      <TriangleAlert size={14} />
       <span className="msg__error-text">{block.message || t('chat.error')}</span>
     </div>
   )

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { FolderOpen, ExternalLink } from 'lucide-react'
+import { FolderSearch } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { useWorktree } from '../store/worktree'
 import type { WorktreeRootView } from '../../../shared/worktree-protocol'
@@ -176,7 +176,7 @@ export function WorktreeRootSetting(): React.JSX.Element {
             onClick={startEdit}
             disabled={editing || loading || saving}
           >
-            <FolderOpen size={13} />
+            <FolderSearch size={13} />
             {t('cf.wt.rootChange')}
           </button>
           <button
@@ -225,7 +225,7 @@ export function WorktreeRootSetting(): React.JSX.Element {
             {shownPath}
           </code>
           <button type="button" className="btn btn--sm btn--ghost" onClick={open} disabled={!view}>
-            <ExternalLink size={13} />
+            <FolderSearch size={13} />
             {t('cf.wt.rootOpen')}
           </button>
         </div>

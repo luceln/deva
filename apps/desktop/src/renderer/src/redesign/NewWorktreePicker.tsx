@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Check, GitBranch, Loader2 } from 'lucide-react'
+import { TriangleAlert, Check, GitBranch, Loader2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import type {
   WorktreeCreateFail,
@@ -683,7 +683,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
       {/* 失败：按 reason 给可点替代（不看文案——文案不是协议） */}
       {fail && (
         <div className="wtpick__err" role="alert">
-          <AlertTriangle size={14} />
+          <TriangleAlert size={14} />
           <div>
             <div>{fail.message}</div>
             {fail.reason === 'path-exists' && (
@@ -702,7 +702,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
       {/* dirty 只警示不拦截：黄字说明，主按钮照样可点 */}
       {dirty > 0 && (
         <div className="wtpick__warn">
-          <AlertTriangle size={14} />
+          <TriangleAlert size={14} />
           <div>
             <div>{t('cf.wtpick.dirty').replace('{n}', String(dirty))}</div>
             <div className="wtpick__warnsub">{t('cf.wtpick.dirtySub')}</div>
@@ -711,7 +711,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
       )}
       {tooMany && (
         <div className="wtpick__warn">
-          <AlertTriangle size={14} />
+          <TriangleAlert size={14} />
           <div>{t('cf.wtpick.many').replace('{n}', String(ready?.check.existingCount ?? 0))}</div>
         </div>
       )}

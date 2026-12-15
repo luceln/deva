@@ -10,7 +10,7 @@ import {
   ShieldCheck,
   Loader2,
   RotateCcw,
-  AlertTriangle,
+  TriangleAlert,
   ChevronLeft,
   ChevronRight,
   Pencil,
@@ -154,7 +154,7 @@ export function ModelSettings(): React.JSX.Element {
           </span>
         </span>
         <span className="provider-row__aside">
-          {p.enabled && !hasKey(p.id) && <AlertTriangle className="provider-row__warn" size={14} />}
+          {p.enabled && !hasKey(p.id) && <TriangleAlert className="provider-row__warn" size={14} />}
           <ChevronRight size={16} />
         </span>
       </button>
@@ -462,7 +462,7 @@ export function ModelSettings(): React.JSX.Element {
           {/* 已启用但未配置密钥 → 提醒（本地 Ollama 之类可无钥，此处仅作提示不阻断） */}
           {selectedProvider.enabled && !hasKey(selectedProvider.id) && (
             <div className="provider-warn">
-              <AlertTriangle size={13} />
+              <TriangleAlert size={13} />
               {t('models.keyMissingWarn')}
             </div>
           )}

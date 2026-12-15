@@ -5,7 +5,7 @@
  * 列表自己滚动；打开时把当前模型滚到可见范围中间。
  */
 import { useLayoutEffect, useRef } from 'react'
-import { Check, Layers } from 'lucide-react'
+import { Check, Boxes } from 'lucide-react'
 import type { ModelDef, Provider } from '../mock/models'
 import { useI18n } from '../i18n/i18n'
 
@@ -95,7 +95,7 @@ export function ModelMenu({
       */}
       {onOpenRoster && (
         <button type="button" className="cf-mp__roster" onClick={onOpenRoster}>
-          <Layers size={13} aria-hidden />
+          <Boxes size={13} aria-hidden />
           <span>{t('cf.modelRoster.entry')}</span>
         </button>
       )}

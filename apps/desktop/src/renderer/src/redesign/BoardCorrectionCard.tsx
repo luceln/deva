@@ -14,7 +14,7 @@
  * 「操作失败」，也不假装成功——「已迁移」只有在 `ok` 时才会说。
  */
 import { useState } from 'react'
-import { ArrowRightLeft, Check } from 'lucide-react'
+import { Check, FolderInput } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import { fillVars } from '../features/chat/req-cards-shared'
@@ -89,7 +89,7 @@ export function BoardCorrectionCard({
   return (
     <div className="autotaskcard autotaskcard--card">
       <div className="autotaskcard__chead">
-        <ArrowRightLeft size={15} />
+        <FolderInput size={15} />
         <span className="autotaskcard__kind">{t('cf.board.correctionKind')}</span>
         <span className="autotaskcard__ctitle">
           #{source?.seq ?? '?'} → #{target?.seq ?? '?'}

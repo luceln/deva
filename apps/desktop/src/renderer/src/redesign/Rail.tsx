@@ -3,7 +3,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  AlarmClock,
+  CalendarClock,
   Archive,
   ArchiveRestore,
   ArrowLeft,
@@ -14,7 +14,7 @@ import {
   FolderMinus,
   Globe,
   Check,
-  LayoutGrid,
+  Columns3,
   ListChecks,
   ListFilter,
   MessageCircle,
@@ -171,7 +171,7 @@ export function IconRail({
         aria-current={tab === 'tasks'}
         onClick={() => onTab('tasks')}
       >
-        <AlarmClock size={20} />
+        <CalendarClock size={20} />
       </button>
       <button
         className={`cf-navbtn${tab === 'board' ? ' is-active' : ''}`}
@@ -181,7 +181,7 @@ export function IconRail({
         aria-expanded={tab === 'board' && !boardFullWidth ? !boardSideCollapsed : undefined}
         onClick={() => onTab('board')}
       >
-        <LayoutGrid size={20} />
+        <Columns3 size={20} />
       </button>
       <div className="cf-spacer" />
       <button
@@ -1291,7 +1291,7 @@ function ThreadRow({
                       : t('cf.tabTasks')
                   }
                 >
-                  <AlarmClock size={13} />
+                  <CalendarClock size={13} />
                 </span>
               )}
               {/* 开着内置浏览器的网页。地球是满圆，比闹钟显大，缩 1px 让两者观感一致 */}

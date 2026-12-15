@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import {
-  AlertTriangle,
+  TriangleAlert,
   Archive,
   FolderSearch,
   HardDrive,
@@ -189,7 +189,7 @@ export function WorktreePane(): React.JSX.Element {
 
       {error && (
         <div className="cf-wt__err" role="alert">
-          <AlertTriangle size={14} />
+          <TriangleAlert size={14} />
           <span>{t('cf.wt.loadFailed').replace('{msg}', error)}</span>
         </div>
       )}
@@ -197,7 +197,7 @@ export function WorktreePane(): React.JSX.Element {
       {/* 记录文件读坏了：`items` 为空不代表没有工作区，必须说清楚，否则用户以为工作区都没了 */}
       {snapshot?.storeUnreadable && (
         <div className="cf-wt__err" role="alert">
-          <AlertTriangle size={14} />
+          <TriangleAlert size={14} />
           <span>{t('cf.wt.storeUnreadable')}</span>
         </div>
       )}
