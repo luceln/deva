@@ -149,6 +149,30 @@ export {
   updateCard
 } from './board-card'
 
+// ── 推进门 / 完成门（#51，board-gates + board-advance） ─────────────────────
+
+/*
+ * 纯函数判定在 `board-gates.ts`，唯一的「向前推进」写入口在 `board-advance.ts`。
+ * 这里只做转发，让外部调用方仍从看板门面取（同 `recordGaps` 的理由）。
+ */
+export {
+  advanceCard,
+  advancePreview,
+  failedGates,
+  isCategoryCard,
+  type AdvanceCardOpts
+} from './board-advance'
+export {
+  ADVANCE_GATE_COLUMNS,
+  evaluateAdvance,
+  evaluateAdvanceTargets,
+  evaluateGate,
+  formatAdvanceBlockReport,
+  formatGateLines,
+  gatesBetween,
+  type AdvanceCheck,
+} from './board-gates'
+
 // ── 认领（board-claim） ─────────────────────────────────────────────────────
 
 export {

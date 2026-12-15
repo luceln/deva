@@ -240,7 +240,15 @@ async function runChild(scenario) {
 
   // ── advance：确认推进 → wake:true 通知 ─────────────────────────────────────
   if (scenario === 'advance') {
-    writeBoard([card(CARD, 1, { column: 'clarify' })])
+    /* #51 推进门：clarify → building 的 building 门要求已有 confirmed 决策。 */
+    writeBoard([
+      card(CARD, 1, {
+        column: 'clarify',
+        decisions: [
+          { id: 'd1', conclusion: '方案确认', reason: 'r', scope: 's', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: NOW }
+        ]
+      })
+    ])
     const s = seedSession()
     M.propose.registerReqProposal(s, 'tu-a', {
       kind: 'reqadvance',
@@ -346,7 +354,16 @@ async function runChild(scenario) {
 
   // ── ipc：用户拖卡换列（board-ipc 人工入口）→ 一条合并通知 ─────────────────
   if (scenario === 'ipc') {
-    writeBoard([card(CARD, 1, { column: 'clarify', sessionId: SID })])
+    /* #51 推进门：clarify → planned 的 planned 门要求已有 confirmed 决策。 */
+    writeBoard([
+      card(CARD, 1, {
+        column: 'clarify',
+        sessionId: SID,
+        decisions: [
+          { id: 'd1', conclusion: '方案确认', reason: 'r', scope: 's', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: NOW }
+        ]
+      })
+    ])
     seedSession()
     lock()
     M.ipc.registerBoardIpc(() => M.stub.__test.makeWindow('main'))

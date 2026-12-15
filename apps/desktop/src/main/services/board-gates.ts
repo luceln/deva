@@ -1,0 +1,155 @@
+/**
+ * 看板的**纯函数门禁**（#51）：推进门（逐列硬证据）与完成门（结项条件）。
+ *
+ * 不 import store、不读盘、不写盘——判定只吃一张 `BoardCard`，因此能被服务层、工具层、
+ * 结项确认卡与 `board_get` 的缺口提示共用一份口径（`closeoutGate` 与 `board_get` 禁止两套说法）。
+ *
+ * 证据门槛是**服务层强制**的：`advanceCard`（唯一向前写入口）与 `closeoutGate` 都会调这里；
+ * 界面 / 工具层的预检只是把同一份结果展示出来，不是放行依据。
+ */
+import type {
+  BoardAdvanceGate,
+  BoardAdvanceTarget,
+  BoardCard,
+  BoardColumn
+} from '../../shared/board-protocol'
+import { BOARD_COLUMN_ORDER } from '../../shared/board-protocol'
+import { missingCoreRecords } from './board-record-gaps'
+
+/** 需要硬证据才能进入的三列；`clarify` 是起点，`cancel` 是旁路终点，都不设门。 */
+export const ADVANCE_GATE_COLUMNS: readonly BoardColumn[] = ['clarified', 'planned', 'building'] as const
+
+export interface AdvanceCheck {
+  ok: boolean
+  gates: BoardAdvanceGate[]
+  maxReachable: BoardColumn | null
+}
+
+function snippet(text: string, max = 36): string {
+  const s = String(text ?? '').trim().replace(/\s+/g, ' ')
+  return s.length > max ? `${s.slice(0, max)}…` : s
+}
+
+/** 单道门的证据判定。 */
+export function evaluateGate(card: BoardCard, column: BoardColumn): BoardAdvanceGate {
+  if (column === 'clarified') {
+    const top = (card.comments ?? []).filter((c) => !c.parentId && !c.systemNote)
+    const open = top.filter((c) => c.resolved !== true)
+    if (open.length === 0) {
+      return {
+        column,
+        ok: true,
+        evidence: [top.length > 0 ? `一级评论 ${top.length} 条全部已解决` : '没有未解决的一级评论'],
+        missing: []
+      }
+    }
+    const sample = open.slice(0, 3).map((c) => c.id).join('、')
+    return {
+      column,
+      ok: false,
+      evidence: [`一级评论 ${top.length} 条，其中 ${open.length} 条未解决`],
+      missing: [`还有 ${open.length} 条未解决的一级评论（${sample}${open.length > 3 ? ' 等' : ''}）`]
+    }
+  }
+
+  if (column === 'planned' || column === 'building') {
+    const decisions = card.decisions ?? []
+    const confirmed = decisions.filter((d) => d.status === 'confirmed')
+    const proposed = decisions.filter((d) => d.status === 'proposed')
+    if (confirmed.length > 0) {
+      const last = confirmed[confirmed.length - 1]
+      const prefix = column === 'building' ? '方案确认证据仍成立：' : ''
+      return {
+        column,
+        ok: true,
+        evidence: [`${prefix}已有 ${confirmed.length} 条 confirmed 决策（${snippet(last.conclusion)}）`],
+        missing: []
+      }
+    }
+    const missing =
+      proposed.length > 0
+        ? [`方案确认只有 ${proposed.length} 条 proposed，还没有 confirmed 决策`]
+        : decisions.length > 0
+          ? [`现有 ${decisions.length} 条决策都不是 confirmed（没有有效方案确认）`]
+          : ['还没有方案决策，至少需要 1 条 confirmed 决策']
+    return { column, ok: false, evidence: [], missing }
+  }
+
+  return { column, ok: true, evidence: ['该列不设推进门'], missing: [] }
+}
+
+/** 从 `card.column` 推进到 `target` 需要依次通过的门（不含起点，含目标）。 */
+export function gatesBetween(card: BoardCard, target: BoardColumn): BoardAdvanceGate[] {
+  const fromIdx = BOARD_COLUMN_ORDER.indexOf(card.column)
+  const toIdx = BOARD_COLUMN_ORDER.indexOf(target)
+  if (fromIdx < 0 || toIdx <= fromIdx) return []
+  const out: BoardAdvanceGate[] = []
+  for (let i = fromIdx + 1; i <= toIdx; i++) {
+    const col = BOARD_COLUMN_ORDER[i]
+    if (ADVANCE_GATE_COLUMNS.includes(col)) out.push(evaluateGate(card, col))
+  }
+  return out
+}
+
+/** 当前列到目标列的逐门判定 + 最远可达列（不自动降级，只指出能走到哪）。 */
+export function evaluateAdvance(card: BoardCard, target: BoardColumn): AdvanceCheck {
+  const gates = gatesBetween(card, target)
+  const { maxReachable } = evaluateAdvanceTargets(card)
+  return { ok: gates.length > 0 && gates.every((g) => g.ok), gates, maxReachable }
+}
+
+/**
+ * 所有 `> 当前列` 的合法目标列及逐门结果，外加 `maxReachable`。
+ * 归类卡（由调用方识别）不参与列推进，这里只按列计算纯证据。
+ */
+export function evaluateAdvanceTargets(card: BoardCard): {
+  targets: BoardAdvanceTarget[]
+  maxReachable: BoardColumn | null
+} {
+  const fromIdx = BOARD_COLUMN_ORDER.indexOf(card.column)
+  if (fromIdx < 0) return { targets: [], maxReachable: null }
+  const targets: BoardAdvanceTarget[] = []
+  let maxReachable: BoardColumn | null = card.column
+  for (let i = fromIdx + 1; i < BOARD_COLUMN_ORDER.length; i++) {
+    const to = BOARD_COLUMN_ORDER[i]
+    const gates: BoardAdvanceGate[] = []
+    for (let j = fromIdx + 1; j <= i; j++) {
+      const col = BOARD_COLUMN_ORDER[j]
+      if (ADVANCE_GATE_COLUMNS.includes(col)) gates.push(evaluateGate(card, col))
+    }
+    const ok = gates.every((g) => g.ok)
+    targets.push({ to, ok, gates })
+    if (ok) maxReachable = to
+  }
+  return { targets, maxReachable }
+}
+
+/** 逐门清单（✓/✗ + 证据 / 缺口），给工具回执、错误消息与强推记录共用。 */
+export function formatGateLines(gates: readonly BoardAdvanceGate[]): string[] {
+  const lines: string[] = []
+  for (const g of gates) {
+    const mark = g.ok ? '✓' : '✗'
+    const label = `${g.column}`
+    const facts = g.ok ? g.evidence : g.missing
+    lines.push(`${mark} ${label}${facts.length ? `：${facts.join('；')}` : ''}`)
+    if (g.ok && g.evidence.length === 0) lines[lines.length - 1] = `${mark} ${label}`
+    if (!g.ok && g.evidence.length > 0) {
+      lines.push(`  现状：${g.evidence.join('；')}`)
+    }
+  }
+  return lines
+}
+
+/** 推进被拦时的完整回执正文（含每道门、缺口事实与 `maxReachable`）。 */
+export function formatAdvanceBlockReport(
+  target: BoardColumn,
+  check: AdvanceCheck
+): string {
+  const lines = formatGateLines(check.gates)
+  const tail = `maxReachable: ${check.maxReachable ?? '无'}`
+  return [
+    `推进到「${target}」被证据门拦下（证据不齐，整列拒绝，未做任何写入）：`,
+    ...lines,
+    tail
+  ].join('\n')
+}

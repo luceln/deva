@@ -65,6 +65,8 @@ import {
   type RecordGap
 } from './board'
 import { resolveCommitChecked } from './board-commits'
+import { advanceCard } from './board-advance'
+import { evaluateAdvance, formatAdvanceBlockReport } from './board-gates'
 import { assertBoardTarget } from './board-target'
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
@@ -3490,6 +3492,31 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
   const targetIdx = BOARD_COLUMN_ORDER.indexOf(column)
   const fromIdx = from ? BOARD_COLUMN_ORDER.indexOf(from) : -1
   const isRollback = fromIdx >= 0 && targetIdx >= 0 && targetIdx < fromIdx
+  const isForward = !!before && fromIdx >= 0 && targetIdx > fromIdx
+
+  /*
+   * #51 推进门：向前推进前先逐门校验证据（服务层 `advanceCard` 还会强制一次，这里提前把
+   * 每道门 ✓/✗、缺口事实与 `maxReachable` 放进回执，方便模型判断该补什么）。
+   * 证据不齐 → **整体拒绝目标列**，不自动降级、不出 F 卡、不写盘。
+   * 归类卡（`effectiveCardType === 'category'`）不占列，不接受列推进。
+   */
+  if (isForward && before) {
+    if (effectiveCardType(before, allCards().some((c) => c.parentId === before.id)) === 'category') {
+      return {
+        content: `#${before.seq}「${before.title}」是归类卡（不占列），不按列推进；进度由子卡汇总，不需要 board_move。`,
+        summary: '归类卡不能按列推进',
+        isError: true
+      }
+    }
+    const check = evaluateAdvance(before, column)
+    if (!check.ok) {
+      return {
+        content: formatAdvanceBlockReport(column, check),
+        summary: '推进门证据不齐',
+        isError: true
+      }
+    }
+  }
 
   /*
    * 需求卡提议（M2-F）：**目标列是开启中的质量门时，不调 `setColumn`、只登记 F 提议**。
@@ -3540,7 +3567,11 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
           caller,
           claimOf(ctx)
         )
-      : setColumn(cardId, column, false, caller, claimOf(ctx), { reason })
+      : isForward
+        ? /* #51 所有向前推进走唯一写入口 `advanceCard`（质量门全关时直接落盘；证据已在上方预检，
+             服务层还会再强制一次）。 */
+          advanceCard(cardId, column, caller, { reason, claimFrom: claimOf(ctx) })
+        : setColumn(cardId, column, false, caller, claimOf(ctx), { reason })
   if (!r.ok) {
     // 把 forbidden 翻成模型能照做的说明，而不是让它原样重试同一个动作。
     if (r.reason === 'forbidden') {
@@ -3955,7 +3986,8 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
     }
 
   /*
-   * **结项准入**：与 `board-card.ts` 的 `closeoutCard` 共用 `closeoutGate`（子卡结算完 + 留痕齐）。
+   * **结项准入**：与 `board-card.ts` 的 `closeoutCard` 共用 `closeoutGate`（子卡结算完 + #51 结项条件：
+   * 决策 / 验收 / 提交、pass 验收、build / cr / verify 阶段里程碑）。
    *
    * 两条路必须都查：这里拦的是「AI 提议一张别结的卡」（用户点了确认才在 `closeoutCard` 撞同一个墙，
    * 那时他已经点了按钮，体验更差）；`closeoutCard` 拦的是「人 / 脚本直接拖过去」。

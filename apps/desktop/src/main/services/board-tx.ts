@@ -54,18 +54,22 @@ let snapshotImpl: (() => BoardSnapshot) | null = null
 let restoreImpl: ((s: BoardSnapshot) => void) | null = null
 
 /**
- * 事务快照。三个字段**缺一不可**：
+ * 事务快照。四个字段**缺一不可**：
  *
  *  - `cards`：写入口改的是 `cache` 里的**对象本身**（`c.title = …`），不是替换对象，
  *    所以必须深拷贝——浅拷贝一份 Map 出来，改的仍是同一批对象，回滚等于没回滚；
  *  - `projects`：同理（改项目名 / 归档态是就地改对象）；
  *  - `lastSeq`：`createCard` 会 `nextSeq()`。不回滚它，一次失败的事务会永久吃掉一个序号
- *    （`seq` 不复用的约定见 `nextSeq()`），卡号出现空洞。
+ *    （`seq` 不复用的约定见 `nextSeq()`），卡号出现空洞；
+ *  - `cardContentHashes`：`persist()` 按「内容哈希有没有变」决定 `revision++`。不回滚它，
+ *    失败事务已经把新哈希记进内存却还原了卡内容，下一次成功落盘会误判「内容没变」，
+ *    `revision` 少加一次（#51 推进门事务回归时发现）。
  */
 export interface BoardSnapshot {
   cards: Map<string, BoardCard>
   projects: Map<string, BoardProject>
   lastSeq: number
+  cardContentHashes: Map<string, string>
 }
 
 /** 由 `board-store.ts` 在模块尾部调用一次（依赖方向：store → tx，本文件不 import store）。 */

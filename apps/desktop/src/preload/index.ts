@@ -45,6 +45,8 @@ import { importApi } from './import'
 import { backupApi } from './backup'
 import { worktreeApi } from './worktree'
 import type {
+  BoardAdvancePreview,
+  BoardAdvanceResult,
   BoardCard,
   BoardCardCreate,
   BoardCardDetailPatch,
@@ -1329,6 +1331,24 @@ const api = {
       dragged: boolean
     ): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:set-column', cardId, column, dragged),
+    /**
+     * 推进预检（#51，只读，不写板）：返回当前卡的逐门证据（`gates`）、所有 `> 当前列` 的
+     * 合法目标（`targets`）与 `maxReachable`；传 `to` 时附带该目标的 `gatesOk`。
+     * 归类卡 / 已结项 / 回收站卡返回 `ok:false` 与 `message`。
+     */
+    advanceCheck: (cardId: string, to?: BoardColumn): Promise<BoardAdvancePreview> =>
+      ipcRenderer.invoke('taskboard:advance-check', cardId, to),
+    /**
+     * 人类带缺口强推（#51）：界面先展示缺口，用户确认后再调。
+     * 服务层走同一 `advanceCard` 入口（caller 恒为人类），把这次缺口写进一条系统记录
+     * （`systemNote: 'advance-force'`）并一次性落盘。证据齐时与普通推进等价。
+     */
+    advanceForce: (
+      cardId: string,
+      column: BoardColumn,
+      dragged = false
+    ): Promise<BoardAdvanceResult> =>
+      ipcRenderer.invoke('taskboard:advance-force', cardId, column, dragged),
     /**
      * 换列 + 记一条退回依据，**一次落盘、一次广播**。
      *

@@ -858,7 +858,7 @@ installTxBackend({
     for (const [id, c] of cache) cards.set(id, structuredClone(c))
     const projects = new Map<string, BoardProject>()
     for (const [id, p] of projectCache) projects.set(id, structuredClone(p))
-    return { cards, projects, lastSeq }
+    return { cards, projects, lastSeq, cardContentHashes: new Map(cardContentHashes) }
   },
   /*
    * 还原：**原地换内容**（`clear` + 重新 `set`），不换 Map 引用——`cache` 是 `export const`，
@@ -870,5 +870,7 @@ installTxBackend({
     projectCache.clear()
     for (const [id, p] of s.projects) projectCache.set(id, p)
     lastSeq = s.lastSeq
+    cardContentHashes.clear()
+    for (const [id, h] of s.cardContentHashes) cardContentHashes.set(id, h)
   }
 })

@@ -581,6 +581,9 @@ function reqCardBlock(
       from: seed.from,
       to: seed.to,
       basis: seed.basis,
+      /* #51 逐门证据与合法目标（旧边车没有这两个键 → 重建出的块也不带，界面按缺省处理）。 */
+      ...(seed.gates ? { gates: seed.gates } : {}),
+      ...(seed.targets ? { targets: seed.targets } : {}),
       status: status === 'pending' ? 'pending' : status === 'done' ? 'done' : 'held',
       ...(entry.error ? { error: entry.error } : {})
     }

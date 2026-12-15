@@ -20,6 +20,7 @@ import {
   updateCard
 } from './board-card'
 import { claimCardByHuman, unclaimCard } from './board-claim'
+import { advanceCard, advancePreview } from './board-advance'
 import { assignChild, setChildShelved, setChildState } from './board-child'
 import { addFeature, removeFeature, setFeatureStatus, setFeatureText, toggleFeature } from './board-features'
 import { getSession } from './chat-store'
@@ -60,7 +61,10 @@ import {
   updateProject
 } from './board-project'
 import {
+  BOARD_COLUMN_ORDER,
   BOARD_HUMAN_CALLER,
+  type BoardAdvancePreview,
+  type BoardAdvanceResult,
   type BoardCard,
   type BoardCardCreate,
   type BoardCardDetailPatch,
@@ -122,12 +126,12 @@ import {
  *
  * 没有 `sessionId`（卡没人管 / 会话已删）→ `queueBoardNotice` 自己返回 `false`，无副作用。
  */
-function noticeAfter<T extends BoardWriteResult<BoardCard>>(
+function noticeAfter<T extends { ok: boolean; card?: BoardCard; reason?: string }>(
   r: T,
   build: (card: BoardCard) => { text: string; wake: boolean }
 ): T {
-  const card = (r as { card?: BoardCard }).card
-  const reason = (r as { reason?: string }).reason
+  const card = r.card
+  const reason = r.reason
   if (card && (r.ok || reason === 'write-failed')) queueBoardNotice(card.sessionId, build(card))
   return r
 }
@@ -413,7 +417,49 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     'taskboard:set-column',
     (_e, cardId: string, column: BoardColumn, dragged: boolean): BoardWriteResult<BoardCard> => {
       const from = getCard(cardId)?.column
-      const r = setColumn(cardId, column, dragged, BOARD_HUMAN_CALLER)
+      const fromIdx = from ? BOARD_COLUMN_ORDER.indexOf(from) : -1
+      const toIdx = BOARD_COLUMN_ORDER.indexOf(column)
+      /*
+       * #51：所有**向前推进**统一走 `advanceCard`（逐门证据 + 一次落盘；证据不齐整体拒绝，
+       * 返回的 message 已含每道门 ✓/✗、缺口事实与 `maxReachable`）。回退 / 取消 / 同列仍走
+       * `setColumn`（保留 AI 一格限制与旧调用口径）。
+       */
+      const r =
+        from && fromIdx >= 0 && toIdx > fromIdx
+          ? advanceCard(cardId, column, BOARD_HUMAN_CALLER, { dragged })
+          : setColumn(cardId, column, dragged, BOARD_HUMAN_CALLER)
+      return noticeAfter(r, (card) => ({
+        text: from ? textMove(card, from, column) : textMoveTo(card, column),
+        wake: false
+      }))
+    }
+  )
+  /*
+   * 推进预检（#51，只读）：给界面列出当前卡的逐门证据、所有 `> 当前列` 的合法目标
+   * （`targets`）与 `maxReachable`，不写盘、不出卡。与 `set-column` 拖动失败时的 message
+   * 同口径（都来自 `board-gates.ts`）。
+   */
+  ipcMain.handle(
+    'taskboard:advance-check',
+    (_e, cardId: string, to?: BoardColumn): BoardAdvancePreview => advancePreview(cardId, to)
+  )
+  /*
+   * 人类带缺口强推（#51）：界面先展示缺口、用户确认后再调这里。
+   *
+   * 与 `taskboard:set-column` 必须分开：普通拖动不允许带缺口，强推要显式表达「用户看过缺口
+   * 仍然确认」，服务层 `advanceCard(force:true)` 会把这次缺口写进一条 `systemNote: 'advance-force'`
+   * 的系统记录并一次性落盘。caller 恒为人类（`BOARD_HUMAN_CALLER`）。
+   */
+  ipcMain.handle(
+    'taskboard:advance-force',
+    (
+      _e,
+      cardId: string,
+      column: BoardColumn,
+      dragged = false
+    ): BoardAdvanceResult => {
+      const from = getCard(cardId)?.column
+      const r = advanceCard(cardId, column, BOARD_HUMAN_CALLER, { dragged, force: true })
       return noticeAfter(r, (card) => ({
         text: from ? textMove(card, from, column) : textMoveTo(card, column),
         wake: false

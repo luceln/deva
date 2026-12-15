@@ -80,7 +80,11 @@ const mkCard = (o) => ({
   id: o.id, seq: o.seq ?? 1, title: o.title ?? 'QA-gate 卡', kind: o.kind ?? 'req',
   column: o.column ?? 'clarify', projectId: o.projectId ?? 'p1', draft: o.draft ?? false,
   createdAt: 1700000000000, updatedAt: 1700000000000, enteredColumnAt: 1700000000000,
-  comments: [], decisions: [], claims: [], creator: { id: 'user', name: '本机用户' }
+  comments: o.comments ?? [], claims: [], creator: { id: 'user', name: '本机用户' },
+  /* #51 推进门：进 planned / building 要有 confirmed 决策。需要验缺口时用 o.decisions 覆盖。 */
+  decisions: o.decisions ?? [
+    { id: 'd-qa', conclusion: '方案已确认', reason: '判据夹具', scope: 'qa', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: 1700000000000 }
+  ]
 })
 
 function writeHome(cards, settings) {

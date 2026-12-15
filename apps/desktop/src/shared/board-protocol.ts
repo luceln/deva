@@ -405,8 +405,13 @@ export interface BoardSettings {
   /**
    * **质量门开关**（M2-F，用户「你给配置，可开可关质量门」）。
    *
-   * 三列各自独立。**开着的列**：AI 调 `board_move` 把卡推到它时，**不落盘**、只出一张 F 卡
-   * （`reqadvance`）等用户点「确认推进」；**关着的列**：AI 推过去直接 `setColumn` 落盘、不出 F 卡。
+   * 三列各自独立。**开着的列**：AI 调 `board_move` 把卡往前推、且**经过区间内任一列开着**时，
+   * **不落盘**、只出一张 F 卡（`reqadvance`）等用户点「确认推进」；**经过区间全关**：AI 推过去
+   * 直接经 `advanceCard` 落盘、不出 F 卡。
+   *
+   * ⚠️ **开关只决定要不要弹 F 卡确认，不决定要不要校验证据**（#51）。`board_move` / 确认 F 卡 /
+   * 人类拖拽一律走 `advanceCard`，逐列硬证据不齐时整体拒绝目标列——关掉质量门只是不用人工多点一次
+   * 确认，不是跳过澄清 / 决策门槛。
    *
    * 为什么做成配置而不是写死「三列全开门」：方案原意是「每一格往前都是质量门、都要人确认」，
    * 但这是**产品节奏**问题而非安全边界——有的项目想让 AI 一路推到底。开关让用户按项目调，
@@ -526,7 +531,7 @@ export interface BoardComment {
    *
    * 取值即留痕类型；将来加别的系统留痕时照这个形状加枚举值，不要另开字段。
    */
-  systemNote?: 'rollback'
+  systemNote?: 'rollback' | 'advance-force'
   /**
    * 评论类型。**可选，缺省按 `'note'` 解释**（老数据没有这个键）。
    *
@@ -536,7 +541,7 @@ export interface BoardComment {
    *
    * ## 与 `systemNote` 的关系（不合并）
    *
-   * `systemNote` 是**细分的系统事件种类**（目前只有 `'rollback'`），`kind === 'event'` 是它的
+   * `systemNote` 是**细分的系统事件种类**（`rollback` 按建议退回依据 / `advance-force` 人类带缺口强推记录），`kind === 'event'` 是它的
    * 上位类别。二者语义不同：`systemNote` 回答「这条是不是系统代笔」，`kind` 回答「这条是什么
    * 种类的内容」。将来 `event` 会有多种 `systemNote` 之外的值，所以不能拿一个字段兼作两件事。
    *
@@ -1248,6 +1253,56 @@ export type BoardWriteResult<T> =
       reason: 'not-found' | 'invalid-target' | 'write-failed' | 'invalid' | 'forbidden' | 'conflict'
       message?: string
       card?: T
+    }
+
+/**
+ * 推进门的一道门（#51）：进某一列之前必须成立的硬证据。
+ *
+ * `evidence` 是「凭什么通过」/`missing` 是「还缺什么事实」——两条都给人看也回灌给 AI。
+ * 判定是纯函数（`main/services/board-gates.ts`），服务层强制；工具层 / 界面只是预检展示。
+ */
+export interface BoardAdvanceGate {
+  /** 这道门对应要进入的列（`clarified` / `planned` / `building`）。 */
+  column: BoardColumn
+  ok: boolean
+  evidence: string[]
+  missing: string[]
+}
+
+/** 一个合法目标列（`> 当前列`）的逐门结果（供 F 卡列选择与预检界面）。 */
+export interface BoardAdvanceTarget {
+  to: BoardColumn
+  ok: boolean
+  gates: BoardAdvanceGate[]
+}
+
+/**
+ * 推进预检结果（`taskboard:advance-check`）：只读、不写板。
+ *
+ * `ok` 只表示预检本身成功（卡存在、不是归类卡、`to` 合法）；证据齐不齐看 `gatesOk` 与
+ * `targets[].ok`。这样界面可以先拿 `advanceCheck(cardId)` 画出所有可选目标与 `maxReachable`。
+ */
+export interface BoardAdvancePreview {
+  ok: boolean
+  gatesOk: boolean
+  from?: BoardColumn
+  to?: BoardColumn
+  gates: BoardAdvanceGate[]
+  targets: BoardAdvanceTarget[]
+  maxReachable: BoardColumn | null
+  message?: string
+}
+
+/** `advanceCard` 的回执（成功带逐门证据，失败带缺口事实与 `maxReachable`）。 */
+export type BoardAdvanceResult =
+  | { ok: true; card: BoardCard; gates: BoardAdvanceGate[]; forced?: boolean }
+  | {
+      ok: false
+      reason: 'not-found' | 'invalid-target' | 'write-failed' | 'invalid' | 'forbidden' | 'conflict'
+      message?: string
+      card?: BoardCard
+      gates?: BoardAdvanceGate[]
+      maxReachable?: BoardColumn | null
     }
 
 /**

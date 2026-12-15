@@ -19,6 +19,7 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { closeoutGate } from './board-child'
+import { transaction } from './board-tx'
 /* 换列自动回刷里程碑：只借「纯内存追加」那一个函数（落盘仍由本文件的 `persist()` 统一做）。 */
 import { appendMilestone } from './board-milestone'
 import {
@@ -638,35 +639,41 @@ export function setColumn(
    */
   opts?: { reason?: string }
 ): BoardWriteResult<BoardCard> {
-  const g = applySetColumn(cardId, column, dragged, caller, claimFrom)
-  if (!g.card) return g.reject
-  const c = g.card
   /*
-   * ## 往前推进自动回刷一条里程碑
-   *
-   * 换列是**事实**、不需要判断，是里程碑最该自动化的部分（用户 2026-12 原话：
-   * 「看板留痕，也是总要我提醒，有时记得有时记不得」）。靠模型自觉写，主线时间线就会时有时无。
-   *
-   * **只在往前推进时写**：退回是 AI 该在评论里写依据的动作（见 `setColumnWithNote`），
-   * 这里自动记一条「退回」反而会把原因淹掉。
-   *
-   * **与换列同一次 `persist()`**：不在这里调 `addMilestone`——它自己会再落盘、再广播一次，
-   * 别的窗口会先看到「列变了、时间线没动」。所以走 `appendMilestone`（纯内存追加），
-   * 落盘失败与换列一起报 `write-failed`，不会出现「列变了但没人知道」。
+   * 包事务（#51）：`persist()` 返回 false 时内存改动整体还原并返回 `write-failed`。
+   * 原先 `if (!persist()) return write-failed` 只报错不回滚，界面看到「列没变」但内存/广播是
+   * 新列，下次广播又跳回去。
    */
-  const stage = g.forward ? columnMilestoneStage(column) : undefined
-  if (stage) {
-    const reason = typeof opts?.reason === 'string' ? opts.reason.trim() : ''
-    appendMilestone(c, {
-      stage,
-      title: `推进到『${BOARD_COLUMN_LABEL[column] ?? column}』`,
-      detail: reason || (isHuman(caller) ? '用户拖动换列，未附说明' : 'AI 换列，未附说明')
-    })
-  }
-  if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
-  }
-  return { ok: true, card: c }
+  return transaction(() => {
+    const g = applySetColumn(cardId, column, dragged, caller, claimFrom)
+    if (!g.card) return g.reject
+    const c = g.card
+    /*
+     * ## 往前推进自动回刷一条里程碑
+     *
+     * 换列是**事实**、不需要判断，是里程碑最该自动化的部分（用户 2026-12 原话：
+     * 「看板留痕，也是总要我提醒，有时记得有时记不得」）。靠模型自觉写，主线时间线就会时有时无。
+     *
+     * **只在往前推进时写**：退回是 AI 该在评论里写依据的动作（见 `setColumnWithNote`），
+     * 这里自动记一条「退回」反而会把原因淹掉。
+     *
+     * **与换列同一次 `persist()`**：不在这里调 `addMilestone`——它自己会再落盘、再广播一次，
+     * 别的窗口会先看到「列变了、时间线没动」。所以走 `appendMilestone`（纯内存追加），
+     * 落盘失败与换列一起报 `write-failed`，不会出现「列变了但没人知道」。
+     */
+    const stage = g.forward ? columnMilestoneStage(column) : undefined
+    if (stage) {
+      const reason = typeof opts?.reason === 'string' ? opts.reason.trim() : ''
+      appendMilestone(c, {
+        stage,
+        title: `推进到『${BOARD_COLUMN_LABEL[column] ?? column}』`,
+        detail: reason || (isHuman(caller) ? '用户拖动换列，未附说明' : 'AI 换列，未附说明')
+      })
+    }
+    /* 事务内只标记脏；退出时统一落一次盘，失败由 `transaction()` 回滚。 */
+    persist()
+    return { ok: true as const, card: c }
+  })
 }
 
 /**
@@ -706,33 +713,34 @@ export function setColumnWithNote(
   /* 没有依据可写 → 退回普通换列（不要让调用方各判一次「reason 空不空」）。 */
   if (!body || !authorId) return setColumn(cardId, column, false, caller, claimFrom)
 
-  const g = applySetColumn(cardId, column, false, caller, claimFrom)
-  if (!g.card) return g.reject
-  const c = g.card
+  /* 包事务（#51）：落盘失败时列、评论与里程碑一起还原（原先只返回 write-failed 不回滚）。 */
+  return transaction(() => {
+    const g = applySetColumn(cardId, column, false, caller, claimFrom)
+    if (!g.card) return g.reject
+    const c = g.card
 
-  /*
-   * 追加系统留痕评论。写在 `applySetColumn` 之后：换列已被接受，评论不可能白写。
-   *
-   * `systemNote: 'rollback'` 是协议里已有的值域（`BoardComment.systemNote`），
-   * 语义就是「系统写入的退回依据」，因此**不需要新增协议字段**。
-   */
-  c.comments.push({
-    id: randomUUID(),
-    authorId,
-    authorName: typeof note.authorName === 'string' && note.authorName.trim() ? note.authorName.trim() : authorId,
-    createdAt: Date.now(),
-    body,
-    systemNote: 'rollback',
-    /* 退回依据是系统代笔的事件（与 `systemNote` 分工见协议 `BoardComment.kind`）：细类看
-       `systemNote`（'rollback'），上位类别是 `event`。这里与 `addComment` 的推导口径一致。 */
-    kind: 'event'
+    /*
+     * 追加系统留痕评论。写在 `applySetColumn` 之后：换列已被接受，评论不可能白写。
+     *
+     * `systemNote: 'rollback'` 是协议里已有的值域（`BoardComment.systemNote`），
+     * 语义就是「系统写入的退回依据」，因此**不需要新增协议字段**。
+     */
+    c.comments.push({
+      id: randomUUID(),
+      authorId,
+      authorName: typeof note.authorName === 'string' && note.authorName.trim() ? note.authorName.trim() : authorId,
+      createdAt: Date.now(),
+      body,
+      systemNote: 'rollback',
+      /* 退回依据是系统代笔的事件（与 `systemNote` 分工见协议 `BoardComment.kind`）：细类看
+         `systemNote`（'rollback'），上位类别是 `event`。这里与 `addComment` 的推导口径一致。 */
+      kind: 'event'
+    })
+    c.updatedAt = Date.now()
+
+    persist()
+    return { ok: true as const, card: c }
   })
-  c.updatedAt = Date.now()
-
-  if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
-  }
-  return { ok: true, card: c }
 }
 
 /**

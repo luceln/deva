@@ -6,6 +6,7 @@
 
 import type { AgentDraft, AutotaskDraft } from './drafts'
 import type { EffortLevel } from './effort'
+import type { BoardAdvanceGate, BoardAdvanceTarget } from './board-protocol'
 
 // ── 被协议引用的小类型（原定义处已改为从这里再导出）──
 
@@ -842,6 +843,16 @@ export type DisplayBlock =
       to: 'clarified' | 'planned' | 'building'
       /** 推进依据：AI 给的一句话理由。 */
       basis: string
+      /**
+       * 目标列 `to` 的逐门证据（#51）。**可选**：旧 F 卡（本字段加入前存的边车 / 历史消息）没有它，
+       * 界面按缺省不显示证据区。确认时**不拿这份快照当通过依据**，服务层会当场重新评估。
+       */
+      gates?: BoardAdvanceGate[]
+      /**
+       * 所有 `> from` 合法目标列及其逐门结果（#51），供界面改选目标列。
+       * 可选，旧卡没有；`to` 列的结果与 `gates` 同口径。
+       */
+      targets?: BoardAdvanceTarget[]
       /** 终态（`StoredSession.reqproposals` 边车；缺省 = 待确认）。done = 已推进，held = 先不动。 */
       status?: 'pending' | 'done' | 'held'
       /** 写盘失败原因：界面据此显示「未保存」。 */
@@ -953,6 +964,9 @@ export type ReqProposalSeed =
       from: 'clarify' | 'clarified' | 'planned' | 'building'
       to: 'clarified' | 'planned' | 'building'
       basis: string
+      /** 提议时刻的逐门证据与所有合法目标（#51，均可选以兼容旧卡；确认时重新评估）。 */
+      gates?: BoardAdvanceGate[]
+      targets?: BoardAdvanceTarget[]
     }
   /**
    * B 建卡确认（**M2 新增**）：`board_propose_create` 不写盘，板上没有卡，所以卡面
@@ -1118,6 +1132,12 @@ export interface ChatResolveReqPayload {
    * 与 `conclusion` 同一个载荷：都是「用户在这一下里多做了个选择」，不该再开一条 IPC。
    */
   replace?: boolean
+  /**
+   * F 卡（`reqadvance` 确认推进）用户改选的**目标列**（#51）。
+   * 给了就按它推进（必须 `> seed.from` 且属于 `clarified` / `planned` / `building`）；
+   * 不给沿用提议快照的 `seed.to`。确认时服务层一律重新评估证据，不信任提议时的快照。
+   */
+  target?: 'clarified' | 'planned' | 'building'
 }
 
 export type DisplayMessage =
