@@ -40,16 +40,20 @@ export interface WorkspaceProps {
   loading?: boolean
   onReload: () => void
   workspaceRef: (element: HTMLElement | null) => void
+  /** 宽窗检查栏打开时，点看板画布（空白或另一张卡）收起检查栏；窄窗完整详情不传/不触发。 */
+  onCloseInspection?: () => void
 }
 
 /** 只负责布局与控件，业务写入与当前卡片始终由 BoardPane 持有。 */
 export function BoardWorkspace({
-  view, kind, onPickKind, filters, onFiltersChange, categoryQuery, onCategoryQuery,
+  view, kind, onPickKind, filters, onFiltersChange,
   showDrafts, draftCount, onCreate, cancelled, onCancelledChange, cancelCount,
   cards, parentsOf, actions, onSetColumn, boardRef, sideCollapsed, onToggleSide,
-  categoryContent, context, detail, fullDetail, selectedId, loadError, loading, onReload, workspaceRef
+  categoryContent, context, detail, fullDetail, selectedId, loadError, loading, onReload, workspaceRef,
+  onCloseInspection
 }: WorkspaceProps): React.JSX.Element {
   const { t } = useI18n()
+  const inspectionOpen = Boolean(detail && !fullDetail)
   const [filterAnchor, setFilterAnchor] = useState<HTMLElement | null>(null)
   const categoryMode = view === 'categories'
   // 工具条消失时丢弃锚点，不能在切回后重开旧元素上的浮层。
@@ -61,7 +65,23 @@ export function BoardWorkspace({
   const totalCards = BOARD_COLUMN_ORDER.reduce((sum, column) => sum + cards[column].length, 0)
   return (
     <main ref={workspaceRef} className={`cf-conv bd-workspace${detail && !fullDetail ? ' has-inspection' : ''}${fullDetail ? ' is-detail' : ''}`}>
-      {!fullDetail && <div key="results" className="bd-workspace__results">
+      {!fullDetail && <div
+        key="results"
+        className="bd-workspace__results"
+        /* 宽窗检查栏：点看板画布（空白或另一张卡）收起检查栏。
+           点检查栏内部 / 行内编辑 / 浮层菜单 / 弹窗都不会走到这里（它们在 results 外或 portal 到 body）；
+           捕获阶段拦下这一下，避免「点另一张卡」又打开新卡，表现成没收起。 */
+        onClickCapture={(e) => {
+          if (!inspectionOpen || !onCloseInspection) return
+          const target = e.target instanceof Element ? e.target : null
+          if (!target) return
+          if (target.closest('.modal__backdrop, .select-menu, .bd__cardmenu, .bd__filterpop, .bdp__menu')) return
+          if (!target.closest('.bd-workspace__stages, .bd-workspace__cancel-list, .bd-catb, .bd__allmt')) return
+          e.stopPropagation()
+          e.preventDefault()
+          onCloseInspection()
+        }}
+      >
         <header className="bd-workspace__head">
           {sideCollapsed && onToggleSide && (
             <button type="button" className="btn btn--sm btn--ghost" onClick={onToggleSide} aria-label={t('cf.board.expandSide')} title={t('cf.board.expandSide')}>
@@ -85,21 +105,20 @@ export function BoardWorkspace({
             </div>
           )}
         </header>
+        {!categoryMode && (
         <div className="bd-workspace__toolbar">
           <label className="bd-workspace__search">
             <Search size={14} aria-hidden />
             <input
               className="cf-input" type="search"
-              name={categoryMode ? 'board-category-search' : 'board-item-search'}
-              value={categoryMode ? categoryQuery : filters.query}
-              aria-label={categoryMode ? t('cf.board.searchCategories') : t('cf.board.searchPlaceholder')}
-              placeholder={categoryMode ? t('cf.board.searchCategories') : t('cf.board.searchPlaceholder')}
-              onChange={(event) => categoryMode ? onCategoryQuery(event.target.value) : onFiltersChange({ ...filters, query: event.target.value })}
+              name="board-item-search"
+              value={filters.query}
+              aria-label={t('cf.board.searchPlaceholder')}
+              placeholder={t('cf.board.searchPlaceholder')}
+              onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })}
             />
           </label>
           <div className="bd-workspace__actions">
-            {!categoryMode && (
-              <>
                 <div className="cf-seg bd-workspace__kind" role="radiogroup" aria-label={t('cf.board.kindLabel')}>
                   {(['req', 'bug'] as const).map((value) => (
                     <button key={value} type="button" role="radio" aria-checked={value === kind} className={`cf-seg__opt${value === kind ? ' is-on' : ''}`} onClick={() => onPickKind(value)}>
@@ -138,13 +157,12 @@ export function BoardWorkspace({
                     </button>
                   </>
                 )}
-              </>
-            )}
             <button className="btn btn--sm btn--primary bd-workspace__new" type="button" onClick={onCreate}>
               <Plus size={14} aria-hidden />{t('cf.board.newCard')}
             </button>
           </div>
         </div>
+        )}
         {!categoryMode && activeCount > 0 && (
           <div className="bd-workspace__conditions">
             {filters.stale > 0 && <span>{fill(t('cf.board.staleOver'), { n: String(filters.stale) })}</span>}

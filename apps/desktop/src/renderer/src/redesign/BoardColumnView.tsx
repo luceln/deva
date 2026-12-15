@@ -17,6 +17,7 @@ import { createPortal } from 'react-dom'
 import type { BoardKind } from '../../../shared/board-protocol'
 import { CheckCheck, CircleSlash, Clock, CornerDownRight, FolderOutput, ListChecks, MessageSquare, MoreHorizontal, RotateCcw, Trash2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
+import { Modal } from '../components/Modal'
 import { fill } from './shell-common'
 import { BoardColumnScroll } from './BoardColumnScroll'
 import { BoardCategoryHeader } from './BoardCategoryHeader'
@@ -910,25 +911,16 @@ export function NewCardDialog({
   const isCategoryForm = formType === 'category'
 
   return (
-    /* 复用产品弹窗骨架（与任务表单 `TasksPane` 同一套）：`.cf-modal is-editor` 是自适应高度的
-       表单变体，`.cf-editor` / `.cf-field` 是竖排表单（标签在上、控件在下）。
-       不要用 `.cf-set__row`：那是设置页的**横排**行，在 720px 宽的弹窗里标签会被输入框挤到折行
-       （实测「标题」「负责人」的 labelH 从 20 变成 39）。 */
-    <div className="cf-modal__backdrop" onClick={onClose}>
-      <div
-        className="cf-modal is-editor bd__newcard"
-        role="dialog"
-        aria-modal="true"
-        aria-label={t('cf.board.newCard')}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="cf-modal__head">
-          <span className="cf-modal__title">{t('cf.board.newCard')}</span>
-          <button className="cf-modal__close" title={t('common.close')} type="button" onClick={onClose}>
-            ✕
-          </button>
-        </div>
-        <div className="cf-editor">
+    /* 复用产品 `Modal` 基座（居中 / 内部滚动 / 标题栏拖动 / Esc / 焦点圈）。
+       里面沿用 `.cf-editor` / `.cf-field` 的竖排表单结构；`.bd-newcard` 只补看板自己的视觉。 */
+    <Modal open onClose={onClose} width={560} labelledBy="bd-newcard-title" className="bd-newcard">
+      <div className="cf-modal__head" data-modal-drag>
+        <span className="cf-modal__title" id="bd-newcard-title">{t('cf.board.newCard')}</span>
+        <button className="cf-modal__close" title={t('common.close')} type="button" onClick={onClose} aria-label={t('common.close')}>
+          ✕
+        </button>
+      </div>
+      <div className="cf-editor bd-newcard__body">
           {/* 类型：归类是**另一种对象**（有子卡、不进列、没有状态），不是卡上的一个开关，
               所以放在最上面先定。`fixedType` 有值时整段不渲染（归类下加子卡）。 */}
           {!fixedType && (
@@ -1041,8 +1033,7 @@ export function NewCardDialog({
               {t('cf.board.addCardSubmit')}
             </button>
           </div>
-        </div>
       </div>
-    </div>
+    </Modal>
   )
 }

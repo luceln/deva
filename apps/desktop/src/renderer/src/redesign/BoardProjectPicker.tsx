@@ -211,9 +211,9 @@ function CreateProjectDialog({
   }
 
   return (
-    <Modal open onClose={onClose} width={420} labelledBy="bdp-create-title">
+    <Modal open onClose={onClose} width={420} labelledBy="bdp-create-title" className="bd-dialog">
       <div className="bdp__dlg">
-        <h2 className="bdp__dlgtitle" id="bdp-create-title">
+        <h2 className="bdp__dlgtitle" id="bdp-create-title" data-modal-drag>
           {t('cf.board.projectNew')}
         </h2>
 

@@ -76,6 +76,7 @@ import { useBoardSettings } from './board-settings'
 import './board.css'
 import './board-workspace.css'
 import './board-stage.css'
+import './board-refresh.css'
 
 /** 主屏之外还有哪几屏。`null` 是主屏本身。
  *  看板设置不在其中：它是产品设置弹窗里的一个分区，不是看板自己的一屏。
@@ -1546,6 +1547,7 @@ export function BoardPane({
         onDropCard={(cardId, categoryId) => void assignToCategory(cardId, categoryId)}
         onDissolveCategory={(id) => void dissolveCategoryWithConfirm(id)}
         collapsed={sideCollapsed}
+        itemCount={mine.filter((c) => c.cardType !== 'category' && c.column !== 'cancel').length}
       />}
       <BoardWorkspace
         workspaceRef={workspaceRef}
@@ -1580,7 +1582,19 @@ export function BoardPane({
         onSetColumn={(id, column) => void setColumn(id, column)}
         boardRef={boardRef}
         sideCollapsed={sideCollapsed}
-        categoryContent={boardView === 'categories' && !openCategory ? <BoardCategoryBoard categories={categoryMatches} kidsOf={childrenOf} searching={categoryQuery.trim() !== ''} onOpen={goDetail} /> : undefined}
+        categoryContent={boardView === 'categories' && !openCategory ? (
+          <BoardCategoryBoard
+            categories={categoryMatches}
+            allCategories={categories}
+            kidsOf={childrenOf}
+            searching={categoryQuery.trim() !== ''}
+            query={categoryQuery}
+            onQuery={setCategoryQuery}
+            onClearQuery={() => setCategoryQuery('')}
+            onCreate={() => openCreate()}
+            onOpen={goDetail}
+          />
+        ) : undefined}
         /* 归类视图的两件「上下文」：
            ① 面包屑：**只留返回**（标题与进度交给标题条，同一屏写两遍是噪音）；
            ② 标题条：`#N` + 标题 + 未筛选的 `N/M` + 「归类详情」显式入口。
@@ -1612,6 +1626,7 @@ export function BoardPane({
         detail={screen?.kind === 'detail' && openCard ? renderDetail(openCard) : undefined}
         selectedId={screen?.kind === 'detail' ? screen.cardId : undefined}
         onReload={() => void reload()}
+        onCloseInspection={() => setScreen(null)}
       />
 
       {managingProjects && (

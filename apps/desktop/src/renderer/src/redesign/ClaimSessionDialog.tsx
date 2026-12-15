@@ -90,8 +90,8 @@ export function ClaimSessionDialog({
   const empty = list !== null && list.length === 0
 
   return (
-    <Modal open onClose={onClose} width={460} labelledBy="cf-board-claim-title">
-      <h3 className="modal__title" id="cf-board-claim-title">
+    <Modal open onClose={onClose} width={460} labelledBy="cf-board-claim-title" className="bd-dialog">
+      <h3 className="modal__title" id="cf-board-claim-title" data-modal-drag>
         {t('cf.board.claimPickTitle')}
       </h3>
       <p className="modal__text">

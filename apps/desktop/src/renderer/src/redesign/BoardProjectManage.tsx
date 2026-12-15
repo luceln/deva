@@ -303,9 +303,9 @@ export function BoardProjectManage({
   }
 
   return (
-    <Modal open onClose={onClose} width={520} labelledBy="bdp-manage-title">
+    <Modal open onClose={onClose} width={520} labelledBy="bdp-manage-title" className="bd-dialog">
       <div className="bdp__dlg">
-        <h2 className="bdp__dlgtitle" id="bdp-manage-title">
+        <h2 className="bdp__dlgtitle" id="bdp-manage-title" data-modal-drag>
           {t('cf.board.projectManage')}
         </h2>
 

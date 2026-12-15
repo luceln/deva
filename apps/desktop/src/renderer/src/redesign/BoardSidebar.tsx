@@ -32,11 +32,18 @@ function CategoryMenu({ anchor, onDissolve, onClose }: {
   )
 }
 
-/** 侧栏只导航，查询与对象操作由结果上方的工具条承载。 */
+/**
+ * 看板左栏：生产工作台导航层级。
+ *
+ * 四段分组（自上而下）：项目切换区 → 一级工作区导航（工作项看板 / 归类集合）→
+ * 归类集合区（带计数的清单）→ 固定底部归档入口。
+ * 归类仍是**导航清单**，不是工作流列：行内只有序号、标题、派生进度条与 N/M。
+ */
 export function BoardSidebar({
   projects, currentProjectId, onPickProject, onProjectsChanged, onManageProjects,
   view = 'items', onPickView = () => undefined, archiveCount, onOpenArchive, categories, currentCategoryId,
-  onPickCategory, onDropCard, onDissolveCategory, collapsed = false, onToggle
+  onPickCategory, onDropCard, onDissolveCategory, collapsed = false, onToggle,
+  itemCount
 }: {
   projects: BoardProjectLite[]
   currentProjectId: string
@@ -63,77 +70,127 @@ export function BoardSidebar({
   onDissolveCategory: (id: string) => void
   collapsed?: boolean
   onToggle?: () => void
+  /** 当前板的工作项数量（导航行计数）。 */
+  itemCount?: number
 }): React.JSX.Element {
   const { t } = useI18n()
   const [menu, setMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null)
   useEffect(() => { setMenu(null) }, [currentProjectId, collapsed])
   return (
     <aside className={`cf-rail bd__left bd-workspace-nav${collapsed ? ' is-collapsed' : ''}`} aria-hidden={collapsed || undefined}>
-      <div className="bd-workspace-nav__head">
-        <span>{t('cf.board.projectLabel')}</span>
-        {onToggle && (
-          <button className="btn btn--sm btn--ghost" type="button" onClick={onToggle} aria-label={t('cf.board.collapseSide')} title={t('cf.board.collapseSide')}>
-            <PanelLeftClose size={15} aria-hidden />
-          </button>
-        )}
+      <div className="bd-navsec bd-navsec--project">
+        <div className="bd-workspace-nav__head">
+          <span className="bd-navsec__label">{t('cf.board.projectLabel')}</span>
+          {onToggle && (
+            <button className="bd-navcollapse" type="button" onClick={onToggle} aria-label={t('cf.board.collapseSide')} title={t('cf.board.collapseSide')}>
+              <PanelLeftClose size={15} aria-hidden />
+            </button>
+          )}
+        </div>
+        <div className="bd-workspace-nav__project">
+          <BoardProjectPicker projects={projects} currentId={currentProjectId} onPick={onPickProject} onChanged={onProjectsChanged} onManage={onManageProjects} />
+        </div>
       </div>
-      <div className="bd-workspace-nav__project">
-        <BoardProjectPicker projects={projects} currentId={currentProjectId} onPick={onPickProject} onChanged={onProjectsChanged} onManage={onManageProjects} />
-      </div>
-      <nav className="bd-workspace-nav__routes" aria-label={t('cf.board.title')}>
-        <button className={`btn btn--sm btn--ghost${view === 'items' && !currentCategoryId ? ' is-on' : ''}`} type="button" aria-current={view === 'items' && !currentCategoryId ? 'page' : undefined} onClick={() => onPickView('items')}>
-          {/* 看板对象全站同一枚 `Columns3`（Rail / BoardPane / SettingsPane / 本处）：
-              同一个东西必须同一枚图标，判断"导航 vs 视图切换"靠文案与位置，不靠换图标。 */}
-          <Columns3 size={15} aria-hidden />{t('cf.board.workspaceItems')}
+
+      <nav className="bd-navsec bd-workspace-nav__routes" aria-label={t('cf.board.title')}>
+        <div className="bd-navsec__head">
+          <span className="bd-navsec__label">{t('cf.board.navWorkspace')}</span>
+        </div>
+        <button
+          className={`btn btn--sm btn--ghost bd-navroute${view === 'items' && !currentCategoryId ? ' is-on' : ''}`}
+          type="button"
+          aria-current={view === 'items' && !currentCategoryId ? 'page' : undefined}
+          onClick={() => onPickView('items')}
+        >
+          {/* 看板对象全站同一枚 `Columns3`：同一个东西同一枚图标。 */}
+          <Columns3 size={15} aria-hidden />
+          <span className="bd-navroute__label">{t('cf.board.workspaceItems')}</span>
+          {typeof itemCount === 'number' && <span className="bd-navroute__count">{itemCount}</span>}
         </button>
-        <button className={`btn btn--sm btn--ghost${view === 'categories' && !currentCategoryId ? ' is-on' : ''}`} type="button" aria-current={view === 'categories' && !currentCategoryId ? 'page' : undefined} onClick={() => onPickView('categories')}>
-          <Layers size={15} aria-hidden />{t('cf.board.categoryGroup')}
+        <button
+          className={`btn btn--sm btn--ghost bd-navroute${view === 'categories' && !currentCategoryId ? ' is-on' : ''}`}
+          type="button"
+          aria-current={view === 'categories' && !currentCategoryId ? 'page' : undefined}
+          onClick={() => onPickView('categories')}
+        >
+          <Layers size={15} aria-hidden />
+          <span className="bd-navroute__label">{t('cf.board.categoryGroup')}</span>
+          {categories.length > 0 && <span className="bd-navroute__count">{categories.length}</span>}
         </button>
       </nav>
-      <div className="bd__cats">
-        <div className="bd__filterlabel">{t('cf.board.categoryGroup')}</div>
-        <BoardColumnScroll scrollerId="bd__cats_scroll" label={t('cf.board.categoryGroup')} base="bd__catscroll">
-          <div className="bd__catlist">
-            {categories.map((category) => (
-              <div key={category.id} className="bd__catrow">
-                <button
-                  type="button"
-                  className={`bd__catitem${currentCategoryId === category.id ? ' is-on' : ''}`}
-                  aria-current={currentCategoryId === category.id ? 'page' : undefined}
-                  title={category.title}
-                  onClick={() => onPickCategory(category.id)}
-                  onDragOver={(event) => { event.preventDefault(); event.currentTarget.classList.add('is-drop') }}
-                  onDragLeave={(event) => event.currentTarget.classList.remove('is-drop')}
-                  onDrop={(event) => {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    event.currentTarget.classList.remove('is-drop')
-                    const id = event.dataTransfer.getData('text/board-card')
-                    if (id && id !== category.id) onDropCard(id, category.id)
-                  }}
-                >
-                  <span className="bd__catitemseq">#{category.seq}</span>
-                  <span className="bd__catitemtitle">{category.title}</span>
-                  <span className="bd__catitemn">
-                    {category.total > 0 ? fill(t('cf.board.categoryProgress'), { done: String(category.done), total: String(category.total) }) : t('cf.board.categoryNoKids')}
-                  </span>
-                </button>
-                {/* 0 张子卡的归类没有「解散」可做：后端是逐张 `assignChild` 摘出来，
-                    空转一次什么都不会发生。不渲染这颗 ⋯，右端直接留「未拆解」。 */}
-                {category.total > 0 && (
-                  <button type="button" className="bd__catmore" onClick={(event) => setMenu({ id: category.id, anchor: event.currentTarget })} aria-label={t('cf.board.dissolveCategory')} title={t('cf.board.dissolveCategory')}>
-                    <MoreHorizontal size={13} aria-hidden />
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        </BoardColumnScroll>
+
+      <div className="bd__cats bd-navsec bd-navcats">
+        <div className="bd-navcats__head">
+          <span className="bd-navsec__label">{t('cf.board.categoryGroup')}</span>
+          <span className="bd-navcats__count">{fill(t('cf.board.navCategoryCount'), { n: String(categories.length) })}</span>
+        </div>
+        {categories.length === 0 ? (
+          <div className="bd-navcats__empty">{t('cf.board.navCategoriesEmpty')}</div>
+        ) : (
+          <BoardColumnScroll scrollerId="bd__cats_scroll" label={t('cf.board.categoryGroup')} base="bd__catscroll">
+            <div className="bd__catlist bd-navcatlist">
+              {categories.map((category) => {
+                const isOn = currentCategoryId === category.id
+                const pct = category.total > 0 ? Math.round((category.done / category.total) * 100) : 0
+                return (
+                  <div key={category.id} className={`bd__catrow bd-navcat${isOn ? ' is-on' : ''}${category.total === 0 ? ' is-weak' : ''}`}>
+                    <button
+                      type="button"
+                      className={`bd__catitem bd-navcat__main${isOn ? ' is-on' : ''}`}
+                      aria-current={isOn ? 'page' : undefined}
+                      title={category.title}
+                      onClick={() => onPickCategory(category.id)}
+                      onDragOver={(event) => { event.preventDefault(); event.currentTarget.classList.add('is-drop') }}
+                      onDragLeave={(event) => event.currentTarget.classList.remove('is-drop')}
+                      onDrop={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        event.currentTarget.classList.remove('is-drop')
+                        const id = event.dataTransfer.getData('text/board-card')
+                        if (id && id !== category.id) onDropCard(id, category.id)
+                      }}
+                    >
+                      <span className="bd-navcat__top">
+                        <span className="bd__catitemseq bd-navcat__seq">#{category.seq}</span>
+                        <span className="bd__catitemtitle bd-navcat__title">{category.title}</span>
+                      </span>
+                      <span className="bd-navcat__bottom">
+                        {category.total > 0 && (
+                          <span className="bd-navcat__bar" aria-hidden="true">
+                            <span className="bd-navcat__fill" style={{ width: `${pct}%` }} />
+                          </span>
+                        )}
+                        <span className="bd__catitemn bd-navcat__n">
+                          {category.total > 0
+                            ? fill(t('cf.board.categoryProgress'), { done: String(category.done), total: String(category.total) })
+                            : t('cf.board.categoryNoKids')}
+                        </span>
+                      </span>
+                    </button>
+                    {category.total > 0 && (
+                      <button
+                        type="button"
+                        className="bd__catmore bd-navcat__more"
+                        onClick={(event) => setMenu({ id: category.id, anchor: event.currentTarget })}
+                        aria-label={t('cf.board.dissolveCategory')}
+                        title={t('cf.board.dissolveCategory')}
+                      >
+                        <MoreHorizontal size={14} aria-hidden />
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </BoardColumnScroll>
+        )}
       </div>
+
       {menu && <CategoryMenu anchor={menu.anchor} onDissolve={() => onDissolveCategory(menu.id)} onClose={() => setMenu(null)} />}
+
       <div className="bd__sidefoot">
         <button className="btn btn--sm bd__archivebtn" type="button" onClick={onOpenArchive}>
-          <Archive size={13} aria-hidden />{t('cf.board.archiveEntry')}
+          <Archive size={14} aria-hidden /><span className="bd-archivebtn__label">{t('cf.board.archiveEntry')}</span>
           {archiveCount > 0 && <span className="cf-badge">{archiveCount}</span>}
         </button>
       </div>

@@ -90,8 +90,8 @@ export function BoardAddChildDialog({
       : t('cf.board.catdAddOne')
 
   return (
-    <Modal open onClose={onClose} width={520} labelledBy="cf-board-addkid-title">
-      <h3 className="modal__title" id="cf-board-addkid-title">
+    <Modal open onClose={onClose} width={520} labelledBy="cf-board-addkid-title" className="bd-dialog">
+      <h3 className="modal__title" id="cf-board-addkid-title" data-modal-drag>
         {t('cf.board.catdAddTitle')}
       </h3>
       {/* 往哪张归类加，写在弹层里：同时开着几个归类时，标题只说「添加子卡」分不清目标。 */}

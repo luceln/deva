@@ -53,6 +53,7 @@ export function BoardCardTabs({
   closed,
   category,
   hideKids = false,
+  evidenceOnly = false,
   renderPane
 }: {
   /** 决策条数。**为 0 时页签不显示数字**，但页签本身仍在。 */
@@ -105,6 +106,11 @@ export function BoardCardTabs({
    */
   hideKids?: boolean
   /**
+   * 工作项详情重做后的「证据区」：正文与功能点已提到阅读轨道常驻，
+   * 这里只留可切换的证据页签（结项 / 决策 / 提交 / 验收 / 动态 / 评论）。
+   */
+  evidenceOnly?: boolean
+  /**
    * 按页签渲染面板。**传函数而不是 ReactNode 映射**：四个面板若都先构造好，
    * 没显示的三块照样跑一遍 JSX 构造（评论 28 条那种会白跑），
    * 而这里只该构造当前这一块。
@@ -155,15 +161,28 @@ export function BoardCardTabs({
     ['comments', t('cf.board.comments'), commentCount]
   ]
 
+  const EVIDENCE_PANES: ReadonlyArray<BoardCardTab> = [
+    'closeout',
+    'decisions',
+    'commits',
+    'verify',
+    'activity',
+    'comments'
+  ]
   /* 归类：按白名单削，而不是「在每一项上加 if」——白名单漏掉一项是「少显示」，
      黑名单写反是「把工作项才有的页签漏给归类」。子卡页签在归类上恒定出现。
      例外是归类**详情页**：那一屏子卡已提成左栏主位（`hideKids`），页签里再来一个是同一份数据两处入口。 */
-  const panes = category
-    ? PANES.filter(([key]) => CATEGORY_PANES.includes(key) && !(hideKids && key === 'kids'))
-    : PANES
+  const panes = evidenceOnly
+    ? PANES.filter(([key]) => EVIDENCE_PANES.includes(key))
+    : category
+      ? PANES.filter(([key]) => CATEGORY_PANES.includes(key) && !(hideKids && key === 'kids'))
+      : PANES
+  /* 正文 / 功能点不再作为页签出现：老记忆的 `desc` / `features` 落到第一个证据页签，
+     不渲染一个页签栏没有任何高亮的空面板。 */
+  const activeTab: BoardCardTab = panes.some(([key]) => key === tab) ? tab : (panes[0]?.[0] ?? tab)
 
   function pick(next: BoardCardTab): void {
-    if (next === tab) return
+    if (next === activeTab) return
     onTabChange(next)
   }
 
@@ -176,9 +195,9 @@ export function BoardCardTabs({
             type="button"
             role="tab"
             id={`bd-tab-${key}`}
-            aria-selected={tab === key}
+            aria-selected={activeTab === key}
             aria-controls={`bd-tabpanel-${key}`}
-            className={`bd__tab${tab === key ? ' is-on' : ''}`}
+            className={`bd__tab${activeTab === key ? ' is-on' : ''}`}
             onClick={() => pick(key)}
           >
             {label}
@@ -190,10 +209,10 @@ export function BoardCardTabs({
       <div
         className="bd__tabbody"
         role="tabpanel"
-        id={`bd-tabpanel-${tab}`}
-        aria-labelledby={`bd-tab-${tab}`}
+        id={`bd-tabpanel-${activeTab}`}
+        aria-labelledby={`bd-tab-${activeTab}`}
       >
-        {renderPane(tab)}
+        {renderPane(activeTab)}
       </div>
     </>
   )
