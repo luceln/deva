@@ -24,36 +24,57 @@
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
 }
+/* 主区标题：13px/600。**不用 15px**——本仓新代码的字号口径是 13（正文）/12（辅助）/
+   11（徽标元信息），只有页面级大标题才 20；15px 会让这条标题比详情页里的正文大两级。 */
+.bd-workspace__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
 .bd-workspace__head > * { -webkit-app-region: no-drag; }
 .bd-workspace__cancel-heading { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
 .bd-workspace__cancel-title { display: flex; align-items: center; gap: var(--space-2); }
+/* 工具条**只有一行**：搜索（固定档 280–360）+ 右侧动作组。
+   上一版还有第三条 `.bd-workspace__routes` 专放「已取消」，三行分隔带把内容推下去 43px，
+   现在取消入口并进动作组，少一条横线与一条底边线。 */
 .bd-workspace__toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
-  min-height: 48px;
-  padding: var(--space-3) var(--space-4);
+  /* 左右 12px：与 `.bd__cols` 的左右内距、`.bd-workspace__head` 的左内距同一条轨道，
+     否则搜索框与第一列卡头差 4px，一眼看得出没对齐。 */
+  padding: 10px var(--space-3);
   border-bottom: 1px solid var(--border);
 }
 .bd-workspace__search {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-width: 180px;
-  flex: 1 1 240px;
+  /* 固定档宽度：搜索框拉满整行时，右侧动作被挤成一小撮，读着像两个不相干的区域。 */
+  flex: 0 1 320px;
+  min-width: 280px;
+  max-width: 360px;
 }
 .bd-workspace__search .cf-input { min-width: 0; flex: 1; }
-.bd-workspace__conditions,
-.bd-workspace__routes {
+.bd-workspace__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  min-width: 0;
+}
+/* 生效条件条：**没有条件时整行不渲染**（JSX 里 `activeCount > 0` 才挂），不留空行占位。 */
+.bd-workspace__conditions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
+  padding: 8px var(--space-3);
   border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-muted);
 }
-.bd-workspace__routes { justify-content: flex-end; }
 .bd-workspace__stages,
 .bd-workspace__cancel-list {
   flex: 1;
@@ -61,17 +82,16 @@
   min-height: 0;
   overflow: auto;
 }
-.bd-workspace__stages {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(220px, 1fr));
-  gap: var(--space-3);
-  padding: var(--space-3);
-}
+/* 四列布局的**唯一权威是 `.bd__cols`（flex + 列宽 min()）**。
+   这里曾经另写一套 `display: grid; grid-template-columns: repeat(4, minmax(220px, 1fr))`
+   —— 两个声明落在同一个元素上、谁生效取决于样式表导入顺序，而网格布局又不认
+   `.bd__col` 的 `width`，于是「列宽设置」看起来没生效、四列还只占 4/5 宽度。
+   现在只有一套：`.bd__cols` 说了算，这里只补「吃掉剩余高度 + 自己滚动」。 */
 .bd-workspace__cancel-list {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-3);
 }
 .bd-workspace__cancel-row {
   display: flex;
@@ -125,30 +145,34 @@
 .bd__segfull { flex-wrap: wrap; }
 .bd__segfull .cf-seg__opt { flex: 1 1 auto; }
 .bd__clearfilters { align-self: flex-start; }
-.bd-workspace-nav { min-width: 0; overflow: hidden; display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-3); }
-.bd-workspace-nav__head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--fg-muted); }
-.bd-workspace-nav__project { min-width: 0; }
-.bd-workspace-nav__routes { display: flex; flex-direction: column; gap: var(--space-1); }
-.bd-workspace-nav__routes .btn { justify-content: flex-start; gap: var(--space-2); }
-.bd__cats { min-height: 0; flex: 1; display: flex; flex-direction: column; gap: var(--space-2); }
-.bd__catscroll { flex: 1; min-height: 0; }
-.bd__catlist { display: flex; flex-direction: column; gap: var(--space-1); }
-.bd__catrow { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
-.bd__catitem { display: flex; align-items: baseline; gap: var(--space-2); flex: 1; min-width: 0; padding: var(--space-2); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--fg); text-align: left; cursor: pointer; }
-.bd__catitem:hover, .bd__catitem.is-on { border-color: var(--border); background: var(--bg-subtle); }
-.bd__catitem.is-drop { border-color: var(--accent); }
-.bd__catitemseq, .bd__catitemn { flex: none; color: var(--fg-subtle); font-size: 11px; }
-.bd__catitemtitle { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
-.bd__catmore { flex: none; width: 26px; height: 26px; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; }
-.bd__sidefoot { flex: none; }
-.bd__archivebtn { width: 100%; justify-content: flex-start; gap: var(--space-2); }
-.bd__archivebtn .cf-badge { margin-left: auto; }
-@media (max-width: 980px) {
-  .bd-workspace__stages { grid-template-columns: repeat(2, minmax(220px, 1fr)); }
+/* ── 侧栏容器 ──
+   **归类列表的行内排版不在这个文件**：`.bd__catitem` / `.bd__catrow` / `.bd__catmore`
+   的唯一定义在 `board.css`（那里有「⋯ 绝对定位 + 悬停让出进度位」那套机制，
+   在流里再写一份会让标题少 20px 可用宽度、省略号提前一截）。
+   这里只管导航容器与三组之间的间距。 */
+.bd-workspace-nav {
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
 }
+.bd-workspace-nav__head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: 12px; color: var(--fg-muted); }
+.bd-workspace-nav__project { min-width: 0; }
+.bd-workspace-nav__routes { display: flex; flex-direction: column; gap: 2px; }
+/* 导航行与归类行同高（26px）：两条「可点的行」并在一列里，高度不齐会像两种控件。 */
+.bd-workspace-nav__routes .btn {
+  justify-content: flex-start;
+  gap: var(--space-2);
+  height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.bd__sidefoot { flex: none; }
 @media (max-width: 620px) {
   .bd-workspace__toolbar { align-items: stretch; }
-  .bd-workspace__search { flex-basis: 100%; }
-  .bd-workspace__stages { grid-template-columns: minmax(220px, 1fr); }
+  .bd-workspace__search { flex-basis: 100%; max-width: none; }
   .bd-workspace__cancel-row { align-items: stretch; flex-direction: column; }
 }

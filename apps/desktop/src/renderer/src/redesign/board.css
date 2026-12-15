@@ -5,6 +5,35 @@
  *
  * 本面占满「列表列 + 右侧内容」（同 TasksPane 的待遇）：外层同时挂 .cf-rail（拿左缘分隔线、
  * 面板底色）与 .bd（本面自己的排布），所以下面多数规则是给 .bd 内部结构用的。
+ *
+ * ══════════════════════ 看板视觉规格（v1）══════════════════════
+ *
+ * 这套面曾经是「先换布局、样式沿用旧档」：字号散落在 9/10/10.5/11/11.5/12/12.5/13/13.5/
+ * 14/14.5/15/17/20 十四档，同一个类在文件里被定义两遍（后一条静默覆盖前一条），
+ * 于是「改一处不生效」。下面五条是这一面的现行口径，新增规则照此写。
+ *
+ * **字号只用五档**（来源 `.deva/design-system.md` §五之二，本面在「四档」上多留一档视图标题）：
+ *   20px  页面主标题（详情页 `.bd__detailtitle`）
+ *   15px  子视图标题（归类标题条 `.bd__catheadbtn`、正文 h2）
+ *   13px  正文基准（卡标题、归类卡标题、详情正文、输入框）
+ *   12px  辅助（列名、工具条、列表行次要信息）
+ *   11px  元信息（序号、时间、计数、标签、徽标）
+ *   **禁止 9.5 / 10.5 / 11.5 / 12.5 / 13.5 / 14.5**。两处 `9px` 是既有例外，已在原处注明：
+ *   计数圆（13px 圆内放两位数字）与二级评论头像首字（16px 圆），属 §五-3 允许的徽标/叠字。
+ *
+ * **字重**：400 / 500 / 600。只有 P0 优先级徽标用 700（它要压过 P1/P2 一档）。
+ *
+ * **圆角**：列 `--radius-lg`(12) / 卡 `--radius`(8) / chip 与按钮 `--radius-sm`(6) /
+ * 进度条与滚动条按高度取半。嵌套时内层 = 外层 − 内距（Ludi-Herry 同心圆角口径）。
+ *
+ * **间距**：列距 12、列内距 8、卡内距 10、卡内 gap 6、行内 gap 8。
+ * 与 design-system §1.5 一致（`--space-*` + 事实刻度 6/10/2），不再引入第四个裸值。
+ *
+ * **边框与阴影**：一律 1px `--border`；面板与卡片**无阴影**（层级靠
+ * `--bg-panel` 列 → `--bg-elevated` 卡两档底色 + 边框）；`--shadow` 只给离屏浮层（菜单、popover）。
+ *
+ * **图标尺寸**：11~12 元信息行内 / 13~14 按钮与菜单项 / 16 页头返回 / 20~22 空态插图。
+ * 同一语义在不同位置用同一图标（列头与空态共用 `COLUMN_EMPTY_ICON`）。
  */
 
 /* ---------------------------- 顶部：搜索 / 项目 / 归类 / 筛选 ---------------------------- */
@@ -334,6 +363,8 @@
   border: 1px solid var(--accent);
   border-radius: 999px;
   color: var(--accent);
+  /* 9px 是规格里的例外：这个圆只有 13px 高，两位数字要装进去且不能贴边。
+     `.deva/design-system.md` §五-3 把「计数」列为 12px 最小门禁的允许例外。 */
   font-size: 9px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -689,13 +720,17 @@
   flex-direction: column;
   /* 列宽由设置驱动：.bd__main 上挂 `--bd-col-w`，这里读它。
      直接写 240px 会让「看板设置 › 列宽」变成一个纯装饰的开关（实测过一次）。
-     五列版：`(100% - 48px) / 5`——48px = 4 道列距（--space-3=12px ×4）。四列时是 36px / 4。
-     窄窗放不下时由 `.bd__cols` 的 `overflow:auto` 横向滚动兜底（与原四列 <1024 行为一致）。 */
-  width: max(160px, min(var(--bd-col-w, 240px), (100% - 48px) / 5));
+     四列版：`(100% - 36px) / 4` —— 36px = 3 道列距（--space-3=12px ×3）。
+     **除数必须等于实际列数**：上一版留着五列实验的 `(100% - 48px) / 5`，四列时
+     每列只拿到 1/5 宽度，右侧凭空空出 214px（1441 实测），列也窄得卡面只能塞下截断标题。
+     窄窗放不下时由 `.bd__cols` 的 `overflow:auto` 横向滚动兜底。 */
+  width: max(160px, min(var(--bd-col-w, 240px), (100% - 36px) / 4));
   flex: none;
   min-height: 0;
   background: var(--bg-panel);
-  border: 1px solid var(--border);
+  /* **列不画外框**：列是 `--bg-panel` 的一块区域，卡是 `--bg-elevated` 的一块区域，
+     两层已经分得开；再给列加 1px 边框就是「框套框」，一屏 5 个框线在暗色下发灰。 */
+  border: 0;
   border-radius: var(--radius-lg);
   /* 列自己滚，不是整块看板滚：拖卡时相邻列的位置必须稳定。 */
   overflow: hidden;
@@ -707,14 +742,28 @@
 
 /* 列头里的卡数徽标：与列名拉开间距（右上标题条的 `1/4` 与下面列头的 `4` 挨太近时
    读起来像 `1/4 4`）。这是用户明确指出的一处，不是我自己加的。 */
+/* 列头里的卡数：**弱化成一行数字，不做药丸**。
+   原来这里是 `.cf-badge`（10.5px、全圆边框、`--bg-inset` 底），四列并排时
+   四个小药丸与列名同排，读起来像「四个并列的开关」；生产看板的列计数是纯文本。 */
+.bd__colhd .cf-badge.bd__coln {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
 .bd__coln {
   margin-left: auto;
 }
 
 /* 拖到列上方时的落点反馈。 */
+/* 落点反馈：列没有边框了，用整圈 inset ring + 主题底色表达（不是单边色条）。 */
 .bd__col.is-over {
-  border-color: var(--accent);
   background: var(--accent-tint);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .bd__colhd {
@@ -733,6 +782,15 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 列头图标：与列名同色系但弱一档，四列并排时先给出「这一步在做什么」。
+   `flex:none` 保证列名省略时图标不被压扁；颜色比列名淡，不抢列名的字重。 */
+.bd__colicon {
+  flex: none;
+  color: var(--fg-subtle);
+}
+.bd__col:hover .bd__colicon {
+  color: var(--fg-muted);
 }
 .bd__colbody {
   /* 列体分两层（见 `BoardColumnScroll.tsx` 顶部说明）：这一层只管尺寸与留白，滚动发生在
@@ -897,18 +955,32 @@
 }
 
 /* ---------------------------- 卡 ---------------------------- */
+/* 卡面**只有 1px 边框 + 底色，没有阴影**：它在流内、一屏十几张，
+   每张挂 `--shadow`（0 8px 30px）在暗色下发灰、互相叠加成一团泥，
+   也让「浮层才有阴影」这条全仓口径失效（见 `.deva/design-system.md` 1.7）。
+   层级靠 `--bg-panel`（列）→ `--bg-elevated`（卡）两档底色 + 边框表达。 */
 .bd__card {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  /* 卡底「推进」是绝对定位的浮起一层（见 `.bd__cardact.is-transient`），需要卡做定位上下文。 */
+  position: relative;
   padding: 9px 10px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  box-shadow: var(--shadow);
   cursor: grab;
   /* 窄列里任何一项都不能把卡撑破：子项统一允许收缩 + 截断。 */
   min-width: 0;
+  transition:
+    border-color 0.12s ease,
+    background 0.12s ease;
+}
+/* 悬停只提边框与底色一档：桌面看板里「鼠标下那张」必须能被认出来，
+   但不能靠位移/放大（列内滚动时那种动画会抖）。 */
+.bd__card:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--fg) 4%, var(--bg-elevated));
 }
 .bd__card:active {
   cursor: grabbing;
@@ -916,7 +988,11 @@
 /* 草稿卡：半透明，直接出现在第 1 列。用 opacity 而不是改颜色，明暗主题下都成立。
    光标改成 `default`（不是 `grab`）：它拖不动，抓着的手型会让人以为能拖。 */
 .bd__card.is-draft {
-  opacity: 0.62;
+  /* 草稿卡**不靠整卡透明**表达：opacity 会把标题、徽标、动作一起变灰，读起来像「禁用」，
+     而草稿其实可以点开、可以确认成立。改用虚线边框（"还没定下来"）+ 卡头已有的「草稿」徽标。 */
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--border-strong);
   cursor: default;
 }
 /* 草稿卡被按住想拖时的轻抖：明确告诉用户「按到了，但拖不动——是规则，不是坏了」。
@@ -948,6 +1024,32 @@
   font-size: 11px;
   color: var(--fg-subtle);
   flex: none;
+  font-variant-numeric: tabular-nums;
+}
+/* 归属弱链接：`↳#7`，压在序号右侧。**不做成整行**（那是上一版的画法，每张子卡多 16px），
+   也不做徽标（它是指路，不是状态）。悬停给 accent + tint，与行内其它弱链接同一套。 */
+.bd__hier {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: -2px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-subtle);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.bd__hier:hover {
+  color: var(--accent);
+  background: var(--accent-tint);
+}
+.bd__hier:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-tint);
 }
 /* 卡头徽标默认**可缩**（长徽标如「手工改列，未确认」空间不足时先缩成省略号）。
    **但优先级 / 草稿这类短徽标不能跟着缩**：见下面的 `flex:0 0 auto` 覆盖——
@@ -974,14 +1076,17 @@
   border: none;
   background: transparent;
   color: var(--fg);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.42;
   text-align: left;
   cursor: pointer;
+  /* 标题**两行**：240px 卡宽下一行只放得下 18 个汉字，把结论裁成「把 fork.ts 里 48 条…」
+     之后就分不出这张卡在说什么。两行 + line-height 1.42 ≈ 37px，仍比卡片其余部分轻。 */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .bd__cardtitle:hover {
   color: var(--accent);
@@ -998,6 +1103,10 @@
   min-width: 0;
   font-size: 11px;
   color: var(--fg-subtle);
+  /* 右端留 4px 给浮起的推进按钮（`.bd__cardact.is-transient`），
+     否则它出现时会压住「最近活动」那一小段。**这一条原来在文件另一处重复定义过**，
+     两份 `.bd__cardft` 会让「改一条不生效」，现已合并到这里。 */
+  padding-right: 4px;
 }
 /* 图标 + 数字用 flex 对齐（redesign/AGENTS.md：图标在 block 容器里 vertical-align 不够）。 */
 .bd__meta {
@@ -1058,12 +1167,24 @@
   min-width: 0;
   overflow: hidden;
 }
+/* 标签：**浅底无边小圆角**，与状态徽标（描边 + 全圆角）分成两种形状。
+   卡头一行里 P1 / 草稿 / 缺留痕 已经全是描边胶囊，标签再用同款，一整行读起来像
+   五个并列的开关（用户实测反馈「分不清哪个是状态、哪个是标签」）。
+   现在：状态 = 描边全圆角，标签 = 无边框浅底 6px 圆角 —— 形状本身就是语义。
+   双类选择器：`.cf-badge` 自带 `border` 与 `--radius-full`，单类压不掉。 */
 .cf-badge.bd__tag {
   flex: none;
   max-width: 76px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  /* 半透明前景底而不是 `--bg-inset`：暗色下 inset(#191919) 比卡底(#2a2a2e)更暗，
+     读起来像在卡上挖了个洞；半透明前景色在明暗两套主题下都朝「浮起一档」的方向走。 */
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg-muted);
+  font-weight: 400;
 }
 .bd__tagmore {
   flex: none;
@@ -1264,6 +1385,26 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  /* 13px/600：本仓字号档是 13/12/11（+ 页面大标题 20），原来这里写的是继承来的 15px，
+     它既不是标题档也不是正文档，和左栏、列头都不成一套。 */
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+/* 标题条里的返回：与标题同高、靠左，后面接一条竖分隔，说明「返回」与「这张归类」是两件事。 */
+.bd__catheadback {
+  flex: none;
+  align-self: center;
+  gap: 4px;
+  padding-left: 4px;
+}
+.bd__catheadsep {
+  flex: none;
+  align-self: center;
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--space-3);
+  background: var(--border);
 }
 /* 归类详情按钮（第十七批）：标题条右端，垂直居中、与标题之间留一格间距。
    高度不撑满整条 —— 它是一颗按钮，不是标题行的一部分。 */
@@ -1721,12 +1862,50 @@ button.bd__fptext {
 }
 .bd__cardact {
   display: flex;
+  justify-content: flex-end;
   gap: var(--space-2);
   flex: none;
 }
+/* 动作按钮**不通栏**：每张卡一颗通栏描边按钮是这一屏最重的「表单感」来源，
+   一列十几张时它比标题还显眼，卡片高度也被它撑掉一行。
+   改成右对齐的紧凑次要按钮（仍是 `.btn btn--sm btn--ghost`，尺寸档没变）。 */
 .bd__cardact .btn {
-  flex: 1;
+  flex: 0 1 auto;
+  min-width: 0;
   justify-content: center;
+}
+/* 普通「推进」按钮默认隐形，悬停卡片 / 键盘焦点进入卡片时出现。
+   一列十几张卡、每张都常驻一颗按钮时，「读卡」会变成「读按钮」；
+   但**必要的确认动作**（确认成立 / 确认留在此列 / 重新打开 / 结项）必须常驻：
+   它们是流程里必须有人按的那一下，藏起来等于让流程停在没人看得见的地方。
+   用 opacity 而不是 display:none —— 按钮仍可 Tab 到，`:focus-within` 立刻显出来。 */
+/* **绝对定位覆盖，不占流高**：之前它虽然隐形却仍占一行 26px，
+   于是「有推进按钮的卡」比别的卡永远高 26px（实测 137 → 163）。
+   现在它浮在底行右侧，锚在卡片内缘，出现时盖住那一小段底行文字。 */
+.bd__cardact.is-transient {
+  position: absolute;
+  right: 8px;
+  bottom: 7px;
+  z-index: 1;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  /* 不透明底 + 一圈描边：盖住的底行文字不能透出来（ghost 按钮本身是透明底）。 */
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  opacity: 0;
+  /* 不可见时连指针一起关掉，避免「看不见却能点」；Tab 不受影响，`:focus-within` 仍会把它显出来。 */
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+.bd__card:hover .bd__cardact.is-transient,
+.bd__card:focus-within .bd__cardact.is-transient {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .bd__cardact.is-transient {
+    transition: none;
+  }
 }
 
 /* ---------------------------- 详情页 ---------------------------- */
@@ -1812,7 +1991,10 @@ button.bd__fptext {
 .bd__detailtop > * {
   -webkit-app-region: no-drag;
 }
-.bd__seq {
+/* 详情页顶栏里的序号。**必须带容器前缀**：`.bd__seq` 在卡面上还有一份（序号 + 等宽数字 +
+   不伸缩），写成裸 `.bd__seq` 会把卡面那三条一起盖掉（全局选择器，不分页面）。
+   曾经就是裸写的，于是卡面序号丢了 `tabular-nums`，数字宽度会随位数跳。 */
+.bd__detailtop .bd__seq {
   font-size: 11px;
   color: var(--fg-subtle);
 }
@@ -1895,9 +2077,12 @@ button.bd__fptext {
 }
 .bd__detailtitle {
   margin: 0;
-  font-size: 26px;
+  /* 20px 是**页面级大标题**的上限（`.deva/design-system.md` 的字号档位：13 正文 /
+     12 辅助 / 11 元信息 / 20 页面大标题）。原来写 26px，在 500px 的检查栏里
+     两行标题就吃掉 65px，比下面的页签栏还重，读起来像营销页而不是工作界面。 */
+  font-size: 20px;
   font-weight: 600;
-  line-height: 1.25;
+  line-height: 1.3;
   color: var(--fg);
   /* 大标题允许折行（长标题不该被省略号切掉，它现在是页面的主体）。 */
   overflow-wrap: anywhere;
@@ -1916,7 +2101,7 @@ button.bd__fptext {
    单行标题就是一行高，两行以上截断加省略号。页签栏在标题变长时下移 32px 是可接受的
    （调研结论：这不是需要消除的问题）。`-webkit-line-clamp` 需要 `display: -webkit-box`。 */
 .bd__dtabs .bd__detailtitle {
-  max-height: calc(1.25em * 2);
+  max-height: calc(1.3em * 2);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -2216,7 +2401,7 @@ button.bd__fptext {
      编辑态原先写 13px / 1.75，于是「点进去改字，整段看起来变窄变高」——用户原话
      「编辑不是所见即所得，完全跟看起来不一样」的头号来源。
      这里不再自己定一套值，一律照 `.md` 抄；`.md` 改了这一组要跟着改。 */
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.65;
   outline: none;
   /* **富文本默认不设上限**：描述区是阅读型正文，长文本要整段展开。
@@ -2238,7 +2423,7 @@ button.bd__fptext {
   position: absolute;
   top: 6px;
   left: 8px;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.65;
   color: var(--fg-subtle);
   pointer-events: none;
@@ -2364,7 +2549,7 @@ button.bd__fptext {
   border-radius: var(--radius-sm);
   background: var(--bg-inset);
   font-family: var(--font-mono, monospace);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 /* 工具栏浮层：fixed + 高层，跟着选区走；外观是产品按钮的容器化形态。 */
 .cf-rich__toolbar {
@@ -2400,7 +2585,7 @@ button.bd__fptext {
   gap: var(--space-2);
   min-width: 0;
   padding: 3px 0;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 .bd__steptext {
   flex: 1;
@@ -2629,8 +2814,11 @@ button.bd__fptext {
 
    ## **不用 `hover` 打开的理由**
    hover 打开菜单是公认的失败模式：鼠标从标签行移向「编辑描述」等别处时会被误触发关闭。
-   现在打开只靠点它，关闭只靠点外部 / Esc / 提交成功。也不挂 `.select-menu__backdrop`（那是全屏层）。 */
-.bd__tagmore {
+   现在打开只靠点它，关闭只靠点外部 / Esc / 提交成功。也不挂 `.select-menu__backdrop`（那是全屏层）。
+
+   **带 `.bd__tagbox` 前缀**：卡面标签行里也有一个 `.bd__tagmore`（只读，无边框无 cursor），
+   裸写会把边框和 pointer 一起带过去，卡面那个「+2」就变成了能点的假入口。 */
+.bd__tagbox .bd__tagmore {
   flex: none;
   border: 1px solid var(--border);
   background: transparent;
@@ -2638,7 +2826,7 @@ button.bd__fptext {
   cursor: pointer;
   font-variant-numeric: tabular-nums;
 }
-.bd__tagmore:hover {
+.bd__tagbox .bd__tagmore:hover {
   color: var(--fg);
   border-color: var(--border-strong);
 }
@@ -2973,7 +3161,7 @@ button.bd__fptext {
   display: flex;
   align-items: baseline;
   gap: 3px;
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.25;
   letter-spacing: -0.01em;
@@ -3333,7 +3521,7 @@ button.bd__fptext {
   align-items: center;
   gap: var(--space-2);
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--fg-muted);
 }
@@ -3369,7 +3557,7 @@ button.bd__fptext {
 }
 .bd__co-legend {
   padding: 0;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--fg);
   line-height: 1.4;
@@ -3385,7 +3573,7 @@ button.bd__fptext {
   border: none;
   background: none;
   padding: 0;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--accent);
   cursor: pointer;
   white-space: nowrap;
@@ -3486,7 +3674,7 @@ button.bd__fptext {
 }
 .bd__co-candinput {
   height: 30px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 /* 取消勾选：文字变灰划掉，表示「不收录」。 */
 .bd__co-cand.is-off .bd__co-candinput {
@@ -3495,7 +3683,7 @@ button.bd__fptext {
 }
 /* 出处标签：小号、淡色、等宽一点点，贴在输入框下方。 */
 .bd__co-src {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--fg-subtle);
 }
 .bd__co-canddel {
@@ -3530,7 +3718,7 @@ button.bd__fptext {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--warning);
 }
 
@@ -3553,7 +3741,7 @@ button.bd__fptext {
   gap: var(--space-2);
   flex: 1 1 auto;
   justify-content: flex-end;
-  font-size: 11.5px;
+  font-size: 11px;
   white-space: nowrap;
 }
 .bd__co-progress {
@@ -3785,7 +3973,7 @@ button.bd__fptext {
   box-sizing: border-box;
   width: 44px;
   text-align: center;
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--fg-muted);
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -4161,7 +4349,7 @@ button.bd__fptext {
 /* 结论 = 这一条的标题。字重从 400 提到 600、字号 13→14，与正文拉开明确一档，
    扫读时先抓「定了什么」。（craft floor：obvious scale and weight steps。） */
 .bd__decconcl {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--fg);
   line-height: 1.45;
@@ -4222,7 +4410,7 @@ button.bd__fptext {
    11.5px 弱化行：它是元信息，不能压过结论；但也不进折叠区（后果要被看见）。 */
 .bd__decsuccline,
 .bd__decreplacesline {
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.5;
   color: var(--fg-muted);
   word-break: break-word;
@@ -4259,7 +4447,7 @@ button.bd__fptext {
   align-items: center;
   gap: 4px;
   padding: 2px 0;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--fg-muted);
   cursor: pointer;
   user-select: none;
@@ -4337,7 +4525,7 @@ button.bd__fptext {
 .bd__decsupersedetext {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--fg);
   display: -webkit-box;
@@ -4368,7 +4556,7 @@ button.bd__fptext {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 11px;
 }
 /* 计数用等宽数字：切换筛选时 chip 宽度不跳，点起来不「跑」。 */
 .bd__decfilter__n {
@@ -4413,7 +4601,7 @@ button.bd__fptext {
    （`board.css` 在 `redesign.css` 之前进 bundle），单靠 `.bd__decinput` 压不动它，实测仍 96px。 */
 .cf-textarea.bd__decinput {
   min-height: 120px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
   resize: vertical;
 }
@@ -4822,6 +5010,51 @@ button.bd__fptext {
   background: var(--border);
 }
 
+/* 状态胶囊 = 换列控件。视觉上必须与只读的 `.cf-badge.bd__colbadge` 一致
+   （10.5px / 全圆角 / `--bg-inset` 底 / 同一档字色），否则「同一件事换个状态就变了个样」；
+   多出来的只有悬停时露出的下拉箭头 —— 那是「这里能点」的唯一提示。
+   竖分隔线从 `.bd__colbadge::before` 搬过来，把「导航」和「对象状态」分开。 */
+.select.bd__statuscapsule {
+  position: relative;
+  flex: none;
+  height: 20px;
+  padding: 1px 7px;
+  margin-left: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-inset);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+.select.bd__statuscapsule::before {
+  content: '';
+  position: absolute;
+  left: calc(-1 * var(--space-3));
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+}
+.select.bd__statuscapsule:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+  border-color: var(--border-strong);
+}
+.bd__statuscapsule .select__caret {
+  width: 10px;
+  height: 10px;
+  margin-left: 2px;
+  color: var(--fg-subtle);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.bd__statuscapsule:hover .select__caret,
+.bd__statuscapsule.is-open .select__caret {
+  opacity: 1;
+}
+
 /* 窄窗（≤980px，与详情页既有断点一致）：页签栏继续横向滚，内容区 padding 收窄，
    避免 900px 列 + 左右 20px 在 600px 窗口上溢出。 */
 @media (max-width: 980px) {
@@ -5007,7 +5240,7 @@ button.bd__fptext {
 }
 .bd__cbody h1,
 .bd__cbody h2 {
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 650;
   line-height: 1.4;
   margin: 14px 0 6px;
@@ -5020,7 +5253,7 @@ button.bd__fptext {
 .bd__cbody h4,
 .bd__cbody h5,
 .bd__cbody h6 {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 650;
   line-height: 1.4;
   margin: 12px 0 5px;
@@ -5088,11 +5321,12 @@ button.bd__fptext {
 .bd__comment--reply .bd__cavatar {
   width: 16px;
   height: 16px;
+  /* 9px 同 `.bd__filtercount`：头像叠字属 §五-3 允许的例外，随头像尺寸走。 */
   font-size: 9px;
 }
 /* 二级的状态徽标、时间（操作行）、按钮全部同步小一档，免得组内比一级还重。 */
 .bd__comment--reply .bd__cstate {
-  font-size: 10px;
+  font-size: 11px;
   padding: 0 5px;
 }
 .bd__comment--reply .bd__ctime {
@@ -5315,7 +5549,7 @@ button.bd__fptext {
   white-space: pre;
 }
 .bd__verifyev {
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--fg-muted);
   word-break: break-word;
@@ -5539,7 +5773,7 @@ button.bd__fptext {
 }
 /* 次要信息（提交作者 / 评论作者）。 */
 .bd__tlmeta {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--fg-subtle);
 }
 /* 右上角的条数：「共 12 条」。与标题行同一基线，不做成按钮。 */
@@ -5554,7 +5788,7 @@ button.bd__fptext {
   margin: 4px 0 0 23px;
 }
 .bd__tldetail {
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--fg-muted);
   word-break: break-word;
@@ -5627,7 +5861,7 @@ button.bd__fptext {
 }
 .bd__closedat {
   flex: 0 0 auto;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -5749,7 +5983,7 @@ button.bd__fptext {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -5772,7 +6006,7 @@ button.bd__fptext {
   -webkit-box-orient: vertical;
   overflow: hidden;
   min-height: 2.8em; /* 2 行 × line-height 1.4 */
-  font-size: 13.5px;
+  font-size: 13px;
   line-height: 1.4;
   font-weight: 600;
 }
@@ -5821,7 +6055,7 @@ button.bd__fptext {
 }
 .bd__catcardptext {
   flex: none;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -5842,7 +6076,7 @@ button.bd__fptext {
 /* 卡底「最近活动 X」：与卡面 `.bd__activity` 同档（11.5px 淡色），但它在这张卡里是
    **最后一行、永远显示**（归类卡上不显示时间就分不出哪张还在动）。 */
 .bd__catcardact {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--fg-muted);
 }
 
