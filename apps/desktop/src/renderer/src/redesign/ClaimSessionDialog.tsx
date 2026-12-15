@@ -18,7 +18,7 @@ import type { ChatSessionMeta } from '../../../preload'
  * `Select` 是下拉：它适合「在一个确定的小集合里选一个值」（模型、优先级）。
  * 这里要做的是**挑一个对话**——数量可能几十个、每项还带最近活动时间与角色名，
  * 而下拉不适合展示这些。`redesign/` 里自绘 `Modal` 已有先例
- * （`RemoveBranchDialog` / `ModelSwapDialog` / `RewindModal` / `GitWidget`）。
+ * （`RemoveBranchDialog` / `ModelRosterDialog` / `RewindModal` / `GitWidget`）。
  *
  * ## 为什么列表里排除成员子会话
  *
