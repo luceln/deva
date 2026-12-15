@@ -68,7 +68,7 @@ export const BOARD_GUIDE = [
   '- board_propose_decision 记新决策时 reason 必填且要有实际理由：写「用方案 B，因为 A 会改公共接口、影响三个下游」，不写「我觉得 B 好」。scope 填模块名或文件路径，将来改那个文件前能查到。',
   '- board_create 只能建草稿（用户点确认后才成真卡），建前先 board_search 查重。project 省略时按当前挂载目录推导，推导不出会报错要求显式指定——不会静默落到默认项目。',
   '- 功能点：卡上的「要做到什么」是 `features` 字段（独立字段，不在描述正文里）。board_get 会把它按 `- [x]` / `- [ ]` / `- [~] 已废弃：原因` 打出来；进度是 `(done+dropped)/total`，与子卡同口径。**不要把功能点写回描述正文**——正文只放叙述。',
-  '- 拆卡：board_create 传 parentId 建子卡（继承父卡的项目与列，初始 pending，排在现有子卡末尾，只准一层）。子卡不占列——它在父卡的展开态里，进度用 board_child_state 推进，别指望它出现在某个列里。',
+  '- 拆卡：board_create 传 parentId 建子卡（继承父卡的项目与列，初始 pending，排在现有子卡末尾，只准一层）。子卡也是独立工作项、同样进列按 column 推进（建时先继承父卡的列），进度用 board_child_state 推进；不进列的是归类本身。',
   '- seq 是全局唯一编号（#N），跨项目列卡时一定看项目名：#7 在不同项目里是不同的卡。',
   '- 卡的产出物是**提交**（commits），不是产物文件；board_link_commit 把提交挂到卡上。',
   '- 验收用 board_verify 记（**结论由你写，界面只读**，用户发现问题会在评论里说）。按用例维度记：同一个 title 再写一次＝重跑，上一次的结论自动进 history。跑过就写 pass、没跑写 pending、跑失败写 fail 并在 evidence 里放真实输出——这条账是给用户看的，谎报只会让人以为验过了。',

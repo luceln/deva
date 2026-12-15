@@ -898,9 +898,9 @@ export interface BoardCard {
    * 四态：`pending` 未开始 / `doing` 进行中 / `done` 已完成 / `dropped` 已废弃（不做）。
    * `done` 与 `dropped` 都算「结算完成」；搁置中的不算（见 `BoardCardChildren.isChildSettled`）。
    *
-   * 与 `column` 是**两件事**：`column` 是父卡在看板上的位置（四列），
-   * 而子卡不占列 —— 它只存在于父卡的展开态里。所以子卡的进度用这个字段表达，
-   * 不要试图把它塞进 `column`（那会让子卡散到各列，见 A1 的 B1 登记）。
+   * 与 `column` 是**两件事**：`column` 是这张子卡在看板上的阶段（子卡也是独立工作项、同样进列
+   * 推进；不进列的是归类），`childState` 是它作为归类子项的完成度。所以子卡的进度用这个字段
+   * 表达，不要拿 `column` 代替它。
    */
   childState?: 'pending' | 'doing' | 'done' | 'dropped'
   /**
@@ -1142,7 +1142,7 @@ export interface BoardCardCreate {
    *
    * 其余牵扯都**继承父卡**，不在入参里给（`createCard` 里处理）：
    *  - `projectId` 恒等于父卡的项目——子卡跟父卡分属两个项目没有语义（它只出现在父卡展开态里）；
-   *  - `column` 恒等于父卡的列（子卡不占列，`column` 只是为了它作为一张卡仍有那个字段）；
+   *  - `column` 建卡时继承父卡的列（子卡也是独立工作项，之后自己在列里推进）；
    *  - `childState` 缺省 `pending`（协议四态里「未开始」那一档）；
    *  - `childOrder` 追加在末尾（现有兄弟的最大值 +1）。
    */

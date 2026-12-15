@@ -794,8 +794,8 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'board_child_state',
     description:
-      '改一张**子卡**的状态或搁置标记。子卡是拆出来的工作项（`parentId` 非空），不占看板列，' +
-      '进度只由 `childState` 表达（pending / doing / done / dropped）。\n\n' +
+      '改一张**子卡**的状态或搁置标记。子卡是拆出来的工作项（`parentId` 非空），同样进列、' +
+      '`column` 是它在看板上的阶段，进度由 `childState` 表达（pending / doing / done / dropped）。\n\n' +
       '`shelved` 是「这个先不做」：**搁置不动状态**，解冻后回到原来的状态（界面显示「已搁置（原：已完成）」）。' +
       '所以「先不做」用 `shelved: true`，「不做了」用 `state: "dropped"`——两件事。\n\n' +
       '**已搁置时改状态会被拒**，要先 `shelved: false`。不是子卡的父卡调用会被拒。',
@@ -2080,9 +2080,9 @@ const COLUMN_LABEL = BOARD_COLUMN_LABEL
 function cardLine(c: BoardCard, projectLabel?: string): string {
   /*
    * **子卡要标明「是哪张卡的第几个子卡」**。`listCards()` 里父子平铺（那是对的：广播与
-   * 界面都拿全量），但列表上直接平铺会让模型以为这是一张独立的需求——它会去给子卡换列、
-   * 或者把父卡和它的子卡当成两件不同的事。子卡不占列，`[列]` 与「停滞 N 天」对它都没意义
-   * （那两个描述的是父卡的位置），用子卡标记替掉。
+   * 界面都拿全量），但列表上直接平铺会让模型把它当成独立需求、或者把父卡和它的子卡当成
+   * 两件不同的事。子卡行用「↳ 子卡（父 #N）+ 子卡状态」代替 `[列]` 与「停滞 N 天」——
+   * 进度看 `childState`（用 `board_child_state` 推进）。
    */
   const child = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
   /* #57：有效 cardType 与子卡数一起进列表——模型据此分清「归类容器」与「具体工作项」，别再靠猜。
@@ -2493,13 +2493,12 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     ...(c.closedAt ? [`- **已结项**：${new Date(c.closedAt).toLocaleString()}`] : []),
     /*
      * 子卡要自己报出身份：`board_get` 拿到的是一张普通形状的卡，`parentId` 不在上面那几行里。
-     * 不报的话模型会把它当独立需求去 `board_move`（子卡不占列，换列对父卡也没意义），
-     * 或者去查「这张卡的子卡在哪」——而它自己就是子卡。
+     * 不报的话模型会把它当独立需求，或者去查「这张卡的子卡在哪」——而它自己就是子卡。
      */
     ...(c.parentId
       ? [
           `- **子卡**：父卡 \`${c.parentId}\`${c.childState ? `；状态 ${childStateLabel(c.childState)}` : ''}` +
-            `${c.shelvedAt ? `；已搁置（${new Date(c.shelvedAt).toLocaleString()}）` : ''}（子卡不占列，进度用 board_child_state 推进）`
+            `${c.shelvedAt ? `；已搁置（${new Date(c.shelvedAt).toLocaleString()}）` : ''}（进度用 board_child_state 推进；它自己也在列里，列看上面的「板 / 列」）`
         ]
       : [])
   ]
