@@ -278,7 +278,6 @@ function itemsOverviewMock(): ItemsOverview {
     daysAgo: c.closedDaysAgo ?? 0,
     lastActivityAt: now - c.activityDaysAgo * D,
     activityDaysAgo: c.activityDaysAgo,
-    stale: c.closedDaysAgo === undefined && c.activityDaysAgo > WINDOW_DAYS,
     closedAt: c.closedDaysAgo === undefined ? 0 : now - c.closedDaysAgo * D,
     claims: c.claims ?? []
   })

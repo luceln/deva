@@ -12,11 +12,16 @@
  *    `pendingKind` 对应；不必依赖渲染层 `sessionStates[].attention`；
  *  - 定时任务会话（`tasks.json` 里 `sessionId` 那个）不进任何组；
  *  - 在跑会话（`busySessions`）标「进行中」、`chips` 含 `running`；有未完成清单的会话进「进行中」；
- *    清单全完成的会话进「刚完成」（via todos）；成员会话（parentId 非空）进「刚完成」（via member）；
+ *    清单全完成的会话进「刚完成」（via todos）；
+ *  - **成员会话**只有「主对话 `members[].last` 是 done 且在窗口内」才进「刚完成」（via member）：
+ *    有未完成清单 / 只聊过没交差 / 交差失败 的都不进；
+ *  - **一个会话只进一组**：`wait` / `active` 已收的会话不再进 `done`（不能同一件事两行）；
+ *  - 会话窗口按 `max(updatedAt, lastActivityAt)` 判（`updatedAt` 8 天前、`lastActivityAt` 1 天前的仍算有动作）；
  *    7 天外 / 无对话 / 已归档会话不进；
  *  - 入口徽标 `badge` = 「等你处理」条数 + 「进行中」总条数（`wait.length + activeTotal`）；
  *  - 「进行中」上限 `activeLimit`（12 条）：超出折 count，`activeTotal` 给总数；
- *  - `--break=<name>` 反向注入确认会红（no-max / no-window / no-pending / no-schedule / bad-badge / no-running）。
+ *  - `--break=<name>` 反向注入确认会红（no-max / no-window / no-pending / no-schedule / bad-badge / no-running /
+ *    window-by-updated / no-group-dedupe / member-status-ignored）。
  *
  * 跑法：
  *   node .deva/qa/check-items-overview.cjs
@@ -120,8 +125,31 @@ const BREAKS = {
     to: '        running: false,',
     scenario: 'pending',
     expectFail: 'P1'
-  }
-}
+  },
+  /* #59 复核：窗口只看 `updatedAt`（漏掉 `lastActivityAt` 更近的会话）→ P17 必须红。 */
+  'window-by-updated': {
+    file: 'items-overview.ts',
+    from: '  if (now - sessionActivityAt(m) > WINDOW_DAYS * DAY_MS) return false',
+    to: '  if (now - m.updatedAt > WINDOW_DAYS * DAY_MS) return false',
+    scenario: 'pending',
+    expectFail: 'P17'
+  },
+  /* #59 复核：去掉「一个会话只进一组」的收口 → 有未完成清单的成员会同时进两组，P14 必须红。 */
+  'no-group-dedupe': {
+    file: 'items-overview.ts',
+    from: '    if (taken.has(sessionKey(s.id))) continue',
+    to: '    if (false) continue',
+    scenario: 'pending',
+    expectFail: 'P14'
+  },
+  /* #59 复核：成员分支只要「有 last 就算交差」（不判 status）→ 失败的成员进 done，P16 必须红。 */
+  'member-status-ignored': {
+    file: 'items-overview.ts',
+    from: '      if (!last || last.status !== \'done\' || now - last.at > WINDOW_DAYS * DAY_MS) continue',
+    to: '      if (!last) continue',
+    scenario: 'pending',
+    expectFail: 'P16'
+  }}
 
 function buildBundle(breakName) {
   const esbuild = require(path.join(REPO_ROOT, 'node_modules', 'esbuild'))
@@ -305,6 +333,23 @@ const session = (id, over = {}) => ({
   ...over
 })
 
+/**
+ * 主对话 `members[]` 里的一条成员条目（最小形状）。
+ *
+ * `last` 就是「最近一次交差」：`chat-members.ts` 的 `recordConclusion()` 在每轮成员回合收尾写它。
+ * 传 null / 缺省 = 这条成员还没有过交差记录（建了没跑过、或只被 @ 加进来）。
+ */
+const memberRef = (sessionId, last) => ({
+  sessionId,
+  name: `成员-${sessionId}`,
+  origin: 'created',
+  personaId: 'qa',
+  root: null,
+  duty: '',
+  addedAt: NOW - 10 * DAY,
+  ...(last ? { last: { text: '已交差', ...last } } : {})
+})
+
 function writeHome({ cards = [], sessions = [], tasks = [] } = {}) {
   const home = process.env.DEVA_HOME
   fs.writeFileSync(
@@ -483,7 +528,45 @@ async function runScenario(scen) {
           }
         ]
       }),
-      session('s-member', { parentId: 's-main' }),
+      /* 主对话：成员条目是「刚交差」的唯一可重算来源（`recordConclusion()` 写 `last`，落盘在主对话上）。 */
+      session('s-main', {
+        members: [
+          memberRef('mem-delivered', { at: NOW - 2 * HOUR, status: 'done' }),
+          memberRef('mem-with-todos', { at: NOW - 3 * HOUR, status: 'done' }),
+          /* 成员建了但还没跑过 / 没有交差记录：ref 存在、`last` 缺省。 */
+          memberRef('mem-chat-only'),
+          memberRef('mem-failed', { at: NOW - 3 * HOUR, status: 'failed' })
+        ]
+      }),
+      session('mem-delivered', { parentId: 's-main' }),
+      session('mem-with-todos', {
+        parentId: 's-main',
+        todos: [
+          {
+            id: 'tu4',
+            listId: 'td-4',
+            title: '成员没做完的清单',
+            items: [{ content: '还没做', status: 'pending' }],
+            at: NOW - HOUR
+          }
+        ]
+      }),
+      session('mem-chat-only', { parentId: 's-main' }),
+      session('mem-failed', { parentId: 's-main' }),
+      /* #59 复核：`updatedAt` 在窗口外、`lastActivityAt` 在窗口内 → 仍算「有动作」，不能被窗口踢掉。 */
+      session('s-activity-window', {
+        updatedAt: NOW - 8 * DAY,
+        lastActivityAt: NOW - DAY,
+        todos: [
+          {
+            id: 'tu5',
+            listId: 'td-5',
+            title: '越过 updatedAt 的活动',
+            items: [{ content: '还在做', status: 'pending' }],
+            at: NOW - DAY
+          }
+        ]
+      }),
       session('s-old', { updatedAt: NOW - 30 * DAY }),
       session('s-nomsg', { messages: [], updatedAt: NOW - HOUR }),
       session('s-archived', { archived: true }),
@@ -545,10 +628,32 @@ async function runScenario(scen) {
       const d = r.done.find((x) => x.session.id === 's-done-todos')
       return d ? { via: d.via, kind: d.kind } : null
     })(), { via: 'todos', kind: 'session' })
-    eq('P9 成员会话（parentId 非空）进刚完成（via member）', (() => {
-      const d = r.done.find((x) => x.session.id === 's-member')
-      return d ? d.via : null
-    })(), 'member')
+    eq('P9 成员有 done 交差记录且窗口内 → 刚完成（via member）', (() => {
+      const d = r.done.find((x) => x.session.id === 'mem-delivered')
+      return d ? { via: d.via, daysAgo: d.daysAgo } : null
+    })(), { via: 'member', daysAgo: 0 })
+    /*
+     * #59 复核：成员会话「有未完成清单」时不能再进刚完成——
+     * 它已经在「进行中」（chips: todos），同一件事不能两行、一处说在做一处说做完了。
+     */
+    eq('P14 成员有未完成清单：只在进行中，不同时进刚完成', {
+      active: hasSession(r.active, 'mem-with-todos'),
+      done: hasSession(r.done, 'mem-with-todos')
+    }, { active: true, done: false })
+    eq('P15 纯聊天成员（没有交差记录）不进刚完成', hasSession(r.done, 'mem-chat-only'), false)
+    eq('P16 成员 last.status=failed 不算交差、不进刚完成', hasSession(r.done, 'mem-failed'), false)
+    eq('P17 updatedAt 在窗口外但 lastActivityAt 在窗口内 → 仍算有动作、进进行中', (() => {
+      const a = r.active.find((x) => x.session.id === 's-activity-window')
+      return a ? { chips: a.chips, daysAgo: a.daysAgo } : null
+    })(), { chips: ['todos'], daysAgo: 1 })
+    eq('P18 同一会话不重复出现在两组（wait / active / done 键唯一）', (() => {
+      const keys = [
+        ...r.wait.filter((x) => x.kind === 'session').map((x) => x.key),
+        ...r.active.filter((x) => x.kind === 'session').map((x) => x.key),
+        ...r.done.filter((x) => x.kind === 'session').map((x) => x.key)
+      ]
+      return keys.length - new Set(keys).size
+    })(), 0)
     eq('P10 7 天外 / 无对话 / 已归档会话都不进任何组', {
       old: hasSession(r.wait, 's-old') || hasSession(r.active, 's-old') || hasSession(r.done, 's-old'),
       nomsg: hasSession(r.wait, 's-nomsg') || hasSession(r.active, 's-nomsg') || hasSession(r.done, 's-nomsg'),

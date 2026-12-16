@@ -122,9 +122,11 @@ function daysAgoOf(at: number, now: number): number {
  * 卡 → 总览里的样子。
  *
  * `daysAgo` 对未结卡是「距最近一次活动」（`cardActivityAt`，四者最大值），对已结项卡是「距结项」
- * （`closedAt`）——对一张做完的卡，「多久之前做完的」才有意义。`stale` 只看未结卡，且判据与界面显示的
- * `activityDaysAgo` 是**同一个数**（`activityDaysAgo >= WINDOW_DAYS`），不另算一遍毫秒差，免得出现
- * 「显示 7 天但没标停滞」这种自相矛盾。
+ * （`closedAt`）——对一张做完的卡，「多久之前做完的」才有意义。
+ *
+ * 这里**不再出 `stale` 字段**（#59 复核删掉）：窗口过滤是「毫秒级 `now - lastActivityAt <= WINDOW_DAYS * DAY_MS`」，
+ * 而 `stale` 用的是「向下取整的天数 >= WINDOW_DAYS」，两者在边界上不一致（会出现「在列表里且 stale」并存）；
+ * 且没有任何消费方读它。要表达「快停滞了」，界面用 `activityDaysAgo` 自己判即可，别在协议里留第二个口径。
  */
 function toOverviewCard(c: BoardCard, now: number): OverviewCard {
   const closedAt = isClosed(c) ? (c.closedAt as number) : 0
@@ -142,8 +144,6 @@ function toOverviewCard(c: BoardCard, now: number): OverviewCard {
     daysAgo,
     lastActivityAt,
     activityDaysAgo,
-    /* 老卡可能两个时间戳都缺（`lastActivityAt === 0`）：那时说「0 天前动过」是假的，只能说不知道，故不算停滞。 */
-    stale: closedAt === 0 && lastActivityAt > 0 && activityDaysAgo >= WINDOW_DAYS,
     closedAt,
     claims: (c.claims ?? [])
       .map((x) => ({ sessionId: x.sessionId, name: x.name ?? '', lastActiveAt: x.lastActiveAt }))
@@ -163,13 +163,24 @@ function pendingKindOf(sessionId: string): PendingKind {
 }
 
 /**
- * 一个会话是否「有东西可看」：7 天内在窗口内、且至少有一轮用户或助手消息。
+ * 会话的「最近动」= `max(updatedAt, lastActivityAt)`。
+ *
+ * #59 复核：窗口过滤与显示的天数必须用**同一个数**。以前过滤只看 `updatedAt`、`daysAgo` 却取两者最大，
+ * 于是「`updatedAt` 8 天前、`lastActivityAt` 1 天前」的会话会被窗口直接踢掉——与「有动作就算」自相矛盾。
+ */
+function sessionActivityAt(m: { updatedAt: number; lastActivityAt?: number }): number {
+  const activity = typeof m.lastActivityAt === 'number' && m.lastActivityAt > 0 ? m.lastActivityAt : 0
+  return Math.max(m.updatedAt, activity)
+}
+
+/**
+ * 一个会话是否「有东西可看」：窗口内（按 `sessionActivityAt`）有活动、且至少有一轮用户或助手消息。
  *
  * 为什么排除定时任务（`findTaskBySession` 非 null 的会话）：任务会话每跑一次就刷一次 `updatedAt`，
  * 留在最近事项里等于把自动跑的任务冒充成「你在推进的事」。
  */
-function isVisibleSession(m: { id: string; updatedAt: number }, now: number): boolean {
-  if (now - m.updatedAt > WINDOW_DAYS * DAY_MS) return false
+function isVisibleSession(m: { id: string; updatedAt: number; lastActivityAt?: number }, now: number): boolean {
+  if (now - sessionActivityAt(m) > WINDOW_DAYS * DAY_MS) return false
   if (findTaskBySession(m.id)) return false
   return peekSessionLite(m.id).hasDialogue
 }
@@ -181,25 +192,37 @@ const sessionKey = (id: string): string => `session:${id}`
 /**
  * 拼一份总览。`now` 可注入（判据要把时间推后验证「7 天」这条线）。
  *
- * 三组：
+ * 三组（**一个会话只进一组**，`wait` / `active` 已收的不再进 `done`）：
  *  - **等你处理（`wait`）**：待决请求（会话行）+ 停在 `clarify` 列且窗口内有活动的卡（卡行）。
  *    子卡不单独成行（归到父卡下面），`cancel` 列的卡不进任何一组。
  *  - **进行中（`active`）**：在跑回合 / 有未完成清单的会话、在后续列且窗口内有活动的卡。
  *    最多 `ACTIVE_LIMIT` 条（`activeTotal` 给总数）。
- *  - **刚完成（`done`）**：窗口内结项卡、清单已全部完成的会话、刚交差的成员会话（`parentId` 非空）。
+ *  - **刚完成（`done`）**：窗口内结项卡、清单已全部完成的会话、刚交差且正常结束的成员会话
+ *    （按主对话 `members[].last` 判，见下面执行处的注释）。
  */
 export function itemsOverview(now: number = Date.now()): ItemsOverview {
   const used = new Set<string>()
 
   /* ── 会话 ──────────────────────────────────────────────────────────────── */
-  const sessionRows: OverviewSession[] = listSessions()
+  const allSessions = listSessions()
+  /*
+   * 成员会话的「刚交差」唯一来源：主对话 `members[].last`（`recordConclusion()` 每轮成员回合收尾写的
+   * `{ text, at, status }`，落在主对话文件里、压缩 / 删轮都不动它）。一次扫描建表，别在循环里反复读盘。
+   */
+  const memberLast = new Map<string, { at: number; status: string }>()
+  for (const m of allSessions) {
+    for (const ref of m.members ?? []) {
+      if (ref.last) memberLast.set(ref.sessionId, { at: ref.last.at, status: ref.last.status })
+    }
+  }
+  const sessionRows: OverviewSession[] = allSessions
     .filter((m) => m.archived !== true)
     .filter((m) => isVisibleSession(m, now))
     .map((m) => {
       const pendingKind = pendingKindOf(m.id)
       const lastActivityAt = typeof m.lastActivityAt === 'number' && m.lastActivityAt > 0 ? m.lastActivityAt : 0
       /* 会话的「最近动」= max(updatedAt, 带工具调用的收尾时刻)——任务要求「刚发生的动作能浮上来」。 */
-      const last = Math.max(m.updatedAt, lastActivityAt)
+      const last = sessionActivityAt(m)
       return {
         id: m.id,
         title: m.title,
@@ -319,6 +342,14 @@ export function itemsOverview(now: number = Date.now()): ItemsOverview {
   const active = activeAll.slice(0, ACTIVE_LIMIT)
 
   /* ── 刚完成 ────────────────────────────────────────────────────────────── */
+  /*
+   * **一个会话只进一组**（#59 复核）：`wait` / `active` 已经收走的会话不再进 `done`。
+   * 这两组已经覆盖了全部「有待决 / 在跑 / 有未完成清单」的会话，所以下面不再单独判 `pending` / `running`。
+   * 以前没这条：`mem-with-todos`（成员会话 + 未完成清单）会同时出现在「进行中」与「刚完成」，
+   * 同一件事两行、一处说在做一处说做完了。注意用 `activeAll` 而不是截断后的 `active`——
+   * 超出 `ACTIVE_LIMIT` 的会话只是没露出来，它仍在「进行中」里。
+   */
+  const taken = new Set<string>([...wait.map((x) => x.key), ...activeAll.map((x) => x.key)])
   const done: OverviewDone[] = []
   for (const c of closedCards) {
     done.push({
@@ -330,17 +361,28 @@ export function itemsOverview(now: number = Date.now()): ItemsOverview {
       daysAgo: c.daysAgo
     })
   }
+  /*
+   * 成员会话的「刚交差」**不靠 `parentId` 猜**，读主对话里的成员条目：`recordConclusion()`
+   * （`chat-members.ts`）在每轮成员回合收尾时把 `last = { text, at, status }` 写进**主对话**的
+   * `members[]` 并落盘——这是唯一「可重算、不靠猜」的交差信号（比从消息里找工具调用稳，也不受压缩影响）。
+   * 三条同时满足才算：
+   *  - `last.status === 'done'`：正常结束才叫交差；`failed`（出错）/ `stopped`（被叫停）不是；
+   *  - `last.at` 在窗口内：刚交的；
+   *  - 会话不在 `taken` 里：还在跑 / 有待决 / 还有未完成清单的不算做完。
+   * 只判 `parentId !== ''` 会把「建了还没跑过」「只跟用户聊了一句」「任务没做完」的成员全算成刚完成。
+   */
   for (const s of sessionRows) {
-    if (s.pending || s.running) continue
+    if (taken.has(sessionKey(s.id))) continue
     if (s.parentId !== '') {
-      /* 成员会话（`parentId` 非空）且刚有交差：近 7 天有活动的成员会话算「刚交差的成员」。 */
+      const last = memberLast.get(s.id)
+      if (!last || last.status !== 'done' || now - last.at > WINDOW_DAYS * DAY_MS) continue
       done.push({
         key: sessionKey(s.id),
         kind: 'session',
         card: OVERVIEW_EMPTY_CARD,
         session: s,
         via: 'member',
-        daysAgo: s.daysAgo
+        daysAgo: daysAgoOf(last.at, now)
       })
       continue
     }

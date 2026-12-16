@@ -155,8 +155,6 @@ export interface OverviewCard {
   lastActivityAt: number
   /** 距 `lastActivityAt` 的天数（向下取整、最小 0）；没有时间时 0。 */
   activityDaysAgo: number
-  /** 超过 `windowDays` 天没活动（按 `lastActivityAt` 算）；结项卡恒为 false。 */
-  stale: boolean
   /** 结项时刻（epoch ms）；未结项为 0。 */
   closedAt: number
   /** 认领这张卡的会话（空数组 = 还没人管）。按 `lastActiveAt` 降序。 */
@@ -183,7 +181,6 @@ export const OVERVIEW_EMPTY_CARD: OverviewCard = {
   daysAgo: 0,
   lastActivityAt: 0,
   activityDaysAgo: 0,
-  stale: false,
   closedAt: 0,
   claims: []
 }
