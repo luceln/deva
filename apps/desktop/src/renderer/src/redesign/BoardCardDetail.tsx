@@ -23,13 +23,10 @@ import { BookOpen, CheckCircle2, ChevronLeft, CornerDownRight, Flag, FolderOutpu
 import type { BoardColumn } from '../../../shared/board-protocol'
 import type { BoardDecision } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
-import { Select } from '../components/Select'
-import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import { fill } from './shell-common'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import {
-  COLUMN_LABEL_KEY,
   daysInColumn,
   activityLabel,
   shortSha,
@@ -1160,6 +1157,7 @@ export function BoardCardDetail({
                   onAddTags={addTags}
                   onRemoveTag={removeTag}
                   onPickPriority={pickPriority}
+                  onChangeColumn={onChangeColumn}
                   onOpenSession={onOpenSession}
                   onClaim={() => setClaimOpen(true)}
                   onUnclaim={onUnclaim}
@@ -1272,38 +1270,45 @@ export function BoardCardDetail({
   return (
     <>
     {/* ── DetailHeader：**固定在顶部，不随内容滚动**（返回按钮任何时候都在）──
-        **只留导航 + 标识**。
-          = `[← 返回看板]` + 状态徽标，右侧留空。
+        按用户拍板的「详情头只保留三项」：`[← 返回看板]` + **卡号与标题（headline）**
+        + `[⤢ 展开]`。全局动作（需求/Bug、筛选、已取消、新建卡）只在看板顶栏，这里一件都不重复。
 
-          ## 详情页是纯阅读视图，不放任何动作按钮
+        移走的两样（原来占着两条可点控件的位置）：
+        - `需求/Bug` 类型徽标 → 降级成标题前的只读小徽标（`.bd__kindbadge`，不可点）；
+        - `澄清确认` 列状态（原先是可点的 `Select` 胶囊）→ 搬进属性区的「状态」格
+          （`BoardCardProps`），那里本来就有「优先级 / 负责会话」这些同类的可改字段。
+        优先级徽标也去掉了：属性区已有「优先级」一栏，同一屏写两遍。
+        项目名 / 来源会话 / 最近活动收成标题下的一行小字：它们是这张卡的身份与时间，
+        不是控件（来源会话那一个是文字链，保留可点但不再占顶栏位置）。
 
-          用户原话：「是否真的需要在看板详情页提供这个按钮，看板那里已经提供了按钮，还能拖拽」
-          「而且应该分阶段，不同阶段名称不一样，一个确认会让用户误导」。
-
-          两条都成立：
-          1. **功能重复**。换列这件事看板卡面已经能做（拖拽更快，还能一次看到全部卡），
-             详情页再放一套「推进 / 确认 / 结项」没有额外价值 —— 有拖拽的界面里再给按钮，
-             属于把同一件事做出两条路径。
-          2. **一个「确认」说不清后果**。实测：草稿卡的按钮渲染成「确认」两个字，
-             而它转正后**列不动**；拖过列的卡按钮是「确认留在此列」，**也留本列**。
-             同一个词对应两种不写清就猜不到的后果 —— 用户看不出按下去会发生什么。
-
-          所以这里只有导航与标识。**改列去卡面点，或者拖。**
-
-          右侧空出的那 138px 是系统窗口按钮的位置，**不要往里放任何东西**（`padding-right` 已经算好让位，放什么都盖在按钮下面）。 */}
+        右侧空出的那 138px 是窗口按钮的位置，只在**整页详情**（`is-full`）需要让；
+        检查栏在顶栏之下，`board-workspace.css` 里已把它归零。 */}
       <div className="bd__detailtop bd__detailtop--v2 bd__detailtop--card">
         <div className="bd__detailbar">
           <button className="btn btn--sm btn--ghost bd__backbtn" type="button" onClick={onBack}>
             <ChevronLeft size={14} />
             {backLabel ?? t('cf.board.back')}
           </button>
-          <div className="bd__topid">
+          {onExpand && (
+            <div className="bd__topacts">
+              <button type="button" className="btn btn--sm bd__expand" onClick={onExpand} title={t('cf.board.expandDetail')} aria-label={t('cf.board.expandDetail')}>
+                <Maximize2 size={14} aria-hidden />
+                <span className="bd__topactlabel">{t('cf.board.expandDetail')}</span>
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="bd__detailtitlerow">
+          <div className="bd__dheadline">
             <span className="bd__topseq">#{card.seq}</span>
             {!isCategoryCard && (
               <span className="cf-badge bd__kindbadge">
                 {t(card.kind === 'bug' ? 'cf.board.subBug' : 'cf.board.subReq')}
               </span>
             )}
+            <h1 className="bd__detailtitle" title={card.title}>{card.title}</h1>
+          </div>
+          <div className="bd__dheadmeta">
             {projectName && <span className="bd__dheadproj" title={projectName}>{projectName}</span>}
             {!isCategoryCard && card.sessionId && (
               <button
@@ -1315,48 +1320,10 @@ export function BoardCardDetail({
                 {t('cf.board.fieldSession')} {card.sessionTitle || card.sessionId}
               </button>
             )}
+            <span className="bd__dactivity" title={t('cf.board.activityTitleFull')}>
+              {t('cf.board.fieldActivity')} {activityAt}
+            </span>
           </div>
-          <div className="bd__topstage">
-            {card.closedAt ? (
-              <span
-                className="cf-badge bd__colbadge bd__colbadge--closed"
-                title={fill(t('cf.board.closedFromCol'), { col: t(COLUMN_LABEL_KEY[card.column]) })}
-              >
-                {t('cf.board.closedStatus')}
-              </span>
-            ) : readOnly ? (
-              <span className="cf-badge bd__colbadge">{t(COLUMN_LABEL_KEY[card.column])}</span>
-            ) : (
-              <Select
-                inline
-                className="bd__statuscapsule"
-                aria-label={t('cf.board.fieldStatus')}
-                items={BOARD_COLUMN_ORDER.map((col) => ({ value: col, label: t(COLUMN_LABEL_KEY[col]) }))}
-                value={card.column}
-                onChange={(col) => onChangeColumn(col)}
-                display={<span>{t(COLUMN_LABEL_KEY[card.column])}</span>}
-              />
-            )}
-            {priority && (
-              <span className={`cf-badge bd__pri bd__pri--${priority.toLowerCase()}`}>{priority}</span>
-            )}
-            {card.draft && <span className="cf-badge is-accent">{t('cf.board.draftTag')}</span>}
-            {card.dragged && <span className="cf-badge is-accent">{t('cf.board.draggedTag')}</span>}
-          </div>
-          {onExpand && (
-            <div className="bd__topacts">
-              <button type="button" className="btn btn--sm bd__expand" onClick={onExpand} title={t('cf.board.expandDetail')} aria-label={t('cf.board.expandDetail')}>
-                <Maximize2 size={14} aria-hidden />
-                <span className="bd__topactlabel">{t('cf.board.expandDetail')}</span>
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="bd__detailtitlerow">
-          <h1 className="bd__detailtitle" title={card.title}>{card.title}</h1>
-          <span className="bd__dactivity" title={t('cf.board.activityTitleFull')}>
-            {t('cf.board.fieldActivity')} {activityAt}
-          </span>
         </div>
       </div>
 

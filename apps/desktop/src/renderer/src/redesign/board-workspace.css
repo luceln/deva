@@ -1,10 +1,37 @@
+/*
+ * 工作区：**纵向两段**——顶栏横带 + 主体。
+ *
+ * 顶栏（`__top`）是标题行与工具行，占满整宽、在文档流最上方，任何面板不跨越它；
+ * 主体（`__body`）是看板内容与检查栏并排的那块。检查栏的 `position:absolute; inset:0`
+ * 相对 `__body` 起算，因此**结构上**不可能盖到顶栏——不靠 z-index 抬谁。
+ */
 .bd-workspace.cf-conv {
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   position: relative;
+}
+.bd-workspace__top {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* 顶栏自己的容器：宽度断点按它判断（与下方主体同宽，但各是一份，写在最近的祖先上最稳）。 */
+  container: bd-ws / inline-size;
+}
+/* 下边界：标题行、工具行、条件条各自已有 border-bottom，这里是兜底——
+   归类模式没有工具行与条件条，最后一条子元素的边线就是主体上沿。 */
+.bd-workspace__top > *:last-child { border-bottom: 1px solid var(--border); }
+.bd-workspace__body {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: row;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 .bd-workspace__results {
   display: flex;
@@ -153,8 +180,9 @@
   overflow: hidden;
   border-left: 1px solid var(--border);
 }
-/* 覆盖式检查栏：浮在看板右上，不参与主布局宽度分配，看板列宽与滚动位置保持不变。
-   不加 scrim、不拦截看板点击；窄视口由 BoardPane 直接走完整详情页。 */
+/* 检查栏：与看板**并排**的一块（M3 co-planar），占主体右侧固定 500px。
+   `inset` 相对 `.bd-workspace__body`，所以永远从顶栏下沿开始，不会盖到标题行 / 工具行。
+   **不遮挡指针**（非模态）：看板全程可交互，hover 反馈照常。 */
 .bd-workspace__detail.is-inspection {
   position: absolute;
   top: 0;
@@ -165,9 +193,19 @@
   width: 500px;
   max-width: 100%;
   background: var(--bg);
-  /* 浮层口径（#36 P2-6）：只向左投影，像「从右边滑出的面板」；
-     用整块 `--shadow`（0 8px 30px 全向投影）会让它看着像弹窗。 */
-  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.18);
+  /* co-planar：只留 1px 分界，不投影。投影会把它读成「浮起来的弹窗」，
+     而这一屏是并排的侧栏（Notion side peek / M3 standard side sheet）。 */
+  box-shadow: none;
+}
+/* 检查栏不在窗口顶端了：顶栏才是拖拽区。
+   这里原来继承 `.bd__detailtop` 的 `-webkit-app-region: drag`，会把面板头部变成
+   第二个窗口拖动条（在页面中间拖窗口），同时也吞掉它的指针事件。 */
+.bd-workspace__detail.is-inspection .bd__detailtop {
+  -webkit-app-region: no-drag;
+}
+/* 窗口按钮不在这一块上方（顶栏在上），所以不必给系统按钮让出 138px。 */
+.bd-workspace__detail.is-inspection .bd__detailbar {
+  padding-right: 0;
 }
 .bd-workspace__detail > .bd__detailwrap {
   flex: 1 1 auto;

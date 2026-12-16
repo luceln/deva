@@ -26,9 +26,12 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Plus, X } from 'lucide-react'
+import type { BoardColumn } from '../../../shared/board-protocol'
+import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import { Select } from '../components/Select'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
+import { COLUMN_LABEL_KEY } from './board-shared'
 import type { BoardCardFull, BoardPriority } from './board-api'
 
 /** 优先级三档，顺序即控件顺序（P0 最紧）。 */
@@ -98,6 +101,7 @@ export function BoardCardProps({
   onAddTags,
   onRemoveTag,
   onPickPriority,
+  onChangeColumn,
 
   onOpenSession,
   onClaim,
@@ -114,7 +118,14 @@ export function BoardCardProps({
   onAddTags: (raw: string) => void
   onRemoveTag: (tag: string) => void
   onPickPriority: (p: BoardPriority) => void
-  /** 就地改状态：选四列之一。 */
+  /**
+   * 就地改状态：选四列之一。
+   *
+   * 这一格从详情头搬回属性区（2026-12 详情头精简）：详情头只留「返回 + 卡号标题 + 展开」，
+   * 原先挂在头部的那颗可点状态胶囊（`Select`）连同「草稿 / 手工改列」两个未确认徽标一起
+   * 落在这里。它和优先级、负责会话是同一类「可改的配置」，本来就该并排。
+   */
+  onChangeColumn: (col: BoardColumn) => void
   onOpenSession: (sessionId: string) => void
   /**
    * 人工指派认领会话（弹层由父级挂，这里只负责触发）。
@@ -161,11 +172,40 @@ export function BoardCardProps({
         {/* 「状态 / 优先级 / 在管」三格是**工作项**才有的（Deva-36 第十四批）。
             归类（`hideWorkFields`）整行不渲染，只剩下面的标签行。 */}
         {!hideWorkFields && (<>
-        {/* ── 第 1 行：优先级 + 负责会话 ──
-            **状态格已删除**：当前列本来就显示在详情页顶栏那颗胶囊上（那颗胶囊自己也成了
-            换列控件），属性区再放一格同值的下拉，是同一屏写两遍。
-            草稿 / 手工改列两个「未确认」徽标也一起上移到顶栏，它们属于状态，不属于配置。 */}
+        {/* ── 第 1 行：状态 + 优先级 + 负责会话 ──
+            状态格在 9d214a2 曾删掉（理由是「顶栏那颗胶囊已能改列，属性区是同一屏写两遍」）。
+            2026-12 详情头精简后顶栏不再放可点控件（只留返回 + 卡号标题 + 展开），
+            换列控件没有别处可去，于是搬回这里——它不是重复，是它唯一的落点。
+            草稿 / 手工改列两个「未确认」徽标跟着回来：它们是状态的一部分。 */}
         <div className="bd__prow bd__prow--pair">
+        <div className="bd__pcell">
+          <span className="bd__pcell__k">{t('cf.board.fieldStatus')}</span>
+          <span className="bd__pcell__v">
+            {card.closedAt ? (
+              /* 已结项：状态值显示「已结项」，原列名降级为灰色小字，保留「这张卡原本在哪一列」的信息。 */
+              <span className={`bd__attrtext bd__closedstatus`}>
+                {t('cf.board.closedStatus')}
+                <span className="bd__closedfrom">
+                  {fill(t('cf.board.closedFromCol'), { col: t(COLUMN_LABEL_KEY[card.column]) })}
+                </span>
+              </span>
+            ) : readOnly ? (
+              <span className="bd__attrtext">{t(COLUMN_LABEL_KEY[card.column])}</span>
+            ) : (
+              <Select
+                inline
+                className="bd__attrsel"
+                aria-label={t('cf.board.fieldStatus')}
+                items={BOARD_COLUMN_ORDER.map((col) => ({ value: col, label: t(COLUMN_LABEL_KEY[col]) }))}
+                value={card.column}
+                onChange={(col) => onChangeColumn(col)}
+                display={<span className="bd__attrtext">{t(COLUMN_LABEL_KEY[card.column])}</span>}
+              />
+            )}
+            {card.draft && <span className="cf-badge is-accent">{t('cf.board.draftTag')}</span>}
+            {card.dragged && <span className="cf-badge is-accent">{t('cf.board.draggedTag')}</span>}
+          </span>
+        </div>
         {/* ── 第 1 行尾：优先级 ── */}
         <div className="bd__pcell bd__pcell--pri">
           <span className="bd__pcell__k">{t('cf.board.fieldPriority')}</span>

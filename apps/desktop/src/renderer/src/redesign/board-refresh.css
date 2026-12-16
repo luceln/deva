@@ -38,19 +38,16 @@
   gap: var(--space-3);
 }
 
-/* ── 1. 检查栏：与后面的看板明显分层，但不拦截看板点击 ─────────────── */
-.bd-workspace.has-inspection::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  background: rgba(0, 0, 0, 0.22);
-  pointer-events: none;
-}
+/* ── 1. 检查栏：与看板并排的一块（co-planar），不是模态浮层 ─────────────
+ *
+ * 这里原来还有一层 `.bd-workspace.has-inspection::after`（inset:0、rgba(0,0,0,.22)、
+ * pointer-events:none）。2026-12 按用户拍板改成**非模态并排**后删掉：
+ * 背景既然保持可交互、hover 与光标都要照常，再压一层暗罩就自相矛盾
+ * （暗罩通常读作「底下失活」），而且那层罩还盖住了顶栏。
+ * 分界改由 `border-left` + 不同的底色承担（下一条）。 */
 .bd-workspace__detail.is-inspection {
   z-index: 6;
   border-left: 1px solid var(--border);
-  box-shadow: -12px 0 32px rgba(0, 0, 0, 0.3);
   background: var(--bg-elevated);
 }
 .bd-workspace__detail.is-inspection .bd__detailwrap {
@@ -133,6 +130,32 @@
   max-height: calc(1.35em * 2);
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+/* 标题行 = `#seq` + 只读类型小徽标 + 标题（同一行，徽标与卡号不换行、标题吃掉剩余宽并折两行）。
+   类型徽标留在标题前而不是做成控件：它是这张卡的**身份**，不承担任何动作。 */
+.bd__dheadline {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+.bd__dheadline .bd__topseq { flex: none; }
+.bd__dheadline .bd__kindbadge { align-self: center; flex: none; }
+.bd__dheadline .bd__detailtitle { min-width: 0; }
+/* 标题下那一行小字：项目名 · 来源会话 · 最近活动。全是只读元信息，**不是控件**。 */
+.bd__dheadmeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.bd__dheadmeta .bd__dactivity {
+  margin-left: 0;
+  font-size: 12px;
+  color: var(--fg-muted);
 }
 .bd__detailtitlerow .bd__dactivity {
   margin-left: 0;

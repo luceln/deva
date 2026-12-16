@@ -42,7 +42,10 @@ export interface WorkspaceProps {
   loading?: boolean
   onReload: () => void
   workspaceRef: (element: HTMLElement | null) => void
-  /** 宽窗检查栏打开时，点看板画布（空白或另一张卡）收起检查栏；窄窗完整详情不传/不触发。 */
+  /**
+   * 关闭检查栏。**只由 `Esc` 调用**：这一屏是非模态并排（Notion side peek / M3 standard
+   * side sheet 口径），点看板区不是「关闭」，点另一张卡是「切换成那张卡」。
+   */
   onCloseInspection?: () => void
 }
 
@@ -105,129 +108,132 @@ export function BoardWorkspace({
   const hasContext = Boolean(context)
   return (
     <main ref={workspaceRef} className={`cf-conv bd-workspace${detail && !fullDetail ? ' has-inspection' : ''}${fullDetail ? ' is-detail' : ''}`}>
-      {!fullDetail && <div
-        key="results"
-        className="bd-workspace__results"
-        /* 宽窗检查栏：点看板画布（空白或另一张卡）收起检查栏。
-           点检查栏内部 / 行内编辑 / 浮层菜单 / 弹窗都不会走到这里（它们在 results 外或 portal 到 body）；
-           捕获阶段拦下这一下，避免「点另一张卡」又打开新卡，表现成没收起。 */
-        onClickCapture={(e) => {
-          if (!inspectionOpen || !onCloseInspection) return
-          const target = e.target instanceof Element ? e.target : null
-          if (!target) return
-          if (target.closest('.modal__backdrop, .select-menu, .bd__cardmenu, .bd__filterpop, .bdp__menu')) return
-          if (!target.closest('.bd-workspace__stages, .bd-workspace__cancel-list, .bd-catb, .bd__allmt')) return
-          e.stopPropagation()
-          e.preventDefault()
-          onCloseInspection()
-        }}
-      >
-        <header className="bd-workspace__head">
-          {sideCollapsed && onToggleSide && (
-            <button type="button" className="btn btn--sm btn--ghost" onClick={onToggleSide} aria-label={t('cf.board.expandSide')} title={t('cf.board.expandSide')}>
-              <PanelLeftOpen size={15} aria-hidden />
-            </button>
-          )}
-          {cancelled && !categoryMode ? (
-            <div className="bd-workspace__cancel-heading">
-              <button className="btn btn--sm btn--ghost" type="button" onClick={() => onCancelledChange(false)}>
-                <ChevronLeft size={14} aria-hidden />{t('cf.board.backToItems')}
+      {/*
+        顶栏（标题 + 工具行 + 生效条件条）是**独立横带**：占满工作区整宽、永远在文档流最上方，
+        任何面板都不许跨越它。所以它与下方主体分成两个兄弟节点，详情只挂在主体里
+        （`__body` 是 `position: relative`，检查栏的 `inset:0` 从主体顶端起算）。
+
+        为什么不把顶栏留在 `__results` 里再用 z-index 抬上来：那样详情面板的视觉区里仍然
+        压着被抬高的工具行，用户读成「这些按钮属于这张卡」（M3 app bar 与 side sheet 是两个
+        不同层级，co-planar 并排，不是叠放）。结构上分开，层级问题就不存在。
+      */}
+      {!fullDetail && (
+        <div key="top" className="bd-workspace__top">
+          <header className="bd-workspace__head">
+            {sideCollapsed && onToggleSide && (
+              <button type="button" className="btn btn--sm btn--ghost" onClick={onToggleSide} aria-label={t('cf.board.expandSide')} title={t('cf.board.expandSide')}>
+                <PanelLeftOpen size={15} aria-hidden />
               </button>
-              <div className="bd-workspace__cancel-title">
-                <CircleSlash className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />
-                <h1 className="bd-workspace__title">{t(COLUMN_LABEL_KEY.cancel)}</h1><span className="cf-badge">{cancelCount}</span>
+            )}
+            {cancelled && !categoryMode ? (
+              <div className="bd-workspace__cancel-heading">
+                <button className="btn btn--sm btn--ghost" type="button" onClick={() => onCancelledChange(false)}>
+                  <ChevronLeft size={14} aria-hidden />{t('cf.board.backToItems')}
+                </button>
+                <div className="bd-workspace__cancel-title">
+                  <CircleSlash className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />
+                  <h1 className="bd-workspace__title">{t(COLUMN_LABEL_KEY.cancel)}</h1><span className="cf-badge">{cancelCount}</span>
+                </div>
+              </div>
+            ) : (
+              <div className="bd-workspace__scope">
+                {/* 标题图标与左栏同一来源：工作项看板用 Columns3，归类用 Layers；已取消用 CircleSlash。 */}
+                {categoryMode
+                  ? <Layers className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />
+                  : <Columns3 className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />}
+                <h1 className="bd-workspace__title">{categoryMode ? t('cf.board.categoryGroup') : t('cf.board.workspaceItems')}</h1>
+                {!categoryMode && <span className="cf-badge bd-workspace__total">{totalCards}</span>}
+              </div>
+            )}
+          </header>
+          {!categoryMode && (
+          <div className="bd-workspace__toolbar">
+            <label className="bd-workspace__search">
+              <Search size={14} aria-hidden />
+              <input
+                className="cf-input" type="search"
+                name="board-item-search"
+                value={filters.query}
+                aria-label={t('cf.board.searchPlaceholder')}
+                placeholder={t('cf.board.searchPlaceholder')}
+                onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })}
+              />
+            </label>
+            <div className="bd-workspace__actions">
+                  <div className="cf-seg bd-workspace__kind" role="radiogroup" aria-label={t('cf.board.kindLabel')}>
+                    {(['req', 'bug'] as const).map((value) => (
+                      <button key={value} type="button" role="radio" aria-checked={value === kind} className={`cf-seg__opt${value === kind ? ' is-on' : ''}`} onClick={() => onPickKind(value)}>
+                        {t(value === 'req' ? 'cf.board.subReq' : 'cf.board.subBug')}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    aria-label={t('cf.board.filtersLabel')}
+                    title={t('cf.board.filtersLabel')}
+                    aria-expanded={filterAnchor !== null}
+                    aria-controls="bd__filters_body"
+                    onClick={(event) => { const anchor = event.currentTarget; setFilterAnchor((prev) => prev ? null : anchor) }}
+                  >
+                    <Filter size={14} aria-hidden />
+                    <span>{t('cf.board.filtersLabel')}</span>
+                    {activeCount > 0 && <span className="cf-badge">{activeCount}</span>}
+                  </button>
+                  {/* 「已取消」是旁路终点列，不是筛选项：单独用分隔线与筛选控件分开，
+                      标明它是「去哪一屏」的旁路入口，而不是第五个阶段或第四个筛选项。 */}
+                  {!cancelled && (
+                    <>
+                      <span className="bd-workspace__divider" aria-hidden="true" />
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        aria-label={t(COLUMN_LABEL_KEY.cancel)}
+                        title={t(COLUMN_LABEL_KEY.cancel)}
+                        onClick={() => onCancelledChange(true)}
+                      >
+                        <CircleSlash size={14} aria-hidden />
+                        <span>{t(COLUMN_LABEL_KEY.cancel)}</span>
+                        {cancelCount > 0 && <span className="cf-badge">{cancelCount}</span>}
+                      </button>
+                    </>
+                  )}
+              <button className="btn btn--sm btn--primary" type="button" onClick={onCreate}>
+                <Plus size={14} aria-hidden />{t('cf.board.newCard')}
+              </button>
+            </div>
+          </div>
+          )}
+          {!categoryMode && activeCount > 0 && (
+            <div className="bd-workspace__conditions">
+              {filters.stale > 0 && <span>{fill(t('cf.board.staleOver'), { n: String(filters.stale) })}</span>}
+              {filters.missing && <span>{t('cf.board.missingNoComment')}</span>}
+              {filters.drafts && <span>{t('cf.board.draftsOnly').replace(' {n}', '')}</span>}
+              <button type="button" className="btn btn--sm btn--ghost" onClick={() => onFiltersChange({ ...filters, stale: 0, missing: null, drafts: false })}>
+                <FilterX size={13} aria-hidden />{t('cf.board.clearFilters')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {/*
+        主体：顶栏之下的一块区域。**非模态**——看板内容与检查栏并排，点看板区不是关闭，
+        点另一张卡是切换成那张卡（Notion side peek / Windows list-details 的语义）。
+        因此这里不挂点外关闭的捕获器，也不遮挡指针。
+      */}
+      <div key="body" className="bd-workspace__body">
+        {!fullDetail && <div className="bd-workspace__results">
+          {context}
+          {loadError ? (
+            <div className="bd-workspace__feedback" role="alert">
+              <Columns3 className="bd__allmticon" size={28} strokeWidth={1.5} aria-hidden />
+              <p className="cf-empty">{loadError}</p>
+              <p className="bd-workspace__feedbackhint">{t('cf.board.loadFailedHint')}</p>
+              <div className="bd__allmtacts">
+                <button type="button" className="btn btn--sm" onClick={onReload}>{t('cf.board.retryLoad')}</button>
               </div>
             </div>
-          ) : (
-            <div className="bd-workspace__scope">
-              {/* 标题图标与左栏同一来源：工作项看板用 Columns3，归类用 Layers；已取消用 CircleSlash。 */}
-              {categoryMode
-                ? <Layers className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />
-                : <Columns3 className="bd-workspace__scopeicon" size={14} strokeWidth={1.8} aria-hidden />}
-              <h1 className="bd-workspace__title">{categoryMode ? t('cf.board.categoryGroup') : t('cf.board.workspaceItems')}</h1>
-              {!categoryMode && <span className="cf-badge bd-workspace__total">{totalCards}</span>}
-            </div>
-          )}
-        </header>
-        {!categoryMode && (
-        <div className="bd-workspace__toolbar">
-          <label className="bd-workspace__search">
-            <Search size={14} aria-hidden />
-            <input
-              className="cf-input" type="search"
-              name="board-item-search"
-              value={filters.query}
-              aria-label={t('cf.board.searchPlaceholder')}
-              placeholder={t('cf.board.searchPlaceholder')}
-              onChange={(event) => onFiltersChange({ ...filters, query: event.target.value })}
-            />
-          </label>
-          <div className="bd-workspace__actions">
-                <div className="cf-seg bd-workspace__kind" role="radiogroup" aria-label={t('cf.board.kindLabel')}>
-                  {(['req', 'bug'] as const).map((value) => (
-                    <button key={value} type="button" role="radio" aria-checked={value === kind} className={`cf-seg__opt${value === kind ? ' is-on' : ''}`} onClick={() => onPickKind(value)}>
-                      {t(value === 'req' ? 'cf.board.subReq' : 'cf.board.subBug')}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  aria-label={t('cf.board.filtersLabel')}
-                  title={t('cf.board.filtersLabel')}
-                  aria-expanded={filterAnchor !== null}
-                  aria-controls="bd__filters_body"
-                  onClick={(event) => { const anchor = event.currentTarget; setFilterAnchor((prev) => prev ? null : anchor) }}
-                >
-                  <Filter size={14} aria-hidden />
-                  <span>{t('cf.board.filtersLabel')}</span>
-                  {activeCount > 0 && <span className="cf-badge">{activeCount}</span>}
-                </button>
-                {/* 「已取消」是旁路终点列，不是筛选项：单独用分隔线与筛选控件分开，
-                    标明它是「去哪一屏」的旁路入口，而不是第五个阶段或第四个筛选项。 */}
-                {!cancelled && (
-                  <>
-                    <span className="bd-workspace__divider" aria-hidden="true" />
-                    <button
-                      type="button"
-                      className="btn btn--sm"
-                      aria-label={t(COLUMN_LABEL_KEY.cancel)}
-                      title={t(COLUMN_LABEL_KEY.cancel)}
-                      onClick={() => onCancelledChange(true)}
-                    >
-                      <CircleSlash size={14} aria-hidden />
-                      <span>{t(COLUMN_LABEL_KEY.cancel)}</span>
-                      {cancelCount > 0 && <span className="cf-badge">{cancelCount}</span>}
-                    </button>
-                  </>
-                )}
-            <button className="btn btn--sm btn--primary" type="button" onClick={onCreate}>
-              <Plus size={14} aria-hidden />{t('cf.board.newCard')}
-            </button>
-          </div>
-        </div>
-        )}
-        {!categoryMode && activeCount > 0 && (
-          <div className="bd-workspace__conditions">
-            {filters.stale > 0 && <span>{fill(t('cf.board.staleOver'), { n: String(filters.stale) })}</span>}
-            {filters.missing && <span>{t('cf.board.missingNoComment')}</span>}
-            {filters.drafts && <span>{t('cf.board.draftsOnly').replace(' {n}', '')}</span>}
-            <button type="button" className="btn btn--sm btn--ghost" onClick={() => onFiltersChange({ ...filters, stale: 0, missing: null, drafts: false })}>
-              <FilterX size={13} aria-hidden />{t('cf.board.clearFilters')}
-            </button>
-          </div>
-        )}
-        {context}
-        {loadError ? (
-          <div className="bd-workspace__feedback" role="alert">
-            <Columns3 className="bd__allmticon" size={28} strokeWidth={1.5} aria-hidden />
-            <p className="cf-empty">{loadError}</p>
-            <p className="bd-workspace__feedbackhint">{t('cf.board.loadFailedHint')}</p>
-            <div className="bd__allmtacts">
-              <button type="button" className="btn btn--sm" onClick={onReload}>{t('cf.board.retryLoad')}</button>
-            </div>
-          </div>
-        ) : loading ? (
+          ) : loading ? (
           <div className="bd-workspace__feedback" role="status">
             <p className="cf-empty">{t('cf.board.loadingItems')}</p>
           </div>
@@ -306,20 +312,23 @@ export function BoardWorkspace({
             )}
           </>
         )}
-      </div>}
-      {detail && (
-        <div
-          key="detail"
-          ref={detailRef}
-          role={fullDetail ? 'region' : 'dialog'}
-          aria-modal={fullDetail ? undefined : 'false'}
-          aria-label={t(fullDetail ? 'cf.board.detailRegion' : 'cf.board.inspectionRegion')}
-          tabIndex={-1}
-          className={`bd-workspace__detail${fullDetail ? ' is-full' : ' is-inspection'}`}
-        >
-          {detail}
-        </div>
-      )}
+        </div>}
+        {detail && (
+          <div
+            key="detail"
+            ref={detailRef}
+            /* 非模态并排：`aria-modal` 必须显式 false（曾经是 `false` 字符串，读屏按 truthy 处理，
+               等于宣告了模态）。检查栏与看板是同一屏的两块，焦点可以来去。 */
+            role={fullDetail ? 'region' : 'group'}
+            aria-modal={fullDetail ? undefined : false}
+            aria-label={t(fullDetail ? 'cf.board.detailRegion' : 'cf.board.inspectionRegion')}
+            tabIndex={-1}
+            className={`bd-workspace__detail${fullDetail ? ' is-full' : ' is-inspection'}`}
+          >
+            {detail}
+          </div>
+        )}
+      </div>
       {filterAnchor && !categoryMode && !fullDetail && (
         <BoardFilterPanel anchor={filterAnchor} filters={filters} onFiltersChange={onFiltersChange} showDrafts={showDrafts} draftCount={draftCount} onClose={() => setFilterAnchor(null)} />
       )}
@@ -360,8 +369,8 @@ export function BoardDetailSurface({ children, inspection, cardId }: {
     <section
       ref={ref}
       className={`bd-workspace__detail${inspection ? ' is-inspection' : ''}`}
-      role={inspection ? 'dialog' : 'region'}
-      aria-modal={inspection ? 'false' : undefined}
+      role={inspection ? 'group' : 'region'}
+      aria-modal={inspection ? false : undefined}
       aria-label={t(inspection ? 'cf.board.inspectionRegion' : 'cf.board.detailRegion')}
     >
       {children}
