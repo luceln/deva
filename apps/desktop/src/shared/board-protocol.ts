@@ -1241,9 +1241,13 @@ export interface BoardCardCreate {
   /** 来源会话（群里分发建卡时带上，用户点标题能跳回那段对话）。 */
   sessionId?: string
   sessionTitle?: string
-  /** 测试命令（#58，可选；通常由 AI 工具 `board_set_test_command` 后续设置）。 */
+  /**
+   * 测试命令（#58，可选）。**主进程内部路径用**（脚本 / 迁移 / `confirmCreateAndClaim` 这类不走 IPC 的
+   * 创建入口）；经 `taskboard:create` 的请求会被 `board-ipc.ts` 的 `testGateFieldError()` 整次拒掉，
+   * 界面只能通过 AI 工具 `board_set_test_command` 设。
+   */
   testCommand?: string
-  /** 测试命令超时（毫秒，可选）。 */
+  /** 测试命令超时（毫秒，可选）。同上：IPC 层不可写。 */
   testTimeoutMs?: number
 }
 
@@ -1271,9 +1275,15 @@ export interface BoardCardUpdate {
   priority?: BoardPriority | null
   /** 标签。**整体替换**（传什么就是什么），空数组 = 清空。 */
   tags?: string[]
-  /** 测试命令（#58）。传 `null` 或空串 = 清空；不传 = 不改。 */
+  /**
+   * 测试命令（#58）。传 `null` 或空串 = 清空；不传 = 不改。
+   *
+   * **经 `taskboard:update` 传这两个字段会被整次拒掉**（`board-ipc.ts` 的 `testGateFieldError()`）：
+   * 测试门字段只由 AI 工具 `board_set_test_command` 写，界面只读。字段留在这里是因为服务层
+   * `updateCard` 还接脚本 / 迁移路径（主进程内部，不走 IPC）。
+   */
   testCommand?: string | null
-  /** 测试命令超时（毫秒）。传 `null` = 恢复默认；不传 = 不改。 */
+  /** 测试命令超时（毫秒）。传 `null` = 恢复默认；不传 = 不改。IPC 层不可写，理由同上。 */
   testTimeoutMs?: number | null
 }
 

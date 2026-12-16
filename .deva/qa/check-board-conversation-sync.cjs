@@ -464,7 +464,11 @@ console.log('\n静态结构')
   assert('S3 人拖结项走了准入校验', /closeoutGate\(/.test(cardMod), 'closeoutCard 里调了 closeoutGate')
 
   const tools = stripComments(fs.readFileSync(path.join(SVC, 'tools.ts'), 'utf8'))
-  assert('S4 会话里提议结项走了同一条准入校验', /const gate = closeoutGate\(c, cards\)/.test(tools), 'runBoardProposeCloseout 里调了 closeoutGate')
+  /*
+   * 只认「调了 closeoutGate」，不写死入参名：`runBoardProposeCloseout` 现在是 `closeoutGate(fresh, cardsNow)`
+   * （#58 自动跑测试后重读卡，变量名从 `c` / `cards` 改了），钉死具体实参会让判据随重命名假红。
+   */
+  assert('S4 会话里提议结项走了同一条准入校验', /const gate = closeoutGate\(/.test(tools), 'runBoardProposeCloseout 里调了 closeoutGate')
 
   const rr = stripComments(fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8'))
   assert('S5 段 2 走延后注入（`finish` 里是 injectResult 不是 writeBackResult）', /injectResult\(s, toolUseId/.test(rr) && !/writeBackResult\(/.test(rr), 'injectResult')

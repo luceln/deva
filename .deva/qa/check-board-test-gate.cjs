@@ -12,8 +12,9 @@
  *  - 人类 / 强推路径不能绕过（taskboard:closeout、taskboard:add-commit、force 选项都不行）；
  *  - board_get 的缺口提示与完成门同口径（同一份 detail）；
  *  - board_set_test_command 工具设置 / 清空 / 非法命令拒绝 / 只读 IPC 视图；
- *  - --break=<name> 反向注入确认会红（gate-bypass / auto-run-skip / stale-head / stale-command /
- *    tail-strip / timeout-not-ok）。
+ *  - 自动跑测试不顶高 revision、不刷 updatedAt：跑前拿的 target 快照仍有效，能直接挂着提交；
+ *  - --break=<name> 反向注入确认会红（gate-bypass / auto-run-skip / auto-run-touch-updated / stale-head /
+ *    stale-command / tail-strip / timeout-not-ok）。
  *
  * 跑法：
  *   node .deva/qa/check-board-test-gate.cjs
@@ -99,6 +100,17 @@ const BREAKS = {
     scenario: 'fail-tail',
     expectFail: 'FT1'
   },
+  /*
+   * #58 复核阻塞项：自动跑测试若再写 `updatedAt`（旧实现就是这样），`contentHashOf` 会判成内容变化 →
+   * `revision + 1` → AI 手里的 target 快照变 stale。注入回那一行，AR3/AR2/AR4 必须红。
+   */
+  'auto-run-touch-updated': {
+    file: 'board-checks.ts',
+    from: '  c.testCheck = check\n',
+    to: '  c.testCheck = check\n  c.updatedAt = Date.now()\n',
+    scenario: 'auto-run-revision',
+    expectFail: 'AR3'
+  },
   'stale-head-bypass': {
     file: 'board-gates.ts',
     from: '  if (prevHead !== curHead) {',
@@ -126,6 +138,17 @@ const BREAKS = {
     to: '  if (!check.ok && false) {',
     scenario: 'timeout-kill',
     expectFail: 'TK1'
+  },
+  /*
+   * #58 复核阻塞项：界面能经 `taskboard:update` 改测试命令（旧实现就是这么漏出去的）。
+   * 把 IPC 入口的守卫短路掉，ST18 必须红。
+   */
+  'ipc-test-gate-open': {
+    file: 'board-ipc.ts',
+    from: '  const hit = TEST_GATE_FIELDS.filter((k) => p[k] !== undefined)',
+    to: '  const hit: string[] = []',
+    scenario: 'set-tool',
+    expectFail: 'ST19'
   }
 }
 
@@ -223,7 +246,8 @@ async function runAll() {
     'stale-head',
     'stale-command',
     'human-force',
-    'set-tool'
+    'set-tool',
+    'auto-run-revision'
   ]
   const rows = []
   for (const scen of scenarios) {
@@ -782,6 +806,83 @@ async function runScenario(scen) {
     eq('ST16 清空后 closeoutCard 直接放行', T.board.closeoutCard('c1', CLOSEOUT_VALUES).ok, true)
     const missingState = await callIpc('taskboard:test-gate-state', 'nope')
     eq('ST17 不存在的卡返回 null', missingState, null)
+
+    /*
+     * #58 复核阻塞项：测试门字段只能由 AI 工具设置（`board_set_test_command`），界面只读。
+     * `taskboard:update` / `taskboard:create` 是渲染层的写通道，带这两个字段必须被拒，
+     * 且**整次写被拒**（不静默丢字段、也不顺手改别的）——静默丢会让用户以为改了。
+     *
+     * 用一个**新建的、未结项**的卡做夹具：c1 在前一条已经结项，拿它测「被拒」会因为
+     * 「已结项不能再改」而假绿（反向注入也验不出来）。
+     */
+    const created = await callIpc('taskboard:create', {
+      title: '正常建的卡',
+      creator: { id: 'user', name: '本机用户' }
+    })
+    eq('ST18 界面建卡（不带测试门字段）仍放行', created.ok, true)
+    const newId = created.card && created.card.id
+
+    const updDenied = await callIpc('taskboard:update', { id: newId, testCommand: 'node qa-pass.cjs' })
+    eq('ST19 界面经 taskboard:update 改测试命令被拒', { ok: updDenied.ok, reason: updDenied.reason }, {
+      ok: false,
+      reason: 'invalid'
+    })
+    truthy('ST20 拒绝消息点名「只能由 AI」', /只能由 AI/.test(String(updDenied.message)), updDenied.message)
+    eq('ST21 被拒后卡上仍未配测试命令（整次写没落地）', cardOf(newId).testCommand, undefined)
+
+    const updTimeout = await callIpc('taskboard:update', { id: newId, testTimeoutMs: 5000 })
+    eq('ST22 只带 testTimeoutMs 也被拒', { ok: updTimeout.ok, reason: updTimeout.reason }, { ok: false, reason: 'invalid' })
+
+    const updOk = await callIpc('taskboard:update', { id: newId, title: '改个标题' })
+    eq('ST23 不带测试门字段的正常更新仍放行', { ok: updOk.ok, title: cardOf(newId).title }, {
+      ok: true,
+      title: '改个标题'
+    })
+    const updUndef = await callIpc('taskboard:update', { id: newId, testCommand: undefined, title: '再改一次' })
+    eq('ST24 testCommand: undefined 视同没传（不误拒正常编辑）', { ok: updUndef.ok, title: cardOf(newId).title }, {
+      ok: true,
+      title: '再改一次'
+    })
+
+    const createDenied = await callIpc('taskboard:create', { title: '界面建的卡', testCommand: 'node qa-pass.cjs' })
+    eq('ST25 界面建卡时带测试命令被拒', { ok: createDenied.ok, reason: createDenied.reason }, {
+      ok: false,
+      reason: 'invalid'
+    })
+    eq('ST26 被拒的建卡没有落盘', readBoard().cards.some((c) => c.title === '界面建的卡'), false)
+    return
+  }
+
+  if (scen === 'auto-run-revision') {
+    /*
+     * #58 复核阻塞项：自动跑测试是机器行为，不是人或 AI 改卡——
+     *  - `revision` 必须不变（否则 AI 手里的 target 快照被自己触发的测试顶成 stale）；
+     *  - `updatedAt` 必须不变（它是「有人在管」的时间；#59 最近事项也拿它算活动时间，
+     *    自动跑测试不该让一张没人管的卡浮上来）。
+     * 断言走真实链路：ensureTestCheck 自动跑 → 拿跑前快照直接 board_link_commit。
+     */
+    const { repo, head } = setupRepo()
+    writeScript(repo, 'qa-pass.cjs', PASS_SCRIPT)
+    writeHome([baseCard('c1', head, { testCommand: 'node qa-pass.cjs', commits: [], revision: 3 })], repo)
+    eq('AR1 夹具：卡上 revision 3、配了测试命令', { revision: cardOf('c1').revision, cmd: cardOf('c1').testCommand }, {
+      revision: 3,
+      cmd: 'node qa-pass.cjs'
+    })
+    const revBefore = cardOf('c1').revision
+    const updBefore = cardOf('c1').updatedAt
+    /* 跑前先拿一份 target 快照——这正是 AI 在 board_get 之后、挂提交之前手里那份。 */
+    const snap = targetOf('c1')
+
+    const run1 = await T.checks.ensureTestCheck('c1')
+    eq('AR2 自动跑测试真的跑了并给出通过结果', { ran: run1.ran, ok: run1.ok, runs: runCount() }, { ran: true, ok: true, runs: 1 })
+    eq('AR3 自动跑测试后 revision 不变', cardOf('c1').revision, revBefore)
+    eq('AR4 自动跑测试不刷 updatedAt（机器跑不算人做的事）', cardOf('c1').updatedAt, updBefore)
+    eq('AR5 跑前拿的 target 快照仍有效（不 stale）', T.target.assertBoardTarget(snap), { ok: true })
+    truthy('AR6 testCheck 已写卡（检查结果本身要落）', Boolean(cardOf('c1').testCheck && cardOf('c1').testCheck.ok))
+
+    const link = await executeTool('board_link_commit', { cardId: 'c1', sha: head, target: snap }, CTX)
+    eq('AR7 用跑前的快照挂提交成功', Boolean(link.isError), false)
+    eq('AR8 提交已挂上', (cardOf('c1').commits || []).some((x) => x.sha === head), true)
     return
   }
 

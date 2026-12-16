@@ -111,13 +111,18 @@ export const cache = new Map<string, BoardCard>()
  */
 const cardContentHashes = new Map<string, string>()
 
-/** 卡内容指纹：去掉 `revision` 后序列化（键序稳定，同一进程内可比）。 */
+/** 卡内容指纹：去掉 `revision` 与 `testCheck` 后序列化（键序稳定，同一进程内可比）。 */
 function contentHashOf(c: BoardCard): string {
   const { revision: _rev, testCheck: _check, ...rest } = c
   /*
    * `testCheck` 不算「卡内容改动」（#58）：它是服务层跑测试后自动记的结果，不是人或 AI 对卡的编辑。
    * 若把它算进指纹，挂提交前自动跑测试会把 `revision` 顶一格，AI 手里刚读到的 target 快照
    * 立刻变 stale——测试失败后修完代码重试挂提交，会先被「目标卡已变化」拦住，白多一轮 board_get。
+   *
+   * `updatedAt` **留在指纹里**：它代表人或 AI 真改过卡（协议定义「任何写入都刷新它」），那种改动必须让
+   * `revision` 前进，否则防错门收不到「别人改过」的信号。自动跑测试这条唯一「不实质改内容也要写时间」的
+   * 路径，已在 `board-checks.ts` 的 `recordTestCheck` 里改成不写 `updatedAt`——问题从源头解决，
+   * 不需要把 `updatedAt` 从指纹里剔出去（剔出去等于对「只改时间」的任何写入口都失效）。
    */
   return JSON.stringify(rest)
 }

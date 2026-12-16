@@ -150,7 +150,11 @@ const FIELD_LABELS: Record<string, string> = {
   column: '列',
   /* #29 功能点独立成字段：不加这一行，功能点写入口的通知文案里字段名会退回键名 `features`。 */
   features: '功能点',
-  /* #58 测试门字段（AI 工具走的居多，这里补齐是为了 `taskboard:update` 通知文案不退回键名）。 */
+  /*
+   * #58 测试门字段：**不在本通道的可写范围里**（`taskboard:create` / `taskboard:update` 入口直接拒，
+   * 见 `testGateFieldError()`）。保留标签只为拒绝消息里报中文名（报「测试命令」而不是键名 `testCommand`）。
+   * 唯一写入口是 AI 工具 `board_set_test_command` → `board-checks.ts` 的 `setTestCommand`；界面只读展示。
+   */
   testCommand: '测试命令',
   testTimeoutMs: '测试超时'
 }
@@ -160,6 +164,36 @@ function fieldLabels(patch: object | null | undefined): string[] {
   return Object.keys(p)
     .filter((k) => p[k] !== undefined)
     .map((k) => FIELD_LABELS[k] ?? k)
+}
+
+/** #58：测试门字段（本通道不可写，见下方 `testGateFieldError()`）。 */
+const TEST_GATE_FIELDS = ['testCommand', 'testTimeoutMs'] as const
+
+/**
+ * #58：测试门字段（`testCommand` / `testTimeoutMs`）**只能由 AI 工具设置，界面只读**。
+ *
+ * 为什么在 IPC 层拒、而不是让 `updateCard` 自己忽略：
+ *  - IPC 是「渲染层不可信」的边界（本文件头：身份一律当用户本人）。服务层保留这两个字段的写入能力，
+ *    是给脚本 / 迁移这类主进程内部路径用的；能看到的只有主进程代码，不经过这条通道。所以这里拒掉，
+ *    既守住了「界面只读」，又不用砍掉服务层能力。
+ *  - 拒整次写、不静默忽略：静默丢字段会让用户以为改了（界面那边收 `ok: true` 却什么都没变），
+ *    这种「看起来生效、其实没有」比报错更难查。渲染层真要改命令，正确路径是让 AI 调
+ *    `board_set_test_command`（卡详情里那块只读展示带的说明也是这个口径）。
+ *
+ * 检查的是**键存在且非 undefined**：`{ testCommand: undefined }` 等价于没传（界面「只发改动字段」的
+ * 补丁里可能带 undefined），不能因此误拒一次正常编辑。
+ */
+function testGateFieldError(patch: object | null | undefined): { ok: false; reason: 'invalid'; message: string } | null {
+  const p = (patch ?? {}) as Record<string, unknown>
+  const hit = TEST_GATE_FIELDS.filter((k) => p[k] !== undefined)
+  if (!hit.length) return null
+  return {
+    ok: false,
+    reason: 'invalid',
+    message:
+      `${hit.map((k) => `「${FIELD_LABELS[k]}」`).join('、')}只能由 AI 通过 board_set_test_command 设置，` +
+      '界面只读；本次写入已拒绝（卡的其它字段也没有改动）。'
+  }
 }
 
 /**
@@ -337,12 +371,18 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
       deleteProject(id, del, BOARD_HUMAN_CALLER)
   )
 
-  ipcMain.handle('taskboard:create', (_e, input: BoardCardCreate): BoardWriteResult<BoardCard> =>
-    createCard(input)
-  )
-  ipcMain.handle('taskboard:update', (_e, input: BoardCardUpdate): BoardWriteResult<BoardCard> =>
-    noticeAfter(updateCard(input), (card) => ({ text: textCardFields(card, fieldLabels(input)), wake: false }))
-  )
+  ipcMain.handle('taskboard:create', (_e, input: BoardCardCreate): BoardWriteResult<BoardCard> => {
+    /* #58：界面不能在建卡时顺手配测试命令（唯一写入口是 AI 工具）。 */
+    const denied = testGateFieldError(input)
+    if (denied) return denied
+    return createCard(input)
+  })
+  ipcMain.handle('taskboard:update', (_e, input: BoardCardUpdate): BoardWriteResult<BoardCard> => {
+    /* #58：同上，界面不能经 update 改测试命令 / 超时（卡详情那块只读）。 */
+    const denied = testGateFieldError(input)
+    if (denied) return denied
+    return noticeAfter(updateCard(input), (card) => ({ text: textCardFields(card, fieldLabels(input)), wake: false }))
+  })
   ipcMain.handle('taskboard:remove', (_e, id: string): BoardWriteResult<null> => {
     /*
      * 删卡（移进回收站）返回的是 `card: null`，所以不能走 `noticeAfter`——先取一份删除前的卡面

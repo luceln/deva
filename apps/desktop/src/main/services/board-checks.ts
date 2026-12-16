@@ -319,13 +319,29 @@ export function setTestCommand(
   })
 }
 
-/** 记录一次测试检查结果到卡上（服务层内部用；失败返回 write-failed）。 */
+/**
+ * 记录一次测试检查结果到卡上（服务层内部用；失败返回 write-failed）。
+ *
+ * **只写 `testCheck`，不碰 `updatedAt`。** 两个后果都是要的：
+ *  - `revision` 不动：`contentHashOf()` 本来就不把 `testCheck` 算进指纹，`updatedAt` 也不再被这里改，
+ *    所以自动跑测试后整卡指纹不变 → `persist()` 不递增 `revision`；AI 挂提交前手里那份 target 快照
+ *    仍然有效（测试失败 → 修代码 → 拿同一份快照重试挂提交，不会先被「目标卡已变化」拦住）。
+ *  - 最近事项不浮卡（#59）：`updatedAt` 是「有人在管」的时间，自动跑测试是机器行为、不是人或 AI 对卡的编辑；
+ *    它若刷 `updatedAt`，一张没人管的卡每跑一次测试就会被算成「刚活动」。`testCheck.at` 自带本次检查时刻，
+ *    界面显示的那一行读它，不依赖 `updatedAt`。
+ *
+ * 代价（已知、可接受）：自动跑测试后，卡的 `lastActivityAt`（`cardActivityAt` 取 updatedAt / 进列时刻 /
+ * milestone / commit 四者最大）不会前进——这是要的：「机器自动跑不算人做的事」，卡不该因为跑测试浮到最近事项。
+ * 如果哪天要给「测试结果」单列一种活动信号，加在 `cardActivityAt` 里用 `testCheck.at`，而不是回这里写 `updatedAt`。
+ *
+ * 协议里 `updatedAt` 的定义是「任何写入都刷新它（评论、挂提交、改描述、换列、改决策）」——那些都是
+ * 人或 AI 改卡；测试结果是服务层副产物（与 `testCheck` 同一个理由，见 `board-store.ts` 的 `contentHashOf`）。
+ */
 function recordTestCheck(cardId: string, check: BoardCardCheck): BoardWriteResult<BoardCard> {
   const g = writableCard(cardId)
   if (!g.card) return g.reject
   const c = g.card
   c.testCheck = check
-  c.updatedAt = Date.now()
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '测试结果已算出，但写入 board.json 失败', card: c }
   }
