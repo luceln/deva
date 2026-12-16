@@ -2272,6 +2272,21 @@ function guardBoardTarget(a: Record<string, unknown>, cardId: string): ToolResul
 }
 
 /**
+ * `runBoard*` 的统一入口守卫：取 `cardId` 并跑目标卡快照硬门。
+ *
+ * 返回 `{ cardId }` 表示通过、继续干活；返回 `{ fail }` 表示把这份 `ToolResult` 原样交回模型。
+ * 为什么收成一处：12 个看板工具的开头都是这两步（卡号必填 + `guardBoardTarget`），
+ * 逐份抄写既让 jscpd 报重复，也意味着哪天校验顺序变了要改 12 遍。
+ */
+function boardEntryGuard(a: Record<string, unknown>): { cardId: string; fail?: undefined } | { fail: ToolResult; cardId?: undefined } {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { fail: { content: '请给 cardId。', summary: '参数无效', isError: true } }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return { fail: tg }
+  return { cardId }
+}
+
+/**
  * 按当前挂载目录推导项目：哪个项目的 `root` 包含它，就属于哪个项目。
  *
  * ## 为什么「子目录算命中」而不是要求完全相等
@@ -3370,10 +3385,7 @@ async function runBoardResolve(a: Record<string, unknown>, ctx: ToolContext): Pr
   const tg = guardBoardTarget(a, cardId)
   if (tg) return tg
 
-  const extras = unknownParams(a, RESOLVE_PARAMS)
-  const extraNote = extras.length
-    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${RESOLVE_PARAMS.join(' / ')}。`
-    : ''
+  const extraNote = extraParamNote(a, RESOLVE_PARAMS)
 
   const caller = aiCaller(ctx)
   const r = setCommentResolved(cardId, commentId, true, caller)
@@ -3425,6 +3437,19 @@ const LINK_COMMIT_PARAMS = ['cardId', 'sha', 'message', 'author', 'package', 'ad
 function unknownParams(a: Record<string, unknown>, known: readonly string[]): string[] {
   const set = new Set(known)
   return Object.keys(a).filter((k) => !set.has(k))
+}
+
+/**
+ * 工具层统一的「未识别参数」提示句。
+ *
+ * 为什么抽出来：12 个看板工具都有同一段「挑未知参数 + 拼回执句」，重复写一遍只是样板
+ * （jscpd 会把它们逐对报成新增重复），口径也本该一处定义——将来改措辞不会漏改一处。
+ */
+function extraParamNote(a: Record<string, unknown>, known: readonly string[]): string {
+  const extras = unknownParams(a, known)
+  return extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${known.join(' / ')}。`
+    : ''
 }
 
 async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
@@ -3742,10 +3767,9 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
 }
 
 async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
-  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
-  const tg = guardBoardTarget(a, cardId)
-  if (tg) return tg
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
   rememberTouchedCards(ctx, { id: cardId } as BoardCard)
   /* 结论 / 理由 / stage 提取一次，两处用（写决策 + 填种子）：两处各算一次会因取值规则改动而漂移。 */
   const conclusion = typeof a.conclusion === 'string' ? a.conclusion : ''
@@ -4155,15 +4179,11 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
 const VERIFY_PARAMS = ['cardId', 'title', 'category', 'result', 'command', 'evidence', 'target'] as const
 
 async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
-  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
-  const tg = guardBoardTarget(a, cardId)
-  if (tg) return tg
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
 
-  const extras = unknownParams(a, VERIFY_PARAMS)
-  const extraNote = extras.length
-    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${VERIFY_PARAMS.join(' / ')}。`
-    : ''
+  const extraNote = extraParamNote(a, VERIFY_PARAMS)
 
   /*
    * 枚举值传错时**在工具层先给一句带选项的话**：服务层也会拒（它必须自己守，不能依赖调用方），
@@ -4226,15 +4246,11 @@ async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Pro
 const CHILD_PARAMS = ['cardId', 'state', 'shelved', 'target'] as const
 
 async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
-  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
-  const tg = guardBoardTarget(a, cardId)
-  if (tg) return tg
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
 
-  const extras = unknownParams(a, CHILD_PARAMS)
-  const extraNote = extras.length
-    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${CHILD_PARAMS.join(' / ')}。`
-    : ''
+  const extraNote = extraParamNote(a, CHILD_PARAMS)
 
   const hasState = a.state !== undefined
   const hasShelved = a.shelved !== undefined
@@ -4388,15 +4404,11 @@ const MILESTONE_PARAMS = ['cardId', 'stage', 'title', 'detail', 'link', 'target'
 const MILESTONE_STAGES = ['clarify', 'plan', 'build', 'cr', 'verify', 'close'] as const
 
 async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
-  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
-  const tg = guardBoardTarget(a, cardId)
-  if (tg) return tg
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
 
-  const extras = unknownParams(a, MILESTONE_PARAMS)
-  const extraNote = extras.length
-    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${MILESTONE_PARAMS.join(' / ')}。`
-    : ''
+  const extraNote = extraParamNote(a, MILESTONE_PARAMS)
 
   const stage = a.stage
   if (!MILESTONE_STAGES.includes(stage as (typeof MILESTONE_STAGES)[number])) {
@@ -4490,15 +4502,11 @@ async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): 
 const UPDATE_PARAMS = ['cardId', 'description', 'title', 'target'] as const
 
 async function runBoardUpdate(a: Record<string, unknown>): Promise<ToolResult> {
-  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
-  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
-  const tg = guardBoardTarget(a, cardId)
-  if (tg) return tg
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
 
-  const extras = unknownParams(a, UPDATE_PARAMS)
-  const extraNote = extras.length
-    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${UPDATE_PARAMS.join(' / ')}。`
-    : ''
+  const extraNote = extraParamNote(a, UPDATE_PARAMS)
 
   const hasDesc = typeof a.description === 'string'
   const hasTitle = a.title !== undefined
@@ -4538,15 +4546,11 @@ async function runBoardUpdate(a: Record<string, unknown>): Promise<ToolResult> {
 const SET_CARD_TYPE_PARAMS = ['cardId', 'cardType', 'target'] as const
 
 async function runBoardSetCardType(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
-  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
-  const tg = guardBoardTarget(a, cardId)
-  if (tg) return tg
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
 
-  const extras = unknownParams(a, SET_CARD_TYPE_PARAMS)
-  const extraNote = extras.length
-    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${SET_CARD_TYPE_PARAMS.join(' / ')}。`
-    : ''
+  const extraNote = extraParamNote(a, SET_CARD_TYPE_PARAMS)
 
   const cardType = a.cardType
   if (cardType !== 'category' && cardType !== 'item') {
@@ -4606,15 +4610,11 @@ async function runBoardSetCardType(a: Record<string, unknown>, ctx: ToolContext)
 const ASSIGN_CHILD_PARAMS = ['cardId', 'parentId', 'target'] as const
 
 async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
-  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
-  const tg = guardBoardTarget(a, cardId)
-  if (tg) return tg
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
 
-  const extras = unknownParams(a, ASSIGN_CHILD_PARAMS)
-  const extraNote = extras.length
-    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${ASSIGN_CHILD_PARAMS.join(' / ')}。`
-    : ''
+  const extraNote = extraParamNote(a, ASSIGN_CHILD_PARAMS)
 
   if (!('parentId' in a) || a.parentId === undefined) {
     return {
@@ -4702,15 +4702,11 @@ const SET_TEST_COMMAND_PARAMS = ['cardId', 'command', 'timeoutMs', 'target'] as 
  * 超时范围、卡可写），这里只做参数形状检查与回执。
  */
 async function runBoardSetTestCommand(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
-  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
-  const tg = guardBoardTarget(a, cardId)
-  if (tg) return tg
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
 
-  const extras = unknownParams(a, SET_TEST_COMMAND_PARAMS)
-  const extraNote = extras.length
-    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${SET_TEST_COMMAND_PARAMS.join(' / ')}。`
-    : ''
+  const extraNote = extraParamNote(a, SET_TEST_COMMAND_PARAMS)
 
   if (!('command' in a) || a.command === undefined) {
     return {

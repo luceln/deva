@@ -1609,7 +1609,10 @@ export const forkZhCN = {
   },
   /* 看板工具的中文显示名（时间轴 / tool_search 卡片用）。
      这些工具是 DevaPlus 独有的，上游 `messages.ts` 没有，所以词条放这里、深合并进 `chat.tool`。
-     键 = `blocks.tsx` 里 `TOOL_META` 的 key，与现有 `chat.tool.browser` 同一套。 */
+     键 = `blocks.tsx` 里 `TOOL_META` 的 key，与现有 `chat.tool.browser` 同一套。
+     `chat.tool` 与 `chat.flow.base` 的键是同构的（同一套工具 key 各写一遍显示名），
+     结构性重复是被翻译表本身决定的，标 jscpd:ignore。 */
+  /* jscpd:ignore-start */
   chat: {
     tool: {
       boardProjects: '看板项目',
@@ -1677,6 +1680,7 @@ export const forkZhCN = {
         proposeAgent: '提议新角色',
         reportMergeVerdict: '合并判定'
       },
+      /* jscpd:ignore-end */
       done: {
         boardProjects: '已查看看板项目',
         boardList: '已查看看板列表',
@@ -3121,7 +3125,10 @@ export const forkEn = {
       catdTestTitle: 'Test command'
     }
   },
-  /* 看板工具显示名（英文）。与 zh 同步，键同 `blocks.tsx` 的 TOOL_META key。 */
+  /* 看板工具显示名（英文）。与 zh 同步，键同 `blocks.tsx` 的 TOOL_META key。
+     `chat.tool` 与 `chat.flow.base` 的键是同构的（同一套工具 key 各写一遍显示名），
+     结构性重复是被翻译表本身决定的，标 jscpd:ignore。 */
+  /* jscpd:ignore-start */
   chat: {
     tool: {
       boardProjects: 'Board projects',
@@ -3187,6 +3194,7 @@ export const forkEn = {
         proposeAgent: 'Propose persona',
         reportMergeVerdict: 'Report merge verdict'
       },
+      /* jscpd:ignore-end */
       done: {
         boardProjects: 'Viewed board projects',
         boardList: 'Viewed board list',

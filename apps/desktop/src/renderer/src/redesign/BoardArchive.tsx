@@ -4,7 +4,7 @@ import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import { fill } from './shell-common'
 import { boardApi, type BoardArchiveCard } from './board-api'
-import { COLUMN_LABEL_KEY, formatDate } from './board-shared'
+import { COLUMN_LABEL_KEY, formatDate, nextTabIndex } from './board-shared'
 
 /** 归档列表的两个 tab。 */
 type ArchiveTab = 'closed' | 'trash'
@@ -120,13 +120,8 @@ export function BoardArchive({
 
   /* roving tabindex：Tab 只停在当前项，方向键 / Home / End 在页签间移动并立即激活。 */
   function moveTab(index: number, key: string): void {
-    const count = tabs.length
-    let next = index
-    if (key === 'ArrowRight' || key === 'ArrowDown') next = (index + 1) % count
-    else if (key === 'ArrowLeft' || key === 'ArrowUp') next = (index - 1 + count) % count
-    else if (key === 'Home') next = 0
-    else if (key === 'End') next = count - 1
-    else return
+    const next = nextTabIndex(index, key, tabs.length)
+    if (next === null) return
     const nextKey = tabs[next].key
     changeTab(nextKey)
     document.getElementById(`bd-archive-tab-${nextKey}`)?.focus()

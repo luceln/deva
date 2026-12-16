@@ -834,3 +834,21 @@ export interface BoardFilters {
 }
 
 export const EMPTY_FILTERS: BoardFilters = { query: '', stale: 0, missing: null, drafts: false }
+
+/* ══════════════════════ 页签 roving tabindex ══════════════════════ */
+
+/**
+ * 页签键盘导航：给定当前索引、按键与页签数，返回下一个索引（不处理则返回 `null`）。
+ *
+ * 方向键「右 / 下」下一项、「左 / 上」上一项，首尾循环；`Home` / `End` 直达首尾。
+ * 抽到共享处的理由：`BoardCardTabs` 与 `BoardArchive` 各写了一遍同一段
+ * （连 `handled` 键位列表也是抄的），改键位就会漏改一处。
+ */
+export function nextTabIndex(current: number, key: string, count: number): number | null {
+  if (count <= 0) return null
+  if (key === 'ArrowRight' || key === 'ArrowDown') return (current + 1) % count
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return (current - 1 + count) % count
+  if (key === 'Home') return 0
+  if (key === 'End') return count - 1
+  return null
+}

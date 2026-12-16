@@ -673,17 +673,27 @@ function createMockApi(): Record<string, unknown> {
     toolUseId: string,
     groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
   ): void => {
-    const list = messages[sid]
-    if (!list) return
+    const block = findAssistantBlock(sid, toolUseId, 'reqcloseout')
+    if (block) {
+      block.groups = { ...groups }
+      delete block.error
+    }
+  }
+  /** 在会话的 assistant 消息里按 `id`（toolUseId）找块；可选要求 `kind` 匹配。 */
+  const findAssistantBlock = (
+    sid: string,
+    toolUseId: string,
+    kind?: string
+  ): Record<string, unknown> | undefined => {
+    const list = messages[sid] ?? []
     for (const m of list as Array<{ role?: string; blocks?: Array<Record<string, unknown>> }>) {
       if (m?.role !== 'assistant' || !Array.isArray(m.blocks)) continue
-      for (const b of m.blocks) {
-        if (b && b.kind === 'reqcloseout' && b.id === toolUseId) {
-          b.groups = { ...groups }
-          delete b.error
-        }
-      }
+      const b = m.blocks.find(
+        (x) => x && (x as { id?: string }).id === toolUseId && (!kind || (x as { kind?: string }).kind === kind)
+      )
+      if (b) return b as Record<string, unknown>
     }
+    return undefined
   }
   /* 看板设置：3 个开关 + 3 个设置项。默认值与 board-data.ts 的 BOARD_META 无关，
      是界面自己的偏好，所以写在这里。首次为默认，之后随快照持久化。 */
@@ -775,7 +785,11 @@ function createMockApi(): Record<string, unknown> {
    *
    * 主进程改了这里，`closeout` / 未来的子卡结项入口都要跟上——判据在
    * `.deva/qa/check-board-conversation-sync.cjs`。
+   *
+   * 标 `jscpd:ignore`：这段是**有意与 `board-child.ts` 的 `closeoutGate` 保持逐字一致**的
+   * 预览实现，合并成一份会让 dev-mock 反向依赖 main 侧代码。
    */
+  /* jscpd:ignore-start */
   const closeoutGate = (card: Record<string, unknown>): { ok: true } | { ok: false; message: string } => {
     const count = (v: unknown): number => (Array.isArray(v) ? v.length : 0)
     const isParent = effectiveTypeOf(card) === 'category'
@@ -848,7 +862,12 @@ function createMockApi(): Record<string, unknown> {
     }
     return { ok: true }
   }
-  /* ── #51 推进门（与 `main/services/board-gates.ts` 同口径的预览实现） ── */
+  /* jscpd:ignore-end */
+  /* ── #51 推进门（与 `main/services/board-gates.ts` 同口径的预览实现） ──
+   * `closeoutGate` 与 `evaluateGate` 都是**逐条照抄主进程判定**的预览实现（拒绝文案也要求原文一致，
+   * 见 `check-board-conversation-sync.cjs` 的口径），不能与主进程合并成一份——dev-mock 只能 import
+   * renderer 侧的东西。整段标 jscpd:ignore：与 `board-child.ts` / `board-gates.ts` 的重复是有意的。 */
+  /* jscpd:ignore-start */
   const ADVANCE_GATE_COLUMNS = ['clarified', 'planned', 'building'] as const
   type MockGate = { column: string; ok: boolean; evidence: string[]; missing: string[] }
   const evaluateGate = (card: Record<string, unknown>, column: string): MockGate => {
@@ -928,6 +947,7 @@ function createMockApi(): Record<string, unknown> {
     const { maxReachable } = evaluateAdvanceTargets(card)
     return { ok: gates.length > 0 && gates.every((g) => g.ok), gates, maxReachable }
   }
+  /* jscpd:ignore-end */
   const formatAdvanceBlockReport = (
     target: string,
     check: ReturnType<typeof evaluateAdvance>
@@ -1548,20 +1568,11 @@ function createMockApi(): Record<string, unknown> {
         }
         /* F 卡（列推进，#51）：确认时按 payload.target（缺省 seed.to）重评证据并真正推进；
            先不动只收 held、板上零变化；卡已被改列 → stale。 */
-        let reqAdvanceBlock: Record<string, unknown> | undefined
-        for (const m of (messages[sessionId] ?? []) as Array<{
-          role?: string
-          blocks?: Array<Record<string, unknown>>
-        }>) {
-          if (m?.role !== 'assistant' || !Array.isArray(m.blocks)) continue
-          const b = m.blocks.find(
-            (x) => x && (x as { id?: string }).id === toolUseId && (x as { kind?: string }).kind === 'reqadvance'
-          )
-          if (b) {
-            reqAdvanceBlock = b as Record<string, unknown>
-            break
-          }
-        }
+        let reqAdvanceBlock: Record<string, unknown> | undefined = findAssistantBlock(
+          sessionId,
+          toolUseId,
+          'reqadvance'
+        )
         if (reqAdvanceBlock && (decision === 'advance' || decision === 'hold')) {
           if (decision === 'hold') {
             reqAdvanceBlock.status = 'held'
@@ -1618,18 +1629,8 @@ function createMockApi(): Record<string, unknown> {
          * `accepted`/`rejected`——B/C/D 卡点确认后停在 pending、看着像坏了。
          * 卡种从种子消息里按 toolUseId 找（与上面 reanalyze 的扫描同法）；找不到就当 B/C/D 档。
          */
-        let kind = ''
-        for (const m of (messages[sessionId] ?? []) as Array<{
-          role?: string
-          blocks?: Array<Record<string, unknown>>
-        }>) {
-          if (m?.role !== 'assistant' || !Array.isArray(m.blocks)) continue
-          const b = m.blocks.find((x) => x && (x as { id?: string }).id === toolUseId)
-          if (b && typeof (b as { kind?: unknown }).kind === 'string') {
-            kind = (b as { kind: string }).kind
-            break
-          }
-        }
+        const kindBlock = findAssistantBlock(sessionId, toolUseId)
+        const kind = typeof kindBlock?.kind === 'string' ? kindBlock.kind : ''
         const affirmative =
           decision === 'create' ||
           decision === 'confirm' ||

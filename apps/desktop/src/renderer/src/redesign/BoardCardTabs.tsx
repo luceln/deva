@@ -25,6 +25,7 @@
  * 计数用 `--fg-subtle` + `tabular-nums`。**没有自造颜色**。
  */
 import { useI18n } from '../i18n/i18n'
+import { nextTabIndex } from './board-shared'
 
 /** 固定页签 + 结项（仅结项卡出现）。顺序即显示顺序：
     需求：结项（若已结项）→ 概览 → 决策 → 提交 → 验收 → 动态 → 评论；
@@ -132,14 +133,8 @@ export function BoardCardTabList({
   /* roving tabindex：Tab 只停在当前项，左右（及上下）方向键在页签间移动并立即激活，
      Home / End 直达首尾。激活与焦点同步，读屏报出的 aria-selected 不会落后一格。 */
   function moveTab(index: number, key: string): void {
-    const count = panes.length
-    if (count === 0) return
-    let next = index
-    if (key === 'ArrowRight' || key === 'ArrowDown') next = (index + 1) % count
-    else if (key === 'ArrowLeft' || key === 'ArrowUp') next = (index - 1 + count) % count
-    else if (key === 'Home') next = 0
-    else if (key === 'End') next = count - 1
-    else return
+    const next = nextTabIndex(index, key, panes.length)
+    if (next === null) return
     const [nextKey] = panes[next]
     pick(nextKey)
     document.getElementById(`bd-tab-${nextKey}`)?.focus()
