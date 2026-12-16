@@ -58,8 +58,18 @@ import { hasChildren } from '../redesign/board-shared'
 import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
 import type { BoardCardCheck, BoardTestGateState } from '../../../shared/board-protocol'
 /* 事项总览的假数据按真实协议类型给出（`shared/items-overview.ts`）：
-   协议加字段时这里会编译报错，不会悄悄造出一份形状过时的假数据。 */
-import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared/items-overview'
+   协议加字段时这里会编译报错，不会悄悄造出一份形状过时的假数据。
+   空形状用协议导出的那两个常量（卡行 / 会话行里另一侧就是它们），别在 mock 里另抄一份。 */
+import { OVERVIEW_EMPTY_CARD, OVERVIEW_EMPTY_SESSION } from '../../../shared/items-overview'
+import type {
+  ItemsOverview,
+  OverviewActive,
+  OverviewCard,
+  OverviewClaim,
+  OverviewDone,
+  OverviewSession,
+  OverviewWait
+} from '../../../shared/items-overview'
 
 /* ══════════════ 看板持久化（预览态） ══════════════
  *
@@ -80,7 +90,7 @@ import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared
  * `sess_preview_1` 的演示草稿卡，用来验「胶囊出现 → 点开确认窗 → 转正 + 入 claims」。
  * 从 v6 ↑ v7，让旧 v6 快照自动失效、回落到含这张草稿卡的新种子。旧 v6 还含 `card_req_7` 的认领。
  */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v16'
+const BOARD_STORAGE_KEY = 'deva:board-mock:v17'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
  *  本轮从 12 ↑ 13（#36 第十四批收尾）：`card_req_7`（归类）描述里那段 Markdown 任务列表挪到
  *  `card_req_scope`（#92）—— 归类已经没有功能点页签，描述里再挂着四个勾选框，会被读成
@@ -89,10 +99,12 @@ const BOARD_STORAGE_KEY = 'deva:board-mock:v16'
  *  上一轮 11 ↑ 12：种子给**每一张卡**补了 `cardType`（有子卡的三张是 `'category'`，其余
  *  `'item'`），另加一张无子卡的空归类 `card_req_95`。旧快照里没有 `cardType`，界面按 `'item'`
  *  处理 —— 于是 #7 / #9 / #24 会同时出现在左栏归类组和列里，看着像「归类又混进列了」。 */
-const BOARD_STORAGE_VERSION = 16
+const BOARD_STORAGE_VERSION = 17
 
 /* 15 ↑ 16（#58）：种子给 4 张卡补了 `testCommand` / `testCheck`（#11 通过、#13 失败带输出尾部、
-   #17 stale-head、#92 stale-command），不升的话旧快照里没有这几个字段，测试命令区不出现。 */
+   #17 stale-head、#92 stale-command），不升的话旧快照里没有这几个字段，测试命令区不出现。
+   16 ↑ 17（#59）：种子没再改，但最近事项总览换了形状（三组 + 徽标改取 `badge`）；
+   让 5173 里遗留的 v16 看板快照失效、回落新种子，免得旧数据混在验证里。 */
 
 /** 看板持久化快照的形状。`cards` 是原样存的 boardCards（Record 数组）。 */
 interface BoardPersistSnapshot {
@@ -229,52 +241,184 @@ const COLUMN_LABEL: Record<string, string> = {
 /**
  * 事项总览的假数据（`items:overview`）。
  *
- * 覆盖验收要看的四类 + 三条边界：
- *  - 两个带清单的会话（一个在跑、一个不在跑）；
- *  - 四张未结卡：一张卡在澄清列、两张在推进、一张 30 天没动；
- *  - 五张近 7 天结项（正好试「还有 N 条」那道折叠）；
- *  - 边界一：`card_req_7_c1` 是 `card_req_7` 的子卡 → 不该单独成行，只在父卡上标「1 个子卡」；
- *  - 边界二：`card_req_cancelled` 在已取消列 → 四组都不出现；
- *  - 边界三：`daysAgo` / `stale` / `staleDays` 一律照主进程口径写在数据里，界面不再自己算。
- *
- * id 全用 `board-data.ts` 里真实存在的卡，点一行能真的落到那张卡的详情页。
+ * #59 起**分组、天数、徽标都在主进程算好**（`main/services/items-overview.ts`），这条假数据按新形状给全：
+ * `windowDays` / `activeLimit` / `badge` / `activeTotal` 四个数自己跟三组自洽。覆盖验收要看的：
+ *  - 等你处理：两种 `reason` 都在 —— `pending` 会话 4 条（`pendingKind` ask / plan / mount / dispatch 各一条）、
+ *    `clarify` 卡 2 张；
+ *  - 进行中：会话两种 `chips`（`running` / `todos`）、卡行 `chips: [列名]`；总数 17 > `activeLimit` 12
+ *    → 界面出「还有 5 条」；
+ *  - 刚完成：`via` 三种都有（`closed` 4 张卡、`todos` 1 条会话、`member` 1 条成员会话）；超过 3 条 → 展开后还有「还有 N 条」；
+ *  - `badge = wait.length + activeTotal`；
+ *  - 卡行 id 全是 `board-data.ts` 里真实存在的卡（点一行能落到详情页）；会话行 id 是 `data.ts` 里真实存在的会话。
  */
 function itemsOverviewMock(): ItemsOverview {
   const now = Date.now()
-  const H = 60 * 60 * 1000
-  const D = 24 * H
+  const D = 24 * 60 * 60 * 1000
+  const WINDOW_DAYS = 7
+  const ACTIVE_LIMIT = 12
+
   const card = (c: {
     id: string
     seq: number
     title: string
     column: OverviewCard['column']
-    daysAgo: number
-    closedAt?: number
+    activityDaysAgo: number
+    closedDaysAgo?: number
+    kind?: OverviewCard['kind']
     parentId?: string
     claims?: OverviewClaim[]
   }): OverviewCard => ({
     id: c.id,
     seq: c.seq,
     title: c.title,
-    kind: 'req',
+    kind: c.kind ?? 'req',
     column: c.column,
     priority: '',
     parentId: c.parentId ?? '',
-    daysAgo: c.daysAgo,
-    stale: !c.closedAt && c.daysAgo >= 7,
-    closedAt: c.closedAt ?? 0,
+    daysAgo: c.closedDaysAgo ?? 0,
+    lastActivityAt: now - c.activityDaysAgo * D,
+    activityDaysAgo: c.activityDaysAgo,
+    stale: c.closedDaysAgo === undefined && c.activityDaysAgo > WINDOW_DAYS,
+    closedAt: c.closedDaysAgo === undefined ? 0 : now - c.closedDaysAgo * D,
     claims: c.claims ?? []
   })
-  return {
-    at: now,
-    staleDays: 7,
-    sessions: [
-      {
+
+  const session = (x: {
+    id: string
+    title: string
+    daysAgo: number
+    activityText?: string
+    parentId?: string
+    running?: boolean
+    pending?: boolean
+    pendingKind?: OverviewSession['pendingKind']
+    todos?: OverviewSession['todos']
+  }): OverviewSession => ({
+    id: x.id,
+    title: x.title,
+    updatedAt: now - x.daysAgo * D,
+    lastActivityAt: now - x.daysAgo * D,
+    activityText: x.activityText ?? '',
+    daysAgo: x.daysAgo,
+    parentId: x.parentId ?? '',
+    running: x.running ?? false,
+    pending: x.pending ?? false,
+    pendingKind: x.pendingKind ?? '',
+    todos: x.todos ?? { id: '', title: '', items: [] }
+  })
+
+  /* ── 等你处理：4 条待决会话（pendingKind 四种）+ 2 张待澄清卡 ── */
+  const wait: OverviewWait[] = [
+    {
+      key: 'session:sess_preview_1',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'sess_preview_1',
+        title: '把导入失败文案统一口径',
+        daysAgo: 0,
+        pending: true,
+        pendingKind: 'ask',
+        activityText: '失败文案 48 条怎么改'
+      }),
+      reason: 'pending',
+      pendingKind: 'ask',
+      daysAgo: 0
+    },
+    {
+      key: 'session:sess_preview_2',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'sess_preview_2',
+        title: '新工作区选择器的起点',
+        daysAgo: 1,
+        pending: true,
+        pendingKind: 'plan',
+        activityText: '新工作区起点分支方案'
+      }),
+      reason: 'pending',
+      pendingKind: 'plan',
+      daysAgo: 1
+    },
+    {
+      key: 'session:mem_preview_docs',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'mem_preview_docs',
+        title: '文档',
+        daysAgo: 0,
+        parentId: 'sess_preview_5',
+        pending: true,
+        pendingKind: 'mount',
+        activityText: '文档工作区还没挂载'
+      }),
+      reason: 'pending',
+      pendingKind: 'mount',
+      daysAgo: 0
+    },
+    {
+      key: 'session:mem_preview_b',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'mem_preview_b',
+        title: '后端',
+        daysAgo: 1,
+        parentId: 'sess_preview_5',
+        pending: true,
+        pendingKind: 'dispatch',
+        activityText: '把看板接口拆出去做'
+      }),
+      reason: 'pending',
+      pendingKind: 'dispatch',
+      daysAgo: 1
+    },
+    {
+      key: 'card:card_req_14',
+      kind: 'card',
+      card: card({
+        id: 'card_req_14',
+        seq: 14,
+        title: '草稿：看板列表要能按需加载，几千张卡不一次拉完',
+        column: 'clarify',
+        activityDaysAgo: 1
+      }),
+      session: OVERVIEW_EMPTY_SESSION,
+      reason: 'clarify',
+      pendingKind: '',
+      daysAgo: 1
+    },
+    {
+      key: 'card:card_req_15',
+      kind: 'card',
+      card: card({
+        id: 'card_req_15',
+        seq: 15,
+        title: '记忆归纳期间被改动时不要覆盖用户的手改',
+        column: 'clarify',
+        activityDaysAgo: 2
+      }),
+      session: OVERVIEW_EMPTY_SESSION,
+      reason: 'clarify',
+      pendingKind: '',
+      daysAgo: 2
+    }
+  ]
+
+  /* ── 进行中：在跑的会话排前面，其余按活动天数升序（主进程同一排序），再截到 `activeLimit` ── */
+  const activeAll: OverviewActive[] = [
+    {
+      key: 'session:sess_preview_5',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
         id: 'sess_preview_5',
         title: '决策卡三形态预览',
-        updatedAt: now - 6 * 60 * 1000,
-        parentId: '',
+        daysAgo: 0,
         running: true,
+        activityText: '待确认停靠区收成一行',
         todos: {
           id: 'td_preview_1',
           title: '待确认停靠区',
@@ -284,45 +428,124 @@ function itemsOverviewMock(): ItemsOverview {
             { content: '事项总览面板', status: 'pending' }
           ]
         }
-      },
-      {
-        id: 'sess_preview_1',
-        title: '把导入失败文案统一口径',
-        updatedAt: now - 3 * H,
-        parentId: '',
-        running: false,
-        todos: {
-          id: 'td_preview_2',
-          title: '文案规范自查',
-          items: [
-            { content: '取同族样本做对照统计', status: 'completed' },
-            { content: '逐行扫正文核对上下文', status: 'pending' }
-          ]
-        }
-      }
-    ],
-    openCards: [
-      card({ id: 'card_req_15', seq: 15, title: '记忆归纳期间被改动时不要覆盖用户的手改', column: 'clarify', daysAgo: 1 }),
-      card({
-        id: 'card_req_9',
-        seq: 9,
-        title: '新工作区要能选起点分支，别默认从主目录分叉',
-        column: 'building',
-        daysAgo: 0,
-        claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: now - 3 * H }]
       }),
-      card({ id: 'card_req_7', seq: 7, title: '失败文案统一改写为规范用语', column: 'planned', daysAgo: 4 }),
-      card({ id: 'card_req_7_c1', seq: 78, title: '子卡：48 条 reason 逐条改写', column: 'planned', daysAgo: 4, parentId: 'card_req_7' }),
-      card({ id: 'card_req_8', seq: 8, title: '导入时密钥库损坏要能重试，而不是整批放弃', column: 'planned', daysAgo: 30 }),
-      card({ id: 'card_req_cancelled', seq: 62, title: '已取消的卡不该出现在任何一组里', column: 'cancel', daysAgo: 9 })
-    ],
-    closedCards: [
-      card({ id: 'card_req_closed', seq: 6, title: '手机面板二维码换地址要手动重取', column: 'building', daysAgo: 3, closedAt: now - 3 * D }),
-      card({ id: 'card_req_10', seq: 10, title: '列滚动条不再挤压卡片', column: 'building', daysAgo: 1, closedAt: now - D }),
-      card({ id: 'card_req_11', seq: 11, title: '看板详情页决策区按 decidedAt 排序', column: 'building', daysAgo: 2, closedAt: now - 2 * D }),
-      card({ id: 'card_req_13', seq: 13, title: '成员卡片显示「正在做 · N 秒」', column: 'building', daysAgo: 5, closedAt: now - 5 * D }),
-      card({ id: 'card_req_96', seq: 96, title: '工具名未映射时原样显示' , column: 'building', daysAgo: 6, closedAt: now - 6 * D })
-    ]
+      chips: ['running', 'todos'],
+      daysAgo: 0
+    },
+    {
+      key: 'session:mem_preview_a',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'mem_preview_a',
+        title: '界面',
+        daysAgo: 0,
+        parentId: 'sess_preview_5',
+        running: true,
+        activityText: '正在改最近事项面板'
+      }),
+      chips: ['running'],
+      daysAgo: 0
+    },
+    ...[
+      { id: 'card_req_9', seq: 9, title: '新工作区要能选起点分支，别默认从主目录分叉', column: 'building' as const, d: 0 },
+      { id: 'card_req_scope', seq: 92, title: '导入面板的失败原因分三列显示', column: 'building' as const, d: 0 },
+      { id: 'card_req_detail', seq: 93, title: '看板卡面标签最多显示两个，其余折成 +N', column: 'building' as const, d: 1 },
+      { id: 'card_req_10', seq: 10, title: '看板四列的语义与拖拽标记', column: 'building' as const, d: 1 },
+      { id: 'card_req_comments', seq: 91, title: '决策留痕：定了什么、为什么、否掉了什么都要能查回来', column: 'building' as const, d: 1 },
+      { id: 'card_req_7', seq: 7, title: '失败文案统一改写为规范用语', column: 'planned' as const, d: 1 },
+      { id: 'card_req_8', seq: 8, title: '导入时密钥库损坏要能重试，而不是整批放弃', column: 'planned' as const, d: 2 },
+      { id: 'card_req_11', seq: 11, title: '评论要能标已解决，计数随之减一', column: 'clarified' as const, d: 2 },
+      { id: 'card_req_13', seq: 13, title: '定时任务的运行历史只留最近 50 条', column: 'clarified' as const, d: 2 },
+      { id: 'card_req_24', seq: 24, title: '结项之后那张卡去哪了', column: 'building' as const, d: 3 },
+      { id: 'card_req_25', seq: 25, title: '卡面「24 天没动」这个数和停滞天数经常一样，是不是重复了', column: 'building' as const, d: 3 },
+      { id: 'card_req_96', seq: 96, title: '三种留痕状态样板：全部落后（橙）', column: 'building' as const, d: 4 },
+      { id: 'card_req_97', seq: 97, title: '三种留痕状态样板：全部新鲜（灰）', column: 'building' as const, d: 4 },
+      { id: 'card_req_22', seq: 22, title: '拖卡换列时能不能不弹那个「确认留在这一列」', column: 'planned' as const, d: 5 },
+      { id: 'card_req_ai_busy', seq: 94, title: '定时任务的运行历史要能按失败原因筛选', column: 'planned' as const, d: 5 }
+    ].map((c) => ({
+      key: `card:${c.id}`,
+      kind: 'card' as const,
+      card: card({
+        id: c.id,
+        seq: c.seq,
+        title: c.title,
+        column: c.column,
+        activityDaysAgo: c.d,
+        ...(c.id === 'card_req_7'
+          ? { claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: now - D }] }
+          : {})
+      }),
+      session: OVERVIEW_EMPTY_SESSION,
+      chips: [c.column],
+      daysAgo: c.d
+    }))
+  ]
+  const activeTotal = activeAll.length
+  const active = activeAll.slice(0, ACTIVE_LIMIT)
+
+  /* ── 刚完成：`closed` 4 张卡 + `todos` 1 条会话 + `member` 1 条成员会话，按 daysAgo 升序 ── */
+  const done: OverviewDone[] = [
+    {
+      key: 'session:mem_preview_qa',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({ id: 'mem_preview_qa', title: '测试', daysAgo: 0, parentId: 'sess_preview_5', activityText: '看板详情只读区验完' }),
+      via: 'member',
+      daysAgo: 0
+    },
+    {
+      key: 'card:card_req_closed',
+      kind: 'card',
+      card: card({ id: 'card_req_closed', seq: 62, title: '会话列表按需加载（已结项）', column: 'building', activityDaysAgo: 0, closedDaysAgo: 0 }),
+      session: OVERVIEW_EMPTY_SESSION,
+      via: 'closed',
+      daysAgo: 0
+    },
+    {
+      key: 'session:sess_preview_3',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({ id: 'sess_preview_3', title: '定时任务的运行历史', daysAgo: 1, activityText: '运行历史只留最近 50 条' }),
+      via: 'todos',
+      daysAgo: 1
+    },
+    {
+      key: 'card:card_req_98',
+      kind: 'card',
+      card: card({ id: 'card_req_98', seq: 98, title: '三种留痕状态样板：混合 + 空态', column: 'building', activityDaysAgo: 2, closedDaysAgo: 2 }),
+      session: OVERVIEW_EMPTY_SESSION,
+      via: 'closed',
+      daysAgo: 2
+    },
+    {
+      key: 'card:card_req_20',
+      kind: 'card',
+      card: card({ id: 'card_req_20', seq: 20, title: '搜索框输入中文时能不能不打断输入法', column: 'clarified', activityDaysAgo: 3, closedDaysAgo: 3 }),
+      session: OVERVIEW_EMPTY_SESSION,
+      via: 'closed',
+      daysAgo: 3
+    },
+    {
+      key: 'card:card_bug_22',
+      kind: 'card',
+      card: card({ id: 'card_bug_22', seq: 22, title: '看板草稿卡会串到另一张板上', column: 'clarify', kind: 'bug', activityDaysAgo: 5, closedDaysAgo: 5 }),
+      session: OVERVIEW_EMPTY_SESSION,
+      via: 'closed',
+      daysAgo: 5
+    }
+  ]
+  done.sort((a, b) => a.daysAgo - b.daysAgo)
+
+  return {
+    at: now,
+    windowDays: WINDOW_DAYS,
+    activeLimit: ACTIVE_LIMIT,
+    badge: wait.length + activeTotal,
+    wait,
+    active,
+    activeTotal,
+    done
   }
 }
 

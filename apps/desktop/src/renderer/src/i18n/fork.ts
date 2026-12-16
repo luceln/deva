@@ -522,27 +522,34 @@ export const forkZhCN = {
      * **不挂在 `cf.board.*` 下**——它不是看板的一面，挂在看板名字下会让人以为它只关于看板。
      */
     items: {
+      /* #59 最近事项重做：三组（等你处理 / 进行中 / 最近完成）由主进程切好，界面只挑文案。
+         「7 天以上的没动」那一组已按用户定案删掉，窗口天数从 `windowDays` 取，界面不写死。 */
       title: '最近事项',
+      window: '最近 {n} 天有动静的卡与会话',
       groupWait: '等你处理',
       groupActive: '进行中',
       groupDone: '最近完成',
-      /* 阈值来自主进程的 `staleDays`（`STALE_DAYS`），界面不写死 7，只留占位。 */
-      groupStale: '{n} 天以上没动',
-      /* 「等你处理」这组只说清三件事：卡只取待澄清列（其他列等拍板的卡不在此列）、
-         会话那半边是真信号（有提问或计划待你回答）、会话只覆盖本次运行打开过的。
-         不写这些就等于暗示「全局所有卡都在这儿」。 */
-      scopeSessions: '卡只含待澄清列；会话含提问或计划待你答的（仅本次运行打开过的）',
-      empty: '还没有在推进的事。在对话里聊起一件以后，这里会列出来。',
+      empty: '最近没有在推进的事。在对话里交代一件事后，这里会列出来。',
       loadFailed: '读不到事项总览',
       retry: '重试',
       more: '还有 {n} 条',
       running: '在跑',
+      chipTodos: '清单',
+      todoProgress: '{done}/{total}',
       today: '今天',
       daysAgo: '{n} 天前',
-      doneAgo: '{n} 天前完成',
-      childCount: '{n} 个子卡',
       claimed: '在做：{name}',
-      todoProgress: '{done}/{total}'
+      /* 「等你处理」的原因：`reason` 两值 + 待决请求的四种 `pendingKind`。 */
+      reasonPending: '等你处理',
+      reasonClarify: '待澄清，近期有活动',
+      pendingAsk: '等你回答',
+      pendingPlan: '等你批准计划',
+      pendingMount: '等你选择文件夹',
+      pendingDispatch: '等你确认派发',
+      /* 「最近完成」的完成方式：`via` 三值。 */
+      viaClosed: '已结项',
+      viaTodos: '清单做完了',
+      viaMember: '成员已交差'
     },
     /*
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
@@ -2314,23 +2321,31 @@ export const forkEn = {
     /* Items overview (redesign/ItemsOverviewPane.tsx): reads chats and the board both,
        so it does not live under `cf.board.*`. */
     items: {
+      /* #59 recent-items redo: the three groups are cut by the main process; the UI only picks labels. */
       title: 'Recent items',
+      window: 'Cards and chats active in the last {n} days',
       groupWait: 'Needs you',
       groupActive: 'In progress',
       groupDone: 'Recently done',
-      groupStale: 'Idle for over {n} days',
-      scopeSessions: 'Cards: clarify column only. Chats: question or plan awaiting your answer (opened this run only).',
-      empty: 'Nothing in progress yet. Once you start something in a chat, it shows up here.',
+      empty: 'Nothing in progress recently. Once you hand something to a chat, it shows up here.',
       loadFailed: 'Could not load the overview.',
       retry: 'Retry',
       more: '{n} more',
       running: 'Running',
+      chipTodos: 'List',
+      todoProgress: '{done}/{total}',
       today: 'today',
       daysAgo: '{n}d ago',
-      doneAgo: 'done {n}d ago',
-      childCount: '{n} sub-cards',
       claimed: 'On it: {name}',
-      todoProgress: '{done}/{total}'
+      reasonPending: 'Needs you',
+      reasonClarify: 'In clarify, recently active',
+      pendingAsk: 'Waiting for your answer',
+      pendingPlan: 'Waiting for your plan review',
+      pendingMount: 'Waiting for you to pick a folder',
+      pendingDispatch: 'Waiting for you to confirm dispatch',
+      viaClosed: 'Closed',
+      viaTodos: 'Todos done',
+      viaMember: 'Member checked out'
     },
     /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
     board: {

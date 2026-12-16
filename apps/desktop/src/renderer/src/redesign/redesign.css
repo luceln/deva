@@ -874,7 +874,7 @@ body.cf-resizing-y * {
   font-size: 11px;
   color: var(--fg-subtle);
 }
-/* 行内元信息（列名 / 子卡数 / 谁在做）用纯文字，不套 `.cf-badge`：
+/* 行内元信息（列名 / 状态 / 谁在做）用纯文字，不套 `.cf-badge`：
    徽标是角标语义（10.5px 全圆边框），一行里放三四枚会把行压成一排小盒子。 */
 .cf-items__chip {
   flex: none;
@@ -885,23 +885,28 @@ body.cf-resizing-y * {
 .cf-items__chip.is-live {
   color: var(--accent);
 }
+/* 会话行的活动摘要是一句话，可能比一行长：允许它收缩并省略，不能把行挤爆。 */
+.cf-items__chip.is-activity {
+  flex: 0 1 auto;
+  min-width: 0;
+}
 .cf-items__age {
   flex: none;
   margin-left: auto;
   font-variant-numeric: tabular-nums;
 }
-/* 口径说明（「等你处理」里会话那半边是真信号，但卡只取待澄清列、会话只覆盖本次运行打开过的）：
-   允许折成两三行，**不用单行省略号**——省略掉的正好是「仅本次运行打开过的」这类限定语。 */
-.cf-items__note {
-  margin-top: calc(-1 * var(--space-2));
+/* 面板顶部一行交代口径：最近 N 天内有动静的卡与会话（N 由主进程 `windowDays` 下发）。 */
+.cf-items__window {
   padding: 0 var(--space-3);
   font-size: 10.5px;
   line-height: 1.5;
   color: var(--fg-subtle);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+}
+/* 进行中超出 `activeLimit` 时的那行「还有 N 条」：只是计数，不是可点的展开项。 */
+.cf-items__rest {
+  padding: var(--space-1) var(--space-3) 0;
+  font-size: 11px;
+  color: var(--fg-subtle);
 }
 /* 「最近完成」展开后只占剩余高度：内部滚动，绝不把上面三组顶出视野。 */
 .cf-items__rows.is-done {
@@ -922,10 +927,6 @@ body.cf-resizing-y * {
 .cf-items__more:hover {
   background: var(--bg-hover);
   color: var(--fg);
-}
-/* 7 天以上没动：灰化但**不隐藏**（用户要看得出「这件被我忘了」）。 */
-.cf-items__group.is-stale .cf-items__row {
-  opacity: 0.72;
 }
 /* 视口矮：组头与行压成单行高度，「最近完成」只留一小截，三组在动的事不被完成记录挤掉。 */
 @media (max-height: 620px) {
