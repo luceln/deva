@@ -454,7 +454,7 @@ export const MESSAGES: Record<string, unknown[]> = {
           sessionTitle: '把导入失败文案统一口径'
         },
         /* D. 决策候选确认卡：AI 提议把决策入库到 #7。
-              **给三条**：一条时按设计不聚合（原样单卡），三条才走聚合卡，
+              **给三条**：一条时按设计不聚合（停靠区里渲染成单张 `ReqDecisionCard`），三条才走聚合卡，
               这样在真实会话流里能直接看到「批量确认」那张卡。 */
         {
           kind: 'reqdecision',
@@ -496,7 +496,8 @@ export const MESSAGES: Record<string, unknown[]> = {
           cardId: 'card_req_7'
         },
         /* D 单卡（不聚合的那一档）：同一张卡只提一条时 `batchDecisionsOf` 不聚合（阈值 `ds.length > 1`），
-           原样渲染单卡。专门用来验「驳回先展开一行理由框、展开后藏掉『确认入库』」这条路径——
+           由停靠区用 `singleDecisionBlocks` 挑出来、渲染成一张普通 `ReqDecisionCard`（不在消息流原位）。
+           专门用来验「驳回先展开一行理由框、展开后藏掉『确认入库』」这条路径——
            聚合卡走的是「全部否决」，批量场合刻意不弹理由框，两条路不能互相代替。
            挂 #91（决策留痕那张），与本会话里 #7 的聚合卡分开，互不影响。 */
         {

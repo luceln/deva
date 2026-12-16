@@ -738,7 +738,7 @@ export function BlockView({
   hint?: React.ReactNode
 }): React.JSX.Element | null {
   const { t } = useI18n()
-  /* 这张卡已被搬到输入框上方的停靠区（D 决策候选进了聚合卡 / F 推进卡 / C 草稿转正 / G 结项卡）时，
+  /* 这张卡已被搬到输入框上方的停靠区（D 决策候选：聚合卡或单条决策卡 / F 推进卡 / C 草稿转正 / G 结项卡）时，
      原位置不再画，否则同一张卡会出现两次、点了一张另一张还在。见 `DecisionBatchCard` 的 `floatingCardIds`。 */
   const floatingHidden = useDecisionHidden(
     block.kind === 'reqdecision' ||

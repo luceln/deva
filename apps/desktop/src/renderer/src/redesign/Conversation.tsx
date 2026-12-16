@@ -12,7 +12,8 @@ import {
   floatingCardIds,
   pendingAdvanceBlocks,
   pendingCloseoutBlocks,
-  pendingDraftBlocks
+  pendingDraftBlocks,
+  singleDecisionBlocks
 } from '../features/chat/DecisionBatchCard'
 import { PendingDock } from './PendingDock'
 import { usePendingDockNarrow } from './use-pending-dock-narrow'
@@ -424,9 +425,12 @@ export function Conversation({
   /* 决策候选批量确认（#28）：**按归属看板卡分组**，每组 2 条以上才收拢成一张聚合卡，排在最末。
      用户原话：「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，
      不知道这是哪个看板的决策」——所以聚合单位是一张看板卡，不是整个会话。
-     组内只有 1 条时不聚合（那条按原样单卡显示在原位置）。做法照 `chat-display.ts` 的
+     组内只有 1 条时不聚合（那条由停靠区渲染成一张 `ReqDecisionCard`，见下）。做法照 `chat-display.ts` 的
      `floatPendingCloseouts`，只是搬的是 `reqdecision`、搬在渲染层（见 `features/chat/DecisionBatchCard.tsx`）。 */
   const batchGroups = useMemo(() => batchDecisionsOf(messages), [messages])
+  /* 同一张卡只提了 1 条的决策候选：不进聚合卡，但**同样搬进停靠区**（用户要求「放一起，
+     不然一会儿出现在外面，一会儿出现在里面」）。两种形态互补，合起来正好是待确认决策的全集。 */
+  const pendingSingles = useMemo(() => singleDecisionBlocks(messages), [messages])
   /* 待确认 F 卡（列推进确认）：同样浮到滚动内容末尾，但不聚合——它一张就是一张。
      留在原位置时用户得往上翻一百多条才找得到（2026-12-08 实测），见 `pendingAdvanceBlocks`。 */
   const pendingAdvances = useMemo(() => pendingAdvanceBlocks(messages), [messages])
@@ -435,11 +439,12 @@ export function Conversation({
   /* 待确认 G 卡（结项确认）：块本身一直在 messages 里（主进程此前只是把它搬到末尾气泡），
      渲染层按同一口径自己挑，不额外加协议字段（见 `pendingCloseoutBlocks`）。 */
   const pendingCloseouts = useMemo(() => pendingCloseoutBlocks(messages), [messages])
-  /* 原位置隐藏要收**所有组**的 id（外加待确认 F / C / G 卡）成一个 Set：D 按 `cardId` 归组、其余单张，
-     但隐藏只按 `block.id` 查表，所以共用这一份集合（见 `floatingCardIds`）。 */
+  /* 原位置隐藏要收**所有组**的 id（外加待确认 D 单条 / F / C / G 卡）成一个 Set：D 按 `cardId` 归组、
+     其余单张，但隐藏只按 `block.id` 查表，所以共用这一份集合（见 `floatingCardIds`）。
+     漏了 `pendingSingles` 就会「停靠区一张 + 原位一张」，点掉一张另一张还留着。 */
   const floatingIds = useMemo(
-    () => floatingCardIds(batchGroups, pendingAdvances, pendingDrafts, pendingCloseouts),
-    [batchGroups, pendingAdvances, pendingDrafts, pendingCloseouts]
+    () => floatingCardIds(batchGroups, pendingAdvances, pendingDrafts, pendingCloseouts, pendingSingles),
+    [batchGroups, pendingAdvances, pendingDrafts, pendingCloseouts, pendingSingles]
   )
   /* 会话列是否矮到停靠区该自动收成一行（实测 800×600 只剩 90px 正文，见 `usePendingDockNarrow`）。 */
   const { convRef, narrow: narrowDock } = usePendingDockNarrow()
@@ -1380,7 +1385,7 @@ export function Conversation({
               </>
             )}
             </DecisionBatchGate>
-            {/* 待确认卡（决策聚合卡 + F 卡）已搬到输入框上方的停靠区（见 `PendingDock`）：
+            {/* 待确认卡（决策聚合卡 / 单条决策卡 + F 卡）已搬到输入框上方的停靠区（见 `PendingDock`）：
                 留在消息流末尾会与流式输出争同一个「活边」，把正在写的正文顶到视口上方。
                 原位置隐藏仍由上面的 `DecisionBatchGate` 负责——`floatingIds` 不变，
                 所以这些卡不会在两处同时出现。 */}
@@ -1485,6 +1490,7 @@ export function Conversation({
               <PendingDock
                 sessionId={currentSessionId}
                 groups={batchGroups}
+                singles={pendingSingles}
                 advances={pendingAdvances}
                 drafts={pendingDrafts}
                 closeouts={pendingCloseouts}

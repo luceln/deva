@@ -59,8 +59,13 @@
   transition: opacity 0.12s;
 }
 .cf-resizer:hover::after,
-.cf-resizer.is-active::after {
+.cf-resizer.is-active::after,
+.cf-resizer:focus-visible::after {
   opacity: 1;
+}
+/* 手柄可聚焦（键盘方向键调尺寸）：焦点框自己画在热区上，别让浏览器默认框露出来。 */
+.cf-resizer:focus {
+  outline: none;
 }
 /* 侧栏：竖向热区，中心对齐面板右边框（left 由内联样式给出面板右缘）。 */
 .cf-resizer--x {
@@ -98,6 +103,20 @@
 }
 .cf-resizer--box::after {
   top: 3px;
+}
+/*
+ * 停靠区顶边：向上拖变高。热区压在上边框**内侧**（`.cf-pending` 有 `overflow: hidden`，
+ * 负偏移会被裁掉），提示线正好落在顶边那 1px 上；左右让开圆角。
+ */
+.cf-resizer--y.cf-resizer--pending {
+  top: 0;
+  left: var(--radius-lg);
+  right: var(--radius-lg);
+  height: 7px;
+}
+.cf-resizer--y.cf-resizer--pending::after {
+  top: 0;
+  height: 2px;
 }
 /* 拖动中：全局光标保持、禁止选中文字（指针移出手柄也不闪回箭头、不误选消息）。 */
 body.cf-resizing-x,
@@ -2627,6 +2646,8 @@ button.cf-mask__pill:hover {
   width: calc(100% - 2 * var(--space-4));
   max-width: var(--cf-main);
   margin: 0 auto var(--space-2);
+  /* 拖拽手柄用绝对定位压在上边框（`.cf-resizer--pending`），需要一个定位上下文。 */
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2687,7 +2708,16 @@ button.cf-mask__pill:hover {
 /*
  * 整块滚动：`overflow-y: auto` 只加在这一层，卡片内部的 `.reqbatch__list` 等一概不设高度，
  * 避免出现两条独立滚动条（VS Code 踩过这个坑）。
- * `max-height` 用 `min()` 双约束：矮窗口下按 45vh 收，宽屏高窗口下按 300px 收。
+ *
+ * 高度预算只有一个（不按卡种分，用户明确否决过「每类各设阈值」），由 **JS 算好写进 `--pending-h`**：
+ * 用户拖动上边框改高度、松手存进 `layout.pendingDockHeight`，渲染时每次按当前窗口高夹取
+ * （`clampPendingDock`：120 ~ min(600, 45vh, 100vh - 520)）。为什么存 px 而不是百分比：
+ * 4K 上存一个百分比搬到 1080p 会矮得没法用；存 px 再按当前屏夹取，两边都合适。
+ *
+ * 下面的 `max-height` 保留**旧公式作为兜底**：没挂 JS（判据夹具 / 样式单独预览）时仍按
+ * 「min(300, 45vh, 100vh-520)」收，与 `clampPendingDock` 的默认值逐像素等价。`max(120px, …)`
+ * 这个下限不能去掉——`calc(100vh - 520px)` 在 520 以下的窗口是负数，而**负的 `max-height`
+ * 会让整条声明失效**（`none`），那时手动展开的停靠区完全没有上限，比挤还糟。
  */
 .cf-pending__body {
   display: flex;
@@ -2696,21 +2726,7 @@ button.cf-mask__pill:hover {
   min-height: 0;
   padding: var(--space-2);
   overflow-y: auto;
-  /*
-   * 三重约束（全部作用于同一个预算，不按卡种分）：
-   *  - 宽屏高窗口按 300px 收；
-   *  - 矮窗口按 45vh 收；
-   *  - 极矮窗口（实测 481px 高）下 45vh 仍有 216px，而消息区只剩 52px——用 `calc(100vh - 320px)`
-   *    留出头部、输入盒与最小阅读高度的余地，让它先让位给正文。
-   * 最外层再套一个 `max(120px, …)` 下限：最后那项在 320px 以下的窗口会算出负数，而**负的
-   * `max-height` 会让整条声明失效**（`none`），那时手动展开的停靠区反而完全没有上限，比挤还糟。
-   *
-   * `calc(100vh - 520px)` 这一项是「620～750 这段别整块收起」的代价补偿（实测 1280×720 与 700×700
-   * 展开态消息区只剩 146~166px）。算式：头部 38 + 胶囊排 30 + 输入盒 145 + 正文至少 200 + 间距约 30 ≈ 443，
-   * 取 520 是因为 100vh 含标题栏 ~45 与外层内边距，按实测反算。它只在这一段起作用：
-   * 901 高以上算出来超过 300，被 300 压住，行为与改动前完全一致。
-   */
-  max-height: max(120px, min(300px, 45vh, calc(100vh - 520px)));
+  max-height: var(--pending-h, max(120px, min(300px, 45vh, calc(100vh - 520px))));
   scrollbar-gutter: stable;
 }
 /* 停靠区里的卡自己不再留上外边距：间距由 `.cf-pending__body` 的 gap 统一给，否则第一张卡多出一截。 */

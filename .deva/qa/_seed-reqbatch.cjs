@@ -33,7 +33,7 @@ const CONCLUSIONS = [
   ['短标题', 'scope', '短标题也要能过'],
   ['失败态那条的结论退成弱色，原因单独一行', 'detail', '逐条报结果，不合并成一句'],
   ['聚合单位从整个会话收到一张看板卡', 'scope', '不同看板混一起用户不知道是哪张卡的决策'],
-  ['组内 2 条及以上才聚合，1 条原样单卡', 'detail', '一条没有批量的必要'],
+  ['组内 2 条及以上才聚合，1 条由停靠区单卡显示', 'detail', '一条没有批量的必要'],
   ['组间按各组第一条出现顺序排', 'semantic', '按 seq 排会让往上翻对不上号'],
   ['全部否决作用于所有条目、不看勾选', 'scope', '想整批否决不该被迫先勾一遍']
 ]
@@ -70,13 +70,13 @@ function build() {
     }
     messages.push({ role: 'assistant', content: blocks })
   }
-  /* 一张只有 1 条的卡：不该聚合，原位置单卡。 */
+  /* 一张只有 1 条的卡：不该聚合，由停靠区渲染成普通决策卡（原位隐藏）。 */
   const soloId = 'call_seed_solo'
   messages.push({
     role: 'assistant',
     content: [
       { type: 'text', text: '这张卡只提了 1 条。' },
-      { type: 'tool_use', id: soloId, name: 'board_propose_decision', input: { conclusion: '这条只有一条，原样单卡显示', stage: 'scope', reason: '一条没有批量的必要' } }
+      { type: 'tool_use', id: soloId, name: 'board_propose_decision', input: { conclusion: '这条只有一条，由停靠区单卡显示', stage: 'scope', reason: '一条没有批量的必要' } }
     ]
   })
   reqproposals[soloId] = {
@@ -87,7 +87,7 @@ function build() {
       seq: 33,
       title: '单条卡: 不该进聚合卡',
       cardTitle: '单条卡: 不该进聚合卡',
-      conclusion: '这条只有一条，原样单卡显示',
+      conclusion: '这条只有一条，由停靠区单卡显示',
       reason: '一条没有批量的必要',
       stage: 'scope'
     }
@@ -95,7 +95,7 @@ function build() {
   /*
    * 卡改名：#16 这张卡先以「待定」提了 1 条，改名成具体标题后又提了 2 条。
    * 三条同 `cardId`（`seed-card-16`）→ 必须归成**一张**聚合卡、卡头显示新标题；
-   * 若按 `seq + cardTitle` 认卡，旧标题那条会分裂出去（退回原位置单卡）。
+   * 若按 `seq + cardTitle` 认卡，旧标题那条会分裂出去（变成停靠区里另一张单条卡）。
    */
   const RENAMED_CARD = [
     ['待定', '改名前提的结论（旧标题快照）'],

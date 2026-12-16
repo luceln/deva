@@ -14,7 +14,10 @@
  * 用户原话：「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，
  * 不知道这是哪个看板的决策」。所以聚合单位是**归属看板卡**，不是整个会话：
  * 卡头写 `#卡号 卡标题`，用户一眼知道这批属于哪张卡。
- * 组内只有 1 条时不聚合——单卡原样显示在原位置（聚合卡对一条没有意义，还多一次点击）。
+ * 组内只有 1 条时不聚合——那条由**停靠区的单条决策卡**（`ReqDecisionCard`）显示，
+ * 与聚合卡同处停靠区（见 `singleDecisionBlocks` 与 `redesign/PendingDock.tsx`）。
+ * 为什么不塞进聚合卡：聚合卡的意义是「勾选 + 一次确认多条」，一条时只剩多一次点击，
+ * 还会把批量勾选 / 全部否决那套逻辑带到单条场景上。
  *
  * ## 复用关系
  *
@@ -101,23 +104,48 @@ export function pendingAdvanceBlocks(messages: ChatMessage[]): ReqAdvanceBlock[]
 }
 
 /**
- * 要浮到滚动内容末尾、**原位置不再画**的块 id：D 决策候选（进了聚合卡）+ 待确认 F 推进卡。
+ * 要搬进停靠区、**原位置不再画**的块 id：D 决策候选（聚合卡 + 单条卡）+ 待确认 F 推进卡 + C / G 卡。
  *
- * 两者粒度不同（D 按 `cardId` 归组、F 是单张），但「原位置藏起来」只按 `block.id` 查表，
- * 所以共用同一份集合、共用 `DecisionBatchGate`。`BlockView` 里两种块都查这张表。
+ * 各种粒度不同（D 按 `cardId` 归组、F/C/G 是单张），但「原位置藏起来」只按 `block.id` 查表，
+ * 所以共用同一份集合、共用 `DecisionBatchGate`。`BlockView` 里四种块都查这张表。
+ *
+ * **单条决策（`singles`）必须一起进来**：它和聚合卡的那几条一样被搬到了停靠区，漏掉就会
+ * 「停靠区一张 + 原位一张」出现两份，点了一张另一张还留着。
  */
 export function floatingCardIds(
   groups: { decisions: { id: string }[] }[],
   advances: { id: string }[],
   drafts: { id: string }[] = [],
-  closeouts: { id: string }[] = []
+  closeouts: { id: string }[] = [],
+  singles: { id: string }[] = []
 ): ReadonlySet<string> {
   const ids = new Set<string>()
   for (const g of groups) for (const d of g.decisions) ids.add(d.id)
   for (const a of advances) ids.add(a.id)
   for (const d of drafts) ids.add(d.id)
   for (const c of closeouts) ids.add(c.id)
+  for (const s of singles) ids.add(s.id)
   return ids
+}
+
+/**
+ * 停靠区里的**单条**决策候选：属于「同一张卡只提了一条」的那些。
+ *
+ * 口径与 `batchDecisionsOf` 互补：那边只收 ≥2 条的组，这里只收 =1 条的组，两者合起来正好是
+ * `pendingDecisionBlocks()` 的全集，不重不漏。
+ *
+ * 为什么不把 1 条也塞进 `batchDecisionsOf`：聚合卡自带「默认全选 / 逐条取消 / 全部否决」那套
+ * 批量逻辑，一条时全是多余的控件；用户要的只是「别一会儿在消息流里、一会儿在停靠区里」，
+ * 所以单条仍用现成的 `ReqDecisionCard`，只是换了位置。
+ */
+export function singleDecisionBlocks(messages: ChatMessage[]): ReqDecisionBlock[] {
+  const all = pendingDecisionBlocks(messages)
+  const size = new Map<string, number>()
+  for (const b of all) {
+    const key = groupKeyOf(b)
+    size.set(key, (size.get(key) ?? 0) + 1)
+  }
+  return all.filter((b) => size.get(groupKeyOf(b)) === 1)
 }
 
 /**
@@ -179,7 +207,8 @@ export function pendingCloseoutBlocks(messages: ChatMessage[]): ReqCloseoutBlock
  * 每张卡一张聚合卡，卡头写明 `#卡号 卡标题`，用户一眼知道这批决策属于哪张卡。
  *
  * 组内沿用旧口径：**只有 2 条及以上才聚合**。1 条时聚合卡没有意义（还多一次点击），
- * 那条按原样单卡显示在原位置；0 条的组不出现。
+ * 那条由 `singleDecisionBlocks` 挑出来、在停靠区渲染成一张普通的 `ReqDecisionCard`；
+ * 0 条的组不出现。两处口径都改（聚合 / 单条）会让同一条候选同时出现两张卡，见 `floatingCardIds`。
  *
  * ## 分组键：优先 `cardId`，缺了才退 `seq + cardTitle`
  *
@@ -249,7 +278,7 @@ const NO_IDS: ReadonlySet<string> = new Set()
 
 const HiddenContext = createContext<ReadonlySet<string>>(NO_IDS)
 
-/** 把一批 D 卡的 id 交给子树：这些卡不再原地渲染（它们被搬进聚合卡）。 */
+/** 把一批 id 交给子树：这些卡不再原地渲染（它们被搬进输入框上方的停靠区）。 */
 export function DecisionBatchGate({
   ids,
   children
@@ -260,7 +289,7 @@ export function DecisionBatchGate({
   return <HiddenContext.Provider value={ids}>{children}</HiddenContext.Provider>
 }
 
-/** 这张 D 卡是否已被搬进聚合卡。没套 `DecisionBatchGate` 时恒为 false（照常单卡渲染）。 */
+/** 这张卡是否已被搬进停靠区。没套 `DecisionBatchGate` 时恒为 false（照常单卡渲染）。 */
 export function useDecisionHidden(id: string): boolean {
   return useContext(HiddenContext).has(id)
 }
