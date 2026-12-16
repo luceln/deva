@@ -8,7 +8,8 @@ import {
   Check,
   Copy,
   Download,
-  FolderSearch,
+  ExternalLink,
+  FolderOpen,
   ArrowRightLeft,
   GitBranch,
   GitCommitHorizontal,
@@ -574,7 +575,7 @@ export function WorkspaceMenu({ root }: { root: string }): React.JSX.Element {
 
   const items = [
     { label: t('cf.ws.copyPath'), icon: <Copy size={14} />, onClick: copyPath },
-    { label: revealLabel, icon: <FolderSearch size={14} />, onClick: reveal }
+    { label: revealLabel, icon: <ExternalLink size={14} />, onClick: reveal }
   ]
 
   return (
@@ -588,7 +589,7 @@ export function WorkspaceMenu({ root }: { root: string }): React.JSX.Element {
         aria-haspopup="menu"
         onClick={openMenu}
       >
-        <FolderSearch size={15} />
+        <FolderOpen size={15} />
         <span className="cf-wschip__name">{label}</span>
       </button>
       {menu && (

@@ -3,6 +3,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import {
+  AlarmClock,
   Loader2,
   CalendarClock,
   ChevronDown,
@@ -83,7 +84,7 @@ export function TaskBar({
     <div className="cf-members" ref={ref}>
       <MembersPill open={open} countText={countText} onToggle={(left) => setAt(open ? null : left)}>
         {/* 入口用闹钟，与左侧对话行右下角的定时任务徽标一致；点开后的列表行与任务对话才用日历钟 */}
-        <CalendarClock size={15} />
+        <AlarmClock size={15} />
         {tasks.length}
       </MembersPill>
       {open && (

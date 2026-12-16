@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   CircleAlert,
   Loader2,
-  MessageCircle,
+  MessageSquare,
   Check,
   ChevronDown,
   ClipboardList,
@@ -422,7 +422,7 @@ export function MemberAsks({
                   extra={
                     isNew ? undefined : (
                       <button type="button" className="cf-mask__open" onClick={() => live && onOpenMember(sid)}>
-                        <MessageCircle size={12} />
+                        <MessageSquare size={12} />
                         {t('cf.member.viewLog')}
                       </button>
                     )

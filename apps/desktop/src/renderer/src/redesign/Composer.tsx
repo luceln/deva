@@ -17,7 +17,7 @@ import {
   Paperclip,
   Plus,
   Puzzle,
-  History,
+  RotateCcw,
   Shrink,
   Square,
   X
@@ -961,8 +961,7 @@ export const Composer = memo(function Composer({
                     ) : c.kind === 'skill' ? (
                       <Puzzle size={14} />
                     ) : c.name === 'rewind' ? (
-                      /* 回退到某一轮 = 翻回历史，用 `History`；`RotateCcw` 在本面表示「重置/重试」。 */
-                      <History size={14} />
+                      <RotateCcw size={14} />
                     ) : (
                       <Shrink size={14} />
                     )}

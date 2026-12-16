@@ -73,8 +73,7 @@ import {
   SearchCheck,
   GitCommitHorizontal,
   Gavel,
-  Repeat2,
-  MoveRight,
+  ArrowRightLeft,
   MessageSquarePlus,
   FolderPlus,
   FilePlus2,
@@ -161,7 +160,7 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   member_stop: { key: 'memberStop', icon: CircleStop },
   member_status: { key: 'memberStatus', icon: UsersRound },
   // #44：AI 按任务把一个成员换到更合适的模型（服务层按授权开关判定）。
-  set_member_model: { key: 'setMemberModel', icon: Repeat2 },
+  set_member_model: { key: 'setMemberModel', icon: ArrowRightLeft },
   read_main: { key: 'readMain', icon: MessagesSquare },
   report_to_main: { key: 'reportToMain', icon: Forward },
   reply_task: { key: 'replyTask', icon: MessageSquareReply },
@@ -174,7 +173,7 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   board_comment: { key: 'boardComment', icon: MessageSquarePlus },
   board_resolve: { key: 'boardResolve', icon: CheckCircle2 },
   board_link_commit: { key: 'boardLinkCommit', icon: GitCommitHorizontal },
-  board_move: { key: 'boardMove', icon: MoveRight },
+  board_move: { key: 'boardMove', icon: ArrowRightLeft },
   board_propose_decision: { key: 'boardProposeDecision', icon: Gavel },
   board_create: { key: 'boardCreate', icon: FolderPlus },
   /*

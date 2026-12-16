@@ -3,7 +3,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  CalendarClock,
+  AlarmClock,
   Archive,
   ArchiveRestore,
   ArrowLeft,
@@ -171,7 +171,7 @@ export function IconRail({
         aria-current={tab === 'tasks'}
         onClick={() => onTab('tasks')}
       >
-        <CalendarClock size={20} />
+        <AlarmClock size={20} />
       </button>
       <button
         className={`cf-navbtn${tab === 'board' ? ' is-active' : ''}`}
@@ -1288,7 +1288,7 @@ function ThreadRow({
                       : t('cf.tabTasks')
                   }
                 >
-                  <CalendarClock size={13} />
+                  <AlarmClock size={13} />
                 </span>
               )}
               {/* 开着内置浏览器的网页。地球是满圆，比闹钟显大，缩 1px 让两者观感一致 */}
