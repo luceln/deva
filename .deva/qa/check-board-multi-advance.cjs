@@ -16,6 +16,10 @@
  *  9. `force-human`          人类带缺口强推 → 推进成功 + 一条 `advance-force` 系统记录；AI 强推被拒。
  * 10. `persist-rollback`     反向红：persist 失败 → `advanceCard` / `setColumn` / `setColumnWithNote`
  *                            还原内存、`revision` 与 `cardContentHashes`（下次成功只 +1）；无半成品落盘。
+ * 11. `bypass-paths`        反向红：`setColumnWithNote` 与 `restoreColumn` 的向前目标不得绕过推进门
+ *                            （证据缺口与证据齐都拒、AI 一步也拒、零写入）；向后 / 取消 / 同列仍可写。
+ *                           反向注入：--break=c 去掉 setColumnWithNote 的向前拒、--break=d 去掉
+ *                           restoreColumn 的向前拒 → bypass-paths 变红。
  *
  * 用法：node .deva/qa/check-board-multi-advance.cjs
  */
@@ -76,6 +80,22 @@ async function buildBundle(breakMode) {
           const re = /if \(!persistImpl\(\)\) \{\s*restoreImpl\(before\)/
           if (!re.test(src)) throw new Error('break b 锚点没命中：persist 失败回滚分支')
           src = src.replace(re, 'if (!persistImpl()) {')
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
+        })
+      }
+      if (breakMode === 'c' || breakMode === 'd') {
+        /*
+         * c / d：把两条入口的「向前拒」掐掉 → bypass-paths 必须变红。
+         * c 针对 setColumnWithNote，d 针对 restoreColumn（两个锚点不同，各掐各的）。
+         */
+        build.onLoad({ filter: /services[\\/]board-card\.ts$/ }, (args) => {
+          let src = fs.readFileSync(args.path, 'utf8')
+          const anchor =
+            breakMode === 'c'
+              ? 'if (isForwardColumn(cur.column, column)) {'
+              : 'if (isForwardColumn(c.column, snapshot.column)) {'
+          if (!src.includes(anchor)) throw new Error(`break ${breakMode} 锚点没命中：` + anchor)
+          src = src.replace(anchor, 'if (false) {')
           return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
         })
       }
@@ -442,13 +462,87 @@ async function runScenario(scen) {
     return
   }
 
+  if (scen === 'bypass-paths') {
+    /*
+     * #51 收口：`setColumnWithNote`（退回依据）与 `restoreColumn`（撤销）只做后退；
+     * 向前目标不得从这两条路绕过 `advanceCard` 的推进门。卡位设计：
+     *  c1 clarify（有未解决评论 → clarified 门 ❌）、c2 clarify（证据齐，给 AI 一步向前与人类都试）、
+     *  c3 clarify（证据齐，给 restoreColumn 向前试）、
+     *  c4 planned（给 setColumnWithNote 回退与同列撤销试）、c5 planned（给 restoreColumn 回退与 cancel 试）。
+     */
+    writeBoard(
+      [
+        mkCard({ id: 'c1', seq: 1, column: 'clarify', comments: [openComment()], decisions: [confirmed()] }),
+        mkCard({ id: 'c2', seq: 2, column: 'clarify', decisions: [confirmed()] }),
+        mkCard({ id: 'c3', seq: 3, column: 'clarify', decisions: [confirmed()] }),
+        mkCard({ id: 'c4', seq: 4, column: 'planned', decisions: [confirmed()] }),
+        mkCard({ id: 'c5', seq: 5, column: 'planned', decisions: [confirmed()] })
+      ],
+      ALL_GATES
+    )
+    M.store.getCard('c1')
+    const beforeBytes = boardBytes()
+    const note = { authorId: 'user', authorName: '本机用户', body: '向前备注' }
+
+    /* ① setColumnWithNote 向前：证据不齐（c1 → planned 过 clarified 门 ❌）→ 拒绝、零写入。 */
+    const r1 = M.cardMod.setColumnWithNote('c1', 'planned', note, HUMAN)
+    assert('W1 setColumnWithNote 向前且证据不齐 → 拒绝（invalid）并指向 advanceCard', r1.ok === false && r1.reason === 'invalid' && /advanceCard/.test(r1.message ?? ''), JSON.stringify(r1).slice(0, 160))
+    eq('W2 被拒后 c1 零变化（列 / 评论 / 里程碑）', [diskCard('c1').column, (diskCard('c1').comments ?? []).length, (diskCard('c1').milestones ?? []).length], ['clarify', 1, 0])
+    eq('W3 被拒后 board.json 字节不变', boardBytes() === beforeBytes, true)
+
+    /* ② setColumnWithNote 向前：证据齐（c2 → clarified 门 ✓）也不得从退回入口向前写。 */
+    const r2 = M.cardMod.setColumnWithNote('c2', 'clarified', note, HUMAN)
+    assert('W4 人都不能从 setColumnWithNote 向前写（证据齐也拒，指向 advanceCard）', r2.ok === false && r2.reason === 'invalid' && /advanceCard/.test(r2.message ?? ''), JSON.stringify(r2).slice(0, 160))
+    eq('W5 被拒后 c2 零变化（列 / 评论 / 里程碑）', [diskCard('c2').column, (diskCard('c2').comments ?? []).length, (diskCard('c2').milestones ?? []).length], ['clarify', 0, 0])
+
+    /* ③ AI 一步向前（clarify → clarified）：以前 allowed 的整条路也必须被拒（不留绕过口）。 */
+    const r3 = M.cardMod.setColumnWithNote('c2', 'clarified', { authorId: 'ai-1', authorName: 'AI', body: 'AI 备注' }, AI)
+    assert('W6 AI 一步向前走 setColumnWithNote → 同样拒绝', r3.ok === false && r3.reason === 'invalid', JSON.stringify(r3).slice(0, 160))
+    eq('W7 被拒后 board.json 仍字节不变（①②③ 合计零写入）', boardBytes() === beforeBytes, true)
+
+    /* ④ restoreColumn 向前（快照列在当前列之后）→ 拒绝、零写入（内存与磁盘）。 */
+    const beforeC3 = JSON.stringify(M.store.getCard('c3'))
+    const r4 = M.cardMod.restoreColumn('c3', { column: 'building', enteredColumnAt: NOW - 7777, dragged: true }, 'clarify')
+    assert('W8 restoreColumn 向前快照 → 拒绝（invalid）并指向 advanceCard', r4.ok === false && r4.reason === 'invalid' && /advanceCard/.test(r4.message ?? ''), JSON.stringify(r4).slice(0, 160))
+    eq('W9 被拒后 c3 内存还原封不动（列 / 进列时刻 / dragged）', JSON.stringify(M.store.getCard('c3')) === beforeC3, true)
+    const r4b = M.cardMod.restoreColumn('c1', { column: 'planned' }, 'clarify')
+    assert('W10 证据不齐的卡 restoreColumn 向前也拒（同样 invalid）', r4b.ok === false && r4b.reason === 'invalid', JSON.stringify(r4b).slice(0, 140))
+    eq('W11 两次 restore 被拒后 board.json 字节不变、c1 仍 clarify', [boardBytes() === beforeBytes, diskCard('c1').column, diskCard('c3').column], [true, 'clarify', 'clarify'])
+
+    /* ⑤ 向后方向保持原行为：setColumnWithNote 回退（planned → clarified）照常写列 + 落退回依据。 */
+    const beforeBack = boardBytes()
+    const back = M.cardMod.setColumnWithNote('c4', 'clarified', { authorId: 'user', authorName: '本机用户', body: '**退回依据**：走不通' }, HUMAN)
+    assert('W12 setColumnWithNote 向后（planned → clarified）照常成功', back.ok === true, JSON.stringify(back).slice(0, 120))
+    const c4 = diskCard('c4')
+    const rollbackNote = (c4.comments ?? []).find((x) => x.systemNote === 'rollback')
+    assert('W13 回退后写了退回依据评论（systemNote: rollback）', c4.column === 'clarified' && !!rollbackNote && /走不通/.test(rollbackNote.body), JSON.stringify(rollbackNote ?? null))
+    eq('W14 回退不自动记里程碑（退回原因不该被里程碑淹掉）', (c4.milestones ?? []).length, 0)
+    eq('W15 回退确实落盘（字节变了）', boardBytes() !== beforeBack, true)
+
+    /* ⑥ restoreColumn 向后（planned → clarified）照常还原列 / 进列时刻 / dragged。 */
+    const backRestore = M.cardMod.restoreColumn('c5', { column: 'clarified', enteredColumnAt: NOW - 5000, dragged: true }, 'planned')
+    assert('W16 restoreColumn 向后（planned → clarified）照常成功', backRestore.ok === true, JSON.stringify(backRestore).slice(0, 120))
+    const c5 = diskCard('c5')
+    eq('W17 向后撤销还原列 / enteredColumnAt / dragged', [c5.column, c5.enteredColumnAt, c5.dragged], ['clarified', NOW - 5000, true])
+
+    /* ⑦ 同列撤销（不是向前）仍允许。 */
+    const sameRestore = M.cardMod.restoreColumn('c4', { column: 'clarified' }, 'clarified')
+    assert('W18 同列 restoreColumn 仍允许（只还原进列时刻）', sameRestore.ok === true, JSON.stringify(sameRestore).slice(0, 120))
+
+    /* ⑧ cancel 不在四列推进链上，setColumnWithNote 走到 cancel 仍照常（保持原行为）。 */
+    const cancel = M.cardMod.setColumnWithNote('c5', 'cancel', { authorId: 'user', authorName: '本机用户', body: '取消依据' }, HUMAN)
+    assert('W19 setColumnWithNote → cancel 仍允许（cancel 不属于向前推进链）', cancel.ok === true && diskCard('c5').column === 'cancel', JSON.stringify(cancel).slice(0, 120))
+    return
+  }
   if (scen === 'persist-rollback') {
     /*
      * 反向红候选 2：把 board.json 换成同名目录 → writeFileAtomic 的 rename 必失败 → persist 返回 false。
      * 必须放最后、且之后不再读盘（只按内存断言；恢复文件后才验证下一次成功写入的 revision）。
+     * 起点用 planned：本场景里 setColumnWithNote 要测回滚，而向前走 setColumnWithNote 已被
+     * #51 收口拒绝（见 bypass-paths），只有向后（planned → clarify）才会走到事务回滚那条路。
      */
     writeBoard(
-      [mkCard({ column: 'clarify', decisions: [confirmed()], revision: 3 })],
+      [mkCard({ column: 'planned', decisions: [confirmed()], revision: 3 })],
       ALL_GATES
     )
     M.store.getCard('c1')
@@ -459,23 +553,23 @@ async function runScenario(scen) {
     const failed = M.advanceMod.advanceCard('c1', 'building', HUMAN, { reason: '落盘失败' })
     assert('R1 persist 失败 → advanceCard 返回 write-failed', failed.ok === false && failed.reason === 'write-failed', JSON.stringify(failed).slice(0, 140))
     const c1 = M.store.getCard('c1')
-    eq('R2 回滚内存：列仍 clarify、无里程碑、revision 仍 3、时间戳未变', [c1.column, (c1.milestones ?? []).length, c1.revision, c1.updatedAt], ['clarify', 0, 3, NOW])
+    eq('R2 回滚内存：列仍 planned、无里程碑、revision 仍 3、时间戳未变', [c1.column, (c1.milestones ?? []).length, c1.revision, c1.updatedAt], ['planned', 0, 3, NOW])
 
     const setR = M.cardMod.setColumn('c1', 'clarified', false, HUMAN)
-    assert('R3 setColumn persist 失败 → 也整体回滚返回 write-failed', setR.ok === false && setR.reason === 'write-failed', JSON.stringify(setR).slice(0, 120))
-    eq('R4 setColumn 回滚后列 / revision 仍为原值', [M.store.getCard('c1').column, M.store.getCard('c1').revision], ['clarify', 3])
+    assert('R3 setColumn（回退方向）persist 失败 → 也整体回滚返回 write-failed', setR.ok === false && setR.reason === 'write-failed', JSON.stringify(setR).slice(0, 120))
+    eq('R4 setColumn 回滚后列 / revision 仍为原值', [M.store.getCard('c1').column, M.store.getCard('c1').revision], ['planned', 3])
 
     const noteR = M.cardMod.setColumnWithNote(
       'c1',
-      'clarified',
+      'clarify',
       { authorId: 'user', authorName: '本机用户', body: '**退回依据**：回滚验证' },
       HUMAN
     )
-    assert('R5 setColumnWithNote persist 失败 → 也整体回滚返回 write-failed', noteR.ok === false && noteR.reason === 'write-failed', JSON.stringify(noteR).slice(0, 120))
+    assert('R5 setColumnWithNote（回退方向）persist 失败 → 也整体回滚返回 write-failed', noteR.ok === false && noteR.reason === 'write-failed', JSON.stringify(noteR).slice(0, 120))
     eq(
       'R6 setColumnWithNote 回滚后列 / 评论 / revision 均还原',
       [M.store.getCard('c1').column, (M.store.getCard('c1').comments ?? []).length, M.store.getCard('c1').revision],
-      ['clarify', 0, 3]
+      ['planned', 0, 3]
     )
     assert('R7 磁盘路径上没写出半成品（仍是我们放的目录）', fs.statSync(boardPath).isDirectory())
 
@@ -486,7 +580,7 @@ async function runScenario(scen) {
     assert('R8 恢复磁盘后同一张卡可再次推进成功', okR.ok === true, JSON.stringify(okR).slice(0, 120))
     const disk = diskCard('c1')
     eq('R9 revision 只 +1（3 → 4，不是少加一次的 3 也不是重复加的 5）', disk.revision, 4)
-    eq('R10 恢复后落盘的列与里程碑正确', [disk.column, (disk.milestones ?? []).map((m) => m.stage)], ['building', ['clarify', 'plan', 'build']])
+    eq('R10 恢复后落盘的列与里程碑正确（planned → building 只经过 build 一列）', [disk.column, (disk.milestones ?? []).map((m) => m.stage)], ['building', ['build']])
     return
   }
 
@@ -504,6 +598,7 @@ const SCENARIOS = [
   'confirm-target-change',
   'confirm-stale',
   'force-human',
+  'bypass-paths',
   'persist-rollback'
 ]
 
@@ -530,9 +625,10 @@ if (MODE) {
 async function main() {
   const bundle = await buildBundle(BREAK)
   const rows = []
-  const only = BREAK ? (BREAK === 'a' ? ['blocked-zero-write'] : BREAK === 'b' ? ['persist-rollback'] : []) : SCENARIOS
+  const breakScenarios = { a: ['blocked-zero-write'], b: ['persist-rollback'], c: ['bypass-paths'], d: ['bypass-paths'] }
+  const only = BREAK ? breakScenarios[BREAK] ?? [] : SCENARIOS
   if (BREAK && only.length === 0) {
-    console.log(`--break=${BREAK} 不认识（可选：a / b）`)
+    console.log(`--break=${BREAK} 不认识（可选：${Object.keys(breakScenarios).join(' / ')}）`)
     process.exit(1)
   }
   for (const scen of only) {

@@ -84,7 +84,8 @@ const card = (o = {}) => ({
   ...(o.discardedAt !== undefined ? { discardedAt: o.discardedAt } : {}),
   ...(o.closedAt !== undefined ? { closedAt: o.closedAt } : {}),
   ...(o.childState !== undefined ? { childState: o.childState } : {}),
-  ...(o.parentId !== undefined ? { parentId: o.parentId } : {})
+  ...(o.parentId !== undefined ? { parentId: o.parentId } : {}),
+  ...(o.cardType !== undefined ? { cardType: o.cardType } : {})
 })
 
 const one = (n) => ({ id: n, createdAt: NOW - DAY, updatedAt: NOW - DAY })
@@ -208,6 +209,24 @@ console.log('-- 4. 与结项准入共用同一处判定 --')
       }),
       []
     ).ok,
+    true
+  )
+  /* #51 收口：豁免口径按 `effectiveCardType`（与 board_get 缺口提示共用 closeoutGateExempt），
+   * 不再只看「有无子卡」。显式 category 无子卡也免；显式 item 带子卡不免。 */
+  eq(
+    'G15 显式 category 且无子卡：结项条件豁免（与 board_get 缺口提示同判）',
+    M.closeoutGate(card({ column: 'clarify', cardType: 'category' }), []).ok,
+    true
+  )
+  eq(
+    'G16 显式 item 且有子卡：不豁免结项条件',
+    M.closeoutGate(card({ column: 'clarify', cardType: 'item' }), [card({ id: 'k1', parentId: 'c1' })]).ok,
+    false
+  )
+  const toolsSrc = fs.readFileSync(path.join(SRC_MAIN, 'tools.ts'), 'utf8')
+  eq(
+    'G17 结项豁免只此一处：board-child 与 board_get 的 gapTail 都调 closeoutGateExempt',
+    childSrc.includes('closeoutGateExempt(card, cards)') && toolsSrc.includes('closeoutGateExempt(card, allCards())'),
     true
   )
 }

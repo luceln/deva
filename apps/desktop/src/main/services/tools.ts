@@ -66,7 +66,7 @@ import {
 } from './board'
 import { resolveCommitChecked } from './board-commits'
 import { advanceCard } from './board-advance'
-import { closeoutItemGaps, evaluateAdvance, formatAdvanceBlockReport } from './board-gates'
+import { closeoutGateExempt, closeoutItemGaps, evaluateAdvance, formatAdvanceBlockReport } from './board-gates'
 import { assertBoardTarget } from './board-target'
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
@@ -103,8 +103,9 @@ import { OFFICE_EXT, officeText } from './office-text'
  * #57 目标卡快照参数（写工具共用的 schema 片段，校验见 `board-target.ts` 的 `assertBoardTarget`）。
  *
  * 把 `board_get` 读到的身份字段原样带回来，服务层逐项比对后才写入——这是「拿 A 卡的结论写到 B 卡」
- * 与「拿旧快照覆盖别人刚改的卡」的硬门。**建议 AI 每次都带**：不带时服务层只查存在/未结项/未回收，
- * 挡不住写错卡（为兼容既有内部调用保留这条宽松路径，见 tools.ts 的 `guardBoardTarget`）。
+ * 与「拿旧快照覆盖别人刚改的卡」的硬门。**必填的硬门，没有宽松路径**：`tools.ts` 的
+ * `guardBoardTarget` 对缺项 / 半快照一律按 invalid-target 拒绝（顶层卡 `parentId` 传 null，
+ * 但键必须在）；服务层 `assertBoardTarget` 再逐项比对（写错卡 → invalid-target；卡被改过 → stale）。
  */
 const BOARD_TARGET_PROP = {
   type: 'object',
@@ -2682,15 +2683,14 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
 function gapTail(card: BoardCard): string {
   const gaps = gapsForTool(card)
   /*
-   * #51：结项条件缺口与结项确认卡共用 `board-gates.ts` 的 `closeoutItemGaps`（同一判定，不写两套）。
-   * 父卡（账在子卡上）、已结项、回收站、dropped 卡不报；已被 `recordGaps` 覆盖的同类核心缺口
-   * （决策 / 验收）不重复列，只补它没覆盖到的结项条件（里程碑阶段 / pass 验收等）。
+   * #51：结项条件缺口与结项确认卡共用 `board-gates.ts`（同一判定，不写两套）：
+   * `closeoutItemGaps` 判缺什么，`closeoutGateExempt` 判这张卡是否免检（按 `effectiveCardType`：
+   * 显式 category 即使没有子卡也免；dropped / 回收站卡也免）。已结项的卡本段不报；
+   * 已被 `recordGaps` 覆盖的同类核心缺口（决策 / 验收）不重复列，只补它没覆盖到的结项条件。
    */
   const skipCloseout =
-    allCards().some((c) => c.parentId === card.id) ||
-    card.discardedAt ||
-    card.closedAt ||
-    card.childState === 'dropped'
+    (typeof card.closedAt === 'number' && card.closedAt > 0) ||
+    closeoutGateExempt(card, allCards())
   const covered = new Set<string>(gaps.map((g) => g.kind))
   const closeoutGaps = skipCloseout
     ? []
@@ -3466,10 +3466,11 @@ async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext):
 /**
  * `board_move`：AI 自己换列（方案 D8 给的动作、D12 只限制跨列往前推）。
  *
- * 服务层 `setColumn` 已经有全部规则，这里**只是转交 + 把拒绝翻成人话**：
- *  - 往前跨多格 → `forbidden`（"AI 只能一次推一格"）；
- *  - 往回跨格 → 允许（D13）；
- *  - 已结项的卡 → `invalid`。
+ * 服务层已经有全部规则，这里**只是转交 + 把拒绝翻成人话**：
+ *  - 向前推进 → `advanceCard`（#51 唯一的向前写入口：逐列硬证据 + 经过列里程碑；证据不齐在
+ *    下面先由 `evaluateAdvance` 给出逐门回执，服务层还会再强制一次）；AI 往前跨多格 → `forbidden`；
+ *  - 往回跨格 → 允许（D13）：带 `reason` 走 `setColumnWithNote`，否则 `setColumn`；
+ *  - 同列 → `setColumn`；已结项的卡 → `invalid`。
  *
  * 为什么不在工具层再判一次列序：那会有两份规则，迟早有一份先改。
  */
@@ -3500,7 +3501,8 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
    *
    *  1. **退回 + 有 reason** → `setColumnWithNote`：换列与依据合成一次落盘、一次广播，
    *     依据写成卡评论里的 `systemNote: 'rollback'`（协议里本来就有这个值域）。
-   *  2. 推进 / 同列 → `setColumn`（推进不需要依据；同列时 reason 没处落）
+   *  2. 推进 → `advanceCard`（#51 唯一向前写入口：逐门证据与里程碑在服务层强制；推进不需要依据）；
+   *     同列 → `setColumn`（同列时 reason 没处落）
    *  3. 退回但没 reason → `setColumn`（无依据可写，不该凭空塞一条空评论）
    *
    * **为什么只有退回才落依据**：退回是「把事交回给人」，模型必须说清哪里不对；
@@ -3541,13 +3543,14 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
   }
 
   /*
-   * 需求卡提议（M2-F）：**目标列是开启中的质量门时，不调 `setColumn`、只登记 F 提议**。
+   * 需求卡提议（M2-F）：**向前推进经过的质量门里只要有一列开着，就不写列、只登记 F 提议**。
    *
    * 判据是「调用前后的列」，所以必须在任何写之前算：换完再算拿到的是新列，判不出方向。
    *
-   *  · 目标是**开启中**的质量门（`clarified`/`planned`/`building`）→ F 卡 `reqadvance`，
-   *    **本函数直接返回**（不落盘、不出 E）。列真的不变，等用户在会话里点「确认推进」。
-   *  · 质量门**关着** → `classifyMove` 返回 null，落到下面正常 `setColumn` 落盘、不出卡。
+   *  · 经过区间（`from` 之后到 `to` 含）任一列质量门开着 → F 卡 `reqadvance`，
+   *    **本函数直接返回**（不落盘、不出 E）。列真的不变，等用户在会话里点「确认推进」，
+   *    确认时由 `chat:resolve-req` 经 `advanceCard` 逐门重评并落盘。
+   *  · 区间内质量门全关 → `classifyMove` 返回 null，落到下面 `advanceCard` 落盘、不出卡。
    *  · 回退 → E 卡 `reqmove`，纯通知、**不进边车**（事已写进 board.json 的 column）。
    *
    * ## 为什么这里必须真的不落盘（原来那版是错的）
@@ -3555,7 +3558,7 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
    * 原实现「先 setColumn 再挂 F 卡」——卡已经挪过去了，用户点「确认推进」时
    * `card.column !== seed.from`，`resolveAdvance` 必判 stale，**F 卡永远确认不了**，
    * 且实际效果是「AI 自己推进、用户确认没用」，违背方案原意（§3.1/§5-F：往前必确认）。
-   * 现在把「登记提议」与「真正换列」拆开：本函数只登记，`chat:resolve-req` 才 `setColumn`。
+   * 现在把「登记提议」与「真正换列」拆开：本函数只登记，`chat:resolve-req` 才经 `advanceCard` 换列。
    */
   const gates = readBoardSettings().qualityGates
   const proposal = from ? classifyMove(from, column, reason, gates) : null
@@ -3990,7 +3993,8 @@ async function runBoardProposeCreate(a: Record<string, unknown>, ctx: ToolContex
  *
  * ## 校验与 `closeoutCard` 同口径，但**只做前置判断**
  *
- * 结项只允许在「实现中」（`building`）。这里提前判一次，好让 AI 立刻得到「这卡现在不能结」的回执，
+ * 结项只允许在「实现中」（`building`），**归类卡例外**（#51：归类卡不占列，结项不依赖
+ * `building`，只要子卡全部结算即可）。这里提前判一次，好让 AI 立刻得到「这卡现在不能结」的回执，
  * 而不是等用户点了确认才在 `closeoutCard` 里报 `invalid`。真正的把关仍在 `closeoutCard`（那里必须自己守）。
  */
 async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<ToolResult> {

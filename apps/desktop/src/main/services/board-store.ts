@@ -445,8 +445,11 @@ export function persist(): boolean {
     /*
      * #57：按内容指纹给「这次真的被改过」的卡递增 `revision`。
      * 放在写盘前、遍历全量 cache：任何写入口动了哪张卡，这里都能一致地记一次修订，
-     * 无需每个入口各自 `revision++`（见 `cardContentHashes` 注释）。写盘失败也不回退这个
-     * 增量——内存是新值，下次成功写入会把它落盘，与 `write-failed` 的「内存已改」口径一致。
+     * 无需每个入口各自 `revision++`（见 `cardContentHashes` 注释）。
+     *
+     * 这段只在**非事务**的直接落盘里跑；事务内 `persist()` 提前返回（只标脏），等事务退出统一落盘。
+     * 事务路径写盘失败时由 `board-tx.ts` 回滚快照（含 `cardContentHashes`），`revision` 与哈希
+     * 一起还原，下次成功写入只 +1；非事务写入口失败时仍沿用函数头「内存态保持已改」的口径。
      */
     for (const c of cache.values()) {
       const h = contentHashOf(c)

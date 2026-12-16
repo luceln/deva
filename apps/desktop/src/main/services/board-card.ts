@@ -701,6 +701,18 @@ export function setColumn(
  * - `note.body` trim 后为空 → 直接走 `setColumn`（没依据可写，不该凭空塞一条空评论）。
  * - `note` 的 `authorId` / `authorName` 由调用方给（`runBoardMove` 用 `aiCaller(ctx)`）。
  */
+/**
+ * 目标列是否**严格在当前列之后**（四列链内；`cancel` 与非法列名不在链上，不算向前）。
+ *
+ * #51：`setColumnWithNote` 与 `restoreColumn` 不承载「向前推进」——它们只做退回 / 撤销，
+ * 向前一律转 `advanceCard`。两处要在写入之前判方向，共用这一个判据，别各写一份。
+ */
+function isForwardColumn(from: BoardColumn, to: BoardColumn): boolean {
+  const fromIdx = columnIndex(from)
+  const toIdx = columnIndex(to)
+  return fromIdx >= 0 && toIdx > fromIdx
+}
+
 export function setColumnWithNote(
   cardId: string,
   column: BoardColumn,
@@ -708,6 +720,24 @@ export function setColumnWithNote(
   caller?: BoardCaller,
   claimFrom?: BoardClaimSource
 ): BoardWriteResult<BoardCard> {
+  ensureLoaded()
+  /*
+   * #51：向前写列不得从这条退回入口绕过推进门（`advanceCard` 是唯一向前写入口：逐列硬证据 +
+   * 经过列里程碑）。**必须在 `body` 为空回落 `setColumn` 之前判**，否则空 note 会从那条路溜过去。
+   * 先过 `writableCard`（不存在 / 已结项 / 回收站的拒绝权在它那里），再判方向。
+   */
+  const g0 = writableCard(cardId)
+  if (!g0.card) return g0.reject
+  const cur = g0.card
+  if (isForwardColumn(cur.column, column)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message:
+        `#${cur.seq} 从「${BOARD_COLUMN_LABEL[cur.column] ?? cur.column}」到「${BOARD_COLUMN_LABEL[column] ?? column}」` +
+        `是向前推进，不走退回入口（这里只写退回依据）；向前请经 advanceCard（逐门证据与里程碑会被强制校验）。本次未写入。`
+    }
+  }
   const body = typeof note?.body === 'string' ? note.body.trim() : ''
   const authorId = typeof note?.authorId === 'string' ? note.authorId.trim() : ''
   /* 没有依据可写 → 退回普通换列（不要让调用方各判一次「reason 空不空」）。 */
@@ -795,6 +825,20 @@ export function restoreColumn(
       ok: false,
       reason: 'conflict',
       message: `这张卡现在在「${c.column}」，不在撤销时的那一列，未还原（避免覆盖你后来的操作）`,
+      card: c
+    }
+  }
+  /*
+   * #51：撤销只还原到当前列或更靠前的列（回退 / 取消）。快照若指向更靠后的列，那是一次
+   * 向前写列——不得从这里绕过推进门（`advanceCard`），整体拒绝、零写入。
+   */
+  if (isForwardColumn(c.column, snapshot.column)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message:
+        `撤销只能还原到当前列或更靠前的列：快照里的「${BOARD_COLUMN_LABEL[snapshot.column] ?? snapshot.column}」` +
+        `在当前列「${BOARD_COLUMN_LABEL[c.column] ?? c.column}」之后，属于向前推进；向前请经 advanceCard。本次未还原。`,
       card: c
     }
   }

@@ -10,7 +10,7 @@ import {
   touchClaim
 } from './board-store'
 /* 结项条件判定与缺口提示共用 `board-gates.ts`（#51）；`missingCoreRecords` 只在那边用。 */
-import { closeoutItemGaps } from './board-gates'
+import { closeoutGateExempt, closeoutItemGaps } from './board-gates'
 
 /**
  * 看板 · 子卡与归属（主进程）：子卡状态 / 搁置 / 改归属的写入口。
@@ -436,14 +436,11 @@ export function closeoutGate(
    * `cardType` 缺失（老数据）时才回退到「有没有子卡」推导——这是「旧数据兼容读取」那一条：
    * 老的父卡没有 cardType，若硬按 item 判，它们的留痕豁免会消失、结项当场被拦（回归）。
    * 显式标了 cardType 的卡以 cardType 为准，不会再因「子卡被移走」而身份漂移。
-   * 判法在 `shared/board-protocol.ts` 的 `effectiveCardType`，与 `board_get` / `board-target` 共用一份。
+   * 判法在 `shared/board-protocol.ts` 的 `effectiveCardType`，与 `board_get` / `board-target` 共用一份；
+   * 豁免（归类 / dropped / 回收站）整段收进 `board-gates.ts` 的 `closeoutGateExempt`，
+   * `board_get` 的缺口提示（`gapTail`）也调它——两处不再各判各的。
    */
-  const hasChildren = cards.some((c) => c.parentId === card.id)
-  const isParent = effectiveCardType(card, hasChildren) === 'category'
-  /* `dropped` 的卡豁免结项条件：决定不做，自然没有提交/验收/决策可留。子卡未结算那道门仍然拦。 */
-  const isDropped = card.childState === 'dropped'
-  const isDiscardedCard = isDiscarded(card)
-  if (!isParent && !isDropped && !isDiscardedCard) {
+  if (!closeoutGateExempt(card, cards)) {
     /*
      * 判定**不在这里写**：与 `board_get` 的缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`。
      * 两套口径必然漂移，而漂了就是「结项说齐了、列表说缺一样」。

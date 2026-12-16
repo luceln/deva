@@ -473,10 +473,12 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
    * 中间会落盘 + 广播一次，别的窗口会先看到「列没变但有依据」；顺序反过来又会留下
    * 「有依据但没退」的孤儿评论。合成到服务层就没有这个窗口。
    *
+   * **只用于退回 / 取消方向**（#51）：向前目标会被 `setColumnWithNote` 直接拒绝（向前唯一入口是
+   * `advanceCard`，逐门证据与里程碑在那里强制）；界面「按建议退回」只会传更靠前的列。
+   *
    * **`caller` 必须显式传 `BOARD_HUMAN_CALLER`**，不能省略：
    * `isHuman(undefined) === false`（`board-store.ts` 的 `isHuman`），省了就会被当成 AI——
-   * 于是 `setColumnWithNote` 里那条「AI 往前只能推一格」的 `forbidden` 会误拦
-   * **人的**退回操作，而且消息还说「AI 往前只能推一格」，用户会莫名其妙。
+   * 退回依据会被记成 AI 写的，且调用方身份还会影响其他判定（如 `setColumn` 的 AI 跨格限制）。
    * 同口径见上面 `taskboard:set-column`：人操作通道一律显式传身份。
    *
    * `note` 的 `authorId` 由渲染层给（人名 / 本机用户），这里不代填——

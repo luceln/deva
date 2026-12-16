@@ -13,7 +13,7 @@ import type {
   BoardCard,
   BoardColumn
 } from '../../shared/board-protocol'
-import { BOARD_COLUMN_ORDER } from '../../shared/board-protocol'
+import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../shared/board-protocol'
 import { missingCoreRecords } from './board-record-gaps'
 
 /** 需要硬证据才能进入的三列；`clarify` 是起点，`cancel` 是旁路终点，都不设门。 */
@@ -171,11 +171,28 @@ export interface CloseoutItemGap {
 }
 
 /**
+ * 结项条件对这些卡**不适用**（免检）：归类卡（按 `effectiveCardType`：显式 `category`
+ * 即使没有子卡也免，显式 `item` 即使有子卡也不免）、`dropped` 卡、回收站卡。
+ *
+ * 抽出来给两处共用，避免口径漂移：`board-child.ts` 的 `closeoutGate`（结项确认卡）与
+ * `tools.ts` 的 `gapTail`（`board_get` 缺口提示）。`closeoutGate` 的调用方
+ * （`closeoutCard` / `runBoardProposeCloseout`）已先拒掉结项卡；`board_get` 是否跳过
+ * 已结项卡由 `gapTail` 自己另判。
+ */
+export function closeoutGateExempt(card: BoardCard, cards: readonly BoardCard[]): boolean {
+  const hasChildren = cards.some((c) => c.parentId === card.id)
+  const isParent = effectiveCardType(card, hasChildren) === 'category'
+  const isDropped = card.childState === 'dropped'
+  const isDiscardedCard = typeof card.discardedAt === 'number' && card.discardedAt > 0
+  return isParent || isDropped || isDiscardedCard
+}
+
+/**
  * 单张卡的结项条件缺口；返回空数组 = 满足全部条件。
  *
  * 判定口径（#51）：提交 ≥1、`cr` 阶段里程碑、`verify` 阶段里程碑、`build` 阶段里程碑、
  * 至少一条 `result === 'pass'` 的验收；原有决策 / 验收 / 提交存在性检查保留。
- * 父卡（归类）与回收站 / 已丢弃卡的豁免在 `board-child.ts` 的 `closeoutGate` 入口处理。
+ * 父卡（归类）与回收站 / 已丢弃卡的豁免由调用方按 `closeoutGateExempt` 先判。
  */
 export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
   const gaps: CloseoutItemGap[] = []
