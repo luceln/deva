@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { CircleAlert, Check, Copy, Loader2, QrCode, RefreshCw, Smartphone, Trash2, UserMinus, X } from 'lucide-react'
+import { AlertCircle, Check, Copy, Loader2, QrCode, RefreshCw, Smartphone, Trash2, UserMinus, X } from 'lucide-react'
 import QRCode from 'qrcode'
 import type { PhoneDeviceView, PhoneState, PhoneVia } from '../../../shared/phone'
 import { useI18n } from '../i18n/i18n'
@@ -372,7 +372,7 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
 
       {downVia && (
         <div className="phone-banner" title={errs[downVia] || undefined}>
-          <CircleAlert size={15} />
+          <AlertCircle size={15} />
           <b>{t(`phone.linkDown.${downVia}`)}</b>
           <span className="phone-banner__msg">
             {t('phone.linkDownDevices').replace('{n}', String(state.devices.filter((d) => d.via === downVia).length))}
@@ -531,7 +531,7 @@ function QrBox({ src, mask }: { src: string | null; mask: Mask | null }): React.
   const body = mask && (
     <>
       {mask.spin && <Loader2 size={26} className="bots-spin" />}
-      {mask.alert && <CircleAlert size={28} className="phone-qr__alert" />}
+      {mask.alert && <AlertCircle size={28} className="phone-qr__alert" />}
       <span className="phone-qr__title">{mask.title}</span>
       {mask.sub && <span className="phone-qr__sub">{mask.sub}</span>}
       {mask.tap && <span className="phone-qr__tap">{mask.tap}</span>}

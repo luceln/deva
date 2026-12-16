@@ -18,7 +18,7 @@ import {
   CheckCircle2,
   XCircle,
   Loader2,
-  TriangleAlert,
+  AlertTriangle,
   Info,
   MessageCircleQuestion,
   Bot,
@@ -69,7 +69,7 @@ import {
   UsersRound,
   BookOpen,
   LayoutGrid,
-  SquareKanban,
+  KanbanSquare,
   SearchCheck,
   GitCommitHorizontal,
   Gavel,
@@ -166,7 +166,7 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   reply_task: { key: 'replyTask', icon: MessageSquareReply },
   // 看板工具（主进程 board 服务）：时间轴与 tool_search 卡片显示中文名，图标按语义挑。
   board_projects: { key: 'boardProjects', icon: LayoutGrid },
-  board_list: { key: 'boardList', icon: SquareKanban },
+  board_list: { key: 'boardList', icon: KanbanSquare },
   board_get: { key: 'boardGet', icon: FileText },
   board_search: { key: 'boardSearch', icon: SearchCheck },
   board_decisions: { key: 'boardDecisions', icon: Lightbulb },
@@ -845,7 +845,7 @@ export function BlockView({
   // error：红色图标 + 红色报错原文一行（文案由主进程按界面语言生成；原文为空时兜底「出错了」）
   return (
     <div className="msg__error">
-      <TriangleAlert size={14} />
+      <AlertTriangle size={14} />
       <span className="msg__error-text">{block.message || t('chat.error')}</span>
     </div>
   )

@@ -3,7 +3,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import {
-  CircleAlert,
+  AlertCircle,
   Loader2,
   MessageSquare,
   Check,
@@ -130,7 +130,7 @@ export function MemberBar({
                   {done ? (
                     <ClipboardList size={12} className="cf-members__task" />
                   ) : (
-                    <CircleAlert size={12} className="cf-members__bad" />
+                    <AlertCircle size={12} className="cf-members__bad" />
                   )}
                   <span className="cf-members__text">{last.task || meta.task || t(word)}</span>
                   <span className="cf-members__time">{rel(last.at)}</span>

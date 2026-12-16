@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { CalendarClock, Check, TriangleAlert, Pencil, ChevronUp } from 'lucide-react'
+import { CalendarClock, Check, AlertTriangle, Pencil, ChevronUp } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
 import { type ChatBlock, useChatState, useChatActions } from '../../store/chat'
 import { useExtensions } from '../../store/extensions'
@@ -362,7 +362,7 @@ function TaskEditor({
           <div className={`autotaskcard__preview${scheduleInvalid ? ' is-invalid' : ''}`}>
             {scheduleInvalid ? (
               <>
-                <TriangleAlert size={13} />
+                <AlertTriangle size={13} />
                 <span>{t('tasks.previewInvalid')}</span>
               </>
             ) : preview && preview.ok ? (
@@ -394,7 +394,7 @@ function TaskEditor({
 
         {err && (
           <div className="autotaskcard__err">
-            <TriangleAlert size={13} />
+            <AlertTriangle size={13} />
             <span>{t(err)}</span>
           </div>
         )}

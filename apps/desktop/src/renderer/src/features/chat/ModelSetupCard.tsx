@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  TriangleAlert,
+  AlertTriangle,
   Check,
   CheckCircle2,
   Circle,
@@ -412,13 +412,13 @@ export function ModelSetupCard(): React.JSX.Element {
           )}
           {!isLocal && !secretsAvailable && (
             <div className="setup__err">
-              <TriangleAlert size={13} />
+              <AlertTriangle size={13} />
               <span>{t('models.secretsUnavailable')}</span>
             </div>
           )}
           {err && (
             <div className="setup__err">
-              <TriangleAlert size={13} />
+              <AlertTriangle size={13} />
               <span>
                 {err}
                 {canManual && (

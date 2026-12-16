@@ -9,7 +9,7 @@ import {
   type ReactNode
 } from 'react'
 import { createPortal } from 'react-dom'
-import { CheckCircle2, TriangleAlert, Info, X } from 'lucide-react'
+import { CheckCircle2, AlertTriangle, Info, X } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 
 export type ToastVariant = 'default' | 'success' | 'warning' | 'error'
@@ -162,7 +162,7 @@ function ToastCard({
     variant === 'success'
       ? CheckCircle2
       : variant === 'warning' || variant === 'error'
-        ? TriangleAlert
+        ? AlertTriangle
         : Info
   return (
     <div
