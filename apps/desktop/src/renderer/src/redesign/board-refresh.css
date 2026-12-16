@@ -1406,11 +1406,14 @@
 }
 
 /* ── 6. 工作台左栏：项目 / 工作区导航 / 归类清单 / 归档 ─────────────── */
+/* 底部内距 4px（上面 12px 不变）：归档入口要贴着窗口底，按钮下缘到窗口底只剩 4+4=8px
+   （按钮自己的底部内距在 `.bd__sidefoot` 里，见 board.css）。用户 2026-12-16 反馈
+   「文字下面怎么没有贴底，距离底部这么远」——原来 12+12=24px。 */
 .cf-rail.bd__left.bd-workspace-nav {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 12px;
+  padding: 12px 12px 4px;
   min-width: 0;
   overflow: hidden;
   background: var(--bg);
