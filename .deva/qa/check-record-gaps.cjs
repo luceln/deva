@@ -84,7 +84,8 @@ const card = (o = {}) => ({
   ...(o.discardedAt !== undefined ? { discardedAt: o.discardedAt } : {}),
   ...(o.closedAt !== undefined ? { closedAt: o.closedAt } : {}),
   ...(o.childState !== undefined ? { childState: o.childState } : {}),
-  ...(o.parentId !== undefined ? { parentId: o.parentId } : {})
+  ...(o.parentId !== undefined ? { parentId: o.parentId } : {}),
+  ...(o.cardType !== undefined ? { cardType: o.cardType } : {})
 })
 
 const one = (n) => ({ id: n, createdAt: NOW - DAY, updatedAt: NOW - DAY })
@@ -180,18 +181,52 @@ console.log('-- 3. 回收站 / 决定不做 不参与判定 --')
 console.log('-- 4. 与结项准入共用同一处判定 --')
 {
   const childSrc = fs.readFileSync(path.join(SRC_MAIN, 'board-child.ts'), 'utf8')
-  eq('G10 结项准入调 missingCoreRecords（不自己再判一遍）', childSrc.includes('missingCoreRecords('), true)
+  const gateSrc = fs.readFileSync(path.join(SRC_MAIN, 'board-gates.ts'), 'utf8')
+  eq('G10 结项准入调 missingCoreRecords（不自己再判一遍）', gateSrc.includes('missingCoreRecords('), true)
   eq(
-    'G11 board-child.ts 里没有第二份 `(card.decisions ?? []).length === 0`',
-    childSrc.includes('(card.decisions ?? []).length === 0'),
+    'G11 board-gates.ts / board-child.ts 里都没有第二份 `(card.decisions ?? []).length === 0`',
+    childSrc.includes('(card.decisions ?? []).length === 0') || gateSrc.includes('(card.decisions ?? []).length === 0'),
     false
   )
   eq('G12 缺决策的卡结项被拦', M.closeoutGate(card({ column: 'building' }), []).ok, false)
   const msg = M.closeoutGate(card({ column: 'building' }), []).message ?? ''
   eq('G13 拦截理由点到「决策」', msg.includes('决策'), true)
+  const fullMilestones = [
+    { id: 'm1', at: NOW - DAY, stage: 'build', title: '推进到『实现中』' },
+    { id: 'm2', at: NOW - DAY, stage: 'cr', title: 'CR 完成' },
+    { id: 'm3', at: NOW - DAY, stage: 'verify', title: '验收通过' }
+  ]
+  const passVerifications = [{ id: 'v1', title: '用例 1', result: 'pass', createdAt: NOW - DAY }]
   eq(
-    'G14 齐备的卡结项放行',
-    M.closeoutGate(card({ column: 'building', decisions, milestones, commits, verifications }), []).ok,
+    'G14 齐备的卡结项放行（含 build/cr/verify 里程碑与 pass 验收）',
+    M.closeoutGate(
+      card({
+        column: 'building',
+        decisions,
+        milestones: fullMilestones,
+        commits,
+        verifications: passVerifications
+      }),
+      []
+    ).ok,
+    true
+  )
+  /* #51 收口：豁免口径按 `effectiveCardType`（与 board_get 缺口提示共用 closeoutGateExempt），
+   * 不再只看「有无子卡」。显式 category 无子卡也免；显式 item 带子卡不免。 */
+  eq(
+    'G15 显式 category 且无子卡：结项条件豁免（与 board_get 缺口提示同判）',
+    M.closeoutGate(card({ column: 'clarify', cardType: 'category' }), []).ok,
+    true
+  )
+  eq(
+    'G16 显式 item 且有子卡：不豁免结项条件',
+    M.closeoutGate(card({ column: 'clarify', cardType: 'item' }), [card({ id: 'k1', parentId: 'c1' })]).ok,
+    false
+  )
+  const toolsSrc = fs.readFileSync(path.join(SRC_MAIN, 'tools.ts'), 'utf8')
+  eq(
+    'G17 结项豁免只此一处：board-child 与 board_get 的 gapTail 都调 closeoutGateExempt',
+    childSrc.includes('closeoutGateExempt(card, cards)') && toolsSrc.includes('closeoutGateExempt(card, allCards())'),
     true
   )
 }

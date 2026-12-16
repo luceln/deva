@@ -4,6 +4,7 @@ import {
   BOARD_COLUMN_LABEL,
   BOARD_KINDS,
   BOARD_PRIORITIES,
+  effectiveCardType,
   MAX_MILESTONES,
   type BoardCaller,
   type BoardCard,
@@ -18,6 +19,8 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { closeoutGate } from './board-child'
+import { normalizeTestTimeoutMs, validateTestCommand } from './board-checks'
+import { transaction } from './board-tx'
 /* 换列自动回刷里程碑：只借「纯内存追加」那一个函数（落盘仍由本文件的 `persist()` 统一做）。 */
 import { appendMilestone } from './board-milestone'
 import {
@@ -104,8 +107,8 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
   /*
    * ── 建子卡（`parentId`）──
    *
-   * 三条判断都在这里，理由是「写入侧拦，不只在界面上藏入口」（协议 `parentId` 的注释原文）。
-   * 顺序：不存在 → 父卡自己是子卡（只准一层）→ 父卡已结项/在回收站里。
+   * 四条判断都在这里，理由是「写入侧拦，不只在界面上藏入口」（协议 `parentId` 的注释原文）。
+   * 顺序：不存在 → 父卡自己是子卡（只准一层）→ 父卡已结项/在回收站里 → 父卡必须是归类。
    *
    * **为什么父卡必须存在**：子卡只在父卡的展开态里渲染（`BoardPane` 的 `childrenOf`），
    * 父卡不存在时这张卡在界面上**永远不会出现**——比落错项目难发现得多（那张至少能被
@@ -117,6 +120,11 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
    *
    * **父卡已结项 / 在回收站里也拒**：往一张已结项或已丢弃的卡下面挂新工作项，
    * 等于往历史里加内容；而且父卡不在看板上，子卡也跟着看不见。
+   *
+   * **父卡必须是归类**（`effectiveCardType`）：显式 `item` 即使名下有子卡也拒，否则会造出
+   * 「工作项带子卡」（读侧按显式字段判它是 item，子卡却挂在它下面）；老父卡（无 `cardType`、
+   * 有子卡）推断为 category，照常通过。**草稿父卡这里不拒**：子卡 `draft` 跟随父卡，
+   * 界面新建子卡走这一步。
    */
   const parentId = typeof input.parentId === 'string' ? input.parentId.trim() : ''
   let parent: BoardCard | undefined
@@ -142,14 +150,22 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
         message: `父卡 ${parentId} 在回收站里，先恢复再加子卡`
       }
     }
+    const parentHasChildren = [...cache.values()].some((x) => x.parentId === parentId)
+    if (effectiveCardType(parent, parentHasChildren) !== 'category') {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `父卡 ${parentId} 不是归类（工作项不能挂子卡）`
+      }
+    }
   }
 
   /*
    * 子卡**继承**父卡的项目与列，忽略入参里的同名键。
    *
-   * 为什么不给「子卡换个项目 / 换列」的口子：子卡不占列（协议 `childState` 注释），
-   * `column` 只是为了它作为一张卡仍有那个字段；而跨项目的子卡在界面上没有任何呈现位置
-   * （父卡的展开态只列同一次取数里的子卡，两项目会分两次取）。
+   * 为什么不给建子卡时另选项目 / 列的口子：跨项目的子卡在归类里没有呈现位置（归类只列同一次
+   * 取数里的子卡，两项目会分两次取）；列则继承父卡——新拆出的子卡跟着父卡从同一阶段起步，
+   * 之后它作为独立工作项跟其它需求一样在列里推进（`column` 就是它的阶段；不进列的是归类）。
    * 不变量一旦允许一件「做不到正确呈现」的事，后面每处渲染都要处理它。
    */
   const finalProjectId = parent ? (parent.projectId ?? '') : projectId
@@ -187,11 +203,39 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
    */
   const draft = parent ? parent.draft !== false : input.draft !== false
 
+  /*
+   * 测试门字段（#58）：建卡时可一并带上；命令走与 `board_set_test_command` 同一份解析校验，
+   * 非法直接拒绝（不落一张带坏命令的卡）。空串 / 缺省 = 未配，不写键。
+   */
+  let createTestCommand: string | undefined
+  if (input.testCommand !== undefined && input.testCommand !== null) {
+    if (typeof input.testCommand !== 'string') {
+      return { ok: false, reason: 'invalid', message: 'testCommand 必须是字符串' }
+    }
+    if (input.testCommand.trim()) {
+      const parsed = validateTestCommand(input.testCommand)
+      if (!parsed.ok) return { ok: false, reason: 'invalid', message: `testCommand 无效：${parsed.message}` }
+      createTestCommand = parsed.value.command
+    }
+  }
+  let createTestTimeoutMs: number | undefined
+  if (input.testTimeoutMs !== undefined && input.testTimeoutMs !== null) {
+    if (typeof input.testTimeoutMs !== 'number' || !Number.isFinite(input.testTimeoutMs) || input.testTimeoutMs <= 0) {
+      return { ok: false, reason: 'invalid', message: `testTimeoutMs 必须是正数（毫秒），收到：${String(input.testTimeoutMs)}` }
+    }
+    createTestTimeoutMs = normalizeTestTimeoutMs(input.testTimeoutMs)
+  }
+
   const card: BoardCard = {
     id: randomUUID(),
     seq: nextSeq(),
+    // #57 乐观并发基准：新建从 0 起，之后每写一次由 persist() 递增。
+    revision: 0,
     title: title || '（未命名）',
     kind,
+    /* #57：新建卡显式落 cardType。工具层要求模型必选；内部调用缺省按「工作项」。
+       归类卡与子卡的关系由创建方传 'category' 明确表达，不再靠「有没有子卡」倒推。 */
+    cardType: input.cardType === 'category' ? 'category' : 'item',
     column: finalColumn,
     // 缺省 = 草稿（协议约定）：手工新建的卡先落在第 1 列当草稿，点确认才成真卡。
     draft,
@@ -205,6 +249,8 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     ...(typeof input.description === 'string' ? { description: input.description } : {}),
     ...(priority ? { priority } : {}),
     ...(tags.length ? { tags } : {}),
+    ...(createTestCommand ? { testCommand: createTestCommand } : {}),
+    ...(createTestTimeoutMs !== undefined ? { testTimeoutMs: createTestTimeoutMs } : {}),
     ...(typeof input.sessionId === 'string' && input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(typeof input.sessionTitle === 'string' && input.sessionTitle ? { sessionTitle: input.sessionTitle } : {}),
     ...(sanitizeActor(input.owner) ? { owner: sanitizeActor(input.owner) } : {}),
@@ -243,6 +289,47 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
   if (!g.card) return g.reject
   const c = g.card
 
+  /*
+   * 测试门字段（#58）：先校验再改其它字段，避免「标题改了、命令非法被拒」留下半截写入。
+   * `testCommand: null` 或空串 = 清空（连同超时一起清掉）；不传 = 不改。
+   */
+  let testCommandChange: { clear: true } | { clear: false; value: string } | undefined
+  if (input.testCommand !== undefined) {
+    if (input.testCommand === null) {
+      testCommandChange = { clear: true }
+    } else if (typeof input.testCommand === 'string') {
+      const trimmed = input.testCommand.trim()
+      if (!trimmed) {
+        testCommandChange = { clear: true }
+      } else {
+        const parsed = validateTestCommand(trimmed)
+        if (!parsed.ok) return { ok: false, reason: 'invalid', message: `testCommand 无效：${parsed.message}`, card: c }
+        testCommandChange = { clear: false, value: parsed.value.command }
+      }
+    } else {
+      return { ok: false, reason: 'invalid', message: 'testCommand 必须是字符串或 null', card: c }
+    }
+  }
+  let testTimeoutChange: { clear: true } | { clear: false; value: number } | undefined
+  if (input.testTimeoutMs !== undefined) {
+    if (input.testTimeoutMs === null) {
+      testTimeoutChange = { clear: true }
+    } else if (
+      typeof input.testTimeoutMs === 'number' &&
+      Number.isFinite(input.testTimeoutMs) &&
+      input.testTimeoutMs > 0
+    ) {
+      testTimeoutChange = { clear: false, value: normalizeTestTimeoutMs(input.testTimeoutMs) }
+    } else {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `testTimeoutMs 必须是正数（毫秒）或 null，收到：${String(input.testTimeoutMs)}`,
+        card: c
+      }
+    }
+  }
+
   if (typeof input.title === 'string') c.title = input.title.trim() || '（未命名）'
   if (BOARD_KINDS.includes(input.kind as BoardKind)) c.kind = input.kind as BoardKind
   if (input.column !== undefined) {
@@ -277,8 +364,89 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
   if (input.priority === null) delete c.priority
   else if (BOARD_PRIORITIES.includes(input.priority as BoardPriority)) c.priority = input.priority as BoardPriority
   if (Array.isArray(input.tags)) c.tags = input.tags.filter((t): t is string => typeof t === 'string' && !!t.trim())
+  if (testCommandChange) {
+    if (testCommandChange.clear) {
+      delete c.testCommand
+      delete c.testTimeoutMs
+    } else {
+      c.testCommand = testCommandChange.value
+    }
+  }
+  if (testTimeoutChange) {
+    if (testTimeoutChange.clear) delete c.testTimeoutMs
+    else if (c.testCommand) c.testTimeoutMs = testTimeoutChange.value
+    else delete c.testTimeoutMs
+  }
 
   c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 设卡的 `cardType`（`category` 归类 / `item` 工作项）——#40：给已有看板做迁移用。
+ *
+ * 什么时候需要：老看板里「父卡没有 cardType 字段」（读侧靠有子卡推断成归类），要显式改成归类；
+ * 或者标反了的卡要改回来。
+ *
+ * ## 两条不变量守卫
+ *
+ *  - **category → item：名下还有子卡就拒**（`invalid`）。降级后那些子卡会变成挂在「工作项」下的
+ *    孤儿（`assignChild` / `createCard` 都要求父卡是有效归类），读侧也解释不了。错误信息要点名
+ *    还有哪几张子卡、下一步该调什么工具——**不替它自动移出**：改类型与改归属是两件事。
+ *  - **item → category：这张卡自己是子卡就拒**（`invalid`）。子卡恒为 `item`、只准一层；
+ *    `category` 卡带 `parentId` 会同时破坏这两条。先 `board_assign_child` 移出再改。
+ *
+ * ## 幂等与老数据
+ *
+ *  - 已是**显式**同一个 `cardType`：幂等返回 ok、不写盘。
+ *  - 老父卡（无 `cardType` 字段、读侧推断成归类）设 `category`：**会显式写盘**，把推断钉成事实
+ *    ——这正是迁移要做的事，别当成 noop 跳过（否则老父卡永远没有字段）。
+ *  - 其它字段一概不动（不写 `column` / `draft` / `parentId`）；结项 / 回收站由 `writableCard` 拒。
+ */
+export function setCardType(
+  cardId: string,
+  cardType: 'category' | 'item',
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  if (cardType !== 'category' && cardType !== 'item') {
+    return { ok: false, reason: 'invalid', message: `cardType 只能是 category 或 item，收到：${String(cardType)}` }
+  }
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  if (c.cardType === cardType) return { ok: true, card: c }
+
+  if (cardType === 'item') {
+    const kids = [...cache.values()]
+      .filter((x) => x.parentId === c.id)
+      .sort((a, b) => (a.childOrder ?? a.seq) - (b.childOrder ?? b.seq))
+    if (kids.length > 0) {
+      const list = kids.map((k) => `#${k.seq}「${k.title}」`).join('、')
+      return {
+        ok: false,
+        reason: 'invalid',
+        message:
+          `#${c.seq} 名下还有 ${kids.length} 张子卡（${list}），不能改成工作项：子卡只能挂在归类下。` +
+          `先逐张移出（board_assign_child 传 parentId: null）或换到另一张归类（parentId 传目标归类 id），再改类型`
+      }
+    }
+  } else if (c.parentId) {
+    const p = cache.get(c.parentId)
+    return {
+      ok: false,
+      reason: 'invalid',
+      message:
+        `#${c.seq} 现在是归类 ${p ? `#${p.seq}「${p.title}」` : c.parentId} 的子卡，子卡只能是工作项，不能改成归类。` +
+        `先把它移出归类（board_assign_child 传 parentId: null），再改类型`
+    }
+  }
+
+  c.cardType = cardType
+  c.updatedAt = Date.now()
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, cardType === 'category' ? '改成归类' : '改成工作项')
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
@@ -551,35 +719,41 @@ export function setColumn(
    */
   opts?: { reason?: string }
 ): BoardWriteResult<BoardCard> {
-  const g = applySetColumn(cardId, column, dragged, caller, claimFrom)
-  if (!g.card) return g.reject
-  const c = g.card
   /*
-   * ## 往前推进自动回刷一条里程碑
-   *
-   * 换列是**事实**、不需要判断，是里程碑最该自动化的部分（用户 2026-12 原话：
-   * 「看板留痕，也是总要我提醒，有时记得有时记不得」）。靠模型自觉写，主线时间线就会时有时无。
-   *
-   * **只在往前推进时写**：退回是 AI 该在评论里写依据的动作（见 `setColumnWithNote`），
-   * 这里自动记一条「退回」反而会把原因淹掉。
-   *
-   * **与换列同一次 `persist()`**：不在这里调 `addMilestone`——它自己会再落盘、再广播一次，
-   * 别的窗口会先看到「列变了、时间线没动」。所以走 `appendMilestone`（纯内存追加），
-   * 落盘失败与换列一起报 `write-failed`，不会出现「列变了但没人知道」。
+   * 包事务（#51）：`persist()` 返回 false 时内存改动整体还原并返回 `write-failed`。
+   * 原先 `if (!persist()) return write-failed` 只报错不回滚，界面看到「列没变」但内存/广播是
+   * 新列，下次广播又跳回去。
    */
-  const stage = g.forward ? columnMilestoneStage(column) : undefined
-  if (stage) {
-    const reason = typeof opts?.reason === 'string' ? opts.reason.trim() : ''
-    appendMilestone(c, {
-      stage,
-      title: `推进到『${BOARD_COLUMN_LABEL[column] ?? column}』`,
-      detail: reason || (isHuman(caller) ? '用户拖动换列，未附说明' : 'AI 换列，未附说明')
-    })
-  }
-  if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
-  }
-  return { ok: true, card: c }
+  return transaction(() => {
+    const g = applySetColumn(cardId, column, dragged, caller, claimFrom)
+    if (!g.card) return g.reject
+    const c = g.card
+    /*
+     * ## 往前推进自动回刷一条里程碑
+     *
+     * 换列是**事实**、不需要判断，是里程碑最该自动化的部分（用户 2026-12 原话：
+     * 「看板留痕，也是总要我提醒，有时记得有时记不得」）。靠模型自觉写，主线时间线就会时有时无。
+     *
+     * **只在往前推进时写**：退回是 AI 该在评论里写依据的动作（见 `setColumnWithNote`），
+     * 这里自动记一条「退回」反而会把原因淹掉。
+     *
+     * **与换列同一次 `persist()`**：不在这里调 `addMilestone`——它自己会再落盘、再广播一次，
+     * 别的窗口会先看到「列变了、时间线没动」。所以走 `appendMilestone`（纯内存追加），
+     * 落盘失败与换列一起报 `write-failed`，不会出现「列变了但没人知道」。
+     */
+    const stage = g.forward ? columnMilestoneStage(column) : undefined
+    if (stage) {
+      const reason = typeof opts?.reason === 'string' ? opts.reason.trim() : ''
+      appendMilestone(c, {
+        stage,
+        title: `推进到『${BOARD_COLUMN_LABEL[column] ?? column}』`,
+        detail: reason || (isHuman(caller) ? '用户拖动换列，未附说明' : 'AI 换列，未附说明')
+      })
+    }
+    /* 事务内只标记脏；退出时统一落一次盘，失败由 `transaction()` 回滚。 */
+    persist()
+    return { ok: true as const, card: c }
+  })
 }
 
 /**
@@ -607,6 +781,18 @@ export function setColumn(
  * - `note.body` trim 后为空 → 直接走 `setColumn`（没依据可写，不该凭空塞一条空评论）。
  * - `note` 的 `authorId` / `authorName` 由调用方给（`runBoardMove` 用 `aiCaller(ctx)`）。
  */
+/**
+ * 目标列是否**严格在当前列之后**（四列链内；`cancel` 与非法列名不在链上，不算向前）。
+ *
+ * #51：`setColumnWithNote` 与 `restoreColumn` 不承载「向前推进」——它们只做退回 / 撤销，
+ * 向前一律转 `advanceCard`。两处要在写入之前判方向，共用这一个判据，别各写一份。
+ */
+function isForwardColumn(from: BoardColumn, to: BoardColumn): boolean {
+  const fromIdx = columnIndex(from)
+  const toIdx = columnIndex(to)
+  return fromIdx >= 0 && toIdx > fromIdx
+}
+
 export function setColumnWithNote(
   cardId: string,
   column: BoardColumn,
@@ -614,38 +800,57 @@ export function setColumnWithNote(
   caller?: BoardCaller,
   claimFrom?: BoardClaimSource
 ): BoardWriteResult<BoardCard> {
+  ensureLoaded()
+  /*
+   * #51：向前写列不得从这条退回入口绕过推进门（`advanceCard` 是唯一向前写入口：逐列硬证据 +
+   * 经过列里程碑）。**必须在 `body` 为空回落 `setColumn` 之前判**，否则空 note 会从那条路溜过去。
+   * 先过 `writableCard`（不存在 / 已结项 / 回收站的拒绝权在它那里），再判方向。
+   */
+  const g0 = writableCard(cardId)
+  if (!g0.card) return g0.reject
+  const cur = g0.card
+  if (isForwardColumn(cur.column, column)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message:
+        `#${cur.seq} 从「${BOARD_COLUMN_LABEL[cur.column] ?? cur.column}」到「${BOARD_COLUMN_LABEL[column] ?? column}」` +
+        `是向前推进，不走退回入口（这里只写退回依据）；向前请经 advanceCard（逐门证据与里程碑会被强制校验）。本次未写入。`
+    }
+  }
   const body = typeof note?.body === 'string' ? note.body.trim() : ''
   const authorId = typeof note?.authorId === 'string' ? note.authorId.trim() : ''
   /* 没有依据可写 → 退回普通换列（不要让调用方各判一次「reason 空不空」）。 */
   if (!body || !authorId) return setColumn(cardId, column, false, caller, claimFrom)
 
-  const g = applySetColumn(cardId, column, false, caller, claimFrom)
-  if (!g.card) return g.reject
-  const c = g.card
+  /* 包事务（#51）：落盘失败时列、评论与里程碑一起还原（原先只返回 write-failed 不回滚）。 */
+  return transaction(() => {
+    const g = applySetColumn(cardId, column, false, caller, claimFrom)
+    if (!g.card) return g.reject
+    const c = g.card
 
-  /*
-   * 追加系统留痕评论。写在 `applySetColumn` 之后：换列已被接受，评论不可能白写。
-   *
-   * `systemNote: 'rollback'` 是协议里已有的值域（`BoardComment.systemNote`），
-   * 语义就是「系统写入的退回依据」，因此**不需要新增协议字段**。
-   */
-  c.comments.push({
-    id: randomUUID(),
-    authorId,
-    authorName: typeof note.authorName === 'string' && note.authorName.trim() ? note.authorName.trim() : authorId,
-    createdAt: Date.now(),
-    body,
-    systemNote: 'rollback',
-    /* 退回依据是系统代笔的事件（与 `systemNote` 分工见协议 `BoardComment.kind`）：细类看
-       `systemNote`（'rollback'），上位类别是 `event`。这里与 `addComment` 的推导口径一致。 */
-    kind: 'event'
+    /*
+     * 追加系统留痕评论。写在 `applySetColumn` 之后：换列已被接受，评论不可能白写。
+     *
+     * `systemNote: 'rollback'` 是协议里已有的值域（`BoardComment.systemNote`），
+     * 语义就是「系统写入的退回依据」，因此**不需要新增协议字段**。
+     */
+    c.comments.push({
+      id: randomUUID(),
+      authorId,
+      authorName: typeof note.authorName === 'string' && note.authorName.trim() ? note.authorName.trim() : authorId,
+      createdAt: Date.now(),
+      body,
+      systemNote: 'rollback',
+      /* 退回依据是系统代笔的事件（与 `systemNote` 分工见协议 `BoardComment.kind`）：细类看
+         `systemNote`（'rollback'），上位类别是 `event`。这里与 `addComment` 的推导口径一致。 */
+      kind: 'event'
+    })
+    c.updatedAt = Date.now()
+
+    persist()
+    return { ok: true as const, card: c }
   })
-  c.updatedAt = Date.now()
-
-  if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
-  }
-  return { ok: true, card: c }
 }
 
 /**
@@ -700,6 +905,20 @@ export function restoreColumn(
       ok: false,
       reason: 'conflict',
       message: `这张卡现在在「${c.column}」，不在撤销时的那一列，未还原（避免覆盖你后来的操作）`,
+      card: c
+    }
+  }
+  /*
+   * #51：撤销只还原到当前列或更靠前的列（回退 / 取消）。快照若指向更靠后的列，那是一次
+   * 向前写列——不得从这里绕过推进门（`advanceCard`），整体拒绝、零写入。
+   */
+  if (isForwardColumn(c.column, snapshot.column)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message:
+        `撤销只能还原到当前列或更靠前的列：快照里的「${BOARD_COLUMN_LABEL[snapshot.column] ?? snapshot.column}」` +
+        `在当前列「${BOARD_COLUMN_LABEL[c.column] ?? c.column}」之后，属于向前推进；向前请经 advanceCard。本次未还原。`,
       card: c
     }
   }
@@ -824,7 +1043,8 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 顺序同 `isDiscarded` 的注释：先判结项（一张两个标记都有的卡按已结项处理，该说的
    * 是「已经结项过」而不是「在回收站里」）。
    *
-   * **只能在「实现中」结项**（§5.4）。
+   * **只能在「实现中」结项**（§5.4），**归类卡除外**（#51：归类卡不占列，旧归类卡可能停在
+   * `clarify` 之类的列里，结项不依赖列）。
    *
    * 前端 `isLastColumn()` 只在 building 画结项入口，所以正常点不到别处；这里是后端把关：
    * 脚本 / 旧版本 / 并发（卡在用户打开结项页期间被人拖回前几列）都能绕过前端。
@@ -835,7 +1055,10 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 该说的是「已经结项过、不覆盖原结论」（说得清是哪次），而不是「只能在实现中结项」
    * （会让用户以为结项没成功、去把列拖到 building 再结一次）。
    */
-  if (c.column !== 'building') {
+  const cards = [...cache.values()]
+  const isCategory =
+    effectiveCardType(c, cards.some((x) => x.parentId === c.id)) === 'category'
+  if (!isCategory && c.column !== 'building') {
     return {
       ok: false,
       reason: 'invalid',
@@ -860,7 +1083,7 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 位置在「列 / 回收站」之后：那些是「这张卡现在根本不该结」的理由，说得更准；
    * 修完准入条件才能谈缺什么。
    */
-  const gate = closeoutGate(c, [...cache.values()])
+  const gate = closeoutGate(c, cards)
   if (!gate.ok) return { ok: false, reason: 'invalid', message: gate.message, card: c }
   const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
   // `closedAt` 由主进程铸，不信调用方传的值（脚本可能传未来时间，让归档排序错乱）。

@@ -184,6 +184,37 @@ export function ChatFirstShell(): React.JSX.Element {
     setBoardSideCollapsed(next)
     saveLayout({ boardSideCollapsed: next || undefined })
   }
+  /* 窄窗自动收起筛选栏（#36 P1-3）。
+   * 看板四列的最小主区宽 = 4×200（列宽下限）+ 3×12（列距）+ 2×12（列内距）= 860；
+   * 窗口再窄时筛选栏还占着 300px，四列会被压到 200 以下（实测 1024 下触底 160，已抬到 200，
+   * 所以这里把「放不下四列」的窗口直接改走收起态，让列拿回 200+ 的宽度）。
+   * 判据用「窗口 - 图标栏 - 筛选栏」而不是固定窗口宽：筛选栏被拖宽，触发点会跟着提前。
+   * **边沿触发**：只在跨过阈值的那一次动作（首进/变窄→收、变宽→展开），
+   * 否则用户在窄窗里手动点「展开筛选栏」会被 useEffect 立刻收回去。
+   * 自动收 / 展不落盘（`saveLayout` 只给用户手动操作），重启后按当时的窗口重新判断。 */
+  const BOARD_MAIN_MIN_W = 4 * 200 + 3 * 12 + 2 * 12
+  const boardFitsRef = useRef<boolean | null>(null)
+  const boardAutoCollapsedRef = useRef(false)
+  useEffect(() => {
+    if (railTab !== 'board' || boardFullWidth) {
+      boardFitsRef.current = null
+      return
+    }
+    const fits = viewport.w - railW - sidebarShown >= BOARD_MAIN_MIN_W
+    const prev = boardFitsRef.current
+    boardFitsRef.current = fits
+    if (fits) {
+      if (prev === false && boardAutoCollapsedRef.current) {
+        boardAutoCollapsedRef.current = false
+        setBoardSideCollapsed(false)
+      }
+      return
+    }
+    if (!boardSideCollapsed && (prev === null || prev)) {
+      boardAutoCollapsedRef.current = true
+      setBoardSideCollapsed(true)
+    }
+  }, [railTab, boardFullWidth, viewport.w, railW, sidebarShown, boardSideCollapsed])
   const [peek, setPeek] = useState(false)
   const peekTimer = useRef<number | null>(null)
   const clearPeekTimer = (): void => {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { AlertTriangle, Check, ChevronDown, Download, Loader2, RefreshCw, ShieldAlert } from 'lucide-react'
+import { TriangleAlert, Check, ChevronDown, Download, Loader2, RefreshCw, ShieldAlert } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { useExtensions } from '../store/extensions'
 import { openModelSettings } from './modelSettingsBus'
@@ -298,7 +298,7 @@ export function ImportPane(): React.JSX.Element {
 
       {runError && (
         <div className="cf-imp__gate">
-          <AlertTriangle size={14} />
+          <TriangleAlert size={14} />
           <span>{t('settings.import.runFailed')}</span>
           <code className="cf-imp__fid">{runError}</code>
         </div>
@@ -308,7 +308,7 @@ export function ImportPane(): React.JSX.Element {
       {phase === 'done' && report && (
         <div className="cf-imp__result">
           <div className="cf-imp__resulthead">
-            {report.ok ? <Check size={14} /> : <AlertTriangle size={14} />}
+            {report.ok ? <Check size={14} /> : <TriangleAlert size={14} />}
             <span>
               {noopRun
                 ? t('settings.import.noop').replace('{n}', String(skippedTotal))
@@ -636,7 +636,7 @@ function UnrecoverableNotice({ keys }: { keys: string[] }): React.JSX.Element {
   return (
     <div className="cf-imp__warn">
       <div className="cf-imp__warnhead">
-        <AlertTriangle size={14} />
+        <TriangleAlert size={14} />
         <span>{t('settings.import.unrecoverable.title').replace('{n}', String(keys.length))}</span>
       </div>
       <p className="cf-imp__warndesc">{t('settings.import.unrecoverable.hint')}</p>

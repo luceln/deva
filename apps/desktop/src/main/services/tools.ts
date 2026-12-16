@@ -34,6 +34,7 @@ import {
   BOARD_BRIEF,
   BOARD_GUIDE,
   aggregateParentAction,
+  assignChild,
   childrenSignature,
   closeoutGate,
   createCard,
@@ -49,6 +50,7 @@ import {
   runVerification,
   setChildShelved,
   setChildState,
+  setCardType,
   setColumn,
   setColumnWithNote,
   columnMilestoneStage,
@@ -63,6 +65,17 @@ import {
   type RecordGap
 } from './board'
 import { resolveCommitChecked } from './board-commits'
+import { advanceCard } from './board-advance'
+import { closeoutGateExempt, closeoutItemGaps, evaluateAdvance, formatAdvanceBlockReport } from './board-gates'
+import {
+  closeoutTestGap,
+  ensureTestCheck,
+  formatTestCheckLine,
+  normalizeTestTimeoutMs,
+  setTestCommand
+} from './board-checks'
+import { assertBoardTarget } from './board-target'
+import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
 import { featureProgress } from './board-features'
 import { isInsideRoot } from './worktree/paths'
@@ -79,8 +92,8 @@ import { findDuplicateCard } from './board-dup'
 import { getSession } from './chat-store'
 import { enqueueNotice } from './background-tasks'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
-import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, type BoardProject } from '../../shared/board-protocol'
-import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult } from '../../shared/board-protocol'
+import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, effectiveCardType, type BoardProject } from '../../shared/board-protocol'
+import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
 import type { ChatModelConfig, ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
 import { deferTool } from './tool-search'
@@ -92,6 +105,30 @@ import { OFFICE_EXT, officeText } from './office-text'
  * 文件类路径经 fs-guard 校验，严禁越出受信根；搜索类遍历默认跳过 node_modules/.git 等噪音目录。
  * web_fetch 是唯一的网络工具：仅 http/https、带超时与大小上限、HTML 自动转纯文本。
  */
+
+/**
+ * #57 目标卡快照参数（写工具共用的 schema 片段，校验见 `board-target.ts` 的 `assertBoardTarget`）。
+ *
+ * 把 `board_get` 读到的身份字段原样带回来，服务层逐项比对后才写入——这是「拿 A 卡的结论写到 B 卡」
+ * 与「拿旧快照覆盖别人刚改的卡」的硬门。**必填的硬门，没有宽松路径**：`tools.ts` 的
+ * `guardBoardTarget` 对缺项 / 半快照一律按 invalid-target 拒绝（顶层卡 `parentId` 传 null，
+ * 但键必须在）；服务层 `assertBoardTarget` 再逐项比对（写错卡 → invalid-target；卡被改过 → stale）。
+ */
+const BOARD_TARGET_PROP = {
+  type: 'object',
+  description:
+    '目标卡快照（防误挂，**必填且五项齐全**）：把 board_get 里的 cardId / projectId / cardType / parentId / revision 原样带回来。' +
+    '顶层卡的 parentId 传 null。服务层逐项比对，不符就拒绝（写错卡 → invalid-target；卡已被改动 → stale，需重新 board_get）。' +
+    '**不许只给 cardId**：缺任何一项都按 invalid-target 拒绝，因为「只给 id」挡不住把内容挂到错的卡上。',
+  properties: {
+    cardId: { type: 'string', description: '目标卡 id（与工具入参 cardId 一致）。' },
+    projectId: { type: 'string', description: '读卡时看到的所属项目 id。' },
+    cardType: { type: 'string', enum: ['category', 'item'], description: '读卡时看到的有效类型。' },
+    parentId: { type: ['string', 'null'], description: '读卡时看到的父卡 id；顶层卡传 null。' },
+    revision: { type: 'number', description: '读卡时看到的 revision；卡被别人改过就对不上（stale）。' }
+  },
+  required: ['cardId', 'projectId', 'cardType', 'parentId', 'revision']
+}
 
 /** 完整定义。工具表用的是下面的 toolSpecs：按需加载的几个换成一句话描述 + 参数骨架。 */
 const fullToolSpecs: ToolSpec[] = [
@@ -485,8 +522,8 @@ const fullToolSpecs: ToolSpec[] = [
       '列看板上的卡（需求 / Bug）。返回每张卡的序号、标题、所属板、当前列、优先级、停滞天数、决策数与提交数。' +
       '这是「现在都有什么事」的总览；要看某张卡的全部内容用 board_get。**不含已结项的卡**。\n\n' +
       '**多项目**：省略 `project` 时，若当前挂载目录能对上某个项目就只列那个项目的卡；' +
-      '对不上则列**全部项目**的卡，每条前面标明项目。序号是**项目内**唯一的，' +
-      '所以跨项目列时一定要看项目名，`#7` 在不同项目里是不同的卡。',
+      '对不上则列**全部项目**的卡，每条前面标明项目。序号是**全局**唯一的（跨项目、跨两张板同一套），' +
+      '但按 seq 查卡时仍要同时给 project 以定位项目上下文，`#7` 在界面上只在它的项目里显示。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -521,8 +558,8 @@ const fullToolSpecs: ToolSpec[] = [
     description:
       '取一张卡的全部内容：标题、描述、列、优先级、标签、决策（含结论 / 被否方案 / 理由）、评论、关联提交。' +
       '开工前先调它把现状看清楚——尤其要看 decisions，里面写着以前定过什么、否掉了什么。\n\n' +
-      '**用 `seq` 查时必须同时给 `project`**：序号是项目内唯一的，`#7` 在 A 项目与 B 项目里是不同的卡。' +
-      '用 `cardId` 查不受影响（id 全局唯一）。',
+      '**用 `seq` 查时必须同时给 `project`**：序号全局唯一，但索引时要指定项目上下文来定位这张卡' +
+      '（同一个 `#7` 只属于一个项目）。用 `cardId` 查不受影响（id 全局唯一）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -597,6 +634,7 @@ const fullToolSpecs: ToolSpec[] = [
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id。' },
+        target: BOARD_TARGET_PROP,
         body: { type: 'string', description: '评论正文（Markdown）。' },
         parentId: {
           type: 'string',
@@ -619,7 +657,7 @@ const fullToolSpecs: ToolSpec[] = [
           }
         }
       },
-      required: ['cardId', 'body']
+      required: ['cardId', 'body', 'target']
     }
   },
   {
@@ -632,10 +670,11 @@ const fullToolSpecs: ToolSpec[] = [
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id。' },
+        target: BOARD_TARGET_PROP,
         commentId: { type: 'string', description: '要标记为已解决的那条评论 id（必须是一级评论）。' },
         note: { type: 'string', description: '你怎么处理的（可选，只进本次回执，不写进评论正文）。' }
       },
-      required: ['cardId', 'commentId']
+      required: ['cardId', 'commentId', 'target']
     }
   },
   {
@@ -647,11 +686,15 @@ const fullToolSpecs: ToolSpec[] = [
       '传了不认识的参数不会被静默忽略——回执里会点出「未识别的参数：xxx」，你据此改名重发即可。\n\n' +
       '**sha 会先经 git 校验**：仓库里找不到这个提交时直接拒绝（不会存一条点进去是空的死链）。' +
       '校验通过后落盘的是**完整 40 位 sha**，`message` / `author` / `at` 也以 git 里的真实值为准。' +
-      '没有挂载工作区（无受信根）时无法校验，此时**放行但会明确告诉你「未校验」**。',
+      '没有挂载工作区（无受信根）时无法校验，此时**放行但会明确告诉你「未校验」**。\n\n' +
+      '**测试门（#58）**：若卡上用 `board_set_test_command` 配了测试命令，挂提交前服务层会在当前 HEAD ' +
+      '自动运行一次（已有未过期的通过结果则复用）；只认退出码 0，失败 / 超时 / 未执行 / 命令或 HEAD ' +
+      '变了旧结果过期都会拒绝这次挂提交，并把 stdout/stderr 尾部回灌给你——先修到测试通过再重试。',
     inputSchema: {
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id。' },
+        target: BOARD_TARGET_PROP,
         sha: { type: 'string', description: '提交 sha（完整 40 位或至少 4 位的前缀；落盘时统一成完整 sha）。' },
         message: { type: 'string', description: '提交信息首行。若 git 里查得到，以 git 的为准。' },
         author: { type: 'string', description: '作者名（可选，同上以 git 为准）。' },
@@ -659,7 +702,7 @@ const fullToolSpecs: ToolSpec[] = [
         additions: { type: 'integer', description: '增行数汇总（可选）。' },
         deletions: { type: 'integer', description: '删行数汇总（可选）。' }
       },
-      required: ['cardId', 'sha']
+      required: ['cardId', 'sha', 'target']
     }
   },
   {
@@ -677,6 +720,7 @@ const fullToolSpecs: ToolSpec[] = [
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id。' },
+        target: BOARD_TARGET_PROP,
         column: {
           type: 'string',
           enum: ['clarify', 'clarified', 'planned', 'building'],
@@ -685,7 +729,7 @@ const fullToolSpecs: ToolSpec[] = [
         },
         reason: { type: 'string', description: '为什么换列（可选，写进本次回执，便于你回头解释）。' }
       },
-      required: ['cardId', 'column']
+      required: ['cardId', 'column', 'target']
     }
   },
   {
@@ -701,6 +745,7 @@ const fullToolSpecs: ToolSpec[] = [
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id。' },
+        target: BOARD_TARGET_PROP,
         conclusion: { type: 'string', description: '结论：定了什么。一句话。' },
         reason: { type: 'string', description: '采纳理由 / 否决理由。**必填**，不能是「我觉得更好」这类空话。' },
         scope: { type: 'string', description: '生效范围：模块名或文件路径（如 main/services/board.ts）。' },
@@ -720,7 +765,7 @@ const fullToolSpecs: ToolSpec[] = [
             '**别去调改状态的东西试图自己标失效**——AI 动不了人定的决策。'
         }
       },
-      required: ['cardId', 'conclusion', 'reason', 'scope']
+      required: ['cardId', 'conclusion', 'reason', 'scope', 'target']
     }
   },
   {
@@ -737,6 +782,7 @@ const fullToolSpecs: ToolSpec[] = [
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id。' },
+        target: BOARD_TARGET_PROP,
         title: {
           type: 'string',
           description: '这条用例在验什么（一句话）。**同名 = 同一条用例的重跑**，旧的进 history。'
@@ -757,14 +803,14 @@ const fullToolSpecs: ToolSpec[] = [
           description: '证据：一段输出文本或用例链接（可选）。文本原样显示，URL 自动成链。'
         }
       },
-      required: ['cardId', 'title', 'category', 'result']
+      required: ['cardId', 'title', 'category', 'result', 'target']
     }
   },
   {
     name: 'board_child_state',
     description:
-      '改一张**子卡**的状态或搁置标记。子卡是拆出来的工作项（`parentId` 非空），不占看板列，' +
-      '进度只由 `childState` 表达（pending / doing / done / dropped）。\n\n' +
+      '改一张**子卡**的状态或搁置标记。子卡是拆出来的工作项（`parentId` 非空），同样进列、' +
+      '`column` 是它在看板上的阶段，进度由 `childState` 表达（pending / doing / done / dropped）。\n\n' +
       '`shelved` 是「这个先不做」：**搁置不动状态**，解冻后回到原来的状态（界面显示「已搁置（原：已完成）」）。' +
       '所以「先不做」用 `shelved: true`，「不做了」用 `state: "dropped"`——两件事。\n\n' +
       '**已搁置时改状态会被拒**，要先 `shelved: false`。不是子卡的父卡调用会被拒。',
@@ -772,6 +818,7 @@ const fullToolSpecs: ToolSpec[] = [
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '子卡的 id。' },
+        target: BOARD_TARGET_PROP,
         state: {
           type: 'string',
           enum: ['pending', 'doing', 'done', 'dropped'],
@@ -779,7 +826,7 @@ const fullToolSpecs: ToolSpec[] = [
         },
         shelved: { type: 'boolean', description: 'true=搁置，false=解冻。与 `state` 二选一。' }
       },
-      required: ['cardId']
+      required: ['cardId', 'target']
     }
   },
   {
@@ -798,6 +845,7 @@ const fullToolSpecs: ToolSpec[] = [
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id。' },
+        target: BOARD_TARGET_PROP,
         stage: {
           type: 'string',
           enum: ['clarify', 'plan', 'build', 'cr', 'verify', 'close'],
@@ -816,7 +864,42 @@ const fullToolSpecs: ToolSpec[] = [
           required: ['kind', 'ref']
         }
       },
-      required: ['cardId', 'stage', 'title']
+      required: ['cardId', 'stage', 'title', 'target']
+    }
+  },
+  {
+    name: 'board_propose_correction',
+    description:
+      '提议把**挂错卡的记录**迁到正确的卡上（#57）。**本工具只登记提议、不写盘**：' +
+      '用户看到提议并确认后，服务层会再复核两张卡的 revision，一致才原子迁移。\n\n' +
+      '什么时候用：你发现某条评论 / 决策 / 验收 / 里程碑 / 提交**本来属于另一张卡**' +
+      '（比如两条需求走错了卡、照着上一张卡写错了 id）。先用 `board_get` 读两张卡拿到 id，' +
+      '再把要找的记录 `recordId` 填进来。\n\n' +
+      '**不能迁的结构会明确拒绝**：二级回复要改成指定它的一级父评论；有取代链的决策（`replaces` / `supersedes`）' +
+      '先把链处理完；已结项或回收站里的卡不许迁移。一级评论会**连带整条回复线程**、提交会**连带它的评论**一起迁。\n\n' +
+      '提议给用户确认后，目标卡上会追加一条审计评论写明「从哪张卡迁了什么」，不会静默搬。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sourceCardId: { type: 'string', description: '记录现在挂在哪张卡上（源卡 id）。' },
+        targetCardId: { type: 'string', description: '应该挂到哪张卡上（目标卡 id）。' },
+        source: BOARD_TARGET_PROP,
+        target: BOARD_TARGET_PROP,
+        records: {
+          type: 'array',
+          description: '要迁移的记录：{ kind, recordId }。kind 是 comment / decision / verification / milestone / commit。',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['comment', 'decision', 'verification', 'milestone', 'commit'] },
+              recordId: { type: 'string', description: '记录 id（提交用 sha）。' }
+            },
+            required: ['kind', 'recordId']
+          }
+        },
+        reason: { type: 'string', description: '为什么判断它挂错了（给用户看的依据）。' }
+      },
+      required: ['sourceCardId', 'targetCardId', 'records']
     }
   },
   {
@@ -839,6 +922,13 @@ const fullToolSpecs: ToolSpec[] = [
       properties: {
         title: { type: 'string', description: '标题（一句话说清要做什么）。' },
         kind: { type: 'string', enum: ['req', 'bug'], description: '需求还是 Bug。默认 req。' },
+        cardType: {
+          type: 'string',
+          enum: ['category', 'item'],
+          description:
+            '**必填**：这张卡是归类容器（category，用来收纳具体工作项）还是具体工作项（item，要做的一件事）。' +
+            '别再用「有没有子卡」倒推——子卡数会变，身份不该跟着变。建子卡时忽略（子卡恒为 item）。'
+        },
         project: {
           type: 'string',
           description: '项目 id（board_projects 返回的）。省略则按当前挂载目录推导；推导不出会报错。建子卡时忽略（继承父卡）。'
@@ -855,7 +945,7 @@ const fullToolSpecs: ToolSpec[] = [
         sessionId: { type: 'string', description: '来源会话 id（可选）。' },
         sessionTitle: { type: 'string', description: '来源会话标题（可选，跳转前显示用）。' }
       },
-      required: ['title']
+      required: ['title', 'cardType']
     }
   },
   {
@@ -936,10 +1026,97 @@ const fullToolSpecs: ToolSpec[] = [
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '要更新的卡 id（board_get / board_list / board_search 返回）。' },
+        target: BOARD_TARGET_PROP,
         description: { type: 'string', description: '新的描述正文（Markdown）。整体替换，不是追加。' },
         title: { type: 'string', description: '新标题（可选）。不改就别传；不能传空串。' }
       },
-      required: ['cardId']
+      required: ['cardId', 'target']
+    }
+  },
+  {
+    name: 'board_set_card_type',
+    description:
+      '改一张卡的**类型**：归类（`category`，装子卡的容器）还是工作项（`item`，具体工作）。' +
+      '用于整理已有看板：把老看板里「没有 `cardType` 字段、因有子卡被读成归类」的父卡显式改成归类，' +
+      '或把标反了的卡改回来。\n\n' +
+      '**什么时候用**：要给老父卡补写 `cardType: "category"`、或把一张卡在工作项与归类之间切换。' +
+      '**别用它**改列（`board_move`）、改标题/描述（`board_update`）或改归属（`board_assign_child`）。\n\n' +
+      '**会被拒的情况（按提示补救后再调）**：\n' +
+      '· `category` → `item` 但名下还有子卡：子卡只能挂在归类下，先把它们逐张移出' +
+      '（`board_assign_child` 传 `parentId: null`）或换到另一张归类（`parentId` 传目标归类 id），再改类型。\n' +
+      '· `item` → `category` 但这张卡自己是某张归类的子卡：子卡只能是工作项、且只准一层，' +
+      '先用 `board_assign_child` 传 `parentId: null` 把它移出，再改类型。\n' +
+      '· 已结项 / 在回收站里的卡不能改（先恢复）。\n' +
+      '· `target` 快照与卡当前状态不符会被拒（`invalid-target` 核对卡号，`stale` 重新 `board_get`）。\n\n' +
+      '**幂等**：已是目标类型（且字段已显式写入）时原样返回、不写盘；老卡没有字段时设成对应类型会显式写盘。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '要改类型的卡 id（board_get / board_list / board_search 返回）。' },
+        target: BOARD_TARGET_PROP,
+        cardType: {
+          type: 'string',
+          enum: ['category', 'item'],
+          description: '目标类型：category=归类（容器，可挂子卡）/ item=工作项。'
+        }
+      },
+      required: ['cardId', 'cardType', 'target']
+    }
+  },
+  {
+    name: 'board_assign_child',
+    description:
+      '改一张卡的**归属**：把工作项挂进某张归类（`parentId` = 归类卡 id）、从归类里移出（`parentId: null`）、' +
+      '或换到另一张归类。用于整理已有看板（散卡挂回该属于的归类）或调整拆卡归属。\n\n' +
+      '**什么时候用**：给已有卡设 / 清 / 换归属。**建子卡**不用它——`board_create` 传 `parentId` 一步建好。\n\n' +
+      '**参数**：`parentId` 必传——`null` 明确表示移出归类；省略或空串会被拒（不猜你是要移出还是忘了填）。' +
+      '`target` 是**这张卡当前的**快照（`board_get` 给的五项）；参数 `parentId` 是它要挂过去的目标归类，别把两者看混。\n\n' +
+      '**会被拒的情况（按提示补救后再调）**：\n' +
+      '· 目标不是有效归类（工作项 / 老数据里无子卡的卡都不能当归类）、目标是自己或自己的子卡 → 拒绝；\n' +
+      '· 这张卡自己是归类（名下已有子卡）→ 不能再挂到别的归类下；\n' +
+      '· 目标归类还是草稿 → 先让用户确认那张归类再挂；已结项 / 回收站 → 先恢复；\n' +
+      '· 跨项目 → 不能挂。\n\n' +
+      '**效果**：挂入时排在目标归类现有子卡末尾，子卡状态缺省 `pending`（从别的归类换过来则保留原状态）、' +
+      '`draft` 跟随父卡、`column` 不变；移出会清掉 `parentId` / `childOrder` / `childState` / `shelvedAt`，' +
+      '**不删卡、不改 `draft` 与 `column`**。已在目标归类下时幂等返回、不重排。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '要改归属的卡 id（board_get / board_list / board_search 返回）。' },
+        target: BOARD_TARGET_PROP,
+        parentId: {
+          type: ['string', 'null'],
+          description: '目标归类卡 id；传 null 表示从当前归类移出（变成独立卡）。必传，不能省略或传空串。'
+        }
+      },
+      required: ['cardId', 'parentId', 'target']
+    }
+  },
+  {
+    name: 'board_set_test_command',
+    description:
+      '给卡设置 / 清空测试命令（#58 测试门）。卡上配了测试命令后，`board_link_commit` 挂提交与结项前，' +
+      '服务层会在当前 HEAD 自动运行一次（已有未过期的通过结果则复用）：只认退出码 0，' +
+      '失败 / 超时 / 未执行 / 命令或 HEAD 变了旧结果过期都会拒绝并把 stdout/stderr 尾部回灌给你。\n\n' +
+      '- **设置**：传 `command`（如 `npm test`、`node .deva/qa/check-x.cjs`），可带 `timeoutMs`（缺省 120000，范围 100–600000）。\n' +
+      '- **清空**：`command` 传 `null` 或空串（清空后不跑测试、门直接放行；旧卡缺省即未配，不迁移）。\n' +
+      '- **执行方式**：命令不经 shell，只拆成「可执行文件 + 参数」；不支持管道 / 重定向 / `&&` / `;` / `$()`，' +
+      '复合逻辑请写进 npm 脚本。工作目录取这张卡所属看板项目的根目录（项目没绑定目录时会被拒绝）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        target: BOARD_TARGET_PROP,
+        command: {
+          type: ['string', 'null'],
+          description: '测试命令；传 null 或空串表示清空。必传。'
+        },
+        timeoutMs: {
+          type: ['number', 'null'],
+          description: '超时毫秒（可选；缺省 120000，范围 100–600000；null 表示恢复默认）。'
+        }
+      },
+      required: ['cardId', 'target', 'command']
     }
   }
 ]
@@ -958,10 +1135,10 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   },
   create_mcp: { brief: '把一个 MCP 服务接入 Deva：写入配置并启用。仅在用户明确想接入某个 MCP 服务时使用。' },
 
-  /* ── 看板（13 个）──
+  /* ── 看板（20 个；board_update 目前不在按需加载表里）──
    * 与 browser 同一套做法：工具表里只放一句话 + 参数骨架，完整定义与 `BOARD_GUIDE` 由 tool_search
    * 在第一次调用前给出（没查就调用会被拦下并附上用法）。理由见 `board.ts` 的 `BOARD_BRIEF` 注释：
-   * 13 个工具全量展开约 8k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
+   * 全量展开约 8k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
    *
    * 为什么全都 defer 而不用「只对长描述的几个 defer」：`tool_search` 一次可查多个，
    * 模型看到任何一个 board_* 上没写完整用法就会先查一次，查一次就拿到全部——留一半常驻会让
@@ -983,7 +1160,13 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   board_verify: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_child_state: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   board_milestone: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
+  board_propose_correction: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  /* #40 已有看板迁移：改卡类型 / 设清归属，与其它 board_* 同走按需加载。 */
+  board_set_card_type: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  board_assign_child: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  /* #58 测试门：设置 / 清空卡上的测试命令。 */
+  board_set_test_command: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
 }
 
 export const toolSpecs: ToolSpec[] = fullToolSpecs.map((t) => {
@@ -2003,11 +2186,17 @@ const COLUMN_LABEL = BOARD_COLUMN_LABEL
 function cardLine(c: BoardCard, projectLabel?: string): string {
   /*
    * **子卡要标明「是哪张卡的第几个子卡」**。`listCards()` 里父子平铺（那是对的：广播与
-   * 界面都拿全量），但列表上直接平铺会让模型以为这是一张独立的需求——它会去给子卡换列、
-   * 或者把父卡和它的子卡当成两件不同的事。子卡不占列，`[列]` 与「停滞 N 天」对它都没意义
-   * （那两个描述的是父卡的位置），用子卡标记替掉。
+   * 界面都拿全量），但列表上直接平铺会让模型把它当成独立需求、或者把父卡和它的子卡当成
+   * 两件不同的事。子卡行用「↳ 子卡（父 #N）+ 子卡状态」代替 `[列]` 与「停滞 N 天」——
+   * 进度看 `childState`（用 `board_child_state` 推进）。
    */
   const child = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
+  /* #57：有效 cardType 与子卡数一起进列表——模型据此分清「归类容器」与「具体工作项」，别再靠猜。
+     老卡（无 cardType）有子卡时按「归类（旧数据推断）」显示，与 board_get / closeoutGate 同口径
+     （判法在 `shared/board-protocol.ts` 的 `effectiveCardType`）。 */
+  const childCount = c.parentId ? 0 : [...cache.values()].filter((x) => x.parentId === c.id).length
+  const effectiveType = effectiveCardType(c, childCount > 0)
+  const typeInferred = !c.cardType && effectiveType === 'category'
   const bits = [
     projectLabel ? `[${projectLabel}]` : '',
     `#${c.seq}`,
@@ -2015,9 +2204,12 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
     c.parentId
       ? `↳ 子卡${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
       : `[${COLUMN_LABEL[c.column]}]`,
+    effectiveType === 'category' ? (typeInferred ? '归类（旧数据推断）' : '归类') : '工作项',
     c.priority ? c.priority : '',
     c.draft ? '（草稿）' : '',
     ...(c.parentId ? [] : [`停滞 ${stallDays(c)} 天`]),
+    ...(effectiveType === 'category' || childCount > 0 ? [`子卡 ${childCount}`] : []),
+    `修订 ${c.revision ?? 0}`,
     `决策 ${(c.decisions ?? []).length}`,
     `提交 ${(c.commits ?? []).length}`
   ]
@@ -2027,6 +2219,56 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
 /** 子卡四态的中文名（`board_list` / 子卡回执共用；只有一处，别在别处再写一份）。 */
 function childStateLabel(s: NonNullable<BoardCard['childState']>): string {
   return { pending: '未开始', doing: '进行中', done: '已完成', dropped: '已废弃' }[s]
+}
+
+/**
+ * AI 写工具的**目标卡快照硬门**（#57）：写入前统一校验，返回非空即应原样返回给模型。
+ *
+ * **必须带五项齐全的 `target`**（schema 层也把它列进 required）。只有 `cardId` 挡不住误挂：
+ * 拿 A 卡的结论写 B 卡的 id 一样能过存在性检查，所以缺项 / 半快照一律拒，不留「宽松路径」。
+ * 顶层卡的 `parentId` 传 `null`（键必须在，值可为 null）。
+ *
+ * `target.cardId` 与工具入参 `cardId` 不一致时**直接拒**：否则会去校验另一张卡，等于门没关。
+ */
+function guardBoardTarget(a: Record<string, unknown>, cardId: string): ToolResult | null {
+  const raw = a.target
+  if (!raw || typeof raw !== 'object') {
+    return {
+      content:
+        '必须带 `target` 目标卡快照：把 board_get 读到的 cardId / projectId / cardType / parentId / revision 五项原样带回来（顶层卡 parentId 传 null）。' +
+        '只给 cardId 无法确认写的是哪张卡，已拒绝。',
+      summary: '缺目标卡快照',
+      isError: true
+    }
+  }
+  const t = raw as Record<string, unknown>
+  const TARGET_KEYS = ['cardId', 'projectId', 'cardType', 'parentId', 'revision'] as const
+  const missing = TARGET_KEYS.filter((k) => !(k in t) || t[k] === undefined)
+  if (missing.length) {
+    return {
+      content: `target 快照不完整，缺少 ${missing.join(' / ')}。必须把 board_get 读到的五项全部带上（顶层卡 parentId 传 null），否则无法确认目标卡。`,
+      summary: '目标卡快照不完整',
+      isError: true
+    }
+  }
+  const rawId = typeof t.cardId === 'string' ? t.cardId.trim() : ''
+  if (rawId && cardId && rawId !== cardId) {
+    return {
+      content: `target.cardId（${rawId}）与 cardId（${cardId}）不一致——为免把内容挂到错的卡上，已拒绝。请核对后重发。`,
+      summary: '目标卡不符',
+      isError: true
+    }
+  }
+  const snap: BoardTargetSnapshot = { ...(t as unknown as BoardTargetSnapshot), cardId: cardId || rawId }
+  const r = assertBoardTarget(snap)
+  if (!r.ok) {
+    return {
+      content: r.message,
+      summary: r.reason === 'stale' ? '目标卡已变化，重新读取' : '目标卡不符',
+      isError: true
+    }
+  }
+  return null
 }
 
 /**
@@ -2297,7 +2539,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
       return {
         content:
           (resolved.error.summary === '缺少 project 参数'
-            ? `用 seq 查卡必须同时给 project（序号是项目内唯一的，#${seq} 在不同项目里是不同的卡）。\n`
+            ? `用 seq 查卡必须同时给 project（序号全局唯一，但要按项目定位这张卡；用 cardId 查可省略 project）。\n`
             : '') + String(resolved.error.content ?? ''),
         summary: resolved.error.summary ?? '项目参数无效',
         isError: true
@@ -2323,26 +2565,56 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     }
   }
 
+  const parentCard = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
+  const childCount = [...cache.values()].filter((x) => x.parentId === c!.id).length
+  /*
+   * 与 `closeoutGate`（board-child.ts）**同一口径**：老卡（没有 cardType）若有子卡，按「归类」判。
+   * 不这样的话，board_get 对同一张卡说「工作项」、结项却按「归类」豁免留痕，两处打架会让模型误判。
+   * 显式标了 cardType 的卡不受影响；推断出来的归类会标注「旧数据推断」，不冒充用户的选择。
+   */
+  const effType = effectiveCardType(c, childCount > 0)
+  const typeInferred = !c.cardType && effType === 'category'
+  const parentIsCategory = parentCard
+    ? effectiveCardType(parentCard, [...cache.values()].some((x) => x.parentId === parentCard.id)) === 'category'
+    : false
+  const closed = typeof c.closedAt === 'number' && c.closedAt > 0
+  const discarded = typeof c.discardedAt === 'number' && c.discardedAt > 0
   const lines: string[] = [
     `# #${c.seq} ${c.title}`,
     '',
     `- id：\`${c.id}\``,
     `- 项目：${listProjects(true).find((p) => p.id === c!.projectId)?.name ?? c.projectId}（\`${c.projectId}\`）`,
+    /* #57 身份行：模型写回时把这些原样放进 `target`（board-target.ts 逐项比对，挡住误挂与旧快照覆盖）。 */
+    `- 类型：${effType === 'category' ? (typeInferred ? '归类（旧数据推断：有子卡）' : '归类（容器，装子卡）') : '工作项'}` +
+      (c.parentId
+        ? `；父卡：${parentCard ? `#${parentCard.seq} ${parentCard.title}（${parentIsCategory ? '归类' : '工作项'} · \`${parentCard.id}\`）` : `\`${c.parentId}\`（父卡已不在板上）`}`
+        : `；子卡 ${childCount} 张`),
+    `- 修订：${c.revision ?? 0}（写回的 \`target.revision\` 用这个数；卡被别人改过后它会变）`,
+    `- 可写：${closed ? '否（已结项）' : discarded ? '否（在回收站）' : '是'}`,
     `- 板 / 列：${c.kind === 'req' ? '需求' : 'Bug'} / ${COLUMN_LABEL[c.column]}${c.draft ? '（草稿，未确认）' : ''}${c.dragged ? '（手工改列，未确认）' : ''}`,
     `- 优先级：${c.priority ?? '（未设）'}`,
     `- 标签：${c.tags?.length ? c.tags.join('、') : '（无）'}`,
+    ...(c.testCommand || c.testCheck
+      ? [
+          `- 测试命令：${
+            c.testCommand
+              ? `\`${c.testCommand}\`（超时 ${normalizeTestTimeoutMs(c.testTimeoutMs)}ms）`
+              : '（未配置，测试门放行）'
+          }`
+        ]
+      : []),
+    ...(c.testCheck ? [`- 最近一次测试：${formatTestCheckLine(c.testCheck)}`] : []),
     `- 停滞：${stallDays(c)} 天没换列；最近活动：${new Date(c.updatedAt).toLocaleString()}`,
     `- 创建者：${c.creator.name}${c.owner ? `；负责人：${c.owner.name}` : ''}`,
     ...(c.closedAt ? [`- **已结项**：${new Date(c.closedAt).toLocaleString()}`] : []),
     /*
      * 子卡要自己报出身份：`board_get` 拿到的是一张普通形状的卡，`parentId` 不在上面那几行里。
-     * 不报的话模型会把它当独立需求去 `board_move`（子卡不占列，换列对父卡也没意义），
-     * 或者去查「这张卡的子卡在哪」——而它自己就是子卡。
+     * 不报的话模型会把它当独立需求，或者去查「这张卡的子卡在哪」——而它自己就是子卡。
      */
     ...(c.parentId
       ? [
           `- **子卡**：父卡 \`${c.parentId}\`${c.childState ? `；状态 ${childStateLabel(c.childState)}` : ''}` +
-            `${c.shelvedAt ? `；已搁置（${new Date(c.shelvedAt).toLocaleString()}）` : ''}（子卡不占列，进度用 board_child_state 推进）`
+            `${c.shelvedAt ? `；已搁置（${new Date(c.shelvedAt).toLocaleString()}）` : ''}（进度用 board_child_state 推进；它自己也在列里，列看上面的「板 / 列」）`
         ]
       : [])
   ]
@@ -2459,8 +2731,30 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
  */
 function gapTail(card: BoardCard): string {
   const gaps = gapsForTool(card)
-  if (!gaps.length) return ''
-  return '\n\n## 留痕缺口\n' + gaps.map((g) => `- ${g.detail}${GAP_FIX[g.kind] ?? ''}`).join('\n')
+  /*
+   * #51：结项条件缺口与结项确认卡共用 `board-gates.ts`（同一判定，不写两套）：
+   * `closeoutItemGaps` 判缺什么，`closeoutGateExempt` 判这张卡是否免检（按 `effectiveCardType`：
+   * 显式 category 即使没有子卡也免；dropped / 回收站卡也免）。已结项的卡本段不报；
+   * 已被 `recordGaps` 覆盖的同类核心缺口（决策 / 验收）不重复列，只补它没覆盖到的结项条件。
+   */
+  const skipCloseout =
+    (typeof card.closedAt === 'number' && card.closedAt > 0) ||
+    closeoutGateExempt(card, allCards())
+  const covered = new Set<string>(gaps.map((g) => g.kind))
+  const testGap = skipCloseout ? null : closeoutTestGap(card)
+  const closeoutGaps = skipCloseout
+    ? []
+    : [...closeoutItemGaps(card), ...(testGap ? [testGap] : [])].filter((g) => {
+        if (g.key === 'decision' && covered.has('no-decision')) return false
+        if (g.key === 'verification' && covered.has('no-verification')) return false
+        return true
+      })
+  if (!gaps.length && !closeoutGaps.length) return ''
+  const lines = gaps.map((g) => `- ${g.detail}${GAP_FIX[g.kind] ?? ''}`)
+  for (const g of closeoutGaps) {
+    lines.push(`- 结项还缺「${g.label}」：${g.detail}——${g.fix}`)
+  }
+  return '\n\n## 留痕缺口\n' + lines.join('\n')
 }
 
 /**
@@ -2910,10 +3204,10 @@ async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): 
  * **加参数时必须同步这里**，否则新参数会被当成「未识别」在回执里被点名——
  * 而模型看到「未识别的参数：parentId」会以为这个功能不存在。
  */
-const COMMENT_PARAMS = ['cardId', 'body', 'parentId', 'commits'] as const
+const COMMENT_PARAMS = ['cardId', 'body', 'parentId', 'commits', 'target'] as const
 
 /** `board_resolve` 的已声明参数名（同上，加参数时必须同步）。 */
-const RESOLVE_PARAMS = ['cardId', 'commentId', 'note'] as const
+const RESOLVE_PARAMS = ['cardId', 'commentId', 'note', 'target'] as const
 
 /** 回复时一起登记的提交：`sha` 必填，`message` 可省（校验通过时以 git 里的为准）。 */
 type ReplyCommitArg = { sha: string; message?: string }
@@ -2976,6 +3270,8 @@ async function runBoardComment(a: Record<string, unknown>, ctx: ToolContext): Pr
   const body = typeof a.body === 'string' ? a.body : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
   if (!body.trim()) return { content: '评论正文不能为空。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
 
   const extras = unknownParams(a, COMMENT_PARAMS)
   const caller = aiCaller(ctx)
@@ -3071,6 +3367,8 @@ async function runBoardResolve(a: Record<string, unknown>, ctx: ToolContext): Pr
   const commentId = typeof a.commentId === 'string' ? a.commentId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
   if (!commentId) return { content: '请给 commentId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
 
   const extras = unknownParams(a, RESOLVE_PARAMS)
   const extraNote = extras.length
@@ -3114,7 +3412,7 @@ async function runBoardResolve(a: Record<string, unknown>, ctx: ToolContext): Pr
  * 静默存成空串——用户以为关联成功了，实际丢了一段信息。有了这份名单就能在回执里点名。
  * **加字段时这里与 `inputSchema` 要一起改**（下面 `runBoardLinkCommit` 的开头会核对）。
  */
-const LINK_COMMIT_PARAMS = ['cardId', 'sha', 'message', 'author', 'package', 'additions', 'deletions'] as const
+const LINK_COMMIT_PARAMS = ['cardId', 'sha', 'message', 'author', 'package', 'additions', 'deletions', 'target'] as const
 
 /**
  * 挑出调用方传了、但本工具**不认识**的参数名。
@@ -3133,6 +3431,8 @@ async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext):
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   const shaInput = typeof a.sha === 'string' ? a.sha.trim() : ''
   if (!cardId || !shaInput) return { content: '请给 cardId 与 sha。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
 
   // 传了不认识的参数：不拒绝（可能只是多带了一个无害的键），但必须在回执里点名。
   const extras = unknownParams(a, LINK_COMMIT_PARAMS)
@@ -3178,6 +3478,28 @@ async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext):
       : ''
 
   /*
+   * #58 测试门：挂提交前由服务层自动跑一次卡上的测试命令（未过期的通过结果直接复用）。
+   * 未配命令 / 已结项 / 回收站 / 卡不存在会跳过这里——那些情形交给下面的 `addCommit` 给出原本的拒绝原因。
+   */
+  const beforeCard = getCard(cardId)
+  if (beforeCard && !isClosed(beforeCard) && !isDiscarded(beforeCard)) {
+    const gate = await ensureTestCheck(cardId)
+    if (!gate.ok) {
+      const shownSha = (verified?.sha ?? shaInput).slice(0, 8)
+      return {
+        content:
+          `测试门没有通过，提交 \`${shownSha}\` 没有挂到 #${beforeCard.seq}「${beforeCard.title}」上：\n` +
+          `${gate.message ?? '测试未通过'}\n\n` +
+          '请先修到测试命令退出码 0 再重试（下次调用 board_link_commit 时服务层会自动按当前 HEAD 重跑；' +
+          '未通过 / 超时 / 未执行 / 命令或 HEAD 变化后的旧结果都不算通过）。' +
+          extraNote,
+        summary: '测试未通过，未挂提交',
+        isError: true
+      }
+    }
+  }
+
+  /*
    * 校验通过时**以 git 里的真实值为准**：sha 存完整 40 位（短前缀会让以后 `deadbeef` 这类
    * 前缀产生歧义），message / author / at 也用 git 的——调用方传错或漏传都不影响落盘内容。
    * 没校验时（无工作区）只能用调用方给的值，message 缺了就是空串（回执会提一句）。
@@ -3216,10 +3538,11 @@ async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext):
 /**
  * `board_move`：AI 自己换列（方案 D8 给的动作、D12 只限制跨列往前推）。
  *
- * 服务层 `setColumn` 已经有全部规则，这里**只是转交 + 把拒绝翻成人话**：
- *  - 往前跨多格 → `forbidden`（"AI 只能一次推一格"）；
- *  - 往回跨格 → 允许（D13）；
- *  - 已结项的卡 → `invalid`。
+ * 服务层已经有全部规则，这里**只是转交 + 把拒绝翻成人话**：
+ *  - 向前推进 → `advanceCard`（#51 唯一的向前写入口：逐列硬证据 + 经过列里程碑；证据不齐在
+ *    下面先由 `evaluateAdvance` 给出逐门回执，服务层还会再强制一次）；AI 往前跨多格 → `forbidden`；
+ *  - 往回跨格 → 允许（D13）：带 `reason` 走 `setColumnWithNote`，否则 `setColumn`；
+ *  - 同列 → `setColumn`；已结项的卡 → `invalid`。
  *
  * 为什么不在工具层再判一次列序：那会有两份规则，迟早有一份先改。
  */
@@ -3227,6 +3550,8 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   const column = a.column
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
   if (
     column !== 'clarify' &&
     column !== 'clarified' &&
@@ -3248,7 +3573,8 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
    *
    *  1. **退回 + 有 reason** → `setColumnWithNote`：换列与依据合成一次落盘、一次广播，
    *     依据写成卡评论里的 `systemNote: 'rollback'`（协议里本来就有这个值域）。
-   *  2. 推进 / 同列 → `setColumn`（推进不需要依据；同列时 reason 没处落）
+   *  2. 推进 → `advanceCard`（#51 唯一向前写入口：逐门证据与里程碑在服务层强制；推进不需要依据）；
+   *     同列 → `setColumn`（同列时 reason 没处落）
    *  3. 退回但没 reason → `setColumn`（无依据可写，不该凭空塞一条空评论）
    *
    * **为什么只有退回才落依据**：退回是「把事交回给人」，模型必须说清哪里不对；
@@ -3262,15 +3588,41 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
   const targetIdx = BOARD_COLUMN_ORDER.indexOf(column)
   const fromIdx = from ? BOARD_COLUMN_ORDER.indexOf(from) : -1
   const isRollback = fromIdx >= 0 && targetIdx >= 0 && targetIdx < fromIdx
+  const isForward = !!before && fromIdx >= 0 && targetIdx > fromIdx
 
   /*
-   * 需求卡提议（M2-F）：**目标列是开启中的质量门时，不调 `setColumn`、只登记 F 提议**。
+   * #51 推进门：向前推进前先逐门校验证据（服务层 `advanceCard` 还会强制一次，这里提前把
+   * 每道门 ✓/✗、缺口事实与 `maxReachable` 放进回执，方便模型判断该补什么）。
+   * 证据不齐 → **整体拒绝目标列**，不自动降级、不出 F 卡、不写盘。
+   * 归类卡（`effectiveCardType === 'category'`）不占列，不接受列推进。
+   */
+  if (isForward && before) {
+    if (effectiveCardType(before, allCards().some((c) => c.parentId === before.id)) === 'category') {
+      return {
+        content: `#${before.seq}「${before.title}」是归类卡（不占列），不按列推进；进度由子卡汇总，不需要 board_move。`,
+        summary: '归类卡不能按列推进',
+        isError: true
+      }
+    }
+    const check = evaluateAdvance(before, column)
+    if (!check.ok) {
+      return {
+        content: formatAdvanceBlockReport(column, check),
+        summary: '推进门证据不齐',
+        isError: true
+      }
+    }
+  }
+
+  /*
+   * 需求卡提议（M2-F）：**向前推进经过的质量门里只要有一列开着，就不写列、只登记 F 提议**。
    *
    * 判据是「调用前后的列」，所以必须在任何写之前算：换完再算拿到的是新列，判不出方向。
    *
-   *  · 目标是**开启中**的质量门（`clarified`/`planned`/`building`）→ F 卡 `reqadvance`，
-   *    **本函数直接返回**（不落盘、不出 E）。列真的不变，等用户在会话里点「确认推进」。
-   *  · 质量门**关着** → `classifyMove` 返回 null，落到下面正常 `setColumn` 落盘、不出卡。
+   *  · 经过区间（`from` 之后到 `to` 含）任一列质量门开着 → F 卡 `reqadvance`，
+   *    **本函数直接返回**（不落盘、不出 E）。列真的不变，等用户在会话里点「确认推进」，
+   *    确认时由 `chat:resolve-req` 经 `advanceCard` 逐门重评并落盘。
+   *  · 区间内质量门全关 → `classifyMove` 返回 null，落到下面 `advanceCard` 落盘、不出卡。
    *  · 回退 → E 卡 `reqmove`，纯通知、**不进边车**（事已写进 board.json 的 column）。
    *
    * ## 为什么这里必须真的不落盘（原来那版是错的）
@@ -3278,7 +3630,7 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
    * 原实现「先 setColumn 再挂 F 卡」——卡已经挪过去了，用户点「确认推进」时
    * `card.column !== seed.from`，`resolveAdvance` 必判 stale，**F 卡永远确认不了**，
    * 且实际效果是「AI 自己推进、用户确认没用」，违背方案原意（§3.1/§5-F：往前必确认）。
-   * 现在把「登记提议」与「真正换列」拆开：本函数只登记，`chat:resolve-req` 才 `setColumn`。
+   * 现在把「登记提议」与「真正换列」拆开：本函数只登记，`chat:resolve-req` 才经 `advanceCard` 换列。
    */
   const gates = readBoardSettings().qualityGates
   const proposal = from ? classifyMove(from, column, reason, gates) : null
@@ -3312,7 +3664,11 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
           caller,
           claimOf(ctx)
         )
-      : setColumn(cardId, column, false, caller, claimOf(ctx), { reason })
+      : isForward
+        ? /* #51 所有向前推进走唯一写入口 `advanceCard`（质量门全关时直接落盘；证据已在上方预检，
+             服务层还会再强制一次）。 */
+          advanceCard(cardId, column, caller, { reason, claimFrom: claimOf(ctx) })
+        : setColumn(cardId, column, false, caller, claimOf(ctx), { reason })
   if (!r.ok) {
     // 把 forbidden 翻成模型能照做的说明，而不是让它原样重试同一个动作。
     if (r.reason === 'forbidden') {
@@ -3388,6 +3744,8 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
 async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
   rememberTouchedCards(ctx, { id: cardId } as BoardCard)
   /* 结论 / 理由 / stage 提取一次，两处用（写决策 + 填种子）：两处各算一次会因取值规则改动而漂移。 */
   const conclusion = typeof a.conclusion === 'string' ? a.conclusion : ''
@@ -3473,6 +3831,45 @@ function draftProposal(ctx: ToolContext, cardId: string): { reqproposal?: ReqPro
   return seed ? { reqproposal: seed } : {}
 }
 
+async function runBoardProposeCorrection(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const sourceCardId = typeof a.sourceCardId === 'string' ? a.sourceCardId.trim() : ''
+  const targetCardId = typeof a.targetCardId === 'string' ? a.targetCardId.trim() : ''
+  if (!sourceCardId || !targetCardId) {
+    return { content: '请给 sourceCardId 与 targetCardId。', summary: '参数无效', isError: true }
+  }
+  const KINDS = ['comment', 'decision', 'verification', 'milestone', 'commit']
+  const records: CorrectionRecordRef[] = []
+  for (const raw of Array.isArray(a.records) ? a.records : []) {
+    const o = raw as Record<string, unknown>
+    const kind = typeof o?.kind === 'string' ? o.kind : ''
+    const recordId = typeof o?.recordId === 'string' ? o.recordId.trim() : ''
+    if (!KINDS.includes(kind) || !recordId) {
+      return { content: `records 里有一项不合法：需要 { kind, recordId }，kind 只能是 ${KINDS.join(' / ')}。`, summary: '参数无效', isError: true }
+    }
+    records.push({ kind: kind as CorrectionRecordRef['kind'], recordId })
+  }
+  const snap = (v: unknown): BoardTargetSnapshot | undefined =>
+    v && typeof v === 'object' ? (v as BoardTargetSnapshot) : undefined
+  const r = createCorrectionProposal({
+    sessionId: ctx.sessionId ?? '',
+    sourceId: sourceCardId,
+    targetId: targetCardId,
+    source: snap(a.source),
+    target: snap(a.target),
+    records,
+    reason: typeof a.reason === 'string' ? a.reason : undefined
+  })
+  if (!r.ok) return { content: `纠正提议未登记：${r.message}`, summary: '纠正被拒', isError: true }
+  return {
+    content:
+      `已登记纠正提议（${r.proposal.proposalId}），**还没有动看板**。\n` +
+      `待用户确认后，服务层会复核两张卡的 revision 再把记录从 #源卡 迁到 #目标卡，并追加审计评论。\n` +
+      `要迁 ${records.length} 项：${records.map((x) => `${x.kind}:${x.recordId}`).join('、')}。\n` +
+      `请把这条提议交给用户确认（界面上确认后即执行）。`,
+    summary: '已提议纠正'
+  }
+}
+
 async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const title = typeof a.title === 'string' ? a.title.trim() : ''
   if (!title) return { content: '请给 title。', summary: '参数无效', isError: true }
@@ -3523,9 +3920,13 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
    */
   const parent = parentId ? getCard(parentId) : undefined
   const draft = parentId ? parent?.draft !== false : true
+  /* #57：新建卡必须分清「归类容器」与「工作项」。工具 schema 把 cardType 列进 required；
+     内部 / 旧脚本没传时按「工作项」兜底（不因此拒绝建卡）。子卡恒为工作项。 */
+  const cardType: 'category' | 'item' = parentId ? 'item' : a.cardType === 'category' ? 'category' : 'item'
   const r = createCard({
     title,
     kind: a.kind === 'bug' ? 'bug' : 'req',
+    cardType,
     draft,
     creator: { id: caller.id, name: caller.name },
     ...(projectId ? { projectId } : {}),
@@ -3664,7 +4065,8 @@ async function runBoardProposeCreate(a: Record<string, unknown>, ctx: ToolContex
  *
  * ## 校验与 `closeoutCard` 同口径，但**只做前置判断**
  *
- * 结项只允许在「实现中」（`building`）。这里提前判一次，好让 AI 立刻得到「这卡现在不能结」的回执，
+ * 结项只允许在「实现中」（`building`），**归类卡例外**（#51：归类卡不占列，结项不依赖
+ * `building`，只要子卡全部结算即可）。这里提前判一次，好让 AI 立刻得到「这卡现在不能结」的回执，
  * 而不是等用户点了确认才在 `closeoutCard` 里报 `invalid`。真正的把关仍在 `closeoutCard`（那里必须自己守）。
  */
 async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<ToolResult> {
@@ -3674,7 +4076,10 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
   if (!c) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
   if (isClosed(c)) return { content: `#${c.seq} 已经结项过了，不覆盖原结论。`, summary: '已结项', isError: true }
   if (isDiscarded(c)) return { content: `#${c.seq} 在回收站里，不能结项。`, summary: '已丢弃', isError: true }
-  if (c.column !== 'building')
+  const cards = [...cache.values()]
+  const isCategory =
+    effectiveCardType(c, cards.some((x) => x.parentId === c.id)) === 'category'
+  if (!isCategory && c.column !== 'building')
     return {
       content: `只能在「实现中」结项，#${c.seq}「${c.title}」当前不在实现中。`,
       summary: '不在实现中',
@@ -3682,12 +4087,31 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
     }
 
   /*
-   * **结项准入**：与 `board-card.ts` 的 `closeoutCard` 共用 `closeoutGate`（子卡结算完 + 留痕齐）。
+   * **结项准入**：与 `board-card.ts` 的 `closeoutCard` 共用 `closeoutGate`（子卡结算完 + #51 结项条件：
+   * 决策 / 验收 / 提交、pass 验收、build / cr / verify 阶段里程碑）。#58 起还多一道测试门：
+   * 卡上配了测试命令时，这里**先自动跑一次**（未过期的通过结果复用），再交给 `closeoutGate` 复判。
+   *
+   * 测试可能跑很久（默认超时 120 秒），跑完后卡可能已被别人结项 / 回收 / 换列，所以 `await` 之后
+   * 重读卡并重新做前置检查，不能拿 await 之前的快照往下写。
    *
    * 两条路必须都查：这里拦的是「AI 提议一张别结的卡」（用户点了确认才在 `closeoutCard` 撞同一个墙，
    * 那时他已经点了按钮，体验更差）；`closeoutCard` 拦的是「人 / 脚本直接拖过去」。
    */
-  const gate = closeoutGate(c, [...cache.values()])
+  await ensureTestCheck(cardId)
+  const fresh = getCard(cardId)
+  if (!fresh) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  if (isClosed(fresh)) return { content: `#${fresh.seq} 已经结项过了，不覆盖原结论。`, summary: '已结项', isError: true }
+  if (isDiscarded(fresh)) return { content: `#${fresh.seq} 在回收站里，不能结项。`, summary: '已丢弃', isError: true }
+  const cardsNow = [...cache.values()]
+  const freshIsCategory =
+    effectiveCardType(fresh, cardsNow.some((x) => x.parentId === fresh.id)) === 'category'
+  if (!freshIsCategory && fresh.column !== 'building')
+    return {
+      content: `只能在「实现中」结项，#${fresh.seq}「${fresh.title}」当前不在实现中。`,
+      summary: '不在实现中',
+      isError: true
+    }
+  const gate = closeoutGate(fresh, cardsNow)
   if (!gate.ok) return { content: gate.message, summary: '结项条件不满足', isError: true }
 
   /* 四组：字符串数组 → 去空白、丢空条、每组截 5（与结项屏 §3.3.2 的每组 1–5 同口径）。 */
@@ -3709,7 +4133,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
   if (!seed) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
   return {
     content:
-      `已在会话里提议结项 #${c.seq}「${c.title}」（四组共 ` +
+      `已在会话里提议结项 #${fresh.seq}「${fresh.title}」（四组共 ` +
       `${groups.stable1.length + groups.stable2.length + groups.improve1.length + groups.improve2.length} 条）。` +
       `**板上没有任何变化**：用户点「确认入库」才会真的结项，点「取消」就什么都不留。` +
       `**不要重复调用**，用户能看到这张结项卡。`,
@@ -3728,11 +4152,13 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
  *
  * 为什么不在工具层再判一遍枚举：两份规则迟早有一份先改，改漏的那份就是漏洞。
  */
-const VERIFY_PARAMS = ['cardId', 'title', 'category', 'result', 'command', 'evidence'] as const
+const VERIFY_PARAMS = ['cardId', 'title', 'category', 'result', 'command', 'evidence', 'target'] as const
 
 async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
 
   const extras = unknownParams(a, VERIFY_PARAMS)
   const extraNote = extras.length
@@ -3797,11 +4223,13 @@ async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Pro
  * （一个是「做到哪」，一个是「先不做」），同时给意味着模型没想清要哪个。
  * 静默挑一个更危险——它会让模型以为两个都改了。
  */
-const CHILD_PARAMS = ['cardId', 'state', 'shelved'] as const
+const CHILD_PARAMS = ['cardId', 'state', 'shelved', 'target'] as const
 
 async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
 
   const extras = unknownParams(a, CHILD_PARAMS)
   const extraNote = extras.length
@@ -3955,13 +4383,15 @@ function parentFollowUp(child: BoardCard): ParentFollowUp {
  *     因为模型传 cr 是**对文章的忠实**——文章说「每条评论都带 CR link」，它是照做才错的）；
  *  ③ 把「同 stage 刚写过」「link 里的提交还没挂到卡上」这两条提醒拼进回执。
  */
-const MILESTONE_PARAMS = ['cardId', 'stage', 'title', 'detail', 'link'] as const
+const MILESTONE_PARAMS = ['cardId', 'stage', 'title', 'detail', 'link', 'target'] as const
 
 const MILESTONE_STAGES = ['clarify', 'plan', 'build', 'cr', 'verify', 'close'] as const
 
 async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
 
   const extras = unknownParams(a, MILESTONE_PARAMS)
   const extraNote = extras.length
@@ -4057,11 +4487,13 @@ async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): 
  *  ② 「至少给一个可改字段」校验，否则就是一次空调用；
  *  ③ 拒绝空标题——`updateCard` 会把空串回落成「（未命名）」，那等于让模型把标题改没了。
  */
-const UPDATE_PARAMS = ['cardId', 'description', 'title'] as const
+const UPDATE_PARAMS = ['cardId', 'description', 'title', 'target'] as const
 
 async function runBoardUpdate(a: Record<string, unknown>): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
 
   const extras = unknownParams(a, UPDATE_PARAMS)
   const extraNote = extras.length
@@ -4095,6 +4527,252 @@ async function runBoardUpdate(a: Record<string, unknown>): Promise<ToolResult> {
 
   const what = hasDesc && hasTitle ? '描述和标题' : hasDesc ? '描述' : '标题'
   return { content: `已更新 #${r.card.seq} ${r.card.title} 的${what}。${extraNote}`, summary: '已更新卡片' }
+}
+
+/**
+ * `board_set_card_type`：改一张卡的 `cardType`（#40 已有看板迁移）。
+ *
+ * 守卫全在服务层 `setCardType`（结项/回收站拒、有子卡不许降级、子卡不许升归类、幂等），
+ * 这里只做参数收窄与「之前是什么、之后是什么」的回执。
+ */
+const SET_CARD_TYPE_PARAMS = ['cardId', 'cardType', 'target'] as const
+
+async function runBoardSetCardType(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
+
+  const extras = unknownParams(a, SET_CARD_TYPE_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${SET_CARD_TYPE_PARAMS.join(' / ')}。`
+    : ''
+
+  const cardType = a.cardType
+  if (cardType !== 'category' && cardType !== 'item') {
+    return {
+      content: `cardType 只能是 category（归类）或 item（工作项），收到：${String(cardType)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const before = getCard(cardId)
+  if (!before) return { content: `没有这张卡：${cardId}`, summary: '参数无效', isError: true }
+  /* 先取快照值：服务层是原地改 cache 里的同一个对象，调完再读 before 就已经是新值了。 */
+  const beforeExplicit = before.cardType
+  const beforeKids = [...cache.values()].filter((x) => x.parentId === before.id)
+  const beforeEff = effectiveCardType(before, beforeKids.length > 0)
+  const kidsBefore = beforeKids.length
+
+  const r = setCardType(cardId, cardType, claimOf(ctx))
+  if (!r.ok) return boardFailure(r)
+
+  const toLabel = cardType === 'category' ? '归类' : '工作项'
+  if (beforeExplicit === cardType) {
+    return {
+      content: `#${r.card.seq}「${r.card.title}」的 cardType 已经是 ${cardType}（${toLabel}），未改动。${extraNote}`,
+      summary: '类型未变'
+    }
+  }
+  const hint =
+    cardType === 'category'
+      ? `接下来可以用 board_assign_child 把散卡挂到这张归类下（parentId 传 \`${r.card.id}\`）。`
+      : '它现在是工作项；要挂进归类用 board_assign_child。'
+  if (!beforeExplicit) {
+    const prevDesc =
+      beforeEff === 'category'
+        ? `之前没有 cardType 字段，因有 ${kidsBefore} 张子卡被读成归类`
+        : '之前没有 cardType 字段，按工作项显示'
+    return {
+      content: `已给 #${r.card.seq}「${r.card.title}」显式写入 cardType: ${cardType}（${toLabel}）：${prevDesc}。${hint}${extraNote}`,
+      summary: '已写入卡片类型'
+    }
+  }
+  const fromLabel = beforeExplicit === 'category' ? '归类' : '工作项'
+  return {
+    content: `已把 #${r.card.seq}「${r.card.title}」从${fromLabel}改为${toLabel}（cardType: ${cardType}）。${hint}${extraNote}`,
+    summary: '已改卡片类型'
+  }
+}
+
+/**
+ * `board_assign_child`：设 / 清 / 换一张卡的归类归属（#40 已有看板迁移）。
+ *
+ * 校验与写入全复用服务层 `assignChild`（父卡须是有效归类、不能挂自己或子卡、只准一层、
+ * 草稿父卡 forbidden、跨项目拒、幂等、移出清 parentId/childOrder/childState/shelvedAt），
+ * 这里只做 `parentId` 的显式语义校验与回执。`parentId` 缺省不当作 null：不猜是移出还是漏填。
+ */
+const ASSIGN_CHILD_PARAMS = ['cardId', 'parentId', 'target'] as const
+
+async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
+
+  const extras = unknownParams(a, ASSIGN_CHILD_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${ASSIGN_CHILD_PARAMS.join(' / ')}。`
+    : ''
+
+  if (!('parentId' in a) || a.parentId === undefined) {
+    return {
+      content:
+        'parentId 必传：要移出归类传 null，要挂入 / 换归类传归类卡 id（不能省略——不猜你是要移出还是忘了填）。' +
+        extraNote,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  if (a.parentId !== null && typeof a.parentId !== 'string') {
+    return {
+      content: `parentId 必须是归类卡 id（字符串）或 null，收到：${String(a.parentId)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  const targetPid = a.parentId === null ? null : (a.parentId as string).trim()
+  if (targetPid === '') {
+    return {
+      content: `parentId 不能是空串：要移出归类请传 null，要挂入 / 换归类请传归类卡 id。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const before = getCard(cardId)
+  if (!before) return { content: `没有这张卡：${cardId}`, summary: '参数无效', isError: true }
+  const beforePid = before.parentId && before.parentId.trim() ? before.parentId.trim() : null
+  /* 同上：服务层原地改同一个对象，移出时会删掉 shelvedAt，必须在调之前记下。 */
+  const beforeShelved = typeof before.shelvedAt === 'number'
+
+  const r = assignChild(cardId, targetPid, claimOf(ctx))
+  if (!r.ok) return boardFailure(r)
+
+  const cardLabel = (id: string | null): string => {
+    if (!id) return '（独立卡）'
+    const p = getCard(id)
+    return p ? `#${p.seq}「${p.title}」` : `\`${id}\``
+  }
+  const after = r.card
+
+  if (beforePid === targetPid) {
+    return {
+      content: targetPid
+        ? `#${after.seq}「${after.title}」已经在归类 ${cardLabel(targetPid)} 下，未改动。${extraNote}`
+        : `#${after.seq}「${after.title}」本来就是独立卡（不属于任何归类），未改动。${extraNote}`,
+      summary: '归属未变'
+    }
+  }
+  if (targetPid === null) {
+    return {
+      content:
+        `已把 #${after.seq}「${after.title}」从归类 ${cardLabel(beforePid)} 移出：` +
+        `已清 parentId / childOrder / childState / shelvedAt，卡本身保留（${after.draft ? '草稿' : '正式'}，列不变）` +
+        `${beforeShelved ? '，原搁置标记一并清除' : ''}。` +
+        `它现在是独立卡，可再用 board_set_card_type 改成归类，或用 board_assign_child 挂到别的归类。${extraNote}`,
+      summary: '已移出归类'
+    }
+  }
+  if (beforePid === null) {
+    return {
+      content:
+        `已把 #${after.seq}「${after.title}」挂到归类 ${cardLabel(targetPid)} 下：` +
+        `第 ${after.childOrder} 位，子卡状态 ${childStateLabel(after.childState ?? 'pending')}，` +
+        `draft 跟随归类（${after.draft ? '草稿' : '正式'}）。${extraNote}`,
+      summary: '已挂入归类'
+    }
+  }
+  return {
+    content:
+      `已把 #${after.seq}「${after.title}」从归类 ${cardLabel(beforePid)} 换到 ${cardLabel(targetPid)}：` +
+      `第 ${after.childOrder} 位，状态 ${childStateLabel(after.childState ?? 'pending')} 保留` +
+      `${after.shelvedAt ? '，仍处于搁置' : ''}。${extraNote}`,
+    summary: '已换归类'
+  }
+}
+
+const SET_TEST_COMMAND_PARAMS = ['cardId', 'command', 'timeoutMs', 'target'] as const
+
+/**
+ * `board_set_test_command`：设置 / 清空卡上的测试命令（#58 测试门）。
+ *
+ * 只给 AI 用：界面只读展示，没有人工编辑入口。校验全在服务层 `setTestCommand`（命令解析、
+ * 超时范围、卡可写），这里只做参数形状检查与回执。
+ */
+async function runBoardSetTestCommand(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
+
+  const extras = unknownParams(a, SET_TEST_COMMAND_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${SET_TEST_COMMAND_PARAMS.join(' / ')}。`
+    : ''
+
+  if (!('command' in a) || a.command === undefined) {
+    return {
+      content: `必须传 command（字符串 = 设置，null 或空串 = 清空）。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  if (a.command !== null && typeof a.command !== 'string') {
+    return { content: `command 必须是字符串或 null，收到：${String(a.command)}。${extraNote}`, summary: '参数无效', isError: true }
+  }
+  let timeoutArg: number | null | undefined
+  if ('timeoutMs' in a && a.timeoutMs !== undefined) {
+    if (
+      a.timeoutMs !== null &&
+      (typeof a.timeoutMs !== 'number' || !Number.isFinite(a.timeoutMs) || a.timeoutMs <= 0)
+    ) {
+      return {
+        content: `timeoutMs 必须是正数（毫秒）或 null，收到：${String(a.timeoutMs)}。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    timeoutArg = a.timeoutMs as number | null
+  }
+
+  const before = getCard(cardId)
+  if (!before) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  const wasCommand = typeof before.testCommand === 'string' ? before.testCommand.trim() : ''
+  const clearing = a.command === null || (typeof a.command === 'string' && !a.command.trim())
+
+  const r = setTestCommand(
+    cardId,
+    { command: a.command, ...(timeoutArg !== undefined ? { timeoutMs: timeoutArg } : {}) },
+    claimOf(ctx)
+  )
+  if (!r.ok) return boardFailure(r)
+
+  const after = r.card
+  if (clearing) {
+    return {
+      content: wasCommand
+        ? `已清空 #${after.seq}「${after.title}」的测试命令：之后挂提交与结项不再跑测试（测试门直接放行）。${extraNote}`
+        : `#${after.seq}「${after.title}」本来就没有配置测试命令，未改动。${extraNote}`,
+      summary: wasCommand ? '已清空测试命令' : '未配置测试命令'
+    }
+  }
+  const nowCmd = after.testCommand ?? ''
+  const timeoutMs = normalizeTestTimeoutMs(after.testTimeoutMs)
+  const staleNote =
+    before.testCheck && before.testCheck.command.trim() !== nowCmd
+      ? `\n之前那次检查（\`${before.testCheck.command}\`）已视为过期，下次挂提交 / 结项时会自动按新命令重跑。`
+      : ''
+  return {
+    content:
+      `已给 #${after.seq}「${after.title}」设置测试命令：\`${nowCmd}\`（超时 ${timeoutMs}ms）。\n` +
+      '之后 board_link_commit 挂提交与结项前，服务层会自动在当前 HEAD 运行一次；只认退出码 0，' +
+      '失败 / 超时 / 命令或 HEAD 变化后的过期结果都会拒绝并回灌 stdout/stderr 尾部。' +
+      staleNote +
+      extraNote,
+    summary: '已设置测试命令'
+  }
 }
 
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
@@ -4692,8 +5370,12 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_verify: async (a, ctx) => runBoardVerify(a, ctx),
   board_child_state: async (a, ctx) => runBoardChildState(a, ctx),
   board_milestone: async (a, ctx) => runBoardMilestone(a, ctx),
+  board_propose_correction: async (a, ctx) => runBoardProposeCorrection(a, ctx),
   board_create: async (a, ctx) => runBoardCreate(a, ctx),
-  board_update: async (a) => runBoardUpdate(a)
+  board_update: async (a) => runBoardUpdate(a),
+  board_set_card_type: async (a, ctx) => runBoardSetCardType(a, ctx),
+  board_assign_child: async (a, ctx) => runBoardAssignChild(a, ctx),
+  board_set_test_command: async (a, ctx) => runBoardSetTestCommand(a, ctx)
 }
 
 export async function executeTool(

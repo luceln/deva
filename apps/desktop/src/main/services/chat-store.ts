@@ -77,6 +77,13 @@ export interface StoredSession {
    */
   lastRequestAt?: number
   /**
+   * 最近一次「有动作」的时刻与当时用户说的话（#59 最近事项用）。**只在回合里调过工具时刷新**
+   * （见 chat-turns.ts 收尾）：纯聊天回复不刷新，免得每个普通问答都算「在推进」。可缺省（旧对话）。
+   * 总览「进行中」用它决定会话的最近活动时间（与 `updatedAt` 取大）与那句 `activityText`。
+   */
+  lastActivityAt?: number
+  lastActivityText?: string
+  /**
    * 绑定的 persona id（对话优先外壳：一对话一身份，单选当值）。
    * 缺省 = 旧版遗留的未绑定对话，执行与显示都按默认角色（见 personas.ts resolvePersonaId）。首发落库后绑定不再改。
    */
@@ -103,6 +110,13 @@ export interface StoredSession {
    * 缺省 = 未归档。在已归档的对话里开始新一轮（发消息 / 定时任务运行 / 后台任务通知）即自动取消。
    */
   archived?: boolean
+  /**
+   * 「允许 AI 按任务自主切换本对话成员模型」的授权开关（#44）。缺省 = 关闭。
+   *
+   * 只存一个布尔、只在本对话生效：不连带主对话模型、全局默认、角色偏好。关闭只阻止新的自主切换，
+   * 不回滚已经换过的。判定在服务层读它（见 member-model-autonomy.ts），不靠提示词。
+   */
+  memberModelAutonomy?: boolean
   /**
    * 项目成员名单（主对话上；见 services/members.ts）。存在对话属性里而不在消息里：压缩、按轮删除都不影响；
    * 移除只做标记（removed），成员会话保留。缺省 = 没有成员。
@@ -275,6 +289,9 @@ export interface ChatSessionMeta {
   members?: MemberRef[]
   /** 成员会话所属的主对话 id。见 StoredSession.parentId。 */
   parentId?: string
+  /** 最近一次「有动作」（回合里调过工具）的时刻与当时用户原话摘要（#59 最近事项用）。见 StoredSession.lastActivityAt。 */
+  lastActivityAt?: number
+  lastActivityText?: string
 }
 
 /**
@@ -331,7 +348,9 @@ function metaOf(s: StoredSession): ChatSessionMeta {
     effort: s.effort,
     archived: s.archived,
     ...(s.members?.length ? { members: s.members } : {}),
-    ...(s.parentId ? { parentId: s.parentId } : {})
+    ...(s.parentId ? { parentId: s.parentId } : {}),
+    ...(typeof s.lastActivityAt === 'number' ? { lastActivityAt: s.lastActivityAt } : {}),
+    ...(typeof s.lastActivityText === 'string' && s.lastActivityText ? { lastActivityText: s.lastActivityText } : {})
   }
 }
 
@@ -717,6 +736,27 @@ export function peekTodos(id: string): { todos: TodoEntry[]; cancelled: string[]
   } catch {
     return { todos: [], cancelled: [] }
   }
+}
+
+export function peekSessionLite(id: string): { hasDialogue: boolean } {
+  const cached = sessionCache.get(id)
+  if (cached) return { hasDialogue: hasDialogueMessages(cached.messages) }
+  try {
+    const s = JSON.parse(readFileSync(fileForId(id), 'utf8')) as StoredSession
+    return { hasDialogue: hasDialogueMessages(s?.messages) }
+  } catch {
+    return { hasDialogue: false }
+  }
+}
+
+/** 消息里有没有一轮对话（至少一条 `user` 或 `assistant` 角色的消息）。见 `peekSessionLite`。 */
+function hasDialogueMessages(messages: unknown): boolean {
+  if (!Array.isArray(messages)) return false
+  for (const m of messages) {
+    const role = (m as { role?: unknown } | null)?.role
+    if (role === 'user' || role === 'assistant') return true
+  }
+  return false
 }
 
 /**

@@ -10,7 +10,7 @@ import {
   Cog,
   Download,
   Info,
-  LayoutGrid,
+  Kanban,
   Lock,
   Plug,
   Plus,
@@ -67,7 +67,7 @@ export function Settings({ initial, onClose }: { initial?: SettingsInit; onClose
     // 看板排在扩展之后、工作区之前：它是日常在用的功能面（列宽、草稿、缺段提示都是偏好），
     // 不该和「导入 / 备份 / 关于」这些偶尔进的一次性动作埋在一起；但它也不是启动第一眼要改的
     // 东西，所以不放到「通用 / 模型」之前。
-    { id: 'board', icon: <LayoutGrid size={15} />, label: t('cf.board.settingsNav') },
+    { id: 'board', icon: <Kanban size={15} />, label: t('cf.board.settingsNav') },
     // 工作区排在扩展之后：它是「管理已有的」，与「导入」一样不是天天进，但要能在设置里找到。
     { id: 'worktrees', icon: <GitBranch size={15} />, label: t('cf.wt.paneTitle') },
     // 「导入」排在扩展之后、关于之前：是一次性的迁移动作，不放最显眼（日常用不到），也不埋到最后。

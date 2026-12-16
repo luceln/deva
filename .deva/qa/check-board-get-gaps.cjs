@@ -65,6 +65,7 @@ const mkCard = (o) => ({
   ...(o.updatedAt ? { updatedAt: o.updatedAt } : {}),
   ...(o.parentId ? { parentId: o.parentId } : {}),
   ...(o.childState ? { childState: o.childState } : {}),
+  ...(o.cardType ? { cardType: o.cardType } : {}),
   ...(o.discardedAt ? { discardedAt: o.discardedAt } : {})
 })
 
@@ -78,7 +79,12 @@ const fullRecords = () => ({
   decisions: [{ id: 'd0', conclusion: '定了', reason: '因为 X', scope: 'main', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: Date.now() - DAY }],
   verifications: [{ id: 'v0', title: '用例', category: 'positive', result: 'pass', createdAt: Date.now() - DAY, runs: [] }],
   commits: [{ sha: 'abcdef1234', message: 'feat: x', at: Date.now() - DAY }],
-  milestones: [{ id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' }],
+  /* #51 结项条件也齐：build / cr / verify 三个阶段里程碑 + 至少一条 pass 验收。 */
+  milestones: [
+    { id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' },
+    { id: 'm1', at: Date.now() - DAY, stage: 'cr', title: 'CR 完成' },
+    { id: 'm2', at: Date.now() - DAY, stage: 'verify', title: '验收通过' }
+  ],
   /* 「齐备」是**五块**齐备：评论也算一块，漏了它这张卡就是「评论 0 条（空）」，
    * 而 G12 恰恰要验「五块都不缺、一个字不加」。 */
   comments: [{ id: 'cm0', body: '评论', authorName: 'QA', authorId: 'qa', createdAt: Date.now() - DAY }]
@@ -159,8 +165,10 @@ async function buildTools() {
         }
         if (BREAK === 'b') {
           /* b：齐备也拼段。 */
-          /* 直接掐掉「没有缺口就返回空串」这个守卫——保留它后面的收尾 `}`。 */
-          src = src.replace("if (!gaps.length) return ''", '')
+          /* 直接掐掉「两处都没有缺口就返回空串」这个守卫——保留它后面的收尾 `}`。 */
+          const anchor = "if (!gaps.length && !closeoutGaps.length) return ''"
+          if (!src.includes(anchor)) throw new Error('break b 锚点没命中：缺口空守卫')
+          src = src.replace(anchor, '')
         }
         if (BREAK === 'c') {
           /* c：不剔父卡（三处都撤：缺口回执、缺口收尾提醒、区块状态段；只撤一处会有另一条路还剔着）。 */
@@ -199,6 +207,23 @@ async function buildTools() {
           const anchor = 'if (s.count === 0 || s.lastAt === null) {'
           if (!src.includes(anchor)) throw new Error('break i 锚点没命中')
           src = src.replace(anchor, 'if (false) {')
+        }
+        if (BREAK === 'j') {
+          /* j：#51 口径回退——`gapTail` 的跳过条件改回「只看有无子卡」（不再与 closeoutGate
+           * 共用 `closeoutGateExempt` 的 effectiveCardType 判定）→ G16（显式 category 无子卡）变红。 */
+          const anchor =
+            "  const skipCloseout =\n" +
+            "    (typeof card.closedAt === 'number' && card.closedAt > 0) ||\n" +
+            '    closeoutGateExempt(card, allCards())'
+          if (!src.includes(anchor)) throw new Error('break j 锚点没命中：gapTail 的 skipCloseout')
+          src = src.replace(
+            anchor,
+            '  const skipCloseout =\n' +
+              '    allCards().some((c) => c.parentId === card.id) ||\n' +
+              '    card.discardedAt ||\n' +
+              '    card.closedAt ||\n' +
+              "    card.childState === 'dropped'"
+          )
         }
         return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
       })
@@ -250,7 +275,9 @@ const BREAKS = {
   f: ['G10'],
   g: ['G13'],
   h: ['G14'],
-  i: ['G10']
+  i: ['G10'],
+  /* j：gapTail 的免检判定从 `closeoutGateExempt` 改回「有无子卡」→ 两条显式 cardType 的用例都变色。 */
+  j: ['G16', 'G17']
 }
 
 async function main() {
@@ -269,7 +296,12 @@ async function main() {
     mkCard({ id: 'x1', seq: 5, title: '回收站卡', discardedAt: Date.now() - DAY }),
     mkCard({ id: 'b1', seq: 6, title: '区块状态卡', ...unevenRecords(), updatedAt: NOW - 2 * DAY }),
     mkCard({ id: 'b2', seq: 7, title: '稳定落后卡', ...sturdyRecords(), updatedAt: NOW - 2 * DAY }),
-    mkCard({ id: 'b3', seq: 8, title: '新鲜落后卡', ...freshMixRecords(), updatedAt: NOW - 2 * DAY })
+    mkCard({ id: 'b3', seq: 8, title: '新鲜落后卡', ...freshMixRecords(), updatedAt: NOW - 2 * DAY }),
+    /* #51 口径一致性：显式 category 即使没有子卡也免结项条件（与 closeoutGate 同判）； */
+    mkCard({ id: 'cat1', seq: 9, title: '显式归类卡', column: 'clarify', cardType: 'category' }),
+    /* 显式 item 即使有子卡，也不豁免结项条件（不再按「有无子卡」判）。 */
+    mkCard({ id: 'it1', seq: 10, title: '显式工作项卡', column: 'clarify', cardType: 'item' }),
+    mkCard({ id: 'it1k', seq: 11, title: '挂在 item 下的子卡', column: 'clarify', parentId: 'it1' })
   ])
   T.boardCache.loaded = false
   T.boardCache.clear()
@@ -293,9 +325,22 @@ async function main() {
   eq('G8 回收站的卡不报缺口', [cardRead(gone), sectionOf(gone.content)], [true, null])
 
   /* G7：`board_propose_decision` 回执同样带段（刚补完决策，其余缺口顺手报出来）。 */
+  const c1Disk = JSON.parse(fs.readFileSync(boardPath(), 'utf8')).cards.find((c) => c.id === 'c1')
   const dec = await executeTool(
     'board_propose_decision',
-    { cardId: 'c1', conclusion: '用方案 A', reason: '改动面小，回滚容易', scope: 'main' },
+    {
+      cardId: 'c1',
+      target: {
+        cardId: 'c1',
+        projectId: c1Disk.projectId ?? 'p1',
+        cardType: c1Disk.cardType ?? 'item',
+        parentId: c1Disk.parentId ?? null,
+        revision: c1Disk.revision ?? 0
+      },
+      conclusion: '用方案 A',
+      reason: '改动面小，回滚容易',
+      scope: 'main'
+    },
     ctx
   )
   eq('G7 提决策候选后，回执也带段', sectionOf(dec.content) !== null, true)
@@ -364,6 +409,19 @@ async function main() {
   eq('G15 恰好五块、顺序固定、没有「动态」这一块',
     (blkSec ?? '').split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2, l.indexOf('：'))),
     ['决策', '提交', '验收', '里程碑', '评论'])
+
+  /*
+   * G16 / G17：#51 收口——`gapTail` 的结项免检必须与 `closeoutGate` 同一口径（`effectiveCardType`），
+   * 不能一边按「有没有子卡」一边按有效类型。
+   */
+  const cat = await executeTool('board_get', { cardId: 'cat1' }, ctx)
+  eq('G16 显式 category 无子卡：不报结项缺口（与 closeoutGate 同判豁免）', [cardRead(cat), sectionOf(cat.content)], [true, null])
+  const it = await executeTool('board_get', { cardId: 'it1' }, ctx)
+  eq(
+    'G17 显式 item 带子卡：仍报结项缺口（不按「有无子卡」豁免）',
+    [cardRead(it), (sectionOf(it.content) ?? '').includes('结项还缺')],
+    [true, true]
+  )
 
   console.log(`
 结果：PASS ${pass} / FAIL ${fail}`)

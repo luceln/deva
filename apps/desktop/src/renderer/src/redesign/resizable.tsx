@@ -15,6 +15,12 @@ export interface Layout {
   boardSideCollapsed?: boolean
   /** 输入框高度（px，文本区固定高、内容溢出框内滚动）；缺省 = COMPOSER_DEFAULT。 */
   composerHeight?: number
+  /**
+   * 待确认停靠区的高度（px，内容超出时整块内部滚动）；缺省 = PENDING_DOCK_DEFAULT。
+   * 与另外两个尺寸同一套：**存用户意图的 px 值，渲染时按当前窗口高再夹取**——
+   * 跨屏 / 改窗口自动收缩，而不是按屏各存一份（4K 上拉高、搬到 1080p 不会撑爆）。
+   */
+  pendingDockHeight?: number
 }
 
 export const SIDEBAR_DEFAULT = 300
@@ -34,6 +40,21 @@ export const COMPOSER_MAX = 400
 /** 输入框最多占窗口高度的比例：窗口矮时上限随之收缩，消息区总能露出来。 */
 const COMPOSER_MAX_RATIO = 0.45
 
+/** 停靠区下限：沿用旧 CSS 公式的 `max(120px, …)`——再矮也不能低到看不见一张卡。 */
+export const PENDING_DOCK_MIN = 120
+/** 停靠区默认高度：与旧公式在常用窗口（≥901 高）下算出来的 300px 一致，已有用户观感不变。 */
+export const PENDING_DOCK_DEFAULT = 300
+/** 4K 屏下 300px 太小（用户反馈），上限提到 600——但仍受下面两道约束，不会在小屏上取到它。 */
+export const PENDING_DOCK_MAX = 600
+/** 停靠区最多占窗口高度的比例，与输入框同量级：窗口矮时上限随之收缩。 */
+const PENDING_DOCK_MAX_RATIO = 0.45
+/**
+ * 除停靠区外必须先留出的窗口高度（CSS px）：头部 38 + 输入盒 145 + 消息区最小阅读高 200
+ * + 间距 / 标题栏约 137 ≈ 520。这个数是从旧 CSS 公式的 `calc(100vh - 520px)` 直接搬过来的，
+ * 实测反算过（见 `redesign.css` 旧注释）。
+ */
+const PENDING_DOCK_RESERVED = 520
+
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
 
 /** 按当前窗口宽夹取面板宽：下限优先（极窄窗口宁可主区更窄，也不让面板小于下限）。 */
@@ -46,6 +67,30 @@ export function clampSidebar(w: number, viewportW: number, railW = ICONRAIL_W): 
 export function clampComposer(h: number, viewportH: number): number {
   const hi = Math.max(COMPOSER_MIN, Math.min(COMPOSER_MAX, Math.floor(viewportH * COMPOSER_MAX_RATIO)))
   return clamp(Math.round(h), COMPOSER_MIN, hi)
+}
+
+/**
+ * 按当前窗口高夹取停靠区高度：下限优先。
+ *
+ * 上限三道一起取最小（都算同一个预算，不按卡种分）：
+ *  - `PENDING_DOCK_MAX`（600）：4K 上拉到底也就这么高；
+ *  - `viewportH * 0.45`：窗口矮时跟着缩；
+ *  - `viewportH - 520`：极矮窗口先让位给正文（实测 1024×481 时这一项是负的，落到下限 120）。
+ *
+ * 与改之前的关系：旧值写在 CSS 里（`max(120px, min(300px, 45vh, calc(100vh - 520px)))`），
+ * 默认取 300 时本函数算出来**逐像素相同**（上限在 901 高以上都 ≥300，被 300 压住）；
+ * 差别只有两处：① 用户能把停靠区往上拖到 600；② 拖动值写进 `layout.pendingDockHeight` 并被记住。
+ */
+export function clampPendingDock(h: number, viewportH: number): number {
+  const hi = Math.max(
+    PENDING_DOCK_MIN,
+    Math.min(
+      PENDING_DOCK_MAX,
+      Math.floor(viewportH * PENDING_DOCK_MAX_RATIO),
+      viewportH - PENDING_DOCK_RESERVED
+    )
+  )
+  return clamp(Math.round(h), PENDING_DOCK_MIN, hi)
 }
 
 export function loadLayout(): Layout {
@@ -76,9 +121,19 @@ export function useViewport(): { w: number; h: number } {
 }
 
 /**
- * 拖拽手柄。axis=x：向右拖变大；axis=y：向上拖变大（手柄在输入框上边框）。
+ * 拖拽手柄。axis=x：向右拖变大；axis=y：向上拖变大（手柄在输入框 / 停靠区的上边框）。
  * 拖动中每帧回调 onChange（调用方负责夹取），松手 onCommit 落盘；双击 onReset 恢复默认。
  * 用 pointer capture：拖出手柄 / 越过 iframe 等元素也不会丢失事件。
+ *
+ * ## 双击为什么在 `pointerup` 里判，而不是用 `onDoubleClick`
+ *
+ * `onPointerDown` 里的 `preventDefault()`（阻止拖拽时选中文字）会让 Chrome **不再派发兼容鼠标事件**，
+ * `dblclick` 根本不会来——实测（2026-12）：合成 `dblclick` 能复位，真实双击不行，
+ * 输入框与侧栏「双击恢复默认」一直是坏的。所以按「两次 pointerup 时间与位置都相近」自己判，
+ * `onDoubleClick` 保留只是给合成事件（判据脚本）用。
+ *
+ * 键盘：`role="separator"` 本来就是可聚焦的 window splitter，方向键按 16px（Shift 48px）步进，
+ * 松键时 `onCommit` 落盘——不用鼠标也能调，且不用每个调用方各写一份。
  */
 export function ResizeHandle({
   axis,
@@ -99,8 +154,20 @@ export function ResizeHandle({
   style?: React.CSSProperties
   title?: string
 }): React.JSX.Element {
-  const drag = useRef<{ start: number; base: number } | null>(null)
+  const drag = useRef<{ start: number; base: number; moved: boolean } | null>(null)
+  /** 上一次「没拖动过」的按下-抬起：用来判双击（见文件头「双击为什么在 pointerup 里判」）。 */
+  const lastTap = useRef<{ at: number; x: number; y: number } | null>(null)
   const [active, setActive] = useState(false)
+  /** 键盘步进用的当前值：`value` 是 props，连按两次之间还没重渲染时会读到同一个数。 */
+  const valueRef = useRef(value)
+  valueRef.current = value
+  const keyCommit = useRef(false)
+
+  /** 方向键 → 步进方向：x 轴右正、y 轴**上正**（与拖拽一致）。 */
+  const stepOf = (key: string): number => {
+    const step = axis === 'x' ? { ArrowRight: 1, ArrowLeft: -1 } : { ArrowUp: 1, ArrowDown: -1 }
+    return step[key as keyof typeof step] ?? 0
+  }
 
   // 拖动期间全局光标与禁选：鼠标移出手柄时光标不跳回箭头，也不会顺手选中一大片文字。
   useEffect(() => {
@@ -117,28 +184,55 @@ export function ResizeHandle({
       title={title}
       role="separator"
       aria-orientation={axis === 'x' ? 'vertical' : 'horizontal'}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        const dir = stepOf(e.key)
+        if (!dir) return
+        e.preventDefault()
+        keyCommit.current = true
+        const step = e.shiftKey ? 48 : 16
+        onChange(valueRef.current + dir * step)
+      }}
+      onKeyUp={(e) => {
+        if (!stepOf(e.key) || !keyCommit.current) return
+        keyCommit.current = false
+        onCommit()
+      }}
       onPointerDown={(e) => {
         if (e.button !== 0) return
         e.preventDefault()
         e.currentTarget.setPointerCapture(e.pointerId)
-        drag.current = { start: axis === 'x' ? e.clientX : e.clientY, base: value }
+        drag.current = { start: axis === 'x' ? e.clientX : e.clientY, base: value, moved: false }
         setActive(true)
       }}
       onPointerMove={(e) => {
         const d = drag.current
         if (!d) return
         const delta = (axis === 'x' ? e.clientX : e.clientY) - d.start
+        if (Math.abs(delta) > 2) d.moved = true
         onChange(axis === 'x' ? d.base + delta : d.base - delta)
       }}
       onPointerUp={(e) => {
-        if (!drag.current) return
+        const d = drag.current
+        if (!d) return
         drag.current = null
         e.currentTarget.releasePointerCapture(e.pointerId)
         setActive(false)
+        /* 两次「按下-抬起」都在 350ms 内、位移都不到 3px（没拖过）→ 当成双击复位。
+           拖动后立刻再点一下不算：第二次仍是干净的一击，`moved` 为 false，但 `lastTap` 已被
+           上一次拖动清空（上面 `d.moved` 分支见下）。 */
+        const prev = d.moved ? null : lastTap.current
+        lastTap.current = d.moved ? null : { at: Date.now(), x: e.clientX, y: e.clientY }
+        if (prev && Date.now() - prev.at < 350 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 3) {
+          lastTap.current = null
+          onReset()
+          return
+        }
         onCommit()
       }}
       onPointerCancel={() => {
         drag.current = null
+        lastTap.current = null
         setActive(false)
       }}
       onDoubleClick={onReset}

@@ -101,6 +101,38 @@ import {
  */
 export const cache = new Map<string, BoardCard>()
 
+/**
+ * 每张卡上一次落盘时的**内容指纹**（去掉 `revision` 后序列化），#57。
+ *
+ * `persist()` 是全量写：它不知道这次是哪个写入口动了哪张卡。用「指纹变了就 revision+1」
+ * 在**一个地方**统一维护修订号，避免十几个写入口各写一遍 `c.revision++`（早晚漏一处，
+ * 而漏的表现是「那张卡 revision 从不增长 → 快照永远不 stale → 防错门形同虚设」）。
+ * 载入时先用磁盘内容灌满一次，避免首次写入把整板卡都误判成「刚改过」。
+ */
+const cardContentHashes = new Map<string, string>()
+
+/** 卡内容指纹：去掉 `revision` 与 `testCheck` 后序列化（键序稳定，同一进程内可比）。 */
+function contentHashOf(c: BoardCard): string {
+  const { revision: _rev, testCheck: _check, ...rest } = c
+  /*
+   * `testCheck` 不算「卡内容改动」（#58）：它是服务层跑测试后自动记的结果，不是人或 AI 对卡的编辑。
+   * 若把它算进指纹，挂提交前自动跑测试会把 `revision` 顶一格，AI 手里刚读到的 target 快照
+   * 立刻变 stale——测试失败后修完代码重试挂提交，会先被「目标卡已变化」拦住，白多一轮 board_get。
+   *
+   * `updatedAt` **留在指纹里**：它代表人或 AI 真改过卡（协议定义「任何写入都刷新它」），那种改动必须让
+   * `revision` 前进，否则防错门收不到「别人改过」的信号。自动跑测试这条唯一「不实质改内容也要写时间」的
+   * 路径，已在 `board-checks.ts` 的 `recordTestCheck` 里改成不写 `updatedAt`——问题从源头解决，
+   * 不需要把 `updatedAt` 从指纹里剔出去（剔出去等于对「只改时间」的任何写入口都失效）。
+   */
+  return JSON.stringify(rest)
+}
+
+/** 载入后把现有卡的内容指纹灌一遍，作为后续 `persist()` 的「改动基线」。 */
+function hydrateRevisionHashes(): void {
+  cardContentHashes.clear()
+  for (const c of cache.values()) cardContentHashes.set(c.id, contentHashOf(c))
+}
+
 /** 已发放的最大序号（删卡不复用，见 `nextSeq()`）。 */
 let lastSeq = 0
 
@@ -225,6 +257,8 @@ export function ensureLoaded(): void {
     for (const c of cache.values()) if (typeof c.seq === 'number' && c.seq > maxFromCards) maxFromCards = c.seq
     const fromFile = typeof parsed.lastSeq === 'number' && parsed.lastSeq > 0 ? parsed.lastSeq : 0
     lastSeq = Math.max(fromFile, maxFromCards)
+    // #57：灌入内容指纹基线（在载入期迁移之前，让迁移若真改内容也能被 persist 正确记成一次改动）。
+    hydrateRevisionHashes()
     // 子卡草稿跟随父卡：补齐历史存量（幂等，只在真有变化时写盘）。见 alignChildDraft。
     alignChildDraft()
     // 功能点从描述正文迁成独立字段（#29，破坏性：会改写描述，先备份）。见 migrateFeatureFields。
@@ -418,6 +452,24 @@ export function persist(): boolean {
   }
   let ok = true
   try {
+    /*
+     * #57：按内容指纹给「这次真的被改过」的卡递增 `revision`。
+     * 放在写盘前、遍历全量 cache：任何写入口动了哪张卡，这里都能一致地记一次修订，
+     * 无需每个入口各自 `revision++`（见 `cardContentHashes` 注释）。
+     *
+     * 这段只在**非事务**的直接落盘里跑；事务内 `persist()` 提前返回（只标脏），等事务退出统一落盘。
+     * 事务路径写盘失败时由 `board-tx.ts` 回滚快照（含 `cardContentHashes`），`revision` 与哈希
+     * 一起还原，下次成功写入只 +1；非事务写入口失败时仍沿用函数头「内存态保持已改」的口径。
+     */
+    for (const c of cache.values()) {
+      const h = contentHashOf(c)
+      const prev = cardContentHashes.get(c.id)
+      if (prev === undefined) cardContentHashes.set(c.id, h)
+      else if (prev !== h) {
+        c.revision = (c.revision ?? 0) + 1
+        cardContentHashes.set(c.id, h)
+      }
+    }
     /*
      * **`projects` 必须写**。`BoardFile.projects` 是可选的，`ensureLoaded` 会读它（`ensureLoaded()`），
      * 但这里曾经漏写——后果是**用户改的项目名每次落盘都从文件里消失**，重启后 `ensureLoaded`
@@ -819,7 +871,7 @@ installTxBackend({
     for (const [id, c] of cache) cards.set(id, structuredClone(c))
     const projects = new Map<string, BoardProject>()
     for (const [id, p] of projectCache) projects.set(id, structuredClone(p))
-    return { cards, projects, lastSeq }
+    return { cards, projects, lastSeq, cardContentHashes: new Map(cardContentHashes) }
   },
   /*
    * 还原：**原地换内容**（`clear` + 重新 `set`），不换 Map 引用——`cache` 是 `export const`，
@@ -831,5 +883,7 @@ installTxBackend({
     projectCache.clear()
     for (const [id, p] of s.projects) projectCache.set(id, p)
     lastSeq = s.lastSeq
+    cardContentHashes.clear()
+    for (const [id, h] of s.cardContentHashes) cardContentHashes.set(id, h)
   }
 })

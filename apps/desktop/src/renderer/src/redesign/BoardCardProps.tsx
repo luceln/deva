@@ -93,6 +93,7 @@ function fitTagCount(
 
 export function BoardCardProps({
   card,
+  hideWorkFields,
   priority,
   tags,
   tagInput,
@@ -101,6 +102,7 @@ export function BoardCardProps({
   onRemoveTag,
   onPickPriority,
   onChangeColumn,
+
   onOpenSession,
   onClaim,
   onUnclaim,
@@ -116,7 +118,13 @@ export function BoardCardProps({
   onAddTags: (raw: string) => void
   onRemoveTag: (tag: string) => void
   onPickPriority: (p: BoardPriority) => void
-  /** 就地改状态：选四列之一。 */
+  /**
+   * 就地改状态：选四列之一。
+   *
+   * 这一格从详情头搬回属性区（2026-12 详情头精简）：详情头只留「返回 + 卡号标题 + 展开」，
+   * 原先挂在头部的那颗可点状态胶囊（`Select`）连同「草稿 / 手工改列」两个未确认徽标一起
+   * 落在这里。它和优先级、负责会话是同一类「可改的配置」，本来就该并排。
+   */
   onChangeColumn: (col: BoardColumn) => void
   onOpenSession: (sessionId: string) => void
   /**
@@ -137,114 +145,17 @@ export function BoardCardProps({
    * 用于从「已结项 / 回收站」点开的详情——看内容，不改数据。
    */
   readOnly?: boolean
+  /**
+   * 归类（`cardType === 'category'`）为 `true`：**状态 / 优先级 / 在管三栏整段不渲染**，
+   * 只留标签（Deva-36 第十四批）。
+   *
+   * 为什么不是「只读」而是一起拿掉：归类不进列、不推进、不认领会话，这三栏对它不是
+   * 「暂时不能改」，而是**没有意义** —— 留着空的「状态：—」「优先级：没定」会让人以为
+   * 归类也能被推进，点进去发现改不了，比不显示更糟。
+   */
+  hideWorkFields?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
-  const [tagOpen, setTagOpen] = useState(false)
-  const tagRef = useRef<HTMLInputElement | null>(null)
-  /** 标签格整体（触发按钮 + 浮层）——外部点击判定用它，浮层里点啥都不算「外部」。 */
-  const tagsCellRef = useRef<HTMLDivElement | null>(null)
-  /**
-   * IME（中文/日文等输入法）合成态标记。
-   *
-   * ## 为什么必须自己维护，不能只信 `nativeEvent.isComposing`
-   * 拼音输入时按 Enter 是「确认候选字」，浏览器仍处在合成中。多数浏览器此时
-   * `isComposing === true`，但 **Safari / 部分 IME 在「确认候选」那一下的 Enter 上
-   * `isComposing` 会是 `false`**——只靠它，Enter 仍会被当成「提交标签」，把还没成词的
-   * 拼音字母（如 `asdf`）存成标签，同时关掉弹层、输入框被卸载（用户看到「光标跳走」）。
-   * 所以用 `onCompositionStart/End` 自行置位，`onKeyDown` 里 `isComposing || composingRef.current`
-   * 任一为真就跳过提交。合成结束后再开一个极短窗口（见 `composingJustEndedRef`）兜住
-   * 「compositionend 与 Enter 同帧、顺序不定」的浏览器差异。
-   */
-  const composingRef = useRef(false)
-  /** 合成刚结束的短窗口（ms 级）：此窗口内的 Enter 也不当作提交，避免漏判。 */
-  const composingJustEndedRef = useRef(false)
-  const composeEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(
-    () => () => {
-      if (composeEndTimerRef.current) clearTimeout(composeEndTimerRef.current)
-    },
-    []
-  )
-  /** 统一的「把一段原始文本提交出去」入口——按钮、Enter、粘贴共用，避免逻辑漂移。
-   *  拆分 / 去重交给父层（`onAddTags` 收原始串）。 */
-  const submitTags = useCallback(
-    (raw: string) => {
-      onAddTags(raw)
-      /* 父层落盘后自己也会清 `tagInput`；这里再清一次是幂等兜底（清空是提交成功后用户可见的必须行为）。 */
-      onTagInput('')
-      setTagOpen(false)
-    },
-    [onAddTags, onTagInput]
-  )
-  const addTagFromInput = useCallback(() => submitTags(tagInput), [submitTags, tagInput])
-  /** 当前是否处在「不该提交」的合成窗口内（键盘/输入法合成中）。 */
-  const isComposing = useCallback(
-    () => composingRef.current || composingJustEndedRef.current,
-    []
-  )
-
-  /* 点外部关掉标签浮层。**现在是纯点击浮层**：打开只靠点「＋标签 / +N」，关闭只靠
-     点外部 / Esc / 提交成功。**不再有 hover 打开、hover 离开延时关闭**——
-     那套是给「+N 悬停看一眼」做的，实测鼠标从标签行划向「编辑描述」就被误触发关闭。
-     为什么不用 `.select-menu__backdrop`：它是 `position: fixed; inset: 0` 的全屏层，
-     这里只用 document 级 `mousedown` 判外部点击即可（点浮层内 = 不算外部）。 */
-  useEffect(() => {
-    if (!tagOpen) return
-    const onDown = (e: MouseEvent) => {
-      if (tagsCellRef.current && !tagsCellRef.current.contains(e.target as Node)) setTagOpen(false)
-    }
-    /* Esc 关闭（readOnly 下浮层里没有输入框，keydown 得挂在 document 上才收得到）。 */
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setTagOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [tagOpen])
-
-  /* ── 标签折叠 ──────────────────────────────────────────────────
-   * 标签行永不换行；放不下时最后一位换成 `+N`，点/悬停展开全部。
-   *
-   * 为什么按实测宽度算而不是固定「最多显示 4 个」：容器宽度随窗口和左右分栏变化，
-   * 固定数量在窄窗会溢出、宽窗又浪费。`fitTagCount` 逐个读 `offsetWidth`。
-   */
-  const tagboxRef = useRef<HTMLDivElement | null>(null)
-  const tagElsRef = useRef<Map<string, HTMLElement>>(new Map())
-  const [shownTags, setShownTags] = useState(tags.length)
-
-  const remeasure = useCallback(() => {
-    const els = tags.map((tg) => tagElsRef.current.get(tg)).filter((e): e is HTMLElement => !!e)
-    /* 还没渲染全（首次布局前）就先按全量显示，量到之后立刻纠正。 */
-    if (els.length !== tags.length) {
-      setShownTags(tags.length)
-      return
-    }
-    /* `+N` 与常驻的「＋ 标签」按钮都用实测宽度（都在 DOM 里），没有才用常量兜底。 */
-    const box = tagboxRef.current
-    const moreEl = box?.querySelector('.bd__tagmore') as HTMLElement | null
-    const addEl = box?.querySelector('.bd__addbtn') as HTMLElement | null
-    setShownTags(
-      fitTagCount(box, els, addEl?.offsetWidth ?? 0, moreEl?.offsetWidth ?? MORE_BADGE_W)
-    )
-  }, [tags])
-
-  /* 宽度变化（窗口缩放、左右分栏、字体加载）都要重算。 */
-  useLayoutEffect(() => {
-    remeasure()
-    const box = tagboxRef.current
-    if (!box || typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => remeasure())
-    ro.observe(box)
-    return () => ro.disconnect()
-  }, [remeasure])
-
-  /* 标签浮层打开时把焦点给输入框：用户点「＋」就是要打字。 */
-  useEffect(() => {
-    if (tagOpen) tagRef.current?.focus()
-  }, [tagOpen])
 
   /**
    * 优先级选项。「没定」作为**同一列表里的一个选项**（不是分隔线下面另起一档）：
@@ -258,15 +169,21 @@ export function BoardCardProps({
 
   return (
     <div className="bd__ptable">
-        {/* ── 第 1 行：状态 + 优先级。两者按内容宽度紧挨（16px 间隙），
-             `bd__prow--pair` 让它们不参与均分——均分会把优先级顶到行末。 ── */}
+        {/* 「状态 / 优先级 / 在管」三格是**工作项**才有的（Deva-36 第十四批）。
+            归类（`hideWorkFields`）整行不渲染，只剩下面的标签行。 */}
+        {!hideWorkFields && (<>
+        {/* ── 第 1 行：状态 + 优先级 + 负责会话 ──
+            状态格在 9d214a2 曾删掉（理由是「顶栏那颗胶囊已能改列，属性区是同一屏写两遍」）。
+            2026-12 详情头精简后顶栏不再放可点控件（只留返回 + 卡号标题 + 展开），
+            换列控件没有别处可去，于是搬回这里——它不是重复，是它唯一的落点。
+            草稿 / 手工改列两个「未确认」徽标跟着回来：它们是状态的一部分。 */}
         <div className="bd__prow bd__prow--pair">
         <div className="bd__pcell">
           <span className="bd__pcell__k">{t('cf.board.fieldStatus')}</span>
           <span className="bd__pcell__v">
             {card.closedAt ? (
               /* 已结项：状态值显示「已结项」，原列名降级为灰色小字，保留「这张卡原本在哪一列」的信息。 */
-              <span className="bd__attrtext bd__closedstatus">
+              <span className={`bd__attrtext bd__closedstatus`}>
                 {t('cf.board.closedStatus')}
                 <span className="bd__closedfrom">
                   {fill(t('cf.board.closedFromCol'), { col: t(COLUMN_LABEL_KEY[card.column]) })}
@@ -275,31 +192,20 @@ export function BoardCardProps({
             ) : readOnly ? (
               <span className="bd__attrtext">{t(COLUMN_LABEL_KEY[card.column])}</span>
             ) : (
-            <Select
-              inline
-              className="bd__attrsel"
-              aria-label={t('cf.board.fieldStatus')}
-              items={BOARD_COLUMN_ORDER.map((col) => ({ value: col, label: t(COLUMN_LABEL_KEY[col]) }))}
-              value={card.column}
-              onChange={(col) => onChangeColumn(col)}
-              display={<span className="bd__attrtext">{t(COLUMN_LABEL_KEY[card.column])}</span>}
-            />
+              <Select
+                inline
+                className="bd__attrsel"
+                aria-label={t('cf.board.fieldStatus')}
+                items={BOARD_COLUMN_ORDER.map((col) => ({ value: col, label: t(COLUMN_LABEL_KEY[col]) }))}
+                value={card.column}
+                onChange={(col) => onChangeColumn(col)}
+                display={<span className="bd__attrtext">{t(COLUMN_LABEL_KEY[card.column])}</span>}
+              />
             )}
-            {/*
-             * **`draft` / `dragged` 的只读提示：详情页不放确认按钮，但这两个状态必须看得见。**
-             *
-             * 「未确认」是这张卡当前最重要的不确定性：草稿卡还没成立，拖过列的卡还没确认留在这里。
-             * 详情页是阅读视图 —— **读的时候最该知道「这张卡状态不确定」**，只是不能在这里操作。
-             *
-             * 复用卡面同一对词条（`draftTag` / `draggedTag`），两处措辞逐字一致：
-             * 同一个状态在两个屏上说法不同，会让人以为是两件事。
-             * **做成 `.cf-badge.is-accent` 而不是按钮**：它是状态，不是动作。
-             */}
             {card.draft && <span className="cf-badge is-accent">{t('cf.board.draftTag')}</span>}
             {card.dragged && <span className="cf-badge is-accent">{t('cf.board.draggedTag')}</span>}
           </span>
         </div>
-
         {/* ── 第 1 行尾：优先级 ── */}
         <div className="bd__pcell bd__pcell--pri">
           <span className="bd__pcell__k">{t('cf.board.fieldPriority')}</span>
@@ -425,11 +331,178 @@ export function BoardCardProps({
           </span>
         </div>
         </div>
+        </>)}
 
         {/* ── 第 2 行：标签，永不换行、放不下折叠成 `+N`。**独占一行**（负责会话已上移） ── */}
-        <div className="bd__prow">
+        {/* 第 2 行：标签。实现在 `BoardCardTags`（归类详情也要用同一份，不许各写一套）。 */}
+        <BoardCardTags
+          tags={tags}
+          tagInput={tagInput}
+          onTagInput={onTagInput}
+          onAddTags={onAddTags}
+          onRemoveTag={onRemoveTag}
+          readOnly={readOnly}
+        />
+      </div>
+  )
+}
+
+/**
+ * 指标卡：四个**只读**计数 / 派生数（停滞 / 子项完成 / 决策待确认 / 提交）。
+ *
+ * ## 为什么单独成块、不和属性表混在一起
+ *
+ * 这些是算出来的读数，不是能改的配置。放同一个网格里会让用户分不清「哪个能点」。
+ * 做成卡片：白底、细边、圆角，格内 name 在上、大数字在下——一眼是「读数」。
+ *
+ * ## 停滞用 warning 色
+ *
+ * 停滞天数越久越是负向信号，用 `--warning` 橙；其余数字用正文色。
+ * **不用 success 绿**：绿会让人读成「正常 / 已完成」，与「很久没动」正好相反。
+ */
+/**
+ * 标签行：胶囊 + 「＋ 标签」+ 折叠 `+N` + 输入浮层。
+ *
+ * ## 为什么从 `BoardCardProps` 里拆出来
+ *
+ * 逻辑一字未改，只是搬到独立组件。原因是**归类详情也要用同一份**：归类没有状态 / 优先级 /
+ * 在管，只剩标签这一行（用户要能在归类上改标签，它会在左栏归类行与看板卡面上显示）。
+ * 照抄一份的话，「放不下折叠成 +N」的实测算法、IME 合成态处理、浮层的点外关闭
+ * 就会两处分叉 —— 那套 IME 处理踩过：Safari 在「确认候选」的 Enter 上 `isComposing` 是 false。
+ *
+ * `compact`：归类详情用 —— 不带「标签」二字、不套属性表的 `.bd__prow` 行
+ * （「左标签右值」是属性表的语法，详情页标题下只要「胶囊 + ＋」）。
+ */
+export function BoardCardTags({
+  tags,
+  tagInput,
+  onTagInput,
+  onAddTags,
+  onRemoveTag,
+  readOnly = false,
+  compact = false
+}: {
+  tags: string[]
+  tagInput: string
+  onTagInput: (v: string) => void
+  /** 收原始串（逗号 / 分号 / 顿号由父层拆）：拆分口径只在父层一处。 */
+  onAddTags: (raw: string) => void
+  onRemoveTag: (tag: string) => void
+  readOnly?: boolean
+  compact?: boolean
+}): React.JSX.Element {
+  const { t } = useI18n()
+
+  const [tagOpen, setTagOpen] = useState(false)
+  const tagRef = useRef<HTMLInputElement | null>(null)
+  /** 标签格整体（触发按钮 + 浮层）——外部点击判定用它，浮层里点啥都不算「外部」。 */
+  const tagsCellRef = useRef<HTMLDivElement | null>(null)
+  /**
+   * IME（中文/日文等输入法）合成态标记。
+   *
+   * ## 为什么必须自己维护，不能只信 `nativeEvent.isComposing`
+   * 拼音输入时按 Enter 是「确认候选字」，浏览器仍处在合成中。多数浏览器此时
+   * `isComposing === true`，但 **Safari / 部分 IME 在「确认候选」那一下的 Enter 上
+   * `isComposing` 会是 `false`**——只靠它，Enter 仍会被当成「提交标签」，把还没成词的
+   * 拼音字母（如 `asdf`）存成标签，同时关掉弹层、输入框被卸载（用户看到「光标跳走」）。
+   * 所以用 `onCompositionStart/End` 自行置位，`onKeyDown` 里 `isComposing || composingRef.current`
+   * 任一为真就跳过提交。合成结束后再开一个极短窗口（见 `composingJustEndedRef`）兜住
+   * 「compositionend 与 Enter 同帧、顺序不定」的浏览器差异。
+   */
+  const composingRef = useRef(false)
+  /** 合成刚结束的短窗口（ms 级）：此窗口内的 Enter 也不当作提交，避免漏判。 */
+  const composingJustEndedRef = useRef(false)
+  const composeEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (composeEndTimerRef.current) clearTimeout(composeEndTimerRef.current)
+    },
+    []
+  )
+  /** 统一的「把一段原始文本提交出去」入口——按钮、Enter、粘贴共用，避免逻辑漂移。
+   *  拆分 / 去重交给父层（`onAddTags` 收原始串）。 */
+  const submitTags = useCallback(
+    (raw: string) => {
+      onAddTags(raw)
+      /* 父层落盘后自己也会清 `tagInput`；这里再清一次是幂等兜底（清空是提交成功后用户可见的必须行为）。 */
+      onTagInput('')
+      setTagOpen(false)
+    },
+    [onAddTags, onTagInput]
+  )
+  const addTagFromInput = useCallback(() => submitTags(tagInput), [submitTags, tagInput])
+  /** 当前是否处在「不该提交」的合成窗口内（键盘/输入法合成中）。 */
+  const isComposing = useCallback(
+    () => composingRef.current || composingJustEndedRef.current,
+    []
+  )
+
+  /* 点外部关掉标签浮层。**现在是纯点击浮层**：打开只靠点「＋标签 / +N」，关闭只靠
+     点外部 / Esc / 提交成功。**不再有 hover 打开、hover 离开延时关闭**——
+     那套是给「+N 悬停看一眼」做的，实测鼠标从标签行划向「编辑描述」就被误触发关闭。
+     为什么不用 `.select-menu__backdrop`：它是 `position: fixed; inset: 0` 的全屏层，
+     这里只用 document 级 `mousedown` 判外部点击即可（点浮层内 = 不算外部）。 */
+  useEffect(() => {
+    if (!tagOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (tagsCellRef.current && !tagsCellRef.current.contains(e.target as Node)) setTagOpen(false)
+    }
+    /* Esc 关闭（readOnly 下浮层里没有输入框，keydown 得挂在 document 上才收得到）。 */
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTagOpen(false)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [tagOpen])
+
+  /* ── 标签折叠 ──────────────────────────────────────────────────
+   * 标签行永不换行；放不下时最后一位换成 `+N`，点/悬停展开全部。
+   *
+   * 为什么按实测宽度算而不是固定「最多显示 4 个」：容器宽度随窗口和左右分栏变化，
+   * 固定数量在窄窗会溢出、宽窗又浪费。`fitTagCount` 逐个读 `offsetWidth`。
+   */
+  const tagboxRef = useRef<HTMLDivElement | null>(null)
+  const tagElsRef = useRef<Map<string, HTMLElement>>(new Map())
+  const [shownTags, setShownTags] = useState(tags.length)
+
+  const remeasure = useCallback(() => {
+    const els = tags.map((tg) => tagElsRef.current.get(tg)).filter((e): e is HTMLElement => !!e)
+    /* 还没渲染全（首次布局前）就先按全量显示，量到之后立刻纠正。 */
+    if (els.length !== tags.length) {
+      setShownTags(tags.length)
+      return
+    }
+    /* `+N` 与常驻的「＋ 标签」按钮都用实测宽度（都在 DOM 里），没有才用常量兜底。 */
+    const box = tagboxRef.current
+    const moreEl = box?.querySelector('.bd__tagmore') as HTMLElement | null
+    const addEl = box?.querySelector('.bd__addbtn') as HTMLElement | null
+    setShownTags(
+      fitTagCount(box, els, addEl?.offsetWidth ?? 0, moreEl?.offsetWidth ?? MORE_BADGE_W)
+    )
+  }, [tags])
+
+  /* 宽度变化（窗口缩放、左右分栏、字体加载）都要重算。 */
+  useLayoutEffect(() => {
+    remeasure()
+    const box = tagboxRef.current
+    if (!box || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => remeasure())
+    ro.observe(box)
+    return () => ro.disconnect()
+  }, [remeasure])
+
+  /* 标签浮层打开时把焦点给输入框：用户点「＋」就是要打字。 */
+  useEffect(() => {
+    if (tagOpen) tagRef.current?.focus()
+  }, [tagOpen])
+
+  const cell = (
         <div className="bd__pcell bd__pcell--tags" ref={tagsCellRef}>
-          <span className="bd__pcell__k">{t('cf.board.fieldTags')}</span>
+          {!compact && <span className="bd__pcell__k">{t('cf.board.fieldTags')}</span>}
           <span className="bd__pcell__v">
             <div className="bd__tagbox" ref={tagboxRef}>
               {tags.map((tag, i) => {
@@ -583,32 +656,18 @@ export function BoardCardProps({
             </div>
           )}
         </div>
-        </div>
-      </div>
   )
+
+  return compact ? cell : <div className="bd__prow">{cell}</div>
 }
 
-/**
- * 指标卡：四个**只读**计数 / 派生数（停滞 / 子项完成 / 决策待确认 / 提交）。
- *
- * ## 为什么单独成块、不和属性表混在一起
- *
- * 这些是算出来的读数，不是能改的配置。放同一个网格里会让用户分不清「哪个能点」。
- * 做成卡片：白底、细边、圆角，格内 name 在上、大数字在下——一眼是「读数」。
- *
- * ## 停滞用 warning 色
- *
- * 停滞天数越久越是负向信号，用 `--warning` 橙；其余数字用正文色。
- * **不用 success 绿**：绿会让人读成「正常 / 已完成」，与「很久没动」正好相反。
- */
 export function BoardCardMetrics({
   staleDays,
   staleTitle,
   kidsSettled,
   kidsTotal,
   decisionsPending,
-  decisionsTotal,
-  commitsCount
+  decisionsTotal
 }: {
   staleDays: number
   /** 停滞卡片的 title 提示（含完整口径说明）。 */
@@ -617,45 +676,47 @@ export function BoardCardMetrics({
   kidsTotal: number
   decisionsPending: number
   decisionsTotal: number
-  commitsCount: number
 }): React.JSX.Element {
   const { t } = useI18n()
   return (
     <div className="bd__kpis">
-      <div className="bd__kpi">
-        <span className="bd__kpi__k">{t('cf.board.fieldStale')}</span>
-        {staleDays > 0 ? (
+      {/* **首屏只留「当前列」与必要异常。** 这一排原来有四格（停滞 / 子卡 / 决策 / 提交），
+          其中「0/0」「0」这类空读数每张卡都占一格：读者从「有没有事」变成「读四个数」。
+          现在：停滞只在真的停滞时出现（不再画一个「—」占位）；
+          子卡没有就说「未拆解」，不写 0/0；决策没有就整格不渲染；
+          提交数归「提交」页签（那里本来就有计数），首屏不再重复。 */}
+      {staleDays > 0 && (
+        <div className="bd__kpi">
+          <span className="bd__kpi__k">{t('cf.board.fieldStale')}</span>
           <span className="bd__kpi__n is-warn" title={staleTitle}>
             {staleDays}
             <span className="bd__kpi__u">{t('cf.board.unitDay')}</span>
           </span>
-        ) : (
-          <span className="bd__kpi__n is-muted" title={staleTitle}>
-            —
-          </span>
-        )}
-      </div>
+        </div>
+      )}
 
       <div className="bd__kpi">
         <span className="bd__kpi__k">{t('cf.board.metricKidsDone')}</span>
-        <span className="bd__kpi__n">
-          {kidsSettled}
-          <span className="bd__kpi__u">/ {kidsTotal}</span>
-        </span>
+        {kidsTotal > 0 ? (
+          <span className="bd__kpi__n">
+            {kidsSettled}
+            <span className="bd__kpi__u">/ {kidsTotal}</span>
+          </span>
+        ) : (
+          /* 没有子卡不是「完成了 0/0」，是「还没拆」。 */
+          <span className="bd__kpi__n is-muted">{t('cf.board.categoryNoKids')}</span>
+        )}
       </div>
 
-      <div className="bd__kpi">
-        <span className="bd__kpi__k">{t('cf.board.metricDecisionsPending')}</span>
-        <span className="bd__kpi__n">
-          {decisionsPending}
-          <span className="bd__kpi__u">/ {decisionsTotal}</span>
-        </span>
-      </div>
-
-      <div className="bd__kpi">
-        <span className="bd__kpi__k">{t('cf.board.commits')}</span>
-        <span className="bd__kpi__n">{commitsCount}</span>
-      </div>
+      {decisionsTotal > 0 && (
+        <div className="bd__kpi">
+          <span className="bd__kpi__k">{t('cf.board.metricDecisionsPending')}</span>
+          <span className="bd__kpi__n">
+            {decisionsPending}
+            <span className="bd__kpi__u">/ {decisionsTotal}</span>
+          </span>
+        </div>
+      )}
     </div>
   )
 }

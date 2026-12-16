@@ -14,7 +14,7 @@ import {
   FolderMinus,
   Globe,
   Check,
-  LayoutGrid,
+  Kanban,
   ListChecks,
   ListFilter,
   MessageCircle,
@@ -38,7 +38,7 @@ import {
 import { useI18n } from '../i18n/i18n'
 import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { ProfilePanel } from './ProfilePanel'
-import { ItemsOverviewPane, groupOverview } from './ItemsOverviewPane'
+import { ItemsOverviewPane } from './ItemsOverviewPane'
 import { useItemsOverview } from './use-items-overview'
 import {
   basename,
@@ -181,7 +181,7 @@ export function IconRail({
         aria-expanded={tab === 'board' && !boardFullWidth ? !boardSideCollapsed : undefined}
         onClick={() => onTab('board')}
       >
-        <LayoutGrid size={20} />
+        <Kanban size={20} />
       </button>
       <div className="cf-spacer" />
       <button
@@ -344,11 +344,9 @@ export function Rail({
     [sessionStates]
   )
   const overview = useItemsOverview(overviewView, anyStreaming)
-  /* 顶行与入口行显示的是「还没结束的事」：等你处理 + 进行中 + 停滞，不含最近完成。 */
-  const overviewCount = useMemo(
-    () => (overview.data ? groupOverview(overview.data, sessionStates).total : 0),
-    [overview.data, sessionStates]
-  )
+  /* 顶行与入口行的计数直接取主进程下发的 `badge`（等你处理 + 进行中，不含刚完成）：
+     口径在主进程算一份，界面不再自己按组数，免得两处给出两个数。 */
+  const overviewCount = overview.data?.badge ?? 0
   // 最后一个已归档对话被移回或删除：入口随之隐藏，自动回到对话列表。
   useEffect(() => {
     if (archiveView && archivedSessions.length === 0) setArchiveView(false)
@@ -801,7 +799,6 @@ export function Rail({
           <ItemsOverviewPane
             data={overview.data}
             failed={overview.failed}
-            sessionStates={sessionStates}
             onRetry={overview.reload}
             onOpenThread={(id) => {
               setOverviewView(false)

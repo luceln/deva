@@ -97,7 +97,9 @@ export const SESSIONS = [
     updatedAt: T0 - 3600000 * 3,
     personaId: 'persona-front',
     focusRoot: 'E:\\deva',
-    model: 'preview:deepseek-v4',
+    /* 这个会话故意指向一个**已被删掉的模型**：打开它，输入框贴片就是红的，点一下直接进
+       「模型总览」（预选失效行）。模型总览的两个入口要靠它才都能点出来。 */
+    model: 'anthropic:claude-sonnet-3-7',
     effort: 'high',
     archived: false
   },
@@ -124,7 +126,11 @@ export const SESSIONS = [
 ]
 
 /** 成员名单（挂在主会话上；成员会话本身不进 sessions，见 SessionMeta.members）。
- *  字段按 preload/index.ts:137 的 `MemberMeta`：sessionId / name / origin / personaId / root / duty。 */
+ *  字段按 preload/index.ts:137 的 `MemberMeta`：sessionId / name / origin / personaId / root / duty。
+ *
+ *  预览里放 5 位：够演示「全部 / 仅失效」筛选、多选、逐行指定，也够撞上窄窗滚动。
+ *  各自的模型不写在这里（MemberMeta 没有 model 字段），在 `MEMBER_SESSIONS` 里 —— 真机上
+ *  成员会话的模型就在它自己的会话文件里，模型总览读的是那个，不是名单。 */
 export const MEMBERS = [
   {
     sessionId: 'mem_preview_a',
@@ -141,6 +147,104 @@ export const MEMBERS = [
     personaId: 'persona-back',
     root: 'E:\\deva',
     duty: '主进程'
+  },
+  {
+    sessionId: 'mem_preview_design',
+    name: '设计',
+    origin: 'created' as const,
+    personaId: 'persona-front',
+    root: 'E:\\deva',
+    duty: '视觉与交互'
+  },
+  {
+    sessionId: 'mem_preview_qa',
+    name: '测试',
+    origin: 'created' as const,
+    personaId: 'persona-back',
+    root: 'E:\\deva',
+    duty: '用例与验收'
+  },
+  {
+    sessionId: 'mem_preview_docs',
+    name: '文档',
+    origin: 'mention' as const,
+    personaId: 'general',
+    root: null,
+    duty: '说明与变更记录'
+  }
+]
+
+/**
+ * 成员会话（`ChatSessionMeta` + `parentId`）。**不进左侧列表**（store 按 `parentId` 过滤），
+ * 但 `allSessions` 里有它们 —— 模型总览的「当前模型」列读的就是这里。
+ *
+ * 故意做成四种状态，好让预览一眼看到表格要处理的情形：
+ *  - `mem_preview_a`：正常可用模型（DeepSeek V4）。
+ *  - `mem_preview_b`：`model` 空串 = **跟随主对话**（副行写「实际使用 X」）。
+ *  - `mem_preview_design`：指向一个**已被删掉**的模型（`anthropic:claude-sonnet-3-7`）→ 失效。
+ *  - `mem_preview_qa`：一个**很长的自建模型名**（省略号 + 悬停看全名）。
+ *  - `mem_preview_docs`：服务商存在但**没填密钥**（`google`）→ 失效，原因与「模型被删」不同。
+ */
+export const MEMBER_SESSIONS = [
+  {
+    id: 'mem_preview_a',
+    title: '界面',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 600000,
+    personaId: 'persona-front',
+    focusRoot: 'E:\\deva',
+    model: 'preview:deepseek-v4',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
+  },
+  {
+    id: 'mem_preview_b',
+    title: '后端',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 900000,
+    personaId: 'persona-back',
+    focusRoot: 'E:\\deva',
+    model: '',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
+  },
+  {
+    id: 'mem_preview_design',
+    title: '设计',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 1200000,
+    personaId: 'persona-front',
+    focusRoot: 'E:\\deva',
+    model: 'anthropic:claude-sonnet-3-7',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
+  },
+  {
+    id: 'mem_preview_qa',
+    title: '测试',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 1500000,
+    personaId: 'persona-back',
+    focusRoot: 'E:\\deva',
+    model: 'qwen:qwen3-coder-480b-a35b-instruct-2025-09',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
+  },
+  {
+    id: 'mem_preview_docs',
+    title: '文档',
+    createdAt: T0 - 3600000 * 2,
+    updatedAt: T0 - 1800000,
+    personaId: 'general',
+    focusRoot: null,
+    model: 'google:gemini-2-5-pro',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_5'
   }
 ]
 
@@ -350,7 +454,7 @@ export const MESSAGES: Record<string, unknown[]> = {
           sessionTitle: '把导入失败文案统一口径'
         },
         /* D. 决策候选确认卡：AI 提议把决策入库到 #7。
-              **给三条**：一条时按设计不聚合（原样单卡），三条才走聚合卡，
+              **给三条**：一条时按设计不聚合（停靠区里渲染成单张 `ReqDecisionCard`），三条才走聚合卡，
               这样在真实会话流里能直接看到「批量确认」那张卡。 */
         {
           kind: 'reqdecision',
@@ -392,7 +496,8 @@ export const MESSAGES: Record<string, unknown[]> = {
           cardId: 'card_req_7'
         },
         /* D 单卡（不聚合的那一档）：同一张卡只提一条时 `batchDecisionsOf` 不聚合（阈值 `ds.length > 1`），
-           原样渲染单卡。专门用来验「驳回先展开一行理由框、展开后藏掉『确认入库』」这条路径——
+           由停靠区用 `singleDecisionBlocks` 挑出来、渲染成一张普通 `ReqDecisionCard`（不在消息流原位）。
+           专门用来验「驳回先展开一行理由框、展开后藏掉『确认入库』」这条路径——
            聚合卡走的是「全部否决」，批量场合刻意不弹理由框，两条路不能互相代替。
            挂 #91（决策留痕那张），与本会话里 #7 的聚合卡分开，互不影响。 */
         {
@@ -438,17 +543,72 @@ export const MESSAGES: Record<string, unknown[]> = {
           from: 'planned',
           to: 'building'
         },
-        /* F. 列推进确认卡：AI 要把 #92 从「方案确认」推进到「实现中」——这是跨质量门
-           （目标列 building），所以要人确认。依据给一句 AI 的推进理由。 */
+        /* F. 列推进确认卡（#51）：默认目标 planned 缺 confirmed 决策（证据门不齐，确认会被拒），
+           下拉改选 clarified 这一档就能通过——用来验 target 改选真的生效。 */
         {
           kind: 'reqadvance',
           id: 'reqadvance_preview_1',
-          cardId: 'card_req_scope',
-          seq: 92,
-          title: '导入面板的失败原因分三列显示',
-          from: 'planned',
-          to: 'building',
-          basis: '对照表与 48 条口径都已确认，验收判据也已齐，可以进实现。'
+          cardId: 'card_req_15',
+          seq: 15,
+          title: '记忆归纳期间被改动时不要覆盖用户的手改',
+          from: 'clarify',
+          to: 'planned',
+          basis: '这条只差确认一条方案决策；目标列可改选为「澄清确认」先落一步。',
+          gates: [
+            {
+              column: 'clarified',
+              ok: true,
+              evidence: ['没有未解决的一级评论'],
+              missing: []
+            },
+            {
+              column: 'planned',
+              ok: false,
+              evidence: [],
+              missing: ['还没有方案决策，至少需要 1 条 confirmed 决策']
+            }
+          ],
+          targets: [
+            {
+              to: 'clarified',
+              ok: true,
+              gates: [
+                { column: 'clarified', ok: true, evidence: ['没有未解决的一级评论'], missing: [] }
+              ]
+            },
+            {
+              to: 'planned',
+              ok: false,
+              gates: [
+                { column: 'clarified', ok: true, evidence: ['没有未解决的一级评论'], missing: [] },
+                {
+                  column: 'planned',
+                  ok: false,
+                  evidence: [],
+                  missing: ['还没有方案决策，至少需要 1 条 confirmed 决策']
+                }
+              ]
+            },
+            {
+              to: 'building',
+              ok: false,
+              gates: [
+                { column: 'clarified', ok: true, evidence: ['没有未解决的一级评论'], missing: [] },
+                {
+                  column: 'planned',
+                  ok: false,
+                  evidence: [],
+                  missing: ['还没有方案决策，至少需要 1 条 confirmed 决策']
+                },
+                {
+                  column: 'building',
+                  ok: false,
+                  evidence: [],
+                  missing: ['还没有方案决策，至少需要 1 条 confirmed 决策']
+                }
+              ]
+            }
+          ]
         },
         /* G 结项提议卡：结项在会话里完成（不再有独立结项屏），四组候选可逐条改、确认后走 IPC 入库。
            三态各一条，用 `groups` 是否为空 + 有无 `error` 区分（见 ReqCloseoutCard 注释）：
@@ -661,10 +821,14 @@ export const CONFIG = {
   models: {
     /* 已配置可用模型（让 `hasUsableModel()` 为真、`needModelSetup` 为假）：
        预览里不再出现「接入一个 AI 模型」引导卡，但卡片本身与演示数据原样保留。
-       借用种子里的 `deepseek` 服务商（同名会被已保存配置覆盖，不会重复）。 */
+       借用种子里的 `deepseek` 服务商（同名会被已保存配置覆盖，不会重复）。
+
+       **模型总览的预览需要几家不同的服务商**（`cf.modelRoster`）：候选里要有正常的、
+       有长名的、以及一个「没填密钥」的（它的模型列出来但不可选）。
+       `preview` 就是种子会话引用的那家（`preview:deepseek-v4`），加上它后演示会话不再是失效态。 */
     providers: [
       {
-        id: 'deepseek',
+        id: 'preview',
         name: 'DeepSeek',
         kind: 'official',
         purpose: 'llm',
@@ -673,10 +837,72 @@ export const CONFIG = {
         apiHost: 'https://api.deepseek.com',
         docUrl: 'https://platform.deepseek.com/api_keys',
         enabled: true,
+        models: [
+          { id: 'deepseek-v4', name: 'DeepSeek V4', enabled: true },
+          { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', enabled: true }
+        ]
+      },
+      {
+        id: 'anthropic',
+        name: 'Anthropic',
+        kind: 'official',
+        purpose: 'llm',
+        accent: '#c96442',
+        adapter: 'anthropic',
+        apiHost: 'https://api.anthropic.com',
+        enabled: true,
+        models: [
+          { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', enabled: true },
+          { id: 'claude-haiku-4', name: 'Claude Haiku 4', enabled: true }
+        ]
+      },
+      {
+        /* 自建服务：模型名很长，专门验「省略号 + 悬停看全名」在 240px 列里不塌。 */
+        id: 'qwen',
+        name: '自建服务',
+        kind: 'custom',
+        purpose: 'llm',
+        accent: '#8e4ec6',
+        adapter: 'openai',
+        apiHost: 'http://127.0.0.1:8080/v1',
+        enabled: true,
+        models: [
+          {
+            id: 'qwen3-coder-480b-a35b-instruct-2025-09',
+            name: 'Qwen3-Coder-480B-A35B-Instruct-2025-09-Optimized',
+            enabled: true
+          }
+        ]
+      },
+      {
+        id: 'deepseek',
+        name: 'DeepSeek（旧）',
+        kind: 'official',
+        purpose: 'llm',
+        accent: '#4d6bfe',
+        adapter: 'openai',
+        apiHost: 'https://api.deepseek.com',
+        docUrl: 'https://platform.deepseek.com/api_keys',
+        enabled: true,
         models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat', enabled: true }]
+      },
+      {
+        /* 没填密钥的服务商：候选里列出来但不可选，写明原因（不静默删掉）。 */
+        id: 'google',
+        name: 'Google',
+        kind: 'official',
+        purpose: 'llm',
+        accent: '#2f6fdb',
+        adapter: 'openai',
+        apiHost: 'https://generativelanguage.googleapis.com',
+        enabled: true,
+        models: [{ id: 'gemini-2-5-pro', name: 'Gemini 2.5 Pro', enabled: true }]
       }
     ],
-    activeModelId: null,
+    /* 「最近使用的模型」= 新对话没选模型时的默认。种子给一个真实值：
+       模型总览里 `model` 为空串的行（跟随默认）要能写出「实际使用 X」，否则那一格只有「跟随默认」四个字，
+       看不出到底会用哪个。 */
+    activeModelId: 'preview:deepseek-v4',
     activeEffort: 'default'
   }
 }

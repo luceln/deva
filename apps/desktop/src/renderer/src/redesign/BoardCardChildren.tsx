@@ -22,8 +22,11 @@
  * 展开态是**每张父卡各自的**，且要在「切屏回来还在」时保住。放在 `BoardCardView` 的
  * 上层（`BoardColumnView`）会随列重渲染丢失，所以用 `Set<cardId>` 存在 `BoardPane`。
  */
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Check, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
+import { useAnchoredPopover } from './use-anchored-popover'
 import { fill } from './shell-common'
 import type { BoardCardFull as BoardCard } from './board-api'
 
@@ -87,15 +90,25 @@ function stateLabel(s: ChildState, t: ReturnType<typeof useI18n>['t']): string {
  *  否则两处各写一套，形状与术语迟早分叉。
  *
  *  `showSeq`：详情页「子项」里每行标题前显示 `#seq`，一眼看出是哪张卡（卡面窄列不显示，
- *  免得 160px 里把标题挤没——复用同一行、只多一个可选开关）。 */
+ *  免得 160px 里把标题挤没——复用同一行、只多一个可选开关）。
+ *
+ *  `onSetState` / `onSetShelved` **有值才渲染行内动作**：卡面（窄列）不传，详情页传。
+ *  这不是「同一行两种画法」，是「同一行按容器宽度给不给入口」——160px 里再加两个下拉
+ *  会把标题压没（B7 那条硬约束）。 */
 export function ChildRow({
   card,
   onOpen,
-  showSeq = false
+  showSeq = false,
+  onSetState,
+  onSetShelved
 }: {
   card: BoardCard
   onOpen: (id: string) => void
   showSeq?: boolean
+  /** 改这张子卡的状态。不传 = 不渲染状态菜单（卡面窄列）。 */
+  onSetState?: (id: string, state: ChildState) => void
+  /** 搁置 / 解冻这张子卡。不传 = 不渲染按钮。 */
+  onSetShelved?: (id: string, shelved: boolean) => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const s = (card.childState ?? 'pending') as ChildState
@@ -105,13 +118,12 @@ export function ChildRow({
      实测 200px 的行里「已搁置（原：已完成）」占 110px，把标题压到 72px
      （正常行标题有 149px），子卡名几乎看不出是哪一块。状态词是这一行里最该短的，
      原状态是**次要信息**，悬停能看到就够；用户真要追究"原来是什么"，开详情页更合适。 */
-  const stateText = s === undefined ? t('cf.board.kidPending') : stateLabel(s, t)
+  const stateText = stateLabel(s, t)
   const label = card.shelvedAt ? t('cf.board.kidShelved') : stateText
-  const hint = card.shelvedAt
-    ? fill(t('cf.board.kidShelvedFrom'), { state: stateText })
-    : undefined
+  const hint = card.shelvedAt ? fill(t('cf.board.kidShelvedFrom'), { state: stateText }) : undefined
+  const shelved = !!card.shelvedAt
   return (
-    <div className={`${stateClass(s)}${card.shelvedAt ? ' is-shelved' : ''}`}>
+    <div className={`${stateClass(s)}${shelved ? ' is-shelved' : ''}`}>
       <button
         type="button"
         className="bd__kidtitle"
@@ -131,6 +143,9 @@ export function ChildRow({
         )}
         {card.title}
       </button>
+      {/* 行内动作：只在详情页出现（卡面不传回调）。放 `order: -1` 之后、状态词之前，
+          视觉上是「（入口）状态 标题」，与状态列左对齐的版式一致。 */}
+      <KidStateActions card={card} onSetState={onSetState} onSetShelved={onSetShelved} />
       <span className="bd__kidstate" title={hint}>
         {label}
       </span>
@@ -139,9 +154,140 @@ export function ChildRow({
 }
 
 /**
+ * 子卡行内动作（改状态 / 搁置）。`ChildRow` 与归类详情子卡列表共用一份：
+ * 状态菜单的浮层、已搁置时禁改状态的口径只写一处。
+ */
+export function KidStateActions({
+  card,
+  onSetState,
+  onSetShelved
+}: {
+  card: BoardCard
+  onSetState?: (id: string, state: ChildState) => void
+  onSetShelved?: (id: string, shelved: boolean) => void
+}): React.JSX.Element | null {
+  const { t } = useI18n()
+  const s = (card.childState ?? 'pending') as ChildState
+  const shelved = !!card.shelvedAt
+  const [menuOpen, setMenuOpen] = useState(false)
+  /* 浮层锚点是**按钮本身**（`useAnchoredPopover` 收 HTMLElement）：它自己量位置、
+     自己管点外关闭与 Esc，不必在这里再算坐标。 */
+  const btnRef = useRef<HTMLButtonElement | null>(null)
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  /* 搁置中的卡**不许改状态**（`board-child.ts:78` 同口径），所以菜单入口直接不出现——
+     让用户点开再被拒，不如一开始就不给。 */
+  const canSetState = !!onSetState && !shelved
+  if (!canSetState && !onSetShelved) return null
+  return (
+    <span className="bd__kidacts">
+      {canSetState && (
+        <button
+          ref={btnRef}
+          type="button"
+          className="btn btn--sm btn--ghost bd__kidact"
+          onClick={(e) => {
+            e.stopPropagation()
+            if (!btnRef.current) return
+            setMenuAnchor(btnRef.current)
+            setMenuOpen(true)
+          }}
+          title={t('cf.board.kidStateMenu')}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+        >
+          <ChevronDown size={12} aria-hidden />
+        </button>
+      )}
+      {onSetShelved && (
+        <button
+          type="button"
+          className="btn btn--sm btn--ghost bd__kidact"
+          onClick={(e) => {
+            e.stopPropagation()
+            onSetShelved(card.id, !shelved)
+          }}
+        >
+          {shelved ? t('cf.board.kidUnshelve') : t('cf.board.kidShelve')}
+        </button>
+      )}
+      {menuOpen && menuAnchor && (
+        <KidStateMenu
+          anchor={menuAnchor}
+          current={s}
+          onPick={(state) => {
+            setMenuOpen(false)
+            onSetState?.(card.id, state)
+          }}
+          onClose={() => setMenuOpen(false)}
+        />
+      )}
+    </span>
+  )
+}
+
+/**
+ * 子卡状态菜单（四态单选）。
+ *
+ * **复用卡面的一整套浮层做法**（`.select-menu` + `createPortal` + `useAnchoredPopover`）：
+ * 子卡行在滚动容器里，`absolute` 会被容器的 `overflow` 裁掉；而且同一个屏幕上已经有两个
+ * 长得一样的浮层了（卡菜单、「更多标签」），再造第三种外观只会让人以为是别的控件。
+ *
+ * **四态全列、当前那项打勾**：用户看的是「这张卡在四档里的哪一档」，
+ * 只列「能去的那几档」会让这份菜单读起来像残缺的选择器。
+ */
+function KidStateMenu({
+  anchor,
+  current,
+  onPick,
+  onClose
+}: {
+  anchor: HTMLElement
+  current: ChildState
+  onPick: (s: ChildState) => void
+  onClose: () => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const { ref, pos } = useAnchoredPopover(anchor, onClose, true)
+  const states: ChildState[] = ['pending', 'doing', 'done', 'dropped']
+  return createPortal(
+    <div
+      ref={ref}
+      className="select-menu bd__cardmenu"
+      role="menu"
+      style={{ position: 'fixed', top: pos.top, left: pos.left }}
+    >
+      {states.map((s) => (
+        <button
+          key={s}
+          type="button"
+          role="menuitemradio"
+          aria-checked={s === current}
+          className="bd__cardmenu__item"
+          onClick={() => {
+            onClose()
+            onPick(s)
+          }}
+        >
+          <span className="bd__kidmenustate">{stateLabel(s, t)}</span>
+          {s === current && <Check size={13} aria-hidden />}
+        </button>
+      ))}
+    </div>,
+    document.body
+  )
+}
+
+/**
  * 折叠条 + 展开列表。
  *
- * `open` 由上层持有（每张父卡各自一份），这里只负责显示与派发。
+ * ⚠️ **当前没有使用方**（Deva-36）：卡面不再挂子卡折叠条——归类不进列、子卡自己进列，
+ * 同一批卡不能既在列里又挂在别的卡上。子卡明细统一在详情页的「子卡」页签里，
+ * 那里用的是本文件的 `ChildRow` / `childStats`。
+ * 保留这个组件是因为「归类卡面上看一眼名下有什么」仍是可预期要回来的需求，
+ * 但**它的展开态已从 `BoardPane` 撤掉**（`openKids` 现在没有任何消费方）。
+ * 真要用之前先想清楚：它一回来就会和列里的子卡重复显示。
+ *
+ * `open` 由上层持有（每张卡各自一份），这里只负责显示与派发。
  */
 export function BoardCardChildren({
   children,

@@ -88,12 +88,16 @@ function writeHome(cards) {
   }, null, 2))
 }
 
-/** 齐备：五样都有（这样父卡以外的卡不该有缺口）。 */
+/** 齐备：五样都有（这样父卡以外的卡不该有缺口）。#51 结项条件也要齐：build / cr / verify 三阶段里程碑。 */
 const FULL = {
   decisions: [{ id: 'd0', conclusion: '定了', reason: '因为 X', scope: 'main', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: Date.now() - DAY }],
   verifications: [{ id: 'v0', title: '用例', category: 'positive', result: 'pass', createdAt: Date.now() - DAY, runs: [] }],
   commits: [{ sha: 'abcdef1234', message: 'feat: x', at: Date.now() - DAY }],
-  milestones: [{ id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' }]
+  milestones: [
+    { id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' },
+    { id: 'm1', at: Date.now() - DAY, stage: 'cr', title: 'CR 完成' },
+    { id: 'm2', at: Date.now() - DAY, stage: 'verify', title: '验收通过' }
+  ]
 }
 
 /* ── 区块落后（区块级「多久没动」）用的一组现成块 ──────────────────────────────

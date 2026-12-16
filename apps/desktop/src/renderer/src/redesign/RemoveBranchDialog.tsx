@@ -14,7 +14,7 @@ import { useI18n } from '../i18n/i18n'
  * 所以这里自绘一个：**安全键（保留分支）拿 `autoFocus`**，破坏性键是次要样式、需要 Tab 过去才按得到。
  * 不给 `DialogProvider` 加开关是有意的：它在 `components/`（原版目录），改动会波及全 app 每一个
  * 确认框的键盘习惯，为这一个场景不值当。`redesign/` 里自绘 `Modal` 已有先例
- * （`ModelSwapDialog` / `RewindModal` / `GitWidget`）。
+ * （`ModelRosterDialog` / `RewindModal` / `GitWidget`）。
  *
  * ## 三个出口都指向「保留」
  *

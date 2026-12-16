@@ -118,6 +118,16 @@ export type DispatchOutcome =
 /** 各轮累计在等用户处置（作答 / 批准计划 / 挂载工作区）上的毫秒数：回合耗时要把它扣掉。轮结束即删。 */
 export const turnWaitMs = new Map<string, number>()
 
+/**
+ * 本轮用户的**原话摘要**（`startTurn` 暂存，`runTurn` 收尾取用；轮结束即删）。
+ *
+ * 为什么存在：总览「进行中」要让刚发生的动作浮上来，光有「在跑」不够——用户要知道「这一轮在做什么」。
+ * 取用户原话（截断）就是最便宜的那句说明，不调模型、不做意图识别（#59 定案）。
+ * 定时任务（`trigger: 'schedule'`）的原话是任务 prompt，不代表用户在推进某件事 → 不暂存；旁路
+ * 调 `runTurn` 的（后台通知唤醒等）也没有原话，取不到就是空串。
+ */
+export const turnUserTexts = new Map<string, string>()
+
 /** 等用户处置的那段时间记到所属轮次上（见 turnWaitMs）。 */
 export function timedWait<T>(turnId: string, wait: Promise<T>): Promise<T> {
   const t0 = Date.now()

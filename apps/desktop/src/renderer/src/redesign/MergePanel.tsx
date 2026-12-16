@@ -24,7 +24,7 @@
  */
 
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Check, ExternalLink, FolderSearch, Loader2, Terminal, XCircle } from 'lucide-react'
+import { TriangleAlert, Check, ExternalLink, FolderSearch, Loader2, Terminal, XCircle } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import type { MergeCheck, MergeResult, WorktreeListItem } from '../../../shared/worktree-protocol'
@@ -430,7 +430,7 @@ export function MergePanel({ view, onClose, onMerged }: Props): React.JSX.Elemen
               setResult(null)
             }}
           >
-            <AlertTriangle size={13} />
+            <TriangleAlert size={13} />
             {t('cf.wt.merge.abortMerge')}
           </button>
           <button

@@ -20,6 +20,7 @@ import type {
   ChatSetFocusRequest,
   ChatModelSwapApplyRequest,
   ChatModelSwapScanRequest,
+  ChatMemberModelAutonomySetRequest,
   ChatRenameSessionRequest,
   ChatRemoteChange,
   DisplayMessage,
@@ -44,6 +45,8 @@ import { importApi } from './import'
 import { backupApi } from './backup'
 import { worktreeApi } from './worktree'
 import type {
+  BoardAdvancePreview,
+  BoardAdvanceResult,
   BoardCard,
   BoardCardCreate,
   BoardCardDetailPatch,
@@ -63,6 +66,7 @@ import type {
   BoardProjectUpdate,
   BoardQueueState,
   BoardSettings,
+  BoardTestGateState,
   BoardWriteResult
 } from '../shared/board-protocol'
 /**
@@ -942,6 +946,15 @@ const api = {
      */
     applyModelSwap: (req: ChatModelSwapApplyRequest): Promise<ModelSwapResult | { error: string }> =>
       ipcRenderer.invoke('chat:model-swap-apply', req),
+    /** #44：本对话是否已授权 AI 自主切换成员模型（默认关闭）。只读，界面据此显示开关状态。 */
+    memberModelAutonomyGet: (mainId: string): Promise<boolean> =>
+      ipcRenderer.invoke('chat:member-model-autonomy-get', { mainId }),
+    /**
+     * #44：开关「允许 AI 自主切换成员模型」。只改授权布尔、不触发任何换模；关闭不回滚已换的模型。
+     * ok=false 表示没落盘（内存已回滚），界面应提示稍后重试。
+     */
+    memberModelAutonomySet: (req: ChatMemberModelAutonomySetRequest): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('chat:member-model-autonomy-set', req),
     /** 切换本对话思考等级并立即落库（不等下一次发送）。 */
     setEffort: (req: ChatSetEffortRequest): Promise<{ ok: true }> =>
       ipcRenderer.invoke('chat:set-effort', req),
@@ -1320,6 +1333,31 @@ const api = {
     ): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:set-column', cardId, column, dragged),
     /**
+     * 推进预检（#51，只读，不写板）：返回当前卡的逐门证据（`gates`）、所有 `> 当前列` 的
+     * 合法目标（`targets`）与 `maxReachable`；传 `to` 时附带该目标的 `gatesOk`。
+     * 归类卡 / 已结项 / 回收站卡返回 `ok:false` 与 `message`。
+     */
+    advanceCheck: (cardId: string, to?: BoardColumn): Promise<BoardAdvancePreview> =>
+      ipcRenderer.invoke('taskboard:advance-check', cardId, to),
+    /**
+     * 测试门只读视图（#58）：卡上的测试命令、最近一次检查结果与当前判定（未跑过 / 已过期 /
+     * 未通过等都体现在 `gate.reason` 与 `gate.message`）。只读，不运行测试、不写卡。
+     * 卡不存在返回 null。
+     */
+    testGateState: (cardId: string): Promise<BoardTestGateState | null> =>
+      ipcRenderer.invoke('taskboard:test-gate-state', cardId),
+    /**
+     * 人类带缺口强推（#51）：界面先展示缺口，用户确认后再调。
+     * 服务层走同一 `advanceCard` 入口（caller 恒为人类），把这次缺口写进一条系统记录
+     * （`systemNote: 'advance-force'`）并一次性落盘。证据齐时与普通推进等价。
+     */
+    advanceForce: (
+      cardId: string,
+      column: BoardColumn,
+      dragged = false
+    ): Promise<BoardAdvanceResult> =>
+      ipcRenderer.invoke('taskboard:advance-force', cardId, column, dragged),
+    /**
      * 换列 + 记一条退回依据，**一次落盘、一次广播**。
      *
      * 界面「按建议退回」用它替代原先的 `addComment` + `setColumn` 两次调用：
@@ -1401,6 +1439,33 @@ const api = {
     /** 结项：写 4 项 + closedAt（时刻由主进程铸），此后这张卡从列表与广播里消失。 */
     closeout: (cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:closeout', cardId, values),
+    /**
+     * 改子卡状态 / 搁置（#36）。`state` 与 `shelved` 二选一：都给或都缺会被主进程拒（`invalid`）。
+     *
+     * 通道 `taskboard:child-state`，服务层是 `board-child.ts` 的 `setChildState` / `setChildShelved`。
+     * 返回的 `card` 是改后的卡（失败时 `message` 就是给人看的那句理由）。
+     */
+    childState: (arg: {
+      cardId: string
+      state?: 'pending' | 'doing' | 'done' | 'dropped'
+      shelved?: boolean
+    }): Promise<BoardWriteResult<BoardCard>> => ipcRenderer.invoke('taskboard:child-state', arg),
+    /**
+     * 改归属（#36）：把一张卡挂到某个归类下，或从归类里摘出来（`parentId: null`）。
+     *
+     * 通道 `taskboard:assign-child`，服务层是 `board-child.ts` 的 `assignChild`。
+     * 校验（只准一层 / 草稿归类不收 / 跨项目不收 / 自己是归类不能再挂）都在服务层，界面不必预判。
+     */
+    assignChild: (arg: {
+      cardId: string
+      parentId?: string | null
+    }): Promise<BoardWriteResult<BoardCard>> => ipcRenderer.invoke('taskboard:assign-child', arg),
+    /** #57 误挂纠正：列出某会话待确认的提议（只读，不写板）。 */
+    correctionList: (sessionId: string): Promise<unknown[]> =>
+      ipcRenderer.invoke('taskboard:correction-list', sessionId),
+    /** #57 误挂纠正：用户确认后执行迁移（服务层复核 revision，原子搬运）。 */
+    correctionConfirm: (proposalId: string): Promise<unknown> =>
+      ipcRenderer.invoke('taskboard:correction-confirm', proposalId),
     /**
      * 打开这张卡的**结项对话**（不再有全屏结项页 / AI 候选通道）。
      *
@@ -1527,7 +1592,7 @@ const api = {
    * 没有 `onChanged`：这条通道只读、主进程不广播，何时重取由界面自己定（切回总览、回合结束时）。
    */
   items: {
-    /** 一次拿到：各会话当前清单 + 看板未结卡 + 最近结项（`staleDays` 天以内）。 */
+    /** 一次拿到：最近 7 天有活动的看板卡 / 会话 / 待决请求，主进程已切好三组（等你处理 / 进行中 / 刚完成）。 */
     overview: (): Promise<ItemsOverview> => ipcRenderer.invoke('items:overview')
   },
   /**

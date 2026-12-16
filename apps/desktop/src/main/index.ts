@@ -587,7 +587,7 @@ if (!app.requestSingleInstanceLock()) {
   // 与 tasks 分开两个命名空间：`tasks:` 已被定时任务占满，看板一律 `taskboard:`。
   registerBoardIpc(() => mainWindow)
 
-  // 事项总览（只读聚合：各会话在推的清单 + 看板未结卡 + 最近结项）。不落盘、不广播，见 services/items-overview.ts
+  // 事项总览（只读聚合：最近 7 天有活动的卡 / 会话 / 待决请求，主进程已切好三组）。不落盘、不广播，见 services/items-overview.ts
   registerItemsOverviewIpc()
 
   // 检查更新（设置 → 关于；只在用户点按钮时检查，Windows exe 安装的可应用内下载并覆盖安装）
