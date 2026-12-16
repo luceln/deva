@@ -34,6 +34,11 @@ const { execFileSync } = require('child_process')
 
 const EXEMPT_TYPES = new Set(['chore', 'docs', 'style', 'ci', 'build', 'refactor'])
 
+/* 本仓作者：只有这些邮箱写的提交才要求卡号。上游作者（sqfcyily / sqfcy 等）历史提交
+ * 本来就没有 `Deva-N`，回灌上游后 `--range` 会把它们逐条重审，与本地 hook 的判定分叉。
+ * 跳过它们不是放过，而是不替上游的提交补我们的规则。 */
+const OWN_AUTHORS = new Set(['luceln@qq.com'])
+
 /* 与 board-commit-parse.ts 的 CARD_SEQ_MAX 同值；理由见那边的注释（hook 读不到 board.json，
  * 只做范围校验，不做存在性校验）。 */
 const CARD_SEQ_MAX = 99999
@@ -156,6 +161,18 @@ function runRange(before, after) {
     } catch {
       /* 对象不存在（浅克隆）——打印出来，别静默 */
       console.log(`SKIP ${sha.slice(0, 8)} 取不到提交信息（浅克隆？请在 checkout 用 fetch-depth: 0）`)
+      continue
+    }
+    /* 上游作者的提交不按本仓卡号规则校验：它们不是本仓写的，回灌上游时会被整段拉进
+     * `before..after`。不跳过的话，合并上游的推送必红（本地 hook 却从没查过它们）。 */
+    let author = ''
+    try {
+      author = git(['log', '-1', '--format=%ae', sha])
+    } catch {
+      /* 取不到作者就当本仓提交处理，宁可多查一条也别静默放过 */
+    }
+    if (author && !OWN_AUTHORS.has(author.toLowerCase())) {
+      console.log(`PASS ${sha.slice(0, 8)} 上游作者的提交，不按本仓卡号规则校验（${author}）`)
       continue
     }
     const r = checkMessage(msg)
