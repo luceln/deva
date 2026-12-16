@@ -352,28 +352,3 @@ function WorkspaceEmpty({ icon, title, hint, action }: {
     </div>
   )
 }
-
-/** 让同一详情实例在检查栏与整页间切换，页签、编辑缓冲与滚动不因展开而重建。 */
-export function BoardDetailSurface({ children, inspection, cardId }: {
-  children: React.ReactNode
-  inspection: boolean
-  cardId: string
-}): React.JSX.Element {
-  const { t } = useI18n()
-  const ref = useRef<HTMLElement>(null)
-  useEffect(() => {
-    const scroll = ref.current?.querySelector('.bd__dtabs')
-    if (scroll) scroll.scrollTop = 0
-  }, [cardId])
-  return (
-    <section
-      ref={ref}
-      className={`bd-workspace__detail${inspection ? ' is-inspection' : ''}`}
-      role={inspection ? 'group' : 'region'}
-      aria-modal={inspection ? false : undefined}
-      aria-label={t(inspection ? 'cf.board.inspectionRegion' : 'cf.board.detailRegion')}
-    >
-      {children}
-    </section>
-  )
-}
