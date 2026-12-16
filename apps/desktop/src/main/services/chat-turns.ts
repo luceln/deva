@@ -91,6 +91,7 @@ import {
 import {
   activeTurns,
   turnWaitMs,
+  turnUserTexts,
   clearAskMainUsed,
   recordTurnDuration,
   busySessions,
@@ -492,6 +493,16 @@ export async function runTurn(
         if (p.type === 'text' && p.text.trim() !== '') return true
         if (p.type === 'tool_use') return true
       }
+    }
+    return false
+  }
+
+  // #59：本轮**调过工具**（任意 assistant 消息里含 tool_use）。收尾据此决定要不要刷新会话的最近活动时间。
+  const turnUsedTools = (): boolean => {
+    for (let i = turnStart; i < history.length; i++) {
+      const m = history[i]
+      if (m.role !== 'assistant' || typeof m.content === 'string') continue
+      if (m.content.some((p) => p.type === 'tool_use')) return true
     }
     return false
   }
@@ -910,8 +921,16 @@ export async function runTurn(
     // notices 未新增），跳过 saveProject 同时省掉一次无意义的整文件重写。
     if (!blockedBeforeStart) {
       session.updatedAt = Date.now()
+      // #59：本轮**调过工具**才算「有动作」——刷会话的最近活动时间与当时用户原话摘要（总览用它让刚发生的
+      // 动作浮上来）。纯聊天的普通问答不刷新这次活动时间，免得每个问答都算「在推进」。
+      if (turnUsedTools()) {
+        session.lastActivityAt = Date.now()
+        const said = turnUserTexts.get(turnId)
+        if (said) session.lastActivityText = said
+      }
       saveProject(sessionId)
     }
+    turnUserTexts.delete(turnId)
     busySessions.delete(sessionId)
     busySince.delete(sessionId)
     /*
@@ -1271,6 +1290,9 @@ async function startTurn(
   saveProject(sessionId)
 
   const turnId = genId('turn')
+  /* 本轮用户原话摘要（截断，见 `deriveTitle` 同口径）：总览「进行中」要让刚发生的动作浮上来，
+     用它给会话标一句「在做什么」。定时任务不暂存（那是任务 prompt，不是用户在推进的事）。 */
+  if (trigger !== 'schedule') turnUserTexts.set(turnId, deriveTitle(text))
   emitTurnStart(turnId, sessionId, history)
   const done = runTurn(sessionId, turnId, model, workspaceRoot, trigger)
   return { turnId, done }

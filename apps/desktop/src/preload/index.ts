@@ -1592,7 +1592,7 @@ const api = {
    * 没有 `onChanged`：这条通道只读、主进程不广播，何时重取由界面自己定（切回总览、回合结束时）。
    */
   items: {
-    /** 一次拿到：各会话当前清单 + 看板未结卡 + 最近结项（`staleDays` 天以内）。 */
+    /** 一次拿到：最近 7 天有活动的看板卡 / 会话 / 待决请求，主进程已切好三组（等你处理 / 进行中 / 刚完成）。 */
     overview: (): Promise<ItemsOverview> => ipcRenderer.invoke('items:overview')
   },
   /**
