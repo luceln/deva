@@ -40,8 +40,8 @@ const NOTICE_TEXT: Record<string, string> = {
 }
 
 /**
- * 展示投影 → 手机端消息。助手的一轮按段拆开：两次工具调用之间写的话是一段（一个气泡），交付的文件、提示、处理过的
- * 交互卡的回执跟在它出现的位置；进行中插入的消息拆成一条用户消息排在中间。什么都不剩的返回空数组。
+ * 展示投影 → 手机端消息。助手的一轮只留最后那段正文（工作过程见 endReply），交付的文件、提示、处理过的交互卡的回执
+ * 跟在它出现的位置；进行中插入的消息拆成一条用户消息排在中间。什么都不剩的返回空数组。
  * running = 这是进行中的那一轮：还没处理的计划在投影里和「审阅已结束」长得一样（都没有决定），这时不出回执。
  */
 export function toWebMessages(m: DisplayMessage, index: number, running = false): WebMessage[] {
@@ -64,9 +64,24 @@ export function toWebMessages(m: DisplayMessage, index: number, running = false)
     texts = []
     if (text) parts.push({ k: 'text', text })
   }
+
+  /** 只留最后那段正文，其余旁白丢掉（交付的文件、提示、回执照看）。 */
+  const keepLastText = (list: WebPart[]): WebPart[] => {
+    const keep = list.map((p) => p.k).lastIndexOf('text')
+    return list.filter((p, i) => p.k !== 'text' || i === keep)
+  }
+
+  /**
+   * 收尾这一段回复：只留最后那段正文，之前的旁白都是工作过程，不显示（见 WebMessage 的注释）。
+   *
+   * 进行中也一样：手机每收到一次推送都把这一轮重新归约一遍，写出新的一段就替换掉上一段（像电脑端的思考行）。
+   * 已经结束的那一轮，最后那段就是最终回复；若最后一次工具调用之后一句话都没写（中断在工具调用上、
+   * 只交付了文件），留的就是中断前那段旁白，别把仅有的内容也藏掉。交付的文件、提示、回执照看。
+   */
   const endReply = (last: boolean): void => {
     endText()
-    if (parts.length) out.push({ id: id(), role: 'assistant', parts, durationMs: last ? m.durationMs : undefined })
+    const next = keepLastText(parts)
+    if (next.length) out.push({ id: id(), role: 'assistant', parts: next, durationMs: last ? m.durationMs : undefined })
     parts = []
   }
   const note = (text: string): void => {

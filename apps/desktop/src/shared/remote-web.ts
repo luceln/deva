@@ -139,11 +139,17 @@ export interface WebReceipt {
 }
 
 /** 一条助手回复里的内容：一段正文、一个交付的文件、一行提示（已停止、出错等）、一行回执，按出现的先后排列。 */
-export type WebPart = { k: 'text'; text: string } | { k: 'file'; file: WebDelivered } | { k: 'note'; text: string } | WebReceipt
+export type WebPart =
+  | { k: 'text'; text: string }
+  | { k: 'file'; file: WebDelivered }
+  | { k: 'note'; text: string }
+  | WebReceipt
 
 /**
  * 对话里的一条消息（由电脑端的展示投影归约而来：只有正文，工具调用与过程不下发）。
- * 助手的一轮里每段正文（两次工具调用之间写的话）是一个 text 部分，手机上各自一个气泡；
+ * 助手的一轮只留最后那段正文（最终回复）——最后一次工具调用之前的旁白属于工作过程，不下发；
+ * 若最后一次工具调用之后一句话都没写（中断在工具调用上、只交付了文件），留最后那段旁白，别把仅有的内容藏掉。
+ * 这样进行中每次推送过来都是「最新那段」替换掉上一段，回合结束时自动只剩结论。
  * 进行中插入的消息拆成一条用户消息，排在它送达的位置。
  * id = 在展示投影里的序号；同一序号拆出的第 2、3 … 条记为「序号.1」「序号.2」，Number(id) 仍可比较先后。
  */
