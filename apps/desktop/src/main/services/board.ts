@@ -71,6 +71,7 @@ export const BOARD_GUIDE = [
   '- 拆卡：board_create 传 parentId 建子卡（继承父卡的项目与列，初始 pending，排在现有子卡末尾，只准一层）。子卡也是独立工作项、同样进列按 column 推进（建时先继承父卡的列），进度用 board_child_state 推进；不进列的是归类本身。',
   '- seq 是全局唯一编号（#N），跨项目列卡时一定看项目名：#7 在不同项目里是不同的卡。',
   '- 卡的产出物是**提交**（commits），不是产物文件；board_link_commit 把提交挂到卡上。',
+  '- 测试门（#58）：卡上可用 board_set_test_command 设置测试命令（清空传 null）。配了命令后，board_link_commit 挂提交与结项前由服务层在当前 HEAD 自动跑一次：只认退出码 0，失败 / 超时 / 命令或 HEAD 变了旧结果过期都会拒绝并回灌 stdout/stderr 尾部；修到测试通过再重试。命令不经 shell 执行（不支持管道 / 重定向 / && / ;，复合逻辑写进 npm 脚本）；未配命令的卡直接放行，旧卡不用补命令。',
   '- 验收用 board_verify 记（**结论由你写，界面只读**，用户发现问题会在评论里说）。按用例维度记：同一个 title 再写一次＝重跑，上一次的结论自动进 history。跑过就写 pass、没跑写 pending、跑失败写 fail 并在 evidence 里放真实输出——这条账是给用户看的，谎报只会让人以为验过了。',
   '- 每次交付 / 推进后要补的留痕清单（**回合收尾会替你查一遍缺口、以及「哪一块多久没动」，但那要等用户下一次开口才带进来，别拿它当兜底**）：① 决策——方案定了就用 board_propose_decision 记一条，reason 写清为什么选它；② 里程碑——往前换列已自动回刷一条，需要「为什么 / 卡在哪 / 验证了什么」的细节时再补一次 board_milestone；③ 进展评论——做了什么、发现了什么、怎么解决的；④ 验收——跑过就写 pass，没跑写 pending，失败写 fail 并附真实输出。',
   '- 子卡进度用 board_child_state：「先不做」＝shelved: true（**不改变状态**，解冻后回到原状态），「不做了」＝state 取 dropped，两件事别混。已搁置时改状态会被拒，要先解冻。',
@@ -235,6 +236,30 @@ export {
   milestoneReminders,
   type BoardMilestoneInput
 } from './board-milestone'
+
+// ── 测试门（board-checks，#58） ──────────────────────────────────────────────
+
+export {
+  cardTestCommand,
+  closeoutTestGap,
+  currentHeadShaSync,
+  ensureTestCheck,
+  formatTestCheckLine,
+  getTestGateState,
+  normalizeTestTimeoutMs,
+  resolveTestRoot,
+  runTestCommand,
+  setTestCommand,
+  testGateVerdict,
+  validateTestCommand,
+  TEST_DEFAULT_TIMEOUT_MS,
+  TEST_MAX_TIMEOUT_MS,
+  TEST_MIN_TIMEOUT_MS,
+  TEST_OUTPUT_TAIL_CHARS,
+  type EnsureTestCheckResult,
+  type ParsedTestCommand,
+  type RunTestInput
+} from './board-checks'
 
 // ── IPC（board-ipc） ────────────────────────────────────────────────────────
 

@@ -11,7 +11,9 @@ import type {
   BoardAdvanceGate,
   BoardAdvanceTarget,
   BoardCard,
-  BoardColumn
+  BoardCardCheck,
+  BoardColumn,
+  BoardTestGateReason
 } from '../../shared/board-protocol'
 import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../shared/board-protocol'
 import { missingCoreRecords } from './board-record-gaps'
@@ -165,6 +167,8 @@ export interface CloseoutItemGap {
     | 'milestone-cr'
     | 'milestone-verify'
     | 'verification-pass'
+    /* #58 测试门：卡上配置了测试命令但最近一次检查未通过 / 未跑过 / 已过期。 */
+    | 'test'
   label: string
   detail: string
   fix: string
@@ -246,4 +250,123 @@ export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
     })
   }
   return gaps
+}
+
+// ── 测试门（#58） ─────────────────────────────────────────────────────────────
+
+/**
+ * 测试门判定结果（纯判定；root / HEAD 由服务层 `board-checks.ts` 注入）。
+ *
+ * `ok:false` 时 `message` 已经包含原因与 stdout/stderr 尾部，直接回灌给 AI / 写进结项门消息。
+ */
+export interface TestGateVerdict {
+  ok: boolean
+  reason: BoardTestGateReason
+  command?: string
+  message?: string
+  check?: BoardCardCheck
+  /** 判定时看到的 HEAD sha；拿不到（无项目根 / 非 git 仓库）时为 null。 */
+  headSha?: string | null
+}
+
+function shortSha(sha: string | null | undefined): string {
+  return sha ? sha.slice(0, 8) : '（无提交）'
+}
+
+/**
+ * 测试失败的一句话摘要 + 输出尾部（stdout / stderr 各取存的尾部）。
+ * 判据只认退出码 0：超时被终止、启动失败都不算通过。
+ */
+export function testCheckFailureText(check: BoardCardCheck): string {
+  const head = check.timedOut
+    ? `测试命令 \`${check.command}\` 超时（${check.timeoutMs}ms）被终止`
+    : check.error
+      ? `测试命令 \`${check.command}\` 无法执行：${check.error}`
+      : `测试命令 \`${check.command}\` 未通过（退出码 ${check.exitCode === null ? '无' : check.exitCode}）`
+  const blocks: string[] = [head]
+  const out = check.stdoutTail.trim()
+  const err = check.stderrTail.trim()
+  if (out) blocks.push(`stdout 尾部：\n${out}`)
+  if (err) blocks.push(`stderr 尾部：\n${err}`)
+  if (!out && !err) blocks.push('（没有任何输出）')
+  return blocks.join('\n')
+}
+
+/**
+ * 测试门唯一判定（纯函数）。
+ *
+ * 规则（#58 已澄清边界）：
+ *  - 未配命令 → 放行（旧卡缺省即未配，不迁移）；
+ *  - 项目根不可用 → 拒绝并说清原因（不瞎跑）；
+ *  - 配了命令 → 必须有最近一次检查，且命令一致、HEAD 一致；
+ *  - 只认退出码 0 且未超时、未启动失败；否则拒绝并回灌输出尾部。
+ *
+ * 调用方（`board_link_commit` / `closeoutGate` / `board_get` 缺口提示 / 只读 IPC）共用这一份，
+ * 不另写第二套口径。
+ */
+export function evaluateTestGate(
+  card: BoardCard,
+  ctx: { headSha: string | null; rootError?: string | null }
+): TestGateVerdict {
+  const command = typeof card.testCommand === 'string' ? card.testCommand.trim() : ''
+  if (!command) return { ok: true, reason: 'not-configured' }
+  if (ctx.rootError) {
+    return {
+      ok: false,
+      reason: 'no-root',
+      command,
+      headSha: ctx.headSha ?? null,
+      message: `配置了测试命令 \`${command}\`，但${ctx.rootError}`
+    }
+  }
+  const check = card.testCheck
+  if (!check) {
+    return {
+      ok: false,
+      reason: 'missing',
+      command,
+      headSha: ctx.headSha ?? null,
+      message:
+        `配置了测试命令 \`${command}\`，但这张卡还没有跑过测试。` +
+        `挂提交或结项时服务层会自动执行一次；先把命令对应的测试跑通，再重试。`
+    }
+  }
+  if (check.command.trim() !== command) {
+    return {
+      ok: false,
+      reason: 'stale-command',
+      command,
+      check,
+      headSha: ctx.headSha ?? null,
+      message:
+        `测试命令已改（当前 \`${command}\`，最近一次检查跑的是 \`${check.command}\`），` +
+        `那次结果已过期；下次挂提交或结项会自动按当前命令重跑。`
+    }
+  }
+  const prevHead = check.headSha ?? null
+  const curHead = ctx.headSha ?? null
+  if (prevHead !== curHead) {
+    return {
+      ok: false,
+      reason: 'stale-head',
+      command,
+      check,
+      headSha: ctx.headSha ?? null,
+      message:
+        `HEAD 已变化（最近一次检查在 ${shortSha(prevHead)}，当前 ${shortSha(curHead)}），` +
+        `那次测试结果已过期；下次挂提交或结项会自动在当前 HEAD 重跑。`
+    }
+  }
+  if (!check.ok || check.exitCode !== 0 || check.timedOut || check.error) {
+    const reason: BoardTestGateReason = check.timedOut ? 'timeout' : check.error ? 'spawn-error' : 'failed'
+    return {
+      ok: false,
+      reason,
+      command,
+      check,
+      headSha: ctx.headSha ?? null,
+      message: testCheckFailureText(check)
+    }
+  }
+  return { ok: true, reason: 'passed', command, check, headSha: ctx.headSha ?? null }
 }

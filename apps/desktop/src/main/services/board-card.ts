@@ -19,6 +19,7 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { closeoutGate } from './board-child'
+import { normalizeTestTimeoutMs, validateTestCommand } from './board-checks'
 import { transaction } from './board-tx'
 /* 换列自动回刷里程碑：只借「纯内存追加」那一个函数（落盘仍由本文件的 `persist()` 统一做）。 */
 import { appendMilestone } from './board-milestone'
@@ -202,6 +203,29 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
    */
   const draft = parent ? parent.draft !== false : input.draft !== false
 
+  /*
+   * 测试门字段（#58）：建卡时可一并带上；命令走与 `board_set_test_command` 同一份解析校验，
+   * 非法直接拒绝（不落一张带坏命令的卡）。空串 / 缺省 = 未配，不写键。
+   */
+  let createTestCommand: string | undefined
+  if (input.testCommand !== undefined && input.testCommand !== null) {
+    if (typeof input.testCommand !== 'string') {
+      return { ok: false, reason: 'invalid', message: 'testCommand 必须是字符串' }
+    }
+    if (input.testCommand.trim()) {
+      const parsed = validateTestCommand(input.testCommand)
+      if (!parsed.ok) return { ok: false, reason: 'invalid', message: `testCommand 无效：${parsed.message}` }
+      createTestCommand = parsed.value.command
+    }
+  }
+  let createTestTimeoutMs: number | undefined
+  if (input.testTimeoutMs !== undefined && input.testTimeoutMs !== null) {
+    if (typeof input.testTimeoutMs !== 'number' || !Number.isFinite(input.testTimeoutMs) || input.testTimeoutMs <= 0) {
+      return { ok: false, reason: 'invalid', message: `testTimeoutMs 必须是正数（毫秒），收到：${String(input.testTimeoutMs)}` }
+    }
+    createTestTimeoutMs = normalizeTestTimeoutMs(input.testTimeoutMs)
+  }
+
   const card: BoardCard = {
     id: randomUUID(),
     seq: nextSeq(),
@@ -225,6 +249,8 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     ...(typeof input.description === 'string' ? { description: input.description } : {}),
     ...(priority ? { priority } : {}),
     ...(tags.length ? { tags } : {}),
+    ...(createTestCommand ? { testCommand: createTestCommand } : {}),
+    ...(createTestTimeoutMs !== undefined ? { testTimeoutMs: createTestTimeoutMs } : {}),
     ...(typeof input.sessionId === 'string' && input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(typeof input.sessionTitle === 'string' && input.sessionTitle ? { sessionTitle: input.sessionTitle } : {}),
     ...(sanitizeActor(input.owner) ? { owner: sanitizeActor(input.owner) } : {}),
@@ -263,6 +289,47 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
   if (!g.card) return g.reject
   const c = g.card
 
+  /*
+   * 测试门字段（#58）：先校验再改其它字段，避免「标题改了、命令非法被拒」留下半截写入。
+   * `testCommand: null` 或空串 = 清空（连同超时一起清掉）；不传 = 不改。
+   */
+  let testCommandChange: { clear: true } | { clear: false; value: string } | undefined
+  if (input.testCommand !== undefined) {
+    if (input.testCommand === null) {
+      testCommandChange = { clear: true }
+    } else if (typeof input.testCommand === 'string') {
+      const trimmed = input.testCommand.trim()
+      if (!trimmed) {
+        testCommandChange = { clear: true }
+      } else {
+        const parsed = validateTestCommand(trimmed)
+        if (!parsed.ok) return { ok: false, reason: 'invalid', message: `testCommand 无效：${parsed.message}`, card: c }
+        testCommandChange = { clear: false, value: parsed.value.command }
+      }
+    } else {
+      return { ok: false, reason: 'invalid', message: 'testCommand 必须是字符串或 null', card: c }
+    }
+  }
+  let testTimeoutChange: { clear: true } | { clear: false; value: number } | undefined
+  if (input.testTimeoutMs !== undefined) {
+    if (input.testTimeoutMs === null) {
+      testTimeoutChange = { clear: true }
+    } else if (
+      typeof input.testTimeoutMs === 'number' &&
+      Number.isFinite(input.testTimeoutMs) &&
+      input.testTimeoutMs > 0
+    ) {
+      testTimeoutChange = { clear: false, value: normalizeTestTimeoutMs(input.testTimeoutMs) }
+    } else {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `testTimeoutMs 必须是正数（毫秒）或 null，收到：${String(input.testTimeoutMs)}`,
+        card: c
+      }
+    }
+  }
+
   if (typeof input.title === 'string') c.title = input.title.trim() || '（未命名）'
   if (BOARD_KINDS.includes(input.kind as BoardKind)) c.kind = input.kind as BoardKind
   if (input.column !== undefined) {
@@ -297,6 +364,19 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
   if (input.priority === null) delete c.priority
   else if (BOARD_PRIORITIES.includes(input.priority as BoardPriority)) c.priority = input.priority as BoardPriority
   if (Array.isArray(input.tags)) c.tags = input.tags.filter((t): t is string => typeof t === 'string' && !!t.trim())
+  if (testCommandChange) {
+    if (testCommandChange.clear) {
+      delete c.testCommand
+      delete c.testTimeoutMs
+    } else {
+      c.testCommand = testCommandChange.value
+    }
+  }
+  if (testTimeoutChange) {
+    if (testTimeoutChange.clear) delete c.testTimeoutMs
+    else if (c.testCommand) c.testTimeoutMs = testTimeoutChange.value
+    else delete c.testTimeoutMs
+  }
 
   c.updatedAt = Date.now()
   if (!persist()) {

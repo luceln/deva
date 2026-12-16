@@ -5,7 +5,7 @@ import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-arc
 import { addComment, removeComment, setCommentResolved } from './board-comment'
 import { confirmBoardCorrection, listBoardCorrections } from './board-correction'
 import { addDecision, removeDecision, setDecisionRejectReason, setDecisionStage, setDecisionStatus } from './board-decision'
-import { getCard, listCards, setBoardWindow } from './board-store'
+import { ensureLoaded, getCard, isClosed, isDiscarded, listCards, setBoardWindow } from './board-store'
 import { readBoardSettings, writeBoardSettings } from './board-settings'
 import { addCommit, addCommitComment, removeCommit } from './board-commits'
 import {
@@ -22,6 +22,7 @@ import {
 import { claimCardByHuman, unclaimCard } from './board-claim'
 import { advanceCard, advancePreview } from './board-advance'
 import { assignChild, setChildShelved, setChildState } from './board-child'
+import { cardTestCommand, ensureTestCheck, getTestGateState } from './board-checks'
 import { addFeature, removeFeature, setFeatureStatus, setFeatureText, toggleFeature } from './board-features'
 import { getSession } from './chat-store'
 import {
@@ -85,6 +86,7 @@ import {
   type BoardProjectUpdate,
   type BoardQueueState,
   type BoardSettings,
+  type BoardTestGateState,
   type BoardWriteResult
 } from '../../shared/board-protocol'
 
@@ -147,7 +149,10 @@ const FIELD_LABELS: Record<string, string> = {
   projectId: '所属项目',
   column: '列',
   /* #29 功能点独立成字段：不加这一行，功能点写入口的通知文案里字段名会退回键名 `features`。 */
-  features: '功能点'
+  features: '功能点',
+  /* #58 测试门字段（AI 工具走的居多，这里补齐是为了 `taskboard:update` 通知文案不退回键名）。 */
+  testCommand: '测试命令',
+  testTimeoutMs: '测试超时'
 }
 
 function fieldLabels(patch: object | null | undefined): string[] {
@@ -565,11 +570,40 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   )
   ipcMain.handle(
     'taskboard:add-commit',
-    (_e, cardId: string, commit: BoardCommitRef): BoardWriteResult<BoardCard> =>
-      noticeAfter(addCommit(cardId, commit), (card) => ({
-        text: textCommitAdded(card, commit.sha),
-        wake: true
-      }))
+    (_e, cardId: string, commit: BoardCommitRef): BoardWriteResult<BoardCard> | Promise<BoardWriteResult<BoardCard>> => {
+      /*
+       * #58 测试门：人类手动挂提交也走同一道门（与 AI 的 `board_link_commit` 对齐）。卡上配了测试
+       * 命令时由服务层自动在当前 HEAD 跑一次，未通过则拒绝；未配命令 / 已结项 / 回收站 / 卡不存在
+       * 交给 `addCommit` 给出原本的拒绝原因，不在这里抢话。
+       *
+       * **未配命令的卡走同步快路径**：既有判据与调用点按同步取返回值断言 `r.ok`（人挂提交不配
+       * 测试命令时不应被迫改成异步）；只有真要自动跑测试时才返回 Promise。
+       */
+      ensureLoaded()
+      const card = getCard(cardId)
+      const needsTestRun = !!card && cardTestCommand(card) !== null && !isClosed(card) && !isDiscarded(card)
+      if (!needsTestRun) {
+        return noticeAfter(addCommit(cardId, commit), (c) => ({
+          text: textCommitAdded(c, commit.sha),
+          wake: true
+        }))
+      }
+      return (async (): Promise<BoardWriteResult<BoardCard>> => {
+        const gate = await ensureTestCheck(cardId)
+        if (!gate.ok) {
+          return {
+            ok: false,
+            reason: 'invalid',
+            message: gate.message ?? '测试门未通过，提交没有挂到卡上',
+            card
+          }
+        }
+        return noticeAfter(addCommit(cardId, commit), (c) => ({
+          text: textCommitAdded(c, commit.sha),
+          wake: true
+        }))
+      })()
+    }
   )
   ipcMain.handle(
     'taskboard:remove-commit',
@@ -605,7 +639,13 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   )
   ipcMain.handle(
     'taskboard:closeout',
-    (_e, cardId: string, values: BoardCloseoutValues): BoardWriteResult<BoardCard> => {
+    async (_e, cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> => {
+      /*
+       * #58 测试门：结项前服务层自动跑一次卡上的测试命令（已有未过期的通过结果则复用）。
+       * 测试门失败时 `closeoutCard` 里的 `closeoutGate` 会拒；这里先跑是为了让「测试刚跑完、
+       * 结果已落卡」与「结项判定」之间没有空隙，且人类 / 旧脚本 / 强推路径都绕不过。
+       */
+      await ensureTestCheck(cardId)
       const r = closeoutCard(cardId, values)
       /*
        * 结项成功后让 AI 把 `improve1`/`improve2` 写进项目记忆（P0 回流）。
@@ -634,6 +674,14 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
       }
       return r
     }
+  )
+  /*
+   * #58 测试门只读视图：给详情页展示卡上的测试命令、最近一次检查结果与当前判定（含过期 / 未跑过）。
+   * **只读**——不运行测试、不写卡；运行与写结果只在挂提交 / 结项的服务层入口里做。
+   */
+  ipcMain.handle(
+    'taskboard:test-gate-state',
+    (_e, cardId: string): BoardTestGateState | null => getTestGateState(cardId)
   )
   /*
    * 「结项」按钮 → 打开这张卡的结项对话（不再有全屏结项页 / AI 候选通道）。

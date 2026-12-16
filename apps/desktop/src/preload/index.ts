@@ -66,6 +66,7 @@ import type {
   BoardProjectUpdate,
   BoardQueueState,
   BoardSettings,
+  BoardTestGateState,
   BoardWriteResult
 } from '../shared/board-protocol'
 /**
@@ -1338,6 +1339,13 @@ const api = {
      */
     advanceCheck: (cardId: string, to?: BoardColumn): Promise<BoardAdvancePreview> =>
       ipcRenderer.invoke('taskboard:advance-check', cardId, to),
+    /**
+     * 测试门只读视图（#58）：卡上的测试命令、最近一次检查结果与当前判定（未跑过 / 已过期 /
+     * 未通过等都体现在 `gate.reason` 与 `gate.message`）。只读，不运行测试、不写卡。
+     * 卡不存在返回 null。
+     */
+    testGateState: (cardId: string): Promise<BoardTestGateState | null> =>
+      ipcRenderer.invoke('taskboard:test-gate-state', cardId),
     /**
      * 人类带缺口强推（#51）：界面先展示缺口，用户确认后再调。
      * 服务层走同一 `advanceCard` 入口（caller 恒为人类），把这次缺口写进一条系统记录

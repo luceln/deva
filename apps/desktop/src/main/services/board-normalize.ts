@@ -7,6 +7,7 @@ import {
   type BoardActor,
   type BoardArtifact,
   type BoardCard,
+  type BoardCardCheck,
   type BoardClaim,
   type BoardCloseout,
   type BoardColumn,
@@ -111,7 +112,11 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
      有没有真的输出它。两处漏法后果不同——漏了 return 才是静默丢字段（本文件丢过 `projectId`
      与 `verifications`），漏了这个集合只是每次读盘刷一条假的「未识别字段」。
      判据：`.deva/qa/check-feature-points-fields.cjs` 的「连续重启两次 features 仍在」。 */
-  'features'
+  'features',
+  /* #58 测试门：卡的命令 / 超时 / 最近一次检查结果。 */
+  'testCommand',
+  'testTimeoutMs',
+  'testCheck'
 ]
 
 /** 子卡状态的合法取值（协议 `board-protocol.ts:592` 是内联联合，无导出常量，本地兜一份）。 */
@@ -331,6 +336,61 @@ export function normalizeCard(raw: unknown): BoardCard | null {
         })
     : undefined
   /*
+   * 测试门（#58）：命令 / 超时 / 最近检查结果。
+   *
+   * 命令与超时只留合法值（空串与非法值丢弃，旧卡缺省即未配）；检查结果是白名单重建，
+   * 字段不齐、类型不对就整条丢弃（不丢整卡）——半截记录带着会让判定把坏数据当真值。
+   * 尾部字符串读盘时再截一次，防手改文件塞进巨大文本。
+   */
+  const testCommand = typeof r.testCommand === 'string' && r.testCommand.trim() ? r.testCommand.trim() : undefined
+  const testTimeoutMs = num(r.testTimeoutMs) !== undefined && (num(r.testTimeoutMs) as number) > 0 ? Math.round(num(r.testTimeoutMs) as number) : undefined
+  const rawCheck = r.testCheck
+  let testCheck: BoardCardCheck | undefined
+  if (rawCheck && typeof rawCheck === 'object') {
+    const tc = rawCheck as Record<string, unknown>
+    const tcCommand = typeof tc.command === 'string' ? tc.command.trim() : ''
+    const tcExit =
+      tc.exitCode === null
+        ? null
+        : typeof tc.exitCode === 'number' && Number.isFinite(tc.exitCode)
+          ? tc.exitCode
+          : undefined
+    const tcHead =
+      tc.headSha === null
+        ? null
+        : typeof tc.headSha === 'string'
+          ? tc.headSha.trim()
+          : undefined
+    if (
+      tcCommand &&
+      tcExit !== undefined &&
+      typeof tc.ok === 'boolean' &&
+      typeof tc.at === 'number' &&
+      Number.isFinite(tc.at) &&
+      typeof tc.durationMs === 'number' &&
+      Number.isFinite(tc.durationMs) &&
+      typeof tc.timeoutMs === 'number' &&
+      Number.isFinite(tc.timeoutMs) &&
+      tcHead !== undefined &&
+      typeof tc.stdoutTail === 'string' &&
+      typeof tc.stderrTail === 'string'
+    ) {
+      testCheck = {
+        command: tcCommand,
+        exitCode: tcExit,
+        ok: tc.ok,
+        at: tc.at,
+        durationMs: tc.durationMs,
+        timeoutMs: tc.timeoutMs,
+        headSha: tcHead || null,
+        ...(tc.timedOut === true ? { timedOut: true } : {}),
+        ...(typeof tc.error === 'string' && tc.error.trim() ? { error: tc.error.trim() } : {}),
+        stdoutTail: tc.stdoutTail.length > 8192 ? tc.stdoutTail.slice(-8192) : tc.stdoutTail,
+        stderrTail: tc.stderrTail.length > 8192 ? tc.stderrTail.slice(-8192) : tc.stderrTail
+      }
+    }
+  }
+  /*
    * 认领：`sessionId` 非空、`lastActiveAt` 是数字才留；按时间降序并截到上限。
    * 读的时候就排序+截断，不是只在写的时候做——手改文件塞进 50 个认领时，
    * 界面与唤醒逻辑拿到的必须是「最近 5 个」，否则每次评论都要遍历 50 条。
@@ -465,6 +525,10 @@ export function normalizeCard(raw: unknown): BoardCard | null {
     /* 功能点：**空数组不写回**（同 `tags` / `commits`）——没有功能点就是没有这个键。 */
     ...(features && features.length ? { features } : {}),
     ...(milestones && milestones.length ? { milestones } : {}),
+    /* 测试门（#58）：可选、不补默认值；未配就是没有这个键（旧卡缺省放行）。 */
+    ...(testCommand ? { testCommand } : {}),
+    ...(testTimeoutMs !== undefined ? { testTimeoutMs } : {}),
+    ...(testCheck ? { testCheck } : {}),
     ...(actor(r.owner) ? { owner: actor(r.owner) } : {}),
     creator: actor(r.creator) ?? { id: 'unknown', name: '未知' }
   }

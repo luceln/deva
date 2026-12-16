@@ -865,6 +865,20 @@ export interface BoardCard {
    * AI 写入，界面只读展示。一条 = 需求推进到了哪个阶段（澄清 → 方案 → 实现 → CR → 验收 → 结项）。
    */
   milestones?: BoardMilestone[]
+  /**
+   * 卡上的测试命令（#58 测试门）。**可选**：老卡没有即未配，不迁移、不自动补。
+   *
+   * 只由 AI 工具 `board_set_test_command` 设置 / 清空（界面只读展示，不提供人工编辑入口，
+   * 也没有人工写检查结果的 IPC）。配了命令后，`board_link_commit` 挂提交与结项前，服务层会在
+   * 当前 HEAD 自动运行一次；只认退出码 0 为通过，失败 / 超时 / 未执行 / 结果过期都会拒绝。
+   *
+   * 执行**不经 shell**：不支持管道 / 重定向 / `&&` / `;` 等 shell 语法，复合逻辑请写进 npm 脚本。
+   */
+  testCommand?: string
+  /** 测试命令超时（毫秒，可选；缺省 120000，范围 100–600000）。 */
+  testTimeoutMs?: number
+  /** 最近一次测试检查结果（服务层自动执行后记录；界面只读展示）。 */
+  testCheck?: BoardCardCheck
   /** 来源会话 id：这张卡是从哪个对话里提出来的。 */
   sessionId?: string
   /** 来源会话标题。跳转前要显示名字，否则只有一个 id 用户读不懂。 */
@@ -1079,6 +1093,68 @@ export interface BoardMilestone {
   link?: { kind: 'commit' | 'cr'; ref: string }
 }
 
+/* ══════════════════════ 测试门（#58） ══════════════════════ */
+
+/**
+ * 一次测试命令检查的记录（服务层自动执行后写到 `BoardCard.testCheck`，界面只读展示）。
+ *
+ * 只认 `exitCode === 0` 且未超时 / 未发生启动错误为通过；`ok` 是同一口径的汇总位，
+ * 判定时会同时核对 `exitCode` / `timedOut` / `error`，不单信 `ok`。
+ */
+export interface BoardCardCheck {
+  /** 实际执行的命令（与卡的 `testCommand` 比对，命令改了旧结果即过期）。 */
+  command: string
+  /** 退出码；超时被终止或启动失败时为 null。 */
+  exitCode: number | null
+  /** 是否通过（仅退出码 0 且未超时、未启动失败）。 */
+  ok: boolean
+  /** 检查完成时刻（epoch ms）。 */
+  at: number
+  /** 耗时（毫秒）。 */
+  durationMs: number
+  /** 本次运行使用的超时上限（毫秒）。 */
+  timeoutMs: number
+  /** 执行时的 HEAD sha；项目根不是 git 仓库时为 null。 */
+  headSha: string | null
+  /** 是否因超时被终止进程树。 */
+  timedOut?: boolean
+  /** 启动 / 解析命令失败的原因（此时未真正执行）。 */
+  error?: string
+  /** stdout 尾部（最多约 8 KB 字符）。 */
+  stdoutTail: string
+  /** stderr 尾部（最多约 8 KB 字符）。 */
+  stderrTail: string
+}
+
+/** 测试门判定结果的原因码（主进程判定与只读 IPC 共用）。 */
+export type BoardTestGateReason =
+  | 'not-configured'
+  | 'passed'
+  | 'missing'
+  | 'stale-command'
+  | 'stale-head'
+  | 'failed'
+  | 'timeout'
+  | 'spawn-error'
+  | 'no-root'
+
+/**
+ * 测试门的只读视图（`taskboard:test-gate-state` 返回，供详情页展示命令、最近结果与当前判定）。
+ * 只读计算，不运行测试、不写盘。
+ */
+export interface BoardTestGateState {
+  configured: boolean
+  command: string
+  timeoutMs: number
+  lastCheck: BoardCardCheck | null
+  gate: {
+    ok: boolean
+    reason: BoardTestGateReason
+    /** 不通过时的完整说明（含输出尾部）；通过或未配置时为空串。 */
+    message: string
+  }
+}
+
 /** `board.json` 的磁盘形状。 */
 export interface BoardFile {  version: 1
   cards: BoardCard[]
@@ -1165,6 +1241,10 @@ export interface BoardCardCreate {
   /** 来源会话（群里分发建卡时带上，用户点标题能跳回那段对话）。 */
   sessionId?: string
   sessionTitle?: string
+  /** 测试命令（#58，可选；通常由 AI 工具 `board_set_test_command` 后续设置）。 */
+  testCommand?: string
+  /** 测试命令超时（毫秒，可选）。 */
+  testTimeoutMs?: number
 }
 
 /**
@@ -1191,6 +1271,10 @@ export interface BoardCardUpdate {
   priority?: BoardPriority | null
   /** 标签。**整体替换**（传什么就是什么），空数组 = 清空。 */
   tags?: string[]
+  /** 测试命令（#58）。传 `null` 或空串 = 清空；不传 = 不改。 */
+  testCommand?: string | null
+  /** 测试命令超时（毫秒）。传 `null` = 恢复默认；不传 = 不改。 */
+  testTimeoutMs?: number | null
 }
 
 /** 新建决策的入参：`id` 与 `createdAt` 由主进程铸，调用方不传。 */

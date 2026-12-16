@@ -67,6 +67,13 @@ import {
 import { resolveCommitChecked } from './board-commits'
 import { advanceCard } from './board-advance'
 import { closeoutGateExempt, closeoutItemGaps, evaluateAdvance, formatAdvanceBlockReport } from './board-gates'
+import {
+  closeoutTestGap,
+  ensureTestCheck,
+  formatTestCheckLine,
+  normalizeTestTimeoutMs,
+  setTestCommand
+} from './board-checks'
 import { assertBoardTarget } from './board-target'
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
@@ -679,7 +686,10 @@ const fullToolSpecs: ToolSpec[] = [
       '传了不认识的参数不会被静默忽略——回执里会点出「未识别的参数：xxx」，你据此改名重发即可。\n\n' +
       '**sha 会先经 git 校验**：仓库里找不到这个提交时直接拒绝（不会存一条点进去是空的死链）。' +
       '校验通过后落盘的是**完整 40 位 sha**，`message` / `author` / `at` 也以 git 里的真实值为准。' +
-      '没有挂载工作区（无受信根）时无法校验，此时**放行但会明确告诉你「未校验」**。',
+      '没有挂载工作区（无受信根）时无法校验，此时**放行但会明确告诉你「未校验」**。\n\n' +
+      '**测试门（#58）**：若卡上用 `board_set_test_command` 配了测试命令，挂提交前服务层会在当前 HEAD ' +
+      '自动运行一次（已有未过期的通过结果则复用）；只认退出码 0，失败 / 超时 / 未执行 / 命令或 HEAD ' +
+      '变了旧结果过期都会拒绝这次挂提交，并把 stdout/stderr 尾部回灌给你——先修到测试通过再重试。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1081,6 +1091,33 @@ const fullToolSpecs: ToolSpec[] = [
       },
       required: ['cardId', 'parentId', 'target']
     }
+  },
+  {
+    name: 'board_set_test_command',
+    description:
+      '给卡设置 / 清空测试命令（#58 测试门）。卡上配了测试命令后，`board_link_commit` 挂提交与结项前，' +
+      '服务层会在当前 HEAD 自动运行一次（已有未过期的通过结果则复用）：只认退出码 0，' +
+      '失败 / 超时 / 未执行 / 命令或 HEAD 变了旧结果过期都会拒绝并把 stdout/stderr 尾部回灌给你。\n\n' +
+      '- **设置**：传 `command`（如 `npm test`、`node .deva/qa/check-x.cjs`），可带 `timeoutMs`（缺省 120000，范围 100–600000）。\n' +
+      '- **清空**：`command` 传 `null` 或空串（清空后不跑测试、门直接放行；旧卡缺省即未配，不迁移）。\n' +
+      '- **执行方式**：命令不经 shell，只拆成「可执行文件 + 参数」；不支持管道 / 重定向 / `&&` / `;` / `$()`，' +
+      '复合逻辑请写进 npm 脚本。工作目录取这张卡所属看板项目的根目录（项目没绑定目录时会被拒绝）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id。' },
+        target: BOARD_TARGET_PROP,
+        command: {
+          type: ['string', 'null'],
+          description: '测试命令；传 null 或空串表示清空。必传。'
+        },
+        timeoutMs: {
+          type: ['number', 'null'],
+          description: '超时毫秒（可选；缺省 120000，范围 100–600000；null 表示恢复默认）。'
+        }
+      },
+      required: ['cardId', 'target', 'command']
+    }
   }
 ]
 
@@ -1098,7 +1135,7 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   },
   create_mcp: { brief: '把一个 MCP 服务接入 Deva：写入配置并启用。仅在用户明确想接入某个 MCP 服务时使用。' },
 
-  /* ── 看板（19 个；board_update 目前不在按需加载表里）──
+  /* ── 看板（20 个；board_update 目前不在按需加载表里）──
    * 与 browser 同一套做法：工具表里只放一句话 + 参数骨架，完整定义与 `BOARD_GUIDE` 由 tool_search
    * 在第一次调用前给出（没查就调用会被拦下并附上用法）。理由见 `board.ts` 的 `BOARD_BRIEF` 注释：
    * 全量展开约 8k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
@@ -1127,7 +1164,9 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
   /* #40 已有看板迁移：改卡类型 / 设清归属，与其它 board_* 同走按需加载。 */
   board_set_card_type: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_assign_child: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
+  board_assign_child: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
+  /* #58 测试门：设置 / 清空卡上的测试命令。 */
+  board_set_test_command: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
 }
 
 export const toolSpecs: ToolSpec[] = fullToolSpecs.map((t) => {
@@ -2555,6 +2594,16 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     `- 板 / 列：${c.kind === 'req' ? '需求' : 'Bug'} / ${COLUMN_LABEL[c.column]}${c.draft ? '（草稿，未确认）' : ''}${c.dragged ? '（手工改列，未确认）' : ''}`,
     `- 优先级：${c.priority ?? '（未设）'}`,
     `- 标签：${c.tags?.length ? c.tags.join('、') : '（无）'}`,
+    ...(c.testCommand || c.testCheck
+      ? [
+          `- 测试命令：${
+            c.testCommand
+              ? `\`${c.testCommand}\`（超时 ${normalizeTestTimeoutMs(c.testTimeoutMs)}ms）`
+              : '（未配置，测试门放行）'
+          }`
+        ]
+      : []),
+    ...(c.testCheck ? [`- 最近一次测试：${formatTestCheckLine(c.testCheck)}`] : []),
     `- 停滞：${stallDays(c)} 天没换列；最近活动：${new Date(c.updatedAt).toLocaleString()}`,
     `- 创建者：${c.creator.name}${c.owner ? `；负责人：${c.owner.name}` : ''}`,
     ...(c.closedAt ? [`- **已结项**：${new Date(c.closedAt).toLocaleString()}`] : []),
@@ -2692,9 +2741,10 @@ function gapTail(card: BoardCard): string {
     (typeof card.closedAt === 'number' && card.closedAt > 0) ||
     closeoutGateExempt(card, allCards())
   const covered = new Set<string>(gaps.map((g) => g.kind))
+  const testGap = skipCloseout ? null : closeoutTestGap(card)
   const closeoutGaps = skipCloseout
     ? []
-    : closeoutItemGaps(card).filter((g) => {
+    : [...closeoutItemGaps(card), ...(testGap ? [testGap] : [])].filter((g) => {
         if (g.key === 'decision' && covered.has('no-decision')) return false
         if (g.key === 'verification' && covered.has('no-verification')) return false
         return true
@@ -3428,6 +3478,28 @@ async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext):
       : ''
 
   /*
+   * #58 测试门：挂提交前由服务层自动跑一次卡上的测试命令（未过期的通过结果直接复用）。
+   * 未配命令 / 已结项 / 回收站 / 卡不存在会跳过这里——那些情形交给下面的 `addCommit` 给出原本的拒绝原因。
+   */
+  const beforeCard = getCard(cardId)
+  if (beforeCard && !isClosed(beforeCard) && !isDiscarded(beforeCard)) {
+    const gate = await ensureTestCheck(cardId)
+    if (!gate.ok) {
+      const shownSha = (verified?.sha ?? shaInput).slice(0, 8)
+      return {
+        content:
+          `测试门没有通过，提交 \`${shownSha}\` 没有挂到 #${beforeCard.seq}「${beforeCard.title}」上：\n` +
+          `${gate.message ?? '测试未通过'}\n\n` +
+          '请先修到测试命令退出码 0 再重试（下次调用 board_link_commit 时服务层会自动按当前 HEAD 重跑；' +
+          '未通过 / 超时 / 未执行 / 命令或 HEAD 变化后的旧结果都不算通过）。' +
+          extraNote,
+        summary: '测试未通过，未挂提交',
+        isError: true
+      }
+    }
+  }
+
+  /*
    * 校验通过时**以 git 里的真实值为准**：sha 存完整 40 位（短前缀会让以后 `deadbeef` 这类
    * 前缀产生歧义），message / author / at 也用 git 的——调用方传错或漏传都不影响落盘内容。
    * 没校验时（无工作区）只能用调用方给的值，message 缺了就是空串（回执会提一句）。
@@ -4016,12 +4088,30 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
 
   /*
    * **结项准入**：与 `board-card.ts` 的 `closeoutCard` 共用 `closeoutGate`（子卡结算完 + #51 结项条件：
-   * 决策 / 验收 / 提交、pass 验收、build / cr / verify 阶段里程碑）。
+   * 决策 / 验收 / 提交、pass 验收、build / cr / verify 阶段里程碑）。#58 起还多一道测试门：
+   * 卡上配了测试命令时，这里**先自动跑一次**（未过期的通过结果复用），再交给 `closeoutGate` 复判。
+   *
+   * 测试可能跑很久（默认超时 120 秒），跑完后卡可能已被别人结项 / 回收 / 换列，所以 `await` 之后
+   * 重读卡并重新做前置检查，不能拿 await 之前的快照往下写。
    *
    * 两条路必须都查：这里拦的是「AI 提议一张别结的卡」（用户点了确认才在 `closeoutCard` 撞同一个墙，
    * 那时他已经点了按钮，体验更差）；`closeoutCard` 拦的是「人 / 脚本直接拖过去」。
    */
-  const gate = closeoutGate(c, cards)
+  await ensureTestCheck(cardId)
+  const fresh = getCard(cardId)
+  if (!fresh) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  if (isClosed(fresh)) return { content: `#${fresh.seq} 已经结项过了，不覆盖原结论。`, summary: '已结项', isError: true }
+  if (isDiscarded(fresh)) return { content: `#${fresh.seq} 在回收站里，不能结项。`, summary: '已丢弃', isError: true }
+  const cardsNow = [...cache.values()]
+  const freshIsCategory =
+    effectiveCardType(fresh, cardsNow.some((x) => x.parentId === fresh.id)) === 'category'
+  if (!freshIsCategory && fresh.column !== 'building')
+    return {
+      content: `只能在「实现中」结项，#${fresh.seq}「${fresh.title}」当前不在实现中。`,
+      summary: '不在实现中',
+      isError: true
+    }
+  const gate = closeoutGate(fresh, cardsNow)
   if (!gate.ok) return { content: gate.message, summary: '结项条件不满足', isError: true }
 
   /* 四组：字符串数组 → 去空白、丢空条、每组截 5（与结项屏 §3.3.2 的每组 1–5 同口径）。 */
@@ -4043,7 +4133,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
   if (!seed) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
   return {
     content:
-      `已在会话里提议结项 #${c.seq}「${c.title}」（四组共 ` +
+      `已在会话里提议结项 #${fresh.seq}「${fresh.title}」（四组共 ` +
       `${groups.stable1.length + groups.stable2.length + groups.improve1.length + groups.improve2.length} 条）。` +
       `**板上没有任何变化**：用户点「确认入库」才会真的结项，点「取消」就什么都不留。` +
       `**不要重复调用**，用户能看到这张结项卡。`,
@@ -4600,6 +4690,88 @@ async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext)
       `第 ${after.childOrder} 位，状态 ${childStateLabel(after.childState ?? 'pending')} 保留` +
       `${after.shelvedAt ? '，仍处于搁置' : ''}。${extraNote}`,
     summary: '已换归类'
+  }
+}
+
+const SET_TEST_COMMAND_PARAMS = ['cardId', 'command', 'timeoutMs', 'target'] as const
+
+/**
+ * `board_set_test_command`：设置 / 清空卡上的测试命令（#58 测试门）。
+ *
+ * 只给 AI 用：界面只读展示，没有人工编辑入口。校验全在服务层 `setTestCommand`（命令解析、
+ * 超时范围、卡可写），这里只做参数形状检查与回执。
+ */
+async function runBoardSetTestCommand(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+  const tg = guardBoardTarget(a, cardId)
+  if (tg) return tg
+
+  const extras = unknownParams(a, SET_TEST_COMMAND_PARAMS)
+  const extraNote = extras.length
+    ? `\n\n⚠️ 未识别的参数已被忽略：${extras.join('、')}。本工具接受的参数是 ${SET_TEST_COMMAND_PARAMS.join(' / ')}。`
+    : ''
+
+  if (!('command' in a) || a.command === undefined) {
+    return {
+      content: `必须传 command（字符串 = 设置，null 或空串 = 清空）。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  if (a.command !== null && typeof a.command !== 'string') {
+    return { content: `command 必须是字符串或 null，收到：${String(a.command)}。${extraNote}`, summary: '参数无效', isError: true }
+  }
+  let timeoutArg: number | null | undefined
+  if ('timeoutMs' in a && a.timeoutMs !== undefined) {
+    if (
+      a.timeoutMs !== null &&
+      (typeof a.timeoutMs !== 'number' || !Number.isFinite(a.timeoutMs) || a.timeoutMs <= 0)
+    ) {
+      return {
+        content: `timeoutMs 必须是正数（毫秒）或 null，收到：${String(a.timeoutMs)}。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    timeoutArg = a.timeoutMs as number | null
+  }
+
+  const before = getCard(cardId)
+  if (!before) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  const wasCommand = typeof before.testCommand === 'string' ? before.testCommand.trim() : ''
+  const clearing = a.command === null || (typeof a.command === 'string' && !a.command.trim())
+
+  const r = setTestCommand(
+    cardId,
+    { command: a.command, ...(timeoutArg !== undefined ? { timeoutMs: timeoutArg } : {}) },
+    claimOf(ctx)
+  )
+  if (!r.ok) return boardFailure(r)
+
+  const after = r.card
+  if (clearing) {
+    return {
+      content: wasCommand
+        ? `已清空 #${after.seq}「${after.title}」的测试命令：之后挂提交与结项不再跑测试（测试门直接放行）。${extraNote}`
+        : `#${after.seq}「${after.title}」本来就没有配置测试命令，未改动。${extraNote}`,
+      summary: wasCommand ? '已清空测试命令' : '未配置测试命令'
+    }
+  }
+  const nowCmd = after.testCommand ?? ''
+  const timeoutMs = normalizeTestTimeoutMs(after.testTimeoutMs)
+  const staleNote =
+    before.testCheck && before.testCheck.command.trim() !== nowCmd
+      ? `\n之前那次检查（\`${before.testCheck.command}\`）已视为过期，下次挂提交 / 结项时会自动按新命令重跑。`
+      : ''
+  return {
+    content:
+      `已给 #${after.seq}「${after.title}」设置测试命令：\`${nowCmd}\`（超时 ${timeoutMs}ms）。\n` +
+      '之后 board_link_commit 挂提交与结项前，服务层会自动在当前 HEAD 运行一次；只认退出码 0，' +
+      '失败 / 超时 / 命令或 HEAD 变化后的过期结果都会拒绝并回灌 stdout/stderr 尾部。' +
+      staleNote +
+      extraNote,
+    summary: '已设置测试命令'
   }
 }
 
@@ -5202,7 +5374,8 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_create: async (a, ctx) => runBoardCreate(a, ctx),
   board_update: async (a) => runBoardUpdate(a),
   board_set_card_type: async (a, ctx) => runBoardSetCardType(a, ctx),
-  board_assign_child: async (a, ctx) => runBoardAssignChild(a, ctx)
+  board_assign_child: async (a, ctx) => runBoardAssignChild(a, ctx),
+  board_set_test_command: async (a, ctx) => runBoardSetTestCommand(a, ctx)
 }
 
 export async function executeTool(

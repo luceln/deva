@@ -142,6 +142,8 @@ const CATALOG: Record<string, ToolTraits> = {
   /* #40 已有看板迁移：改卡类型（归类 / 工作项）与设 / 清归属，AI 专属写入口。 */
   board_set_card_type: { category: 'edit', member: false },
   board_assign_child: { category: 'edit', member: false },
+  /* #58 测试门：设置 / 清空卡上的测试命令（AI 专属写入口；实际跑测试是 exec，由挂提交 / 结项服务层触发）。 */
+  board_set_test_command: { category: 'edit', member: false },
 
   // ── 项目成员（主对话）：由主智能体管理 ──
   // member: false —— 创建 / 管理成员是主对话的事，成员会话本身不该再创建或指挥别的成员

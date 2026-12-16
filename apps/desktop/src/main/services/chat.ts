@@ -118,6 +118,7 @@ import {
 } from './chat-state'
 import { loadDisplay, displayOf } from './chat-display'
 import { resolveReq, type ReqDecision, type ResolveReqResult } from './req-resolve'
+import { ensureTestCheck } from './board-checks'
 import { cancelBackground, wakeForNotices } from './background-tasks'
 import { pendingHandoffs } from './chat-task-handoff'
 import { memberDispatches, memberGroupDone, markMemberSetting, resolveReport, setMemberFolder, setOpenTasks } from './chat-members'
@@ -1049,13 +1050,27 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
    */
   ipcMain.handle(
     'chat:resolve-req',
-    (
+    async (
       _e,
       sessionId: string,
       toolUseId: string,
       decision: ReqDecision,
       payload?: ChatResolveReqPayload
-    ): ResolveReqResult => resolveReq(sessionId, toolUseId, decision, payload)
+    ): Promise<ResolveReqResult> => {
+      /*
+       * #58 测试门：通过结项确认卡落板时，先让服务层自动跑一次卡上的测试命令（未过期的通过结果
+       * 直接复用）；紧接着的 `resolveReq → resolveCloseout → closeoutCard` 会经同一道 `closeoutGate`
+       * 复判。先判了幂等 / 锁会不会多跑测试？幂等与锁在 `resolveReq` 里，这里只在「确认入库」
+       * 且该提议仍待确认时预跑；已处置过的卡不触发测试。
+       */
+      if (decision === 'closeout') {
+        const entry = getSession(sessionId)?.reqproposals?.[toolUseId]
+        if (entry && entry.status === 'pending' && entry.seed.kind === 'reqcloseout') {
+          await ensureTestCheck(entry.seed.cardId)
+        }
+      }
+      return resolveReq(sessionId, toolUseId, decision, payload)
+    }
   )
   // 删绑定任务时连任务对话一起删（tasks.ts deleteTask）：正在跑的一轮由 purgeSession 中止。
   setTaskSessionPurger(purgeSession)

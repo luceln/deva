@@ -113,7 +113,12 @@ const cardContentHashes = new Map<string, string>()
 
 /** 卡内容指纹：去掉 `revision` 后序列化（键序稳定，同一进程内可比）。 */
 function contentHashOf(c: BoardCard): string {
-  const { revision: _rev, ...rest } = c
+  const { revision: _rev, testCheck: _check, ...rest } = c
+  /*
+   * `testCheck` 不算「卡内容改动」（#58）：它是服务层跑测试后自动记的结果，不是人或 AI 对卡的编辑。
+   * 若把它算进指纹，挂提交前自动跑测试会把 `revision` 顶一格，AI 手里刚读到的 target 快照
+   * 立刻变 stale——测试失败后修完代码重试挂提交，会先被「目标卡已变化」拦住，白多一轮 board_get。
+   */
   return JSON.stringify(rest)
 }
 

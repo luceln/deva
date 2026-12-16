@@ -11,6 +11,8 @@ import {
 } from './board-store'
 /* 结项条件判定与缺口提示共用 `board-gates.ts`（#51）；`missingCoreRecords` 只在那边用。 */
 import { closeoutGateExempt, closeoutItemGaps } from './board-gates'
+/* #58 测试门：与 `board_get` 缺口、只读 IPC 共用 `board-checks.ts` 的判定。 */
+import { closeoutTestGap } from './board-checks'
 
 /**
  * 看板 · 子卡与归属（主进程）：子卡状态 / 搁置 / 改归属的写入口。
@@ -445,7 +447,10 @@ export function closeoutGate(
      * 判定**不在这里写**：与 `board_get` 的缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`。
      * 两套口径必然漂移，而漂了就是「结项说齐了、列表说缺一样」。
      */
-    const gaps = closeoutItemGaps(card)
+    const baseGaps = closeoutItemGaps(card)
+    /* #58 测试门：卡上配了 testCommand 时，测试没通过 / 没跑过 / 已过期也算一项结项缺口。 */
+    const testGap = closeoutTestGap(card)
+    const gaps = testGap ? [...baseGaps, testGap] : baseGaps
     if (gaps.length > 0) {
       const labels = gaps.map((g) => g.label)
       const fixes = [...new Set(gaps.map((g) => g.fix))]
