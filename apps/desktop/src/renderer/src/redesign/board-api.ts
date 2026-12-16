@@ -165,27 +165,17 @@ export function confirmBoardCorrection(proposalId: string): Promise<BoardCorrect
 
 /* ══════════════════════ 预览期专用通道（仅 dev-mock 有实现） ══════════════════════
  *
- * 这里**只剩 `resetToSeed`**：它是预览态专用的调试功能（清 localStorage 键 + 各状态回种子），
- * 真机本来就不该有实现——调它走 `notImplemented`（reject），界面据此提示「仅预览可用」。
- *
- * 归档 / 回收站那四个方法（`listTrash` / `listClosed` / `reopen` / `restoreDiscarded`）
- * 原本也挂在这里，**后端 M1 补齐后已全部搬回 preload 的 `board` 命名空间**，调用点改走
- * `boardApi()`，不再经过本接口。
+ * 原先这里挂过 `BoardMockApi.resetToSeed`（重置为种子数据）——用户发现它进了安装版，
+ * 已整条链路删除。归档 / 回收站那四个方法（`listTrash` / `listClosed` / `reopen` /
+ * `restoreDiscarded`）在后端 M1 补齐后已搬回 preload 的 `board` 命名空间，走 `boardApi()`。
+ * 现无预览期专用通道；将来若再加，照「调不到会 reject 并说明原因」的语义另起一组。
  */
-export interface BoardMockApi {
-  /**
-   * 重置为种子数据（清 localStorage 键 + 各状态回种子 + 广播）。
-   * **仅预览态 mock 实现**：真机调它会走 `notImplemented`（reject），界面据此提示「仅预览可用」。
-   */
-  resetToSeed: () => Promise<{ ok: boolean }>
-}
 
 /**
  * 「回复某条**提交**评论」这条通道的形状。
  *
- * **单独一个类型、不进 `BoardMockApi`**：`BoardMockApi` 那一组是「归档视图要用的、
- * 调不到会 reject」的通道；这一条要问的是**有没有**（没有就不渲染按钮）。
- * 塞进同一组会让 `boardMockApi()` 的 fail-fast 语义和它混在一起。
+ * **单独一个类型**：要问的是**有没有**（没有就不渲染按钮），
+ * 与「取不到就 reject」的通道语义不同，不能塞进同一组。
  */
 export interface BoardCommitReplyChannel {
   (cardId: string, sha: string, parentId: string, body: string): Promise<{
@@ -198,10 +188,9 @@ export interface BoardCommitReplyChannel {
 /**
  * 取「提交评论回复」这条通道。**现在恒返回可用实现**（复用 `boardApi().addCommitComment`）。
  *
- * ## 为什么单独一个函数、不进 `boardMockApi()`
+ * ## 为什么单独一个函数
  *
- * `boardMockApi()` 的语义是「调不到会 reject 并说明原因」；这里需要的是
- * **「先问有没有」**——没有能力的按钮不该渲染出来。调用方仍按「取不到就不渲染回复按钮」
+ * 这里需要的是**「先问有没有」**——没有能力的按钮不该渲染出来。调用方仍按「取不到就不渲染回复按钮」
  * 判断（`BoardPane:748` / `:916`），返回类型保留 `| null` 以免波及其它调用点。
  *
  * ## 后端已就绪
@@ -247,17 +236,6 @@ export interface BoardWindowChannelApi {
 /** 取子卡状态 / 改归属通道。真机与预览态都走同一个 `boardApi()` 入口。 */
 export function boardWindowApi(): BoardWindowChannelApi {
   return boardApi()
-}
-
-export function boardMockApi(): BoardMockApi {
-  /* `window.deva.board` 类型上没有 `resetToSeed`，运行期 dev-mock 才有。
-     用 `as unknown as` 取一个宽松视图：真机没有就落到下面的「未实现」兜底。 */
-  const raw = window.deva.board as unknown as Partial<BoardMockApi>
-  const notImplemented = (name: string) => () =>
-    Promise.reject(new Error(`board.${name} 只在预览态（dev-mock）实现，主进程尚未接`))
-  return {
-    resetToSeed: raw.resetToSeed ?? notImplemented('resetToSeed')
-  }
 }
 
 /**

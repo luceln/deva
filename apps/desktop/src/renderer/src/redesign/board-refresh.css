@@ -1854,11 +1854,6 @@
   line-height: 1.55;
   color: var(--fg-muted);
 }
-.bd-archive__foot {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 4px;
-}
 
 
 /* ══════════════════════ #58 测试命令（只读区） ══════════════════════

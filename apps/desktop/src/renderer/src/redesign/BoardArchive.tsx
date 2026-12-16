@@ -2,9 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, RotateCcw, Undo2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
-import { useDialog } from '../components/DialogProvider'
 import { fill } from './shell-common'
-import { boardApi, boardMockApi, type BoardArchiveCard } from './board-api'
+import { boardApi, type BoardArchiveCard } from './board-api'
 import { COLUMN_LABEL_KEY, formatDate } from './board-shared'
 
 /** 归档列表的两个 tab。 */
@@ -41,8 +40,7 @@ type ArchiveListState = {
  *
  * 后端 M1 已补齐 `taskboard:trash` / `taskboard:closed` / `taskboard:restore-discarded` /
  * `taskboard:reopen`，preload 的 `board` 命名空间里也都有声明，所以取数一律走 `boardApi()`。
- * 只有「重置为种子数据」仍是 `boardMockApi()`——它本来就是预览态专用调试功能，
- * 真机上该走 `notImplemented` 并提示「仅预览可用」。
+ * 整屏没有预览专用通道（原先的「重置为种子数据」调试入口已按用户要求删除）。
  *
  * ## 相对天数
  *
@@ -67,7 +65,6 @@ export function BoardArchive({
 }): React.JSX.Element {
   const { t } = useI18n()
   const toast = useToast()
-  const dialog = useDialog()
   const [tab, setTab] = useState<ArchiveTab>(initialTab)
   const [lists, setLists] = useState<Record<ArchiveTab, ArchiveListState>>({
     closed: { cards: [], loading: true, failed: false },
@@ -170,27 +167,6 @@ export function BoardArchive({
   const emptyHint = tab === 'closed' ? t('cf.board.closedEmptyHint') : t('cf.board.trashEmptyHint')
   const emptyTitle = tab === 'closed' ? t('cf.board.closedEmpty') : t('cf.board.trashEmpty')
 
-  /* 重置为种子数据：预览态专用（真机走 notImplemented 会 reject，提示「仅预览可用」）。
-     低频破坏性操作——danger 二次确认，清空后刷新才是种子。 */
-  const resetToSeed = async (): Promise<void> => {
-    const ok = await dialog.confirm({
-      title: t('cf.board.resetConfirmTitle'),
-      message: t('cf.board.resetConfirmMessage'),
-      confirmText: t('cf.board.resetConfirmOk'),
-      variant: 'danger'
-    })
-    if (!ok) return
-    try {
-      await boardMockApi().resetToSeed()
-      toast.show({ variant: 'success', message: t('cf.board.resetDone') })
-      onChanged()
-      void load('closed')
-      void load('trash')
-    } catch {
-      toast.show({ variant: 'error', message: t('cf.board.resetUnavailable') })
-    }
-  }
-
   const current = lists[tab]
 
   return (
@@ -275,14 +251,6 @@ export function BoardArchive({
                 ))}
               </ul>
             )}
-
-            {/* 预览专用：列内底部靠右、ghost——低频且破坏性，不打扰主流程。
-                真机点它会走 notImplemented 提示「仅预览可用」，不会误删真数据。 */}
-            <div className="bd-archive__foot">
-              <button className="btn btn--sm btn--ghost" type="button" onClick={() => void resetToSeed()}>
-                {t('cf.board.resetToSeed')}
-              </button>
-            </div>
           </div>
         </div>
       </div>

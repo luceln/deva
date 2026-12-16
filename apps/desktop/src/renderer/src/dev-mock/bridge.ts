@@ -161,7 +161,7 @@ function writeBoardSnapshot(snapshot: BoardPersistSnapshot): void {
     localStorage.setItem(BOARD_STORAGE_KEY, JSON.stringify(snapshot))
   } catch (e) {
     if (e instanceof DOMException && (e.name === 'QuotaExceededError' || e.code === 22)) {
-      console.error('[board-mock] localStorage 容量超限，本次改动未持久化（刷新后会丢）。请清理或点「重置为种子数据」。', e)
+      console.error('[board-mock] localStorage 容量超限，本次改动未持久化（刷新后会丢）。请清理浏览器 localStorage 或换一个浏览器配置。', e)
     } else {
       console.error('[board-mock] 写 localStorage 失败，本次改动未持久化', e)
     }
@@ -1927,7 +1927,7 @@ function createMockApi(): Record<string, unknown> {
         if (!src || !tgt)
           return delay({ ok: false, reason: 'not-found', message: '源卡或目标卡已不存在，纠正作废' })
         /* **在副本上改、再整体替换回 `boardCards`**：种子卡对象被 `board-data.ts` 按引用复用，
-           直接 `splice` 会连种子一起改掉，`resetToSeed()` 也救不回来（实测）。 */
+           直接 `splice` 会连种子一起改掉，刷新后种子也带着脏数据（实测）。 */
         const srcNext: Record<string, unknown> = { ...src }
         const tgtNext: Record<string, unknown> = { ...tgt }
         for (const r of p.records) {
@@ -2904,22 +2904,6 @@ function createMockApi(): Record<string, unknown> {
            主进程 `board-settings.ts` 失败时也把磁盘上的正确值放在 `card` 里带回，
            界面据此回滚——mock 用同一个字段名，两条分支（成功 / 失败回滚）才都测得真。 */
         return Promise.resolve({ ok: true as const, card: { ...boardSettings } })
-      },
-      /* 重置为种子数据：清掉 localStorage 键 + 各状态回到种子（卡片 / 序号 / 设置），
-         再广播。给预览态一个「扔掉手工数据、从头试用」的出口（界面在归档页底部有按钮）。
-         返回 `{ ok }` 与其它写操作同形。 */
-      resetToSeed: () => {
-        try {
-          localStorage.removeItem(BOARD_STORAGE_KEY)
-        } catch (e) {
-          console.error('[board-mock] 清除 localStorage 失败', e)
-        }
-        boardCards = seedBoardCards(demoCardId, manyCommitsCardId)
-        lastSeq = Number(BOARD_META.lastSeq)
-        boardSettings = { ...DEFAULT_SETTINGS }
-        persist()
-        notifyBoard()
-        return Promise.resolve({ ok: true as const })
       },
 
       /* 保存卡详情那组字段（描述 / 步骤 / 附件 / 优先级 / 标签）。

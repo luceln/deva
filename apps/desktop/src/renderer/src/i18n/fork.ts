@@ -662,12 +662,6 @@ export const forkZhCN = {
       closedAtMeta: '结项于 {at}',
       trashedAtMeta: '移入回收站于 {at}',
       wasColumn: '原列：{col}',
-      resetToSeed: '重置为种子数据',
-      resetConfirmTitle: '重置为种子数据',
-      resetConfirmMessage: '会清空你手工添加或修改的所有看板数据，恢复成初始演示内容。此操作不可撤销。',
-      resetConfirmOk: '重置',
-      resetDone: '已重置为种子数据',
-      resetUnavailable: '仅预览态可用（真机请用正式数据）',
       /* 空列提示。所有列共用同一句——图标已经区分了列含义，文字再区分是啰嗦。
          原值是单个「空」字，太简陋（用户反馈），改成一句完整短语。 */
       emptyCol: '暂无卡片',
@@ -2426,12 +2420,6 @@ export const forkEn = {
       closedAtMeta: 'Closed {at}',
       trashedAtMeta: 'Trashed {at}',
       wasColumn: 'Was in: {col}',
-      resetToSeed: 'Reset to seed data',
-      resetConfirmTitle: 'Reset to seed data',
-      resetConfirmMessage: 'This clears all board data you added or edited and restores the initial demo content. This cannot be undone.',
-      resetConfirmOk: 'Reset',
-      resetDone: 'Reset to seed data',
-      resetUnavailable: 'Only available in preview (use real data in the app)',
       emptyCol: 'No cards yet',
       /* ── 子卡（child cards）── 与中文侧同一批键，术语对应。 */
       kidsProgress: '{done}/{total} done',
