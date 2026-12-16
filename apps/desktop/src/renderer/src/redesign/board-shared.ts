@@ -130,22 +130,28 @@ export function hasChildren(
 export type BoardKidState = 'pending' | 'doing' | 'done' | 'dropped'
 
 /**
- * 归类的完成进度：子卡**全部结算**（done / dropped，且未搁置）才叫做完。
+ * 归类的进度：**已交付与已取消分开数**，不把 `dropped` 算成「已完成」。
  *
- * 口径与 `BoardCardChildren.isChildSettled` 完全一致，**不另立一套**：
- * 搁置中的子卡不算完成（它可能解冻后继续做，算进来会让「4/4 做完，可以结项」提前出现）。
- * 这里不 import `isChildSettled` 是为了让本文件不依赖组件文件（依赖方向：组件 → shared）。
+ * 为什么要分开（#42）：旧口径把 `done` 与 `dropped` 合成一个 `settled`，「十项做完六项、
+ * 放弃四项」显示 `10/10`——作为「全部处理完了」没错，作为「交付了多少」会把进度条画满。
+ * 取消是终态但不是交付，所以 `dropped` 单独成数，进度条只按 `delivered` 算。
  *
- * @returns `settled` 已结算数 / `total` 子卡总数。`total` 为 0 时调用方不该显示进度。
+ * 口径与 `BoardCardChildren.isChildSettled` 同源：搁置中的子卡**两边都不算**（它可能解冻后继续做，
+ * 算进任一边都会让「4/4 做完，可以结项」提前出现）。这里不 import 它，是为了让本文件不依赖组件文件
+ * （依赖方向：组件 → shared）。
+ *
+ * @returns `delivered` 已交付 / `dropped` 已取消 / `total` 子卡总数。`total` 为 0 时调用方不该显示进度。
  */
-export function categoryProgress(kids: BoardCard[]): { settled: number; total: number } {
-  let settled = 0
+export function categoryProgress(kids: BoardCard[]): { delivered: number; dropped: number; total: number } {
+  let delivered = 0
+  let dropped = 0
   for (const k of kids) {
     if (k.shelvedAt) continue
     const s = k.childState ?? 'pending'
-    if (s === 'done' || s === 'dropped') settled++
+    if (s === 'done') delivered++
+    else if (s === 'dropped') dropped++
   }
-  return { settled, total: kids.length }
+  return { delivered, dropped, total: kids.length }
 }
 
 /**

@@ -11,6 +11,9 @@ import { fill } from './shell-common'
  * 形态差异是骨架级的：独立上下文头（身份 + 搜索 + 统计）+ 归类卡片。
  * 卡片只展示归类自己的派生信息（子卡进度、覆盖数、最近活动），不套用
  * 列 / 阶段 / 优先级 / KPI 那套工作项卡面。
+ *
+ * 进度按「已交付 / 已取消 / 剩」分开报，进度条只按已交付算（#42）：
+ * 十项做完六项、放弃四项不该显示成 10/10，那是处理完了、不是交付完了。
  */
 export function BoardCategoryBoard({
   categories,
@@ -54,15 +57,17 @@ export function BoardCategoryBoard({
 
   const stats = useMemo(() => {
     let covered = 0
-    let settled = 0
+    let delivered = 0
+    let dropped = 0
     let total = 0
     for (const card of all) {
       const p = categoryProgress(kidsOf.get(card.id) ?? [])
       if (p.total > 0) covered += 1
-      settled += p.settled
+      delivered += p.delivered
+      dropped += p.dropped
       total += p.total
     }
-    return { totalCategories: all.length, covered, settled, kids: total }
+    return { totalCategories: all.length, covered, delivered, dropped, kids: total }
   }, [all, kidsOf])
 
   const empty = items.length === 0
@@ -135,9 +140,15 @@ export function BoardCategoryBoard({
             <b className="bd-catb__statval">{stats.kids}</b>
           </div>
           <div className="bd-catb__stat" role="listitem">
-            <span className="bd-catb__statlabel">{t('cf.board.categoryStatSettled')}</span>
-            <b className="bd-catb__statval">{stats.settled}/{stats.kids}</b>
+            <span className="bd-catb__statlabel">{t('cf.board.categoryStatDelivered')}</span>
+            <b className="bd-catb__statval">{stats.delivered}</b>
           </div>
+          {stats.dropped > 0 && (
+            <div className="bd-catb__stat" role="listitem">
+              <span className="bd-catb__statlabel">{t('cf.board.categoryStatDropped')}</span>
+              <b className="bd-catb__statval">{stats.dropped}</b>
+            </div>
+          )}
         </div>
       </header>
 
@@ -160,7 +171,7 @@ export function BoardCategoryBoard({
         <div className="bd-catb__grid">
           {items.map(({ card, progress, at }) => {
             const isEmpty = progress.total === 0
-            const pct = progress.total > 0 ? Math.round((progress.settled / progress.total) * 100) : 0
+            const pct = progress.total > 0 ? Math.round((progress.delivered / progress.total) * 100) : 0
             const summary = summaryOf(card.description)
             return (
               <button
@@ -189,8 +200,9 @@ export function BoardCategoryBoard({
                   <span className="bd-catb__progtext">
                     {isEmpty
                       ? t('cf.board.categoryNoKids')
-                      : fill(t('cf.board.categoryProgress'), {
-                          done: String(progress.settled),
+                      : fill(t('cf.board.categoryProgressParts'), {
+                          delivered: String(progress.delivered),
+                          dropped: String(progress.dropped),
                           total: String(progress.total)
                         })}
                   </span>

@@ -776,9 +776,10 @@ export const forkZhCN = {
       catdCancel: '取消',
       /* 挂上成功后的提示：一次可能挂多张，说清挂了几张。 */
       catdAddDone: '已添加 {n} 张子卡',
-      /* 左栏归类项与详情页头部的进度。与 `kidsProgress` 的「{done}/{total} 做完」分开：
-         左栏一行里前面已经有标题，再写「做完」会把宽度吃光（左栏只有 300px，减去内距不到 284px）。 */
-      categoryProgress: '{done}/{total}',
+      /* 左栏归类项、归类网格卡片、标题条与详情页头部的进度：已交付与已取消分开写（#42）。
+         旧口径「{done}/{total}」把放弃也算成完成，十项做完六项、放弃四项会显示 10/10；
+         对「交付了多少」是误导，所以拆成三数，分母仍是子卡总数。 */
+      categoryProgressParts: '{delivered}/{total} 已交付 · {dropped} 取消',
       /* 跳到归类的 title（悬停说明这一下会去哪）。 */
       categoryJump: '打开 #{seq} 查看这张归类',
       /* 归类视图里，筛选后一张需求都不剩时的空态（与整板空态区分：
@@ -1583,7 +1584,8 @@ export const forkZhCN = {
       categoryStatTotal: '归类总数',
       categoryStatCovered: '已拆解',
       categoryStatKids: '子卡总数',
-      categoryStatSettled: '子卡已达成',
+      categoryStatDelivered: '子卡已交付',
+      categoryStatDropped: '子卡已取消',
       categorySearchClear: '清空搜索',
       categoryNoMatchHint: '换个关键词，或清空搜索查看全部归类。',
       categoryEmptyHint: '点「新建」，在「建什么」里选「归类」创建第一张。',
@@ -1597,7 +1599,8 @@ export const forkZhCN = {
       catdKidsNoneTitle: '还没有子卡',
       catdKidsNoneHint: '添加已有卡或新建一张子卡，进度会随子卡状态自动汇总。',
       catdEvidenceHint: '描述、决策、动态与评论',
-      catdProgressSettled: '已达成',
+      catdProgressDelivered: '已交付',
+      catdProgressDropped: '已取消',
       catdStageEmpty: '该阶段暂无子卡',
       catdOpenKid: '打开子卡',
       catdProgressOf: '{pct}%',
@@ -2489,7 +2492,7 @@ export const forkEn = {
       catdNoMatch: 'No matching cards',
       catdCancel: 'Cancel',
       catdAddDone: 'Added {n} sub-cards',
-      categoryProgress: '{done}/{total}',
+      categoryProgressParts: '{delivered}/{total} delivered · {dropped} cancelled',
       categoryJump: 'Open #{seq} to see this group',
       categoryEmpty: 'No matching requests in this group',
       categoryKindEmpty: 'Nothing of this type here — switch back to check the other type',
@@ -3095,7 +3098,8 @@ export const forkEn = {
       categoryStatTotal: 'Categories',
       categoryStatCovered: 'Broken down',
       categoryStatKids: 'Sub-cards',
-      categoryStatSettled: 'Settled',
+      categoryStatDelivered: 'Delivered',
+      categoryStatDropped: 'Cancelled',
       categorySearchClear: 'Clear search',
       categoryNoMatchHint: 'Try another keyword, or clear the search to see all categories.',
       categoryEmptyHint: 'Click "New" and pick "Category" to create the first one.',
@@ -3109,7 +3113,8 @@ export const forkEn = {
       catdKidsNoneTitle: 'No sub-cards yet',
       catdKidsNoneHint: 'Attach an existing card or create a sub-card; progress updates from sub-card states.',
       catdEvidenceHint: 'Description, decisions, activity and comments',
-      catdProgressSettled: 'Settled',
+      catdProgressDelivered: 'Delivered',
+      catdProgressDropped: 'Cancelled',
       catdStageEmpty: 'No sub-cards in this stage',
       catdOpenKid: 'Open sub-card',
       catdProgressOf: '{pct}%',

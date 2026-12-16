@@ -91,7 +91,8 @@ export function BoardCategoryDetail({
   const { t } = useI18n()
   const [kidView, setKidView] = useState<KidView>('list')
   const progress = categoryProgress(kids)
-  const pct = progress.total > 0 ? Math.round((progress.settled / progress.total) * 100) : 0
+  /* 进度条只按已交付算（#42）：已取消不是交付，画进去会把条拉满。 */
+  const pct = progress.total > 0 ? Math.round((progress.delivered / progress.total) * 100) : 0
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   /* 切页签 / 换卡时把当前面板滚回顶部。 */
@@ -135,7 +136,7 @@ export function BoardCategoryDetail({
             <p className="bd-catd__derivedhint">{t('cf.board.catdDerivedHint')}</p>
           </div>
           <div className="bd-catd__derivednum">
-            <b>{progress.total > 0 ? `${progress.settled}/${progress.total}` : '—'}</b>
+            <b>{progress.total > 0 ? `${progress.delivered}/${progress.total}` : '—'}</b>
             <span>{progress.total > 0 ? fill(t('cf.board.catdProgressOf'), { pct: String(pct) }) : t('cf.board.categoryNoKids')}</span>
           </div>
         </div>
@@ -151,8 +152,12 @@ export function BoardCategoryDetail({
         </div>
         <div className="bd-catd__breakdown">
           <div className="bd-catd__breakcell">
-            <span className="bd-catd__breaklabel">{t('cf.board.catdProgressSettled')}</span>
-            <b className="bd-catd__breakval">{progress.settled}</b>
+            <span className="bd-catd__breaklabel">{t('cf.board.catdProgressDelivered')}</span>
+            <b className="bd-catd__breakval">{progress.delivered}</b>
+          </div>
+          <div className="bd-catd__breakcell">
+            <span className="bd-catd__breaklabel">{t('cf.board.catdProgressDropped')}</span>
+            <b className="bd-catd__breakval">{progress.dropped}</b>
           </div>
           {railCols.map(({ col, cards }) => (
             <div key={col} className="bd-catd__breakcell">
@@ -350,7 +355,11 @@ export function BoardCategoryDetail({
         <div className="bd__topstage">
           <span className="bd-catd__topstatus">
             {progress.total > 0
-              ? fill(t('cf.board.categoryProgress'), { done: String(progress.settled), total: String(progress.total) })
+              ? fill(t('cf.board.categoryProgressParts'), {
+                  delivered: String(progress.delivered),
+                  dropped: String(progress.dropped),
+                  total: String(progress.total)
+                })
               : t('cf.board.categoryNoKids')}
           </span>
         </div>

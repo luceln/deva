@@ -22,7 +22,7 @@ export function BoardCategoryHeader({
 }: {
   category: Pick<BoardCard, 'seq' | 'title'>
   /** **必须是未筛选**的子卡进度：搜索时 `1/2` 不能变成 `1/1`（筛选只改展示子集，不改整体统计）。 */
-  progress: { settled: number; total: number }
+  progress: { delivered: number; dropped: number; total: number }
   /** 进这张归类的详情页。 */
   onOpenDetail?: () => void
   /**
@@ -53,8 +53,9 @@ export function BoardCategoryHeader({
               **0 张子卡写「未拆解」，不写 `0/0`**：与左栏、归类网格、详情 KPI 同一个口径；
               `0/0` 落在空进度条上和「全部完成」几乎一样，扫不出来。 */}
           {progress.total > 0
-            ? fill(t('cf.board.categoryProgress'), {
-                done: String(progress.settled),
+            ? fill(t('cf.board.categoryProgressParts'), {
+                delivered: String(progress.delivered),
+                dropped: String(progress.dropped),
                 total: String(progress.total)
               })
             : t('cf.board.categoryNoKids')}

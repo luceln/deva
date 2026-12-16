@@ -793,7 +793,7 @@ export function BoardCategoryView({
   /** 这张归类名下、进得了列的需求（已按筛选与 `childOrder` 排好）。 */
   kids: BoardCard[]
   /** 归类标题条的进度：**未筛选**的整体进度（搜索时 `1/2` 不许变成 `1/1`）。 */
-  progress: { settled: number; total: number }
+  progress: { delivered: number; dropped: number; total: number }
   parentsOf: Map<string, BoardCard>
   /** 拖到某一列上：把那张卡改成属于本归类并把列设成落点列。`null` = 落在空白处，只改归属。 */
   onDropCard: (id: string, column: RendererColumn | null) => void

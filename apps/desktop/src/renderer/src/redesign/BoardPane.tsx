@@ -1087,7 +1087,7 @@ export function BoardPane({
    * 改子卡状态（未开始 / 进行中 / 已完成 / 已废弃）。入口在**归类详情页的「子卡」页签**每一行。
    *
    * 走 `boardApi().childState`（`{ cardId, state }`）。调用成功后 `reload()` 会重拉全量卡，
-   * 而归类进度的 `N/M` 是**现算的派生值**（`categoryProgress`），所以左栏、标题条、详情页头部
+   * 而归类进度（已交付 / 已取消 / 总数）是**现算的派生值**（`categoryProgress`），所以左栏、标题条、详情页头部
    * 三处会一起变——不需要在这里手工更新任何一个计数。
    *
    * 拒绝理由照用后端那句（「这张子卡已搁置，先解冻再改状态」），不换成通用文案。
@@ -1760,7 +1760,7 @@ export function BoardPane({
         onOpenArchive={() => setScreen({ kind: 'archive', tab: 'closed' })}
         categories={categories.map((c) => {
           const progress = categoryProgress(childrenOf.get(c.id) ?? [])
-          return { id: c.id, seq: c.seq, title: c.title, done: progress.settled, total: progress.total }
+          return { id: c.id, seq: c.seq, title: c.title, delivered: progress.delivered, dropped: progress.dropped, total: progress.total }
         })}
         currentCategoryId={openCategory?.id ?? null}
         onPickCategory={(id) => setCategoryId(id)}

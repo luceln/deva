@@ -12,7 +12,9 @@ export interface BoardCategoryItem {
   id: string
   seq: number
   title: string
-  done: number
+  /** 已交付（done）。与 `dropped` 分开数：取消不是交付（#42）。 */
+  delivered: number
+  dropped: number
   total: number
 }
 
@@ -131,7 +133,7 @@ export function BoardSidebar({
             <div className="bd__catlist bd-navcatlist">
               {categories.map((category) => {
                 const isOn = currentCategoryId === category.id
-                const pct = category.total > 0 ? Math.round((category.done / category.total) * 100) : 0
+                const pct = category.total > 0 ? Math.round((category.delivered / category.total) * 100) : 0
                 return (
                   <div key={category.id} className={`bd__catrow bd-navcat${isOn ? ' is-on' : ''}${category.total === 0 ? ' is-weak' : ''}`}>
                     <button
@@ -162,7 +164,11 @@ export function BoardSidebar({
                         )}
                         <span className="bd__catitemn bd-navcat__n">
                           {category.total > 0
-                            ? fill(t('cf.board.categoryProgress'), { done: String(category.done), total: String(category.total) })
+                            ? fill(t('cf.board.categoryProgressParts'), {
+                                delivered: String(category.delivered),
+                                dropped: String(category.dropped),
+                                total: String(category.total)
+                              })
                             : t('cf.board.categoryNoKids')}
                         </span>
                       </span>
