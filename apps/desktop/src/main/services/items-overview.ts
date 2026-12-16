@@ -9,9 +9,10 @@
  * ## #59 重做的口径（用户已定案）
  *
  * - **窗口 7 天**（`WINDOW_DAYS`）：卡与会话都只留窗口内有活动的；窗口外的根本不进结果。
- * - **卡的活动时间不是 `updatedAt`**：取 `max(updatedAt, enteredColumnAt, 最新 milestone.at, 最新 commit.at)`。
- *   评论会刷新 `updatedAt`，只看它会让一张卡在「方案确认」卡了 30 天也算「刚更新」
- *   （见 `shared/board-protocol.ts:791-814`）。
+ * - **卡的活动时间**：取 `max(updatedAt, enteredColumnAt, 最新 milestone.at, 最新 commit.at)` 四者最大值。
+ *   任何写入（含评论）刷新 `updatedAt` 都算活动；`enteredColumnAt` / milestone / commit 补上「往前推进」的
+ *   信号，也是老数据缺 `updatedAt` 时的兜底。不能只看 `updatedAt` 一个字段
+ *   （协议见 `shared/board-protocol.ts:791-814`）。
  * - **分组在主进程切好**（`wait` / `active` / `done`）：渲染层拿到的是现成三组与算好的天数，不再自己
  *   `Date.now()` 算一遍。去掉「7 天以上没动」组。
  * - **待决请求是「等你处理」的权威来源**：`chat-state.ts` 的 `pendingAsk` / `pendingPlan` /
@@ -96,11 +97,11 @@ function todosOf(sessionId: string, updatedAt: number, used: Set<string>): Overv
 
 /**
  * 整卡「最近活动」时刻（epoch ms）——**四者的最大值**：
- * `updatedAt`、`enteredColumnAt`、最新 `milestone.at`、最新 `commit.at`。
+ * `updatedAt`、`enteredColumnAt`、最新 `milestone.at`、最新 `commit.at`（#59 定案）。
  *
- * 为什么不能只看 `updatedAt`：AI 每写一条评论就刷新它，一张卡在「方案确认」卡了 30 天也算「刚更新」
- * （见 `shared/board-protocol.ts:791-814`）。为什么会塞进去 `enteredColumnAt` / milestone / commit：
- * 换列、推进阶段、挂提交才是「这件事在往前走」的证据；只看 `updatedAt` 会把停滞卡刷成新鲜卡。
+ * `updatedAt` 被任何写入刷新（含评论），算活动；但它只回答「有没有人在管」，不回答「这件事在往前走」——
+ * 换列（`enteredColumnAt`）、里程碑、挂提交才是推进证据。四者取最大，任一种信号新都算这张卡在窗口内；
+ * 老数据缺 `updatedAt` 时也由 `enteredColumnAt` / milestone / commit 兜底。
  *
  * 一个时间都没有（老卡）时返回 0。
  */

@@ -149,9 +149,8 @@ export interface OverviewCard {
    */
   daysAgo: number
   /**
-   * 最近活动时刻（epoch ms）：`max(updatedAt, enteredColumnAt, 最新 milestone.at, 最新 commit.at)`；
-   * 一个时间都没有时为 0。**不能只看 `updatedAt`**（评论刷新会让老卡永远显示刚更新，见
-   * `board-protocol.ts:791-814`）。窗口过滤与排序都以它为准。
+   * 最近活动时刻（epoch ms）= `max(updatedAt, enteredColumnAt, 最新 milestone.at, 最新 commit.at)`；
+   * 任何写入（含评论）刷新 `updatedAt` 都算活动（#59 定案）。一个时间都没有时为 0。窗口过滤与排序以它为准。
    */
   lastActivityAt: number
   /** 距 `lastActivityAt` 的天数（向下取整、最小 0）；没有时间时 0。 */
