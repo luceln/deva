@@ -16,6 +16,7 @@ import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import { BoardCardTabList, BoardCardTabPanel, type BoardCardTab } from './BoardCardTabs'
 import { BoardCardTags } from './BoardCardProps'
+import { BoardTestCommand } from './BoardTestCommand'
 import {
   COLUMN_LABEL_KEY,
   RENDERER_COLUMN_ORDER,
@@ -309,12 +310,13 @@ export function BoardCategoryDetail({
     )
   }
 
-  /** 归类概览：归类描述 + 派生进度。 */
+  /** 归类概览：归类描述 + 派生进度（+ 测试命令只读区，配了才出现）。 */
   function renderOverview(): React.ReactNode {
     return (
       <>
         {renderPane('desc')}
         {renderDerived()}
+        {categoryTestZone}
       </>
     )
   }
@@ -324,6 +326,11 @@ export function BoardCategoryDetail({
     if (next === 'desc') return renderOverview()
     return renderPane(next)
   }
+
+  /* 归类概览也要有测试命令区（#58）：归类同样可以配测试命令，配了才出现，未配整块不渲染。 */
+  const categoryTestZone = (
+    <BoardTestCommand cardId={card.id} testCommand={card.testCommand} testCheck={card.testCheck} />
+  )
 
   return (
     <>

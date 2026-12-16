@@ -232,6 +232,19 @@ export const BOARD_REQ_CARDS = [
       /* 另一条一级评论（短评论、未解决）——验「未解决」计数与短评论的排版。 */
       shortNote(T0 - H * 2)
     ],
+    /* #58 测试门样例（归类卡也配测试命令）：一条通过的检查 → gate passed。用来验归类详情的测试命令区。 */
+    testCommand: 'node .deva/qa/check-copy-tone.cjs',
+    testCheck: {
+      command: 'node .deva/qa/check-copy-tone.cjs',
+      exitCode: 0,
+      ok: true,
+      at: NOW - H * 6,
+      durationMs: 690,
+      timeoutMs: 120000,
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
+      stdoutTail: 'PASS 失败文案 48 条与规范用词一致\n',
+      stderrTail: ''
+    },
     /* 5 条决策，**四态各至少一条**（决策页签的筛选 chips 与四种观感要一次看全）：
        待确认 1 / 已确认 2 / 已驳回 1 / 已失效 1。
        - `dc_7_1` 待确认：带 `rejected`（折叠区里演示「未采用此方案」）**与 `replaces`**（演示「将取代『旧结论』」+「确认取代」），配右侧两颗动作按钮
@@ -801,7 +814,21 @@ export const BOARD_REQ_CARDS = [
     priority: 'P2' as const,
     tags: ['评论'],
     /* 描述/步骤/附件都没有：验「详情区只有优先级和标签时」的形态。 */
-    enteredColumnAt: NOW - D * 2
+    enteredColumnAt: NOW - D * 2,
+    /* #58 测试门样例（通过）：命令 + 一次通过的检查，`headSha` 与 mock 的 MOCK_HEAD 相同 → gate passed。 */
+    testCommand: 'node qa-pass.cjs',
+    testTimeoutMs: 120000,
+    testCheck: {
+      command: 'node qa-pass.cjs',
+      exitCode: 0,
+      ok: true,
+      at: NOW - H * 3,
+      durationMs: 1240,
+      timeoutMs: 120000,
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
+      stdoutTail: 'PASS 评论标记已解决后计数随之减一\nOK 12 tests passed\n',
+      stderrTail: ''
+    }
   },
   {
     id: 'card_req_13',
@@ -821,7 +848,32 @@ export const BOARD_REQ_CARDS = [
     tags: ['定时任务'],
     sessionId: 'sess_preview_3',
     sessionTitle: '定时任务的运行历史',
-    enteredColumnAt: NOW - D * 8
+    enteredColumnAt: NOW - D * 8,
+    /* #58 测试门样例（失败带输出尾部）：`headSha` 与 MOCK_HEAD 相同、命令相同，但退出码 2 → gate failed。 */
+    testCommand: 'npx vitest run src/history-keep.test.ts',
+    testTimeoutMs: 90000,
+    testCheck: {
+      command: 'npx vitest run src/history-keep.test.ts',
+      exitCode: 2,
+      ok: false,
+      at: NOW - H * 5,
+      durationMs: 3800,
+      timeoutMs: 90000,
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
+      stdoutTail: [
+        ' RUN  v2.1.0 E:/deva/apps/desktop',
+        '',
+        ' ❯ src/history-keep.test.ts (3 tests | 2 failed) 2104ms',
+        '   × 只保留最近 50 条：第 51 条写入后 oldest 仍是第 1 条',
+        '     → expected 50 to be 51',
+        '   × 旧条目被清理后不再参与计数',
+        '     → expected 1 to be 0',
+        '',
+        ' Test Files  1 failed (1)',
+        '      Tests  2 failed (3)'
+      ].join('\n'),
+      stderrTail: 'Error: expected 50 to be 51\n  at src/history-keep.ts:42:11\n'
+    }
   },
   {
     /* **草稿**（W1 边界「草稿」）：还没被确认为真卡。
@@ -914,7 +966,20 @@ export const BOARD_REQ_CARDS = [
     creator: BOARD_DEVA,
     priority: 'P2' as const,
     tags: ['备份'],
-    enteredColumnAt: NOW - D * 31
+    enteredColumnAt: NOW - D * 31,
+    /* #58 测试门样例（已过期 stale-head）：检查在旧 HEAD 上通过，之后 HEAD 变了 → gate stale-head。 */
+    testCommand: 'node .deva/qa/check-backup-fields.cjs',
+    testCheck: {
+      command: 'node .deva/qa/check-backup-fields.cjs',
+      exitCode: 0,
+      ok: true,
+      at: NOW - D * 3,
+      durationMs: 860,
+      timeoutMs: 120000,
+      headSha: 'd4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3',
+      stdoutTail: 'PASS 备份页 6 项设置字段齐全\n',
+      stderrTail: ''
+    }
   },
   {
     /* **AC5 第二档：`scope` 级失效** → 提示「建议退回方案确认」。
@@ -976,7 +1041,20 @@ export const BOARD_REQ_CARDS = [
         status: 'superseded'
       })
     ],
-    enteredColumnAt: NOW - D * 5
+    enteredColumnAt: NOW - D * 5,
+    /* #58 测试门样例（已过期 stale-command）：卡上命令与最近一次检查跑的命令不一致 → gate stale-command。 */
+    testCommand: 'node .deva/qa/check-import-panel.cjs --strict',
+    testCheck: {
+      command: 'node .deva/qa/check-import-panel.cjs',
+      exitCode: 0,
+      ok: true,
+      at: NOW - H * 8,
+      durationMs: 1450,
+      timeoutMs: 120000,
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
+      stdoutTail: 'PASS 导入失败文案 32 条口径一致\n',
+      stderrTail: ''
+    }
   },
   {
     /* **AC5 第三档：全是 `detail` 级失效** → **不提示**（原地改）。

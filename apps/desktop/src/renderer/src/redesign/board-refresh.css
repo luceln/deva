@@ -1859,3 +1859,146 @@
   justify-content: flex-end;
   padding-top: 4px;
 }
+
+
+/* ══════════════════════ #58 测试命令（只读区） ══════════════════════
+ * 只读展示：命令等宽 + 超时、最近一次检查结果（徽标 / 退出码 / 耗时 / 相对时间）、
+ * 当前门为何不过（warn 一行）、stdout / stderr 尾部（可折叠的等宽 pre）。
+ * 视觉沿用 .bd__zonecard（边框 / 圆角 / inset 底），不新造色。 */
+.bd__testzone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-inset);
+  min-width: 0;
+}
+.bd__testtitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bd__testtitleicon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--fg-muted);
+}
+.bd__testhint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+.bd__testrow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.bd__testk {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-muted);
+  letter-spacing: 0.02em;
+}
+.bd__testcmd {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 3px 8px;
+  overflow-x: auto;
+  white-space: pre;
+}
+.bd__testtimeout {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.bd__testgate {
+  margin: 0;
+}
+.bd__testlast {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.bd__testlasthd {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.bd__testsummary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.bd__testmeta {
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.bd__testnever {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.cf-badge.bd__testbadge--fail {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.bd__testoutputs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bd__testoutput {
+  min-width: 0;
+}
+.bd__testoutputtoggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.bd__testoutputtoggle:hover {
+  color: var(--fg);
+}
+.bd__testoutputtext {
+  margin: 4px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.bd__testerror {
+  margin: 0;
+}

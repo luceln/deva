@@ -62,6 +62,7 @@ import { BoardDecisionBlock, DecisionStatusBadge } from './BoardDecisionBlock'
 import { RichText } from './RichText'
 import { uploadErrorKey, type UploadError } from './media-upload'
 import { BoardCardProps, BoardCardMetrics } from './BoardCardProps'
+import { BoardTestCommand } from './BoardTestCommand'
 import { BoardCardTabList, BoardCardTabPanel, type BoardCardTab } from './BoardCardTabs'
 import { BoardCategoryDetail } from './BoardCategoryDetail'
 import { BoardCardFeatures } from './BoardCardFeatures'
@@ -1196,6 +1197,9 @@ export function BoardCardDetail({
             </div>
             <div className="bd__readtrackbody">
               {renderDescription()}
+              {/* #58 测试命令只读区：卡上配了命令才出现（旧卡缺省即未配，整块不渲染）。
+                  只读——不放编辑 / 运行 / 记结果入口，理由见 BoardTestCommand.tsx 文件头。 */}
+              <BoardTestCommand cardId={card.id} testCommand={card.testCommand} testCheck={card.testCheck} />
               <BoardCardFeatures features={card.features ?? []} onWrite={(a) => onFeatureWrite(card.id, a)} readOnly={readOnly} />
               {kids.length > 0 && renderKids()}
             </div>

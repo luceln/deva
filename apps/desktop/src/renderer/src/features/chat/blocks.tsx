@@ -197,6 +197,8 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
      的「把记录挪到另一张卡」混成同一个图标。 */
   board_set_card_type: { key: 'boardSetCardType', icon: Tags },
   board_assign_child: { key: 'boardAssignChild', icon: Network },
+  /* #58 测试门：AI 设置卡上的测试命令，界面只读展示，图标用终端样式区别于「记验收」。 */
+  board_set_test_command: { key: 'boardSetTestCommand', icon: SquareTerminal },
   // 计划 / 子智能体 / 待办派发 / 名片提议：都可能在时间轴上单列成一步，同样不能露英文名。
   exit_plan: { key: 'exitPlan', icon: ListTodo },
   run_subagent: { key: 'runSubagent', icon: BotMessageSquare },

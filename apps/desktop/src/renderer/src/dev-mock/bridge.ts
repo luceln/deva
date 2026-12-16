@@ -56,6 +56,7 @@ import { COMMIT_MANY } from './board-commits-many'
    就会出现「mock 允许拖、界面里那张卡不在任何列」这种对不上的现象。 */
 import { hasChildren } from '../redesign/board-shared'
 import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
+import type { BoardCardCheck, BoardTestGateState } from '../../../shared/board-protocol'
 /* 事项总览的假数据按真实协议类型给出（`shared/items-overview.ts`）：
    协议加字段时这里会编译报错，不会悄悄造出一份形状过时的假数据。 */
 import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared/items-overview'
@@ -79,7 +80,7 @@ import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared
  * `sess_preview_1` 的演示草稿卡，用来验「胶囊出现 → 点开确认窗 → 转正 + 入 claims」。
  * 从 v6 ↑ v7，让旧 v6 快照自动失效、回落到含这张草稿卡的新种子。旧 v6 还含 `card_req_7` 的认领。
  */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v15'
+const BOARD_STORAGE_KEY = 'deva:board-mock:v16'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
  *  本轮从 12 ↑ 13（#36 第十四批收尾）：`card_req_7`（归类）描述里那段 Markdown 任务列表挪到
  *  `card_req_scope`（#92）—— 归类已经没有功能点页签，描述里再挂着四个勾选框，会被读成
@@ -88,7 +89,10 @@ const BOARD_STORAGE_KEY = 'deva:board-mock:v15'
  *  上一轮 11 ↑ 12：种子给**每一张卡**补了 `cardType`（有子卡的三张是 `'category'`，其余
  *  `'item'`），另加一张无子卡的空归类 `card_req_95`。旧快照里没有 `cardType`，界面按 `'item'`
  *  处理 —— 于是 #7 / #9 / #24 会同时出现在左栏归类组和列里，看着像「归类又混进列了」。 */
-const BOARD_STORAGE_VERSION = 15
+const BOARD_STORAGE_VERSION = 16
+
+/* 15 ↑ 16（#58）：种子给 4 张卡补了 `testCommand` / `testCheck`（#11 通过、#13 失败带输出尾部、
+   #17 stale-head、#92 stale-command），不升的话旧快照里没有这几个字段，测试命令区不出现。 */
 
 /** 看板持久化快照的形状。`cards` 是原样存的 boardCards（Record 数组）。 */
 interface BoardPersistSnapshot {
@@ -718,6 +722,45 @@ function createMockApi(): Record<string, unknown> {
       ...lines,
       `maxReachable: ${check.maxReachable ?? '无'}`
     ].join('\n')
+  }
+
+  /* ── #58 测试门（只读视图，mock 用卡上已有字段按主进程 `evaluateTestGate` 的判定顺序模拟） ──
+     判定顺序与 `board-gates.ts` 的 `evaluateTestGate` 同口径：
+     缺检查 → 命令变了 → HEAD 变了 → 失败 / 超时 / 未能执行；全过才是 passed。
+     HEAD 用模块级常量（预览态没有 git）：卡上的 `testCheck.headSha` 与它比对即得出 expired。 */
+  const MOCK_HEAD = 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d'
+  const MOCK_DEFAULT_TEST_TIMEOUT_MS = 120_000
+  const mockTestTimeoutOf = (card: Record<string, unknown>): number => {
+    const v = card.testTimeoutMs
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return MOCK_DEFAULT_TEST_TIMEOUT_MS
+    return Math.min(600_000, Math.max(100, Math.round(v)))
+  }
+  const mockTestGateState = (card: Record<string, unknown>): BoardTestGateState => {
+    const command = typeof card.testCommand === 'string' ? card.testCommand.trim() : ''
+    const timeoutMs = mockTestTimeoutOf(card)
+    const check =
+      card.testCheck && typeof card.testCheck === 'object'
+        ? (card.testCheck as BoardCardCheck)
+        : null
+    const gate: BoardTestGateState['gate'] = (() => {
+      if (!command) return { ok: true, reason: 'not-configured', message: '' }
+      if (!check)
+        return {
+          ok: false,
+          reason: 'missing',
+          message: `配置了测试命令 \`${command}\`，但这张卡还没有跑过测试。挂提交或结项时服务层会自动执行一次。`
+        }
+      if (String(check.command ?? '').trim() !== command)
+        return { ok: false, reason: 'stale-command', message: `测试命令已改（当前 \`${command}\`），那次结果已过期。` }
+      if ((check.headSha ?? null) !== MOCK_HEAD)
+        return { ok: false, reason: 'stale-head', message: 'HEAD 已变化，那次测试结果已过期。' }
+      if (check.timedOut === true) return { ok: false, reason: 'timeout', message: '测试命令超时被终止。' }
+      if (check.error) return { ok: false, reason: 'spawn-error', message: String(check.error) }
+      if (check.ok !== true || check.exitCode !== 0)
+        return { ok: false, reason: 'failed', message: `测试未通过（退出码 ${check.exitCode === null ? '无' : String(check.exitCode)}）。` }
+      return { ok: true, reason: 'passed', message: '' }
+    })()
+    return { configured: !!command, command, timeoutMs, lastCheck: check, gate }
   }
 
   /**
@@ -2515,6 +2558,12 @@ function createMockApi(): Record<string, unknown> {
       /* #51 人类带缺口强推：写一条 systemNote: 'advance-force' 的系统留痕并广播。 */
       advanceForce: (cardId: string, column: string, dragged = false) =>
         Promise.resolve(advanceCardMock(cardId, column, dragged, true)),
+      /* #58 测试门只读视图（`taskboard:test-gate-state`）：不运行测试、不写卡；卡不存在返回 null。 */
+      testGateState: (cardId: string) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve(null)
+        return Promise.resolve(mockTestGateState(cur))
+      },
       /* setColumnWithNote(cardId, column, note) —— 对齐主进程 M2 的**合成语义**：
          「换列 + 写依据评论」一次成型，消灭「先 addComment 再 setColumn」两次调用之间
          那次落盘 + 广播留下的半成品窗口（别的窗口先看到「列没变但有依据」，或换列被拒时
