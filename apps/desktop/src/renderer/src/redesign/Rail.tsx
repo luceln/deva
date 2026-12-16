@@ -14,7 +14,7 @@ import {
   FolderMinus,
   Globe,
   Check,
-  Columns3,
+  Kanban,
   ListChecks,
   ListFilter,
   MessageCircle,
@@ -181,7 +181,7 @@ export function IconRail({
         aria-expanded={tab === 'board' && !boardFullWidth ? !boardSideCollapsed : undefined}
         onClick={() => onTab('board')}
       >
-        <Columns3 size={20} />
+        <Kanban size={20} />
       </button>
       <div className="cf-spacer" />
       <button

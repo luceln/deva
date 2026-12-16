@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Archive, Columns3, Layers, MoreHorizontal, PanelLeftClose, Ungroup } from 'lucide-react'
+import { Archive, Kanban, Layers, MoreHorizontal, PanelLeftClose, Ungroup } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { useAnchoredPopover } from './use-anchored-popover'
@@ -102,8 +102,8 @@ export function BoardSidebar({
           aria-current={view === 'items' && !currentCategoryId ? 'page' : undefined}
           onClick={() => onPickView('items')}
         >
-          {/* 看板对象全站同一枚 `Columns3`：同一个东西同一枚图标。 */}
-          <Columns3 size={15} aria-hidden />
+          {/* 看板对象全站同一枚 `Kanban`：同一个东西同一枚图标。 */}
+          <Kanban size={15} aria-hidden />
           <span className="bd-navroute__label">{t('cf.board.workspaceItems')}</span>
           {typeof itemCount === 'number' && <span className="bd-navroute__count">{itemCount}</span>}
         </button>
