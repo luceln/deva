@@ -38,6 +38,7 @@
  */
 import {
   CONFIG,
+  MEMBER_SESSIONS,
   MEMBERS,
   MESSAGES,
   MODELS,
@@ -50,9 +51,25 @@ import {
 import { BOARD_ALL_CARDS, BOARD_META } from './board-data'
 import { COMMIT_DEMO, COMMIT_FILES, findDemoCommit } from './board-commits'
 import { COMMIT_MANY } from './board-commits-many'
+/* 「谁是归类」的判据与界面**共用一份**（`board-shared.ts` 的 `hasChildren`）：
+   界面按它决定卡进不进列，mock 按它决定拦不拦换列。两边各写一套
+   就会出现「mock 允许拖、界面里那张卡不在任何列」这种对不上的现象。 */
+import { hasChildren } from '../redesign/board-shared'
+import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
+import type { BoardCardCheck, BoardTestGateState } from '../../../shared/board-protocol'
 /* 事项总览的假数据按真实协议类型给出（`shared/items-overview.ts`）：
-   协议加字段时这里会编译报错，不会悄悄造出一份形状过时的假数据。 */
-import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared/items-overview'
+   协议加字段时这里会编译报错，不会悄悄造出一份形状过时的假数据。
+   空形状用协议导出的那两个常量（卡行 / 会话行里另一侧就是它们），别在 mock 里另抄一份。 */
+import { OVERVIEW_EMPTY_CARD, OVERVIEW_EMPTY_SESSION } from '../../../shared/items-overview'
+import type {
+  ItemsOverview,
+  OverviewActive,
+  OverviewCard,
+  OverviewClaim,
+  OverviewDone,
+  OverviewSession,
+  OverviewWait
+} from '../../../shared/items-overview'
 
 /* ══════════════ 看板持久化（预览态） ══════════════
  *
@@ -73,10 +90,21 @@ import type { ItemsOverview, OverviewCard, OverviewClaim } from '../../../shared
  * `sess_preview_1` 的演示草稿卡，用来验「胶囊出现 → 点开确认窗 → 转正 + 入 claims」。
  * 从 v6 ↑ v7，让旧 v6 快照自动失效、回落到含这张草稿卡的新种子。旧 v6 还含 `card_req_7` 的认领。
  */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v11'
+const BOARD_STORAGE_KEY = 'deva:board-mock:v17'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
- *  本轮从 8 ↑ 9：`dc_7_1` 补了 `replaces`（「将取代『旧结论』」那条演示数据），旧快照不失效就看不到。 */
-const BOARD_STORAGE_VERSION = 9
+ *  本轮从 12 ↑ 13（#36 第十四批收尾）：`card_req_7`（归类）描述里那段 Markdown 任务列表挪到
+ *  `card_req_scope`（#92）—— 归类已经没有功能点页签，描述里再挂着四个勾选框，会被读成
+ *  「归类怎么还有功能点」。种子内容变了就要升，否则浏览器里的旧快照会继续把它留在归类上。
+ *
+ *  上一轮 11 ↑ 12：种子给**每一张卡**补了 `cardType`（有子卡的三张是 `'category'`，其余
+ *  `'item'`），另加一张无子卡的空归类 `card_req_95`。旧快照里没有 `cardType`，界面按 `'item'`
+ *  处理 —— 于是 #7 / #9 / #24 会同时出现在左栏归类组和列里，看着像「归类又混进列了」。 */
+const BOARD_STORAGE_VERSION = 17
+
+/* 15 ↑ 16（#58）：种子给 4 张卡补了 `testCommand` / `testCheck`（#11 通过、#13 失败带输出尾部、
+   #17 stale-head、#92 stale-command），不升的话旧快照里没有这几个字段，测试命令区不出现。
+   16 ↑ 17（#59）：种子没再改，但最近事项总览换了形状（三组 + 徽标改取 `badge`）；
+   让 5173 里遗留的 v16 看板快照失效、回落新种子，免得旧数据混在验证里。 */
 
 /** 看板持久化快照的形状。`cards` 是原样存的 boardCards（Record 数组）。 */
 interface BoardPersistSnapshot {
@@ -133,7 +161,7 @@ function writeBoardSnapshot(snapshot: BoardPersistSnapshot): void {
     localStorage.setItem(BOARD_STORAGE_KEY, JSON.stringify(snapshot))
   } catch (e) {
     if (e instanceof DOMException && (e.name === 'QuotaExceededError' || e.code === 22)) {
-      console.error('[board-mock] localStorage 容量超限，本次改动未持久化（刷新后会丢）。请清理或点「重置为种子数据」。', e)
+      console.error('[board-mock] localStorage 容量超限，本次改动未持久化（刷新后会丢）。请清理浏览器 localStorage 或换一个浏览器配置。', e)
     } else {
       console.error('[board-mock] 写 localStorage 失败，本次改动未持久化', e)
     }
@@ -184,10 +212,6 @@ const phoneListeners = new Set<(s: PhoneMockState) => void>()
 const delay = <T,>(v: T, ms = 40): Promise<T> =>
   new Promise((r) => setTimeout(() => r(v), ms))
 
-/** 会话清单：剥掉成员会话（真实主进程的 sessions 不含成员会话，见 SessionMeta.parentId 注释）。 */
-const sessionList = () =>
-  SESSIONS.filter((s) => !s.archived).map((s) => ({ ...s }))
-
 /**
  * 「卡住」红点那条队列项的 `dueAt`：**模块级常量，装载时定一次，之后不再变**。
  *
@@ -201,54 +225,199 @@ const sessionList = () =>
 const STUCK_SEED_AT = Date.now() - 30_000
 
 /**
+ * 列的中文名。真源是 `shared/board-protocol.ts:80` 的 `BOARD_COLUMN_LABEL`，
+ * 这里抄一份是为了让 mock 的拒绝文案与主进程逐字一致（`closeoutCard` 的
+ * 「只能在『实现中』结项（当前在『待澄清』）」就是拿它拼的）。
+ * 主进程改措辞时这里要跟着改 —— 界面上显示的必须和后端给的理由同一个说法。
+ */
+const COLUMN_LABEL: Record<string, string> = {
+  clarify: '待澄清',
+  clarified: '澄清确认',
+  planned: '方案确认',
+  building: '实现中',
+  cancel: '已取消'
+}
+
+/**
  * 事项总览的假数据（`items:overview`）。
  *
- * 覆盖验收要看的四类 + 三条边界：
- *  - 两个带清单的会话（一个在跑、一个不在跑）；
- *  - 四张未结卡：一张卡在澄清列、两张在推进、一张 30 天没动；
- *  - 五张近 7 天结项（正好试「还有 N 条」那道折叠）；
- *  - 边界一：`card_req_7_c1` 是 `card_req_7` 的子卡 → 不该单独成行，只在父卡上标「1 个子卡」；
- *  - 边界二：`card_req_cancelled` 在已取消列 → 四组都不出现；
- *  - 边界三：`daysAgo` / `stale` / `staleDays` 一律照主进程口径写在数据里，界面不再自己算。
- *
- * id 全用 `board-data.ts` 里真实存在的卡，点一行能真的落到那张卡的详情页。
+ * #59 起**分组、天数、徽标都在主进程算好**（`main/services/items-overview.ts`），这条假数据按新形状给全：
+ * `windowDays` / `activeLimit` / `badge` / `activeTotal` 四个数自己跟三组自洽。覆盖验收要看的：
+ *  - 等你处理：两种 `reason` 都在 —— `pending` 会话 4 条（`pendingKind` ask / plan / mount / dispatch 各一条）、
+ *    `clarify` 卡 2 张；
+ *  - 进行中：会话两种 `chips`（`running` / `todos`）、卡行 `chips: [列名]`；总数 17 > `activeLimit` 12
+ *    → 界面出「还有 5 条」；
+ *  - 刚完成：`via` 三种都有（`closed` 4 张卡、`todos` 1 条会话、`member` 1 条成员会话）；超过 3 条 → 展开后还有「还有 N 条」；
+ *  - `badge = wait.length + activeTotal`；
+ *  - 卡行 id 全是 `board-data.ts` 里真实存在的卡（点一行能落到详情页）；会话行 id 是 `data.ts` 里真实存在的会话。
  */
 function itemsOverviewMock(): ItemsOverview {
   const now = Date.now()
-  const H = 60 * 60 * 1000
-  const D = 24 * H
+  const D = 24 * 60 * 60 * 1000
+  const WINDOW_DAYS = 7
+  const ACTIVE_LIMIT = 12
+
   const card = (c: {
     id: string
     seq: number
     title: string
     column: OverviewCard['column']
-    daysAgo: number
-    closedAt?: number
+    activityDaysAgo: number
+    closedDaysAgo?: number
+    kind?: OverviewCard['kind']
     parentId?: string
     claims?: OverviewClaim[]
   }): OverviewCard => ({
     id: c.id,
     seq: c.seq,
     title: c.title,
-    kind: 'req',
+    kind: c.kind ?? 'req',
     column: c.column,
     priority: '',
     parentId: c.parentId ?? '',
-    daysAgo: c.daysAgo,
-    stale: !c.closedAt && c.daysAgo >= 7,
-    closedAt: c.closedAt ?? 0,
+    daysAgo: c.closedDaysAgo ?? 0,
+    lastActivityAt: now - c.activityDaysAgo * D,
+    activityDaysAgo: c.activityDaysAgo,
+    closedAt: c.closedDaysAgo === undefined ? 0 : now - c.closedDaysAgo * D,
     claims: c.claims ?? []
   })
-  return {
-    at: now,
-    staleDays: 7,
-    sessions: [
-      {
+
+  const session = (x: {
+    id: string
+    title: string
+    daysAgo: number
+    activityText?: string
+    parentId?: string
+    running?: boolean
+    pending?: boolean
+    pendingKind?: OverviewSession['pendingKind']
+    todos?: OverviewSession['todos']
+  }): OverviewSession => ({
+    id: x.id,
+    title: x.title,
+    updatedAt: now - x.daysAgo * D,
+    lastActivityAt: now - x.daysAgo * D,
+    activityText: x.activityText ?? '',
+    daysAgo: x.daysAgo,
+    parentId: x.parentId ?? '',
+    running: x.running ?? false,
+    pending: x.pending ?? false,
+    pendingKind: x.pendingKind ?? '',
+    todos: x.todos ?? { id: '', title: '', items: [] }
+  })
+
+  /* ── 等你处理：4 条待决会话（pendingKind 四种）+ 2 张待澄清卡 ── */
+  const wait: OverviewWait[] = [
+    {
+      key: 'session:sess_preview_1',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'sess_preview_1',
+        title: '把导入失败文案统一口径',
+        daysAgo: 0,
+        pending: true,
+        pendingKind: 'ask',
+        activityText: '失败文案 48 条怎么改'
+      }),
+      reason: 'pending',
+      pendingKind: 'ask',
+      daysAgo: 0
+    },
+    {
+      key: 'session:sess_preview_2',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'sess_preview_2',
+        title: '新工作区选择器的起点',
+        daysAgo: 1,
+        pending: true,
+        pendingKind: 'plan',
+        activityText: '新工作区起点分支方案'
+      }),
+      reason: 'pending',
+      pendingKind: 'plan',
+      daysAgo: 1
+    },
+    {
+      key: 'session:mem_preview_docs',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'mem_preview_docs',
+        title: '文档',
+        daysAgo: 0,
+        parentId: 'sess_preview_5',
+        pending: true,
+        pendingKind: 'mount',
+        activityText: '文档工作区还没挂载'
+      }),
+      reason: 'pending',
+      pendingKind: 'mount',
+      daysAgo: 0
+    },
+    {
+      key: 'session:mem_preview_b',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'mem_preview_b',
+        title: '后端',
+        daysAgo: 1,
+        parentId: 'sess_preview_5',
+        pending: true,
+        pendingKind: 'dispatch',
+        activityText: '把看板接口拆出去做'
+      }),
+      reason: 'pending',
+      pendingKind: 'dispatch',
+      daysAgo: 1
+    },
+    {
+      key: 'card:card_req_14',
+      kind: 'card',
+      card: card({
+        id: 'card_req_14',
+        seq: 14,
+        title: '草稿：看板列表要能按需加载，几千张卡不一次拉完',
+        column: 'clarify',
+        activityDaysAgo: 1
+      }),
+      session: OVERVIEW_EMPTY_SESSION,
+      reason: 'clarify',
+      pendingKind: '',
+      daysAgo: 1
+    },
+    {
+      key: 'card:card_req_15',
+      kind: 'card',
+      card: card({
+        id: 'card_req_15',
+        seq: 15,
+        title: '记忆归纳期间被改动时不要覆盖用户的手改',
+        column: 'clarify',
+        activityDaysAgo: 2
+      }),
+      session: OVERVIEW_EMPTY_SESSION,
+      reason: 'clarify',
+      pendingKind: '',
+      daysAgo: 2
+    }
+  ]
+
+  /* ── 进行中：在跑的会话排前面，其余按活动天数升序（主进程同一排序），再截到 `activeLimit` ── */
+  const activeAll: OverviewActive[] = [
+    {
+      key: 'session:sess_preview_5',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
         id: 'sess_preview_5',
         title: '决策卡三形态预览',
-        updatedAt: now - 6 * 60 * 1000,
-        parentId: '',
+        daysAgo: 0,
         running: true,
+        activityText: '待确认停靠区收成一行',
         todos: {
           id: 'td_preview_1',
           title: '待确认停靠区',
@@ -258,45 +427,124 @@ function itemsOverviewMock(): ItemsOverview {
             { content: '事项总览面板', status: 'pending' }
           ]
         }
-      },
-      {
-        id: 'sess_preview_1',
-        title: '把导入失败文案统一口径',
-        updatedAt: now - 3 * H,
-        parentId: '',
-        running: false,
-        todos: {
-          id: 'td_preview_2',
-          title: '文案规范自查',
-          items: [
-            { content: '取同族样本做对照统计', status: 'completed' },
-            { content: '逐行扫正文核对上下文', status: 'pending' }
-          ]
-        }
-      }
-    ],
-    openCards: [
-      card({ id: 'card_req_15', seq: 15, title: '记忆归纳期间被改动时不要覆盖用户的手改', column: 'clarify', daysAgo: 1 }),
-      card({
-        id: 'card_req_9',
-        seq: 9,
-        title: '新工作区要能选起点分支，别默认从主目录分叉',
-        column: 'building',
-        daysAgo: 0,
-        claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: now - 3 * H }]
       }),
-      card({ id: 'card_req_7', seq: 7, title: '失败文案统一改写为规范用语', column: 'planned', daysAgo: 4 }),
-      card({ id: 'card_req_7_c1', seq: 78, title: '子卡：48 条 reason 逐条改写', column: 'planned', daysAgo: 4, parentId: 'card_req_7' }),
-      card({ id: 'card_req_8', seq: 8, title: '导入时密钥库损坏要能重试，而不是整批放弃', column: 'planned', daysAgo: 30 }),
-      card({ id: 'card_req_cancelled', seq: 62, title: '已取消的卡不该出现在任何一组里', column: 'cancel', daysAgo: 9 })
-    ],
-    closedCards: [
-      card({ id: 'card_req_closed', seq: 6, title: '手机面板二维码换地址要手动重取', column: 'building', daysAgo: 3, closedAt: now - 3 * D }),
-      card({ id: 'card_req_10', seq: 10, title: '列滚动条不再挤压卡片', column: 'building', daysAgo: 1, closedAt: now - D }),
-      card({ id: 'card_req_11', seq: 11, title: '看板详情页决策区按 decidedAt 排序', column: 'building', daysAgo: 2, closedAt: now - 2 * D }),
-      card({ id: 'card_req_13', seq: 13, title: '成员卡片显示「正在做 · N 秒」', column: 'building', daysAgo: 5, closedAt: now - 5 * D }),
-      card({ id: 'card_req_96', seq: 96, title: '工具名未映射时原样显示' , column: 'building', daysAgo: 6, closedAt: now - 6 * D })
-    ]
+      chips: ['running', 'todos'],
+      daysAgo: 0
+    },
+    {
+      key: 'session:mem_preview_a',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({
+        id: 'mem_preview_a',
+        title: '界面',
+        daysAgo: 0,
+        parentId: 'sess_preview_5',
+        running: true,
+        activityText: '正在改最近事项面板'
+      }),
+      chips: ['running'],
+      daysAgo: 0
+    },
+    ...[
+      { id: 'card_req_9', seq: 9, title: '新工作区要能选起点分支，别默认从主目录分叉', column: 'building' as const, d: 0 },
+      { id: 'card_req_scope', seq: 92, title: '导入面板的失败原因分三列显示', column: 'building' as const, d: 0 },
+      { id: 'card_req_detail', seq: 93, title: '看板卡面标签最多显示两个，其余折成 +N', column: 'building' as const, d: 1 },
+      { id: 'card_req_10', seq: 10, title: '看板四列的语义与拖拽标记', column: 'building' as const, d: 1 },
+      { id: 'card_req_comments', seq: 91, title: '决策留痕：定了什么、为什么、否掉了什么都要能查回来', column: 'building' as const, d: 1 },
+      { id: 'card_req_7', seq: 7, title: '失败文案统一改写为规范用语', column: 'planned' as const, d: 1 },
+      { id: 'card_req_8', seq: 8, title: '导入时密钥库损坏要能重试，而不是整批放弃', column: 'planned' as const, d: 2 },
+      { id: 'card_req_11', seq: 11, title: '评论要能标已解决，计数随之减一', column: 'clarified' as const, d: 2 },
+      { id: 'card_req_13', seq: 13, title: '定时任务的运行历史只留最近 50 条', column: 'clarified' as const, d: 2 },
+      { id: 'card_req_24', seq: 24, title: '结项之后那张卡去哪了', column: 'building' as const, d: 3 },
+      { id: 'card_req_25', seq: 25, title: '卡面「24 天没动」这个数和停滞天数经常一样，是不是重复了', column: 'building' as const, d: 3 },
+      { id: 'card_req_96', seq: 96, title: '三种留痕状态样板：全部落后（橙）', column: 'building' as const, d: 4 },
+      { id: 'card_req_97', seq: 97, title: '三种留痕状态样板：全部新鲜（灰）', column: 'building' as const, d: 4 },
+      { id: 'card_req_22', seq: 22, title: '拖卡换列时能不能不弹那个「确认留在这一列」', column: 'planned' as const, d: 5 },
+      { id: 'card_req_ai_busy', seq: 94, title: '定时任务的运行历史要能按失败原因筛选', column: 'planned' as const, d: 5 }
+    ].map((c) => ({
+      key: `card:${c.id}`,
+      kind: 'card' as const,
+      card: card({
+        id: c.id,
+        seq: c.seq,
+        title: c.title,
+        column: c.column,
+        activityDaysAgo: c.d,
+        ...(c.id === 'card_req_7'
+          ? { claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: now - D }] }
+          : {})
+      }),
+      session: OVERVIEW_EMPTY_SESSION,
+      chips: [c.column],
+      daysAgo: c.d
+    }))
+  ]
+  const activeTotal = activeAll.length
+  const active = activeAll.slice(0, ACTIVE_LIMIT)
+
+  /* ── 刚完成：`closed` 4 张卡 + `todos` 1 条会话 + `member` 1 条成员会话，按 daysAgo 升序 ── */
+  const done: OverviewDone[] = [
+    {
+      key: 'session:mem_preview_qa',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({ id: 'mem_preview_qa', title: '测试', daysAgo: 0, parentId: 'sess_preview_5', activityText: '看板详情只读区验完' }),
+      via: 'member',
+      daysAgo: 0
+    },
+    {
+      key: 'card:card_req_closed',
+      kind: 'card',
+      card: card({ id: 'card_req_closed', seq: 62, title: '会话列表按需加载（已结项）', column: 'building', activityDaysAgo: 0, closedDaysAgo: 0 }),
+      session: OVERVIEW_EMPTY_SESSION,
+      via: 'closed',
+      daysAgo: 0
+    },
+    {
+      key: 'session:sess_preview_3',
+      kind: 'session',
+      card: OVERVIEW_EMPTY_CARD,
+      session: session({ id: 'sess_preview_3', title: '定时任务的运行历史', daysAgo: 1, activityText: '运行历史只留最近 50 条' }),
+      via: 'todos',
+      daysAgo: 1
+    },
+    {
+      key: 'card:card_req_98',
+      kind: 'card',
+      card: card({ id: 'card_req_98', seq: 98, title: '三种留痕状态样板：混合 + 空态', column: 'building', activityDaysAgo: 2, closedDaysAgo: 2 }),
+      session: OVERVIEW_EMPTY_SESSION,
+      via: 'closed',
+      daysAgo: 2
+    },
+    {
+      key: 'card:card_req_20',
+      kind: 'card',
+      card: card({ id: 'card_req_20', seq: 20, title: '搜索框输入中文时能不能不打断输入法', column: 'clarified', activityDaysAgo: 3, closedDaysAgo: 3 }),
+      session: OVERVIEW_EMPTY_SESSION,
+      via: 'closed',
+      daysAgo: 3
+    },
+    {
+      key: 'card:card_bug_22',
+      kind: 'card',
+      card: card({ id: 'card_bug_22', seq: 22, title: '看板草稿卡会串到另一张板上', column: 'clarify', kind: 'bug', activityDaysAgo: 5, closedDaysAgo: 5 }),
+      session: OVERVIEW_EMPTY_SESSION,
+      via: 'closed',
+      daysAgo: 5
+    }
+  ]
+  done.sort((a, b) => a.daysAgo - b.daysAgo)
+
+  return {
+    at: now,
+    windowDays: WINDOW_DAYS,
+    activeLimit: ACTIVE_LIMIT,
+    badge: wait.length + activeTotal,
+    wait,
+    active,
+    activeTotal,
+    done
   }
 }
 
@@ -308,7 +556,10 @@ function createMockApi(): Record<string, unknown> {
      刷新就丢会让人以为「改了没生效」。落 localStorage，读到坏数据就回落种子。
      v2：旧键里的 models.providers 是历史回写（全 disabled、无模型），会遮住 CONFIG 里
      新配的可用模型；升版本号让新种子生效。旧键保留不删。 */
-  const CONFIG_STORAGE_KEY = 'deva:config-mock:v2'
+  /* v4：模型总览的预览需要多家服务商（正常 / 长名 / 缺密钥各一家）与一个真实默认模型。
+     旧键里 `models` 整段会盖掉新种子（v3 只有一家 DeepSeek、且 `activeModelId` 为 null）——
+     与 v2 同理由，升版本号让新种子生效，旧键保留不删。 */
+  const CONFIG_STORAGE_KEY = 'deva:config-mock:v4'
   const readConfig = (): Record<string, unknown> => {
     try {
       const raw = localStorage.getItem(CONFIG_STORAGE_KEY)
@@ -357,8 +608,62 @@ function createMockApi(): Record<string, unknown> {
      只有 `__externalChange` 会往里 emit，`set` 不 emit —— 与真实主进程「不广播自己写的盘」一致。 */
   const configSubs = new Set<(p: { keys: string[]; source: 'import' | 'external' }) => void>()
   /* 已配置密钥的 providerId。空集合 = 预览里所有服务商都是「未配置密钥」。
-     外部写入用 `secrets.__externalAdd` 模拟，models store 靠窗口重新获得焦点时补读。 */
-  const secretIds = new Set<string>()
+     外部写入用 `secrets.__externalAdd` 模拟，models store 靠窗口重新获得焦点时补读。
+
+     **预览给三家种子密钥**（preview / anthropic / qwen）：模型总览的候选里要有能选的模型，
+     否则一整列都是「这个服务商还没填密钥」，看不出表格本身长什么样。
+     `google` 与旧的 `deepseek` 故意不给 —— 一个演示「服务商在、密钥没填」的失效原因，
+     一个演示候选里「列出来但不可选」的写法。 */
+  const secretIds = new Set<string>(['preview', 'anthropic', 'qwen'])
+  /* 预览态会话清单的**可变副本**：模型总览换模型要真的改掉（否则点完弹回旧值，看不出通没通）。
+     与 messages 同法，深拷贝种子。 */
+  const mockSessions: Array<Record<string, unknown>> = [
+    /* 成员名单挂在主对话上（`ChatSessionMeta.members`）——模型总览按它列出「主对话 + 每位成员」。 */
+    { ...SESSIONS[0], members: MEMBERS },
+    ...SESSIONS.slice(1).map((s) => ({ ...s })),
+    ...MEMBER_SESSIONS.map((s) => ({ ...s }))
+  ]
+  /**
+   * 模型引用能不能用 —— 与主进程 `model-availability.ts` 的**分类口径**一致（只做预览够用的四种）：
+   * missing（服务商或模型不在配置里）/ disabled（服务商停用）/ model-disabled（模型停用）/ nokey（服务商没密钥）。
+   * malformed 也需要：老数据里可能是手改的 `" p:m "` 这种。
+   *
+   * 为什么不复用渲染层的 `findActive`：那是按 store 的 providers 找到模型对象，判不出
+   * 「服务商停用」和「密钥没填」两类不同出路。这里按 config 判，恰好是主进程读的同一份配置。
+   */
+  const availabilityOf = (
+    ref: string
+  ): { ok: boolean; kind?: 'malformed' | 'missing' | 'disabled' | 'model-disabled' | 'nokey' } => {
+    if (!ref) return { ok: true }
+    const trimmed = ref.trim()
+    const at = trimmed.indexOf(':')
+    if (at <= 0 || at === trimmed.length - 1) return { ok: false, kind: 'malformed' }
+    const pid = trimmed.slice(0, at)
+    const mid = trimmed.slice(at + 1)
+    const models = config.models as { providers?: Array<Record<string, unknown>> } | undefined
+    const providers = models?.providers ?? []
+    const p = providers.find((x) => x.id === pid)
+    if (!p) return { ok: false, kind: 'missing' }
+    if (p.enabled === false) return { ok: false, kind: 'disabled' }
+    const m = (p.models as Array<Record<string, unknown>> | undefined)?.find((x) => x.id === mid)
+    if (!m) return { ok: false, kind: 'missing' }
+    if (m.enabled === false) return { ok: false, kind: 'model-disabled' }
+    if (p.apiHost && !secretIds.has(pid)) return { ok: false, kind: 'nokey' }
+    return { ok: true }
+  }
+  /** 会话变更订阅（`chat.onSessionsChanged`）。真主进程每次改会话属性都广播，渲染层据此重拉清单。 */
+  const sessionSubs = new Set<() => void>()
+  /** 只失败一次的会话（演示「部分成功 + 重试」用，见 `chat.setModel`）。 */
+  const failedOnce = new Set<string>()
+  /** 授权开关「写失败一次」的演示位：`__previewAutonomyFailOnce()` 置位，下次 Set 回 ok:false。 */
+  let autonomyFailOnce = false
+  const publishSessions = (): void => {
+    sessionSubs.forEach((f) => f())
+  }
+  /** 授权开关读写定位到的会话行（预览态就是 mockSessions 里那一条）。 */
+  const autonomyRow = (mainId: string): Record<string, unknown> | undefined =>
+    mockSessions.find((x) => x.id === mainId)
+
   /* 预览态会话消息的**可变副本**：重新分析要就地清空/回填结项卡四组，`loadSession` 需反映最新内容。
      深拷贝自 data.ts 的 MESSAGES（只读种子），避免直接改种子污染下次刷新。 */
   const messages: Record<string, unknown[]> = JSON.parse(JSON.stringify(MESSAGES))
@@ -406,6 +711,280 @@ function createMockApi(): Record<string, unknown> {
     return { ok: true as const, card }
   }
   const cardById = (id: string) => boardCards.find((c) => c.id === id)
+  /* #57 误挂纠正的预览数据：一条能真的迁（确认后改 mock 卡并广播），一条确认会被拒（演示失败路径）。
+     形状照 `main/services/board-correction.ts` 的 `BoardCorrectionProposal`。预览态不按 sessionId 过滤，
+     这样无论打开哪个会话都看得到这两条（真机按会话过滤）。 */
+  const mockCorrections: Array<{
+    proposalId: string
+    sessionId: string
+    createdAt: number
+    reason?: string
+    source: { cardId: string }
+    target: { cardId: string }
+    records: Array<{ kind: 'comment' | 'decision' | 'verification' | 'milestone' | 'commit'; recordId: string }>
+    appliedAt?: number
+  }> = [
+    {
+      proposalId: 'corr_preview_migrate',
+      sessionId: 'sess_preview_1',
+      createdAt: Date.now() - 60_000,
+      reason: '这两条是 #8 的验收与里程碑，被误记到了 #7',
+      source: { cardId: 'card_req_7' },
+      target: { cardId: 'card_req_8' },
+      records: [
+        { kind: 'milestone', recordId: 'ms_7_1' },
+        { kind: 'verification', recordId: 'vf_7_1' }
+      ]
+    },
+    {
+      proposalId: 'corr_preview_reject',
+      sessionId: 'sess_preview_1',
+      createdAt: Date.now() - 30_000,
+      reason: '这条验收挂在 #9，但目标卡看着像 #8',
+      source: { cardId: 'card_req_9' },
+      target: { cardId: 'card_req_8' },
+      records: [{ kind: 'verification', recordId: 'vf_9_1' }]
+    }
+  ]
+  /* 记录种类 → 卡上的数组字段（照 `board-correction.ts` 的 `pushRecord` / `dropRecord`）。 */
+  const CORRECTION_ARRAY: Record<string, string> = {
+    comment: 'comments',
+    decision: 'decisions',
+    verification: 'verifications',
+    milestone: 'milestones',
+    commit: 'commits'
+  }
+  const correctionIdOf = (kind: string, item: Record<string, unknown>): string =>
+    kind === 'commit' ? String(item.sha ?? '') : String(item.id ?? '')
+
+  /** 与界面 / 主进程同一条有效类型判据：显式 `cardType` 优先，老数据缺省时看有无子卡。 */
+  const effectiveTypeOf = (card: Record<string, unknown>): 'category' | 'item' =>
+    effectiveCardType(card as { cardType?: 'category' | 'item' }, hasChildren(card, boardCards))
+
+  /** 有效项目 id：空按主进程 `DEFAULT_PROJECT_ID`（`'default'`）口径。 */
+  const projectOf = (card: Record<string, unknown>): string =>
+    typeof card.projectId === 'string' && card.projectId.trim() ? card.projectId.trim() : 'default'
+
+  /**
+   * 结项准入（`board-child.ts:279` 的 `closeoutGate`）。**逐条照抄，拒绝文案也是原文。**
+   *
+   * 两道门：
+   * 1. **留痕要齐**：决策 / 验收 / 提交各 ≥1（`board-record-gaps.ts:89` 的 `missingCoreRecords`）。
+   *    两条豁免：**归类**（容器，账在子卡上）、**`childState === 'dropped'`**（决定不做）。
+   * 2. **子卡全结算**：活子卡（未结项、不在回收站）必须全 `done` / `dropped`。
+   *
+   * 主进程改了这里，`closeout` / 未来的子卡结项入口都要跟上——判据在
+   * `.deva/qa/check-board-conversation-sync.cjs`。
+   */
+  const closeoutGate = (card: Record<string, unknown>): { ok: true } | { ok: false; message: string } => {
+    const count = (v: unknown): number => (Array.isArray(v) ? v.length : 0)
+    const isParent = effectiveTypeOf(card) === 'category'
+    const isDropped = card.childState === 'dropped'
+    if (!isParent && !isDropped) {
+      /* #51 完成门（与 `board-gates.ts` 的 `closeoutItemGaps` 同口径）：
+         决策 / 验收 / 提交各 ≥1，且要 build / cr / verify 三阶段里程碑 + 至少一条 pass 验收。 */
+      const gaps: Array<{ label: string; detail: string; fix: string }> = []
+      const decisions = Array.isArray(card.decisions) ? card.decisions : []
+      const verifications = Array.isArray(card.verifications)
+        ? (card.verifications as Array<Record<string, unknown>>)
+        : []
+      const commits = Array.isArray(card.commits) ? card.commits : []
+      if (count(decisions) === 0)
+        gaps.push({ label: '决策', detail: '还没有任何决策', fix: '决策用 board_propose_decision 记取舍' })
+      if (count(verifications) === 0)
+        gaps.push({ label: '验收', detail: '还没有任何验收', fix: '验收用 board_verify 记证据' })
+      if (count(commits) === 0)
+        gaps.push({ label: '提交', detail: '还没有关联任何提交', fix: '提交用 board_link_commit 挂上' })
+      const stages = new Set(
+        (Array.isArray(card.milestones) ? (card.milestones as Array<Record<string, unknown>>) : []).map((m) =>
+          String(m.stage ?? '')
+        )
+      )
+      const stageGaps: Array<[string, string, string]> = [
+        ['build', 'build 阶段里程碑', '用 board_milestone 补一条 build 阶段里程碑'],
+        ['cr', 'cr 阶段里程碑', '用 board_milestone 补一条 cr 阶段里程碑'],
+        ['verify', 'verify 阶段里程碑', '用 board_milestone 补一条 verify 阶段里程碑']
+      ]
+      for (const [stage, label, fix] of stageGaps) {
+        if (!stages.has(stage)) gaps.push({ label, detail: `缺少 ${stage} 阶段的里程碑`, fix })
+      }
+      if (!verifications.some((v) => v.result === 'pass')) {
+        gaps.push({
+          label: 'pass 验收',
+          detail:
+            verifications.length > 0
+              ? `现有 ${verifications.length} 条验收里没有一条 result=pass`
+              : '还没有通过验收（result=pass）',
+          fix: '用 board_verify 跑一条通过（result=pass）'
+        })
+      }
+      if (gaps.length > 0) {
+        const labels = gaps.map((g) => g.label)
+        const fixes = [...new Set(gaps.map((g) => g.fix))]
+        return {
+          ok: false,
+          message:
+            `还缺 ${gaps.length} 项结项条件，不能结项：${labels.join('、')}。` +
+            `缺口：${gaps.map((g) => g.detail).join('；')}。` +
+            `结项前补齐——${fixes.join('、')}。` +
+            `人在看板上被这句拦住时，点「结项」打开结项会话，由会话里的 AI 补齐留痕后再确认入库。`
+        }
+      }
+    }
+    /* 活子卡：未结项、不在回收站（`board-child.ts:167` 的 `liveChildren`）。 */
+    const live = boardCards.filter((c) => c.parentId === card.id && !c.closedAt && !c.discardedAt)
+    const unfinished = live.filter((c) => c.childState !== 'done' && c.childState !== 'dropped')
+    if (unfinished.length > 0) {
+      const seqs = unfinished
+        .slice(0, 5)
+        .map((c) => `#${c.seq}`)
+        .join('、')
+      return {
+        ok: false,
+        message:
+          `还有 ${unfinished.length} 张子卡未完成（${seqs}${unfinished.length > 5 ? ' 等' : ''}），` +
+          `先把它们做到 done 或标 dropped 再结项。`
+      }
+    }
+    return { ok: true }
+  }
+  /* ── #51 推进门（与 `main/services/board-gates.ts` 同口径的预览实现） ── */
+  const ADVANCE_GATE_COLUMNS = ['clarified', 'planned', 'building'] as const
+  type MockGate = { column: string; ok: boolean; evidence: string[]; missing: string[] }
+  const evaluateGate = (card: Record<string, unknown>, column: string): MockGate => {
+    if (column === 'clarified') {
+      const comments = Array.isArray(card.comments) ? (card.comments as Array<Record<string, unknown>>) : []
+      const top = comments.filter((c) => !c.parentId && !c.systemNote)
+      const open = top.filter((c) => c.resolved !== true)
+      if (open.length === 0) {
+        return {
+          column,
+          ok: true,
+          evidence: [top.length > 0 ? `一级评论 ${top.length} 条全部已解决` : '没有未解决的一级评论'],
+          missing: []
+        }
+      }
+      const sample = open.slice(0, 3).map((c) => String(c.id)).join('、')
+      return {
+        column,
+        ok: false,
+        evidence: [`一级评论 ${top.length} 条，其中 ${open.length} 条未解决`],
+        missing: [`还有 ${open.length} 条未解决的一级评论（${sample}${open.length > 3 ? ' 等' : ''}）`]
+      }
+    }
+    if (column === 'planned' || column === 'building') {
+      const decisions = Array.isArray(card.decisions) ? (card.decisions as Array<Record<string, unknown>>) : []
+      const confirmed = decisions.filter((d) => d.status === 'confirmed')
+      const proposed = decisions.filter((d) => d.status === 'proposed')
+      if (confirmed.length > 0) {
+        return {
+          column,
+          ok: true,
+          evidence: [`已有 ${confirmed.length} 条 confirmed 决策`],
+          missing: []
+        }
+      }
+      const missing =
+        proposed.length > 0
+          ? [`方案确认只有 ${proposed.length} 条 proposed，还没有 confirmed 决策`]
+          : decisions.length > 0
+            ? [`现有 ${decisions.length} 条决策都不是 confirmed（没有有效方案确认）`]
+            : ['还没有方案决策，至少需要 1 条 confirmed 决策']
+      return { column, ok: false, evidence: [], missing }
+    }
+    return { column, ok: true, evidence: ['该列不设推进门'], missing: [] }
+  }
+  const gatesBetween = (card: Record<string, unknown>, target: string) => {
+    const fromIdx = BOARD_COLUMN_ORDER.indexOf(card.column as never)
+    const toIdx = BOARD_COLUMN_ORDER.indexOf(target as never)
+    if (fromIdx < 0 || toIdx <= fromIdx) return []
+    const out: MockGate[] = []
+    for (let i = fromIdx + 1; i <= toIdx; i++) {
+      const col = BOARD_COLUMN_ORDER[i]
+      if ((ADVANCE_GATE_COLUMNS as readonly string[]).includes(col)) out.push(evaluateGate(card, col))
+    }
+    return out
+  }
+  const evaluateAdvanceTargets = (card: Record<string, unknown>) => {
+    const fromIdx = BOARD_COLUMN_ORDER.indexOf(card.column as never)
+    if (fromIdx < 0) return { targets: [], maxReachable: null }
+    const targets: Array<{ to: string; ok: boolean; gates: MockGate[] }> = []
+    let maxReachable: string | null = String(card.column)
+    for (let i = fromIdx + 1; i < BOARD_COLUMN_ORDER.length; i++) {
+      const to = BOARD_COLUMN_ORDER[i]
+      const gates: MockGate[] = []
+      for (let j = fromIdx + 1; j <= i; j++) {
+        const col = BOARD_COLUMN_ORDER[j]
+        if ((ADVANCE_GATE_COLUMNS as readonly string[]).includes(col)) gates.push(evaluateGate(card, col))
+      }
+      const ok = gates.every((g) => g.ok)
+      targets.push({ to, ok, gates })
+      if (ok) maxReachable = to
+    }
+    return { targets, maxReachable }
+  }
+  const evaluateAdvance = (card: Record<string, unknown>, target: string) => {
+    const gates = gatesBetween(card, target)
+    const { maxReachable } = evaluateAdvanceTargets(card)
+    return { ok: gates.length > 0 && gates.every((g) => g.ok), gates, maxReachable }
+  }
+  const formatAdvanceBlockReport = (
+    target: string,
+    check: ReturnType<typeof evaluateAdvance>
+  ): string => {
+    const lines: string[] = []
+    for (const g of check.gates) {
+      const mark = g.ok ? '✓' : '✗'
+      const facts = g.ok ? g.evidence : g.missing
+      lines.push(`${mark} ${g.column}${facts.length ? `：${facts.join('；')}` : ''}`)
+      if (!g.ok && g.evidence.length > 0) lines.push(`  现状：${g.evidence.join('；')}`)
+    }
+    return [
+      `推进到「${target}」被证据门拦下（证据不齐，整列拒绝，未做任何写入）：`,
+      ...lines,
+      `maxReachable: ${check.maxReachable ?? '无'}`
+    ].join('\n')
+  }
+
+  /* ── #58 测试门（只读视图，mock 用卡上已有字段按主进程 `evaluateTestGate` 的判定顺序模拟） ──
+     判定顺序与 `board-gates.ts` 的 `evaluateTestGate` 同口径：
+     缺检查 → 命令变了 → HEAD 变了 → 失败 / 超时 / 未能执行；全过才是 passed。
+     HEAD 用模块级常量（预览态没有 git）：卡上的 `testCheck.headSha` 与它比对即得出 expired。 */
+  const MOCK_HEAD = 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d'
+  const MOCK_DEFAULT_TEST_TIMEOUT_MS = 120_000
+  const mockTestTimeoutOf = (card: Record<string, unknown>): number => {
+    const v = card.testTimeoutMs
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return MOCK_DEFAULT_TEST_TIMEOUT_MS
+    return Math.min(600_000, Math.max(100, Math.round(v)))
+  }
+  const mockTestGateState = (card: Record<string, unknown>): BoardTestGateState => {
+    const command = typeof card.testCommand === 'string' ? card.testCommand.trim() : ''
+    const timeoutMs = mockTestTimeoutOf(card)
+    const check =
+      card.testCheck && typeof card.testCheck === 'object'
+        ? (card.testCheck as BoardCardCheck)
+        : null
+    const gate: BoardTestGateState['gate'] = (() => {
+      if (!command) return { ok: true, reason: 'not-configured', message: '' }
+      if (!check)
+        return {
+          ok: false,
+          reason: 'missing',
+          message: `配置了测试命令 \`${command}\`，但这张卡还没有跑过测试。挂提交或结项时服务层会自动执行一次。`
+        }
+      if (String(check.command ?? '').trim() !== command)
+        return { ok: false, reason: 'stale-command', message: `测试命令已改（当前 \`${command}\`），那次结果已过期。` }
+      if ((check.headSha ?? null) !== MOCK_HEAD)
+        return { ok: false, reason: 'stale-head', message: 'HEAD 已变化，那次测试结果已过期。' }
+      if (check.timedOut === true) return { ok: false, reason: 'timeout', message: '测试命令超时被终止。' }
+      if (check.error) return { ok: false, reason: 'spawn-error', message: String(check.error) }
+      if (check.ok !== true || check.exitCode !== 0)
+        return { ok: false, reason: 'failed', message: `测试未通过（退出码 ${check.exitCode === null ? '无' : String(check.exitCode)}）。` }
+      return { ok: true, reason: 'passed', message: '' }
+    })()
+    return { configured: !!command, command, timeoutMs, lastCheck: check, gate }
+  }
+
   /**
    * 写一条**提交评论**（一级或二级）。两条通道（`addCommitComment` / `addCommitReply`）
    * 共用这一份实现：真实主进程里也是一条链路，只是 preload 目前只暴露了不带 parentId 的那个。
@@ -504,9 +1083,29 @@ function createMockApi(): Record<string, unknown> {
    * 换列的**唯一实现**（原地改 `boardCards` 里那张卡，**不 persist、不广播**，收尾交给调用方）。
    *
    * `setColumn` 与 `setColumnWithNote` 共用这一份，避免两处换列逻辑漂移（主进程也是把校验
-   * 收在 `applySetColumn` 一处，合成方法复用它、不复制）。成功时已写进 `boardCards`，
-   * 但还没 `okCard()`/广播——这样合成方法能「先换列、成功后再补评论」，再一次性广播。
-   * 校验同主进程：卡不存在 → `not-found`；草稿卡（draft）只能留 `clarify`，挪去别的列 → `forbidden`。
+   * 收在 `applySetColumn` 一处，合成方法复用它、不复制）。
+   *
+   * ## 校验逐条对齐 `main/services/board-card.ts:447` 的 `applySetColumn`
+   *
+   * | 条件 | 结果 | 出处 |
+   * | --- | --- | --- |
+   * | 卡不存在 | `not-found` | board-card.ts:454（走 `writableCard`） |
+   * | 已结项 | `invalid`「已经结项，不能再改」 | board-store.ts:572 |
+   * | 在回收站里 | `invalid`「先恢复再操作」 | board-store.ts:573 |
+   * | 列名不在四列 + cancel 里 | `invalid` | board-card.ts:462 |
+   * | **归类卡**（名下有子卡） | `forbidden`「归类不占列」 | 本仓 Deva-36（见下） |
+   * | **草稿卡挪去 clarify 以外** | `forbidden` | 本仓既有（主进程不拦，见下） |
+   *
+   * ## 有两处**故意**比主进程更严，以及一处故意更松
+   *
+   * 1. **归类卡不许换列**（更严）。主进程 `applySetColumn` 不拦这个——它不知道「谁是归类」，
+   *    那是卡片间关系。但界面已经按「归类退出列」渲染（Deva-36）：一张名下有子卡的卡不出现在
+   *    任何一列里，让它被写进 `column` 会造出「界面上看不见、数据上在某列」的卡。这里的拒绝是
+   *    **界面口径的守门**，接真后端时这一条要在主进程补上（已列入交付说明）。
+   * 2. **草稿卡只能留待澄清**（更严，本仓既有）：主进程不拦草稿换列，草稿的列本来也没意义。
+   * 3. **不做「AI 一次只能推一格」**（更松）。那是 `BoardCaller` 权限：人在界面上拖到哪都是
+   *    他的决定；mock 里所有调用都来自界面点击，没有 AI 侧入口，所以那条规则在这里
+   *    没有可执行对象。真机上界面走的也是人这条路径。
    */
   const applyColumnMove = (
     cardId: string,
@@ -514,21 +1113,212 @@ function createMockApi(): Record<string, unknown> {
     dragged: boolean
   ):
     | { ok: true; card: Record<string, unknown> }
-    | { ok: false; reason: string; card?: Record<string, unknown> } => {
+    | { ok: false; reason: string; message?: string; card?: Record<string, unknown> } => {
     const cur = cardById(cardId)
-    if (!cur) return { ok: false, reason: 'not-found' }
-    if (cur.draft === true && column !== 'clarify') return { ok: false, reason: 'forbidden', card: cur }
+    if (!cur) return { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}` }
+    if (cur.closedAt)
+      return { ok: false, reason: 'invalid', message: '这张卡已经结项，不能再改', card: cur }
+    if (cur.discardedAt)
+      return { ok: false, reason: 'invalid', message: '这张卡在回收站里，先恢复再操作', card: cur }
+    if (!COLUMN_LABEL[column])
+      return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(column)}` }
+    if (hasChildren(cur, boardCards))
+      return {
+        ok: false,
+        reason: 'forbidden',
+        message: '这是归类，它不占列；它的进度由名下子卡决定',
+        card: cur
+      }
+    if (cur.draft === true && column !== 'clarify')
+      return {
+        ok: false,
+        reason: 'forbidden',
+        message: '草稿卡只能留在「待澄清」，先确认成立再推进',
+        card: cur
+      }
     const now = Date.now()
     const next = {
       ...cur,
       column,
       dragged,
-      /* 进列时刻只在列真的变了时刷新。拖回原列不该重置停滞计时。 */
+      /* 进列时刻只在列真的变了时刷新（board-card.ts:498）。拖回原列不该重置停滞计时。 */
       ...(column !== cur.column ? { enteredColumnAt: now } : {}),
       updatedAt: now
     }
     boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
     return { ok: true, card: next }
+  }
+
+  /* #51 向前推进的唯一写入口（与 `main/services/board-advance.ts` 的 advanceCard 同口径）：
+     证据不齐整段拒绝（除非 force），经过的每个列补一条里程碑；强推额外写一条系统留痕评论。 */
+  const advanceCardMock = (
+    cardId: string,
+    target: string,
+    dragged: boolean,
+    force: boolean,
+    reason?: string
+  ):
+    | { ok: true; card: Record<string, unknown>; gates: MockGate[]; forced?: boolean }
+    | {
+        ok: false
+        reason: string
+        message?: string
+        card?: Record<string, unknown>
+        gates: MockGate[]
+        maxReachable: string | null
+      } => {
+    const cur = cardById(cardId)
+    if (!cur)
+      return { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}`, gates: [], maxReachable: null }
+    if (cur.closedAt)
+      return { ok: false, reason: 'invalid', message: '这张卡已经结项，不能再改', card: cur, gates: [], maxReachable: null }
+    if (cur.discardedAt)
+      return { ok: false, reason: 'invalid', message: '这张卡在回收站里，先恢复再操作', card: cur, gates: [], maxReachable: null }
+    if (effectiveTypeOf(cur) === 'category')
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `#${String(cur.seq)} 是归类卡（不占列），不按列推进；进度由子卡汇总`,
+        card: cur,
+        gates: [],
+        maxReachable: null
+      }
+    if (!COLUMN_LABEL[target])
+      return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(target)}`, card: cur, gates: [], maxReachable: null }
+    const fromIdx = BOARD_COLUMN_ORDER.indexOf(cur.column as never)
+    const toIdx = BOARD_COLUMN_ORDER.indexOf(target as never)
+    if (toIdx < 0 || fromIdx < 0 || toIdx <= fromIdx)
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `目标列「${String(target)}」不在当前列「${String(cur.column)}」之后（推进只处理向前移动；回退 / 取消走 setColumn）`,
+        card: cur,
+        gates: [],
+        maxReachable: String(cur.column)
+      }
+    if (cur.draft === true && target !== 'clarify')
+      return {
+        ok: false,
+        reason: 'forbidden',
+        message: '草稿卡只能留在「待澄清」，先确认成立再推进',
+        card: cur,
+        gates: [],
+        maxReachable: null
+      }
+    const check = evaluateAdvance(cur, target)
+    const forced = !check.ok && force === true
+    if (!check.ok && !forced)
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: formatAdvanceBlockReport(target, check),
+        card: cur,
+        gates: check.gates,
+        maxReachable: check.maxReachable
+      }
+    const now = Date.now()
+    const next: Record<string, unknown> = { ...cur }
+    if (forced) {
+      const failed = check.gates.filter((gate) => !gate.ok)
+      const labels = {
+        clarify: COLUMN_LABEL.clarify,
+        clarified: COLUMN_LABEL.clarified,
+        planned: COLUMN_LABEL.planned,
+        building: COLUMN_LABEL.building,
+        cancel: COLUMN_LABEL.cancel
+      }
+      const bodyLines = [
+        `**强推记录**：用户带缺口把 #${String(cur.seq)} 从「${labels[String(cur.column) as keyof typeof labels] ?? String(cur.column)}」强推到「${labels[target as keyof typeof labels] ?? target}」`,
+        ...failed.map((gate) => `- ${gate.column}：${gate.missing.join('；')}`),
+        ...(reason && reason.trim() ? [`说明：${reason.trim()}`] : [])
+      ]
+      const comments = Array.isArray(next.comments)
+        ? (next.comments as Array<Record<string, unknown>>).slice()
+        : []
+      comments.push({
+        id: nextMockId('cm_mock'),
+        authorId: 'user',
+        authorName: '本机用户',
+        createdAt: now,
+        body: bodyLines.join('\n'),
+        systemNote: 'advance-force',
+        kind: 'event'
+      })
+      next.comments = comments
+    }
+    const milestones = Array.isArray(next.milestones)
+      ? (next.milestones as Array<Record<string, unknown>>).slice()
+      : []
+    const fallbackDetail = dragged
+      ? '用户拖动换列，未附说明'
+      : forced
+        ? '用户带缺口强推，未附说明'
+        : '用户确认推进，未附说明'
+    for (let i = fromIdx + 1; i <= toIdx; i++) {
+      const col = BOARD_COLUMN_ORDER[i]
+      const stage = col === 'clarified' ? 'clarify' : col === 'planned' ? 'plan' : col === 'building' ? 'build' : undefined
+      if (!stage) continue
+      milestones.push({
+        id: nextMockId('ms_mock'),
+        at: now,
+        stage,
+        title: `推进到『${COLUMN_LABEL[col] ?? col}』`,
+        detail: reason && reason.trim() ? reason.trim() : fallbackDetail
+      })
+    }
+    next.milestones = milestones
+    next.column = target
+    next.enteredColumnAt = now
+    next.dragged = dragged === true
+    next.updatedAt = now
+    boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+    const base = okCard(next) as { ok: true; card: Record<string, unknown> }
+    return { ...base, gates: check.gates, ...(forced ? { forced: true } : {}) }
+  }
+
+  const advancePreviewMock = (cardId: string, to?: string) => {
+    const cur = cardById(cardId)
+    if (!cur)
+      return { ok: false, gatesOk: false, gates: [], targets: [], maxReachable: null, message: `没有这张卡：${cardId}` }
+    if (cur.closedAt)
+      return { ok: false, gatesOk: false, from: cur.column, gates: [], targets: [], maxReachable: null, message: '这张卡已经结项，不能再改' }
+    if (cur.discardedAt)
+      return { ok: false, gatesOk: false, from: cur.column, gates: [], targets: [], maxReachable: null, message: '这张卡在回收站里，先恢复再操作' }
+    if (effectiveTypeOf(cur) === 'category')
+      return {
+        ok: false,
+        gatesOk: false,
+        from: cur.column,
+        gates: [],
+        targets: [],
+        maxReachable: null,
+        message: `#${String(cur.seq)} 是归类卡（不占列），不按列推进；进度由子卡汇总`
+      }
+    const { targets, maxReachable } = evaluateAdvanceTargets(cur)
+    if (to === undefined) return { ok: true, gatesOk: false, from: cur.column, gates: [], targets, maxReachable }
+    const fromIdx = BOARD_COLUMN_ORDER.indexOf(cur.column as never)
+    const toIdx = BOARD_COLUMN_ORDER.indexOf(to as never)
+    if (toIdx < 0 || fromIdx < 0 || toIdx <= fromIdx)
+      return {
+        ok: false,
+        gatesOk: false,
+        from: cur.column,
+        to,
+        gates: [],
+        targets,
+        maxReachable,
+        message: `目标列「${String(to)}」不在当前列「${String(cur.column)}」之后`
+      }
+    const gates = gatesBetween(cur, to)
+    return {
+      ok: true,
+      gatesOk: gates.length > 0 && gates.every((g) => g.ok),
+      from: cur.column,
+      to,
+      gates,
+      targets,
+      maxReachable
+    }
   }
 
   return {
@@ -650,7 +1440,7 @@ function createMockApi(): Record<string, unknown> {
     },
 
     chat: {
-      listSessions: () => delay(sessionList()),
+      listSessions: () => delay(mockSessions.filter((s) => !s.archived).map((s) => ({ ...s }))),
       /* 会话内容：返回 DisplayMessage[]（形状见 shared/chat-protocol.ts:573）。 */
       loadSession: (id: string) => delay(messages[id] ?? []),
       /* 首次打开会话时主进程会把轮次 id / 开始时刻一起给回来（chat.tsx:1307 解构）。 */
@@ -662,7 +1452,12 @@ function createMockApi(): Record<string, unknown> {
         chatEventSubs.add(cb)
         return () => chatEventSubs.delete(cb)
       },
-      onSessionsChanged: noopSub,
+      /* 真订阅：`setModel` 改完会话属性要广播，store 才会重拉清单、模型总览的「当前模型」列才跟着变。
+         原来这里是 noopSub，于是预览里换完模型界面纹丝不动（看着像没生效）。 */
+      onSessionsChanged: (cb: () => void) => {
+        sessionSubs.add(cb)
+        return () => sessionSubs.delete(cb)
+      },
       /* remote-sync.ts:36 直接 `useEffect(() => window.deva.chat.onRemoteChange(...))`。
          不补这个，Proxy 兜底会返回 Promise.resolve(null)，React 拿它当 cleanup 调用 → 整棵树卸载
          （表现为「一点 tab 就白屏」，且报错只有 destroy is not a function，误导性极强）。 */
@@ -674,7 +1469,9 @@ function createMockApi(): Record<string, unknown> {
       listAllSessions: () =>
         delay([
           { ...SESSIONS[0], members: MEMBERS },
-          ...SESSIONS.slice(1).map((s) => ({ ...s }))
+          ...SESSIONS.slice(1).map((s) => ({ ...s })),
+          /* 成员会话也在这份全量里（带 parentId + model）——模型总览读它。 */
+          ...MEMBER_SESSIONS.map((s) => ({ ...s }))
         ]),
       send: () => Promise.resolve({ turnId: null }),
       abort: () => Promise.resolve({ ok: true }),
@@ -707,7 +1504,7 @@ function createMockApi(): Record<string, unknown> {
         sessionId: string,
         toolUseId: string,
         decision: string,
-        _payload?: { groups?: Record<string, string[]> }
+        _payload?: { groups?: Record<string, string[]>; target?: string }
       ) => {
         /* 「重新分析」：复刻主进程两段演出，让「分析中 → 回填」在预览里真能看到。
            ① 立刻 emit `card_resolved: pending`（store 据此把同块四组清空 → 转「分析中」）；
@@ -748,6 +1545,72 @@ function createMockApi(): Record<string, unknown> {
             chatEmit({ sessionId: sid, event: { type: 'done', stopReason: 'end_turn' } })
           }, 1200)
           return Promise.resolve({ ok: true as const, status: 'pending' as const, toolUseId })
+        }
+        /* F 卡（列推进，#51）：确认时按 payload.target（缺省 seed.to）重评证据并真正推进；
+           先不动只收 held、板上零变化；卡已被改列 → stale。 */
+        let reqAdvanceBlock: Record<string, unknown> | undefined
+        for (const m of (messages[sessionId] ?? []) as Array<{
+          role?: string
+          blocks?: Array<Record<string, unknown>>
+        }>) {
+          if (m?.role !== 'assistant' || !Array.isArray(m.blocks)) continue
+          const b = m.blocks.find(
+            (x) => x && (x as { id?: string }).id === toolUseId && (x as { kind?: string }).kind === 'reqadvance'
+          )
+          if (b) {
+            reqAdvanceBlock = b as Record<string, unknown>
+            break
+          }
+        }
+        if (reqAdvanceBlock && (decision === 'advance' || decision === 'hold')) {
+          if (decision === 'hold') {
+            reqAdvanceBlock.status = 'held'
+            return Promise.resolve({ ok: true as const, status: 'held' as const, toolUseId })
+          }
+          const cardId = String(reqAdvanceBlock.cardId ?? '')
+          const card = cardById(cardId)
+          if (!card)
+            return Promise.resolve({
+              ok: false as const,
+              error: 'not-found',
+              message: `#${String(reqAdvanceBlock.seq ?? '?')} 这张卡不在了`
+            })
+          if (card.column !== reqAdvanceBlock.from) {
+            reqAdvanceBlock.status = 'held'
+            const nowLabel = COLUMN_LABEL[String(card.column)] ?? String(card.column)
+            const wasLabel = COLUMN_LABEL[String(reqAdvanceBlock.from)] ?? String(reqAdvanceBlock.from)
+            return Promise.resolve({
+              ok: false as const,
+              error: 'stale',
+              message: `#${String(card.seq)}「${String(card.title)}」已被改动（现在在「${nowLabel}」，提议时在「${wasLabel}」），没有推进，请重新看`
+            })
+          }
+          let target = String(reqAdvanceBlock.to)
+          if (_payload?.target !== undefined) {
+            const fromIdx = BOARD_COLUMN_ORDER.indexOf(String(reqAdvanceBlock.from) as never)
+            const toIdx = BOARD_COLUMN_ORDER.indexOf(String(_payload.target) as never)
+            if (toIdx < 0 || fromIdx < 0 || toIdx <= fromIdx) {
+              const wasLabel = COLUMN_LABEL[String(reqAdvanceBlock.from)] ?? String(reqAdvanceBlock.from)
+              return Promise.resolve({
+                ok: false as const,
+                error: 'invalid',
+                message: `目标列「${String(_payload.target)}」不在提议起始列「${wasLabel}」之后，没有推进`
+              })
+            }
+            target = String(_payload.target)
+          }
+          const adv = advanceCardMock(cardId, target, false, false, String(reqAdvanceBlock.basis ?? ''))
+          if (!adv.ok) {
+            reqAdvanceBlock.status = 'held'
+            return Promise.resolve({
+              ok: false as const,
+              error: adv.reason ?? 'invalid',
+              message: adv.message
+            })
+          }
+          reqAdvanceBlock.status = 'done'
+          reqAdvanceBlock.to = target
+          return Promise.resolve({ ok: true as const, status: 'done' as const, toolUseId })
         }
         /*
          * 终态按**卡种**给（与 `req-resolve.ts` 一致）：B/C/D 收 `accepted`/`rejected`，
@@ -793,18 +1656,109 @@ function createMockApi(): Record<string, unknown> {
             : ('rejected' as const)
         return Promise.resolve({ ok: true as const, status, toolUseId })
       },
-      setModel: () => Promise.resolve({ ok: true }),
+      /*
+       * 换某个会话的模型并落库（真实现见 main/services/chat.ts 的 setSessionModel：主对话、成员会话都吃，
+       * 成员会话还会记 `modelSet`，此后派任务不再按主对话覆盖）。
+       *
+       * 预览里真的改 `mockSessions` 并广播 —— 否则「点应用 → 表格没变」看不出这条链通没通。
+       *
+       * **`mem_preview_b` 第一次故意失败一次**（原型里也用「一项失败」演出部分成功）：
+       * 不制造一次失败，就永远看不到「部分成功 + 重试失败项」这一屏。第二次会成功，重试路径可验。
+       */
+      setModel: (req: { sessionId: string; modelRef: string }) => {
+        const row = mockSessions.find((x) => x.id === req?.sessionId)
+        if (!row) return Promise.resolve({ ok: false })
+        if (req.sessionId === 'mem_preview_b' && !failedOnce.has(req.sessionId)) {
+          failedOnce.add(req.sessionId)
+          return delay({ ok: false })
+        }
+        row.model = req.modelRef
+        row.updatedAt = Date.now()
+        publishSessions()
+        return delay({ ok: true })
+      },
       setEffort: () => Promise.resolve({ ok: true }),
       createSession: () => Promise.resolve({ id: 'sess_preview_new', error: null }),
       renameSession: () => Promise.resolve({ ok: true }),
       setArchived: () => Promise.resolve({ ok: true }),
       deleteSession: () => Promise.resolve({ ok: true }),
       markRead: () => Promise.resolve({ ok: true }),
-      /* chat.tsx:1430 里 `const list = await scanModelSwap(mainId)` 紧接着读 `list.length`。
-         这个方法不在 mock 里时会被 Proxy 兜底成 Promise.resolve(null)，于是 list 是 null → 崩在 `.length`。
-         真实签名见 preload:936，返回 BrokenRef[]，没有失效引用时就是空数组。 */
-      scanModelSwap: () => Promise.resolve([]),
-      applyModelSwap: () => Promise.resolve({ updated: 0, sessions: [] }),
+      /* 扫本对话（主对话 + 未移除成员）里模型引用失效的会话。形状见 shared/chat-protocol.ts 的 BrokenRef。
+         判据走上面那份 `availabilityOf`（与主进程同一套分类），渲染层不再自己推一遍。 */
+      scanModelSwap: (req: { mainId: string }) => {
+        const mainId = req?.mainId ?? ''
+        const main = mockSessions.find((x) => x.id === mainId)
+        const ids = [mainId, ...((main?.members as Array<{ sessionId: string; removed?: boolean }> | undefined) ?? [])
+          .filter((m) => !m.removed)
+          .map((m) => m.sessionId)]
+        const out = ids.flatMap((id) => {
+          const s = mockSessions.find((x) => x.id === id)
+          if (!s) return []
+          const ref = String(s.model ?? '')
+          const a = availabilityOf(ref)
+          if (a.ok) return []
+          const name =
+            id === mainId
+              ? String(s.title ?? '')
+              : String(
+                  ((main?.members as Array<{ sessionId: string; name: string }> | undefined) ?? []).find(
+                    (m) => m.sessionId === id
+                  )?.name ?? s.title ?? ''
+                )
+          return [{ sessionId: id, name, ref, kind: a.kind }]
+        })
+        return delay(out)
+      },
+      /* 密钥用不了的服务商（全量，不管有没有会话引用它）：候选里把它们名下的模型标成不可选。
+         名字按 preload 的 `chat.blockedProviders`（不是 modelSwapBlockedProviders）。 */
+      blockedProviders: () => {
+        const models = config.models as { providers?: Array<Record<string, unknown>> } | undefined
+        return Promise.resolve(
+          (models?.providers ?? [])
+            .filter((p) => p.purpose !== 'design' && p.enabled !== false && p.apiHost && !secretIds.has(String(p.id)))
+            .map((p) => ({ id: String(p.id), kind: 'nokey' as const }))
+        )
+      },
+      applyModelSwap: () => Promise.resolve({ changed: [], skipped: [], failed: [] }),
+      /*
+       * #44 会话级授权开关（真实现见 main/services/member-model-autonomy.ts）。预览里存在会话属性上，
+       * 读默认 false；Set 真写 `mockSessions` 并广播，界面读回、开关翻转才成立。
+       * `__previewAutonomyFailOnce()` 让下一次 Set 回 ok:false，验失败保留原值 + toast。
+       */
+      memberModelAutonomyGet: (mainId: string) =>
+        delay(autonomyRow(mainId)?.memberModelAutonomy === true),
+      memberModelAutonomySet: (req: { mainId: string; enabled: boolean }) => {
+        const row = autonomyRow(req?.mainId ?? '')
+        if (!row) return delay({ ok: false })
+        if (autonomyFailOnce) {
+          autonomyFailOnce = false
+          return delay({ ok: false })
+        }
+        row.memberModelAutonomy = req?.enabled === true
+        publishSessions()
+        return delay({ ok: true })
+      },
+      __previewAutonomyFailOnce: () => {
+        autonomyFailOnce = true
+        return Promise.resolve(true)
+      },
+      /*
+       * **只在预览存在**：演一个成员「正在运行」，验模型总览里那行禁用 + 「运行中」状态。
+       * 用法（5173 控制台）：`window.deva.chat.__previewRunning('mem_preview_qa', true)`。
+       * 走真实事件通道（`turn_start` / `done`），store 的 `sessionStates[].streaming` 才会变 ——
+       * 直接改渲染层状态就验不到「别的入口也按同一份活动态禁用」这条。
+       */
+      __previewRunning: (sessionId: string, running = true) => {
+        if (running) {
+          chatEmit({
+            sessionId,
+            event: { type: 'turn_start', user: { text: '正在执行任务…', attachments: [] } }
+          })
+        } else {
+          chatEmit({ sessionId, event: { type: 'done' } })
+        }
+        return Promise.resolve(running)
+      },
       attachmentImage: () => Promise.resolve(null)
     },
 
@@ -957,6 +1911,65 @@ function createMockApi(): Record<string, unknown> {
             .map((c) => ({ ...c }))
         ),
       get: (id: string) => Promise.resolve(cardById(id) ?? null),
+      /* ── #57 误挂纠正 ──
+       * 预览态不按 sessionId 过滤（见 `mockCorrections` 注释），保证打开哪个会话都看得到演示数据。
+       * 一条能真迁（改 mock 卡 + 广播），一条固定回 stale（演示失败路径）。 */
+      correctionList: (_sessionId: string) =>
+        delay(mockCorrections.filter((p) => !p.appliedAt).map((p) => ({ ...p }))),
+      correctionConfirm: (proposalId: string) => {
+        const p = mockCorrections.find((x) => x.proposalId === proposalId)
+        if (!p) return delay({ ok: false, reason: 'not-found', message: `没有这条纠正提议：${proposalId}` })
+        if (p.appliedAt) return delay({ ok: true, message: '这条纠正已经执行过，不重复迁移' })
+        if (p.proposalId === 'corr_preview_reject')
+          return delay({ ok: false, reason: 'stale', message: '源卡已变化：提议之后被修改，请让 AI 重新提议' })
+        const src = cardById(p.source.cardId)
+        const tgt = cardById(p.target.cardId)
+        if (!src || !tgt)
+          return delay({ ok: false, reason: 'not-found', message: '源卡或目标卡已不存在，纠正作废' })
+        /* **在副本上改、再整体替换回 `boardCards`**：种子卡对象被 `board-data.ts` 按引用复用，
+           直接 `splice` 会连种子一起改掉，刷新后种子也带着脏数据（实测）。 */
+        const srcNext: Record<string, unknown> = { ...src }
+        const tgtNext: Record<string, unknown> = { ...tgt }
+        for (const r of p.records) {
+          const field = CORRECTION_ARRAY[r.kind]
+          if (!field) continue
+          const from = Array.isArray(srcNext[field]) ? (srcNext[field] as Array<Record<string, unknown>>) : []
+          /* 评论连带整条回复线程（一级 + 它的直接回复），与真机 `planMove` 同口径。 */
+          const moving =
+            r.kind === 'comment'
+              ? from.filter((c) => correctionIdOf('comment', c) === r.recordId || c.parentId === r.recordId)
+              : from.filter((c) => correctionIdOf(r.kind, c) === r.recordId)
+          if (!moving.length) continue
+          srcNext[field] = from.filter((c) => !moving.includes(c))
+          const to = Array.isArray(tgtNext[field]) ? (tgtNext[field] as Array<Record<string, unknown>>) : []
+          tgtNext[field] = [...to, ...moving]
+        }
+        const now = Date.now()
+        const comments = Array.isArray(tgtNext.comments)
+          ? (tgtNext.comments as Array<Record<string, unknown>>)
+          : []
+        tgtNext.comments = [
+          ...comments,
+          {
+            id: `corr_${proposalId}`,
+            authorId: 'deva-correction',
+            authorName: '看板归属纠正',
+            createdAt: now,
+            body: `【看板归属纠正】从 #${String(src.seq)}「${String(src.title)}」迁移了 ${p.records.length} 项记录到本卡。`
+          }
+        ]
+        srcNext.updatedAt = now
+        tgtNext.updatedAt = now
+        boardCards = boardCards.map((c) =>
+          c.id === srcNext.id ? srcNext : c.id === tgtNext.id ? tgtNext : c
+        )
+        p.appliedAt = now
+        notifyBoard()
+        return delay({
+          ok: true,
+          message: `已把 ${p.records.length} 项记录从 #${String(src.seq)} 迁移到 #${String(tgt.seq)}「${String(tgt.title)}」`
+        })
+      },
       /* ── 项目（多项目）──
        * ⚠️ **必须显式实现，不能靠 Proxy 兜底。**
        * 兜底返回 `Promise.resolve(null)`：对 `listProjects` 就是「零项目」→ 选择器
@@ -985,16 +1998,73 @@ function createMockApi(): Record<string, unknown> {
       /** 订阅类**一律 `noopSub`**：返回值必须是函数（见文件头第 15 行）。 */
       onProjectsChanged: noopSub,
       create: (input: Record<string, unknown>) => {
+        const parentId = typeof input?.parentId === 'string' ? input.parentId.trim() : ''
+        let parent: Record<string, unknown> | undefined
+        if (parentId) {
+          parent = cardById(parentId)
+          if (!parent)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `父卡不存在：${parentId}`
+            })
+          if (parent.parentId)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `父卡 ${parentId} 自己就是子卡，子卡不许再有子卡（只准一层）`
+            })
+          if (parent.closedAt)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `父卡 ${parentId} 已结项，不能再往它下面加子卡`
+            })
+          if (parent.discardedAt)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `父卡 ${parentId} 在回收站里，先恢复再加子卡`
+            })
+        }
         lastSeq += 1
         const seq = lastSeq
         const now = Date.now()
+        /* 建子卡的归一规则照抄主进程 `createCard`：继承父卡列与项目、`childOrder` 追加末尾
+           （`childOrder ?? seq` 最大值 +1）、`childState` 缺省 `pending`、`draft` 跟随父卡
+           （草稿父卡允许建子卡，子卡一起草稿）。 */
+        const childOrder = parent
+          ? boardCards
+              .filter((c) => c.parentId === parentId)
+              .reduce(
+                (max, c) =>
+                  Math.max(
+                    max,
+                    (c.childOrder as number | undefined) ?? (c.seq as number | undefined) ?? 0
+                  ),
+                0
+              ) + 1
+          : undefined
+        const draft = parent ? parent.draft !== false : input?.draft !== false
+        const column = parent ? (parent.column as string) : ((input?.column as string) ?? 'clarify')
+        const projectId = parent
+          ? typeof parent.projectId === 'string'
+            ? parent.projectId
+            : ''
+          : typeof input?.projectId === 'string'
+            ? input.projectId
+            : ''
         const card = {
           id: `card_mock_${now}`,
           seq,
           title: String(input?.title ?? ''),
           kind: (input?.kind as string) ?? 'req',
-          column: (input?.column as string) ?? 'clarify',
-          draft: input?.draft !== false,
+          /* 归类还是工作项（#36 第十四批）。**缺省 `'item'`**：老调用方（工具建卡、
+             AI 建卡）都没有这个概念，一律当工作项，不能因为少个字段就变成归类。
+             `kind`（需求板 / Bug 板）与本字段无关，两个都要写 —— 一张归类照样属于某块板。 */
+          cardType: input?.cardType === 'category' ? 'category' : 'item',
+          column,
+          draft,
           dragged: false,
           createdAt: now,
           updatedAt: now,
@@ -1003,6 +2073,10 @@ function createMockApi(): Record<string, unknown> {
           enteredColumnAt: now,
           comments: [],
           creator: input?.creator ?? { id: 'user', name: '本机用户' },
+          ...(projectId ? { projectId } : {}),
+          ...(parentId ? { parentId } : {}),
+          ...(childOrder !== undefined ? { childOrder } : {}),
+          ...(parentId ? { childState: 'pending' as const } : {}),
           /* 来源会话（谁建的这张卡）。AI 用 board_create 建卡时会带上，
              界面上靠 `draft && sessionId === 当前会话` 判「本会话建的草稿」。缺省不写。 */
           ...(typeof input?.sessionId === 'string' && input.sessionId ? { sessionId: input.sessionId } : {}),
@@ -1020,10 +2094,22 @@ function createMockApi(): Record<string, unknown> {
         return Promise.resolve(okCard(next))
       },
       /* 软删除：打 `discardedAt` 时间戳，不真删（进回收站，30 天内可恢复）。
-         恢复时列与卡号原样保留 —— `discardedAt` 清掉即可，`column`/`seq` 从未动过。 */
+         恢复时列与卡号原样保留 —— `discardedAt` 清掉即可，`column`/`seq` 从未动过。
+
+         **有子卡的卡（归类）不许删**：子卡的 `parentId` 会指向一张进了回收站的卡，
+         于是子卡既不在左栏归类组（归类没了）、也不在列里（它自己是子卡但归类不渲染）——
+         一张真实存在、能导出、却**在任何地方都看不见**的孤儿卡。要删先摘出或解散。 */
       remove: (id: string) => {
         const cur = cardById(id)
         if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const kids = boardCards.filter((c) => c.parentId === cur.id && !c.discardedAt && !c.closedAt)
+        if (kids.length > 0)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `这是归类，名下还有 ${kids.length} 项。先移走这些项，或解散归类，再删它`,
+            card: cur
+          })
         const next = { ...cur, discardedAt: Date.now(), updatedAt: Date.now() }
         boardCards = boardCards.map((c) => (c.id === id ? next : c))
         notifyBoard()
@@ -1072,6 +2158,293 @@ function createMockApi(): Record<string, unknown> {
        */
       launchCloseout: (_cardId: string) =>
         delay({ ok: true as const, sessionId: 'sess_preview_1', created: false }),
+      /*
+       * 结项落板（`taskboard:closeout`）。
+       *
+       * 真机上「点结项」走的是 `launchCloseout` → 会话里 AI 出结项卡 → 人确认 → 主进程写板；
+       * 但**主进程也暴露了直写通道**（`req-resolve.ts` 最后调的就是 `closeoutCard`），
+       * 所以预览里必须实现它——否则详情页 / 任何直接调它的入口在 mock 下都是空的。
+       *
+       * ## 校验逐条照抄 `main/services/board-card.ts` 的 `closeoutCard`
+       *
+       * | 顺序 | 条件 | 结果 | 出处 |
+       * | --- | --- | --- | --- |
+       * | 1 | 卡不存在 | `not-found` | board-card.ts:807 |
+       * | 2 | 已结项 | `invalid`「不覆盖原结论」 | board-card.ts:808 |
+       * | 3 | 列不是 `building` | `invalid`「只能在『实现中』结项」 | board-card.ts:838 |
+       * | 4 | 在回收站里 | `invalid`「不能结项」 | board-card.ts:846 |
+       * | 5 | `closeoutGate` 不过 | `invalid` + 具体缺什么 | board-card.ts:863 |
+       *
+       * **第 3 与第 4 的顺序不能换**（主进程注释 board-card.ts:834 写明了理由）：一张两个标记
+       * 都有的卡该说「已经结项过」，而不是「只能在实现中结项」。
+       *
+       * ## `closeoutGate`（`board-child.ts:279`）两道门
+       *
+       * - **留痕**：决策 / 验收 / 提交各要 ≥1（`board-record-gaps.ts:89` 的 `missingCoreRecords`）。
+       *   两条豁免：**有子卡的卡豁免**（它是容器，账在子卡上）、**`childState === 'dropped'` 豁免**
+       *   （决定不做，本来就没有提交）。
+       * - **子卡结算**：名下的活子卡必须全 `done` / `dropped`（`board-child.ts:306`）。
+       *   搁置中的子卡**不算结算**（`isChildSettled` 不认 `shelvedAt` 的那一态）。
+       *
+       * ## 与主进程的一处故意不同：内容为空不拒
+       *
+       * 主进程 `closeoutCard` **不检查四项内容空不空**（board-card.ts:797：「存下来、别丢用户填的
+       * 东西」；界面的提交按钮自己拦）。所以 mock 也不拦，保持一致。
+       */
+      closeout: (cardId: string, values: Record<string, unknown>) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        if (cur.closedAt)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '这张卡已经结项过，不覆盖原结论',
+            card: cur
+          })
+        if (effectiveTypeOf(cur) !== 'category' && cur.column !== 'building')
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `只能在「实现中」结项（当前在「${COLUMN_LABEL[String(cur.column)] ?? String(cur.column)}」）`,
+            card: cur
+          })
+        if (cur.discardedAt)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '这张卡在回收站里，不能结项',
+            card: cur
+          })
+        const gate = closeoutGate(cur)
+        if (!gate.ok)
+          return Promise.resolve({ ok: false as const, reason: 'invalid', message: gate.message, card: cur })
+        const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+        const now = Date.now()
+        const next = {
+          ...cur,
+          closeout: {
+            stable1: s(values?.stable1),
+            stable2: s(values?.stable2),
+            improve1: s(values?.improve1),
+            improve2: s(values?.improve2),
+            closedAt: now
+          },
+          closedAt: now,
+          updatedAt: now
+        }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+      /*
+       * 子卡状态 / 搁置。真机走 `taskboard:child-state`，preload 暴露 `board.childState`；
+       * 这里保持同名同形，签名 `{ cardId, state? | shelved? }`。
+       *
+       * 校验逐条照抄 `main/services/board-child.ts`，包括拒绝文案：
+       * - 不是子卡 → `invalid`「这张卡不是子卡（没有 parentId）…」（board-child.ts:62）
+       * - `state` 不在四态 → `invalid`（board-child.ts:70）
+       * - **已搁置 → `invalid`「先解冻再改状态」**（board-child.ts:78）。
+       *   注意主进程的顺序：先判四态、后判搁置，所以「搁置中 + 传个非法状态」报的是状态非法。
+       * - 改成同一个状态 → **照常成功**（幂等，board-child.ts:52）
+       * - 搁置：幂等时**不刷新时间戳**、不落盘（board-child.ts:120）；`childState` 一个字都不动。
+       * - `state` 与 `shelved` 同时传 → `invalid`（与工具层 `runBoardChildState` 同口径，
+       *   不能静默挑一个）。
+       *
+       * **两处与主进程的差异，都是我特意没复刻的**：
+       * ① 主进程 `writableCard` 会拦「已结项 / 在回收站里」（board-store.ts:565），mock 没有结项中的
+       *    子卡这条路径（子卡不能结项），但**回收站拦截补上了**；
+       * ② 主进程 `touchClaim` 会记「谁改的」（认领留痕）——预览没有认领身份，不写。
+       */
+      childState: (arg: { cardId?: string; state?: string; shelved?: boolean }) => {
+        const cur = cardById(String(arg?.cardId ?? ''))
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        if (cur.closedAt)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '这张卡已经结项，不能再改',
+            card: cur
+          })
+        if (cur.discardedAt)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '这张卡在回收站里，先恢复再操作',
+            card: cur
+          })
+        if (arg?.state !== undefined && arg?.shelved !== undefined)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message:
+              'state 与 shelved 只能给一个：state 是「做到哪」（做完了 / 不做了），shelved 是「先不做」。',
+            card: cur
+          })
+        if (!cur.parentId)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '这张卡不是子卡（没有 parentId），它没有「子卡状态」；父卡的进度在列上',
+            card: cur
+          })
+        const now = Date.now()
+        const shelvedNow = typeof cur.shelvedAt === 'number' && cur.shelvedAt > 0
+        let next: Record<string, unknown>
+        if (typeof arg?.shelved === 'boolean') {
+          /* 搁置 / 解冻：幂等时不刷时间戳（否则「搁置了多久」变成「最后一次点它是什么时候」）。 */
+          if (shelvedNow === arg.shelved) return Promise.resolve({ ok: true as const, card: cur })
+          next = { ...cur, updatedAt: now }
+          if (arg.shelved) next.shelvedAt = now
+          else delete next.shelvedAt
+        } else {
+          const state = String(arg?.state ?? '')
+          if (!['pending', 'doing', 'done', 'dropped'].includes(state))
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: `状态只能是 pending / doing / done / dropped 之一，收到：${state}`,
+              card: cur
+            })
+          if (shelvedNow)
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: '这张子卡已搁置，先解冻再改状态',
+              card: cur
+            })
+          next = { ...cur, childState: state, updatedAt: now }
+        }
+        boardCards = boardCards.map((c) => (c.id === cur.id ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+      /*
+       * 改归属（拖进 / 拖出归类）。真机走 `taskboard:assign-child`，preload 暴露
+       * `board.assignChild`；这里保持同名同形。
+       *
+       * 校验与归一逐条对齐主进程 `board-child.ts` 的 `assignChild`：
+       * - 同父重复挂入 → 幂等返回、**不重排**；独立卡再移出 → 幂等返回；
+       * - 父卡必须存在、不是自己、不是子卡；已结项 / 在回收站 → `invalid`；
+       * - **父卡必须是归类**（`effectiveCardType`），草稿归类 → `forbidden`；
+       * - 自己名下已有子卡或自己是归类 → `invalid`；跨项目 → `invalid`；
+       * - `childOrder` 追加末尾 = 现有兄弟最大 `childOrder ?? seq` + 1；
+       * - `childState` 缺省 `pending`（已有状态保留）；`draft` 跟随父卡。
+       */
+      assignChild: (arg: { cardId?: string; parentId?: string | null }) => {
+        const cur = cardById(String(arg?.cardId ?? ''))
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        if (cur.closedAt || cur.discardedAt)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: cur.closedAt ? '这张卡已经结项，不能再改' : '这张卡在回收站里，先恢复再操作',
+            card: cur
+          })
+        const pid = typeof arg?.parentId === 'string' ? arg.parentId.trim() : ''
+        const now = Date.now()
+        if (!pid) {
+          if (!cur.parentId) return Promise.resolve({ ok: true as const, card: cur })
+          /* 脱离归类：清掉子卡专属字段，避免留下「没有父卡的子卡」（那种卡界面上说不通）。
+             **`draft` 不动**：它是从归类继承来的，摘出只是「不再属于这个归类」，
+             不是「这张卡成立」——转正是人的动作（`confirmDraft`），不能顺手替用户做。 */
+          const next: Record<string, unknown> = { ...cur, updatedAt: now }
+          delete next.parentId
+          delete next.childOrder
+          delete next.childState
+          delete next.shelvedAt
+          boardCards = boardCards.map((c) => (c.id === cur.id ? next : c))
+          return Promise.resolve(okCard(next))
+        }
+        /* 同父幂等：重复点击 / 重试不该把卡片挪到末尾。 */
+        if (cur.parentId === pid) return Promise.resolve({ ok: true as const, card: cur })
+        const parent = cardById(pid)
+        if (!parent)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡不存在：${pid}`,
+            card: cur
+          })
+        if (parent.id === cur.id)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '不能把一张卡挂到它自己下面',
+            card: cur
+          })
+        if (parent.parentId)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡 ${pid} 自己就是子卡，子卡不许再有子卡（只准一层）`,
+            card: cur
+          })
+        if (parent.closedAt)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡 ${pid} 已结项，不能再往它下面挂卡`,
+            card: cur
+          })
+        if (parent.discardedAt)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡 ${pid} 在回收站里，先恢复再挂卡`,
+            card: cur
+          })
+        if (effectiveTypeOf(parent) !== 'category')
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `父卡 ${pid} 不是归类（工作项不能挂子卡）`,
+            card: cur
+          })
+        /* **草稿归类不许挂卡**：子卡的 `draft` 跟随父卡（见下方 `draft: parent.draft`），
+           挂进去会跟着变草稿、从列里消失（草稿开关），用户会以为「东西丢了」。
+           而草稿转正是人的动作（`confirmDraft`），不能借挂一张卡绕过这一步。 */
+        if (parent.draft === true)
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'forbidden',
+            message: '这张归类还是草稿，先确认它再往里挂',
+            card: cur
+          })
+        if (hasChildren(cur, boardCards) || effectiveTypeOf(cur) === 'category')
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: '这张卡自己是归类（名下已有子卡），不能再挂到别的归类下',
+            card: cur
+          })
+        if (projectOf(parent) !== projectOf(cur))
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `不能跨项目挂：这张卡属于 ${projectOf(cur)}，父卡属于 ${projectOf(parent)}`,
+            card: cur
+          })
+        const siblings = boardCards.filter((c) => c.parentId === pid && c.id !== cur.id)
+        const maxOrder = siblings.reduce(
+          (m, c) =>
+            Math.max(
+              m,
+              (c.childOrder as number | undefined) ?? (c.seq as number | undefined) ?? 0
+            ),
+          0
+        )
+        const next = {
+          ...cur,
+          parentId: pid,
+          childOrder: maxOrder + 1,
+          /* 子卡状态缺省 `pending`（显式写出来，免得出导出的 JSON 两副样子）；
+             已经是子卡（在别的归类下）时保留原状态——搬家不该把「做完了」变回「没开始」。 */
+          childState: cur.childState ?? 'pending',
+          /* 子卡的 draft 跟随父卡（board-card.ts:188），与主进程建子卡同口径。 */
+          draft: parent.draft === true,
+          updatedAt: now
+        }
+        boardCards = boardCards.map((c) => (c.id === cur.id ? next : c))
+        return Promise.resolve(okCard(next))
+      },
       /*
        * confirmDraft 的真实语义（`board-card.ts:338`，方案 D9 / #15）：只清 `draft`/`dragged`，
        * **列不动、`enteredColumnAt` 也不动**——转正只表示「这张卡成为真卡」，不是过质量门
@@ -1385,15 +2758,33 @@ function createMockApi(): Record<string, unknown> {
           if (!list.some((d) => d.id === decisionId)) return null
           return { ...cur, decisions: list, updatedAt: at }
         }),
-      /* setColumn(cardId, column, dragged)：只改 column 与 dragged，绝不动 draft（board.ts:406）。
+      /* setColumn(cardId, column, dragged)：只改 column 与 dragged，绝不动 draft（board-card.ts:260）。
          拖完是「未确认」，要再点确认才算真确认。
-         **草稿卡兜底**：草稿（draft）还没「确认成立」，column 只能留 `clarify`；
-         若因别的手势路径把草稿拖到别的列，这里直接拒绝（正式卡不受影响——它们 draft=false）。
-         换列本体走 `applyColumnMove`（与 `setColumnWithNote` 共用一份校验与写入）。 */
+         换列本体走 `applyColumnMove`（与 `setColumnWithNote` 共用一份校验与写入），
+         连它的 `message` 一起原样回传——界面把这句话直接显示给用户，
+         所以拒绝理由必须与主进程同一句，不能换成「操作失败」。 */
       setColumn: (cardId: string, column: string, dragged: boolean) => {
+        /* 向前移动已改走 advanceCard（#51）：证据门不齐整段拒绝；回退 / 取消仍走 applyColumnMove。 */
+        const cur = cardById(cardId)
+        const fromIdx = cur ? BOARD_COLUMN_ORDER.indexOf(cur.column as never) : -1
+        const toIdx = BOARD_COLUMN_ORDER.indexOf(column as never)
+        if (cur && fromIdx >= 0 && toIdx > fromIdx) {
+          return Promise.resolve(advanceCardMock(cardId, column, dragged, false))
+        }
         const g = applyColumnMove(cardId, column, dragged)
         if (!g.ok) return Promise.resolve(g)
         return Promise.resolve(okCard(g.card))
+      },
+      /* #51 推进预检（只读）：返回逐门缺口、所有合法目标列与 maxReachable。 */
+      advanceCheck: (cardId: string, to?: string) => Promise.resolve(advancePreviewMock(cardId, to)),
+      /* #51 人类带缺口强推：写一条 systemNote: 'advance-force' 的系统留痕并广播。 */
+      advanceForce: (cardId: string, column: string, dragged = false) =>
+        Promise.resolve(advanceCardMock(cardId, column, dragged, true)),
+      /* #58 测试门只读视图（`taskboard:test-gate-state`）：不运行测试、不写卡；卡不存在返回 null。 */
+      testGateState: (cardId: string) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve(null)
+        return Promise.resolve(mockTestGateState(cur))
       },
       /* setColumnWithNote(cardId, column, note) —— 对齐主进程 M2 的**合成语义**：
          「换列 + 写依据评论」一次成型，消灭「先 addComment 再 setColumn」两次调用之间
@@ -1514,22 +2905,6 @@ function createMockApi(): Record<string, unknown> {
            界面据此回滚——mock 用同一个字段名，两条分支（成功 / 失败回滚）才都测得真。 */
         return Promise.resolve({ ok: true as const, card: { ...boardSettings } })
       },
-      /* 重置为种子数据：清掉 localStorage 键 + 各状态回到种子（卡片 / 序号 / 设置），
-         再广播。给预览态一个「扔掉手工数据、从头试用」的出口（界面在归档页底部有按钮）。
-         返回 `{ ok }` 与其它写操作同形。 */
-      resetToSeed: () => {
-        try {
-          localStorage.removeItem(BOARD_STORAGE_KEY)
-        } catch (e) {
-          console.error('[board-mock] 清除 localStorage 失败', e)
-        }
-        boardCards = seedBoardCards(demoCardId, manyCommitsCardId)
-        lastSeq = Number(BOARD_META.lastSeq)
-        boardSettings = { ...DEFAULT_SETTINGS }
-        persist()
-        notifyBoard()
-        return Promise.resolve({ ok: true as const })
-      },
 
       /* 保存卡详情那组字段（描述 / 步骤 / 附件 / 优先级 / 标签）。
          浅合并进卡：这组字段彼此独立，界面每次只改一个（改优先级不该把描述冲掉）。
@@ -1540,6 +2915,77 @@ function createMockApi(): Record<string, unknown> {
         const clean: Record<string, unknown> = {}
         for (const [k, v] of Object.entries(patch ?? {})) if (v !== undefined) clean[k] = v
         const next = { ...cur, ...clean, updatedAt: Date.now() }
+        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+        return Promise.resolve(okCard(next))
+      },
+
+      /*
+       * 功能点：按 id 局部写（`taskboard:feature-write`）。
+       *
+       * **不能复用上面的 `saveDetail`**：它是浅合并，`features` 会被整体覆盖——
+       * 真后端按 id 只动数组里一个元素，两个人同时改不同条目不会互相覆盖。这里必须仿真。
+       *
+       * 五种 action 的返回口径与 `main/services/board-features.ts` 对齐：
+       * - `toggle` 遇到 `dropped` → `invalid`（不能把「不做」勾成「做完」）
+       * - `set-text` / `add` 空文本 → `invalid`
+       * - 找不到 id → `not-found`
+       * - `set-status` 非 `dropped` 时清掉 `dropReason`（留着会出现「已完成却显示废弃原因」）
+       */
+      features: (cardId: string, action: Record<string, unknown>) => {
+        const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const list: Array<Record<string, unknown>> = Array.isArray(cur.features)
+          ? (cur.features as Array<Record<string, unknown>>)
+          : []
+        const kind = String(action?.action ?? '')
+        const id = String(action?.id ?? '')
+        const oneLine = (v: unknown): string => String(v ?? '').replace(/\s+/g, ' ').trim()
+        const idx = list.findIndex((f) => f.id === id)
+
+        /* 按 id 找条目：找不到就回 `not-found`（与主进程同一句话的语义）。 */
+        const miss = { ok: false as const, reason: 'not-found', message: `这张卡上没有这个功能点：${id}` }
+        let nextList: Array<Record<string, unknown>>
+
+        if (kind === 'add') {
+          const text = oneLine(action?.text)
+          if (!text) return Promise.resolve({ ok: false as const, reason: 'invalid', message: '功能点的内容不能为空' })
+          nextList = [...list, { id: `fp_mock_${Date.now()}_${list.length}`, text, status: 'todo' }]
+        } else if (idx < 0) {
+          return Promise.resolve(miss)
+        } else if (kind === 'toggle') {
+          const fp = list[idx]
+          if (fp.status === 'dropped') {
+            return Promise.resolve({
+              ok: false as const,
+              reason: 'invalid',
+              message: '这条功能点已标记为「不做」，要恢复请先改状态'
+            })
+          }
+          nextList = list.map((f, i) => (i === idx ? { ...f, status: f.status === 'done' ? 'todo' : 'done' } : f))
+        } else if (kind === 'remove') {
+          nextList = list.filter((_, i) => i !== idx)
+        } else if (kind === 'set-text') {
+          const text = oneLine(action?.text)
+          if (!text) return Promise.resolve({ ok: false as const, reason: 'invalid', message: '功能点的内容不能为空' })
+          nextList = list.map((f, i) => (i === idx ? { ...f, text } : f))
+        } else if (kind === 'set-status') {
+          const status = String(action?.status ?? '')
+          if (status !== 'todo' && status !== 'done' && status !== 'dropped') {
+            return Promise.resolve({ ok: false as const, reason: 'invalid', message: `不是合法的功能点状态：${status}` })
+          }
+          const reason = status === 'dropped' ? oneLine(action?.dropReason) : ''
+          nextList = list.map((f, i) =>
+            i === idx
+              ? { id: f.id, text: f.text, status, ...(reason ? { dropReason: reason } : {}) }
+              : f
+          )
+        } else {
+          return Promise.resolve({ ok: false as const, reason: 'invalid', message: `未知的功能点动作：${kind}` })
+        }
+
+        const next = { ...cur, features: nextList, updatedAt: Date.now() }
+        /* 空了就删字段（与主进程 `removeFeature` 一致），别留一个空数组。 */
+        if (!nextList.length) delete (next as Record<string, unknown>).features
         boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
         return Promise.resolve(okCard(next))
       },
@@ -1564,9 +3010,86 @@ function createMockApi(): Record<string, unknown> {
         return Promise.resolve(okCard(next))
       },
 
-      /* 解除关联（手动补错了要能撤）。 */
-      removeCommit: (cardId: string, sha: string) => {
+      /*
+       * 验收（`board_verify` 的落库那一半，`main/services/board-verify.ts:92` 的 `runVerification`）。
+       *
+       * ⚠️ **真机没有这条 IPC**：验收结论只由 AI 在会话里调 `board_verify` 写，
+       * 界面全程只读。mock 实现它不是因为界面要能写，而是因为**结项准入要读它**
+       * （`closeoutGate` 的「缺验收」那一项）：没有这条通道，预览里任何卡都永远结不了项，
+       * 结项这条路根本演不出来。所以它和 `childState` / `assignChild` 一样是
+       * **预览优先的写口**，接真后端时由会话工具覆盖同一个字段。
+       *
+       * 口径照抄 `runVerification`：
+       * - `title` 空 → `invalid`；`category` 不在三选一 → `invalid`；`result` 不在三选一 → `invalid`
+       * - **同 `title` = 同一条用例重跑**：旧的结论进 `history`（末尾追加，最旧在前），
+       *   新的接替顶层四字段。所以同一个用例跑三次只有一条条目。
+       */
+      runVerification: (cardId: string, input: Record<string, unknown>) => {
         const cur = cardById(cardId)
+        if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+        const title = String(input?.title ?? '').trim()
+        if (!title)
+          return Promise.resolve({ ok: false as const, reason: 'invalid', message: '用例标题（title）不能为空', card: cur })
+        const category = String(input?.category ?? '')
+        if (!['positive', 'negative', 'regression'].includes(category))
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `category 只能是 positive / negative / regression 之一，收到：${category}`,
+            card: cur
+          })
+        const result = String(input?.result ?? '')
+        if (!['pass', 'fail', 'pending'].includes(result))
+          return Promise.resolve({
+            ok: false as const,
+            reason: 'invalid',
+            message: `result 只能是 pass / fail / pending 之一，收到：${result}`,
+            card: cur
+          })
+        const now = Date.now()
+        const command = String(input?.command ?? '').trim()
+        const evidence = String(input?.evidence ?? '').trim()
+        const list = ((cur.verifications as Array<Record<string, unknown>>) ?? []).slice()
+        const prev = list.find((v) => String(v.title) === title)
+        let next: Record<string, unknown>
+        if (prev) {
+          const prevRun: Record<string, unknown> = {
+            result: prev.result,
+            at: prev.createdAt,
+            ...(prev.command ? { command: prev.command } : {}),
+            ...(prev.evidence ? { evidence: prev.evidence } : {})
+          }
+          const history = [...((prev.history as Array<Record<string, unknown>>) ?? []), prevRun].slice(-20)
+          next = {
+            ...prev,
+            category,
+            result,
+            createdAt: now,
+            ...(command ? { command } : {}),
+            ...(evidence ? { evidence } : {}),
+            history
+          }
+        } else {
+          next = {
+            id: nextMockId('vf_mock'),
+            title,
+            category,
+            result,
+            createdAt: now,
+            ...(command ? { command } : {}),
+            ...(evidence ? { evidence } : {})
+          }
+        }
+        const verifications = prev
+          ? list.map((v) => (String(v.title) === title ? next : v))
+          : [...list, next]
+        const card = { ...cur, verifications, updatedAt: now }
+        boardCards = boardCards.map((c) => (c.id === cardId ? card : c))
+        return Promise.resolve(okCard(card))
+      },
+
+      /* 解除关联（手动补错了要能撤）。 */
+      removeCommit: (cardId: string, sha: string) => {        const cur = cardById(cardId)
         if (!cur) return Promise.resolve({ ok: false as const, reason: 'not-found' })
         const list = ((cur.commits as Array<Record<string, unknown>>) ?? []).filter(
           (c) => String(c.sha) !== sha

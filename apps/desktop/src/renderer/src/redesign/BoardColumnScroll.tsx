@@ -27,14 +27,26 @@ const MIN_THUMB = 28
 export interface BoardColumnScrollProps {
   /** 滚动层 id：滑块 `aria-controls` 指向它，也让外部（还原滚动位置）能按 id 找。 */
   scrollerId: string
-  /** 列名元素 id：滚动层的可访问名（列名已在列头，不重复造词条）。 */
-  labelId: string
+  /** 可访问名的来源元素 id（列名已在列头，不重复造词条）。与 `label` 二者择一。 */
+  labelId?: string
+  /** 没有现成标题元素时直接给可访问名。左栏筛选区用它。 */
+  label?: string
+  /**
+   * BEM 基类名，默认 `bd__colbody`（看板列体）。
+   * 左栏归类列表传 `bd__catscroll`：同样是 overlay 滚动，但外层留白由 `.bd__cats` 给，
+   * 轨道还落在 `.bd__cats` 的右内距里，几何与列体不同，所以各用一套 CSS
+   * （`.bd__colbody*` / `.bd__catscroll*`）。
+   * 传默认值时行为与之前逐字节一致。
+   */
+  base?: string
   children: React.ReactNode
 }
 
 export function BoardColumnScroll({
   scrollerId,
   labelId,
+  label,
+  base = 'bd__colbody',
   children
 }: BoardColumnScrollProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -148,23 +160,24 @@ export function BoardColumnScroll({
   }
 
   return (
-    <div className="bd__colbody">
+    <div className={base}>
       <div
         ref={scrollRef}
         id={scrollerId}
-        className="bd__colbody__scroller"
+        className={`${base}__scroller`}
         /* 可聚焦：滚轮之外的键盘路径（方向键 / PageUp / PageDown / Home / End）靠原生滚动层自己处理，
            没有焦点就滚不了。焦点光圈只在 `:focus-visible` 时出现，鼠标点进来不显示。 */
         tabIndex={0}
         role="group"
         aria-labelledby={labelId}
+        aria-label={labelId ? undefined : label}
       >
         {children}
       </div>
-      <div ref={railRef} className="bd__colbody__rail" data-empty="1">
+      <div ref={railRef} className={`${base}__rail`} data-empty="1">
         <div
           ref={thumbRef}
-          className="bd__colbody__thumb"
+          className={`${base}__thumb`}
           role="scrollbar"
           aria-orientation="vertical"
           aria-controls={scrollerId}

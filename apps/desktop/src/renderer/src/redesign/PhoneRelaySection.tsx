@@ -54,7 +54,7 @@
  * 一件事一张 `.bots-card`，卡片自带下边距，连底部安全警告的间隔也由它提供，不另加间距类。
  */
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Check, ChevronDown, Copy, Loader2 } from 'lucide-react'
+import { TriangleAlert, Check, ChevronDown, Copy, Loader2 } from 'lucide-react'
 import type { PhoneState, PhoneVia } from '../../../shared/phone'
 import { useI18n } from '../i18n/i18n'
 import { useDialog } from '../components/DialogProvider'
@@ -620,13 +620,13 @@ export function PhoneRelaySection({
             */}
             {shownErr && (
               <div className="cf-schedprev is-invalid">
-                <AlertTriangle size={13} />
+                <TriangleAlert size={13} />
                 <span>{shownErr}</span>
               </div>
             )}
             {check.kind === 'ok' && check.proto === 'http' && (
               <div className="cf-schedprev is-invalid">
-                <AlertTriangle size={13} />
+                <TriangleAlert size={13} />
                 <span>{t('phone.relay.httpWarn')}</span>
                 <button type="button" className="relay-upgrade" onClick={() => setUrl(toHttps(url))}>
                   {t('phone.relay.toHttps')}

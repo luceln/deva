@@ -23,6 +23,10 @@
  */
 import type { DevaApi } from '../../../preload'
 import type {
+  BoardAdvanceGate,
+  BoardAdvancePreview,
+  BoardAdvanceResult,
+  BoardAdvanceTarget,
   BoardCard,
   BoardCardDetailPatch,
   BoardCloseoutValues,
@@ -32,9 +36,14 @@ import type {
   BoardDecision,
   BoardDecisionInput,
   BoardDiffLine,
+  BoardFeaturePoint,
+  BoardFeatureStatus,
+  BoardFeatureWriteAction,
   BoardPriority,
   BoardQueueState,
-  BoardSettings
+  BoardSettings,
+  BoardTargetSnapshot,
+  BoardWriteResult
 } from '../../../shared/board-protocol'
 
 /* ══════════════════════ 类型转发 ══════════════════════
@@ -43,6 +52,10 @@ import type {
  * `BoardCard` 这类名字时另有一条 `import type`（上面）。两条都要写。
  */
 export type {
+  BoardAdvanceGate,
+  BoardAdvancePreview,
+  BoardAdvanceResult,
+  BoardAdvanceTarget,
   BoardCloseoutValues,
   BoardCommitComment,
   BoardCommitFile,
@@ -50,7 +63,11 @@ export type {
   BoardDecision,
   BoardDecisionInput,
   BoardDiffLine,
-  BoardPriority
+  BoardFeaturePoint,
+  BoardFeatureStatus,
+  BoardFeatureWriteAction,
+  BoardPriority,
+  BoardTargetSnapshot
 }
 
 /**
@@ -95,29 +112,70 @@ export function boardApi(): DevaApi['board'] {
   return window.deva.board
 }
 
+/* ══════════════════════ #57 误挂纠正 ══════════════════════
+ *
+ * AI 通过 `board_propose_correction` 提议「把某张卡上的几条记录迁到另一张卡」，提议只活在主进程
+ * 内存里（`main/services/board-correction.ts`），**不改 board.json**。界面在这里列出来、由用户点确认。
+ *
+ * ## 为什么这几个类型写在本文件、而不是从 shared 转发
+ *
+ * `preload/index.ts` 给 `correctionList` / `correctionConfirm` 的返回类型是 `unknown[]` / `unknown`
+ * （主进程那侧的形状还没提到共享协议）。渲染层不能 import `main/`，所以在这里**照主进程的形状
+ * 先本地声明一份**：唯一真源是 `main/services/board-correction.ts` 的 `BoardCorrectionProposal` /
+ * `ConfirmCorrectionResult`。等协议补齐后再像上面那批一样改成 `export type { … } from`。
+ *
+ * `source` / `target` 用的是协议里的 `BoardTargetSnapshot`（**只有身份字段：cardId / revision 等，
+ * 没有 seq / 标题**）——所以卡片标题、记录摘要要另外按 cardId 去 `get()` 卡来查，不能指望提议自带。
+ */
+export type BoardCorrectionKind = 'comment' | 'decision' | 'verification' | 'milestone' | 'commit'
+
+export interface BoardCorrectionRecordRef {
+  kind: BoardCorrectionKind
+  /** 记录 id（评论 / 决策 / 验收 / 里程碑用 id；提交用 sha）。 */
+  recordId: string
+}
+
+export interface BoardCorrectionProposal {
+  proposalId: string
+  sessionId: string
+  createdAt: number
+  reason?: string
+  source: BoardTargetSnapshot
+  target: BoardTargetSnapshot
+  records: BoardCorrectionRecordRef[]
+  appliedAt?: number
+}
+
+/** 确认结果（服务层复核 revision 后原子迁移；失败给出人话 `message` 与原因码）。 */
+export interface BoardCorrectionConfirmResult {
+  ok: boolean
+  reason?: 'not-found' | 'stale' | 'invalid' | 'write-failed'
+  message: string
+}
+
+/** 列出某会话待确认的纠正提议（只读，不写板）。 */
+export function listBoardCorrections(sessionId: string): Promise<BoardCorrectionProposal[]> {
+  return boardApi().correctionList(sessionId) as Promise<BoardCorrectionProposal[]>
+}
+
+/** 用户确认后执行迁移：服务层复核 source / target revision，原子搬运并追加审计评论（按 proposalId 幂等）。 */
+export function confirmBoardCorrection(proposalId: string): Promise<BoardCorrectionConfirmResult> {
+  return boardApi().correctionConfirm(proposalId) as Promise<BoardCorrectionConfirmResult>
+}
+
 /* ══════════════════════ 预览期专用通道（仅 dev-mock 有实现） ══════════════════════
  *
- * 这里**只剩 `resetToSeed`**：它是预览态专用的调试功能（清 localStorage 键 + 各状态回种子），
- * 真机本来就不该有实现——调它走 `notImplemented`（reject），界面据此提示「仅预览可用」。
- *
- * 归档 / 回收站那四个方法（`listTrash` / `listClosed` / `reopen` / `restoreDiscarded`）
- * 原本也挂在这里，**后端 M1 补齐后已全部搬回 preload 的 `board` 命名空间**，调用点改走
- * `boardApi()`，不再经过本接口。
+ * 原先这里挂过 `BoardMockApi.resetToSeed`（重置为种子数据）——用户发现它进了安装版，
+ * 已整条链路删除。归档 / 回收站那四个方法（`listTrash` / `listClosed` / `reopen` /
+ * `restoreDiscarded`）在后端 M1 补齐后已搬回 preload 的 `board` 命名空间，走 `boardApi()`。
+ * 现无预览期专用通道；将来若再加，照「调不到会 reject 并说明原因」的语义另起一组。
  */
-export interface BoardMockApi {
-  /**
-   * 重置为种子数据（清 localStorage 键 + 各状态回种子 + 广播）。
-   * **仅预览态 mock 实现**：真机调它会走 `notImplemented`（reject），界面据此提示「仅预览可用」。
-   */
-  resetToSeed: () => Promise<{ ok: boolean }>
-}
 
 /**
  * 「回复某条**提交**评论」这条通道的形状。
  *
- * **单独一个类型、不进 `BoardMockApi`**：`BoardMockApi` 那一组是「归档视图要用的、
- * 调不到会 reject」的通道；这一条要问的是**有没有**（没有就不渲染按钮）。
- * 塞进同一组会让 `boardMockApi()` 的 fail-fast 语义和它混在一起。
+ * **单独一个类型**：要问的是**有没有**（没有就不渲染按钮），
+ * 与「取不到就 reject」的通道语义不同，不能塞进同一组。
  */
 export interface BoardCommitReplyChannel {
   (cardId: string, sha: string, parentId: string, body: string): Promise<{
@@ -130,10 +188,9 @@ export interface BoardCommitReplyChannel {
 /**
  * 取「提交评论回复」这条通道。**现在恒返回可用实现**（复用 `boardApi().addCommitComment`）。
  *
- * ## 为什么单独一个函数、不进 `boardMockApi()`
+ * ## 为什么单独一个函数
  *
- * `boardMockApi()` 的语义是「调不到会 reject 并说明原因」；这里需要的是
- * **「先问有没有」**——没有能力的按钮不该渲染出来。调用方仍按「取不到就不渲染回复按钮」
+ * 这里需要的是**「先问有没有」**——没有能力的按钮不该渲染出来。调用方仍按「取不到就不渲染回复按钮」
  * 判断（`BoardPane:748` / `:916`），返回类型保留 `| null` 以免波及其它调用点。
  *
  * ## 后端已就绪
@@ -158,15 +215,27 @@ export function commitReplyChannel(): BoardCommitReplyChannel | null {
  */
 export type BoardArchiveCard = BoardCard & { discardedAt?: number }
 
-export function boardMockApi(): BoardMockApi {
-  /* `window.deva.board` 类型上没有 `resetToSeed`，运行期 dev-mock 才有。
-     用 `as unknown as` 取一个宽松视图：真机没有就落到下面的「未实现」兜底。 */
-  const raw = window.deva.board as unknown as Partial<BoardMockApi>
-  const notImplemented = (name: string) => () =>
-    Promise.reject(new Error(`board.${name} 只在预览态（dev-mock）实现，主进程尚未接`))
-  return {
-    resetToSeed: raw.resetToSeed ?? notImplemented('resetToSeed')
-  }
+/**
+ * 子卡状态 / 改归属两条写通道。
+ *
+ * 真机由 preload 的 `board.childState` / `board.assignChild` 提供，预览态由 dev-mock
+ * 提供同名实现；两边都返回协议里的 `BoardWriteResult<BoardCard>`。
+ */
+export interface BoardWindowChannelApi {
+  childState: (arg: {
+    cardId: string
+    state?: 'pending' | 'doing' | 'done' | 'dropped'
+    shelved?: boolean
+  }) => Promise<BoardWriteResult<BoardCard>>
+  assignChild: (arg: {
+    cardId: string
+    parentId?: string | null
+  }) => Promise<BoardWriteResult<BoardCard>>
+}
+
+/** 取子卡状态 / 改归属通道。真机与预览态都走同一个 `boardApi()` 入口。 */
+export function boardWindowApi(): BoardWindowChannelApi {
+  return boardApi()
 }
 
 /**

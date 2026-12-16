@@ -20,7 +20,7 @@
  * 新建会话放这里、用 `chat-store` 的 `ensureSession`（建档 + 落盘的唯一收口，与 `chat:create-session`
  * 用的是同一个函数），与成员建档（`chat-members.ts` 的 `ensureSession(genId('mem'), …)`）同形。
  */
-import { getCard, isClosed, isDiscarded } from './board'
+import { allCards, getCard, isClosed, isDiscarded } from './board'
 import { enqueueNotice } from './background-tasks'
 import { genId } from './chat-state'
 import { ensureSession, getSession, save as saveProject } from './chat-store'
@@ -31,7 +31,7 @@ import {
   resolveModelRefOrNull,
   type ResolvedModel
 } from './model-resolve'
-import type { BoardCard, BoardCloseoutLaunchResult } from '../../shared/board-protocol'
+import { effectiveCardType, type BoardCard, type BoardCloseoutLaunchResult } from '../../shared/board-protocol'
 import type { ChatModelConfig } from '../../shared/chat-protocol'
 
 /** 读 `config.models.providers` 用的宽松形状（与 `model-resolve.ts` 同口径，逐字段容错）。 */
@@ -81,23 +81,27 @@ function noticeBody(card: BoardCard): string {
     '',
     '请按下面几步做结项：',
     `1. 先 \`board_get\` 读这张卡（${card.id}）的完整留痕：描述、决策（含被否方案与理由）、提交、验收、评论。`,
-    '2. 据此拟四组结项内容：',
+    '2. 若结项条件有缺项（决策 / 验收 / 提交任一为空、缺 `pass` 验收、或缺 build / cr / verify 阶段里程碑时，`board_propose_closeout` 会被拒并点名缺哪项），',
+    '   先补齐再提议：决策用 `board_propose_decision`（要用户在卡上确认）、验收用 `board_verify` 记证据（至少一条 result=pass）、提交用 `board_link_commit` 挂上、里程碑用 `board_milestone` 补 build / cr / verify。',
+    '3. 据此拟四组结项内容：',
     '   · `stable1`（这次定下来的事实）/ `stable2`（值得沉淀的做法）',
     '   · `improve1`（下次该照做的有效经验）/ `improve2`（下次该避免的弯路）',
     '   每组 1–5 条，一条一句。',
-    `3. 调 \`board_propose_closeout\`（cardId=${card.id}，groups=四组）出结项卡，等用户在卡上确认入库。`,
+    `4. 调 \`board_propose_closeout\`（cardId=${card.id}，groups=四组）出结项卡，等用户在卡上确认入库。`,
     '',
     '**不要自己写板**：用户点「确认入库」才会真的结项。'
   ].join('\n')
 }
 
-/** 卡是否还能结项：只能对「实现中」且未结项、不在回收站的卡发起结项对话。 */
+/** 卡是否还能结项：未结项、不在回收站；归类卡（不占列）随时可结，其余只能对「实现中」发起。 */
 function cardRejectReason(card: BoardCard): BoardCloseoutLaunchResult | null {
   if (isClosed(card))
     return { ok: false, reason: 'closed', message: `#${card.seq} 已经结项过了` }
   if (isDiscarded(card))
     return { ok: false, reason: 'discarded', message: `#${card.seq} 在回收站里，不能结项` }
-  if (card.column !== 'building')
+  const isCategory =
+    effectiveCardType(card, allCards().some((c) => c.parentId === card.id)) === 'category'
+  if (!isCategory && card.column !== 'building')
     return { ok: false, reason: 'not-building', message: `只能在「实现中」结项，#${card.seq} 当前不在实现中` }
   return null
 }

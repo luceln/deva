@@ -1,42 +1,25 @@
 /**
- * 卡详情：**主栏单列滚动，属性在标题下方一行平铺**。
+ * 卡详情：**固定身份顶栏 + 固定页签导航 + 当前页签面板单独滚动**。
  *
- * ## 为什么是「标题 + 一行属性 + 正文」（不是 tab，也不是右侧栏）
+ * ## 为什么是 Tabs，而不是「长正文 + 底部证据区」
  *
- * 七家里属性放侧栏是常见做法（禅道 / Jira / GitHub），但那是**表格体量**的页面；
- * 这张卡的属性只有 4 个可编辑值 + 1 个只读派生值，用 340px 的整条右栏去装它们，
- * 换来的是主栏被永久压掉三分之一宽度。
+ * 属性条 / 属性 / 描述 / 功能点仍保持可改、可就地编辑（ClickUp fields below title），
+ * 但它们与证据记录不再纵向串联。固定页签把「概览 / 决策 / 提交 / 验收 / 动态 / 评论」
+ * 变成平级入口：无记录卡不会先看到一大片空白，有记录卡也不需要先滚过正文才看见页签。
  *
- * 现在照 ClickUp 的说法——「Task fields are displayed below the title, above the task description」——
- * 把属性压成**标题正下方一行**：状态 / 优先级 / 标签 / 卡号 / 来源会话，值点开就地改（Notion 的
- * 「Click on the value to edit」）。只读的「停留天数」不放这一行，跟标题同行放右侧
- * （它是派生值，与可编辑属性并列会被当成可改的）。
+ * ## 三条必须守的形状
  *
- * **三条必须守的形状**（都是别家做错过的）：
- * 1. 属性**是一行**，不是纵向五行。Asana 2026-03 改版把字段改成纵向排列，用户抱怨
- *    「scroll past redundant fields in order to get to the task's description」。
- * 2. 属性**就地可改**，不要「点开抽屉才能改」。多一次「开抽屉 → 改 → 关」是净损失。
- * 3. 状态与优先级**同一种视觉**：这里两者都是文字 + 角标，不做一个彩色 pill 一个灰字。
- *
- * ## 主栏结构
- *
- * 描述 → 提交 → 评论，从上往下滚，区块标题 `position: sticky` 吸附。
- *
- * ## 三条落地边界
- *
- * 1. **区块标题 sticky**：长页面靠吸附标题定位，不靠 tab。
- * 2. **空区块整块不渲染**：提交 / 评论没有内容时，**连标题一起不出现**
- *    （照 Jira 的做法）。区块里常常是空的，留着几个「还没有…」的标题
- *    会把页面撑成一堵空墙——实测区块共 465px，其中 324px 是空态。
- *    空掉的那些入口不能跟着消失，统一收在正文末尾的 `.bd__detailfoot` 一条上。
- *    **注意**：控制这条的不是 `.bd__dsec.is-empty` 那种「加个类再收间距」的做法
- *    （那条规则已经删了：光靠类名改不了「标题还在不在」），而是渲染前直接判断有没有内容。
- * 3. **编辑态不能丢**：所有编辑值存在本地 state，`card.id` 变了才重置，同卡内以本地为准。
+ * 1. **页签固定在 `.bd__dtabs` 之外**：页签位置不随内容高度或旧 `scrollTop` 跳动；
+ *    `.bd__dtabs` 是唯一纵向滚动容器，切页签 / 换卡显式把当前面板 `scrollTop` 归零。
+ * 2. **空页签保留短空态**：页签不随数据显隐（结项页签除外，它是终态信号），
+ *    空页签一行灰字说明「确实没有」，不撑高、不改成卡片。
+ * 3. **编辑态不能丢**：所有编辑值存在本地 state，`card.id` 变了才重置，同卡内以本地为准；
+ *    描述编辑草稿、Esc 退出编辑、返回焦点与检查栏收起边界保持不变。
  *
  * 描述区是富文本（见 `RichText.tsx`），存储仍是 Markdown 纯文本。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, GitCommitHorizontal, MessageSquare, CheckCircle2, Gavel, Flag } from 'lucide-react'
+import { BookOpen, CheckCircle2, ChevronLeft, CornerDownRight, Flag, FolderOutput, Gavel, GitCommitHorizontal, Maximize2, MessageSquare } from 'lucide-react'
 import type { BoardColumn } from '../../../shared/board-protocol'
 import type { BoardDecision } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
@@ -44,10 +27,6 @@ import { fill } from './shell-common'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import {
-  taskProgress,
-  taskItems,
-  toggleTaskItem,
-  COLUMN_LABEL_KEY,
   daysInColumn,
   activityLabel,
   shortSha,
@@ -63,13 +42,15 @@ import {
   formatDaySlash,
   timelineLastAt,
   blockBehindDays,
-  blockNoteTier
+  blockNoteTier,
+  isCategory
 } from './board-shared'
 import type {
   BoardCardFull,
   BoardPriority,
   BoardCardDetailFields,
   BoardCommitRef,
+  BoardFeatureWriteAction,
 } from './board-api'
 import type { BoardVerification, BoardVerificationCategory } from '../../../shared/board-protocol'
 import { boardApi } from './board-api'
@@ -78,12 +59,16 @@ import { BoardDecisionBlock, DecisionStatusBadge } from './BoardDecisionBlock'
 import { RichText } from './RichText'
 import { uploadErrorKey, type UploadError } from './media-upload'
 import { BoardCardProps, BoardCardMetrics } from './BoardCardProps'
-import { BoardCardTabs, type BoardCardTab } from './BoardCardTabs'
+import { BoardTestCommand } from './BoardTestCommand'
+import { BoardCardTabList, BoardCardTabPanel, type BoardCardTab } from './BoardCardTabs'
+import { BoardCategoryDetail } from './BoardCategoryDetail'
+import { BoardCardFeatures } from './BoardCardFeatures'
 import { BoardCloseoutPanel } from './BoardCloseoutPanel'
 import { BoardCommentThread } from './BoardCommentThread'
 import { ClaimSessionDialog } from './ClaimSessionDialog'
 import { ChildRow } from './BoardCardChildren'
 import { childStats } from './BoardCardChildren'
+import type { BoardKidState } from './board-shared'
 
 /* 验收结果 → 徽标 class 与文案键。**不造新色**：pass 用 accent、fail 用 danger、
    pending 用中性（`.cf-badge` 默认就是中性）。三者都是既有 token。 */
@@ -127,6 +112,7 @@ export function BoardCardDetail({
   onResolveComment,
   onDeleteComment,
   onSaveDetail,
+  onFeatureWrite,
   onOpenCommit,
   onOpenSession,
   onChangeColumn,
@@ -140,6 +126,15 @@ export function BoardCardDetail({
   projectName,
   kids,
   onOpenKid,
+  onSetKidState,
+  onSetKidShelved,
+  parentCard,
+  onDetach,
+  onAddChild,
+  onOpenBoardView,
+  onCloseout,
+  category,
+  onExpand,
   backLabel,
   readOnly = false
 }: {
@@ -176,6 +171,13 @@ export function BoardCardDetail({
   onDeleteComment: (commentId: string) => Promise<void>
   /** 保存详情那组字段（描述 / 步骤 / 附件 / 优先级 / 标签）。 */
   onSaveDetail: (patch: BoardCardDetailFields) => Promise<void>
+  /**
+   * 功能点的一条局部写（加 / 勾 / 删 / 改文本 / 改状态）。
+   *
+   * **按 `id` 改，不整段替换**：`saveDetail` 是整卡字段浅合并，两个人在不同条目上同时改
+   * 会互相覆盖。返回 `false` = 写失败（上层已 toast 说明原因），本组件据此不进下一步。
+   */
+  onFeatureWrite: (cardId: string, action: BoardFeatureWriteAction) => Promise<boolean>
   /** 点「来自对话」那一行：跳到来源会话。mock 阶段没有真跳转。 */
   onOpenSession: (sessionId: string) => void
   /** 属性行里就地改状态：直接改列（与拖拽走同一条 `setColumn`）。 */
@@ -218,6 +220,54 @@ export function BoardCardDetail({
   kids: BoardCardFull[]
   /** 点子卡 → 进那块子卡的详情。 */
   onOpenKid: (id: string) => void
+  /**
+   * 子卡「子卡」页签里每行的状态菜单 / 搁置按钮。**不传 = 行内无动作**（归档只读态、卡面）。
+   *
+   * 为什么做成可选：同一个 `ChildRow` 卡面与详情页共用（形状与术语只写一份），
+   * 而 160px 的卡面加不下两个按钮。入口有无由调用方按场景决定，不是组件自己判宽窄。
+   */
+  onSetKidState?: (id: string, state: BoardKidState) => void
+  onSetKidShelved?: (id: string, shelved: boolean) => void
+  /**
+   * 这张卡所属的归类（父卡）。**子卡才有**，其余传 `undefined`。
+   *
+   * 由上层（`BoardPane`）按 `card.parentId` 从全量卡里找好传进来：本组件拿不到卡列表。
+   * 找不到父卡（已删 / 已结项不在列表里）时传 `undefined`，头部那行归属整行不渲染 ——
+   * 不写「属于 #undefined」。
+   */
+  parentCard?: BoardCardFull
+  /**
+   * 把这张子卡**移出归类**（`parentId` 置空）。只在有 `parentCard` 时用得着。
+   * 详情页是只读面（用户拍板「详情页只读」）的唯一例外之一：这是**层级**动作，
+   * 不是改字段；不传它就整颗 `×` 不渲染（归档只读态就是这种）。
+   */
+  onDetach?: () => void
+  /**
+   * 「＋ 添加子卡」：点开新建卡对话框，建好后挂到这张归类名下。
+   *
+   * **只有有效类型是归类且非归档只读时才由上层传**（`BoardPane` 判）。
+   * 第十四批起归类与需求是两种对象（身份按 `effectiveCardType` 判：显式 `cardType`
+   * 优先，老数据缺省时看有没有子卡），所以普通需求不给这个入口；不传时按钮不渲染。
+   */
+  onAddChild?: () => void
+  /**
+   * 「看板视图」：这张归类名下需求的四列过滤视图（同样只有归类、非归档只读才传）。
+   *
+   * 第十五批：点左栏归类改为直接进这张详情页，过滤视图降级成这里的一个出口，
+   * 所以它和「＋ 添加子卡」并排 —— 一个进一个出，都是这张归类对外的动作。
+   */
+  onOpenBoardView?: () => void
+  /** 归类结项入口（#51）：归类不占列、不要求 building，详情头部给结项按钮；归档只读态不传。 */
+  onCloseout?: () => void
+  /**
+   * 上层按全量卡（含已结项 / 回收站）判出来的归类身份。
+   *
+   * 不传时退回按 `kids.length > 0` 推——但旧归类只剩结项子卡时 `kids` 为空（`list()` 不含
+   * 已结项子卡），会把归类误画成工作项；`BoardPane` 会传，与主进程 `allCards()` 同口径。
+   */
+  category?: boolean
+  /** 宽度不足时由容器提升为完整页，详情本体不因布局模式改变内容。 */
+  onExpand?: () => void
   /** 这张卡所属项目的显示名。多项目后必须显示 —— `seq` 按项目独立编号，
    *  只写 `#7` 无法判断是哪个项目的 7 号。空串 = 上层没给（单项目态）。 */
   projectName?: string
@@ -297,11 +347,17 @@ export function BoardCardDetail({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在换卡时重置
   }, [card.id])
 
-  /* 描述正文里的任务进度；`null` = 没有任务列表，标题旁不显示计数。 */
-  const progress = taskProgress(description)
-
   /* 描述编辑态的外层节点：失焦判定要用（判 `relatedTarget` 是否还在这一块里）。 */
   const descBoxRef = useRef<HTMLDivElement | null>(null)
+  /* 详情唯一的纵向滚动容器：只滚当前页签面板，切页签 / 换卡回到内容顶部。 */
+  const detailScrollRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0
+  }, [card.id, tab])
+  function changeDetailTab(next: BoardCardTab): void {
+    if (next !== tab && detailScrollRef.current) detailScrollRef.current.scrollTop = 0
+    onTabChange(next)
+  }
 
   const [descEditing, setDescEditing] = useState(false)
   const [commentEditing, setCommentEditing] = useState(false)
@@ -339,20 +395,6 @@ export function BoardCardDetail({
   function saveDescription(): void {
     if (description === (card.description ?? '')) return
     void saveDetail({ description }).catch(() => {
-      toast.show({ variant: 'error', message: t('cf.board.detailSaveFailed') })
-    })
-  }
-
-  /**
-   * 子卡「功能点」：勾选第 `index` 条 → 把描述正文里**那一行**的 `- [ ]` ↔ `- [x]` 改掉再存。
-   * 只改那一行（按 `taskItems` 给的行号定位，重复文本也不会认错），其余文本原样不动。
-   * 与描述编辑同一份 state（`description`），所以描述区标题的 `2/5` 会同步变。
-   */
-  function toggleFeaturePoint(index: number): void {
-    const next = toggleTaskItem(description, index)
-    if (next === description) return
-    setDescription(next)
-    void saveDetail({ description: next }).catch(() => {
       toast.show({ variant: 'error', message: t('cf.board.detailSaveFailed') })
     })
   }
@@ -460,15 +502,27 @@ export function BoardCardDetail({
     [toast, t]
   )
 
-  /* 停滞天数：**只看换列**（理由见 board-shared 的 `daysInColumn`）。 */
-  const staleDays = daysInColumn(card, Date.now())
+  /**
+   * 归类还是工作项（Deva-36 第十四批）。判据与主进程共用 `effectiveCardType`：
+   * 显式 `cardType` 优先，老数据缺失时看有没有子卡（理由见 `board-shared.ts` 的 `isCategory`）。
+   *
+   * 归类的详情页比工作项少一大截：没有状态 / 优先级 / 在管 / 停滞天数 / 指标读数，
+   * 页签也去掉功能点、提交、验收 —— 那些都由子卡承担，归类上再出现一遍是两套账。
+   */
+  const isCategoryCard = category ?? isCategory(card, kids.length > 0)
+
+  /* 停滞天数：**只看换列**（理由见 board-shared 的 `daysInColumn`）。
+     已结项卡已经离开流程，不再显示「停滞」——它停在那一天是结项的必然，不是异常。 */
+  const staleDays = card.closedAt ? 0 : daysInColumn(card, Date.now())
 
   /* ── 留痕缺口摘要 ──
    * 判定来自主进程 `recordGaps`（经 `gapsOf` 剔掉父卡），这里只负责拼一句话。
    * 父卡不显示：它的账在子卡上，报出来全是假缺口（`recordGaps` 文件头写明这条边界）。
-   * 有子卡 = 父卡（`kids.length > 0`，本组件拿到的子卡就是判据，不用自己再查一遍）。
+   * **归类不算缺口**（第十四批）：缺口账在子卡上，归类自己不该报功能点 / 验收 / 提交缺失
+   * ——它本来就没有这些字段。以前按「有子卡」判，于是留着子卡的归类恰好躲过，而子卡被移空
+   * 的归类会突然冒出八项缺口。
    * 只取前四条，多的折成「等 N 项」——一行里塞八种缺口没人读得下去。 */
-  const rawGaps = kids.length > 0 ? [] : gapsOf(card, kids, Date.now())
+  const rawGaps = isCategoryCard ? [] : gapsOf(card, kids, Date.now())
   const GAP_MAX = 4
   const gapsLine =
     rawGaps.length === 0
@@ -506,14 +560,10 @@ export function BoardCardDetail({
     let at: number | null = null
     /* 描述 / 子卡两种区块的时刻来源与其余五类不同，单独取。 */
     if (tab === 'desc') {
-      at = card.updatedAt ?? card.createdAt ?? null
-      if (at === null) return null
-      /* 描述这块永远只说「最近操作 X」：`at` 就是整卡时间，套「本区最近…有更新」会说不清是谁的时间。 */
-      return (
-        <span className="cf-setrow__note bd__blocknote" title={t('cf.board.blockLastOpTitle')}>
-          {fill(t('cf.board.blockLastOp'), { date: formatDaySlash(at) })}
-        </span>
-      )
+      /* **描述页签不再挂「最近操作 X」**：它取的就是 `card.updatedAt`，
+         与标题行右上那颗「最近活动 X」是同一个时间戳，同一屏出现两遍。
+         其他页签的时刻来自各自留痕（`blockLastAt`），不是重复，保留。 */
+      return null
     }
     if (tab === 'kids') {
       if (kids.length === 0) return null
@@ -584,53 +634,16 @@ export function BoardCardDetail({
    * `BoardCardTabs` 一次只渲染当前页签，传函数进去才不会把四块都构造一遍。
    * 函数定义在组件内部（不是模块级）——它们要读一堆本组件状态（编辑态、草稿、乐观更新）。 */
 
-  /** 2. 子项（父卡）/ 功能点（子卡）。
+  /** 2. 子项：这张卡拆成了哪几张卡。
    *
-   * 父卡：这张卡拆成了什么 —— 三种「没有」用三句不同的话说清（子卡自己 / 还没拆 / 全废弃）。
+   * 三种「没有」用三句不同的话说清（子卡自己 / 还没拆 / 全废弃）。
    *
-   * 子卡：`board-protocol` 规定只许一层，子卡**不可能有子卡**，所以原来那块「子项」是死区
-   * （永远只有一句「这块本身是子项，不再往下拆」）。改成把描述正文里的 `- [ ]` 清单渲染成
-   * 「功能点」清单：可逐条勾选，勾选写回描述正文（同一份真值，见 `taskItems` / `toggleTaskItem`）。
+   * **功能点不再在这里**（#29）：它有了独立页签与独立字段 `card.features`。
+   * 子卡本身不可能有子卡（`board-protocol` 规定只许一层），所以子卡的这一页永远是空的——
+   * 给的是「子卡还能不能拆」那句说明，不是功能点清单。
    */
   function renderKids(): React.ReactNode {
-    const isChildCard = Boolean(card.parentId)
     const stats = childStats(kids)
-
-    if (isChildCard) {
-      const points = taskItems(description)
-      return (
-        <section className="bd__dsec">
-          <h2 className="bd__dsechd">
-            {t('cf.board.featurePointsTab')}
-            {points.length > 0 && (
-              <span className="bd__meta bd__stepcount">
-                {points.filter((p) => p.checked).length}/{points.length}
-              </span>
-            )}
-            {blockNoteFor('kids')}
-          </h2>
-          {points.length === 0 ? (
-            <div className="cf-empty">{t('cf.board.featurePointsEmpty')}</div>
-          ) : (
-            <ul className="bd__fplist">
-              {points.map((p) => (
-                <li key={p.index} className="bd__fpitem">
-                  <label className="bd__fprow">
-                    <input
-                      type="checkbox"
-                      className="bd__fpbox"
-                      checked={p.checked}
-                      onChange={() => toggleFeaturePoint(p.index)}
-                    />
-                    <span className={`bd__fptext${p.checked ? ' is-done' : ''}`}>{p.text}</span>
-                  </label>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )
-    }
 
     return (
       <section className="bd__dsec">
@@ -652,7 +665,14 @@ export function BoardCardDetail({
                 用 `--page` 变体把 max-height 放开，让整列显出来。 */}
             <div className="bd__kidlist bd__kidlist--page">
               {kids.map((k) => (
-                <ChildRow key={k.id} card={k} onOpen={onOpenKid} showSeq />
+                <ChildRow
+                  key={k.id}
+                  card={k}
+                  onOpen={onOpenKid}
+                  showSeq
+                  onSetState={onSetKidState}
+                  onSetShelved={onSetKidShelved}
+                />
               ))}
             </div>
           </>
@@ -667,13 +687,6 @@ export function BoardCardDetail({
       <section className="bd__dsec">
         <h2 className="bd__dsechd">
           {t('cf.board.fieldDescription')}
-          {/* 任务进度（`2/5`）：从描述正文里的 `- [ ]` 解析。
-              **没有任务列表就不渲染**——不要出现 `0/0`，那是在宣告「一个都没有」。 */}
-          {progress && (
-            <span className="bd__meta bd__stepcount">
-              {progress.done}/{progress.total}
-            </span>
-          )}
           {blockNoteFor('desc')}
         </h2>
         {descEditing ? (
@@ -995,7 +1008,11 @@ export function BoardCardDetail({
                   <div className="bd__tlbody">
                     <div className="bd__tlhead">
                       {/* 类型标签用**文字**，不靠颜色区分（色盲可读）；图标只做辅助。 */}
-                      <span className="bd__tltype">{t(`cf.board.tl_${e.kind}`)}</span>
+                      <span className="bd__tltype">
+                        {e.kind === 'comment' && e.systemNote === 'advance-force'
+                          ? t('cf.board.advanceForceNoteTitle')
+                          : t(`cf.board.tl_${e.kind}`)}
+                      </span>
                       {e.meta && e.kind === 'milestone' && <span className="bd__tlstage">{t(e.meta)}</span>}
                       <span className="bd__tltime">{activityLabel(e.at, t)}</span>
                     </div>
@@ -1079,168 +1096,260 @@ export function BoardCardDetail({
     return <span>{text}</span>
   }
 
+  /** 概览页签：关系条 + 属性/状态 + 描述与功能点。需求详情的首屏主阅读面。 */
+  function renderOverview(): React.ReactNode {
+    return (
+      <>
+        {/* ── 关系条：归属 / 子卡入口（有内容才出现） ── */}
+        {(parentCard || kids.length > 0) && (
+          <div className="bd__dtitlewrap bd__relbar">
+            <div className="bd__dcol">
+              <div className="bd__relrow">
+                {parentCard && (
+                  <>
+                    <button
+                      type="button"
+                      className="bd__parentlink"
+                      onClick={() => onOpenKid(parentCard.id)}
+                      title={fill(t('cf.board.categoryJump'), { seq: String(parentCard.seq) })}
+                    >
+                      <CornerDownRight size={12} aria-hidden />
+                      {fill(t('cf.board.kidBelongsTo'), {
+                        card: `#${parentCard.seq} ${parentCard.title}`
+                      })}
+                    </button>
+                    {onDetach && (
+                      <button
+                        type="button"
+                        className="bd__detach"
+                        onClick={onDetach}
+                        title={t('cf.board.detachFromCategory')}
+                        aria-label={t('cf.board.detachFromCategory')}
+                      >
+                        <FolderOutput size={12} aria-hidden />
+                      </button>
+                    )}
+                  </>
+                )}
+                {kids.length > 0 && (
+                  <span className="bd__relkids">
+                    {fill(t('cf.board.categoryKids'), { n: String(kids.length) })}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ── 概览：可改属性与当前状态分成两块，指标不与正文混在一起 ── */}
+        <div className="bd__metrics bd__propsband bd__overview">
+          <div className="bd__dcol bd__dcol--metrics">
+            <div className="bd__overviewgrid">
+              <section className="bd__zonecard" aria-labelledby="bd-detail-fields">
+                <h2 className="bd__zonehd" id="bd-detail-fields">{t('cf.board.detailPropsZone')}</h2>
+                <BoardCardProps
+                  card={card}
+                  hideWorkFields={false}
+                  priority={priority}
+                  tags={tags}
+                  tagInput={tagInput}
+                  onTagInput={setTagInput}
+                  onAddTags={addTags}
+                  onRemoveTag={removeTag}
+                  onPickPriority={pickPriority}
+                  onChangeColumn={onChangeColumn}
+                  onOpenSession={onOpenSession}
+                  onClaim={() => setClaimOpen(true)}
+                  onUnclaim={onUnclaim}
+                  readOnly={readOnly}
+                />
+              </section>
+              <section className="bd__zonecard" aria-labelledby="bd-detail-status">
+                <h2 className="bd__zonehd" id="bd-detail-status">{t('cf.board.detailStatusZone')}</h2>
+                <BoardCardMetrics
+                  staleDays={staleDays}
+                  staleTitle={fill(t('cf.board.staleTitle'), { n: String(staleDays) })}
+                  kidsSettled={kidStats.settled}
+                  kidsTotal={kidStats.total}
+                  decisionsPending={decisionsPending}
+                  decisionsTotal={decisions.length}
+                />
+                {gapsLine && (
+                  <p className="cf-setrow__note cf-setrow__note--warn bd__gapswarn" role="status">
+                    {gapsLine}
+                  </p>
+                )}
+              </section>
+            </div>
+          </div>
+        </div>
+
+        {/* ── 阅读轨道：正文与功能点 ── */}
+        <div className="bd__readtrack">
+          <div className="bd__dcol">
+            <div className="bd__readtrackhd">
+              <h2 className="bd__readtracktitle">
+                <BookOpen size={14} aria-hidden />
+                {t('cf.board.detailReadingTrack')}
+              </h2>
+            </div>
+            <div className="bd__readtrackbody">
+              {renderDescription()}
+              {/* #58 测试命令只读区：卡上配了命令才出现（旧卡缺省即未配，整块不渲染）。
+                  只读——不放编辑 / 运行 / 记结果入口，理由见 BoardTestCommand.tsx 文件头。 */}
+              <BoardTestCommand cardId={card.id} testCommand={card.testCommand} testCheck={card.testCheck} />
+              <BoardCardFeatures features={card.features ?? []} onWrite={(a) => onFeatureWrite(card.id, a)} readOnly={readOnly} />
+              {kids.length > 0 && renderKids()}
+            </div>
+          </div>
+        </div>
+      </>
+    )
+  }
+
+  /**
+   * 按页签渲染面板。抽成变量（原先是内联在 JSX 里的箭头函数）：
+   * 归类那一支要把它交给 `BoardCategoryDetail` 当右栏内容，两处必须是**同一份**映射，
+   * 否则归类与需求会各有一套「某个页签渲染什么」。
+   */
+  const renderPane = (next: BoardCardTab): React.ReactNode => {
+    /* 「最近操作时间」**跟着各区块自己的标题行走**（由上面那几个 render 函数插进标题里），
+       不在这里另起一行——它一旦单独成行就会独占一行，用户已经否掉那个形态。 */
+    if (next === 'closeout') return card.closeout ? <BoardCloseoutPanel closeout={card.closeout} /> : null
+    /* 需求详情的「概览」把原先常驻的属性/描述/功能点合并成一页；归类详情只借用描述区块，
+       派生信息由 `BoardCategoryDetail` 在同一页签里补。 */
+    if (next === 'desc') return isCategoryCard ? renderDescription() : renderOverview()
+    if (next === 'features')
+      return <BoardCardFeatures features={card.features ?? []} onWrite={(a) => onFeatureWrite(card.id, a)} readOnly={readOnly} />
+    if (next === 'kids') return renderKids()
+    if (next === 'decisions') return renderDecisions()
+    if (next === 'commits') return renderCommits()
+    if (next === 'verify') return renderVerify()
+    if (next === 'activity') return renderActivity()
+    return renderComments()
+  }
+
+  /*
+   * 归类：**整套换骨架**（`BoardCategoryDetail`：概览条 + 左栏子卡 + 右栏页签），
+   * 不再往下走工作项那套（属性表 / 指标 / 功能点 / 提交 / 验收）。
+   *
+   * 这个 return 必须在**所有 const 初始化之后**（本函数末尾）：`renderPane` 里那几个
+   * `renderX()` 引用了上面几十个 const，提前返回会让它们在子组件渲染时仍在 TDZ 里。
+   */
+  if (isCategoryCard) {
+    return (
+      <BoardCategoryDetail
+        card={card}
+        onBack={onBack}
+        backLabel={backLabel}
+        projectName={projectName}
+        kids={kids}
+        onOpenKid={onOpenKid}
+        onSetKidState={onSetKidState}
+        onSetKidShelved={onSetKidShelved}
+        tab={tab}
+        onTabChange={onTabChange}
+        decisions={decisions.length}
+        comments={card.comments.length}
+        renderPane={renderPane}
+        onAddChild={onAddChild}
+        onOpenBoardView={onOpenBoardView}
+        onCloseout={onCloseout}
+        /* 标签：与工作项那一支共用本组件里的同一份本地状态（`tags` / `tagInput`），
+           落盘也走同一个 `saveDetail` —— 不另开一份 state，否则归类与需求的标签会两套。 */
+        tags={tags}
+        tagInput={tagInput}
+        onTagInput={setTagInput}
+        onAddTags={addTags}
+        onRemoveTag={removeTag}
+        readOnly={readOnly}
+      />
+    )
+  }
+
   return (
     <>
     {/* ── DetailHeader：**固定在顶部，不随内容滚动**（返回按钮任何时候都在）──
-        **只留导航 + 标识**。
-          = `[← 返回看板]` + 状态徽标，右侧留空。
+        按用户拍板的「详情头只保留三项」：`[← 返回看板]` + **卡号与标题（headline）**
+        + `[⤢ 展开]`。全局动作（需求/Bug、筛选、已取消、新建卡）只在看板顶栏，这里一件都不重复。
 
-          ## 详情页是纯阅读视图，不放任何动作按钮
+        移走的两样（原来占着两条可点控件的位置）：
+        - `需求/Bug` 类型徽标 → 降级成标题前的只读小徽标（`.bd__kindbadge`，不可点）；
+        - `澄清确认` 列状态（原先是可点的 `Select` 胶囊）→ 搬进属性区的「状态」格
+          （`BoardCardProps`），那里本来就有「优先级 / 负责会话」这些同类的可改字段。
+        优先级徽标也去掉了：属性区已有「优先级」一栏，同一屏写两遍。
+        项目名 / 来源会话 / 最近活动收成标题下的一行小字：它们是这张卡的身份与时间，
+        不是控件（来源会话那一个是文字链，保留可点但不再占顶栏位置）。
 
-          用户原话：「是否真的需要在看板详情页提供这个按钮，看板那里已经提供了按钮，还能拖拽」
-          「而且应该分阶段，不同阶段名称不一样，一个确认会让用户误导」。
-
-          两条都成立：
-          1. **功能重复**。换列这件事看板卡面已经能做（拖拽更快，还能一次看到全部卡），
-             详情页再放一套「推进 / 确认 / 结项」没有额外价值 —— 有拖拽的界面里再给按钮，
-             属于把同一件事做出两条路径。
-          2. **一个「确认」说不清后果**。实测：草稿卡的按钮渲染成「确认」两个字，
-             而它转正后**列不动**；拖过列的卡按钮是「确认留在此列」，**也留本列**。
-             同一个词对应两种不写清就猜不到的后果 —— 用户看不出按下去会发生什么。
-
-          所以这里只有导航与标识。**改列去卡面点，或者拖。**
-
-          右侧空出的那 138px 是系统窗口按钮的位置，**不要往里放任何东西**（`padding-right` 已经算好让位，放什么都盖在按钮下面）。 */}
-      <div className="bd__detailtop">
-        <button className="btn btn--sm btn--ghost" type="button" onClick={onBack}>
-          <ChevronLeft size={14} />
-          {backLabel ?? t('cf.board.back')}
-        </button>
-        {/* 状态徽标：当前列名。**这是 header 的一部分，不是下拉**——
-            改列在下方快照行里改（那处才是可编辑的值）。
-            已结项卡显示「已结项」徽标（success 色），而不是仍停在原列名——
-            结项只写 closedAt、column 不动（重新打开要回原列），按 column 显示会说成「实现中」。 */}
-        {card.closedAt ? (
-          <span className="cf-badge bd__colbadge bd__colbadge--closed">{t('cf.board.closedStatus')}</span>
-        ) : (
-          <span className="cf-badge bd__colbadge">{t(COLUMN_LABEL_KEY[card.column])}</span>
-        )}
-      </div>
-
-      {/* ── 滚动区：整页从这里往下滚，页签栏滚到顶就吸附（见 `.bd__dtabs` / `.bd__tabs`）── */}
-      <div className="bd__dtabs">
-
-      {/* ── 卡号 + 标题：header 之下、快照之上，正文第一行（26px 粗体）──────────
-          **标题不放进 DetailHeader**：标题长度不可控（一行到三行都有），
-          塞进 flex 顶栏会让状态徽标与动作按钮随标题换行而位移，页签栏也跟着上下跳。
-          标题单独占一行，页签栏的纵向位置对同一张卡就固定。 */}
-      <div className="bd__dtitlewrap">
-        <div className="bd__dcol bd__dcol--head">
-          {/*
-           * 身份行：`#seq` · 项目 · 来源 · 最近活动，压成一行小字。
-           *
-           * **来源会话从属性表挪到这里**：它是「这张卡从哪来」的身份信息，与 `#seq`／项目同类，
-           * 跟可编辑配置混在属性表里会打断「一栏一字段」的读法。最近活动是只读派生值，
-           * 也从属性表挪来——它和停滞虽是一对（方案 D9），但一个进指标卡当读数、
-           * 一个留在身份行做「最近动过」的轻提示，各有其位。
-           */}
-          <div className="bd__dmeta">
-            <span className="bd__dheadseq">#{card.seq}</span>
-            {projectName && <span className="bd__dheadproj">{projectName}</span>}
-            {card.sessionId && (
-              <>
-                <span className="bd__dmetadot" aria-hidden>·</span>
-                <button
-                  className="bd__dsrc"
-                  type="button"
-                  onClick={() => onOpenSession(card.sessionId as string)}
-                  title={t('cf.board.sessionOpen')}
-                >
-                  {t('cf.board.fieldSession')} {card.sessionTitle || card.sessionId}
-                </button>
-              </>
+        右侧空出的那 138px 是窗口按钮的位置，只在**整页详情**（`is-full`）需要让；
+        检查栏在顶栏之下，`board-workspace.css` 里已把它归零。 */}
+      <div className="bd__detailtop bd__detailtop--v2 bd__detailtop--card">
+        <div className="bd__detailbar">
+          <button className="btn btn--sm btn--ghost bd__backbtn" type="button" onClick={onBack}>
+            <ChevronLeft size={14} />
+            {backLabel ?? t('cf.board.back')}
+          </button>
+          {onExpand && (
+            <div className="bd__topacts">
+              <button type="button" className="btn btn--sm bd__expand" onClick={onExpand} title={t('cf.board.expandDetail')} aria-label={t('cf.board.expandDetail')}>
+                <Maximize2 size={14} aria-hidden />
+                <span className="bd__topactlabel">{t('cf.board.expandDetail')}</span>
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="bd__detailtitlerow">
+          <div className="bd__dheadline">
+            <span className="bd__topseq">#{card.seq}</span>
+            {!isCategoryCard && (
+              <span className="cf-badge bd__kindbadge">
+                {t(card.kind === 'bug' ? 'cf.board.subBug' : 'cf.board.subReq')}
+              </span>
+            )}
+            <h1 className="bd__detailtitle" title={card.title}>{card.title}</h1>
+          </div>
+          <div className="bd__dheadmeta">
+            {projectName && <span className="bd__dheadproj" title={projectName}>{projectName}</span>}
+            {!isCategoryCard && card.sessionId && (
+              <button
+                className="bd__dsrc"
+                type="button"
+                onClick={() => onOpenSession(card.sessionId as string)}
+                title={t('cf.board.sessionOpen')}
+              >
+                {t('cf.board.fieldSession')} {card.sessionTitle || card.sessionId}
+              </button>
             )}
             <span className="bd__dactivity" title={t('cf.board.activityTitleFull')}>
               {t('cf.board.fieldActivity')} {activityAt}
             </span>
           </div>
-          <h1 className="bd__detailtitle" title={card.title}>{card.title}</h1>
-          {/* 留痕缺口：**只在有缺口时出现**，齐备时一行不写。橙色风险提示（`.cf-setrow__note--warn`），
-              不用 `.cf-badge` 装警告文案（redesign/AGENTS.md 的约定）。父卡不显示。 */}
-          {gapsLine && (
-            <p className="cf-setrow__note cf-setrow__note--warn bd__gapswarn" role="status">
-              {gapsLine}
-            </p>
-          )}
         </div>
       </div>
 
-      {/* ── 属性区：属性（左）+ 指标（右）**并排一段** ────────────────
-          只放**可改的配置**在左块：状态 / 优先级 / 标签 / 在管；
-          右块是只读派生读数（停滞 / 子项完成 / 决策确认 / 提交）。
-          两者合成一段是「占空间太大」的解法：纵向从 162px 变成一行 ~100px。
-          左右由 `.bd__props` 的 flex 排布，中间那条竖线在 `.bd__kpis` 的 border-left 上。 */}
-      <div className="bd__metrics">
-        <div className="bd__dcol bd__dcol--metrics">
-          <div className="bd__props">
-            <BoardCardProps
-              card={card}
-              priority={priority}
-              tags={tags}
-              tagInput={tagInput}
-              onTagInput={setTagInput}
-              onAddTags={addTags}
-              onRemoveTag={removeTag}
-              onPickPriority={pickPriority}
-              onChangeColumn={onChangeColumn}
-              onOpenSession={onOpenSession}
-              onClaim={() => setClaimOpen(true)}
-              onUnclaim={onUnclaim}
-              readOnly={readOnly}
-            />
-            {/* 竖线用独立元素而不是 border-left：border 在分数像素宽度里会被压成 0.57px
-                （实测），独立元素给死 width:1px 就是 1px。见 board.css 的 `.bd__propssep`。 */}
-            <span className="bd__propssep" aria-hidden />
-            <BoardCardMetrics
-              staleDays={staleDays}
-              staleTitle={fill(t('cf.board.staleTitle'), { n: String(staleDays) })}
-              kidsSettled={kidStats.settled}
-              kidsTotal={kidStats.total}
-              decisionsPending={decisionsPending}
-              decisionsTotal={decisions.length}
-              commitsCount={commits.length}
-            />
-          </div>
-        </div>
+      {/* ── 固定页签导航：不参与滚动，页签位置始终可见 ── */}
+      <BoardCardTabList
+        tab={tab}
+        onTabChange={changeDetailTab}
+        decisions={decisions.length}
+        commits={commits.length}
+        verifications={verifications.length}
+        comments={card.comments.length}
+        closed={Boolean(card.closedAt)}
+      />
+
+      {/* ── 唯一纵向滚动区：只滚当前页签面板 ── */}
+      <div className="bd__dtabs" ref={detailScrollRef}>
+        <BoardCardTabPanel
+          tab={tab}
+          decisions={decisions.length}
+          commits={commits.length}
+          verifications={verifications.length}
+          comments={card.comments.length}
+          closed={Boolean(card.closedAt)}
+          renderPane={renderPane}
+        />
       </div>
-
-      {/* 指标已并入上面的属性区，不再单独成段。 */}
-
-      {/* ── TabsContainer：四个平级大型模块 ──────────────────── */}
-      <div className="bd__dtabwrap">
-        <div className="bd__dcol bd__dcol--tabs">
-          {/* 页签**受控**，状态由上层按卡记忆（`BoardPane` 的 `Map<cardId, tab>`）。
-              这里不再用 `key={card.id}` 强制重挂载：那样虽然能防串卡，
-              但会把「从子卡 / 提交详情返回父卡」时的「子项」「提交」一起重置成「描述」
-              （用户反馈：「返回想查看其他子项，结果要从描述点回子项」）。
-              受控后不需要 key：换卡时由上层给出该卡自己那条记录，没看过的新卡给默认值。 */}
-          <BoardCardTabs
-            tab={tab}
-            onTabChange={onTabChange}
-            decisions={decisions.length}
-            commits={commits.length}
-            verifications={verifications.length}
-            comments={card.comments.length}
-            kids={kids.length}
-            isChild={Boolean(card.parentId)}
-            closed={Boolean(card.closedAt)}
-            renderPane={(tab) => {
-              /* 「最近操作时间」**跟着各区块自己的标题行走**（由上面那几个 render 函数插进标题里），
-                 不在这里另起一行——它一旦单独成行就会独占一行，用户已经否掉那个形态。 */
-              if (tab === 'closeout') return card.closeout ? <BoardCloseoutPanel closeout={card.closeout} /> : null
-              if (tab === 'desc') return renderDescription()
-              if (tab === 'kids') return renderKids()
-              if (tab === 'decisions') return renderDecisions()
-              if (tab === 'commits') return renderCommits()
-              if (tab === 'verify') return renderVerify()
-              if (tab === 'activity') return renderActivity()
-              return renderComments()
-            }}
-          />
-        </div>
-      </div>
-
-    </div>
     {/* 指派弹层：挂在页面级（`BoardCardProps` 只负责触发），换卡时由 `card.id` 的 effect 关掉。 */}
     <ClaimSessionDialog
       open={claimOpen}

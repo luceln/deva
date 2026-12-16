@@ -124,6 +124,15 @@ const NOW = Date.now()
  */
 function decision(
   id: string,
+  /** 距 `NOW` 多少**小时**（内部按 `createdAt: NOW - H * at` 算）。
+   *
+   * ⚠️ **绝对时刻不许塞这里。** 传一个时间戳（如 `T0 - D * 3`）会算出
+   * `NOW - H * (T0 - D*3)`；`H * T0` ≈ 3.6e6 × 1.79e12 ≈ **6.4e18**，远超
+   * `Number.MAX_SAFE_INTEGER`，结果是个荒谬的负时间戳 —— 界面上的表现是
+   * 「本区最近 NaN/NaN/NaN 有更新」和决策行 `Invalid Date`，
+   * 而且它只在「有决策的卡」上出现，很容易被当成渲染层 bug 去查。
+   * 2026-12-10 一次排查出 10 处这么写的调用。要绝对时刻，用下面 `d.createdAt`。
+   */
   at: number,
   d: {
     conclusion: string
@@ -185,6 +194,7 @@ export const BOARD_REQ_CARDS = [
     seq: 7,
     title: '失败文案统一改写为规范用语',
     kind: 'req' as const,
+    cardType: 'category' as const,
     column: 'planned' as const,
     draft: false,
     dragged: false,
@@ -222,6 +232,19 @@ export const BOARD_REQ_CARDS = [
       /* 另一条一级评论（短评论、未解决）——验「未解决」计数与短评论的排版。 */
       shortNote(T0 - H * 2)
     ],
+    /* #58 测试门样例（归类卡也配测试命令）：一条通过的检查 → gate passed。用来验归类详情的测试命令区。 */
+    testCommand: 'node .deva/qa/check-copy-tone.cjs',
+    testCheck: {
+      command: 'node .deva/qa/check-copy-tone.cjs',
+      exitCode: 0,
+      ok: true,
+      at: NOW - H * 6,
+      durationMs: 690,
+      timeoutMs: 120000,
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
+      stdoutTail: 'PASS 失败文案 48 条与规范用词一致\n',
+      stderrTail: ''
+    },
     /* 5 条决策，**四态各至少一条**（决策页签的筛选 chips 与四种观感要一次看全）：
        待确认 1 / 已确认 2 / 已驳回 1 / 已失效 1。
        - `dc_7_1` 待确认：带 `rejected`（折叠区里演示「未采用此方案」）**与 `replaces`**（演示「将取代『旧结论』」+「确认取代」），配右侧两颗动作按钮
@@ -444,12 +467,6 @@ export const BOARD_REQ_CARDS = [
       '// 改后（无法 + 动词，一句说清哪里不对）',
       "t('cf.import.readFailed', { name: 'secrets.json' }) // → '无法读取密钥文件 secrets.json'",
       '```',
-      '',
-      /* 任务列表写在正文里（步骤已并入描述）。勾了一半：验「有进度」的样子。 */
-      '- [x] 把 48 条 reason 抄进一张对照表',
-      '- [x] 逐条按判据跑一遍，标出偏离项',
-      '- [ ] 改写偏离项，保留原版存量',
-      '- [ ] 再跑一次 check-copy-tone 确认全绿'
     ].join('\n'),
     /* 来源会话：与 dev-mock/data.ts 的 sess_preview_1 对上，跳转才读得懂。 */
     sessionId: 'sess_preview_1',
@@ -463,6 +480,7 @@ export const BOARD_REQ_CARDS = [
     seq: 8,
     title: '导入时密钥库损坏要能重试，而不是整批放弃',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'planned' as const,
     draft: false,
     dragged: true,
@@ -497,6 +515,7 @@ export const BOARD_REQ_CARDS = [
     seq: 9,
     title: '新工作区要能选起点分支，别默认从主目录分叉',
     kind: 'req' as const,
+    cardType: 'category' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -516,20 +535,23 @@ export const BOARD_REQ_CARDS = [
     /* ── 结项 AI 候选演示素材：这张卡要有真实留痕，结项候选才能抽出像样的四组内容。
        覆盖四类来源：决策(结论+模块) / 提交(信息+包) / 验收(pass·fail) / 动态(里程碑) / 评论。 ── */
     decisions: [
-      decision('dc_9_1', T0 - D * 3, {
+      decision('dc_9_1', 0, {
+        createdAt: T0 - D * 3,
         conclusion: '起点分支从「最近用过 / 远端 / 本地」三组里选，默认最近用过',
         rejected: '让用户手打分支名',
         reason: '手打分支名易错且慢；三组候选覆盖绝大多数场景，默认最近用过最省事',
         scope: 'redesign/NewWorktreePicker.tsx',
         stage: 'scope'
       }),
-      decision('dc_9_2', T0 - D * 2, {
+      decision('dc_9_2', 0, {
+        createdAt: T0 - D * 2,
         conclusion: '远端分支列表走主进程统一拉取，渲染层不直连 git',
         reason: '渲染层无 git 权限；统一走主进程便于加超时、缓存与错误态',
         scope: 'main/services/worktree.ts',
         stage: 'detail'
       }),
-      decision('dc_9_3', T0 - D * 2, {
+      decision('dc_9_3', 0, {
+        createdAt: T0 - D * 2,
         conclusion: '先只支持本地分支，远端以后再说',
         rejected: '一次把本地/远端都做',
         reason: '想先缩小范围——但实测用户多数要基于远端新分支，本地优先反而挡住了主场景',
@@ -614,6 +636,7 @@ export const BOARD_REQ_CARDS = [
     seq: 10,
     title: '看板四列的语义与拖拽标记',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -666,6 +689,7 @@ export const BOARD_REQ_CARDS = [
     seq: 91,
     title: '决策留痕：定了什么、为什么、否掉了什么都要能查回来',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -778,6 +802,7 @@ export const BOARD_REQ_CARDS = [
     seq: 11,
     title: '评论要能标已解决，计数随之减一',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarified' as const,
     draft: false,
     dragged: false,
@@ -789,13 +814,28 @@ export const BOARD_REQ_CARDS = [
     priority: 'P2' as const,
     tags: ['评论'],
     /* 描述/步骤/附件都没有：验「详情区只有优先级和标签时」的形态。 */
-    enteredColumnAt: NOW - D * 2
+    enteredColumnAt: NOW - D * 2,
+    /* #58 测试门样例（通过）：命令 + 一次通过的检查，`headSha` 与 mock 的 MOCK_HEAD 相同 → gate passed。 */
+    testCommand: 'node qa-pass.cjs',
+    testTimeoutMs: 120000,
+    testCheck: {
+      command: 'node qa-pass.cjs',
+      exitCode: 0,
+      ok: true,
+      at: NOW - H * 3,
+      durationMs: 1240,
+      timeoutMs: 120000,
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
+      stdoutTail: 'PASS 评论标记已解决后计数随之减一\nOK 12 tests passed\n',
+      stderrTail: ''
+    }
   },
   {
     id: 'card_req_13',
     seq: 13,
     title: '定时任务的运行历史只留最近 50 条',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarified' as const,
     draft: false,
     dragged: false,
@@ -808,7 +848,32 @@ export const BOARD_REQ_CARDS = [
     tags: ['定时任务'],
     sessionId: 'sess_preview_3',
     sessionTitle: '定时任务的运行历史',
-    enteredColumnAt: NOW - D * 8
+    enteredColumnAt: NOW - D * 8,
+    /* #58 测试门样例（失败带输出尾部）：`headSha` 与 MOCK_HEAD 相同、命令相同，但退出码 2 → gate failed。 */
+    testCommand: 'npx vitest run src/history-keep.test.ts',
+    testTimeoutMs: 90000,
+    testCheck: {
+      command: 'npx vitest run src/history-keep.test.ts',
+      exitCode: 2,
+      ok: false,
+      at: NOW - H * 5,
+      durationMs: 3800,
+      timeoutMs: 90000,
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
+      stdoutTail: [
+        ' RUN  v2.1.0 E:/deva/apps/desktop',
+        '',
+        ' ❯ src/history-keep.test.ts (3 tests | 2 failed) 2104ms',
+        '   × 只保留最近 50 条：第 51 条写入后 oldest 仍是第 1 条',
+        '     → expected 50 to be 51',
+        '   × 旧条目被清理后不再参与计数',
+        '     → expected 1 to be 0',
+        '',
+        ' Test Files  1 failed (1)',
+        '      Tests  2 failed (3)'
+      ].join('\n'),
+      stderrTail: 'Error: expected 50 to be 51\n  at src/history-keep.ts:42:11\n'
+    }
   },
   {
     /* **草稿**（W1 边界「草稿」）：还没被确认为真卡。
@@ -817,6 +882,7 @@ export const BOARD_REQ_CARDS = [
     seq: 14,
     title: '草稿：看板列表要能按需加载，几千张卡不一次拉完',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: true,
     dragged: false,
@@ -841,6 +907,7 @@ export const BOARD_REQ_CARDS = [
     seq: 15,
     title: '记忆归纳期间被改动时不要覆盖用户的手改',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: false,
     dragged: false,
@@ -863,6 +930,7 @@ export const BOARD_REQ_CARDS = [
     seq: 26,
     title: 'AI 提案：会话内确认后把草稿转正',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: true,
     dragged: false,
@@ -888,6 +956,7 @@ export const BOARD_REQ_CARDS = [
     seq: 17,
     title: '备份页的竖排卡片改成设置行结构',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: false,
     dragged: false,
@@ -897,7 +966,20 @@ export const BOARD_REQ_CARDS = [
     creator: BOARD_DEVA,
     priority: 'P2' as const,
     tags: ['备份'],
-    enteredColumnAt: NOW - D * 31
+    enteredColumnAt: NOW - D * 31,
+    /* #58 测试门样例（已过期 stale-head）：检查在旧 HEAD 上通过，之后 HEAD 变了 → gate stale-head。 */
+    testCommand: 'node .deva/qa/check-backup-fields.cjs',
+    testCheck: {
+      command: 'node .deva/qa/check-backup-fields.cjs',
+      exitCode: 0,
+      ok: true,
+      at: NOW - D * 3,
+      durationMs: 860,
+      timeoutMs: 120000,
+      headSha: 'd4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3',
+      stdoutTail: 'PASS 备份页 6 项设置字段齐全\n',
+      stderrTail: ''
+    }
   },
   {
     /* **AC5 第二档：`scope` 级失效** → 提示「建议退回方案确认」。
@@ -906,6 +988,7 @@ export const BOARD_REQ_CARDS = [
     seq: 92,
     title: '导入面板的失败原因分三列显示',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -924,7 +1007,18 @@ export const BOARD_REQ_CARDS = [
     creator: BOARD_DEVA,
     priority: 'P1' as const,
     tags: ['导入', '布局'],
-    description: ['原来只打算改导入面板，后来又定了设置页一起改。'].join('\n'),
+    /* 描述里带一段 Markdown 任务列表（勾了一半）：验「有进度」的样子。
+       原先放在 `card_req_7`（归类）的描述里 —— 归类已经把功能点页签砍掉了，描述里再出现
+       四个勾选框，读起来就像「归类怎么还有功能点」。任务列表本身是好样板，挪到这张需求卡上：
+       它与 #7 同属导入失败文案这条线，而且没有 `features` 字段，不会与功能点页签撞。 */
+    description: [
+      '原来只打算改导入面板，后来又定了设置页一起改。',
+      '',
+      '- [x] 把 48 条 reason 抄进一张对照表',
+      '- [x] 逐条按判据跑一遍，标出偏离项',
+      '- [ ] 改写偏离项，保留原版存量',
+      '- [ ] 再跑一次 check-copy-tone 确认全绿'
+    ].join('\n'),
     decisions: [
       decision('dc_scope_1', 30, {
         conclusion: '这次只改导入面板，设置页下一轮再说',
@@ -947,7 +1041,20 @@ export const BOARD_REQ_CARDS = [
         status: 'superseded'
       })
     ],
-    enteredColumnAt: NOW - D * 5
+    enteredColumnAt: NOW - D * 5,
+    /* #58 测试门样例（已过期 stale-command）：卡上命令与最近一次检查跑的命令不一致 → gate stale-command。 */
+    testCommand: 'node .deva/qa/check-import-panel.cjs --strict',
+    testCheck: {
+      command: 'node .deva/qa/check-import-panel.cjs',
+      exitCode: 0,
+      ok: true,
+      at: NOW - H * 8,
+      durationMs: 1450,
+      timeoutMs: 120000,
+      headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
+      stdoutTail: 'PASS 导入失败文案 32 条口径一致\n',
+      stderrTail: ''
+    }
   },
   {
     /* **AC5 第三档：全是 `detail` 级失效** → **不提示**（原地改）。
@@ -956,6 +1063,7 @@ export const BOARD_REQ_CARDS = [
     seq: 93,
     title: '看板卡面标签最多显示两个，其余折成 +N',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -993,6 +1101,7 @@ export const BOARD_REQ_CARDS = [
     seq: 94,
     title: '定时任务的运行历史要能按失败原因筛选',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'planned' as const,
     draft: false,
     dragged: false,
@@ -1029,6 +1138,7 @@ export const BOARD_REQ_CARDS = [
     seq: 18,
     title: '看板设置里的列宽改了之后，刷新会回到默认值',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: false,
     dragged: false,
@@ -1043,6 +1153,7 @@ export const BOARD_REQ_CARDS = [
     seq: 19,
     title: '卡详情里改完优先级，卡面要立刻跟着变',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: false,
     dragged: false,
@@ -1056,7 +1167,8 @@ export const BOARD_REQ_CARDS = [
     tags: ['实时', '状态', '列表', '同步'],
     description: '详情页改完优先级，关掉详情回到列表，卡面上还是旧的 P 值，要刷新才变。',
     decisions: [
-      decision('dc_19_1', T0 - H * 22, {
+      decision('dc_19_1', 0, {
+        createdAt: T0 - H * 22,
         conclusion: '详情页改完不重拉列表，只就地替换那一条',
         rejected: '整列重拉',
         reason: '重拉会丢滚动位置，而且「刚改完卡就跳走」比「值没更新」更让人困惑',
@@ -1071,6 +1183,7 @@ export const BOARD_REQ_CARDS = [
     seq: 20,
     title: '搜索框输入中文时能不能不打断输入法',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarified' as const,
     draft: false,
     dragged: false,
@@ -1089,6 +1202,7 @@ export const BOARD_REQ_CARDS = [
     seq: 21,
     title: '列头那个计数，筛完之后是显示筛后数还是全部',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarified' as const,
     draft: false,
     dragged: false,
@@ -1103,7 +1217,8 @@ export const BOARD_REQ_CARDS = [
       '两个数都可能对，但你得先定一个：**筛后数**（跟列表一致）还是**全部数**（列头是稳定参照）。'
     ].join('\n'),
     decisions: [
-      decision('dc_21_1', T0 - H * 30, {
+      decision('dc_21_1', 0, {
+        createdAt: T0 - H * 30,
         conclusion: '列头计数跟随筛选，还是始终显示全部',
         reason: '选「跟随筛选」更直观，但列头会跟着筛选变，失去参照作用。这条还没定，留成待确认',
         scope: 'redesign/BoardPane.tsx',
@@ -1118,6 +1233,7 @@ export const BOARD_REQ_CARDS = [
     seq: 22,
     title: '拖卡换列时能不能不弹那个"确认留在这一列"',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'planned' as const,
     draft: false,
     dragged: false,
@@ -1130,7 +1246,8 @@ export const BOARD_REQ_CARDS = [
     tags: ['拖拽', '交互'],
     description: '拖过去之后卡上多一个「确认留在这一列」按钮，不点就一直挂着。拖拽本身不就是确认了吗。',
     decisions: [
-      decision('dc_22_1', T0 - H * 9, {
+      decision('dc_22_1', 0, {
+        createdAt: T0 - H * 9,
         conclusion: '拖了就自动确认，不要二次点击',
         rejected: '拖过去之后卡上挂一个「确认留在这一列」按钮',
         reason: '否掉了上面这条：拖拽是移动，不是承诺；在墙上拖着玩一下不该改变需求状态',
@@ -1146,6 +1263,7 @@ export const BOARD_REQ_CARDS = [
     seq: 24,
     title: '结项之后那张卡去哪了',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -1157,7 +1275,8 @@ export const BOARD_REQ_CARDS = [
     tags: ['结项'],
     description: '结项之后卡就从列表里消失了，想看历史结项都得去翻文件。要不要一个"已完成"视图。',
     decisions: [
-      decision('dc_24_1', T0 - D * 2, {
+      decision('dc_24_1', 0, {
+        createdAt: T0 - D * 2,
         conclusion: '本期不做已完成视图，结项即离开看板',
         rejected: '加一个「已完成」列，让结项的卡留在板上',
         reason: '看板是「在做的事」，做完的不该占位置；要看历史走会话与提交',
@@ -1172,6 +1291,7 @@ export const BOARD_REQ_CARDS = [
     seq: 25,
     title: '卡面「24 天没动」这个数和停滞天数经常一样，是不是重复了',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -1197,6 +1317,7 @@ export const BOARD_REQ_CARDS = [
     title:
       '窗口在 1280 宽以下时，把每一列单独收起之后再点列头的折叠按钮恢复，整块看板会横向抖动一下，而且刚才收起的那一列宽度不会回到收起之前的数值，得手动再拖一次才行',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: false,
     dragged: false,
@@ -1232,6 +1353,7 @@ export const BOARD_REQ_CARDS = [
     seq: 96,
     title: '三种留痕状态样板：全部落后（橙）',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -1277,6 +1399,7 @@ export const BOARD_REQ_CARDS = [
     seq: 97,
     title: '三种留痕状态样板：全部新鲜（灰）',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -1321,6 +1444,7 @@ export const BOARD_REQ_CARDS = [
     seq: 98,
     title: '三种留痕状态样板：混合 + 空态',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -1355,6 +1479,7 @@ export const BOARD_BUG_CARDS = [
     seq: 21,
     title: '窗口拉窄后空列收窄就不再自愈',
     kind: 'bug' as const,
+    cardType: 'item' as const,
     column: 'clarified' as const,
     draft: false,
     dragged: false,
@@ -1373,6 +1498,7 @@ export const BOARD_BUG_CARDS = [
     seq: 22,
     title: '看板草稿卡会串到另一张板上',
     kind: 'bug' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: false,
     dragged: false,
@@ -1390,6 +1516,7 @@ export const BOARD_BUG_CARDS = [
     seq: 23,
     title: '评论提交后计数没有刷新',
     kind: 'bug' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: true,
     dragged: true,
@@ -1405,6 +1532,7 @@ export const BOARD_BUG_CARDS = [
     seq: 24,
     title: '主目录有未提交文件时，新工作区提示没有说明改动会留在哪',
     kind: 'bug' as const,
+    cardType: 'category' as const,
     column: 'planned' as const,
     draft: false,
     dragged: true,
@@ -1416,6 +1544,44 @@ export const BOARD_BUG_CARDS = [
     priority: 'P2' as const,
     tags: ['工作区'],
     enteredColumnAt: NOW - D * 6
+  },
+  {
+    /* #51 兼容样本：旧数据没有 `cardType`、名下只剩一张已结项子卡。
+       主进程按全量卡（含结项 / 回收站）判 `effectiveCardType` → 归类；
+       渲染层必须把 listClosed()/listTrash() 并进判定底集才不会把它误画进 clarify 列。 */
+    id: 'card_req_legacy_cat',
+    seq: 89,
+    title: '旧归类：名下只剩已结项子卡',
+    kind: 'req' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 20,
+    updatedAt: T0 - D * 2,
+    comments: [],
+    creator: BOARD_USER,
+    tags: ['兼容'],
+    enteredColumnAt: NOW - D * 20
+  },
+  {
+    /* 归类**一张子卡都没有**的形态（Deva-36 第十四批）：身份由 `cardType` 决定，
+       不再由「有没有子卡」派生。这张卡验两件事：
+       ① 它出现在左栏归类组；② 它在任何列里都不出现（`column` 是历史残留字段，
+       不该把归类带回列）。点进去是空态：「下有 0 张子卡」+ 子卡页签的空态。 */
+    id: 'card_req_95',
+    seq: 95,
+    title: '多端同步：手机与桌面共享同一份看板',
+    kind: 'req' as const,
+    cardType: 'category' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: T0 - D * 9,
+    updatedAt: T0 - D * 3,
+    comments: [],
+    creator: BOARD_USER,
+    tags: ['同步'],
+    enteredColumnAt: NOW - D * 9
   }
 ]
 
@@ -1423,7 +1589,8 @@ export const BOARD_BUG_CARDS = [
  * 子卡（`parentId` 链）。父子关系扁平存在同一个 `cards[]` 里，不嵌套（F2）。
  *
  * **覆盖面**（mock 唯一的价值就是把极端情况摆出来，别等真实内容才发现装不下）：
- * - `card_req_7` 下 4 块：四态各一条 —— 进行中 / 已完成但已搁置 / 未开始 / 不做
+ * - `card_req_7` 下 5 块：四态各一条 —— 进行中 / 已完成但已搁置 / 未开始 / 不做，
+ *   另加一块「七个页签全有内容」的样板卡（验详情页所有页签的版式，`card_req_7_c5`）
  * - `card_req_9` 下 1 块：只有一块，验「1/1 做完」与「可结项」的边界
  * - `card_bug_24` 下 30 块：验「子卡过多，列表自己滚」，不把整列撑爆
  * - 其中一条标题特别长（>40 字），验 160px 最窄列下的截断（B7）
@@ -1438,6 +1605,7 @@ export const BOARD_CHILD_CARDS = [
     seq: 71,
     title: '把 fork.ts 里 48 条 reason 逐条改成「无法 + 动词」',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'planned' as const,
     draft: false,
     dragged: false,
@@ -1453,24 +1621,31 @@ export const BOARD_CHILD_CARDS = [
        等于没验过子卡的详情页。这四块故意做成四种详实度 ——
        ① 全有（描述 + 决策 + 评论 + 提交）② 只有描述 ③ 全空 ④ 超长描述+超多评论（边界）。 */
     tags: ['文案'],
+    /* 功能点（#29）：真值在这个字段，不在描述正文里。原来这里写的是 `- [x] 抄进对照表`
+       那种正文清单，已随迁移口径改成字段——描述只留叙述。三条故意做成 todo / done / dropped
+       三种状态，让「勾选 / 已删除线 / 不做 + 原因」三种行样式在预览里一次看全。 */
+    features: [
+      { id: 'fp_mock_c1_1', text: '抄进对照表', status: 'done' },
+      { id: 'fp_mock_c1_2', text: '标出 4 条偏离项', status: 'done' },
+      { id: 'fp_mock_c1_3', text: '改写，保留 upstream 存量', status: 'todo' },
+      { id: 'fp_mock_c1_4', text: '把「存不进去」也纳入判据', status: 'dropped', dropReason: '已由 check-copy-tone 的边界覆盖' }
+    ],
     description: [
-      '判据 `check-copy-tone.cjs` 现在把 48 条 reason 全过一遍，本轮要改的是其中 4 条：',
-      '',
-      '- [x] 抄进对照表',
-      '- [x] 标出 4 条偏离项',
-      '- [ ] 改写，保留 upstream 存量',
+      '判据 `check-copy-tone.cjs` 现在把 48 条 reason 全过一遍，本轮要改的是其中 4 条。',
       '',
       '改写口径只有一条：**「不了 / 不出来」这类归到「无法 + 动词」**，其余不动。'
     ].join('\n'),
     decisions: [
-      decision('dc_c1_1', T0 - H * 6, {
+      decision('dc_c1_1', 0, {
+        createdAt: T0 - H * 6,
         conclusion: '「无法 + 动词」按正式度分档，不做一刀切',
         rejected: '全部统一扩写成「无法读取该文件内容」这种长句式',
         reason: '口语化的「不了」一律改；但「读不出来」已在半正式区间，扩写反而啰嗦',
         scope: 'i18n/fork.ts',
         stage: 'semantic'
       }),
-      decision('dc_c1_2', T0 - H * 2, {
+      decision('dc_c1_2', 0, {
+        createdAt: T0 - H * 2,
         conclusion: '对照表放 design-system.md §五之三 下面',
         reason: '跟着判据走：判据改到哪，对照表就在同一页，不用两处跳',
         scope: 'design-system.md',
@@ -1485,6 +1660,7 @@ export const BOARD_CHILD_CARDS = [
     seq: 72,
     title: 'design-system.md 补「……不了」的禁用条款与可 grep 的判据',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'planned' as const,
     draft: false,
     dragged: false,
@@ -1497,7 +1673,12 @@ export const BOARD_CHILD_CARDS = [
     childState: 'done' as const,
     /* 已完成，但父卡退回方案确认时被搁置 —— 状态不覆盖，只加时间戳。 */
     shelvedAt: T0 - H * 1,
-    /* ② 只有描述、其余全空：验「部分有内容」时页签计数只亮一个的样子。 */
+    /* ② 只有描述 + 两条功能点、其余全空：验「部分有内容」时页签计数只亮两个的样子。
+       两条都 done → 进度 `2/2`，用来验「全做完」的显示。 */
+    features: [
+      { id: 'fp_mock_c2_1', text: '§五之三 补禁用条款', status: 'done' },
+      { id: 'fp_mock_c2_2', text: '附可 grep 的判据', status: 'done' }
+    ],
     description: '在 §五之三 下面补一条禁用条款，附上可以 grep 的判据：`/不了|不出来/`。已完成。',
     enteredColumnAt: NOW - D * 3
   },
@@ -1506,6 +1687,7 @@ export const BOARD_CHILD_CARDS = [
     seq: 73,
     title: '检查上游是否也有同类句式',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'planned' as const,
     draft: false,
     dragged: false,
@@ -1529,6 +1711,7 @@ export const BOARD_CHILD_CARDS = [
     title:
       '把「解析不了 / 存不进去 / 读不出来」这一类口语化表达整体替换成「无法 + 动词」并补一份对照表',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'planned' as const,
     draft: false,
     dragged: false,
@@ -1581,12 +1764,140 @@ export const BOARD_CHILD_CARDS = [
     ),
     enteredColumnAt: NOW - D * 3
   },
+  /* ── card_req_7 的第五块：**七个页签全有内容**的样板卡 ──
+     为什么单独造一张：用户想验「所有页签的样式」时找不到载体 —— `features` 只有 c1/c2 有，
+     `commits` / `verifications` / `milestones` 只有 96/97/98 有，而那三张没有 `features`。
+     这一张把七类留痕一次填满：描述 / 功能点 / 决策 / 提交 / 验收 / 动态 / 评论，
+     打开详情每个页签的计数徽标都非零。
+     时间**一律从 `NOW` 倒推**（`T0` 是固定的 2026-11 某日，拿它倒推「几天前」其实已四十多天前）。
+     `decision()` 的第二个参数是「多少小时前」，要绝对时刻只能走 `createdAt` 字段。 */
+  {
+    id: 'card_req_7_c5',
+    seq: 76,
+    title: '七个页签全有内容的样板卡（验页签样式用）',
+    kind: 'req' as const,
+    cardType: 'item' as const,
+    column: 'planned' as const,
+    draft: false,
+    dragged: false,
+    createdAt: NOW - D * 6,
+    updatedAt: NOW - H * 2,
+    parentId: 'card_req_7',
+    childOrder: 5,
+    childState: 'doing' as const,
+    creator: BOARD_USER,
+    priority: 'P1' as const,
+    tags: ['样板', '页签'],
+    enteredColumnAt: NOW - D * 6,
+    /* 描述：两段 + 一处加粗 + 一处行内 code（验 Markdown 渲染）。 */
+    description: [
+      '这张卡不描述任何功能，它的用途是**把一个详情页的七个页签同时填满**，好让人一次看完所有页签的版式。',
+      '',
+      '以前想在预览里验页签样式，只能翻到 `card_req_7_c1`（有功能点没提交）或 `card_req_96`（有提交没功能点），',
+      '两边来回切，永远凑不齐一屏。现在打开这一张就够了：`features` / `decisions` / `commits` /',
+      '`verifications` / `milestones` / `comments` 六类留痕全有，加上描述一共七个页签。',
+      '',
+      '时间取的都是最近几天，所以「最近活动」读起来是新鲜的，不会出现「40 天前」那种假数据。'
+    ].join('\n'),
+    features: [
+      { id: 'fp_mock_c5_1', text: '把七类留痕的字段形状对齐协议', status: 'done' },
+      { id: 'fp_mock_c5_2', text: '描述区验加粗与行内 code 的渲染', status: 'done' },
+      { id: 'fp_mock_c5_3', text: '验收页签补齐正例 / 反例 / 回归三组', status: 'todo' },
+      {
+        id: 'fp_mock_c5_4',
+        text: '动态页签按阶段再分一次组',
+        status: 'dropped',
+        dropReason: '协议里 stage 只有六档，时间线按时间排已经能读，再分组是重复信息'
+      }
+    ],
+    decisions: [
+      /* confirmed（带被否掉的替代方案） */
+      decision('dc_c5_1', 0, {
+        createdAt: NOW - D * 5,
+        conclusion: '样板卡挂在 #7 归类下，用子卡而不是独立卡',
+        rejected: '造一张独立的顶层卡，标题写「页签样板」',
+        reason: '用户当前就在看 #7 这个归类，挂上去一进左栏就能找到；独立卡会混进正常列，还要额外解释',
+        scope: 'dev-mock/board-data.ts',
+        stage: 'scope',
+        decidedAt: NOW - D * 4
+      }),
+      /* proposed：还没裁决，界面要能一眼区分并点确认 */
+      decision('dc_c5_2', 40, {
+        conclusion: '「动态」页签默认只展开最近三条，其余折叠',
+        reason: '里程碑一多时间线会把页签撑得很长，默认展开三条能让「最近发生了什么」先被读到',
+        scope: 'redesign/BoardCardDetail.tsx',
+        stage: 'detail',
+        status: 'proposed'
+      }),
+      /* superseded：曾被 dc_c5_1 取代（`supersedes` 指向取代它的那条） */
+      decision('dc_c5_3', 0, {
+        createdAt: NOW - D * 8,
+        conclusion: '样板卡做成独立的顶层卡，不挂任何归类',
+        reason: '当时想让样板卡与业务卡彻底分开，避免污染归类计数',
+        scope: 'dev-mock/board-data.ts',
+        stage: 'semantic',
+        status: 'superseded',
+        supersedes: 'dc_c5_1',
+        decidedAt: NOW - D * 4
+      })
+    ],
+    /* 提交：两条，`seedCommit()` 造（只填界面会读的四个字段）。 */
+    commits: [
+      seedCommit('c5a1b2c3d4e5f60718293a4b5c6d7e8f90123456', 'mock: 补七个页签全有的样板卡', NOW - D * 2),
+      seedCommit('c5b2c3d4e5f60718293a4b5c6d7e8f901234567', 'mock: 样板卡的验收补 fail 一档', NOW - H * 20)
+    ],
+    /* 验收：三条，覆盖 pass / fail，category 三组各来一种。 */
+    verifications: [
+      {
+        id: 'vf_c5_1',
+        title: '七个页签的计数徽标都非零',
+        category: 'positive' as const,
+        command: 'node .deva/qa/check-board-tabs-count.cjs',
+        result: 'pass' as const,
+        evidence: 'E1 · 描述/功能点/决策/提交/验收/动态/评论 = 7/7 页签有计数',
+        createdAt: NOW - H * 30
+      },
+      {
+        id: 'vf_c5_2',
+        title: '描述区把 `**加粗**` 渲染成粗体而不是字面星号',
+        category: 'negative' as const,
+        command: 'node .deva/qa/check-markdown-render.cjs',
+        result: 'fail' as const,
+        evidence: 'E2 · 第二段行尾的 `**` 被原样显示，怀疑嵌套在代码块后没闭合',
+        createdAt: NOW - H * 14
+      },
+      {
+        id: 'vf_c5_3',
+        title: '改动只碰样板卡，96/97/98 三张对照组不受影响',
+        category: 'regression' as const,
+        command: 'node .deva/qa/check-board-gaps-ui.cjs',
+        result: 'pass' as const,
+        evidence: 'E3 · 三张卡的四组留痕时间戳与颜色判定全部沿用旧值',
+        createdAt: NOW - H * 8
+      }
+    ],
+    /* 动态：三条不同阶段，时间线能看出「澄清 → 实现 → 验收」的推进。 */
+    milestones: [
+      { id: 'ms_c5_1', at: NOW - D * 6, stage: 'clarify' as const, title: '需求提出：要一张七个页签全有内容的样板卡' },
+      { id: 'ms_c5_2', at: NOW - D * 4, stage: 'build' as const, title: '实现：补 features / commits / verifications / milestones' },
+      { id: 'ms_c5_3', at: NOW - H * 26, stage: 'verify' as const, title: '验收：七页签计数非零、96/97/98 不受影响' }
+    ],
+    /* 评论：一条长报告（已解决）、一条补充说明（未解决）、一条带风险的报告（未解决）。 */
+    comments: [
+      fullReport('board-data.ts 的三段样板卡与 96/97/98 的对照用途', NOW - D * 3),
+      shortNote(NOW - H * 30),
+      fullReport('redesign/BoardCardDetail.tsx 的页签计数口径', NOW - H * 10, {
+        risk: '计数口径若改成「有内容才算」，`verifications` 里 `pending` 状态的用例会被漏算，需要与后端确认。'
+      })
+    ]
+  },
   /* ── card_req_9 一块：验「1/1 做完，可结项」 ── */
   {
     id: 'card_req_9_c1',
     seq: 91,
     title: '把四列列名从代码里取，不在界面重抄一遍',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'planned' as const,
     draft: false,
     dragged: false,
@@ -1602,7 +1913,8 @@ export const BOARD_CHILD_CARDS = [
       '界面出现过一次「实现中 / 实现」两种叫法。改成从 `COLUMN_LABEL_KEY` 取。'
     ].join('\n'),
     decisions: [
-      decision('dc_9c1_1', T0 - H * 8, {
+      decision('dc_9c1_1', 0, {
+        createdAt: T0 - H * 8,
         conclusion: '列名只认 i18n 一处，代码里不许再出现字面量',
         rejected: '在 BoardPane 里手抄一份，改的时候两处一起改',
         reason: '已经漏过一次：fork.ts 改了，BoardPane 没跟，界面出现「实现中 / 实现」两种叫法',
@@ -1620,6 +1932,7 @@ export const BOARD_CHILD_CARDS = [
     seq: 2400 + i,
     title: `第 ${i + 1} 块：工作区目录里的某个边界情况要单独写一条提示`,
     kind: 'bug' as const,
+    cardType: 'item' as const,
     column: 'planned' as const,
     draft: false,
     dragged: false,
@@ -1650,10 +1963,37 @@ export const BOARD_CARDS = [...BOARD_REQ_CARDS, ...BOARD_BUG_CARDS, ...BOARD_CHI
  */
 export const BOARD_ARCHIVE_DEMO_CARDS = [
   {
+    /* #51 兼容样本的已结项子卡：只在 listClosed() 里，不在 list()。 */
+    id: 'card_req_legacy_cat_c1',
+    seq: 8901,
+    title: '旧归类名下已结项的子卡',
+    kind: 'req' as const,
+    cardType: 'item' as const,
+    column: 'building' as const,
+    draft: false,
+    dragged: false,
+    parentId: 'card_req_legacy_cat',
+    childState: 'done' as const,
+    createdAt: T0 - D * 19,
+    updatedAt: T0 - D * 2,
+    enteredColumnAt: T0 - D * 5,
+    comments: [],
+    creator: BOARD_USER,
+    closedAt: T0 - D * 2,
+    closeout: {
+      stable1: '旧归类下最后一张子卡已结项',
+      stable2: '归类身份不靠活子卡数推导',
+      improve1: '判定底集要含已结项子卡',
+      improve2: '别只数 list()',
+      closedAt: T0 - D * 2
+    }
+  },
+  {
     id: 'card_req_cancelled',
     seq: 60,
     title: '旧版导出 PDF 的功能（决定不做）',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'cancel' as const,
     draft: false,
     dragged: false,
@@ -1668,6 +2008,7 @@ export const BOARD_ARCHIVE_DEMO_CARDS = [
     seq: 61,
     title: '重复的需求：和 #7 是同一件事（已丢弃）',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'clarify' as const,
     draft: false,
     dragged: false,
@@ -1684,6 +2025,7 @@ export const BOARD_ARCHIVE_DEMO_CARDS = [
     seq: 62,
     title: '会话列表按需加载（已结项）',
     kind: 'req' as const,
+    cardType: 'item' as const,
     column: 'building' as const,
     draft: false,
     dragged: false,
@@ -1732,5 +2074,5 @@ export const BOARD_ALL_CARDS = [...BOARD_CARDS, ...BOARD_ARCHIVE_DEMO_CARDS]
  * 不编造协议里没有的字段：只保留 `BoardFile` 里真实存在的 `lastSeq`。
  */
 export const BOARD_META = {
-  lastSeq: 94 /* 演示草稿卡 card_req_26 手动给 seq 26，不占自增号 */
+  lastSeq: 98 /* 演示草稿卡 card_req_26 手动给 seq 26，不占自增号；card_req_95 是空归类样板 */
 }

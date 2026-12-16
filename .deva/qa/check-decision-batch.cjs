@@ -12,7 +12,8 @@
  *   · 「我取消全选不能点了，那岂不是我必须任何一条决策吗？不能全部否决」→ 全部否决。
  *
  * ## 判据
- *   1. 分组：3 张卡各 3-5 条 → 3 张聚合卡，卡头带各自卡号；组内只有 1 条的卡不聚合、原位置单卡
+ *   1. 分组：3 张卡各 3-5 条 → 3 张聚合卡，卡头带各自卡号；组内只有 1 条的卡不聚合，
+ *      由停靠区渲染成一张普通 `ReqDecisionCard`（`singleDecisionBlocks`），原位两处都藏掉
  *   2. **默认展开/收起分档**：≤5 条（mixed 的 5/4/3）一进来 12 行全渲染、底栏在；
  *      >5 条（stage-long 的 6 条）只有卡头；手动折叠后经一次重渲染仍收起；
  *      `group` 换成更少条目（6→3，同 key 不重挂载）**不自动展开**
@@ -39,6 +40,8 @@
  *   H. 加 `useEffect` 让展开状态跟随条目数 → 判据 2d 红（6 条掉到 3 条时自己弹开）
  *   W. `.reqbatch__repinfoold` 退回「不换行 + 允许撑宽」→ 判据 3 的取代块溢出项红
  *      （证明新加的窄窗取代块断言真的能抓到，而不是一条永远绿的空断言）
+ *   S. `floatingCardIds` 漏传 `singles` → 判据 1 的「单条也隐藏」红
+ *      （证明「停靠区出现单条卡」与「原位隐藏」这两条是绑在一起的，漏一半会被判据抓住）
  *
  * 用法：node .deva/qa/check-decision-batch.cjs [--break=a|b|c|d|e|f|g|h|w]
  * 产物：.deva/qa/dist/decision-batch/{default-open,long-collapsed,expanded,rejected,width-*}.png
@@ -105,7 +108,7 @@ const MIXED = [
       dec('a4', 18, T18, '短标题', 'scope', '短标题也要能过', 'card-18'),
       dec('a5', 18, T18, '失败态那条的结论退成弱色，原因单独一行', 'detail', '逐条报结果，不合并成一句', 'card-18'),
       dec('b1', 21, T21, '聚合单位从整个会话收到一张看板卡', 'scope', '不同看板混一起用户不知道是哪张卡的决策', 'card-21'),
-      dec('b2', 21, T21, '组内 2 条及以上才聚合，1 条原样单卡', 'detail', '一条没有批量的必要', 'card-21'),
+      dec('b2', 21, T21, '组内 2 条及以上才聚合，1 条由停靠区单卡显示', 'detail', '一条没有批量的必要', 'card-21'),
       dec('b3', 21, T21, '组间按各组第一条出现顺序排', 'semantic', '按 seq 排会让往上翻对不上号', 'card-21'),
       dec('b4', 21, T21, '全部否决作用于所有条目、不看勾选', 'scope', '想整批否决不该被迫先勾一遍', 'card-21'),
       dec('c1', 7, T7, '滚动条做浮层，不挤压卡宽', 'semantic', '挤压卡宽会让正文换行变乱', 'card-7'),
@@ -187,7 +190,7 @@ const ENTRY = `
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  DecisionBatchCard, DecisionBatchGate, batchDecisionsOf, useDecisionHidden
+  DecisionBatchCard, DecisionBatchGate, batchDecisionsOf, floatingCardIds, singleDecisionBlocks, useDecisionHidden
 } from ${JSON.stringify(CARD.split(path.sep).join('/'))}
 import { ReqDecisionCard } from ${JSON.stringify(R('features/chat/RequirementCards.tsx').split(path.sep).join('/'))}
 
@@ -204,6 +207,11 @@ const renamed = batchDecisionsOf(RENAMED)
 const legacy = batchDecisionsOf(LEGACY)
 const long = batchDecisionsOf(LONG)
 const single = MIXED[1].blocks[0]
+/* 单条那一条（\`s1\`，同一张卡只有 1 条）：现在由停靠区显示、原位同样要藏。
+   口径与产品同源——直接用 \`singleDecisionBlocks\` 挑，不在夹具里重写一遍判断。 */
+const singles = singleDecisionBlocks(MIXED)
+/* 反向 S：漏传 singles（= 停靠区加了单条卡、却忘了把它们从原位藏掉）。 */
+const floating = floatingCardIds(mixed, [], [], [], ${BREAK === 's' ? '[]' : 'singles'})
 
 function HiddenProbe() {
   return <span className="probe-hidden">{useDecisionHidden('a1') ? 'hidden' : 'shown'}/{useDecisionHidden('s1') ? 'hidden' : 'shown'}</span>
@@ -230,7 +238,7 @@ function App() {
               <p className="probe-groups">mixed={mixed.length} seqs={mixed.map((g) => g.seq).join(',')} ids={mixed.reduce((a, g) => a + g.decisions.length, 0)}</p>
               <p className="probe-renamed">renamed={renamed.length} rows={renamed.reduce((a, g) => a + g.decisions.length, 0)} titles={renamed.map((g) => g.cardTitle).join('|')}</p>
               <p className="probe-legacy">legacy={legacy.length} rows={legacy.reduce((a, g) => a + g.decisions.length, 0)}</p>
-              <DecisionBatchGate ids={new Set(mixed.flatMap((g) => g.decisions.map((x) => x.id)))}>
+              <DecisionBatchGate ids={floating}>
                 <HiddenProbe />
                 <div id="stage-single">
                   <ReqDecisionCard block={single} />
@@ -571,6 +579,9 @@ async function main() {
       if (BREAK === 'a') {
         const n = await page.evaluate(() => document.querySelectorAll('#stage-mixed .reqbatch').length)
         chk(n !== 3, '判据 1 能红：退回一个组装全部后，聚合卡数不是 3', `cards=${n} ${groups}`)
+      } else if (BREAK === 's') {
+        /* 反向 S：`floatingCardIds` 漏掉单条决策的 id → 单条不再隐藏，会和停靠区各出现一份。 */
+        chk(hidden !== 'hidden/hidden', '判据 1 能红：漏传单条 id 后，单条决策在原位没有隐藏', hidden)
       } else if (BREAK === 'b') {
         const ck = await page.evaluate(() => window.__ensureOpen('#stage-mixed .reqbatch'))
         await sleep(150)
@@ -618,8 +629,8 @@ async function main() {
         /*
          * 反向 F：分组键退回 seq + cardTitle → 卡改名那组必须分裂。
          *
-         * 分裂后的形态不是「2 张聚合卡」而是「1 张聚合卡 + 1 张原位置单卡」：
-         * 旧标题只 1 条，**1 条不聚合**（口径见 `batchDecisionsOf`），所以它退回原位置。
+         * 分裂后的形态不是「2 张聚合卡」而是「1 张聚合卡 + 1 张单条决策卡」：
+         * 旧标题只 1 条，**1 条不聚合**（口径见 `batchDecisionsOf`），那条改由停靠区单条卡显示。
          * 因此判据是「组内收不齐 3 条」（rows 从 3 掉到 2），不是「聚合卡数变了」。
          */
         const renamed = await page.evaluate(() => document.querySelector('.probe-renamed').textContent)
@@ -676,9 +687,12 @@ async function main() {
       const heads = await page.evaluate(() => [...document.querySelectorAll('#stage-mixed .reqbatch__owner')].map((e) => e.textContent.trim()))
       chk(heads.length === 3 && heads[0].startsWith('#18 ') && heads[1].startsWith('#21 ') && heads[2].startsWith('#7 '), '每张聚合卡卡头写明是哪个卡号', JSON.stringify(heads))
       chk(heads[0].includes('worktree→dev'), '卡头带完整卡标题（不省略）', heads[0])
-      const singles = await page.evaluate(() => document.querySelectorAll('#stage-single .autotaskcard:not(.reqbatch)').length)
-      chk(singles === 1, '组内只有 1 条的卡不聚合、原位置仍是单卡', `single=${singles}`)
-      chk(hidden === 'hidden/shown', '被聚合的原位置隐藏，没被聚合的照常显示', hidden)
+      /* 单条那一条仍渲染成**普通卡**（不是聚合卡）：停靠区就是拿这张 `ReqDecisionCard` 显示它的。
+         这条断言守的是「别为了统一位置，把 1 条也塞进批量卡」——那会凭空多出勾选框与全部否决。 */
+      const singleCards = await page.evaluate(() => document.querySelectorAll('#stage-single .autotaskcard:not(.reqbatch)').length)
+      chk(singleCards === 1, '组内只有 1 条的卡不聚合，仍渲染成普通决策卡', `single=${singleCards}`)
+      /* 两处都藏：聚合卡那几条（a1）+ 单条（s1）。漏掉单条就会「停靠区一张 + 原位一张」。 */
+      chk(hidden === 'hidden/hidden', '被聚合的、以及单条决策，原位置都隐藏（只在停靠区出现一次）', hidden)
 
       console.log('\n--- 2. 默认展开/收起按条数分档（≤5 展开、>5 收起）---')
       /* 2a 短卡默认展开：mixed 的 5/4/3 条一进来就该全部铺开。 */

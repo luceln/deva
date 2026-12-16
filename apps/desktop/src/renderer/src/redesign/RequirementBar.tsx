@@ -33,7 +33,7 @@
  * 真机应取「会话最近 activity / 正在处理的那张」，需后端配合，已在此备查。
  */
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowLeftRight, CircleAlert, FolderKanban } from 'lucide-react'
+import { TriangleAlert, ArrowLeftRight, CircleAlert, FolderKanban } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill, MembersPill, usePopClose } from './shell-common'
 import { useSessionCards } from './use-session-cards'
@@ -212,7 +212,7 @@ export function RequirementBar({
                             n: String(Math.max(1, Math.ceil((Date.now() - stuck.dueAt) / 60_000)))
                           })}
                         >
-                          <AlertTriangle size={12} aria-hidden />
+                          <TriangleAlert size={12} aria-hidden />
                         </span>
                       ) : pendingN > 0 ? (
                         <span

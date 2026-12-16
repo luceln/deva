@@ -3,8 +3,13 @@
  * 以及主对话里的成员进度胶囊。
  */
 import type {
-  ChatModelConfig
+  ChatModelConfig,
+  MemberModelSwitchResult
 } from '../../shared/chat-protocol'
+import type { BoardTargetSnapshot } from '../../shared/board-protocol'
+import { randomUUID } from 'node:crypto'
+import { assertBoardTarget } from './board-target'
+import { addComment } from './board-comment'
 import { publishSessionsChanged } from './chat-bus'
 import { mkdirSync, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -52,8 +57,10 @@ import { worktreeMergeGate, buildMergeNotice } from './worktree/pending'
 import { getRecord, type WorktreeRecord } from './worktree/store'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
 import { notifyReplyDone } from './reply-notify'
-import { ensureSession, getSession, save as saveProject, type StoredSession } from './chat-store'
+import { ensureSession, getSession, save as saveProject, saveOutcome, type StoredSession } from './chat-store'
 import { isEn } from '../locale'
+import { getMemberModelAutonomy } from './member-model-autonomy'
+import { isUsableRef } from './model-availability'
 import {
   browserHasHandoff
 } from './browser'
@@ -984,6 +991,148 @@ function rosterNames(main: StoredSession): string {
   ].join('')
 }
 
+/**
+ * `set_member_model`：让主智能体按任务把一个成员换到更合适的模型（#44 的核心能力）。
+ *
+ * 判定全在这里（服务层），不靠提示词：
+ *  - **授权**：本对话必须已开「允许 AI 自主切换成员模型」（`getMemberModelAutonomy(main.id)`），否则 `denied`。
+ *    开关只管成员、开不开都不动主对话 / 全局默认 / 角色偏好；关闭只停新的自主切换，不回滚已换的。
+ *  - **目标可用**：目标引用必须是已配置且当前可用的具体模型（`isUsableRef` 与界面同一套判定），否则 `target-unavailable`。
+ *  - **只碰成员会话**：写 `sub.model` 并 `markMemberSetting(sub,'modelSet')`——否则下一次 `member_send` 会按主对话
+ *    把模型覆盖回去（见 sendToMember 里的 `if (!member.modelSet)`），用户看到「换好了又变回去」。
+ *  - **不中途替换已发请求**：只改会话的模型字符串，正在跑的那一轮在 `runTurn` 开始时已把模型解析进 `turnModel`，
+ *    这里改不动它；新模型从该成员**下一轮**开始生效。
+ *
+ * 结果区分（见 shared MemberModelSwitchResult）：ok / unchanged / denied / failed(细分 reason) / unbound。
+ * `unbound` = 模型已写盘但 modelSet 标记没存下去：不是完整成功，也不能当失败回滚（磁盘已是新模型）。
+ */
+/**
+ * #57 阶段四：把「成员模型切换」作为一条结构化留痕写到调用方**显式指定**的目标卡上。
+ *
+ * 三条硬约束（都是为了防止「模型切换记录默认落到流程卡」这类误挂）：
+ *  - **没有目标卡就不写板**（`reason: 'no-target'`），绝不落到默认卡；
+ *  - **不按标题匹配**（那正是误挂来源）；
+ *  - 目标卡快照过不了 `assertBoardTarget`（不存在 / 已结项 / revision 变了）→ 不写，把原因带回去。
+ *
+ * 写入的是一条审计评论（复用评论结构，不新增跨版本字段），带 `operationId` 便于对账。
+ */
+function traceModelSwitch(
+  target: BoardTargetSnapshot | undefined,
+  memberName: string,
+  fromRef: string,
+  toRef: string,
+  operationId: string
+): NonNullable<MemberModelSwitchResult['boardTrace']> {
+  if (!target || !target.cardId || !target.cardId.trim()) {
+    return { cardId: '', applied: false, reason: 'no-target' }
+  }
+  const chk = assertBoardTarget(target)
+  if (!chk.ok) return { cardId: target.cardId, applied: false, reason: chk.reason === 'stale' ? 'stale' : 'invalid-target' }
+  const r = addComment(target.cardId, {
+    authorId: 'member-model-switch',
+    authorName: '成员模型切换',
+    body: `【成员模型切换】成员「${memberName}」的模型 ${fromRef || '（跟随默认）'} → ${toRef}（operationId ${operationId}）`
+  })
+  if (!r.ok) return { cardId: target.cardId, applied: false, reason: 'write-failed' }
+  return { cardId: target.cardId, applied: true }
+}
+
+export async function switchMemberModel(
+  main: StoredSession,
+  memberName: string,
+  toRefRaw: string,
+  target?: BoardTargetSnapshot
+): Promise<MemberModelSwitchResult> {
+  const operationId = randomUUID()
+  const member = findMember(main.members, memberName)
+  // 只对「本对话里未移除的成员」生效：定时任务 / 陌生名字都落这里。
+  if (!member) return { status: 'failed', member: memberName.trim(), reason: 'not-found' }
+  const to = typeof toRefRaw === 'string' ? toRefRaw.trim() : ''
+  if (!to) return { status: 'failed', member: member.name, reason: 'bad-ref', detail: 'empty target' }
+  // 授权先于一切副作用判定：没开就明确拒绝，别先探目标可用性再去写。
+  if (!getMemberModelAutonomy(main.id)) return { status: 'denied', member: member.name, toRef: to }
+  const sub = getSession(member.sessionId)
+  if (!sub) return { status: 'failed', member: member.name, reason: 'session-missing' }
+  const fromRef = sub.model ?? ''
+  // 已经是这个模型（归一后相等）：无需更改，不写盘、不算成功也不算失败。
+  if (fromRef.trim() === to) return { status: 'unchanged', member: member.name, fromRef, toRef: to, operationId }
+  if (!(await isUsableRef(to))) return { status: 'failed', member: member.name, reason: 'target-unavailable', toRef: to }
+  sub.model = to
+  const wrote = saveOutcome(sub.id)
+  if (wrote === 'not-saved') {
+    // 主文件没写：回滚内存，别让界面读到新值而磁盘还是旧值（同 applyModelSwap 的口径）。
+    sub.model = fromRef
+    return { status: 'failed', member: member.name, reason: 'write-failed', fromRef, toRef: to }
+  }
+  // 记「用户/系统给它定过模型」，此后派任务不再按主对话覆盖（modelSet 落主对话名单）。
+  const bound = markMemberSetting(sub, 'modelSet')
+  publishSessionsChanged()
+  /* #57：只在调用方给了目标卡快照时写留痕（见 traceModelSwitch 的三条硬约束），否则明确 no-target。 */
+  const boardTrace = traceModelSwitch(target, member.name, fromRef, to, operationId)
+  if (!bound) return { status: 'unbound', member: member.name, fromRef, toRef: to, operationId, boardTrace }
+  return { status: 'ok', member: member.name, fromRef, toRef: to, operationId, boardTrace }
+}
+
+/** 把 `switchMemberModel` 的结果翻成给模型的 tool 结果。成功 ≠ 无需更改 ≠ 失败 ≠ 已换但绑定没落盘，逐一讲清。 */
+function boardTraceNote(r: MemberModelSwitchResult): string {
+  if (!r.boardTrace) return ''
+  if (r.boardTrace.applied) return `\n\n已在这张卡上留痕（operationId ${r.operationId ?? ''}）。`
+  const why =
+    r.boardTrace.reason === 'no-target'
+      ? '没有指定目标卡，未写看板留痕'
+      : r.boardTrace.reason === 'stale'
+        ? '目标卡在你读取后已被改动，未写留痕（重新 board_get 再试）'
+        : r.boardTrace.reason === 'write-failed'
+          ? '写看板失败，未留痕'
+          : '目标卡不符，未留痕'
+  return `\n\n（${why}。）`
+}
+
+function memberModelSwitchText(r: MemberModelSwitchResult): MemberToolResult {
+  switch (r.status) {
+    case 'ok':
+      return {
+        content: `已把成员「${r.member}」的模型从 ${r.fromRef || '（跟随默认）'} 换成 ${r.toRef}，从它下一轮开始生效。` + boardTraceNote(r),
+        summary: '已切换成员模型',
+        isError: false
+      }
+    case 'unchanged':
+      return {
+        content: `成员「${r.member}」本来就是 ${r.toRef}，无需更改。`,
+        summary: '无需更改',
+        isError: false
+      }
+    case 'denied':
+      return {
+        content:
+          '本对话没有授权 AI 自主切换成员模型，不能自己换。需要的话请告诉用户：可在模型总览里打开「允许 AI 自主切换成员模型」；在此之前这一项由用户手动决定。',
+        summary: '未授权自主切换',
+        isError: true
+      }
+    case 'unbound':
+      return {
+        content: `已把成员「${r.member}」的模型从 ${r.fromRef || '（跟随默认）'} 换成 ${r.toRef}，但「给它定过模型」的记录没存下去：重启后派任务可能被主对话模型覆盖。` + boardTraceNote(r),
+        summary: '已换但绑定未落盘',
+        isError: false
+      }
+    case 'failed':
+    default: {
+      const why: Record<NonNullable<MemberModelSwitchResult['reason']>, string> = {
+        'not-found': '本对话没有这个成员（可能已移除，或名字写错）。',
+        'session-missing': `成员「${r.member}」的会话文件已丢失，无法改它的模型。`,
+        'target-unavailable': `目标模型 ${r.toRef ?? ''} 当前不可用（没配置 / 已停用 / 缺密钥），换过去也用不了。`,
+        'bad-ref': '要换成的模型引用是空的，请给出具体模型。',
+        'write-failed': `成员「${r.member}」的模型没能写入磁盘，已保持原样；可稍后重试。`
+      }
+      return {
+        content: why[r.reason ?? 'not-found'] ?? '切换成员模型失败。',
+        summary: '切换成员模型失败',
+        isError: true
+      }
+    }
+  }
+}
+
 /** 主对话的成员工具（create_member / member_send / member_stop / member_status）。 */
 export async function mainMemberTool(
   mainId: string,
@@ -996,6 +1145,16 @@ export async function mainMemberTool(
   const a = (tc.args ?? {}) as Record<string, unknown>
   const str = (k: string): string => (typeof a[k] === 'string' ? (a[k] as string).trim() : '')
   if (tc.name === 'member_status') return memberStatus(main, str('member'))
+  // #44：按任务把一个成员换到更合适的模型（服务层校验授权 / 目标可用 / 落盘，见 switchMemberModel）。
+  if (tc.name === 'set_member_model')
+    return memberModelSwitchText(
+      await switchMemberModel(
+        main,
+        str('member'),
+        str('model'),
+        a.target && typeof a.target === 'object' ? (a.target as BoardTargetSnapshot) : undefined
+      )
+    )
   // W4：根会话读过改动后提交「能不能合」的判断（落到回传卡的边车）。
   if (tc.name === 'report_merge_verdict') return recordVerdict(main, tc.args)
   // P2：答复成员的 ask_main 求援（发起端见 memberSideTool 的 ask_main 一支）。收到答复后成员自己接着干，

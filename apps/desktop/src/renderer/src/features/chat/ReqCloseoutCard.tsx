@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  AlertTriangle,
+  TriangleAlert,
   Check,
   ClipboardCheck,
   Loader2,
@@ -275,7 +275,7 @@ export function ReqCloseoutCard({
         {/* 降级提示：AI 没分析成功，四组空、要手填。一行橙字（复用 .cf-setrow__note--warn 的风险提示样式）。 */}
         {hasError && (
           <div className="cf-setrow__note--warn reqcard__co-degraded">
-            <AlertTriangle size={12} />
+            <TriangleAlert size={12} />
             <span>{t('cf.board.closeoutCardDegradedHint')}</span>
           </div>
         )}

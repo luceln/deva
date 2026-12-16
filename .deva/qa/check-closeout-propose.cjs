@@ -78,13 +78,18 @@ const mkCard = (o) => ({
   id: o.id, seq: o.seq ?? 1, title: o.title ?? 'QA 结项卡', kind: 'req', column: o.column ?? 'building',
   projectId: 'p1', draft: false, createdAt: NOW, updatedAt: NOW, enteredColumnAt: NOW,
   comments: [],
-  /* #17 起结项有准入校验（决策 / 验收 / 提交 ≥ 1）。本判据验的不是准入，夹具先让它过。 */
+  /* #51 起结项有准入校验（决策 / 验收 / 提交 ≥ 1、pass 验收与 build/cr/verify 里程碑）。本判据验的不是准入，夹具先让它过。 */
   decisions: [
     { id: 'd-qa', conclusion: '结项走会话', reason: '判据要验提议与落盘', scope: 'tools.ts', stage: 'detail', status: 'confirmed', decidedBy: 'ai', createdAt: NOW }
   ],
   commits: [{ sha: 'a'.repeat(40), message: 'test: 留痕夹具', source: 'agent', at: NOW }],
   verifications: [{ id: 'v-qa', title: '跑判据', category: 'positive', result: 'pass', createdAt: NOW }],
-  milestones: [], claims: [],
+  milestones: [
+    { id: 'm-build', at: NOW, stage: 'build', title: '推进到『实现中』' },
+    { id: 'm-cr', at: NOW, stage: 'cr', title: 'CR 完成' },
+    { id: 'm-verify', at: NOW, stage: 'verify', title: '验收通过' }
+  ],
+  claims: [],
   creator: { id: 'user', name: '本机用户' },
   ...(o.closedAt ? { closedAt: o.closedAt } : {}),
   ...(o.discardedAt ? { discardedAt: o.discardedAt } : {})

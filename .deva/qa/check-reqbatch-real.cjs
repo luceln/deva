@@ -7,7 +7,7 @@
  *
  * 判据：
  *   1. 6 张卡各出一张聚合卡、卡头带各自卡号（按各组第一条出现顺序 18,21,17,15,1,16）
- *   2. 单条那张不聚合，原位置仍是单卡
+ *   2. 单条那张不聚合，由停靠区渲染成普通决策卡（消息流原位已隐藏，不出现两份）
  *   3. 默认收起：卡里 0 行、无底栏；点展开出 20 行（21 条里 1 条是单条卡、不进聚合）
  *   4. 溢出：每张卡、每一行 `scrollWidth <= clientWidth`，900 / 1100 / 1400 + 拉窄 760 都过
  *   5. 全部否决：取消全选后仍可用，二次确认后调用全是 reject，条目消失
@@ -134,11 +134,21 @@ async function main() {
       '卡头各写自己的卡号、组间按各组第一条出现顺序',
       JSON.stringify(owners.map((x) => x.split(' ')[0]))
     )
+    /* 单条那张仍渲染成普通卡（不是聚合卡），但位置在**停靠区**里、消息流原位不再出现一份：
+       两处都判定，避免「停靠区一张 + 原位一张」这种双份渲染混过去。 */
     const solo = await page.evaluate(() => {
       const cards = [...document.querySelectorAll('.autotaskcard:not(.reqbatch)')]
-      return cards.map((c) => (c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60))
+      return cards.map((c) => ({
+        text: (c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+        inDock: !!c.closest('.cf-pending'),
+        inMsgs: !!c.closest('.cf-msgs__inner')
+      }))
     })
-    chk(solo.some((x) => /这条只有一条/.test(x)), '单条那张不聚合、原位置仍是单卡', JSON.stringify(solo.slice(0, 2)))
+    chk(
+      solo.some((x) => /这条只有一条/.test(x.text) && x.inDock && !x.inMsgs),
+      '单条那张不聚合，且只在停靠区出现（消息流原位已隐藏）',
+      JSON.stringify(solo.slice(0, 2))
+    )
 
     console.log('\n--- 2. 默认收起 ---')
     const collapsed = await page.evaluate(() => ({

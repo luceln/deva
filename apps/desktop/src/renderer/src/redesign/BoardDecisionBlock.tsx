@@ -45,7 +45,7 @@
  * - `rejected`（已驳回）：**从没定过**，提议当场就被否，可以「重新考虑」回 `proposed`。
  */
 import { Fragment, useState } from 'react'
-import { AlertTriangle, ChevronRight } from 'lucide-react'
+import { TriangleAlert, ChevronRight } from 'lucide-react'
 import type { BoardColumn, BoardDecision } from '../../../shared/board-protocol'
 import { absoluteTime, COLUMN_LABEL_KEY, formatDate } from './board-shared'
 import { useI18n } from '../i18n/i18n'
@@ -892,7 +892,7 @@ export function BoardDecisionBlock({
           `依据已失效，建议退回 X` + 一个按钮；**点了才真退**，不自动动卡。 */}
       {rollback && !readOnly && (
         <div className="cf-setrow__note--warn bd__rollback">
-          <AlertTriangle size={12} />
+          <TriangleAlert size={12} />
           <span className="bd__rollbacktext">
             {fill(t('cf.board.rollbackSuggestion'), {
               target: t(COLUMN_LABEL_KEY[rollback.target])
@@ -922,9 +922,12 @@ export function BoardDecisionBlock({
         <h2 className="bd__dsechdtxt">
           {t('cf.board.decisionSection')}
           <span className="bd__dseccount">{decisions.length}</span>
-          {/* 标题词右边那行「最近操作时间」由外面传进来（本组件不判时间，见 `BoardCardDetail.blockNoteFor`）。 */}
-          {headNote}
         </h2>
+        {/* 「最近操作时间」**必须在 `<h2>` 外面**。放进 h2 里时它继承 h2 的排版盒，
+            实测落在 x=429/y=332，而其它五个页签是 x=414/y=325 —— 同一句话六个页签
+            三个位置（用户反馈「多少天没动，位置怎么不同页签位置不同」）。
+            放在 `.bd__dsechd` 的直接子层，与提交 / 评论 / 动态三个页签同构。 */}
+        {headNote}
         <SortSeg ariaLabel={t('cf.board.activitySortLabel')} newestFirst={newestFirst} onChange={setNewestFirst} />
       </div>
       <DecisionFilterBar decisions={decisions} filter={effective} onChange={setFilter} />

@@ -26,6 +26,7 @@ import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, type BoardColumn } from '../../
 import type { ReqProposalEntry, ReqProposalSeed } from '../../shared/chat-protocol'
 import type { StoredSession } from './chat-store'
 import { getCard } from './board'
+import { evaluateAdvance, evaluateAdvanceTargets } from './board-gates'
 
 /**
  * 质量门：**目标列是这三处才要人确认**（方案 §7-N5 的口径）。
@@ -191,10 +192,13 @@ export function seedForCreate(input: {
 /**
  * `board_move` 该出哪张卡（或不出）。
  *
- * - 目标列是**开启中的质量门**且在前方 → `reqadvance`（F 卡，要人确认）；
- * - 目标列是**关闭中的质量门** → 不出卡（调用方直接 `setColumn` 落盘）；
+ * - 向前推进且**经过区间内任一列的质量门开着** → `reqadvance`（F 卡，要人确认）；
+ * - 向前推进但经过区间所有质量门都关着 → 不出卡（调用方直接经 `advanceCard` 落盘）；
  * - 往回 → `reqmove`（E 卡，纯通知，**不进边车**）；
  * - 同列、或列值不在链上 → 不出卡。
+ *
+ * #51 起改为扫**整个经过区间**（`from` 之后到 `to` 含）：只关目标列的开关不再等于「免确认」，
+ * 前面任何一列开着都要人确认。证据是否齐全不在这里判（`board-gates.ts` 管），这里只看开关。
  *
  * 列序一律取 `BOARD_COLUMN_ORDER`（协议里唯一的列序来源）。在这里另写一份数组，
  * 迟早会出现「回执说退回、卡片说推进」那种自相矛盾。
@@ -215,15 +219,19 @@ export function classifyMove(
   const fromIdx = BOARD_COLUMN_ORDER.indexOf(from)
   const toIdx = BOARD_COLUMN_ORDER.indexOf(to)
   if (fromIdx < 0 || toIdx < 0) return null
-  if (toIdx > fromIdx && QUALITY_GATES.includes(to)) {
-    /* 质量门**关着** → 用户不想在这一次推进上要确认，调用方直接落盘（不出卡）。
-     * 返回 null 而不是 reqadvance：让「关着的门」与「同列/非法列」走同一条「不出卡」出口，
-     * 调用方只需区分「有 reqadvance 种子 = 拦下来出卡」与「无 = 直接写」。 */
-    if (!gateEnabled(to, gates)) return null
+  if (toIdx > fromIdx) {
+    /*
+     * 扫整个经过区间：从 `from` 的下一列到 `to`（含）任何一列质量门开着就要 F 卡。
+     * 全关 → 返回 null，让「门全关」与「同列 / 非法列」走同一条「不出卡」出口，
+     * 调用方据此直接 `advanceCard` 落盘。
+     */
+    const crossed = BOARD_COLUMN_ORDER.slice(fromIdx + 1, toIdx + 1)
+    const needsConfirm = crossed.some((col) => gateEnabled(col, gates))
+    if (!needsConfirm) return null
     return {
       kind: 'reqadvance',
       cardId: '',
-      // 走到这里 `to` 必是质量门之一，显式收窄（`includes` 不会让 TS 连带收窄参数类型）。
+      // 走到这里 `from` / `to` 都在四列链上，显式收窄（`indexOf` 不会让 TS 收窄类型）。
       from: from as 'clarify' | 'clarified' | 'planned' | 'building',
       to: to as 'clarified' | 'planned' | 'building',
       basis: reason
@@ -238,14 +246,24 @@ function gateEnabled(
   col: BoardColumn,
   gates: { clarified: boolean; planned: boolean; building: boolean }
 ): boolean {
-  return col === 'clarified' || col === 'planned' || col === 'building' ? gates[col] : false
+  return QUALITY_GATES.includes(col) && gates[col as 'clarified' | 'planned' | 'building']
 }
 
-/** F 卡要展示的卡号与标题（`classifyMove` 只判方向、不查盘，这里补上）。 */
+/** F 卡要展示的卡号与标题（`classifyMove` 只判方向、不查盘，这里补上），并附上 #51 的逐门证据与合法目标。 */
 export function fillAdvanceSeed(seed: ReqProposalSeed, cardId: string): ReqProposalSeed {
   if (seed.kind !== 'reqadvance') return seed
   const c = getCard(cardId)
-  return c ? { ...seed, cardId: c.id, seq: c.seq, title: c.title } : seed
+  if (!c) return seed
+  const check = evaluateAdvance(c, seed.to)
+  const { targets } = evaluateAdvanceTargets(c)
+  return {
+    ...seed,
+    cardId: c.id,
+    seq: c.seq,
+    title: c.title,
+    ...(check.gates.length > 0 ? { gates: check.gates } : {}),
+    ...(targets.length > 0 ? { targets } : {})
+  }
 }
 
 /** 记录一条终态（M1 里只有「用户在本地点了按钮」时才用到；真正的写入在 M2）。 */

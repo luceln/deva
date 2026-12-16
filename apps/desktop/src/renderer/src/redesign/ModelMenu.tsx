@@ -5,7 +5,7 @@
  * 列表自己滚动；打开时把当前模型滚到可见范围中间。
  */
 import { useLayoutEffect, useRef } from 'react'
-import { Check } from 'lucide-react'
+import { Check, Boxes } from 'lucide-react'
 import type { ModelDef, Provider } from '../mock/models'
 import { useI18n } from '../i18n/i18n'
 
@@ -19,7 +19,8 @@ export function ModelMenu({
   activePid,
   activeMid,
   blocked,
-  onPick
+  onPick,
+  onOpenRoster
 }: {
   groups: ModelGroup[]
   activePid: string | null
@@ -30,6 +31,8 @@ export function ModelMenu({
    */
   blocked: Set<string>
   onPick: (pid: string, mid: string) => void
+  /** 菜单底部的「模型总览」入口：一次看全主对话与成员的模型并按对象换。 */
+  onOpenRoster?: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const listRef = useRef<HTMLDivElement>(null)
@@ -84,6 +87,17 @@ export function ModelMenu({
             )
           })}
         </div>
+      )}
+      {/*
+        「模型总览」入口收在菜单底部：用户点贴片本来就是要换模型，一次只换当前对话够用；
+        要给成员各指定不同模型时才需要那张全览表 —— 它就在同一个菜单的末尾，不用另找入口。
+        这也是「单一入口」：别处不再放第二个「模型总览」按钮。
+      */}
+      {onOpenRoster && (
+        <button type="button" className="cf-mp__roster" onClick={onOpenRoster}>
+          <Boxes size={13} aria-hidden />
+          <span>{t('cf.modelRoster.entry')}</span>
+        </button>
       )}
     </div>
   )

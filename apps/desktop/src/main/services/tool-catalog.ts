@@ -79,8 +79,7 @@ const CATALOG: Record<string, ToolTraits> = {
 
   /* ══════════════════════ 看板（AI 的需求中台） ══════════════════════
    *
-   * 十四个工具：五个只读（可并发）+ 九个写入。见 `board.ts` 文件头的「身份」一节。
-   * （这条注释早先写「八个 · 四读四写」，拆分前就已过时；按实际条数改正。）
+   * 二十个工具：五个只读（可并发）+ 十五个写入。见 `board.ts` 文件头的「身份」一节。
    *
    * **`member: false`**：成员会话不该直接改主对话的看板——成员的产出经 `report_to_main`
    * 交回主智能体，由主智能体决定要不要落成卡 / 评论。给成员直写权限会让「谁改的」失去边界。
@@ -135,9 +134,16 @@ const CATALOG: Record<string, ToolTraits> = {
   board_child_state: { category: 'edit', member: false },
   /* 里程碑回刷：同上，AI 专属写入口（界面只读）。 */
   board_milestone: { category: 'edit', member: false },
+  /* #57 误挂纠正「提议」：只登记提议不写盘，与其它 board 写工具同档（AI 专属，界面只读）。 */
+  board_propose_correction: { category: 'edit', member: false },
   board_create: { category: 'edit', member: false },
   /* 更新卡描述正文（可选标题）：AI 专属写入口（界面只读），与其它 board 写工具同档。 */
   board_update: { category: 'edit', member: false },
+  /* #40 已有看板迁移：改卡类型（归类 / 工作项）与设 / 清归属，AI 专属写入口。 */
+  board_set_card_type: { category: 'edit', member: false },
+  board_assign_child: { category: 'edit', member: false },
+  /* #58 测试门：设置 / 清空卡上的测试命令（AI 专属写入口；实际跑测试是 exec，由挂提交 / 结项服务层触发）。 */
+  board_set_test_command: { category: 'edit', member: false },
 
   // ── 项目成员（主对话）：由主智能体管理 ──
   // member: false —— 创建 / 管理成员是主对话的事，成员会话本身不该再创建或指挥别的成员
@@ -146,6 +152,11 @@ const CATALOG: Record<string, ToolTraits> = {
   member_send: { subagent: false, member: false },
   member_stop: { subagent: false, member: false },
   member_status: { subagent: false, member: false },
+  /*
+   * #44：AI 按任务切换**成员**模型。只对主对话有意义（成员会话不该改自己或别的成员的模型，边界同上面几条）；
+   * 无人值守回合不给——授权开关是用户在界面上的显式动作，定时任务里无法得到，且改模型属于会影响后续行为的写操作。
+   */
+  set_member_model: { subagent: false, unattended: false, member: false },
   /*
    * W4：根会话读过改动后提交「能不能合」的判断。只有主对话有 reports 边车（chat-store.ts）与
    * 「最新一条待判断的回传」上下文，别处调它只会写坏数据或报「没有待判断的交差」。

@@ -10,7 +10,7 @@
  * | B `reqcard` | 创建并认领 / 不建 | `confirmCreateAndClaim` / 板上零变化 |
  * | C `reqdraft` | 确认成立 / 取消 | `confirmDraftAndClaim` / 板上零变化 |
  * | D `reqdecision` | 确认入库 / 驳回 | `setDecisionStatus(…, 'confirmed')` / `setDecisionStatus(…, 'rejected', rejectReason)`（驳回留痕） |
- * | F `reqadvance` | 确认推进 / 先不动 | `setColumn` / 板上零变化 |
+ * | F `reqadvance` | 确认推进 / 先不动 | `advanceCard`（逐门证据当场重评）/ 板上零变化 |
  *
  * E（`reqmove`）不在这里：它没有按钮，是「AI 已经做完了」的事后通知，不落边车也不写板。
  *
@@ -57,7 +57,14 @@
  * 业务判断（四种卡、四种 stale、两种失败），放进去会让那个文件同时背着「会话编排」与
  * 「看板确认写入」两件事。`chat.ts` 只留 IPC 注册那几行。
  */
-import { BOARD_COLUMN_LABEL, type BoardCaller, type BoardCard, type BoardDecision } from '../../shared/board-protocol'
+import {
+  BOARD_COLUMN_LABEL,
+  BOARD_COLUMN_ORDER,
+  effectiveCardType,
+  type BoardCaller,
+  type BoardCard,
+  type BoardDecision
+} from '../../shared/board-protocol'
 import { confirmedCaller } from '../../shared/board-protocol'
 import type {
   ChatResolveReqPayload,
@@ -66,6 +73,7 @@ import type {
   ResolveReqResult
 } from '../../shared/chat-protocol'
 import {
+  allCards,
   closeoutCard,
   confirmCreateAndClaim,
   confirmDraftAndClaim,
@@ -73,10 +81,10 @@ import {
   getCard,
   isClosed,
   isDiscarded,
-  setColumn,
   setDecisionRejectReason,
   setDecisionStatus
 } from './board'
+import { advanceCard } from './board-advance'
 import { reflowCloseoutToMemory } from './board-closeout-memory'
 import { enqueueNotice } from './background-tasks'
 import { injectResult } from './chat-result-inject'
@@ -171,7 +179,7 @@ export function resolveReq(
       case 'reqdecision':
         return resolveDecision(s, toolUseId, entry, yes, caller, payload)
       case 'reqadvance':
-        return resolveAdvance(s, toolUseId, entry, decision, yes, caller)
+        return resolveAdvance(s, toolUseId, entry, decision, yes, caller, payload)
       case 'reqcloseout':
         return resolveCloseout(s, toolUseId, entry, decision, yes, payload)
       default:
@@ -547,7 +555,13 @@ function resolveDecision(
  * 两种都拒（不区分方向）：判据是「还是不是提议时那一列」，不是「新列是否更靠前」。
  * 只判「不许倒退」是不够的——用户往回拖也是他自己的决定，AI 的旧提议不该覆盖它。
  *
- * **stale 时绝不写板**：`setColumn` 一次都不调，所以列不可能变。
+ * **stale 时绝不写板**：`advanceCard` 一次都不调，所以列不可能变。
+ *
+ * ## 确认时重新评估（#51）
+ *
+ * `seed.gates` 只是提议时刻的快照，**不能当通过依据**。确认时由 `advanceCard` 对当前卡重新
+ * 评估逐列证据，不齐就拒绝、板上零变化、卡回 `held` 并回灌 AI。目标列可被 `payload.target`
+ * 改选（必须 `> seed.from`），不传沿用 `seed.to`。
  */
 function resolveAdvance(
   s: StoredSession,
@@ -555,7 +569,8 @@ function resolveAdvance(
   entry: ReqProposalEntry,
   decision: ReqDecision,
   yes: boolean,
-  caller: BoardCaller
+  caller: BoardCaller,
+  payload?: ChatResolveReqPayload
 ): ResolveReqResult {
   if (decision !== 'advance' && decision !== 'hold') {
     return { ok: false, error: 'bad-action', message: '推进确认卡只接受「确认推进」或「先不动」' }
@@ -600,21 +615,57 @@ function resolveAdvance(
   }
 
   /*
-   * 目标列只允许真列（`seed.to` 的类型已收窄成 `clarified|planned|building`）。
-   * `setColumn` 自己还有第二道防线（AI 一格 / 不能 cancel），但这里以 `confirmed` 身份调用，
-   * 那位身份被 `isHuman()` 放行——**所以这个校验全靠这里**，不能省。
+   * 目标列：payload.target 可改选（#51），不传沿用提议快照的 `seed.to`。
+   * 只允许四列链里严格在当前列之后的真列（`cancel` / 回退不走 F 卡）。
    */
-  const r = setColumn(card.id, seed.to, false, caller)
-  if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
+  let target: 'clarified' | 'planned' | 'building' = seed.to
+  if (payload?.target !== undefined) {
+    const fromIdx = BOARD_COLUMN_ORDER.indexOf(seed.from)
+    const toIdx = BOARD_COLUMN_ORDER.indexOf(payload.target)
+    if (toIdx < 0 || fromIdx < 0 || toIdx <= fromIdx) {
+      return fail(
+        s,
+        toolUseId,
+        'invalid',
+        `目标列「${String(payload.target)}」不在提议起始列「${colLabel(seed.from)}」之后，没有推进`,
+        'held',
+        `这次推进没有执行：#${card.seq}「${card.title}」仍在「${colLabel(card.column)}」，因为所选目标列不合法。`
+      )
+    }
+    target = payload.target
+  }
+  /*
+   * 写入统一走 `advanceCard`（#51）：以 `confirmed` 身份调用不受「AI 往前只能推一格」限制，
+   * 但**逐列硬证据当场重新评估**（不信任 `seed.gates` 快照）。证据不齐 → 整体拒绝目标列、
+   * 板上零变化、卡回 `held` 并回灌 AI。
+   */
+  const r = advanceCard(card.id, target, caller, { reason: seed.basis })
+  if (!r.ok) {
+    /*
+     * write-failed 保持 pending（环境问题，用户修好后还能再点）；
+     * 其余（证据失效 / 归类卡 / 目标列不合法）转 held 并回灌 AI，说明卡仍在哪一列。
+     */
+    if (r.reason === 'write-failed') return fail(s, toolUseId, r.reason, r.message)
+    const blocked = `这次推进没有执行：#${card.seq}「${card.title}」仍在「${colLabel(card.column)}」——推进门没有通过。` +
+      (r.message ? `\n${r.message}` : '')
+    return fail(s, toolUseId, r.reason ?? 'invalid', r.message, 'held', blocked)
+  }
+  if (target !== seed.to && s.reqproposals?.[toolUseId]) {
+    /* 换目标列且真的推成功后才把边车种子同步成实际目标，历史卡终态不至于显示旧目标。 */
+    s.reqproposals = {
+      ...s.reqproposals,
+      [toolUseId]: { ...entry, seed: { ...seed, to: target } }
+    }
+  }
   /*
    * 通知（#24）：`wake:true` —— 推进是真变化，AI 该知道并把后续（里程碑 / 提交 / 子卡）跟上。
-   * 只在写盘成功后发：被 stale / 写失败拦下时板上没变，发出去反而误导。
+   * 只在写盘成功后发：被 stale / 证据门 / 写失败拦下时板上没变，发出去反而误导。
    */
-  queueBoardNotice(s.id, { text: textAdvance(card, seed.from, seed.to), wake: true })
+  queueBoardNotice(s.id, { text: textAdvance(card, seed.from, target), wake: true })
   return finish(s, toolUseId, 'done', {
     cardId: card.id,
-    /* 回灌（只陈述事实）：告诉 AI 列真的变了（从 seed.from 到 seed.to）。 */
-    result: `用户确认了推进，#${card.seq}「${card.title}」已从「${colLabel(seed.from)}」移到「${colLabel(seed.to)}」。`
+    /* 回灌（只陈述事实）：告诉 AI 列真的变了（从 seed.from 到实际确认的 target）。 */
+    result: `用户确认了推进，#${card.seq}「${card.title}」已从「${colLabel(seed.from)}」移到「${colLabel(target)}」。`
   })
 }
 
@@ -764,7 +815,9 @@ function reanalyzeCloseout(
     return fail(s, toolUseId, 'closed', `#${card.seq}「${card.title}」已经结项过了，不需要重新分析`)
   if (isDiscarded(card))
     return fail(s, toolUseId, 'discarded', `#${card.seq}「${card.title}」在回收站里，不能重新分析`)
-  if (card.column !== 'building')
+  const isCategory =
+    effectiveCardType(card, allCards().some((c) => c.parentId === card.id)) === 'category'
+  if (!isCategory && card.column !== 'building')
     return fail(
       s,
       toolUseId,

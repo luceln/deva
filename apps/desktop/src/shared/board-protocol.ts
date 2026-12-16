@@ -405,8 +405,13 @@ export interface BoardSettings {
   /**
    * **质量门开关**（M2-F，用户「你给配置，可开可关质量门」）。
    *
-   * 三列各自独立。**开着的列**：AI 调 `board_move` 把卡推到它时，**不落盘**、只出一张 F 卡
-   * （`reqadvance`）等用户点「确认推进」；**关着的列**：AI 推过去直接 `setColumn` 落盘、不出 F 卡。
+   * 三列各自独立。**开着的列**：AI 调 `board_move` 把卡往前推、且**经过区间内任一列开着**时，
+   * **不落盘**、只出一张 F 卡（`reqadvance`）等用户点「确认推进」；**经过区间全关**：AI 推过去
+   * 直接经 `advanceCard` 落盘、不出 F 卡。
+   *
+   * ⚠️ **开关只决定要不要弹 F 卡确认，不决定要不要校验证据**（#51）。`board_move` / 确认 F 卡 /
+   * 人类拖拽一律走 `advanceCard`，逐列硬证据不齐时整体拒绝目标列——关掉质量门只是不用人工多点一次
+   * 确认，不是跳过澄清 / 决策门槛。
    *
    * 为什么做成配置而不是写死「三列全开门」：方案原意是「每一格往前都是质量门、都要人确认」，
    * 但这是**产品节奏**问题而非安全边界——有的项目想让 AI 一路推到底。开关让用户按项目调，
@@ -526,7 +531,7 @@ export interface BoardComment {
    *
    * 取值即留痕类型；将来加别的系统留痕时照这个形状加枚举值，不要另开字段。
    */
-  systemNote?: 'rollback'
+  systemNote?: 'rollback' | 'advance-force'
   /**
    * 评论类型。**可选，缺省按 `'note'` 解释**（老数据没有这个键）。
    *
@@ -536,7 +541,7 @@ export interface BoardComment {
    *
    * ## 与 `systemNote` 的关系（不合并）
    *
-   * `systemNote` 是**细分的系统事件种类**（目前只有 `'rollback'`），`kind === 'event'` 是它的
+   * `systemNote` 是**细分的系统事件种类**（`rollback` 按建议退回依据 / `advance-force` 人类带缺口强推记录），`kind === 'event'` 是它的
    * 上位类别。二者语义不同：`systemNote` 回答「这条是不是系统代笔」，`kind` 回答「这条是什么
    * 种类的内容」。将来 `event` 会有多种 `systemNote` 之外的值，所以不能拿一个字段兼作两件事。
    *
@@ -724,8 +729,49 @@ export interface BoardCard {
   id: string
   /** 序号（`7` → 产物 `docs/req/0007-….md`）。全局唯一，跨两张板共享一套序号。 */
   seq: number
+  /**
+   * 修订号（乐观并发的比较基准，#57）。
+   *
+   * **每写一次这张卡就 +1**（由 `board-store.ts` 的 `persist()` 按内容变化统一递增，见那里注释）。
+   * AI 写工具拿 `board_get` 读到的 `revision` 作「目标快照」的一部分回传，服务层比对：
+   * 磁盘上的卡已被别人改过（revision 不一致）→ `stale`，拒绝写入，避免用旧快照覆盖新改动。
+   *
+   * **可选、缺省按 0 读**：老数据没有这个字段，第一次写入后从 1 开始递增。不补默认值
+   * （补 0 会让 `persist()` 给每张老卡凭空添一个键）。
+   */
+  revision?: number
   title: string
   kind: BoardKind
+  /**
+   * **这张卡是「归类」还是「工作项」**（`'category'` 归类 / `'item'` 工作项）。
+   *
+   * 与上面的 `kind`（板归属：需求板 / Bug 板）**是两个正交的概念**，别混：一张卡可以同时是
+   * `kind: 'bug'`（在 Bug 板上）与 `cardType: 'item'`（一条具体工作项）。字面量刻意不复用 `'req'`：
+   * `kind: 'req'` 读作「需求板」，`cardType: 'req'` 读作「工作项」，同一个字符串指两件事，
+   * 编译器不会报、review 时会读错。
+   *
+   * ## 为什么要有它
+   *
+   * 归类的身份原来靠「有没有子卡」派生（`allCards.some(c => c.parentId === card.id)`），
+   * 于是同一张卡今天没子卡就进列当普通卡、明天挂了子卡就出列变归类；最后一张子卡被移走时，
+   * 它当场从左栏消失跳回列里。业界 8 个工具里 0 个用「有无子项」判身份，都是显式字段。
+   * 决策与调研见 `notes/implemented/2026-12-11-board-category-separation.md`。
+   *
+   * ## 字段可选，身份统一由 `effectiveCardType()` 判
+   *
+   * 老数据没有这个字段，所以协议里保持可选、**不做写盘回填**（回填会把「子卡后来被删光」
+   * 的卡永久钉成归类，与「按子卡推断」自相矛盾）。判身份一律调 `effectiveCardType(card, hasChildren)`：
+   * 显式写了以它为准；缺失时**有子卡按归类**（旧数据推断，显示上标「旧数据推断」），否则工作项。
+   *
+   * 主进程的 `closeoutGate` / `board_get` / `board_list` / `board-target` 与渲染层的 `isCategory`
+   * 都走这一个函数。各写各的必然在「老父卡」上打架——曾出现：`board_get` 把老父卡显示成归类，
+   * AI 按它回传 `cardType:'category'`，`board-target` 却按「缺失 = item」判成 `invalid-target`，
+   * 这张卡从此写不进去。
+   *
+   * 归一在 `board-normalize.ts`：只认 `'category'` / `'item'`，其余（缺失、非法值）都不落盘——
+   * 这样老数据与手改文件都不会凭空多出一个字段。
+   */
+  cardType?: 'category' | 'item'
   column: BoardColumn
   /**
    * 所属项目（**可选**，旧数据没有这个字段）。
@@ -819,6 +865,20 @@ export interface BoardCard {
    * AI 写入，界面只读展示。一条 = 需求推进到了哪个阶段（澄清 → 方案 → 实现 → CR → 验收 → 结项）。
    */
   milestones?: BoardMilestone[]
+  /**
+   * 卡上的测试命令（#58 测试门）。**可选**：老卡没有即未配，不迁移、不自动补。
+   *
+   * 只由 AI 工具 `board_set_test_command` 设置 / 清空（界面只读展示，不提供人工编辑入口，
+   * 也没有人工写检查结果的 IPC）。配了命令后，`board_link_commit` 挂提交与结项前，服务层会在
+   * 当前 HEAD 自动运行一次；只认退出码 0 为通过，失败 / 超时 / 未执行 / 结果过期都会拒绝。
+   *
+   * 执行**不经 shell**：不支持管道 / 重定向 / `&&` / `;` 等 shell 语法，复合逻辑请写进 npm 脚本。
+   */
+  testCommand?: string
+  /** 测试命令超时（毫秒，可选；缺省 120000，范围 100–600000）。 */
+  testTimeoutMs?: number
+  /** 最近一次测试检查结果（服务层自动执行后记录；界面只读展示）。 */
+  testCheck?: BoardCardCheck
   /** 来源会话 id：这张卡是从哪个对话里提出来的。 */
   sessionId?: string
   /** 来源会话标题。跳转前要显示名字，否则只有一个 id 用户读不懂。 */
@@ -835,15 +895,16 @@ export interface BoardCard {
    * 而 `persist()` 会把结果写回磁盘 —— 静默且不可逆（A1 / A2）。
    *
    * 现在是全通的：建子卡走 `createCard({ parentId })`（继承父卡的项目与列、初始 `pending`、
-   * `childOrder` 追加末尾），改状态 / 搁置走 `board_child_state`（`board-child.ts`）。
-   * 界面对这几个字段**只读**。
+   * `childOrder` 追加末尾），改归属走 `assignChild`（`taskboard:assign-child`），改状态 / 搁置走
+   * `board_child_state` / `taskboard:child-state`——AI 与人工共用 `board-child.ts` 的同一套校验。
    */
 
   /**
    * 父卡 id。空 / 缺省 ＝ 这是一张父卡（或一张独立的普通卡）。
    *
-   * ⚠️ **只有一层**：子卡自己不许再有子卡。判据在写入侧拦（`parentId` 指向的卡自己
-   * 必须 `parentId` 为空），不只在界面上藏入口。
+   * ⚠️ **只有一层**：子卡自己不许再有子卡，且父卡必须是归类（`effectiveCardType`）。判据在
+   * 写入侧拦（`createCard` 与 `assignChild`：`parentId` 指向的卡自己必须 `parentId` 为空、有效类型是
+   * `category`），不只在界面上藏入口。
    */
   parentId?: string
   /**
@@ -856,9 +917,9 @@ export interface BoardCard {
    * 四态：`pending` 未开始 / `doing` 进行中 / `done` 已完成 / `dropped` 已废弃（不做）。
    * `done` 与 `dropped` 都算「结算完成」；搁置中的不算（见 `BoardCardChildren.isChildSettled`）。
    *
-   * 与 `column` 是**两件事**：`column` 是父卡在看板上的位置（四列），
-   * 而子卡不占列 —— 它只存在于父卡的展开态里。所以子卡的进度用这个字段表达，
-   * 不要试图把它塞进 `column`（那会让子卡散到各列，见 A1 的 B1 登记）。
+   * 与 `column` 是**两件事**：`column` 是这张子卡在看板上的阶段（子卡也是独立工作项、同样进列
+   * 推进；不进列的是归类），`childState` 是它作为归类子项的完成度。所以子卡的进度用这个字段
+   * 表达，不要拿 `column` 代替它。
    */
   childState?: 'pending' | 'doing' | 'done' | 'dropped'
   /**
@@ -934,6 +995,24 @@ export interface BoardCard {
   owner?: BoardActor
   /** 创建者。必填：每张卡都要能回答「谁提的」。 */
   creator: BoardActor
+}
+
+/**
+ * 一张卡的**有效类型**（`'category'` 归类 / `'item'` 工作项）。
+ *
+ * 显式 `cardType` 优先；缺失（老数据）时看有没有子卡：有子卡按 `'category'` 推断，否则 `'item'`。
+ * 老父卡若硬按 item 判，它们的留痕豁免会消失、结项当场被拦；反过来显式标了 `cardType` 的卡
+ * 以字段为准，不会因为「子卡被移走」而身份漂移。
+ *
+ * `hasChildren` 由调用方给（主进程从 `allCards()` 数，渲染层从 `childrenOf` 数）：这里只放纯逻辑，
+ * 不碰任何数据源。主进程与渲染层共用这一份，别在两边各写一套判法。
+ */
+export function effectiveCardType(
+  card: Pick<BoardCard, 'cardType'>,
+  hasChildren: boolean
+): 'category' | 'item' {
+  if (card.cardType === 'category' || card.cardType === 'item') return card.cardType
+  return hasChildren ? 'category' : 'item'
 }
 
 /**
@@ -1014,6 +1093,68 @@ export interface BoardMilestone {
   link?: { kind: 'commit' | 'cr'; ref: string }
 }
 
+/* ══════════════════════ 测试门（#58） ══════════════════════ */
+
+/**
+ * 一次测试命令检查的记录（服务层自动执行后写到 `BoardCard.testCheck`，界面只读展示）。
+ *
+ * 只认 `exitCode === 0` 且未超时 / 未发生启动错误为通过；`ok` 是同一口径的汇总位，
+ * 判定时会同时核对 `exitCode` / `timedOut` / `error`，不单信 `ok`。
+ */
+export interface BoardCardCheck {
+  /** 实际执行的命令（与卡的 `testCommand` 比对，命令改了旧结果即过期）。 */
+  command: string
+  /** 退出码；超时被终止或启动失败时为 null。 */
+  exitCode: number | null
+  /** 是否通过（仅退出码 0 且未超时、未启动失败）。 */
+  ok: boolean
+  /** 检查完成时刻（epoch ms）。 */
+  at: number
+  /** 耗时（毫秒）。 */
+  durationMs: number
+  /** 本次运行使用的超时上限（毫秒）。 */
+  timeoutMs: number
+  /** 执行时的 HEAD sha；项目根不是 git 仓库时为 null。 */
+  headSha: string | null
+  /** 是否因超时被终止进程树。 */
+  timedOut?: boolean
+  /** 启动 / 解析命令失败的原因（此时未真正执行）。 */
+  error?: string
+  /** stdout 尾部（最多约 8 KB 字符）。 */
+  stdoutTail: string
+  /** stderr 尾部（最多约 8 KB 字符）。 */
+  stderrTail: string
+}
+
+/** 测试门判定结果的原因码（主进程判定与只读 IPC 共用）。 */
+export type BoardTestGateReason =
+  | 'not-configured'
+  | 'passed'
+  | 'missing'
+  | 'stale-command'
+  | 'stale-head'
+  | 'failed'
+  | 'timeout'
+  | 'spawn-error'
+  | 'no-root'
+
+/**
+ * 测试门的只读视图（`taskboard:test-gate-state` 返回，供详情页展示命令、最近结果与当前判定）。
+ * 只读计算，不运行测试、不写盘。
+ */
+export interface BoardTestGateState {
+  configured: boolean
+  command: string
+  timeoutMs: number
+  lastCheck: BoardCardCheck | null
+  gate: {
+    ok: boolean
+    reason: BoardTestGateReason
+    /** 不通过时的完整说明（含输出尾部）；通过或未配置时为空串。 */
+    message: string
+  }
+}
+
 /** `board.json` 的磁盘形状。 */
 export interface BoardFile {  version: 1
   cards: BoardCard[]
@@ -1050,6 +1191,14 @@ export interface BoardFile {  version: 1
 export interface BoardCardCreate {
   title: string
   kind: BoardKind
+  /**
+   * 这张卡是「归类」还是「工作项」（#57 起**新建必填**）。
+   *
+   * 归类卡（`'category'`）是顶层需求归类；工作项（`'item'`）是具体要做的一件事。
+   * 工具层（`board_create`）把 `cardType` 列进 `required`，模型必须显式选一个；
+   * 服务层 `createCard` 缺省按 `'item'` 兜底（内部调用 / 旧脚本），避免造不出卡。
+   */
+  cardType?: 'category' | 'item'
   /** 缺省 `clarify`（第 1 列）。 */
   column?: BoardColumn
   /** 缺省 `true`：手工新建的卡先当草稿，确认后才成真卡。 */
@@ -1074,7 +1223,7 @@ export interface BoardCardCreate {
    *
    * 其余牵扯都**继承父卡**，不在入参里给（`createCard` 里处理）：
    *  - `projectId` 恒等于父卡的项目——子卡跟父卡分属两个项目没有语义（它只出现在父卡展开态里）；
-   *  - `column` 恒等于父卡的列（子卡不占列，`column` 只是为了它作为一张卡仍有那个字段）；
+   *  - `column` 建卡时继承父卡的列（子卡也是独立工作项，之后自己在列里推进）；
    *  - `childState` 缺省 `pending`（协议四态里「未开始」那一档）；
    *  - `childOrder` 追加在末尾（现有兄弟的最大值 +1）。
    */
@@ -1092,6 +1241,14 @@ export interface BoardCardCreate {
   /** 来源会话（群里分发建卡时带上，用户点标题能跳回那段对话）。 */
   sessionId?: string
   sessionTitle?: string
+  /**
+   * 测试命令（#58，可选）。**主进程内部路径用**（脚本 / 迁移 / `confirmCreateAndClaim` 这类不走 IPC 的
+   * 创建入口）；经 `taskboard:create` 的请求会被 `board-ipc.ts` 的 `testGateFieldError()` 整次拒掉，
+   * 界面只能通过 AI 工具 `board_set_test_command` 设。
+   */
+  testCommand?: string
+  /** 测试命令超时（毫秒，可选）。同上：IPC 层不可写。 */
+  testTimeoutMs?: number
 }
 
 /**
@@ -1118,6 +1275,16 @@ export interface BoardCardUpdate {
   priority?: BoardPriority | null
   /** 标签。**整体替换**（传什么就是什么），空数组 = 清空。 */
   tags?: string[]
+  /**
+   * 测试命令（#58）。传 `null` 或空串 = 清空；不传 = 不改。
+   *
+   * **经 `taskboard:update` 传这两个字段会被整次拒掉**（`board-ipc.ts` 的 `testGateFieldError()`）：
+   * 测试门字段只由 AI 工具 `board_set_test_command` 写，界面只读。字段留在这里是因为服务层
+   * `updateCard` 还接脚本 / 迁移路径（主进程内部，不走 IPC）。
+   */
+  testCommand?: string | null
+  /** 测试命令超时（毫秒）。传 `null` = 恢复默认；不传 = 不改。IPC 层不可写，理由同上。 */
+  testTimeoutMs?: number | null
 }
 
 /** 新建决策的入参：`id` 与 `createdAt` 由主进程铸，调用方不传。 */
@@ -1181,6 +1348,90 @@ export type BoardWriteResult<T> =
       message?: string
       card?: T
     }
+
+/**
+ * 推进门的一道门（#51）：进某一列之前必须成立的硬证据。
+ *
+ * `evidence` 是「凭什么通过」/`missing` 是「还缺什么事实」——两条都给人看也回灌给 AI。
+ * 判定是纯函数（`main/services/board-gates.ts`），服务层强制；工具层 / 界面只是预检展示。
+ */
+export interface BoardAdvanceGate {
+  /** 这道门对应要进入的列（`clarified` / `planned` / `building`）。 */
+  column: BoardColumn
+  ok: boolean
+  evidence: string[]
+  missing: string[]
+}
+
+/** 一个合法目标列（`> 当前列`）的逐门结果（供 F 卡列选择与预检界面）。 */
+export interface BoardAdvanceTarget {
+  to: BoardColumn
+  ok: boolean
+  gates: BoardAdvanceGate[]
+}
+
+/**
+ * 推进预检结果（`taskboard:advance-check`）：只读、不写板。
+ *
+ * `ok` 只表示预检本身成功（卡存在、不是归类卡、`to` 合法）；证据齐不齐看 `gatesOk` 与
+ * `targets[].ok`。这样界面可以先拿 `advanceCheck(cardId)` 画出所有可选目标与 `maxReachable`。
+ */
+export interface BoardAdvancePreview {
+  ok: boolean
+  gatesOk: boolean
+  from?: BoardColumn
+  to?: BoardColumn
+  gates: BoardAdvanceGate[]
+  targets: BoardAdvanceTarget[]
+  maxReachable: BoardColumn | null
+  message?: string
+}
+
+/** `advanceCard` 的回执（成功带逐门证据，失败带缺口事实与 `maxReachable`）。 */
+export type BoardAdvanceResult =
+  | { ok: true; card: BoardCard; gates: BoardAdvanceGate[]; forced?: boolean }
+  | {
+      ok: false
+      reason: 'not-found' | 'invalid-target' | 'write-failed' | 'invalid' | 'forbidden' | 'conflict'
+      message?: string
+      card?: BoardCard
+      gates?: BoardAdvanceGate[]
+      maxReachable?: BoardColumn | null
+    }
+
+/**
+ * AI 写工具的**目标卡快照**（#57 防误挂硬门的入参）。
+ *
+ * 读卡（`board_get` / `board_list` / `board_search`）时连同这些身份字段一起给出；AI 写回时
+ * 原样带回，服务层 `assertBoardTarget()` 逐项比对后才写入。任一不一致 → 拒绝（`invalid-target` 或 `stale`），
+ * 从而挡住「拿着 A 卡的结论写到 B 卡」「卡已被别人改名/换项目/搬走后再拿旧快照覆盖」。
+ *
+ * 只放**比对身份**，不放要写的内容。所有字段都有出处：读卡输出里都能拿到。
+ */
+export interface BoardTargetSnapshot {
+  /** 目标卡 id（必填：写操作本来就靠它定位）。 */
+  cardId: string
+  /** 读卡时看到它属于哪个项目（缺省 `default`）。 */
+  projectId?: string
+  /** 读卡时看到的有效 cardType（`effectiveCardType()`：显式优先，缺失时有子卡按归类推断）。 */
+  cardType?: 'category' | 'item'
+  /** 读卡时看到的父卡 id（顶层卡为 `null` / 省略）。 */
+  parentId?: string | null
+  /** 读卡时看到的 `revision`（缺省按 0）。 */
+  revision?: number
+}
+
+/**
+ * 目标快照校验的两档失败（服务层 `assertBoardTarget` 的返回）。
+ *
+ * - `invalid-target`：身份对不上（卡不存在 / project / cardType / parentId 不符）——多半是**写错了卡**；
+ * - `stale`：卡的 `revision` 已变——卡本身没错，但你读到的是旧快照，需要重新读一遍再写。
+ *
+ * 两档分开是为了给模型不同提示：前者让它核对是不是找错卡，后者让它重读再试，不要盲目重发。
+ */
+export type BoardTargetCheck =
+  | { ok: true }
+  | { ok: false; reason: 'invalid-target' | 'stale'; message: string }
 
 /** `addComment` 的入参（`cardId` 单独一个参数传，与其它写操作一致）。 */
 export interface BoardCommentInput {

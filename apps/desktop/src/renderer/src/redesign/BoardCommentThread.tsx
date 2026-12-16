@@ -44,7 +44,7 @@
  * **回执成功就重新拉一遍卡**，让重开效果由数据驱动。
  */
 import { useMemo, useState } from 'react'
-import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
+import { TriangleAlert, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill, SortSeg } from './shell-common'
 import { commentHasEvidence, relativeTime } from './board-shared'
@@ -282,13 +282,13 @@ export function BoardCommentThread({
                 </div>
                 {emptyWarn && (
                   <div className="cf-setrow__note--warn">
-                    <AlertTriangle size={12} />
+                    <TriangleAlert size={12} />
                     {t('cf.board.commentEmpty')}
                   </div>
                 )}
                 {blocked.length > 0 && (
                   <div className="cf-setrow__note--warn">
-                    <AlertTriangle size={12} />
+                    <TriangleAlert size={12} />
                     {fill(t('cf.board.commentBlocked'), { names: blocked.join(', ') })}
                   </div>
                 )}
@@ -343,6 +343,11 @@ export function BoardCommentThread({
                 resolved={root.resolved === true}
                 resolvedLabel={t('cf.board.commentResolved')}
                 aiLabel={t('cf.board.commentAi')}
+                badge={
+                  root.systemNote === 'advance-force'
+                    ? t('cf.board.advanceForceNoteTitle')
+                    : undefined
+                }
                 body={
                   /* 折叠态：一行中性摘要（`›` + 省略号摘要），hover 摘要转 `--fg`。正文不压灰。 */
                   collapsed ? (
@@ -429,6 +434,11 @@ export function BoardCommentThread({
                       name={r.authorName}
                       ai={isAI(r.authorId)}
                       aiLabel={t('cf.board.commentAi')}
+                      badge={
+                        r.systemNote === 'advance-force'
+                          ? t('cf.board.advanceForceNoteTitle')
+                          : undefined
+                      }
                       time={relativeTime(r.createdAt, t)}
                       /* @ 被回复的人：多条二级时才加（单条上下文明摆着是回给谁的）。
                          强调用 accent 色 + 600 字重，不另造颜色。 */

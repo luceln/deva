@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, promises as fs } from 'node:fs'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { ipcMain } from 'electron'
@@ -219,6 +219,35 @@ export function runGitRaw(
       child.stdin?.end(input)
     }
   })
+}
+
+/**
+ * 同步版 `runGitRaw`（#58 测试门的 HEAD 过期判定用）。
+ *
+ * 为什么必须同步：`closeoutGate` / `board_get` 的缺口提示整条链都是同步的（`closeoutCard`、
+ * `gapTail`），要在这里拿当前 HEAD 才能判定「HEAD 变化后旧测试结果过期」。只在不带时间压力的
+ * 判定路径里调用并传小超时（`currentHeadShaSync` 传 5 秒）；不要在长耗时或热路径上滥用。
+ */
+export function runGitRawSync(cwd: string | undefined, args: string[], timeout = DEFAULT_TIMEOUT): RunResult {
+  const git = resolveGitPath()
+  if (!git) return { code: -1, stdout: '', stderr: 'git-not-found' }
+  try {
+    const out = execFileSync(git, args, {
+      cwd,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+      timeout,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    return { code: 0, stdout: out.toString('utf8'), stderr: '' }
+  } catch (e) {
+    const err = e as { status?: number | string | null; stdout?: Buffer | string; stderr?: Buffer | string; signal?: string | null }
+    return {
+      code: typeof err.status === 'number' ? err.status : 1,
+      stdout: err.stdout !== undefined ? String(err.stdout) : '',
+      stderr: err.stderr !== undefined ? String(err.stderr) : ''
+    }
+  }
 }
 
 /** 仓库操作执行器：首行 `assertInside(dir)`，随后交给 runGitRaw。 */

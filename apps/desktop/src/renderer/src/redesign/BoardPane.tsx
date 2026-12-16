@@ -28,16 +28,16 @@
  * 并提示「改动没存到磁盘」。当纯失败回滚会让界面跳回旧值，下次广播又变回去，表现为「点一下闪一下」。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-/* 整块空态的图标用 `LayoutGrid`（它就是这个看板自己的图标，Rail 里也是它）。
-   列内空态的图标在 `board-shared.ts` 的 `COLUMN_EMPTY_ICON` 里，导出名都核实过存在。 */
-import { Plus, LayoutGrid } from 'lucide-react'
-import type { BoardColumn, BoardKind, BoardDecision } from '../../../shared/board-protocol'
+import { Layers } from 'lucide-react'
+import { BOARD_COLUMN_ORDER, type BoardColumn, type BoardKind, type BoardDecision } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import { useDialog } from '../components/DialogProvider'
-import { fill, DragBar } from './shell-common'
+import { fill } from './shell-common'
 import { removeComment, unclaimCard } from './board-write-actions'
 import { BoardCardDetail } from './BoardCardDetail'
+import { reviewAdvanceGate } from './BoardAdvanceForce'
+import { BoardAddChildDialog } from './BoardAddChildDialog'
 import type { BoardCardTab } from './BoardCardTabs'
 import { BoardSidebar } from './BoardSidebar'
 import { BoardProjectManage } from './BoardProjectManage'
@@ -46,6 +46,10 @@ import { useBoardProjects } from './use-board-projects'
 import {
   COLUMN_LABEL_KEY,
   RENDERER_COLUMN_ORDER,
+  cardLastAt,
+  categoryProgress,
+  hasChildren,
+  isCategory,
   isLastColumn,
   isCancelColumn,
   isStale,
@@ -53,20 +57,29 @@ import {
   missingKindOf,
   nextColumnOf,
   rollbackEvidenceBody,
+  type BoardKidState,
   type MissingKind,
   type RendererColumn
 } from './board-shared'
 import {
   boardApi,
+  boardWindowApi,
   commitReplyChannel,
   type BoardCardFull as BoardCard,
   type BoardCardDetailFields,
   type BoardCommitFile
 } from './board-api'
 import { BoardCommitDetail } from './BoardCommitDetail'
-import { BoardColumnView, NewCardDialog } from './BoardColumnView'
-import { useBoardSettings, columnWidthCss } from './board-settings'
+import { NewCardDialog } from './BoardColumnView'
+import { BoardCategoryBoard } from './BoardCategoryBoard'
+import { BoardCategoryHeader } from './BoardCategoryHeader'
+import { BoardWorkspace } from './BoardWorkspace'
+import { useBoardDetailLayout } from './use-board-detail-layout'
+import { useBoardSettings } from './board-settings'
 import './board.css'
+import './board-workspace.css'
+import './board-stage.css'
+import './board-refresh.css'
 
 /** 主屏之外还有哪几屏。`null` 是主屏本身。
  *  看板设置不在其中：它是产品设置弹窗里的一个分区，不是看板自己的一屏。
@@ -108,6 +121,20 @@ interface BoardFilters {
 }
 
 const EMPTY_FILTERS: BoardFilters = { query: '', stale: 0, missing: null, drafts: false }
+const DETAIL_FOCUSABLE = 'button, a, input, select, textarea, [tabindex]'
+
+/** 关闭详情时把焦点还给触发卡（或其内部第一个可点元素）；同一元素已重建时优先用 data-board-card 找回。 */
+function focusDetailTrigger(element: HTMLElement | null): void {
+  if (!element || !element.isConnected) return
+  const target =
+    element.matches(DETAIL_FOCUSABLE)
+      ? element
+      : element.querySelector<HTMLElement>(DETAIL_FOCUSABLE) ?? element
+  if (!target.matches(DETAIL_FOCUSABLE) && !target.hasAttribute('tabindex')) {
+    target.setAttribute('tabindex', '-1')
+  }
+  target.focus({ preventScroll: true })
+}
 
 interface BoardPaneProps {
   /** 当前用户 id。**现在只用于新建卡的 creator**：用户删掉了「我负责的/我创建的」两个筛选。 */
@@ -142,12 +169,21 @@ export function BoardPane({
   const toast = useToast()
   const dialog = useDialog()
   const [cards, setCards] = useState<BoardCard[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
+  const loadedRef = useRef(false)
+  const loadFailedRef = useRef(false)
+  const detailReturnRef = useRef<{ el: HTMLElement | null; cardId?: string }>({ el: null })
   /* 归档与回收站的总条目数（已结项 + 回收站），给左栏入口的角标用。
      这两份数据不在 `cards`（看板列）里，所以单独取、单独刷。 */
   const [archiveCount, setArchiveCount] = useState(0)
   /* 从归档打开的只读卡快照。归档卡不在 `cards`（看板列）里——`list()` 过滤了已结项 / 回收站，
      所以打开归档卡时用这份本地快照渲染 `BoardCardDetail`，不依赖看板列表。切走屏 / reload 时清掉。 */
   const [archiveCard, setArchiveCard] = useState<BoardCard | null>(null)
+  /* 已结项 + 回收站的卡列表。除了角标，还作为归类判定的底集：主进程数「有没有子卡」
+     看的是全量卡（含结项 / 回收站），渲染层只数 `list()` 会把只剩结项子卡的旧归类
+     误当成工作项画进列里（#51 兼容修复）。 */
+  const [archiveCards, setArchiveCards] = useState<BoardCard[]>([])
   /*
    * 新建卡落哪块板（「需求」/「Bug」）：初值 `req`，**随后跟随设置里的 `defaultKind`**。
    *
@@ -169,6 +205,16 @@ export function BoardPane({
     setKind(k)
   }, [])
   const [filters, setFilters] = useState<BoardFilters>(EMPTY_FILTERS)
+  /**
+   * 归类网格（归类看板）的搜索词。
+   *
+   * **与需求看板的 `filters.query` 分开两个词**：这两处搜的不是一类东西 —— 那边搜工作项
+   * （标题/评论/标签），这边搜**归类本身**。共用一个词会造成「在网格里搜了归类，切回四列
+   * 发现卡被筛没了」。以前网格压根没接搜索（`categoryQuery` 恒传空串），输入框打字没反应。
+   */
+  const [categoryQuery, setCategoryQuery] = useState('')
+  const [cancelledView, setCancelledView] = useState(false)
+  const [detailExpanded, setDetailExpanded] = useState(false)
   const [screenInner, setScreenInner] = useState<BoardScreen>(null)
   /* 受控优先：外壳层传了 `screen` 就用它（切 tab 不丢），否则用内部状态。 */
   const screen = screenProp !== undefined ? screenProp : screenInner
@@ -182,13 +228,24 @@ export function BoardPane({
    *  只记容器一个值会「返回后列内还是滚在下面」，所以要按列把纵向位置一起记下来。 */
   const scrollRef = useRef<{ left: number; cols: number[] }>({ left: 0, cols: [] })
   const boardRef = useRef<HTMLDivElement | null>(null)
+  const { workspaceRef, canInspect } = useBoardDetailLayout(sideCollapsed)
   const [creating, setCreating] = useState(false)
+  /**
+   * 「新建卡」这次是为谁建的：`null` = 普通新建；非空 = 建**这张卡的子卡**。
+   *
+   * 子卡在 `create` 时直接带 `parentId` 一次建完（主进程 `createCard` 允许草稿父卡，
+   * 子卡 `draft` 跟随父卡）；不再建完再调 `assignChild`——那条会拒绝草稿父卡。
+   */
+  const [creatingParentId, setCreatingParentId] = useState<string | null>(null)
 
-  /* 已展开子卡的父卡 id 集合。
-     **为什么放在这一层**：展开态是每张父卡各自的，且「切到详情再回来」要保住
-     （07 出屏的验收项之一）。放在 `BoardColumnView` 会随列重渲染丢失。
-     用 Set 而不是 Map：这里只关心开/关，不关心顺序。 */
+  /* 已展开归类的 id 集合。
+     ⚠️ **Deva-36 之后没有使用方**：列里不再画子卡折叠条（归类不进列、子卡自己进列），
+     `BoardCardChildren` 目前只在详情页被用到（那里不需要展开态）。
+     保留这份状态是因为「归类卡面上预览名下需求」是可预期会回来的需求；
+     下面用 `void` 显式消费一次，让 `noUnusedLocals` 不误报成死代码。 */
   const [openKids, setOpenKids] = useState<Set<string>>(() => new Set())
+  void openKids
+  void setOpenKids
   /* ── 详情页页签：**按卡各自记忆**（`Map<cardId, tab>`）─────────────────
    *
    * 为什么放在这一层：从卡详情进「提交详情」（`screen.kind === 'commit'`）时
@@ -211,14 +268,21 @@ export function BoardPane({
    * 跨重启恢复会让用户「不知道为什么自己在半路」。关窗即丢是刻意的。
    *
    * 用 state 而不是 ref：页签变化要驱动重渲染（详情页是受控的）。
-   * 没记录过的卡走下面的 `detailTabOf` 默认给「描述」。 */
+   * 没记录过的卡按类型给默认：需求给「概览」，归类给「子卡」（归类主视图）。 */
   const [detailTabs, setDetailTabs] = useState<Map<string, BoardCardTab>>(() => new Map())
-  /* 没记录过的卡：已结项卡默认落「结项」，其余默认「描述」。
-     防一条：已重开的卡若还记着「结项」页签——这里再兜一次，避免落到不存在的页签。 */
-  const detailTabOf = (cardId: string, closed: boolean): BoardCardTab => {
+  /* 没记录过的卡：已结项需求默认落「结项」，未结项需求默认「概览」，归类默认「子卡」。
+     防两条：已重开的卡若还记着「结项」页签，这里兜回「概览」；
+     归类记住不支持的旧页签时也兜回「子卡」。 */
+  const detailTabOf = (cardId: string, closed: boolean, category = false): BoardCardTab => {
     const remembered = detailTabs.get(cardId)
+    if (category) {
+      const categoryTabs: BoardCardTab[] = ['kids', 'desc', 'decisions', 'activity', 'comments']
+      if (remembered === undefined || !categoryTabs.includes(remembered)) return 'kids'
+      return remembered
+    }
     if (remembered === undefined) return closed ? 'closeout' : 'desc'
     if (!closed && remembered === 'closeout') return 'desc'
+    if (remembered === 'features' || remembered === 'kids') return closed ? 'closeout' : 'desc'
     return remembered
   }
   const setDetailTab = useCallback((cardId: string, tab: BoardCardTab) => {
@@ -230,18 +294,23 @@ export function BoardPane({
       return next
     })
   }, [])
-  const toggleKids = useCallback((parentId: string) => {
-    setOpenKids((prev) => {
-      const next = new Set(prev)
-      if (next.has(parentId)) next.delete(parentId)
-      else next.add(parentId)
-      return next
-    })
-  }, [])
 
   const reload = useCallback(async () => {
-    const list = await boardApi().list()
-    setCards(list)
+    /* 首次加载，以及失败后的重试，都要明确给出加载态；已有列表的后台刷新不闪回骨架。 */
+    if (!loadedRef.current || loadFailedRef.current) setLoading(true)
+    try {
+      const list = await boardApi().list()
+      loadedRef.current = true
+      loadFailedRef.current = false
+      setLoadError(false)
+      setCards(list)
+    } catch {
+      /* 主列表失败不能伪装成「恰好没有卡」：保留当前项目与筛选状态，进入错误态等待重试。 */
+      loadFailedRef.current = true
+      setLoadError(true)
+    } finally {
+      setLoading(false)
+    }
     /* 顺带刷归档角标：已结项 + 回收站，走真通道（`taskboard:closed` / `taskboard:trash`）。
        读失败就保持原值（角标不是关键路径，失败静默——但**不再恒为 0**：通道已接，
        三种情况是真实数量、真实数量、读失败保持旧值）。 */
@@ -250,6 +319,7 @@ export function BoardPane({
         boardApi().listClosed(),
         boardApi().listTrash()
       ])
+      setArchiveCards([...closed, ...trash])
       setArchiveCount(closed.length + trash.length)
     } catch {
       /* 读失败保持原值，不把角标清零（清零会假装「没有归档卡」）。 */
@@ -258,14 +328,94 @@ export function BoardPane({
 
   useEffect(() => {
     void reload()
-    /* 广播带全量卡，直接整体替换（不拼增量）。 */
-    return boardApi().onChanged((list) => setCards(list))
+    /* 广播带全量卡，直接整体替换（不拼增量）。广播到达也意味着连接恢复，清掉错误态。 */
+    return boardApi().onChanged((list) => {
+      loadedRef.current = true
+      loadFailedRef.current = false
+      setLoadError(false)
+      setLoading(false)
+      setCards(list)
+    })
   }, [reload])
+
+  /* 进出详情（含提交、归档详情）时还焦到触发卡；宽窗检查栏与窄窗完整详情共用这套记法。 */
+  const inDetailStage =
+    screen?.kind === 'detail' || screen?.kind === 'commit' || screen?.kind === 'archiveDetail'
+  const wasInDetailStage = useRef(false)
+  useEffect(() => {
+    const was = wasInDetailStage.current
+    wasInDetailStage.current = inDetailStage
+    if (!was || inDetailStage) return
+    const ret = detailReturnRef.current
+    detailReturnRef.current = { el: null }
+    if (!ret.el && !ret.cardId) return
+    /* 归档列表是异步取数的：返回时目标行可能过几帧才挂回 DOM。
+       目标没找到且焦点仍在 body 时短轮询，最多 1 秒；用户已经焦点到别处就停手。 */
+    let timer: number | undefined
+    let tries = 0
+    const attempt = (): void => {
+      let target = ret.el && ret.el.isConnected ? ret.el : null
+      if (!target && ret.cardId) {
+        target = document.querySelector<HTMLElement>(`[data-board-card="${CSS.escape(ret.cardId)}"]`)
+      }
+      if (target) {
+        focusDetailTrigger(target)
+        return
+      }
+      if (tries++ >= 20) return
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      timer = window.setTimeout(attempt, 50)
+    }
+    attempt()
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [inDetailStage])
+
+  /* 归档只读详情是独立整页，不走 BoardWorkspace 的详情容器；进入时也把焦点送进返回按钮。 */
+  const archiveDetailKey = screen?.kind === 'archiveDetail' && archiveCard ? screen.cardId : null
+  useEffect(() => {
+    if (!archiveDetailKey) return
+    const raf = requestAnimationFrame(() => {
+      const root = document.querySelector<HTMLElement>('.bd__detailwrap')
+      if (!root) return
+      const target =
+        root.querySelector<HTMLElement>('.bd__backbtn:not([disabled])') ??
+        root.querySelector<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), [tabindex]') ??
+        root
+      target.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [archiveDetailKey])
+
+  const rememberDetailTrigger = useCallback((cardId?: string) => {
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const card = active?.closest<HTMLElement>('[data-board-card], .bd-archive__rowmain') ?? null
+    if (active && active !== document.body && card) {
+      detailReturnRef.current = {
+        el: active.matches(DETAIL_FOCUSABLE) ? active : card,
+        cardId: card.getAttribute('data-board-card') ?? cardId
+      }
+      return
+    }
+    if (cardId) {
+      const cardByAttr = document.querySelector<HTMLElement>(`[data-board-card="${CSS.escape(cardId)}"]`)
+      if (cardByAttr) {
+        detailReturnRef.current = { el: cardByAttr, cardId }
+        return
+      }
+    }
+    if (active && active !== document.body) {
+      detailReturnRef.current = { el: active, cardId }
+    }
+  }, [])
 
   /* 离开归档详情屏就丢掉本地卡快照：它只为那一屏服务，留着会在切到别的屏时误用。
      切到非 archiveDetail 的任何屏（含归档列表本身）都清。 */
   useEffect(() => {
     if (screen?.kind !== 'archiveDetail') setArchiveCard(null)
+    setDetailExpanded(false)
   }, [screen])
 
   /* 设置由 `board-settings.ts` 统一持有：看板主屏与设置弹窗里的看板分区读同一份值，
@@ -286,10 +436,15 @@ export function BoardPane({
     setKind(settings.defaultKind)
   }, [settings.defaultKind])
 
-  /* 多项目：项目列表与当前选中的项目。
-     ⚠️ 主进程的项目读写**还没实现**（协议类型本轮才补上）。所以这里拿到的
-     大概率只有默认项目；接实现是下一步。界面结构先按多项目排好，不然后面还要重排左栏。 */
-  const { projects, currentId: currentProjectId, reload: reloadProjects, pick: pickProject } = useBoardProjects()
+  /* 多项目：项目列表与当前选中的项目。主进程零项目时 hook 给一个虚拟占位
+     （`isVirtualDefault = true`），只用于选择器展示；建卡时不能把这个占位 id 传下去。 */
+  const {
+    projects,
+    currentId: currentProjectId,
+    isVirtualDefault,
+    reload: reloadProjects,
+    pick: pickProject
+  } = useBoardProjects()
   const [managingProjects, setManagingProjects] = useState(false)
 
   /** 边界：开关把草稿藏起来时，正勾着「只看草稿」的用户会被丢在一个恒空的屏上。
@@ -298,40 +453,95 @@ export function BoardPane({
     if (!settings.showDrafts) setFilters((f) => (f.drafts ? { ...f, drafts: false } : f))
   }, [settings.showDrafts])
 
-  /** 把写操作的结果落实到界面：`write-failed` 也要用带回来的卡刷新 + 提示未存盘。 */
+  /** 把写操作的结果落实到界面：`write-failed` 也要用带回来的卡刷新 + 提示未存盘。
+   *
+   *  **拒绝理由优先用后端给的那句话**（`BoardWriteResult.message`）：主进程的拒绝文案是
+   *  按场景写的（「只能在『实现中』结项（当前在『待澄清』）」「还有 2 张子卡未完成（#71 等）」），
+   *  比 `failKey` 那条通用兜底有用得多——用户看了要知道下一步该做什么。
+   *  `failKey` 只在后端没给话时兜底（`not-found` 之外的罕见路径）。
+   *
+   *  `write-failed` 也返回 `false`：内存已改但没存盘，调用方不该再弹成功提示
+   *  （否则同一次操作会出现「警告 + 成功」两条 toast）。 */
   const applyWrite = useCallback(
-    (r: { ok: boolean; card?: unknown; reason?: string }, failKey: string): boolean => {
+    (
+      r: { ok: boolean; card?: unknown; reason?: string; message?: string },
+      failKey: string
+    ): boolean => {
       if (r.ok) {
         void reload()
         return true
       }
       if (r.reason === 'write-failed' && r.card) {
         void reload()
-        toast.show({ variant: 'warning', message: t('cf.board.confirmFailed') })
-        return true
+        toast.show({
+          variant: 'warning',
+          message: r.message?.trim() ? r.message : t('cf.board.confirmFailed')
+        })
+        return false
       }
-      toast.show({ variant: 'error', message: t(failKey) })
+      /* `conflict` 不是「你操作错了」，是「状态已变」——语气用 warning，与「撤销过期」一致。 */
+      toast.show({
+        variant: r.reason === 'conflict' ? 'warning' : 'error',
+        message: r.message?.trim() ? r.message : t(failKey)
+      })
       return false
     },
     [reload, t, toast]
   )
 
-  /* 基础集合：本板 + 全局「草稿卡是否显示」。
-     ⚠️ 子卡（`parentId` 非空）**不算这张板上的卡** —— 它只通过父卡的展开态出现。
-     不过滤的话列头计数、整板空态、筛选候选数都会把子卡算进去（「这张板 1 张卡」
-     实际是 1 张父卡 + 4 块子卡，读起来就是错的）。 */
+  /** 写调用统一兜底：结果走 `applyWrite`，IPC reject 也弹同口径错误 toast，不再静默 reject。 */
+  const applyWriteAsync = useCallback(
+    async (
+      write: () => Promise<{ ok: boolean; card?: unknown; reason?: string; message?: string }>,
+      failKey: string
+    ): Promise<boolean> => {
+      try {
+        return applyWrite(await write(), failKey)
+      } catch {
+        toast.show({ variant: 'error', message: t(failKey) })
+        return false
+      }
+    },
+    [applyWrite, t, toast]
+  )
+
+  /* 基础集合：本板 + 全局「草稿卡是否显示」。 */
+  /**
+   * **按项目**过滤后的全量卡（`list()` 返回全部项目的卡，不过滤的话切项目列表不变）。
+   * 协议约定：卡没有 `projectId` 就当默认项目（见 `board.ts` 的 `cardsOfProject`）。
+   *
+   * 两处「底集」都从它出发，各只加一层过滤：
+   * - `sameBoardCards`（+ `kind`）→ 列与筛选看的内容
+   * - `projectCards` 本身 → 归类的判定与计数（**不受 `kind`、草稿开关、筛选影响**）
+   */
+  const projectCards = useMemo(
+    () => cards.filter((c) => (c.projectId ?? 'default') === currentProjectId),
+    [cards, currentProjectId]
+  )
+
+  /* 归类判定底集：本项目的活卡 + 已结项 / 回收站卡（#51 与主进程 `allCards()` 同口径）。
+     只看 `list()` 的话，「子卡都结项 / 进回收站了」的旧归类会被判成没有子卡的有效类型 item，
+     直接画进它原来那一列；主进程仍当它是归类，两边列布局对不上。
+     归档快照 `archiveCard` 也要并进来（它是从归档单独取的，可能不在 archiveCards 里）。 */
+  const catalogCards = useMemo(() => {
+    const archived = archiveCards.filter((c) => (c.projectId ?? 'default') === currentProjectId)
+    const base = [...projectCards, ...archived]
+    if (archiveCard && !base.some((c) => c.id === archiveCard.id)) base.push(archiveCard)
+    return base
+  }, [projectCards, archiveCards, archiveCard, currentProjectId])
+
+  /** 本板（+ 当前需求/Bug）的卡：列里能出现的东西。 */
+  const sameBoardCards = useMemo(
+    () => projectCards.filter((c) => c.kind === kind),
+    [projectCards, kind]
+  )
+
+  /* **子卡也是需求、也进列**（Deva-36）：以前 `!c.parentId` 把子卡挡在外面，
+     子卡只能藏在父卡的折叠条里；现在父子都是独立卡片、都在列里推进，
+     所以这里不再按 `parentId` 过滤。「不进列」这件事改由下面的 `byColumn` 按**归类**判。 */
   const mine = useMemo(
-    () =>
-      cards.filter(
-        (c) =>
-          c.kind === kind &&
-          !c.parentId &&
-          (settings.showDrafts || !c.draft) &&
-          /* **按当前项目过滤**：`list()` 返回全部项目的卡，不过滤的话切项目列表不变。
-             协议约定：卡没有 `projectId` 就当默认项目（见 `board.ts` 的 `cardsOfProject`）。 */
-          (c.projectId ?? 'default') === currentProjectId
-      ),
-    [cards, kind, settings.showDrafts, currentProjectId]
+    () => sameBoardCards.filter((c) => settings.showDrafts || !c.draft),
+    [sameBoardCards, settings.showDrafts]
   )
 
   /* 「现在」只在挂载/换板时取一次，不放进 render：每次 render 取一次 Date.now()
@@ -363,25 +573,46 @@ export function BoardPane({
     [mine, filters, now]
   )
 
-  /** 有任何筛选条件生效时为真——决定空态说「这个筛选下没有」还是「这张板还没有卡」。 */
-  const filtering =
-    filters.drafts || filters.missing !== null || filters.stale > 0 || filters.query.trim() !== ''
+  /**
+   * 归类 = 有效类型为 `'category'` 且与当前看板**同一 kind**（Deva-36 第十四批 + 十六批补）。
+   * 归类**不进列**：它是「装需求的口袋」，自己不处在任何工作流阶段上。左栏单列一组，
+   * 点开看它名下的需求。
+   *
+   * **kind 必须一起过滤**：同一块界面里不能有两套规则 —— 需求/Bug 切换对需求有效、
+   * 对归类无效的话，用户在 Bug 板下看到需求板的归类，只会以为筛选坏了。
+   * 左栏归类组与归类看板网格都用这一个数组，改一处两边同时生效。
+   *
+   * 判定底集是 `projectCards`（只按项目过滤），不跟搜索/停滞/缺失/草稿走：那些是
+   * 「这块工作里看什么」，归类是「去哪块工作」，所以搜索词不该让归类从左栏消失。
+   * 身份是字段、不是派生值，子卡被全部移走也不会让归类掉回列里。
+   */
+  const categories = useMemo(
+    () => projectCards.filter((c) => isCategory(c, hasChildren(c, catalogCards)) && c.kind === kind),
+    [projectCards, catalogCards, kind]
+  )
 
   const byColumn = useMemo(() => {
     const map = {} as Record<RendererColumn, BoardCard[]>
     for (const col of RENDERER_COLUMN_ORDER) map[col] = []
-    /* ⚠️ 子卡**不进列分组**（B1）。`visible` 里同时有父子，直接按 card.column push
-       会让子卡散到各列、父卡下面根本没有它们。这里按 parentId 分流：
-       只把父卡（parentId 为空）放进列，子卡另外建索引挂给父卡。
-       注意 `visible` 本身**不能**过滤掉子卡 —— 子卡的搜索/筛选要作用于父卡的展开态。 */
-    for (const c of visible) if (!c.parentId) map[c.column as RendererColumn]?.push(c)
+    /* 列里只放**工作项**（有效类型不是归类）：子卡与独立卡都算工作项，
+       归类**永远**不进列（Deva-36 第十四批）。老数据缺 `cardType` 时由
+       `effectiveCardType` 按有无子卡推断，显式标了归类的卡移空也还是归类。 */
+    for (const c of visible) {
+      if (isCategory(c, hasChildren(c, catalogCards))) continue
+      map[c.column as RendererColumn]?.push(c)
+    }
     return map
-  }, [visible])
+  }, [visible, catalogCards])
 
-  /** 父卡 id → 它的子卡（按 childOrder，缺省回落 seq）。只算父卡下的，不管筛选。 */
+  /**
+   * 归类 id → 它的子卡（按 childOrder，缺省回落 seq）。只算归类下的，不管筛选。
+   *
+   * 从 `projectCards` 建（**不受需求/Bug、草稿开关影响**）：左栏那个 `N/M` 是这张归类
+   * 「整体做到哪了」，切需求/Bug 时数字不该跟着跳。展示侧的筛选（`visible`）不影响它。
+   */
   const childrenOf = useMemo(() => {
     const map = new Map<string, BoardCard[]>()
-    for (const c of cards) {
+    for (const c of projectCards) {
       if (!c.parentId) continue
       const list = map.get(c.parentId)
       if (list) list.push(c)
@@ -391,7 +622,114 @@ export function BoardPane({
       list.sort((a, b) => (a.childOrder ?? a.seq) - (b.childOrder ?? b.seq))
     }
     return map
-  }, [cards])
+  }, [projectCards])
+
+  /**
+   * 子卡 id → 它所属的归类（父卡）。卡面 / 详情页头部的「↳ 属于 #7 …」读它。
+   *
+   * 从 `mine` 建（不是 `cards`）：父卡被筛掉 / 属于别的板时，子卡上不该出现
+   * 一条指向看不见的卡的链接。找不到时那份 map 里就没有这个键，卡面整行不渲染。
+   */
+  const parentsOf = useMemo(() => {
+    const byId = new Map(mine.map((c) => [c.id, c]))
+    const map = new Map<string, BoardCard>()
+    for (const c of mine) {
+      if (!c.parentId) continue
+      const p = byId.get(c.parentId)
+      if (p) map.set(c.id, p)
+    }
+    return map
+  }, [mine])
+
+  /**
+   * 「当前在看哪张归类的看板视图」——`null` = 四列看板（不是任何一张归类）。
+   *
+   * **注意它不等于「左栏高亮的那张归类」**：第十五批起点左栏是进归类**详情页**，
+   * 那一步不改这个状态（详情页整屏替换看板，不需要它）；左栏高亮另算，
+   * 看的是「详情页打开的是哪张归类」或「归类视图是谁」。见下方 `currentCategoryId`。
+   *
+   * **选中项被删 / 换项目后自动失效**：`openCategory` 由 `categories` 现查，
+   * 卡片列表里没有它时它就是 `undefined`，渲染退回四列。不在 effect 里清状态 ——
+   * 那会多一帧「归类视图 + 空标题」。状态本身留着无所谓：同一个 id 又回来时自动恢复。
+   */
+  const [categoryId, setCategoryId] = useState<string | null>(null)
+  /**
+   * 主区在看哪一种板：**需求看板**（四列）还是**归类看板**（归类卡片网格）。
+   *
+   * 第十六批：左栏归类组只能显示「名字 + N/M」，用户要看「都有哪些归类、各自是什么」，
+   * 于是主区多这一层视图切换（左栏照旧当导航）。它与 `categoryId` 是两个维度：
+   * 还没进具体归类（`categoryId === null`）时才谈得上「看哪种板」；
+   * 进了归类视图就该显示那张归类名下的需求，不显示这一行 tab（用户第 6 条验收）。
+   */
+  const [boardView, setBoardView] = useState<'items' | 'categories'>('items')
+  const openCategory = useMemo(
+    () => (categoryId ? (categories.find((c) => c.id === categoryId) ?? null) : null),
+    [categoryId, categories]
+  )
+
+  /**
+   * 归类视图里显示的卡：**这张归类名下的全部需求**（已按筛选过滤）。
+   *
+   * 与四列视图取的是同一个 `visible`，只多一个「parentId === 归类」的条件 ——
+   * 筛选、搜索、草稿开关在两个视图里口径完全一致，不会「列里筛掉了、归类里还在」。
+   */
+  const categoryItems = useMemo(
+    () => (openCategory ? visible.filter((c) => c.parentId === openCategory.id) : []),
+    [openCategory, visible]
+  )
+
+  /**
+   * 这张归类在**当前需求/Bug 下**有没有子卡。
+   *
+   * 与 `categoryItems.length === 0` 不是一回事：`categoryItems` 还叠了搜索/草稿/停滞筛选，
+   * 它为 0 可能是「筛掉了」，也可能是「这个类型本来就没有」。空态文案要分开说，
+   * 否则用户切到 Bug 点开一个只有需求的归类，会以为自己的东西没了。
+   */
+  const openCategoryHasKindKids = useMemo(() => {
+    if (!openCategory) return false
+    return (childrenOf.get(openCategory.id) ?? []).some((k) => k.kind === kind)
+  }, [openCategory, childrenOf, kind])
+
+  /**
+   * 这张归类名下**一张子卡都没有**（不分需求 / Bug）。
+   *
+   * 空视图有三种来路，必须分开说：① 有本类型子卡但被搜索 / 筛选挡住了（清筛选）；
+   * ② 只有另一个类型的子卡（切一下页签就能看到）；③ 这张归类还没拆，一张都没有
+   * （要去添加子卡）。②③ 都满足「本类型没有」，但给的建议正好相反 ——
+   * 一律说「切回另一个类型看看」，空归类里切两次页签还是空的。
+   */
+  const openCategoryHasAnyKids = useMemo(
+    () => (openCategory ? (childrenOf.get(openCategory.id) ?? []).length > 0 : false),
+    [openCategory, childrenOf]
+  )
+
+  /**
+   * 归类视图喂给列区的卡：这张归类名下、已过筛选的工作项。
+   *
+   * 与四列视图的 `byColumn` 只在**数据源**上不同（`categoryItems` vs `visible`），
+   * 列、卡、拖放、空态全部复用 `BoardWorkspace` 那一套 —— 不另造一份「归类里的列」。
+   * 以前主区的归类视图直接拿 `byColumn`：进了归类还是显示全部列的全部卡，
+   * 只有面包屑知道自己在归类里。
+   */
+  const workspaceCards = useMemo(() => {
+    if (!openCategory) return byColumn
+    const map = {} as Record<RendererColumn, BoardCard[]>
+    for (const col of RENDERER_COLUMN_ORDER) map[col] = []
+    for (const c of categoryItems) map[c.column as RendererColumn]?.push(c)
+    return map
+  }, [openCategory, byColumn, categoryItems])
+
+  /**
+   * 归类网格里显示的归类：叠加搜索词后的子集。
+   * 搜索**只影响展示子集**；左栏与归类的 `N/M` 进度仍按未筛选的归类与子卡算。
+   */
+  const categoryMatches = useMemo(
+    () =>
+      categoryQuery.trim() === ''
+        ? categories
+        : categories.filter((c) => matchesQuery(c, categoryQuery)),
+    [categories, categoryQuery]
+  )
 
   /* 空列一律与有卡的列**等宽**，不按「空了几列」分档处理。
    *
@@ -412,15 +750,19 @@ export function BoardPane({
         ? (archiveCard ?? undefined)
         : undefined
 
-  /* 这三屏整页替换看板、自己不占第二列（见 `renderDetail` 的 `.bd` 跨列）。上报给外壳：
-     `--cf-side` 归零、拖侧栏手柄卸下。依赖 `openCard` 是因为卡被删后屏会退回看板列表，
-     那一刻已经不是全宽了。归档视图同样整页替换（无 openCard），单列进 `fullWidth`。 */
+  const fullDetail = screen?.kind === 'detail' && openCard !== undefined &&
+    (detailExpanded || !canInspect || isCategory(openCard, hasChildren(openCard, catalogCards)))
+  /* 停在某张卡的详情页，而这张卡被外部 IPC / 另一窗口 / AI 会话结项（或删除）后，
+     它会从 `cards` 里消失。等首屏加载完确认找不到时退回列表，避免整屏空白。
+     不能在渲染阶段直接 setScreen，所以放到 effect 里。 */
+  useEffect(() => {
+    if (loading || screen?.kind !== 'detail' || openCard) return
+    setScreen(null)
+  }, [loading, openCard, screen, setScreen])
+  /* 检查栏保留导航，只有完整详情、提交与归档占满主区；与外壳第二列及拖动手柄同步。 */
   const fullWidth =
-    screen?.kind === 'archive' ||
-    (openCard !== undefined &&
-      (screen?.kind === 'detail' ||
-        screen?.kind === 'commit' ||
-        screen?.kind === 'archiveDetail'))
+    fullDetail || screen?.kind === 'archive' ||
+    (openCard !== undefined && (screen?.kind === 'commit' || screen?.kind === 'archiveDetail'))
   useEffect(() => {
     onFullWidthChange?.(fullWidth)
   }, [fullWidth, onFullWidthChange])
@@ -432,22 +774,56 @@ export function BoardPane({
    * `fromParentId` 只在「从父卡的子项里点子卡」时传 —— 见 `BoardScreen` 上那段说明。
    * 从看板列表直接点卡不传，返回回到列表。
    *
-   * `tab` 是**这次进入**的落点页签，默认「描述」。显式指定（不靠 `detailTabOf` 的残留记忆）：
-   * 否则一张卡先被「点评论数」深链到「评论」、返回后再点它标题，会因为 Map 里还记着 comments
-   * 而错误地又停在「评论」——普通打开必须落默认页签。 */
-  const goDetail = (id: string, fromParentId?: string, tab: BoardCardTab = 'desc'): void => {
+   * `tab` 是**这次进入**的落点页签，缺省按卡类型决定：需求落「概览」、归类落「子卡」。
+   * 显式指定（不靠 `detailTabOf` 的残留记忆）：否则一张卡先被「点评论数」深链到「评论」、
+   * 返回后再点它标题，会因为 Map 里还记着 comments 而错误地又停在「评论」——普通打开必须落默认页签。 */
+  const goDetail = (id: string, fromParentId?: string, tab?: BoardCardTab): void => {
     const el = boardRef.current
     scrollRef.current = {
       left: el?.scrollLeft ?? 0,
       cols: [...(el?.querySelectorAll('.bd__colbody__scroller') ?? [])].map((c) => c.scrollTop)
     }
-    setDetailTab(id, tab)
+    const target = cards.find((c) => c.id === id)
+    const landingTab: BoardCardTab =
+      tab ?? (target && isCategory(target, hasChildren(target, catalogCards)) ? 'kids' : 'desc')
+    /* 父卡里点子卡属于详情内部下钻，保留最初触发详情的那张卡用于最终返回还焦。 */
+    if (!fromParentId) rememberDetailTrigger(id)
+    setDetailTab(id, landingTab)
     setScreen({ kind: 'detail', cardId: id, fromParentId })
   }
   /* 点卡面「评论数」：打开详情并直达「评论」页签。其余打开路径走 `goDetail` 的默认 tab = desc。 */
   const goDetailComments = (id: string): void => {
     goDetail(id, undefined, 'comments')
   }
+  /**
+   * 退出归类筛选：回**全部四列**（第二十批）。
+   *
+   * 两处共用这一个动作：面包屑「‹ 全部看板」、左栏「全部」那一项。
+   * 三件事必须一起做 —— 清 `categoryId`、视图回到需求看板（否则 tab 高亮与内容对不上）、
+   * 还原滚动位置（`backToBoard` 里做）。少做一样就会留下「看着退出了、其实还在筛」的状态，
+   * 那正是上一版打转的原因。
+   */
+  /**
+   * 清掉三个**工作项**筛选（停滞 / 缺失 / 草稿），**搜索词不动**。
+   *
+   * 只给「切到归类卡片网格」用（第二十一批）。为什么必须清：
+   * 那一屏把「更多 ∨」与 FilterPanel 藏了（`hideWorkFilters`），筛选却还在生效 ——
+   * 左栏「筛选」小标题上挂着 `筛选 ②` 却没有任何地方可点，切回需求看板时卡还少着，
+   * 用户读成「卡丢了」（原话：「切换看板，我发现筛选没有重置，数字还标着呢」）。
+   * 搜索词留着：搜归类标题是有意义的，且它写在搜索框里、用户看得见。
+   */
+  const resetWorkFilters = (): void => {
+    setFilters((f) =>
+      f.stale === 0 && f.missing === null && !f.drafts ? f : { ...f, stale: 0, missing: null, drafts: false }
+    )
+  }
+
+  const exitCategoryFilter = (): void => {
+    setCategoryId(null)
+    setBoardView('items')
+    backToBoard()
+  }
+
   const backToBoard = (): void => {
     setScreen(null)
     /* 子屏整页替换看板，看板重新挂载时滚动位置为 0；用记录值还原。
@@ -470,6 +846,19 @@ export function BoardPane({
        **注意不要在这里调 `confirmDraft`**：那是「草稿原地转正，列不动」，
        拿它当「认可这次移动」既不会真的改列、语义也串了（上一轮遗留的写法）。 */
     const dragged = isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
+    const moved = cards.find((c) => c.id === cardId)
+    const fromIdx = moved ? BOARD_COLUMN_ORDER.indexOf(moved.column as BoardColumn) : -1
+    const toIdx = BOARD_COLUMN_ORDER.indexOf(column as BoardColumn)
+    if (moved && fromIdx >= 0 && toIdx > fromIdx) {
+      /* 向前改列先过证据门（#51）：门齐继续普通 setColumn；门缺弹缺口确认，确认后强推。 */
+      const outcome = await reviewAdvanceGate({
+        deps: { t, dialog, toast, applyWrite },
+        cardId,
+        to: column as BoardColumn,
+        dragged
+      })
+      if (outcome !== 'proceed') return
+    }
     const r = await boardApi().setColumn(cardId, column as BoardColumn, dragged)
     applyWrite(r, 'cf.board.setColumnFailed')
   }
@@ -499,7 +888,7 @@ export function BoardPane({
    *  走 `update({ dragged: false })` 而不是新造一个后端动作——清一个标记不需要新通道。 */
   async function confirmColumn(cardId: string): Promise<void> {
     const r = await boardApi().update({ id: cardId, dragged: false })
-    if (applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')) {
+    if (applyWrite(r as { ok: boolean; card?: unknown; reason?: string; message?: string }, 'cf.board.confirmFailed')) {
       toast.show({ variant: 'success', message: t('cf.board.columnConfirmed') })
     }
   }
@@ -525,6 +914,14 @@ export function BoardPane({
       ...(card.enteredColumnAt !== undefined ? { enteredColumnAt: card.enteredColumnAt } : {}),
       ...(card.dragged !== undefined ? { dragged: card.dragged } : {})
     }
+    /* 卡面推进也先过证据门：缺口弹出逐门说明，强推成功后直接返回（已在 helper 里写板 + 提示）。 */
+    const gateOutcome = await reviewAdvanceGate({
+      deps: { t, dialog, toast, applyWrite },
+      cardId,
+      to: next,
+      dragged: false
+    })
+    if (gateOutcome !== 'proceed') return
     const r = await boardApi().setColumn(cardId, next, false)
     /* 手动推进不是「拖拽」，所以 `dragged` 传 false：卡是被正常推下去的，不该带「未确认」标记。 */
     if (!applyWrite(r, 'cf.board.setColumnFailed')) return
@@ -569,7 +966,7 @@ export function BoardPane({
    */
   async function trashCard(cardId: string): Promise<void> {
     const r = await boardApi().remove(cardId)
-    if (!applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')) return
+    if (!applyWrite(r as { ok: boolean; card?: unknown; reason?: string; message?: string }, 'cf.board.confirmFailed')) return
     /* 退回看板：卡已从列里消失，停在详情页会看到一张「已不存在」的卡。 */
     setScreen(null)
     try {
@@ -669,7 +1066,7 @@ export function BoardPane({
       body,
       ...(parentId ? { parentId } : {})
     })
-    if (applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')) {
+    if (applyWrite(r as { ok: boolean; card?: unknown; reason?: string; message?: string }, 'cf.board.confirmFailed')) {
       toast.show({ variant: 'success', message: t('cf.board.commentAdded') })
     }
   }
@@ -677,7 +1074,7 @@ export function BoardPane({
   /** 标记 / 取消标记一条一级评论已解决（二级不承载解决状态，服务层会拒）。 */
   async function resolveComment(cardId: string, commentId: string, resolved: boolean): Promise<void> {
     const r = await boardApi().setCommentResolved(cardId, commentId, resolved)
-    applyWrite(r as { ok: boolean; card?: unknown; reason?: string }, 'cf.board.confirmFailed')
+    applyWrite(r as { ok: boolean; card?: unknown; reason?: string; message?: string }, 'cf.board.confirmFailed')
   }
 
   /**
@@ -686,7 +1083,217 @@ export function BoardPane({
    */
   const writeDeps = { t, toast, reload }
 
-  /** 改决策状态（确认 / 驳回 / 重新考虑 / 恢复）。失败弹错，列表由 `reload()` 刷新。
+  /**
+   * 改子卡状态（未开始 / 进行中 / 已完成 / 已废弃）。入口在**归类详情页的「子卡」页签**每一行。
+   *
+   * 走 `boardApi().childState`（`{ cardId, state }`）。调用成功后 `reload()` 会重拉全量卡，
+   * 而归类进度（已交付 / 已取消 / 总数）是**现算的派生值**（`categoryProgress`），所以左栏、标题条、详情页头部
+   * 三处会一起变——不需要在这里手工更新任何一个计数。
+   *
+   * 拒绝理由照用后端那句（「这张子卡已搁置，先解冻再改状态」），不换成通用文案。
+   */
+  async function setKidState(kidId: string, state: BoardKidState): Promise<void> {
+    await applyWriteAsync(
+      () => boardWindowApi().childState({ cardId: kidId, state }),
+      'cf.board.kidStateFailed'
+    )
+  }
+
+  /** 搁置 / 解冻一张子卡。`childState` 不动（「原状态」读它得来，不另存快照）。 */
+  async function setKidShelved(kidId: string, shelved: boolean): Promise<void> {
+    await applyWriteAsync(
+      () => boardWindowApi().childState({ cardId: kidId, shelved }),
+      'cf.board.kidStateFailed'
+    )
+  }
+
+  /**
+   * 把一张卡挂到某个归类下（拖进归类视图 = 改 `parentId`）。
+   *
+   * 成功提示带归类名与卡号，让用户确认「落到了哪儿」；失败用后端那句话
+   * （「这张卡自己名下有子卡，不能再挂到别的归类下」这类都说得很具体）。
+   *
+   * `column` 有值时**先换列、再改归属**：
+   * - 顺序不能反。`setColumn` 会拒掉不该发生的移动（草稿卡、归类卡、已结项…），
+   *   先改归属再换列的话，列被拒时归属已经写进去了——卡「归了这个归类、却还在原来那一列」，
+   *   用户看到的是一句「已归到 #N」+ 卡没动，比直接报错更糟（实测踩过）。
+   * - 列换失败就**整件事停下**，用列那句话报错：这一拖是「归到这儿并放到这一列」一个动作，
+   *   只做一半不如不做，让用户看清原因再重拖。
+   */
+  async function assignToCategory(
+    cardId: string,
+    parentId: string,
+    column?: RendererColumn | null
+  ): Promise<void> {
+    const parent = cards.find((c) => c.id === parentId)
+    const moved = cards.find((c) => c.id === cardId)
+    if (column && moved && moved.column !== column) {
+      const dragged = isCancelColumn(column) ? false : !(settings.autoConfirm && isLastColumn(column))
+      const fromIdx = BOARD_COLUMN_ORDER.indexOf(moved.column as BoardColumn)
+      const toIdx = BOARD_COLUMN_ORDER.indexOf(column as BoardColumn)
+      let proceed = true
+      if (fromIdx >= 0 && toIdx > fromIdx) {
+        const outcome = await reviewAdvanceGate({
+          deps: { t, dialog, toast, applyWrite },
+          cardId,
+          to: column as BoardColumn,
+          dragged
+        })
+        if (outcome === 'stop') return
+        /* 'forced' 已经由 helper 完成改列，后面只剩挂归类；'proceed' 还要走普通 setColumn。 */
+        proceed = outcome === 'proceed'
+      }
+      if (proceed) {
+        const ok = await applyWriteAsync(
+          () => boardApi().setColumn(cardId, column as BoardColumn, dragged),
+          'cf.board.setColumnFailed'
+        )
+        if (!ok) return
+      }
+    }
+    const ok = await applyWriteAsync(
+      () => boardWindowApi().assignChild({ cardId, parentId }),
+      'cf.board.assignFailed'
+    )
+    if (!ok) return
+    toast.show({
+      variant: 'success',
+      message: fill(t('cf.board.assignDone'), {
+        seq: String(parent?.seq ?? ''),
+        title: parent?.title ?? ''
+      })
+    })
+  }
+
+  /**
+   * 把一张子卡**移出归类**（`parentId` 置空 = 变回独立需求）。
+   *
+   * 与 `assignToCategory` 走同一个接口（`assignChild`），只是 `parentId: null`。
+   * **不改 `draft`**：子卡的草稿是从归类继承来的，摘出只表示「不再属于这个归类」，
+   * 不是「这张卡成立」——转正是人的动作（`confirmDraft`）。
+   * 两个入口都走这里：卡面 ⋯ 菜单、详情页「归属」行的 `×`。
+   */
+  async function detachFromCategory(cardId: string): Promise<void> {
+    const ok = await applyWriteAsync(
+      () => boardWindowApi().assignChild({ cardId, parentId: null }),
+      'cf.board.detachFailed'
+    )
+    if (!ok) return
+    toast.show({ variant: 'success', message: t('cf.board.detachDone') })
+  }
+
+  /**
+   * 打开「新建卡」对话框。`forParentId` 非空 = 这次建的是**那张卡的子卡**
+   * （详情页标题下「+ 添加子卡」的唯一入口）。
+   *
+   * 子卡建好后，老数据缺 `cardType` 的父卡会被 `effectiveCardType` 按「有子卡」推断成归类：
+   * 从列里消失、出现在左栏归类组；显式标了 `cardType` 的卡以字段为准。
+   */
+  /**
+   * 「添加子卡」弹层：目标归类 id。`null` = 关着。
+   *
+   * 与「新建卡」对话框（`creating` / `creatingParentId`）分开存：两者是两条不同的路径
+   * （挂已有的卡 vs 建一张新的），合成一个状态会出现「弹层开着、新建框也开着」。
+   */
+  const [addingKidFor, setAddingKidFor] = useState<string | null>(null)
+  const [addingKidBusy, setAddingKidBusy] = useState(false)
+
+  /**
+   * 添加弹层的候选：**当前项目里能挂的卡**。
+   *
+   * 口径（与看板列表一致，不自创一套）：
+   * - 排除归类（归类不能当子卡：协议只准一层）；
+   * - 排除目标归类自己；
+   * - 排除**已经挂在目标归类下**的卡（`parentId === 目标 id`）—— 再挂一次是空操作，
+   *   列出来的唯一效果是让人以为自己漏挂了什么；
+   * - 排除已结项的卡（`closedAt`）—— 归档里的东西已经离开流程，挂进来没有意义；
+   * - 已属于**别的**归类的**保留**，行尾标「已在 #9」：挂过来就是改归属（`assignChild` 覆盖语义）。
+   *
+   * 草稿不排除：草稿正是最需要「先归拢、再细化」的那批。搜索/停滞筛选也不参与 ——
+   * 那是「我现在在看什么」，不是「哪些卡可以挂」。
+   */
+  const addKidCandidates = useMemo(() => {
+    if (!addingKidFor) return []
+    return projectCards
+      .filter(
+        (c) =>
+          !isCategory(c, hasChildren(c, catalogCards)) &&
+          c.id !== addingKidFor &&
+          c.parentId !== addingKidFor &&
+          !c.closedAt
+      )
+      .sort((a, b) => cardLastAt(b) - cardLastAt(a))
+      .map((card) => ({ card, parentSeq: parentsOf.get(card.id)?.seq }))
+  }, [addingKidFor, projectCards, catalogCards, parentsOf])
+
+  /**
+   * 把选中的卡挂到目标归类下：**逐张** `assignChild`（协议里只有这一个改归属的动作）。
+   *
+   * 中途某张失败就停下，并把后端那句理由给用户看（`applyWrite` 负责提示）：
+   * 已经挂上的那几张是真的挂上了，静默继续会让「添加 5 张」变成「不知道成功了几张」。
+   */
+  async function attachKids(parentId: string, ids: string[]): Promise<void> {
+    if (ids.length === 0) return
+    setAddingKidBusy(true)
+    try {
+      for (const id of ids) {
+        const ok = await applyWriteAsync(
+          () => boardWindowApi().assignChild({ cardId: id, parentId }),
+          'cf.board.assignFailed'
+        )
+        if (!ok) return
+      }
+      setAddingKidFor(null)
+      toast.show({ variant: 'success', message: fill(t('cf.board.catdAddDone'), { n: String(ids.length) }) })
+    } finally {
+      setAddingKidBusy(false)
+    }
+  }
+
+  function openCreate(forParentId: string | null = null): void {
+    setCreatingParentId(forParentId)
+    setCreating(true)
+  }
+
+  function closeCreate(): void {
+    setCreating(false)
+    setCreatingParentId(null)
+  }
+
+  /**
+   * 解散归类：**逐张把子卡摘出来**，归类卡本身保留（`cardType` 仍是 category，只是空了）。
+   *
+   * 为什么不在界面里一次批量下发：`assignChild` 是唯一实现（协议里没有「解散」这个动作），
+   * 逐张走它才不会造出第二种「改归属」的写法。子卡数量是个位数到十几张，循环调用可以接受；
+   * 中途某张失败就停下并把后端那句理由给用户看——**不能默认成功**。
+   */
+  async function dissolveCategoryWithConfirm(categoryId: string): Promise<void> {
+    const cat = categories.find((c) => c.id === categoryId)
+    const kids = childrenOf.get(categoryId) ?? []
+    /* 空归类是正常状态（有效类型由 `effectiveCardType` 判，不看有没有子卡）；左栏对 0 子卡
+       不渲染「解散」入口，这里再挡一次，避免从别处调用时弹一个「解散 0 项」的空确认。 */
+    if (!cat || kids.length === 0) return
+    const ok = await dialog.confirm({
+      title: t('cf.board.dissolveCategory'),
+      message: fill(t('cf.board.dissolveConfirm'), { n: String(kids.length) }),
+      confirmText: t('cf.board.dissolveCategory')
+    })
+    if (!ok) return
+    for (const kid of kids) {
+      const ok = await applyWriteAsync(
+        () => boardWindowApi().assignChild({ cardId: kid.id, parentId: null }),
+        'cf.board.dissolveFailed'
+      )
+      if (!ok) return
+    }
+    toast.show({
+      variant: 'success',
+      message: fill(t('cf.board.dissolveDone'), { n: String(kids.length) })
+    })
+  }
+
+  /**
+   * 改决策状态（确认 / 驳回 / 重新考虑 / 恢复）。失败弹错，列表由 `reload()` 刷新。
    *  状态类型**从协议取**（`BoardDecision['status']`）：这里曾手抄四值，协议再加第五个时就漏判。 */
   async function setDecisionStatus(
     cardId: string,
@@ -856,6 +1463,72 @@ export function BoardPane({
     void reload()
   }
 
+  /* 「新建卡」对话框：**两屏都可能用到** —— 看板列表点「新建」，或详情页标题下
+     点「+ 添加子卡」。抽成一个具名渲染函数给两处共用；只挂在列表分支上的话，
+     从详情页点了入口什么都不会出现（实测踩过）。 */
+  function renderNewCardDialog(): React.JSX.Element | null {
+    if (!creating) return null
+    /* 「新建卡」对话框：**两屏都可能用到** —— 看板列表点「新建」，或详情页标题下
+       点「+ 添加子卡」。所以抽成一个变量，在两个分支里各渲染一次；
+       只挂在列表分支上的话，从详情页点了入口什么都不会出现（实测踩过）。 */
+    return (
+      <NewCardDialog
+        kind={kind}
+        /* 从归类页进来的「+ 添加子卡」：只可能建工作项，不给类型选择（给了就能造三层）。 */
+        fixedType={creatingParentId ? 'item' : undefined}
+        onClose={closeCreate}
+        onCreate={async (input) => {
+          let r: Awaited<ReturnType<ReturnType<typeof boardApi>['create']>>
+          try {
+            r = await boardApi().create({
+              title: input.title,
+              kind: input.kind,
+              cardType: input.cardType,
+              column: 'clarify',
+              draft: input.draft,
+              creator: { id: userId, name: t('cf.localUser') },
+              owner: input.owner ? { id: input.owner, name: input.owner } : undefined,
+              /* 当前项目是真实项目时显式归属，避免卡落到默认项目下「建完就消失」。
+                 主进程零项目时界面只有虚拟占位 `default`，它不是真实项目 id，
+                 传过去会被 `createCard` 按「项目不存在」拒绝，必须省略该字段；
+                 省略后由读取侧按 DEFAULT_PROJECT_ID 解释，仍归在默认项目下。 */
+              ...(isVirtualDefault ? {} : { projectId: currentProjectId }),
+              /* 子卡一次建到位：主进程 `createCard` 允许草稿父卡，且子卡 `draft` 跟随父卡。
+                 不再建完再调 `assignChild`（那条会拒绝草稿父卡，草稿归类下新建必失败）。 */
+              ...(creatingParentId ? { parentId: creatingParentId } : {})
+            })
+          } catch {
+            toast.show({ variant: 'error', message: t('cf.board.createFailed') })
+            return
+          }
+          const ok = applyWrite(
+            r as { ok: boolean; card?: unknown; reason?: string; message?: string },
+            'cf.board.createFailed'
+          )
+          closeCreate()
+          /* 建完**直接进详情页**（用户第 2 条）：新建的卡只有标题，
+             描述/步骤/截图都要在详情页里补，回看板再自己点进来是多余一步。
+             这里读返回的卡 id，不靠 `reload()` 之后再从列表里按标题猜——
+             标题可能重名，猜错就进了别人的卡。 */
+          const created = (r as { card?: { id?: string } }).card
+          /* `write-failed` 时主进程已把卡放进内存并带回来：卡确实建出来了，流程继续走；
+             `applyWrite` 已经弹过「未存盘」警告，这里不能再把它当成没创建。 */
+          const createdOk =
+            ok || ((r as { reason?: string }).reason === 'write-failed' && !!created)
+          if (createdOk && created?.id) {
+            /* `write-failed` 时 `applyWrite` 只起了异步 `reload()`；先等刷新把带回来的卡放进
+               `cards` 再切详情，否则详情 effect 会因暂时查不到这张卡而回落列表。 */
+            if ((r as { reason?: string }).reason === 'write-failed') await reload()
+            /* 新建的卡必然是草稿（`draft` 默认 true），而草稿可能被设置藏起来。
+               先保证它可见，否则用户会「进了详情页，返回却找不到这张卡」。 */
+            if (!settings.showDrafts) setFilters((f) => ({ ...f, drafts: false }))
+            setScreen({ kind: 'detail', cardId: created.id })
+          }
+        }}
+      />
+    )
+  }
+
   /** 卡详情页。抽成具名函数：提交详情页在「提交被解绑」时要退回这里（见上面那条分支）。 */
   function renderDetail(card: BoardCard): React.JSX.Element {
     /* 归档只读态：从「已结项 / 回收站」打开的卡。整屏只读，写操作全部不生效，
@@ -872,33 +1545,94 @@ export function BoardPane({
       if (parent) setScreen({ kind: 'detail', cardId: parent })
       else backToBoard()
     }
+    const categoryCard = isCategory(card, hasChildren(card, catalogCards))
+    /* 归档只读详情整屏替换看板，用 main 作为主区地标；普通卡详情仍由 BoardWorkspace 的 main 承载。 */
+    const DetailRoot = isArchiveReadOnly ? 'main' : 'div'
+
     return (
-      <main className="cf-conv bd">
+      <>
+      <DetailRoot
+        className="cf-conv bd bd__detailwrap"
+        aria-label={isArchiveReadOnly ? t('cf.board.detailRegion') : undefined}
+      >
         <BoardCardDetail
           card={card}
           readOnly={isArchiveReadOnly}
+          category={categoryCard}
+          onCloseout={isArchiveReadOnly ? undefined : () => void openCloseoutConversation(card.id)}
           /* 页签按卡记忆：这张卡自己的记录，没看过就给默认「描述」。
              **父子互不影响**：子卡里切到「决策」写的是子卡那条，父卡那条不动。 */
-          tab={detailTabOf(card.id, Boolean(card.closedAt))}
+          tab={detailTabOf(card.id, Boolean(card.closedAt), categoryCard)}
           onTabChange={(tab) => setDetailTab(card.id, tab)}
           kids={isArchiveReadOnly ? [] : (childrenOf.get(card.id) ?? [])}
+          /* 子卡详情头部的「↳ 属于 #7 …」。归档只读态不传：归档视图里父卡可能不在，
+             给一条点不动的链接不如不给。 */
+          parentCard={isArchiveReadOnly ? undefined : parentsOf.get(card.id)}
+          /* 归属行的 `×` = 移出归类。归档只读态不给（那里一个字都不许改）。 */
+          onDetach={isArchiveReadOnly ? undefined : () => void detachFromCategory(card.id)}
+          /* 「+ 添加子卡」只对**归类**出现（Deva-36 第十四批）：
+             归类与需求是两种对象，有效类型由 `effectiveCardType` 定 —— 显式标成工作项的卡不会因为「加了子卡」变成归类，
+             所以普通需求上不给这个入口（给了会造出一张没有身份的卡）。
+             已经属于某张归类的子卡也不给（协议只准一层，那会造出三层）。 */
+          onAddChild={
+            isArchiveReadOnly || !categoryCard ? undefined : () => setAddingKidFor(card.id)
+          }
+          /* 「看板视图」：这张归类名下需求的四列过滤视图（第十五批，归类视图降级成它的一个视图）。
+             归档只读态不给 —— 归档里的旧归类点进去，上下文是残缺的，不如不给这个出口。
+             **0 张子卡也给**：进去是空视图（有空态），比「按钮有时在有时不在」好懂。 */
+          onExpand={screen?.kind === 'detail' && !fullDetail ? () => setDetailExpanded(true) : undefined}
+          onOpenBoardView={
+            isArchiveReadOnly || !categoryCard
+              ? undefined
+              : () => {
+                  setScreen(null)
+                  setCategoryId(card.id)
+                }
+          }
           /* 父卡里点子卡：把自己当来路。这样从子卡返回能回到这张父卡。 */
           onOpenKid={(kidId) => goDetail(kidId, card.id)}
+          /* 子卡行内动作：改状态 / 搁置。归档只读态**不传**——那里一个字都不许改。 */
+          onSetKidState={isArchiveReadOnly ? undefined : (kidId, s) => void setKidState(kidId, s)}
+          onSetKidShelved={isArchiveReadOnly ? undefined : (kidId, shelved) => void setKidShelved(kidId, shelved)}
           onOpenCommit={(c) => setScreen({ kind: 'commit', cardId: card.id, sha: c.sha })}
           onBack={isArchiveReadOnly ? backFromArchiveDetail : backFromDetail}
-          /* 从子卡返回时去向是父卡，按钮文案跟着换，不写「返回看板」。
-             归档只读态返回归档视图，按钮写「返回归档」。 */
+          /* 返回键文案**按真实落点写**（第十七批收成三档）：
+              归档只读态 → 回归档视图；
+              从父卡的子卡列表点进来 → 回父卡；
+              在归类视图里点开的**任何**详情（归类自己，或它的子卡）→ 回那**张归类的视图**
+                （`categoryId` 还在，`backFromDetail` 渲染的就是归类视图）。以前这一档按
+                `fromParentId` 与 `openCategory.id !== card.id` 分，结果归类详情写成「返回看板」、
+                点了却落回归类视图 —— 文案和落点对不上；
+              其余（从列里、或从归类看板网格点开）→ 默认「返回看板」。 */
           backLabel={
             isArchiveReadOnly
               ? t('cf.board.backToArchive')
               : screen?.kind === 'detail' && screen.fromParentId
                 ? t('cf.board.backToParent')
-                : undefined
+                : screen?.kind === 'detail' && cancelledView
+                  ? t('cf.board.backToCancelled')
+                  : screen?.kind === 'detail' && openCategory
+                    ? fill(t('cf.board.categoryBackToDetail'), { seq: String(openCategory.seq) })
+                    : undefined
           }
           onAddComment={(body, parentId) => addComment(card.id, body, parentId)}
           onResolveComment={(commentId, resolved) => resolveComment(card.id, commentId, resolved)}
           onDeleteComment={(commentId) => removeComment(writeDeps, card.id, commentId)}
           onSaveDetail={(patch) => saveDetail(card.id, patch)}
+          /*
+           功能点：按 id 局部写（`taskboard:feature-write`）。**走 `applyWrite` 同一个口径**——
+           写成功后 `reload()` 拿新快照，写失败按 `cf.board.detailSaveFailed` 提示，
+           与描述 / 优先级那些写入口保持一致；不在本处自己另编一套错误文案。
+          */
+          onFeatureWrite={async (cardId, action) => {
+            try {
+              const r = await boardApi().features(cardId, action)
+              return applyWrite(r, 'cf.board.detailSaveFailed')
+            } catch {
+              toast.show({ variant: 'error', message: t('cf.board.detailSaveFailed') })
+              return false
+            }
+          }}
           /*
            点「来自对话」/ 认领会话里的会话名 → 真的切到那个对话。
            外壳层传 `onOpenSession` 时走真跳转（`ChatFirstShell.openThread`）；
@@ -933,7 +1667,25 @@ export function BoardPane({
           }}
           onUnclaim={(sessionId) => unclaimCard(writeDeps, card.id, sessionId)}
         />
-      </main>
+      </DetailRoot>
+      {/* 「添加子卡」弹层：挂已有的卡。目标归类按 id 现查（弹层开着时列表可能被广播更新）。
+          「新建一张子卡」→ 关掉它、走**现有的**新建对话框（不在这里再造一套新建）。 */}
+      {addingKidFor !== null && (
+        <BoardAddChildDialog
+          open
+          categorySeq={projectCards.find((c) => c.id === addingKidFor)?.seq ?? 0}
+          candidates={addKidCandidates}
+          busy={addingKidBusy}
+          onClose={() => setAddingKidFor(null)}
+          onConfirm={(ids) => void attachKids(addingKidFor, ids)}
+          onCreateNew={() => {
+            const parent = addingKidFor
+            setAddingKidFor(null)
+            openCreate(parent)
+          }}
+        />
+      )}
+    </>
     )
   }
 
@@ -948,6 +1700,7 @@ export function BoardPane({
         onOpenCard={async (id, tab) => {
           /* 归档卡的完整内容不在看板列表里：单独按 id 取全量卡（含描述/子项/决策/提交/评论），
              取到再进只读详情。取不到就什么都不做（用户可再点一次）。 */
+          rememberDetailTrigger(id)
           const full = await boardApi().get(id)
           if (full) {
             setArchiveCard(full)
@@ -986,117 +1739,140 @@ export function BoardPane({
       />
     )
   }
-  if (screen?.kind === 'detail' && openCard) return renderDetail(openCard)
+  /* 详情停留期间卡被外部结项 / 丢弃（另一窗口、AI 会话或广播）时，列表里已经没有它。
+     这里不再渲染空 `<main>`，直接落回看板；effect 负责把受控 screen 清成 null。 */
 
   return (
     <>
-      {/* 筛选栏占第 2 列（列表列），四列看板占第 3 列（右侧内容）。
-          与 TasksPane 一样是「列表 + 内容」两块，不能把两者塞进同一个 aside：
-      {/* 左栏：搜索在顶、项目 + 需求/Bug 同排、三组筛选。整块在 `BoardSidebar` 里，
-          这里只传数据与回调 —— 与 TasksPane 一样是「列表 + 内容」两块，不能塞进同一个 aside：
-          `.cf-side` 只有 300px，四列会被挤没。 */}
-      <BoardSidebar
+      {!fullWidth && <BoardSidebar
         projects={projects}
         currentProjectId={currentProjectId}
         onPickProject={pickProject}
-        onProjectsChanged={reloadProjects}
+        onProjectsChanged={() => void reloadProjects()}
         onManageProjects={() => setManagingProjects(true)}
-        kind={kind}
-        onPickKind={(k) => {
-          /* 用 `pickKind`（不是裸 `setKind`）：它给 `kindPickedRef` 打标，
-             此后设置里的默认值不再抢走用户选的页签。 */
-          pickKind(k)
-          /* 换板时清掉筛选：筛选结果是针对一块板的，「换了板还带着上一个搜索词」
-             最容易让人以为卡丢了。 */
-          setFilters(EMPTY_FILTERS)
+        view={openCategory ? 'items' : boardView}
+        onPickView={(next) => {
+          setCategoryId(null)
+          setBoardView(next)
+          if (next === 'categories') resetWorkFilters()
         }}
-        filters={filters}
-        onFiltersChange={setFilters}
-        showDrafts={settings.showDrafts}
-        draftCount={counts.drafts}
-        onNewCard={() => setCreating(true)}
         archiveCount={archiveCount}
         onOpenArchive={() => setScreen({ kind: 'archive', tab: 'closed' })}
+        categories={categories.map((c) => {
+          const progress = categoryProgress(childrenOf.get(c.id) ?? [])
+          return { id: c.id, seq: c.seq, title: c.title, delivered: progress.delivered, dropped: progress.dropped, total: progress.total }
+        })}
+        currentCategoryId={openCategory?.id ?? null}
+        onPickCategory={(id) => setCategoryId(id)}
+        onDropCard={(cardId, categoryId) => void assignToCategory(cardId, categoryId)}
+        onDissolveCategory={(id) => void dissolveCategoryWithConfirm(id)}
         collapsed={sideCollapsed}
-      />
-
-      <main
-        className="cf-conv bd__main"
-        /* 列宽由设置驱动，用 CSS 变量传下去，不写行内样式在列元素上。
-           `columnWidthCss` 会兜住空串/非法值——直接拼 `${v}px` 会得到 `px`，整条 width 失效。 */
-        style={{ ['--bd-col-w' as string]: columnWidthCss(settings.columnWidth) }}
-      >
-        {/* 顶部窗口拖拽条。**与 `.has-overlay-buttons` 的 40px 让位共用同一块**：
-            CSS 里把它绝对定位到 `.cf-conv` 的 padding 区（`top: 0; height: 40px`），
-            所以它既不额外占高、又让「让位的那 40px」变成可拖拽的区域。
-            看板页修前这块是纯空白且拖不动窗口（其它整页屏都有 `<DragBar/>`，这屏漏了）。 */}
-        <DragBar />
-        {/* 四列全空是**独立空态**：四列本身都不画（换成一句整块提示 + 一个出路）。
-            不是「每列各自收窄」拼出来的结果——空列一律等宽（见 BoardColumnView 的注释），
-            四列都空时画出来就是四条等宽空列 + 一句话，仍然占满整屏却没有任何信息。 */}
-        {visible.length === 0 ? (
-          <div className="bd__allmt">
-            {/* 整块空态也配一个淡色图标，与空列的处理保持一致（原来只有一句话，显得空）。
-                用 `LayoutGrid`——它就是这个看板自己的图标（Rail 里也是它）。 */}
-            <LayoutGrid className="bd__allmticon" size={28} strokeWidth={1.5} aria-hidden />
-            <div className="cf-empty">
-              {filtering ? t('cf.board.emptyFilter') : t('cf.board.emptyBoard')}
-            </div>
-            {filtering ? (
-              <>
-                {/* 筛出 0 张时给一条出路：清掉所有筛选。不写「换哪个筛选能看到几张」——
-                    现在有四个可叠加的条件，说清「哪个组合能看到几张」既做不到也读不懂。 */}
-                <div className="cf-setrow__note">{t('cf.board.emptyFilterHint')}</div>
-                <div className="bd__allmtacts">
-                  <button
-                    className="btn btn--sm btn--primary"
-                    type="button"
-                    onClick={() => setFilters(EMPTY_FILTERS)}
-                  >
-                    {t('cf.board.clearFilters')}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <button className="btn btn--sm btn--primary" type="button" onClick={() => setCreating(true)}>
-                <Plus size={14} />
-                {t('cf.board.newCard')}
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="bd__cols" ref={boardRef}>
-            {RENDERER_COLUMN_ORDER.map((col) => (
-              <BoardColumnView
-                key={col}
-                column={col}
-                cards={byColumn[col]}
-                childrenOf={childrenOf}
-                openKids={openKids}
-                onToggleKids={toggleKids}
-                onOpen={goDetail}
-                onOpenComments={goDetailComments}
-                onDraftDragAttempt={() =>
-                  toast.show({ variant: 'warning', message: t('cf.board.draftCannotDrag') })
-                }
-                onDropCard={(id) => void setColumn(id, col)}
-                onConfirm={(id) => void confirmCard(id)}
-                onConfirmColumn={(id) => void confirmColumn(id)}
-                onAdvance={(id) => void advanceCard(id)}
-                onReopen={(id) => void reopenCancelled(id)}
-                onTrash={(id) => void trashCardWithConfirm(id)}
-                onMoveToCancel={(id) => void moveCardToCancel(id)}
-                /* 结项**只给末列（实现中）**：`isLastColumn` 判过再传，其余列传 undefined
-                   （含已取消列——它是旁路终点，不算末列），卡里按下 `onCloseout` 有无决定渲不渲染。
-                   点了直接跳结项对话（`openCloseoutConversation`），不再开全屏结项屏。 */
-                onCloseout={
-                  isLastColumn(col) ? (id) => void openCloseoutConversation(id) : undefined
-                }
+        itemCount={mine.filter((c) => !isCategory(c, hasChildren(c, catalogCards)) && c.column !== 'cancel').length}
+      />}
+      <BoardWorkspace
+        workspaceRef={workspaceRef}
+        view={openCategory ? 'items' : boardView}
+        kind={kind}
+        onPickKind={(next) => { pickKind(next); setFilters(EMPTY_FILTERS); setCategoryId(null) }}
+        filters={filters}
+        onFiltersChange={setFilters}
+        categoryQuery={categoryQuery}
+        onCategoryQuery={setCategoryQuery}
+        showDrafts={settings.showDrafts}
+        draftCount={counts.drafts}
+        onCreate={() => openCreate()}
+        cancelled={cancelledView}
+        onCancelledChange={setCancelledView}
+        cancelCount={workspaceCards.cancel.length}
+        cards={workspaceCards}
+        parentsOf={parentsOf}
+        actions={{
+          onOpen: goDetail,
+          onOpenComments: goDetailComments,
+          onDraftDragAttempt: () => toast.show({ variant: 'warning', message: t('cf.board.draftCannotDrag') }),
+          onConfirm: (id) => void confirmCard(id),
+          onConfirmColumn: (id) => void confirmColumn(id),
+          onAdvance: (id) => void advanceCard(id),
+          onReopen: (id) => void reopenCancelled(id),
+          onCloseout: (id) => void openCloseoutConversation(id),
+          onTrash: (id) => void trashCardWithConfirm(id),
+          onMoveToCancel: (id) => void moveCardToCancel(id),
+          onDetach: (id) => void detachFromCategory(id)
+        }}
+        onSetColumn={(id, column) => void setColumn(id, column)}
+        boardRef={boardRef}
+        sideCollapsed={sideCollapsed}
+        categoryContent={boardView === 'categories' && !openCategory ? (
+          <BoardCategoryBoard
+            categories={categoryMatches}
+            allCategories={categories}
+            kidsOf={childrenOf}
+            searching={categoryQuery.trim() !== ''}
+            query={categoryQuery}
+            onQuery={setCategoryQuery}
+            onClearQuery={() => setCategoryQuery('')}
+            onCreate={() => openCreate()}
+            onOpen={goDetail}
+          />
+        ) : undefined}
+        /* 归类视图的两件「上下文」：
+           ① 面包屑：**只留返回**（标题与进度交给标题条，同一屏写两遍是噪音）；
+           ② 标题条：`#N` + 标题 + 未筛选的 `N/M` + 「归类详情」显式入口。
+           进度必须按 `childrenOf`（未筛选）算：搜索时标题条不能从 `1/2` 变成 `1/1`。 */
+        context={
+          openCategory ? (
+            <>
+              {/* 面包屑并进标题条：这一屏只留**一行**标题（返回 + `#N` + 标题 + `N/M` + 归类详情）。 */}
+              <BoardCategoryHeader
+                category={openCategory}
+                progress={categoryProgress(childrenOf.get(openCategory.id) ?? [])}
+                onOpenDetail={() => goDetail(openCategory.id)}
+                onBack={exitCategoryFilter}
               />
-            ))}
-          </div>
-        )}
-      </main>
+              {/* 归类下 0 张要分三种说法：都被筛掉了 / 只有另一个类型 / 这张归类还没拆。
+                  空态不只放一行淡字：整块补齐图标、说明与清筛选出路，和主看板空态同形。 */}
+              {!loading && !loadError && categoryItems.length === 0 && (
+                <div className="bd__allmt" role="status">
+                  <Layers className="bd__allmticon" size={28} strokeWidth={1.5} aria-hidden />
+                  <p className="cf-empty">
+                    {openCategoryHasKindKids
+                      ? t('cf.board.categoryEmpty')
+                      : openCategoryHasAnyKids
+                        ? t('cf.board.categoryKindEmpty')
+                        : t('cf.board.categoryNoKidsHint')}
+                  </p>
+                  {openCategoryHasKindKids && (
+                    <>
+                      <p className="bd-workspace__emptyhint">{t('cf.board.emptyFilterHint')}</p>
+                      <div className="bd__allmtacts">
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          onClick={() => setFilters(EMPTY_FILTERS)}
+                        >
+                          {t(Number(filters.stale > 0) + Number(filters.missing !== null) + Number(filters.drafts) > 0
+                            ? 'cf.board.clearFilters'
+                            : 'cf.board.clearSearch')}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </>
+          ) : undefined
+        }
+        contextEmpty={
+          Boolean(openCategory) && !loading && !loadError && categoryItems.length === 0
+        }
+        fullDetail={fullDetail}
+        detail={screen?.kind === 'detail' && openCard ? renderDetail(openCard) : undefined}
+        selectedId={screen?.kind === 'detail' && openCard ? screen.cardId : undefined}
+        loadError={loadError ? t('cf.board.loadFailed') : null}
+        loading={loading}
+        onReload={() => void reload()}
+        onCloseInspection={() => setScreen(null)}
+      />
 
       {managingProjects && (
         <BoardProjectManage
@@ -1108,43 +1884,7 @@ export function BoardPane({
         />
       )}
 
-      {creating && (
-        <NewCardDialog
-          kind={kind}
-          onClose={() => setCreating(false)}
-          onCreate={async (input) => {
-            const r = await boardApi().create({
-              title: input.title,
-              kind: input.kind,
-              column: 'clarify',
-              draft: input.draft,
-              creator: { id: userId, name: t('cf.localUser') },
-              owner: input.owner ? { id: input.owner, name: input.owner } : undefined,
-              /* 明确归属**当前项目**：不传的话主进程 `createCard` 按缺省落到 default，
-                 而看板按 `(c.projectId ?? 'default') === currentProjectId` 过滤，
-                 于是当前项目非「默认项目」时新建的卡只会在默认项目下冒出来，像「建完就消失」。
-                 传 `'default'` 也对——语义就是「归当前项目」，与缺省过滤口径一致。 */
-              projectId: currentProjectId
-            })
-            const ok = applyWrite(
-              r as { ok: boolean; card?: unknown; reason?: string },
-              'cf.board.confirmFailed'
-            )
-            setCreating(false)
-            /* 建完**直接进详情页**（用户第 2 条）：新建的卡只有标题，
-               描述/步骤/截图都要在详情页里补，回看板再自己点进来是多余一步。
-               这里读返回的卡 id，不靠 `reload()` 之后再从列表里按标题猜——
-               标题可能重名，猜错就进了别人的卡。 */
-            const created = (r as { card?: { id?: string } }).card
-            if (ok && created?.id) {
-              /* 新建的卡必然是草稿（`draft` 默认 true），而草稿可能被设置藏起来。
-                 先保证它可见，否则用户会「进了详情页，返回却找不到这张卡」。 */
-              if (!settings.showDrafts) setFilters((f) => ({ ...f, drafts: false }))
-              setScreen({ kind: 'detail', cardId: created.id })
-            }
-          }}
-        />
-      )}
+      {renderNewCardDialog()}
     </>
   )
 }

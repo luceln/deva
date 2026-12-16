@@ -1,10 +1,24 @@
-import { BOARD_COLUMN_ORDER, type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
-import { isClosed, isDiscarded, persist, writableCard, type BoardClaimSource, touchClaim } from './board-store'
-/* 留痕字段判定与缺口检测共用一处（见 `board-record-gaps.ts` 的文件头）。 */
-import { missingCoreRecords } from './board-record-gaps'
+import { BOARD_COLUMN_ORDER, effectiveCardType, type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
+import {
+  cache,
+  DEFAULT_PROJECT_ID,
+  isClosed,
+  isDiscarded,
+  persist,
+  writableCard,
+  type BoardClaimSource,
+  touchClaim
+} from './board-store'
+/* 结项条件判定与缺口提示共用 `board-gates.ts`（#51）；`missingCoreRecords` 只在那边用。 */
+import { closeoutGateExempt, closeoutItemGaps } from './board-gates'
+/* #58 测试门：与 `board_get` 缺口、只读 IPC 共用 `board-checks.ts` 的判定。 */
+import { closeoutTestGap } from './board-checks'
 
 /**
- * 看板 · 子卡状态（主进程）：**AI 专属的写入口**。
+ * 看板 · 子卡与归属（主进程）：子卡状态 / 搁置 / 改归属的写入口。
+ *
+ * **不是 AI 专属**：`board_child_state` 工具（AI）与 `taskboard:child-state` / `taskboard:assign-child`
+ * （人工 IPC，`board-ipc.ts`）都调本模块；区别只在认领来源（`claimFrom`），校验只有这一份。
  *
  * ## 管什么，不管什么
  *
@@ -26,12 +40,11 @@ import { missingCoreRecords } from './board-record-gaps'
  * 用户当场指出过：「子卡的上一个状态要记住，不然之前是已完成、变成搁置的话，
  * 后续还保留这张卡怎么还原状态」。界面显示「已搁置（原：已完成）」，那个「原」读的就是这里。
  *
- * ## 只有一层
+ * ## 只有一层，且父卡必须是归类
  *
- * 协议：子卡自己不许再有子卡。**那条判据在建卡侧**（`board-card.ts` 的 `createCard`：
- * `parentId` 指向的卡自己必须没有 `parentId`，否则 `invalid`）——不在这里，
- * 因为这里根本不涉及「建」这件事。所以本模块只处理「已经是子卡的卡」，不做这层校验。
- * 将来若加「子卡转父卡」这类入口，判据同样加在**那个入口**上，别往这里堆。
+ * 协议：子卡自己不许再有子卡。**判据在两个写入入口**：`board-card.ts` 的 `createCard`（建子卡）
+ * 与本模块的 `assignChild`（挂入归类）——`parentId` 指向的卡自己必须没有 `parentId`，且
+ * `effectiveCardType` 必须是 `'category'`。改状态 / 搁置只处理「已经是子卡的卡」，不碰归属。
  */
 
 /** 四态。与 `board-normalize.ts` 的 `CHILD_STATES` 同一组值（那份是读盘白名单）。 */
@@ -49,7 +62,8 @@ const CHILD_STATES: readonly string[] = ['pending', 'doing', 'done', 'dropped']
  *  - **已搁置 → `invalid`**，提示先解冻。不静默放行：搁置是「这个先不做」，
  *    此时推进状态等于推翻那个决定，而且界面此时不显示状态编辑入口。
  *  - `state` 不在四态里 → `invalid`，不回落（写错一个状态会让「做完了」看起来像「没开始」）。
- *  - 改成同一个状态：**照常成功并刷 `updatedAt`**（幂等，不报错——AI 反复确认同一件事很常见）。
+ *  - 改成同一个状态：**照常成功并刷 `updatedAt`**（幂等，不报错——AI 反复确认同一件事很常见）；
+ *    IPC 层对同值调用不发通知（`board-ipc.ts` 的 `childStateNoop`），不唤醒 AI。
  */
 export function setChildState(
   cardId: string,
@@ -101,7 +115,8 @@ export function setChildState(
  *  - 卡不存在 → `not-found`；已结项 / 回收站 → `invalid`。
  *  - 不是子卡 → `invalid`（同 `setChildState`）。
  *  - 重复搁置 / 重复解冻：**不刷新时间戳、不报错**（幂等）。重复搁置刷新时间会让
- *    「搁置了多久」变成「最后一次点它是什么时候」，那个数字就没意义了。
+ *    「搁置了多久」变成「最后一次点它是什么时候」，那个数字就没意义了。IPC 层对这类空操作
+ *    也不发通知（`board-ipc.ts` 的 `childStateNoop`）。
  *  - **已结算（done / dropped）也能搁置**：那正是「做完了但这个先不推进」的语义，
  *    状态被保留着，解冻后照旧。
  */
@@ -125,6 +140,131 @@ export function setChildShelved(
   else delete c.shelvedAt
   c.updatedAt = Date.now()
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, shelved ? '搁置子卡' : '解冻子卡')
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 改归属：把一张卡挂到某个归类下，或从归类里摘出来（改 `parentId`）。
+ *
+ * 这是「挂入 / 移出归类」的**唯一**写入口：界面的拖进拖出、多选挂卡、解散归类、
+ * 建子卡后的第二步都走它（`board-ipc.ts` 的 `taskboard:assign-child`）。
+ *
+ * ## 移出（`parentId` 为空）
+ *
+ * 清掉子卡专属字段 `parentId` / `childOrder` / `childState` / `shelvedAt`，**`draft` 不动**：
+ * 它是从归类继承来的，摘出只表示「不再属于这个归类」，不是「这张卡成立」——转正是人的动作
+ * （`confirmDraft`），不能顺手替用户做。本来就不在任何归类下 → 幂等返回，不落盘。
+ *
+ * ## 挂入（`parentId` 非空）
+ *
+ * 与 `createCard` 的建子卡同一套约束，外加「这张卡自己是归类时不许再挂」：
+ *  - 父卡必须存在、不能是自己、**父卡本身不能是子卡**（只准一层，同 `createCard`）；
+ *  - 父卡已结项 / 在回收站 → `invalid`（与 `createCard` 对齐：往历史里加内容、挂上去也看不见）；
+ *  - **父卡必须是归类**（`effectiveCardType`）：显式 `item` 即使有子卡也拒（否则造出「工作项带子卡」），
+ *    老父卡（无 `cardType`、有子卡）推断为 category 照常通过；
+ *  - **父卡是草稿 → `forbidden`**：子卡 `draft` 跟随父卡，把一张正式卡挂进草稿归类会悄悄把它变草稿
+ *    （草稿开关关着时从列里消失）。草稿转正是人的动作，不能借挂卡绕过；
+ *  - 自己名下已有子卡，或显式 `cardType === 'category'` → `invalid`：挂过去会造出三层，
+ *    而且「归类」与「子卡」两种身份同时成立，界面上没法解释；
+ *  - **跨项目 → `invalid`**：子卡只出现在父卡所属项目的归类视图里（`childrenOf` 按项目过滤），
+ *    挂到别的项目等于让它从界面上消失；
+ *  - `childOrder` 追加在现有兄弟末尾（`childOrder ?? seq` 最大值 + 1，与 `createCard` 同口径）；
+ *  - `childState` 缺省 `pending`；从别的归类搬来时保留原状态（搬家不该把「做完了」变回「没开始」）；
+ *  - `draft` 跟随父卡（同 `createCard`）；
+ *  - **已在同一父卡下 → 幂等返回、不重排**（重复点击 / 重试不该把卡片挪到末尾）；
+ *  - `column` 不动：子卡在归类详情里按 `column` 显示所在阶段（阶段轨道 / 行内阶段徽标），
+ *    挂入时保持原值，不跟着父卡改（只有 `createCard` 建子卡才继承父卡的列）。
+ */
+export function assignChild(
+  cardId: string,
+  parentId: string | null | undefined,
+  claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const pid = typeof parentId === 'string' ? parentId.trim() : ''
+
+  if (!pid) {
+    if (!c.parentId) return { ok: true, card: c }
+    delete c.parentId
+    delete c.childOrder
+    delete c.childState
+    delete c.shelvedAt
+    c.updatedAt = Date.now()
+    touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '移出归类')
+    if (!persist()) {
+      return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    }
+    return { ok: true, card: c }
+  }
+
+  if (c.parentId === pid) return { ok: true, card: c }
+
+  const parent = cache.get(pid)
+  if (!parent) return { ok: false, reason: 'invalid', message: `父卡不存在：${pid}`, card: c }
+  if (parent.id === c.id) {
+    return { ok: false, reason: 'invalid', message: '不能把一张卡挂到它自己下面', card: c }
+  }
+  if (parent.parentId === c.id) {
+    return { ok: false, reason: 'invalid', message: `父卡 ${pid} 是这张卡自己的子卡，不能挂到它下面（会造出环）`, card: c }
+  }
+  if (parent.parentId) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `父卡 ${pid} 自己就是子卡，子卡不许再有子卡（只准一层）`,
+      card: c
+    }
+  }
+  if (isClosed(parent)) {
+    return { ok: false, reason: 'invalid', message: `父卡 ${pid} 已结项，不能再往它下面挂卡`, card: c }
+  }
+  if (isDiscarded(parent)) {
+    return { ok: false, reason: 'invalid', message: `父卡 ${pid} 在回收站里，先恢复再挂卡`, card: c }
+  }
+  const parentHasChildren = [...cache.values()].some((x) => x.parentId === parent.id)
+  if (effectiveCardType(parent, parentHasChildren) !== 'category') {
+    return { ok: false, reason: 'invalid', message: `父卡 ${pid} 不是归类（工作项不能挂子卡）`, card: c }
+  }
+  const parentDraft = parent.draft === true
+  if (parentDraft) {
+    return { ok: false, reason: 'forbidden', message: '这张归类还是草稿，先确认它再往里挂', card: c }
+  }
+  const hasChildren = [...cache.values()].some((x) => x.parentId === c.id)
+  if (hasChildren || effectiveCardType(c, hasChildren) === 'category') {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '这张卡自己是归类（名下已有子卡），不能再挂到别的归类下',
+      card: c
+    }
+  }
+  const projectOf = (x: BoardCard): string =>
+    typeof x.projectId === 'string' && x.projectId.trim() ? x.projectId.trim() : DEFAULT_PROJECT_ID
+  if (projectOf(parent) !== projectOf(c)) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `不能跨项目挂：这张卡属于 ${projectOf(c)}，父卡属于 ${projectOf(parent)}`,
+      card: c
+    }
+  }
+
+  c.parentId = pid
+  c.childOrder =
+    [...cache.values()]
+      .filter((x) => x.parentId === pid && x.id !== c.id)
+      .reduce((max, x) => Math.max(max, x.childOrder ?? x.seq), 0) + 1
+  c.childState = c.childState ?? 'pending'
+  /* 有意把挂入的卡转正（`draft = false`）：能走到这里的父卡必是正式归类（草稿上面已拒），
+     子卡 `draft` 跟随父卡；移出时不还原 `draft`，不替用户转正。不是漏改。 */
+  c.draft = parentDraft
+  c.updatedAt = Date.now()
+  touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '挂到归类')
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
@@ -197,6 +337,14 @@ export function aggregateParentAction(
     BOARD_COLUMN_ORDER.indexOf(parent.column) >= 0 &&
     BOARD_COLUMN_ORDER.indexOf('building') > BOARD_COLUMN_ORDER.indexOf(parent.column)
   const unsettled = children.filter((c) => !isChildSettled(c))
+  /*
+   * 归类卡（#51）：不占列、不接受列推进——子卡进度只汇集到「全部结算 → 提议结项」这一件事上，
+   * 且结项不再要求 `parent.column === 'building'`（旧归类卡根本不在列里）。
+   */
+  const isCategory = effectiveCardType(parent, cards.some((c) => c.parentId === parent.id)) === 'category'
+  if (isCategory) {
+    return unsettled.length === 0 ? { kind: 'closeout', basis: '子卡已全部完成' } : null
+  }
   if (unsettled.length === 0) {
     if (parent.column === 'building') return { kind: 'closeout', basis: '子卡已全部完成' }
     if (beforeBuilding) return { kind: 'advance', target: 'building', basis: '子卡已全部完成' }
@@ -262,19 +410,21 @@ export function resetPromptMemo(): void {
  *
  * 1. **子卡必须结算完**（决策 C/5）：还有 `pending` / `doing` 的子卡就不许结。
  *    父卡是分类容器，子卡没做完就结项 = 把没干的工作一起埋了。
- * 2. **留痕要齐**（用户 2026-12 追加：「都要结项了，还很多空寥寥的，什么决策、子项都是空的」）：
- *    提交 ≥ 1、验收 ≥ 1、决策 ≥ 1。缺哪样说哪样，不做「留痕不完整」这种笼统话。
+ * 2. **结项条件要齐**（#51 起与 `board_get` 缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`）：
+ *    决策 ≥ 1、验收 ≥ 1、提交 ≥ 1、至少一条 `result === 'pass'` 的验收、且 `build` / `cr` / `verify`
+ *    三个阶段里程碑各至少一条。缺哪样说哪样，不做「留痕不完整」这种笼统话。
  *
- * ## 两条豁免（**别过度**）
+ * ## 四条豁免（**别过度**）
  *
- * - **父卡豁免留痕**：有子卡的卡是容器，它的账在子卡上。#1 这类父卡自己没有提交，
+ * - **父卡豁免结项条件**：有子卡的卡是容器，它的账在子卡上。#1 这类父卡自己没有提交，
  *   若照拦就永远结不了项。
- * - **`dropped` 卡豁免留痕**：`dropped`（决定不做）的结项理由就是「不做」，本来就不产生提交，
+ * - **`dropped` 卡豁免结项条件**：`dropped`（决定不做）的结项理由就是「不做」，本来就不产生提交，
  *   强制提交等于让「不做」这件事永远结不了项。
+ * - **回收站卡豁免结项条件**：已丢弃的卡不参与结项条件检查（写入口会先拒掉它，这里只保持口径一致）。
  * - **单张卡不要求子项**：没有子卡不是缺陷，是形态。
  *
  * 返回的是「能不能结」+ 一句人话原因，不写盘、不判列（列与结项态由调用方先判——
- * 一张已经结项的卡该说的是「已经结项过」，不是「缺留痕」）。
+ * 一张已经结项的卡该说的是「已经结项过」，不是「缺结项条件」；归类卡的列豁免也在调用方）。
  */
 export function closeoutGate(
   card: BoardCard,
@@ -282,24 +432,35 @@ export function closeoutGate(
 ):
   | { ok: true }
   | { ok: false; message: string } {
-  /* 先判「是不是容器」：有子卡（含已结项的）就是父卡，留痕豁免。 */
-  const isParent = cards.some((c) => c.parentId === card.id)
-  /* `dropped` 的卡豁免留痕：决定不做，自然没有提交/验收/决策可留。子卡未结算那道门仍然拦。 */
-  const isDropped = card.childState === 'dropped'
-  if (!isParent && !isDropped) {
+  /*
+   * 先判「是不是容器」：**按有效 cardType**（#57），不再只看子卡数。
+   *
+   * `cardType` 缺失（老数据）时才回退到「有没有子卡」推导——这是「旧数据兼容读取」那一条：
+   * 老的父卡没有 cardType，若硬按 item 判，它们的留痕豁免会消失、结项当场被拦（回归）。
+   * 显式标了 cardType 的卡以 cardType 为准，不会再因「子卡被移走」而身份漂移。
+   * 判法在 `shared/board-protocol.ts` 的 `effectiveCardType`，与 `board_get` / `board-target` 共用一份；
+   * 豁免（归类 / dropped / 回收站）整段收进 `board-gates.ts` 的 `closeoutGateExempt`，
+   * `board_get` 的缺口提示（`gapTail`）也调它——两处不再各判各的。
+   */
+  if (!closeoutGateExempt(card, cards)) {
     /*
-     * 字段判定**不在这里写**：与缺口检测（`board-record-gaps.ts`）共用同一处
-     * `missingCoreRecords`。两套口径必然漂移，而漂了就是「结项说齐了、列表说缺一样」。
+     * 判定**不在这里写**：与 `board_get` 的缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`。
+     * 两套口径必然漂移，而漂了就是「结项说齐了、列表说缺一样」。
      */
-    const missing = missingCoreRecords(card).map((k) =>
-      k === 'decision' ? '决策' : k === 'verification' ? '验收' : '提交'
-    )
-    if (missing.length > 0) {
+    const baseGaps = closeoutItemGaps(card)
+    /* #58 测试门：卡上配了 testCommand 时，测试没通过 / 没跑过 / 已过期也算一项结项缺口。 */
+    const testGap = closeoutTestGap(card)
+    const gaps = testGap ? [...baseGaps, testGap] : baseGaps
+    if (gaps.length > 0) {
+      const labels = gaps.map((g) => g.label)
+      const fixes = [...new Set(gaps.map((g) => g.fix))]
       return {
         ok: false,
         message:
-          `还缺 ${missing.length} 项留痕，不能结项：${missing.join('、')}都是空的。` +
-          `结项前补齐——决策用 board_propose_decision 记取舍、验收用 board_verify 记证据、提交用 board_link_commit 挂上。`
+          `还缺 ${gaps.length} 项结项条件，不能结项：${labels.join('、')}。` +
+          `缺口：${gaps.map((g) => g.detail).join('；')}。` +
+          `结项前补齐——${fixes.join('、')}。` +
+          `人在看板上被这句拦住时，点「结项」打开结项会话，由会话里的 AI 补齐留痕后再确认入库。`
       }
     }
   }

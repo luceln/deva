@@ -11,6 +11,7 @@ import type {
   ChatModelConfig,
   ChatModelSwapApplyRequest,
   ChatModelSwapScanRequest,
+  ChatMemberModelAutonomySetRequest,
   ChatRenameSessionRequest,
   ChatResolveReqPayload,
   ChatRewindApplyRequest,
@@ -51,6 +52,7 @@ import {
   resolveModelRefOrNull
 } from './model-resolve'
 import { applyModelSwap, scanSessionsByModel } from './model-swap'
+import { getMemberModelAutonomy, setMemberModelAutonomy } from './member-model-autonomy'
 import { listProvidersWithUnusableKey } from './model-availability'
 import {
   createTask,
@@ -116,6 +118,7 @@ import {
 } from './chat-state'
 import { loadDisplay, displayOf } from './chat-display'
 import { resolveReq, type ReqDecision, type ResolveReqResult } from './req-resolve'
+import { ensureTestCheck } from './board-checks'
 import { cancelBackground, wakeForNotices } from './background-tasks'
 import { pendingHandoffs } from './chat-task-handoff'
 import { memberDispatches, memberGroupDone, markMemberSetting, resolveReport, setMemberFolder, setOpenTasks } from './chat-members'
@@ -855,6 +858,23 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     }
   )
 
+  /*
+   * #44「允许 AI 自主切换成员模型」的会话级授权开关（界面读写这一格布尔）。
+   *
+   * 这是**授权**，不是动作：set 只改布尔并落盘，不触发任何换模（开启不代表立刻批量改）。
+   * 真正的切换由主智能体调 set_member_model 工具，服务层在这里读同一个布尔做守卫（见 member-model-autonomy.ts）。
+   * 判定不放渲染层：界面态可被伪造，必须是主进程这一格。
+   */
+  ipcMain.handle('chat:member-model-autonomy-get', (_e, payload: { mainId?: string }): boolean =>
+    getMemberModelAutonomy(payload?.mainId ?? '')
+  )
+  ipcMain.handle(
+    'chat:member-model-autonomy-set',
+    (_e, payload: ChatMemberModelAutonomySetRequest): { ok: boolean } => ({
+      ok: setMemberModelAutonomy(payload?.mainId ?? '', payload?.enabled === true)
+    })
+  )
+
   // 对话输入框切换思考等级：同 set-model——立即落库到本对话，惰性未建档的会话跳过（随首发落库），不改 updatedAt。
   ipcMain.handle('chat:set-effort', (_e, payload: ChatSetEffortRequest): { ok: true } => {
     const session = getSession(payload.sessionId)
@@ -1030,13 +1050,27 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
    */
   ipcMain.handle(
     'chat:resolve-req',
-    (
+    async (
       _e,
       sessionId: string,
       toolUseId: string,
       decision: ReqDecision,
       payload?: ChatResolveReqPayload
-    ): ResolveReqResult => resolveReq(sessionId, toolUseId, decision, payload)
+    ): Promise<ResolveReqResult> => {
+      /*
+       * #58 测试门：通过结项确认卡落板时，先让服务层自动跑一次卡上的测试命令（未过期的通过结果
+       * 直接复用）；紧接着的 `resolveReq → resolveCloseout → closeoutCard` 会经同一道 `closeoutGate`
+       * 复判。先判了幂等 / 锁会不会多跑测试？幂等与锁在 `resolveReq` 里，这里只在「确认入库」
+       * 且该提议仍待确认时预跑；已处置过的卡不触发测试。
+       */
+      if (decision === 'closeout') {
+        const entry = getSession(sessionId)?.reqproposals?.[toolUseId]
+        if (entry && entry.status === 'pending' && entry.seed.kind === 'reqcloseout') {
+          await ensureTestCheck(entry.seed.cardId)
+        }
+      }
+      return resolveReq(sessionId, toolUseId, decision, payload)
+    }
   )
   // 删绑定任务时连任务对话一起删（tasks.ts deleteTask）：正在跑的一轮由 purgeSession 中止。
   setTaskSessionPurger(purgeSession)
