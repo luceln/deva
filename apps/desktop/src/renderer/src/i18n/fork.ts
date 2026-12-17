@@ -526,19 +526,27 @@ export const forkZhCN = {
          「7 天以上的没动」那一组已按用户定案删掉，窗口天数从 `windowDays` 取，界面不写死。 */
       title: '最近事项',
       window: '最近 {n} 天有动静的卡与会话',
-      groupWait: '等你处理',
-      groupActive: '进行中',
-      groupDone: '最近完成',
+      /* 状态位三档（等你处理 / 进行中 / 已完成）：旧的三组退场成状态位，列表不再按组切三段。 */
+      stateWait: '等你处理',
+      stateActive: '进行中',
+      stateDone: '已完成',
       empty: '最近没有在推进的事。在对话里交代一件事后，这里会列出来。',
       loadFailed: '读不到事项总览',
       retry: '重试',
       more: '还有 {n} 条',
+      /* 关联卡 / 关联会话：展开一条事项后露出的两组引用（不是「分组」，不按组显示）。 */
+      cardCount: '{n} 张卡',
+      sessionCount: '{n} 个会话',
+      refsCards: '关联卡',
+      refsSessions: '关联会话',
+      /* 一句话摘要的三种「没拿到 AI 一句话」：生成中占位、摘要暂不可用、模型不可用（后两者出规则文案）。 */
+      summarizing: '正在整理这几件事…',
+      summarizeUnavailable: '摘要暂不可用，先显示规则文案',
+      summarizeModelUnavailable: '模型不可用，已用默认文案',
       running: '在跑',
       chipTodos: '清单',
-      todoProgress: '{done}/{total}',
       today: '今天',
       daysAgo: '{n} 天前',
-      claimed: '在做：{name}',
       /* 「等你处理」的原因：`reason` 两值 + 待决请求的四种 `pendingKind`。 */
       reasonPending: '等你处理',
       reasonClarify: '待澄清，近期有活动',
@@ -549,7 +557,16 @@ export const forkZhCN = {
       /* 「最近完成」的完成方式：`via` 三值。 */
       viaClosed: '已结项',
       viaTodos: '清单做完了',
-      viaMember: '成员已交差'
+      viaMember: '成员已交差',
+      /* 关联卡 / 会话之外的其余原因（`reasons` 第二个起）：展开后列在它们前面。 */
+      otherReasons: '其他原因',
+      /* 设置 › 模型：「最近事项使用的模型」（`config.json` 顶层 `items.modelRef`）。 */
+      modelTitle: '一句话事项',
+      modelLabel: '生成模型',
+      modelHint: '不选就用你当前默认激活的模型',
+      modelFollowDefault: '跟随默认（当前：{name}）',
+      modelWriteFailed: '模型设置没有保存成功，请稍后重试',
+      modelBrokenHint: '选的模型现在用不了，最近事项会先用你的默认模型；上/下面重新选一个即可'
     },
     /*
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
@@ -625,11 +642,6 @@ export const forkZhCN = {
       /* 描述区：来源是**整卡更新时间**，不是描述专属时间戳，所以措辞不能说「本区」。 */
       blockLastOp: '最近操作 {date}',
       blockLastOpTitle: '这是整卡的最后更新时间，不是描述这一块单独的修改时间',
-      colClarify: '待澄清',
-      colClarified: '澄清确认',
-      colPlanned: '方案确认',
-      colBuilding: '实现中',
-      colCancel: '已取消',
       /* 已取消列的卡面出路：回收到「待澄清」重新走一遍流程（详情页 Select 仍可改到任意列）。 */
       reopen: '重新打开',
       reopened: '已重新打开，回到待澄清',
@@ -1366,15 +1378,15 @@ export const forkZhCN = {
       switchCurrent: '切换',
       switchCurrentAria: '把 #{seq} 切换为本会话当前在做',
       currentAria: '#{seq} 是本会话当前在做的需求',
-      /* A 顶部需求徽标：列的显示名（下拉每行右侧那个词）。
-         五种列都要覆盖（`BoardColumn` 有 clarify/clarified/planned/building/cancel,
-         另有历史档 done），否则会退化成默认「待澄清」——正好是最容易看错的那种。 */
+      /* 看板列名（唯一一份）：`board-shared.ts` 的 `COLUMN_LABEL_KEY` 与 `features/chat` 里
+         `cf.board.col_${col}` 的动态取键共用这套键。五种列都要覆盖（`BoardColumn` 有
+         clarify/clarified/planned/building/cancel），否则会退化成默认「待澄清」——正好是
+         最容易看错的那种。 */
       col_clarify: '待澄清',
       col_clarified: '澄清确认',
       col_planned: '方案确认',
       col_building: '实现中',
       col_cancel: '已取消',
-      col_done: '已结项',
       /* B 建卡确认卡 —— kind 文案要能一眼与 C「草稿转正」区分：B=AI 提议新需求。 */
       createKind: '建卡确认（AI 提议新需求）',
       createAccept: '创建并认领',
@@ -2327,19 +2339,24 @@ export const forkEn = {
       /* #59 recent-items redo: the three groups are cut by the main process; the UI only picks labels. */
       title: 'Recent items',
       window: 'Cards and chats active in the last {n} days',
-      groupWait: 'Needs you',
-      groupActive: 'In progress',
-      groupDone: 'Recently done',
+      stateWait: 'Needs you',
+      stateActive: 'In progress',
+      stateDone: 'Done',
       empty: 'Nothing in progress recently. Once you hand something to a chat, it shows up here.',
       loadFailed: 'Could not load the overview.',
       retry: 'Retry',
       more: '{n} more',
+      cardCount: '{n} cards',
+      sessionCount: '{n} chats',
+      refsCards: 'Linked cards',
+      refsSessions: 'Linked chats',
+      summarizing: 'Summarizing these items…',
+      summarizeUnavailable: 'Summary unavailable; showing the rule-based text for now',
+      summarizeModelUnavailable: 'Model unavailable; using the fallback text',
       running: 'Running',
       chipTodos: 'List',
-      todoProgress: '{done}/{total}',
       today: 'today',
       daysAgo: '{n}d ago',
-      claimed: 'On it: {name}',
       reasonPending: 'Needs you',
       reasonClarify: 'In clarify, recently active',
       pendingAsk: 'Waiting for your answer',
@@ -2348,7 +2365,14 @@ export const forkEn = {
       pendingDispatch: 'Waiting for you to confirm dispatch',
       viaClosed: 'Closed',
       viaTodos: 'Todos done',
-      viaMember: 'Member checked out'
+      viaMember: 'Member checked out',
+      otherReasons: 'Also',
+      modelTitle: 'Item summaries',
+      modelLabel: 'Summary model',
+      modelHint: 'Leave empty to use your currently active model',
+      modelFollowDefault: 'Follow default (currently: {name})',
+      modelWriteFailed: 'Could not save the model setting. Try again later.',
+      modelBrokenHint: 'The chosen model is unavailable right now; item summaries fall back to your default model. Pick another one above.'
     },
     /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
     board: {
@@ -2396,11 +2420,6 @@ export const forkEn = {
       blockNoRecords: 'No records in this section yet',
       blockLastOp: 'Last action {date}',
       blockLastOpTitle: 'This is the card-wide last-updated time, not a timestamp of the description alone',
-      colClarify: 'To clarify',
-      colClarified: 'Clarified',
-      colPlanned: 'Planned',
-      colBuilding: 'Building',
-      colCancel: 'Cancelled',
       reopen: 'Reopen',
       reopened: 'Reopened to To clarify',
       /* 已结项卡重新打开：回到结项时那一列，文案带列名。 */
@@ -2933,12 +2952,11 @@ export const forkEn = {
       switchCurrent: 'Switch',
       switchCurrentAria: 'Make #{seq} the current requirement of this conversation',
       currentAria: '#{seq} is the current requirement of this conversation',
-      col_clarify: 'Clarify',
+      col_clarify: 'To clarify',
       col_clarified: 'Clarified',
       col_planned: 'Planned',
       col_building: 'Building',
       col_cancel: 'Cancelled',
-      col_done: 'Closed',
       createKind: 'New card (AI proposal)',
       createAccept: 'Create and claim',
       createDecline: "Don't create",
