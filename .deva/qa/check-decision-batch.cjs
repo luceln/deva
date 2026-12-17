@@ -50,6 +50,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const esbuild = require('esbuild')
+const { launchQaBrowser } = require(path.join(__dirname, 'lib', 'qa-browser.cjs'))
 
 const QA = __dirname
 const REPO = path.join(QA, '..', '..')
@@ -551,7 +552,8 @@ async function main() {
   if (!chrome) throw new Error('找不到本机 Chrome（可用 CHROME_PATH 指定）')
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
   const dir = await build()
-  const browser = await puppeteer.launch({ executablePath: chrome, headless: false, args: ['--no-sandbox', '--disable-gpu'] })
+  /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
+  const browser = await launchQaBrowser(puppeteer, { label: 'check-decision-batch', executablePath: chrome, headless: false, args: ['--no-sandbox', '--disable-gpu'] })
   let pass = 0
   const fails = []
   const chk = (c, label, d) => {

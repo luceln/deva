@@ -61,6 +61,7 @@
 const fs = require('fs')
 const path = require('path')
 const esbuild = require('esbuild')
+const { launchQaBrowser } = require(path.join(__dirname, 'lib', 'qa-browser.cjs'))
 
 const QA = __dirname
 const REPO = path.join(QA, '..', '..')
@@ -717,7 +718,9 @@ async function main() {
     if (!chrome) throw new Error('找不到本机 Chrome（可用 CHROME_PATH 指定）')
     const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
     const url = 'file://' + (await buildPage()).split(path.sep).join('/')
-    const browser = await puppeteer.launch({
+    /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
+    const browser = await launchQaBrowser(puppeteer, {
+      label: 'check-conv-stream-follow',
       executablePath: chrome,
       /* headful：滚动位置是真实布局的函数，headless 的滚动条/字体度量与真机不同 */
       headless: false,

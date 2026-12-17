@@ -26,16 +26,17 @@
  *   C  页签：整行文本只有「名字 + 计数」，不含任何时间；`.bd__tabt` / `.is-lag` 节点数为 0
  *   E  区块标题右边的「最近操作时间」：**绝对日期 `YYYY/M/D`**，措辞分三档（没落后只报日期 /
  *      落后 1–6 天补「已落后 N 天」/ 落后 ≥7 天**换句式**「已 7 天以上没动」+ 橙，精确天数进 title）、
- *      与标题词同一行（垂直中心差 ≤ 3px）且在其右边、
- *      描述（`card.updatedAt`，卡级时间）与子卡（子卡 `updatedAt` 最大值）都有、全无相对时间词
+ *      与标题词同一行（垂直中心差 ≤ 3px）且在其右边；
+ *      子卡（子卡 `updatedAt` 最大值）有这条；**描述区没有**（产品已显式去掉，理由见 E5 注释）
+ *      无论哪块都不许出现相对时间词
  *   D  卡面徽标：building 列缺留痕 → 有；clarify 列缺留痕 → **没有**；已结项缺留痕 → 有；齐备 → 没有
  *
  * ## 反向（`--break=a|b|c`，esbuild onLoad 改内存源码，不动磁盘）
  *   a. 撤掉两道父卡剔除（`gapsOf` 的 `parentId` 检查 + 详情页的 `kids.length > 0 ? [] :`）→ B 红
  *   b. `showsBadgeFor` 改成「无条件」→ D 红（clarify 列、只欠 stale 的卡都亮出徽标）
  *   c. 往 `BoardCardTabs` 里塞回一段时间渲染（`.bd__tabt` + 「2 天前」）→ C 红
- *   d. 把标题行改成竖排（CSS `flex-direction: column`）→ 时间掉到下一行，E4/E5/E6 红
- *      （用户否掉的「独占一行」形态，用几何断言兜住）
+ *   d. 把标题行改成竖排（CSS `flex-direction: column`）→ 时间掉到下一行，E4/E6 红
+ *      （用户否掉的「独占一行」形态，用几何断言兜住；E5 守的是「描述区不许有时间」，不吃这条）
  *   e. 把 `blockNoteTier` 改成只有一个 `behind` 档（≥7 天塌回「已落后 N 天」同一句式，
  *      也就是「只有颜色、没有换句式」）→ E1 / E11 / E12 红
  *
@@ -55,6 +56,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const esbuild = require('esbuild')
+const { launchQaBrowser } = require(path.join(__dirname, 'lib', 'qa-browser.cjs'))
 
 const QA = __dirname
 const REPO = path.join(QA, '..', '..')
@@ -261,12 +263,15 @@ window.__gapProbe = () => ({
   gapsParent: gapsOf(PARENT, [KID], Date.now()).map((g) => g.kind),
 })
 
-function Detail({ card, kids, tab }) {
+function Detail({ card, kids, tab, category }) {
   return (
     <BoardCardDetail
       card={card}
       kids={kids}
       tab={tab}
+      /* 身份显式给：不传时产品按「有没有子卡」推断（isCategory），PARENT 有子卡就会被判成
+         归类卡、整套换成归类骨架，页签里没有「子卡」——E6 拿到的永远是空节点。 */
+      category={category}
       onTabChange={noop}
       onBack={noop}
       onAddComment={asyncNoop}
@@ -293,9 +298,10 @@ function Col({ id, column, cards }) {
       <BoardColumnView
         column={column}
         cards={cards}
-        childrenOf={new Map()}
-        openKids={new Set()}
-        onToggleKids={noop}
+        /* prop 契约变更时同步此处：a87f9f4 把 childrenOf 改名为 parentsOf（子卡 id → 所属归类卡），
+           并新增必填 onDetach（⋯ 菜单「移出归类」）。少传任一项，整个 BoardColumnView 渲染即抛错。 */
+        parentsOf={new Map()}
+        onDetach={noop}
         onOpen={noop}
         onOpenComments={noop}
         onDraftDragAttempt={noop}
@@ -317,7 +323,10 @@ function App() {
       <div id="stage-full" style={{ width: 900 }}><Detail card={FULL} kids={[]} tab="desc" /></div>
       <div id="stage-nodec" style={{ width: 900 }}><Detail card={NO_DECISION} kids={[]} tab="desc" /></div>
       <div id="stage-all" style={{ width: 900 }}><Detail card={ALL_MISSING} kids={[]} tab="desc" /></div>
-      <div id="stage-parent" style={{ width: 900 }}><Detail card={PARENT} kids={[KID]} tab="desc" /></div>
+      {/* 父卡舞台也是需求卡（category={false}）：不传时会被判成归类卡，归类骨架里压根没有
+          缺口摘要这一行，B 就成了「没有可显示的东西」而不是「有缺口但被剔除」——反向 a 也就
+          注入不动它（原来 --break=a 一直静默全绿，原因在这里）。 */}
+      <div id="stage-parent" style={{ width: 900 }}><Detail card={PARENT} kids={[KID]} tab="desc" category={false} /></div>
       <div id="stage-lag" style={{ width: 900 }}><Detail card={LAGGY} kids={[]} tab="desc" /></div>
       {/* 区块时间的两档措辞各一个舞台：
           - stage-lag-dec：决策 20 天前 → ≥7 天档（换句式 + 橙）
@@ -332,11 +341,16 @@ function App() {
       <div id="stage-behind-n" style={{ width: 900 }}><Detail card={BEHIND_N} kids={[]} tab="decisions" /></div>
       {/* 一条记录都没有的块：ALL_MISSING 的评论页 → 「本区还没有记录」。 */}
       <div id="stage-none-com" style={{ width: 900 }}><Detail card={ALL_MISSING} kids={[]} tab="comments" /></div>
-      {/* 描述 / 子卡两块也要有「最近操作时间」（用户 2026-12-08 提）。描述的时刻来自
-          card.updatedAt（整卡时间，协议里没有描述专属时间戳）；子卡取子卡 updatedAt 的最大值。
+      {/* 描述 / 子卡两块的「最近操作时间」：
+          - 子卡：取子卡 updatedAt 的最大值，插在「子卡」标题行里（E6 验）；
+          - 描述：产品已显式去掉（BoardCardDetail.blockNoteFor 里 tab === desc 直接
+            return null，理由：它取的就是 card.updatedAt，与标题行右上的「最近活动」同一时刻，
+            同屏出现两遍）。所以 stage-desc 现在用来断言「该区块没有时间」，别再当成有时间的舞台。
           ⚠️ 这个 ENTRY 是模板字符串，注释里**不能写反引号**，会把字符串提前截断（踩过）。 */}
       <div id="stage-desc" style={{ width: 900 }}><Detail card={LAGGY} kids={[]} tab="desc" /></div>
-      <div id="stage-kids" style={{ width: 900 }}><Detail card={PARENT} kids={[KID]} tab="kids" /></div>
+      {/* 子卡区块的舞台必须是需求卡（category={false}）：归类卡把子卡铺在左栏、
+          根本没有「子卡」页签，传 kids 也不会走 renderKids（E6 原来红在这里，不是产品没实现）。 */}
+      <div id="stage-kids" style={{ width: 900 }}><Detail card={PARENT} kids={[KID]} tab="kids" category={false} /></div>
       <Col id="stage-b1" column="building" cards={[BADGE_BUILDING]} />
       <Col id="stage-b2" column="clarify" cards={[BADGE_CLARIFY]} />
       <Col id="stage-b3" column="building" cards={[BADGE_CLOSED]} />
@@ -475,18 +489,23 @@ async function build() {
               return { contents: patchShared(fs.readFileSync(SHARED, 'utf8')), loader: 'ts' }
             })
           if (BREAK === 'a')
-            /* 详情页侧还有一道「有子卡就跳过」（`kids.length > 0 ? [] : …`）。反向要模拟
-               「没人剔父卡」，两道都得撤——只撤一道时父卡仍然不报（实测）。 */
-            b.onLoad({ filter: /BoardCardDetail\.tsx$/ }, (args) =>
-              samePath(args.path, DETAIL)
-                ? {
-                    contents: fs
-                      .readFileSync(DETAIL, 'utf8')
-                      .replace('kids.length > 0 ? [] : gapsOf(card, kids, Date.now())', 'gapsOf(card, kids, Date.now()) /* QA-BREAK */'),
-                    loader: 'tsx'
-                  }
-                : null
-            )
+            /* 详情页侧还有一道「归类卡就跳过缺口」（`isCategoryCard ? [] : …`）。反向要模拟
+               「没人剔父卡」，两道都得撤——只撤一道时父卡仍然不报（实测）。
+               锚点必须**当场核对命中次数**：原来的锚点写的是 `kids.length > 0 ? [] : …`，
+               产品改成按 `isCategoryCard` 判之后那串就不存在了，`replace` 一声不响地返回原串，
+               于是 `--break=a` 变成「不注入也全绿」。 */
+            b.onLoad({ filter: /BoardCardDetail\.tsx$/ }, (args) => {
+              if (!samePath(args.path, DETAIL)) return null
+              const anchor = 'isCategoryCard ? [] : gapsOf(card, kids, Date.now())'
+              const srcDetail = fs.readFileSync(DETAIL, 'utf8')
+              if (srcDetail.split(anchor).length - 1 !== 1) {
+                throw new Error('反向 a 的详情页锚点不唯一或已改名：' + anchor)
+              }
+              return {
+                contents: srcDetail.replace(anchor, 'gapsOf(card, kids, Date.now()) /* QA-BREAK */'),
+                loader: 'tsx'
+              }
+            })
           if (BREAK === 'e')
             b.onLoad({ filter: /board-shared\.ts$/ }, (args) =>
               samePath(args.path, SHARED) ? { contents: patchShared(fs.readFileSync(SHARED, 'utf8')), loader: 'ts' } : null
@@ -674,7 +693,9 @@ async function main() {
       return
     }
   }
-  const browser = await puppeteer.launch({
+  /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
+  const browser = await launchQaBrowser(puppeteer, {
+    label: 'check-board-gaps-ui',
     executablePath: chrome,
     headless: false,
     args: ['--no-sandbox', '--disable-gpu']
@@ -774,10 +795,15 @@ C 页签 → ${JSON.stringify(lag.tabs)} timeNodes=${lag.timeNodes}`)
       'C3 页签回到「名字 + 计数」：决策 / 提交 / 验收 / 评论都是「名字 + 条数」',
       JSON.stringify({ decisions: byKey.decisions?.text, commits: byKey.commits?.text, verify: byKey.verify?.text, comments: byKey.comments?.text })
     )
+    /* 页签文案**从产品词条取**，不写死：`4d5ff77` 把这一页从「描述」改名为「概览」
+       （`cf.board.detailOverviewTab`），写死的字面量会跟着改名假红。
+       取的是**产品源码**编出来的词条（`dist/messages.cjs`，`ensureMessages()` 每次现编），
+       不是页面自己渲染的文本——后者拿自己比自己，怎么改都绿。 */
+    const tabOverviewLabel = require(path.join(QA, 'dist', 'messages.cjs')).messages['zh-CN'].cf.board.detailOverviewTab
     chk(
-      byKey.desc?.text === '描述',
-      'C4 没有计数的页签（描述）只有名字，一个字都不多',
-      `desc=${JSON.stringify(byKey.desc?.text)}`
+      byKey.desc?.text === tabOverviewLabel && !/\d/.test(byKey.desc?.text || ''),
+      `C4 没有计数的页签（${tabOverviewLabel}）只有名字，一个字都不多`,
+      `desc=${JSON.stringify(byKey.desc?.text)} 期望=${JSON.stringify(tabOverviewLabel)}`
     )
 
     /* ── D：卡面徽标 ── */
@@ -937,16 +963,18 @@ E 决策=${JSON.stringify(lagDec)}`)
         `rightOfHead=${p.rightOfHead} insideTabs=${p.insideTabs} parentIsHeading=${p.parentIsHeading}`
       )
     }
-    /* 描述 / 子卡：用户「描述、子卡为啥没有，最近操作时间？」。 */
+    /* 描述区块：**不再期望它有「最近操作」**。
+       产品 `BoardCardDetail.blockNoteFor` 里 `tab === 'desc'` 显式 `return null`（提交 d7590ae），
+       理由写在源码注释里：它取的就是 `card.updatedAt`，与标题行右上的「最近活动」是同一时刻，
+       同屏两遍是重复。旧断言按 2026-12-08 的形态写的「描述也挂时间」，产品改了之后就永远红。
+       现在反过来守：这块**不许**再长出时间标签（哪天有人「好心」加回来，这条会红）。 */
     chk(
-      desc.present === true &&
-        desc.text === `最近操作 ${dslash(LAGGY.updatedAt)}` &&
-        desc.warn === false &&
-        desc.dy !== null &&
-        desc.dy <= 3,
-      'E5 描述区「最近操作 <绝对日期>」（来自整卡 updatedAt）且与「描述」同一行',
-      `text=${JSON.stringify(desc.text)} dy=${desc.dy} head=${JSON.stringify(desc.headText)}`
+      desc.present === false,
+      'E5 描述区**不再**挂「最近操作」（与标题行「最近活动」同一时刻，重复）',
+      `present=${desc.present} text=${JSON.stringify(desc.text)}`
     )
+    /* 子卡：仍在（`renderKids` 的标题行里），取子卡 updatedAt 的最大值。
+       舞台必须传 `category={false}`——不传就被判成归类卡、没有「子卡」页签（见 ENTRY 里的注释）。 */
     chk(
       kids.present === true &&
         kids.dy !== null &&

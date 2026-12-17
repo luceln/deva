@@ -34,6 +34,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const esbuild = require('esbuild')
+const { launchQaBrowser } = require(path.join(__dirname, 'lib', 'qa-browser.cjs'))
 
 const QA = __dirname
 const REPO = path.join(QA, '..', '..')
@@ -76,9 +77,10 @@ function Col({ cards, column }) {
     <BoardColumnView
       column={column}
       cards={cards}
-      childrenOf={new Map()}
-      openKids={new Set()}
-      onToggleKids={noop}
+      /* prop 契约变更时同步此处：a87f9f4 把 childrenOf 改名为 parentsOf（子卡 id → 所属归类卡），
+         并新增必填 onDetach（⋯ 菜单「移出归类」）。少传任一项，整个 BoardColumnView 渲染即抛错。 */
+      parentsOf={new Map()}
+      onDetach={noop}
       onOpen={noop}
       onOpenComments={noop}
       onDraftDragAttempt={noop}
@@ -207,7 +209,9 @@ async function main() {
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
   const dir = await build()
   const url = 'file://' + path.join(dir, 'index.html').split(path.sep).join('/')
-  const browser = await puppeteer.launch({
+  /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
+  const browser = await launchQaBrowser(puppeteer, {
+    label: 'check-board-scroll-fade',
     executablePath: chrome,
     /* headful：原生条在 headless 恒为覆盖式，且 :hover / forced-colors 的真机行为跟真窗口一致，
        截图也要能落给人看。 */

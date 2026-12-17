@@ -55,9 +55,10 @@ function Stage() {
         <BoardColumnView
           column="clarify"
           cards={[CARD]}
-          childrenOf={new Map()}
-          openKids={new Set()}
-          onToggleKids={() => {}}
+          /* prop 契约变更时同步此处：a87f9f4 把 childrenOf 改名为 parentsOf（子卡 id → 所属归类卡），
+             并新增必填 onDetach（⋯ 菜单「移出归类」）。少传任一项，整个 BoardColumnView 渲染即抛错。 */
+          parentsOf={new Map()}
+          onDetach={() => {}}
           onOpen={() => { window.__calls.open++ }}
           onOpenComments={() => {}}
           onDraftDragAttempt={() => { window.__calls.dragAttempt++ }}
