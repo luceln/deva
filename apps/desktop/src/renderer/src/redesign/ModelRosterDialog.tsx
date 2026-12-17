@@ -20,29 +20,32 @@
  * - **草稿选项「保持不变」在每一行都存在**：勾了但没指定目标的对象不会被改，
  *   这比「一勾就暗改」可预期。
  *
- * ## 布局必须是「静止的」（实测重排后定的规矩，别退化）
+ * ## 高度口径（2026-12 定稿，别退化）
  *
- * 这个对话框开在遮罩的 `align-items:center` 里，**卡片高度一变，整块就上下移动**；实测高度
- * 579↔936、top 位移过百像素。为此四条固定：
- * - 卡片高度由 CSS 固定（`model-roster.css` 的 `height: min(680px, ...)`），只有表格内部滚动；
- *   内容多少、有没有结果、筛选剩几行，都不改卡片外框。
- * - 每行高度恒定：目标下拉 32px + 固定 18px 的状态槽（没有状态也占位），状态文字一律单行省略。
+ * 对话框开在遮罩的 `align-items:center` 里，卡片高度一变整块上下移动。所以：
+ * - 卡片高度 = 各块之和，上限 `max-height: min(560px, 82vh)`（与设置弹窗 `.cf-modal` 同口径）。
+ * - 表格区高度按**当前可见行数**（`--mr-rows`）算：行少只露几行、下面不留空段（不要空框）；
+ *   行多到上限后由 `flex: 0 1 auto` 压短，只在表格内部滚。
+ * - 同一组可见行内，勾选行 / 授权开关 / 结果摘要出现都不改卡片高度：行高恒定（36 + 1 边框），
+ *   状态内联在行里（不占额外一行），授权那句说明内联在说明后（不另起一行）。
  * - 滚动条槽常驻（`overflow-y: scroll` + `scrollbar-gutter: stable`）：不然开关一次滚动条，
  *   表格宽 739↔731 每列抖 4px，所有模型名重新省略一遍。
- * - 结果摘要只放页脚预留出的这一行，不插在表格与授权块之间（那会把两者一起往下顶）。
+ * - 切筛选会改可见行数 → 卡片随之改高（用户已明确接受：不要空框优先于外框不动）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { TriangleAlert, Check } from 'lucide-react'
 import { Modal } from '../components/Modal'
 import { useToast } from '../components/ToastProvider'
 import { Select, type SelectEntry } from '../components/Select'
-import { Switch } from '../features/settings/Switch'
 import { useI18n } from '../i18n/i18n'
 import { useModels } from '../store/models'
+import { useExtensions } from '../store/extensions'
 import { useChatActions, useChatState } from '../store/chat'
 import type { BlockedProviderRef, BrokenRef } from '../store/modelSwap'
+import type { Persona } from '../mock/extensions'
 import { loadBlockedProviders } from '../store/modelSwap'
-import { fill } from './shell-common'
+import { Avatar, fill, Toggle } from './shell-common'
+import { memberPersona } from './MemberBar'
 import { openModelSettings } from './modelSettingsBus'
 import { useMemberModelAutonomy } from './member-model-autonomy'
 import './model-roster.css'
@@ -52,13 +55,14 @@ interface RosterRow {
   /** 会话 id（主对话就是 mainId）。 */
   id: string
   name: string
-  kind: 'main' | 'member'
   /** 成员职责 / 主对话写「主对话」。 */
   role: string
   /** 会话自己存的模型引用；空串 = 跟随全局默认。 */
   modelRef: string
   /** 运行中：本轮已启动，模型要等这轮结束再换。 */
   running: boolean
+  /** 角色头像的身份（成员走 `memberPersona`，主对话按 `session.personaId` 找）；找不到就是 undefined。 */
+  persona?: Persona
 }
 
 /** 逐行结果。三态对应三种真实结局，没有第四种（见文件头：没有「按引用匹配」这一步）。 */
@@ -66,20 +70,17 @@ type RowResult = { type: 'changed' | 'failed' | 'unchanged'; note?: string }
 
 export function ModelRosterDialog({
   mainId,
-  currentSessionId,
   preset,
   onClose
 }: {
   /** 范围：这个主对话 + 它名下未移除的成员。 */
   mainId: string
-  /** 当前正在看的会话：从「模型贴片」进来时预选它自己。 */
-  currentSessionId: string
   /**
    * 预选哪一行：
    * - `invalid`：从红色失效贴片进来 → 勾上所有失效对象（用户此刻要处理的就是它们）；
-   * - `current`：从常规模型菜单进来 → 只勾当前对象。
+   * - `null`：从常规模型菜单进来 → **不预选**（用户没指定目标前，什么都不勾）。
    */
-  preset: 'invalid' | 'current'
+  preset: 'invalid' | null
   onClose: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -87,6 +88,7 @@ export function ModelRosterDialog({
   const { allSessions, brokenModels, sessionStates } = useChatState()
   const { scanModelSwapState } = useChatActions()
   const { providers, activeModel } = useModels()
+  const { personas } = useExtensions()
 
   const [filter, setFilter] = useState<'all' | 'invalid'>('all')
   const [selected, setSelected] = useState<Set<string>>(() => new Set())
@@ -131,14 +133,18 @@ export function ModelRosterDialog({
 
   const rows = useMemo<RosterRow[]>(() => {
     const main = allSessions.find((s) => s.id === mainId)
+    // 主对话的头像 / 名字都用它所属的角色（`session.personaId`，与 ChatFirstShell / Rail 取主对话 owner 的写法一致）。
+    // 模型总览列的是「对象」= 角色：主对话也写角色名（如 Deva），不用会话标题。
+    const owner = personas.find((p) => p.id === main?.personaId)
     const out: RosterRow[] = [
       {
         id: mainId,
-        name: main?.title ?? t('cf.modelRoster.colObject'),
-        kind: 'main',
+        // 角色已被删、找不到 persona 时退回会话标题，再退到通用「对象」占位。
+        name: owner?.name || main?.title || t('cf.modelRoster.colObject'),
         role: t('cf.modelRoster.mainRole'),
         modelRef: main?.model ?? '',
-        running: sessionStates[mainId]?.streaming === true
+        running: sessionStates[mainId]?.streaming === true,
+        persona: owner
       }
     ]
     for (const m of main?.members ?? []) {
@@ -147,27 +153,27 @@ export function ModelRosterDialog({
       out.push({
         id: m.sessionId,
         name: m.name,
-        kind: 'member',
         role: m.duty || t('cf.modelRoster.colObject'),
         modelRef: sub?.model ?? '',
-        running: sessionStates[m.sessionId]?.streaming === true
+        running: sessionStates[m.sessionId]?.streaming === true,
+        // 成员头像的身份与成员条（MemberBar）同一取法：用户 @ 的角色用它本身；否则按成员会话 id 生成、父角色当底。
+        persona: memberPersona(m, personas, owner)
       })
     }
     return out
-  }, [allSessions, mainId, sessionStates, t])
+  }, [allSessions, mainId, sessionStates, t, personas])
 
-  // 预选只做一次（此后用户怎么勾都别被覆盖）。依赖 rows 是因为首帧 allSessions 可能还没到。
+  // 预选只在「从失效贴片进来」时做一次（`preset: 'invalid'`）：勾上所有失效对象。
+  // 常规入口（`preset: null`）**不预选任何行** —— 一点进去就默认勾中当前对象，用户会觉得
+  // 「我没让你选它」。此后用户怎么勾都别再被覆盖（`presetApplied`）；依赖 rows 是因为首帧
+  // allSessions 可能还没到。
   useEffect(() => {
-    if (presetApplied.current || rows.length === 0) return
+    if (preset !== 'invalid' || presetApplied.current || rows.length === 0) return
     // 失效结论也要等：scan 没回来就预选不到失效行，用户会以为「它没发现」。
-    if (preset === 'invalid' && scanning) return
+    if (scanning) return
     presetApplied.current = true
-    const ids =
-      preset === 'invalid'
-        ? rows.filter((r) => brokenBy.has(r.id)).map((r) => r.id)
-        : rows.filter((r) => r.id === (currentSessionId || mainId)).map((r) => r.id)
-    setSelected(new Set(ids))
-  }, [rows, preset, brokenBy, scanning, currentSessionId, mainId])
+    setSelected(new Set(rows.filter((r) => brokenBy.has(r.id)).map((r) => r.id)))
+  }, [rows, preset, brokenBy, scanning])
 
   /** 候选模型：已启用服务商 × 已启用模型，去掉已知失效的引用；缺密钥的服务商列出来但不可选。 */
   const items = useMemo<SelectEntry<string>[]>(() => {
@@ -208,6 +214,7 @@ export function ModelRosterDialog({
     }
     return ref.slice(ref.indexOf(':') + 1) || ref
   }
+  /** 模型格的悬浮提示：服务商名 + 跟随默认时实际用的模型（原来这两样是列里的小字副行）。 */
   const providerOf = (ref: string): string => {
     if (!ref) return defaultName ? fill(t('cf.modelRoster.followDefaultActual'), { model: defaultName }) : ''
     const pid = ref.slice(0, Math.max(0, ref.indexOf(':')))
@@ -314,19 +321,29 @@ export function ModelRosterDialog({
   const autonomy = useMemberModelAutonomy(mainId)
 
   return (
-    <Modal open onClose={() => !busy && onClose()} width={780} labelledBy="mr__title">
-      <header className="mr__head">
-        <div className="mr__heading">
-          <h2 id="mr__title" className="mr__title">
-            {t('cf.modelRoster.title')}
-          </h2>
-        </div>
-        <button type="button" className="btn btn--sm btn--ghost" onClick={onClose} disabled={busy}>
-          {t('cf.modelRoster.close')}
+    // 外框向设置弹窗 `.cf-modal` 看齐：宽 720（设置同款）、`max-height: min(560px, 82vh)`（设置同款）。
+    // 头部复用 `.cf-modal__head` / `.cf-modal__title` / `.cf-modal__close`（✕ 图标式关闭），不再自造 `mr__head`。
+    <Modal open onClose={() => !busy && onClose()} width={720} labelledBy="mr__title" className="mr__card">
+      <div className="cf-modal__head">
+        <span id="mr__title" className="cf-modal__title">
+          {t('cf.modelRoster.title')}
+        </span>
+        {/* 范围说明按设置弹窗「标题 + 简介」的节奏：标题同一行接在右侧，弱色小字、单行省略。
+            单独成一块会白吃一行高；它是定语不是正文（`.cf-pane__desc` 那类说明在这里没有面包屑层级可依）。 */}
+        <p className="mr__note" title={t('cf.modelRoster.scopeNote')}>
+          {t('cf.modelRoster.scopeNote')}
+        </p>
+        <button
+          type="button"
+          className="cf-modal__close"
+          title={t('common.close')}
+          aria-label={t('common.close')}
+          onClick={onClose}
+          disabled={busy}
+        >
+          ✕
         </button>
-      </header>
-
-      <p className="mr__note">{t('cf.modelRoster.scopeNote')}</p>
+      </div>
 
       <div className="mr__filters">
         <div className="cf-seg" role="group" aria-label={t('cf.modelRoster.colSelect')}>
@@ -402,7 +419,15 @@ export function ModelRosterDialog({
           )}
         </div>
 
-        <div className="mr__scroll">
+        {/* 表格区高度按**实际露出的行数**（`visible.length`）给：2 行就只露 2 行，不留空段。
+            切筛选行数变 → 卡片跟着改高（用户已明确「不要空框」，不为了不抖动留白）；
+            上限仍由卡片 `max-height`（min(560px, 82vh)）兜住：行多到超过上限时，
+            这里靠 `flex: 0 1 auto` 被压短，多出的行在容器里滚。空筛选（0 行）时
+            露出的是「没有失效模型」那一行，也按 1 行算高。 */}
+        <div
+          className="mr__scroll"
+          style={{ ['--mr-rows' as string]: String(Math.max(1, visible.length)) }}
+        >
           <table className="mr__table">
             <thead>
               <tr>
@@ -463,23 +488,22 @@ export function ModelRosterDialog({
                         />
                       </td>
                       <td>
-                        <div className="mr__object">
-                          <span className={`mr__ava${r.kind === 'main' ? ' is-main' : ''}`} aria-hidden>
-                            {r.name.slice(0, 1)}
-                          </span>
-                          <span className="mr__name" title={r.role ? `${r.name} · ${r.role}` : r.name}>
-                            {r.name}
-                          </span>
+                        <div className="mr__object" title={r.role ? `${r.name} · ${r.role}` : r.name}>
+                          {/* 角色头像走全应用统一组件（成员条同款 18px compact）；无 persona 时是空占位圈。 */}
+                          <Avatar persona={r.persona} size={18} plain />
+                          <span className="mr__name">{r.name}</span>
                         </div>
-                        <div className="mr__role">{r.role}</div>
                       </td>
                       <td>
                         {/* 窄窗用这个标签（列头在窄窗不显示），宽窗隐藏。 */}
                         <span className="mr__collabel">{t('cf.modelRoster.colCurrent')}</span>
-                        <div className="mr__model" title={r.modelRef || undefined}>
-                          {nameOf(r.modelRef)}
-                        </div>
-                        <div className="mr__meta">
+                        {/* 一行式：模型名 + 紧接其后的失效 / 运行中小标（同一行，不另起副行）。
+                            服务商名与「实际使用 X」这类副行小字砍掉，改放 title。 */}
+                        <div
+                          className="mr__model"
+                          title={[nameOf(r.modelRef), providerOf(r.modelRef)].filter(Boolean).join(' · ')}
+                        >
+                          <span className="mr__modelname">{nameOf(r.modelRef)}</span>
                           {kind ? (
                             /* 行内只放短标签（整句 26 个字塞进 11px 的小字里，宽窗也只剩省略号，窄窗更读不出）；
                                完整句子走 title —— 它指向具体动作，不能省。 */
@@ -488,44 +512,45 @@ export function ModelRosterDialog({
                               <span className="mr__statustext">{t(`cf.modelRoster.kindShort.${kind}`)}</span>
                             </span>
                           ) : r.running ? (
-                            /* 只留「运行中」；「结束后可更换」挪进 title —— 两个词并排会在窄窗折行，
-                               行高一变整行跟着动。 */
+                            /* 只留「运行中」；「结束后可更换」挪进 title。 */
                             <span className="mr__status is-running" title={t('cf.modelRoster.runningTitle')}>
                               {t('cf.modelRoster.running')}
                             </span>
-                          ) : (
-                            <span>{providerOf(r.modelRef)}</span>
-                          )}
+                          ) : null}
                         </div>
                       </td>
                       <td className="mr__targetcol">
-                        <span className="mr__collabel">{t('cf.modelRoster.colTarget')}</span>
-                        {/* 运行中 / 正在应用 / 一个候选都没有时**不给下拉**：`Select` 的触发框没有
-                            disabled 档，塞一个点得开却什么都选不了的框比一段静态文字更糟。
-                            静态框与下拉同高 32px（见 css），否则这一行的行高会随状态变。 */}
-                        {busy || r.running || items.length === 0 ? (
-                          <span className="mr__rowsel is-disabled">
-                            {target ? nameOf(target) : t('cf.modelRoster.keepUnchanged')}
-                          </span>
-                        ) : (
-                          <Select
-                            inline
-                            aria-label={fill(t('cf.modelRoster.rowTargetAria'), { name: r.name })}
-                            items={[{ value: '', label: t('cf.modelRoster.keepUnchanged') }, ...items]}
-                            value={target}
-                            onChange={(v) => setTarget(r.id, v)}
-                            className="mr__rowsel"
-                          />
-                        )}
-                        {/* 固定 18px 状态槽，**永远渲染**：待应用 / 已更换 / 失败 / 运行中说明都写这里。
-                            内容变、槽位不变，行高才不变。 */}
-                        <div
-                          className={`mr__slot${
-                            res ? ` is-${res.type}` : target && target !== r.modelRef ? ' is-pending' : ''
-                          }`}
-                        >
+                        {/* 窄窗的列标签 + 下拉 + 行内状态同一行（flex）；宽窗标签隐藏。 */}
+                        <div className="mr__target">
+                          <span className="mr__collabel">{t('cf.modelRoster.colTarget')}</span>
+                          {/* 运行中 / 正在应用 / 一个候选都没有时**不给下拉**：`Select` 的触发框没有
+                              disabled 档，塞一个点得开却什么都选不了的框比一段静态文字更糟。
+                              静态框与下拉同高（见 css），否则这一行的行高会随状态变。 */}
+                          {busy || r.running || items.length === 0 ? (
+                            <span className="mr__rowsel is-disabled">
+                              {target ? nameOf(target) : t('cf.modelRoster.keepUnchanged')}
+                            </span>
+                          ) : (
+                            <Select
+                              inline
+                              aria-label={fill(t('cf.modelRoster.rowTargetAria'), { name: r.name })}
+                              items={[{ value: '', label: t('cf.modelRoster.keepUnchanged') }, ...items]}
+                              value={target}
+                              onChange={(v) => setTarget(r.id, v)}
+                              className="mr__rowsel"
+                            />
+                          )}
+                          {/* 行内状态（待应用 / 已更换 / 失败 / 运行中说明）按需出现、不常驻空位：
+                              出现时与列出在同一行、占右侧不换行，因此不会把行撑高。 */}
                           {res ? (
-                            <>
+                            <span
+                              className={`mr__slot is-${res.type}`}
+                              title={
+                                res.type === 'failed'
+                                  ? t('cf.modelRoster.resultFailed')
+                                  : undefined
+                              }
+                            >
                               {res.type === 'changed' && <Check size={11} aria-hidden />}
                               <span className="mr__slottext">
                                 {t(
@@ -536,12 +561,14 @@ export function ModelRosterDialog({
                                       : 'cf.modelRoster.resultUnchanged'
                                 )}
                               </span>
-                            </>
+                            </span>
                           ) : target && target !== r.modelRef ? (
-                            <span className="mr__slottext">{t('cf.modelRoster.pendingApply')}</span>
+                            <span className="mr__slot is-pending">
+                              <span className="mr__slottext">{t('cf.modelRoster.pendingApply')}</span>
+                            </span>
                           ) : r.running ? (
-                            <span className="mr__slottext" title={t('cf.modelRoster.runningTitle')}>
-                              {t('cf.modelRoster.runningNote')}
+                            <span className="mr__slot" title={t('cf.modelRoster.runningTitle')}>
+                              <span className="mr__slottext">{t('cf.modelRoster.runningNote')}</span>
                             </span>
                           ) : null}
                         </div>
@@ -556,22 +583,31 @@ export function ModelRosterDialog({
       </div>
 
       {/* 授权开关与表格同屏：两者讲的是同一件事（成员现在/以后能不能换模型），分开摆会各说一套。
-          高度固定（见 css）：说明文字按两行截断、副行单行省略，全文在 title 里 —— 它不该随文案长短伸缩。 */}
-      <section className="mr__autonomy">
-        <div className="mr__autonomyrow">
-          <div className="mr__autonomycopy">
-            <div className="mr__autonomytitle">{t('cf.modelRoster.autonomyTitle')}</div>
-            <p className="mr__autonomydesc" title={t('cf.modelRoster.autonomyDesc')}>
+          结构直接复用设置弹窗的 `.cf-set` / `.cf-set__row`：一行「标题 + 说明（hint 小字）」、开关居右。
+          「关掉不回滚」这句只在开时出现，且**接在说明同一行**（不另起一行）：另起一行会把这一块撑高
+          18px、卡片在遮罩居中会整体上移 9px，开关一拨就跳。关时不渲染、不占位（不留空框）。 */}
+      <section className="cf-set mr__autonomy">
+        <div className="cf-set__row">
+          <span className="cf-set__label">
+            {t('cf.modelRoster.autonomyTitle')}
+            <span className="cf-set__hint">
               {t('cf.modelRoster.autonomyDesc')}
-            </p>
-          </div>
-          <Switch
-            checked={autonomy.on}
+              {autonomy.on && (
+                <>
+                  {' '}
+                  <span className="mr__autonomynote" title={t('cf.modelRoster.autonomyOffNote')}>
+                    {t('cf.modelRoster.autonomyOffNote')}
+                  </span>
+                </>
+              )}
+            </span>
+          </span>
+          <Toggle
+            on={autonomy.on}
             disabled={autonomy.busy}
-            title={t('cf.modelRoster.autonomyTitle')}
-            onChange={(next) => {
+            onChange={() => {
               // 切授权走真实 IPC：只有主进程回 ok 才翻转显示（hook 内部处理），失败保留原值并弹已有 toast。
-              void autonomy.set(next).then((ok) => {
+              void autonomy.set(!autonomy.on).then((ok) => {
                 if (!ok) {
                   toast.show({
                     variant: 'error',
@@ -583,12 +619,6 @@ export function ModelRosterDialog({
             }}
           />
         </div>
-        {/* 只在开启后说「关掉不回滚」这一句后果；关闭时这行留空（块高度由 CSS 固定，不会动）。 */}
-        {autonomy.on && (
-          <p className="mr__autonomynote" title={t('cf.modelRoster.autonomyOffNote')}>
-            {t('cf.modelRoster.autonomyOffNote')}
-          </p>
-        )}
       </section>
 
       {/* 页脚：左边是「会怎么处理」或「刚才处理了什么」，右边是动作。

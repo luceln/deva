@@ -2,30 +2,40 @@
  * 模型总览（A · 紧凑表格）的样式。类名一律 `mr__` 前缀，只在本组件用。
  *
  * 尺寸口径沿用本仓：正文 13、辅助 12、元信息 11；圆角 / 间距 / 颜色只取 token。
+ * 整体量级向**设置弹窗**（`.cf-modal` = `max-width: 720`、`height: min(560px, 82vh)`）看齐：
+ * 本弹窗宽 720、`max-height: min(560px, 82vh)`，不是比设置弹窗更大的 780×680。
+ * 头部直接复用 `.cf-modal__head` / `.cf-modal__title` / `.cf-modal__close`（✕ 图标关闭）。
  *
- * ## 这个对话框的第一原则：外框静止
+ * ## 高度口径：内容自适应 + 上限；同一组可见行内不许跳
  *
- * 它开在遮罩的 `align-items:center` 里（`app.css` 的 `.modal__backdrop`），
- * **卡片高度一变，整块就上下移动**。实测过：切换筛选后高度 579↔936、top 位移 161→32，
- * 看着就是「布局在动」。所以这里逐块把高度钉死：
+ * 卡片开在遮罩的 `align-items:center` 里（`app.css` 的 `.modal__backdrop`）：
+ * 卡片高度一变，整块就上下移动。所以凡是不该引起「布局在动」的交互，外框必须稳住。
  *
- *   head(固定) / note(固定) / filters(固定) / batch(固定) / 表格(唯一滚动区) / autonomy(固定) / foot(固定)
- *
- * 只允许表格内部滚动。任何「内容多了就长高」的写法都会让卡片跳，别加回来。
- * 行高同理：目标下拉 32 + 状态槽 18 是固定组合，状态文字只换内容不换高度。
+ * 做法（2026-12 定稿）：
+ *   · 卡片高度 = 各块之和，上限 `max-height: min(560px, 82vh)`（与设置弹窗同口径）。
+ *     不写死 height、不留空段。
+ *   · 表格区高度按**当前可见行数**（`--mr-rows` = visible.length）算：28 表头 + 每行 37
+ *     （36 行高 + 1 边框）。行少时卡片自然矮（用户明确不要空框），行多时到上限后靠
+ *     `flex: 0 1 auto` 被压短，多出的行在容器里滚。
+ *   · 切筛选（全部 / 仅失效）会改变可见行数 → 卡片随之改高，这是「不要空框」的取舍，
+ *     用户已明确接受。
+ *   · 同一组可见行内，勾选行、授权开关、结果摘要出现 **都不改卡片高度**：
+ *     行高恒定（37）、状态内联在行里（不占额外一行）、授权说明行内联显示（不另起一行）。
+ *   · head / filters / batch / foot 定高；其余块不能「内容多了就长高」。
  */
 
-.modal__card:has(> .mr__head) {
+.modal__card:has(> .cf-modal__head) {
   /*
-   * 高度取「视口内可用」与 680 的较小值：矮窗（761px 高）不会被裁，高窗也不会撑到满屏。
-   * 48 = 遮罩自身 padding(var(--space-4)×2 = 32) + 8 的呼吸余量。
-   * 用 height 而不是 max-height —— max-height 只是上限，内容少了照样缩回 579。
+   * 高度由内容决定、只设上限：`max-height: min(560px, 82vh)` 与 `.cf-modal` 完全同口径
+   * （设置弹窗就是 `height: min(560px, 82vh)`）；宽度由 `<Modal width={720}>` 给，与设置同宽。
+   * 内容多到上限后，只有表格内部滚动（见 .mr__scroll）；外框在「内容不变」时高度不变，
+   * 抖动仍由后面的固定块高度 + 恒定行高 + 常驻滚动条槽保证。
    */
-  height: min(680px, calc(100vh - 48px));
+  max-height: min(560px, 82vh);
   max-width: calc(100vw - 32px);
   /*
-   * 掀掉 `.modal__card` 的 padding:20 与 gap:12：各分区自己带左右 20 内边距，
-   * 两层叠加会让标题左边距 41、分隔线左边 21、底部多出 33 的错位空档。
+   * 掀掉 `.modal__card` 的 padding:20 与 gap:12：各分区自己带左右 16 内边距（与 `.cf-modal__head`
+   * 的 `var(--space-4)` 一致），两层叠加会让标题左边距与分隔线错位。
    */
   padding: 0;
   gap: 0;
@@ -34,52 +44,41 @@
   flex-direction: column;
 }
 
-/* ── 固定高度的头部三段 ── */
+/* ── 头部：复用 `.cf-modal__head`（标题 + ✕ 图标关闭），说明按设置弹窗「标题 + 简介」的节奏
+      接在标题右侧同一行，弱色小字、单行省略。不再自造 `mr__head`。 ── */
 
-.mr__head {
+.mr__card .cf-modal__head {
   flex: none;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-4) 20px 0;
 }
-.mr__heading {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  min-width: 0;
+.mr__card .cf-modal__title {
+  flex: none;
 }
-/* 对话框标题用 13px/600：与看板详情、设置行同一档。
-   20px 只给「整页大标题」，一个对话框的标题不该比内容大两级。 */
-.mr__title {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--fg);
-  white-space: nowrap;
-}
-
-/* 范围说明：一句话，单行省略，不折行（折行会改头部高度）。 */
+/* 说明：标题右侧、同一基线，占掉剩余宽度（把 ✕ 顶到最右）；单行省略（折行会改头部高度）。 */
 .mr__note {
-  flex: none;
-  margin: 0;
-  padding: 6px 20px 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 0 0 var(--space-2);
   font-size: 12px;
-  color: var(--fg-muted);
+  color: var(--fg-subtle);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* `.cf-modal__close` 自带 `margin-left: auto`（设置弹窗里它是标题后第一个元素）；这里标题与说明
+   之后才是它，用 `margin-left: 0` 让说明的 flex:1 把它顶到右端，不再让 auto 与说明抢空间。 */
+.mr__card .cf-modal__close {
+  flex: none;
+  margin-left: 0;
+}
 
-/* 筛选条：高度固定 44，分隔线铺满卡片宽。 */
+/* 筛选条：高度固定 40（照设置页 `.cf-seg__opt` 的量级；原来是 44 偏松）。分隔线铺满卡片宽。 */
 .mr__filters {
   flex: none;
-  height: 44px;
+  height: 40px;
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: 0 20px;
+  padding: 0 var(--space-4);
   border-bottom: 1px solid var(--border);
 }
 /* `.cf-seg` 自带 `margin-left: auto`（它原本总在工具的右端）。这里筛选在左、清除在右，
@@ -101,22 +100,22 @@
   flex: none;
 }
 
-/* ── 唯一可伸缩区 ── */
+/* ── 工作区：能缩（卡片到上限时由它把表格区压短，见 .mr__scroll） ── */
 .mr__work {
-  flex: 1;
+  flex: 0 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
-/* 批量条：高度固定。计数与标题同一行，不另起一行（另起一行是 +3px 来源）。 */
+/* 批量条：高度固定 44（= 6 + 32 下拉 + 6）。计数与标题同一行，不另起一行（另起一行是 +3px 来源）。 */
 .mr__batch {
   flex: none;
-  height: 52px;
+  height: 44px;
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 20px;
+  padding: 0 var(--space-4);
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
 }
@@ -146,16 +145,25 @@
  * 表格容器：**唯一**滚动区，滚动条槽常驻。
  * 少了 scrollbar-gutter，滚动条开关一次（切筛选、行变高都会触发）内容宽 739↔731，
  * 每列抖 4px，所有模型名重新省略一遍 —— 这就是用户说的「文字被挤压」。
+ *
+ * 高度：按**当前可见行数**（`--mr-rows`，见 ModelRosterDialog 的 style）算出来 ——
+ * `28` 表头 + 每行 `--mr-row`（宽窗 37 = 36 行高 + 1 边框；窄窗行拆三行 = 114）。
+ *   · 行少（如「仅失效」2 行）就只露 2 行，下面不留空段、最后一行也不会被裁；
+ *   · 行多、总高超过卡片上限（`min(560px, 82vh)`）时，靠 `flex: 0 1 auto` 把它压下来，
+ *     多出的行在这里滚（其余块都是 `flex: none`，不会跟着被压）；
+ *   · 切筛选会改行数 → 卡片随之改高（不要空框的取舍，见文件头）。
  */
 .mr__scroll {
-  flex: 1;
+  flex: 0 1 auto;
+  --mr-row: 37px;
+  height: calc(var(--mr-rows, 1) * var(--mr-row) + 28px);
   min-height: 0;
   overflow-y: scroll;
   overflow-x: hidden;
   scrollbar-gutter: stable;
   position: relative;
 }
-/* 行高 68 与任意容器高度几乎不可能整除，底边总有一行被切一半。用一条吸底的渐隐
+/* 行高 37 与任意容器高度几乎不可能整除，底边总有一行被切一半。用一条吸底的渐隐
    让「下面还有」读起来是有意的，而不是像内容被裁坏。用 sticky 伪元素而不是 mask：
    mask 会把原生滚动条一起淡掉。 */
 .mr__scroll::after {
@@ -177,7 +185,7 @@
   position: sticky;
   top: 0;
   z-index: 1;
-  height: 30px;
+  height: 28px;
   padding: 0 var(--space-2);
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border);
@@ -189,22 +197,26 @@
 }
 .mr__checkcol {
   width: 36px;
-  padding-left: 20px !important;
+  padding-left: var(--space-4) !important;
 }
 .mr__targetcol {
   width: 220px;
-  padding-right: 20px !important;
+  padding-right: var(--space-4) !important;
 }
-/* 每行高度 = 8 + 32(下拉) + 2 + 18(状态槽) + 8 = 68，任何状态都一样高。 */
+/* 一行式：每行固定 36px 高（36 + 1 边框 = 37），三列各一个值，没有副行小字。
+   「不抖动」靠行高恒定 + 状态只换内容不换高（状态内联在行里，不占额外一行）。 */
 .mr__table tbody td {
-  padding: 8px;
+  height: 36px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--border);
-  vertical-align: top;
+  vertical-align: middle;
   font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mr__table tbody tr:last-child td {
-  /* 只把线画成透明、不删掉这条边：删了最后一行会矮 1px（实测 68.57 → 68.29），
-     行高不一致就谈不上「行高恒定」。 */
+  /* 只把线画成透明、不删掉这条边：删了最后一行会矮 1px，行高不一致就谈不上「行高恒定」。 */
   border-bottom-color: transparent;
 }
 /* 选中行只加一层极淡的主题底色（不是左边色条 —— 那被列为禁止画法）。 */
@@ -217,9 +229,9 @@
 .mr__table input[type='checkbox'] {
   width: 14px;
   height: 14px;
-  margin: 2px 0 0;
   accent-color: var(--accent);
   cursor: pointer;
+  vertical-align: middle;
 }
 .mr__table input[type='checkbox']:disabled {
   cursor: not-allowed;
@@ -231,24 +243,6 @@
   gap: var(--space-2);
   min-width: 0;
 }
-/* 首字方块：只用来区分「主对话 / 某位成员」，不引头像（成员头像在成员条那边，尺寸不一）。 */
-.mr__ava {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-inset);
-  color: var(--fg-muted);
-  font-size: 11px;
-  font-weight: 600;
-}
-.mr__ava.is-main {
-  background: var(--accent-tint);
-  color: var(--accent);
-}
 .mr__name {
   min-width: 0;
   overflow: hidden;
@@ -256,44 +250,30 @@
   white-space: nowrap;
   font-weight: 500;
 }
-.mr__role {
-  margin-top: 2px;
-  padding-left: 28px;
-  font-size: 11px;
-  color: var(--fg-subtle);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+/* 模型列：模型名 + 紧接其后的失效 / 运行中小标，同一行（不再另起副行）。 */
 .mr__model {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* 副行：服务商名 / 失效短标签 / 运行中。11px，单行、永不折行。 */
-.mr__meta {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 2px;
-  height: 16px;
-  font-size: 11px;
-  color: var(--fg-subtle);
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
 }
-.mr__meta > span:not(.mr__status) {
+.mr__modelname {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .mr__status {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  min-width: 0;
+  font-size: 11px;
   font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
 }
 /* 图标不被压缩，文字自己省略（整句见 title）。 */
 .mr__status > svg {
@@ -321,6 +301,22 @@
 .mr__rowsel {
   display: block;
   width: 100%;
+  min-width: 0;
+}
+/* 目标列内容（下拉 + 按需出现的行内状态）：同一行、居中对齐。 */
+.mr__target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.mr__target > .mr__rowsel {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.mr__target > .mr__slot {
+  flex: 0 0 auto;
+  max-width: 50%;
 }
 /*
  * 禁用态的静态框必须和 `Select` 触发框同高 32px：它们是同一个位置的两种形态，
@@ -341,15 +337,15 @@
 }
 
 /*
- * 行内状态槽：**永远存在**（没有状态时是空的高度 18 的盒子）。
- * 待应用 / 已更换 / 失败 / 运行中说明都只在这里换文字，槽位高度不变，行高才不变。
+ * 行内状态（待应用 / 已更换 / 失败 / 运行中说明）：**按需出现**，不再常驻空槽。
+ * 与目标下拉同行、占剩余宽度、单行省略，因此出现时不改行高。
  */
 .mr__slot {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 3px;
-  height: 18px;
-  margin-top: 2px;
   font-size: 11px;
   overflow: hidden;
   white-space: nowrap;
@@ -374,7 +370,7 @@
 }
 
 .mr__empty {
-  height: 120px;
+  height: 36px;
   text-align: center;
   vertical-align: middle !important;
   color: var(--fg-muted);
@@ -384,69 +380,25 @@
   margin-left: var(--space-2);
 }
 
-/* ── 授权开关：高度固定 ── */
+/* ── 授权开关：直接复用设置弹窗的 `.cf-set` / `.cf-set__row`（一行 56px：标题 13/600 + hint 11），
+      开关用设置页同一个 Toggle（`.cf-switch`）。不再锁 100px、不留空占位。 ── */
 .mr__autonomy {
   flex: none;
-  height: 100px;
-  margin: 0 20px 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-panel);
-  overflow: hidden;
+  /* `.cf-set` 自带 `margin-top: var(--space-4)`；这里离表格更近一档、水平与头部同缩进 16。 */
+  margin: var(--space-3) var(--space-4) var(--space-3);
 }
-.mr__autonomyrow {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-3);
-  /* 不锁高度：锁成 22px 时，说明文本会溢出这一行、与下面的副行叠在一起（实测两行字压成一团）。 */
-}
-.mr__autonomycopy {
-  min-width: 0;
-}
-.mr__autonomytitle {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  color: var(--fg);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-/* 说明固定占两行高（36 = 18 × 2），超出裁掉、全文在 title 上。
-   高度写死而不是靠 line-clamp 自然撑开：英文文案在窄窗会到 4 行，把表格挤扁、页面高度又变了。 */
-.mr__autonomydesc {
-  margin: 4px 0 0;
-  height: 36px;
-  font-size: 12px;
-  line-height: 18px;
-  color: var(--fg-muted);
-  overflow: hidden;
-}
+/* 「关掉不回滚」：只在开时出现，接在说明同一行（inline），不另起一行，开关一拨不改块高。 */
 .mr__autonomynote {
-  margin: 4px 0 0;
-  height: 15px;
-  font-size: 11px;
-  line-height: 15px;
   color: var(--fg-subtle);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-/* ── 页脚：高度固定，左侧状态区是预留位 ── */
+/* ── 页脚：按 .modal__card 的节奏（padding 16 + 按钮 30 = 62）；左侧状态行始终有文案（不是空预留位） ── */
 .mr__foot {
   flex: none;
-  height: 56px;
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: 0 20px;
+  padding: var(--space-4);
   border-top: 1px solid var(--border);
 }
 .mr__footstatus {
@@ -491,6 +443,10 @@
  * 每段用一个 11px 的行内标签起头（列头在窄窗不显示，靠它读出「这是当前模型 / 这是改成」）。
  */
 @media (max-width: 760px) {
+  /* 窄窗每行拆成三行（对象 / 当前模型 / 改成），实测行高 114；表格区高度按这个行高算。 */
+  .mr__scroll {
+    --mr-row: 114px;
+  }
   .mr__table thead {
     display: block;
     position: sticky;
@@ -502,8 +458,8 @@
     display: grid;
     grid-template-columns: 20px minmax(0, 1fr);
     align-items: center;
-    height: 30px;
-    padding: 0 20px;
+    height: 28px;
+    padding: 0 var(--space-4);
   }
   .mr__table thead th {
     display: none;
@@ -525,14 +481,15 @@
     display: grid;
     grid-template-columns: 20px minmax(0, 1fr);
     column-gap: 10px;
-    row-gap: 4px;
-    padding: 10px 20px;
+    row-gap: 2px;
+    padding: 8px var(--space-4);
     border-bottom: 1px solid var(--border);
     align-items: center;
   }
   .mr__table tbody td {
     padding: 0;
     border: 0;
+    height: auto;
   }
   .mr__table tbody td.mr__checkcol {
     grid-column: 1;
@@ -547,7 +504,6 @@
   .mr__table tbody td:nth-of-type(3) {
     grid-column: 2;
     grid-row: 2;
-    height: 20px;
     white-space: nowrap;
     overflow: hidden;
   }
@@ -556,47 +512,14 @@
     grid-row: 3;
     width: auto;
     padding-right: 0 !important;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  /* 岗位（渲染层 / 主进程）在窄窗省掉：姓名 + 首字方块已经能认出是谁，把这一行留给模型名。 */
-  .mr__role {
-    display: none;
+    overflow: visible;
   }
   /* 段落标签：与内容同行，11px 弱色。 */
   .mr__collabel {
     display: inline;
-    margin-right: 6px;
+    flex: none;
     font-size: 11px;
     color: var(--fg-subtle);
-  }
-  .mr__model {
-    display: inline;
-  }
-  .mr__meta {
-    display: inline-flex;
-    vertical-align: baseline;
-    margin-top: 0;
-    margin-left: 6px;
-  }
-  /* 改成这一段的标签放在下拉前，与下拉同一行。 */
-  .mr__table tbody td:nth-of-type(4) .mr__collabel {
-    flex: none;
-    margin-right: 0;
-  }
-  .mr__table tbody td:nth-of-type(4) .mr__rowsel {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  /* 状态槽按需占宽（空时 0 宽，下拉自动铺满；有状态时收窄下拉）。
-     不写死宽度，也不允许被压到 0（shrink 0）：状态文字被裁成「已…」就等于没有状态。
-     纵向高度仍由槽的 18px 固定。 */
-  .mr__table tbody td:nth-of-type(4) .mr__slot {
-    flex: 0 0 auto;
-    width: auto;
-    max-width: 52%;
-    margin-top: 0;
   }
   .mr__empty {
     grid-column: 1 / -1 !important;
@@ -605,9 +528,9 @@
   }
   .mr__batch {
     /* 窄窗也不换行：换行会让「已选计数出现」变成新起一行，批量条高度跟着跳。 */
-    height: 52px;
+    height: 44px;
     flex-wrap: nowrap;
-    padding: 0 20px;
+    padding: 0 var(--space-4);
   }
   .mr__count {
     flex: 1 1 auto;
@@ -616,10 +539,9 @@
     flex: 0 1 170px;
     min-width: 110px;
   }
+  /* 窄窗：说明仍单行省略（不改头部高度）。 */
   .mr__note {
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
+    flex: 1 1 auto;
+    min-width: 0;
   }
 }

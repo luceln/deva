@@ -252,12 +252,15 @@
   max-height: min(460px, 70vh);
   overflow: hidden;
 }
-/* position 供 ModelMenu 按 offsetTop 定位当前模型 */
+/* position 供 ModelMenu 按 offsetTop 定位当前模型。
+   底部留白 12px（--space-3）：最后一行滚到底时要与「模型总览」那条入口拉开，不能被贴着
+   读成叠在一起。留白放在滚动内容里，滚到底才看得见，不占常驻高度、不改菜单上限。 */
 .cf-mp__list {
   position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  padding-bottom: var(--space-3);
 }
 .cf-mp__ghead {
   position: sticky;
@@ -310,7 +313,9 @@
 }
 
 /* 模型菜单底部的「模型总览」入口：与上面的模型行同一档高，用一条上边框把「选模型」
-   和「看全员的模型」分成两件事，不给它主色（它不是默认动作）。 */
+   和「看全员的模型」分成两件事，不给它主色（它不是默认动作）。
+   自带不透明的 --bg-elevated 底：它是 flex 兄弟节点、本就不叠在列表上，但列表底部滚过的
+   内容与它之间要靠一条清楚的边界收口——底色与上边框一起把两个区块分开。 */
 .cf-mp__roster {
   display: flex;
   align-items: center;
@@ -320,7 +325,7 @@
   padding: 0 var(--space-3);
   border: 0;
   border-top: 1px solid var(--border);
-  background: transparent;
+  background: var(--bg-elevated);
   color: var(--fg-muted);
   font-size: 12px;
   text-align: left;

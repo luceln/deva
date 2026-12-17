@@ -19,7 +19,7 @@
  *
  * 总览有两个入口，都是同一张表（`ModelRosterDialog`）：
  * - 红色失效贴片 → `preset: 'invalid'`（预选所有失效对象）；
- * - 常规模型菜单底部的「模型总览」→ `preset: 'current'`（预选当前对话自己）。
+ * - 常规模型菜单底部的「模型总览」→ `preset: null`（**不预选任何行**：用户没指定目标前，什么都不勾）。
  * 贴片与菜单的**单击**仍然只换当前对话这一个（单一切换入口没有变）。
  */
 import { useEffect, useMemo, useState } from 'react'
@@ -48,10 +48,10 @@ export function ModelPanel(): React.JSX.Element {
   /**
    * 模型总览对话框。`preset` 决定预选谁：
    * - `invalid` = 从红色失效贴片进来（用户此刻要处理的就是那些失效对象）；
-   * - `current` = 从常规模型菜单进来（预选当前对话自己）。
+   * - `null` = 从常规模型菜单进来（不预选任何行）。
    * 打开后不随 `broken` 变化（替换动作会清缓存重扫，见文件头）。
    */
-  const [roster, setRoster] = useState<{ preset: 'invalid' | 'current' } | null>(null)
+  const [roster, setRoster] = useState<{ preset: 'invalid' | null } | null>(null)
   const toggle = (m: Menu): void => setOpen((o) => (o === m ? null : m))
 
   // 只列对话模型（purpose==='llm'）：决策模型（如 Jev）不生成文本，绝不可被选为对话模型。
@@ -145,7 +145,6 @@ export function ModelPanel(): React.JSX.Element {
         {roster && (
           <ModelRosterDialog
             mainId={broken.mainId}
-            currentSessionId={currentSessionId}
             preset={roster.preset}
             onClose={() => setRoster(null)}
           />
@@ -164,7 +163,7 @@ export function ModelPanel(): React.JSX.Element {
             }}
             onOpenRoster={() => {
               setOpen(null)
-              setRoster({ preset: 'current' })
+              setRoster({ preset: null })
             }}
           />
         )}
@@ -271,8 +270,11 @@ export function brokenInfoOf(
  *
  * 重拉时机：打开模型菜单时（open 变 'model'）。必须在**打开那一刻**重拉——用户可能刚在设置页填完密钥
  * 又回来选模型，缓存旧结论会把刚填好的服务商误标成不可选。故依赖只有 open。
+ *
+ * 导出给设置页的「最近事项模型」那行（`ItemsModelSetting.tsx`）：两处菜单是同一个 `ModelMenu`，
+ * 「哪些服务商密钥用不了」的口径不能各算一份。
  */
-function useBlockedProviders(menuOpen: boolean): Set<string> {
+export function useBlockedProviders(menuOpen: boolean): Set<string> {
   const [blocked, setBlocked] = useState<Set<string>>(() => new Set())
   useEffect(() => {
     if (!menuOpen) return

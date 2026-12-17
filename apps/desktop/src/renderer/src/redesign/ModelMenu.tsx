@@ -5,6 +5,7 @@
  * 列表自己滚动；打开时把当前模型滚到可见范围中间。
  */
 import { useLayoutEffect, useRef } from 'react'
+import type { RefObject } from 'react'
 import { Check, Boxes } from 'lucide-react'
 import type { ModelDef, Provider } from '../mock/models'
 import { useI18n } from '../i18n/i18n'
@@ -20,7 +21,9 @@ export function ModelMenu({
   activeMid,
   blocked,
   onPick,
-  onOpenRoster
+  onOpenRoster,
+  follow,
+  popover
 }: {
   groups: ModelGroup[]
   activePid: string | null
@@ -33,6 +36,16 @@ export function ModelMenu({
   onPick: (pid: string, mid: string) => void
   /** 菜单底部的「模型总览」入口：一次看全主对话与成员的模型并按对象换。 */
   onOpenRoster?: () => void
+  /**
+   * 菜单顶部那一行「跟随默认（当前：{name}）」：只在「给某件事指定模型、可不指定」的场合给
+   * （设置页的最近事项模型）。给了它就固定在列表上方、与模型行用一条下边框分开。
+   */
+  follow?: { label: string; on: boolean; onPick: () => void }
+  /**
+   * 由调用方给定位（portal 到 body、fixed 坐标）时用：设置页的 `.cf-pane` 会滚动，菜单放里面会被裁。
+   * 不给就沿用 `.model-pick__menu` 自己的绝对定位（输入框工具条那套）。
+   */
+  popover?: { ref: RefObject<HTMLDivElement>; top: number; left: number }
 }): React.JSX.Element {
   const { t } = useI18n()
   const listRef = useRef<HTMLDivElement>(null)
@@ -47,7 +60,29 @@ export function ModelMenu({
   }, [])
 
   return (
-    <div className="model-pick__menu cf-mp__menu" role="menu" aria-label={t('chat.selectModel')}>
+    <div
+      ref={popover?.ref}
+      className="model-pick__menu cf-mp__menu"
+      style={
+        popover
+          ? { position: 'fixed', top: popover.top, left: popover.left, bottom: 'auto', right: 'auto' }
+          : undefined
+      }
+      role="menu"
+      aria-label={t('chat.selectModel')}
+    >
+      {follow && (
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={follow.on}
+          className={`model-pick__item cf-mp__follow${follow.on ? ' is-active' : ''}`}
+          onClick={follow.onPick}
+        >
+          <span className="model-pick__name">{follow.label}</span>
+          <span className="cf-mp__check">{follow.on && <Check size={14} className="model-pick__check" />}</span>
+        </button>
+      )}
       {groups.length === 0 ? (
         <div className="model-pick__empty">{t('chat.noModel')}</div>
       ) : (
