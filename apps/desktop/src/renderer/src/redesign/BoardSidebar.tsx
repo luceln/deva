@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Archive, Kanban, Layers, MoreHorizontal, PanelLeftClose, Ungroup } from 'lucide-react'
+import { Archive, Kanban, Layers, MoreHorizontal, PanelLeftClose, Trash2, Ungroup } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { useAnchoredPopover } from './use-anchored-popover'
@@ -18,18 +18,30 @@ export interface BoardCategoryItem {
   total: number
 }
 
-function CategoryMenu({ anchor, onDissolve, onClose }: {
+function CategoryMenu({ anchor, hasKids, onDissolve, onTrash, onClose }: {
   anchor: HTMLElement
+  /** 有子卡的归类给「解散归类」（把子卡摘出来）；空归类没有子卡可摘，只给「移到回收站」。 */
+  hasKids: boolean
   onDissolve: () => void
+  onTrash: () => void
   onClose: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const { ref, pos } = useAnchoredPopover(anchor, onClose, true)
   return createPortal(
     <div ref={ref} className="select-menu bd__cardmenu" role="menu" style={{ position: 'fixed', top: pos.top, left: pos.left }}>
-      <button type="button" role="menuitem" className="bd__cardmenu__item" onClick={() => { onDissolve(); onClose() }}>
-        <Ungroup size={13} aria-hidden />{t('cf.board.dissolveCategory')}
-      </button>
+      {hasKids && (
+        <button type="button" role="menuitem" className="bd__cardmenu__item" onClick={() => { onDissolve(); onClose() }}>
+          <Ungroup size={13} aria-hidden />{t('cf.board.dissolveCategory')}
+        </button>
+      )}
+      {/* 只有空归类能直接移到回收站：`deleteCard` 不级联子卡，非空归类删了会让子卡挂着
+          指向已进回收站的父卡（孤儿），所以非空归类仍只给「解散归类」。 */}
+      {!hasKids && (
+        <button type="button" role="menuitem" className="bd__cardmenu__item" onClick={() => { onTrash(); onClose() }}>
+          <Trash2 size={13} aria-hidden />{t('cf.board.moveToTrash')}
+        </button>
+      )}
     </div>, document.body
   )
 }
@@ -44,7 +56,7 @@ function CategoryMenu({ anchor, onDissolve, onClose }: {
 export function BoardSidebar({
   projects, currentProjectId, onPickProject, onProjectsChanged, onManageProjects,
   view = 'items', onPickView = () => undefined, archiveCount, onOpenArchive, categories, currentCategoryId,
-  onPickCategory, onDropCard, onDissolveCategory, collapsed = false, onToggle,
+  onPickCategory, onDropCard, onDissolveCategory, onTrashCategory, collapsed = false, onToggle,
   itemCount
 }: {
   projects: BoardProjectLite[]
@@ -70,6 +82,8 @@ export function BoardSidebar({
   onPickCategory: (id: string) => void
   onDropCard: (cardId: string, categoryId: string) => void
   onDissolveCategory: (id: string) => void
+  /** 空归类移到回收站（软删，带二次确认与撤销）—— 非空归类不提供，仍只走 `onDissolveCategory`。 */
+  onTrashCategory?: (id: string) => void
   collapsed?: boolean
   onToggle?: () => void
   /** 当前板的工作项数量（导航行计数）。 */
@@ -173,17 +187,17 @@ export function BoardSidebar({
                         </span>
                       </span>
                     </button>
-                    {category.total > 0 && (
-                      <button
-                        type="button"
-                        className="bd__catmore bd-navcat__more"
-                        onClick={(event) => setMenu({ id: category.id, anchor: event.currentTarget })}
-                        aria-label={t('cf.board.dissolveCategory')}
-                        title={t('cf.board.dissolveCategory')}
-                      >
-                        <MoreHorizontal size={14} aria-hidden />
-                      </button>
-                    )}
+                    {/* 空归类也出 ⋯ 菜单（`total === 0` 时菜单里只有「移到回收站」）：
+                        以前门槛 `total > 0` 让空归类既没有解散、也没有删除入口，彻底删不掉。 */}
+                    <button
+                      type="button"
+                      className="bd__catmore bd-navcat__more"
+                      onClick={(event) => setMenu({ id: category.id, anchor: event.currentTarget })}
+                      aria-label={t('cf.board.cardMenu')}
+                      title={t('cf.board.cardMenu')}
+                    >
+                      <MoreHorizontal size={14} aria-hidden />
+                    </button>
                   </div>
                 )
               })}
@@ -192,7 +206,15 @@ export function BoardSidebar({
         )}
       </div>
 
-      {menu && <CategoryMenu anchor={menu.anchor} onDissolve={() => onDissolveCategory(menu.id)} onClose={() => setMenu(null)} />}
+      {menu && (
+        <CategoryMenu
+          anchor={menu.anchor}
+          hasKids={(categories.find((c) => c.id === menu.id)?.total ?? 0) > 0}
+          onDissolve={() => onDissolveCategory(menu.id)}
+          onTrash={() => onTrashCategory?.(menu.id)}
+          onClose={() => setMenu(null)}
+        />
+      )}
 
       <div className="bd__sidefoot">
         <button className="btn btn--sm bd__archivebtn" type="button" onClick={onOpenArchive}>

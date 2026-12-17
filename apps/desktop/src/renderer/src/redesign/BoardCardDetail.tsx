@@ -19,7 +19,7 @@
  * 描述区是富文本（见 `RichText.tsx`），存储仍是 Markdown 纯文本。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, CheckCircle2, ChevronLeft, CornerDownRight, Flag, FolderOutput, Gavel, GitCommitHorizontal, Maximize2, MessageSquare } from 'lucide-react'
+import { BookOpen, Check, CheckCircle2, ChevronLeft, CornerDownRight, Flag, FolderOutput, Gavel, GitCommitHorizontal, Maximize2, MessageSquare } from 'lucide-react'
 import type { BoardColumn } from '../../../shared/board-protocol'
 import type { BoardDecision } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
@@ -133,6 +133,7 @@ export function BoardCardDetail({
   onAddChild,
   onOpenBoardView,
   onCloseout,
+  onConfirm,
   category,
   onExpand,
   backLabel,
@@ -259,6 +260,12 @@ export function BoardCardDetail({
   onOpenBoardView?: () => void
   /** 归类结项入口（#51）：归类不占列、不要求 building，详情头部给结项按钮；归档只读态不传。 */
   onCloseout?: () => void
+  /**
+   * 草稿卡「确认成立」（原地转正）：详情页也放一个转正入口。
+   * 卡面已有同一动作（`BoardColumnView` 的草稿卡按钮），详情页原先只有阅读——点开草稿卡
+   * 却找不到转正按钮。只在 `card.draft && !card.parentId` 时渲染；归档只读态不传。
+   */
+  onConfirm?: (id: string) => void
   /**
    * 上层按全量卡（含已结项 / 回收站）判出来的归类身份。
    *
@@ -1289,12 +1296,26 @@ export function BoardCardDetail({
             <ChevronLeft size={14} />
             {backLabel ?? t('cf.board.back')}
           </button>
-          {onExpand && (
+          {(onExpand || (card.draft && !card.parentId && onConfirm)) && (
             <div className="bd__topacts">
-              <button type="button" className="btn btn--sm bd__expand" onClick={onExpand} title={t('cf.board.expandDetail')} aria-label={t('cf.board.expandDetail')}>
-                <Maximize2 size={14} aria-hidden />
-                <span className="bd__topactlabel">{t('cf.board.expandDetail')}</span>
-              </button>
+              {card.draft && !card.parentId && onConfirm && (
+                /* 草稿卡「确认成立」：与卡面同一动作（原地转正）。草稿卡点开后原先只有阅读，
+                   没有转正入口；子卡跟随父卡、不能单独转正（`confirmDraft` 会拒），故排除。 */
+                <button
+                  type="button"
+                  className="btn btn--sm btn--ghost"
+                  onClick={() => onConfirm(card.id)}
+                >
+                  <Check size={14} aria-hidden />
+                  <span className="bd__topactlabel">{t('cf.board.confirmDraft')}</span>
+                </button>
+              )}
+              {onExpand && (
+                <button type="button" className="btn btn--sm bd__expand" onClick={onExpand} title={t('cf.board.expandDetail')} aria-label={t('cf.board.expandDetail')}>
+                  <Maximize2 size={14} aria-hidden />
+                  <span className="bd__topactlabel">{t('cf.board.expandDetail')}</span>
+                </button>
+              )}
             </div>
           )}
         </div>

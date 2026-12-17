@@ -561,34 +561,35 @@ export function BoardPane({
     [mine, now]
   )
 
-  /* 四个维度叠加筛。顺序无所谓（都是纯谓词），但按「先粗后细」写便于读。 */
-  const visible = useMemo(
-    () =>
-      mine.filter((c) => {
-        if (filters.drafts && !c.draft) return false
-        if (filters.missing && missingKindOf(c) !== filters.missing) return false
-        if (filters.stale > 0 && !isStale(c, now, filters.stale)) return false
-        return matchesQuery(c, filters.query)
-      }),
-    [mine, filters, now]
+  /** 四个维度的筛（同一套谓词）：四列视图的 `visible` 与归类的 `categoryItems` 共用，避免两处口径漂。 */
+  const passFilters = useCallback(
+    (c: BoardCard): boolean => {
+      if (filters.drafts && !c.draft) return false
+      if (filters.missing && missingKindOf(c) !== filters.missing) return false
+      if (filters.stale > 0 && !isStale(c, now, filters.stale)) return false
+      return matchesQuery(c, filters.query)
+    },
+    [filters, now]
   )
+  const visible = useMemo(() => mine.filter(passFilters), [mine, passFilters])
 
   /**
-   * 归类 = 有效类型为 `'category'` 且与当前看板**同一 kind**（Deva-36 第十四批 + 十六批补）。
-   * 归类**不进列**：它是「装需求的口袋」，自己不处在任何工作流阶段上。左栏单列一组，
-   * 点开看它名下的需求。
+   * 归类 = 有效类型为 `'category'` 的卡（Deva-36 第十四批 + 十六批补）。
+   * 归类**不进列**：它是「装需求的袋子」，自己不处在任何工作流阶段上。左栏单列一组，
+   * 点开看它名下的子卡。
    *
-   * **kind 必须一起过滤**：同一块界面里不能有两套规则 —— 需求/Bug 切换对需求有效、
-   * 对归类无效的话，用户在 Bug 板下看到需求板的归类，只会以为筛选坏了。
-   * 左栏归类组与归类看板网格都用这一个数组，改一处两边同时生效。
+   * **归类不跟需求/Bug 的 kind 筛**：一个归类同时装需求与 Bug（功能能力天然两者都有）。
+   * 以前这里带 `&& c.kind === kind`，切到 Bug 板时所有归类被滤掉 —— 左栏归类组空、
+   * 挂在归类下的 Bug 子卡在列里却看不到父归类，层级断开。归类看板的可见性、左栏归类组、
+   * 归类视图都用这一个数组与它的子卡判定，切板不再让归类消失或变空。
    *
    * 判定底集是 `projectCards`（只按项目过滤），不跟搜索/停滞/缺失/草稿走：那些是
    * 「这块工作里看什么」，归类是「去哪块工作」，所以搜索词不该让归类从左栏消失。
    * 身份是字段、不是派生值，子卡被全部移走也不会让归类掉回列里。
    */
   const categories = useMemo(
-    () => projectCards.filter((c) => isCategory(c, hasChildren(c, catalogCards)) && c.kind === kind),
-    [projectCards, catalogCards, kind]
+    () => projectCards.filter((c) => isCategory(c, hasChildren(c, catalogCards))),
+    [projectCards, catalogCards]
   )
 
   const byColumn = useMemo(() => {
@@ -627,19 +628,21 @@ export function BoardPane({
   /**
    * 子卡 id → 它所属的归类（父卡）。卡面 / 详情页头部的「↳ 属于 #7 …」读它。
    *
-   * 从 `mine` 建（不是 `cards`）：父卡被筛掉 / 属于别的板时，子卡上不该出现
-   * 一条指向看不见的卡的链接。找不到时那份 map 里就没有这个键，卡面整行不渲染。
+   * 父卡从 `categories`（跨需求/Bug，只按项目过滤）建 —— 归类不跟 kind 筛，所以 Bug 板下的
+   * Bug 子卡仍能找到它的需求板归类父卡。以前从 `mine`（按 kind 筛）建：切到 Bug 板时
+   * 需求板的父归类不在 `mine` 里，子卡的归属链接整条消失（和左栏归类同一条根因）。
+   * 找不到父卡时（父卡已移出项目 / 不是归类）那份 map 里就没有这个键，卡面整行不渲染。
    */
   const parentsOf = useMemo(() => {
-    const byId = new Map(mine.map((c) => [c.id, c]))
+    const byId = new Map(categories.map((c) => [c.id, c]))
     const map = new Map<string, BoardCard>()
-    for (const c of mine) {
+    for (const c of projectCards) {
       if (!c.parentId) continue
       const p = byId.get(c.parentId)
       if (p) map.set(c.id, p)
     }
     return map
-  }, [mine])
+  }, [projectCards, categories])
 
   /**
    * 「当前在看哪张归类的看板视图」——`null` = 四列看板（不是任何一张归类）。
@@ -668,35 +671,31 @@ export function BoardPane({
   )
 
   /**
-   * 归类视图里显示的卡：**这张归类名下的全部需求**（已按筛选过滤）。
+   * 归类视图里显示的卡：**这张归类名下的全部子卡**（跨需求/Bug，已按筛选过滤）。
    *
-   * 与四列视图取的是同一个 `visible`，只多一个「parentId === 归类」的条件 ——
-   * 筛选、搜索、草稿开关在两个视图里口径完全一致，不会「列里筛掉了、归类里还在」。
+   * 与四列视图口径一致（`passFilters` 同一套谓词），但**不按 kind 筛**：归类本身跨板，
+   * 切到 Bug 点开一个同时装需求与 Bug 的归类，要能看到它名下所有子卡，而不是「归类可见、点进去只有本类型的几张或空」。
+   *
+   * 候选底集是 `projectCards` 里带 `parentId === 归类` 的（草稿开关同 `mine`）。
    */
   const categoryItems = useMemo(
-    () => (openCategory ? visible.filter((c) => c.parentId === openCategory.id) : []),
-    [openCategory, visible]
+    () =>
+      openCategory
+        ? projectCards.filter(
+            (c) =>
+              c.parentId === openCategory.id &&
+              (settings.showDrafts || !c.draft) &&
+              passFilters(c)
+          )
+        : [],
+    [openCategory, projectCards, settings.showDrafts, passFilters]
   )
-
-  /**
-   * 这张归类在**当前需求/Bug 下**有没有子卡。
-   *
-   * 与 `categoryItems.length === 0` 不是一回事：`categoryItems` 还叠了搜索/草稿/停滞筛选，
-   * 它为 0 可能是「筛掉了」，也可能是「这个类型本来就没有」。空态文案要分开说，
-   * 否则用户切到 Bug 点开一个只有需求的归类，会以为自己的东西没了。
-   */
-  const openCategoryHasKindKids = useMemo(() => {
-    if (!openCategory) return false
-    return (childrenOf.get(openCategory.id) ?? []).some((k) => k.kind === kind)
-  }, [openCategory, childrenOf, kind])
 
   /**
    * 这张归类名下**一张子卡都没有**（不分需求 / Bug）。
    *
-   * 空视图有三种来路，必须分开说：① 有本类型子卡但被搜索 / 筛选挡住了（清筛选）；
-   * ② 只有另一个类型的子卡（切一下页签就能看到）；③ 这张归类还没拆，一张都没有
-   * （要去添加子卡）。②③ 都满足「本类型没有」，但给的建议正好相反 ——
-   * 一律说「切回另一个类型看看」，空归类里切两次页签还是空的。
+   * 空视图有两种来路，必须分开说：① 子卡被搜索 / 筛选挡住了（给「清筛选」出路）；
+   * ② 这张归类还没拆，一张都没有（要去添加子卡）。
    */
   const openCategoryHasAnyKids = useMemo(
     () => (openCategory ? (childrenOf.get(openCategory.id) ?? []).length > 0 : false),
@@ -1560,6 +1559,8 @@ export function BoardPane({
           readOnly={isArchiveReadOnly}
           category={categoryCard}
           onCloseout={isArchiveReadOnly ? undefined : () => void openCloseoutConversation(card.id)}
+          /* 草稿卡「确认成立」：详情页也能转正（原先是卡面才有）。归档只读态不给（那里一个字都不许改）。 */
+          onConfirm={isArchiveReadOnly ? undefined : (id) => void confirmCard(id)}
           /* 页签按卡记忆：这张卡自己的记录，没看过就给默认「描述」。
              **父子互不影响**：子卡里切到「决策」写的是子卡那条，父卡那条不动。 */
           tab={detailTabOf(card.id, Boolean(card.closedAt), categoryCard)}
@@ -1766,6 +1767,7 @@ export function BoardPane({
         onPickCategory={(id) => setCategoryId(id)}
         onDropCard={(cardId, categoryId) => void assignToCategory(cardId, categoryId)}
         onDissolveCategory={(id) => void dissolveCategoryWithConfirm(id)}
+        onTrashCategory={(id) => void trashCardWithConfirm(id)}
         collapsed={sideCollapsed}
         itemCount={mine.filter((c) => !isCategory(c, hasChildren(c, catalogCards)) && c.column !== 'cancel').length}
       />}
@@ -1829,19 +1831,17 @@ export function BoardPane({
                 onOpenDetail={() => goDetail(openCategory.id)}
                 onBack={exitCategoryFilter}
               />
-              {/* 归类下 0 张要分三种说法：都被筛掉了 / 只有另一个类型 / 这张归类还没拆。
+              {/* 归类下 0 张要分两种说法：子卡被筛掉了 / 这张归类还没拆。
                   空态不只放一行淡字：整块补齐图标、说明与清筛选出路，和主看板空态同形。 */}
               {!loading && !loadError && categoryItems.length === 0 && (
                 <div className="bd__allmt" role="status">
                   <Layers className="bd__allmticon" size={28} strokeWidth={1.5} aria-hidden />
                   <p className="cf-empty">
-                    {openCategoryHasKindKids
+                    {openCategoryHasAnyKids
                       ? t('cf.board.categoryEmpty')
-                      : openCategoryHasAnyKids
-                        ? t('cf.board.categoryKindEmpty')
-                        : t('cf.board.categoryNoKidsHint')}
+                      : t('cf.board.categoryNoKidsHint')}
                   </p>
-                  {openCategoryHasKindKids && (
+                  {openCategoryHasAnyKids && (
                     <>
                       <p className="bd-workspace__emptyhint">{t('cf.board.emptyFilterHint')}</p>
                       <div className="bd__allmtacts">
