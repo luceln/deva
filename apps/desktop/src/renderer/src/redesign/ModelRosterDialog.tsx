@@ -32,7 +32,7 @@
  *   表格宽 739↔731 每列抖 4px，所有模型名重新省略一遍。
  * - 切筛选会改可见行数 → 卡片随之改高（用户已明确接受：不要空框优先于外框不动）。
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { TriangleAlert, Check, CheckCircle2 } from 'lucide-react'
 import { Modal } from '../components/Modal'
 import { useToast } from '../components/ToastProvider'
@@ -223,6 +223,44 @@ export function ModelRosterDialog({
 
   const visible = rows.filter((r) => filter === 'all' || brokenBy.has(r.id))
   const selectable = visible.filter((r) => !r.running)
+
+  /*
+   * 列表底部渐隐只在「真的溢出、且还没滚到底」时出现。
+   *
+   * 为什么必须按状态开关：`.mr__scroll::after` 是吸底伪元素，**始终占位**。行数在一屏内时
+   * （6 位成员 = 6×36 + 表头 28 = 244，列表高 6×37 + 28 = 250）它照样盖住下缘 12px——
+   * 最后一行下拉框的底边与圆角正好落在其中，浅色下像缺一条线、深色下像整行发雾。
+   * 旧判据只断言了容器高度与圆角，没有断言「最后一行有没有被遮罩盖住」，所以放过了它。
+   * 滚到底要收起渐隐，否则被压住的仍是最后一行（看板列滚动 `.bd__colbody__scroller`
+   * 的 `data-at-bottom` 就是同一套判据，别另造一套）。
+   */
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+  const [scrollState, setScrollState] = useState<{ over: boolean; atEnd: boolean }>({ over: false, atEnd: true })
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const sync = (): void => {
+      const over = el.scrollHeight - el.clientHeight > 1
+      const atEnd = !over || el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+      setScrollState((prev) => (prev.over === over && prev.atEnd === atEnd ? prev : { over, atEnd }))
+    }
+    sync()
+    const onScroll = (): void => sync()
+    el.addEventListener('scroll', onScroll, { passive: true })
+    /* 三处会变，缺一个渐隐就停在旧判断上：① 筛选/成员数改列表高度；② 窗口缩放改卡片可用高；
+       ③ 行内文字换行改内容高度（内容盒本身不变，ResizeObserver 收不到，所以也观察表格）。 */
+    const ro = new ResizeObserver(sync)
+    ro.observe(el)
+    const table = el.querySelector('.mr__table')
+    if (table) ro.observe(table)
+    window.addEventListener('resize', onScroll)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      ro.disconnect()
+      window.removeEventListener('resize', onScroll)
+    }
+  }, [visible.length, rows.length])
+
   const pending = rows.filter(
     (r) => selected.has(r.id) && targets.has(r.id) && targets.get(r.id) !== r.modelRef && !r.running
   )
@@ -423,9 +461,13 @@ export function ModelRosterDialog({
             切筛选行数变 → 卡片跟着改高（用户已明确「不要空框」，不为了不抖动留白）；
             上限仍由卡片 `max-height`（min(560px, 82vh)）兜住：行多到超过上限时，
             这里靠 `flex: 0 1 auto` 被压短，多出的行在容器里滚。空筛选（0 行）时
-            走 `is-empty`：高度交给里面的空态块，不按行高算（否则图标与说明会被裁）。 */}
+            走 `is-empty`：高度交给里面的空态块，不按行高算（否则图标与说明会被裁）。
+            `is-scrollable` / `is-at-end` 只控制底部渐隐，见上方 `scrollState` 那段说明。 */}
         <div
-          className={`mr__scroll${visible.length === 0 ? ' is-empty' : ''}`}
+          ref={scrollRef}
+          className={`mr__scroll${visible.length === 0 ? ' is-empty' : ''}${scrollState.over ? ' is-scrollable' : ''}${
+            scrollState.atEnd ? ' is-at-end' : ''
+          }`}
           style={{ ['--mr-rows' as string]: String(Math.max(1, visible.length)) }}
         >
           <table className="mr__table">

@@ -175,25 +175,34 @@
   scrollbar-gutter: stable;
   position: relative;
 }
-/* 行高 37 与任意容器高度几乎不可能整除，底边总有一行被切一半。用一条吸底的渐隐
-   让「下面还有」读起来是有意的，而不是像内容被裁坏。用 sticky 伪元素而不是 mask：
-   mask 会把原生滚动条一起淡掉。 */
+/*
+ * 底边渐隐：**只在真溢出、且还没滚到底时出现**。
+ *
+ * 原来是无条件 `display: block` 的吸底伪元素。行数一屏放得下时它照样占位，盖住最后一行
+ * 下缘 12px——6 位成员：内容 28 + 6×36 = 244，列表 6×37 + 28 = 250，最后一行的下拉框
+ * 底边（距列表底 7px）与 8px 圆角正好落进这 12px，浅色下像缺一根线、深色下像整行发雾。
+ * 这就是 #80 用户两次报的「下拉底部看不清 / 最后一行被切」，与边框色、`--select-*`、行高取整无关。
+ *
+ * 用 sticky 伪元素而不是 mask：mask 会把原生滚动条一起淡掉。
+ * 滚到底也收起：那时最后一行就在可视底边，渐隐压住的正是它（判据与看板列滚动
+ * `.bd__colbody__scroller` 的 `data-at-bottom` 同一套：`scrollTop + clientHeight >= scrollHeight - 1`）。
+ */
 .mr__scroll::after {
   content: '';
   position: sticky;
   bottom: 0;
-  display: block;
+  display: none;
   height: 12px;
   margin-top: -12px;
   pointer-events: none;
   background: linear-gradient(to top, var(--bg-elevated), transparent);
 }
-/* 空态不按行高算：卡片高度跟着空态块走（切筛选改高是既定取舍），吸底渐隐也不需要。 */
+.mr__scroll.is-scrollable:not(.is-at-end)::after {
+  display: block;
+}
+/* 空态不按行高算：卡片高度跟着空态块走（切筛选改高是既定取舍）。 */
 .mr__scroll.is-empty {
   height: auto;
-}
-.mr__scroll.is-empty::after {
-  display: none;
 }
 .mr__table {
   width: 100%;

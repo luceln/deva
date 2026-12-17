@@ -73,6 +73,42 @@ async function main() {
       if (el) await el.screenshot({ path: path.join(OUT, `${name}.png`) })
     }
 
+    /*
+     * 取某一行的「改成」下拉**下边框那一像素**的颜色。
+     * 只看 computed style 看不出「被渐隐糊掉」——边框色仍是 --border-strong，但上面盖了半透明渐变。
+     * 所以这里按元素截图的实际像素采样：下边框最后一像素应等于边框色，不能接近行底色。
+     */
+    const sharp = require('sharp')
+    const sampleSelectBottom = async (selector) => {
+      const dialog = await page.$('.mr__card')
+      const geo = await page.evaluate((sel) => {
+        const d = document.querySelector('.mr__card').getBoundingClientRect()
+        const e = document.querySelector(sel)
+        if (!e) return null
+        const r = e.getBoundingClientRect()
+        return { dx: d.x, dy: d.y, dw: d.width, sx: r.x, sw: r.width, sy: r.y, sh: r.height }
+      }, selector)
+      if (!geo) return null
+      const buf = await dialog.screenshot()
+      const img = sharp(buf)
+      const meta = await img.metadata()
+      const scale = meta.width / geo.dw
+      const { data, info } = await img.raw().toBuffer({ resolveWithObject: true })
+      const x = Math.round((geo.sx + geo.sw / 2 - geo.dx) * scale)
+      const rowAt = (cssY) => {
+        const y = Math.round((cssY - geo.dy) * scale)
+        const i = (y * info.width + x) * info.channels
+        return [data[i], data[i + 1], data[i + 2]]
+      }
+      const borderY = geo.sy + geo.sh - 1
+      return {
+        scale,
+        border: rowAt(borderY),
+        borderUp: rowAt(borderY - 1.5),
+        fill: rowAt(geo.sy + 6)
+      }
+    }
+
     // ── 打开模型总览 ──
     await page.evaluate(() => {
       const chip = document.querySelector('.cf-mp__model')
@@ -195,6 +231,96 @@ async function main() {
     await shootDialog('model-roster-select-light')
     await theme('dark')
     await shootDialog('model-roster-select-dark')
+
+    // ── 最后一行是否被底部渐隐盖住（#80 补：渐隐只在溢出时出现）──
+    await theme('light')
+    await filterByText('全部')
+    await sleep(400)
+    const fit = await page.evaluate(() => {
+      const s = document.querySelector('.mr__scroll')
+      const rows = [...s.querySelectorAll('tbody tr')]
+      const last = rows[rows.length - 1]
+      const r = s.getBoundingClientRect()
+      const lr = last.getBoundingClientRect()
+      const sel = last.querySelector('.mr__rowsel')
+      const sr = sel ? sel.getBoundingClientRect() : null
+      return {
+        rows: rows.length,
+        clientH: s.clientHeight,
+        scrollH: s.scrollHeight,
+        overflow: s.scrollHeight - s.clientHeight,
+        after: getComputedStyle(s, '::after').display,
+        cls: s.className,
+        lastRowGap: +(lr.bottom - r.bottom).toFixed(2),
+        lastSelGap: sr ? +(sr.bottom - r.bottom).toFixed(2) : null
+      }
+    })
+    ok('6 行一屏放得下（不溢出）', fit.overflow <= 1, JSON.stringify(fit))
+    ok('不溢出时底部渐隐关闭', fit.after === 'none', fit.after)
+    ok('最后一行不越过列表底边', fit.lastRowGap <= 0.5, `gap=${fit.lastRowGap}`)
+    const px = await sampleSelectBottom('tbody tr:last-child .mr__rowsel')
+    const near = (c, v, tol) => c && c.every((n) => Math.abs(n - v) <= tol)
+    ok('最后一行下拉底边框像素仍是边框色（未被糊掉）', near(px && px.border, 213, 8), JSON.stringify(px))
+
+    // 反向验证：把渐隐强行打开（模拟旧的无条件 ::after），同一像素应被糊白 → 证明判据能红。
+    await page.evaluate(() => {
+      const s = document.querySelector('.mr__scroll')
+      s.classList.add('is-scrollable')
+      s.classList.remove('is-at-end')
+    })
+    await sleep(200)
+    const pxOld = await sampleSelectBottom('tbody tr:last-child .mr__rowsel')
+    ok('反向验证：旧的无条件渐隐会糊掉同一条底边', !!pxOld && !near(pxOld.border, 213, 8) && pxOld.border[0] > 222, JSON.stringify(pxOld))
+    await shootDialog('model-roster-last-row-light-faded')
+    await page.evaluate(() => {
+      const s = document.querySelector('.mr__scroll')
+      s.classList.remove('is-scrollable')
+      s.classList.add('is-at-end')
+    })
+    await sleep(250)
+    await shootDialog('model-roster-last-row-light')
+    await theme('dark')
+    await shootDialog('model-roster-last-row-dark')
+    await theme('light')
+
+    // ── 溢出时：渐隐出现、滚到底收起、最后一行完整 ──
+    await page.setViewport({ width: 1280, height: 460, deviceScaleFactor: 2 })
+    await sleep(500)
+    const ov = await page.evaluate(() => {
+      const s = document.querySelector('.mr__scroll')
+      return {
+        clientH: s.clientHeight, scrollH: s.scrollHeight, overflow: s.scrollHeight - s.clientHeight,
+        after: getComputedStyle(s, '::after').display, cls: s.className, top: s.scrollTop
+      }
+    })
+    ok('溢出时列表可滚', ov.overflow > 1, JSON.stringify(ov))
+    ok('溢出且不在底部时渐隐出现', ov.after === 'block', ov.after)
+    await shootDialog('model-roster-overflow-light')
+    const scrollBottom = await page.evaluate(() => {
+      const s = document.querySelector('.mr__scroll')
+      s.scrollTop = s.scrollHeight
+      return s.scrollTop
+    })
+    await sleep(300)
+    const ov2 = await page.evaluate(() => {
+      const s = document.querySelector('.mr__scroll')
+      const rows = [...s.querySelectorAll('tbody tr')]
+      const lr = rows[rows.length - 1].getBoundingClientRect()
+      const r = s.getBoundingClientRect()
+      const sel = rows[rows.length - 1].querySelector('.mr__rowsel')
+      const sr = sel.getBoundingClientRect()
+      return {
+        top: s.scrollTop, after: getComputedStyle(s, '::after').display, cls: s.className,
+        lastRowGap: +(lr.bottom - r.bottom).toFixed(2), lastSelGap: +(sr.bottom - r.bottom).toFixed(2)
+      }
+    })
+    ok('滚到底后渐隐收起', ov2.after === 'none', JSON.stringify({ ...ov2, scrollBottom }))
+    ok('滚到底后最后一行完整（不越过底边）', ov2.lastRowGap <= 0.5, `rowGap=${ov2.lastRowGap}, selGap=${ov2.lastSelGap}`)
+    const pxBottom = await sampleSelectBottom('tbody tr:last-child .mr__rowsel')
+    ok('滚到底后最后一行下拉底边框像素可见', near(pxBottom && pxBottom.border, 213, 8), JSON.stringify(pxBottom))
+    await shootDialog('model-roster-overflow-bottom-light')
+    await page.setViewport({ width: 1280, height: 900, deviceScaleFactor: 2 })
+    await sleep(300)
 
     // ── 窄窗空态（卡片容器查询在 720 以下切换成三行网格）──
     await theme('light')
