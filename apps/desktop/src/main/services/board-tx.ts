@@ -43,6 +43,7 @@
  *    中途想看板子的话会拿到改了一半的内存态 —— 事务里**不许**在写操作之间拿它做判断。
  */
 import type { BoardCard, BoardProject, BoardWriteResult } from '../../shared/board-protocol'
+import type { DiskBaselineSnapshot } from './board-merge'
 
 /** 事务嵌套深度。0 = 不在事务里。 */
 let depth = 0
@@ -70,6 +71,13 @@ export interface BoardSnapshot {
   projects: Map<string, BoardProject>
   lastSeq: number
   cardContentHashes: Map<string, string>
+  /**
+   * #85：与盘上同步的基线（每卡 / 每项目指纹 + 盘上文件指纹，见 `board-merge.ts` 的 `DiskBaseline`）。
+   *
+   * 事务退出时 `persist()` 可能先把外部写入合并进内存再写盘；若写盘失败要回滚，基线也必须
+   * 一起退回旧值——否则下次写盘会以为「盘上没变」而直接拿回滚后的旧内存覆盖掉别人的写入。
+   */
+  diskBaseline: DiskBaselineSnapshot
 }
 
 /** 由 `board-store.ts` 在模块尾部调用一次（依赖方向：store → tx，本文件不 import store）。 */

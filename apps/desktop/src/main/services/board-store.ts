@@ -7,6 +7,7 @@ import { getSession } from './chat-store'
 import { normalizeCard, normalizeProject } from './board-normalize'
 import { migrateFeaturesIntoFields, pendingFeatureMigrations } from './board-features'
 import { installTxBackend, inTransaction, markTxDirty } from './board-tx'
+import { BOARD_BACKUP_KEEP, DiskBaseline, backupBoardBeforeWrite } from './board-merge'
 import {
   BOARD_CLAIMS_MAX,
   BOARD_COLUMN_ORDER,
@@ -213,9 +214,11 @@ export function ensureLoaded(): void {
    * （否则 `normalizeCard` 万一抛错，就会连累整个文件被挪走）。
    */
   let parsed: BoardFile
+  /* 原始文本留给 `diskBaseline.markSynced`：同步基线（#85）要按刚读到的这份内容定，不能等到写盘后再定。 */
+  let rawText: string
   try {
-    const text = readFileSync(boardFile(), 'utf8')
-    parsed = JSON.parse(text) as BoardFile
+    rawText = readFileSync(boardFile(), 'utf8')
+    parsed = JSON.parse(rawText) as BoardFile
     /*
      * 结构校验：`cards` 存在但不是数组 = 结构异常，与「解析失败」同等对待。
      *
@@ -259,6 +262,8 @@ export function ensureLoaded(): void {
     lastSeq = Math.max(fromFile, maxFromCards)
     // #57：灌入内容指纹基线（在载入期迁移之前，让迁移若真改内容也能被 persist 正确记成一次改动）。
     hydrateRevisionHashes()
+    // #85：同步基线 = 刚读到的这份盘上内容（写盘前比对冲突 / 三方合并以它为 base）。
+    diskBaseline.markSynced(cache.values(), projectCache.values(), rawText)
     // 载入期不再把「归类已正式、工作项还挂着草稿」的工作项自动转正（见下方旧 alignChildDraft 的废止说明）。
     // 功能点从描述正文迁成独立字段（#29，破坏性：会改写描述，先备份）。见 migrateFeatureFields。
     migrateFeatureFields()
@@ -372,6 +377,29 @@ function quarantineCorruptBoard(e: unknown): void {
   loadFailed = true
 }
 
+/** #85：盘上同步基线（写前指纹比对 / 卡级三方合并的 base，见 `board-merge.ts`）。 */
+const diskBaseline = new DiskBaseline()
+
+/**
+ * #57：按内容指纹给「这次真的被改过」的卡递增 `revision`。
+ *
+ * 遍历全量 cache：任何写入口动了哪张卡，这里都能一致地记一次修订，无需每个入口各自 `revision++`
+ * （见 `cardContentHashes` 注释）。只在非事务的直接落盘里跑；事务内 `persist()` 提前返回（只标脏），
+ * 等事务退出统一落盘。事务路径写盘失败时由 `board-tx.ts` 回滚快照（含 `cardContentHashes`），
+ * `revision` 与哈希一起还原，下次成功写入只 +1；非事务写入口失败时仍沿用「内存态保持已改」的口径。
+ */
+function bumpRevisions(): void {
+  for (const c of cache.values()) {
+    const h = contentHashOf(c)
+    const prev = cardContentHashes.get(c.id)
+    if (prev === undefined) cardContentHashes.set(c.id, h)
+    else if (prev !== h) {
+      c.revision = (c.revision ?? 0) + 1
+      cardContentHashes.set(c.id, h)
+    }
+  }
+}
+
 /**
  * 原子回写 `board.json` + 广播 `taskboard:changed`（所有变更的唯一落盘点）。
  *
@@ -381,6 +409,10 @@ function quarantineCorruptBoard(e: unknown): void {
  *  - 磁盘满 / 无权限 / 目录被删：`writeFileAtomic` 抛 → catch 到 `ok=false`，
  *    **内存态保持已改**（用户眼前这张卡不能因为写盘失败又跳回旧值），返回值告诉调用方没落盘。
  *    界面据此提示「改动未保存到磁盘」，重启后回到上一次成功写入的样子。
+ *  - 盘上被外部改过（#85）：先做卡级三方合并（`DiskBaseline.sync`），把别人的改动并进来再写；
+ *    合不了（同卡双改 / 一边删一边改 / 盘上文件读不出来或被删）→ **拒写**、盘上那份原样保留、
+ *    返回 false，调用方按既有 `write-failed` 路径处理。**绝不拿内存整份覆盖别人的写入。**
+ *  - 写盘前留一份盘上原文的备份（最近 `BOARD_BACKUP_KEEP` 份，见 `backupBoardBeforeWrite`）。
  *  - 任何情况下都广播：广播描述的是内存态，与磁盘是否写成无关；不广播会让界面显示旧值。
  */
 export function persist(): boolean {
@@ -398,6 +430,8 @@ export function persist(): boolean {
     markTxDirty()
     return true
   }
+  /* 没载入过就先载入（同步基线要靠它定；顺带避免拿空 `cache` 整份覆盖盘上）。 */
+  ensureLoaded()
   /*
    * **载入失败时拒绝写盘**（数据丢失级守卫，别删）。
    *
@@ -424,26 +458,21 @@ export function persist(): boolean {
     emitChanged()
     return false
   }
+  /* #85：写盘前与盘上对基线；外部改过就三方合并，合不了拒写并保留盘上那份。 */
+  const sync = diskBaseline.sync(
+    boardFile(),
+    { cards: cache, projects: projectCache, hashes: cardContentHashes, lastSeq },
+    contentHashOf
+  )
+  if (!sync.ok) {
+    console.warn(`[board] 写盘已中止：${sync.message}`)
+    emitChanged()
+    return false
+  }
+  lastSeq = sync.lastSeq
   let ok = true
   try {
-    /*
-     * #57：按内容指纹给「这次真的被改过」的卡递增 `revision`。
-     * 放在写盘前、遍历全量 cache：任何写入口动了哪张卡，这里都能一致地记一次修订，
-     * 无需每个入口各自 `revision++`（见 `cardContentHashes` 注释）。
-     *
-     * 这段只在**非事务**的直接落盘里跑；事务内 `persist()` 提前返回（只标脏），等事务退出统一落盘。
-     * 事务路径写盘失败时由 `board-tx.ts` 回滚快照（含 `cardContentHashes`），`revision` 与哈希
-     * 一起还原，下次成功写入只 +1；非事务写入口失败时仍沿用函数头「内存态保持已改」的口径。
-     */
-    for (const c of cache.values()) {
-      const h = contentHashOf(c)
-      const prev = cardContentHashes.get(c.id)
-      if (prev === undefined) cardContentHashes.set(c.id, h)
-      else if (prev !== h) {
-        c.revision = (c.revision ?? 0) + 1
-        cardContentHashes.set(c.id, h)
-      }
-    }
+    bumpRevisions()
     /*
      * **`projects` 必须写**。`BoardFile.projects` 是可选的，`ensureLoaded` 会读它（`ensureLoaded()`），
      * 但这里曾经漏写——后果是**用户改的项目名每次落盘都从文件里消失**，重启后 `ensureLoaded`
@@ -459,7 +488,11 @@ export function persist(): boolean {
       cards: [...cache.values()],
       ...(projectCache.size ? { projects: [...projectCache.values()] } : {})
     }
-    writeFileAtomic(boardFile(), JSON.stringify(payload, null, 2))
+    const text = JSON.stringify(payload, null, 2)
+    backupBoardBeforeWrite(boardFile(), sync.diskText, BOARD_BACKUP_KEEP)
+    writeFileAtomic(boardFile(), text)
+    /* 写成功后把同步基线挪到这份内容；写失败时基线停在盘上那份（合并过的话），下次写盘会再对一次。 */
+    diskBaseline.markSynced(cache.values(), projectCache.values(), text)
   } catch (e) {
     ok = false
     console.warn('[board] 写入 board.json 失败：', (e as Error)?.message ?? e)
@@ -845,7 +878,13 @@ installTxBackend({
     for (const [id, c] of cache) cards.set(id, structuredClone(c))
     const projects = new Map<string, BoardProject>()
     for (const [id, p] of projectCache) projects.set(id, structuredClone(p))
-    return { cards, projects, lastSeq, cardContentHashes: new Map(cardContentHashes) }
+    return {
+      cards,
+      projects,
+      lastSeq,
+      cardContentHashes: new Map(cardContentHashes),
+      diskBaseline: diskBaseline.snapshot()
+    }
   },
   /*
    * 还原：**原地换内容**（`clear` + 重新 `set`），不换 Map 引用——`cache` 是 `export const`，
@@ -859,5 +898,7 @@ installTxBackend({
     lastSeq = s.lastSeq
     cardContentHashes.clear()
     for (const [id, h] of s.cardContentHashes) cardContentHashes.set(id, h)
+    /* #85：同步基线也还原——事务里合并过外部写入又因写盘失败回滚时，下次写盘才会重新合并。 */
+    diskBaseline.restore(s.diskBaseline)
   }
 })
