@@ -1305,6 +1305,8 @@ export function BoardCardDetail({
                   type="button"
                   className="btn btn--sm btn--ghost"
                   onClick={() => onConfirm(card.id)}
+                  title={t('cf.board.confirmDraft')}
+                  aria-label={t('cf.board.confirmDraft')}
                 >
                   <Check size={14} aria-hidden />
                   <span className="bd__topactlabel">{t('cf.board.confirmDraft')}</span>

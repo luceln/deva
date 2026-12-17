@@ -365,7 +365,13 @@ export function BoardCategoryDetail({
         </div>
         <div className="bd__topacts">
           {onOpenBoardView && (
-            <button type="button" className="btn btn--sm bd__catd__topbtn" onClick={onOpenBoardView}>
+            <button
+              type="button"
+              className="btn btn--sm bd__catd__topbtn"
+              onClick={onOpenBoardView}
+              title={t('cf.board.categoryBoardView')}
+              aria-label={t('cf.board.categoryBoardView')}
+            >
               <Columns3 size={13} aria-hidden />
               <span className="bd__topactlabel">{t('cf.board.categoryBoardView')}</span>
             </button>
