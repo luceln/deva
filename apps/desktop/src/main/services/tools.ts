@@ -2224,6 +2224,14 @@ function stallDays(c: BoardCard): number {
 /** 列的中文名：**唯一来源是协议里的 `BOARD_COLUMN_LABEL`**（主进程 / 工具侧共用一份）。 */
 const COLUMN_LABEL = BOARD_COLUMN_LABEL
 
+/**
+ * 板属的中文名：需求板 / Bug 板。**`board_get` 的「板 / 列」、`board_list` / `board_search` 的行、
+ * 建卡提议共用这一处**——#87 之前列表行里根本没有板属，省略 `kind` 混列时模型把 Bug 当需求看。
+ */
+function kindLabel(kind: BoardCard['kind']): string {
+  return kind === 'req' ? '需求' : 'Bug'
+}
+
 /** 一张卡的一行摘要（board_list / board_search 共用）。 */
 function cardLine(c: BoardCard, projectLabel?: string): string {
   /*
@@ -2243,6 +2251,8 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
     projectLabel ? `[${projectLabel}]` : '',
     `#${c.seq}`,
     c.title,
+    /* #87：每行标板属（与 `board_get` 的「板 / 列」同口径，排在列前 = 先板后列）。 */
+    kindLabel(c.kind),
     c.parentId
       ? `↳ 工作项${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
       : `[${COLUMN_LABEL[c.column]}]`,
@@ -2450,9 +2460,17 @@ async function runBoardList(a: Record<string, unknown>, ctx: ToolContext): Promi
       summary: '0 张卡'
     }
   }
+  /*
+   * #87：省略 `kind` 混列时，头部把两张板的构成写出来（「共 N 张卡（需求 X / Bug Y）」）——
+   * 用户定的口径是「查询就应该都查到，不该等用户提醒」：不读行也要在头部一眼看见混着 Bug。
+   * 计数按**筛后**的 `cards` 算（列 / 草稿筛选都生效），两数之和恒等于总数。
+   */
+  const kindBreakdown = kind
+    ? `（${kindLabel(kind)}）`
+    : `（需求 ${cards.filter((c) => c.kind === 'req').length} / Bug ${cards.filter((c) => c.kind === 'bug').length}）`
   const head =
     `${scoped ? `项目「${scoped.name}」` : projectId ? `项目「${projectId}」` : '全部项目'}共 ${cards.length} 张卡` +
-    `${kind ? `（${kind === 'req' ? '需求' : 'Bug'}）` : ''}${column ? `，列：${COLUMN_LABEL[column]}` : ''}` +
+    `${kindBreakdown}${column ? `，列：${COLUMN_LABEL[column]}` : ''}` +
     `${!projectId && !scoped ? '（当前挂载目录对不上任何项目，所以列全部；序号是项目内唯一的，注意看项目名）' : ''}：`
   /*
    * 「全部项目」视图里可能混着**已归档项目**的卡（归档是软状态：退出默认视图，不是删除，
@@ -2648,7 +2666,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
         : `；工作项 ${childCount} 张`),
     `- 修订：${c.revision ?? 0}（写回的 \`target.revision\` 用这个数；卡被别人改过后它会变）`,
     `- 可写：${closed ? '否（已结项）' : discarded ? '否（在回收站）' : '是'}`,
-    `- 板 / 列：${c.kind === 'req' ? '需求' : 'Bug'} / ${COLUMN_LABEL[c.column]}${c.draft ? '（草稿，未确认）' : ''}${c.dragged ? '（手工改列，未确认）' : ''}`,
+    `- 板 / 列：${kindLabel(c.kind)} / ${COLUMN_LABEL[c.column]}${c.draft ? '（草稿，未确认）' : ''}${c.dragged ? '（手工改列，未确认）' : ''}`,
     `- 优先级：${c.priority ?? '（未设）'}`,
     `- 标签：${c.tags?.length ? c.tags.join('、') : '（无）'}`,
     ...(c.testCommand || c.testCheck
@@ -4154,7 +4172,7 @@ async function runBoardProposeCreate(a: Record<string, unknown>, ctx: ToolContex
 
   return {
     content:
-      `已在会话里提议建卡「${title}」（项目「${pname}」\`${projectId}\`，${kind === 'bug' ? 'Bug' : '需求'}）。` +
+      `已在会话里提议建卡「${title}」（项目「${pname}」\`${projectId}\`，${kindLabel(kind)}）。` +
       `**板上没有任何变化**：你只提了议，用户点「创建并认领」才会真的建一张正式卡，点「不建」就什么都不留。` +
       dupNote,
     summary: dup ? '已提议（撞上同主题）' : '已提议建卡',
