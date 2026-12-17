@@ -6,7 +6,7 @@
  *
  * 纯逻辑，不 import 任何 React / 产品组件，便于单独看清单条规则。
  */
-import type { BoardCard, BoardColumn, BoardDecision } from '../../../shared/board-protocol'
+import type { BoardCard, BoardColumn, BoardDecision, BoardKind } from '../../../shared/board-protocol'
 import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
 /* 留痕缺口的判定只在主进程写一份，这里直接复用（`board-record-gaps.ts` 是纯函数、不碰 fs / electron）。
  * 区块级状态（哪块空、多久没动）同理：`blockLastAt` / `cardLastAt` 也在那边算，
@@ -45,6 +45,9 @@ import { Inbox, MessageCircleQuestion, ClipboardList, Hammer, CircleSlash } from
 
 /** 渲染层列 = 协议四列 + 预览期的 `cancel`（见上方注释：cancel 暂不进 shared）。 */
 export type RendererColumn = BoardColumn | 'cancel'
+
+/** 看板面板的板视图：需求 / Bug / 全部（与协议 `BoardSettings.defaultKind` 同口径）。 */
+export type BoardViewKind = BoardKind | 'all'
 
 /** 界面渲染的列序（左→右）。`cancel` 排在最后作为终点列。 */
 export const RENDERER_COLUMN_ORDER: readonly RendererColumn[] = [

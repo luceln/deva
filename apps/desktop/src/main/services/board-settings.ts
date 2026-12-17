@@ -34,7 +34,7 @@ function settingsFile(): string {
  *  - 字段类型不对（`columnWidth: 240` 是数字、`showDrafts: "yes"` 是字符串）→ 该字段回落默认。
  *    逐个校验，不整份作废：一个字段写坏不该把 4 项设置全清掉。
  *  - 文件是非法 JSON → 全默认。
- *  - `defaultKind` 不是 `req`/`bug` → 回落 `'req'`。
+ *  - `defaultKind` 缺字段 / 未知值 / 类型不对 → 回落 `'all'`；显式存的 `req` / `bug` 原样保留。
  *  - `columnWidth` 空串 → 回落 `'240'`（空列宽会让整列塌掉，看起来像卡都不见了）。
  */
 export function readBoardSettings(): BoardSettings {
@@ -55,7 +55,10 @@ export function readBoardSettings(): BoardSettings {
     showDrafts: bool('showDrafts'),
     autoConfirm: bool('autoConfirm'),
     columnWidth: str('columnWidth'),
-    defaultKind: r.defaultKind === 'bug' ? 'bug' : 'req',
+    defaultKind:
+      r.defaultKind === 'req' || r.defaultKind === 'bug' || r.defaultKind === 'all'
+        ? r.defaultKind
+        : 'all',
     /* 质量门：逐列读，字段缺失 / 类型不对逐键回落默认（true）。不整体丢弃其它列。 */
     qualityGates: readQualityGates(r.qualityGates)
   }
@@ -97,7 +100,10 @@ export function writeBoardSettings(patch: Partial<BoardSettings>): BoardWriteRes
   if (typeof patch.showDrafts === 'boolean') next.showDrafts = patch.showDrafts
   if (typeof patch.autoConfirm === 'boolean') next.autoConfirm = patch.autoConfirm
   if (typeof patch.columnWidth === 'string' && patch.columnWidth.trim()) next.columnWidth = patch.columnWidth.trim()
-  if (patch.defaultKind === 'req' || patch.defaultKind === 'bug') next.defaultKind = patch.defaultKind
+  /* 只接受三者之一；其它值忽略（与其它字段的非法值同一处理：不整体拒绝，也不写坏）。 */
+  if (patch.defaultKind === 'req' || patch.defaultKind === 'bug' || patch.defaultKind === 'all') {
+    next.defaultKind = patch.defaultKind
+  }
   /*
    * 质量门：**逐列部分更新**（只覆盖 patch 里给了布尔的列）。这样用户可以只关 `planned`、
    * 其余两列保持原状，不必每次提交完整三列。非对象 / 某列非布尔一律忽略该列。

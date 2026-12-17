@@ -82,11 +82,11 @@ export function BoardSettingsPanel(): React.JSX.Element {
           </div>
         </div>
 
-        {/* 新建卡默认落哪块板 */}
+        {/* 默认打开哪块板：全部（需求与 Bug 一起看）/ 需求 / Bug。 */}
         <div className="cf-set__row">
           <span className="cf-set__label">{t('cf.board.setDefaultKind')}</span>
           <div className="cf-seg" role="radiogroup" aria-label={t('cf.board.setDefaultKind')}>
-            {(['req', 'bug'] as const).map((k) => (
+            {(['all', 'req', 'bug'] as const).map((k) => (
               <button
                 key={k}
                 type="button"
@@ -95,7 +95,7 @@ export function BoardSettingsPanel(): React.JSX.Element {
                 className={`cf-seg__opt${settings.defaultKind === k ? ' is-on' : ''}`}
                 onClick={() => update({ defaultKind: k })}
               >
-                {k === 'req' ? t('cf.board.subReq') : t('cf.board.subBug')}
+                {k === 'all' ? t('cf.board.subAll') : k === 'req' ? t('cf.board.subReq') : t('cf.board.subBug')}
               </button>
             ))}
           </div>

@@ -578,6 +578,7 @@ export const forkZhCN = {
          两者左栏独立，提示文案要各说各的。 */
       collapseSide: '收起筛选栏',
       expandSide: '展开筛选栏',
+      subAll: '全部',
       subReq: '需求',
       subBug: 'Bug',
       /* 旧的四个互斥筛选项（全部/我负责的/我创建的/草稿）已被四个可叠加维度取代：
@@ -1370,7 +1371,7 @@ export const forkZhCN = {
       setAutoConfirm: '拖到实现中时自动确认',
       setAutoConfirmHint: '关掉后拖进去仍是「手工改列，未确认」，要自己点确认',
       setColumnWidth: '列宽',
-      setDefaultKind: '新建卡默认落在',
+      setDefaultKind: '默认看板',
       settingsWriteFailed: '设置没存住',
       /* ── 【prototype】会话内「需求卡」全部形态（`features/chat/RequirementCards.tsx` +
          `redesign/RequirementBar.tsx`）──
@@ -2397,6 +2398,7 @@ export const forkEn = {
       title: 'Board',
       collapseSide: 'Collapse filter panel',
       expandSide: 'Expand filter panel',
+      subAll: 'All',
       subReq: 'Requests',
       subBug: 'Bugs',
       /* The old four mutually-exclusive filters were replaced by four stackable
@@ -2964,7 +2966,7 @@ export const forkEn = {
       setAutoConfirm: 'Confirm on drop into In progress',
       setAutoConfirmHint: 'When off, a card dropped there stays marked as moved by hand',
       setColumnWidth: 'Column width',
-      setDefaultKind: 'New cards start on',
+      setDefaultKind: 'Default board',
       settingsWriteFailed: 'Setting was not saved',
       /* ── 【prototype】in-conversation requirement cards (see the zh block above) ── */
       badge: '{n} linked requirements',

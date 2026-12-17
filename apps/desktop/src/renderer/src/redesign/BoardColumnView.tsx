@@ -267,7 +267,8 @@ export function BoardColumnView({
   onDetach,
   parentsOf,
   step,
-  active
+  active,
+  showKind
 }: CardActions & {
   column: RendererColumn
   cards: BoardCard[]
@@ -284,6 +285,8 @@ export function BoardColumnView({
   step?: number
   /** 窄窗当前选中的阶段轨道（宽窗不参与显示，只在容器宽度不足时生效）。 */
   active?: boolean
+  /** 「全部」视图下在卡面标出这张卡属于需求还是 Bug（单板视图不重复显示）。 */
+  showKind?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   const [over, setOver] = useState(false)
@@ -357,6 +360,7 @@ export function BoardColumnView({
               onDraftDragAttempt={onDraftDragAttempt}
               /* 归属行只在工作项上出现（`parentsOf` 只收 parentId 非空的卡）。 */
               parentCard={parentsOf.get(c.id)}
+              showKind={showKind}
             />
           ))
         )}
@@ -380,7 +384,8 @@ export function BoardCardView({
   onTrash,
   onMoveToCancel,
   onDetach,
-  parentCard
+  parentCard,
+  showKind
 }: CardActions & {
   card: BoardCard
   /**
@@ -392,6 +397,8 @@ export function BoardCardView({
    * （不写「属于 #undefined」）。
    */
   parentCard?: BoardCard
+  /** 「全部」视图下在卡面标出需求 / Bug；单板视图不传，保持原样。 */
+  showKind?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   /* 卡面 ⋯ 菜单与 +N 只读浮层的开关。两者都 portal 化，用 anchorRef 取触发点坐标。 */
@@ -579,6 +586,11 @@ export function BoardCardView({
           没有内容时这一格仍占位，四列卡片的标题与底行才落在同一条横轨上。 */}
       <div className="bd__cardmid">
         <div className="bd__cardmidflow">
+          {showKind && (
+            <span className="cf-badge bd__kindbadge">
+              {t(card.kind === 'bug' ? 'cf.board.subBug' : 'cf.board.subReq')}
+            </span>
+          )}
           {card.draft && (
             <span className="cf-badge is-accent bd__draftbadge">{t('cf.board.draftTag')}</span>
           )}

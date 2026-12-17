@@ -58,6 +58,7 @@ import {
   nextColumnOf,
   rollbackEvidenceBody,
   type BoardKidState,
+  type BoardViewKind,
   type MissingKind,
   type RendererColumn
 } from './board-shared'
@@ -185,22 +186,23 @@ export function BoardPane({
      误当成工作项画进列里（#51 兼容修复）。 */
   const [archiveCards, setArchiveCards] = useState<BoardCard[]>([])
   /*
-   * 新建卡落哪块板（「需求」/「Bug」）：初值 `req`，**随后跟随设置里的 `defaultKind`**。
+   * 当前看哪块板：「全部」（需求与 Bug 一起看，默认）/「需求」/「Bug」。
+   * 初值 `all`，**随后跟随设置里的 `defaultKind`**。
    *
    * 为什么不是 `useState(settings.defaultKind)`：设置是异步到达的（首帧 `settings` 还是
-   * `DEFAULT_BOARD_SETTINGS`），用初值取会永远是 `req`——这正是改之前"设置里选了 Bug、
+   * `DEFAULT_BOARD_SETTINGS`），用初值取会永远是默认值——这正是改之前"设置里选了 Bug、
    * 新建卡仍落需求"的根因。所以用下面那个 effect 在设置到达时补一次。
    *
    * 为什么要 `kindPickedRef`：设置到达是异步的，用户可能**先手动点了页签**、设置才回来。
    * 那时若照样跟随，会把他刚选的页签抢走（"我明明点了 Bug，怎么又跳回需求"）。
    * 所以只要用户亲手点过，此后一律不再跟随设置——这是「手动覆盖默认」的正确语义。
    */
-  const [kind, setKind] = useState<BoardKind>('req')
+  const [kind, setKind] = useState<BoardViewKind>('all')
   /* 用户是否亲手切过页签。ref 而不是 state：它只影响"要不要跟随"这一刻的判断，
      不该引起重渲染；而且 effect 里读 state 会拿到闭包里的旧值。 */
   const kindPickedRef = useRef(false)
   /* 页签的"用户点击"入口：两侧（左栏换板）都走这里，保证标记不漏。 */
-  const pickKind = useCallback((k: BoardKind) => {
+  const pickKind = useCallback((k: BoardViewKind) => {
     kindPickedRef.current = true
     setKind(k)
   }, [])
@@ -530,9 +532,9 @@ export function BoardPane({
     return base
   }, [projectCards, archiveCards, archiveCard, currentProjectId])
 
-  /** 本板（+ 当前需求/Bug）的卡：列里能出现的东西。 */
+  /** 本板（+ 当前需求/Bug）的卡：列里能出现的东西。「全部」下不按 kind 过滤。 */
   const sameBoardCards = useMemo(
-    () => projectCards.filter((c) => c.kind === kind),
+    () => (kind === 'all' ? projectCards : projectCards.filter((c) => c.kind === kind)),
     [projectCards, kind]
   )
 
@@ -1489,9 +1491,12 @@ export function BoardPane({
     /* 「新建卡」对话框：**两屏都可能用到** —— 看板列表点「新建」，或详情页标题下
        点「+ 添加工作项」。所以抽成一个变量，在两个分支里各渲染一次；
        只挂在列表分支上的话，从详情页点了入口什么都不会出现（实测踩过）。 */
+    /* 新建卡只能落在需求或 Bug 之一：「全部」视图下按设置里的默认板取，设成「全部」时回落需求。 */
+    const createKind: BoardKind =
+      kind === 'all' ? (settings.defaultKind === 'bug' ? 'bug' : 'req') : kind
     return (
       <NewCardDialog
-        kind={kind}
+        kind={createKind}
         /* 从归类页进来的「+ 添加工作项」：只可能建工作项，不给类型选择（给了就能造三层）。 */
         fixedType={creatingParentId ? 'item' : undefined}
         onClose={closeCreate}

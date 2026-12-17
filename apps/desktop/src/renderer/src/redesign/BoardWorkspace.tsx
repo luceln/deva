@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { ChevronLeft, CircleSlash, Columns3, Filter, FilterX, Layers, PanelLeftOpen, Plus, RotateCcw, Search } from 'lucide-react'
-import { BOARD_COLUMN_ORDER, type BoardKind } from '../../../shared/board-protocol'
+import { BOARD_COLUMN_ORDER } from '../../../shared/board-protocol'
 import { useI18n } from '../i18n/i18n'
 import type { BoardCardFull } from './board-api'
 import { BoardColumnView, type CardActions } from './BoardColumnView'
 import { BoardFilterPanel } from './BoardFilterPanel'
-import { COLUMN_EMPTY_ICON, COLUMN_LABEL_KEY, isLastColumn, type BoardFilters, type RendererColumn } from './board-shared'
+import { COLUMN_EMPTY_ICON, COLUMN_LABEL_KEY, isLastColumn, type BoardFilters, type BoardViewKind, type RendererColumn } from './board-shared'
 import { fill } from './shell-common'
 import './board-workspace.css'
 
 export interface WorkspaceProps {
   view: 'items' | 'categories'
-  kind: BoardKind
-  onPickKind: (kind: BoardKind) => void
+  kind: BoardViewKind
+  onPickKind: (kind: BoardViewKind) => void
   filters: BoardFilters
   onFiltersChange: (filters: BoardFilters) => void
   categoryQuery: string
@@ -161,9 +161,9 @@ export function BoardWorkspace({
             </label>
             <div className="bd-workspace__actions">
                   <div className="cf-seg bd-workspace__kind" role="radiogroup" aria-label={t('cf.board.kindLabel')}>
-                    {(['req', 'bug'] as const).map((value) => (
+                    {(['all', 'req', 'bug'] as const).map((value) => (
                       <button key={value} type="button" role="radio" aria-checked={value === kind} className={`cf-seg__opt${value === kind ? ' is-on' : ''}`} onClick={() => onPickKind(value)}>
-                        {t(value === 'req' ? 'cf.board.subReq' : 'cf.board.subBug')}
+                        {t(value === 'all' ? 'cf.board.subAll' : value === 'req' ? 'cf.board.subReq' : 'cf.board.subBug')}
                       </button>
                     ))}
                   </div>
@@ -255,7 +255,13 @@ export function BoardWorkspace({
                 ) : cards.cancel.map((card) => (
                   <div key={card.id} className={`bd-workspace__cancel-row${selectedId === card.id ? ' is-selected' : ''}`} data-board-card={card.id}>
                     <button type="button" className="btn btn--ghost bd-workspace__cancel-open" onClick={() => actions.onOpen(card.id)}>
-                      <span className="bd__seq">#{card.seq}</span><span>{card.title}</span>
+                      <span className="bd__seq">#{card.seq}</span>
+                      {kind === 'all' && (
+                        <span className="cf-badge bd__kindbadge">
+                          {t(card.kind === 'bug' ? 'cf.board.subBug' : 'cf.board.subReq')}
+                        </span>
+                      )}
+                      <span>{card.title}</span>
                     </button>
                     <button type="button" className="btn btn--sm btn--ghost" onClick={() => actions.onReopen(card.id)}>
                       <RotateCcw size={13} aria-hidden />{t('cf.board.reopen')}
@@ -305,7 +311,7 @@ export function BoardWorkspace({
                 </div>
                 <div className="bd__cols bd-workspace__stages" ref={boardRef}>
                   {BOARD_COLUMN_ORDER.map((column, index) => (
-                    <BoardColumnView key={column} column={column} step={index + 1} active={column === stageTab} cards={cards[column]} parentsOf={parentsOf} {...actions} onDropCard={(id) => onSetColumn(id, column)} onCloseout={isLastColumn(column) ? actions.onCloseout : undefined} />
+                    <BoardColumnView key={column} column={column} step={index + 1} active={column === stageTab} showKind={kind === 'all'} cards={cards[column]} parentsOf={parentsOf} {...actions} onDropCard={(id) => onSetColumn(id, column)} onCloseout={isLastColumn(column) ? actions.onCloseout : undefined} />
                   ))}
                 </div>
               </>

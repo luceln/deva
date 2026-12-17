@@ -31,6 +31,12 @@
 export type BoardKind = 'req' | 'bug'
 
 /**
+ * 看板面板当前在看哪块板：需求、Bug，或「全部」（两者一起看）。
+ * `all` 只用于**界面视图与默认板设置**，卡自身的 `kind` 永远只能是 `BoardKind`。
+ */
+export type BoardViewKind = BoardKind | 'all'
+
+/**
  * 卡所在的列。
  *
  * `clarify` 待澄清 → `clarified` 澄清确认 → `planned` 方案确认 → `building` 实现中
@@ -422,8 +428,12 @@ export interface BoardSettings {
   autoConfirm: boolean
   /** 列宽（px 字符串）。**存字符串不存数字**：界面直接拼进 CSS，数字要再转一次容易漏。 */
   columnWidth: string
-  /** 新建卡默认落在哪块板。 */
-  defaultKind: BoardKind
+  /**
+   * 看板默认打开哪块板（也决定单板下新建卡的默认归属）：
+   * `all` 同时看需求与 Bug，`req` / `bug` 只停在那块板。
+   * 旧配置显式存 `req` / `bug` 时原样保留；缺字段 / 未知值回落 `all`。
+   */
+  defaultKind: BoardViewKind
   /**
    * **质量门开关**（M2-F，用户「你给配置，可开可关质量门」）。
    *
@@ -458,7 +468,7 @@ export const DEFAULT_BOARD_SETTINGS: BoardSettings = {
   showDrafts: true,
   autoConfirm: false,
   columnWidth: '240',
-  defaultKind: 'req',
+  defaultKind: 'all',
   /* 质量门默认三列全开（保方案原意：往前每一格都要人确认）。 */
   qualityGates: { clarified: true, planned: true, building: true }
 }

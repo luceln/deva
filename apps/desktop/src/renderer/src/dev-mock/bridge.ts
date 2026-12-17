@@ -656,7 +656,7 @@ function createMockApi(): Record<string, unknown> {
     showDrafts: true, //  草稿卡是否显示（关掉时草稿从列里消失，计数也跟着变）
     autoConfirm: false, // 拖到最后一列时自动确认（关掉则保持「手工改列，未确认」）
     columnWidth: '240', // 列宽：'200' | '240' | '280'
-    defaultKind: 'req' // 新建卡默认落在哪块板
+    defaultKind: 'all' // 默认打开哪块板：all（需求与 Bug 一起）/ req / bug
   }
   let boardSettings: Record<string, unknown> = persisted?.settings ?? { ...DEFAULT_SETTINGS }
   /* 序号：真实 nextSeq() 是 lastSeq += 1（board.ts:180），删卡不复用。
@@ -2855,7 +2855,13 @@ function createMockApi(): Record<string, unknown> {
        */
       __previewQueueChanged: (next?: BoardQueueState) => Promise.resolve(pushQueueChanged(next)),
       setSettings: (patch: Record<string, unknown>) => {
-        boardSettings = { ...boardSettings, ...patch }
+        const clean = { ...patch }
+        /* 与主进程 `writeBoardSettings` 同口径：defaultKind 只接受三者之一，非法值忽略。 */
+        if ('defaultKind' in clean) {
+          const k = clean.defaultKind
+          if (k !== 'req' && k !== 'bug' && k !== 'all') delete clean.defaultKind
+        }
+        boardSettings = { ...boardSettings, ...clean }
         persist()
         /* 形状按协议 `BoardWriteResult<BoardSettings>`：成功态是 `card` 而不是 `settings`。
            主进程 `board-settings.ts` 失败时也把磁盘上的正确值放在 `card` 里带回，
