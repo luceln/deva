@@ -33,6 +33,9 @@
 | [模型切换验收清单](proposed/2026-11-18-model-swap-acceptance.md) | 反推出的「做对了长什么样」，A 42 条 + B 9 条 | 主功能已在，但 **B1（左侧列表标红）未做**（`detectAllBrokenRefs` 零调用）；断言未逐条跑过 |
 | [防静默失败机制](proposed/2026-11-18-mechanism-against-silent-failure.md) | 6 条机制防「不报错但没生效」 | 机制 1 已进 `LESSONS.md`；**机制 2 的 `scripts/check-silent-failure.mjs` 不存在** |
 | [分阶段规则对照](proposed/2026-11-18-rules-by-phase.md) | magpie 按任务阶段定规则的方式，对照本仓 8 个成员 | 是调研不是规则；引用前先确认是否已进 `AGENTS.md` |
+| [最近事项一句话化（阶段 A + 模型配置）](proposed/2026-12-17-items-sentence-overview-phase-a.md) | 部分取代 [会话侧最近事项总览](implemented/2026-12-13-session-items-overview.md) 的三组口径：事项一句话 + 状态位 + 可展开关联卡/会话；阶段 A 只出渲染层 + mock；新增 `config.json` 的 `items.modelRef`（未设 = 默认激活模型）；**模型调用复用原版 `compaction.summarize`（只加一行 export），不另造抽象** | 待用户拍板：4 个待拍板点未逐条答复；阶段 A 界面未出 |
+| [二开重复实现盘点 + 旧模型调用收口](proposed/2026-12-17-dedup-reuse-upstream.md) | 只读盘点：A 表列二开重复实现原版能力（列名 i18n 双套、mock 门禁副本、空模型壳等）；B 表列 5 处 `streamChat`/`askMemoryModel` 的归属与处置——**二开自写模型调用仅 `board-closeout-memory.ts:272` 一处**，3 处原本就是上游原版（`git.ts`/`compaction.ts`/`memory-consolidate.ts`）不迁；补充 phase-a 第 7 节，不取代 | 待拍板：A4/A9/A2 是否做；`board-closeout-memory` A 路要不要迁（单卡） |
+| [最近事项去重与合并业界调研](proposed/2026-12-17-items-dedup-industry.md) | 调研 GitHub / Linear / GitLab / Notion / Slack / Jira / Asana / ClickUp / incident.io / Android / GetStream 对「同一对象多处出现」的处理；结论：**按对象身份（`card:<id>` / `session:<id>`）在主进程合并，状态取最紧急（固定优先级），原因与引用全保留可展开，摘要按合并后的事实生成，不做语义合并**；补充 phase-a 的 `dup` 情景，不取代 | 待用户拍板去重规则；阶段 B 主进程实现 |
 
 ## archived —— 冻结历史，不当依据
 
