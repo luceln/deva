@@ -3662,6 +3662,20 @@ button.cf-mask__pill:hover {
 .cf-empty__action:hover {
   text-decoration: underline;
 }
+/* 空态可选图标：给一句式空态一个视觉重心（图标 + 一句话 + 链接式动作）。
+   36 圈 + `--border` 细边 + `--bg` 底，全是产品既有档位，不引入新色值。 */
+.cf-empty__icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin: 0 auto var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg);
+  color: var(--fg-subtle);
+}
 
 /* ---------------------------- 中列：快速开启（无任何对话时） ---------------------------- */
 /* 同 .cf-profile：滚动容器满宽（滚动条落最右），内容居中限宽垂直居中。 */

@@ -33,7 +33,7 @@
  * - 切筛选会改可见行数 → 卡片随之改高（用户已明确接受：不要空框优先于外框不动）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { TriangleAlert, Check } from 'lucide-react'
+import { TriangleAlert, Check, CheckCircle2 } from 'lucide-react'
 import { Modal } from '../components/Modal'
 import { useToast } from '../components/ToastProvider'
 import { Select, type SelectEntry } from '../components/Select'
@@ -423,9 +423,9 @@ export function ModelRosterDialog({
             切筛选行数变 → 卡片跟着改高（用户已明确「不要空框」，不为了不抖动留白）；
             上限仍由卡片 `max-height`（min(560px, 82vh)）兜住：行多到超过上限时，
             这里靠 `flex: 0 1 auto` 被压短，多出的行在容器里滚。空筛选（0 行）时
-            露出的是「没有失效模型」那一行，也按 1 行算高。 */}
+            走 `is-empty`：高度交给里面的空态块，不按行高算（否则图标与说明会被裁）。 */}
         <div
-          className="mr__scroll"
+          className={`mr__scroll${visible.length === 0 ? ' is-empty' : ''}`}
           style={{ ['--mr-rows' as string]: String(Math.max(1, visible.length)) }}
         >
           <table className="mr__table">
@@ -462,11 +462,18 @@ export function ModelRosterDialog({
             <tbody>
               {visible.length === 0 ? (
                 <tr>
+                  {/* 空筛选：整格交给 `.cf-empty`（产品既有空态块），行高交给它自己撑，
+                      不要再套一行 36px 的固定高——那会把图标和说明裁掉。 */}
                   <td colSpan={4} className="mr__empty">
-                    {t('cf.modelRoster.emptyInvalid')}
-                    <button type="button" className="btn btn--sm btn--ghost" onClick={() => setFilter('all')}>
-                      {t('cf.modelRoster.viewAll')}
-                    </button>
+                    <div className="cf-empty">
+                      <span className="cf-empty__icon" aria-hidden="true">
+                        <CheckCircle2 size={20} />
+                      </span>
+                      <div>{t('cf.modelRoster.emptyInvalid')}</div>
+                      <button type="button" className="cf-empty__action" onClick={() => setFilter('all')}>
+                        {t('cf.modelRoster.viewAll')}
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ) : (

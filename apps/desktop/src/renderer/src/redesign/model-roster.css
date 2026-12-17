@@ -140,6 +140,18 @@
   flex: none;
   min-width: 200px;
 }
+/*
+ * 下拉与同页 `.cf-input` 同一档：设置表单里由 `.cf-field` 下发的那三个 `--select-*` 变量，
+ * 总览里的下拉不在表单行内，默认落到 `--bg-elevated` + 32px——卡片底也是 `--bg-elevated`，
+ * 于是收起态只剩一条 1px 边贴着同色底，底边看着像没画完。这里照 `.cf-field` 同值下发：
+ * 同底色（`--bg`，与输入框一致）、同高 34、同圆角，边框仍是 `--border-strong`，不引入新色值。
+ */
+.mr__batchsel,
+.mr__rowsel {
+  --select-h: 34px;
+  --select-radius: var(--radius);
+  --select-bg: var(--bg);
+}
 
 /*
  * 表格容器：**唯一**滚动区，滚动条槽常驻。
@@ -175,6 +187,13 @@
   margin-top: -12px;
   pointer-events: none;
   background: linear-gradient(to top, var(--bg-elevated), transparent);
+}
+/* 空态不按行高算：卡片高度跟着空态块走（切筛选改高是既定取舍），吸底渐隐也不需要。 */
+.mr__scroll.is-empty {
+  height: auto;
+}
+.mr__scroll.is-empty::after {
+  display: none;
 }
 .mr__table {
   width: 100%;
@@ -319,16 +338,16 @@
   max-width: 50%;
 }
 /*
- * 禁用态的静态框必须和 `Select` 触发框同高 32px：它们是同一个位置的两种形态，
+ * 禁用态的静态框必须和 `Select` 触发框同高（34px，见上面 `--select-h`）：它们是同一个位置的两种形态，
  * 高度差 1px 就是「运行中那一行矮了一点」，下游整行跟着动。
  */
 .mr__rowsel.is-disabled {
   display: flex;
   align-items: center;
-  height: 32px;
+  height: 34px;
   padding: 0 8px;
   border: 1px dashed var(--border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
   font-size: 12px;
   color: var(--fg-subtle);
   overflow: hidden;
@@ -369,15 +388,16 @@
   color: var(--fg-subtle);
 }
 
+/* 空筛选（「仅失效」0 条）：整格交给 `.cf-empty`（图标 + 一句话 + 链接式动作），
+   行高由内容自己撑。固定 36px 会把图标与说明裁掉。 */
 .mr__empty {
-  height: 36px;
+  height: auto;
+  padding: 0 !important;
   text-align: center;
   vertical-align: middle !important;
+  white-space: normal;
   color: var(--fg-muted);
   font-size: 12px;
-}
-.mr__empty .btn {
-  margin-left: var(--space-2);
 }
 
 /* ── 授权开关：直接复用设置弹窗的 `.cf-set` / `.cf-set__row`（一行 56px：标题 13/600 + hint 11），
@@ -523,7 +543,6 @@
   }
   .mr__empty {
     grid-column: 1 / -1 !important;
-    height: 100px;
     padding: 0 !important;
   }
   .mr__batch {
