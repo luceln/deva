@@ -55,14 +55,41 @@ async function realResolveAsync(p: string): Promise<string> {
   return abs
 }
 
+type RootsListener = (roots: string[]) => void
+// 受信根变化的轻量监听（MCP `roots/list` 刷新用）。只在集合真的变了时通知。
+const rootListeners = new Set<RootsListener>()
+
+function notifyRootsChanged(): void {
+  if (!rootListeners.size) return
+  const snapshot = [...roots]
+  for (const cb of rootListeners) {
+    try {
+      cb(snapshot)
+    } catch {
+      /* 监听方异常不影响根登记本身 */
+    }
+  }
+}
+
+/** 订阅受信根变化（增 / 删）；返回取消订阅函数。 */
+export function onRootsChanged(cb: RootsListener): () => void {
+  rootListeners.add(cb)
+  return () => {
+    rootListeners.delete(cb)
+  }
+}
+
 /** 登记一个受信根（打开文件夹 / 挂载工作区时）。 */
 export function trustRoot(dir: string): void {
-  roots.add(resolve(dir))
+  const abs = resolve(dir)
+  if (roots.has(abs)) return
+  roots.add(abs)
+  notifyRootsChanged()
 }
 
 /** 移除一个受信根。 */
 export function untrustRoot(dir: string): void {
-  roots.delete(resolve(dir))
+  if (roots.delete(resolve(dir))) notifyRootsChanged()
 }
 
 /** 当前所有受信根（绝对路径，字面形式）。 */

@@ -1,4 +1,6 @@
 import { app, ipcMain, type BrowserWindow } from 'electron'
+import { basename } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import {
   StdioClientTransport,
@@ -6,7 +8,7 @@ import {
 } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import type { Tool } from '@modelcontextprotocol/sdk/types.js'
+import { ListRootsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { describeNetError, httpFetch } from '../http'
 import type { ImagePart, ToolSpec } from '../providers/types'
@@ -30,6 +32,7 @@ import {
 } from './mcp-config'
 import { hasSecret, setSecret } from './secrets'
 import { allowsPersona, getRoles, setRoles } from './ext-roles'
+import { listRoots, onRootsChanged } from './fs-guard'
 
 /**
  * MCP 主机 / 客户端管理器（全部运行于主进程）。
@@ -97,6 +100,19 @@ export interface McpServerView extends McpServerConfig {
 }
 
 const runtimes = new Map<string, Runtime>()
+
+/*
+ * 工作区根目录变化 → 通知已连接的服务端重拉 `roots/list`（MCP roots 的 listChanged）。
+ * 我们声明了 `roots: { listChanged: true }`，`sendRootsListChanged()` 才合法；未连上的 client
+ * 发 notification 会抛「Not connected」，这里吞掉——它的下次连接会重新协商、现拉一次 roots。
+ */
+onRootsChanged(() => {
+  for (const rt of runtimes.values()) {
+    if (rt.status !== 'connected' || !rt.client) continue
+    void rt.client.sendRootsListChanged().catch(() => {})
+  }
+})
+
 /** 命名空间名 → 目标服务 + 原始工具名（dispatchMcpTool 路由用）。 */
 const routes = new Map<string, { serverId: string; origName: string }>()
 /** 单调递增的连接代次发号器。 */
@@ -317,8 +333,17 @@ async function connect(id: string, cfg: McpServerConfig): Promise<boolean> {
   try {
     const transport = await buildTransport(cfg)
     if (stale()) return false
-    const c = new Client({ name: 'deva', version: app.getVersion() }, { capabilities: {} })
+    const c = new Client(
+      { name: 'deva', version: app.getVersion() },
+      { capabilities: { roots: { listChanged: true } } }
+    )
     client = c
+    // MCP roots：把当前工作区受信根报给服务端。chrome-devtools-mcp 这类服务用它当「允许写盘的
+    // 路径基底」（不给 roots 就只放行系统临时目录，截图落不进工作区）。每次请求都现取 `listRoots()`，
+    // 切工作区时靠下面的 `notifications/roots/list_changed` 通知服务端重拉。
+    c.setRequestHandler(ListRootsRequestSchema, async () => ({
+      roots: listRoots().map((dir) => ({ uri: pathToFileURL(dir).href, name: basename(dir) }))
+    }))
     // 连接中就挂上：握手期间被停用、删除或应用退出（settle / forget / disconnectAllServers）也能当即关掉它、
     // 收掉子进程，不必等握手自己结束（慢服务要等到连接超时）。是否可用仍只看 status。
     rt.client = c
