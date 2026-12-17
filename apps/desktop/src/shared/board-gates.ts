@@ -1,11 +1,21 @@
 /**
- * 看板的**纯函数门禁**（#51）：推进门（逐列硬证据）与完成门（结项条件）。
+ * 看板的**纯函数门禁**（#51）：推进门（逐列硬证据）、完成门（结项条件）与结项准入 `closeoutGate`。
  *
  * 不 import store、不读盘、不写盘——判定只吃一张 `BoardCard`，因此能被服务层、工具层、
  * 结项确认卡与 `board_get` 的缺口提示共用一份口径（`closeoutGate` 与 `board_get` 禁止两套说法）。
  *
  * 证据门槛是**服务层强制**的：`advanceCard`（唯一向前写入口）与 `closeoutGate` 都会调这里；
  * 界面 / 工具层的预检只是把同一份结果展示出来，不是放行依据。
+ *
+ * ## 为什么放在 `shared/`（#77 · A9）
+ *
+ * 这里只依赖协议类型与 `missingCoreRecords` / 子卡结算（同是纯函数），主进程与 `dev-mock` 预览要的是
+ * 同一套判定与同一份拒绝文案（判据在 `.deva/qa/check-board-conversation-sync.cjs`）。
+ * 唯一不纯的一项是 #58 测试门缺口：调用方通过 `closeoutGate(..., testGapOf)` 注入（主进程传
+ * `board-checks.ts` 的 `closeoutTestGap`，它要读盘 / 起进程；预览不传）。
+ * 放在 `main/services/` 时 renderer 侧的 `dev-mock` 只能整段照抄一份，两份会漂移；搬到
+ * `shared/` 后两边 import 同一份，主进程 `main/services/board-gates.ts` 只做转导出（兼容旧
+ * import 路径，调用方一行不改）。**不碰 electron / fs / node:***——这是 shared 的硬边界。
  */
 import type {
   BoardAdvanceGate,
@@ -14,8 +24,8 @@ import type {
   BoardCardCheck,
   BoardColumn,
   BoardTestGateReason
-} from '../../shared/board-protocol'
-import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../shared/board-protocol'
+} from './board-protocol'
+import { BOARD_COLUMN_ORDER, effectiveCardType } from './board-protocol'
 import { missingCoreRecords } from './board-record-gaps'
 
 /** 需要硬证据才能进入的三列；`clarify` 是起点，`cancel` 是旁路终点，都不设门。 */
@@ -369,4 +379,124 @@ export function evaluateTestGate(
     }
   }
   return { ok: true, reason: 'passed', command, check, headSha: ctx.headSha ?? null }
+}
+
+// ── 子卡结算（结项准入的输入，纯函数）────────────────────────────────────────
+
+/**
+ * 子卡是否**已结算**：`done` / `dropped`。
+ *
+ * **搁置不算结算**：`shelvedAt` 只表达「这个先不做」，`childState` 一个字都不动（见 `board-child.ts` 文件头），
+ * 所以一张搁置中的子卡，它原来的状态仍是「没做完」——放它过去等于让父卡带着未做的工作结项。
+ *
+ * 放 shared 是因为结项准入（`closeoutGate`，也在这里）要用它；`board-child.ts` 转出同一份。
+ */
+export function isChildSettled(c: BoardCard): boolean {
+  return c.childState === 'done' || c.childState === 'dropped'
+}
+
+/** 某父卡名下**仍活着**的子卡（已结项 / 回收站的不算：它们已经不在这张板上了）。 */
+export function liveChildren(parentId: string, cards: readonly BoardCard[]): BoardCard[] {
+  return cards.filter(
+    (c) =>
+      c.parentId === parentId &&
+      !(typeof c.closedAt === 'number' && c.closedAt > 0) &&
+      !(typeof c.discardedAt === 'number' && c.discardedAt > 0)
+  )
+}
+
+/**
+ * 未结算的子卡（结项硬拦的判据，决策 C/5）。
+ *
+ * `closeoutCard`（人拖结项）与 `runBoardProposeCloseout`（会话提议结项）**都**用它，
+ * 两条路各查一次：一处少查就等于留了一个绕过口。
+ */
+export function unsettledChildren(parentId: string, cards: readonly BoardCard[]): BoardCard[] {
+  return liveChildren(parentId, cards).filter((c) => !isChildSettled(c))
+}
+
+// ── 结项准入（决策 C/5 + 留痕完整性）──────────────────────────────────────────
+
+/**
+ * 结项准入校验：**人拖结项**（`board-card.ts` 的 `closeoutCard`）与**会话里提议结项**
+ * （`tools.ts` 的 `runBoardProposeCloseout`）共用这一处判断。
+ *
+ * 两道门：
+ *
+ * 1. **子卡必须结算完**（决策 C/5）：还有 `pending` / `doing` 的子卡就不许结。
+ *    父卡是分类容器，子卡没做完就结项 = 把没干的工作一起埋了。
+ * 2. **结项条件要齐**（#51 起与 `board_get` 缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`）：
+ *    决策 ≥ 1、验收 ≥ 1、提交 ≥ 1、至少一条 `result === 'pass'` 的验收、且 `build` / `cr` / `verify`
+ *    三个阶段里程碑各至少一条。缺哪样说哪样，不做「留痕不完整」这种笼统话。
+ *
+ * ## 四条豁免（**别过度**）
+ *
+ * - **父卡豁免结项条件**：有子卡的卡是容器，它的账在子卡上。#1 这类父卡自己没有提交，
+ *   若照拦就永远结不了项。
+ * - **`dropped` 卡豁免结项条件**：`dropped`（决定不做）的结项理由就是「不做」，本来就不产生提交，
+ *   强制提交等于让「不做」这件事永远结不了项。
+ * - **回收站卡豁免结项条件**：已丢弃的卡不参与结项条件检查（写入口会先拒掉它，这里只保持口径一致）。
+ * - **单张卡不要求子项**：没有子卡不是缺陷，是形态。
+ *
+ * 返回的是「能不能结」+ 一句人话原因，不写盘、不判列（列与结项态由调用方先判——
+ * 一张已经结项的卡该说的是「已经结项过」，不是「缺结项条件」；归类卡的列豁免也在调用方）。
+ */
+export function closeoutGate(
+  card: BoardCard,
+  cards: readonly BoardCard[],
+  /**
+   * #58 测试门缺口（可选注入）。测试门要读盘 / 起进程（在 `main/services/board-checks.ts`），不是纯函数，
+   * 所以不放在 shared；主进程传 `closeoutTestGap`，dev-mock 预览没有 git 与项目根，不传即跳过这一步。
+   * 这是唯一的「主进程多一项、预览少一项」的差异，其余判定与拒绝文案两边逐字同源。
+   */
+  testGapOf?: (card: BoardCard) => CloseoutItemGap | null
+):
+  | { ok: true }
+  | { ok: false; message: string } {
+  /*
+   * 先判「是不是容器」：**按有效 cardType**（#57），不再只看子卡数。
+   *
+   * `cardType` 缺失（老数据）时才回退到「有没有子卡」推导——这是「旧数据兼容读取」那一条：
+   * 老的父卡没有 cardType，若硬按 item 判，它们的留痕豁免会消失、结项当场被拦（回归）。
+   * 显式标了 cardType 的卡以 cardType 为准，不会再因「子卡被移走」而身份漂移。
+   * 判法在 `shared/board-protocol.ts` 的 `effectiveCardType`，与 `board_get` / `board-target` 共用一份；
+   * 豁免（归类 / dropped / 回收站）整段收进 `board-gates.ts` 的 `closeoutGateExempt`，
+   * `board_get` 的缺口提示（`gapTail`）也调它——两处不再各判各的。
+   */
+  if (!closeoutGateExempt(card, cards)) {
+    /*
+     * 判定**不在这里写**：与 `board_get` 的缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`。
+     * 两套口径必然漂移，而漂了就是「结项说齐了、列表说缺一样」。
+     */
+    const baseGaps = closeoutItemGaps(card)
+    /* #58 测试门：卡上配了 testCommand 时，测试没通过 / 没跑过 / 已过期也算一项结项缺口。 */
+    const testGap = testGapOf ? testGapOf(card) : null
+    const gaps = testGap ? [...baseGaps, testGap] : baseGaps
+    if (gaps.length > 0) {
+      const labels = gaps.map((g) => g.label)
+      const fixes = [...new Set(gaps.map((g) => g.fix))]
+      return {
+        ok: false,
+        message:
+          `还缺 ${gaps.length} 项结项条件，不能结项：${labels.join('、')}。` +
+          `缺口：${gaps.map((g) => g.detail).join('；')}。` +
+          `结项前补齐——${fixes.join('、')}。` +
+          `人在看板上被这句拦住时，点「结项」打开结项会话，由会话里的 AI 补齐留痕后再确认入库。`
+      }
+    }
+  }
+  const unfinished = unsettledChildren(card.id, cards)
+  if (unfinished.length > 0) {
+    const seqs = unfinished
+      .slice(0, 5)
+      .map((c) => `#${c.seq}`)
+      .join('、')
+    return {
+      ok: false,
+      message:
+        `还有 ${unfinished.length} 张子卡未完成（${seqs}${unfinished.length > 5 ? ' 等' : ''}），` +
+        `先把它们做到 done 或标 dropped 再结项。`
+    }
+  }
+  return { ok: true }
 }

@@ -19,7 +19,7 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { closeoutGate } from './board-child'
-import { normalizeTestTimeoutMs, validateTestCommand } from './board-checks'
+import { closeoutTestGap, normalizeTestTimeoutMs, validateTestCommand } from './board-checks'
 import { transaction } from './board-tx'
 /* 换列自动回刷里程碑：只借「纯内存追加」那一个函数（落盘仍由本文件的 `persist()` 统一做）。 */
 import { appendMilestone } from './board-milestone'
@@ -1083,7 +1083,7 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 位置在「列 / 回收站」之后：那些是「这张卡现在根本不该结」的理由，说得更准；
    * 修完准入条件才能谈缺什么。
    */
-  const gate = closeoutGate(c, cards)
+  const gate = closeoutGate(c, cards, closeoutTestGap)
   if (!gate.ok) return { ok: false, reason: 'invalid', message: gate.message, card: c }
   const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
   // `closedAt` 由主进程铸，不信调用方传的值（脚本可能传未来时间，让归档排序错乱）。

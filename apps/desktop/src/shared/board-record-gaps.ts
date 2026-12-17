@@ -1,7 +1,11 @@
-import { BOARD_COLUMN_LABEL, type BoardCard, type BoardColumn } from '../../shared/board-protocol'
+import { BOARD_COLUMN_LABEL, type BoardCard, type BoardColumn } from './board-protocol'
 
 /**
- * 看板 · 留痕缺口检测（主进程，**纯函数**）：回答「这张卡该有的留痕，哪些是空的」。
+ * 看板 · 留痕缺口检测（**纯函数**）：回答「这张卡该有的留痕，哪些是空的」。
+ *
+ * 放在 `shared/`（#77 · A9）：门禁 `board-gates.ts`（也在 shared）要调 `missingCoreRecords`，
+ * 而 `dev-mock` 预览要对同一份判定给出同一句拒绝文案。本文件只依赖协议类型，不碰
+ * electron / fs / node:*——主进程 `main/services/board-record-gaps.ts` 仅转导出，旧 import 不变。
  *
  * ## 为什么要它
  *

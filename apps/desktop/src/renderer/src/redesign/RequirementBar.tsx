@@ -39,18 +39,8 @@ import { fill, MembersPill, usePopClose } from './shell-common'
 import { useSessionCards } from './use-session-cards'
 import type { QueueEntry } from './use-session-cards'
 import type { BoardCard } from '../../../shared/board-protocol'
+import { COLUMN_LABEL_KEY } from './board-shared'
 import './req-bar.css'
-
-/** 列 id → 本地化词条后缀（与 `cf.board.col_*` 同键）。覆盖 `BoardColumn` 全部取值。 */
-const COL_KEY: Record<string, string> = {
-  clarify: 'cf.board.col_clarify',
-  clarified: 'cf.board.col_clarified',
-  planned: 'cf.board.col_planned',
-  building: 'cf.board.col_building',
-  cancel: 'cf.board.col_cancel',
-  /* `done` 不是 `BoardColumn`，是历史/结项态；留作兜底。 */
-  done: 'cf.board.col_done'
-}
 
 /**
  * 「卡住」的宽容时间：`dueAt` 之后再多等这么久才判红。
@@ -164,7 +154,7 @@ export function RequirementBar({
             const q = mineQueue.get(c.id)
             const stuck = stuckOf(c.id)
             const pendingN = q?.comments ?? 0
-            const colLabel = t(COL_KEY[c.column] ?? 'cf.board.col_clarify')
+            const colLabel = t(COLUMN_LABEL_KEY[c.column] ?? 'cf.board.col_clarify')
             return (
               /* 一行 = TaskBarRow 的结构：__row > __open(整行可点, title 原生悬浮看全名) > __main > __line/__name + __sub，
                  右侧 __acts + __ib（平时 visibility:hidden、行 hover/focus 浮出，绝对定位不占宽）。 */

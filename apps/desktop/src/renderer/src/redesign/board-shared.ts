@@ -57,13 +57,20 @@ export function isCancelColumn(col: RendererColumn): boolean {
   return col === 'cancel'
 }
 
-/** 列名 → 词条键。键集合覆盖渲染层全部列（含 cancel）。 */
+/**
+ * 列名 → 词条键。键集合覆盖渲染层全部列（含 cancel）。
+ *
+ * 键名统一为 `cf.board.col_<列 id>`（snake）：`features/chat` 里按 `cf.board.col_${col}` 动态取键
+ * （ReqAdvanceCard / ReqMoveNotice），`features/` 不能 import 本目录（依赖方向单向），
+ * 键名沿用模板拼出来的那一套才只有一份真源。A4 前另有一份 camelCase 的 `colClarify`… 与
+ * `RequirementBar.tsx` 的 `COL_KEY`，已删。
+ */
 export const COLUMN_LABEL_KEY: Record<RendererColumn, string> = {
-  clarify: 'cf.board.colClarify',
-  clarified: 'cf.board.colClarified',
-  planned: 'cf.board.colPlanned',
-  building: 'cf.board.colBuilding',
-  cancel: 'cf.board.colCancel'
+  clarify: 'cf.board.col_clarify',
+  clarified: 'cf.board.col_clarified',
+  planned: 'cf.board.col_planned',
+  building: 'cf.board.col_building',
+  cancel: 'cf.board.col_cancel'
 }
 
 /**

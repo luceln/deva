@@ -35,6 +35,7 @@ const path = require('path')
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
 const SRC_MAIN = path.join(REPO, 'apps', 'desktop', 'src', 'main', 'services')
+const SRC_SHARED = path.join(REPO, 'apps', 'desktop', 'src', 'shared')
 const STUB = path.join(QA, 'stub-electron.cjs')
 
 let pass = 0
@@ -180,8 +181,10 @@ console.log('-- 3. 回收站 / 决定不做 不参与判定 --')
 
 console.log('-- 4. 与结项准入共用同一处判定 --')
 {
-  const childSrc = fs.readFileSync(path.join(SRC_MAIN, 'board-child.ts'), 'utf8')
-  const gateSrc = fs.readFileSync(path.join(SRC_MAIN, 'board-gates.ts'), 'utf8')
+  /* #77 · A9 起 `closeoutGate` 与 `closeoutGateExempt` / `missingCoreRecords` 都在 `shared/board-gates.ts`；
+     `board-child.ts` 只是转出（`main/services/board-gates.ts` 同样是转出，读它看不到函数体）。 */
+  const childSrc = fs.readFileSync(path.join(SRC_SHARED, 'board-gates.ts'), 'utf8')
+  const gateSrc = childSrc
   eq('G10 结项准入调 missingCoreRecords（不自己再判一遍）', gateSrc.includes('missingCoreRecords('), true)
   eq(
     'G11 board-gates.ts / board-child.ts 里都没有第二份 `(card.decisions ?? []).length === 0`',
@@ -225,7 +228,7 @@ console.log('-- 4. 与结项准入共用同一处判定 --')
   )
   const toolsSrc = fs.readFileSync(path.join(SRC_MAIN, 'tools.ts'), 'utf8')
   eq(
-    'G17 结项豁免只此一处：board-child 与 board_get 的 gapTail 都调 closeoutGateExempt',
+    'G17 结项豁免只此一处：shared/board-gates.ts 的 closeoutGate 与 board_get 的 gapTail 都调 closeoutGateExempt',
     childSrc.includes('closeoutGateExempt(card, cards)') && toolsSrc.includes('closeoutGateExempt(card, allCards())'),
     true
   )

@@ -458,7 +458,15 @@ console.log('\n静态结构')
   /* 源码断言先剥注释（元判据 T1 / T8）：注释里写对了、代码里没做，不能算绿。 */
   const bc = stripComments(fs.readFileSync(path.join(SVC, 'board-child.ts'), 'utf8'))
   assert('S1 聚合判据是纯函数（`aggregateParentAction` 不读盘）', /export function aggregateParentAction\(/.test(bc), '有')
-  assert('S2 结项准入只有一处实现（`closeoutGate`）', (bc.match(/export function closeoutGate\(/g) || []).length === 1, '一处')
+  /* #77 · A9 起 `closeoutGate` 的实现搬到了 `shared/board-gates.ts`（`board-child.ts` 只转出）；
+     断言「定义只有一处」要读 shared 那份，再额外确认 main 侧没有第二份定义。 */
+  const sharedGates = stripComments(fs.readFileSync(path.join(SRC, 'shared', 'board-gates.ts'), 'utf8'))
+  assert(
+    'S2 结项准入只有一处实现（`closeoutGate`）',
+    (sharedGates.match(/export function closeoutGate\(/g) || []).length === 1 &&
+      (bc.match(/export function closeoutGate\(/g) || []).length === 0,
+    '一处（shared/board-gates.ts，board-child 只转出）'
+  )
 
   const cardMod = stripComments(fs.readFileSync(path.join(SVC, 'board-card.ts'), 'utf8'))
   assert('S3 人拖结项走了准入校验', /closeoutGate\(/.test(cardMod), 'closeoutCard 里调了 closeoutGate')

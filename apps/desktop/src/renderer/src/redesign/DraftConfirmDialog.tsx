@@ -76,7 +76,7 @@ export function DraftConfirmDialog({
     onConfirmed()
   }
 
-  const colLabel = t(COLUMN_LABEL_KEY[card.column as RendererColumn] ?? 'cf.board.colClarify')
+  const colLabel = t(COLUMN_LABEL_KEY[card.column as RendererColumn] ?? COLUMN_LABEL_KEY.clarify)
 
   return (
     <Modal open onClose={onClose} width={460} labelledBy="cf-draft-confirm-title" className="bd-dialog">

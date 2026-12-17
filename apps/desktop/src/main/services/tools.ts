@@ -4135,7 +4135,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
       summary: '不在实现中',
       isError: true
     }
-  const gate = closeoutGate(fresh, cardsNow)
+  const gate = closeoutGate(fresh, cardsNow, closeoutTestGap)
   if (!gate.ok) return { content: gate.message, summary: '结项条件不满足', isError: true }
 
   /* 四组：字符串数组 → 去空白、丢空条、每组截 5（与结项屏 §3.3.2 的每组 1–5 同口径）。 */
