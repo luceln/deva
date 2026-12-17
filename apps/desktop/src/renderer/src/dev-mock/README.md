@@ -37,7 +37,7 @@ window.deva = createMockDeva()  // 浏览器里：挂假桥
 渲染层新组件读的是本目录 `bridge.ts` 的 `items.overview()` 一下（`itemsOverviewMock()`，[bridge.ts:254](../../../src/renderer/src/dev-mock/bridge.ts)）。
 
 - **场景切换**照「看板设置存 localStorage」的先例：种子数据按情景表（`normal` / `empty` / `noCache` / `summarizing` /
-  `modelUnavailable` / `error` / `long` / `dup`）在 `bridge.ts` 里选一份返回，情景键写 localStorage（带版本号，旧值自动失效）。
+  `modelUnavailable` / `error` / `long` / `merged`）在 `bridge.ts` 里选一份返回，情景键写 localStorage（带版本号，旧值自动失效）。
 - 预览里切情景的入口（URL 参数或控制台函数）**只留在 dev-mock 里**，产品组件不读它、不认识它；
   产品只消费 `window.deva` 的形状，Electron 里同一份组件走真的 `items:overview`。
 - 情景表与字段名**跟协议草案同步**：阶段 B 把 `shared/items-overview.ts` 扩成新协议时，mock 的假数据要一起改

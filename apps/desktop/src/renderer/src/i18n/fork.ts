@@ -554,9 +554,8 @@ export const forkZhCN = {
       pendingPlan: '等你批准计划',
       pendingMount: '等你选择文件夹',
       pendingDispatch: '等你确认派发',
-      /* 「最近完成」的完成方式：`via` 三值。 */
+      /* 「最近完成」的完成方式：`via` 两值。 */
       viaClosed: '已结项',
-      viaTodos: '清单做完了',
       viaMember: '成员已交差',
       /* 关联卡 / 会话之外的其余原因（`reasons` 第二个起）：展开后列在它们前面。 */
       otherReasons: '其他原因',
@@ -2364,7 +2363,6 @@ export const forkEn = {
       pendingMount: 'Waiting for you to pick a folder',
       pendingDispatch: 'Waiting for you to confirm dispatch',
       viaClosed: 'Closed',
-      viaTodos: 'Todos done',
       viaMember: 'Member checked out',
       otherReasons: 'Also',
       modelTitle: 'Item summaries',

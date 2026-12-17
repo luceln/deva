@@ -248,7 +248,7 @@ const COLUMN_LABEL: Record<string, string> = {
 /** 情景键（localStorage）。**只有 dev-mock 认识它**：产品组件不读 localStorage、不认识情景。 */
 export const ITEMS_SCENARIO_KEY = 'dev-mock:items-scenario'
 
-/** 9 个情景：正常 / 空 / 首次无缓存 / 生成中 / 模型不可用 / 读不到 / 超长 / 重复 / 合并跨状态原因。 */
+/** 8 个情景：正常 / 空 / 首次无缓存 / 生成中 / 模型不可用 / 读不到 / 超长 / 合并跨状态原因。 */
 export const ITEMS_SCENARIOS = [
   'normal',
   'empty',
@@ -257,7 +257,6 @@ export const ITEMS_SCENARIOS = [
   'modelUnavailable',
   'error',
   'long',
-  'dup',
   'merged'
 ] as const
 export type ItemsScenario = (typeof ITEMS_SCENARIOS)[number]
@@ -296,7 +295,6 @@ export function readItemsScenario(): ItemsScenario {
  *  - `modelUnavailable`：`summary: 'modelUnavailable'` → 规则文案 + 一行「模型不可用」；
  *  - `error`：`items.overview()` 直接 reject（见 `items` 命名空间）→ 读不到 + 重试；
  *  - `long`：一句话超长 + 一条事项挂 8 张卡 6 个会话 → 折行与「还有 N 条」；
- *  - `dup`：同一会话 / 同一张卡同时挂在两条事项上 → 看会不会重复显示。
  *  - `merged`：**一条已合并的事项**，`reasons` 同时含不同状态的原因（`building` + `closed` + `member`），
  *    验展开区「其他原因」按 token 本地化，不露裸 token（`closed` / `member` 不得显示成英文）。
  */
@@ -447,37 +445,6 @@ function itemsOverviewMock(): SentenceOverview {
       daysAgo: 0
     }
     const items = [longItem, ...normalItems.slice(0, 2)]
-    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'ok', items }
-  }
-
-  if (scenario === 'dup') {
-    const dupA: SentenceItem = {
-      key: 'item:dup-a',
-      sentence: '把导入失败的提示语统一成一套说法，等你定口径',
-      state: 'wait',
-      reason: 'ask',
-      reasons: ['ask', 'clarify'],
-      cards: [cardRef('card_req_7', 7, '失败文案统一改写为规范用语', 'planned', 1)],
-      sessions: [sessionRef('sess_preview_1', '把导入失败文案统一口径', 0)],
-      daysAgo: 0
-    }
-    const dupB: SentenceItem = {
-      key: 'item:dup-b',
-      sentence: '失败文案的规范用语已经在改，顺带动了导入面板的三列显示',
-      state: 'active',
-      reason: 'building',
-      reasons: ['building'],
-      cards: [
-        cardRef('card_req_7', 7, '失败文案统一改写为规范用语', 'planned', 1),
-        cardRef('card_req_scope', 92, '导入面板的失败原因分三列显示', 'building', 0)
-      ],
-      sessions: [
-        sessionRef('sess_preview_1', '把导入失败文案统一口径', 0),
-        sessionRef('sess_preview_5', '决策卡三形态预览', 0)
-      ],
-      daysAgo: 0
-    }
-    const items = [dupA, dupB, normalItems[2]]
     return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'ok', items }
   }
 
