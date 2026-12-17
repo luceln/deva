@@ -22,7 +22,7 @@
  *   · `redesign/resizable.tsx:51`（`loadLayout()` 里读，且带 try/catch）
  */
 import type { DevaApi } from '../../../preload'
-import { createMockDeva } from './bridge'
+import { createMockDeva, ITEMS_SCENARIO_KEY, ITEMS_SCENARIOS } from './bridge'
 
 /** 仅当 `window.deva` 不存在（= 纯浏览器）时挂假桥；Electron 里立即返回。 */
 export function installMockBridge(): boolean {
@@ -36,6 +36,23 @@ export function installMockBridge(): boolean {
      故这里必须 cast——用 `satisfies DevaApi` 会强制实现全部 200+ 个方法，
      那与「假桥是子集 + 兜底」的设计冲突。 */
   window.deva = createMockDeva() as unknown as DevaApi
+  /* 事项总览的 8 个情景（`bridge.ts` 的 `ITEMS_SCENARIOS`）只在这里留切换入口：
+     控制台 `__devMock.itemsScenario('long')`（写 localStorage 后刷新），URL `?items=long` 同效。
+     产品组件不读情景、不认识它——Electron 里没有这入口。 */
+  ;(window as unknown as { __devMock?: unknown }).__devMock = {
+    itemsScenario: (name: string): void => {
+      if (!(ITEMS_SCENARIOS as readonly string[]).includes(name)) {
+        console.warn('[dev-mock] 未知的事项总览情景：', name, '可选：', ITEMS_SCENARIOS.join(' / '))
+        return
+      }
+      try {
+        localStorage.setItem(ITEMS_SCENARIO_KEY, name)
+      } catch (e) {
+        console.warn('[dev-mock] 写事项总览情景失败', e)
+      }
+      window.location.reload()
+    }
+  }
   /* 只在控制台留一行：免得有人以为「数据怎么不对」时找不到原因。 */
   console.info(
     '[dev-mock] window.deva 不存在，已挂载假桥。这是浏览器预览，数据全部是假的；Electron 里不会走到这里。'

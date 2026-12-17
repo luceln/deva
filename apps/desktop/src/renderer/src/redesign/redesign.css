@@ -768,7 +768,8 @@ body.cf-resizing-y * {
 }
 
 /* ── 最近事项：左栏整列替换的总览面板（`ItemsOverviewPane`）──
-   结构照「已归档对话」那一套：顶行换 ← 标题 计数，列表区整块替换，不新增列、不改列宽。 */
+   结构照「已归档对话」那一套：顶行换 ← 标题 计数，列表区整块替换，不新增列、不改列宽。
+   阶段 A 起是「一句话事项」：一条事项 = 一句话 + 状态位，关联卡 / 关联会话收进展开区（#76）。 */
 
 /* 入口行：常驻在 `.cf-list` 之外（放进去会随列表滚走，而它带着「有多少件在推」的计数）。
    左右外边距与 `.cf-list` 的水平内边距对齐，行首图标与对话行头像左缘不齐是刻意的——
@@ -806,9 +807,215 @@ body.cf-resizing-y * {
 .cf-items {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2);
   padding-top: var(--space-1);
 }
+/* 面板顶部一行交代口径：最近 N 天内有动静的卡与会话（N 由 `windowDays` 下发）。 */
+.cf-items__window {
+  padding: 0 var(--space-3);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+/* 摘要不可用 / 模型不可用：一行说明为什么这里显示的是规则文案（不是报错，不弹窗）。 */
+.cf-items__summarynote {
+  padding: 0 var(--space-3);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--warning);
+}
+
+/* 事项列表：一行一条事项（一句话 + 状态位），展开后下面长出关联卡 / 关联会话。 */
+.cf-items__list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cf-items__itemhd {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cf-items__itemhd:hover {
+  background: var(--bg-hover);
+}
+.cf-items__itemmain {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.cf-items__itemline {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+/* 状态位：一枚圆点 + 文字。等你处理用主题色（唯一要你动手的一档），进行中与已完成按字色分档。 */
+.cf-items__state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.65;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+.cf-items__state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.cf-items__state.is-wait {
+  color: var(--accent);
+}
+.cf-items__state.is-done {
+  color: var(--fg-subtle);
+}
+/* 一句话：中文没有空格，超长时按字折行（`anywhere`），不把左栏撑宽。 */
+.cf-items__sentence {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  /* 一句话最多两行：48 字（中文）/ 96 字符（英文）的摘要塞进 300px 窄列会撑高整行、把状态位那行也挤歪。
+     两行截断 + 省略号，悬停看全文（`title` 由组件给；占位不挂 title）。 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+/* 「正在整理这几件事…」是占位不是正文：弱一档，别让人当成已经生成的结果。 */
+.cf-items__sentence.is-placeholder {
+  color: var(--fg-subtle);
+}
+.cf-items__chev {
+  flex: none;
+  margin-top: 4px;
+  color: var(--fg-subtle);
+  transition: transform 0.12s ease;
+}
+.cf-items__chev.is-open {
+  transform: rotate(90deg);
+}
+.cf-items__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--fg-subtle);
+  white-space: nowrap;
+}
+/* 行内元信息（状态原因 / 卡数 / 会话数）用纯文字，不套 `.cf-badge`：
+   徽标是角标语义（10.5px 全圆边框），一行里放三四枚会把行压成一排小盒子。 */
+.cf-items__chip {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-items__age {
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.cf-items__seq {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 展开后的其余原因（`reasons` 第二个起）：一排纯文字，折行，不套徽标（同行上的 `.cf-items__chip`）。 */
+.cf-items__reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 0 var(--space-1) 2px;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+
+/* 展开区：关联卡 / 关联会话。整块缩进 + 浅底，读得出是挂在上面那条事项下面的引用。 */
+.cf-items__refs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0 var(--space-2) var(--space-2) var(--space-4);
+  padding: var(--space-2);
+  border-radius: var(--radius);
+  background: var(--bg-inset);
+}
+.cf-items__refgroup {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.cf-items__refhd {
+  padding: 0 var(--space-1) 2px;
+  font-size: 10.5px;
+  color: var(--fg-subtle);
+}
+.cf-items__refcard,
+.cf-items__refsession {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: var(--space-1);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.cf-items__refcard:hover,
+.cf-items__refsession:hover {
+  background: var(--bg-hover);
+}
+/* 标题必须走块级省略号：`display: flex` 的容器里文字是匿名 flex 项，`text-overflow` 不生效。 */
+.cf-items__reftitle {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-items__reftitle .cf-items__seq {
+  margin-right: 4px;
+}
+/* 展开后超出 `REFS_PREVIEW` 的那几条：只是计数（和旧版「还有 N 条」同一个位置、同一个说法）。 */
+.cf-items__rest {
+  padding: var(--space-1) var(--space-3) 0;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+
+/* 「已完成」整组：默认折叠，展开后只占剩余高度（内部滚动，绝不把在推的事项顶出视野）。 */
 .cf-items__group {
   display: flex;
   flex-direction: column;
@@ -821,7 +1028,7 @@ body.cf-resizing-y * {
   font-size: 11.5px;
   color: var(--fg-subtle);
 }
-/* 「最近完成」的组头是折叠开关：同一形态（整行、悬停出底色），不另造控件。 */
+/* 折叠头是开关：同一形态（整行、悬停出底色），不另造控件。 */
 .cf-items__hd.is-btn {
   width: 100%;
   border: none;
@@ -845,122 +1052,56 @@ body.cf-resizing-y * {
   flex: none;
   font-variant-numeric: tabular-nums;
 }
-/* 「等你处理」是唯一需要你动手的一组，组头用主题色区分；不是警告，故不套 `.cf-setrow__note--warn`。 */
-.cf-items__group.is-wait .cf-items__hd {
-  color: var(--accent);
-}
-.cf-items__rows {
-  display: flex;
-  flex-direction: column;
-}
-.cf-items__row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border: none;
-  border-radius: var(--radius);
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cf-items__row:hover {
-  background: var(--bg-hover);
-}
-.cf-items__title {
-  display: flex;
-  gap: 6px;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cf-items__seq {
-  flex: none;
-  font-size: 11px;
-  color: var(--fg-subtle);
-  font-variant-numeric: tabular-nums;
-}
-.cf-items__meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 11px;
-  color: var(--fg-subtle);
-}
-/* 行内元信息（列名 / 状态 / 谁在做）用纯文字，不套 `.cf-badge`：
-   徽标是角标语义（10.5px 全圆边框），一行里放三四枚会把行压成一排小盒子。 */
-.cf-items__chip {
-  flex: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cf-items__chip.is-live {
-  color: var(--accent);
-}
-/* 会话行的活动摘要是一句话，可能比一行长：允许它收缩并省略，不能把行挤爆。 */
-.cf-items__chip.is-activity {
-  flex: 0 1 auto;
-  min-width: 0;
-}
-.cf-items__age {
-  flex: none;
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-}
-/* 面板顶部一行交代口径：最近 N 天内有动静的卡与会话（N 由主进程 `windowDays` 下发）。 */
-.cf-items__window {
-  padding: 0 var(--space-3);
-  font-size: 10.5px;
-  line-height: 1.5;
-  color: var(--fg-subtle);
-}
-/* 进行中超出 `activeLimit` 时的那行「还有 N 条」：只是计数，不是可点的展开项。 */
-.cf-items__rest {
-  padding: var(--space-1) var(--space-3) 0;
-  font-size: 11px;
-  color: var(--fg-subtle);
-}
-/* 「最近完成」展开后只占剩余高度：内部滚动，绝不把上面三组顶出视野。 */
-.cf-items__rows.is-done {
+.cf-items__list.is-done {
   max-height: min(38vh, 300px);
   overflow-y: auto;
   scrollbar-gutter: stable;
 }
-.cf-items__more {
-  padding: var(--space-1) var(--space-3);
-  border: none;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--fg-muted);
-  font-size: 11.5px;
-  text-align: left;
-  cursor: pointer;
-}
-.cf-items__more:hover {
-  background: var(--bg-hover);
-  color: var(--fg);
-}
-/* 视口矮：组头与行压成单行高度，「最近完成」只留一小截，三组在动的事不被完成记录挤掉。 */
+/* 视口矮：行与折叠头压成单行高度，「已完成」只留一小截，在推的事项不被完成记录挤掉。 */
 @media (max-height: 620px) {
   .cf-items {
-    gap: var(--space-2);
+    gap: var(--space-1);
   }
   .cf-items__hd {
     padding: var(--space-1) var(--space-3) 2px;
   }
-  .cf-items__row {
+  .cf-items__itemhd {
     padding: var(--space-1) var(--space-3);
   }
-  .cf-items__rows.is-done {
+  .cf-items__list.is-done {
     max-height: 20vh;
   }
+}
+
+/* 设置 › 模型：「最近事项使用的模型」那一块（redesign/ItemsModelSetting.tsx），排在 `ModelSettings` 上方。
+   与下面的 `.models__head` 拉开一档，读得出是两块。触发按钮沿用输入框的模型贴片（`.chip cf-mp__model`），
+   靠右的 `margin-left: auto` 与 `.cf-set` 行里其它控件同法（同 `.cf-switch`）。 */
+.cf-items-model {
+  margin-bottom: var(--space-5);
+}
+.cf-items-model__btn {
+  flex: none;
+  margin-left: auto;
+  min-width: 0;
+  border-color: var(--border);
+  background: var(--bg-elevated);
+}
+.cf-items-model__btn .chip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 失效的引用：一行橙字说清主进程会回落默认（同 `.cf-setrow__note--warn` 那一档，不套徽标）。 */
+.cf-items-model__warn {
+  padding-top: 0;
+}
+/* 菜单最上面一行「跟随默认」：与下面按服务商分组的模型行用一条下边框分开，
+   它是「不指定」这一个动作，不是某个服务商下的模型。 */
+.cf-mp__follow {
+  flex: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 }
 
 /* 列表区（消息或角色共用滚动容器） */

@@ -39,6 +39,7 @@ import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { useTheme } from '../theme/ThemeContext'
 import { readChatFontSize, saveChatFontSize, type ChatFontSize } from '../theme/chatFontSize'
 import { ModelSettings } from '../features/settings/ModelSettings'
+import { ItemsModelSetting } from './ItemsModelSetting'
 import { clipName, IS_MAC, AvatarStack, Segmented, Toggle } from './shell-common'
 
 /* ============================ 系统设置（Part H） ============================ */
@@ -104,7 +105,13 @@ export function Settings({ initial, onClose }: { initial?: SettingsInit; onClose
           </nav>
           <div className="cf-pane">
             {section === 'general' && <GeneralPane />}
-            {section === 'models' && <ModelSettings />}
+            {section === 'models' && (
+              <>
+                {/* 「最近事项使用的模型」：`items.modelRef`，不属于 `models` 段（见 ItemsModelSetting）。 */}
+                <ItemsModelSetting />
+                <ModelSettings />
+              </>
+            )}
             {section === 'extensions' && <ExtensionsPane initialOpen={extTarget} />}
             {section === 'board' && <BoardSettingsPanel />}
             {section === 'worktrees' && <WorktreePane />}

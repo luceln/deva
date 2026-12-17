@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ItemsOverview } from '../../../shared/items-overview'
+import type { SentenceOverview } from '../../../shared/items-overview'
 
 /**
  * 事项总览的数据（`items:overview`，只读聚合）。
@@ -21,11 +21,11 @@ import type { ItemsOverview } from '../../../shared/items-overview'
  * 界面据此给一句「读不到」并显示重试入口。
  */
 export function useItemsOverview(open: boolean, anyStreaming: boolean): {
-  data: ItemsOverview | null
+  data: SentenceOverview | null
   failed: boolean
   reload: () => void
 } {
-  const [data, setData] = useState<ItemsOverview | null>(null)
+  const [data, setData] = useState<SentenceOverview | null>(null)
   const [failed, setFailed] = useState(false)
   /** 取数序号：并发重取时只认最后一次的结果，免得旧结果把新结果盖回去。 */
   const seqRef = useRef(0)
@@ -36,6 +36,12 @@ export function useItemsOverview(open: boolean, anyStreaming: boolean): {
       .overview()
       .then((next) => {
         if (seq !== seqRef.current) return
+        /* 形状就是 `shared/items-overview.ts` 的 `SentenceOverview`（主进程产出、preload 透传），
+           这里不再归一：拿不到（null）按「读不到」处理，不把空对象顶成「没有事」。 */
+        if (!next) {
+          setFailed(true)
+          return
+        }
         setData(next)
         setFailed(false)
       })

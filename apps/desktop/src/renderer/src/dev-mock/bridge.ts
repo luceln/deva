@@ -57,18 +57,23 @@ import { COMMIT_MANY } from './board-commits-many'
 import { hasChildren } from '../redesign/board-shared'
 import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
 import type { BoardCardCheck, BoardTestGateState } from '../../../shared/board-protocol'
-/* 事项总览的假数据按真实协议类型给出（`shared/items-overview.ts`）：
-   协议加字段时这里会编译报错，不会悄悄造出一份形状过时的假数据。
-   空形状用协议导出的那两个常量（卡行 / 会话行里另一侧就是它们），别在 mock 里另抄一份。 */
-import { OVERVIEW_EMPTY_CARD, OVERVIEW_EMPTY_SESSION } from '../../../shared/items-overview'
+/* #77 · A9：结项准入与推进门的判定在 `shared/board-gates.ts`（主进程同一份），不再在 mock 里照抄。
+   拒绝文案要求与主进程逐字一致，共用同一份才不会再漂。 */
+import {
+  closeoutGate,
+  evaluateAdvance,
+  evaluateAdvanceTargets,
+  formatAdvanceBlockReport,
+  gatesBetween
+} from '../../../shared/board-gates'
+import type { BoardAdvanceGate } from '../../../shared/board-protocol'
+/* 事项总览的假数据按「一句话事项」协议给出（`shared/items-overview.ts`，主进程 `items:overview`
+   的返回形状）：mock 是协议的镜子，不从渲染层 import 类型。 */
 import type {
-  ItemsOverview,
-  OverviewActive,
-  OverviewCard,
-  OverviewClaim,
-  OverviewDone,
-  OverviewSession,
-  OverviewWait
+  SentenceCardRef,
+  SentenceItem,
+  SentenceOverview,
+  SentenceSessionRef
 } from '../../../shared/items-overview'
 
 /* ══════════════ 看板持久化（预览态） ══════════════
@@ -238,314 +243,270 @@ const COLUMN_LABEL: Record<string, string> = {
   cancel: '已取消'
 }
 
+/* ── 事项总览的 8 个情景（阶段 A 原型，见 notes/proposed/2026-12-17-items-sentence-overview-phase-a.md）── */
+
+/** 情景键（localStorage）。**只有 dev-mock 认识它**：产品组件不读 localStorage、不认识情景。 */
+export const ITEMS_SCENARIO_KEY = 'dev-mock:items-scenario'
+
+/** 9 个情景：正常 / 空 / 首次无缓存 / 生成中 / 模型不可用 / 读不到 / 超长 / 重复 / 合并跨状态原因。 */
+export const ITEMS_SCENARIOS = [
+  'normal',
+  'empty',
+  'noCache',
+  'summarizing',
+  'modelUnavailable',
+  'error',
+  'long',
+  'dup',
+  'merged'
+] as const
+export type ItemsScenario = (typeof ITEMS_SCENARIOS)[number]
+
+const isItemsScenario = (v: string | null): v is ItemsScenario =>
+  !!v && (ITEMS_SCENARIOS as readonly string[]).includes(v)
+
 /**
- * 事项总览的假数据（`items:overview`）。
- *
- * #59 起**分组、天数、徽标都在主进程算好**（`main/services/items-overview.ts`），这条假数据按新形状给全：
- * `windowDays` / `activeLimit` / `badge` / `activeTotal` 四个数自己跟三组自洽。覆盖验收要看的：
- *  - 等你处理：两种 `reason` 都在 —— `pending` 会话 4 条（`pendingKind` ask / plan / mount / dispatch 各一条）、
- *    `clarify` 卡 2 张；
- *  - 进行中：会话两种 `chips`（`running` / `todos`）、卡行 `chips: [列名]`；总数 17 > `activeLimit` 12
- *    → 界面出「还有 5 条」；
- *  - 刚完成：`via` 三种都有（`closed` 4 张卡、`todos` 1 条会话、`member` 1 条成员会话）；超过 3 条 → 展开后还有「还有 N 条」；
- *  - `badge = wait.length + activeTotal`；
- *  - 卡行 id 全是 `board-data.ts` 里真实存在的卡（点一行能落到详情页）；会话行 id 是 `data.ts` 里真实存在的会话。
+ * 当前情景：URL `?items=<情景>` 优先（切一下顺手写进 localStorage，之后刷新不丢），否则读 localStorage，
+ * 都没有就 `normal`。坏值一律回落，不让预览白屏。
  */
-function itemsOverviewMock(): ItemsOverview {
-  const now = Date.now()
-  const D = 24 * 60 * 60 * 1000
-  const WINDOW_DAYS = 7
-  const ACTIVE_LIMIT = 12
-
-  const card = (c: {
-    id: string
-    seq: number
-    title: string
-    column: OverviewCard['column']
-    activityDaysAgo: number
-    closedDaysAgo?: number
-    kind?: OverviewCard['kind']
-    parentId?: string
-    claims?: OverviewClaim[]
-  }): OverviewCard => ({
-    id: c.id,
-    seq: c.seq,
-    title: c.title,
-    kind: c.kind ?? 'req',
-    column: c.column,
-    priority: '',
-    parentId: c.parentId ?? '',
-    daysAgo: c.closedDaysAgo ?? 0,
-    lastActivityAt: now - c.activityDaysAgo * D,
-    activityDaysAgo: c.activityDaysAgo,
-    closedAt: c.closedDaysAgo === undefined ? 0 : now - c.closedDaysAgo * D,
-    claims: c.claims ?? []
-  })
-
-  const session = (x: {
-    id: string
-    title: string
-    daysAgo: number
-    activityText?: string
-    parentId?: string
-    running?: boolean
-    pending?: boolean
-    pendingKind?: OverviewSession['pendingKind']
-    todos?: OverviewSession['todos']
-  }): OverviewSession => ({
-    id: x.id,
-    title: x.title,
-    updatedAt: now - x.daysAgo * D,
-    lastActivityAt: now - x.daysAgo * D,
-    activityText: x.activityText ?? '',
-    daysAgo: x.daysAgo,
-    parentId: x.parentId ?? '',
-    running: x.running ?? false,
-    pending: x.pending ?? false,
-    pendingKind: x.pendingKind ?? '',
-    todos: x.todos ?? { id: '', title: '', items: [] }
-  })
-
-  /* ── 等你处理：4 条待决会话（pendingKind 四种）+ 2 张待澄清卡 ── */
-  const wait: OverviewWait[] = [
-    {
-      key: 'session:sess_preview_1',
-      kind: 'session',
-      card: OVERVIEW_EMPTY_CARD,
-      session: session({
-        id: 'sess_preview_1',
-        title: '把导入失败文案统一口径',
-        daysAgo: 0,
-        pending: true,
-        pendingKind: 'ask',
-        activityText: '失败文案 48 条怎么改'
-      }),
-      reason: 'pending',
-      pendingKind: 'ask',
-      daysAgo: 0
-    },
-    {
-      key: 'session:sess_preview_2',
-      kind: 'session',
-      card: OVERVIEW_EMPTY_CARD,
-      session: session({
-        id: 'sess_preview_2',
-        title: '新工作区选择器的起点',
-        daysAgo: 1,
-        pending: true,
-        pendingKind: 'plan',
-        activityText: '新工作区起点分支方案'
-      }),
-      reason: 'pending',
-      pendingKind: 'plan',
-      daysAgo: 1
-    },
-    {
-      key: 'session:mem_preview_docs',
-      kind: 'session',
-      card: OVERVIEW_EMPTY_CARD,
-      session: session({
-        id: 'mem_preview_docs',
-        title: '文档',
-        daysAgo: 0,
-        parentId: 'sess_preview_5',
-        pending: true,
-        pendingKind: 'mount',
-        activityText: '文档工作区还没挂载'
-      }),
-      reason: 'pending',
-      pendingKind: 'mount',
-      daysAgo: 0
-    },
-    {
-      key: 'session:mem_preview_b',
-      kind: 'session',
-      card: OVERVIEW_EMPTY_CARD,
-      session: session({
-        id: 'mem_preview_b',
-        title: '后端',
-        daysAgo: 1,
-        parentId: 'sess_preview_5',
-        pending: true,
-        pendingKind: 'dispatch',
-        activityText: '把看板接口拆出去做'
-      }),
-      reason: 'pending',
-      pendingKind: 'dispatch',
-      daysAgo: 1
-    },
-    {
-      key: 'card:card_req_14',
-      kind: 'card',
-      card: card({
-        id: 'card_req_14',
-        seq: 14,
-        title: '草稿：看板列表要能按需加载，几千张卡不一次拉完',
-        column: 'clarify',
-        activityDaysAgo: 1
-      }),
-      session: OVERVIEW_EMPTY_SESSION,
-      reason: 'clarify',
-      pendingKind: '',
-      daysAgo: 1
-    },
-    {
-      key: 'card:card_req_15',
-      kind: 'card',
-      card: card({
-        id: 'card_req_15',
-        seq: 15,
-        title: '记忆归纳期间被改动时不要覆盖用户的手改',
-        column: 'clarify',
-        activityDaysAgo: 2
-      }),
-      session: OVERVIEW_EMPTY_SESSION,
-      reason: 'clarify',
-      pendingKind: '',
-      daysAgo: 2
+export function readItemsScenario(): ItemsScenario {
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get('items')
+    if (isItemsScenario(fromUrl)) {
+      localStorage.setItem(ITEMS_SCENARIO_KEY, fromUrl)
+      return fromUrl
     }
-  ]
-
-  /* ── 进行中：在跑的会话排前面，其余按活动天数升序（主进程同一排序），再截到 `activeLimit` ── */
-  const activeAll: OverviewActive[] = [
-    {
-      key: 'session:sess_preview_5',
-      kind: 'session',
-      card: OVERVIEW_EMPTY_CARD,
-      session: session({
-        id: 'sess_preview_5',
-        title: '决策卡三形态预览',
-        daysAgo: 0,
-        running: true,
-        activityText: '待确认停靠区收成一行',
-        todos: {
-          id: 'td_preview_1',
-          title: '待确认停靠区',
-          items: [
-            { content: '矮窗口收成一行', status: 'completed' },
-            { content: 'G 卡搬进停靠区', status: 'in_progress' },
-            { content: '事项总览面板', status: 'pending' }
-          ]
-        }
-      }),
-      chips: ['running', 'todos'],
-      daysAgo: 0
-    },
-    {
-      key: 'session:mem_preview_a',
-      kind: 'session',
-      card: OVERVIEW_EMPTY_CARD,
-      session: session({
-        id: 'mem_preview_a',
-        title: '界面',
-        daysAgo: 0,
-        parentId: 'sess_preview_5',
-        running: true,
-        activityText: '正在改最近事项面板'
-      }),
-      chips: ['running'],
-      daysAgo: 0
-    },
-    ...[
-      { id: 'card_req_9', seq: 9, title: '新工作区要能选起点分支，别默认从主目录分叉', column: 'building' as const, d: 0 },
-      { id: 'card_req_scope', seq: 92, title: '导入面板的失败原因分三列显示', column: 'building' as const, d: 0 },
-      { id: 'card_req_detail', seq: 93, title: '看板卡面标签最多显示两个，其余折成 +N', column: 'building' as const, d: 1 },
-      { id: 'card_req_10', seq: 10, title: '看板四列的语义与拖拽标记', column: 'building' as const, d: 1 },
-      { id: 'card_req_comments', seq: 91, title: '决策留痕：定了什么、为什么、否掉了什么都要能查回来', column: 'building' as const, d: 1 },
-      { id: 'card_req_7', seq: 7, title: '失败文案统一改写为规范用语', column: 'planned' as const, d: 1 },
-      { id: 'card_req_8', seq: 8, title: '导入时密钥库损坏要能重试，而不是整批放弃', column: 'planned' as const, d: 2 },
-      { id: 'card_req_11', seq: 11, title: '评论要能标已解决，计数随之减一', column: 'clarified' as const, d: 2 },
-      { id: 'card_req_13', seq: 13, title: '定时任务的运行历史只留最近 50 条', column: 'clarified' as const, d: 2 },
-      { id: 'card_req_24', seq: 24, title: '结项之后那张卡去哪了', column: 'building' as const, d: 3 },
-      { id: 'card_req_25', seq: 25, title: '卡面「24 天没动」这个数和停滞天数经常一样，是不是重复了', column: 'building' as const, d: 3 },
-      { id: 'card_req_96', seq: 96, title: '三种留痕状态样板：全部落后（橙）', column: 'building' as const, d: 4 },
-      { id: 'card_req_97', seq: 97, title: '三种留痕状态样板：全部新鲜（灰）', column: 'building' as const, d: 4 },
-      { id: 'card_req_22', seq: 22, title: '拖卡换列时能不能不弹那个「确认留在这一列」', column: 'planned' as const, d: 5 },
-      { id: 'card_req_ai_busy', seq: 94, title: '定时任务的运行历史要能按失败原因筛选', column: 'planned' as const, d: 5 }
-    ].map((c) => ({
-      key: `card:${c.id}`,
-      kind: 'card' as const,
-      card: card({
-        id: c.id,
-        seq: c.seq,
-        title: c.title,
-        column: c.column,
-        activityDaysAgo: c.d,
-        ...(c.id === 'card_req_7'
-          ? { claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: now - D }] }
-          : {})
-      }),
-      session: OVERVIEW_EMPTY_SESSION,
-      chips: [c.column],
-      daysAgo: c.d
-    }))
-  ]
-  const activeTotal = activeAll.length
-  const active = activeAll.slice(0, ACTIVE_LIMIT)
-
-  /* ── 刚完成：`closed` 4 张卡 + `todos` 1 条会话 + `member` 1 条成员会话，按 daysAgo 升序 ── */
-  const done: OverviewDone[] = [
-    {
-      key: 'session:mem_preview_qa',
-      kind: 'session',
-      card: OVERVIEW_EMPTY_CARD,
-      session: session({ id: 'mem_preview_qa', title: '测试', daysAgo: 0, parentId: 'sess_preview_5', activityText: '看板详情只读区验完' }),
-      via: 'member',
-      daysAgo: 0
-    },
-    {
-      key: 'card:card_req_closed',
-      kind: 'card',
-      card: card({ id: 'card_req_closed', seq: 62, title: '会话列表按需加载（已结项）', column: 'building', activityDaysAgo: 0, closedDaysAgo: 0 }),
-      session: OVERVIEW_EMPTY_SESSION,
-      via: 'closed',
-      daysAgo: 0
-    },
-    {
-      key: 'session:sess_preview_3',
-      kind: 'session',
-      card: OVERVIEW_EMPTY_CARD,
-      session: session({ id: 'sess_preview_3', title: '定时任务的运行历史', daysAgo: 1, activityText: '运行历史只留最近 50 条' }),
-      via: 'todos',
-      daysAgo: 1
-    },
-    {
-      key: 'card:card_req_98',
-      kind: 'card',
-      card: card({ id: 'card_req_98', seq: 98, title: '三种留痕状态样板：混合 + 空态', column: 'building', activityDaysAgo: 2, closedDaysAgo: 2 }),
-      session: OVERVIEW_EMPTY_SESSION,
-      via: 'closed',
-      daysAgo: 2
-    },
-    {
-      key: 'card:card_req_20',
-      kind: 'card',
-      card: card({ id: 'card_req_20', seq: 20, title: '搜索框输入中文时能不能不打断输入法', column: 'clarified', activityDaysAgo: 3, closedDaysAgo: 3 }),
-      session: OVERVIEW_EMPTY_SESSION,
-      via: 'closed',
-      daysAgo: 3
-    },
-    {
-      key: 'card:card_bug_22',
-      kind: 'card',
-      card: card({ id: 'card_bug_22', seq: 22, title: '看板草稿卡会串到另一张板上', column: 'clarify', kind: 'bug', activityDaysAgo: 5, closedDaysAgo: 5 }),
-      session: OVERVIEW_EMPTY_SESSION,
-      via: 'closed',
-      daysAgo: 5
-    }
-  ]
-  done.sort((a, b) => a.daysAgo - b.daysAgo)
-
-  return {
-    at: now,
-    windowDays: WINDOW_DAYS,
-    activeLimit: ACTIVE_LIMIT,
-    badge: wait.length + activeTotal,
-    wait,
-    active,
-    activeTotal,
-    done
+    const saved = localStorage.getItem(ITEMS_SCENARIO_KEY)
+    if (isItemsScenario(saved)) return saved
+  } catch (e) {
+    console.warn('[dev-mock] 读事项总览情景失败，回落 normal', e)
   }
+  return 'normal'
+}
+
+/**
+ * 事项总览的假数据（`items:overview`）：按阶段 A 的「一句话事项」形状给。
+ *
+ * 卡与会话 id 都取自 `board-data.ts` / `data.ts` 里真实存在的（点一行能落到卡详情 / 切到会话）。
+ * 各情景验什么：
+ *  - `normal`：三档状态位都有（等你处理 2 / 进行中 2 / 已完成 3），关联卡与关联会话都有；
+ *  - `empty`：`items: []` → 空态（与「读不到」是两回事）；
+ *  - `noCache`：`summary: 'pending'`、`sentence` 全空 → 「正在整理这几件事…」占位；
+ *  - `summarizing`：`summary: 'unavailable'` → 规则文案 + 一行「摘要暂不可用」；
+ *  - `modelUnavailable`：`summary: 'modelUnavailable'` → 规则文案 + 一行「模型不可用」；
+ *  - `error`：`items.overview()` 直接 reject（见 `items` 命名空间）→ 读不到 + 重试；
+ *  - `long`：一句话超长 + 一条事项挂 8 张卡 6 个会话 → 折行与「还有 N 条」；
+ *  - `dup`：同一会话 / 同一张卡同时挂在两条事项上 → 看会不会重复显示。
+ *  - `merged`：**一条已合并的事项**，`reasons` 同时含不同状态的原因（`building` + `closed` + `member`），
+ *    验展开区「其他原因」按 token 本地化，不露裸 token（`closed` / `member` 不得显示成英文）。
+ */
+function itemsOverviewMock(): SentenceOverview {
+  const now = Date.now()
+  const WINDOW_DAYS = 7
+
+  const cardRef = (
+    id: string,
+    seq: number,
+    title: string,
+    column: SentenceCardRef['column'],
+    d: number
+  ): SentenceCardRef => ({ id, seq, title, column, activityDaysAgo: d })
+
+  const sessionRef = (id: string, title: string, d: number): SentenceSessionRef => ({
+    id,
+    title,
+    activityDaysAgo: d
+  })
+
+  const scenario = readItemsScenario()
+
+  if (scenario === 'empty') {
+    return { at: now, windowDays: WINDOW_DAYS, badge: 0, summary: 'ok', items: [] }
+  }
+
+  /* ── normal：三档状态位各来几条 ── */
+  const normalItems: SentenceItem[] = [
+    {
+      key: 'item:import-copy',
+      sentence: '把导入失败的提示语统一成一套说法，等你定口径',
+      state: 'wait',
+      reason: 'ask',
+      reasons: ['ask', 'clarify'],
+      cards: [cardRef('card_req_7', 7, '失败文案统一改写为规范用语', 'planned', 1)],
+      sessions: [sessionRef('sess_preview_1', '把导入失败文案统一口径', 0)],
+      daysAgo: 0
+    },
+    {
+      key: 'item:workspace-start',
+      sentence: '新工作区默认从主目录分叉，还是让用户选起点分支',
+      state: 'wait',
+      reason: 'plan',
+      reasons: ['plan'],
+      cards: [],
+      sessions: [sessionRef('sess_preview_2', '新工作区选择器的起点', 1)],
+      daysAgo: 1
+    },
+    {
+      key: 'item:import-columns',
+      sentence: '导入面板的失败原因拆成三列，看板卡面标签收成两个',
+      state: 'active',
+      reason: 'building',
+      reasons: ['building'],
+      cards: [
+        cardRef('card_req_scope', 92, '导入面板的失败原因分三列显示', 'building', 0),
+        cardRef('card_req_detail', 93, '看板卡面标签最多显示两个，其余折成 +N', 'building', 1)
+      ],
+      sessions: [sessionRef('sess_preview_5', '决策卡三形态预览', 0)],
+      daysAgo: 0
+    },
+    {
+      key: 'item:board-columns',
+      sentence: '看板四列的语义与拖拽标记正在收尾',
+      state: 'active',
+      reason: 'running',
+      reasons: ['running', 'todos'],
+      cards: [cardRef('card_req_10', 10, '看板四列的语义与拖拽标记', 'building', 1)],
+      sessions: [sessionRef('mem_preview_a', '界面', 0)],
+      daysAgo: 0
+    },
+    {
+      key: 'item:lazy-list',
+      sentence: '会话列表改成按需加载，几千条也不一次拉完',
+      state: 'done',
+      reason: 'closed',
+      reasons: ['closed'],
+      cards: [cardRef('card_req_closed', 62, '会话列表按需加载（已结项）', 'building', 0)],
+      sessions: [],
+      daysAgo: 0
+    },
+    {
+      key: 'item:task-history',
+      sentence: '定时任务运行历史只留最近 50 条',
+      state: 'done',
+      reason: 'todos',
+      reasons: ['todos', 'member'],
+      cards: [],
+      sessions: [sessionRef('sess_preview_3', '定时任务的运行历史', 1)],
+      daysAgo: 1
+    },
+    {
+      key: 'item:qa-check',
+      sentence: '看板详情只读区验完了',
+      state: 'done',
+      reason: 'member',
+      reasons: ['member'],
+      cards: [],
+      sessions: [sessionRef('mem_preview_qa', '测试', 0)],
+      daysAgo: 0
+    }
+  ]
+
+  /* 一句话还没生成 / 不可用：只把 `sentence` 清空，事项结构照旧——界面自己拼规则文案。 */
+  const noSentence = (items: SentenceItem[]): SentenceItem[] => items.map((i) => ({ ...i, sentence: '' }))
+  const badgeOf = (items: SentenceItem[]): number => items.filter((i) => i.state !== 'done').length
+
+  if (scenario === 'noCache') {
+    const items = noSentence(normalItems)
+    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'pending', items }
+  }
+  if (scenario === 'summarizing') {
+    const items = noSentence(normalItems)
+    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'unavailable', items }
+  }
+  if (scenario === 'modelUnavailable') {
+    const items = noSentence(normalItems)
+    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'modelUnavailable', items }
+  }
+
+  if (scenario === 'long') {
+    const longItem: SentenceItem = {
+      key: 'item:long',
+      sentence:
+        '把导入面板的失败原因按密钥文件、会话文件与看板快照分成三列显示，同时把 32 条重复写了两遍文件名的提示语收成一句：对象列有名字时不再重复，对象列是破折号时补上主语，统一之后每一条失败原因都要能脱离对象列单独读懂。',
+      state: 'active',
+      reason: 'building',
+      reasons: ['building'],
+      cards: [
+        cardRef('card_req_scope', 92, '导入面板的失败原因分三列显示', 'building', 0),
+        cardRef('card_req_7', 7, '失败文案统一改写为规范用语', 'planned', 1),
+        cardRef('card_req_8', 8, '导入时密钥库损坏要能重试，而不是整批放弃', 'planned', 2),
+        cardRef('card_req_9', 9, '新工作区要能选起点分支，别默认从主目录分叉', 'building', 0),
+        cardRef('card_req_10', 10, '看板四列的语义与拖拽标记', 'building', 1),
+        cardRef('card_req_11', 11, '评论要能标已解决，计数随之减一', 'clarified', 2),
+        cardRef('card_req_13', 13, '定时任务的运行历史只留最近 50 条', 'clarified', 2),
+        cardRef('card_req_14', 14, '草稿：看板列表要能按需加载，几千张卡不一次拉完', 'clarify', 1)
+      ],
+      sessions: [
+        sessionRef('sess_preview_1', '把导入失败文案统一口径', 0),
+        sessionRef('sess_preview_2', '新工作区选择器的起点', 1),
+        sessionRef('sess_preview_5', '决策卡三形态预览', 0),
+        sessionRef('mem_preview_a', '界面', 0),
+        sessionRef('mem_preview_b', '后端', 1),
+        sessionRef('mem_preview_docs', '文档', 0)
+      ],
+      daysAgo: 0
+    }
+    const items = [longItem, ...normalItems.slice(0, 2)]
+    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'ok', items }
+  }
+
+  if (scenario === 'dup') {
+    const dupA: SentenceItem = {
+      key: 'item:dup-a',
+      sentence: '把导入失败的提示语统一成一套说法，等你定口径',
+      state: 'wait',
+      reason: 'ask',
+      reasons: ['ask', 'clarify'],
+      cards: [cardRef('card_req_7', 7, '失败文案统一改写为规范用语', 'planned', 1)],
+      sessions: [sessionRef('sess_preview_1', '把导入失败文案统一口径', 0)],
+      daysAgo: 0
+    }
+    const dupB: SentenceItem = {
+      key: 'item:dup-b',
+      sentence: '失败文案的规范用语已经在改，顺带动了导入面板的三列显示',
+      state: 'active',
+      reason: 'building',
+      reasons: ['building'],
+      cards: [
+        cardRef('card_req_7', 7, '失败文案统一改写为规范用语', 'planned', 1),
+        cardRef('card_req_scope', 92, '导入面板的失败原因分三列显示', 'building', 0)
+      ],
+      sessions: [
+        sessionRef('sess_preview_1', '把导入失败文案统一口径', 0),
+        sessionRef('sess_preview_5', '决策卡三形态预览', 0)
+      ],
+      daysAgo: 0
+    }
+    const items = [dupA, dupB, normalItems[2]]
+    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'ok', items }
+  }
+
+  if (scenario === 'merged') {
+    /*
+     * 主进程 `mergeItems` 之后的真实形态：一张已结项的父卡（done / closed）与它下面还在做的子卡
+     * （active / building）共享同一张卡 → 合成一条，状态取最紧急 active、原因全留且跨状态
+     * （`building` 来自 active，`closed` / `member` 来自 done）。行上 `reasons[0]` = building（实现中），
+     * 展开区「其他原因」= closed / member —— 必须显示成「已结项 / 成员已交差」，不能露裸 token。
+     * mock 不跑主进程的合并逻辑，所以这里直接给合并后的形状（这条就是给合并 UI 用的）。
+     */
+    const mergedItem: SentenceItem = {
+      key: 'merge:card_req_scope+card_req_7+session:mem_preview_a',
+      sentence: '导入面板失败原因分三列已经在做，父卡结项、成员也交过一轮',
+      state: 'active',
+      reason: 'building',
+      reasons: ['building', 'closed', 'member'],
+      cards: [
+        cardRef('card_req_scope', 92, '导入面板的失败原因分三列显示', 'building', 0),
+        cardRef('card_req_7', 7, '失败文案统一改写为规范用语', 'planned', 1)
+      ],
+      sessions: [sessionRef('mem_preview_a', '界面', 0)],
+      daysAgo: 0
+    }
+    const items = [mergedItem, ...normalItems.slice(0, 2)]
+    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'ok', items }
+  }
+
+  return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(normalItems), summary: 'ok', items: normalItems }
 }
 
 /** 假桥。命名空间与方法的形状照 `preload/index.ts:678` 的 `api`，返回类型照各自真实声明。 */
@@ -775,196 +736,14 @@ function createMockApi(): Record<string, unknown> {
   const projectOf = (card: Record<string, unknown>): string =>
     typeof card.projectId === 'string' && card.projectId.trim() ? card.projectId.trim() : 'default'
 
-  /**
-   * 结项准入（`board-child.ts:279` 的 `closeoutGate`）。**逐条照抄，拒绝文案也是原文。**
-   *
-   * 两道门：
-   * 1. **留痕要齐**：决策 / 验收 / 提交各 ≥1（`board-record-gaps.ts:89` 的 `missingCoreRecords`）。
-   *    两条豁免：**归类**（容器，账在子卡上）、**`childState === 'dropped'`**（决定不做）。
-   * 2. **子卡全结算**：活子卡（未结项、不在回收站）必须全 `done` / `dropped`。
-   *
-   * 主进程改了这里，`closeout` / 未来的子卡结项入口都要跟上——判据在
-   * `.deva/qa/check-board-conversation-sync.cjs`。
-   *
-   * 标 `jscpd:ignore`：这段是**有意与 `board-child.ts` 的 `closeoutGate` 保持逐字一致**的
-   * 预览实现，合并成一份会让 dev-mock 反向依赖 main 侧代码。
+  /*
+   * 结项准入（`closeoutGate`）与推进门（`evaluateGate` / `gatesBetween` / `evaluateAdvanceTargets` /
+   * `evaluateAdvance` / `formatAdvanceBlockReport`）**直接用 shared 里那一份**（#77 · A9）：
+   * 之前这里整段照抄主进程（带 `jscpd:ignore`），现在判定只有 `shared/board-gates.ts` 一个源头——
+   * 主进程与预览的拒绝文案因此是同一条（判据 `check-board-conversation-sync.cjs`）。
+   * `formatAdvanceBlockReport` 直接 import，别的几个也是。
    */
-  /* jscpd:ignore-start */
-  const closeoutGate = (card: Record<string, unknown>): { ok: true } | { ok: false; message: string } => {
-    const count = (v: unknown): number => (Array.isArray(v) ? v.length : 0)
-    const isParent = effectiveTypeOf(card) === 'category'
-    const isDropped = card.childState === 'dropped'
-    if (!isParent && !isDropped) {
-      /* #51 完成门（与 `board-gates.ts` 的 `closeoutItemGaps` 同口径）：
-         决策 / 验收 / 提交各 ≥1，且要 build / cr / verify 三阶段里程碑 + 至少一条 pass 验收。 */
-      const gaps: Array<{ label: string; detail: string; fix: string }> = []
-      const decisions = Array.isArray(card.decisions) ? card.decisions : []
-      const verifications = Array.isArray(card.verifications)
-        ? (card.verifications as Array<Record<string, unknown>>)
-        : []
-      const commits = Array.isArray(card.commits) ? card.commits : []
-      if (count(decisions) === 0)
-        gaps.push({ label: '决策', detail: '还没有任何决策', fix: '决策用 board_propose_decision 记取舍' })
-      if (count(verifications) === 0)
-        gaps.push({ label: '验收', detail: '还没有任何验收', fix: '验收用 board_verify 记证据' })
-      if (count(commits) === 0)
-        gaps.push({ label: '提交', detail: '还没有关联任何提交', fix: '提交用 board_link_commit 挂上' })
-      const stages = new Set(
-        (Array.isArray(card.milestones) ? (card.milestones as Array<Record<string, unknown>>) : []).map((m) =>
-          String(m.stage ?? '')
-        )
-      )
-      const stageGaps: Array<[string, string, string]> = [
-        ['build', 'build 阶段里程碑', '用 board_milestone 补一条 build 阶段里程碑'],
-        ['cr', 'cr 阶段里程碑', '用 board_milestone 补一条 cr 阶段里程碑'],
-        ['verify', 'verify 阶段里程碑', '用 board_milestone 补一条 verify 阶段里程碑']
-      ]
-      for (const [stage, label, fix] of stageGaps) {
-        if (!stages.has(stage)) gaps.push({ label, detail: `缺少 ${stage} 阶段的里程碑`, fix })
-      }
-      if (!verifications.some((v) => v.result === 'pass')) {
-        gaps.push({
-          label: 'pass 验收',
-          detail:
-            verifications.length > 0
-              ? `现有 ${verifications.length} 条验收里没有一条 result=pass`
-              : '还没有通过验收（result=pass）',
-          fix: '用 board_verify 跑一条通过（result=pass）'
-        })
-      }
-      if (gaps.length > 0) {
-        const labels = gaps.map((g) => g.label)
-        const fixes = [...new Set(gaps.map((g) => g.fix))]
-        return {
-          ok: false,
-          message:
-            `还缺 ${gaps.length} 项结项条件，不能结项：${labels.join('、')}。` +
-            `缺口：${gaps.map((g) => g.detail).join('；')}。` +
-            `结项前补齐——${fixes.join('、')}。` +
-            `人在看板上被这句拦住时，点「结项」打开结项会话，由会话里的 AI 补齐留痕后再确认入库。`
-        }
-      }
-    }
-    /* 活子卡：未结项、不在回收站（`board-child.ts:167` 的 `liveChildren`）。 */
-    const live = boardCards.filter((c) => c.parentId === card.id && !c.closedAt && !c.discardedAt)
-    const unfinished = live.filter((c) => c.childState !== 'done' && c.childState !== 'dropped')
-    if (unfinished.length > 0) {
-      const seqs = unfinished
-        .slice(0, 5)
-        .map((c) => `#${c.seq}`)
-        .join('、')
-      return {
-        ok: false,
-        message:
-          `还有 ${unfinished.length} 张子卡未完成（${seqs}${unfinished.length > 5 ? ' 等' : ''}），` +
-          `先把它们做到 done 或标 dropped 再结项。`
-      }
-    }
-    return { ok: true }
-  }
-  /* jscpd:ignore-end */
-  /* ── #51 推进门（与 `main/services/board-gates.ts` 同口径的预览实现） ──
-   * `closeoutGate` 与 `evaluateGate` 都是**逐条照抄主进程判定**的预览实现（拒绝文案也要求原文一致，
-   * 见 `check-board-conversation-sync.cjs` 的口径），不能与主进程合并成一份——dev-mock 只能 import
-   * renderer 侧的东西。整段标 jscpd:ignore：与 `board-child.ts` / `board-gates.ts` 的重复是有意的。 */
-  /* jscpd:ignore-start */
-  const ADVANCE_GATE_COLUMNS = ['clarified', 'planned', 'building'] as const
-  type MockGate = { column: string; ok: boolean; evidence: string[]; missing: string[] }
-  const evaluateGate = (card: Record<string, unknown>, column: string): MockGate => {
-    if (column === 'clarified') {
-      const comments = Array.isArray(card.comments) ? (card.comments as Array<Record<string, unknown>>) : []
-      const top = comments.filter((c) => !c.parentId && !c.systemNote)
-      const open = top.filter((c) => c.resolved !== true)
-      if (open.length === 0) {
-        return {
-          column,
-          ok: true,
-          evidence: [top.length > 0 ? `一级评论 ${top.length} 条全部已解决` : '没有未解决的一级评论'],
-          missing: []
-        }
-      }
-      const sample = open.slice(0, 3).map((c) => String(c.id)).join('、')
-      return {
-        column,
-        ok: false,
-        evidence: [`一级评论 ${top.length} 条，其中 ${open.length} 条未解决`],
-        missing: [`还有 ${open.length} 条未解决的一级评论（${sample}${open.length > 3 ? ' 等' : ''}）`]
-      }
-    }
-    if (column === 'planned' || column === 'building') {
-      const decisions = Array.isArray(card.decisions) ? (card.decisions as Array<Record<string, unknown>>) : []
-      const confirmed = decisions.filter((d) => d.status === 'confirmed')
-      const proposed = decisions.filter((d) => d.status === 'proposed')
-      if (confirmed.length > 0) {
-        return {
-          column,
-          ok: true,
-          evidence: [`已有 ${confirmed.length} 条 confirmed 决策`],
-          missing: []
-        }
-      }
-      const missing =
-        proposed.length > 0
-          ? [`方案确认只有 ${proposed.length} 条 proposed，还没有 confirmed 决策`]
-          : decisions.length > 0
-            ? [`现有 ${decisions.length} 条决策都不是 confirmed（没有有效方案确认）`]
-            : ['还没有方案决策，至少需要 1 条 confirmed 决策']
-      return { column, ok: false, evidence: [], missing }
-    }
-    return { column, ok: true, evidence: ['该列不设推进门'], missing: [] }
-  }
-  const gatesBetween = (card: Record<string, unknown>, target: string) => {
-    const fromIdx = BOARD_COLUMN_ORDER.indexOf(card.column as never)
-    const toIdx = BOARD_COLUMN_ORDER.indexOf(target as never)
-    if (fromIdx < 0 || toIdx <= fromIdx) return []
-    const out: MockGate[] = []
-    for (let i = fromIdx + 1; i <= toIdx; i++) {
-      const col = BOARD_COLUMN_ORDER[i]
-      if ((ADVANCE_GATE_COLUMNS as readonly string[]).includes(col)) out.push(evaluateGate(card, col))
-    }
-    return out
-  }
-  const evaluateAdvanceTargets = (card: Record<string, unknown>) => {
-    const fromIdx = BOARD_COLUMN_ORDER.indexOf(card.column as never)
-    if (fromIdx < 0) return { targets: [], maxReachable: null }
-    const targets: Array<{ to: string; ok: boolean; gates: MockGate[] }> = []
-    let maxReachable: string | null = String(card.column)
-    for (let i = fromIdx + 1; i < BOARD_COLUMN_ORDER.length; i++) {
-      const to = BOARD_COLUMN_ORDER[i]
-      const gates: MockGate[] = []
-      for (let j = fromIdx + 1; j <= i; j++) {
-        const col = BOARD_COLUMN_ORDER[j]
-        if ((ADVANCE_GATE_COLUMNS as readonly string[]).includes(col)) gates.push(evaluateGate(card, col))
-      }
-      const ok = gates.every((g) => g.ok)
-      targets.push({ to, ok, gates })
-      if (ok) maxReachable = to
-    }
-    return { targets, maxReachable }
-  }
-  const evaluateAdvance = (card: Record<string, unknown>, target: string) => {
-    const gates = gatesBetween(card, target)
-    const { maxReachable } = evaluateAdvanceTargets(card)
-    return { ok: gates.length > 0 && gates.every((g) => g.ok), gates, maxReachable }
-  }
-  /* jscpd:ignore-end */
-  const formatAdvanceBlockReport = (
-    target: string,
-    check: ReturnType<typeof evaluateAdvance>
-  ): string => {
-    const lines: string[] = []
-    for (const g of check.gates) {
-      const mark = g.ok ? '✓' : '✗'
-      const facts = g.ok ? g.evidence : g.missing
-      lines.push(`${mark} ${g.column}${facts.length ? `：${facts.join('；')}` : ''}`)
-      if (!g.ok && g.evidence.length > 0) lines.push(`  现状：${g.evidence.join('；')}`)
-    }
-    return [
-      `推进到「${target}」被证据门拦下（证据不齐，整列拒绝，未做任何写入）：`,
-      ...lines,
-      `maxReachable: ${check.maxReachable ?? '无'}`
-    ].join('\n')
-  }
+
 
   /* ── #58 测试门（只读视图，mock 用卡上已有字段按主进程 `evaluateTestGate` 的判定顺序模拟） ──
      判定顺序与 `board-gates.ts` 的 `evaluateTestGate` 同口径：
@@ -1178,13 +957,13 @@ function createMockApi(): Record<string, unknown> {
     force: boolean,
     reason?: string
   ):
-    | { ok: true; card: Record<string, unknown>; gates: MockGate[]; forced?: boolean }
+    | { ok: true; card: Record<string, unknown>; gates: BoardAdvanceGate[]; forced?: boolean }
     | {
         ok: false
         reason: string
         message?: string
         card?: Record<string, unknown>
-        gates: MockGate[]
+        gates: BoardAdvanceGate[]
         maxReachable: string | null
       } => {
     const cur = cardById(cardId)
@@ -1225,13 +1004,13 @@ function createMockApi(): Record<string, unknown> {
         gates: [],
         maxReachable: null
       }
-    const check = evaluateAdvance(cur, target)
+    const check = evaluateAdvance(cur as never, target as never)
     const forced = !check.ok && force === true
     if (!check.ok && !forced)
       return {
         ok: false,
         reason: 'invalid',
-        message: formatAdvanceBlockReport(target, check),
+        message: formatAdvanceBlockReport(target as never, check),
         card: cur,
         gates: check.gates,
         maxReachable: check.maxReachable
@@ -1314,7 +1093,7 @@ function createMockApi(): Record<string, unknown> {
         maxReachable: null,
         message: `#${String(cur.seq)} 是归类卡（不占列），不按列推进；进度由子卡汇总`
       }
-    const { targets, maxReachable } = evaluateAdvanceTargets(cur)
+    const { targets, maxReachable } = evaluateAdvanceTargets(cur as never)
     if (to === undefined) return { ok: true, gatesOk: false, from: cur.column, gates: [], targets, maxReachable }
     const fromIdx = BOARD_COLUMN_ORDER.indexOf(cur.column as never)
     const toIdx = BOARD_COLUMN_ORDER.indexOf(to as never)
@@ -1329,7 +1108,7 @@ function createMockApi(): Record<string, unknown> {
         maxReachable,
         message: `目标列「${String(to)}」不在当前列「${String(cur.column)}」之后`
       }
-    const gates = gatesBetween(cur, to)
+    const gates = gatesBetween(cur as never, to as never)
     return {
       ok: true,
       gatesOk: gates.length > 0 && gates.every((g) => g.ok),
@@ -1873,9 +1652,15 @@ function createMockApi(): Record<string, unknown> {
       writeText: () => Promise.resolve({ ok: true })
     },
 
-    /* 事项总览（`items:overview`）。只读聚合，预览里给一份固定假数据（见 `itemsOverviewMock`）。 */
+    /* 事项总览（`items:overview`）。只读聚合，假数据按 8 个情景切（见 `itemsOverviewMock` 与 `ITEMS_SCENARIOS`）。
+       `error` 情景必须真的 reject：界面的「读不到 + 重试」只有在 Promise 失败时才走得到。 */
     items: {
-      overview: () => delay(itemsOverviewMock())
+      overview: () =>
+        readItemsScenario() === 'error'
+          ? new Promise((_, reject) =>
+              setTimeout(() => reject(new Error('dev-mock: items:overview 读不到（error 情景）')), 40)
+            )
+          : delay(itemsOverviewMock())
     },
 
     fs: {
@@ -2179,13 +1964,13 @@ function createMockApi(): Record<string, unknown> {
        * **第 3 与第 4 的顺序不能换**（主进程注释 board-card.ts:834 写明了理由）：一张两个标记
        * 都有的卡该说「已经结项过」，而不是「只能在实现中结项」。
        *
-       * ## `closeoutGate`（`board-child.ts:279`）两道门
+       * ## `closeoutGate`（`shared/board-gates.ts`，与主进程同一份判定）两道门
        *
        * - **留痕**：决策 / 验收 / 提交各要 ≥1（`board-record-gaps.ts:89` 的 `missingCoreRecords`）。
        *   两条豁免：**有子卡的卡豁免**（它是容器，账在子卡上）、**`childState === 'dropped'` 豁免**
        *   （决定不做，本来就没有提交）。
-       * - **子卡结算**：名下的活子卡必须全 `done` / `dropped`（`board-child.ts:306`）。
-       *   搁置中的子卡**不算结算**（`isChildSettled` 不认 `shelvedAt` 的那一态）。
+       * - **子卡结算**：名下的活子卡必须全 `done` / `dropped`（`shared/board-gates.ts` 的 `unsettledChildren`）。
+       *   搁置中的子卡**不算结算**（`childState` 还是原来那一态，没做就是没做）。
        *
        * ## 与主进程的一处故意不同：内容为空不拒
        *
@@ -2216,7 +2001,7 @@ function createMockApi(): Record<string, unknown> {
             message: '这张卡在回收站里，不能结项',
             card: cur
           })
-        const gate = closeoutGate(cur)
+        const gate = closeoutGate(cur as never, boardCards as never)
         if (!gate.ok)
           return Promise.resolve({ ok: false as const, reason: 'invalid', message: gate.message, card: cur })
         const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')

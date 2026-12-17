@@ -4,7 +4,7 @@ import type { UpdateState } from '../shared/update'
 import type { DeliverableInfo } from '../shared/deliverables'
 import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, PhoneVia } from '../shared/phone'
 import type { AgentDraft, AutotaskDraft } from '../shared/drafts'
-import type { ItemsOverview } from '../shared/items-overview'
+import type { SentenceOverview } from '../shared/items-overview'
 import type { BrowserLiveFrame, BrowserUiState } from '../shared/browser'
 import type {
   ChatSendRequest,
@@ -1584,16 +1584,21 @@ const api = {
     }
   },
   /**
-   * 事项总览（只读聚合）。见 `main/services/items-overview.ts` 与 `shared/items-overview.ts`。
+   * 事项总览（只读聚合，「一句话事项」形状）。见 `main/services/items-overview.ts` 与
+   * `shared/items-overview.ts`。
    *
    * 单独一个 `items:` 命名空间，不塞进 `board` 或 `chat`：它跨这两个域取数（会话清单 + 看板卡），
    * 挂在任何一边都会让那一边的语义变糊。
    *
-   * 没有 `onChanged`：这条通道只读、主进程不广播，何时重取由界面自己定（切回总览、回合结束时）。
+   * 没有 `onChanged`：这条通道只读、主进程不广播，何时重取由界面自己定（切回总览、回合结束时、
+   * `summary === 'pending'` 时轮询到生成完）。
    */
   items: {
-    /** 一次拿到：最近 7 天有活动的看板卡 / 会话 / 待决请求，主进程已切好三组（等你处理 / 进行中 / 刚完成）。 */
-    overview: (): Promise<ItemsOverview> => ipcRenderer.invoke('items:overview')
+    /**
+     * 一次拿到：最近 7 天有活动的事项（一条事项 = 一句话 + 状态位 + 关联卡与会话），
+     * 状态位与天数已由主进程算好。首次取数时 AI 一句话还没生成 → `summary: 'pending'`。
+     */
+    overview: (): Promise<SentenceOverview> => ipcRenderer.invoke('items:overview')
   },
   /**
    * 系统剪贴板纯文本读写（走主进程原生 clipboard）。

@@ -491,7 +491,7 @@ class SummaryAborted extends Error {}
  * 断流/限流/超时按可重试处理（指数退避，至多 SUMMARY_MAX_RETRY 次）；
  * 鉴权、参数等致命错误立即抛出——重试无益，把原文抛给用户看才有用。
  */
-async function summarize(
+export async function summarize(
   model: CompactModelConfig,
   transcript: string,
   locale: string,
