@@ -100,7 +100,7 @@ const MESSAGE = [
   '  · 已有改动要带走：git switch -c feat/<name>（改动会跟着过去）',
   '  · 发版：dev → main 走 git merge（合并进行中会自动放行）',
   '',
-  '规则与理由见 docs/development-branches.md「三个方向，别弄反」。',
+  '规则与理由见 docs/development-branches.md「四个方向，别弄反」。',
   '绕过（已知，不代表允许）：git commit --no-verify',
 ].join('\n')
 

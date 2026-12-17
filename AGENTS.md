@@ -100,7 +100,7 @@ fix(board): 列滚动条不再挤压卡片 Deva-21 / overlay the column scrollba
 ## 分支与合并
 
 - **任何合并都先开临时分支**（`merge/<来源>-into-<目标>`），在它上面解冲突、跑验证，通过后才回目标分支合并它；用完即删。不许在 `dev` / `main` 上直接 `git merge`。
-- **三个方向不许弄反**：回灌 `dev` → `feat/*`（进行中，随时）；合入 `feat/*` → `dev`（做完且验收通过）；发版 `dev` → `main`（用户明确说要发版）。详见 `docs/development-branches.md`。
+- **四个方向不许弄反**：回灌 `dev` → `feat/*`（进行中，随时）；合入 `feat/*` → `dev`（做完且验收通过）；发版 `dev` → `main`（用户明确说要发版）；回流 `main` → `dev`（每次发版打 tag 之后，判据 `git rev-list --count dev..main` 为 0）。详见 `docs/development-branches.md`。
 - **未完成的功能不进 `dev`，也不进 `main`。** 合入前逐条核对 `docs/development-branches.md` 的四项条件，缺一项就不合。CI 绿只是必要条件。
 
 # 全局协作规范
