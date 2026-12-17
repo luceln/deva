@@ -2637,8 +2637,8 @@ button.cf-mask__pill:hover {
  * 为什么不浮层：浮层不占高，卡片会把消息区底部盖住，正在流式输出的正文仍被压到其后；
  * 占高之后消息区相应变矮，输出区始终留在可视区内。
  *
- * 高度预算只有这一个，不按卡种分：`min(300px, 45vh)`，展开抬到 `min(650px, 70vh)`
- * （与 VS Code 1.116 工具确认轮播同量级）。超预算时整块一个滚动容器，卡片内部不再各自滚。
+ * 高度预算只有这一个，不按卡种分：默认 300px、用户可拖到 120 ~ min(600, 60vh, 100vh - 376)
+ * （见 `resizable.tsx` 的 `clampPendingDock`）。超预算时整块一个滚动容器，卡片内部不再各自滚。
  * 外框与卡头沿用 `.autotaskcard--card` 的观感（同样的 12px 圆角与 38px 行高），不另造一套卡片外观。
  */
 .cf-pending {
@@ -2711,12 +2711,12 @@ button.cf-mask__pill:hover {
  *
  * 高度预算只有一个（不按卡种分，用户明确否决过「每类各设阈值」），由 **JS 算好写进 `--pending-h`**：
  * 用户拖动上边框改高度、松手存进 `layout.pendingDockHeight`，渲染时每次按当前窗口高夹取
- * （`clampPendingDock`：120 ~ min(600, 45vh, 100vh - 520)）。为什么存 px 而不是百分比：
+ * （`clampPendingDock`：120 ~ min(600, 60vh, 100vh - 376)）。为什么存 px 而不是百分比：
  * 4K 上存一个百分比搬到 1080p 会矮得没法用；存 px 再按当前屏夹取，两边都合适。
  *
- * 下面的 `max-height` 保留**旧公式作为兜底**：没挂 JS（判据夹具 / 样式单独预览）时仍按
- * 「min(300, 45vh, 100vh-520)」收，与 `clampPendingDock` 的默认值逐像素等价。`max(120px, …)`
- * 这个下限不能去掉——`calc(100vh - 520px)` 在 520 以下的窗口是负数，而**负的 `max-height`
+ * 下面的 `max-height` 是**没挂 JS 时的兜底**（判据夹具 / 样式单独预览）：仍按
+ * 「min(300, 60vh, 100vh-376)」收，与 `clampPendingDock` 的默认值逐像素等价。`max(120px, …)`
+ * 这个下限不能去掉——`calc(100vh - 376px)` 在 376 以下的窗口是负数，而**负的 `max-height`
  * 会让整条声明失效**（`none`），那时手动展开的停靠区完全没有上限，比挤还糟。
  */
 .cf-pending__body {
@@ -2726,7 +2726,7 @@ button.cf-mask__pill:hover {
   min-height: 0;
   padding: var(--space-2);
   overflow-y: auto;
-  max-height: var(--pending-h, max(120px, min(300px, 45vh, calc(100vh - 520px))));
+  max-height: var(--pending-h, max(120px, min(300px, 60vh, calc(100vh - 376px))));
   scrollbar-gutter: stable;
 }
 /* 停靠区里的卡自己不再留上外边距：间距由 `.cf-pending__body` 的 gap 统一给，否则第一张卡多出一截。 */

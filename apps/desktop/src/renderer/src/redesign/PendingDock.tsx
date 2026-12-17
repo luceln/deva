@@ -74,7 +74,7 @@ let userCollapsedMemory = false
  *
  * 预算值用户可调：顶边一条拖拽手柄（复用 `ResizeHandle`，与输入框同一套），向上拖变高、
  * 双击恢复默认，松手写进 `layout.pendingDockHeight` 并记住。用户原话「应该是设置一个高度限制，
- * 还有最低限制，不能无限拉」——上下限在 `clampPendingDock` 里：120 ~ min(600, 45vh, 100vh - 520)，
+ * 还有最低限制，不能无限拉」——上下限在 `clampPendingDock` 里：120 ~ min(600, 60vh, 100vh - 376)，
  * 存 px、每次渲染按当前窗口高夹取（跨屏 / 改窗口自动收缩，见 `resizable.tsx` 的同款注释）。
  * 拖动即视为「我要看」：手动收起 / 矮屏自动收起的态都当场解掉，否则刚拉出来的高度会被压回去。
  *

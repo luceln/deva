@@ -46,14 +46,21 @@ export const PENDING_DOCK_MIN = 120
 export const PENDING_DOCK_DEFAULT = 300
 /** 4K 屏下 300px 太小（用户反馈），上限提到 600——但仍受下面两道约束，不会在小屏上取到它。 */
 export const PENDING_DOCK_MAX = 600
-/** 停靠区最多占窗口高度的比例，与输入框同量级：窗口矮时上限随之收缩。 */
-const PENDING_DOCK_MAX_RATIO = 0.45
 /**
- * 除停靠区外必须先留出的窗口高度（CSS px）：头部 38 + 输入盒 145 + 消息区最小阅读高 200
- * + 间距 / 标题栏约 137 ≈ 520。这个数是从旧 CSS 公式的 `calc(100vh - 520px)` 直接搬过来的，
- * 实测反算过（见 `redesign.css` 旧注释）。
+ * 停靠区最多占窗口高度的比例：窗口矮时上限随之收缩。
+ * 原值 0.45 在 900 高只给到 405（再被下面的保留值压到 380），装不下一张完整卡 + 下一张的卡头；
+ * 2026-12 用户反馈后放宽到 0.60（1440×900 时由保留值 374 说了算，见下）。
  */
-const PENDING_DOCK_RESERVED = 520
+const PENDING_DOCK_MAX_RATIO = 0.6
+/**
+ * 除停靠区正文外必须先留出的窗口高度（CSS px）：头部 45 + 停靠区自身卡头 40 + 输入盒 170
+ * + 正文最小阅读高 120 ≈ 375，取整到 376。
+ *
+ * 实测反算（dev-mock 1440×900）：`正文高 = viewportH - 停靠区正文高 - 255`
+ * （255 = 头部 45.2 + 卡头 39.6 + 输入盒 170.4），所以留 376 时正文约 121。
+ * 旧值 520 是照「正文 200」+ 旧 CSS 的估算反推的，实测在 900 高下把停靠区上限压到 380。
+ */
+const PENDING_DOCK_RESERVED = 376
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(Math.max(v, lo), hi)
 
@@ -74,12 +81,11 @@ export function clampComposer(h: number, viewportH: number): number {
  *
  * 上限三道一起取最小（都算同一个预算，不按卡种分）：
  *  - `PENDING_DOCK_MAX`（600）：4K 上拉到底也就这么高；
- *  - `viewportH * 0.45`：窗口矮时跟着缩；
- *  - `viewportH - 520`：极矮窗口先让位给正文（实测 1024×481 时这一项是负的，落到下限 120）。
+ *  - `viewportH * 0.60`：窗口矮时跟着缩；
+ *  - `viewportH - 376`：保证正文仍留 ≥ 120px（极矮窗口时这一项最小，1024×481 落到下限 120）。
  *
- * 与改之前的关系：旧值写在 CSS 里（`max(120px, min(300px, 45vh, calc(100vh - 520px)))`），
- * 默认取 300 时本函数算出来**逐像素相同**（上限在 901 高以上都 ≥300，被 300 压住）；
- * 差别只有两处：① 用户能把停靠区往上拖到 600；② 拖动值写进 `layout.pendingDockHeight` 并被记住。
+ * 实测（dev-mock 1440×900 / 1920×960）：上限 526 / 576（旧 380 / 432），拖到顶正文 121 / 129；
+ * 视口高 ≥ 974 后由 600 封顶。默认 300 在 900 高以上仍小于上限，不拖时与改动前逐像素一致。
  */
 export function clampPendingDock(h: number, viewportH: number): number {
   const hi = Math.max(
