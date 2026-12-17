@@ -7,6 +7,7 @@
  * 协议加了新值（比如这轮的 `'rejected'`）既不报错也不跟着变，mock 里就永远造不出那种数据。
  */
 import type { BoardDecision } from '../../../shared/board-protocol'
+import { BOARD_GROUP_CARDS } from './board-groups'
 
 /**
  * 看板卡。字段按 `shared/board-protocol.ts` 的 `BoardCard`：
@@ -1023,7 +1024,17 @@ export const BOARD_REQ_CARDS = [
        而队列项按 `(sessionId, cardId)` 取，同一张卡只能占一项（`mineQueue` 用 Map set），
        所以必须挂在**与 #7 不同的第二张卡**上，否则会把 #7 自己也弄红。
        字段形状见 `shared/board-protocol.ts:289` 的 `BoardClaim`。 */
-    claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: NOW - H * 3 }],
+    /* 2026-12-18 起「当前卡」按本会话 claim 的 `lastActiveAt` 最大选（`RequirementBar.tsx` 的
+       `currentId`）。这张是全抽屉唯一带「卡住」信号的演示卡，必须当默认当前卡，
+       所以时间给本会话最新的 1 小时前（其余认领都是 `NOW - H*2`）——否则默认展开的组
+       与截图里的当前行都会换成别的卡。 */
+    claims: [{ sessionId: 'sess_preview_1', name: '把导入失败文案统一口径', lastActiveAt: NOW - H * 1 }],
+    /* 挂到造数用的归类 `card_cat_101`（`board-groups.ts`）下：会话头部「关联需求」弹层按归类分组后，
+       这张「实现中 + 卡住」的卡正好是**默认展开组里的当前卡**，一打开就能同时看到
+       「组头进度」「分节小标题」「行内信号」三样。不挂的话它会落进「不属于任何归类」那组，
+       默认展开的就不是有 12 张的那个大组了。 */
+    parentId: 'card_cat_101',
+    childOrder: 0,
     createdAt: T0 - D * 4,
     updatedAt: T0 - H * 3,
     comments: [],
@@ -2091,7 +2102,12 @@ export const BOARD_ARCHIVE_DEMO_CARDS = [
 ]
 
 /** 看板「数据库」全集：正常卡 + 三张归档类演示卡（含已取消 / 回收站 / 已结项）。 */
-export const BOARD_ALL_CARDS = [...BOARD_CARDS, ...BOARD_ARCHIVE_DEMO_CARDS]
+export const BOARD_ALL_CARDS = [
+  ...BOARD_CARDS,
+  ...BOARD_ARCHIVE_DEMO_CARDS,
+  /* 关联需求弹层的分组演示数据（10 个归类 + 59 张工作项 + 1 张无归类），见 `board-groups.ts`。 */
+  ...BOARD_GROUP_CARDS
+]
 
 /**
  * 看板设置（结项等）——预览态先给形状，界面上对应的入口本期不做全。

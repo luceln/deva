@@ -9,7 +9,7 @@
  *   G3 段里给了补法（`board_propose_decision`）—— 只报缺口不给下一步，模型会自己编
  *   G4 每行一件事：缺口行都以 `- ` 起头
  *   G5 齐备的卡：回执里**没有**「留痕缺口」四个字（齐备就一个字都不加，回执变长会挤上下文）
- *   G6 父卡：回执里也没有 —— 父卡的账记在子卡上，报它是噪音
+ *   G6 归类：回执里也没有 —— 归类的账记在工作项上，报它是噪音
  *   G7 `board_propose_decision` 回执同样带段（刚补完决策，其余缺口顺手报出来）
  *   G8 结项/回收站的卡：`recordGaps` 本来就返回空，回执不带段
  *
@@ -17,7 +17,7 @@
  * 反向（注入产品源码内存副本，不改盘）：
  *   a 去掉 `board_get` 的回执挂点        → G1/G2/G3/G4 红
  *   b 齐备也拼段（不判空）              → G5 红
- *   c 不剔父卡                          → G6 红
+ *   c 不剔归类                          → G6 红
  * 跑完会逐条核对「该红的红了没」，只看退出码会漏掉「红的不是那条断言」。
  */
 const fs = require('fs')
@@ -66,6 +66,8 @@ const mkCard = (o) => ({
   ...(o.parentId ? { parentId: o.parentId } : {}),
   ...(o.childState ? { childState: o.childState } : {}),
   ...(o.cardType ? { cardType: o.cardType } : {}),
+  /* #84：功能点参与缺口判定（「决策没落成功能点」），漏搬会让那条缺口永远报在齐备卡上。 */
+  ...(o.features ? { features: o.features } : {}),
   ...(o.discardedAt ? { discardedAt: o.discardedAt } : {})
 })
 
@@ -87,7 +89,9 @@ const fullRecords = () => ({
   ],
   /* 「齐备」是**五块**齐备：评论也算一块，漏了它这张卡就是「评论 0 条（空）」，
    * 而 G12 恰恰要验「五块都不缺、一个字不加」。 */
-  comments: [{ id: 'cm0', body: '评论', authorName: 'QA', authorId: 'qa', createdAt: Date.now() - DAY }]
+  comments: [{ id: 'cm0', body: '评论', authorName: 'QA', authorId: 'qa', createdAt: Date.now() - DAY }],
+  /* #84：有已确认的决策却没有功能点会报「决策没落成功能点」——「齐备」现在也包含这一条。 */
+  features: [{ id: 'f0', text: '这件事做到了', status: 'done' }]
 })
 
 /*
@@ -171,7 +175,7 @@ async function buildTools() {
           src = src.replace(anchor, '')
         }
         if (BREAK === 'c') {
-          /* c：不剔父卡（三处都撤：缺口回执、缺口收尾提醒、区块状态段；只撤一处会有另一条路还剔着）。 */
+          /* c：不剔归类（三处都撤：缺口回执、缺口收尾提醒、区块状态段；只撤一处会有另一条路还剔着）。 */
           src = src.replaceAll('if (allCards().some((c) => c.parentId === card.id)) return []', '')
         }
         if (BREAK === 'd') {
@@ -199,7 +203,7 @@ async function buildTools() {
           src = src.replace("const ago = s.daysAgo === 0 ? '今天' : `${s.daysAgo} 天前`", 'const ago = `${s.daysAgo} 天前`')
         }
         if (BREAK === 'h') {
-          /* h：`blockTail` 不剔父卡（只撤这一处，缺口那两处不动）→ G14 变红。 */
+          /* h：`blockTail` 不剔归类（只撤这一处，缺口那两处不动）→ G14 变红。 */
           src = src.replace("function blockTail(card: BoardCard, now: number = Date.now()): string {\n  if (allCards().some((c) => c.parentId === card.id)) return ''\n", 'function blockTail(card: BoardCard, now: number = Date.now()): string {\n')
         }
         if (BREAK === 'i') {
@@ -209,8 +213,8 @@ async function buildTools() {
           src = src.replace(anchor, 'if (false) {')
         }
         if (BREAK === 'j') {
-          /* j：#51 口径回退——`gapTail` 的跳过条件改回「只看有无子卡」（不再与 closeoutGate
-           * 共用 `closeoutGateExempt` 的 effectiveCardType 判定）→ G16（显式 category 无子卡）变红。 */
+          /* j：#51 口径回退——`gapTail` 的跳过条件改回「只看有无工作项」（不再与 closeoutGate
+           * 共用 `closeoutGateExempt` 的 effectiveCardType 判定）→ G16（显式 category 无工作项）变红。 */
           const anchor =
             "  const skipCloseout =\n" +
             "    (typeof card.closedAt === 'number' && card.closedAt > 0) ||\n" +
@@ -260,7 +264,7 @@ const blockSectionOf = (content) => sectionSlice(content, BLOCK_SECTION)
 const cardRead = (r) => r.isError !== true && !String(r.content).startsWith('没有这张卡')
 
 /* 同一进程里 `board-store` 只读一次盘（`ensureLoaded` 是一次性的）。先在一种卡上验完，
-   再换盘时**必须清 `cache`**；而清完再读的那一次，碰上「一张父卡 + 它的子卡」这种关联结构
+   再换盘时**必须清 `cache`**；而清完再读的那一次，碰上「一张归类 + 它的工作项」这种关联结构
    会走 `alignChildDraft()`，那条路径在同一进程里读第二次并不稳（实测只剩空表）。
    所以「不报缺口」的三个用例**统一写在文件开头、换盘之前**：开一次读盘，验完所有的卡。 */
 
@@ -276,7 +280,7 @@ const BREAKS = {
   g: ['G13'],
   h: ['G14'],
   i: ['G10'],
-  /* j：gapTail 的免检判定从 `closeoutGateExempt` 改回「有无子卡」→ 两条显式 cardType 的用例都变色。 */
+  /* j：gapTail 的免检判定从 `closeoutGateExempt` 改回「有无工作项」→ 两条显式 cardType 的用例都变色。 */
   j: ['G16', 'G17']
 }
 
@@ -286,22 +290,22 @@ async function main() {
 
   /*
    * 一张盘装下所有用例的卡（理由见文件里 `cardRead` 下面的注释）：缺决策的卡、齐备的卡、
-   * 父卡 + 子卡、回收站的卡。整段只读一次盘。
+   * 归类 + 工作项、回收站的卡。整段只读一次盘。
    */
   writeHome([
     mkCard({ id: 'c1', seq: 1, title: '缺口卡' }),
     mkCard({ id: 'r1', seq: 2, title: '齐备卡', ...fullRecords() }),
-    mkCard({ id: 'p9', seq: 3, title: '父卡' }),
-    mkCard({ id: 'k9', seq: 4, title: '子卡', parentId: 'p9' }),
+    mkCard({ id: 'p9', seq: 3, title: '归类' }),
+    mkCard({ id: 'k9', seq: 4, title: '工作项', parentId: 'p9' }),
     mkCard({ id: 'x1', seq: 5, title: '回收站卡', discardedAt: Date.now() - DAY }),
     mkCard({ id: 'b1', seq: 6, title: '区块状态卡', ...unevenRecords(), updatedAt: NOW - 2 * DAY }),
     mkCard({ id: 'b2', seq: 7, title: '稳定落后卡', ...sturdyRecords(), updatedAt: NOW - 2 * DAY }),
     mkCard({ id: 'b3', seq: 8, title: '新鲜落后卡', ...freshMixRecords(), updatedAt: NOW - 2 * DAY }),
-    /* #51 口径一致性：显式 category 即使没有子卡也免结项条件（与 closeoutGate 同判）； */
+    /* #51 口径一致性：显式 category 即使没有工作项也免结项条件（与 closeoutGate 同判）； */
     mkCard({ id: 'cat1', seq: 9, title: '显式归类卡', column: 'clarify', cardType: 'category' }),
-    /* 显式 item 即使有子卡，也不豁免结项条件（不再按「有无子卡」判）。 */
+    /* 显式 item 即使有工作项，也不豁免结项条件（不再按「有无工作项」判）。 */
     mkCard({ id: 'it1', seq: 10, title: '显式工作项卡', column: 'clarify', cardType: 'item' }),
-    mkCard({ id: 'it1k', seq: 11, title: '挂在 item 下的子卡', column: 'clarify', parentId: 'it1' })
+    mkCard({ id: 'it1k', seq: 11, title: '挂在 item 下的工作项', column: 'clarify', parentId: 'it1' })
   ])
   T.boardCache.loaded = false
   T.boardCache.clear()
@@ -320,7 +324,7 @@ async function main() {
   const ready = await executeTool('board_get', { cardId: 'r1' }, ctx)
   eq('G5 齐备的卡一个字不加', [cardRead(ready), sectionOf(ready.content)], [true, null])
   const parent = await executeTool('board_get', { cardId: 'p9' }, ctx)
-  eq('G6 父卡不报缺口（账在子卡上）', [cardRead(parent), sectionOf(parent.content)], [true, null])
+  eq('G6 归类不报缺口（账在工作项上）', [cardRead(parent), sectionOf(parent.content)], [true, null])
   const gone = await executeTool('board_get', { cardId: 'x1' }, ctx)
   eq('G8 回收站的卡不报缺口', [cardRead(gone), sectionOf(gone.content)], [true, null])
 
@@ -401,9 +405,9 @@ async function main() {
     [cardRead(fresh), (freshSec ?? '').includes('最近 今天'), /(?:^|[^\d])0 天前/.test(freshSec ?? '')],
     [true, true, false])
 
-  /* G14：父卡不报区块状态（账在子卡上，逐块报是噪音）。 */
+  /* G14：归类不报区块状态（账在工作项上，逐块报是噪音）。 */
   const parent2 = await executeTool('board_get', { cardId: 'p9' }, ctx)
-  eq('G14 父卡不报区块状态', [cardRead(parent2), blockSectionOf(parent2.content)], [true, null])
+  eq('G14 归类不报区块状态', [cardRead(parent2), blockSectionOf(parent2.content)], [true, null])
 
   /* G15：五个区块一行不少（不含「动态」——它不是独立数据，混进来会把里程碑那块重复计数）。 */
   eq('G15 恰好五块、顺序固定、没有「动态」这一块',
@@ -412,13 +416,13 @@ async function main() {
 
   /*
    * G16 / G17：#51 收口——`gapTail` 的结项免检必须与 `closeoutGate` 同一口径（`effectiveCardType`），
-   * 不能一边按「有没有子卡」一边按有效类型。
+   * 不能一边按「有没有工作项」一边按有效类型。
    */
   const cat = await executeTool('board_get', { cardId: 'cat1' }, ctx)
-  eq('G16 显式 category 无子卡：不报结项缺口（与 closeoutGate 同判豁免）', [cardRead(cat), sectionOf(cat.content)], [true, null])
+  eq('G16 显式 category 无工作项：不报结项缺口（与 closeoutGate 同判豁免）', [cardRead(cat), sectionOf(cat.content)], [true, null])
   const it = await executeTool('board_get', { cardId: 'it1' }, ctx)
   eq(
-    'G17 显式 item 带子卡：仍报结项缺口（不按「有无子卡」豁免）',
+    'G17 显式 item 带工作项：仍报结项缺口（不按「有无工作项」豁免）',
     [cardRead(it), (sectionOf(it.content) ?? '').includes('结项还缺')],
     [true, true]
   )

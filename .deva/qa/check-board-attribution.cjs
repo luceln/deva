@@ -4,7 +4,7 @@
  *
  * ## 要回答什么（每条都能被改坏后变红）
  *
- *  1. 读卡带身份：`board_get` / `board_list` 输出 cardType、parentId（父卡身份）、子卡数、revision。
+ *  1. 读卡带身份：`board_get` / `board_list` 输出 cardType、parentId（归类身份）、工作项数、revision。
  *  2. 目标快照硬门：写工具带 `target` 时逐项比对 —— project / cardType 不符 → 拒（invalid-target）；
  *     revision 不符 → 拒（stale）；正确快照 → 写入成功。
  *  3. revision 会随写入递增（否则快照永远对得上，门形同虚设）。
@@ -98,9 +98,9 @@ async function runScenario(scen) {
     const g = await executeTool('board_get', { cardId: 'p' }, ctx)
     eq('R1 board_get 输出类型：归类', g.content.includes('类型：归类'), true)
     eq('R2 board_get 输出修订号 3', g.content.includes('修订：3'), true)
-    eq('R3 board_get 输出子卡数', g.content.includes('子卡 1 张'), true)
+    eq('R3 board_get 输出工作项数', g.content.includes('工作项 1 张'), true)
     const gc = await executeTool('board_get', { cardId: 'c' }, ctx)
-    eq('R4 子卡 board_get 输出父卡身份（#1 + 归类）', gc.content.includes('父卡：#1 归类卡（归类'), true)
+    eq('R4 工作项 board_get 输出归类身份（#1 + 归类）', gc.content.includes('归类：#1 归类卡（归类'), true)
     const l = await executeTool('board_list', {}, ctx)
     eq('R5 board_list 行带 cardType（归类）', l.content.includes('归类'), true)
     eq('R6 board_list 行带修订号', l.content.includes('修订 3'), true)

@@ -1,11 +1,11 @@
 /**
  * 浮层（下拉菜单 / 提示）的定位与收起。**看板里三个浮层共用这一份**：
- * 卡面 ⋯ 菜单、「更多标签」提示、子卡状态菜单。
+ * 卡面 ⋯ 菜单、「更多标签」提示、工作项状态菜单。
  *
  * ## 为什么单独一个文件
  *
  * 它原本是 `BoardColumnView.tsx` 内部的私有 hook（卡面两个浮层用）。`BoardCardChildren.tsx`
- * 的子卡状态菜单要用同一套，而 `BoardCardChildren` 被 `BoardColumnView` 和 `BoardCardDetail`
+ * 的工作项状态菜单要用同一套，而 `BoardCardChildren` 被 `BoardColumnView` 和 `BoardCardDetail`
  * 同时 import —— 从那边反向取会绕成环。抽到这里，两边都只依赖这个文件。
  *
  * 抽的原因不是「少写几行」，是**同一屏幕上不能有两种浮层**：位置算法或收起时机只要有一处不同，

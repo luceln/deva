@@ -9,7 +9,7 @@
  *
  * ## 为什么放在 `shared/`（#77 · A9）
  *
- * 这里只依赖协议类型与 `missingCoreRecords` / 子卡结算（同是纯函数），主进程与 `dev-mock` 预览要的是
+ * 这里只依赖协议类型与 `missingCoreRecords` / 工作项结算（同是纯函数），主进程与 `dev-mock` 预览要的是
  * 同一套判定与同一份拒绝文案（判据在 `.deva/qa/check-board-conversation-sync.cjs`）。
  * 唯一不纯的一项是 #58 测试门缺口：调用方通过 `closeoutGate(..., testGapOf)` 注入（主进程传
  * `board-checks.ts` 的 `closeoutTestGap`，它要读盘 / 起进程；预览不传）。
@@ -195,6 +195,8 @@ export interface CloseoutItemGap {
     | 'verification-pass'
     /* #58 测试门：卡上配置了测试命令但最近一次检查未通过 / 未跑过 / 已过期。 */
     | 'test'
+    /* #84 功能点：还有没做完（todo）的条目。已废弃（dropped）的不算。 */
+    | 'feature-open'
   label: string
   detail: string
   fix: string
@@ -202,7 +204,7 @@ export interface CloseoutItemGap {
 
 /**
  * 结项条件对这些卡**不适用**（免检）：归类卡（按 `effectiveCardType`：显式 `category`
- * 即使没有子卡也免，显式 `item` 即使有子卡也不免）、`dropped` 卡、回收站卡。
+ * 即使没有工作项也免，显式 `item` 即使有工作项也不免）、`dropped` 卡、回收站卡。
  *
  * 抽出来给两处共用，避免口径漂移：`board-child.ts` 的 `closeoutGate`（结项确认卡）与
  * `tools.ts` 的 `gapTail`（`board_get` 缺口提示）。`closeoutGate` 的调用方
@@ -222,8 +224,52 @@ export function closeoutGateExempt(card: BoardCard, cards: readonly BoardCard[])
  *
  * 判定口径（#51）：提交 ≥1、`cr` 阶段里程碑、`verify` 阶段里程碑、`build` 阶段里程碑、
  * 至少一条 `result === 'pass'` 的验收；原有决策 / 验收 / 提交存在性检查保留。
- * 父卡（归类）与回收站 / 已丢弃卡的豁免由调用方按 `closeoutGateExempt` 先判。
+ * 归类（归类）与回收站 / 已丢弃卡的豁免由调用方按 `closeoutGateExempt` 先判。
  */
+/**
+ * 结项门**开始要求 cr 里程碑**的时刻（epoch ms）。
+ *
+ * 引入提交：`90d1374`「看板完成门补齐结项硬条件并共用判定 Deva-51」，提交时刻
+ * 2026-12-15T23:03:06+08:00 —— 同一笔把 build / cr / verify 三条阶段里程碑加进结项门。
+ *
+ * **为什么以卡的 `createdAt` 为界，而不以结项时刻 / 提交时刻 / 「今天」为界**：
+ * 这道门要问的是「这张卡从建出来那天起，流程里有没有 CR 这一环」。12-15 之前建的老卡，
+ * 当时没有任何规则要求写 cr 里程碑，拿它去卡后来才立的门等于追溯立法；12-15 之后建的卡，
+ * 建的时候规则就在，必须走。用卡自己的创建时间是唯一不随「谁在什么时候结项」漂移的判据。
+ *
+ * **只放宽 cr 这一条，且要求卡上留下原因**（见 `closeoutItemGaps` 的 cr 分支）：
+ * 写成无条件豁免就等于把这条门废掉。
+ *
+ * **同一笔门里的 build / verify 不跟着放宽**：它们记的是「实现过、验收过」的既有事实，
+ * 门立起来之前老卡就在记这件事（2026-12-17 只读统计：56 张未结项老卡里 35 张有 build、
+ * 16 张有 verify 里程碑），缺了补的是真的发生过的实现与验收；而 CR 是随这道门才出现的环节
+ * （同批老卡里 0 张有 cr）——没有事实可补，要求补就是在逼人填一条假里程碑。
+ */
+export const CR_GATE_SINCE = Date.parse('2026-12-15T23:03:06+08:00')
+
+/**
+ * 卡上是否已经写明「本卡在 CR 流程建立前完成、未走独立 CR」。
+ *
+ * 只认**明确的否定式**（「未走 CR」「没有 CR 环节」「CR 流程建立前」），
+ * 不认「CR 完成」——那说的是走过 CR，意思正好相反。
+ *
+ * 扫里程碑的 title / detail（verify、close 阶段最自然）与卡上评论正文。
+ * **结项说明（`closeout` 四字段）不在此列**：它在结项那一刻才写，而这门在结项之前评估，
+ * 要求一个当时还不存在的字段等于自相矛盾。
+ */
+const CR_ABSENT_NOTE =
+  /(未走|没走|没有|无)\s*(独立\s*)?CR|CR\s*[^。\n]{0,10}(之前|以前|前完成|前做完|尚未建立|未建立)/
+
+export function crAbsenceNoted(card: BoardCard): boolean {
+  const texts: string[] = []
+  for (const m of card.milestones ?? []) {
+    texts.push(String(m.title ?? ''))
+    texts.push(String(m.detail ?? ''))
+  }
+  for (const c of card.comments ?? []) texts.push(String(c.body ?? ''))
+  return texts.some((t) => CR_ABSENT_NOTE.test(t))
+}
+
 export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
   const gaps: CloseoutItemGap[] = []
   const core = missingCoreRecords(card)
@@ -258,9 +304,28 @@ export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
     ['milestone-cr', 'cr 阶段里程碑', '缺少 cr 阶段的里程碑', '用 board_milestone 补一条 cr 阶段里程碑'],
     ['milestone-verify', 'verify 阶段里程碑', '缺少 verify 阶段的里程碑', '用 board_milestone 补一条 verify 阶段里程碑']
   ]
+  /*
+   * cr 按卡的创建时间分档（见 `CR_GATE_SINCE`）：老卡允许缺，但必须留下原因；
+   * 新卡仍是硬门。文案不能只说「缺 cr 里程碑」——那会让 AI 去补一条假的 cr 里程碑，
+   * 而这条路要的是「承认没走，并说清为什么」。
+   */
+  const legacyBeforeCr = typeof card.createdAt === 'number' && card.createdAt < CR_GATE_SINCE
   for (const [key, label, detail, fix] of stageGaps) {
     const stage = key.split('-')[1]
-    if (!stages.has(stage as never)) gaps.push({ key, label, detail, fix })
+    if (stages.has(stage as never)) continue
+    if (stage === 'cr' && legacyBeforeCr) {
+      if (crAbsenceNoted(card)) continue
+      gaps.push({
+        key: 'milestone-cr',
+        label: 'cr 阶段里程碑',
+        detail: '缺少 cr 阶段的里程碑；本卡建于 CR 通关流程建立之前（2026-12-15 之前）',
+        fix:
+          '在 verify / close 阶段的里程碑或一条评论里写明「本卡在 CR 流程建立前完成，未走独立 CR」；' +
+          '若其实走过 CR，直接补一条 cr 阶段里程碑'
+      })
+      continue
+    }
+    gaps.push({ key, label, detail, fix })
   }
 
   const verifications = card.verifications ?? []
@@ -273,6 +338,26 @@ export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
           ? `现有 ${verifications.length} 条验收里没有一条 result=pass`
           : '还没有通过验收（result=pass）',
       fix: '用 board_verify 跑一条通过（result=pass）'
+    })
+  }
+
+  /*
+   * **功能点还有没做完的**（#84，用户原话「功能点必须全部完成才能结项」）。
+   *
+   * 只数 `todo`：`done` 算完成，`dropped`（决定不做）也算了结——与工作项口径一致，
+   * 不要求把「决定不做」的那条也勾成完成，那是让人造假。
+   * 空功能点不在此拦：那种情况由缺口检测（`features-empty`）提示，结项不额外加门，
+   * 免得老卡因为从来没有功能点而永远结不了项（老卡豁免由 `closeoutGateExempt` 之外的口径管）。
+   */
+  const openFeatures = (card.features ?? []).filter((f) => f.status === 'todo')
+  if (openFeatures.length > 0) {
+    gaps.push({
+      key: 'feature-open',
+      label: '功能点未完成',
+      detail: `还有 ${openFeatures.length} 条功能点没完成：${openFeatures.map((f) => f.text).slice(0, 3).join('、')}${
+        openFeatures.length > 3 ? ' 等' : ''
+      }`,
+      fix: '做完用 board_feature 标 done；决定不做的标 dropped（要写理由）'
     })
   }
   return gaps
@@ -397,13 +482,36 @@ export function evaluateTestGate(
   return { ok: true, reason: 'passed', command, check, headSha: ctx.headSha ?? null }
 }
 
-// ── 子卡结算（结项准入的输入，纯函数）────────────────────────────────────────
+// ── 工作项结算（结项准入的输入，纯函数）────────────────────────────────────────
+/**
+ * 这张卡是不是「草稿且还没被确认」的形态——换列、改工作状态都该拦。
+ *
+ * **归类放行**：它是容器、不占列（见 `board-protocol.ts` 的 `cardType` 注释），
+ * 自带的 `column` / 进度由下面挂的工作项派生，动它不构成「把未确认的工作当成在办」。
+ *
+ * 放在 `shared/` 是为了让 `board-card.ts`（换列）与 `board-child.ts`（工作状态）
+ * 共用同一份判断，两处各写一遍必然会有一处漂移。
+ */
+export function draftNotConfirmed(c: BoardCard, hasChildren: boolean): boolean {
+  if (c.draft !== true) return false
+  return effectiveCardType(c, hasChildren) !== 'category'
+}
 
 /**
- * 子卡是否**已结算**：`done` / `dropped`。
+ * 草稿卡被拦时的文案。换列与改工作状态共用同一句，别两边各写一套措辞。
+ *
+ * 必须给出下一步：只说「还是草稿」会让 AI 以为该放弃，实际要做的是请人先确认。
+ */
+export function draftNotConfirmedMessage(c: BoardCard): string {
+  return `「${c.title}」还是草稿：草稿要先由人确认成立，之后才能推进（换列 / 改工作状态）。请让用户点这张卡上的「确认成立」（会话里也可以由确认卡确认），确认之后再动。`
+}
+
+
+/**
+ * 工作项是否**已结算**：`done` / `dropped`。
  *
  * **搁置不算结算**：`shelvedAt` 只表达「这个先不做」，`childState` 一个字都不动（见 `board-child.ts` 文件头），
- * 所以一张搁置中的子卡，它原来的状态仍是「没做完」——放它过去等于让父卡带着未做的工作结项。
+ * 所以一张搁置中的工作项，它原来的状态仍是「没做完」——放它过去等于让归类带着未做的工作结项。
  *
  * 放 shared 是因为结项准入（`closeoutGate`，也在这里）要用它；`board-child.ts` 转出同一份。
  */
@@ -411,7 +519,7 @@ export function isChildSettled(c: BoardCard): boolean {
   return c.childState === 'done' || c.childState === 'dropped'
 }
 
-/** 某父卡名下**仍活着**的子卡（已结项 / 回收站的不算：它们已经不在这张板上了）。 */
+/** 某归类名下**仍活着**的工作项（已结项 / 回收站的不算：它们已经不在这张板上了）。 */
 export function liveChildren(parentId: string, cards: readonly BoardCard[]): BoardCard[] {
   return cards.filter(
     (c) =>
@@ -422,7 +530,7 @@ export function liveChildren(parentId: string, cards: readonly BoardCard[]): Boa
 }
 
 /**
- * 未结算的子卡（结项硬拦的判据，决策 C/5）。
+ * 未结算的工作项（结项硬拦的判据，决策 C/5）。
  *
  * `closeoutCard`（人拖结项）与 `runBoardProposeCloseout`（会话提议结项）**都**用它，
  * 两条路各查一次：一处少查就等于留了一个绕过口。
@@ -439,20 +547,20 @@ export function unsettledChildren(parentId: string, cards: readonly BoardCard[])
  *
  * 两道门：
  *
- * 1. **子卡必须结算完**（决策 C/5）：还有 `pending` / `doing` 的子卡就不许结。
- *    父卡是分类容器，子卡没做完就结项 = 把没干的工作一起埋了。
+ * 1. **工作项必须结算完**（决策 C/5）：还有 `pending` / `doing` 的工作项就不许结。
+ *    归类是分类容器，工作项没做完就结项 = 把没干的工作一起埋了。
  * 2. **结项条件要齐**（#51 起与 `board_get` 缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`）：
  *    决策 ≥ 1、验收 ≥ 1、提交 ≥ 1、至少一条 `result === 'pass'` 的验收、且 `build` / `cr` / `verify`
  *    三个阶段里程碑各至少一条。缺哪样说哪样，不做「留痕不完整」这种笼统话。
  *
  * ## 四条豁免（**别过度**）
  *
- * - **父卡豁免结项条件**：有子卡的卡是容器，它的账在子卡上。#1 这类父卡自己没有提交，
+ * - **归类豁免结项条件**：有工作项的卡是容器，它的账在工作项上。#1 这类归类自己没有提交，
  *   若照拦就永远结不了项。
  * - **`dropped` 卡豁免结项条件**：`dropped`（决定不做）的结项理由就是「不做」，本来就不产生提交，
  *   强制提交等于让「不做」这件事永远结不了项。
  * - **回收站卡豁免结项条件**：已丢弃的卡不参与结项条件检查（写入口会先拒掉它，这里只保持口径一致）。
- * - **单张卡不要求子项**：没有子卡不是缺陷，是形态。
+ * - **单张卡不要求工作项**：没有工作项不是缺陷，是形态。
  *
  * 返回的是「能不能结」+ 一句人话原因，不写盘、不判列（列与结项态由调用方先判——
  * 一张已经结项的卡该说的是「已经结项过」，不是「缺结项条件」；归类卡的列豁免也在调用方）。
@@ -470,11 +578,11 @@ export function closeoutGate(
   | { ok: true }
   | { ok: false; message: string } {
   /*
-   * 先判「是不是容器」：**按有效 cardType**（#57），不再只看子卡数。
+   * 先判「是不是容器」：**按有效 cardType**（#57），不再只看工作项数。
    *
-   * `cardType` 缺失（老数据）时才回退到「有没有子卡」推导——这是「旧数据兼容读取」那一条：
-   * 老的父卡没有 cardType，若硬按 item 判，它们的留痕豁免会消失、结项当场被拦（回归）。
-   * 显式标了 cardType 的卡以 cardType 为准，不会再因「子卡被移走」而身份漂移。
+   * `cardType` 缺失（老数据）时才回退到「有没有工作项」推导——这是「旧数据兼容读取」那一条：
+   * 老的归类没有 cardType，若硬按 item 判，它们的留痕豁免会消失、结项当场被拦（回归）。
+   * 显式标了 cardType 的卡以 cardType 为准，不会再因「工作项被移走」而身份漂移。
    * 判法在 `shared/board-protocol.ts` 的 `effectiveCardType`，与 `board_get` / `board-target` 共用一份；
    * 豁免（归类 / dropped / 回收站）整段收进 `board-gates.ts` 的 `closeoutGateExempt`，
    * `board_get` 的缺口提示（`gapTail`）也调它——两处不再各判各的。
@@ -497,7 +605,7 @@ export function closeoutGate(
           `还缺 ${gaps.length} 项结项条件，不能结项：${labels.join('、')}。` +
           `缺口：${gaps.map((g) => g.detail).join('；')}。` +
           `结项前补齐——${fixes.join('、')}。` +
-          `人在看板上被这句拦住时，点「结项」打开结项会话，由会话里的 AI 补齐留痕后再确认入库。`
+          `按缺口补完留痕后，再调 board_propose_closeout 推一次结项卡（用户点「确认入库」才真正结项）；不要叫用户去板子上手动点结项。`
       }
     }
   }
@@ -510,7 +618,7 @@ export function closeoutGate(
     return {
       ok: false,
       message:
-        `还有 ${unfinished.length} 张子卡未完成（${seqs}${unfinished.length > 5 ? ' 等' : ''}），` +
+        `还有 ${unfinished.length} 张工作项未完成（${seqs}${unfinished.length > 5 ? ' 等' : ''}），` +
         `先把它们做到 done 或标 dropped 再结项。`
     }
   }

@@ -87,7 +87,7 @@ function shorten(s: string, max: number): string {
  * 模块的**短形式**：只留最后一段路径（`main/services/tools.ts` → `tools.ts`）。
  *
  * 主行给个能认出「这条决策落在哪个文件」的标识就够了；完整 scope（有的写得像
- * `apps/desktop/src/main/services/tools.ts runBoardCreate（子卡分支）`，40+ 字）
+ * `apps/desktop/src/main/services/tools.ts runBoardCreate（工作项分支）`，40+ 字）
  * 会在主行折两行，把每条决策撑成一大坨——它现在在折叠区里原样保留。
  */
 function shortScope(scope: string): string {

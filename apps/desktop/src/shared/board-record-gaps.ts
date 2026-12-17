@@ -32,9 +32,9 @@ import { BOARD_COLUMN_LABEL, type BoardCard, type BoardColumn } from './board-pr
  *
  * ## 已知边界
  *
- * - **父卡（有子卡的容器）识别不了**：那需要 `cards[]` 才能看出「谁有子卡」，而本函数
- *   只拿单张卡。父卡自己的账在子卡上（`closeoutGate` 对此有豁免），所以投放点要在调用前
- *   用 `childrenOf` 之类的判断把父卡剔掉，否则父卡会报一串假缺口。这条留给 S2 投放点处理。
+ * - **归类（有工作项的容器）识别不了**：那需要 `cards[]` 才能看出「谁有工作项」，而本函数
+ *   只拿单张卡。归类自己的账在工作项上（`closeoutGate` 对此有豁免），所以投放点要在调用前
+ *   用 `childrenOf` 之类的判断把归类剔掉，否则归类会报一串假缺口。这条留给 S2 投放点处理。
  * - 草稿卡（`draft`）照常参与判定：草稿被推到「方案确认」却不带决策，本身就是缺口。
  */
 
@@ -73,6 +73,10 @@ export type RecordGapKind =
   | 'no-commit'
   /** 列与留痕不匹配（如已有验收 / 提交却还停在 clarify） */
   | 'column-mismatch'
+  /** 描述比最近留痕还旧（概览没跟上这件事已经推进到哪） (#84) */
+  | 'description-stale'
+  /** 有已确认的决策、功能点却还是空的（定了要做的事没落成条目） (#84) */
+  | 'features-empty'
   /** 超过 N 天没有新留痕 */
   | 'stale'
 
@@ -187,7 +191,7 @@ export function cardLastAt(card: BoardCard): number {
  * `behindDays`：整卡比本块晚 ≥ 1 天才算落后（同一天内的先后顺序不值得报）；
  * 落后整天数向下取整、最小 1。
  *
- * 回收站卡与「决定不做」的子卡返回空数组，与 `recordGaps` 保持一致（它们不进看板视图，
+ * 回收站卡与「决定不做」的工作项返回空数组，与 `recordGaps` 保持一致（它们不进看板视图，
  * 报状态只是噪音）。
  */
 export function blockStates(card: BoardCard, now: number): BlockState[] {
@@ -264,6 +268,45 @@ export function recordGaps(card: BoardCard, now: number): RecordGap[] {
     if (commits > 0) parts.push(`${commits} 个提交`)
     if (verifications > 0) parts.push(`${verifications} 条验收`)
     gaps.push({ kind: 'column-mismatch', detail: `卡还停在「${label(card.column)}」，但已有${parts.join('、')}` })
+  }
+
+  /*
+   * **描述落后于留痕**（#84，用户拍板「概览必须随留痕保持最新」）。
+   *
+   * 判据：描述写过（有 `descriptionUpdatedAt`）且比「最近一条留痕」还早 `DESC_LAG_MS` 以上。
+   *  - 拿 `descriptionUpdatedAt` 而不是 `updatedAt`：后者任何写入都刷，永远「刚更新过」；
+   *  - 老卡没有 `descriptionUpdatedAt` → **不报**（不知道它旧不旧，报出来是满屏噪音）；
+   *  - 留 1 天缓冲：同一次操作里「先改描述、再挂提交」的时间差不该被算成落后。
+   * 「最近留痕」只数会改变结论的块（决策 / 里程碑 / 验收 / 评论 / 提交），不含描述自己。
+   */
+  if (card.descriptionUpdatedAt) {
+    const descAt = Date.parse(card.descriptionUpdatedAt)
+    const lastRecord = Math.max(
+      0,
+      ...(card.decisions ?? []).map((d) => d.createdAt ?? 0),
+      ...(card.milestones ?? []).map((m) => m.at ?? 0),
+      ...(card.verifications ?? []).map((v) => v.createdAt ?? 0),
+      ...(card.comments ?? []).map((cm) => cm.createdAt ?? 0),
+      ...(card.commits ?? []).map((k) => k.at ?? 0)
+    )
+    if (!Number.isNaN(descAt) && lastRecord - descAt > DAY_MS) {
+      const lag = Math.floor((lastRecord - descAt) / DAY_MS)
+      gaps.push({
+        kind: 'description-stale',
+        detail: `描述是 ${lag} 天前的版本，之后卡上又进了留痕（决策 / 里程碑 / 验收 / 评论 / 提交）`
+      })
+    }
+  }
+
+  /*
+   * **决策没落成功能点**（#84）：已经确认了「要做什么」，功能点却一条都没有。
+   * 用户原话「决策最后不是要落实到功能点上面吗？」——决策是结论，功能点是可勾的条目，
+   * 只留在决策里等于「定了但没人做」，所以这是缺口而不是风格问题。
+   * 只数 `confirmed`：待确认 / 已驳回的决策不构成「要做」。
+   */
+  const confirmed = (card.decisions ?? []).filter((d) => d.status === 'confirmed').length
+  if (confirmed > 0 && (card.features ?? []).length === 0) {
+    gaps.push({ kind: 'features-empty', detail: `已有 ${confirmed} 条已确认的决策，功能点还是空的` })
   }
 
   /*

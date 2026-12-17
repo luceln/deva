@@ -27,8 +27,8 @@ import { allCards, DEFAULT_PROJECT_ID, getCard, isClosed, isDiscarded } from './
 /**
  * 有效 cardType：**与 `board_get` / `closeoutGate` 同一个函数**（`shared/board-protocol.ts`）。
  *
- * 曾经这里写「缺省按 item」，而 `board_get` 对老父卡按「有子卡 = 归类」显示，两边打架：
- * 模型照 `board_get` 回传 `category`，这里按 item 比对 → `invalid-target`，那张老父卡写不进去。
+ * 曾经这里写「缺省按 item」，而 `board_get` 对老卡按「有工作项 = 归类」显示，两边打架：
+ * 模型照 `board_get` 回传 `category`，这里按 item 比对 → `invalid-target`，那张老卡写不进去。
  * 现在两处都调 `effectiveCardType(card, hasChildren)`，不会再分叉。
  */
 function cardTypeOf(c: BoardCard): 'category' | 'item' {
@@ -95,7 +95,7 @@ export function assertBoardTarget(target: BoardTargetSnapshot | undefined | null
       return {
         ok: false,
         reason: 'invalid-target',
-        message: `父卡不符：快照是 ${want ?? '（顶层卡）'}，这张卡实际是 ${actual ?? '（顶层卡）'}`
+        message: `归类不符：快照是 ${want ?? '（顶层卡）'}，这张卡实际是 ${actual ?? '（顶层卡）'}`
       }
     }
   }

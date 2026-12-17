@@ -348,7 +348,7 @@ export function BoardCardProps({
 }
 
 /**
- * 指标卡：四个**只读**计数 / 派生数（停滞 / 子项完成 / 决策待确认 / 提交）。
+ * 指标卡：四个**只读**计数 / 派生数（停滞 / 工作项完成 / 决策待确认 / 提交）。
  *
  * ## 为什么单独成块、不和属性表混在一起
  *
@@ -680,10 +680,10 @@ export function BoardCardMetrics({
   const { t } = useI18n()
   return (
     <div className="bd__kpis">
-      {/* **首屏只留「当前列」与必要异常。** 这一排原来有四格（停滞 / 子卡 / 决策 / 提交），
+      {/* **首屏只留「当前列」与必要异常。** 这一排原来有四格（停滞 / 工作项 / 决策 / 提交），
           其中「0/0」「0」这类空读数每张卡都占一格：读者从「有没有事」变成「读四个数」。
           现在：停滞只在真的停滞时出现（不再画一个「—」占位）；
-          子卡没有就说「未拆解」，不写 0/0；决策没有就整格不渲染；
+          工作项没有就说「未拆解」，不写 0/0；决策没有就整格不渲染；
           提交数归「提交」页签（那里本来就有计数），首屏不再重复。 */}
       {staleDays > 0 && (
         <div className="bd__kpi">
@@ -703,7 +703,7 @@ export function BoardCardMetrics({
             <span className="bd__kpi__u">/ {kidsTotal}</span>
           </span>
         ) : (
-          /* 没有子卡不是「完成了 0/0」，是「还没拆」。 */
+          /* 没有工作项不是「完成了 0/0」，是「还没拆」。 */
           <span className="bd__kpi__n is-muted">{t('cf.board.categoryNoKids')}</span>
         )}
       </div>

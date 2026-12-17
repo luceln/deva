@@ -257,7 +257,7 @@ async function runChild(scenario) {
       title: '卡 1',
       from: 'clarify',
       to: 'building',
-      basis: '子卡已开始'
+      basis: '工作项已开始'
     })
     lock()
     const r = M.resolve.resolveReq(SID, 'tu-a', 'advance')
@@ -341,7 +341,7 @@ async function runChild(scenario) {
       title: '卡 1',
       from: 'clarify',
       to: 'building',
-      basis: '子卡已开始'
+      basis: '工作项已开始'
     })
     lock()
     const r = M.resolve.resolveReq(SID, 'tu-h', 'hold')
@@ -385,7 +385,7 @@ async function runChild(scenario) {
     const C2 = 'card-n2'
     const C3 = 'card-n3'
     const C4 = 'card-n4'
-    /* #36 新通道用：一张归类（C5）、两张子卡（C6 / C7）、一张可挂入的独立卡（C8）。 */
+    /* #36 新通道用：一张归类（C5）、两张工作项（C6 / C7）、一张可挂入的独立卡（C8）。 */
     const C5 = 'card-n5'
     const C6 = 'card-n6'
     const C7 = 'card-n7'
@@ -520,7 +520,7 @@ async function runChild(scenario) {
     )
 
     /* ── #36 两条新通道（`taskboard:child-state` / `taskboard:assign-child`）：wake 分档不一刀切 ──
-     * 上面那组 11 条都该 wake:true；这两条里只有「改子卡状态」唤醒，搁置/解冻与改归属只记进队列。
+     * 上面那组 11 条都该 wake:true；这两条里只有「改工作项状态」唤醒，搁置/解冻与改归属只记进队列。
      * 用带 wake 期望的写法单独钉，别混进上面 `one()` 的 wake:true 组里蒙过去。 */
     const oneWake = (label, ch, fn, wake, textRe) => {
       assert(`W ${ch} 已注册`, typeof h.get(ch) === 'function', typeof h.get(ch))
@@ -533,27 +533,27 @@ async function runChild(scenario) {
     }
 
     oneWake(
-      'A12 人改子卡状态',
+      'A12 人改工作项状态',
       'taskboard:child-state',
       () => h.get('taskboard:child-state')(null, { cardId: C6, state: 'doing' }),
       true,
-      /用户把子卡 #6「卡 6」 的状态改成了「进行中」/
+      /用户把工作项 #6「卡 6」 的状态改成了「进行中」/
     )
 
     oneWake(
-      'A13 人搁置子卡',
+      'A13 人搁置工作项',
       'taskboard:child-state',
       () => h.get('taskboard:child-state')(null, { cardId: C7, shelved: true }),
       false,
-      /用户把子卡 #7「卡 7」 搁置了（状态保持不变）/
+      /用户把工作项 #7「卡 7」 搁置了（状态保持不变）/
     )
 
     oneWake(
-      'A14 人解冻子卡',
+      'A14 人解冻工作项',
       'taskboard:child-state',
       () => h.get('taskboard:child-state')(null, { cardId: C7, shelved: false }),
       false,
-      /用户把子卡 #7「卡 7」 解冻了/
+      /用户把工作项 #7「卡 7」 解冻了/
     )
 
     oneWake(
@@ -634,12 +634,12 @@ async function runChild(scenario) {
       'taskboard:child-state',
       setShelved(C7, true),
       false,
-      /用户把子卡 #7「卡 7」 搁置了（状态保持不变）/
+      /用户把工作项 #7「卡 7」 搁置了（状态保持不变）/
     )
     noop('A23 重复搁置（C7 已搁置再搁置）', setShelved(C7, true))
 
     /* 重复解冻：先真解冻一次（对照），再重复解冻（0 条）。 */
-    oneWake('A24 对照：C7 真解冻（真变化）', 'taskboard:child-state', setShelved(C7, false), false, /用户把子卡 #7「卡 7」 解冻了/)
+    oneWake('A24 对照：C7 真解冻（真变化）', 'taskboard:child-state', setShelved(C7, false), false, /用户把工作项 #7「卡 7」 解冻了/)
     noop('A25 重复解冻（C7 已解冻再解冻）', setShelved(C7, false))
 
     /* 独立卡（C8 在 A18 已移出）再传移出：null / 省略 / 空串三种写法都是空操作。 */
@@ -647,7 +647,7 @@ async function runChild(scenario) {
     noop('A27 独立卡移出（省略 parentId）', assign({ cardId: C8 }))
     noop('A28 独立卡移出（parentId 空串）', assign({ cardId: C8, parentId: '' }))
 
-    /* 同父重复挂入：先真挂一次（对照），再挂同一父卡（0 条），且卡上的归属字段一个没变。 */
+    /* 同父重复挂入：先真挂一次（对照），再挂同一归类（0 条），且卡上的归属字段一个没变。 */
     oneWake(
       'A29 对照：C8 真挂到归类 C5（真变化）',
       'taskboard:assign-child',
@@ -855,7 +855,7 @@ function runParent() {
       'taskboard:restore-discarded',
       'taskboard:reopen',
       'taskboard:remove',
-      /* #36 补的两条人工写通道：子卡状态/搁置、改归属 */
+      /* #36 补的两条人工写通道：工作项状态/搁置、改归属 */
       'taskboard:child-state',
       'taskboard:assign-child'
     ]

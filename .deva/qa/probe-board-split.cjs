@@ -699,20 +699,20 @@ const SCENARIOS = {
   },
 
   /**
-   * 子卡状态（`board_child_state` / `setChildState` + `setChildShelved`）：本轮新增的写入口。
+   * 工作项状态（`board_child_state` / `setChildState` + `setChildShelved`）：本轮新增的写入口。
    *
    * 基线树没有这两个函数（记 `absent: true`），理由同 `verifications` 场景。
    *
    * **数据必须在 `build()` 之前落到盘上**：`ensureLoaded` 是模块级一次性，场景里若先
    * `createCard` 再写盘，后面的读只会读内存（历史上踩过 `cache` 两个世界那次同一个坑）。
-   * 所以这里一开始就写 `board.json`（含父卡与一张带 `parentId` 的子卡，id 写死），
-   * 再让 store 读它——这也是「子卡怎么来的」在真机上的唯一形状：`createCard` 目前
-   * **不收 `parentId`**，建子卡的能力还没补，只有手改文件 / 将来补的建卡入口能造出来。
+   * 所以这里一开始就写 `board.json`（含归类与一张带 `parentId` 的工作项，id 写死），
+   * 再让 store 读它——这也是「工作项怎么来的」在真机上的唯一形状：`createCard` 目前
+   * **不收 `parentId`**，建工作项的能力还没补，只有手改文件 / 将来补的建卡入口能造出来。
    *
    * 重点覆盖**搁置与状态的联合判断**（协议要求「集中在一处闸门」）：
    *  - 搁置**不改** `childState`（解冻回到原状态，界面显示「已搁置（原：已完成）」）；
    *  - 已搁置时改状态 → 拒绝；
-   *  - 父卡（无 `parentId`）→ 两个入口都拒。
+   *  - 归类（无 `parentId`）→ 两个入口都拒。
    */
   childState(board) {
     const out = {}
@@ -743,7 +743,7 @@ const SCENARIOS = {
 
     const get = (id) => board.getCard(id)
     out.start = { childState: get('card-child').childState, shelved: typeof get('card-child').shelvedAt === 'number' }
-    /* 子卡能被读到（`normalizeCard` 的白名单没丢 `parentId` / `childState`）。 */
+    /* 工作项能被读到（`normalizeCard` 的白名单没丢 `parentId` / `childState`）。 */
     out.childReadable = Boolean(get('card-child').parentId)
 
     out.toDoing = res(board.setChildState('card-child', 'doing'))
@@ -768,31 +768,31 @@ const SCENARIOS = {
     /* 解冻后能改状态。 */
     out.toDone = res(board.setChildState('card-child', 'done'))
 
-    /* 父卡（无 parentId）→ 两个入口都拒，不能凭空给它一个子卡状态。 */
+    /* 归类（无 parentId）→ 两个入口都拒，不能凭空给它一个工作项状态。 */
     out.parentSetState = res(board.setChildState('card-parent', 'doing'))
     out.parentShelve = res(board.setChildShelved('card-parent', true))
     out.parentUntouched = { childState: get('card-parent').childState ?? null, shelved: typeof get('card-parent').shelvedAt === 'number' }
     /* 坏枚举 / 不存在。 */
     out.badState = res(board.setChildState('card-child', 'nope'))
     out.missing = res(board.setChildState('nope', 'doing'))
-    /* 已结项的子卡同样拦（结项优先）。 */
+    /* 已结项的工作项同样拦（结项优先）。 */
     out.onClosed = res(board.setChildState('card-closed', 'doing'))
     return out
   },
 
   /**
-   * 建子卡（`createCard` 收 `parentId`）：本轮新增的能力，基线树里没有。
+   * 建工作项（`createCard` 收 `parentId`）：本轮新增的能力，基线树里没有。
    *
-   * 为什么和 `childState` 分开一个场景：那个测的是「已有子卡能不能改状态」，
-   * 这个测的是「子卡能不能被建出来」。分开之后，任一环断了都指得出是哪一环。
+   * 为什么和 `childState` 分开一个场景：那个测的是「已有工作项能不能改状态」，
+   * 这个测的是「工作项能不能被建出来」。分开之后，任一环断了都指得出是哪一环。
    *
    * 覆盖：
    *  ① 建成功 + 继承（项目/列）+ `childState` 初始 `pending` + `childOrder` 落在末尾；
-   *  ② 父卡不存在 → `invalid`（不造孤儿子卡）；
-   *  ③ 给子卡再建子卡 → `invalid`（**只准一层**，这条是本轮重点）；
-   *  ④ 父卡已结项 / 在回收站里 → 拒绝；
+   *  ② 归类不存在 → `invalid`（不造孤儿工作项）；
+   *  ③ 给工作项再建工作项 → `invalid`（**只准一层**，这条是本轮重点）；
+   *  ④ 归类已结项 / 在回收站里 → 拒绝；
    *  ⑤ 落盘重载后仍在（走 `persist()`）；
-   *  ⑥ **建出来的子卡能被 `board_child_state` 改**（新能力真正可用的判据）。
+   *  ⑥ **建出来的工作项能被 `board_child_state` 改**（新能力真正可用的判据）。
    */
   createChild(board) {
     const out = {}
@@ -803,20 +803,20 @@ const SCENARIOS = {
     const actor = { id: 'user', name: '用户' }
 
     /*
-     * 父卡必须落在一个**真实存在**的项目里：`createCard` 对不存在的 `projectId` 是 `invalid`
+     * 归类必须落在一个**真实存在**的项目里：`createCard` 对不存在的 `projectId` 是 `invalid`
      * （`board-card.ts` 那条「不造孤儿卡」的守卫），空库上写死 `'default'` 会被拒。
-     * 先建一个项目，再让子卡继承它——这样「继承」这件事才是可观测的（不继承就会掉回别的值）。
+     * 先建一个项目，再让工作项继承它——这样「继承」这件事才是可观测的（不继承就会掉回别的值）。
      */
-    const proj = board.createProject({ name: '子卡项目' }).card
-    const parent = board.createCard({ title: '父卡', kind: 'req', projectId: proj.id, creator: actor }).card
+    const proj = board.createProject({ name: '工作项项目' }).card
+    const parent = board.createCard({ title: '归类', kind: 'req', projectId: proj.id, creator: actor }).card
     out.parentShape = { column: parent.column, projectId: parent.projectId === proj.id, parentId: parent.parentId ?? null }
 
-    /* ① 建第一个子卡。 */
+    /* ① 建第一个工作项。 */
     out.child1 = res(board.createCard({ title: '子项甲', kind: 'req', parentId: parent.id, creator: actor, draft: false }))
     const child1 = [...board.cache.values()].find((c) => c.parentId === parent.id && c.title === '子项甲')
     out.child1Shape = child1
       ? {
-          /* 继承：项目与列跟父卡一致（入参里没给，也不该被入参带偏）。 */
+          /* 继承：项目与列跟归类一致（入参里没给，也不该被入参带偏）。 */
           projectId: child1.projectId,
           column: child1.column,
           parentId: child1.parentId === parent.id,
@@ -825,7 +825,7 @@ const SCENARIOS = {
         }
       : null
 
-    /* ② 第二个子卡：`childOrder` 追加在末尾（第一个之后）。 */
+    /* ② 第二个工作项：`childOrder` 追加在末尾（第一个之后）。 */
     out.child2 = res(board.createCard({ title: '子项乙', kind: 'req', parentId: parent.id, creator: actor, draft: false }))
     const child2 = [...board.cache.values()].find((c) => c.parentId === parent.id && c.title === '子项乙')
     out.child2Order = child2?.childOrder
@@ -833,29 +833,29 @@ const SCENARIOS = {
       ? child2.childOrder > child1.childOrder
       : null
 
-    /* ③ 给子卡再建子卡 → 只准一层。 */
+    /* ③ 给工作项再建工作项 → 只准一层。 */
     out.grandchild = res(board.createCard({ title: '孙项', kind: 'req', parentId: child1?.id ?? 'nope', creator: actor }))
 
-    /* ② 父卡不存在。 */
+    /* ② 归类不存在。 */
     out.missingParent = res(board.createCard({ title: '孤儿', kind: 'req', parentId: 'no-such-card', creator: actor }))
 
-    /* ④ 父卡在回收站里 / 已结项。 */
-    const trashedParent = board.createCard({ title: '要丢的父卡', kind: 'req', creator: actor, draft: false }).card
+    /* ④ 归类在回收站里 / 已结项。 */
+    const trashedParent = board.createCard({ title: '要丢的归类', kind: 'req', creator: actor, draft: false }).card
     board.deleteCard(trashedParent.id, human)
-    out.trashedParent = res(board.createCard({ title: '挂回收站父卡下', kind: 'req', parentId: trashedParent.id, creator: actor }))
-    const closedParent = board.createCard({ title: '要结项的父卡', kind: 'req', creator: actor, draft: false }).card
+    out.trashedParent = res(board.createCard({ title: '挂回收站归类下', kind: 'req', parentId: trashedParent.id, creator: actor }))
+    const closedParent = board.createCard({ title: '要结项的归类', kind: 'req', creator: actor, draft: false }).card
     board.setColumn(closedParent.id, 'planned', true, human)
     board.setColumn(closedParent.id, 'building', true, human)
     board.closeoutCard(closedParent.id, { stable1: 's' })
-    out.closedParent = res(board.createCard({ title: '挂已结项父卡下', kind: 'req', parentId: closedParent.id, creator: actor }))
+    out.closedParent = res(board.createCard({ title: '挂已结项归类下', kind: 'req', parentId: closedParent.id, creator: actor }))
 
-    /* ⑤ 落盘：磁盘上确实有三张子卡关系（父 + 两个子）。 */
+    /* ⑤ 落盘：磁盘上确实有三张工作项关系（父 + 两个子）。 */
     const onDisk = JSON.parse(fs.readFileSync(path.join(process.env.DEVA_HOME, 'board.json'), 'utf8'))
     out.onDiskChildren = onDisk.cards
       .filter((c) => c.parentId === parent.id)
       .map((c) => ({ title: c.title, childState: c.childState, childOrder: c.childOrder }))
 
-    /* ⑥ 建出来的子卡要能被 `board_child_state` 改（新能力真正可用）。 */
+    /* ⑥ 建出来的工作项要能被 `board_child_state` 改（新能力真正可用）。 */
     const canState = typeof board.setChildState === 'function'
     out.canChangeState = canState
     if (canState && child1) {
@@ -1160,7 +1160,7 @@ function compare(aFile, bFile) {
  *  - 条数 / 结果 / 历史 → 验收模型（用例维度）走对没有；
  *  - 落盘 → 是不是只在内存里改了；
  *  - 广播次数 → `persist()` 之后 `emitChanged()` 发没发（界面靠它刷新）；
- *  - 拒绝原因 → 闸门还在不在（已结项 / 回收站 / 非子卡 / 搁置中）。
+ *  - 拒绝原因 → 闸门还在不在（已结项 / 回收站 / 非工作项 / 搁置中）。
  */
 function checkNewAbility(c, got) {
   const miss = []
@@ -1193,30 +1193,30 @@ function checkNewAbility(c, got) {
     /* 广播**恰好一次**：0 说明 emitChanged 没发（界面不刷新），>1 说明一次写发了多次。 */
     eq(got.broadcastForFirstWrite, 1, '一次写入的广播次数')
   } else if (c === 'createChild') {
-    /* 父卡默认落在 clarify；子卡必须继承它，而不是自己被入参带偏。 */
-    eq(got.parentShape, { column: 'clarify', projectId: true, parentId: null }, '父卡形状')
-    eq(got.child1?.ok, true, '建第一个子卡')
-    eq(got.child1Shape?.parentId, true, '子卡的 parentId 指向父卡')
+    /* 归类默认落在 clarify；工作项必须继承它，而不是自己被入参带偏。 */
+    eq(got.parentShape, { column: 'clarify', projectId: true, parentId: null }, '归类形状')
+    eq(got.child1?.ok, true, '建第一个工作项')
+    eq(got.child1Shape?.parentId, true, '工作项的 parentId 指向归类')
     /*
-     * 子卡继承的是**父卡的项目**。`projectId` 是 uuid、被 scrub 压成 `UUID`，所以判据只能是
+     * 工作项继承的是**归类的项目**。`projectId` 是 uuid、被 scrub 压成 `UUID`，所以判据只能是
      * 「它是 uuid 形态」而不是具体值；再加一条「不是 default」——空库上没有任何卡带 `projectId`，
-     * 若子卡没继承，磁盘上就会是这个键缺省（与 `projectId` 不补默认值的口径一致）。
+     * 若工作项没继承，磁盘上就会是这个键缺省（与 `projectId` 不补默认值的口径一致）。
      */
-    eq(got.child1Shape?.projectId, 'UUID', '继承父卡项目（是 uuid，不是 default）')
-    eq(got.child1Shape?.column, 'clarify', '继承父卡列')
-    eq(got.child1Shape?.childState, 'pending', '子卡初始状态 pending')
-    eq(typeof got.child1Shape?.childOrder, 'number', '子卡有 childOrder')
-    eq(got.child2?.ok, true, '建第二个子卡')
+    eq(got.child1Shape?.projectId, 'UUID', '继承归类项目（是 uuid，不是 default）')
+    eq(got.child1Shape?.column, 'clarify', '继承归类列')
+    eq(got.child1Shape?.childState, 'pending', '工作项初始状态 pending')
+    eq(typeof got.child1Shape?.childOrder, 'number', '工作项有 childOrder')
+    eq(got.child2?.ok, true, '建第二个工作项')
     eq(got.orderSequential, true, 'childOrder 追加在末尾（后者大于前者）')
     /* 只准一层：这条是反向验证要打的那个点。 */
-    eq(got.grandchild?.ok, false, '子卡不许再有子卡')
+    eq(got.grandchild?.ok, false, '工作项不许再有工作项')
     eq(got.grandchild?.reason, 'invalid', '只准一层 → invalid')
-    eq(got.missingParent?.reason, 'invalid', '父卡不存在 → invalid')
-    eq(got.trashedParent?.reason, 'invalid', '父卡在回收站里 → 拒绝')
-    eq(got.closedParent?.reason, 'invalid', '父卡已结项 → 拒绝')
-    eq(got.onDiskChildren, [{ title: '子项甲', childState: 'pending', childOrder: 1 }, { title: '子项乙', childState: 'pending', childOrder: 2 }], '落盘的两张子卡')
+    eq(got.missingParent?.reason, 'invalid', '归类不存在 → invalid')
+    eq(got.trashedParent?.reason, 'invalid', '归类在回收站里 → 拒绝')
+    eq(got.closedParent?.reason, 'invalid', '归类已结项 → 拒绝')
+    eq(got.onDiskChildren, [{ title: '子项甲', childState: 'pending', childOrder: 1 }, { title: '子项乙', childState: 'pending', childOrder: 2 }], '落盘的两张工作项')
     eq(got.canChangeState, true, 'board_child_state 可用')
-    eq(got.changeState?.ok, true, '新建的子卡能被 board_child_state 改')
+    eq(got.changeState?.ok, true, '新建的工作项能被 board_child_state 改')
     eq(got.stateAfter, 'doing', '改完状态是 doing')
   } else if (c === 'milestones') {
     eq(got.first?.ok, true, '首写成功')
@@ -1239,7 +1239,7 @@ function checkNewAbility(c, got) {
     eq(got.onTrashed?.reason, 'invalid', '回收站里的卡不能回刷')
   } else if (c === 'childState') {
     eq(got.start, { childState: 'pending', shelved: false }, '起始状态')
-    eq(got.childReadable, true, '子卡能被读到（parentId 没被白名单丢掉）')
+    eq(got.childReadable, true, '工作项能被读到（parentId 没被白名单丢掉）')
     eq(got.afterDoing, 'doing', '改状态')
     eq(got.onDiskState, 'doing', '状态落盘')
     /* 搁置**不动** childState（协议硬要求）。 */
@@ -1249,12 +1249,12 @@ function checkNewAbility(c, got) {
     eq(got.shelvedAtStable, true, '重复搁置不刷新时间戳')
     eq(got.afterUnshelve, { childState: 'doing', shelved: false }, '解冻后回到原状态')
     eq(got.toDone.ok, true, '解冻后能改状态')
-    eq(got.parentSetState.reason, 'invalid', '父卡不能设子卡状态')
-    eq(got.parentShelve.reason, 'invalid', '父卡不能搁置')
-    eq(got.parentUntouched, { childState: null, shelved: false }, '父卡被拒后没多出字段')
+    eq(got.parentSetState.reason, 'invalid', '归类不能设工作项状态')
+    eq(got.parentShelve.reason, 'invalid', '归类不能搁置')
+    eq(got.parentUntouched, { childState: null, shelved: false }, '归类被拒后没多出字段')
     eq(got.badState.reason, 'invalid', '坏枚举被拒')
     eq(got.missing.reason, 'not-found', '不存在的卡')
-    eq(got.onClosed.reason, 'invalid', '已结项的子卡不能改')
+    eq(got.onClosed.reason, 'invalid', '已结项的工作项不能改')
   }
   return miss
 }

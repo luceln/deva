@@ -1,12 +1,12 @@
 /**
  * 归类详情：**固定身份顶栏 + 固定页签导航 + 当前内容单独滚动**。
  *
- * 归类不是「少了几个字段的需求」：它自己不进四阶段流转，价值在于组织子卡与汇总进度。
- * 身份顶栏（返回 / 序号 / 进度 / 添加子卡）与归类标题、标签保持常驻；
- * 页签顺序为「子卡 / 概览 / 决策 / 动态 / 评论」：
- * - 子卡：列表 / 阶段轨道，是归类的主要组织视图；
+ * 归类不是「少了几个字段的需求」：它自己不进四阶段流转，价值在于组织工作项与汇总进度。
+ * 身份顶栏（返回 / 序号 / 进度 / 添加工作项）与归类标题、标签保持常驻；
+ * 页签顺序为「工作项 / 概览 / 决策 / 动态 / 评论」：
+ * - 工作项：列表 / 阶段轨道，是归类的主要组织视图；
  * - 概览：归类描述与派生进度；
- * - 决策 / 动态 / 评论：直接显示对应记录，不再排在子卡列表之后。
+ * - 决策 / 动态 / 评论：直接显示对应记录，不再排在工作项列表之后。
  *
  * 页签栏固定在顶栏下方，`.bd__dtabs` 只滚当前页签面板；空归类与长列表都不会把记录入口推到页面底部。
  */
@@ -31,7 +31,7 @@ import type { BoardCardFull } from './board-api'
 
 type KidView = 'list' | 'rail'
 
-/** 子卡功能点进度：与 BoardCardFeatures 同算法（done + dropped 算已了结）。没有功能点返回 null。 */
+/** 工作项功能点进度：与 BoardCardFeatures 同算法（done + dropped 算已了结）。没有功能点返回 null。 */
 function kidFeatureProgress(kid: BoardCardFull): { settled: number; total: number; pct: number } | null {
   const features = kid.features ?? []
   if (features.length === 0) return null
@@ -69,7 +69,7 @@ export function BoardCategoryDetail({
   projectName?: string
   kids: BoardCardFull[]
   onOpenKid: (id: string) => void
-  /** 子卡行内改状态 / 搁置。归档只读态不传，此时行内不渲染动作。 */
+  /** 工作项行内改状态 / 搁置。归档只读态不传，此时行内不渲染动作。 */
   onSetKidState?: (id: string, state: BoardKidState) => void
   onSetKidShelved?: (id: string, shelved: boolean) => void
   tab: BoardCardTab
@@ -170,7 +170,7 @@ export function BoardCategoryDetail({
     )
   }
 
-  /** 子卡状态词；搁置时显示「已搁置」，原状态放悬停。与 `ChildRow` 同一口径。 */
+  /** 工作项状态词；搁置时显示「已搁置」，原状态放悬停。与 `ChildRow` 同一口径。 */
   function kidStateText(kid: BoardCardFull): { text: string; hint?: string } {
     const s = (kid.childState ?? 'pending') as BoardKidState
     const stateText = t(KID_STATE_KEY[s])
@@ -180,7 +180,7 @@ export function BoardCategoryDetail({
     return { text: stateText }
   }
 
-  /** 子卡页签：列表 / 阶段轨道切换。 */
+  /** 工作项页签：列表 / 阶段轨道切换。 */
   function renderKidsPane(): React.ReactNode {
     return (
       <section className="bd-catd__kids" aria-labelledby="bd-catd-kids-title">

@@ -175,7 +175,7 @@ async function main() {
     })
     chk(renamed !== null, '#16 那张卡有一张聚合卡（改名没让它分裂出去）', JSON.stringify(renamed))
     chk(renamed?.rows === 3, '改名前后提的 3 条都收在同一张卡里', `rows=${renamed?.rows}`)
-    chk(!!renamed && /子卡列表每行显示卡号/.test(renamed.head) && !/待定/.test(renamed.head), '卡头显示改名后的新标题（不是旧快照「待定」）', renamed?.head ?? '')
+    chk(!!renamed && /工作项列表每行显示卡号/.test(renamed.head) && !/待定/.test(renamed.head), '卡头显示改名后的新标题（不是旧快照「待定」）', renamed?.head ?? '')
     await page.screenshot({ path: path.join(OUT, 'real-expanded.png'), fullPage: false })
 
     console.log('\n--- 3. 溢出（多宽度）---')

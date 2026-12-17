@@ -56,7 +56,7 @@ import { COMMIT_MANY } from './board-commits-many'
    就会出现「mock 允许拖、界面里那张卡不在任何列」这种对不上的现象。 */
 import { hasChildren } from '../redesign/board-shared'
 import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
-import type { BoardCardCheck, BoardTestGateState } from '../../../shared/board-protocol'
+import type { BoardCardCheck, BoardQueueState, BoardTestGateState } from '../../../shared/board-protocol'
 /* #77 · A9：结项准入与推进门的判定在 `shared/board-gates.ts`（主进程同一份），不再在 mock 里照抄。
    拒绝文案要求与主进程逐字一致，共用同一份才不会再漂。 */
 import {
@@ -95,7 +95,14 @@ import type {
  * `sess_preview_1` 的演示草稿卡，用来验「胶囊出现 → 点开确认窗 → 转正 + 入 claims」。
  * 从 v6 ↑ v7，让旧 v6 快照自动失效、回落到含这张草稿卡的新种子。旧 v6 还含 `card_req_7` 的认领。
  */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v17'
+/* 17 ↑ 18（Deva-78）：种子加了 `board-groups.ts` 那一批（10 个归类 + 59 张工作项 + 1 张无归类，
+   全部由 `sess_preview_1` 认领），另把 `card_req_scope` 挂到 `card_cat_101` 下。
+    18 ↑ 19：`card_req_scope` 的 `lastActiveAt` 提到 `NOW - H`（「当前卡」改按它选，见 `RequirementBar.tsx`）。
+   19 ↑ 20：认领收窄——`sess_preview_1` 只剩 5 张（3 在办 + 1 待澄清 + 1 结项，另加草稿 #26），
+   其余 54 张 + `card_free_1` 改挂 `sess_preview_2`（会话多卡并行：在办 3 / 共 6）。
+   顺手把 `BOARD_STORAGE_VERSION` 与 key 统一成 20（之前 key 是 v19、常量还停在 18，靠 `v !== 18` 回落）。
+   不升的话 5173 里遗留的旧快照会把旧认领关系挡回来。 */
+const BOARD_STORAGE_KEY = 'deva:board-mock:v20'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
  *  本轮从 12 ↑ 13（#36 第十四批收尾）：`card_req_7`（归类）描述里那段 Markdown 任务列表挪到
  *  `card_req_scope`（#92）—— 归类已经没有功能点页签，描述里再挂着四个勾选框，会被读成
@@ -104,7 +111,7 @@ const BOARD_STORAGE_KEY = 'deva:board-mock:v17'
  *  上一轮 11 ↑ 12：种子给**每一张卡**补了 `cardType`（有子卡的三张是 `'category'`，其余
  *  `'item'`），另加一张无子卡的空归类 `card_req_95`。旧快照里没有 `cardType`，界面按 `'item'`
  *  处理 —— 于是 #7 / #9 / #24 会同时出现在左栏归类组和列里，看着像「归类又混进列了」。 */
-const BOARD_STORAGE_VERSION = 17
+const BOARD_STORAGE_VERSION = 20
 
 /* 15 ↑ 16（#58）：种子给 4 张卡补了 `testCommand` / `testCheck`（#11 通过、#13 失败带输出尾部、
    #17 stale-head、#92 stale-command），不升的话旧快照里没有这几个字段，测试命令区不出现。
@@ -526,6 +533,26 @@ function createMockApi(): Record<string, unknown> {
   let boardCards: Array<Record<string, unknown>> =
     persisted?.cards ?? seedBoardCards(demoCardId, manyCommitsCardId)
   const boardSubs = new Set<() => void>()
+  /*
+   * 队列状态订阅（预览态）：真机走主进程 `board-comments-queue.ts` 的 60ms 合批广播
+   * （`taskboard:queue-changed`，载荷与 `queueState()` 同形）→ preload 的 `board.onQueueChanged`。
+   * 预览里队列不会自己变，`board.__previewQueueChanged(entries?)` 改快照并推一次，
+   * 用来验「订阅之后靠推送更新，不用等 5 秒轮询」。`queueState()` 与推送读同一份快照。
+   */
+  const queueSubs = new Set<(s: BoardQueueState) => void>()
+  const seedQueueSnapshot = (): BoardQueueState => ({
+    entries: [
+      { sessionId: 'sess_preview_1', cardId: 'card_req_7', comments: 1, dueAt: Date.now() + 600000 },
+      /* 30 秒前已到期：远超 `STUCK_GRACE_MS`（5 秒）→ 稳定判红，又不会让「已等 N 分钟」看起来夸张。 */
+      { sessionId: 'sess_preview_1', cardId: 'card_req_scope', comments: 2, dueAt: STUCK_SEED_AT }
+    ]
+  })
+  let queueSnapshot: BoardQueueState = seedQueueSnapshot()
+  const pushQueueChanged = (next?: BoardQueueState): BoardQueueState => {
+    queueSnapshot = next ?? seedQueueSnapshot()
+    queueSubs.forEach((f) => f(queueSnapshot))
+    return queueSnapshot
+  }
   /* 会话事件订阅：预览态复刻主进程 `chat:event` 广播。当前只服务「结项卡重新分析」的两段演出
      （① 打回分析中 ② 重跑完成回填），其余场景仍无推送。 */
   const chatEventSubs = new Set<(payload: { sessionId: string; event: unknown }) => void>()
@@ -1294,7 +1321,7 @@ function createMockApi(): Record<string, unknown> {
         sessionId: string,
         toolUseId: string,
         decision: string,
-        _payload?: { groups?: Record<string, string[]>; target?: string }
+        _payload?: { groups?: Record<string, string[]>; target?: string; reason?: string }
       ) => {
         /* 「重新分析」：复刻主进程两段演出，让「分析中 → 回填」在预览里真能看到。
            ① 立刻 emit `card_resolved: pending`（store 据此把同块四组清空 → 转「分析中」）；
@@ -1366,28 +1393,66 @@ function createMockApi(): Record<string, unknown> {
               message: `#${String(card.seq)}「${String(card.title)}」已被改动（现在在「${nowLabel}」，提议时在「${wasLabel}」），没有推进，请重新看`
             })
           }
+          /* 目标列：任意与起始列不同的工作流列都接受（含更早的列 = 回退）；同列 / 非链上列被拒。
+             与 `main/services/req-resolve.ts` 的 resolveAdvance 同口径。 */
           let target = String(reqAdvanceBlock.to)
           if (_payload?.target !== undefined) {
             const fromIdx = BOARD_COLUMN_ORDER.indexOf(String(reqAdvanceBlock.from) as never)
             const toIdx = BOARD_COLUMN_ORDER.indexOf(String(_payload.target) as never)
-            if (toIdx < 0 || fromIdx < 0 || toIdx <= fromIdx) {
+            if (toIdx < 0 || fromIdx < 0 || toIdx === fromIdx) {
+              reqAdvanceBlock.status = 'held'
               const wasLabel = COLUMN_LABEL[String(reqAdvanceBlock.from)] ?? String(reqAdvanceBlock.from)
               return Promise.resolve({
                 ok: false as const,
                 error: 'invalid',
-                message: `目标列「${String(_payload.target)}」不在提议起始列「${wasLabel}」之后，没有推进`
+                message: `目标列「${String(_payload.target)}」不可用：它不是合法的列，或与提议起始列「${wasLabel}」相同，没有移动`
               })
             }
             target = String(_payload.target)
           }
-          const adv = advanceCardMock(cardId, target, false, false, String(reqAdvanceBlock.basis ?? ''))
-          if (!adv.ok) {
-            reqAdvanceBlock.status = 'held'
-            return Promise.resolve({
-              ok: false as const,
-              error: adv.reason ?? 'invalid',
-              message: adv.message
+          const fromIdxNow = BOARD_COLUMN_ORDER.indexOf(String(reqAdvanceBlock.from) as never)
+          const forward = BOARD_COLUMN_ORDER.indexOf(target as never) > fromIdxNow
+          if (forward) {
+            const adv = advanceCardMock(cardId, target, false, false, String(reqAdvanceBlock.basis ?? ''))
+            if (!adv.ok) {
+              reqAdvanceBlock.status = 'held'
+              return Promise.resolve({
+                ok: false as const,
+                error: adv.reason ?? 'invalid',
+                message: adv.message
+              })
+            }
+          } else {
+            /* 回退：走既有换列写入（`applyColumnMove`，不过推进门），成功后追加一条 rollback 留痕评论
+               （正文与主进程 `backNote` 逐字一致：说了原因原样记下，没说让 AI 先问用户）。 */
+            const backReason = typeof _payload?.reason === 'string' ? _payload.reason.trim() : ''
+            const moved = applyColumnMove(cardId, target, false)
+            if (!moved.ok) {
+              reqAdvanceBlock.status = 'held'
+              return Promise.resolve({
+                ok: false as const,
+                error: moved.reason ?? 'invalid',
+                message: moved.message
+              })
+            }
+            const fromLabel = COLUMN_LABEL[String(reqAdvanceBlock.from)] ?? String(reqAdvanceBlock.from)
+            const toLabel = COLUMN_LABEL[target] ?? target
+            const body = backReason
+              ? `**确认回退**：用户把这张卡从「${fromLabel}」退回「${toLabel}」，原因：${backReason}` +
+                `\n请据此重新确认（决策 / 方案 / 需求），不要照旧再推一次。`
+              : `**确认回退**：用户把这张卡从「${fromLabel}」退回「${toLabel}」，未说明原因。` +
+                `\n请先问用户：是决策有问题、方案有问题，还是需求要补充？别直接重推。`
+            const at = Date.now()
+            const comments = ((moved.card.comments as Array<Record<string, unknown>>) ?? []).concat({
+              id: nextMockId('cm_mock'),
+              authorId: 'user',
+              authorName: '本机用户',
+              createdAt: at,
+              body,
+              systemNote: 'rollback'
             })
+            const next = { ...moved.card, comments, updatedAt: at }
+            boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
           }
           reqAdvanceBlock.status = 'done'
           reqAdvanceBlock.to = target
@@ -1519,6 +1584,113 @@ function createMockApi(): Record<string, unknown> {
        * 走真实事件通道（`turn_start` / `done`），store 的 `sessionStates[].streaming` 才会变 ——
        * 直接改渲染层状态就验不到「别的入口也按同一份活动态禁用」这条。
        */
+      /*
+       * **只在预览存在**：演一轮「AI 调 board_move 提出列推进确认卡」的流式回合
+       * （`turn_start` → `tool_call` → `tool_result` 带 `reqproposal` → `done`），走真实 `chat:event` 通道。
+       * 种子照主进程 `fillAdvanceSeed` 同口径填好 `gates`（目标列逐门判定）与 `targets`（> from 的合法目标）——
+       * 验「列推卡第一次渲染就带齐推进门判定与下拉」（先前 store 的 `reqBlockFromSeed` 丢了这两个键，
+       * 流式铸出的卡只有文字，要等重建才长出控件）。
+       * 用法（5173 控制台 / 判据）：`window.deva.chat.__previewAdvanceProposal('sess_preview_1', cardId?, to?)`。
+       */
+      __previewAdvanceProposal: (
+        sessionId: string,
+        cardId?: string,
+        to?: 'clarified' | 'planned' | 'building'
+      ) => {
+        const card =
+          (cardId ? cardById(cardId) : undefined) ??
+          boardCards.find((c) => {
+            const col = BOARD_COLUMN_ORDER.indexOf(String(c.column) as never)
+            return col >= 0 && col < BOARD_COLUMN_ORDER.length - 1
+          })
+        if (!card) return Promise.resolve({ ok: false as const })
+        const from = String(card.column) as 'clarify' | 'clarified' | 'planned' | 'building'
+        const fromIdx = BOARD_COLUMN_ORDER.indexOf(from)
+        const target =
+          to && BOARD_COLUMN_ORDER.indexOf(to) > fromIdx ? to : BOARD_COLUMN_ORDER[fromIdx + 1]
+        if (!target) return Promise.resolve({ ok: false as const })
+        const check = evaluateAdvance(card as never, target)
+        const { targets } = evaluateAdvanceTargets(card as never)
+        const toolUseId = `tu_adv_${Date.now()}`
+        const basis = '演示：推进跨质量门，需要你确认'
+        const seq = Number(card.seq)
+        const title = String(card.title)
+        const seed: Record<string, unknown> = {
+          kind: 'reqadvance',
+          cardId: card.id,
+          seq,
+          title,
+          from,
+          to: target,
+          basis,
+          ...(check.gates.length > 0 ? { gates: check.gates } : {}),
+          ...(targets.length > 0 ? { targets } : {})
+        }
+        /* 同一份也补进 mock 会话消息：流式 `done` 后 store 会以主进程为准重载，重载读的就是这份；
+           不补的话重载后这张卡会被冲掉。 */
+        const list = (messages[sessionId] ??= []) as Array<Record<string, unknown>>
+        list.push({ role: 'user', text: '（预览）推进这张卡', attachments: [] })
+        list.push({
+          role: 'assistant',
+          blocks: [
+            { kind: 'text', text: '这张卡要先过一道推进门，确认一下。' },
+            {
+              kind: 'reqadvance',
+              id: toolUseId,
+              cardId: card.id,
+              seq,
+              title,
+              from,
+              to: target,
+              basis,
+              ...(check.gates.length > 0 ? { gates: check.gates } : {}),
+              ...(targets.length > 0 ? { targets } : {}),
+              status: 'pending'
+            }
+          ]
+        })
+        chatEmit({
+          sessionId,
+          event: { type: 'turn_start', user: { text: '（预览）推进这张卡', attachments: [] } }
+        })
+        window.setTimeout(() => {
+          chatEmit({
+            sessionId,
+            event: {
+              type: 'tool_call',
+              id: toolUseId,
+              name: 'board_move',
+              args: { cardId: card.id, column: target, reason: basis }
+            }
+          })
+          window.setTimeout(() => {
+            chatEmit({
+              sessionId,
+              event: {
+                type: 'tool_result',
+                id: toolUseId,
+                name: 'board_move',
+                summary: '已提出列推进确认卡',
+                isError: false,
+                reqproposal: seed
+              }
+            })
+          }, 30)
+        }, 30)
+        window.setTimeout(() => {
+          chatEmit({ sessionId, event: { type: 'done', stopReason: 'end_turn' } })
+        }, 450)
+        return Promise.resolve({
+          ok: true as const,
+          toolUseId,
+          cardId: card.id,
+          seq,
+          title,
+          from,
+          to: target,
+          targets: targets.map((t) => t.to)
+        })
+      },
       __previewRunning: (sessionId: string, running = true) => {
         if (running) {
           chatEmit({
@@ -2663,19 +2835,25 @@ function createMockApi(): Record<string, unknown> {
        *      挂在**另一张卡**上是必须的：同一张卡在 `mineQueue` 里只能占一项，
        *      挂在 #7 上会把橙点那条盖掉、主流程的「待处理」态就看不到了。
        *
-       * **`dueAt` 必须是模块级的固定时刻，不能在每次调用里现算 `Date.now() - 60000`。**
-       * `BoardClaimBar` 每 5 秒轮询一次，现算会让「已等 N 分钟」随轮询一直往上漂
+       * **`dueAt` 必须是模块级的固定时刻，不能每次调用现算 `Date.now() - 60000`。**
+       * 原先 `BoardClaimBar` 每 5 秒轮询一次，现算会让「已等 N 分钟」随轮询一直往上漂
        * （实测 6 秒内从「已等 1 分钟」跳到「已等 2 分钟」）——真机的 `dueAt` 是入队那一刻的
-       * 死值，不会自己往后走。所以这里用一个在 mock 装载时定下、之后不再变的基准。
+       * 死值，不会自己往后走。所以这里用一个在 mock 装载时定下、之后不再变的基准
+       * （现在改走订阅推送，快照也只在 `__previewQueueChanged` 时整份替换）。
        */
-      queueState: () =>
-        Promise.resolve({
-          entries: [
-            { sessionId: 'sess_preview_1', cardId: 'card_req_7', comments: 1, dueAt: Date.now() + 600000 },
-            /* 1 分钟足够越过 5 秒宽容期，又不会让「已等 N 分钟」那个数看起来夸张。 */
-            { sessionId: 'sess_preview_1', cardId: 'card_req_scope', comments: 2, dueAt: STUCK_SEED_AT }
-          ]
-        }),
+      queueState: () => Promise.resolve({ entries: queueSnapshot.entries.map((e) => ({ ...e })) }),
+      /* 订阅 `taskboard:queue-changed`（照 preload:1611 的签名）：返回取消函数。 */
+      onQueueChanged: (cb: (state: BoardQueueState) => void) => {
+        queueSubs.add(cb)
+        return () => {
+          queueSubs.delete(cb)
+        }
+      },
+      /*
+       * **只在预览存在**：改一份队列快照并推给所有订阅者（省略参数 = 还原种子快照）。
+       * 用法（5173 控制台 / 判据）：`window.deva.board.__previewQueueChanged({ entries: [...] })`。
+       */
+      __previewQueueChanged: (next?: BoardQueueState) => Promise.resolve(pushQueueChanged(next)),
       setSettings: (patch: Record<string, unknown>) => {
         boardSettings = { ...boardSettings, ...patch }
         persist()

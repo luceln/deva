@@ -45,7 +45,7 @@ export interface MergeCard {
   seq: number
   title: string
   column: BoardColumn
-  /** 父卡 id；空串 = 顶层卡。只用于「子卡不单独成行」的归类。 */
+  /** 归类 id；空串 = 顶层卡。只用于「工作项不单独成行」的归类。 */
   parentId: string
   /** 已结项时 = 距结项的天数；未结项 0。 */
   daysAgo: number

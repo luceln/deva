@@ -512,8 +512,16 @@ interface ResolveReqPayload {
    * 与 `shared/chat-protocol.ts` 的 `ChatResolveReqPayload.replace` 同义（协议已定义，此接口是其子集）。
    */
   replace?: boolean
-  /** F 卡（列推进）改选目标列（#51）：必须严格在当前列之后，不传沿用提议的 `to`。 */
-  target?: 'clarified' | 'planned' | 'building'
+  /**
+   * F 卡（列推进）改选目标列（#51）：当前是 AI 推荐列 / 其余列都可选，含比当前列更早的列
+   * （回退）；不传沿用提议的 `to`。与协议 `ChatResolveReqPayload.target` 对齐后删本地收窄。
+   */
+  target?: 'clarify' | 'clarified' | 'planned' | 'building'
+  /**
+   * F 卡（列推进）**真正回退**（选到比当前列更早的列）时用户附的一句原因（可选）。
+   * 主进程落成卡上一条 `rollback` 留痕评论；往前推进忽略本字段（与协议 `ChatResolveReqPayload.reason` 同义）。
+   */
+  reason?: string
 }
 
 interface ChatContextValue {
@@ -1057,6 +1065,15 @@ function reqBlockFromSeed(
       from: seed.from,
       to: seed.to,
       basis: seed.basis,
+      /*
+       * #51 逐门证据与全部合法目标（可改选）**必须跟卡同一份一起铸**：主进程 `fillAdvanceSeed`
+       * 在提议那一刻就算好放进 `tool_result.reqproposal`，`chat-display.ts` 重建也会带上。
+       * 漏了这两个键，流式铸出的卡只有文字（推进门区与下拉都不渲染），等重开 / 重建才「长出」
+       * 已满足与下拉框——就是用户报的「先纯文字、过一会控件才出来」的中间态。
+       * 缺键（旧边车）照旧不补：`...(seed.x ? { x: seed.x } : {})` 与重建同一写法。
+       */
+      ...(seed.gates ? { gates: seed.gates } : {}),
+      ...(seed.targets ? { targets: seed.targets } : {}),
       status: 'pending'
     }
 

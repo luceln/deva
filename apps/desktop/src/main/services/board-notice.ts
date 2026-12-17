@@ -188,6 +188,11 @@ export function textAdvance(card: CardRef, from: BoardColumn, to: BoardColumn): 
   return `用户确认把 ${cardRef(card)} 从「${colLabel(from)}」推进到「${colLabel(to)}」`
 }
 
+/** 「确认推进」卡上用户改选了更早的列（回退）：同样是真变化，但方向朝回走。 */
+export function textAdvanceBack(card: CardRef, from: BoardColumn, to: BoardColumn): string {
+  return `用户确认把 ${cardRef(card)} 从「${colLabel(from)}」退回到「${colLabel(to)}」`
+}
+
 /** 「先不动」：卡片零变化，但用户确实点了一下，AI 需要知道申请还悬着。 */
 export function textAdvanceHold(card: CardRef, column: BoardColumn): string {
   return `用户点了「先不动」，${cardRef(card)} 仍停在「${colLabel(column)}」`
@@ -319,9 +324,9 @@ export function textReopened(card: CardRef): string {
   return `用户重新打开了 ${cardRef(card)}`
 }
 
-/* ── 子卡状态 / 归属（#36 接后端补的两条人工写入口）────────────────────────── */
+/* ── 工作项状态 / 归属（#36 接后端补的两条人工写入口）────────────────────────── */
 
-/** 子卡四态的中文名，与界面（`fork.ts` 的 kidPending / kidDoing / kidDone / kidDropped）同一组词。 */
+/** 工作项四态的中文名，与界面（`fork.ts` 的 kidPending / kidDoing / kidDone / kidDropped）同一组词。 */
 const CHILD_STATE_LABEL: Record<string, string> = {
   pending: '未开始',
   doing: '进行中',
@@ -329,16 +334,16 @@ const CHILD_STATE_LABEL: Record<string, string> = {
   dropped: '已废弃'
 }
 
-/** 人在归类详情页改了子卡状态。 */
+/** 人在归类详情页改了工作项状态。 */
 export function textChildState(card: CardRef, state: string): string {
-  return `用户把子卡 ${cardRef(card)} 的状态改成了「${CHILD_STATE_LABEL[state] ?? state}」`
+  return `用户把工作项 ${cardRef(card)} 的状态改成了「${CHILD_STATE_LABEL[state] ?? state}」`
 }
 
-/** 人搁置 / 解冻了一张子卡（`childState` 一个字都不动，所以文案里明说状态保持不变）。 */
+/** 人搁置 / 解冻了一张工作项（`childState` 一个字都不动，所以文案里明说状态保持不变）。 */
 export function textChildShelved(card: CardRef, shelved: boolean): string {
   return shelved
-    ? `用户把子卡 ${cardRef(card)} 搁置了（状态保持不变）`
-    : `用户把子卡 ${cardRef(card)} 解冻了`
+    ? `用户把工作项 ${cardRef(card)} 搁置了（状态保持不变）`
+    : `用户把工作项 ${cardRef(card)} 解冻了`
 }
 
 /** 人把一张卡挂到某个归类下，或从归类里摘出来（`parent` 为 `null` = 移出）。 */

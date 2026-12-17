@@ -30,6 +30,14 @@
   line-height: 1.55;
 }
 
+/* F 卡回退原因输入（`.cf-input` 压矮，贴合键值行；.cf-input 自带 outline:none 与 focus 光圈，不另写）。 */
+.reqcard__backreason {
+  width: 100%;
+  height: 30px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
 /* 建卡卡里的类型分段控件：`.cf-seg` 自带 `margin-left: auto`（设计成跟在设置行尾部），
    这里的父级是纵向表单字段，得把它拉回来。 */
 .reqcard__seg {
@@ -368,7 +376,7 @@
 .reqbatch__row:first-child {
   border-top: 0;
 }
-/* `min-width: 0` 是修溢出的关键：flex 子项默认 `min-width: auto`（= 内容不可压缩的宽度），
+/* `min-width: 0` 是修溢出的关键：flex 工作项默认 `min-width: auto`（= 内容不可压缩的宽度），
    `flex: none` 更让它既不能缩也不能长，长文本直接把整行撑出卡片右边界（实测 900 宽下超 30px）。
    现在勾选框 + 结论都在这个 label 里，它占满剩余宽度、按内容换行，`stage` 才不会被挤到行首。 */
 .reqbatch__pick {

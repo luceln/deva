@@ -253,7 +253,13 @@ function gateEnabled(
 export function fillAdvanceSeed(seed: ReqProposalSeed, cardId: string): ReqProposalSeed {
   if (seed.kind !== 'reqadvance') return seed
   const c = getCard(cardId)
-  if (!c) return seed
+  /*
+   * 卡读不到（竞态 / 已删）：卡号等信息照旧不改，但两个键仍以空数组占位。
+   * `gates` / `targets` 是**产出方恒带的键**，不是「有才写」的可选键：读方（渲染层铸卡、
+   * 重开重建）不再判 `'gates' in seed`，少一个键就会落回「只有文字」的缺省分支——
+   * 正是用户报的「卡先出文字、过一会控件才长出来」那类中间态。
+   */
+  if (!c) return { ...seed, gates: [], targets: [] }
   const check = evaluateAdvance(c, seed.to)
   const { targets } = evaluateAdvanceTargets(c)
   return {
@@ -261,8 +267,9 @@ export function fillAdvanceSeed(seed: ReqProposalSeed, cardId: string): ReqPropo
     cardId: c.id,
     seq: c.seq,
     title: c.title,
-    ...(check.gates.length > 0 ? { gates: check.gates } : {}),
-    ...(targets.length > 0 ? { targets } : {})
+    /* `check` 与 `targets` 都来自 `shared/board-gates.ts` 的同一套判定，不另算一份。 */
+    gates: check.gates,
+    targets
   }
 }
 

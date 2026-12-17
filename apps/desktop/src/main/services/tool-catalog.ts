@@ -125,7 +125,7 @@ const CATALOG: Record<string, ToolTraits> = {
   /* 结项提议：不写盘、会话内出 G 卡，与 board_propose_create 同档（意图是写，只差人确认）。 */
   board_propose_closeout: { category: 'edit', member: false },
   /*
-   * 验收留痕 / 子卡状态：**AI 专属写入口**（界面只读）。归 edit 与其它写工具同档。
+   * 验收留痕 / 工作项状态：**AI 专属写入口**（界面只读）。归 edit 与其它写工具同档。
    *
    * 为什么 `member: false` 与其它 board 写工具一致：成员会话产出经 `report_to_main` 交回，
    * 由主智能体决定落不落卡。

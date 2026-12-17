@@ -12,6 +12,11 @@
  *
  * 每个场景独立子进程 + 独立 DEVA_HOME —— board-store 是进程级懒加载（`let loaded=false`），
  * 同进程改盘不重读（与 check-req-cards-m2-confirm.cjs 同一理由）。
+ *
+ * F 卡改选目标列（#51）：F-advance（默认推进）/ F-back（回退到更早列 + 原因留痕）/
+ * F-back-noreason（不填原因也能退，留痕提示 AI 先问）/ F-same-target（等于当前列被拒）/
+ * F-forward-less（晚于当前列但比 seed.to 早 = 推得少一点，仍走推进、不留痕）。
+ * 反向注入：`--break=no-back-trace | back-through-gate | allow-same`（onLoad 改 req-resolve.ts）。
  */
 'use strict'
 const fs = require('fs')
@@ -24,6 +29,9 @@ const REPO = path.resolve(QA, '..', '..')
 const SRC_MAIN = path.join(REPO, 'apps', 'desktop', 'src', 'main', 'services')
 const STUB = path.join(QA, 'stub-electron.cjs')
 const MODE = process.argv[2] || ''
+/* 反向注入：主控从 `--break=` 取、经 QA_BREAK 传给每个场景子进程（子进程 argv 只有 --scenario=）。 */
+const BREAK =
+  (process.argv.find((a) => a.startsWith('--break=')) || '').slice('--break='.length) || process.env.QA_BREAK || ''
 
 let pass = 0
 let fail = 0
@@ -52,16 +60,53 @@ const resultParts = (toolUseId) => {
 }
 const resultText = (toolUseId) => { const r = resultParts(toolUseId); return r.length ? r[0].content : '(无)' }
 
-function buildReqResolve() {
+async function buildReqResolve() {
   const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
   const outDir = path.join(QA, 'dist', 'reqresolve')
   fs.mkdirSync(outDir, { recursive: true })
   const out = path.join(outDir, `bundle-${process.pid}.cjs`)
   const entry = path.join(outDir, `entry-${process.pid}.ts`)
   fs.writeFileSync(entry, `export * from ${JSON.stringify(path.join(SRC_MAIN, 'req-resolve'))}\n`)
-  const b = esbuild.buildSync({
+  /*
+   * 反向注入：`esbuild.buildSync` 不支持 plugins，所以这里改用 async `build`。
+   * 一律在 req-resolve.ts 源码上改一个锚点，锚点不在了就抛错（静默不注入会假绿）。
+   */
+  const plugins = []
+  if (BREAK) {
+    plugins.push({
+      name: 'break',
+      setup(b) {
+        b.onLoad({ filter: /req-resolve\.ts$/ }, (a) => {
+          let src = fs.readFileSync(a.path, 'utf8')
+          const must = (from, to) => {
+            if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了：${from}`)
+            src = src.replace(from, to)
+          }
+          if (BREAK === 'no-back-trace') {
+            /* 回退不留痕：空 authorId / body → setColumnWithNote 回落成普通 setColumn。 */
+            must(
+              ': setColumnWithNote(card.id, target, backNote, caller)',
+              ": setColumnWithNote(card.id, target, { authorId: '', authorName: '', body: '' }, caller)"
+            )
+          } else if (BREAK === 'back-through-gate') {
+            /* 回退也拿去套推进门 → 门不满足时被拒。 */
+            must(
+              ': setColumnWithNote(card.id, target, backNote, caller)',
+              ': advanceCard(card.id, target, caller, { reason: seed.basis })'
+            )
+          } else if (BREAK === 'allow-same') {
+            must('toIdx < 0 || fromIdx < 0 || toIdx === fromIdx', 'toIdx < 0 || fromIdx < 0')
+          } else {
+            throw new Error('未知 QA_BREAK=' + BREAK)
+          }
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
+        })
+      }
+    })
+  }
+  const b = await esbuild.build({
     entryPoints: [entry], bundle: true, write: false, platform: 'node', format: 'cjs',
-    target: 'node18', logLevel: 'silent', alias: { electron: STUB }
+    target: 'node18', logLevel: 'silent', alias: { electron: STUB }, plugins
   })
   fs.writeFileSync(out, b.outputFiles[0].text)
   try { fs.unlinkSync(entry) } catch { /* ignore */ }
@@ -107,7 +152,7 @@ const mkCard = (o) => ({
 })
 
 async function runScenario(scen) {
-  const R = buildReqResolve()
+  const R = await buildReqResolve()
   const resolveReq = R.resolveReq
   if (typeof resolveReq !== 'function') throw new Error('resolveReq 未导出')
 
@@ -196,6 +241,78 @@ async function runScenario(scen) {
     eq('F5 done 回灌含「用户确认了推进」', resultText('tu-f').includes('用户确认了推进'), true)
     eq('F6 done 回灌含目标列 clarified 的中文名', resultText('tu-f').includes('澄清确认'), true)
     eq('F7 回灌 isError=false', resultParts('tu-f')[0].isError, false)
+    return
+  }
+
+  if (scen === 'F-back') {
+    /*
+     * 回退到更早的列（用户在列推卡下拉里选了比当前列更早的列）：
+     *  · 卡在 building 且 decisions 为空 —— planned / building 门都不满足，回退**不套门**仍要成功
+     *    （套门就会 invalid，这一条同时证明门只给往前推用）；
+     *  · 留痕走既有 `setColumnWithNote`：一条 systemNote=rollback 评论，带用户填的原因；
+     *  · enteredColumnAt 按既有换列语义重置（停滞天数从今天重新算）；不回刷「推进到」里程碑。
+     */
+    writeHome([mkCard({ id: 'f-card', seq: 1, column: 'building' })],
+      sessionFixture('tu-f', { cardId: 'f-card' }, { status: 'pending', seed: { kind: 'reqadvance', cardId: 'f-card', seq: 1, title: 'T', from: 'building', to: 'planned', basis: '' } }))
+    const r = resolveReq(SESSION, 'tu-f', 'advance', { target: 'clarify', reason: '方向不对，先回到澄清' })
+    eq('B1 回退到更早列 ok（门不满足也能退，回退不套门）', { ok: r.ok }, { ok: true })
+    const c = cardOf('f-card')
+    eq('B2 列变成 clarify', c.column, 'clarify')
+    eq('B3 边车 done 且 seed.to 同步成实际落到的 clarify', { s: readSession().reqproposals['tu-f'].status, to: readSession().reqproposals['tu-f'].seed.to }, { s: 'done', to: 'clarify' })
+    const notes = (c.comments ?? []).filter((x) => x.systemNote === 'rollback')
+    eq('B4 留痕 1 条 systemNote=rollback', notes.length, 1)
+    eq('B5 留痕原样含用户说的原因', notes[0]?.body.includes('原因：方向不对，先回到澄清'), true)
+    eq('B6 留痕写明从哪列退回哪列（待澄清）', notes[0]?.body.includes('从「实现中」退回「待澄清」'), true)
+    eq('B6b 有原因时提示 AI 据此重新确认、不要照旧再推', notes[0]?.body.includes('不要照旧再推一次'), true)
+    eq('B7 留痕是记录型（不挡澄清门）', notes[0]?.blocking, false)
+    eq('B8 enteredColumnAt 按换列语义重置（刷新为 now）', c.enteredColumnAt > 1700000000000, true)
+    eq('B9 dragged 仍 false（用户确认，不是拖动）', c.dragged === true, false)
+    eq('B10 回退不回刷「推进到」里程碑', (c.milestones ?? []).length, 0)
+    eq('B11 回灌含「用户确认了回退」与目标列中文名', resultText('tu-f').includes('用户确认了回退') && resultText('tu-f').includes('待澄清'), true)
+    eq('B12 没有强推/门类系统留痕（回退不伪造 gate）', (c.comments ?? []).some((x) => x.systemNote === 'advance-force'), false)
+    return
+  }
+
+  if (scen === 'F-back-noreason') {
+    /* 不填原因也能退；照样留一条写明「未填原因」。 */
+    writeHome([mkCard({ id: 'f-card', seq: 1, column: 'building' })],
+      sessionFixture('tu-f', { cardId: 'f-card' }, { status: 'pending', seed: { kind: 'reqadvance', cardId: 'f-card', seq: 1, title: 'T', from: 'building', to: 'planned', basis: '' } }))
+    const r = resolveReq(SESSION, 'tu-f', 'advance', { target: 'clarify' })
+    eq('BN1 不填原因也能退', { ok: r.ok }, { ok: true })
+    const c = cardOf('f-card')
+    eq('BN2 列变成 clarify', c.column, 'clarify')
+    const notes = (c.comments ?? []).filter((x) => x.systemNote === 'rollback')
+    eq('BN3 照样留痕 1 条且写明「未说明原因」', notes.length === 1 && notes[0].body.includes('未说明原因'), true)
+    eq('BN4 无原因时提示 AI 先问用户（决策 / 方案 / 需求），别直接重推', notes[0]?.body.includes('请先问用户') && notes[0]?.body.includes('别直接重推'), true)
+    return
+  }
+
+  if (scen === 'F-same-target') {
+    /* 目标列等于当前列（渲染层已从下拉里排除；主进程仍要拒）。 */
+    writeHome([mkCard({ id: 'f-card', seq: 1, column: 'building' })],
+      sessionFixture('tu-f', { cardId: 'f-card' }, { status: 'pending', seed: { kind: 'reqadvance', cardId: 'f-card', seq: 1, title: 'T', from: 'building', to: 'planned', basis: '' } }))
+    const s0 = bizCard(cardOf('f-card'))
+    const r = resolveReq(SESSION, 'tu-f', 'advance', { target: 'building' })
+    eq('ST1 目标列等于当前列 → 被拒 invalid', { ok: r.ok, error: r.error }, { ok: false, error: 'invalid' })
+    eq('ST2 板上零变化（列与评论都没动）', bizCard(cardOf('f-card')), s0)
+    eq('ST3 边车 held', readSession().reqproposals['tu-f'].status, 'held')
+    return
+  }
+
+  if (scen === 'F-forward-less') {
+    /*
+     * 「推得少一点」不是回退：卡在 clarify，AI 原提议 to=planned，用户改选 clarified（仍晚于当前列）。
+     * 走正常向前推进（套门、自动回刷里程碑），**不写回退留痕、不采原因**。
+     */
+    writeHome([mkCard({ id: 'f-card', seq: 1, column: 'clarify' })],
+      sessionFixture('tu-f', { cardId: 'f-card' }, { status: 'pending', seed: { kind: 'reqadvance', cardId: 'f-card', seq: 1, title: 'T', from: 'clarify', to: 'planned', basis: '' } }))
+    const r = resolveReq(SESSION, 'tu-f', 'advance', { target: 'clarified', reason: '向前不该用到原因' })
+    eq('FL1 推得少一点（仍晚于当前列）→ ok', { ok: r.ok }, { ok: true })
+    const c = cardOf('f-card')
+    eq('FL2 列变成 clarified', c.column, 'clarified')
+    eq('FL3 没有 rollback 留痕、也没把 reason 写进任何评论', (c.comments ?? []).length, 0)
+    eq('FL4 回灌说「推进」不说「回退」', resultText('tu-f').includes('用户确认了推进') && !resultText('tu-f').includes('回退'), true)
+    eq('FL5 向前照旧自动回刷「推进到」里程碑', (c.milestones ?? []).some((m) => m.stage === 'clarify'), true)
     return
   }
 
@@ -635,7 +752,7 @@ async function runScenario(scen) {
 }
 
 /* ══════════════════ 主控 ══════════════════ */
-const SCENARIOS = ['C-confirm', 'D-accept', 'D-accept-idempotent', 'D-accept-edit', 'D-accept-cleared', 'D-reject', 'D-reject-dup', 'D-reject-dup-fallback', 'D-accept-keep-old', 'D-accept-take-over', 'D-locate-unique', 'D-old-sidecar-confirmed', 'D-old-sidecar-rejected', 'D-old-sidecar-rejected-noreason', 'D-ambiguous-present', 'D-present-other-status', 'B-edit', 'B-edit-none', 'B-edit-cleared', 'F-advance', 'F-stale', 'C-stale', 'N-noop', 'N-noop-control', 'DUP-propose', 'DUP-b-stale']
+const SCENARIOS = ['C-confirm', 'D-accept', 'D-accept-idempotent', 'D-accept-edit', 'D-accept-cleared', 'D-reject', 'D-reject-dup', 'D-reject-dup-fallback', 'D-accept-keep-old', 'D-accept-take-over', 'D-locate-unique', 'D-old-sidecar-confirmed', 'D-old-sidecar-rejected', 'D-old-sidecar-rejected-noreason', 'D-ambiguous-present', 'D-present-other-status', 'B-edit', 'B-edit-none', 'B-edit-cleared', 'F-advance', 'F-back', 'F-back-noreason', 'F-same-target', 'F-forward-less', 'F-stale', 'C-stale', 'N-noop', 'N-noop-control', 'DUP-propose', 'DUP-b-stale']
 
 function runAll() {
   const rows = []
@@ -644,6 +761,7 @@ function runAll() {
     const home = path.join(root, 'devahome')
     fs.mkdirSync(home, { recursive: true })
     const env = { ...process.env, DEVA_HOME: home, USERPROFILE: path.join(root, 'up'), HOME: path.join(root, 'up'), APPDATA: path.join(root, 'app') }
+    if (BREAK) env.QA_BREAK = BREAK
     for (const k of ['USERPROFILE', 'APPDATA']) fs.mkdirSync(env[k], { recursive: true })
     const child = spawnSync(process.execPath, [__filename, `--scenario=${scen}`], { env, encoding: 'utf8' })
     const out = `${child.stdout ?? ''}${child.stderr ?? ''}`

@@ -839,18 +839,23 @@ export type DisplayBlock =
       title: string
       /** 起始列（含 `clarified`，故比 E 多这一档）。 */
       from: 'clarify' | 'clarified' | 'planned' | 'building'
-      /** 目标列（三处质量门之一）。 */
-      to: 'clarified' | 'planned' | 'building'
+      /**
+       * 目标列。提议时是 AI 选的推进目标；确认时用户可选任意与 `from` 不同的工作流列（含更早的列
+       * = 回退），回退成功后边车种子的 `to` 会同步成实际落到的列，所以这里也含 `clarify`。
+       */
+      to: 'clarify' | 'clarified' | 'planned' | 'building'
       /** 推进依据：AI 给的一句话理由。 */
       basis: string
       /**
-       * 目标列 `to` 的逐门证据（#51）。**可选**：旧 F 卡（本字段加入前存的边车 / 历史消息）没有它，
-       * 界面按缺省不显示证据区。确认时**不拿这份快照当通过依据**，服务层会当场重新评估。
+       * 目标列 `to` 的逐门证据（#51）。**产出方恒带这个键**（主进程 `fillAdvanceSeed` 与
+       * `chat-display.ts` 重建都写它，卡读不到 / 旧边车时给空数组）：流式铸卡与重开重建读同一份，
+       * 卡一出现「已满足 / 缺什么」就在。类型上仍标可选只为兼容旧版本存下的历史消息。
+       * 确认时**不拿这份快照当通过依据**，服务层会当场重新评估。
        */
       gates?: BoardAdvanceGate[]
       /**
-       * 所有 `> from` 合法目标列及其逐门结果（#51），供界面改选目标列。
-       * 可选，旧卡没有；`to` 列的结果与 `gates` 同口径。
+       * 所有 `> from` 合法目标列及其逐门结果（#51），供界面改选目标列。**产出方恒带**（同上）；
+       * 未通过的目标同样在数组里，`ok=false` 且逐门 `missing` 写明缺什么。`to` 列与 `gates` 同口径。
        */
       targets?: BoardAdvanceTarget[]
       /** 终态（`StoredSession.reqproposals` 边车；缺省 = 待确认）。done = 已推进，held = 先不动。 */
@@ -962,9 +967,14 @@ export type ReqProposalSeed =
       seq?: number
       title?: string
       from: 'clarify' | 'clarified' | 'planned' | 'building'
-      to: 'clarified' | 'planned' | 'building'
+      /** 目标列：提议时是 AI 选的推进目标（`> from`）；用户确认改选回退成功后同步成实际落到的列。 */
+      to: 'clarify' | 'clarified' | 'planned' | 'building'
       basis: string
-      /** 提议时刻的逐门证据与所有合法目标（#51，均可选以兼容旧卡；确认时重新评估）。 */
+      /**
+       * 提议时刻的逐门证据与所有合法目标（#51）。**产出方恒带这两个键**（`fillAdvanceSeed`，
+       * 卡读不到时给空数组），渲染层铸卡原样拷进 `DisplayBlock`；标可选只为兼容旧边车。
+       * 确认时重新评估，不拿快照当放行依据。
+       */
       gates?: BoardAdvanceGate[]
       targets?: BoardAdvanceTarget[]
     }
@@ -1134,10 +1144,18 @@ export interface ChatResolveReqPayload {
   replace?: boolean
   /**
    * F 卡（`reqadvance` 确认推进）用户改选的**目标列**（#51）。
-   * 给了就按它推进（必须 `> seed.from` 且属于 `clarified` / `planned` / `building`）；
-   * 不给沿用提议快照的 `seed.to`。确认时服务层一律重新评估证据，不信任提议时的快照。
+   * 接受任意与提议起始列 `seed.from` 不同的工作流列（`clarify` / `clarified` / `planned` /
+   * `building`，含比起始列更早的列 = 回退）；等于起始列或不在四列链上被拒。向前推进时服务层
+   * 一律重新评估逐门证据（不信任提议时的快照），回退不过推进门、按既有退回写入路径落盘。
+   * 不给沿用提议快照的 `seed.to`。
    */
-  target?: 'clarified' | 'planned' | 'building'
+  target?: 'clarify' | 'clarified' | 'planned' | 'building'
+  /**
+   * F 卡（`reqadvance` 确认）用户附的一句**原因**（可选）。回退到更早的列时落成卡上一条系统留痕
+   * 评论（`systemNote: 'rollback'`）——AI 下一轮读卡能看到「人把它退回到哪列、为什么」，不会看到
+   * 门满足就再推一次。不填也能退（留痕写「未填原因」）。向前推进时本字段被忽略（依据沿用种子）。
+   */
+  reason?: string
 }
 
 export type DisplayMessage =

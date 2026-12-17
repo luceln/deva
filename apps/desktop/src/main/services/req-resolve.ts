@@ -81,6 +81,7 @@ import {
   getCard,
   isClosed,
   isDiscarded,
+  setColumnWithNote,
   setDecisionRejectReason,
   setDecisionStatus
 } from './board'
@@ -89,7 +90,14 @@ import { reflowCloseoutToMemory } from './board-closeout-memory'
 import { enqueueNotice } from './background-tasks'
 import { injectResult } from './chat-result-inject'
 import { compacting, proposalWriting, rewinding } from './chat-locks'
-import { queueBoardNotice, textAdvance, textAdvanceHold, textConfirmDraft, textDecision } from './board-notice'
+import {
+  queueBoardNotice,
+  textAdvance,
+  textAdvanceBack,
+  textAdvanceHold,
+  textConfirmDraft,
+  textDecision
+} from './board-notice'
 import { emit } from './chat-state'
 import { type StoredSession, getSession, save as saveProject } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull, type ResolvedModel } from './model-resolve'
@@ -561,7 +569,8 @@ function resolveDecision(
  *
  * `seed.gates` 只是提议时刻的快照，**不能当通过依据**。确认时由 `advanceCard` 对当前卡重新
  * 评估逐列证据，不齐就拒绝、板上零变化、卡回 `held` 并回灌 AI。目标列可被 `payload.target`
- * 改选（必须 `> seed.from`），不传沿用 `seed.to`。
+ * 改选成**任意与起始列不同的工作流列**（含更早的列 = 回退）：向前走上面的推进门，回退按既有
+ * `setColumn` 落盘（门是给推进用的，回退不过门）；不传沿用 `seed.to`。
  */
 function resolveAdvance(
   s: StoredSession,
@@ -616,38 +625,68 @@ function resolveAdvance(
 
   /*
    * 目标列：payload.target 可改选（#51），不传沿用提议快照的 `seed.to`。
-   * 只允许四列链里严格在当前列之后的真列（`cancel` / 回退不走 F 卡）。
+   * **任意与起始列不同的工作流列都接受**（四列链内，含更早的列 = 回退）：用户要能把卡退回更早的列。
+   * 同列不是「移动」、`cancel` 不在链上，都不接受。
    */
-  let target: 'clarified' | 'planned' | 'building' = seed.to
+  let target: 'clarify' | 'clarified' | 'planned' | 'building' = seed.to
   if (payload?.target !== undefined) {
     const fromIdx = BOARD_COLUMN_ORDER.indexOf(seed.from)
     const toIdx = BOARD_COLUMN_ORDER.indexOf(payload.target)
-    if (toIdx < 0 || fromIdx < 0 || toIdx <= fromIdx) {
+    if (toIdx < 0 || fromIdx < 0 || toIdx === fromIdx) {
       return fail(
         s,
         toolUseId,
         'invalid',
-        `目标列「${String(payload.target)}」不在提议起始列「${colLabel(seed.from)}」之后，没有推进`,
+        `目标列「${String(payload.target)}」不可用：它不是合法的列，或与提议起始列「${colLabel(seed.from)}」相同，没有移动`,
         'held',
-        `这次推进没有执行：#${card.seq}「${card.title}」仍在「${colLabel(card.column)}」，因为所选目标列不合法。`
+        `这次操作没有执行：#${card.seq}「${card.title}」仍在「${colLabel(card.column)}」，因为所选目标列不可用。`
       )
     }
     target = payload.target
   }
+  /* 方向（相对卡的当前列；上面的 stale 检查已保证 `card.column === seed.from`）：
+   * `> 当前列` 是向前（推得少一点也算向前，过推进门、无回退留痕）；`< 当前列` 才是回退。 */
+  const forward = BOARD_COLUMN_ORDER.indexOf(target) > BOARD_COLUMN_ORDER.indexOf(seed.from)
+  /* 回退可选原因（`payload.reason`）：不填也能退，留痕里写「未填原因」。向前推进忽略它。 */
+  const backReason = typeof payload?.reason === 'string' ? payload.reason.trim() : ''
   /*
-   * 写入统一走 `advanceCard`（#51）：以 `confirmed` 身份调用不受「AI 往前只能推一格」限制，
-   * 但**逐列硬证据当场重新评估**（不信任 `seed.gates` 快照）。证据不齐 → 整体拒绝目标列、
-   * 板上零变化、卡回 `held` 并回灌 AI。
+   * 写入按方向分流，两条都是既有实现（不新造移动逻辑）：
+   *  · 向前 → `advanceCard`（#51）：以 `confirmed` 身份调用不受「AI 往前只能推一格」限制，
+   *    但**逐列硬证据当场重新评估**（不信任 `seed.gates` 快照）。证据不齐 → 整体拒绝目标列、
+   *    板上零变化、卡回 `held` 并回灌 AI。
+   *  · 回退 → `setColumnWithNote`（既有退回 + 留痕写入）：门是给「往前走」用的，回退不过门、
+   *    也不回刷里程碑（`setColumnWithNote` 只对向前追加里程碑）。留痕写一条系统评论
+   *    （`systemNote: 'rollback'`）：AI 下一轮 `board_get` 读卡能看到「人把它退回到哪、原因是什么」，
+   *    不会看到门满足就再推回来拉锯。`dragged` 由它传 false：这是用户确认，不是拖动。
    */
-  const r = advanceCard(card.id, target, caller, { reason: seed.basis })
+  const backNote = {
+    authorId: caller.id,
+    authorName: caller.name,
+    /*
+     * 留痕正文就是给 AI 下一轮到卡上的指令：说了原因就原样记下来并让它据此重新确认；
+     * 没说明原因则提示它**先问用户**（决策 / 方案 / 需求哪一样要改），别直接重推同一格。
+     * 这两句只写在这一条评论里（`board_get` 读卡就能看到），不在 BOARD_GUIDE 再抄一份。
+     */
+    body: backReason
+      ? `**确认回退**：用户把这张卡从「${colLabel(seed.from)}」退回「${colLabel(target)}」，原因：${backReason}` +
+        `\n请据此重新确认（决策 / 方案 / 需求），不要照旧再推一次。`
+      : `**确认回退**：用户把这张卡从「${colLabel(seed.from)}」退回「${colLabel(target)}」，未说明原因。` +
+        `\n请先问用户：是决策有问题、方案有问题，还是需求要补充？别直接重推。`
+  }
+  const r = forward
+    ? advanceCard(card.id, target, caller, { reason: seed.basis })
+    : setColumnWithNote(card.id, target, backNote, caller)
   if (!r.ok) {
     /*
      * write-failed 保持 pending（环境问题，用户修好后还能再点）；
      * 其余（证据失效 / 归类卡 / 目标列不合法）转 held 并回灌 AI，说明卡仍在哪一列。
      */
     if (r.reason === 'write-failed') return fail(s, toolUseId, r.reason, r.message)
-    const blocked = `这次推进没有执行：#${card.seq}「${card.title}」仍在「${colLabel(card.column)}」——推进门没有通过。` +
-      (r.message ? `\n${r.message}` : '')
+    const blocked = forward
+      ? `这次推进没有执行：#${card.seq}「${card.title}」仍在「${colLabel(card.column)}」——推进门没有通过。` +
+        (r.message ? `\n${r.message}` : '')
+      : `这次回退没有执行：#${card.seq}「${card.title}」仍在「${colLabel(card.column)}」。` +
+        (r.message ? `\n${r.message}` : '')
     return fail(s, toolUseId, r.reason ?? 'invalid', r.message, 'held', blocked)
   }
   if (target !== seed.to && s.reqproposals?.[toolUseId]) {
@@ -658,14 +697,19 @@ function resolveAdvance(
     }
   }
   /*
-   * 通知（#24）：`wake:true` —— 推进是真变化，AI 该知道并把后续（里程碑 / 提交 / 子卡）跟上。
+   * 通知（#24）：`wake:true` —— 推进是真变化，AI 该知道并把后续（里程碑 / 提交 / 工作项）跟上。
    * 只在写盘成功后发：被 stale / 证据门 / 写失败拦下时板上没变，发出去反而误导。
    */
-  queueBoardNotice(s.id, { text: textAdvance(card, seed.from, target), wake: true })
+  queueBoardNotice(s.id, {
+    text: forward ? textAdvance(card, seed.from, target) : textAdvanceBack(card, seed.from, target),
+    wake: true
+  })
   return finish(s, toolUseId, 'done', {
     cardId: card.id,
-    /* 回灌（只陈述事实）：告诉 AI 列真的变了（从 seed.from 到实际确认的 target）。 */
-    result: `用户确认了推进，#${card.seq}「${card.title}」已从「${colLabel(seed.from)}」移到「${colLabel(target)}」。`
+    /* 回灌（只陈述事实）：告诉 AI 列真的变了（从 seed.from 到实际确认的 target，按方向措辞）。 */
+    result: forward
+      ? `用户确认了推进，#${card.seq}「${card.title}」已从「${colLabel(seed.from)}」移到「${colLabel(target)}」。`
+      : `用户确认了回退，#${card.seq}「${card.title}」已从「${colLabel(seed.from)}」退回到「${colLabel(target)}」。`
   })
 }
 

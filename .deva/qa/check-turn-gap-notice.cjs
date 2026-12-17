@@ -12,7 +12,7 @@
  *  ③ 把决策补上后缺口集变空 → 再碰一次**不提醒**（齐备的卡永远不进提醒）
  *  ④ 碰 5 张缺痕卡 → 只点名 3 张 + 一行「另有 2 张」
  *  ⑤ 同一张卡提醒到第 4 次 → 静默（`GAP_NOTICE_MAX_PER_CARD`）
- *  ⑥ 父卡（有子卡）即便缺口字段全空也不提醒；`wake:false`（不打断、不额外起一轮）
+ *  ⑥ 归类（有工作项）即便缺口字段全空也不提醒；`wake:false`（不打断、不额外起一轮）
  *
  * ## 为什么在这里用 `executeTool` 真跑工具
  *
@@ -43,7 +43,7 @@ const STUB = path.join(QA, 'stub-electron.cjs')
    这个前缀判断（下面 `main` 那段），不能靠 `argv[2]` 是不是空。
    BREAK 单独拎出来：它可能出现在第 2 位（`--break=a`）也可能在转发后的第 3 位。
    注入清单：a/b 不看指纹（→ T6 红）、c 去掉每轮上限（→ T8/T9 红）、d 去掉同卡上限（→ T11 红）、
-   e 不剔父卡（→ T12 红）、f 齐备也带缺口段（→ T13 红）、g 回执不剔父卡（→ T12 红）。 */
+   e 不剔归类（→ T12 红）、f 齐备也带缺口段（→ T13 红）、g 回执不剔归类（→ T12 红）。 */
 const BREAK = (process.argv.find((a) => a.startsWith('--break=')) ?? '').slice('--break='.length)
 
 let pass = 0
@@ -74,6 +74,7 @@ const mkCard = (o) => ({
   ...(o.commits ? { commits: o.commits } : {}),
   ...(o.milestones ? { milestones: o.milestones } : {}),
   ...(o.decisions ? { decisions: o.decisions } : {}),
+  ...(o.features ? { features: o.features } : {}),
   ...(o.parentId ? { parentId: o.parentId } : {}),
   /* 时间必须在最后覆盖：`updatedAt` / `createdAt` 决定 `stale` 与区块落后，用例要能精确指定。 */
   ...(o.updatedAt ? { updatedAt: o.updatedAt } : {}),
@@ -88,8 +89,9 @@ function writeHome(cards) {
   }, null, 2))
 }
 
-/** 齐备：五样都有（这样父卡以外的卡不该有缺口）。#51 结项条件也要齐：build / cr / verify 三阶段里程碑。 */
+/** 齐备：五样都有（这样归类以外的卡不该有缺口）。#51 结项条件也要齐：build / cr / verify 三阶段里程碑。 */
 const FULL = {
+  features: [{ id: 'fp_0', text: '要做的那件事', status: 'done' }],
   decisions: [{ id: 'd0', conclusion: '定了', reason: '因为 X', scope: 'main', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: Date.now() - DAY }],
   verifications: [{ id: 'v0', title: '用例', category: 'positive', result: 'pass', createdAt: Date.now() - DAY, runs: [] }],
   commits: [{ sha: 'abcdef1234', message: 'feat: x', at: Date.now() - DAY }],
@@ -118,6 +120,7 @@ const freshCard = (o) =>
     column: 'building',
     updatedAt: at(2),
     createdAt: at(30),
+    features: [{ id: 'fp_fresh', text: '已落成条目的那件事', status: 'done' }],
     decisions: [decisionAt(1)],
     verifications: [verifyAt(1)],
     commits: [commitAt(1)],
@@ -165,7 +168,7 @@ async function buildTools() {
           src = src.replace('if ((counts.get(id) ?? 0) >= GAP_NOTICE_MAX_PER_CARD) continue', '')
         }
         if (BREAK === 'e') {
-          /* e：不再剔父卡 → 父卡（它的账本该记在子卡上）也会被提醒。 */
+          /* e：不再剔归类 → 归类（它的账本该记在工作项上）也会被提醒。 */
           src = src.replace('if (allCards().some((c) => c.parentId === card.id)) return []', '')
         }
         if (BREAK === 'f') {
@@ -173,7 +176,7 @@ async function buildTools() {
           src = src.replace("if (!gaps.length) return ''", '')
         }
         if (BREAK === 'g') {
-          /* g：`gapTail` 不再剔父卡 → 父卡的回执里也带缺口段。 */
+          /* g：`gapTail` 不再剔归类 → 归类的回执里也带缺口段。 */
           src = src.replace("if (allCards().some((c) => c.parentId === card.id)) return []", '')
         }
         if (BREAK === 'c') {
@@ -234,7 +237,7 @@ async function runScenario(scen) {
   /* 每次换盘都要清 store 缓存：它按 DEVA_HOME 懒加载一次，不清就读不到新写的 board.json。 */
   const reload = () => {
     /* 清 `cache` 不只是为了「重读」——`ensureLoaded` 的阶段二会跑 `alignChildDraft()`
-       （子卡草稿跟随父卡，幂等、能写盘）。**同一进程里让它读第二次，它会撞在事务快照上**，
+       （工作项草稿跟随归类，幂等、能写盘）。**同一进程里让它读第二次，它会撞在事务快照上**，
        盘上明明是对的、`cache` 却拿不到卡。所以每个用例只在「第一次碰这张盘之前」reload 一次，
        中途换盘一律直接改 `cache` 里的那张卡（写的还是同一份 board.json）。 */
     T.boardCache.loaded = false
@@ -345,17 +348,17 @@ async function runScenario(scen) {
   }
 
   if (scen === 'parent-and-ready') {
-    /* ⑥ 父卡不提醒；齐备的卡不提醒。 */
+    /* ⑥ 归类不提醒；齐备的卡不提醒。 */
     writeHome([
-      mkCard({ id: 'p1', seq: 1, title: '父卡' }),
-      mkCard({ id: 'k1', seq: 2, title: '子卡', parentId: 'p1' }),
+      mkCard({ id: 'p1', seq: 1, title: '归类' }),
+      mkCard({ id: 'k1', seq: 2, title: '工作项', parentId: 'p1' }),
       mkCard({ id: 'r1', seq: 3, title: '齐备卡', ...FULL })
     ]); reload()
     const parentGet = await executeTool('board_get', { cardId: 'p1' }, ctx)
     T.flushTurnGapNotices('sess-QA', NOW)
-    /* 两处都得剔：回执里的「留痕缺口」段，以及回合收尾的提醒。只管一处，父卡就会被催着
-       去补一份本来该记在子卡上的账。 */
-    eq('T12 父卡不提醒（回执与提醒都不提它的缺口）', [
+    /* 两处都得剔：回执里的「留痕缺口」段，以及回合收尾的提醒。只管一处，归类就会被催着
+       去补一份本来该记在工作项上的账。 */
+    eq('T12 归类不提醒（回执与提醒都不提它的缺口）', [
       String(parentGet.content).includes('留痕缺口'),
       queueOf()
     ], [false, ''])
@@ -514,11 +517,11 @@ const BREAKS = {
   c: ['T8', 'T9'],
   /* d：去掉同卡 3 次的上限。 */
   d: ['T11'],
-  /* e：回合收尾不再剔父卡。 */
+  /* e：回合收尾不再剔归类。 */
   e: ['T12'],
   /* f：缺口段不再判空。 */
   f: ['T14'],
-  /* g：回执里的缺口段不再剔父卡。 */
+  /* g：回执里的缺口段不再剔归类。 */
   g: ['T12'],
   /* h：区块落后整段失效（`laggingBlocks` 恒返回空）→ 所有区块落后的场景必须全红。 */
   h: ['N1', 'N2', 'N5', 'N9', 'N11', 'N12', 'N14'],

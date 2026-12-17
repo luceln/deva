@@ -175,6 +175,9 @@ export function enqueueBoardComment(card: BoardCard, comment: BoardComment): voi
       flushBoardComments(target.sessionId)
     }, BOARD_COMMENT_MERGE_MS)
   )
+
+  // 队列条数/到期时刻都变了 → 让界面知道（合批窗口见 `scheduleQueueBroadcast`）。
+  scheduleQueueBroadcast()
 }
 
 /**
@@ -247,6 +250,92 @@ export function boardCommentQueueState(): BoardQueueState {
   return { entries: entries.sort((a, b) => a.dueAt - b.dueAt || a.cardId.localeCompare(b.cardId)) }
 }
 
+/**
+ * 队列状态推送：**队列一变就通知订阅方**（+ 一个 60ms 合批窗口）。
+ *
+ * ## 为什么需要
+ *
+ * 队列不落盘也不进 `board.json`，所以它天然不在 `taskboard:changed` 那条广播里；
+ * 此前界面只能每 5 秒轮询一次 `taskboard:queue-state`，且页面不可见时轮询还停着——
+ * 「评论入队了但弹层上的待处理数不更新」就是这么来的。
+ *
+ * 三处会改队列：**入队**（`enqueueBoardComment`）、**取出起轮**（`flushBoardComments` 里
+ * `byCard.delete` / `pending.delete`）、**整队列丢弃**（会话没了 / 卡已结项 / 无 ready 组）。
+ * 前两个直接调本函数，第三个由 `flushBoardComments` 的前后 size 对比统一兜住。
+ *
+ * ## 为什么要合批
+ *
+ * 一次操作里可能连着变好几次（补发时逐卡入队、flush 里连删几组），逐次喷会推出一串
+ * 中间态。窗口取 60ms：比一帧（16ms）长一点、远小于 30 秒合并窗口，`setTimeout` 天然
+ * 合并同一轮里的多次调用，**推的是窗口结束时那一刻的最新快照**，不推中间态。
+ *
+ * 边界：没有订阅方时**不排定时器**（无窗口 / 判据里零开销）；监听方抛错不影响队列本身。
+ */
+export const QUEUE_BROADCAST_DEBOUNCE_MS = 60
+
+const queueListeners = new Set<(state: BoardQueueState) => void>()
+
+/** 订阅队列状态变化，返回取消订阅函数（消费方：`board-ipc.ts` 的窗口推送）。 */
+export function onQueueChanged(l: (state: BoardQueueState) => void): () => void {
+  queueListeners.add(l)
+  return () => queueListeners.delete(l)
+}
+
+let queueBroadcastTimer: NodeJS.Timeout | null = null
+
+/** 打点：队列刚变了，安排一次（合批后的）广播。 */
+export function scheduleQueueBroadcast(): void {
+  if (!queueListeners.size || queueBroadcastTimer) return
+  queueBroadcastTimer = setTimeout(() => {
+    queueBroadcastTimer = null
+    const state = boardCommentQueueState()
+    for (const l of queueListeners) {
+      try {
+        l(state)
+      } catch {
+        /* 监听方出错不影响队列本身（同 board-store 的 changeListeners） */
+      }
+    }
+  }, QUEUE_BROADCAST_DEBOUNCE_MS)
+  /* 定时器不该拖住进程退出（判据跑完要能立刻 exit）。 */
+  queueBroadcastTimer.unref?.()
+}
+
+/**
+ * 从队列里**丢掉一条评论**（人把它标为已解决 / 评论被删掉时调）。
+ *
+ * 为什么必须丢：队列里留着它，30 秒窗口一到照样起一轮——人刚点了「已解决」，
+ * AI 又被叫起来处理一条已经处理完的评论。丢的是**这一条**，同组其它评论照旧。
+ *
+ * 组空了就删组（顺手清掉该组的合并定时器，别让它空转），会话下没组了就删会话键。
+ * 返回是否真的动了队列；动了就广播一次（合批窗口内与其它变化合并）。
+ */
+export function dropPendingComment(cardId: string, commentId: string): boolean {
+  let changed = false
+  const emptySessions: string[] = []
+  for (const [sessionId, byCard] of pending) {
+    const p = byCard.get(cardId)
+    if (!p) continue
+    const before = p.comments.length
+    p.comments = p.comments.filter((x) => x.id !== commentId)
+    if (p.comments.length === before) continue
+    changed = true
+    if (!p.comments.length) {
+      byCard.delete(cardId)
+      const key = timerKey(sessionId, cardId)
+      const t = timers.get(key)
+      if (t) {
+        clearTimeout(t)
+        timers.delete(key)
+      }
+      if (!byCard.size) emptySessions.push(sessionId)
+    }
+  }
+  for (const sid of emptySessions) pending.delete(sid)
+  if (changed) scheduleQueueBroadcast()
+  return changed
+}
+
 /** 队列总条数（给测试与排查断言用；不参与业务逻辑）。 */
 export function boardCommentQueueSize(): { sessions: number; cards: number; comments: number } {
   let cards = 0
@@ -307,6 +396,7 @@ export function flushBoardComments(sessionId: string, mergeNotices?: () => strin
   const session = getSession(sessionId)
   if (!session) {
     pending.delete(sessionId)
+    scheduleQueueBroadcast()
     console.warn(`[board] 看板评论队列的会话已不存在，丢弃其待处理评论：${sessionId}`)
     return false
   }
@@ -337,6 +427,7 @@ export function flushBoardComments(sessionId: string, mergeNotices?: () => strin
     const card = live.get(cardId)
     if (!card || typeof card.closedAt === 'number') {
       byCard.delete(cardId)
+      scheduleQueueBroadcast()
       continue
     }
     // 标题可能被改过：用最新的。
@@ -344,6 +435,7 @@ export function flushBoardComments(sessionId: string, mergeNotices?: () => strin
   }
   if (!ready.length) {
     pending.delete(sessionId)
+    scheduleQueueBroadcast()
     return false
   }
 
@@ -357,6 +449,8 @@ export function flushBoardComments(sessionId: string, mergeNotices?: () => strin
   const first = ready[0]
   byCard.delete(first.cardId)
   if (!byCard.size) pending.delete(sessionId)
+  // 取出这一组就要起轮了：队列少了一组 → 推一次（与上面的删除共用合批窗口）。
+  scheduleQueueBroadcast()
 
   repairDanglingToolUses(session)
   const body = buildCommentDigest(first)

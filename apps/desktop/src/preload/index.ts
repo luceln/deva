@@ -1528,7 +1528,9 @@ const api = {
     getSettings: (): Promise<BoardSettings> => ipcRenderer.invoke('taskboard:get-settings'),
     /**
      * 队列状态快照：哪些会话、哪张卡、几条待处理、合并窗口何时到期。
-     * 界面 5 秒轮询一次即可（判「卡住」的粒度是 30 秒窗口）。
+     *
+     * **只用来取初值**（事件只报变化，进会话时队列里若已经有待处理，不会有推送过来）。
+     * 之后的状态全部走 `onQueueChanged` 的推送，不要再按秒轮询。
      */
     queueState: (): Promise<BoardQueueState> => ipcRenderer.invoke('taskboard:queue-state'),
     /*
@@ -1594,6 +1596,22 @@ const api = {
         cb(projects)
       ipcRenderer.on('taskboard:changed', listener)
       return () => ipcRenderer.removeListener('taskboard:changed', listener)
+    },
+    /**
+     * 订阅**队列状态变化**（`taskboard:queue-changed`）。
+     *
+     * 载荷 = `BoardQueueState` 全量快照，与 `queueState()` 同一个形状（主进程
+     * `board-comments-queue.ts` 的 `onQueueChanged` 在入队 / 起轮取出 / 整队列丢弃时推，
+     * 60ms 合批窗口内只推一条）。界面用它替掉 5 秒轮询：进会话先 `queueState()` 取一次初值，
+     * 之后靠这条推送覆盖。
+     *
+     * 为什么不搭 `onChanged` 的便车：那条是「卡或项目变了」的广播（`taskboard:changed`），
+     * 队列变化不写盘、卡也没变，塞进同一条会让每个消费方为它多接一个参数。
+     */
+    onQueueChanged: (cb: (state: BoardQueueState) => void): (() => void) => {
+      const listener = (_e: unknown, state: BoardQueueState): void => cb(state)
+      ipcRenderer.on('taskboard:queue-changed', listener)
+      return () => ipcRenderer.removeListener('taskboard:queue-changed', listener)
     }
   },
   /**

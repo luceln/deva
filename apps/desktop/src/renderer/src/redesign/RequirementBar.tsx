@@ -1,5 +1,5 @@
 /**
- * 会话头部「需求徽标」：本会话关联的需求有几张、当前在做哪张、每张有没有待处理评论 / 卡住
+ * 会话头部「需求徽标」：本会话关联的需求有几张、哪几张在办、每张有没有待处理评论 / 卡住
  * （**原型**，只服务 dev-mock 预览）。
  *
  * ## 一个入口，取代顶部那排 chip
@@ -16,30 +16,74 @@
  * **下拉就用 `.cf-members__dd`（默认 320px，与定时任务下拉一模一样宽）**——用户明确要求
  * 「保持卡片宽度，跟定时任务一样」。不自定义 width/max-width。
  * 每行是**单行菜单**：`#seq · 标题(单行省略) · 状态指示 · 列名`，同一基线对齐；
- * 「切换」按钮**绝对定位浮在行右端**，默认不占宽度、hover/focus 才浮出（行内文字宽度不跳）。
+ * **整行就是按钮**（点行本体 = 打开那张卡）；hover 只留行的高亮反馈，没有第二个动作按钮
+ * （2026-12-18 用户拍板删掉 hover 的「打开」按钮：它与点行本体同一个动作，两个入口做一件事）。
  * 标题被省略时，hover / 键盘 focus 用**轻量浮层气泡**看全（不用原生 `title`）。
- * 当前行用 `#seq` 前一个 6px 主色小圆点 + 极淡主色底标识，不再用左侧粗竖条 / 整行重蓝底。
+ * 「最近活动那张」用 `#seq` 前一个 6px 主色小圆点 + 极淡主色底标识（**只有圆点，没有文字标签**）。
+ * 弹层里**唯一的文字状态词是「在办」**（用户拍板取消了「当前」这个名分）。
+ *
+ * ## 两层：归类 → 工作项（Deva-78，2026-12-18）
+ *
+ * 平铺一张张卡看不出「这批东西属于几个归类、各自做到哪」。改成两层：
+ *   · **组头**：`#归类比号 归类名 · 已交付/总数 · 最紧急列`。组间按归类卡号升序；
+ *     「不属于任何归类」的单独一组，**恒排最上面**（它不是归类，混进按号排的序列里会像一张归类）。
+ *   · **组内**：按列分节（实现中 → 方案确认 → 澄清确认 → 待澄清 → 已结项），节内按卡号；
+ *     节标题是灰底小标题（甲方案，用户选的），行内因此**不再重复列名**，第二行只留信号
+ *     （卡住 / 待处理评论）。默认展开逻辑见下方「在办」一节；展开不设内层折叠。
+ *   · 高度上限 `min(480px, 70vh)` 由 `.cf-members__dd` 给（与定时任务下拉同一条），
+ *     只在这一层滚；组头 `position: sticky` 吸在滚动区顶部，滚长组时不丢上下文。
+ *
+ * 归类卡本身**不进行**：它是容器、不占列，认领了归类不等于在做某一张工作项。
  *
  * ## 数据来源：与 `BoardClaimBar` 同一份
  *
  * · `boardApi().list()` —— 卡：`claims` 含本会话 + 本会话里建的草稿卡（判据同 `BoardClaimBar` 的 `mine`）。
- * · `boardApi().queueState()`（经 `readQueueState`）—— 每张卡的待处理评论数 / 是否卡住。轮询 5 秒
- *   （队列入队/起轮/清空都不写盘不广播，不轮询拿不到；与 `BoardClaimBar` 同一处理，是既定例外）。
+ * · `boardApi().onQueueChanged`（`use-session-cards.ts` 里先 `readQueueState()` 拉一次初值再订阅，
+ *   主进程 60ms 合批广播 `taskboard:queue-changed`，载荷与 `queueState()` 同形）—— 每张卡的
+ *   待处理评论数 / 是否卡住；5 秒轮询已撤。
+ * · `streaming` prop —— 本会话正在流式输出时**不做卡住判定**（与 `BoardClaimBar` 同一条：
+ *   评论队列在处理中还没被消费，`dueAt` 超了也不算卡住）。外壳从 `sessionStates[sessionId].streaming`
+ *   算好这一个布尔传下来（组件自己不去接整个 store / `sessionStates`）。回合结束变回 false，
+ *   按真实队列状态自动恢复。
  * **不另造一份 mock 数据**：显示的与认领条对不上，正是「显示的」与「实际用的」不是同一个值那一类坑。
  *
- * ## 「当前」判据（原型近似）
+ * ## 最近活动那张（只有圆点，没有文字标签）
  *
- * 默认取「实现中」>「方案确认」> 第一张；用户点「切换」后用**本地 state 覆盖**（不冒泡、不落盘）。
- * 真机应取「会话最近 activity / 正在处理的那张」，需后端配合，已在此备查。
+ * 用户拍板**取消「当前」这个名分**：弹层里只留「在办」一种文字状态词，「当前」标签与组头的
+ * 「当前卡在本组」提示都已删掉，手动「切换」也去掉了。剩下那枚前置小圆点（`.reqbar__recentdot`）
+ * 的含义只是「**本会话最近活动的那张**」，用途只有两处：
+ *   ① 打开弹层时滚到它（`scrollIntoView({block:'nearest'})`）；
+ *   ② `k = 0`（一张在办都没有）时默认展开它所在的组。
+ * 它**不影响**组内分节序、同列按 seq 的排序，也不把哪张顶到前面。
+ *
+ * 判据只剩一条：取**本会话那条 claim 的 `lastActiveAt` 最大**的那张 —— 与主进程队列选人同一口径
+ * （`main/services/board-comments-queue.ts:103,130`「claims 按 lastActiveAt 降序取最近的那个」）。
+ * 主进程每次 AI 写这张卡都会 `touchClaim` 刷新它（`board-store.ts:703`），所以它反映
+ * 「这个会话最近动的是哪张」。同值 / 都没有该条（纯来源草稿没有 claims）时退回列序兜底：
+ * 实现中 > 方案确认 > 第一张。
+ *
+ * ## 在办（集合）（2026-12-18 会话多卡并行，方案 B）
+ *
+ * · **在办** = `items` 里 `!closedAt && column === 'building'` 的工作项 —— 是**集合**、可跨多个归类。
+ *   必须带 `!closedAt`：结项只写 `closedAt`、`column` 不动（见 `sectionKeyOf`），不排除会把已结项当在办。
+ *   全部由现有字段推导，不新增协议字段、不改主进程。
+ * · 每张在办卡的行上带「在办」小标签（唯一的文字状态词）。
+ * · 点行本体打开那张卡（`onOpenCard` + 收起弹层）；hover 只有行高亮，没有额外的动作按钮。
+ * · 胶囊：在办 `k > 0` 时显示「在办 k / 共 n」（n 是 `items.length`，不重定义），`k = 0` 时保持 `{n}`；
+ *   无障碍另给一句完整话「在办 k 张，共 n 张关联需求」。入口的红 / 橙总点不动。
+ * · 弹层默认展开**所有含在办卡的组**；没有在办卡时回退到「最近活动那张所在的组」（`k = 0`）。
+ *   仍每次重开重置（手动展开的组不记忆）。
+ * · **不做**「在办区置顶」：同一张卡会重复出现，还破坏组头「已交付 / 总数」与吸顶结构。
  */
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { TriangleAlert, ArrowLeftRight, CircleAlert, FolderKanban } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { TriangleAlert, CircleAlert, FolderKanban, ChevronDown } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill, MembersPill, usePopClose } from './shell-common'
-import { useSessionCards } from './use-session-cards'
+import { belongsToSession, useSessionCards } from './use-session-cards'
+import { boardApi } from './board-api'
 import type { QueueEntry } from './use-session-cards'
 import type { BoardCard } from '../../../shared/board-protocol'
-import { COLUMN_LABEL_KEY } from './board-shared'
+import { COLUMN_LABEL_KEY, categoryProgress, parentOf } from './board-shared'
 import './req-bar.css'
 
 /**
@@ -51,20 +95,76 @@ import './req-bar.css'
  */
 const STUCK_GRACE_MS = 5_000
 
+/**
+ * 组内分节的展示序 —— 也组头「最紧急列」的判序。
+ *
+ * **不是工作流序**（工作流是 clarify→clarified→planned→building）：用户打开这个弹层是问
+ * 「哪张在做、卡在哪」，实现中的先看见才有用。两处必须共用这一份，否则组头说「方案确认」
+ * 而组内第一分节是「实现中」，看着像组头算错了。
+ */
+const SECTION_ORDER: readonly string[] = ['building', 'planned', 'clarified', 'clarify']
+/** 已结项的伪列 key：结项只写 `closedAt`、`column` 不动，所以它不能按 column 分节。 */
+const CLOSED_KEY = 'closed'
+
+interface ReqGroup {
+  key: string
+  /** 归类卡；`null` = 不属于任何归类的单独一组（恒置顶）。 */
+  cat: BoardCard | null
+  items: BoardCard[]
+}
+
+function sectionKeyOf(card: BoardCard): string {
+  return card.closedAt ? CLOSED_KEY : card.column
+}
+
+function sectionRank(key: string): number {
+  const i = SECTION_ORDER.indexOf(key)
+  if (i >= 0) return i
+  return key === CLOSED_KEY ? SECTION_ORDER.length + 1 : SECTION_ORDER.length
+}
+
+/**
+ * 一张工作项属于哪一组。
+ *
+ * 只认「归类」这一层：父卡不是归类（功能点）时上溯一层再多看一眼 —— 抽屉回答的是
+ * 「这个会话在做的需求分属哪些归类」，功能点是工作项自己内部的一层，不在抽屉里展开。
+ * 上溯有上限，防手改过的文件造出环把自己挂死。
+ */
+/**
+ * 在办：**还没结项**、且列就是「实现中」（`building`）的工作项。
+ *
+ * 带 `!closedAt` 是必须的：结项只写 `closedAt`、`column` 不动（`sectionKeyOf` 同一条），
+ * 不排除会把已经交付、但停在实现中列的卡算进在办。
+ */
+function isInProgress(card: BoardCard): boolean {
+  return !card.closedAt && card.column === 'building'
+}
+
+function groupKeyOf(card: BoardCard, all: BoardCard[]): string {
+  let p = parentOf(card, all)
+  if (p && p.cardType !== 'category') p = parentOf(p, all)
+  return p && p.cardType === 'category' ? `cat:${p.id}` : 'none'
+}
+
 export function RequirementBar({
   sessionId,
+  streaming,
   onOpenCard
 }: {
   /** 当前会话 id。为空（草稿会话）时整个组件不渲染 —— 草稿会话不可能有关联需求。 */
   sessionId: string
-  /** 点某行（非「切换」区域）：跳到看板并打开这张卡。 */
+  /**
+   * 本会话是不是正在流式输出（含后台回合，取 `sessionStates[sessionId].streaming`）。
+   * true 时**不做卡住判定**：评论队列的处理中还没消费，`dueAt` 过了也不该报红（与 `BoardClaimBar` 一致）。
+   * 只传这一个布尔，不要塞整个 `sessionStates`。
+   */
+  streaming: boolean
+  /** 点某行（整行就是按钮）：跳到看板并打开这张卡。 */
   onOpenCard: (cardId: string) => void
 }): React.JSX.Element | null {
   const { t } = useI18n()
   /** 卡 + 队列 + 两处过滤：与 `BoardClaimBar` 同一份实现（两处判据必须逐字一致）。 */
   const { cards, queue, mine, mineQueue } = useSessionCards(sessionId)
-  /** 用户手动切换的当前卡：非空即覆盖默认算法（`building>planned>first`）。不冒泡、不落盘。 */
-  const [manualCurrent, setManualCurrent] = useState<string | null>(null)
   const [at, setAt] = useState<number | null>(null)
   /** 下拉的最终 left（相对 `.cf-members` 容器）。展开后按视口左右钳位，窄屏也不溢出。 */
   const [ddLeft, setDdLeft] = useState<number>(0)
@@ -104,135 +204,326 @@ export function RequirementBar({
     return () => window.removeEventListener('resize', compute)
   }, [open, at])
 
-  /* 「当前」：手动切换优先，否则默认 building>planned>first（原型近似，见文件头）。 */
-  const currentId = useMemo(() => {
-    if (manualCurrent && mine.some((c) => c.id === manualCurrent)) return manualCurrent
+  /**
+   * 「最近活动的那张」（只有前置圆点，不显示文字标签，见文件头）。
+   *
+   * 口径出处：`board-comments-queue.ts:130` —— `[...claims].sort((a, b) => b.lastActiveAt - a.lastActiveAt)[0]`
+   * 选「认领会话」，这里选卡，同一个问题「这个会话最近在动谁」。只认 `claims` 里本会话那一条
+   * （别的会话的 `lastActiveAt` 不参与）；纯来源卡（无 claim 条目）不参与比较，落到兜底。
+   * 并列（同毫秒 / 都无）时按列序 building > planned > 其余，再按序号（`mine` 本身上游已按 seq 排）。
+   * 用途：打开弹层时滚到它 + `k = 0` 时默认展开它所在组；不改变分节序与排序。
+   */
+  const recentId = useMemo(() => {
+    const stampOf = (c: BoardCard): number | undefined =>
+      (c.claims ?? []).find((x) => x.sessionId === sessionId)?.lastActiveAt
+    const stamped = mine.filter((c) => stampOf(c) !== undefined)
+    if (stamped.length > 0) {
+      const rank = (c: BoardCard): number => (c.column === 'building' ? 0 : c.column === 'planned' ? 1 : 2)
+      return [...stamped].sort(
+        (a, b) => (stampOf(b) as number) - (stampOf(a) as number) || rank(a) - rank(b) || a.seq - b.seq
+      )[0].id
+    }
+    /* 兜底：一张都没有 `lastActiveAt`（如本会话里建、还没被写过也没认领的草稿）时按列序。 */
     const by = (col: string): BoardCard | undefined => mine.find((c) => c.column === col)
     return (by('building') ?? by('planned') ?? mine[0])?.id
-  }, [mine, manualCurrent])
+  }, [mine, sessionId])
 
-  /* 没有关联需求时整个组件不渲染（与 TaskBar 的 `tasks.length === 0 → null` 同口径）。 */
-  if (!sessionId || !cards || mine.length === 0) return null
+  /**
+   * 已结项的工作项要单独取一份：**`list()` 不返回结项卡**（它们只在 `listClosed()` 里），
+   * 但抽屉按列分节、最后一节就是「已结项」——不补这一份，组里永远少那几条，
+   * 组头的「已交付/总数」也会与归类详情页对不上。
+   *
+   * 挂载时取一次 + 跟着 `onChanged` 刷新：结项 / 重新打开都会写盘并广播，不必轮询。
+   */
+  const [closedCards, setClosedCards] = useState<BoardCard[]>([])
+  useEffect(() => {
+    let alive = true
+    const pull = (): void => {
+      void boardApi()
+        .listClosed()
+        .then((list) => {
+          if (alive) setClosedCards(list as BoardCard[])
+        })
+        .catch(() => {
+          /* 读不到就当没有：已结项那一节少几条，不影响在做的那些。 */
+        })
+    }
+    pull()
+    const off = boardApi().onChanged(pull)
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
 
-  const countText = fill(t(mine.length === 1 ? 'cf.board.badgeOne' : 'cf.board.badge'), { n: String(mine.length) })
+  /**
+   * 工作项 = 本会话的关联需求（`mine`：认领 ∪ 来源会话，含草稿）+ 同口径的已结项卡，
+   * 去掉归类卡本身。
+   *
+   * 归类卡在下面已经是组头，再当一行列出来会出现「组里只有一条，那条就是组自己」。
+   * `cardType` 缺省按工作项算（老数据没有这个字段，真归类一定写了）。
+   */
+  const items = useMemo(() => {
+    /* 与 `mine` 同一判据（认领 ∪ 来源会话）：本会话建、后来结项的卡也要留在「已结项」那一节。 */
+    const closedMine = closedCards.filter((c) => belongsToSession(c, sessionId))
+    return [...mine, ...closedMine].filter((c) => c.cardType !== 'category')
+  }, [mine, closedCards, sessionId])
+
+  /** 在办（集合）：`items` 里没结项且在实现中的那些。顺序沿用 `items`（只用于计数与查表）。 */
+  const inProgress = useMemo(() => items.filter(isInProgress), [items])
+  const inProgressIds = useMemo(() => new Set(inProgress.map((c) => c.id)), [inProgress])
+
+  /** 分组：归类按卡号升序、「不属于任何归类」恒置顶；组内按列的展示序 + 卡号。 */
+  const groups = useMemo<ReqGroup[]>(() => {
+    const all = cards ?? []
+    const byKey = new Map<string, ReqGroup>()
+    for (const c of items) {
+      const key = groupKeyOf(c, all)
+      const g = byKey.get(key) ?? {
+        key,
+        cat: key === 'none' ? null : (all.find((x) => `cat:${x.id}` === key) ?? null),
+        items: []
+      }
+      g.items.push(c)
+      byKey.set(key, g)
+    }
+    for (const g of byKey.values()) {
+      g.items.sort((a, b) => sectionRank(sectionKeyOf(a)) - sectionRank(sectionKeyOf(b)) || a.seq - b.seq)
+    }
+    return [...byKey.values()].sort((a, b) => {
+      /* 无归类那组恒在前：它不是归类，混进按卡号排的序列里会被读成一张归类。 */
+      if (!a.cat !== !b.cat) return a.cat ? 1 : -1
+      return (a.cat?.seq ?? 0) - (b.cat?.seq ?? 0)
+    })
+  }, [items, cards])
+
+  /** 最近活动那张所在的组：`k = 0`（一张在办都没有）时回退展开它。 */
+  const recentGroupKey = useMemo(() => {
+    const hit = items.find((c) => c.id === recentId)
+    return hit ? groupKeyOf(hit, cards ?? []) : null
+  }, [items, recentId, cards])
+
+  /**
+   * 默认展开的组：**所有含在办卡的组**；一张在办都没有时回退「最近活动那张所在的组」（`k = 0`）。
+   * 不展开空组、也不因为「有在办」就收掉其它含在办组 —— 在办是集合，跨几个归类就摊开几个
+   * （验收里是 #101 与 #102）。
+   */
+  const defaultOpenKeys = useMemo(() => {
+    const keys = new Set<string>()
+    for (const g of groups) if (g.items.some(isInProgress)) keys.add(g.key)
+    if (keys.size === 0 && recentGroupKey) keys.add(recentGroupKey)
+    return keys
+  }, [groups, recentGroupKey])
+
+  /**
+   * 展开的组。`null` = 用户还没手动动过，走 `defaultOpenKeys`。
+   * 每次重新打开弹层都回到默认态 —— 用户要的是「点开就看到在办的那几组」，
+   * 记住上次随手点开的三组反而会挡住它。
+   */
+  const [openKeys, setOpenKeys] = useState<Set<string> | null>(null)
+  const openedGroups = useMemo(() => openKeys ?? defaultOpenKeys, [openKeys, defaultOpenKeys])
+  useLayoutEffect(() => {
+    if (!open) setOpenKeys(null)
+  }, [open])
+
+  /* 打开时把「最近活动那张」滚进视野（圆点的唯一作用之一）。
+     `nearest`：已经在视野里就不动，否则弹层一开就整体跳一下。 */
+  useLayoutEffect(() => {
+    if (!open) return
+    ddRef.current?.querySelector<HTMLElement>('.reqbar__row.is-recent')?.scrollIntoView({ block: 'nearest' })
+  }, [open])
+
+  /* 没有关联工作项时整个组件不渲染（与 TaskBar 的 `tasks.length === 0 → null` 同口径）。 */
+  if (!sessionId || !cards || items.length === 0) return null
+
+  const countText = fill(t(items.length === 1 ? 'cf.board.badgeOne' : 'cf.board.badge'), {
+    n: String(items.length)
+  })
+  const k = inProgress.length
+  /**
+   * 入口的无障碍文案：有在办（`k > 0`）时是完整一句「在办 k 张，共 n 张关联需求」，
+   * 否则沿用 `{n} 张关联需求`。可视文字另算（见 `MembersPill` 的 children）。
+   */
+  const pillLabel =
+    k > 0 ? fill(t('cf.board.pillInProgressAria'), { k: String(k), n: String(items.length) }) : countText
 
   /* 队列读不到时：不把「看不到」说成「没评论」。与 BoardClaimBar 的 `queueUnknown` 同口径。 */
   const queueUnknown = queue === null
   /**
-   * 判「卡住」：`dueAt + 宽容` 之后才算。**没有判 streaming 降级** —— 本组件拿不到
-   * `sessionStates`（用户要求只改这几个文件、不扩大参数面）。会话正在跑时可能短暂多显示一下红点，
-   * 这是原型的已知近似，接了后端 `streaming` 后应补上（与 BoardClaimBar 对齐）。
+   * 判「卡住」：`dueAt + 宽容` 之后才算，且**本会话正在流式输出时不判**。
+   *
+   * 流式期间队列里的项正被处理轮消费（`dueAt` 是一次检查点的到期时刻，不是硬死线），
+   * 这时候报红就是假标；回合结束 `streaming` 变回 false，按真实队列状态自动恢复。
+   * 与 `BoardClaimBar.tsx` 的 `if (!q || streaming) return undefined` 同一判据。
    */
   const stuckOf = (cardId: string): QueueEntry | undefined => {
+    if (streaming) return undefined
     const q = mineQueue.get(cardId)
     if (!q) return undefined
     return Date.now() > q.dueAt + STUCK_GRACE_MS ? q : undefined
   }
 
-  /* 入口是否带一个「有事」总点：任一张卡住 = 红，任一张有待处理 = 橙。 */
-  const anyStuck = mine.some((c) => stuckOf(c.id))
-  const anyPending = mine.some((c) => (mineQueue.get(c.id)?.comments ?? 0) > 0)
+  /* 入口是否带一个「有事」总点：任一张卡住 = 红（流式期间 `stuckOf` 恒无 → 不亮红）、任一张有待处理 = 橙。 */
+  const anyStuck = items.some((c) => stuckOf(c.id))
+  const anyPending = items.some((c) => (mineQueue.get(c.id)?.comments ?? 0) > 0)
+
+  /** 节标题：已结项是伪列（结项只写 `closedAt`），其余走列名词条。 */
+  const sectionLabelOf = (card: BoardCard): string =>
+    card.closedAt
+      ? t('cf.board.reqbarClosed')
+      : t(COLUMN_LABEL_KEY[card.column] ?? 'cf.board.col_clarify')
+
+  /** 把一组切成若干节（只留非空的），节序走 `SECTION_ORDER`。 */
+  const sectionsOf = (list: BoardCard[]): { key: string; label: string; items: BoardCard[] }[] => {
+    const map = new Map<string, BoardCard[]>()
+    for (const c of list) {
+      const k = sectionKeyOf(c)
+      const arr = map.get(k)
+      if (arr) arr.push(c)
+      else map.set(k, [c])
+    }
+    return [...map.entries()]
+      .sort(([a], [b]) => sectionRank(a) - sectionRank(b))
+      .map(([key, its]) => ({ key, label: sectionLabelOf(its[0]), items: its }))
+  }
+
+  /**
+   * 一行工作项。列名**不再进第二行**——它已经是上面的分节小标题，
+   * 行里只剩「#序号 标题」与右侧信号（卡住 / 待处理评论 / 队列读不到）。
+   */
+  const rowOf = (c: BoardCard): React.JSX.Element => {
+    const recent = c.id === recentId
+    const inprog = inProgressIds.has(c.id)
+    const q = mineQueue.get(c.id)
+    const stuck = stuckOf(c.id)
+    const pendingN = q?.comments ?? 0
+    const hasSignal = Boolean(stuck) || pendingN > 0 || queueUnknown
+    return (
+      /* 一行 = TaskBarRow 的结构：__row > __open(整行可点, title 原生悬浮看全名) > __main > __line/__name + __sub，
+         右侧 __acts + __ib（平时 visibility:hidden、行 hover/focus 浮出，绝对定位不占宽）。 */
+      <div
+        key={c.id}
+        className={`cf-members__row reqbar__row${recent ? ' is-recent' : ''}${inprog ? ' is-inprogress' : ''}`}
+      >
+        <button
+          type="button"
+          className="cf-members__open"
+          title={c.title}
+          onClick={() => {
+            setAt(null)
+            onOpenCard(c.id)
+          }}
+        >
+          {/* 前置图标槽：与 TaskBarRow 的 `.cf-trow__icon` 同位同尺寸（30px 方底），两行文字缩进才一致。
+              **图标随状态变**：卡住 → 警示图标（危险色）/ 有待处理评论 → 看板图标（主色）/ 普通 → 中性灰。 */}
+          <span className={`cf-trow__icon${stuck ? ' is-error' : pendingN > 0 ? ' is-active' : ''}`}>
+            {stuck ? <CircleAlert size={16} /> : <FolderKanban size={16} />}
+          </span>
+          <span className="cf-members__main">
+            <span className="cf-members__line">
+              {/* 最近活动那张：seq 前一枚 6px 主色实心小圆点（常驻，不占按钮位）。
+                  只有圆点、没有文字标签 —— 弹层里唯一的文字状态词是「在办」。 */}
+              {recent && <span className="reqbar__recentdot" aria-hidden />}
+              <span className="cf-members__name">
+                #{c.seq} {c.title}
+              </span>
+              {/* 「在办」标签（集合）：在实现中列、没结项的卡都挂。常驻可见，放 __line 里
+                  （绝不能放进 hover 才出的 __acts 层）。 */}
+              {inprog && <span className="reqbar__acttag">{t('cf.board.inProgressTag')}</span>}
+            </span>
+            {hasSignal && (
+              <span className="cf-members__sub">
+                {/* 状态指示：卡住 → 警示三角；有待处理 → 琥珀点 + 数字；读不到 → 灰虚线圈。 */}
+                {stuck ? (
+                  <span
+                    className="reqbar__st is-stuck"
+                    title={fill(t('cf.board.claimStuckTitle'), {
+                      n: String(Math.max(1, Math.ceil((Date.now() - stuck.dueAt) / 60_000)))
+                    })}
+                  >
+                    <TriangleAlert size={12} aria-hidden />
+                  </span>
+                ) : pendingN > 0 ? (
+                  <span
+                    className="reqbar__st is-pending"
+                    title={fill(t('cf.board.claimPendingTitle'), { n: String(pendingN) })}
+                  >
+                    <span className="reqbar__stdot" aria-hidden />
+                    {pendingN}
+                  </span>
+                ) : queueUnknown ? (
+                  <span className="reqbar__st is-unknown" title={t('cf.board.claimQueueUnknown')} aria-hidden />
+                ) : null}
+              </span>
+            )}
+          </span>
+        </button>
+      </div>
+    )
+  }
 
   return (
     <div className="cf-members" ref={ref}>
-      <MembersPill open={open} countText={countText} onToggle={(left) => setAt(open ? null : left)}>
+      <MembersPill open={open} countText={pillLabel} onToggle={(left) => setAt(open ? null : left)}>
         {/* 用看板图标：与「定时任务」的闹钟、「成员」的头像区分开。 */}
         <FolderKanban size={15} />
-        {mine.length}
+        {/* 在办 k>0 时显「在办 k / 共 n」；k=0 回落到只显总数 `{n}`（与旧行为一致）。 */}
+        {k > 0 ? fill(t('cf.board.pillInProgress'), { k: String(k), n: String(items.length) }) : items.length}
         {/* 入口的状态总点：让人不点开也能看出「有卡住 / 有待处理」。 */}
         {(anyStuck || anyPending) && (
           <span className={`reqbar__entrydot${anyStuck ? ' is-stuck' : ' is-pending'}`} aria-hidden />
         )}
       </MembersPill>
       {open && (
-        /* 与 TaskBar 完全同构：`.cf-members__dd`（默认 320px）+ `.cf-members__head`。
-           left 沿用 TaskBar 的做法（`at`），再经下面的钳位保证窄窗不越视口；宽度不写死、完全由该类决定。 */
+        /* 与 TaskBar 同构：`.cf-members__dd`（320px、高上限 min(480px,70vh)、自身滚动）+ `.cf-members__head`。 */
         <div className="cf-members__dd" ref={ddRef} style={{ left: ddLeft }}>
           <div className="cf-members__head">{countText}</div>
-          {mine.map((c) => {
-            const cur = c.id === currentId
-            const q = mineQueue.get(c.id)
-            const stuck = stuckOf(c.id)
-            const pendingN = q?.comments ?? 0
-            const colLabel = t(COLUMN_LABEL_KEY[c.column] ?? 'cf.board.col_clarify')
+          {groups.map((g) => {
+            const isOpen = openedGroups.has(g.key)
+            const prog = categoryProgress(g.items)
+            /* 「最紧急列」= 按展示序最靠前的那一节（组里只剩已结项时就是「已结项」）。 */
+            const urgent = [...g.items].sort(
+              (a, b) => sectionRank(sectionKeyOf(a)) - sectionRank(sectionKeyOf(b))
+            )[0]
             return (
-              /* 一行 = TaskBarRow 的结构：__row > __open(整行可点, title 原生悬浮看全名) > __main > __line/__name + __sub，
-                 右侧 __acts + __ib（平时 visibility:hidden、行 hover/focus 浮出，绝对定位不占宽）。 */
-              <div key={c.id} className={`cf-members__row reqbar__row${cur ? ' is-current' : ''}`}>
+              <section key={g.key} className={`reqbar__grp${isOpen ? ' is-open' : ''}`}>
                 <button
                   type="button"
-                  className="cf-members__open"
-                  title={c.title}
+                  className="reqbar__grphead"
+                  aria-expanded={isOpen}
                   onClick={() => {
-                    setAt(null)
-                    onOpenCard(c.id)
+                    const next = new Set(openedGroups)
+                    if (next.has(g.key)) next.delete(g.key)
+                    else next.add(g.key)
+                    setOpenKeys(next)
                   }}
                 >
-                  {/* 前置图标槽：与 TaskBarRow 的 `.cf-trow__icon` 同位同尺寸（30px 方底），两行文字缩进才一致。
-                      **图标随状态变**（同任务行的 is-{status} 做法）：
-                        · 卡住 → `is-error` + 警示图标（危险色）
-                        · 有待处理评论 → `is-active` + 看板图标（主色）
-                        · 普通 → 裸看板图标（中性灰）
-                      三行不该长得一模一样——否则看不出哪张有事。 */}
-                  <span className={`cf-trow__icon${stuck ? ' is-error' : pendingN > 0 ? ' is-active' : ''}`}>
-                    {stuck ? <CircleAlert size={16} /> : <FolderKanban size={16} />}
+                  <ChevronDown size={12} className="reqbar__grpchev" aria-hidden />
+                  <span className="reqbar__grpname">
+                    {g.cat ? `#${g.cat.seq} ${g.cat.title}` : t('cf.board.reqbarUngrouped')}
                   </span>
-                  <span className="cf-members__main">
-                    <span className="cf-members__line">
-                      {/* 当前行：seq 前一枚 6px 主色实心小圆点（常驻，不占按钮位）。 */}
-                      {cur && <span className="reqbar__curdot" aria-hidden />}
-                      <span className="cf-members__name">
-                        #{c.seq} {c.title}
-                      </span>
-                      {/* 「当前」标识放在 __line 里、名字之后（同 TaskBarRow 的「已暂停」位置）：
-                          它是**状态**，必须常驻可见，绝不能放进 hover 才出的 __acts 层。 */}
-                      {cur && (
-                        <span className="reqbar__curtag" aria-label={fill(t('cf.board.currentAria'), { seq: String(c.seq) })}>
-                          {t('cf.board.currentTag')}
-                        </span>
-                      )}
-                    </span>
-                    <span className="cf-members__sub">
-                      <span className="cf-members__text reqbar__col">{colLabel}</span>
-                      {/* 状态指示：卡住 → 警示三角；有待处理 → 琥珀点 + 数字；读不到 → 灰虚线圈。 */}
-                      {stuck ? (
-                        <span
-                          className="reqbar__st is-stuck"
-                          title={fill(t('cf.board.claimStuckTitle'), {
-                            n: String(Math.max(1, Math.ceil((Date.now() - stuck.dueAt) / 60_000)))
-                          })}
-                        >
-                          <TriangleAlert size={12} aria-hidden />
-                        </span>
-                      ) : pendingN > 0 ? (
-                        <span
-                          className="reqbar__st is-pending"
-                          title={fill(t('cf.board.claimPendingTitle'), { n: String(pendingN) })}
-                        >
-                          <span className="reqbar__stdot" aria-hidden />
-                          {pendingN}
-                        </span>
-                      ) : queueUnknown ? (
-                        <span className="reqbar__st is-unknown" title={t('cf.board.claimQueueUnknown')} aria-hidden />
-                      ) : null}
-                    </span>
+                  <span className="reqbar__grpmeta">
+                    {fill(t('cf.board.reqbarGroupMeta'), {
+                      done: String(prog.delivered),
+                      total: String(prog.total),
+                      col: urgent ? sectionLabelOf(urgent) : ''
+                    })}
                   </span>
                 </button>
-                <span className="cf-members__acts">
-                  {/* __acts 只放**动作**（hover 才出、绝对定位不占宽）。当前行的状态标识在上面 __line 里。 */}
-                  {!cur && (
-                    <button
-                      type="button"
-                      className="cf-members__ib"
-                      title={fill(t('cf.board.switchCurrentAria'), { seq: String(c.seq) })}
-                      aria-label={fill(t('cf.board.switchCurrentAria'), { seq: String(c.seq) })}
-                      onClick={() => setManualCurrent(c.id)}
-                    >
-                      <ArrowLeftRight size={13} />
-                    </button>
-                  )}
-                </span>
-              </div>
+                {isOpen && (
+                  <div className="reqbar__grpbody">
+                    {sectionsOf(g.items).map((s) => (
+                      <div key={s.key} className="reqbar__sectwrap">
+                        <div className="reqbar__sect">
+                          <span className="reqbar__sectname">{s.label}</span>
+                          <span className="reqbar__sectn">{s.items.length}</span>
+                        </div>
+                        {s.items.map(rowOf)}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             )
           })}
         </div>

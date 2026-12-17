@@ -20,7 +20,7 @@ export interface BoardCategoryItem {
 
 function CategoryMenu({ anchor, hasKids, onDissolve, onTrash, onClose }: {
   anchor: HTMLElement
-  /** 有子卡的归类给「解散归类」（把子卡摘出来）；空归类没有子卡可摘，只给「移到回收站」。 */
+  /** 有工作项的归类给「解散归类」（把工作项摘出来）；空归类没有工作项可摘，只给「移到回收站」。 */
   hasKids: boolean
   onDissolve: () => void
   onTrash: () => void
@@ -35,8 +35,8 @@ function CategoryMenu({ anchor, hasKids, onDissolve, onTrash, onClose }: {
           <Ungroup size={13} aria-hidden />{t('cf.board.dissolveCategory')}
         </button>
       )}
-      {/* 只有空归类能直接移到回收站：`deleteCard` 不级联子卡，非空归类删了会让子卡挂着
-          指向已进回收站的父卡（孤儿），所以非空归类仍只给「解散归类」。 */}
+      {/* 只有空归类能直接移到回收站：`deleteCard` 不级联工作项，非空归类删了会让工作项挂着
+          指向已进回收站的归类（孤儿），所以非空归类仍只给「解散归类」。 */}
       {!hasKids && (
         <button type="button" role="menuitem" className="bd__cardmenu__item" onClick={() => { onTrash(); onClose() }}>
           <Trash2 size={13} aria-hidden />{t('cf.board.moveToTrash')}

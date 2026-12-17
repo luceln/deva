@@ -154,7 +154,7 @@ body.cf-resizing-y * {
    用户原话：「我要求你撤回更改，要改样式只能动看板页面自己的」。
    看板的让位改由 `board.css` 里的 `.has-overlay-buttons .bd__main` 自己负责。 */
 /* 此处在 `0170ea3` 曾把看板拖拽条绝对定位到 `.cf-conv` 的 40px padding 里。
-   2026-11-30 一并撤回：那段 padding 已删（见上），拖拽条回到普通 flex 子项，
+   2026-11-30 一并撤回：那段 padding 已删（见上），拖拽条回到普通 flex 工作项，
    与其它整页屏一致。看板顶部的 40px 让位改由 `.bd__main` 自己给（board.css）。 */
 /* 图标按钮本身不参与拖拽，保证可点击 */
 .cf-navbtn {
@@ -2874,7 +2874,7 @@ button.cf-mask__pill:hover {
 .cf-pending__body > .autotaskcard {
   margin-top: 0;
   /*
-   * **必须 `flex: none`**：`.cf-pending__body` 是列向 flex，子项默认 `flex-shrink: 1`，
+   * **必须 `flex: none`**：`.cf-pending__body` 是列向 flex，工作项默认 `flex-shrink: 1`，
    * 内容超高时浏览器把每张卡压成一条 22px 的横杠（实测 9 张卡被压到 22px、内容溢出但不滚）。
    * 限定高度是整块的事，不是每张卡自己缩。
    */
@@ -3359,7 +3359,7 @@ button.cf-mask__pill:hover {
   object-fit: cover;
 }
 /*
- * 气泡里保留的 @：不占位、看不见，复制时仍带上。须脱离弹性布局——作为第一个弹性子项时，零高的它会决定整枚标签的
+ * 气泡里保留的 @：不占位、看不见，复制时仍带上。须脱离弹性布局——作为第一个弹性工作项时，零高的它会决定整枚标签的
  * 基线，标签因此下沉约 8px。
  */
 .cf-mention__at {

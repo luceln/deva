@@ -1,5 +1,5 @@
 /*
- * 造真机数据：一张父卡带 4 张子卡（编号不同、标题有长有短），用来验「父卡详情子卡列表每行显示 #seq」。
+ * 造真机数据：一张归类带 4 张工作项（编号不同、标题有长有短），用来验「归类详情工作项列表每行显示 #seq」。
  *
  * 用法：
  *   node .deva/qa/_seed-board-kids.cjs            造数据
@@ -34,7 +34,7 @@ const parentId = `qa-kids-parent-${now}`
 const parent = {
   id: parentId,
   seq: seq0,
-  title: `${PREFIX} 父卡: 决策聚合卡分组 + 溢出 + 收起 + 全部否决`,
+  title: `${PREFIX} 归类: 决策聚合卡分组 + 溢出 + 收起 + 全部否决`,
   kind: 'req',
   column: 'building',
   projectId: 'default',
@@ -77,4 +77,4 @@ const kids = KIDS.map((title, i) => ({
 j.cards.push(parent, ...kids)
 j.lastSeq = seq0 + kids.length
 fs.writeFileSync(FILE, JSON.stringify(j, null, 2))
-console.log(`已写入父卡 #${parent.seq}（id=${parentId}）+ ${kids.length} 张子卡：#${kids.map((k) => k.seq).join(' #')}`)
+console.log(`已写入归类 #${parent.seq}（id=${parentId}）+ ${kids.length} 张工作项：#${kids.map((k) => k.seq).join(' #')}`)

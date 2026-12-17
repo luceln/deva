@@ -89,10 +89,10 @@ export type BoardScreen =
   /**
    * 卡详情。
    *
-   * `fromParentId`：**从哪张父卡的子项列表点进来的**。
-   * 子卡不是看板上的独立卡片（列表里按 `parentId` 分流，见 `childrenOf`），
-   * 所以从子卡返回时回到看板列表，用户就「回不到需求项」了——它本来就不在列表里。
-   * 记下来路后，返回先去父卡，再从父卡返回看板，路径和进来时对称。
+   * `fromParentId`：**从哪张归类的工作项列表点进来的**。
+   * 工作项不是看板上的独立卡片（列表里按 `parentId` 分流，见 `childrenOf`），
+   * 所以从工作项返回时回到看板列表，用户就「回不到需求项」了——它本来就不在列表里。
+   * 记下来路后，返回先去归类，再从归类返回看板，路径和进来时对称。
    */
   | { kind: 'detail'; cardId: string; fromParentId?: string }
   /** 从归档（已结项 / 回收站）打开的卡详情：**只读**，返回回到归档视图并保持原 tab。 */
@@ -180,8 +180,8 @@ export function BoardPane({
   /* 从归档打开的只读卡快照。归档卡不在 `cards`（看板列）里——`list()` 过滤了已结项 / 回收站，
      所以打开归档卡时用这份本地快照渲染 `BoardCardDetail`，不依赖看板列表。切走屏 / reload 时清掉。 */
   const [archiveCard, setArchiveCard] = useState<BoardCard | null>(null)
-  /* 已结项 + 回收站的卡列表。除了角标，还作为归类判定的底集：主进程数「有没有子卡」
-     看的是全量卡（含结项 / 回收站），渲染层只数 `list()` 会把只剩结项子卡的旧归类
+  /* 已结项 + 回收站的卡列表。除了角标，还作为归类判定的底集：主进程数「有没有工作项」
+     看的是全量卡（含结项 / 回收站），渲染层只数 `list()` 会把只剩结项工作项的旧归类
      误当成工作项画进列里（#51 兼容修复）。 */
   const [archiveCards, setArchiveCards] = useState<BoardCard[]>([])
   /*
@@ -231,15 +231,15 @@ export function BoardPane({
   const { workspaceRef, canInspect } = useBoardDetailLayout(sideCollapsed)
   const [creating, setCreating] = useState(false)
   /**
-   * 「新建卡」这次是为谁建的：`null` = 普通新建；非空 = 建**这张卡的子卡**。
+   * 「新建卡」这次是为谁建的：`null` = 普通新建；非空 = 建**这张卡的工作项**。
    *
-   * 子卡在 `create` 时直接带 `parentId` 一次建完（主进程 `createCard` 允许草稿父卡，
-   * 子卡 `draft` 跟随父卡）；不再建完再调 `assignChild`——那条会拒绝草稿父卡。
+   * 工作项在 `create` 时直接带 `parentId` 一次建完（主进程 `createCard` 允许草稿归类，
+   * 工作项 `draft` 跟随归类）；不再建完再调 `assignChild`——那条会拒绝草稿归类。
    */
   const [creatingParentId, setCreatingParentId] = useState<string | null>(null)
 
   /* 已展开归类的 id 集合。
-     ⚠️ **Deva-36 之后没有使用方**：列里不再画子卡折叠条（归类不进列、子卡自己进列），
+     ⚠️ **Deva-36 之后没有使用方**：列里不再画工作项折叠条（归类不进列、工作项自己进列），
      `BoardCardChildren` 目前只在详情页被用到（那里不需要展开态）。
      保留这份状态是因为「归类卡面上预览名下需求」是可预期会回来的需求；
      下面用 `void` 显式消费一次，让 `noUnusedLocals` 不误报成死代码。 */
@@ -253,8 +253,8 @@ export function BoardPane({
    * 用户「停在提交 → 看一条 → 返回」会退回「描述」。`BoardPane` 跨 screen 常驻，放这里才留得住。
    *
    * 为什么是 Map 而不是一个 `lastTab` 变量：**每张卡各自独立**。
-   * 父卡停在「子项」→ 进子卡 → 子卡里切到「决策」→ 返回父卡，父卡必须仍是「子项」。
-   * 单变量会被子卡的切换覆盖，正是要防的串卡。Map 的键就是 cardId，父子天然隔离。
+   * 归类停在「工作项」→ 进工作项 → 工作项里切到「决策」→ 返回归类，归类必须仍是「工作项」。
+   * 单变量会被工作项的切换覆盖，正是要防的串卡。Map 的键就是 cardId，父子天然隔离。
    *
    * ## 为什么不改成「tab 挂在 `screen` 上」（历史栈语义）
    * 那样语义更精确（返回恢复的是「进入前那一屏」，而非「这张卡最新状态」），
@@ -262,17 +262,17 @@ export function BoardPane({
    * 外壳层共用的契约（`ChatFirstShell` 传 `screen={boardScreen}`），要改它就得同时给
    * `detail.fromParentTab` / `commit.fromTab` 加字段，并逐个改 `goDetail`、`backFromDetail`、
    * `onOpenCommit`、`commit` 返回四处接线。收益只是「同一张卡从不同路径
-   * 进入各自恢复」，而用户要的是「子项返回还是子项」——Map 已满足，且改动面小得多。
+   * 进入各自恢复」，而用户要的是「工作项返回还是工作项」——Map 已满足，且改动面小得多。
    *
    * **只放内存，不写 localStorage**：NN/g 的边界是「同一会话内、内容未变」才该恢复位置；
    * 跨重启恢复会让用户「不知道为什么自己在半路」。关窗即丢是刻意的。
    *
    * 用 state 而不是 ref：页签变化要驱动重渲染（详情页是受控的）。
-   * 没记录过的卡按类型给默认：需求给「概览」，归类给「子卡」（归类主视图）。 */
+   * 没记录过的卡按类型给默认：需求给「概览」，归类给「工作项」（归类主视图）。 */
   const [detailTabs, setDetailTabs] = useState<Map<string, BoardCardTab>>(() => new Map())
-  /* 没记录过的卡：已结项需求默认落「结项」，未结项需求默认「概览」，归类默认「子卡」。
+  /* 没记录过的卡：已结项需求默认落「结项」，未结项需求默认「概览」，归类默认「工作项」。
      防两条：已重开的卡若还记着「结项」页签，这里兜回「概览」；
-     归类记住不支持的旧页签时也兜回「子卡」。 */
+     归类记住不支持的旧页签时也兜回「工作项」。 */
   const detailTabOf = (cardId: string, closed: boolean, category = false): BoardCardTab => {
     const remembered = detailTabs.get(cardId)
     if (category) {
@@ -287,7 +287,7 @@ export function BoardPane({
   }
   const setDetailTab = useCallback((cardId: string, tab: BoardCardTab) => {
     setDetailTabs((prev) => {
-      /* 值没变就不换 Map 引用：避免每次点子项 / 提交返回时都多一次重渲染。 */
+      /* 值没变就不换 Map 引用：避免每次点工作项 / 提交返回时都多一次重渲染。 */
       if (prev.get(cardId) === tab) return prev
       const next = new Map(prev)
       next.set(cardId, tab)
@@ -456,7 +456,7 @@ export function BoardPane({
   /** 把写操作的结果落实到界面：`write-failed` 也要用带回来的卡刷新 + 提示未存盘。
    *
    *  **拒绝理由优先用后端给的那句话**（`BoardWriteResult.message`）：主进程的拒绝文案是
-   *  按场景写的（「只能在『实现中』结项（当前在『待澄清』）」「还有 2 张子卡未完成（#71 等）」），
+   *  按场景写的（「只能在『实现中』结项（当前在『待澄清』）」「还有 2 张工作项未完成（#71 等）」），
    *  比 `failKey` 那条通用兜底有用得多——用户看了要知道下一步该做什么。
    *  `failKey` 只在后端没给话时兜底（`not-found` 之外的罕见路径）。
    *
@@ -520,7 +520,7 @@ export function BoardPane({
   )
 
   /* 归类判定底集：本项目的活卡 + 已结项 / 回收站卡（#51 与主进程 `allCards()` 同口径）。
-     只看 `list()` 的话，「子卡都结项 / 进回收站了」的旧归类会被判成没有子卡的有效类型 item，
+     只看 `list()` 的话，「工作项都结项 / 进回收站了」的旧归类会被判成没有工作项的有效类型 item，
      直接画进它原来那一列；主进程仍当它是归类，两边列布局对不上。
      归档快照 `archiveCard` 也要并进来（它是从归档单独取的，可能不在 archiveCards 里）。 */
   const catalogCards = useMemo(() => {
@@ -536,8 +536,8 @@ export function BoardPane({
     [projectCards, kind]
   )
 
-  /* **子卡也是需求、也进列**（Deva-36）：以前 `!c.parentId` 把子卡挡在外面，
-     子卡只能藏在父卡的折叠条里；现在父子都是独立卡片、都在列里推进，
+  /* **工作项也是需求、也进列**（Deva-36）：以前 `!c.parentId` 把工作项挡在外面，
+     工作项只能藏在归类的折叠条里；现在父子都是独立卡片、都在列里推进，
      所以这里不再按 `parentId` 过滤。「不进列」这件事改由下面的 `byColumn` 按**归类**判。 */
   const mine = useMemo(
     () => sameBoardCards.filter((c) => settings.showDrafts || !c.draft),
@@ -576,16 +576,16 @@ export function BoardPane({
   /**
    * 归类 = 有效类型为 `'category'` 的卡（Deva-36 第十四批 + 十六批补）。
    * 归类**不进列**：它是「装需求的袋子」，自己不处在任何工作流阶段上。左栏单列一组，
-   * 点开看它名下的子卡。
+   * 点开看它名下的工作项。
    *
    * **归类不跟需求/Bug 的 kind 筛**：一个归类同时装需求与 Bug（功能能力天然两者都有）。
    * 以前这里带 `&& c.kind === kind`，切到 Bug 板时所有归类被滤掉 —— 左栏归类组空、
-   * 挂在归类下的 Bug 子卡在列里却看不到父归类，层级断开。归类看板的可见性、左栏归类组、
-   * 归类视图都用这一个数组与它的子卡判定，切板不再让归类消失或变空。
+   * 挂在归类下的 Bug 工作项在列里却看不到所属归类，层级断开。归类看板的可见性、左栏归类组、
+   * 归类视图都用这一个数组与它的工作项判定，切板不再让归类消失或变空。
    *
    * 判定底集是 `projectCards`（只按项目过滤），不跟搜索/停滞/缺失/草稿走：那些是
    * 「这块工作里看什么」，归类是「去哪块工作」，所以搜索词不该让归类从左栏消失。
-   * 身份是字段、不是派生值，子卡被全部移走也不会让归类掉回列里。
+   * 身份是字段、不是派生值，工作项被全部移走也不会让归类掉回列里。
    */
   const categories = useMemo(
     () => projectCards.filter((c) => isCategory(c, hasChildren(c, catalogCards))),
@@ -595,9 +595,9 @@ export function BoardPane({
   const byColumn = useMemo(() => {
     const map = {} as Record<RendererColumn, BoardCard[]>
     for (const col of RENDERER_COLUMN_ORDER) map[col] = []
-    /* 列里只放**工作项**（有效类型不是归类）：子卡与独立卡都算工作项，
+    /* 列里只放**工作项**（有效类型不是归类）：工作项与独立卡都算工作项，
        归类**永远**不进列（Deva-36 第十四批）。老数据缺 `cardType` 时由
-       `effectiveCardType` 按有无子卡推断，显式标了归类的卡移空也还是归类。 */
+       `effectiveCardType` 按有无工作项推断，显式标了归类的卡移空也还是归类。 */
     for (const c of visible) {
       if (isCategory(c, hasChildren(c, catalogCards))) continue
       map[c.column as RendererColumn]?.push(c)
@@ -606,7 +606,7 @@ export function BoardPane({
   }, [visible, catalogCards])
 
   /**
-   * 归类 id → 它的子卡（按 childOrder，缺省回落 seq）。只算归类下的，不管筛选。
+   * 归类 id → 它的工作项（按 childOrder，缺省回落 seq）。只算归类下的，不管筛选。
    *
    * 从 `projectCards` 建（**不受需求/Bug、草稿开关影响**）：左栏那个 `N/M` 是这张归类
    * 「整体做到哪了」，切需求/Bug 时数字不该跟着跳。展示侧的筛选（`visible`）不影响它。
@@ -626,12 +626,12 @@ export function BoardPane({
   }, [projectCards])
 
   /**
-   * 子卡 id → 它所属的归类（父卡）。卡面 / 详情页头部的「↳ 属于 #7 …」读它。
+   * 工作项 id → 它所属的归类。卡面 / 详情页头部的「↳ 属于 #7 …」读它。
    *
-   * 父卡从 `categories`（跨需求/Bug，只按项目过滤）建 —— 归类不跟 kind 筛，所以 Bug 板下的
-   * Bug 子卡仍能找到它的需求板归类父卡。以前从 `mine`（按 kind 筛）建：切到 Bug 板时
-   * 需求板的父归类不在 `mine` 里，子卡的归属链接整条消失（和左栏归类同一条根因）。
-   * 找不到父卡时（父卡已移出项目 / 不是归类）那份 map 里就没有这个键，卡面整行不渲染。
+   * 归类从 `categories`（跨需求/Bug，只按项目过滤）建 —— 归类不跟 kind 筛，所以 Bug 板下的
+   * Bug 工作项仍能找到它的需求板归类。以前从 `mine`（按 kind 筛）建：切到 Bug 板时
+   * 需求板的归类不在 `mine` 里，工作项的归属链接整条消失（和左栏归类同一条根因）。
+   * 找不到归类时（归类已移出项目 / 不是归类）那份 map 里就没有这个键，卡面整行不渲染。
    */
   const parentsOf = useMemo(() => {
     const byId = new Map(categories.map((c) => [c.id, c]))
@@ -671,10 +671,10 @@ export function BoardPane({
   )
 
   /**
-   * 归类视图里显示的卡：**这张归类名下的全部子卡**（跨需求/Bug，已按筛选过滤）。
+   * 归类视图里显示的卡：**这张归类名下的全部工作项**（跨需求/Bug，已按筛选过滤）。
    *
    * 与四列视图口径一致（`passFilters` 同一套谓词），但**不按 kind 筛**：归类本身跨板，
-   * 切到 Bug 点开一个同时装需求与 Bug 的归类，要能看到它名下所有子卡，而不是「归类可见、点进去只有本类型的几张或空」。
+   * 切到 Bug 点开一个同时装需求与 Bug 的归类，要能看到它名下所有工作项，而不是「归类可见、点进去只有本类型的几张或空」。
    *
    * 候选底集是 `projectCards` 里带 `parentId === 归类` 的（草稿开关同 `mine`）。
    */
@@ -692,10 +692,10 @@ export function BoardPane({
   )
 
   /**
-   * 这张归类名下**一张子卡都没有**（不分需求 / Bug）。
+   * 这张归类名下**一张工作项都没有**（不分需求 / Bug）。
    *
-   * 空视图有两种来路，必须分开说：① 子卡被搜索 / 筛选挡住了（给「清筛选」出路）；
-   * ② 这张归类还没拆，一张都没有（要去添加子卡）。
+   * 空视图有两种来路，必须分开说：① 工作项被搜索 / 筛选挡住了（给「清筛选」出路）；
+   * ② 这张归类还没拆，一张都没有（要去添加工作项）。
    */
   const openCategoryHasAnyKids = useMemo(
     () => (openCategory ? (childrenOf.get(openCategory.id) ?? []).length > 0 : false),
@@ -720,7 +720,7 @@ export function BoardPane({
 
   /**
    * 归类网格里显示的归类：叠加搜索词后的子集。
-   * 搜索**只影响展示子集**；左栏与归类的 `N/M` 进度仍按未筛选的归类与子卡算。
+   * 搜索**只影响展示子集**；左栏与归类的 `N/M` 进度仍按未筛选的归类与工作项算。
    */
   const categoryMatches = useMemo(
     () =>
@@ -770,10 +770,10 @@ export function BoardPane({
 
   /** 进详情前记下滚动位置；返回时还原。
    *
-   * `fromParentId` 只在「从父卡的子项里点子卡」时传 —— 见 `BoardScreen` 上那段说明。
+   * `fromParentId` 只在「从归类的工作项里点工作项」时传 —— 见 `BoardScreen` 上那段说明。
    * 从看板列表直接点卡不传，返回回到列表。
    *
-   * `tab` 是**这次进入**的落点页签，缺省按卡类型决定：需求落「概览」、归类落「子卡」。
+   * `tab` 是**这次进入**的落点页签，缺省按卡类型决定：需求落「概览」、归类落「工作项」。
    * 显式指定（不靠 `detailTabOf` 的残留记忆）：否则一张卡先被「点评论数」深链到「评论」、
    * 返回后再点它标题，会因为 Map 里还记着 comments 而错误地又停在「评论」——普通打开必须落默认页签。 */
   const goDetail = (id: string, fromParentId?: string, tab?: BoardCardTab): void => {
@@ -785,7 +785,7 @@ export function BoardPane({
     const target = cards.find((c) => c.id === id)
     const landingTab: BoardCardTab =
       tab ?? (target && isCategory(target, hasChildren(target, catalogCards)) ? 'kids' : 'desc')
-    /* 父卡里点子卡属于详情内部下钻，保留最初触发详情的那张卡用于最终返回还焦。 */
+    /* 归类里点工作项属于详情内部下钻，保留最初触发详情的那张卡用于最终返回还焦。 */
     if (!fromParentId) rememberDetailTrigger(id)
     setDetailTab(id, landingTab)
     setScreen({ kind: 'detail', cardId: id, fromParentId })
@@ -1102,13 +1102,13 @@ export function BoardPane({
   const writeDeps = { t, toast, reload }
 
   /**
-   * 改子卡状态（未开始 / 进行中 / 已完成 / 已废弃）。入口在**归类详情页的「子卡」页签**每一行。
+   * 改工作项状态（未开始 / 进行中 / 已完成 / 已废弃）。入口在**归类详情页的「工作项」页签**每一行。
    *
    * 走 `boardApi().childState`（`{ cardId, state }`）。调用成功后 `reload()` 会重拉全量卡，
    * 而归类进度（已交付 / 已取消 / 总数）是**现算的派生值**（`categoryProgress`），所以左栏、标题条、详情页头部
    * 三处会一起变——不需要在这里手工更新任何一个计数。
    *
-   * 拒绝理由照用后端那句（「这张子卡已搁置，先解冻再改状态」），不换成通用文案。
+   * 拒绝理由照用后端那句（「这张工作项已搁置，先解冻再改状态」），不换成通用文案。
    */
   async function setKidState(kidId: string, state: BoardKidState): Promise<void> {
     await applyWriteAsync(
@@ -1117,7 +1117,7 @@ export function BoardPane({
     )
   }
 
-  /** 搁置 / 解冻一张子卡。`childState` 不动（「原状态」读它得来，不另存快照）。 */
+  /** 搁置 / 解冻一张工作项。`childState` 不动（「原状态」读它得来，不另存快照）。 */
   async function setKidShelved(kidId: string, shelved: boolean): Promise<void> {
     await applyWriteAsync(
       () => boardWindowApi().childState({ cardId: kidId, shelved }),
@@ -1129,7 +1129,7 @@ export function BoardPane({
    * 把一张卡挂到某个归类下（拖进归类视图 = 改 `parentId`）。
    *
    * 成功提示带归类名与卡号，让用户确认「落到了哪儿」；失败用后端那句话
-   * （「这张卡自己名下有子卡，不能再挂到别的归类下」这类都说得很具体）。
+   * （「这张卡自己名下有工作项，不能再挂到别的归类下」这类都说得很具体）。
    *
    * `column` 有值时**先换列、再改归属**：
    * - 顺序不能反。`setColumn` 会拒掉不该发生的移动（草稿卡、归类卡、已结项…），
@@ -1184,10 +1184,10 @@ export function BoardPane({
   }
 
   /**
-   * 把一张子卡**移出归类**（`parentId` 置空 = 变回独立需求）。
+   * 把一张工作项**移出归类**（`parentId` 置空 = 变回独立需求）。
    *
    * 与 `assignToCategory` 走同一个接口（`assignChild`），只是 `parentId: null`。
-   * **不改 `draft`**：子卡的草稿是从归类继承来的，摘出只表示「不再属于这个归类」，
+   * **不改 `draft`**：工作项的草稿是从归类继承来的，摘出只表示「不再属于这个归类」，
    * 不是「这张卡成立」——转正是人的动作（`confirmDraft`）。
    * 两个入口都走这里：卡面 ⋯ 菜单、详情页「归属」行的 `×`。
    */
@@ -1201,14 +1201,14 @@ export function BoardPane({
   }
 
   /**
-   * 打开「新建卡」对话框。`forParentId` 非空 = 这次建的是**那张卡的子卡**
-   * （详情页标题下「+ 添加子卡」的唯一入口）。
+   * 打开「新建卡」对话框。`forParentId` 非空 = 这次建的是**那张卡的工作项**
+   * （详情页标题下「+ 添加工作项」的唯一入口）。
    *
-   * 子卡建好后，老数据缺 `cardType` 的父卡会被 `effectiveCardType` 按「有子卡」推断成归类：
+   * 工作项建好后，老数据缺 `cardType` 的归类会被 `effectiveCardType` 按「有工作项」推断成归类：
    * 从列里消失、出现在左栏归类组；显式标了 `cardType` 的卡以字段为准。
    */
   /**
-   * 「添加子卡」弹层：目标归类 id。`null` = 关着。
+   * 「添加工作项」弹层：目标归类 id。`null` = 关着。
    *
    * 与「新建卡」对话框（`creating` / `creatingParentId`）分开存：两者是两条不同的路径
    * （挂已有的卡 vs 建一张新的），合成一个状态会出现「弹层开着、新建框也开着」。
@@ -1220,7 +1220,7 @@ export function BoardPane({
    * 添加弹层的候选：**当前项目里能挂的卡**。
    *
    * 口径（与看板列表一致，不自创一套）：
-   * - 排除归类（归类不能当子卡：协议只准一层）；
+   * - 排除归类本身（不能当工作项：协议只准一层）；
    * - 排除目标归类自己；
    * - 排除**已经挂在目标归类下**的卡（`parentId === 目标 id`）—— 再挂一次是空操作，
    *   列出来的唯一效果是让人以为自己漏挂了什么；
@@ -1279,16 +1279,16 @@ export function BoardPane({
   }
 
   /**
-   * 解散归类：**逐张把子卡摘出来**，归类卡本身保留（`cardType` 仍是 category，只是空了）。
+   * 解散归类：**逐张把工作项摘出来**，归类卡本身保留（`cardType` 仍是 category，只是空了）。
    *
    * 为什么不在界面里一次批量下发：`assignChild` 是唯一实现（协议里没有「解散」这个动作），
-   * 逐张走它才不会造出第二种「改归属」的写法。子卡数量是个位数到十几张，循环调用可以接受；
+   * 逐张走它才不会造出第二种「改归属」的写法。工作项数量是个位数到十几张，循环调用可以接受；
    * 中途某张失败就停下并把后端那句理由给用户看——**不能默认成功**。
    */
   async function dissolveCategoryWithConfirm(categoryId: string): Promise<void> {
     const cat = categories.find((c) => c.id === categoryId)
     const kids = childrenOf.get(categoryId) ?? []
-    /* 空归类是正常状态（有效类型由 `effectiveCardType` 判，不看有没有子卡）；左栏对 0 子卡
+    /* 空归类是正常状态（有效类型由 `effectiveCardType` 判，不看有没有工作项）；左栏对 0 工作项
        不渲染「解散」入口，这里再挡一次，避免从别处调用时弹一个「解散 0 项」的空确认。 */
     if (!cat || kids.length === 0) return
     const ok = await dialog.confirm({
@@ -1482,17 +1482,17 @@ export function BoardPane({
   }
 
   /* 「新建卡」对话框：**两屏都可能用到** —— 看板列表点「新建」，或详情页标题下
-     点「+ 添加子卡」。抽成一个具名渲染函数给两处共用；只挂在列表分支上的话，
+     点「+ 添加工作项」。抽成一个具名渲染函数给两处共用；只挂在列表分支上的话，
      从详情页点了入口什么都不会出现（实测踩过）。 */
   function renderNewCardDialog(): React.JSX.Element | null {
     if (!creating) return null
     /* 「新建卡」对话框：**两屏都可能用到** —— 看板列表点「新建」，或详情页标题下
-       点「+ 添加子卡」。所以抽成一个变量，在两个分支里各渲染一次；
+       点「+ 添加工作项」。所以抽成一个变量，在两个分支里各渲染一次；
        只挂在列表分支上的话，从详情页点了入口什么都不会出现（实测踩过）。 */
     return (
       <NewCardDialog
         kind={kind}
-        /* 从归类页进来的「+ 添加子卡」：只可能建工作项，不给类型选择（给了就能造三层）。 */
+        /* 从归类页进来的「+ 添加工作项」：只可能建工作项，不给类型选择（给了就能造三层）。 */
         fixedType={creatingParentId ? 'item' : undefined}
         onClose={closeCreate}
         onCreate={async (input) => {
@@ -1511,8 +1511,8 @@ export function BoardPane({
                  传过去会被 `createCard` 按「项目不存在」拒绝，必须省略该字段；
                  省略后由读取侧按 DEFAULT_PROJECT_ID 解释，仍归在默认项目下。 */
               ...(isVirtualDefault ? {} : { projectId: currentProjectId }),
-              /* 子卡一次建到位：主进程 `createCard` 允许草稿父卡，且子卡 `draft` 跟随父卡。
-                 不再建完再调 `assignChild`（那条会拒绝草稿父卡，草稿归类下新建必失败）。 */
+              /* 工作项一次建到位：主进程 `createCard` 允许草稿归类，且工作项 `draft` 跟随归类。
+                 不再建完再调 `assignChild`（那条会拒绝草稿归类，草稿归类下新建必失败）。 */
               ...(creatingParentId ? { parentId: creatingParentId } : {})
             })
           } catch {
@@ -1555,9 +1555,9 @@ export function BoardPane({
     const backFromArchiveDetail = (): void => {
       if (screen?.kind === 'archiveDetail') setScreen({ kind: 'archive', tab: screen.tab })
     }
-    /* 返回落点：这张卡是从父卡的子项点进来的，就先回父卡（路径与进来时对称）；
-       其余情况回看板列表。**不回父卡的话子卡等于"回不去"** ——
-       子卡不占看板的卡位，列表里根本找不到它。 */
+    /* 返回落点：这张卡是从归类的工作项点进来的，就先回归类（路径与进来时对称）；
+       其余情况回看板列表。**不回归类的话工作项等于"回不去"** ——
+       工作项不占看板的卡位，列表里根本找不到它。 */
     const backFromDetail = (): void => {
       const parent = screen?.kind === 'detail' ? screen.fromParentId : undefined
       if (parent) setScreen({ kind: 'detail', cardId: parent })
@@ -1581,25 +1581,25 @@ export function BoardPane({
           /* 草稿卡「确认成立」：详情页也能转正（原先是卡面才有）。归档只读态不给（那里一个字都不许改）。 */
           onConfirm={isArchiveReadOnly ? undefined : (id) => void confirmCard(id)}
           /* 页签按卡记忆：这张卡自己的记录，没看过就给默认「描述」。
-             **父子互不影响**：子卡里切到「决策」写的是子卡那条，父卡那条不动。 */
+             **父子互不影响**：工作项里切到「决策」写的是工作项那条，归类那条不动。 */
           tab={detailTabOf(card.id, Boolean(card.closedAt), categoryCard)}
           onTabChange={(tab) => setDetailTab(card.id, tab)}
           kids={isArchiveReadOnly ? [] : (childrenOf.get(card.id) ?? [])}
-          /* 子卡详情头部的「↳ 属于 #7 …」。归档只读态不传：归档视图里父卡可能不在，
+          /* 工作项详情头部的「↳ 属于 #7 …」。归档只读态不传：归档视图里归类可能不在，
              给一条点不动的链接不如不给。 */
           parentCard={isArchiveReadOnly ? undefined : parentsOf.get(card.id)}
           /* 归属行的 `×` = 移出归类。归档只读态不给（那里一个字都不许改）。 */
           onDetach={isArchiveReadOnly ? undefined : () => void detachFromCategory(card.id)}
-          /* 「+ 添加子卡」只对**归类**出现（Deva-36 第十四批）：
-             归类与需求是两种对象，有效类型由 `effectiveCardType` 定 —— 显式标成工作项的卡不会因为「加了子卡」变成归类，
+          /* 「+ 添加工作项」只对**归类**出现（Deva-36 第十四批）：
+             归类与需求是两种对象，有效类型由 `effectiveCardType` 定 —— 显式标成工作项的卡不会因为「加了工作项」变成归类，
              所以普通需求上不给这个入口（给了会造出一张没有身份的卡）。
-             已经属于某张归类的子卡也不给（协议只准一层，那会造出三层）。 */
+             已经属于某张归类的工作项也不给（协议只准一层，那会造出三层）。 */
           onAddChild={
             isArchiveReadOnly || !categoryCard ? undefined : () => setAddingKidFor(card.id)
           }
           /* 「看板视图」：这张归类名下需求的四列过滤视图（第十五批，归类视图降级成它的一个视图）。
              归档只读态不给 —— 归档里的旧归类点进去，上下文是残缺的，不如不给这个出口。
-             **0 张子卡也给**：进去是空视图（有空态），比「按钮有时在有时不在」好懂。 */
+             **0 张工作项也给**：进去是空视图（有空态），比「按钮有时在有时不在」好懂。 */
           onExpand={screen?.kind === 'detail' && !fullDetail ? () => setDetailExpanded(true) : undefined}
           onOpenBoardView={
             isArchiveReadOnly || !categoryCard
@@ -1609,17 +1609,17 @@ export function BoardPane({
                   setCategoryId(card.id)
                 }
           }
-          /* 父卡里点子卡：把自己当来路。这样从子卡返回能回到这张父卡。 */
+          /* 归类里点工作项：把自己当来路。这样从工作项返回能回到这张归类。 */
           onOpenKid={(kidId) => goDetail(kidId, card.id)}
-          /* 子卡行内动作：改状态 / 搁置。归档只读态**不传**——那里一个字都不许改。 */
+          /* 工作项行内动作：改状态 / 搁置。归档只读态**不传**——那里一个字都不许改。 */
           onSetKidState={isArchiveReadOnly ? undefined : (kidId, s) => void setKidState(kidId, s)}
           onSetKidShelved={isArchiveReadOnly ? undefined : (kidId, shelved) => void setKidShelved(kidId, shelved)}
           onOpenCommit={(c) => setScreen({ kind: 'commit', cardId: card.id, sha: c.sha })}
           onBack={isArchiveReadOnly ? backFromArchiveDetail : backFromDetail}
           /* 返回键文案**按真实落点写**（第十七批收成三档）：
               归档只读态 → 回归档视图；
-              从父卡的子卡列表点进来 → 回父卡；
-              在归类视图里点开的**任何**详情（归类自己，或它的子卡）→ 回那**张归类的视图**
+              从归类的工作项列表点进来 → 回归类；
+              在归类视图里点开的**任何**详情（归类自己，或它的工作项）→ 回那**张归类的视图**
                 （`categoryId` 还在，`backFromDetail` 渲染的就是归类视图）。以前这一档按
                 `fromParentId` 与 `openCategory.id !== card.id` 分，结果归类详情写成「返回看板」、
                 点了却落回归类视图 —— 文案和落点对不上；
@@ -1691,8 +1691,8 @@ export function BoardPane({
           onUnclaim={(sessionId) => unclaimCard(writeDeps, card.id, sessionId)}
         />
       </DetailRoot>
-      {/* 「添加子卡」弹层：挂已有的卡。目标归类按 id 现查（弹层开着时列表可能被广播更新）。
-          「新建一张子卡」→ 关掉它、走**现有的**新建对话框（不在这里再造一套新建）。 */}
+      {/* 「添加工作项」弹层：挂已有的卡。目标归类按 id 现查（弹层开着时列表可能被广播更新）。
+          「新建一张工作项」→ 关掉它、走**现有的**新建对话框（不在这里再造一套新建）。 */}
       {addingKidFor !== null && (
         <BoardAddChildDialog
           open
@@ -1721,7 +1721,7 @@ export function BoardPane({
         onBack={() => setScreen(null)}
         onChanged={() => void reload()}
         onOpenCard={async (id, tab) => {
-          /* 归档卡的完整内容不在看板列表里：单独按 id 取全量卡（含描述/子项/决策/提交/评论），
+          /* 归档卡的完整内容不在看板列表里：单独按 id 取全量卡（含描述/工作项/决策/提交/评论），
              取到再进只读详情。取不到就什么都不做（用户可再点一次）。 */
           rememberDetailTrigger(id)
           const full = await boardApi().get(id)
@@ -1853,7 +1853,7 @@ export function BoardPane({
                 onOpenDetail={() => goDetail(openCategory.id)}
                 onBack={exitCategoryFilter}
               />
-              {/* 归类下 0 张要分两种说法：子卡被筛掉了 / 这张归类还没拆。
+              {/* 归类下 0 张要分两种说法：工作项被筛掉了 / 这张归类还没拆。
                   空态不只放一行淡字：整块补齐图标、说明与清筛选出路，和主看板空态同形。 */}
               {!loading && !loadError && categoryItems.length === 0 && (
                 <div className="bd__allmt" role="status">

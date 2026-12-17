@@ -26,8 +26,8 @@
  * - **一条事项 = 一个对象**（`SentenceItem`）：状态位 `state`（wait / active / done）+ 原因 `reason` /
  *   全部原因 `reasons` + 关联的卡 `cards` / 会话 `sessions`。旧的三组（`wait` / `active` / `done` 各自带
  *   整张卡 / 整个会话）退场成状态位，本文件只把每行收成一条事项，**不再下发整张卡 / 整个会话**。
- * - **子卡归到父卡事项的关联卡**：归类卡是容器，不单独成行——父卡事项的 `cards` 带上它的全部子孙卡
- *   （递归，`cancel` 列不算）；父卡不在未结列表（已结项 / 已删）时子卡自己成行，否则它会凭空消失。
+ * - **工作项归到归类事项的关联卡**：归类卡是容器，不单独成行——归类事项的 `cards` 带上它的全部子孙卡
+ *   （递归，`cancel` 列不算）；归类不在未结列表（已结项 / 已删）时工作项自己成行，否则它会凭空消失。
  * - **去重合并**（架构 R1–R7，`items-merge.ts`）：共享 `card:<id>` / `session:<id>` 的多条事项用并查集
  *   合成一条，状态取最紧急、原因全留、引用并集去重、`daysAgo` 取最小；`badge` 用合并后的
  *   `wait + active` 条数。**合并只在这一层做**，渲染层不再去重（R6）。
@@ -219,7 +219,7 @@ export interface ItemsOverviewDraft {
  *
  * 状态位三档（**一个会话只进一档**，`wait` / `active` 已收的不再进 `done`）：
  *  - **等你处理（`wait`）**：待决请求（会话行）+ 停在 `clarify` 列且窗口内有活动的卡（卡行）。
- *    子卡不单独成行（归到父卡事项的 `cards` 里），`cancel` 列的卡不进任何一档。
+ *    工作项不单独成行（归到归类事项的 `cards` 里），`cancel` 列的卡不进任何一档。
  *  - **进行中（`active`）**：在跑回合 / 有未完成清单的会话、在后续列且窗口内有活动的卡。
  *    最多 `ACTIVE_LIMIT` 条（`badge` 仍按合并后的总数算）。
  *  - **刚完成（`done`）**：窗口内结项卡、清单已全部完成的会话、刚交差且正常结束的成员会话
@@ -281,8 +281,8 @@ export function collectItemsOverview(now: number = Date.now()): ItemsOverviewDra
     })
     .map((c) => toCardRow(c, now))
 
-  /* 子卡归类：父卡在未结列表里 → 子卡不单独成行（作为父卡事项的关联卡出现，见下面的 `cardsOf`）；
-     父卡不在（已结项 / 已删）时子卡自己成行，否则它会凭空消失。 */
+  /* 工作项归类：归类在未结列表里 → 工作项不单独成行（作为归类事项的关联卡出现，见下面的 `cardsOf`）；
+     归类不在（已结项 / 已删）时工作项自己成行，否则它会凭空消失。 */
   const openById = new Map(openCards.map((c) => [c.id, c]))
   const topCards: MergeCard[] = []
   for (const c of openCards) {
@@ -422,7 +422,7 @@ export function collectItemsOverview(now: number = Date.now()): ItemsOverviewDra
   /* ── 去重合并（架构 R1–R7）────────────────────────────────────────────────
    * 共享 `card:<id>` / `session:<id>` 的事项用并查集合成一条（传递闭包）：状态取最紧急、原因全留、
    * 引用并集去重、`daysAgo` 取最小。**合并只在主进程这一层做**（R6），渲染层不再去重。
-   * 例：父卡结项（done 行带子卡）而子卡还在做（子卡自己成 active 行）→ 两行共享子卡 id → 合成一条。
+   * 例：归类结项（done 行带工作项）而工作项还在做（工作项自己成 active 行）→ 两行共享工作项 id → 合成一条。
    */
   const merged = mergeItems([...wait, ...activeAll, ...done])
   const waitItems = merged.filter((x) => x.state === 'wait')

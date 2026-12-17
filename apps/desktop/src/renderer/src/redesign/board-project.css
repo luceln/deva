@@ -37,7 +37,7 @@
   gap: var(--space-2);
   min-width: 0;
 }
-/* `min-width: 0` 是必须的：项目名很长时 flex 子项默认不收缩，会把分段挤出去。 */
+/* `min-width: 0` 是必须的：项目名很长时 flex 工作项默认不收缩，会把分段挤出去。 */
 .bd__rowctl > .bdp {
   flex: 1;
   min-width: 0;

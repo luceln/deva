@@ -11,14 +11,13 @@
  *
  * **本文件只在 `.reqbar__*` 前缀下补三样 `.cf-members__*` 没有的东西**：
  *   · `.reqbar__entrydot`  入口胶囊上的状态总点（红=卡住 / 橙=有待处理）
- *   · `.reqbar__curdot`    当前行 `#seq` 前的 6px 主色实心小圆点（替代左侧粗竖条 / 整行重蓝底）
- *   · `.reqbar__curtag`    当前行名字后的「当前」文字（常驻，同任务行的 `.cf-members__next`）
+ *   · `.reqbar__recentdot` 最近活动那张 `#seq` 前的 6px 主色实心小圆点（只有圆点，无文字标签）
+ *   · `.reqbar__acttag`    「在办」小标签（弹层里唯一的文字状态词）
  *   · `.reqbar__st`        第二行里的状态小指示（琥珀点+数字 / 警示三角 / 灰虚线圈，定宽对齐）
  */
 
 /* 状态色由 `.cf-trow__icon.is-error` / `.is-active`（redesign.css:5140）提供，本文件不再重复定义。
-   注意：**状态标识不能放进 `.cf-members__acts`** —— 那个层默认 `visibility: hidden`（给 hover 浮出的
-   动作按钮用）。当前标识放 `__line` 里，否则当前行不 hover 就看不见「当前」。 */
+   行内状态标识放 `__line` 里常驻可见（hover 只留行高亮，已无 `.cf-members__acts` 动作层）。 */
 
 /* 入口上的状态总点：不点开也能看出「有卡住 / 有待处理」。与 `.cf-members__entry` 的图标同一行。
    6px 小圆点，红=卡住、橙=有待处理；都没有时不渲染。 */
@@ -36,10 +35,11 @@
   background: var(--danger);
 }
 
-/* 当前行 `#seq` 前的 6px 主色实心小圆点：表示「本会话当前在做这张」。
-   常驻、不占按钮位（用户要求：「当前」用前置小圆点即可）。
-   设计规范禁止「圆角框单侧竖条」，所以不用 inset 竖条，用这个点。 */
-.reqbar__curdot {
+/* 最近活动那张 `#seq` 前的 6px 主色实心小圆点：只表示「本会话最近活动的是这张」。
+   用户拍板取消了「当前」这个名分与文字标签（`.reqbar__curtag` / 组头 `.reqbar__grpcur`
+   都已删），只留这枚点，用于打开弹层时滚动定位与 k=0 时默认展开它所在组。
+   常驻、不占按钮位；设计规范禁止「圆角框单侧竖条」，所以不用 inset 竖条，用这个点。 */
+.reqbar__recentdot {
   flex: none;
   width: 6px;
   height: 6px;
@@ -90,16 +90,15 @@
   opacity: 0.7;
 }
 
-/* 当前行的极淡主色底（≤6% 主色 tint）：不加重、不用整行高饱和蓝。
+/* 最近活动那行的极淡主色底（≤6% 主色 tint）：不加重、不用整行高饱和蓝。
    行 hover 的 `.cf-members__row:hover` 仍生效（同色系，不会跳变）。 */
-.reqbar__row.is-current {
+.reqbar__row.is-recent {
   background: color-mix(in srgb, var(--accent) 6%, transparent);
 }
 
 /* 焦点：主题色光圈，不露浏览器默认框（同 `.select:focus-visible` 的写法）。
    行内可点区继承了 `.cf-members__open`（无 border），补上 focus-visible 光圈。 */
-.reqbar__row .cf-members__open:focus-visible,
-.reqbar__row .cf-members__ib:focus-visible {
+.reqbar__row .cf-members__open:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px var(--accent-tint);
 }
@@ -110,17 +109,119 @@
   color: var(--fg-subtle);
 }
 
-/* 当前行的「当前」文字标识：**常驻可见**，放在 `__line` 里、名字之后
-   （位置同 `TaskBarRow` 的「已暂停」：`margin-left: auto` 推到行末、与名字基线对齐）。
-   **不能直接用 `.cf-members__next`**——它有一条 `.cf-members__row:hover .cf-members__next
-   { visibility: hidden }`（悬停时给动作按钮让位），会把这个状态标识也藏掉；那正是这次要修的毛病。
-   也不用 `.cf-badge`（36px 宽 + 边框底色，在 320 宽行里会挤）：只一枚 11px 主色小字。
-   `flex: none` + 名字自身 `min-width:0` 省略，所以它自己不会被压缩。 */
-.reqbar__curtag {
+/* ══════════ 按归类分组（Deva-78，2026-12-18） ══════════
+ *
+ * 两层：组头（吸顶）+ 组内分节（列名 + 条数）+ 行（#序号 标题 + 信号）。
+ * 尺寸与滚动都由 `.cf-members__dd` 给（320px、高上限 min(480px,70vh)、自身滚动），
+ * 这里只补这层新长出来的三个物件，别的跟定时任务下拉共用。
+ */
+
+/* 组头吸在滚动区顶部：滚一个 12 张的组时不至于忘了「这是哪个归类」。
+   `top: -5px` 是**抵消 `.cf-members__dd` 的 5px 内距**——写 0 会在吸顶后留一条 5px 缝，
+   下面滚过去的行从缝里露出来。 */
+.reqbar__grp {
+  position: relative;
+}
+.reqbar__grp + .reqbar__grp {
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+}
+.reqbar__grphead {
+  position: sticky;
+  top: -5px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 9px;
+  /* 必须是**不透明**底色：吸顶时下面滚过去的行要从它背后消失，透明底会糊成一团。 */
+  background: var(--bg-elevated);
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+/* hover 底也要不透明（`--bg-hover` 是半透明的，直接铺会透出下面的行）。 */
+.reqbar__grphead:hover {
+  background: color-mix(in srgb, var(--accent) 6%, var(--bg-elevated));
+}
+.reqbar__grphead:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-tint);
+}
+/* 折叠箭头：收起时朝右（-90°），展开时朝下。 */
+.reqbar__grpchev {
   flex: none;
-  margin-left: auto;
+  color: var(--fg-subtle);
+  transform: rotate(-90deg);
+  transition: transform 0.12s ease;
+}
+.reqbar__grp.is-open .reqbar__grpchev {
+  transform: none;
+}
+.reqbar__grpname {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+/* 组头右侧「已交付/总数 · 最紧急列」：等宽数字，组与组之间能竖着对齐。 */
+.reqbar__grpmeta {
+  flex: none;
+  color: var(--fg-subtle);
   font-size: 11px;
-  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 分节小标题（甲方案）：灰底一行「列名 + 该节条数」。行内因此不再重复列名，
+   第二行只留信号。左内距 22px：让标题文字与下面行的标题左边对齐（`.cf-members__open` 7px + 图标槽 + 间距）。 */
+.reqbar__sect {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px 3px 22px;
+  background: var(--bg-inset);
+}
+.reqbar__sectname {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.reqbar__sectn {
+  font-size: 10.5px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+/* 相邻分节之间留 2px，别让两节的行连成一片当成一节。 */
+.reqbar__sectwrap + .reqbar__sectwrap {
+  margin-top: 2px;
+}
+/* 组内行缩进：整行右移，让「行」与「节标题」形成两级。`.cf-members__open` 自带 7px，这里补到 16px。 */
+.reqbar__grpbody .cf-members__open {
+  padding-left: 16px;
+}
+
+/* ══════════ 会话多卡并行：在办是集合（2026-12-18） ══════════
+ *
+ * 行上「在办」标签（`.reqbar__acttag`）：10.5px、4px 内距、圆角 5px、`--accent-tint` 底 +
+ * `--accent` 字，不是 `.cf-badge`（那个 36px 宽 + 边框，在 320 宽行里挤）。
+ * 它是弹层里**唯一的文字状态词**——用户已取消「当前」名分（`.reqbar__curtag` / `.reqbar__grpcur` 已删）。
+ */
+.reqbar__acttag {
+  flex: none;
+  /* 推到行末（行右已无动作按钮，仍右对齐） */
+  margin-left: auto;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--accent-tint);
   color: var(--accent);
+  font-size: 10.5px;
+  line-height: 1.5;
   white-space: nowrap;
 }

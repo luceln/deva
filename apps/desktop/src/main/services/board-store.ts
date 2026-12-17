@@ -259,8 +259,7 @@ export function ensureLoaded(): void {
     lastSeq = Math.max(fromFile, maxFromCards)
     // #57：灌入内容指纹基线（在载入期迁移之前，让迁移若真改内容也能被 persist 正确记成一次改动）。
     hydrateRevisionHashes()
-    // 子卡草稿跟随父卡：补齐历史存量（幂等，只在真有变化时写盘）。见 alignChildDraft。
-    alignChildDraft()
+    // 载入期不再把「归类已正式、工作项还挂着草稿」的工作项自动转正（见下方旧 alignChildDraft 的废止说明）。
     // 功能点从描述正文迁成独立字段（#29，破坏性：会改写描述，先备份）。见 migrateFeatureFields。
     migrateFeatureFields()
   } catch (e) {
@@ -291,10 +290,10 @@ export function ensureLoaded(): void {
  * `normalizeCard` 是纯归一（未知 JSON → 协议形状，只 warn 不落盘），每一处调用它的测试都假定
  * 「读不写」。把改写内容的迁移塞进去，等于让读路径摸磁盘，且没有任何地方能表示「要不要备份」。
  *
- * ## 与 `alignChildDraft` 的关系
+ * ## 与已废止的 `alignChildDraft` 的关系
  *
  * 同属「载入期补齐存量」，但那条只翻布尔、不备份；本条会改文本，所以多了一道备份。
- * 两条都只在**真有变化**时 `persist()`。
+ * 两条都只在**真有变化**时 `persist()`。（那条已随「工作项恒草稿」废止，见下方说明。）
  */
 function migrateFeatureFields(): void {
   if (!pendingFeatureMigrations(cache.values())) return
@@ -314,45 +313,20 @@ function migrateFeatureFields(): void {
   persist()
 }
 
-/**
- * 载入期对齐「子卡草稿跟随父卡」——补齐**历史存量**（幂等）。
+/*
+ * ── 已废止：载入期对齐「工作项草稿跟随归类」（`alignChildDraft`；层级重构前的旧规则，
+ * 当时称「子卡草稿跟随父卡」）──
  *
- * ## 为什么要在这里做
+ * 旧实现读盘后把「归类已正式、工作项仍草稿」的工作项自动转正，补的是当年「工作项跟随归类」
+ * 规则下产生的存量。
  *
- * 「子卡状态跟随父卡」的决策现在有三处落地：`createCard` 建子卡时按父卡定 `draft`、
- * `confirmDraft` 确认父卡时级联转正子卡（决策 #1），以及**这里**——补历史存量。
+ * 用户 2026-12-17 拍板改为「**工作项恒草稿、人确认才成立**」：归类（容器）的正式状态不构成
+ * 对具体工作的确认。这条对齐必须一起删掉——它是**自动转正**，会在下次启动时把 AI 刚建、
+ * 还没被人确认的草稿工作项悄悄变成正式卡，等于直接绕开确认门，且不留任何痕迹。
  *
- * 存量里有一批「父卡已转正式、子卡还挂着草稿」的卡：它们是在级联还没实现的时候产生的，
- * 而 `confirmDraft` 要求人手点（`requireHuman`），用户不去逐张确认就永远补不上（子卡现在
- * 又不能单独确认，见 `confirmDraft` 的「子卡不能单独确认」）。载入时一次性对齐是最小、
- * 幂等的做法，也让那批老数据不必等用户重开父卡。
- *
- * ## 规则（只动有 `parentId` 的子卡）
- *
- *  - 父卡**正式**（`draft !== true`）且子卡仍草稿 → 子卡 `draft = false`；
- *  - 父卡仍草稿（`draft === true`）→ 子卡不动（跟随意味着父是草稿子也该是草稿）；
- *  - 顶层卡（无 `parentId`）→ 不动（「顶层卡恒草稿」规则不变）；
- *  - 父卡不在 cache（悬空 `parentId`）→ 不臆断，不动。
- *
- * ## 只在真有变化时写盘
- *
- * 没有任何子卡被改动就不调 `persist()`（避免每次打开都空写一遍 board.json）；因此第二次载入
- * 结果与第一次一致、且不再写盘。`persist()` 在 `loadFailed` 时会自拒写盘（见其守卫），
- * 所以文件损坏那一支即使命中也不会覆盖原始文件。
+ * 存量不受影响：老卡本来就是正式的不需要对齐；当年那批「父正式 + 子草稿」的卡若还存在，
+ * 现在会保持草稿，由人在界面上确认（`confirmDraft` 已允许单独确认工作项）。
  */
-function alignChildDraft(): void {
-  let changed = false
-  for (const c of cache.values()) {
-    if (!c.parentId) continue // 顶层卡：恒草稿规则不动
-    if (c.draft !== true) continue // 已经是正式，无变化
-    const parent = cache.get(c.parentId)
-    if (!parent) continue // 悬空 parentId：不知道父卡状态，不臆断
-    if (parent.draft === true) continue // 父卡仍草稿 → 子卡跟随草稿，不动
-    c.draft = false
-    changed = true
-  }
-  if (changed) persist()
-}
 
 /**
  * `board.json` 文件级载入失败的处理：**备份原文件 + 置 `loadFailed`**。

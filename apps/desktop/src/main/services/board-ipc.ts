@@ -1,5 +1,5 @@
 import { BrowserWindow, ipcMain } from 'electron'
-import { boardCommentQueueState } from './board-comments-queue'
+import { boardCommentQueueState, onQueueChanged } from './board-comments-queue'
 import { readCommitFiles, resolveCommitRef } from './board-commits'
 import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-archive'
 import { addComment, removeComment, setCommentBlocking, setCommentResolved } from './board-comment'
@@ -274,9 +274,9 @@ function childStateWrite(arg: unknown): BoardWriteResult<BoardCard> {
  * `taskboard:assign-child` 的分派（#36）。
  *
  * `parentId` 省略 / `null` / 空串都表示**移出归类**；传了别的类型就拒绝，不猜。
- * 父卡在写之前先取一份：通知文案要「挂到了哪个归类下」，而写成功后卡上只剩 id。
+ * 归类在写之前先取一份：通知文案要「挂到了哪个归类下」，而写成功后卡上只剩 id。
  *
- * `noop`：这次是幂等空操作（已在同一父卡下，或独立卡再传移出）——服务层照旧返回 ok，
+ * `noop`：这次是幂等空操作（已在同一归类下，或独立卡再传移出）——服务层照旧返回 ok，
  * handler 据此**不发通知**（状态一个字没变，发了只会让 AI 以为用户又挂了一次）。
  */
 function assignChildWrite(arg: unknown): {
@@ -326,8 +326,34 @@ function sessionTitle(sessionId: string): string {
   return getSession(sessionId)?.title?.trim() || '一个会话'
 }
 
+/**
+ * 队列状态推送的取消订阅句柄（模块级：`registerBoardIpc` 可能被重复调用，
+ * 每次调都要先撤掉上一次的订阅，否则同一个窗口会收到重复事件）。
+ */
+let queuePushOff: (() => void) | null = null
+
 export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   setBoardWindow(getWindow)
+
+  /*
+   * 队列状态推送：`taskboard:queue-changed`，载荷 = `BoardQueueState` 全量快照，
+   * 与 `taskboard:queue-state` 拉取到的**同一个形状**（`shared/board-protocol.ts` 的
+   * `BoardQueueState`），界面订阅一次后不必再 5 秒轮询。
+   *
+   * 为什么不在 `taskboard:changed` 上加第三个参数：那条是「卡/项目变了」的广播，
+   * 队列变化并不写盘、卡也没变，硬塞进去会让每个消费方为它多接一个参数；
+   * 单独一条事件名，载荷直接复用现有快照类型，两边各不打扰。
+   *
+   * 合批窗口（`QUEUE_BROADCAST_DEBOUNCE_MS` = 60ms）在队列模块里，这里只发。
+   */
+  queuePushOff?.()
+  queuePushOff = onQueueChanged((state) => {
+    try {
+      getWindow()?.webContents.send('taskboard:queue-changed', state)
+    } catch {
+      /* 窗口已销毁 / 正在关闭：广播失败不影响队列本身 */
+    }
+  })
 
   ipcMain.handle('taskboard:list', (): BoardCard[] => listCards())
   ipcMain.handle('taskboard:get', (_e, id: string): BoardCard | null => getCard(id))
@@ -382,7 +408,7 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     /* #58：同上，界面不能经 update 改测试命令 / 超时（卡详情那块只读）。 */
     const denied = testGateFieldError(input)
     if (denied) return denied
-    return noticeAfter(updateCard(input), (card) => ({ text: textCardFields(card, fieldLabels(input)), wake: false }))
+    return noticeAfter(updateCard(input, BOARD_HUMAN_CALLER), (card) => ({ text: textCardFields(card, fieldLabels(input)), wake: false }))
   })
   ipcMain.handle('taskboard:remove', (_e, id: string): BoardWriteResult<null> => {
     /*
@@ -809,10 +835,10 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
       }))
   )
   /*
-   * 子卡状态 / 搁置与改归属（#36 的两条人工写通道）。
+   * 工作项状态 / 搁置与改归属（#36 的两条人工写通道）。
    *
    * 身份恒为人类：服务层不接 caller、只记认领来源，**不接受渲染层传的 caller**。
-   * 文案与 wake 档：改状态 `wake:true`（进度变了，AI 读卡会看到，父卡聚合也依赖它）；
+   * 文案与 wake 档：改状态 `wake:true`（进度变了，AI 读卡会看到，归类聚合也依赖它）；
    * 搁置 / 解冻与改归属 `wake:false`（同「先不做」与字段编辑，不值得为它起一轮）。
    */
   ipcMain.handle('taskboard:child-state', (_e, arg: unknown): BoardWriteResult<BoardCard> => {

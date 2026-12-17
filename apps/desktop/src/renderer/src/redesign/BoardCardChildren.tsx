@@ -1,9 +1,9 @@
 /**
- * 子卡：父卡卡面上的折叠条 + 展开列表。
+ * 工作项：归类卡面上的折叠条 + 展开列表。
  *
  * ## 为什么单独一个文件
  *
- * `BoardColumnView.tsx` 已经 409 行（卡面 + 列 + 新建对话框三块）。子卡的折叠条、
+ * `BoardColumnView.tsx` 已经 409 行（卡面 + 列 + 新建对话框三块）。工作项的折叠条、
  * 展开列表、四态形状、完成计数是一整块独立逻辑，按 AGENTS.md「超过约 800 行时新功能
  * 放进新模块」的口径先拆出来，避免那个文件继续长。
  *
@@ -12,14 +12,14 @@
  * - **B5 / B6**：展开/收起**不许改列宽**，也不许让列变宽。列宽只由 `--bd-col-w` 决定，
  *   三处独立登记过这条（`BoardPane.tsx` 的空列注释、`BoardColumnView.tsx:72`、
  *   `board.css:217`）。所以这里不碰任何 width。
- * - **B7**：子卡标题在 160px 最窄列里不许把卡撑破 —— 单行截断 + `title` 兜全文。
- * - **C2**：一张卡不许出现两个都会改列的动作。这里的按钮只改**子卡自己的状态**，
+ * - **B7**：工作项标题在 160px 最窄列里不许把卡撑破 —— 单行截断 + `title` 兜全文。
+ * - **C2**：一张卡不许出现两个都会改列的动作。这里的按钮只改**工作项自己的状态**，
  *   不碰 `column`，与卡面的「推进/确认」不是一回事，不能合并。
  * - **G2**：运行时状态类名用 `is-` 前缀，不用 `--`。
  *
  * ## 为什么折叠状态放在父组件、不放这里
  *
- * 展开态是**每张父卡各自的**，且要在「切屏回来还在」时保住。放在 `BoardCardView` 的
+ * 展开态是**每张归类各自的**，且要在「切屏回来还在」时保住。放在 `BoardCardView` 的
  * 上层（`BoardColumnView`）会随列重渲染丢失，所以用 `Set<cardId>` 存在 `BoardPane`。
  */
 import { useRef, useState } from 'react'
@@ -30,11 +30,11 @@ import { useAnchoredPopover } from './use-anchored-popover'
 import { fill } from './shell-common'
 import type { BoardCardFull as BoardCard } from './board-api'
 
-/** 子卡的四个状态。搁置不是第五个状态，是 `shelvedAt` 标记（见 plan.md）。 */
+/** 工作项的四个状态。搁置不是第五个状态，是 `shelvedAt` 标记（见 plan.md）。 */
 export type ChildState = 'pending' | 'doing' | 'done' | 'dropped'
 
 /**
- * 一个子卡算不算「做完了」。
+ * 一个工作项算不算「做完了」。
  *
  * `dropped` 也算完成（Q4 拍板：「决定不做」是这块的终态，不是未完成）。
  * **搁置中的不算** —— 它可能被解冻后继续做，算进来会让「4/4 做完，可以结项」
@@ -68,7 +68,7 @@ export function childStats(children: BoardCard[]): ChildStats {
   return { settled, total: children.length, dropped, shelved }
 }
 
-/** 子卡状态的形状语言：**不用颜色**，靠边框形状 + 文字（界面铁律 3）。 */
+/** 工作项状态的形状语言：**不用颜色**，靠边框形状 + 文字（界面铁律 3）。 */
 function stateClass(s: ChildState): string {
   return `bd__kid is-${s}`
 }
@@ -86,10 +86,10 @@ function stateLabel(s: ChildState, t: ReturnType<typeof useI18n>['t']): string {
   return t(KID_STATE_KEY[s])
 }
 
-/** 一块子卡行。`onOpen` 打开子卡自己的详情页。**卡面与详情页共用这一份**，
+/** 一块工作项行。`onOpen` 打开工作项自己的详情页。**卡面与详情页共用这一份**，
  *  否则两处各写一套，形状与术语迟早分叉。
  *
- *  `showSeq`：详情页「子项」里每行标题前显示 `#seq`，一眼看出是哪张卡（卡面窄列不显示，
+ *  `showSeq`：详情页「工作项」里每行标题前显示 `#seq`，一眼看出是哪张卡（卡面窄列不显示，
  *  免得 160px 里把标题挤没——复用同一行、只多一个可选开关）。
  *
  *  `onSetState` / `onSetShelved` **有值才渲染行内动作**：卡面（窄列）不传，详情页传。
@@ -105,9 +105,9 @@ export function ChildRow({
   card: BoardCard
   onOpen: (id: string) => void
   showSeq?: boolean
-  /** 改这张子卡的状态。不传 = 不渲染状态菜单（卡面窄列）。 */
+  /** 改这张工作项的状态。不传 = 不渲染状态菜单（卡面窄列）。 */
   onSetState?: (id: string, state: ChildState) => void
-  /** 搁置 / 解冻这张子卡。不传 = 不渲染按钮。 */
+  /** 搁置 / 解冻这张工作项。不传 = 不渲染按钮。 */
   onSetShelved?: (id: string, shelved: boolean) => void
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -116,7 +116,7 @@ export function ChildRow({
      （3a 的 §「恢复原状态是个伪动作」）。
      ⚠️ 但**行内只写「已搁置」**，「原：X」放在 `title` 里。
      实测 200px 的行里「已搁置（原：已完成）」占 110px，把标题压到 72px
-     （正常行标题有 149px），子卡名几乎看不出是哪一块。状态词是这一行里最该短的，
+     （正常行标题有 149px），工作项名几乎看不出是哪一块。状态词是这一行里最该短的，
      原状态是**次要信息**，悬停能看到就够；用户真要追究"原来是什么"，开详情页更合适。 */
   const stateText = stateLabel(s, t)
   const label = card.shelvedAt ? t('cf.board.kidShelved') : stateText
@@ -128,8 +128,8 @@ export function ChildRow({
         type="button"
         className="bd__kidtitle"
         onClick={(e) => {
-          /* 子卡标题在卡面里内嵌于可点的父卡 `<article>`，必须 stopPropagation，
-             否则点子卡会同时触发「打开父卡详情」。在详情页里无副作用。 */
+          /* 工作项标题在卡面里内嵌于可点的归类 `<article>`，必须 stopPropagation，
+             否则点工作项会同时触发「打开归类详情」。在详情页里无副作用。 */
           e.stopPropagation()
           onOpen(card.id)
         }}
@@ -154,7 +154,7 @@ export function ChildRow({
 }
 
 /**
- * 子卡行内动作（改状态 / 搁置）。`ChildRow` 与归类详情子卡列表共用一份：
+ * 工作项行内动作（改状态 / 搁置）。`ChildRow` 与归类详情工作项列表共用一份：
  * 状态菜单的浮层、已搁置时禁改状态的口径只写一处。
  */
 export function KidStateActions({
@@ -226,10 +226,10 @@ export function KidStateActions({
 }
 
 /**
- * 子卡状态菜单（四态单选）。
+ * 工作项状态菜单（四态单选）。
  *
  * **复用卡面的一整套浮层做法**（`.select-menu` + `createPortal` + `useAnchoredPopover`）：
- * 子卡行在滚动容器里，`absolute` 会被容器的 `overflow` 裁掉；而且同一个屏幕上已经有两个
+ * 工作项行在滚动容器里，`absolute` 会被容器的 `overflow` 裁掉；而且同一个屏幕上已经有两个
  * 长得一样的浮层了（卡菜单、「更多标签」），再造第三种外观只会让人以为是别的控件。
  *
  * **四态全列、当前那项打勾**：用户看的是「这张卡在四档里的哪一档」，
@@ -280,12 +280,12 @@ function KidStateMenu({
 /**
  * 折叠条 + 展开列表。
  *
- * ⚠️ **当前没有使用方**（Deva-36）：卡面不再挂子卡折叠条——归类不进列、子卡自己进列，
- * 同一批卡不能既在列里又挂在别的卡上。子卡明细统一在详情页的「子卡」页签里，
+ * ⚠️ **当前没有使用方**（Deva-36）：卡面不再挂工作项折叠条——归类不进列、工作项自己进列，
+ * 同一批卡不能既在列里又挂在别的卡上。工作项明细统一在详情页的「工作项」页签里，
  * 那里用的是本文件的 `ChildRow` / `childStats`。
  * 保留这个组件是因为「归类卡面上看一眼名下有什么」仍是可预期要回来的需求，
  * 但**它的展开态已从 `BoardPane` 撤掉**（`openKids` 现在没有任何消费方）。
- * 真要用之前先想清楚：它一回来就会和列里的子卡重复显示。
+ * 真要用之前先想清楚：它一回来就会和列里的工作项重复显示。
  *
  * `open` 由上层持有（每张卡各自一份），这里只负责显示与派发。
  */

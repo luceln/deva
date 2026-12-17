@@ -272,7 +272,7 @@
 .bd__hero .bd__gapswarn {
   margin-top: 4px;
 }
-/* 关系条：归属与子卡数，独立于概览属性带 */
+/* 关系条：归属与工作项数，独立于概览属性带 */
 .bd__detailwrap .bd__dtitlewrap.bd__relbar {
   flex: none;
   padding: 0;
@@ -852,7 +852,7 @@
   }
 }
 
-/* ── 5. 归类详情：固定身份顶栏 / 固定页签 / 子卡与概览面板 ─────────────── */
+/* ── 5. 归类详情：固定身份顶栏 / 固定页签 / 工作项与概览面板 ─────────────── */
 .bd__detailwrap .bd__detailtop.bd-catd__top {
   background: var(--bg-elevated);
 }
@@ -865,7 +865,7 @@
 .bd__detailwrap .bd__dtabs.bd-catd__scroll {
   background: var(--bg);
 }
-/* 归类身份（标题 / 标签）固定在顶栏下、页签之上：切到「子卡」或记录页签时仍能确认在看哪张归类。 */
+/* 归类身份（标题 / 标签）固定在顶栏下、页签之上：切到「工作项」或记录页签时仍能确认在看哪张归类。 */
 .bd-catd__hero {
   flex: none;
   width: 100%;
@@ -878,7 +878,7 @@
   flex-direction: column;
   gap: 10px;
 }
-/* 页签面板内的派生进度 / 子卡区：宽度交给 `.bd__tabbody`（900 列 + 固定页签区的左右留白）。 */
+/* 页签面板内的派生进度 / 工作项区：宽度交给 `.bd__tabbody`（900 列 + 固定页签区的左右留白）。 */
 .bd-catd__derived,
 .bd-catd__kids {
   flex: none;
@@ -1054,7 +1054,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 子卡区：归类的主视图面板（列表 / 阶段轨道），随当前页签面板一起滚 */
+/* 工作项区：归类的主视图面板（列表 / 阶段轨道），随当前页签面板一起滚 */
 .bd-catd__kids {
   margin-top: 0;
   padding: 14px 16px 16px;
@@ -1090,7 +1090,7 @@
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
 }
-/* 子卡视图切换：复用原版 `.cf-seg` / `.cf-seg__opt`，这里只补图标与文案的行内对齐，
+/* 工作项视图切换：复用原版 `.cf-seg` / `.cf-seg__opt`，这里只补图标与文案的行内对齐，
    不再用 `.btn` 覆写成另一套 24px 无边框按钮。 */
 .cf-seg.bd-catd__viewtoggle {
   margin-left: 0;

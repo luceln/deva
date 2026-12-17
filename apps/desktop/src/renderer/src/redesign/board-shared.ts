@@ -94,27 +94,27 @@ export function isLastColumn(col: RendererColumn): boolean {
 /* ══════════════════════ 层级：归类 / 需求（Deva-36） ══════════════════════ */
 
 /**
- * 这张卡是不是**归类**（原「父卡」）。
+ * 这张卡是不是**归类**（原「归类」）。
  *
  * 判据与主进程共用 `shared/board-protocol.ts` 的 `effectiveCardType`：显式 `cardType`
- * 优先；老数据缺失时按「有没有子卡」推断（有子卡按归类，否则工作项）。调用方传
+ * 优先；老数据缺失时按「有没有工作项」推断（有工作项按归类，否则工作项）。调用方传
  * `hasChildren(card, allCards)` 的结果，避免两边各写一套在旧数据上打架。
  *
- * 为什么不只看子卡数（Deva-36 第十四批，见
+ * 为什么不只看工作项数（Deva-36 第十四批，见
  * `notes/implemented/2026-12-11-board-category-separation.md`）：派生式身份会**漂移** ——
- * 同一张卡今天没子卡就进列当普通卡，明天挂了子卡就出列变左栏的归类；把最后一张子卡移走，
+ * 同一张卡今天没工作项就进列当普通卡，明天挂了工作项就出列变左栏的归类；把最后一张工作项移走，
  * 它当场从左栏消失、带着旧 `column` 跳回列里（用户看到的「普通卡跟归类混杂在一起」）。
- * 8 个主流工具里 0 个用「有无子项」决定对象身份，容器一律不进工作项列表。
+ * 8 个主流工具里 0 个用「有无工作项」决定对象身份，容器一律不进工作项列表。
  */
 export function isCategory(card: BoardCard, withKids: boolean): boolean {
   return effectiveCardType(card, withKids) === 'category'
 }
 
 /**
- * 这张卡**下面有没有子卡** —— 只回答「有没有」，**不再是身份判据**（那是 `isCategory`）。
+ * 这张卡**下面有没有工作项** —— 只回答「有没有」，**不再是身份判据**（那是 `isCategory`）。
  *
- * 展示用：归类的 `N/M` 进度、左栏「解散归类」、mock 删卡前的「先摘出子卡」校验。
- * 归类即使子卡被全部移走也还是归类（`cardType` 没变），只是这张卡下面空了。
+ * 展示用：归类的 `N/M` 进度、左栏「解散归类」、mock 删卡前的「先摘出工作项」校验。
+ * 归类即使工作项被全部移走也还是归类（`cardType` 没变），只是这张卡下面空了。
  *
  * 入参是最小形状 `{ id }[]`：mock（`dev-mock/bridge.ts`）手里的卡是
  * `Record<string, unknown>`，套不进 `BoardCard[]`，但它需要与界面同一条判据 ——
@@ -128,7 +128,7 @@ export function hasChildren(
 }
 
 /**
- * 子卡状态的四个值。**与协议 `BoardCard.childState` 同形**（`shared/board-protocol.ts:863`）。
+ * 工作项状态的四个值。**与协议 `BoardCard.childState` 同形**（`shared/board-protocol.ts:863`）。
  *
  * 为什么在渲染层单列一个名字：这个值有四个界面消费方（卡面归属行、归类详情页的行内动作、
  * 归类的 `N/M` 进度、详情页的完成计数），各写 `'pending' | 'doing' | 'done' | 'dropped'`
@@ -143,11 +143,11 @@ export type BoardKidState = 'pending' | 'doing' | 'done' | 'dropped'
  * 放弃四项」显示 `10/10`——作为「全部处理完了」没错，作为「交付了多少」会把进度条画满。
  * 取消是终态但不是交付，所以 `dropped` 单独成数，进度条只按 `delivered` 算。
  *
- * 口径与 `BoardCardChildren.isChildSettled` 同源：搁置中的子卡**两边都不算**（它可能解冻后继续做，
+ * 口径与 `BoardCardChildren.isChildSettled` 同源：搁置中的工作项**两边都不算**（它可能解冻后继续做，
  * 算进任一边都会让「4/4 做完，可以结项」提前出现）。这里不 import 它，是为了让本文件不依赖组件文件
  * （依赖方向：组件 → shared）。
  *
- * @returns `delivered` 已交付 / `dropped` 已取消 / `total` 子卡总数。`total` 为 0 时调用方不该显示进度。
+ * @returns `delivered` 已交付 / `dropped` 已取消 / `total` 工作项总数。`total` 为 0 时调用方不该显示进度。
  */
 export function categoryProgress(kids: BoardCard[]): { delivered: number; dropped: number; total: number } {
   let delivered = 0
@@ -162,9 +162,9 @@ export function categoryProgress(kids: BoardCard[]): { delivered: number; droppe
 }
 
 /**
- * 子卡 → 它所属的归类（父卡）。没有父卡、或父卡不在这一批卡里（手改过文件）时返回 `null`。
+ * 工作项 → 它所属的归类。没有归类、或归类不在这一批卡里（手改过文件）时返回 `null`。
  *
- * 为什么要有「父卡不在」这一支：`cards` 是当前项目的全量卡，但子卡的 `parentId` 可能指向
+ * 为什么要有「归类不在」这一支：`cards` 是当前项目的全量卡，但工作项的 `parentId` 可能指向
  * 一张已结项 / 已删的卡。那时卡面不能写「属于 #undefined」，退回不显示归属行。
  */
 export function parentOf(card: BoardCard, allCards: BoardCard[]): BoardCard | null {
@@ -334,12 +334,12 @@ export function commentHasEvidence(body: string): boolean {
  * 渲染层可以安全 import）。缺口口径同时驱动会话回执、看板列表、结项准入与 `board_get`，
  * 在这里另写一份必然漂移——漂了就是满屏假缺口。
  *
- * ## 投放前必须剔父卡
+ * ## 投放前必须剔归类
  *
- * `recordGaps` 只看单张卡，看不出「谁有子卡」；父卡自己的账在子卡上（`closeoutGate` 对此有豁免），
- * 不剔就是父卡固定报一串假缺口。**剔除有两道，两处都要有**（实测过：只留一道时父卡仍会漏报或漏剔）：
- *  - 这里按 `cards[]` 判：有别的卡 `parentId` 指向它 → 父卡；
- *  - 详情页（`BoardCardDetail`）另按 `kids.length > 0` 判：它手上就是自己的子卡，不依赖整张板。
+ * `recordGaps` 只看单张卡，看不出「谁有工作项」；归类自己的账在工作项上（`closeoutGate` 对此有豁免），
+ * 不剔就是归类固定报一串假缺口。**剔除有两道，两处都要有**（实测过：只留一道时归类仍会漏报或漏剔）：
+ *  - 这里按 `cards[]` 判：有别的卡 `parentId` 指向它 → 归类；
+ *  - 详情页（`BoardCardDetail`）另按 `kids.length > 0` 判：它手上就是自己的工作项，不依赖整张板。
  *
  * 判据是协议的扁平 `parentId` 链，不用 `children` 之类不存在的字段。
  */
@@ -420,7 +420,7 @@ export function cardLastAt(card: BoardCard): number {
  * 为什么要有这道门槛：每块都挂一个时间戳，读者两天就学会无视它；**时间只有有落差时才是信息**
  * （用户 2026-12-08 的原话转述）。所以把「落后于整卡」的那块标出来。
  *
- * 为什么描述 / 子卡也走这个函数：它们的「最后活动」不是留痕数组，但**同一把尺子**要量
+ * 为什么描述 / 工作项也走这个函数：它们的「最后活动」不是留痕数组，但**同一把尺子**要量
  * （否则会出现「这块 20 天没动不橙、那块 8 天就橙」）。调用方只管传进来一个时刻。
  */
 export function blockNoteState(at: number | null, whole: number): 'none' | 'idle' | 'recent' {

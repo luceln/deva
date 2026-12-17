@@ -176,7 +176,7 @@ console.log('-- 3. 回收站 / 决定不做 不参与判定 --')
 {
   const messy = { column: 'building' } /* 什么都缺 */
   eq('G8 回收站的卡不报缺口', M.recordGaps(card({ ...messy, discardedAt: NOW - DAY }), NOW).length, 0)
-  eq('G9 决定不做（childState=dropped）的子卡不报缺口', M.recordGaps(card({ ...messy, parentId: 'p1', childState: 'dropped' }), NOW).length, 0)
+  eq('G9 决定不做（childState=dropped）的工作项不报缺口', M.recordGaps(card({ ...messy, parentId: 'p1', childState: 'dropped' }), NOW).length, 0)
 }
 
 console.log('-- 4. 与结项准入共用同一处判定 --')
@@ -215,14 +215,14 @@ console.log('-- 4. 与结项准入共用同一处判定 --')
     true
   )
   /* #51 收口：豁免口径按 `effectiveCardType`（与 board_get 缺口提示共用 closeoutGateExempt），
-   * 不再只看「有无子卡」。显式 category 无子卡也免；显式 item 带子卡不免。 */
+   * 不再只看「有无工作项」。显式 category 无工作项也免；显式 item 带工作项不免。 */
   eq(
-    'G15 显式 category 且无子卡：结项条件豁免（与 board_get 缺口提示同判）',
+    'G15 显式 category 且无工作项：结项条件豁免（与 board_get 缺口提示同判）',
     M.closeoutGate(card({ column: 'clarify', cardType: 'category' }), []).ok,
     true
   )
   eq(
-    'G16 显式 item 且有子卡：不豁免结项条件',
+    'G16 显式 item 且有工作项：不豁免结项条件',
     M.closeoutGate(card({ column: 'clarify', cardType: 'item' }), [card({ id: 'k1', parentId: 'c1' })]).ok,
     false
   )

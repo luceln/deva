@@ -17,7 +17,7 @@ import { persist, touchClaim, writableCard, type BoardClaimSource } from './boar
  *
  *  1. **局部写入口**：`addFeature` / `toggleFeature` / `removeFeature` / `setFeatureText` /
  *     `setFeatureStatus`——全部**按 id** 改数组（不按下标：并发增删下下标会指错条目）；
- *  2. **进度**：`featureProgress`，口径与子卡 `childStats` 一致（`(done + dropped) / total`）；
+ *  2. **进度**：`featureProgress`，口径与工作项 `childStats` 一致（`(done + dropped) / total`）；
  *  3. **迁移**：`featuresFromDescription`（纯函数，只算不写）+ `migrateFeaturesIntoFields`
  *     （由 `board-store.ts` 的 `ensureLoaded` 调用，负责备份与落盘）。
  *
@@ -77,7 +77,7 @@ export function taskItemsInDescription(md: string | undefined): Array<{ line: nu
 /**
  * 功能点进度。**空数组返回 `null`**（调用方据此不显示计数，而不是显示 `0/0`）。
  *
- * 口径与子卡 `childStats` 同：`done + dropped` 算「了结」——「决定不做」也是了结，
+ * 口径与工作项 `childStats` 同：`done + dropped` 算「了结」——「决定不做」也是了结，
  * 否则一张卡只要有一条被废弃就永远到不了 100%。
  */
 export function featureProgress(features: readonly BoardFeaturePoint[] | undefined): { done: number; total: number } | null {

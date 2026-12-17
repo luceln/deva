@@ -7,7 +7,7 @@ import { fill } from './shell-common'
  * 归类视图的标题条：**一条通栏，不是卡**（用户已拍板「改成整行标题条」）。
  *
  * 左 `#N` + 标题（过长单行省略、`title` 兜全文），右 `N/M` 进度，底边一条分隔线。
- * **整条不可拖**：归类的进度由子卡决定，它自己不参与流程。
+ * **整条不可拖**：归类的进度由工作项决定，它自己不参与流程。
  * 点标题与右侧「归类详情」是同一个落点（`onOpenDetail`）；它不承担「退出」的职责 ——
  * 退出走面包屑「‹ 全部看板」，两个口含义不同。
  *
@@ -21,7 +21,7 @@ export function BoardCategoryHeader({
   onBack
 }: {
   category: Pick<BoardCard, 'seq' | 'title'>
-  /** **必须是未筛选**的子卡进度：搜索时 `1/2` 不能变成 `1/1`（筛选只改展示子集，不改整体统计）。 */
+  /** **必须是未筛选**的工作项进度：搜索时 `1/2` 不能变成 `1/1`（筛选只改展示子集，不改整体统计）。 */
   progress: { delivered: number; dropped: number; total: number }
   /** 进这张归类的详情页。 */
   onOpenDetail?: () => void
@@ -48,9 +48,9 @@ export function BoardCategoryHeader({
         <span className="bd__catheadtitle">{category.title}</span>
         <span className="bd__catheadn">
           {/* 进度**必须走 `categoryProgress()`**（`board-shared.ts`）：归类完成态是派生值
-              （看子卡的 `childState`），不写 `closedAt`。这里曾自己数 `closedAt`，于是永远算出
+              （看工作项的 `childState`），不写 `closedAt`。这里曾自己数 `closedAt`，于是永远算出
               `0/4`，而左栏同一个数字是 `1/4` —— 同一个量两套算法，必然对不上。
-              **0 张子卡写「未拆解」，不写 `0/0`**：与左栏、归类网格、详情 KPI 同一个口径；
+              **0 张工作项写「未拆解」，不写 `0/0`**：与左栏、归类网格、详情 KPI 同一个口径；
               `0/0` 落在空进度条上和「全部完成」几乎一样，扫不出来。 */}
           {progress.total > 0
             ? fill(t('cf.board.categoryProgressParts'), {

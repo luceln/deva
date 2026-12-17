@@ -1285,7 +1285,12 @@ export function Conversation({
                 它是会话头部的**唯一**需求入口——顶部那排并排的卡胶囊（`BoardClaimBar`）已取消，
                 其状态信息（待处理评论数 / 卡住）并入本下拉的每一行。数据自己读 `boardApi()`
                 （与 `BoardClaimBar` 同一份），不另造 mock 数据。 */}
-            <RequirementBar sessionId={currentSessionId} onOpenCard={onOpenBoardCard} />
+            {/* 只传一个布尔：本会话是不是正在流式输出（含后台回合）——流式期间弹层不做卡住判定。 */}
+            <RequirementBar
+              sessionId={currentSessionId}
+              streaming={sessionStates?.[currentSessionId]?.streaming === true}
+              onOpenCard={onOpenBoardCard}
+            />
           </>
         )}
         {!memberView && archived && (

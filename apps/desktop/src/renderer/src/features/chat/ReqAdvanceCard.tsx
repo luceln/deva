@@ -4,7 +4,7 @@ import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { Select } from '../../components/Select'
 import { type ChatBlock, useChatActions } from '../../store/chat'
-import type { BoardColumn } from '../../../../shared/board-protocol'
+import { BOARD_COLUMN_ORDER, type BoardColumn } from '../../../../shared/board-protocol'
 import { fillTo, reqErrorKey } from './req-cards-shared'
 
 /* ─────────────────────── F. 列推进确认卡（新增） ─────────────────────── */
@@ -14,15 +14,23 @@ import { fillTo, reqErrorKey } from './req-cards-shared'
  *
  * ## 门控（用户拍板）
  *
- * 看板列序 `clarify → clarified → planned → building → cancel`。**只有目标是 `clarified` /
- * `planned` / `building` 三处**才出这张卡；其余小步（结项、取消等）AI 自己走，事后用 E 通知。
- * 依据 D8/D13：一次只推一列、不跳列。
+ * 看板列序 `clarify → clarified → planned → building`（+ 旁路 `cancel`）。**只有目标是质量门
+ * `clarified` / `planned` / `building` 之一**才出这张卡；结项 / 取消等小步 AI 自己走，事后用 E 通知。
+ * 「一次只推一格 / 不跳列」是**已废弃的旧约束**（用户 2026-12-18 明确）：AI 可以把卡推到它认为
+ * 能推到的任意列（含跨格），这样做是为减少用户反复点确认。
  *
- * ## #51 证据门
+ * ## #51 证据门 + 目标列下拉
  *
- * 新种子带 `gates`（`to` 的逐门证据）与 `targets`（所有 `> from` 的合法目标及逐门结果）。
- * 有 `targets` 时目标列可下拉改选，确认时把 `target` 回传给主进程；`seed.gates` 只是快照，
- * 服务层会当场重评。旧 F 卡没有这两个字段时退回旧的静态「从 → 到」与无 payload 调用。
+ * 新种子带 `gates`（`to` 的逐门证据）与 `targets`（所有 `> from` 的合法目标及逐门结果），
+ * 随提议一起下发（主进程 `fillAdvanceSeed`），**数据齐了卡才渲染**（不再有先文字后长控件的中间态）。
+ * 下拉**默认选中 AI 提议的目标列** `block.to`；选项是**全部工作流列（去掉当前列）**——不只是往前，
+ * 用户觉得还要聊就能改回更早的列（如「回到待澄清」），也可以改选其余列。往前各列带该列的
+ * 「已满足 / 缺失」结论；更早的列没有推进门信息，不带副标题。
+ * 确认时把 `target` 回传给主进程；`seed.gates` 只是快照，服务层会当场重评。
+ * 选到比当前列更早的列（真正回退）时，多出一个**可选**的原因输入，确认时随 `payload.reason` 带上
+ * （主进程落成卡上一条 `rollback` 留痕评论）；选往前列（哪怕比 AI 目标更保守）不出原因输入、也不传
+ * `reason`。原因输入跟着下拉选择显示 / 收起。
+ * 旧 F 卡没有 `targets` 时退回旧的静态「从 → 到」与无 payload 调用。
  *
  * ## 形态与 B/C/D 同族
  *
@@ -52,12 +60,32 @@ export function ReqAdvanceCard({
   const targets = block.targets ?? []
   const hasTargets = targets.length > 0
   const upTo = block.to as 'clarified' | 'planned' | 'building'
+  /** 默认选中 **AI 提议的目标列**（`block.to`）；用户可改选任意其他工作流列（含回退）。 */
   const [selectedTarget, setSelectedTarget] = useState<BoardColumn>(upTo)
-  /** 选定目标列的逐门结果：有 targets 用它的，旧卡只有 gates 时用静态 gates。 */
-  const shownGates = hasTargets
-    ? (targets.find((x) => x.to === selectedTarget)?.gates ?? block.gates ?? [])
-    : (block.gates ?? [])
-  const showGates = hasTargets || (block.gates?.length ?? 0) > 0
+  /** 回退原因（可选，仅真正回退时显示与提交）。 */
+  const [backReason, setBackReason] = useState('')
+  const fromIdx = BOARD_COLUMN_ORDER.indexOf(block.from as BoardColumn)
+  /** 选中的目标列早于当前列 = 真正回退（只有这时才出原因输入、才传 `reason`）。 */
+  const isBack = fromIdx >= 0 && BOARD_COLUMN_ORDER.indexOf(selectedTarget) < fromIdx
+  /**
+   * 下拉选项：**全部工作流列，去掉当前列**（不只往前）。往前各列用 `targets` 里那份逐门结果做副标题
+   * （已满足 / 缺失）；比当前列更早的列是「回退」，`targets` 里没有它们，不带副标题。
+   */
+  const targetItems = BOARD_COLUMN_ORDER.filter((c) => c !== block.from).map((c) => {
+    const tg = targets.find((x) => x.to === c)
+    return {
+      value: c,
+      label: t(`cf.board.col_${c}`),
+      ...(tg ? { sub: tg.ok ? t('cf.board.advanceGateMet') : t('cf.board.advanceGateMissing') } : {})
+    }
+  })
+  /**
+   * 选定目标列的逐门结果：往前取 `targets` 里那一项（旧卡只有 `block.to` 的 `gates` 时用它）；
+   * 改选到更早的列（回退）没有推进门信息 → 空（不显示推进门区，也不残留原目标的结论）。
+   */
+  const selTarget = targets.find((x) => x.to === selectedTarget)
+  const shownGates = selTarget?.gates ?? (selectedTarget === block.to ? (block.gates ?? []) : [])
+  const showGates = shownGates.length > 0
   const doneTarget = hasTargets ? selectedTarget : block.to
 
   /** 处置：F 卡的后端取值是 `advance` / `hold`。 */
@@ -65,9 +93,15 @@ export function ReqAdvanceCard({
     if (busy) return
     setBusy(true)
     setErr(null)
+    /* 选中的目标列原样回传（含回退到更早的列；主进程按 `payload.target` 处理）。
+       原因只随真正回退提交，往前推（哪怕比 AI 目标更保守）不带 `reason`。 */
+    const back = backReason.trim()
     const payload =
-      decision === 'advance' && hasTargets && selectedTarget !== 'cancel' && selectedTarget !== 'clarify'
-        ? { target: selectedTarget }
+      decision === 'advance' && hasTargets
+        ? {
+            target: selectedTarget as 'clarify' | 'clarified' | 'planned' | 'building',
+            ...(isBack && back ? { reason: back } : {})
+          }
         : undefined
     const res = await resolveReq(block.id, decision, payload)
     setBusy(false)
@@ -76,7 +110,10 @@ export function ReqAdvanceCard({
       if (decision === 'advance') {
         toast.show({
           variant: 'success',
-          message: fillTo(t('cf.board.advanceDoneTo'), t(`cf.board.col_${doneTarget}`))
+          message: fillTo(
+            t(isBack ? 'cf.board.advanceBackDone' : 'cf.board.advanceDoneTo'),
+            t(`cf.board.col_${doneTarget}`)
+          )
         })
       }
       return
@@ -126,7 +163,10 @@ export function ReqAdvanceCard({
         <div className="autotaskcard__rows">
           <span className="autotaskcard__k">{t('cf.board.rowMove')}</span>
           <span className="autotaskcard__v">
-            {fillTo(t('cf.board.advanceDoneTo'), t(`cf.board.col_${doneTarget}`))}
+            {fillTo(
+              t(isBack ? 'cf.board.advanceBackDone' : 'cf.board.advanceDoneTo'),
+              t(`cf.board.col_${doneTarget}`)
+            )}
           </span>
         </div>
       </div>
@@ -151,11 +191,7 @@ export function ReqAdvanceCard({
             <Select
               inline
               aria-label={t('cf.board.advanceTargetLabel')}
-              items={targets.map((tg) => ({
-                value: tg.to,
-                label: t(`cf.board.col_${tg.to}`),
-                sub: tg.ok ? t('cf.board.advanceGateMet') : t('cf.board.advanceGateMissing')
-              }))}
+              items={targetItems}
               value={selectedTarget}
               onChange={(to) => setSelectedTarget(to)}
             />
@@ -165,6 +201,23 @@ export function ReqAdvanceCard({
         </span>
         <span className="autotaskcard__k">{t('cf.board.rowBasis')}</span>
         <span className="autotaskcard__v reqcard__note">{block.basis}</span>
+        {/* 真正回退（选到更早的列）才出原因输入：可选、不挡确认；换回往前列即收起。 */}
+        {isBack && (
+          <>
+            <span className="autotaskcard__k">{t('cf.board.advanceBackReason')}</span>
+            <span className="autotaskcard__v">
+              <input
+                type="text"
+                className="cf-input reqcard__backreason"
+                value={backReason}
+                placeholder={t('cf.board.advanceBackReasonPh')}
+                aria-label={t('cf.board.advanceBackReason')}
+                disabled={busy}
+                onChange={(e) => setBackReason(e.target.value)}
+              />
+            </span>
+          </>
+        )}
       </div>
       {showGates && (
         <div className="reqcard__gates" aria-label={t('cf.board.advanceGatesTitle')}>
@@ -206,7 +259,7 @@ export function ReqAdvanceCard({
           {t('cf.board.advanceHold')}
         </button>
         <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('advance')}>
-          <Check size={13} /> {t('cf.board.advanceAccept')}
+          <Check size={13} /> {t(isBack ? 'cf.board.advanceBackAccept' : 'cf.board.advanceAccept')}
         </button>
       </div>
     </div>

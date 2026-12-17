@@ -20,7 +20,7 @@
  *
  * ## 三种状态
  *
- * `todo` / `done` / `dropped`。`dropped`（不做）**也算了结**，与子卡的 `childState` 同口径，
+ * `todo` / `done` / `dropped`。`dropped`（不做）**也算了结**，与工作项的 `childState` 同口径，
  * 所以进度是 `(done + dropped) / total`（主进程 `featureProgress` 就是这个算法）。
  *
  * `dropped` 不参与勾选切换：把「决定不做」勾成「做完」会让进度和结项结论都撒谎，
@@ -29,7 +29,7 @@
  * ## 样式从哪来
  *
  * 一行都不新造：列表 `.bd__fplist` / `.bd__fpitem` / `.bd__fprow` / `.bd__fpbox` /
- * `.bd__fptext.is-done` 是 `board.css` 里既有的功能点行（原子卡「功能点」用），
+ * `.bd__fptext.is-done` 是 `board.css` 里既有的功能点行（原工作项「功能点」用），
  * 计数用 `.bd__stepcount`，加一条用 `.bd__stepadd` + `.cf-input` + `.btn`，
  * 空态用 `.cf-empty`，错误行用 `.cf-setrow__note--warn`。`dropped` 的区分只加一个
  * `is-dropped` 修饰类（在同一套 `.bd__fptext` 上），不另起一套行结构。

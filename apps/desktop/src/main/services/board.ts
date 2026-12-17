@@ -17,7 +17,7 @@
  * | `board-comment.ts` | 卡评论（加 / 标已解决 / 删） |
  * | `board-decision.ts` | 决策（加 / 改 / 删 / 按模块反查） |
  * | `board-commits.ts` | 提交（读 git + 挂 / 摘 / 评论） |
-| `board-verify.ts` / `board-child.ts` | 验收留痕 / 子卡状态与归属（AI 与人工共用写入口） |
+| `board-verify.ts` / `board-child.ts` | 验收留痕 / 工作项状态与归属（AI 与人工共用写入口） |
  * | `board-ipc.ts` | `taskboard:*` 41 条通道注册 |
  * | `board-archive.ts` / `board-comments-queue.ts` | （更早拆出的）回收站归档 / 评论唤醒队列 |
  *
@@ -66,18 +66,21 @@ export const BOARD_GUIDE = [
   '- 推列时机：**每一格在它真正发生的那一刻推**，不要攒到最后一起补——澄清对齐完就推 clarified、方案定了就推 planned，**动手写代码之前**先推 building。卡落后多格时补推会让你连调几次 board_move，用户被连续确认好几次，而那些确认都在事情已经做完之后，确认门就失去意义了（它的用处是动手之前拦一下）。',
   '- 动手改代码前先用 board_decisions 查那个模块 / 文件上已经定了什么，别推翻已确认的决策。',
   '- board_propose_decision 记新决策时 reason 必填且要有实际理由：写「用方案 B，因为 A 会改公共接口、影响三个下游」，不写「我觉得 B 好」。scope 填模块名或文件路径，将来改那个文件前能查到。',
-  '- board_create 只能建草稿（用户点确认后才成真卡），建前先 board_search 查重。project 省略时按当前挂载目录推导，推导不出会报错要求显式指定——不会静默落到默认项目。',
-  '- 功能点：卡上的「要做到什么」是 `features` 字段（独立字段，不在描述正文里）。board_get 会把它按 `- [x]` / `- [ ]` / `- [~] 已废弃：原因` 打出来；进度是 `(done+dropped)/total`，与子卡同口径。**不要把功能点写回描述正文**——正文只放叙述。',
-  '- 拆卡：board_create 传 parentId 建子卡（继承父卡的项目与列，初始 pending，排在现有子卡末尾，只准一层）。子卡也是独立工作项、同样进列按 column 推进（建时先继承父卡的列），进度用 board_child_state 推进；不进列的是归类本身。',
+  '- board_create 建的都是**草稿**（归类与工作项一律草稿，用户点确认后才成立）：归类是容器，它的「正式」不代表「这件事要做」；工作项是具体要干的事，所以挂在正式归类下的新工作项同样是草稿。确认入口是卡上的「转正」提议（会话里的确认卡）或详情页，AI 不能替用户确认。建前先 board_search 查重。project 省略时按当前挂载目录推导，推导不出会报错要求显式指定——不会静默落到默认项目。',
+  '- 功能点：卡上的「要做到什么」是 `features` 字段（独立字段，不在描述正文里）。board_get 会把它按 `- [x]` / `- [ ]` / `- [~] 已废弃：原因` 打出来；进度是 `(done+dropped)/total`，与工作项同口径。**不要把功能点写回描述正文**——正文只放叙述。',
+  '- 拆卡：board_create 传 parentId 建工作项（继承归类的项目与列，初始 pending，排在现有工作项末尾，只准一层）。归类下的工作项同样是独立卡、同样进列按 column 推进（建时先继承归类的列），进度用 board_child_state 推进；不进列的是归类本身。',
   '- seq 是全局唯一编号（#N），跨项目列卡时一定看项目名：#7 在不同项目里是不同的卡。',
   '- 卡的产出物是**提交**（commits），不是产物文件；board_link_commit 把提交挂到卡上。',
   '- 测试门（#58）：卡上可用 board_set_test_command 设置测试命令（清空传 null）。配了命令后，board_link_commit 挂提交与结项前由服务层在当前 HEAD 自动跑一次：只认退出码 0，失败 / 超时 / 命令或 HEAD 变了旧结果过期都会拒绝并回灌 stdout/stderr 尾部；修到测试通过再重试。命令不经 shell 执行（不支持管道 / 重定向 / && / ;，复合逻辑写进 npm 脚本）；未配命令的卡直接放行，旧卡不用补命令。',
   '- 验收用 board_verify 记（**结论由你写，界面只读**，用户发现问题会在评论里说）。按用例维度记：同一个 title 再写一次＝重跑，上一次的结论自动进 history。跑过就写 pass、没跑写 pending、跑失败写 fail 并在 evidence 里放真实输出——这条账是给用户看的，谎报只会让人以为验过了。',
   '- 每次交付 / 推进后要补的留痕清单（**回合收尾会替你查一遍缺口、以及「哪一块多久没动」，但那要等用户下一次开口才带进来，别拿它当兜底**）：① 决策——方案定了就用 board_propose_decision 记一条，reason 写清为什么选它；② 里程碑——往前换列已自动回刷一条，需要「为什么 / 卡在哪 / 验证了什么」的细节时再补一次 board_milestone；③ 进展评论——做了什么、发现了什么、怎么解决的；④ 验收——跑过就写 pass，没跑写 pending，失败写 fail 并附真实输出。',
-  '- 子卡进度用 board_child_state：「先不做」＝shelved: true（**不改变状态**，解冻后回到原状态），「不做了」＝state 取 dropped，两件事别混。已搁置时改状态会被拒，要先解冻。',
-  '- 整理已有看板（迁移）：老父卡（没有 cardType 字段、因有子卡被读成归类）用 board_set_card_type 显式改成 category；散卡挂上归类 / 从归类移出 / 换归类用 board_assign_child（parentId 传归类卡 id，移出传 null）。两者都按 target 快照校验；归类下还有子卡时不能改成工作项，要先逐张移出或换归类。',
+  '- 工作项进度用 board_child_state：「先不做」＝shelved: true（**不改变状态**，解冻后回到原状态），「不做了」＝state 取 dropped，两件事别混。已搁置时改状态会被拒，要先解冻。',
+  '- 整理已有看板（迁移）：老卡（没有 cardType 字段、因有工作项被读成归类）用 board_set_card_type 显式改成 category；散卡挂上归类 / 从归类移出 / 换归类用 board_assign_child（parentId 传归类卡 id，移出传 null）。两者都按 target 快照校验；名下还有工作项的归类不能改成工作项，要先逐张移出或换归类。',
   '- 里程碑用 board_milestone 回刷（**你写，界面只读**）：推进到一个阶段就在时间线上记一条「发生了什么事」。同一个 stage 可以写多条（推进被退回又来一次 = 两件事），别为了「去重」把它合并成一条。link 只能带 commit（本版没有 CR 实体）；把「为什么/细节」写进 detail。',
-  '- 结项（close）不用你写：用户点结项时系统自动落一条。你写的是「我判断可以结了」。'
+  '- **概览（描述）必须随留痕更新**：描述是这张卡的「现在是什么状态、为什么」，不是流水账。写完决策 / 验收 / 里程碑、或推进到新阶段后，回头看一眼描述——它对不上现在的结论就用 board_update 重写（旧的并进新的，别只追加一句）。旧正文会自动进「描述历史」（最多 5 版，可回滚），所以放心改。board_get 会打出「描述最后更新」与历史摘要；出现「描述落后」缺口就是在提醒你这件事。技术上有兜底不等于可以偷懒：概览写的是当前真相。',
+  '- 决策要落到功能点上：决策只装「定了什么、为什么」，可勾的条目在 features。已确认的决策 ≥1 而功能点还是空的，board_get 会报缺口——把「接下来真正要做的事」用 board_feature 落成条目（做完标 done，决定不做标 dropped 并写理由）。',
+  '- 结项前功能点必须全部了结：还有 todo 的条目会被拦下，先标 done 或 dropped。',
+  '- 结项不由你直接写：你判断这张卡可以结了，就调 board_propose_closeout 在会话里推一张结项卡——用户在卡上点「确认入库」才真正结项。**不要叫用户去板子上找卡手动点结项**：结项卡就在会话里，用户不需要去板子。'
 ].join('\n')
 
 // ── 留痕缺口（board-record-gaps） ────────────────────────────────────────────
@@ -141,6 +144,8 @@ export {
   confirmDraft,
   createCard,
   deleteCard,
+  draftMoveBlocked,
+  draftMoveMessage,
   restoreColumn,
   saveDetail,
   setColumn,
@@ -209,7 +214,7 @@ export {
 
 export { addCommit, addCommitComment, removeCommit } from './board-commits'
 
-// ── 验收 / 子卡状态与归属（board-verify / board-child） ──────────────────────
+// ── 验收 / 工作项状态与归属（board-verify / board-child） ──────────────────────
 
 export { removeVerification, runVerification, type BoardVerificationInput } from './board-verify'
 export {

@@ -62,7 +62,7 @@ export type CardActions = {
   onMoveToCancel: (id: string) => void
   /**
    * 卡面 ⋯ 菜单：**移出归类**（`parentId` 置空，回到「独立需求」）。
-   * 只对子卡有意义，独立需求上菜单项不渲染。摘出**不改 `draft`**（那是人的动作）。
+   * 只对工作项有意义，独立需求上菜单项不渲染。摘出**不改 `draft`**（那是人的动作）。
    */
   onDetach: (id: string) => void
   /**
@@ -79,7 +79,7 @@ export type CardActions = {
 /**
  * 卡面两个浮动层（卡菜单 / 「更多标签」）**共用**的定位与收起。
  *
- * 实现搬到了 `use-anchored-popover.ts`（Deva-36）：子卡状态菜单也要用同一套，
+ * 实现搬到了 `use-anchored-popover.ts`（Deva-36）：工作项状态菜单也要用同一套，
  * 而 `BoardCardChildren` 与本文件是同层互相引用关系，只有把 hook 提到公共文件才不会成环。
  * 同一屏幕上两种浮层的位置算法或收起时机不一致，用户就会觉得其中一个坏了。
  */
@@ -142,7 +142,7 @@ function CardMenu({
       onClick={(e) => e.stopPropagation()}
       onKeyDown={onMenuKeyDown}
     >
-      {/* 只在子卡上出现：独立需求没有「归属」可移，摆一个永远灰着的项是噪音。 */}
+      {/* 只在工作项上出现：独立需求没有「归属」可移，摆一个永远灰着的项是噪音。 */}
       {inCategory && (
         <button
           type="button"
@@ -274,7 +274,7 @@ export function BoardColumnView({
   /** 拖放落在列体上，只有列容器收这个回调。 */
   onDropCard: (id: string) => void
   /**
-   * 子卡 id → 它所属的归类（父卡）。子卡卡面的「↳ 属于 #7 …」读它。
+   * 工作项 id → 它所属的归类。工作项卡面的「↳ 属于 #7 …」读它。
    *
    * 由 `BoardPane` 一次算好传下来：卡面只拿得到自己那一张卡，
    * 要显示归属就必须有人先知道「这张卡的 parentId 指的那张卡长什么样」。
@@ -355,7 +355,7 @@ export function BoardColumnView({
               onDetach={onDetach}
               onOpenComments={onOpenComments}
               onDraftDragAttempt={onDraftDragAttempt}
-              /* 归属行只在子卡上出现（`parentsOf` 只收 parentId 非空的卡）。 */
+              /* 归属行只在工作项上出现（`parentsOf` 只收 parentId 非空的卡）。 */
               parentCard={parentsOf.get(c.id)}
             />
           ))
@@ -384,11 +384,11 @@ export function BoardCardView({
 }: CardActions & {
   card: BoardCard
   /**
-   * 这张卡所属的归类（父卡）。**只有子卡有**，叶子需求与归类本身都是 `undefined`。
+   * 这张卡所属的归类。**只有工作项有**，叶子需求与归类本身都是 `undefined`。
    *
    * 为什么由上层算好传进来、而不是这里查：卡面拿不到「本项目全部卡」，
    * 自己查就得把整张卡列表穿三层传下来。判定在 `BoardColumnView` 里做，
-   * 本组件只管显示。父卡找不到时上层传 `undefined`，归属行整行不渲染
+   * 本组件只管显示。归类找不到时上层传 `undefined`，归属行整行不渲染
    * （不写「属于 #undefined」）。
    */
   parentCard?: BoardCard
@@ -428,7 +428,7 @@ export function BoardCardView({
      所以它答「有人在管吗」；停滞后答「需求在往前走吗」。两者取的是不同字段，别合并。 */
   const activityDays = Math.floor((Date.now() - card.updatedAt) / 86400000)
   /* 缺留痕徽标：判定与详情页共用主进程 `recordGaps`（经 `gapsOf`），这里只决定「要不要显示」。
-     归类不显示（它的账在子卡上，报出来全是假缺口）；哪类缺口值得挂、哪两列才挂，都在 `showsBadgeFor` 里说。 */
+     归类不显示（它的账在工作项上，报出来全是假缺口）；哪类缺口值得挂、哪两列才挂，都在 `showsBadgeFor` 里说。 */
   const gapBadge = gapsOf(card, [], Date.now()).some((g) => showsBadgeFor(card, g.kind))
   /* 卡面上的出路：**每张卡都得有一条**（用户问的是「这些卡怎么往下走」）。
      - 草稿：确认成立（原地转正，**列不动**）。**删除已移出卡面**（降到详情页，见 `BoardCardDetail`）。
@@ -508,9 +508,9 @@ export function BoardCardView({
     >
       <div className="bd__cardhd">
         <span className="bd__seq">#{card.seq}</span>
-        {/* 归属（Deva-36）：**子卡才有**，压在序号右侧的弱链接 `↳#7`。
+        {/* 归属（Deva-36）：**工作项才有**，压在序号右侧的弱链接 `↳#7`。
             原来它是标题上方**独占一带**的一行（11px + 图标 + 整句「属于 #7 某某」），
-            每张子卡凭空多 16px 高，而且它重复了标题里已有的信息；
+            每张工作项凭空多 16px 高，而且它重复了标题里已有的信息；
             压进卡头后「这是谁拆出来的」仍在，卡高只随标题行数变。
             整句仍在 title / 详情里；点它跳归类，`stopPropagation` 免得连带打开本卡。 */}
         {parentCard && (
@@ -776,7 +776,7 @@ export function BoardCardView({
  * 第二版把归类本身画成一张真卡（240px）放在左上角，右边一大片空白、四列还被挤到下方——
  * 用户原话「这里有点奇怪，优化视觉设计」，并拍板「改成整行标题条」。
  * 现在它只是一行：`#N` + 标题（过长单行省略、`title` 兜全文）+ `N/M` 进度，底边一条分隔线。
- * 它不是卡：无圆角、无阴影、无边框围合，不可拖、无动作按钮（进度由子卡决定）。
+ * 它不是卡：无圆角、无阴影、无边框围合，不可拖、无动作按钮（进度由工作项决定）。
  */
 export function BoardCategoryView({
   category,
@@ -897,7 +897,7 @@ export function NewCardDialog({
   /**
    * 非空 = 这次只能建这一种，**不显示类型选择**。
    *
-   * 目前只有一个调用方用到：归类详情页的「+ 添加子卡」——归类下加的一定是工作项，
+   * 目前只有一个调用方用到：归类详情页的「+ 添加工作项」——归类下加的一定是工作项，
    * 给了「归类」选项就会造出三层（协议只准一层，写入侧会拒）。
    */
   fixedType?: 'category' | 'item'
@@ -942,8 +942,8 @@ export function NewCardDialog({
         </button>
       </div>
       <div className="cf-editor bd-newcard__body">
-          {/* 类型：归类是**另一种对象**（有子卡、不进列、没有状态），不是卡上的一个开关，
-              所以放在最上面先定。`fixedType` 有值时整段不渲染（归类下加子卡）。 */}
+          {/* 类型：归类是**另一种对象**（有工作项、不进列、没有状态），不是卡上的一个开关，
+              所以放在最上面先定。`fixedType` 有值时整段不渲染（归类下加工作项）。 */}
           {!fixedType && (
             <div className="cf-field">
               <label className="cf-field__label">{t('cf.board.addCardType')}</label>

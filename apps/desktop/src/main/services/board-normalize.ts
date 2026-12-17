@@ -14,6 +14,7 @@ import {
   type BoardComment,
   type BoardCommitRef,
   type BoardDecision,
+  type BoardDescriptionVersion,
   type BoardFeaturePoint,
   type BoardFeatureStatus,
   type BoardKind,
@@ -61,12 +62,12 @@ import {
  *
  * ## 为什么 `parentId` / `childOrder` / `childState` / `shelvedAt` 到这时才进来
  *
- * 子卡这套字段是 `shared/board-protocol.ts:558-604` 先落协议、渲染层对着 mock 画出来的
- * **前端骨架**，主进程一直没接线（建子卡 / 改状态 / 搁置 / 排序的写入口都还没有）。所以它们
- * 长期不在本白名单里——一份带子卡关系的文件读到主进程会被当「未识别字段」丢弃，再 `persist()`
- * 就永久没了。现在四个都进来了，读写两侧都通：建子卡在 `board-card.ts` 的 `createCard`
+ * 工作项这套字段是 `shared/board-protocol.ts:558-604` 先落协议、渲染层对着 mock 画出来的
+ * **前端骨架**，主进程一直没接线（建工作项 / 改状态 / 搁置 / 排序的写入口都还没有）。所以它们
+ * 长期不在本白名单里——一份带工作项关系的文件读到主进程会被当「未识别字段」丢弃，再 `persist()`
+ * 就永久没了。现在四个都进来了，读写两侧都通：建工作项在 `board-card.ts` 的 `createCard`
  * （`parentId` 入参），改状态 / 搁置在 `board-child.ts`。四个字段全部可选，
- * 旧数据/父卡没有就是没有，**不补默认值**（同 `projectId`）。
+ * 旧数据/归类没有就是没有，**不补默认值**（同 `projectId`）。
  */
 const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'id',
@@ -87,6 +88,10 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'comments',
   'decisions',
   'description',
+  /* 描述时效与历史（#84）：两个时间戳分开，历史最多 5 版，可回滚可追溯。 */
+  'descriptionUpdatedAt',
+  'descriptionUpdatedBy',
+  'descriptionHistory',
   'priority',
   'tags',
   'commits',
@@ -97,7 +102,7 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'closedAt',
   'owner',
   'creator',
-  // 子卡（骨架期先落协议，主进程读写到这一步才接通；见上方注释）
+  // 工作项（骨架期先落协议，主进程读写到这一步才接通；见上方注释）
   'parentId',
   'childOrder',
   'childState',
@@ -119,7 +124,7 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
   'testCheck'
 ]
 
-/** 子卡状态的合法取值（协议 `board-protocol.ts:592` 是内联联合，无导出常量，本地兜一份）。 */
+/** 工作项状态的合法取值（协议 `board-protocol.ts:592` 是内联联合，无导出常量，本地兜一份）。 */
 const CHILD_STATES: readonly string[] = ['pending', 'doing', 'done', 'dropped']
 
 /** 功能点三态的合法取值（同 CHILD_STATES：协议里是联合类型，运行时兜一份）。 */
@@ -211,8 +216,8 @@ export function normalizeCard(raw: unknown): BoardCard | null {
     ? (r.priority as BoardPriority)
     : undefined
   /*
-   * 子卡状态：**枚举校验，非法值丢弃该字段（不丢整卡）**，仿 `kind` / `column` 的写法。
-   * 只有子卡（`parentId` 非空）才有意义，但父卡带了也不报错——由读取方按 `parentId` 决定读不读。
+   * 工作项状态：**枚举校验，非法值丢弃该字段（不丢整卡）**，仿 `kind` / `column` 的写法。
+   * 只有工作项（`parentId` 非空）才有意义，但归类带了也不报错——由读取方按 `parentId` 决定读不读。
    */
   const childState = CHILD_STATES.includes(r.childState as string)
     ? (r.childState as NonNullable<BoardCard['childState']>)
@@ -444,7 +449,7 @@ export function normalizeCard(raw: unknown): BoardCard | null {
     /*
      * 归类 / 工作项（协议 `BoardCard.cardType`）。#57 起**显式写了的 'category' / 'item' 都保留**，
      * 缺失（老数据）不写回（不凭空给每张老卡添字段），身份由 `effectiveCardType()` 判：
-     * 有子卡按归类（旧数据推断），否则工作项。
+     * 名下挂着工作项的按归类（旧数据推断），否则按工作项。
      *
      * 早期只放行 `'category'`，是因为主进程还没接 cardType；现在新建卡必填 cardType，
      * `'item'` 必须能落盘，否则新建的工作项读一次就丢、被当成「未设置」。
@@ -502,6 +507,27 @@ export function normalizeCard(raw: unknown): BoardCard | null {
       : [],
     decisions,
     ...(str(r.description) !== undefined ? { description: str(r.description) } : {}),
+    /* 描述时效 + 历史（#84）。只放行形状对的：ISO 串必须能被 Date.parse 认得，历史条目要
+       有 text。形状坏的丢掉而不是硬塞——读进来写回去会污染用户文件。 */
+    ...(typeof r.descriptionUpdatedAt === 'string' && !Number.isNaN(Date.parse(r.descriptionUpdatedAt))
+      ? { descriptionUpdatedAt: r.descriptionUpdatedAt }
+      : {}),
+    ...(str(r.descriptionUpdatedBy) ? { descriptionUpdatedBy: str(r.descriptionUpdatedBy) } : {}),
+    ...(Array.isArray(r.descriptionHistory)
+      ? (() => {
+          const hist = r.descriptionHistory
+            .filter(
+              (h): h is BoardDescriptionVersion =>
+                !!h &&
+                typeof h === 'object' &&
+                typeof (h as BoardDescriptionVersion).text === 'string' &&
+                typeof (h as BoardDescriptionVersion).at === 'string' &&
+                !Number.isNaN(Date.parse((h as BoardDescriptionVersion).at))
+            )
+            .slice(-5)
+          return hist.length ? { descriptionHistory: hist } : {}
+        })()
+      : {}),
     ...(priority ? { priority } : {}),
     ...(tags && tags.length ? { tags } : {}),
     ...(commits && commits.length ? { commits } : {}),
@@ -513,8 +539,8 @@ export function normalizeCard(raw: unknown): BoardCard | null {
     /* 回收站标记。不补默认值：没丢弃就是没有这个键（同 `closedAt` / `projectId`）。
        漏掉这一行的后果：读盘时被白名单外的重建丢掉 → persist 写回 → 回收站重启即空。 */
     ...(num(r.discardedAt) !== undefined ? { discardedAt: num(r.discardedAt) } : {}),
-    /* 子卡关系（骨架期字段，主进程读写到这一步才接通）。全部可选、不补默认值：
-       父卡 / 旧数据没有就是没有，补默认会让 `persist()` 凭空往每张卡上写这些键。 */
+    /* 工作项关系（骨架期字段，主进程读写到这一步才接通）。全部可选、不补默认值：
+       归类 / 旧数据没有就是没有，补默认会让 `persist()` 凭空往每张卡上写这些键。 */
     ...(typeof r.parentId === 'string' && r.parentId.trim() ? { parentId: r.parentId.trim() } : {}),
     ...(num(r.childOrder) !== undefined ? { childOrder: num(r.childOrder) } : {}),
     ...(childState !== undefined ? { childState } : {}),

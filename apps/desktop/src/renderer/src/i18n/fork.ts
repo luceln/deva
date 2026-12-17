@@ -676,9 +676,10 @@ export const forkZhCN = {
       /* 空列提示。所有列共用同一句——图标已经区分了列含义，文字再区分是啰嗦。
          原值是单个「空」字，太简陋（用户反馈），改成一句完整短语。 */
       emptyCol: '暂无卡片',
-      /* ── 子卡（父卡卡面上的折叠区）──
-         术语口径：这块叫「子卡」，状态词是 未开始 / 进行中 / 已完成 / 已废弃。
-         界面、注解卡、状态词表必须同一个词，改要全局改。 */
+      /* ── 工作项（归类详情里的那张列表）──
+         术语（2026-12 定稿）：**归类**是容器、不占列；**工作项**是占列推进的卡（需求 / Bug 都算）。
+         父卡 / 子卡 / 子项一律废弃，界面、注释、状态词表必须同一个词，改要全局改。
+         状态词：未开始 / 进行中 / 已完成 / 已废弃。 */
       kidsProgress: '{done}/{total} 做完',
       kidsDropped: '{n} 已废弃',
       kidsShelved: '{n} 已搁置',
@@ -688,21 +689,20 @@ export const forkZhCN = {
       kidDropped: '已废弃',
       kidShelved: '已搁置',
       kidShelvedFrom: '已搁置（原：{state}）',
-      /* 子卡行的两个动作：搁置 / 解冻。**文案不带「子卡」二字**——它就在子卡行上，
-         主语是那一行，加上去反而像在说别的卡。 */
+      /* 工作项行的两个动作：搁置 / 解冻。**文案不带「工作项」二字**——它就在工作项行上，
+         主语是那一行，加上去反而像在说别的对象。 */
       kidShelve: '搁置',
       kidUnshelve: '解冻',
       kidStateMenu: '改状态',
-      /* 父卡这页是「子卡」列表；子卡那页换成「功能点」（见 BoardCardDetail.renderKids）。
-         标题用「子卡」比「子项」准确：这一页装的是真卡片，不是抽象条目。 */
-      kidsTab: '子卡',
-      kidsEmpty: '还没有拆出子卡',
+      /* 归类详情这页是工作项列表；工作项自己的详情页把这一页签换成「功能点」
+         （见 BoardCardDetail.renderKids）——「功能点」是工作项下更细的一层，不是它的同义词。 */
+      kidsTab: '工作项',
+      kidsEmpty: '还没有拆出工作项',
       /* ── 层级标识（Deva-36）──
          术语：**「归类」只归到左栏那一组与主区面包屑里**——那是用户要点的入口，必须有名字；
-         卡面与详情页头部一律用中性表述（「属于 / 下有 N 张子卡」），
-         因为层级模型还没切，一上来写「归类」用户读不懂这词指什么。
-         两处都不许出现「父卡 / 子卡」这一对当标签用：「子卡」是既有术语、
-         「父卡」不是（界面里从来没这么叫过）。 */
+         卡面与详情页头部同一套词（「属于 / 下有 N 个工作项」），不再区分「入口叫法」与「卡面叫法」。
+         层级两个词是**归类**（容器）与**工作项**（占列的卡）：父卡 / 子卡 / 子项已废弃，
+         英文对应 category / work item（父卡→category、子卡→work item、子项→work item）。 */
       /* 归类的左栏分组标题 + 面包屑根。 */
       categoryGroup: '归类',
       /* 左栏筛选区的可访问名（`role="group"` 没有名字时读屏只会念「组」）。 */
@@ -710,8 +710,8 @@ export const forkZhCN = {
       /* 「筛选」小标题后面的生效数（第 4 版：数字不占控制条）。
          仅作读屏文案，视觉上就是标题后跟一个数字。 */
       filtersActive: '已启用 {n} 个筛选条件',
-      /* 详情页标题下的「+ 添加子卡」：归类之下加工作项的入口（第十四批起只对归类出现）。 */
-      addKid: '添加子卡',
+      /* 详情页标题下的「+ 添加工作项」：归类之下加工作项的入口（第十四批起只对归类出现）。 */
+      addKid: '添加工作项',
       /* 详情页头部徽标 / 新建对话框的类型选项：归类是一种**独立对象**，不是卡上的开关。 */
       categoryTag: '归类',
       /* 新建对话框最上面那一栏：先定「建归类还是建需求」。 */
@@ -752,27 +752,27 @@ export const forkZhCN = {
       categoryBoardEmpty: '还没有归类。点「新建」，在「建什么」里选「归类」建一张。',
       /* 归类网格搜索没命中：与「还没有归类」分开说，否则搜一次就以为归类没了。 */
       categorySearchEmpty: '没有匹配的归类',
-      /* 归类卡上 0 张子卡时的进度说明。不写 `0/0`：它和满进度在空条上几乎一样，扫不出来。 */
+      /* 归类卡上 0 个工作项时的进度说明。不写 `0/0`：它和满进度在空条上几乎一样，扫不出来。 */
       categoryNoKids: '未拆解',
       /* 归类卡底部：「最近活动 2 天前」。`{at}` 由 `activityLabel()` 给。 */
       categoryLastActivity: '最近活动 {at}',
-      /* 卡面 / 详情页头部：子卡写「↳ 属于 #7 某标题」。只有一个占位符 `{card}`，
+      /* 卡面 / 详情页头部：工作项写「↳ 属于 #7 某标题」。只有一个占位符 `{card}`，
          由调用方拼成 `#7 标题`——两个占位符会让「标题为空」时留下一个孤零零的 `#7 · `。 */
       kidBelongsTo: '属于 {card}',
-      /* 卡面 / 详情页头部：归类写「下有 3 张子卡」。 */
-      categoryKids: '下有 {n} 张子卡',
-      /* ── 归类详情（两栏骨架 + 添加子卡弹层，第二十一批）────────────── */
-      /* 概览条左端：「5 张子卡」。与 `categoryKids`（下有 N 张子卡）分开：
+      /* 卡面 / 详情页头部：归类写「下有 3 个工作项」。 */
+      categoryKids: '下有 {n} 个工作项',
+      /* ── 归类详情（两栏骨架 + 添加工作项弹层，第二十一批）────────────── */
+      /* 概览条左端：「5 个工作项」。与 `categoryKids`（下有 N 个工作项）分开：
          概览条里前面没有主语，「下有」在这里读着接不上。 */
-      catdKidsCount: '{n} 张子卡',
+      catdKidsCount: '{n} 个工作项',
       /* 左栏的读屏名（`role=region`/`aside` 没有名字时只会念「区域」）。 */
-      catdKidsPane: '子卡',
+      catdKidsPane: '工作项',
       /* 左栏空态：必须带下一步（去点上面的按钮），只说「还没有」不解决任何问题。 */
-      catdKidsEmpty: '还没有子卡，点上方「添加子卡」',
+      catdKidsEmpty: '还没有工作项，点上方「添加工作项」',
       /* 归档只读态：没有添加入口，就别指向一个不存在的按钮。 */
-      catdKidsEmptyReadOnly: '这张归类下没有子卡',
-      /* 添加子卡弹层。 */
-      catdAddTitle: '添加子卡',
+      catdKidsEmptyReadOnly: '这个归类下没有工作项',
+      /* 添加工作项弹层。 */
+      catdAddTitle: '添加工作项',
       catdSearch: '搜索已有卡…',
       catdExisting: '已有卡',
       /* 行尾标记：这张卡已属于别的归类。**不禁用**，挂过来就是改归属。 */
@@ -780,39 +780,39 @@ export const forkZhCN = {
       catdAddN: '添加 {n} 张',
       catdAddOne: '添加',
       catdOr: '或',
-      catdCreateNew: '新建一张子卡',
+      catdCreateNew: '新建工作项',
       /* 候选为空（本板没有可挂的卡）与「搜索没命中」是两种情况，文案分开写。 */
       catdNoCandidates: '没有可添加的卡，新建一张？',
       catdNoMatch: '没有匹配的卡',
       catdCancel: '取消',
       /* 挂上成功后的提示：一次可能挂多张，说清挂了几张。 */
-      catdAddDone: '已添加 {n} 张子卡',
+      catdAddDone: '已添加 {n} 个工作项',
       /* 左栏归类项、归类网格卡片、标题条与详情页头部的进度：已交付与已取消分开写（#42）。
          旧口径「{done}/{total}」把放弃也算成完成，十项做完六项、放弃四项会显示 10/10；
-         对「交付了多少」是误导，所以拆成三数，分母仍是子卡总数。 */
+         对「交付了多少」是误导，所以拆成三数，分母仍是工作项总数。 */
       categoryProgressParts: '{delivered}/{total} 已交付 · {dropped} 取消',
       /* 跳到归类的 title（悬停说明这一下会去哪）。 */
       categoryJump: '打开 #{seq} 查看这张归类',
       /* 归类视图里，筛选后一张需求都不剩时的空态（与整板空态区分：
          这张归类下确实有需求，只是都被筛掉了）。 */
       categoryEmpty: '这张归类下没有匹配的需求',
-      /* 归类里**当前类型下一张都没有**（但它在别的类型下有子卡）。与上面那条的差别：
+      /* 归类里**当前类型下一张都没有**（但它在别的类型下有工作项）。与上面那条的差别：
          上面是「筛掉了」，这条是「这个板里本来就没有这个类型的内容」——
          用户切到 Bug 视图点开一个只有需求的归类，要能立刻知道不是东西丢了。 */
       categoryKindEmpty: '这个类型下没有内容，切回另一个类型看看',
-      /* 归类一张子卡都没有（空归类）。**不能沿用上面两条**：那两条都在说「换个类型 / 清筛选」，
+      /* 归类一个工作项都没有（空归类）。**不能沿用上面两条**：那两条都在说「换个类型 / 清筛选」，
          而空归类里切页签、清搜索都还是空的，只会让人以为功能坏了。这里给唯一的下一步：去详情添加。 */
-      categoryNoKidsHint: '这张归类还没有子卡。打开「归类详情」可以添加。',
+      categoryNoKidsHint: '这个归类还没有工作项。打开「归类详情」可以添加。',
       /* 左栏归类组的第一项：不选任何归类 = 看全部列。
          以前「取消选中」只能再点一次已选中的那条，属隐藏交互，用户发现不了。 */
       categoryAll: '全部',
       /* 左栏筛选控制条上那个按钮：「筛选 ∨」。 */
       more: '更多',
-      /* 卡面 ⋯ 菜单 / 详情页归属行：把这张子卡从归类里摘出来，变回独立需求。 */
+      /* 卡面 ⋯ 菜单 / 详情页归属行：把这个工作项从归类里摘出来，变回独立需求。 */
       detachFromCategory: '移出归类',
       detachDone: '已移出归类，它现在是独立需求',
       detachFailed: '无法把这张卡移出归类',
-      /* 左栏归类项的 ⋯ 菜单：解散 = 把所有子卡摘出来，归类本身留成普通需求。 */
+      /* 左栏归类项的 ⋯ 菜单：解散 = 把所有工作项摘出来，归类本身留成普通需求。 */
       dissolveCategory: '解散归类',
       dissolveConfirm: '解散后，名下 {n} 张需求会变回独立需求，这张归类本身保留为普通需求。继续吗？',
       dissolveDone: '已解散，{n} 张需求已变回独立需求',
@@ -822,13 +822,13 @@ export const forkZhCN = {
          把结果说出来用户才知道改的是哪一张。 */
       assignDone: '已归到 #{seq} {title} 名下',
       assignFailed: '无法改这张卡的归属',
-      /* 新建卡失败兜底。后端给了具体理由时用后端那句（父卡已结项、项目不存在等），
+      /* 新建卡失败兜底。后端给了具体理由时用后端那句（归类已结项、项目不存在等），
          这条只在后端没给话时用。 */
       createFailed: '无法创建这张卡',
-      /* 子卡状态 / 搁置的失败兜底。后端给了具体理由时用后端那句（「已搁置，先解冻再改状态」），
+      /* 工作项状态 / 搁置的失败兜底。后端给了具体理由时用后端那句（「已搁置，先解冻再改状态」），
          这条只在后端没给话时用。 */
-      kidStateFailed: '无法改这张子卡的状态',
-      /* 子卡没有功能点时引导去描述里加清单 —— 功能点的唯一来源是描述正文的 `- [ ]`。 */
+      kidStateFailed: '无法改这个工作项的状态',
+      /* 工作项没有功能点时引导去描述里加清单 —— 功能点的唯一来源是描述正文的 `- [ ]`。 */
       featurePointsTab: '功能点',
       /* 空态只陈述事实 + 指路：**不再教「在描述里用 - [ ] 加清单」**——真值已改成
          独立字段（#29），描述正文里写清单已经不会被当功能点读，那句话会把人引到错的地方。 */
@@ -910,11 +910,11 @@ export const forkZhCN = {
       /* 三档之外的「没定」态。写成可点的占位而不是「无」：暗示这里能点开选。 */
       priUnset: '没定',
       /* ── 指标卡（只读计数）──
-         详情页标题下的四个只读数：停滞 / 子卡完成 / 决策待确认 / 提交。
+         详情页标题下的四个只读数：停滞 / 工作项完成 / 决策待确认 / 提交。
          卡里「名称在上、大数字在下」，「天」是停滞数字的单位后缀。
-         术语：这块叫「子卡」不是「子项」（用户拍板；「子项」是 flex 子项的歧义词）。 */
+         术语：这个数是按**工作项**计的完成数（归类本身不占列、不完成）。 */
       unitDay: '天',
-      metricKidsDone: '子卡完成',
+      metricKidsDone: '工作项完成',
       metricDecisionsPending: '决策待确认',
       /* ── 描述区的富文本工具栏 ── */
       rich: {
@@ -1378,12 +1378,20 @@ export const forkZhCN = {
          语气：名词用「需求卡」，动作说清后果（「创建并认领」而不是「确定」）。 */
       badge: '{n} 张关联需求',
       badgeOne: '1 张关联需求',
-      currentTag: '当前',
-      /* 需求徽标下拉：非当前行的「切换」按钮 + 状态小指示的无障碍文案。
-         状态小指示沿用 BoardClaimBar 的 claim* 词条（待处理/卡住），此处只补按钮名。 */
-      switchCurrent: '切换',
-      switchCurrentAria: '把 #{seq} 切换为本会话当前在做',
-      currentAria: '#{seq} 是本会话当前在做的需求',
+      /* 需求徽标下拉里曾有的按钮词条都已删：currentTag / currentAria / switchCurrent* 随
+         用户取消「当前」名分删除，openCardAria 随 hover「打开」按钮删除（整行就是按钮，
+         不再有第二个动作入口）。状态小指示沿用 BoardClaimBar 的 claim* 词条（待处理/卡住）；
+         弹层里唯一的文字状态词是「在办」（inProgressTag）。 */
+      /* 关联需求弹层（按归类分组）：无归类那组的组头、组内「已结项」分节、组头右侧的
+         「已交付/总数 · 最紧急列」。括号里的词与看板列名同一套（`col_*`），不另造说法。 */
+      reqbarUngrouped: '不属于任何归类',
+      reqbarClosed: '已结项',
+      reqbarGroupMeta: '{done}/{total} · {col}',
+      /* 会话多卡并行（在办集合 + 单焦点）：行上的「在办」标签、胶囊上的「在办 k / 共 n」与它的
+         无障碍整句。k=0 时胶囊仍只显总数（走 `badge`/`badgeOne`）。 */
+      inProgressTag: '在办',
+      pillInProgress: '在办 {k} / 共 {n}',
+      pillInProgressAria: '在办 {k} 张，共 {n} 张关联需求',
       /* 看板列名（唯一一份）：`board-shared.ts` 的 `COLUMN_LABEL_KEY` 与 `features/chat` 里
          `cf.board.col_${col}` 的动态取键共用这套键。五种列都要覆盖（`BoardColumn` 有
          clarify/clarified/planned/building/cancel），否则会退化成默认「待澄清」——正好是
@@ -1486,6 +1494,10 @@ export const forkZhCN = {
       advanceHold: '先不动',
       /* 终态：确认 → 「已推进到 {to}」；先不动 → 「保留在原列」。 */
       advanceDoneTo: '已推进到「{to}」',
+      advanceBackDone: '已回退到「{to}」',
+      advanceBackAccept: '确认回退',
+      advanceBackReason: '原因（可选）',
+      advanceBackReasonPh: '比如：方案不对 / 需求要补',
       advanceDoneAria: '已确认推进',
       advanceHeld: '保留在原列，暂不推进',
       rowMove: '推进',
@@ -1598,29 +1610,29 @@ export const forkZhCN = {
       detailEvidence: '证据与记录',
       detailEvidenceHint: '决策、提交、验收、动态与评论',
       categoryCollectionEyebrow: '归类集合',
-      categoryCollectionSubtitle: '归类只组织子卡与派生进度，不参与四阶段流转',
+      categoryCollectionSubtitle: '归类只组织工作项与派生进度，不参与四阶段流转',
       categoryStatTotal: '归类总数',
       categoryStatCovered: '已拆解',
-      categoryStatKids: '子卡总数',
-      categoryStatDelivered: '子卡已交付',
-      categoryStatDropped: '子卡已取消',
+      categoryStatKids: '工作项总数',
+      categoryStatDelivered: '工作项已交付',
+      categoryStatDropped: '工作项已取消',
       categorySearchClear: '清空搜索',
       categoryNoMatchHint: '换个关键词，或清空搜索查看全部归类。',
       categoryEmptyHint: '点「新建」，在「建什么」里选「归类」创建第一张。',
       categoryOpen: '打开归类',
       catdIdentity: '归类',
       catdDerivedProgress: '完成进度',
-      catdDerivedHint: '由子卡状态与阶段汇总，不单独维护',
-      catdKidsReading: '子卡',
+      catdDerivedHint: '由工作项状态与阶段汇总，不单独维护',
+      catdKidsReading: '工作项',
       catdKidsList: '列表',
       catdKidsRail: '阶段轨道',
-      catdKidsNoneTitle: '还没有子卡',
-      catdKidsNoneHint: '添加已有卡或新建一张子卡，进度会随子卡状态自动汇总。',
+      catdKidsNoneTitle: '还没有工作项',
+      catdKidsNoneHint: '添加已有卡或新建工作项，进度会随工作项状态自动汇总。',
       catdEvidenceHint: '描述、决策、动态与评论',
       catdProgressDelivered: '已交付',
       catdProgressDropped: '已取消',
-      catdStageEmpty: '该阶段暂无子卡',
-      catdOpenKid: '打开子卡',
+      catdStageEmpty: '该阶段暂无工作项',
+      catdOpenKid: '打开工作项',
       catdProgressOf: '{pct}%',
       catdTestTitle: '测试命令'
     }
@@ -1647,7 +1659,7 @@ export const forkZhCN = {
       boardVerify: '记验收',
       boardProposeCreate: '提议建卡',
       boardProposeCloseout: '提议结项',
-      boardChildState: '推进子卡',
+      boardChildState: '推进工作项',
       boardMilestone: '记里程碑',
       boardProposeCorrection: '提议纠正归属',
       boardUpdate: '改卡片正文',
@@ -1681,7 +1693,7 @@ export const forkZhCN = {
         boardVerify: '记验收结果',
         boardProposeCreate: '提议建卡',
         boardProposeCloseout: '提议结项',
-        boardChildState: '推进子卡',
+        boardChildState: '推进工作项',
         boardMilestone: '记里程碑',
         boardProposeCorrection: '提议纠正归属',
         boardUpdate: '改卡片正文',
@@ -1714,7 +1726,7 @@ export const forkZhCN = {
         boardVerify: '已记验收',
         boardProposeCreate: '已提议建卡',
         boardProposeCloseout: '已提议结项',
-        boardChildState: '已推进子卡',
+        boardChildState: '已推进工作项',
         boardMilestone: '已记里程碑',
         boardProposeCorrection: '已提议纠正归属',
         boardUpdate: '已改卡片正文',
@@ -1746,7 +1758,7 @@ export const forkZhCN = {
         boardVerify: '正在记验收',
         boardProposeCreate: '正在提议建卡',
         boardProposeCloseout: '正在提议结项',
-        boardChildState: '正在推进子卡',
+        boardChildState: '正在推进工作项',
         boardMilestone: '正在记里程碑',
         boardProposeCorrection: '正在提议纠正归属',
         boardUpdate: '正在改卡片正文',
@@ -2452,7 +2464,7 @@ export const forkEn = {
       trashedAtMeta: 'Trashed {at}',
       wasColumn: 'Was in: {col}',
       emptyCol: 'No cards yet',
-      /* ── 子卡（child cards）── 与中文侧同一批键，术语对应。 */
+      /* ── 工作项（work items）── 与中文侧同一批键，术语对应：归类 = category，工作项 = work item。 */
       kidsProgress: '{done}/{total} done',
       kidsDropped: '{n} dropped',
       kidsShelved: '{n} shelved',
@@ -2465,12 +2477,12 @@ export const forkEn = {
       kidShelve: 'Shelve',
       kidUnshelve: 'Unshelve',
       kidStateMenu: 'Change state',
-      kidsTab: 'Sub-cards',
-      kidsEmpty: 'No sub-cards yet',
+      kidsTab: 'Work items',
+      kidsEmpty: 'No work items yet',
       categoryGroup: 'Groups',
       filtersLabel: 'Filters',
       filtersActive: '{n} filters active',
-      addKid: 'Add sub-card',
+      addKid: 'Add work item',
       categoryTag: 'Category',
       addCardType: 'Create',
       addCardTypeItem: 'Item',
@@ -2503,28 +2515,28 @@ export const forkEn = {
       categoryNoKids: 'Not broken down',
       categoryLastActivity: 'Last active {at}',
       kidBelongsTo: 'Under {card}',
-      categoryKids: '{n} sub-cards',
-      catdKidsCount: '{n} sub-cards',
-      catdKidsPane: 'Sub-cards',
-      catdKidsEmpty: 'No sub-cards yet — use "Add sub-card" above',
-      catdKidsEmptyReadOnly: 'This category has no sub-cards',
-      catdAddTitle: 'Add sub-card',
+      categoryKids: '{n} work items',
+      catdKidsCount: '{n} work items',
+      catdKidsPane: 'Work items',
+      catdKidsEmpty: 'No work items yet — use "Add work item" above',
+      catdKidsEmptyReadOnly: 'This category has no work items',
+      catdAddTitle: 'Add work item',
       catdSearch: 'Search existing cards…',
       catdExisting: 'Existing cards',
       catdInOther: 'In #{seq}',
       catdAddN: 'Add {n}',
       catdAddOne: 'Add',
       catdOr: 'or',
-      catdCreateNew: 'Create a new sub-card',
+      catdCreateNew: 'Create a new work item',
       catdNoCandidates: 'No cards to add here. Create one?',
       catdNoMatch: 'No matching cards',
       catdCancel: 'Cancel',
-      catdAddDone: 'Added {n} sub-cards',
+      catdAddDone: 'Added {n} work items',
       categoryProgressParts: '{delivered}/{total} delivered · {dropped} cancelled',
       categoryJump: 'Open #{seq} to see this group',
       categoryEmpty: 'No matching requests in this group',
       categoryKindEmpty: 'Nothing of this type here — switch back to check the other type',
-      categoryNoKidsHint: 'No sub-cards in this category yet. Open "Category details" to add some.',
+      categoryNoKidsHint: 'No work items in this category yet. Open "Category details" to add some.',
       categoryAll: 'All',
       more: 'More',
       detachFromCategory: 'Move out of group',
@@ -2538,7 +2550,7 @@ export const forkEn = {
       assignDone: 'Moved under #{seq} {title}',
       assignFailed: 'Could not change which group this card belongs to',
       createFailed: 'Could not create this card',
-      kidStateFailed: 'Could not change this sub-card state',
+      kidStateFailed: 'Could not change this work item state',
       featurePointsTab: 'Features',
       featurePointsEmpty: 'No feature points yet',
       featureProgress: '{done}/{total}',
@@ -2592,7 +2604,7 @@ export const forkEn = {
       fieldSession: 'From',
       priUnset: 'Not set',
       unitDay: 'd',
-      metricKidsDone: 'Sub-cards done',
+      metricKidsDone: 'Work items done',
       metricDecisionsPending: 'Decisions to confirm',
       rich: {
         toolbar: 'Text formatting',
@@ -2957,10 +2969,12 @@ export const forkEn = {
       /* ── 【prototype】in-conversation requirement cards (see the zh block above) ── */
       badge: '{n} linked requirements',
       badgeOne: '1 linked requirement',
-      currentTag: 'Current',
-      switchCurrent: 'Switch',
-      switchCurrentAria: 'Make #{seq} the current requirement of this conversation',
-      currentAria: '#{seq} is the current requirement of this conversation',
+      reqbarUngrouped: 'Not in any category',
+      reqbarClosed: 'Closed',
+      reqbarGroupMeta: '{done}/{total} · {col}',
+      inProgressTag: 'In progress',
+      pillInProgress: '{k} in progress / {n} total',
+      pillInProgressAria: '{k} in progress, {n} linked requirements in total',
       col_clarify: 'To clarify',
       col_clarified: 'Clarified',
       col_planned: 'Planned',
@@ -3033,6 +3047,10 @@ export const forkEn = {
       advanceAccept: 'Confirm advance',
       advanceHold: 'Not yet',
       advanceDoneTo: 'Now in "{to}"',
+      advanceBackDone: 'Moved back to "{to}"',
+      advanceBackAccept: 'Confirm rollback',
+      advanceBackReason: 'Reason (optional)',
+      advanceBackReasonPh: 'e.g. the plan is off / requirements need more detail',
       advanceDoneAria: 'Advance confirmed',
       advanceHeld: 'Kept in its original column',
       rowMove: 'Move',
@@ -3125,10 +3143,10 @@ export const forkEn = {
       detailEvidence: 'Evidence & records',
       detailEvidenceHint: 'Decisions, commits, verification, activity and comments',
       categoryCollectionEyebrow: 'Category collection',
-      categoryCollectionSubtitle: 'Categories only group sub-cards and derived progress; they do not flow through the four stages',
+      categoryCollectionSubtitle: 'Categories only group work items and derived progress; they do not flow through the four stages',
       categoryStatTotal: 'Categories',
       categoryStatCovered: 'Broken down',
-      categoryStatKids: 'Sub-cards',
+      categoryStatKids: 'Work items',
       categoryStatDelivered: 'Delivered',
       categoryStatDropped: 'Cancelled',
       categorySearchClear: 'Clear search',
@@ -3137,17 +3155,17 @@ export const forkEn = {
       categoryOpen: 'Open category',
       catdIdentity: 'Category',
       catdDerivedProgress: 'Progress',
-      catdDerivedHint: 'Aggregated from sub-card states and stages; not edited directly',
-      catdKidsReading: 'Sub-cards',
+      catdDerivedHint: 'Aggregated from work item states and stages; not edited directly',
+      catdKidsReading: 'Work items',
       catdKidsList: 'List',
       catdKidsRail: 'Stage rail',
-      catdKidsNoneTitle: 'No sub-cards yet',
-      catdKidsNoneHint: 'Attach an existing card or create a sub-card; progress updates from sub-card states.',
+      catdKidsNoneTitle: 'No work items yet',
+      catdKidsNoneHint: 'Attach an existing card or create a work item; progress updates from work item states.',
       catdEvidenceHint: 'Description, decisions, activity and comments',
       catdProgressDelivered: 'Delivered',
       catdProgressDropped: 'Cancelled',
-      catdStageEmpty: 'No sub-cards in this stage',
-      catdOpenKid: 'Open sub-card',
+      catdStageEmpty: 'No work items in this stage',
+      catdOpenKid: 'Open work item',
       catdProgressOf: '{pct}%',
       catdTestTitle: 'Test command'
     }
@@ -3172,7 +3190,7 @@ export const forkEn = {
       boardVerify: 'Log acceptance',
       boardProposeCreate: 'Propose card',
       boardProposeCloseout: 'Propose close-out',
-      boardChildState: 'Advance sub-card',
+      boardChildState: 'Advance work item',
       boardMilestone: 'Log milestone',
       boardProposeCorrection: 'Propose record correction',
       boardUpdate: 'Edit card body',
@@ -3204,7 +3222,7 @@ export const forkEn = {
         boardVerify: 'Log acceptance',
         boardProposeCreate: 'Propose card',
         boardProposeCloseout: 'Propose close-out',
-        boardChildState: 'Advance sub-card',
+        boardChildState: 'Advance work item',
         boardMilestone: 'Log milestone',
         boardProposeCorrection: 'Propose record correction',
         boardUpdate: 'Edit card body',
@@ -3237,7 +3255,7 @@ export const forkEn = {
         boardVerify: 'Logged acceptance',
         boardProposeCreate: 'Proposed card',
         boardProposeCloseout: 'Proposed close-out',
-        boardChildState: 'Advanced sub-card',
+        boardChildState: 'Advanced work item',
         boardMilestone: 'Logged milestone',
         boardProposeCorrection: 'Proposed record correction',
         boardUpdate: 'Edited card body',
@@ -3269,7 +3287,7 @@ export const forkEn = {
         boardVerify: 'Logging acceptance',
         boardProposeCreate: 'Proposing card',
         boardProposeCloseout: 'Proposing close-out',
-        boardChildState: 'Advancing sub-card',
+        boardChildState: 'Advancing work item',
         boardMilestone: 'Logging milestone',
         boardProposeCorrection: 'Proposing record correction',
         boardUpdate: 'Editing card body',

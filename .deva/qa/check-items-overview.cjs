@@ -11,7 +11,7 @@
  *    clarify 卡**不进**「等你处理」，也不进任何一组；窗口内的进；
  *  - 活动时间取四者**最大值**：只把 enteredColumnAt / milestone.at / commit.at 之一做新（其余都旧）
  *    也能进窗口；只把 updatedAt 做新（评论刷新）也算活动（按 Deva 口径 A）；
- *  - 子卡（父卡未结）不单独成行；`cancel` 列不进任何状态位；7 天内结项进 `done`（reason=closed），
+ *  - 工作项（归类未结）不单独成行；`cancel` 列不进任何状态位；7 天内结项进 `done`（reason=closed），
  *    8 天前结项不进；
  *  - 待决请求（`pendingAsk` / `pendingPlan` / `pendingMount` / `pendingDispatch`）进 `wait`，`reason` 对应；
  *    不必依赖渲染层 `sessionStates[].attention`；
@@ -456,7 +456,7 @@ const itemWithCard = (r, id) => itemsOf(r).find((x) => x.cards.some((c) => c.id 
 const itemWithSession = (r, id) => itemsOf(r).find((x) => x.sessions.some((s) => s.id === id))
 const hasCard = (r, id) => itemWithCard(r, id) !== undefined
 const hasSession = (r, id) => itemWithSession(r, id) !== undefined
-/** 一条事项的「主卡」= 行根卡（不是父卡带进来的子卡，也不是关联卡）。 */
+/** 一条事项的「主卡」= 行根卡（不是归类带进来的工作项，也不是关联卡）。 */
 const rootCardOf = (r, id) => itemsOf(r).find((x) => x.key === 'card:' + id)
 
 /* ── 子进程：场景与断言 ───────────────────────────────────────────────────── */
@@ -486,7 +486,7 @@ async function runScenario(scen) {
       }),
       /* 5 clarify、updatedAt 被评论刷成 1 天前、其余旧 → 按 (A) 口径也进等你处理 */
       card('c-comment-recent', 5, { column: 'clarify', updatedAt: NOW - 1 * DAY }),
-      /* 6 子卡（父卡 c-clarify-recent 未结）→ 不单独成行 */
+      /* 6 工作项（归类 c-clarify-recent 未结）→ 不单独成行 */
       card('c-child', 6, {
         column: 'clarify',
         parentId: 'c-clarify-recent',
@@ -540,7 +540,7 @@ async function runScenario(scen) {
       const it = itemWithCard(r, 'c-comment-recent')
       return it ? it.state : null
     })(), 'wait')
-    eq('W8 子卡（父卡未结）不单独成行（作为父卡事项的关联卡出现）', {
+    eq('W8 工作项（归类未结）不单独成行（作为归类事项的关联卡出现）', {
       ownRow: rootCardOf(r, 'c-child') !== undefined,
       underParent: (itemWithCard(r, 'c-clarify-recent') || { cards: [] }).cards.some((c) => c.id === 'c-child')
     }, { ownRow: false, underParent: true })
@@ -753,10 +753,10 @@ async function runScenario(scen) {
     /*
      * 去重合并（架构 R1–R7）：同一张卡 / 同一个会话被多条事项引用时合成一条。
      *
-     * 卡行的身份键只有 `card:<id>`（自己）+ `card:<子卡 id>`（父卡事项把子卡带进 `cards`）；会话行的身份键
+     * 卡行的身份键只有 `card:<id>`（自己）+ `card:<工作项 id>`（归类事项把工作项带进 `cards`）；会话行的身份键
      * 只有 `session:<id>`。共享这些键的行并成一条（并查集 / 传递闭包）。场景：
-     *  - c-closed（done/closed，父卡）+ c-child-status（building，子卡自己成 active 行）→ 父卡事项的 cards
-     *    带子卡 → 两行共享 card:c-child-status → 合成一条（done 行 + active 行取最紧急 active，reasons 全留）；
+     *  - c-closed（done/closed，归类）+ c-child-status（building，工作项自己成 active 行）→ 归类事项的 cards
+     *    带工作项 → 两行共享 card:c-child-status → 合成一条（done 行 + active 行取最紧急 active，reasons 全留）；
      *  - 两张不同 id、同名标题的卡 c-twin-1 / c-twin-2 → 不做语义合并（R8）；
      *  - c-scope 上带 claims（认领 s-other-claim）→ 认领不算身份键（R1），旧会话不拉进来；
      *  - 再单独造一组：一个会话的待决行 + 一张卡行共享同一张卡（`D2b` 的 mock dup 形态，见下）。
@@ -908,8 +908,8 @@ async function runScenario(scen) {
     eq('D5d 引用并集：其余成员带的会话也在', unionMerged.sessions.map((st) => st.id), ['s-union'])
     eq('D6 daysAgo 取成员最小值（0，不是 1）', d3merged.daysAgo, 0)
     eq('D6b 合并后 key 是 merge: + 排序成员键（确定性）', d3merged.key, 'merge:card:c-dup+session:s-dup')
-    /* D7：传递合并——父卡 c-closed（done）与子卡 c-child-status（active）共享子卡 id → 合成一条 */
-    eq('D7 传递合并：结项父卡 + 进行中子卡合成一条（state=active）', (() => {
+    /* D7：传递合并——归类 c-closed（done）与工作项 c-child-status（active）共享工作项 id → 合成一条 */
+    eq('D7 传递合并：结项归类 + 进行中工作项合成一条（state=active）', (() => {
       const hits = list.filter((x) => x.cards.some((c) => c.id === 'c-closed') || x.cards.some((c) => c.id === 'c-child-status'))
       return hits.map((x) => ({ state: x.state, reasons: x.reasons, cards: x.cards.map((c) => c.id).sort() }))
     })(), [{ state: 'active', reasons: ['building', 'closed'], cards: ['c-child-status', 'c-closed'] }])

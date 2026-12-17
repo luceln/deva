@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import { enqueueBoardComment } from './board-comments-queue'
+import { dropPendingComment, enqueueBoardComment } from './board-comments-queue'
 import {
   type BoardCaller,
   type BoardCard,
@@ -315,6 +315,13 @@ export function setCommentResolved(
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
+  /*
+   * 标成已解决 = 这条不再需要 AI 处理 → **从唤醒队列里丢掉**（在写盘成功之后丢：
+   * 写盘失败时评论还没真解决，队列保持原样）。不丢的话 30 秒窗口一到照样起一轮，
+   * 人刚点完「已解决」，AI 又被叫起来处理一条已经处理完的评论。
+   * 重新打开（`resolved=false`）不用补回队列：这条本来就不是新评论。
+   */
+  if (resolved === true) dropPendingComment(cardId, commentId)
   return { ok: true, card: c }
 }
 
@@ -374,6 +381,13 @@ export function setCommentBlocking(
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
+  /*
+   * 切成「记录型」（`blocking === false`）= 这条不再需要 AI 处理 → **从唤醒队列里丢掉**
+   * （写盘成功之后丢，同 `setCommentResolved`）。不丢的话 30 秒窗口一到那组照样起轮，
+   * 一条人已经明确标成「不需要处理」的评论还是被送去处理。
+   * 切回待处理不往队列补：入队只发生在 `addComment`（新评论那一刻），这里只管丢。
+   */
+  if (blocking === false) dropPendingComment(cardId, commentId)
   return { ok: true, card: c }
 }
 
@@ -407,9 +421,10 @@ export function setCommentBlocking(
  *
  * 删掉的评论直接消失，`resolved` / `queuedAt` 随它一起没了——不影响其它评论。
  * 父评论被删导致的无主二级评论**不该存在**（上面已连带删），所以不需要清理悬空 `parentId`。
- * 队列那边也不动：`PendingBoardComments.comments` 里可能还有它，但 flush 时会按活卡取摘要，
- * 而 `buildCommentDigest` 用队列里的快照渲染——留一条已删评论到下一轮只会让 AI 去 `board_get`
- * 时找不到它，属于「多问一句」，不影响正确性；为它去回扫队列收益不成比例。
+ *
+ * **队列里被删的那几条也要丢掉**（原来的注释说「不动队列、只当多问一句」，那是错的：
+ * 队列里留着它，30 秒窗口一到照样起轮，AI 会被送去处理一条已经不存在的评论）。
+ * 连带的二级回复也一并丢（它本来不入队，丢一次是无操作）。
  *
  * 边界：卡不存在 → `not-found`；已结项 → `invalid`；评论不存在 → `not-found`。
  */
@@ -432,5 +447,7 @@ export function removeComment(
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
+  /* 删掉的评论不留在唤醒队列里（各自只在真动了队列时才广播，合批窗口内合成一条）。 */
+  for (const id of ids) dropPendingComment(cardId, id)
   return { ok: true, card: c, removed: ids.size }
 }

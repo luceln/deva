@@ -2,8 +2,10 @@ import { randomUUID } from 'crypto'
 import {
   BOARD_ALL_COLUMNS,
   BOARD_COLUMN_LABEL,
+  BOARD_HUMAN_CALLER,
   BOARD_KINDS,
   BOARD_PRIORITIES,
+  cleanTags,
   effectiveCardType,
   MAX_MILESTONES,
   type BoardCaller,
@@ -19,6 +21,10 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { closeoutGate } from './board-child'
+import { draftNotConfirmed, draftNotConfirmedMessage } from '../../shared/board-gates'
+
+/* 旧名保留（`board.ts` barrel 与 `tools.ts` 按这两个名字取用）；实现已收到 `shared/board-gates.ts`。 */
+export { draftNotConfirmed as draftMoveBlocked, draftNotConfirmedMessage as draftMoveMessage }
 import { closeoutTestGap, normalizeTestTimeoutMs, validateTestCommand } from './board-checks'
 import { transaction } from './board-tx'
 /* 换列自动回刷里程碑：只借「纯内存追加」那一个函数（落盘仍由本文件的 `persist()` 统一做）。 */
@@ -84,7 +90,7 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
   const priority = BOARD_PRIORITIES.includes(input.priority as BoardPriority)
     ? (input.priority as BoardPriority)
     : undefined
-  const tags = Array.isArray(input.tags) ? input.tags.filter((t): t is string => typeof t === 'string' && !!t.trim()) : []
+  const tags = cleanTags(input.tags)
   /*
    * 归属项目：**传了才写，缺省绝不补 `'default'`**。
    *
@@ -105,49 +111,49 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
   }
 
   /*
-   * ── 建子卡（`parentId`）──
+   * ── 建工作项（`parentId`）──
    *
    * 四条判断都在这里，理由是「写入侧拦，不只在界面上藏入口」（协议 `parentId` 的注释原文）。
-   * 顺序：不存在 → 父卡自己是子卡（只准一层）→ 父卡已结项/在回收站里 → 父卡必须是归类。
+   * 顺序：不存在 → 归类自己不能再当工作项（只准一层）→ 归类已结项/在回收站里 → 上一层必须是归类。
    *
-   * **为什么父卡必须存在**：子卡只在父卡的展开态里渲染（`BoardPane` 的 `childrenOf`），
-   * 父卡不存在时这张卡在界面上**永远不会出现**——比落错项目难发现得多（那张至少能被
+   * **为什么归类必须存在**：工作项只在归类的展开态里渲染（`BoardPane` 的 `childrenOf`），
+   * 归类不存在时这张卡在界面上**永远不会出现**——比落错项目难发现得多（那张至少能被
    * 项目筛选找出来）。同 `projectId` 那条「不造孤儿」的理由，此处更硬。
    *
    * **为什么只准一层是 `invalid` 不是 `forbidden`**：这不是权限，是数据形状。
-   * 协议 `parentId` 处写着「子卡自己不许再有子卡」，理由是三层嵌套在留痕面上读不出结构
+   * 协议 `parentId` 处写着「工作项自己不许再有工作项」，理由是三层嵌套在留痕面上读不出结构
    * （`addComment` 的三层规则也同一口径）。AI 改对 parentId 就能成功，所以报错让它能重试。
    *
-   * **父卡已结项 / 在回收站里也拒**：往一张已结项或已丢弃的卡下面挂新工作项，
-   * 等于往历史里加内容；而且父卡不在看板上，子卡也跟着看不见。
+   * **归类已结项 / 在回收站里也拒**：往一张已结项或已丢弃的卡下面挂新工作项，
+   * 等于往历史里加内容；而且归类不在看板上，工作项也跟着看不见。
    *
-   * **父卡必须是归类**（`effectiveCardType`）：显式 `item` 即使名下有子卡也拒，否则会造出
-   * 「工作项带子卡」（读侧按显式字段判它是 item，子卡却挂在它下面）；老父卡（无 `cardType`、
-   * 有子卡）推断为 category，照常通过。**草稿父卡这里不拒**：子卡 `draft` 跟随父卡，
-   * 界面新建子卡走这一步。
+   * **上一层必须是归类**（`effectiveCardType`）：显式 `item` 即使名下有工作项也拒，否则会造出
+   * 「工作项上再挂工作项」（读侧按显式字段判它是 item，却还有卡挂在它下面）；老卡（无 `cardType`、
+   * 有工作项）推断为 category，照常通过。**草稿归类这里不拒**：新建的工作项反正恒草稿
+   * （见下方草稿口径），归类是不是草稿不影响这张新卡；界面新建工作项走这一步。
    */
   const parentId = typeof input.parentId === 'string' ? input.parentId.trim() : ''
   let parent: BoardCard | undefined
   if (parentId) {
     parent = cache.get(parentId)
     if (!parent) {
-      return { ok: false, reason: 'invalid', message: `父卡不存在：${parentId}` }
+      return { ok: false, reason: 'invalid', message: `归类不存在：${parentId}` }
     }
     if (parent.parentId) {
       return {
         ok: false,
         reason: 'invalid',
-        message: `父卡 ${parentId} 自己就是子卡，子卡不许再有子卡（只准一层）`
+        message: `归类 ${parentId} 自己就是工作项，工作项不许再有工作项（只准一层）`
       }
     }
     if (isClosed(parent)) {
-      return { ok: false, reason: 'invalid', message: `父卡 ${parentId} 已结项，不能再往它下面加子卡` }
+      return { ok: false, reason: 'invalid', message: `归类 ${parentId} 已结项，不能再往它下面加工作项` }
     }
     if (isDiscarded(parent)) {
       return {
         ok: false,
         reason: 'invalid',
-        message: `父卡 ${parentId} 在回收站里，先恢复再加子卡`
+        message: `归类 ${parentId} 在回收站里，先恢复再加工作项`
       }
     }
     const parentHasChildren = [...cache.values()].some((x) => x.parentId === parentId)
@@ -155,16 +161,16 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
       return {
         ok: false,
         reason: 'invalid',
-        message: `父卡 ${parentId} 不是归类（工作项不能挂子卡）`
+        message: `${parentId} 不是归类：工作项只能挂在归类下（只准一层，工作项上不能再挂工作项）`
       }
     }
   }
 
   /*
-   * 子卡**继承**父卡的项目与列，忽略入参里的同名键。
+   * 工作项**继承**归类的项目与列，忽略入参里的同名键。
    *
-   * 为什么不给建子卡时另选项目 / 列的口子：跨项目的子卡在归类里没有呈现位置（归类只列同一次
-   * 取数里的子卡，两项目会分两次取）；列则继承父卡——新拆出的子卡跟着父卡从同一阶段起步，
+   * 为什么不给建工作项时另选项目 / 列的口子：跨项目的工作项在归类里没有呈现位置（归类只列同一次
+   * 取数里的工作项，两项目会分两次取）；列则继承归类——新拆出的工作项跟着归类从同一阶段起步，
    * 之后它作为独立工作项跟其它需求一样在列里推进（`column` 就是它的阶段；不进列的是归类）。
    * 不变量一旦允许一件「做不到正确呈现」的事，后面每处渲染都要处理它。
    */
@@ -172,11 +178,11 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
   const finalColumn: BoardColumn = parent ? parent.column : column
 
   /*
-   * 子卡的 `childOrder`：**追加在末尾** = 现有兄弟里 `childOrder ?? seq` 的最大值 + 1。
+   * 工作项的 `childOrder`：**追加在末尾** = 现有兄弟里 `childOrder ?? seq` 的最大值 + 1。
    *
    * 为什么显式写而不是省略：省略时界面按 `childOrder ?? seq` 排（`BoardPane.tsx:372`），
-   * 而子卡的 `seq` 是**全局**序号——省略会让子卡的显示顺序由「全仓建卡先后」决定，
-   * 与「拆解时的顺序」无关，插一张新子卡可能排到中间。显式给「末尾 +1」才是「新拆出来的一项加在后面」。
+   * 而工作项的 `seq` 是**全局**序号——省略会让工作项的显示顺序由「全仓建卡先后」决定，
+   * 与「拆解时的顺序」无关，插一张新工作项可能排到中间。显式给「末尾 +1」才是「新拆出来的一项加在后面」。
    *
    * 为什么用 `?? seq` 而不是只看 `childOrder`：老数据 / mock 里可能只有 `seq`（历史形状），
    * 与界面那条排序表达式保持同一口径，否则「界面显示的顺序」与「新卡落点」会不一致。
@@ -188,20 +194,20 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     : undefined
 
   /*
-   * ── 子卡的 `draft` **跟随父卡**，忽略入参（决策 #1：「子卡状态跟随父卡 draft」）──
+   * ── 草稿口径（用户 2026-12-17 拍板）──
    *
-   * 决策原文：父卡正式 → 其下所有子卡（含之后新增）正式；父卡草稿 → 子卡草稿；
-   * **子卡不再独立走草稿确认**；顶层卡仍恒草稿。
+   * **工作项（item）一律草稿**：不管它是顶层，还是挂在已经正式的归类下。理由：归类现在是
+   * **归类（容器）**，归类自己的「正式」只表示这个容器存在，**不构成对「具体这件事要做」的
+   * 确认**；工作项跟着归类直接落正式，等于 AI 往归类里塞一张卡不需要任何人确认。
    *
-   * 为什么在服务层拦、不只靠调用方（`tools.ts` 的 `runBoardCreate` 也已经按父卡算好传进来）：
-   * 「子卡不再独立走草稿确认」是一条**不变量**，不是某个入口的约定。只在工具层做的话，
-   * 渲染层手工建子卡、或将来任何新入口都会漏掉——而漏掉的表现是「子卡能单独被确认」，
-   * 与决策直接相反，且不会有任何报错。服务层这一道是唯一能保证不变量的地方。
+   * 归类（category）按原规则：`input.draft !== false`（缺省草稿，人可显式建正式归类）。
    *
-   * 父卡草稿 → `true`；父卡正式 → `false`。`parent` 为空（顶层卡）走原来的
-   * `input.draft !== false`，行为一个字不变。
+   * 入参 `draft: false` 对 item **不生效**：人确认才成立，AI 与手工入口都不能用入参跳过它
+   * （不变量放服务层，理由同下面「为什么不在工具层做」——渲染层或将来任何新入口都会漏）。
+   * 只对**新建**生效：已在板上的工作项不因这条改动变状态（没有数据迁移）。
    */
-  const draft = parent ? parent.draft !== false : input.draft !== false
+  const cardType: 'category' | 'item' = input.cardType === 'category' ? 'category' : 'item'
+  const draft = cardType === 'item' ? true : input.draft !== false
 
   /*
    * 测试门字段（#58）：建卡时可一并带上；命令走与 `board_set_test_command` 同一份解析校验，
@@ -234,8 +240,8 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     title: title || '（未命名）',
     kind,
     /* #57：新建卡显式落 cardType。工具层要求模型必选；内部调用缺省按「工作项」。
-       归类卡与子卡的关系由创建方传 'category' 明确表达，不再靠「有没有子卡」倒推。 */
-    cardType: input.cardType === 'category' ? 'category' : 'item',
+       归类卡与工作项的关系由创建方传 'category' 明确表达，不再靠「有没有工作项」倒推。 */
+    cardType,
     column: finalColumn,
     // 缺省 = 草稿（协议约定）：手工新建的卡先落在第 1 列当草稿，点确认才成真卡。
     draft,
@@ -257,8 +263,8 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
     ...(finalProjectId ? { projectId: finalProjectId } : {}),
     ...(parentId ? { parentId } : {}),
     ...(childOrder !== undefined ? { childOrder } : {}),
-    /* 子卡的初始状态：显式 `pending`（协议四态里「未开始」）。父卡不带这个字段——
-       协议写明「只有子卡有这个字段，父卡不读它」，写了就是往用户文件里塞无用键。 */
+    /* 工作项的初始状态：显式 `pending`（协议四态里「未开始」）。归类不带这个字段——
+       协议写明「只有工作项有这个字段，归类不读它」，写了就是往用户文件里塞无用键。 */
     ...(parentId ? { childState: 'pending' as const } : {}),
     creator
   }
@@ -282,7 +288,7 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
  *  - `column` 传入非法值 → `invalid` 拒绝。**与 `createCard` 的回落不同**：新建时字段
  *    还没意义，改列是明确动作，静默改成别的列会让卡「跳」到用户没选的地方。
  */
-export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> {
+export function updateCard(input: BoardCardUpdate, caller?: BoardCaller): BoardWriteResult<BoardCard> {
   ensureLoaded()
   if (!input || typeof input !== 'object') return { ok: false, reason: 'invalid', message: '入参不是对象' }
   const g = writableCard(input.id)
@@ -351,19 +357,49 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
    * （用户拍板要修：正式卡不该被 updateCard 打回草稿）。所以删掉这条分支：即便入参带了 `draft`
    * 也一律忽略（类型 `BoardCardUpdate.draft` 暂留，避免牵动正在并行改的渲染层）。
    *
-   * **这同时让「子卡与父卡掰开」不可能发生**（#1 决策里点名的第三条路径）：既然 `updateCard`
-   * 完全不改 `draft`，就只剩 `createCard`（跟父卡）与 `confirmDraft`（父卡转正时一并转正）
-   * 两处能改，子卡自然跟随父卡。原 #1 在这里加过「子卡单独改 draft 就返回 invalid」的拦截，
-   * 合并时被本条**取代**——不是丢掉那个决策，而是换成更强的形式：连正式卡都改不了，子卡更无从掰开。
-   * 反过来，若将来有人要恢复「updateCard 能改 draft」，必须同时把 #1 的子卡拦截加回来。
+   * **这同时让「工作项与归类掰开」不可能发生**（#1 决策里点名的第三条路径）：既然 `updateCard`
+   * 完全不改 `draft`，能改 `draft` 的就只剩 `createCard`（新建一律草稿）与 `confirmDraft`
+   * （人确认，归类转正时工作项一并转正）两处。原 #1 在这里加过「工作项单独改 draft 就返回 invalid」
+   * 的拦截，合并时被本条**取代**——不是丢掉那个决策，而是换成更强的形式：连正式卡都改不了。
+   * 反过来，若将来有人要恢复「updateCard 能改 draft」，必须同时把 #1 的工作项拦截加回来。
+   * （注：#1 的「工作项草稿跟随归类」本身已被 2026-12-17 的「工作项恒草稿」取代，上面那条
+   * 拦截也一并失去意义——现在草稿状态只由 `createCard` 与 `confirmDraft` 决定。）
    */
   if (typeof input.dragged === 'boolean') c.dragged = input.dragged
   if (input.owner === null) delete c.owner
   else if (sanitizeActor(input.owner)) c.owner = sanitizeActor(input.owner)
-  if (typeof input.description === 'string') c.description = input.description
+  if (typeof input.description === 'string' && input.description !== (c.description ?? '')) {
+    /*
+     * 描述**真的变了**才写时效与历史（#84，用户拍板「概览必须随留痕保持最新」）。
+     *
+     * 三件事一起做，缺一件这套就失效：
+     *  - `descriptionUpdatedAt`：只在这里写。**不能拿 `updatedAt` 近似**——挂提交、改标签都会动
+     *    `updatedAt`，那会把「描述落后于留痕」判成满屏假缺口；
+     *  - `descriptionHistory`：把**被覆盖的旧正文**推进历史（最多 5 版，空正文不收），
+     *    AI 直接改描述就得可回滚、可追溯，不搞「必须人点采纳」的闸门；
+     *  - `descriptionUpdatedBy`：最近一次由谁改，`board_get` 要打给人看。
+     *
+     * 相同内容重复写 = 没变：不动时间戳、不堆历史（连续提交同一份描述不该刷出一串版本）。
+     */
+    const human = isHuman(caller)
+    const at = new Date().toISOString()
+    const byName = caller?.name?.trim() || (human ? '用户' : 'AI')
+    const prev = typeof c.description === 'string' ? c.description : ''
+    if (prev.trim()) {
+      const firstLine = input.description.split('\n').find((l) => l.trim())?.trim() ?? ''
+      const next = [
+        ...(c.descriptionHistory ?? []),
+        { at, by: human ? ('user' as const) : ('ai' as const), byName, summary: firstLine.slice(0, 80), text: prev }
+      ]
+      c.descriptionHistory = next.slice(-5)
+    }
+    c.description = input.description
+    c.descriptionUpdatedAt = at
+    c.descriptionUpdatedBy = byName
+  }
   if (input.priority === null) delete c.priority
   else if (BOARD_PRIORITIES.includes(input.priority as BoardPriority)) c.priority = input.priority as BoardPriority
-  if (Array.isArray(input.tags)) c.tags = input.tags.filter((t): t is string => typeof t === 'string' && !!t.trim())
+  if (Array.isArray(input.tags)) c.tags = cleanTags(input.tags)
   if (testCommandChange) {
     if (testCommandChange.clear) {
       delete c.testCommand
@@ -388,22 +424,22 @@ export function updateCard(input: BoardCardUpdate): BoardWriteResult<BoardCard> 
 /**
  * 设卡的 `cardType`（`category` 归类 / `item` 工作项）——#40：给已有看板做迁移用。
  *
- * 什么时候需要：老看板里「父卡没有 cardType 字段」（读侧靠有子卡推断成归类），要显式改成归类；
+ * 什么时候需要：老看板里「卡没有 cardType 字段」（读侧靠有工作项推断成归类），要显式改成归类；
  * 或者标反了的卡要改回来。
  *
  * ## 两条不变量守卫
  *
- *  - **category → item：名下还有子卡就拒**（`invalid`）。降级后那些子卡会变成挂在「工作项」下的
- *    孤儿（`assignChild` / `createCard` 都要求父卡是有效归类），读侧也解释不了。错误信息要点名
- *    还有哪几张子卡、下一步该调什么工具——**不替它自动移出**：改类型与改归属是两件事。
- *  - **item → category：这张卡自己是子卡就拒**（`invalid`）。子卡恒为 `item`、只准一层；
+ *  - **category → item：名下还有工作项就拒**（`invalid`）。降级后那些工作项会变成挂在 item 卡下面的
+ *    孤儿（`assignChild` / `createCard` 都要求上一层是有效的归类），读侧也解释不了。错误信息要点名
+ *    还有哪几张工作项、下一步该调什么工具——**不替它自动移出**：改类型与改归属是两件事。
+ *  - **item → category：这张卡自己是工作项就拒**（`invalid`）。工作项恒为 `item`、只准一层；
  *    `category` 卡带 `parentId` 会同时破坏这两条。先 `board_assign_child` 移出再改。
  *
  * ## 幂等与老数据
  *
  *  - 已是**显式**同一个 `cardType`：幂等返回 ok、不写盘。
- *  - 老父卡（无 `cardType` 字段、读侧推断成归类）设 `category`：**会显式写盘**，把推断钉成事实
- *    ——这正是迁移要做的事，别当成 noop 跳过（否则老父卡永远没有字段）。
+ *  - 老卡（无 `cardType` 字段、读侧推断成归类）设 `category`：**会显式写盘**，把推断钉成事实
+ *    ——这正是迁移要做的事，别当成 noop 跳过（否则老卡永远没有字段）。
  *  - 其它字段一概不动（不写 `column` / `draft` / `parentId`）；结项 / 回收站由 `writableCard` 拒。
  */
 export function setCardType(
@@ -429,7 +465,7 @@ export function setCardType(
         ok: false,
         reason: 'invalid',
         message:
-          `#${c.seq} 名下还有 ${kids.length} 张子卡（${list}），不能改成工作项：子卡只能挂在归类下。` +
+          `#${c.seq} 名下还有 ${kids.length} 张工作项（${list}），不能改成工作项：工作项只能挂在归类下。` +
           `先逐张移出（board_assign_child 传 parentId: null）或换到另一张归类（parentId 传目标归类 id），再改类型`
       }
     }
@@ -439,7 +475,7 @@ export function setCardType(
       ok: false,
       reason: 'invalid',
       message:
-        `#${c.seq} 现在是归类 ${p ? `#${p.seq}「${p.title}」` : c.parentId} 的子卡，子卡只能是工作项，不能改成归类。` +
+        `#${c.seq} 现在是归类 ${p ? `#${p.seq}「${p.title}」` : c.parentId} 的工作项，工作项只能是工作项，不能改成归类。` +
         `先把它移出归类（board_assign_child 传 parentId: null），再改类型`
     }
   }
@@ -530,33 +566,33 @@ export function deleteCard(id: string, caller?: BoardCaller): BoardWriteResult<n
  * 转正只表示「这张卡成为真卡」，**不是过了一道质量门**（过门是 F 卡确认 / 手动拖动的事）。
  * 与 B 卡「创建并认领」（新卡落在 `clarify`、不前进）保持一致。
  *
- * ## 确认父卡时，其下子卡一并转正（决策 #1）
+ * ## 确认归类时，其下工作项一并转正
  *
- * 决策：「子卡状态跟随父卡 draft：父卡正式 → 其下所有子卡（含之后新增）正式；父卡草稿 → 子卡草稿；
- * **子卡不再独立走草稿确认**」。所以父卡转正这一刻必须级联，否则子卡会永远停在草稿——而它们
- * 又**没有别的转正路径**（本函数对子卡直接拒，见下），等于把子卡锁死。
+ * 历史决策「工作项状态跟随归类 draft」（层级重构前的旧规则，原话是「子卡状态跟随父卡 draft」）
+ * 留下的级联：人确认一张草稿归类时，其下工作项一并转正。
+ * 这条**仍然有用**——它让「一次确认一批」成为可能，且确认动作仍然只有人能做。
+ * 但**不再是工作项唯一的转正路径**（见下），也不再由建卡路径自动满足（工作项恒草稿）。
  *
  * 三条刻意的限制：
- *  - **只做一层**：协议写明「子卡不许再有子卡」，往下一层不存在，不必也不该递归
+ *  - **只做一层**：协议写明「工作项不许再有工作项」，往下一层不存在，不必也不该递归
  *    （递归会把「只准一层」这条不变量的违背静默吞掉）；
  *  - **`enteredColumnAt` 一律不动**：本函数的既有语义就是「原地转正、不刷新进列时刻」，
- *    子卡照此——顺手刷新会让子卡的停滞天数归零，看起来像「刚进列」；
- *  - **一次 `persist()`**：父卡与所有子卡都改完再写一遍盘。逐张写会写 N+1 次全量 `board.json`，
- *    中途失败还会留下「父卡正式、部分子卡仍草稿」的半截状态。
+ *    工作项照此——顺手刷新会让工作项的停滞天数归零，看起来像「刚进列」；
+ *  - **一次 `persist()`**：归类与所有工作项都改完再写一遍盘。逐张写会写 N+1 次全量 `board.json`，
+ *    中途失败还会留下「归类正式、部分工作项仍草稿」的半截状态。
  *
- * ## 子卡不能单独确认
+ * ## 工作项可以单独确认（用户 2026-12-17 拍板「工作项恒草稿、人确认才成立」）
  *
- * 决策说「子卡不再独立走草稿确认」。历史上有两条路能确认一张子卡：IPC 的
- * `taskboard:confirm-draft`，与 `confirmDraftAndClaim`（C 卡「确认成立」）。两条都走本函数，
- * 所以拦在这里就都拦住了。给 `invalid` 而不是静默成功：静默会让用户以为点了生效，
- * 而子卡仍挂在草稿父卡下面。
+ * 建卡侧改成「工作项一律草稿」之后，如果这里仍拒工作项，AI 建的工作项就**没有任何确认入口**：
+ * 上一层通常是已正式的归类（没有确认按钮、级联也不会触发），C 卡又不出——等于把工作项永久锁在草稿。
+ * 所以放开：工作项与顶层卡一样，由人逐张确认（`confirmDraft` / IPC `taskboard:confirm-draft` /
+ * C 卡三条路现在都通）。
  *
  * 边界：
  *  - 卡不存在 → `not-found`。
  *  - 已结项 → `invalid`。
- *  - **子卡（`parentId` 非空）→ `invalid`**，提示去确认父卡（见上）。
  *  - 非草稿卡也能调（幂等）：只清标记，`column` 与 `enteredColumnAt` 都不动；
- *    父卡本来就是正式时，级联也只是把「已经是 `false` 的子卡」再置一遍 `false`，结果不变。
+ *    归类本来就是正式时，级联也只是把「已经是 `false` 的工作项」再置一遍 `false`，结果不变。
  */
 export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult<BoardCard> {
   ensureLoaded()
@@ -566,21 +602,12 @@ export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult
   if (!g.card) return g.reject
   const c = g.card
 
-  /* 子卡没有独立的转正动作（决策 #1）：它的 `draft` 由父卡决定。 */
-  if (c.parentId) {
-    return {
-      ok: false,
-      reason: 'invalid',
-      message: '子卡的草稿状态跟随父卡，不能单独确认；请确认父卡（父卡转正时子卡一并转正）'
-    }
-  }
-
   const now = Date.now()
   c.draft = false
   c.dragged = false
   c.updatedAt = now
   /*
-   * 级联：只扫一层（`parentId === id` 的子卡）。`cache` 里没有别的层级可扫——协议只准一层。
+   * 级联：只扫一层（`parentId === id` 的工作项）。`cache` 里没有别的层级可扫——协议只准一层。
    * 不动 `enteredColumnAt`（见函数文档）。
    */
   for (const child of cache.values()) {
@@ -629,6 +656,21 @@ function applySetColumn(
    */
   if (!BOARD_ALL_COLUMNS.includes(column)) {
     return { reject: { ok: false, reason: 'invalid', message: `不是合法的列名：${String(column)}` } }
+  }
+  /*
+   * **草稿卡不许推进列**（2026-12-17 补的确认门）。
+   *
+   * 「工作项恒草稿、人确认才成立」这条口径必须落在这里：界面上草稿卡只露「确认成立」按钮，
+   * 用户视角看不出破绽，但人拖卡走 IPC、AI 走 `board_move`，都直接进本函数——
+   * 守卫只做在界面等于没做（真机实测草稿卡能从「待澄清」推到「澄清确认」，`ok:true`）。
+   *
+   * **归类不受这条限制**：它是容器、不占列（见 `board-protocol.ts` 的 `cardType` 注释），
+   * 自带的 `column` 是层级重构前留下的位置字段，推它不构成「把未确认的工作当成在办」。
+   *
+   * 文案要给出下一步：只说「草稿不能换列」会让 AI 以为该放弃换列，实际要做的是请人先确认。
+   */
+  if (draftNotConfirmed(c, [...cache.values()].some((x) => x.parentId === c.id))) {
+    return { reject: { ok: false, reason: 'forbidden', message: draftNotConfirmedMessage(c) } }
   }
   const from = columnIndex(c.column)
   const to = columnIndex(column)
@@ -985,8 +1027,9 @@ export function saveDetail(cardId: string, patch: BoardCardDetailPatch): BoardWr
     if (p.priority === null || p.priority === undefined) input.priority = null
     else if (BOARD_PRIORITIES.includes(p.priority as BoardPriority)) input.priority = p.priority as BoardPriority
   }
-  if (Array.isArray(p.tags)) input.tags = p.tags.filter((t): t is string => typeof t === 'string' && !!t.trim())
-  return updateCard(input)
+  if (Array.isArray(p.tags)) input.tags = cleanTags(p.tags)
+  /* 详情页改描述 = 人在改：历史记录里 `by` 要写成 `user`（AI 走 `board_update` 工具是 `ai`）。 */
+  return updateCard(input, BOARD_HUMAN_CALLER)
 }
 
 // ── 结项 ────────────────────────────────────────────────────────────────────
@@ -1045,7 +1088,7 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 顺序同 `isDiscarded` 的注释：先判结项（一张两个标记都有的卡按已结项处理，该说的
    * 是「已经结项过」而不是「在回收站里」）。
    *
-   * **只能在「实现中」结项**（§5.4），**归类卡除外**（#51：归类卡不占列，旧归类卡可能停在
+   * **只能在「实现中」结项**（§5.4），**归类卡除外**（#51：归类卡不占列，旧卡卡可能停在
    * `clarify` 之类的列里，结项不依赖列）。
    *
    * 前端 `isLastColumn()` 只在 building 画结项入口，所以正常点不到别处；这里是后端把关：
@@ -1077,7 +1120,7 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
     }
   }
   /*
-   * **结项准入**（决策 C/5 + 留痕完整性）：子卡没结算完、留痕缺项 → 拒。
+   * **结项准入**（决策 C/5 + 留痕完整性）：工作项没结算完、留痕缺项 → 拒。
    *
    * 与 `tools.ts` 的 `runBoardProposeCloseout` **共用 `closeoutGate`**：人拖结项与会话里提议结项
    * 是两条路，任何一条少查一次就等于留了一个绕过口。判据见 `.deva/qa/check-board-conversation-sync.cjs`。

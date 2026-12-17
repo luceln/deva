@@ -2,15 +2,15 @@
 /**
  * 判据：两条「决策已确认、代码没实现」的缺口。
  *
- *  ## 一、子卡状态跟随父卡 draft（决策 #1）
+ *  ## 一、工作项状态跟随归类 draft（决策 #1）
  *
- *  决策原文：「父卡正式 → 其下所有子卡（含之后新增）正式；父卡草稿 → 子卡草稿；
- *  子卡不再独立走草稿确认；顶层卡仍恒草稿。」
+ *  决策原文：「归类正式 → 其下所有工作项（含之后新增）正式；归类草稿 → 工作项草稿；
+ *  工作项不再独立走草稿确认；顶层卡仍恒草稿。」
  *
  *  守四件事：
- *   - **建子卡时跟随**（服务层 `createCard` 自己算，不信调用方传的 `draft`）；
- *   - **确认父卡时级联**（现有子卡一并转正，`enteredColumnAt` 不动）；
- *   - **子卡不能单独确认**（决策说「不再独立走草稿确认」）；
+ *   - **建工作项时跟随**（服务层 `createCard` 自己算，不信调用方传的 `draft`）；
+ *   - **确认归类时级联**（现有工作项一并转正，`enteredColumnAt` 不动）；
+ *   - **工作项不能单独确认**（决策说「不再独立走草稿确认」）；
  *   - **顶层卡行为一个字没变**（回归）。
  *
  *  ## 二、看板搜索按编号（seq）匹配（决策 #1）
@@ -45,12 +45,12 @@
  *
  *  ## 反向（`--break`）
  *
- *  - `--break=create`：`createCard` 的 `draft` 改回 `input.draft !== false`（不跟随父卡）
- *    → 「建子卡跟随」两条红；
- *  - `--break=confirm`：`confirmDraft` 去掉级联循环 → 「确认父卡级联」红；
- *  - `--break=childguard`：`confirmDraft` 去掉「子卡不许单独确认」那道 → 对应用例红；
+ *  - `--break=create`：`createCard` 的 `draft` 改回 `input.draft !== false`（不跟随归类）
+ *    → 「建工作项跟随」两条红；
+ *  - `--break=confirm`：`confirmDraft` 去掉级联循环 → 「确认归类级联」红；
+ *  - `--break=childguard`：`confirmDraft` 去掉「工作项不许单独确认」那道 → 对应用例红；
  *  - `--break=seq`：搜索去掉 seq 匹配 → 两条编号命中红；
- *  - `--break=ccard`：`draftProposal` 去掉子卡拦截 → 子草稿又会出 C 卡；
+ *  - `--break=ccard`：`draftProposal` 去掉工作项拦截 → 子草稿又会出 C 卡；
  *  - `--break=updguard`：给 `updateCard` **加回**收 `input.draft` 的分支
  *    （现在的实现是完全忽略 draft）→ F1/F2/F3 三条红。
  *  - `--break=when`：把 `decisionWhenText` 里的 `decidedAt ?? createdAt` 退回只看 `createdAt`
@@ -160,18 +160,27 @@ let CURRENT_FILE = ''
  * 所以统一走这里：锚点缺失就抛错，`--break` 那轮明确失败并指出是哪条破坏过期了。
  */
 const mustReplace = (src, from, to, label) => {
-  if (!src.includes(from)) {
+  /* 源码是 CRLF、锚点串写的是 LF：统一成 LF 再比，否则多行锚点永远匹配不到（会误报成「锚点过期」）。 */
+  const lf = (s) => s.replace(/\r\n/g, '\n')
+  const hay = lf(src)
+  const needle = lf(from)
+  if (!hay.includes(needle)) {
     throw new Error(
       `--break=${BREAK} 的锚点已不在源码里（${label}，文件 ${CURRENT_FILE || '?'}）：源码变了，请把这条破坏改成针对新实现。锚点：${JSON.stringify(from.slice(0, 80))}`
     )
   }
-  return src.replace(from, to)
+  return hay.replace(needle, lf(to))
 }
 
 function bundle() {
   const patches = {
     create: (src) =>
-      mustReplace(src, 'const draft = parent ? parent.draft !== false : input.draft !== false', 'const draft = input.draft !== false', 'createCard 子卡跟随父卡'),
+      mustReplace(
+        src,
+        "const draft = cardType === 'item' ? true : input.draft !== false",
+        'const draft = input.draft !== false',
+        'createCard 工作项恒草稿'
+      ),
     confirm: (src) =>
       mustReplace(
         src,
@@ -188,20 +197,28 @@ function bundle() {
     childguard: (src) =>
       mustReplace(
         src,
+        `  const now = Date.now()
+  c.draft = false
+  c.dragged = false
+  c.updatedAt = now`,
         `  if (c.parentId) {
-    return {
-      ok: false,
-      reason: 'invalid',
-      message: '子卡的草稿状态跟随父卡，不能单独确认；请确认父卡（父卡转正时子卡一并转正）'
-    }
+    return { ok: false, reason: 'invalid', message: '工作项不能单独确认' }
   }
-`,
-        '',
-        'confirmDraft 子卡单独确认拦截'
+  const now = Date.now()
+  c.draft = false
+  c.dragged = false
+  c.updatedAt = now`,
+        'confirmDraft 允许确认工作项'
       ),
     seq: (src) => mustReplace(src, "if (seqQuery !== null && c.seq === seqQuery) where.push('编号')", '', '搜索按编号匹配'),
-    /* 去掉 `draftProposal` 里按 `parentId` 拦子卡那一行 → 子草稿又会出 C 卡。 */
-    ccard: (src) => mustReplace(src, '  if (card.parentId) return {}', '', 'draftProposal 子卡拦截'),
+    /* 把工作项拦回 `draftProposal`（旧口径「子草稿不出 C 卡」）→ A5 又该变红。 */
+    ccard: (src) =>
+      mustReplace(
+        src,
+        '  if (!card || card.draft !== true) return {}',
+        '  if (!card || card.draft !== true) return {}\n  if (card.parentId) return {}',
+        'draftProposal 工作项也能出 C 卡'
+      ),
     /*
      * 让 `updateCard` **重新收 `input.draft`** —— 现在的语义是它完全忽略 draft
      * （见 board-card.ts 里 `draft` 那段注释），所以破坏方式不是「拆掉拦截」，而是
@@ -328,10 +345,10 @@ async function main() {
    * **一次写全**：`board-store.ts` 是模块级 `let loaded = false` 懒加载，中途改 board.json
    * 不会重读（没有 reload 通道）。所以所有场景的卡都必须在第一次 ensureLoaded 之前落好。
    *
-   * p-draft 草稿父卡；p-done 正式父卡；p-idem 已正式父卡（幂等用）；top-draft 顶层草稿卡（回归）；
-   * p-guard 专供「子卡不许单独确认」；p-up / top-up 供 `updateCard` 那条路径。
-   * 子卡 ch-a1/ch-a2 挂 p-draft；ch-b1 挂 p-done；ch-c1 挂 p-idem；ch-guard 挂 p-guard；ch-up 挂 p-up。
-   * 编号：#1/#2/#3/#4/#30/#40/#42 是父卡，#10 起是子卡；另放 #14 / #15 供搜索。
+   * p-draft 草稿归类；p-done 正式归类；p-idem 已正式归类（幂等用）；top-draft 顶层草稿卡（回归）；
+   * p-guard 专供「工作项不许单独确认」；p-up / top-up 供 `updateCard` 那条路径。
+   * 工作项 ch-a1/ch-a2 挂 p-draft；ch-b1 挂 p-done；ch-c1 挂 p-idem；ch-guard 挂 p-guard；ch-up 挂 p-up。
+   * 编号：#1/#2/#3/#4/#30/#40/#42 是归类，#10 起是工作项；另放 #14 / #15 供搜索。
    */
   writeBoard([
     card('p-draft', 1, { draft: true, enteredColumnAt: OLD_ENTERED }),
@@ -342,10 +359,10 @@ async function main() {
     card('ch-a2', 11, { parentId: 'p-draft', childState: 'pending', draft: true, enteredColumnAt: OLD_ENTERED }),
     card('ch-b1', 12, { parentId: 'p-done', childState: 'pending', draft: false }),
     card('ch-c1', 13, { parentId: 'p-idem', childState: 'pending', draft: false }),
-    /* 专供「子卡不许单独确认」用：父卡仍是草稿，子卡也草稿。 */
+    /* 专供「工作项不许单独确认」用：归类仍是草稿，工作项也草稿。 */
     card('p-guard', 30, { draft: true }),
     card('ch-guard', 31, { parentId: 'p-guard', childState: 'pending', draft: true }),
-    /* 供 updateCard 那条路径：子卡草稿、父卡草稿、顶层草稿。 */
+    /* 供 updateCard 那条路径：工作项草稿、归类草稿、顶层草稿。 */
     card('p-up', 40, { draft: true }),
     card('ch-up', 41, { parentId: 'p-up', childState: 'pending', draft: true }),
     card('top-up', 42, { draft: true }),
@@ -364,58 +381,58 @@ async function main() {
   const M = await bundle()
   const { card: C, tools: T } = M
 
-  /* ── 一、子卡跟随父卡 draft ──────────────────────────────────────────── */
-  console.log('一、子卡状态跟随父卡 draft')
+  /* ── 一、工作项恒草稿、人确认才成立 ─────────────────────────────────── */
+  console.log('一、工作项（item）恒草稿、人确认才成立（原「工作项跟随归类」已被 2026-12-17 新口径取代）')
 
-  /* a) 建子卡：服务层自己按父卡算，故意传反的 `draft` 也不能生效。 */
-  const made1 = C.createCard({ title: '新子卡（父卡草稿）', parentId: 'p-draft', draft: false, creator: HUMAN })
-  assert('A1 父卡草稿时建子卡 → draft:true（忽略入参里的 false）', made1.ok === true && made1.card.draft === true, JSON.stringify(made1.ok && made1.card.draft))
+  /* a) 建工作项：服务层自己按 cardType 算，故意传反的 `draft` 也不能生效。 */
+  const made1 = C.createCard({ title: '新工作项（归类草稿）', parentId: 'p-draft', draft: false, creator: HUMAN })
+  assert('A1 归类草稿时建工作项 → draft:true（忽略入参里的 false）', made1.ok === true && made1.card.draft === true, JSON.stringify(made1.ok && made1.card.draft))
   /*
-   * A5：子草稿**不出** C 卡（草稿转正提议）。出了也点不出结果——`confirmDraft` 直接拒子卡，
-   * 所以那条提议是死路。这里直接用 `board_create` 工具走一遍，看回执里有没有 `reqproposal`。
+   * A5：子草稿**也出** C 卡（草稿转正提议）。确认工作项已放开（`confirmDraft` 允许），
+   * 而 AI 建完卡通常正在对话中，这张卡就是用户最方便的确认入口。用工具走一遍看回执。
    */
   const toolChild = await T.executeTool(
     'board_create',
-    { title: 'AI 建的子卡（父卡草稿）', parentId: 'p-draft' },
+    { title: 'AI 建的工作项（归类草稿）', parentId: 'p-draft' },
     { ...CTX, sessionId: 'sess-1', personaId: 'ai-1' }
   )
-  assert('A5 草稿父卡下建子卡：回执里不带 reqproposal（子卡不单独走草稿确认）', !('reqproposal' in toolChild), Object.keys(toolChild).join(','))
+  assert('A5 子草稿回执里带 reqproposal（工作项也能在会话里确认）', 'reqproposal' in toolChild, Object.keys(toolChild).join(','))
   const toolTop = await T.executeTool(
     'board_create',
     { title: 'AI 建的顶层卡', project: 'p1' },
     { ...CTX, sessionId: 'sess-1', personaId: 'ai-1' }
   )
-  assert('A6 顶层草稿卡仍出 C 卡（reqproposal 还在）', 'reqproposal' in toolTop, Object.keys(toolTop).join(','))
-  const made2 = C.createCard({ title: '新子卡（父卡正式）', parentId: 'p-done', draft: true, creator: HUMAN })
-  assert('A2 父卡正式时建子卡 → draft:false（忽略入参里的 true）', made2.ok === true && made2.card.draft === false, JSON.stringify(made2.ok && made2.card.draft))
+  assert('A6 顶层草稿卡出 C 卡（reqproposal 还在）', 'reqproposal' in toolTop, Object.keys(toolTop).join(','))
+  const made2 = C.createCard({ title: '新工作项（归类正式）', parentId: 'p-done', draft: true, creator: HUMAN })
+  assert('A2 归类正式时建工作项 → draft:true（归类正式不构成对这件事的确认）', made2.ok === true && made2.card.draft === true, JSON.stringify(made2.ok && made2.card.draft))
   const made3 = C.createCard({ title: '顶层卡', draft: false, creator: HUMAN })
-  assert('A3 顶层卡仍按入参：传 false 就是正式（行为未变）', made3.ok === true && made3.card.draft === false)
+  assert('A3 顶层工作项传 draft:false → 仍是草稿（入参不能跳过确认）', made3.ok === true && made3.card.draft === true, JSON.stringify(made3.ok && made3.card.draft))
   const made4 = C.createCard({ title: '顶层卡默认', creator: HUMAN })
   assert('A4 顶层卡不传 draft → 仍是草稿（行为未变）', made4.ok === true && made4.card.draft === true)
 
-  /* b) 确认父卡 → 现有子卡一并转正，enteredColumnAt 不动。 */
+  /* b) 确认归类 → 现有工作项一并转正，enteredColumnAt 不动。 */
   const conf = C.confirmDraft('p-draft', HUMAN)
-  assert('B1 确认父卡成功', conf.ok === true, JSON.stringify(conf).slice(0, 80))
-  assert('B2 父卡自己转正', diskCard('p-draft').draft === false)
-  assert('B3 两个原有子卡一并转正', diskCard('ch-a1').draft === false && diskCard('ch-a2').draft === false, JSON.stringify([diskCard('ch-a1').draft, diskCard('ch-a2').draft]))
-  assert('B4 建卡时新建的那张子卡也转正（它在 cache 里）', diskCard(made1.card.id).draft === false, String(diskCard(made1.card.id).draft))
-  assert('B5 子卡的 enteredColumnAt 没被动过', diskCard('ch-a1').enteredColumnAt === OLD_ENTERED && diskCard('ch-a2').enteredColumnAt === OLD_ENTERED, `${diskCard('ch-a1').enteredColumnAt}`)
-  assert('B6 父卡的 enteredColumnAt 也没动', diskCard('p-draft').enteredColumnAt === OLD_ENTERED)
-  assert('B7 子卡的列没被改', diskCard('ch-a1').column === 'building', diskCard('ch-a1').column)
-  assert('B8 别的父卡下的子卡不受影响', diskCard('ch-b1').draft === false && diskCard('ch-c1').draft === false)
+  assert('B1 确认归类成功', conf.ok === true, JSON.stringify(conf).slice(0, 80))
+  assert('B2 归类自己转正', diskCard('p-draft').draft === false)
+  assert('B3 两个原有工作项一并转正', diskCard('ch-a1').draft === false && diskCard('ch-a2').draft === false, JSON.stringify([diskCard('ch-a1').draft, diskCard('ch-a2').draft]))
+  assert('B4 建卡时新建的那张工作项也转正（它在 cache 里）', diskCard(made1.card.id).draft === false, String(diskCard(made1.card.id).draft))
+  assert('B5 工作项的 enteredColumnAt 没被动过', diskCard('ch-a1').enteredColumnAt === OLD_ENTERED && diskCard('ch-a2').enteredColumnAt === OLD_ENTERED, `${diskCard('ch-a1').enteredColumnAt}`)
+  assert('B6 归类的 enteredColumnAt 也没动', diskCard('p-draft').enteredColumnAt === OLD_ENTERED)
+  assert('B7 工作项的列没被改', diskCard('ch-a1').column === 'building', diskCard('ch-a1').column)
+  assert('B8 别的归类下的工作项不受影响', diskCard('ch-b1').draft === false && diskCard('ch-c1').draft === false)
 
-  /* c) 父卡已正式时再确认 → 幂等不报错。 */
+  /* c) 归类已正式时再确认 → 幂等不报错。 */
   const conf2 = C.confirmDraft('p-idem', HUMAN)
-  assert('C1 已正式的父卡再确认 → 幂等 ok', conf2.ok === true, JSON.stringify(conf2).slice(0, 80))
-  assert('C2 幂等后子卡仍正式', diskCard('ch-c1').draft === false)
+  assert('C1 已正式的归类再确认 → 幂等 ok', conf2.ok === true, JSON.stringify(conf2).slice(0, 80))
+  assert('C2 幂等后工作项仍正式', diskCard('ch-c1').draft === false)
 
-  /* d) 子卡不能单独确认（决策：不再独立走草稿确认）。 */
+  /* d) 工作项可以单独确认（2026-12-17 起：工作项恒草稿，人逐张确认）。 */
   const solo = C.confirmDraft('ch-guard', HUMAN)
-  assert('D1 子卡单独确认被拒（invalid）', solo.ok === false && solo.reason === 'invalid', JSON.stringify(solo).slice(0, 120))
-  assert('D2 被拒后子卡仍是草稿（没有半截写入）', diskCard('ch-guard').draft === true)
-  /* 父卡仍草稿：确认父卡时子卡跟着转正，两条路都走通。 */
+  assert('D1 工作项单独确认成功（不再拒工作项）', solo.ok === true, JSON.stringify(solo).slice(0, 120))
+  assert('D2 确认后工作项转正式', diskCard('ch-guard').draft === false)
+  /* 归类仍草稿：确认归类时工作项也跟着转正（批量确认这条路仍然通）。 */
   const guardParent = C.confirmDraft('p-guard', HUMAN)
-  assert('D3 父卡转正后该子卡也转正', guardParent.ok === true && diskCard('ch-guard').draft === false, String(diskCard('ch-guard').draft))
+  assert('D3 归类转正后该工作项仍是正式（级联不倒退）', guardParent.ok === true && diskCard('ch-guard').draft === false, String(diskCard('ch-guard').draft))
 
   /* e) 顶层卡确认行为未变（回归）。 */
   const topConf = C.confirmDraft('top-draft', HUMAN)
@@ -425,14 +442,14 @@ async function main() {
    * f) 第三条可能改 `draft` 的路径：`updateCard`。
    *
    *    **现在的语义是它完全不改 `draft`**（`board-card.ts` 里收 `input.draft` 的分支已删，
-   *    入参带 draft 一律忽略）。#1 当年在这里加过「子卡单独改 draft → invalid」的拦截；
+   *    入参带 draft 一律忽略）。#1 当年在这里加过「工作项单独改 draft → invalid」的拦截；
    *    后来「正式卡不许被打回草稿」那批改动把它换成了**更强的形式**：连顶层卡、连正式卡都
-   *    改不了，子卡自然无从与父卡掰开。所以这里断言新语义，而不是「旧拦截还在」——
+   *    改不了，工作项自然无从与归类掰开。所以这里断言新语义，而不是「旧拦截还在」——
    *    照旧写会变成一条永远红的过时判据（本轮合并后正是这样：F1/F4 红，但产品是对的）。
    */
   const upChild = C.updateCard({ id: 'ch-up', draft: false })
   assert(
-    'F1 updateCard 带 draft 改子卡 → 不报错，但 draft 不动（子卡仍随父卡草稿）',
+    'F1 updateCard 带 draft 改工作项 → 不报错，但 draft 不动（工作项仍随归类草稿）',
     upChild.ok === true && diskCard('ch-up').draft === true,
     `ok=${JSON.stringify(upChild.ok)} draft=${diskCard('ch-up').draft}`
   )

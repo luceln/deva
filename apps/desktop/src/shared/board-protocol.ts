@@ -163,6 +163,28 @@ export type BoardPriority = 'P0' | 'P1' | 'P2'
 /** 优先级的合法值（主进程校验用）。 */
 export const BOARD_PRIORITIES: readonly BoardPriority[] = ['P0', 'P1', 'P2'] as const
 
+/**
+ * 标签归一：**去掉空白项、按原顺序去重**。三个写入口（创建卡 / `board_update` / 详情保存）
+ * 共用这一份，不再各自在调用点写一遍 `filter(...)`。
+ *
+ * 为什么去重放在协议层：标签在卡面上是「最多 2 个 + N」，重复项会吃掉显示名额
+ * （`['bug','bug','bug']` 显示成「bug bug +1」），而三处各写一遍时只有一处记得去重。
+ * 大小写**不**合并：`AI工具` 与 `ai工具` 是用户眼里的两个标签，擅自合并等于改人家数据。
+ */
+export function cleanTags(tags: readonly string[] | undefined): string[] {
+  if (!Array.isArray(tags)) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const t of tags) {
+    if (typeof t !== 'string') continue
+    const v = t.trim()
+    if (!v || seen.has(v)) continue
+    seen.add(v)
+    out.push(v)
+  }
+  return out
+}
+
 /* ══════════════════════ 提交（卡的产出物） ══════════════════════
  *
  * 这张板是 AI 的需求中台：**卡的产出物就是提交**，不再有「产物文件」那个对象。
@@ -713,8 +735,27 @@ export interface BoardArtifact {
  * （`board-store.ts` 的 `migrateFeaturesIntoFields`）。
  */
 
-/** 功能点三态。`dropped` = 决定不做（与子卡同口径，进度也算「已了结」）。 */
+/** 功能点三态。`dropped` = 决定不做（与工作项同口径，进度也算「已了结」）。 */
 export type BoardFeatureStatus = 'todo' | 'done' | 'dropped'
+
+/**
+ * 描述的一个历史版本（`BoardCard.descriptionHistory` 的元素）。
+ *
+ * 记的是**被覆盖的旧正文**：`text` 是改之前那一版，`at`/`by` 是这次改写的时间与改动人。
+ * 所以「最近一次由谁改」看 `descriptionUpdatedBy`，回滚到上一版取 `history` 最后一条的 `text`。
+ */
+export interface BoardDescriptionVersion {
+  /** 这次改写的时刻（ISO 串，与 `descriptionUpdatedAt` 同源）。 */
+  at: string
+  /** 谁改的：`ai` = 模型/成员（写工具走的路径），`user` = 界面上的人。 */
+  by: 'ai' | 'user'
+  /** 显示名（如「Deva」/「用户」）。 */
+  byName: string
+  /** 这次改写的摘要一行（新描述首行截断），供历史列表显示。 */
+  summary: string
+  /** 被覆盖掉的旧正文（Markdown）。 */
+  text: string
+}
 
 export interface BoardFeaturePoint {
   /** 主进程铸：`fp_<时间>_<随机>`。**按 id 局部改**，不用数组下标（下标在并发增删下会指错）。 */
@@ -785,19 +826,19 @@ export interface BoardCard {
    *
    * ## 为什么要有它
    *
-   * 归类的身份原来靠「有没有子卡」派生（`allCards.some(c => c.parentId === card.id)`），
-   * 于是同一张卡今天没子卡就进列当普通卡、明天挂了子卡就出列变归类；最后一张子卡被移走时，
-   * 它当场从左栏消失跳回列里。业界 8 个工具里 0 个用「有无子项」判身份，都是显式字段。
+   * 归类的身份原来靠「有没有工作项」派生（`allCards.some(c => c.parentId === card.id)`），
+   * 于是同一张卡今天没工作项就进列当普通卡、明天挂了工作项就出列变归类；最后一张工作项被移走时，
+   * 它当场从左栏消失跳回列里。业界 8 个工具里 0 个用「有无工作项」判身份，都是显式字段。
    * 决策与调研见 `notes/implemented/2026-12-11-board-category-separation.md`。
    *
    * ## 字段可选，身份统一由 `effectiveCardType()` 判
    *
-   * 老数据没有这个字段，所以协议里保持可选、**不做写盘回填**（回填会把「子卡后来被删光」
-   * 的卡永久钉成归类，与「按子卡推断」自相矛盾）。判身份一律调 `effectiveCardType(card, hasChildren)`：
-   * 显式写了以它为准；缺失时**有子卡按归类**（旧数据推断，显示上标「旧数据推断」），否则工作项。
+   * 老数据没有这个字段，所以协议里保持可选、**不做写盘回填**（回填会把「工作项后来被删光」
+   * 的卡永久钉成归类，与「按工作项推断」自相矛盾）。判身份一律调 `effectiveCardType(card, hasChildren)`：
+   * 显式写了以它为准；缺失时**有工作项按归类**（旧数据推断，显示上标「旧数据推断」），否则工作项。
    *
    * 主进程的 `closeoutGate` / `board_get` / `board_list` / `board-target` 与渲染层的 `isCategory`
-   * 都走这一个函数。各写各的必然在「老父卡」上打架——曾出现：`board_get` 把老父卡显示成归类，
+   * 都走这一个函数。各写各的必然在「老卡」上打架——曾出现：`board_get` 把老卡显示成归类，
    * AI 按它回传 `cardType:'category'`，`board-target` 却按「缺失 = item」判成 `invalid-target`，
    * 这张卡从此写不进去。
    *
@@ -867,12 +908,34 @@ export interface BoardCard {
    */
   description?: string
   /**
+   * 描述**最后一次真正被改写**的时刻（ISO 串）。与 `updatedAt` 分工：
+   *  - `updatedAt` 是「任何活动」（挂提交、改标签、写评论都动），业界所谓 stale 判定用它；
+   *  - 本字段**只在描述正文真的变了**时写（`updateCard` 里比对旧值，相同不写）。
+   *
+   * 为什么必须有独立字段：拿 `updatedAt` 近似会把「改标签」「挂提交」都算成描述更新，
+   * 判「描述落后于最近留痕」时变成满屏假缺口（`board-record-gaps.ts` 文件头警告过这种形态）。
+   *
+   * **老卡没有这个字段**（`undefined` = 不知何时改过）：缺口提示里单独写「描述更新时间未知」，
+   * **不要用 `updatedAt` 回填**——回填会让所有老卡看起来刚改过。
+   */
+  descriptionUpdatedAt?: string
+  /** 描述最近一次由谁改（显示名，如「Deva」/「用户」）。与 `descriptionUpdatedAt` 同写。 */
+  descriptionUpdatedBy?: string
+  /**
+   * 描述历史（最近 5 版，新的在后）。每次真实改写描述前，把**被覆盖的旧正文**推进来。
+   *
+   * 为什么要有：AI 可以直接改描述（不设「必须人点采纳」的闸门，那是多人协作产品的事），
+   * 那它就必须可回滚、可追溯——这是 Jira / Linear / GitHub 的共同做法（描述历史可回滚）。
+   * 体积控制：最多 5 版，超了丢最旧；空正文不入历史。
+   */
+  descriptionHistory?: BoardDescriptionVersion[]
+  /**
    * 功能点：这张卡要做到的若干条目。**独立字段，真值在这里**（用户 #29 拍板）。
    *
    * 可选：老卡没有（历史数据在描述正文的 `- [ ]` 里，由载入期一次性迁移，见
    * `main/services/board-store.ts` 的 `migrateFeaturesIntoFields`）。
    *
-   * 与子卡 `childStats` 同口径算进度：`(done + dropped) / total`；空数组不写回磁盘。
+   * 与工作项 `childStats` 同口径算进度：`(done + dropped) / total`；空数组不写回磁盘。
    */
   features?: BoardFeaturePoint[]
   /** 优先级。**卡面上显示**。 */
@@ -917,49 +980,55 @@ export interface BoardCard {
   /** 来源会话标题。跳转前要显示名字，否则只有一个 id 用户读不懂。 */
   sessionTitle?: string
 
-  /* ═══════════════════ 子卡（parentId 链） ═══════════════════
+  /* ═══════════════════ 工作项（parentId 链） ═══════════════════
    *
-   * 一张卡可以被拆成若干「子卡」。子卡是**完整卡**（有自己的描述/评论/决策/提交/状态），
-   * 不是父卡上的一个字段。父子关系靠 `parentId` 表达，`cards[]` 仍然**扁平**（不许嵌套，
+   * 一张卡可以被拆成若干「工作项」。工作项是**完整卡**（有自己的描述/评论/决策/提交/状态），
+   * 不是归类上的一个字段。归类与工作项的归属关系靠 `parentId` 表达，`cards[]` 仍然**扁平**（不许嵌套，
    * 见 `main/services/board.ts` 的 F2 约束）。
    *
    * ⚠️ 主进程 `normalizeCard` 是白名单式重建：**这里加字段，必须同一次改动里**把它加进
    * `BOARD_CARD_KNOWN_KEYS` 并在 `normalizeCard` 的 return 里真的输出，否则读进来就没了，
    * 而 `persist()` 会把结果写回磁盘 —— 静默且不可逆（A1 / A2）。
    *
-   * 现在是全通的：建子卡走 `createCard({ parentId })`（继承父卡的项目与列、初始 `pending`、
+   * 现在是全通的：建工作项走 `createCard({ parentId })`（继承归类的项目与列、初始 `pending`、
    * `childOrder` 追加末尾），改归属走 `assignChild`（`taskboard:assign-child`），改状态 / 搁置走
    * `board_child_state` / `taskboard:child-state`——AI 与人工共用 `board-child.ts` 的同一套校验。
+   *
+   * **草稿口径（用户 2026-12-17 拍板）**：工作项（`cardType: 'item'`，顶层的与归类下的都算）**一律是草稿**，
+   * 建出来后要人确认才成立；只有归类（`category`）沿用「缺省草稿、可显式建正式」的旧规则。
+   * 理由：归类是**容器**，它的「正式」只表示这个容器存在，不构成对「这件事要做」的确认。
+   * 所以「工作项草稿跟随归类」这条规则已废止（层级重构前的旧规则，当时称「子卡草稿跟随父卡」），
+   * `assignChild` 也不再顺手改 `draft`。
    */
 
   /**
-   * 父卡 id。空 / 缺省 ＝ 这是一张父卡（或一张独立的普通卡）。
+   * 所属归类 id。空 / 缺省 ＝ 顶层卡（不属于任何归类）。
    *
-   * ⚠️ **只有一层**：子卡自己不许再有子卡，且父卡必须是归类（`effectiveCardType`）。判据在
+   * ⚠️ **只有一层**：工作项自己不许再有工作项，且上一层必须是归类（`effectiveCardType`）。判据在
    * 写入侧拦（`createCard` 与 `assignChild`：`parentId` 指向的卡自己必须 `parentId` 为空、有效类型是
    * `category`），不只在界面上藏入口。
    */
   parentId?: string
   /**
-   * 排序用的局部序号（见上）。
+   * 在所属归类内的排序序号（见上文「只有一层」那段）。顶层卡不用它。
    */
   childOrder?: number
   /**
-   * 子卡自己的状态。**只有子卡（`parentId` 非空）有这个字段**，父卡不读它。
+   * 工作项自己的状态。**只有工作项（`parentId` 非空）有这个字段**，归类不读它。
    *
    * 四态：`pending` 未开始 / `doing` 进行中 / `done` 已完成 / `dropped` 已废弃（不做）。
    * `done` 与 `dropped` 都算「结算完成」；搁置中的不算（见 `BoardCardChildren.isChildSettled`）。
    *
-   * 与 `column` 是**两件事**：`column` 是这张子卡在看板上的阶段（子卡也是独立工作项、同样进列
-   * 推进；不进列的是归类），`childState` 是它作为归类子项的完成度。所以子卡的进度用这个字段
-   * 表达，不要拿 `column` 代替它。
+   * 与 `column` 是**两件事**：`column` 是这张卡在看板上的阶段（归类下的工作项同样是独立卡、同样进列
+   * 推进；不进列的是归类本身），`childState` 是它作为工作项的推进状态。所以归类内的工作进度用这个
+   * 字段表达，不要拿 `column` 代替它。
    */
   childState?: 'pending' | 'doing' | 'done' | 'dropped'
   /**
    * 搁置时刻（epoch ms）。**非空＝已搁置，此时不可改状态**。
    *
    * ⚠️ **不覆盖 `state`**：搁置只是加这个时间戳，解冻只清它。
-   * 理由（用户当场指出）：「子卡的上一个状态要记住，不然之前是已完成、变成搁置的话，
+   * 理由（用户当场指出）：「工作项的上一个状态要记住，不然之前是已完成、变成搁置的话，
    * 后续还保留这张卡怎么还原状态」。
    * 所以界面显示「已搁置（原：已完成）」，那个「原」是**读 `state` 得到的**，不是另存快照。
    *
@@ -1033,9 +1102,9 @@ export interface BoardCard {
 /**
  * 一张卡的**有效类型**（`'category'` 归类 / `'item'` 工作项）。
  *
- * 显式 `cardType` 优先；缺失（老数据）时看有没有子卡：有子卡按 `'category'` 推断，否则 `'item'`。
- * 老父卡若硬按 item 判，它们的留痕豁免会消失、结项当场被拦；反过来显式标了 `cardType` 的卡
- * 以字段为准，不会因为「子卡被移走」而身份漂移。
+ * 显式 `cardType` 优先；缺失（老数据）时看有没有工作项：有工作项按 `'category'` 推断，否则 `'item'`。
+ * 老卡若硬按 item 判，它们的留痕豁免会消失、结项当场被拦；反过来显式标了 `cardType` 的卡
+ * 以字段为准，不会因为「工作项被移走」而身份漂移。
  *
  * `hasChildren` 由调用方给（主进程从 `allCards()` 数，渲染层从 `childrenOf` 数）：这里只放纯逻辑，
  * 不碰任何数据源。主进程与渲染层共用这一份，别在两边各写一套判法。
@@ -1244,19 +1313,19 @@ export interface BoardCardCreate {
    */
   projectId?: string
   /**
-   * 建一张**子卡**：父卡的 id。
+   * 建一张**工作项**：归类的 id。
    *
-   * 缺省 = 建一张普通卡（父卡与子卡是同一张表里的卡，靠这个字段区分）。
+   * 缺省 = 建一张普通卡（归类与工作项是同一张表里的卡，靠这个字段区分）。
    *
    * 与 `projectId` 同类，两条都在写入侧拦：
-   *  - **父卡必须存在**，否则 `invalid`。孤儿子卡在界面上永远不出现（子卡只在父卡展开态里渲染），
+   *  - **归类必须存在**，否则 `invalid`。孤儿工作项在界面上永远不出现（工作项只在归类展开态里渲染），
    *    比落错项目更难发现——那张卡会「建了但看不见」。
-   *  - **父卡自己不能是子卡**（只准一层，协议 `parentId` 的硬约束）→ `invalid`。
+   *  - **归类自己不能是工作项**（只准一层，协议 `parentId` 的硬约束）→ `invalid`。
    *    不把它做成 `forbidden`：这不是权限问题，是数据形状问题，AI 给自己改对的可能性存在。
    *
-   * 其余牵扯都**继承父卡**，不在入参里给（`createCard` 里处理）：
-   *  - `projectId` 恒等于父卡的项目——子卡跟父卡分属两个项目没有语义（它只出现在父卡展开态里）；
-   *  - `column` 建卡时继承父卡的列（子卡也是独立工作项，之后自己在列里推进）；
+   * 其余牵扯都**继承归类**，不在入参里给（`createCard` 里处理）：
+   *  - `projectId` 恒等于归类的项目——工作项跟归类分属两个项目没有语义（它只出现在归类展开态里）；
+   *  - `column` 建卡时继承归类的列（工作项也是独立工作项，之后自己在列里推进）；
    *  - `childState` 缺省 `pending`（协议四态里「未开始」那一档）；
    *  - `childOrder` 追加在末尾（现有兄弟的最大值 +1）。
    */
@@ -1446,9 +1515,9 @@ export interface BoardTargetSnapshot {
   cardId: string
   /** 读卡时看到它属于哪个项目（缺省 `default`）。 */
   projectId?: string
-  /** 读卡时看到的有效 cardType（`effectiveCardType()`：显式优先，缺失时有子卡按归类推断）。 */
+  /** 读卡时看到的有效 cardType（`effectiveCardType()`：显式优先，缺失时有工作项按归类推断）。 */
   cardType?: 'category' | 'item'
-  /** 读卡时看到的父卡 id（顶层卡为 `null` / 省略）。 */
+  /** 读卡时看到的归类 id（顶层卡为 `null` / 省略）。 */
   parentId?: string | null
   /** 读卡时看到的 `revision`（缺省按 0）。 */
   revision?: number

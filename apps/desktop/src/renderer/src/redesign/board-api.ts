@@ -216,7 +216,7 @@ export function commitReplyChannel(): BoardCommitReplyChannel | null {
 export type BoardArchiveCard = BoardCard & { discardedAt?: number }
 
 /**
- * 子卡状态 / 改归属两条写通道。
+ * 工作项状态 / 改归属两条写通道。
  *
  * 真机由 preload 的 `board.childState` / `board.assignChild` 提供，预览态由 dev-mock
  * 提供同名实现；两边都返回协议里的 `BoardWriteResult<BoardCard>`。
@@ -233,7 +233,7 @@ export interface BoardWindowChannelApi {
   }) => Promise<BoardWriteResult<BoardCard>>
 }
 
-/** 取子卡状态 / 改归属通道。真机与预览态都走同一个 `boardApi()` 入口。 */
+/** 取工作项状态 / 改归属通道。真机与预览态都走同一个 `boardApi()` 入口。 */
 export function boardWindowApi(): BoardWindowChannelApi {
   return boardApi()
 }

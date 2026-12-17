@@ -147,7 +147,7 @@ export function BoardCardDetail({
    *
    * 值由上层按卡记忆传入（`BoardPane` 的 `Map<cardId, tab>`）：返回同一张卡恢复它上次
    * 停留的页签，打开没看过的卡给默认值「描述」。每张卡各自一份，互不影响 ——
-   * 子卡里把页签切到「决策」，返回父卡时父卡仍是它自己离开时的「子项」。
+   * 工作项里把页签切到「决策」，返回归类时归类仍是它自己离开时的「工作项」。
    */
   tab: BoardCardTab
   /** 点了某个页签：上层记进该卡自己的那条记录。 */
@@ -155,7 +155,7 @@ export function BoardCardDetail({
   /**
    * 返回按钮上的字。缺省「返回看板」。
    *
-   * 从子卡返回时上层传「返回上级」：这时返回的去处是**父卡的详情**，不是看板，
+   * 从工作项返回时上层传「返回上级」：这时返回的去处是**归类的详情**，不是看板，
    * 按钮写「返回看板」会指错方向。文案跟落点走，不让用户点下去才发现去了别处。
    */
   backLabel?: string
@@ -219,16 +219,16 @@ export function BoardCardDetail({
    */
   onClaim: (sessionId: string, sessionName: string) => Promise<string | null>
   /**
-   * 这张卡下面的子卡（按 childOrder 已排好）。
+   * 这张卡下面的工作项（按 childOrder 已排好）。
    *
    * **由上层传，本组件不自己查**：一切写操作与卡列表都在 `BoardPane` 手里
    * （它维护广播覆盖的那套状态机）。这里再查一次就会出现两份卡片副本。
    */
   kids: BoardCardFull[]
-  /** 点子卡 → 进那块子卡的详情。 */
+  /** 点工作项 → 进那块工作项的详情。 */
   onOpenKid: (id: string) => void
   /**
-   * 子卡「子卡」页签里每行的状态菜单 / 搁置按钮。**不传 = 行内无动作**（归档只读态、卡面）。
+   * 工作项「工作项」页签里每行的状态菜单 / 搁置按钮。**不传 = 行内无动作**（归档只读态、卡面）。
    *
    * 为什么做成可选：同一个 `ChildRow` 卡面与详情页共用（形状与术语只写一份），
    * 而 160px 的卡面加不下两个按钮。入口有无由调用方按场景决定，不是组件自己判宽窄。
@@ -236,32 +236,32 @@ export function BoardCardDetail({
   onSetKidState?: (id: string, state: BoardKidState) => void
   onSetKidShelved?: (id: string, shelved: boolean) => void
   /**
-   * 这张卡所属的归类（父卡）。**子卡才有**，其余传 `undefined`。
+   * 这张卡所属的归类。**工作项才有**，其余传 `undefined`。
    *
    * 由上层（`BoardPane`）按 `card.parentId` 从全量卡里找好传进来：本组件拿不到卡列表。
-   * 找不到父卡（已删 / 已结项不在列表里）时传 `undefined`，头部那行归属整行不渲染 ——
+   * 找不到归类（已删 / 已结项不在列表里）时传 `undefined`，头部那行归属整行不渲染 ——
    * 不写「属于 #undefined」。
    */
   parentCard?: BoardCardFull
   /**
-   * 把这张子卡**移出归类**（`parentId` 置空）。只在有 `parentCard` 时用得着。
+   * 把这张工作项**移出归类**（`parentId` 置空）。只在有 `parentCard` 时用得着。
    * 详情页是只读面（用户拍板「详情页只读」）的唯一例外之一：这是**层级**动作，
    * 不是改字段；不传它就整颗 `×` 不渲染（归档只读态就是这种）。
    */
   onDetach?: () => void
   /**
-   * 「＋ 添加子卡」：点开新建卡对话框，建好后挂到这张归类名下。
+   * 「＋ 添加工作项」：点开新建卡对话框，建好后挂到这张归类名下。
    *
    * **只有有效类型是归类且非归档只读时才由上层传**（`BoardPane` 判）。
    * 第十四批起归类与需求是两种对象（身份按 `effectiveCardType` 判：显式 `cardType`
-   * 优先，老数据缺省时看有没有子卡），所以普通需求不给这个入口；不传时按钮不渲染。
+   * 优先，老数据缺省时看有没有工作项），所以普通需求不给这个入口；不传时按钮不渲染。
    */
   onAddChild?: () => void
   /**
    * 「看板视图」：这张归类名下需求的四列过滤视图（同样只有归类、非归档只读才传）。
    *
    * 第十五批：点左栏归类改为直接进这张详情页，过滤视图降级成这里的一个出口，
-   * 所以它和「＋ 添加子卡」并排 —— 一个进一个出，都是这张归类对外的动作。
+   * 所以它和「＋ 添加工作项」并排 —— 一个进一个出，都是这张归类对外的动作。
    */
   onOpenBoardView?: () => void
   /** 归类结项入口（#51）：归类不占列、不要求 building，详情头部给结项按钮；归档只读态不传。 */
@@ -269,14 +269,15 @@ export function BoardCardDetail({
   /**
    * 草稿卡「确认成立」（原地转正）：详情页也放一个转正入口。
    * 卡面已有同一动作（`BoardColumnView` 的草稿卡按钮），详情页原先只有阅读——点开草稿卡
-   * 却找不到转正按钮。只在 `card.draft && !card.parentId` 时渲染；归档只读态不传。
+   * 却找不到转正按钮。只在 `card.draft` 时渲染（**含挂归类的工作项**：工作项可单独转正）；
+   * 归档只读态不传。
    */
   onConfirm?: (id: string) => void
   /**
    * 上层按全量卡（含已结项 / 回收站）判出来的归类身份。
    *
-   * 不传时退回按 `kids.length > 0` 推——但旧归类只剩结项子卡时 `kids` 为空（`list()` 不含
-   * 已结项子卡），会把归类误画成工作项；`BoardPane` 会传，与主进程 `allCards()` 同口径。
+   * 不传时退回按 `kids.length > 0` 推——但旧归类只剩结项工作项时 `kids` 为空（`list()` 不含
+   * 已结项工作项），会把归类误画成工作项；`BoardPane` 会传，与主进程 `allCards()` 同口径。
    */
   category?: boolean
   /** 宽度不足时由容器提升为完整页，详情本体不因布局模式改变内容。 */
@@ -296,7 +297,7 @@ export function BoardCardDetail({
    * 用于从「已结项 / 回收站」点开的详情：这两种卡已离开看板流程，改动它们没有意义
    * （已结项卡回看板要「重新打开」，回收站卡要「恢复」——都由归档页的按钮负责），
    * 若在这里还能编辑，等于绕过归档流程直接改一张「不该出现在看板里」的卡。
-   * 描述 / 子项 / 决策 / 提交 / 评论**照常展示**——用户点开就是要看这些内容。
+   * 描述 / 工作项 / 决策 / 提交 / 评论**照常展示**——用户点开就是要看这些内容。
    */
   readOnly?: boolean
 }): React.JSX.Element {
@@ -517,10 +518,10 @@ export function BoardCardDetail({
 
   /**
    * 归类还是工作项（Deva-36 第十四批）。判据与主进程共用 `effectiveCardType`：
-   * 显式 `cardType` 优先，老数据缺失时看有没有子卡（理由见 `board-shared.ts` 的 `isCategory`）。
+   * 显式 `cardType` 优先，老数据缺失时看有没有工作项（理由见 `board-shared.ts` 的 `isCategory`）。
    *
    * 归类的详情页比工作项少一大截：没有状态 / 优先级 / 在管 / 停滞天数 / 指标读数，
-   * 页签也去掉功能点、提交、验收 —— 那些都由子卡承担，归类上再出现一遍是两套账。
+   * 页签也去掉功能点、提交、验收 —— 那些都由工作项承担，归类上再出现一遍是两套账。
    */
   const isCategoryCard = category ?? isCategory(card, kids.length > 0)
 
@@ -529,10 +530,10 @@ export function BoardCardDetail({
   const staleDays = card.closedAt ? 0 : daysInColumn(card, Date.now())
 
   /* ── 留痕缺口摘要 ──
-   * 判定来自主进程 `recordGaps`（经 `gapsOf` 剔掉父卡），这里只负责拼一句话。
-   * 父卡不显示：它的账在子卡上，报出来全是假缺口（`recordGaps` 文件头写明这条边界）。
-   * **归类不算缺口**（第十四批）：缺口账在子卡上，归类自己不该报功能点 / 验收 / 提交缺失
-   * ——它本来就没有这些字段。以前按「有子卡」判，于是留着子卡的归类恰好躲过，而子卡被移空
+   * 判定来自主进程 `recordGaps`（经 `gapsOf` 剔掉归类），这里只负责拼一句话。
+   * 归类不显示：它的账在工作项上，报出来全是假缺口（`recordGaps` 文件头写明这条边界）。
+   * **归类不算缺口**（第十四批）：缺口账在工作项上，归类自己不该报功能点 / 验收 / 提交缺失
+   * ——它本来就没有这些字段。以前按「有工作项」判，于是留着工作项的归类恰好躲过，而工作项被移空
    * 的归类会突然冒出八项缺口。
    * 只取前四条，多的折成「等 N 项」——一行里塞八种缺口没人读得下去。 */
   const rawGaps = isCategoryCard ? [] : gapsOf(card, kids, Date.now())
@@ -553,7 +554,7 @@ export function BoardCardDetail({
   /* ── 区块标题右边的「最近操作时间」──
    * **位置在内容区开头那个标题词的右边**，不独占一行。用户 2026-12-08 的两句话定的：
    *  - 「位置不太对，独占了一行。感觉可以放开头的那个词的右边」；
-   *  - 「描述、子卡为啥没有，最近操作时间？最后操作时间？」——这是**通用**的最后操作时间，
+   *  - 「描述、工作项为啥没有，最近操作时间？最后操作时间？」——这是**通用**的最后操作时间，
    *    不是只有留痕类区块才有。
    *
    * 所以这里产出的是一个行内小标签，由各区块**插进自己的标题行**（见 `renderDescription` /
@@ -566,12 +567,12 @@ export function BoardCardDetail({
    *    协议里没有「描述最后改于何时」这个字段（`BoardCard.description` 就是个字符串），
    *    任何保存都会刷 `updatedAt`。所以它的措辞也不能说成「本区」：用「最近操作 X」
    *    （用户就是这么问的），免得让人以为这是描述专属时间。
-   *  - **子卡**：所有子卡 `updatedAt` 的最大值（子卡自己没有 `updatedAt` 时退回整卡时间，
-   *    不硬编一个「刚刚」）；没有子卡时不给这句话（空态已经说「还没有拆」了）。
+   *  - **工作项**：所有工作项 `updatedAt` 的最大值（工作项自己没有 `updatedAt` 时退回整卡时间，
+   *    不硬编一个「刚刚」）；没有工作项时不给这句话（空态已经说「还没有拆」了）。
    */
   function blockNoteFor(tab: BoardCardTab): React.ReactNode {
     let at: number | null = null
-    /* 描述 / 子卡两种区块的时刻来源与其余五类不同，单独取。 */
+    /* 描述 / 工作项两种区块的时刻来源与其余五类不同，单独取。 */
     if (tab === 'desc') {
       /* **描述页签不再挂「最近操作 X」**：它取的就是 `card.updatedAt`，
          与标题行右上那颗「最近活动 X」是同一个时间戳，同一屏出现两遍。
@@ -633,7 +634,7 @@ export function BoardCardDetail({
   const activityAt = activityLabel(card.updatedAt, t)
 
   /* ── 指标卡四个只读数 ──
-   * 子项完成用 `childStats`（done + dropped，未搁置才算），与子项页签计数同一口径；
+   * 工作项完成用 `childStats`（done + dropped，未搁置才算），与工作项页签计数同一口径；
    * 决策取**待确认 / 总数**（待确认=需要人拍板的，是本产品最该被看见的量）；
    * 提交取条数。全都从已有数据算，不额外拉取。 */
   const kidStats = childStats(kids)
@@ -647,13 +648,13 @@ export function BoardCardDetail({
    * `BoardCardTabs` 一次只渲染当前页签，传函数进去才不会把四块都构造一遍。
    * 函数定义在组件内部（不是模块级）——它们要读一堆本组件状态（编辑态、草稿、乐观更新）。 */
 
-  /** 2. 子项：这张卡拆成了哪几张卡。
+  /** 2. 工作项：这张卡拆成了哪几张卡。
    *
-   * 三种「没有」用三句不同的话说清（子卡自己 / 还没拆 / 全废弃）。
+   * 三种「没有」用三句不同的话说清（工作项自己 / 还没拆 / 全废弃）。
    *
    * **功能点不再在这里**（#29）：它有了独立页签与独立字段 `card.features`。
-   * 子卡本身不可能有子卡（`board-protocol` 规定只许一层），所以子卡的这一页永远是空的——
-   * 给的是「子卡还能不能拆」那句说明，不是功能点清单。
+   * 工作项本身不可能有工作项（`board-protocol` 规定只许一层），所以工作项的这一页永远是空的——
+   * 给的是「工作项还能不能拆」那句说明，不是功能点清单。
    */
   function renderKids(): React.ReactNode {
     const stats = childStats(kids)
@@ -673,7 +674,7 @@ export function BoardCardDetail({
           <div className="cf-empty">{t('cf.board.kidsEmpty')}</div>
         ) : (
           <>
-            {/* 复用卡面的子卡行（`ChildRow`）：形状语言与状态词只写一份，
+            {/* 复用卡面的工作项行（`ChildRow`）：形状语言与状态词只写一份，
                 两处各写一套迟早分叉（06 组件的口径）。详情页比卡面宽，所以
                 用 `--page` 变体把 max-height 放开，让整列显出来。 */}
             <div className="bd__kidlist bd__kidlist--page">
@@ -1114,7 +1115,7 @@ export function BoardCardDetail({
   function renderOverview(): React.ReactNode {
     return (
       <>
-        {/* ── 关系条：归属 / 子卡入口（有内容才出现） ── */}
+        {/* ── 关系条：归属 / 工作项入口（有内容才出现） ── */}
         {(parentCard || kids.length > 0) && (
           <div className="bd__dtitlewrap bd__relbar">
             <div className="bd__dcol">
@@ -1244,7 +1245,7 @@ export function BoardCardDetail({
   }
 
   /*
-   * 归类：**整套换骨架**（`BoardCategoryDetail`：概览条 + 左栏子卡 + 右栏页签），
+   * 归类：**整套换骨架**（`BoardCategoryDetail`：概览条 + 左栏工作项 + 右栏页签），
    * 不再往下走工作项那套（属性表 / 指标 / 功能点 / 提交 / 验收）。
    *
    * 这个 return 必须在**所有 const 初始化之后**（本函数末尾）：`renderPane` 里那几个
@@ -1303,11 +1304,13 @@ export function BoardCardDetail({
             <ChevronLeft size={14} />
             {backLabel ?? t('cf.board.back')}
           </button>
-          {(onExpand || (card.draft && !card.parentId && onConfirm)) && (
+          {(onExpand || (card.draft && onConfirm)) && (
             <div className="bd__topacts">
-              {card.draft && !card.parentId && onConfirm && (
+              {card.draft && onConfirm && (
                 /* 草稿卡「确认成立」：与卡面同一动作（原地转正）。草稿卡点开后原先只有阅读，
-                   没有转正入口；子卡跟随父卡、不能单独转正（`confirmDraft` 会拒），故排除。 */
+                   没有转正入口。工作项也能单独转正（`confirmDraft` 已放开工作项；挂入归类不改 draft），
+                   所以这里不按 `parentId` 排除——它和页面下方「移出归类」不是一组：那个在内容区
+                   的工作项归属行，这个在顶栏动作区，位置与层级都不冲突。 */
                 <button
                   type="button"
                   className="btn btn--sm btn--ghost"

@@ -104,7 +104,7 @@ export function BoardColumnScroll({
     /* 三种变化都要重算，缺一种滑块就会停在旧位置：
        ① 滚动（原生监听，**必须 passive**：这里不回写 scrollTop，只是读）；
        ② 视口尺寸（窗口缩放、列宽变化）—— `ResizeObserver`；
-       ③ 内容高度（卡片增删、子卡展开、标签换行）—— 元素盒不变，所以 RO 收不到，用
+       ③ 内容高度（卡片增删、工作项展开、标签换行）—— 元素盒不变，所以 RO 收不到，用
           `MutationObserver` 盯 DOM；将来若有纯高度变化（如字体加载）漏了，代价只是滑块偏一点。 */
     const onScroll = () => sync()
     el.addEventListener('scroll', onScroll, { passive: true })

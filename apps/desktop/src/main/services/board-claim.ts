@@ -298,11 +298,20 @@ export function confirmCreateAndClaim(
 
   return transaction(() => {
     /*
-     * `draft: false` 写死在这里：**B 卡的定义就是「建正式卡」**，而 `createCard` 缺省 `draft: true`。
-     * 不写死的话建出来还是草稿，用户点了「创建并认领」看到卡仍是半透明，会以为没生效。
+     * **两步**：`createCard` 建卡 → `confirmDraft` 转正。
+     *
+     * 为什么不再靠 `createCard({ draft: false })`：2026-12-17 用户拍板「工作项（item）恒草稿、
+     * 人确认才成立」，`createCard` 对 item 完全忽略入参 `draft`（归类仍认）。而 B 卡的定义就是
+     * 「建**正式**卡并认领」——用户已经点过确认（`caller` 过了 `requireHuman`），不补这一步
+     * 建出来会是草稿：用户点了按钮看到的还是半透明卡，还推不动列，以为按钮没生效。
+     *
+     * 用 `confirmDraft` 而不是在这里直接改 `draft = false`：转正那件事只有一个实现
+     * （清 `draft` / `dragged`、刷新 `updatedAt`），别处再写一遍迟早两套口径。
      */
     const created = createCard({ ...input, draft: false })
     if (!created.ok) return created
+    const confirmed = confirmDraft(created.card.id, caller)
+    if (!confirmed.ok) return confirmed
     const claimed = claimCardByHuman(created.card.id, sid, sessionName, caller)
     /*
      * 认领失败 → 整个事务回滚（新卡会被 `transaction` 撤销）。不能「卡留着、认领失败」：

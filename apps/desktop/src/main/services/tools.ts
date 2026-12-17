@@ -39,6 +39,8 @@ import {
   closeoutGate,
   createCard,
   DEFAULT_PROJECT_ID,
+  draftMoveBlocked,
+  draftMoveMessage,
   getCard,
   getProject,
   isClosed,
@@ -131,7 +133,7 @@ const BOARD_TARGET_PROP = {
     cardId: { type: 'string', description: '目标卡 id（与工具入参 cardId 一致）。' },
     projectId: { type: 'string', description: '读卡时看到的所属项目 id。' },
     cardType: { type: 'string', enum: ['category', 'item'], description: '读卡时看到的有效类型。' },
-    parentId: { type: ['string', 'null'], description: '读卡时看到的父卡 id；顶层卡传 null。' },
+    parentId: { type: ['string', 'null'], description: '读卡时看到的归类 id；顶层卡传 null。' },
     revision: { type: 'number', description: '读卡时看到的 revision；卡被别人改过就对不上（stale）。' }
   },
   required: ['cardId', 'projectId', 'cardType', 'parentId', 'revision']
@@ -579,8 +581,10 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'board_search',
     description:
-      '按关键词搜看板：标题、描述、评论正文、决策的结论 / 理由 / 被否方案都参与匹配（不区分大小写）。' +
-      '用于「这件事以前是不是提过」。返回命中的卡与命中字段的片段。\n\n' +
+      '按关键词搜看板：标题、**描述正文、功能点、评论正文、决策（结论 / 理由 / 被否方案 / 范围）、里程碑（标题 / 细节）、提交（信息 / sha）**、结项结论都参与匹配（不区分大小写）。' +
+      '用于「这件事以前是不是提过」「这个结论写在哪张卡上」。\n\n' +
+      '**读的是卡的当前内容，不是某份索引**：描述刚被 `board_update` 改过，这里立刻就能搜到新内容。' +
+      '所以搜不到时不要断言「没有」，先看是不是只写在留痕里（决策 / 里程碑 / 评论也会被搜）。\n\n' +
       '**也支持按编号搜**：传 `#14` 或 `14` 会额外匹配 14 号卡，命中里标「编号」。' +
       '纯数字同时当编号与关键词用（多命中比漏掉好，命中里能分辨）。\n\n' +
       '**默认搜全部项目**——这个工具的用途就是「这事以前在哪个项目里提过」，限死在一个项目里会漏。' +
@@ -758,7 +762,10 @@ const fullToolSpecs: ToolSpec[] = [
       'scope 填生效的模块名或文件路径，将来 AI 改那个文件前能查到这条。' +
       '\n\n**要推翻一条已确认的决策**：走「提新候选 + `supersedesDecisionId` 指明取代谁」，' +
       '别去改旧条目的状态——标失效是人的动作，AI 动不了人定的决策。' +
-      '**`supersedesDecisionId` 只能指向「待确认」或「已确认」的决策**：已驳回 / 已失效的不能被取代。',
+      '**`supersedesDecisionId` 只能指向「待确认」或「已确认」的决策**：已驳回 / 已失效的不能被取代。' +
+      '\n\n**决策一旦改变做法，同一轮把概览与功能点跟上**：决策只装「定了什么、为什么」，' +
+      '`board_update` 重写描述让概览说清现在的结论，`board_feature` 把「接下来真正要做的事」落成条目' +
+      '（定了却没落成条目 = 没人做，`board_get` 会报「决策没落成功能点」缺口）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -795,7 +802,9 @@ const fullToolSpecs: ToolSpec[] = [
       '新的接替「最新结果」。所以同一个用例跑三次只会有一条条目，顶部汇总不会把 pass 数成 3。' +
       '新用例换个 `title` 即可，写成「验的是什么」，如「重复提交同一 sha 只留一条」。\n\n' +
       '**如实写**：跑过就是 pass，没跑就 pending，跑失败了写 fail（`evidence` 里放真实输出）。' +
-      '这条记录是给用户看的账，谎报不会让代码变对，只会让人以为验过了。',
+      '这条记录是给用户看的账，谎报不会让代码变对，只会让人以为验过了。\n\n' +
+      '**验收带来新事实就更新概览**：某个猜想被证伪、实现比原计划少一块，用 `board_update` 把结论并进描述；' +
+      '新冒出来要做的事落成 `board_feature` 条目——别只留在验收结论里。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -827,20 +836,21 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'board_child_state',
     description:
-      '改一张**子卡**的状态或搁置标记。子卡是拆出来的工作项（`parentId` 非空），同样进列、' +
+      '改一张**工作项**的状态或搁置标记。工作项是归类下拆出来的卡（`parentId` 非空），同样进列、' +
       '`column` 是它在看板上的阶段，进度由 `childState` 表达（pending / doing / done / dropped）。\n\n' +
       '`shelved` 是「这个先不做」：**搁置不动状态**，解冻后回到原来的状态（界面显示「已搁置（原：已完成）」）。' +
       '所以「先不做」用 `shelved: true`，「不做了」用 `state: "dropped"`——两件事。\n\n' +
-      '**已搁置时改状态会被拒**，要先 `shelved: false`。不是子卡的父卡调用会被拒。',
+      '**已搁置时改状态会被拒**，要先 `shelved: false`。拿归类卡调用会被拒（容器没有工作状态）。\n\n' +
+      '**草稿卡会被拒**：草稿还没被人确认成立，就没有「做到哪一步」可言——先让用户点卡上的「确认成立」，确认后再改状态。',
     inputSchema: {
       type: 'object',
       properties: {
-        cardId: { type: 'string', description: '子卡的 id。' },
+        cardId: { type: 'string', description: '工作项的 id。' },
         target: BOARD_TARGET_PROP,
         state: {
           type: 'string',
           enum: ['pending', 'doing', 'done', 'dropped'],
-          description: '子卡状态。与 `shelved` 二选一（或都不传则什么都不改）。'
+          description: '工作项状态。与 `shelved` 二选一（或都不传则什么都不改）。'
         },
         shelved: { type: 'boolean', description: 'true=搁置，false=解冻。与 `state` 二选一。' }
       },
@@ -858,7 +868,9 @@ const fullToolSpecs: ToolSpec[] = [
       '**同一个 stage 可以写多条，别去重**：验收被退回后又通过一次是两件事，合并成一条会让时间线撒谎。' +
       '（1 分钟内同 stage 重复写，回执会提醒你确认是「又发生了一次」还是「重复调了」。）\n\n' +
       '**link 只能带 commit**：本版没有 CR / PR 实体，传 `kind: "cr"` 会被拒。CR 相关情况写进 detail。\n' +
-      '**结项不用你写**：用户点结项时系统自动落一条 `close`；你写的是「我判断可以结了」。',
+      '**结项不由你直接写**：你判断可以结了，就调 `board_propose_closeout` 在会话里推结项卡，用户点「确认入库」才真正结项；不要叫用户去板子上找卡手动点结项。\n' +
+      '**推进到新阶段后看一眼概览**：描述还写着上一阶段的样子，就用 `board_update` 重写' +
+      '（`board_get` 回执里出现「描述落后」缺口就是这个信号）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -931,10 +943,10 @@ const fullToolSpecs: ToolSpec[] = [
       '建卡前最好先用 board_search 确认没有重复的。\n\n' +
       '**`project` 省略时按当前挂载目录推导；推导不出来会报错要求你显式指定**，不会静默落到默认项目' +
       '（静默落错项目比报错麻烦得多：卡会出现在用户没想到的地方）。\n\n' +
-      '**建子卡（拆解一张卡）**：传 `parentId` = 父卡 id。子卡会**继承父卡的项目与列**，初始状态 pending，' +
-      '追加在父卡现有子卡的末尾。只有一层——父卡自己不能是子卡。子卡建完用 `board_child_state` 推进状态。\n' +
-      '子卡的**草稿状态跟随父卡**（父卡正式则子卡也正式；父卡草稿则子卡也是草稿），不能单独指定、也不能单独确认——' +
-      '父卡转正时它的子卡一并转正。',
+      '**建工作项（拆解一张卡）**：传 `parentId` = 归类 id。工作项会**继承归类的项目与列**，初始状态 pending，' +
+      '追加在归类现有工作项的末尾。只有一层——归类自己不能是工作项。工作项建完用 `board_child_state` 推进状态。\n' +
+      '**工作项（item）一律是草稿**，顶层卡和归类下的卡一样：归类是容器，它的「正式」只表示这个容器存在，' +
+      '不代表「这件事要做」，所以建出来的卡都要用户确认才成立。草稿状态不能靠传参指定、AI 也不能自己确认。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -945,17 +957,17 @@ const fullToolSpecs: ToolSpec[] = [
           enum: ['category', 'item'],
           description:
             '**必填**：这张卡是归类容器（category，用来收纳具体工作项）还是具体工作项（item，要做的一件事）。' +
-            '别再用「有没有子卡」倒推——子卡数会变，身份不该跟着变。建子卡时忽略（子卡恒为 item）。'
+            '别再用「有没有工作项」倒推——工作项数会变，身份不该跟着变。建工作项时忽略（工作项恒为 item）。'
         },
         project: {
           type: 'string',
-          description: '项目 id（board_projects 返回的）。省略则按当前挂载目录推导；推导不出会报错。建子卡时忽略（继承父卡）。'
+          description: '项目 id（board_projects 返回的）。省略则按当前挂载目录推导；推导不出会报错。建工作项时忽略（继承归类）。'
         },
         parentId: {
           type: 'string',
           description:
-            '建**子卡**时给父卡 id。省略 = 建一张普通卡。子卡继承父卡的项目与列、初始 childState=pending、' +
-            '排在现有子卡末尾。父卡不存在 / 父卡自己是子卡 / 父卡已结项或在回收站里 → 被拒。'
+            '建**工作项**时给归类 id。省略 = 建一张普通卡。工作项继承归类的项目与列、初始 childState=pending、' +
+            '排在现有工作项末尾。归类不存在 / 归类自己是工作项 / 归类已结项或在回收站里 → 被拒。'
         },
         description: { type: 'string', description: '描述正文（Markdown，可选）。' },
         priority: { type: 'string', enum: ['P0', 'P1', 'P2'], description: '优先级（可选）。' },
@@ -1004,7 +1016,8 @@ const fullToolSpecs: ToolSpec[] = [
       '**提议结项**：从一张「实现中」的卡的完整留痕里，拟出四组结项候选，在会话里出一张结项卡等用户确认。' +
       '**这个工具不写盘**：调用后 `board.json` 不会有任何变化，用户点「确认入库」才会真的结项。\n\n' +
       '## 什么时候用\n' +
-      '用户要结项一张还在「实现中」的卡时。**先 `board_get` 读全卡**（标题 / 描述 / 决策 / 提交 / 验收 / 评论），\n' +
+      '用户要结项一张还在「实现中」的卡时，或者**你判断这张卡已经可以结了**（留痕齐、功能点全部了结）——直接调本工具推结项卡；**不要把用户支去板子上找卡手动点结项**。\n' +
+      '**先 `board_get` 读全卡**（标题 / 描述 / 决策 / 提交 / 验收 / 评论），\n' +
       '再据此拟四组。四组口径：\n' +
       '· `stable1` 这次定下来的**稳定事实**（业务规则、边界、验收规范、排障经验）；\n' +
       '· `stable2` 值得沉淀的**做法**（怎么落地的、可复用的步骤）；\n' +
@@ -1013,6 +1026,7 @@ const fullToolSpecs: ToolSpec[] = [
       '每组 1–5 条，一条一句、不长篇。\n\n' +
       '## 边界\n' +
       '· 只能对「实现中」（building）的卡提议结项，其它列会拒绝；\n' +
+      '· **功能点必须全部了结**：还有 `todo` 的条目时结项被拦（做完标 done、决定不做标 dropped 并写理由）；\n' +
       '· 本工具**不结项**、不写盘；用户点「取消」→ 板上零变化。',
     inputSchema: {
       type: 'object',
@@ -1036,10 +1050,19 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'board_update',
     description:
-      '**更新一张卡的描述正文**（可选改标题）。用于把子卡的情况 / 遇到的问题写清、或把讨论结论补进父卡描述。\n\n' +
+      '**重写一张卡的描述正文**（可选改标题）。描述是这张卡的**概览**——它必须回答「现在这件事是什么状态、为什么」，\n' +
+      '所以它的用途是**把这段时间的结论并进去**，不是「在末尾追加一句进度」。\n\n' +
+      '**什么时候必须调它**（用户拍板：概览不能落后于留痕）：\n' +
+      '· 写了决策之后结论变了、或方案被否掉换了另一条路；\n' +
+      '· 验收 / 提交带来了新事实（某个猜想被证伪、实现比原计划少了哪块）；\n' +
+      '· 里程碑推进到新阶段，描述里描述的还是上一阶段的样子；\n' +
+      '· `board_get` 回执里出现「描述落后」缺口（说明描述比最新留痕旧）。\n\n' +
       '· **只改你传的字段**：传 `description` 改描述正文（整体替换，不是追加）；传 `title` 改标题；其余字段一概不动。\n' +
+      '· 技术上有兜底：旧正文自动进「描述历史」（最多留 5 版，可回滚），并记 `descriptionUpdatedAt` / `descriptionUpdatedBy`。\n' +
+      '  但**别把它当草稿纸**——概览写的是当前真相，不是改动流水。\n' +
       '· **已结项 / 在回收站里的卡会被拒**（结项、丢弃是终态，改不了）。\n' +
-      '· 这是「补正文」——记决策用 `board_propose_decision`，记进展（阶段/里程碑）用 `board_milestone`，别混用。',
+      '· 分工：事实性留痕仍走各自的工具——决策用 `board_propose_decision`、进展用 `board_milestone`、\n' +
+      '  验收用 `board_verify`、可勾的条目用 `board_feature`。`board_update` 只负责「把结论收进概览」。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1054,15 +1077,15 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'board_set_card_type',
     description:
-      '改一张卡的**类型**：归类（`category`，装子卡的容器）还是工作项（`item`，具体工作）。' +
-      '用于整理已有看板：把老看板里「没有 `cardType` 字段、因有子卡被读成归类」的父卡显式改成归类，' +
+      '改一张卡的**类型**：归类（`category`，装工作项的容器）还是工作项（`item`，具体工作）。' +
+      '用于整理已有看板：把老看板里「没有 `cardType` 字段、因有工作项被读成归类」的老卡显式改成归类，' +
       '或把标反了的卡改回来。\n\n' +
-      '**什么时候用**：要给老父卡补写 `cardType: "category"`、或把一张卡在工作项与归类之间切换。' +
+      '**什么时候用**：要给老卡补写 `cardType: "category"`、或把一张卡在工作项与归类之间切换。' +
       '**别用它**改列（`board_move`）、改标题/描述（`board_update`）或改归属（`board_assign_child`）。\n\n' +
       '**会被拒的情况（按提示补救后再调）**：\n' +
-      '· `category` → `item` 但名下还有子卡：子卡只能挂在归类下，先把它们逐张移出' +
+      '· `category` → `item` 但名下还有工作项：工作项只能挂在归类下，先把它们逐张移出' +
       '（`board_assign_child` 传 `parentId: null`）或换到另一张归类（`parentId` 传目标归类 id），再改类型。\n' +
-      '· `item` → `category` 但这张卡自己是某张归类的子卡：子卡只能是工作项、且只准一层，' +
+      '· `item` → `category` 但这张卡自己是某张归类的工作项：工作项不能再当归类、且只准一层，' +
       '先用 `board_assign_child` 传 `parentId: null` 把它移出，再改类型。\n' +
       '· 已结项 / 在回收站里的卡不能改（先恢复）。\n' +
       '· `target` 快照与卡当前状态不符会被拒（`invalid-target` 核对卡号，`stale` 重新 `board_get`）。\n\n' +
@@ -1075,7 +1098,7 @@ const fullToolSpecs: ToolSpec[] = [
         cardType: {
           type: 'string',
           enum: ['category', 'item'],
-          description: '目标类型：category=归类（容器，可挂子卡）/ item=工作项。'
+          description: '目标类型：category=归类（容器，可挂工作项）/ item=工作项。'
         }
       },
       required: ['cardId', 'cardType', 'target']
@@ -1086,16 +1109,17 @@ const fullToolSpecs: ToolSpec[] = [
     description:
       '改一张卡的**归属**：把工作项挂进某张归类（`parentId` = 归类卡 id）、从归类里移出（`parentId: null`）、' +
       '或换到另一张归类。用于整理已有看板（散卡挂回该属于的归类）或调整拆卡归属。\n\n' +
-      '**什么时候用**：给已有卡设 / 清 / 换归属。**建子卡**不用它——`board_create` 传 `parentId` 一步建好。\n\n' +
+      '**什么时候用**：给已有卡设 / 清 / 换归属。**建工作项**不用它——`board_create` 传 `parentId` 一步建好。\n\n' +
       '**参数**：`parentId` 必传——`null` 明确表示移出归类；省略或空串会被拒（不猜你是要移出还是忘了填）。' +
       '`target` 是**这张卡当前的**快照（`board_get` 给的五项）；参数 `parentId` 是它要挂过去的目标归类，别把两者看混。\n\n' +
       '**会被拒的情况（按提示补救后再调）**：\n' +
-      '· 目标不是有效归类（工作项 / 老数据里无子卡的卡都不能当归类）、目标是自己或自己的子卡 → 拒绝；\n' +
-      '· 这张卡自己是归类（名下已有子卡）→ 不能再挂到别的归类下；\n' +
+      '· 目标不是有效归类（工作项、老数据里推断不成归类的卡都不能当归类）、目标是自己或自己的工作项 → 拒绝；\n' +
+      '· 这张卡自己是归类（名下已有工作项）→ 不能再挂到别的归类下；\n' +
       '· 目标归类还是草稿 → 先让用户确认那张归类再挂；已结项 / 回收站 → 先恢复；\n' +
       '· 跨项目 → 不能挂。\n\n' +
-      '**效果**：挂入时排在目标归类现有子卡末尾，子卡状态缺省 `pending`（从别的归类换过来则保留原状态）、' +
-      '`draft` 跟随父卡、`column` 不变；移出会清掉 `parentId` / `childOrder` / `childState` / `shelvedAt`，' +
+      '**效果**：挂入时排在目标归类现有工作项末尾，工作项状态缺省 `pending`（从别的归类换过来则保留原状态）、' +
+      '`draft` 不动（挂入只表示「归这个归类管」，不代表卡成立：草稿卡挂进去仍是草稿，正式卡仍正式）、' +
+      '`column` 不变；移出会清掉 `parentId` / `childOrder` / `childState` / `shelvedAt`，' +
       '**不删卡、不改 `draft` 与 `column`**。已在目标归类下时幂等返回、不重排。',
     inputSchema: {
       type: 'object',
@@ -2203,14 +2227,14 @@ const COLUMN_LABEL = BOARD_COLUMN_LABEL
 /** 一张卡的一行摘要（board_list / board_search 共用）。 */
 function cardLine(c: BoardCard, projectLabel?: string): string {
   /*
-   * **子卡要标明「是哪张卡的第几个子卡」**。`listCards()` 里父子平铺（那是对的：广播与
-   * 界面都拿全量），但列表上直接平铺会让模型把它当成独立需求、或者把父卡和它的子卡当成
-   * 两件不同的事。子卡行用「↳ 子卡（父 #N）+ 子卡状态」代替 `[列]` 与「停滞 N 天」——
+   * **工作项要标明「是哪张卡的第几个工作项」**。`listCards()` 里父子平铺（那是对的：广播与
+   * 界面都拿全量），但列表上直接平铺会让模型把它当成独立需求、或者把归类和它的工作项当成
+   * 两件不同的事。工作项行用「↳ 工作项（父 #N）+ 工作项状态」代替 `[列]` 与「停滞 N 天」——
    * 进度看 `childState`（用 `board_child_state` 推进）。
    */
   const child = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
-  /* #57：有效 cardType 与子卡数一起进列表——模型据此分清「归类容器」与「具体工作项」，别再靠猜。
-     老卡（无 cardType）有子卡时按「归类（旧数据推断）」显示，与 board_get / closeoutGate 同口径
+  /* #57：有效 cardType 与工作项数一起进列表——模型据此分清「归类容器」与「具体工作项」，别再靠猜。
+     老卡（无 cardType）有工作项时按「归类（旧数据推断）」显示，与 board_get / closeoutGate 同口径
      （判法在 `shared/board-protocol.ts` 的 `effectiveCardType`）。 */
   const childCount = c.parentId ? 0 : [...cache.values()].filter((x) => x.parentId === c.id).length
   const effectiveType = effectiveCardType(c, childCount > 0)
@@ -2220,13 +2244,13 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
     `#${c.seq}`,
     c.title,
     c.parentId
-      ? `↳ 子卡${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
+      ? `↳ 工作项${child ? `（父 #${child.seq}）` : ''}${c.childState ? ` ${childStateLabel(c.childState)}` : ''}`
       : `[${COLUMN_LABEL[c.column]}]`,
     effectiveType === 'category' ? (typeInferred ? '归类（旧数据推断）' : '归类') : '工作项',
     c.priority ? c.priority : '',
     c.draft ? '（草稿）' : '',
     ...(c.parentId ? [] : [`停滞 ${stallDays(c)} 天`]),
-    ...(effectiveType === 'category' || childCount > 0 ? [`子卡 ${childCount}`] : []),
+    ...(effectiveType === 'category' || childCount > 0 ? [`工作项 ${childCount}`] : []),
     `修订 ${c.revision ?? 0}`,
     `决策 ${(c.decisions ?? []).length}`,
     `提交 ${(c.commits ?? []).length}`
@@ -2234,7 +2258,7 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
   return `- ${bits.filter(Boolean).join(' · ')}  \`${c.id}\``
 }
 
-/** 子卡四态的中文名（`board_list` / 子卡回执共用；只有一处，别在别处再写一份）。 */
+/** 工作项四态的中文名（`board_list` / 工作项回执共用；只有一处，别在别处再写一份）。 */
 function childStateLabel(s: NonNullable<BoardCard['childState']>): string {
   return { pending: '未开始', doing: '进行中', done: '已完成', dropped: '已废弃' }[s]
 }
@@ -2601,7 +2625,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   const parentCard = c.parentId ? (cache.get(c.parentId) as BoardCard | undefined) : undefined
   const childCount = [...cache.values()].filter((x) => x.parentId === c!.id).length
   /*
-   * 与 `closeoutGate`（board-child.ts）**同一口径**：老卡（没有 cardType）若有子卡，按「归类」判。
+   * 与 `closeoutGate`（board-child.ts）**同一口径**：老卡（没有 cardType）若有工作项，按「归类」判。
    * 不这样的话，board_get 对同一张卡说「工作项」、结项却按「归类」豁免留痕，两处打架会让模型误判。
    * 显式标了 cardType 的卡不受影响；推断出来的归类会标注「旧数据推断」，不冒充用户的选择。
    */
@@ -2618,10 +2642,10 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     `- id：\`${c.id}\``,
     `- 项目：${listProjects(true).find((p) => p.id === c!.projectId)?.name ?? c.projectId}（\`${c.projectId}\`）`,
     /* #57 身份行：模型写回时把这些原样放进 `target`（board-target.ts 逐项比对，挡住误挂与旧快照覆盖）。 */
-    `- 类型：${effType === 'category' ? (typeInferred ? '归类（旧数据推断：有子卡）' : '归类（容器，装子卡）') : '工作项'}` +
+    `- 类型：${effType === 'category' ? (typeInferred ? '归类（旧数据推断：有工作项）' : '归类（容器，装工作项）') : '工作项'}` +
       (c.parentId
-        ? `；父卡：${parentCard ? `#${parentCard.seq} ${parentCard.title}（${parentIsCategory ? '归类' : '工作项'} · \`${parentCard.id}\`）` : `\`${c.parentId}\`（父卡已不在板上）`}`
-        : `；子卡 ${childCount} 张`),
+        ? `；归类：${parentCard ? `#${parentCard.seq} ${parentCard.title}（${parentIsCategory ? '归类' : '工作项'} · \`${parentCard.id}\`）` : `\`${c.parentId}\`（归类已不在板上）`}`
+        : `；工作项 ${childCount} 张`),
     `- 修订：${c.revision ?? 0}（写回的 \`target.revision\` 用这个数；卡被别人改过后它会变）`,
     `- 可写：${closed ? '否（已结项）' : discarded ? '否（在回收站）' : '是'}`,
     `- 板 / 列：${c.kind === 'req' ? '需求' : 'Bug'} / ${COLUMN_LABEL[c.column]}${c.draft ? '（草稿，未确认）' : ''}${c.dragged ? '（手工改列，未确认）' : ''}`,
@@ -2641,12 +2665,12 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     `- 创建者：${c.creator.name}${c.owner ? `；负责人：${c.owner.name}` : ''}`,
     ...(c.closedAt ? [`- **已结项**：${new Date(c.closedAt).toLocaleString()}`] : []),
     /*
-     * 子卡要自己报出身份：`board_get` 拿到的是一张普通形状的卡，`parentId` 不在上面那几行里。
-     * 不报的话模型会把它当独立需求，或者去查「这张卡的子卡在哪」——而它自己就是子卡。
+     * 工作项要自己报出身份：`board_get` 拿到的是一张普通形状的卡，`parentId` 不在上面那几行里。
+     * 不报的话模型会把它当独立需求，或者去查「这张卡的工作项在哪」——而它自己就是工作项。
      */
     ...(c.parentId
       ? [
-          `- **子卡**：父卡 \`${c.parentId}\`${c.childState ? `；状态 ${childStateLabel(c.childState)}` : ''}` +
+          `- **工作项**：归类 \`${c.parentId}\`${c.childState ? `；状态 ${childStateLabel(c.childState)}` : ''}` +
             `${c.shelvedAt ? `；已搁置（${new Date(c.shelvedAt).toLocaleString()}）` : ''}（进度用 board_child_state 推进；它自己也在列里，列看上面的「板 / 列」）`
         ]
       : [])
@@ -2654,6 +2678,29 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   if (c.sessionTitle) lines.push(`- 来源会话：${c.sessionTitle}`)
 
   if (c.description?.trim()) lines.push('', '## 描述', '', c.description.trim())
+
+  /*
+   * **描述时效**（#84）：人和 AI 都要能判断「这段描述是不是旧了、上一版是什么」。
+   *
+   * 时间戳用 `descriptionUpdatedAt`（只在描述真被改写时动），**不是** `updatedAt`——后者
+   * 挂提交、改标签都会动，拿它判断描述新旧会得出「刚更新过」的假结论。
+   * 老卡没有这个字段 → 明确写「未知」，不拿 `updatedAt` 冒充。
+   * 历史只打「时间 / 谁 / 摘要」，正文留给界面（详情页按 `descriptionHistory` 做 diff 与回滚）。
+   */
+  if (c.description) {
+    const when = c.descriptionUpdatedAt
+      ? new Date(c.descriptionUpdatedAt).toLocaleString()
+      : '未知（老卡没有记录）'
+    const by = c.descriptionUpdatedBy ? `，最近由 ${c.descriptionUpdatedBy} 改` : ''
+    lines.push('', `- 描述最后更新：${when}${by}`)
+    const hist = c.descriptionHistory ?? []
+    if (hist.length) {
+      lines.push(`- 描述历史：${hist.length} 版（新的在后）`)
+      for (const h of hist) {
+        lines.push(`  - ${new Date(h.at).toLocaleString()} ${h.byName}：${h.summary || '（无摘要）'}`)
+      }
+    }
+  }
 
   /*
    * **功能点**（#29 独立字段）：按条打状态，让 AI 一眼看出「哪些做了、哪些决定不做、为什么」。
@@ -2771,7 +2818,7 @@ function gapTail(card: BoardCard): string {
   /*
    * #51：结项条件缺口与结项确认卡共用 `board-gates.ts`（同一判定，不写两套）：
    * `closeoutItemGaps` 判缺什么，`closeoutGateExempt` 判这张卡是否免检（按 `effectiveCardType`：
-   * 显式 category 即使没有子卡也免；dropped / 回收站卡也免）。已结项的卡本段不报；
+   * 显式 category 即使没有工作项也免；dropped / 回收站卡也免）。已结项的卡本段不报；
    * 已被 `recordGaps` 覆盖的同类核心缺口（决策 / 验收）不重复列，只补它没覆盖到的结项条件。
    */
   const skipCloseout =
@@ -2807,7 +2854,7 @@ function gapTail(card: BoardCard): string {
  * 为什么不做成「只列有问题的块」：只列问题时，读者分不清「这块正常」和「这块没被检查」——
  * 而「决策区很旧、评论区很新」正是靠这个对比才读得出来。首行已经把「有几块要留意」说了。
  *
- * 父卡与 `gapTail` 同口径剔除：父卡的账在子卡上，逐块报状态同样是噪音。
+ * 归类与 `gapTail` 同口径剔除：归类的账在工作项上，逐块报状态同样是噪音。
  */
 function blockTail(card: BoardCard, now: number = Date.now()): string {
   if (allCards().some((c) => c.parentId === card.id)) return ''
@@ -2878,14 +2925,16 @@ const GAP_FIX: Record<RecordGap['kind'], string> = {
   'no-verification': '——`board_verify` 记一条：跑过写 pass、没跑写 pending，evidence 放真实输出',
   'no-commit': '——`board_link_commit` 把这次改动对应的提交挂上',
   'column-mismatch': '——`board_move` 把卡推到它实际在的那一列（先确认该列的质量门）',
+  'description-stale': '——`board_update` 重写描述，把这段时间的结论与新进展并进去（旧正文自动进历史）',
+  'features-empty': '——把决策落到条目上：`board_feature` 加功能点（做了什么 / 决定不做的写理由）',
   stale: '——补一条进展（`board_comment` 或 `board_milestone`），或者说明这件事被搁置了'
 }
 
 /**
- * 一张卡的缺口，**父卡一律当齐备**。
+ * 一张卡的缺口，**归类一律当齐备**。
  *
- * `recordGaps` 只看单张卡，看不出「谁有子卡」；父卡自己的账在子卡上（结项准入对此有豁免）。
- * 不剔的话，每张父卡都会固定报一串假缺口——而模型照着补，会往容器卡上塞一堆没意义的留痕。
+ * `recordGaps` 只看单张卡，看不出「谁有工作项」；归类自己的账在工作项上（结项准入对此有豁免）。
+ * 不剔的话，每张归类都会固定报一串假缺口——而模型照着补，会往容器卡上塞一堆没意义的留痕。
  */
 function gapsForTool(card: BoardCard, now: number = Date.now()): RecordGap[] {
   if (allCards().some((c) => c.parentId === card.id)) return []
@@ -2964,7 +3013,7 @@ function gapPrintOf(gaps: RecordGap[], lags: BlockState[] = []): string {
 function laggingBlocks(card: BoardCard, now: number = Date.now()): BlockState[] {
   /* 已结项的卡不再催留痕：账已收口，再提醒只会让模型往历史卡上写。 */
   if (card.closedAt) return []
-  /* 父卡的账记在子卡上（同 `gapTail` / `gapsForTool`）：逐块催它补，等于催模型往容器卡塞留痕。 */
+  /* 归类的账记在工作项上（同 `gapTail` / `gapsForTool`）：逐块催它补，等于催模型往容器卡塞留痕。 */
   if (allCards().some((c) => c.parentId === card.id)) return []
   return blockStates(card, now).filter((s) => s.behindDays !== null && s.behindDays >= STALE_DAYS)
 }
@@ -3171,9 +3220,19 @@ async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Pro
     if (seqQuery !== null && c.seq === seqQuery) where.push('编号')
     if (c.title.toLowerCase().includes(q)) where.push('标题')
     if ((c.description ?? '').toLowerCase().includes(q)) where.push('描述')
+    if ((c.features ?? []).some((f) => f.text.toLowerCase().includes(q))) where.push('功能点')
     if (c.comments.some((cm) => cm.body.toLowerCase().includes(q))) where.push('评论')
     if ((c.decisions ?? []).some((d) => [d.conclusion, d.reason, d.rejected ?? '', d.scope].join(' ').toLowerCase().includes(q)))
       where.push('决策')
+    /*
+     * **里程碑与提交也参与匹配**（#84）：进度事件（「澄清对齐完」「判据全绿」）常常只写在
+     * 里程碑里，结论关键词常常只在提交信息里——只搜描述会得出「没有这张卡」的错误答案。
+     * 提交按 **message + sha** 一起搜：用户贴着短 sha 问「这是哪张卡」是常见场景。
+     */
+    if ((c.milestones ?? []).some((m) => [m.title, m.detail ?? ''].join(' ').toLowerCase().includes(q)))
+      where.push('里程碑')
+    if ((c.commits ?? []).some((k) => [k.message ?? '', k.sha].join(' ').toLowerCase().includes(q)))
+      where.push('提交')
     /*
      * **结项结论也参与匹配**：这是「这件事以前做过吗」的主要落点。之前不搜它，
      * 等于搜「软删」时找不到那张结项卡上写着「用软删不物理删」的经验。
@@ -3639,6 +3698,16 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
   const isForward = !!before && fromIdx >= 0 && targetIdx > fromIdx
 
   /*
+   * 草稿卡不许推进列（2026-12-17）。服务层 `setColumn` / `advanceCard` 都会拦
+   * （`draftMoveBlocked`），这里提前说清：
+   *  - 若让它先撞「推进门证据不齐」，模型会去补证据，而正确动作是请人先确认；
+   *  - 归类不受限（`draftMoveBlocked` 内部排除），它的专门文案在下面那个分支里。
+   */
+  if (before && draftMoveBlocked(before, allCards().some((c) => c.parentId === before.id))) {
+    return { content: draftMoveMessage(before), summary: '草稿卡不能推进列', isError: true }
+  }
+
+  /*
    * #51 推进门：向前推进前先逐门校验证据（服务层 `advanceCard` 还会强制一次，这里提前把
    * 每道门 ✓/✗、缺口事实与 `maxReachable` 放进回执，方便模型判断该补什么）。
    * 证据不齐 → **整体拒绝目标列**，不自动降级、不出 F 卡、不写盘。
@@ -3647,7 +3716,7 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
   if (isForward && before) {
     if (effectiveCardType(before, allCards().some((c) => c.parentId === before.id)) === 'category') {
       return {
-        content: `#${before.seq}「${before.title}」是归类卡（不占列），不按列推进；进度由子卡汇总，不需要 board_move。`,
+        content: `#${before.seq}「${before.title}」是归类卡（不占列），不按列推进；进度由工作项汇总，不需要 board_move。`,
         summary: '归类卡不能按列推进',
         isError: true
       }
@@ -3853,15 +3922,11 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
 /**
  * `board_create` 成功后要挂的 C 卡（草稿转正）提议种子（M1）。
  *
- * **只有真草稿、且不是子卡时才出 C 卡**：
- *  - 顶层卡恒草稿，必出；
- *  - 子卡跟随父卡（决策 #1「子卡状态跟随父卡 draft」）：父卡正式时子卡也正式，**不出** C 卡
- *    （它不是草稿，「确认转正」点了也会被后端判 stale）；
- *  - **父卡草稿时的子卡也不出**：决策写明「子卡不再独立走草稿确认」，而 `confirmDraft` 现在
- *    直接拒子卡（`board-card.ts`）。这里若还铸 C 卡，用户点下去会撞上那道拒绝——一张点不出
- *    结果的卡比没有卡更糟。子卡转正的唯一路径是确认父卡（父卡转正时级联）。
- *
- * 所以先看卡的实际 `draft` 与 `parentId`，两个条件任一不满足就返回 `{}`。
+ * **只有真草稿时才出 C 卡**，不看层级（用户 2026-12-17 拍板「工作项恒草稿、人确认才成立」）：
+ *  - 顶层卡恒草稿，出；
+ *  - 子草稿也出——`confirmDraft` 已允许人确认工作项，且 AI 建完卡通常正在对话中，
+ *    这张卡就是用户当下最方便的确认入口；
+ *  - 正式卡（`draft !== true`）不出：「确认转正」点了会被后端判 stale。
  *
  * 会话标题给「关联到本会话」那一行用；取不到会话就传空串。
  * 返回 `{}`（不是 `{ reqproposal: undefined }`）：不出卡时事件里**不能留这个键**，
@@ -3871,8 +3936,6 @@ function draftProposal(ctx: ToolContext, cardId: string): { reqproposal?: ReqPro
   if (!ctx.sessionId) return {}
   const card = getCard(cardId)
   if (!card || card.draft !== true) return {}
-  /* 子卡没有独立的转正动作（决策 #1）：它的 `draft` 由父卡决定，C 卡点了也只会被拒。 */
-  if (card.parentId) return {}
   const s = getSession(ctx.sessionId)
   const seed = seedForDraft(cardId, s ? sessionTitleOf(s) : '')
   return seed ? { reqproposal: seed } : {}
@@ -3921,10 +3984,10 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
   const title = typeof a.title === 'string' ? a.title.trim() : ''
   if (!title) return { content: '请给 title。', summary: '参数无效', isError: true }
   /*
-   * **建子卡时不解析项目**：子卡继承父卡的项目（协议 `parentId` 那条）。此时若还按
-   * `project` / 挂载目录推导，会得到一个与父卡无关的项目 id，然后被 `createCard` 忽略——
+   * **建工作项时不解析项目**：工作项继承归类的项目（协议 `parentId` 那条）。此时若还按
+   * `project` / 挂载目录推导，会得到一个与归类无关的项目 id，然后被 `createCard` 忽略——
    * 但推导**失败**时它会先报错，于是「拆一张挂在 A 项目下的卡」会因为「当前目录对不上任何项目」
-   * 而被拦下，报的还是个项目问题，与真实原因无关。所以子卡这条路整段跳过。
+   * 而被拦下，报的还是个项目问题，与真实原因无关。所以工作项这条路整段跳过。
    */
   const parentId = typeof a.parentId === 'string' ? a.parentId.trim() : ''
 
@@ -3954,22 +4017,20 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
 
   const caller = aiCaller(ctx)
   /*
-   * **顶层卡恒为草稿**：`board_create` 是「AI 要把讨论落成卡」的入口，顶层产出的必然是
-   * `draft: true`，要用户点确认才成真卡（五条黑名单之一）。
+   * **工作项（item）恒草稿**（用户 2026-12-17 拍板）：顶层或挂在已正式归类下的工作项都一样，
+   * 要用户点确认才成真卡（五条黑名单之一）。理由写在 `createCard` 里：归类现在是**归类**，
+   * 它的「正式」只表示容器存在，不构成对「这件事要做」的确认。
    *
-   * 这里**不是**「AI 只有这一个建卡入口」的意思了——自 `board_propose_create` 起有两个：
+   * 归类（category）仍按原规则：缺省草稿、可建正式（`createCard` 里判 `input.draft !== false`）。
+   *
+   * 这里**不是**「AI 只有这一个建卡入口」的意思：自 `board_propose_create` 起有两个——
    *   · `board_create`：要落卡 → 建草稿（本工具，走 C 卡确认）；
    *   · `board_propose_create`：只想提议、不想在板上留下任何东西 → **不写盘**，只登记提议（走 B 卡确认）。
-   *
-   * **子卡例外：跟随父卡的 `draft`**（不是恒草稿）。子卡是父卡的拆解项——父卡正式则子卡也正式
-   * （直接落卡、不逐个确认），父卡草稿则子卡仍草稿。用户已批「子卡模型」：「AI 只能建草稿」这条
-   * 约束的是**顶层**（凭空建一张正式卡），拆解项跟着父卡状态走不破它。
    */
-  const parent = parentId ? getCard(parentId) : undefined
-  const draft = parentId ? parent?.draft !== false : true
   /* #57：新建卡必须分清「归类容器」与「工作项」。工具 schema 把 cardType 列进 required；
-     内部 / 旧脚本没传时按「工作项」兜底（不因此拒绝建卡）。子卡恒为工作项。 */
+     内部 / 旧脚本没传时按「工作项」兜底（不因此拒绝建卡）。工作项恒为工作项。 */
   const cardType: 'category' | 'item' = parentId ? 'item' : a.cardType === 'category' ? 'category' : 'item'
+  const draft = true
   const r = createCard({
     title,
     kind: a.kind === 'bug' ? 'bug' : 'req',
@@ -4005,20 +4066,21 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
   const pname = listProjects(true).find((p) => p.id === r.card.projectId)?.name ?? r.card.projectId
   if (parentId) {
     /*
-     * 子卡的回执要给出三件它自己看不到的事：**父卡是谁**（它只认 parentId）、
+     * 工作项的回执要给出三件它自己看不到的事：**归类是谁**（它只认 parentId）、
      * **排在第几**（`childOrder` 决定展开列表里的位置）、**初始状态是什么**（后面推进要基于它）。
      */
     return {
       content:
-        `已建子卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`），挂在父卡 \`${parentId}\` 下第 ${r.card.childOrder} 位，` +
-        `初始状态 pending。项目与列继承自父卡（「${pname}」/ ${r.card.column}）。` +
-        `${r.card.draft ? '父卡是草稿，所以它也是草稿——确认父卡时它会一并转正，不要单独确认它；' : '父卡已正式，所以它直接是正式卡（不必逐个确认）；'}` +
+        `已建工作项 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`），挂在归类 \`${parentId}\` 下第 ${r.card.childOrder} 位，` +
+        `初始状态 pending。项目与列继承自归类（「${pname}」/ ${r.card.column}）。` +
+        `**它是草稿**：归类是容器、它的「正式」不等于这件事要做，要用户确认才成立（界面上点它的「确认成立」，` +
+        `或在会话里点「草稿转正」卡；确认父归类时也会一并转正）。` +
         `推进进度用 board_child_state。`,
-      summary: '已建子卡',
+      summary: '已建工作项',
       /*
-       * 子草稿**不出** C 卡：决策 #1「子卡不再独立走草稿确认」，而 `confirmDraft` 现在直接拒子卡。
-       * 铸出来的卡点了只会撞拒绝，所以 `draftProposal` 里已经按 `parentId` 拦掉了——这里仍统一
-       * 走它（而不是干脆不调），是为了让「出不出 C 卡」只有一处判断。
+       * 子草稿**也出** C 卡：确认工作项已放开（`confirmDraft` 允许），而 AI 建完卡通常正在对话中，
+       * 这张卡就是用户当下最方便的确认入口。出不出只看「是不是真草稿」，不看层级——
+       * 让「出不出 C 卡」只有这一处判断。
        */
       ...draftProposal(ctx, r.card.id)
     }
@@ -4113,7 +4175,7 @@ async function runBoardProposeCreate(a: Record<string, unknown>, ctx: ToolContex
  * ## 校验与 `closeoutCard` 同口径，但**只做前置判断**
  *
  * 结项只允许在「实现中」（`building`），**归类卡例外**（#51：归类卡不占列，结项不依赖
- * `building`，只要子卡全部结算即可）。这里提前判一次，好让 AI 立刻得到「这卡现在不能结」的回执，
+ * `building`，只要工作项全部结算即可）。这里提前判一次，好让 AI 立刻得到「这卡现在不能结」的回执，
  * 而不是等用户点了确认才在 `closeoutCard` 里报 `invalid`。真正的把关仍在 `closeoutCard`（那里必须自己守）。
  */
 async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<ToolResult> {
@@ -4134,7 +4196,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
     }
 
   /*
-   * **结项准入**：与 `board-card.ts` 的 `closeoutCard` 共用 `closeoutGate`（子卡结算完 + #51 结项条件：
+   * **结项准入**：与 `board-card.ts` 的 `closeoutCard` 共用 `closeoutGate`（工作项结算完 + #51 结项条件：
    * 决策 / 验收 / 提交、pass 验收、build / cr / verify 阶段里程碑）。#58 起还多一道测试门：
    * 卡上配了测试命令时，这里**先自动跑一次**（未过期的通过结果复用），再交给 `closeoutGate` 复判。
    *
@@ -4260,7 +4322,7 @@ async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Pro
 }
 
 /**
- * `board_child_state`：改子卡状态 / 搁置。
+ * `board_child_state`：改工作项状态 / 搁置。
  *
  * `state` 与 `shelved` **同时给 → 拒绝**，不猜优先级：两个字段表达的是两件事
  * （一个是「做到哪」，一个是「先不做」），同时给意味着模型没想清要哪个。
@@ -4302,9 +4364,9 @@ async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext):
     if (!r.ok) return boardFailure(r)
     return {
       content:
-        `子卡 #${r.card.seq} 已${a.shelved ? '搁置' : '解冻'}` +
+        `工作项 #${r.card.seq} 已${a.shelved ? '搁置' : '解冻'}` +
         `${a.shelved ? '（状态保持不变，解冻后回到原状态）' : ''}。${extraNote}`,
-      summary: a.shelved ? '已搁置子卡' : '已解冻子卡'
+      summary: a.shelved ? '已搁置工作项' : '已解冻工作项'
     }
   }
 
@@ -4321,30 +4383,30 @@ async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext):
     if (r.reason === 'invalid') {
       return {
         content:
-          `${r.message ?? ''}\n\n如果这张子卡是「先不做」，用 shelved: true；` +
+          `${r.message ?? ''}\n\n如果这张工作项是「先不做」，用 shelved: true；` +
           `要改状态得先 shelved: false 解冻。${extraNote}`,
-        summary: '不能改这张子卡的状态',
+        summary: '不能改这张工作项的状态',
         isError: true
       }
     }
     return boardFailure(r)
   }
   /*
-   * 父卡跟上（决策 A/C）：**子卡状态是唯一写入口**，进度变化必然发生在某一轮 AI 回合里，
-   * 所以在这里当场判父卡该不该推进 / 结项，把种子塞进本次工具回执——复用既有会话内提议卡
+   * 归类跟上（决策 A/C）：**工作项状态是唯一写入口**，进度变化必然发生在某一轮 AI 回合里，
+   * 所以在这里当场判归类该不该推进 / 结项，把种子塞进本次工具回执——复用既有会话内提议卡
    * 与会话边车（`agent-loop` 的 `registerReqProposal`），零新通道。
    *
-   * 放在 `setChildState` **成功之后**：改状态失败时父卡没理由动，也不该弹卡。
+   * 放在 `setChildState` **成功之后**：改状态失败时归类没理由动，也不该弹卡。
    */
   const note = parentFollowUp(r.card)
   return {
-    content: `子卡 #${r.card.seq} 的状态已改为 ${state}。${note.content}${extraNote}`,
+    content: `工作项 #${r.card.seq} 的状态已改为 ${state}。${note.content}${extraNote}`,
     summary: note.summary,
     ...(note.reqproposal ? { reqproposal: note.reqproposal } : {})
   }
 }
 
-/** `board_child_state` 的收尾回执：父卡要不要跟上（不跟就是空回执）。 */
+/** `board_child_state` 的收尾回执：归类要不要跟上（不跟就是空回执）。 */
 interface ParentFollowUp {
   content: string
   summary: string
@@ -4352,12 +4414,12 @@ interface ParentFollowUp {
 }
 
 /**
- * 子卡状态变了之后，父卡该不该跟上（决策 A / C / B / D）。
+ * 工作项状态变了之后，归类该不该跟上（决策 A / C / B / D）。
  *
  * ## 为什么在工具回执里出种子，而不是起个事件 / 新 IPC
  *
  * 会话内提议卡要绑一个 `tool_use` 才显示得出来（`chat-display.ts` 遍历 `tool_use` + 边车
- * `reqproposals` 重建）。子卡状态变化必然发生在本轮某个 `tool_use` 里，所以「当场弹卡」最省的做法
+ * `reqproposals` 重建）。工作项状态变化必然发生在本轮某个 `tool_use` 里，所以「当场弹卡」最省的做法
  * 就是让这个工具**自己**返回 `reqproposal` 种子——卡型 / 渲染 / 写入全复用，零新机制。
  *
  * ## 三种出口
@@ -4372,24 +4434,24 @@ interface ParentFollowUp {
  * 也不在这里替用户写盘——AI 一格限制照旧，回执让它分步 `board_move`。
  */
 function parentFollowUp(child: BoardCard): ParentFollowUp {
-  const none: ParentFollowUp = { content: '', summary: '已改子卡状态' }
+  const none: ParentFollowUp = { content: '', summary: '已改工作项状态' }
   if (!child.parentId) return none
   const parent = getCard(child.parentId)
   if (!parent) return none
   const cards = listCards()
   const action = aggregateParentAction(parent, cards)
   if (!action) return none
-  /* 去重（决策 C）：「同目标档只弹一次；用户点『先不动』后不再自动弹，除非子卡状态再变」——
-     指纹由子卡状态算，用户真推了子卡就变，所以不必去读会话边的 `held`。 */
+  /* 去重（决策 C）：「同目标档只弹一次；用户点『先不动』后不再自动弹，除非工作项状态再变」——
+     指纹由工作项状态算，用户真推了工作项就变，所以不必去读会话边的 `held`。 */
   if (!shouldPromptParent(parent.id, action.kind, childrenSignature(parent.id, cards))) return none
 
   if (action.kind === 'closeout') {
     return {
       content:
-        `\n\n父卡 #${parent.seq}「${parent.title}」的子卡已经全部结算。` +
+        `\n\n归类 #${parent.seq}「${parent.title}」的工作项已经全部结算。` +
         `**现在请调 board_propose_closeout**（cardId \`${parent.id}\`，四组候选）提议结项：` +
         `结项卡上的内容要你自己拟，不调就没有卡，用户也不会凭空看到一个结项按钮。`,
-      summary: '子卡全部完成，请提议结项'
+      summary: '工作项全部完成，请提议结项'
     }
   }
 
@@ -4398,17 +4460,17 @@ function parentFollowUp(child: BoardCard): ParentFollowUp {
   if (!seed || seed.kind !== 'reqadvance') {
     return {
       content:
-        `\n\n父卡 #${parent.seq}「${parent.title}」可以推进到「实现中」（${action.basis}）。` +
-        `质量门「实现中」是关的，不会弹确认卡；请分步 board_move 父卡（AI 一次只能推一格）。`,
-      summary: '父卡可推进'
+        `\n\n归类 #${parent.seq}「${parent.title}」可以推进到「实现中」（${action.basis}）。` +
+        `质量门「实现中」是关的，不会弹确认卡；请分步 board_move 归类（AI 一次只能推一格）。`,
+      summary: '归类可推进'
     }
   }
   return {
     content:
-      `\n\n父卡 #${parent.seq}「${parent.title}」也跟着往前走了一步（${action.basis}）：` +
+      `\n\n归类 #${parent.seq}「${parent.title}」也跟着往前走了一步（${action.basis}）：` +
       `会话里已为它弹出一张「确认推进」卡（${parent.column} → building）。` +
-      `**不要再去 board_move 推父卡**——用户点「确认推进」就到位，点「先不动」就是现在不推。`,
-    summary: '已提请推进父卡',
+      `**不要再去 board_move 推归类**——用户点「确认推进」就到位，点「先不动」就是现在不推。`,
+    summary: '已提请推进归类',
     reqproposal: fillAdvanceSeed(seed, parent.id)
   }
 }
@@ -4524,7 +4586,7 @@ async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): 
  */
 const UPDATE_PARAMS = ['cardId', 'description', 'title', 'target'] as const
 
-async function runBoardUpdate(a: Record<string, unknown>): Promise<ToolResult> {
+async function runBoardUpdate(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const g = boardEntryGuard(a)
   if (g.fail) return g.fail
   const { cardId } = g
@@ -4553,17 +4615,24 @@ async function runBoardUpdate(a: Record<string, unknown>): Promise<ToolResult> {
   if (hasDesc) patch.description = a.description as string
   if (hasTitle) patch.title = (a.title as string).trim()
 
-  const r = updateCard(patch)
+  const r = updateCard(patch, aiCaller(ctx))
   if (!r.ok) return boardFailure(r)
 
   const what = hasDesc && hasTitle ? '描述和标题' : hasDesc ? '描述' : '标题'
-  return { content: `已更新 #${r.card.seq} ${r.card.title} 的${what}。${extraNote}`, summary: '已更新卡片' }
+  const stamp = r.card.descriptionUpdatedAt
+  return {
+    content:
+      `已更新 #${r.card.seq} ${r.card.title} 的${what}。` +
+      (hasDesc && stamp ? `描述时间戳已记为新值（${stamp}），旧正文进了历史（最多留 5 版，可回滚）。` : '') +
+      extraNote,
+    summary: '已更新卡片'
+  }
 }
 
 /**
  * `board_set_card_type`：改一张卡的 `cardType`（#40 已有看板迁移）。
  *
- * 守卫全在服务层 `setCardType`（结项/回收站拒、有子卡不许降级、子卡不许升归类、幂等），
+ * 守卫全在服务层 `setCardType`（结项/回收站拒、有工作项不许降级、工作项不许升归类、幂等），
  * 这里只做参数收窄与「之前是什么、之后是什么」的回执。
  */
 const SET_CARD_TYPE_PARAMS = ['cardId', 'cardType', 'target'] as const
@@ -4609,7 +4678,7 @@ async function runBoardSetCardType(a: Record<string, unknown>, ctx: ToolContext)
   if (!beforeExplicit) {
     const prevDesc =
       beforeEff === 'category'
-        ? `之前没有 cardType 字段，因有 ${kidsBefore} 张子卡被读成归类`
+        ? `之前没有 cardType 字段，因有 ${kidsBefore} 张工作项被读成归类`
         : '之前没有 cardType 字段，按工作项显示'
     return {
       content: `已给 #${r.card.seq}「${r.card.title}」显式写入 cardType: ${cardType}（${toLabel}）：${prevDesc}。${hint}${extraNote}`,
@@ -4626,8 +4695,8 @@ async function runBoardSetCardType(a: Record<string, unknown>, ctx: ToolContext)
 /**
  * `board_assign_child`：设 / 清 / 换一张卡的归类归属（#40 已有看板迁移）。
  *
- * 校验与写入全复用服务层 `assignChild`（父卡须是有效归类、不能挂自己或子卡、只准一层、
- * 草稿父卡 forbidden、跨项目拒、幂等、移出清 parentId/childOrder/childState/shelvedAt），
+ * 校验与写入全复用服务层 `assignChild`（上一层须是有效归类、不能挂自己或工作项、只准一层、
+ * 草稿归类 forbidden、跨项目拒、幂等、移出清 parentId/childOrder/childState/shelvedAt），
  * 这里只做 `parentId` 的显式语义校验与回执。`parentId` 缺省不当作 null：不猜是移出还是漏填。
  */
 const ASSIGN_CHILD_PARAMS = ['cardId', 'parentId', 'target'] as const
@@ -4702,8 +4771,8 @@ async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext)
     return {
       content:
         `已把 #${after.seq}「${after.title}」挂到归类 ${cardLabel(targetPid)} 下：` +
-        `第 ${after.childOrder} 位，子卡状态 ${childStateLabel(after.childState ?? 'pending')}，` +
-        `draft 跟随归类（${after.draft ? '草稿' : '正式'}）。${extraNote}`,
+        `第 ${after.childOrder} 位，工作项状态 ${childStateLabel(after.childState ?? 'pending')}，` +
+        `draft 没动（挂入不代表卡成立：仍是${after.draft ? '草稿，等人确认' : '正式卡'}）。${extraNote}`,
       summary: '已挂入归类'
     }
   }
@@ -5391,7 +5460,7 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_milestone: async (a, ctx) => runBoardMilestone(a, ctx),
   board_propose_correction: async (a, ctx) => runBoardProposeCorrection(a, ctx),
   board_create: async (a, ctx) => runBoardCreate(a, ctx),
-  board_update: async (a) => runBoardUpdate(a),
+  board_update: async (a, ctx) => runBoardUpdate(a, ctx),
   board_set_card_type: async (a, ctx) => runBoardSetCardType(a, ctx),
   board_assign_child: async (a, ctx) => runBoardAssignChild(a, ctx),
   board_set_test_command: async (a, ctx) => runBoardSetTestCommand(a, ctx)

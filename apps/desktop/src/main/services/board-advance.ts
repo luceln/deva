@@ -107,7 +107,7 @@ export function advancePreview(cardId: string, to?: BoardColumn): BoardAdvancePr
       gates: [],
       targets: [],
       maxReachable: null,
-      message: `#${card.seq} 是归类卡（不占列），不按列推进；进度由子卡汇总`
+      message: `#${card.seq} 是归类卡（不占列），不按列推进；进度由工作项汇总`
     }
   }
   const { targets, maxReachable } = evaluateAdvanceTargets(card)
@@ -169,7 +169,7 @@ export function advanceCard(
     return {
       ok: false,
       reason: 'invalid',
-      message: `#${c.seq} 是归类卡（不占列），不按列推进；进度由子卡汇总`,
+      message: `#${c.seq} 是归类卡（不占列），不按列推进；进度由工作项汇总`,
       card: c,
       gates: [],
       maxReachable: null

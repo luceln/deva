@@ -9,7 +9,7 @@ import { fill } from './shell-common'
  * 归类集合：工作区里属于「归类」这一层的对象集合，**不是需求卡网格**。
  *
  * 形态差异是骨架级的：独立上下文头（身份 + 搜索 + 统计）+ 归类卡片。
- * 卡片只展示归类自己的派生信息（子卡进度、覆盖数、最近活动），不套用
+ * 卡片只展示归类自己的派生信息（工作项进度、覆盖数、最近活动），不套用
  * 列 / 阶段 / 优先级 / KPI 那套工作项卡面。
  *
  * 进度按「已交付 / 已取消 / 剩」分开报，进度条只按已交付算（#42）：
@@ -28,7 +28,7 @@ export function BoardCategoryBoard({
 }: {
   /** 要展示的归类（调用方已按搜索词筛过）。 */
   categories: BoardCard[]
-  /** 归类 id → 它的子卡。与列视图共用 `BoardPane.childrenOf`，不另算一份。 */
+  /** 归类 id → 它的工作项。与列视图共用 `BoardPane.childrenOf`，不另算一份。 */
   kidsOf: Map<string, BoardCard[]>
   /** 是否处在「有搜索词」的状态。 */
   searching?: boolean
