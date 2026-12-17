@@ -3232,6 +3232,9 @@ async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Pro
   })()
 
   const hits: string[] = []
+  /* #87：命中集的板属构成（头部计数用）。按**实际命中**的卡数，不是候选集。 */
+  let hitReq = 0
+  let hitBug = 0
   for (const c of cards) {
     const where: string[] = []
     /* 编号命中排最前：用户搜数字时多半就是冲着编号来的。 */
@@ -3256,7 +3259,11 @@ async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Pro
      * 等于搜「软删」时找不到那张结项卡上写着「用软删不物理删」的经验。
      */
     if (c.closeout && closeoutHitsKeyword(c.closeout, q)) where.push('结项结论')
-    if (where.length) hits.push(`${cardLine(c, labelOf(c))}${closeoutSummary(c)}\n  命中：${where.join(' / ')}`)
+    if (where.length) {
+      if (c.kind === 'req') hitReq++
+      else hitBug++
+      hits.push(`${cardLine(c, labelOf(c))}${closeoutSummary(c)}\n  命中：${where.join(' / ')}`)
+    }
   }
   if (!hits.length) {
     return {
@@ -3264,8 +3271,16 @@ async function runBoardSearch(a: Record<string, unknown>, ctx: ToolContext): Pro
       summary: '0 条命中'
     }
   }
+  /*
+   * #87：与 `board_list` 同口径——省略 `kind` 时头部写两张板的命中构成（「命中 N 张卡（需求 X / Bug Y）」），
+   * 两数之和等于命中数；传了 `kind` 时保持原写法不带计数（已限定单板，再写一遍是废话）。
+   */
+  const kindBreakdown = kind ? '' : `（需求 ${hitReq} / Bug ${hitBug}）`
   const scopeNote = projectId ? '（只搜了指定项目）' : '（跨全部项目；序号是项目内唯一的，注意看项目名）'
-  return { content: `命中 ${hits.length} 张卡${scopeNote}：\n${hits.join('\n')}`, summary: `${hits.length} 张卡命中` }
+  return {
+    content: `命中 ${hits.length} 张卡${kindBreakdown}${scopeNote}：\n${hits.join('\n')}`,
+    summary: `${hits.length} 张卡命中`
+  }
 }
 
 async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {

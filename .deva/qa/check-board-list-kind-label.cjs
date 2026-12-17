@@ -12,14 +12,16 @@
  *   2. 省略 `kind` 时**头部带两板计数**「共 N 张卡（需求 X / Bug Y）」，两数之和等于总数（列 / 草稿
  *      筛选后也按筛后集合算）；不读行也要在头部看见混着 Bug（用户口径：查询就该都查到，不等提醒）；
  *   3. 传 `kind` 筛选：头部保持原写法「（需求）/（Bug）」、不带两板计数，行里仍带板属（不靠读者去猜头部管的是哪张板）；
- *   4. `board_search` 命中行同样带板属（与 `board_list` 共用 `cardLine`，传 kind 时也一样）；
+ *   4. `board_search` 命中行同样带板属（与 `board_list` 共用 `cardLine`，传 kind 时也一样），且省略
+ *      kind 时头部带两板**命中**计数（按实际命中集算，两数之和等于命中数），传 kind 时头部不带计数；
  *   5. `board_get` 的「板 / 列」文案与列表行同口径（两处不打架）。
  *
  * 反向注入（`--break=`，esbuild onLoad 改 tools.ts 源码）：
  *   - `no-kind-label`：删掉 `cardLine` 里的 `kindLabel(c.kind)` → L/K/S 系列红，`board_get` 那条仍绿
  *     （证明判据咬的是列表行，且 board_get 没被连带改坏）；
  *   - `bug-as-req`：`kindLabel` 恒返回「需求」→ Bug 卡的行与 board_get 都红；
- *   - `no-kind-counts`：头部省略 kind 时不写两板计数 → H 系列红。
+ *   - `no-kind-counts`：`board_list` 头部省略 kind 时不写两板计数 → H 系列红；
+ *   - `no-search-kind-counts`：`board_search` 头部省略 kind 时不写两板命中计数 → SH 系列红。
  *
  * 用法：`node .deva/qa/check-board-list-kind-label.cjs`（退出码 0 = 全过）
  */
@@ -137,6 +139,8 @@ async function buildBundle() {
               "    : `（需求 ${cards.filter((c) => c.kind === 'req').length} / Bug ${cards.filter((c) => c.kind === 'bug').length}）`",
               "    : ''"
             )
+          } else if (BREAK === 'no-search-kind-counts') {
+            must("  const kindBreakdown = kind ? '' : `（需求 ${hitReq} / Bug ${hitBug}）`", "  const kindBreakdown = ''")
           } else {
             throw new Error('未知 QA_BREAK=' + BREAK)
           }
@@ -235,6 +239,21 @@ async function runScenario() {
   const searchBug = await executeTool('board_search', { query: '搜索命中', kind: 'bug' }, ctx)
   eq('S4 搜索带 kind=bug：只命中 d 且标 Bug', JSON.stringify(kindSeg(rowOf(searchBug.content, 'd').segs)), JSON.stringify(['Bug']))
   eq('S5 搜索带 kind=bug：需求卡 e 不在结果里', rowOf(searchBug.content, 'e'), null)
+  /* 头部两板命中计数（#87，与 board_list 同口径；按实际命中集算，不是候选集） */
+  const sHead = search.content.split('\n')[0]
+  const sbd = sHead.match(/^命中 (\d+) 张卡（需求 (\d+) \/ Bug (\d+)）（跨全部项目/)
+  eq('SH1 搜索省略 kind：头部带两板命中计数（需求 1 / Bug 1）', sbd ? [sbd[2], sbd[3]] : null, ['1', '1'])
+  eq('SH2 搜索头部两数之和等于命中数（1 + 1 = 2）', sbd ? Number(sbd[2]) + Number(sbd[3]) === Number(sbd[1]) && Number(sbd[1]) === 2 : false, true)
+  const searchOne = await executeTool('board_search', { query: '需求卡甲' }, ctx)
+  const sbd2 = searchOne.content.split('\n')[0].match(/^命中 (\d+) 张卡（需求 (\d+) \/ Bug (\d+)）/)
+  eq(
+    'SH3 只命中需求板时按命中集计（需求 1 / Bug 0，和 = 1）',
+    sbd2 ? [sbd2[2], sbd2[3], Number(sbd2[2]) + Number(sbd2[3]) === Number(sbd2[1]) && Number(sbd2[1]) === 1] : null,
+    ['1', '0', true]
+  )
+  const sHeadBug = searchBug.content.split('\n')[0]
+  eq('SH4 搜索带 kind=bug：头部不带两板计数', /（需求 \d+ \/ Bug \d+）/.test(sHeadBug), false)
+  eq('SH5 搜索带 kind=bug：头部保持原写法（命中 1 张卡（跨全部项目…）', sHeadBug.startsWith('命中 1 张卡（跨全部项目'), true)
 
   /* ── 4. board_get 的「板 / 列」同口径，不受列表改动影响 ── */
   const ga = await executeTool('board_get', { cardId: 'a' }, ctx)
