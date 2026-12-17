@@ -836,6 +836,8 @@ function runParent() {
       'taskboard:confirm-draft',
       'taskboard:unclaim',
       'taskboard:set-comment-resolved',
+      /* #79 新增：人切换一级评论「待处理 / 记录」，同样要走通知（wake:false，见下面单钉）。 */
+      'taskboard:set-comment-blocking',
       'taskboard:set-column',
       'taskboard:set-column-with-note',
       'taskboard:restore-column',

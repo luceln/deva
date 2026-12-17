@@ -211,6 +211,13 @@ export function textCommentResolved(card: CardRef, resolved: boolean): string {
     : `用户把 ${cardRef(card)} 上的一条评论取消标记了已解决`
 }
 
+/** 切换一条评论「待处理 / 记录」（blocking：待处理才挡澄清门）。 */
+export function textCommentBlocking(card: CardRef, blocking: boolean): string {
+  return blocking
+    ? `用户把 ${cardRef(card)} 上的一条评论标为待处理（会挡澄清门）`
+    : `用户把 ${cardRef(card)} 上的一条评论改为记录型（不挡澄清门）`
+}
+
 /* ── 下面这批：#24 复核时漏掉的「人工写入口」（#24 补漏）──────────────────────
  *
  * 判断标准与前一批相同：**用户在看板上自己写下的东西，会话下一轮读卡时会看到**，

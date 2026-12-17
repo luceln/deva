@@ -558,7 +558,7 @@ export const MESSAGES: Record<string, unknown[]> = {
             {
               column: 'clarified',
               ok: true,
-              evidence: ['没有未解决的一级评论'],
+              evidence: ['没有未解决的待处理评论'],
               missing: []
             },
             {
@@ -573,14 +573,14 @@ export const MESSAGES: Record<string, unknown[]> = {
               to: 'clarified',
               ok: true,
               gates: [
-                { column: 'clarified', ok: true, evidence: ['没有未解决的一级评论'], missing: [] }
+                { column: 'clarified', ok: true, evidence: ['没有未解决的待处理评论'], missing: [] }
               ]
             },
             {
               to: 'planned',
               ok: false,
               gates: [
-                { column: 'clarified', ok: true, evidence: ['没有未解决的一级评论'], missing: [] },
+                { column: 'clarified', ok: true, evidence: ['没有未解决的待处理评论'], missing: [] },
                 {
                   column: 'planned',
                   ok: false,
@@ -593,7 +593,7 @@ export const MESSAGES: Record<string, unknown[]> = {
               to: 'building',
               ok: false,
               gates: [
-                { column: 'clarified', ok: true, evidence: ['没有未解决的一级评论'], missing: [] },
+                { column: 'clarified', ok: true, evidence: ['没有未解决的待处理评论'], missing: [] },
                 {
                   column: 'planned',
                   ok: false,

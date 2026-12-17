@@ -110,6 +110,7 @@ export function BoardCardDetail({
   onTabChange,
   onAddComment,
   onResolveComment,
+  onSetBlockingComment,
   onDeleteComment,
   onSaveDetail,
   onFeatureWrite,
@@ -165,9 +166,14 @@ export function BoardCardDetail({
    * 「带 commit link、CR link 和验证证据」以便回溯，那件事在提交前用一句灰字建议提示，
    * 不拦、不挂到已有评论上。
    */
-  onAddComment: (body: string, parentId?: string) => Promise<void>
+  onAddComment: (body: string, parentId?: string, blocking?: boolean) => Promise<void>
   /** 标记 / 取消标记一条一级评论已解决。二级不承载解决状态（服务层会拒）。 */
   onResolveComment: (commentId: string, resolved: boolean) => Promise<void>
+  /**
+   * 切换一级评论「待处理 / 记录」：`blocking = true` 挡「待澄清 → 澄清确认」的门。
+   * 只对一级评论有意义，服务层会拒二级。
+   */
+  onSetBlockingComment: (commentId: string, blocking: boolean) => Promise<void>
   /** 删一条评论（**只有人能调**）。删一级会连带删它的回复，条数由服务层回报。 */
   onDeleteComment: (commentId: string) => Promise<void>
   /** 保存详情那组字段（描述 / 步骤 / 附件 / 优先级 / 标签）。 */
@@ -438,7 +444,7 @@ export function BoardCardDetail({
     setDescEditing(false)
   }
 
-  async function submitComment(): Promise<void> {
+  async function submitComment(blocking: boolean): Promise<void> {
     /* 空输入框单独提示：用户还没开始写，这时候列出三个段标题是噪音。 */
     if (!draft.trim()) {
       setBlocked([])
@@ -451,7 +457,7 @@ export function BoardCardDetail({
        （取舍过程、阻塞、回复提问）本来就是合法的一类。缺证据只由输入框下方一句灰字建议提示
        （`commentHasEvidence`），不拦提交。 */
     setBlocked([])
-    await onAddComment(draft)
+    await onAddComment(draft, undefined, blocking)
     setDraft('')
     /* 提交成功就收起输入框（回到只读态：评论已在列表里了）。 */
     setCommentEditing(false)
@@ -852,8 +858,9 @@ export function BoardCardDetail({
             if (blocked.length > 0) setBlocked([])
             if (emptyWarn) setEmptyWarn(false)
           }}
-          onSubmit={() => void submitComment()}
+          onSubmit={(blocking) => void submitComment(blocking)}
           onResolve={(id, resolved) => void onResolveComment(id, resolved)}
+          onSetBlocking={(id, blocking) => void onSetBlockingComment(id, blocking)}
           onReply={(parentId, body) => onAddComment(body, parentId)}
           onDelete={onDeleteComment}
           editing={commentEditing}

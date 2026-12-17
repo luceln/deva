@@ -8,10 +8,18 @@
  *
  * ## 三个关键决定（都有具体理由，不要「优化」掉）
  *
- * ### 1. 只收人写的评论
+ * ### 1. 只收**人写、待处理（blocking）的一级评论**（#79）
  *
- * `authorId === 'user'` 才入队。AI 自己写的评论**永不入队**——不堵这个，
- * 会出现死循环：AI 回复某条评论 → 触发唤醒 → AI 又读到新评论 → 再回复一次。
+ * 两个门一起挡：
+ *  - `authorId === 'user'`——AI 自己写的评论**永不入队**，不堵这个会出现死循环
+ *    （AI 回复 → 触发唤醒 → AI 又读到新评论 → 再回复一次）；
+ *  - `isBlockingComment(comment)`——只数「待处理」的一级评论。人在界面上写了**记录型**
+ *    评论（`blocking: false`）是留痕，不该单独唤醒一轮 AI；AI 下次读卡时照样看得到。
+ *    这一门同时挡掉了二级回复（协议：二级不承载 blocking）与系统留痕。
+ *
+ * **二级回复怎么办**：`addComment` 里人回复一条待处理评论时，入队的是**被回复的那条
+ * 一级评论**（不是二级本身）——「有人在这条待处理评论下补充了说明」需要 AI 再看一眼。
+ * 队列与摘要仍按一级评论计数，所以这个文件收的永远是一级评论对象。
  *
  * ### 2. 没有认领会话 → 不触发（不是回落到来源会话）
  *
@@ -41,7 +49,7 @@ import { enqueueNotice } from './background-tasks'
 import { NOTIFY_MARKER } from './compaction'
 import { repairDanglingToolUses } from './chat-history'
 import type { ChatModelConfig } from '../../shared/chat-protocol'
-import type { BoardCard, BoardComment, BoardQueueState } from '../../shared/board-protocol'
+import { isBlockingComment, type BoardCard, type BoardComment, type BoardQueueState } from '../../shared/board-protocol'
 import { allCards } from './board-store'
 
 /**
@@ -83,10 +91,10 @@ const timers = new Map<string, NodeJS.Timeout>()
 const timerKey = (sessionId: string, cardId: string): string => `${sessionId}|${cardId}`
 
 /**
- * 入队一条**人写的**评论，并（重）起 30 秒合并定时器。
+ * 入队一条**人写的、待处理（blocking）的一级评论**，并（重）起 30 秒合并定时器。
  *
- * 调用点只有一个：`board-comment.ts` 的 `addComment`（`authorId === 'user'` 时）。
- * **AI 写的评论不要调这里**——见文件头第 1 条。
+ * 调用点只有一个：`board-comment.ts` 的 `addComment`（人写评论时）。一级评论传它自己；
+ * 二级回复传**被回复的那条一级评论**（见文件头第 1 条）。**AI 写的不要调这里。**
  *
  * 参数：
  *  - `card`：刚写入那张卡的最新快照（用它的 `claims` 决定唤醒谁）；
@@ -96,6 +104,8 @@ const timerKey = (sessionId: string, cardId: string): string => `${sessionId}|${
  * 一张卡只唤醒一个会话——多个会话同时回同一张卡会各写一份结论，那是冲突不是效率。
  *
  * 边界（如果我错了，怎么看得出来）：
+ *  - 记录型评论（`blocking: false`）/ 二级回复 / 系统留痕 → 不入队（`isBlockingComment` 判 false），
+ *    AI 下次读卡仍能在评论列表里看到它们。
  *  - 卡上一个 `claims` 都没有 → 什么都不做（不偷着用 `sessionId` 来源字段）。
  *  - 同一条评论重复入队 → 按评论 id 去重（`addComment` 每次只写一条，但 timer 重排时不该叠）。
  *  - 30 秒内连写 3 条 → 队列里 3 条、定时器被重置两次，最终**只起一轮**。
@@ -103,18 +113,14 @@ const timerKey = (sessionId: string, cardId: string): string => `${sessionId}|${
 export function enqueueBoardComment(card: BoardCard, comment: BoardComment): void {
   if (comment.authorId !== 'user') return
   /*
-   * 只收「一级评论」与「对一级的回复」。
+   * #79：只收**待处理**的一级评论。
    *
-   * 判据：`parentId` 指向的那条**本身有没有 parentId**。
-   *  - 没有 → 它是二级，不入队（那是同一线程里的补充说明；它线程里的一级评论
-   *    已经在队列里，或者已被处理，单独再唤醒一次是重复）；
-   *  - 有   → 它是三级……但服务层保证最多两级，所以走到这里说明数据被手改坏了，
-   *    退化为「挂到它的一级父」那条路径已由 `addComment` 处理，这里照样不入队（避免重复）。
+   * `isBlockingComment` 一并挡掉三类不该唤醒的：记录型（人取消了「需要处理」）、
+   * 二级回复（协议里二级不承载 blocking）、系统留痕（`systemNote` 恒记录型）。
+   * 以前这里按 `parentId` 手工判「对二级的回复不入队」，现在统一交给这一个纯函数，
+   * 门禁与界面用的是同一份口径。
    */
-  if (comment.parentId) {
-    const threadRoot = card.comments.find((x) => x.id === comment.parentId)
-    if (threadRoot?.parentId) return
-  }
+  if (!isBlockingComment(comment)) return
   /*
    * 没有认领会话 → **不入队，但也不丢**（见 `claimCardByHuman` 的「补发」）。
    * 这里返回不动 `queuedAt`：那条评论保持「从未投递」，下次有人认领时会被补发。
@@ -266,7 +272,7 @@ function buildCommentDigest(p: PendingBoardComments): string {
     .join('\n')
   return (
     `【看板评论】#${p.cardSeq} ${p.cardTitle}\n\n` +
-    `有 ${p.comments.length} 条未解决的评论：\n${numbered}\n\n` +
+    `这张卡有 ${p.comments.length} 条待处理（blocking）的一级评论：\n${numbered}\n\n` +
     `请逐条处理：能改的就改并回复；不能改的说明原因。` +
     `处理时用 board_get（卡 id \`${p.cardId}\`）看全貌，回复用 board_comment（带 parentId），` +
     `改完代码提交后用 commits 一起登记。`

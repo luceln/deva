@@ -10,7 +10,7 @@
  *
  * ## 断言
  *
- * A. 队列只收人写的一级评论与对一级的回复（对二级的回复不入队）。
+ * A. 队列只收**待处理（blocking）**的一级评论（记录型 / 二级 / 系统留痕都不入队）。
  * B. 合并窗口的 `dueAt` 必须**随新评论推后**（写反了会误报「卡住」）。
  * C. 模型不可用时**不得**删队列（删了评论永久丢失，日志还会说「原样保留」）。
  * D. `historyLocked` 时**不得**删队列（同理）。
@@ -124,11 +124,11 @@ function bodyOf(src, name) {
   return body
 }
 
-console.log('\n── A. 队列只收人写的一级评论 ──')
+console.log('\n── A. 队列只收 blocking 的一级评论 ──')
 {
   const fn = bodyOf(QUEUE, 'enqueueBoardComment')
-  check(fn.includes("comment.authorId !== 'user'"), 'A1 非 user 直接 return')
-  check(/parentId/.test(fn) && /threadRoot\?\.parentId/.test(fn), 'A2 对二级的回复不入队')
+  check(/if \(!isBlockingComment\(comment\)\) return/.test(fn), 'A1 只收待处理（blocking）的一级评论')
+  check(!/threadRoot/.test(fn), 'A2 记录型 / 二级 / 系统留痕不再单独放行（旧的 parentId 手工判断已删）')
 }
 
 console.log('\n── B. dueAt 随新评论推后 ──')
@@ -189,11 +189,12 @@ console.log('\n── E. queuedAt 补发 ──')
    * `cm.authorId === 'user' || cm.queuedAt`（合法评论全被跳过，补发彻底不生效），
    * 两条仍全绿。原因是它们只验「这些名字出现过」，不验方向。
    *
-   * 改为断言**过滤语义**：必须是「人写的（!== 'user' 时跳过）」且「已投递过的跳过」，
+   * 改为断言**过滤语义**：必须是「待处理（`isBlockingComment`）且未投递过」，
    * 且 `continue` 落在循环里、`enqueueBoardComment` 在 continue 之后。
+   * #79 起补发与入队共用同一道判据（记录型 / AI / 二级 / 系统留痕都不入队）。
    */
-  const skipLine = claim.split('\n').find((l) => /continue/.test(l) && /authorId/.test(l)) ?? ''
-  check(/authorId\s*!==\s*'user'/.test(skipLine), 'E3 认领时补发只跳过「非人写」的评论',
+  const skipLine = claim.split('\n').find((l) => /continue/.test(l) && /queuedAt/.test(l)) ?? ''
+  check(/!isBlockingComment\(cm\)/.test(skipLine), 'E3 认领时补发只跳过「非待处理」的评论（记录型 / AI / 二级 / 系统留痕）',
     skipLine.trim().slice(0, 70))
   check(/\|\|\s*cm\.queuedAt|cm\.queuedAt\s*\|\|/.test(skipLine), 'E3b 已投递过的（queuedAt 有值）跳过', skipLine.trim().slice(0, 70))
   const enqIdx = claim.indexOf('enqueueBoardComment(')

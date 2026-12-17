@@ -90,6 +90,19 @@ export function addComment(
   if (!human && input?.kind === 'note') {
     return { ok: false, reason: 'invalid', message: 'AI 不能把评论写成 kind=note（那是人话，AI 不能伪装）' }
   }
+  /*
+   * 待处理（blocking）只能由人升级：AI 写的评论恒为记录型（`blocking: false`），不挡澄清门。
+   * 与上面 kind=note 同一道口子：入参想替 AI 自封「待处理」直接拒，不静默忽略——
+   * 静默忽略会让调用方以为升上去了。`board_comment` 工具层会原样转发这个参数
+   * （`runBoardComment`），所以模型能拿到下面这句原话。
+   */
+  if (!human && input?.blocking !== undefined) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: 'AI 写的评论是记录型（blocking=false）；待处理只能由人升级，AI 不能传 blocking'
+    }
+  }
   const kind: NonNullable<BoardComment['kind']> = human
     ? 'note'
     : input.systemNote
@@ -162,6 +175,16 @@ export function addComment(
      * 读的人不知道该看哪个。
      */
     ...(!isReply && input.resolved === true ? { resolved: true } : {}),
+    /*
+     * `blocking` 同样**只落在一级评论**上（二级回复不承载待处理）：
+     *  - 人写的一级评论缺省 `true`（挡澄清门），显式传 `false` 即记录型；
+     *  - AI 写的一级评论恒 `false`（记录型），入参传 blocking 已在上面被拒；
+     *  - 系统留痕（带 `systemNote`）恒 `false`，不受人传值影响。
+     * 一级评论总是写（新数据统一带上），读侧就不必再按作者推。
+     */
+    ...(isReply
+      ? {}
+      : { blocking: input.systemNote ? false : human ? input.blocking !== false : false }),
     ...(input.systemNote ? { systemNote: input.systemNote } : {}),
     /* 类别由上面的 caller 推导（见函数体开头），不由入参直传。总是写：新数据统一带上。 */
     kind
@@ -183,12 +206,20 @@ export function addComment(
   if (parent && parent.resolved === true) parent.resolved = false
 
   /*
-   * 认领 + 入队（方案第二步）。
+   * 认领 + 入队（方案第二步 + #79）。
    *
    * 顺序：**先认领，后入队**。入队要看 `claims` 决定唤醒谁——先认领才能让
    * 「某个会话第一次在这张卡上写评论」这次就认领成功，而不是要写两条才生效。
    *
-   * 入队只收人写的（`enqueueBoardComment` 内部判 `authorId === 'user'`），AI 写的不进队列。
+   * ## 入队哪一条
+   *
+   *  - 人写**一级评论** → 入队它自己（`enqueueBoardComment` 内部只收 blocking 的一级）。
+   *  - 人写**二级回复** → 入队它**被回复的那条一级评论**：回复不承载 blocking，但「有人在这条
+   *    待处理评论下补充了说明」就是需要 AI 再看一眼的信号。队列与摘要仍按一级评论计数，
+   *    重开（`resolved` 改回 false）后这条一级能被再投递一次（`enqueueBoardComment` 会重设 `queuedAt`）。
+   *  - **AI 写的任何评论都不入队**（这里先按 caller 挡一道，避免 AI 回复人写的待处理评论时
+   *    把那条一级重新唤醒，形成「AI 回复 → 唤醒 → 再回复」的循环）。`enqueueBoardComment`
+   *    内部还会按 `authorId` 再挡一次。
    */
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '写评论')
 
@@ -200,7 +231,7 @@ export function addComment(
    * 入队放在 persist **之后**：队列是内存态、会立刻起定时器，而落盘失败时那张评论
    * 本该「不存在」。先入队再落盘的话，写盘失败也会唤醒会话去处理一条没存下来的评论。
    */
-  enqueueBoardComment(c, comment)
+  if (human) enqueueBoardComment(c, isReply && parent ? parent : comment)
   return { ok: true, card: c }
 }
 
@@ -208,39 +239,32 @@ export function addComment(
  * AI 能不能关掉这条评论？**唯一的判定处**（`addComment` 的自动 resolve 与
  * `setCommentResolved` 都调它，不许各写一份）。
  *
- * ## 规则（W7 收窄后）
+ * ## 规则（#79 起）
  *
- * 目标是**别人**写的 → 能。
- * 目标是**自己**写的 → 只有当「**这条评论下面有人的回复**」时才能。
+ * 人一律能；AI **也能关自己的评论**（与关别人的一样），不再要求「自己写的评论下有人回复」。
  *
- * 为什么最初一律禁止、现在要收窄：两条规则撞了。
- *  - 「AI 不能 resolve 自己写的」防的是「AI 写完自己盖章，没经过人」；
- *  - 「回复即 resolve」要求 AI 回复后把被回复那条关掉。
- * 场景是：AI 写报告 → **人回复它**（那条报告被重开）→ AI 再回复并关闭。
- * 一律禁止的话，AI 的回复写进去了，而那条报告**永远显示未解决**——
- * 闭环断在最后一步，人得手动再点一次。
+ * ## 为什么把那条限制撤掉
  *
- * 收窄后的判据正好守住原来的要点：**这次有人参与过**（有人回复了它）才允许 AI 关闭。
+ * 原来「AI 不能关自己写的」守的是「AI 写完自己盖章，没经过人」。#79 之后评论不再是待办：
+ * **只有 blocking（待处理）评论才挡澄清门**，而 AI 写的评论恒为记录型（`blocking: false`）、
+ * 永远不挡门。作者关掉自己写的一条记录，不越任何权——它既不改变门禁结果，也没动别人的话。
+ * 留着那条限制反而把 AI 卡死：一条 AI 自己写、又没人回复的记录评论永远挂着「未解决」。
  *
- * ## 判据怎么算
- *
- * 「这条评论下面有没有 `authorId === 'user'` 的回复」——直接用评论列表扫一遍，
- * 不新增字段。为什么不加字段（如 `humanTouched`）：那是**派生状态**，两处写必然漂
- * （一处忘了置位就永久错），而扫列表的代价是几十条评论的一次遍历，可忽略。
+ * 关**别人**的评论：AI 回复并关闭的闭环照旧（见 `runBoardComment`）。
  *
  * ## 边界
  *
- *  - 评论列表里被删掉的回复不算（`comments` 是唯一事实）。
- *  - 「人的回复」只认 `authorId === 'user'`：其他角色（成员）的回复算 AI 侧，
- *    因为本阶段只有「用户本人」代表人类裁决。
  *  - 返回值是布尔，不返回原因——错误消息由调用方按场景写（工具层与界面层措辞不同）。
+ *  - 参数保留 `card` / `caller` 两个入参的签名（判定已不读它们）：调用点不必改，
+ *    将来要加「按卡状态限制」之类的规则时也还在原处。
  */
-function aiMayResolveComment(card: BoardCard, target: BoardComment, caller?: BoardCaller): boolean {
-  if (isHuman(caller)) return true
-  // 别人写的：随便关（AI 只能关掉别人的东西，本来就是这条规则的方向）。
-  if (target.authorId !== caller?.id) return true
-  // 自己写的：受理过人的回复才能关。
-  return card.comments.some((x) => x.parentId === target.id && x.authorId === 'user')
+function aiMayResolveComment(_card: BoardCard, _target: BoardComment, _caller?: BoardCaller): boolean {
+  /*
+   * 今天所有情况都放行（人 / AI、自己写的 / 别人写的）。留着这个函数是为了守住
+   * 「唯一判定处」：将来若要按评论类型或卡状态收窄，改这里一处，不要在
+   * `addComment` 的自动 resolve 与 `setCommentResolved` 各写一份。
+   */
+  return true
 }
 
 /**
@@ -255,9 +279,8 @@ function aiMayResolveComment(card: BoardCard, target: BoardComment, caller?: Boa
  *
  *  - **只对一级有效**：二级返回 `invalid`。二级不承载解决状态，给它标 resolved 会让
  *    界面出现一个读不懂的状态（协议里写明了）。
- *  - **能不能关由 `aiMayResolveComment` 判**（人一律能；AI 关自己的评论要求人的回复到过）。
+ *  - **能不能关由 `aiMayResolveComment` 判**（#79 起人 / AI 都能关，包括自己写的记录评论）。
  *    判定只写在那一个函数里——`addComment` 的自动 resolve 与这里共用它。
- *    判据见 `caller`：`isHuman` 时放行一切，AI 时检查 `authorId !== caller.id`。
  *  - 评论不存在 → `not-found`；卡已结项 → `invalid`（走 `writableCard`）。
  *
  * ## 边界（如果我错了，怎么看得出来）
@@ -285,14 +308,68 @@ export function setCommentResolved(
     }
   }
   if (!aiMayResolveComment(c, target, caller)) {
-    return {
-      ok: false,
-      reason: 'forbidden',
-      message:
-        '不能把你自己刚写的评论标为已解决；收到人的回复后再关闭它（人回复过之后，AI 就能关）'
-    }
+    return { ok: false, reason: 'forbidden', message: '这条评论不能由你标为已解决（权限规则不允许）' }
   }
   target.resolved = resolved === true
+  c.updatedAt = Date.now()
+  if (!persist()) {
+    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+  }
+  return { ok: true, card: c }
+}
+
+/**
+ * 切换某条**一级评论**「待处理 / 记录」（`blocking`）——**只有人能切换**。
+ *
+ * ## 为什么单独一个入口
+ *
+ * 待处理会挡「待澄清 → 澄清确认」的推进门，是**对人的承诺**（这条我要处理）。
+ * AI 写的评论一律记录型（`addComment` 里拒了 AI 传 blocking），要不要升级成待处理
+ * 由人在界面上点——镜像 `setCommentResolved`：AI 没有对应工具，只有 IPC。
+ *
+ * ## 规则
+ *
+ *  - **只有人能调用**（`requireHuman`）：AI 代点等于自封「这条挡门」。
+ *  - **只对一级有效**：二级返回 `invalid`（回复不承载 blocking，协议里写明）。
+ *  - **系统留痕返回 `invalid`**：`systemNote` 评论恒为记录型、永远不挡门，
+ *    允许切成待处理只会让界面显示一句不会兑现的承诺。
+ *  - 评论不存在 → `not-found`；卡已结项 → `invalid`（走 `writableCard`）。
+ *  - 幂等：已是目标值再设一次 → 成功，`updatedAt` 刷新。
+ *
+ * 返回值形状与 `setCommentResolved` 一致（`BoardWriteResult<BoardCard>`）。
+ */
+export function setCommentBlocking(
+  cardId: string,
+  commentId: string,
+  blocking: boolean,
+  caller?: BoardCaller
+): BoardWriteResult<BoardCard> {
+  const denied = requireHuman<BoardCard>(caller, '切换评论的待处理标记')
+  if (denied) return denied
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+  const target = c.comments.find((x) => x.id === commentId)
+  if (!target) return { ok: false, reason: 'not-found', message: `这张卡上没有这条评论：${commentId}` }
+  if (target.parentId) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '这是一条回复（二级评论），不承载待处理标记；要切换请针对它的一级评论'
+    }
+  }
+  /*
+   * 系统留痕永远不挡门（`systemNote` 恒记录型，见协议 `BoardComment.blocking`），
+   * 允许把它切成待处理，界面会承诺一件永远不会发生的事（挡住了门？没有）。
+   */
+  if (target.systemNote) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: '这是系统留痕评论，永远不挡澄清门，不能标为待处理'
+    }
+  }
+  target.blocking = blocking === true
   c.updatedAt = Date.now()
   if (!persist()) {
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }

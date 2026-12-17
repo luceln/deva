@@ -129,7 +129,9 @@ export function CommentMeta({
   resolved = false,
   resolvedLabel,
   aiLabel,
-  badge
+  badge,
+  blocking = false,
+  blockingLabel
 }: {
   name: string
   ai?: boolean
@@ -140,6 +142,10 @@ export function CommentMeta({
   aiLabel?: string
   /** 系统留痕标题（如 #51 强推记录）。 */
   badge?: string
+  /** 一级评论是否「待处理」（挡澄清门）。**已解决时不画**：处理完了就不是待办。 */
+  blocking?: boolean
+  /** 「待处理」文案（i18n）。不传就不画待处理标记。 */
+  blockingLabel?: string
 }): React.JSX.Element {
   return (
     <div className="bd__cmeta">
@@ -151,6 +157,11 @@ export function CommentMeta({
         <span className="bd__cstate">{resolvedLabel}</span>
       ) : ai && aiLabel ? (
         <span className="bd__cstate is-ai">{aiLabel}</span>
+      ) : null}
+      {/* 待处理标记：走产品既有 `.cf-badge` 体系，不自造胶囊。
+          只对一级评论、且**未解决**时出现（`resolved` 由调用方传，二级恒 false 但也不传 blocking）。 */}
+      {blocking && !resolved && blockingLabel ? (
+        <span className="cf-badge bd__cblocking">{blockingLabel}</span>
       ) : null}
     </div>
   )
@@ -197,6 +208,8 @@ export function CommentItem({
   resolvedLabel,
   aiLabel,
   badge,
+  blocking = false,
+  blockingLabel,
   at,
   actions,
   reply = false,
@@ -211,6 +224,10 @@ export function CommentItem({
   resolvedLabel?: string
   aiLabel?: string
   badge?: string
+  /** 一级评论是否「待处理」（挡澄清门）。 */
+  blocking?: boolean
+  /** 「待处理」文案（i18n）。 */
+  blockingLabel?: string
   at?: ReactNode
   actions?: ReactNode
   /** 二级回复：加 `.bd__comment--reply`（字号/内距/头像/按钮全部小一档）。 */
@@ -234,6 +251,8 @@ export function CommentItem({
         resolvedLabel={resolvedLabel}
         aiLabel={aiLabel}
         badge={badge}
+        blocking={blocking}
+        blockingLabel={blockingLabel}
       />
       <div className="bd__cbody">
         {at}

@@ -2,6 +2,7 @@ import { enqueueBoardComment, notifyBoardClaim } from './board-comments-queue'
 import { getSession } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
 import {
+  isBlockingComment,
   type BoardCaller,
   type BoardCard,
   type BoardCardCreate,
@@ -106,7 +107,7 @@ export function claimCardByHuman(
   }
 
   /*
-   * **补发**（P1，用户拍板 A 方案）：这张卡上「人写的、还没投递过的」评论重新入队。
+   * **补发**（P1，用户拍板 A 方案）：这张卡上「人写的、待处理、还没投递过的」评论重新入队。
    *
    * 为什么需要：人可能在一张还没有认领会话的卡上写评论。那时 `enqueueBoardComment` 会在
    * 「没有 claims」处直接返回（唤醒谁都是猜的），评论留在卡上但**从未进入队列**。
@@ -115,16 +116,12 @@ export function claimCardByHuman(
    * 判据用 `queuedAt`（不是 `resolved`）：见协议里 `queuedAt` 的说明，
    * `resolved` 表达「认可已解决」，与「投递过没有」是两件事；实测 AI 的一级回复不会自动 resolve。
    *
-   * 跳过三类：AI 写的（`enqueueBoardComment` 内部也判，这里先跳省一次查找）、
-   * 已投递过的（`queuedAt` 有值）、以及二级回复（对二级的回复不入队，同 `enqueueBoardComment`）。
+   * 跳过：记录型 / 二级 / 系统留痕（`isBlockingComment` 一次判完，与 `enqueueBoardComment`
+   * 同一口径——它们本来就不会入队，也不必每次认领都白跑一遍查找），以及已投递过的（`queuedAt` 有值）。
    */
   let requeued = 0
   for (const cm of c.comments) {
-    if (cm.authorId !== 'user' || cm.queuedAt) continue
-    if (cm.parentId) {
-      const root = c.comments.find((x) => x.id === cm.parentId)
-      if (root?.parentId) continue
-    }
+    if (cm.queuedAt || !isBlockingComment(cm)) continue
     enqueueBoardComment(c, cm)
     if (cm.queuedAt) requeued++
   }

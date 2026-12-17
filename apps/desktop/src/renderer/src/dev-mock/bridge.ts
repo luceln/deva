@@ -823,6 +823,30 @@ function createMockApi(): Record<string, unknown> {
     return { card, list, target }
   }
   /**
+   * 改一条**一级**评论上的布尔标记（`resolved` / `blocking` 共用这一份）。
+   * 二级回复不承载这两个状态 → `invalid`；`message` 由调用方给，说清拒的是哪一个。
+   */
+  const setRootCommentFlag = (
+    cardId: string,
+    commentId: string,
+    field: 'resolved' | 'blocking',
+    value: boolean,
+    message: string
+  ) => {
+    const found = findComment(cardId, commentId)
+    if (!found) return Promise.resolve({ ok: false as const, reason: 'not-found' })
+    const { card: cur, list, target } = found
+    if (target.parentId) return Promise.resolve({ ok: false as const, reason: 'invalid', message })
+    const at = Date.now()
+    const next = {
+      ...cur,
+      comments: list.map((x) => (x.id === commentId ? { ...x, [field]: value === true } : x)),
+      updatedAt: at
+    }
+    boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
+    return Promise.resolve(okCard(next as never))
+  }
+  /**
    * 按 id 就地更新一张卡：算新对象、写回列表、广播、返回写结果。
    *
    * 决策那一组写操作（改状态 / 改层级 / 删一条）的骨架完全一样，只有「列表怎么变」不同，
@@ -2255,6 +2279,9 @@ function createMockApi(): Record<string, unknown> {
           ...(parentId ? { parentId } : {}),
           /* resolved 只落在一级评论上：二级不承载解决状态（与主进程同口径）。 */
           ...(!parentId && input.resolved === true ? { resolved: true } : {}),
+          /* blocking 同样只落在一级评论上；**不传就不写**，缺省由 shared 的
+             `isBlockingComment` 按作者判（人写算待处理、AI 写算记录）。 */
+          ...(!parentId && input.blocking !== undefined ? { blocking: input.blocking === true } : {}),
           ...(input.systemNote ? { systemNote: String(input.systemNote) } : {})
         }
         /* 重开只改 resolved，不动 createdAt / 正文：历史顺序不能变。 */
@@ -2267,25 +2294,24 @@ function createMockApi(): Record<string, unknown> {
         return Promise.resolve(okCard(next as never))
       },
       /* setCommentResolved(cardId, commentId, resolved) —— 只对一级有效（二级返回 invalid）。 */
-      setCommentResolved: (cardId: string, commentId: string, resolved: boolean) => {
-        const found = findComment(cardId, commentId)
-        if (!found) return Promise.resolve({ ok: false as const, reason: 'not-found' })
-        const { card: cur, list, target } = found
-        if (target.parentId)
-          return Promise.resolve({
-            ok: false as const,
-            reason: 'invalid',
-            message: '这是一条回复（二级评论），不承载解决状态'
-          })
-        const at = Date.now()
-        const next = {
-          ...cur,
-          comments: list.map((x) => (x.id === commentId ? { ...x, resolved: resolved === true } : x)),
-          updatedAt: at
-        }
-        boardCards = boardCards.map((c) => (c.id === cardId ? next : c))
-        return Promise.resolve(okCard(next as never))
-      },
+      setCommentResolved: (cardId: string, commentId: string, resolved: boolean) =>
+        setRootCommentFlag(
+          cardId,
+          commentId,
+          'resolved',
+          resolved === true,
+          '这是一条回复（二级评论），不承载解决状态'
+        ),
+      /* setCommentBlocking(cardId, commentId, blocking) —— 待处理 / 记录切换，同样只对一级有效。
+         与 `setCommentResolved` 共用 `setRootCommentFlag`（查卡、拒二级、写回重算同一套）。 */
+      setCommentBlocking: (cardId: string, commentId: string, blocking: boolean) =>
+        setRootCommentFlag(
+          cardId,
+          commentId,
+          'blocking',
+          blocking === true,
+          '这是一条回复（二级评论），不承载待处理标记'
+        ),
       /* removeComment(cardId, commentId) —— 删一级评论会**连它的二级回复一起删**。
          `removed` 是实际删掉的条数（含回复本身），界面据此提示「连同 N 条回复一起删」。
          与真实实现同口径：删一级 = 1 + 它的回复数；删二级 = 1。 */

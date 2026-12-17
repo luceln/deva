@@ -255,6 +255,8 @@ export function advanceCard(
         createdAt: now,
         body: bodyLines.join('\n'),
         systemNote: 'advance-force',
+        /* 系统留痕恒记录型（不挡澄清门），与 `addComment` 对 `systemNote` 的口径一致。 */
+        blocking: false,
         kind: 'event'
       })
     }

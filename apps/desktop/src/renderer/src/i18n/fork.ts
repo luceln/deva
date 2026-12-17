@@ -1084,6 +1084,13 @@ export const forkZhCN = {
       commentSubmit: '提交评论',
       commentResolve: '标已解决',
       commentReopen: '重新打开',
+      /* 「待处理 / 记录」两态：待处理的一级评论未解决时挡「待澄清 → 澄清确认」的门。
+         标记徽标只写状态名（贴在作者旁），动作按钮写动作本身。 */
+      commentBlockingTag: '待处理',
+      commentBlockingSet: '标为待处理',
+      commentBlockingClear: '转为记录',
+      /* 人写新评论时的复选（默认勾上）。说明它挡什么门，别让人以为只是普通待办标记。 */
+      commentNeedsAction: '需要处理（挡澄清门）',
       commentShow: '展开',
       commentHide: '收起',
       commentReply: '回复',
@@ -1313,8 +1320,8 @@ export const forkZhCN = {
       commentsOpen: '查看 {n} 条评论',
       /* 右栏标题的计数。总数和未解决数写在同一句里，不再让「评论」配两个不同的裸数字。
          零评论时不显示数字（标题只留「评论」），否则「评论 0」会和空态文案叠在一起。 */
-      sideComments: '{total} 条评论，{open} 条未解决',
-      sideCommentsDone: '{total} 条评论，都已解决',
+      sideComments: '{total} 条评论，{open} 条待处理',
+      sideCommentsDone: '{total} 条评论，没有待处理的',
 
       /* ── 结项屏 ── */
       closeoutEntry: '结项',
@@ -2696,6 +2703,10 @@ export const forkEn = {
       commentSubmit: 'Add comment',
       commentResolve: 'Mark resolved',
       commentReopen: 'Reopen',
+      commentBlockingTag: 'Needs action',
+      commentBlockingSet: 'Mark as needs action',
+      commentBlockingClear: 'Mark as record only',
+      commentNeedsAction: 'Needs action (blocks the clarify gate)',
       commentShow: 'Show',
       commentHide: 'Hide',
       commentReply: 'Reply',
@@ -2895,8 +2906,8 @@ export const forkEn = {
       addCardSubmit: 'Create',
       addCardCancel: 'Cancel',
       commentsOpen: 'View {n} comment(s)',
-      sideComments: '{total} comment(s), {open} unresolved',
-      sideCommentsDone: '{total} comment(s), all resolved',
+      sideComments: '{total} comment(s), {open} need action',
+      sideCommentsDone: '{total} comment(s), none need action',
 
       closeoutEntry: 'Close out',
       closeoutCancel: 'Cancel',

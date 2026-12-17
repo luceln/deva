@@ -3378,6 +3378,22 @@ button.bd__fptext {
   padding: 8px 10px;
   border-top: 1px solid var(--border);
 }
+/* 输入区「需要处理（挡澄清门）」复选：跟发送/取消同一行、贴左（`margin-right:auto`），
+   字号与辅助提示一档；勾选框沿用主题 accent 色，不自造控件。 */
+.bd__cblockingpick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.bd__cblockingpick input {
+  margin: 0;
+  accent-color: var(--accent);
+}
 
 /* 窄窗口：四列横滚（.bd__cols 的 overflow: auto 已给），筛选栏保持宽度不挤。
    900px 上下是本项目单窗口最小工作宽度的参照值。 */
@@ -5200,6 +5216,15 @@ button.bd__fptext {
 .bd__cstate.is-ai {
   color: var(--accent);
   border-color: color-mix(in oklab, var(--accent) 40%, transparent);
+}
+/* 待处理徽标：走产品 `.cf-badge`，**必须双类**（`.cf-badge.bd__cblocking`）——
+   单类会被基础 `.cf-badge` 规则压掉（同 `BoardDecisionBlock` 的坑）。用 warning 色：
+   它是「这条还没处理、会挡澄清门」的提示，不是普通标签色。 */
+.cf-badge.bd__cblocking {
+  flex: 0 0 auto;
+  color: var(--warning);
+  border-color: color-mix(in oklab, var(--warning) 45%, transparent);
+  background: var(--bg-inset);
 }
 /* 操作行：**时间 + 操作按钮，左对齐、常驻可见、贴在正文正下方**（B 站式）。
  *

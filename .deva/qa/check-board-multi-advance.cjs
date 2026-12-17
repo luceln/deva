@@ -276,7 +276,7 @@ async function runScenario(scen) {
   }
 
   if (scen === 'blocked-zero-write') {
-    /* 反向红候选 1：clarified 门有未解决一级评论 → 整体拒绝 building，零写入。 */
+    /* 反向红候选 1：clarified 门有未解决的待处理（blocking）一级评论 → 整体拒绝 building，零写入。 */
     writeBoard([mkCard({ column: 'clarify', decisions: [confirmed()], comments: [openComment()] })], ALL_GATES)
     M.store.getCard('c1')
     const beforeBytes = boardBytes()
@@ -292,7 +292,7 @@ async function runScenario(scen) {
         ['building', true]
       ]
     )
-    assert('B3 缺口事实点名未解决一级评论', (r.gates?.[0]?.missing ?? []).some((s) => /未解决的一级评论/.test(s)), JSON.stringify(r.gates?.[0]?.missing))
+    assert('B3 缺口事实点名未解决的待处理评论', (r.gates?.[0]?.missing ?? []).some((s) => /待处理的一级评论未解决/.test(s)), JSON.stringify(r.gates?.[0]?.missing))
     eq('B4 maxReachable 指出只到 clarify（不自动跳列）', r.maxReachable, 'clarify')
     assert('B5 message 含逐门 ✓/✗ 与 maxReachable', /✗ clarified/.test(r.message ?? '') && /✓ planned/.test(r.message ?? '') && /maxReachable: clarify/.test(r.message ?? ''), r.message)
     eq('B6 拒绝时 board.json 零写入（字节级不变）', boardBytes() === beforeBytes, true)
@@ -453,7 +453,7 @@ async function runScenario(scen) {
     const c = diskCard('c1')
     eq('F2 列落盘到目标列（不自动降级）', c.column, 'planned')
     const forceComment = (c.comments ?? []).find((x) => x.systemNote === 'advance-force')
-    assert('F3 写了一条 advance-force 系统记录，列出缺口事实', !!forceComment && /强推记录/.test(forceComment.body) && /未解决的一级评论/.test(forceComment.body) && /confirmed 决策/.test(forceComment.body), JSON.stringify(forceComment ?? null))
+    assert('F3 写了一条 advance-force 系统记录，列出缺口事实', !!forceComment && /强推记录/.test(forceComment.body) && /待处理的一级评论未解决/.test(forceComment.body) && /confirmed 决策/.test(forceComment.body), JSON.stringify(forceComment ?? null))
     eq('F4 强推仍经过两列并各记一条里程碑', (c.milestones ?? []).map((m) => m.stage), ['clarify', 'plan'])
 
     const r2 = M.advanceMod.advanceCard('c2', 'planned', AI, { force: true })

@@ -2,7 +2,7 @@ import { BrowserWindow, ipcMain } from 'electron'
 import { boardCommentQueueState } from './board-comments-queue'
 import { readCommitFiles, resolveCommitRef } from './board-commits'
 import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-archive'
-import { addComment, removeComment, setCommentResolved } from './board-comment'
+import { addComment, removeComment, setCommentBlocking, setCommentResolved } from './board-comment'
 import { confirmBoardCorrection, listBoardCorrections } from './board-correction'
 import { addDecision, removeDecision, setDecisionRejectReason, setDecisionStage, setDecisionStatus } from './board-decision'
 import { ensureLoaded, getCard, isClosed, isDiscarded, listCards, setBoardWindow } from './board-store'
@@ -32,6 +32,7 @@ import {
   textChildShelved,
   textChildState,
   textCommentAdded,
+  textCommentBlocking,
   textCommentRemoved,
   textCommentResolved,
   textCommitAdded,
@@ -457,6 +458,25 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
         text: textCommentResolved(card, resolved),
         wake: false
       }))
+  )
+  /*
+   * 切换一条一级评论「待处理 / 记录」（#79）。**只有人能切**（`setCommentBlocking` 里 `requireHuman`）：
+   * 待处理会挡「待澄清 → 澄清确认」的门，是人对「这条我要处理」的承诺，AI 没有对应工具。
+   *
+   * 与 `set-comment-resolved` 同形（同一 `noticeAfter`、同样 `wake:false`、同一个返回类型），
+   * 界面拿到的拒绝原因与成功回执不需要两套处理。
+   */
+  ipcMain.handle(
+    'taskboard:set-comment-blocking',
+    (_e, cardId: string, commentId: string, blocking: boolean): BoardWriteResult<BoardCard> =>
+      noticeAfter(setCommentBlocking(cardId, commentId, blocking, BOARD_HUMAN_CALLER), (card) => {
+        /*
+         * 文案取**写回后卡里那条评论**的值，不用 IPC 入参：入参可能被归一化
+         * （`blocking === true`）或根本没落盘，用入参会让通知与界面上看到的相反。
+         */
+        const actual = card.comments.find((x) => x.id === commentId)?.blocking === true
+        return { text: textCommentBlocking(card, actual), wake: false }
+      })
   )
   ipcMain.handle(
     'taskboard:set-column',

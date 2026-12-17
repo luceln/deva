@@ -695,16 +695,40 @@ export const BOARD_REQ_CARDS = [
     dragged: false,
     createdAt: T0 - D * 6,
     updatedAt: T0 - H * 1,
-    comments: Array.from({ length: 28 }, (_, i) =>
-      fullReport(
-        i % 3 === 0
-          ? '`.deva/board/interview/tree.json` 里第 ' + (i + 1) + ' 条决策'
-          : i % 3 === 1
-            ? '`notes/implemented/` 里同主题的旧决策'
-            : '`redesign/BoardCardDetail.tsx` 的现有区块划分',
-        T0 - H * (40 + i)
-      )
-    ),
+    comments: [
+      ...Array.from({ length: 28 }, (_, i) =>
+        fullReport(
+          i % 3 === 0
+            ? '`.deva/board/interview/tree.json` 里第 ' + (i + 1) + ' 条决策'
+            : i % 3 === 1
+              ? '`notes/implemented/` 里同主题的旧决策'
+              : '`redesign/BoardCardDetail.tsx` 的现有区块划分',
+          T0 - H * (40 + i)
+        )
+      ),
+      /* 评论两态（#79）：上面 28 条都是 AI 写的已解决报告。
+         这里补两条**人写、未解决**的对照样例：
+         · `cm_91_blocking`：显式 `blocking: true` → 作者旁挂「待处理」徽标，操作行可「转为记录」；
+         · `cm_91_record`：显式 `blocking: false` → 记录型，不挂徽标，操作行可「标为待处理」。 */
+      {
+        id: 'cm_91_blocking',
+        authorId: 'user',
+        authorName: '本机用户',
+        createdAt: T0 - H * 2,
+        body: '澄清确认前先把这条的验收命令补上：现在还看不出怎么算跑通。',
+        resolved: false,
+        blocking: true
+      },
+      {
+        id: 'cm_91_record',
+        authorId: 'user',
+        authorName: '本机用户',
+        createdAt: T0 - H * 1.5,
+        body: '只是留个记录：这条的口径与闸门一致，不用再处理。',
+        resolved: false,
+        blocking: false
+      }
+    ],
     /* **8 条决策**（W1/W2 边界「很多」）：一条 superseded（验「已失效」）、
        一条 proposed（验未确认的区分与「确认」入口）、**两条 rejected**（一条带驳回理由、
        一条不带，见末尾两条），其余 confirmed。

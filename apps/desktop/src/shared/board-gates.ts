@@ -25,7 +25,7 @@ import type {
   BoardColumn,
   BoardTestGateReason
 } from './board-protocol'
-import { BOARD_COLUMN_ORDER, effectiveCardType } from './board-protocol'
+import { BOARD_COLUMN_ORDER, effectiveCardType, isBlockingComment } from './board-protocol'
 import { missingCoreRecords } from './board-record-gaps'
 
 /** 需要硬证据才能进入的三列；`clarify` 是起点，`cancel` 是旁路终点，都不设门。 */
@@ -45,22 +45,38 @@ function snippet(text: string, max = 36): string {
 /** 单道门的证据判定。 */
 export function evaluateGate(card: BoardCard, column: BoardColumn): BoardAdvanceGate {
   if (column === 'clarified') {
+    /*
+     * 只有「待处理」的一级评论会挡澄清门（见协议 `isBlockingComment`）：未解决的记录型评论
+     * （AI 汇报、人显式标成记录、老数据里的非 user）只是留痕，不该拦推进——但它们**没消失**。
+     * 所以通过时与拦下时都带同一句条数（`recordNote` 只在这里生成一次）：
+     *  - 通过时读的人别以为一条评论都没有；
+     *  - 拦下时用户看到「1 条待处理未解决」会以为只有这一条，需要知道另外那几条只是记录。
+     */
     const top = (card.comments ?? []).filter((c) => !c.parentId && !c.systemNote)
-    const open = top.filter((c) => c.resolved !== true)
+    const blocking = top.filter((c) => isBlockingComment(c))
+    const open = blocking.filter((c) => c.resolved !== true)
+    const openRecords = top.filter((c) => !isBlockingComment(c) && c.resolved !== true).length
+    const recordNote = openRecords > 0 ? `另有 ${openRecords} 条记录型评论未解决，不挡门` : ''
     if (open.length === 0) {
+      const base =
+        blocking.length > 0
+          ? `待处理的一级评论 ${blocking.length} 条全部已解决`
+          : '没有未解决的待处理评论'
       return {
         column,
         ok: true,
-        evidence: [top.length > 0 ? `一级评论 ${top.length} 条全部已解决` : '没有未解决的一级评论'],
+        evidence: recordNote ? [base, recordNote] : [base],
         missing: []
       }
     }
     const sample = open.slice(0, 3).map((c) => c.id).join('、')
+    const missing = [`还有 ${open.length} 条待处理的一级评论未解决（${sample}${open.length > 3 ? ' 等' : ''}）`]
+    if (recordNote) missing.push(recordNote)
     return {
       column,
       ok: false,
-      evidence: [`一级评论 ${top.length} 条，其中 ${open.length} 条未解决`],
-      missing: [`还有 ${open.length} 条未解决的一级评论（${sample}${open.length > 3 ? ' 等' : ''}）`]
+      evidence: recordNote ? [`待处理的一级评论 ${blocking.length} 条，其中 ${open.length} 条未解决`, recordNote] : [`待处理的一级评论 ${blocking.length} 条，其中 ${open.length} 条未解决`],
+      missing
     }
   }
 

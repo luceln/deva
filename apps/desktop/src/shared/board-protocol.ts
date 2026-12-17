@@ -500,6 +500,19 @@ export interface BoardComment {
   /** 界面可折叠「已处理」的评论。**只对一级评论有意义**（二级回复不参与解决状态）。 */
   resolved?: boolean
   /**
+   * 这条一级评论是否**待处理**：未解决的待处理评论会挡「待澄清 → 澄清确认」的推进门
+   * （`shared/board-gates.ts` 的 `evaluateGate('clarified')`）。`false` = 记录型（只留痕、不挡门）。
+   *
+   * ## 谁写、缺省怎么算
+   *
+   * 由主进程 `addComment` 落：人写的一级评论缺省 `true`（显式传 `false` 即记录型）；
+   * AI 写的一律 `false`；想升级成待处理由人在界面上切换（`setCommentBlocking`）。
+   * **二级回复不承载**：范围只在一级，二级即便被写上也按 `isBlockingComment` 忽略。
+   * **系统留痕恒 `false`**：带 `systemNote` 的评论永远不算待处理（`isBlockingComment` 直接排除）。
+   * 老数据没有这个字段 → 按 `authorId === 'user'` 推（见 `isBlockingComment`）。
+   */
+  blocking?: boolean
+  /**
    * 这条评论**被投递进唤醒队列**的时刻（epoch ms）。**内部字段，界面不读。**
    *
    * ## 为什么需要它
@@ -555,6 +568,26 @@ export interface BoardComment {
 
 /** 评论类型的合法取值（`BoardComment.kind`；主进程归一 / 校验用）。 */
 export const BOARD_COMMENT_KINDS: readonly NonNullable<BoardComment['kind']>[] = ['note', 'report', 'event'] as const
+
+/**
+ * 这条评论算不算**待处理**（挡「待澄清 → 澄清确认」的推进门）——门禁（`shared/board-gates.ts`）
+ * 与渲染层（徽标 / 切换按钮）共用这一份，不各写一份。
+ *
+ * 口径：
+ *  - **二级回复恒不算**（只认一级评论；`blocking` 不落在回复上）。
+ *  - **系统留痕恒不算**（`systemNote`：系统代笔的事件永远不该挡门，即便数据里被写成 `blocking: true`）。
+ *  - 显式 `blocking` 优先（`true` 待处理 / `false` 记录型）。
+ *  - 老数据缺这个字段 → 按作者推：`authorId === 'user'` 算待处理，其余（AI / 成员）算记录型。
+ *    那时还没有「待处理 / 记录」之分，人写的是要求、AI 写的是汇报，这个缺省正好对上。
+ */
+export function isBlockingComment(
+  c: Pick<BoardComment, 'parentId' | 'blocking' | 'authorId' | 'systemNote'>
+): boolean {
+  if (c.parentId) return false
+  if (c.systemNote) return false
+  if (typeof c.blocking === 'boolean') return c.blocking
+  return c.authorId === 'user'
+}
 
 /**
  * 一条决策留痕：**定了什么、否掉了什么、为什么**。
@@ -1455,6 +1488,13 @@ export interface BoardCommentInput {
    *  - AI 只接受 `report` / `event`，传 `note`（伪装成人话）会被拒（`invalid`）。
    */
   kind?: BoardComment['kind']
+  /**
+   * 一级评论是否算待处理（`BoardComment.blocking`）。**只对一级评论有效**，回复传了不落。
+   *
+   * 人写缺省 `true`（`false` = 记录型，不挡澄清门）；AI 写恒 `false`，且传了会被拒
+   * （`invalid`，「待处理只能由人升级」）。
+   */
+  blocking?: boolean
 }
 
 /**

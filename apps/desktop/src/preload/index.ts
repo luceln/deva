@@ -1326,6 +1326,19 @@ const api = {
       resolved: boolean
     ): Promise<BoardWriteResult<BoardCard>> =>
       ipcRenderer.invoke('taskboard:set-comment-resolved', cardId, commentId, resolved),
+    /**
+     * 切换一条一级评论「待处理 / 记录」（#79）。`blocking = true` 表示它挡
+     * 「待澄清 → 澄清确认」的门；`false` 是记录型（只留痕）。
+     *
+     * **只有人能切**（主进程 `setCommentBlocking` 走 `requireHuman`）：AI 写的评论恒为记录型，
+     * 要不要升级成待处理由人在界面上点。二级（回复）返回 `invalid`，不承载这个标记。
+     */
+    setCommentBlocking: (
+      cardId: string,
+      commentId: string,
+      blocking: boolean
+    ): Promise<BoardWriteResult<BoardCard>> =>
+      ipcRenderer.invoke('taskboard:set-comment-blocking', cardId, commentId, blocking),
     setColumn: (
       cardId: string,
       column: BoardColumn,

@@ -842,6 +842,8 @@ export function setColumnWithNote(
       createdAt: Date.now(),
       body,
       systemNote: 'rollback',
+      /* 系统留痕恒记录型（不挡澄清门），与 `addComment` 对 `systemNote` 的口径一致。 */
+      blocking: false,
       /* 退回依据是系统代笔的事件（与 `systemNote` 分工见协议 `BoardComment.kind`）：细类看
          `systemNote`（'rollback'），上位类别是 `event`。这里与 `addComment` 的推导口径一致。 */
       kind: 'event'

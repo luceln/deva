@@ -1058,12 +1058,20 @@ export function BoardPane({
    * 回复已解决的一级评论时，服务层会把那条 `resolved` 改回 `false`（「AI 可能标错，
    * 人要能在同一处继续说」），所以这里**只是重新拉一遍卡**，重开效果由数据驱动。
    */
-  async function addComment(cardId: string, body: string, parentId?: string): Promise<void> {
+  async function addComment(
+    cardId: string,
+    body: string,
+    parentId?: string,
+    blocking?: boolean
+  ): Promise<void> {
     const r = await boardApi().addComment(cardId, {
       authorId: userId,
       authorName: t('cf.localUser'),
       body,
-      ...(parentId ? { parentId } : {})
+      ...(parentId ? { parentId } : {}),
+      /* 只在人取消勾选「需要处理」时显式写 `false`；勾着不传，由服务层按「人写默认待处理」补齐。
+         回复（二级）不承载 blocking，也不传。 */
+      ...(blocking === false ? { blocking: false } : {})
     })
     if (applyWrite(r as { ok: boolean; card?: unknown; reason?: string; message?: string }, 'cf.board.confirmFailed')) {
       toast.show({ variant: 'success', message: t('cf.board.commentAdded') })
@@ -1074,6 +1082,17 @@ export function BoardPane({
   async function resolveComment(cardId: string, commentId: string, resolved: boolean): Promise<void> {
     const r = await boardApi().setCommentResolved(cardId, commentId, resolved)
     applyWrite(r as { ok: boolean; card?: unknown; reason?: string; message?: string }, 'cf.board.confirmFailed')
+  }
+
+  /**
+   * 切换一条一级评论「待处理 / 记录」（挡不挡「待澄清 → 澄清确认」的门）。
+   * 走 `applyWriteAsync`：成功 `reload()` 用返回的卡刷新；失败（含通道抛异常）保留原值并提示。
+   */
+  async function setCommentBlocking(cardId: string, commentId: string, blocking: boolean): Promise<void> {
+    await applyWriteAsync(
+      () => boardApi().setCommentBlocking(cardId, commentId, blocking),
+      'cf.board.confirmFailed'
+    )
   }
 
   /**
@@ -1616,8 +1635,11 @@ export function BoardPane({
                     ? fill(t('cf.board.categoryBackToDetail'), { seq: String(openCategory.seq) })
                     : undefined
           }
-          onAddComment={(body, parentId) => addComment(card.id, body, parentId)}
+          onAddComment={(body, parentId, blocking) => addComment(card.id, body, parentId, blocking)}
           onResolveComment={(commentId, resolved) => resolveComment(card.id, commentId, resolved)}
+          onSetBlockingComment={(commentId, blocking) =>
+            setCommentBlocking(card.id, commentId, blocking)
+          }
           onDeleteComment={(commentId) => removeComment(writeDeps, card.id, commentId)}
           onSaveDetail={(patch) => saveDetail(card.id, patch)}
           /*

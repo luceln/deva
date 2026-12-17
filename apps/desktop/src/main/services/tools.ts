@@ -92,7 +92,14 @@ import { findDuplicateCard } from './board-dup'
 import { getSession } from './chat-store'
 import { enqueueNotice } from './background-tasks'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
-import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, closeoutItems, effectiveCardType, type BoardProject } from '../../shared/board-protocol'
+import {
+  BOARD_COLUMN_LABEL,
+  BOARD_COLUMN_ORDER,
+  closeoutItems,
+  effectiveCardType,
+  isBlockingComment,
+  type BoardProject
+} from '../../shared/board-protocol'
 import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
 import type { ChatModelConfig, ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
@@ -623,9 +630,13 @@ const fullToolSpecs: ToolSpec[] = [
       '写进对应的提交 sha、跑过的命令与它的输出结论（`PASS 12 / FAIL 0` 这种）。这是**建议不是硬要求**——' +
       '补充说明型的评论不必带，别为了凑证据编一段。\n\n' +
       '**正文不要求固定段落标题**：按内容需要写标题，没必要时一段话说完；不套模板、不为了「看起来完整」补小节。\n\n' +
+      '**你写的评论是「记录型」，不挡澄清门**（协议上 `blocking: false`）：它留痕用，不会把卡锁在「待澄清」。' +
+      '「待处理」只有人能在界面上标——需要人处理的事，把结论说清楚，由人去升级。' +
+      '`blocking` 参数保留只为把「AI 不能自封待处理」这句话说给调用方：**传任何值都会被服务层拒**（`invalid`），省略即可。' +
+      '**进度回刷用 `board_milestone`**，不要把进度播报写成一级评论（列与里程碑已经回答了「到哪一步」）。\n\n' +
       '**回复并关闭某条评论（最常用）**：传 `parentId` = 那条评论的 id，同时用 `commits` 带上这次改动对应的提交。' +
       '一次调用做完三件事：写回复 → 挂提交 → 把被回复那条标为已解决。' +
-      '这就是「读取未解决评论 → 按内容修改 → 提交 commit → 回复并 resolve」的完整闭环。\n' +
+      '这就是「读取待处理（blocking）评论 → 按内容修改 → 提交 commit → 回复并 resolve」的完整闭环。\n' +
       ' - 若 `parentId` 指向的本身是回复，会自动挂到它的一级评论上（最多两层）；\n' +
       ' - **提交挂失败不会让回复失败**：找不到的 sha 会被跳过并在回执里点名，回复与被回复那条的解决状态照常；\n' +
       ' - 只改代码、没什么可说时，用 `board_resolve` 单独标记即可。\n\n' +
@@ -641,6 +652,12 @@ const fullToolSpecs: ToolSpec[] = [
           description:
             '回复哪条评论（那条评论的 id，从 `board_get` 的「- id：」取）。省略 = 对整张卡的一级评论；' +
             '给出 = 回复它并自动把它标为已解决。'
+        },
+        blocking: {
+          type: 'boolean',
+          description:
+            '**不要传**。AI 写的评论恒为记录型（`false`），待处理只能由人在界面上升级；' +
+            '传任何值都会得到服务层的 `invalid`（「待处理只能由人升级」）。'
         },
         commits: {
           type: 'array',
@@ -664,8 +681,9 @@ const fullToolSpecs: ToolSpec[] = [
     name: 'board_resolve',
     description:
       '把某条**一级评论**标为已解决（不写回复时用）。用于「我改完了，没什么可说」的场景。' +
-      '**只能标一级评论**：回复（二级）不承载解决状态。**不能标你自己刚写的评论**（那没有意义）。' +
-      '标错要撤回，请让用户在界面上点，AI 没有「取消已解决」的工具。',
+      '**只能标一级评论**：回复（二级）不承载解决状态。' +
+      '**AI 既能关自己写的、也能关别人写的**（#79 起：评论不再是待办，只有 blocking 才挡澄清门，' +
+      '作者关自己的记录不越权）。标错要撤回，请让用户在界面上点，AI 没有「取消已解决」的工具。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2131,8 +2149,8 @@ function errorSummary(e: unknown): string {
  *
  * ## `id` 与 `name` 用两个字段（别合并）
  *
- * `id` 恒为 `personaId`：它是身份标识，`aiMayResolveComment` 的「自己写的」判定、
- * 认领归属、按作者归组都按它比。拿名字当 id 会让这些判定在改名后全部失配。
+ * `id` 恒为 `personaId`：它是身份标识，评论的 `authorId`、认领归属、按作者归组都按它比。
+ * 拿名字当 id 会让这些判定在改名后全部失配。
  *
  * `name` 优先取 `ctx.personaName`（角色显示名，如「Deva」）；没有才回落到 `personaId`。
  * 早先这里直接用了 `personaId`，于是 AI 写的评论在界面上署名成 `general`——
@@ -2717,13 +2735,17 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
    *
    * 层级怎么标：一级不标；二级标 `↳ 回复 \`父id前8\`` —— 让 AI 一眼看出
    * 「这条是回复别人说的」，而不是把它当成又一条独立意见去处理。
+   *
+   * #79：一级评论还要标出**待处理**（`blocking` 且未解决）——门禁只数这一种，
+   * AI 要据此判断「哪几条在等我处理」，不能靠猜；记录型（留痕）不标，避免它逐条回复。
    */
   for (const cm of comments) {
     const level = cm.parentId ? `↳ 回复 \`${cm.parentId.slice(0, 8)}\`` : ''
+    const blocking = !cm.parentId && !cm.systemNote && isBlockingComment(cm) && cm.resolved !== true
     lines.push(
       '',
       `### ${cm.authorName} · ${new Date(cm.createdAt).toLocaleString()}` +
-        `${cm.systemNote ? '（系统留痕）' : ''}${cm.resolved === true ? '（已解决）' : ''}`,
+        `${cm.systemNote ? '（系统留痕）' : ''}${cm.resolved === true ? '（已解决）' : ''}${blocking ? '（待处理）' : ''}`,
       `- id：\`${cm.id}\`${level ? `　${level}` : ''}`
     )
     lines.push(cm.body || '（空）')
@@ -3219,7 +3241,7 @@ async function runBoardDecisions(a: Record<string, unknown>, ctx: ToolContext): 
  * **加参数时必须同步这里**，否则新参数会被当成「未识别」在回执里被点名——
  * 而模型看到「未识别的参数：parentId」会以为这个功能不存在。
  */
-const COMMENT_PARAMS = ['cardId', 'body', 'parentId', 'commits', 'target'] as const
+const COMMENT_PARAMS = ['cardId', 'body', 'parentId', 'commits', 'target', 'blocking'] as const
 
 /** `board_resolve` 的已声明参数名（同上，加参数时必须同步）。 */
 const RESOLVE_PARAMS = ['cardId', 'commentId', 'note', 'target'] as const
@@ -3273,7 +3295,9 @@ function readReplyCommits(v: unknown): { commits: ReplyCommitArg[]; bad: number 
  *    传了也不报错，回执说明被忽略。
  *  - `parentId` 指向不存在 / 别的卡的评论 → 服务层拒（`invalid`），原话带出来。
  *  - 回复的对象若本身是二级，服务层会自动挂到一级父上；自动 resolve 的目标就是那条一级父。
- *  - AI resolve 自己写的评论：服务层会拒（收窄后：只有「被人回复过」才允许）。这里不预判。
+ *  - AI resolve 自己写的评论：服务层现在放行（#79 起与关别人的同一规则），这里不预判。
+ *  - **AI 写的评论是记录型**（`blocking: false`），不挡「待澄清 → 澄清确认」的门；
+ *    入参不接受 `blocking`（待处理只能由人在界面上升级）。
  *
  * ## 回执为什么是两句
  *
@@ -3298,6 +3322,12 @@ async function runBoardComment(a: Record<string, unknown>, ctx: ToolContext): Pr
     authorId: caller.id,
     authorName: caller.name,
     body,
+    /*
+     * #79：`blocking` 原样转给服务层，让它用自己的原话拒掉（「待处理只能由人升级」）。
+     * 不在这里静默丢弃：丢掉的话模型会看到「未识别的参数已忽略」，以为只是没生效，
+     * 而真正的原因是它没有被允许这么做。
+     */
+    ...(a.blocking !== undefined ? { blocking: a.blocking === true } : {}),
     ...(parentId ? { parentId } : {})
   }, caller, claimOf(ctx))
   if (!r.ok) return boardFailure(r)
@@ -3374,8 +3404,8 @@ async function runBoardComment(a: Record<string, unknown>, ctx: ToolContext): Pr
 /**
  * `board_resolve`：只标记、不回复。
  *
- * 为什么不在这里校验「不能 resolve 自己的」：服务层 `setCommentResolved` 已经判了，
- * 工具层再判一次就是两份规则。这里只把拒绝翻成模型能照做的话。
+ * 权限判定只有服务层 `setCommentResolved` 一处（#79 起人与 AI 都能关任意评论，
+ * 包括自己写的记录评论），这里不重复判，只把服务层的拒绝翻成模型能照做的话。
  */
 async function runBoardResolve(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
@@ -3390,13 +3420,6 @@ async function runBoardResolve(a: Record<string, unknown>, ctx: ToolContext): Pr
   const caller = aiCaller(ctx)
   const r = setCommentResolved(cardId, commentId, true, caller)
   if (!r.ok) {
-    if (r.reason === 'forbidden') {
-      return {
-        content: `${r.message ?? ''}\n\n这条评论如果是你自己写的，改用 \`board_comment\`（带 parentId）回复它——回复会把它标为已解决，但你不能直接标记自己的。${extraNote}`,
-        summary: '被权限黑名单拒绝',
-        isError: true
-      }
-    }
     if (r.reason === 'invalid') {
       return {
         content: `${r.message ?? ''}\n\n要标记的是它所属的一级评论：先用 board_get 找到 parentId 指向的那条。${extraNote}`,

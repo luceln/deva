@@ -48,6 +48,7 @@ import { TriangleAlert, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill, SortSeg } from './shell-common'
 import { commentHasEvidence, relativeTime } from './board-shared'
+import { isBlockingComment } from '../../../shared/board-protocol'
 import type { BoardComment } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
 import { RichText } from './RichText'
@@ -60,6 +61,7 @@ export function BoardCommentThread({
   onDraftChange,
   onSubmit,
   onResolve,
+  onSetBlocking,
   onReply,
   onDelete,
   editing,
@@ -74,9 +76,18 @@ export function BoardCommentThread({
   comments: BoardComment[]
   draft: string
   onDraftChange: (md: string) => void
-  onSubmit: () => void
+  /**
+   * 提交新的一级评论。`blocking` 来自输入区那个复选（默认 `true` = 需要处理、挡澄清门）；
+   * 回复（二级）不走这里，也不承载 blocking。
+   */
+  onSubmit: (blocking: boolean) => void
   /** 标记一级评论已解决 / 取消已解决。 */
   onResolve: (commentId: string, resolved: boolean) => void
+  /**
+   * 切换一级评论「待处理 / 记录」。`blocking = true` 表示它挡「待澄清 → 澄清确认」的门。
+   * 不传就不渲染这个切换项（预览 / 只读场景）。
+   */
+  onSetBlocking?: (commentId: string, blocking: boolean) => void
   /** 回复某条评论（二级）。`parentId` 可能是二级的 id，服务层会挂到它的一级父。 */
   onReply: (parentId: string, body: string) => Promise<void>
   /**
@@ -112,13 +123,28 @@ export function BoardCommentThread({
     () => (newestFirst ? [...threads].reverse() : threads),
     [threads, newestFirst]
   )
-  const unresolved = comments.filter((c) => !c.parentId && !c.resolved).length
+  /* 计数口径：**只有一个数字来源**，且写成一句话，不写裸数字。
+     统计的是「待处理」的一级评论（`isBlockingComment` 且未解决），不是所有未解决：
+     记录型未解决（AI 汇报、显式标成记录）不挡澄清门，算进来会出现卡头说 N 条、门禁说没有待处理的对照。
+     边界一：没有待处理的 → 走 sideCommentsDone，不留孤零零的数字。
+     边界二：一条评论都没有 → 只写「评论」二字，下方给空态。 */
+  const unresolved = comments.filter(
+    (c) => !c.parentId && !c.systemNote && c.resolved !== true && isBlockingComment(c)
+  ).length
 
   /* 哪些已解决的一级评论被点开了（默认全折叠）。 */
   const [opened, setOpened] = useState<Set<string>>(() => new Set())
   /* 哪条正在回复（一次只开一个，避免一排输入框）。 */
   const [replyingTo, setReplyingTo] = useState<string | null>(null)
   const [replyDraft, setReplyDraft] = useState('')
+  /*
+   * 新评论「需要处理」的复选，**默认勾上**。
+   *
+   * 默认值来自协议缺省：人写的一级评论算 blocking（挡「待澄清 → 澄清确认」的门），
+   * 纯记录型的才需要人主动取消勾选。反过来（默认不挡）会让门形同虚设——
+   * 人会忘记勾，而澄清确认正是最需要「这条到底处理完没有」的地方。
+   */
+  const [needsAction, setNeedsAction] = useState(true)
 
   function toggleOpen(id: string): void {
     setOpened((prev) => {
@@ -204,8 +230,8 @@ export function BoardCommentThread({
   return (
     <>
       <div className="bd__dsechd bd__dsechd--row">
-        {/* 计数口径：**只有一个数字来源**，且写成一句话，不写裸数字。
-            边界一：全部解决后 → 走 sideCommentsDone，不留孤零零的未解决数。
+        {/* 计数口径见上方 `unresolved`（只数待处理的一级评论）。
+            边界一：没有待处理的 → 走 sideCommentsDone，不留孤零零的数字。
             边界二：一条评论都没有 → 只写「评论」二字，下方给空态。 */}
         <span>
           {comments.length > 0
@@ -264,10 +290,21 @@ export function BoardCommentThread({
                     className="bd__commentedit"
                     placeholder={t('cf.board.commentPlaceholder')}
                     onChange={onDraftChange}
-                    onSubmit={onSubmit}
+                    onSubmit={() => onSubmit(needsAction)}
                     autoFocus
                   />
                   <div className="bd__composerft">
+                    {/* 「需要处理」只属于**人写的一级评论**：AI 评论走服务层自写（不走这个输入框），
+                        回复（二级）不承载 blocking，所以这个复选只出现在这块人用输入区里。 */}
+                    <label className="bd__cblockingpick">
+                      <input
+                        type="checkbox"
+                        name="commentNeedsAction"
+                        checked={needsAction}
+                        onChange={(e) => setNeedsAction(e.target.checked)}
+                      />
+                      {t('cf.board.commentNeedsAction')}
+                    </label>
                     <button
                       className="btn btn--sm btn--ghost"
                       type="button"
@@ -275,7 +312,11 @@ export function BoardCommentThread({
                     >
                       {t('cf.board.cancel')}
                     </button>
-                    <button className="btn btn--sm btn--primary" type="button" onClick={onSubmit}>
+                    <button
+                      className="btn btn--sm btn--primary"
+                      type="button"
+                      onClick={() => onSubmit(needsAction)}
+                    >
                       {t('cf.board.commentSubmit')}
                     </button>
                   </div>
@@ -305,7 +346,12 @@ export function BoardCommentThread({
               <button
                 className="bd__fieldshell bd__cplaceholder"
                 type="button"
-                onClick={() => onEditingChange(true)}
+                /* 每次展开都是「写一条新评论」，复选回到默认勾选。不复位的话，上一条选了
+                   「只留记录」会静默粘到下一条，而默认值恰恰是协议里人写评论的语义。 */
+                onClick={() => {
+                  setNeedsAction(true)
+                  onEditingChange(true)
+                }}
               >
                 <span className="bd__cph">{t('cf.board.commentPlaceholder')}</span>
               </button>
@@ -343,6 +389,10 @@ export function BoardCommentThread({
                 resolved={root.resolved === true}
                 resolvedLabel={t('cf.board.commentResolved')}
                 aiLabel={t('cf.board.commentAi')}
+                /* 待处理标记：**一级评论**才判（二级回复不承载 blocking），
+                   已解决时组件内部不画。缺省判断（老数据按作者）统一走 shared，不在这里重写。 */
+                blocking={isBlockingComment(root)}
+                blockingLabel={t('cf.board.commentBlockingTag')}
                 badge={
                   root.systemNote === 'advance-force'
                     ? t('cf.board.advanceForceNoteTitle')
@@ -395,6 +445,21 @@ export function BoardCommentThread({
                           onClick={() => void resolveAnchored(root.id, true)}
                         >
                           {t('cf.board.commentResolve')}
+                        </button>
+                      )}
+                      {/* 「待处理 / 记录」切换：与「标已解决 / 重新打开」同一带，人可改一条一级评论
+                          挡不挡澄清门。当前值走 `isBlockingComment`（带旧数据缺省），不在这里另判。
+                          **只在还没解决、且不是系统留痕的一级评论上给**：已解决的评论点了徽标也不出现，
+                          系统留痕（`systemNote`）永远不挡门——给它们留这个按钮，等于承诺一件不会发生的事。 */}
+                      {onSetBlocking && !root.resolved && !root.systemNote && (
+                        <button
+                          className="btn btn--sm btn--ghost bd__cact"
+                          type="button"
+                          onClick={() => onSetBlocking(root.id, !isBlockingComment(root))}
+                        >
+                          {isBlockingComment(root)
+                            ? t('cf.board.commentBlockingClear')
+                            : t('cf.board.commentBlockingSet')}
                         </button>
                       )}
                       <button
