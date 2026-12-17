@@ -27,7 +27,7 @@ Deva 看板把需求与 Bug 的质量阶段、归类关系和决策、提交、�
 - 工作项四阶段顺序来自 `BOARD_COLUMN_ORDER`：`clarify`、`clarified`、`planned`、`building`。
 - `cancel` 是旁路终点，不是工作阶段，不是回收站；取消入口独立呈现并保留重新打开语义。
 - `cardType: 'category' | 'item'` 在创建时确定。归类不是需求，不占工作列，不拥有工作项状态、优先级、负责人、停滞、功能点、验收或结项语义。
-- 归类进度只读 `categoryProgress()` 派生，整体进度不随工作项搜索或筛选结果改变，不自动写入 `closedAt`，不得称为归类结项。无子卡显示「未拆解」。
+- 归类进度只读 `categoryProgress()` 派生，整体进度不随工作项搜索或筛选结果改变，不自动写入 `closedAt`，不得称为归类结项。无工作项显示「未拆解」。
 - 功能点是工作项内部清单，真值仍为 `card.features`。保留稳定 `id` 和逐条 `todo`、`done`、`dropped` 状态，`dropped` 必须先恢复后才能完成；本轮只改变前端组合，不迁移存储格式。
 - 决策、提交、验收、动态、评论和结项质量门继续保留。结项仍由既有会话与质量门语义负责，界面不伪造通过结果。
 - 第一阶段只改 `apps/desktop/src/renderer/` 内前端与 `dev-mock`，不改 `main`、`preload`、`shared`、协议、真实数据或存储格式，不新增依赖。

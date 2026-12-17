@@ -18,7 +18,7 @@
 
 | # | 规则 | 依据 |
 | --- | --- | --- |
-| R1 | **身份键只有对象 id**：`card:<id>` / `session:<id>`（与现有 `OverviewWait.key` 同构）。标题、内容相近不算同一对象；父子卡不同 id 不算；认领关系（`claims`）不算身份键，不自动合并 | GitHub「通知按 thread 返回」、Android「同实体优先更新已有通知」；推断：认领是弱关联，按它合会过度合并 |
+| R1 | **身份键只有对象 id**：`card:<id>` / `session:<id>`（与现有 `OverviewWait.key` 同构）。标题、内容相近不算同一对象；归类与其下工作项不同 id 不算；认领关系（`claims`）不算身份键，不自动合并 | GitHub「通知按 thread 返回」、Android「同实体优先更新已有通知」；推断：认领是弱关联，按它合会过度合并 |
 | R2 | **共享身份键的事项用并查集合成一条**（传递闭包）。不是「只删重复引用、留两行」，避免两行说同一件事、状态互相矛盾 | GitHub 一个 thread 一条通知；Quire「同一 task 的一串活动折叠成一行」；Asana 论坛把同一任务重复出现当缺陷 |
 | R3 | **状态取最紧急，按固定优先级**：`wait > active > done`；`wait` 内部沿用 `pendingKind` 的 `ask > plan > mount > dispatch`，再 `clarify` / `pending`。不按「最近活动」决定状态 | GitHub「多 reason 只显示一个 label，按固定优先级，不按最近活动」；本仓 `shared/items-overview.ts` 已有 `pendingKind` 优先级、`items-overview.ts:297` 已有「会话在前、clarify 卡在后」 |
 | R4 | **原因全部保留**：合并后保留去重后的全部原因（`reasons: string[]`，必有字段 + 显式空数组，不用可选字段）；界面显示最紧急的一个，展开可见其余 | GitHub 多 reason 仍可按 reason 过滤；GitLab grouped view 保留子项与计数；`shared/AGENTS.md`「可选字段就是放宽契约」 |
