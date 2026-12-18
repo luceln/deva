@@ -53,3 +53,11 @@ export function findActive(): null {
 export function hasKey(): boolean {
   return true
 }
+
+/** 与真实 store 的 enabledLlmGroups 同规则：已启用对话服务商 × 已启用模型、去空组。 */
+export function enabledLlmGroups(providers: typeof state.providers): { p: (typeof providers)[number]; models: (typeof providers)[number]['models'] }[] {
+  return providers
+    .filter((p) => p.enabled && (p.purpose ?? 'llm') === 'llm')
+    .map((p) => ({ p, models: p.models.filter((m) => m.enabled) }))
+    .filter((g) => g.models.length > 0)
+}

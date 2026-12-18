@@ -8,3 +8,9 @@ export function hasUsableModel() {
 export function findActive() {
   return null
 }
+export function enabledLlmGroups(providers = []) {
+  return providers
+    .filter((p) => p.enabled && (p.purpose ?? 'llm') === 'llm')
+    .map((p) => ({ p, models: p.models.filter((m) => m.enabled) }))
+    .filter((g) => g.models.length > 0)
+}

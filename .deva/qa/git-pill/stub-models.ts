@@ -13,3 +13,8 @@ export function useModels(): {
 export function findActive(): null {
   return null
 }
+
+/** 与真实 store 同规则；本用例固定空服务商表，直接返回空分组。 */
+export function enabledLlmGroups(): { p: never; models: never[] }[] {
+  return []
+}
