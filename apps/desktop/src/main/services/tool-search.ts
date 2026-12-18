@@ -25,6 +25,30 @@ interface DeferredTool {
 
 const deferred = new Map<string, DeferredTool>()
 
+/**
+ * 常驻工具的完整定义与补充说明（#91）：这些工具**不**进 `deferred`——工具表里就是完整定义，
+ * 不经 `tool_search`、也不走「没查用法就调用」的拦截；登记在这里只为两件事：
+ *
+ *  1. `toolUsage(name)` 对它们照样返回完整用法（判据 / `tool_search` 兜底读的是同一份文本）；
+ *  2. `guide`（如看板的 `BOARD_GUIDE`）由 `residentGuidePart` 随消息下发**一次**——常驻工具
+ *     共享同一段跨工具约定，不能塞进每个工具的描述里各占一份（20 × 4.6k 字符）。
+ */
+interface ResidentUsage {
+  spec: ToolSpec
+  guideKey?: string
+  guide?: string
+}
+
+const resident = new Map<string, ResidentUsage>()
+/** 补充说明的注册表：同一个 guideKey 只下发一次（多个工具共享一段约定时按 key 合并）。 */
+const residentGuides = new Map<string, string>()
+
+/** 登记一个常驻工具的用法（工具表里已是完整定义，这里只补 `toolUsage` 与可选的共享补充说明）。 */
+export function registerResidentUsage(spec: ToolSpec, guide?: string, guideKey?: string): void {
+  resident.set(spec.name, { spec, guide, guideKey })
+  if (guide && guideKey) residentGuides.set(guideKey, guide)
+}
+
 const LOOKUP_HINT = '调用前先用 tool_search 查看用法。'
 
 /** 参数骨架：去掉各层说明文字，只留结构。properties 下的键是参数名（可能就叫 description），原样保留。 */
@@ -82,15 +106,48 @@ function paramLines(schema: unknown, indent: string): string[] {
   return lines
 }
 
-/** 完整用法：原完整描述 + 各参数的含义 + 补充说明。不是按需加载的工具返回 null。 */
+/**
+ * 完整用法：原完整描述 + 各参数的含义 + 补充说明。既不是按需加载工具、也不是登记过的常驻工具时
+ * 返回 null（常驻的只在 `registerResidentUsage` 登记过的才给——其余工具表里已有定义，无需再拼）。
+ */
 export function toolUsage(name: string): string | null {
-  const d = deferred.get(name)
+  const r = resident.get(name)
+  const d: { spec: ToolSpec; guide?: string } | undefined = r ?? deferred.get(name)
   if (!d) return null
   const lines = [`【${name} 用法】`, d.spec.description]
   const params = paramLines(d.spec.inputSchema, '')
   if (params.length) lines.push('参数：', ...params)
   if (d.guide) lines.push('补充说明：', d.guide)
   return lines.join('\n')
+}
+
+/** 常驻工具名（按需加载以外的登记项）：判据与工具搜索兜底用。 */
+export function residentToolNames(): string[] {
+  return [...resident.keys()]
+}
+
+/**
+ * 常驻工具的补充说明（#91）：`BOARD_GUIDE` 这类「多个常驻工具共享的跨工具约定」，随消息下发一次。
+ *
+ * 为什么不写进工具描述：20 个 board_* 共享同一段 4.6k 字符的说明，写进去就是 20 份。
+ * 为什么不写进系统提示：系统提示是静态段，工具描述 / 说明的投放机制已在此（`attachListing` +
+ * `guideRecord`），压缩 / 删轮把先前的块抹掉后下一次请求自然补发，不必另做失效同步。
+ * 已告知的 key 从历史折叠（`guidesAnnounced`），与 `usageListingPart` 同一口径。
+ */
+export function residentGuidePart(history: Message[], offered: Set<string>): TextPart | null {
+  const known = guidesAnnounced(history)
+  const fresh = [...residentGuides.entries()]
+    .filter(([key, text]) => {
+      if (!text || known.has(key)) return false
+      return [...resident.values()].some((r) => r.guideKey === key && offered.has(r.spec.name))
+    })
+    .map(([key, text]) => ({ key, text }))
+  if (!fresh.length) return null
+  return {
+    type: 'text',
+    text: [...fresh.map((e) => e.text), '（以上约定由系统自动附带，不是用户发来的消息。）'].join('\n\n'),
+    listing: guideRecord(fresh)
+  }
 }
 
 /** names：可查看用法的工具名，缺省为全部按需加载的工具（工具表定稿后由 fitToolSearch 收窄成本表实际有的）。 */

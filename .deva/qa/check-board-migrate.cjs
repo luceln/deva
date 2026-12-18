@@ -237,12 +237,16 @@ async function main() {
   const specAssign = toolSpecs.find((t) => t.name === 'board_assign_child')
   check(
     'S3',
-    '工具表里有两条新工具且走按需加载（描述带「先用 tool_search 查看用法」）',
-    !!specType && !!specAssign && specType.description.includes('tool_search') && specAssign.description.includes('tool_search'),
-    [specType && specType.description, specAssign && specAssign.description]
+    '工具表里有两条新工具且**常驻**（#91：完整定义在工具表里，描述不再让先去 tool_search）',
+    !!specType &&
+      !!specAssign &&
+      !specType.description.includes('tool_search') &&
+      !specAssign.description.includes('tool_search') &&
+      specType.description.length > 150,
+    [specType && specType.description.slice(0, 80), specAssign && specAssign.description.slice(0, 80)]
   )
   const searchEnum = buildToolSearchTool().inputSchema.properties.names.items.enum
-  check('S4', 'tool_search 的 names 枚举包含两条新工具', searchEnum.includes('board_set_card_type') && searchEnum.includes('board_assign_child'), searchEnum)
+  check('S4', 'tool_search 的 names 枚举不含常驻的看板工具（#91）', !searchEnum.includes('board_set_card_type') && !searchEnum.includes('board_assign_child'), searchEnum)
 
   /* ── 旧模型样例数据（一张盘只读一次；全部用例共用）── */
   writeHome([

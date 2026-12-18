@@ -31,7 +31,6 @@ import {
   cache,
   canResolveCommit,
   milestoneReminders,
-  BOARD_BRIEF,
   BOARD_GUIDE,
   aggregateParentAction,
   assignChild,
@@ -105,7 +104,7 @@ import {
 import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
 import type { ChatModelConfig, ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
-import { deferTool } from './tool-search'
+import { deferTool, registerResidentUsage } from './tool-search'
 import { OFFICE_EXT, officeText } from './office-text'
 
 /**
@@ -568,13 +567,25 @@ const fullToolSpecs: ToolSpec[] = [
       '取一张卡的全部内容：标题、描述、列、优先级、标签、决策（含结论 / 被否方案 / 理由）、评论、关联提交。' +
       '开工前先调它把现状看清楚——尤其要看 decisions，里面写着以前定过什么、否掉了什么。\n\n' +
       '**用 `seq` 查时必须同时给 `project`**：序号全局唯一，但索引时要指定项目上下文来定位这张卡' +
-      '（同一个 `#7` 只属于一个项目）。用 `cardId` 查不受影响（id 全局唯一）。',
+      '（同一个 `#7` 只属于一个项目）。用 `cardId` 查不受影响（id 全局唯一）。\n\n' +
+      '**卡很长时用 `fields` 只取要看的段**（如只 `["decisions","desc"]`）：省 token，也不容易把关键段落读丢。' +
+      '省略 `fields` 就是全部段，与以往一致。',
     inputSchema: {
       type: 'object',
       properties: {
         cardId: { type: 'string', description: '卡的 id（board_list / board_search 返回的 id）。' },
         seq: { type: 'integer', description: '用序号查（如 7 表示 7 号卡）。**必须同时给 project**。' },
-        project: { type: 'string', description: '项目 id。用 seq 查时必填；用 cardId 查时可省略。' }
+        project: { type: 'string', description: '项目 id。用 seq 查时必填；用 cardId 查时可省略。' },
+        fields: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: ['desc', 'features', 'closeout', 'decisions', 'commits', 'comments', 'gaps', 'blocks']
+          },
+          description:
+            '只输出这些段（省 token）：desc 描述、features 功能点、closeout 结项结论、decisions 决策、' +
+            'commits 关联提交、comments 评论、gaps 留痕缺口、blocks 各区块状态。省略则输出全部段。'
+        }
       }
     }
   },
@@ -1177,44 +1188,33 @@ const DEFERRED: Record<string, { brief: string; guide?: string }> = {
   },
   create_mcp: { brief: '把一个 MCP 服务接入 Deva：写入配置并启用。仅在用户明确想接入某个 MCP 服务时使用。' },
 
-  /* ── 看板（20 个；board_update 目前不在按需加载表里）──
-   * 与 browser 同一套做法：工具表里只放一句话 + 参数骨架，完整定义与 `BOARD_GUIDE` 由 tool_search
-   * 在第一次调用前给出（没查就调用会被拦下并附上用法）。理由见 `board.ts` 的 `BOARD_BRIEF` 注释：
-   * 全量展开约 8k 字符、每轮都占着提示前缀；收进按需加载后工具表只占骨架。
+  /*
+   * **看板工具不在这里**（#91）：20 个 board_* 一律常驻，工具表里给完整定义。
    *
-   * 为什么全都 defer 而不用「只对长描述的几个 defer」：`tool_search` 一次可查多个，
-   * 模型看到任何一个 board_* 上没写完整用法就会先查一次，查一次就拿到全部——留一半常驻会让
-   * 「哪些查过、哪些没查」变成记不清的状态，且常驻那几个仍撑大工具表。 */
-  board_list: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_projects: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_get: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_search: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_decisions: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_comment: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_resolve: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_link_commit: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_move: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_propose_decision: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  /* 只想提议、不写盘的建卡入口（M2）：与 board_create 成对，模型看到两个名字才知道该选哪个。 */
-  board_propose_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  /* 结项提议（不写盘，会话内出结项卡）：与 board_move 等同一套按需加载。 */
-  board_propose_closeout: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_verify: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_child_state: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_milestone: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_propose_correction: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_create: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  /* #40 已有看板迁移：改卡类型 / 设清归属，与其它 board_* 同走按需加载。 */
-  board_set_card_type: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  board_assign_child: { brief: BOARD_BRIEF, guide: BOARD_GUIDE },
-  /* #58 测试门：设置 / 清空卡上的测试命令。 */
-  board_set_test_command: { brief: BOARD_BRIEF, guide: BOARD_GUIDE }
+   * 为什么不再按需加载：全量展开约 2.6 万字符（约 7k tokens），比 Anthropic 给出的按需加载门槛
+   * （定义总量 >10K tokens 才划算）低一档；而每次新会话第一次调看板工具都要先 tool_search，
+   * 白亏一次往返——模型因此宁愿用 `node -e readFileSync('board.json')` 绕过工具（#91 的起因）。
+   * 跨工具的 `BOARD_GUIDE` 改由 `registerResidentUsage` 登记、随消息下发一次（见 `tool-search.ts`
+   * 的 `residentGuidePart`），既不丢、也不在 20 个工具里各占一份。
+   *
+   * `board_update` 一直在常驻表里，不受影响。
+   */
 }
 
 export const toolSpecs: ToolSpec[] = fullToolSpecs.map((t) => {
   const d = DEFERRED[t.name]
   return d ? deferTool(t, d.brief, d.guide) : t
 })
+
+/*
+ * #91：看板工具常驻，但它们共享的那段跨工具约定（`BOARD_GUIDE`）不能塞进 20 个工具描述里各一份。
+ * 登记成「常驻工具的补充说明」：工具表只带各工具自己的定义，`BOARD_GUIDE` 由 `residentGuidePart`
+ * 随消息下发一次（压缩 / 删轮抹掉后自动补发，机制同技能清单，见 `listing.ts`）。
+ * 同时 `toolUsage` 对常驻工具也返回完整用法——`tool_search` 与判据读的是同一份文本。
+ */
+for (const t of fullToolSpecs) {
+  if (t.name.startsWith('board_')) registerResidentUsage(t, BOARD_GUIDE, 'board-guide')
+}
 
 /**
  * exit_plan 工具规格。常驻主轮工具集：模型对非平凡任务先只读调研，再调用它提交计划待用户批准。
@@ -2589,6 +2589,34 @@ function decisionWhenText(d: BoardDecision, dateOnly = false): string {
   return `${d.decidedAt === undefined ? WHEN_VERB.proposed : WHEN_VERB[d.status]} ${when}`
 }
 
+/** `board_get` 的 `fields` 可取段（键 → 输出里那一段的中文名，两处必须一起改）。 */
+const GET_FIELDS = ['desc', 'features', 'closeout', 'decisions', 'commits', 'comments', 'gaps', 'blocks'] as const
+type GetField = (typeof GET_FIELDS)[number]
+const GET_FIELD_LABEL: Record<GetField, string> = {
+  desc: '描述',
+  features: '功能点',
+  closeout: '结项结论',
+  decisions: '决策',
+  commits: '关联提交',
+  comments: '评论',
+  gaps: '留痕缺口',
+  blocks: '各区块状态'
+}
+
+/**
+ * 卡 id 找不到时的统一回执：**必须带下一步**。
+ *
+ * 只写「没有这张卡」的后果：模型要么重试同一个 id，要么改用 `node -e` 直读 board.json 自己翻
+ * （#91 的起因之一）。所以这里把「怎么找 id」和「id 不是序号」都写出来——这两点正是最容易错的地方。
+ */
+function noCardContent(cardId: string): string {
+  return (
+    `没有这张卡：${cardId}\n` +
+    '下一步：用 `board_search`（按标题 / 关键词 / `#序号`）或 `board_list` 找到它，把回执里的 `id`（uuid）原样传进来。' +
+    '`id` 不是 `#序号`；只有 `board_get` 支持按 `seq` + `project` 查。'
+  )
+}
+
 async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   rememberTouchedCard(ctx, a)
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
@@ -2626,7 +2654,9 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     if (!c) {
       const p = listProjects(true).find((x) => x.id === pid)
       return {
-        content: `项目「${p?.name ?? pid}」里没有序号为 ${seq} 的卡`,
+        content:
+          `项目「${p?.name ?? pid}」里没有序号为 ${seq} 的卡。下一步：用 \`board_list\`（带 project）看这个项目有哪些卡，` +
+          '或 `board_search` 按标题 / 关键词找他处；序号只在本项目内唯一，别拿别的项目的 #号 来猜。',
         summary: '找不到卡',
         isError: true
       }
@@ -2634,7 +2664,11 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   }
   if (!c) {
     return {
-      content: cardId ? `没有这张卡：${cardId}` : seq !== undefined ? `没有序号为 ${seq} 的卡` : '请给 cardId 或 seq',
+      content: cardId
+        ? noCardContent(cardId)
+        : seq !== undefined
+          ? `没有序号为 ${seq} 的卡。下一步：序号查要同时给 project；用 \`board_list\`（project + column）看这个项目有哪些卡。`
+          : '请给 cardId 或 seq：cardId 来自 board_list / board_search 回执里的 id；或给 seq + project 按序号查。',
       summary: '找不到卡',
       isError: true
     }
@@ -2654,6 +2688,21 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     : false
   const closed = typeof c.closedAt === 'number' && c.closedAt > 0
   const discarded = typeof c.discardedAt === 'number' && c.discardedAt > 0
+  /* #91：`fields` 只输出请求的段；不传 = 全部段（与以往完全一致）。 */
+  const rawFields = Array.isArray(a.fields) ? (a.fields as unknown[]).filter((x): x is string => typeof x === 'string') : []
+  const unknownFields = rawFields.filter((f) => !(GET_FIELDS as readonly string[]).includes(f))
+  if (unknownFields.length) {
+    return {
+      content:
+        `fields 里有不认识的段：${unknownFields.join('、')}。可用：` +
+        GET_FIELDS.map((k) => `\`${k}\`（${GET_FIELD_LABEL[k]}）`).join('、') +
+        '；省略 fields 就输出全部段。',
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  const fields = rawFields.length ? new Set<GetField>(rawFields as GetField[]) : null
+  const want = (k: GetField): boolean => !fields || fields.has(k)
   const lines: string[] = [
     `# #${c.seq} ${c.title}`,
     '',
@@ -2695,7 +2744,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   ]
   if (c.sessionTitle) lines.push(`- 来源会话：${c.sessionTitle}`)
 
-  if (c.description?.trim()) lines.push('', '## 描述', '', c.description.trim())
+  if (want('desc') && c.description?.trim()) lines.push('', '## 描述', '', c.description.trim())
 
   /*
    * **描述时效**（#84）：人和 AI 都要能判断「这段描述是不是旧了、上一版是什么」。
@@ -2705,7 +2754,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
    * 老卡没有这个字段 → 明确写「未知」，不拿 `updatedAt` 冒充。
    * 历史只打「时间 / 谁 / 摘要」，正文留给界面（详情页按 `descriptionHistory` 做 diff 与回滚）。
    */
-  if (c.description) {
+  if (want('desc') && c.description) {
     const when = c.descriptionUpdatedAt
       ? new Date(c.descriptionUpdatedAt).toLocaleString()
       : '未知（老卡没有记录）'
@@ -2729,7 +2778,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
    */
   const features = c.features ?? []
   const featProg = featureProgress(features)
-  if (featProg) {
+  if (want('features') && featProg) {
     lines.push('', `## 功能点（${featProg.done}/${featProg.total}）`)
     for (const f of features) {
       const box = f.status === 'done' ? 'x' : f.status === 'dropped' ? '~' : ' '
@@ -2750,7 +2799,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
    * 空组不打印（`closeoutItems` 返回空数组就是这组没填），避免刷出四个「（空）」。
    */
   const closeout = c.closeout
-  if (closeout) {
+  if (want('closeout') && closeout) {
     const groups: Array<[string, string]> = [
       ['稳定知识 1 · 定下来的事实', closeout.stable1],
       ['稳定知识 2 · 沉淀的做法', closeout.stable2],
@@ -2770,27 +2819,32 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   }
 
   const decisions = c.decisions ?? []
-  lines.push('', `## 决策（${decisions.length}）`)
-  if (!decisions.length) lines.push('（还没有决策）')
-  for (const d of decisions) {
-    lines.push('', ...decisionStatusLines(d))
-    lines.push(`- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）`)
-    lines.push(`- 谁定的：${d.decidedBy}；${decisionWhenText(d)}`)
+  if (want('decisions')) {
+    lines.push('', `## 决策（${decisions.length}）`)
+    if (!decisions.length) lines.push('（还没有决策）')
+    for (const d of decisions) {
+      lines.push('', ...decisionStatusLines(d))
+      lines.push(`- 范围：\`${d.scope}\`（${d.stage === 'semantic' ? '语义级' : d.stage === 'scope' ? '范围级' : '实现细节'}）`)
+      lines.push(`- 谁定的：${d.decidedBy}；${decisionWhenText(d)}`)
+    }
   }
 
+  /* 不要这一段时推进一个丢弃的数组：段与段之间只差「写不写进 lines」，不值得把整段包进 if 再缩进一遍。 */
+  const commitLines = want('commits') ? lines : []
   const commits = c.commits ?? []
-  lines.push('', `## 关联提交（${commits.length}）`)
-  if (!commits.length) lines.push('（还没有关联提交）')
+  commitLines.push('', `## 关联提交（${commits.length}）`)
+  if (!commits.length) commitLines.push('（还没有关联提交）')
   for (const m of commits) {
     const stat = m.additions !== undefined || m.deletions !== undefined ? ` (+${m.additions ?? 0} -${m.deletions ?? 0})` : ''
-    lines.push(
+    commitLines.push(
       `- \`${m.sha.slice(0, 8)}\` ${m.message}${stat}${m.package ? ` · ${m.package}` : ''}${m.source ? ` · 来源 ${m.source}` : ''}${m.comments?.length ? ` · 评论 ${m.comments.length}` : ''}`
     )
   }
 
+  const commentLines = want('comments') ? lines : []
   const comments = c.comments
-  lines.push('', `## 评论（${comments.length}）`)
-  if (!comments.length) lines.push('（还没有评论）')
+  commentLines.push('', `## 评论（${comments.length}）`)
+  if (!comments.length) commentLines.push('（还没有评论）')
   /*
    * 每条评论都带上 **id**（反引号包住，与卡 id 同一写法，方便直接复制当 `parentId`）。
    *
@@ -2807,16 +2861,31 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   for (const cm of comments) {
     const level = cm.parentId ? `↳ 回复 \`${cm.parentId.slice(0, 8)}\`` : ''
     const blocking = !cm.parentId && !cm.systemNote && isBlockingComment(cm) && cm.resolved !== true
-    lines.push(
+    commentLines.push(
       '',
       `### ${cm.authorName} · ${new Date(cm.createdAt).toLocaleString()}` +
         `${cm.systemNote ? '（系统留痕）' : ''}${cm.resolved === true ? '（已解决）' : ''}${blocking ? '（待处理）' : ''}`,
       `- id：\`${cm.id}\`${level ? `　${level}` : ''}`
     )
-    lines.push(cm.body || '（空）')
+    commentLines.push(cm.body || '（空）')
   }
+  /*
+   * 末尾两段（留痕缺口 / 各区块状态）同样按 `fields` 取舍：它们是对整卡的汇总判断，
+   * 只读某个具体段（如只取 decisions）时反而是噪音。
+   */
+  const gapPart = want('gaps') ? gapTail(c!) : ''
+  const blockPart = want('blocks') ? blockTail(c!) : ''
+  /*
+   * 只输出部分段时在末尾说明**省了哪些**：否则模型会把「没输出」读成「这张卡没有这段」，
+   * 于是漏掉评论 / 决策，比多花几个 token 糟得多。
+   */
+  const fieldsNote = fields
+    ? '\n\n（按 fields 只输出了：' +
+      GET_FIELDS.filter((k) => fields.has(k)).map((k) => GET_FIELD_LABEL[k]).join('、') +
+      '；其余段已省略，需要时再调 board_get 带上对应字段。）'
+    : ''
   return {
-    content: lines.join('\n') + gapTail(c!) + blockTail(c!),
+    content: lines.join('\n') + gapPart + blockPart + fieldsNote,
     summary: `#${c.seq} ${c.title}`
   }
 }
@@ -4215,7 +4284,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
   const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
   if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
   const c = getCard(cardId)
-  if (!c) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  if (!c) return { content: noCardContent(cardId), summary: '未找到卡', isError: true }
   if (isClosed(c)) return { content: `#${c.seq} 已经结项过了，不覆盖原结论。`, summary: '已结项', isError: true }
   if (isDiscarded(c)) return { content: `#${c.seq} 在回收站里，不能结项。`, summary: '已丢弃', isError: true }
   const cards = [...cache.values()]
@@ -4241,7 +4310,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
    */
   await ensureTestCheck(cardId)
   const fresh = getCard(cardId)
-  if (!fresh) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  if (!fresh) return { content: noCardContent(cardId), summary: '未找到卡', isError: true }
   if (isClosed(fresh)) return { content: `#${fresh.seq} 已经结项过了，不覆盖原结论。`, summary: '已结项', isError: true }
   if (isDiscarded(fresh)) return { content: `#${fresh.seq} 在回收站里，不能结项。`, summary: '已丢弃', isError: true }
   const cardsNow = [...cache.values()]
@@ -4272,7 +4341,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
     return { content: '四组都空，结项至少要有一条内容。请先 board_get 读全卡再拟。', summary: '四组为空', isError: true }
 
   const seed = seedForCloseout(cardId, groups)
-  if (!seed) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  if (!seed) return { content: noCardContent(cardId), summary: '未找到卡', isError: true }
   return {
     content:
       `已在会话里提议结项 #${fresh.seq}「${fresh.title}」（四组共 ` +
@@ -4687,7 +4756,7 @@ async function runBoardSetCardType(a: Record<string, unknown>, ctx: ToolContext)
   }
 
   const before = getCard(cardId)
-  if (!before) return { content: `没有这张卡：${cardId}`, summary: '参数无效', isError: true }
+  if (!before) return { content: noCardContent(cardId), summary: '参数无效', isError: true }
   /* 先取快照值：服务层是原地改 cache 里的同一个对象，调完再读 before 就已经是新值了。 */
   const beforeExplicit = before.cardType
   const beforeKids = [...cache.values()].filter((x) => x.parentId === before.id)
@@ -4767,7 +4836,7 @@ async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext)
   }
 
   const before = getCard(cardId)
-  if (!before) return { content: `没有这张卡：${cardId}`, summary: '参数无效', isError: true }
+  if (!before) return { content: noCardContent(cardId), summary: '参数无效', isError: true }
   const beforePid = before.parentId && before.parentId.trim() ? before.parentId.trim() : null
   /* 同上：服务层原地改同一个对象，移出时会删掉 shelvedAt，必须在调之前记下。 */
   const beforeShelved = typeof before.shelvedAt === 'number'
@@ -4859,7 +4928,7 @@ async function runBoardSetTestCommand(a: Record<string, unknown>, ctx: ToolConte
   }
 
   const before = getCard(cardId)
-  if (!before) return { content: `没有这张卡：${cardId}`, summary: '未找到卡', isError: true }
+  if (!before) return { content: noCardContent(cardId), summary: '未找到卡', isError: true }
   const wasCommand = typeof before.testCommand === 'string' ? before.testCommand.trim() : ''
   const clearing = a.command === null || (typeof a.command === 'string' && !a.command.trim())
 

@@ -32,6 +32,7 @@ import {
 import {
   TOOL_SEARCH,
   USAGE_SUMMARY,
+  residentGuidePart,
   runToolSearch,
   searchedNames,
   skillToolUsages,
@@ -626,6 +627,12 @@ async function streamModelStep(run: LoopRun): Promise<ModelStep> {
         const guided = Object.keys(DEFERRED_MEMBER_TOOLS).filter((n) => offeredTools.has(n))
         return [memberListingPart(seen, members), members.length ? usageListingPart(seen, guided) : null]
       })
+    /*
+     * #91：看板工具常驻后，它们共享的跨工具约定（`BOARD_GUIDE`）不再随 tool_search 的用法给出，
+     * 改由这里随消息下发一次（压缩 / 删轮抹掉后自动补发，机制同上面的名单；工具描述里不重复放）。
+     */
+    if (offeredTools.has('board_list'))
+      attachListing(history, (h) => residentGuidePart(modelMessages(h), offeredTools))
     // 本次请求实际发出的消息：清单附完之后再取，末条才带着清单。
     const sent = modelMessages(history)
     pendingUsage = unknownUsages(sent, offeredTools)
