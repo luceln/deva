@@ -65,10 +65,11 @@
  * 「这个会话最近动的是哪张」。同值 / 都没有该条（纯来源草稿没有 claims）时退回列序兜底：
  * 实现中 > 方案确认 > 第一张。
  *
- * ## 在办（集合）（2026-12-18 会话多卡并行，方案 B）
+ * ## 在办（集合）（2026-12-18 会话多卡并行，方案 B；口径按 #98 改为看留痕）
  *
- * · **在办** = `items` 里 `!closedAt && column === 'building'` 的工作项 —— 是**集合**、可跨多个归类。
- *   仍留 `!closedAt` 兜底：结项只写 `closedAt`、`column` 不动，不排除会把已结项当在办。
+ * · **在办** = `items` 里正式、未结项、不在 `cancel` 列、未搁置、工作项状态不是 done / dropped，
+ *   且**已开始办理**的工作项：列到了 `building`，**或**已有任一留痕（决策 / 里程碑 / 提交 /
+ *   验收 / 评论 / 功能点非空，见 `isInProgress`）。是**集合**、可跨多个归类；
  *   全部由现有字段推导，不新增协议字段、不改主进程。
  * · 每张在办卡的行上带「在办」小标签（唯一的文字状态词）。
  * · 点行本体打开那张卡（`onOpenCard` + 收起弹层）；hover 只有行高亮，没有额外的动作按钮。
@@ -120,22 +121,43 @@ function sectionRank(key: string): number {
 }
 
 /**
+ * 在办：**已开始办理**的工作项（#98 决策候选口径）。全部满足才算：
+ *
+ *   ① 正式卡（`!draft`）、未结项（`!closedAt`）、不是 `cancel` 列、没搁置（`!shelvedAt`）；
+ *   ② 工作项状态不是终态（`childState` 为 `done` / `dropped` 不算）；
+ *   ③ 已开始办理 = 列已到「实现中」（`building`），**或**已有任一留痕
+ *      （`decisions` / `milestones` / `commits` / `verifications` / `comments` / `features` 非空）——
+ *      AI 一开始调研并写下决策 / 留痕，就该进在办，不必等列被推过去。
+ *
+ * 归类容器不算。胶囊「在办 k / 共 n」、组头「在办 k」、行内「在办」标签与默认展开全部走这一个判据。
+ */
+function isInProgress(card: BoardCard): boolean {
+  if (card.cardType === 'category') return false
+  if (card.draft || card.closedAt || card.shelvedAt || card.column === 'cancel') return false
+  const state = card.childState ?? 'pending'
+  if (state === 'done' || state === 'dropped') return false
+  return card.column === 'building' || hasTrace(card)
+}
+
+/** 任一留痕非空：决策 / 里程碑 / 提交 / 验收 / 评论 / 功能点。 */
+function hasTrace(card: BoardCard): boolean {
+  return (
+    (card.decisions?.length ?? 0) > 0 ||
+    (card.milestones?.length ?? 0) > 0 ||
+    (card.commits?.length ?? 0) > 0 ||
+    (card.verifications?.length ?? 0) > 0 ||
+    (card.comments?.length ?? 0) > 0 ||
+    (card.features?.length ?? 0) > 0
+  )
+}
+
+/**
  * 一张工作项属于哪一组。
  *
  * 只认「归类」这一层：父卡不是归类（功能点）时上溯一层再多看一眼 —— 抽屉回答的是
  * 「这个会话在做的需求分属哪些归类」，功能点是工作项自己内部的一层，不在抽屉里展开。
  * 上溯有上限，防手改过的文件造出环把自己挂死。
  */
-/**
- * 在办：**还没结项**、且列就是「实现中」（`building`）的工作项。
- *
- * 带 `!closedAt` 是必须的：结项只写 `closedAt`、`column` 不动，不排除会把已经交付、
- * 但停在实现中列的卡算进在办（`items` 已经滤掉结项卡，这里再兜一层）。
- */
-function isInProgress(card: BoardCard): boolean {
-  return !card.closedAt && card.column === 'building'
-}
-
 function groupKeyOf(card: BoardCard, all: BoardCard[]): string {
   let p = parentOf(card, all)
   if (p && p.cardType !== 'category') p = parentOf(p, all)
@@ -262,7 +284,7 @@ export function RequirementBar({
     [mine]
   )
 
-  /** 在办（集合）：`items` 里没结项且在实现中的那些。顺序沿用 `items`（只用于计数与查表）。 */
+  /** 在办（集合）：`items` 里符合 `isInProgress` 的那些（列在实现中或有任意留痕）。顺序沿用 `items`（只用于计数与查表）。 */
   const inProgress = useMemo(() => items.filter(isInProgress), [items])
   const inProgressIds = useMemo(() => new Set(inProgress.map((c) => c.id)), [inProgress])
 
