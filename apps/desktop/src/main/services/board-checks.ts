@@ -33,6 +33,7 @@ import {
   type CloseoutItemGap,
   type TestGateVerdict
 } from './board-gates'
+import { noCardContent } from './board-nocard'
 import {
   DEFAULT_PROJECT_ID,
   ensureLoaded,
@@ -635,7 +636,7 @@ export interface EnsureTestCheckResult {
 export async function ensureTestCheck(cardId: string): Promise<EnsureTestCheckResult> {
   ensureLoaded()
   const card = getCard(cardId)
-  if (!card) return { skipped: false, ran: false, ok: false, message: `没有这张卡：${cardId}` }
+  if (!card) return { skipped: false, ran: false, ok: false, message: noCardContent(cardId) }
   const command = cardTestCommand(card)
   if (!command) return { skipped: true, ran: false, ok: true }
   const parsed = validateTestCommand(command)
@@ -675,7 +676,13 @@ export async function ensureTestCheck(cardId: string): Promise<EnsureTestCheckRe
   // 等测试跑完后再读一次卡：长耗时期间卡可能被结项 / 删掉 / 改命令 / 改项目根。
   const latest = getCard(cardId)
   if (!latest) {
-    return { skipped: false, ran: true, ok: false, check, message: `测试命令跑完了，但卡 ${cardId} 已不存在，结果未记录` }
+    return {
+      skipped: false,
+      ran: true,
+      ok: false,
+      check,
+      message: `测试命令跑完了，但结果未记录：${noCardContent(cardId)}`
+    }
   }
   if (isClosed(latest) || isDiscarded(latest)) {
     return {

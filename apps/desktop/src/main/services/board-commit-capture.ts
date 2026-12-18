@@ -22,6 +22,7 @@ import type { BoardCommitRef } from '../../shared/board-protocol'
 import { addCommit, removeCommit } from './board-commits'
 import { allCards } from './board-store'
 import { parseCardSeqs } from './board-commit-parse'
+import { noCardSeqHint } from './board-nocard'
 
 export interface CaptureResult {
   seq: number
@@ -65,7 +66,7 @@ export function captureCommit(input: CaptureInput): CaptureResult[] {
      * 拿到 invalid，进而报 `closed`；用 `listCards()` 会直接找不到，说不清是「卡不存在」还是「已结项」。 */
     const card = allCards().find((c) => c.seq === seq)
     if (!card) {
-      results.push({ seq, ok: false, skipped: 'not-found', message: `Deva-${seq} 指向的卡不存在，未挂` })
+      results.push({ seq, ok: false, skipped: 'not-found', message: `Deva-${seq} 指向的卡不存在，未挂\n${noCardSeqHint()}` })
       continue
     }
     /* rebase / amend：同 message、不同 sha 的旧条目先记下，新 sha 挂成功后再删它。 */

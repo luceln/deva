@@ -21,6 +21,7 @@
  * 用的是同一个函数），与成员建档（`chat-members.ts` 的 `ensureSession(genId('mem'), …)`）同形。
  */
 import { allCards, getCard, isClosed, isDiscarded } from './board'
+import { noCardContent } from './board-nocard'
 import { enqueueNotice } from './background-tasks'
 import { genId } from './chat-state'
 import { ensureSession, getSession, save as saveProject } from './chat-store'
@@ -217,7 +218,7 @@ function describeScan(): string {
  */
 export function launchCloseoutConversation(cardId: string): BoardCloseoutLaunchResult {
   const card = getCard(cardId)
-  if (!card) return { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}` }
+  if (!card) return { ok: false, reason: 'not-found', message: noCardContent(cardId) }
 
   const reject = cardRejectReason(card)
   if (reject) return reject

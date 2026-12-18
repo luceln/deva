@@ -76,6 +76,7 @@ import {
   setTestCommand
 } from './board-checks'
 import { assertBoardTarget } from './board-target'
+import { noCardContent as boardNoCardContent, noCardSeqContent } from './board-nocard'
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
 import { featureProgress } from './board-features'
@@ -2606,15 +2607,11 @@ const GET_FIELD_LABEL: Record<GetField, string> = {
 /**
  * 卡 id 找不到时的统一回执：**必须带下一步**。
  *
- * 只写「没有这张卡」的后果：模型要么重试同一个 id，要么改用 `node -e` 直读 board.json 自己翻
- * （#91 的起因之一）。所以这里把「怎么找 id」和「id 不是序号」都写出来——这两点正是最容易错的地方。
+ * 文案的唯一实现在 `board-nocard.ts`（#93：写盘类工具也接同一份，不只这里）；本文件留这层
+ * 同名转发，现有判据的注入锚点（`function noCardContent` 行）与各调用点不用跟着改名。
  */
 function noCardContent(cardId: string): string {
-  return (
-    `没有这张卡：${cardId}\n` +
-    '下一步：用 `board_search`（按标题 / 关键词 / `#序号`）或 `board_list` 找到它，把回执里的 `id`（uuid）原样传进来。' +
-    '`id` 不是 `#序号`；只有 `board_get` 支持按 `seq` + `project` 查。'
-  )
+  return boardNoCardContent(cardId)
 }
 
 async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
@@ -2667,7 +2664,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
       content: cardId
         ? noCardContent(cardId)
         : seq !== undefined
-          ? `没有序号为 ${seq} 的卡。下一步：序号查要同时给 project；用 \`board_list\`（project + column）看这个项目有哪些卡。`
+          ? noCardSeqContent(seq)
           : '请给 cardId 或 seq：cardId 来自 board_list / board_search 回执里的 id；或给 seq + project 按序号查。',
       summary: '找不到卡',
       isError: true

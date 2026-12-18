@@ -23,6 +23,7 @@
  */
 import { effectiveCardType, type BoardCard, type BoardTargetCheck, type BoardTargetSnapshot } from '../../shared/board-protocol'
 import { allCards, DEFAULT_PROJECT_ID, getCard, isClosed, isDiscarded } from './board-store'
+import { noCardContent } from './board-nocard'
 
 /**
  * 有效 cardType：**与 `board_get` / `closeoutGate` 同一个函数**（`shared/board-protocol.ts`）。
@@ -62,7 +63,8 @@ export function assertBoardTarget(target: BoardTargetSnapshot | undefined | null
     return { ok: false, reason: 'invalid-target', message: '缺少目标卡快照（target.cardId），无法确认要写的是哪张卡' }
   }
   const c = getCard(target.cardId)
-  if (!c) return { ok: false, reason: 'invalid-target', message: `没有这张卡：${target.cardId}` }
+  /* 快照语义（`invalid-target` / `stale`）保持原样；这里只把「卡真的不存在」的文案接上统一的下一步。 */
+  if (!c) return { ok: false, reason: 'invalid-target', message: noCardContent(target.cardId) }
   if (isClosed(c)) {
     return { ok: false, reason: 'invalid-target', message: `卡 #${c.seq} 已结项，不能再写` }
   }

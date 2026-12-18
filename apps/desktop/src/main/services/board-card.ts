@@ -21,6 +21,7 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { closeoutGate } from './board-child'
+import { noCardContent, noCardHint } from './board-nocard'
 import { draftNotConfirmed, draftNotConfirmedMessage } from '../../shared/board-gates'
 
 /* 旧名保留（`board.ts` barrel 与 `tools.ts` 按这两个名字取用）；实现已收到 `shared/board-gates.ts`。 */
@@ -137,7 +138,7 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
   if (parentId) {
     parent = cache.get(parentId)
     if (!parent) {
-      return { ok: false, reason: 'invalid', message: `归类不存在：${parentId}` }
+      return { ok: false, reason: 'invalid', message: `归类不存在：${parentId}\n${noCardHint()}` }
     }
     if (parent.parentId) {
       return {
@@ -529,7 +530,7 @@ export function deleteCard(id: string, caller?: BoardCaller): BoardWriteResult<n
   const denied = requireHuman<null>(caller, '删卡')
   if (denied) return denied
   const c = cache.get(id)
-  if (!c) return { ok: false, reason: 'not-found', message: `没有这张卡：${id}` }
+  if (!c) return { ok: false, reason: 'not-found', message: noCardContent(id) }
   /*
    * 这里**不用** `writableCard`：它现在会把回收站里的卡也拦掉（默认 `allowDiscarded=false`），
    * 而「已经在回收站」要给出比「先恢复再操作」更准确的一句话。
@@ -1068,7 +1069,7 @@ export function saveDetail(cardId: string, patch: BoardCardDetailPatch): BoardWr
 export function closeoutCard(cardId: string, values: BoardCloseoutValues): BoardWriteResult<BoardCard> {
   ensureLoaded()
   const c = cache.get(cardId)
-  if (!c) return { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}` }
+  if (!c) return { ok: false, reason: 'not-found', message: noCardContent(cardId) }
   if (isClosed(c)) {
     return {
       ok: false,

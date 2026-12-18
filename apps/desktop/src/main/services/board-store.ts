@@ -5,6 +5,7 @@ import { getDevaHome } from './config'
 import { writeFileAtomic } from './atomic-write'
 import { getSession } from './chat-store'
 import { normalizeCard, normalizeProject } from './board-normalize'
+import { noCardContent } from './board-nocard'
 import { migrateFeaturesIntoFields, pendingFeatureMigrations } from './board-features'
 import { installTxBackend, inTransaction, markTxDirty } from './board-tx'
 import { BOARD_BACKUP_KEEP, DiskBaseline, backupBoardBeforeWrite } from './board-merge'
@@ -626,7 +627,8 @@ export function writableCard(
 ): { card: BoardCard; reject?: undefined } | { card?: undefined; reject: BoardWriteResult<BoardCard> } {
   ensureLoaded()
   const c = cache.get(cardId)
-  if (!c) return { reject: { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}` } }
+  /* 文案的唯一来源是 `board-nocard.ts`：这里几乎每个写入口都会经过，写成短句就等于十几处一起漏下一步。 */
+  if (!c) return { reject: { ok: false, reason: 'not-found', message: noCardContent(cardId) } }
   /* 顺序不能换：结项优先（见 `isDiscarded` 的注释）。 */
   if (isClosed(c)) return { reject: closedRejection<BoardCard>(c) }
   if (isDiscarded(c)) {

@@ -25,6 +25,7 @@ import type { BoardCard, BoardTargetSnapshot } from '../../shared/board-protocol
 import { randomUUID } from 'node:crypto'
 import { cache, getCard, isClosed, isDiscarded, persist } from './board-store'
 import { assertBoardTarget, snapshotOf } from './board-target'
+import { noCardContent, noCardHint } from './board-nocard'
 
 /** 可迁移的记录种类（与 `BoardCard` 上的数组字段一一对应）。 */
 export type CorrectionKind = 'comment' | 'decision' | 'verification' | 'milestone' | 'commit'
@@ -170,7 +171,10 @@ export function confirmBoardCorrection(proposalId: string): ConfirmCorrectionRes
 
   const source = getCard(p.source.cardId)
   const target = getCard(p.target.cardId)
-  if (!source || !target) return { ok: false, reason: 'not-found', message: '源卡或目标卡已不存在，纠正作废' }
+  if (!source || !target) {
+    const missing = !source ? p.source.cardId : p.target.cardId
+    return { ok: false, reason: 'not-found', message: `源卡或目标卡已不存在，纠正作废：${noCardContent(missing)}` }
+  }
   if (isClosed(source) || isClosed(target)) return { ok: false, reason: 'invalid', message: '源卡或目标卡已结项，不能迁移记录' }
   if (isDiscarded(source) || isDiscarded(target)) return { ok: false, reason: 'invalid', message: '源卡或目标卡在回收站里，先恢复再迁移' }
 
@@ -268,8 +272,8 @@ export function createCorrectionProposal(
 
   const source = getCard(sourceId)
   const target = getCard(targetId)
-  if (!source) return { ok: false, message: `没有源卡：${sourceId}` }
-  if (!target) return { ok: false, message: `没有目标卡：${targetId}` }
+  if (!source) return { ok: false, message: `没有源卡：${sourceId}\n${noCardHint()}` }
+  if (!target) return { ok: false, message: `没有目标卡：${targetId}\n${noCardHint()}` }
   if (isClosed(source) || isClosed(target)) return { ok: false, message: '源卡或目标卡已结项，不能迁移记录' }
   if (isDiscarded(source) || isDiscarded(target)) return { ok: false, message: '源卡或目标卡在回收站里，先恢复再迁移' }
 

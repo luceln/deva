@@ -38,6 +38,7 @@ import {
   type BoardClaimSource
 } from './board-store'
 import { transaction } from './board-tx'
+import { noCardContent } from './board-nocard'
 import { appendMilestone } from './board-milestone'
 import { columnMilestoneStage } from './board-card'
 import {
@@ -75,7 +76,7 @@ function columnLabel(column: BoardColumn): string {
 export function advancePreview(cardId: string, to?: BoardColumn): BoardAdvancePreview {
   const card = getCard(cardId)
   if (!card) {
-    return { ok: false, gatesOk: false, gates: [], targets: [], maxReachable: null, message: `没有这张卡：${cardId}` }
+    return { ok: false, gatesOk: false, gates: [], targets: [], maxReachable: null, message: noCardContent(cardId) }
   }
   if (isClosed(card)) {
     return {

@@ -10,6 +10,7 @@ import {
 } from '../../shared/board-protocol'
 import { persist, getCard, requireHuman, sessionTitleOf, writableCard } from './board-store'
 import { confirmDraft, createCard } from './board-card'
+import { noCardContent } from './board-nocard'
 import { transaction } from './board-tx'
 
 /**
@@ -359,7 +360,7 @@ export function confirmDraftAndClaim(
    * 而这里只想知道「还是不是草稿」。
    */
   const pre = getCard(cardId)
-  if (!pre) return { ok: false, reason: 'not-found', message: `没有这张卡：${cardId}` }
+  if (!pre) return { ok: false, reason: 'not-found', message: noCardContent(cardId) }
   if (pre.draft !== true) {
     return { ok: false, reason: 'invalid', message: `#${pre.seq} 已经不是草稿（已被确认过），不重复转正` }
   }

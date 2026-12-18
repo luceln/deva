@@ -12,6 +12,7 @@ import {
 /* 工作项结算的纯函数在 `shared/board-gates.ts`（#77 · A9 搬过去，这边转出）；
    `aggregateParentAction` 仍要调 `liveChildren` / `isChildSettled`，所以同时 import。 */
 import { draftNotConfirmed, draftNotConfirmedMessage, isChildSettled, liveChildren } from './board-gates'
+import { noCardHint } from './board-nocard'
 
 /**
  * 看板 · 工作项与归属（主进程）：工作项状态 / 搁置 / 改归属的写入口。
@@ -214,7 +215,7 @@ export function assignChild(
   if (c.parentId === pid) return { ok: true, card: c }
 
   const parent = cache.get(pid)
-  if (!parent) return { ok: false, reason: 'invalid', message: `归类不存在：${pid}`, card: c }
+  if (!parent) return { ok: false, reason: 'invalid', message: `归类不存在：${pid}\n${noCardHint()}`, card: c }
   if (parent.id === c.id) {
     return { ok: false, reason: 'invalid', message: '不能把一张卡挂到它自己下面', card: c }
   }

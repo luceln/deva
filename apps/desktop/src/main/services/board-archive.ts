@@ -24,6 +24,7 @@
  */
 import { type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
 import { cache, ensureLoaded, isClosed, isDiscarded, persist } from './board-store'
+import { noCardContent } from './board-nocard'
 
 /**
  * 回收站保留窗口：30 天。
@@ -87,7 +88,7 @@ export function restoreDiscarded(id: string): BoardWriteResult<BoardCard> {
  */
 function restoreGuard(id: string): BoardWriteResult<BoardCard> | null {
   const c = cache.get(id)
-  if (!c) return { ok: false, reason: 'not-found', message: `没有这张卡：${id}` }
+  if (!c) return { ok: false, reason: 'not-found', message: noCardContent(id) }
   if (isClosed(c)) {
     return {
       ok: false,
@@ -142,7 +143,7 @@ export function listClosed(): BoardCard[] {
 export function reopenCard(id: string): BoardWriteResult<BoardCard> {
   ensureLoaded()
   const c = cache.get(id)
-  if (!c) return { ok: false, reason: 'not-found', message: `没有这张卡：${id}` }
+  if (!c) return { ok: false, reason: 'not-found', message: noCardContent(id) }
   if (!isClosed(c)) {
     return { ok: false, reason: 'invalid', message: '这张卡没有结项过，不需要重新打开', card: c }
   }
