@@ -37,6 +37,7 @@ import {
   childrenSignature,
   closeoutGate,
   createCard,
+  createProject,
   DEFAULT_PROJECT_ID,
   draftMoveBlocked,
   draftMoveMessage,
@@ -47,6 +48,7 @@ import {
   listCards,
   listDecisionsByScope,
   listProjects,
+  moveCardToProject,
   readBoardSettings,
   runVerification,
   setChildShelved,
@@ -1171,6 +1173,48 @@ const fullToolSpecs: ToolSpec[] = [
         }
       },
       required: ['cardId', 'target', 'command']
+    }
+  },
+  {
+    name: 'board_create_project',
+    description:
+      '新建一个看板项目（名称 + 可选工作目录）。看板按项目维度组织，AI 要建卡 / 迁卡前若还没有合适的项目，' +
+      '用本工具建一个再往里操作（board_create 传 project，或 board_move_card 迁卡到它）。\n\n' +
+      '**校验与 createProject 同口径**：名字 trim 后不能为空；同一工作目录下不能重名（撞了会点名是哪个项目）。' +
+      '空名 / 重名会如实返回 createProject 的报错原文。\n\n' +
+      '**什么时候用**：某个仓库 / 一组独立的活需要单独的看板项目时（例：某仓库的改动要独立成一个看板项目，' +
+      '建项目 → 再用 board_move_card 把已有卡迁过去）。\n\n' +
+      '**工作目录（root）只记录不探活**：可以稍后再绑。绑了目录后，把该目录挂载为当前工作区，' +
+      'board_create 省略 project 就能自动推导到它，board_link_commit 也才能校验提交 sha（未挂载该目录时挂提交会注明「未校验」）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '项目名（必填，trim 后不能为空）。' },
+        root: { type: 'string', description: '工作目录（可选）。不传 = 先建名字、之后再绑目录。' }
+      },
+      required: ['name']
+    }
+  },
+  {
+    name: 'board_move_card',
+    description:
+      '把一张卡的归属迁到另一个项目（单卡 / 归类整体的跨项目迁移）。\n\n' +
+      '**工作项（item）**：只迁这一张，改它的 projectId；它原来挂的归类留在旧项目里，所以跨项目后' +
+      'parentId / childOrder / childState / 搁置标记一并清空（回执会说明「已从原归类移出」）。\n' +
+      '**归类（category）**：连同它名下所有工作项一起迁（工作项仍挂在它名下，parentId 关系不变）。\n\n' +
+      '**不动的**：seq / 列（column）/ 草稿状态 / 全部留痕（决策、提交、验收、里程碑、评论）都不变，' +
+      '卡还是同一张、号还是那个号。\n' +
+      '**会被拒的**：目标项目不存在 / 已归档（卡迁进归档项目会看不见）；卡已结项或进了回收站（不能迁）。\n' +
+      '**幂等**：卡本来就在目标项目里 → 明确回「无需迁移」、不写盘。\n\n' +
+      '`target` 是**这张卡当前**的快照（board_get 给的五项）；`toProjectId` 是要迁去的项目 id（board_projects 查）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '要迁移的卡 id（board_get / board_list / board_search 返回）。' },
+        target: BOARD_TARGET_PROP,
+        toProjectId: { type: 'string', description: '要迁往的项目 id（board_projects 返回的）。目标须存在且未归档。' }
+      },
+      required: ['cardId', 'toProjectId', 'target']
     }
   }
 ]
@@ -4962,6 +5006,101 @@ async function runBoardSetTestCommand(a: Record<string, unknown>, ctx: ToolConte
   }
 }
 
+/**
+ * `board_create_project`：AI 建看板项目（#4）。
+ *
+ * 校验与写入全复用服务层 `createProject`（名字规范化 / 同 root 重名判定 / root 归一都是那一份），
+ * 这里只做参数形状检查与回执。`name` 只判「是不是字符串」——空名 / 全空白交给 `createProject`
+ * 报「项目名不能为空」，避免两份文案分叉（任务要求「空名 / 重名原样透传它的 message」）。
+ */
+const CREATE_PROJECT_PARAMS = ['name', 'root'] as const
+
+async function runBoardCreateProject(a: Record<string, unknown>): Promise<ToolResult> {
+  const extraNote = extraParamNote(a, CREATE_PROJECT_PARAMS)
+  if (typeof a.name !== 'string') {
+    return { content: `必须传 name（项目名，字符串）。${extraNote}`, summary: '参数无效', isError: true }
+  }
+  const root = typeof a.root === 'string' ? a.root : undefined
+  const r = createProject({ name: a.name, root })
+  if (!r.ok) return boardFailure(r)
+  const p = r.card
+  const rootNote = p.root ? `工作目录：${p.root}` : '未指定工作目录（之后可在界面上给它绑定目录）'
+  return {
+    content:
+      `已创建项目「${p.name}」（id \`${p.id}\`；${rootNote}）。\n` +
+      `之后用 board_create 往这个项目建卡时传 project: \`${p.id}\`（或把它的目录挂载为当前工作区，board_create 会自动推导）。` +
+      `board_link_commit 校验提交 sha 需要当前工作区处于该项目的目录下——挂载该目录后才会校验，否则回执会注明「未校验」。` +
+      extraNote,
+    summary: '已创建项目'
+  }
+}
+
+/**
+ * `board_move_card`：AI 把一张卡迁到另一个项目（#94）。
+ *
+ * 快照硬门走 `boardEntryGuard`（挡住把卡迁错 / 拿旧快照覆盖），迁移本身走服务层 `moveCardToProject`
+ * （分类看有效类型、归档拒绝、同项目幂等、工作项清 parentId、归类连子卡整体迁）。这里只拼回执：
+ * 把「从哪到哪、是否移出归类、随迁几张」说清楚——这些是迁移完成后卡上看不到、模型必须知道的事。
+ */
+const MOVE_CARD_PARAMS = ['cardId', 'toProjectId', 'target'] as const
+
+async function runBoardMoveCard(a: Record<string, unknown>): Promise<ToolResult> {
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
+
+  const extraNote = extraParamNote(a, MOVE_CARD_PARAMS)
+  const toProjectId = typeof a.toProjectId === 'string' ? a.toProjectId.trim() : ''
+  if (!toProjectId) {
+    return {
+      content: `必须传 toProjectId（要迁往哪个项目，用 board_projects 查项目 id）。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const r = moveCardToProject(cardId, toProjectId)
+  if (!r.ok) return boardFailure(r)
+  const o = r.outcome
+  if (!o) {
+    /* 理论上成功必有 outcome；缺了就按成功给一句，不让回执崩掉。 */
+    return { content: `已迁移 #${r.card.seq}「${r.card.title}」。${extraNote}`, summary: '已跨项目迁移' }
+  }
+  const nameOf = (id: string): string => listProjects(true).find((p) => p.id === id)?.name ?? id
+  const toName = nameOf(o.toProjectId)
+  const c = r.card
+
+  if (o.sameProject) {
+    return {
+      content: `#${c.seq}「${c.title}」本来就在项目「${toName}」里，无需迁移（未改动）。${extraNote}`,
+      summary: '已在目标项目'
+    }
+  }
+  const fromName = nameOf(o.fromProjectId)
+  if (o.cardType === 'category' && o.childCount > 0) {
+    return {
+      content:
+        `已把归类 #${c.seq}「${c.title}」连同名下 ${o.childCount} 张工作项一起从项目「${fromName}」迁到「${toName}」；` +
+        `工作项仍挂在它名下（归类 id 不变，parentId 关系保持）。seq / 列 / 草稿 / 留痕均未改动。${extraNote}`,
+      summary: '已跨项目迁移（归类）'
+    }
+  }
+  if (o.parentClearedFrom) {
+    const pc = o.parentClearedFrom
+    return {
+      content:
+        `已把工作项 #${c.seq}「${c.title}」从项目「${fromName}」迁到「${toName}」；` +
+        `它原来挂在归类 #${pc.seq}「${pc.title}」下（该归类属于旧项目），跨项目后已从该归类移出，` +
+        `parentId / childOrder / childState / 搁置标记一并清除。seq / 列 / 草稿 / 留痕（决策、提交、验收、里程碑、评论）均未改动。${extraNote}`,
+      summary: '已跨项目迁移（工作项）'
+    }
+  }
+  return {
+    content: `已把 #${c.seq}「${c.title}」从项目「${fromName}」迁到「${toName}」。seq / 列 / 草稿 / 留痕均未改动。${extraNote}`,
+    summary: '已跨项目迁移'
+  }
+}
+
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
   browser: (a, ctx) => runBrowserTool(a, ctx),
   read_file: async (a, ctx) => {
@@ -5562,7 +5701,9 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_update: async (a, ctx) => runBoardUpdate(a, ctx),
   board_set_card_type: async (a, ctx) => runBoardSetCardType(a, ctx),
   board_assign_child: async (a, ctx) => runBoardAssignChild(a, ctx),
-  board_set_test_command: async (a, ctx) => runBoardSetTestCommand(a, ctx)
+  board_set_test_command: async (a, ctx) => runBoardSetTestCommand(a, ctx),
+  board_create_project: async (a) => runBoardCreateProject(a),
+  board_move_card: async (a) => runBoardMoveCard(a)
 }
 
 export async function executeTool(

@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto'
 import {
+  effectiveCardType,
   type BoardCaller,
   type BoardCard,
   type BoardProject,
@@ -10,11 +11,13 @@ import {
 } from '../../shared/board-protocol'
 import {
   allCards,
+  cache,
   DEFAULT_PROJECT_ID,
   ensureLoaded,
   persist,
   projectCache,
-  requireHuman
+  requireHuman,
+  writableCard
 } from './board-store'
 
 /**
@@ -432,4 +435,163 @@ export function deleteProject(
     return { ok: false, reason: 'write-failed', message: '内存已迁移并删除，但写入 board.json 失败', moved }
   }
   return { ok: true, card: null, moved }
+}
+
+// ── 单卡跨项目迁移（#94）─────────────────────────────────────────────────────
+
+/**
+ * 单张卡跨项目迁移的结果附加信息（工具层据此拼回执；判定与写入本身仍走 `BoardWriteResult`）。
+ *
+ * 为什么不把这些塞进 `BoardCard`：它们是「这次迁移做了什么」的过程事实（从哪到哪、随迁了几张、
+ * 从哪个归类移出），不是卡的持久状态——迁移完成后卡上只剩新的 `projectId`，其余全在回执里说清。
+ */
+export interface MoveCardOutcome {
+  /** 迁移前卡所属项目（有效 projectId，缺省按 `DEFAULT_PROJECT_ID`）。 */
+  fromProjectId: string
+  /** 要迁往的项目 id。 */
+  toProjectId: string
+  /** true = 卡本来就在目标项目里，本次什么都没改（幂等 no-op，不是静默成功）。 */
+  sameProject: boolean
+  /** 被迁的这张卡的有效类型：归类（category）会连同其下工作项一起迁，工作项（item）只迁自己。 */
+  cardType: 'category' | 'item'
+  /** 归类迁移时随迁的工作项数；工作项迁移时为 0。 */
+  childCount: number
+  /** 工作项迁出原归类时的原归类信息（迁移后 `parentId` 已清空）；无归类或归类卡迁移时为 null。 */
+  parentClearedFrom: { id: string; seq: number; title: string } | null
+}
+
+/**
+ * 把一张卡的归属迁到另一个项目（#94，AI 单卡跨项目迁移的服务层实现）。
+ *
+ * ## 为什么不复用 `deleteProject(mode:'move')`
+ *
+ * 那条是「删整个项目时把该项目下所有卡一揽子迁走」，作用域是**项目**；本函数是**单卡**迁移
+ * （或单张归类连同其下工作项），两者出发点相反。共用一处会让「删项目」与「挪一张卡」的边界
+ * 糊在一起——删项目要连带删壳，本函数一个项目都不动。
+ *
+ * ## 依赖方向
+ *
+ * **本文件 → `board-store`**（`writableCard` / `cache` / `projectCache` / `persist`），反向不成立。
+ * 与 `deleteProject` 同一层，不引 `board-card` / `board-child`，不成环。
+ *
+ * ## 规则（分类看「有效类型」）
+ *
+ * - **工作项（item）**：只迁这一张，改其 `projectId`。它原来挂的归类留在旧项目里，跨项目后
+ *   `parentId` 必然指向旧项目的卡 → **一并清空 `parentId` / `childOrder` / `childState` / `shelvedAt`**
+ *   （回执经 `parentClearedFrom` 说明「已从原归类移出」）。没有归类（顶层卡）时就只改 `projectId`。
+ * - **归类（category）**：连同其名下所有工作项一起改 `projectId`——它们的 `parentId` 仍指向这个
+ *   归类 id（归类 id 不变、归类与工作项一起走），迁完关系照旧成立。整批改完后**只落一次盘**。
+ * - **一律不动**：`seq` / `column` / `draft` / 留痕（决策、提交、验收、里程碑、评论）。迁移只是
+ *   换归属，卡还是同一张、号还是那个号。
+ *
+ * ## 边界（按检查顺序，任何拒绝都在写之前，拒绝即零改动）
+ *
+ * 1. **卡不存在 / 已结项 / 在回收站** → `writableCard` 统一拒（`not-found` / `invalid`）。
+ * 2. **目标项目 id 为空** → `invalid`。
+ * 3. **目标项目不存在** → `invalid`（点名 id，附 board_projects 的指引）。
+ * 4. **目标项目已归档** → `invalid`：迁进归档项目 = 卡当场从看板上消失，用户会以为迁成功了
+ *    （与 `deleteProject` 的 `moveTo` 同一条理由）。
+ * 5. **同项目** → 幂等成功、**不写盘**（`sameProject: true`），不静默——回执会说「无需迁移」。
+ *
+ * 与快照校验的分工：入参 `target` 的 `assertBoardTarget` 在工具层 `boardEntryGuard` 里做
+ * （挡住把卡迁错、拿旧快照覆盖）；本函数只负责「确实要迁时怎么迁」。
+ */
+export function moveCardToProject(
+  cardId: string,
+  toProjectId: string
+): BoardWriteResult<BoardCard> & { outcome?: MoveCardOutcome } {
+  ensureLoaded()
+  /* 取可写的卡：不存在 / 已结项 / 在回收站一律在这里被挡下（同其它写入口）。 */
+  const g = writableCard(cardId)
+  if (!g.card) return g.reject
+  const c = g.card
+
+  const targetId = typeof toProjectId === 'string' ? toProjectId.trim() : ''
+  if (!targetId) {
+    return { ok: false, reason: 'invalid', message: '缺少目标项目 id（toProjectId）' }
+  }
+  const target = projectCache.get(targetId)
+  if (!target) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `要迁往的项目不存在：${targetId}（用 board_projects 查现有项目 id）`
+    }
+  }
+  /* 迁进归档项目 = 卡当场从看板消失，用户会以为迁成功了（同 deleteProject 的 moveTo 口径）。 */
+  const targetArchived = target.archivedAt !== undefined
+  if (targetArchived) {
+    return {
+      ok: false,
+      reason: 'invalid',
+      message: `要迁往的项目「${target.name}」已归档，卡迁过去会看不见；先恢复它再迁`
+    }
+  }
+
+  const projectOf = (x: BoardCard): string =>
+    x.projectId && x.projectId.trim() ? x.projectId.trim() : DEFAULT_PROJECT_ID
+  const fromProjectId = projectOf(c)
+
+  /* 同项目 → 幂等成功、不写盘，但不静默（回执走 sameProject 分支说明「无需迁移」）。 */
+  if (fromProjectId === targetId) {
+    const hasChildren = [...cache.values()].some((x) => x.parentId === c.id)
+    return {
+      ok: true,
+      card: c,
+      outcome: {
+        fromProjectId,
+        toProjectId: targetId,
+        sameProject: true,
+        cardType: effectiveCardType(c, hasChildren),
+        childCount: 0,
+        parentClearedFrom: null
+      }
+    }
+  }
+
+  const hasChildren = [...cache.values()].some((x) => x.parentId === c.id)
+  const cardType = effectiveCardType(c, hasChildren)
+  const now = Date.now()
+  let childCount = 0
+  let parentClearedFrom: { id: string; seq: number; title: string } | null = null
+
+  if (cardType === 'category') {
+    /*
+     * 归类整体迁移：它名下工作项的 `parentId` 仍指向这个归类 id（id 不变），迁完关系仍成立，
+     * 所以连它们一起改 `projectId`，一次落盘。先改归类、再改工作项，顺序无关（同一批写）。
+     */
+    c.projectId = targetId
+    c.updatedAt = now
+    for (const child of cache.values()) {
+      if (child.parentId !== c.id) continue
+      child.projectId = targetId
+      child.updatedAt = now
+      childCount += 1
+    }
+  } else {
+    /*
+     * 工作项单独迁移：原归类留在旧项目，跨项目后 `parentId` 指向一张不在本项目里的卡 →
+     * 必然清空（连同 childOrder / childState / shelvedAt，与 `assignChild` 移出时的清法一致）。
+     */
+    if (c.parentId) {
+      const p = cache.get(c.parentId)
+      parentClearedFrom = { id: c.parentId, seq: p?.seq ?? 0, title: p?.title ?? c.parentId }
+      delete c.parentId
+      delete c.childOrder
+      delete c.childState
+      delete c.shelvedAt
+    }
+    c.projectId = targetId
+    c.updatedAt = now
+  }
+
+  if (!persist()) {
+    /* 内存已迁移，只是没落盘。按 `BoardWriteResult` 口径如实报 `write-failed`（带新值）。 */
+    return { ok: false, reason: 'write-failed', message: '内存已迁移，但写入 board.json 失败', card: c }
+  }
+  return {
+    ok: true,
+    card: c,
+    outcome: { fromProjectId, toProjectId: targetId, sameProject: false, cardType, childCount, parentClearedFrom }
+  }
 }

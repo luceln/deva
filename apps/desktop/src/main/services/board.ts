@@ -57,6 +57,8 @@
 export const BOARD_GUIDE = [
   '- **看板数据文件（`~/.deva-plus/board.json`）只能通过 board_* 工具读写**，不要用 shell / `node -e` 直读直写：直读跳过归一与工具层过滤（板属 / 列筛选 / 草稿可见性都会看错口径），直写会被写盘时的卡级三方合并当成外部修改拒掉并留备份。要看什么就用 board_list / board_search / board_get（卡太长用 `fields` 只取要看的段）。',
   '- 多项目：几乎所有 board_* 工具都要先知道项目 id。不确定当前项目时先调 board_projects，别猜；项目 id 与看板侧栏的项目一一对应。',
+  '- **AI 可以建项目**：某个仓库 / 一组独立的活要单独的看板项目时，用 board_create_project 建（名称 + 可选工作目录 root），再往里建卡或把已有卡迁进去。项目名与 root 的校验同 createProject（空名 / 同目录重名会被拒并点名撞了谁）。',
+  '- **AI 可以跨项目迁卡**：board_move_card 把一张卡迁到另一个项目。工作项（item）只迁这一张，跨项目后会从原归类移出（parentId / childOrder / childState / 搁置标记清空）；归类（category）连同其下工作项一起迁，parentId 关系保持。seq / 列 / 草稿 / 全部留痕都不变。目标须存在且未归档；同项目→明确回「无需迁移」。',
   '- 典型闭环：board_list 看有什么 → board_get 读某张卡的全部内容（评论 / 决策 / 提交 / 验收 / 里程碑）→ 改代码 → board_comment 带 parentId 回复那条**待处理**评论（blocking 且未解决），同时用 commits 挂这次提交，一次调用做完「写回复 + 挂提交 + 把被回复那条标已解决」；记录型评论（含 AI 自己写的）只留痕，不需要逐条回复。',
   '- 推列时机：**每一格在它真正发生的那一刻推**，不要攒到最后一起补——澄清对齐完就推 clarified、方案定了就推 planned，**动手写代码之前**先推 building。卡落后多格时补推会让你连调几次 board_move，用户被连续确认好几次，而那些确认都在事情已经做完之后，确认门就失去意义了（它的用处是动手之前拦一下）。',
   '- 动手改代码前先用 board_decisions 查那个模块 / 文件上已经定了什么，别推翻已确认的决策。',
@@ -128,6 +130,7 @@ export {
   deleteProject,
   getProject,
   listProjects,
+  moveCardToProject,
   unarchiveProject,
   updateProject
 } from './board-project'

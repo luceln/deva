@@ -79,7 +79,7 @@ const CATALOG: Record<string, ToolTraits> = {
 
   /* ══════════════════════ 看板（AI 的需求中台） ══════════════════════
    *
-   * 二十个工具：五个只读（可并发）+ 十五个写入。见 `board.ts` 文件头的「身份」一节。
+   * 二十二个工具：五个只读（可并发）+ 十七个写入。见 `board.ts` 文件头的「身份」一节。
    *
    * **`member: false`**：成员会话不该直接改主对话的看板——成员的产出经 `report_to_main`
    * 交回主智能体，由主智能体决定要不要落成卡 / 评论。给成员直写权限会让「谁改的」失去边界。
@@ -144,6 +144,12 @@ const CATALOG: Record<string, ToolTraits> = {
   board_assign_child: { category: 'edit', member: false },
   /* #58 测试门：设置 / 清空卡上的测试命令（AI 专属写入口；实际跑测试是 exec，由挂提交 / 结项服务层触发）。 */
   board_set_test_command: { category: 'edit', member: false },
+  /*
+   * #4 建项目 + #94 单卡跨项目迁移：项目维度此前对 AI 缺失的两个入口（建项目只有 IPC、
+   * 迁卡只有删项目时的一揽子迁），补成 AI 工具。与其它 board 写工具同档（edit，检查点据此识别改动）。
+   */
+  board_create_project: { category: 'edit', member: false },
+  board_move_card: { category: 'edit', member: false },
 
   // ── 项目成员（主对话）：由主智能体管理 ──
   // member: false —— 创建 / 管理成员是主对话的事，成员会话本身不该再创建或指挥别的成员
