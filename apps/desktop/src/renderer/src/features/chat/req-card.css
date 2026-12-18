@@ -587,3 +587,25 @@
 .reqcard__gatefact--evidence {
   color: var(--fg-subtle);
 }
+
+/* ── 待确认卡详情折叠（#50 第二步：默认压扁成「一句话结论 + 按钮」） ── */
+
+/* `hidden` 本来就是 display:none；显式补一条，防别的作者样式里的 display 覆盖掉它。 */
+.reqcard__detail[hidden] {
+  display: none;
+}
+/* 展开 / 收起详情那颗按钮里的箭头（同聚合卡 / 停靠区那颗的旋转约定）。 */
+.reqcard__dtchev {
+  transition: transform 0.15s ease;
+}
+.reqcard__dtchev.is-open {
+  transform: rotate(180deg);
+}
+/* 结项卡压扁后那一行摘要（候选数），四周间距与卡头 / 底栏一致。 */
+.reqcard__cosummary {
+  margin: 0;
+  padding: 10px 12px 0;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+}

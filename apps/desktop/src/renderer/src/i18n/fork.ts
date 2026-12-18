@@ -1351,6 +1351,7 @@ export const forkZhCN = {
       closeoutEmptyGroup: 'AI 没从留痕里找到这一类的材料，你可以自己加',
       /* ── G 结项提议卡（会话内嵌，原型）── 仅本卡专属三条，其余复用上方 closeoutStable/Improve/Confirm 等。 */
       closeoutCardKind: '结项提议',
+      closeoutSummary: '建议结项，四组共 {n} 条候选',
       closeoutCardAdd: '添加一条',
       closeoutCardDegradedHint: 'AI 没分析成功，四组候选为空，请手动填写',
       closeoutCardCanceled: '已取消结项',
@@ -1486,6 +1487,9 @@ export const forkZhCN = {
       stage_detail: '实现细节',
       edit: '编辑',
       collapse: '收起',
+      /* 待确认卡详情展开 / 收起（默认压扁成一句话结论 + 按钮，详情收进展开态） */
+      showDetails: '展开详情',
+      hideDetails: '收起详情',
       /* E 状态回刷通知卡 */
       moveBody: '已把 #{seq}「{title}」从『{from}』移到『{to}』',
       moveOpen: '查看卡片',
@@ -2957,6 +2961,7 @@ export const forkEn = {
       closeoutEmptyGroup: 'AI found no material of this kind in the history. You can add your own.',
       /* ── G 结项提议卡（会话内嵌，原型）── 仅本卡专属三条，其余复用上方 closeoutStable/Improve/Confirm 等。 */
       closeoutCardKind: 'Closeout proposal',
+      closeoutSummary: 'Suggest closing out with {n} items in four groups',
       closeoutCardAdd: 'Add one',
       closeoutCardDegradedHint: 'AI analysis failed. The four groups are empty; please fill them in manually.',
       closeoutCardCanceled: 'Closeout canceled',
@@ -3050,6 +3055,8 @@ export const forkEn = {
       stage_detail: 'Implementation detail',
       edit: 'Edit',
       collapse: 'Collapse',
+      showDetails: 'Show details',
+      hideDetails: 'Hide details',
       moveBody: 'Moved #{seq} "{title}" from {from} to {to}',
       moveOpen: 'View card',
       /* F advance-confirm card (only when crossing the clarified/planned/building quality gates) */

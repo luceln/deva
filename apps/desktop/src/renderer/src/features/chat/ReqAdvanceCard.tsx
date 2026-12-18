@@ -5,7 +5,7 @@ import { useToast } from '../../components/ToastProvider'
 import { Select } from '../../components/Select'
 import { type ChatBlock, useChatActions } from '../../store/chat'
 import { BOARD_COLUMN_ORDER, type BoardColumn } from '../../../../shared/board-protocol'
-import { fillTo, reqErrorKey } from './req-cards-shared'
+import { PendingDetailToggle, fillTo, reqErrorKey } from './req-cards-shared'
 
 /* ─────────────────────── F. 列推进确认卡（新增） ─────────────────────── */
 
@@ -64,6 +64,8 @@ export function ReqAdvanceCard({
   const [selectedTarget, setSelectedTarget] = useState<BoardColumn>(upTo)
   /** 回退原因（可选，仅真正回退时显示与提交）。 */
   const [backReason, setBackReason] = useState('')
+  /** 详情默认收起（#50 第二步）：默认只露「从 A → 到 B」一行 + 底栏按钮，依据与推进门收进展开态。 */
+  const [detailOpen, setDetailOpen] = useState(false)
   const fromIdx = BOARD_COLUMN_ORDER.indexOf(block.from as BoardColumn)
   /** 选中的目标列早于当前列 = 真正回退（只有这时才出原因输入、才传 `reason`）。 */
   const isBack = fromIdx >= 0 && BOARD_COLUMN_ORDER.indexOf(selectedTarget) < fromIdx
@@ -181,8 +183,11 @@ export function ReqAdvanceCard({
         <span className="autotaskcard__ctitle">
           #{block.seq} {block.title}
         </span>
+        <span className="autotaskcard__headacts">
+          <PendingDetailToggle open={detailOpen} onToggle={() => setDetailOpen((v) => !v)} />
+        </span>
       </div>
-      <div className="autotaskcard__rows">
+      <div className="autotaskcard__rows reqcard__summary">
         <span className="autotaskcard__k">{t('cf.board.rowMove')}</span>
         <span className="autotaskcard__v reqcard__move">
           {t(`cf.board.col_${block.from}`)}
@@ -199,8 +204,6 @@ export function ReqAdvanceCard({
             t(`cf.board.col_${block.to}`)
           )}
         </span>
-        <span className="autotaskcard__k">{t('cf.board.rowBasis')}</span>
-        <span className="autotaskcard__v reqcard__note">{block.basis}</span>
         {/* 真正回退（选到更早的列）才出原因输入：可选、不挡确认；换回往前列即收起。 */}
         {isBack && (
           <>
@@ -219,6 +222,12 @@ export function ReqAdvanceCard({
           </>
         )}
       </div>
+      {/* 依据与推进门收进展开态（门数据仍在 DOM 里：`check-advance-first-render` 按首帧存在性验种子透传）。 */}
+      <div className="reqcard__detail" hidden={!detailOpen}>
+        <div className="autotaskcard__rows">
+          <span className="autotaskcard__k">{t('cf.board.rowBasis')}</span>
+          <span className="autotaskcard__v reqcard__note">{block.basis}</span>
+        </div>
       {showGates && (
         <div className="reqcard__gates" aria-label={t('cf.board.advanceGatesTitle')}>
           <div className="reqcard__gateshd">{t('cf.board.advanceGatesTitle')}</div>
@@ -253,6 +262,7 @@ export function ReqAdvanceCard({
           ))}
         </div>
       )}
+      </div>
       {err && <p className="reqcard__hint">{err}</p>}
       <div className="autotaskcard__cfoot">
         <button className="btn btn--sm" disabled={busy} onClick={() => void decide('hold')}>

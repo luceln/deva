@@ -6,7 +6,7 @@ import {
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { type ChatBlock, useChatActions } from '../../store/chat'
-import { reqErrorKey, DoneCardHead, DoneCardRows } from './req-cards-shared'
+import { reqErrorKey, DoneCardHead, DoneCardRows, PendingDetailToggle } from './req-cards-shared'
 
 /* ─────────────────────── C. 草稿转正确认卡（内联版） ─────────────────────── */
 
@@ -34,6 +34,8 @@ export function ReqDraftCard({
     block.status === 'accepted' ? 'confirmed' : block.status === 'rejected' ? 'cancelled' : 'pending'
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  /** 详情默认收起（#50 第二步：默认只露「一句话结论 + 按钮」）。 */
+  const [detailOpen, setDetailOpen] = useState(false)
 
   /** 处置：C 卡的后端取值是 `confirm` / `cancel`（**不是** accept/reject）。 */
   const decide = async (decision: 'confirm' | 'cancel'): Promise<void> => {
@@ -102,13 +104,18 @@ export function ReqDraftCard({
         </span>
         <span className="autotaskcard__headacts">
           <span className="reqcard__badge">{t('cf.board.draftBadge')}</span>
+          <PendingDetailToggle open={detailOpen} onToggle={() => setDetailOpen((v) => !v)} />
         </span>
       </div>
-      <div className="autotaskcard__rows">
+      <div className="autotaskcard__rows reqcard__summary">
         <span className="autotaskcard__k">{t('cf.board.rowColumn')}</span>
         <span className="autotaskcard__v">{block.columnLabel}</span>
-        <span className="autotaskcard__k">{t('cf.board.rowState')}</span>
-        <span className="autotaskcard__v reqcard__note">{t('cf.board.draftBody')}</span>
+      </div>
+      <div className="reqcard__detail" hidden={!detailOpen}>
+        <div className="autotaskcard__rows">
+          <span className="autotaskcard__k">{t('cf.board.rowState')}</span>
+          <span className="autotaskcard__v reqcard__note">{t('cf.board.draftBody')}</span>
+        </div>
       </div>
       {err && <p className="reqcard__hint">{err}</p>}
       <div className="autotaskcard__cfoot">

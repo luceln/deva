@@ -5,7 +5,36 @@
  * B（建卡）、C（草稿转正）都用到终态卡头，哪个文件持有它都会让另一个反向依赖。
  */
 
-import { Check } from 'lucide-react'
+import { Check, ChevronDown } from 'lucide-react'
+import { useI18n } from '../../i18n/i18n'
+
+/**
+ * 待确认卡的「展开 / 收起详情」按钮（#50 第二步：压扁待确认卡的默认高度）。
+ *
+ * 默认只露「一句话结论 + 底栏按钮」，完整字段 / 依据 / 被否方案收进展开态。
+ * 几张待确认卡都用这一颗，不各自造一套折叠控件；形态同聚合卡卡头那颗
+ * （`.btn btn--ghost btn--sm` + 旋转箭头）。放在 `headacts` 里，不占卡面新行。
+ */
+export function PendingDetailToggle({
+  open,
+  onToggle
+}: {
+  open: boolean
+  onToggle: () => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <button
+      type="button"
+      className="btn btn--ghost btn--sm autotaskcard__headact reqcard__detailtoggle"
+      aria-expanded={open}
+      onClick={onToggle}
+    >
+      <ChevronDown size={13} className={`reqcard__dtchev${open ? ' is-open' : ''}`} aria-hidden />
+      {open ? t('cf.board.hideDetails') : t('cf.board.showDetails')}
+    </button>
+  )
+}
 
 /**
  * 文案占位替换：`{name}` → vars.name（同一占位可出现多次）。

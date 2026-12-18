@@ -17,7 +17,7 @@ import { useState } from 'react'
 import { Check, FolderInput } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
-import { fillVars } from '../features/chat/req-cards-shared'
+import { PendingDetailToggle, fillVars } from '../features/chat/req-cards-shared'
 import { confirmBoardCorrection, type BoardCardFull } from './board-api'
 import type { CorrectionItem } from './board-correction'
 
@@ -42,6 +42,8 @@ export function BoardCorrectionCard({
   const { proposal, source, target, total, counts, records } = item
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  /** 详情默认收起（#50 第二步）：默认只露「#源 → #目标」+ 计数一行 + 按钮，完整字段收进展开态。 */
+  const [detailOpen, setDetailOpen] = useState(false)
 
   const kindLabel = (kind: string): string => t(`cf.board.correctionType_${kind}`)
 
@@ -94,17 +96,23 @@ export function BoardCorrectionCard({
         <span className="autotaskcard__ctitle">
           #{source?.seq ?? '?'} → #{target?.seq ?? '?'}
         </span>
+        <span className="autotaskcard__headacts">
+          <PendingDetailToggle open={detailOpen} onToggle={() => setDetailOpen((v) => !v)} />
+        </span>
       </div>
-      <div className="autotaskcard__rows">
-        <span className="autotaskcard__k">{t('cf.board.correctionFrom')}</span>
-        <span className="autotaskcard__v">{cardName(t, source)}</span>
-        <span className="autotaskcard__k">{t('cf.board.correctionTo')}</span>
-        <span className="autotaskcard__v">{cardName(t, target)}</span>
+      <div className="autotaskcard__rows reqcard__summary">
         <span className="autotaskcard__k">{t('cf.board.correctionRecords')}</span>
         <span className="autotaskcard__v">
           {counts.map((c) => `${kindLabel(c.kind)} ×${c.count}`).join(' · ')}
           {`（${fillVars(t('cf.board.correctionCount'), { n: String(total) })}）`}
         </span>
+      </div>
+      <div className="reqcard__detail" hidden={!detailOpen}>
+      <div className="autotaskcard__rows">
+        <span className="autotaskcard__k">{t('cf.board.correctionFrom')}</span>
+        <span className="autotaskcard__v">{cardName(t, source)}</span>
+        <span className="autotaskcard__k">{t('cf.board.correctionTo')}</span>
+        <span className="autotaskcard__v">{cardName(t, target)}</span>
         {recordLine && (
           <>
             <span className="autotaskcard__k">{t('cf.board.correctionDetail')}</span>
@@ -117,6 +125,7 @@ export function BoardCorrectionCard({
             <span className="autotaskcard__v reqcard__note">{proposal.reason}</span>
           </>
         )}
+      </div>
       </div>
       <p className="reqcard__hint">{t('cf.board.correctionRisk')}</p>
       {err && <p className="reqcard__hint">{err}</p>}

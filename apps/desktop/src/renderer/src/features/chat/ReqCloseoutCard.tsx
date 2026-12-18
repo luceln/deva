@@ -12,7 +12,7 @@ import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { useDialog } from '../../components/DialogProvider'
 import { type ChatBlock, useChatActions } from '../../store/chat'
-import { reqErrorKey } from './req-cards-shared'
+import { PendingDetailToggle, fillVars, reqErrorKey } from './req-cards-shared'
 
 /**
  * 结项四组的分区定义（`ReqCloseoutCard` 与卡详情「结项」只读页签 `BoardCloseoutPanel` 共用语义）。
@@ -79,6 +79,8 @@ export function ReqCloseoutCard({
     block.status === 'done' ? 'done' : block.status === 'held' ? 'held' : block.status === 'stale' ? 'stale' : 'pending'
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  /** 详情默认收起（#50 第二步）：默认只露「一句话摘要 + 底栏按钮」，四组候选表单收进展开态。 */
+  const [detailOpen, setDetailOpen] = useState(false)
   /**
    * 四组候选 → 可编辑行的种子。抽成具名函数是为了让「初值」与「block.groups 变化后重 seed」共用同一套规则：
    * `rows[i]` 是这一组的文本数组；空串代表「刚加的空条目」。
@@ -122,6 +124,8 @@ export function ReqCloseoutCard({
    * 分析中 = `allEmpty && !hasError && !touched`（用户手动删空时不算，底栏保留）。
    */
   const groupKeys = GROUPS.map((g) => g.field)
+  /** 四组非空候选总数：压扁态那一行摘要里的「共 N 条候选」。 */
+  const totalItems = groupKeys.reduce((sum, k) => sum + rows[k].filter((s) => s.trim()).length, 0)
   const allEmpty = groupKeys.every((k) => rows[k].every((s) => !s.trim()))
   const hasError = Boolean(block.error)
   const analyzing = allEmpty && !hasError && status === 'pending' && !touched
@@ -269,17 +273,24 @@ export function ReqCloseoutCard({
         <span className="autotaskcard__ctitle">
           #{block.seq} {block.title}
         </span>
+        <span className="autotaskcard__headacts">
+          <PendingDetailToggle open={detailOpen} onToggle={() => setDetailOpen((v) => !v)} />
+        </span>
       </div>
 
+      {/* 默认压扁：一句话摘要；降级手填态把橙字提示留在摘要位置。四组表单收进展开态。 */}
+      {hasError ? (
+        <div className="cf-setrow__note--warn reqcard__co-degraded">
+          <TriangleAlert size={12} />
+          <span>{t('cf.board.closeoutCardDegradedHint')}</span>
+        </div>
+      ) : (
+        <p className="reqcard__cosummary">{fillVars(t('cf.board.closeoutSummary'), { n: String(totalItems) })}</p>
+      )}
+
+      <div className="reqcard__detail" hidden={!detailOpen}>
       <div className="reqcard__co-body">
         {/* 降级提示：AI 没分析成功，四组空、要手填。一行橙字（复用 .cf-setrow__note--warn 的风险提示样式）。 */}
-        {hasError && (
-          <div className="cf-setrow__note--warn reqcard__co-degraded">
-            <TriangleAlert size={12} />
-            <span>{t('cf.board.closeoutCardDegradedHint')}</span>
-          </div>
-        )}
-
         {/* 四组分区：标题（复用结项屏词条 title/guide）+ 条目列表 + 添加。 */}
         {GROUPS.map((g) => {
           const list = rows[g.field]
@@ -324,6 +335,7 @@ export function ReqCloseoutCard({
             </section>
           )
         })}
+      </div>
       </div>
 
       {err && <p className="reqcard__hint">{err}</p>}

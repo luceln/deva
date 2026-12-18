@@ -9,7 +9,7 @@ import {
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { type ChatBlock, useChatActions } from '../../store/chat'
-import { reqErrorKey } from './req-cards-shared'
+import { PendingDetailToggle, reqErrorKey } from './req-cards-shared'
 
 /* ─────────────────────── D. 决策候选确认卡 ─────────────────────── */
 
@@ -42,6 +42,8 @@ export function ReqDecisionCard({
    */
   const [rejecting, setRejecting] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
+  /** 详情默认收起（#50 第二步）：默认只露结论一行 + 底栏按钮，阶段 / 理由 / 所属卡 / 被否方案收进展开态。 */
+  const [detailOpen, setDetailOpen] = useState(false)
 
   /** 处置：D 卡的后端取值是 `accept` / `reject`；两条路各带各的载荷。
    *  `replace` 只在「这条候选带 replaces」时有意义：`true`/省略＝确认并让旧结论失效（确认取代），
@@ -142,9 +144,11 @@ export function ReqDecisionCard({
           <button className="btn btn--ghost btn--sm autotaskcard__headact" onClick={() => setEditing(!editing)}>
             <Pencil size={12} /> {editing ? t('cf.board.collapse') : t('cf.board.edit')}
           </button>
+          {/* 「编辑」保持在第一位：既有判据 `check-req-card-edits` 按第一个 `.autotaskcard__headact` 找它。 */}
+          <PendingDetailToggle open={detailOpen} onToggle={() => setDetailOpen((v) => !v)} />
         </span>
       </div>
-      <div className="autotaskcard__rows">
+      <div className="autotaskcard__rows reqcard__summary">
         <span className="autotaskcard__k">{t('cf.board.rowConclusion')}</span>
         {editing ? (
           <span className="autotaskcard__v">
@@ -153,6 +157,10 @@ export function ReqDecisionCard({
         ) : (
           <span className="autotaskcard__v">{conclusion}</span>
         )}
+      </div>
+      {/* 详情收进展开态（被否方案 / 建议阶段 / 理由 / 所属卡）。 */}
+      <div className="reqcard__detail" hidden={!detailOpen}>
+      <div className="autotaskcard__rows">
         {/* 后果预告：这不是一句说明，是「确认会推翻一条已确认决策」的**重动作**，必须有块级身份。
             原来是一行 11.5px muted 灰字，和下面的「理由」「所属卡」同级，用户读不出轻重
             （原话：「混杂了取代，有使用小字，一点区分看不出」）。现与批量卡同一套块状语汇：
@@ -196,6 +204,7 @@ export function ReqDecisionCard({
         <span className="autotaskcard__v">
           #{block.seq} {block.cardTitle}
         </span>
+      </div>
       </div>
       {err && <p className="reqcard__hint">{err}</p>}
       {/* 驳回理由：**可选**，与卡里其它「键值行」同一骨架（`.autotaskcard__rows/__k/__v`），
