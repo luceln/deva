@@ -1384,10 +1384,9 @@ export const forkZhCN = {
          用户取消「当前」名分删除，openCardAria 随 hover「打开」按钮删除（整行就是按钮，
          不再有第二个动作入口）。状态小指示沿用 BoardClaimBar 的 claim* 词条（待处理/卡住）；
          弹层里唯一的文字状态词是「在办」（inProgressTag）。 */
-      /* 关联需求弹层（按归类分组）：无归类那组的组头、组内「已结项」分节、组头右侧的
+      /* 关联需求弹层（按归类分组）：无归类那组的组头、组头右侧的
          「已交付/总数 · 最紧急列」。括号里的词与看板列名同一套（`col_*`），不另造说法。 */
       reqbarUngrouped: '不属于任何归类',
-      reqbarClosed: '已结项',
       reqbarGroupMeta: '{done}/{total} · {col}',
       /* 会话多卡并行（在办集合 + 单焦点）：行上的「在办」标签、胶囊上的「在办 k / 共 n」与它的
          无障碍整句。k=0 时胶囊仍只显总数（走 `badge`/`badgeOne`）。 */
@@ -2985,7 +2984,6 @@ export const forkEn = {
       badge: '{n} linked requirements',
       badgeOne: '1 linked requirement',
       reqbarUngrouped: 'Not in any category',
-      reqbarClosed: 'Closed',
       reqbarGroupMeta: '{done}/{total} · {col}',
       inProgressTag: 'In progress',
       pillInProgress: '{k} in progress / {n} total',

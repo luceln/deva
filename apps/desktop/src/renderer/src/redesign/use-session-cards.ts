@@ -15,7 +15,8 @@
  * 条件漏了一个真实路径：人在会话里点「确认成立」走主进程 `confirmDraft`，它**只清 `draft`、
  * 不写 `claims`**（认领要等 AI 第一次写这张卡，`touchClaim`）——于是草稿一转正，
  * 两个条件同时不成立，卡从弹层里凭空消失，直到 AI 动它才回来。
- * 去掉 `draft` 要求即可：来源会话是本会话的卡（草稿 / 已转正 / 已结项）一律算关联。
+ * 去掉 `draft` 要求即可：来源会话是本会话的卡（草稿 / 已转正）一律算关联；
+ * 已结项卡不再由会话展示（`RequirementBar` 不拉 `listClosed()`）。
  *
  * **`sessionId`（来源）与 `claims`（在管）是两件事**，协议里写明了不可混用
  * （`shared/board-protocol.ts:1042-1047`）：前者是谁建的、写下不变；后者是谁现在负责、
@@ -45,12 +46,12 @@ export type QueueEntry = BoardQueueState['entries'][number]
  * 这张卡算不算某会话的「关联需求」：**认领 ∪ 来源会话**。
  *
  * - 认领：`claims` 含本会话（在管）；
- * - 来源：`c.sessionId === 本会话`（在这个会话里建的，草稿 / 已转正 / 已结项都算）。
+ * - 来源：`c.sessionId === 本会话`（在这个会话里建的，草稿 / 已转正都算）。
  *   **不看 `draft`**：`confirmDraft` 只清 `draft`、不写 `claims`，还要求 `draft` 的话
  *   确认成立那一刻卡就从弹层里消失（见文件头「有关联」一节）。
  *
- * `RequirementBar` 的已结项那一份（`listClosed()` 不在 `list()` 里）也必须走这个函数，
- * 否则结项后在同一个会话里建的卡会缺一节。
+ * 已结项卡不再由会话管理：`RequirementBar` 不再拉 `listClosed()`、也不展示已结项卡；
+ * 本函数只回答「算不算关联」，是否展示由调用方另行过滤（`!closedAt`）。
  */
 export function belongsToSession(c: BoardCard, sessionId: string): boolean {
   return (c.claims ?? []).some((x) => x.sessionId === sessionId) || c.sessionId === sessionId
