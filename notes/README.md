@@ -18,6 +18,7 @@
 | [待确认区统一停靠输入框上方](implemented/2026-12-13-pending-dock-above-composer.md) | 待确认卡（C/D/F/G）统一搬输入框上方停靠区、一个高度预算；矮屏 620 进 / 660 出自动收成一行、手动展开后保持；G 结项卡不再浮动，`displayOf` 不搬块 | `PendingDock.tsx`、`use-pending-dock-narrow.ts`、`redesign.css`、`chat-display.ts`；`check-closeout-display.cjs` 第 4 节 + `break-closeout-norefloat.cjs` |
 | [评论分待处理与记录型](implemented/2026-12-17-comment-blocking-vs-record.md) | 门禁只数未解决的**待处理**一级评论，`resolved` 回归讨论闭环；AI 写的评论恒记录型（可关自己的）、只能由人升级；唤醒队列只收待处理一级，人回复时入队那条一级；界面切换只在未解决非系统留痕评论上出现 | `shared/board-protocol.ts` 的 `isBlockingComment`、`board-gates.ts`、`board-comment.ts` 的 `setCommentBlocking`、`board-comments-queue.ts`、`check-board-comment-blocking.cjs`（105 断言 / 18 注入） |
 | [会话侧最近事项总览](implemented/2026-12-13-session-items-overview.md) | 侧栏整列替换（`archiveView` 同构）、零布局改动；第一步只做 `items:overview` 只读聚合（不用 `listCards`，用 `allCards`+`listClosed`，阈值只 `STALE_DAYS`）；矮屏完成组 20vh、折叠「… N 条」 | `items-overview.ts`、`shared/items-overview.ts`、`ItemsOverviewPane.tsx`、`use-items-overview.ts`、`Rail.tsx` |
+| [提交卡号可选、取消 `[skip-board]` 标记](implemented/2026-12-18-commit-card-optional.md) | 提交无卡号时就不写号，不另造豁免标记；卡号只用于按号自动挂卡 | `AGENTS.md`、`board-commit-parse.ts`、`.deva/qa/check-commit-capture.cjs` |
 
 ## rejected —— 讨论过，决定不做（别再重提）
 

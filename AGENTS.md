@@ -36,10 +36,9 @@ feat: 新增回复完成与等待输入的系统通知 Deva-18 / add system noti
 fix(board): 列滚动条不再挤压卡片 Deva-21 / overlay the column scrollbar
 ```
 
-- **卡号绑定**：中文说明末尾必须带卡号 `Deva-N`（多卡 `Deva-22 Deva-23`），` / ` 分隔及双语顺序不变。示例：`fix(board): 列滚动条不再挤压卡片 Deva-21 / overlay the column scrollbar`。
+- **卡号（可选）**：提交挂了看板卡就在中文说明末尾写卡号 `Deva-N`（多卡 `Deva-22 Deva-23`），` / ` 分隔及双语顺序不变；没挂卡就不写卡号，**也不要加 `[skip-board]` 之类的标记**。示例：`fix(board): 列滚动条不再挤压卡片 Deva-21 / overlay the column scrollbar`。
   - **为什么不是 `#N`**：GitHub 会把 `#N` 自动渲染成 Issue 引用链接；本仓库 fork 自上游、编号对不上，页面上显示成「上游#N」，看着像指向上游的 Issue。`Deva-N` 是本仓库自有的卡号体系（与 Jira / Linear 的 `KEY-123` 同惯例），不会被自动链接。
-  - 大小写不敏感（`deva-21` / `DEVA-21` 都认）。旧的 `#N` 已废弃，commit-msg hook 会拒。
-- **豁免**：type 为 `chore/docs/style/ci/build/refactor` 时不要求卡号；任何 type 可在 message 中加 `[skip-board]` 显式豁免；`merge` / `revert` / `fixup!` / `squash!` 提交豁免。
+  - 大小写不敏感（`deva-21` / `DEVA-21` 都认）。旧的 `#N` 已废弃、不再识别为卡号。
 
 ## 代码组织
 
