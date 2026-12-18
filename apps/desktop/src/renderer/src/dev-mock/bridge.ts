@@ -99,7 +99,7 @@ import type {
    全部由 `sess_preview_1` 认领），另把 `card_req_scope` 挂到 `card_cat_101` 下。
     18 ↑ 19：`card_req_scope` 的 `lastActiveAt` 提到 `NOW - H`（「当前卡」改按它选，见 `RequirementBar.tsx`）。
    19 ↑ 20：认领收窄——`sess_preview_1` 只剩 5 张（3 在办 + 1 待澄清 + 1 结项，另加草稿 #26），
-   其余 54 张 + `card_free_1` 改挂 `sess_preview_2`（会话多卡并行：在办 3 / 共 6）。
+   其余 54 张 + `card_free_1` 改挂 `sess_preview_2`（会话多卡并行：在办 3 / 共 5，结项 #121 不计入也不展示）。
    顺手把 `BOARD_STORAGE_VERSION` 与 key 统一成 20（之前 key 是 v19、常量还停在 18，靠 `v !== 18` 回落）。
    不升的话 5173 里遗留的旧快照会把旧认领关系挡回来。 */
 const BOARD_STORAGE_KEY = 'deva:board-mock:v20'

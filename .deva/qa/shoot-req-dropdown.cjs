@@ -2,8 +2,9 @@
  * 关联需求弹层「按归类分组」的预览取证（mock，127.0.0.1:5173）。
  *
  * 2026-12-18 会话多卡并行改口径后：大组密度（10 个归类、50+ 张）挂在 `sess_preview_2`
- * 「新工作区选择器的起点」下；`sess_preview_1` 只剩 3 在办 + 2 非在办 + 草稿 #26，
- * 它的「在办 3 / 共 6」判据在 `check-reqbar-inprogress.cjs`。本脚本负责分组视觉与结构性断言。
+ * 「新工作区选择器的起点」下；`sess_preview_1` 只剩 3 在办 + 1 非在办 + 草稿 #26
+ * （已结项 #121 不计入、不展示），它的「在办 3 / 共 5」判据在 `check-reqbar-inprogress.cjs`。
+ * 本脚本负责分组视觉与结构性断言。
  *
  * 出的图（`.deva/design/shots/`）：
  *   req-drawer-grouped-1280       宽窗、默认态（所有含在办卡的组展开）
@@ -15,8 +16,8 @@
  *
  * 断言（控制台打印，FAIL 会让退出码非 0）：
  *   · 默认展开 = **所有含在办卡（building 且未结项）的组**，其余折叠
- *   · 组头文案形如 `#101 … 3/9 · 实现中`
- *   · 分节序 = 实现中 → 方案确认 → 澄清确认 → 待澄清 → 已结项
+ *   · 组头文案形如 `#101 … 0/8 · 实现中`
+ *   · 分节序 = 实现中 → 方案确认 → 澄清确认 → 待澄清（不出现「已结项」分节）
  *   · 弹层自身能滚、滚起来组头吸顶；点组头能收起（全收起 = 11 个组头一屏）
  *   · 圆点（最近活动那张）全场唯一、且弹层里没有任何「当前」文字
  *   · #26（来源会话草稿）确认成立后仍在弹层里，组头总数不变
@@ -108,7 +109,8 @@ async function main() {
           curTextHits: (dd.textContent || '').split('当前').length - 1,
           rows: [...dd.querySelectorAll('.reqbar__row .cf-members__name')].map((e) => e.textContent.trim()),
           scrollH: dd.scrollHeight,
-          clientH: dd.clientHeight
+          clientH: dd.clientHeight,
+          bodyText: dd.textContent || ''
         }
       })
 
@@ -121,15 +123,20 @@ async function main() {
     const head101 = s1.info.find((x) => /^#101 /.test(x.head || ''))?.head
     ok(
       '组头带序号/进度/最紧急列',
-      /^#\d+ .+ \d+\/\d+ · (实现中|方案确认|澄清确认|待澄清|已结项)$/.test(head101 || ''),
+      /^#\d+ .+ \d+\/\d+ · (实现中|方案确认|澄清确认|待澄清)$/.test(head101 || ''),
       String(head101)
     )
     const g101 = s1.info.find((x) => /^#101 /.test(x.head || ''))
     ok(
-      '#101 分节序 = 实现中→方案确认→澄清确认→已结项（3/3/2/1）',
-      JSON.stringify(g101?.sections) === JSON.stringify(['实现中', '方案确认', '澄清确认', '已结项']) &&
-        JSON.stringify(g101?.sectionNs) === JSON.stringify([3, 3, 2, 1]),
+      '#101 分节序 = 实现中→方案确认→澄清确认（3/3/2，无已结项）',
+      JSON.stringify(g101?.sections) === JSON.stringify(['实现中', '方案确认', '澄清确认']) &&
+        JSON.stringify(g101?.sectionNs) === JSON.stringify([3, 3, 2]),
       JSON.stringify({ s: g101?.sections, n: g101?.sectionNs })
+    )
+    ok(
+      '任何组里都没有「已结项」分节（已结项卡整体不展示）',
+      s1.info.every((g) => !g.sections.includes('已结项')) && !/已结项/.test(s1.bodyText || ''),
+      JSON.stringify(s1.info.map((g) => g.sections).filter((s) => s.includes('已结项')))
     )
     ok(
       '圆点唯一（最近活动那张），且弹层里没有「当前」文字 / 标签',

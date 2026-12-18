@@ -3,15 +3,16 @@
  *
  * 断言（按验收口径，选会话「把导入失败文案统一口径」）：
  *   0. 弹层里**没有任何「当前」文字/标签**（用户取消了这个名分），唯一的文字状态词是「在办」
- *   1. 胶囊可视文字「在办 3 / 共 6」，无障碍文案「在办 3 张，共 6 张关联需求」
+ *   1. 胶囊可视文字「在办 3 / 共 5」，无障碍文案「在办 3 张，共 5 张关联需求」
+ *      （已结项卡 #121 不计入总数：会话弹层不再展示 / 统计已结项卡）
  *   2. 默认展开的组 = 含在办卡的两组（#101、#102）；「不属于任何归类」在最上但折叠
  *   3. 在办 3 行带 `.reqbar__acttag`（#92 / #112 / #123）；其余行没有
  *   4. 圆点（`.reqbar__recentdot`，含义 = 最近活动那张）唯一、只落在 #92 行上；#92 同时带「在办」与卡住红三角
- *   5. #101 分节 = 实现中 2 / 待澄清 1 / 已结项 1；#102 = 实现中 1
+ *   5. #101 分节 = 实现中 2 / 待澄清 1；#102 = 实现中 1；弹层里没有「已结项」分节 / 行 / 文字（#121 被过滤）
  *   6. hover 只留行高亮、没有第二个动作按钮（行内无 `.cf-members__ib`）；点 #112 行本体 → 打开 #112 那张卡
  *   7. 关掉重开 → 回到默认（两组展开、圆点仍只落 #92）
- *   8. k=0 回落：把三张在办卡挪出「实现中」列后，胶囊只显总数「6」、无障碍回
- *      「6 张关联需求」、无「在办」标签、默认只展开最近活动那张所在组（#101）
+ *   8. k=0 回落：把三张在办卡挪出「实现中」列后，胶囊只显总数「5」、无障碍回
+ *      「5 张关联需求」、无「在办」标签、默认只展开最近活动那张所在组（#101）
  *   9. 流式期间不做卡住判定：`chat.__previewRunning('sess_preview_1', true)` 后 #92 不带红三角、
  *      入口总点不亮红（其余「在办」/圆点不变）；`__previewRunning(..., false)` 后按真实队列状态恢复红标
  *  10. 队列订阅（5 秒轮询已撤）：`board.__previewQueueChanged({ entries: [...加一条待处理] })` 后
@@ -114,6 +115,7 @@ async function main() {
           recentRows: rows.filter((r) => r.recent).map((r) => r.name),
           recentDots: rows.filter((r) => r.dot).length,
           dotNodes: dd.querySelectorAll('.reqbar__recentdot').length,
+          text: dd.textContent || '',
           /* 「当前」必须是零：标签节点数 + 弹层可见文字里出现「当前」的次数。 */
           curTagNodes: dd.querySelectorAll('.reqbar__curtag, .reqbar__grpcur').length,
           curTextHits: (dd.textContent || '').split('当前').length - 1
@@ -122,8 +124,8 @@ async function main() {
 
     await openSession('把导入失败文案统一口径')
     const p1 = await pillInfo()
-    ok('胶囊可视文字 = 在办 3 / 共 6', p1.text === '在办 3 / 共 6', String(p1.text))
-    ok('胶囊无障碍文案 = 在办 3 张，共 6 张关联需求', p1.aria === '在办 3 张，共 6 张关联需求', String(p1.aria))
+    ok('胶囊可视文字 = 在办 3 / 共 5（已结项 #121 不计入）', p1.text === '在办 3 / 共 5', String(p1.text))
+    ok('胶囊无障碍文案 = 在办 3 张，共 5 张关联需求', p1.aria === '在办 3 张，共 5 张关联需求', String(p1.aria))
 
     await clickPill()
     const d1 = await drawer()
@@ -161,19 +163,28 @@ async function main() {
     const g101 = d1.grps.find((g) => /^#101 /.test(g.head || ''))
     const g102 = d1.grps.find((g) => /^#102 /.test(g.head || ''))
     ok(
-      '#101 分节 = 实现中 2 / 待澄清 1 / 已结项 1',
+      '#101 分节 = 实现中 2 / 待澄清 1（没有已结项分节）',
       JSON.stringify(g101?.sections) ===
         JSON.stringify([
           { name: '实现中', n: 2 },
-          { name: '待澄清', n: 1 },
-          { name: '已结项', n: 1 }
+          { name: '待澄清', n: 1 }
         ]),
       JSON.stringify(g101?.sections)
     )
     ok('#102 分节 = 实现中 1', JSON.stringify(g102?.sections) === JSON.stringify([{ name: '实现中', n: 1 }]), JSON.stringify(g102?.sections))
     const r120 = g101?.rows.find((r) => /^#120 /.test(r.name || ''))
-    const r121 = g101?.rows.find((r) => /^#121 /.test(r.name || ''))
-    ok('「待澄清」「已结项」各一行普通行（无在办标签、无圆点）', Boolean(r120 && r121 && !r120.acttag && !r120.dot && !r121.acttag && !r121.dot), JSON.stringify({ r120, r121 }))
+    ok('「待澄清」一行普通行（无在办标签、无圆点）', Boolean(r120 && !r120.acttag && !r120.dot), JSON.stringify({ r120 }))
+    /* 已结项卡不再展示也不计数：#121 是 sess_preview_1 的已结项关联卡（#101 下 closedAt），
+       它必须被过滤掉——整张弹层没有「已结项」分节 / 行 / 文字。 */
+    const allSectionNames = d1.grps.flatMap((g) => g.sections.map((s) => s.name))
+    const allRowNames = d1.grps.flatMap((g) => g.rows.map((r) => r.name || ''))
+    ok(
+      '弹层不展示已结项卡：#121 不出现、无「已结项」分节、文字里无「已结项」',
+      !allSectionNames.includes('已结项') &&
+        !allRowNames.some((n) => /^#121 /.test(n)) &&
+        !/已结项/.test(d1.text || ''),
+      `sections=${JSON.stringify(allSectionNames)} rows=${JSON.stringify(allRowNames.map((n) => n.split(' ')[0]))}`
+    )
 
     await page.screenshot({
       path: path.join(OUT, 'req-drawer-inprogress-1280.png'),
@@ -333,8 +344,8 @@ async function main() {
     })
     await sleep(500)
     const p3 = await pillInfo()
-    ok('k=0：胶囊只显总数「6」', p3.text === '6', String(p3.text))
-    ok('k=0：无障碍文案回「6 张关联需求」', p3.aria === '6 张关联需求', String(p3.aria))
+    ok('k=0：胶囊只显总数「5」', p3.text === '5', String(p3.text))
+    ok('k=0：无障碍文案回「5 张关联需求」', p3.aria === '5 张关联需求', String(p3.aria))
     await clickPill()
     const d4 = await drawer()
     ok('k=0：没有任何在办标签 / is-inprogress 行', d4.acttagCount === 0 && d4.inprogCount === 0, `acttag=${d4.acttagCount} inprog=${d4.inprogCount}`)
@@ -346,13 +357,14 @@ async function main() {
     )
     const g101b = d4.grps.find((g) => /^#101 /.test(g.head || ''))
     ok(
-      'k=0：#101 分节回到 待澄清 3 / 已结项 1',
-      JSON.stringify(g101b?.sections) ===
-        JSON.stringify([
-          { name: '待澄清', n: 3 },
-          { name: '已结项', n: 1 }
-        ]),
+      'k=0：#101 分节回到 待澄清 3（无已结项分节）',
+      JSON.stringify(g101b?.sections) === JSON.stringify([{ name: '待澄清', n: 3 }]),
       JSON.stringify(g101b?.sections)
+    )
+    ok(
+      'k=0：弹层里仍无已结项卡 / 「已结项」文字',
+      !d4.grps.flatMap((g) => g.rows.map((r) => r.name || '')).some((n) => /^#121 /.test(n)) && !/已结项/.test(d4.text || ''),
+      `rows=${JSON.stringify(d4.grps.flatMap((g) => g.rows.map((r) => (r.name || '').split(' ')[0])))}`
     )
     await page.screenshot({
       path: path.join(OUT, 'req-drawer-inprogress-k0-1280.png'),
