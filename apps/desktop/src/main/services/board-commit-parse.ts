@@ -1,10 +1,9 @@
 /**
  * 提交信息 → 卡号解析（#23 自动留痕）。
  *
- * 只做一件事：从一条 commit message 里认出它挂了哪几张看板卡。规则与
- * `.deva/qa/check-commit-msg.cjs`（commit-msg hook / CI 校验）**同源**——那边是 JS 重写一份
- * （hook 阶段跑的是 node，不能 import TS，所以双写无法消除），改规则时**两处同步**；
- * 一致性由 `.deva/qa/check-commit-parse-parity.cjs` 用同一批样例逐字比对，改歪一边就红。
+ * 只做一件事：从一条 commit message 里认出它挂了哪几张看板卡。规则只有这一份实现，
+ * 卡号**可选**：有就在中文侧写 `Deva-N`，没有就不写、也没有任何「跳过」标记。
+ * 判据 `.deva/qa/check-commit-parse.cjs` 直接对本模块断言期望输出。
  *
  * 为什么放 `main/services` 而不是 `shared/`：消费方只有主进程（`git.ts` 的提交回执、
  * `board-commit-capture.ts`），渲染层不 import 它——符合 `shared/AGENTS.md`
