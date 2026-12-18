@@ -34,7 +34,7 @@ window.deva = createMockDeva()  // 浏览器里：挂假桥
 ## 怎么写「界面 + mock」这条新路
 
 界面原型阶段（见 `notes/proposed/2026-12-17-items-sentence-overview-phase-a.md`）**不接真主进程**：
-渲染层新组件读的是本目录 `bridge.ts` 的 `items.overview()` 一下（`itemsOverviewMock()`，[bridge.ts:254](../../../src/renderer/src/dev-mock/bridge.ts)）。
+渲染层新组件读的是本目录 `bridge.ts` 的 `items.overview()` 一下（`itemsOverviewMock()`，[bridge.ts:254](./bridge.ts)）。
 
 - **场景切换**照「看板设置存 localStorage」的先例：种子数据按情景表（`normal` / `empty` / `noCache` / `summarizing` /
   `modelUnavailable` / `error` / `long` / `merged`）在 `bridge.ts` 里选一份返回，情景键写 localStorage（带版本号，旧值自动失效）。
@@ -42,7 +42,7 @@ window.deva = createMockDeva()  // 浏览器里：挂假桥
   产品只消费 `window.deva` 的形状，Electron 里同一份组件走真的 `items:overview`。
 - 情景表与字段名**跟协议草案同步**：阶段 B 把 `shared/items-overview.ts` 扩成新协议时，mock 的假数据要一起改
   （mock 是协议的镜子，不是协议本身）。
-- 依赖注入：`ItemsOverviewPane` 已接受 `onOpenBoardCard` / `onOpenThread` 回调（[ItemsOverviewPane.tsx:49-50](../../../src/renderer/src/redesign/ItemsOverviewPane.tsx)），
+- 依赖注入：`ItemsOverviewPane` 已接受 `onOpenBoardCard` / `onOpenThread` 回调（[ItemsOverviewPane.tsx:49-50](../redesign/ItemsOverviewPane.tsx)），
   新组件照这个形状收 props，别在里面直接读 `store/chat`。
 
 ## ⚠️ 改 `main.tsx` 时要守住的一条

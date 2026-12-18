@@ -19,7 +19,7 @@
 - `note` / `report` / `event` 三种 kind 门禁根本不读，分类白做；
 - 人想推进只能在界面上挨条点「已解决」，点掉的却是「我已经读过了」这个语义。
 
-对标（详见 #79 卡描述）：未解决评论当门禁**只出现在代码评审**（GitHub / GitLab / Gerrit / CodeRabbit / Bugbot），且都是可选开关；Jira / Linear 的卡评论没有 resolved 门禁语义；Google eng-practices 明确允许「带未解决评论的通过」，并把评论分成 Nit / Optional / FYI。微信文章（`.deva/art/article.md`）里，确认门是对**产出物**（requirements / plan）的确认，不是评论清零；评论是结项素材与协作通道，节点回刷走里程碑。
+对标（详见 #79 卡描述）：未解决评论当门禁**只出现在代码评审**（GitHub / GitLab / Gerrit / CodeRabbit / Bugbot），且都是可选开关；Jira / Linear 的卡评论没有 resolved 门禁语义；Google eng-practices 明确允许「带未解决评论的通过」，并把评论分成 Nit / Optional / FYI。微信文章（`.deva/art/article.md`，不纳入版本管理）里，确认门是对**产出物**（requirements / plan）的确认，不是评论清零；评论是结项素材与协作通道，节点回刷走里程碑。
 
 ## 决定一 · 门禁只数「待处理」的一级评论
 
