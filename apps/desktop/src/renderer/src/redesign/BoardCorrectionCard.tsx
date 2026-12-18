@@ -17,7 +17,7 @@ import { useState } from 'react'
 import { Check, FolderInput } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
-import { PendingDetailToggle, fillVars } from '../features/chat/req-cards-shared'
+import { PendingCardHead, fillVars } from '../features/chat/req-cards-shared'
 import { confirmBoardCorrection, type BoardCardFull } from './board-api'
 import type { CorrectionItem } from './board-correction'
 
@@ -90,16 +90,17 @@ export function BoardCorrectionCard({
 
   return (
     <div className="autotaskcard autotaskcard--card">
-      <div className="autotaskcard__chead">
-        <FolderInput size={15} />
-        <span className="autotaskcard__kind">{t('cf.board.correctionKind')}</span>
-        <span className="autotaskcard__ctitle">
-          #{source?.seq ?? '?'} → #{target?.seq ?? '?'}
-        </span>
-        <span className="autotaskcard__headacts">
-          <PendingDetailToggle open={detailOpen} onToggle={() => setDetailOpen((v) => !v)} />
-        </span>
-      </div>
+      <PendingCardHead
+        icon={<FolderInput size={15} />}
+        kindLabel={t('cf.board.correctionKind')}
+        title={
+          <>
+            #{source?.seq ?? '?'} → #{target?.seq ?? '?'}
+          </>
+        }
+        detailOpen={detailOpen}
+        onToggle={() => setDetailOpen((v) => !v)}
+      />
       <div className="autotaskcard__rows reqcard__summary">
         <span className="autotaskcard__k">{t('cf.board.correctionRecords')}</span>
         <span className="autotaskcard__v">

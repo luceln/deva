@@ -27,7 +27,7 @@ import { ChevronDown } from 'lucide-react'
 import type { BrokenRef } from '../store/modelSwap'
 import { loadBlockedProviders } from '../store/modelSwap'
 import { useChatActions, useChatState } from '../store/chat'
-import { findActive, useModels } from '../store/models'
+import { enabledLlmGroups, findActive, useModels } from '../store/models'
 import { useI18n } from '../i18n/i18n'
 import { ContextRing } from './ContextRing'
 import { ContextSizePicker } from './ContextSizePicker'
@@ -55,10 +55,7 @@ export function ModelPanel(): React.JSX.Element {
   const toggle = (m: Menu): void => setOpen((o) => (o === m ? null : m))
 
   // 只列对话模型（purpose==='llm'）：决策模型（如 Jev）不生成文本，绝不可被选为对话模型。
-  const groups: ModelGroup[] = providers
-    .filter((p) => p.enabled && (p.purpose ?? 'llm') === 'llm')
-    .map((p) => ({ p, models: p.models.filter((m) => m.enabled) }))
-    .filter((g) => g.models.length > 0)
+  const groups: ModelGroup[] = enabledLlmGroups(providers)
   const active = findActive(providers, currentBinding.model ?? null) ?? activeModel
   const modelRef = active ? `${active.provider.id}:${active.model.id}` : null
   const usage = useContextUsage(

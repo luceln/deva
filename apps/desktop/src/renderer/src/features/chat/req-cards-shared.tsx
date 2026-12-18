@@ -37,6 +37,41 @@ export function PendingDetailToggle({
 }
 
 /**
+ * 待确认卡的共用卡头：图标 + 类型词 + 标题 + 头部位（默认一颗「展开 / 收起详情」）。
+ *
+ * DOM 结构与类名与原来各卡手写的那一段逐字一致（`.autotaskcard__chead` / `__kind` / `__ctitle` /
+ * `__headacts`），只是把重复的 JSX 收到一处；`extraActs` 给头部还有别的动作的卡用
+ * （C 卡的草稿徽标、D 卡的「编辑」按钮），排在详情按钮之前。
+ */
+export function PendingCardHead({
+  icon,
+  kindLabel,
+  title,
+  detailOpen,
+  onToggle,
+  extraActs
+}: {
+  icon: React.ReactNode
+  kindLabel: React.ReactNode
+  title: React.ReactNode
+  detailOpen: boolean
+  onToggle: () => void
+  extraActs?: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <div className="autotaskcard__chead">
+      {icon}
+      <span className="autotaskcard__kind">{kindLabel}</span>
+      <span className="autotaskcard__ctitle">{title}</span>
+      <span className="autotaskcard__headacts">
+        {extraActs}
+        <PendingDetailToggle open={detailOpen} onToggle={onToggle} />
+      </span>
+    </div>
+  )
+}
+
+/**
  * 文案占位替换：`{name}` → vars.name（同一占位可出现多次）。
  *
  * 为什么不在 `features/` 里 import `redesign/shell-common` 的 `fill`：`features/` **从不** import

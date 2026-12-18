@@ -6,7 +6,7 @@ import {
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { type ChatBlock, useChatActions } from '../../store/chat'
-import { reqErrorKey, DoneCardHead, DoneCardRows, PendingDetailToggle } from './req-cards-shared'
+import { reqErrorKey, DoneCardHead, DoneCardRows, PendingCardHead } from './req-cards-shared'
 
 /* ─────────────────────── C. 草稿转正确认卡（内联版） ─────────────────────── */
 
@@ -95,18 +95,19 @@ export function ReqDraftCard({
 
   return (
     <div className="autotaskcard autotaskcard--card">
-      <div className="autotaskcard__chead">
-        <ClipboardList size={15} />
-        <span className="autotaskcard__kind">{t('cf.board.draftKind')}</span>
-        {/* 卡号前置、标题后随：与弹窗版的标题顺序一致（#26 在左）。 */}
-        <span className="autotaskcard__ctitle">
-          #{block.seq} {block.title}
-        </span>
-        <span className="autotaskcard__headacts">
-          <span className="reqcard__badge">{t('cf.board.draftBadge')}</span>
-          <PendingDetailToggle open={detailOpen} onToggle={() => setDetailOpen((v) => !v)} />
-        </span>
-      </div>
+      {/* 卡号前置、标题后随：与弹窗版的标题顺序一致（#26 在左）。 */}
+      <PendingCardHead
+        icon={<ClipboardList size={15} />}
+        kindLabel={t('cf.board.draftKind')}
+        title={
+          <>
+            #{block.seq} {block.title}
+          </>
+        }
+        detailOpen={detailOpen}
+        onToggle={() => setDetailOpen((v) => !v)}
+        extraActs={<span className="reqcard__badge">{t('cf.board.draftBadge')}</span>}
+      />
       <div className="autotaskcard__rows reqcard__summary">
         <span className="autotaskcard__k">{t('cf.board.rowColumn')}</span>
         <span className="autotaskcard__v">{block.columnLabel}</span>

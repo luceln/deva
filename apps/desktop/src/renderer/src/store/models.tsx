@@ -103,6 +103,19 @@ export function pickFirstUsableModel(providers: Provider[]): string | null {
   return null
 }
 
+/**
+ * 「已启用的对话服务商 × 已启用模型」分组，去掉空组。
+ *
+ * 口径：`purpose` 缺省按 `'llm'`；决策模型（如 Jev）不生成文本，不列；服务商 / 模型被停用都不列。
+ * 任务模型选择器、最近事项模型设置、输入框模型菜单共用这一份，避免各处各写一遍筛选条件后漂移。
+ */
+export function enabledLlmGroups(providers: Provider[]): { p: Provider; models: ModelDef[] }[] {
+  return providers
+    .filter((p) => p.enabled && (p.purpose ?? 'llm') === 'llm')
+    .map((p) => ({ p, models: p.models.filter((m) => m.enabled) }))
+    .filter((g) => g.models.length > 0)
+}
+
 // config.json 允许手改，也有外部工具写入，载入时逐条整理：格式不对的只丢这一条。
 // 若任由某条抛错，载入会落到兜底，随后默认种子回写，用户全部服务商与模型都被清掉。
 function normalizeModel(raw: unknown): ModelDef | null {

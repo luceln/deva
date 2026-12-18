@@ -26,7 +26,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
-import { useModels } from '../store/models'
+import { enabledLlmGroups, useModels } from '../store/models'
 import { useToast } from '../components/ToastProvider'
 import { ModelMenu, type ModelGroup } from './ModelMenu'
 import { useBlockedProviders } from './ModelPanel'
@@ -88,14 +88,7 @@ export function ItemsModelSetting(): React.JSX.Element {
   )
 
   // 只列对话模型（purpose==='llm'）：决策模型不生成文本，不能拿来写一句话。
-  const groups: ModelGroup[] = useMemo(
-    () =>
-      providers
-        .filter((p) => p.enabled && (p.purpose ?? 'llm') === 'llm')
-        .map((p) => ({ p, models: p.models.filter((m) => m.enabled) }))
-        .filter((g) => g.models.length > 0),
-    [providers]
-  )
+  const groups: ModelGroup[] = useMemo(() => enabledLlmGroups(providers), [providers])
 
   const picked: Picked | null = useMemo(() => {
     if (!modelRef) return null

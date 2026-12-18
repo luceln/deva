@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { CalendarClock, ChevronDown, Check } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
-import { useModels } from '../../store/models'
+import { enabledLlmGroups, useModels } from '../../store/models'
 import { useExtensions } from '../../store/extensions'
 import { type SessionMeta, useChatState } from '../../store/chat'
 import { useWorktreeLabelOf } from '../../redesign/worktree-label'
@@ -32,14 +32,7 @@ export function TaskModelSelect({
   const [open, setOpen] = useState(false)
 
   // 任务的写作模型只取对话模型（purpose==='llm'）；决策模型（Jev）不生成文本，排除。
-  const groups = useMemo(
-    () =>
-      providers
-        .filter((p) => p.enabled && (p.purpose ?? 'llm') === 'llm')
-        .map((p) => ({ p, models: p.models.filter((m) => m.enabled) }))
-        .filter((g) => g.models.length > 0),
-    [providers]
-  )
+  const groups = useMemo(() => enabledLlmGroups(providers), [providers])
 
   // 当前所选模型的展示信息（含服务商品牌色点）；空 / 非法 / 已删除 → null（chip 显「跟随默认」）。
   const selected = useMemo(() => {

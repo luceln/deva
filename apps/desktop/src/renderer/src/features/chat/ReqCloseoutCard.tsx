@@ -12,7 +12,7 @@ import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { useDialog } from '../../components/DialogProvider'
 import { type ChatBlock, useChatActions } from '../../store/chat'
-import { PendingDetailToggle, fillVars, reqErrorKey } from './req-cards-shared'
+import { PendingCardHead, fillVars, reqErrorKey } from './req-cards-shared'
 
 /**
  * 结项四组的分区定义（`ReqCloseoutCard` 与卡详情「结项」只读页签 `BoardCloseoutPanel` 共用语义）。
@@ -267,16 +267,17 @@ export function ReqCloseoutCard({
   /* ── 候选态 / 降级手填态（共用同一套表单；降级多一行橙字提示 + 每组预置一条空行）── */
   return (
     <div className="autotaskcard autotaskcard--card">
-      <div className="autotaskcard__chead">
-        <ClipboardCheck size={15} />
-        <span className="autotaskcard__kind">{t('cf.board.closeoutCardKind')}</span>
-        <span className="autotaskcard__ctitle">
-          #{block.seq} {block.title}
-        </span>
-        <span className="autotaskcard__headacts">
-          <PendingDetailToggle open={detailOpen} onToggle={() => setDetailOpen((v) => !v)} />
-        </span>
-      </div>
+      <PendingCardHead
+        icon={<ClipboardCheck size={15} />}
+        kindLabel={t('cf.board.closeoutCardKind')}
+        title={
+          <>
+            #{block.seq} {block.title}
+          </>
+        }
+        detailOpen={detailOpen}
+        onToggle={() => setDetailOpen((v) => !v)}
+      />
 
       {/* 默认压扁：一句话摘要；降级手填态把橙字提示留在摘要位置。四组表单收进展开态。 */}
       {hasError ? (

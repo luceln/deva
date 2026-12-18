@@ -5,7 +5,7 @@ import { useToast } from '../../components/ToastProvider'
 import { Select } from '../../components/Select'
 import { type ChatBlock, useChatActions } from '../../store/chat'
 import { BOARD_COLUMN_ORDER, type BoardColumn } from '../../../../shared/board-protocol'
-import { PendingDetailToggle, fillTo, reqErrorKey } from './req-cards-shared'
+import { PendingCardHead, fillTo, reqErrorKey } from './req-cards-shared'
 
 /* ─────────────────────── F. 列推进确认卡（新增） ─────────────────────── */
 
@@ -177,16 +177,17 @@ export function ReqAdvanceCard({
 
   return (
     <div className="autotaskcard autotaskcard--card">
-      <div className="autotaskcard__chead">
-        <MoveRight size={15} />
-        <span className="autotaskcard__kind">{t('cf.board.advanceKind')}</span>
-        <span className="autotaskcard__ctitle">
-          #{block.seq} {block.title}
-        </span>
-        <span className="autotaskcard__headacts">
-          <PendingDetailToggle open={detailOpen} onToggle={() => setDetailOpen((v) => !v)} />
-        </span>
-      </div>
+      <PendingCardHead
+        icon={<MoveRight size={15} />}
+        kindLabel={t('cf.board.advanceKind')}
+        title={
+          <>
+            #{block.seq} {block.title}
+          </>
+        }
+        detailOpen={detailOpen}
+        onToggle={() => setDetailOpen((v) => !v)}
+      />
       <div className="autotaskcard__rows reqcard__summary">
         <span className="autotaskcard__k">{t('cf.board.rowMove')}</span>
         <span className="autotaskcard__v reqcard__move">
