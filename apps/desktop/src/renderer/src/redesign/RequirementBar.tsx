@@ -25,8 +25,9 @@
  * ## 两层：归类 → 工作项（Deva-78，2026-12-18）
  *
  * 平铺一张张卡看不出「这批东西属于几个归类、各自做到哪」。改成两层：
- *   · **组头**：`#归类比号 归类名 · 已交付/总数 · 最紧急列`。组间按归类卡号升序；
- *     「不属于任何归类」的单独一组，**恒排最上面**（它不是归类，混进按号排的序列里会像一张归类）。
+ *   · **组头**：`#归类比号 归类名 · 已交付/总数 · 在办 k`（组内有在办卡时；没有在办卡时尾项
+ *     回到「最紧急列」）。进度按该归类**全部子卡**（含已结项）算，与看板归类进度同口径。
+ *     组间按归类卡号升序；「不属于任何归类」的单独一组，**恒排最上面**（它不是归类，混进按号排的序列里会像一张归类）。
  *   · **组内**：按列分节（实现中 → 方案确认 → 澄清确认 → 待澄清），节内按卡号；
  *     节标题是灰底小标题（甲方案，用户选的），行内因此**不再重复列名**，第二行只留信号
  *     （卡住 / 待处理评论）。默认展开逻辑见下方「在办」一节；展开不设内层折叠。
@@ -38,7 +39,8 @@
  * ## 数据来源：与 `BoardClaimBar` 同一份
  *
  * · `boardApi().list()` —— 卡：`claims` 含本会话 + 本会话里建的草稿卡（判据同 `BoardClaimBar` 的 `mine`）。
- *   已结项卡**不进**这里：结项后不再由会话管理（`list()` 本就不返回结项卡，也不再另外拉 `listClosed()`）。
+ *   已结项卡**不进**这里：结项后不再由会话管理（`list()` 本就不返回结项卡；另拉的 `listClosed()`
+ *   只给组头进度用，不进弹层与胶囊）。
  * · `boardApi().onQueueChanged`（`use-session-cards.ts` 里先 `readQueueState()` 拉一次初值再订阅，
  *   主进程 60ms 合批广播 `taskboard:queue-changed`，载荷与 `queueState()` 同形）—— 每张卡的
  *   待处理评论数 / 是否卡住；5 秒轮询已撤。
@@ -76,11 +78,12 @@
  *   仍每次重开重置（手动展开的组不记忆）。
  * · **不做**「在办区置顶」：同一张卡会重复出现，还破坏组头「已交付 / 总数」与吸顶结构。
  */
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { TriangleAlert, CircleAlert, FolderKanban, ChevronDown } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill, MembersPill, usePopClose } from './shell-common'
 import { useSessionCards } from './use-session-cards'
+import { boardApi } from './board-api'
 import type { QueueEntry } from './use-session-cards'
 import type { BoardCard } from '../../../shared/board-protocol'
 import { COLUMN_LABEL_KEY, categoryProgress, parentOf } from './board-shared'
@@ -222,6 +225,32 @@ export function RequirementBar({
   }, [mine, sessionId])
 
   /**
+   * 已结项卡单独取一份，**只服务归类组头的「已交付/总数」进度**：
+   * `list()` 不返回结项卡，而组头进度要按归类全部子卡算（含已结项），否则结项一条总数就少一条。
+   * 它们不进 `items`、不进弹层、不进胶囊计数；跟着 `onChanged` 刷新（结项 / 重新打开都会广播）。
+   */
+  const [closedCards, setClosedCards] = useState<BoardCard[]>([])
+  useEffect(() => {
+    let alive = true
+    const pull = (): void => {
+      void boardApi()
+        .listClosed()
+        .then((list) => {
+          if (alive) setClosedCards(list as BoardCard[])
+        })
+        .catch(() => {
+          /* 读不到就按没有算：进度少计结项子卡，不影响在办计数与弹层内容。 */
+        })
+    }
+    pull()
+    const off = boardApi().onChanged(pull)
+    return () => {
+      alive = false
+      off()
+    }
+  }, [])
+
+  /**
    * 工作项 = 本会话的关联需求（`mine`：认领 ∪ 来源会话，含草稿），去掉归类卡与已结项卡。
    *
    * 归类卡在下面已经是组头，再当一行列出来会出现「组里只有一条，那条就是组自己」。
@@ -260,6 +289,16 @@ export function RequirementBar({
       return (a.cat?.seq ?? 0) - (b.cat?.seq ?? 0)
     })
   }, [items, cards])
+
+  /**
+   * 归类组头的进度：按**该归类全部子卡**算（`cards` 里的活卡 + 上面那份已结项），只服务组头，
+   * 不影响弹层行与胶囊总数。「不属于任何归类」那组没有归类子卡可查，仍按 `g.items` 算。
+   */
+  const progressOf = (g: ReqGroup): { delivered: number; dropped: number; total: number } => {
+    if (!g.cat) return categoryProgress(g.items)
+    const catId = g.cat.id
+    return categoryProgress([...(cards ?? []), ...closedCards].filter((c) => c.parentId === catId))
+  }
 
   /** 最近活动那张所在的组：`k = 0`（一张在办都没有）时回退展开它。 */
   const recentGroupKey = useMemo(() => {
@@ -441,7 +480,9 @@ export function RequirementBar({
           <div className="cf-members__head">{countText}</div>
           {groups.map((g) => {
             const isOpen = openedGroups.has(g.key)
-            const prog = categoryProgress(g.items)
+            const prog = progressOf(g)
+            /** 组内在办数：判据就是同一个 `isInProgress`（与胶囊 `/ 在办` 同口径）。 */
+            const inProgN = g.items.filter(isInProgress).length
             /* 「最紧急列」= 按展示序最靠前的那一节。 */
             const urgent = [...g.items].sort((a, b) => sectionRank(a.column) - sectionRank(b.column))[0]
             return (
@@ -462,11 +503,17 @@ export function RequirementBar({
                     {g.cat ? `#${g.cat.seq} ${g.cat.title}` : t('cf.board.reqbarUngrouped')}
                   </span>
                   <span className="reqbar__grpmeta">
-                    {fill(t('cf.board.reqbarGroupMeta'), {
-                      done: String(prog.delivered),
-                      total: String(prog.total),
-                      col: urgent ? columnLabelOf(urgent.column) : ''
-                    })}
+                    {inProgN > 0
+                      ? fill(t('cf.board.reqbarGroupMetaInProgress'), {
+                          done: String(prog.delivered),
+                          total: String(prog.total),
+                          k: String(inProgN)
+                        })
+                      : fill(t('cf.board.reqbarGroupMeta'), {
+                          done: String(prog.delivered),
+                          total: String(prog.total),
+                          col: urgent ? columnLabelOf(urgent.column) : ''
+                        })}
                   </span>
                 </button>
                 {isOpen && (
