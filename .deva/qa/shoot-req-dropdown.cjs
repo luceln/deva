@@ -15,9 +15,12 @@
  *   req-drawer-confirm-draft-kept-1280  #26 确认成立后不掉出弹层
  *
  * 断言（控制台打印，FAIL 会让退出码非 0）：
- *   · 默认展开 = **所有含在办卡（building 且未结项）的组**，其余折叠
- *   · 组头文案形如 `#101 … 0/8 · 实现中`；有在办的组带「在办 k」，无在办的组不出现「在办」、
- *     保持列名（在办 = `!closedAt && column === 'building'`，与 childState 无关）
+ *   · 默认展开 = **所有含在办卡的组**，其余折叠
+ *   · 组头文案形如 `#101 … 3/11 · 在办 3`；有在办的组带「在办 k」，无在办的组不出现「在办」、
+ *     保持列名（#98 在办 = 正式卡、未结项、不在 cancel 列、未搁置、childState 非 done/dropped，
+ *     且列在 building 或 任一留痕非空：decisions / milestones / commits / verifications / comments / features）
+ *   · 胶囊与组头在办数都按新口径：sess_preview_2 = 在办 20 / 共 52（#8 评论留痕 + #107 三张留痕样本），
+ *     #107 组头 `3/12 · 在办 3`；无在办组只剩 #108–#110
  *   · 分节序 = 实现中 → 方案确认 → 澄清确认 → 待澄清（不出现「已结项」分节）
  *   · 弹层自身能滚、滚起来组头吸顶；点组头能收起（全收起 = 11 个组头一屏）
  *   · 圆点（最近活动那张）全场唯一、且弹层里没有任何「当前」文字
@@ -126,12 +129,19 @@ async function main() {
     const s1 = await state()
     ok('弹层出现', s1.dd === true)
     ok('组数 11（10 归类 + 无归类）', s1.groups === 11, `groups=${s1.groups}`)
+    ok('胶囊按 #98 留痕口径显示「在办 20 / 共 52」', s1.pillText === '在办 20 / 共 52', String(s1.pillText))
     ok('默认展开 = 全部含在办卡的组（不多不少）', s1.openEqualsInprog === true, `openCount=${s1.openCount}`)
     const head101 = s1.info.find((x) => /^#101 /.test(x.head || ''))?.head
     ok(
       '组头带序号/进度/最紧急列（有在办时尾项是「在办 k」）',
       /^#\d+ .+ \d+\/\d+ · (在办 \d+|实现中|方案确认|澄清确认|待澄清)$/.test(head101 || ''),
       String(head101)
+    )
+    const head107 = s1.info.find((x) => /^#107 /.test(x.head || ''))?.head
+    ok(
+      '#107 组头 = 3/12 · 在办 3（留痕样本三张算在办；草稿 / 取消 / 搁置 / done / dropped 五张不算）',
+      head107 === '#107 导入导出与备份 3/12 · 在办 3',
+      String(head107)
     )
     const g101 = s1.info.find((x) => /^#101 /.test(x.head || ''))
     ok(
