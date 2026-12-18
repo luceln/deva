@@ -268,6 +268,34 @@ function aiMayResolveComment(_card: BoardCard, _target: BoardComment, _caller?: 
 }
 
 /**
+ * 评论写入口共用：取可写卡 + 在这张卡上找到目标评论。
+ *
+ * `setCommentResolved` / `setCommentBlocking` / `removeComment` 三处都先做同一件事：
+ * 卡可写（不存在 / 已结项 / 回收站由 `writableCard` 挡下）→ 评论存在（否则 `not-found` 回执）。
+ * 抽出来只为一份实现；调用方拿到 `card` / `comment` 后各做自己的校验（权限、二级评论、系统留痕）。
+ *
+ * `replyMessage` 传了就在目标是二级评论（`parentId` 存在）时拒绝：一级 / 二级承载的状态语义不同
+ * （解决状态、待处理标记不落到回复上）。文案各入口不同，故由调用方给——判定这一句只写一份。
+ */
+function writableComment(
+  cardId: string,
+  commentId: string,
+  replyMessage?: string
+): { card: BoardCard; comment: BoardComment } | { fail: BoardWriteResult<BoardCard> } {
+  const g = writableCard(cardId)
+  if (!g.card) return { fail: g.reject }
+  const c = g.card
+  const target = c.comments.find((x) => x.id === commentId)
+  if (!target) {
+    return { fail: { ok: false, reason: 'not-found', message: `这张卡上没有这条评论：${commentId}` } }
+  }
+  if (replyMessage && target.parentId) {
+    return { fail: { ok: false, reason: 'invalid', message: replyMessage } }
+  }
+  return { card: c, comment: target }
+}
+
+/**
  * 把某条**一级评论**标为已解决 / 未解决。
  *
  * ## 为什么单独一个函数而不是复用 addComment
@@ -295,18 +323,13 @@ export function setCommentResolved(
   resolved: boolean,
   caller?: BoardCaller
 ): BoardWriteResult<BoardCard> {
-  const g = writableCard(cardId)
-  if (!g.card) return g.reject
-  const c = g.card
-  const target = c.comments.find((x) => x.id === commentId)
-  if (!target) return { ok: false, reason: 'not-found', message: `这张卡上没有这条评论：${commentId}` }
-  if (target.parentId) {
-    return {
-      ok: false,
-      reason: 'invalid',
-      message: '这是一条回复（二级评论），不承载解决状态；要标记请针对它的一级评论'
-    }
-  }
+  const found = writableComment(
+    cardId,
+    commentId,
+    '这是一条回复（二级评论），不承载解决状态；要标记请针对它的一级评论'
+  )
+  if ('fail' in found) return found.fail
+  const { card: c, comment: target } = found
   if (!aiMayResolveComment(c, target, caller)) {
     return { ok: false, reason: 'forbidden', message: '这条评论不能由你标为已解决（权限规则不允许）' }
   }
@@ -353,18 +376,13 @@ export function setCommentBlocking(
 ): BoardWriteResult<BoardCard> {
   const denied = requireHuman<BoardCard>(caller, '切换评论的待处理标记')
   if (denied) return denied
-  const g = writableCard(cardId)
-  if (!g.card) return g.reject
-  const c = g.card
-  const target = c.comments.find((x) => x.id === commentId)
-  if (!target) return { ok: false, reason: 'not-found', message: `这张卡上没有这条评论：${commentId}` }
-  if (target.parentId) {
-    return {
-      ok: false,
-      reason: 'invalid',
-      message: '这是一条回复（二级评论），不承载待处理标记；要切换请针对它的一级评论'
-    }
-  }
+  const found = writableComment(
+    cardId,
+    commentId,
+    '这是一条回复（二级评论），不承载待处理标记；要切换请针对它的一级评论'
+  )
+  if ('fail' in found) return found.fail
+  const { card: c, comment: target } = found
   /*
    * 系统留痕永远不挡门（`systemNote` 恒记录型，见协议 `BoardComment.blocking`），
    * 允许把它切成待处理，界面会承诺一件永远不会发生的事（挡住了门？没有）。
@@ -435,11 +453,9 @@ export function removeComment(
 ): BoardWriteResult<BoardCard> & { removed?: number } {
   const denied = requireHuman<BoardCard>(caller, '删评论')
   if (denied) return denied
-  const g = writableCard(cardId)
-  if (!g.card) return g.reject
-  const c = g.card
-  const target = c.comments.find((x) => x.id === commentId)
-  if (!target) return { ok: false, reason: 'not-found', message: `这张卡上没有这条评论：${commentId}` }
+  const found = writableComment(cardId, commentId)
+  if ('fail' in found) return found.fail
+  const { card: c } = found
   // 目标若是二级，它的「下级」不存在（层级只有两级），只需删它自己。
   const ids = new Set([commentId, ...c.comments.filter((x) => x.parentId === commentId).map((x) => x.id)])
   c.comments = c.comments.filter((x) => !ids.has(x.id))
