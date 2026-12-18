@@ -18,6 +18,13 @@
  *  10. 队列订阅（5 秒轮询已撤）：`board.__previewQueueChanged({ entries: [...加一条待处理] })` 后
  *      100ms 内行内待处理橙点出现（入口总点仍是红，卡住优先于待处理），不是等轮询；
  *      推回种子快照后橙点消失、只剩 #92 红三角
+ *  11. 组头在办数：有在办的组在组头显式显示「在办 k」（#101 在办 2、#102 在办 1，与胶囊同口径：
+ *      各组之和 = 胶囊在办数）；无在办的组（不属于任何归类）不出现「在办」、保持列名；
+ *      k=0 时所有组头都不出现「在办」
+ *  12. 自动刷新：板数据一变（mock 桥写盘 + 广播），不刷新页面胶囊与组头在 100ms 内跟着变
+ *      （k=0 态下把 #92 强推回「实现中」→ 胶囊「在办 1 / 共 5」、#101 组头出现「在办 1」）
+ *
+ * 口径注：在办 = `!closedAt && column === 'building'`（与 childState 无关，决策 290b7f4d）。
  *
  * 用法：先把 5173 预览起着（`npm run dev:renderer` 或正在跑的 Electron dev 实例），
  *       再 `node .deva/qa/check-reqbar-inprogress.cjs`。
@@ -184,6 +191,35 @@ async function main() {
         !allRowNames.some((n) => /^#121 /.test(n)) &&
         !/已结项/.test(d1.text || ''),
       `sections=${JSON.stringify(allSectionNames)} rows=${JSON.stringify(allRowNames.map((n) => n.split(' ')[0]))}`
+    )
+
+    /* 组头在办数：有在办的组在组头显式写出「在办 k」（与胶囊同口径），无在办的组保持列名。 */
+    const inprogOfHead = (head) => {
+      const m = /在办\s*(\d+)/.exec(head || '')
+      return m ? Number(m[1]) : 0
+    }
+    const head101 = g101?.head
+    const head102 = g102?.head
+    const gNone = d1.grps.find((g) => /^不属于任何归类/.test(g.head || ''))
+    ok(
+      '组头有在办时显示「在办 k」：#101 在办 2、#102 在办 1',
+      inprogOfHead(head101) === 2 && inprogOfHead(head102) === 1,
+      JSON.stringify({ head101, head102 })
+    )
+    ok(
+      '组头进度按归类全部子卡算（含已结项子卡，不漏算）：#101 = 2/13、#102 = 3/9',
+      / 2\/13 · /.test(head101 || '') && / 3\/9 · /.test(head102 || ''),
+      JSON.stringify({ head101, head102 })
+    )
+    ok(
+      '组头在办数与胶囊同口径：各组之和 = 胶囊在办 3',
+      d1.grps.reduce((s, g) => s + inprogOfHead(g.head), 0) === 3,
+      JSON.stringify(d1.grps.map((g) => g.head))
+    )
+    ok(
+      '无在办的组不出现「在办」，保持列名：不属于任何归类 0/1 · 待澄清',
+      /^不属于任何归类 0\/1 · 待澄清$/.test(gNone?.head || '') && !/在办/.test(gNone?.head || ''),
+      String(gNone?.head)
     )
 
     await page.screenshot({
@@ -366,10 +402,49 @@ async function main() {
       !d4.grps.flatMap((g) => g.rows.map((r) => r.name || '')).some((n) => /^#121 /.test(n)) && !/已结项/.test(d4.text || ''),
       `rows=${JSON.stringify(d4.grps.flatMap((g) => g.rows.map((r) => (r.name || '').split(' ')[0])))}`
     )
+    ok(
+      'k=0：所有组头都不出现「在办」，保持列名（#101 末尾是 · 待澄清）',
+      d4.grps.every((g) => !/在办/.test(g.head || '')) && /^#101 .+ · 待澄清$/.test(g101b?.head || ''),
+      JSON.stringify(d4.grps.map((g) => g.head))
+    )
     await page.screenshot({
       path: path.join(OUT, 'req-drawer-inprogress-k0-1280.png'),
       clip: { x: 0, y: 0, width: 1280, height: 780 }
     })
+
+    /* ── 自动刷新：板数据一变，胶囊与组头不刷新页面就在 100ms 内跟着变 ──
+       此刻是 k=0（三张在办卡都在「待澄清」）。通过 mock 桥把 #92（card_req_scope）强推回
+       「实现中」——走真实写入 + 广播（notifyBoard → onChanged），计时从写盘那一刻起，
+       直到胶囊与 #101 组头同时反映新的在办数（1）。 */
+    const refreshed = await page.evaluate(async () => {
+      const t0 = performance.now()
+      await window.deva.board.advanceForce('card_req_scope', 'building', false)
+      const read = () => {
+        const entry = [...document.querySelectorAll('.cf-members__entry')].find((x) =>
+          /关联需求/.test(x.getAttribute('aria-label') || '')
+        )
+        const grp101 = [...document.querySelectorAll('.reqbar__grp')].find((g) =>
+          /^#101 /.test(g.querySelector('.reqbar__grphead')?.innerText.replace(/\s+/g, ' ').trim() || '')
+        )
+        return {
+          pill: entry?.innerText.replace(/\s+/g, ' ').trim() ?? null,
+          head101: grp101?.querySelector('.reqbar__grphead')?.innerText.replace(/\s+/g, ' ').trim() ?? null
+        }
+      }
+      const deadline = t0 + 100
+      let last = read()
+      while (performance.now() < deadline) {
+        last = read()
+        if (last.pill === '在办 1 / 共 5' && /在办\s*1/.test(last.head101 || '')) break
+        await new Promise((r) => setTimeout(r, 4))
+      }
+      return { ms: Math.round(performance.now() - t0), ...last }
+    })
+    ok(
+      '自动刷新：把 #92 推回实现中，不刷新页面 100ms 内胶囊变「在办 1 / 共 5」、#101 组头出现「在办 1」',
+      refreshed.ms <= 100 && refreshed.pill === '在办 1 / 共 5' && /在办\s*1/.test(refreshed.head101 || ''),
+      JSON.stringify(refreshed)
+    )
 
     ok('控制台无报错', errors.length === 0, errors.slice(0, 3).join(' | '))
   } finally {

@@ -16,7 +16,8 @@
  *
  * 断言（控制台打印，FAIL 会让退出码非 0）：
  *   · 默认展开 = **所有含在办卡（building 且未结项）的组**，其余折叠
- *   · 组头文案形如 `#101 … 0/8 · 实现中`
+ *   · 组头文案形如 `#101 … 0/8 · 实现中`；有在办的组带「在办 k」，无在办的组不出现「在办」、
+ *     保持列名（在办 = `!closedAt && column === 'building'`，与 childState 无关）
  *   · 分节序 = 实现中 → 方案确认 → 澄清确认 → 待澄清（不出现「已结项」分节）
  *   · 弹层自身能滚、滚起来组头吸顶；点组头能收起（全收起 = 11 个组头一屏）
  *   · 圆点（最近活动那张）全场唯一、且弹层里没有任何「当前」文字
@@ -90,12 +91,18 @@ async function main() {
           head: g.querySelector('.reqbar__grphead')?.innerText.replace(/\s+/g, ' ').trim(),
           open: g.classList.contains('is-open'),
           hasInprog: g.querySelectorAll('.reqbar__row.is-inprogress').length > 0,
+          /* 实际渲染出来的在办行数（折叠的组不渲染行，返回 0）。 */
+          inprogRows: g.querySelectorAll('.reqbar__row.is-inprogress').length,
           sections: [...g.querySelectorAll('.reqbar__sectname')].map((e) => e.textContent.trim()),
           sectionNs: [...g.querySelectorAll('.reqbar__sectn')].map((e) => Number(e.textContent))
         }))
+        const entry = [...document.querySelectorAll('.cf-members__entry')].find((x) =>
+          /关联需求/.test(x.getAttribute('aria-label') || '')
+        )
         return {
           dd: true,
           groups: grps.length,
+          pillText: entry?.innerText.replace(/\s+/g, ' ').trim() ?? null,
           openCount: open.length,
           /* 默认展开是否恰好等于「含在办卡的组」集合（不多不少）。 */
           openEqualsInprog: grps.every((g) => g.classList.contains('is-open') === (g.querySelectorAll('.reqbar__row.is-inprogress').length > 0)),
@@ -122,8 +129,8 @@ async function main() {
     ok('默认展开 = 全部含在办卡的组（不多不少）', s1.openEqualsInprog === true, `openCount=${s1.openCount}`)
     const head101 = s1.info.find((x) => /^#101 /.test(x.head || ''))?.head
     ok(
-      '组头带序号/进度/最紧急列',
-      /^#\d+ .+ \d+\/\d+ · (实现中|方案确认|澄清确认|待澄清)$/.test(head101 || ''),
+      '组头带序号/进度/最紧急列（有在办时尾项是「在办 k」）',
+      /^#\d+ .+ \d+\/\d+ · (在办 \d+|实现中|方案确认|澄清确认|待澄清)$/.test(head101 || ''),
       String(head101)
     )
     const g101 = s1.info.find((x) => /^#101 /.test(x.head || ''))
@@ -144,6 +151,33 @@ async function main() {
       `recent=${JSON.stringify(s1.recentRows)} dots=${s1.recentDots} cur=${s1.curTagNodes}/${s1.curTextHits}`
     )
     ok('弹层自身可滚', s1.scrollH > s1.clientH, `${s1.scrollH} > ${s1.clientH}`)
+
+    /* 组头在办数：有在办的组在组头显式写出「在办 k」（与组内 is-inprogress 行数逐组一致、总和 = 胶囊在办数），
+       无在办的组保持列名、不出现「在办」。 */
+    const inprogOfHead = (head) => {
+      const m = /在办\s*(\d+)/.exec(head || '')
+      return m ? Number(m[1]) : 0
+    }
+    const groupsWithInprog = s1.info.filter((g) => inprogOfHead(g.head) > 0)
+    const groupsWithout = s1.info.filter((g) => inprogOfHead(g.head) === 0)
+    const pillK = Number((/在办\s*(\d+)/.exec(s1.pillText || '') || [])[1] ?? -1)
+    ok(
+      '有在办的组在组头显示「在办 k」，并与组内 is-inprogress 行数逐组一致',
+      s1.openCount === groupsWithInprog.length &&
+        groupsWithInprog.every((g) => g.inprogRows === inprogOfHead(g.head)),
+      JSON.stringify(groupsWithInprog.map((g) => ({ head: g.head, rows: g.inprogRows })))
+    )
+    ok(
+      '组头在办数之和 = 胶囊上的在办数',
+      groupsWithInprog.reduce((n, g) => n + inprogOfHead(g.head), 0) === pillK && pillK > 0,
+      `pill=${s1.pillText} sum=${groupsWithInprog.reduce((n, g) => n + inprogOfHead(g.head), 0)}`
+    )
+    ok(
+      '无在办的组不出现「在办」，组头保持列名',
+      groupsWithout.length === s1.groups - groupsWithInprog.length &&
+        groupsWithout.every((g) => /·\s*(实现中|方案确认|澄清确认|待澄清)$/.test(g.head || '')),
+      JSON.stringify(groupsWithout.map((g) => g.head))
+    )
 
     const shoot = async (name) => {
       const dd = await page.$('.cf-members__dd')
