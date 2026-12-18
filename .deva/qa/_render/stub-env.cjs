@@ -148,7 +148,7 @@ function useModels() {
 }
 
 /**
- * 真实 `store/models` 的纯函数（`findActive` / `hasUsableModel` / `settleRemovedProviders`）。
+ * 真实 `store/models` 的纯函数（`enabledLlmGroups` / `findActive` / `hasUsableModel` / `settleRemovedProviders`）。
  * 由 `render-tsx.cjs` 打包成 `dist/real-models.cjs`；拿不到就退化为空对象（判据会显式报错，
  * 不会静默把纯函数变成 undefined 再假装通过）。
  */
@@ -156,6 +156,7 @@ function realModels() {
   try {
     const m = require(path.join(DIST, 'real-models.cjs'))
     return {
+      enabledLlmGroups: m.enabledLlmGroups,
       findActive: m.findActive,
       hasUsableModel: m.hasUsableModel,
       settleRemovedProviders: m.settleRemovedProviders
