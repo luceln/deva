@@ -254,8 +254,8 @@ async function main() {
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
   const dir = await build(BREAK)
   const url = 'file://' + path.join(dir, 'index.html').split(path.sep).join('/')
-  /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
-  const browser = await launchQaBrowser(puppeteer, { label: 'check-board-feature-points', executablePath: chrome, headless: false, args: ['--no-sandbox', '--disable-gpu'] })
+  /* 默认无头（见 lib/qa-browser.cjs）：只断言 DOM / 几何，无头下结论一致。 */
+  const browser = await launchQaBrowser(puppeteer, { label: 'check-board-feature-points', executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] })
   let pass = 0
   const fails = []
   const chk = (c, label, d) => {

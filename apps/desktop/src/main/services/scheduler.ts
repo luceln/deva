@@ -99,7 +99,8 @@ function notify(title: string, body: string, sessionId?: string, echoesReply = f
   publishAppNotice({ title: title || 'Deva', body, sessionId, echoesReply })
   try {
     if (!Notification.isSupported()) return
-    const n = new Notification({ title: title || 'Deva', body })
+    // silent：不播系统提示音（Windows 上默认会响），免得夜间后台完成时把人/屏幕吵起来
+    const n = new Notification({ title: title || 'Deva', body, silent: true })
     n.on('click', () => {
       const w = getWin?.()
       if (!w) return

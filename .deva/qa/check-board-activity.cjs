@@ -355,11 +355,10 @@ async function main() {
     throw new Error(`反向 ${BREAK} 没有生效：产物里查不到标记，判据会假绿`)
   }
   }
-  /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
+  /* 默认无头（见 lib/qa-browser.cjs）：只断言 DOM / 几何，无头下结论一致。 */
   const browser = await launchQaBrowser(puppeteer, {
     label: 'check-board-activity',
     executablePath: chrome,
-    headless: false,
     args: ['--no-sandbox', '--disable-gpu']
   })
   let pass = 0

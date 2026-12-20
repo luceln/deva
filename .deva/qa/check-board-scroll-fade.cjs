@@ -209,13 +209,11 @@ async function main() {
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
   const dir = await build()
   const url = 'file://' + path.join(dir, 'index.html').split(path.sep).join('/')
-  /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
+  /* 默认无头（见 lib/qa-browser.cjs）：断言是滑块 opacity / 几何，hover 与 forced-colors 走 CDP
+     模拟，无头下与 headed 结论一致（2026-12-21 复跑 20/0）。 */
   const browser = await launchQaBrowser(puppeteer, {
     label: 'check-board-scroll-fade',
     executablePath: chrome,
-    /* headful：原生条在 headless 恒为覆盖式，且 :hover / forced-colors 的真机行为跟真窗口一致，
-       截图也要能落给人看。 */
-    headless: false,
     args: ['--no-sandbox', '--disable-gpu']
   })
   let pass = 0

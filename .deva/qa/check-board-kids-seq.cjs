@@ -22,6 +22,9 @@ const QA = __dirname
 const REPO = path.join(QA, '..', '..')
 const OUT = path.join(QA, 'dist', 'board-kids')
 const CDP = 'http://127.0.0.1:9500'
+/* 默认**不**把 dev 实例窗口拉到前台：`bringToFront()` 会激活 Electron 窗口、把夜间息屏顶掉。
+   需要前台（人工盯屏看它点）时才显式开：`QA_BRING_FRONT=1` 或 `--bring-front`。 */
+const BRING_FRONT = process.env.QA_BRING_FRONT === '1' || process.argv.includes('--bring-front')
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /**
@@ -101,7 +104,7 @@ async function main() {
     const pages = await browser.pages()
     const page = pages.find((p) => /^http:\/\/127\.0\.0\.1:\d+/.test(p.url())) || pages[0]
     page.on('pageerror', (e) => pageErrors.push(String(e && e.message ? e.message : e)))
-    await page.bringToFront()
+    if (BRING_FRONT) await page.bringToFront()
 
     /* 可重跑：上一次可能停在归类详情页（全宽、没有左栏），先点顶栏的返回按钮退出来。
        详情页的返回按钮文案随来源变化（「返回 #N」/「返回看板」），按 `.bd__backbtn` 找。 */

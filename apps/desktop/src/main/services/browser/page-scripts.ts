@@ -376,3 +376,25 @@ export const BADGE_SHIM = String.raw`(() => {
     }
   } catch (e) {}
 })()`
+
+/**
+ * 新文档开始时注入：掐掉网页的屏幕唤醒锁（Screen Wake Lock API，`navigator.wakeLock.request('screen')`）。
+ *
+ * Chromium 把网页的屏幕唤醒锁映射成 Windows 的显示器保持请求（PowerRequestDisplayRequired），网页在可见文档里
+ * 申请一次，整台机器就不息屏（见 notes 的排查结论）。内置浏览器是 Deva 里唯一能把这种请求带进来的地方：
+ * 页面常驻「已显示」状态（前台网页在屏幕外坐标、离屏页用 offscreen 窗口），广告 / 播放器 / 演示文稿都可能悄悄申请。
+ * Deva 的网页不需要靠它常亮屏幕，一律拒绝；保留接口并按规范抛 NotAllowedError，免得网站因「接口不存在」走别的分支。
+ * 与 BADGE_SHIM 一样只能在页面里覆盖：Chromium 没有关掉这个 API 的启动开关。
+ */
+export const WAKE_LOCK_SHIM = String.raw`(() => {
+  try {
+    const wl = navigator.wakeLock
+    const proto = (typeof WakeLock !== 'undefined' && WakeLock.prototype) || (wl && Object.getPrototypeOf(wl))
+    if (!proto || typeof proto.request !== 'function') return
+    Object.defineProperty(proto, 'request', {
+      value: () => Promise.reject(new DOMException('wake lock disabled', 'NotAllowedError')),
+      writable: true,
+      configurable: true
+    })
+  } catch (e) {}
+})()`

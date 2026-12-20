@@ -54,6 +54,9 @@ function anything() {
   fn.onLiveFrame = () => () => undefined
   fn.onEvent = () => () => undefined
   fn.onChanged = () => () => undefined
+  /* 队列推送订阅（`board.onQueueChanged`，preload:1611）：缺了它 Proxy 会把调用结果给成 Promise，
+     组件清理里 `off()` 就抛 `off is not a function`（check-conv-* 两条舞台就是这么挂的）。 */
+  fn.onQueueChanged = () => () => undefined
   return new Proxy(fn, {
     get(t, k) {
       if (k === 'then') return undefined // 别被当成 thenable

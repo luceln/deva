@@ -13,7 +13,7 @@
 import { app, BrowserWindow, session, type Session, type WebContents } from 'electron'
 import { existsSync } from 'fs'
 import { join, parse } from 'path'
-import { BADGE_SHIM, DIALOG_SHIM } from './page-scripts'
+import { BADGE_SHIM, DIALOG_SHIM, WAKE_LOCK_SHIM } from './page-scripts'
 
 export const BROWSER_PARTITION = 'persist:deva-browser'
 /** 网页视口尺寸（CSS 像素）。 */
@@ -234,11 +234,15 @@ export function basePage(
   wc: WebContents,
   dispose: () => void
 ): BrowserPage {
-  wc.setAudioMuted(kind === 'offscreen')
+  // 两种宿主都静音：前台网页放音频时 Chromium 会申请「系统保持」（PowerRequestExecutionRequired，阻止系统睡眠），
+  // 浏览器是给 Deva 操作网页用的，用户不需要它的声音。网页的屏幕唤醒锁由 WAKE_LOCK_SHIM 掐掉（见下）。
+  wc.setAudioMuted(true)
   // 网页滚动条换成和 Deva 界面一致的细滚动条。以「用户样式表」注入：优先级低于网站自己的样式，网站自定义过滚动条的保留原样。
   // 每个新文档加载完注入一次（换页后旧样式随文档失效）
   wc.on('dom-ready', () => {
     void wc.insertCSS(SCROLLBAR_CSS, { cssOrigin: 'user' }).catch(() => {})
+    // 兜底：没走 ensureCdp（CDP 尚未 attach 就加载了文档）的页面，至少在 DOM 就绪时把唤醒锁掐掉
+    void wc.executeJavaScript(WAKE_LOCK_SHIM).catch(() => {})
   })
   // 初始化用的 about:blank 不留在历史里：第一次真正导航后删掉，否则网页第一页也能「后退」到一片空白
   const dropBlank = (): void => {
@@ -364,8 +368,8 @@ export function disposeAllPages(): void {
   reaper = null
 }
 
-/** 每个新文档开始时先装上的接管脚本：JS 对话框 + 屏蔽应用角标。 */
-const NEW_DOCUMENT_SHIM = `${DIALOG_SHIM};\n${BADGE_SHIM}`
+/** 每个新文档开始时先装上的接管脚本：JS 对话框 + 屏蔽应用角标 + 掐掉屏幕唤醒锁。 */
+const NEW_DOCUMENT_SHIM = `${DIALOG_SHIM};\n${BADGE_SHIM};\n${WAKE_LOCK_SHIM}`
 
 /**
  * attach CDP 并装上接管脚本（之后每个新文档都先装上，当前文档补装一次）。
