@@ -24,6 +24,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -217,7 +218,7 @@ async function main() {
   M.reloadConfigFromDisk()
 
   /* 7. 登记点核对 */
-  const loopSrc = fs.readFileSync(path.join(SVC, 'agent-loop.ts'), 'utf8')
+  const loopSrc = stripComments(fs.readFileSync(path.join(SVC, 'agent-loop.ts'), 'utf8'))
   const i0 = loopSrc.indexOf('function approvalGateLoopTools')
   const i1 = loopSrc.indexOf('function buildLoopTools', i0)
   const block = i0 >= 0 && i1 > i0 ? loopSrc.slice(i0, i1) : ''
