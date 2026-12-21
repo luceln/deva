@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, TriangleAlert } from 'lucide-react'
 import type { BoardCard, BoardComment } from '../../../shared/board-protocol'
 import { isBlockingComment } from '../../../shared/board-protocol'
 import { commentHasEvidence, plainPreview } from '../../../shared/board-shared-logic'
-import { Dialog } from '../../primitives/Dialog'
+import { NativeDialog } from '../../../mobile/dialog'
 import { t } from '../../strings'
 import type { PlusBoardAct } from '../../plus-types'
 import { Seg } from '../../primitives/Seg'
@@ -264,7 +264,7 @@ export function CardComments({ card, act, readOnly }: { card: BoardCard; act: Pl
         })}
       </div>
       {deleting && (
-        <Dialog
+        <NativeDialog
           title={t('boardCommentDelete')}
           message={
             deleting.replies > 0

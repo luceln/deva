@@ -87,6 +87,18 @@ export function isExcludedFile(relOrName: string): boolean {
 }
 
 /**
+ * 读一个目录并按名字排序（遍历结果确定）；读不出来（不存在 / 无权限）返回 null，调用方直接返回。
+ */
+async function readDirSorted(dir: string): Promise<Dirent[] | null> {
+  try {
+    const entries = await fs.readdir(dir, { withFileTypes: true })
+    return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  } catch {
+    return null
+  }
+}
+
+/**
  * 逐个产出项目根下的文件（相对 posix 路径），沿用 `walkFiles` 的异步生成器模式：
  * 跳 `IGNORE_DIRS`、跳符号链接、按名字排序（结果确定）、到 `maxFiles` 即停并置 `truncated`。
  */
@@ -96,13 +108,8 @@ async function* walkLocal(
   state: WalkState
 ): AsyncGenerator<{ abs: string; rel: string }> {
   async function* walk(dir: string, rel: string): AsyncGenerator<{ abs: string; rel: string }> {
-    let entries: Dirent[]
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    const entries = await readDirSorted(dir)
+    if (!entries) return
     for (const e of entries) {
       if (state.count >= maxFiles) {
         state.truncated = true
@@ -258,13 +265,8 @@ export async function searchProjectDocs(
     depth: number
   ): AsyncGenerator<{ abs: string; rel: string }> {
     if (depth > PROJECT_DOC_MAX_DEPTH) return
-    let entries: Dirent[]
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    const entries = await readDirSorted(dir)
+    if (!entries) return
     for (const e of entries) {
       if (e.isSymbolicLink()) continue
       const childAbs = join(dir, e.name)

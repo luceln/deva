@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { AlertTriangle, ChevronLeft, ChevronRight, Eye, EyeOff, Pencil, Plus, RotateCcw, ShieldCheck, Trash2, X } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Eye, EyeOff, Pencil, Plus, RotateCcw, ShieldCheck, Trash2, X } from 'lucide-react'
 import { t } from '../../strings'
-import { Dialog } from '../../primitives/Dialog'
+import { NativeDialog } from '../../../mobile/dialog'
+import { MobileTopBar } from '../../primitives/MobileTopBar'
 import type { PlusModel, PlusModelSource, PlusNav, PlusProvider, PlusProviderAdapter } from '../../plus-types'
 
 /**
@@ -60,12 +61,7 @@ export function ModelSettingsPage({ source, nav }: { source?: PlusModelSource; n
 
   return (
     <div className="page mx mx-settings">
-      <div className="mx-top">
-        <button type="button" className="ib mx-iconbtn" aria-label={t('boardBack')} onClick={back}>
-          <ChevronLeft size={26} strokeWidth={1.8} />
-        </button>
-        <h1 className="mx-top__title">{t('modelSettings')}</h1>
-      </div>
+      <MobileTopBar title={t('modelSettings')} onBack={back} />
       <div className="mx-scroll">
         {!source ? (
           <div className="mx-empty">{t('modelNeedDesktop')}</div>
@@ -499,7 +495,7 @@ function ProviderDetail({
       </div>
 
       {removing && (
-        <Dialog
+        <NativeDialog
           title={t('modelDeleteProvider')}
           message={t('modelDeleteConfirm', { name: provider.name })}
           confirmLabel={t('delete')}

@@ -34,6 +34,30 @@ function sourceText(b: ReqKnowledgeBlock): string {
   return detail ? t('knowledgeSourceWith', { kind, detail }) : kind
 }
 
+/** 待确认卡片的两个按钮（取消 / 确认）：知识入库与联网调研共用。 */
+function DecideButtons({
+  busy,
+  acceptLabel,
+  onReject,
+  onAccept
+}: {
+  busy: boolean
+  acceptLabel: string
+  onReject: () => void
+  onAccept: () => void
+}): React.JSX.Element {
+  return (
+    <>
+      <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={onReject}>
+        {t('cancel')}
+      </button>
+      <button type="button" className="btn btn--primary mx-btn" disabled={busy} onClick={onAccept}>
+        <Check size={14} aria-hidden /> {acceptLabel}
+      </button>
+    </>
+  )
+}
+
 /** H 知识入库提议卡（电脑端 `ReqKnowledgeCard.tsx`）：确认入库 / 取消，详情带标签、来源、判重与取代提示。 */
 export function KnowledgeCard({
   item,
@@ -66,14 +90,12 @@ export function KnowledgeCard({
         terminal ? (
           <span className="mx-row__meta">{terminalText}</span>
         ) : (
-          <>
-            <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={() => run('reject')}>
-              {t('cancel')}
-            </button>
-            <button type="button" className="btn btn--primary mx-btn" disabled={busy} onClick={() => run('accept')}>
-              <Check size={14} aria-hidden /> {t('knowledgeAccept')}
-            </button>
-          </>
+          <DecideButtons
+            busy={busy}
+            acceptLabel={t('knowledgeAccept')}
+            onReject={() => run('reject')}
+            onAccept={() => run('accept')}
+          />
         )
       }
     >
@@ -129,14 +151,12 @@ export function ResearchCard({
         terminal ? (
           <span className="mx-row__meta">{status === 'accepted' ? t('researchDone') : t('researchCanceled')}</span>
         ) : (
-          <>
-            <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={() => run('reject')}>
-              {t('cancel')}
-            </button>
-            <button type="button" className="btn btn--primary mx-btn" disabled={busy} onClick={() => run('accept')}>
-              <Check size={14} aria-hidden /> {t('researchAccept')}
-            </button>
-          </>
+          <DecideButtons
+            busy={busy}
+            acceptLabel={t('researchAccept')}
+            onReject={() => run('reject')}
+            onAccept={() => run('accept')}
+          />
         )
       }
     >

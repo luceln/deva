@@ -1,9 +1,10 @@
 import { useState } from 'react'
-import { ChevronLeft, RotateCcw, Undo2 } from 'lucide-react'
+import { RotateCcw, Undo2 } from 'lucide-react'
 import type { BoardCard } from '../../../shared/board-protocol'
 import { t } from '../../strings'
 import type { PlusNav, PlusSource } from '../../plus-types'
 import { Seg } from '../../primitives/Seg'
+import { MobileTopBar } from '../../primitives/MobileTopBar'
 import { colLabel, formatDate, type MobileCol } from './board-model'
 
 type ArchiveTab = 'closed' | 'trash'
@@ -21,12 +22,7 @@ export function ArchivePage({ source, tab, nav }: { source?: PlusSource; tab?: s
 
   return (
     <div className="page mx mx-archive">
-      <div className="mx-top">
-        <button type="button" className="ib mx-iconbtn" aria-label={t('boardBack')} onClick={nav.back}>
-          <ChevronLeft size={26} strokeWidth={1.8} />
-        </button>
-        <h1 className="mx-top__title">{t('archiveTitle')}</h1>
-      </div>
+      <MobileTopBar title={t('archiveTitle')} onBack={nav.back} />
       <Seg<ArchiveTab>
         label={t('archiveTitle')}
         value={view}

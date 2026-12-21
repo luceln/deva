@@ -1,12 +1,17 @@
 /**
- * `RequirementCards` 里多张卡共用的小件：占位替换、失败文案查表、B/C 终态卡头与元信息行。
+ * `RequirementCards` 里多张卡共用的小件：占位替换、失败文案查表、处置骨架 hook、
+ * 待确认卡底栏、B/C 终态卡头与元信息行。
  *
  * 单独一个文件是为了让每张卡一个文件之后，这些小件不出现「谁先谁后」的循环 import ——
  * B（建卡）、C（草稿转正）都用到终态卡头，哪个文件持有它都会让另一个反向依赖。
  */
 
+import { useState } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
+import { useToast } from '../../components/ToastProvider'
+import { type ChatActions, useChatActions } from '../../store/chat'
+import type { ReqDecision } from '../../../../shared/chat-protocol'
 
 /**
  * 待确认卡的「展开 / 收起详情」按钮（#50 第二步：压扁待确认卡的默认高度）。
@@ -120,6 +125,100 @@ export function reqErrorKey(error: string | undefined): string {
     default:
       return 'cf.board.errUnknown'
   }
+}
+
+/**
+ * 请求卡边车状态 → 卡片自己的终态：`accepted` / `rejected` 原样收下，其余（含缺失）都算待确认。
+ *
+ * 终态由 `block.status` 派生、不在本地另存一份，这几张卡都按同一口径收；H 卡的 `stale`
+ * 不在这个函数里，由调用方先判。
+ */
+export function reqTerminalStatus(status: string | undefined): 'pending' | 'accepted' | 'rejected' {
+  return status === 'accepted' ? 'accepted' : status === 'rejected' ? 'rejected' : 'pending'
+}
+
+type ReqResolvePayload = Parameters<ChatActions['resolveReq']>[2]
+
+export interface ReqResolveOptions {
+  /** 随决策交给主进程的载荷（驳回理由 / 改过的结论 / 取代标记等）；没有就不传。 */
+  payload?: ReqResolvePayload
+  /** 成功时弹的那句成功 toast；不给就静默收终态（取消 / 驳回这类反向动作不报成功）。 */
+  successMessage?: string
+}
+
+/**
+ * 待确认请求卡的共用处置骨架：防重入 → 置 busy → 调 `resolveReq` → 成功按需弹成功 toast，
+ * 失败把 `res.message || t(reqErrorKey(res.error))` 同时写进就地提示与错误 toast。
+ *
+ * 决策 D、知识入库 H、联网调研 I 三张卡点按钮之后做的事逐字相同，只有载荷与成功提示不同；
+ * 卡片各自保留 `decide` 包装，把「哪条动作算正向、弹哪句成功词」留在卡里。
+ */
+export function useReqResolve(blockId: string): {
+  busy: boolean
+  err: string | null
+  resolve: (decision: ReqDecision, options?: ReqResolveOptions) => Promise<boolean>
+} {
+  const { t } = useI18n()
+  const toast = useToast()
+  const { resolveReq } = useChatActions()
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+
+  const resolve = async (decision: ReqDecision, options?: ReqResolveOptions): Promise<boolean> => {
+    if (busy) return false
+    setBusy(true)
+    setErr(null)
+    const res = await resolveReq(blockId, decision, options?.payload)
+    setBusy(false)
+    if (res.ok) {
+      if (options?.successMessage) {
+        toast.show({ variant: 'success', message: options.successMessage })
+      }
+      return true
+    }
+    const msg = res.message || t(reqErrorKey(res.error))
+    setErr(msg)
+    toast.show({ variant: 'error', message: msg })
+    return false
+  }
+
+  return { busy, err, resolve }
+}
+
+/**
+ * H / I 两张待确认卡的同构底栏：就地失败提示 + 「取消 / 确认」两颗按钮。
+ *
+ * DOM 与类名与原来各卡手写的那段逐字一致（`.reqcard__hint--inset` + `.autotaskcard__cfoot` +
+ * `.btn`），文案由调用方传；D 卡底栏带驳回子流程，结构不同，不归这里。
+ */
+export function PendingCardFoot({
+  hint,
+  busy,
+  cancelLabel,
+  confirmLabel,
+  onCancel,
+  onConfirm
+}: {
+  hint: string | null
+  busy: boolean
+  cancelLabel: string
+  confirmLabel: string
+  onCancel: () => void
+  onConfirm: () => void
+}): React.JSX.Element {
+  return (
+    <>
+      {hint && <p className="reqcard__hint reqcard__hint--inset">{hint}</p>}
+      <div className="autotaskcard__cfoot">
+        <button className="btn btn--sm" disabled={busy} onClick={onCancel}>
+          {cancelLabel}
+        </button>
+        <button className="btn btn--primary btn--sm" disabled={busy} onClick={onConfirm}>
+          <Check size={13} /> {confirmLabel}
+        </button>
+      </div>
+    </>
+  )
 }
 
 /**
