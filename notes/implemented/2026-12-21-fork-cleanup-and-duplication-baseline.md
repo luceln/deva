@@ -37,7 +37,7 @@ dev CI 的 `pnpm check:dup` 红在「jscpd 发现 19 处不在基线里的新克
 - `CardOverview.tsx:345-351 ↔ redesign/BoardCardFeatures.tsx:63-72`（功能点编辑 useState）
 - `Members.tsx:86-93 ↔ redesign/MemberBar.tsx:82-89`（秒级 tick effect）
 
-依据：jscpd 官方文档（`docs/ci-and-hooks.md`）明确支持「存量登记进 baseline、只拦新增」
+依据：jscpd 上游仓库 `kucherenko/jscpd` 的 CI 说明文件（ci-and-hooks.md）明确支持「存量登记进 baseline、只拦新增」
 （`"Existing clones are tolerated; the job fails only when the pull request introduces clones
 that are absent from the base branch"`）；Sandi Metz「prefer duplication over the wrong abstraction」；
 Nx 官方跨端共享的形态是共享 library，而不是两个 bundle 互相 import——这里要共享就得新建一层
