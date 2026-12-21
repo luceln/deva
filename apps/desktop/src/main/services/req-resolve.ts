@@ -675,11 +675,11 @@ function resolveAdvance(
   const backReason = typeof payload?.reason === 'string' ? payload.reason.trim() : ''
   /*
    * 写入按方向分流，两条都是既有实现（不新造移动逻辑）：
-   *  · 向前 → `advanceCard`（#51）：以 `confirmed` 身份调用不受「AI 往前只能推一格」限制，
-   *    但**逐列硬证据当场重新评估**（不信任 `seed.gates` 快照）。证据不齐 → 整体拒绝目标列、
+   *  · 向前 → `advanceCard`（#51）：以 `confirmed` 身份调用（用户在确认卡上拍板，等同本人决定），
+   *    且**逐列硬证据当场重新评估**（不信任 `seed.gates` 快照）。证据不齐 → 整体拒绝目标列、
    *    板上零变化、卡回 `held` 并回灌 AI。
    *  · 回退 → `setColumnWithNote`（既有退回 + 留痕写入）：门是给「往前走」用的，回退不过门、
-   *    也不回刷里程碑（`setColumnWithNote` 只对向前追加里程碑）。留痕写一条系统评论
+   *    也不回刷里程碑（只有 `advanceCard` 向前推进才追加经过列里程碑）。留痕写一条系统评论
    *    （`systemNote: 'rollback'`）：AI 下一轮 `board_get` 读卡能看到「人把它退回到哪、原因是什么」，
    *    不会看到门满足就再推回来拉锯。`dragged` 由它传 false：这是用户确认，不是拖动。
    */

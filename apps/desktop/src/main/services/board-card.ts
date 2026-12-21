@@ -28,8 +28,6 @@ import { draftNotConfirmed, draftNotConfirmedMessage } from '../../shared/board-
 export { draftNotConfirmed as draftMoveBlocked, draftNotConfirmedMessage as draftMoveMessage }
 import { closeoutTestGap, normalizeTestTimeoutMs, validateTestCommand } from './board-checks'
 import { transaction } from './board-tx'
-/* 换列自动回刷里程碑：只借「纯内存追加」那一个函数（落盘仍由本文件的 `persist()` 统一做）。 */
-import { appendMilestone } from './board-milestone'
 import {
   cache,
   columnIndex,
@@ -289,6 +287,7 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
  *  - `title` 传空串 → 回落 `'（未命名）'`（与 `createCard` 同口径，不让卡变成无标题）。
  *  - `column` 传入非法值 → `invalid` 拒绝。**与 `createCard` 的回落不同**：新建时字段
  *    还没意义，改列是明确动作，静默改成别的列会让卡「跳」到用户没选的地方。
+ *  - `column` 传**向前目标** → `invalid`（本函数不跑推进门；向前只能经 `advanceCard`）。
  */
 export function updateCard(input: BoardCardUpdate, caller?: BoardCaller): BoardWriteResult<BoardCard> {
   ensureLoaded()
@@ -344,6 +343,20 @@ export function updateCard(input: BoardCardUpdate, caller?: BoardCaller): BoardW
     /* 用全部列：`updateCard` 也是「移到已取消」的一条可能路径（AI 不经过它，但脚本/界面可能）。 */
     if (!BOARD_ALL_COLUMNS.includes(input.column)) {
       return { ok: false, reason: 'invalid', message: `不是合法的列名：${String(input.column)}` }
+    }
+    /*
+     * **向前改列不许走这里（#51 审查）**：`updateCard` 不跑推进门，放行前向目标就等于留下
+     * 一条无守卫的向前写列旁路。向前一律走 `advanceCard`（逐列硬证据 + 里程碑）；
+     * 回退 / 取消 / 同列照旧。
+     */
+    if (isForwardColumn(c.column, input.column)) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message:
+          `#${c.seq} 从「${BOARD_COLUMN_LABEL[c.column] ?? c.column}」到「${BOARD_COLUMN_LABEL[input.column] ?? input.column}」` +
+          `是向前推进，updateCard 不改向前列；向前请经 advanceCard（逐列硬证据与里程碑强制校验）。本次未写入。`
+      }
     }
     // 走 updateCard 改列也要维护「进列时刻」，否则停滞天数不会归零（见协议里 enteredColumnAt 的说明）。
     if (c.column !== input.column) {
@@ -650,8 +663,9 @@ export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult
  * 返回 `{ card }` 表示内存已改好、可以继续；`{ reject }` 表示原样返回给调用方。
  * **失败时签名为 `BoardWriteResult<BoardCard>`**（与各写入口一致）。
  *
- * 边界全在 `setColumn` 的文档里（非法列名 / 卡不存在 / 已结项 / AI 一格 / AI 禁 cancel）；
- * 这里只多一条：**内存改动前的所有校验都已完成**，返回 `{card}` 后调用方不必再检查什么。
+ * 边界全在 `setColumn` 的文档里（非法列名 / 卡不存在 / 已结项 / AI 禁 cancel /
+ * **向前目标一律拒**）；这里只多一条：**内存改动前的所有校验都已完成**，返回 `{card}` 后
+ * 调用方不必再检查什么。
  */
 function applySetColumn(
   cardId: string,
@@ -659,7 +673,7 @@ function applySetColumn(
   dragged: boolean,
   caller?: BoardCaller,
   claimFrom?: BoardClaimSource
-): { card: BoardCard; forward: boolean; reject?: undefined } | { card?: undefined; reject: BoardWriteResult<BoardCard> } {
+): { card: BoardCard; reject?: undefined } | { card?: undefined; reject: BoardWriteResult<BoardCard> } {
   const g = writableCard(cardId)
   if (!g.card) return g
   const c = g.card
@@ -692,8 +706,7 @@ function applySetColumn(
     /*
      * AI 不能用「已取消」。`columnIndex('cancel') === -1`（它只查四列链），
      * 所以 `from < 0 || to < 0` 就已经把它排除了；但**必须显式拒绝并说明**——
-     * 否则代码会落到下面的「跨了 N 格」分支（`from === -1` 时 `to - from > 1` 恒真），
-     * 给 AI 一句「跨了 5 格」的误导消息，它会以为「少推几格就行」而反复尝试。
+     * 否则 `from === -1`（卡当前就在「已取消」）会落进下面的换列分支，被当成一次普通换列。
      *
      * 语义理由：「不做」是人的判断，不是模型推断的结果。AI 要标注不做，
      * 应该提一条决策或评论说明理由，由人来点那个按钮。
@@ -708,13 +721,22 @@ function applySetColumn(
         }
       }
     }
-    if (to - from > 1) {
-      return {
-        reject: {
-          ok: false,
-          reason: 'forbidden',
-          message: `AI 往前只能推一格（${c.column} → ${column} 跨了 ${to - from} 格）；往回不限，跨格往前要用户本人拖`
-        }
+  }
+  /*
+   * **向前一律拒（#51 审查）**：这里若放行前向目标，就绕过了 `advanceCard` 的逐列硬证据与
+   * 里程碑——「`advanceCard` 是唯一向前写入口」必须由代码守住，不能靠调用方自觉。
+   * AI 与人类同口径：IPC / 远程 / `board_move` 的向前分派本来就先判方向转 `advanceCard`，
+   * 本函数只承载回退 / 取消 / 同列。放在草稿守卫与 AI 禁 cancel 之后，让那两条先给出各自的
+   * 下一步文案。
+   */
+  if (isForwardColumn(c.column, column)) {
+    return {
+      reject: {
+        ok: false,
+        reason: 'invalid',
+        message:
+          `#${c.seq} 从「${BOARD_COLUMN_LABEL[c.column] ?? c.column}」到「${BOARD_COLUMN_LABEL[column] ?? column}」` +
+          `是向前推进，这里只做回退 / 取消 / 同列；向前请经 advanceCard（逐列硬证据与里程碑强制校验，证据齐可一次跨多列）。本次未写入。`
       }
     }
   }
@@ -726,29 +748,9 @@ function applySetColumn(
   c.dragged = dragged === true
   c.updatedAt = now
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '换列')
-  /* `forward` 只给「换列自动回刷里程碑」用（`setColumn`）：回退 / 同列 / cancel 一律 false。 */
-  return { card: c, forward: from >= 0 && to >= 0 && to > from }
+  return { card: c }
 }
 
-/**
- * 换列（拖动 / AI 往前推一格 / AI 回退）。
- *
- * ## 五条黑名单之一：往前只能推一格
- *
- * `forward = target - current`：
- *  - `forward > 1` → 拒绝（`forbidden`）。往前跳格等于绕过确认门。
- *  - `forward <= 0`（往回 / 原地）→ **不限**，可以跨格（方案 D13）。
- *    理由：往回跨格只是把事交回给人，方向是安全的。
- *
- * 人类调用不受这条限制（人在界面上拖到哪都是他的决定）。
- *
- * 边界：
- *  - 非法列名 → `invalid`。
- *  - 卡不存在 → `not-found`；已结项 → `invalid`。
- *  - 列没变（原地拖）→ 允许，**不刷新 `enteredColumnAt`**（拖回原列不该重置停滞计时）。
- *
- * 校验与内存改动在 `applySetColumn`（与 `setColumnWithNote` 共用），本函数只负责落盘。
- */
 /**
  * 换列自动回刷的里程碑 `stage`：只有「往前推进到某一步」才有，回退 / 同列 / 取消都没有。
  *
@@ -763,52 +765,45 @@ export function columnMilestoneStage(column: BoardColumn): BoardMilestone['stage
   return undefined
 }
 
+/**
+ * 换列（回退 / 取消 / 同列）。
+ *
+ * ## 向前推进只走 `advanceCard`（#51）
+ *
+ * 往前（任意格数）一律不由本函数承载：`applySetColumn` 用 `isForwardColumn` 拒绝并指向
+ * `advanceCard`——逐列硬证据与经过列里程碑在那里强制，证据齐可一次跨多列。
+ * 人类拖动 / AI `board_move` / 远程的向前分派都先转 `advanceCard`；本函数照常放行回退
+ * （跨格不限，方案 D13）、取消与同列。`setColumnWithNote` 与 `restoreColumn` 的向前目标同样被拒。
+ *
+ * 边界：
+ *  - 非法列名 → `invalid`。
+ *  - 卡不存在 → `not-found`；已结项 → `invalid`。
+ *  - 列没变（原地拖）→ 允许，**不刷新 `enteredColumnAt`**（拖回原列不该重置停滞计时）。
+ *  - **向前目标 → `invalid`**（指向 `advanceCard`，零写入）。
+ *
+ * 校验与内存改动在 `applySetColumn`（与 `setColumnWithNote` 共用），本函数只负责落盘。
+ */
 export function setColumn(
   cardId: string,
   column: BoardColumn,
   dragged: boolean,
   caller?: BoardCaller,
-  claimFrom?: BoardClaimSource,
-  /**
-   * 换列附带的说明（只有 `board_move` 的 `reason` 会给）。**唯一的用途**是写进自动回刷
-   * 那条里程碑的 `detail`：换列是事实，理由是可读性——不传就是「未附说明」，不拦。
-   */
-  opts?: { reason?: string }
+  claimFrom?: BoardClaimSource
 ): BoardWriteResult<BoardCard> {
   /*
    * 包事务（#51）：`persist()` 返回 false 时内存改动整体还原并返回 `write-failed`。
    * 原先 `if (!persist()) return write-failed` 只报错不回滚，界面看到「列没变」但内存/广播是
    * 新列，下次广播又跳回去。
+   *
+   * 向前推进已被 `applySetColumn` 拒绝，自动回刷里程碑只在 `advanceCard` 里（与换列同一次
+   * `persist()`），所以这里不再按方向补里程碑。
    */
   return transaction(() => {
     const g = applySetColumn(cardId, column, dragged, caller, claimFrom)
     if (!g.card) return g.reject
-    const c = g.card
-    /*
-     * ## 往前推进自动回刷一条里程碑
-     *
-     * 换列是**事实**、不需要判断，是里程碑最该自动化的部分（用户 2026-12 原话：
-     * 「看板留痕，也是总要我提醒，有时记得有时记不得」）。靠模型自觉写，主线时间线就会时有时无。
-     *
-     * **只在往前推进时写**：退回是 AI 该在评论里写依据的动作（见 `setColumnWithNote`），
-     * 这里自动记一条「退回」反而会把原因淹掉。
-     *
-     * **与换列同一次 `persist()`**：不在这里调 `addMilestone`——它自己会再落盘、再广播一次，
-     * 别的窗口会先看到「列变了、时间线没动」。所以走 `appendMilestone`（纯内存追加），
-     * 落盘失败与换列一起报 `write-failed`，不会出现「列变了但没人知道」。
-     */
-    const stage = g.forward ? columnMilestoneStage(column) : undefined
-    if (stage) {
-      const reason = typeof opts?.reason === 'string' ? opts.reason.trim() : ''
-      appendMilestone(c, {
-        stage,
-        title: `推进到『${BOARD_COLUMN_LABEL[column] ?? column}』`,
-        detail: reason || (isHuman(caller) ? '用户拖动换列，未附说明' : 'AI 换列，未附说明')
-      })
-    }
     /* 事务内只标记脏；退出时统一落一次盘，失败由 `transaction()` 回滚。 */
     persist()
-    return { ok: true as const, card: c }
+    return { ok: true as const, card: g.card }
   })
 }
 
@@ -819,7 +814,7 @@ export function setColumn(
  *
  * 若拆成「先 `setColumn` 再 `addComment`」：
  *  - 顺序正：中间落盘 + 广播一次 → 别的窗口先看到「列变了、没有依据」，再看到「依据补上了」。
- *  - 顺序反：换列被拒（跨格 `forbidden`）时评论已经写进去 → 留下一条「有依据但没退」的孤儿评论。
+ *  - 顺序反：换列被拒（向前走退回入口被拒）时评论已经写进去 → 留下一条「有依据但没退」的孤儿评论。
  * 两者都是用户能看见的半途状态。合成之后要么全成、要么全不成。
  *
  * ## 为什么不能复用 `addComment`
@@ -833,15 +828,17 @@ export function setColumn(
  * ## 边界
  *
  * - 全部换列校验走 `applySetColumn`（**不在这里复制**）：非法列名 / 卡不存在 / 已结项 /
- *   AI 一格 / AI 禁 cancel，任何一条被拒时**评论一个字都不写**。
+ *   AI 禁 cancel / **向前目标**，任何一条被拒时**评论一个字都不写**。
+ * - 向前目标在 `body` 回落 `setColumn` 之前先由本函数拒（给出「退回入口」文案）；
+ *   `applySetColumn` 里还有同一道真守卫兜底（`advanceCard` 是唯一向前写入口）。
  * - `note.body` trim 后为空 → 直接走 `setColumn`（没依据可写，不该凭空塞一条空评论）。
  * - `note` 的 `authorId` / `authorName` 由调用方给（`runBoardMove` 用 `aiCaller(ctx)`）。
  */
 /**
  * 目标列是否**严格在当前列之后**（四列链内；`cancel` 与非法列名不在链上，不算向前）。
  *
- * #51：`setColumnWithNote` 与 `restoreColumn` 不承载「向前推进」——它们只做退回 / 撤销，
- * 向前一律转 `advanceCard`。两处要在写入之前判方向，共用这一个判据，别各写一份。
+ * #51：`applySetColumn`（`setColumn`）、`setColumnWithNote`、`updateCard` 与 `restoreColumn`
+ * 都不承载「向前推进」——向前一律转 `advanceCard`。各处写入之前判方向共用这一个判据，别各写一份。
  */
 function isForwardColumn(from: BoardColumn, to: BoardColumn): boolean {
   const fromIdx = columnIndex(from)
@@ -859,7 +856,8 @@ export function setColumnWithNote(
   ensureLoaded()
   /*
    * #51：向前写列不得从这条退回入口绕过推进门（`advanceCard` 是唯一向前写入口：逐列硬证据 +
-   * 经过列里程碑）。**必须在 `body` 为空回落 `setColumn` 之前判**，否则空 note 会从那条路溜过去。
+   * 经过列里程碑；`applySetColumn` 里另有同一道守卫）。这里**在 `body` 为空回落 `setColumn`
+   * 之前先判**：一是给出「退回入口」的专属文案，二是空 note 的请求不必多走一层事务。
    * 先过 `writableCard`（不存在 / 已结项 / 回收站的拒绝权在它那里），再判方向。
    */
   const g0 = writableCard(cardId)
@@ -980,28 +978,33 @@ export function restoreColumn(
       card: c
     }
   }
-  c.column = snapshot.column
-  if (typeof snapshot.enteredColumnAt === 'number' && Number.isFinite(snapshot.enteredColumnAt)) {
-    c.enteredColumnAt = snapshot.enteredColumnAt
-  } else {
-    delete c.enteredColumnAt
-  }
-  /* `dragged` 是必选布尔（`normalizeCard` 缺省为 false），直接赋值即可；
-     快照没给（`undefined`）就落到 false，与读盘口径一致。 */
-  c.dragged = snapshot.dragged === true
   /*
-   * **`updatedAt` 不还原成旧值**。
-   *
-   * 它答的是「这张卡有人在管吗」（协议 `BoardCard.updatedAt` 的注释），
-   * 而「用户点了推进又撤销」本身就是一次真实的人为动作 —— 把它退回旧值等于声称
-   * 「从没人碰过这张卡」，那是伪造。停滞看的是 `enteredColumnAt`（这一列里待了多久），
-   * 与 `updatedAt` 各答一件事，撤销只需要修前者。
+   * 包事务（#51 审查）：`persist()` 失败时把列 / 进列时刻 / dragged / updatedAt 整体还原——
+   * 原先只返回 `write-failed` 却把改动留在内存里，文案写「内存已还原」与事实相反。
+   * 校验（列名 / conflict / 向前拒）已在事务外先判完，事务内只做还原 + 落盘。
    */
-  c.updatedAt = Date.now()
-  if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已还原，但写入 board.json 失败', card: c }
-  }
-  return { ok: true, card: c }
+  return transaction(() => {
+    c.column = snapshot.column
+    if (typeof snapshot.enteredColumnAt === 'number' && Number.isFinite(snapshot.enteredColumnAt)) {
+      c.enteredColumnAt = snapshot.enteredColumnAt
+    } else {
+      delete c.enteredColumnAt
+    }
+    /* `dragged` 是必选布尔（`normalizeCard` 缺省为 false），直接赋值即可；
+       快照没给（`undefined`）就落到 false，与读盘口径一致。 */
+    c.dragged = snapshot.dragged === true
+    /*
+     * **`updatedAt` 不还原成旧值**。
+     *
+     * 它答的是「这张卡有人在管吗」（协议 `BoardCard.updatedAt` 的注释），
+     * 而「用户点了推进又撤销」本身就是一次真实的人为动作 —— 把它退回旧值等于声称
+     * 「从没人碰过这张卡」，那是伪造。停滞看的是 `enteredColumnAt`（这一列里待了多久），
+     * 与 `updatedAt` 各答一件事，撤销只需要修前者。
+     */
+    c.updatedAt = Date.now()
+    persist()
+    return { ok: true as const, card: c }
+  })
 }
 
 /**

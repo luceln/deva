@@ -108,8 +108,8 @@ const CATALOG: Record<string, ToolTraits> = {
   board_resolve: { category: 'edit', member: false },
   board_link_commit: { category: 'edit', member: false },
   /*
-   * 换列（方案 D8 给了 AI 这个动作，D12 只限制「不能跨列往前推」）。
-   * 往前跨多格由服务层 `setColumn` 拒（`forbidden`），工具层只转交——
+   * 换列（方案 D8 给了 AI 这个动作）。
+   * 往前跨多列由 `advanceCard` 逐门校验（#51 起不再按身份限一格），工具层只转交——
    * 两份规则迟早有一份先改。
    */
   board_move: { category: 'edit', member: false },

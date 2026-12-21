@@ -852,9 +852,9 @@ export type DisplayBlock =
    * 看板列序 `clarify → clarified → planned → building`，`cancel` 不在链上。
    * **只有目标是 `clarified` / `planned` / `building` 这三处**（质量门）才出卡要人确认。
    *
-   * ⚠️ 写注释时别写成「其余小步 AI 自己走」：`setColumn` 对 AI 硬拒跨格（`to - from > 1`），
-   * 所以 AI 合法的「往前」只有一格，而**每一格的目标都是质量门**——往前推进 100% 要人确认，
-   * 不存在「免确认的往前小步」。E（`reqmove`）的适用范围实际只有**回退**。
+   * ⚠️ 写注释时别写成「其余小步 AI 自己走」：AI 往前推进的每一步目标都是质量门（clarified /
+   * planned / building），质量门开着时出这张卡要人确认；#51 起 AI 可以一次跨多列，经过区间里
+   * 只要有一列门开着就仍出这一张卡——往前推进不会免确认。E（`reqmove`）的适用范围实际只有**回退**。
    */
   | {
       kind: 'reqadvance'

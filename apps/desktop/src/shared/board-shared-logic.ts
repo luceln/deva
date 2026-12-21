@@ -215,7 +215,7 @@ export function parentOf(card: BoardCard, allCards: BoardCard[]): BoardCard | nu
  * - `detail`（换个函数名的级别）→ 不回退
  *
  * **为什么不是「退一列」**：语义级变更可能要从「实现中」一路退到「澄清确认」，
- * 退一列根本不够（方案 D13 明确「往回可以跨格，往前只能一格」）。
+ * 退一列根本不够（方案 D13 明确「往回可以跨格」；#51 起往前跨列由逐门证据把关）。
  */
 export function rollbackTargetOf(stage: BoardDecision['stage']): BoardColumn | null {
   if (stage === 'semantic') return 'clarified'

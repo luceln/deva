@@ -108,7 +108,7 @@ export const CR_ENTITY_EXISTS = false
  * 把一条里程碑**就地**追加到卡上：构造字段 + 截断到 `MAX_MILESTONES` + 刷 `updatedAt`。
  *
  * **不落盘、不 `touchClaim`、不校验**——给「已经在自己那条写盘路径里」的调用方复用：
- * 换列自动回刷（`board-card.ts` 的 `setColumn`）必须与换列落在**同一次** `persist()` 里，
+ * 换列自动回刷（`board-advance.ts` 的 `advanceCard`）必须与换列落在**同一次** `persist()` 里，
  * 否则别的窗口会先看到「列变了、时间线没动」。`addMilestone` 是「一次写一条」的门面
  * （校验 + 落盘），两者共用这一处，免得截断口径和字段顺序各写一份、迟早漂移。
  */

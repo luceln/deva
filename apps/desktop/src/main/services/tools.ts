@@ -782,13 +782,15 @@ const fullToolSpecs: ToolSpec[] = [
     name: 'board_move',
     description:
       '把一张卡换到另一列（AI 自己往前推进 / 决策失效后退回）。' +
-      '**往前只能推一格**（不能从待澄清直接跳到实现中——那等于绕过确认门）；**往回不限**，可以跨格。' +
-      '跨多格往前会被拒绝，退回时在评论里写明依据（方案 R-rollback）。' +
+      '**往前推进要逐列过证据门**：clarified 看有没有未解决的待处理评论，planned / building 看有没有 confirmed 决策，' +
+      'building 还要求验收标准（acceptance）非空。证据齐时**可以一次推多格**（跨列不再受限，经过的每一列各补一条里程碑）；' +
+      '任何一列证据不齐就**整体拒绝**目标列（回执带每道门 ✓/✗ 与 maxReachable），按缺口补齐再推。' +
+      '经过的列里只要有一列质量门开着，就只出一张「确认推进」卡，用户点了才真正换列；门全关则直接落盘。' +
+      '**往回不限**，可以跨格；退回时在评论里写明依据（方案 R-rollback）。' +
       '\n\n**推列的时机和列本身一样要紧：每一格都在它真正发生的那一刻推，不要攒到最后。**' +
       '**动手写代码之前**就先把卡推到 `building`（实现中）——先推再动手，不是做完再补；' +
       '澄清对齐完就推 `clarified`，方案定了就推 `planned`，该推哪格推哪格。' +
-      '攒着补推的后果：卡落后好几格时你得连着调好几次 `board_move`，用户被**连续确认**好几次，' +
-      '而且那些确认都发生在事情**已经做完之后**——确认门是动手之前拦一下，这时候它已经没意义了。',
+      '攒着补推的后果：那些确认都发生在事情**已经做完之后**——确认门是动手之前拦一下，这时候它已经没意义了。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -4032,11 +4034,12 @@ async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext):
 }
 
 /**
- * `board_move`：AI 自己换列（方案 D8 给的动作、D12 只限制跨列往前推）。
+ * `board_move`：AI 自己换列（方案 D8 给的动作；#51 起 AI 也可以一次跨多列）。
  *
  * 服务层已经有全部规则，这里**只是转交 + 把拒绝翻成人话**：
  *  - 向前推进 → `advanceCard`（#51 唯一的向前写入口：逐列硬证据 + 经过列里程碑；证据不齐在
- *    下面先由 `evaluateAdvance` 给出逐门回执，服务层还会再强制一次）；AI 往前跨多格 → `forbidden`；
+ *    下面先由 `evaluateAdvance` 给出逐门回执，服务层还会再强制一次）；跨多列不再按身份拒绝，
+ *    每一道门照常校验；
  *  - 往回跨格 → 允许（D13）：带 `reason` 走 `setColumnWithNote`，否则 `setColumn`；
  *  - 同列 → `setColumn`；已结项的卡 → `invalid`。
  *
@@ -4174,20 +4177,8 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
         ? /* #51 所有向前推进走唯一写入口 `advanceCard`（质量门全关时直接落盘；证据已在上方预检，
              服务层还会再强制一次）。 */
           advanceCard(cardId, column, caller, { reason, claimFrom: claimOf(ctx) })
-        : setColumn(cardId, column, false, caller, claimOf(ctx), { reason })
-  if (!r.ok) {
-    // 把 forbidden 翻成模型能照做的说明，而不是让它原样重试同一个动作。
-    if (r.reason === 'forbidden') {
-      return {
-        content:
-          `${r.message ?? ''}\n\n要往前推进多列，只能由用户在界面上拖，或分多次一格一格推` +
-          `（下一次调用就可以从现在的位置再推一格）。`,
-        summary: '被权限黑名单拒绝',
-        isError: true
-      }
-    }
-    return boardFailure(r)
-  }
+        : setColumn(cardId, column, false, caller, claimOf(ctx))
+  if (!r.ok) return boardFailure(r)
 
   const to = r.card.column
   const moved = !!from && from !== to
@@ -4214,15 +4205,23 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
       ? `\n\n退回依据已记在该卡的评论里（系统留痕），用户打开看板就能看到。`
       : `\n\n这条理由只作本次回执，没有落盘（只有「退回」才记依据）。`
   /*
-   * 往前推进会在 `setColumn` 里**自动回刷一条里程碑**（换列是事实，不需要判断）。回执必须
+   * 往前推进会在 `advanceCard` 里**自动回刷经过列的里程碑**（换列是事实，不需要判断）。回执必须
    * 点出这一条：不说，模型会再调一次 `board_milestone` 写重复条目；说成「已经够了」又会
    * 让它连该补的细节都不补。所以两头都说：事实有了，细节仍要它自己补。
    */
-  const autoStage = forward ? columnMilestoneStage(to) : undefined
-  const milestoneNote = autoStage
-    ? `\n\n已自动回刷一条 \`${autoStage}\` 里程碑（「推进到『${COLUMN_LABEL[to]}』」，detail 用的是这次换列给的说明）。` +
-      `**不要为了「记一条推进」再调 board_milestone**；但如果这次推进有值得回溯的细节（为什么推、卡在哪、验证了什么），仍然该调一次把它写进 detail。`
-    : ''
+  const autoStages = forward
+    ? BOARD_COLUMN_ORDER.slice(BOARD_COLUMN_ORDER.indexOf(from ?? to) + 1, BOARD_COLUMN_ORDER.indexOf(to) + 1)
+        .map((col) => columnMilestoneStage(col))
+        .filter((s): s is NonNullable<ReturnType<typeof columnMilestoneStage>> => !!s)
+    : []
+  const milestoneNote =
+    autoStages.length === 1
+      ? `\n\n已自动回刷一条 \`${autoStages[0]}\` 里程碑（「推进到『${COLUMN_LABEL[to]}』」，detail 用的是这次换列给的说明）。` +
+        `**不要为了「记一条推进」再调 board_milestone**；但如果这次推进有值得回溯的细节（为什么推、卡在哪、验证了什么），仍然该调一次把它写进 detail。`
+      : autoStages.length > 1
+        ? `\n\n已逐列自动回刷 ${autoStages.length} 条里程碑（${autoStages.join(' / ')}，标题「推进到『…』」，detail 用的是这次换列给的说明）。` +
+          `**不要为了「记一条推进」再调 board_milestone**；但如果这次推进有值得回溯的细节（为什么推、卡在哪、验证了什么），仍然该调一次把它写进 detail。`
+        : ''
   /*
    * 走到这里说明**已经真的落盘换列**（质量门开启的推进已在上面提前 return，不会到这）。
    *  · 回退 → E 卡 `reqmove`，纯通知，不进边车；
@@ -4907,7 +4906,7 @@ interface ParentFollowUp {
  * | 无需动作 / 已提示过 | 空回执 |
  *
  * 质量门「实现中」关着时不出卡（`classifyMove` 返回 null，与 `board_move` 同口径），
- * 也不在这里替用户写盘——AI 一格限制照旧，回执让它分步 `board_move`。
+ * 也不在这里替用户写盘——回执让它直接用 `board_move` 推（逐门证据由服务层强制）。
  */
 function parentFollowUp(child: BoardCard): ParentFollowUp {
   const none: ParentFollowUp = { content: '', summary: '已改工作项状态' }
@@ -4937,7 +4936,7 @@ function parentFollowUp(child: BoardCard): ParentFollowUp {
     return {
       content:
         `\n\n归类 #${parent.seq}「${parent.title}」可以推进到「实现中」（${action.basis}）。` +
-        `质量门「实现中」是关的，不会弹确认卡；请分步 board_move 归类（AI 一次只能推一格）。`,
+        `质量门「实现中」是关的，不会弹确认卡；直接 board_move 归类到 building 即可（逐门证据服务层会校验）。`,
       summary: '归类可推进'
     }
   }

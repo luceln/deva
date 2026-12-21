@@ -514,7 +514,7 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
       /*
        * #51：所有**向前推进**统一走 `advanceCard`（逐门证据 + 一次落盘；证据不齐整体拒绝，
        * 返回的 message 已含每道门 ✓/✗、缺口事实与 `maxReachable`）。回退 / 取消 / 同列仍走
-       * `setColumn`（保留 AI 一格限制与旧调用口径）。
+       * `setColumn`（旧调用口径）。
        */
       const r =
         from && fromIdx >= 0 && toIdx > fromIdx
@@ -570,7 +570,7 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
    *
    * **`caller` 必须显式传 `BOARD_HUMAN_CALLER`**，不能省略：
    * `isHuman(undefined) === false`（`board-store.ts` 的 `isHuman`），省了就会被当成 AI——
-   * 退回依据会被记成 AI 写的，且调用方身份还会影响其他判定（如 `setColumn` 的 AI 跨格限制）。
+   * 退回依据会被记成 AI 写的，且调用方身份还会影响其他判定（如 AI 不能用「已取消」）。
    * 同口径见上面 `taskboard:set-column`：人操作通道一律显式传身份。
    *
    * `note` 的 `authorId` 由渲染层给（人名 / 本机用户），这里不代填——

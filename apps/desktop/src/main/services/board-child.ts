@@ -310,7 +310,7 @@ export type ParentAggregate =
  *  - 归类在 `cancel`（列序 -1）→ `null`，不猜方向。
  *
  * 为什么目标列固定 `building` 而不是逐格推：决策 B——归类是**汇总**，用户点一次就该到位；
- * 逐格会弹三次卡。`resolveAdvance` 以 confirmed 身份写盘，那位身份不受「AI 一格」限制。
+ * 逐格会弹三次卡。`resolveAdvance` 以 `confirmed` 身份写盘（用户在确认卡上拍板，等同本人决定）。
  */
 export function aggregateParentAction(
   parent: BoardCard,

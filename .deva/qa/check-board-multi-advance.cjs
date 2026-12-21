@@ -14,12 +14,23 @@
  *  7. `confirm-target-change` 确认 payload 带 `target` 改推更远的列 → 按新目标走门并落盘。
  *  8. `confirm-stale`        确认前卡被拖走 → `seed.from !== card.column` stale 逻辑保留、零写板。
  *  9. `force-human`          人类带缺口强推 → 推进成功 + 一条 `advance-force` 系统记录；AI 强推被拒。
- * 10. `persist-rollback`     反向红：persist 失败 → `advanceCard` / `setColumn` / `setColumnWithNote`
- *                            还原内存、`revision` 与 `cardContentHashes`（下次成功只 +1）；无半成品落盘。
+ * 10. `persist-rollback`     反向红：persist 失败 → `advanceCard` / `setColumn` / `setColumnWithNote` /
+ *                             `restoreColumn` 还原内存、`revision` 与 `cardContentHashes`
+ *                             （下次成功只 +1）；无半成品落盘。
  * 11. `bypass-paths`        反向红：`setColumnWithNote` 与 `restoreColumn` 的向前目标不得绕过推进门
  *                            （证据缺口与证据齐都拒、AI 一步也拒、零写入）；向后 / 取消 / 同列仍可写。
- *                           反向注入：--break=c 去掉 setColumnWithNote 的向前拒、--break=d 去掉
- *                           restoreColumn 的向前拒 → bypass-paths 变红。
+ *                           反向注入：--break=c 去掉 setColumnWithNote 及其兜底 `applySetColumn` 的
+ *                           向前拒、--break=d 去掉 restoreColumn 的向前拒 → bypass-paths 变红。
+ * 12. `ai-multi-pass`       #51 决策：AI 也可一次跨多列（质量门全关、证据齐）→ 直接落盘、
+ *                           经过三列各一条里程碑、回执逐列说明；**AI / 人类直接 `setColumn` 前向与
+ *                           `updateCard` 前向都被拒**（`advanceCard` 是唯一向前写入口）；
+ *                           单格推进（回执「已自动回刷一条」）不回归。
+ *                           反向注入：--break=f 去掉 `applySetColumn` 的向前守卫 → AM7 / AM8 变红。
+ * 13. `ai-multi-gates-on`   AI 跨多列且经过区间有质量门开着 → 只出一张 F 卡、零写盘、种子带逐门证据；
+ *                           用户确认后一次落三列、逐列里程碑。
+ * 14. `ai-multi-blocked`    反向红：AI 跨多列证据不齐（clarified 有未解决评论 / building 缺验收标准）→
+ *                           整体拒绝、零写入、回执带逐门 ✓/✗ 与 maxReachable。
+ *                           反向注入：--break=e 把「AI 跨格 forbidden」加回去 → ai-multi-pass 变红。
  *
  * 用法：node .deva/qa/check-board-multi-advance.cjs
  */
@@ -87,6 +98,8 @@ async function buildBundle(breakMode) {
         /*
          * c / d：把两条入口的「向前拒」掐掉 → bypass-paths 必须变红。
          * c 针对 setColumnWithNote，d 针对 restoreColumn（两个锚点不同，各掐各的）。
+         * c 还要同时掐掉 `applySetColumn` 的向前守卫：那是兜底的真守卫，只掐入口那层检查
+         * 仍会被它拒成 invalid，W1-W4 反而看起来全绿（分层防御会把注入掩盖掉）。
          */
         build.onLoad({ filter: /services[\\/]board-card\.ts$/ }, (args) => {
           let src = fs.readFileSync(args.path, 'utf8')
@@ -95,6 +108,35 @@ async function buildBundle(breakMode) {
               ? 'if (isForwardColumn(cur.column, column)) {'
               : 'if (isForwardColumn(c.column, snapshot.column)) {'
           if (!src.includes(anchor)) throw new Error(`break ${breakMode} 锚点没命中：` + anchor)
+          src = src.replace(anchor, 'if (false) {')
+          if (breakMode === 'c') {
+            const guard = 'if (isForwardColumn(c.column, column)) {'
+            if (!src.includes(guard)) throw new Error('break c 兜底守卫锚点没命中：' + guard)
+            src = src.replace(guard, 'if (false) {')
+          }
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
+        })
+      }
+      if (breakMode === 'e') {
+        /* e：把「AI 跨格 forbidden」加回 advanceCard → ai-multi-pass 必须变红（跨列又被拒）。 */
+        build.onLoad({ filter: /services[\\/]board-advance\.ts$/ }, (args) => {
+          let src = fs.readFileSync(args.path, 'utf8')
+          const anchor = 'const check = evaluateAdvance(c, target, gateOpts())'
+          if (!src.includes(anchor)) throw new Error('break e 锚点没命中：' + anchor)
+          const inject =
+            `if (!isHuman(caller) && toIdx - fromIdx > 1) {\n` +
+            `    return { ok: false, reason: 'forbidden', message: 'break-e: AI 只能推一格', card: c, gates: [], maxReachable: null }\n` +
+            `  }\n  `
+          src = src.replace(anchor, inject + anchor)
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
+        })
+      }
+      if (breakMode === 'f') {
+        /* f：去掉 applySetColumn 的向前守卫 → ai-multi-pass 的 AM7 / AM8 必须变红（直接 setColumn 又能向前）。 */
+        build.onLoad({ filter: /services[\\/]board-card\.ts$/ }, (args) => {
+          let src = fs.readFileSync(args.path, 'utf8')
+          const anchor = 'if (isForwardColumn(c.column, column)) {'
+          if (!src.includes(anchor)) throw new Error('break f 锚点没命中：' + anchor)
           src = src.replace(anchor, 'if (false) {')
           return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
         })
@@ -575,6 +617,29 @@ async function runScenario(scen) {
     )
     assert('R7 磁盘路径上没写出半成品（仍是我们放的目录）', fs.statSync(boardPath).isDirectory())
 
+    /*
+     * restoreColumn 也要包事务（#51 审查）：persist 失败后不能只报 write-failed 却把内存留在新列
+     * （原实现文案写「内存已还原」但没还原）。
+     */
+    const restoreR = M.cardMod.restoreColumn(
+      'c1',
+      { column: 'clarify', enteredColumnAt: NOW - 777, dragged: true },
+      'planned'
+    )
+    assert(
+      'R7a restoreColumn persist 失败 → 返回 write-failed（事务回滚）',
+      restoreR.ok === false && restoreR.reason === 'write-failed',
+      JSON.stringify(restoreR).slice(0, 160)
+    )
+    {
+      const cur = M.store.getCard('c1')
+      eq(
+        'R7b restoreColumn 回滚后列 / 进列时刻 / dragged / revision 均还原',
+        [cur.column, cur.enteredColumnAt, cur.dragged, cur.revision],
+        ['planned', NOW, false, 3]
+      )
+    }
+
     /* 恢复原 board.json 后再成功推一次：revision 只 +1（证 cardContentHashes 也被快照还原了）。 */
     fs.rmdirSync(boardPath)
     fs.writeFileSync(boardPath, savedBytes)
@@ -583,6 +648,135 @@ async function runScenario(scen) {
     const disk = diskCard('c1')
     eq('R9 revision 只 +1（3 → 4，不是少加一次的 3 也不是重复加的 5）', disk.revision, 4)
     eq('R10 恢复后落盘的列与里程碑正确（planned → building 只经过 build 一列）', [disk.column, (disk.milestones ?? []).map((m) => m.stage)], ['building', ['build']])
+    return
+  }
+
+  if (scen === 'ai-multi-pass') {
+    /*
+     * #51 决策（b0fe2c6e）：AI 也能一次跨多列——逐门证据全齐、质量门全关时直接落盘。
+     * 同时验：AI 的 `setColumn` 跨格不再 forbidden；单格推进回执口径不回归。
+     */
+    const off = { qualityGates: { clarified: false, planned: false, building: false } }
+    writeBoard(
+      [
+        mkCard({ id: 'c1', seq: 1, column: 'clarify', decisions: [confirmed()] }),
+        mkCard({ id: 'c2', seq: 2, column: 'clarify', decisions: [confirmed()] }),
+        mkCard({ id: 'c3', seq: 3, column: 'clarify', decisions: [confirmed()] })
+      ],
+      off
+    )
+    M.store.getCard('c1')
+    const ctx = { sessionId: '', personaId: 'qa', signal: undefined }
+    const tg = (id) => {
+      const c = diskCard(id)
+      return { cardId: id, projectId: 'p1', cardType: 'item', parentId: null, revision: c.revision ?? 0 }
+    }
+
+    const r = await M.tools.executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'building', reason: '一次跨三列' }, ctx)
+    assert('AM1 AI 一次跨三列成功（不再 forbidden）', r.isError !== true, JSON.stringify(r).slice(0, 160))
+    assert('AM2 不出 F 卡（门全关直接落盘）', r.reqproposal === undefined, JSON.stringify(r.reqproposal?.kind))
+    const c1 = diskCard('c1')
+    eq('AM3 列落盘到 building', c1.column, 'building')
+    eq('AM4 经过三列各补一条里程碑', (c1.milestones ?? []).map((m) => m.stage), ['clarify', 'plan', 'build'])
+    assert(
+      'AM5 回执逐列说明自动回刷了 3 条里程碑、不再提「只能推一格」',
+      /已逐列自动回刷 3 条里程碑/.test(r.content) && /clarify \/ plan \/ build/.test(r.content) && !/只能推一格/.test(r.content),
+      r.content
+    )
+    eq('AM6 AI 跨列推进不写 advance-force 记录', (c1.comments ?? []).length, 0)
+
+    /* 前向守卫（#51 审查）：`advanceCard` 是唯一向前写入口，直接 `setColumn` / `updateCard` 给前向目标一律拒。 */
+    const beforeC2 = JSON.stringify(M.store.getCard('c2'))
+    const setR = M.cardMod.setColumn('c2', 'building', false, AI)
+    assert(
+      'AM7 AI 直接 setColumn 前向（clarify → building）被拒（invalid，指向 advanceCard）',
+      setR.ok === false && setR.reason === 'invalid' && /advanceCard/.test(setR.message ?? ''),
+      JSON.stringify(setR).slice(0, 160)
+    )
+    eq(
+      'AM8 被拒后 c2 内存与盘上列都没变（零写入）',
+      [diskCard('c2').column, JSON.stringify(M.store.getCard('c2')) === beforeC2],
+      ['clarify', true]
+    )
+    const setHuman = M.cardMod.setColumn('c2', 'clarified', false, HUMAN)
+    assert(
+      'AM8b 人类直接 setColumn 前向一步也拒（同口径，向前只走 advanceCard）',
+      setHuman.ok === false && setHuman.reason === 'invalid' && /advanceCard/.test(setHuman.message ?? ''),
+      JSON.stringify(setHuman).slice(0, 160)
+    )
+    const updR = M.cardMod.updateCard({ id: 'c2', column: 'building' }, AI)
+    assert(
+      'AM8c updateCard 向前改列也被拒（不留无守卫旁路）',
+      updR.ok === false && updR.reason === 'invalid' && /advanceCard/.test(updR.message ?? ''),
+      JSON.stringify(updR).slice(0, 160)
+    )
+    eq(
+      'AM8d 两次前向拒后 c2 仍 clarify、零里程碑',
+      [diskCard('c2').column, (diskCard('c2').milestones ?? []).length],
+      ['clarify', 0]
+    )
+
+    /* 单格推进不回归：仍走 advanceCard、回执仍是「一条」口径。 */
+    const single = await M.tools.executeTool('board_move', { cardId: 'c3', target: tg('c3'), column: 'clarified' }, ctx)
+    assert('AM9 单格推进不回归（ok 且列变了）', single.isError !== true && diskCard('c3').column === 'clarified', JSON.stringify(single).slice(0, 140))
+    eq('AM10 单格推进只补一条 clarify 里程碑', (diskCard('c3').milestones ?? []).map((m) => m.stage), ['clarify'])
+    assert('AM11 单格推进回执仍是「已自动回刷一条」', single.content.includes('已自动回刷一条 `clarify` 里程碑'), single.content)
+    return
+  }
+
+  if (scen === 'ai-multi-gates-on') {
+    /* AI 跨多列 + 经过区间质量门开着 → 只出一张 F 卡、零写盘；用户确认后一次落三列。 */
+    writeBoard([mkCard({ column: 'clarify', decisions: [confirmed()] })], ALL_GATES)
+    M.store.getCard('c1')
+    const ctx = { sessionId: '', personaId: 'qa', signal: undefined }
+    const tg = () => ({ cardId: 'c1', projectId: 'p1', cardType: 'item', parentId: null, revision: diskCard('c1').revision ?? 0 })
+    const before = boardBytes()
+    const r = await M.tools.executeTool('board_move', { cardId: 'c1', target: tg(), column: 'building', reason: '一次跨三列' }, ctx)
+    assert('G1 AI 跨多列经过开着的门 → 出 F 卡（reqadvance）', r.reqproposal?.kind === 'reqadvance', JSON.stringify(r.reqproposal?.kind ?? r.summary))
+    eq('G2 F 卡零写盘（卡仍 clarify、字节不变）', [diskCard('c1').column, boardBytes() === before], ['clarify', true])
+    eq('G3 种子记下整段目标（from clarify → to building）', [r.reqproposal?.from, r.reqproposal?.to], ['clarify', 'building'])
+    eq('G4 种子带逐门证据（三列全 ✓）', r.reqproposal?.gates?.map((g) => [g.column, g.ok]), [['clarified', true], ['planned', true], ['building', true]])
+
+    /* 用户点「确认推进」→ resolveReq 经 advanceCard 一次落三列。 */
+    const session = mkSession('tu-ai', {
+      status: 'pending',
+      seed: { kind: 'reqadvance', cardId: 'c1', seq: 1, title: 'QA 推进卡', from: 'clarify', to: 'building', basis: '一次跨三列' }
+    })
+    fs.writeFileSync(path.join(chatsDir, 'sess-multi.json'), JSON.stringify(session, null, 2))
+    const res = M.resolve.resolveReq('sess-multi', 'tu-ai', 'advance')
+    assert('G5 确认推进成功（跨三列）', res.ok === true && res.status === 'done', JSON.stringify(res).slice(0, 160))
+    eq('G6 确认后列落盘 building', diskCard('c1').column, 'building')
+    eq('G7 确认后逐列补三条里程碑', (diskCard('c1').milestones ?? []).map((m) => m.stage), ['clarify', 'plan', 'build'])
+    return
+  }
+
+  if (scen === 'ai-multi-blocked') {
+    /* 反向红：AI 跨多列证据不齐 → 整体拒绝、零写入、回执逐门 ✓/✗ 与 maxReachable。 */
+    const off = { qualityGates: { clarified: false, planned: false, building: false } }
+    writeBoard(
+      [
+        mkCard({ id: 'c1', seq: 1, column: 'clarify', decisions: [confirmed()], comments: [openComment()] }),
+        mkCard({ id: 'c2', seq: 2, column: 'clarify', decisions: [confirmed()], acceptance: [] })
+      ],
+      off
+    )
+    M.store.getCard('c1')
+    const ctx = { sessionId: '', personaId: 'qa', signal: undefined }
+    const tg = (id) => {
+      const c = diskCard(id)
+      return { cardId: id, projectId: 'p1', cardType: 'item', parentId: null, revision: c.revision ?? 0 }
+    }
+    const before = boardBytes()
+    const r1 = await M.tools.executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'building' }, ctx)
+    assert('MB1 clarified 门有未解决评论 → AI 跨多列整体拒绝', r1.isError === true && r1.summary === '推进门证据不齐', JSON.stringify(r1).slice(0, 160))
+    assert('MB2 回执带逐门 ✗ 与 maxReachable', /✗ clarified/.test(r1.content) && /✓ planned/.test(r1.content) && /maxReachable: clarify/.test(r1.content), r1.content)
+    eq('MB3 被拒后零写入（列未变、字节不变）', [diskCard('c1').column, boardBytes() === before], ['clarify', true])
+
+    const before2 = boardBytes()
+    const r2 = await M.tools.executeTool('board_move', { cardId: 'c2', target: tg('c2'), column: 'building' }, ctx)
+    assert('MB4 building 门缺验收标准 → 同样整体拒绝', r2.isError === true && r2.summary === '推进门证据不齐', JSON.stringify(r2).slice(0, 160))
+    assert('MB5 缺口事实点名验收标准为空', /验收标准为空/.test(r2.content), r2.content)
+    eq('MB6 被拒后 c2 零写入（列未变、字节不变）', [diskCard('c2').column, boardBytes() === before2], ['clarify', true])
     return
   }
 
@@ -601,7 +795,10 @@ const SCENARIOS = [
   'confirm-stale',
   'force-human',
   'bypass-paths',
-  'persist-rollback'
+  'persist-rollback',
+  'ai-multi-pass',
+  'ai-multi-gates-on',
+  'ai-multi-blocked'
 ]
 
 if (MODE) {
@@ -627,7 +824,14 @@ if (MODE) {
 async function main() {
   const bundle = await buildBundle(BREAK)
   const rows = []
-  const breakScenarios = { a: ['blocked-zero-write'], b: ['persist-rollback'], c: ['bypass-paths'], d: ['bypass-paths'] }
+  const breakScenarios = {
+    a: ['blocked-zero-write'],
+    b: ['persist-rollback'],
+    c: ['bypass-paths'],
+    d: ['bypass-paths'],
+    e: ['ai-multi-pass'],
+    f: ['ai-multi-pass']
+  }
   const only = BREAK ? breakScenarios[BREAK] ?? [] : SCENARIOS
   if (BREAK && only.length === 0) {
     console.log(`--break=${BREAK} 不认识（可选：${Object.keys(breakScenarios).join(' / ')}）`)

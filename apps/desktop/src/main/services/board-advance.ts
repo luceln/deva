@@ -11,8 +11,9 @@
  *  4. 整段内存改动 + 一次 `persist()` 包在 `board-tx.ts` 的 `transaction()` 里，落盘失败还原
  *     内存 / `revision` / `cardContentHashes` 指纹。
  *
- * 不放开 `setColumn` 的既有 AI 一格限制：本函数对 AI 调用同样拒绝跨格（`forbidden`），
- * 回退 / 取消 / 旧调用仍留在 `setColumn` / `setColumnWithNote`（它们也各自包了 `transaction()`）。
+ * AI 与人类同口径：逐门证据全部满足时，AI 也可以一次推到任意合法目标列（跨格不再 `forbidden`），
+ * 每一道门都照常校验、一步都跳不过去；带缺口强推（`opts.force`）仍只限人类。回退 / 取消 / 旧调用
+ * 仍留在 `setColumn` / `setColumnWithNote`（它们也各自包了 `transaction()`）。
  */
 import { randomUUID } from 'node:crypto'
 import {
@@ -196,17 +197,6 @@ export function advanceCard(
       ok: false,
       reason: 'forbidden',
       message: '带缺口强推只有用户本人能决定，AI 不能代做',
-      card: c,
-      gates: [],
-      maxReachable: null
-    }
-  }
-
-  if (!isHuman(caller) && toIdx - fromIdx > 1) {
-    return {
-      ok: false,
-      reason: 'forbidden',
-      message: `AI 往前只能推一格（${c.column} → ${target} 跨了 ${toIdx - fromIdx} 格）；往回不限，跨格往前要用户本人拖或确认`,
       card: c,
       gates: [],
       maxReachable: null

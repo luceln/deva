@@ -48,7 +48,8 @@ async function buildBundle() {
     entry,
     [
       `export { executeTool } from ${J('tools.ts')}`,
-      `export { createCard, confirmDraft, setColumn } from ${J('board-card.ts')}`,
+      `export { createCard, confirmDraft, setColumn, updateCard } from ${J('board-card.ts')}`,
+      `export { advanceCard } from ${J('board-advance.ts')}`,
       `export { assignChild, setChildState } from ${J('board-child.ts')}`,
       `export { listCards } from ${J('board-store.ts')}`,
       ''
@@ -307,17 +308,18 @@ async function main() {
     ok(after.column === 'clarify', '判据7d：被拒后列没变', { column: after.column })
   }
 
-  // ── 判据 8：确认过就能推进（守卫只拦草稿，不拦正常推进）──
+  // ── 判据 8：确认过就能推进（守卫只拦草稿，不拦正常推进；向前走唯一入口 advanceCard）──
   {
-    const r = api.setColumn(createdId, 'clarified', false, { kind: 'human', id: 'user', name: '用户' })
-    ok(r.ok === true, '判据8：已确认的工作项照常推进一列', r.ok ? undefined : r.message)
+    const r = api.advanceCard(createdId, 'clarified', { kind: 'human', id: 'user', name: '用户' })
+    ok(r.ok === true, '判据8：已确认的工作项经 advanceCard 照常推进一列', r.ok ? undefined : r.message)
   }
 
-  // ── 判据 9：归类不受这条限制（容器不占列）──
+  // ── 判据 9：归类不受草稿守卫限制（容器不占列；向前也只走 advanceCard，这里用回退证明）──
   {
-    const cat = api.listCards().find((x) => x.title === '新归类')
-    const r = api.setColumn(cat.id, 'clarified', false, { kind: 'human', id: 'user', name: '用户' })
-    ok(r.ok === true, '判据9：草稿归类不被这条守卫拦', r.ok ? undefined : r.message)
+    const catR = api.createCard({ title: '带列归类', cardType: 'category', creator: CREATOR, column: 'clarified' })
+    ok(catR.ok && catR.card.draft === true && catR.card.column === 'clarified', '判据9a：夹具归类在 clarified 且是草稿', catR.ok && { draft: catR.card.draft, column: catR.card.column })
+    const r = api.setColumn(catR.card.id, 'clarify', false, { kind: 'human', id: 'user', name: '用户' })
+    ok(r.ok === true, '判据9：草稿归类回退不被草稿守卫拦（跟人/模型同口径照常写）', r.ok ? undefined : r.message)
   }
 
   // ── 判据 10：草稿卡也不许改工作状态（与换列同一道门、同一句文案）──
