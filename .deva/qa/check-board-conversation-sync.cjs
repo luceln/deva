@@ -362,10 +362,12 @@ async function runChild(scenario) {
   // ── I：锁 L1 —— 长回合里点确认成功，回灌延后到下一轮 ──────────────────────
   if (scenario === 'inject') {
     /* #51 推进门：进 building 需要 confirmed 决策；这里用显式工作项（非归类卡）才能走 advanceCard。 */
+    /* #100：进 building 还要 `acceptance` 非空（standard 档），判据先给上。 */
     writeBoard([
       card(PARENT, 1, {
         column: 'clarify',
         cardType: 'item',
+        acceptance: ['正常：确认推进后归类到实现中'],
         decisions: [
           { id: 'd1', conclusion: '方案确认', reason: 'r', scope: 's', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: NOW }
         ]

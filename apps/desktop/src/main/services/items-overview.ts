@@ -52,6 +52,7 @@
  * 记在 `todoMemo` 里，只有会话真的变了才重读；没被本轮用到的键当场清掉。
  */
 import { ipcMain } from 'electron'
+import type { BrowserWindow } from 'electron'
 import type { BoardCard, BoardColumn } from '../../shared/board-protocol'
 import { BOARD_COLUMN_LABEL } from '../../shared/board-protocol'
 import type {
@@ -68,7 +69,7 @@ import { busySessions } from './chat-locks'
 import { listSessions, peekSessionLite, peekTodos } from './chat-store'
 import { pendingAsk, pendingDispatch, pendingMount, pendingPlan } from './chat-state'
 import { getConfig } from './config'
-import { attachSentences } from './items-summarize'
+import { attachSentences, setItemsWindow } from './items-summarize'
 import {
   membersSignature,
   mergeItems,
@@ -551,9 +552,13 @@ function peekTodosDone(sessionId: string): boolean {
  * 注册 `items:overview`。
  *
  * 不注入窗口、不带参数：总览是全局视角（跨会话、跨项目），没有「看哪个」这一说。
- * 不广播：这条通道**只读**，没有「变了」这回事——界面自己决定何时重取。首次取数时 AI 一句话
- * 还没生成 → `summary: 'pending'`，主进程在后台生成（`items-summarize.ts`），下一轮取数变 `ok`。
+ * 首次取数时 AI 一句话还没生成 → `summary: 'pending'`，主进程在后台生成（`items-summarize.ts`），
+ * 每个指纹生成完（成功或失败）会推一次 `items:overview-changed`（无载荷），界面据此重取
+ * 即可拿到 `ok` / `unavailable`，不必轮询、也不必重开面板。
+ *
+ * `getWindow` 只用于上面那条推送（生成通知）；窗口不存在 / 已销毁时静默跳过。
  */
-export function registerItemsOverviewIpc(): void {
+export function registerItemsOverviewIpc(getWindow?: () => BrowserWindow | null): void {
+  if (getWindow) setItemsWindow(getWindow)
   ipcMain.handle('items:overview', (): SentenceOverview => attachSentences(collectItemsOverview()))
 }

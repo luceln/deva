@@ -1,0 +1,201 @@
+import { useEffect, useState } from 'react'
+import { AlertCircle, ChevronLeft, ClipboardList, Loader2, Users } from 'lucide-react'
+import { t, fmtDuration } from '../../strings'
+import type { PlusMember, PlusRuntime } from '../../plus-types'
+import type { WebPersona } from '../../../shared/remote-web'
+import { Avatar } from '../../../mobile/avatar'
+import { Sheet } from '../../primitives/Sheet'
+import { relativeTime } from '../board/board-model'
+
+/** 二开层成员相关：会话头成员入口、成员弹层、状态行与成员会话标题栏。 */
+
+export function memberCountLabel(n: number): string {
+  return n === 1 ? t('membersOne') : t('membersCount', { n })
+}
+
+/**
+ * 成员的显示身份（照电脑端 `MemberBar.tsx:memberPersona`）：主智能体建的成员以成员会话 id 为种子生成头像，
+ * 名字与职责取成员自己的。手机端协议里成员没有独立头像字段，统一走这条，头像与列表群组头像、消息头像一致。
+ */
+export function memberPersona(m: PlusMember): WebPersona {
+  return {
+    id: m.id,
+    name: m.name,
+    description: m.duty ?? '',
+    model: '',
+    avatar: '',
+    avatarImage: '',
+    enabled: true
+  }
+}
+
+/** 成员弹层里每行第二行：等待 / 工作中 / 最近一次结果 / 职责（照电脑端 MemberBar 的 sub）。 */
+function MemberSub({ m, rt }: { m: PlusMember; rt?: PlusRuntime }): React.JSX.Element {
+  if (rt?.waiting) {
+    return <span className="mx-members__text">{rt.task || m.task || m.duty || ''}</span>
+  }
+  if (rt?.busy) {
+    return (
+      <>
+        <Loader2 size={12} className="mx-members__now" aria-hidden />
+        <span className="mx-members__text">{rt.task || m.task || t('memberDoingUnknown')}</span>
+        {rt.since ? <span className="mx-members__time">{fmtDuration(Math.max(0, Date.now() - rt.since))}</span> : null}
+      </>
+    )
+  }
+  if (m.last) {
+    const done = m.last.status === 'done'
+    const word = done
+      ? t('memberRecentDone')
+      : m.last.status === 'failed'
+        ? t('memberRecentFailed')
+        : t('memberRecentStopped')
+    return (
+      <>
+        {done ? (
+          <ClipboardList size={12} className="mx-members__task" aria-hidden />
+        ) : (
+          <AlertCircle size={12} className="mx-members__bad" aria-hidden />
+        )}
+        <span className="mx-members__text">{m.last.task || m.task || word}</span>
+        <span className="mx-members__time">{relativeTime(m.last.at)}</span>
+      </>
+    )
+  }
+  return <span className="mx-members__text">{m.duty || t('memberNeverTasked')}</span>
+}
+
+/**
+ * 会话头成员入口：外观照原版 `SessionFace` 的群组头像（主角色 + 最多 3 位成员，共 4 个人像），
+ * 点击展开成员弹层（复用 `primitives/Sheet` 的原生 `<dialog>` 与焦点归还）。
+ * 弹层每行照电脑端 `MemberBar`：头像 + 名字 + 「在等你处理」签，第二行是任务与用时 / 最近一次结果 / 职责；
+ * 给了 `onOpenMember` 时整行是按钮可点进成员会话；没给时行渲染成非交互元素。
+ */
+export function MembersPill({
+  members,
+  runtime,
+  onOpenMember
+}: {
+  members: PlusMember[]
+  runtime: Map<string, PlusRuntime>
+  onOpenMember?(id: string): void
+}): React.JSX.Element | null {
+  const [open, setOpen] = useState(false)
+  const [, setTick] = useState(0)
+  // 弹层开着且有成员在工作时每秒刷新用时（同电脑端 MemberBar）。
+  const anyBusy = members.some((m) => runtime.get(m.id)?.busy)
+  useEffect(() => {
+    if (!open || !anyBusy) return
+    const id = window.setInterval(() => setTick((n) => n + 1), 1000)
+    return () => window.clearInterval(id)
+  }, [open, anyBusy])
+  if (!members.length) return null
+  const label = memberCountLabel(members.length)
+  return (
+    <div className="mx-members">
+      <button
+        type="button"
+        className="ib mx-members__pill"
+        aria-label={label}
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <Users size={15} aria-hidden />
+        <span className="mx-members__count">{members.length}</span>
+      </button>
+      {open && (
+        <Sheet title={label} onClose={() => setOpen(false)}>
+          <div className="mx-members__sheet">
+            {members.map((m) => {
+              const rt = runtime.get(m.id)
+              const content = (
+                <>
+                  <Avatar persona={memberPersona(m)} size={30} />
+                  <span className="mx-members__main">
+                    <span className="mx-members__line">
+                      <span className="mx-members__name">{m.name}</span>
+                      {/* 只标要你处理的；工作中不加标签（第二行已有转圈 + 任务 + 用时） */}
+                      {rt?.waiting && <span className="mx-members__state is-wait">{t('memberWaitShort')}</span>}
+                    </span>
+                    <span className="mx-members__sub">
+                      <MemberSub m={m} rt={rt} />
+                    </span>
+                  </span>
+                </>
+              )
+              return onOpenMember ? (
+                <button
+                  type="button"
+                  className="mx-members__row"
+                  key={m.id}
+                  onClick={() => {
+                    setOpen(false)
+                    onOpenMember(m.id)
+                  }}
+                >
+                  {content}
+                </button>
+              ) : (
+                <div className="mx-members__row" key={m.id}>
+                  {content}
+                </div>
+              )
+            })}
+          </div>
+        </Sheet>
+      )}
+    </div>
+  )
+}
+
+/** 底部状态行：这一轮在做什么、跑了多久；成员在等你时明确写谁在等。 */
+export function ChatStatus({ runtime, memberName }: { runtime?: PlusRuntime; memberName?: string }): React.JSX.Element | null {
+  if (!runtime) return null
+  if (runtime.waiting && memberName) {
+    return (
+      <div className="mx-status" role="status">
+        <span>{t('statusWaiting', { name: memberName })}</span>
+      </div>
+    )
+  }
+  if (!runtime.busy) return null
+  const elapsed = runtime.since ? fmtDuration(Math.max(0, Date.now() - runtime.since)) : ''
+  return (
+    <div className="mx-status" role="status">
+      <span>{runtime.task ? t('statusDoing', { task: runtime.task }) : t('statusBusy')}</span>
+      {elapsed && <span>{elapsed}</span>}
+    </div>
+  )
+}
+
+/**
+ * 成员会话标题栏（照电脑端 `TaskBar.tsx:MemberLogHead`）：
+ * 「‹ 主角色名」返回主对话 + 分隔线 + 成员头像（工作中带扫光）+ 成员名（悬停看职责）。
+ * 工作中不加「工作中」标签，状态由头像表示；没有成员身份时由调用方回退到普通标题栏。
+ */
+export function MemberChatHeader({
+  member,
+  ownerName,
+  busy,
+  onBack
+}: {
+  member: PlusMember
+  ownerName: string
+  busy?: boolean
+  onBack(): void
+}): React.JSX.Element {
+  const back = t('memberBack', { owner: ownerName })
+  return (
+    <>
+      <button type="button" className="ib mx-back" aria-label={back} title={back} onClick={onBack}>
+        <ChevronLeft size={20} strokeWidth={1.8} />
+        <span>{ownerName}</span>
+      </button>
+      <span className="mx-members__sep" aria-hidden="true" />
+      <Avatar persona={memberPersona(member)} size={24} busy={busy} />
+      <b className="tb__title mx-member__name" title={member.duty || undefined}>
+        {member.name}
+      </b>
+    </>
+  )
+}

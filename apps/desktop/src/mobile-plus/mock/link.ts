@@ -1,0 +1,238 @@
+import type { LinkEvents, LinkPhase } from '../../mobile/link'
+import { t } from '../strings'
+import { WEB_PROTOCOL_VERSION, type WebClientFrame, type WebMessage, type WebModel, type WebPersona, type WebServerFrame, type WebSession } from '../../shared/remote-web'
+
+/**
+ * mock 传输层：实现与真实 `Link` 同一组公开方法，不建 WebSocket、不做加密握手。
+ * `App` 在 mock 模式下用它替代 `new Link(...)`，其余状态推进仍走真实 `onFrame` 处理。
+ */
+export interface MockLinkHost {
+  readonly deskId: string
+  readonly computer: string
+  sessions(): WebSession[]
+  history(sid: string): WebMessage[]
+  appendUser(sid: string, text: string, files?: string[]): { at: string; message: WebMessage }
+  appendAssistant(sid: string, text: string): { at: string; message: WebMessage }
+  setBusy(sid: string, busy: boolean, status?: string): void
+  archive(sid: string, archived: boolean): void
+  remove(sid: string): void
+  setModel(sid: string, ref: string): void
+  addSession(session: WebSession): void
+  session(sid: string): WebSession | undefined
+  /** 发送前的校验（同电脑端 `send`）：返回拒绝原因，undefined = 收下。 */
+  rejectSend(sid: string, text: string, files?: string[]): string | undefined
+  models(): WebModel[]
+  personas(): WebPersona[]
+}
+
+export class MockLink {
+  private closed = true
+  private timers = new Set<number>()
+  private replies = new Map<string, number>()
+  private seq = 0
+
+  constructor(
+    private host: MockLinkHost,
+    private ev: LinkEvents,
+    private deviceName: string
+  ) {}
+
+  get deskId(): string {
+    return this.host.deskId
+  }
+
+  start(): void {
+    this.closed = false
+    this.ev.onPhase({ kind: 'connecting', step: 0 })
+    this.later(() => {
+      if (this.closed) return
+      const ok: WebServerFrame = {
+        t: 'ok',
+        v: WEB_PROTOCOL_VERSION,
+        desk: { id: this.host.deskId, computer: this.host.computer },
+        device: { id: 'mock-device', name: this.deviceName },
+        sessions: this.host.sessions(),
+        prompts: [],
+        vapid: null
+      }
+      this.ev.onFrame(ok)
+      this.ev.onFrame({ t: 'personas', list: this.host.personas() })
+      this.ev.onPhase({ kind: 'ready' })
+    }, 30)
+  }
+
+  stop(): void {
+    this.closed = true
+    for (const id of this.timers) window.clearTimeout(id)
+    this.timers.clear()
+    for (const id of this.replies.values()) window.clearTimeout(id)
+    this.replies.clear()
+  }
+
+  private later(fn: () => void, ms: number): number {
+    const id = window.setTimeout(() => {
+      this.timers.delete(id)
+      fn()
+    }, ms)
+    this.timers.add(id)
+    return id
+  }
+
+  private emitHistory(sid: string): void {
+    const messages = this.host.history(sid)
+    this.ev.onFrame({ t: 'history', sid, messages, start: 0, end: messages.length, total: messages.length })
+  }
+
+  private emitSession(sid: string): void {
+    const s = this.host.session(sid)
+    if (s) this.ev.onFrame({ t: 'session', s })
+  }
+
+  private emitSessions(): void {
+    this.ev.onFrame({ t: 'sessions', list: this.host.sessions() })
+  }
+
+  send(f: WebClientFrame): boolean {
+    if (this.closed) return false
+    switch (f.t) {
+      case 'history':
+        this.emitHistory(f.sid)
+        return true
+      case 'read':
+      case 'visible':
+      case 'bye':
+        return true
+      case 'refresh':
+        this.emitSessions()
+        return true
+      case 'stop': {
+        const timer = this.replies.get(f.sid)
+        if (timer) {
+          window.clearTimeout(timer)
+          this.timers.delete(timer)
+          this.replies.delete(f.sid)
+        }
+        this.host.setBusy(f.sid, false)
+        this.emitSession(f.sid)
+        return true
+      }
+      case 'send':
+        this.sendText(f.sid, f.text, f.files)
+        return true
+      default:
+        return true
+    }
+  }
+
+  refresh(): void {
+    this.send({ t: 'refresh' })
+  }
+
+  history(sid: string, opts: { before?: number } = {}): void {
+    this.send({ t: 'history', sid, before: opts.before })
+  }
+
+  async models(): Promise<WebModel[] | null> {
+    return this.host.models()
+  }
+
+  stopTurn(sid: string): void {
+    this.send({ t: 'stop', sid })
+  }
+
+  async sendText(sid: string, text: string, files?: string[]): Promise<{ ok: boolean; message?: string; at?: string }> {
+    if (this.closed) return { ok: false, message: t('notConnected') }
+    const refused = this.host.rejectSend(sid, text, files)
+    if (refused) return { ok: false, message: refused }
+    const { at } = this.host.appendUser(sid, text, files)
+    this.emitHistory(sid)
+    this.host.setBusy(sid, true, t('busy'))
+    this.emitSession(sid)
+    const existing = this.replies.get(sid)
+    if (existing) {
+      window.clearTimeout(existing)
+      this.timers.delete(existing)
+    }
+    const timer = this.later(() => {
+      this.replies.delete(sid)
+      if (this.closed) return
+      const reply = text.trim() ? '收到，已记在当前对话里。' : '收到附件了。'
+      this.host.appendAssistant(sid, reply)
+      this.host.setBusy(sid, false)
+      this.emitHistory(sid)
+      this.emitSession(sid)
+    }, 700)
+    this.replies.set(sid, timer)
+    return { ok: true, at }
+  }
+
+  createSession(personaId?: string): { sid: string; done: Promise<string | null> } | null {
+    if (this.closed) return null
+    const rand = Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, '0')
+    const sid = `sess_${Date.now().toString(36).slice(-8)}_${rand}`
+    const now = Date.now()
+    this.host.addSession({
+      id: sid,
+      title: t('newChat'),
+      personaId: personaId ?? 'general',
+      createdAt: now,
+      updatedAt: now,
+      preview: '',
+      busy: false,
+      waiting: false,
+      kind: 'chat'
+    })
+    this.emitSessions()
+    return { sid, done: Promise.resolve(null) }
+  }
+
+  async result(frame: (rid: string) => WebClientFrame): Promise<{ ok: boolean; message: string }> {
+    if (this.closed) return { ok: false, message: t('notConnected') }
+    const rid = `rid_${++this.seq}`
+    const f = frame(rid)
+    switch (f.t) {
+      case 'archive':
+        this.host.archive(f.sid, f.archived)
+        this.emitSessions()
+        return { ok: true, message: '' }
+      case 'delete':
+        this.host.remove(f.sid)
+        this.emitSessions()
+        return { ok: true, message: '' }
+      case 'set_model':
+        this.host.setModel(f.sid, f.ref)
+        this.emitSession(f.sid)
+        return { ok: true, message: '' }
+      case 'rename':
+      case 'push':
+      case 'action':
+      case 'task':
+      default:
+        return { ok: true, message: '' }
+    }
+  }
+
+  async installTicket(): Promise<string | null> {
+    return null
+  }
+
+  setPush(): Promise<{ ok: boolean; message: string }> {
+    return Promise.resolve({ ok: true, message: '' })
+  }
+
+  async image(): Promise<string | null> {
+    return null
+  }
+
+  async file(): Promise<{ ok: boolean; message?: string }> {
+    return { ok: false, message: 'mock 预览没有文件内容' }
+  }
+
+  async upload(_blob: Blob, _name: string, onProgress: (p: number) => void): Promise<{ uid?: string; message?: string }> {
+    onProgress(1)
+    return { uid: `mock-up-${++this.seq}` }
+  }
+}
+
+export type MockLinkEvents = LinkEvents
+export type MockLinkPhase = LinkPhase

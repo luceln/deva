@@ -3,20 +3,37 @@
  *
  * 断言（按验收口径，选会话「把导入失败文案统一口径」）：
  *   0. 弹层里**没有任何「当前」文字/标签**（用户取消了这个名分），唯一的文字状态词是「在办」
- *   1. 胶囊可视文字「在办 3 / 共 6」，无障碍文案「在办 3 张，共 6 张关联需求」
+ *   1. 胶囊可视文字「在办 3 / 共 5」，无障碍文案「在办 3 张，共 5 张关联需求」
+ *      （已结项卡 #121 不计入总数：会话弹层不再展示 / 统计已结项卡）
  *   2. 默认展开的组 = 含在办卡的两组（#101、#102）；「不属于任何归类」在最上但折叠
  *   3. 在办 3 行带 `.reqbar__acttag`（#92 / #112 / #123）；其余行没有
  *   4. 圆点（`.reqbar__recentdot`，含义 = 最近活动那张）唯一、只落在 #92 行上；#92 同时带「在办」与卡住红三角
- *   5. #101 分节 = 实现中 2 / 待澄清 1 / 已结项 1；#102 = 实现中 1
+ *   5. #101 分节 = 实现中 2 / 待澄清 1；#102 = 实现中 1；弹层里没有「已结项」分节 / 行 / 文字（#121 被过滤）
  *   6. hover 只留行高亮、没有第二个动作按钮（行内无 `.cf-members__ib`）；点 #112 行本体 → 打开 #112 那张卡
  *   7. 关掉重开 → 回到默认（两组展开、圆点仍只落 #92）
- *   8. k=0 回落：把三张在办卡挪出「实现中」列后，胶囊只显总数「6」、无障碍回
- *      「6 张关联需求」、无「在办」标签、默认只展开最近活动那张所在组（#101）
+ *   8. k=0 回落：把三张在办卡挪出「实现中」列（#92 挪「已取消」列——新口径下它有决策留痕，
+ *      只挪去待澄清仍算在办；#112 / #123 没留痕，挪去待澄清），胶囊只显总数「5」、无障碍回
+ *      「5 张关联需求」、无「在办」标签、默认只展开最近活动那张所在组（#101）
  *   9. 流式期间不做卡住判定：`chat.__previewRunning('sess_preview_1', true)` 后 #92 不带红三角、
  *      入口总点不亮红（其余「在办」/圆点不变）；`__previewRunning(..., false)` 后按真实队列状态恢复红标
  *  10. 队列订阅（5 秒轮询已撤）：`board.__previewQueueChanged({ entries: [...加一条待处理] })` 后
  *      100ms 内行内待处理橙点出现（入口总点仍是红，卡住优先于待处理），不是等轮询；
  *      推回种子快照后橙点消失、只剩 #92 红三角
+ *  11. 组头在办数：有在办的组在组头显式显示「在办 k」（#101 在办 2、#102 在办 1，与胶囊同口径：
+ *      各组之和 = 胶囊在办数）；无在办的组（不属于任何归类）不出现「在办」、保持列名；
+ *      k=0 时所有组头都不出现「在办」
+ *  12. 自动刷新：板数据一变（mock 桥写盘 + 广播），不刷新页面胶囊与组头在 100ms 内跟着变
+ *      （k=0 态下把 #123 强推回「实现中」→ 胶囊「在办 1 / 共 5」、#102 组头出现「在办 1」，#101 仍无）
+ *  13. #98 在办新口径（看留痕）：换会话 sess_preview_2 —— 胶囊「在办 20 / 共 52」（#8 停在方案确认
+ *      但带 2 条评论 → 算在办）；归类 #107 的 8 张判定样本：
+ *      · 反向：草稿 / 已取消列（带评论）/ 已搁置 / childState done / childState dropped 五张都渲染成
+ *        普通行、无在办标签，也不进组头与胶囊计数；#107 组头「3/12 · 在办 3」（done 那张仍计入进度分子）
+ *      · 正向：只有评论（#176）/ 决策（#177）/ 功能点（#178）留痕、不在实现中的三张都算在办并带「在办」标签
+ *      · 不属于任何归类组头「0/2 · 在办 2」（#8 + #170）；无在办组 #108–#110 保持列名；各组之和 = 20
+ *
+ * 口径注（#98）：在办 = 正式卡（`!draft`）、未结项（`!closedAt`）、不在 `cancel` 列、未搁置
+ * （`!shelvedAt`）、`childState` 不是 done / dropped，且（列在 `building` 或 任一留痕非空：
+ * decisions / milestones / commits / verifications / comments / features）。
  *
  * 用法：先把 5173 预览起着（`npm run dev:renderer` 或正在跑的 Electron dev 实例），
  *       再 `node .deva/qa/check-reqbar-inprogress.cjs`。
@@ -114,6 +131,7 @@ async function main() {
           recentRows: rows.filter((r) => r.recent).map((r) => r.name),
           recentDots: rows.filter((r) => r.dot).length,
           dotNodes: dd.querySelectorAll('.reqbar__recentdot').length,
+          text: dd.textContent || '',
           /* 「当前」必须是零：标签节点数 + 弹层可见文字里出现「当前」的次数。 */
           curTagNodes: dd.querySelectorAll('.reqbar__curtag, .reqbar__grpcur').length,
           curTextHits: (dd.textContent || '').split('当前').length - 1
@@ -122,8 +140,8 @@ async function main() {
 
     await openSession('把导入失败文案统一口径')
     const p1 = await pillInfo()
-    ok('胶囊可视文字 = 在办 3 / 共 6', p1.text === '在办 3 / 共 6', String(p1.text))
-    ok('胶囊无障碍文案 = 在办 3 张，共 6 张关联需求', p1.aria === '在办 3 张，共 6 张关联需求', String(p1.aria))
+    ok('胶囊可视文字 = 在办 3 / 共 5（已结项 #121 不计入）', p1.text === '在办 3 / 共 5', String(p1.text))
+    ok('胶囊无障碍文案 = 在办 3 张，共 5 张关联需求', p1.aria === '在办 3 张，共 5 张关联需求', String(p1.aria))
 
     await clickPill()
     const d1 = await drawer()
@@ -161,19 +179,57 @@ async function main() {
     const g101 = d1.grps.find((g) => /^#101 /.test(g.head || ''))
     const g102 = d1.grps.find((g) => /^#102 /.test(g.head || ''))
     ok(
-      '#101 分节 = 实现中 2 / 待澄清 1 / 已结项 1',
+      '#101 分节 = 实现中 2 / 待澄清 1（没有已结项分节）',
       JSON.stringify(g101?.sections) ===
         JSON.stringify([
           { name: '实现中', n: 2 },
-          { name: '待澄清', n: 1 },
-          { name: '已结项', n: 1 }
+          { name: '待澄清', n: 1 }
         ]),
       JSON.stringify(g101?.sections)
     )
     ok('#102 分节 = 实现中 1', JSON.stringify(g102?.sections) === JSON.stringify([{ name: '实现中', n: 1 }]), JSON.stringify(g102?.sections))
     const r120 = g101?.rows.find((r) => /^#120 /.test(r.name || ''))
-    const r121 = g101?.rows.find((r) => /^#121 /.test(r.name || ''))
-    ok('「待澄清」「已结项」各一行普通行（无在办标签、无圆点）', Boolean(r120 && r121 && !r120.acttag && !r120.dot && !r121.acttag && !r121.dot), JSON.stringify({ r120, r121 }))
+    ok('「待澄清」一行普通行（无在办标签、无圆点）', Boolean(r120 && !r120.acttag && !r120.dot), JSON.stringify({ r120 }))
+    /* 已结项卡不再展示也不计数：#121 是 sess_preview_1 的已结项关联卡（#101 下 closedAt），
+       它必须被过滤掉——整张弹层没有「已结项」分节 / 行 / 文字。 */
+    const allSectionNames = d1.grps.flatMap((g) => g.sections.map((s) => s.name))
+    const allRowNames = d1.grps.flatMap((g) => g.rows.map((r) => r.name || ''))
+    ok(
+      '弹层不展示已结项卡：#121 不出现、无「已结项」分节、文字里无「已结项」',
+      !allSectionNames.includes('已结项') &&
+        !allRowNames.some((n) => /^#121 /.test(n)) &&
+        !/已结项/.test(d1.text || ''),
+      `sections=${JSON.stringify(allSectionNames)} rows=${JSON.stringify(allRowNames.map((n) => n.split(' ')[0]))}`
+    )
+
+    /* 组头在办数：有在办的组在组头显式写出「在办 k」（与胶囊同口径），无在办的组保持列名。 */
+    const inprogOfHead = (head) => {
+      const m = /在办\s*(\d+)/.exec(head || '')
+      return m ? Number(m[1]) : 0
+    }
+    const head101 = g101?.head
+    const head102 = g102?.head
+    const gNone = d1.grps.find((g) => /^不属于任何归类/.test(g.head || ''))
+    ok(
+      '组头有在办时显示「在办 k」：#101 在办 2、#102 在办 1',
+      inprogOfHead(head101) === 2 && inprogOfHead(head102) === 1,
+      JSON.stringify({ head101, head102 })
+    )
+    ok(
+      '组头进度按归类全部子卡算（含已结项子卡，不漏算）：#101 = 2/13、#102 = 3/9',
+      / 2\/13 · /.test(head101 || '') && / 3\/9 · /.test(head102 || ''),
+      JSON.stringify({ head101, head102 })
+    )
+    ok(
+      '组头在办数与胶囊同口径：各组之和 = 胶囊在办 3',
+      d1.grps.reduce((s, g) => s + inprogOfHead(g.head), 0) === 3,
+      JSON.stringify(d1.grps.map((g) => g.head))
+    )
+    ok(
+      '无在办的组不出现「在办」，保持列名：不属于任何归类 0/1 · 待澄清',
+      /^不属于任何归类 0\/1 · 待澄清$/.test(gNone?.head || '') && !/在办/.test(gNone?.head || ''),
+      String(gNone?.head)
+    )
 
     await page.screenshot({
       path: path.join(OUT, 'req-drawer-inprogress-1280.png'),
@@ -321,20 +377,23 @@ async function main() {
     })
     ok('点行本体后跳到看板并打开 #112 那张卡', opened.detail && opened.has112 && opened.hasTitle, JSON.stringify({ detail: opened.detail, has112: opened.has112, hasTitle: opened.hasTitle }))
 
-    /* ── k=0 回落：重载回会话，把那三张在办卡挪出「实现中」列 ── */
+    /* ── k=0 回落：重载回会话，把那三张在办卡挪出「实现中」列 ──
+       新口径（#98）下 #92 有决策留痕，只挪到 clarify 仍然算在办；所以 #92 挪进「已取消」列
+       （cancel 列优先于留痕，不算在办），没留痕的 #112 / #123 挪到 clarify。 */
     await page.reload({ waitUntil: 'networkidle0' })
     await sleep(900)
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'))
     await openSession('把导入失败文案统一口径')
     await page.evaluate(async () => {
-      for (const id of ['card_req_scope', 'card_cat_101_i2', 'card_cat_102_i1']) {
+      await window.deva.board.setColumn('card_req_scope', 'cancel', false)
+      for (const id of ['card_cat_101_i2', 'card_cat_102_i1']) {
         await window.deva.board.setColumn(id, 'clarify', false)
       }
     })
     await sleep(500)
     const p3 = await pillInfo()
-    ok('k=0：胶囊只显总数「6」', p3.text === '6', String(p3.text))
-    ok('k=0：无障碍文案回「6 张关联需求」', p3.aria === '6 张关联需求', String(p3.aria))
+    ok('k=0：胶囊只显总数「5」', p3.text === '5', String(p3.text))
+    ok('k=0：无障碍文案回「5 张关联需求」', p3.aria === '5 张关联需求', String(p3.aria))
     await clickPill()
     const d4 = await drawer()
     ok('k=0：没有任何在办标签 / is-inprogress 行', d4.acttagCount === 0 && d4.inprogCount === 0, `acttag=${d4.acttagCount} inprog=${d4.inprogCount}`)
@@ -346,16 +405,173 @@ async function main() {
     )
     const g101b = d4.grps.find((g) => /^#101 /.test(g.head || ''))
     ok(
-      'k=0：#101 分节回到 待澄清 3 / 已结项 1',
+      'k=0：#101 分节 = 待澄清 2 / 已取消 1（#92 在已取消列；无已结项分节）',
       JSON.stringify(g101b?.sections) ===
         JSON.stringify([
-          { name: '待澄清', n: 3 },
-          { name: '已结项', n: 1 }
+          { name: '待澄清', n: 2 },
+          { name: '已取消', n: 1 }
         ]),
       JSON.stringify(g101b?.sections)
     )
+    ok(
+      'k=0：弹层里仍无已结项卡 / 「已结项」文字',
+      !d4.grps.flatMap((g) => g.rows.map((r) => r.name || '')).some((n) => /^#121 /.test(n)) && !/已结项/.test(d4.text || ''),
+      `rows=${JSON.stringify(d4.grps.flatMap((g) => g.rows.map((r) => (r.name || '').split(' ')[0])))}`
+    )
+    ok(
+      'k=0：所有组头都不出现「在办」，保持列名（#101 末尾是 · 待澄清）',
+      d4.grps.every((g) => !/在办/.test(g.head || '')) && /^#101 .+ · 待澄清$/.test(g101b?.head || ''),
+      JSON.stringify(d4.grps.map((g) => g.head))
+    )
     await page.screenshot({
       path: path.join(OUT, 'req-drawer-inprogress-k0-1280.png'),
+      clip: { x: 0, y: 0, width: 1280, height: 780 }
+    })
+
+    /* ── 自动刷新：板数据一变，胶囊与组头不刷新页面就在 100ms 内跟着变 ──
+       此刻是 k=0（#92 在「已取消」、#112 / #123 在「待澄清」）。通过 mock 桥把 #123
+       （card_cat_102_i1）从「待澄清」强推到「实现中」——走真实写入 + 广播（notifyBoard → onChanged），
+       计时从写盘那一刻起，直到胶囊与 #102 组头同时反映新的在办数（1），#101 仍无「在办」。 */
+    const refreshed = await page.evaluate(async () => {
+      const t0 = performance.now()
+      await window.deva.board.advanceForce('card_cat_102_i1', 'building', false)
+      const read = () => {
+        const entry = [...document.querySelectorAll('.cf-members__entry')].find((x) =>
+          /关联需求/.test(x.getAttribute('aria-label') || '')
+        )
+        const headOf = (seq) =>
+          [...document.querySelectorAll('.reqbar__grp')]
+            .find((g) => new RegExp(`^#${seq} `).test(g.querySelector('.reqbar__grphead')?.innerText.replace(/\s+/g, ' ').trim() || ''))
+            ?.querySelector('.reqbar__grphead')
+            ?.innerText.replace(/\s+/g, ' ')
+            .trim() ?? null
+        return {
+          pill: entry?.innerText.replace(/\s+/g, ' ').trim() ?? null,
+          head102: headOf(102),
+          head101: headOf(101)
+        }
+      }
+      const deadline = t0 + 100
+      let last = read()
+      while (performance.now() < deadline) {
+        last = read()
+        if (last.pill === '在办 1 / 共 5' && /在办\s*1/.test(last.head102 || '')) break
+        await new Promise((r) => setTimeout(r, 4))
+      }
+      return { ms: Math.round(performance.now() - t0), ...last }
+    })
+    ok(
+      '自动刷新：把 #123 推回实现中，不刷新页面 100ms 内胶囊变「在办 1 / 共 5」、#102 组头出现「在办 1」、#101 仍无「在办」',
+      refreshed.ms <= 100 &&
+        refreshed.pill === '在办 1 / 共 5' &&
+        /在办\s*1/.test(refreshed.head102 || '') &&
+        !/在办/.test(refreshed.head101 || ''),
+      JSON.stringify(refreshed)
+    )
+
+    /* ── #98 在办口径（看留痕）：换会话 sess_preview_2 验判定样本 ──
+       mock 归类 #107 下挂 8 张样本（#171–#178）：
+         · 反向五张（都在实现中列，各被一个条件刷掉）：#171 草稿、#172 已取消列（带评论）、
+           #173 已搁置、#174 childState done、#175 childState dropped；
+         · 正向三张（不在实现中列，只有一种留痕）：#176 评论、#177 决策、#178 功能点。
+       另外 board-data 的 #8（方案确认、2 条评论）也按留痕进入在办 → 胶囊在办 20（16 实现中 + #8 + 3 张样本）。 */
+    await page.reload({ waitUntil: 'networkidle0' })
+    await sleep(900)
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'light'))
+    await openSession('新工作区选择器的起点')
+    const p2 = await pillInfo()
+    ok('sess2 胶囊：在办 20 / 共 52（#8 评论留痕 + #107 三张留痕样本计入）', p2.text === '在办 20 / 共 52', String(p2.text))
+    ok('sess2 胶囊无障碍文案 = 在办 20 张，共 52 张关联需求', p2.aria === '在办 20 张，共 52 张关联需求', String(p2.aria))
+    await clickPill()
+    const d5 = await drawer()
+    const g107 = d5.grps.find((g) => /^#107 /.test(g.head || ''))
+    const gNone2 = d5.grps.find((g) => /^不属于任何归类/.test(g.head || ''))
+    ok(
+      'sess2：组数 11、默认展开 8 个含在办卡的组（#107 因留痕样本进入在办）',
+      d5.groups === 11 && d5.openHeads.length === 8,
+      `groups=${d5.groups} open=${d5.openHeads.length}`
+    )
+    ok(
+      'sess2：各组组头在办数之和 = 胶囊在办 20',
+      d5.grps.reduce((s, g) => s + inprogOfHead(g.head), 0) === 20,
+      JSON.stringify(d5.grps.map((g) => g.head))
+    )
+    ok(
+      '#107 组头 = 3/12 · 在办 3（done 样本仍计入进度分子，搁置 / dropped 不算已交付）',
+      /^#107 导入导出与备份 3\/12 · 在办 3$/.test(g107?.head || ''),
+      String(g107?.head)
+    )
+    ok(
+      '#107 分节 = 实现中 4 / 方案确认 1 / 澄清确认 1 / 待澄清 3 / 已取消 1',
+      JSON.stringify(g107?.sections) ===
+        JSON.stringify([
+          { name: '实现中', n: 4 },
+          { name: '方案确认', n: 1 },
+          { name: '澄清确认', n: 1 },
+          { name: '待澄清', n: 3 },
+          { name: '已取消', n: 1 }
+        ]),
+      JSON.stringify(g107?.sections)
+    )
+    const rows107 = g107?.rows ?? []
+    const rowOf107 = (seq) => rows107.find((r) => new RegExp(`^#${seq} `).test(r.name || ''))
+    const NEG = [
+      [171, '草稿'],
+      [172, '已取消列'],
+      [173, '已搁置'],
+      [174, 'childState done'],
+      [175, 'childState dropped']
+    ]
+    const negBad = NEG.filter(([seq]) => {
+      const r = rowOf107(seq)
+      return !r || r.inprog || r.acttag
+    })
+    ok(
+      '反向：草稿 / 已取消列（带评论）/ 已搁置 / childState done / dropped 五张都是普通行（无在办标签）',
+      negBad.length === 0,
+      negBad.length ? JSON.stringify(negBad.map(([s, n]) => `#${s}${n}`)) : JSON.stringify(NEG.map(([s]) => `#${s}`))
+    )
+    const POS = [
+      [176, '评论'],
+      [177, '决策'],
+      [178, '功能点']
+    ]
+    const posBad = POS.filter(([seq]) => {
+      const r = rowOf107(seq)
+      return !r || !r.inprog || !r.acttag
+    })
+    ok(
+      '正向：留痕但不在实现中的三张（#176 评论 / #177 决策 / #178 功能点）都算在办并带「在办」标签',
+      posBad.length === 0 && rows107.filter((r) => r.inprog).length === 3 && rows107.filter((r) => r.acttag).length === 3,
+      `${JSON.stringify(rows107.filter((r) => r.inprog).map((r) => (r.name || '').split(' ')[0]))} rows=${rows107.length}`
+    )
+    const row8 = (gNone2?.rows ?? []).find((r) => /^#8 /.test(r.name || ''))
+    const row170 = (gNone2?.rows ?? []).find((r) => /^#170 /.test(r.name || ''))
+    ok(
+      '#8（方案确认、2 条评论）按留痕算在办；不属于任何归类组头 = 0/2 · 在办 2（#8 与 #170）',
+      Boolean(row8 && row8.inprog && row8.acttag && row170 && row170.inprog && row170.acttag) &&
+        /^不属于任何归类 0\/2 · 在办 2$/.test(gNone2?.head || ''),
+      JSON.stringify({ head: gNone2?.head, r8: row8?.inprog, r170: row170?.inprog })
+    )
+    const noInprogHeads = d5.grps.filter((g) => !/在办/.test(g.head || '')).map((g) => g.head)
+    ok(
+      '无在办的组保持列名：#108 1/3 · 方案确认、#109 0/3 · 方案确认、#110 1/2 · 澄清确认',
+      JSON.stringify(noInprogHeads) ===
+        JSON.stringify([
+          '#108 手机与远程 1/3 · 方案确认',
+          '#109 浏览器面板 0/3 · 方案确认',
+          '#110 内置终端 1/2 · 澄清确认'
+        ]),
+      JSON.stringify(noInprogHeads)
+    )
+    ok(
+      'sess2 弹层仍不展示已结项卡（#122 不出现、无「已结项」文字）',
+      !/已结项/.test(d5.text || '') &&
+        !d5.grps.flatMap((g) => g.rows.map((r) => r.name || '')).some((n) => /^#122 /.test(n)),
+      JSON.stringify(d5.grps.flatMap((g) => g.sections.map((s) => s.name)))
+    )
+    await page.screenshot({
+      path: path.join(OUT, 'req-drawer-inprogress-trace-1280.png'),
       clip: { x: 0, y: 0, width: 1280, height: 780 }
     })
 

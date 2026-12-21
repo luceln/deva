@@ -108,8 +108,8 @@ const CATALOG: Record<string, ToolTraits> = {
   board_resolve: { category: 'edit', member: false },
   board_link_commit: { category: 'edit', member: false },
   /*
-   * 换列（方案 D8 给了 AI 这个动作，D12 只限制「不能跨列往前推」）。
-   * 往前跨多格由服务层 `setColumn` 拒（`forbidden`），工具层只转交——
+   * 换列（方案 D8 给了 AI 这个动作）。
+   * 往前跨多列由 `advanceCard` 逐门校验（#51 起不再按身份限一格），工具层只转交——
    * 两份规则迟早有一份先改。
    */
   board_move: { category: 'edit', member: false },
@@ -150,6 +150,19 @@ const CATALOG: Record<string, ToolTraits> = {
    */
   board_create_project: { category: 'edit', member: false },
   board_move_card: { category: 'edit', member: false },
+
+  /* ══════════════════════ 知识模块（#106） ══════════════════════
+   *
+   * `knowledge_search` / `knowledge_get`：只读、可并发。
+   * `knowledge_write`：意图是写（归 edit），但不写盘——返回 `reqknowledge` 确认种子，用户点了才写
+   *   `items.json`。`unattended: false`（无人值守拿不到用户确认）；`member: false`（确认卡只在主对话里
+   *   出现，成员的产出经 `report_to_main` 交回）；`subagent: false`（子轮的提议种子不写父会话边车）。
+   * `knowledge_brief`：只读；档 2 会出 `reqresearch` 确认卡，所以 `unattended: false`、`subagent: false`。
+   */
+  knowledge_search: { category: 'read', parallel: true },
+  knowledge_get: { category: 'read', parallel: true },
+  knowledge_write: { category: 'edit', subagent: false, unattended: false, member: false },
+  knowledge_brief: { category: 'read', subagent: false, unattended: false },
 
   // ── 项目成员（主对话）：由主智能体管理 ──
   // member: false —— 创建 / 管理成员是主对话的事，成员会话本身不该再创建或指挥别的成员

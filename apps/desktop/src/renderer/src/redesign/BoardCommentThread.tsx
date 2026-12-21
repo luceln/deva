@@ -47,7 +47,7 @@ import { useMemo, useState } from 'react'
 import { TriangleAlert, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill, SortSeg } from './shell-common'
-import { commentHasEvidence, relativeTime } from './board-shared'
+import { commentHasEvidence, plainPreview, relativeTime } from './board-shared'
 import { isBlockingComment } from '../../../shared/board-protocol'
 import type { BoardComment } from '../../../shared/board-protocol'
 import { MarkdownWithImages } from './MarkdownWithImages'
@@ -590,18 +590,4 @@ function belongsHere(replyingTo: string, root: BoardComment, replies: BoardComme
   return replyingTo === root.id || replies.some((r) => r.id === replyingTo)
 }
 
-/**
- * 折叠态的摘要：去掉 Markdown 记号的纯文本前 60 字。
- *
- * 不渲染 Markdown 再截：那要先挂一个完整渲染器、再靠 CSS 截断，几十条评论一起折时会明显卡。
- * 也不需要精确——它只是「这条大概讲什么」，点开就有全文。
- */
-function plainPreview(body: string): string {
-  const plain = body
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[*_`>~-]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return plain.length > 60 ? `${plain.slice(0, 60)}…` : plain
-}
+/** 折叠态摘要 `plainPreview` 已收到 `shared/board-shared-logic.ts`（与手机评论页签同一份）。 */

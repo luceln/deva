@@ -300,6 +300,21 @@ export const forkZhCN = {
       restoreCorruptSecrets: '原来的密钥库无法读取（文件已损坏），没有覆盖它，而是改名保留在：{path}。可以从这里抢救，或删掉它让应用重新生成一份。',
       restoreConfigStale: '配置重读失败（{msg}），界面上看到的可能还是旧配置。重启应用可让它生效。'
     },
+    /* ── #100 质量护栏档位（设置 › 看板） ── */
+    antiHandroll: {
+      label: '质量护栏',
+      hint: '写入与提交前的内置检查，按档位生效',
+      levelOff: '关闭',
+      levelStandard: '标准',
+      levelStrict: '严格',
+      descOff: '全部关闭：写文件、改界面、出方案、推列、提交都不检查。',
+      descStandard:
+        '写文件前须有通过校验的上下文简报；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交前要你确认。',
+      descStrict: '在「标准」之上更严：方案每段正文至少 20 字；挂提交前本会话至少跑过 1 轮 Review 评审。',
+      current: '当前',
+      choose: '选用这一档',
+      saveFailed: '无法保存这一档，配置未写入磁盘'
+    },
     wt: {
       paneTitle: '工作区',
       paneHint: '每个工作区是一个独立目录，有自己的一份依赖，改动互不影响。',
@@ -559,13 +574,12 @@ export const forkZhCN = {
       viaMember: '成员已交差',
       /* 关联卡 / 会话之外的其余原因（`reasons` 第二个起）：展开后列在它们前面。 */
       otherReasons: '其他原因',
-      /* 设置 › 模型：「最近事项使用的模型」（`config.json` 顶层 `items.modelRef`）。 */
-      modelTitle: '一句话事项',
+      /* 左栏「最近事项」面板顶部的模型贴片（`config.json` 顶层 `items.modelRef`）。文案用书面语。 */
       modelLabel: '生成模型',
-      modelHint: '不选就用你当前默认激活的模型',
-      modelFollowDefault: '跟随默认（当前：{name}）',
-      modelWriteFailed: '模型设置没有保存成功，请稍后重试',
-      modelBrokenHint: '选的模型现在用不了，最近事项会先用你的默认模型；上/下面重新选一个即可'
+      modelHint: '未设置时使用当前激活的模型',
+      modelFollowDefault: '跟随当前模型（{name}）',
+      modelWriteFailed: '模型设置未能保存，请稍后重试',
+      modelBrokenHint: '所选模型当前不可用，最近事项将使用当前模型；请重新选择'
     },
     /*
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
@@ -1384,11 +1398,11 @@ export const forkZhCN = {
          用户取消「当前」名分删除，openCardAria 随 hover「打开」按钮删除（整行就是按钮，
          不再有第二个动作入口）。状态小指示沿用 BoardClaimBar 的 claim* 词条（待处理/卡住）；
          弹层里唯一的文字状态词是「在办」（inProgressTag）。 */
-      /* 关联需求弹层（按归类分组）：无归类那组的组头、组内「已结项」分节、组头右侧的
-         「已交付/总数 · 最紧急列」。括号里的词与看板列名同一套（`col_*`），不另造说法。 */
+      /* 关联需求弹层（按归类分组）：无归类那组的组头、组头右侧的「已交付/总数 · 最紧急列」，
+         以及组内有在办卡时的「已交付/总数 · 在办 k」。列名与看板同一套（`col_*`），不另造说法。 */
       reqbarUngrouped: '不属于任何归类',
-      reqbarClosed: '已结项',
       reqbarGroupMeta: '{done}/{total} · {col}',
+      reqbarGroupMetaInProgress: '{done}/{total} · 在办 {k}',
       /* 会话多卡并行（在办集合 + 单焦点）：行上的「在办」标签、胶囊上的「在办 k / 共 n」与它的
          无障碍整句。k=0 时胶囊仍只显总数（走 `badge`/`badgeOne`）。 */
       inProgressTag: '在办',
@@ -1639,7 +1653,39 @@ export const forkZhCN = {
       catdStageEmpty: '该阶段暂无工作项',
       catdOpenKid: '打开工作项',
       catdProgressOf: '{pct}%',
-      catdTestTitle: '测试命令'
+      catdTestTitle: '测试命令',
+      /* ── #106 知识模块：H 知识入库卡 / I 联网调研确认卡（`ReqKnowledgeCard` / `ReqResearchCard`） ── */
+      knowledgeKind: '知识入库',
+      knowledgeAccept: '确认入库',
+      knowledgeCancel: '取消',
+      knowledgeDone: '已写入知识库',
+      knowledgeCanceled: '已取消，未写入知识库',
+      knowledgeStale: '这条知识在你确认前已被改动，未写入',
+      knowledgeRowBody: '正文',
+      knowledgeRowTags: '标签',
+      knowledgeRowSource: '来源',
+      knowledgeUpdateBadge: '更新已有条目',
+      knowledgeDupHint: '知识库里已有「{title}」（{id}），看起来是同一件事',
+      knowledgeSupersedesHint: '入库后取代旧条目 {id}',
+      knowledgeSourceWith: '{kind}（{detail}）',
+      knowledgeSourceCloseoutStable: '结项结论',
+      knowledgeSourceNotes: '已落地笔记',
+      knowledgeSourceMemory: '记忆',
+      knowledgeSourceNetwork: '网络调研',
+      knowledgeSourceManual: '手动录入',
+      researchKind: '联网调研',
+      researchAccept: '同意联网',
+      researchCancel: '取消',
+      researchDone: '已同意联网',
+      researchCanceled: '已取消，未做网络调研',
+      researchRowFound: '本地已查到',
+      researchFoundEmpty: '本地没有查到',
+      researchRowGaps: '还缺什么',
+      researchRowQueries: '拟查问题',
+      researchRowRounds: '轮数上限',
+      researchRoundsValue: '{n} 轮',
+      /* ── #100 卡片详情：验收标准只读区（就绪定义用；验收证据在「验收」页签的 verifications） ── */
+      acceptanceTitle: '验收标准'
     }
   },
   /* 看板工具的中文显示名（时间轴 / tool_search 卡片用）。
@@ -1680,6 +1726,11 @@ export const forkZhCN = {
       askMain: '向主对话求助',
       askMainReply: '答复成员',
       reportMergeVerdict: '合并判定',
+      /* #106 知识模块四工具（主进程 `knowledge-*`）：名称与 `flow` 三态一起补齐。 */
+      knowledgeSearch: '搜索知识库',
+      knowledgeGet: '读取知识条目',
+      knowledgeWrite: '提议写入知识库',
+      knowledgeBrief: '生成知识简报',
     },
     /* 看板工具的**步骤动词**（时间轴「已处理 N 步」里的动词）。键 = 工具 key，
        与 `chat.tool` 同套；三态对应 ToolText 的 doing / base(失败) / done。
@@ -1717,7 +1768,11 @@ export const forkZhCN = {
         askMainReply: '答复成员',
         createTask: '建定时任务',
         proposeAgent: '提议新角色',
-        reportMergeVerdict: '合并判定'
+        reportMergeVerdict: '合并判定',
+        knowledgeSearch: '搜索知识库',
+        knowledgeGet: '读取知识条目',
+        knowledgeWrite: '提议写入知识库',
+        knowledgeBrief: '生成知识简报'
       },
       /* jscpd:ignore-end */
       done: {
@@ -1752,7 +1807,11 @@ export const forkZhCN = {
         askMainReply: '已答复成员',
         createTask: '已建定时任务',
         proposeAgent: '已提议新角色',
-        reportMergeVerdict: '已提交合并判定'
+        reportMergeVerdict: '已提交合并判定',
+        knowledgeSearch: '已搜索知识库',
+        knowledgeGet: '已读取知识条目',
+        knowledgeWrite: '已提议写入知识库',
+        knowledgeBrief: '已生成知识简报'
       },
       doing: {
         boardProjects: '正在查看看板项目',
@@ -1786,7 +1845,11 @@ export const forkZhCN = {
         askMainReply: '正在答复成员',
         createTask: '正在建定时任务',
         proposeAgent: '正在提议新角色',
-        reportMergeVerdict: '正在提交合并判定'
+        reportMergeVerdict: '正在提交合并判定',
+        knowledgeSearch: '正在搜索知识库',
+        knowledgeGet: '正在读取知识条目',
+        knowledgeWrite: '正在提议写入知识库',
+        knowledgeBrief: '正在生成知识简报'
       }
     }
   },
@@ -2163,6 +2226,21 @@ export const forkEn = {
       restoreCorruptSecrets: 'Your previous key store could not be read (the file was corrupt), so it was renamed instead of overwritten and kept at: {path}. You can salvage it there, or delete it to let the app create a fresh one.',
       restoreConfigStale: 'Config reload failed ({msg}); what you see may still be the old config. Restart the app to apply.'
     },
+    antiHandroll: {
+      label: 'Quality guardrails',
+      hint: 'Built-in checks before writing files and committing, applied by level',
+      levelOff: 'Off',
+      levelStandard: 'Standard',
+      levelStrict: 'Strict',
+      descOff: 'Everything off: no checks when writing files, editing UI, planning, advancing cards, or committing.',
+      descStandard:
+        'A validated context brief before writing files; baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; your approval before committing.',
+      descStrict:
+        'Everything in Standard, plus: each plan section needs at least 20 characters, and at least one Review round in this session before linking a commit.',
+      current: 'Current',
+      choose: 'Use this level',
+      saveFailed: 'Could not save this level; the config file was not written'
+    },
     wt: {
       paneTitle: 'Worktrees',
       paneHint: 'Each worktree is its own folder with its own dependencies; changes do not affect each other.',
@@ -2397,12 +2475,11 @@ export const forkEn = {
       viaClosed: 'Closed',
       viaMember: 'Member checked out',
       otherReasons: 'Also',
-      modelTitle: 'Item summaries',
       modelLabel: 'Summary model',
-      modelHint: 'Leave empty to use your currently active model',
-      modelFollowDefault: 'Follow default (currently: {name})',
-      modelWriteFailed: 'Could not save the model setting. Try again later.',
-      modelBrokenHint: 'The chosen model is unavailable right now; item summaries fall back to your default model. Pick another one above.'
+      modelHint: 'Uses the active model when unset',
+      modelFollowDefault: 'Follow current model ({name})',
+      modelWriteFailed: "Couldn't save the model setting. Try again.",
+      modelBrokenHint: 'The selected model is unavailable. Recent items will use the current model; choose another.'
     },
     /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
     board: {
@@ -2985,8 +3062,8 @@ export const forkEn = {
       badge: '{n} linked requirements',
       badgeOne: '1 linked requirement',
       reqbarUngrouped: 'Not in any category',
-      reqbarClosed: 'Closed',
       reqbarGroupMeta: '{done}/{total} · {col}',
+      reqbarGroupMetaInProgress: '{done}/{total} · {k} in progress',
       inProgressTag: 'In progress',
       pillInProgress: '{k} in progress / {n} total',
       pillInProgressAria: '{k} in progress, {n} linked requirements in total',
@@ -3184,7 +3261,37 @@ export const forkEn = {
       catdStageEmpty: 'No work items in this stage',
       catdOpenKid: 'Open work item',
       catdProgressOf: '{pct}%',
-      catdTestTitle: 'Test command'
+      catdTestTitle: 'Test command',
+      knowledgeKind: 'Knowledge entry',
+      knowledgeAccept: 'Save to knowledge',
+      knowledgeCancel: 'Cancel',
+      knowledgeDone: 'Saved to the knowledge base',
+      knowledgeCanceled: 'Canceled; nothing was written to the knowledge base',
+      knowledgeStale: 'This entry changed before you confirmed; nothing was written',
+      knowledgeRowBody: 'Content',
+      knowledgeRowTags: 'Tags',
+      knowledgeRowSource: 'Source',
+      knowledgeUpdateBadge: 'Updates an existing entry',
+      knowledgeDupHint: 'The knowledge base already has "{title}" ({id}), which looks like the same thing',
+      knowledgeSupersedesHint: 'Replaces entry {id} once saved',
+      knowledgeSourceWith: '{kind} ({detail})',
+      knowledgeSourceCloseoutStable: 'Close-out summary',
+      knowledgeSourceNotes: 'Implemented notes',
+      knowledgeSourceMemory: 'Memory',
+      knowledgeSourceNetwork: 'Web research',
+      knowledgeSourceManual: 'Manual entry',
+      researchKind: 'Web research',
+      researchAccept: 'Allow web search',
+      researchCancel: 'Cancel',
+      researchDone: 'Web research approved',
+      researchCanceled: 'Canceled; no web research will be done',
+      researchRowFound: 'Found locally',
+      researchFoundEmpty: 'Nothing found locally',
+      researchRowGaps: 'Still missing',
+      researchRowQueries: 'Queries to run',
+      researchRowRounds: 'Round limit',
+      researchRoundsValue: '{n} rounds',
+      acceptanceTitle: 'Acceptance criteria'
     }
   },
   /* 看板工具显示名（英文）。与 zh 同步，键同 `blocks.tsx` 的 TOOL_META key。
@@ -3223,6 +3330,10 @@ export const forkEn = {
       askMain: 'Ask main chat',
       askMainReply: 'Answer member',
       reportMergeVerdict: 'Report merge verdict',
+      knowledgeSearch: 'Search knowledge',
+      knowledgeGet: 'Read knowledge entry',
+      knowledgeWrite: 'Propose knowledge entry',
+      knowledgeBrief: 'Generate knowledge brief',
     },
     /* 看板工具的步骤动词（英文）。与 zh 同步。 */
     flow: {
@@ -3258,7 +3369,11 @@ export const forkEn = {
         askMainReply: 'Answer member',
         createTask: 'Create scheduled task',
         proposeAgent: 'Propose persona',
-        reportMergeVerdict: 'Report merge verdict'
+        reportMergeVerdict: 'Report merge verdict',
+        knowledgeSearch: 'Search knowledge',
+        knowledgeGet: 'Read knowledge entry',
+        knowledgeWrite: 'Propose knowledge entry',
+        knowledgeBrief: 'Generate knowledge brief'
       },
       /* jscpd:ignore-end */
       done: {
@@ -3293,7 +3408,11 @@ export const forkEn = {
         askMainReply: 'Answered member',
         createTask: 'Created scheduled task',
         proposeAgent: 'Proposed persona',
-        reportMergeVerdict: 'Reported merge verdict'
+        reportMergeVerdict: 'Reported merge verdict',
+        knowledgeSearch: 'Searched knowledge',
+        knowledgeGet: 'Read knowledge entry',
+        knowledgeWrite: 'Proposed knowledge entry',
+        knowledgeBrief: 'Generated knowledge brief'
       },
       doing: {
         boardProjects: 'Viewing board projects',
@@ -3327,7 +3446,11 @@ export const forkEn = {
         askMainReply: 'Answering member',
         createTask: 'Creating scheduled task',
         proposeAgent: 'Proposing persona',
-        reportMergeVerdict: 'Reporting merge verdict'
+        reportMergeVerdict: 'Reporting merge verdict',
+        knowledgeSearch: 'Searching knowledge',
+        knowledgeGet: 'Reading knowledge entry',
+        knowledgeWrite: 'Proposing knowledge entry',
+        knowledgeBrief: 'Generating knowledge brief'
       }
     }
   },

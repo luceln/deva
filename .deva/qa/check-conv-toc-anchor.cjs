@@ -760,20 +760,17 @@ async function main() {
     if (!chrome) throw new Error('找不到本机 Chrome（可用 CHROME_PATH 指定）')
     const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
     const url = 'file://' + (await buildPage()).split(path.sep).join('/')
-    /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
+    /* 默认无头（见 lib/qa-browser.cjs）：高亮判定与滚动位置在无头 / headed 下结论一致（前次双模式对照 50/50）。 */
     const browser = await launchQaBrowser(puppeteer, {
       label: 'check-conv-toc-anchor',
       executablePath: chrome,
-      /* headful：高亮判定与滚动位置都是真实布局的函数，headless 的滚动条/字体度量与真机不同，
-         而且 headless 里 `scrollHeight`/`clientHeight` 的取值路径不同，容易量出假通过。 */
-      headless: false,
       args: ['--no-sandbox', '--disable-gpu']
     })
     try {
       const page = await browser.newPage()
       await page.setViewport({ width: 1000, height: 720, deviceScaleFactor: 1 })
       await page.goto(url, { waitUntil: 'networkidle0' })
-      console.log('\n--- B 行为断言（真实 Conversation，headful）---')
+      console.log('\n--- B 行为断言（真实 Conversation，无头）---')
       const rows = await behaviorChecks(page)
       if (!BREAK) {
         /* 留一张「展开且当前轮在中间」的图：这是 #25 修的那件事，判据是数字，图给人看。 */

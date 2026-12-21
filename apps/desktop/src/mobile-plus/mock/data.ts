@@ -1,0 +1,864 @@
+import type { BoardCard, BoardComment, BoardDecision, BoardProject } from '../../shared/board-protocol'
+import type { WebMessage, WebPersona, WebSession } from '../../shared/remote-web'
+import type { PlusBoardData, PlusMember, PlusRequest, PlusRuntime } from '../plus-types'
+import { isEn } from '../strings'
+
+/**
+ * mock 演示数据（只在 `?mock=1` 的开发预览里用）。
+ *
+ * 覆盖看板首页需要的全部形态：普通卡 / 草稿卡 / 归类 + 工作项 / 已结项 / 回收站 / 已取消，
+ * 以及停靠区的 B/C/D×2/F/G（两条决策触发批量卡）。数据只读，写操作见 `board-act.ts`。
+ */
+
+const NOW = Date.now()
+const MIN = 60_000
+const HOUR = 60 * MIN
+const DAY = 24 * HOUR
+const ag = (ms: number): number => NOW - ms
+const iso = (ms: number): string => new Date(ag(ms)).toISOString()
+
+const me = isEn ? 'You' : '我'
+const user = { id: 'user', name: me }
+const deva = { id: 'general', name: 'Deva' }
+
+function mkComment(
+  id: string,
+  author: { id: string; name: string },
+  body: string,
+  ms: number,
+  opts: { resolved?: boolean; blocking?: boolean; parentId?: string } = {}
+): BoardComment {
+  return {
+    id,
+    authorId: author.id,
+    authorName: author.name,
+    createdAt: ag(ms),
+    body,
+    resolved: opts.resolved ?? false,
+    blocking: opts.blocking ?? false,
+    ...(opts.parentId ? { parentId: opts.parentId } : {})
+  }
+}
+
+function decision(
+  id: string,
+  conclusion: string,
+  reason: string,
+  scope: string,
+  stage: BoardDecision['stage'],
+  status: BoardDecision['status'],
+  ms: number
+): BoardDecision {
+  return { id, conclusion, reason, scope, stage, status, decidedBy: status === 'proposed' ? deva.id : user.id, createdAt: ag(ms) }
+}
+
+export const PROJECTS: BoardProject[] = [
+  { id: 'proj_deva', name: 'Deva', root: 'E:/deva', createdAt: ag(30 * DAY), updatedAt: ag(HOUR) },
+  { id: 'proj_plus', name: 'Deva Plus', root: null, createdAt: ag(90 * DAY), updatedAt: ag(2 * DAY) },
+  { id: 'proj_empty', name: isEn ? 'Empty project' : '空项目', root: null, createdAt: ag(5 * DAY), updatedAt: ag(5 * DAY) }
+]
+
+/** 建卡时补齐必填字段，免得每张卡都抄一遍。 */
+function card(input: Partial<BoardCard> & Pick<BoardCard, 'id' | 'seq' | 'title' | 'column'>): BoardCard {
+  return {
+    kind: 'req',
+    cardType: 'item',
+    draft: false,
+    dragged: false,
+    createdAt: ag(10 * DAY),
+    updatedAt: ag(DAY),
+    enteredColumnAt: ag(DAY),
+    projectId: 'proj_deva',
+    creator: deva,
+    comments: [],
+    decisions: [],
+    ...input
+  }
+}
+
+const CARD_99 = card({
+  id: 'card_99',
+  seq: 99,
+  title: '二开手机端界面全面重做',
+  column: 'building',
+  sessionId: 'mock-main',
+  sessionTitle: isEn ? 'Main chat' : '主对话',
+  priority: 'P0',
+  tags: ['手机端', '界面'],
+  owner: { id: 'm_mobile', name: isEn ? 'Mobile' : '手机端' },
+  createdAt: ag(6 * DAY),
+  updatedAt: ag(20 * MIN),
+  enteredColumnAt: ag(2 * DAY),
+  description: '从原版手机端干净起步，二开界面全部落在 plus/ 下；原版文件只做最小挂载点改动，mobile.css 不动。',
+  descriptionUpdatedAt: iso(2 * DAY),
+  descriptionUpdatedBy: me,
+  decisions: [
+    decision('d1', '停靠区一期只做点按切换，不做拖拽', '触屏上拖拽与列表滚动冲突，且必须有按钮替代路径', 'plus/features/cards/Dock.tsx', 'scope', 'confirmed', 3 * DAY),
+    {
+      ...decision('d2', '二开样式全部挂在 .mx 根类下', '原版 mobile.css 不动，避免两边选择器互相污染', 'plus/plus.css', 'detail', 'proposed', HOUR),
+      replaces: 'd1'
+    },
+    decision('d5', '归类详情只保留工作项 / 概览 / 决策 / 动态 / 评论', '电脑端归类详情没有提交与验收页签，手机照抄结构', 'plus/features/board/CardPage.tsx', 'scope', 'proposed', HOUR)
+  ],
+  commits: [
+    {
+      sha: 'c423ff7744a697b8e614883741ff79af419438af',
+      message: 'fix(mobile): 折叠改 chevron 图标并区分停靠区卡片',
+      package: 'mobile',
+      additions: 921,
+      deletions: 268,
+      source: 'agent',
+      at: ag(2 * DAY)
+    }
+  ],
+  verifications: [
+    { id: 'v1', title: '360 宽下卡头不换行、无横向溢出', category: 'positive', result: 'pass', command: 'npm run typecheck:web', evidence: '量测 headrow 44 / kindrow 24', createdAt: ag(DAY) },
+    { id: 'v2', title: '停靠区收起再展开后勾选保留', category: 'regression', result: 'pending', createdAt: ag(3 * HOUR) }
+  ],
+  milestones: [
+    { id: 'ms1', at: ag(4 * DAY), stage: 'clarify', title: '方案获批', detail: '忠实还原原版交互，二开样式独立' },
+    { id: 'ms2', at: ag(20 * MIN), stage: 'build', title: '视觉层与真实 App 接入', detail: 'plus/ 视觉层与 mock 后端' }
+  ],
+  features: [
+    { id: 'f1', text: '看板首页：需求 / 归类两视图', status: 'done' },
+    { id: 'f2', text: '卡详情六个页签', status: 'todo' },
+    { id: 'f3', text: '停靠区两档高度 + 收起保留状态', status: 'todo' }
+  ],
+  testCommand: 'npm run typecheck:web',
+  testCheck: {
+    command: 'npm run typecheck:web',
+    exitCode: 0,
+    ok: true,
+    at: ag(30 * MIN),
+    durationMs: 12400,
+    timeoutMs: 120_000,
+    headSha: 'c423ff7744a697b8e614883741ff79af419438af',
+    stdoutTail: '> tsc -p tsconfig.web.json --noEmit\n\n(no errors)',
+    stderrTail: ''
+  },
+  claims: [{ sessionId: 'mock-main', name: isEn ? 'Main chat' : '主对话', lastActiveAt: ag(20 * MIN) }],
+  comments: [
+    mkComment('c1', deva, '真实 App 路径已接好，`?mock=1` 可看。', 5 * HOUR, { blocking: false }),
+    mkComment('c1a', user, '先给我看结构，确认了再上视觉。', 4 * HOUR, { parentId: 'c1' }),
+    mkComment('c2', user, '卡面还没有功能点进度，补上。', 2 * HOUR, { blocking: true }),
+    mkComment('c3', deva, '已补功能点进度，PASS。', 1 * HOUR, { blocking: true, resolved: true }),
+    mkComment('c4', user, '补充说明：窄屏不做拖卡。', 30 * MIN, { blocking: false }),
+    mkComment('c6', deva, '方案结构已确认，可以按此推进。', 3 * HOUR, { blocking: true, resolved: true }),
+    mkComment('c6a', user, '等我看完再定。', 2 * HOUR, { parentId: 'c6' })
+  ]
+})
+
+const CARD_98 = card({
+  id: 'card_98',
+  seq: 98,
+  title: '停靠区滚动与展开状态重构',
+  column: 'building',
+  sessionId: 'mock-chat-board',
+  sessionTitle: isEn ? 'Board review' : '看板走查',
+  priority: 'P0',
+  tags: ['手机端', '停靠区'],
+  owner: { id: 'm_mobile', name: isEn ? 'Mobile' : '手机端' },
+  updatedAt: ag(2 * HOUR),
+  enteredColumnAt: ag(9 * DAY),
+  description: '头行固定、body 唯一滚动容器、批量条不盖住最后一张卡。',
+  acceptance: [
+    '停靠区两档高度切换后勾选状态保留',
+    '超长验收标准在 390 宽下自动换行、不产生横向滚动：https://example.com/' + 'acceptance-criteria-'.repeat(8)
+  ],
+  decisions: [
+    decision('d3', 'body 唯一滚动，卡内不再套滚动', '内外两层滚动都写 contain 会让手指落进卡里就再也翻不到下一张', 'plus/plus.css', 'detail', 'confirmed', 2 * DAY),
+    decision('d4', '批量条固定在停靠区底部', '滚动到一半也能看到已勾了几张', 'plus/features/cards/Dock.tsx', 'scope', 'rejected', DAY),
+    decision('d6', '验收只看自动测试通过', '当时以为自动测试能覆盖交互，不再要求真机走查', 'plus/features/board/CardPage.tsx', 'semantic', 'superseded', 2 * DAY)
+  ],
+  features: [
+    { id: 'f4', text: '单滚动容器', status: 'done' },
+    { id: 'f4b', text: '两档高度切换', status: 'todo' },
+    { id: 'f4c', text: '批量条不盖住最后一张卡', status: 'dropped', dropReason: '改成底部留白，不做独立批量条' }
+  ],
+  testCommand: 'npm run build:mobile',
+  testCheck: {
+    command: 'npm run build:mobile',
+    exitCode: 1,
+    ok: false,
+    at: ag(3 * HOUR),
+    durationMs: 28700,
+    timeoutMs: 120_000,
+    headSha: 'c423ff7744a697b8e614883741ff79af419438af',
+    stdoutTail: 'vite v6.0.0 building for production...',
+    stderrTail: 'src/plus/features/cards/Dock.tsx(88,5): error TS2322: Type ...'
+  },
+  claims: [{ sessionId: 'm_backend', name: isEn ? 'Backend' : '后端', lastActiveAt: ag(2 * HOUR) }],
+  comments: [mkComment('c5', deva, 'body 已改成唯一滚动容器，PASS。', 6 * HOUR, { blocking: true, resolved: true })]
+})
+
+const CARD_100 = card({
+  id: 'card_100',
+  seq: 100,
+  title: '内置反手搓与质量护栏工作流',
+  column: 'clarified',
+  sessionId: 'mock-main',
+  sessionTitle: isEn ? 'Main chat' : '主对话',
+  priority: 'P1',
+  tags: ['流程'],
+  description: '方案审查、验收用例前置与提交门。',
+  acceptance: [' 推进前有 confirmed 决策 ', '', '   ', '验收用例前置并写进卡'],
+  testCommand: 'npm run lint',
+  features: [{ id: 'f5', text: 'review_loop 独立审查', status: 'todo' }],
+  decisions: [decision('d7', '审查结论按轮记在看板卡上', '独立审查每一轮都要留下可追溯的结论', 'plus/features/board/CardDecisions.tsx', 'scope', 'proposed', 2 * HOUR)]
+})
+
+const CARD_101 = card({
+  id: 'card_101',
+  seq: 101,
+  title: '调研来源优先级与知识库接入',
+  column: 'clarified',
+  draft: true,
+  priority: 'P2',
+  tags: ['调研'],
+  description: '可配置来源编排与企业知识库。'
+})
+
+const CARD_102 = card({
+  id: 'card_102',
+  seq: 102,
+  title: '成员按角色多实例与任务分流',
+  column: 'clarify',
+  priority: 'P1',
+  tags: ['成员'],
+  description: '角色定义与成员实例拆开，默认并发 2–3。',
+  acceptance: ['', '   '],
+  testCommand: 'npm run test:mobile',
+  testCheck: {
+    command: 'npm run test:mobile:old',
+    exitCode: 0,
+    ok: true,
+    at: ag(6 * HOUR),
+    durationMs: 4100,
+    timeoutMs: 120_000,
+    headSha: 'c423ff7744a697b8e614883741ff79af419438af',
+    stdoutTail: '',
+    stderrTail: ''
+  }
+})
+
+const CARD_103 = card({
+  id: 'card_103',
+  seq: 103,
+  title: '交付卡重复路径导致反复重试',
+  kind: 'bug',
+  column: 'clarify',
+  priority: 'P0',
+  tags: ['交付'],
+  comments: [mkComment('c3', user, '同一个路径连发两次，模型会一直重试。', 6 * HOUR)],
+  testCommand: 'npm run test:mobile',
+  testCheck: {
+    command: 'npm run test:mobile',
+    exitCode: null,
+    ok: false,
+    at: ag(7 * HOUR),
+    durationMs: 120_000,
+    timeoutMs: 120_000,
+    headSha: 'c423ff7744a697b8e614883741ff79af419438af',
+    timedOut: true,
+    stdoutTail: '> vitest run …',
+    stderrTail: ''
+  }
+})
+
+const CARD_104 = card({
+  id: 'card_104',
+  seq: 104,
+  title: '长表格内部滚动与滚到底追加',
+  kind: 'bug',
+  column: 'building',
+  priority: 'P2',
+  enteredColumnAt: ag(15 * DAY),
+  updatedAt: ag(15 * DAY),
+  description: '判据是页面总高不变。',
+  // 动态分页用：55 条里程碑，超过 TIMELINE_PAGE（50）才出「展开其余 N 条」
+  milestones: Array.from({ length: 55 }, (_, i) => ({
+    id: `ms_p${i}`,
+    at: ag((60 - i) * HOUR),
+    stage: 'build' as const,
+    title: `实现推进第 ${i + 1} 轮`,
+    detail: ''
+  })),
+  testCommand: 'npm run test:mobile',
+  testCheck: {
+    command: 'npm run test:mobile',
+    exitCode: null,
+    ok: false,
+    at: ag(8 * HOUR),
+    durationMs: 120,
+    timeoutMs: 120_000,
+    headSha: 'c423ff7744a697b8e614883741ff79af419438af',
+    error: 'spawn ENOENT',
+    stdoutTail: '',
+    stderrTail: ''
+  }
+})
+
+/**
+ * 方案确认（planned）列的卡：验证「方案确认组可见 / 详情显示方案确认 / planned→building 按 building 门判定」。
+ * 只挂一条 proposed 决策——building 门要 confirmed，所以一开始推进会被拦下给缺口；把它确认后即可进「实现中」。
+ */
+const CARD_105 = card({
+  id: 'card_105',
+  seq: 105,
+  title: '看板卡内联筛选与排序',
+  column: 'planned',
+  sessionId: 'mock-main',
+  sessionTitle: isEn ? 'Main chat' : '主对话',
+  priority: 'P1',
+  tags: ['看板'],
+  description: '方案待确认，确认后进入实现：卡内联筛选与排序。',
+  acceptance: ['筛选只保留标签与负责人', '窄屏下筛选行可横向滚动不溢出'],
+  decisions: [
+    decision('d105', '卡内联筛选只保留标签与负责人两个维度', '手机窄屏空间有限，只留最有用的两类，其余靠搜索', 'plus/features/board/BoardPage.tsx', 'scope', 'proposed', 3 * HOUR)
+  ],
+  features: [
+    { id: 'f105a', text: '标签筛选', status: 'todo' },
+    { id: 'f105b', text: '负责人排序', status: 'todo' }
+  ]
+})
+
+const CARD_60 = card({
+  id: 'card_60',
+  seq: 60,
+  title: '手机端',
+  cardType: 'category',
+  column: 'clarify',
+  projectId: 'proj_plus',
+  priority: 'P1',
+  tags: ['手机端', '界面', '停靠区', '看板'],
+  description: '手机网页端的功能归类。'
+})
+
+const CARD_61 = card({
+  id: 'card_61',
+  seq: 61,
+  title: '停靠区',
+  parentId: 'card_60',
+  childOrder: 1,
+  childState: 'doing',
+  column: 'building',
+  projectId: 'proj_plus',
+  priority: 'P0',
+  tags: ['停靠区'],
+  dragged: true,
+  testCommand: 'npm run typecheck:web',
+  testCheck: {
+    command: 'npm run typecheck:web',
+    exitCode: 0,
+    ok: true,
+    at: ag(4 * HOUR),
+    durationMs: 9800,
+    timeoutMs: 120_000,
+    headSha: 'aaaa111122223333444455556666777788889999',
+    stdoutTail: '',
+    stderrTail: ''
+  }
+})
+
+const CARD_62 = card({
+  id: 'card_62',
+  seq: 62,
+  title: '看板首页',
+  parentId: 'card_60',
+  childOrder: 2,
+  childState: 'pending',
+  column: 'clarified',
+  projectId: 'proj_plus',
+  testCommand: 'npm run typecheck:web',
+  testCheck: {
+    command: 'npm run typecheck:web',
+    exitCode: 0,
+    ok: true,
+    at: ag(5 * HOUR),
+    durationMs: 9900,
+    timeoutMs: 120_000,
+    headSha: 'c423ff7744a697b8e614883741ff79af419438af',
+    stdoutTail: '',
+    stderrTail: ''
+  }
+})
+
+/** 第二张归类（#65）+ 它的工作项（#66）：给「添加工作项」里「已在别的归类」提示用。 */
+const CARD_65 = card({
+  id: 'card_65',
+  seq: 65,
+  title: '桌面端',
+  cardType: 'category',
+  column: 'clarify',
+  projectId: 'proj_plus',
+  priority: 'P2',
+  description: '桌面端相关需求归类。'
+})
+
+const CARD_66 = card({
+  id: 'card_66',
+  seq: 66,
+  title: '桌面端侧栏折叠',
+  parentId: 'card_65',
+  childOrder: 1,
+  childState: 'pending',
+  column: 'clarify',
+  projectId: 'proj_plus'
+})
+
+const CARD_64 = card({
+  id: 'card_64',
+  seq: 64,
+  title: '手机端底部导航改版',
+  parentId: 'card_60',
+  childOrder: 4,
+  childState: 'dropped',
+  column: 'clarify',
+  projectId: 'proj_plus'
+})
+
+const CARD_70 = card({
+  id: 'card_70',
+  seq: 70,
+  title: '手机端适配第一轮',
+  column: 'building',
+  closedAt: ag(6 * DAY),
+  updatedAt: ag(6 * DAY),
+  closeout: {
+    stable1: '手机网页端是独立 Vite 构建',
+    stable2: '原版类名优先复用',
+    improve1: '改前先量几何',
+    improve2: '不要内外两层滚动',
+    closedAt: ag(6 * DAY)
+  }
+})
+
+const CARD_71 = card({
+  id: 'card_71',
+  seq: 71,
+  title: '误建的重复卡',
+  column: 'clarify',
+  discardedAt: ag(3 * DAY),
+  updatedAt: ag(3 * DAY)
+})
+
+const CARD_72 = card({
+  id: 'card_72',
+  seq: 72,
+  title: '手机端横屏四列并排',
+  column: 'cancel',
+  updatedAt: ag(4 * DAY),
+  parentId: 'card_60'
+})
+
+const CARD_63 = card({
+  id: 'card_63',
+  seq: 63,
+  title: '看板筛选与搜索',
+  parentId: 'card_60',
+  childOrder: 3,
+  childState: 'done',
+  column: 'building',
+  projectId: 'proj_plus',
+  priority: 'P1',
+  tags: ['看板']
+})
+
+const CARD_73 = card({
+  id: 'card_73',
+  seq: 73,
+  title: '过期未处理的实验卡',
+  column: 'clarify',
+  discardedAt: ag(28 * DAY),
+  updatedAt: ag(28 * DAY)
+})
+
+export const CARDS: BoardCard[] = [
+  CARD_99,
+  CARD_98,
+  CARD_100,
+  CARD_101,
+  CARD_102,
+  CARD_103,
+  CARD_104,
+  CARD_105,
+  CARD_60,
+  CARD_61,
+  CARD_62,
+  CARD_70,
+  CARD_71,
+  CARD_72,
+  CARD_63,
+  CARD_64,
+  CARD_65,
+  CARD_66,
+  CARD_73
+]
+
+/** 测试门只读上下文：card_61 的 HEAD 与测试时不同（stale-head），card_62 的项目根找不到（no-root）。 */
+const TEST_GATE: PlusBoardData['testGate'] = {
+  card_61: { headSha: 'bbbb222233334444555566667777888899990000', rootFound: true },
+  card_62: { headSha: 'c423ff7744a697b8e614883741ff79af419438af', rootFound: false }
+}
+
+export const BOARD: PlusBoardData = { projects: PROJECTS, cards: CARDS, testGate: TEST_GATE }
+
+export const MAIN_SID = 'mock-main'
+
+/** mock 里的电脑与连接状态（抽屉顶部状态块用）。 */
+export const MOCK_COMPUTER = {
+  name: isEn ? 'Deva computer' : 'Deva 的电脑',
+  // mock 取「不在线」：原版电脑块只在不人线时显示同步时间，这样「连接状态 + 同步时间」两种文案都能验到
+  connected: false,
+  syncedAt: ag(2 * MIN)
+}
+
+/** mock 的对话列表（结构按 `shared/remote-web.ts` 的 `WebSession`，与电脑端下发同形）。 */
+export const SESSIONS: WebSession[] = [
+  {
+    id: MAIN_SID,
+    title: isEn ? 'Main chat' : '主对话',
+    personaId: 'general',
+    createdAt: ag(2 * DAY),
+    updatedAt: ag(20 * MIN),
+    preview: isEn ? 'Wiring the real App to mock data' : '正在接真实 App 与 mock 数据',
+    previewRole: 'assistant',
+    busy: true,
+    waiting: false,
+    status: isEn ? 'Wiring the real App to mock data' : '接真实 App 与 mock 数据',
+    since: ag(95_000),
+    kind: 'chat',
+    members: [
+      { id: 'm_backend', name: isEn ? 'Backend' : '后端' },
+      { id: 'm_review', name: isEn ? 'Reviewer' : '审查' },
+      { id: 'm_verify', name: isEn ? 'QA' : '验收' }
+    ]
+  },
+  {
+    id: 'mock-chat-board',
+    title: isEn ? 'Board review' : '看板走查',
+    personaId: 'general',
+    createdAt: ag(DAY),
+    updatedAt: ag(3 * HOUR),
+    preview: isEn ? 'The filter sheet matches the desktop now' : '筛选面板已经和电脑端对齐了',
+    previewRole: 'assistant',
+    busy: false,
+    waiting: false,
+    kind: 'chat'
+  },
+  {
+    id: 'mock-chat-release',
+    title: isEn ? 'Release checklist' : '发版检查',
+    personaId: 'general',
+    createdAt: ag(3 * DAY),
+    updatedAt: ag(6 * HOUR),
+    preview: isEn ? 'dev CI is green' : 'dev 的 CI 绿了',
+    previewRole: 'user',
+    busy: false,
+    waiting: true,
+    kind: 'chat'
+  },
+  {
+    id: 'mock-task-nightly',
+    title: isEn ? 'Nightly summary' : '每日小结',
+    createdAt: ag(5 * DAY),
+    updatedAt: ag(DAY),
+    preview: isEn ? 'Summarized 12 chats' : '已汇总 12 条对话',
+    previewRole: 'assistant',
+    busy: false,
+    waiting: false,
+    kind: 'task',
+    tasks: [isEn ? 'Nightly summary' : '每日小结']
+  },
+  // 成员会话：不进首页列表（hidden），从成员胶囊或抽屉成员区进入。
+  ...[
+    ['m_backend', isEn ? 'Backend' : '后端', isEn ? 'Board IPC is wired on the desktop' : '看板 IPC 已在电脑端接好', 'done'],
+    ['m_review', isEn ? 'Reviewer' : '审查', isEn ? 'Reviewed the first UI pass' : '已审查第一版界面', 'failed'],
+    ['m_verify', isEn ? 'QA' : '验收', isEn ? 'Re-testing the dock at 360px' : '正在复测 360 宽下的停靠区', 'done']
+  ].map(([id, title, preview]) => ({
+    id,
+    title,
+    personaId: 'general',
+    createdAt: ag(DAY),
+    updatedAt: ag(2 * HOUR),
+    preview,
+    previewRole: 'assistant' as const,
+    busy: false,
+    waiting: false,
+    kind: 'chat' as const,
+    hidden: true
+  }))
+]
+
+/** mock 的角色列表（真实 App 的头像与角色名从这里取）。 */
+export const PERSONAS: WebPersona[] = [
+  { id: 'general', name: 'Deva', description: '主角色', model: '', avatar: '', avatarImage: '', enabled: true }
+]
+
+/** 真实 App 的对话页历史：主对话、列表里的对话与成员会话各一份，消息结构同电脑端下发。 */
+export const MESSAGES: Record<string, WebMessage[]> = {
+  [MAIN_SID]: [
+    { id: '1', role: 'user', text: '把手机端二开界面接到真实 App 上，用 mock 数据跑起来。' },
+    {
+      id: '2',
+      role: 'assistant',
+      parts: [{ k: 'text', text: '已接好：`?mock=1` 现在直接渲染真实手机端 App，会话、历史、停靠区与模型设置都走 mock 后端。' }]
+    },
+    { id: '3', role: 'user', text: '视觉层也一起补完，别留线框样式。' },
+    {
+      id: '4',
+      role: 'assistant',
+      parts: [{ k: 'text', text: '视觉层已按原版 `mobile.css` 的 token 补齐，浅色与深色主题都适配了。看板、卡详情和停靠区的确认卡可以在抽屉和底部继续看。' }]
+    },
+    { id: '5', role: 'user', text: '停靠区收起后，下面那张建卡确认卡还看得全吗？长会话里往上翻呢？' },
+    {
+      id: '6',
+      role: 'assistant',
+      parts: [{ k: 'text', text: '看得全。这条主对话特意加长了几屏，往下翻能看到全部的来回；停靠区收起后消息区变高，继续往上翻就能看到那张建卡确认卡的全文和「驳回 / 创建并认领」按钮。' }]
+    },
+    { id: '7', role: 'user', text: '成员会话能直接发消息了吗？' },
+    {
+      id: '8',
+      role: 'assistant',
+      parts: [{ k: 'text', text: '能，主对话里的成员会话和这里用同一个输入框，点了成员入口就能进去说话。' }]
+    },
+    { id: '9', role: 'user', text: '那在等你处理的成员呢？' },
+    {
+      id: '10',
+      role: 'assistant',
+      parts: [
+        { k: 'text', text: '在等你处理的成员会话，输入框还在，但上方会提示一行「成员正在等你处理，请回主对话的卡片答复。」，发送键也是灰的。' },
+        { k: 'text', text: '已移除的成员只能看历史，没有输入框。' }
+      ]
+    },
+    {
+      id: '11',
+      role: 'user',
+      attachments: [{ kind: 'file', name: isEn ? 'ruler-360.txt' : '对比度量测表.txt', ref: 'mock-doc-1' }],
+      text: '对比度量测表也发你了，照这个标准来。'
+    },
+    {
+      id: '12',
+      role: 'assistant',
+      parts: [
+        {
+          k: 'text',
+          text: '收到，量测表按亮暗两套主题各对了一遍：正文、次要文字、边框、按钮填色都记了实测值，不达标的几处已经列在下面。\n\n1. 深色主题的 `--border` 对比度差一档，卡片和输入框边界偏淡。\n2. 提示文字 `--fg-subtle` 在浅色下只有 4.1:1，建议换深一档的 token。\n3. 主按钮填色和文字的对比度两套主题都达标。'
+        }
+      ]
+    },
+    { id: '13', role: 'user', text: '好，那就按这个改。' },
+    {
+      id: '14',
+      role: 'assistant',
+      parts: [{ k: 'text', text: '改完了，三处都对齐了标准，深色与浅色都重新量过一遍。' }]
+    },
+    { id: '15', role: 'user', text: '最后再把真机走查清单过一遍。' },
+    {
+      id: '16',
+      role: 'assistant',
+      parts: [
+        {
+          k: 'text',
+          text: '走查清单过完了，结果如下：\n\n- 首页：列表、搜索、下拉刷新正常。\n- 主对话：消息滚动、成员入口、停在最后一条正常。\n- 停靠区：展开 / 收起 / 拖到全屏都正常，收起后确认卡完整可见，能滚到全文。\n- 看板：四列切换、卡详情、归档与回收站正常。\n- 设置：模型列表、服务商详情、密钥保存正常。\n\n还有一个建议留到下一轮：主对话长到几屏后，回到底部的按钮可以做得更显眼一些，方便从上面的确认卡一把跳回最后一条。'
+        }
+      ]
+    }
+  ],
+  'mock-chat-board': [
+    { id: '1', role: 'user', text: '筛选面板和电脑端对齐了吗？' },
+    { id: '2', role: 'assistant', parts: [{ k: 'text', text: '对齐了：超 7 天、缺留痕、草稿三个条件都收进了筛选 Sheet，清掉筛选会保留搜索词。' }] }
+  ],
+  'mock-chat-release': [
+    { id: '1', role: 'user', text: 'dev 的 CI 绿了吗？' },
+    { id: '2', role: 'assistant', parts: [{ k: 'text', text: '绿了，可以进发版检查。' }] }
+  ],
+  'mock-task-nightly': [
+    { id: '1', role: 'assistant', parts: [{ k: 'text', text: '昨晚汇总了 12 条对话：2 条待跟进、1 条卡在验收门。' }] }
+  ],
+  m_backend: [
+    { id: '1', role: 'assistant', parts: [{ k: 'text', text: '看板查询接口已经整理完，手机端需要的字段都齐了。' }] }
+  ],
+  m_review: [
+    { id: '1', role: 'user', text: '审一下第一版界面。' },
+    { id: '2', role: 'assistant', parts: [{ k: 'text', text: '第一版看完了：深色下的边框对比度需要再提一档，其余沿用原版 token 没问题。' }] }
+  ],
+  m_verify: [
+    { id: '1', role: 'assistant', parts: [{ k: 'text', text: '正在复测 360 宽下的停靠区，目前滚动和展开都正常。' }] }
+  ]
+}
+
+/** 停靠区预置：C / D×2 / F / G；B 建卡卡在消息流里。 */
+export const REQUESTS: PlusRequest[] = [
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqdraft',
+      id: 'rc1',
+      seq: 101,
+      title: '调研来源优先级与知识库接入',
+      columnLabel: isEn ? 'Clarify' : '待澄清',
+      sessionTitle: isEn ? 'Main chat' : '主对话'
+    }
+  },
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqdecision',
+      id: 'd5',
+      conclusion: '归类详情只保留工作项 / 概览 / 决策 / 动态 / 评论',
+      reason: '电脑端归类详情没有提交与验收页签，手机照抄结构',
+      stage: 'scope',
+      seq: 99,
+      cardTitle: '二开手机端界面全面重做'
+    }
+  },
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqdecision',
+      id: 'd2',
+      conclusion: '二开样式全部挂在 .mx 根类下',
+      reason: '原版 mobile.css 不动，避免两边选择器互相污染',
+      stage: 'detail',
+      seq: 99,
+      cardTitle: '二开手机端界面全面重做',
+      replaces: {
+        id: 'd1',
+        status: 'confirmed',
+        conclusion: '停靠区一期只做点按切换，不做拖拽',
+        reason: '触屏上拖拽与列表滚动冲突，且必须有按钮替代路径'
+      }
+    }
+  },
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqadvance',
+      id: 'rf1',
+      cardId: 'card_99',
+      seq: 99,
+      title: '二开手机端界面全面重做',
+      from: 'planned',
+      to: 'building',
+      basis: '方案结构已完成，可以进入实现',
+      gates: [{ column: 'building', ok: true, evidence: ['界面结构已确认', '方案决策已确认'], missing: [] }],
+      targets: []
+    }
+  },
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqadvance',
+      id: 'rf2',
+      cardId: 'card_100',
+      seq: 100,
+      title: '内置反手搓与质量护栏工作流',
+      from: 'clarified',
+      to: 'planned',
+      basis: '流程文档已定稿，可以进入实现',
+      gates: [
+        {
+          column: 'planned',
+          ok: false,
+          evidence: ['只有 1 条待确认决策'],
+          missing: ['方案确认只有 1 条 proposed，还没有 confirmed 决策']
+        }
+      ],
+      targets: []
+    }
+  },
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqcloseout',
+      id: 'rg1',
+      cardId: 'card_98',
+      seq: 98,
+      title: '停靠区滚动与展开状态重构',
+      groups: {
+        stable1: ['停靠区 body 是唯一滚动容器'],
+        stable2: ['两档高度用按钮切换，收起只隐藏'],
+        improve1: ['先量几何再改样式'],
+        improve2: ['内外两层都写 overscroll-behavior: contain']
+      }
+    }
+  },
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqcloseout',
+      id: 'rg2',
+      cardId: 'card_104',
+      seq: 104,
+      title: '长表格内部滚动与滚到底追加',
+      groups: { stable1: [], stable2: [], improve1: [], improve2: [] }
+    }
+  },
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqcorrection',
+      id: 'rx1',
+      proposalId: 'prop_x1',
+      source: { id: 'card_98', seq: 98, title: '停靠区滚动与展开状态重构' },
+      target: { id: 'card_99', seq: 99, title: '二开手机端界面全面重做' },
+      records: [{ kind: 'comment', text: 'body 已改成唯一滚动容器，PASS。', refId: 'c5' }],
+      counts: [{ kind: 'comment', count: 1 }],
+      total: 1,
+      reason: '这条评论属于 #99，被误挂到了 #98'
+    }
+  }
+]
+
+/** B 建卡卡（不在停靠区，按电脑端口径留在消息流里）。 */
+export const INLINE_REQUEST: PlusRequest = {
+  sid: MAIN_SID,
+  block: {
+    kind: 'reqcard',
+    id: 'rb1',
+    title: '手机端深色模式对比度校验',
+    desc: '对二开看板与停靠区的文字 / 边框做亮暗两套对比度校验。',
+    cardKind: 'req',
+    sessionTitle: isEn ? 'Main chat' : '主对话'
+  }
+}
+
+export const MEMBERS: PlusMember[] = [
+  {
+    id: 'm_backend',
+    name: isEn ? 'Backend' : '后端',
+    duty: '接口与主进程',
+    task: '给手机端补看板 IPC',
+    parentSid: MAIN_SID,
+    parentName: 'Deva',
+    last: { task: '整理看板查询接口', status: 'done', at: ag(3 * HOUR) }
+  },
+  {
+    id: 'm_review',
+    name: isEn ? 'Reviewer' : '审查',
+    duty: '独立审查',
+    task: '审查界面结构',
+    parentSid: MAIN_SID,
+    parentName: 'Deva',
+    last: { task: '审第 1 版方案', status: 'done', at: ag(DAY) }
+  },
+  {
+    id: 'm_verify',
+    name: isEn ? 'QA' : '验收',
+    duty: '真机验收',
+    task: '复测停靠区滚动',
+    parentSid: MAIN_SID,
+    parentName: 'Deva',
+    last: { task: '复测 360 宽', status: 'failed', at: ag(5 * HOUR) }
+  }
+]
+
+export function initialRuntime(): Map<string, PlusRuntime> {
+  return new Map<string, PlusRuntime>([
+    [MAIN_SID, { busy: true, since: ag(95_000), task: isEn ? 'Wiring the real App to mock data' : '接真实 App 与 mock 数据' }],
+    ['m_backend', { busy: true, since: ag(140_000), task: '给手机端补看板 IPC' }],
+    ['m_review', { busy: false, waiting: true, task: '等你确认审查范围' }],
+    ['m_verify', { busy: false }]
+  ])
+}

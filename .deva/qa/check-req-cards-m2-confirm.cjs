@@ -196,7 +196,11 @@ async function runScenario(scen) {
   }
 
   if (scen === 'F-set-column') {
-    const r = B.setColumn('mv1', 'planned', false, CONFIRMED)
+    /*
+     * 向前换列的唯一入口是 `advanceCard`（#51 审查后 `setColumn` 对向前目标直接拒绝，
+     * 不再把「走旁路也能推」固化成期望值）。F 卡「确认推进」实际走的也是它。
+     */
+    const r = B.advanceCard('mv1', 'planned', CONFIRMED)
     eq('F1 返回 ok', r && r.ok, true)
     eq('F2 列变成目标列', cardOf('mv1').column, 'planned')
     return
@@ -257,7 +261,24 @@ const SCENARIOS = {
     { id: 'dec1', seq: 1, column: 'building', draft: false, decisions: [] }
   ],
   'F-set-column': [
-    { id: 'mv1', seq: 1, column: 'clarified', draft: false }
+    {
+      id: 'mv1',
+      seq: 1,
+      column: 'clarified',
+      draft: false,
+      decisions: [
+        {
+          id: 'd-conf',
+          conclusion: '采用方案 A',
+          reason: '改动面小',
+          scope: 'qa',
+          stage: 'scope',
+          status: 'confirmed',
+          decidedBy: 'user',
+          createdAt: 1700000000000
+        }
+      ]
+    }
   ],
   'F-stale': [
     { id: 'stale1', seq: 1, column: 'building', draft: false }

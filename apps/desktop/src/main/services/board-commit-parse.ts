@@ -1,10 +1,9 @@
 /**
  * 提交信息 → 卡号解析（#23 自动留痕）。
  *
- * 只做一件事：从一条 commit message 里认出它挂了哪几张看板卡。规则与
- * `.deva/qa/check-commit-msg.cjs`（commit-msg hook / CI 校验）**同源**——那边是 JS 重写一份
- * （hook 阶段跑的是 node，不能 import TS，所以双写无法消除），改规则时**两处同步**；
- * 一致性由 `.deva/qa/check-commit-parse-parity.cjs` 用同一批样例逐字比对，改歪一边就红。
+ * 只做一件事：从一条 commit message 里认出它挂了哪几张看板卡。规则只有这一份实现，
+ * 卡号**可选**：有就在中文侧写 `Deva-N`，没有就不写、也没有任何「跳过」标记。
+ * 判据 `.deva/qa/check-commit-parse.cjs` 直接对本模块断言期望输出。
  *
  * 为什么放 `main/services` 而不是 `shared/`：消费方只有主进程（`git.ts` 的提交回执、
  * `board-commit-capture.ts`），渲染层不 import 它——符合 `shared/AGENTS.md`
@@ -85,14 +84,12 @@ export function isExemptType(message: string): boolean {
 }
 
 /**
- * 这条提交是否**整体豁免**（不需要卡号）。
+ * 这类提交不解析卡号：豁免 type（`EXEMPT_TYPES`）、`merge` / `revert`、`fixup!` / `squash!`。
  *
- * 四种：豁免 type、显式 `[skip-board]`、`merge` / `revert`、`fixup!` / `squash!`。
- * 任何一个成立就不校验卡号，直接算过。
+ * 卡号本身是**可选**的：有就在中文侧写 `Deva-N`，没有就不写。这里只认「连解析都跳过」的几类。
  */
 export function isExemptCommit(message: string): boolean {
   const msg = String(message ?? '')
-  if (msg.includes('[skip-board]')) return true
   if (isExemptType(msg)) return true
   const first = firstLineOf(msg)
   if (/^(merge|revert)\b/i.test(first)) return true
@@ -127,14 +124,15 @@ function collectSeqs(text: string, re: RegExp): number[] {
 /**
  * 从提交信息里抽出要关联的卡号（去重、保序）。
  *
+ * **卡号可选**：有就在中文侧写 `Deva-N`，没有就不写、返回 `[]`（调用方据此知道「这条提交
+ * 没声明卡号」，而不是「解析失败」；没有任何「报备 / 跳过」类标记）。
+ *
  * **新提交只认 `Deva-N`**，`#N` 已废弃、这里**不认**——旧写法正是要消灭的东西，宽容它
  * 等于规则还是两套。要读历史提交请用 `parseLegacyCardSeqs`。
  *
  * **范围**：只收 `1..CARD_SEQ_MAX` 的号（`Deva-0`、`Deva-1234567` 丢掉，理由见 `CARD_SEQ_MAX`）。
  *
- * 返回 `[]` 的四种情形：豁免 type、含 `[skip-board]`、`merge` / `revert`、
- * `fixup!` / `squash!`。其余情况若中文侧一个合规卡号都没有，也返回 `[]`（调用方据此知道
- * 「这条提交没声明卡号」，而不是「解析失败」）。
+ * 豁免 type / `merge` / `revert` / `fixup!` / `squash!` 一律返回 `[]`（不解析）。
  */
 export function parseCardSeqs(message: string): number[] {
   const msg = String(message ?? '')

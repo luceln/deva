@@ -6,6 +6,7 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { persist, writableCard, type BoardClaimSource, touchClaim } from './board-store'
+import { transaction } from './board-tx'
 import { randomUUID } from 'crypto'
 
 /**
@@ -167,6 +168,75 @@ export function runVerification(
     return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
   }
   return { ok: true, card: c }
+}
+
+/**
+ * 一次写多条验收用例（`board_verify` 的 `items` 数组，挂卡 #119）。
+ *
+ * ## 为什么有这个入口
+ *
+ * 每条 `runVerification` 都自带「`target.revision` 快照比对」，而 `persist()` 成功一次 `revision`
+ * 就 +1。模型并发 / 连续把 8 条同卡验收一次性发来时，第一条成功、其余全部撞「目标卡已变化，
+ * 重新读取」——实测 #112 一次 8 条、7 条失败。唯一的出路本是逐条 `board_get` 再写。
+ *
+ * 做法：整批包进 `board-tx.ts` 的 `transaction()`。事务里 `persist()` 只标脏、不写盘，所以
+ * 批内每一条看到的 `revision` 都还是批次开始时的快照（`assertBoardTarget` 在工具层已过，
+ * 服务层逐条仍照常校验），**整批只落一次盘、revision 只 +1**。任一条返回 `{ok:false}` 就把它
+ * 原样交回——`transaction()` 会整体回滚内存，前几条的改动一条都不留。
+ *
+ * ## 边界
+ *
+ * - `items` 为空数组：`transaction()` 里 `dirty=false`，**不写盘**；返回 `{ok:true}` 的空 batch
+ *   （`card` 为当前卡，`written: []`）——「什么都没做」不该报错，但绝不能让调用方以为写了。
+ * - 每条的校验规则**唯一来源是 `runVerification`**，这里不重复判枚举 / 空标题。
+ * - 失败信息前缀「第 N 条：」（N 从 1 起，按传入顺序），原话照搬 `runVerification` 的 message，
+ *   不另写一套文案——模型据「第 3 条：title 不能为空」就知道改哪里。
+ * - 同 `title` 重跑仍按 `runVerification` 的老规矩进 `history`；批内两条同名也照此叠加。
+ */
+export interface BoardVerificationBatchResult {
+  /** 写进去的条目（按传入顺序，同名重跑时是合并后的那一条）。 */
+  written: Array<{ title: string; result: BoardVerificationResult; runs: number }>
+  /** 批后的卡（`ok:true` 时）。 */
+  card?: BoardCard
+}
+
+/** 批量写验收的返回值：成功带回整批逐条结果，失败沿用 `BoardWriteResult` 的失败形状。 */
+export type BoardVerifyBatchResult =
+  | { ok: true; card: BoardCard; written: BoardVerificationBatchResult['written'] }
+  | Extract<BoardWriteResult<BoardCard>, { ok: false }>
+
+export function runVerifications(
+  cardId: string,
+  items: BoardVerificationInput[],
+  claimFrom?: BoardClaimSource
+): BoardVerifyBatchResult {
+  if (!Array.isArray(items)) {
+    return { ok: false, reason: 'invalid', message: 'items 必须是数组' }
+  }
+  if (items.length === 0) {
+    /* 空批：不写盘、不广播，回当前卡（取不到则照 writableCard 的原话报错）。 */
+    const g = writableCard(cardId)
+    if (!g.card) return g.reject as Extract<BoardWriteResult<BoardCard>, { ok: false }>
+    return { ok: true, card: g.card, written: [] }
+  }
+  return transaction(() => {
+    const written: BoardVerificationBatchResult['written'] = []
+    let card: BoardCard | undefined
+    for (let i = 0; i < items.length; i++) {
+      const r = runVerification(cardId, items[i], claimFrom)
+      if (!r.ok) {
+        /* 把「第 N 条：」包在最外层，不另造文案：`transaction()` 看到 ok:false 会整体回滚。 */
+        return { ...r, message: `第 ${i + 1} 条：${r.message ?? ''}` }
+      }
+      card = r.card
+      const title = typeof items[i]?.title === 'string' ? items[i].title.trim() : ''
+      const mine = (r.card.verifications ?? []).find((v) => v.title === title)
+      const runs = mine ? (mine.history?.length ?? 0) + 1 : 1
+      written.push({ title, result: items[i].result, runs })
+    }
+    /* 循环非空且每条都成功，card 必已赋值（首条 runVerification 成功即赋值）。 */
+    return { ok: true as const, card: card as BoardCard, written }
+  })
 }
 
 /**

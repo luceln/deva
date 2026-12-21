@@ -27,6 +27,7 @@
  * 一句话是锦上添花：模型可能慢到几十秒，而 `items:overview` 还要给入口徽标用，不能被它拖住。
  * 所以首次调用先回 `pending`（界面出「正在整理」占位），生成完的下一轮取数就是 `ok`。
  */
+import type { BrowserWindow } from 'electron'
 import type { SentenceOverview, SentenceSummaryState } from '../../shared/items-overview'
 import { summarize } from './compaction'
 import { getConfig } from './config'
@@ -52,6 +53,23 @@ const sentenceCache = new Map<string, string>()
 const failedAt = new Map<string, number>()
 /** 正在生成中的指纹（避免同一指纹并发重复调模型）。 */
 const inflight = new Set<string>()
+
+/**
+ * 主窗口取法（`registerItemsOverviewIpc(getWin)` 注入，同 `board-ipc` 的 `setBoardWindow`）。
+ * 生成完成要通知渲染层时用它；窗口不存在 / 已销毁时静默跳过。
+ */
+let winGetter: () => BrowserWindow | null = () => null
+
+/** 推「生成完成，界面该重取了」（无载荷）：`items:overview-changed`。 */
+function emitOverviewChanged(): void {
+  try {
+    const win = winGetter()
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
+    win.webContents.send('items:overview-changed')
+  } catch {
+    /* 窗口正在关闭 / 已销毁：通知失败不影响缓存 */
+  }
+}
 
 /**
  * 生成用的模型：`items.modelRef` 优先；空 / 非法 / 被停用回落全局默认激活模型；都没有返回 null。
@@ -140,12 +158,17 @@ function startGeneration(model: ResolvedModel, locale: string, fresh: Map<string
         console.warn('[items-summarize] 一句话生成失败：', (e as Error)?.message ?? e)
       } finally {
         inflight.delete(fp)
+        /* 每个指纹一次（成功、判空、抛错都算）：并发上限 2，所以最多 2 个 worker 各发一次，
+           不会把窗口刷爆；每个完成都通知也保证「最后完成的那个」一定发得出去。 */
+        emitOverviewChanged()
       }
     }
   }
   void Promise.all(Array.from({ length: Math.min(GEN_CONCURRENCY, queue.length) }, () => worker())).catch((e) => {
     for (const [fp] of queue) inflight.delete(fp)
     console.warn('[items-summarize] 生成队列异常：', (e as Error)?.message ?? e)
+    /* 剩下的指纹没有 worker 再跑了（会退回 cooling / 下次重取再起），同样通知一次让界面更新。 */
+    emitOverviewChanged()
   })
 }
 
@@ -219,6 +242,16 @@ function markFailed(fp: string): void {
   failedAt.delete(fp)
   failedAt.set(fp, Date.now())
   trim(failedAt)
+}
+
+/**
+ * 注入主窗口取法（`registerItemsOverviewIpc` 里调用一次）。
+ *
+ * 生成完成后要通知渲染层「可以重取了」（`items:overview-changed`），取窗口沿用
+ * `board-ipc` / `tasks` 的 `getWin 注入` 模式：本模块不 import electron 的窗口管理。
+ */
+export function setItemsWindow(getWindow: () => BrowserWindow | null): void {
+  winGetter = getWindow
 }
 
 function trim(map: Map<string, unknown>): void {

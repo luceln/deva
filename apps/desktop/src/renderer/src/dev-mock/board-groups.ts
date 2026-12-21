@@ -2,7 +2,8 @@
 
 /**
  * 会话头部「关联需求」弹层改成两层（归类 → 工作项）后，预览里要**有东西可分组**，
- * 于是单独造这一批：10 个归类、每个 2～12 张工作项、合计 59 张，外加 1 张不属于任何归类的卡。
+ * 于是单独造这一批：10 个归类、每个 2～12 张工作项、合计 59 张（另加 #107 下 8 张在办判定样本），
+ * 外加 1 张不属于任何归类的卡。
  *
  * ## 为什么单开一个文件，不并进 `board-data.ts`
  *
@@ -12,21 +13,27 @@
  * ## 造数要覆盖的形态（改数时别破坏这几条）
  *
  * - **10 个归类**：组头一屏放得下（弹层上限 480px，组头 38px 左右），「全部折叠」态才看得出密度。
- * - **当前组 12 张**：`#101` 给满 12 张，列也铺满四个 + 已结项 —— 展开它才能同时验
- *   「分节小标题」「组内自身滚动」「组头吸顶」。
- * - **列要混**：只有「实现中」的组（#102）与只有「待澄清」的组（#107）各留一个，
- *   验「组头最紧急列」与「单分节也不该只剩一行灰条」。
- * - **已结项**：每个组都留 1～2 张 `closedAt` 的，验「已结项」这一节排在最后。
+ * - **当前组 12 张**：`#101` 给满 12 张，列铺满四个 + 2 张已结项（结项卡只给归类进度 / 看板用）——
+ *   展开它才能同时验「分节小标题」「组内自身滚动」「组头吸顶」。
+ * - **列要混**：只有「实现中」的组（#102）与只有「待澄清」的组（#107，原有子卡）各留一个，
+ *   验「组头最紧急列」与「单分节也不该只剩一行灰条」——组头有在办时显「在办 k」，
+ *   没在办的组（#108–#110）才回落显最紧急列。
+ * - **已结项**：每个组都留 1～2 张 `closedAt` 的（归类进度、看板视图要用），但**会话弹层不再
+ *   展示也不计数已结项卡**（结项后就不用会话管了）——`sess_preview_1` 的 `card_cat_101_i11`
+ *   （#121）就是用来证明它被过滤掉的：弹层里没有这一行、没有「已结项」分节、总数也不算它。
  * - **不属于任何归类**：`card_free_1` 一张，`parentId` 空、由 `sess_preview_2` 认领 ——
  *   它是「单独置顶行」那支的演示数据，删了那一支就没法验。
  * - **认领收窄（2026-12-18 会话多卡并行）**：以前 59 张全挂 `sess_preview_1`，在办一算 20 多张、
  *   10 个组全展开，验不出「在办是集合、焦点仍单张」的目标形态。现在 `sess_preview_1` 只认
  *   **4 张**（3 张在办 `card_cat_101_i2` / `card_cat_102_i1` + `board-data.ts` 里的 `card_req_scope`，
  *   加 1 张非在办 `card_cat_101_i10` clarify、1 张结项 `card_cat_101_i11`；再加来源会话草稿 #26
- *   → 弹层「在办 3 / 共 6」、默认只展开含在办卡的 #101 与 #102）；其余 54 张改挂
+ *   → 弹层「在办 3 / 共 5」，结项那张不计入；默认只展开含在办卡的 #101 与 #102）；其余 54 张改挂
  *   `sess_preview_2`（「新工作区选择器的起点」），打开那个会话仍能验 10 个归类的大组密度。
  *   `card_free_1` 也归 `sess_preview_2`，这样 `sess_preview_1` 里「不属于任何归类」组只剩 #26、
  *   没有在办卡 → **默认折叠**（正是要验的「最上但折叠」）。
+ * - **#98 在办口径（看留痕）**：归类 `#107` 下另挂 8 张判定样本（`card_ipfx_1..8`，认领给
+ *   `sess_preview_2`）：草稿 / 已取消列 / 已搁置 / childState done / childState dropped
+ *   都不算在办；只有评论、决策、功能点留痕而不在实现中的三张算在办。
  */
 
 /** 造数用的时间基准与 `board-data.ts` 同一套（那里是模块私有常量，这里不跨文件引）。 */
@@ -46,11 +53,12 @@ const CLAIM_2 = [{ sessionId: 'sess_preview_2', name: '新工作区选择器的�
  * 只由 `sess_preview_1` 认领的工作项（其余全归 `sess_preview_2`，理由见文件头「认领收窄」）。
  *
  * 4 张都在 `#101` / `#102` 两个组里：`#101` 有 2 张在办（`i2` + `board-data.ts` 的 #92）、
- * 1 张待澄清（`i10`）、1 张已结项（`i11`）；`#102` 有 1 张在办（`i1`）。
+ * 1 张待澄清（`i10`）、1 张已结项（`i11`，弹层不展示也不计数，用来验「已结项被过滤」）；
+ * `#102` 有 1 张在办（`i1`）。
  */
 const SESS1_IDS = new Set(['card_cat_101_i2', 'card_cat_101_i10', 'card_cat_101_i11', 'card_cat_102_i1'])
 
-type Col = 'building' | 'planned' | 'clarified' | 'clarify'
+type Col = 'building' | 'planned' | 'clarified' | 'clarify' | 'cancel'
 
 /** 工作项状态跟着列走：只有结项才算 `done`，其余按「在推进 / 还没开始」两档。 */
 function stateOf(col: Col): 'doing' | 'pending' {
@@ -62,6 +70,8 @@ interface ItemSeed {
   col: Col
   /** 结项只写 `closedAt`、列不动（与主进程一致），所以结项的卡仍写它原来那一列。 */
   closed?: boolean
+  /** 验收标准（#100）：有就带上；没写就是老卡形态（详情不渲染验收标准区块）。 */
+  acc?: string[]
 }
 
 interface CatSeed {
@@ -77,11 +87,19 @@ const CATS: CatSeed[] = [
     title: '界面外壳与布局',
     items: [
       { title: '会话头部胶囊在窄窗下换行', col: 'building' },
-      { title: '详情页页签吸顶后阴影过重', col: 'building' },
+      { title: '详情页页签吸顶后阴影过重', col: 'building', acc: ['页签吸顶后下沿只有一条 1px 边框，不出现投影', '滚动时页签栏不随内容上下跳'] },
       { title: '左栏归类计数与实际卡数对不上', col: 'building' },
       { title: '编辑态下回车会误触发保存', col: 'building' },
-      { title: '空态插图与文案的垂直对齐', col: 'planned' },
-      { title: '侧栏折叠动画最后两帧抖动', col: 'planned' },
+      { title: '空态插图与文案的垂直对齐', col: 'planned', acc: ['插图与文案在同一列内居中', '窄窗下插图不挤压文案'] },
+      {
+        title: '侧栏折叠动画最后两帧抖动',
+        col: 'planned',
+        /* 长条目：验验收标准的长文本在详情里换行、不把阅读轨道撑出横向滚动。 */
+        acc: [
+          '折叠动画全程 180ms，最后一帧停在最终宽度上不抖动',
+          '把窗口拉到最窄（约 900px）时，这条很长的验收标准仍然完整折行显示，不出横向滚动条，也不截断成省略号，因为验收标准读不全等于没写'
+        ]
+      },
       { title: '设置面板的分组间距不统一', col: 'planned' },
       { title: '主题切换时的过渡时长', col: 'clarified' },
       { title: '图标尺寸统一到 15/16 两档', col: 'clarified' },
@@ -95,7 +113,11 @@ const CATS: CatSeed[] = [
     title: '看板工作流与门禁',
     items: [
       { title: '草稿卡被推进列时要给出拒绝理由', col: 'building' },
-      { title: '证据门拦下时提示缺哪一条', col: 'building' },
+      {
+        title: '证据门拦下时提示缺哪一条',
+        col: 'building',
+        acc: ['缺哪条证据就报哪条，不出现「推进失败」这种没信息量的提示', '提示里带上证据条数与样例 id', '通过时也给出已有证据条数']
+      },
       { title: '结项后重新打开回到原列', col: 'building' },
       { title: '列宽拖动的吸附手感', col: 'building' },
       { title: '批量移动卡片的二次确认', col: 'building' },
@@ -215,8 +237,18 @@ interface BoardCardLike {
   claims?: { sessionId: string; name: string; lastActiveAt: number }[]
   parentId?: string
   childOrder?: number
-  childState?: 'doing' | 'pending' | 'done'
+  childState?: 'doing' | 'pending' | 'done' | 'dropped'
   closedAt?: number
+  /** 搁置标记（`#98` 在办口径：搁置不算在办）。 */
+  shelvedAt?: number
+  /** 下面几项是「留痕」判定要看的数组（`#98`：任一非空即在办），样本卡直接构造字段。 */
+  decisions?: unknown[]
+  milestones?: unknown[]
+  commits?: unknown[]
+  verifications?: unknown[]
+  features?: unknown[]
+  /** 验收标准（#100）：只有部分卡带，用来对照「有验收标准」与「老卡没有」两种详情。 */
+  acceptance?: string[]
 }
 
 for (const cat of CATS) {
@@ -258,6 +290,7 @@ for (const cat of CATS) {
       parentId: catId,
       childOrder: i + 1,
       childState: closed ? 'done' : stateOf(it.col),
+      ...(it.acc ? { acceptance: it.acc } : {}),
       ...(closed ? { closedAt: NOW - D * 2 } : {})
     })
   })
@@ -280,7 +313,87 @@ GROUP_CARDS.push({
   enteredColumnAt: NOW - D * 2,
   comments: [],
   creator: USER,
-  claims: CLAIM_2
+  claims: CLAIM_2,
+  acceptance: ['返回详情后滚动位置恢复到离开前那一行', '滚动位置对不上时退回顶部，不报错']
+})
+
+/* ── #98 在办口径（看留痕）的判定样本：挂归类 #107，认领给 sess_preview_2 ──
+   在办 = 正式卡 + 未结项 + 不在 cancel 列 + 未搁置 + childState 不是 done/dropped
+         +（列在 building 或 任一留痕非空：decisions / milestones / commits / verifications / comments / features）。
+   这里把边界摆齐：
+   - 前 5 张都在 building（各自带着「已开始办理」的样子），但分别只被一个条件刷掉：
+     草稿 / 已取消列（且带评论，验 cancel 优先于留痕）/ 已搁置 / childState done / childState dropped；
+   - 后 3 张不在实现中列，只有一种留痕（评论 / 决策 / 功能点），按新口径都算在办。
+   `features` 目前没有工具面（board_feature 未上），样本里直接构造字段即可。 */
+interface InProgressFixture {
+  title: string
+  column: Col
+  draft?: boolean
+  shelved?: boolean
+  childState: 'doing' | 'pending' | 'done' | 'dropped'
+  comments?: number
+  decisions?: boolean
+  features?: boolean
+}
+
+const IN_PROGRESS_FIXTURES: InProgressFixture[] = [
+  { title: '草稿卡停在实现中：不算在办', column: 'building', draft: true, childState: 'pending' },
+  { title: '已取消列（带评论）：不算在办', column: 'cancel', childState: 'pending', comments: 1 },
+  { title: '已搁置：停在实现中也不算在办', column: 'building', shelved: true, childState: 'doing' },
+  { title: '工作项已完成：停在实现中也不算在办', column: 'building', childState: 'done' },
+  { title: '工作项已取消（dropped）：不算在办', column: 'building', childState: 'dropped' },
+  { title: '只有评论留痕、停在方案确认：算在办', column: 'planned', childState: 'doing', comments: 2 },
+  { title: '只有决策留痕、停在待澄清：算在办', column: 'clarify', childState: 'pending', decisions: true },
+  { title: '只有功能点留痕、停在澄清确认：算在办', column: 'clarified', childState: 'pending', features: true }
+]
+
+IN_PROGRESS_FIXTURES.forEach((f, i) => {
+  const n = i + 1
+  GROUP_CARDS.push({
+    id: `card_ipfx_${n}`,
+    seq: nextSeq++,
+    title: f.title,
+    kind: 'req',
+    cardType: 'item',
+    column: f.column,
+    draft: f.draft === true,
+    dragged: false,
+    createdAt: T0 - D * (20 - i),
+    updatedAt: NOW - H * (i + 1),
+    enteredColumnAt: NOW - D * (8 - i),
+    comments: Array.from({ length: f.comments ?? 0 }, (_, j) => ({
+      id: `cm_ipfx_${n}_${j + 1}`,
+      authorId: 'user',
+      authorName: '本机用户',
+      createdAt: NOW - H * (i + 1),
+      body: `在办口径的留痕样本：评论 ${j + 1}`,
+      resolved: false
+    })),
+    ...(f.decisions
+      ? {
+          decisions: [
+            {
+              id: `dc_ipfx_${n}_1`,
+              conclusion: '在办口径要看留痕，不必等列推到实现中',
+              reason: 'AI 开始调研并写下决策，就已经在办了',
+              scope: 'redesign/RequirementBar.tsx',
+              stage: 'detail',
+              status: 'confirmed',
+              createdAt: NOW - H * (i + 1)
+            }
+          ]
+        }
+      : {}),
+    ...(f.features
+      ? { features: [{ id: `fp_ipfx_${n}_1`, text: '在办口径的功能点样本', status: 'todo' }] }
+      : {}),
+    creator: DEVA,
+    claims: CLAIM_2,
+    parentId: 'card_cat_107',
+    childOrder: 100 + i,
+    childState: f.childState,
+    ...(f.shelved ? { shelvedAt: NOW - D * 1 } : {})
+  })
 })
 
 /** 这一批的全部卡（归类 + 工作项 + 那张不属于任何归类的）。 */

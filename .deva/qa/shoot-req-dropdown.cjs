@@ -2,8 +2,9 @@
  * 关联需求弹层「按归类分组」的预览取证（mock，127.0.0.1:5173）。
  *
  * 2026-12-18 会话多卡并行改口径后：大组密度（10 个归类、50+ 张）挂在 `sess_preview_2`
- * 「新工作区选择器的起点」下；`sess_preview_1` 只剩 3 在办 + 2 非在办 + 草稿 #26，
- * 它的「在办 3 / 共 6」判据在 `check-reqbar-inprogress.cjs`。本脚本负责分组视觉与结构性断言。
+ * 「新工作区选择器的起点」下；`sess_preview_1` 只剩 3 在办 + 1 非在办 + 草稿 #26
+ * （已结项 #121 不计入、不展示），它的「在办 3 / 共 5」判据在 `check-reqbar-inprogress.cjs`。
+ * 本脚本负责分组视觉与结构性断言。
  *
  * 出的图（`.deva/design/shots/`）：
  *   req-drawer-grouped-1280       宽窗、默认态（所有含在办卡的组展开）
@@ -14,9 +15,13 @@
  *   req-drawer-confirm-draft-kept-1280  #26 确认成立后不掉出弹层
  *
  * 断言（控制台打印，FAIL 会让退出码非 0）：
- *   · 默认展开 = **所有含在办卡（building 且未结项）的组**，其余折叠
- *   · 组头文案形如 `#101 … 3/9 · 实现中`
- *   · 分节序 = 实现中 → 方案确认 → 澄清确认 → 待澄清 → 已结项
+ *   · 默认展开 = **所有含在办卡的组**，其余折叠
+ *   · 组头文案形如 `#101 … 3/11 · 在办 3`；有在办的组带「在办 k」，无在办的组不出现「在办」、
+ *     保持列名（#98 在办 = 正式卡、未结项、不在 cancel 列、未搁置、childState 非 done/dropped，
+ *     且列在 building 或 任一留痕非空：decisions / milestones / commits / verifications / comments / features）
+ *   · 胶囊与组头在办数都按新口径：sess_preview_2 = 在办 20 / 共 52（#8 评论留痕 + #107 三张留痕样本），
+ *     #107 组头 `3/12 · 在办 3`；无在办组只剩 #108–#110
+ *   · 分节序 = 实现中 → 方案确认 → 澄清确认 → 待澄清（不出现「已结项」分节）
  *   · 弹层自身能滚、滚起来组头吸顶；点组头能收起（全收起 = 11 个组头一屏）
  *   · 圆点（最近活动那张）全场唯一、且弹层里没有任何「当前」文字
  *   · #26（来源会话草稿）确认成立后仍在弹层里，组头总数不变
@@ -89,12 +94,18 @@ async function main() {
           head: g.querySelector('.reqbar__grphead')?.innerText.replace(/\s+/g, ' ').trim(),
           open: g.classList.contains('is-open'),
           hasInprog: g.querySelectorAll('.reqbar__row.is-inprogress').length > 0,
+          /* 实际渲染出来的在办行数（折叠的组不渲染行，返回 0）。 */
+          inprogRows: g.querySelectorAll('.reqbar__row.is-inprogress').length,
           sections: [...g.querySelectorAll('.reqbar__sectname')].map((e) => e.textContent.trim()),
           sectionNs: [...g.querySelectorAll('.reqbar__sectn')].map((e) => Number(e.textContent))
         }))
+        const entry = [...document.querySelectorAll('.cf-members__entry')].find((x) =>
+          /关联需求/.test(x.getAttribute('aria-label') || '')
+        )
         return {
           dd: true,
           groups: grps.length,
+          pillText: entry?.innerText.replace(/\s+/g, ' ').trim() ?? null,
           openCount: open.length,
           /* 默认展开是否恰好等于「含在办卡的组」集合（不多不少）。 */
           openEqualsInprog: grps.every((g) => g.classList.contains('is-open') === (g.querySelectorAll('.reqbar__row.is-inprogress').length > 0)),
@@ -108,7 +119,8 @@ async function main() {
           curTextHits: (dd.textContent || '').split('当前').length - 1,
           rows: [...dd.querySelectorAll('.reqbar__row .cf-members__name')].map((e) => e.textContent.trim()),
           scrollH: dd.scrollHeight,
-          clientH: dd.clientHeight
+          clientH: dd.clientHeight,
+          bodyText: dd.textContent || ''
         }
       })
 
@@ -117,19 +129,31 @@ async function main() {
     const s1 = await state()
     ok('弹层出现', s1.dd === true)
     ok('组数 11（10 归类 + 无归类）', s1.groups === 11, `groups=${s1.groups}`)
+    ok('胶囊按 #98 留痕口径显示「在办 20 / 共 52」', s1.pillText === '在办 20 / 共 52', String(s1.pillText))
     ok('默认展开 = 全部含在办卡的组（不多不少）', s1.openEqualsInprog === true, `openCount=${s1.openCount}`)
     const head101 = s1.info.find((x) => /^#101 /.test(x.head || ''))?.head
     ok(
-      '组头带序号/进度/最紧急列',
-      /^#\d+ .+ \d+\/\d+ · (实现中|方案确认|澄清确认|待澄清|已结项)$/.test(head101 || ''),
+      '组头带序号/进度/最紧急列（有在办时尾项是「在办 k」）',
+      /^#\d+ .+ \d+\/\d+ · (在办 \d+|实现中|方案确认|澄清确认|待澄清)$/.test(head101 || ''),
       String(head101)
+    )
+    const head107 = s1.info.find((x) => /^#107 /.test(x.head || ''))?.head
+    ok(
+      '#107 组头 = 3/12 · 在办 3（留痕样本三张算在办；草稿 / 取消 / 搁置 / done / dropped 五张不算）',
+      head107 === '#107 导入导出与备份 3/12 · 在办 3',
+      String(head107)
     )
     const g101 = s1.info.find((x) => /^#101 /.test(x.head || ''))
     ok(
-      '#101 分节序 = 实现中→方案确认→澄清确认→已结项（3/3/2/1）',
-      JSON.stringify(g101?.sections) === JSON.stringify(['实现中', '方案确认', '澄清确认', '已结项']) &&
-        JSON.stringify(g101?.sectionNs) === JSON.stringify([3, 3, 2, 1]),
+      '#101 分节序 = 实现中→方案确认→澄清确认（3/3/2，无已结项）',
+      JSON.stringify(g101?.sections) === JSON.stringify(['实现中', '方案确认', '澄清确认']) &&
+        JSON.stringify(g101?.sectionNs) === JSON.stringify([3, 3, 2]),
       JSON.stringify({ s: g101?.sections, n: g101?.sectionNs })
+    )
+    ok(
+      '任何组里都没有「已结项」分节（已结项卡整体不展示）',
+      s1.info.every((g) => !g.sections.includes('已结项')) && !/已结项/.test(s1.bodyText || ''),
+      JSON.stringify(s1.info.map((g) => g.sections).filter((s) => s.includes('已结项')))
     )
     ok(
       '圆点唯一（最近活动那张），且弹层里没有「当前」文字 / 标签',
@@ -137,6 +161,33 @@ async function main() {
       `recent=${JSON.stringify(s1.recentRows)} dots=${s1.recentDots} cur=${s1.curTagNodes}/${s1.curTextHits}`
     )
     ok('弹层自身可滚', s1.scrollH > s1.clientH, `${s1.scrollH} > ${s1.clientH}`)
+
+    /* 组头在办数：有在办的组在组头显式写出「在办 k」（与组内 is-inprogress 行数逐组一致、总和 = 胶囊在办数），
+       无在办的组保持列名、不出现「在办」。 */
+    const inprogOfHead = (head) => {
+      const m = /在办\s*(\d+)/.exec(head || '')
+      return m ? Number(m[1]) : 0
+    }
+    const groupsWithInprog = s1.info.filter((g) => inprogOfHead(g.head) > 0)
+    const groupsWithout = s1.info.filter((g) => inprogOfHead(g.head) === 0)
+    const pillK = Number((/在办\s*(\d+)/.exec(s1.pillText || '') || [])[1] ?? -1)
+    ok(
+      '有在办的组在组头显示「在办 k」，并与组内 is-inprogress 行数逐组一致',
+      s1.openCount === groupsWithInprog.length &&
+        groupsWithInprog.every((g) => g.inprogRows === inprogOfHead(g.head)),
+      JSON.stringify(groupsWithInprog.map((g) => ({ head: g.head, rows: g.inprogRows })))
+    )
+    ok(
+      '组头在办数之和 = 胶囊上的在办数',
+      groupsWithInprog.reduce((n, g) => n + inprogOfHead(g.head), 0) === pillK && pillK > 0,
+      `pill=${s1.pillText} sum=${groupsWithInprog.reduce((n, g) => n + inprogOfHead(g.head), 0)}`
+    )
+    ok(
+      '无在办的组不出现「在办」，组头保持列名',
+      groupsWithout.length === s1.groups - groupsWithInprog.length &&
+        groupsWithout.every((g) => /·\s*(实现中|方案确认|澄清确认|待澄清)$/.test(g.head || '')),
+      JSON.stringify(groupsWithout.map((g) => g.head))
+    )
 
     const shoot = async (name) => {
       const dd = await page.$('.cf-members__dd')

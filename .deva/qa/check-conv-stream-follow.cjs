@@ -718,12 +718,10 @@ async function main() {
     if (!chrome) throw new Error('找不到本机 Chrome（可用 CHROME_PATH 指定）')
     const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
     const url = 'file://' + (await buildPage()).split(path.sep).join('/')
-    /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
+    /* 默认无头（见 lib/qa-browser.cjs）：滚动位置与字体度量在无头 / headed 下一致（2026-12-21 复跑）。 */
     const browser = await launchQaBrowser(puppeteer, {
       label: 'check-conv-stream-follow',
       executablePath: chrome,
-      /* headful：滚动位置是真实布局的函数，headless 的滚动条/字体度量与真机不同 */
-      headless: false,
       args: ['--no-sandbox', '--disable-gpu']
     })
     try {
@@ -732,7 +730,7 @@ async function main() {
       page.on('pageerror', (e) => console.log('  PAGEERROR ' + String(e.message || e).slice(0, 200)))
       await page.goto(url, { waitUntil: 'networkidle0' })
       await page.waitForFunction('window.__ready === true', { timeout: 15000 })
-      console.log('\n--- B 行为断言（真实 Conversation，headful）---')
+      console.log('\n--- B 行为断言（真实 Conversation，无头）---')
       const rows = await runCases(page)
       for (const r of rows) chk(r.ok, `${r.id} ${r.label}`, r.detail)
       const errs = await page.evaluate(() => window.__errors)

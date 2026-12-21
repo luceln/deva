@@ -199,6 +199,38 @@ export function listServers(): McpServerView[] {
   return listServerConfigs().map(viewOf)
 }
 
+/** 已连接 MCP 工具的一条路由（`fqName` 是命名空间名 `serverId__toolName`）。 */
+export interface ConnectedMcpTool {
+  fqName: string
+  serverId: string
+  origName: string
+  serverName: string
+}
+
+/**
+ * 按服务名 / 工具名片段找**已连接**的 MCP 工具（#106 知识模块路 3 用：不写死 `magpie__anysearch__search`）。
+ *
+ * 匹配服务 id、服务显示名（配置的 `name`）、工具原始名与命名空间名，忽略大小写做 `includes`；
+ * 只返回 `status === 'connected'` 且有 client 的服务下的工具——未连接的调不通，返回了也只是误导。
+ * 结果按 `fqName` 排序，保证同一时刻多次查询顺序稳定。
+ */
+export function findConnectedTools(serverFragment: string, toolFragment = ''): ConnectedMcpTool[] {
+  const s = serverFragment.trim().toLowerCase()
+  const t = toolFragment.trim().toLowerCase()
+  const out: ConnectedMcpTool[] = []
+  for (const [fqName, r] of routes) {
+    const rt = runtimes.get(r.serverId)
+    if (!rt || rt.status !== 'connected' || !rt.client) continue
+    const cfg = getServerConfig(r.serverId)
+    const names = [r.serverId, cfg?.name ?? '', r.origName, fqName].map((x) => x.toLowerCase())
+    if (s && !names.some((n) => n.includes(s))) continue
+    if (t && !names.some((n) => n.includes(t))) continue
+    out.push({ fqName, serverId: r.serverId, origName: r.origName, serverName: cfg?.name ?? r.serverId })
+  }
+  out.sort((a, b) => (a.fqName < b.fqName ? -1 : a.fqName > b.fqName ? 1 : 0))
+  return out
+}
+
 // ── 连接 / 断开 ──────────────────────────────────────────────────────────────
 
 function toSpec(cfg: McpServerConfig, fqName: string, t: Tool): ToolSpec {

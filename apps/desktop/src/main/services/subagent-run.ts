@@ -37,6 +37,8 @@ import {
 } from './chat-state'
 import { buildSubagentTools, CHANGE_REPORT_RULE, buildSubagentSystem } from './chat-prompts'
 import { bgGroupsWaiting, setBackgroundState, enqueueNotice } from './background-tasks'
+import { countReviewRounds, recordGuardEvent, REVIEW_MAX_ROUNDS } from './quality-guard'
+import { resolveModelRefOrNull } from './model-resolve'
 
 /**
  * fork 的起始历史：主对话历史的浅拷贝（消息对象按不可变对待、与主对话共享）+ 一条合成的回灌消息。
@@ -122,21 +124,61 @@ function prepareNewSubagent(
   run: LoopRun,
   tc: { id: string; args: unknown }
 ): { label: string; note: string; rec?: SubagentRecord; error?: string } {
-  const { sessionId, history, system, tools, personaId, ctx } = run.args
-  const a = (tc.args ?? {}) as { agent?: unknown; prompt?: unknown; description?: unknown }
+  const { sessionId, turnId, history, system, tools, personaId, model, ctx } = run.args
+  const a = (tc.args ?? {}) as { agent?: unknown; prompt?: unknown; description?: unknown; model?: unknown }
   const wantedAgent = typeof a.agent === 'string' ? a.agent.trim() : ''
   const prompt = typeof a.prompt === 'string' ? a.prompt.trim() : ''
   const fork = isForkAgent(wantedAgent)
   const picked = wantedAgent && !fork ? getSubagentByName(wantedAgent) : null
   const def = picked ?? GENERAL_SUBAGENT
   const label = fork ? FORK_AGENT.name : def.name
+  /*
+   * #100 生成—评审循环的轮次上限：数本轮（最后一条真正的用户消息之后）已派出的 Review 轮数，到上限直接拒。
+   * **必须拦在这里**（不能放 `loopTools`）：同一步的 `run_subagent` 在进工具循环前就并行启动了；
+   * 前台与后台（launchBackgroundSubagent）都先走 `prepareNewSubagent`，两条路都拦住。
+   */
+  const isReview = !fork && def.name === 'Review'
+  if (isReview) {
+    const rounds = countReviewRounds(history)
+    if (rounds >= REVIEW_MAX_ROUNDS) {
+      recordGuardEvent({ at: Date.now(), sessionId, turnId, kind: 'review-limit', detail: `已 ${rounds} 轮` })
+      return {
+        label,
+        note: '',
+        error: `评审已到 ${REVIEW_MAX_ROUNDS} 轮上限仍未收敛：把未解决的问题列给用户决定，不要继续派评审。`
+      }
+    }
+  }
+  /* #100 可选 `model`（"providerId:modelId"）：解析不到回落父轮并在结论前缀说明；未给不提示。 */
+  const modelArg = typeof a.model === 'string' ? a.model.trim() : ''
+  const resolvedModel = modelArg ? resolveModelRefOrNull(modelArg) : null
+  const sameAsParent =
+    !!resolvedModel && resolvedModel.providerId === model.providerId && resolvedModel.model === model.model
+  const modelNote = modelArg
+    ? resolvedModel
+      ? sameAsParent
+        ? '（同模型评审：指定的模型与父轮相同）\n'
+        : ''
+      : '（指定的评审模型不可用，已回落父轮模型：同模型评审）\n'
+    : ''
   const note =
-    wantedAgent && !fork && !picked
+    (wantedAgent && !fork && !picked
       ? `（没有名为「${wantedAgent}」的子智能体，已改用通用子智能体 ${GENERAL_SUBAGENT.name} 完成。可选：${subagentSummaries()
           .map((x) => x.name)
           .join('、')}。）\n`
-      : ''
+      : '') + modelNote
   if (!prompt) return { label, note, error: `派生子智能体「${label}」失败：缺少任务描述（prompt）。` }
+  if (isReview) {
+    recordGuardEvent({
+      at: Date.now(),
+      sessionId,
+      turnId,
+      kind: 'review-round',
+      detail: `第 ${countReviewRounds(history) + 1} 轮；${
+        modelArg ? (sameAsParent ? '同父轮模型' : resolvedModel ? '换模型' : '指定模型不可用已回落父轮') : '跟随父轮'
+      }`
+    })
+  }
   const now = Date.now()
   return {
     label,
@@ -145,6 +187,7 @@ function prepareNewSubagent(
       id: newSubagentId(sessionId, tc.id),
       sessionId,
       agent: label,
+      ...(modelArg ? { model: modelArg } : {}),
       description: typeof a.description === 'string' ? a.description.trim() : '',
       originToolId: tc.id,
       toolIds: [tc.id],
@@ -265,8 +308,9 @@ async function runSubagentLoop(
       system: rec.system,
       tools: rec.tools,
       personaId,
-      // 子智能体恒跟随主对话（继承本轮模型与思考等级）。
-      model,
+      // 子智能体默认跟随父轮（继承本轮模型与思考等级）；#100 起派发时指定了 `model` 就按它跑，
+      // 解析不到回落父轮（结论前缀已在 prepareNewSubagent 里说明）。
+      model: rec.model ? (resolveModelRefOrNull(rec.model) ?? model) : model,
       effort,
       ctx: bg
         ? {

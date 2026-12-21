@@ -92,6 +92,9 @@ import {
   GitMerge,
   Tags,
   Network,
+  BookPlus,
+  LibraryBig,
+  Telescope,
   type LucideIcon
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
@@ -104,7 +107,7 @@ import { CopyButton, Markdown } from './Markdown'
 import { HumationFace, PersonaFace, USER_AVATAR_SEED, seededShape } from '../../components/humation'
 import { useProfile } from '../../store/profile'
 import { TaskConfirmCard } from './TaskConfirmCard'
-import { ReqAdvanceCard, ReqCloseoutCard, ReqCreateCard, ReqDecisionCard, ReqDraftCard, ReqMoveNotice } from './RequirementCards'
+import { ReqAdvanceCard, ReqCloseoutCard, ReqCreateCard, ReqDecisionCard, ReqDraftCard, ReqKnowledgeCard, ReqMoveNotice, ReqResearchCard } from './RequirementCards'
 import { useDecisionHidden } from './DecisionBatchCard'
 import { DeliverablesCard } from './DeliverablesCard'
 import { WorkspaceMountCard } from './MountCard'
@@ -213,7 +216,13 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   // 现在并进本表，一处登记、两处共用。
   create_task: { key: 'createTask', icon: CalendarPlus },
   propose_agent: { key: 'proposeAgent', icon: UserRoundSearch },
-  report_merge_verdict: { key: 'reportMergeVerdict', icon: GitMerge }
+  report_merge_verdict: { key: 'reportMergeVerdict', icon: GitMerge },
+  /* #106 知识模块四工具（主进程 `knowledge-*`）：查库（LibraryBig，与 tool_search 的 BookOpen 分开）、
+     读一条（FileText）、提议写入（BookPlus，与 H 卡同图标）、生成调研简报（Telescope，与 I 卡同图标）。 */
+  knowledge_search: { key: 'knowledgeSearch', icon: LibraryBig },
+  knowledge_get: { key: 'knowledgeGet', icon: FileText },
+  knowledge_write: { key: 'knowledgeWrite', icon: BookPlus },
+  knowledge_brief: { key: 'knowledgeBrief', icon: Telescope }
 }
 
 /** browser 工具的各个动作：每个动作有自己的动词与图标（打开网页、查看页面、点击……）。 */
@@ -796,6 +805,9 @@ export function BlockView({
   if (block.kind === 'reqmove') return <ReqMoveNotice block={block} onOpenCard={onOpenReqCard} />
   if (block.kind === 'reqadvance') return floatingHidden ? null : <ReqAdvanceCard block={block} />
   if (block.kind === 'reqcloseout') return floatingHidden ? null : <ReqCloseoutCard block={block} />
+  /* #106 H/I 两张新卡不进待确认停靠区（停靠区只收 D/F/C/G），所以不用 `floatingHidden`。 */
+  if (block.kind === 'reqknowledge') return <ReqKnowledgeCard block={block} />
+  if (block.kind === 'reqresearch') return <ReqResearchCard block={block} />
 
   if (block.kind === 'ask') {
     return <AskCard block={block} onAsk={onAsk} bare={bare} extra={extra} />
@@ -2173,6 +2185,10 @@ function isPinned(b: ChatBlock): boolean {
     case 'reqmove':
     case 'reqadvance':
     case 'reqcloseout':
+      return true
+    /* #106 H 知识入库 / I 联网调研：同 G 卡一样是「待确认的结果」，终态也是这条提议的记录，常驻不折叠。 */
+    case 'reqknowledge':
+    case 'reqresearch':
       return true
     /*
      * 决策候选（D）**处置完就不再是固定块**：与上面 `plan` / `mount` 的 `!b.decided` 同一口径。

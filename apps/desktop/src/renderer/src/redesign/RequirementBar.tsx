@@ -25,9 +25,10 @@
  * ## 两层：归类 → 工作项（Deva-78，2026-12-18）
  *
  * 平铺一张张卡看不出「这批东西属于几个归类、各自做到哪」。改成两层：
- *   · **组头**：`#归类比号 归类名 · 已交付/总数 · 最紧急列`。组间按归类卡号升序；
- *     「不属于任何归类」的单独一组，**恒排最上面**（它不是归类，混进按号排的序列里会像一张归类）。
- *   · **组内**：按列分节（实现中 → 方案确认 → 澄清确认 → 待澄清 → 已结项），节内按卡号；
+ *   · **组头**：`#归类比号 归类名 · 已交付/总数 · 在办 k`（组内有在办卡时；没有在办卡时尾项
+ *     回到「最紧急列」）。进度按该归类**全部子卡**（含已结项）算，与看板归类进度同口径。
+ *     组间按归类卡号升序；「不属于任何归类」的单独一组，**恒排最上面**（它不是归类，混进按号排的序列里会像一张归类）。
+ *   · **组内**：按列分节（实现中 → 方案确认 → 澄清确认 → 待澄清），节内按卡号；
  *     节标题是灰底小标题（甲方案，用户选的），行内因此**不再重复列名**，第二行只留信号
  *     （卡住 / 待处理评论）。默认展开逻辑见下方「在办」一节；展开不设内层折叠。
  *   · 高度上限 `min(480px, 70vh)` 由 `.cf-members__dd` 给（与定时任务下拉同一条），
@@ -38,6 +39,8 @@
  * ## 数据来源：与 `BoardClaimBar` 同一份
  *
  * · `boardApi().list()` —— 卡：`claims` 含本会话 + 本会话里建的草稿卡（判据同 `BoardClaimBar` 的 `mine`）。
+ *   已结项卡**不进**这里：结项后不再由会话管理（`list()` 本就不返回结项卡；另拉的 `listClosed()`
+ *   只给组头进度用，不进弹层与胶囊）。
  * · `boardApi().onQueueChanged`（`use-session-cards.ts` 里先 `readQueueState()` 拉一次初值再订阅，
  *   主进程 60ms 合批广播 `taskboard:queue-changed`，载荷与 `queueState()` 同形）—— 每张卡的
  *   待处理评论数 / 是否卡住；5 秒轮询已撤。
@@ -62,10 +65,11 @@
  * 「这个会话最近动的是哪张」。同值 / 都没有该条（纯来源草稿没有 claims）时退回列序兜底：
  * 实现中 > 方案确认 > 第一张。
  *
- * ## 在办（集合）（2026-12-18 会话多卡并行，方案 B）
+ * ## 在办（集合）（2026-12-18 会话多卡并行，方案 B；口径按 #98 改为看留痕）
  *
- * · **在办** = `items` 里 `!closedAt && column === 'building'` 的工作项 —— 是**集合**、可跨多个归类。
- *   必须带 `!closedAt`：结项只写 `closedAt`、`column` 不动（见 `sectionKeyOf`），不排除会把已结项当在办。
+ * · **在办** = `items` 里正式、未结项、不在 `cancel` 列、未搁置、工作项状态不是 done / dropped，
+ *   且**已开始办理**的工作项：列到了 `building`，**或**已有任一留痕（决策 / 里程碑 / 提交 /
+ *   验收 / 评论 / 功能点非空，见 `isInProgress`）。是**集合**、可跨多个归类；
  *   全部由现有字段推导，不新增协议字段、不改主进程。
  * · 每张在办卡的行上带「在办」小标签（唯一的文字状态词）。
  * · 点行本体打开那张卡（`onOpenCard` + 收起弹层）；hover 只有行高亮，没有额外的动作按钮。
@@ -79,7 +83,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { TriangleAlert, CircleAlert, FolderKanban, ChevronDown } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill, MembersPill, usePopClose } from './shell-common'
-import { belongsToSession, useSessionCards } from './use-session-cards'
+import { useSessionCards } from './use-session-cards'
 import { boardApi } from './board-api'
 import type { QueueEntry } from './use-session-cards'
 import type { BoardCard } from '../../../shared/board-protocol'
@@ -103,8 +107,6 @@ const STUCK_GRACE_MS = 5_000
  * 而组内第一分节是「实现中」，看着像组头算错了。
  */
 const SECTION_ORDER: readonly string[] = ['building', 'planned', 'clarified', 'clarify']
-/** 已结项的伪列 key：结项只写 `closedAt`、`column` 不动，所以它不能按 column 分节。 */
-const CLOSED_KEY = 'closed'
 
 interface ReqGroup {
   key: string
@@ -113,14 +115,40 @@ interface ReqGroup {
   items: BoardCard[]
 }
 
-function sectionKeyOf(card: BoardCard): string {
-  return card.closedAt ? CLOSED_KEY : card.column
-}
-
 function sectionRank(key: string): number {
   const i = SECTION_ORDER.indexOf(key)
-  if (i >= 0) return i
-  return key === CLOSED_KEY ? SECTION_ORDER.length + 1 : SECTION_ORDER.length
+  return i >= 0 ? i : SECTION_ORDER.length
+}
+
+/**
+ * 在办：**已开始办理**的工作项（#98 决策候选口径）。全部满足才算：
+ *
+ *   ① 正式卡（`!draft`）、未结项（`!closedAt`）、不是 `cancel` 列、没搁置（`!shelvedAt`）；
+ *   ② 工作项状态不是终态（`childState` 为 `done` / `dropped` 不算）；
+ *   ③ 已开始办理 = 列已到「实现中」（`building`），**或**已有任一留痕
+ *      （`decisions` / `milestones` / `commits` / `verifications` / `comments` / `features` 非空）——
+ *      AI 一开始调研并写下决策 / 留痕，就该进在办，不必等列被推过去。
+ *
+ * 归类容器不算。胶囊「在办 k / 共 n」、组头「在办 k」、行内「在办」标签与默认展开全部走这一个判据。
+ */
+function isInProgress(card: BoardCard): boolean {
+  if (card.cardType === 'category') return false
+  if (card.draft || card.closedAt || card.shelvedAt || card.column === 'cancel') return false
+  const state = card.childState ?? 'pending'
+  if (state === 'done' || state === 'dropped') return false
+  return card.column === 'building' || hasTrace(card)
+}
+
+/** 任一留痕非空：决策 / 里程碑 / 提交 / 验收 / 评论 / 功能点。 */
+function hasTrace(card: BoardCard): boolean {
+  return (
+    (card.decisions?.length ?? 0) > 0 ||
+    (card.milestones?.length ?? 0) > 0 ||
+    (card.commits?.length ?? 0) > 0 ||
+    (card.verifications?.length ?? 0) > 0 ||
+    (card.comments?.length ?? 0) > 0 ||
+    (card.features?.length ?? 0) > 0
+  )
 }
 
 /**
@@ -130,16 +158,6 @@ function sectionRank(key: string): number {
  * 「这个会话在做的需求分属哪些归类」，功能点是工作项自己内部的一层，不在抽屉里展开。
  * 上溯有上限，防手改过的文件造出环把自己挂死。
  */
-/**
- * 在办：**还没结项**、且列就是「实现中」（`building`）的工作项。
- *
- * 带 `!closedAt` 是必须的：结项只写 `closedAt`、`column` 不动（`sectionKeyOf` 同一条），
- * 不排除会把已经交付、但停在实现中列的卡算进在办。
- */
-function isInProgress(card: BoardCard): boolean {
-  return !card.closedAt && card.column === 'building'
-}
-
 function groupKeyOf(card: BoardCard, all: BoardCard[]): string {
   let p = parentOf(card, all)
   if (p && p.cardType !== 'category') p = parentOf(p, all)
@@ -229,11 +247,9 @@ export function RequirementBar({
   }, [mine, sessionId])
 
   /**
-   * 已结项的工作项要单独取一份：**`list()` 不返回结项卡**（它们只在 `listClosed()` 里），
-   * 但抽屉按列分节、最后一节就是「已结项」——不补这一份，组里永远少那几条，
-   * 组头的「已交付/总数」也会与归类详情页对不上。
-   *
-   * 挂载时取一次 + 跟着 `onChanged` 刷新：结项 / 重新打开都会写盘并广播，不必轮询。
+   * 已结项卡单独取一份，**只服务归类组头的「已交付/总数」进度**：
+   * `list()` 不返回结项卡，而组头进度要按归类全部子卡算（含已结项），否则结项一条总数就少一条。
+   * 它们不进 `items`、不进弹层、不进胶囊计数；跟着 `onChanged` 刷新（结项 / 重新打开都会广播）。
    */
   const [closedCards, setClosedCards] = useState<BoardCard[]>([])
   useEffect(() => {
@@ -245,7 +261,7 @@ export function RequirementBar({
           if (alive) setClosedCards(list as BoardCard[])
         })
         .catch(() => {
-          /* 读不到就当没有：已结项那一节少几条，不影响在做的那些。 */
+          /* 读不到就按没有算：进度少计结项子卡，不影响在办计数与弹层内容。 */
         })
     }
     pull()
@@ -257,19 +273,18 @@ export function RequirementBar({
   }, [])
 
   /**
-   * 工作项 = 本会话的关联需求（`mine`：认领 ∪ 来源会话，含草稿）+ 同口径的已结项卡，
-   * 去掉归类卡本身。
+   * 工作项 = 本会话的关联需求（`mine`：认领 ∪ 来源会话，含草稿），去掉归类卡与已结项卡。
    *
    * 归类卡在下面已经是组头，再当一行列出来会出现「组里只有一条，那条就是组自己」。
+   * `!closedAt` 兜底：结项卡不进弹层、也不进胶囊总数（`list()` 本就不返回结项卡）。
    * `cardType` 缺省按工作项算（老数据没有这个字段，真归类一定写了）。
    */
-  const items = useMemo(() => {
-    /* 与 `mine` 同一判据（认领 ∪ 来源会话）：本会话建、后来结项的卡也要留在「已结项」那一节。 */
-    const closedMine = closedCards.filter((c) => belongsToSession(c, sessionId))
-    return [...mine, ...closedMine].filter((c) => c.cardType !== 'category')
-  }, [mine, closedCards, sessionId])
+  const items = useMemo(
+    () => mine.filter((c) => c.cardType !== 'category' && !c.closedAt),
+    [mine]
+  )
 
-  /** 在办（集合）：`items` 里没结项且在实现中的那些。顺序沿用 `items`（只用于计数与查表）。 */
+  /** 在办（集合）：`items` 里符合 `isInProgress` 的那些（列在实现中或有任意留痕）。顺序沿用 `items`（只用于计数与查表）。 */
   const inProgress = useMemo(() => items.filter(isInProgress), [items])
   const inProgressIds = useMemo(() => new Set(inProgress.map((c) => c.id)), [inProgress])
 
@@ -288,7 +303,7 @@ export function RequirementBar({
       byKey.set(key, g)
     }
     for (const g of byKey.values()) {
-      g.items.sort((a, b) => sectionRank(sectionKeyOf(a)) - sectionRank(sectionKeyOf(b)) || a.seq - b.seq)
+      g.items.sort((a, b) => sectionRank(a.column) - sectionRank(b.column) || a.seq - b.seq)
     }
     return [...byKey.values()].sort((a, b) => {
       /* 无归类那组恒在前：它不是归类，混进按卡号排的序列里会被读成一张归类。 */
@@ -296,6 +311,16 @@ export function RequirementBar({
       return (a.cat?.seq ?? 0) - (b.cat?.seq ?? 0)
     })
   }, [items, cards])
+
+  /**
+   * 归类组头的进度：按**该归类全部子卡**算（`cards` 里的活卡 + 上面那份已结项），只服务组头，
+   * 不影响弹层行与胶囊总数。「不属于任何归类」那组没有归类子卡可查，仍按 `g.items` 算。
+   */
+  const progressOf = (g: ReqGroup): { delivered: number; dropped: number; total: number } => {
+    if (!g.cat) return categoryProgress(g.items)
+    const catId = g.cat.id
+    return categoryProgress([...(cards ?? []), ...closedCards].filter((c) => c.parentId === catId))
+  }
 
   /** 最近活动那张所在的组：`k = 0`（一张在办都没有）时回退展开它。 */
   const recentGroupKey = useMemo(() => {
@@ -367,24 +392,21 @@ export function RequirementBar({
   const anyStuck = items.some((c) => stuckOf(c.id))
   const anyPending = items.some((c) => (mineQueue.get(c.id)?.comments ?? 0) > 0)
 
-  /** 节标题：已结项是伪列（结项只写 `closedAt`），其余走列名词条。 */
-  const sectionLabelOf = (card: BoardCard): string =>
-    card.closedAt
-      ? t('cf.board.reqbarClosed')
-      : t(COLUMN_LABEL_KEY[card.column] ?? 'cf.board.col_clarify')
+  /** 列标题：走列名词条，未知列回落到「待澄清」。 */
+  const columnLabelOf = (column: string): string => t(COLUMN_LABEL_KEY[column] ?? 'cf.board.col_clarify')
 
   /** 把一组切成若干节（只留非空的），节序走 `SECTION_ORDER`。 */
   const sectionsOf = (list: BoardCard[]): { key: string; label: string; items: BoardCard[] }[] => {
     const map = new Map<string, BoardCard[]>()
     for (const c of list) {
-      const k = sectionKeyOf(c)
+      const k = c.column
       const arr = map.get(k)
       if (arr) arr.push(c)
       else map.set(k, [c])
     }
     return [...map.entries()]
       .sort(([a], [b]) => sectionRank(a) - sectionRank(b))
-      .map(([key, its]) => ({ key, label: sectionLabelOf(its[0]), items: its }))
+      .map(([key, its]) => ({ key, label: columnLabelOf(key), items: its }))
   }
 
   /**
@@ -480,11 +502,11 @@ export function RequirementBar({
           <div className="cf-members__head">{countText}</div>
           {groups.map((g) => {
             const isOpen = openedGroups.has(g.key)
-            const prog = categoryProgress(g.items)
-            /* 「最紧急列」= 按展示序最靠前的那一节（组里只剩已结项时就是「已结项」）。 */
-            const urgent = [...g.items].sort(
-              (a, b) => sectionRank(sectionKeyOf(a)) - sectionRank(sectionKeyOf(b))
-            )[0]
+            const prog = progressOf(g)
+            /** 组内在办数：判据就是同一个 `isInProgress`（与胶囊 `/ 在办` 同口径）。 */
+            const inProgN = g.items.filter(isInProgress).length
+            /* 「最紧急列」= 按展示序最靠前的那一节。 */
+            const urgent = [...g.items].sort((a, b) => sectionRank(a.column) - sectionRank(b.column))[0]
             return (
               <section key={g.key} className={`reqbar__grp${isOpen ? ' is-open' : ''}`}>
                 <button
@@ -503,11 +525,17 @@ export function RequirementBar({
                     {g.cat ? `#${g.cat.seq} ${g.cat.title}` : t('cf.board.reqbarUngrouped')}
                   </span>
                   <span className="reqbar__grpmeta">
-                    {fill(t('cf.board.reqbarGroupMeta'), {
-                      done: String(prog.delivered),
-                      total: String(prog.total),
-                      col: urgent ? sectionLabelOf(urgent) : ''
-                    })}
+                    {inProgN > 0
+                      ? fill(t('cf.board.reqbarGroupMetaInProgress'), {
+                          done: String(prog.delivered),
+                          total: String(prog.total),
+                          k: String(inProgN)
+                        })
+                      : fill(t('cf.board.reqbarGroupMeta'), {
+                          done: String(prog.delivered),
+                          total: String(prog.total),
+                          col: urgent ? columnLabelOf(urgent.column) : ''
+                        })}
                   </span>
                 </button>
                 {isOpen && (

@@ -15,14 +15,15 @@
  *    为什么不扩到「同 sha 前缀」或「同 author + 同时间窗口」：扩了会误并**真实的不同提交**
  *    （连续两次提交在同一分钟内、同一作者，是很常见的情况）。宁可偶尔留一条死链让人手动删，
  *    不可自动合并真实提交。替换规则防不住「手动 amend 时顺便改了 message」——这是已知边界。
- * 4. **带 `[skip-board]` → 解析为空 → 根本不挂**：显式豁免就该整体不走 capture。
+ * 4. **`[skip-board]` 不是特殊标记**：它只是普通文本，中文侧带 `Deva-1` 就照常挂到那张卡；
+ *    没有卡号的提交才不挂（`parseCardSeqs` 返回 `[]`）。
  * 5. **卡不存在 / 已结项 → 返回原因，不静默吞**。
  *
  * ## 反向验证（`--break`）
  *
  * 把 `board-commit-capture.ts` 的源文本做两处破坏后重新打包跑到同一批断言上：
  *  - 删掉「换 sha 时删旧条目」那行 → 第 2 条必须变红；
- *  - 把 `parseCardSeqs` 换成不认识豁免、且只认旧写法的朴素正则 → 第 4 条必须变红。
+ *  - 把 `parseCardSeqs` 换成只认旧写法 `#N` 的朴素正则 → 第 4 条必须变红（它认不出 `Deva-N`）。
  * 若破坏后仍全绿，说明这套判据量不到缺陷（假绿），判据自己会报错。
  *
  * 用法：
@@ -168,9 +169,17 @@ function runScenarios(cap) {
   cap({ message: 'feat: 做完了并追加一句 Deva-1 / done v2', sha: 'c'.repeat(40) })
   assert('改 message 换 sha → 不替换（并存两条，已知边界）', (cardOf('c1').commits || []).length === 2, String((cardOf('c1').commits || []).length))
 
-  /* 4. [skip-board] + 有卡号 → 解析为空，根本不挂。 */
+  /* 4. `[skip-board]` 不再是豁免标记：它只是普通文本，中文侧带 Deva-1 就照常挂到 c1。 */
   const r4 = cap({ message: 'feat: 加了东西 Deva-1 [skip-board]', sha: 'd'.repeat(40) })
-  assert('[skip-board] 提交 → 解析为空、不挂', r4.length === 0, JSON.stringify(r4))
+  assert(
+    '[skip-board] 不再是特殊标记：带 Deva-1 照常挂',
+    r4.length === 1 && r4[0].ok === true && r4[0].seq === 1,
+    JSON.stringify(r4)
+  )
+
+  /* 4b. 没有卡号的提交（feat 也行）→ 解析为空、不挂。 */
+  const r4b = cap({ message: 'feat: 没有卡号 / no card', sha: '3'.repeat(40) })
+  assert('无卡号提交 → 解析为空、不挂', r4b.length === 0, JSON.stringify(r4b))
 
   /* 5. 卡不存在 → not-found（不静默）。 */
   const r5 = cap({ message: 'feat: 不存在 Deva-99 / x', sha: 'e'.repeat(40) })

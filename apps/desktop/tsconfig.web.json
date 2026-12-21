@@ -6,9 +6,7 @@
     "src/preload/*.d.ts",
     "src/shared/**/*",
     "src/mobile/**/*",
-    "src/mobile/**/*",
-    "src/mobile/**/*",
-    "src/mobile/**/*"
+    "src/mobile-plus/**/*"
   ],
   "compilerOptions": {
     "composite": true,

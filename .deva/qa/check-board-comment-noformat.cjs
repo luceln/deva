@@ -251,8 +251,8 @@ async function main() {
   if (!chrome) throw new Error('找不到本机 Chrome（可用 CHROME_PATH 指定）')
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
   const dir = await build()
-  /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
-  const browser = await launchQaBrowser(puppeteer, { label: 'check-board-comment-noformat', executablePath: chrome, headless: false, args: ['--no-sandbox', '--disable-gpu'] })
+  /* 默认无头（见 lib/qa-browser.cjs）：只断言 DOM / 几何，无头下结论一致。 */
+  const browser = await launchQaBrowser(puppeteer, { label: 'check-board-comment-noformat', executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] })
   let pass = 0
   const fails = []
   const chk = (c, label, d) => {

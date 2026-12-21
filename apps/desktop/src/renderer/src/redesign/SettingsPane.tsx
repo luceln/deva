@@ -27,6 +27,7 @@ import { ImportPane } from './ImportPane'
 import { BackupPane } from './BackupPane'
 import { WorktreePane } from './WorktreePane'
 import { BoardSettingsPanel } from './BoardSettings'
+import { AntiHandrollSetting } from './AntiHandrollSetting'
 import devaIcon from '../../../../build/icon.svg'
 import type { McpKV, McpServer, McpStatus, Persona, Skill } from '../mock/extensions'
 import { Markdown } from '../features/chat/Markdown'
@@ -39,7 +40,6 @@ import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { useTheme } from '../theme/ThemeContext'
 import { readChatFontSize, saveChatFontSize, type ChatFontSize } from '../theme/chatFontSize'
 import { ModelSettings } from '../features/settings/ModelSettings'
-import { ItemsModelSetting } from './ItemsModelSetting'
 import { clipName, IS_MAC, AvatarStack, Segmented, Toggle } from './shell-common'
 
 /* ============================ 系统设置（Part H） ============================ */
@@ -105,15 +105,15 @@ export function Settings({ initial, onClose }: { initial?: SettingsInit; onClose
           </nav>
           <div className="cf-pane">
             {section === 'general' && <GeneralPane />}
-            {section === 'models' && (
+            {section === 'models' && <ModelSettings />}
+            {section === 'extensions' && <ExtensionsPane initialOpen={extTarget} />}
+            {section === 'board' && (
               <>
-                {/* 「最近事项使用的模型」：`items.modelRef`，不属于 `models` 段（见 ItemsModelSetting）。 */}
-                <ItemsModelSetting />
-                <ModelSettings />
+                <BoardSettingsPanel />
+                {/* 质量护栏档位（#100）：与看板偏好同属「看板」分区，单独一块 `.cf-set`。 */}
+                <AntiHandrollSetting />
               </>
             )}
-            {section === 'extensions' && <ExtensionsPane initialOpen={extTarget} />}
-            {section === 'board' && <BoardSettingsPanel />}
             {section === 'worktrees' && <WorktreePane />}
             {section === 'import' && <ImportPane />}
             {section === 'backup' && <BackupPane />}

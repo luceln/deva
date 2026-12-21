@@ -84,7 +84,9 @@ const mkCard = (o) => ({
   /* #51 推进门：进 planned / building 要有 confirmed 决策。需要验缺口时用 o.decisions 覆盖。 */
   decisions: o.decisions ?? [
     { id: 'd-qa', conclusion: '方案已确认', reason: '判据夹具', scope: 'qa', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: 1700000000000 }
-  ]
+  ],
+  /* #100：`acceptance` 可选，不传就没有该键（老卡形状）。 */
+  ...(o.acceptance !== undefined ? { acceptance: o.acceptance } : {})
 })
 
 function writeHome(cards, settings) {
@@ -159,7 +161,7 @@ async function runScenario(scen) {
 
   if (scen === 'desc-timing') {
     /*
-     * 描述里必须有**推列时机**，不能只有「往前只能推一格」这条约束。
+     * 描述里必须有**推列时机**，不能只剩「往前要过证据门」这类约束。
      *
      * 只有约束时的真实后果（用户 #34 复验原话）：「怎么做完才开始给我推，搞得现在要连续点。」
      * 模型把列推进攒到全部做完才补，一格一张卡 → 用户被连着确认三次，而那些确认都在事情
@@ -171,8 +173,12 @@ async function runScenario(scen) {
      */
     const usage = T.toolUsage('board_move') || ''
     eq('D1 「动手写代码之前就推 building」在两处都写了（工具描述 + BOARD_GUIDE）', (usage.match(/动手写代码之前/g) || []).length, 2)
-    eq('D2 说清攒着补推的后果：用户被连续确认好几次', usage.includes('连续确认'), true)
-    eq('D3 「往前只能推一格」这条约束没被这次改动碰掉', usage.includes('往前只能推一格'), true)
+    eq('D2 说清攒着补推的后果：确认门在事后就失去意义', usage.includes('确认门是动手之前拦一下'), true)
+    eq(
+      'D3 口径已改为「证据齐可一次跨多格」，旧的「往前只能推一格」不再出现',
+      usage.includes('可以一次推多格') && !usage.includes('往前只能推一格'),
+      true
+    )
     return
   }
 
@@ -185,7 +191,8 @@ async function runScenario(scen) {
      * detail 用换列给的 reason、回执点明「别再重复调 board_milestone」、回退不写。
      */
     writeHome(
-      [mkCard({ id: 'c1', seq: 1, column: 'clarify' })],
+      /* #100：推进到「实现中」要 `acceptance` 非空（standard 档），这份夹具是为了测里程碑，先给上。 */
+      [mkCard({ id: 'c1', seq: 1, column: 'clarify', acceptance: ['正常：推进到实现中'] })],
       { qualityGates: { clarified: false, planned: false, building: false } }
     )
     const r1 = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'clarified', reason: '边界口径与用户对齐' }, ctx)

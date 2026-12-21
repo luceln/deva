@@ -7,9 +7,8 @@ import {
   X,
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
-import { useToast } from '../../components/ToastProvider'
-import { type ChatBlock, useChatActions } from '../../store/chat'
-import { PendingDetailToggle, reqErrorKey } from './req-cards-shared'
+import type { ChatBlock } from '../../store/chat'
+import { PendingDetailToggle, reqTerminalStatus, useReqResolve } from './req-cards-shared'
 
 /* ─────────────────────── D. 决策候选确认卡 ─────────────────────── */
 
@@ -24,15 +23,11 @@ export function ReqDecisionCard({
   block: Extract<ChatBlock, { kind: 'reqdecision' }>
 }): React.JSX.Element {
   const { t } = useI18n()
-  const toast = useToast()
-  const { resolveReq } = useChatActions()
+  const { busy, err, resolve } = useReqResolve(block.id)
   /** 终态由 `block.status` 派生（后端回执 / 重开重建都在那里），见 B 卡同处注释。 */
-  const status: 'pending' | 'accepted' | 'rejected' =
-    block.status === 'accepted' ? 'accepted' : block.status === 'rejected' ? 'rejected' : 'pending'
+  const status = reqTerminalStatus(block.status)
   const [editing, setEditing] = useState(false)
   const [conclusion, setConclusion] = useState(block.conclusion)
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
   /**
    * 驳回理由框：**驳回不再一步执行**。
    *
@@ -49,9 +44,6 @@ export function ReqDecisionCard({
    *  `replace` 只在「这条候选带 replaces」时有意义：`true`/省略＝确认并让旧结论失效（确认取代），
    *  `false`＝只采纳新的、旧的原样留着（`ChatResolveReqPayload.replace`，主进程据此跳过第二笔写）。 */
   const decide = async (decision: 'accept' | 'reject', replace?: boolean): Promise<void> => {
-    if (busy) return
-    setBusy(true)
-    setErr(null)
     const reason = rejectReason.trim()
     /*
      * 驳回 → 带理由（`rejectReason`）；入库 → 带用户改过的结论（`conclusion`）+ 可选的 `replace`。
@@ -71,21 +63,13 @@ export function ReqDecisionCard({
       if (replace !== undefined) p.replace = replace
       payload = Object.keys(p).length > 0 ? p : undefined
     }
-    const res = await resolveReq(block.id, decision, payload)
-    setBusy(false)
-    if (res.ok) {
-      /* 驳回**不弹**「已入库为这张卡的决策」：被驳回的候选不会成为这张卡的决策，弹它是与操作相反的成功提示。
-         驳回后的终态卡本身已经显示 `cf.board.decisionRejected`（「已驳回，已记入决策区」），再叠一条是重复。
-         与 F 卡「先不动」同口径：只在采纳这一条正向路径上报成功。 */
-      if (decision === 'accept') {
-        toast.show({ variant: 'success', message: t('cf.board.decisionDone') })
-      }
-      return
-    }
-    /* 失败保持可点（`stale` = 那条候选被人删了 / `write-failed` = 没写进去）。 */
-    const msg = res.message || t(reqErrorKey(res.error))
-    setErr(msg)
-    toast.show({ variant: 'error', message: msg })
+    /* 驳回**不弹**「已入库为这张卡的决策」：被驳回的候选不会成为这张卡的决策，弹它是与操作相反的成功提示。
+       驳回后的终态卡本身已经显示 `cf.board.decisionRejected`（「已驳回，已记入决策区」），再叠一条是重复。
+       与 F 卡「先不动」同口径：只在采纳这一条正向路径上报成功。 */
+    await resolve(decision, {
+      payload,
+      successMessage: decision === 'accept' ? t('cf.board.decisionDone') : undefined
+    })
   }
 
   if (status === 'rejected') {

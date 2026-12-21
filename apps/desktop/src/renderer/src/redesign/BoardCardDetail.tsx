@@ -63,6 +63,7 @@ import { BoardTestCommand } from './BoardTestCommand'
 import { BoardCardTabList, BoardCardTabPanel, type BoardCardTab } from './BoardCardTabs'
 import { BoardCategoryDetail } from './BoardCategoryDetail'
 import { BoardCardFeatures } from './BoardCardFeatures'
+import { BoardCardAcceptance } from './BoardCardAcceptance'
 import { BoardCloseoutPanel } from './BoardCloseoutPanel'
 import { BoardCommentThread } from './BoardCommentThread'
 import { ClaimSessionDialog } from './ClaimSessionDialog'
@@ -1214,6 +1215,8 @@ export function BoardCardDetail({
                   只读——不放编辑 / 运行 / 记结果入口，理由见 BoardTestCommand.tsx 文件头。 */}
               <BoardTestCommand cardId={card.id} testCommand={card.testCommand} testCheck={card.testCheck} />
               <BoardCardFeatures features={card.features ?? []} onWrite={(a) => onFeatureWrite(card.id, a)} readOnly={readOnly} />
+              {/* #100 验收标准只读区：与「验收」页签的 verifications 证据分开；老卡没有就不渲染。 */}
+              <BoardCardAcceptance card={card} />
               {kids.length > 0 && renderKids()}
             </div>
           </div>

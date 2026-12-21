@@ -214,15 +214,12 @@ async function main() {
   const puppeteer = require(path.join(REPO, 'node_modules/puppeteer'))
   const dir = await build()
   const url = 'file://' + path.join(dir, 'index.html').split(path.sep).join('/')
-  /* 默认 headful 但窗口离屏（只挪坐标、不动布局度量），不再弹到桌面；要无头时置 QA_HEADLESS=1。 */
+  /* 默认无头（见 lib/qa-browser.cjs）：它去掉了 puppeteer 无头的 `--hide-scrollbars`，原生滚动条
+     在无头下照常占宽（实测 15px / 本仓 `::-webkit-scrollbar` 8px，与真机 Electron 一致），
+     所以「原生条占宽 0」这条判据与 `--break` 反向在无头下照样成立。 */
   const browser = await launchQaBrowser(puppeteer, {
     label: 'shoot-board-col-width',
     executablePath: chrome,
-    /* **必须 headful**：headless 的 Chromium 一律用覆盖式滚动条（`offsetWidth - clientWidth` 恒为 0），
-       试过 `OverlayScrollbar` / `FluentOverlayScrollbar` 等 7 组 flag 都改不掉。那样「原生条占宽 0」
-       这条判据会白给，`--break` 反向验证也量不出变化——整套等于假绿。
-       headful 下原生条约占 8~15px（本仓全局 `::-webkit-scrollbar` 定 8px），与真机 Electron 一致。 */
-    headless: false,
     args: ['--no-sandbox', '--disable-gpu']
   })
   let pass = 0
@@ -331,7 +328,7 @@ async function main() {
       chk(dDrag.cols[0].scrollTop > 0, '拖滑块能滚动', `scrollTop=${dDrag.cols[0].scrollTop}`)
 
       /* 键盘：滚动层有 `tabIndex=0`，焦点给它之后靠原生键盘滚动（不另写 keydown 处理）。
-         必须 headful 才量得出来：headless 里同一个 `tabindex=0` 的滚动 div 方向键 / PageDown 恒为 0。 */
+         无头下也量得出（实测方向键 scrollTop=40）。 */
       await page.evaluate(() => {
         document.querySelector('.bd__colbody__scroller').scrollTop = 0
       })
@@ -349,9 +346,17 @@ async function main() {
         return { x: c.left + c.width / 2, y: c.top + c.height / 2 }
       })
       await page.mouse.move(colBox.x, colBox.y)
+      /* 无头下 `move` 与 `wheel` 之间不给一帧，滚轮事件偶尔落在还没切换的命中目标上（scrollTop 恒 0）：
+         先让指针停一帧再滚；仍为 0 就重试一次（实测 5 跑里 1 次抖，补上后 3/3 稳）。 */
+      await new Promise((r) => setTimeout(r, 80))
       await page.mouse.wheel({ deltaY: 200 })
       await new Promise((r) => setTimeout(r, 250))
-      const dWheel = await page.evaluate(measureSrc)
+      let dWheel = await page.evaluate(measureSrc)
+      if (dWheel.cols[0].scrollTop === 0) {
+        await page.mouse.wheel({ deltaY: 200 })
+        await new Promise((r) => setTimeout(r, 300))
+        dWheel = await page.evaluate(measureSrc)
+      }
       chk(dWheel.cols[0].scrollTop > 0, '滚轮能滚', `scrollTop=${dWheel.cols[0].scrollTop}`)
 
       /* ③ 左右留白量值图：把量到的两个数直接写在列体上，图能自查。

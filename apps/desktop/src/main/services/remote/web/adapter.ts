@@ -11,20 +11,28 @@ import {
   type WebServerFrame,
   type WebSession
 } from '../../../../shared/remote-web'
+import { PLUS_PROTOCOL_VERSION } from '../../../../shared/remote-web-plus'
 import { getChatRuntime } from '../../chat'
 import { onChatEvent, onReadChanged, onSessionsChanged, onStepSaved, type ChatEventPayload } from '../../chat-bus'
+import { onConfigChanged, onConfigWritten } from '../../config'
 import { markRead, readAtOf } from '../../read-sync'
 import { loadDisplay } from '../../chat-display'
 import { getSession, listSessions, type ChatSessionMeta } from '../../chat-store'
+import { onBoardChanged } from '../../board-store'
 import { resolveDefaultEffort, resolveDefaultModel, resolveModelRefOrNull } from '../../model-resolve'
 import { getPersona } from '../../personas'
 import { listTasks, onTasksChanged } from '../../tasks'
 import { RETRY_TEXT, TOOL_HINTS, createSessionFor, removePairedUser, runningTurnOf, sessionWaiting } from '../hub'
 import type { AdapterHost, ChannelId, ChatAddress, MessageHandle, NoticeView, PromptView, RemoteAdapter } from '../types'
+import { BoardFeed } from './board'
+import { handlePlusAct } from './board-act'
 import type { Conn, ConnHandlers, ConnSink } from './conn'
 import { createDevice, forgetDeviceKey, getDevice, issueTicket, listDevices, patchDevice } from './devices'
 import { sendAttachmentImage, sendDelivered, takeUploads, uploadBegin, uploadCancel, uploadChunk, uploadEnd } from './files'
+import { MembersFeed, handleMemberSession, memberLiveFrame, memberStateChanged } from './members'
+import { ModelsFeed, handlePlusModelsAct, modelsChangedByKeys } from './models'
 import { sendPush, vapidOf, type PushMessage } from './push'
+import { RequestsFeed, handlePlusReqFrame, requestChanged } from './requests'
 import { taskAction, taskList } from './tasks'
 import {
   lastUserMessageId,
@@ -106,6 +114,11 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private seq = 0
   /** 从手机发起的回合（对话 id）：结束时一定推送，不管电脑前有没有人。 */
   private fromPhone = new Set<string>()
+  /** plus 扩展：看板 / 成员 / 待确认请求只读下发的状态机（rev、基线与去抖都在各自的 Feed 里）。 */
+  private readonly boardFeed = new BoardFeed(() => this.feedBroadcast())
+  private readonly membersFeed = new MembersFeed(() => this.feedBroadcast())
+  private readonly requestsFeed = new RequestsFeed(() => this.feedBroadcast())
+  private readonly modelsFeed = new ModelsFeed(() => this.feedBroadcast())
 
   constructor(
     readonly id: ChannelId,
@@ -116,12 +129,36 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.host = host
     this.stopped = false
     this.unsubscribe.push(
-      onChatEvent((p) => this.onEvent(p)),
-      onSessionsChanged(() => this.scheduleList()),
+      onChatEvent((p) => {
+        this.onEvent(p)
+        // 成员开始 / 结束一轮、停下等用户处理：去抖后只推变了的那几位成员。
+        if (memberStateChanged(p.event.type)) this.membersFeed.schedule()
+        // 新铸出的需求卡 / 需求卡已决议：去抖后只推变了的那几条待确认请求。
+        if (requestChanged(p.event)) this.requestsFeed.schedule()
+      }),
+      onSessionsChanged(() => {
+        this.scheduleList()
+        // 成员名单 / 任务 / 最近交差 / 主对话标题都在会话索引里：一并看成员变没变。
+        this.membersFeed.schedule()
+        // 会话被删 / 标题变了：待确认请求跟着重算（删会话会带走它的请求）。
+        this.requestsFeed.schedule()
+      }),
       onStepSaved((sid) => this.onStepSaved(sid)),
       // 在电脑或手机上看过了：手机的未读红点跟着变。
       onReadChanged((c) => this.pushSession(c.sessionId)),
-      onTasksChanged(() => this.scheduleList())
+      onTasksChanged(() => this.scheduleList()),
+      // 看板变了（任何写入口落盘都会走 emitChanged）：去抖后只把变化的卡推给手机。
+      // 待确认请求也跟着重算：C 草稿卡是否待确认以卡本身的 draft 为准（看板上转正后要收掉）。
+      onBoardChanged(() => {
+        this.boardFeed.schedule()
+        this.requestsFeed.schedule()
+      }),
+      // 配置被外部改动 / 本进程写盘（电脑端改模型、手机端写操作）与密钥库变化：去抖后只推变了的服务商。
+      // 两条都只 schedule（只读不写），不会与渲染层的 config:set 回写形成循环。
+      onConfigChanged((p) => {
+        if (modelsChangedByKeys(p.keys)) this.modelsFeed.schedule()
+      }),
+      onConfigWritten(() => this.modelsFeed.schedule())
     )
   }
 
@@ -132,6 +169,10 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.pushTimers.clear()
     if (this.listTimer) clearTimeout(this.listTimer)
     this.listTimer = null
+    this.boardFeed.stop()
+    this.membersFeed.stop()
+    this.requestsFeed.stop()
+    this.modelsFeed.stop()
     for (const c of [...this.conns]) c.close()
     this.conns.clear()
   }
@@ -179,9 +220,24 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     switch (f.t) {
       case 'refresh':
         conn.send({ t: 'sessions', list: this.sessionList() })
-        conn.send({ t: 'personas', list: personaList() })
-        conn.send({ t: 'tasks', list: taskList() })
+        await this.pushPlusSnapshot(conn)
         return
+      case 'plus_board':
+        return this.boardFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
+      case 'plus_models':
+        return this.modelsFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
+      case 'plus_models_act':
+        return handlePlusModelsAct((f) => conn.send(f), f.rid, f.act)
+      case 'plus_act':
+        return handlePlusAct((f) => conn.send(f), f.rid, f.act)
+      case 'plus_member_session':
+        handleMemberSession(conn, f.memberId, f.before, f.limit)
+        // 成员会话刚载入内存：它的待确认请求这才进得了快照 / 增量（见 requests.ts 文件头）。
+        this.requestsFeed.schedule()
+        return
+      case 'plus_resolve_req':
+      case 'plus_closeout_launch':
+        return handlePlusReqFrame((f) => conn.send(f), f)
       case 'history':
         return this.history(conn, f.sid, f.before, f.limit)
       case 'send':
@@ -275,9 +331,25 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       prompts: [...this.prompts.values()].filter((p) => p.view.state === 'open'),
       vapid: vapid?.pub ?? null
     })
+    // 角色 / 任务 / 能力声明 + plus 扩展的四个只读快照（顺序见 pushPlusSnapshot）。
+    await this.pushPlusSnapshot(conn)
+  }
+
+  /**
+   * 角色 / 任务 / 能力声明 + plus 扩展的四个只读快照（看板、成员、待确认请求、模型设置）。
+   * hello 与 refresh 共用这一份，顺序固定：先声明能力再发快照；模型设置快照要读密钥有无（异步），
+   * 放最后并 await，免得后续增量抢在快照前面到。
+   */
+  private async pushPlusSnapshot(conn: Conn): Promise<void> {
     // 角色带头像图片，体积可能不小：单独一帧，免得首帧太大。
     conn.send({ t: 'personas', list: personaList() })
     conn.send({ t: 'tasks', list: taskList() })
+    // plus 扩展（可选帧）：先声明能力，再给看板、成员与待确认请求的只读快照。旧手机忽略这些帧。
+    conn.send(this.capsFrame())
+    this.boardFeed.snapshotTo((f) => conn.send(f))
+    this.membersFeed.snapshotTo((f) => conn.send(f))
+    this.requestsFeed.snapshotTo((f) => conn.send(f))
+    await this.modelsFeed.snapshotTo((f) => conn.send(f))
   }
 
   // ───────── 列表与历史 ─────────
@@ -356,6 +428,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     if (typeof sid !== 'string' || !getSession(sid))
       return conn.send({ t: 'err', code: 'gone', message: '这个对话不存在或已被删除。' })
     const all = loadDisplay(sid)
+    // 刚载入内存的会话可能带着待确认请求（hello 时还没在缓存里的）：去抖后补进增量。
+    this.requestsFeed.schedule()
     const n = typeof limit === 'number' && limit > 0 ? Math.min(limit, 200) : HISTORY_PAGE
     const older = typeof before === 'number' && before >= 0
     if (!older) conn.viewing = sid
@@ -368,6 +442,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   /**
    * 进行中这一轮有了新内容（用户消息已落进记录、又写完一段、插入的消息已送达、交付了文件）：把这一轮（从它的
    * 用户消息起）直接推给正看着这个对话的手机，不让手机收到通知再来拉一趟。
+   * 成员会话走 plus 的成员帧（同形、同用 WebMessage）：原版 history 帧只认主对话。
    */
   private pushTurn(sid: string): void {
     const to = [...this.conns].filter((c) => c.device && c.viewing === sid)
@@ -375,7 +450,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     const all = loadDisplay(sid)
     const start = turnStartIndex(all)
     const messages = toWebRange(all, start, all.length, getChatRuntime()?.isBusy(sid) ?? false, sid)
-    const frame: WebServerFrame = { t: 'history', sid, messages, start, end: all.length, total: all.length, live: true }
+    const frame: WebServerFrame = getSession(sid)?.parentId
+      ? memberLiveFrame(sid, messages, start, all.length)
+      : { t: 'history', sid, messages, start, end: all.length, total: all.length, live: true }
     for (const c of to) c.send(frame)
   }
 
@@ -639,7 +716,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         this.pushedAt.set(sid, Date.now())
         const m = listSessions().find((s) => s.id === sid)
         const { hidden, owned } = this.taskIndex()
-        if (!m || !this.visible(m)) return this.broadcast({ t: 'session_gone', sid })
+        if (!m) return this.broadcast({ t: 'session_gone', sid })
+        // 成员会话不进原版对话列表（由 plus 成员帧下发）：它变了不发 session_gone，免得手机当成这个对话没了。
+        if (!this.visible(m)) return
         this.broadcast({ t: 'session', s: this.sessionView(m, owned.get(m.id), undefined, hidden.has(m.id)) })
       }, wait)
     )
@@ -655,6 +734,18 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       // 任务的状态、所在对话的标题、任务对话在不在都会跟着变：一并重发（很小）。
       this.broadcast({ t: 'tasks', list: taskList() })
     }, 300)
+  }
+
+  // ───────── plus 扩展：看板只读 + 写操作 ─────────
+
+  private capsFrame(): WebServerFrame {
+    return { t: 'plus_caps', v: PLUS_PROTOCOL_VERSION, features: ['board', 'board-write', 'members', 'requests', 'models'] }
+  }
+
+  /** plus 的只读下发（看板 / 成员 / 待确认请求）用的发送器：一条已认证连接都没有时返回 null（feed 不发、也不动基线）。 */
+  private feedBroadcast(): ((f: WebServerFrame) => void) | null {
+    if (![...this.conns].some((c) => c.device)) return null
+    return (f) => this.broadcast(f)
   }
 
   private broadcast(frame: WebServerFrame): void {

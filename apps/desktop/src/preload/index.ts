@@ -1621,15 +1621,28 @@ const api = {
    * 单独一个 `items:` 命名空间，不塞进 `board` 或 `chat`：它跨这两个域取数（会话清单 + 看板卡），
    * 挂在任何一边都会让那一边的语义变糊。
    *
-   * 没有 `onChanged`：这条通道只读、主进程不广播，何时重取由界面自己定（切回总览、回合结束时、
-   * `summary === 'pending'` 时轮询到生成完）。
+   * 「变了」由主进程推 `items:overview-changed`（无载荷，见 `onChanged`）：AI 一句话在后台生成，
+   * 每个指纹完成（成功或失败）都会推一次，界面据此重取 `overview()` 即可拿到 `ok` / `unavailable`，
+   * 不必轮询、也不必重开面板（#118）。
    */
   items: {
     /**
      * 一次拿到：最近 7 天有活动的事项（一条事项 = 一句话 + 状态位 + 关联卡与会话），
      * 状态位与天数已由主进程算好。首次取数时 AI 一句话还没生成 → `summary: 'pending'`。
      */
-    overview: (): Promise<SentenceOverview> => ipcRenderer.invoke('items:overview')
+    overview: (): Promise<SentenceOverview> => ipcRenderer.invoke('items:overview'),
+    /**
+     * 订阅**一句话生成完成**（`items:overview-changed`，无载荷）。
+     *
+     * 主进程在后台生成 AI 一句话（`items-summarize.ts` 的 `attachSentences` 先回 `pending`），
+     * 每个指纹生成完（成功、判空、失败都算）推一次；界面收到后重取 `overview()` 即可。
+     * 返回取消订阅函数。
+     */
+    onChanged: (cb: () => void): (() => void) => {
+      const listener = (): void => cb()
+      ipcRenderer.on('items:overview-changed', listener)
+      return () => ipcRenderer.removeListener('items:overview-changed', listener)
+    }
   },
   /**
    * 系统剪贴板纯文本读写（走主进程原生 clipboard）。

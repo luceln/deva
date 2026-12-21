@@ -18,6 +18,7 @@
 | [待确认区统一停靠输入框上方](implemented/2026-12-13-pending-dock-above-composer.md) | 待确认卡（C/D/F/G）统一搬输入框上方停靠区、一个高度预算；矮屏 620 进 / 660 出自动收成一行、手动展开后保持；G 结项卡不再浮动，`displayOf` 不搬块 | `PendingDock.tsx`、`use-pending-dock-narrow.ts`、`redesign.css`、`chat-display.ts`；`check-closeout-display.cjs` 第 4 节 + `break-closeout-norefloat.cjs` |
 | [评论分待处理与记录型](implemented/2026-12-17-comment-blocking-vs-record.md) | 门禁只数未解决的**待处理**一级评论，`resolved` 回归讨论闭环；AI 写的评论恒记录型（可关自己的）、只能由人升级；唤醒队列只收待处理一级，人回复时入队那条一级；界面切换只在未解决非系统留痕评论上出现 | `shared/board-protocol.ts` 的 `isBlockingComment`、`board-gates.ts`、`board-comment.ts` 的 `setCommentBlocking`、`board-comments-queue.ts`、`check-board-comment-blocking.cjs`（105 断言 / 18 注入） |
 | [会话侧最近事项总览](implemented/2026-12-13-session-items-overview.md) | 侧栏整列替换（`archiveView` 同构）、零布局改动；第一步只做 `items:overview` 只读聚合（不用 `listCards`，用 `allCards`+`listClosed`，阈值只 `STALE_DAYS`）；矮屏完成组 20vh、折叠「… N 条」 | `items-overview.ts`、`shared/items-overview.ts`、`ItemsOverviewPane.tsx`、`use-items-overview.ts`、`Rail.tsx` |
+| [提交卡号可选、取消 `[skip-board]` 标记](implemented/2026-12-18-commit-card-optional.md) | 提交无卡号时就不写号，不另造豁免标记；卡号只用于按号自动挂卡 | `AGENTS.md`、`board-commit-parse.ts`、`.deva/qa/check-commit-capture.cjs` |
 
 ## rejected —— 讨论过，决定不做（别再重提）
 
@@ -37,6 +38,9 @@
 | [最近事项一句话化（阶段 A + 模型配置）](proposed/2026-12-17-items-sentence-overview-phase-a.md) | 部分取代 [会话侧最近事项总览](implemented/2026-12-13-session-items-overview.md) 的三组口径：事项一句话 + 状态位 + 可展开关联卡/会话；阶段 A 只出渲染层 + mock；新增 `config.json` 的 `items.modelRef`（未设 = 默认激活模型）；**模型调用复用原版 `compaction.summarize`（只加一行 export），不另造抽象** | 待用户拍板：4 个待拍板点未逐条答复；阶段 A 界面未出 |
 | [二开重复实现盘点 + 旧模型调用收口](proposed/2026-12-17-dedup-reuse-upstream.md) | 只读盘点：A 表列二开重复实现原版能力（列名 i18n 双套、mock 门禁副本、空模型壳等）；B 表列 5 处 `streamChat`/`askMemoryModel` 的归属与处置——**二开自写模型调用仅 `board-closeout-memory.ts:272` 一处**，3 处原本就是上游原版（`git.ts`/`compaction.ts`/`memory-consolidate.ts`）不迁；补充 phase-a 第 7 节，不取代 | 待拍板：A4/A9/A2 是否做；`board-closeout-memory` A 路要不要迁（单卡） |
 | [最近事项去重与合并业界调研](proposed/2026-12-17-items-dedup-industry.md) | 调研 GitHub / Linear / GitLab / Notion / Slack / Jira / Asana / ClickUp / incident.io / Android / GetStream 对「同一对象多处出现」的处理；结论：**按对象身份（`card:<id>` / `session:<id>`）在主进程合并，状态取最紧急（固定优先级），原因与引用全保留可展开，摘要按合并后的事实生成，不做语义合并**；补充 phase-a 的 `dup` 情景，不取代 | 待用户拍板去重规则；阶段 B 主进程实现 |
+| [需求交付闭环：上下文、质量护栏与反馈（统一方案）](proposed/2026-12-20-unified-delivery-loop.md) | 把 #100 反手搓质量护栏、知识平台（#106）与淘天文章的四层架构合成一条闭环：L1 上下文输入 → L2 流程编排 → L3 工具执行（工具调用前拦截、结构化输出校验、就绪定义、生成—评审循环、独立验收、人工审批门）→ L4 反馈学习；上下文简报 / 确认点 / 留痕 / 验收账 / 遥测日志各只留一份；列清文章里 Deva 不采纳或不适用项（TDD、git hook、独立环境、发布观察）；拆成六张卡与一期顺序；全文用中文业界概念 | 待用户拍板 5 条默认值；#107–#110 已转正式卡 |
+| [应用内嵌知识模块：需求入口三路检索 + 存量知识](proposed/2026-12-20-knowledge-platform.md) | Deva 内置模块（与看板同级）：需求入口固定触发本地/存量/网络三路检索，出短 brief + 指针 + 缺口；存量知识带来源、验证状态、复审日、取代链，写入需人确认；不动记忆系统、不建符号索引、不改主循环每轮注入、网络检索走 anysearch 的 `site:` 限定源 | 草稿卡 #106 待确认；6 条待拍板默认值未答复 |
+| [把反手搓从文档变成工具层门禁（#100 重写方案）](proposed/2026-12-20-anti-handroll-gates.md) | 旧方案靠提示词注入被手机端骨架证伪；改为工具层四道门（结构化 `research_brief` + 写前门 + 原版对照门 + 四段与验收前置）+ 审查循环 + 验收循环 + 度量；逐条对应反手搓八节并列出 5 条缺口 | 待用户拍板 7 条默认值；卡 #100 仍停「澄清确认」 |
 
 ## archived —— 冻结历史，不当依据
 

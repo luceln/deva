@@ -20,8 +20,10 @@ import type { Message, ToolSpec } from '../providers/types'
 export interface SubagentRecord {
   id: string
   sessionId: string
-  /** 子智能体类型名：General / Explore / Plan / fork。 */
+  /** 子智能体类型名：General / Explore / Plan / Review / fork。 */
   agent: string
+  /** 派发时指定的模型引用 `providerId:modelId`（#100 `run_subagent.model`）；未指定就没有这个键（跟随父轮）。 */
+  model?: string
   /** 派发时的任务卡标题（run_subagent 的 description）。 */
   description: string
   /** 创建它的 run_subagent 调用 id。 */

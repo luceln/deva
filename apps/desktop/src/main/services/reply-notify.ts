@@ -39,7 +39,8 @@ function show(
   if (current && !current.isDestroyed() && current.isFocused()) return
   try {
     if (!Notification.isSupported()) return
-    const n = new Notification({ title: title || 'Deva', body })
+    // silent：不播系统提示音（Windows 上默认会响），免得夜间后台完成时把人/屏幕吵起来
+    const n = new Notification({ title: title || 'Deva', body, silent: true })
     live.add(n)
     n.on('close', () => live.delete(n))
     n.on('click', () => {

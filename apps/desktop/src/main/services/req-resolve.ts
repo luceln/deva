@@ -102,6 +102,8 @@ import { emit } from './chat-state'
 import { type StoredSession, getSession, save as saveProject } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull, type ResolvedModel } from './model-resolve'
 import { sessionTitleOf } from './req-proposal'
+import { commitKnowledgeWrite } from './knowledge'
+import { ensureTestCheck } from './board-checks'
 
 /**
  * `chat:resolve-req` 的回执类型与 `ReqDecision` 都定义在 `shared/chat-protocol.ts`
@@ -111,6 +113,24 @@ export type { ReqDecision, ResolveReqResult }
 
 /** 哪些动作算「确认」（会真的写板）。其余一律「板上零变化」。 */
 const AFFIRMATIVE: ReadonlySet<ReqDecision> = new Set(['create', 'confirm', 'accept', 'advance', 'closeout'])
+
+/**
+ * 处置一条待确认请求的**唯一入口**（PC 的 `chat:resolve-req` 与手机端 `plus_resolve_req` 都调它）：
+ * 结项确认前先预跑测试门（#58，`ensureTestCheck`，与 `taskboard:closeout` 同一道门），再交给 `resolveReq`
+ * （锁 / 幂等 / 分派 / 回灌都在里面）。拆成两处调用会有一条漏掉测试门预跑，所以收成一个函数。
+ */
+export async function resolveReqWithTestGate(
+  sessionId: string,
+  toolUseId: string,
+  decision: ReqDecision,
+  payload?: ChatResolveReqPayload
+): Promise<ResolveReqResult> {
+  if (decision === 'closeout') {
+    const entry = getSession(sessionId)?.reqproposals?.[toolUseId]
+    if (entry && entry.status === 'pending' && entry.seed.kind === 'reqcloseout') await ensureTestCheck(entry.seed.cardId)
+  }
+  return resolveReq(sessionId, toolUseId, decision, payload)
+}
 
 /**
  * 主入口：处置一条需求卡提议。
@@ -190,6 +210,10 @@ export function resolveReq(
         return resolveAdvance(s, toolUseId, entry, decision, yes, caller, payload)
       case 'reqcloseout':
         return resolveCloseout(s, toolUseId, entry, decision, yes, payload)
+      case 'reqknowledge':
+        return resolveKnowledge(s, toolUseId, entry, decision, yes)
+      case 'reqresearch':
+        return resolveResearch(s, toolUseId, entry, decision, yes)
       default:
         /*
          * 走到这里说明边车里有未知 kind（不同版本混跑 / 手改坏了）。
@@ -651,11 +675,11 @@ function resolveAdvance(
   const backReason = typeof payload?.reason === 'string' ? payload.reason.trim() : ''
   /*
    * 写入按方向分流，两条都是既有实现（不新造移动逻辑）：
-   *  · 向前 → `advanceCard`（#51）：以 `confirmed` 身份调用不受「AI 往前只能推一格」限制，
-   *    但**逐列硬证据当场重新评估**（不信任 `seed.gates` 快照）。证据不齐 → 整体拒绝目标列、
+   *  · 向前 → `advanceCard`（#51）：以 `confirmed` 身份调用（用户在确认卡上拍板，等同本人决定），
+   *    且**逐列硬证据当场重新评估**（不信任 `seed.gates` 快照）。证据不齐 → 整体拒绝目标列、
    *    板上零变化、卡回 `held` 并回灌 AI。
    *  · 回退 → `setColumnWithNote`（既有退回 + 留痕写入）：门是给「往前走」用的，回退不过门、
-   *    也不回刷里程碑（`setColumnWithNote` 只对向前追加里程碑）。留痕写一条系统评论
+   *    也不回刷里程碑（只有 `advanceCard` 向前推进才追加经过列里程碑）。留痕写一条系统评论
    *    （`systemNote: 'rollback'`）：AI 下一轮 `board_get` 读卡能看到「人把它退回到哪、原因是什么」，
    *    不会看到门满足就再推回来拉锯。`dragged` 由它传 false：这是用户确认，不是拖动。
    */
@@ -937,6 +961,86 @@ function notifyReanalyze(s: StoredSession, card: BoardCard, model: ResolvedModel
       baseURL: model.baseURL,
       model: model.model
     }
+  })
+}
+
+// ── 知识模块两种卡（#106） ────────────────────────────────────────────────────
+
+/**
+ * H 卡：知识入库确认（#106）。
+ *
+ *  - 「确认入库」（`accept`）→ `commitKnowledgeWrite` 写 `~/.deva-plus/knowledge/items.json`：
+ *    新增时**重新判一次重**（同 B 卡，提议到确认之间可能隔了很久）、更新时按 `baseVersion` 做
+ *    乐观锁；撞了回 `stale`（落 `held` + 回灌），不覆盖。`unreadable` 拒绝写入（`write-failed`，
+ *    卡留在 `pending`，修好文件后可以再点）。
+ *  - 「取消」（`cancel`）→ 知识库零变化。
+ */
+function resolveKnowledge(
+  s: StoredSession,
+  toolUseId: string,
+  entry: ReqProposalEntry,
+  decision: ReqDecision,
+  yes: boolean
+): ResolveReqResult {
+  if (decision !== 'accept' && decision !== 'cancel') {
+    return { ok: false, error: 'bad-action', message: '知识入库卡只接受「确认入库」或「取消」' }
+  }
+  const seed = entry.seed
+  if (seed.kind !== 'reqknowledge') return { ok: false, error: 'bad-action' }
+  if (!yes) {
+    return finish(s, toolUseId, 'rejected', {
+      result: `用户取消了这个知识入库提议「${seed.title}」，没有写入知识库。`
+    })
+  }
+  const r = commitKnowledgeWrite(seed)
+  if (!r.ok) {
+    if (r.reason === 'stale') {
+      return fail(
+        s,
+        toolUseId,
+        'stale',
+        r.message,
+        'held',
+        `用户点了「确认入库」，但这条知识已经过期：${r.message}`
+      )
+    }
+    if (r.reason === 'not-found') return fail(s, toolUseId, 'not-found', r.message)
+    return fail(s, toolUseId, 'write-failed', r.message)
+  }
+  return finish(s, toolUseId, 'accepted', {
+    result: `用户确认了知识入库，已写入知识库：${r.item.title}（${r.item.id}）。`
+  })
+}
+
+/**
+ * I 卡：联网调研确认（#106）。
+ *
+ *  - 「同意联网」（`accept`）→ 回灌让 AI 下一轮带 `networkApproved: true` 再调 `knowledge_brief`
+ *    （本卡自己不触网、不写盘）；
+ *  - 「取消」（`cancel`）→ 不联网；AI 下次调 `knowledge_brief` 时由 handler 读边车把
+ *    「未做网络调研（用户未同意）」写进 `gaps`。
+ */
+function resolveResearch(
+  s: StoredSession,
+  toolUseId: string,
+  entry: ReqProposalEntry,
+  decision: ReqDecision,
+  yes: boolean
+): ResolveReqResult {
+  if (decision !== 'accept' && decision !== 'cancel') {
+    return { ok: false, error: 'bad-action', message: '联网调研确认卡只接受「同意联网」或「取消」' }
+  }
+  const seed = entry.seed
+  if (seed.kind !== 'reqresearch') return { ok: false, error: 'bad-action' }
+  if (!yes) {
+    return finish(s, toolUseId, 'rejected', {
+      result: `用户未同意联网调研（「${seed.query}」）：未做网络调研（用户未同意）。`
+    })
+  }
+  return finish(s, toolUseId, 'accepted', {
+    result:
+      `用户同意联网调研（「${seed.query}」）。请调用 knowledge_brief（query: ${JSON.stringify(seed.query)}，` +
+      `networkApproved: true）继续。`
   })
 }
 

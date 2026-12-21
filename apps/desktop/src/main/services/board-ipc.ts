@@ -9,7 +9,6 @@ import { ensureLoaded, getCard, isClosed, isDiscarded, listCards, setBoardWindow
 import { readBoardSettings, writeBoardSettings } from './board-settings'
 import { addCommit, addCommitComment, removeCommit } from './board-commits'
 import {
-  closeoutCard,
   confirmDraft,
   createCard,
   deleteCard,
@@ -52,7 +51,7 @@ import {
   textUnclaim
 } from './board-notice'
 import { launchCloseoutConversation } from './board-closeout-launch'
-import { reflowCloseoutToMemory } from './board-closeout-memory'
+import { closeoutWithTestGate } from './board-closeout-run'
 import {
   archiveProject,
   createProject,
@@ -128,8 +127,10 @@ import {
  * 板上零变化，发出去反而误导 AI「用户动了」。
  *
  * 没有 `sessionId`（卡没人管 / 会话已删）→ `queueBoardNotice` 自己返回 `false`，无副作用。
+ *
+ * 导出给手机端中转（`remote/web/board-act.ts`）复用：手机上的写操作走同一套「写成功才通知」口径。
  */
-function noticeAfter<T extends { ok: boolean; card?: BoardCard; reason?: string }>(
+export function noticeAfter<T extends { ok: boolean; card?: BoardCard; reason?: string }>(
   r: T,
   build: (card: BoardCard) => { text: string; wake: boolean }
 ): T {
@@ -140,7 +141,7 @@ function noticeAfter<T extends { ok: boolean; card?: BoardCard; reason?: string 
 }
 
 /** 详情字段的中文名（`taskboard:update` / `save-detail` 的补丁里出现什么就报什么）。 */
-const FIELD_LABELS: Record<string, string> = {
+export const FIELD_LABELS: Record<string, string> = {
   title: '标题',
   description: '描述',
   priority: '优先级',
@@ -160,7 +161,7 @@ const FIELD_LABELS: Record<string, string> = {
   testTimeoutMs: '测试超时'
 }
 
-function fieldLabels(patch: object | null | undefined): string[] {
+export function fieldLabels(patch: object | null | undefined): string[] {
   const p = (patch ?? {}) as Record<string, unknown>
   return Object.keys(p)
     .filter((k) => p[k] !== undefined)
@@ -184,7 +185,7 @@ const TEST_GATE_FIELDS = ['testCommand', 'testTimeoutMs'] as const
  * 检查的是**键存在且非 undefined**：`{ testCommand: undefined }` 等价于没传（界面「只发改动字段」的
  * 补丁里可能带 undefined），不能因此误拒一次正常编辑。
  */
-function testGateFieldError(patch: object | null | undefined): { ok: false; reason: 'invalid'; message: string } | null {
+export function testGateFieldError(patch: object | null | undefined): { ok: false; reason: 'invalid'; message: string } | null {
   const p = (patch ?? {}) as Record<string, unknown>
   const hit = TEST_GATE_FIELDS.filter((k) => p[k] !== undefined)
   if (!hit.length) return null
@@ -201,7 +202,7 @@ function testGateFieldError(patch: object | null | undefined): { ok: false; reas
  * 功能点写入口的分派（#29）。放在这里而不是塞进 IPC 回调里，是为了让 `registerBoardIpc`
  * 那一段保持「每条通道一行」的形状；同时让 `default` 分支能明确回一句 `invalid`。
  */
-function featureWrite(cardId: string, action: BoardFeatureWriteAction): BoardWriteResult<BoardCard> {
+export function featureWrite(cardId: string, action: BoardFeatureWriteAction): BoardWriteResult<BoardCard> {
   switch (action?.action) {
     case 'add':
       return addFeature(cardId, action.text)
@@ -233,7 +234,7 @@ function featureWrite(cardId: string, action: BoardFeatureWriteAction): BoardWri
  * `state`（做到哪）与 `shelved`（先不做）**只能给一个**：都缺或都给一律 `invalid`，不猜优先级
  * （与 `board_child_state` 工具同口径）。这里只管分派与参数形状，边界校验仍在 `board-child.ts`。
  */
-function childStateWrite(arg: unknown): BoardWriteResult<BoardCard> {
+export function childStateWrite(arg: unknown): BoardWriteResult<BoardCard> {
   const o = (arg ?? {}) as { cardId?: unknown; state?: unknown; shelved?: unknown }
   const cardId = typeof o.cardId === 'string' ? o.cardId.trim() : ''
   if (!cardId) return { ok: false, reason: 'invalid', message: '缺少 cardId' }
@@ -279,7 +280,7 @@ function childStateWrite(arg: unknown): BoardWriteResult<BoardCard> {
  * `noop`：这次是幂等空操作（已在同一归类下，或独立卡再传移出）——服务层照旧返回 ok，
  * handler 据此**不发通知**（状态一个字没变，发了只会让 AI 以为用户又挂了一次）。
  */
-function assignChildWrite(arg: unknown): {
+export function assignChildWrite(arg: unknown): {
   r: BoardWriteResult<BoardCard>
   parent: BoardCard | null
   noop: boolean
@@ -308,7 +309,7 @@ function assignChildWrite(arg: unknown): {
  * 必须在写之前调（读的是写前的卡）：空操作服务层照旧返回 ok，但 handler 不发通知——
  * 否则同值改一次状态就给 AI 起一轮，平白唤醒。老数据 `childState` 缺省视为 `pending`（协议口径）。
  */
-function childStateNoop(arg: unknown): boolean {
+export function childStateNoop(arg: unknown): boolean {
   const o = (arg ?? {}) as { cardId?: unknown; state?: unknown; shelved?: unknown }
   const cardId = typeof o.cardId === 'string' ? o.cardId.trim() : ''
   const before = cardId ? getCard(cardId) : null
@@ -322,7 +323,7 @@ function childStateNoop(arg: unknown): boolean {
 }
 
 /** 撤回认领时文案里的会话名（取不到就写「一个会话」，不把 uuid 甩给 AI）。 */
-function sessionTitle(sessionId: string): string {
+export function sessionTitle(sessionId: string): string {
   return getSession(sessionId)?.title?.trim() || '一个会话'
 }
 
@@ -513,7 +514,7 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
       /*
        * #51：所有**向前推进**统一走 `advanceCard`（逐门证据 + 一次落盘；证据不齐整体拒绝，
        * 返回的 message 已含每道门 ✓/✗、缺口事实与 `maxReachable`）。回退 / 取消 / 同列仍走
-       * `setColumn`（保留 AI 一格限制与旧调用口径）。
+       * `setColumn`（旧调用口径）。
        */
       const r =
         from && fromIdx >= 0 && toIdx > fromIdx
@@ -569,7 +570,7 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
    *
    * **`caller` 必须显式传 `BOARD_HUMAN_CALLER`**，不能省略：
    * `isHuman(undefined) === false`（`board-store.ts` 的 `isHuman`），省了就会被当成 AI——
-   * 退回依据会被记成 AI 写的，且调用方身份还会影响其他判定（如 `setColumn` 的 AI 跨格限制）。
+   * 退回依据会被记成 AI 写的，且调用方身份还会影响其他判定（如 AI 不能用「已取消」）。
    * 同口径见上面 `taskboard:set-column`：人操作通道一律显式传身份。
    *
    * `note` 的 `authorId` 由渲染层给（人名 / 本机用户），这里不代填——
@@ -723,43 +724,15 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     'taskboard:correction-list',
     (_e, sessionId: string) => listBoardCorrections(sessionId)
   )
+  /*
+   * 结项（测试门 → 结项门 → 4 项落盘 → 结项回流）整段在 `board-closeout-run.ts` 的
+   * `closeoutWithTestGate` 里：手机端 `plus_act` 的 `closeout` 走同一份，免得两条通道
+   * 漏掉测试门预跑。这里只做转交。
+   */
   ipcMain.handle(
     'taskboard:closeout',
-    async (_e, cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> => {
-      /*
-       * #58 测试门：结项前服务层自动跑一次卡上的测试命令（已有未过期的通过结果则复用）。
-       * 测试门失败时 `closeoutCard` 里的 `closeoutGate` 会拒；这里先跑是为了让「测试刚跑完、
-       * 结果已落卡」与「结项判定」之间没有空隙，且人类 / 旧脚本 / 强推路径都绕不过。
-       */
-      await ensureTestCheck(cardId)
-      const r = closeoutCard(cardId, values)
-      /*
-       * 结项成功后让 AI 把 `improve1`/`improve2` 写进项目记忆（P0 回流）。
-       *
-       * **放在 IPC 层而不是 `closeoutCard` 里**：`closeoutCard` 是纯领域写操作，不该知道
-       * 「会话 / 通知」这些概念；方案也明确「不改 `closeoutCard`」。这与人指派成功后
-       * `board-claim.ts` 调 `notifyBoardClaim` 是同一个形状：写成功 → 通知相关会话。
-       *
-       * **只认 `r.ok`**：`write-failed` 时内存已标结项、卡已从列表消失，但磁盘没写成。
-       * 那种情况下仍要发通知吗？发——`closeout` 内容在内存里是完整的，AI 该写的经验
-       * 不会因为一次写盘失败而不同；而没发的话，用户重开应用会发现卡还在、但 AI 早已
-       * 错过了唯一一次「结项那一刻」的提醒。所以判 `ok || write-failed`，与界面的
-       * 「未保存」提示并存，互不影响。
-       */
-      if (r.ok || r.reason === 'write-failed') {
-        const card = r.ok ? r.card : (r as { card?: BoardCard }).card
-        if (card) {
-          try {
-            /* 不 await：结项结果立刻返回界面，回流在后台跑（失败只 warn，不影响结项）。 */
-            reflowCloseoutToMemory(card)
-          } catch (err) {
-            /* 回流失败绝不能影响结项本身：结项已经是终态，回流只是附加值。 */
-            console.warn(`[board] 结项回流失败（卡 ${card.id}）：${(err as Error)?.message ?? err}`)
-          }
-        }
-      }
-      return r
-    }
+    async (_e, cardId: string, values: BoardCloseoutValues): Promise<BoardWriteResult<BoardCard>> =>
+      closeoutWithTestGate(cardId, values)
   )
   /*
    * #58 测试门只读视图：给详情页展示卡上的测试命令、最近一次检查结果与当前判定（含过期 / 未跑过）。

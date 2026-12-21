@@ -91,6 +91,9 @@ function makeWindow(name = 'main') {
   }
 }
 
+/** 记录构造出来的系统通知参数（用来断言 silent 等字段）。 */
+const notifications = []
+
 module.exports = {
   app,
   ipcMain,
@@ -100,8 +103,15 @@ module.exports = {
   dialog: { showOpenDialog: () => Promise.resolve({ canceled: true, filePaths: [] }) },
   nativeImage: { createFromPath: () => ({ isEmpty: () => true, toDataURL: () => '' }) },
   Notification: class Notification {
+    static isSupported() {
+      return true
+    }
+    constructor(opts) {
+      notifications.push(opts || {})
+    }
+    on() {}
     show() {}
   },
   // 测试辅助（被测代码不会用到）
-  __test: { sent, ipcHandlers, makeWindow }
+  __test: { sent, ipcHandlers, makeWindow, notifications }
 }

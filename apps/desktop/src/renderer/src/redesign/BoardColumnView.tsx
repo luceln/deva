@@ -30,6 +30,7 @@ import {
   RENDERER_COLUMN_ORDER,
   activityLabel,
   daysInColumn,
+  featureProgress,
   nextColumnOf,
   isCancelColumn,
   isLastColumn,
@@ -454,12 +455,10 @@ export function BoardCardView({
         : next
           ? 'advance'
           : null
-  /* 功能点进度：`(done + dropped) / total`（算法同 `BoardCardFeatures.tsx` 的 `progressOf`）。
+  /* 功能点进度：走 shared 的 `featureProgress`（`(done + dropped) / total`，一条都没有返回 null）。
      卡面放一条细进度条 + 等宽读数；没有功能点的卡不显示这一项。 */
-  const features = card.features ?? []
-  const featureTotal = features.length
-  const featureSettled = features.filter((f) => f.status === 'done' || f.status === 'dropped').length
-  const featurePct = featureTotal ? Math.round((featureSettled / featureTotal) * 100) : 0
+  const fp = featureProgress(card.features)
+  const featurePct = fp ? Math.round((fp.settled / fp.total) * 100) : 0
   return (
     <article
       className={`bd__card${card.draft ? ' is-draft' : ''}${shake ? ' is-shake' : ''}`}
@@ -642,16 +641,16 @@ export function BoardCardView({
             </div>
           )}
         </div>
-        {featureTotal > 0 && (
+        {fp && (
           <span
             className="bd__cardprog"
-            title={`${t('cf.board.featurePointsTab')} ${fill(t('cf.board.featureProgress'), { done: String(featureSettled), total: String(featureTotal) })}`}
+            title={`${t('cf.board.featurePointsTab')} ${fill(t('cf.board.featureProgress'), { done: String(fp.settled), total: String(fp.total) })}`}
           >
             <ListChecks size={12} aria-hidden />
             <span className="bd__cardprogbar" aria-hidden="true">
               <span className="bd__cardprogfill" style={{ width: `${featurePct}%` }} />
             </span>
-            {featureSettled}/{featureTotal}
+            {fp.settled}/{fp.total}
           </span>
         )}
       </div>

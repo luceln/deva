@@ -55,6 +55,15 @@ import { HANDOFF_TOOL, stubLongInforms } from './handoff'
 import { dispatchMcpTool } from './mcp'
 import { registerReqProposal } from './req-proposal'
 import {
+  checkApprovalGate,
+  checkWriteGate,
+  noteAsked,
+  readGuardLevel,
+  recordGuardEvent,
+  validatePlanSections
+} from './quality-guard'
+import { noteProvenance } from './brief-provenance'
+import {
   getSession
 } from './chat-store'
 import { trimHistoryImages } from './image-trim'
@@ -1230,6 +1239,70 @@ async function runStepTools(run: LoopRun, st: ModelStep): Promise<LoopResult | n
  * 本步在闸门前就地处理的工具表（见 runStepTools 的工具循环）：tool_search / exit_plan / todo_write / ask_user / skill
  * 与成员工具。usageGiven 与 runStepTools 共用：skill 附过用法的工具记进去，后面被拦下的同名调用不再重复附。
  */
+/** `quality-guard.ts` 的判定结果 → `loopTools` 的返回形状。 */
+function guardOutcome(r: { content: string; summary: string; isError: boolean }): LoopToolOutcome {
+  return { content: r.content, isError: r.isError, shown: { summary: r.summary, isError: r.isError } }
+}
+
+/**
+ * #100 写前拦截（前置条件检查 + 基线对照）的 `loopTools` 表项：`write_file` / `edit_file`。
+ * 返回 `null` = 放行（落回 `runGatedTool` 正常执行）。子轮与定时任务不拦（没有用户在场出确认卡）。
+ */
+function writeGuardLoopTools(input: {
+  run: LoopRun
+  interactive: boolean
+  depth: number
+}): Record<string, (tc: StepToolCall) => Promise<LoopToolOutcome | null>> {
+  const { run, interactive, depth } = input
+  const { turnId, sessionId, ctx } = run.args
+  const ask = (questions: AskQuestion[]): Promise<string[] | null> => askUser(turnId, sessionId, questions)
+  const handler = async (tc: StepToolCall): Promise<LoopToolOutcome | null> => {
+    const r = await checkWriteGate({
+      sessionId,
+      turnId,
+      toolName: tc.name,
+      args: tc.args,
+      workspaceRoot: ctx.workspaceRoot,
+      baseDir: baseDir(ctx),
+      depth,
+      interactive,
+      ask
+    })
+    return r ? guardOutcome(r) : null
+  }
+  return { write_file: handler, edit_file: handler }
+}
+
+/**
+ * #100 人工审批门（提交门）的 `loopTools` 表项：`run_command`（只拦 `git commit` / `git push`）
+ * 与 `board_link_commit`。返回 `null` = 放行。子轮 / 定时任务不弹卡，由 `checkApprovalGate` 直接拒。
+ */
+function approvalGateLoopTools(input: {
+  run: LoopRun
+  interactive: boolean
+  depth: number
+}): Record<string, (tc: StepToolCall) => Promise<LoopToolOutcome | null>> {
+  const { run, interactive, depth } = input
+  const { turnId, sessionId, history } = run.args
+  const ask = (questions: AskQuestion[]): Promise<string[] | null> => askUser(turnId, sessionId, questions)
+  const make =
+    (toolName: 'run_command' | 'board_link_commit') =>
+    async (tc: StepToolCall): Promise<LoopToolOutcome | null> => {
+      const r = await checkApprovalGate({
+        sessionId,
+        turnId,
+        toolName,
+        args: tc.args,
+        history,
+        interactive,
+        depth,
+        ask
+      })
+      return r ? guardOutcome(r) : null
+    }
+  return { run_command: make('run_command'), board_link_commit: make('board_link_commit') }
+}
+
 function buildLoopTools(
   run: LoopRun,
   pendingUsage: Set<string>,
@@ -1275,6 +1348,28 @@ function buildLoopTools(
         }
       const pa = (tc.args ?? {}) as { plan?: unknown }
       const plan = typeof pa.plan === 'string' ? pa.plan : ''
+      /*
+       * #100：`exit_plan` 结构化输出校验——四段（复用调研 / 否决的替代方案 / 验收标准 / 不做什么）
+       * 缺段直接回 isError，不弹计划卡、不写 plans 边车（`onPlanDecided` 不调）。`off` 档不校验；
+       * `strict` 档另要求每段正文 ≥ 20 个非空白字符。
+       */
+      const level = readGuardLevel()
+      if (level !== 'off') {
+        const sec = validatePlanSections(plan, level === 'strict' ? { minChars: 20 } : {})
+        if (sec.missing.length) {
+          recordGuardEvent({
+            at: Date.now(),
+            sessionId,
+            turnId,
+            kind: 'plan-reject',
+            detail: sec.missing.join('、')
+          })
+          return {
+            content: `计划缺少必需段落（未弹计划卡）：\n${sec.detail.join('\n')}\n\n补齐后重新调用 exit_plan。`,
+            isError: true
+          }
+        }
+      }
       const verdict = await reviewPlan(turnId, sessionId, plan)
       const decision = verdict?.decision ?? null
       const feedback = verdict?.feedback
@@ -1309,6 +1404,19 @@ function buildLoopTools(
         ? args.onTodoWrite(tc.id, tc.args)
         : { content: '当前环境不提供待办清单；请直接完成任务。', isError: true },
 
+    /*
+     * #100 写前拦截（前置条件检查 + 基线对照）：`write_file` / `edit_file` 在闸门前过 `checkWriteGate`。
+     * 返回 null = 放行，落回 `runGatedTool` 正常执行（检查点、写盘、回执全走原路）。
+     * 子轮（depth > 0）与定时任务（!interactive）不拦：没有用户在场出确认卡；子轮写入归父轮任务。
+     */
+    ...writeGuardLoopTools({ run, interactive, depth }),
+
+    /*
+     * #100 人工审批门（提交门）：`run_command` 里的 `git commit` / `git push` 与 `board_link_commit`
+     * 未获用户确认不放行；放行时同样 return null 落回 `runGatedTool`。
+     */
+    ...approvalGateLoopTools({ run, interactive, depth }),
+
     // ask_user：暂停循环等用户抉择，答复回灌为 tool_result（子轮与定时任务不受理）。
     ask_user: async (tc) => {
       if (!allowAskUser) return null
@@ -1316,6 +1424,8 @@ function buildLoopTools(
       const answers = await askUser(turnId, sessionId, questions)
       // 答案存入 asks 边车（按 toolUseId），供重开还原问答卡；null=取消。仅主轮回调。
       args.onAskAnswered?.(tc.id, answers)
+      /* #100：本轮经 ask_user 拍过板（用户已答，非取消）——简报校验里 selfBuild / 自造词的确认前提。 */
+      if (answers !== null) noteAsked(sessionId, turnId)
       return {
         content:
           answers === null
@@ -1516,6 +1626,11 @@ async function runGatedTool(
       console.warn('[checkpoints] 记录失败：', e)
     }
   }
+  /*
+   * #100 引用溯源登记：本会话真实工具调用成功返回的「读过的文件行区间 / 抓过的网址」。
+   * 登记点只有这一处：串行执行与并行只读预取（readRuns）都汇到这里，子轮同 sessionId 照常登记。
+   */
+  if (!res.isError) noteProvenance(ctx.sessionId, tc.name, tc.args, res, baseDir(ctx))
   if (res.summary) args.onToolSummary?.(tc.id, res.summary)
   // 交付文件：解析后的路径记入会话边车（须在发 tool_result 之前——渲染层收到成功即来取）。
   // 历史里保留模型原样发出的参数，见 StoredSession.delivered。

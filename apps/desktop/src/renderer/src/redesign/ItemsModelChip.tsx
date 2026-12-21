@@ -1,20 +1,21 @@
 /**
- * 设置 › 模型：「最近事项使用的模型」那一块（`SettingsPane` 的 models 分区，`ModelSettings` 上方）。
+ * 左栏「最近事项」面板里的模型贴片：选 `config.json` 顶层 `items.modelRef` 决定由哪个模型写一句话事项。
+ * （原来那一整行放在「设置 › 模型」顶部，又宽又不在做事的地方；现在只留在面板里。）
  *
  * ## 读写哪条配置
  *
- * `config.json` 顶层 `items.modelRef`（`"providerId:modelId"`；空串 / 缺省 = 跟随全局默认）。
+ * `config.json` 顶层 `items.modelRef`（`"providerId:modelId"`；空串 / 缺省 = 跟随当前激活模型）。
  * 走既有 `window.deva.config.get()/set()` 的**顶层浅合并**——**不写进 `models` 段**：
  * `store/models.tsx` 会整段回写 `models`，写进去会被快照覆盖。
  *
- * 读：打开设置页时现读一次。`config:changed` 目前没人订阅 `items` 这条键（外部手改 config.json
+ * 读：面板挂载时现读一次。`config:changed` 目前没人订阅 `items` 这条键（外部手改 config.json
  * 不会推到这里），现读一次比挂一条只有这里用的订阅省事，也不依赖广播。
  *
  * ## 控件不另造
  *
  * 触发按钮 `.chip cf-mp__model`（与输入框工具条的模型贴片同一颗），菜单内容 `ModelMenu`
  * （`.model-pick__menu.cf-mp__menu` / `.cf-mp__*`），浮层定位与收起 `useAnchoredPopover`。
- * 菜单 portal 到 body、用 fixed 坐标：设置弹窗的 `.cf-pane` 会滚动，菜单放里面会被裁掉。
+ * 菜单 portal 到 body、用 fixed 坐标：左栏 `.cf-list` 会滚动，菜单放里面会被裁掉。
  *
  * 「跟随默认」在菜单最上面一行（`ModelMenu` 的 `follow`）：选中即把 `modelRef` 写回空串。
  * 失效的引用（被删 / 停用 / 服务商没填密钥）**标出来**，不悄悄换成默认模型的名字：主进程那边会回落到
@@ -37,14 +38,14 @@ import { fill } from './shell-common'
 /** 一项选中的模型（触发按钮上显示它、菜单里勾它）。 */
 type Picked = { p: ModelGroup['p']; m: ModelGroup['models'][number] }
 
-export function ItemsModelSetting(): React.JSX.Element {
+export function ItemsModelChip(): React.JSX.Element {
   const { t } = useI18n()
   const toast = useToast()
   const { providers, activeModel } = useModels()
   /* 失效结论来自主进程 scan（`brokenModels`：模型被删 / 服务商或模型停用 / 缺密钥 / 引用非法）。 */
   const { brokenModels } = useChatState()
 
-  /** `items.modelRef`：空串 = 跟随默认。 */
+  /** `items.modelRef`：空串 = 跟随当前激活模型。 */
   const [modelRef, setModelRef] = useState('')
   /** 菜单的锚点（触发按钮）；null = 收起。 */
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
@@ -60,7 +61,7 @@ export function ItemsModelSetting(): React.JSX.Element {
         setModelRef(typeof raw === 'string' ? raw : '')
       })
       .catch(() => {
-        /* 读不到就按「跟随默认」显示，不打断设置页。 */
+        /* 读不到就按「跟随当前模型」显示，不打断面板。 */
       })
     return () => {
       live = false
@@ -100,7 +101,7 @@ export function ItemsModelSetting(): React.JSX.Element {
   }, [groups, modelRef])
 
   /* 密钥用不了的服务商：菜单里标成不可选 + 触发按钮的失效分类，同一份结论。打开菜单那一刻重拉
-     （用户可能刚在上面服务商详情里填完密钥）。 */
+     （用户可能刚在设置里填完密钥）。 */
   const blocked = useBlockedProviders(anchor !== null)
 
   /**
@@ -122,6 +123,7 @@ export function ItemsModelSetting(): React.JSX.Element {
 
   const defaultName = activeModel ? activeModel.model.name : ''
   const followLabel = fill(t('cf.items.modelFollowDefault'), { name: defaultName || t('chat.noModel') })
+  /* 触发按钮上写「最终会用的模型名」：未设置时就是当前激活的那个（与主进程的回落一致）。 */
   const triggerText = modelRef ? (picked ? picked.m.name : modelRef) : defaultName || t('chat.noModel')
   const brokenHint =
     brokenKind === 'nokey'
@@ -131,35 +133,33 @@ export function ItemsModelSetting(): React.JSX.Element {
         : ''
 
   return (
-    <section className="cf-items-model">
-      <h2 className="cf-pane__title">{t('cf.items.modelTitle')}</h2>
-      <div className="cf-set">
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('cf.items.modelLabel')}
-            <span className="cf-set__hint">{t('cf.items.modelHint')}</span>
-          </span>
-          <button
-            type="button"
-            className={`chip cf-mp__model cf-items-model__btn${anchor ? ' is-open' : ''}${
-              brokenKind === 'broken' ? ' is-broken' : brokenKind === 'nokey' ? ' is-broken is-nokey' : ''
-            }`}
-            aria-haspopup="menu"
-            aria-expanded={anchor !== null}
-            title={brokenHint ? `${brokenHint}：${triggerText}` : triggerText}
-            onClick={(e) => setAnchor((cur) => (cur ? null : e.currentTarget))}
-          >
-            <span className="chip__label">{triggerText}</span>
-            <ChevronDown size={13} className="chip__caret" />
-          </button>
-        </div>
-        {/* 失效的引用：贴片标色只是第一眼，这里给一句说清「主进程会回落默认」。 */}
-        {brokenKind && (
-          <div className="cf-set__row cf-items-model__warn">
-            <span className="cf-setrow__note--warn">{t('cf.items.modelBrokenHint')}</span>
-          </div>
-        )}
+    <>
+      <div className="cf-items__model">
+        <span className="cf-items__modellabel" title={t('cf.items.modelHint')}>
+          {t('cf.items.modelLabel')}
+        </span>
+        {/* 名称过长时贴片自己省略，全名在 hover 提示与菜单里都能看到。 */}
+        <button
+          type="button"
+          className={`chip cf-mp__model cf-items__modelbtn${anchor ? ' is-open' : ''}${
+            brokenKind === 'broken' ? ' is-broken' : brokenKind === 'nokey' ? ' is-broken is-nokey' : ''
+          }`}
+          aria-haspopup="menu"
+          aria-expanded={anchor !== null}
+          aria-label={`${t('cf.items.modelLabel')}：${triggerText}`}
+          title={brokenHint ? `${brokenHint}：${triggerText}` : `${t('cf.items.modelHint')}：${triggerText}`}
+          onClick={(e) => setAnchor((cur) => (cur ? null : e.currentTarget))}
+        >
+          <span className="chip__label">{triggerText}</span>
+          <ChevronDown size={13} className="chip__caret" />
+        </button>
       </div>
+      {/* 失效的引用：贴片标色只是第一眼，这里给一句说清「最近事项会先用当前模型」。 */}
+      {brokenKind && (
+        <div className="cf-items__modelwarn">
+          <span className="cf-setrow__note--warn">{t('cf.items.modelBrokenHint')}</span>
+        </div>
+      )}
       {anchor && (
         <ItemsModelMenu
           anchor={anchor}
@@ -179,7 +179,7 @@ export function ItemsModelSetting(): React.JSX.Element {
           }}
         />
       )}
-    </section>
+    </>
   )
 }
 

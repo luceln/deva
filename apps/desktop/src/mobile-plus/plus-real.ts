@@ -1,0 +1,1060 @@
+import {
+  BOARD_COLUMN_LABEL,
+  type BoardAdvanceGate,
+  type BoardCard,
+  type BoardCloseoutLaunchResult,
+  type BoardColumn,
+  type BoardProject
+} from '../shared/board-protocol'
+import type { ResolveReqResult } from '../shared/chat-protocol'
+import type { EffortLevel } from '../shared/effort'
+import {
+  PLUS_PROTOCOL_VERSION,
+  type PlusActRequest,
+  type PlusActResult,
+  type PlusBoardTestGate,
+  type PlusMemberEntry,
+  type PlusModelsAct,
+  type PlusModelsActResult,
+  type PlusProvider
+} from '../shared/remote-web-plus'
+import type { WebClientFrame, WebServerFrame } from '../shared/remote-web'
+import { mergeHistory } from '../mobile/history-merge'
+import { t } from './strings'
+import type {
+  PlusActOutcome,
+  PlusBoardAct,
+  PlusBoardData,
+  PlusMember,
+  PlusMemberHistory,
+  PlusModelAct,
+  PlusModelPatch,
+  PlusModelSource,
+  PlusReqAct,
+  PlusReqChoice,
+  PlusReqPayload,
+  PlusRequest,
+  PlusRuntime,
+  PlusSource
+} from './plus-types'
+
+/**
+ * 真实连接（`mobile-plus/` 消费侧）的看板数据源。
+ *
+ * 电脑端在 `ok` 之后先发 `plus_caps` 声明能力，再发 `plus_board` 头帧 + `plus_board_chunk` 分批快照；
+ * 之后看板变化只推 `plus_board_delta`。这里按 `rev` 组装 / 覆盖 / 丢弃乱序帧；写操作走 `plus_act`
+ * 并按 `rid` 等 `plus_act_result`。是否开放写入口由 `plus_caps.features` 是否包含 `board-write` 决定：
+ * 旧电脑端只声明 `board` 时保持只读（界面隐藏 / 置灰写入口，`act` 为空实现）。
+ *
+ * 写操作不做乐观改本地：等电脑端推送 `plus_board_delta` 再更新界面；失败（`ok:false` / 门禁拒绝 /
+ * `reason:'error'`）把电脑端原文 toast 出来，不静默吞。
+ */
+
+type BoardSnapshot = {
+  projects: BoardProject[]
+  cards: BoardCard[]
+  testGate: Record<string, PlusBoardTestGate>
+}
+
+type PendingSnapshot = {
+  rev: number
+  projects: BoardProject[]
+  total: number
+  chunks: number
+  testGate: Record<string, PlusBoardTestGate>
+  parts: (BoardCard[] | undefined)[]
+  got: number
+}
+
+type PendingAct = {
+  resolve: (result: PlusActOutcome) => void
+}
+
+const READ_ONLY_FAIL = (): Promise<PlusActOutcome> =>
+  Promise.resolve({ ok: false, message: t('plusReadOnly') })
+
+/** 真实连接没有 `board-write` 能力时的空实现：所有写操作直接回只读失败，界面同时按 `readOnly` 隐藏写控件。 */
+export function createReadOnlyBoardAct(): PlusBoardAct {
+  return {
+    create: READ_ONLY_FAIL,
+    confirmDraft: READ_ONLY_FAIL,
+    discardDraft: READ_ONLY_FAIL,
+    advance: READ_ONLY_FAIL,
+    advanceForce: READ_ONLY_FAIL,
+    confirmColumn: READ_ONLY_FAIL,
+    setColumn: READ_ONLY_FAIL,
+    setPriority: READ_ONLY_FAIL,
+    setTags: READ_ONLY_FAIL,
+    setDescription: READ_ONLY_FAIL,
+    featureWrite: READ_ONLY_FAIL,
+    trash: READ_ONLY_FAIL,
+    restore: READ_ONLY_FAIL,
+    reopenCancelled: READ_ONLY_FAIL,
+    reopenClosed: READ_ONLY_FAIL,
+    moveToCancel: READ_ONLY_FAIL,
+    detach: READ_ONLY_FAIL,
+    assignParent: READ_ONLY_FAIL,
+    setChildState: READ_ONLY_FAIL,
+    setShelved: READ_ONLY_FAIL,
+    claim: READ_ONLY_FAIL,
+    unclaim: READ_ONLY_FAIL,
+    decisionConfirm: READ_ONLY_FAIL,
+    decisionReject: READ_ONLY_FAIL,
+    decisionReconsider: READ_ONLY_FAIL,
+    decisionSetStatus: READ_ONLY_FAIL,
+    decisionSetStage: READ_ONLY_FAIL,
+    decisionSetRejectReason: READ_ONLY_FAIL,
+    decisionRemove: READ_ONLY_FAIL,
+    commentAdd: READ_ONLY_FAIL,
+    commentResolve: READ_ONLY_FAIL,
+    commentSetBlocking: READ_ONLY_FAIL,
+    commentDelete: READ_ONLY_FAIL,
+    closeout: READ_ONLY_FAIL
+  }
+}
+
+const READ_ONLY_ACT = createReadOnlyBoardAct()
+const EMPTY_BOARD: PlusBoardData = { projects: [], cards: [], testGate: {} }
+
+const NEXT_COLUMN: Partial<Record<BoardColumn, BoardColumn>> = {
+  clarify: 'clarified',
+  clarified: 'planned',
+  planned: 'building'
+}
+
+/** 失败回执的展示文案：优先用电脑端原文，没有原文时把逐门结果拼出来。 */
+function failureText(result: Extract<PlusActResult, { ok: false }>): string {
+  const raw = result.message?.trim()
+  if (raw) return raw
+  if (result.gates?.length) {
+    const lines = result.gates.map((g: BoardAdvanceGate) => {
+      const label = BOARD_COLUMN_LABEL[g.column] ?? g.column
+      const facts = g.ok ? g.evidence : g.missing
+      return `${g.ok ? '✓' : '✗'} ${label}${facts.length ? `：${facts.join('；')}` : ''}`
+    })
+    return lines.join('\n')
+  }
+  return t('reqErrUnknown')
+}
+
+function outcomeOf(result: PlusActResult): PlusActOutcome {
+  const out: PlusActOutcome = { ...result }
+  if (!result.ok) out.message = failureText(result)
+  else if (result.card?.id) out.cardId = result.card.id
+  return out
+}
+
+/** `plus_resolve_req_result` 的失败原因：电脑端给了人话就原文显示，没给再按错误码查表。 */
+function resolveFailureText(result: ResolveReqResult): string {
+  const raw = result.message?.trim()
+  if (raw) return raw
+  switch (result.error) {
+    case 'stale':
+      return t('reqErrStale')
+    case 'locked':
+      return t('reqErrLocked')
+    case 'no-proposal':
+      return t('reqErrNoProposal')
+    case 'write-failed':
+      return t('reqErrWriteFailed')
+    case 'bad-action':
+      return t('reqErrBadAction')
+    case 'busy':
+      return t('reqErrBusy')
+    case 'invalid':
+      return t('reqErrInvalid')
+    case 'not-found':
+      return t('reqErrNotFound')
+    case 'forbidden':
+      return t('reqErrForbidden')
+    case 'no-session':
+      return t('reqErrNoSession')
+    default:
+      return t('reqErrUnknown')
+  }
+}
+
+/** `plus_closeout_launch_result` 的失败原因：优先电脑端原文，缺省按 reason 给可操作提示。 */
+function closeoutFailureText(result: Extract<BoardCloseoutLaunchResult, { ok: false }>): string {
+  const raw = result.message?.trim()
+  if (raw) return raw
+  switch (result.reason) {
+    case 'no-model':
+      return t('boardCloseoutNoModel')
+    case 'not-found':
+      return t('boardNoCard')
+    default:
+      return t('boardCloseoutUnavailable')
+  }
+}
+
+/** `plus_models_act_result` 的失败原因：电脑端给了人话就原文显示，没给再按错误码查表。 */
+function modelFailureText(result: Extract<PlusModelsActResult, { ok: false }>): string {
+  const raw = result.message?.trim()
+  if (raw) return raw
+  switch (result.error) {
+    case 'bad-action':
+      return t('modelErrBadAction')
+    case 'not-found':
+      return t('modelErrNotFound')
+    case 'invalid':
+      return t('modelErrInvalid')
+    case 'unavailable':
+      return t('modelErrUnavailable')
+    case 'store-unreadable':
+      return t('modelErrStoreUnreadable')
+    case 'busy':
+      return t('modelErrBusy')
+    case 'write-failed':
+      return t('modelErrWriteFailed')
+    default:
+      return t('modelErrUnknown')
+  }
+}
+
+/** 电脑端成员条目 → 手机端成员元数据（字段名与 mock 的 `PlusMember` 一致）。 */
+function toPlusMember(e: PlusMemberEntry): PlusMember {
+  return {
+    id: e.id,
+    name: e.name,
+    ...(e.duty ? { duty: e.duty } : {}),
+    ...(e.task ? { task: e.task } : {}),
+    ...(e.last ? { last: { ...e.last } } : {}),
+    parentSid: e.parentSid,
+    parentName: e.parentName,
+    ...(e.removed ? { removed: true as const } : {})
+  }
+}
+
+/** 电脑端运行态 → 手机端 `PlusRuntime`（在等用户 > 工作中 > 空闲，优先级已由电脑端定好）。 */
+function runtimeOf(e: PlusMemberEntry): PlusRuntime {
+  const r = e.runtime
+  if (!r || r.state === 'idle') return { busy: false }
+  const task = r.task ?? e.task
+  if (r.state === 'waiting-user') {
+    return { busy: false, waiting: true, ...(task ? { task } : {}) }
+  }
+  return {
+    busy: true,
+    ...(r.since !== undefined ? { since: r.since } : {}),
+    ...(task ? { task } : {})
+  }
+}
+
+/**
+ * 连接内的 plus 帧消费者。每次连接（`ok` / 切换电脑）先 `reset()`，避免旧连接或电脑重启后
+ * 递增的 `rev` 把新快照当成过期帧丢掉；未完成的写请求在重置时一并失败回执，避免 Promise 悬着。
+ */
+export class RealPlusClient {
+  private supported = false
+  private writable = false
+  private membersSupported = false
+  private requestsSupported = false
+  private modelsSupported = false
+  private rev = 0
+  private membersRev = 0
+  private membersLoaded = false
+  private requestsRev = 0
+  private requestsLoaded = false
+  private modelsRev = 0
+  private modelsLoaded = false
+  private board: BoardSnapshot | null = null
+  private pending: PendingSnapshot | null = null
+  private memberEntries: PlusMemberEntry[] = []
+  private memberHistories = new Map<string, PlusMemberHistory>()
+  private requestEntries: PlusRequest[] = []
+  private modelProviders: PlusProvider[] = []
+  private activeModelId: string | null = null
+  private activeEffort: EffortLevel = 'default'
+  private secretsAvailable = false
+  private source: PlusSource | undefined
+  private readonly listeners = new Set<() => void>()
+
+  private sender: ((frame: WebClientFrame) => boolean) | null = null
+  private toastFn: ((text: string, ok?: boolean) => void) | null = null
+  private openSessionFn: ((sid: string) => void) | null = null
+  private readonly pendingActs = new Map<string, PendingAct>()
+  private readonly pendingResolves = new Map<string, { resolve: (out: { ok: boolean; message?: string }) => void }>()
+  private readonly pendingLaunches = new Set<string>()
+  private readonly pendingModelActs = new Map<string, { resolve: (ok: boolean) => void }>()
+  private actSeq = 0
+  private reqSeq = 0
+  private modelSeq = 0
+
+  private mainSid = ''
+  private mainTitle = ''
+
+  private readonly act: PlusBoardAct = {
+    create: (input) =>
+      this.request({
+        act: 'create',
+        input: {
+          title: input.title,
+          kind: input.kind,
+          cardType: input.cardType,
+          draft: input.draft,
+          ...(input.owner.trim() ? { owner: { id: 'owner', name: input.owner.trim() } } : {}),
+          ...(input.parentId ? { parentId: input.parentId } : {})
+        }
+      }),
+    confirmDraft: (id) => this.request({ act: 'confirm-draft', id }),
+    discardDraft: (id) => this.request({ act: 'remove', id }),
+    advance: (id) => {
+      const card = this.board?.cards.find((c) => c.id === id)
+      if (!card) return this.fail(t('boardNoCard'))
+      const next = NEXT_COLUMN[card.column]
+      if (!next) return this.fail(t('reqErrUnknown'))
+      return this.request({ act: 'set-column', id, column: next, dragged: false })
+    },
+    advanceForce: (id, to, dragged = false) =>
+      this.request({ act: 'advance-force', id, column: to, dragged }),
+    confirmColumn: (id) => this.request({ act: 'update', id, patch: { dragged: false } }),
+    setColumn: (id, column, dragged = false) =>
+      this.request({ act: 'set-column', id, column, dragged }),
+    setPriority: (id, priority) =>
+      this.request({ act: 'save-detail', id, patch: { priority: priority ?? null } }),
+    setTags: (id, tags) => this.request({ act: 'save-detail', id, patch: { tags } }),
+    setDescription: (id, text) =>
+      this.request({ act: 'save-detail', id, patch: { description: text } }),
+    featureWrite: (id, action) => this.request({ act: 'feature-write', id, action }),
+    trash: (id) => this.request({ act: 'remove', id }),
+    restore: (id) => this.request({ act: 'restore', id }),
+    reopenCancelled: (id) =>
+      this.request({ act: 'set-column', id, column: 'clarify', dragged: false }),
+    reopenClosed: (id) => this.request({ act: 'reopen', id }),
+    moveToCancel: (id) =>
+      this.request({ act: 'set-column', id, column: 'cancel', dragged: false }),
+    detach: (id) => this.request({ act: 'assign-child', id, parentId: null }),
+    assignParent: (id, parentId) => this.request({ act: 'assign-child', id, parentId }),
+    setChildState: (id, state) => this.request({ act: 'child-state', id, state }),
+    setShelved: (id, shelved) => this.request({ act: 'child-state', id, shelved }),
+    claim: (id, sessionId, sessionName) =>
+      this.request({
+        act: 'claim',
+        id,
+        sessionId,
+        ...(sessionName !== undefined ? { sessionName } : {})
+      }),
+    unclaim: (id, sessionId) => this.request({ act: 'unclaim', id, sessionId }),
+    decisionConfirm: (id, decisionId) =>
+      this.request({ act: 'decision-status', id, decisionId, input: { status: 'confirmed' } }),
+    decisionReject: (id, decisionId, reason) =>
+      this.request({
+        act: 'decision-status',
+        id,
+        decisionId,
+        input: { status: 'rejected', ...(reason ? { rejectReason: reason } : {}) }
+      }),
+    decisionReconsider: (id, decisionId) =>
+      this.request({ act: 'decision-status', id, decisionId, input: { status: 'proposed' } }),
+    decisionSetStatus: (id, decisionId, status, supersedes, replace) =>
+      this.request({
+        act: 'decision-status',
+        id,
+        decisionId,
+        input: {
+          status,
+          ...(supersedes !== undefined ? { supersedes } : {}),
+          ...(replace !== undefined ? { replace } : {})
+        }
+      }),
+    decisionSetStage: (id, decisionId, stage) =>
+      this.request({ act: 'decision-stage', id, decisionId, stage }),
+    decisionSetRejectReason: (id, decisionId, reason) =>
+      this.request({ act: 'decision-reject-reason', id, decisionId, reason: reason ?? '' }),
+    decisionRemove: (id, decisionId) =>
+      this.request({ act: 'decision-remove', id, decisionId }),
+    commentAdd: (id, body, input) =>
+      this.request({ act: 'comment-add', id, body, ...(input ? { input } : {}) }),
+    commentResolve: (id, commentId, resolved) =>
+      this.request({ act: 'comment-resolve', id, commentId, resolved }),
+    commentSetBlocking: (id, commentId, blocking) =>
+      this.request({ act: 'comment-blocking', id, commentId, blocking }),
+    commentDelete: (id, commentId) =>
+      this.request({ act: 'comment-remove', id, commentId }),
+    closeout: (id, values) =>
+      this.request({
+        act: 'closeout',
+        id,
+        values: {
+          stable1: values.stable1.join('\n'),
+          stable2: values.stable2.join('\n'),
+          improve1: values.improve1.join('\n'),
+          improve2: values.improve2.join('\n')
+        }
+      })
+  }
+
+  private readonly reqAct: PlusReqAct = async (item, choice, payload) => {
+    const out = await this.resolveReq(item, choice, payload)
+    if (!out.ok) {
+      const message = out.message ?? t('reqErrUnknown')
+      this.toastFn?.(message, false)
+      return { ok: false, message }
+    }
+    const b = item.block
+    if (b.kind === 'reqcloseout') {
+      this.toastFn?.(choice === 'reject' ? t('boardCloseoutCanceled') : t('boardCloseoutDone'), true)
+    } else if (b.kind === 'reqknowledge' && choice === 'accept') {
+      this.toastFn?.(t('knowledgeDone'), true)
+    } else if (b.kind === 'reqresearch' && choice === 'accept') {
+      this.toastFn?.(t('researchDone'), true)
+    }
+    return { ok: true }
+  }
+
+  /** 发 `plus_resolve_req` 并等 `plus_resolve_req_result`；选择到决策的映射由电脑端按卡种做。 */
+  private resolveReq(
+    item: PlusRequest,
+    choice: PlusReqChoice,
+    payload?: PlusReqPayload
+  ): Promise<{ ok: boolean; message?: string }> {
+    if (!this.supported || !this.requestsSupported) {
+      return Promise.resolve({ ok: false, message: t('plusReadOnly') })
+    }
+    const sender = this.sender
+    if (!sender) return Promise.resolve({ ok: false, message: t('plusActDisconnected') })
+    const rid = `pr_${Date.now().toString(36)}_${++this.reqSeq}`
+    return new Promise((resolve) => {
+      this.pendingResolves.set(rid, { resolve })
+      let sent = false
+      try {
+        sent = sender({
+          t: 'plus_resolve_req',
+          rid,
+          sid: item.sid,
+          reqId: item.block.id,
+          choice,
+          ...(payload ? { payload } : {})
+        })
+      } catch {
+        sent = false
+      }
+      if (!sent) {
+        this.pendingResolves.delete(rid)
+        resolve({ ok: false, message: t('plusActDisconnected') })
+      }
+    })
+  }
+
+  private readonly readOnlyReqAct: PlusReqAct = async () => ({
+    ok: false,
+    message: t('plusReadOnly')
+  })
+
+  /** 模型设置写操作：每条映射成一条 `plus_models_act`，等 `plus_models_act_result` 后按 ok 返回。 */
+  private readonly modelAct: PlusModelAct = {
+    addProvider: async (name) => {
+      const id = `custom-${Date.now().toString(36)}-${++this.modelSeq}`
+      const ok = await this.modelRequest({
+        op: 'provider.save',
+        provider: {
+          id,
+          name: name.trim() || t('modelNewProviderName'),
+          kind: 'custom',
+          purpose: 'llm',
+          adapter: 'openai',
+          apiHost: 'https://',
+          accent: '#8a8a94',
+          enabled: false
+        }
+      })
+      return ok ? id : null
+    },
+    removeProvider: (id) => this.modelRequest({ op: 'provider.remove', id }),
+    renameProvider: (id, name) => {
+      const next = name.trim()
+      if (!next) return Promise.resolve(false)
+      return this.modelRequest({ op: 'provider.save', provider: { id, name: next } })
+    },
+    toggleProvider: (id, enabled) =>
+      this.modelRequest({ op: 'provider.save', provider: { id, enabled } }),
+    setAdapter: (id, adapter) =>
+      this.modelRequest({ op: 'provider.save', provider: { id, adapter } }),
+    setBaseUrl: (id, url) =>
+      this.modelRequest({ op: 'provider.save', provider: { id, apiHost: url.trim() } }),
+    setKey: (id, key) => {
+      // 空白 = 不修改，不发送（清空走 deleteKey）。
+      const value = key.trim()
+      if (!value) return Promise.resolve(true)
+      return this.modelRequest({ op: 'secret.set', providerId: id, key: value })
+    },
+    deleteKey: (id) => this.modelRequest({ op: 'secret.delete', providerId: id }),
+    toggleModel: (providerId, modelId, enabled) =>
+      this.modelRequest({ op: 'model.save', providerId, models: [{ id: modelId, enabled }] }),
+    addModel: (input) => {
+      const modelId = input.modelId.trim()
+      if (!modelId) return Promise.resolve(false)
+      return this.modelRequest({
+        op: 'model.save',
+        providerId: input.providerId,
+        models: [{ id: modelId, name: modelId, enabled: true }]
+      })
+    },
+    updateModel: (providerId, modelId, patch: PlusModelPatch) => {
+      const model: { id: string; name?: string; contextWindow?: number | null; maxOutput?: number | null } = {
+        id: modelId
+      }
+      if (patch.name !== undefined) model.name = patch.name
+      if ('contextWindow' in patch) model.contextWindow = patch.contextWindow ?? null
+      if ('maxOutput' in patch) model.maxOutput = patch.maxOutput ?? null
+      return this.modelRequest({ op: 'model.save', providerId, models: [model] })
+    },
+    removeModel: (providerId, modelId) =>
+      this.modelRequest({ op: 'model.remove', providerId, modelIds: [modelId] })
+  }
+
+  private modelRequest(act: PlusModelsAct): Promise<boolean> {
+    if (!this.supported || !this.modelsSupported) {
+      this.toastFn?.(t('plusReadOnly'), false)
+      return Promise.resolve(false)
+    }
+    const sender = this.sender
+    if (!sender) {
+      this.toastFn?.(t('plusActDisconnected'), false)
+      return Promise.resolve(false)
+    }
+    const rid = `pm_${Date.now().toString(36)}_${++this.modelSeq}`
+    return new Promise<boolean>((resolve) => {
+      this.pendingModelActs.set(rid, { resolve })
+      let sent = false
+      try {
+        sent = sender({ t: 'plus_models_act', rid, act })
+      } catch {
+        sent = false
+      }
+      if (!sent) {
+        this.pendingModelActs.delete(rid)
+        this.toastFn?.(t('plusActDisconnected'), false)
+        resolve(false)
+      }
+    })
+  }
+
+  /** 进入成员会话 / 往前翻页：真实连接发 `plus_member_session`，结果走 `plus_member_history` 帧。 */
+  private readonly loadMemberHistory = (memberId: string, opts: { before?: number } = {}): void => {
+    if (!this.supported || !this.membersSupported) return
+    const sender = this.sender
+    if (!sender) return
+    const frame: WebClientFrame = {
+      t: 'plus_member_session',
+      memberId,
+      ...(opts.before !== undefined ? { before: opts.before } : {})
+    }
+    try {
+      sender(frame)
+    } catch {
+      /* 断线：重新连上后再进入会话时重拉 */
+    }
+  }
+
+  private readonly closeoutLaunch = (id: string): boolean => {
+    if (!this.supported || !this.requestsSupported) {
+      this.toastFn?.(t('plusReadOnly'), false)
+      return false
+    }
+    const sender = this.sender
+    if (!sender) {
+      this.toastFn?.(t('plusActDisconnected'), false)
+      return false
+    }
+    const rid = `pc_${Date.now().toString(36)}_${++this.reqSeq}`
+    this.pendingLaunches.add(rid)
+    let sent = false
+    try {
+      sent = sender({ t: 'plus_closeout_launch', rid, cardId: id })
+    } catch {
+      sent = false
+    }
+    if (!sent) {
+      this.pendingLaunches.delete(rid)
+      this.toastFn?.(t('plusActDisconnected'), false)
+      return false
+    }
+    return true
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  getPlus = (): PlusSource | undefined => this.source
+
+  /** 当前连接：写请求通过它发出去（`App` 在创建 Link 后注入）。 */
+  setSender(sender: ((frame: WebClientFrame) => boolean) | null): void {
+    this.sender = sender
+  }
+
+  /** 结果提示走原版顶部 toast（`App` 的 `toast`）。 */
+  setToast(toast: ((text: string, ok?: boolean) => void) | null): void {
+    this.toastFn = toast
+  }
+
+  /** 结项发起成功后切到电脑端返回的会话（`App` 注入导航）。 */
+  setOpenSession(open: ((sid: string) => void) | null): void {
+    this.openSessionFn = open
+  }
+
+  /** 主对话会话：成员会话的返回目标。 */
+  setMainChat(sid: string, title: string): void {
+    if (this.mainSid === sid && this.mainTitle === title) return
+    this.mainSid = sid
+    this.mainTitle = title
+    if (this.source) this.rebuild()
+  }
+
+  /** 新连接开始 / 断开：清掉能力、快照与待组装的半份快照，并让未完成的写请求失败收口。 */
+  reset(): void {
+    const had = this.source !== undefined
+    this.failPending(t('plusActDisconnected'))
+    this.supported = false
+    this.writable = false
+    this.rev = 0
+    this.board = null
+    this.pending = null
+    this.clearRequests()
+    this.clearMembers()
+    this.clearModels()
+    this.source = undefined
+    if (had) this.emit()
+  }
+
+  /** 喂一帧；非 plus 帧忽略。 */
+  handleFrame(f: WebServerFrame): void {
+    switch (f.t) {
+      case 'plus_caps':
+        this.onCaps(f)
+        return
+      case 'plus_board':
+        this.onBoard(f)
+        return
+      case 'plus_board_chunk':
+        this.onChunk(f)
+        return
+      case 'plus_board_delta':
+        this.onDelta(f)
+        return
+      case 'plus_act_result':
+        this.onActResult(f)
+        return
+      case 'plus_members':
+        this.onMembers(f)
+        return
+      case 'plus_members_delta':
+        this.onMembersDelta(f)
+        return
+      case 'plus_member_history':
+        this.onMemberHistory(f)
+        return
+      case 'plus_requests':
+        this.onRequests(f)
+        return
+      case 'plus_requests_delta':
+        this.onRequestsDelta(f)
+        return
+      case 'plus_resolve_req_result':
+        this.onResolveResult(f)
+        return
+      case 'plus_closeout_launch_result':
+        this.onCloseoutResult(f)
+        return
+      case 'plus_models':
+        this.onModels(f)
+        return
+      case 'plus_models_delta':
+        this.onModelsDelta(f)
+        return
+      case 'plus_models_act_result':
+        this.onModelActResult(f)
+        return
+      default:
+        return
+    }
+  }
+
+  private onCaps(f: Extract<WebServerFrame, { t: 'plus_caps' }>): void {
+    const ok = f.v === PLUS_PROTOCOL_VERSION && f.features.includes('board')
+    if (!ok) {
+      // 旧电脑端 / 未声明 board：入口保持隐藏；若此前已显示，则整份收回。
+      if (this.supported || this.source) {
+        this.failPending(t('plusReadOnly'))
+        this.supported = false
+        this.writable = false
+        this.rev = 0
+        this.board = null
+        this.pending = null
+        this.clearRequests()
+        this.clearMembers()
+        this.clearModels()
+        this.source = undefined
+        this.emit()
+      }
+      return
+    }
+    const writable = f.features.includes('board-write')
+    const members = f.features.includes('members')
+    const requests = f.features.includes('requests')
+    const models = f.features.includes('models')
+    const changed =
+      !this.supported ||
+      this.writable !== writable ||
+      this.membersSupported !== members ||
+      this.requestsSupported !== requests ||
+      this.modelsSupported !== models
+    this.supported = true
+    this.writable = writable
+    this.membersSupported = members
+    this.requestsSupported = requests
+    this.modelsSupported = models
+    if (!writable) {
+      const had = this.pendingActs.size > 0
+      this.failPendingActs(t('plusReadOnly'))
+      if (had) this.toastFn?.(t('plusReadOnly'), false)
+    }
+    if (!members) {
+      this.membersRev = 0
+      this.membersLoaded = false
+      this.memberEntries = []
+      this.memberHistories = new Map()
+    }
+    if (!requests) {
+      const had = this.pendingResolves.size > 0 || this.pendingLaunches.size > 0
+      this.failPendingReqs(t('plusReadOnly'))
+      if (had) this.toastFn?.(t('plusReadOnly'), false)
+      this.clearRequests()
+    }
+    if (!models) {
+      const had = this.pendingModelActs.size > 0
+      this.failPendingModels()
+      if (had) this.toastFn?.(t('plusReadOnly'), false)
+      this.clearModels()
+    }
+    if (changed || !this.source) this.rebuild()
+  }
+
+  private onBoard(f: Extract<WebServerFrame, { t: 'plus_board' }>): void {
+    if (!this.supported) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.rev) return
+    if (this.pending && f.rev <= this.pending.rev) return
+    const chunks = Number.isInteger(f.chunks) && f.chunks >= 0 ? f.chunks : 0
+    const pending: PendingSnapshot = {
+      rev: f.rev,
+      projects: f.projects,
+      total: f.total,
+      chunks,
+      testGate: f.testGate,
+      parts: new Array<BoardCard[] | undefined>(chunks),
+      got: 0
+    }
+    this.pending = pending
+    if (chunks === 0) this.finish(pending)
+  }
+
+  private onChunk(f: Extract<WebServerFrame, { t: 'plus_board_chunk' }>): void {
+    if (!this.supported) return
+    const p = this.pending
+    if (!p || f.rev !== p.rev || f.rev <= this.rev) return
+    if (!Number.isInteger(f.i) || f.i < 0 || f.i >= p.chunks) return
+    if (p.parts[f.i]) return
+    if (!Array.isArray(f.cards)) return
+    p.parts[f.i] = f.cards
+    p.got += 1
+    if (p.got === p.chunks) this.finish(p)
+  }
+
+  private onDelta(f: Extract<WebServerFrame, { t: 'plus_board_delta' }>): void {
+    if (!this.supported || !this.board) return
+    // 快照还没组装完时不把增量叠到旧板上：等完整快照落地，下一帧增量会基于新 rev 再来。
+    if (this.pending) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.rev) return
+    const byId = new Map(this.board.cards.map((c) => [c.id, c]))
+    for (const c of f.changed) byId.set(c.id, c)
+    for (const id of f.removed) byId.delete(id)
+    this.rev = f.rev
+    this.board = { projects: f.projects, cards: [...byId.values()], testGate: f.testGate }
+    this.rebuild()
+  }
+
+  private onActResult(f: Extract<WebServerFrame, { t: 'plus_act_result' }>): void {
+    const pending = this.pendingActs.get(f.rid)
+    if (!pending) return
+    this.pendingActs.delete(f.rid)
+    const out = outcomeOf(f.result)
+    if (!out.ok) this.toastFn?.(out.message ?? t('reqErrUnknown'), false)
+    pending.resolve(out)
+  }
+
+  /** 成员列表快照：rev 比手上大才应用，整份替换。 */
+  private onMembers(f: Extract<WebServerFrame, { t: 'plus_members' }>): void {
+    if (!this.supported || !this.membersSupported) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.membersRev) return
+    this.membersRev = f.rev
+    this.membersLoaded = true
+    this.memberEntries = Array.isArray(f.members) ? f.members : []
+    const ids = new Set(this.memberEntries.map((m) => m.id))
+    const next = new Map(this.memberHistories)
+    for (const id of next.keys()) if (!ids.has(id)) next.delete(id)
+    this.memberHistories = next
+    this.rebuild()
+  }
+
+  /** 成员增量：changed 按 id 整项覆盖，gone 删除整项（含其历史）；rev 比手上大才应用。 */
+  private onMembersDelta(f: Extract<WebServerFrame, { t: 'plus_members_delta' }>): void {
+    if (!this.supported || !this.membersSupported || !this.membersLoaded) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.membersRev) return
+    const byId = new Map(this.memberEntries.map((m) => [m.id, m]))
+    for (const m of Array.isArray(f.changed) ? f.changed : []) byId.set(m.id, m)
+    const gone = Array.isArray(f.gone) ? f.gone : []
+    for (const id of gone) byId.delete(id)
+    this.membersRev = f.rev
+    this.memberEntries = [...byId.values()]
+    if (gone.length) {
+      const next = new Map(this.memberHistories)
+      for (const id of gone) next.delete(id)
+      this.memberHistories = next
+    }
+    this.rebuild()
+  }
+
+  /** 成员会话一页 / 进行中这一轮：与主对话 history 同一套合并口径，live 接不上已有区间就丢掉。 */
+  private onMemberHistory(f: Extract<WebServerFrame, { t: 'plus_member_history' }>): void {
+    if (!this.supported || !this.membersSupported) return
+    if (typeof f.memberId !== 'string' || !f.memberId) return
+    const cur = this.memberHistories.get(f.memberId)
+    if (f.live && (!cur || f.start > cur.total)) return
+    const h = mergeHistory(cur, {
+      messages: Array.isArray(f.messages) ? f.messages : [],
+      start: f.start,
+      end: f.end,
+      total: f.total,
+      ...(f.live ? { live: true as const } : {})
+    })
+    const next = new Map(this.memberHistories)
+    next.set(f.memberId, h)
+    this.memberHistories = next
+    this.rebuild()
+  }
+
+  private onRequests(f: Extract<WebServerFrame, { t: 'plus_requests' }>): void {
+    if (!this.supported || !this.requestsSupported) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.requestsRev) return
+    this.requestsRev = f.rev
+    this.requestsLoaded = true
+    this.requestEntries = Array.isArray(f.requests) ? f.requests : []
+    this.rebuild()
+  }
+
+  private onRequestsDelta(f: Extract<WebServerFrame, { t: 'plus_requests_delta' }>): void {
+    if (!this.supported || !this.requestsSupported || !this.requestsLoaded) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.requestsRev) return
+    const byId = new Map(this.requestEntries.map((r) => [r.block.id, r]))
+    for (const r of Array.isArray(f.changed) ? f.changed : []) byId.set(r.block.id, r)
+    for (const id of Array.isArray(f.removed) ? f.removed : []) byId.delete(id)
+    this.requestsRev = f.rev
+    this.requestEntries = [...byId.values()]
+    this.rebuild()
+  }
+
+  private onResolveResult(f: Extract<WebServerFrame, { t: 'plus_resolve_req_result' }>): void {
+    const p = this.pendingResolves.get(f.rid)
+    if (!p) return
+    this.pendingResolves.delete(f.rid)
+    p.resolve(f.result.ok ? { ok: true } : { ok: false, message: resolveFailureText(f.result) })
+  }
+
+  private onCloseoutResult(f: Extract<WebServerFrame, { t: 'plus_closeout_launch_result' }>): void {
+    if (!this.pendingLaunches.delete(f.rid)) return
+    const r = f.result
+    if (!r.ok) {
+      this.toastFn?.(closeoutFailureText(r), false)
+      return
+    }
+    if (typeof r.sessionId === 'string' && r.sessionId) this.openSessionFn?.(r.sessionId)
+  }
+
+  /** 模型设置快照：rev 比手上大才应用，整份替换。 */
+  private onModels(f: Extract<WebServerFrame, { t: 'plus_models' }>): void {
+    if (!this.supported || !this.modelsSupported) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.modelsRev) return
+    this.modelsRev = f.rev
+    this.modelsLoaded = true
+    this.modelProviders = Array.isArray(f.providers) ? f.providers : []
+    this.activeModelId = typeof f.activeModelId === 'string' && f.activeModelId ? f.activeModelId : null
+    this.activeEffort = f.activeEffort
+    this.secretsAvailable = f.secretsAvailable === true
+    this.rebuild()
+  }
+
+  /** 模型设置增量：changed 按 id 整项覆盖、removed 删除；元字段全量替换。rev 比手上大才应用。 */
+  private onModelsDelta(f: Extract<WebServerFrame, { t: 'plus_models_delta' }>): void {
+    if (!this.supported || !this.modelsSupported || !this.modelsLoaded) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.modelsRev) return
+    const byId = new Map(this.modelProviders.map((p) => [p.id, p]))
+    for (const p of Array.isArray(f.changed) ? f.changed : []) byId.set(p.id, p)
+    for (const id of Array.isArray(f.removed) ? f.removed : []) byId.delete(id)
+    this.modelsRev = f.rev
+    this.modelProviders = [...byId.values()]
+    this.activeModelId = typeof f.activeModelId === 'string' && f.activeModelId ? f.activeModelId : null
+    this.activeEffort = f.activeEffort
+    this.secretsAvailable = f.secretsAvailable === true
+    this.rebuild()
+  }
+
+  private onModelActResult(f: Extract<WebServerFrame, { t: 'plus_models_act_result' }>): void {
+    const pending = this.pendingModelActs.get(f.rid)
+    if (!pending) return
+    this.pendingModelActs.delete(f.rid)
+    if (!f.result.ok) {
+      this.toastFn?.(modelFailureText(f.result), false)
+      pending.resolve(false)
+      return
+    }
+    pending.resolve(true)
+  }
+
+  private clearModels(): void {
+    this.modelsSupported = false
+    this.modelsRev = 0
+    this.modelsLoaded = false
+    this.modelProviders = []
+    this.activeModelId = null
+    this.activeEffort = 'default'
+    this.secretsAvailable = false
+  }
+
+  private clearRequests(): void {
+    this.requestsSupported = false
+    this.requestsRev = 0
+    this.requestsLoaded = false
+    this.requestEntries = []
+  }
+
+  private clearMembers(): void {
+    this.membersSupported = false
+    this.membersRev = 0
+    this.membersLoaded = false
+    this.memberEntries = []
+    this.memberHistories = new Map()
+  }
+
+  private request(act: PlusActRequest): Promise<PlusActOutcome> {
+    const sender = this.sender
+    if (!sender) return this.fail(t('plusActDisconnected'))
+    const rid = `pa_${Date.now().toString(36)}_${++this.actSeq}`
+    return new Promise<PlusActOutcome>((resolve) => {
+      this.pendingActs.set(rid, { resolve })
+      let sent = false
+      try {
+        sent = sender({ t: 'plus_act', rid, act })
+      } catch {
+        sent = false
+      }
+      if (!sent) {
+        this.pendingActs.delete(rid)
+        const out: PlusActOutcome = { ok: false, message: t('plusActDisconnected') }
+        this.toastFn?.(out.message ?? '', false)
+        resolve(out)
+      }
+    })
+  }
+
+  private fail(message: string): Promise<PlusActOutcome> {
+    const out: PlusActOutcome = { ok: false, message }
+    this.toastFn?.(message, false)
+    return Promise.resolve(out)
+  }
+
+  private failPending(message: string): void {
+    const had =
+      this.pendingActs.size > 0 ||
+      this.pendingResolves.size > 0 ||
+      this.pendingLaunches.size > 0 ||
+      this.pendingModelActs.size > 0
+    this.failPendingActs(message)
+    this.failPendingReqs(message)
+    this.failPendingModels()
+    if (had) this.toastFn?.(message, false)
+  }
+
+  private failPendingActs(message: string): void {
+    if (!this.pendingActs.size) return
+    const pending = [...this.pendingActs.values()]
+    this.pendingActs.clear()
+    for (const p of pending) p.resolve({ ok: false, message })
+  }
+
+  private failPendingReqs(message: string): void {
+    const pending = [...this.pendingResolves.values()]
+    this.pendingResolves.clear()
+    this.pendingLaunches.clear()
+    for (const p of pending) p.resolve({ ok: false, message })
+  }
+
+  private failPendingModels(): void {
+    const pending = [...this.pendingModelActs.values()]
+    this.pendingModelActs.clear()
+    for (const p of pending) p.resolve(false)
+  }
+
+  private finish(p: PendingSnapshot): void {
+    const cards = p.parts.flatMap((part) => part ?? [])
+    // 分块数量对上了但总卡数不符：快照不完整，丢掉等下一份，不拿半份覆盖界面。
+    if (cards.length !== p.total) {
+      if (this.pending === p) this.pending = null
+      return
+    }
+    this.rev = p.rev
+    this.board = { projects: p.projects, cards, testGate: p.testGate }
+    this.pending = null
+    this.rebuild()
+  }
+
+  private buildSource(): PlusSource {
+    const writable = this.supported && this.writable
+    const members = this.supported && this.membersSupported
+    const requests = this.supported && this.requestsSupported
+    const models = this.supported && this.modelsSupported
+    return {
+      board: this.board ?? EMPTY_BOARD,
+      act: writable ? this.act : READ_ONLY_ACT,
+      requestsEnabled: requests,
+      requests: requests ? this.requestEntries : [],
+      reqAct: requests ? this.reqAct : this.readOnlyReqAct,
+      members: members ? this.memberEntries.map(toPlusMember) : [],
+      runtime: members
+        ? new Map(this.memberEntries.map((m) => [m.id, runtimeOf(m)]))
+        : new Map(),
+      ...(members
+        ? {
+            memberHistories: this.memberHistories,
+            loadMemberHistory: this.loadMemberHistory
+          }
+        : {}),
+      mainSid: this.mainSid,
+      mainTitle: this.mainTitle,
+      closeoutLaunch: requests ? this.closeoutLaunch : () => false,
+      ...(models ? { modelSettings: this.buildModelSource() } : {}),
+      readOnly: !writable
+    }
+  }
+
+  private buildModelSource(): PlusModelSource {
+    return {
+      providers: this.modelProviders,
+      activeModelId: this.activeModelId,
+      activeEffort: this.activeEffort,
+      secretsAvailable: this.secretsAvailable,
+      act: this.modelAct
+    }
+  }
+
+  private rebuild(): void {
+    this.source = this.supported ? this.buildSource() : undefined
+    this.emit()
+  }
+
+  private emit(): void {
+    for (const listener of [...this.listeners]) listener()
+  }
+}

@@ -38,8 +38,10 @@
  *
  * ## 反向（`--break=`，esbuild onLoad 改内存源码，不动磁盘）
  *   `--break=draft`    → 把草稿卡的 `if (decision === 'confirm')` 去掉（回到修复前）→ A 红
- *   `--break=decision` → 把决策卡的 `if (decision === 'accept')` 去掉 → C 红
- *   `--break=silence`  → 把两处 success toast 整行删掉 → B 与 D 红（证明正向断言不是恒真）
+ *   `--break=decision` → 把决策卡的 `if (decision === 'accept')` 去掉 → C 红（`successMessage` 不再按动作分流：
+ *                         改为无条件 `t('cf.board.decisionDone')`，驳回也会弹成功提示）
+ *   `--break=silence`  → 把两处 success toast 整个关掉 → B 与 D 红（证明正向断言不是恒真）
+ *   `--break=shared`   → 把共用 `useReqResolve` 里的 toast 调用整段删掉 → B 与 D 红（共享 hook 删除后必须红）
  *
  * ## 局限（必须知道）
  *   · 只验「toast 弹没弹、弹的哪句」。卡片自身的终态文本（`draftCancelled` / `decisionRejected`）
@@ -188,7 +190,7 @@ function breakOnLoad() {
   return {
     name: 'qa-toast-break',
     setup(build) {
-      build.onLoad({ filter: /Req(Draft|Decision)Card\.tsx$/ }, (args) => {
+      build.onLoad({ filter: /Req(Draft|Decision)Card\.tsx$|req-cards-shared\.tsx$/ }, (args) => {
         let code = require('fs').readFileSync(args.path, 'utf8')
         const file = path.basename(args.path)
         if (BREAK === 'draft') {
@@ -202,17 +204,36 @@ function breakOnLoad() {
         } else if (BREAK === 'decision') {
           if (file !== 'ReqDecisionCard.tsx') return { contents: code, loader: 'tsx' }
           const before = code
+          /* 处置逻辑收进 `useReqResolve` 后，卡片只留 `successMessage` 的分流表达式：
+             去掉分流改传常量，等于退回「驳回也弹已入库」的修复前行为。 */
           code = code.replace(
-            /if \(decision === 'accept'\) \{\s*\n\s*(toast\.show\(\{ variant: 'success', message: t\('cf\.board\.decisionDone'\) \}\))\s*\n\s*\}/,
-            '$1'
+            /successMessage:\s*decision === 'accept'\s*\?\s*t\('cf\.board\.decisionDone'\)\s*:\s*undefined/,
+            "successMessage: t('cf.board.decisionDone')"
           )
           if (code === before) throw new Error('反向 decision 没改到 ReqDecisionCard 的 success 分流（源码形状变了）')
         } else if (BREAK === 'silence') {
+          if (file === 'req-cards-shared.tsx') {
+            const before = code
+            code = code.replace(
+              /^\s*toast\.show\(\{ variant: 'success', message: options\.successMessage \}\)\n/m,
+              ''
+            )
+            if (code === before) throw new Error('反向 silence 没删到 req-cards-shared.tsx 的 success toast')
+            const before2 = code
+            code = code.replace(/^\s*toast\.show\(\{ variant: 'error', message: msg \}\)\n/m, '')
+            if (code === before2) throw new Error('反向 silence 没删到 req-cards-shared.tsx 的 error toast')
+          } else if (file === 'ReqDraftCard.tsx') {
+            const before = code
+            code = code.replace(/^\s*toast\.show\(\{ variant: 'success', message: t\('cf\.board\.draftDone'\) \}\)\n/m, '')
+            if (code === before) throw new Error('反向 silence 没删到 ReqDraftCard.tsx 里的 success toast')
+          } else {
+            return { contents: code, loader: 'tsx' }
+          }
+        } else if (BREAK === 'shared') {
+          if (file !== 'req-cards-shared.tsx') return { contents: code, loader: 'tsx' }
           const before = code
-          code = code
-            .replace(/^\s*toast\.show\(\{ variant: 'success', message: t\('cf\.board\.draftDone'\) \}\)\n/m, '')
-            .replace(/^\s*toast\.show\(\{ variant: 'success', message: t\('cf\.board\.decisionDone'\) \}\)\n/m, '')
-          if (code === before) throw new Error(`反向 silence 没删到 ${file} 里的 success toast`)
+          code = code.replace(/^\s*if \(options\?\.successMessage\) \{\n(\s*toast\.show[\s\S]*?\n)\s*\}\n/m, '')
+          if (code === before) throw new Error('反向 shared 没改到 req-cards-shared.tsx 的 success toast 分支')
         } else {
           throw new Error(`未知的 --break=${BREAK}`)
         }
