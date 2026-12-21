@@ -658,6 +658,11 @@ export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element 
 
   const scanner = overlay === 'scan' && <Scanner onResult={scanned} onClose={() => setOverlay(null)} />
 
+  // 扩展接缝（二开）：必须在所有条件 return 之前无条件调用。放到下面的话，真实连接从「连接中」转为 ready 时
+  // 会从没调 hook 变成调一组 hook，React 报 #310（hooks 数量不一致）整页崩掉；mock 一上来就 ready 才没暴露。
+  const ext: AppBridgeState =
+    bridge?.use?.({ link, hist, sessions, personas, topSid, outboxHistRef, toast, open, back, outbox }) ?? {}
+
   if (!target)
     return (
       <div className="app">
@@ -696,10 +701,6 @@ export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element 
         <Toasts list={toasts} />
       </div>
     )
-
-  // 扩展接缝：hook 要在 `open` / `back` / `toast` / `outbox` 都定义之后才调（它要用这些）。
-  const ext: AppBridgeState =
-    bridge?.use?.({ link, hist, sessions, personas, topSid, outboxHistRef, toast, open, back, outbox }) ?? {}
 
   let page: React.JSX.Element
   if (top.name === 'chat') page = <ChatPage key={top.sid} store={store} sid={top.sid} ext={ext.chatExt} />
