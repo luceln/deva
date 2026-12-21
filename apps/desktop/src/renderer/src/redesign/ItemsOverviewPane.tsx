@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { COLUMN_LABEL_KEY } from './board-shared'
+import { ItemsModelChip } from './ItemsModelChip'
 import type { SentenceItem, SentenceOverview, SentenceState } from '../../../shared/items-overview'
 
 /** 展开后每类先露这么多条，其余折成「还有 N 条」——一张事项挂十几张卡时不把左栏撑爆。 */
@@ -51,21 +52,31 @@ export function ItemsOverviewPane({
   /** 「已完成」默认折叠（用户扫的是在推进的事）。 */
   const [doneOpen, setDoneOpen] = useState(false)
 
+  /* 模型贴片在三种状态下都留在面板顶部：它是「这些一句话由谁写」的设置，不是列表内容的一部分
+     （没事项时也得能改，否则设置页那边一挪走就没有入口了）。 */
   if (!data) {
     return (
-      <div className="cf-empty">
-        {failed ? t('cf.items.loadFailed') : t('cf.items.title')}
-        {failed && (
-          <button className="cf-empty__action" onClick={onRetry}>
-            {t('cf.items.retry')}
-          </button>
-        )}
+      <div className="cf-items">
+        <ItemsModelChip />
+        <div className="cf-empty">
+          {failed ? t('cf.items.loadFailed') : t('cf.items.title')}
+          {failed && (
+            <button className="cf-empty__action" onClick={onRetry}>
+              {t('cf.items.retry')}
+            </button>
+          )}
+        </div>
       </div>
     )
   }
 
   if (data.items.length === 0) {
-    return <div className="cf-empty">{t('cf.items.empty')}</div>
+    return (
+      <div className="cf-items">
+        <ItemsModelChip />
+        <div className="cf-empty">{t('cf.items.empty')}</div>
+      </div>
+    )
   }
 
   const ageText = (days: number): string =>
@@ -239,6 +250,8 @@ export function ItemsOverviewPane({
       <div className="cf-items__window">
         {fill(t('cf.items.window'), { n: String(data.windowDays) })}
       </div>
+
+      <ItemsModelChip />
 
       {/* 摘要不可用 / 模型不可用：一行说明为什么这句是规则文案（不是报错，不弹窗）。 */}
       {data.summary === 'unavailable' && (

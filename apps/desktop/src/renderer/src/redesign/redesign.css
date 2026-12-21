@@ -1073,28 +1073,38 @@ body.cf-resizing-y * {
   }
 }
 
-/* 设置 › 模型：「最近事项使用的模型」那一块（redesign/ItemsModelSetting.tsx），排在 `ModelSettings` 上方。
-   与下面的 `.models__head` 拉开一档，读得出是两块。触发按钮沿用输入框的模型贴片（`.chip cf-mp__model`），
-   靠右的 `margin-left: auto` 与 `.cf-set` 行里其它控件同法（同 `.cf-switch`）。 */
-.cf-items-model {
-  margin-bottom: var(--space-5);
-}
-.cf-items-model__btn {
-  flex: none;
-  margin-left: auto;
+/* 左栏「最近事项」面板顶部的模型行（`redesign/ItemsModelChip.tsx`）。
+   一行：左边小标题，右边沿用输入框的模型贴片（`.chip cf-mp__model`）。窄栏里贴片 `min-width: 0`
+   靠省略号收，全名走 title 与菜单；不允许它把面板横向撑破。 */
+.cf-items__model {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-3);
   min-width: 0;
+}
+.cf-items__modellabel {
+  flex: none;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+.cf-items__modelbtn {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: auto;
   border-color: var(--border);
   background: var(--bg-elevated);
 }
-.cf-items-model__btn .chip__label {
+.cf-items__modelbtn .chip__label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* 失效的引用：一行橙字说清主进程会回落默认（同 `.cf-setrow__note--warn` 那一档，不套徽标）。 */
-.cf-items-model__warn {
-  padding-top: 0;
+/* 失效的引用：一行橙字说清最近事项会先用当前模型（同 `.cf-setrow__note--warn` 那一档，不套徽标）。 */
+.cf-items__modelwarn {
+  padding: 0 var(--space-3);
 }
 /* 菜单最上面一行「跟随默认」：与下面按服务商分组的模型行用一条下边框分开，
    它是「不指定」这一个动作，不是某个服务商下的模型。 */
