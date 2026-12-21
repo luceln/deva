@@ -966,6 +966,16 @@ export interface BoardCard {
    */
   verifications?: BoardVerification[]
   /**
+   * 验收标准（#100 就绪定义）：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发）。
+   *
+   * **与 `verifications` 不是一回事**：`verifications` 是「跑过什么、结果如何」的验收证据（`board_verify`
+   * 写）；本字段是「什么算做完」的标准，由 `board_update` 写、界面只读。
+   *
+   * 可选：老卡没有（就是没有，不补默认值、不补空数组）。`shared/board-gates.ts` 的推进门在
+   * 「进入实现中（`building`）」这道门上要求它非空（`standard` / `strict` 档；`off` 档不拦）。
+   */
+  acceptance?: string[]
+  /**
    * 里程碑（动态时间线）。**可选**：老卡没有，缺省按空数组处理。
    *
    * AI 写入，界面只读展示。一条 = 需求推进到了哪个阶段（澄清 → 方案 → 实现 → CR → 验收 → 结项）。
@@ -1387,6 +1397,11 @@ export interface BoardCardUpdate {
   priority?: BoardPriority | null
   /** 标签。**整体替换**（传什么就是什么），空数组 = 清空。 */
   tags?: string[]
+  /**
+   * 验收标准（#100）。**整体替换**：传数组 = 换掉全部条目，传 `null` 或空数组 = 清空；不传 = 不改。
+   * 逐条 trim、去空、去重。
+   */
+  acceptance?: string[] | null
   /**
    * 测试命令（#58）。传 `null` 或空串 = 清空；不传 = 不改。
    *

@@ -118,6 +118,8 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
      与 `verifications`），漏了这个集合只是每次读盘刷一条假的「未识别字段」。
      判据：`.deva/qa/check-feature-points-fields.cjs` 的「连续重启两次 features 仍在」。 */
   'features',
+  /* #100 验收标准（就绪定义）：`string[]`；空数组不写回、老卡没有就不补键。 */
+  'acceptance',
   /* #58 测试门：卡的命令 / 超时 / 最近一次检查结果。 */
   'testCommand',
   'testTimeoutMs',
@@ -314,6 +316,16 @@ export function normalizeCard(raw: unknown): BoardCard | null {
               : {})
           }
         })
+    : undefined
+  /* 验收标准（#100）：逐条 trim、去空、去重；一条都不剩就是没有这个键（不写回 `[]`）。 */
+  const acceptance = Array.isArray(r.acceptance)
+    ? Array.from(
+        new Set(
+          (r.acceptance as unknown[])
+            .map((x) => (typeof x === 'string' ? x.trim() : ''))
+            .filter((x) => x.length > 0)
+        )
+      )
     : undefined
   const milestones = Array.isArray(r.milestones)
     ? (r.milestones as unknown[])
@@ -550,6 +562,8 @@ export function normalizeCard(raw: unknown): BoardCard | null {
     ...(verifications && verifications.length ? { verifications } : {}),
     /* 功能点：**空数组不写回**（同 `tags` / `commits`）——没有功能点就是没有这个键。 */
     ...(features && features.length ? { features } : {}),
+    /* 验收标准（#100）：**空数组不写回**（同 `features` / `tags`）——没有就是没有这个键。 */
+    ...(acceptance && acceptance.length ? { acceptance } : {}),
     ...(milestones && milestones.length ? { milestones } : {}),
     /* 测试门（#58）：可选、不补默认值；未配就是没有这个键（旧卡缺省放行）。 */
     ...(testCommand ? { testCommand } : {}),

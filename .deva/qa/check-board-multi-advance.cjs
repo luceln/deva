@@ -141,6 +141,8 @@ const mkCard = (o = {}) => ({
   milestones: o.milestones ?? [],
   claims: o.claims ?? [],
   creator: { id: 'user', name: '本机用户' },
+  /* #100：进 building 要 `acceptance` 非空（standard 档），这份判据测推进，默认给上。 */
+  acceptance: o.acceptance ?? ['正常：推进到实现中'],
   ...(o.cardType ? { cardType: o.cardType } : {}),
   ...(typeof o.revision === 'number' ? { revision: o.revision } : {}),
   ...(o.parentId ? { parentId: o.parentId } : {})

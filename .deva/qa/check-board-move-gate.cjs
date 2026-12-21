@@ -84,7 +84,9 @@ const mkCard = (o) => ({
   /* #51 推进门：进 planned / building 要有 confirmed 决策。需要验缺口时用 o.decisions 覆盖。 */
   decisions: o.decisions ?? [
     { id: 'd-qa', conclusion: '方案已确认', reason: '判据夹具', scope: 'qa', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: 1700000000000 }
-  ]
+  ],
+  /* #100：`acceptance` 可选，不传就没有该键（老卡形状）。 */
+  ...(o.acceptance !== undefined ? { acceptance: o.acceptance } : {})
 })
 
 function writeHome(cards, settings) {
@@ -185,7 +187,8 @@ async function runScenario(scen) {
      * detail 用换列给的 reason、回执点明「别再重复调 board_milestone」、回退不写。
      */
     writeHome(
-      [mkCard({ id: 'c1', seq: 1, column: 'clarify' })],
+      /* #100：推进到「实现中」要 `acceptance` 非空（standard 档），这份夹具是为了测里程碑，先给上。 */
+      [mkCard({ id: 'c1', seq: 1, column: 'clarify', acceptance: ['正常：推进到实现中'] })],
       { qualityGates: { clarified: false, planned: false, building: false } }
     )
     const r1 = await executeTool('board_move', { cardId: 'c1', target: tg('c1'), column: 'clarified', reason: '边界口径与用户对齐' }, ctx)

@@ -16,6 +16,8 @@ import { clearDirty, indexTrusted, markDirty } from './index-dirty'
 import { hydrateMessages, mediaReplacer } from './media-store'
 import { modelFirst } from './model-view'
 import { removeToolResults } from './tool-results'
+import { clearProvenance } from './brief-provenance'
+import { clearGuard } from './quality-guard'
 import type { EffortLevel, Message } from '../providers/types'
 import type { CheckpointRec } from './checkpoints'
 import type { MemberVerdict, ReqProposalEntry } from '../../shared/chat-protocol'
@@ -708,6 +710,17 @@ export function getSession(id: string): StoredSession | undefined {
 }
 
 /**
+ * 已载入内存的会话（不读盘、不建缓存）：`plus_requests` 帧的只读旁路用。
+ *
+ * 为什么不遍历全部会话去 `getSession`：那会把所有历史读进 `sessionCache` 常驻（同 `peekTodos` 的理由）。
+ * 没载入的会话不在这里出现——手机看某个会话时 `history` / `plus_member_session` 会把它载入（`loadDisplay`），
+ * 随后请求快照 / 增量就会带上它；正在跑回合的会话本来就在缓存里。
+ */
+export function cachedSession(id: string): StoredSession | undefined {
+  return sessionCache.get(id)
+}
+
+/**
  * 只取某对话的待办日志与取消表（`items:overview` 用）。
  *
  * ## 为什么不用 `getSession`
@@ -993,6 +1006,9 @@ export function deleteSession(id: string): void {
   }
   removeCompactedFiles(id)
   removeToolResults(safeId(id))
+  /* #100：进程内状态随会话一起清（溯源登记表 + 护栏按轮状态）。 */
+  clearProvenance(id)
+  clearGuard(id)
 }
 
 /** 从首条用户文本派生标题（单行、截断）。 */

@@ -101,8 +101,10 @@ import type {
    19 ↑ 20：认领收窄——`sess_preview_1` 只剩 5 张（3 在办 + 1 待澄清 + 1 结项，另加草稿 #26），
    其余 54 张 + `card_free_1` 改挂 `sess_preview_2`（会话多卡并行：在办 3 / 共 5，结项 #121 不计入也不展示）。
    顺手把 `BOARD_STORAGE_VERSION` 与 key 统一成 20（之前 key 是 v19、常量还停在 18，靠 `v !== 18` 回落）。
-   不升的话 5173 里遗留的旧快照会把旧认领关系挡回来。 */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v20'
+   不升的话 5173 里遗留的旧快照会把旧认领关系挡回来。
+   20 ↑ 21（#100）：`board-groups.ts` 的种子给几张卡补了 `acceptance`（验收标准），
+   不升的话旧快照里没有这个字段，详情里看不到验收标准区块。 */
+const BOARD_STORAGE_KEY = 'deva:board-mock:v21'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
  *  本轮从 12 ↑ 13（#36 第十四批收尾）：`card_req_7`（归类）描述里那段 Markdown 任务列表挪到
  *  `card_req_scope`（#92）—— 归类已经没有功能点页签，描述里再挂着四个勾选框，会被读成
@@ -111,7 +113,7 @@ const BOARD_STORAGE_KEY = 'deva:board-mock:v20'
  *  上一轮 11 ↑ 12：种子给**每一张卡**补了 `cardType`（有子卡的三张是 `'category'`，其余
  *  `'item'`），另加一张无子卡的空归类 `card_req_95`。旧快照里没有 `cardType`，界面按 `'item'`
  *  处理 —— 于是 #7 / #9 / #24 会同时出现在左栏归类组和列里，看着像「归类又混进列了」。 */
-const BOARD_STORAGE_VERSION = 20
+const BOARD_STORAGE_VERSION = 21
 
 /* 15 ↑ 16（#58）：种子给 4 张卡补了 `testCommand` / `testCheck`（#11 通过、#13 失败带输出尾部、
    #17 stale-head、#92 stale-command），不升的话旧快照里没有这几个字段，测试命令区不出现。

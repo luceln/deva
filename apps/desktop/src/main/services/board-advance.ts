@@ -38,6 +38,7 @@ import {
   type BoardClaimSource
 } from './board-store'
 import { transaction } from './board-tx'
+import { gateOpts } from './quality-guard'
 import { noCardContent } from './board-nocard'
 import { appendMilestone } from './board-milestone'
 import { columnMilestoneStage } from './board-card'
@@ -111,7 +112,7 @@ export function advancePreview(cardId: string, to?: BoardColumn): BoardAdvancePr
       message: `#${card.seq} 是归类卡（不占列），不按列推进；进度由工作项汇总`
     }
   }
-  const { targets, maxReachable } = evaluateAdvanceTargets(card)
+  const { targets, maxReachable } = evaluateAdvanceTargets(card, gateOpts())
   if (to === undefined) {
     return { ok: true, gatesOk: false, from: card.column, gates: [], targets, maxReachable }
   }
@@ -129,7 +130,7 @@ export function advancePreview(cardId: string, to?: BoardColumn): BoardAdvancePr
       message: `目标列「${String(to)}」不在当前列「${card.column}」之后`
     }
   }
-  const gates = gatesBetween(card, to)
+  const gates = gatesBetween(card, to, gateOpts())
   return {
     ok: true,
     gatesOk: gates.length > 0 && gates.every((g) => g.ok),
@@ -212,7 +213,7 @@ export function advanceCard(
     }
   }
 
-  const check = evaluateAdvance(c, target)
+  const check = evaluateAdvance(c, target, gateOpts())
   const forced = !check.ok && opts.force === true && isHuman(caller)
   if (!check.ok && !forced) {
     return {

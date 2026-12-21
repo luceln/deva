@@ -300,6 +300,21 @@ export const forkZhCN = {
       restoreCorruptSecrets: '原来的密钥库无法读取（文件已损坏），没有覆盖它，而是改名保留在：{path}。可以从这里抢救，或删掉它让应用重新生成一份。',
       restoreConfigStale: '配置重读失败（{msg}），界面上看到的可能还是旧配置。重启应用可让它生效。'
     },
+    /* ── #100 质量护栏档位（设置 › 看板） ── */
+    antiHandroll: {
+      label: '质量护栏',
+      hint: '写入与提交前的内置检查，按档位生效',
+      levelOff: '关闭',
+      levelStandard: '标准',
+      levelStrict: '严格',
+      descOff: '全部关闭：写文件、改界面、出方案、推列、提交都不检查。',
+      descStandard:
+        '写文件前须有通过校验的上下文简报；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交前要你确认。',
+      descStrict: '在「标准」之上更严：方案每段正文至少 20 字；挂提交前本会话至少跑过 1 轮 Review 评审。',
+      current: '当前',
+      choose: '选用这一档',
+      saveFailed: '无法保存这一档，配置未写入磁盘'
+    },
     wt: {
       paneTitle: '工作区',
       paneHint: '每个工作区是一个独立目录，有自己的一份依赖，改动互不影响。',
@@ -1639,7 +1654,9 @@ export const forkZhCN = {
       catdStageEmpty: '该阶段暂无工作项',
       catdOpenKid: '打开工作项',
       catdProgressOf: '{pct}%',
-      catdTestTitle: '测试命令'
+      catdTestTitle: '测试命令',
+      /* ── #100 卡片详情：验收标准只读区（就绪定义用；验收证据在「验收」页签的 verifications） ── */
+      acceptanceTitle: '验收标准'
     }
   },
   /* 看板工具的中文显示名（时间轴 / tool_search 卡片用）。
@@ -2162,6 +2179,21 @@ export const forkEn = {
       truncatedUnreadable: 'those folders could not be read during export (most likely a permissions problem)',
       restoreCorruptSecrets: 'Your previous key store could not be read (the file was corrupt), so it was renamed instead of overwritten and kept at: {path}. You can salvage it there, or delete it to let the app create a fresh one.',
       restoreConfigStale: 'Config reload failed ({msg}); what you see may still be the old config. Restart the app to apply.'
+    },
+    antiHandroll: {
+      label: 'Quality guardrails',
+      hint: 'Built-in checks before writing files and committing, applied by level',
+      levelOff: 'Off',
+      levelStandard: 'Standard',
+      levelStrict: 'Strict',
+      descOff: 'Everything off: no checks when writing files, editing UI, planning, advancing cards, or committing.',
+      descStandard:
+        'A validated context brief before writing files; baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; your approval before committing.',
+      descStrict:
+        'Everything in Standard, plus: each plan section needs at least 20 characters, and at least one Review round in this session before linking a commit.',
+      current: 'Current',
+      choose: 'Use this level',
+      saveFailed: 'Could not save this level; the config file was not written'
     },
     wt: {
       paneTitle: 'Worktrees',
@@ -3184,7 +3216,8 @@ export const forkEn = {
       catdStageEmpty: 'No work items in this stage',
       catdOpenKid: 'Open work item',
       catdProgressOf: '{pct}%',
-      catdTestTitle: 'Test command'
+      catdTestTitle: 'Test command',
+      acceptanceTitle: 'Acceptance criteria'
     }
   },
   /* 看板工具显示名（英文）。与 zh 同步，键同 `blocks.tsx` 的 TOOL_META key。

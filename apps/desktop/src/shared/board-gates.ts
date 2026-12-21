@@ -37,13 +37,33 @@ export interface AdvanceCheck {
   maxReachable: BoardColumn | null
 }
 
+/**
+ * 推进门的可选开关（#100）。缺省 `{ requireAcceptance: true }`——「进入实现中」那道门要求卡的
+ * `acceptance`（验收标准）非空；`antiHandroll.level === 'off'` 档由调用方传 `false` 放行老卡。
+ */
+export interface GateOpts {
+  /** 缺省 true：「进入实现中（building）」要求 `card.acceptance` 非空。 */
+  requireAcceptance?: boolean
+}
+
+function requireAcceptance(opts?: GateOpts): boolean {
+  return opts?.requireAcceptance !== false
+}
+
+/** 卡上非空的验收标准条目（逐条 trim、去空）。 */
+export function acceptanceItems(card: BoardCard): string[] {
+  const raw = card.acceptance
+  if (!Array.isArray(raw)) return []
+  return raw.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((x) => x.length > 0)
+}
+
 function snippet(text: string, max = 36): string {
   const s = String(text ?? '').trim().replace(/\s+/g, ' ')
   return s.length > max ? `${s.slice(0, max)}…` : s
 }
 
 /** 单道门的证据判定。 */
-export function evaluateGate(card: BoardCard, column: BoardColumn): BoardAdvanceGate {
+export function evaluateGate(card: BoardCard, column: BoardColumn, opts?: GateOpts): BoardAdvanceGate {
   if (column === 'clarified') {
     /*
      * 只有「待处理」的一级评论会挡澄清门（见协议 `isBlockingComment`）：未解决的记录型评论
@@ -84,13 +104,32 @@ export function evaluateGate(card: BoardCard, column: BoardColumn): BoardAdvance
     const decisions = card.decisions ?? []
     const confirmed = decisions.filter((d) => d.status === 'confirmed')
     const proposed = decisions.filter((d) => d.status === 'proposed')
+    /*
+     * #100：推进到「实现中（building）」还要验收标准（`acceptance`）非空——写代码前先说清
+     * 「做完要满足什么」（正常 / 空 / 长 / 错 / 重复 / 并发）。老卡没有这个字段就停在这道门前，
+     * 用 `board_update` 补上即可过；`off` 档由调用方传 `requireAcceptance: false` 不拦。
+     */
+    const needAcc = column === 'building' && requireAcceptance(opts)
+    const acc = acceptanceItems(card)
+    const accGap = '验收标准为空：推进到「实现中」前先用 board_update 写 acceptance（正常 / 空 / 长 / 错 / 重复 / 并发）'
     if (confirmed.length > 0) {
       const last = confirmed[confirmed.length - 1]
+      if (needAcc && acc.length === 0) {
+        return {
+          column,
+          ok: false,
+          evidence: [`已有 ${confirmed.length} 条 confirmed 决策（${snippet(last.conclusion)}）`],
+          missing: [accGap]
+        }
+      }
       const prefix = column === 'building' ? '方案确认证据仍成立：' : ''
       return {
         column,
         ok: true,
-        evidence: [`${prefix}已有 ${confirmed.length} 条 confirmed 决策（${snippet(last.conclusion)}）`],
+        evidence: [
+          `${prefix}已有 ${confirmed.length} 条 confirmed 决策（${snippet(last.conclusion)}）`,
+          ...(needAcc ? [`验收标准 ${acc.length} 条`] : [])
+        ],
         missing: []
       }
     }
@@ -100,6 +139,7 @@ export function evaluateGate(card: BoardCard, column: BoardColumn): BoardAdvance
         : decisions.length > 0
           ? [`现有 ${decisions.length} 条决策都不是 confirmed（没有有效方案确认）`]
           : ['还没有方案决策，至少需要 1 条 confirmed 决策']
+    if (needAcc && acc.length === 0) missing.push(accGap)
     return { column, ok: false, evidence: [], missing }
   }
 
@@ -107,22 +147,22 @@ export function evaluateGate(card: BoardCard, column: BoardColumn): BoardAdvance
 }
 
 /** 从 `card.column` 推进到 `target` 需要依次通过的门（不含起点，含目标）。 */
-export function gatesBetween(card: BoardCard, target: BoardColumn): BoardAdvanceGate[] {
+export function gatesBetween(card: BoardCard, target: BoardColumn, opts?: GateOpts): BoardAdvanceGate[] {
   const fromIdx = BOARD_COLUMN_ORDER.indexOf(card.column)
   const toIdx = BOARD_COLUMN_ORDER.indexOf(target)
   if (fromIdx < 0 || toIdx <= fromIdx) return []
   const out: BoardAdvanceGate[] = []
   for (let i = fromIdx + 1; i <= toIdx; i++) {
     const col = BOARD_COLUMN_ORDER[i]
-    if (ADVANCE_GATE_COLUMNS.includes(col)) out.push(evaluateGate(card, col))
+    if (ADVANCE_GATE_COLUMNS.includes(col)) out.push(evaluateGate(card, col, opts))
   }
   return out
 }
 
 /** 当前列到目标列的逐门判定 + 最远可达列（不自动降级，只指出能走到哪）。 */
-export function evaluateAdvance(card: BoardCard, target: BoardColumn): AdvanceCheck {
-  const gates = gatesBetween(card, target)
-  const { maxReachable } = evaluateAdvanceTargets(card)
+export function evaluateAdvance(card: BoardCard, target: BoardColumn, opts?: GateOpts): AdvanceCheck {
+  const gates = gatesBetween(card, target, opts)
+  const { maxReachable } = evaluateAdvanceTargets(card, opts)
   return { ok: gates.length > 0 && gates.every((g) => g.ok), gates, maxReachable }
 }
 
@@ -130,7 +170,10 @@ export function evaluateAdvance(card: BoardCard, target: BoardColumn): AdvanceCh
  * 所有 `> 当前列` 的合法目标列及逐门结果，外加 `maxReachable`。
  * 归类卡（由调用方识别）不参与列推进，这里只按列计算纯证据。
  */
-export function evaluateAdvanceTargets(card: BoardCard): {
+export function evaluateAdvanceTargets(
+  card: BoardCard,
+  opts?: GateOpts
+): {
   targets: BoardAdvanceTarget[]
   maxReachable: BoardColumn | null
 } {
@@ -143,7 +186,7 @@ export function evaluateAdvanceTargets(card: BoardCard): {
     const gates: BoardAdvanceGate[] = []
     for (let j = fromIdx + 1; j <= i; j++) {
       const col = BOARD_COLUMN_ORDER[j]
-      if (ADVANCE_GATE_COLUMNS.includes(col)) gates.push(evaluateGate(card, col))
+      if (ADVANCE_GATE_COLUMNS.includes(col)) gates.push(evaluateGate(card, col, opts))
     }
     const ok = gates.every((g) => g.ok)
     targets.push({ to, ok, gates })

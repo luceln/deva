@@ -241,9 +241,11 @@ async function runChild(scenario) {
   // ── advance：确认推进 → wake:true 通知 ─────────────────────────────────────
   if (scenario === 'advance') {
     /* #51 推进门：clarify → building 的 building 门要求已有 confirmed 决策。 */
+    /* #100：进 building 还要求 `acceptance` 非空（standard 档），判据先给上。 */
     writeBoard([
       card(CARD, 1, {
         column: 'clarify',
+        acceptance: ['正常：确认推进后归类到实现中'],
         decisions: [
           { id: 'd1', conclusion: '方案确认', reason: 'r', scope: 's', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: NOW }
         ]

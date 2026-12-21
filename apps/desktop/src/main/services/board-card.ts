@@ -285,6 +285,7 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
  * 边界（如果我错了，怎么看得出来）：
  *  - **已结项的卡** → `invalid`，什么都不改。结项是终态。
  *  - `tags` 传空数组 → 清空标签（整体替换，不是合并）。
+ *  - `acceptance` 传 `null` 或空数组 → 清空验收标准（删键）；传数组 → 整体替换（trim、去空、去重）。
  *  - `title` 传空串 → 回落 `'（未命名）'`（与 `createCard` 同口径，不让卡变成无标题）。
  *  - `column` 传入非法值 → `invalid` 拒绝。**与 `createCard` 的回落不同**：新建时字段
  *    还没意义，改列是明确动作，静默改成别的列会让卡「跳」到用户没选的地方。
@@ -413,6 +414,18 @@ export function updateCard(input: BoardCardUpdate, caller?: BoardCaller): BoardW
     if (testTimeoutChange.clear) delete c.testTimeoutMs
     else if (c.testCommand) c.testTimeoutMs = testTimeoutChange.value
     else delete c.testTimeoutMs
+  }
+  /*
+   * 验收标准（#100）：`null` 或空数组 = 清空（删键，不写回 `[]`）；数组 = 整体替换，
+   * 逐条 trim、去空、去重（与 `normalizeCard` 读盘归一同一口径）。不传 = 不改。
+   */
+  if (input.acceptance === null) delete c.acceptance
+  else if (Array.isArray(input.acceptance)) {
+    const cleaned = Array.from(
+      new Set(input.acceptance.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((x) => x.length > 0))
+    )
+    if (cleaned.length) c.acceptance = cleaned
+    else delete c.acceptance
   }
 
   c.updatedAt = Date.now()

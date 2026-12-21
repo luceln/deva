@@ -265,6 +265,7 @@ export function buildSubagentTool(): ToolSpec {
       '结论末尾附有子智能体 ID：用 send_to_subagent 给它发消息，它会在保留原有上下文的基础上继续；再次调用 run_subagent 则是全新开始。' +
       '前台还是后台：默认在后台运行，调用立即返回，它结束后系统会自动通知你；同一轮里派出的几个后台子智能体会等全部结束，再把结论一起通知你。后台运行期间不要轮询、等待或去查它的进度：接着做不依赖它结论的事；没有的话简短告诉用户交给了子智能体在查什么，结束这一轮等通知。它的结论只会以系统通知的形式送达，送达之前绝不要猜测或编造它的结果；用户若在此期间问起，如实说它还在运行。' +
       '很快就能完成、且下一步必须用到它的结论时（如定位一处实现、确认一个事实），设 foreground 为 true 在前台运行：调用会等它跑完，直接返回结论。要跑较久的（多处取材的调研、拆成几个并行的任务），即使手头没有别的事也用后台，用户在此期间还能接着跟你说话。' +
+      '生成—评审循环：用 `run_subagent({ agent: "Review", prompt })` 派评审者做独立评审（每轮新开，不用 send_to_subagent 续聊）；任务包写清评审对象（方案文本或 git diff / 改动文件清单）、上一轮未解决的问题清单（第一轮写「无」）、规则文件路径。评审默认跑 2 轮，第 3 轮后仍未收敛必须把未解决的问题交用户决定（硬上限 3 轮）。可用 `model` 指定评审模型（省略跟随父轮）。' +
       `可用的子智能体：${list}。省略 agent 即通用子智能体 ${GENERAL_SUBAGENT.name}。`,
     inputSchema: {
       type: 'object',
@@ -285,6 +286,10 @@ export function buildSubagentTool(): ToolSpec {
         foreground: {
           type: 'boolean',
           description: '可选。设为 true 在前台运行：等它跑完，直接返回结论（适合很快就能完成、下一步必须用到结论的）。省略即后台运行：立即返回，结束后自动通知你。'
+        },
+        model: {
+          type: 'string',
+          description: '可选。子智能体用的模型引用 "providerId:modelId"（须是已配置的模型）；省略跟随父轮。解析不到会回落父轮并在结论前缀说明。评审换模型时用它。'
         }
       },
       required: ['description', 'prompt']

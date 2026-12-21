@@ -607,6 +607,8 @@ export async function runTurn(
       memoryScopeRoot,
       signal: controller.signal,
       sessionId,
+      /* #100：写前拦截 / 上下文简报校验按 turnId 切轮（与 `runTurn` 的 turnId 同一粒度）。 */
+      turnId,
       canPromptUser: !taskAsk && (trigger === 'desktop' || trigger === 'member'),
       // 成员会话：浏览器交接由主对话提醒（记忆的读写方式见下方 memoryAccess）。
       ...(isMember

@@ -1382,6 +1382,11 @@ export interface ToolContext {
   signal?: AbortSignal
   /** 当前对话：browser 按对话管理标签。 */
   sessionId?: string
+  /**
+   * 本轮（一条用户发言起的一次 `runTurn`）的 id（#100）：写前拦截 / 上下文简报校验按它切轮。
+   * 缺省 = 不知道是第几轮（判据与子调用不传时，按轮状态会每次落到同一个桶里）。
+   */
+  turnId?: string
   /** 用户在电脑前、可以弹窗请他操作（browser 的 request_login）；定时任务与手机端发起的对话不传。 */
   canPromptUser?: boolean
   /** 当前对话的角色：browser 在浏览器窗口的标签上显示其头像。 */

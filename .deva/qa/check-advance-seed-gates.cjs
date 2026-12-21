@@ -49,10 +49,21 @@ export function getCard(id: string): any {
 }
 `
 
+/*
+ * #100 起 `req-proposal.ts` 经 `./quality-guard` 间接引到 `./config`（读 electron）与 `./research-brief`
+ * （引 board-store 等一大片）。这份判据只测 seed 的 gates / targets，两处都换成最小桩，避免拉进 electron。
+ */
+const STUB_CONFIG_TS = `export function getConfig(): any { return {} }\n`
+const STUB_RESEARCH_BRIEF_TS = `export function saveBrief(): void {}\n`
+
 async function build() {
   fs.mkdirSync(DIR, { recursive: true })
   const stubs = path.join(DIR, 'stubs.ts')
   fs.writeFileSync(stubs, STUBS_TS)
+  const stubConfig = path.join(DIR, 'stub-config.ts')
+  fs.writeFileSync(stubConfig, STUB_CONFIG_TS)
+  const stubBrief = path.join(DIR, 'stub-research-brief.ts')
+  fs.writeFileSync(stubBrief, STUB_RESEARCH_BRIEF_TS)
   const entry = path.join(DIR, 'entry.ts')
   fs.writeFileSync(
     entry,
@@ -68,6 +79,18 @@ export { ctl } from ${JSON.stringify(stubs)}
       setup(b) {
         b.onResolve({ filter: /^\.\/board$/ }, (args) => {
           if (/req-proposal\.ts$/.test(args.importer)) return { path: stubs }
+          return null
+        })
+        b.onResolve({ filter: /^\.\/config$/ }, (args) => {
+          if (/quality-guard\.ts$/.test(args.importer)) return { path: stubConfig }
+          return null
+        })
+        b.onResolve({ filter: /^\.\/research-brief$/ }, (args) => {
+          if (/quality-guard\.ts$/.test(args.importer)) return { path: stubBrief }
+          return null
+        })
+        b.onResolve({ filter: /^\.\/brief-store$/ }, (args) => {
+          if (/quality-guard\.ts$/.test(args.importer)) return { path: stubBrief }
           return null
         })
       }
