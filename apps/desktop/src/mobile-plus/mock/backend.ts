@@ -3,7 +3,7 @@ import type { WebMessage, WebModel, WebPersona, WebSession } from '../../shared/
 import type { Auth, Link, LinkEvents } from '../../mobile/link'
 import { t } from '../strings'
 import { evaluateGate } from '../../shared/board-gates'
-import type { AppMock } from '../fork/App'
+import type { MockBridge } from '../plus-bridge'
 import type {
   PlusBoardAct,
   PlusBoardData,
@@ -23,13 +23,19 @@ import { MockLink, type MockLinkHost } from './link'
 const noopToast = (): void => undefined
 
 /**
+ * mock 预览里「验收」没有可用的模型：往它那里发消息会被拒（同电脑端「还没有可用的模型」），
+ * 用来走查失败气泡与重发 / 删除。其余成员正常发送。
+ */
+const MOCK_NO_MODEL_MEMBER = 'm_verify'
+
+/**
  * mock 后端：真实 `App` 的数据源。
  *
  * - 会话 / 历史 / 交互卡走 `MockLink`，帧格式与电脑端下发一致；
  * - 看板 / 停靠区请求 / 成员 / 模型设置走 `PlusSource`，经 `useSyncExternalStore` 注入 `App`；
  * - 只存在于 `?mock=1` 的 DEV 预览，刷新后恢复初始数据。
  */
-export class MockBackend implements AppMock, MockLinkHost {
+export class MockBackend implements MockBridge, MockLinkHost {
   readonly deskId = 'mock-desk'
   readonly computer = t('mockComputerName')
   readonly desks = [
@@ -77,7 +83,7 @@ export class MockBackend implements AppMock, MockLinkHost {
     this.snapshot = { plus: this.buildPlus() }
   }
 
-  // ── AppMock ──
+  // ── MockBridge ──
   createLink = (_deskId: string, _auth: Auth, ev: LinkEvents, deviceName: string): Link =>
     new MockLink(this, ev, deviceName) as unknown as Link
 
@@ -185,6 +191,15 @@ export class MockBackend implements AppMock, MockLinkHost {
 
   personas(): WebPersona[] {
     return PERSONAS
+  }
+
+  /** 模拟电脑端 `send` 的校验（`main/services/remote/web/adapter.ts` 的 sendText）：等用户处理、进行中带附件、没有可用模型。 */
+  rejectSend(sid: string, _text: string, files?: string[]): string | undefined {
+    const rt = this.runtimeState.get(sid)
+    if (rt?.waiting) return t('mockSendWaiting')
+    if (rt?.busy && files?.length) return t('mockSendBusyFiles')
+    if (sid === MOCK_NO_MODEL_MEMBER) return t('mockSendNoModel')
+    return undefined
   }
 
   // ── 内部状态 ──
@@ -321,6 +336,7 @@ export class MockBackend implements AppMock, MockLinkHost {
       .slice(-2)
       .map((x) => x.body)
     const improve2 = (c.decisions ?? []).filter((d) => d.status === 'rejected').map((d) => `避免：${d.conclusion}`)
+    // 模拟分析耗时。1.2s 时走查脚本从看板点完结项再切回会话页，常常赶不上「正在分析」那一眼（E2E 负载下更明显），放到 2.5s。
     window.setTimeout(() => {
       this.requestsState = this.requestsState.map((x) =>
         x.block.id === rid && x.block.kind === 'reqcloseout'
@@ -339,7 +355,7 @@ export class MockBackend implements AppMock, MockLinkHost {
           : x
       )
       this.notify()
-    }, 1200)
+    }, 2500)
     return true
   }
 
@@ -365,6 +381,6 @@ export class MockBackend implements AppMock, MockLinkHost {
 }
 
 /** 开发预览入口调用：只在 `?mock=1` 且 DEV 下创建。 */
-export function createMockBackend(): AppMock {
+export function createMockBackend(): MockBridge {
   return new MockBackend()
 }

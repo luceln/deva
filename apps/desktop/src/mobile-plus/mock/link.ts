@@ -19,6 +19,8 @@ export interface MockLinkHost {
   setModel(sid: string, ref: string): void
   addSession(session: WebSession): void
   session(sid: string): WebSession | undefined
+  /** 发送前的校验（同电脑端 `send`）：返回拒绝原因，undefined = 收下。 */
+  rejectSend(sid: string, text: string, files?: string[]): string | undefined
   models(): WebModel[]
   personas(): WebPersona[]
 }
@@ -140,6 +142,8 @@ export class MockLink {
 
   async sendText(sid: string, text: string, files?: string[]): Promise<{ ok: boolean; message?: string; at?: string }> {
     if (this.closed) return { ok: false, message: t('notConnected') }
+    const refused = this.host.rejectSend(sid, text, files)
+    if (refused) return { ok: false, message: refused }
     const { at } = this.host.appendUser(sid, text, files)
     this.emitHistory(sid)
     this.host.setBusy(sid, true, t('busy'))

@@ -6,7 +6,8 @@
 import ReactDOM from 'react-dom/client'
 import '../mobile/mobile.css'
 import './plus.css'
-import { App, type AppMock } from './fork/App'
+import { createMockBridge, type MockBridge } from './plus-bridge'
+import { App } from '../mobile/App'
 import type { Auth, Link, LinkEvents } from '../mobile/link'
 import { WEB_PROTOCOL_VERSION, type WebClientFrame, type WebServerFrame, type WebSession } from '../shared/remote-web'
 
@@ -111,7 +112,11 @@ class HarnessLink {
     return { ok: true, message: '' }
   }
 
-  async sendText(): Promise<{ ok: boolean; message?: string; at?: string }> {
+  private seq = 0
+
+  async sendText(sid: string, text: string, files?: string[]): Promise<{ ok: boolean; message?: string; at?: string }> {
+    // 记下界面真正发出的 `send` 帧，测试据此断言 sid 是成员 id、走的是同一条发消息通道。
+    sent.push({ t: 'send', sid, text, cid: `h${++this.seq}`, ...(files?.length ? { files } : {}) })
     return { ok: true }
   }
 
@@ -126,7 +131,7 @@ let events: LinkEvents | null = null
 const sent: WebClientFrame[] = []
 const listeners = new Set<() => void>()
 
-const mock: AppMock = {
+const mock: MockBridge = {
   deskId: 'harness-desk',
   computer: '测试电脑',
   desks: [],
@@ -149,4 +154,4 @@ window.__plusHarness = {
   sent
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(<App mock={mock} />)
+ReactDOM.createRoot(document.getElementById('root')!).render(<App bridge={createMockBridge(mock)} />)

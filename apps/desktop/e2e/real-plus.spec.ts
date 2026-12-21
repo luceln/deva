@@ -272,6 +272,14 @@ async function sentMemberSessions(page: Page): Promise<SentMemberSession[]> {
   )
 }
 
+type SentSend = { t: 'send'; sid: string; text: string; cid: string }
+
+async function sentSends(page: Page): Promise<SentSend[]> {
+  return page.evaluate(() =>
+    ((window as unknown as { __plusHarness: { sent: unknown[] } }).__plusHarness.sent as SentSend[]).filter((f) => f.t === 'send')
+  )
+}
+
 async function openHarnessChat(page: Page): Promise<void> {
   await page.locator('.row').filter({ hasText: '测试对话' }).click()
   await expect(page.locator('.page--chat.mx')).toBeVisible()
@@ -438,12 +446,13 @@ test('真实连接成员：入口与弹层、运行态、removed 隐藏、进成
   await expect(sheet).toContainText('等你确认审查范围')
   await expect(sheet).toContainText('复测 360 宽')
 
-  // 进入成员会话：发 plus_member_session，标题栏是成员身份，本轮不显示输入框。
+  // 进入成员会话：发 plus_member_session，标题栏是成员身份，输入框与主对话共用同一个 Composer。
   await sheet.locator('.mx-members__row').filter({ hasText: '后端' }).click()
   await expect(page.locator('.mx-memberhead')).toBeVisible()
   await expect(page.locator('.tb__title')).toHaveText('后端')
   await expect(page.locator('.mx-memberhead .mx-back')).toHaveAttribute('aria-label', '返回 测试对话')
-  await expect(page.locator('.cmp')).toHaveCount(0)
+  await expect(page.locator('.cmp')).toBeVisible()
+  await expect(page.locator('.mx-wait')).toHaveCount(0)
   await expect.poll(async () => (await sentMemberSessions(page)).length).toBe(1)
   expect((await sentMemberSessions(page))[0]).toEqual({ t: 'plus_member_session', memberId: 'm_backend' })
 
@@ -487,10 +496,43 @@ test('真实连接成员：入口与弹层、运行态、removed 隐藏、进成
   })
   await expect(page.locator('.msgs')).not.toContainText('不该出现的 live 段')
 
+  // 在成员会话里发消息：走同一个 send 帧（sid 是成员 id），先出乐观气泡，历史里对上后换成记录里那条（不重复）。
+  await page.locator('.cmp textarea').fill('看板 IPC 的字段清单发我一份')
+  await page.locator('.cmp__go').click()
+  await expect.poll(async () => (await sentSends(page)).length).toBe(1)
+  expect(await sentSends(page)).toMatchObject([{ t: 'send', sid: 'm_backend', text: '看板 IPC 的字段清单发我一份' }])
+  await expect(page.locator('.msgs .u-wrap.is-out')).toHaveCount(1)
+  await emit(page, {
+    t: 'plus_member_history',
+    memberId: 'm_backend',
+    live: true,
+    messages: [{ id: '3', role: 'user', text: '看板 IPC 的字段清单发我一份' }],
+    start: 3,
+    end: 4,
+    total: 4
+  })
+  await expect(page.locator('.msgs .u-wrap.is-out')).toHaveCount(0)
+  await expect(page.locator('.msgs .u').filter({ hasText: '看板 IPC 的字段清单发我一份' })).toHaveCount(1)
+
   // 返回主会话，成员入口还在。
   await page.locator('.mx-memberhead .mx-back').click()
   await expect(page.locator('.tb__title')).toHaveText('测试对话')
   await expect(page.locator('.mx-members__pill')).toHaveAttribute('aria-label', '3 位成员')
+
+  // 在等你处理的成员：输入框仍在，上方一行拦发提示，发送键置灰、按 Enter 也不发。
+  await page.locator('.mx-members__pill').click()
+  await page.locator('.mx-members__row').filter({ hasText: '审查' }).click()
+  await expect(page.locator('.mx-wait')).toHaveText('成员正在等你处理，请回主对话的卡片答复。')
+  await page.locator('.cmp textarea').fill('先按你说的改对比度')
+  await expect(page.locator('.cmp__go')).toBeDisabled()
+  await page.locator('.cmp textarea').press('Enter')
+  await expect.poll(async () => (await sentSends(page)).length).toBe(1)
+
+  // 已移除的成员：会话还在，输入框隐藏、只剩只读历史。
+  await emit(page, { t: 'plus_members_delta', rev: 2, changed: [member('m_review', '审查', { removed: true })], gone: [] })
+  await expect(page.locator('.mx-memberhead')).toBeVisible()
+  await expect(page.locator('.mx-wait')).toHaveCount(0)
+  await expect(page.locator('.cmp')).toHaveCount(0)
 })
 
 test('真实连接成员：delta 整项覆盖与 removed 隐藏、gone 移出、rev 乱序丢弃', async ({ page }) => {

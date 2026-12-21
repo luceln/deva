@@ -739,3 +739,84 @@ test('I5 发版检查 / 看板走查 / 每日小结标题栏都是各自的单�
   }
   expect(errors).toEqual([])
 })
+
+/* ─────────────── I6 ─────────────── */
+
+test('I6 消息流里的看板建卡卡不被消息区的 flex 压扁：停靠区展开 / 收起两态都完整展示，可滚到全文、按钮可点', async ({
+  page
+}) => {
+  const errors = collectErrors(page)
+  await openChat(page)
+
+  // 主对话加长到几屏：消息区可滚动，建卡卡在头部上方（不在初始视口里）。
+  const geom = () =>
+    page.evaluate(() => {
+      const msgs = document.querySelector('.msgs') as HTMLElement
+      const card = [...document.querySelectorAll('.msgs .mx-req')].pop() as HTMLElement | undefined
+      if (!card) return null
+      const c = card.getBoundingClientRect()
+      const m = msgs.getBoundingClientRect()
+      const btn = card.querySelector('.mx-req__acts .btn') as HTMLElement | null
+      const hit = btn
+        ? document.elementFromPoint(btn.getBoundingClientRect().left + btn.getBoundingClientRect().width / 2, btn.getBoundingClientRect().top + btn.getBoundingClientRect().height / 2)
+        : null
+      return {
+        dock: document.querySelector('.mx-dock')?.getAttribute('data-state') ?? null,
+        cardH: Math.round(c.height),
+        cardScrollH: card.scrollHeight,
+        cardTop: Math.round(c.top),
+        cardBottom: Math.round(c.bottom),
+        msgsTop: Math.round(m.top),
+        msgsBottom: Math.round(m.bottom),
+        msgsScrollH: msgs.scrollHeight,
+        msgsClientH: msgs.clientHeight,
+        btnText: btn?.innerText ?? '',
+        btnClickable: !!btn && (hit === btn || !!hit?.closest('.mx-req__acts'))
+      }
+    })
+  const pick = (g: NonNullable<Awaited<ReturnType<typeof geom>>>) => ({
+    cardH: g.cardH,
+    btnText: g.btnText,
+    btnClickable: g.btnClickable
+  })
+
+  // 停靠区展开（peek）：卡片不被 flex-shrink 压扁，可滚到完全在视口里，按钮可点。
+  await expect(page.locator('.mx-dock')).toHaveAttribute('data-state', 'peek')
+  // 压扁时高度只有 2px（卡头 + 类型两行）；完整高度 200 以上，卡内内容没被卡片自身裁掉（scrollHeight 与高度一致，差 2px 是边框）。
+  const peekInitial = await geom()
+  expect(peekInitial, '消息流里应当有建卡确认卡').not.toBeNull()
+  expect(peekInitial!.cardH).toBeGreaterThan(200)
+  expect(peekInitial!.cardScrollH).toBeLessThanOrEqual(peekInitial!.cardH)
+  expect(peekInitial!.msgsScrollH).toBeGreaterThan(peekInitial!.msgsClientH * 3)
+
+  // 滚到卡片：全文（含「驳回 / 创建并认领」）完整落在消息区视口内，按钮能点。
+  await page.locator('.msgs .mx-req').last().scrollIntoViewIfNeeded()
+  await expect
+    .poll(async () => {
+      const g = await geom()
+      return !!g && g.cardTop >= g.msgsTop - 1 && g.cardBottom <= g.msgsBottom + 1
+    })
+    .toBe(true)
+  expect(pick((await geom())!)).toEqual({ cardH: peekInitial!.cardH, btnText: '驳回', btnClickable: true })
+
+  // 收起停靠区：消息区变高，卡片仍完整、仍可滚到全文，按钮仍可点。
+  await page.locator('.mx-dock__head .mx-iconbtn').click()
+  await expect(page.locator('.mx-dock')).toHaveAttribute('data-state', 'collapsed')
+  await expect.poll(async () => (await geom())?.msgsClientH ?? 0).toBeGreaterThan(peekInitial!.msgsClientH)
+  await page.locator('.msgs .mx-req').last().scrollIntoViewIfNeeded()
+  await expect
+    .poll(async () => {
+      const g = await geom()
+      return !!g && g.cardTop >= g.msgsTop - 1 && g.cardBottom <= g.msgsBottom + 1
+    })
+    .toBe(true)
+  const collapsed = await geom()
+  expect(pick(collapsed!)).toEqual({ cardH: peekInitial!.cardH, btnText: '驳回', btnClickable: true })
+  expect(collapsed!.cardScrollH).toBeLessThanOrEqual(peekInitial!.cardH)
+
+  // 再展开回 peek：仍不压扁。
+  await page.locator('.mx-dock__head .mx-iconbtn').click()
+  await expect(page.locator('.mx-dock')).toHaveAttribute('data-state', 'peek')
+  await expect.poll(async () => (await geom())?.cardH ?? 0).toBe(peekInitial!.cardH)
+  expect(errors).toEqual([])
+})

@@ -13,6 +13,7 @@ import type { Outgoing } from './outbox'
 import { promptSid } from './prompts'
 import { LivePromptSlot, Receipt } from './receipt'
 import { fmtDuration, t } from './strings'
+import type { ChatExt } from './app-bridge'
 
 /**
  * 对话页（同 IM）：你发的消息在右侧气泡；助手的回复在左侧头像 + 气泡里，一轮只显示最后那段正文（最终回复）。
@@ -22,10 +23,11 @@ import { fmtDuration, t } from './strings'
  * 历史按页拉（先显示本机缓存），滚到顶自动往前翻；进行中写完一段电脑就把这一轮推来。
  * 进入对话之后新到的气泡淡入，停在底部时平滑跟到底。
  */
-export function ChatPage({ store, sid }: { store: Store; sid: string }): React.JSX.Element {
-  const session = store.sessions.get(sid)
-  const persona = session ? store.personas.get(session.personaId ?? 'general') : undefined
-  const history = store.hist.get(sid)
+export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?: ChatExt }): React.JSX.Element {
+  const session = ext?.session ?? store.sessions.get(sid)
+  const persona = ext?.persona ?? (session ? store.personas.get(session.personaId ?? 'general') : undefined)
+  const seed = ext?.seed ?? session?.personaId
+  const history = ext?.history ?? store.hist.get(sid)
   const outgoing = store.outbox.get(sid) ?? []
   // 这个对话的交互卡：自己的排在末尾；成员在等你的（显示在主对话里，见 member-asks.tsx）排在最后，不挡主对话的输入和进度。
   const [prompts, memberAsks] = useMemo(() => {
@@ -43,7 +45,9 @@ export function ChatPage({ store, sid }: { store: Store; sid: string }): React.J
   const updatedAt = session?.updatedAt ?? 0
   const { link, ready, open } = store
   useEffect(() => {
-    if (ready) link?.history(sid)
+    if (ext?.loadLatest) ext.loadLatest()
+    else if (ready) link?.history(sid)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [link, ready, sid, updatedAt])
   // 看着这个对话（页面在前台）：记为已读；锁屏 / 切到后台时来的新回复，等回到前台再算看过。
   useEffect(() => {
@@ -64,8 +68,9 @@ export function ChatPage({ store, sid }: { store: Store; sid: string }): React.J
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session, ready])
 
-  const busy = session?.busy ?? false
-  const typing = busy && !session?.waiting
+  const busy = ext?.busy ?? session?.busy ?? false
+  const waiting = ext?.waiting ?? !!session?.waiting
+  const typing = busy && !waiting
   const messages = history?.messages ?? []
   const firstId = messages[0]?.id
   const last = messages[messages.length - 1]
@@ -110,7 +115,8 @@ export function ChatPage({ store, sid }: { store: Store; sid: string }): React.J
     if (el.scrollTop < 120 && history && history.start > 0 && !loadingOlder.current && ready) {
       loadingOlder.current = true
       prevTop.current = { id: firstId, height: el.scrollHeight }
-      link?.history(sid, { before: history.start })
+      if (ext?.loadOlder) ext.loadOlder(history.start)
+      else link?.history(sid, { before: history.start })
     }
   }
   // 手指 / 滚轮一动就是自己在滚：不再当作自动滚动。
@@ -129,23 +135,28 @@ export function ChatPage({ store, sid }: { store: Store; sid: string }): React.J
   const empty = history && history.total === 0 && !busy && !prompts.length && !memberAsks.length && !outgoing.length
 
   return (
-    <div className="page page--chat">
-      <header className="tb tb--sub">
-        <button className="ib" aria-label="back" onClick={store.back}>
-          <ChevronLeft size={26} strokeWidth={1.8} />
-        </button>
-        {session && <SessionFace s={session} personas={store.personas} size={36} still />}
-        <div className="tb__tw">
-          <b className="tb__title">{session?.title ?? ''}</b>
-          <LinkStatus store={store} />
-        </div>
+    <div className={`page page--chat${ext?.className ? ` ${ext.className}` : ''}`}>
+      <header className={`tb tb--sub${ext?.headerClass ? ` ${ext.headerClass}` : ''}`}>
+        {ext?.header ?? (
+          <>
+            <button className="ib" aria-label="back" onClick={store.back}>
+              <ChevronLeft size={26} strokeWidth={1.8} />
+            </button>
+            {session && <SessionFace s={session} personas={store.personas} size={36} still />}
+            <div className="tb__tw">
+              <b className="tb__title">{session?.title ?? ''}</b>
+              <LinkStatus store={store} />
+            </div>
+            {ext?.headerExtra}
+          </>
+        )}
         <button className="ib" aria-label={t('more')} disabled={!session} onClick={() => setMenu(true)}>
           <MoreHorizontal size={23} strokeWidth={1.8} />
         </button>
       </header>
       <div className="scroll msgs" ref={listRef} onScroll={onScroll} onTouchStart={takeOver} onWheel={takeOver}>
         {history && history.start > 0 && <div className="msgs__more">{ready ? <span className="spin" /> : t('loadMore')}</div>}
-        {empty && <div className="empty">{t('chatEmpty')}</div>}
+        {empty && <div className="empty">{ext?.emptyText ?? t('chatEmpty')}</div>}
         {/* 本机没有缓存、电脑的那一页还没到：三个跳动的点占位（稍等片刻才出现，缓存秒到时不闪）；连不上电脑时点停下。 */}
         {!history && !outgoing.length && (
           <div className={`msgs__wait${ready ? '' : ' is-stalled'}`} aria-hidden>
@@ -163,7 +174,8 @@ export function ChatPage({ store, sid }: { store: Store; sid: string }): React.J
               m={m}
               persona={persona}
               personas={store.personas}
-              seed={session?.personaId}
+              seed={seed}
+              speaker={ext?.speaker}
               enter={enterFrom !== null && Number(m.id) >= enterFrom}
               onOpen={openFile}
               dots={here}
@@ -175,23 +187,28 @@ export function ChatPage({ store, sid }: { store: Store; sid: string }): React.J
         {outgoing.map((o) => (
           <OutgoingMessage key={o.id} o={o} store={store} />
         ))}
+        {ext?.afterOutgoing}
         {prompts.map((p) => (
-          <LivePromptSlot key={p.view.key} p={p} onAction={store.act} who={persona} seed={session?.personaId} cont={lastIsReply} />
+          <LivePromptSlot key={p.view.key} p={p} onAction={store.act} who={persona} seed={seed} cont={lastIsReply} />
         ))}
         {typing && !dotsInLast && !cardOpen && (
           <Typing
             persona={persona}
-            seed={session?.personaId}
+            seed={seed}
             cont={prompts.length > 0}
             enter={enterFrom !== null}
             stalled={!ready}
             retry={session?.retry}
           />
         )}
-        <MemberAsks list={memberAsks} personas={store.personas} onAction={store.act} />
+        {!ext?.hideMemberAsks && <MemberAsks list={memberAsks} personas={store.personas} onAction={store.act} />}
         <div className="msgs__pad" />
       </div>
-      <Composer store={store} sid={sid} busy={busy} waiting={!!session?.waiting} onSent={() => (stick.current = true)} />
+      {ext?.footer ? (
+        ext.footer(<Composer store={store} sid={sid} busy={busy} waiting={waiting} onSent={() => (stick.current = true)} />)
+      ) : (
+        <Composer store={store} sid={sid} busy={busy} waiting={waiting} onSent={() => (stick.current = true)} />
+      )}
       {menu && session && <ChatMenu store={store} s={session} onClose={() => setMenu(false)} />}
     </div>
   )
@@ -324,6 +341,7 @@ const Reply = memo(function Reply({
   persona,
   personas,
   seed,
+  speaker,
   enter,
   onOpen,
   dots,
@@ -334,6 +352,8 @@ const Reply = memo(function Reply({
   persona?: WebPersona
   personas: Map<string, WebPersona>
   seed?: string
+  /** 扩展会话（成员会话）里说话的是谁：气泡上方显示这个名字。 */
+  speaker?: string
   /** 现在新挂上的气泡要淡入。 */
   enter: boolean
   onOpen: (file: WebDelivered) => void
@@ -354,12 +374,14 @@ const Reply = memo(function Reply({
         <MemberFace m={from} personas={personas} size={34} />
       )}
       <div className="ga__col">
-        {from && (
+        {from ? (
           <div className="ga__who">
             {from.task && <AlarmClock size={12} />}
             {from.name}
           </div>
-        )}
+        ) : speaker ? (
+          <div className="ga__who">{speaker}</div>
+        ) : null}
         {m.parts.map((p, i) => (
           <Part key={i} p={p} enter={enter} onOpen={onOpen} />
         ))}

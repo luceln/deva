@@ -5,7 +5,8 @@ import '../mobile/mobile.css'
 import './plus.css'
 import { parseWebPageParams } from '../shared/remote-web'
 import { hideBoot, prepareIosStartupImage } from '../mobile/splash'
-import { App } from './fork/App'
+import { App } from '../mobile/App'
+import { createMockBridge, usePlusBridge, type MockBridge } from './plus-bridge'
 
 // 页面开着时又扫了一次码（浏览器复用了这个标签页，只改了 # 后面）：带票据的地址要重新走一遍启动流程。
 window.addEventListener('hashchange', () => {
@@ -33,11 +34,11 @@ function boot(): void {
   if (bootMock()) {
     void import('./mock/backend')
       .then(({ createMockBackend }) => {
-        const mock = createMockBackend()
+        const mock = createMockBackend() as unknown as MockBridge
         root.render(
           <React.StrictMode>
             <Root>
-              <App mock={mock} />
+              <App bridge={createMockBridge(mock)} />
             </Root>
           </React.StrictMode>
         )
@@ -52,7 +53,7 @@ function boot(): void {
   root.render(
     <React.StrictMode>
       <Root>
-        <App />
+        <App bridge={{ use: usePlusBridge }} />
       </Root>
     </React.StrictMode>
   )

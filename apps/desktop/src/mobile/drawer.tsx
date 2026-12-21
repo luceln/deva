@@ -8,7 +8,16 @@ import { fmtListTime, t } from './strings'
  * 抽屉（左上角按钮打开，点遮罩关闭；网页版不做边缘滑动打开——Safari 后退与安卓返回手势占着屏幕边缘）。
  * 电脑 · 全部对话 · 定时任务 · 按角色看对话 · 已归档 · 设置。
  */
-export function Drawer({ store, onClose }: { store: Store; onClose: () => void }): React.JSX.Element {
+export function Drawer({
+  store,
+  onClose,
+  footerExtra
+}: {
+  store: Store
+  onClose: () => void
+  /** 扩展追加的入口（设置按钮之前）。 */
+  footerExtra?: React.ReactNode
+}): React.JSX.Element {
   const sessions = [...store.sessions.values()]
   const count = (f: Filter): number => sessions.filter((s) => matchFilter(s, f)).length
   const pick = (f: Filter): void => {
@@ -76,6 +85,7 @@ export function Drawer({ store, onClose }: { store: Store; onClose: () => void }
           )}
         </div>
         <div className="drawer__foot">
+          {footerExtra}
           <button className="nav" onClick={() => store.open({ name: 'settings' })}>
             <Settings2 size={21} strokeWidth={1.8} />
             {t('settings')}

@@ -972,11 +972,15 @@
 }
 
 /* 需求确认卡（B/C/D/F/G/X） */
+/* 消息流里的看板确认卡（B 建卡卡等）与气泡、回复一样是 `.msgs`（纵向 flex 容器）的子项：
+   它们没有 `flex: none`，高度一超出剩余空间就被 flex-shrink 压扁，卡片自身 `overflow: hidden` 又把被压掉的部分裁掉，
+   停靠区展开（peek / mid）时只剩卡头和类型两行、正文与按钮看不到。禁止压缩，撑高消息区、改由消息区滚动。 */
 .mx .mx-req {
   border: 1px solid var(--border);
   border-radius: 16px;
   background: var(--bg);
   overflow: hidden;
+  flex: none;
 }
 .mx .mx-req__head {
   display: flex;
@@ -1363,6 +1367,28 @@
   font-size: 12px;
   color: var(--fg-muted);
   background: var(--bg);
+}
+/* 成员会话底部：成员在等你处理时的一行拦发提示（输入框仍显示，发送键置灰）。与 .cmp 同一底色，贴在输入框上方。 */
+.mx .mx-wait {
+  flex: none;
+  padding: 8px 12px 0;
+  background: var(--bg);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--warning);
+}
+/* 失败气泡（原版 `.u-fail` 是一行 flex）：错误文案较长时会把「重发 / 删除」压成竖排单字。
+   文案独占一行、按钮留在下一行右侧，宽度不再挤压。 */
+.mx .u-fail {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 4px;
+}
+.mx .u-fail > span {
+  flex: 1 1 100%;
+}
+.mx .u-fail button {
+  flex: none;
 }
 .mx .mx-members {
   position: relative;

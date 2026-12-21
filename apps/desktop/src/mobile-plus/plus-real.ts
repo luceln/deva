@@ -19,7 +19,7 @@ import {
   type PlusProvider
 } from '../shared/remote-web-plus'
 import type { WebClientFrame, WebServerFrame } from '../shared/remote-web'
-import { mergeHistory } from './history-merge'
+import { mergeHistory } from '../mobile/history-merge'
 import { t } from './strings'
 import type {
   PlusActOutcome,

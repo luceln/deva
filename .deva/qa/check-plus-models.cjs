@@ -21,7 +21,7 @@
  *     `secrets.json` 里只有密文；`secret.set` 留空（或全空白）= 不修改（同 PC）；`secret.delete` 幂等且不动启用态。
  *  6. **PC 端立刻刷新**：密钥写入后 `secrets.ts` 复用 `config:changed` 发伪键 `'secrets'`（注册了 IPC 转发后
  *     真能到窗口）；`config.ts` 的写盘通知 `onConfigWritten` 只给主进程内部订阅者，不转发渲染层（不制造刷新循环）。
- *  7. **旧端无 `models` 能力**：原版 `mobile/` 零改动、不引用这些帧、onFrame 有 default 忽略未知帧。
+ *  7. **旧端无 `models` 能力**：原版 `mobile/` 不引用这些帧（经通用扩展点接入）、onFrame 有 default 忽略未知帧。
  *  8. **反向注入**（`--break=`）：每个变体都要让至少一条断言红（见 BREAKS）。
  *
  * 用法：`node .deva/qa/check-plus-models.cjs [--break=<name>]`
@@ -389,7 +389,7 @@ function statics() {
       /'secrets:set',[\s\S]{0,200}?setSecret\(providerId, key\)/.test(sec) &&
       /'secrets:delete',[\s\S]{0,200}?await deleteSecret\(providerId\)/.test(sec)
   )
-  /* 原版 mobile/ 零改动：没有任何 plus_models 帧的痕迹；旧手机靠 onFrame 的 default 忽略不认识的帧。 */
+  /* 原版 mobile/ 不引用 plus 模型设置帧（经通用扩展点接入）；旧手机靠 onFrame 的 default 忽略不认识的帧。 */
   const mobileDir = path.join(SRC, 'mobile')
   const hits = []
   const walk = (dir) => {
@@ -403,7 +403,7 @@ function statics() {
     }
   }
   walk(mobileDir)
-  yes('A19 原版 mobile/ 零改动（不引用任何 plus 模型设置帧）', hits.length === 0, hits.join(','))
+  yes('A19 原版 mobile/ 不引用 plus 模型设置帧（经通用扩展点接入）', hits.length === 0, hits.join(','))
   const appTsx = fs.readFileSync(path.join(mobileDir, 'App.tsx'), 'utf8')
   yes('A20 旧手机的 onFrame 有 default 分支（不认识的帧直接忽略）', /const onFrame[\s\S]*?switch \(f\.t\) \{[\s\S]*?default:/.test(appTsx))
 }

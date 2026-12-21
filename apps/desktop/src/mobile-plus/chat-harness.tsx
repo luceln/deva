@@ -2,8 +2,13 @@
 import ReactDOM from 'react-dom/client'
 import '../mobile/mobile.css'
 import './plus.css'
-import type { Store } from './fork/App'
-import { ChatPage } from './fork/chat'
+import type { ChatExt } from '../mobile/app-bridge'
+import type { Store } from '../mobile/App'
+import { ChatPage } from '../mobile/chat'
+import { PendingDock } from './features/cards/Dock'
+import { RequestCard } from './features/cards/ReqCard'
+import { ChatStatus } from './features/members/Members'
+import type { PlusSource } from './plus-types'
 
 const sid = 's1'
 const now = Date.now()
@@ -19,7 +24,7 @@ const session = {
   preview: '',
   busy: true,
   waiting: true,
-  kind: 'chat'
+  kind: 'chat' as const
 }
 
 const members = [
@@ -45,47 +50,23 @@ const reqBlock = {
   targets: []
 }
 
+/** 原版 ChatPage 的插槽：直接拼成二开的样子（真 App 里由 plus-bridge 的 useBridgeState 给）。 */
 const store = {
   link: null,
-  deskId: 'd1',
-  computer: '测试电脑',
-  desks: [],
-  phase: { kind: 'ready' },
-  ready: true,
   sessions: new Map([[sid, session]]),
   personas: new Map(),
-  tasks: [],
-  prompts: new Map(),
   hist: new Map(),
-  seen: new Map(),
-  syncedAt: now,
-  vapid: null,
-  deviceName: '手机',
-  filter: { kind: 'all' },
-  setFilter: noop,
-  open: noop,
-  back: noop,
-  overlay: null,
-  setOverlay: noop,
-  toast: noop,
-  act: noop,
-  markSeen: noop,
-  switchDesk: noop,
-  disconnect: () => Promise.resolve(),
-  removeComputer: () => Promise.resolve(),
-  rename: () => Promise.resolve(),
-  notify: 'off',
-  enableNotify: () => Promise.resolve(),
-  disableNotify: () => Promise.resolve(),
-  textSize: 'md',
-  setTextSize: noop,
-  theme: 'system',
-  setTheme: noop,
-  nativeInstall: null,
-  installed: true,
+  prompts: new Map(),
   outbox: new Map(),
+  phase: { kind: 'ready' },
+  ready: true,
+  deskId: 'd1',
+  back: noop,
+  open: noop,
+  toast: noop,
+  markSeen: noop,
+  act: noop,
   outboxOps: {},
-  ops: {},
   plus: {
     board: { projects: [], cards: [] },
     act: {},
@@ -99,8 +80,27 @@ const store = {
   }
 } as unknown as Store
 
+const plus = (store as unknown as { plus: PlusSource }).plus
+
+const ext: ChatExt = {
+  className: 'mx',
+  session,
+  history: store.hist.get(sid),
+  seed: session.personaId,
+  busy: session.busy,
+  waiting: session.waiting,
+  afterOutgoing: <RequestCard item={plus.requests[0]} act={plus.reqAct} onOpenCard={noop} />,
+  footer: (composer) => (
+    <>
+      <ChatStatus runtime={plus.runtime.get(sid)} />
+      <PendingDock items={plus.requests.filter((r) => r.sid === sid)} act={plus.reqAct} onOpenCard={noop} onNotice={noop} />
+      {composer}
+    </>
+  )
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <div className="app">
-    <ChatPage store={store} sid={sid} />
+    <ChatPage store={store} sid={sid} ext={ext} />
   </div>
 )

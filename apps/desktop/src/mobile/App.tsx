@@ -3,7 +3,6 @@ import { b64uDecode, parseTicket } from '../shared/remote-crypto'
 import {
   parseWebPageParams,
   type WebDelivered,
-  type WebMessage,
   type WebPersona,
   type WebServerFrame,
   type WebSession,
@@ -14,6 +13,8 @@ import { ChatPage } from './chat'
 import { Drawer } from './drawer'
 import { FilePage } from './files'
 import { Home, NewChatSheet } from './home'
+import type { AppBridge, AppBridgeState, LinkEventsOf } from './app-bridge'
+import { mergeHistory } from './history-merge'
 import { Link, deviceName, type Auth, type LinkPhase } from './link'
 import { InstallSheet, NotifySheet, Splash, StatePage } from './onboard'
 import { useOutbox, type Outbox, type Outgoing } from './outbox'
@@ -40,6 +41,11 @@ export type Page =
   | { name: 'settings' }
   | { name: 'file'; sid: string; file: WebDelivered }
   | { name: 'task'; id: string }
+  /** 扩展页面（见 `AppBridge.renderPage`）：原版不认识这些名字，只是让 `open()` 能收。 */
+  | { name: 'board' }
+  | { name: 'boardCard'; id: string; tab?: string }
+  | { name: 'archive'; tab?: 'closed' | 'trash' }
+  | { name: 'modelSettings' }
 export type Overlay = null | 'drawer' | 'new' | 'install' | 'notify' | 'scan'
 export type Filter = { kind: 'all' } | { kind: 'tasks' } | { kind: 'persona'; id: string } | { kind: 'archived' }
 export type TextSize = 'sm' | 'md' | 'lg'
@@ -167,12 +173,12 @@ function notifyStateNow(subscribed: boolean): NotifyState {
   return subscribed ? 'on' : 'off'
 }
 
-export function App(): React.JSX.Element {
-  const [target, setTarget] = useState<Target | null>(bootTarget)
+export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element {
+  const [target, setTarget] = useState<Target | null>(() => bridge?.initialTarget?.() ?? bootTarget())
   /** 电脑名与「首次连接中」：随目标电脑重置，连上后由 ok 帧更新（不改 target，免得重建连接）。 */
   const [computer, setComputer] = useState(target?.computer ?? '')
   const [pairing, setPairing] = useState(!!target?.pairing)
-  const [desks, setDesks] = useState<DeskCred[]>(listDesks)
+  const [desks, setDesks] = useState<DeskCred[]>(() => bridge?.initialDesks?.() ?? listDesks())
   const [phase, setPhase] = useState<LinkPhase>({ kind: 'connecting', step: 0 })
   const [sessions, setSessions] = useState<Map<string, WebSession>>(new Map())
   const [personas, setPersonas] = useState<Map<string, WebPersona>>(new Map())
@@ -201,6 +207,9 @@ export function App(): React.JSX.Element {
   sessionsRef.current = sessions
   const histRef = useRef(hist)
   histRef.current = hist
+  /** 发件箱读的历史视图：扩展（成员会话等）可以每帧把它换成合并后的 Map。 */
+  const outboxHistRef = useRef(hist)
+  outboxHistRef.current = hist
   const pendingOpen = useRef(initialOpen)
 
   const toast = useCallback((text: string, ok = true) => {
@@ -279,25 +288,23 @@ export function App(): React.JSX.Element {
       setSyncedAt(snap.syncedAt)
     })
 
-    const l = new Link(
-      deskId,
-      target.auth,
-      {
-        onPhase: (p) => alive && setPhase(p),
-        onPaired: (device, key) => {
-          const now = Date.now()
-          saveDesk({ deskId, computer: target.computer, device, key, name: deviceName(), addedAt: now, lastUsed: now })
-          setCurrentDesk(deskId)
-          setDesks(listDesks())
-        },
-        onFrame: (f) => alive && onFrame(deskId, f)
+    const events: LinkEventsOf = {
+      onPhase: (p) => alive && setPhase(p),
+      onPaired: (device, key) => {
+        const now = Date.now()
+        saveDesk({ deskId, computer: target.computer, device, key, name: deviceName(), addedAt: now, lastUsed: now })
+        setCurrentDesk(deskId)
+        setDesks(listDesks())
       },
-      deviceName()
-    )
+      onFrame: (f) => alive && onFrame(deskId, f)
+    }
+    const l = bridge?.createLink ? bridge.createLink(deskId, target.auth, events, deviceName()) : new Link(deskId, target.auth, events, deviceName())
+    bridge?.onLink?.((f) => l.send(f))
     setLink(l)
     l.start()
     return () => {
       alive = false
+      bridge?.onLink?.(null)
       l.stop()
       setLink(null)
     }
@@ -306,6 +313,7 @@ export function App(): React.JSX.Element {
 
   /** 收到的帧 → 状态（并顺手写缓存）。 */
   const onFrame = (deskId: string, f: WebServerFrame): void => {
+    bridgeRef.current?.onFrame?.(f)
     switch (f.t) {
       case 'ok': {
         // 第一次连上这台电脑：已有的对话都算看过，不然满屏未读红点。
@@ -387,7 +395,7 @@ export function App(): React.JSX.Element {
 
   const linkRef = useRef<Link | null>(null)
   linkRef.current = link
-  const outbox = useOutbox(linkRef, histRef, toast)
+  const outbox = useOutbox(linkRef, outboxHistRef, toast)
   const live = usePrompts(linkRef, toast)
   const ops = useSessionOps(linkRef, sessionsRef, setSessions, toast)
   const { send: outSend, retry: outRetry, discard: outDiscard } = outbox
@@ -421,9 +429,14 @@ export function App(): React.JSX.Element {
     void loadHistory(target.deskId, topSid).then((h) => h && setHist((m) => (m.has(topSid) ? m : new Map(m).set(topSid, h))))
   }, [target, topSid, hist])
 
+  // 扩展接缝：帧、系统返回都先问它；它经 hook 给出各页插槽的节点。不传 bridge 时下面全是空操作。
+  const bridgeRef = useRef(bridge)
+  bridgeRef.current = bridge
+
   // ───────── 导航：页面栈 + 系统返回 ─────────
   useEffect(() => {
-    const onPop = (): void => {
+    const onPop = (e: PopStateEvent): void => {
+      if (bridgeRef.current?.onPop?.(e)) return
       setOverlay(null)
       setStack((s) => (s.length > 1 ? s.slice(0, -1) : s))
     }
@@ -684,17 +697,21 @@ export function App(): React.JSX.Element {
       </div>
     )
 
+  // 扩展接缝：hook 要在 `open` / `back` / `toast` / `outbox` 都定义之后才调（它要用这些）。
+  const ext: AppBridgeState =
+    bridge?.use?.({ link, hist, sessions, personas, topSid, outboxHistRef, toast, open, back, outbox }) ?? {}
+
   let page: React.JSX.Element
-  if (top.name === 'chat') page = <ChatPage key={top.sid} store={store} sid={top.sid} />
-  else if (top.name === 'settings') page = <Settings store={store} />
+  if (top.name === 'chat') page = <ChatPage key={top.sid} store={store} sid={top.sid} ext={ext.chatExt} />
+  else if (top.name === 'settings') page = <Settings store={store} extraSection={ext.settingsExtra} />
   else if (top.name === 'file') page = <FilePage store={store} sid={top.sid} file={top.file} />
   else if (top.name === 'task') page = <TaskPage key={top.id} store={store} id={top.id} />
-  else page = <Home store={store} />
+  else page = (ext.renderPage?.(top) as React.JSX.Element | null) ?? <Home store={store} />
 
   return (
     <div className="app">
       {page}
-      {overlay === 'drawer' && <Drawer store={store} onClose={() => setOverlay(null)} />}
+      {overlay === 'drawer' && <Drawer store={store} onClose={() => setOverlay(null)} footerExtra={ext.drawerExtra} />}
       {overlay === 'new' && <NewChatSheet store={store} onClose={() => setOverlay(null)} />}
       {overlay === 'install' && <InstallSheet store={store} onClose={() => setOverlay(null)} />}
       {overlay === 'notify' && <NotifySheet store={store} onClose={() => setOverlay(null)} />}
@@ -703,30 +720,6 @@ export function App(): React.JSX.Element {
       <Toasts list={toasts} />
     </div>
   )
-}
-
-/**
- * 收到的一段历史并进已有的：[start, end) 在已有部分之前 = 往前翻页，拼到前面；与已有部分相接或重叠 = 最新一页 /
- * 补拉，替换 start 之后的部分；接不上（离开太久，中间缺了一段）就整段换掉。
- */
-function mergeHistory(cur: CachedHistory | undefined, f: Extract<WebServerFrame, { t: 'history' }>): CachedHistory {
-  const incoming = reuse(cur, f.messages)
-  if (cur && f.end <= cur.start && f.start < cur.start) return { messages: [...incoming, ...cur.messages], start: f.start, total: cur.total }
-  if (cur && f.start > cur.start && f.start <= cur.total) {
-    const keep = cur.messages.filter((x) => Number(x.id) < f.start)
-    return { messages: [...keep, ...incoming], start: cur.start, total: f.end }
-  }
-  return { messages: incoming, start: f.start, total: f.end }
-}
-
-/** 内容没变的消息沿用手上原来的对象：对话页的气泡据此跳过重新渲染（见 chat.tsx）。 */
-function reuse(cur: CachedHistory | undefined, list: WebMessage[]): WebMessage[] {
-  if (!cur) return list
-  const old = new Map(cur.messages.map((m) => [m.id, m]))
-  return list.map((m) => {
-    const o = old.get(m.id)
-    return o && JSON.stringify(o) === JSON.stringify(m) ? o : m
-  })
 }
 
 function switchTarget(deskId: string): Target | null {

@@ -21,7 +21,7 @@
  *     payload 只留已知键（非法 target 被丢掉而不是拿去报错）。
  *  5. **结项发起**：`plus_closeout_launch` 调 `launchCloseoutConversation`，把真实的 `{ok, sessionId, created}`
  *     / 失败原因原样回给手机端；复用与新建两条路都对。
- *  6. **旧端无 `requests` 能力**：原版 `mobile/` 零改动、不引用这些帧、onFrame 有 default 忽略未知帧。
+ *  6. **旧端无 `requests` 能力**：原版 `mobile/` 不引用这些帧（经通用扩展点接入）、onFrame 有 default 忽略未知帧。
  *  7. **反向注入**（`--break=`）：每个变体都要让至少一条断言红（见 BREAKS）。
  *
  * 用法：`node .deva/qa/check-plus-requests.cjs [--break=<name>]`
@@ -447,7 +447,7 @@ function statics() {
       /pendingReqBlocks\(s\)/.test(rq) &&
       /const b = reqCardBlock\(p\.id, p\.name, p\.input, props\)/.test(fs.readFileSync(path.join(SVC, 'chat-display.ts'), 'utf8'))
   )
-  /* 原版 mobile/ 零改动：没有任何 plus 请求帧的痕迹；旧手机靠 onFrame 的 default 忽略不认识的帧。 */
+  /* 原版 mobile/ 不引用 plus 请求帧（经通用扩展点接入）；旧手机靠 onFrame 的 default 忽略不认识的帧。 */
   const mobileDir = path.join(SRC, 'mobile')
   const hits = []
   const walk = (dir) => {
@@ -461,7 +461,7 @@ function statics() {
     }
   }
   walk(mobileDir)
-  yes('A19 原版 mobile/ 零改动（不引用任何 plus 请求帧）', hits.length === 0, hits.join(','))
+  yes('A19 原版 mobile/ 不引用 plus 请求帧（经通用扩展点接入）', hits.length === 0, hits.join(','))
   const appTsx = fs.readFileSync(path.join(mobileDir, 'App.tsx'), 'utf8')
   yes('A20 旧手机的 onFrame 有 default 分支（不认识的帧直接忽略）', /const onFrame[\s\S]*?switch \(f\.t\) \{[\s\S]*?default:/.test(appTsx))
 }

@@ -8,7 +8,7 @@
  *  1. **协议与接线**：`shared/remote-web-plus.ts` 有成员快照 / 增量 / 成员会话请求与历史帧；`PlusFeature` 多一项
  *     `members`；`PLUS_PROTOCOL_VERSION` / `WEB_PROTOCOL_VERSION` 都不升版（旧手机忽略新帧、新手机见旧电脑的
  *     caps 没有 `members` 就不走成员帧）；adapter 在 hello / refresh 后发成员快照、订阅会话与回合事件推增量、
- *     `plus_member_session` 分派在已认证检查之后；原版 `visible()` 不动、原版 `mobile/` 零改动。
+ *     `plus_member_session` 分派在已认证检查之后；原版 `visible()` 不动、原版 `mobile/` 不引用 plus 成员帧（经通用扩展点接入）。
  *  2. **快照字段齐全**：真 `chat-store`（临时 DEVA_HOME）里的主对话名单 → 成员条目字段与 `MemberRef` 一一对应
  *     （id / parentSid / parentName / name / duty / origin / personaId / shape / task / last / removed / runtime）；
  *     已移除的成员也在（带 `removed`）；没标题的主对话回退「新对话」；结论原文不进列表。
@@ -241,7 +241,7 @@ function statics() {
     'A19 成员会话消息复用主对话的归约（loadDisplay + toWebRange），不另造消息结构',
     /loadDisplay\(id\)/.test(mb) && /toWebRange\(all, start, end, busySessions\.has\(id\), id\)/.test(mb) && /messages:\s*WebMessage\[\]/.test(mb)
   )
-  /* 原版 mobile/ 零改动：没有任何 plus 成员帧的痕迹；旧手机靠 onFrame 的 default 忽略不认识的帧。 */
+  /* 原版 mobile/ 不引用 plus 成员帧（经通用扩展点接入）；旧手机靠 onFrame 的 default 忽略不认识的帧。 */
   const mobileDir = path.join(SRC, 'mobile')
   const hits = []
   const walk = (dir) => {
@@ -255,7 +255,7 @@ function statics() {
     }
   }
   walk(mobileDir)
-  yes('A20 原版 mobile/ 零改动（不引用任何 plus 成员帧）', hits.length === 0, hits.join(','))
+  yes('A20 原版 mobile/ 不引用 plus 成员帧（经通用扩展点接入）', hits.length === 0, hits.join(','))
   const appTsx = fs.readFileSync(path.join(mobileDir, 'App.tsx'), 'utf8')
   yes('A21 旧手机的 onFrame 有 default 分支（不认识的帧直接忽略）', /const onFrame[\s\S]*?switch \(f\.t\) \{[\s\S]*?default:/.test(appTsx))
 }

@@ -1,0 +1,311 @@
+import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { ChevronRight, SquareKanban } from 'lucide-react'
+import type { AppBridge, AppBridgeApi, AppBridgeState, ChatExt } from '../mobile/app-bridge'
+import type { Link, LinkEvents } from '../mobile/link'
+import type { CachedHistory } from '../mobile/cache'
+import type { Page } from '../mobile/App'
+import type { Auth } from '../mobile/link'
+import type { DeskCred } from '../mobile/vault'
+import type { WebClientFrame, WebServerFrame } from '../shared/remote-web'
+import { RealPlusClient } from './plus-real'
+import { ArchivePage } from './features/board/ArchivePage'
+import { BoardPage } from './features/board/BoardPage'
+import { CardPage } from './features/board/CardPage'
+import { consumeDockBack } from './features/cards/dock-back'
+import { ModelSettingsPage } from './features/settings/ModelSettingsPage'
+import { PendingDock } from './features/cards/Dock'
+import { RequestCard } from './features/cards/ReqCard'
+import { ChatStatus, MemberChatHeader, MembersPill, memberPersona } from './features/members/Members'
+import type { PlusMember, PlusNav, PlusSource } from './plus-types'
+import { t } from './strings'
+
+/**
+ * 手机网页端二开的全部接入逻辑：原版 `mobile/App` 只认 `AppBridge` 这个通用扩展点
+ * （帧、导航、系统返回、页面与各页插槽），这里把看板 / 成员 / 模型设置接上去。
+ *
+ * - `createMockBridge()`：`?mock=1` 开发预览用的假连接，数据来自 `mock/backend.ts`；
+ * - `usePlusBridge()`：生产连接用的 hook，`plus` 由 `RealPlusClient` 按 `plus_caps` 等帧组装。
+ *
+ * 二开功能（看板 / 卡片 / 归档 / 模型设置 / 成员会话）的实现都在 `features/` 与 `plus-real.ts` 里，
+ * 这里只负责「原版状态 → 它们的 props」和「它们的事件 → 原版导航」的转接。
+ */
+
+/** 真实连接的 plus 消费层（模块级单例）：按帧组装只读看板；没有 `plus_caps` 时 `getPlus` 返回 undefined。 */
+const realPlus = new RealPlusClient()
+
+/** `onFrame` 是给假连接（mock / harness）用的：真帧走注入的 `plus`，但 harness 省略 `getPlus` 时仍要喂真实消费层。 */
+export function plusOnFrame(f: WebServerFrame): void {
+  // 新握手 / 重连：旧连接的 plus 能力与快照先收回，等随后的 plus_caps + 快照重建。
+  if (f.t === 'ok') realPlus.reset()
+  realPlus.handleFrame(f)
+}
+
+/** 入口传给原版 `App` 的扩展对象：连接怎么建、启动参数从哪来、响应式部分用哪个 hook。 */
+export interface MockBridge {
+  deskId: string
+  computer: string
+  desks: DeskCred[]
+  createLink(deskId: string, auth: Auth, ev: LinkEvents, deviceName: string): Link
+  subscribe(listener: () => void): () => void
+  /**
+   * 直接注入的 PlusSource（mock 后端用）。测试 harness 省略它时，`plus` 走真实连接帧
+   * （`plus_caps` / `plus_board*`），与生产路径同一套消费逻辑。
+   */
+  getPlus?(): PlusSource | undefined
+  setToast(toast: (text: string, ok?: boolean) => void): void
+}
+
+const noopPlus = (): PlusSource | undefined => undefined
+
+/** 生产连接的 bridge：`plus` 只来自真实帧。 */
+export function usePlusBridge(api: AppBridgeApi): AppBridgeState {
+  const real = useSyncExternalStore(realPlus.subscribe, realPlus.getPlus)
+  return useBridgeState(api, real)
+}
+
+/** 假连接（mock / harness）：连接由注入对象给，`plus` 取注入值，没有就退回真实帧。 */
+export function createMockBridge(mock: MockBridge): AppBridge {
+  return {
+    initialTarget: () => ({
+      deskId: mock.deskId,
+      computer: mock.computer,
+      auth: { kind: 'resume', device: 'mock-device', key: new Uint8Array(32) },
+      pairing: false
+    }),
+    initialDesks: () => mock.desks,
+    createLink: (deskId, auth, ev, deviceName) => mock.createLink(deskId, auth, ev, deviceName),
+    onFrame: plusOnFrame,
+    onPop: consumeDockBack,
+    use: (api) => useMockBridge(api, mock)
+  }
+}
+
+function useMockBridge(api: AppBridgeApi, mock: MockBridge): AppBridgeState {
+  const injected = useSyncExternalStore(mock.subscribe, mock.getPlus ?? noopPlus)
+  const real = useSyncExternalStore(realPlus.subscribe, realPlus.getPlus)
+  const state = useBridgeState(api, injected ?? real)
+  useEffect(() => {
+    mock.setToast(api.toast)
+  }, [mock, api.toast])
+  return state
+}
+
+/** mock / 真实两种来源共用的状态组装（含 hook，必须无条件调用）。 */
+function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBridgeState {
+  const { link, hist, sessions, personas, topSid, outboxHistRef, toast, open, back, outbox } = api
+
+  // 真实连接：写请求的发送器、toast、结项后的会话跳转、主对话信息都由这里注入。
+  useEffect(() => {
+    realPlus.setSender(link ? (f: WebClientFrame) => link.send(f) : null)
+    return () => realPlus.setSender(null)
+  }, [link])
+  useEffect(() => {
+    realPlus.setToast(toast)
+  }, [toast])
+  useEffect(() => {
+    realPlus.setOpenSession((sid) => open({ name: 'chat', sid }))
+    return () => realPlus.setOpenSession(null)
+  }, [open])
+
+  // 当前主对话（成员会话的返回目标）：对话页用正在看的那个，否则取列表里第一条普通对话。
+  const mainChat = useMemo(() => {
+    if (topSid) return sessions.get(topSid)
+    return [...sessions.values()].find((s) => s.kind === 'chat' && !s.hidden && !s.archived)
+  }, [topSid, sessions])
+  useEffect(() => {
+    realPlus.setMainChat(mainChat?.id ?? '', mainChat?.title ?? '')
+  }, [mainChat?.id, mainChat?.title])
+
+  // 发件箱读的历史视图：先查主对话 hist，再查真实连接的成员历史（成员会话历史不在原版 hist 里）。
+  // 每次渲染重算，send 时记下的 known 与 deliver 后的匹配都对着最新的成员历史，不会把新气泡误配到旧消息。
+  const plusMemberHist = plus?.memberHistories
+  const outboxHist = useMemo(() => {
+    if (!plusMemberHist?.size) return hist
+    const merged = new Map<string, CachedHistory>(plusMemberHist)
+    for (const [id, h] of hist) merged.set(id, h)
+    return merged
+  }, [hist, plusMemberHist])
+  outboxHistRef.current = outboxHist
+
+  // 成员会话页：成员条目整项消失（主对话被删）就退回上一页。
+  // 真实连接里成员会话没有原版 session，原版 ChatPage 的「会话被删退回」不覆盖这种情形，所以在这里补一条。
+  // 连接重置 / 能力收回时 `plus` 为空不算 gone；`knownMember` 记住当前 sid 曾是成员会话。
+  const knownMember = useRef<string | null>(null)
+  if (plus && topSid && plus.members.some((m) => m.id === topSid)) knownMember.current = topSid
+  useEffect(() => {
+    if (plus && topSid && knownMember.current === topSid && !plus.members.some((m) => m.id === topSid)) back()
+  }, [plus, topSid, back])
+
+  // 成员会话的发件箱：真实连接的成员历史走 plus 帧（原版 history 帧只认主对话），快照一变就对一次，
+  // 让回执带回来的 id 与实时帧把先显示的气泡换成对话记录里那条（mock 的成员会话走原版 history，由 onFrame 对）。
+  useEffect(() => {
+    if (!plus?.memberHistories?.size) return
+    for (const [sid, list] of outbox.outbox) {
+      if (!list.length) continue
+      const h = plus.memberHistories.get(sid)
+      if (h) outbox.reconcile(sid, h, !!plus.runtime.get(sid)?.busy)
+    }
+  }, [plus, outbox.outbox, outbox.reconcile])
+
+  // 二开页面之间的跳转：仍走原版页面栈，系统返回手势照常可用。
+  const nav: PlusNav = useMemo(
+    () => ({
+      openCard: (id, tab) => open({ name: 'boardCard', id, tab }),
+      openBoard: () => open({ name: 'board' }),
+      openArchive: (tab) => open({ name: 'archive', tab }),
+      openSettings: () => open({ name: 'settings' }),
+      openModelSettings: () => open({ name: 'modelSettings' }),
+      back,
+      toast: (text, ok) => toast(text, ok)
+    }),
+    [open, back, toast]
+  )
+
+  return useMemo<AppBridgeState>(() => {
+    const onFrame = plusOnFrame
+
+    const renderPage = (page: Page): React.ReactNode | null => {
+      if (page.name === 'board') return <BoardPage source={plus} nav={nav} />
+      if (page.name === 'boardCard') return <CardPage key={page.id} source={plus} id={page.id} initialTab={page.tab} nav={nav} />
+      if (page.name === 'archive') return <ArchivePage source={plus} tab={page.tab} nav={nav} />
+      if (page.name === 'modelSettings') return <ModelSettingsPage source={plus?.modelSettings} nav={nav} />
+      return null
+    }
+
+    // 成员会话可能不在原版 sessions 里（真实连接下成员历史走成员帧），所以不能加 `sessions.has` 条件。
+    const chatExt = plus && topSid ? buildChatExt({ plus, api, open, back, sessions, personas, topSid }) : undefined
+
+    const drawerExtra = plus?.board ? (
+      <button type="button" className="nav" onClick={() => nav.openBoard()}>
+        <SquareKanban size={21} strokeWidth={1.8} />
+        {t('board')}
+        <ChevronRight size={16} className="nav__n" />
+      </button>
+    ) : null
+
+    const settingsExtra = plus?.modelSettings ? (
+      <>
+        <div className="set__cap">{t('settingsModels')}</div>
+        <div className="group">
+          <button type="button" className="cell" onClick={() => nav.openModelSettings()}>
+            <span className="cell__k">
+              <b>{t('modelSettings')}</b>
+              <span>{t('modelSettingsHint')}</span>
+            </span>
+            <ChevronRight size={17} className="cell__v" />
+          </button>
+        </div>
+      </>
+    ) : null
+
+    return { onFrame, renderPage, drawerExtra, settingsExtra, chatExt }
+  }, [plus, api, open, back, nav, sessions, personas, topSid])
+}
+
+/** 对话页插槽：把原版 ChatPage 的会话 / 历史 / 标题栏 / 底部停靠区换成二开的样子。
+ * 主对话照旧用原版会话，只多挂成员入口、内联请求卡与停靠区；成员会话的身份与历史都从 `plus` 取。
+ *
+ * `buildChatExt` 是普通函数（不是组件），不能在里面调 hook：成员条目整项消失（主对话被删）时
+ * 退回上一页的判断由 `plus-bridge` 的 `useBridgeState` 里那条 `useEffect` 负责。
+ */
+function buildChatExt(args: {
+  plus: PlusSource
+  api: AppBridgeApi
+  open(p: Page): void
+  back(): void
+  sessions: AppBridgeApi['sessions']
+  personas: AppBridgeApi['personas']
+  topSid: string
+}): ChatExt {
+  const { plus, api, open, back, sessions, personas, topSid } = args
+  const sid = topSid
+  const session = sessions.get(sid)
+  // 真实连接的成员会话不在原版 sessions 里，身份与历史都从 plus 取；mock 仍走原版会话与历史。
+  const member: PlusMember | undefined = plus.members.find((m) => m.id === sid)
+  const memberRt = member ? plus.runtime.get(sid) : undefined
+  const memberHistory = member ? plus.memberHistories?.get(sid) : undefined
+  const loadMemberHistory = plus.loadMemberHistory
+  const persona = member ? memberPersona(member) : session ? personas.get(session.personaId ?? 'general') : undefined
+  const seed = member ? member.id : session?.personaId
+  const memberBusy = !!memberRt?.busy
+  const memberWaiting = !!memberRt?.waiting
+  const busy = member ? memberBusy : session?.busy ?? false
+  const waiting = member ? memberWaiting : !!session?.waiting
+
+  const inlineRequests = plus.requests.filter((r) => r.sid === sid && r.block.kind === 'reqcard')
+  // 会话自己的成员：按 parentSid 认（不能拿整份 plus.members，那会把别的主对话的成员也画进当前会话；
+  // 也不能只按 session.members 的 id 认——@ 加入的成员那里给的是角色 id，不是成员会话 id）。
+  const sessionMembers = plus.members.filter((m) => !m.removed && m.parentSid === sid)
+  // 返回按钮写所属主对话的角色名（电脑端 MemberLogHead 的 owner）：从主对话的 persona 取，退而用成员记录的 parentName。
+  const parentSession = member?.parentSid ? sessions.get(member.parentSid) : undefined
+  const ownerName =
+    (parentSession ? personas.get(parentSession.personaId ?? 'general')?.name : undefined) ?? member?.parentName ?? 'Deva'
+
+  const ext: ChatExt = {
+    className: 'mx',
+    session,
+    history: memberHistory ?? undefined,
+    persona,
+    seed,
+    busy,
+    waiting,
+    speaker: member?.name,
+    emptyText: member ? t('memberEmpty', { name: member.name }) : undefined,
+    hideMemberAsks: !!member,
+    // 进入 / 对话有更新：真实成员会话走成员历史帧；mock 的成员会话仍走原版 history。
+    loadLatest: () => {
+      if (!api.link) return
+      if (member && loadMemberHistory) loadMemberHistory(sid)
+      else api.link.history(sid)
+    },
+    loadOlder: (before) => {
+      if (member && loadMemberHistory) loadMemberHistory(sid, { before })
+      else api.link?.history(sid, { before })
+    }
+  }
+
+  if (member) {
+    ext.headerClass = 'mx-memberhead'
+    ext.header = (
+      <MemberChatHeader member={member} ownerName={ownerName} busy={busy} onBack={back} />
+    )
+  } else if (sessionMembers.length > 0) {
+    ext.headerExtra = (
+      <MembersPill members={sessionMembers} runtime={plus.runtime} onOpenMember={(id) => open({ name: 'chat', sid: id })} />
+    )
+  }
+
+  if (inlineRequests.length > 0) {
+    ext.afterOutgoing = inlineRequests.map((r) => (
+      <RequestCard key={r.block.id} item={r} act={plus.reqAct} onOpenCard={(id) => open({ name: 'boardCard', id })} />
+    ))
+  }
+
+  ext.footer = (composer) => (
+    <>
+      {!member && <ChatStatus runtime={plus.runtime.get(sid)} />}
+      {!member && (
+        <PendingDock
+          items={plus.requests.filter((r) => r.sid === sid)}
+          act={plus.reqAct}
+          onOpenCard={(id) => open({ name: 'boardCard', id })}
+          onNotice={api.toast}
+        />
+      )}
+      {/* 成员会话与主对话共用同一个 Composer（后端零改动，走同一个 send 帧）：已移除的成员只读、不渲染输入框；
+          成员在等你处理时不发消息（发送键置灰），输入框上方提示回主对话的卡片答复。 */}
+      {member?.removed ? null : (
+        <>
+          {memberWaiting && (
+            <div className="mx-wait" role="status">
+              {t('memberWaitHint')}
+            </div>
+          )}
+          {composer}
+        </>
+      )}
+    </>
+  )
+
+  return ext
+}
