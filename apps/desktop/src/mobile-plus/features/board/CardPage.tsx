@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronLeft, Plus, X } from 'lucide-react'
+import { Check, ChevronDown, Plus, X } from 'lucide-react'
 import type { BoardCard, BoardMilestone, BoardVerification } from '../../../shared/board-protocol'
 import { closeoutItems } from '../../../shared/board-protocol'
 import { cardTimeline, nextTabIndex, shortSha, TIMELINE_PAGE } from '../../../shared/board-shared-logic'
@@ -7,6 +7,7 @@ import { t, type StrKey } from '../../strings'
 import type { PlusChildState, PlusNav, PlusSource } from '../../plus-types'
 import { Sheet } from '../../primitives/Sheet'
 import { Seg } from '../../primitives/Seg'
+import { MobileTopBar } from '../../primitives/MobileTopBar'
 import { CardComments } from './CardComments'
 import { CardDecisions } from './CardDecisions'
 import { CardOverview, TestCommandSection } from './CardOverview'
@@ -109,12 +110,7 @@ export function CardPage({
   if (!source || !card) {
     return (
       <div className="page mx mx-cardpage">
-        <div className="mx-top">
-          <button type="button" className="ib mx-iconbtn" aria-label={t('boardBack')} onClick={nav.back}>
-            <ChevronLeft size={26} strokeWidth={1.8} />
-          </button>
-          <h1 className="mx-top__title">{t('board')}</h1>
-        </div>
+        <MobileTopBar title={t('board')} onBack={nav.back} />
         <div className="mx-empty">{t('boardNoCard')}</div>
       </div>
     )
@@ -135,14 +131,7 @@ export function CardPage({
   if (category && boardView) {
     return (
       <div className="page mx mx-cardpage mx-catboard">
-        <div className="mx-top">
-          <button type="button" className="ib mx-iconbtn" aria-label={t('boardBack')} onClick={() => setBoardView(false)}>
-            <ChevronLeft size={26} strokeWidth={1.8} />
-          </button>
-          <h1 className="mx-top__title">
-            #{card.seq} {card.title}
-          </h1>
-        </div>
+        <MobileTopBar title={`#${card.seq} ${card.title}`} onBack={() => setBoardView(false)} />
         <div className="mx-catview__bar">
           <button type="button" className="btn mx-btn mx-btn--sm" onClick={() => setBoardView(false)}>
             {t('boardCategoryBackToDetail', { seq: card.seq })}
@@ -194,12 +183,8 @@ export function CardPage({
 
   return (
     <div className="page mx mx-cardpage">
-      <div className="mx-top">
-        <button type="button" className="ib mx-iconbtn" aria-label={t('boardBack')} onClick={nav.back}>
-          <ChevronLeft size={26} strokeWidth={1.8} />
-        </button>
-        <h1 className="mx-top__title">#{card.seq}</h1>
-        {card.draft && !readOnly && (
+      <MobileTopBar title={`#${card.seq}`} onBack={nav.back} right={
+        card.draft && !readOnly ? (
           <button
             type="button"
             className="btn mx-btn mx-btn--sm"
@@ -212,8 +197,8 @@ export function CardPage({
           >
             <Check size={16} aria-hidden /> {t('boardConfirmDraft')}
           </button>
-        )}
-      </div>
+        ) : undefined
+      } />
       <div className="mx-scroll">
         <div className="mx-cardhead">
           {category ? (

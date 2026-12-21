@@ -12,6 +12,7 @@ import { launchCloseoutConversation } from '../../board-closeout-launch'
 import { pendingReqBlocks } from '../../chat-display'
 import { cachedSession, getSession, listSessions } from '../../chat-store'
 import { resolveReqWithTestGate } from '../../req-resolve'
+import { DeltaFeed } from './delta-feed'
 
 /**
  * 手机端 plus 扩展的待确认请求下发（停靠区各类需求卡）与两条处置通道（adapter.ts 只负责接线）。
@@ -102,51 +103,31 @@ export function requestChanged(ev: ChatStreamEvent): boolean {
 }
 
 /**
- * 待确认请求下发的状态机：管 rev（单调递增，客户端只认更大的）、基线（算增量）与去抖。
+ * 待确认请求下发的状态机：管 rev（单调递增，客户端只认更大的）、基线（算增量）与去抖（见 `DeltaFeed`）。
  *
  * `broadcast()` 由 adapter 给：返回「把一帧发给所有已认证连接」的函数；一条连接都没有时返回 null
  * （这时不发、也不动基线——等下次连接来时 hello 会推整份快照）。
  */
-export class RequestsFeed {
-  private rev = 0
-  private base: RequestsBaseline | null = null
-  private timer: ReturnType<typeof setTimeout> | null = null
-  private stopped = false
+export class RequestsFeed extends DeltaFeed<RequestsState, RequestsBaseline> {
+  protected readonly debounceMs = REQUESTS_DEBOUNCE_MS
 
-  constructor(private readonly broadcast: () => ((f: WebServerFrame) => void) | null) {}
-
-  /** 给一条连接发整份请求快照（hello / refresh），并把基线挪到这一份。 */
-  snapshotTo(send: (f: WebServerFrame) => void): void {
-    const st = readRequestsState()
-    send(snapshotFrame(st, ++this.rev))
-    this.base = baselineOf(st)
+  protected readState(): RequestsState {
+    return readRequestsState()
   }
 
-  /** 请求有变化（流事件 / 会话 / 看板）：去抖后只推变了的那几条。 */
-  schedule(): void {
-    if (this.stopped || this.timer) return
-    this.timer = setTimeout(() => {
-      this.timer = null
-      this.flush()
-    }, REQUESTS_DEBOUNCE_MS)
+  protected snapshotFramesFor(st: RequestsState, rev: number): WebServerFrame[] {
+    return [snapshotFrame(st, rev)]
   }
 
-  stop(): void {
-    this.stopped = true
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
+  protected baselineFor(st: RequestsState): RequestsBaseline {
+    return baselineOf(st)
   }
 
-  private flush(): void {
-    if (this.stopped) return
-    const send = this.broadcast()
-    // 没连接不发；没基线说明还没有任何连接收到过快照——两种情况都等下次连接再说。
-    if (!send || !this.base) return
-    const st = readRequestsState()
-    const d = diffRequests(this.base, st)
-    if (!d.changed.length && !d.removed.length) return
-    send({ t: 'plus_requests_delta', rev: ++this.rev, changed: d.changed, removed: d.removed })
-    this.base = baselineOf(st)
+  /** 请求有变化（流事件 / 会话 / 看板）：只推变了的那几条。 */
+  protected deltaFrame(base: RequestsBaseline, st: RequestsState, nextRev: () => number): WebServerFrame | null {
+    const d = diffRequests(base, st)
+    if (!d.changed.length && !d.removed.length) return null
+    return { t: 'plus_requests_delta', rev: nextRev(), changed: d.changed, removed: d.removed }
   }
 }
 

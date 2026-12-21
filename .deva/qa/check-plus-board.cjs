@@ -27,6 +27,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -110,27 +111,36 @@ async function load() {
     plugins.push({
       name: 'break',
       setup(b) {
-        b.onLoad({ filter: /remote[\\/]web[\\/]board\.ts$/ }, (a) => {
-          let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
-          const must = (from, to) => {
-            if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了：${from}`)
-            src = src.replace(from, to)
-          }
-          if (BREAK === 'one-chunk') {
+        /* 去重后 rev 的递增搬到了 DeltaFeed.snapshotTo（delta-feed.ts），其余锚点仍在 board.ts。 */
+        const patch = (filter, fn) =>
+          b.onLoad({ filter }, (a) => {
+            let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
+            const must = (from, to) => {
+              if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了：${from}`)
+              src = src.replace(from, to)
+            }
+            const out = fn(must, src)
+            return { contents: typeof out === 'string' ? out : src, loader: 'ts', resolveDir: path.dirname(a.path) }
+          })
+        if (BREAK === 'one-chunk') {
+          patch(/remote[\\/]web[\\/]board\.ts$/, (_must, src) => {
             const i = src.indexOf('export function chunkCards')
             const j = src.indexOf('\n}', i)
-            src = src.slice(0, i) + 'export function chunkCards(cards: BoardCard[]): BoardCard[][] { return cards.length ? [cards] : [] }' + src.slice(j + 2)
-          } else if (BREAK === 'sig-ignores-check') {
-            must("  return `${c.revision ?? 0}|${check}`", '  return `${c.revision ?? 0}`')
-          } else if (BREAK === 'no-removed') {
+            return src.slice(0, i) + 'export function chunkCards(cards: BoardCard[]): BoardCard[][] { return cards.length ? [cards] : [] }' + src.slice(j + 2)
+          })
+        } else if (BREAK === 'sig-ignores-check') {
+          patch(/remote[\\/]web[\\/]board\.ts$/, (must) => must("  return `${c.revision ?? 0}|${check}`", '  return `${c.revision ?? 0}`'))
+        } else if (BREAK === 'no-removed') {
+          patch(/remote[\\/]web[\\/]board\.ts$/, (must) =>
             must('  for (const id of base.sigs.keys()) if (!ids.has(id)) removed.push(id)', '  void ids')
-          } else if (BREAK === 'always-send') {
-            must('    if (!d.changed.length && !d.removed.length && !d.metaChanged) return', '    void d')
-          } else if (BREAK === 'rev-fixed') {
-            must('    const rev = ++this.rev', '    const rev = (this.rev = 1)')
-          } else throw new Error('未知 QA_BREAK=' + BREAK)
-          return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
-        })
+          )
+        } else if (BREAK === 'always-send') {
+          patch(/remote[\\/]web[\\/]board\.ts$/, (must) =>
+            must('    if (!d.changed.length && !d.removed.length && !d.metaChanged) return null', '    void d')
+          )
+        } else if (BREAK === 'rev-fixed') {
+          patch(/remote[\\/]web[\\/]delta-feed\.ts$/, (must) => must('    const rev = ++this.rev', '    const rev = (this.rev = 1)'))
+        } else throw new Error('未知 QA_BREAK=' + BREAK)
       }
     })
   }
@@ -292,8 +302,8 @@ async function main() {
   feed.stop()
 
   /* ── 8. 协议与接线 ───────────────────────────────────────── */
-  const sharedSrc = fs.readFileSync(path.join(SHARED, 'remote-web.ts'), 'utf8')
-  const plusSrc = fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8')
+  const sharedSrc = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web.ts'), 'utf8'))
+  const plusSrc = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8'))
   yes('⑧ WEB_PROTOCOL_VERSION 仍为 1', /export const WEB_PROTOCOL_VERSION = 1\b/.test(sharedSrc))
   yes('⑧ PLUS_PROTOCOL_VERSION = 1', /export const PLUS_PROTOCOL_VERSION = 1\b/.test(plusSrc))
   yes('⑧ 帧清单齐全', ['plus_caps', 'plus_board', 'plus_board_chunk', 'plus_board_delta'].every((t) => plusSrc.includes(`t: '${t}'`)))
@@ -302,10 +312,20 @@ async function main() {
     '⑧ remote-web.ts 只留接线（两处 PlusClientFrame / PlusServerFrame，不写 plus 帧定义）',
     /\|\s*PlusClientFrame/.test(sharedSrc) && /\|\s*PlusServerFrame/.test(sharedSrc) && !sharedSrc.includes("t: 'plus_")
   )
-  const adapterSrc = fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8')
+  const adapterSrc = stripComments(fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8'))
   yes('⑧ adapter 订阅 onBoardChanged', /onBoardChanged\(\(\) => \{?\s*\n?\s*this\.boardFeed\.schedule\(\)/.test(adapterSrc))
   yes('⑧ adapter 处理 plus_board 请求并回快照', adapterSrc.includes("case 'plus_board':") && adapterSrc.includes('this.boardFeed.snapshotTo('))
-  yes('⑧ adapter 在 hello / refresh 里声明能力并推快照', (adapterSrc.match(/conn\.send\(this\.capsFrame\(\)\)/g) || []).length === 2)
+  /*
+   * hello 与 refresh 的初始快照共用 `pushPlusSnapshot`（#123 二开去重）：能力声明 + 看板快照在它体内，
+   * 两个入口各 await 调它一次。所以断言改成「体内有 caps → board 快照」+「两处调用」。
+   */
+  const pushSnap = (adapterSrc.match(/private async pushPlusSnapshot\([\s\S]*?\n  \}\n/) || [''])[0]
+  yes(
+    '⑧ adapter 在 hello / refresh 里声明能力并推快照（共用 pushPlusSnapshot）',
+    /conn\.send\(this\.capsFrame\(\)\)\n\s*this\.boardFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/.test(pushSnap) &&
+      (adapterSrc.match(/await this\.pushPlusSnapshot\(conn\)/g) || []).length === 2,
+    `pushPlusSnapshot 体内=${pushSnap.length} 字符，调用=${(adapterSrc.match(/await this\.pushPlusSnapshot\(conn\)/g) || []).length}`
+  )
 
   console.log(`\n${fail === 0 ? 'OK' : 'FAILED'} ${pass} passed, ${fail} failed${BREAK ? ' (break=' + BREAK + ')' : ''}`)
   process.exit(fail === 0 ? 0 : 1)

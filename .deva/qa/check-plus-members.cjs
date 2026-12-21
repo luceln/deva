@@ -86,8 +86,13 @@ const BREAKS = {
   ],
   'delta-all': [['    if (base.sigs.get(m.id) !== memberSig(m)) changed.push(m)', '    changed.push(m)']],
   'no-gone': [['  for (const id of base.sigs.keys()) if (!ids.has(id)) gone.push(id)', '  void ids']],
-  'always-send': [['    if (!d.changed.length && !d.gone.length) return', '    void d']],
-  'rev-fixed': [["    send({ t: 'plus_members_delta', rev: ++this.rev, changed: d.changed, gone: d.gone })", "    send({ t: 'plus_members_delta', rev: this.rev, changed: d.changed, gone: d.gone })"]],
+  'always-send': [['    if (!d.changed.length && !d.gone.length) return null', '    void d']],
+  'rev-fixed': [
+    [
+      '    return { t: \'plus_members_delta\', rev: nextRev(), changed: d.changed, gone: d.gone }',
+      '    return { t: \'plus_members_delta\', rev: 0, changed: d.changed, gone: d.gone }'
+    ]
+  ],
   'drop-removed': [
     [
       '    for (const ref of meta.members) members.push(memberEntry(ref, meta.id, parentName))',
@@ -210,10 +215,15 @@ function statics() {
   const caseAt = ad.indexOf("case 'plus_member_session':")
   yes('A11 plus_member_session 分派在已认证连接检查之后', authAt > 0 && caseAt > authAt, `auth=${authAt} case=${caseAt}`)
   const snapCalls = ad.match(/this\.membersFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/g) || []
-  yes('A12 hello 与 refresh 各发一次成员快照', snapCalls.length === 2, `次数=${snapCalls.length}`)
+  const pushCalls = ad.match(/await this\.pushPlusSnapshot\(conn\)/g) || []
   yes(
-    'A13 hello 的成员快照紧跟 caps + 看板快照',
-    /conn\.send\(this\.capsFrame\(\)\)\n\s*this\.boardFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.membersFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n(?:\s*this\.requestsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n)?(?:\s*\/\/[^\n]*\n)?\s*await this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*\}\n/.test(
+    'A12 hello 与 refresh 各发一次成员快照（两处共用 pushPlusSnapshot，体内只调一次）',
+    snapCalls.length === 1 && pushCalls.length === 2,
+    `快照=${snapCalls.length} 调用=${pushCalls.length}`
+  )
+  yes(
+    'A13 成员快照紧跟 caps + 看板快照，模型快照排最后并 await',
+    /conn\.send\(this\.capsFrame\(\)\)\n\s*this\.boardFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.membersFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.requestsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*await this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/.test(
       ad
     )
   )

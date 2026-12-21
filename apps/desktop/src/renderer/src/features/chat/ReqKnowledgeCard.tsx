@@ -1,10 +1,16 @@
 import { useState } from 'react'
-import { BookPlus, Check } from 'lucide-react'
+import { BookPlus } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
-import { useToast } from '../../components/ToastProvider'
-import { type ChatBlock, useChatActions } from '../../store/chat'
+import type { ChatBlock } from '../../store/chat'
 import type { KnowledgeSourceKind } from '../../../../shared/chat-protocol'
-import { fillVars, reqErrorKey, DoneCardHead, PendingCardHead } from './req-cards-shared'
+import {
+  fillVars,
+  reqTerminalStatus,
+  useReqResolve,
+  DoneCardHead,
+  PendingCardHead,
+  PendingCardFoot
+} from './req-cards-shared'
 
 /* ─────────────────────── H. 知识入库提议卡（#106） ─────────────────────── */
 
@@ -52,18 +58,9 @@ export function ReqKnowledgeCard({
   block: Extract<ChatBlock, { kind: 'reqknowledge' }>
 }): React.JSX.Element {
   const { t } = useI18n()
-  const toast = useToast()
-  const { resolveReq } = useChatActions()
+  const { busy, err, resolve } = useReqResolve(block.id)
   const status: 'pending' | 'accepted' | 'rejected' | 'stale' =
-    block.status === 'accepted'
-      ? 'accepted'
-      : block.status === 'rejected'
-        ? 'rejected'
-        : block.status === 'stale'
-          ? 'stale'
-          : 'pending'
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
+    block.status === 'stale' ? 'stale' : reqTerminalStatus(block.status)
   /** 详情默认收起（#50 第二步：默认只露正文 + 按钮，标签 / 来源 / 提示收进展开态）。 */
   const [detailOpen, setDetailOpen] = useState(false)
 
@@ -89,20 +86,11 @@ export function ReqKnowledgeCard({
 
   /** 处置：`decision` 是后端 `ReqDecision` 的 H 卡取值（`accept` / `cancel`）。 */
   const decide = async (decision: 'accept' | 'cancel'): Promise<void> => {
-    if (busy) return
-    setBusy(true)
-    setErr(null)
-    const res = await resolveReq(block.id, decision)
-    setBusy(false)
-    if (res.ok) {
-      /* 取消不弹 toast：卡片自己会切到「已取消，未写入知识库」灰态，再弹成功是重复告知；
-         与 B/C/F 卡同一约定，只在正向动作上报表成功。 */
-      if (decision === 'accept') toast.show({ variant: 'success', message: t('cf.board.knowledgeDone') })
-      return
-    }
-    const msg = res.message || t(reqErrorKey(res.error))
-    setErr(msg)
-    toast.show({ variant: 'error', message: msg })
+    /* 取消不弹 toast：卡片自己会切到「已取消，未写入知识库」灰态，再弹成功是重复告知；
+       与 B/C/F 卡同一约定，只在正向动作上报表成功。 */
+    await resolve(decision, {
+      successMessage: decision === 'accept' ? t('cf.board.knowledgeDone') : undefined
+    })
   }
 
   if (status === 'rejected' || status === 'stale') {
@@ -185,15 +173,14 @@ export function ReqKnowledgeCard({
           )}
         </div>
       </div>
-      {shownErr && <p className="reqcard__hint reqcard__hint--inset">{shownErr}</p>}
-      <div className="autotaskcard__cfoot">
-        <button className="btn btn--sm" disabled={busy} onClick={() => void decide('cancel')}>
-          {t('cf.board.knowledgeCancel')}
-        </button>
-        <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('accept')}>
-          <Check size={13} /> {t('cf.board.knowledgeAccept')}
-        </button>
-      </div>
+      <PendingCardFoot
+        hint={shownErr}
+        busy={busy}
+        cancelLabel={t('cf.board.knowledgeCancel')}
+        confirmLabel={t('cf.board.knowledgeAccept')}
+        onCancel={() => void decide('cancel')}
+        onConfirm={() => void decide('accept')}
+      />
     </div>
   )
 }

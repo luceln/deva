@@ -4,6 +4,7 @@ import { busySince, busySessions, pendingAsk, pendingDispatch, pendingMount, pen
 import { loadDisplay } from '../../chat-display'
 import { getSession, listSessions } from '../../chat-store'
 import type { MemberRef } from '../../members'
+import { DeltaFeed } from './delta-feed'
 import { toWebRange } from './views'
 
 /**
@@ -206,50 +207,30 @@ export function handleMemberSession(conn: MemberSessionConn, memberId: unknown, 
 }
 
 /**
- * 成员下发的状态机：管 rev（单调递增，客户端只认更大的）、基线（算增量）与去抖。
+ * 成员下发的状态机：管 rev（单调递增，客户端只认更大的）、基线（算增量）与去抖（见 `DeltaFeed`）。
  *
  * `broadcast()` 由 adapter 给：返回「把一帧发给所有已认证连接」的函数；一条连接都没有时返回 null
  * （这时不发、也不动基线——等下次连接来时 hello 会推整份快照）。
  */
-export class MembersFeed {
-  private rev = 0
-  private base: MembersBaseline | null = null
-  private timer: ReturnType<typeof setTimeout> | null = null
-  private stopped = false
+export class MembersFeed extends DeltaFeed<MembersState, MembersBaseline> {
+  protected readonly debounceMs = MEMBERS_DEBOUNCE_MS
 
-  constructor(private readonly broadcast: () => ((f: WebServerFrame) => void) | null) {}
-
-  /** 给一条连接发整份成员快照（hello / refresh），并把基线挪到这一份。 */
-  snapshotTo(send: (f: WebServerFrame) => void): void {
-    const st = readMembersState()
-    send(snapshotFrame(st, ++this.rev))
-    this.base = baselineOf(st)
+  protected readState(): MembersState {
+    return readMembersState()
   }
 
-  /** 成员名单或运行态变了（会话事件 / onSessionsChanged）：去抖后只推变化的成员。 */
-  schedule(): void {
-    if (this.stopped || this.timer) return
-    this.timer = setTimeout(() => {
-      this.timer = null
-      this.flush()
-    }, MEMBERS_DEBOUNCE_MS)
+  protected snapshotFramesFor(st: MembersState, rev: number): WebServerFrame[] {
+    return [snapshotFrame(st, rev)]
   }
 
-  stop(): void {
-    this.stopped = true
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
+  protected baselineFor(st: MembersState): MembersBaseline {
+    return baselineOf(st)
   }
 
-  private flush(): void {
-    if (this.stopped) return
-    const send = this.broadcast()
-    // 没连接不发；没基线说明还没有任何连接收到过快照（hello 里已发过，正常走不到）——两种情况都等下次连接再说。
-    if (!send || !this.base) return
-    const st = readMembersState()
-    const d = diffMembers(this.base, st)
-    if (!d.changed.length && !d.gone.length) return
-    send({ t: 'plus_members_delta', rev: ++this.rev, changed: d.changed, gone: d.gone })
-    this.base = baselineOf(st)
+  /** 成员名单或运行态变了（会话事件 / onSessionsChanged）：只推变化的成员。 */
+  protected deltaFrame(base: MembersBaseline, st: MembersState, nextRev: () => number): WebServerFrame | null {
+    const d = diffMembers(base, st)
+    if (!d.changed.length && !d.gone.length) return null
+    return { t: 'plus_members_delta', rev: nextRev(), changed: d.changed, gone: d.gone }
   }
 }

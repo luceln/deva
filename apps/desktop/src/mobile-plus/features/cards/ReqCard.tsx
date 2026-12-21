@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, ClipboardCheck, ClipboardList, FolderInput, Gavel, Loader2, MoveRight, Plus, Replace, X } from 'lucide-react'
 import type { ReqAdvanceBlock, ReqCloseoutBlock, ReqDecisionBlock } from '../../../shared/chat-protocol'
-import { Dialog } from '../../primitives/Dialog'
+import { NativeDialog } from '../../../mobile/dialog'
 import { t } from '../../strings'
 import type { PlusReqAct, PlusReqChoice, PlusReqCorrectionBlock, PlusReqPayload, PlusRequest } from '../../plus-types'
 import { colLabel, type MobileCol } from '../board/board-model'
@@ -436,7 +436,7 @@ export function BatchDecisionCard({
         </>
       )}
       {confirmReject && (
-        <Dialog
+        <NativeDialog
           title={t('decisionBatchRejectTitle', { n: rows.length })}
           message={t('decisionBatchRejectBody')}
           confirmLabel={t('decisionBatchReject', { n: rows.length })}

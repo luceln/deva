@@ -4,7 +4,6 @@ import {
   ArrowLeftRight,
   Bug,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   CircleSlash,
   Clock,
@@ -25,11 +24,12 @@ import {
 import type { BoardAdvanceGate, BoardCard, BoardProject } from '../../../shared/board-protocol'
 import { evaluateAdvance, evaluateGate } from '../../../shared/board-gates'
 import { CARD_TAG_LIMIT, isCancelColumn, STALE_THRESHOLDS } from '../../../shared/board-shared-logic'
-import { Dialog } from '../../primitives/Dialog'
+import { NativeDialog } from '../../../mobile/dialog'
 import { t } from '../../strings'
 import type { PlusBoardAct, PlusNav, PlusSource } from '../../plus-types'
 import { Sheet } from '../../primitives/Sheet'
 import { Seg } from '../../primitives/Seg'
+import { MobileTopBar } from '../../primitives/MobileTopBar'
 import {
   activityLabel,
   categoryProgress,
@@ -207,12 +207,7 @@ export function BoardPage({ source, nav }: { source?: PlusSource; nav: PlusNav }
   if (!source) {
     return (
       <div className="page mx mx-board">
-        <div className="mx-top">
-          <button type="button" className="ib mx-iconbtn" aria-label={t('boardBack')} onClick={nav.back}>
-            <ChevronLeft size={26} strokeWidth={1.8} />
-          </button>
-          <h1 className="mx-top__title">{t('board')}</h1>
-        </div>
+        <MobileTopBar title={t('board')} onBack={nav.back} />
         <div className="mx-empty">{t('boardEmpty')}</div>
       </div>
     )
@@ -368,38 +363,40 @@ export function BoardPage({ source, nav }: { source?: PlusSource; nav: PlusNav }
 
   return (
     <div className="page mx mx-board">
-      <div className="mx-top">
-        <button type="button" className="ib mx-iconbtn" aria-label={t('boardBack')} onClick={nav.back}>
-          <ChevronLeft size={26} strokeWidth={1.8} />
-        </button>
-        <h1 className="mx-top__title">{t('board')}</h1>
-        <button
-          type="button"
-          className="ib mx-iconbtn"
-          aria-label={t('boardSearch')}
-          aria-expanded={searchOpen}
-          onClick={() => {
-            setSearchOpen((v) => !v)
-            if (searchOpen) setFilters((f) => ({ ...f, query: '' }))
-          }}
-        >
-          <Search size={22} strokeWidth={1.8} />
-        </button>
-        <button type="button" className="ib mx-iconbtn" aria-label={t('boardArchive')} onClick={() => nav.openArchive()}>
-          <Archive size={22} strokeWidth={1.8} />
-        </button>
-        <button
-          type="button"
-          className="ib mx-iconbtn"
-          aria-label={t('boardNew')}
-          aria-haspopup="dialog"
-          aria-expanded={chooserOpen}
-          disabled={readOnly}
-          onClick={() => setChooserOpen(true)}
-        >
-          <Plus size={22} strokeWidth={1.8} />
-        </button>
-      </div>
+      <MobileTopBar
+        title={t('board')}
+        onBack={nav.back}
+        right={
+          <>
+            <button
+              type="button"
+              className="ib mx-iconbtn"
+              aria-label={t('boardSearch')}
+              aria-expanded={searchOpen}
+              onClick={() => {
+                setSearchOpen((v) => !v)
+                if (searchOpen) setFilters((f) => ({ ...f, query: '' }))
+              }}
+            >
+              <Search size={22} strokeWidth={1.8} />
+            </button>
+            <button type="button" className="ib mx-iconbtn" aria-label={t('boardArchive')} onClick={() => nav.openArchive()}>
+              <Archive size={22} strokeWidth={1.8} />
+            </button>
+            <button
+              type="button"
+              className="ib mx-iconbtn"
+              aria-label={t('boardNew')}
+              aria-haspopup="dialog"
+              aria-expanded={chooserOpen}
+              disabled={readOnly}
+              onClick={() => setChooserOpen(true)}
+            >
+              <Plus size={22} strokeWidth={1.8} />
+            </button>
+          </>
+        }
+      />
       {searchOpen && (
         <div className="mx-search">
           <input
@@ -900,7 +897,7 @@ export function BoardPage({ source, nav }: { source?: PlusSource; nav: PlusNav }
       )}
 
       {!readOnly && trashCard && (
-        <Dialog
+        <NativeDialog
           title={t('sheetMenuTrash')}
           message={t('boardTrashConfirm')}
           confirmLabel={t('sheetMenuTrash')}
@@ -920,7 +917,7 @@ export function BoardPage({ source, nav }: { source?: PlusSource; nav: PlusNav }
       )}
 
       {!readOnly && gateDialog && (
-        <Dialog
+        <NativeDialog
           title={t('boardAdvanceBlockedTitle')}
           message={gateBody(gateDialog)}
           confirmLabel={t('boardAdvanceForceConfirm')}

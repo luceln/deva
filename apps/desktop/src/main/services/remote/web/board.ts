@@ -4,6 +4,7 @@ import type { WebServerFrame } from '../../../../shared/remote-web'
 import { cardTestCommand, currentHeadShaSync, resolveTestRoot } from '../../board-checks'
 import { listProjects } from '../../board-project'
 import { allCards } from '../../board-store'
+import { DeltaFeed } from './delta-feed'
 
 /**
  * 手机端 plus 扩展的看板只读下发：取数、分批、增量比较与下发状态机（adapter.ts 只负责接线）。
@@ -147,59 +148,38 @@ export function snapshotFrames(st: BoardState, rev: number, rid?: string): WebSe
 }
 
 /**
- * 看板下发的状态机：管 rev（单调递增，客户端只认更大的）、基线（算增量）与去抖。
+ * 看板下发的状态机：管 rev（单调递增，客户端只认更大的）、基线（算增量）与去抖（见 `DeltaFeed`）。
  *
  * `broadcast()` 由 adapter 给：返回「把一帧发给所有已认证连接」的函数；一条连接都没有时返回 null
  * （这时不发、也不动基线——等下次连接来时 hello 会推整份快照）。
  */
-export class BoardFeed {
-  private rev = 0
-  private base: BoardBaseline | null = null
-  private timer: ReturnType<typeof setTimeout> | null = null
-  private stopped = false
+export class BoardFeed extends DeltaFeed<BoardState, BoardBaseline> {
+  protected readonly debounceMs = BOARD_DEBOUNCE_MS
 
-  constructor(private readonly broadcast: () => ((f: WebServerFrame) => void) | null) {}
-
-  /** 给一条连接发整份看板快照（hello / refresh / 客户端 plus_board 请求），并把基线挪到这一份。 */
-  snapshotTo(send: (f: WebServerFrame) => void, rid?: string): void {
-    const st = readBoardState()
-    const rev = ++this.rev
-    for (const f of snapshotFrames(st, rev, rid)) send(f)
-    this.base = baselineOf(st)
+  protected readState(): BoardState {
+    return readBoardState()
   }
 
-  /** 看板变了（任何写入口落盘都会走 emitChanged）：去抖后只推变化的卡。 */
-  schedule(): void {
-    if (this.stopped || this.timer) return
-    this.timer = setTimeout(() => {
-      this.timer = null
-      this.flush()
-    }, BOARD_DEBOUNCE_MS)
+  /** 整份看板快照（头帧 + 分批的卡）。 */
+  protected snapshotFramesFor(st: BoardState, rev: number, rid?: string): WebServerFrame[] {
+    return snapshotFrames(st, rev, rid)
   }
 
-  stop(): void {
-    this.stopped = true
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = null
+  protected baselineFor(st: BoardState): BoardBaseline {
+    return baselineOf(st)
   }
 
-  private flush(): void {
-    if (this.stopped) return
-    const send = this.broadcast()
-    // 没连接不发；没基线说明还没有任何连接收到过快照（hello 里已发过，正常走不到）——两种情况都等下次连接再说。
-    if (!send || !this.base) return
-    const st = readBoardState()
-    const d = diffBoard(this.base, st)
-    if (!d.changed.length && !d.removed.length && !d.metaChanged) return
-    const frame: WebServerFrame = {
+  /** 看板变了（任何写入口落盘都会走 emitChanged）：只推变化的卡，项目 / 测试门上下文变了也发一帧。 */
+  protected deltaFrame(base: BoardBaseline, st: BoardState, nextRev: () => number): WebServerFrame | null {
+    const d = diffBoard(base, st)
+    if (!d.changed.length && !d.removed.length && !d.metaChanged) return null
+    return {
       t: 'plus_board_delta',
-      rev: ++this.rev,
+      rev: nextRev(),
       projects: st.projects,
       changed: d.changed,
       removed: d.removed,
       testGate: st.testGate
     }
-    send(frame)
-    this.base = baselineOf(st)
   }
 }

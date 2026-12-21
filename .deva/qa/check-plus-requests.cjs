@@ -253,14 +253,14 @@ const BREAKS = {
     file: /remote[\\/]web[\\/]requests\.ts$/,
     edits: [
       [
-        "send({ t: 'plus_requests_delta', rev: ++this.rev, changed: d.changed, removed: d.removed })",
-        "send({ t: 'plus_requests_delta', rev: this.rev, changed: d.changed, removed: d.removed })"
+        "return { t: 'plus_requests_delta', rev: nextRev(), changed: d.changed, removed: d.removed }",
+        "return { t: 'plus_requests_delta', rev: 0, changed: d.changed, removed: d.removed }"
       ]
     ]
   },
   'always-send': {
     file: /remote[\\/]web[\\/]requests\.ts$/,
-    edits: [['if (!d.changed.length && !d.removed.length) return', 'void d']]
+    edits: [['if (!d.changed.length && !d.removed.length) return null', 'void d']]
   },
   'choice-accept-all': {
     file: /remote[\\/]web[\\/]requests\.ts$/,
@@ -417,10 +417,15 @@ function statics() {
   const caseAt = ad.indexOf("case 'plus_resolve_req':")
   yes('A12 两条处置帧的分派在已认证连接检查之后', authAt > 0 && caseAt > authAt, `auth=${authAt} case=${caseAt}`)
   const snapCalls = ad.match(/this\.requestsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/g) || []
-  yes('A13 hello 与 refresh 各发一次请求快照', snapCalls.length === 2, `次数=${snapCalls.length}`)
+  const pushCalls = ad.match(/await this\.pushPlusSnapshot\(conn\)/g) || []
   yes(
-    'A14 hello 的请求快照紧跟成员快照',
-    /conn\.send\(this\.capsFrame\(\)\)\n\s*this\.boardFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.membersFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.requestsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n(?:\s*\/\/[^\n]*\n)?\s*await this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*\}\n/.test(
+    'A13 hello 与 refresh 各发一次请求快照（两处共用 pushPlusSnapshot，体内只调一次）',
+    snapCalls.length === 1 && pushCalls.length === 2,
+    `快照=${snapCalls.length} 调用=${pushCalls.length}`
+  )
+  yes(
+    'A14 请求快照紧跟成员快照，模型快照排最后并 await',
+    /conn\.send\(this\.capsFrame\(\)\)\n\s*this\.boardFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.membersFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.requestsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*await this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/.test(
       ad
     )
   )

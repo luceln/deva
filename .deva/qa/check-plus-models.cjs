@@ -354,11 +354,17 @@ function statics() {
   const caseAt = ad.indexOf("case 'plus_models':")
   yes('A12 模型设置帧的分派在已认证连接检查之后', authAt > 0 && caseAt > authAt, `auth=${authAt} case=${caseAt}`)
   const snapCalls = ad.match(/this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)/g) || []
-  yes('A13 hello / refresh / plus_models 三处发模型设置快照（hello 与 refresh 里 await）', snapCalls.length === 3, `次数=${snapCalls.length}`)
+  const awaitSnap = ad.match(/await this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/g) || []
+  const pushCalls = ad.match(/await this\.pushPlusSnapshot\(conn\)/g) || []
   yes(
-    'A14 hello 与 refresh 的模型快照都 await 且排在待确认请求快照之后',
+    'A13 模型设置快照两处发：pushPlusSnapshot 里 await 一次（hello / refresh 共用）、plus_models 请求一次',
+    snapCalls.length === 2 && awaitSnap.length === 1 && pushCalls.length === 2,
+    `快照=${snapCalls.length} await=${awaitSnap.length} 调用=${pushCalls.length}`
+  )
+  yes(
+    'A14 模型快照 await 且排在待确认请求快照之后，hello 与 refresh 都走 pushPlusSnapshot',
     /this\.requestsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*await this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/.test(ad) &&
-      (ad.match(/await this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/g) || []).length === 2
+      pushCalls.length === 2
   )
   yes(
     'A15 订阅配置 / 密钥变化（onConfigChanged + onConfigWritten）并 stop 里停 feed',

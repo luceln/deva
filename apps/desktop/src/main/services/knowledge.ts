@@ -226,6 +226,44 @@ export function writeKnowledge(items: KnowledgeItem[]): { ok: true } | { ok: fal
   }
 }
 
+/**
+ * 写入口统一先过这一关：读三态，`unreadable` 就回拒绝结果（不能拿一份新数组覆盖掉读不出来的旧文件）。
+ * 可读时把条目交回调用方（要不要拷一份由调用方定）。
+ */
+function readKnowledgeOrReject(): { items: KnowledgeItem[] } | { reject: KnowledgeWriteResult } {
+  const state = readKnowledge()
+  if (state.kind === 'unreadable') {
+    return {
+      reject: {
+        ok: false,
+        reason: 'unreadable',
+        message: `知识库文件读不出来（${state.error}），为免覆盖已拒绝写入`
+      }
+    }
+  }
+  return { items: state.items }
+}
+
+/** 条目数组里按 id 找下标（找不到 -1）。 */
+function indexOfEntry(items: readonly KnowledgeItem[], id: string): number {
+  return items.findIndex((i) => i.id === id)
+}
+
+/**
+ * 「按 id 改一条」的写入口（`updateKnowledge` / `markReviewed`）统一先过这一关：读库 + 定位条目。
+ * 读不出来或找不到条目都直接回拒绝结果；可写时给出条目副本与下标（副本由调用方改完整体写回）。
+ */
+function entryForWrite(
+  id: string
+): { items: KnowledgeItem[]; idx: number; cur: KnowledgeItem } | { reject: KnowledgeWriteResult } {
+  const r = readKnowledgeOrReject()
+  if ('reject' in r) return r
+  const items = [...r.items]
+  const idx = indexOfEntry(items, id)
+  if (idx < 0) return { reject: { ok: false, reason: 'not-found', message: `知识条目 ${id} 不存在` } }
+  return { items, idx, cur: items[idx] }
+}
+
 /** 校验来源指针是否规范（不同 kind 要求不同的定位项）。返回 null = 合法。 */
 export function validateSource(source: KnowledgeSourceRef): string | null {
   if (!SOURCE_KINDS.has(source.kind)) return `来源 kind 不合法：${String(source.kind)}`
@@ -315,19 +353,13 @@ export function findKnowledgeDup(
 export function addKnowledge(input: KnowledgeInput, now = Date.now()): KnowledgeWriteResult {
   const errs = validateKnowledgeInput(input)
   if (errs.length) return { ok: false, reason: 'invalid', message: errs.join('；') }
-  const state = readKnowledge()
-  if (state.kind === 'unreadable') {
-    return {
-      ok: false,
-      reason: 'unreadable',
-      message: `知识库文件读不出来（${state.error}），为免覆盖已拒绝写入`
-    }
-  }
-  const items = [...state.items]
+  const r = readKnowledgeOrReject()
+  if ('reject' in r) return r.reject
+  const items = [...r.items]
   const id = newKnowledgeId(items)
   const supersedesId = input.supersedes?.trim() || null
   if (supersedesId) {
-    const idx = items.findIndex((i) => i.id === supersedesId)
+    const idx = indexOfEntry(items, supersedesId)
     if (idx < 0)
       return { ok: false, reason: 'not-found', message: `要取代的知识条目 ${supersedesId} 不存在` }
     const old = items[idx]
@@ -378,18 +410,9 @@ export function updateKnowledge(
   opts?: { expectedVersion?: number; now?: number }
 ): KnowledgeWriteResult {
   const now = opts?.now ?? Date.now()
-  const state = readKnowledge()
-  if (state.kind === 'unreadable') {
-    return {
-      ok: false,
-      reason: 'unreadable',
-      message: `知识库文件读不出来（${state.error}），为免覆盖已拒绝写入`
-    }
-  }
-  const items = [...state.items]
-  const idx = items.findIndex((i) => i.id === id)
-  if (idx < 0) return { ok: false, reason: 'not-found', message: `知识条目 ${id} 不存在` }
-  const cur = items[idx]
+  const e = entryForWrite(id)
+  if ('reject' in e) return e.reject
+  const { items, idx, cur } = e
   if (opts?.expectedVersion !== undefined && cur.version !== opts.expectedVersion) {
     return {
       ok: false,
@@ -424,17 +447,11 @@ export function updateKnowledge(
  * `stable`；它的 `supersedes` 也从被它取代的那条上清掉——不然链条上会留一个指向不存在条目的死引用。
  */
 export function removeKnowledge(id: string, now = Date.now()): KnowledgeWriteResult {
-  const state = readKnowledge()
-  if (state.kind === 'unreadable') {
-    return {
-      ok: false,
-      reason: 'unreadable',
-      message: `知识库文件读不出来（${state.error}），为免覆盖已拒绝写入`
-    }
-  }
-  const removed = state.items.find((i) => i.id === id)
+  const r = readKnowledgeOrReject()
+  if ('reject' in r) return r.reject
+  const removed = r.items.find((i) => i.id === id)
   if (!removed) return { ok: false, reason: 'not-found', message: `知识条目 ${id} 不存在` }
-  const rest = state.items
+  const rest = r.items
     .filter((i) => i.id !== id)
     .map((i) => {
       let next = i
@@ -453,18 +470,9 @@ export function removeKnowledge(id: string, now = Date.now()): KnowledgeWriteRes
 
 /** 复审：把一条的复审日推到 `now + 30 天`（`version` 同步 +1）。 */
 export function markReviewed(id: string, now = Date.now()): KnowledgeWriteResult {
-  const state = readKnowledge()
-  if (state.kind === 'unreadable') {
-    return {
-      ok: false,
-      reason: 'unreadable',
-      message: `知识库文件读不出来（${state.error}），为免覆盖已拒绝写入`
-    }
-  }
-  const items = [...state.items]
-  const idx = items.findIndex((i) => i.id === id)
-  if (idx < 0) return { ok: false, reason: 'not-found', message: `知识条目 ${id} 不存在` }
-  const cur = items[idx]
+  const e = entryForWrite(id)
+  if ('reject' in e) return e.reject
+  const { items, idx, cur } = e
   const next: KnowledgeItem = {
     ...cur,
     reviewAt: now + KNOWLEDGE_REVIEW_DAYS * DAY_MS,
@@ -565,16 +573,11 @@ export interface KnowledgeCommitSeed {
  *  - `unreadable`：拒绝写入（`writeKnowledge` 里也再拦一次，双重保险）。
  */
 export function commitKnowledgeWrite(seed: KnowledgeCommitSeed, now = Date.now()): KnowledgeWriteResult {
-  const state = readKnowledge()
-  if (state.kind === 'unreadable') {
-    return {
-      ok: false,
-      reason: 'unreadable',
-      message: `知识库文件读不出来（${state.error}），为免覆盖已拒绝写入`
-    }
-  }
+  const r = readKnowledgeOrReject()
+  if ('reject' in r) return r.reject
+  const items = r.items
   if (seed.itemId) {
-    const cur = state.items.find((i) => i.id === seed.itemId)
+    const cur = items.find((i) => i.id === seed.itemId)
     if (!cur) return { ok: false, reason: 'not-found', message: `知识条目 ${seed.itemId} 不在了（可能被删）` }
     if (seed.baseVersion !== undefined && cur.version !== seed.baseVersion) {
       return {
@@ -589,7 +592,7 @@ export function commitKnowledgeWrite(seed: KnowledgeCommitSeed, now = Date.now()
       { expectedVersion: seed.baseVersion, now }
     )
   }
-  const dup = findKnowledgeDup(seed.title, state.items)
+  const dup = findKnowledgeDup(seed.title, items)
   if (dup) {
     return {
       ok: false,

@@ -220,13 +220,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     switch (f.t) {
       case 'refresh':
         conn.send({ t: 'sessions', list: this.sessionList() })
-        conn.send({ t: 'personas', list: personaList() })
-        conn.send({ t: 'tasks', list: taskList() })
-        conn.send(this.capsFrame())
-        this.boardFeed.snapshotTo((f) => conn.send(f))
-        this.membersFeed.snapshotTo((f) => conn.send(f))
-        this.requestsFeed.snapshotTo((f) => conn.send(f))
-        await this.modelsFeed.snapshotTo((f) => conn.send(f))
+        await this.pushPlusSnapshot(conn)
         return
       case 'plus_board':
         return this.boardFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
@@ -337,6 +331,16 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       prompts: [...this.prompts.values()].filter((p) => p.view.state === 'open'),
       vapid: vapid?.pub ?? null
     })
+    // 角色 / 任务 / 能力声明 + plus 扩展的四个只读快照（顺序见 pushPlusSnapshot）。
+    await this.pushPlusSnapshot(conn)
+  }
+
+  /**
+   * 角色 / 任务 / 能力声明 + plus 扩展的四个只读快照（看板、成员、待确认请求、模型设置）。
+   * hello 与 refresh 共用这一份，顺序固定：先声明能力再发快照；模型设置快照要读密钥有无（异步），
+   * 放最后并 await，免得后续增量抢在快照前面到。
+   */
+  private async pushPlusSnapshot(conn: Conn): Promise<void> {
     // 角色带头像图片，体积可能不小：单独一帧，免得首帧太大。
     conn.send({ t: 'personas', list: personaList() })
     conn.send({ t: 'tasks', list: taskList() })
@@ -345,7 +349,6 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.boardFeed.snapshotTo((f) => conn.send(f))
     this.membersFeed.snapshotTo((f) => conn.send(f))
     this.requestsFeed.snapshotTo((f) => conn.send(f))
-    // 模型设置快照要读密钥有无（异步）：放最后并 await，免得后续增量抢在快照前面到。
     await this.modelsFeed.snapshotTo((f) => conn.send(f))
   }
 
