@@ -184,9 +184,12 @@ export function CardComments({ card, act, readOnly }: { card: BoardCard; act: Pl
                           </button>
                         </>
                       ) : (
-                        <button type="button" className="mx-cact" onClick={() => act.commentResolve(card.id, root.id, true)}>
-                          {t('boardCommentResolve')}
-                        </button>
+                        // 系统留痕（`systemNote`）不挡门，也不该给「标已解决」：与电脑端 BoardCommentThread 的守卫同口径。
+                        !root.systemNote && (
+                          <button type="button" className="mx-cact" onClick={() => act.commentResolve(card.id, root.id, true)}>
+                            {t('boardCommentResolve')}
+                          </button>
+                        )
                       )}
                       {!root.resolved && !root.systemNote && (
                         <button

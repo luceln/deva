@@ -1,0 +1,494 @@
+/**
+ * 二开手机端接入后端的 plus 协议（从 `remote-web.ts` 拆出，原版文件只留 `WebClientFrame | PlusClientFrame`
+ * 与 `WebServerFrame | PlusServerFrame` 两处接线，方便以后合并上游）。
+ *
+ * plus 帧全是可选的：电脑端在 `ok` 之后先发 `plus_caps` 声明自己支持哪些能力，手机端没收到它就知道对端还是
+ * 旧版电脑。旧手机收到不认识的 `t` 直接忽略（`mobile/link.ts` 的 default 分支 + `App.tsx` 的 onFrame），
+ * 所以 `WEB_PROTOCOL_VERSION` 不必动——升版本会逼所有旧手机重连、重扫码。
+ *
+ * 只依赖既有协议文件（board-protocol / chat-protocol / effort）与 `remote-web.ts` 里原版的 `WebMessage`
+ * （`plus_member_history` 的 messages 就是它）；类型只读，编译后不产生运行时依赖。
+ */
+import type {
+  BoardAdvanceGate,
+  BoardCard,
+  BoardCardCreate,
+  BoardCardDetailPatch,
+  BoardCardUpdate,
+  BoardCloseoutLaunchResult,
+  BoardCloseoutValues,
+  BoardColumn,
+  BoardCommentInput,
+  BoardDecision,
+  BoardDecisionStatusInput,
+  BoardFeatureWriteAction,
+  BoardProject
+} from './board-protocol'
+import type {
+  ChatResolveReqPayload,
+  MemberRunStatus,
+  ReqAdvanceBlock,
+  ReqCardBlock,
+  ReqCloseoutBlock,
+  ReqDecisionBlock,
+  ReqDraftBlock,
+  ReqKnowledgeBlock,
+  ReqResearchBlock,
+  ResolveReqResult
+} from './chat-protocol'
+import type { EffortLevel } from './effort'
+import type { WebMessage } from './remote-web'
+
+/**
+ * plus 扩展版本（二开手机端接入后端用，**不升** `WEB_PROTOCOL_VERSION`）。
+ *
+ * plus 帧全是可选的：电脑端在 `ok` 之后先发 `plus_caps` 声明自己支持哪些能力，手机端没收到它就知道对端还是
+ * 旧版电脑。旧手机收到不认识的 `t` 直接忽略（`mobile/link.ts` 的 default 分支 + `App.tsx` 的 onFrame），
+ * 所以协议版本不必动——升版本会逼所有旧手机重连、重扫码。
+ */
+export const PLUS_PROTOCOL_VERSION = 1
+
+/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）。 */
+export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models'
+
+/**
+ * 待确认请求的处置选择（`plus_resolve_req` 的 `choice`）：确认 / 驳回 / 先不动。
+ * 选择与卡种无关，电脑端按卡的种类（边车 seed.kind）翻成 `chat:resolve-req` 的 decision
+ * （B = create/dismiss、C = confirm/cancel、D = accept/reject、F = advance/hold、G = closeout/cancel、
+ * H/I = accept/cancel），手机端不必自己记这张表，也不可能把 decision 送错卡种。
+ */
+export type PlusReqChoice = 'accept' | 'reject' | 'hold'
+
+/** 待确认请求块：会话需求卡的七种（B/C/D/F/G/H/I，直接复用 DisplayBlock 的 req* 分支类型）。 */
+export type PlusRequestBlock =
+  | ReqCardBlock
+  | ReqDraftBlock
+  | ReqDecisionBlock
+  | ReqAdvanceBlock
+  | ReqCloseoutBlock
+  | ReqKnowledgeBlock
+  | ReqResearchBlock
+
+/**
+ * 一条待确认请求：所在会话 + 需求卡块。手机端消费侧随后把 `mobile-plus/plus-types.ts` 的 PlusRequestBlock
+ * 对齐到这里的七种（补 H/I 两种，correction 卡仍走它自己的轮询通道）。
+ * `block.id` = 那条 tool_use 的 id（全端唯一），增量按它认：changed 整项覆盖、removed 给 id。
+ */
+export interface PlusRequest {
+  sid: string
+  block: PlusRequestBlock
+}
+
+/**
+ * 测试门的只读上下文（看板快照 / 增量里按卡 id 给，仅配了测试命令的卡有）。
+ * 判定本身由手机端用 `shared/board-gates.ts` 的 `evaluateTestGate` 算（与电脑端同一份口径），这里只给输入。
+ */
+export interface PlusBoardTestGate {
+  /** 项目根当前的 HEAD sha；项目根不可用 / 不是 git 仓库时为 null。 */
+  headSha: string | null
+  /** 项目根是否可用（项目绑定了目录且目录存在）。false 时手机按「找不到项目根」显示。 */
+  rootFound: boolean
+}
+
+/**
+ * 手机端发来的看板写操作（`plus_act` 的 `act`）。一条 = 一次服务层调用，与 PC 的 `taskboard:*`
+ * 通道一一对应（括号里是那条通道）；**只列后端真有的能力**，没有新造的动作。
+ *
+ * 身份恒为本机用户（`BOARD_HUMAN_CALLER`）：与 PC 看板 IPC 同一口径——人在手机上点的就是人做的；
+ * 请求里不传 caller（那等于让手机自封身份）。
+ */
+export type PlusActRequest =
+  /** 新建卡（`taskboard:create`）。creator 由电脑端填「本机用户」，不接受调用方指定。 */
+  | { act: 'create'; input: Omit<BoardCardCreate, 'creator'> }
+  /** 改卡协议字段（`taskboard:update`）：标题 / dragged / acceptance / owner / kind / 描述 / 优先级 / 标签等。 */
+  | { act: 'update'; id: string; patch: Omit<BoardCardUpdate, 'id'> }
+  /** 详情字段（`taskboard:save-detail`）：描述 / 优先级（null = 取消）/ 标签。 */
+  | { act: 'save-detail'; id: string; patch: BoardCardDetailPatch }
+  /** 草稿转正（`taskboard:confirm-draft`）：清 draft / dragged，列不动。 */
+  | { act: 'confirm-draft'; id: string }
+  /**
+   * 换列（`taskboard:set-column`）：向前推进走 `advanceCard`（逐门复判，证据不齐整列拒绝），
+   * 回退 / 取消 / 同列走 `setColumn`。`dragged` = 手工改列未确认（正常推进 false，手工拖拽 true）。
+   */
+  | { act: 'set-column'; id: string; column: BoardColumn; dragged?: boolean }
+  /** 带缺口强推（`taskboard:advance-force`）：证据门没过也换列，缺口由电脑端写系统留痕。 */
+  | { act: 'advance-force'; id: string; column: BoardColumn; dragged?: boolean }
+  /** 移进回收站（`taskboard:remove`）。 */
+  | { act: 'remove'; id: string }
+  /** 从回收站恢复（`taskboard:restore-discarded`）。 */
+  | { act: 'restore'; id: string }
+  /** 已结项的卡重新打开（`taskboard:reopen`）。 */
+  | { act: 'reopen'; id: string }
+  /** 功能点局部写（`taskboard:feature-write`）：按 id 增 / 删 / 勾 / 改文本 / 改状态。 */
+  | { act: 'feature-write'; id: string; action: BoardFeatureWriteAction }
+  /** 工作项状态 / 搁置（`taskboard:child-state`）：`state` 与 `shelved` 只能给一个。 */
+  | { act: 'child-state'; id: string; state?: BoardCard['childState']; shelved?: boolean }
+  /** 挂到归类 / 移出归类（`taskboard:assign-child`）：`parentId` 为 null = 移出。 */
+  | { act: 'assign-child'; id: string; parentId: string | null }
+  /** 指派认领会话（`taskboard:claim`）。 */
+  | { act: 'claim'; id: string; sessionId: string; sessionName?: string }
+  /** 撤回认领（`taskboard:unclaim`）。 */
+  | { act: 'unclaim'; id: string; sessionId: string }
+  /** 写评论 / 回复（`taskboard:add-comment`）：`input.parentId` = 回复，`input.blocking` 只对一级有效。 */
+  | { act: 'comment-add'; id: string; body: string; input?: Pick<BoardCommentInput, 'parentId' | 'blocking'> }
+  /** 标记 / 取消「已解决」（`taskboard:set-comment-resolved`）。 */
+  | { act: 'comment-resolve'; id: string; commentId: string; resolved: boolean }
+  /** 切换「待处理 / 记录」（`taskboard:set-comment-blocking`，只有人能切）。 */
+  | { act: 'comment-blocking'; id: string; commentId: string; blocking: boolean }
+  /** 删评论（`taskboard:remove-comment`）：删一级会连回复一起删，回执带 `removed`。 */
+  | { act: 'comment-remove'; id: string; commentId: string }
+  /** 改决策状态（`taskboard:set-decision-status`）：确认 / 驳回 / 重新考虑 / 取代。 */
+  | { act: 'decision-status'; id: string; decisionId: string; input: BoardDecisionStatusInput }
+  /** 改决策层级（`taskboard:set-decision-stage`）。 */
+  | { act: 'decision-stage'; id: string; decisionId: string; stage: BoardDecision['stage'] }
+  /** 补 / 改驳回理由（`taskboard:set-decision-reject-reason`）。 */
+  | { act: 'decision-reject-reason'; id: string; decisionId: string; reason: string }
+  /** 删决策（`taskboard:remove-decision`）。 */
+  | { act: 'decision-remove'; id: string; decisionId: string }
+  /** 结项（`taskboard:closeout`）：先跑卡上的测试命令（测试门），再过结项门写 4 项与 closedAt。 */
+  | { act: 'closeout'; id: string; values: BoardCloseoutValues }
+
+/**
+ * `plus_act` 的回执：就是现有 `BoardWriteResult` / `BoardAdvanceResult` 的联合形状（值来自服务层
+ * 函数的真实返回），只多两条通道字段：
+ *  - `removed`：删评论时实际删掉的条数（含二级回复，同 `taskboard:remove-comment`）；
+ *  - `reason: 'error'`：电脑端执行时抛了异常（不是入参问题，`message` 带原因）；入参不合法 /
+ *    不认识的动作这类由电脑端判定的拒绝仍是 `invalid`。
+ */
+export type PlusActResult =
+  | { ok: true; card: BoardCard | null; gates?: BoardAdvanceGate[]; forced?: boolean; removed?: number }
+  | {
+      ok: false
+      reason: 'not-found' | 'invalid-target' | 'write-failed' | 'invalid' | 'forbidden' | 'conflict' | 'error'
+      message?: string
+      card?: BoardCard | null
+      gates?: BoardAdvanceGate[]
+      maxReachable?: BoardColumn | null
+      removed?: number
+    }
+
+/**
+ * 模型设置里的一个模型（config.json `models.providers[].models[]` 的投影）。
+ * 字段与电脑端 `ModelDef` 同名同义；`contextWindow` / `maxOutput` 缺省 = 自动（见 shared/context.ts）。
+ */
+export interface PlusModelDef {
+  id: string
+  name: string
+  enabled: boolean
+  tags?: string[]
+  contextWindow?: number
+  maxOutput?: number
+}
+
+/**
+ * 模型设置里的一个服务商（config.json `models.providers[]` 的投影）。
+ *
+ * ⚠️ **不含 `headers`**：自定义请求头可能带 Authorization / x-api-key 这类敏感值，不进协议、不下发。
+ * 手机端改服务商时电脑端以磁盘上那份为底只覆盖手机给的字段，所以 headers 不会被抹掉。
+ * `hasKey` 是布尔（已配置 / 未配置）；**不下发 `keyMasked`**——生成掩码要解密，等于把明文片段送到远端。
+ */
+export interface PlusProvider {
+  id: string
+  name: string
+  kind: 'official' | 'custom'
+  purpose: 'llm' | 'decision'
+  adapter: 'anthropic' | 'openai' | 'responses' | 'jev'
+  /** API 基础地址（电脑端 `apiHost`）。 */
+  apiHost: string
+  accent: string
+  docUrl?: string
+  enabled: boolean
+  threshold?: number
+  models: PlusModelDef[]
+  /** 是否已配置密钥（布尔；明文永不出主进程）。 */
+  hasKey: boolean
+}
+
+/** 手机端改服务商时能给的字段（没给的沿用电脑端那份；`headers` 等不在协议里，原样保留）。 */
+export interface PlusProviderInput {
+  id: string
+  name?: string
+  kind?: 'official' | 'custom'
+  purpose?: 'llm' | 'decision'
+  adapter?: 'anthropic' | 'openai' | 'responses' | 'jev'
+  apiHost?: string
+  enabled?: boolean
+  threshold?: number
+  docUrl?: string
+  accent?: string
+}
+
+/**
+ * 手机端增 / 改一个模型（`model.save`）。`contextWindow` / `maxOutput` 给 `null` = 清除该覆盖（恢复自动），
+ * 不给 = 不动原值（新增时即自动）。id 允许含冒号（外部写入的模型 id 会带），只要求非空。
+ */
+export interface PlusModelInput {
+  id: string
+  name?: string
+  enabled?: boolean
+  tags?: string[]
+  contextWindow?: number | null
+  maxOutput?: number | null
+}
+
+/**
+ * 手机端发来的模型设置写操作（`plus_models_act` 的 `act`）。一条 = 一次服务层调用，与 PC 的
+ * `config:set` / `secrets:set` / `secrets:delete` 一一对应（括号里是那条通道）；没有新造的动作。
+ *  - provider.save → `config:set`（`mergeModelsPatch` + `setConfig`；同 id 覆盖、新 id 追加）
+ *  - provider.remove → `config:set`（带 `removedProviders` 声明删除）+ `deleteSecret`（同 PC 的 removeProvider）
+ *  - model.save / model.remove → `config:set`（模型逐条合并，删除靠 `removedModels` 声明）
+ *  - secret.set → `secrets.ts` 的 `setSecret`（空串 / 全空白 = 不修改，同 PC）
+ *  - secret.delete → `secrets.ts` 的 `deleteSecret`
+ */
+export type PlusModelsAct =
+  /** 新增或修改一个服务商（按 id upsert）：已存在只覆盖给出的字段，不存在则按给出字段新建。 */
+  | { op: 'provider.save'; provider: PlusProviderInput }
+  /** 删除服务商（连同它的密钥；官方预置服务商删掉后电脑端载入时会按预置复位，同 PC）。 */
+  | { op: 'provider.remove'; id: string }
+  /** 增 / 改模型（按 id upsert 进该服务商的 models；新增模型时自动启用该服务商，同 PC 的 addModels）。 */
+  | { op: 'model.save'; providerId: string; models: PlusModelInput[] }
+  /** 删模型（按 id 从该服务商的 models 里去掉）。 */
+  | { op: 'model.remove'; providerId: string; modelIds: string[] }
+  /** 设置 / 覆盖密钥（空 / 全空白 = 不修改；覆盖后自动启用该服务商，同 PC 的 setApiKey）。 */
+  | { op: 'secret.set'; providerId: string; key: string }
+  /** 删除密钥（不动启用态；幂等）。 */
+  | { op: 'secret.delete'; providerId: string }
+
+/** `plus_models_act` 的拒绝原因。 */
+export type PlusModelsError =
+  /** 不认识的操作 / 形状不对。 */
+  | 'bad-action'
+  /** 服务商 / 模型不存在。 */
+  | 'not-found'
+  /** 入参校验不过（id 为空、地址非法、适配器不认识…）。 */
+  | 'invalid'
+  /** 本机没有可用的加密存储（Linux 缺 libsecret 等），密钥写不进去。 */
+  | 'unavailable'
+  /** 密钥库文件读不出来（损坏 / 被占用），写会覆盖掉还能救的内容，拒绝。 */
+  | 'store-unreadable'
+  /** 电脑端正在导入配置（`isConfigHeld`），此刻不收写。 */
+  | 'busy'
+  /** 落盘失败。 */
+  | 'write-failed'
+  /** 执行时抛了异常（`message` 带原因）。 */
+  | 'error'
+
+/**
+ * `plus_models_act` 的回执（只回发起连接，rid 原样带回）。
+ * 成功时只带「密钥操作的结果」（`hasKey` 布尔 / `available`），**不含任何密钥内容**；
+ * 服务商与模型的变更由随后的 `plus_models_delta` 统一下发。
+ */
+export type PlusModelsActResult =
+  | { ok: true; hasKey?: boolean; available?: boolean }
+  | { ok: false; error: PlusModelsError; message?: string }
+
+/**
+ * 成员的一次最近交差（同电脑端 `MemberRef.last`，status 与 `MemberRunStatus` 同一组）。
+ * 不放结论原文：那是成员会话里的消息，要看全文进成员会话（`plus_member_session`）。
+ */
+export interface PlusMemberLast {
+  task?: string
+  status: MemberRunStatus
+  at: number
+}
+
+/** 成员运行态：空闲 / 正在跑回合 / 停下等用户处理。 */
+export type PlusMemberState = 'idle' | 'working' | 'waiting-user'
+
+/** 在等用户处理什么：回答问题 / 批准计划 / 选择文件夹 / 确认提议派发。 */
+export type PlusMemberWait = 'ask' | 'plan' | 'mount' | 'dispatch'
+
+/** 成员运行态（与电脑端 MemberBar 同一优先级：在等你处理时不再显示工作中）。 */
+export interface PlusMemberRuntime {
+  state: PlusMemberState
+  /** working：这一轮开始的时刻（毫秒），手机据此显示已用时长。 */
+  since?: number
+  /** working / waiting-user：当前任务标题（名单上的 task）。 */
+  task?: string
+  /** waiting-user：在等用户做什么。 */
+  wait?: PlusMemberWait
+}
+
+/**
+ * 成员（主对话名单里的一项）与它的运行态。`id` = 成员会话 id（头像种子、`runtime` 的键，也是 `plus_member_session` 的 memberId）。
+ * 字段与电脑端 `MemberRef` 同名同义；已移除的成员也在名单里（带 `removed`，会话保留，仍可看历史）。
+ */
+export interface PlusMemberEntry {
+  id: string
+  /** 所属主对话（成员会话的返回目标）。 */
+  parentSid: string
+  parentName: string
+  name: string
+  duty?: string
+  /** 来源：主智能体创建 / 用户 @ 加入的角色（mention 用角色本身的头像）。 */
+  origin: 'created' | 'mention'
+  personaId: string
+  /** 创建时存下的头像形状（同 `MemberRef.shape`；老成员没有，手机按旧取法现算）。 */
+  shape?: string
+  /** 当前任务标题（最近派来的，或在成员会话里直接交代的那句）。 */
+  task?: string
+  last?: PlusMemberLast
+  /** 已从名单移除：不再派任务，成员会话保留（手机按需隐藏或标「已移除」）。 */
+  removed?: true
+  runtime: PlusMemberRuntime
+}
+
+/** 手机端 → 电脑端的 plus 扩展帧（全部可选；定义见上）。 */
+export type PlusClientFrame =
+  /** plus 扩展：要一份看板只读快照（电脑端回 plus_board 头 + plus_board_chunk 分批；rid 原样带回）。 */
+  | { t: 'plus_board'; rid?: string }
+  /**
+   * plus 扩展：对看板发起一次写操作（rid 由手机端生成，电脑端用 `plus_act_result` 原样带回）。
+   * 电脑端走与 PC 看板 IPC（`board-ipc.ts`）相同的服务层函数：推进门 / 测试门在电脑端复判，
+   * 强推的系统留痕由电脑端写；写成功后看板增量由 `plus_board_delta` 统一下发，不另推。
+   */
+  | { t: 'plus_act'; rid: string; act: PlusActRequest }
+  /**
+   * plus 扩展：取某个成员会话的消息（memberId = 成员条目的 id，即成员会话 id）。
+   * before = 往前翻页；缺省取最新一页，同时表示正看着这个成员会话——之后进行中的新内容电脑直接推来
+   * （plus_member_history 带 live）。不是成员会话 / 不存在时回现有的 err/gone。
+   */
+  | { t: 'plus_member_session'; memberId: string; before?: number; limit?: number }
+  /**
+   * plus 扩展：处置一条待确认请求（走与 `chat:resolve-req` 同一个服务层入口 `resolveReqWithTestGate`：
+   * 校验 / 锁 / 幂等 / 结项测试门预跑都在电脑端，手机端不绕过）。
+   * sid = 请求所在会话，reqId = 卡块 id（tool_use id），choice 见 PlusReqChoice，payload 同 `ChatResolveReqPayload`
+   * （结项卡的分组终稿、D 驳回理由等才需要）。电脑端用 `plus_resolve_req_result` 原样带回 rid。
+   */
+  | {
+      t: 'plus_resolve_req'
+      rid: string
+      sid: string
+      reqId: string
+      choice: PlusReqChoice
+      payload?: ChatResolveReqPayload
+    }
+  /**
+   * plus 扩展：从看板卡发起结项对话（同 PC 的 `taskboard:launch-closeout` → `launchCloseoutConversation`）。
+   * 回执 `plus_closeout_launch_result` 的 result 是它的真实返回（ok + sessionId + created，或 ok:false + reason），
+   * 手机端据此切到对应会话。
+   */
+  | { t: 'plus_closeout_launch'; rid: string; cardId: string }
+  /** plus 扩展：要一份模型设置快照（电脑端回 `plus_models`；rid 原样带回）。hello / refresh 也会自动推。 */
+  | { t: 'plus_models'; rid?: string }
+  /**
+   * plus 扩展：对模型设置发起一次写操作（rid 由手机端生成，电脑端用 `plus_models_act_result` 原样带回）。
+   * 走与 PC 的 `config:set` / `secrets:set` / `secrets:delete` 同一服务层函数；写成功后电脑端把变更广播成
+   * `plus_models_delta` 给所有已认证连接。
+   */
+  | { t: 'plus_models_act'; rid: string; act: PlusModelsAct }
+
+/** 电脑端 → 手机端的 plus 扩展帧（全部可选；定义见上）。 */
+export type PlusServerFrame =
+  /*
+   * ───────── plus 扩展帧（二开手机端接入后端，全部可选，见 PLUS_PROTOCOL_VERSION）─────────
+   * 电脑端连上后先发 plus_caps 声明能力，再推看板只读快照；之后看板有变化只推增量。
+   * 旧手机收到这些帧直接忽略，不影响原版功能。
+   */
+  /** 能力声明（hello 成功后紧跟 ok 发出；refresh 时重发）：v = plus 扩展版本；features = 本端支持的 plus 能力。 */
+  | { t: 'plus_caps'; v: number; features: PlusFeature[] }
+  /**
+   * 看板只读快照头：随后按 i 升序到达 chunks 个 plus_board_chunk（同一 rev），全部收齐才是完整快照。
+   * rev 单调递增，客户端只接受比手上更新的 rev（乱序 / 重复到达的旧快照直接丢掉）。
+   * projects 含已归档；cards 含已结项与回收站（客户端按 closedAt / discardedAt 自己分）；
+   * testGate 只给配了测试命令的卡（没配的不出现）。
+   */
+  | {
+      t: 'plus_board'
+      rid?: string
+      rev: number
+      projects: BoardProject[]
+      total: number
+      chunks: number
+      testGate: Record<string, PlusBoardTestGate>
+    }
+  /** 看板快照的一批卡：i 从 0 起，与头帧同 rev。 */
+  | { t: 'plus_board_chunk'; rev: number; i: number; cards: BoardCard[] }
+  /**
+   * 看板增量（只在客户端已有一份快照之后发）：changed 按 id 整张覆盖，removed = 已不存在的卡 id；
+   * projects / testGate 是全量（很小，直接替换）。rev 比手上大才应用。
+   */
+  | {
+      t: 'plus_board_delta'
+      rev: number
+      projects: BoardProject[]
+      changed: BoardCard[]
+      removed: string[]
+      testGate: Record<string, PlusBoardTestGate>
+    }
+  /**
+   * `plus_act` 的回执（只回给发起这次操作的那条连接，rid 原样带回）。
+   * `result` 就是服务层的 `BoardWriteResult` / `BoardAdvanceResult`（见 `PlusActResult`）：
+   * `ok:false` 时看 `reason` 与 `message`，`write-failed` 带 `card`（内存已改、盘没写成）。
+   */
+  | { t: 'plus_act_result'; rid: string; result: PlusActResult }
+  /**
+   * 成员列表快照（hello / refresh 后紧跟看板快照发出）：所有主对话的成员（含已移除的）与当前运行态。
+   * rev 单调递增，客户端只接受比手上更新的 rev。
+   */
+  | { t: 'plus_members'; rev: number; members: PlusMemberEntry[] }
+  /**
+   * 成员增量：changed 按 id 整项覆盖（成员信息或运行态变了）；gone = 整项已不存在（主对话被删）的成员 id。
+   * 被移除的成员（removed: true）不是 gone——条目还在，会话历史仍可看。rev 比手上大才应用。
+   */
+  | { t: 'plus_members_delta'; rev: number; changed: PlusMemberEntry[]; gone: string[] }
+  /**
+   * 成员会话的一段消息（与 history 同形、同用 WebMessage）：memberId = 成员条目的 id；
+   * 分页（start / end / total / before / limit）与主对话 history 同一口径；live = 进行中电脑主动推来的这一轮
+   * （从它的用户消息起，接不上手机已有的那段就丢掉，同 history 的 live）。
+   */
+  | {
+      t: 'plus_member_history'
+      memberId: string
+      messages: WebMessage[]
+      start: number
+      end: number
+      total: number
+      live?: true
+    }
+  /**
+   * 待确认请求快照（hello / refresh 后紧跟成员快照发出）：当前待用户确认的会话需求卡（B/C/D/F/G/H/I）。
+   * rev 单调递增，客户端只接受比手上更新的 rev；顺序 = 会话列表顺序（updatedAt 倒序）× 会话内消息先后。
+   */
+  | { t: 'plus_requests'; rev: number; requests: PlusRequest[] }
+  /**
+   * 待确认请求增量：changed 按 block.id 整项覆盖（新增 / 内容或状态变了）；removed = 已不在待确认里的 block.id。
+   * rev 比手上大才应用。
+   */
+  | { t: 'plus_requests_delta'; rev: number; changed: PlusRequest[]; removed: string[] }
+  /** `plus_resolve_req` 的回执（只回发起连接，rid 原样带回）：result 就是 `chat:resolve-req` 的 ResolveReqResult。 */
+  | { t: 'plus_resolve_req_result'; rid: string; result: ResolveReqResult }
+  /**
+   * `plus_closeout_launch` 的回执（只回发起连接，rid 原样带回）：result 就是 `launchCloseoutConversation`
+   * 的真实返回（`BoardCloseoutLaunchResult`：ok + sessionId + created，或 ok:false + reason + message）。
+   */
+  | { t: 'plus_closeout_launch_result'; rid: string; result: BoardCloseoutLaunchResult }
+  /**
+   * 模型设置快照（hello / refresh 后紧跟待确认请求快照发出）：服务商列表（含模型与 `hasKey` 布尔）、
+   * 最近使用的模型与推理档、本机加密存储是否可用。**不含任何密钥明文、掩码或自定义请求头**。
+   * rev 单调递增，客户端只接受比手上更新的 rev。
+   */
+  | {
+      t: 'plus_models'
+      rid?: string
+      rev: number
+      providers: PlusProvider[]
+      activeModelId: string | null
+      activeEffort: EffortLevel
+      secretsAvailable: boolean
+    }
+  /**
+   * 模型设置增量：changed 按 id 整项覆盖（服务商 / 模型 / 密钥有无变了）；removed = 已删除的服务商 id；
+   * activeModelId / activeEffort / secretsAvailable 是全量（很小，直接替换）。rev 比手上大才应用。
+   */
+  | {
+      t: 'plus_models_delta'
+      rev: number
+      changed: PlusProvider[]
+      removed: string[]
+      activeModelId: string | null
+      activeEffort: EffortLevel
+      secretsAvailable: boolean
+    }
+  /** `plus_models_act` 的回执（只回发起连接，rid 原样带回）：成功只带 hasKey / available，绝不含密钥内容。 */
+  | { t: 'plus_models_act_result'; rid: string; result: PlusModelsActResult }

@@ -626,6 +626,7 @@ export function setConfigDetailed(patch: Record<string, unknown>): ConfigWriteRe
     }
     baselineEstablished = true
     announceAbsorbed()
+    publishConfigWritten()
     return { ok: true }
   }
   // 写盘失败：把内存恢复成写之前的样貌，让「内存态」与「磁盘」一致（见上方说明）
@@ -700,6 +701,37 @@ export function publishConfigChanged(p: ConfigChangedEvent): void {
 export function onConfigChanged(listener: ConfigChangedListener): () => void {
   changedListeners.add(listener)
   return () => changedListeners.delete(listener)
+}
+
+/* ───────────── 本进程写盘通知（只给主进程内部订阅者） ───────────── */
+
+type ConfigWrittenListener = () => void
+const writtenListeners = new Set<ConfigWrittenListener>()
+
+/**
+ * 本进程写盘成功后的回调（**不进 `config:changed`、不转发渲染层**）。
+ *
+ * 为什么不复用 `publishConfigChanged`：那条会发 `config:changed` 给渲染层，而渲染层 models store 收到
+ * `models` 就重载并整段回写 `config:set`，每次写盘都广播会形成「广播 → 回写 → 写盘 → 广播」的自激
+ * （见 setConfig 的说明）。这里只给主进程内部的只读订阅者（手机端 plus_models 增量下发），它只读不写。
+ *
+ * 覆盖的是「本进程 config:set 写盘」这条没有别的信号的路径：写盘时 `setConfigDetailed` 已经把内存与
+ * `lastWritten` 对齐，`config-watch` 随后收到的文件事件 diff 为空、不广播，不接这个钩子手机端就看不到
+ * 电脑端改的模型设置。
+ */
+export function onConfigWritten(listener: ConfigWrittenListener): () => void {
+  writtenListeners.add(listener)
+  return () => writtenListeners.delete(listener)
+}
+
+function publishConfigWritten(): void {
+  for (const l of writtenListeners) {
+    try {
+      l()
+    } catch (e) {
+      console.warn('[config] 写盘订阅者异常：', (e as Error)?.message ?? e)
+    }
+  }
 }
 
 export function registerConfigIpc(getWindow: () => BrowserWindow | null): void {

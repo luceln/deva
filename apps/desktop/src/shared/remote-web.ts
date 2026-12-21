@@ -1,4 +1,5 @@
 import type { ActionValue, PromptView } from './remote-views'
+import type { PlusClientFrame, PlusServerFrame } from './remote-web-plus'
 
 /**
  * Deva 手机版 ⇄ 电脑端的线上协议（JSON 帧，走 WebSocket）。
@@ -267,6 +268,8 @@ export type WebClientFrame =
   | { t: 'task'; rid: string; id: string; action: WebTaskAction }
   /** 断开这台手机（电脑端移除这台设备）。 */
   | { t: 'bye' }
+  /** 二开 plus 扩展帧（全部可选，定义在 remote-web-plus.ts）。 */
+  | PlusClientFrame
 
 export type WebServerFrame =
   /** hello 成功：电脑、这台设备、对话列表、未决的交互卡、推送公钥（不支持推送时为 null）。 */
@@ -321,6 +324,8 @@ export type WebServerFrame =
   | { t: 'install'; rid: string; ticket: string | null; message?: string }
   /** 这台设备已被移除（电脑上移除 / 手机上断开）：手机清掉凭证。 */
   | { t: 'removed' }
+  /** 二开 plus 扩展帧（全部可选，定义在 remote-web-plus.ts）。 */
+  | PlusServerFrame
 
 /** 握手前后的明文帧（中转与电脑都可能发）。 */
 export type WebPlainServerFrame =

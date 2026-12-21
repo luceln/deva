@@ -9,7 +9,11 @@
  * 有回写 effect（providers 一变就 `config:set`），无条件广播会形成「广播 → 重载 → 回写 → 广播」的刷新循环。
  */
 export interface ConfigChangedEvent {
-  /** 变了哪些顶层键（'models' / 'personas' …）。渲染层据此只重载自己关心的部分，避免无谓刷新。 */
+  /**
+   * 变了哪些顶层键（'models' / 'personas' …）。渲染层据此只重载自己关心的部分，避免无谓刷新。
+   * 另有一个**伪键 `'secrets'`**（不是 config.json 的键）：表示密钥库变了（secrets.ts 的 setSecret /
+   * deleteSecret 等），渲染层收到时重读 `secrets:list` 刷新「已配置密钥」角标。
+   */
   keys: string[]
   /** 变更来源。'import' = 从原版 Deva 导入这种外部批量改动；'external' = 其它主进程内部改动。 */
   source: 'import' | 'external'

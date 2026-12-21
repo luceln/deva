@@ -9,6 +9,7 @@ import type {
   ReqResearchBlock
 } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
+import type { PlusModelDef, PlusProvider as WirePlusProvider } from '../shared/remote-web-plus'
 import type { WebMessage } from '../shared/remote-web'
 
 /**
@@ -213,33 +214,10 @@ export interface PlusRuntime {
   task?: string
 }
 
-/** 模型设置里的一个模型（config.json `models.providers[].models[]` 的投影；mock 阶段本地定义）。 */
-export interface PlusModelDef {
-  id: string
-  name: string
-  enabled: boolean
-  tags?: string[]
-  contextWindow?: number
-  maxOutput?: number
-}
-
-/** 模型服务商（不含密钥明文 / 掩码 / 自定义请求头；mock 阶段本地定义，接真实后端后改用协议里的同名类型）。 */
-export interface PlusProvider {
-  id: string
-  name: string
-  kind: 'official' | 'custom'
-  purpose: 'llm' | 'decision'
-  adapter: 'anthropic' | 'openai' | 'responses' | 'jev'
-  apiHost: string
-  accent: string
-  docUrl?: string
-  enabled: boolean
-  threshold?: number
-  models: PlusModelDef[]
-  hasKey: boolean
-}
+/** 模型服务商（与电脑端 `plus_models` 下发的 `PlusProvider` 同形；不含密钥明文 / 掩码 / 自定义请求头）。 */
+export type PlusProvider = WirePlusProvider
 export type PlusProviderAdapter = PlusProvider['adapter']
-/** 模型定义（`PlusModelDef` 的别名）。 */
+/** 模型定义（`PlusModelDef` 的别名；真实连接下模型嵌在 `provider.models` 里，id 即 API 模型 id）。 */
 export type PlusModel = PlusModelDef
 
 export interface PlusModelSettingsData {

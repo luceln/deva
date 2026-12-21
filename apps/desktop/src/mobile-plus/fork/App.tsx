@@ -17,6 +17,7 @@ import { Link, deviceName, type Auth, type LinkEvents, type LinkPhase } from '..
 import { InstallSheet, NotifySheet, Splash, StatePage } from '../../mobile/onboard'
 import { useOutbox, type Outbox, type Outgoing } from '../../mobile/outbox'
 import type { PlusNav, PlusSource } from '../plus-types'
+import { RealPlusClient } from '../plus-real'
 import { mergeHistory } from '../history-merge'
 import { ArchivePage } from '../features/board/ArchivePage'
 import { BoardPage } from '../features/board/BoardPage'
@@ -239,7 +240,11 @@ export function App({ mock }: { mock?: AppMock } = {}): React.JSX.Element {
   }, [])
   const [link, setLink] = useState<Link | null>(null)
   const mockPlus = useSyncExternalStore(mock ? mock.subscribe : noopSubscribe, mock?.getPlus ?? noopPlus)
-  const plus = mockPlus
+  // 真实连接的 plus 消费层：按帧组装只读看板；没有 plus_caps 时 getPlus 返回 undefined。
+  const realPlusRef = useRef<RealPlusClient | null>(null)
+  if (!realPlusRef.current) realPlusRef.current = new RealPlusClient()
+  const realPlus = useSyncExternalStore(realPlusRef.current.subscribe, realPlusRef.current.getPlus)
+  const plus = mockPlus ?? realPlus
   const sessionsRef = useRef(sessions)
   sessionsRef.current = sessions
   const histRef = useRef(hist)
@@ -256,6 +261,10 @@ export function App({ mock }: { mock?: AppMock } = {}): React.JSX.Element {
   useEffect(() => {
     mock?.setToast(toast)
   }, [mock, toast])
+
+  useEffect(() => {
+    realPlusRef.current?.setToast(toast)
+  }, [toast])
 
   // 文字大小 / 外观：根元素上的属性。
   useEffect(() => {
@@ -310,6 +319,7 @@ export function App({ mock }: { mock?: AppMock } = {}): React.JSX.Element {
     setComputer(target.computer || getDesk(deskId)?.computer || '')
     setPairing(target.pairing)
     ops.reset()
+    realPlusRef.current?.reset()
     setSessions(new Map())
     setPersonas(new Map())
     setTasks([])
@@ -337,10 +347,12 @@ export function App({ mock }: { mock?: AppMock } = {}): React.JSX.Element {
       onFrame: (f) => alive && onFrame(deskId, f)
     }
     const l = mock ? mock.createLink(deskId, target.auth, events, deviceName()) : new Link(deskId, target.auth, events, deviceName())
+    realPlusRef.current?.setSender((f) => l.send(f))
     setLink(l)
     l.start()
     return () => {
       alive = false
+      realPlusRef.current?.setSender(null)
       l.stop()
       setLink(null)
     }
@@ -351,6 +363,8 @@ export function App({ mock }: { mock?: AppMock } = {}): React.JSX.Element {
   const onFrame = (deskId: string, f: WebServerFrame): void => {
     switch (f.t) {
       case 'ok': {
+        // 新握手 / 重连：旧连接的 plus 能力与快照先收回，等随后的 plus_caps + 快照重建。
+        realPlusRef.current?.reset()
         // 第一次连上这台电脑：已有的对话都算看过，不然满屏未读红点。
         if (localStorage.getItem(SEEN_KEY(deskId)) === null) {
           const base = new Map(f.sessions.map((s) => [s.id, s.updatedAt]))
@@ -420,6 +434,23 @@ export function App({ mock }: { mock?: AppMock } = {}): React.JSX.Element {
         if (stackTop().name !== 'chat' || (stackTop() as { sid?: string }).sid !== f.n.sessionId)
           toast(f.n.title ? `${f.n.title}：${f.n.text}` : f.n.text, f.n.tone !== 'error')
         return
+      case 'plus_caps':
+      case 'plus_board':
+      case 'plus_board_chunk':
+      case 'plus_board_delta':
+      case 'plus_act_result':
+      case 'plus_members':
+      case 'plus_members_delta':
+      case 'plus_member_history':
+      case 'plus_requests':
+      case 'plus_requests_delta':
+      case 'plus_resolve_req_result':
+      case 'plus_closeout_launch_result':
+      case 'plus_models':
+      case 'plus_models_delta':
+      case 'plus_models_act_result':
+        realPlusRef.current?.handleFrame(f)
+        return
       case 'err':
         toast(f.message, false)
         return
@@ -459,6 +490,13 @@ export function App({ mock }: { mock?: AppMock } = {}): React.JSX.Element {
   // 打开对话时先放上缓存的历史。
   const top = stack[stack.length - 1]
   const topSid = top.name === 'chat' ? top.sid : null
+  const mainChat = useMemo(() => {
+    if (topSid) return sessions.get(topSid)
+    return [...sessions.values()].find((s) => s.kind === 'chat' && !s.hidden && !s.archived)
+  }, [topSid, sessions])
+  useEffect(() => {
+    realPlusRef.current?.setMainChat(mainChat?.id ?? '', mainChat?.title ?? '')
+  }, [mainChat?.id, mainChat?.title])
   useEffect(() => {
     if (!target || !topSid || hist.has(topSid)) return
     void loadHistory(target.deskId, topSid).then((h) => h && setHist((m) => (m.has(topSid) ? m : new Map(m).set(topSid, h))))
@@ -481,6 +519,12 @@ export function App({ mock }: { mock?: AppMock } = {}): React.JSX.Element {
     setStack((s) => [...s, p])
     history.pushState({ deva: 1 }, '')
   }, [])
+
+  // 结项发起成功后由电脑端回执给 sessionId，直接切到那个会话（返回手势回原页）。
+  useEffect(() => {
+    realPlusRef.current?.setOpenSession((sid) => open({ name: 'chat', sid }))
+    return () => realPlusRef.current?.setOpenSession(null)
+  }, [open])
 
   const back = useCallback(() => {
     if (history.state?.deva) history.back()

@@ -305,9 +305,9 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
 
   // 窗口重新可见 / 重新获得焦点时补读一次密钥状态。
   //
-  // 为什么必须有这一路：只写密钥、不动 config.json 的改动**不产生任何事件**——
-  // config-watch 只盯 config.json，secrets.json 无人监听，preload 的 secrets 命名空间也全是 invoke、
-  // 没有订阅通道。用户在 magpie 里重新连好账号再切回 Deva，角标就会一直挂着。
+  // 主进程内的密钥改动现在会经 `config:changed` 的伪键 `secrets` 广播（见下面 onChanged），这里是
+  // **兜底**：广播漏掉的路径（老 preload 没有 onChanged、外部进程直接改 secrets.json、订阅建立前
+  // 已发生的改动）不会发任何事件，用户在别处配好密钥切回 Deva，角标就会一直挂着。
   // 只更新 keyStatus / secretsAvailable，不碰 providers，因此不会引发下面的回写 effect。
   useEffect(() => {
     let alive = true
@@ -328,15 +328,22 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
     }
   }, [])
 
-  // 主进程外部批量改动（导入）后重载。只认 models 段：别的键（layout 等）与本 store 无关，
-  // 跟着重载会让下面的回写 effect 白跑一次。
+  // 主进程外部改动广播：`models` 段变了重载服务商清单；伪键 `secrets`（不是 config.json 的键）表示
+  // 密钥库变了（主进程 `publishSecretsChanged()`，IPC 与手机端写入都会发），只重读密钥状态刷新
+  // 「已配置密钥」角标，不碰 providers、不触发回写 effect。别的键（layout 等）与本 store 无关，忽略。
   // 防御：preload 未及时更新时 onChanged 可能不存在，此时退化为「只在挂载时读一次」（旧行为），不让面板崩。
   useEffect(() => {
     const onChanged = window.deva.config.onChanged
     if (typeof onChanged !== 'function') return
     return onChanged((p) => {
-      if (!p.keys.includes('models')) return
-      setReloadNonce((n) => n + 1)
+      if (p.keys.includes('models')) setReloadNonce((n) => n + 1)
+      if (p.keys.includes('secrets')) {
+        void readSecretState().then((s) => {
+          if (!s) return
+          setKeyStatus(Object.fromEntries(s.ids.map((id) => [id, true])))
+          setSecretsAvailable(s.available)
+        })
+      }
     })
   }, [])
 

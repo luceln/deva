@@ -2,7 +2,7 @@ import { app, ipcMain, safeStorage } from 'electron'
 import { promises as fs } from 'fs'
 import { join } from 'path'
 import { writeFileAtomic } from './atomic-write'
-import { getDevaHome } from './config'
+import { getDevaHome, publishConfigChanged } from './config'
 
 /**
  * 密钥安全存储（主进程）。
@@ -22,6 +22,18 @@ import { getDevaHome } from './config'
 let store: Record<string, string> = {}
 let filePath = ''
 let loaded = false
+
+/**
+ * 通知「密钥库变了」。
+ *
+ * 复用 `config:changed` 这条主进程→渲染层通道，`keys` 带**伪键 `'secrets'`**（不是 config.json 的键）：
+ * 渲染层的 models store 据此重读 `secrets:list`，把「未配置密钥」角标立刻刷掉——原先没有密钥变更事件，
+ * 渲染层只在窗口 focus 时才重读，手机端（或导入 / magpie）改了密钥电脑要切一下窗口才看见。
+ * 手机端 plus_models 的下发（`remote/web/models.ts`）也订阅同一条事件重算 `hasKey`。
+ */
+function publishSecretsChanged(): void {
+  publishConfigChanged({ keys: ['secrets'], source: 'external' })
+}
 
 /** 首次载入的结果（照搬 config.ts 的 ConfigLoadKind 那套）。 */
 export type SecretsLoadKind = 'ok' | 'absent' | 'corrupt'
@@ -202,11 +214,13 @@ export async function setSecret(
   if (!value) {
     delete store[key]
     await persist()
+    publishSecretsChanged()
     return { ok: true, available }
   }
   if (!available) return { ok: false, available }
   store[key] = safeStorage.encryptString(value).toString('base64')
   await persist()
+  publishSecretsChanged()
   return { ok: true, available }
 }
 
@@ -242,6 +256,7 @@ export async function replaceAllSecrets(next: Record<string, string>): Promise<{
   } catch (e) {
     return { ok: false, reason: `密钥库写盘失败：${(e as Error)?.message ?? e}` }
   }
+  publishSecretsChanged()
   return { ok: true }
 }
 
@@ -332,6 +347,7 @@ export async function deleteSecret(key: string): Promise<void> {
   if (key in store) {
     delete store[key]
     await persist()
+    publishSecretsChanged()
   }
 }
 
@@ -346,28 +362,18 @@ export async function deleteSecretsByPrefix(prefix: string): Promise<void> {
       changed = true
     }
   }
-  if (changed) await persist()
+  if (changed) {
+    await persist()
+    publishSecretsChanged()
+  }
 }
 
 export function registerSecretsIpc(): void {
   // 写入 / 更新密钥；空串视为删除。加密不可用时拒绝写入（绝不静默存明文）。
+  // 直接转发给服务层的 `setSecret`（原先这里复制了一份同样的守卫与加密逻辑，两处容易改一处漏一处）。
   ipcMain.handle(
     'secrets:set',
-    async (_e, providerId: string, key: string): Promise<{ ok: boolean; available: boolean }> => {
-      await ensureLoaded()
-      const available = safeStorage.isEncryptionAvailable()
-      // 库坏时拒绝：同 `setSecret`。IPC 是界面唯一的写入口，漏了这里的守卫，前面两层都白设。
-      if (loadKind === 'corrupt') return { ok: false, available }
-      if (!key) {
-        delete store[providerId]
-        await persist()
-        return { ok: true, available }
-      }
-      if (!available) return { ok: false, available }
-      store[providerId] = safeStorage.encryptString(key).toString('base64')
-      await persist()
-      return { ok: true, available }
-    }
+    async (_e, providerId: string, key: string): Promise<{ ok: boolean; available: boolean }> => setSecret(providerId, key)
   )
 
   // 是否已配置密钥（布尔，不回显明文）
@@ -377,11 +383,8 @@ export function registerSecretsIpc(): void {
   })
 
   ipcMain.handle('secrets:delete', async (_e, providerId: string): Promise<{ ok: true }> => {
-    await ensureLoaded()
-    // 库坏时不动盘（见 deleteSecret 的理由）
-    if (loadKind === 'corrupt') return { ok: true }
-    delete store[providerId]
-    await persist()
+    // 同 `setSecret`：转发服务层（库坏时不动盘、删了才发变更通知，都在 `deleteSecret` 里）
+    await deleteSecret(providerId)
     return { ok: true }
   })
 
