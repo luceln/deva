@@ -437,12 +437,12 @@ const states = new Map<string, GuardState>()  // sessionId → state
 1. `.deva/qa/check-guard-provenance.cjs`：`noteProvenance` 记 `read_file`（行区间）/ `grep`（命中行）/ `glob`（路径）/ `web_fetch`（url+fetchedAt）；`provenanceCovers` 对越界行、没读过的文件、没抓过的 URL 返回 false；`clearProvenance` 后全空；`isError` 结果不登记。
 2. `.deva/qa/check-guard-validate.cjs`：空简报（`buildBrief` 原样）校验失败并逐条列出 `rejected` / `outOfScope` / `acceptance` / `terms` 缺；不存在的路径、越界行号、本会话没抓过的网址各报对应 issue；`selfBuild` 非空且 `askedThisTurn: false` 报错；`uiTask: true` 且无 `compare` 报错；`compare.add` 有 `inBaseline: false` 未确认报错；补齐后 `ok: true`。
 3. `.deva/qa/check-guard-precondition.cjs`：构造 `LoopRun` 调 `checkWriteGate`——无简报首次 `write_file` 返回「出确认卡」分支（用桩替换 `askUser` 的 emit/等待）；选豁免 → 同 `turnId` 再写放行；换 `turnId` 后再写又拦；`off` 档不拦；`run_command` 不拦；`depth > 0` / `!interactive` 不拦。
-4. `.deva/qa/check-guard-baseline.cjs`：`isBaselinePath('apps/desktop/src/renderer/src/x.tsx')` 为真、`docs/renderer.md` 为假（段匹配不是子串）；命中界面路径且简报无 `compare` → 拦。
+4. `.deva/qa/check-guard-baseline.cjs`：`isBaselinePath('apps/desktop/src/renderer/src/x.tsx')` 为真、`docs/renderer.md`（占位路径，不纳入版本管理）为假（段匹配不是子串）；命中界面路径且简报无 `compare` → 拦。
 5. `.deva/qa/check-guard-plan.cjs`：`validatePlanSections` 对缺段计划返回缺的段名（四种格式：`## 标题` / 加粗行 / 编号行 / `【标题】` 都认）；只有标题没正文算缺；四段齐全返回空。`agent-loop` 的 `exit_plan` 处理在缺段时不调用 `reviewPlan`（打桩计数）。
 6. `.deva/qa/check-guard-acceptance-gate.cjs`：`evaluateGate(card,'building')` 在 `acceptance` 空 / 缺时 `ok: false` 且 `missing` 含「验收标准」；`opts.requireAcceptance: false` 时与现在一致；`planned` 门不受影响；`advanceCard` 在 `standard` 下拒绝推进并给出缺口文案。
 7. `.deva/qa/check-guard-card-field.cjs`：`normalizeCard` 保留 `acceptance`（连续读盘两次仍在）、空数组不落盘、老卡没有该键不被补键；`board_update` 写 / 清 `acceptance`；`board_get` 回执带该段。
 8. `.deva/qa/check-guard-review.cjs`：`countReviewRounds` 只数本轮真正用户消息之后的 `run_subagent(agent: 'Review')`；第 4 次 `prepareNewSubagent` 返回上限错误；`model` 未给时不改模型、给了非法引用回落父轮并在结论里带「同模型评审」提示；`rec.messages` 长度 1（全新上下文）。
-9. `.deva/qa/check-guard-commit.cjs`：`isCommitCommand` 对 `git commit -m x` / `git push origin dev` 为真，对 `git log --oneline` / `echo git commit`（无 `git` 词边界）为假；`checkApprovalGate` 未放行时 `board_link_commit` 出确认卡分支、确认后放行且 `commitApproved` 跨轮保留；`off` 档不拦。
+9. `.deva/qa/check-guard-commit-gate.cjs`：`isCommitCommand` 对 `git commit -m x` / `git push origin dev` 为真，对 `git log --oneline` / `echo git commit`（无 `git` 词边界）为假；`checkApprovalGate` 未放行时 `board_link_commit` 出确认卡分支、确认后放行且 `commitApproved` 跨轮保留；`off` 档不拦。
 10. `.deva/qa/check-guard-level.cjs`：`readGuardLevel` 缺配置 / 非法值 / 配置损坏 → `standard`；`off` / `strict` 原样。
 11. 回归：`check-tool-result-reqproposal.cjs`、`check-tool-meta.cjs`、`check-i18n-keys.cjs`、`check-board-conversation-sync.cjs`（`shared/board-gates.ts` 的文案与 mock 同源）、`check-feature-points-fields.cjs` 不红。
 12. 真机（归 #107 验收）：`off` 档下旧卡能从 `planned` 推到 `building`；`standard` 下旧卡被拦、补 `acceptance` 后通过；无简报写文件出确认卡，选「本次豁免」后本轮放行、下一轮用户消息后再拦。
