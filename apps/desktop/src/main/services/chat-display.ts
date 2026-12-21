@@ -1,7 +1,18 @@
 /**
  * 把 provider 消息记录归约成渲染层的展示消息（重开对话时重建对话流）。
  */
-import type { AttachmentChip, DisplayBlock, DisplayMessage } from '../../shared/chat-protocol'
+import type {
+  AttachmentChip,
+  DisplayBlock,
+  DisplayMessage,
+  ReqAdvanceBlock,
+  ReqCardBlock,
+  ReqCloseoutBlock,
+  ReqDecisionBlock,
+  ReqDraftBlock,
+  ReqKnowledgeBlock,
+  ReqResearchBlock
+} from '../../shared/chat-protocol'
 import { basename } from 'node:path'
 import { type ContentPart, type Message } from '../providers/types'
 import { TOOL_SEARCH, USAGE_SUMMARY, isUsageGateResult } from './tool-search'
@@ -464,7 +475,8 @@ function noticeHeadline(content: string): string {
 }
 
 /**
- * 需求卡的重建（M1）：把 `reqproposals` 边车里的种子还原成五种 `DisplayBlock` 之一。
+ * 需求卡的重建（M1）：把 `reqproposals` 边车里的种子还原成七种 `DisplayBlock` 之一
+ * （reqdraft / reqcard / reqdecision / reqadvance / reqcloseout / reqknowledge / reqresearch）。
  *
  * 与 `agentcard` / `autotaskcard` 同一套做法——**入参 + 边车**：
  *  · 卡片正文里能从 `tool_use` 入参拿到的（决策结论、stage、推进依据）就现取；
@@ -618,9 +630,95 @@ function reqCardBlock(
       ...(entry.error ? { error: entry.error } : {})
     }
 
+  /*
+   * H 知识入库确认卡（#106）：内容**只来自种子**（同 `reqdecision`，工具入参里也有同一份）。
+   * status 映射：`pending` → `pending`（含写盘失败 `pending + error`：仍可再点）；
+   * `accepted` → `accepted`；`rejected` → `rejected`；`held` + 有 error → `stale`（确认时撞版本 / 撞重，
+   * 不覆盖）；`held` 无 error → `rejected`。
+   */
+  if (seed.kind === 'reqknowledge')
+    return {
+      kind: 'reqknowledge',
+      id: toolUseId,
+      title: seed.title,
+      body: seed.body,
+      tags: seed.tags,
+      source: seed.source,
+      ...(seed.dupOf ? { dupOf: seed.dupOf } : {}),
+      ...(seed.baseVersion !== undefined ? { baseVersion: seed.baseVersion } : {}),
+      ...(seed.itemId ? { itemId: seed.itemId } : {}),
+      ...(seed.supersedes ? { supersedes: seed.supersedes } : {}),
+      status:
+        status === 'pending'
+          ? 'pending'
+          : status === 'accepted'
+            ? 'accepted'
+            : status === 'rejected'
+              ? 'rejected'
+              : entry.error
+                ? 'stale'
+                : 'rejected',
+      ...(entry.error ? { error: entry.error } : {})
+    }
+
+  /* I 联网调研确认卡（#106）：内容只来自种子（同 H 卡）；终态只有 pending / accepted / rejected 三档。 */
+  if (seed.kind === 'reqresearch')
+    return {
+      kind: 'reqresearch',
+      id: toolUseId,
+      query: seed.query,
+      found: seed.found,
+      gaps: seed.gaps,
+      queries: seed.queries,
+      maxRounds: seed.maxRounds,
+      status: status === 'pending' ? 'pending' : status === 'accepted' ? 'accepted' : 'rejected',
+      ...(entry.error ? { error: entry.error } : {})
+    }
+
   // 不该到这里（种子一定会补齐 seq/title）；到了就退回普通工具卡，别造半张卡。
   void name
   return null
+}
+
+/** 仍待确认的需求卡块（七种；不含纯通知的 E 卡 `reqmove`）。 */
+export type PendingReqBlock =
+  | ReqCardBlock
+  | ReqDraftBlock
+  | ReqDecisionBlock
+  | ReqAdvanceBlock
+  | ReqCloseoutBlock
+  | ReqKnowledgeBlock
+  | ReqResearchBlock
+
+const PENDING_REQ_KINDS = new Set<string>([
+  'reqcard',
+  'reqdraft',
+  'reqdecision',
+  'reqadvance',
+  'reqcloseout',
+  'reqknowledge',
+  'reqresearch'
+])
+
+/**
+ * 会话里仍待用户确认的需求卡（`reqproposals` 边车 → req 块，只留 `status === 'pending'` 的，顺序同消息先后）。
+ * 与 `displayOf` 共用 `reqCardBlock`（同一份重建口径，含 C 卡以卡本身是否转正为准）；只扫 tool_use、不建整份展示
+ * ——会话可能很大，手机端 `plus_requests` 每次去抖后都要重算。
+ */
+export function pendingReqBlocks(s: Pick<StoredSession, 'messages' | 'reqproposals'>): PendingReqBlock[] {
+  const props = s.reqproposals ?? {}
+  if (!Object.keys(props).length) return []
+  const out: PendingReqBlock[] = []
+  for (const m of s.messages) {
+    if (typeof m.content === 'string') continue
+    for (const p of m.content) {
+      if (p.type !== 'tool_use' || !props[p.id]) continue
+      const b = reqCardBlock(p.id, p.name, p.input, props)
+      // 以块上的 status 为准（C 卡会按卡本身是否转正复算），不只信边车里的 pending。
+      if (b && PENDING_REQ_KINDS.has(b.kind) && (b as { status?: string }).status === 'pending') out.push(b as PendingReqBlock)
+    }
+  }
+  return out
 }
 
 /**

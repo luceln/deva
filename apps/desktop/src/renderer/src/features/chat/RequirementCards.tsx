@@ -60,10 +60,12 @@
  *   ReqMoveNotice.tsx     E. 状态回刷通知卡
  *   ReqAdvanceCard.tsx    F. 列推进确认卡
  *   ReqCloseoutCard.tsx   G. 结项提议卡
+ *   ReqKnowledgeCard.tsx  H. 知识入库提议卡（#106）
+ *   ReqResearchCard.tsx   I. 联网调研确认卡（#106）
  *
  * 样式表仍在这一处 import（拆分前也是单点）：调用方一律经本文件取卡，css 随入口进图。
  *
- * 本文件只保留公开入口：调用方仍从 `./RequirementCards` 取（`blocks.tsx` 取六张卡、
+ * 本文件只保留公开入口：调用方仍从 `./RequirementCards` 取（`blocks.tsx` 取各张卡、
  * `DecisionBatchCard.tsx` 取 `reqErrorKey`），导出名与签名一字未改。
  */
 import './req-card.css'
@@ -75,3 +77,5 @@ export { ReqDecisionCard } from './ReqDecisionCard'
 export { ReqMoveNotice } from './ReqMoveNotice'
 export { ReqAdvanceCard } from './ReqAdvanceCard'
 export { ReqCloseoutCard } from './ReqCloseoutCard'
+export { ReqKnowledgeCard } from './ReqKnowledgeCard'
+export { ReqResearchCard } from './ReqResearchCard'

@@ -622,6 +622,32 @@ export interface ReqDecisionReplaces {
   reason: string
 }
 
+/**
+ * 知识条目来源的种类（`knowledge.ts` 的 `KnowledgeSource.kind` 与提议卡种子共用同一套取值）。
+ *  - `closeout-stable`：结项卡 `closeout.stable1/stable2`（看板卡，带 `cardId` / `seq`）；
+ *  - `notes-implemented`：`notes/implemented/*.md` 的小节（带 `pointer: path:line`）；
+ *  - `memory`：长期记忆条目（带 `memoryId`，只读引用）；
+ *  - `network`：网络调研（带 `pointer: URL`）；
+ *  - `manual`：手写 / 会话沉淀（可无指针）。
+ */
+export type KnowledgeSourceKind = 'closeout-stable' | 'notes-implemented' | 'memory' | 'network' | 'manual'
+
+/**
+ * 知识条目来源的**引用指针**（提议卡种子与 `items.json` 条目共用）。
+ * 各字段都可选：不同来源填不同的那几项，不写 `undefined` 键。
+ */
+export interface KnowledgeSourceRef {
+  kind: KnowledgeSourceKind
+  /** 看板卡 id（`closeout-stable` 时）。 */
+  cardId?: string
+  /** 看板卡号（`closeout-stable` 时，卡面 `#N`）。 */
+  seq?: number
+  /** 指针：`path:line` 或 URL；`manual` 时可为空串 / 缺省。 */
+  pointer?: string | null
+  /** 记忆条目 id（`memory` 时，只读引用，不写记忆）。 */
+  memoryId?: string
+}
+
 /** 重建历史用的展示消息（主进程从 provider Message[] 归约，去掉 base64 负载）。 */
 export type DisplayBlock =
   | { kind: 'text'; text: string }
@@ -893,9 +919,70 @@ export type DisplayBlock =
       /** 降级手填原因：有值 = AI 没分析成功、四组空、顶部亮橙字提示（`stale` 亦用它占位）。 */
       error?: string
     }
+  /**
+   * H 知识入库确认卡（#106）：AI 用 `knowledge_write` 提一条待入库知识，**不写盘**；
+   * 用户点「确认入库」走 `chat:resolve-req`（decision `accept`）→ `resolveKnowledge()` 写
+   * `~/.deva-plus/knowledge/items.json`；点「取消」（`cancel`）→ 知识库零变化。
+   *
+   * 种子是唯一真源（同 `reqdecision`）：流式铸卡与重开重建都读 `ReqProposalSeed.reqknowledge`。
+   */
+  | {
+      kind: 'reqknowledge'
+      id: string
+      /** 知识标题（≤60 字）。 */
+      title: string
+      /** 知识正文（≤1500 字）。 */
+      body: string
+      /** 标签（可空数组）。 */
+      tags: string[]
+      /** 来源引用（`kind` 决定带哪几项）。 */
+      source: KnowledgeSourceRef
+      /**
+       * 提议时判重命中的已有条目（同 `reqcard` 的 `dup`：只搬数据，提示句子由界面按 i18n 词条组装）。
+       * 没命中时**不带这个键**。
+       */
+      dupOf?: { id: string; title: string }
+      /** 更新已有条目时，提议时刻那条的 `version`（乐观锁；确认时比对，变了回 `stale` 不覆盖）。 */
+      baseVersion?: number
+      /** 更新已有条目时的目标条目 id（缺省 = 新增）。 */
+      itemId?: string
+      /** 这条新知识要取代的旧条目 id（取代链：旧条目标 `superseded`，双向链接同一次写落）。 */
+      supersedes?: string
+      /**
+       * 终态（`StoredSession.reqproposals` 边车；缺省 = 待确认）。
+       * `accepted` = 已入库；`rejected` = 用户取消；`stale` = 确认时撞版本 / 撞重（`error` 写明原因）。
+       */
+      status?: 'pending' | 'accepted' | 'rejected' | 'stale'
+      /** 写盘失败原因：界面据此显示「未保存」。 */
+      error?: string
+    }
+  /**
+   * I 联网调研确认卡（#106）：`knowledge_brief` 判为档 2 时先出这张卡，**不触网**；
+   * 用户点「同意联网」（`accept`）→ 回灌让 AI 下一轮带 `networkApproved: true` 再调
+   * `knowledge_brief` 跑网络路；点「取消」（`cancel`）→ 不联网，简报 `gaps` 记
+   * 「未做网络调研（用户未同意）」。
+   */
+  | {
+      kind: 'reqresearch'
+      id: string
+      /** 这次调研为哪个需求 / 问题（原样回带查询词）。 */
+      query: string
+      /** 本地查到了什么（一句话）。 */
+      found: string
+      /** 还缺什么（缺口列表）。 */
+      gaps: string[]
+      /** 准备查什么（查询词列表）。 */
+      queries: string[]
+      /** 轮数上限（默认 2、上限 3）。 */
+      maxRounds: number
+      /** 终态（`StoredSession.reqproposals` 边车；缺省 = 待确认）。 */
+      status?: 'pending' | 'accepted' | 'rejected'
+      /** 写盘 / 校验失败原因。 */
+      error?: string
+    }
 
 /**
- * 五张需求卡的具名别名。联合类型的分支本身没法直接 import，渲染层（`store/chat.tsx` 的
+ * 需求卡的具名别名。联合类型的分支本身没法直接 import，渲染层（`store/chat.tsx` 的
  * `ChatBlock`）要用 `Extract<…>` 或这些别名来指名某一张卡，故在此各给一个名字。
  */
 export type ReqCardBlock = Extract<DisplayBlock, { kind: 'reqcard' }>
@@ -904,6 +991,8 @@ export type ReqDecisionBlock = Extract<DisplayBlock, { kind: 'reqdecision' }>
 export type ReqMoveBlock = Extract<DisplayBlock, { kind: 'reqmove' }>
 export type ReqAdvanceBlock = Extract<DisplayBlock, { kind: 'reqadvance' }>
 export type ReqCloseoutBlock = Extract<DisplayBlock, { kind: 'reqcloseout' }>
+export type ReqKnowledgeBlock = Extract<DisplayBlock, { kind: 'reqknowledge' }>
+export type ReqResearchBlock = Extract<DisplayBlock, { kind: 'reqresearch' }>
 
 /**
  * 需求卡提议的**重建种子**：`tool_use` 入参里推不出来、必须当时存一份的那几项。
@@ -1023,6 +1112,42 @@ export type ReqProposalSeed =
       /** 四组候选快照（AI 拟）。确认时优先用用户编辑后的 payload.groups。 */
       groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
     }
+  /**
+   * H 知识入库（#106，`knowledge_write`）：不写盘，只登记提议；用户点「确认入库」后由
+   * `chat:resolve-req` 调 `commitKnowledgeWrite` 写 `~/.deva-plus/knowledge/items.json`。
+   *
+   * 标题 / 正文 / 标签 / 来源**全进种子**：流式铸卡与重开重建都读这一份（同 `reqdecision`
+   * 的结论进种子），两处形状天然一致。
+   *
+   *  - `itemId` + `baseVersion`：更新已有条目时的目标与提议时刻的版本（乐观锁）；
+   *  - `dupOf`：提议时判重命中的已有条目（没命中时不带这个键）；
+   *  - `supersedes`：这条新知识要取代的旧条目 id（取代链，旧条目标 `superseded`）。
+   */
+  | {
+      kind: 'reqknowledge'
+      title: string
+      body: string
+      tags: string[]
+      source: KnowledgeSourceRef
+      dupOf?: { id: string; title: string }
+      baseVersion?: number
+      itemId?: string
+      supersedes?: string
+    }
+  /**
+   * I 联网调研确认（#106，`knowledge_brief` 档 2）：不触网，只登记提议；用户点「同意联网」后
+   * 现有回灌机制把结果写回那条 `tool_result`，AI 下一轮带 `networkApproved: true` 再调
+   * `knowledge_brief` 跑网络路。
+   */
+  | {
+      kind: 'reqresearch'
+      query: string
+      /** 本地查到了什么（一句话）。 */
+      found: string
+      gaps: string[]
+      queries: string[]
+      maxRounds: number
+    }
 
 /**
  * 提议边车的一条记录（`StoredSession.reqproposals[<toolUseId>]`）。
@@ -1064,6 +1189,8 @@ export interface ReqProposalEntry {
  * | D `reqdecision` | `accept` | `reject` |
  * | F `reqadvance` | `advance` | `hold` |
  * | G `reqcloseout` | `closeout` | `cancel` |
+ * | H `reqknowledge` | `accept` | `cancel` |
+ * | I `reqresearch` | `accept` | `cancel` |
  *
  * 刻意不统一成 accept/reject：`create` / `confirm` / `advance` 三者在回执、幂等、终态名上
  * 各不相同，统一命名会让处置逻辑里到处是「这是哪种卡」的判断。

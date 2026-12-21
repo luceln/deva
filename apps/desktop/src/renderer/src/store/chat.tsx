@@ -48,15 +48,26 @@ import type {
   ReqDecision,
   ReqDecisionBlock,
   ReqDraftBlock,
+  ReqKnowledgeBlock,
   ReqMoveBlock,
   ReqProposalSeed,
+  ReqResearchBlock,
   ResolveReqResult
 } from '../../../shared/chat-protocol'
 
 /** 交互卡与交接的协议类型：与主进程共用 shared/chat-protocol.ts。 */
 export type { AskOption, AskQuestion, HandoffInfo, MemberReport }
 /** 会话内需求卡的块类型：转出供 `features/chat/RequirementCards.tsx` 使用。 */
-export type { ReqAdvanceBlock, ReqCardBlock, ReqCloseoutBlock, ReqDecisionBlock, ReqDraftBlock, ReqMoveBlock }
+export type {
+  ReqAdvanceBlock,
+  ReqCardBlock,
+  ReqCloseoutBlock,
+  ReqDecisionBlock,
+  ReqDraftBlock,
+  ReqKnowledgeBlock,
+  ReqMoveBlock,
+  ReqResearchBlock
+}
 
 /**
  * 会话状态（渲染层）。
@@ -297,6 +308,8 @@ export type ChatBlock =
   | ReqMoveBlock
   | ReqAdvanceBlock
   | ReqCloseoutBlock
+  | ReqKnowledgeBlock
+  | ReqResearchBlock
 
 /** 成员会话里正等用户处理的交互卡（提问 / 计划 / 选文件夹）：主对话末尾以胶囊 + 卡片呈现，当场处理。 */
 export type PendingCard = Extract<ChatBlock, { kind: 'ask' | 'plan' | 'mount' }>
@@ -450,7 +463,7 @@ function resolveProposalCard(
     if (b.kind === 'agentcard' && b.id === ev.toolUseId && b.status === 'pending')
       return ev.status === 'accepted' || ev.status === 'rejected' ? { ...b, status: ev.status } : b
     /*
-     * 会话需求卡（B/C/D/F）在别的窗口被点了（或本端刚发起的回执回来）：同样收成终态。
+     * 会话需求卡（B–I）在别的窗口被点了（或本端刚发起的回执回来）：同样收成终态。
      * 已不是 pending 的一律不动 —— 与上面两行同一约定（先到的终态为准）。
      *
      * 先按 kind 收窄再碰 `id`/`status`：`ChatBlock` 里有 `text` 这种无 id 的成员，
@@ -461,7 +474,9 @@ function resolveProposalCard(
       b.kind === 'reqdraft' ||
       b.kind === 'reqdecision' ||
       b.kind === 'reqadvance' ||
-      b.kind === 'reqcloseout'
+      b.kind === 'reqcloseout' ||
+      b.kind === 'reqknowledge' ||
+      b.kind === 'reqresearch'
     ) {
       if (b.id !== ev.toolUseId || b.status !== 'pending') return b
       if (b.kind === 'reqadvance')
@@ -479,6 +494,16 @@ function resolveProposalCard(
             groups: { stable1: [], stable2: [], improve1: [], improve2: [] },
             error: undefined
           }
+        return b
+      }
+      /*
+       * #106 H 知识入库卡：`held` 只来自确认时撞版本 / 撞重（主进程 `fail(..., 'held')`），
+       * 渲染层的终态叫 `stale`；广播不带 `error`，具体原因在本地失败回执的 `res.message` 里，
+       * 重开重建时才带 `block.error`。
+       */
+      if (b.kind === 'reqknowledge') {
+        if (ev.status === 'accepted' || ev.status === 'rejected') return { ...b, status: ev.status }
+        if (ev.status === 'held') return { ...b, status: 'stale' }
         return b
       }
       return ev.status === 'accepted' || ev.status === 'rejected' ? { ...b, status: ev.status } : b
@@ -883,13 +908,13 @@ function displayToMessages(dms: DisplayMessage[]): ChatMessage[] {
       if (b.kind === 'insert')
         return { kind: 'insert', text: b.text, ...(b.attachments?.length ? { attachments: b.attachments } : {}) }
       /*
-       * 会话内需求卡（B–F）：**原样直通**——`b` 已经是渲染层形状（两侧共用
+       * 会话内需求卡（B–I）：**原样直通**——`b` 已经是渲染层形状（两侧共用
        * `shared/chat-protocol.ts` 的同一份类型）。
        *
        * 仍然要显式列出来：下面的兜底分支 `return { kind: 'tool', id: b.id, name: b.name, ... }`
-       * 假定任何未知 kind 都是工具块 —— 这五种卡没有 `name`，会崩在 `TOOL_META[b.name]` 上。
+       * 假定任何未知 kind 都是工具块 —— 这些卡没有 `name`，会崩在 `TOOL_META[b.name]` 上。
        *
-       * 与 prototype 时期相比，这里的 `as string` 断言已经删掉了：那时这五个 kind 故意没进协议，
+       * 与 prototype 时期相比，这里的 `as string` 断言已经删掉了：那时这些 kind 故意没进协议，
        * TS 认为 `b.kind` 不可能是这些字面量；现在它们是 `DisplayBlock` 的合法成员，类型系统看得见。
        */
       if (
@@ -898,7 +923,9 @@ function displayToMessages(dms: DisplayMessage[]): ChatMessage[] {
         b.kind === 'reqdecision' ||
         b.kind === 'reqmove' ||
         b.kind === 'reqadvance' ||
-        b.kind === 'reqcloseout'
+        b.kind === 'reqcloseout' ||
+        b.kind === 'reqknowledge' ||
+        b.kind === 'reqresearch'
       )
         return b
       const status: ToolStatus = b.status === 'error' ? 'error' : b.status === 'running' ? 'running' : 'ok'
@@ -1086,6 +1113,38 @@ function reqBlockFromSeed(
       title: seed.title,
       status: 'pending',
       groups: seed.groups
+    }
+
+  /*
+   * #106 H 知识入库 / I 联网调研：内容**只来自种子**（与主进程 `chat-display.ts` 的
+   * `reqCardBlock` 逐字段对齐，可选键缺省就不出现）。流式这一刻必然是「刚提议、待确认」，
+   * 终态由回执 / 广播 / 重开重建来收。
+   */
+  if (seed.kind === 'reqknowledge')
+    return {
+      kind: 'reqknowledge',
+      id: toolUseId,
+      title: seed.title,
+      body: seed.body,
+      tags: seed.tags,
+      source: seed.source,
+      ...(seed.dupOf ? { dupOf: seed.dupOf } : {}),
+      ...(seed.baseVersion !== undefined ? { baseVersion: seed.baseVersion } : {}),
+      ...(seed.itemId ? { itemId: seed.itemId } : {}),
+      ...(seed.supersedes ? { supersedes: seed.supersedes } : {}),
+      status: 'pending'
+    }
+
+  if (seed.kind === 'reqresearch')
+    return {
+      kind: 'reqresearch',
+      id: toolUseId,
+      query: seed.query,
+      found: seed.found,
+      gaps: seed.gaps,
+      queries: seed.queries,
+      maxRounds: seed.maxRounds,
+      status: 'pending'
     }
 
   // 不该到这里（种子一定补齐 seq/title）；到了就退回普通工具卡，别造半张卡。
@@ -3085,12 +3144,15 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
               b.kind !== 'reqdraft' &&
               b.kind !== 'reqdecision' &&
               b.kind !== 'reqadvance' &&
-              b.kind !== 'reqcloseout'
+              b.kind !== 'reqcloseout' &&
+              b.kind !== 'reqknowledge' &&
+              b.kind !== 'reqresearch'
             )
               return b
             if (b.id !== toolUseId) return b
             /*
              * `status` 逐卡收窄：B/C/D 只认 accepted/rejected，F 只认 done/held，G(结项) 只认 done/held。
+             * #106 H（知识入库）/ I（联网调研）与 B/C/D 同档（accepted/rejected）。
              * 主进程按卡种给的就是对应那两档，这里再挡一次是为了让 TS 满意，
              * 顺手也防「边车串了别的卡的终态」。
              */

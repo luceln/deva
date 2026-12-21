@@ -90,8 +90,43 @@ import {
   seedForCreate,
   seedForDecision,
   seedForDraft,
+  seedForKnowledge,
+  seedForResearch,
   sessionTitleOf
 } from './req-proposal'
+import {
+  KNOWLEDGE_TOP_K,
+  findKnowledgeByPointer,
+  findKnowledgeDup,
+  getKnowledge,
+  knowledgeEnabled,
+  readKnowledge,
+  recordKnowledgeHits,
+  searchKnowledge,
+  validateKnowledgeInput,
+  type KnowledgeItem
+} from './knowledge'
+import { searchLocal, searchProjectDocs } from './knowledge-local'
+import { getStockByPointer, searchStock } from './knowledge-stock'
+import {
+  DEFAULT_RESEARCH_ROUNDS,
+  blankBrief,
+  buildBrief,
+  pathsTouchUi,
+  resolveBriefRoot,
+  runNetworkResearch,
+  saveBrief
+} from './research-brief'
+import type {
+  BriefCitation,
+  BriefCompareAdd,
+  BriefReuseItem,
+  BriefTerm,
+  ResearchBrief
+} from '../../shared/research-brief'
+import { formatBriefIssues, validateBrief } from './brief-validate'
+import { getProvenance, noteBriefRefs } from './brief-provenance'
+import { GIT_COMMIT_RE, gateOpts, noteBriefValidated, wasAsked } from './quality-guard'
 import { findDuplicateCard } from './board-dup'
 import { getSession } from './chat-store'
 import { enqueueNotice } from './background-tasks'
@@ -105,7 +140,7 @@ import {
   type BoardProject
 } from '../../shared/board-protocol'
 import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
-import type { ChatModelConfig, ReqProposalSeed } from '../../shared/chat-protocol'
+import type { ChatModelConfig, KnowledgeSourceRef, ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
 import { deferTool, registerResidentUsage } from './tool-search'
 import { OFFICE_EXT, officeText } from './office-text'
@@ -583,10 +618,10 @@ const fullToolSpecs: ToolSpec[] = [
           type: 'array',
           items: {
             type: 'string',
-            enum: ['desc', 'features', 'closeout', 'decisions', 'commits', 'comments', 'gaps', 'blocks']
+            enum: ['desc', 'features', 'acceptance', 'closeout', 'decisions', 'commits', 'comments', 'gaps', 'blocks']
           },
           description:
-            '只输出这些段（省 token）：desc 描述、features 功能点、closeout 结项结论、decisions 决策、' +
+            '只输出这些段（省 token）：desc 描述、features 功能点、acceptance 验收标准、closeout 结项结论、decisions 决策、' +
             'commits 关联提交、comments 评论、gaps 留痕缺口、blocks 各区块状态。省略则输出全部段。'
         }
       }
@@ -1071,7 +1106,9 @@ const fullToolSpecs: ToolSpec[] = [
       '· 验收 / 提交带来了新事实（某个猜想被证伪、实现比原计划少了哪块）；\n' +
       '· 里程碑推进到新阶段，描述里描述的还是上一阶段的样子；\n' +
       '· `board_get` 回执里出现「描述落后」缺口（说明描述比最新留痕旧）。\n\n' +
-      '· **只改你传的字段**：传 `description` 改描述正文（整体替换，不是追加）；传 `title` 改标题；其余字段一概不动。\n' +
+      '· **只改你传的字段**：传 `description` 改描述正文（整体替换，不是追加）；传 `title` 改标题；传 `acceptance` 改验收标准（整体替换，传 `null` 或空数组 = 清空）；其余字段一概不动。\n' +
+      '· **验收标准（`acceptance`）**：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发）。' +
+      '推进到「实现中（building）」前必须非空（`standard` / `strict` 档，`off` 档不拦）；与「验收」页签的验收证据（`board_verify`）不是一回事。\n' +
       '· 技术上有兜底：旧正文自动进「描述历史」（最多留 5 版，可回滚），并记 `descriptionUpdatedAt` / `descriptionUpdatedBy`。\n' +
       '  但**别把它当草稿纸**——概览写的是当前真相，不是改动流水。\n' +
       '· **已结项 / 在回收站里的卡会被拒**（结项、丢弃是终态，改不了）。\n' +
@@ -1083,7 +1120,14 @@ const fullToolSpecs: ToolSpec[] = [
         cardId: { type: 'string', description: '要更新的卡 id（board_get / board_list / board_search 返回）。' },
         target: BOARD_TARGET_PROP,
         description: { type: 'string', description: '新的描述正文（Markdown）。整体替换，不是追加。' },
-        title: { type: 'string', description: '新标题（可选）。不改就别传；不能传空串。' }
+        title: { type: 'string', description: '新标题（可选）。不改就别传；不能传空串。' },
+        acceptance: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '验收标准（可选）：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发）。整体替换；' +
+            '传空数组或 null 清空；不传 = 不改。'
+        }
       },
       required: ['cardId', 'target']
     }
@@ -1216,6 +1260,156 @@ const fullToolSpecs: ToolSpec[] = [
       },
       required: ['cardId', 'toProjectId', 'target']
     }
+  },
+  {
+    name: 'knowledge_search',
+    description:
+      '知识检索（#106）：路 1 本地代码 / AGENTS.md / notes/（`path:line` 命中，top-k=5），路 2 存量知识' +
+      '（结项稳定知识、notes/implemented 小节、长期记忆、知识库 items.json）。每次现扫现算，不建索引、不写盘。\n\n' +
+      '- 默认 `route: "local"` 不触网；`route: "network"` 时才联网（用当前已连接的 anysearch MCP；' +
+      '未连接会在缺口里写明，不会崩）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '查询词（子串匹配，忽略大小写）。' },
+        route: {
+          type: 'string',
+          enum: ['local', 'network'],
+          description: '检索路线：local（默认，本地 + 存量）/ network（含网络调研；引用只来自 extract 读过的页面）。'
+        },
+        topK: { type: 'number', description: '返回条数上限（可选，默认 5）。' }
+      },
+      required: ['query']
+    }
+  },
+  {
+    name: 'knowledge_get',
+    description:
+      '按条目 id 或指针读一条知识（#106）。`id` 查 `~/.deva-plus/knowledge/items.json`；`pointer` 支持 ' +
+      '`#N`（结项稳定知识）、`memory:<id>`（长期记忆）、`notes/implemented/<file>:<line>`（notes 小节）、' +
+      '`<项目内路径>:<line>`（本地文件片段）。只读。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '知识条目 id（`k_` 开头）。' },
+        pointer: {
+          type: 'string',
+          description: '指针（`#N` / `memory:<id>` / `notes/implemented/<file>:<line>` / `path:line`）。id 与 pointer 给一个即可。'
+        }
+      }
+    }
+  },
+  {
+    name: 'knowledge_write',
+    description:
+      '提议把一条知识入库（#106）：只做预检（标题 ≤60 字 / 正文 ≤1500 字 / 来源规范 / 判重），**不写盘**；' +
+      '返回一张 `reqknowledge` 确认卡，用户点「确认入库」才会写 `~/.deva-plus/knowledge/items.json`，点「取消」什么都不留。\n\n' +
+      '- 更新已有条目：传 `id`（提议时记下当前 `version` 做乐观锁；确认时版本变了回「已过期」，不覆盖）。\n' +
+      '- 取代旧条目：传 `supersedes`（新条目生效、旧条目标 `superseded`，双向链接同一次写）。\n' +
+      '- `source`：`{ kind: "closeout-stable" | "notes-implemented" | "memory" | "network" | "manual", cardId?, seq?, pointer?, memoryId? }`，缺省 `manual`。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '标题（≤60 字）。' },
+        body: { type: 'string', description: '正文（≤1500 字）。' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签（可选）。' },
+        source: {
+          type: 'object',
+          description: '来源引用 `{ kind, cardId?, seq?, pointer?, memoryId? }`（可选，缺省 manual）。'
+        },
+        id: { type: 'string', description: '更新已有条目时的目标 id（可选；不传 = 新增）。' },
+        supersedes: { type: 'string', description: '要取代的旧条目 id（可选；新增时用）。' }
+      },
+      required: ['title', 'body']
+    }
+  },
+  {
+    name: 'knowledge_brief',
+    description:
+      '生成一份上下文简报（#106）：跑本地两路（代码 / AGENTS.md / notes/ + 存量知识 / items.json）→ 分档 0/1/2 → ' +
+      '返回简报 JSON（字段见 `shared/research-brief.ts`）。\n\n' +
+      '- 档 0：`trivial: true`（纯问答 / 单行改动），不跑检索，返回空壳。\n' +
+      '- 档 1：默认，只跑本地两路，不出确认卡。\n' +
+      '- 档 2：本地无命中 / 命中动协议或主进程（`shared/` `main/` `providers/`）/ 新依赖或新算法（`flags.newDepOrAlgo`）/ ' +
+      '返工 `repeatCount ≥ 3`。档 2 未获联网同意时**不触网**，返回一张 `reqresearch` 确认卡；' +
+      '用户点「同意联网」后带 `networkApproved: true` 再调一次（同 query）才跑网络路。\n' +
+      '- 简报另落一份 `data/knowledge/briefs/<sessionId>/<ts>.json`；`reuse` 每条带引用，`gaps` 汇总三路缺口与待模型回填项。\n\n' +
+      '**两步走（#100 校验）**：\n' +
+      '1. 第一次 `knowledge_brief({ query, flags? })` 生成简报（`rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` 为空，`gaps` 会列缺哪几项）。\n' +
+      '2. 按简报与 `gaps` 回填后**再调一次**（query 相同）：带 `rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms`，' +
+      '改界面任务再带 `compare: { current, add }`（`baseline` 由生成器给）。工具会把回填字段合进简报 → 跑校验 → ' +
+      '不通过回 `isError` 并逐条列问题（不落盘）；**通过才落盘并标「本轮已通过」**，本轮随后的 `write_file` / `edit_file` 才能放行。\n' +
+      '回填要点：每条引用都要是本会话真读过 / 抓过的（`path:line` 的行号要在已读区间内、网址要 `web_fetch` 过）；' +
+      '`selfBuild` 非空、`terms` 里 `coined: true` 的自造词，都要本轮先用 `ask_user` 让用户拍板；' +
+      '`compare.add` 每条 `{ text, inBaseline, confirmed? }`，`inBaseline: false`（基线里没有）的须用户确认后写 `confirmed: true`。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '这次简报为哪个需求 / 问题出（查询词）。' },
+        trivial: { type: 'boolean', description: '调用方显式标 trivial（纯问答 / 单行改动）→ 档 0，不跑检索。' },
+        networkApproved: { type: 'boolean', description: '用户已同意联网（档 2 时带 true 再调一次才跑网络路）。' },
+        repeatCount: { type: 'number', description: '返工次数（#109 传入；≥3 升档 2）。' },
+        flags: {
+          type: 'object',
+          description: '模型回填的 flags：`{ newDepOrAlgo?: boolean, needsCompare?: boolean }`。',
+          properties: {
+            newDepOrAlgo: { type: 'boolean', description: '含新依赖 / 新算法 / 选型 → 档 2。' },
+            needsCompare: { type: 'boolean', description: '改界面（要基线对照）→ 简报填 compare。' }
+          }
+        },
+        rejected: { type: 'array', items: { type: 'string' }, description: '回填：考虑过什么、为什么不选（至少 1 条）。' },
+        selfBuild: { type: 'string', description: '回填：自研理由（前四类为何都不行）；没有自研给空串。非空时本轮须先经 ask_user 让用户拍板。' },
+        outOfScope: { type: 'array', items: { type: 'string' }, description: '回填：不做什么（至少 1 条）。' },
+        acceptance: { type: 'array', items: { type: 'string' }, description: '回填：验收标准（正常 / 空 / 长 / 错 / 重复 / 并发 / 审美与操作便利，至少 1 条）。' },
+        terms: {
+          type: 'array',
+          description: '回填：关键概念的业界叫法与出处（至少 1 条）。',
+          items: {
+            type: 'object',
+            properties: {
+              term: { type: 'string', description: '业界已有叫法（中文为主，英文原词括注）。' },
+              source: { type: 'string', description: '出处（标准 / 文档 / 仓内既有命名）。' },
+              coined: { type: 'boolean', description: '是不是自造词；true 时本轮须先经 ask_user 让用户确认。' }
+            },
+            required: ['term']
+          }
+        },
+        compare: {
+          type: 'object',
+          description: '回填：基线对照（改界面任务必填）。`baseline` 由生成器给，这里只填 `current` 与 `add`。',
+          properties: {
+            current: { type: 'array', items: { type: 'string' }, description: '现状有什么。' },
+            add: {
+              type: 'array',
+              description: '要加什么；每条 `{ text, inBaseline, confirmed? }`。',
+              items: {
+                type: 'object',
+                properties: {
+                  text: { type: 'string', description: '要加的做法，一句话。' },
+                  inBaseline: { type: 'boolean', description: '基线（baseline 的引用文件）里有没有同类做法。' },
+                  confirmed: { type: 'boolean', description: '基线里没有（inBaseline: false）且用户已确认要加时写 true。' }
+                },
+                required: ['text', 'inBaseline']
+              }
+            }
+          }
+        },
+        extraReuse: {
+          type: 'array',
+          description: '回填：模型自己查到的仓内实现（每条也要过引用溯源核验）。',
+          items: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', description: '复用对象，一句话。' },
+              ref: { type: 'string', description: '引用指针：`path:line` / `#N` / `k_xxx` / URL。' },
+              kind: { type: 'string', enum: ['repo', 'baseline', 'standard', 'library'], description: '五级来源里的哪一级。' }
+            },
+            required: ['text', 'ref']
+          }
+        }
+      },
+      required: ['query']
+    }
   }
 ]
 
@@ -1269,7 +1463,13 @@ export function buildPlanTool(): ToolSpec {
   return {
     name: 'exit_plan',
     description:
-      '完成只读调研后调用此工具提交你的实施计划，等待用户批准。把面向用户的完整计划（Markdown 正文）放进 plan 参数。提交前须先用 ask_user 澄清所有影响方案的未决问题，得到答复后再提交（不要与 ask_user 在同一次回复中调用）；计划中不得留有待用户回答的问题，确需假设的写成「默认采用 X」。不要用 ask_user 询问「计划是否可行」，征求批准正是本工具的职责。调用即暂停：用户批准后你直接按此计划执行，无需再次征求授权；用户若选择继续完善，结果里会附上用户的回复（修改意见或提问），请据此回应、需要时调整后重新提交；未附回复时等待用户的下一条消息，在收到反馈前不要重复调用。用户若忽略计划，不要执行，也不要重新提交。',
+      '完成只读调研后调用此工具提交你的实施计划，等待用户批准。把面向用户的完整计划（Markdown 正文）放进 plan 参数。\n' +
+      '**计划必须含四个小标题段**（缺段会被直接拒、不弹计划卡；`strict` 档每段正文还要求不少于 20 字）：' +
+      '`## 复用调研`（查过哪些仓内已有实现 / 基线 / 标准 / 成熟库可复用，各自在哪）、' +
+      '`## 否决的替代方案`（至少一条考虑过但没选的方案及否掉的原因）、' +
+      '`## 验收标准`（正常 / 空 / 长 / 错 / 重复 / 并发，可执行可测）、' +
+      '`## 不做什么`（明确不做的边界）。\n' +
+      '提交前须先用 ask_user 澄清所有影响方案的未决问题，得到答复后再提交（不要与 ask_user 在同一次回复中调用）；计划中不得留有待用户回答的问题，确需假设的写成「默认采用 X」。不要用 ask_user 询问「计划是否可行」，征求批准正是本工具的职责。调用即暂停：用户批准后你直接按此计划执行，无需再次征求授权；用户若选择继续完善，结果里会附上用户的回复（修改意见或提问），请据此回应、需要时调整后重新提交；未附回复时等待用户的下一条消息，在收到反馈前不要重复调用。用户若忽略计划，不要执行，也不要重新提交。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1475,8 +1675,8 @@ const EXEC_TIMEOUT_MAX = 1_800_000
 const EXEC_CAPTURE_BYTES = 10 * 1024 * 1024
 /** 杀树后等 stdio 关闭的宽限期；须短于退出时 settleActiveTurns 的 3s 收尾窗口。 */
 const EXEC_KILL_GRACE_MS = 2000
-/** 遍历时直接跳过、不进入的噪音目录。 */
-const IGNORE_DIRS = new Set([
+/** 遍历时直接跳过、不进入的噪音目录（`knowledge-local.ts` 的本地检索共用同一张表）。 */
+export const IGNORE_DIRS = new Set([
   'node_modules', '.git', 'dist', 'out', 'build', '.next', 'coverage',
   '.cache', '.turbo', '.output', 'target', '.venv', '__pycache__', '.idea', '.vscode'
 ])
@@ -2088,7 +2288,7 @@ function execCapture(
  * 与 `git.ts` 的 `git:commit` 那条路互补：那边是人从 Git 面板提交（无会话上下文），
  * 这边是 AI 用 `run_command` 提交（带 `ctx.sessionId`，能顺带认领）。
  */
-const GIT_COMMIT_RE = /\bgit\b[^\n]*?\bcommit\b/
+/* git commit 的判定正则挪到 `quality-guard.ts`（#100 的提交门与这里共用同一份，避免两份漂移）。 */
 
 async function autoCaptureCommitFromCommand(
   command: string,
@@ -2313,7 +2513,11 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
     ...(effectiveType === 'category' || childCount > 0 ? [`工作项 ${childCount}`] : []),
     `修订 ${c.revision ?? 0}`,
     `决策 ${(c.decisions ?? []).length}`,
-    `提交 ${(c.commits ?? []).length}`
+    `提交 ${(c.commits ?? []).length}`,
+    /* #100：验收标准条数（有才显示，与 board_get 的「验收标准」一节同一口径）。 */
+    ...((c.acceptance ?? []).filter((x) => typeof x === 'string' && x.trim()).length
+      ? [`验收标准 ${(c.acceptance ?? []).filter((x) => typeof x === 'string' && x.trim()).length} 条`]
+      : [])
   ]
   return `- ${bits.filter(Boolean).join(' · ')}  \`${c.id}\``
 }
@@ -2640,11 +2844,12 @@ function decisionWhenText(d: BoardDecision, dateOnly = false): string {
 }
 
 /** `board_get` 的 `fields` 可取段（键 → 输出里那一段的中文名，两处必须一起改）。 */
-const GET_FIELDS = ['desc', 'features', 'closeout', 'decisions', 'commits', 'comments', 'gaps', 'blocks'] as const
+const GET_FIELDS = ['desc', 'features', 'acceptance', 'closeout', 'decisions', 'commits', 'comments', 'gaps', 'blocks'] as const
 type GetField = (typeof GET_FIELDS)[number]
 const GET_FIELD_LABEL: Record<GetField, string> = {
   desc: '描述',
   features: '功能点',
+  acceptance: '验收标准',
   closeout: '结项结论',
   decisions: '决策',
   commits: '关联提交',
@@ -2831,6 +3036,16 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
       const why = f.status === 'dropped' && f.dropReason ? `（已废弃：${f.dropReason}）` : ''
       lines.push(`- [${box}] ${f.text}${why}`)
     }
+  }
+
+  /*
+   * **验收标准**（#100 就绪定义）：这张卡做完要满足什么，逐条列出。有才显示（老卡没有这个键就不刷一节）；
+   * 与「验收」页签的验收证据（`verifications` / `board_verify`）不是一回事。
+   */
+  const acceptance = (c.acceptance ?? []).filter((x) => typeof x === 'string' && x.trim())
+  if (want('acceptance') && acceptance.length) {
+    lines.push('', `## 验收标准（${acceptance.length}）`)
+    for (const item of acceptance) lines.push(`- ${item}`)
   }
 
   /*
@@ -3869,7 +4084,7 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
         isError: true
       }
     }
-    const check = evaluateAdvance(before, column)
+    const check = evaluateAdvance(before, column, gateOpts())
     if (!check.ok) {
       return {
         content: formatAdvanceBlockReport(column, check),
@@ -4212,6 +4427,15 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
    * 不带的话它只能从 `#1` 反推，而 `#1` 在每个项目里都存在——正是这次缺陷的形态。
    */
   const pname = listProjects(true).find((p) => p.id === r.card.projectId)?.name ?? r.card.projectId
+  /*
+   * #106「需求入口」：新建需求 / 新建 Bug 后，回执里只加**一句提示**，**不自动触发** `knowledge_brief`。
+   * 为什么不自动调：`tool_result` 按调用顺序回灌，在回执里再调确认卡会让提问排在建卡结果前面，
+   * 并行建多张卡还会同时挂多张确认卡（note §6.3）。由模型下一轮自己调。
+   */
+  const briefHint =
+    cardType === 'item'
+      ? `\n提示：可调用 \`knowledge_brief\` 出这张卡的上下文简报（本地检索 + 存量知识；档 2 会先出联网确认卡，不自动触发）。`
+      : ''
   if (parentId) {
     /*
      * 工作项的回执要给出三件它自己看不到的事：**归类是谁**（它只认 parentId）、
@@ -4223,7 +4447,7 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
         `初始状态 pending。项目与列继承自归类（「${pname}」/ ${r.card.column}）。` +
         `**它是草稿**：归类是容器、它的「正式」不等于这件事要做，要用户确认才成立（界面上点它的「确认成立」，` +
         `或在会话里点「草稿转正」卡；确认父归类时也会一并转正）。` +
-        `推进进度用 board_child_state。`,
+        `推进进度用 board_child_state。${briefHint}`,
       summary: '已建工作项',
       /*
        * 子草稿**也出** C 卡：确认工作项已放开（`confirmDraft` 允许），而 AI 建完卡通常正在对话中，
@@ -4236,7 +4460,7 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
   return {
     content:
       `已建草稿卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`，项目「${pname}」\`${r.card.projectId}\`）。` +
-      `它是草稿：界面上半透明，等用户点确认才成真卡。`,
+      `它是草稿：界面上半透明，等用户点确认才成真卡。${briefHint}`,
     summary: '已建草稿卡',
     /* C 卡（草稿转正）的提议种子（M1）：草稿是工具本身建的，这里只额外挂一条「等用户转正」。 */
     ...draftProposal(ctx, r.card.id)
@@ -4732,7 +4956,7 @@ async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): 
  *  ② 「至少给一个可改字段」校验，否则就是一次空调用；
  *  ③ 拒绝空标题——`updateCard` 会把空串回落成「（未命名）」，那等于让模型把标题改没了。
  */
-const UPDATE_PARAMS = ['cardId', 'description', 'title', 'target'] as const
+const UPDATE_PARAMS = ['cardId', 'description', 'title', 'target', 'acceptance'] as const
 
 async function runBoardUpdate(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const g = boardEntryGuard(a)
@@ -4743,9 +4967,10 @@ async function runBoardUpdate(a: Record<string, unknown>, ctx: ToolContext): Pro
 
   const hasDesc = typeof a.description === 'string'
   const hasTitle = a.title !== undefined
-  if (!hasDesc && !hasTitle) {
+  const hasAcc = a.acceptance !== undefined
+  if (!hasDesc && !hasTitle && !hasAcc) {
     return {
-      content: `要给 description 或 title 之一（只改你传的字段）。${extraNote}`,
+      content: `要给 description / title / acceptance 之一（只改你传的字段）。${extraNote}`,
       summary: '参数无效',
       isError: true
     }
@@ -4758,20 +4983,39 @@ async function runBoardUpdate(a: Record<string, unknown>, ctx: ToolContext): Pro
       return { content: `title 不能为空（不能把标题改没）。${extraNote}`, summary: '参数无效', isError: true }
     }
   }
+  if (hasAcc && a.acceptance !== null) {
+    if (!Array.isArray(a.acceptance) || a.acceptance.some((x) => typeof x !== 'string')) {
+      return {
+        content: `acceptance 必须是字符串数组（或 null 清空），收到：${String(a.acceptance)}。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+  }
 
-  const patch: { id: string; description?: string; title?: string } = { id: cardId }
+  const patch: { id: string; description?: string; title?: string; acceptance?: string[] | null } = { id: cardId }
   if (hasDesc) patch.description = a.description as string
   if (hasTitle) patch.title = (a.title as string).trim()
+  if (hasAcc) {
+    const list = a.acceptance === null ? null : (a.acceptance as string[]).map((x) => x.trim()).filter((x) => x.length > 0)
+    patch.acceptance = list && list.length ? Array.from(new Set(list)) : null
+  }
 
   const r = updateCard(patch, aiCaller(ctx))
   if (!r.ok) return boardFailure(r)
 
-  const what = hasDesc && hasTitle ? '描述和标题' : hasDesc ? '描述' : '标题'
+  const parts: string[] = []
+  if (hasDesc) parts.push('描述')
+  if (hasTitle) parts.push('标题')
+  if (hasAcc) parts.push('验收标准')
+  const what = parts.join('、')
   const stamp = r.card.descriptionUpdatedAt
+  const accCount = Array.isArray(r.card.acceptance) ? r.card.acceptance.length : 0
   return {
     content:
       `已更新 #${r.card.seq} ${r.card.title} 的${what}。` +
       (hasDesc && stamp ? `描述时间戳已记为新值（${stamp}），旧正文进了历史（最多留 5 版，可回滚）。` : '') +
+      (hasAcc ? (accCount ? `验收标准现有 ${accCount} 条。` : '验收标准已清空。') : '') +
       extraNote,
     summary: '已更新卡片'
   }
@@ -5104,6 +5348,477 @@ async function runBoardMoveCard(a: Record<string, unknown>): Promise<ToolResult>
     content: `已把 #${c.seq}「${c.title}」从项目「${fromName}」迁到「${toName}」。seq / 列 / 草稿 / 留痕均未改动。${extraNote}`,
     summary: '已跨项目迁移'
   }
+}
+
+/* ══════════════════════ 知识模块工具（#106） ══════════════════════
+ *
+ * 四个工具都走 `toolHandlers`、**不进 `loopTools`**、**不调 `askUser`**。
+ * `knowledge_write` 与 `knowledge_brief` 返回的 `reqproposal` 由 agent-loop 既有逻辑
+ * （`registerReqProposal`）记进会话边车——同 `board_propose_decision`，这里**不写盘**。
+ */
+
+function knowledgeDisabledResult(tool: string): ToolResult {
+  return {
+    content: `知识模块已关闭（config.json 的 knowledge.enabled=false），${tool} 没有执行任何检索 / 写入。`,
+    summary: '知识模块已关闭'
+  }
+}
+
+function knowledgeExcerpt(s: string): string {
+  const one = (s ?? '').replace(/\s+/g, ' ').trim()
+  return one.length > 160 ? one.slice(0, 160) + '…' : one
+}
+
+function parseSourceArg(v: unknown): KnowledgeSourceRef | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o.kind !== 'string' || !o.kind) return null
+  const out: KnowledgeSourceRef = { kind: o.kind as KnowledgeSourceRef['kind'] }
+  if (typeof o.cardId === 'string' && o.cardId) out.cardId = o.cardId
+  if (typeof o.seq === 'number' && Number.isFinite(o.seq)) out.seq = o.seq
+  if (typeof o.pointer === 'string') out.pointer = o.pointer
+  if (typeof o.memoryId === 'string' && o.memoryId) out.memoryId = o.memoryId
+  return out
+}
+
+function formatKnowledgeItem(item: KnowledgeItem): string {
+  const src = item.source
+  const srcText =
+    `${src.kind}` +
+    (src.cardId ? ` cardId=${src.cardId}` : '') +
+    (src.seq !== undefined ? ` #${src.seq}` : '') +
+    (src.pointer ? ` ${src.pointer}` : '') +
+    (src.memoryId ? ` ${src.memoryId}` : '')
+  return [
+    `${item.id}「${item.title}」`,
+    `来源：${srcText}`,
+    `状态：${item.verified}${item.supersededBy ? `（被 ${item.supersededBy} 取代）` : ''}` +
+      `${item.supersedes ? `（取代 ${item.supersedes}）` : ''}，版本 ${item.version}，复审日 ${new Date(item.reviewAt).toISOString()}`,
+    `标签：${item.tags.length ? item.tags.join('、') : '（无）'}`,
+    `命中 ${item.usage.hits} 次` +
+      (item.usage.lastHitAt ? `，最近 ${new Date(item.usage.lastHitAt).toISOString()}` : ''),
+    '',
+    item.body
+  ].join('\n')
+}
+
+/** `path:line` 指针 → 读项目内文件那一段（只读、必须落在项目根内）。 */
+async function readLocalPointer(root: string | null, pointer: string): Promise<string | null> {
+  const m = /^(.+):(\d+)$/.exec(pointer)
+  if (!m || !root) return null
+  const rel = m[1].replace(/\\/g, '/')
+  const lineNo = Number(m[2])
+  if (!Number.isFinite(lineNo) || lineNo < 1) return null
+  const rootAbs = resolve(root)
+  const abs = resolve(rootAbs, rel)
+  if (abs !== rootAbs && !abs.startsWith(rootAbs + sep)) return null
+  let buf: Buffer
+  try {
+    buf = await fs.readFile(abs)
+  } catch {
+    return null
+  }
+  if (looksBinary(buf)) return null
+  const lines = buf.toString('utf8').split(/\r\n|\r|\n/)
+  if (lineNo > lines.length) return null
+  const from = Math.max(1, lineNo - 5)
+  const to = Math.min(lines.length, lineNo + 5)
+  const out: string[] = [`${rel}:${lineNo} 附近：`]
+  for (let i = from; i <= to; i++) out.push(`${i}${i === lineNo ? '>' : ' '} ${lines[i - 1]}`)
+  return out.join('\n')
+}
+
+async function runKnowledgeSearch(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  if (!knowledgeEnabled()) return knowledgeDisabledResult('knowledge_search')
+  const query = typeof a.query === 'string' ? a.query.trim() : ''
+  if (!query) return { content: '请给 query。', summary: '参数无效', isError: true }
+  const topK =
+    typeof a.topK === 'number' && Number.isFinite(a.topK) && a.topK > 0
+      ? Math.min(20, Math.floor(a.topK))
+      : KNOWLEDGE_TOP_K
+  const route = a.route === 'network' ? 'network' : 'local'
+  const root = resolveBriefRoot(ctx.workspaceRoot)
+  const lines: string[] = []
+  const gaps: string[] = []
+
+  /* 路 1：本地（AGENTS.md + notes/ 定点 + 全项目扫描），按 `path:line` 去重 */
+  const docs = await searchProjectDocs(root, query, topK)
+  const local = await searchLocal(root, query, { topK })
+  gaps.push(...docs.gaps, ...local.gaps)
+  const seen = new Set<string>()
+  for (const h of [...docs.hits, ...local.hits]) {
+    const key = `${h.path}:${h.line}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    lines.push(`- ${h.path}:${h.line} — ${h.excerpt}`)
+  }
+
+  /* 路 2：存量（结项 stable / notes/implemented / 记忆）+ items.json */
+  const stock = searchStock(query, { root, personaId: ctx.personaId, topK })
+  gaps.push(...stock.gaps)
+  for (const h of stock.hits) lines.push(`- ${h.pointer} [${h.kind}] ${h.title} — ${h.excerpt}`)
+  const items = searchKnowledge(query, topK)
+  if (items.unreadable) gaps.push(`知识库文件读不出来（${items.unreadable}），未检索 items.json`)
+  for (const h of items.hits) {
+    lines.push(
+      `- ${h.item.id}「${h.item.title}」${h.pendingReview ? '（待复审）' : ''} — ${knowledgeExcerpt(h.item.body)}`
+    )
+  }
+
+  /* 路 3：只有显式 `route: 'network'` 才触网 */
+  if (route === 'network') {
+    const net = await runNetworkResearch({
+      query,
+      queries: [query],
+      maxRounds: DEFAULT_RESEARCH_ROUNDS,
+      signal: ctx.signal,
+      sessionId: ctx.sessionId
+    })
+    gaps.push(...net.gaps)
+    for (const c of net.citations) {
+      lines.push(
+        `- ${c.url}（抓取 ${new Date(c.fetchedAt).toISOString()}）${c.title ? ' ' + c.title : ''}`
+      )
+    }
+  }
+
+  const uniqGaps = [...new Set(gaps)]
+  const gapTail = uniqGaps.length ? `\n\n缺口：\n${uniqGaps.map((g) => `- ${g}`).join('\n')}` : ''
+  if (!lines.length) {
+    return { content: `没有命中。${gapTail}`, summary: '无命中' }
+  }
+  return {
+    content: `命中 ${lines.length} 条：\n${lines.join('\n')}${gapTail}`,
+    summary: `命中 ${lines.length} 条`
+  }
+}
+
+async function runKnowledgeGet(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  if (!knowledgeEnabled()) return knowledgeDisabledResult('knowledge_get')
+  const id = typeof a.id === 'string' ? a.id.trim() : ''
+  const pointer = typeof a.pointer === 'string' ? a.pointer.trim() : ''
+  if (!id && !pointer) {
+    return { content: '请给 id 或 pointer。', summary: '参数无效', isError: true }
+  }
+  if (id) {
+    const item = getKnowledge(id)
+    if (!item) return { content: `知识库里没有条目 ${id}。`, summary: '未找到', isError: true }
+    return { content: formatKnowledgeItem(item), summary: `知识条目 ${item.id}` }
+  }
+  /* pointer：items.json 的来源指针 → 存量（#N / memory:<id> / notes/implemented/...:line）→ 本地 path:line */
+  const item = findKnowledgeByPointer(pointer)
+  if (item) return { content: formatKnowledgeItem(item), summary: `知识条目 ${item.id}` }
+  const root = resolveBriefRoot(ctx.workspaceRoot)
+  const stock = getStockByPointer(pointer, { root, personaId: ctx.personaId })
+  if (stock) {
+    return { content: `${stock.title}（${stock.pointer}，${stock.kind}）\n\n${stock.body}`, summary: '存量知识' }
+  }
+  const local = await readLocalPointer(root, pointer)
+  if (local) return { content: local, summary: '本地文件片段' }
+  return {
+    content:
+      `按指针 ${pointer} 没找到知识（支持 k_ 条目 id、#N 卡号、memory:<id>、` +
+      `notes/implemented/<file>:<line>、项目内 path:line）。`,
+    summary: '未找到',
+    isError: true
+  }
+}
+
+async function runKnowledgeWrite(a: Record<string, unknown>): Promise<ToolResult> {
+  if (!knowledgeEnabled()) return { ...knowledgeDisabledResult('knowledge_write'), isError: true }
+  const title = typeof a.title === 'string' ? a.title.trim() : ''
+  const body = typeof a.body === 'string' ? a.body.trim() : ''
+  const tags = Array.isArray(a.tags) ? a.tags.filter((t): t is string => typeof t === 'string') : []
+  const parsedSource = a.source === undefined ? { kind: 'manual' as const } : parseSourceArg(a.source)
+  if (!parsedSource) {
+    return {
+      content: 'source 不合法：应为 `{ kind, cardId?, seq?, pointer?, memoryId? }`（kind ∈ closeout-stable / notes-implemented / memory / network / manual）。',
+      summary: '参数无效',
+      isError: true
+    }
+  }
+  const source: KnowledgeSourceRef = parsedSource
+  const errs = validateKnowledgeInput({ title, body, tags, source })
+  if (errs.length) {
+    return { content: `知识入库预检未通过：${errs.join('；')}`, summary: '参数无效', isError: true }
+  }
+  const state = readKnowledge()
+  if (state.kind === 'unreadable') {
+    return {
+      content: `知识库文件读不出来（${state.error}），为免覆盖已拒绝写入；请先修复 ~/.deva-plus/knowledge/items.json。`,
+      summary: '知识库不可读',
+      isError: true
+    }
+  }
+  const items = state.items
+  const id = typeof a.id === 'string' ? a.id.trim() : ''
+  const supersedes = typeof a.supersedes === 'string' ? a.supersedes.trim() : ''
+  let itemId: string | undefined
+  let baseVersion: number | undefined
+  let dupOf: { id: string; title: string } | undefined
+  if (id) {
+    const cur = items.find((i) => i.id === id)
+    if (!cur) {
+      return { content: `知识条目 ${id} 不存在，不能更新（要新增请不传 id）。`, summary: '未找到条目', isError: true }
+    }
+    itemId = cur.id
+    baseVersion = cur.version
+  } else {
+    const dup = findKnowledgeDup(title, items)
+    if (dup) dupOf = dup
+  }
+  if (supersedes) {
+    if (itemId) {
+      return {
+        content: '更新已有条目时不能同时用 supersedes 取代另一条（一次只做一件事）。',
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    const old = items.find((i) => i.id === supersedes)
+    if (!old) {
+      return { content: `要取代的知识条目 ${supersedes} 不存在。`, summary: '未找到条目', isError: true }
+    }
+    if (old.supersededBy) {
+      return {
+        content: `「${old.title}」已被 ${old.supersededBy} 取代，不能再取代一次。`,
+        summary: '条目已被取代',
+        isError: true
+      }
+    }
+  }
+  const seed = seedForKnowledge({
+    title,
+    body,
+    tags,
+    source,
+    ...(dupOf ? { dupOf } : {}),
+    ...(baseVersion !== undefined ? { baseVersion } : {}),
+    ...(itemId ? { itemId } : {}),
+    ...(supersedes ? { supersedes } : {})
+  })
+  const dupNote = dupOf
+    ? `\n\n⚠️ 知识库里已有「${dupOf.title}」（${dupOf.id}）看起来是同一件事；确认入库时还会再判一次重，撞上会回「已过期」。`
+    : ''
+  return {
+    content:
+      `已在会话里提议${itemId ? '更新' : '入库'}知识「${title}」。**知识库没有任何变化**：你只提了议，` +
+      `用户点「确认入库」才会写 \`~/.deva-plus/knowledge/items.json\`，点「取消」就什么都不留。${dupNote}`,
+    summary: itemId ? '已提议更新知识' : '已提议知识入库',
+    reqproposal: seed
+  }
+}
+
+/** 这个会话里有没有对同一个 query 取消过联网调研（取消 → 简报 gaps 写「未做网络调研（用户未同意）」）。 */
+function hasDeclinedResearch(sessionId: string | undefined, query: string): boolean {
+  if (!sessionId) return false
+  const props = getSession(sessionId)?.reqproposals
+  if (!props) return false
+  return Object.values(props).some(
+    (e) => e.seed.kind === 'reqresearch' && e.seed.query === query && e.status === 'rejected'
+  )
+}
+
+async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  if (!knowledgeEnabled()) {
+    const brief = blankBrief(
+      typeof a.query === 'string' ? a.query : '',
+      '知识模块已关闭（config.json 的 knowledge.enabled=false），未跑任何检索'
+    )
+    return { content: JSON.stringify(brief, null, 2), summary: '知识模块已关闭' }
+  }
+  const query = typeof a.query === 'string' ? a.query.trim() : ''
+  if (!query) {
+    return { content: '请给 query（这次简报为哪个需求 / 问题出）。', summary: '参数无效', isError: true }
+  }
+  const trivial = a.trivial === true
+  const flagsRaw = a.flags && typeof a.flags === 'object' ? (a.flags as Record<string, unknown>) : null
+  const flags: { newDepOrAlgo?: boolean; needsCompare?: boolean } = {
+    ...(flagsRaw?.newDepOrAlgo === true ? { newDepOrAlgo: true } : {}),
+    ...(flagsRaw?.needsCompare === true || a.needsCompare === true ? { needsCompare: true } : {})
+  }
+  const repeatCount =
+    typeof a.repeatCount === 'number' && Number.isFinite(a.repeatCount)
+      ? Math.max(0, Math.floor(a.repeatCount))
+      : undefined
+  const networkApproved = a.networkApproved === true
+  const root = resolveBriefRoot(ctx.workspaceRoot)
+  const networkDeclined = !networkApproved && hasDeclinedResearch(ctx.sessionId, query)
+  const res = await buildBrief({
+    query,
+    root,
+    personaId: ctx.personaId,
+    trivial,
+    ...(Object.keys(flags).length ? { flags } : {}),
+    ...(repeatCount !== undefined ? { repeatCount } : {}),
+    networkApproved,
+    networkDeclined,
+    signal: ctx.signal,
+    sessionId: ctx.sessionId
+  })
+  /* `usage.hits` 在简报结束时合并写一次（不每条命中写一次盘）；档 0 没检索 → hitIds 为空 */
+  if (res.hitIds.length) recordKnowledgeHits(res.hitIds)
+  const sessionId = ctx.sessionId ?? ''
+  /*
+   * 生成器自己搜到的引用（`reuse[].ref` / `citations[].url` / `compare.baseline[].ref`）也登记进溯源表：
+   * 它们不是模型调 read_file 读的，但不登记的话校验器会把生成器自己的产出全判成「编造引用」。
+   */
+  noteBriefRefs(sessionId, [...briefRefsOf(res.brief)], root)
+  const fillback = hasBriefFillback(a)
+
+  /* 第一次（生成）或档 2 还没拿到联网同意：原样返回生成器简报，等模型回填后再调一次。 */
+  if (!fillback || res.researchSeed) {
+    const saved = saveBrief(sessionId, res.brief)
+    const seed = res.researchSeed ? seedForResearch(res.researchSeed) : null
+    const head = res.researchSeed
+      ? `档 ${res.tier}：本地已查完，未触网。**已出联网调研确认卡**（不阻塞）：用户点「同意联网」后，` +
+        `下一轮再调用 knowledge_brief（query 相同，networkApproved: true）跑网络检索；点「取消」就按本简报的 gaps 走。\n`
+      : `档 ${res.tier} 简报${saved ? `（已落盘：${saved}）` : ''}：\n`
+    const hint = fillback
+      ? ''
+      : `\n\n下一步：按上面简报与 gaps 回填 rejected / selfBuild / outOfScope / acceptance / terms` +
+        (res.brief.compare ? ' 与 compare: { current, add }' : '') +
+        ` 后再调一次 knowledge_brief（query 相同），校验通过后本轮才能写文件。`
+    return {
+      content: `${head}${JSON.stringify(res.brief, null, 2)}${hint}`,
+      summary: res.researchSeed ? `档 ${res.tier} 简报（待确认联网）` : `档 ${res.tier} 简报`,
+      ...(seed ? { reqproposal: seed } : {})
+    }
+  }
+
+  /* 第二次（回填）：合进简报 → 校验 → 不通过不落盘、不标通过；通过才落盘并标本轮通过。 */
+  const brief = mergeBriefFillback(res.brief, a)
+  const uiTask = brief.compare !== undefined || pathsTouchUi(brief.reuse.map((r) => r.ref ?? '').filter(Boolean))
+  const askedThisTurn = ctx.turnId ? wasAsked(sessionId, ctx.turnId) : false
+  const check = validateBrief(brief, getProvenance(sessionId), { uiTask, askedThisTurn, root })
+  if (!check.ok) {
+    return {
+      content:
+        `上下文简报校验未通过（未落盘、本轮不算通过）：\n${formatBriefIssues(check.issues)}\n\n` +
+        `补齐后带上同样字段再调一次 knowledge_brief（query 相同）。`,
+      summary: '简报校验未通过',
+      isError: true
+    }
+  }
+  noteBriefRefs(sessionId, [...briefRefsOf(brief)], root)
+  const saved = saveBrief(sessionId, brief)
+  if (ctx.turnId) noteBriefValidated(sessionId, ctx.turnId, brief)
+  return {
+    content:
+      `上下文简报已通过校验${saved ? `（已落盘：${saved}）` : ''}：本轮随后的 write_file / edit_file 已放行` +
+      (ctx.turnId ? '' : '（当前上下文没有 turnId，写前拦截不会认这次通过）') +
+      `。\n${JSON.stringify(brief, null, 2)}`,
+    summary: '简报已通过校验'
+  }
+}
+
+/** 简报里的引用（reuse / citations / compare.baseline）→ 溯源登记的形状。 */
+function briefRefsOf(brief: ResearchBrief): Array<{ ref?: string; fetchedAt?: number }> {
+  return [
+    ...(Array.isArray(brief.reuse) ? brief.reuse.map((r) => ({ ref: r?.ref })) : []),
+    ...(Array.isArray(brief.citations) ? brief.citations.map((c: BriefCitation) => ({ ref: c?.url, fetchedAt: c?.fetchedAt })) : []),
+    ...(brief.compare && Array.isArray(brief.compare.baseline)
+      ? brief.compare.baseline.map((r) => ({ ref: r?.ref }))
+      : [])
+  ]
+}
+
+/** 回填参数是否给了（任一存在即走「回填 + 校验」这一步）。 */
+function hasBriefFillback(a: Record<string, unknown>): boolean {
+  return ['rejected', 'selfBuild', 'outOfScope', 'acceptance', 'terms', 'compare', 'extraReuse'].some(
+    (k) => a[k] !== undefined
+  )
+}
+
+function strListOf(v: unknown): string[] {
+  if (!Array.isArray(v)) return []
+  return v.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((x) => x.length > 0)
+}
+
+function normalizeTerms(v: unknown): BriefTerm[] {
+  if (!Array.isArray(v)) return []
+  const out: BriefTerm[] = []
+  for (const raw of v) {
+    if (typeof raw === 'string') {
+      const term = raw.trim()
+      if (term) out.push({ term })
+      continue
+    }
+    if (raw && typeof raw === 'object') {
+      const o = raw as Record<string, unknown>
+      const term = typeof o.term === 'string' ? o.term.trim() : ''
+      if (!term) continue
+      const source = typeof o.source === 'string' ? o.source.trim() : ''
+      out.push({
+        term,
+        ...(source ? { source } : {}),
+        ...(o.coined === true ? { coined: true } : {})
+      })
+    }
+  }
+  return out
+}
+
+function normalizeCompareAdd(v: unknown): BriefCompareAdd[] {
+  if (!Array.isArray(v)) return []
+  const out: BriefCompareAdd[] = []
+  for (const raw of v) {
+    if (typeof raw === 'string') {
+      /* 纯字符串没标 inBaseline：保守按「基线里没有」算（须用户确认），别让模型靠省略字段绕过确认。 */
+      const text = raw.trim()
+      if (text) out.push({ text, inBaseline: false })
+      continue
+    }
+    if (raw && typeof raw === 'object') {
+      const o = raw as Record<string, unknown>
+      const text = typeof o.text === 'string' ? o.text.trim() : ''
+      if (!text) continue
+      out.push({
+        text,
+        inBaseline: o.inBaseline === true,
+        ...(o.confirmed === true ? { confirmed: true } : {})
+      })
+    }
+  }
+  return out
+}
+
+function normalizeExtraReuse(v: unknown): BriefReuseItem[] {
+  if (!Array.isArray(v)) return []
+  const out: BriefReuseItem[] = []
+  for (const raw of v) {
+    if (!raw || typeof raw !== 'object') continue
+    const o = raw as Record<string, unknown>
+    const text = typeof o.text === 'string' ? o.text.trim() : ''
+    const ref = typeof o.ref === 'string' ? o.ref.trim() : ''
+    if (!text || !ref) continue
+    const kind = o.kind === 'repo' || o.kind === 'baseline' || o.kind === 'standard' || o.kind === 'library' ? o.kind : undefined
+    out.push({ text, ref, ...(kind ? { kind } : {}) })
+  }
+  return out
+}
+
+/** 把模型的回填字段并进生成器简报（`reuse` 只追加 `extraReuse`，生成器给的不让模型改）。 */
+function mergeBriefFillback(brief: ResearchBrief, a: Record<string, unknown>): ResearchBrief {
+  const out: ResearchBrief = { ...brief }
+  if (a.rejected !== undefined) out.rejected = strListOf(a.rejected)
+  if (a.selfBuild !== undefined) out.selfBuild = typeof a.selfBuild === 'string' ? a.selfBuild.trim() : ''
+  if (a.outOfScope !== undefined) out.outOfScope = strListOf(a.outOfScope)
+  if (a.acceptance !== undefined) out.acceptance = strListOf(a.acceptance)
+  if (a.terms !== undefined) out.terms = normalizeTerms(a.terms)
+  if (a.extraReuse !== undefined) {
+    const extra = normalizeExtraReuse(a.extraReuse).filter((x) => !out.reuse.some((r) => r.ref === x.ref))
+    out.reuse = [...out.reuse, ...extra]
+  }
+  if (a.compare !== undefined) {
+    const c = (a.compare && typeof a.compare === 'object' ? a.compare : {}) as Record<string, unknown>
+    out.compare = {
+      baseline: out.compare?.baseline ?? [],
+      current: strListOf(c.current),
+      add: normalizeCompareAdd(c.add)
+    }
+  }
+  return out
 }
 
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
@@ -5708,7 +6423,13 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_assign_child: async (a, ctx) => runBoardAssignChild(a, ctx),
   board_set_test_command: async (a, ctx) => runBoardSetTestCommand(a, ctx),
   board_create_project: async (a) => runBoardCreateProject(a),
-  board_move_card: async (a) => runBoardMoveCard(a)
+  board_move_card: async (a) => runBoardMoveCard(a),
+
+  /* ══════════════════════ 知识模块工具（#106） ══════════════════════ */
+  knowledge_search: async (a, ctx) => runKnowledgeSearch(a, ctx),
+  knowledge_get: async (a, ctx) => runKnowledgeGet(a, ctx),
+  knowledge_write: async (a) => runKnowledgeWrite(a),
+  knowledge_brief: async (a, ctx) => runKnowledgeBrief(a, ctx)
 }
 
 export async function executeTool(

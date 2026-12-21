@@ -23,10 +23,11 @@
  * 所以不会出现「AI 说要建但没说走哪条路」这种漂移。
  */
 import { BOARD_COLUMN_LABEL, BOARD_COLUMN_ORDER, type BoardColumn } from '../../shared/board-protocol'
-import type { ReqProposalEntry, ReqProposalSeed } from '../../shared/chat-protocol'
+import type { KnowledgeSourceRef, ReqProposalEntry, ReqProposalSeed } from '../../shared/chat-protocol'
 import type { StoredSession } from './chat-store'
 import { getCard } from './board'
 import { evaluateAdvance, evaluateAdvanceTargets } from './board-gates'
+import { gateOpts } from './quality-guard'
 
 /**
  * 质量门：**目标列是这三处才要人确认**（方案 §7-N5 的口径）。
@@ -164,6 +165,61 @@ export function seedForCloseout(
 }
 
 /**
+ * `knowledge_write` → H 卡（知识入库确认，#106）。
+ *
+ * 与看板那几张不同：知识库不是板上的卡，种子直接带**全部入库内容**（标题 / 正文 / 标签 / 来源），
+ * 流式铸卡与重开重建都读这一份（同 `reqdecision` 的结论进种子）。`knowledge_write` 只做预检
+ * 并调这里，**不写盘**——真正写 `items.json` 在 `req-resolve.ts` 的 `resolveKnowledge`。
+ *
+ * 可选键缺省就不出现：`dupOf`（提议时判重命中）、`baseVersion` + `itemId`（更新已有条目时的
+ * 目标与乐观锁版本）、`supersedes`（取代旧条目）。
+ */
+export function seedForKnowledge(input: {
+  title: string
+  body: string
+  tags: string[]
+  source: KnowledgeSourceRef
+  dupOf?: { id: string; title: string }
+  baseVersion?: number
+  itemId?: string
+  supersedes?: string
+}): ReqProposalSeed {
+  return {
+    kind: 'reqknowledge',
+    title: input.title,
+    body: input.body,
+    tags: input.tags,
+    source: input.source,
+    ...(input.dupOf ? { dupOf: input.dupOf } : {}),
+    ...(input.baseVersion !== undefined ? { baseVersion: input.baseVersion } : {}),
+    ...(input.itemId ? { itemId: input.itemId } : {}),
+    ...(input.supersedes ? { supersedes: input.supersedes } : {})
+  }
+}
+
+/**
+ * `knowledge_brief` 档 2 → I 卡（联网调研确认，#106）。
+ * 不触网、不写盘；用户点「同意联网」后由回灌机制把结果写回那条 `tool_result`，AI 下一轮带
+ * `networkApproved: true` 再调一次 `knowledge_brief`。
+ */
+export function seedForResearch(input: {
+  query: string
+  found: string
+  gaps: string[]
+  queries: string[]
+  maxRounds: number
+}): ReqProposalSeed {
+  return {
+    kind: 'reqresearch',
+    query: input.query,
+    found: input.found,
+    gaps: input.gaps,
+    queries: input.queries,
+    maxRounds: input.maxRounds
+  }
+}
+
+/**
  * `board_propose_create` → B 卡（建卡确认）。**M2 新增**。
  *
  * 与另外三种不同：板上**没有这张卡**，所以卡号 / 标题推不出来，种子只存「确认时才需要、
@@ -260,8 +316,8 @@ export function fillAdvanceSeed(seed: ReqProposalSeed, cardId: string): ReqPropo
    * 正是用户报的「卡先出文字、过一会控件才长出来」那类中间态。
    */
   if (!c) return { ...seed, gates: [], targets: [] }
-  const check = evaluateAdvance(c, seed.to)
-  const { targets } = evaluateAdvanceTargets(c)
+  const check = evaluateAdvance(c, seed.to, gateOpts())
+  const { targets } = evaluateAdvanceTargets(c, gateOpts())
   return {
     ...seed,
     cardId: c.id,

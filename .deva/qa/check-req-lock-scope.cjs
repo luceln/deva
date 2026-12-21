@@ -373,7 +373,7 @@ console.log('\n静态结构')
    * 再按圆括号配平到收口。这样既不用长度窗口，也不会跨到隔壁 handler。
    */
   const handler = callArgsAt(chat, "'chat:resolve-req'")
-  const passesThrough = !!handler && /resolveReq\(sessionId, toolUseId, decision, payload\)/.test(handler)
+  const passesThrough = !!handler && /resolveReq(?:WithTestGate)?\(sessionId, toolUseId, decision, payload\)/.test(handler)
   const locksHere = !!handler && /historyLocked\s*\(/.test(handler)
   assert(
     'S3 IPC 入口仍把检查交给 resolveReq（不在这里另加宽锁）',
