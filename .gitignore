@@ -40,6 +40,10 @@ Thumbs.db
 # UI 走查产物（截图 + 执行脚本 + 报告，单轮几 MB），一次性交付物，与代码无关
 walkthrough/
 
+# Playwright 运行产物（视觉基线截图在 apps/desktop/e2e/__screenshots__ 入库）
+apps/desktop/test-results/
+apps/desktop/playwright-report/
+
 # Env / secrets
 .env
 .env.*

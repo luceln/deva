@@ -1,0 +1,370 @@
+import { b64uEncode } from '../../shared/remote-crypto'
+import type { WebMessage, WebModel, WebPersona, WebSession } from '../../shared/remote-web'
+import type { Auth, Link, LinkEvents } from '../../mobile/link'
+import { t } from '../strings'
+import { evaluateGate } from '../../shared/board-gates'
+import type { AppMock } from '../fork/App'
+import type {
+  PlusBoardAct,
+  PlusBoardData,
+  PlusModelSettingsData,
+  PlusModelSource,
+  PlusReqAct,
+  PlusRequest,
+  PlusRuntime,
+  PlusSource
+} from '../plus-types'
+import { colLabel, nextColumn, type MobileColumn } from '../features/board/board-model'
+import { createMockBoardAct } from './board-act'
+import { createMockModelAct, MODEL_SETTINGS } from './models'
+import { BOARD, INLINE_REQUEST, MAIN_SID, MEMBERS, MESSAGES, PERSONAS, REQUESTS, SESSIONS, initialRuntime } from './data'
+import { MockLink, type MockLinkHost } from './link'
+
+const noopToast = (): void => undefined
+
+/**
+ * mock 后端：真实 `App` 的数据源。
+ *
+ * - 会话 / 历史 / 交互卡走 `MockLink`，帧格式与电脑端下发一致；
+ * - 看板 / 停靠区请求 / 成员 / 模型设置走 `PlusSource`，经 `useSyncExternalStore` 注入 `App`；
+ * - 只存在于 `?mock=1` 的 DEV 预览，刷新后恢复初始数据。
+ */
+export class MockBackend implements AppMock, MockLinkHost {
+  readonly deskId = 'mock-desk'
+  readonly computer = t('mockComputerName')
+  readonly desks = [
+    {
+      deskId: this.deskId,
+      computer: this.computer,
+      device: 'mock-device',
+      key: b64uEncode(new Uint8Array(32)),
+      name: 'mock-phone',
+      addedAt: Date.now() - 86_400_000,
+      lastUsed: Date.now()
+    }
+  ]
+
+  private sessionsState: WebSession[]
+  private histories = new Map<string, WebMessage[]>()
+  private boardState: PlusBoardData = BOARD
+  private requestsState: PlusRequest[] = [...REQUESTS, INLINE_REQUEST]
+  private runtimeState: Map<string, PlusRuntime> = initialRuntime()
+  private modelData: PlusModelSettingsData = MODEL_SETTINGS
+  private modelSettings: PlusModelSource
+  private listeners = new Set<() => void>()
+  private snapshot: { plus: PlusSource }
+  private toast: (text: string, ok?: boolean) => void = noopToast
+  private seq = 0
+
+  private act: PlusBoardAct
+  reqAct: PlusReqAct
+
+  constructor() {
+    this.sessionsState = SESSIONS.map((s) => ({ ...s }))
+    for (const [sid, list] of Object.entries(MESSAGES)) this.histories.set(sid, list.map((m) => ({ ...m })))
+    this.act = createMockBoardAct({
+      getBoard: () => this.boardState,
+      setBoard: (fn) => this.setBoard(fn)
+    })
+    this.modelSettings = createMockModelAct({
+      get: () => this.modelData,
+      set: (next) => {
+        this.modelData = next
+        this.notify()
+      }
+    })
+    this.reqAct = async (item, choice, payload) => this.handleReq(item, choice, payload)
+    this.snapshot = { plus: this.buildPlus() }
+  }
+
+  // ── AppMock ──
+  createLink = (_deskId: string, _auth: Auth, ev: LinkEvents, deviceName: string): Link =>
+    new MockLink(this, ev, deviceName) as unknown as Link
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  getPlus = (): PlusSource => this.snapshot.plus
+
+  setToast = (toast: (text: string, ok?: boolean) => void): void => {
+    this.toast = toast
+  }
+
+  // ── MockLinkHost ──
+  sessions(): WebSession[] {
+    return this.sessionsState.map((s) => ({ ...s }))
+  }
+
+  session(sid: string): WebSession | undefined {
+    return this.sessionsState.find((s) => s.id === sid)
+  }
+
+  history(sid: string): WebMessage[] {
+    let list = this.histories.get(sid)
+    if (!list) {
+      list = [{ id: '1', role: 'assistant', parts: [{ k: 'text', text: t('mockEmptyHistory') }] }]
+      this.histories.set(sid, list)
+    }
+    return list.map((m) => ({ ...m }))
+  }
+
+  appendUser(sid: string, text: string, files?: string[]): { at: string; message: WebMessage } {
+    const list = [...(this.histories.get(sid) ?? [])]
+    const id = String(Math.max(0, ...list.map((m) => Number(m.id) || 0)) + 1)
+    const message: WebMessage = {
+      id,
+      role: 'user',
+      text,
+      ...(files?.length ? { attachments: files.map((ref) => ({ name: ref, kind: 'file' as const, ref })) } : {})
+    }
+    list.push(message)
+    this.histories.set(sid, list)
+    this.patchSession(sid, {
+      preview: text.trim() || t('mockAttachmentPreview'),
+      previewRole: 'user',
+      updatedAt: Date.now()
+    })
+    return { at: id, message }
+  }
+
+  appendAssistant(sid: string, text: string): { at: string; message: WebMessage } {
+    const list = [...(this.histories.get(sid) ?? [])]
+    const id = String(Math.max(0, ...list.map((m) => Number(m.id) || 0)) + 1)
+    const message: WebMessage = { id, role: 'assistant', parts: [{ k: 'text', text }] }
+    list.push(message)
+    this.histories.set(sid, list)
+    this.patchSession(sid, {
+      preview: text,
+      previewRole: 'assistant',
+      updatedAt: Date.now(),
+      busy: false,
+      status: undefined,
+      since: undefined
+    })
+    return { at: id, message }
+  }
+
+  setBusy(sid: string, busy: boolean, status?: string): void {
+    this.patchSession(sid, { busy, ...(busy ? { status, since: Date.now() } : { status: undefined, since: undefined }) })
+    const cur = this.runtimeState.get(sid)
+    const next = new Map(this.runtimeState)
+    next.set(sid, { ...(cur ?? {}), busy, ...(busy ? { task: status } : { waiting: cur?.waiting ?? false }) })
+    this.runtimeState = next
+    this.notify()
+  }
+
+  archive(sid: string, archived: boolean): void {
+    this.patchSession(sid, { archived: archived || undefined })
+  }
+
+  remove(sid: string): void {
+    this.sessionsState = this.sessionsState.filter((s) => s.id !== sid)
+  }
+
+  setModel(sid: string, ref: string): void {
+    const [providerId, ...rest] = ref.split(':')
+    const modelId = rest.join(':')
+    const provider = this.modelData.providers.find((p) => p.id === providerId)
+    const model = provider?.models.find((m) => m.id === modelId)
+    this.patchSession(sid, { model: ref, modelName: model?.name ?? modelId })
+  }
+
+  addSession(session: WebSession): void {
+    this.sessionsState = [...this.sessionsState, session]
+  }
+
+  models(): WebModel[] {
+    return this.modelData.providers.flatMap((p) =>
+      p.models
+        .filter((m) => m.enabled)
+        .map((m) => ({ ref: `${p.id}:${m.id}`, name: m.name, provider: p.name }))
+    )
+  }
+
+  personas(): WebPersona[] {
+    return PERSONAS
+  }
+
+  // ── 内部状态 ──
+  private patchSession(sid: string, patch: Partial<WebSession>): void {
+    this.sessionsState = this.sessionsState.map((s) => (s.id === sid ? { ...s, ...patch } : s))
+  }
+
+  private setBoard(fn: (cur: PlusBoardData) => PlusBoardData): void {
+    const next = fn(this.boardState)
+    if (next === this.boardState) return
+    this.boardState = next
+    this.notify()
+  }
+
+  private removeRequest(id: string): void {
+    this.requestsState = this.requestsState.filter((x) => x.block.id !== id)
+    this.notify()
+  }
+
+  private fail(message: string): { ok: false; message: string } {
+    this.toast(message, false)
+    return { ok: false, message }
+  }
+
+  private async handleReq(item: PlusRequest, choice: string, payload?: { replace?: boolean; rejectReason?: string; groups?: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] } }): Promise<{ ok: boolean; message?: string }> {
+    const b = item.block
+    if (b.kind === 'reqcloseout') {
+      if (choice === 'reject') {
+        this.removeRequest(b.id)
+        this.toast(t('boardCloseoutCanceled'))
+        return { ok: true }
+      }
+      if (choice !== 'accept') return { ok: true }
+      const c = this.boardState.cards.find((x) => x.id === b.cardId)
+      if (!c) return this.fail(t('boardCorrectionUnknownCard'))
+      this.act.closeout(c.id, payload?.groups ?? b.groups)
+      this.removeRequest(b.id)
+      this.toast(t('boardCloseoutDone'))
+      return { ok: true }
+    }
+    if (b.kind === 'reqadvance') {
+      if (choice !== 'accept') {
+        this.removeRequest(b.id)
+        return { ok: true }
+      }
+      const c = this.boardState.cards.find((x) => x.id === b.cardId)
+      if (!c) return this.fail(t('boardCorrectionUnknownCard'))
+      const known = (v: string): v is MobileColumn => v === 'clarified' || v === 'planned' || v === 'building'
+      const to: MobileColumn | null = known(b.to) ? b.to : nextColumn(c.column)
+      if (!to) return this.fail(t('reqErrUnknown'))
+      const gate = evaluateGate(c, to)
+      if (!gate.ok) return this.fail(gate.missing.join('；'))
+      this.act.setColumn(c.id, to)
+      this.removeRequest(b.id)
+      this.toast(t('boardAdvanceTo', { col: colLabel(to) }))
+      return { ok: true }
+    }
+    if (b.kind === 'reqdecision') {
+      const c = this.boardState.cards.find((x) => (x.decisions ?? []).some((d) => d.id === b.id))
+      if (!c) return this.fail(t('boardCorrectionUnknownCard'))
+      if (choice === 'accept') this.act.decisionSetStatus(c.id, b.id, 'confirmed', undefined, payload?.replace)
+      else if (choice === 'reject') {
+        this.act.decisionSetStatus(c.id, b.id, 'rejected')
+        if (payload?.rejectReason) this.act.decisionSetRejectReason(c.id, b.id, payload.rejectReason)
+      } else return { ok: true }
+      this.removeRequest(b.id)
+      return { ok: true }
+    }
+    if (b.kind === 'reqdraft') {
+      if (choice === 'accept') {
+        const c = this.boardState.cards.find((x) => x.seq === b.seq)
+        if (!c) return this.fail(t('boardCorrectionUnknownCard'))
+        this.act.confirmDraft(c.id)
+        this.act.claim(c.id, item.sid, b.sessionTitle)
+      }
+      this.removeRequest(b.id)
+      return { ok: true }
+    }
+    if (b.kind === 'reqcard') {
+      if (choice === 'accept') {
+        const out = await this.act.create({ title: b.title, kind: b.cardKind, cardType: 'item', draft: false, owner: '' })
+        if (out.cardId) await this.act.claim(out.cardId, item.sid, b.sessionTitle)
+      }
+      this.removeRequest(b.id)
+      return { ok: true }
+    }
+    if (b.kind === 'reqcorrection') {
+      if (choice === 'reject') {
+        this.removeRequest(b.id)
+        this.toast(t('boardCorrectionDismissed'))
+        return { ok: true }
+      }
+      if (choice !== 'accept') return { ok: true }
+      const src = b.source ? this.boardState.cards.find((x) => x.id === b.source!.id) : undefined
+      const dst = b.target ? this.boardState.cards.find((x) => x.id === b.target!.id) : undefined
+      if (!src || !dst) return this.fail(t('boardCorrectionConfirmFailed'))
+      const moving = b.records.map((r) => r.refId).filter((x): x is string => !!x)
+      const moved = src.comments.filter((c) => moving.includes(c.id))
+      if (moved.length !== b.total) return this.fail(t('boardCorrectionConfirmFailed'))
+      for (const m of moved) {
+        this.act.commentDelete(src.id, m.id)
+        this.act.commentAdd(dst.id, m.body, { blocking: false })
+      }
+      const done = t('boardCorrectionDone', { n: b.total, from: String(b.source!.seq), to: String(b.target!.seq) })
+      this.act.commentAdd(dst.id, done, { blocking: false })
+      this.removeRequest(b.id)
+      this.toast(done)
+      return { ok: true }
+    }
+    return { ok: true }
+  }
+
+  private closeoutLaunch = (id: string): boolean => {
+    const c = this.boardState.cards.find((x) => x.id === id)
+    if (!c) return false
+    const rid = `rg_${id}_${++this.seq}`
+    this.requestsState = [
+      ...this.requestsState,
+      {
+        sid: MAIN_SID,
+        block: {
+          kind: 'reqcloseout',
+          id: rid,
+          cardId: c.id,
+          seq: c.seq,
+          title: c.title,
+          groups: { stable1: [], stable2: [], improve1: [], improve2: [] }
+        }
+      }
+    ]
+    this.notify()
+    const stable1 = c.comments
+      .filter((x) => !x.parentId)
+      .slice(-2)
+      .map((x) => x.body)
+    const improve2 = (c.decisions ?? []).filter((d) => d.status === 'rejected').map((d) => `避免：${d.conclusion}`)
+    window.setTimeout(() => {
+      this.requestsState = this.requestsState.map((x) =>
+        x.block.id === rid && x.block.kind === 'reqcloseout'
+          ? {
+              ...x,
+              block: {
+                ...x.block,
+                groups: {
+                  stable1: stable1.length ? stable1 : ['（mock 候选）这次定下来的事实'],
+                  stable2: ['（mock 候选）值得沉淀的做法'],
+                  improve1: ['（mock 候选）下次该照做的有效经验'],
+                  improve2: improve2.length ? improve2 : ['（mock 候选）下次该避免的弯路']
+                }
+              }
+            }
+          : x
+      )
+      this.notify()
+    }, 1200)
+    return true
+  }
+
+  private buildPlus(): PlusSource {
+    return {
+      board: this.boardState,
+      act: this.act,
+      requests: this.requestsState,
+      reqAct: this.reqAct,
+      members: MEMBERS,
+      runtime: this.runtimeState,
+      mainSid: MAIN_SID,
+      mainTitle: t('mockMainTitle'),
+      closeoutLaunch: this.closeoutLaunch,
+      modelSettings: this.modelSettings
+    }
+  }
+
+  private notify(): void {
+    this.snapshot = { plus: this.buildPlus() }
+    for (const l of [...this.listeners]) l()
+  }
+}
+
+/** 开发预览入口调用：只在 `?mock=1` 且 DEV 下创建。 */
+export function createMockBackend(): AppMock {
+  return new MockBackend()
+}

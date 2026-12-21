@@ -38,23 +38,14 @@ import { useState } from 'react'
 import { Ban, Undo2, Trash2 } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
+import { featureProgress } from './board-shared'
 import { useImeComposing } from './use-ime-composing'
 import type { BoardFeaturePoint, BoardFeatureWriteAction } from './board-api'
 
 /** 写一条的结果由上层转成布尔：`false` 时本组件把失败提示挂出来（文案由上层 toast 同口径给）。 */
 export type FeatureWrite = (action: BoardFeatureWriteAction) => Promise<boolean>
 
-/**
- * 进度：`(done + dropped) / total`；`null` = 一条都没有（标题旁不显示 `0/0`）。
- *
- * 与主进程 `board-features.ts` 的 `featureProgress` **同一算法**。没有直接 import 它：
- * 那是 `main/` 的模块，渲染层不能跨进程 import 主进程代码。
- */
-function progressOf(features: readonly BoardFeaturePoint[]): { settled: number; total: number } | null {
-  if (!features.length) return null
-  const settled = features.filter((f) => f.status === 'done' || f.status === 'dropped').length
-  return { settled, total: features.length }
-}
+/** 功能点进度走 `shared/board-shared-logic.ts` 的 `featureProgress`（与手机端、主进程同一算法 `(done+dropped)/total`）。 */
 
 export function BoardCardFeatures({
   features,
@@ -80,7 +71,7 @@ export function BoardCardFeatures({
   const [adding, setAdding] = useState('')
   const [busy, setBusy] = useState(false)
 
-  const progress = progressOf(features)
+  const progress = featureProgress(features)
 
   /**
    * 统一发一次写。

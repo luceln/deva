@@ -169,7 +169,13 @@ async function runChild(name) {
     assert('① 迁移：勾选态映射成 done/todo', c1?.features?.[0]?.status === 'done' && c1?.features?.[1]?.status === 'todo', JSON.stringify(c1?.features?.map((f) => f.status)))
     assert('① 迁移：id 是 fp_ 前缀且互不相同', (c1?.features ?? []).every((f) => /^fp_/.test(f.id)) && new Set((c1?.features ?? []).map((f) => f.id)).size === 3)
     assert('① 迁移：描述里那 3 行没了', !/- \[[ xX]\]/.test(c1?.description ?? ''), JSON.stringify(c1?.description))
-    assert('① 迁移：原文件备份存在（新增一份）', backups().length === n + 1, backups().join(','))
+    /*
+     * 迁移会新增两份 `.bak-`：#29 迁移自己的那份 + #85 落盘前备份那份（`persist()` 写前备份）。
+     * 所以这里不再钉「恰好 +1」，改钉「新增的备份里有一份留着迁移前的 `- [ ]` 原文」。
+     */
+    const added = backups().slice(n)
+    const keptOriginal = added.some((f) => fs.readFileSync(path.join(home, f), 'utf8').includes('- [ ]'))
+    assert('① 迁移：原文件备份存在（新增备份含迁移前的 - [ ] 原文）', added.length >= 1 && keptOriginal, `${n} → ${backups().length}`)
     assert('⑥ 迁完描述为空 → description 消失', c2 && !('description' in c2), JSON.stringify(c2?.description))
     assert('⑥ 围栏代码块里的 - [ ] 不迁', (c3?.features?.length ?? 0) === 0 && (c3?.description ?? '').includes('- [ ]'), String(c3?.features?.length))
     assert('⑥ features 有值 + 描述又有 - [ ] → 不再迁', (c4?.features?.length ?? 0) === 1 && (c4?.description ?? '').includes('- [ ]'), String(c4?.features?.length))
