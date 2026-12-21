@@ -34,6 +34,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -329,9 +330,9 @@ async function build() {
 /* ── 静态：协议帧与 adapter 接线 ────────────────────────────────────────────── */
 
 function statics() {
-  const rw = fs.readFileSync(path.join(SRC, 'shared', 'remote-web-plus.ts'), 'utf8')
-  const ad = fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8')
-  const ba = fs.readFileSync(path.join(WEB, 'board-act.ts'), 'utf8')
+  const rw = stripComments(fs.readFileSync(path.join(SRC, 'shared', 'remote-web-plus.ts'), 'utf8'))
+  const ad = stripComments(fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8'))
+  const ba = stripComments(fs.readFileSync(path.join(WEB, 'board-act.ts'), 'utf8'))
   yes('A1 remote-web-plus 有 plus_act 请求帧', /\|\s*\{\s*t:\s*'plus_act';\s*rid:\s*string;\s*act:\s*PlusActRequest\s*\}/.test(rw))
   yes('A2 remote-web-plus 有 plus_act_result 结果帧', /\|\s*\{\s*t:\s*'plus_act_result';\s*rid:\s*string;\s*result:\s*PlusActResult\s*\}/.test(rw))
   yes('A3 remote-web-plus 导出 PlusActRequest 与 PlusActResult', /export type PlusActRequest =/.test(rw) && /export type PlusActResult =/.test(rw))

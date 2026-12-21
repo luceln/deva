@@ -404,7 +404,7 @@ async function runScenario(scen) {
     const q4 = flush()
     assert('I7b 文案按落盘值写成「记录型」', q4.length === 1 && /记录型/.test(q4[0].body) && !/待处理/.test(q4[0].body), (q4[0]?.body ?? '').replace(/\n/g, '⏎'))
 
-    const preload = fs.readFileSync(path.join(SRC, 'preload', 'index.ts'), 'utf8')
+    const preload = stripComments(fs.readFileSync(path.join(SRC, 'preload', 'index.ts'), 'utf8'))
     assert(
       'I6 preload 暴露 setCommentBlocking 并 invoke 同一通道',
       /setCommentBlocking:\s*\(/.test(preload) && /'taskboard:set-comment-blocking'/.test(preload),
@@ -483,7 +483,7 @@ async function runScenario(scen) {
     M.queue.enqueueBoardComment(c, oldAi)
     eq('Q7 老数据 AI 一级评论不入队', size().comments, 2)
 
-    const digestSrc = fs.readFileSync(path.join(SVC, 'board-comments-queue.ts'), 'utf8')
+    const digestSrc = stripComments(fs.readFileSync(path.join(SVC, 'board-comments-queue.ts'), 'utf8'))
     assert('Q8 摘要文案改成「待处理（blocking）的一级评论」', /待处理（blocking）的一级评论/.test(digestSrc), 'digest')
     assert('Q8b 文案不再写「未解决的评论…请逐条处理」', !/条未解决的评论/.test(digestSrc), 'digest')
 

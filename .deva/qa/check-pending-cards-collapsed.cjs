@@ -21,6 +21,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const esbuild = require('esbuild')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.join(QA, '..', '..')
@@ -539,9 +540,9 @@ async function main() {
 
     /* ── ④ selecting 态不出停靠区（源码口径）── */
     console.log('\n--- 4. selecting 多选态不出现停靠区 ---')
-    const src = fs.readFileSync(CONVERSATION, 'utf8')
+    const src = stripComments(fs.readFileSync(CONVERSATION, 'utf8'))
     chk(
-      /pendingDock=\{\s*\/\*[\s\S]*?\*\/\s*selecting \? null : \(/.test(src),
+      /pendingDock=\{\s*selecting \? null : \(/.test(src),
       'Conversation：pendingDock 在 selecting 时为 null（不渲染停靠区）'
     )
     chk(
@@ -554,7 +555,7 @@ async function main() {
       /floatingCardIds\(batchGroups, pendingAdvances, pendingDrafts, pendingCloseouts, pendingSingles\)/.test(src),
       'Conversation：floatingCardIds 把结项卡与单条决策一起并入原位隐藏集合'
     )
-    const batchSrc = fs.readFileSync(BATCH, 'utf8')
+    const batchSrc = stripComments(fs.readFileSync(BATCH, 'utf8'))
     chk(
       /const \[open, setOpen\] = useState\(decisions\.length <= BATCH_OPEN_MAX\)/.test(batchSrc) &&
         /const BATCH_OPEN_MAX = 5/.test(batchSrc),

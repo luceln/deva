@@ -20,6 +20,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -139,7 +140,7 @@ async function main() {
   yes('④ strict：每段 ≥ 20 字 → 过', M.validatePlanSections(long, { minChars: 20 }).missing.length === 0, JSON.stringify(M.validatePlanSections(long, { minChars: 20 }).missing))
 
   /* 5. agent-loop 的 exit_plan 处理顺序 */
-  const loopSrc = fs.readFileSync(path.join(SVC, 'agent-loop.ts'), 'utf8')
+  const loopSrc = stripComments(fs.readFileSync(path.join(SVC, 'agent-loop.ts'), 'utf8'))
   const iExit = loopSrc.indexOf('exit_plan: async (tc)')
   const iVal = loopSrc.indexOf('validatePlanSections(', iExit)
   const iReview = loopSrc.indexOf('await reviewPlan(', iExit)
