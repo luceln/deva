@@ -51,6 +51,8 @@ import {
   moveCardToProject,
   readBoardSettings,
   runVerification,
+  runVerifications,
+  type BoardVerificationInput,
   setChildShelved,
   setChildState,
   setCardType,
@@ -850,6 +852,9 @@ const fullToolSpecs: ToolSpec[] = [
       '**按用例维度记，不是按运行堆**：同 `title` 视为同一条用例的**重跑**——旧的结论自动进 `history`，' +
       '新的接替「最新结果」。所以同一个用例跑三次只会有一条条目，顶部汇总不会把 pass 数成 3。' +
       '新用例换个 `title` 即可，写成「验的是什么」，如「重复提交同一 sha 只留一条」。\n\n' +
+      '**一次可传 `items` 数组写多条**（条目字段同单条：`title` / `category` / `result`，可选 `command` / `evidence`）：' +
+      '整批只做一次 `target` 快照校验、只落一次盘（`revision` 只 +1），任一条非法则整批不写、报错指明是第几条。' +
+      '一条也是数组也可以（`items: [一条]`）。只写一条时用顶层字段即可。\n\n' +
       '**如实写**：跑过就是 pass，没跑就 pending，跑失败了写 fail（`evidence` 里放真实输出）。' +
       '这条记录是给用户看的账，谎报不会让代码变对，只会让人以为验过了。\n\n' +
       '**验收带来新事实就更新概览**：某个猜想被证伪、实现比原计划少一块，用 `board_update` 把结论并进描述；' +
@@ -877,9 +882,30 @@ const fullToolSpecs: ToolSpec[] = [
         evidence: {
           type: 'string',
           description: '证据：一段输出文本或用例链接（可选）。文本原样显示，URL 自动成链。'
+        },
+        items: {
+          type: 'array',
+          description:
+            '一次写多条：数组每项的字段同单条（title / category / result，可选 command / evidence）。' +
+            '整批一次落盘、`revision` 只 +1；任一条非法则整批不写、报错指明第几条。与顶层单条字段二选一。',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: '这条用例在验什么（一句话）。同名 = 重跑。' },
+              category: { type: 'string', enum: ['positive', 'negative', 'regression'] },
+              result: { type: 'string', enum: ['pass', 'fail', 'pending'] },
+              command: { type: 'string' },
+              evidence: { type: 'string' }
+            },
+            required: ['title', 'category', 'result']
+          }
         }
       },
-      required: ['cardId', 'title', 'category', 'result', 'target']
+      /*
+       * 顶层 title / category / result 不再是 required：`items` 数组路径不带它们。
+       * （`required` 只是下发给模型的 schema 提示，不是程序校验；单条路径缺了由工具层报「参数无效」。）
+       */
+      required: ['cardId', 'target']
     }
   },
   {
@@ -4633,7 +4659,50 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
  *
  * 为什么不在工具层再判一遍枚举：两份规则迟早有一份先改，改漏的那份就是漏洞。
  */
-const VERIFY_PARAMS = ['cardId', 'title', 'category', 'result', 'command', 'evidence', 'target'] as const
+const VERIFY_PARAMS = ['cardId', 'title', 'category', 'result', 'command', 'evidence', 'target', 'items'] as const
+
+/** `board_verify` 的 `items` 数组里一项（字段同单条：title / category / result / command? / evidence?）。 */
+type VerifyItem = Record<string, unknown>
+
+/**
+ * 把一条 `board_verify` 入参收窄成服务层要的枚举联合类型。**枚举的选项只写在这两处**：
+ * 工具层收窄（它必须给模型一句带选项的话），服务层 `runVerification` 自己再守一遍。
+ */
+function narrowVerifyItem(
+  raw: VerifyItem,
+  where: string,
+  extraNote: string
+): { item: BoardVerificationInput; fail?: undefined } | { fail: ToolResult; item?: undefined } {
+  const category = raw.category
+  if (category !== 'positive' && category !== 'negative' && category !== 'regression') {
+    return {
+      fail: {
+        content: `${where}category 只能是 positive / negative / regression 之一，收到：${String(category)}。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+  }
+  const result = raw.result
+  if (result !== 'pass' && result !== 'fail' && result !== 'pending') {
+    return {
+      fail: {
+        content: `${where}result 只能是 pass / fail / pending 之一，收到：${String(result)}。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+  }
+  return {
+    item: {
+      title: typeof raw.title === 'string' ? raw.title : '',
+      category,
+      result,
+      ...(typeof raw.command === 'string' ? { command: raw.command } : {}),
+      ...(typeof raw.evidence === 'string' ? { evidence: raw.evidence } : {})
+    }
+  }
+}
 
 async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   const g = boardEntryGuard(a)
@@ -4642,38 +4711,73 @@ async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Pro
 
   const extraNote = extraParamNote(a, VERIFY_PARAMS)
 
+  /* ── `items` 数组：一次写多条（#119） ───────────────────────────────────── */
+  if (Array.isArray(a.items)) {
+    const raw = a.items
+    if (raw.length === 0) {
+      /* 空数组：不写盘、不广播，如实回一句「什么都没写」。 */
+      return {
+        content: `items 是空数组，没有可写入的验收条目；未改板。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    const items: BoardVerificationInput[] = []
+    for (let i = 0; i < raw.length; i++) {
+      const n = i + 1
+      const it = raw[i]
+      if (!it || typeof it !== 'object') {
+        return {
+          content: `第 ${n} 条：必须是对象（字段同单条：title / category / result / command? / evidence?）。${extraNote}`,
+          summary: '参数无效',
+          isError: true
+        }
+      }
+      const narrowed = narrowVerifyItem(it as VerifyItem, `第 ${n} 条：`, extraNote)
+      if (narrowed.fail) return narrowed.fail
+      items.push(narrowed.item)
+    }
+    const r = runVerifications(cardId, items, claimOf(ctx))
+    if (!r.ok) return boardFailure(r)
+    const all = r.card.verifications ?? []
+    const lines = r.written.map(
+      (w, i) => `${i + 1}. 「${w.title}」（${w.result}）${w.runs > 1 ? `第 ${w.runs} 次运行（上一次的结论已移入历史）` : '新用例'}`
+    )
+    return {
+      content:
+        `已记 ${lines.length} 条验收到 #${r.card.seq}（整批一次落盘，这张卡现在共 ${all.length} 条用例）：\n` +
+        lines.join('\n') +
+        `\n。${extraNote}`,
+      summary: `已记 ${lines.length} 条验收`
+    }
+  }
+
   /*
    * 枚举值传错时**在工具层先给一句带选项的话**：服务层也会拒（它必须自己守，不能依赖调用方），
    * 但它的报错是「收到 xxx」这种开发者口吻，模型据此改名重试时容易再猜错一次。
    */
-  const category = a.category
-  if (category !== 'positive' && category !== 'negative' && category !== 'regression') {
+  if (a.items !== undefined && !Array.isArray(a.items)) {
     return {
-      content: `category 只能是 positive / negative / regression 之一，收到：${String(category)}。${extraNote}`,
+      content: `items 必须是数组（每个元素是一条验收，字段同单条：title / category / result，可选 command / evidence）。未改板。${extraNote}`,
       summary: '参数无效',
       isError: true
     }
   }
-  const result = a.result
-  if (result !== 'pass' && result !== 'fail' && result !== 'pending') {
+  if (!Array.isArray(a.items) && (a.title === undefined || a.category === undefined || a.result === undefined)) {
     return {
-      content: `result 只能是 pass / fail / pending 之一，收到：${String(result)}。${extraNote}`,
+      content:
+        '单条写法要给 `title` / `category` / `result`（或改用 `items` 数组一次写多条，条目字段相同）。' +
+        `未改板。${extraNote}`,
       summary: '参数无效',
       isError: true
     }
   }
+  const narrowed = narrowVerifyItem(a, '', extraNote)
+  if (narrowed.fail) return narrowed.fail
+  const result = narrowed.item.result
+  const category = narrowed.item.category
 
-  const r = runVerification(
-    cardId,
-    {
-      title: typeof a.title === 'string' ? a.title : '',
-      category,
-      result,
-      ...(typeof a.command === 'string' ? { command: a.command } : {}),
-      ...(typeof a.evidence === 'string' ? { evidence: a.evidence } : {})
-    },
-    claimOf(ctx)
-  )
+  const r = runVerification(cardId, narrowed.item, claimOf(ctx))
   if (!r.ok) return boardFailure(r)
 
   /*

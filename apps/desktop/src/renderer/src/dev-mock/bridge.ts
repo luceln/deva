@@ -1818,14 +1818,17 @@ function createMockApi(): Record<string, unknown> {
     },
 
     /* 事项总览（`items:overview`）。只读聚合，假数据按 8 个情景切（见 `itemsOverviewMock` 与 `ITEMS_SCENARIOS`）。
-       `error` 情景必须真的 reject：界面的「读不到 + 重试」只有在 Promise 失败时才走得到。 */
+       `error` 情景必须真的 reject：界面的「读不到 + 重试」只有在 Promise 失败时才走得到。
+       `onChanged`：#118 主进程在 AI 一句话生成完后推 `items:overview-changed`；mock 不推事件，
+       返回 no-op 取消函数（接口形状与 preload 一致，免得 `?mock=1` 预览里调用 undefined）。 */
     items: {
       overview: () =>
         readItemsScenario() === 'error'
           ? new Promise((_, reject) =>
               setTimeout(() => reject(new Error('dev-mock: items:overview 读不到（error 情景）')), 40)
             )
-          : delay(itemsOverviewMock())
+          : delay(itemsOverviewMock()),
+      onChanged: () => () => undefined
     },
 
     fs: {

@@ -214,7 +214,13 @@ export { addCommit, addCommitComment, removeCommit } from './board-commits'
 
 // ── 验收 / 工作项状态与归属（board-verify / board-child） ──────────────────────
 
-export { removeVerification, runVerification, type BoardVerificationInput } from './board-verify'
+export {
+  removeVerification,
+  runVerification,
+  runVerifications,
+  type BoardVerificationInput,
+  type BoardVerifyBatchResult
+} from './board-verify'
 export {
   aggregateParentAction,
   assignChild,
