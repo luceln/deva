@@ -18,7 +18,10 @@
  *  6. **协议层错误不吞**：不认识的 act / 缺参数 → `invalid` 回执（不抛异常）。
  *
  * ## 反向（`--break=`）
- *  - `skip-gate`：set-column 向前不走 `advanceCard` → 门禁拒绝断言红；
+ *  - `skip-gate`：掐掉 `advanceCard` 里「门没过就拒」那一支 → 缺验收 / 只有 proposed 的
+ *    SC3/SC4/SC5/SC6/SC7（以及依赖门禁拒绝的 I2）会成功推进而变红，证「门禁由 advanceCard 执行」；
+ *    #51 审查后不再是「改走 setColumn」——那条路会先撞 `applySetColumn` 的向前守卫，
+ *    失败原因变成「向前请经 advanceCard」，原来的绕过语义就验不到了；
  *  - `force-no-flag`：advance-force 不传 force → `forced` 与系统留痕断言红；
  *  - `wake-drift`：set-column 通知 wake 改成 true → 与 IPC 通知的 parity 断言红；
  *  - `test-gate-field`：update 不查 `testGateFieldError` → 测试门字段拒绝断言红；
@@ -220,47 +223,78 @@ async function build() {
   )
   const plugins = []
   if (BREAK) {
+    /*
+     * 注入分两类：改 `remote/web/board-act.ts` 的，与改 `board-advance.ts` 的。早先只有一个
+     * board-act 的 onLoad，锚点全在它里面；#51 审查后 `skip-gate` 要掐 `advanceCard` 自带的门禁
+     * （向前改走 setColumn 会先被 `applySetColumn` 的向前守卫拒掉，验不到绕过门禁），
+     * 于是按目标文件拆成两个 onLoad。`must` 锚点不存在时抛错——注入不上的「红」不算验过。
+     */
+    const patchFile = (patch) => (a) => {
+      let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
+      const must = (from, to) => {
+        if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了（${path.basename(a.path)}）：${from}`)
+        src = src.replace(from, to)
+      }
+      patch(must)
+      return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
+    }
+    const advanceBreak = new Set(['skip-gate'])
     plugins.push({
       name: 'break',
       setup(b) {
-        b.onLoad({ filter: /remote[\\/]web[\\/]board-act\.ts$/ }, (a) => {
-          let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
-          const must = (from, to) => {
-            if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了：${from}`)
-            src = src.replace(from, to)
-          }
-          if (BREAK === 'skip-gate') {
-            must(
-              '? advanceCard(id, column, BOARD_HUMAN_CALLER, { dragged })\n      : setColumn(id, column, dragged, BOARD_HUMAN_CALLER)',
-              '? setColumn(id, column, dragged, BOARD_HUMAN_CALLER)\n      : setColumn(id, column, dragged, BOARD_HUMAN_CALLER)'
-            )
-          } else if (BREAK === 'force-no-flag') {
-            must('advanceCard(id, column, BOARD_HUMAN_CALLER, { dragged, force: true })', 'advanceCard(id, column, BOARD_HUMAN_CALLER, { dragged })')
-          } else if (BREAK === 'wake-drift') {
-            must(
-              'text: from ? textMove(card, from, column) : textMoveTo(card, column),\n    wake: false\n  }))\n}\n\n/** 带缺口强推',
-              'text: from ? textMove(card, from, column) : textMoveTo(card, column),\n    wake: true\n  }))\n}\n\n/** 带缺口强推'
-            )
-          } else if (BREAK === 'test-gate-field') {
-            must(
-              'const denied = testGateFieldError(patch)\n  if (denied) return denied\n  return noticeAfter(updateCard',
-              'const denied = testGateFieldError(patch)\n  if (denied) {\n    /* QA_BREAK：不拦 */\n  }\n  return noticeAfter(updateCard'
-            )
-          } else if (BREAK === 'unknown-ok') {
-            must(
-              "return invalid(`不认识的看板操作：${act || '（缺少 act）'}`)",
-              'return { ok: true, card: null }'
-            )
-          } else if (BREAK === 'creator-from-wire') {
-            must(
-              'return createCard({ ...input, creator: { id: BOARD_HUMAN_CALLER.id, name: BOARD_HUMAN_CALLER.name } })',
-              'return createCard({ ...input, creator: (input as { creator?: BoardCardCreate["creator"] }).creator ?? { id: BOARD_HUMAN_CALLER.id, name: BOARD_HUMAN_CALLER.name } })'
-            )
-          } else {
-            throw new Error(`未知的 --break=${BREAK}`)
-          }
-          return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
-        })
+        /* 1) board-act.ts：除 skip-gate 之外的注入都在这里。 */
+        if (!advanceBreak.has(BREAK)) {
+          b.onLoad(
+            { filter: /remote[\\/]web[\\/]board-act\.ts$/ },
+            patchFile((must) => {
+              if (BREAK === 'force-no-flag') {
+                must('advanceCard(id, column, BOARD_HUMAN_CALLER, { dragged, force: true })', 'advanceCard(id, column, BOARD_HUMAN_CALLER, { dragged })')
+              } else if (BREAK === 'wake-drift') {
+                must(
+                  'text: from ? textMove(card, from, column) : textMoveTo(card, column),\n    wake: false\n  }))\n}\n\n/** 带缺口强推',
+                  'text: from ? textMove(card, from, column) : textMoveTo(card, column),\n    wake: true\n  }))\n}\n\n/** 带缺口强推'
+                )
+              } else if (BREAK === 'test-gate-field') {
+                must(
+                  'const denied = testGateFieldError(patch)\n  if (denied) return denied\n  return noticeAfter(updateCard',
+                  'const denied = testGateFieldError(patch)\n  if (denied) {\n    /* QA_BREAK：不拦 */\n  }\n  return noticeAfter(updateCard'
+                )
+              } else if (BREAK === 'unknown-ok') {
+                must(
+                  "return invalid(`不认识的看板操作：${act || '（缺少 act）'}`)",
+                  'return { ok: true, card: null }'
+                )
+              } else if (BREAK === 'creator-from-wire') {
+                must(
+                  'return createCard({ ...input, creator: { id: BOARD_HUMAN_CALLER.id, name: BOARD_HUMAN_CALLER.name } })',
+                  'return createCard({ ...input, creator: (input as { creator?: BoardCardCreate["creator"] }).creator ?? { id: BOARD_HUMAN_CALLER.id, name: BOARD_HUMAN_CALLER.name } })'
+                )
+              } else {
+                throw new Error(`未知的 --break=${BREAK}`)
+              }
+            })
+          )
+        }
+        /* 2) board-advance.ts：skip-gate 掐 `advanceCard` 自带的门禁（证门禁由它执行）。 */
+        if (advanceBreak.has(BREAK)) {
+          b.onLoad(
+            { filter: /services[\\/]board-advance\.ts$/ },
+            patchFile((must) => {
+              /*
+               * #51 审查后不能再靠「向前改走 setColumn」来注入：`applySetColumn` 的向前守卫会先拒成
+               * invalid（指向 advanceCard），SC1/SC2 被它打死，SC3/SC5/SC6/SC7 的「绕过门禁」语义
+               * 就没被验到（它们只是换了个理由失败）。
+               * 现在把注入点挪进 `advanceCard` 自身：掐掉「门没过就拒」那一支，让门禁结果算了但不拦。
+               * 于是缺验收的 SC3/SC4/SC5、只有 proposed 的 SC6/SC7 会成功推进而变红——失败原因正是
+               * 「门禁由 advanceCard 执行」；`check` 本身照常算，强推分支（AF2–AF5）不受影响。
+               */
+              must(
+                '  if (!check.ok && !forced) {',
+                '  if (false && !check.ok && !forced) {'
+              )
+            })
+          )
+        }
       }
     })
   }
