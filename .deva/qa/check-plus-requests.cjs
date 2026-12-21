@@ -30,6 +30,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -366,12 +367,12 @@ async function build() {
 /* ── 静态：协议帧、类型与 adapter 接线 ───────────────────────────────────────── */
 
 function statics() {
-  const rw = fs.readFileSync(path.join(SHARED, 'remote-web.ts'), 'utf8')
-  const rwp = fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8')
-  const ad = fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8')
-  const rq = fs.readFileSync(path.join(WEB, 'requests.ts'), 'utf8')
-  const chat = fs.readFileSync(path.join(SVC, 'chat.ts'), 'utf8')
-  const rr = fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8')
+  const rw = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web.ts'), 'utf8'))
+  const rwp = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8'))
+  const ad = stripComments(fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8'))
+  const rq = stripComments(fs.readFileSync(path.join(WEB, 'requests.ts'), 'utf8'))
+  const chat = stripComments(fs.readFileSync(path.join(SVC, 'chat.ts'), 'utf8'))
+  const rr = stripComments(fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8'))
 
   yes('A1 PlusFeature 多了 requests', /export type PlusFeature = 'board' \| 'board-write' \| 'members' \| 'requests' \| 'models'/.test(rwp))
   yes(
@@ -445,7 +446,7 @@ function statics() {
     'A18 请求投影复用 chat-display 的 pendingReqBlocks（不另造重建）',
     /import \{ pendingReqBlocks \} from '\.\.\/\.\.\/chat-display'/.test(rq) &&
       /pendingReqBlocks\(s\)/.test(rq) &&
-      /const b = reqCardBlock\(p\.id, p\.name, p\.input, props\)/.test(fs.readFileSync(path.join(SVC, 'chat-display.ts'), 'utf8'))
+      /const b = reqCardBlock\(p\.id, p\.name, p\.input, props\)/.test(stripComments(fs.readFileSync(path.join(SVC, 'chat-display.ts'), 'utf8')))
   )
   /* 原版 mobile/ 不引用 plus 请求帧（经通用扩展点接入）；旧手机靠 onFrame 的 default 忽略不认识的帧。 */
   const mobileDir = path.join(SRC, 'mobile')
@@ -455,14 +456,14 @@ function statics() {
       const full = path.join(dir, ent.name)
       if (ent.isDirectory()) walk(full)
       else if (/\.(ts|tsx)$/.test(ent.name)) {
-        const src = fs.readFileSync(full, 'utf8')
+        const src = stripComments(fs.readFileSync(full, 'utf8'))
         if (/plus_requests|plus_resolve_req|plus_closeout_launch|plus_caps/.test(src)) hits.push(path.relative(SRC, full))
       }
     }
   }
   walk(mobileDir)
   yes('A19 原版 mobile/ 不引用 plus 请求帧（经通用扩展点接入）', hits.length === 0, hits.join(','))
-  const appTsx = fs.readFileSync(path.join(mobileDir, 'App.tsx'), 'utf8')
+  const appTsx = stripComments(fs.readFileSync(path.join(mobileDir, 'App.tsx'), 'utf8'))
   yes('A20 旧手机的 onFrame 有 default 分支（不认识的帧直接忽略）', /const onFrame[\s\S]*?switch \(f\.t\) \{[\s\S]*?default:/.test(appTsx))
 }
 

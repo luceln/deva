@@ -30,6 +30,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -281,12 +282,12 @@ async function build() {
 /* ── 静态：协议帧、类型与 adapter 接线 ───────────────────────────────────────── */
 
 function statics() {
-  const rw = fs.readFileSync(path.join(SHARED, 'remote-web.ts'), 'utf8')
-  const rwp = fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8')
-  const ad = fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8')
-  const md = fs.readFileSync(path.join(WEB, 'models.ts'), 'utf8')
-  const cfg = fs.readFileSync(path.join(SVC, 'config.ts'), 'utf8')
-  const sec = fs.readFileSync(path.join(SVC, 'secrets.ts'), 'utf8')
+  const rw = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web.ts'), 'utf8'))
+  const rwp = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8'))
+  const ad = stripComments(fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8'))
+  const md = stripComments(fs.readFileSync(path.join(WEB, 'models.ts'), 'utf8'))
+  const cfg = stripComments(fs.readFileSync(path.join(SVC, 'config.ts'), 'utf8'))
+  const sec = stripComments(fs.readFileSync(path.join(SVC, 'secrets.ts'), 'utf8'))
 
   yes(
     'A1 PlusFeature 多了 models（原有四项保留）',
@@ -313,10 +314,9 @@ function statics() {
     'A5 有 plus_models_act_result 回执帧（rid / result: PlusModelsActResult）',
     /\|\s*\{\s*t:\s*'plus_models_act_result';\s*rid:\s*string;\s*result:\s*PlusModelsActResult\s*\}/.test(rwp)
   )
-  /* 剥掉注释只看类型正文（块尾会带上下一个类型的文档注释，里面的「headers 不进协议」不是字段） */
-  const provBlock = rwp
-    .slice(rwp.indexOf('export interface PlusProvider {'), rwp.indexOf('export interface PlusProviderInput'))
-    .replace(/\/\*[\s\S]*?\*\//g, '')
+  /* 注释已在读入时剥掉（`stripComments`），这里只切出 PlusProvider 的类型正文
+     （块尾会带上下一个类型的文档注释，里面的「headers 不进协议」不是字段） */
+  const provBlock = rwp.slice(rwp.indexOf('export interface PlusProvider {'), rwp.indexOf('export interface PlusProviderInput'))
   /* 注：注释里会提到「不下发 keyMasked」，所以这里查的是「字段」形态（`keyMasked:` / `keyMasked?:`），
      运行时快照的 JSON 断言在 B6。 */
   yes(
@@ -382,12 +382,21 @@ function statics() {
       /export function onConfigWritten/.test(cfg) &&
       !/onConfigWritten/.test(cfg.slice(cfg.indexOf('export function registerConfigIpc')))
   )
+  /* IPC 转发服务层：按通道名切出各自 handler 的实参（从通道名到下一个 `ipcMain.handle` 之前）。
+     不在整份 secrets.ts 上开 `[\s\S]{0,N}` 长度窗口 —— 窗口大小调不准，还会跨到别的通道去。 */
+  const handlerSeg = (src, ch) => {
+    const at = src.indexOf(`'${ch}'`)
+    const nxt = at >= 0 ? src.indexOf('ipcMain.handle', at + 1) : -1
+    return at >= 0 ? src.slice(at, nxt < 0 ? undefined : nxt) : ''
+  }
+  const setSeg = handlerSeg(sec, 'secrets:set')
+  const delSeg = handlerSeg(sec, 'secrets:delete')
   yes(
     'A18 secrets.ts：publishSecretsChanged 复用 publishConfigChanged 发伪键 secrets，写 / 删 / 整体替换 / 按前缀删都发；IPC 转发服务层',
     /publishConfigChanged\(\{ keys: \['secrets'\], source: 'external' \}\)/.test(sec) &&
       (sec.match(/publishSecretsChanged\(\)/g) || []).length >= 5 &&
-      /'secrets:set',[\s\S]{0,200}?setSecret\(providerId, key\)/.test(sec) &&
-      /'secrets:delete',[\s\S]{0,200}?await deleteSecret\(providerId\)/.test(sec)
+      /setSecret\(providerId, key\)/.test(setSeg) &&
+      /await deleteSecret\(providerId\)/.test(delSeg)
   )
   /* 原版 mobile/ 不引用 plus 模型设置帧（经通用扩展点接入）；旧手机靠 onFrame 的 default 忽略不认识的帧。 */
   const mobileDir = path.join(SRC, 'mobile')
@@ -397,14 +406,14 @@ function statics() {
       const full = path.join(dir, ent.name)
       if (ent.isDirectory()) walk(full)
       else if (/\.(ts|tsx)$/.test(ent.name)) {
-        const src = fs.readFileSync(full, 'utf8')
+        const src = stripComments(fs.readFileSync(full, 'utf8'))
         if (/plus_models|plus_caps/.test(src)) hits.push(path.relative(SRC, full))
       }
     }
   }
   walk(mobileDir)
   yes('A19 原版 mobile/ 不引用 plus 模型设置帧（经通用扩展点接入）', hits.length === 0, hits.join(','))
-  const appTsx = fs.readFileSync(path.join(mobileDir, 'App.tsx'), 'utf8')
+  const appTsx = stripComments(fs.readFileSync(path.join(mobileDir, 'App.tsx'), 'utf8'))
   yes('A20 旧手机的 onFrame 有 default 分支（不认识的帧直接忽略）', /const onFrame[\s\S]*?switch \(f\.t\) \{[\s\S]*?default:/.test(appTsx))
 }
 

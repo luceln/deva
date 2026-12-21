@@ -28,6 +28,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
+const { stripComments } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -168,10 +169,10 @@ async function build() {
 /* ── 静态：协议帧、类型与 adapter 接线 ───────────────────────────────────────── */
 
 function statics() {
-  const rw = fs.readFileSync(path.join(SHARED, 'remote-web.ts'), 'utf8')
-  const rwp = fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8')
-  const ad = fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8')
-  const mb = fs.readFileSync(path.join(WEB, 'members.ts'), 'utf8')
+  const rw = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web.ts'), 'utf8'))
+  const rwp = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8'))
+  const ad = stripComments(fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8'))
+  const mb = stripComments(fs.readFileSync(path.join(WEB, 'members.ts'), 'utf8'))
 
   yes('A1 PlusFeature 多了 members', /export type PlusFeature = [^\n]*'members'/.test(rwp))
   yes(
@@ -229,7 +230,7 @@ function statics() {
   )
   yes(
     'A16 pushSession：成员会话不再广播 session_gone（只有真没了才发）',
-    /if \(!m\) return this\.broadcast\(\{ t: 'session_gone', sid \}\)\n\s*\/\/[^\n]*\n\s*if \(!this\.visible\(m\)\) return\n/.test(ad)
+    /if \(!m\) return this\.broadcast\(\{ t: 'session_gone', sid \}\)\n\s*if \(!this\.visible\(m\)\) return\n/.test(ad)
   )
   yes('A17 原版 visible() 语义未改（成员会话仍不进原版列表）', /private visible\(m: ChatSessionMeta\): boolean \{\n\s*return !m\.parentId\n\s*\}/.test(ad))
   yes(
@@ -249,14 +250,14 @@ function statics() {
       const full = path.join(dir, ent.name)
       if (ent.isDirectory()) walk(full)
       else if (/\.(ts|tsx)$/.test(ent.name)) {
-        const src = fs.readFileSync(full, 'utf8')
+        const src = stripComments(fs.readFileSync(full, 'utf8'))
         if (/plus_member|plus_members/.test(src)) hits.push(path.relative(SRC, full))
       }
     }
   }
   walk(mobileDir)
   yes('A20 原版 mobile/ 不引用 plus 成员帧（经通用扩展点接入）', hits.length === 0, hits.join(','))
-  const appTsx = fs.readFileSync(path.join(mobileDir, 'App.tsx'), 'utf8')
+  const appTsx = stripComments(fs.readFileSync(path.join(mobileDir, 'App.tsx'), 'utf8'))
   yes('A21 旧手机的 onFrame 有 default 分支（不认识的帧直接忽略）', /const onFrame[\s\S]*?switch \(f\.t\) \{[\s\S]*?default:/.test(appTsx))
 }
 
