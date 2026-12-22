@@ -136,6 +136,7 @@ import {
   noteBriefValidated,
   readModelTrust,
   scoreTrust,
+  setGuardParentResolver,
   setGuardReworkResolver,
   setGuardTaskIdResolver,
   wasAsked
@@ -190,6 +191,12 @@ function guardReworkForSession(sessionId: string): number {
 }
 
 setGuardReworkResolver(guardReworkForSession)
+
+/*
+ * #133：把「成员会话的父会话 id」注入给 quality-guard 的成员继承令牌判定。
+ * 与 taskId / 返工解析器同样用注入（`quality-guard` 直接 import `chat-store` 会成环）。
+ */
+setGuardParentResolver((sessionId: string) => getSession(sessionId)?.parentId)
 
 /**
  * Agent 工具集。工具名遵循 ^[a-zA-Z0-9_-]{1,64}$（各家 API 均不允许点号），

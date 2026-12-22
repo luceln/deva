@@ -10,7 +10,7 @@ import type { PlusReqChoice, PlusRequest } from '../../../../shared/remote-web-p
 import type { WebClientFrame, WebServerFrame } from '../../../../shared/remote-web'
 import { launchCloseoutConversation } from '../../board-closeout-launch'
 import { pendingReqBlocks } from '../../chat-display'
-import { cachedSession, getSession, listSessions } from '../../chat-store'
+import { cachedSession, getSession, listSessions, peekReqProposals } from '../../chat-store'
 import { resolveReqWithTestGate } from '../../req-resolve'
 import { DeltaFeed } from './delta-feed'
 
@@ -23,9 +23,10 @@ import { DeltaFeed } from './delta-feed'
  * 交给 PC 与手机共用的入口 `resolveReqWithTestGate`（锁 / 幂等 / stale / 结项测试门都在它里面）；
  * 发起结项直接调 PC `taskboard:launch-closeout` 用的 `launchCloseoutConversation`。
  *
- * 为什么只投影**已载入内存**的会话（`cachedSession`）：遍历全部会话去 `getSession` 会把所有历史读进
- * `sessionCache` 常驻（同 `chat-store.peekTodos` 的理由）。手机看某个会话时 `history` / `plus_member_session`
- * 会把它载入（`loadDisplay`），adapter 随即 `schedule()`，增量就把它的待确认请求带上。
+ * 为什么先用 `peekReqProposals` 而不是直接 `getSession`：遍历全部会话去 `getSession` 会把所有历史读进
+ * `sessionCache` 常驻（同 `chat-store.peekTodos` 的理由）。这里只读边车（不进缓存）判有没有 pending，
+ * 有 pending 的才真正载入那条会话重建块——这样**未经手机打开**过的会话也能出现在待确认请求里，
+ * 又不会因为每次推送就把全部历史塞进内存。缓存里已有的会话直接读缓存。
  */
 
 /** 请求变化去抖：与看板 / 成员 / 对话列表推送同一档。 */
@@ -51,13 +52,18 @@ export interface RequestsDiff {
 }
 
 /**
- * 取当前待确认请求（只读，不写盘）：按会话列表顺序（updatedAt 倒序）遍历已载入内存的会话，
+ * 取当前待确认请求（只读，不写盘）：按会话列表顺序（updatedAt 倒序）遍历会话，
  * 把每个会话里仍 pending 的需求卡摊平成 `{ sid, block }`；会话内顺序 = 消息先后。
+ * 覆盖未载入内存的会话（见顶部注释的 Why）。
  */
 export function readRequestsState(): RequestsState {
   const requests: PlusRequest[] = []
   for (const meta of listSessions()) {
-    const s = cachedSession(meta.id)
+    const props = peekReqProposals(meta.id)
+    if (!props) continue
+    // 没有 pending 的会话直接跳过（绝大多数），避免为了扫一遍就把整条历史载入内存。
+    if (!Object.values(props).some((e) => e?.status === 'pending')) continue
+    const s = cachedSession(meta.id) ?? getSession(meta.id)
     if (!s?.reqproposals) continue
     for (const block of pendingReqBlocks(s)) requests.push({ sid: meta.id, block })
   }

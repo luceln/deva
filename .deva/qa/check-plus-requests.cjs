@@ -94,7 +94,7 @@ const SID_EMPTY = 'sess_empty'
 const SID_EXIST = 'sess_exist'
 const SID_REJ = 'sess_rej'
 const SID_CONC = 'sess_conc'
-const SID_DISK = 'sess_disk' /* 只写盘、不载入内存的会话（投影只认已载入的） */
+const SID_DISK = 'sess_disk' /* 只写盘、不载入内存的会话（新口径：只要边车里有 pending 就进投影，覆盖未打开过的会话） */
 
 const mkCard = (id, seq, o = {}) => ({
   id,
@@ -204,7 +204,8 @@ fs.writeFileSync(
   )
 )
 
-/* 只写盘、不在内存里的会话：B13 验「投影只认已载入内存的会话」（索引由首启扫描带上它）。 */
+/* 只写盘、不在内存里的会话：B13 验「边车里有 pending 的未载入会话也进投影」（先只读边车判有没有 pending，
+ * 有才载入；没有 pending 的不载入）。索引由首启扫描带上它。 */
 fs.writeFileSync(
   path.join(process.env.DEVA_HOME, 'data', 'chats', 'sess_disk.json'),
   JSON.stringify({
@@ -746,12 +747,12 @@ async function main() {
 
   /* ── B. 快照与字段 ─────────────────────────────────────────────────────── */
   console.log('\n-- B. 快照与字段 --')
-  eq('B1 空态：没有任何会话 → requests=[]', R.readRequestsState().requests, [])
+  eq('B1 只写盘、未载入的会话：边车里有 pending 的也进快照（覆盖未打开过的会话）', R.readRequestsState().requests.map((r) => `${r.sid}:${r.block.id}`), [`${SID_DISK}:tu_disk`])
 
   setupSessions(M)
   const st = R.readRequestsState()
   const snap = R.snapshotFrame(st, 1)
-  eq('B2 快照帧形状（t / rev / requests）', { t: snap.t, rev: snap.rev, n: snap.requests.length }, { t: 'plus_requests', rev: 1, n: 19 })
+  eq('B2 快照帧形状（t / rev / requests）', { t: snap.t, rev: snap.rev, n: snap.requests.length }, { t: 'plus_requests', rev: 1, n: 20 })
   eq(
     'B3 顺序：会话列表顺序（updatedAt 倒序）× 会话内消息先后，sid 正确',
     st.requests.map((r) => `${r.sid}:${r.block.id}`),
@@ -773,6 +774,7 @@ async function main() {
       `${SID_REJ}:r_knowledge`,
       `${SID_REJ}:r_research`,
       `${SID_CONC}:c_conc1`,
+      `${SID_DISK}:tu_disk`,
       `${SID_DIFF}:tu_diff`,
       `${SID_DIFF}:tu_diff2`
     ]
@@ -932,10 +934,10 @@ async function main() {
     .flatMap((m) => m.blocks || [])
     .filter((b) => b.kind !== 'reqmove' && /^req/.test(b.kind) && b.status === 'pending')
   eq('B12 投影与电脑端展示同源（pendingReqBlocks 与 displayOf 的 pending req 块一致）', M.disp.pendingReqBlocks(M.store.getSession(SID_MAIN)), dispReq)
-  yes('B13a 只写盘、未载入的会话不进快照', !ids.includes('tu_disk'))
+  yes('B13a 只写盘、未载入的会话（未打开过）也进快照', ids.includes('tu_disk'))
   M.store.getSession(SID_DISK)
   const st2 = R.readRequestsState()
-  yes('B13b 载入内存后它的请求才出现', st2.requests.some((r) => r.sid === SID_DISK && r.block.id === 'tu_disk'))
+  yes('B13b 之后仍出现在快照里（载入后无变化）', st2.requests.some((r) => r.sid === SID_DISK && r.block.id === 'tu_disk'))
 
   /* ── C. 增量 ──────────────────────────────────────────────────────────── */
   console.log('\n-- C. 增量 --')

@@ -1,6 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, promises as fs, rmSync, statSync, writeSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { b64uDecode, b64uEncode } from '../../../../shared/remote-crypto'
+import type { InsertAttachment } from '../../../../shared/chat-protocol'
 import {
   FILE_CHUNK_BYTES,
   MAX_DOWNLOAD_BYTES,
@@ -148,18 +149,29 @@ export function uploadCancel(device: string, uidRaw: unknown): void {
   if (u && u.device === device) dropUpload(uid, true)
 }
 
-/** 发消息时：上传 id → 文件路径（只认这台设备自己传完的）。有任何一个对不上返回 null。 */
-export function takeUploads(device: string, ids: unknown): string[] | null {
+/** 图片扩展名：上传件按它分出插入附件的 kind（其余算 file；正文读取交给 buildAttachmentPart 按扩展名判）。 */
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.heif', '.bmp'])
+
+/**
+ * 发消息时：上传 id → 附件（只认这台设备自己传完的）。有任何一个对不上返回 null。
+ * 返回带 name / kind：普通发送只用 path，回合中插入要拼成 `InsertAttachment[]`（与桌面 insertMessage 同形）。
+ */
+export function takeUploads(device: string, ids: unknown): InsertAttachment[] | null {
   if (ids === undefined) return []
   if (!Array.isArray(ids) || ids.length > MAX_PENDING_UPLOADS) return null
-  const paths: string[] = []
+  const out: InsertAttachment[] = []
   for (const id of ids) {
     const u = typeof id === 'string' ? uploads.get(id) : undefined
     if (!u || u.device !== device || !u.done) return null
-    paths.push(u.path)
+    out.push({
+      path: u.path,
+      name: u.name,
+      kind: IMAGE_EXT.has(extname(u.name).toLowerCase()) ? 'image' : 'file',
+      ...(u.size ? { size: u.size } : {})
+    })
   }
   for (const id of ids) uploads.delete(id as string)
-  return paths
+  return out
 }
 
 // ───────── 下载 / 预览 ─────────

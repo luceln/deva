@@ -762,6 +762,26 @@ export function peekSessionLite(id: string): { hasDialogue: boolean } {
   }
 }
 
+/**
+ * 只取某对话的需求卡边车（`reqproposals`），用于 `plus_requests` 覆盖**未载入内存**的会话。
+ *
+ * 同 `peekTodos` 的理由：`getSession` 会把整条对话读进 `sessionCache` 常驻，而待确认请求要去重地扫全部会话。
+ * 这里只解析文件、只回边车（不进缓存）；请求侧据此先判「有没有 pending」，有才去载入那条会话重建块。
+ * 缓存里已有该会话就直接读缓存（与 `peekTodos` 一致：已在内存里，不必再读盘）。
+ * 文件不存在 / 解析失败 / 字段形状不对 → undefined。
+ */
+export function peekReqProposals(id: string): Record<string, ReqProposalEntry> | undefined {
+  const cached = sessionCache.get(id)
+  if (cached) return cached.reqproposals
+  try {
+    const s = JSON.parse(readFileSync(fileForId(id), 'utf8')) as StoredSession
+    const props = s?.reqproposals
+    return props && typeof props === 'object' && !Array.isArray(props) ? props : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** 消息里有没有一轮对话（至少一条 `user` 或 `assistant` 角色的消息）。见 `peekSessionLite`。 */
 function hasDialogueMessages(messages: unknown): boolean {
   if (!Array.isArray(messages)) return false

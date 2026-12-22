@@ -14,7 +14,7 @@ import { Drawer } from './drawer'
 import { FilePage } from './files'
 import { Home, NewChatSheet } from './home'
 import type { AppBridge, AppBridgeState, LinkEventsOf } from './app-bridge'
-import { mergeHistory } from './history-merge'
+import { mergeHistory, reuse } from './history-merge'
 import { Link, deviceName, type Auth, type LinkPhase } from './link'
 import { InstallSheet, NotifySheet, Splash, StatePage } from './onboard'
 import { useOutbox, type Outbox, type Outgoing } from './outbox'
@@ -367,8 +367,22 @@ export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element 
         return
       case 'history': {
         const cur = histRef.current.get(f.sid)
-        // 电脑推来的进行中这一轮接不上手上已有的（最新一页还没到）：丢掉，别拿这一小段把整段换掉。
-        if (f.live && (!cur || f.start > cur.total)) return
+        /*
+         * 电脑推来的进行中这一轮接不上手上已有的（最新一页还没到 / 漏了帧）：不能拿它整段替换（会丢掉已有内容），
+         * 也不能整帧丢掉（发件箱对不上回显、乐观插入条会一直挂着，见 outbox.reconcile）。没有底就拿这一帧当底，
+         * 有底就把它接在后面（新消息的序号都大于已有的，接上不会撞车）。
+         */
+        if (f.live && (!cur || f.start > cur.total)) {
+          const h: CachedHistory = cur
+            ? { messages: [...cur.messages, ...reuse(cur, f.messages)], start: cur.start, total: Math.max(cur.total, f.end) }
+            : { messages: f.messages, start: f.start, total: f.end }
+          histRef.current = new Map(histRef.current).set(f.sid, h)
+          setHist((m) => new Map(m).set(f.sid, h))
+          void saveHistory(deskId, f.sid, h)
+          outbox.reconcile(f.sid, h, sessionsRef.current.get(f.sid)?.busy ?? false)
+          if (f.end >= f.total) live.settle(f.sid)
+          return
+        }
         const h = mergeHistory(cur, f)
         histRef.current = new Map(histRef.current).set(f.sid, h)
         setHist((m) => new Map(m).set(f.sid, h))

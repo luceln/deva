@@ -22,7 +22,7 @@ import { onBoardChanged } from '../../board-store'
 import { resolveDefaultEffort, resolveDefaultModel, resolveModelRefOrNull } from '../../model-resolve'
 import { getPersona } from '../../personas'
 import { listTasks, onTasksChanged } from '../../tasks'
-import { RETRY_TEXT, TOOL_HINTS, createSessionFor, removePairedUser, runningTurnOf, sessionWaiting } from '../hub'
+import { RETRY_TEXT, TOOL_HINTS, attachOpenPrompts, createSessionFor, removePairedUser, runningTurnOf, sessionWaiting } from '../hub'
 import type { AdapterHost, ChannelId, ChatAddress, MessageHandle, NoticeView, PromptView, RemoteAdapter } from '../types'
 import { BoardFeed } from './board'
 import { handlePlusAct } from './board-act'
@@ -432,7 +432,11 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.requestsFeed.schedule()
     const n = typeof limit === 'number' && limit > 0 ? Math.min(limit, 200) : HISTORY_PAGE
     const older = typeof before === 'number' && before >= 0
-    if (!older) conn.viewing = sid
+    if (!older) {
+      conn.viewing = sid
+      // 切到某会话：把该会话仍 open 的交互卡补发给这台手机（对齐 useSession 给 IM 私聊补发，见 attachOpenPrompts）。
+      if (conn.device) attachOpenPrompts({ channel: this.id, chatId: conn.device }, sid)
+    }
     const end = older ? Math.min(before, all.length) : all.length
     const start = Math.max(0, end - n)
     const messages = toWebRange(all, start, end, getChatRuntime()?.isBusy(sid) ?? false, sid)
@@ -470,7 +474,6 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     if (!session) return reply(false, '这个对话不存在或已被删除。')
     if (sessionWaiting(id)) return reply(false, '对话正在等你在卡片上决定，请先处理卡片。')
     const busy = rt.isBusy(id)
-    if (busy && f.files?.length) return reply(false, '这一轮还在进行中，带附件的消息请等这一轮结束后再发。')
     const files = takeUploads(did, f.files)
     if (!files) return reply(false, '附件已失效，请重新添加。')
     if (!body && !files.length) return reply(false, '消息为空。')
@@ -479,9 +482,14 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       resolveModelRefOrNull(session.model) ?? resolveModelRefOrNull(persona?.model) ?? resolveDefaultModel()
     if (!model) return reply(false, '还没有可用的模型，请先在电脑端的设置里配置并选定模型。')
 
-    // 对话正在进行：与电脑上一样插入当前这一轮，当前步骤结束后交给模型。
+    // 对话正在进行：与电脑上一样插入当前这一轮，当前步骤结束后交给模型（带附件也一样，见 insertMessage）。
     if (busy) {
-      const r = rt.insert({ sessionId: id, text: body, model })
+      const r = rt.insert({
+        sessionId: id,
+        text: body,
+        model,
+        ...(files.length ? { attachments: files } : {})
+      })
       if (r.ok) return reply(true, '已插入进行中的这一轮。')
       return reply(false, r.reason === 'busy' ? '上一轮还在进行中，稍后再试。' : '没能插入这条消息。')
     }
@@ -493,7 +501,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         workspaceRoot: null,
         modelRef: `${model.providerId}:${model.model}`,
         effort: session.effort ?? resolveDefaultEffort(),
-        attachments: files.length ? files : undefined
+        attachments: files.length ? files.map((a) => a.path) : undefined
       })
       this.fromPhone.add(id)
       reply(true, undefined, lastUserMessageId(loadDisplay(id)))

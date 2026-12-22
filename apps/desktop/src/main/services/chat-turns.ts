@@ -147,10 +147,11 @@ import { publishStepSaved } from './chat-bus'
 
 /**
  * 回合进行中用户插入、还没交给模型的消息（键 = sessionId，按插入先后）。去向：
- *  · 回合还有下一步 → 当前步骤结束后随工具结果一并交给模型（几条合并成一段，见 INSERT_MARKER）；
- *  · 回合正常结束时仍未送达（模型已在写最后的回复）→ 合并成一条普通消息发出，自动开始下一轮；
- *  · 回合被停止或出错 → 不再发出，原文退回渲染层的输入框（inserts_returned）。
- * 用户也可以在送达前撤回（chat:withdraw-inserts）。附件只存路径，送达时才读（见 chat-inserts.ts）。
+ *  · 回合还有下一步 → 当前步骤结束后随工具结果一并交给模型，**逐条各自成一个 insert 块**（见 INSERT_MARKER；
+ *    不再拼成一条——刷新后仍是几条独立的用户消息）；
+ *  · 回合正常结束时仍未送达（模型已在写最后的回复）→ 第一条按普通消息发出、其余插进刚起的那一轮，各自成块；
+ *  · 回合被停止或出错 → 不再发出，原文退回渲染层的输入框（inserts_returned，退回时合并成一段放回输入框）。
+ * 用户也可以在送达前撤回（chat:withdraw-inserts，同样合并放回输入框）。附件只存路径，送达时才读（见 chat-inserts.ts）。
  */
 interface PendingInsert {
   text: string
@@ -269,14 +270,21 @@ export function insertMessage(req: ChatInsertRequest, fromRemote = false, dispat
   return { ok: true }
 }
 
-/** 取走某会话全部待送达的插入消息：原文合并成一段，附件按插入先后排、按路径去重（没有则 null）。 */
-export function takeInserts(sessionId: string): TakenInserts | null {
+/** 取走某会话全部待送达的插入消息（逐条，未合并）；没有则 null。发事件、记派发送达都在这做一处。 */
+function drainInserts(sessionId: string): PendingInsert[] | null {
   const queue = pendingInserts.get(sessionId)
   if (!queue?.length) return null
   pendingInserts.delete(sessionId)
   emitInserts(sessionId)
   const dispatched = queue.flatMap((e) => (e.dispatchId ? [e.dispatchId] : []))
   if (dispatched.length) markDispatchesDelivered(sessionId, dispatched)
+  return queue
+}
+
+/** 取走某会话全部待送达的插入消息：原文合并成一段，附件按插入先后排、按路径去重（**撤回 / 退回输入框**用）。 */
+export function takeInserts(sessionId: string): TakenInserts | null {
+  const queue = drainInserts(sessionId)
+  if (!queue) return null
   return {
     text: queue
       .map((e) => e.text)
@@ -287,31 +295,63 @@ export function takeInserts(sessionId: string): TakenInserts | null {
 }
 
 /**
- * 回合收尾时仍未送达的插入消息：正常结束 → 合并成一条普通消息发出，自动开始下一轮（返回 true）；
- * 被停止 / 出错 / 正在退出 → 退回输入框。须在解除忙状态之后调用（发出走的是 sendMessage）。
+ * 取走某会话待送达的插入消息，**逐条**返回（不合并）：agent 循环据此每条各出一个 `insert` 块，
+ * 保证回合中连发的两条消息刷新后仍是两条独立的用户消息（不再是 `A\n\nB` 一条）。
+ */
+export function takeInsertsList(sessionId: string): TakenInserts[] | null {
+  const queue = drainInserts(sessionId)
+  if (!queue) return null
+  return queue.map((e) => ({ text: e.text, attachments: cleanInsertAttachments(e.attachments) }))
+}
+
+/**
+ * 回合收尾时仍未送达的插入消息：正常结束 → 第一条按普通消息发出（自动开始下一轮），其余的插进刚起的这一轮，
+ * 各自成块；被停止 / 出错 / 正在退出 → 合并后退回输入框。须在解除忙状态之后调用（发出走的是 sendMessage）。
  */
 function flushInserts(sessionId: string, endReason: StopReason): boolean {
-  const queue = pendingInserts.get(sessionId)
+  const queue = drainInserts(sessionId)
   if (!queue?.length) return false
-  const { text, attachments } = takeInserts(sessionId) as TakenInserts
   const giveBack = (): void =>
-    emit('', sessionId, { type: 'inserts_returned', text, ...(attachments.length ? { attachments } : {}) })
+    emit('', sessionId, {
+      type: 'inserts_returned',
+      text: queue
+        .map((e) => e.text)
+        .filter(Boolean)
+        .join('\n\n'),
+      attachments: cleanInsertAttachments(queue.flatMap((e) => e.attachments))
+    })
   if (endReason === 'aborted' || endReason === 'error' || shuttingDown) {
     giveBack()
     return false
   }
-  // 没有附件时 sendMessage 在起轮之前不会让出执行权：返回时下一轮已经开始，会话又是忙的。带附件时要先读文件，
-  // 这一小段会话是空闲的：期间别处抢先起了一轮的话，sendMessage 报「对话正忙」，消息连同附件退回输入框。
+  const [first, ...rest] = queue
+  const firstAtts = cleanInsertAttachments(first.attachments)
+  // 没有附件时 sendMessage 在起轮之前不会让出执行权：返回时下一轮已经开始，会话又是忙的，余下的正好插进去；
+  // 带附件时要先读文件，这一小段会话是空闲的：期间别处抢先起了一轮的话，sendMessage 报「对话正忙」，全部退回输入框。
   sendMessage(
     {
       sessionId,
-      text,
-      model: queue[queue.length - 1].model,
+      text: first.text,
+      model: first.model,
       workspaceRoot: null,
-      ...(attachments.length ? { attachments: attachments.map((a) => a.path) } : {})
+      ...(firstAtts.length ? { attachments: firstAtts.map((a) => a.path) } : {})
     },
     queue.every((e) => e.fromRemote)
-  ).catch(giveBack)
+  )
+    .then(() => {
+      // 余下的逐条插进刚起的这一轮，交给它按插入节奏各自成块（不再并成一条）。
+      for (const e of rest)
+        insertMessage(
+          {
+            sessionId,
+            text: e.text,
+            model: e.model,
+            ...(e.attachments.length ? { attachments: e.attachments } : {})
+          },
+          e.fromRemote
+        )
+    })
+    .catch(giveBack)
   return true
 }
 
@@ -862,10 +902,11 @@ export async function runTurn(
       recorder: createRecorder(session),
       // 后台子智能体在本轮期间结束：通知随下一步的工具结果交给模型。
       takeNotices: () => takeNotices(sessionId),
-      // 用户在本轮进行中插入的消息：同样随下一步的工具结果交给模型。
+      // 用户在本轮进行中插入的消息：同样随下一步的工具结果交给模型。逐条返回，每条各自成一个 insert 块。
       takeInserts: async () => {
-        const taken = takeInserts(sessionId)
-        return taken ? buildInsertDelivery(taken, turnModel.adapter) : null
+        const taken = takeInsertsList(sessionId)
+        if (!taken) return null
+        return Promise.all(taken.map((t) => buildInsertDelivery(t, turnModel.adapter)))
       },
       // 逐步落盘：长回合中途崩溃 / 强退，已完成的步骤仍在磁盘上。
       // 落盘后通知远程端（手机按对话记录补拉这一轮新写完的回复）。

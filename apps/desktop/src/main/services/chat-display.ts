@@ -77,12 +77,18 @@ export function imageRef(msgIndex: number, partIndex: number, data: string): str
 function attachmentChips(
   parts: ContentPart[],
   msgIndex: number,
-  skip?: Extract<ContentPart, { type: 'text' }>
+  skip?: Extract<ContentPart, { type: 'text' }>,
+  partOffset = 0
 ): AttachmentChip[] {
   const atts: AttachmentChip[] = []
   parts.forEach((p, pi) => {
     if (p.type === 'image')
-      atts.push({ name: p.name ?? '图片', kind: 'image', size: base64Bytes(p.data), ref: imageRef(msgIndex, pi, p.data) })
+      atts.push({
+        name: p.name ?? '图片',
+        kind: 'image',
+        size: base64Bytes(p.data),
+        ref: imageRef(msgIndex, pi + partOffset, p.data)
+      })
     else if (p.type === 'document') atts.push({ name: p.name ?? '文档', kind: 'document', size: base64Bytes(p.data) })
   })
   for (const tp of parts) {
@@ -110,8 +116,8 @@ function attachmentChips(
  * 随插入消息送达的附件贴片（见 chat-inserts.ts）：parts 是那条工具结果回灌消息的内容块，msgIndex 是它在对话
  * 记录里的下标。回灌消息里别的文本块（工具结果之外的通知、插入消息正文）都不以附件前缀开头，不会被误认。
  */
-export function insertAttachmentChips(parts: ContentPart[], msgIndex: number): AttachmentChip[] {
-  return attachmentChips(parts, msgIndex)
+export function insertAttachmentChips(parts: ContentPart[], msgIndex: number, partOffset = 0): AttachmentChip[] {
+  return attachmentChips(parts, msgIndex, undefined, partOffset)
 }
 
 /** 插入成员当前工作的任务消息（见 members.ts）：执行步骤里显示时去掉标记前缀。 */
@@ -435,11 +441,15 @@ export function toDisplayMessages(messages: Message[], sources: DisplaySources =
           } else if (bg) b.status = bg
         }
         // 随这步工具结果交给模型的插入消息：执行步骤里的一个节点，排在本步之后。
-        for (const p of parts) {
+        // 连发多条时每条各自成一个块（见 takeInsertsList）；每条只带自己那段附件（上一段之后、本条正文之前）。
+        let segStart = 0
+        for (let i = 0; i < parts.length; i++) {
+          const p = parts[i]
           if (p.type !== 'text') continue
           const inserted = insertBody(p.text)
           if (inserted === null) continue
-          const attachments = insertAttachmentChips(parts, curIndex)
+          const attachments = insertAttachmentChips(parts.slice(segStart, i), curIndex, segStart)
+          segStart = i + 1
           lastAssistant.blocks.push({
             kind: 'insert',
             text: plainTaskText(inserted),

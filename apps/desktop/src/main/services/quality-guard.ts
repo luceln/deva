@@ -184,6 +184,80 @@ export function guardReworkCount(sessionId: string): number {
   }
 }
 
+// ── 成员继承主对话的调研放行（#133） ──────────────────────────────────────────
+
+/**
+ * 父会话 id 的来源注入点（#133）。成员会话的 `parentId` 在 `chat-store`，直接 import 会成环
+ * （`chat-store → quality-guard → chat-store`）。`tools.ts` 模块初始化时注入 `(sid) => getSession(sid)?.parentId`。
+ */
+let parentResolver: ((sessionId: string) => string | undefined) | null = null
+
+/** 注入父会话来源（`tools.ts` 注入 `getSession(sid)?.parentId`；判据可注入桩）。 */
+export function setGuardParentResolver(fn: (sessionId: string) => string | undefined): void {
+  parentResolver = fn
+}
+
+/** 成员继承令牌的默认有效期（30 分钟）：代表「本次派发批次」的时间窗，过期后成员重新各自过门。 */
+const GROUP_PASS_TTL_MS = 30 * 60 * 1000
+
+/**
+ * 已通过令牌：`groupRoot → { issuedAt, expiresAt, taskId }`。
+ * 主对话做完调研（简报通过）后给它的会话组挂一张，成员会话在写门 research 段可继承放行，
+ * 消掉「N 成员 N 张调研卡」。**不落盘**（进程内 Map，与 `states` 同口径；设计 §10 不加边车字段）。
+ */
+const groupPasses = new Map<string, { issuedAt: number; expiresAt: number; taskId: string }>()
+
+/**
+ * 沿 `parentId` 链找会话组根（没有父会话的那个）；找不到 / 成环时回落自身。
+ * 防成环：最多走 50 层，超过就按当前节点收口。
+ */
+function groupRootOf(sessionId: string): string {
+  let cur = sessionId
+  for (let i = 0; i < 50; i++) {
+    let parent: string | undefined
+    try {
+      parent = parentResolver ? parentResolver(cur) : undefined
+    } catch {
+      parent = undefined
+    }
+    const p = typeof parent === 'string' ? parent.trim() : ''
+    if (!p || p === cur) return cur
+    cur = p
+  }
+  return cur
+}
+
+/**
+ * 主对话（会话组根）调研通过后登记放行令牌（#133）。只给「根会话」记：成员自己做完调研不向上发牌，
+ * 避免「某成员通过 → 其它成员跟着放」。`ttlMs` 仅供判据注入短有效期用，生产走默认。
+ */
+export function noteGroupPassed(sessionId: string, ttlMs?: number): void {
+  if (groupRootOf(sessionId) !== sessionId) return
+  const now = Date.now()
+  const ttl = typeof ttlMs === 'number' && ttlMs > 0 ? ttlMs : GROUP_PASS_TTL_MS
+  groupPasses.set(sessionId, { issuedAt: now, expiresAt: now + ttl, taskId: resolveTaskId(sessionId) })
+}
+
+/** 清掉某会话组（或组内任一成员）的放行令牌（新任务 / 删会话时调）。 */
+export function clearGroupPass(sessionId: string): void {
+  const root = groupRootOf(sessionId)
+  groupPasses.delete(root)
+  groupPasses.delete(sessionId)
+}
+
+/**
+ * 成员会话能否继承主对话的调研放行（#133）：自身不是根、且所属组的令牌未过期。
+ * **只用于把 research 段（要调研）降为放行**——硬拒绝（ask / 硬红线）另判，不走这条（见调用点）。
+ */
+export function hasGroupPass(sessionId: string): boolean {
+  const root = groupRootOf(sessionId)
+  if (root === sessionId) return false
+  const t = groupPasses.get(root)
+  if (!t) return false
+  return t.expiresAt > Date.now()
+}
+
+
 /** 信任分判定的输入信号（#130 三信号 + 审批方式）。纯函数 `scoreTrust` 的入参。 */
 export interface TrustSignals {
   /** 目标路径（相对 workspaceRoot 的 POSIX 路径）。通常 1 个（单次写一个文件）。 */
@@ -340,13 +414,15 @@ function stateOf(sessionId: string, turnId: string, taskId?: string): GuardState
  */
 export function startNewTask(sessionId: string): void {
   const st = states.get(sessionId)
-  if (!st) return
-  Object.assign(st, freshTaskFields())
+  if (st) Object.assign(st, freshTaskFields())
+  /* #133：开新任务（换卡/重认领）→ 清掉本会话组的放行令牌，成员不再继承上一批次的调研结论。 */
+  clearGroupPass(sessionId)
 }
 
 /** 删会话时清状态（与 `clearProvenance` 同一处调）。 */
 export function clearGuard(sessionId: string): void {
   states.delete(sessionId)
+  clearGroupPass(sessionId)
 }
 
 /** `knowledge_brief` 校验通过后登记。 */
@@ -354,6 +430,8 @@ export function noteBriefValidated(sessionId: string, turnId: string, brief: Res
   const st = stateOf(sessionId, turnId)
   st.briefValidated = true
   st.brief = brief
+  /* #133：主对话（会话组根）调研通过 → 给会话组挂放行令牌，成员写门 research 段可继承。 */
+  noteGroupPassed(sessionId)
 }
 
 /** 本轮通过校验的简报（没有则 undefined）。 */
@@ -747,6 +825,7 @@ async function runAssistedWriteGate(
   })
   st.trustScore = trust.score
   st.decision = trust.decision
+  const isRoot = groupRootOf(sessionId) === sessionId
   const hardSignal = core || dep
   if (st.firstWriteDone && !hardSignal) return null
 
@@ -758,6 +837,17 @@ async function runAssistedWriteGate(
   if (st.exempt) {
     st.firstWriteDone = true
     ev('gate-pass', `${toolName}：豁免`)
+    return null
+  }
+
+  /*
+   * #133：成员会话继承主对话的调研结论——主对话（会话组根）已调研通过且令牌未过期时，成员写门的
+   * research 段直接放行，不再各自出调研卡（消掉「N 成员 N 张卡」）。
+   * **不绕过硬拒绝**：ask（含硬红线）不走这条，仍各判各的（见下一条分支）。
+   */
+  if (!isRoot && trust.decision !== 'ask' && hasGroupPass(sessionId)) {
+    st.firstWriteDone = true
+    ev('gate-pass', `${toolName}：成员继承主对话调研放行`)
     return null
   }
 
@@ -777,19 +867,53 @@ async function runAssistedWriteGate(
     ev('gate-pass', `${toolName}：信任分放行 ${trust.score}`)
     return null
   }
-  /* research：要求先出简报（不出卡）。 */
-  ev('gate-block', `${toolName} → ${rel || '（无 path）'} 需调研(${trust.intensity})`)
-  const intensityHint =
-    trust.intensity === 'light'
-      ? 'light：至少 rejected + acceptance'
-      : trust.intensity === 'full'
-        ? 'full：全套（含改界面 compare）'
-        : 'none：只需 query'
-  return deny(
-    `这次改动按信任分需要先做调研（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
-      `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再写文件。`,
-    '需先做上下文简报'
-  )
+  /*
+   * #129 / #133 尾部分叉：
+   *  - 根会话（主对话）：写前门降为兜底——research 段不再要求补简报、直接放行（调研主战场已在写决策节点）。
+   *    但**界面路径仍要求基线对照**（#131）：改 renderer/mobile 没有 compare 的简报时仍拦，保住「改界面先看基线」。
+   *  - 成员会话：未继承到主对话令牌时，research 段仍要求先做调研（保住「成员各自过门」的安全边界）；
+   *    继承到令牌的在上面已放行。这样「N 成员 N 张卡」由继承消掉，而不是把成员的调研门整个拆掉。
+   */
+  if (!isRoot) {
+    ev('gate-block', `${toolName} → ${rel || '（无 path）'} 需调研(${trust.intensity})（成员未继承令牌）`)
+    const intensityHint =
+      trust.intensity === 'light'
+        ? 'light：至少 rejected + acceptance'
+        : trust.intensity === 'full'
+          ? 'full：全套（含改界面 compare）'
+          : 'none：只需 query'
+    return deny(
+      `这次改动按信任分需要先做调研（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
+        `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再写文件。`,
+      '需先做上下文简报'
+    )
+  }
+  /* 界面路径兜底：即便写前门降级，改界面没有基线对照（compare）仍要拦（#131）。 */
+  if (ui) {
+    ev('baseline-block', `缺 compare（兜底）：${rel}`)
+    const answers = await input.ask([
+      {
+        question: `这次要改界面路径（${rel}），但本轮还没有带基线对照（compare：baseline / current / add）的简报。怎么处理？`,
+        options: [{ label: '先补简报（推荐）' }, { label: '本次豁免' }],
+        multi: false,
+        required: true
+      }
+    ])
+    if (answers === null) return deny('用户取消了本次写入（没有豁免）。请先用 knowledge_brief 补基线对照并通过校验再写。', '用户取消')
+    const a = (answers[0] ?? '').trim()
+    if (a.includes('豁免')) {
+      st.exempt = true
+      ev('gate-exempt', `${toolName}：缺基线对照（兜底）`)
+      return deny(EXEMPT_NOTE, '用户已豁免本轮')
+    }
+    return deny(
+      '缺基线对照：改界面任务（renderer/ / mobile/）的简报必须带 compare（baseline 带引用、current 现状、add 要加什么）。请重新调用 knowledge_brief 回填 compare 并通过校验后再写。',
+      '缺基线对照'
+    )
+  }
+  st.firstWriteDone = true
+  ev('gate-pass', `${toolName}：兜底放行（信任分 ${trust.score} ${trust.decision}）`)
+  return null
 }
 
 /** assisted/auto 档「信任分扣到 ask / 硬红线」的确认卡（先做调研 / 本次豁免）。 */
@@ -818,6 +942,129 @@ async function askTrustCard(
     return deny(EXEMPT_NOTE, '用户已豁免本轮')
   }
   return deny('用户选择先做调研：请先调 knowledge_brief 出上下文简报，校验通过后再写文件。', '需先做上下文简报')
+}
+
+// ── 写决策节点调研门（#129） ─────────────────────────────────────────────────
+
+/**
+ * 决策门输入。与 `WriteGateInput` 分开：写决策时还没有目标文件内容，判「问题大小」用的是
+ * 决策的 `scope`（模块名 / 文件路径），而不是要写的文件。
+ */
+export interface DecisionGateInput {
+  sessionId: string
+  turnId: string
+  /** 任务批次 id（可选）：看板认领卡 id 等；不传则「本会话同一任务」。见 `resolveTaskId`。 */
+  taskId?: string
+  /** 决策的生效范围（`board_propose_decision` 的 `scope`）：模块名或文件路径，用来估问题大小。 */
+  scope: string
+  /** 当前模型 provider id（信任分「模型强度」信号）。 */
+  providerId?: string
+  /** 当前模型 id。 */
+  modelId?: string
+  /** 子轮深度（> 0 不拦：子智能体写入归父轮任务，父轮本身要过门）。 */
+  depth?: number
+  /** 是否交互式（`false` = 无人值守，不拦：没有用户在场出确认卡）。 */
+  interactive?: boolean
+  ask: GuardAsk
+}
+
+/** 从决策 `scope` 里抽出像路径 / 文件名的 token，用来估「问题大小」。 */
+function decisionScopePaths(scope: string): string[] {
+  const raw = typeof scope === 'string' ? scope.trim() : ''
+  if (!raw) return []
+  return raw
+    .split(/[、,，;；\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+    .filter((s) => /[\\/]/.test(s) || /\.[A-Za-z0-9]+$/.test(s))
+}
+
+/**
+ * #129 写决策节点的调研门：`board_propose_decision` 落盘前（见 `agent-loop.ts` 的 `decisionGateLoopTools`）
+ * 按信任分判一次要不要先做调研。
+ *
+ * 为什么挪到写决策：决策是「定方向」的那一刻，错了后面全错；写前门（`checkWriteGate`）降为兜底。
+ * 判定复用同一套 `scoreTrust`（问题大小 / 模型强度 / 返工），不另起阈值：
+ *  - `pass`：小修小补的策略决策 → 直接放行，不要求简报（也不联网）；
+ *  - `research`：中段 → 返回 `isError` 指路 `knowledge_brief`（本地两路；联网只走现有 `reqresearch` 卡，不强制）；
+ *  - `ask` / 硬红线：出确认卡（先做调研 / 本次豁免）。
+ *
+ * 本任务已通过简报（写过一次调研）的决策直接放行：一次调研覆盖同一任务内多个决策点，不重复拦。
+ * 返回 `null` = 放行（落回 `board_propose_decision` 正常执行，决策才会写盘）。
+ */
+export async function checkDecisionGate(input: DecisionGateInput): Promise<GuardOutcome | null> {
+  const { sessionId, turnId } = input
+  if ((input.depth ?? 0) > 0 || input.interactive === false) return null
+  const level = readGuardLevel()
+  if (level === 'off') return null
+  const approval = readApprovalMode()
+  if (approval === 'off') return null
+  const st = stateOf(sessionId, turnId, input.taskId)
+  const ev = (kind: GuardEventKind, detail?: string): void =>
+    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
+
+  /* 本任务已通过简报（决策前/别的决策点已做过调研）→ 放行，不重复拦。 */
+  if (st.briefValidated && st.brief) {
+    ev('gate-pass', `决策：本任务简报已通过`)
+    return null
+  }
+  if (st.exempt) {
+    ev('gate-pass', `决策：豁免`)
+    return null
+  }
+
+  const relPaths = decisionScopePaths(input.scope)
+  const trust = scoreTrust({
+    relPaths,
+    touchesDependency: relPaths.some(touchesDependencyPath),
+    bigChange: false,
+    modelTrust: readModelTrust(input.providerId ?? '', input.modelId ?? ''),
+    reworkCount: guardReworkCount(sessionId),
+    approval
+  })
+  st.trustScore = trust.score
+  st.decision = trust.decision
+
+  if (trust.decision === 'pass') {
+    ev('gate-pass', `决策放行 ${trust.score}`)
+    return null
+  }
+  if (trust.decision === 'ask') {
+    /* 硬红线 / 扣到底：出确认卡找人（先做调研 / 本次豁免）。 */
+    ev('gate-block', `决策 信任分 ${trust.score} 需人工确认`)
+    const answers = await input.ask([
+      {
+        question:
+          `这条决策按信任分判定需要人工确认（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
+          `先把调研结论作为决策依据，还是直接记？`,
+        options: [{ label: '先做调研（推荐）' }, { label: '本次豁免' }],
+        multi: false,
+        required: true
+      }
+    ])
+    if (answers === null) return deny('用户取消了这条决策（没有豁免）。请先调 knowledge_brief 出简报并通过校验再写决策。', '用户取消')
+    const a = (answers[0] ?? '').trim()
+    if (a.includes('豁免')) {
+      st.exempt = true
+      ev('gate-exempt', '决策')
+      return deny(EXEMPT_NOTE, '用户已豁免本轮')
+    }
+    return deny('用户选择先做调研：请先调 knowledge_brief 出上下文简报，校验通过后再提这条决策。', '需先做上下文简报')
+  }
+
+  /* research：中段 → 要求先做一次调研（本地两路；不强制联网），调研结论作为决策依据。 */
+  ev('gate-block', `决策 → ${input.scope || '（无 scope）'} 需调研(${trust.intensity})`)
+  const intensityHint =
+    trust.intensity === 'light'
+      ? 'light：至少 rejected + acceptance'
+      : trust.intensity === 'full'
+        ? 'full：全套（含改界面 compare）'
+        : 'none：只需 query'
+  return deny(
+    `这条决策按信任分需要先做一次调研，把结论作为决策依据留痕（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
+      `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再提这条决策。`,
+    '决策前需先做上下文简报'
+  )
 }
 
 // ── 人工审批门（提交门） ─────────────────────────────────────────────────────
