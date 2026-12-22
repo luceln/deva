@@ -201,9 +201,11 @@ function fail(error: PreviewError, message: string): PreviewEnsureResult {
 }
 
 /**
- * 生成预览首屏截图（poster）：隐藏 BrowserWindow 载入已登记的 index.html，首屏渲染后 capturePage → poster.png。
+ * 生成预览首屏截图（poster）：隐藏 BrowserWindow 载入已登记的 index.html，等页面就绪后 capturePage → poster.png。
+ * 就绪判定是确定性的：did-finish-load 之后等 did-stop-loading（子资源停稳），再等两帧 requestAnimationFrame
+ * （首屏已绘制）才截图，不靠固定延时赌时间。
  * 纯附属物：任何失败（载入失败 / 超时 / 截图为空）都只返回 false，不抛、不影响预览登记结果。
- * 超时兜底：载入与截图各设 POSTER_TIMEOUT_MS，超时即销毁窗口退出，避免把主进程卡住。
+ * 超时兜底：整段流程设 POSTER_TIMEOUT_MS，超时即销毁窗口退出，避免把主进程卡住。
  */
 async function generatePoster(dir: string): Promise<boolean> {
   let win: BrowserWindow | null = null
@@ -217,33 +219,34 @@ async function generatePoster(dir: string): Promise<boolean> {
     })
     const w = win
     const rect = { x: 0, y: 0, width: POSTER_WIDTH, height: POSTER_HEIGHT }
+    // 首屏绘制锚点：连续两帧 rAF 之后才认为画面已落定（隐藏窗口靠 backgroundThrottling:false 保证 rAF 会走）
+    const FRAME_ANCHOR = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`
     const img = await new Promise<NativeImage>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('poster: timeout')), POSTER_TIMEOUT_MS)
-      const shoot = (): void => {
-        // 短延时让首屏样式与字体落定，避免截到白屏 / 半截图。
-        setTimeout(() => {
-          w.webContents
-            .capturePage(rect)
-            .then((shot) => {
-              clearTimeout(timer)
-              resolve(shot)
-            })
-            .catch((e) => {
-              clearTimeout(timer)
-              reject(e)
-            })
-        }, 300)
-      }
-      w.webContents.once('did-finish-load', shoot)
-      w.webContents.once('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
-        if (!isMainFrame) return
-        clearTimeout(timer)
-        reject(new Error(`poster: load failed ${code} ${desc}`))
-      })
-      void w.loadFile(join(dir, 'index.html')).catch((e) => {
+      const fail = (e: Error): void => {
         clearTimeout(timer)
         reject(e)
+      }
+      const shoot = (): void => {
+        void w.webContents
+          .executeJavaScript(FRAME_ANCHOR)
+          .then(() => w.webContents.capturePage(rect))
+          .then((shot) => {
+            clearTimeout(timer)
+            resolve(shot)
+          })
+          .catch(fail)
+      }
+      const whenLoaded = (): void => {
+        if (w.webContents.isLoading()) w.webContents.once('did-stop-loading', shoot)
+        else shoot()
+      }
+      w.webContents.once('did-finish-load', whenLoaded)
+      w.webContents.once('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
+        if (!isMainFrame) return
+        fail(new Error(`poster: load failed ${code} ${desc}`))
       })
+      void w.loadFile(join(dir, 'index.html')).catch(fail)
     })
     if (img.isEmpty()) return false
     await fs.writeFile(join(dir, POSTER_FILE), img.toPNG())
@@ -257,6 +260,19 @@ async function generatePoster(dir: string): Promise<boolean> {
       /* 窗口已销毁 / 环境无窗口能力：忽略 */
     }
   }
+}
+
+/** 进行中的 poster 生成（按预览目录去重），避免连续两次 ensure 并发截同一张图。 */
+const posterJobs = new Map<string, Promise<boolean>>()
+
+/** 后台补截图：不阻塞 ensure 返回；生成成功后通知一次，让投影里的 poster 标记跟着更新。 */
+function schedulePoster(dir: string): void {
+  if (posterJobs.has(dir)) return
+  const job = generatePoster(dir).finally(() => posterJobs.delete(dir))
+  posterJobs.set(dir, job)
+  void job.then((ok) => {
+    if (ok) notifyPreviewsChanged()
+  })
 }
 
 /**
@@ -278,15 +294,15 @@ export async function ensurePreview(sessionId: unknown, opts?: unknown): Promise
   const srcName = SOURCE_DIRS[kind]
   if (!srcName) return fail('not-built', '该原型种类暂不支持。')
   const src = resolve(join(__dirname, '..', srcName))
-  return serial(`${sessionId}/${id}`, () => register(src, dir, { sessionId, id, kind, title, source })).then(
-    async (r) => {
-      // 登记成功就补一张首屏截图（PC / 手机都适用）：产物换了或上次失败时 poster 缺失，这里补上。
-      // 截图是附属物，失败不阻断登记本身（不写 poster.png，投影时 poster=false）。
-      if (r.ok && !existsSync(join(dir, POSTER_FILE))) await generatePoster(dir)
-      if (r.ok) notifyPreviewsChanged()
-      return r
+  return serial(`${sessionId}/${id}`, () => register(src, dir, { sessionId, id, kind, title, source })).then((r) => {
+    // 登记成功就补一张首屏截图（PC / 手机都适用）：产物换了或上次失败时 poster 缺失，这里后台补上，
+    // 不阻塞登记返回；截图是附属物，失败不写 poster.png（投影时 poster=false），成功后再通知一次刷新。
+    if (r.ok) {
+      if (!existsSync(join(dir, POSTER_FILE))) schedulePoster(dir)
+      notifyPreviewsChanged()
     }
-  )
+    return r
+  })
 }
 
 interface RegisterBase {

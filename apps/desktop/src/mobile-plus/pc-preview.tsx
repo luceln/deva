@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Seg } from './primitives/Seg'
 import { t } from './strings'
+import { PC_VIEWPORT_WIDTH, pcPreviewScale, pcViewportHeight } from './pc-preview-geom'
 import './pc-preview.css'
 
 /**
@@ -8,8 +9,6 @@ import './pc-preview.css'
  * 宽高比与容器一致（iframe 的虚拟视口高 = 容器高 / scale），所以不会出现横向滚动。
  * poster 可用时多一个「交互 / 截图」切换：截图态显示主进程生成的 poster.png，避免窄屏上交互太挤。
  */
-const PC_VIEWPORT_WIDTH = 1280
-
 type Mode = 'interact' | 'shot'
 
 export function PcPreviewFrame({ src, posterUrl }: { src: string; posterUrl?: string | null }): React.JSX.Element {
@@ -35,7 +34,7 @@ export function PcPreviewFrame({ src, posterUrl }: { src: string; posterUrl?: st
   // 换地址后重试截图（新地址的 poster 可能已经有了）。
   useEffect(() => setShotBroken(false), [posterUrl])
 
-  const scale = box.w > 0 ? box.w / PC_VIEWPORT_WIDTH : 0
+  const scale = pcPreviewScale(box.w)
   const hasShot = !!posterUrl && !shotBroken
   const shot = hasShot && mode === 'shot'
 
@@ -48,11 +47,13 @@ export function PcPreviewFrame({ src, posterUrl }: { src: string; posterUrl?: st
             className="pcp__frame"
             title={t('pcPreviewFrame')}
             src={src}
+            // 必须带 allow-same-origin：原型产物是 Vite 构建（module script / stylesheet 带 crossorigin，HTML 里还有
+            // CSP default-src 'self'），sandbox 只给 allow-scripts 时文档变成空来源，脚本与样式会被 CORS/CSP 拦掉、整页空白。
             sandbox="allow-scripts allow-same-origin"
             referrerPolicy="no-referrer"
             style={{
               width: PC_VIEWPORT_WIDTH,
-              height: box.h / scale,
+              height: pcViewportHeight(box.h, scale),
               transform: `scale(${scale})`,
               display: shot ? 'none' : 'block'
             }}

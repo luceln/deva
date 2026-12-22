@@ -18,7 +18,8 @@ const LOAD_ERRORS: Record<string, string> = {
   ERR_UNSAFE_PORT: '浏览器禁止访问这个端口'
 }
 
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
+/** 截断过长文本（超长时补省略号）；主进程浏览器相关提示 / 摘要共用。 */
+export const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
 
 export function loadErrorText(msg: string): string {
   const code = msg.match(/ERR_[A-Z_]+/)?.[0] ?? ''

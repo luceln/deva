@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { WebClientFrame, WebServerFrame, WebSession, WebPersona, WebPart } from '../shared/remote-web'
+import type { WebClientFrame, WebServerFrame, WebSession, WebPersona, WebPart, WebDelivered } from '../shared/remote-web'
 import type { Auth } from './link'
 import type { CachedHistory } from './cache'
 import type { Link } from './link'
@@ -56,6 +56,8 @@ export interface AppBridgeState {
   settingsExtra?: ReactNode
   /** 设置页「提醒与显示」分组里、字号行之后追加的一行（#137 显示档位）。 */
   settingsDisplay?: ReactNode
+  /** 交付文件页的整块内容插槽（#138 阶段 2 PC 原型缩放预览）：返回节点则替代原版取字节预览，返回 null 交回原版。 */
+  filePreview?(args: { sid: string; file: WebDelivered }): ReactNode | null
 }
 
 /**

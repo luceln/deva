@@ -1,11 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Download, FileText, Folder } from 'lucide-react'
 import type { WebDelivered } from '../shared/remote-web'
 import type { Store } from './App'
 import { Markdown } from './cards'
 import type { FileResult } from './link'
 import { fmtBytes, t } from './strings'
-import { PcPreviewFrame } from '../mobile-plus/pc-preview'
 
 /**
  * 文件：交付文件卡片（点开在应用内预览：Markdown、文本、网页（隔离渲染）、Office 文档的文字、图片；其他格式保存 / 分享）
@@ -78,7 +77,7 @@ export function FileCard({ file, onOpen, className }: { file: WebDelivered; onOp
     </>
   )
   // #138 阶段 1：原型交付物在卡片右侧多一个「查看原型」入口；lanUrl 为 null（电脑没拿到内网 IP）时不显示，手机打不开 127.0.0.1。
-  // 阶段 2：mobile 原型仍新标签打开托管页；pc 原型改为进 FilePage 用缩放预览（PcPreviewFrame）。
+  // 阶段 2：mobile 原型仍新标签打开托管页；pc 原型改为进 FilePage（由扩展插槽给缩放预览）。
   const lanUrl = file.preview?.lanUrl ?? null
   if (!lanUrl) {
     return (
@@ -105,25 +104,19 @@ export function FileCard({ file, onOpen, className }: { file: WebDelivered; onOp
   )
 }
 
-/** #138 阶段 2：原型带首屏截图（主进程在 WebDeliveredPreview 上加的 poster 标记；类型还没带时用 in 判定）。 */
-function hasPoster(preview: WebDelivered['preview']): boolean {
-  return !!preview && 'poster' in preview && (preview as { poster?: unknown }).poster === true
-}
-
 /** 交付文件预览页（取过的文件在这一次打开里记住，返回再进不重新下载）。 */
 const fileCache = new Map<string, FileResult>()
 
-export function FilePage({ store, sid, file }: { store: Store; sid: string; file: WebDelivered }): React.JSX.Element {
+export function FilePage({ store, sid, file, extra }: { store: Store; sid: string; file: WebDelivered; extra?: ReactNode }): React.JSX.Element {
   const key = `${store.deskId}|${sid}|${file.tool}|${file.index}`
-  // #138 阶段 2：PC 原型直接缩放预览托管的原型页（要的是托管页不是交付物本身），不走取交付文件字节那条路。
-  const pcSrc = file.preview?.kind === 'pc' && file.preview.lanUrl ? file.preview.lanUrl : null
-  const posterUrl = pcSrc && hasPoster(file.preview) ? `${pcSrc.replace(/\/?$/, '/')}poster.png` : null
+  // 扩展接缝（二开）：给了 `extra` 就由它替代下面「取交付文件字节」的预览内容（如 PC 原型缩放预览），不再取字节。
+  const hasExtra = extra != null
   const [res, setRes] = useState<FileResult | null>(() => fileCache.get(key) ?? null)
   const [progress, setProgress] = useState(0)
   const [url, setUrl] = useState<string | null>(null)
 
   useEffect(() => {
-    if (pcSrc || res || !store.link || !store.ready) return
+    if (hasExtra || res || !store.link || !store.ready) return
     let alive = true
     void store.link.file(sid, file.tool, file.index, (p) => alive && setProgress(p)).then((r) => {
       if (!alive) return
@@ -133,7 +126,7 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
     return () => {
       alive = false
     }
-  }, [pcSrc, res, store.link, store.ready, sid, file, key])
+  }, [hasExtra, res, store.link, store.ready, sid, file, key])
 
   useEffect(() => {
     if (!res?.blob) return
@@ -166,50 +159,8 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
   // 网页文件：电脑按文本给内容，这里按扩展名改成渲染（源码仍可用右上角保存 / 分享拿到）。
   const html = !!res?.ok && res.kind === 'text' && /^html?$/.test(extOf(res.name ?? file.name))
   // #138 阶段 1：原型交付物在顶栏多一个「查看原型」外链（新标签打开同 Wi-Fi 的 lanUrl）；null 不显示。
-  // 阶段 2：PC 原型页内直接用 PcPreviewFrame 缩放预览，顶栏外链不再重复出现。
+  // 阶段 2：扩展插槽接管整块内容（如 PC 原型缩放预览）时，顶栏外链不再重复出现。
   const previewUrl = file.preview?.lanUrl ?? null
-
-  const fileBody = (
-    <div className={`scroll fileview${html ? ' fileview--frame' : ''}`}>
-      {!res ? (
-        <div className="fileview__wait">
-          <span className="spin spin--lg" />
-          <span>{t('fileLoading')}</span>
-          {progress > 0 && (
-            <span className="bar">
-              <i style={{ width: `${Math.round(progress * 100)}%` }} />
-            </span>
-          )}
-        </div>
-      ) : !res.ok ? (
-        <div className="empty">{res.message}</div>
-      ) : res.kind === 'markdown' ? (
-        <div className="fileview__doc">
-          <Markdown text={res.text ?? ''} />
-        </div>
-      ) : html ? (
-        // 网页交给浏览器渲染。sandbox 不带 allow-same-origin：页面里的脚本跑在独立的空来源里，
-        // 碰不到本应用的存储（配对密钥）、Cookie 和 Service Worker，也不能把外层页面带走。
-        <iframe className="fileview__frame" title={file.name} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={res.text ?? ''} />
-      ) : res.kind === 'text' ? (
-        <pre className="fileview__text">{res.text}</pre>
-      ) : res.kind === 'image' && url ? (
-        <div className="fileview__img">
-          <img src={url} alt={file.name} />
-        </div>
-      ) : (
-        <div className="fileview__wait">
-          <FileTile name={file.name} />
-          <span>{t('fileNoPreview')}</span>
-          <button className="btn btn--primary" onClick={() => void save()}>
-            <Download size={18} />
-            {t('fileDownload')}
-          </button>
-        </div>
-      )}
-      {res?.truncated && <div className="note note--center">{t('fileTruncated')}</div>}
-    </div>
-  )
 
   return (
     <div className="page">
@@ -221,7 +172,7 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
           <b>{file.name}</b>
           {res?.size !== undefined && <span>{fmtBytes(res.size)}</span>}
         </div>
-        {previewUrl && !pcSrc && (
+        {previewUrl && !hasExtra && (
           <a className="tb__act" href={previewUrl} target="_blank" rel="noreferrer">
             {t('viewPreview')}
           </a>
@@ -232,7 +183,47 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
           </button>
         )}
       </header>
-      {pcSrc ? <PcPreviewFrame src={pcSrc} posterUrl={posterUrl} /> : fileBody}
+      {extra ?? (
+      <div className={`scroll fileview${html ? ' fileview--frame' : ''}`}>
+        {!res ? (
+          <div className="fileview__wait">
+            <span className="spin spin--lg" />
+            <span>{t('fileLoading')}</span>
+            {progress > 0 && (
+              <span className="bar">
+                <i style={{ width: `${Math.round(progress * 100)}%` }} />
+              </span>
+            )}
+          </div>
+        ) : !res.ok ? (
+          <div className="empty">{res.message}</div>
+        ) : res.kind === 'markdown' ? (
+          <div className="fileview__doc">
+            <Markdown text={res.text ?? ''} />
+          </div>
+        ) : html ? (
+          // 网页交给浏览器渲染。sandbox 不带 allow-same-origin：页面里的脚本跑在独立的空来源里，
+          // 碰不到本应用的存储（配对密钥）、Cookie 和 Service Worker，也不能把外层页面带走。
+          <iframe className="fileview__frame" title={file.name} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={res.text ?? ''} />
+        ) : res.kind === 'text' ? (
+          <pre className="fileview__text">{res.text}</pre>
+        ) : res.kind === 'image' && url ? (
+          <div className="fileview__img">
+            <img src={url} alt={file.name} />
+          </div>
+        ) : (
+          <div className="fileview__wait">
+            <FileTile name={file.name} />
+            <span>{t('fileNoPreview')}</span>
+            <button className="btn btn--primary" onClick={() => void save()}>
+              <Download size={18} />
+              {t('fileDownload')}
+            </button>
+          </div>
+        )}
+        {res?.truncated && <div className="note note--center">{t('fileTruncated')}</div>}
+      </div>
+      )}
     </div>
   )
 }

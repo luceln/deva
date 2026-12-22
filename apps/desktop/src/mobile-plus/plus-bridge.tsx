@@ -6,8 +6,9 @@ import type { CachedHistory } from '../mobile/cache'
 import type { Page } from '../mobile/App'
 import type { Auth } from '../mobile/link'
 import type { DeskCred } from '../mobile/vault'
-import type { WebClientFrame, WebServerFrame } from '../shared/remote-web'
+import type { WebClientFrame, WebServerFrame, WebDelivered } from '../shared/remote-web'
 import { RealPlusClient } from './plus-real'
+import { PcPreviewFrame } from './pc-preview'
 import { ArchivePage } from './features/board/ArchivePage'
 import { BoardPage } from './features/board/BoardPage'
 import { CardPage } from './features/board/CardPage'
@@ -238,7 +239,15 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     // #137 显示档位是全局偏好（同字号），入口在设置页「提醒与显示」分组里（插在原版设置页字号行之后）。
     const settingsDisplay = <DisplayLevelRow level={level} onLevel={onLevel} />
 
-    return { onFrame, renderPage, drawerExtra, settingsExtra, settingsDisplay, chatExt }
+    // #138 阶段 2：PC 原型交付物在交付文件页里用缩放预览（PcPreviewFrame）；其它交付物返回 null 交回原版取字节预览。
+    const filePreview = ({ file }: { sid: string; file: WebDelivered }): React.ReactNode | null => {
+      const pv = file.preview
+      if (!pv || pv.kind !== 'pc' || !pv.lanUrl) return null
+      const posterUrl = pv.poster === true ? `${pv.lanUrl.replace(/\/?$/, '/')}poster.png` : null
+      return <PcPreviewFrame src={pv.lanUrl} posterUrl={posterUrl} />
+    }
+
+    return { onFrame, renderPage, drawerExtra, settingsExtra, settingsDisplay, filePreview, chatExt }
   }, [plus, api, open, back, nav, sessions, personas, topSid, level, expand])
 }
 

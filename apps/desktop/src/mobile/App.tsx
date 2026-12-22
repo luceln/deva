@@ -719,7 +719,7 @@ export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element 
   let page: React.JSX.Element
   if (top.name === 'chat') page = <ChatPage key={top.sid} store={store} sid={top.sid} ext={ext.chatExt} />
   else if (top.name === 'settings') page = <Settings store={store} extraSection={ext.settingsExtra} displayExtra={ext.settingsDisplay} />
-  else if (top.name === 'file') page = <FilePage store={store} sid={top.sid} file={top.file} />
+  else if (top.name === 'file') page = <FilePage store={store} sid={top.sid} file={top.file} extra={ext.filePreview?.({ sid: top.sid, file: top.file })} />
   else if (top.name === 'task') page = <TaskPage key={top.id} store={store} id={top.id} />
   else page = (ext.renderPage?.(top) as React.JSX.Element | null) ?? <Home store={store} />
 

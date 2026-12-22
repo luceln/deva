@@ -6,7 +6,7 @@
  * 省去一步 snapshot。点击、输入、按键都走 CDP 的真实输入事件（isTrusted），不是在页面里调 el.click()。
  */
 import { normalizeUrl } from './url'
-import { loadErrorText } from './errors'
+import { clip, loadErrorText } from './errors'
 import type { ToolSpec } from '../../providers/types'
 import { prepareImage } from '../image-read'
 import { callScript, FOCUS_FN, LOCATE_FN, SELECT_FN, SNAPSHOT_FN } from './page-scripts'
@@ -251,8 +251,6 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
     })
   ]).finally(() => timer && clearTimeout(timer))
 }
-
-const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
 
 export { normalizeUrl } from './url'
 

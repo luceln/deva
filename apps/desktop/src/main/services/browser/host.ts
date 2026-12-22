@@ -701,6 +701,22 @@ function pageById(id: unknown): BrowserPage | undefined {
   return typeof id === 'string' ? allPages().find((p) => p.id === id && p.kind === 'window') : undefined
 }
 
+/** 弹系统原生菜单并等它关闭（应用内弹层会被网页视图盖住）；at 为屏幕坐标，非法值按 0。 */
+function popupMenu(
+  items: MenuItemConstructorOptions[],
+  win: BrowserWindow,
+  at?: { x?: number; y?: number }
+): Promise<void> {
+  return new Promise((resolve) => {
+    Menu.buildFromTemplate(items).popup({
+      window: win,
+      x: Math.round(Number(at?.x) || 0),
+      y: Math.round(Number(at?.y) || 0),
+      callback: () => resolve()
+    })
+  })
+}
+
 let registered = false
 export function registerBrowserIpc(): void {
   if (registered) return
@@ -735,25 +751,18 @@ export function registerBrowserIpc(): void {
     const p = pageById(tab)
     if (!p || !win || win.isDestroyed()) return { presetId: null }
     const w = win
-    return new Promise<{ presetId: DevicePresetId | null }>((resolve) => {
-      let chosen: DevicePresetId | null = null
-      const items: MenuItemConstructorOptions[] = DEVICE_PRESETS.map((preset) => ({
-        label: preset.label,
-        type: 'radio',
-        checked: p.device === preset.id,
-        click: () => {
-          chosen = preset.id
-          applyDeviceToPage(p, preset)
-          push()
-        }
-      }))
-      Menu.buildFromTemplate(items).popup({
-        window: w,
-        x: Math.round(Number(at?.x) || 0),
-        y: Math.round(Number(at?.y) || 0),
-        callback: () => resolve({ presetId: chosen })
-      })
-    })
+    let chosen: DevicePresetId | null = null
+    const items: MenuItemConstructorOptions[] = DEVICE_PRESETS.map((preset) => ({
+      label: preset.label,
+      type: 'radio',
+      checked: p.device === preset.id,
+      click: () => {
+        chosen = preset.id
+        applyDeviceToPage(p, preset)
+        push()
+      }
+    }))
+    return popupMenu(items, w, at).then(() => ({ presetId: chosen }))
   })
   ipcMain.handle('browser:dock', () => {
     dock()
@@ -823,14 +832,7 @@ export function registerBrowserIpc(): void {
       { label: text('openExternal'), enabled: web, click: () => void shell.openExternal(url) }
     ]
     const w = win
-    return new Promise((resolve) => {
-      Menu.buildFromTemplate(items).popup({
-        window: w,
-        x: Math.round(Number(at?.x) || 0),
-        y: Math.round(Number(at?.y) || 0),
-        callback: () => resolve({ ok: true })
-      })
-    })
+    return popupMenu(items, w, at).then(() => ({ ok: true }))
   })
   // 胶囊悬停预览：网页当前画面（宽 480）
   ipcMain.handle('browser:thumbnail', async (_e, tab: string) => {
