@@ -30,9 +30,13 @@ jobs:
             os: windows-latest
             args: --win nsis zip --x64
           # node-pty 按平台/架构拆包，pnpm 只装本机那份，所以两种芯片各用对应的机器原生打包
-          - name: mac-arm64
-            os: macos-latest
-            args: --mac --arm64
+          #
+          # mac-arm64 平时不打：GitHub 的 arm64 macOS runner 排队久（实测等了 15 分钟以上还没跑完），
+          # 我们自己的小版本不耗这个时间；等跟随上游升级大版本时再取消注释打一次。
+          # 代价：Release 里没有 arm64 的 dmg 时，arm64 Mac 的「检查更新」会显示已是最新（updater 查不到文件就不提示）。
+          # - name: mac-arm64
+          #   os: macos-latest
+          #   args: --mac --arm64
           - name: mac-x64
             os: macos-15-intel
             args: --mac --x64
