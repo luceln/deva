@@ -6975,3 +6975,8 @@ body.cf-pop-open * {
   background: var(--danger, #dc2626);
   color: #fff;
 }
+/* #138 交付卡「查看原型」：`.btn` 用在 `<a href target="_blank">` 上（复用渲染层外链写法，见 Markdown / BotsPane）——
+   去掉浏览器给链接的下划线，外观与按钮一致（同 redesign.css 的 `a.bots-btn`）。 */
+a.btn {
+  text-decoration: none;
+}

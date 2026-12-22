@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import { basename, dirname, extname, isAbsolute } from 'node:path'
 import type { DeliverableInfo } from '../../shared/deliverables'
 import { getSession } from './chat-store'
+import { listPreviews } from './previews'
 import { roleHomeOf } from './role-home'
 
 /**
@@ -70,21 +71,26 @@ async function isFile(p: string): Promise<boolean> {
 export function registerDeliverablesIpc(): void {
   ipcMain.handle(
     'deliverables:inspect',
-    async (_e, sessionId: unknown, toolUseId: unknown): Promise<DeliverableInfo[]> =>
-      Promise.all(
+    async (_e, sessionId: unknown, toolUseId: unknown): Promise<DeliverableInfo[]> => {
+      // 会话里登记的预览：元数据 source 与交付物路径一致 → 该交付物是原型（#138 阶段 1 的识别标记）。
+      const previews = await listPreviews(sessionId)
+      return Promise.all(
         deliveredPaths(sessionId, toolUseId).map(async (p) => {
           const st = await fs.stat(p).catch(() => null)
           const home = roleHomeOf(dirname(p))
+          const pv = previews.find((x) => x.source === p)
           return {
             path: p,
             name: basename(p),
             dir: dirname(p),
             size: st?.isFile() ? st.size : null,
             openable: OPENABLE.has(extname(p).toLowerCase()),
-            ...(home ? { home } : {})
+            ...(home ? { home } : {}),
+            ...(pv ? { preview: { id: pv.id, kind: pv.kind, path: pv.path, localUrl: pv.localUrl, lanUrl: pv.lanUrl } } : {})
           }
         })
       )
+    }
   )
 
   // 缩略图走系统缩略图服务（Windows / macOS：docx、pdf、视频等都能出图），取不到就回落文件类型图标。

@@ -1,0 +1,357 @@
+import { ipcMain } from 'electron'
+import { randomBytes } from 'node:crypto'
+import { promises as fs, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
+import {
+  PREVIEW_ID_RE,
+  type PreviewEnsureOptions,
+  type PreviewEnsureResult,
+  type PreviewError,
+  type PreviewInfo,
+  type PreviewKind
+} from '../../shared/previews'
+import { getDevaHome } from './config'
+import { listBots } from './remote/store'
+import { lanAddresses } from './remote/web/lan'
+
+/**
+ * 原型预览托管（#138 阶段 1）：把构建产物登记到 `DEVA_HOME/previews/<sid>/<id>/`，由内网 server 以
+ * `/preview/<sid>/<id>/` 托管给同 Wi-Fi 的手机浏览器（路由见 remote/web/server.ts 的 servePreview）。
+ *
+ * 构建不在这里做：产物由手机端 `npm run build:mobile-preview` 输出到 out/mobile-preview，本模块只负责
+ * 「拷贝落盘 + 元数据 + 幂等复用 + 失败回滚」。
+ *
+ * 元数据写在预览目录的 `preview.json`：`{ v, id, sessionId, kind, title?, source?, createdAt, updatedAt, stamp }`。
+ * `source` 是阶段 1「某个交付物是原型」的识别标记：deliverables:inspect 按它给交付物挂 `preview` 字段。
+ */
+
+/** 内网 server 的默认端口：与 phone.ts 的 WEB_PORT_DEFAULT 同一口径（真实端口取手机版设置）。 */
+const DEFAULT_LAN_PORT = 17800
+
+/** 各原型种类的构建产物目录（相对 out/，即 __dirname 的上一级）；阶段 1 只有手机原型。 */
+const SOURCE_DIRS: Partial<Record<PreviewKind, string>> = { mobile: 'mobile-preview' }
+
+const META_FILE = 'preview.json'
+const META_VERSION = 1
+/** 会话 id 白名单（与 chat-store 的 safeId 同一字符集，另限长 64）。 */
+const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+interface PreviewMeta {
+  v: number
+  id: string
+  sessionId: string
+  kind: PreviewKind
+  title?: string
+  source?: string
+  createdAt: number
+  updatedAt: number
+  /** 来源产物的指纹（文件数:字节数:最新 mtime）：没变就复用已有登记，不重复拷贝。 */
+  stamp: string
+}
+
+/** 预览根目录：DEVA_HOME/previews（白名单根，内网 server 的 /preview 路由只能读它下面）。 */
+export function previewsRoot(): string {
+  return join(getDevaHome(), 'previews')
+}
+
+export function isPreviewSessionId(v: unknown): v is string {
+  return typeof v === 'string' && SESSION_ID_RE.test(v)
+}
+
+export function isPreviewId(v: unknown): v is string {
+  return typeof v === 'string' && PREVIEW_ID_RE.test(v)
+}
+
+/** 某个预览的目录；两段 id 不过白名单或落不到 previews 根之内 → null。 */
+export function previewDir(sessionId: string, id: string): string | null {
+  if (!isPreviewSessionId(sessionId) || !isPreviewId(id)) return null
+  const root = previewsRoot()
+  const dir = resolve(join(root, sessionId, id))
+  return dir.startsWith(root + sep) ? dir : null
+}
+
+/** 相对内网 server 根的路径。 */
+export function previewPath(sessionId: string, id: string): string {
+  return `/preview/${sessionId}/${id}/`
+}
+
+/** 内网 server 的端口：取「Deva 手机版」的设置（与 phone.ts 的 settingsOf 同一校验），没有就默认 17800。 */
+function lanPort(): number {
+  const bot = listBots().find((b) => b.platform === 'web')
+  const p = bot?.settings?.port
+  return typeof p === 'number' && p >= 1024 && p <= 65535 ? Math.floor(p) : DEFAULT_LAN_PORT
+}
+
+/** 元数据 → 给渲染层的 PreviewInfo（URL 每次现算，端口 / 内网 IP 变了立刻跟着变）。 */
+function toInfo(meta: PreviewMeta): PreviewInfo {
+  const path = previewPath(meta.sessionId, meta.id)
+  const port = lanPort()
+  const ip = lanAddresses()[0]
+  return {
+    id: meta.id,
+    sessionId: meta.sessionId,
+    kind: meta.kind,
+    ...(meta.title ? { title: meta.title } : {}),
+    ...(meta.source ? { source: meta.source } : {}),
+    createdAt: meta.createdAt,
+    updatedAt: meta.updatedAt,
+    path,
+    localUrl: `http://127.0.0.1:${port}${path}`,
+    lanUrl: ip ? `http://${ip}:${port}${path}` : null
+  }
+}
+
+/** 校验并规整一份元数据（异步 / 同步两个读取入口共用，避免两处校验漂移）。 */
+function parseMeta(input: unknown): PreviewMeta | null {
+  const raw = input as Partial<PreviewMeta>
+  if (!raw || raw.v !== META_VERSION || typeof raw.id !== 'string' || typeof raw.sessionId !== 'string') return null
+  if (raw.kind !== 'mobile' && raw.kind !== 'pc') return null
+  if (typeof raw.createdAt !== 'number' || typeof raw.updatedAt !== 'number' || typeof raw.stamp !== 'string') return null
+  return {
+    v: META_VERSION,
+    id: raw.id,
+    sessionId: raw.sessionId,
+    kind: raw.kind,
+    ...(typeof raw.title === 'string' ? { title: raw.title } : {}),
+    ...(typeof raw.source === 'string' ? { source: raw.source } : {}),
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+    stamp: raw.stamp
+  }
+}
+
+async function readMeta(dir: string): Promise<PreviewMeta | null> {
+  try {
+    return parseMeta(JSON.parse(await fs.readFile(join(dir, META_FILE), 'utf8')))
+  } catch {
+    return null
+  }
+}
+
+/** 同步读元数据：手机端 history 投影是同步路径（逐帧 await 会破接口），目录很小，同步读代价可忽略。 */
+function readMetaSync(dir: string): PreviewMeta | null {
+  try {
+    return parseMeta(JSON.parse(readFileSync(join(dir, META_FILE), 'utf8')))
+  } catch {
+    return null
+  }
+}
+
+async function writeMeta(dir: string, meta: PreviewMeta): Promise<void> {
+  await fs.writeFile(join(dir, META_FILE), JSON.stringify(meta, null, 2), 'utf8')
+}
+
+/** 产物指纹：文件数、总字节数、最新 mtime。产物目录只有几十个文件，每次现算即可（不缓存，免得陈旧）。 */
+async function stampOf(dir: string): Promise<string> {
+  let files = 0
+  let bytes = 0
+  let newest = 0
+  const walk = async (d: string): Promise<void> => {
+    for (const e of await fs.readdir(d, { withFileTypes: true })) {
+      const p = join(d, e.name)
+      if (e.isDirectory()) {
+        await walk(p)
+        continue
+      }
+      if (!e.isFile()) continue
+      const st = await fs.stat(p)
+      files++
+      bytes += st.size
+      if (st.mtimeMs > newest) newest = st.mtimeMs
+    }
+  }
+  await walk(dir)
+  return `${files}:${bytes}:${Math.floor(newest)}`
+}
+
+/** 同一 (sid,id) 的登记串行执行：并发 ensure 不会同时写同一个目录。 */
+const queues = new Map<string, Promise<unknown>>()
+
+function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = queues.get(key) ?? Promise.resolve()
+  const next = prev.then(fn, fn)
+  const tail = next.then(
+    () => undefined,
+    () => undefined
+  )
+  queues.set(key, tail)
+  void tail.then(() => {
+    if (queues.get(key) === tail) queues.delete(key)
+  })
+  return next
+}
+
+function fail(error: PreviewError, message: string): PreviewEnsureResult {
+  return { ok: false, error, message }
+}
+
+/**
+ * 登记（或复用）一个预览：把 out/<kind> 的产物拷进 `previews/<sid>/<id>/`，写元数据后整体换上去。
+ * 幂等：产物指纹没变、目录里 index.html 还在 → 直接复用已有登记（reused: true），不重复拷贝。
+ * 失败回滚：先拷到隐藏的 staging 目录，全部写完才 rename 成正式目录；旧目录先挪开，失败时挪回去。
+ */
+export async function ensurePreview(sessionId: unknown, opts?: unknown): Promise<PreviewEnsureResult> {
+  if (!isPreviewSessionId(sessionId)) return fail('invalid', '对话 id 不合法。')
+  const o: PreviewEnsureOptions = opts && typeof opts === 'object' ? (opts as PreviewEnsureOptions) : {}
+  const kind: PreviewKind = o.kind === undefined ? 'mobile' : o.kind
+  if (kind !== 'mobile' && kind !== 'pc') return fail('invalid', '原型种类不合法。')
+  const id = o.id === undefined ? kind : o.id
+  if (!isPreviewId(id)) return fail('invalid', 'previewId 不合法：只允许小写字母、数字、下划线和连字符，最长 32。')
+  const dir = previewDir(sessionId, id)
+  if (!dir) return fail('invalid', '预览路径不合法。')
+  const title = typeof o.title === 'string' && o.title.trim() ? o.title.trim().slice(0, 120) : undefined
+  const source = typeof o.source === 'string' && o.source.trim() ? o.source.trim().slice(0, 1024) : undefined
+  const srcName = SOURCE_DIRS[kind]
+  if (!srcName) return fail('not-built', kind === 'pc' ? 'PC 原型预览在阶段 2 接入。' : '该原型种类暂不支持。')
+  const src = resolve(join(__dirname, '..', srcName))
+  return serial(`${sessionId}/${id}`, () => register(src, dir, { sessionId, id, kind, title, source })).then(
+    (r) => {
+      if (r.ok) notifyPreviewsChanged()
+      return r
+    }
+  )
+}
+
+interface RegisterBase {
+  sessionId: string
+  id: string
+  kind: PreviewKind
+  title?: string
+  source?: string
+}
+
+async function register(src: string, dir: string, base: RegisterBase): Promise<PreviewEnsureResult> {
+  if (!existsSync(join(src, 'index.html'))) {
+    return fail('not-built', '手机原型产物不存在（out/mobile-preview），请先运行 npm run build:mobile-preview。')
+  }
+  try {
+    const stamp = await stampOf(src)
+    const existing = await readMeta(dir)
+    if (existing && existing.stamp === stamp && existsSync(join(dir, 'index.html'))) {
+      // 产物没变：复用已有登记；只是 title / source 变了就原地补写元数据（不重拷产物）。
+      // 没传的字段沿用已有的（调用方不带 title 时不该把已有的标题抹掉）。
+      const nextTitle = base.title ?? existing.title
+      const nextSource = base.source ?? existing.source
+      if (existing.title === nextTitle && existing.source === nextSource) {
+        return { ok: true, preview: toInfo(existing), reused: true }
+      }
+      const patched: PreviewMeta = {
+        ...existing,
+        ...(nextTitle ? { title: nextTitle } : {}),
+        ...(nextSource ? { source: nextSource } : {}),
+        updatedAt: Date.now()
+      }
+      await writeMeta(dir, patched)
+      return { ok: true, preview: toInfo(patched), reused: true }
+    }
+    const parent = dirname(dir)
+    await fs.mkdir(parent, { recursive: true })
+    const tag = randomBytes(4).toString('hex')
+    // 隐藏目录（点开头）不是合法 previewId，内网 server 的 /preview 路由够不到它。
+    const staging = join(parent, `.${base.id}.tmp-${tag}`)
+    const old = join(parent, `.${base.id}.old-${tag}`)
+    const now = Date.now()
+    const meta: PreviewMeta = {
+      v: META_VERSION,
+      id: base.id,
+      sessionId: base.sessionId,
+      kind: base.kind,
+      ...(base.title ? { title: base.title } : {}),
+      ...(base.source ? { source: base.source } : {}),
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      stamp
+    }
+    let movedOld = false
+    try {
+      await fs.cp(src, staging, { recursive: true })
+      if (!existsSync(join(staging, 'index.html'))) throw new Error('产物缺少 index.html')
+      await writeMeta(staging, meta)
+      if (existsSync(dir)) {
+        await fs.rename(dir, old)
+        movedOld = true
+      }
+      await fs.rename(staging, dir)
+    } catch (e) {
+      await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined)
+      // 旧目录挪开了但新目录没换成：挪回去，保证旧预览仍然可用。
+      if (movedOld && !existsSync(dir)) await fs.rename(old, dir).catch(() => undefined)
+      throw e
+    }
+    if (movedOld) await fs.rm(old, { recursive: true, force: true }).catch(() => undefined)
+    return { ok: true, preview: toInfo(meta), reused: false }
+  } catch (e) {
+    return fail('write-failed', (e as Error)?.message ?? String(e))
+  }
+}
+
+/**
+ * 某会话已登记的预览（新的排前面）；没有或 id 不合法 → 空数组。同步实现：预览目录只有一两份、几个小文件，
+ * 手机端 history 投影是同步路径（逐帧 await 会破接口），同步读代价可忽略；IPC 的异步入口复用它。
+ */
+export function listPreviewsSync(sessionId: unknown): PreviewInfo[] {
+  if (!isPreviewSessionId(sessionId)) return []
+  const root = join(previewsRoot(), sessionId)
+  let names: string[]
+  try {
+    names = readdirSync(root, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+      .map((e) => e.name)
+  } catch {
+    return []
+  }
+  const out: PreviewInfo[] = []
+  for (const name of names) {
+    if (!isPreviewId(name)) continue
+    const dir = join(root, name)
+    if (!existsSync(join(dir, 'index.html'))) continue
+    const meta = readMetaSync(dir)
+    if (!meta || meta.sessionId !== sessionId || meta.id !== name) continue
+    out.push(toInfo(meta))
+  }
+  return out.sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/** IPC 用的异步入口：复用同步实现（预览目录很小）。 */
+export async function listPreviews(sessionId: unknown): Promise<PreviewInfo[]> {
+  return listPreviewsSync(sessionId)
+}
+
+/** 是否至少有一份已登记的预览（任一合法会话目录下、有 index.html 的合法预览）。 */
+export function hasAnyPreview(): boolean {
+  let sessions: string[]
+  try {
+    sessions = readdirSync(previewsRoot(), { withFileTypes: true })
+      .filter((e) => e.isDirectory() && isPreviewSessionId(e.name))
+      .map((e) => e.name)
+  } catch {
+    return false
+  }
+  return sessions.some((sid) => listPreviewsSync(sid).length > 0)
+}
+
+/**
+ * 预览登记后的通知（手机通道据此按需拉起内网 server，见 remote/web/phone.ts 的 wanted）。
+ * previews 不反向 import phone：订阅方主动注册，避免 previews ↔ phone 循环依赖。
+ */
+const previewListeners = new Set<() => void>()
+
+export function onPreviewsChanged(cb: () => void): () => void {
+  previewListeners.add(cb)
+  return () => previewListeners.delete(cb)
+}
+
+function notifyPreviewsChanged(): void {
+  for (const cb of previewListeners) {
+    try {
+      cb()
+    } catch {
+      /* 单个订阅方出错不影响预览登记本身 */
+    }
+  }
+}
+
+export function registerPreviewsIpc(): void {
+  ipcMain.handle('previews:ensure', (_e, sessionId: unknown, opts: unknown) => ensurePreview(sessionId, opts))
+  ipcMain.handle('previews:list', (_e, sessionId: unknown) => listPreviews(sessionId))
+}

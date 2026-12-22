@@ -1,4 +1,5 @@
 import type { ActionValue, PromptView } from './remote-views'
+import type { PreviewKind } from './previews'
 import type { PlusClientFrame, PlusServerFrame } from './remote-web-plus'
 
 /**
@@ -119,11 +120,26 @@ export interface WebAttachment {
   ref?: string
 }
 
+/**
+ * 交付物是原型预览时带上（#138 阶段 1）：id / kind + 同 Wi-Fi 可打开的地址。
+ * lanUrl 拿不到内网 IP 时为 null（手机端据此不显示「打开原型」，因为 127.0.0.1 打不开）。
+ */
+export interface WebDeliveredPreview {
+  id: string
+  kind: PreviewKind
+  lanUrl: string | null
+}
+
 /** 助手消息里交付的文件（present_files）。tool + index 定位到那次交付里的第几个文件。 */
 export interface WebDelivered {
   tool: string
   index: number
   name: string
+  /**
+   * 该交付物是原型预览时带上；缺省 = 不是原型（旧手机不认这个字段，按普通文件照常显示）。
+   * 手机端据 lanUrl 是否为 null 决定是否显示「打开原型」入口。
+   */
+  preview?: WebDeliveredPreview
 }
 
 /**

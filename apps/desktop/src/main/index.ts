@@ -34,6 +34,7 @@ import { sweepOnStartup } from './services/worktree/sweep'
 import { registerGitIpc } from './services/git'
 import { registerClipboardIpc } from './services/clipboard'
 import { registerDeliverablesIpc } from './services/deliverables'
+import { registerPreviewsIpc } from './services/previews'
 import { registerRoleHomeIpc } from './services/role-home'
 import { registerTasksIpc } from './services/tasks'
 import { registerBoardIpc } from './services/board'
@@ -575,6 +576,9 @@ if (!app.requestSingleInstanceLock()) {
 
   // 交付卡（present_files）：文件信息与缩略图、用默认应用打开、在文件夹中显示（只作用于该对话里交付的文件）
   registerDeliverablesIpc()
+
+  // 原型预览（#138 阶段 1）：登记/列出会话的原型预览，由内网 server 的 /preview/<sid>/<id>/ 托管
+  registerPreviewsIpc()
 
   // 角色的默认工作区（没挂载工作区时的落点）：角色编辑页「工作区」一栏用
   registerRoleHomeIpc()

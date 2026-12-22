@@ -65,15 +65,36 @@ export function AttachmentCard({ name, kind }: { name: string; kind?: string }):
 }
 
 export function FileCard({ file, onOpen, className }: { file: WebDelivered; onOpen: () => void; className?: string }): React.JSX.Element {
-  return (
-    <button className={`file${className ? ` ${className}` : ''}`} onClick={onOpen}>
+  const cls = `file${className ? ` ${className}` : ''}`
+  const body = (
+    <>
       <FileTile name={file.name} />
       <span className="file__k">
         <b>{file.name}</b>
         <span>{t('filePreview')}</span>
       </span>
       <ChevronRight size={17} className="file__chev" />
-    </button>
+    </>
+  )
+  // #138 阶段 1：原型交付物在卡片右侧多一个「查看原型」外链（新标签打开同 Wi-Fi 的 lanUrl）。
+  // lanUrl 为 null（电脑没拿到内网 IP）时不显示：手机打不开电脑的 127.0.0.1。
+  const lanUrl = file.preview?.lanUrl ?? null
+  if (!lanUrl) {
+    return (
+      <button className={cls} onClick={onOpen}>
+        {body}
+      </button>
+    )
+  }
+  return (
+    <div className={`${cls} file--proto`}>
+      <button className="file__main" onClick={onOpen}>
+        {body}
+      </button>
+      <a className="file__proto" href={lanUrl} target="_blank" rel="noreferrer">
+        {t('viewPreview')}
+      </a>
+    </div>
   )
 }
 
@@ -129,6 +150,8 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
 
   // 网页文件：电脑按文本给内容，这里按扩展名改成渲染（源码仍可用右上角保存 / 分享拿到）。
   const html = !!res?.ok && res.kind === 'text' && /^html?$/.test(extOf(res.name ?? file.name))
+  // #138 阶段 1：原型交付物在顶栏多一个「查看原型」外链（新标签打开同 Wi-Fi 的 lanUrl）；null 不显示。
+  const previewUrl = file.preview?.lanUrl ?? null
 
   return (
     <div className="page">
@@ -140,6 +163,11 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
           <b>{file.name}</b>
           {res?.size !== undefined && <span>{fmtBytes(res.size)}</span>}
         </div>
+        {previewUrl && (
+          <a className="tb__act" href={previewUrl} target="_blank" rel="noreferrer">
+            {t('viewPreview')}
+          </a>
+        )}
         {res?.ok && (
           <button className="ib" aria-label={t('fileDownload')} onClick={() => void save()}>
             <Download size={21} strokeWidth={1.8} />

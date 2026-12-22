@@ -1,9 +1,11 @@
-import { basename } from 'node:path'
+import { basename, isAbsolute } from 'node:path'
 import type { DisplayMessage } from '../../../../shared/chat-protocol'
 import { agentReceipt, askReceipt, autotaskReceipt, planReceipt } from '../../../../shared/remote-receipts'
 import type { PromptView } from '../../../../shared/remote-views'
 import type {
   WebAttachment,
+  WebDelivered,
+  WebDeliveredPreview,
   WebMessage,
   WebModel,
   WebPart,
@@ -13,6 +15,7 @@ import type {
   WebSpeaker
 } from '../../../../shared/remote-web'
 import { listTasks } from '../../tasks'
+import { listPreviewsSync } from '../../previews'
 import type { ContentPart } from '../../../providers/types'
 import { getSession, type ChatSessionMeta, type StoredSession } from '../../chat-store'
 import type { MemberRef } from '../../members'
@@ -40,11 +43,45 @@ const NOTICE_TEXT: Record<string, string> = {
 }
 
 /**
+ * 该次 present_files 交付的绝对路径（交回手机端按它匹配已登记预览）。取法与交付卡 deliverables:inspect 同一口径：
+ * 会话边车 `delivered`（已解析、去重）优先，缺失时回落工具入参里的绝对路径。序号与 args.paths 一一对应。
+ */
+function deliveredAbsolutePaths(sid: string | undefined, toolId: string, argsPaths: unknown): string[] {
+  if (sid) {
+    const recorded = getSession(sid)?.delivered?.[toolId]
+    if (recorded) return recorded
+  }
+  return Array.isArray(argsPaths)
+    ? argsPaths.filter((x): x is string => typeof x === 'string' && isAbsolute(x))
+    : []
+}
+
+/** 某会话已登记预览按「交付物绝对路径」索引，供交付文件投影时挂 preview；只读本会话，读盘失败当作没有。 */
+function previewsBySource(sid: string): Map<string, WebDeliveredPreview> {
+  const map = new Map<string, WebDeliveredPreview>()
+  try {
+    for (const p of listPreviewsSync(sid)) {
+      if (p.source) map.set(p.source, { id: p.id, kind: p.kind, lanUrl: p.lanUrl })
+    }
+  } catch {
+    /* 读不出预览：当作没有，不影响消息 */
+  }
+  return map
+}
+
+/**
  * 展示投影 → 手机端消息。助手的一轮只留最后那段正文（工作过程见 endReply），交付的文件、提示、处理过的交互卡的回执
  * 跟在它出现的位置；进行中插入的消息拆成一条用户消息排在中间。什么都不剩的返回空数组。
  * running = 这是进行中的那一轮：还没处理的计划在投影里和「审阅已结束」长得一样（都没有决定），这时不出回执。
+ * sid / previews = 该会话的预览索引（toWebRange 传入）：present_files 交付的绝对路径命中时给 file 项挂 preview。
  */
-export function toWebMessages(m: DisplayMessage, index: number, running = false): WebMessage[] {
+export function toWebMessages(
+  m: DisplayMessage,
+  index: number,
+  running = false,
+  sid?: string,
+  previews?: Map<string, WebDeliveredPreview>
+): WebMessage[] {
   const out: WebMessage[] = []
   const id = (): string => (out.length ? `${index}.${out.length}` : String(index))
   if (m.role === 'user') {
@@ -102,10 +139,16 @@ export function toWebMessages(m: DisplayMessage, index: number, running = false)
       endText()
       if (b.name === 'present_files' && b.status === 'ok') {
         const paths = (b.args as { paths?: unknown } | null)?.paths
-        if (Array.isArray(paths))
+        if (Array.isArray(paths)) {
+          const resolved = deliveredAbsolutePaths(sid, b.id, paths)
           paths.forEach((p, i) => {
-            if (typeof p === 'string') parts.push({ k: 'file', file: { tool: b.id, index: i, name: basename(p) } })
+            if (typeof p !== 'string') return
+            const abs = resolved[i] ?? (isAbsolute(p) ? p : undefined)
+            const pv = abs ? previews?.get(abs) : undefined
+            const file: WebDelivered = { tool: b.id, index: i, name: basename(p), ...(pv ? { preview: pv } : {}) }
+            parts.push({ k: 'file', file })
           })
+        }
       }
     } else if (b.kind === 'notice') note(NOTICE_TEXT[b.code] ?? b.code)
     else if (b.kind === 'error') note(`出错：${b.message}`)
@@ -124,10 +167,11 @@ export function toWebMessages(m: DisplayMessage, index: number, running = false)
 
 /** 展示投影 [start, end) → 手机端消息。running = 对话正在进行（投影的最后一条就是进行中的那一轮）。 */
 export function toWebRange(all: DisplayMessage[], start: number, end: number, running: boolean, sid?: string): WebMessage[] {
+  const previews = sid ? previewsBySource(sid) : undefined
   const out: WebMessage[] = []
   for (let i = start; i < end; i++) {
     const report = sid ? reportOf(all, i, sid) : undefined
-    const list = toWebMessages(report?.msg ?? all[i], i, running && i === all.length - 1)
+    const list = toWebMessages(report?.msg ?? all[i], i, running && i === all.length - 1, sid, previews)
     if (report) for (const m of list) if (m.role === 'assistant') m.from = report.from
     out.push(...list)
   }

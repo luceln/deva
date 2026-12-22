@@ -211,6 +211,18 @@ export function DeliverablesCard({
                   </span>
                 </span>
               </button>
+              {f.preview && (
+                /* 「查看原型」（#138）：原型是登记好的预览产物，打开走浏览器外链——同 Markdown / 设置页外链，
+                   target=_blank 由主进程 setWindowOpenHandler 交给系统浏览器（不新开应用内窗口）。 */
+                <a
+                  className="btn btn--sm"
+                  href={f.preview.localUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {t('chat.deliver.viewPreview')}
+                </a>
+              )}
               <span className="deliv__actions">
                 {canOpen && (
                   <button

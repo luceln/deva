@@ -77,6 +77,9 @@ code, pre { font-family: var(--font-mono); }
 .tb__who span { font-size: 12.5px; color: var(--fg-subtle); display: flex; align-items: center; gap: 3px; white-space: nowrap; overflow: hidden; }
 .tb__search { flex: 1; min-width: 0; height: 38px; margin: 0 4px; padding: 0 12px; display: flex; align-items: center; gap: 8px; border-radius: 12px; background: var(--bg-inset); color: var(--fg-subtle); }
 .tb__search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font-size: 16px; color: var(--fg); }
+/* 顶栏文字动作（文件页「查看原型」外链，见 files.tsx）：44px 高触控区、强调色。 */
+.tb__act { flex: none; display: inline-flex; align-items: center; height: 44px; padding: 0 10px; border-radius: 12px; color: var(--accent); font-size: 14.5px; font-weight: 600; white-space: nowrap; text-decoration: none; }
+.tb__act:active { background: var(--bg-hover); }
 .ib { flex: none; width: 44px; height: 44px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg); }
 .ib:active { background: var(--bg-hover); }
 .ib:disabled { opacity: .4; }
@@ -432,6 +435,13 @@ button.info__r:active:not(:disabled) { background: var(--bg-hover); }
 .file__k b { font-size: 14.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file__k span { font-size: 12.5px; color: var(--fg-subtle); }
 .file__chev { flex: none; color: var(--fg-subtle); }
+/* #138 阶段 1 原型交付物：卡片右侧多一个「查看原型」外链（同 Wi-Fi 预览地址，新标签打开）。 */
+.file--proto { align-items: stretch; padding: 0; gap: 0; overflow: hidden; }
+.file--proto:active { background: var(--bg); }
+.file__main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 10px 12px; }
+.file__main:active { background: var(--bg-hover); }
+.file__proto { flex: none; display: inline-flex; align-items: center; padding: 0 14px; border-left: 1px solid var(--border); color: var(--accent); font-size: 13.5px; font-weight: 600; white-space: nowrap; text-decoration: none; }
+.file__proto:active { background: var(--bg-hover); }
 .fileview { background: var(--bg); }
 .fileview__doc { padding: 16px 18px calc(30px + env(safe-area-inset-bottom)); font-size: calc(15px * var(--fs)); line-height: 1.7; }
 .fileview__doc .md h1 { font-size: 1.4em; margin-top: .2em; }

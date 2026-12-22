@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { EffortLevel } from '../shared/effort'
 import type { UpdateState } from '../shared/update'
 import type { DeliverableInfo } from '../shared/deliverables'
+import type { PreviewEnsureOptions, PreviewEnsureResult, PreviewInfo } from '../shared/previews'
 import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, PhoneVia } from '../shared/phone'
 import type { AgentDraft, AutotaskDraft } from '../shared/drafts'
 import type { SentenceOverview } from '../shared/items-overview'
@@ -1669,6 +1670,15 @@ const api = {
     /** 在系统文件管理器中显示并选中该文件。 */
     reveal: (sessionId: string, toolUseId: string, index: number): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('deliverables:reveal', sessionId, toolUseId, index)
+  },
+  /**
+   * 原型预览（#138 阶段 1）：把构建产物登记到 DEVA_HOME/previews/<sid>/<id>/ 并拿内网 server 的地址。
+   * `ensure` 幂等（同一 <sid>/<id> 重复登记复用）；`source` 传交付物路径时，deliverables:inspect 会把它标为原型。
+   */
+  previews: {
+    ensure: (sessionId: string, opts?: PreviewEnsureOptions): Promise<PreviewEnsureResult> =>
+      ipcRenderer.invoke('previews:ensure', sessionId, opts ?? {}),
+    list: (sessionId: string): Promise<PreviewInfo[]> => ipcRenderer.invoke('previews:list', sessionId)
   },
   /** 角色的默认工作区（没挂载工作区时的落点，见 main/services/role-home.ts）：角色编辑页用。 */
   workspace: {
