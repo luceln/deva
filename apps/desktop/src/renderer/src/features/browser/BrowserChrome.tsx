@@ -11,6 +11,7 @@ import {
   Pin,
   PinOff,
   ShieldCheck,
+  Smartphone,
   Square,
   TriangleAlert,
   Upload,
@@ -18,6 +19,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { BROWSER_CHROME, type BrowserUiState } from '../../../../shared/browser'
+import { DEVICE_PRESETS } from '../../../../shared/device-presets'
 import type { PersonaRecord } from '../../../../preload'
 import { useI18n } from '../../i18n/i18n'
 import { PersonaFace, parseAvatarSpec } from '../../components/humation'
@@ -45,6 +47,8 @@ export function BrowserChrome(): React.JSX.Element {
   const [s, setS] = useState<BrowserUiState | null>(null)
   const [personas, setPersonas] = useState<Record<string, PersonaRecord>>({})
   const [menuOpen, setMenuOpen] = useState(false)
+  // 设备预设菜单（原生 Menu）打开期间做按压反馈
+  const [deviceMenuOpen, setDeviceMenuOpen] = useState(false)
 
   useEffect(() => {
     void window.deva.browser.ready().then(setS)
@@ -100,6 +104,25 @@ export function BrowserChrome(): React.JSX.Element {
         { x: r.left, y: r.bottom + 4 }
       )
       .finally(() => setMenuOpen(false))
+  }
+
+  // 设备预设（#139）：每标签各自记（tab.device）；auto = 不模拟，档名来自 shared/device-presets.ts
+  const deviceId = active?.device ?? 'auto'
+  const deviceLabel = DEVICE_PRESETS.find((p) => p.id === deviceId)?.label ?? DEVICE_PRESETS[0].label
+  // 预设菜单必须走主进程的原生 Menu：应用内弹层会被叠在上面的网页视图盖住（与「⋯」菜单同一做法）
+  const openDeviceMenu = (btn: HTMLElement): void => {
+    if (!active || deviceMenuOpen) return
+    const tabId = active.id
+    const r = btn.getBoundingClientRect()
+    setDeviceMenuOpen(true)
+    void api
+      .presetMenu(tabId, { x: r.left, y: r.bottom + 4 })
+      .catch(() => ({ presetId: null }))
+      .then((res) => {
+        // 主进程点选时已经应用并推送了新状态；这里仍按契约显式调一次 setDevice（幂等）。
+        if (res?.presetId && res.presetId !== deviceId) void api.setDevice(tabId, res.presetId)
+      })
+      .finally(() => setDeviceMenuOpen(false))
   }
 
   return (
@@ -164,6 +187,17 @@ export function BrowserChrome(): React.JSX.Element {
           })}
         </div>
         <div className="bc-tabs__acts">
+          <button
+            type="button"
+            className={`bc-dev${deviceId !== 'auto' ? ' is-on' : ''}${deviceMenuOpen ? ' is-press' : ''}`}
+            title={t('browser.devicePreset')}
+            aria-label={t('browser.devicePreset')}
+            disabled={!active}
+            onClick={(e) => openDeviceMenu(e.currentTarget)}
+          >
+            <Smartphone size={13} />
+            <span className="bc-dev__label">{deviceLabel}</span>
+          </button>
           <button
             type="button"
             className={`bc-ib${menuOpen ? ' is-press' : ''}`}

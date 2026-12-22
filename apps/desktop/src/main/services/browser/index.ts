@@ -6,6 +6,7 @@
  * 省去一步 snapshot。点击、输入、按键都走 CDP 的真实输入事件（isTrusted），不是在页面里调 el.click()。
  */
 import { normalizeUrl } from './url'
+import { loadErrorText } from './errors'
 import type { ToolSpec } from '../../providers/types'
 import { prepareImage } from '../image-read'
 import { callScript, FOCUS_FN, LOCATE_FN, SELECT_FN, SNAPSHOT_FN } from './page-scripts'
@@ -254,27 +255,6 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
 
 export { normalizeUrl } from './url'
-
-const LOAD_ERRORS: Record<string, string> = {
-  ERR_NAME_NOT_RESOLVED: '域名解析失败，请检查网址',
-  ERR_CONNECTION_REFUSED: '连接被拒绝（服务可能没有启动）',
-  ERR_CONNECTION_TIMED_OUT: '连接超时',
-  ERR_CONNECTION_RESET: '连接被重置',
-  ERR_CONNECTION_CLOSED: '连接被关闭',
-  ERR_INTERNET_DISCONNECTED: '网络未连接',
-  ERR_ADDRESS_UNREACHABLE: '地址不可达',
-  ERR_FILE_NOT_FOUND: '文件不存在',
-  ERR_TOO_MANY_REDIRECTS: '重定向次数过多',
-  ERR_SSL_PROTOCOL_ERROR: 'SSL 连接失败',
-  ERR_PROXY_CONNECTION_FAILED: '代理连接失败',
-  ERR_UNSAFE_PORT: '浏览器禁止访问这个端口'
-}
-
-function loadErrorText(msg: string): string {
-  const code = msg.match(/ERR_[A-Z_]+/)?.[0] ?? ''
-  if (code.startsWith('ERR_CERT_')) return `网站证书无效（${code}）`
-  return LOAD_ERRORS[code] ? `${LOAD_ERRORS[code]}（${code}）` : `页面加载失败：${clip(msg.split('\n')[0], 120)}`
-}
 
 /**
  * 页面 DOM 连续 300ms 没有变化即视为稳定（最多等 3 秒）：单页应用改地址不重新加载、结果靠异步请求补上，

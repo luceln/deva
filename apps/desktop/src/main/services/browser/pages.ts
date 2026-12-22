@@ -14,6 +14,7 @@ import { app, BrowserWindow, session, type Session, type WebContents } from 'ele
 import { existsSync } from 'fs'
 import { join, parse } from 'path'
 import { BADGE_SHIM, DIALOG_SHIM, WAKE_LOCK_SHIM } from './page-scripts'
+import type { DevicePresetId } from '../../../shared/device-presets'
 
 export const BROWSER_PARTITION = 'persist:deva-browser'
 /** 网页视口尺寸（CSS 像素）。 */
@@ -61,6 +62,14 @@ export interface BrowserPage {
   ready: Promise<void>
   /** 进行中的文档 / 接口请求（requestId → 开始时间），判断页面是否稳定用；图片、脚本、统计上报不计。 */
   inflight: Map<string, number>
+  /** 当前设备预设（#139，per-tab 记忆）：auto = 不模拟视口。 */
+  device: DevicePresetId
+  /**
+   * 正在打开 / 刚打开的目标网址（#139）。新标签的 loadURL 在 ensureCdp 之后才异步发起，这段时间 wc.getURL()
+   * 还是 about:blank；openUrlInBrowser 判重同时比它，保证同一 tick 两次点击也只开一个标签。
+   * 标签导航到别的网址后清空。
+   */
+  intendedUrl?: string
 }
 
 /**
@@ -265,6 +274,7 @@ export function basePage(
     notices: [],
     cdpReady: false,
     inflight: new Map(),
+    device: 'auto',
     ready: wc.loadURL('about:blank').then(
       () => {},
       () => {}

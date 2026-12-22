@@ -181,6 +181,45 @@ body {
   background: var(--bg-hover);
   color: var(--fg);
 }
+/* #139 设备预设入口：图标 + 当前档名（非方形图标钮，宽度随档名；档名最长 iPhone 16 Pro Max） */
+.bc-dev {
+  flex: none;
+  height: 28px;
+  max-width: 150px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.bc-dev:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.bc-dev:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+/* 选了具体设备（非 auto）时高亮，与「置顶」等已开状态同一套 */
+.bc-dev.is-on {
+  color: var(--accent);
+  background: var(--accent-tint);
+}
+.bc-dev.is-press {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.bc-dev__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* 状态条：Deva 正在操作 / 等你操作 */
 .bc-strip {

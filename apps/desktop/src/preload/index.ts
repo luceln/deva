@@ -7,6 +7,7 @@ import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, Phon
 import type { AgentDraft, AutotaskDraft } from '../shared/drafts'
 import type { SentenceOverview } from '../shared/items-overview'
 import type { BrowserLiveFrame, BrowserUiState } from '../shared/browser'
+import type { DevicePresetId } from '../shared/device-presets'
 import type {
   ChatSendRequest,
   ChatInsertRequest,
@@ -1706,6 +1707,21 @@ const api = {
     /** 展开窗口：切到指定标签，或某个对话的当前标签。 */
     open: (opts: { tab?: string; sessionId?: string } = {}): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('browser:open', opts),
+    /**
+     * 在内置浏览器里打开一个网址（#139，交付卡「查看原型」等）：窗口没开先展开，复用本对话同 URL 标签或新建；
+     * kind 决定新标签的默认设备预设（mobile→iPhone 16，pc→auto）。返回新/复用的 tabId 或错误。
+     */
+    openUrl: (
+      sessionId: string,
+      opts: { url: string; kind?: 'mobile' | 'pc' }
+    ): Promise<{ ok: true; tabId: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke('browser:open-url', sessionId, opts),
+    /** 设置某标签的设备预设（#139，per-tab）：auto = 关闭模拟。 */
+    setDevice: (tabId: string, presetId: DevicePresetId): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('browser:set-device', tabId, presetId),
+    /** 弹出系统原生设备预设菜单（#139，单选、当前项打勾）；返回选中的 presetId，取消返回 null。 */
+    presetMenu: (tabId: string, at: { x: number; y: number }): Promise<{ presetId: DevicePresetId | null }> =>
+      ipcRenderer.invoke('browser:preset-menu', tabId, at),
     /** 收起到胶囊（网页继续在后台运行）。 */
     dock: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('browser:dock'),
     /** 关闭某对话打开的全部网页（正等用户操作时不关，返回 ok:false）。 */

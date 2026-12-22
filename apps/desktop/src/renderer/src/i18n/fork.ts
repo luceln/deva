@@ -15,6 +15,10 @@
 import type { MessageTree } from './messages'
 
 export const forkZhCN = {
+  /* #139 内置浏览器的设备预设入口（按钮上的悬停提示；档名本身来自 shared/device-presets.ts，两端共用）。 */
+  browser: {
+    devicePreset: '设备预设'
+  },
   settings: {
     import: {
       title: '导入',
@@ -1869,9 +1873,13 @@ export const forkZhCN = {
         knowledgeBrief: '正在生成知识简报'
       }
     },
-    /* #138 交付卡：原型交付物的「查看原型」入口（在系统浏览器打开本机预览地址）。 */
+    /* #138/#139 交付卡：原型条目（不是文件）——整行进 Deva 内置浏览器，旁边外链图标交给系统浏览器。 */
     deliver: {
-      viewPreview: '查看原型'
+      viewPreview: '查看原型',
+      previewOpenFailed: '无法在内置浏览器中打开原型，请重试',
+      protoBadge: '原型',
+      protoKindMobile: '手机原型',
+      protoKindPc: 'PC 原型'
     }
   },
   phone: {
@@ -1995,6 +2003,10 @@ export const forkZhCN = {
 } satisfies MessageTree
 
 export const forkEn = {
+  /* #139 device-preset entry in the built-in browser (hover text; preset names come from shared/device-presets.ts, shared by both sides). */
+  browser: {
+    devicePreset: 'Device preset'
+  },
   settings: {
     import: {
       title: 'Import',
@@ -3499,9 +3511,13 @@ export const forkEn = {
         knowledgeBrief: 'Generating knowledge brief'
       }
     },
-    /* #138 deliverables card: "View prototype" entry for a prototype deliverable (opens the local preview URL in the system browser). */
+    /* #138/#139 deliverables card: a prototype row (not a file) — the row opens Deva's built-in browser, the link icon opens the system browser. */
     deliver: {
-      viewPreview: 'View prototype'
+      viewPreview: 'View prototype',
+      previewOpenFailed: 'Couldn’t open the prototype in Deva’s browser; try again',
+      protoBadge: 'Prototype',
+      protoKindMobile: 'Mobile prototype',
+      protoKindPc: 'PC prototype'
     }
   },
   phone: {

@@ -2,6 +2,8 @@
  * 内置浏览器的界面状态（主进程 host.ts 推送，主窗口的胶囊与「Deva 浏览器」窗口的外框共用）。
  */
 
+import type { DevicePresetId } from './device-presets'
+
 /** 请用户在网页上亲自操作的原因。 */
 export type BrowserHandoffReason = 'login' | 'captcha' | 'upload' | 'confirm' | 'other'
 
@@ -16,6 +18,8 @@ export interface BrowserUiTab {
   loading: boolean
   canGoBack: boolean
   canGoForward: boolean
+  /** 该标签当前的设备预设（#139，per-tab 记忆）：auto = 不模拟。 */
+  device: DevicePresetId
 }
 
 export interface BrowserUiState {
