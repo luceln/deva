@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { BrowserWindow, ipcMain, type NativeImage } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { promises as fs, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
@@ -28,8 +28,23 @@ import { lanAddresses } from './remote/web/lan'
 /** 内网 server 的默认端口：与 phone.ts 的 WEB_PORT_DEFAULT 同一口径（真实端口取手机版设置）。 */
 const DEFAULT_LAN_PORT = 17800
 
-/** 各原型种类的构建产物目录（相对 out/，即 __dirname 的上一级）；阶段 1 只有手机原型。 */
-const SOURCE_DIRS: Partial<Record<PreviewKind, string>> = { mobile: 'mobile-preview' }
+/** 各原型种类的构建产物目录（相对 out/，即 __dirname 的上一级）：手机原型、PC 原型。 */
+const SOURCE_DIRS: Partial<Record<PreviewKind, string>> = { mobile: 'mobile-preview', pc: 'pc-preview' }
+
+/** 各原型种类产物缺失时提示用户运行的构建命令（与 package.json 的 scripts 对应）。 */
+const BUILD_COMMANDS: Record<PreviewKind, string> = {
+  mobile: 'npm run build:mobile-preview',
+  pc: 'npm run build:pc-preview'
+}
+
+/** 各处提示里对原型种类的称呼。 */
+const KIND_LABELS: Record<PreviewKind, string> = { mobile: '手机原型', pc: 'PC 原型' }
+
+/** 预览首屏截图（poster）：交付卡 / 手机端列表用它做缩略图，缺省没有就按无截图处理。 */
+const POSTER_FILE = 'poster.png'
+const POSTER_WIDTH = 1280
+const POSTER_HEIGHT = 800
+const POSTER_TIMEOUT_MS = 15000
 
 const META_FILE = 'preview.json'
 const META_VERSION = 1
@@ -186,6 +201,65 @@ function fail(error: PreviewError, message: string): PreviewEnsureResult {
 }
 
 /**
+ * 生成预览首屏截图（poster）：隐藏 BrowserWindow 载入已登记的 index.html，首屏渲染后 capturePage → poster.png。
+ * 纯附属物：任何失败（载入失败 / 超时 / 截图为空）都只返回 false，不抛、不影响预览登记结果。
+ * 超时兜底：载入与截图各设 POSTER_TIMEOUT_MS，超时即销毁窗口退出，避免把主进程卡住。
+ */
+async function generatePoster(dir: string): Promise<boolean> {
+  let win: BrowserWindow | null = null
+  try {
+    win = new BrowserWindow({
+      show: false,
+      width: POSTER_WIDTH,
+      height: POSTER_HEIGHT,
+      useContentSize: true,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false }
+    })
+    const w = win
+    const rect = { x: 0, y: 0, width: POSTER_WIDTH, height: POSTER_HEIGHT }
+    const img = await new Promise<NativeImage>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('poster: timeout')), POSTER_TIMEOUT_MS)
+      const shoot = (): void => {
+        // 短延时让首屏样式与字体落定，避免截到白屏 / 半截图。
+        setTimeout(() => {
+          w.webContents
+            .capturePage(rect)
+            .then((shot) => {
+              clearTimeout(timer)
+              resolve(shot)
+            })
+            .catch((e) => {
+              clearTimeout(timer)
+              reject(e)
+            })
+        }, 300)
+      }
+      w.webContents.once('did-finish-load', shoot)
+      w.webContents.once('did-fail-load', (_e, code, desc, _url, isMainFrame) => {
+        if (!isMainFrame) return
+        clearTimeout(timer)
+        reject(new Error(`poster: load failed ${code} ${desc}`))
+      })
+      void w.loadFile(join(dir, 'index.html')).catch((e) => {
+        clearTimeout(timer)
+        reject(e)
+      })
+    })
+    if (img.isEmpty()) return false
+    await fs.writeFile(join(dir, POSTER_FILE), img.toPNG())
+    return true
+  } catch {
+    return false
+  } finally {
+    try {
+      if (win && !win.isDestroyed()) win.destroy()
+    } catch {
+      /* 窗口已销毁 / 环境无窗口能力：忽略 */
+    }
+  }
+}
+
+/**
  * 登记（或复用）一个预览：把 out/<kind> 的产物拷进 `previews/<sid>/<id>/`，写元数据后整体换上去。
  * 幂等：产物指纹没变、目录里 index.html 还在 → 直接复用已有登记（reused: true），不重复拷贝。
  * 失败回滚：先拷到隐藏的 staging 目录，全部写完才 rename 成正式目录；旧目录先挪开，失败时挪回去。
@@ -202,10 +276,13 @@ export async function ensurePreview(sessionId: unknown, opts?: unknown): Promise
   const title = typeof o.title === 'string' && o.title.trim() ? o.title.trim().slice(0, 120) : undefined
   const source = typeof o.source === 'string' && o.source.trim() ? o.source.trim().slice(0, 1024) : undefined
   const srcName = SOURCE_DIRS[kind]
-  if (!srcName) return fail('not-built', kind === 'pc' ? 'PC 原型预览在阶段 2 接入。' : '该原型种类暂不支持。')
+  if (!srcName) return fail('not-built', '该原型种类暂不支持。')
   const src = resolve(join(__dirname, '..', srcName))
   return serial(`${sessionId}/${id}`, () => register(src, dir, { sessionId, id, kind, title, source })).then(
-    (r) => {
+    async (r) => {
+      // 登记成功就补一张首屏截图（PC / 手机都适用）：产物换了或上次失败时 poster 缺失，这里补上。
+      // 截图是附属物，失败不阻断登记本身（不写 poster.png，投影时 poster=false）。
+      if (r.ok && !existsSync(join(dir, POSTER_FILE))) await generatePoster(dir)
       if (r.ok) notifyPreviewsChanged()
       return r
     }
@@ -222,7 +299,10 @@ interface RegisterBase {
 
 async function register(src: string, dir: string, base: RegisterBase): Promise<PreviewEnsureResult> {
   if (!existsSync(join(src, 'index.html'))) {
-    return fail('not-built', '手机原型产物不存在（out/mobile-preview），请先运行 npm run build:mobile-preview。')
+    return fail(
+      'not-built',
+      `${KIND_LABELS[base.kind]}产物不存在（out/${SOURCE_DIRS[base.kind]}），请先运行 ${BUILD_COMMANDS[base.kind]}。`
+    )
   }
   try {
     const stamp = await stampOf(src)

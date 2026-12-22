@@ -1,4 +1,5 @@
-import { basename, isAbsolute } from 'node:path'
+import { existsSync } from 'node:fs'
+import { basename, isAbsolute, join } from 'node:path'
 import type { DisplayMessage } from '../../../../shared/chat-protocol'
 import { agentReceipt, askReceipt, autotaskReceipt, planReceipt } from '../../../../shared/remote-receipts'
 import type { PromptView } from '../../../../shared/remote-views'
@@ -15,7 +16,7 @@ import type {
   WebSpeaker
 } from '../../../../shared/remote-web'
 import { listTasks } from '../../tasks'
-import { listPreviewsSync } from '../../previews'
+import { listPreviewsSync, previewDir } from '../../previews'
 import type { ContentPart } from '../../../providers/types'
 import { getSession, type ChatSessionMeta, type StoredSession } from '../../chat-store'
 import type { MemberRef } from '../../members'
@@ -61,7 +62,14 @@ function previewsBySource(sid: string): Map<string, WebDeliveredPreview> {
   const map = new Map<string, WebDeliveredPreview>()
   try {
     for (const p of listPreviewsSync(sid)) {
-      if (p.source) map.set(p.source, { id: p.id, kind: p.kind, lanUrl: p.lanUrl })
+      if (!p.source) continue
+      const dir = previewDir(sid, p.id)
+      map.set(p.source, {
+        id: p.id,
+        kind: p.kind,
+        lanUrl: p.lanUrl,
+        poster: dir ? existsSync(join(dir, 'poster.png')) : false
+      })
     }
   } catch {
     /* 读不出预览：当作没有，不影响消息 */

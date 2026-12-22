@@ -128,6 +128,10 @@ export interface WebDeliveredPreview {
   id: string
   kind: PreviewKind
   lanUrl: string | null
+  /**
+   * 是否已有首屏截图（preview 目录下的 poster.png）。可选：老数据 / 没截到图时缺省，手机端按 false 处理。
+   */
+  poster?: boolean
 }
 
 /** 助手消息里交付的文件（present_files）。tool + index 定位到那次交付里的第几个文件。 */

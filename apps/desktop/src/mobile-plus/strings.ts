@@ -667,7 +667,13 @@ const PLUS = {
   displayErrInvalid: ['档位取值不合法', 'That display level is not valid'],
   displayErrBusy: ['电脑端正在导入配置，稍后再试', 'The desktop is importing its configuration; try again shortly'],
   displayErrWriteFailed: ['无法保存显示档位，请重试', 'Could not save the display level; try again'],
-  displayErrUnknown: ['无法保存显示档位，请重试', 'Could not save the display level; try again']
+  displayErrUnknown: ['无法保存显示档位，请重试', 'Could not save the display level; try again'],
+  // #138 阶段 2 PC 原型缩放预览（PcPreviewFrame）
+  pcPreviewMode: ['原型预览方式', 'Preview mode'],
+  pcPreviewInteract: ['交互', 'Interact'],
+  pcPreviewShot: ['截图', 'Screenshot'],
+  pcPreviewFrame: ['PC 原型', 'PC prototype'],
+  pcPreviewShotAlt: ['原型截图', 'Prototype screenshot']
 } as const
 
 export type StrKey = BaseStrKey | keyof typeof PLUS
