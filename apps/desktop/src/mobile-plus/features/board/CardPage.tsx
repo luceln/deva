@@ -1,11 +1,12 @@
 import { useRef, useState } from 'react'
-import { Check, ChevronDown, Plus, X } from 'lucide-react'
+import { Check, ChevronDown, Plus, Ungroup, X } from 'lucide-react'
 import type { BoardCard, BoardMilestone, BoardVerification } from '../../../shared/board-protocol'
 import { closeoutItems } from '../../../shared/board-protocol'
 import { cardTimeline, nextTabIndex, shortSha, TIMELINE_PAGE } from '../../../shared/board-shared-logic'
 import { t, type StrKey } from '../../strings'
 import type { PlusChildState, PlusNav, PlusSource } from '../../plus-types'
 import { Sheet } from '../../primitives/Sheet'
+import { NativeDialog } from '../../../mobile/dialog'
 import { Seg } from '../../primitives/Seg'
 import { MobileTopBar } from '../../primitives/MobileTopBar'
 import { CardComments } from './CardComments'
@@ -62,7 +63,7 @@ const STAGE_KEY: Record<BoardMilestone['stage'], StrKey> = {
  *   标题行是类型徽标、项目、来源会话、最近活动（电脑端 `:1301-1360`；「展开完整详情」只在电脑端侧栏里有，
  *   手机详情本来就是全屏）。
  * - 归类：页签「工作项 / 概览 / 决策 / 动态 / 评论」，身份块有「归类」kicker、标题、#seq、项目、最近活动、
- *   标签，动作有「看板视图 / 结项 / 添加工作项」；工作项页签可切列表 / 阶段轨道。
+ *   标签，动作有「看板视图 / 结项 / 添加工作项 / 解散归类（有工作项时）」；工作项页签可切列表 / 阶段轨道。
  * - 已结项 / 回收站的卡是只读的（电脑端归档详情同口径）。
  * - 页签键盘：roving tabindex，←/→ 移动焦点并切换、Home/End 跳首尾，Tab 只停在当前页签（`BoardCardTabs.tsx:133-162`）。
  */
@@ -83,6 +84,7 @@ export function CardPage({
   const kids = card ? childrenOf(card, all) : []
   const [boardView, setBoardView] = useState(false)
   const [addingKid, setAddingKid] = useState(false)
+  const [dissolveOpen, setDissolveOpen] = useState(false)
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
   const tabs: { key: Tab; label: string; n?: number }[] = !card
     ? []
@@ -119,6 +121,22 @@ export function CardPage({
   const act = source.act
   const readOnly = source.readOnly === true || !!card.closedAt || !!card.discardedAt
   const progress = categoryProgress(kids.filter((k) => !k.closedAt && !k.discardedAt))
+
+  /**
+   * 解散归类：照电脑端 `BoardPane.dissolveCategoryWithConfirm` 的做法——**逐张把工作项摘出来**
+   * （`assignChild({ parentId: null })`，这里走 `act.detach`），归类卡本身保留为普通需求。
+   * 协议里没有「解散」动作，循环调用已有 assign-child 是唯一写法；中途某张失败就停下，
+   * 失败原因由传送层按后端原文 toast（`RealPlusClient.onActResult`），这里不再弹成功提示。
+   */
+  const dissolveCategory = async (): Promise<void> => {
+    const list = childrenOf(card, all)
+    if (list.length === 0) return
+    for (const kid of list) {
+      const r = await act.detach(kid.id)
+      if (!r.ok) return
+    }
+    nav.toast(t('boardDissolveDone', { n: list.length }))
+  }
 
   // 页签键盘导航走共享的 nextTabIndex（PC `BoardArchive` / `BoardCardTabs` 同一份），不再手写取模。
   const moveTab = (from: number, key: string): void => {
@@ -240,6 +258,15 @@ export function CardPage({
                     <Plus size={16} aria-hidden /> {t('boardAddKid')}
                   </button>
                 )}
+                {!readOnly && kids.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn mx-btn mx-btn--sm"
+                    onClick={() => setDissolveOpen(true)}
+                  >
+                    <Ungroup size={16} aria-hidden /> {t('boardDissolveCategory')}
+                  </button>
+                )}
               </div>
             </>
           ) : (
@@ -315,6 +342,19 @@ export function CardPage({
           {active === 'closeout' && <Closeout card={card} />}
         </div>
       </div>
+
+      {!readOnly && category && dissolveOpen && kids.length > 0 && (
+        <NativeDialog
+          title={t('boardDissolveCategory')}
+          message={t('boardDissolveConfirm', { n: kids.length })}
+          confirmLabel={t('boardDissolveCategory')}
+          onCancel={() => setDissolveOpen(false)}
+          onConfirm={() => {
+            setDissolveOpen(false)
+            void dissolveCategory()
+          }}
+        />
+      )}
     </div>
   )
 }

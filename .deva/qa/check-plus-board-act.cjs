@@ -187,7 +187,13 @@ const CARDS = [
   mkCard('fe1', 48, { title: '功能点卡', features: [{ id: 'fp1', text: '功能一', status: 'todo' }] }),
   mkCard('fe2', 49, { title: '功能点卡', features: [{ id: 'fp1', text: '功能一', status: 'todo' }] }),
   /* 写后增量用的卡 */
-  mkCard('z1', 47, { title: '增量卡' })
+  mkCard('z1', 47, { title: '增量卡' }),
+  /* #122 新增 9 个 act 的夹具 */
+  mkCard('da1', 50, { title: '决策新增卡' }),
+  mkCard('da2', 51, { title: '决策新增卡' }),
+  mkCard('vf1', 52, { title: '验收卡' }),
+  mkCard('ms1', 53, { title: '里程碑卡' }),
+  mkCard('cm1', 54, { title: '提交卡' })
 ]
 
 const boardFile = path.join(process.env.DEVA_HOME, 'board.json')
@@ -195,12 +201,13 @@ fs.mkdirSync(path.join(process.env.DEVA_HOME, 'data', 'chats'), { recursive: tru
 fs.writeFileSync(
   boardFile,
   JSON.stringify(
-    { version: 1, lastSeq: 49, projects: [{ id: 'p1', name: '默认项目', createdAt: 1, updatedAt: 1 }], cards: CARDS },
+    { version: 1, lastSeq: 54, projects: [{ id: 'p1', name: '默认项目', createdAt: 1, updatedAt: 1 }], cards: CARDS },
     null,
     2
   )
 )
 const diskCard = (id) => JSON.parse(fs.readFileSync(boardFile, 'utf8')).cards.find((c) => c.id === id)
+const diskProjects = () => JSON.parse(fs.readFileSync(boardFile, 'utf8')).projects
 
 /* ── 构建 bundle（真实 board-store / board-ipc / board-notice，不桩业务模块） ──── */
 
@@ -350,6 +357,23 @@ function statics() {
   yes('A8 异常也回 plus_act_result（reason:error，rid 不悬空）', /reason: 'error'/.test(ba))
   yes('A10 缺 rid 回现有错误帧 err/bad_request', /t: 'err', code: 'bad_request'/.test(ba))
   yes('A9 board-act 不读请求里的 caller（身份恒 BOARD_HUMAN_CALLER）', !/a\.caller|raw\.caller|\.caller\b/.test(ba.replace(/\/\*[\s\S]*?\*\//g, '')))
+  /* #122 新增 9 个 act 复用现有服务层函数，不另造写路径（静态：从对应服务模块 import）。 */
+  yes(
+    'A11 #122 新增 act 复用现有服务层函数（decision-add/verify/milestone/commit-add/project-*）',
+    /from '\.\.\/\.\.\/board-decision'/.test(ba) &&
+      /\baddDecision\b/.test(ba) &&
+      /from '\.\.\/\.\.\/board-verify'/.test(ba) &&
+      /\brunVerification\b/.test(ba) &&
+      /from '\.\.\/\.\.\/board-milestone'/.test(ba) &&
+      /\baddMilestone\b/.test(ba) &&
+      /from '\.\.\/\.\.\/board-commits'/.test(ba) &&
+      /\bresolveCommitChecked\b/.test(ba) &&
+      /from '\.\.\/\.\.\/board-project'/.test(ba) &&
+      /\bcreateProject\b/.test(ba) &&
+      /\bupdateProject\b/.test(ba) &&
+      /\barchiveProject\b/.test(ba) &&
+      /\bdeleteProject\b/.test(ba)
+  )
 }
 
 /* ── 主流程 ─────────────────────────────────────────────────────────────────── */
@@ -740,6 +764,62 @@ async function main() {
   yes('CT5 不在 building 的工作项结项被拒', cl8.ok === false && cl8.reason === 'invalid' && /只能在/.test(cl8.message ?? ''), cl8.message)
   const cl9 = await applyBoardAct({ act: 'closeout', id: 'l5' })
   yes('CT6 closeout 缺 values → invalid', cl9.ok === false && cl9.reason === 'invalid')
+
+  /* ── #122 新增 9 个 act（decision-add / verify / milestone / commit-add / project-*） ──
+   *
+   * verify / milestone 在 PC 端没有 IPC 通道（由 AI 工具 board_verify / board_milestone 写入），
+   * 这里只验 act 走真实服务层；决策 / 提交 / 项目与 PC IPC 同源，做 act↔IPC 对比。
+   */
+
+  /* decision-add */
+  const dInput = { conclusion: '手机新增决策', reason: '判据', scope: 'qa', status: 'proposed' }
+  await both(
+    'DA1 decision-add',
+    () => applyBoardAct({ act: 'decision-add', id: 'da1', input: dInput }),
+    () => ipc('taskboard:add-decision')(null, 'da2', dInput),
+    { wake: true }
+  )
+  yes('DA2 新决策落盘（act 卡）', (card('da1').decisions ?? []).some((d) => d.conclusion === '手机新增决策'), JSON.stringify((card('da1').decisions ?? []).map((d) => d.conclusion)))
+  eq('DA3 decidedBy 由电脑端填 user（人写的决策归人）', card('da1').decisions.find((d) => d.conclusion === '手机新增决策')?.decidedBy, 'user')
+  const da4 = await applyBoardAct({ act: 'decision-add', id: 'da1', input: { conclusion: '', reason: 'x', scope: 'y' } })
+  yes('DA4 空结论被服务层拒', da4.ok === false && da4.reason === 'invalid', JSON.stringify(da4).slice(0, 120))
+
+  /* verify（无 IPC 通道） */
+  const vf1 = await applyBoardAct({ act: 'verify', id: 'vf1', input: { title: '用例一', category: 'positive', result: 'pass' } })
+  yes('VF1 verify 成功且验收用例落盘', vf1.ok === true && (card('vf1').verifications ?? []).some((v) => v.title === '用例一' && v.result === 'pass'), JSON.stringify((card('vf1').verifications ?? []).map((v) => [v.title, v.result])))
+  const vf2 = await applyBoardAct({ act: 'verify', id: 'vf1', input: { title: '用例二', category: '乱写', result: 'pass' } })
+  yes('VF2 非法 category 被服务层拒', vf2.ok === false && vf2.reason === 'invalid', JSON.stringify(vf2).slice(0, 120))
+  const vf3 = await applyBoardAct({ act: 'verify', id: 'vf1', input: { title: '', category: 'positive', result: 'pass' } })
+  yes('VF3 空标题被服务层拒', vf3.ok === false && vf3.reason === 'invalid', JSON.stringify(vf3).slice(0, 120))
+
+  /* milestone（无 IPC 通道） */
+  const ms1 = await applyBoardAct({ act: 'milestone', id: 'ms1', input: { stage: 'build', title: '实现完成' } })
+  yes('MS1 milestone 成功且里程碑落盘', ms1.ok === true && (card('ms1').milestones ?? []).some((m) => m.title === '实现完成' && m.stage === 'build'), JSON.stringify((card('ms1').milestones ?? []).map((m) => [m.stage, m.title])))
+  const ms2 = await applyBoardAct({ act: 'milestone', id: 'ms1', input: { stage: '乱写', title: 'x' } })
+  yes('MS2 非法 stage 被服务层拒', ms2.ok === false && ms2.reason === 'invalid', JSON.stringify(ms2).slice(0, 120))
+
+  /* commit-add（无工作区时放行但标未校验） */
+  const cmt1 = await applyBoardAct({ act: 'commit-add', id: 'cm1', sha: 'abcd1234' })
+  yes('CM1 commit-add 成功且提交落盘', cmt1.ok === true && (card('cm1').commits ?? []).some((c) => c.sha === 'abcd1234'), JSON.stringify((card('cm1').commits ?? []).map((c) => c.sha)))
+  eq('CM2 手机挂的提交 source 记 manual', card('cm1').commits.find((c) => c.sha === 'abcd1234')?.source, 'manual')
+  const cmt3 = await applyBoardAct({ act: 'commit-add', id: 'cm1' })
+  yes('CM3 缺 sha → invalid', cmt3.ok === false && cmt3.reason === 'invalid', JSON.stringify(cmt3).slice(0, 120))
+
+  /* 项目管理（项目不是卡：act 只回 {ok, card:null}，状态看盘） */
+  const pjCreate = await applyBoardAct({ act: 'project-create', input: { name: '判据项目', root: 'E:/tmp' } })
+  const newProj = diskProjects().find((p) => p.name === '判据项目')
+  yes('PJ1 project-create 成功且建出项目', pjCreate.ok === true && Boolean(newProj), JSON.stringify(pjCreate).slice(0, 100))
+  const pjId = newProj?.id
+  const pjUpd = await applyBoardAct({ act: 'project-update', id: pjId, patch: { name: '改名项目', root: null } })
+  yes('PJ2 project-update 改名 / 置空根目录', pjUpd.ok === true && diskProjects().find((p) => p.id === pjId)?.name === '改名项目', JSON.stringify(diskProjects().find((p) => p.id === pjId)))
+  const pjArc = await applyBoardAct({ act: 'project-archive', id: pjId })
+  yes('PJ3 project-archive 归档（项目保留）', pjArc.ok === true && diskProjects().find((p) => p.id === pjId)?.archivedAt !== undefined)
+  const pjUnarc = await applyBoardAct({ act: 'project-unarchive', id: pjId })
+  yes('PJ4 project-unarchive 恢复', pjUnarc.ok === true && diskProjects().find((p) => p.id === pjId)?.archivedAt === undefined)
+  const pjDel = await applyBoardAct({ act: 'project-delete', id: pjId, mode: { mode: 'move' } })
+  yes('PJ5 project-delete 空项目直接删除', pjDel.ok === true && !diskProjects().some((p) => p.id === pjId), JSON.stringify(pjDel).slice(0, 100))
+  const pjBad = await applyBoardAct({ act: 'project-create' })
+  yes('PJ6 project-create 缺 input → invalid', pjBad.ok === false && pjBad.reason === 'invalid', JSON.stringify(pjBad).slice(0, 120))
 
   /* ── 协议层：不认识的 act / 坏入参 ─────────────────────────────────────────── */
 

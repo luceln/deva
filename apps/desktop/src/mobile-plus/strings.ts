@@ -305,6 +305,13 @@ const PLUS = {
   boardMovedToTrash: ['已移到回收站', 'Moved to trash'],
   boardDetachFromCategory: ['移出归类', 'Remove from category'],
   boardDetachDone: ['已移出归类，它现在是独立需求', 'Removed from the category; it is now standalone'],
+  // 解散归类（电脑端 `cf.board.dissolveCategory` / `dissolveConfirm` / `dissolveDone` 同口径）
+  boardDissolveCategory: ['解散归类', 'Dissolve group'],
+  boardDissolveConfirm: [
+    '解散后，名下 {n} 张需求会变回独立需求，这张归类本身保留为普通需求。继续吗？',
+    '{n} requests will become standalone requests; the group card itself stays as a regular request. Continue?'
+  ],
+  boardDissolveDone: ['已解散，{n} 张需求已变回独立需求', 'Group dissolved — {n} requests are standalone now'],
   boardCloseoutEntry: ['结项', 'Close out'],
   boardCloseoutUnavailable: ['没能打开结项对话，这张卡可能已不在进行中，刷新看板后再点一次', 'Could not open the closeout chat; the card may no longer be in progress. Refresh the board and try again.'],
   boardCloseoutNoModel: ['还没有可用的模型，请先到设置里选择模型后再结项', 'No model is available yet. Pick a model in Settings before closing out.'],
