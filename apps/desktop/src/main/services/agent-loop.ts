@@ -63,6 +63,7 @@ import {
   validatePlanSections
 } from './quality-guard'
 import { noteProvenance } from './brief-provenance'
+import { claimedCardIdForSession } from './board-store'
 import {
   getSession
 } from './chat-store'
@@ -1257,15 +1258,28 @@ function writeGuardLoopTools(input: {
   const { turnId, sessionId, ctx } = run.args
   const ask = (questions: AskQuestion[]): Promise<string[] | null> => askUser(turnId, sessionId, questions)
   const handler = async (tc: StepToolCall): Promise<LoopToolOutcome | null> => {
+    /*
+     * #132「任务批次」粒度：把本会话当前认领的看板卡 id 作为 `taskId` 传下去（每轮现取）。
+     * 用户认领 / 切换到另一张卡 → 这里取到新卡 id → quality-guard 见 taskId 变了就重置任务内
+     * 放行状态、重新过调研门；换卡本身就是「显式开新任务」的真实入口，不需要额外 IPC。
+     * 没有认领卡时 `claimedCardIdForSession` 返回 undefined，quality-guard 回落 `sess:<sessionId>`
+     * （一个会话一个任务，跨轮不重置；此时「开新任务」= 新建会话，新 sessionId 自然清零）。
+     * `tools.ts` 模块初始化时把同一个 `claimedCardIdForSession` 注入给 quality-guard 的解析器，
+     * 所以 `knowledge_brief` 的 `noteBriefValidated` / `wasAsked` 与这里落在同一个桶（#131 缺陷 B）。
+     */
     const r = await checkWriteGate({
       sessionId,
       turnId,
+      taskId: claimedCardIdForSession(sessionId),
       toolName: tc.name,
       args: tc.args,
       workspaceRoot: ctx.workspaceRoot,
       baseDir: baseDir(ctx),
       depth,
       interactive,
+      /* #130 信任分的「模型强度」信号：本轮的模型（provider + model 查 antiHandroll.modelTrust）。 */
+      providerId: run.args.model.providerId,
+      modelId: run.args.model.model,
       ask
     })
     return r ? guardOutcome(r) : null

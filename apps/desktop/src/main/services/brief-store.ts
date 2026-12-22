@@ -1,4 +1,4 @@
-import { mkdirSync } from 'fs'
+import { mkdirSync, readFileSync, readdirSync } from 'fs'
 import { join } from 'path'
 import type { ResearchBrief } from '../../shared/research-brief'
 import { writeFileAtomic } from './atomic-write'
@@ -38,4 +38,42 @@ export function saveBrief(sessionId: string, brief: ResearchBrief): string | nul
   } catch {
     return null
   }
+}
+
+/**
+ * 读本会话里 **query 相同**的最近一份落盘简报（读不到 / 目录不存在 / 解析失败一律返回 null）。
+ *
+ * 用途（方案 §6.1）：`knowledge_brief` 的回填那次按 `sessionId + query` 复用上一次生成的简报，
+ * 命中就直接合并回填、不重跑 `buildBrief`——省掉每次重试重扫整个项目。query 变了返回 null，
+ * 走重新检索。
+ *
+ * 文件名是 `brief.generatedAt`（毫秒时间戳），按数字降序取最新；逐个解析、取第一个 `query` 匹配的。
+ * 只读单会话目录（`briefDir` 已按 sessionId 隔离），不会跨会话串简报。
+ */
+export function loadLatestBrief(sessionId: string, query: string): ResearchBrief | null {
+  if (!sessionId) return null
+  const key = typeof query === 'string' ? query.trim() : ''
+  if (!key) return null
+  let files: string[]
+  try {
+    files = readdirSync(briefDir(sessionId))
+  } catch {
+    return null
+  }
+  const stamped = files
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => ({ f, at: Number(f.slice(0, -'.json'.length)) }))
+    .filter((x) => Number.isFinite(x.at))
+    .sort((a, b) => b.at - a.at)
+  for (const { f } of stamped) {
+    try {
+      const brief = JSON.parse(readFileSync(join(briefDir(sessionId), f), 'utf8')) as ResearchBrief
+      if (brief && typeof brief === 'object' && typeof brief.query === 'string' && brief.query.trim() === key) {
+        return brief
+      }
+    } catch {
+      /* 坏文件跳过，继续找 */
+    }
+  }
+  return null
 }

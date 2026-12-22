@@ -5,6 +5,30 @@ import { writeFileAtomic } from './atomic-write'
 import type { ConfigChangedEvent, ConfigSetResult } from '../../shared/config-protocol'
 import { DEVA_HOME_DIRNAME } from '../../shared/brand'
 
+/** 审批方式四档（#130，`antiHandroll.approval`）。与 `antiHandroll.level`（哪些门存在）正交。 */
+export type ApprovalMode = 'manual' | 'assisted' | 'auto' | 'off'
+
+/** 模型强度信任档（#130，`antiHandroll.modelTrust` 的值）：越弱扣信任分越多。 */
+export type ModelTrustLevel = 'high' | 'mid' | 'low'
+
+/**
+ * `config.json` 的 `antiHandroll` 段形状（#130 扩充）。**只作文档与字段对照的单一声明**：
+ * 配置本身是自由 JSON，读取端各自 try/catch 回落（见 `quality-guard.ts` 的 readGuardLevel /
+ * readApprovalMode / readModelTrust）。新增字段改这里一处即可对照。
+ */
+export interface AntiHandrollConfig {
+  /** 哪些门存在：`off` 全关 / `standard` 全开 / `strict` 加严。缺省 `standard`。 */
+  level?: 'off' | 'standard' | 'strict'
+  /** 审批方式（与 level 正交）：`manual` / `assisted`（默认）/ `auto` / `off`。缺省不得回落成 `off`。 */
+  approval?: ApprovalMode
+  /** 模型强度信任档：键 `providerId:modelId`，缺省 `mid`。 */
+  modelTrust?: Record<string, ModelTrustLevel>
+  /** 灰区评审模型引用 `providerId:modelId`（可选，灰区兜底用）。 */
+  gatekeeperModel?: string
+  /** 界面基线目录覆盖（按路径段匹配）。 */
+  baselineDirs?: string[]
+}
+
 /**
  * 应用配置存储（主进程）。
  * 非敏感的用户配置（主题 / 语言 / 服务商与模型 / 默认模型等）以**明文 JSON** 存于
@@ -467,6 +491,27 @@ export function mergeModelsPatch(patch: Record<string, unknown>): Record<string,
   return { ...rest, models: { ...incoming, providers: merged } }
 }
 
+/**
+ * 把补丁里的 `antiHandroll` 段**深合并**（一层：对象的键合并，值整体替换）到磁盘上的 `antiHandroll` 上。
+ *
+ * 为什么需要：`setConfig` 顶层是**替换**语义，设置页写 `{antiHandroll:{level}}` 会把这个对象整个换掉，
+ * 把兄弟键（`approval` / `modelTrust` / `gatekeeperModel` / `baselineDirs`）一起抹掉——用户只改了一档，
+ * 却静默清掉了其它设置（而且不可逆）。这里对 `antiHandroll` 这一个对象做键级合并，与 `models` 段的
+ * 特殊处理同一套思路（见 `mergeModelsPatch`）。`modelTrust` 是「键 → 档」的映射表，整值替换由调用方负责
+ * （设置页一次性提交完整表），这里不做二级合并。
+ */
+export function mergeAntiHandrollPatch(patch: Record<string, unknown>): Record<string, unknown> {
+  if (!patch || typeof patch !== 'object') return patch
+  if (!Object.prototype.hasOwnProperty.call(patch, 'antiHandroll')) return patch
+  const inc = patch.antiHandroll
+  if (inc === undefined) return patch // undefined = 删键，原样交给 setConfig
+  if (!inc || typeof inc !== 'object' || Array.isArray(inc)) return patch
+  const diskCfg = peekConfigForMerge()
+  const diskRaw = diskCfg.antiHandroll
+  const disk = diskRaw && typeof diskRaw === 'object' && !Array.isArray(diskRaw) ? (diskRaw as Record<string, unknown>) : {}
+  return { ...patch, antiHandroll: { ...disk, ...(inc as Record<string, unknown>) } }
+}
+
 /** 一条排队补丁的应用结果（裸下标，由调用方包成自己的失败类型——config 层不 import 导入协议）。 */
 export interface HeldPatchOutcome {
   /** 应用失败的补丁下标（落盘失败）。 */
@@ -496,7 +541,7 @@ export function applyHeldPatches(held: Array<Record<string, unknown>>): HeldPatc
     if (Object.prototype.hasOwnProperty.call(patch, 'models')) touchedModels = true
     const r = patch.removedProviders
     if (Array.isArray(r)) for (const id of r) if (typeof id === 'string') removedIds.add(id)
-    if (!setConfig(mergeModelsPatch(patch))) failures.push({ index })
+    if (!setConfig(mergeAntiHandrollPatch(mergeModelsPatch(patch)))) failures.push({ index })
   }
   return { failures, touchedModels, removedIds }
 }
@@ -767,7 +812,7 @@ export function registerConfigIpc(getWindow: () => BrowserWindow | null): void {
       if (patch && typeof patch === 'object') heldPatches.push(patch)
       return { ok: true, queued: true }
     }
-    const ok = setConfig(mergeModelsPatch(patch))
+    const ok = setConfig(mergeAntiHandrollPatch(mergeModelsPatch(patch)))
     return { ok, ...(ok ? {} : { error: 'config-write-failed' }) }
   })
 }

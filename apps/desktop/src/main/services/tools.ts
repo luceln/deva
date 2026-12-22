@@ -83,7 +83,7 @@ import { assertBoardTarget } from './board-target'
 import { noCardContent as boardNoCardContent, noCardSeqContent } from './board-nocard'
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
-import { featureProgress } from './board-features'
+import { featureProgress, addFeature, setFeatureStatus, setFeatureText, removeFeature } from './board-features'
 import { isInsideRoot } from './worktree/paths'
 import {
   classifyMove,
@@ -114,6 +114,7 @@ import {
   DEFAULT_RESEARCH_ROUNDS,
   blankBrief,
   buildBrief,
+  loadLatestBrief,
   pathsTouchUi,
   resolveBriefRoot,
   runNetworkResearch,
@@ -128,7 +129,18 @@ import type {
 } from '../../shared/research-brief'
 import { formatBriefIssues, validateBrief } from './brief-validate'
 import { getProvenance, noteBriefRefs } from './brief-provenance'
-import { GIT_COMMIT_RE, gateOpts, noteBriefValidated, wasAsked } from './quality-guard'
+import {
+  GIT_COMMIT_RE,
+  gateOpts,
+  guardReworkCount,
+  noteBriefValidated,
+  readModelTrust,
+  scoreTrust,
+  setGuardReworkResolver,
+  setGuardTaskIdResolver,
+  wasAsked
+} from './quality-guard'
+import { claimedCardIdForSession } from './board-store'
 import { findDuplicateCard } from './board-dup'
 import { getSession } from './chat-store'
 import { enqueueNotice } from './background-tasks'
@@ -141,11 +153,43 @@ import {
   isBlockingComment,
   type BoardProject
 } from '../../shared/board-protocol'
-import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
+import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardFeaturePoint, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
 import type { ChatModelConfig, KnowledgeSourceRef, ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
 import { deferTool, registerResidentUsage } from './tool-search'
 import { OFFICE_EXT, officeText } from './office-text'
+
+/*
+ * #131 缺陷 B（桶键一致）：`quality-guard` 的状态按任务批次（`taskId` = 会话认领的看板卡 id）分桶，
+ * 写门（`agent-loop.ts`）与这里的 `knowledge_brief`（`noteBriefValidated` / `wasAsked`）必须落同一个桶。
+ * 来源只注入一次（本模块是 `knowledge_brief` 与写门共同依赖的那一层），`quality-guard` 自己不 import 板库（成环）。
+ */
+setGuardTaskIdResolver(claimedCardIdForSession)
+
+/**
+ * #130 C（返工信号）：把「本会话当前任务（认领卡）的返工次数」注入给 quality-guard 的信任分。
+ * 计法：卡上验收失败（最新结果 + 历史各计 1 次）+ 系统回滚留痕（`systemNote === 'rollback'`）各算 1 项，封顶 3
+ * （每项 -10，即最多 -30）。取不到（无认领卡 / 无卡 / 抛错）一律按 0。
+ */
+function guardReworkForSession(sessionId: string): number {
+  try {
+    const cardId = claimedCardIdForSession(sessionId)
+    if (!cardId) return 0
+    const card = getCard(cardId)
+    if (!card) return 0
+    let n = 0
+    for (const v of card.verifications ?? []) {
+      if (v.result === 'fail') n++
+      for (const h of v.history ?? []) if (h.result === 'fail') n++
+    }
+    for (const c of card.comments ?? []) if (c.systemNote === 'rollback') n++
+    return Math.min(3, n)
+  } catch {
+    return 0
+  }
+}
+
+setGuardReworkResolver(guardReworkForSession)
 
 /**
  * Agent 工具集。工具名遵循 ^[a-zA-Z0-9_-]{1,64}$（各家 API 均不允许点号），
@@ -1158,6 +1202,40 @@ const fullToolSpecs: ToolSpec[] = [
         }
       },
       required: ['cardId', 'target']
+    }
+  },
+  {
+    name: 'board_feature',
+    description:
+      '**改一张卡的「功能点」清单**（`BoardCard.features`，结构化字段，不是描述正文）。功能点是「这张卡具体要做到什么」的真值，' +
+      '一条一行，按状态打勾推进。\n\n' +
+      '**六个动作**（`action`）：\n' +
+      '· `add`：新增一条（必给 `text`）；\n' +
+      '· `done`：标为完成（给 `featureId`）；\n' +
+      '· `dropped`：标为「不做」（给 `featureId`，建议同时给 `reason` 写清为什么不做）；\n' +
+      '· `todo`：把一条从 done / dropped 恢复为待办（给 `featureId`）；\n' +
+      '· `set_text`：改一条的内容（给 `featureId` 与新的 `text`）；\n' +
+      '· `remove`：删一条（给 `featureId`）。\n\n' +
+      '**`featureId` 从哪来**：`board_get` 的「功能点」一节会带每条的 id。**按 id 改，不按下标**。\n\n' +
+      '**别用它改描述**：描述是叙述（`board_update`），功能点是可勾的条目（本工具）。' +
+      '「先不做」用 `action: dropped`；只是暂时搁置可先留着 `action: todo`。\n' +
+      '结项进度按「已完成 + 已废弃」算——把不再做的条目标成 `dropped` 而不是删掉，能保留「为什么不做」的记录。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '卡的 id（board_get / board_list / board_search 返回）。' },
+        target: BOARD_TARGET_PROP,
+        action: {
+          type: 'string',
+          enum: ['add', 'done', 'dropped', 'todo', 'set_text', 'remove'],
+          description:
+            '要做的动作：add=新增 / done=标完成 / dropped=标「不做」（建议给 reason）/ todo=恢复为待办 / set_text=改内容 / remove=删除。'
+        },
+        featureId: { type: 'string', description: '功能点 id（非 add 动作必填；add 时忽略）。从 board_get 的「功能点」一节取。' },
+        text: { type: 'string', description: '功能点内容（add 与 set_text 必填，一行；不要写换行）。' },
+        reason: { type: 'string', description: '标为不做（dropped）的理由（可选，建议写清为什么不做，日后回看有据）。' }
+      },
+      required: ['cardId', 'target', 'action']
     }
   },
   {
@@ -3062,7 +3140,7 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
     for (const f of features) {
       const box = f.status === 'done' ? 'x' : f.status === 'dropped' ? '~' : ' '
       const why = f.status === 'dropped' && f.dropReason ? `（已废弃：${f.dropReason}）` : ''
-      lines.push(`- [${box}] ${f.text}${why}`)
+      lines.push(`- [${box}] ${f.text}${why}  \`${f.id}\``)
     }
   }
 
@@ -5125,6 +5203,121 @@ async function runBoardUpdate(a: Record<string, unknown>, ctx: ToolContext): Pro
 }
 
 /**
+ * `board_feature`：改一张卡的功能点清单（#116）。
+ *
+ * 六个动作全部复用服务层 `board-features.ts` 的局部写入口（按 id 改数组），工具层只做三件事：
+ *  ① 参数收窄与「每个动作必填什么」的提示（不给就报参数无效，不猜）；
+ *  ② 动作 → 服务层函数的映射（`dropped`/`todo`/`done` 都走 `setFeatureStatus`，不误用 `toggleFeature`——
+ *     它拒绝 `dropped`，而「把不做恢复成待办」正是要处理的场景）；
+ *  ③ 回执带更新后的功能点清单与进度，让模型一步看到全貌。
+ * 校验与报错口径（内容不能为空、找不到条目、草稿/结项拒绝）全部由服务层给，这里不改写 message。
+ */
+const FEATURE_PARAMS = ['cardId', 'target', 'action', 'featureId', 'text', 'reason'] as const
+const FEATURE_ACTIONS = ['add', 'done', 'dropped', 'todo', 'set_text', 'remove'] as const
+
+/** 把功能点数组渲染成 `board_get` 同款列表（`[x]` 完成 / `[~]` 不做 / `[ ]` 待办）。 */
+function featureListLines(features: readonly BoardFeaturePoint[]): string {
+  if (!features.length) return '（这张卡现在没有功能点）'
+  return features
+    .map((f) => {
+      const box = f.status === 'done' ? 'x' : f.status === 'dropped' ? '~' : ' '
+      const why = f.status === 'dropped' && f.dropReason ? `（已废弃：${f.dropReason}）` : ''
+      return `- [${box}] ${f.text}${why}  \`${f.id}\``
+    })
+    .join('\n')
+}
+
+async function runBoardFeature(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const g = boardEntryGuard(a)
+  if (g.fail) return g.fail
+  const { cardId } = g
+
+  const extraNote = extraParamNote(a, FEATURE_PARAMS)
+
+  const action = a.action
+  if (typeof action !== 'string' || !FEATURE_ACTIONS.includes(action as (typeof FEATURE_ACTIONS)[number])) {
+    return {
+      content: `action 只能是 ${FEATURE_ACTIONS.join(' / ')} 之一，收到：${String(action)}。${extraNote}`,
+      summary: '参数无效',
+      isError: true
+    }
+  }
+
+  const featureId = typeof a.featureId === 'string' ? a.featureId.trim() : ''
+  const hasText = typeof a.text === 'string'
+  const text = hasText ? (a.text as string) : ''
+  const reason = typeof a.reason === 'string' ? a.reason : undefined
+
+  if (action === 'add') {
+    if (!hasText) {
+      return { content: `add 必须给 text（功能点的内容）。${extraNote}`, summary: '参数无效', isError: true }
+    }
+  } else {
+    if (!featureId) {
+      return {
+        content: `${action} 必须给 featureId（从 board_get 的「功能点」一节里取；按 id 改，不按顺序）。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    if (action === 'set_text' && !hasText) {
+      return { content: `set_text 必须给 text（新的功能点内容）。${extraNote}`, summary: '参数无效', isError: true }
+    }
+  }
+
+  /*
+   * 已标「不做」的条目不能直接标完成：那会把「决定不做」改写成「做完了」，进度与结项结论都跟着撒谎。
+   * 与界面勾选框同一条规则（`toggleFeature` 拒 dropped，要复活先改状态）；工具层的 done 走的是
+   * `setFeatureStatus`（它允许 dropped→done 用于「恢复」），所以这条拦截只能放在这里。
+   */
+  if (action === 'done') {
+    const cur = getCard(cardId)?.features?.find((f) => f.id === featureId)
+    if (cur?.status === 'dropped') {
+      return {
+        content: `这条功能点已标记为「不做」，要恢复请先改状态（action: todo），再标 done。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+  }
+
+  const claim = claimOf(ctx)
+  let r: BoardWriteResult<BoardCard>
+  let verb: string
+  if (action === 'add') {
+    r = addFeature(cardId, text, claim)
+    verb = '已新增功能点'
+  } else if (action === 'done') {
+    r = setFeatureStatus(cardId, featureId, 'done', undefined, claim)
+    verb = '已把功能点标记为完成'
+  } else if (action === 'dropped') {
+    r = setFeatureStatus(cardId, featureId, 'dropped', reason, claim)
+    verb = '已把功能点标记为「不做」'
+  } else if (action === 'todo') {
+    r = setFeatureStatus(cardId, featureId, 'todo', undefined, claim)
+    verb = '已把功能点恢复为待办'
+  } else if (action === 'set_text') {
+    r = setFeatureText(cardId, featureId, text, claim)
+    verb = '已更新功能点内容'
+  } else {
+    r = removeFeature(cardId, featureId, claim)
+    verb = '已删除功能点'
+  }
+  if (!r.ok) return boardFailure(r)
+
+  const feats = r.card.features ?? []
+  const prog = featureProgress(feats)
+  const progLine = prog ? `功能点进度：${prog.done}/${prog.total}（已完成 + 已废弃都算「了结」）。` : ''
+  const reasonHint = action === 'dropped' && !reason ? '没写理由，建议以后补一句为什么不做，方便回看。' : ''
+  return {
+    content:
+      `${verb}。#${r.card.seq}「${r.card.title}」${progLine}${reasonHint}\n\n当前功能点：\n${featureListLines(feats)}` +
+      extraNote,
+    summary: verb
+  }
+}
+
+/**
  * `board_set_card_type`：改一张卡的 `cardType`（#40 已有看板迁移）。
  *
  * 守卫全在服务层 `setCardType`（结项/回收站拒、有工作项不许降级、工作项不许升归类、幂等），
@@ -5744,8 +5937,32 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
     typeof a.repeatCount === 'number' && Number.isFinite(a.repeatCount)
       ? Math.max(0, Math.floor(a.repeatCount))
       : undefined
-  const networkApproved = a.networkApproved === true
+  const sessionId = ctx.sessionId ?? ''
   const root = resolveBriefRoot(ctx.workspaceRoot)
+  /* `fillback`（这次算回填：给了回填字段，或 trivial 复调）决定要不要走复用/校验；`fillbackFields`
+     （这次真带了回填字段）区分「首次生成返回简报」与「带着字段来校验」——trivial 首次调用没有字段可填，
+     仍要先生成简报再让模型照提示调第二次（#131 缺陷 A）。 */
+  const fillback = hasBriefFillback(a)
+  const fillbackFields = hasFillbackFields(a)
+
+  /*
+   * 回填复用（方案 §6.1）：这是「回填那次」，先按 sessionId + query 读本会话最近一份落盘简报——
+   * 命中就直接合并回填、**不重跑 buildBrief**（省掉每次重试重扫整个项目）。query 变了读不到 →
+   * 落到下面重新检索。
+   */
+  if (fillback && sessionId) {
+    const reused = loadLatestBrief(sessionId, query)
+    if (reused) {
+      /* 复用的简报是上一次生成器的产出，把它的引用先登记进溯源表再校验（与重新检索那条路径的登记口径一致）：
+         进程重启后溯源表为空时，不登记会把生成器自己的引用全判成「编造」。 */
+      noteBriefRefs(sessionId, [...briefRefsOf(reused)], root)
+      const out = finalizeBriefFillback(reused, a, ctx, sessionId, root)
+      out.content = `（复用本会话最近一份「${query}」简报，未重跑检索）\n${out.content}`
+      return out
+    }
+  }
+
+  const networkApproved = a.networkApproved === true
   const networkDeclined = !networkApproved && hasDeclinedResearch(ctx.sessionId, query)
   const res = await buildBrief({
     query,
@@ -5761,27 +5978,28 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
   })
   /* `usage.hits` 在简报结束时合并写一次（不每条命中写一次盘）；档 0 没检索 → hitIds 为空 */
   if (res.hitIds.length) recordKnowledgeHits(res.hitIds)
-  const sessionId = ctx.sessionId ?? ''
   /*
    * 生成器自己搜到的引用（`reuse[].ref` / `citations[].url` / `compare.baseline[].ref`）也登记进溯源表：
    * 它们不是模型调 read_file 读的，但不登记的话校验器会把生成器自己的产出全判成「编造引用」。
    */
   noteBriefRefs(sessionId, [...briefRefsOf(res.brief)], root)
-  const fillback = hasBriefFillback(a)
 
   /* 第一次（生成）或档 2 还没拿到联网同意：原样返回生成器简报，等模型回填后再调一次。 */
-  if (!fillback || res.researchSeed) {
+  if (!fillbackFields || res.researchSeed) {
     const saved = saveBrief(sessionId, res.brief)
     const seed = res.researchSeed ? seedForResearch(res.researchSeed) : null
     const head = res.researchSeed
       ? `档 ${res.tier}：本地已查完，未触网。**已出联网调研确认卡**（不阻塞）：用户点「同意联网」后，` +
         `下一轮再调用 knowledge_brief（query 相同，networkApproved: true）跑网络检索；点「取消」就按本简报的 gaps 走。\n`
       : `档 ${res.tier} 简报${saved ? `（已落盘：${saved}）` : ''}：\n`
-    const hint = fillback
+    /* 档 0（trivial）走 none 档校验：不催模型回填五项，否则等于没修好 trivial 死路（#131）。 */
+    const hint = fillbackFields
       ? ''
-      : `\n\n下一步：按上面简报与 gaps 回填 rejected / selfBuild / outOfScope / acceptance / terms` +
-        (res.brief.compare ? ' 与 compare: { current, add }' : '') +
-        ` 后再调一次 knowledge_brief（query 相同），校验通过后本轮才能写文件。`
+      : res.tier === 0
+        ? `\n\n下一步：本档（trivial）只校验 query。带上同样 query 再调一次 knowledge_brief 即通过。`
+        : `\n\n下一步：按上面简报与 gaps 回填 rejected / selfBuild / outOfScope / acceptance / terms` +
+          (res.brief.compare ? ' 与 compare: { current, add }' : '') +
+          ` 后再调一次 knowledge_brief（query 相同），校验通过后本轮才能写文件。`
     return {
       content: `${head}${JSON.stringify(res.brief, null, 2)}${hint}`,
       summary: res.researchSeed ? `档 ${res.tier} 简报（待确认联网）` : `档 ${res.tier} 简报`,
@@ -5789,11 +6007,61 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
     }
   }
 
-  /* 第二次（回填）：合进简报 → 校验 → 不通过不落盘、不标通过；通过才落盘并标本轮通过。 */
-  const brief = mergeBriefFillback(res.brief, a)
+  /* 第二次（回填，且没命中可复用简报）：合进简报 → 校验 → 不通过不落盘、不标通过；通过才落盘并标任务内通过。 */
+  return finalizeBriefFillback(res.brief, a, ctx, sessionId, root)
+}
+
+/**
+ * 把回填字段合进一份简报基底 → 校验 → 通过才落盘、标通过。回填复用路径与「重新检索后回填」共用这一份，
+ * 保证两条入口的校验/落盘/回执行为完全一致。
+ */
+/** 从简报引用（`path:line` / URL / `#N` / `k_xxx`）抽出路径部分；非路径引用 -> null。 */
+function refPathOf(ref: string): string | null {
+  const r = typeof ref === 'string' ? ref.trim() : ''
+  if (!r) return null
+  if (/^https?:\/\//i.test(r)) return null
+  if (r.startsWith('#') || r.startsWith('k_') || r.startsWith('knowledge:')) return null
+  const m = /^(.+):(\d+)$/.exec(r)
+  return m ? m[1] : r
+}
+
+/** 本会话模型的强度档（#130 模型信号）：从 `session.model` 的 `providerId:modelId` 查 `antiHandroll.modelTrust`。 */
+function sessionModelTrust(sessionId: string): 'high' | 'mid' | 'low' {
+  const ref = getSession(sessionId)?.model
+  if (typeof ref === 'string' && ref) {
+    const i = ref.indexOf(':')
+    if (i > 0) return readModelTrust(ref.slice(0, i), ref.slice(i + 1))
+  }
+  return readModelTrust('', '')
+}
+
+function finalizeBriefFillback(
+  briefBase: ResearchBrief,
+  a: Record<string, unknown>,
+  ctx: ToolContext,
+  sessionId: string,
+  root: string | null
+): ToolResult {
+  const brief = mergeBriefFillback(briefBase, a)
   const uiTask = brief.compare !== undefined || pathsTouchUi(brief.reuse.map((r) => r.ref ?? '').filter(Boolean))
   const askedThisTurn = ctx.turnId ? wasAsked(sessionId, ctx.turnId) : false
-  const check = validateBrief(brief, getProvenance(sessionId), { uiTask, askedThisTurn, root })
+  /*
+   * 调研强度（#130）：由信任分映射（取代原 `briefIntensityOf(brief.tier, uiTask)`）。回填时还不知道最终写哪些
+   * 文件，用简报引用（reuse / compare.baseline）近似触碰的目录算「问题大小」，模型强度查会话 modelRef 的信任档，
+   * 返工次数现取本任务认领卡。**改界面路径（uiTask）保底 full**，保住 #131「写 renderer 必补 compare」。
+   */
+  const refPaths = [...brief.reuse.map((r) => r.ref), ...(brief.compare?.baseline?.map((b) => b.ref) ?? [])]
+    .map((r) => (typeof r === 'string' ? refPathOf(r) : null))
+    .filter((p): p is string => !!p)
+  const trust = scoreTrust({
+    relPaths: refPaths,
+    touchesDependency: false,
+    bigChange: false,
+    modelTrust: sessionModelTrust(sessionId),
+    reworkCount: guardReworkCount(sessionId)
+  })
+  const intensity = uiTask ? 'full' : trust.intensity
+  const check = validateBrief(brief, getProvenance(sessionId), { uiTask, askedThisTurn, root, intensity })
   if (!check.ok) {
     return {
       content:
@@ -5826,11 +6094,19 @@ function briefRefsOf(brief: ResearchBrief): Array<{ ref?: string; fetchedAt?: nu
   ]
 }
 
-/** 回填参数是否给了（任一存在即走「回填 + 校验」这一步）。 */
-function hasBriefFillback(a: Record<string, unknown>): boolean {
+/** 回填字段是否给了（任一存在即算「这次是带着回填来校验的」）。 */
+function hasFillbackFields(a: Record<string, unknown>): boolean {
   return ['rejected', 'selfBuild', 'outOfScope', 'acceptance', 'terms', 'compare', 'extraReuse'].some(
     (k) => a[k] !== undefined
   )
+}
+
+/**
+ * 这次调用是否走「回填 + 校验」（#131）：给了回填字段，或 `trivial:true` 复调——
+ * 档 0（none）只校验 query、没有可填的字段，不算它的话「带同 query 再调一次即通过」的提示就是死路（缺陷 A）。
+ */
+function hasBriefFillback(a: Record<string, unknown>): boolean {
+  return a.trivial === true || hasFillbackFields(a)
 }
 
 function strListOf(v: unknown): string[] {
@@ -6522,6 +6798,7 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_propose_correction: async (a, ctx) => runBoardProposeCorrection(a, ctx),
   board_create: async (a, ctx) => runBoardCreate(a, ctx),
   board_update: async (a, ctx) => runBoardUpdate(a, ctx),
+  board_feature: async (a, ctx) => runBoardFeature(a, ctx),
   board_set_card_type: async (a, ctx) => runBoardSetCardType(a, ctx),
   board_assign_child: async (a, ctx) => runBoardAssignChild(a, ctx),
   board_set_test_command: async (a, ctx) => runBoardSetTestCommand(a, ctx),

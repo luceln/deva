@@ -139,6 +139,8 @@ const CATALOG: Record<string, ToolTraits> = {
   board_create: { category: 'edit', member: false },
   /* 更新卡描述正文（可选标题）：AI 专属写入口（界面只读），与其它 board 写工具同档。 */
   board_update: { category: 'edit', member: false },
+  /* 功能点增删改（#116）：AI 专属写入口（界面只读），按 id 局部改，与其它 board 写工具同档。 */
+  board_feature: { category: 'edit', member: false },
   /* #40 已有看板迁移：改卡类型（归类 / 工作项）与设 / 清归属，AI 专属写入口。 */
   board_set_card_type: { category: 'edit', member: false },
   board_assign_child: { category: 'edit', member: false },

@@ -324,7 +324,7 @@ GROUP_CARDS.push({
    - 前 5 张都在 building（各自带着「已开始办理」的样子），但分别只被一个条件刷掉：
      草稿 / 已取消列（且带评论，验 cancel 优先于留痕）/ 已搁置 / childState done / childState dropped；
    - 后 3 张不在实现中列，只有一种留痕（评论 / 决策 / 功能点），按新口径都算在办。
-   `features` 目前没有工具面（board_feature 未上），样本里直接构造字段即可。 */
+   `features` 有工具面（`board_feature`，见 #116），样本里直接构造字段即可。 */
 interface InProgressFixture {
   title: string
   column: Col

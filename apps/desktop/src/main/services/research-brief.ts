@@ -91,6 +91,9 @@ export function pathsTouchUi(paths: string[]): boolean {
   return paths.some((p) => UI_PATH_RE.test(p.replace(/\\/g, '/')))
 }
 
+/* 调研强度（#131 分级回填）的 `briefIntensityOf` 在 `brief-validate.ts`：写门（`quality-guard`）与回填侧
+   （`tools`）都要调，放这里会被 `quality-guard → research-brief → mcp → tools` 拉成环。 */
+
 /** 项目根：优先 `ToolContext.workspaceRoot`，回落 `listProjects()` 里第一个绑了目录的项目。 */
 export function resolveBriefRoot(workspaceRoot: string | null): string | null {
   if (workspaceRoot) return workspaceRoot
@@ -444,5 +447,5 @@ export async function buildBrief(input: BuildBriefInput): Promise<BuildBriefResu
 }
 
 // ── 简报落盘已挪到 `brief-store.ts`（避免 quality-guard → research-brief → mcp → tools 成环） ──
-export { briefDir, saveBrief } from './brief-store'
+export { briefDir, saveBrief, loadLatestBrief } from './brief-store'
 

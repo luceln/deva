@@ -8,11 +8,13 @@
  *   3. 非法值（拼错 / 非字符串）→ 回落 `standard`（不能因为写错就悄悄降成 off）；
  *   4. `config.json` 不是合法 JSON（读配置失败）→ 回落 `standard`；
  *   5. `gateOpts()`：`off` 档 `requireAcceptance: false`，`standard` / `strict` 为 `true`；
- *   6. §9 遥测：`recordGuardEvent()` 是空实现，任意入参不抛错、不落盘。
+ *   7. #130 `readApprovalMode()`：缺失 / 非法 / 读失败一律回落 `assisted`（**不得回落 off**）；四档合法值原样；
+ *   8. §9 遥测：`recordGuardEvent()` 是空实现，任意入参不抛错、不落盘。
  *
  * 反向注入（`--break=`）：
  *   - `illegal-to-off`：非法值回落成 `off` → 判据 3 必红；
- *   - `off-still-gates`：`gateOpts()` 恒 `requireAcceptance: true` → 判据 5 必红。
+ *   - `off-still-gates`：`gateOpts()` 恒 `requireAcceptance: true` → 判据 5 必红；
+ *   - `approval-to-off`：`readApprovalMode()` 回落值改成 `off` → 判据 7 必红。
  *
  * 用法：`node .deva/qa/check-guard-level.cjs [--break=<name>]`
  */
@@ -53,7 +55,7 @@ async function load() {
   const entry = path.join(OUT, `entry-${process.pid}.ts`)
   fs.writeFileSync(
     entry,
-    `export { readGuardLevel, gateOpts, recordGuardEvent } from ${JSON.stringify(path.join(SVC, 'quality-guard'))}\n` +
+    `export { readGuardLevel, gateOpts, recordGuardEvent, readApprovalMode, readModelTrust } from ${JSON.stringify(path.join(SVC, 'quality-guard'))}\n` +
       `export { reloadConfigFromDisk } from ${JSON.stringify(path.join(SVC, 'config'))}\n`
   )
   const plugins = []
@@ -75,6 +77,12 @@ async function load() {
             src = src.slice(0, i) + fn.replace(/'standard'/g, "'off'") + src.slice(j)
           } else if (BREAK === 'off-still-gates') {
             must("  return { requireAcceptance: readGuardLevel() !== 'off' }", '  return { requireAcceptance: true }')
+          } else if (BREAK === 'approval-to-off') {
+            const i = src.indexOf('export function readApprovalMode')
+            const j = src.indexOf('\n}', i)
+            const fn = src.slice(i, j)
+            if (!fn.includes("return 'assisted'")) throw new Error('QA_BREAK 锚点变了：readApprovalMode 里找不到 return assisted')
+            src = src.slice(0, i) + fn.replace(/return 'assisted'/g, "return 'off'") + src.slice(j)
           } else throw new Error('未知 QA_BREAK=' + BREAK)
           return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
         })
@@ -159,6 +167,38 @@ async function main() {
   writeCfg(JSON.stringify({ antiHandroll: { level: 'off' } }))
   M.reloadConfigFromDisk()
   yes('⑤ off → requireAcceptance: false', M.gateOpts().requireAcceptance === false, JSON.stringify(M.gateOpts()))
+
+  /* 7. #130 readApprovalMode：缺失 / 非法 / 读失败一律回落 assisted，不得回落 off */
+  fs.rmSync(cfgPath())
+  M.reloadConfigFromDisk()
+  yes('⑦ 无 config.json → approval 回落 assisted', M.readApprovalMode() === 'assisted', M.readApprovalMode())
+  for (const ap of ['manual', 'assisted', 'auto', 'off']) {
+    writeCfg(JSON.stringify({ antiHandroll: { approval: ap } }))
+    M.reloadConfigFromDisk()
+    yes(`⑦ approval=${ap} 原样返回`, M.readApprovalMode() === ap, M.readApprovalMode())
+  }
+  writeCfg(JSON.stringify({ antiHandroll: { approval: 'offf' } }))
+  M.reloadConfigFromDisk()
+  yes('⑦ 拼错的 approval → 回落 assisted（不降成 off）', M.readApprovalMode() === 'assisted', M.readApprovalMode())
+  writeCfg(JSON.stringify({ antiHandroll: { approval: 3 } }))
+  M.reloadConfigFromDisk()
+  yes('⑦ 非字符串 approval → 回落 assisted', M.readApprovalMode() === 'assisted', M.readApprovalMode())
+  writeCfg(JSON.stringify({ antiHandroll: 'assisted' }))
+  M.reloadConfigFromDisk()
+  yes('⑦ antiHandroll 不是对象 → approval 回落 assisted', M.readApprovalMode() === 'assisted', M.readApprovalMode())
+  writeCfg('{ this is not json')
+  try {
+    M.reloadConfigFromDisk()
+  } catch {
+    /* 读失败允许抛错，只要 readApprovalMode 不抛、回落 assisted */
+  }
+  let apAfterBad = null
+  try {
+    apAfterBad = M.readApprovalMode()
+  } catch (e) {
+    apAfterBad = 'THREW:' + e.message
+  }
+  yes('⑦ config.json 不是合法 JSON → approval 回落 assisted 且不抛', apAfterBad === 'assisted', apAfterBad)
 
   /* 6. 遥测空实现 */
   let threw = ''

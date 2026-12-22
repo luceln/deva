@@ -2,17 +2,17 @@
 /**
  * 判据：#100 工具调用前拦截 · 前置条件检查（`main/services/quality-guard.ts` 的 `checkWriteGate`）。
  *
- * 锁这些事：
- *   1. 本轮没有通过校验的上下文简报 → `write_file` 被拦、出确认卡（复用 `ask_user` 的提问函数）；
- *   2. 选「本次豁免」→ 回 `isError` 要求重新调用；同一 `turnId` 再写放行（`firstWriteDone`）；
- *   3. 换 `turnId` 后再写又被拦（豁免只对本轮有效）；
+ * 锁这些事（按「任务批次 taskId」粒度，方案 §5）：
+ *   1. 任务内没有通过校验的上下文简报 → `write_file` 被拦、出确认卡（复用 `ask_user` 的提问函数）；
+ *   2. 选「本次豁免」→ 回 `isError` 要求重新调用；同一 `taskId` 再写放行（`firstWriteDone`）；
+ *   3. 换 `turnId` 但 `taskId` 不变 → 跨轮仍放行；换 `taskId`（新任务）→ 又被拦；
  *   4. 选「先做调研」→ 回 `isError` 指路 `knowledge_brief`；取消（`null`）→ 不放行；
  *   5. `briefValidated` 之后直接放行、不再问；
  *   6. `off` 档不拦；子轮（`depth > 0`）与定时任务（`interactive: false`）不拦；
  *   7. 登记点核对：`loopTools` 的写前拦截表只有 `write_file` / `edit_file`（`run_command` 不在这张表）。
  *
  * 反向注入（`--break=`）：
- *   - `no-turn-reset`：换轮不清 `exempt` → 判据 3 必红；
+ *   - `no-task-reset`：换 taskId 不清任务内字段（把 `st.taskId !== tid` 判断掐掉）→ 判据 3「换任务又被拦」必红；
  *   - `no-off`：`off` 档仍拦 → 判据 6 必红。
  *
  * 用法：`node .deva/qa/check-guard-precondition.cjs [--break=<name>]`
@@ -68,7 +68,7 @@ async function load() {
             if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了：${from}`)
             src = src.replace(from, to)
           }
-          if (BREAK === 'no-turn-reset') must('    st.exempt = false\n', '')
+          if (BREAK === 'no-task-reset') must('  if (st.taskId !== tid) {\n', '  if (false && st.taskId !== tid) {\n')
           else if (BREAK === 'no-off') must("  if (level === 'off') return null\n", '')
           else throw new Error('未知 QA_BREAK=' + BREAK)
           return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
@@ -107,6 +107,10 @@ async function main() {
   const M = await load()
   const ws = path.join(process.env.DEVA_HOME, 'ws')
   fs.mkdirSync(ws, { recursive: true })
+  /* #130：本判据锁的是写门「manual 档」的现状语义；默认 approval 现在是 assisted（信任分放行），
+     这里显式钉成 manual，才能继续验证「无简报首写被拦 / 换任务再拦」等旧口径。 */
+  setConfig({ antiHandroll: { level: 'standard', approval: 'manual' } })
+  M.reloadConfigFromDisk()
 
   /* 一个可记录提问的桩 ask：默认回答「本次豁免」。 */
   let asked = []
@@ -127,33 +131,50 @@ async function main() {
       ...over
     })
 
+  const reset = () => {
+    M.clearGuard('s1')
+    asked = []
+    reply = ['本次豁免']
+  }
+
   /* 1. 没简报 → 拦并出确认卡 */
-  asked = []
+  reset()
   let r = await call({})
   yes('① 无简报首次写 → 出确认卡（问了 1 次）', asked.length === 1, JSON.stringify(asked[0]?.[0]?.question))
   yes('① 回执 isError 且指路重新调用', r && r.isError === true && r.content.includes('豁免'), r && r.content)
   yes('① 确认卡选项「先做调研（推荐）」在前', asked[0]?.[0]?.options?.[0]?.label?.startsWith('先做调研'), JSON.stringify(asked[0]?.[0]?.options))
 
-  /* 2. 同一 turnId 再写 → 放行（不再问） */
+  /* 2. 同一任务再写 → 放行（不再问） */
   asked = []
   r = await call({})
-  yes('② 豁免后同轮再写放行（return null，不再问）', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
+  yes('② 豁免后同任务再写放行（return null，不再问）', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
 
-  /* 3. 换轮再写 → 又被拦 */
+  /* 3. 任务批次粒度：换 turnId 同 taskId 跨轮放行；换 taskId 才又被拦 */
+  reset()
   asked = []
-  r = await call({ turnId: 't2' })
-  yes('③ 换 turnId 后再写又被拦（豁免只对本轮）', asked.length === 1 && r && r.isError === true, JSON.stringify({ asked: asked.length, r: r && r.summary }))
+  r = await call({ turnId: 'ta1', taskId: 'taskA' })
+  yes('③ 新任务(taskA)首写 → 拦（问了 1 次）', asked.length === 1 && r && r.isError === true, JSON.stringify({ asked: asked.length, r: r && r.summary }))
+  asked = []
+  r = await call({ turnId: 'ta2', taskId: 'taskA' })
+  yes('③ 同 taskId 换 turnId（ta1→ta2）跨轮放行（不再问）', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
+  asked = []
+  r = await call({ turnId: 'tb1', taskId: 'taskB' })
+  yes('③ 换 taskId（taskA→taskB）后再写又被拦（新任务重新过门）', asked.length === 1 && r && r.isError === true, JSON.stringify({ asked: asked.length, r: r && r.summary }))
 
   /* 4. 选「先做调研」/ 取消 */
+  reset()
   asked = []
   reply = ['先做调研（推荐）']
   r = await call({ turnId: 't3' })
   yes('④ 选「先做调研」→ isError 指路 knowledge_brief', r && r.isError === true && r.content.includes('knowledge_brief'), r && r.content)
+  reset()
+  asked = []
   reply = null
   r = await call({ turnId: 't4' })
   yes('④ 取消（null）→ 不放行、回 isError', r && r.isError === true && r.content.includes('取消'), r && r.content)
 
   /* 5. 简报已通过 → 直接放行 */
+  reset()
   asked = []
   reply = ['本次豁免']
   M.noteBriefValidated('s1', 't5', { tier: 1, query: 'q', generatedAt: 1, reuse: [], rejected: ['x'], selfBuild: '', outOfScope: ['x'], acceptance: ['x'], gaps: [], terms: [], citations: [], pendingReview: [] })
@@ -161,17 +182,18 @@ async function main() {
   yes('⑤ 简报通过后直接放行（不问）', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
 
   /* 6. 子轮 / 定时任务 / off 档 */
+  reset()
   asked = []
   r = await call({ turnId: 't6', depth: 1 })
   yes('⑥ depth > 0 不拦', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
   r = await call({ turnId: 't7', interactive: false })
   yes('⑥ interactive: false（定时任务）不拦', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
-  setConfig({ antiHandroll: { level: 'off' } })
+  setConfig({ antiHandroll: { level: 'off', approval: 'manual' } })
   M.reloadConfigFromDisk()
   asked = []
   r = await call({ turnId: 't8' })
   yes('⑥ off 档不拦', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
-  setConfig({ antiHandroll: { level: 'standard' } })
+  setConfig({ antiHandroll: { level: 'standard', approval: 'manual' } })
   M.reloadConfigFromDisk()
 
   /* 7. 登记点核对：loopTools 的写前拦截表只有两个文件编辑工具 */

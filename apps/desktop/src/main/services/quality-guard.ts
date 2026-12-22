@@ -5,7 +5,8 @@
  * 为什么单独一个文件：这些判定被 `agent-loop.ts`（loopTools）、`tools.ts`（board_move /
  * knowledge_brief）、`board-advance.ts`、`req-proposal.ts`、`subagent-run.ts` 五处共用，
  * 且判据要直接调纯函数。状态放进程内 `Map<sessionId, GuardState>`（不落盘、不加边车字段），
- * 按 `turnId` 切轮：`state.turnId !== turnId` 就清掉轮内字段，只留会话级的 `commitApproved`。
+ * 按**任务批次**（`taskId`）切状态：同一任务跨轮共享，只有 `taskId` 变了才清掉任务内字段，
+ * 会话级的 `commitApproved` 不随任务清（见 `stateOf` 与 `startNewTask`）。
  *
  * 档位：`config.json` 顶层 `antiHandroll.level`，缺省 / 非法 / 读配置失败一律 `standard`
  * （关掉护栏是显式动作，不能因为读配置失败悄悄关掉，同 `knowledgeEnabled()` 的口径）。
@@ -16,8 +17,9 @@ import type { AskQuestion } from '../../shared/chat-protocol'
 import type { GateOpts } from '../../shared/board-gates'
 import { DEFAULT_UI_BASELINE_DIRS, type ResearchBrief } from '../../shared/research-brief'
 import type { Message } from '../providers/types'
-import { getConfig } from './config'
+import { getConfig, type ApprovalMode, type ModelTrustLevel } from './config'
 import { saveBrief } from './brief-store'
+import { briefIntensityOf, type BriefIntensity } from './brief-validate'
 
 export type GuardLevel = 'off' | 'standard' | 'strict'
 
@@ -40,54 +42,306 @@ export function gateOpts(): GateOpts {
   return { requireAcceptance: readGuardLevel() !== 'off' }
 }
 
+const APPROVAL_MODES: readonly ApprovalMode[] = ['manual', 'assisted', 'auto', 'off']
+
+/**
+ * 审批方式（#130，`antiHandroll.approval`）。缺失 / 非法 / 读失败**一律回落 `assisted`**。
+ *
+ * ⚠️ 默认**不得是 `off`**：关掉审批是显式动作，不能因为配置读不出来 / 拼写错误就悄悄把所有调研门放开
+ * （与 `readGuardLevel` 默认 `standard` 同一口径）。合法值里的 `off` 是真的关（用户显式选的）。
+ */
+export function readApprovalMode(): ApprovalMode {
+  try {
+    const raw = getConfig().antiHandroll
+    if (raw && typeof raw === 'object') {
+      const v = (raw as { approval?: unknown }).approval
+      if (typeof v === 'string' && (APPROVAL_MODES as readonly string[]).includes(v)) return v as ApprovalMode
+    }
+  } catch {
+    /* 读配置失败按默认（assisted）——不能因为配置读不出来就放开调研门 */
+  }
+  return 'assisted'
+}
+
+/**
+ * 模型强度信任档（#130，`antiHandroll.modelTrust`，键 `providerId:modelId`）。缺失 / 非法 / 读失败回落 `mid`。
+ * 越弱扣信任分越多（high 0 / mid -15 / low -30），见 `scoreTrust`。
+ */
+export function readModelTrust(providerId: string, modelId: string): ModelTrustLevel {
+  const pid = typeof providerId === 'string' ? providerId.trim() : ''
+  const mid = typeof modelId === 'string' ? modelId.trim() : ''
+  const key = pid && mid ? `${pid}:${mid}` : ''
+  try {
+    const raw = getConfig().antiHandroll
+    if (raw && typeof raw === 'object' && key) {
+      const table = (raw as { modelTrust?: unknown }).modelTrust
+      if (table && typeof table === 'object') {
+        const v = (table as Record<string, unknown>)[key]
+        if (v === 'high' || v === 'mid' || v === 'low') return v
+      }
+    }
+  } catch {
+    /* 读配置失败按默认（mid） */
+  }
+  return 'mid'
+}
+
+/** 灰区评审模型引用 `providerId:modelId`（#130，可选）。没配 / 空串 / 读失败 → undefined。 */
+export function readGatekeeperModel(): string | undefined {
+  try {
+    const raw = getConfig().antiHandroll
+    if (raw && typeof raw === 'object') {
+      const v = (raw as { gatekeeperModel?: unknown }).gatekeeperModel
+      if (typeof v === 'string' && v.trim()) return v.trim()
+    }
+  } catch {
+    /* 读配置失败按未配置 */
+  }
+  return undefined
+}
+
 // ── 按轮状态 ─────────────────────────────────────────────────────────────────
 
 interface GuardState {
+  /** 最近一次进来的回合（只用于遥测/调试；状态是否清空看 `taskId`，不看它）。 */
   turnId: string
-  /** 本轮 `knowledge_brief` 通过了校验。 */
+  /** 任务批次 id：同一任务内多轮共享；变了才清任务内字段。 */
+  taskId: string
+  /** 本任务 `knowledge_brief` 通过了校验。 */
   briefValidated: boolean
   /** 通过校验的那份简报（写前拦截查 compare / 未确认新增项用）。 */
   brief?: ResearchBrief
-  /** 本轮用户豁免。 */
+  /** 本任务用户豁免。 */
   exempt: boolean
-  /** 本轮调过 `ask_user` 且用户已答。 */
+  /** 本任务调过 `ask_user` 且用户已答。 */
   asked: boolean
-  /** 本轮已经放过一次写（后续写不再重复问）。 */
+  /** 本任务已经放过一次写（后续写不再重复问）。 */
   firstWriteDone: boolean
-  /** 会话级：用户已确认提交（不随轮清）。 */
+  /** 会话级：用户已确认提交（不随任务清）。 */
   commitApproved: boolean
-  /** 本轮用户确认过的「基线没有」新增项。 */
+  /** 本任务用户确认过的「基线没有」新增项。 */
   newItemsConfirmed: string[]
+  /** 最近一次写门算出的信任分（#130，仅供遥测/调试，不参与放行判定）。 */
+  trustScore?: number
+  /** 最近一次写门的信任分结论（#130）。 */
+  decision?: 'pass' | 'research' | 'ask'
 }
 
 const states = new Map<string, GuardState>()
 
-function stateOf(sessionId: string, turnId: string): GuardState {
+/**
+ * 任务批次 id 的解析器注入点（#131 缺陷 B：桶键必须全卡一个口径）。
+ *
+ * 为什么用注入：认领卡 id 在 `board-store`（`claimedCardIdForSession`），直接把板库拖进本文件会把
+ * `chat-store → quality-guard → board-store → chat-store` 连成环。而如果各处调用点各自记得传
+ * `taskId`，漏一处就出现「`knowledge_brief` 记在 `sess:<id>` 桶、写门查 `<cardId>` 桶」——
+ * 简报刚说「已通过校验」，紧接着写门又弹确认卡。所以来源只注入一次、由 `resolveTaskId` 统一解析。
+ */
+let taskIdResolver: ((sessionId: string) => string | undefined) | null = null
+
+/** 注入任务批次 id 的来源（`tools.ts` 模块初始化时注入 `board-store` 的 `claimedCardIdForSession`）。 */
+export function setGuardTaskIdResolver(fn: (sessionId: string) => string | undefined): void {
+  taskIdResolver = fn
+}
+
+/**
+ * 解析任务批次 id：调用方显式给的 `taskId`（写门传的认领卡 id）→ 否则问注入的解析器
+ * （`claimedCardIdForSession`）→ 再否则 `sess:<sessionId>`（未认领任何卡 / 判据单独加载本模块时：
+ * 一个会话一个任务，跨轮不重置）。**所有读写状态的函数都经 `stateOf` 走这里**，不许绕过。
+ */
+function resolveTaskId(sessionId: string, taskId?: string): string {
+  const t = typeof taskId === 'string' ? taskId.trim() : ''
+  if (t) return t
+  const injected = taskIdResolver ? taskIdResolver(sessionId) : undefined
+  const r = typeof injected === 'string' ? injected.trim() : ''
+  return r || `sess:${sessionId}`
+}
+
+/**
+ * 返工次数（#130 第三个信任分信号）的来源注入点。
+ *
+ * 与 `taskIdResolver` 同样用注入而非直接 import：返工要从看板卡的验收失败 / 回滚记录现算，那在
+ * `board-store`；直接把板库拖进来会成环（`chat-store → quality-guard → board-store → chat-store`）。
+ * `tools.ts` 模块初始化时注入「按 cardId 现算 rollback + fail 数」的实现。取不到一律按 0。
+ */
+let reworkResolver: ((sessionId: string) => number) | null = null
+
+/** 注入返工次数来源（`tools.ts` 模块初始化时注入；判据可注入桩）。 */
+export function setGuardReworkResolver(fn: (sessionId: string) => number): void {
+  reworkResolver = fn
+}
+
+/**
+ * 解析本会话当前任务的返工次数（0 起）。返工信号本批（#130 B）先接占位 0，C 批由注入的解析器现算。
+ * 异常 / 非数 / 负数一律按 0（宁可放过，不能因为算返工失败反而把用户拦死）。
+ */
+export function guardReworkCount(sessionId: string): number {
+  try {
+    const n = reworkResolver ? reworkResolver(sessionId) : 0
+    return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+  } catch {
+    return 0
+  }
+}
+
+/** 信任分判定的输入信号（#130 三信号 + 审批方式）。纯函数 `scoreTrust` 的入参。 */
+export interface TrustSignals {
+  /** 目标路径（相对 workspaceRoot 的 POSIX 路径）。通常 1 个（单次写一个文件）。 */
+  relPaths: string[]
+  /** 是否可能新增依赖（写 package.json / lock）。 */
+  touchesDependency?: boolean
+  /** 单次改动是否偏大（内容多）。 */
+  bigChange?: boolean
+  /** 模型强度信任档。 */
+  modelTrust: ModelTrustLevel
+  /** 返工次数（本会话当前任务，0 起）。 */
+  reworkCount: number
+  /** 审批方式（assisted / auto 影响阈值；manual / off 不走到本函数）。缺省 assisted。 */
+  approval?: ApprovalMode
+}
+
+export interface TrustResult {
+  /** 信任分（0–100）。 */
+  score: number
+  /** 三态结论：直接放行 / 要求调研 / 找人确认。 */
+  decision: 'pass' | 'research' | 'ask'
+  /** 调研强度（写门与回填侧同一映射的来源）。 */
+  intensity: BriefIntensity
+  /** 扣分 / 升级的原因（遥测与回执用）。 */
+  reasons: string[]
+  /** 是否命中硬红线（核心目录 + 弱模型 / 返工 → 直 ask）。 */
+  hardRedline: boolean
+}
+
+/** 信任分阈值（assisted）：≥PASS 放行；RESEARCH≤score<PASS 调研；<RESEARCH 找人。 */
+const TRUST_PASS = 70
+const TRUST_RESEARCH = 40
+/** 调研三态里的 full/light 分界（research 段的中段，与方案 §4.6 的强度一致）。 */
+const TRUST_LIGHT = 55
+
+/**
+ * 信任分判定（#130 B）：起始 100，按**问题大小 / 模型强度 / 返工**三项扣分，得三态结论。
+ *
+ * 纯函数，不读配置、不碰 fs——所有信号由调用方给（写门从目标路径 + 模型 + 返工解析器取；
+ * `knowledge_brief` 回填侧从简报引用 + 会话模型 + 返工解析器取）。阈值口径见批次说明：
+ *  - 问题大小：核心目录(shared/main/providers) -30、界面基线 -15、可能加依赖 -25、改动大 -20 / 1-3 文件 -10；
+ *  - 模型强度：high 0 / mid -15 / low -30；
+ *  - 返工：每项 -10，封顶 -30（3 项）。
+ *  - 硬红线：**核心目录 + 弱模型（low）** 或 **核心目录 + 返工** → 直接 ask。
+ *  - `assisted`（默认）：pass≥70 / research 40–70（light 55–70、full 40–55）/ ask<40，且**界面路径否决 pass**
+ *    （最低 research，强度至少 full，保住 #131 的 compare）；`auto`：除硬红线外几乎全 pass（界面路径仍留 research+full 保 compare）。
+ */
+export function scoreTrust(sig: TrustSignals): TrustResult {
+  const reasons: string[] = []
+  let score = 100
+  const paths = Array.isArray(sig.relPaths) ? sig.relPaths.filter((p) => typeof p === 'string' && p.trim()) : []
+  const core = paths.some(touchesCorePath)
+  const ui = paths.some((p) => isBaselinePath(p))
+  const dep = sig.touchesDependency === true || paths.some(touchesDependencyPath)
+
+  if (core) {
+    score -= 30
+    reasons.push('改核心目录(shared/main/providers) -30')
+  }
+  if (ui) {
+    score -= 15
+    reasons.push('改界面基线 -15')
+  }
+  if (dep) {
+    score -= 25
+    reasons.push('可能新增依赖 -25')
+  }
+  if (sig.bigChange === true || paths.length >= 4) {
+    score -= 20
+    reasons.push('单次改动大 -20')
+  } else if (paths.length >= 1) {
+    score -= 10
+    reasons.push('小改(1-3 文件) -10')
+  }
+  if (sig.modelTrust === 'low') {
+    score -= 30
+    reasons.push('弱模型(low) -30')
+  } else if (sig.modelTrust === 'mid') {
+    score -= 15
+    reasons.push('中等模型(mid) -15')
+  }
+  const rework = Math.max(0, Math.min(3, Math.floor(sig.reworkCount || 0)))
+  if (rework > 0) {
+    score -= rework * 10
+    reasons.push(`返工 ${rework} 项 -${rework * 10}`)
+  }
+  score = Math.max(0, Math.min(100, score))
+
+  const weak = sig.modelTrust === 'low'
+  const hardRedline = core && (weak || rework > 0)
+  const approval = sig.approval ?? 'assisted'
+
+  let decision: TrustResult['decision']
+  let intensity: BriefIntensity
+  if (approval === 'auto') {
+    /* 自动：除硬红线外几乎全放（阈值抬到几乎全 pass）。 */
+    decision = hardRedline ? 'ask' : 'pass'
+    intensity = hardRedline ? 'full' : 'none'
+  } else if (score >= TRUST_PASS) {
+    decision = 'pass'
+    intensity = 'none'
+  } else if (score >= TRUST_RESEARCH) {
+    decision = 'research'
+    intensity = score >= TRUST_LIGHT ? 'light' : 'full'
+  } else {
+    decision = 'ask'
+    intensity = 'full'
+  }
+
+  if (hardRedline) {
+    decision = 'ask'
+    intensity = 'full'
+    reasons.push('硬红线：核心目录 + 弱模型/返工 → 直接找人')
+  }
+  /* 界面路径否决 pass：#131 拍板「改界面路径即升 full」，最低 research 且强度至少 full（保 compare）。 */
+  if (ui && decision === 'pass') {
+    decision = 'research'
+    intensity = 'full'
+    reasons.push('界面路径否决 pass → 最低 research（full 保 compare）')
+  } else if (ui && intensity !== 'full') {
+    intensity = 'full'
+  }
+
+  return { score, decision, intensity, reasons, hardRedline }
+}
+
+function freshTaskFields(): Pick<
+  GuardState,
+  'briefValidated' | 'brief' | 'exempt' | 'asked' | 'firstWriteDone' | 'newItemsConfirmed'
+> {
+  return { briefValidated: false, brief: undefined, exempt: false, asked: false, firstWriteDone: false, newItemsConfirmed: [] }
+}
+
+function stateOf(sessionId: string, turnId: string, taskId?: string): GuardState {
+  const tid = resolveTaskId(sessionId, taskId)
   let st = states.get(sessionId)
   if (!st) {
-    st = {
-      turnId,
-      briefValidated: false,
-      exempt: false,
-      asked: false,
-      firstWriteDone: false,
-      commitApproved: false,
-      newItemsConfirmed: []
-    }
+    st = { turnId, taskId: tid, ...freshTaskFields(), commitApproved: false }
     states.set(sessionId, st)
     return st
   }
-  if (st.turnId !== turnId) {
-    /* 换轮：清掉轮内字段，保留会话级的 commitApproved（「确认后本会话放行」）。 */
-    st.turnId = turnId
-    st.briefValidated = false
-    st.brief = undefined
-    st.exempt = false
-    st.asked = false
-    st.firstWriteDone = false
-    st.newItemsConfirmed = []
+  /* 只有换 taskId（新任务）才清任务内字段；换 turnId 但同任务不清（跨轮放行）。commitApproved 会话级，从不清。 */
+  if (st.taskId !== tid) {
+    st.taskId = tid
+    Object.assign(st, freshTaskFields())
   }
+  st.turnId = turnId
   return st
+}
+
+/**
+ * 「用户显式开新任务」的打断入口（预留，未接线）：清掉本会话当前任务内的放行状态，下一轮写会重新过门。
+ * `commitApproved` 保留（会话级）。看板认领卡切换 / 用户明确说「这是新任务」时调它即可。
+ */
+export function startNewTask(sessionId: string): void {
+  const st = states.get(sessionId)
+  if (!st) return
+  Object.assign(st, freshTaskFields())
 }
 
 /** 删会话时清状态（与 `clearProvenance` 同一处调）。 */
@@ -198,6 +452,33 @@ export function isBaselinePath(relPath: string): boolean {
   return false
 }
 
+/** 核心目录（#130 问题大小信号）：命中即 -30。`providers` 在 `main/` 下，单列保留语义清晰。 */
+const CORE_SEGMENTS = new Set(['shared', 'main', 'providers'])
+
+/** 相对路径是否落在核心目录（`shared/` / `main/` / `providers/`），按路径段匹配。 */
+export function touchesCorePath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
+  if (!norm) return false
+  return norm.split('/').some((seg) => CORE_SEGMENTS.has(seg))
+}
+
+/** 依赖清单文件名（#130 问题大小信号）：改这些 = 可能加依赖 -25。 */
+const DEPENDENCY_FILES = new Set([
+  'package.json',
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'npm-shrinkwrap.json',
+  'pnpm-workspace.yaml'
+])
+
+/** 相对路径是否指向依赖清单（可能新增依赖）。 */
+export function touchesDependencyPath(relPath: string): boolean {
+  const norm = relPath.replace(/\\/g, '/')
+  const base = norm.split('/').pop() ?? ''
+  return DEPENDENCY_FILES.has(base)
+}
+
 /** 把工具入参里的 `path` 解析成绝对路径；没有 path 返回 null。 */
 function targetAbsPath(args: unknown, baseDir: string | null): string | null {
   const p = args && typeof args === 'object' ? (args as { path?: unknown }).path : undefined
@@ -231,6 +512,8 @@ export interface GuardOutcome {
 export interface WriteGateInput {
   sessionId: string
   turnId: string
+  /** 任务批次 id（可选）：看板认领卡 id 等；不传则「本会话同一任务」。见 `resolveTaskId`。 */
+  taskId?: string
   toolName: string
   args: unknown
   workspaceRoot: string | null
@@ -239,6 +522,10 @@ export interface WriteGateInput {
   depth?: number
   /** 是否交互式（`false` = 定时任务等无人值守，不拦：没有用户在场出确认卡）。 */
   interactive?: boolean
+  /** 当前模型 provider id（#130 信任分的「模型强度」信号；缺省 → modelTrust 回落 mid）。 */
+  providerId?: string
+  /** 当前模型 id（同上，与 providerId 组合查 `antiHandroll.modelTrust`）。 */
+  modelId?: string
   ask: GuardAsk
 }
 
@@ -273,8 +560,10 @@ export async function checkWriteGate(input: WriteGateInput): Promise<GuardOutcom
   if ((input.depth ?? 0) > 0 || input.interactive === false) return null
   const level = readGuardLevel()
   if (level === 'off') return null
-  const st = stateOf(sessionId, turnId)
-  if (st.firstWriteDone) return null
+  const approval = readApprovalMode()
+  /* approval=off：不拦调研门（别的门按 level 照旧）。 */
+  if (approval === 'off') return null
+  const st = stateOf(sessionId, turnId, input.taskId)
   const ev = (kind: GuardEventKind, detail?: string): void =>
     recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
 
@@ -282,72 +571,16 @@ export async function checkWriteGate(input: WriteGateInput): Promise<GuardOutcom
   const rel = abs ? relForBaseline(abs, input.workspaceRoot) : ''
   const ui = rel ? isBaselinePath(rel) : false
 
+  /* assisted / auto：信任分驱动（不沿用「本轮第一次后一律放行」）。 */
+  if (approval !== 'manual') return runAssistedWriteGate(input, st, ev, rel, ui)
+
+  /* ── manual：现状沿用（本轮已放过写 → 直接放行）。 ── */
+  if (st.firstWriteDone) return null
+
   /* 简报已通过校验：放行前先过基线对照（改界面路径时）。 */
   if (st.briefValidated && st.brief) {
-    if (ui) {
-      const gap = baselineGapOf(st.brief)
-      if (gap && gap.kind === 'missing') {
-        ev('baseline-block', `缺 compare：${rel}`)
-        const answers = await input.ask([
-          {
-            question: `这次要改界面路径（${rel}），但本轮简报缺基线对照（compare：baseline / current / add）。怎么处理？`,
-            options: [{ label: '先补简报（推荐）' }, { label: '本次豁免' }],
-            multi: false,
-            required: true
-          }
-        ])
-        if (answers === null) return deny('用户取消了本次写入（没有豁免）。请先用 knowledge_brief 补基线对照并通过校验再写。', '用户取消')
-        const a = (answers[0] ?? '').trim()
-        if (a.includes('豁免')) {
-          st.exempt = true
-          ev('gate-exempt', `${toolName}：缺基线对照`)
-          return deny(EXEMPT_NOTE, '用户已豁免本轮')
-        }
-        return deny(
-          '缺基线对照：改界面任务（renderer/ / mobile/）的简报必须带 compare（baseline 带引用、current 现状、add 要加什么）。请重新调用 knowledge_brief 回填 compare 并通过校验后再写。',
-          '缺基线对照'
-        )
-      }
-      if (gap && gap.kind === 'unconfirmed') {
-        ev('baseline-block', `未确认新增项：${gap.items.join('、')}`)
-        const answers = await input.ask(
-          gap.items.map((text) => ({
-            question: `「${text}」是基线里没有的新增项，确认要加吗？`,
-            options: [{ label: '确认要加' }, { label: '不加了' }],
-            multi: false,
-            required: true
-          }))
-        )
-        if (answers === null) return deny('用户取消了本次写入（没有确认新增项）。', '用户取消')
-        const confirmed: string[] = []
-        const rejected: string[] = []
-        gap.items.forEach((text, i) => {
-          const a = (answers[i] ?? '').trim()
-          if (a.includes('确认')) confirmed.push(text)
-          else rejected.push(text)
-        })
-        if (rejected.length) {
-          return deny(
-            `用户没有确认这些新增项：${rejected.join('、')}。请把它们从 compare.add 里去掉（或改成基线里已有的做法），重新提交简报（knowledge_brief 回填 compare）并通过校验后再写。`,
-            '新增项未获确认'
-          )
-        }
-        st.newItemsConfirmed.push(...confirmed)
-        ev('baseline-confirm', confirmed.join('、'))
-        /* 确认结果写回简报文件（简报是落盘的，state 只做本轮放行）。 */
-        const brief = st.brief
-        if (brief.compare) {
-          for (const item of brief.compare.add) {
-            if (item.inBaseline === false && confirmed.includes(String(item.text ?? '').trim())) item.confirmed = true
-          }
-          try {
-            saveBrief(sessionId, brief)
-          } catch {
-            /* 写盘失败不影响本轮放行 */
-          }
-        }
-      }
-    }
+    const blocked = await checkBaselineForBrief(input, st, rel, ui, briefIntensityOf(st.brief.tier, ui), ev)
+    if (blocked) return blocked
     st.firstWriteDone = true
     ev('gate-pass', toolName)
     return null
@@ -382,6 +615,209 @@ export async function checkWriteGate(input: WriteGateInput): Promise<GuardOutcom
     '用户选择先做调研：请先调 `knowledge_brief` 出上下文简报，按提示回填字段（rejected / selfBuild / outOfScope / acceptance / terms / compare…），校验通过后再写文件。',
     '需先做上下文简报'
   )
+}
+
+/** 单次写入内容的「改动大」阈值（#130 问题大小信号；单文件写按内容字符 / 行数估算）。 */
+const BIG_WRITE_CHARS = 8000
+const BIG_WRITE_LINES = 200
+
+/** 单次写类调用（`write_file` / `edit_file`）的内容是否偏大。 */
+function isBigWrite(args: unknown): boolean {
+  if (!args || typeof args !== 'object') return false
+  const a = args as Record<string, unknown>
+  let text = ''
+  if (typeof a.content === 'string') text = a.content
+  else if (typeof a.new_string === 'string') text = a.new_string
+  else if (Array.isArray(a.edits)) {
+    text = a.edits
+      .map((e) => (e && typeof e === 'object' ? String((e as { new_string?: unknown }).new_string ?? '') : ''))
+      .join('\n')
+  }
+  if (!text) return false
+  if (text.length >= BIG_WRITE_CHARS) return true
+  let lines = 1
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lines++
+  return lines >= BIG_WRITE_LINES
+}
+
+/**
+ * 简报已通过后的「基线对照」（改界面路径时）：`full` 强度 + 界面路径才查 `compare`。
+ * 返回非 null = 被拦（缺 compare / 新增项未确认）；`null` = 通过。manual 与 assisted 共用同一份。
+ */
+async function checkBaselineForBrief(
+  input: WriteGateInput,
+  st: GuardState,
+  rel: string,
+  ui: boolean,
+  intensity: BriefIntensity,
+  ev: (kind: GuardEventKind, detail?: string) => void
+): Promise<GuardOutcome | null> {
+  const { sessionId, toolName } = input
+  const brief = st.brief
+  if (!brief) return null
+  if (!(intensity === 'full' && ui)) return null
+  const gap = baselineGapOf(brief)
+  if (gap && gap.kind === 'missing') {
+    ev('baseline-block', `缺 compare：${rel}`)
+    const answers = await input.ask([
+      {
+        question: `这次要改界面路径（${rel}），但本轮简报缺基线对照（compare：baseline / current / add）。怎么处理？`,
+        options: [{ label: '先补简报（推荐）' }, { label: '本次豁免' }],
+        multi: false,
+        required: true
+      }
+    ])
+    if (answers === null) return deny('用户取消了本次写入（没有豁免）。请先用 knowledge_brief 补基线对照并通过校验再写。', '用户取消')
+    const a = (answers[0] ?? '').trim()
+    if (a.includes('豁免')) {
+      st.exempt = true
+      ev('gate-exempt', `${toolName}：缺基线对照`)
+      return deny(EXEMPT_NOTE, '用户已豁免本轮')
+    }
+    return deny(
+      '缺基线对照：改界面任务（renderer/ / mobile/）的简报必须带 compare（baseline 带引用、current 现状、add 要加什么）。请重新调用 knowledge_brief 回填 compare 并通过校验后再写。',
+      '缺基线对照'
+    )
+  }
+  if (gap && gap.kind === 'unconfirmed') {
+    ev('baseline-block', `未确认新增项：${gap.items.join('、')}`)
+    const answers = await input.ask(
+      gap.items.map((text) => ({
+        question: `「${text}」是基线里没有的新增项，确认要加吗？`,
+        options: [{ label: '确认要加' }, { label: '不加了' }],
+        multi: false,
+        required: true
+      }))
+    )
+    if (answers === null) return deny('用户取消了本次写入（没有确认新增项）。', '用户取消')
+    const confirmed: string[] = []
+    const rejected: string[] = []
+    gap.items.forEach((text, i) => {
+      const a = (answers[i] ?? '').trim()
+      if (a.includes('确认')) confirmed.push(text)
+      else rejected.push(text)
+    })
+    if (rejected.length) {
+      return deny(
+        `用户没有确认这些新增项：${rejected.join('、')}。请把它们从 compare.add 里去掉（或改成基线里已有的做法），重新提交简报（knowledge_brief 回填 compare）并通过校验后再写。`,
+        '新增项未获确认'
+      )
+    }
+    st.newItemsConfirmed.push(...confirmed)
+    ev('baseline-confirm', confirmed.join('、'))
+    /* 确认结果写回简报文件（简报是落盘的，state 只做本轮放行）。 */
+    if (brief.compare) {
+      for (const item of brief.compare.add) {
+        if (item.inBaseline === false && confirmed.includes(String(item.text ?? '').trim())) item.confirmed = true
+      }
+      try {
+        saveBrief(sessionId, brief)
+      } catch {
+        /* 写盘失败不影响本轮放行 */
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * assisted / auto 档的写门（#130 B/C）：按 `scoreTrust` 三态分叉。
+ *  - `pass`：静默放行；
+ *  - `research`：要求先出简报（强度按分数，界面路径保底 full）；
+ *  - `ask`：出确认卡找人（含硬红线）。
+ * 关键：`firstWriteDone` **只对非硬信号**短路——核心目录 / 新依赖每次写都单独判，防「先小改后动核心」溜过。
+ */
+async function runAssistedWriteGate(
+  input: WriteGateInput,
+  st: GuardState,
+  ev: (kind: GuardEventKind, detail?: string) => void,
+  rel: string,
+  ui: boolean
+): Promise<GuardOutcome | null> {
+  const { sessionId, toolName } = input
+  const core = rel ? touchesCorePath(rel) : false
+  const dep = rel ? touchesDependencyPath(rel) : false
+  const trust = scoreTrust({
+    relPaths: rel ? [rel] : [],
+    touchesDependency: dep,
+    bigChange: isBigWrite(input.args),
+    modelTrust: readModelTrust(input.providerId ?? '', input.modelId ?? ''),
+    reworkCount: guardReworkCount(sessionId),
+    approval: readApprovalMode()
+  })
+  st.trustScore = trust.score
+  st.decision = trust.decision
+  const hardSignal = core || dep
+  if (st.firstWriteDone && !hardSignal) return null
+
+  /*
+   * 已豁免本轮（确认卡里选了「本次豁免」）：硬信号也放行。
+   * **必须排在 ask 分支之前**：否则选完豁免重试时 `trust.decision === 'ask'` 先命中，
+   * 又弹同一张卡，豁免在 ask 路径（含硬红线）永远没有出口。
+   */
+  if (st.exempt) {
+    st.firstWriteDone = true
+    ev('gate-pass', `${toolName}：豁免`)
+    return null
+  }
+
+  /* ask（含硬红线）：出确认卡找人，即便简报已通过也要人拍板。 */
+  if (trust.decision === 'ask') return askTrustCard(input, st, rel, trust, ev)
+
+  /* 简报已通过 → 过基线对照后放行。 */
+  if (st.briefValidated && st.brief) {
+    const blocked = await checkBaselineForBrief(input, st, rel, ui, trust.intensity, ev)
+    if (blocked) return blocked
+    st.firstWriteDone = true
+    ev('gate-pass', `${toolName}：简报已通过(${trust.decision})`)
+    return null
+  }
+  if (trust.decision === 'pass') {
+    st.firstWriteDone = true
+    ev('gate-pass', `${toolName}：信任分放行 ${trust.score}`)
+    return null
+  }
+  /* research：要求先出简报（不出卡）。 */
+  ev('gate-block', `${toolName} → ${rel || '（无 path）'} 需调研(${trust.intensity})`)
+  const intensityHint =
+    trust.intensity === 'light'
+      ? 'light：至少 rejected + acceptance'
+      : trust.intensity === 'full'
+        ? 'full：全套（含改界面 compare）'
+        : 'none：只需 query'
+  return deny(
+    `这次改动按信任分需要先做调研（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
+      `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再写文件。`,
+    '需先做上下文简报'
+  )
+}
+
+/** assisted/auto 档「信任分扣到 ask / 硬红线」的确认卡（先做调研 / 本次豁免）。 */
+async function askTrustCard(
+  input: WriteGateInput,
+  st: GuardState,
+  rel: string,
+  trust: TrustResult,
+  ev: (kind: GuardEventKind, detail?: string) => void
+): Promise<GuardOutcome | null> {
+  const { toolName } = input
+  ev('gate-block', `${toolName} → ${rel || '（无 path）'} 信任分 ${trust.score} 需人工确认`)
+  const answers = await input.ask([
+    {
+      question: `这次改动按信任分判定需要人工确认（${trust.reasons.join('；')}；分数 ${trust.score}）。怎么处理？`,
+      options: [{ label: '先做调研（推荐）' }, { label: '本次豁免' }],
+      multi: false,
+      required: true
+    }
+  ])
+  if (answers === null) return deny('用户取消了本次写入（没有豁免）。请先调 knowledge_brief 出简报并通过校验再写。', '用户取消')
+  const a = (answers[0] ?? '').trim()
+  if (a.includes('豁免')) {
+    st.exempt = true
+    ev('gate-exempt', toolName)
+    return deny(EXEMPT_NOTE, '用户已豁免本轮')
+  }
+  return deny('用户选择先做调研：请先调 knowledge_brief 出上下文简报，校验通过后再写文件。', '需先做上下文简报')
 }
 
 // ── 人工审批门（提交门） ─────────────────────────────────────────────────────

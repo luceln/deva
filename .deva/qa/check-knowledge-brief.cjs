@@ -12,10 +12,26 @@
  *   5. `items.json` 命中的条目进 `reuse`（ref 用来源指针或 `knowledge:<id>`）且 `hitIds` 返回；
  *      `buildBrief` 自身不写 `usage.hits`（调用方结束后合并写一次）；
  *   6. `saveBrief` 按会话落盘、会话 id 做文件名安全化（`../` 不越出目录）；空会话 id 返回 null。
+ *   7. **#131 分级回填**：`briefIntensityOf` 分档→强度映射（改界面→恒 full（档 0 撞界面路径也升）、档 2→full、
+ *      档 0→none、其余→light）；`validateBrief` 按强度分级校验（none 只校验 query、light 只要求
+ *      rejected+acceptance、full 全套；`uiTask` 为真时不管传什么都升 full）；强度缺失回落 full；
+ *      `trivial:true` 的空壳简报走 none 能过门（修掉「空壳 reuse 为空反而过不了」的死路）；
+ *      `selfBuild` 非空 / `terms` 含 `coined:true` 的 `ask_user` 前置与强度无关，始终检查。
+ *   8. **#131 生产形状**（`production-wiring` 场景，走 `executeTool('knowledge_brief')` + `checkWriteGate`）：
+ *      - 缺陷 A：trivial 首次返回档 0 简报并提示「带同 query 再调一次」；第二次同 query 走 none 校验通过；
+ *        通过后写非界面路径放行；写 renderer 路径 → 出「缺基线对照」确认卡（改界面路径即升 full 要 compare）；
+ *      - 缺陷 B：会话认领了看板卡（`claimedCardIdForSession` = cardA）时 `knowledge_brief` 通过 → 写门直接放行
+ *        （`noteBriefValidated` / `wasAsked` 与写门落同一个 `taskId` 桶，不再「简报刚通过写门又拦」）；
+ *        light 简报写 renderer 路径 → 升 full 要 compare；写非界面路径 → 按 light 免 compare 放行。
  *
- * 反向注入（`--break=`，esbuild onLoad 改 research-brief.ts）：
+ * 反向注入（`--break=`，esbuild onLoad 改 research-brief.ts / brief-validate.ts）：
  *   - `no-network-gate`：档 2 不看 `networkApproved` 直接跑网络 → `tier2-seed` 场景红（没有确认种子）；
- *   - `no-declined-text`：取消过联网也写「待用户同意联网」→ `tier2-declined` 场景红。
+ *   - `no-declined-text`：取消过联网也写「待用户同意联网」→ `tier2-declined` 场景红；
+ *   - `force-full`：`briefIntensityOf` 恒返回 full（等于不分级）→ `intensity-tiers` 场景红（trivial 又过不了门）；
+ *   - `none-skips-query`：none 档连 query 都不校验 → `intensity-tiers` 场景红（空 query 的 trivial 也放行）；
+ *   - `ui-not-full`：`validateBrief` 里 `uiTask` 不再升 full → `intensity-tiers` 的 T13/T13b 红；
+ *   - `no-taskid-resolver`：`quality-guard` 的 `resolveTaskId` 不认注入的解析器（只认显式 taskId / 回落 sess:）
+ *     → `production-wiring` 的 P7/P8 红（有认领卡时简报记在 sess 桶、写门查 cardA 桶又拦）。
  *
  * 用法：`node .deva/qa/check-knowledge-brief.cjs [--break=<name>]`（退出码 0 = 全过）
  */
@@ -62,35 +78,97 @@ function plantWorkspace() {
   return root
 }
 
+/** 写一份只有一张卡（cardA）的 board.json，供「有认领卡」的生产形状用。 */
+function plantBoard() {
+  fs.mkdirSync(process.env.DEVA_HOME, { recursive: true })
+  fs.writeFileSync(
+    path.join(process.env.DEVA_HOME, 'board.json'),
+    JSON.stringify(
+      {
+        version: 1,
+        lastSeq: 1,
+        projects: [{ id: 'p1', name: 'QA 项目', root: ws(), createdAt: 1, updatedAt: 1 }],
+        cards: [
+          {
+            id: 'cardA',
+            seq: 1,
+            title: '卡 A',
+            kind: 'req',
+            column: 'clarify',
+            draft: false,
+            projectId: 'p1',
+            createdAt: 1,
+            updatedAt: 1,
+            creator: { id: 'user', name: '用户' },
+            claims: []
+          }
+        ]
+      },
+      null,
+      2
+    )
+  )
+}
+
 async function buildBundle() {
   const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
   fs.mkdirSync(BUNDLE_DIR, { recursive: true })
   const entry = path.join(BUNDLE_DIR, `entry-${BREAK || 'base'}.ts`)
+  const J = (p) => JSON.stringify(path.join(SRC_MAIN, p))
   fs.writeFileSync(
     entry,
-    `export * from ${JSON.stringify(path.join(SRC_MAIN, 'research-brief'))}\n` +
-      `export * from ${JSON.stringify(path.join(SRC_MAIN, 'knowledge'))}\n`
+    `export * from ${J('research-brief')}\n` +
+      `export * from ${J('knowledge')}\n` +
+      `export * from ${J('brief-validate')}\n` +
+      /* #131 生产形状（缺陷 A/B）：工具层 + 写门 + 板库的认领查询（`tools.ts` 加载时就注入了 taskId 解析器）。 */
+      `export { executeTool } from ${J('tools')}\n` +
+      `export { checkWriteGate, clearGuard, getValidatedBrief } from ${J('quality-guard')}\n` +
+      `export { claimedCardIdForSession, touchClaim, getCard } from ${J('board-store')}\n` +
+      `export { reloadConfigFromDisk } from ${J('config')}\n`
   )
   const plugins = []
   if (BREAK) {
+    const mustReplace = (src, from, to) => {
+      if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了：${from}`)
+      return src.replace(from, to)
+    }
     plugins.push({
       name: 'break',
       setup(b) {
-        b.onLoad({ filter: /[\\/]research-brief\.ts$/ }, (a) => {
+        /* 只认 main/services 下的生成器：`shared/research-brief.ts` 同名前缀，宽 filter 会误改它并报锚点缺失。 */
+        b.onLoad({ filter: /[\\/]main[\\/]services[\\/]research-brief\.ts$/ }, (a) => {
           let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
-          const must = (from, to) => {
-            if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了（research-brief.ts）：${from}`)
-            src = src.replace(from, to)
-          }
           if (BREAK === 'no-network-gate') {
-            must('    if (input.networkApproved) {', '    if (true) {')
+            src = mustReplace(src, '    if (input.networkApproved) {', '    if (true) {')
           } else if (BREAK === 'no-declined-text') {
-            must(
+            src = mustReplace(
+              src,
               "        input.networkDeclined ? '未做网络调研（用户未同意）' : '未做网络调研（待用户同意联网）'",
               "        '未做网络调研（待用户同意联网）'"
             )
-          } else {
-            throw new Error('未知 QA_BREAK=' + BREAK)
+          }
+          /* 其余 break 改的是 brief-validate.ts / quality-guard.ts，这里原样放行。 */
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
+        })
+        b.onLoad({ filter: /[\\/]main[\\/]services[\\/]brief-validate\.ts$/ }, (a) => {
+          let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
+          if (BREAK === 'none-skips-query') {
+            src = mustReplace(src, "add('query', '字段 query 缺失或为空')", 'void 0')
+          } else if (BREAK === 'force-full') {
+            src = mustReplace(
+              src,
+              "  if (uiTask || tier === 2) return 'full'\n  if (tier === 0) return 'none'\n  return 'light'\n",
+              "  return 'full'\n"
+            )
+          } else if (BREAK === 'ui-not-full') {
+            src = mustReplace(src, "  const intensity: BriefIntensity = opts.uiTask ? 'full' : requested", '  const intensity: BriefIntensity = requested')
+          }
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
+        })
+        b.onLoad({ filter: /[\\/]main[\\/]services[\\/]quality-guard\.ts$/ }, (a) => {
+          let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
+          if (BREAK === 'no-taskid-resolver') {
+            src = mustReplace(src, '  const injected = taskIdResolver ? taskIdResolver(sessionId) : undefined', '  const injected = undefined')
           }
           return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
         })
@@ -220,11 +298,175 @@ async function runScenario(scen) {
     return
   }
 
+  if (scen === 'intensity-tiers') {
+    const root = plantWorkspace()
+
+    /* ① 分档 → 强度映射（§4.6） */
+    eq('T1 档 0（trivial）→ none', B.briefIntensityOf(0, false), 'none')
+    eq('T1b 档 0 但改界面路径 → 升 full（改界面路径即升 full）', B.briefIntensityOf(0, true), 'full')
+    eq('T2 档 1 非界面 → light', B.briefIntensityOf(1, false), 'light')
+    eq('T3 档 1 但改界面 → full', B.briefIntensityOf(1, true), 'full')
+    eq('T4 档 2 → full', B.briefIntensityOf(2, false), 'full')
+
+    /* ② trivial 空壳：走 none 只校验 query → 过门（修掉「空壳 reuse 为空反而过不了」的死路） */
+    const triv = await B.buildBrief({ query: 'widget', root, trivial: true })
+    eq('T5 trivial 空壳：tier 0 且 reuse 为空', [triv.brief.tier, triv.brief.reuse.length], [0, 0])
+    const rNone = B.validateBrief(triv.brief, [], {
+      uiTask: false,
+      askedThisTurn: false,
+      root,
+      intensity: B.briefIntensityOf(triv.brief.tier, false)
+    })
+    yes('T6 trivial 走 none 能过门', rNone.ok === true, JSON.stringify(rNone.issues))
+
+    /* ③ 强度缺失 / 非法 → 回落 full：同一份空壳仍被拦 */
+    const rMissing = B.validateBrief(triv.brief, [], { uiTask: false, askedThisTurn: false, root })
+    yes('T7 强度缺失回落 full：空壳仍被拦', rMissing.ok === false && rMissing.issues.some((i) => i.field === 'reuse'), JSON.stringify(rMissing.issues.map((i) => i.field)))
+    const rBogus = B.validateBrief(triv.brief, [], { uiTask: false, askedThisTurn: false, root, intensity: 'half' })
+    yes('T7b 强度非法也回落 full', rBogus.ok === false && rBogus.issues.some((i) => i.field === 'reuse'), JSON.stringify(rBogus.issues.map((i) => i.field)))
+
+    /* ④ none 仍校验 query */
+    const rEmptyQuery = B.validateBrief({ ...triv.brief, query: '   ' }, [], { uiTask: false, askedThisTurn: false, root, intensity: 'none' })
+    yes('T8 none 仍校验 query（空 query 不过）', rEmptyQuery.ok === false && rEmptyQuery.issues.some((i) => i.field === 'query'), JSON.stringify(rEmptyQuery.issues))
+
+    /* ⑤ light：只要求 rejected ≥1 + acceptance ≥1 */
+    const light = {
+      tier: 1,
+      query: 'widget',
+      generatedAt: 1700000000000,
+      reuse: [],
+      rejected: ['不复用现成库：它是同步 API，这里要异步'],
+      selfBuild: '',
+      outOfScope: [],
+      acceptance: ['正常：空输入不崩'],
+      gaps: [],
+      terms: [],
+      citations: [],
+      pendingReview: []
+    }
+    const rLight = B.validateBrief(light, [], { uiTask: false, askedThisTurn: false, root, intensity: 'light' })
+    yes('T9 light 只填 rejected+acceptance 就过', rLight.ok === true, JSON.stringify(rLight.issues))
+    const rLightNoRej = B.validateBrief({ ...light, rejected: [] }, [], { uiTask: false, askedThisTurn: false, root, intensity: 'light' })
+    yes('T10 light 缺 rejected → 报 rejected', rLightNoRej.issues.some((i) => i.field === 'rejected'), JSON.stringify(rLightNoRej.issues))
+    const rLightNoAcc = B.validateBrief({ ...light, acceptance: ['  '] }, [], { uiTask: false, askedThisTurn: false, root, intensity: 'light' })
+    yes('T10b light 缺 acceptance → 报 acceptance', rLightNoAcc.issues.some((i) => i.field === 'acceptance'), JSON.stringify(rLightNoAcc.issues))
+    const rLightAsFull = B.validateBrief(light, [], { uiTask: false, askedThisTurn: false, root, intensity: 'full' })
+    yes(
+      'T11 同一份 light 简报按 full 校验不过（缺 reuse / outOfScope / terms）',
+      ['reuse', 'outOfScope', 'terms'].every((k) => rLightAsFull.issues.some((i) => i.field === k)),
+      JSON.stringify(rLightAsFull.issues.map((i) => i.field))
+    )
+
+    /* ⑥ 改界面路径即升 full：uiTask 为真时不管传哪个强度都按 full 查（要 compare） */
+    const rFullUi = B.validateBrief(light, [], { uiTask: true, askedThisTurn: false, root, intensity: 'full' })
+    yes('T12 full + 改界面 → 报 compare', rFullUi.issues.some((i) => i.field === 'compare'), JSON.stringify(rFullUi.issues.map((i) => i.field)))
+    const rLightUi = B.validateBrief(light, [], { uiTask: true, askedThisTurn: false, root, intensity: 'light' })
+    yes('T13 改界面时 light 也升 full → 报 compare', rLightUi.issues.some((i) => i.field === 'compare'), JSON.stringify(rLightUi.issues.map((i) => i.field)))
+    const rNoneUi = B.validateBrief(triv.brief, [], { uiTask: true, askedThisTurn: false, root, intensity: 'none' })
+    yes(
+      'T13b 改界面时 none（trivial）也升 full → 报 compare（且不再只是 query）',
+      rNoneUi.ok === false && rNoneUi.issues.some((i) => i.field === 'compare'),
+      JSON.stringify(rNoneUi.issues.map((i) => i.field))
+    )
+
+    /* ⑦ selfBuild 非空 / 自造词确认与强度无关，none 档也照查 */
+    const rNoneSelf = B.validateBrief({ ...triv.brief, selfBuild: '前四类都不行，只能自研' }, [], { uiTask: false, askedThisTurn: false, root, intensity: 'none' })
+    yes('T14 none 档 selfBuild 非空且没问过 → 仍报错', rNoneSelf.issues.some((i) => i.field === 'selfBuild'), JSON.stringify(rNoneSelf.issues))
+    const rNoneSelfOk = B.validateBrief({ ...triv.brief, selfBuild: '前四类都不行，只能自研' }, [], { uiTask: false, askedThisTurn: true, root, intensity: 'none' })
+    yes('T14b 问过用户 → none 档放行', rNoneSelfOk.ok === true, JSON.stringify(rNoneSelfOk.issues))
+    const rLightCoined = B.validateBrief(
+      { ...light, terms: [{ term: '写前门', source: '自造', coined: true }] },
+      [],
+      { uiTask: false, askedThisTurn: false, root, intensity: 'light' }
+    )
+    yes('T15 light 档自造词未经确认 → 仍报错', rLightCoined.issues.some((i) => i.field === 'terms[0]'), JSON.stringify(rLightCoined.issues))
+    return
+  }
+
+  if (scen === 'production-wiring') {
+    const root = plantWorkspace()
+    plantBoard()
+    /* #130：本场景锁 #131 的 trivial 回填 / 桶键一致 / 基线对照，属写门「manual 档」语义；默认 approval 现在是
+       assisted（信任分放行，首写可能直接过），显式钉成 manual，否则 P2「首写被拦」等断言会被新默认打乱。 */
+    fs.writeFileSync(
+      path.join(process.env.DEVA_HOME, 'config.json'),
+      JSON.stringify({ antiHandroll: { level: 'standard', approval: 'manual' } })
+    )
+    if (typeof B.reloadConfigFromDisk === 'function') B.reloadConfigFromDisk()
+    const ctxOf = (sessionId, turnId) => ({
+      sessionId,
+      turnId,
+      personaId: 'qa',
+      workspaceRoot: root,
+      memoryScopeRoot: root
+    })
+    let asked = []
+    const ask = async (qs) => {
+      asked.push(qs)
+      return ['先补简报（推荐）']
+    }
+    const NO_UI = { path: 'apps/desktop/src/main/services/x.ts', content: 'x' }
+    const UI_PATH = { path: 'apps/desktop/src/renderer/src/x.tsx', content: 'x' }
+    /* 与生产同形：taskId 由 claimedCardIdForSession 现取（`tools.ts` 加载时已把同一来源注入 quality-guard）。 */
+    const gateOf = (sessionId, turnId, args) =>
+      B.checkWriteGate({
+        sessionId,
+        turnId,
+        taskId: B.claimedCardIdForSession(sessionId),
+        toolName: 'write_file',
+        args,
+        workspaceRoot: root,
+        baseDir: root,
+        ask
+      })
+
+    /* ── ① 缺陷 A：trivial 照提示「带同 query 再调一次」能过门（无认领卡 → sess 桶） ── */
+    const ctxA = ctxOf('sess-A', 'tA1')
+    const b1 = await B.executeTool('knowledge_brief', { query: 'widget', trivial: true }, ctxA)
+    yes('P1 trivial 首次：档 0 简报并提示「带同 query 再调一次」', b1.isError !== true && /"tier": 0/.test(b1.content) && b1.content.includes('再调一次'), b1.content.slice(-160))
+    yes('P1b trivial 首次不算通过（回执不是「简报已通过校验」）', b1.summary !== '简报已通过校验', b1.summary)
+    asked = []
+    let r = await gateOf('sess-A', 'tA1', NO_UI)
+    yes('P2 trivial 首次之后直接写 → 仍被拦（提示没兑现前不算过门）', asked.length === 1 && r && r.isError === true, JSON.stringify({ asked: asked.length, summary: r && r.summary }))
+    const b2 = await B.executeTool('knowledge_brief', { query: 'widget', trivial: true }, ctxA)
+    yes('P3 trivial 第二次（同 query，无回填字段）→ 走 none 校验通过', b2.isError !== true && b2.summary === '简报已通过校验', JSON.stringify({ isError: b2.isError, summary: b2.summary, content: String(b2.content).slice(0, 160) }))
+    asked = []
+    r = await gateOf('sess-A', 'tA1', NO_UI)
+    yes('P4 trivial 通过后写非界面路径 → 写门放行（不再问）', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
+
+    /* ── ② trivial 简报写 renderer 路径 → 改界面路径即升 full，要 compare ── */
+    const ctxU = ctxOf('sess-U', 'tU1')
+    await B.executeTool('knowledge_brief', { query: 'widget', trivial: true }, ctxU)
+    const u2 = await B.executeTool('knowledge_brief', { query: 'widget', trivial: true }, ctxU)
+    yes('P5 trivial（另一会话）第二次通过', u2.isError !== true && u2.summary === '简报已通过校验', u2.summary)
+    asked = []
+    r = await gateOf('sess-U', 'tU1', UI_PATH)
+    yes('P6 trivial 简报写 renderer 路径 → 出「缺基线对照」确认卡（升 full 要 compare）', asked.length === 1 && String(asked[0]?.[0]?.question).includes('基线对照') && r && r.isError === true && r.content.includes('基线对照'), JSON.stringify({ asked: asked.length, summary: r && r.summary }))
+
+    /* ── ③ 缺陷 B：有认领卡时 knowledge_brief 通过 → 写门放行（桶键同一口径） ── */
+    B.touchClaim(B.getCard('cardA'), 'sess-B', 'general', 'qa')
+    yes('P7 认领卡 A 后 claimedCardIdForSession=cardA', B.claimedCardIdForSession('sess-B') === 'cardA', B.claimedCardIdForSession('sess-B'))
+    const ctxB = ctxOf('sess-B', 'tB1')
+    const c1 = await B.executeTool('knowledge_brief', { query: 'widget' }, ctxB)
+    yes('P8 有认领卡：首次出档 1 简报（待回填）', c1.isError !== true && /"tier": 1/.test(c1.content) && c1.summary !== '简报已通过校验', c1.summary)
+    const c2 = await B.executeTool('knowledge_brief', { query: 'widget', rejected: ['不复用现成库：同步 API 不适用'], acceptance: ['正常：空输入不崩'] }, ctxB)
+    yes('P9 有认领卡：回填 rejected+acceptance（light）→ 校验通过', c2.isError !== true && c2.summary === '简报已通过校验', JSON.stringify({ isError: c2.isError, summary: c2.summary, content: String(c2.content).slice(0, 200) }))
+    const got = B.getValidatedBrief('sess-B', 'tB1')
+    yes('P10 通过记录落在卡片桶（getValidatedBrief 取得到）', !!got, got && got.query)
+    asked = []
+    r = await gateOf('sess-B', 'tB1', UI_PATH)
+    yes('P11 light 简报写 renderer 路径 → 升 full 出「缺基线对照」确认卡', asked.length === 1 && String(asked[0]?.[0]?.question).includes('基线对照') && r && r.isError === true, JSON.stringify({ asked: asked.length, summary: r && r.summary }))
+    asked = []
+    r = await gateOf('sess-B', 'tB1', NO_UI)
+    yes('P12 有认领卡：knowledge_brief 通过 → 写非界面路径直接放行（不再弹确认卡）', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
+    return
+  }
+
   throw new Error('未知场景 ' + scen)
 }
 
 /* ══════════════════ 主控 ══════════════════ */
-const SCENARIOS = ['local-tier1', 'tier2-seed', 'tier2-declined', 'tier2-approved-nomcp', 'no-root', 'items-merged', 'save-brief']
+const SCENARIOS = ['local-tier1', 'tier2-seed', 'tier2-declined', 'tier2-approved-nomcp', 'no-root', 'items-merged', 'save-brief', 'intensity-tiers', 'production-wiring']
 
 async function main() {
   if (MODE.startsWith('--scenario=')) {

@@ -9,7 +9,7 @@
  */
 
 import { readFileSync, statSync } from 'node:fs'
-import type { ResearchBrief } from '../../shared/research-brief'
+import type { BriefTier, ResearchBrief } from '../../shared/research-brief'
 import {
   provenanceCovers,
   provenanceHasUrl,
@@ -22,13 +22,44 @@ export interface BriefIssue {
   message: string
 }
 
+/** 调研强度（#131 分级回填）：决定回填要凑多少项。 */
+export type BriefIntensity = 'none' | 'light' | 'full'
+
 export interface ValidateOpts {
-  /** 改界面任务（`compare` 必填）。 */
+  /** 改界面任务：**恒升 `full`**（`compare` 必填），与 `briefIntensityOf` 的「改界面路径即升 full」同一口径。 */
   uiTask: boolean
-  /** 本轮调过 `ask_user` 且用户已答（`selfBuild` / 自造词确认的前提）。 */
+  /** 本轮调过 `ask_user` 且用户已答（`selfBuild` / 自造词确认的前提，与强度无关）。 */
   askedThisTurn: boolean
   /** 简报里相对路径的解析根（`resolveBriefRoot(workspaceRoot)`）。 */
   root: string | null
+  /**
+   * 调研强度（#131 分级回填）：
+   *  - `none`：只校验 query 有效，其余全免（`trivial:true` 走这里，修掉空壳 reuse 为空过不了门的死路）；
+   *  - `light`：只要求 `rejected` ≥1 + `acceptance` ≥1；
+   *  - `full`：维持全套（含改界面 `compare`）。
+   * **缺省 / 非法一律回落 `full`（安全侧）**：写前门将来由信任分（#130）传入，现在不传即按 full 校验。
+   * **`uiTask` 为真时不管传什么都升 `full`**（改界面路径即升 full）。
+   * `selfBuild` 非空、`terms` 含 `coined:true` 的 `ask_user` 前置与强度无关，始终检查。
+   */
+  intensity?: BriefIntensity
+}
+
+/**
+ * 分档 → 调研强度（#131，方案 §4.6）：**强度映射的唯一一份**（回填侧 `tools.ts` 与写门 `quality-guard.ts` 都调它）。
+ *  - **改界面路径（`uiTask`）→ 恒 `full`**：用户在 #131 拍板「改界面路径即升 full（写 renderer 必补 compare）」，
+ *    档 0 的 trivial 撞上界面路径也一样升，不出现「简报按档 0 免 compare、写门按路径又要 compare」两套口径打架；
+ *  - 档 2（本地无命中 / 动协议或主进程 / 新依赖或新算法 / 返工≥3）→ `full`：全套；
+ *  - 档 0（`trivial` 空壳）→ `none`：只校验 query，修掉「空壳 reuse 为空反而过不了门」的死路；
+ *  - 其余（档 1：本地有命中、非核心、非新依赖）→ `light`：只要求 rejected + acceptance。
+ *
+ * 方案 §4.5 的最终口径是「由信任分（#130）决定强度，模型自报只作参考」。信任分未落地前，
+ * 这里用已确定性的 `classifyBriefTier` 结果作代理，不另造一套信号；#130 落地后只需换本函数的来源，
+ * `validateBrief` 的分级接口不变。
+ */
+export function briefIntensityOf(tier: BriefTier, uiTask: boolean): BriefIntensity {
+  if (uiTask || tier === 2) return 'full'
+  if (tier === 0) return 'none'
+  return 'light'
 }
 
 export interface ValidateResult {
@@ -90,10 +121,45 @@ export function validateBrief(brief: ResearchBrief, prov: ProvEntry[], opts: Val
   const add = (field: string, message: string): void => {
     issues.push({ field, message })
   }
+  /* 强度缺省 / 非法一律回落 full（安全侧：放宽是显式动作，不能因为漏传就放宽）。
+     改界面任务（`uiTask`）恒升 full：即便调用方传了 none / light，只要目标是界面路径也按 full 查（含 compare），
+     与 `briefIntensityOf` 的「改界面路径即升 full」同一口径，不留一条免 compare 的缝。 */
+  const requested: BriefIntensity =
+    opts.intensity === 'none' || opts.intensity === 'light' ? opts.intensity : 'full'
+  const intensity: BriefIntensity = opts.uiTask ? 'full' : requested
 
-  /* ── 顶层 ── */
-  if (brief.tier !== 0 && brief.tier !== 1 && brief.tier !== 2) add('tier', '字段 tier 缺失或类型不对（只能是 0 / 1 / 2）')
+  /* ── query：所有强度都要有效 ── */
   if (typeof brief.query !== 'string' || !brief.query.trim()) add('query', '字段 query 缺失或为空')
+
+  /* ── 与强度无关：selfBuild 非空须本轮 ask_user 拍板 ── */
+  if (typeof brief.selfBuild === 'string' && brief.selfBuild.trim() && !opts.askedThisTurn) {
+    add('selfBuild', '填了自研理由但本轮没经 ask_user 拍板（先问用户，再回填）')
+  }
+  /* ── 与强度无关：terms 含自造词须本轮 ask_user 拍板（terms 为空时无操作） ── */
+  if (Array.isArray(brief.terms)) {
+    brief.terms.forEach((t, i) => {
+      const term = typeof t?.term === 'string' ? t.term.trim() : ''
+      const source = typeof t?.source === 'string' ? t.source.trim() : ''
+      const coined = t?.coined === true || source.startsWith('自造')
+      if (coined && !opts.askedThisTurn) {
+        add(`terms[${i}]`, `自造词「${term}」未经用户确认（自造词须本轮经 ask_user 拍板）`)
+      }
+    })
+  }
+
+  /* ── none：只要求 query 有效（上面已查），其余全免；修掉 trivial 空壳过不了门的死路 ── */
+  if (intensity === 'none') return { ok: issues.length === 0, issues }
+
+  /* ── light：只要求 rejected ≥1 + acceptance ≥1，其余免 ── */
+  if (intensity === 'light') {
+    if (!(nonEmptyStrings(brief.rejected) ?? []).length) add('rejected', 'rejected 为空（至少 1 条：考虑过什么、为什么不选）')
+    if (!(nonEmptyStrings(brief.acceptance) ?? []).length) add('acceptance', 'acceptance 为空（至少 1 条验收标准）')
+    return { ok: issues.length === 0, issues }
+  }
+
+  /* ── full：维持现全套 ── */
+  /* 顶层 */
+  if (brief.tier !== 0 && brief.tier !== 1 && brief.tier !== 2) add('tier', '字段 tier 缺失或类型不对（只能是 0 / 1 / 2）')
   if (typeof brief.generatedAt !== 'number' || !Number.isFinite(brief.generatedAt)) add('generatedAt', '字段 generatedAt 缺失或类型不对')
   const arrayFields = ['reuse', 'rejected', 'outOfScope', 'acceptance', 'gaps', 'terms', 'citations', 'pendingReview'] as const
   for (const k of arrayFields) {
@@ -155,11 +221,9 @@ export function validateBrief(brief: ResearchBrief, prov: ProvEntry[], opts: Val
     })
   }
 
-  /* ── selfBuild：非空须本轮经 ask_user 拍板 ── */
+  /* ── selfBuild：类型检查（非空须拍板已在上方与强度无关处统一检查） ── */
   if (typeof brief.selfBuild !== 'string') {
     add('selfBuild', '字段 selfBuild 缺失或类型不对（没有自研给空串）')
-  } else if (brief.selfBuild.trim() && !opts.askedThisTurn) {
-    add('selfBuild', '填了自研理由但本轮没经 ask_user 拍板（先问用户，再回填）')
   }
 
   /* ── outOfScope / acceptance：非空 ── */
@@ -170,17 +234,12 @@ export function validateBrief(brief: ResearchBrief, prov: ProvEntry[], opts: Val
     add('acceptance', 'acceptance 为空（至少 1 条验收标准）')
   }
 
-  /* ── terms：非空；自造词须用户确认 ── */
+  /* ── terms：非空 + term 非空（自造词确认已在上方与强度无关处统一检查） ── */
   if (Array.isArray(brief.terms)) {
     if (brief.terms.length === 0) add('terms', 'terms 为空（至少 1 条：关键概念的业界叫法与出处）')
     brief.terms.forEach((t, i) => {
       const term = typeof t?.term === 'string' ? t.term.trim() : ''
       if (!term) add(`terms[${i}]`, `terms[${i}] 的 term 为空`)
-      const source = typeof t?.source === 'string' ? t.source.trim() : ''
-      const coined = t?.coined === true || source.startsWith('自造')
-      if (coined && !opts.askedThisTurn) {
-        add(`terms[${i}]`, `自造词「${term}」未经用户确认（自造词须本轮经 ask_user 拍板）`)
-      }
     })
   }
 

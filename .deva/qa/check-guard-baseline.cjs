@@ -136,6 +136,13 @@ async function main() {
   yes('② 配置覆盖后 renderer 不再算基线', M.isBaselinePath('apps/desktop/src/renderer/src/x.tsx') === false)
   fs.rmSync(path.join(process.env.DEVA_HOME, 'config.json'))
   M.reloadConfigFromDisk()
+  /* #130：本判据锁的是写门「manual 档」的基线对照语义；默认 approval 现在是 assisted（信任分放行），
+     这里显式钉成 manual，避免断言变成「assisted 信任分放行」而非「简报已通过后的 compare 校验」。 */
+  fs.writeFileSync(
+    path.join(process.env.DEVA_HOME, 'config.json'),
+    JSON.stringify({ antiHandroll: { level: 'standard', approval: 'manual' } })
+  )
+  M.reloadConfigFromDisk()
 
   /* 一个可记录提问的桩 ask */
   let asked = []
@@ -157,6 +164,7 @@ async function main() {
     })
 
   /* 3. 命中界面路径、简报已通过但缺 compare → 拦 */
+  M.clearGuard('s-base')
   M.noteBriefValidated('s-base', 't1', briefOf(undefined))
   asked = []
   reply = ['先补简报（推荐）']
@@ -171,6 +179,7 @@ async function main() {
   yes('⑥ 非界面路径不受基线对照约束（放行）', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
 
   /* 4. compare 齐、add 全 inBaseline: true → 放行 */
+  M.clearGuard('s-base')
   M.noteBriefValidated('s-base', 't2', briefOf({ baseline: [{ text: '基线做法', ref: 'src/a.ts:1' }], current: ['现状'], add: [{ text: '沿用基线做法', inBaseline: true }] }))
   asked = []
   r = await call({ turnId: 't2' })
@@ -185,6 +194,7 @@ async function main() {
       { text: '新增做法乙', inBaseline: false }
     ]
   })
+  M.clearGuard('s-base')
   M.noteBriefValidated('s-base', 't3', cmpBrief)
   asked = []
   reply = ['确认要加', '确认要加']
@@ -197,6 +207,7 @@ async function main() {
   yes('⑤ confirmed: true 写回简报文件', !!saved && saved.compare.add.every((x) => x.confirmed === true), JSON.stringify(saved && saved.compare.add))
 
   /* 5b. 用户选「不加了」→ 不放行 */
+  M.clearGuard('s-base')
   M.noteBriefValidated('s-base', 't4', briefOf({ baseline: [{ text: '基线做法', ref: 'src/a.ts:1' }], current: ['现状'], add: [{ text: '新增做法丙', inBaseline: false }] }))
   asked = []
   reply = ['不加了']

@@ -9,6 +9,7 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { persist, getCard, requireHuman, sessionTitleOf, writableCard } from './board-store'
+import { startNewTask } from './quality-guard'
 import { confirmDraft, createCard } from './board-card'
 import { noCardContent } from './board-nocard'
 import { transaction } from './board-tx'
@@ -185,6 +186,15 @@ export function claimCardByHuman(
     wake: true,
     model
   })
+
+  /*
+   * #132「任务批次」：人显式认领 / 切换卡 = 这个会话开始了**新任务**。清掉本会话当前任务内的
+   * 调研门放行状态（豁免 / 首次写 / 简报通过…），让新卡上的第一次写重新过门。
+   * 已有卡场景其实换卡后 `taskId`（`claimedCardIdForSession`）变了、`stateOf` 也会自动重置；
+   * 这里显式再清一次，覆盖「重复认领同一张卡仍想重新过门」这种情形，并让 `startNewTask`
+   * 有一个真实入口而不是只被 QA 调。`commitApproved`（会话级）不受影响。
+   */
+  startNewTask(sid)
 
   return { ok: true, card: c }
 }

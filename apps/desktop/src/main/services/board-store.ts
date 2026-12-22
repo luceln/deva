@@ -859,6 +859,36 @@ export function allCards(): BoardCard[] {
   return [...cache.values()].sort((a, b) => a.seq - b.seq)
 }
 
+/**
+ * 某会话**当前认领/关联**的看板卡 id（`#132` 调研门「任务批次」复用要的 `taskId`）。
+ *
+ * ## 取法
+ * 扫描未结项、未回收的卡（`listCards()`），在每张卡的 `claims` 里找该会话那条，取
+ * `claim.lastActiveAt` 最大的那张——即「最近认领 / 最近活跃」的卡。同一会话可能认领多张
+ * （`touchClaim` 会累积），以最近活跃的为准。
+ *
+ * ## 为什么它是「显式开新任务」的真实入口
+ * 用户认领 / 切换到另一张卡后，那张卡的 `lastActiveAt` 变成最大，下一轮写文件的 `taskId`
+ * 就自动指向新卡；`quality-guard` 的 `stateOf` 见 `taskId` 变了就重置任务内放行状态（豁免 /
+ * 首次写 / 简报通过…），于是「换任务」自然重新过调研门，不需要额外 IPC。
+ *
+ * 没有认领任何卡 → `undefined`，调用方回落 `sess:<sessionId>`（一个会话一个任务，跨轮不重置）。
+ */
+export function claimedCardIdForSession(sessionId: string): string | undefined {
+  if (!sessionId) return undefined
+  let bestId: string | undefined
+  let bestAt = -Infinity
+  for (const c of listCards()) {
+    const claim = (c.claims ?? []).find((x) => x.sessionId === sessionId)
+    if (!claim) continue
+    if (claim.lastActiveAt > bestAt) {
+      bestAt = claim.lastActiveAt
+      bestId = c.id
+    }
+  }
+  return bestId
+}
+
 // ── 事务后端（M2，见 `board-tx.ts`）─────────────────────────────────────────
 
 /*
