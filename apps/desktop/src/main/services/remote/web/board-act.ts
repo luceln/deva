@@ -8,8 +8,16 @@ import {
   type BoardColumn,
   type BoardCommentInput,
   type BoardDecision,
+  type BoardDecisionInput,
   type BoardDecisionStatusInput,
-  type BoardFeatureWriteAction
+  type BoardFeatureWriteAction,
+  type BoardMilestone,
+  type BoardProjectCreate,
+  type BoardProjectDeleteMode,
+  type BoardProjectUpdate,
+  type BoardVerificationCategory,
+  type BoardVerificationResult,
+  type BoardWriteResult
 } from '../../../../shared/board-protocol'
 import type { PlusActResult } from '../../../../shared/remote-web-plus'
 import type { WebServerFrame } from '../../../../shared/remote-web'
@@ -19,7 +27,7 @@ import { confirmDraft, createCard, deleteCard, saveDetail, setColumn, updateCard
 import { claimCardByHuman, unclaimCard } from '../../board-claim'
 import { closeoutWithTestGate } from '../../board-closeout-run'
 import { addComment, removeComment, setCommentBlocking, setCommentResolved } from '../../board-comment'
-import { removeDecision, setDecisionRejectReason, setDecisionStage, setDecisionStatus } from '../../board-decision'
+import { addDecision, removeDecision, setDecisionRejectReason, setDecisionStage, setDecisionStatus } from '../../board-decision'
 import {
   FIELD_LABELS,
   assignChildWrite,
@@ -41,19 +49,28 @@ import {
   textCommentBlocking,
   textCommentRemoved,
   textCommentResolved,
+  textCommitAdded,
   textConfirmDraft,
   textDecision,
+  textDecisionAdded,
   textDecisionRejectReason,
   textDecisionRemoved,
   textDecisionStage,
   textDiscarded,
+  textMilestoneAdded,
   textMove,
   textMoveTo,
   textReopened,
   textRestored,
-  textUnclaim
+  textUnclaim,
+  textVerificationAdded
 } from '../../board-notice'
-import { getCard } from '../../board-store'
+import { getCard, isClosed, isDiscarded } from '../../board-store'
+import { addCommit, resolveCommitChecked } from '../../board-commits'
+import { ensureTestCheck } from '../../board-checks'
+import { addMilestone } from '../../board-milestone'
+import { archiveProject, createProject, deleteProject, unarchiveProject, updateProject } from '../../board-project'
+import { runVerification } from '../../board-verify'
 
 /**
  * 手机端 `plus_act` 的服务端执行：把请求里的 `act` 分派到与 PC 看板 IPC（`board-ipc.ts`）相同的
@@ -130,6 +147,24 @@ export async function applyBoardAct(raw: unknown): Promise<PlusActResult> {
       return actDecisionRemove(a)
     case 'closeout':
       return actCloseout(a)
+    case 'decision-add':
+      return actDecisionAdd(a)
+    case 'verify':
+      return actVerify(a)
+    case 'milestone':
+      return actMilestone(a)
+    case 'commit-add':
+      return actCommitAdd(a)
+    case 'project-create':
+      return actProjectCreate(a)
+    case 'project-update':
+      return actProjectUpdate(a)
+    case 'project-archive':
+      return actProjectArchive(a)
+    case 'project-unarchive':
+      return actProjectUnarchive(a)
+    case 'project-delete':
+      return actProjectDelete(a)
     default:
       /* 不静默回 ok：版本不一致（旧电脑端不认识新动作）时静默成功会让手机以为已经落盘。 */
       return invalid(`不认识的看板操作：${act || '（缺少 act）'}`)
@@ -421,6 +456,136 @@ async function actCloseout(a: Record<string, unknown>): Promise<PlusActResult> {
   if (!id) return invalid('closeout 缺少 id')
   if (!a.values || typeof a.values !== 'object') return invalid('closeout 缺少 values')
   return closeoutWithTestGate(id, a.values as BoardCloseoutValues)
+}
+
+/** 新增决策（`addDecision`）：`decidedBy` 由电脑端按身份填（恒 user），请求里不接受（那是让手机自封身份）。 */
+function actDecisionAdd(a: Record<string, unknown>): PlusActResult {
+  const id = str(a.id)
+  if (!id) return invalid('decision-add 缺少 id')
+  if (!a.input || typeof a.input !== 'object') return invalid('decision-add 缺少 input')
+  const input = a.input as Omit<BoardDecisionInput, 'decidedBy'>
+  return noticeAfter(addDecision(id, { ...input, decidedBy: BOARD_HUMAN_CALLER.id }, BOARD_HUMAN_CALLER), (card) => ({
+    text: textDecisionAdded(card, input.conclusion),
+    wake: true
+  }))
+}
+
+/** 记验收（`runVerification`）：title / category / result 的枚举与空值由服务层判，这里只做形状收窄。 */
+function actVerify(a: Record<string, unknown>): PlusActResult {
+  const id = str(a.id)
+  if (!id) return invalid('verify 缺少 id')
+  if (!a.input || typeof a.input !== 'object') return invalid('verify 缺少 input')
+  const raw = a.input as Record<string, unknown>
+  const input = {
+    title: typeof raw.title === 'string' ? raw.title : '',
+    category: raw.category as BoardVerificationCategory,
+    result: raw.result as BoardVerificationResult,
+    ...(typeof raw.command === 'string' ? { command: raw.command } : {}),
+    ...(typeof raw.evidence === 'string' ? { evidence: raw.evidence } : {})
+  }
+  return noticeAfter(runVerification(id, input), (card) => ({
+    text: textVerificationAdded(card, input.title),
+    wake: true
+  }))
+}
+
+/** 记里程碑（`addMilestone`）：stage 六值 / title 空值由服务层判；本版无 CR 实体，link.kind:'cr' 会被拒。 */
+function actMilestone(a: Record<string, unknown>): PlusActResult {
+  const id = str(a.id)
+  if (!id) return invalid('milestone 缺少 id')
+  if (!a.input || typeof a.input !== 'object') return invalid('milestone 缺少 input')
+  const raw = a.input as Record<string, unknown>
+  const input = {
+    stage: raw.stage as BoardMilestone['stage'],
+    title: typeof raw.title === 'string' ? raw.title : '',
+    ...(typeof raw.detail === 'string' ? { detail: raw.detail } : {}),
+    ...(raw.link && typeof raw.link === 'object' ? { link: raw.link as BoardMilestone['link'] } : {})
+  }
+  return noticeAfter(addMilestone(id, input), (card) => ({
+    text: textMilestoneAdded(card, input.title),
+    wake: true
+  }))
+}
+
+/**
+ * 挂提交（与 `board_link_commit` 同源）：`resolveCommitChecked` 校验 sha（无工作区放行但视为未校验），
+ * `ensureTestCheck` 跑 #58 测试门（未过 / 超时 / 过期都不挂），再 `addCommit` 落盘。
+ * 与工具层唯一的差别：`source` 记 `manual`（手机人工挂的），不是 `agent`。
+ */
+async function actCommitAdd(a: Record<string, unknown>): Promise<PlusActResult> {
+  const id = str(a.id)
+  if (!id) return invalid('commit-add 缺少 id')
+  const shaInput = str(a.sha)
+  if (!shaInput) return invalid('commit-add 缺少 sha')
+  const resolved = await resolveCommitChecked(shaInput)
+  if (resolved.kind === 'bad-format') return invalid(`\`${shaInput}\` 不是合法的提交 sha（需 4-40 位十六进制）`)
+  if (resolved.kind === 'not-found') return invalid(`仓库里找不到这个提交：\`${shaInput}\``)
+  const verified = resolved.kind === 'ok' ? resolved.ref : null
+  /* 只对「还活着」的卡跑测试门：结项 / 回收站 / 不存在的卡交给 `addCommit` 给出原本的拒绝原因。 */
+  const before = getCard(id)
+  if (before && !isClosed(before) && !isDiscarded(before)) {
+    const gate = await ensureTestCheck(id)
+    if (!gate.ok) return { ok: false, reason: 'invalid', message: gate.message ?? '测试门未通过，提交没有挂上' }
+  }
+  const sha = verified?.sha ?? shaInput
+  return noticeAfter(
+    addCommit(id, {
+      sha,
+      message: verified?.message ?? (typeof a.message === 'string' ? a.message : ''),
+      ...(verified?.author
+        ? { author: verified.author }
+        : typeof a.author === 'string' && a.author
+          ? { author: a.author }
+          : {}),
+      ...(verified?.at !== undefined ? { at: verified.at } : {}),
+      ...(typeof a.package === 'string' && a.package.trim() ? { package: a.package.trim() } : {}),
+      source: 'manual',
+      ...(typeof a.additions === 'number' ? { additions: a.additions } : {}),
+      ...(typeof a.deletions === 'number' ? { deletions: a.deletions } : {})
+    }),
+    (card) => ({ text: textCommitAdded(card, sha), wake: true })
+  )
+}
+
+/** 项目写操作的回执映射：项目不是卡，成功回 `card:null`，失败只带原因（项目详情由 `plus_board_delta` 的 projects 整体刷新）。 */
+function projectResult(r: BoardWriteResult<unknown>): PlusActResult {
+  return r.ok ? { ok: true, card: null } : { ok: false, reason: r.reason, message: r.message }
+}
+
+/** 新建项目（`createProject`）。 */
+function actProjectCreate(a: Record<string, unknown>): PlusActResult {
+  if (!a.input || typeof a.input !== 'object') return invalid('project-create 缺少 input')
+  return projectResult(createProject(a.input as BoardProjectCreate))
+}
+
+/** 改项目（`updateProject`）：改名 / 设根目录。 */
+function actProjectUpdate(a: Record<string, unknown>): PlusActResult {
+  const id = str(a.id)
+  if (!id) return invalid('project-update 缺少 id')
+  if (!a.patch || typeof a.patch !== 'object') return invalid('project-update 缺少 patch')
+  return projectResult(updateProject(id, a.patch as BoardProjectUpdate))
+}
+
+/** 归档项目（`archiveProject`）：项目保留、卡不动。 */
+function actProjectArchive(a: Record<string, unknown>): PlusActResult {
+  const id = str(a.id)
+  if (!id) return invalid('project-archive 缺少 id')
+  return projectResult(archiveProject(id))
+}
+
+/** 恢复归档项目（`unarchiveProject`）。 */
+function actProjectUnarchive(a: Record<string, unknown>): PlusActResult {
+  const id = str(a.id)
+  if (!id) return invalid('project-unarchive 缺少 id')
+  return projectResult(unarchiveProject(id))
+}
+
+/** 删除项目（`deleteProject`）：`mode` 必填；人类专属，恒 BOARD_HUMAN_CALLER。 */
+function actProjectDelete(a: Record<string, unknown>): PlusActResult {
+  const id = str(a.id)
+  if (!id) return invalid('project-delete 缺少 id')
+  if (!a.mode || typeof a.mode !== 'object') return invalid('project-delete 缺少 mode')
+  return projectResult(deleteProject(id, a.mode as BoardProjectDeleteMode, BOARD_HUMAN_CALLER))
 }
 
 /**

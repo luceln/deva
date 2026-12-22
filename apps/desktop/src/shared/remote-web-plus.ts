@@ -20,9 +20,16 @@ import type {
   BoardColumn,
   BoardCommentInput,
   BoardDecision,
+  BoardDecisionInput,
   BoardDecisionStatusInput,
   BoardFeatureWriteAction,
-  BoardProject
+  BoardMilestone,
+  BoardProject,
+  BoardProjectCreate,
+  BoardProjectDeleteMode,
+  BoardProjectUpdate,
+  BoardVerificationCategory,
+  BoardVerificationResult
 } from './board-protocol'
 import type {
   ChatResolveReqPayload,
@@ -147,6 +154,53 @@ export type PlusActRequest =
   | { act: 'decision-remove'; id: string; decisionId: string }
   /** 结项（`taskboard:closeout`）：先跑卡上的测试命令（测试门），再过结项门写 4 项与 closedAt。 */
   | { act: 'closeout'; id: string; values: BoardCloseoutValues }
+  /**
+   * 新增一条决策（`addDecision`）：手机人工发起。`status` 通常传 `proposed`（「提议」），人也能直接写 `confirmed`。
+   * `decidedBy` 由电脑端按身份填（恒 `user`），请求里不接受（那是让手机自封身份）。
+   */
+  | { act: 'decision-add'; id: string; input: Omit<BoardDecisionInput, 'decidedBy'> }
+  /** 记一次验收运行（`runVerification`）：同 `title` 视为同一用例的重跑，旧结论进 `history`；category / result 由服务层校验。 */
+  | {
+      act: 'verify'
+      id: string
+      input: {
+        title: string
+        category: BoardVerificationCategory
+        result: BoardVerificationResult
+        command?: string
+        evidence?: string
+      }
+    }
+  /** 记一条里程碑（`addMilestone`）：stage 六值之一；本版无 CR 实体，`link.kind: 'cr'` 会被服务层拒。 */
+  | {
+      act: 'milestone'
+      id: string
+      input: { stage: BoardMilestone['stage']; title: string; detail?: string; link?: BoardMilestone['link'] }
+    }
+  /**
+   * 挂一个提交（与 `board_link_commit` 同源）：先 `resolveCommitChecked` 校验 sha（无工作区放行但注明「未校验」），
+   * 再 `ensureTestCheck` 跑 #58 测试门（未过 / 超时 / 过期都不挂），最后 `addCommit` 落盘。sha 为 4-40 位十六进制。
+   */
+  | {
+      act: 'commit-add'
+      id: string
+      sha: string
+      message?: string
+      author?: string
+      package?: string
+      additions?: number
+      deletions?: number
+    }
+  /** 新建项目（`createProject`）：`input.name` 必填，`input.root` 可空（只记录、不探活）。 */
+  | { act: 'project-create'; input: BoardProjectCreate }
+  /** 改项目（`updateProject`）：改名 / 设根目录（`patch.name` / `patch.root`）。 */
+  | { act: 'project-update'; id: string; patch: BoardProjectUpdate }
+  /** 归档项目（`archiveProject`）：项目保留、卡一张不动，只是从列表收起。 */
+  | { act: 'project-archive'; id: string }
+  /** 恢复归档项目（`unarchiveProject`）。 */
+  | { act: 'project-unarchive'; id: string }
+  /** 删除项目（`deleteProject`）：`mode` 必填（`archive` 归档整个项目 / `move` 迁卡到 `moveTo` 后删）。 */
+  | { act: 'project-delete'; id: string; mode: BoardProjectDeleteMode }
 
 /**
  * `plus_act` 的回执：就是现有 `BoardWriteResult` / `BoardAdvanceResult` 的联合形状（值来自服务层
