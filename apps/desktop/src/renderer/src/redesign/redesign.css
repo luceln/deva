@@ -5559,6 +5559,14 @@ button.cf-mask__pill:hover {
   align-items: center;
   flex: none;
 }
+/* 对话行上「本对话模型已失效 / 被禁用」的警示图标：口径同输入框胶囊——真坏用危险色，只是密钥的事用警示色。
+   双类选择器确保压过 .cf-thread__badges 的 --fg-subtle。 */
+.cf-thread__badges .cf-thread__badge.cf-thread__badge--broken {
+  color: var(--danger);
+}
+.cf-thread__badges .cf-thread__badge.cf-thread__badge--broken.is-nokey {
+  color: var(--warning);
+}
 
 /* ---------------------------- 定时任务标签页（左列表 + 右详情） ---------------------------- */
 /* 左列表分组：组标题（复用 .cf-tasks__grouphd）+ 组内任务行；组间留白。 */

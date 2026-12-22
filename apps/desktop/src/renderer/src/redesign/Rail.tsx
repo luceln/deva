@@ -23,6 +23,7 @@ import {
   Search,
   Smartphone,
   Trash2,
+  TriangleAlert,
   Users,
   X
 } from 'lucide-react'
@@ -35,6 +36,8 @@ import {
   type SessionLiveState,
   type SessionMeta
 } from '../store/chat'
+import type { BrokenRef } from '../store/modelSwap'
+import { brokenInfoOf } from './ModelPanel'
 import { useI18n } from '../i18n/i18n'
 import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { ProfilePanel } from './ProfilePanel'
@@ -247,6 +250,7 @@ export function Rail({
   personas,
   currentSessionId,
   sessionStates,
+  brokenModels,
   viewPersonaId,
   onOpenThread,
   onOpenProfile,
@@ -273,6 +277,11 @@ export function Rail({
   personas: Persona[]
   currentSessionId: string
   sessionStates: Record<string, SessionLiveState>
+  /**
+   * 各主对话的模型失效清单（store 的 brokenModels，主进程 scan 的结论）。行上标红用——对每一行调用
+   * `brokenInfoOf(s.id, s.id, s.model, brokenModels)`，与输入框胶囊同一份判定，口径天然一致。
+   */
+  brokenModels: Record<string, BrokenRef[]>
   viewPersonaId: string | null
   onOpenThread: (id: string) => void
   onOpenProfile: (id: string) => void
@@ -586,6 +595,8 @@ export function Rail({
       memberFaces={members.map((x) => x.persona)}
       state={sessionStates[s.id]}
       membersWorking={members.map((x) => x.working)}
+      // 本对话自己的模型已失效 / 被禁用（口径同输入框胶囊：brokenInfoOf 对本会话的判定）。
+      broken={brokenKindOf(s, brokenModels)}
       browserPages={browserPages[s.id] ?? 0}
       tasks={tasksBySession[s.id] ?? []}
       active={s.id === currentSessionId}
@@ -1173,6 +1184,13 @@ export function GroupFace({
   )
 }
 
+/** 本对话自己的模型是否已失效：真坏（被删 / 被禁用 / 引用非法）→ 'broken'，只是密钥的事 → 'nokey'，好着 → null。 */
+function brokenKindOf(s: SessionMeta, brokenModels: Record<string, BrokenRef[]>): 'broken' | 'nokey' | null {
+  const bi = brokenInfoOf(s.id, s.id, s.model, brokenModels)
+  if (!bi.broken) return null
+  return bi.onlyNoKey ? 'nokey' : 'broken'
+}
+
 function ThreadRow({
   session,
   owner,
@@ -1181,6 +1199,7 @@ function ThreadRow({
   membersWorking,
   browserPages,
   tasks,
+  broken,
   active,
   picked,
   onClick,
@@ -1199,6 +1218,8 @@ function ThreadRow({
   browserPages: number
   /** 绑定在这个对话上的定时任务（>0 时打闹钟徽标，悬停列出任务名）。 */
   tasks: TaskRecord[]
+  /** 本对话自己的模型已失效（'broken' 危险色 / 'nokey' 警示色，口径同输入框胶囊）；null 不标。 */
+  broken: 'broken' | 'nokey' | null
   active: boolean
   onClick: () => void
   onContext: (e: React.MouseEvent) => void
@@ -1274,8 +1295,18 @@ function ThreadRow({
           ) : (
             <div className="cf-thread__owner">{owner?.name ?? ''}</div>
           )}
-          {(isTask || tasks.length > 0 || browserPages > 0) && (
+          {(broken || isTask || tasks.length > 0 || browserPages > 0) && (
             <span className="cf-thread__badges">
+              {/* 本对话自己的模型已失效 / 被禁用：危险色是「真坏（得换模型）」，警示色是「只是密钥的事」，
+                  与输入框胶囊的 BrokenChip 同口径（brokenInfoOf 的 onlyNoKey）。 */}
+              {broken && (
+                <span
+                  className={`cf-thread__badge cf-thread__badge--broken${broken === 'nokey' ? ' is-nokey' : ''}`}
+                  title={broken === 'nokey' ? t('cf.modelSwap.noKey') : t('cf.modelSwap.broken')}
+                >
+                  <TriangleAlert size={13} />
+                </span>
+              )}
               {(isTask || tasks.length > 0) && (
                 <span
                   className="cf-thread__badge"

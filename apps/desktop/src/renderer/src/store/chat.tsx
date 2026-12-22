@@ -1793,6 +1793,32 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     return list
   }, [])
 
+  /**
+   * 扫**全部**顶层会话（每个主对话一次，成员由主进程 scan 一并带回），把失效清单合并进 brokenModels。
+   *
+   * 为什么要全量：左侧会话列表要给「模型已失效 / 被禁用」的对话标红（B1），而 scanModelSwapState 只扫
+   * 当前对话——其它对话坏了列表上看不出来。这里对每个顶层会话并发调同一条只读 IPC，结果仍按「主对话 id」
+   * 存进同一份 brokenModels（与输入框胶囊、模型总览同源，判定口径天然一致，渲染层不另算一遍）。
+   *
+   * 并发：会话数是用户自己的对话数（几个到几十），一次并发可接受；出错的单个 scan 由 modelSwapBridge
+   * 兜成空数组（拿不到结论就当没坏，不误伤）。合并只覆盖本次扫到的这些主对话，其它键原样保留。
+   */
+  const scanAllModelSwapStates = useCallback(async (): Promise<void> => {
+    const mains = allSessionsRef.current.filter((s) => !s.parentId).map((s) => s.id)
+    if (!mains.length) return
+    const results = await Promise.all(
+      mains.map(async (id) => ({ id, list: await modelSwapBridge.scanModelSwap(id) }))
+    )
+    const map = new Map(Object.entries(brokenModelsRef.current))
+    for (const { id, list } of results) {
+      if (list.length) map.set(id, list)
+      else map.delete(id)
+    }
+    const next = Object.fromEntries(map)
+    brokenModelsRef.current = next
+    setBrokenModels(next)
+  }, [])
+
   // 批量替换（见 ChatContextValue.applyModelSwap）：写盘 → 刷新会话清单 → 清掉该对话的失效缓存。
   // 缓存直接清空而不是就地改：主进程才知道最终改了几个（引用相等的才改），界面重扫一次即可得到真相，
   // 比在渲染层推演「谁应该变了」更不容易出错。
@@ -2285,6 +2311,25 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     void scanModelSwapState(mainId)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentSessionId, providers, scanModelSwapState])
+
+  // 全量扫一遍所有对话的模型失效情况（见 scanAllModelSwapStates），供左侧会话列表标红（B1）。
+  // 去重：会话清单每回合结束都会刷新，但「哪些会话、各自引用什么模型」没变就不必重扫——用一份签名
+  // （id:model:parentId 排序拼串）比对，签名没变且 providers 没换新引用就跳过；模型配置变了（删模型 /
+  // 禁用服务商）时 providers 换新引用 → 重扫；替换成功、改模型后会话清单刷新 → 签名变 → 重扫。
+  const allScanSigRef = useRef('')
+  const allScanProvidersRef = useRef<unknown>(undefined)
+  useEffect(() => {
+    if (!allSessions.length) return
+    const sig = allSessions
+      .map((s) => `${s.id}:${s.model ?? ''}:${s.parentId ?? ''}`)
+      .sort()
+      .join('|')
+    if (sig === allScanSigRef.current && providers === allScanProvidersRef.current) return
+    allScanSigRef.current = sig
+    allScanProvidersRef.current = providers
+    void scanAllModelSwapStates()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allSessions, providers, scanAllModelSwapStates])
 
   // 回合之外新建的对话（手机上 /new，还没发消息）：没有 turn_start 可借，主进程单独通知刷新列表。
   useEffect(() => window.deva.chat.onSessionsChanged(() => void refreshSessions()), [refreshSessions])

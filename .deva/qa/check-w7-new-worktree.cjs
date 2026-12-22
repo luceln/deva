@@ -22,7 +22,7 @@
 const { join } = require('path')
 const fs = require('fs')
 const { createHash } = require('crypto')
-const { stripComments, sliceBraced } = require(join(__dirname, 'lib', 'strip-comments.cjs'))
+const { stripComments } = require(join(__dirname, 'lib', 'strip-comments.cjs'))
 
 const here = __dirname
 const R = join(here, '..', '..', 'apps/desktop/src/renderer/src')
@@ -43,6 +43,8 @@ const PICKER = join(R, 'redesign/NewWorktreePicker.tsx')
 const PROD_PICKER = PICKER
 const COMPOSER = join(R, 'redesign/Composer.tsx')
 const SHELL = join(R, 'redesign/ChatFirstShell.tsx')
+/* 「建过的每个工作区都记得」的组件级实现（#6 从 ChatFirstShell 组件体抽出来）。P7 直接 import 它测行为。 */
+const FRESH = join(R, 'redesign/fresh-worktrees.ts')
 const md5 = (p) => createHash('md5').update(fs.readFileSync(p)).digest('hex')
 
 /**
@@ -204,11 +206,108 @@ createRoot(document.getElementById('root')).render(React.createElement(Host))
 `
 }
 
+/**
+ * P7b 的浏览器入口：挂一个用 `useFreshWorktrees()` 的宿主组件，把 hook 返回的两个动作暴露到 window。
+ * 同时暴露真 `resolveWorktreeRepoRoot`（P7 序列用它算最终结论）。
+ */
+function freshEntrySource(freshPath = FRESH) {
+  const importFrom = freshPath.split('\\').join('/').replace(/\.tsx?$/, '')
+  return `
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { useFreshWorktrees } from '${importFrom}'
+import { resolveWorktreeRepoRoot } from '${join(R, 'redesign/path-compare').split('\\').join('/')}'
+
+window.__freshEntry = ${JSON.stringify(importFrom)}
+window.__resolveRepoRoot = resolveWorktreeRepoRoot
+/* samePath 读 window.deva.platform 判 Windows 大小写/斜杠规则（path-compare.ts） */
+window.deva = Object.assign(window.deva || {}, { platform: 'win32' })
+
+function Host() {
+  const fw = useFreshWorktrees()
+  const [n, setN] = React.useState(0)
+  /* 每次渲染后把最新的 fw 暴露出来；__rerender 强制重渲染，用来验「重渲染后 Map 还在」。 */
+  React.useEffect(() => {
+    window.__fw = fw
+    window.__rerender = () => setN((x) => x + 1)
+  })
+  return React.createElement('div', null, String(n))
+}
+
+createRoot(document.getElementById('root')).render(React.createElement(Host))
+`
+}
+
+/**
+ * 跑 P7 的三步序列（建 A → 建 B → 回到 A/B），对任意一份 fresh-worktrees 模块（产品文件或探针副本）都适用。
+ */
+async function runFreshSequence(freshPath = FRESH) {
+  return runInBrowser({
+    entry: freshPath,
+    entrySource: freshEntrySource(freshPath),
+    settleMs: 400,
+    drive: async (page) => {
+      const entry = await page.evaluate(() => window.__freshEntry)
+      await page.evaluate(() => {
+        window.__fw.remember('D:/code/deva-worktrees/a-1', 'D:/code/deva')
+        window.__fw.remember('D:/code/deva-worktrees/b-2', 'D:/code/deva')
+        window.__rerender()
+      })
+      await new Promise((r) => setTimeout(r, 200))
+      const seq = await page.evaluate(() => {
+        const MAIN = 'D:/code/deva'
+        const A = 'D:/code/deva-worktrees/a-1'
+        const B = 'D:/code/deva-worktrees/b-2'
+        const fw = window.__fw
+        const resolve = window.__resolveRepoRoot
+        /* 快照未回：hit 恒 null（这正是刚建完的真实形态） */
+        const at = (focus) => resolve({ focus, fresh: fw.find(focus), hit: null, activeProjectPath: MAIN })
+        return {
+          backToA: at(A),
+          backToB: at(B),
+          caseDiff: at('D:\\CODE\\DEVA-WORKTREES\\A-1\\'),
+          unknown: at('D:/code/other-dir'),
+          /* 对照：单槽位（只记最近一个）会返回什么——证明三步序列真有鉴别力 */
+          singleSlot: resolve({ focus: A, fresh: { path: B, repoRoot: MAIN }, hit: null, activeProjectPath: MAIN })
+        }
+      })
+      return { entry, seq }
+    }
+  })
+}
+
+/**
+ * P7c 反向探针：把 fresh-worktrees 模块的**副本**（同目录、__w7probe_ 前缀，跑完即删）改坏，
+ * 跑同一段三步序列，断言结果与产品不同（被抓到）。
+ */
+async function probeFresh(name, mutate) {
+  const src = fs.readFileSync(FRESH, 'utf8')
+  const broken = mutate(src)
+  if (broken === src) {
+    check(false, `[探针] ${name} → 破坏点没找到（正则已漂移，这条等于没测）`)
+    return
+  }
+  const copy = join(R, 'redesign/__w7probe_fresh-worktrees.ts')
+  fs.writeFileSync(copy, broken)
+  try {
+    const { result, pageErrors } = await runFreshSequence(copy)
+    if (pageErrors.length) {
+      check(false, `[探针] ${name} → 页面报错（探针没走到断言） :: ${pageErrors.join(' | ')}`)
+      return
+    }
+    const s = result?.seq ?? {}
+    const caught = s.backToA !== 'D:/code/deva' || s.backToB !== 'D:/code/deva'
+    check(caught, `[探针] ${name} :: backToA=${s.backToA} backToB=${s.backToB}`)
+  } finally {
+    fs.rmSync(copy, { force: true })
+  }
+}
+
 async function main() {
   const onlyProbe = process.argv.includes('--probe')
 
   /* ── P1 自证：产品文件在判据期间没被换掉 ── */
-  const before = { picker: md5(PICKER), composer: md5(COMPOSER), shell: md5(SHELL) }
+  const before = { picker: md5(PICKER), composer: md5(COMPOSER), shell: md5(SHELL), fresh: md5(FRESH) }
 
   if (!onlyProbe) {
     const { result, pageErrors, build } = await runInBrowser({
@@ -899,124 +998,80 @@ await probe(
       (violations.length ? `，首个 t=${violations[0].t}ms shown=${JSON.stringify(violations[0].shown)} 摘要=${JSON.stringify(violations[0].sum)}` : '')
   )
 }
-  /* ── P7 建过的每个工作区都记得（R3-04 / R2-02 的 Map） ──
+  /* ── P7 建过的每个工作区都记得（#6：逻辑已抽到 fresh-worktrees.ts，判据直接测真身） ──
  *
  * 缺陷形态：`fresh` 只记「最近建的那一个」。三步序列「建 A → 建 B → 回到 A」
  * 里 `fresh` 记的是 B、`focus` 是 A，匹配不上就退化成 A 自己，`worktreeRepoRoot`
  * 判成 A 的工作区目录 → 再建一层 → 悄悄长出 n 层树。
  *
- * 两半各管一件事：
- * - **P7a 静态守卫**：产品那段不可 import（在组件体内），所以断言它的**形状**——
- *   用 `Map` 记全部、按 `samePath` 逐条比。有人改回单槽位，这条红。
- * - **P7b 三步序列**：用**真的** `resolveWorktreeRepoRoot` + **真的** `samePath` 复刻
- *   组件层那段遍历，跑「建 A → 建 B → 回 A」，断言解析到 A 的主检出。
- *
- * 局限要说清：P7b 验的是「这个形状能解决三步序列」，不是「产品跑起来会这么做」。
- * 让 P7b 有意义的正是 P7a——它保证产品确实会长成被复刻的那个形状。
+ * 三半各管一件事：
+ * - **P7a 接线守卫**：组件真的 import / 调用 `useFreshWorktrees()`，把 `remember` 与 `find` 接在
+ *   `worktreeRepoRoot` 上，且不再内联旧 Map —— 保证 P7b 测的那份实现就是产品在跑的那份。
+ * - **P7b 三步序列（行为）**：在浏览器里直接 import 产品的 `useFreshWorktrees()`，跑「建 A → 建 B →
+ *   回到 A / B」，断言解析到主检出；重渲染后记忆仍在（hook 的 ref 没被重建）。
+ * - **P7c 反向探针**：把 `fresh-worktrees.ts` 的副本改成单槽位 / `repoRoot` 取 `p` / `samePath` 短路，
+ *   同一段序列必须给出错误答案（被抓住）——证明 P7b 对「形状对、语义错」有鉴别力。
  */
 {
-  /*
-   * 读源码后**立刻剥注释**：下面 P7a 那几条都是 `/re/.test(shellSrc)`，而注释里会写出
-   * `for (const [p, root] of freshWorktreesRef.current)`、`samePath(p, focus)` 这些片段
-   * （本仓注释风格就爱写「原来错在哪」）。不剥注释 → 真代码删掉、注释留着，P7a 照样绿。
-   *
-   * 注意：`probe()` 里那个 `src` **不能**剥 —— 反向探针要拿原文件做正则替换造破坏，
-   * 剥了注释反而改不动真实代码。
-   */
+  /* 剥注释再断言：本仓注释爱写「原来错在哪」，不剥的话注释里的旧代码名也会让正则绿。 */
   const shellSrc = stripComments(fs.readFileSync(SHELL, 'utf8'))
   check(
-    /freshWorktreesRef\s*=\s*useRef\(new Map<string,\s*string>\(\)\)/.test(shellSrc),
-    'P7a 新建的工作区按 Map 记全部（不是只记最近一个）'
-  )
-  /*
-   * 按大括号配平取 for 循环体，再在体内断言 samePath 判定 —— 原来用 `[\s\S]{0,120}`
-   * 字符窗口，窗内没有这句就报红、窗再宽松一点又会扫到循环外的同名判断。
-   */
-  const p7LoopAt = shellSrc.indexOf('for (const [p, root] of freshWorktreesRef.current)')
-  const p7LoopBrace = p7LoopAt < 0 ? -1 : shellSrc.indexOf('{', p7LoopAt)
-  const p7LoopBody = p7LoopBrace < 0 ? '' : sliceBraced(shellSrc, p7LoopBrace) ?? ''
-  check(
-    p7LoopBody.length > 0 && /if \(samePath\(p, focus\)\) \{/.test(p7LoopBody),
-    'P7a 按 samePath 逐条匹配焦点目录（复用唯一实现，不自己写归一化）'
-  )
-  /* 守卫不得被短路：`if (false && samePath(...))` 形状上仍匹配上面那条正则，
-     而语义上等于「永不匹配」——正是这个缺陷会让 n 层树重现。 */
-  check(
-    !/if \(\s*(false|0|null)\s*&&[^)]*samePath/.test(shellSrc) && !/if \(!\s*samePath\(p, focus\)\)/.test(shellSrc),
-    'P7a samePath 的匹配分支没被恒假短路或取反'
+    /import\s*\{\s*useFreshWorktrees\s*\}\s*from\s*'\.\/fresh-worktrees'/.test(shellSrc),
+    'P7a 组件 import 抽出的 fresh-worktrees 模块（判据测的就是它在跑的那份）'
   )
   check(
-    /fresh = \{ path: p, repoRoot: root \}/.test(shellSrc),
-    'P7a 记的 (目录 → 主检出) 方向不能反：repoRoot 取 root 不取 p（取 p 就是 R2-02 原缺陷，会 n 层树）'
+    /const\s+freshWorktrees\s*=\s*useFreshWorktrees\(\)/.test(shellSrc),
+    'P7a 组件调用 useFreshWorktrees() 拿记忆表'
   )
   check(
-    /freshWorktreesRef\.current\.set\(path, worktreeRepoRoot \?\? path\)/.test(shellSrc),
-    'P7a 写入时右侧是主检出（worktreeRepoRoot），不是刚建的目录本身'
+    /fresh:\s*freshWorktrees\.find\(focus\)/.test(shellSrc),
+    'P7a 解析主检出时用 find(focus) 查记忆表'
   )
   check(
-    /freshWorktreesRef\.current\.set\(path,/.test(shellSrc),
-    'P7a 建完把 (目录 → 主检出) 写进 Map'
+    /freshWorktrees\.remember\(path,\s*worktreeRepoRoot \?\? path\)/.test(shellSrc),
+    'P7a 建完把 (目录 → 主检出) 写进记忆表（右侧是主检出，不是刚建的目录本身）'
+  )
+  check(
+    !/freshWorktreesRef/.test(shellSrc) && !/new Map<string,\s*string>\(\)/.test(shellSrc),
+    'P7a 旧的组件体内联 Map 已移除（不留两套实现）'
   )
 
-  const { result, pageErrors } = await runInBrowser({
-    entry: PICKER,
-    entrySource: entrySource(),
-    settleMs: 900,
-    drive: async (page) =>
-      page.evaluate(() => {
-        const MAIN = 'D:/code/deva'
-        const A = 'D:/code/deva-worktrees/a-1'
-        const B = 'D:/code/deva-worktrees/b-2'
-        const samePath = window.__samePath
-        const resolve = window.__resolveRepoRoot
-        /* 复刻 ChatFirstShell 的 Map 遍历（形状由 P7a 守住） */
-        const makeResolver = () => {
-          const map = new Map()
-          return {
-            created: (path, root) => map.set(path, root),
-            at: (focus) => {
-              let fresh = null
-              if (focus) {
-                for (const [p, root] of map) {
-                  if (samePath(p, focus)) {
-                    fresh = { path: p, repoRoot: root }
-                    break
-                  }
-                }
-              }
-              /* 快照未回：`hit` 恒 null（这正是刚建完的真实形态） */
-              return resolve({ focus, fresh, hit: null, activeProjectPath: MAIN })
-            }
-          }
-        }
-        const r = makeResolver()
-        r.created(A, MAIN)
-        r.created(B, MAIN)
-        /* 三步：建 A → 建 B → 回到 A */
-        const backToA = r.at(A)
-        /* 对照：单槽位（只记最近一个）会返回什么——证明两种形状确实可区分 */
-        const singleSlot = (() => {
-          const last = { path: B, repoRoot: MAIN }
-          return resolve({ focus: A, fresh: samePath(last.path, A) ? last : null, hit: null, activeProjectPath: MAIN })
-        })()
-        return { backToA, singleSlot, a: A, b: B }
-      })
-  })
+  const { result, pageErrors } = await runFreshSequence(FRESH)
   check(pageErrors.length === 0, `P7b 页面无运行期错误 :: ${pageErrors.join(' | ') || 'none'}`)
+  const expectedFreshEntry = FRESH.split('\\').join('/').replace(/\.ts$/, '')
   check(
-    result.backToA === 'D:/code/deva',
-    `P7b 建 A → 建 B → 回到 A 仍解析到主检出（不长 n 层树） :: ${result.backToA}`
+    result.entry === expectedFreshEntry,
+    `P7b 测的是产品 fresh-worktrees 模块 :: ${JSON.stringify(result.entry)}`
   )
+  const seq = result.seq || {}
+  check(seq.backToA === 'D:/code/deva', `P7b 建 A → 建 B → 回到 A 仍解析到主检出（不长 n 层树） :: ${seq.backToA}`)
+  check(seq.backToB === 'D:/code/deva', `P7b 回到 B 同样解析到主检出 :: ${seq.backToB}`)
+  check(seq.caseDiff === 'D:/code/deva', `P7b 同一目录的不同写法（大小写 / 斜杠）也认 :: ${seq.caseDiff}`)
+  check(seq.unknown === 'D:/code/other-dir', `P7b 没建过的目录不误认（回落它自己） :: ${seq.unknown}`)
   /* 这条证明「三步序列真的能区分两种实现」：单槽位必须给出不同答案，
      否则 P7b 通过就只是因为两条路都走通了，什么都没验。 */
   check(
-    result.singleSlot !== result.backToA,
-    `P7b 单槽位实现会给出不同答案（说明三步序列真有鉴别力） :: Map=${result.backToA} 单槽位=${result.singleSlot}`
+    seq.singleSlot !== seq.backToA,
+    `P7b 单槽位实现会给出不同答案（说明三步序列真有鉴别力） :: Map=${seq.backToA} 单槽位=${seq.singleSlot}`
+  )
+
+  /* P7c 反向探针：每条都该被抓住 */
+  await probeFresh('单槽位（只记最近一个）', (s) =>
+    s.replace('map.set(path, repoRoot)', 'map.clear()\n  map.set(path, repoRoot)')
+  )
+  await probeFresh('记的方向反了（repoRoot 取 p 不取 root）', (s) =>
+    s.replace('return { path: p, repoRoot: root }', 'return { path: p, repoRoot: p }')
+  )
+  await probeFresh('samePath 匹配被恒假短路', (s) =>
+    s.replace('if (samePath(p, focus))', 'if (false && samePath(p, focus))')
   )
 }
-  const after = { picker: md5(PICKER), composer: md5(COMPOSER), shell: md5(SHELL) }
+  const after = { picker: md5(PICKER), composer: md5(COMPOSER), shell: md5(SHELL), fresh: md5(FRESH) }
   check(
-    before.picker === after.picker && before.composer === after.composer && before.shell === after.shell,
+    before.picker === after.picker &&
+      before.composer === after.composer &&
+      before.shell === after.shell &&
+      before.fresh === after.fresh,
     'P1 产品文件在判据期间未被改动（含未被换成注入副本）'
   )
   /* 探针的副本短暂落在产品源码目录里（同目录才能解析相对 import）。
