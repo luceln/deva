@@ -375,7 +375,7 @@ function statics() {
   const chat = stripComments(fs.readFileSync(path.join(SVC, 'chat.ts'), 'utf8'))
   const rr = stripComments(fs.readFileSync(path.join(SVC, 'req-resolve.ts'), 'utf8'))
 
-  yes('A1 PlusFeature 多了 requests', /export type PlusFeature = 'board' \| 'board-write' \| 'members' \| 'requests' \| 'models'/.test(rwp))
+  yes('A1 PlusFeature 多了 requests（#137 追加 display）', /export type PlusFeature = 'board' \| 'board-write' \| 'members' \| 'requests' \| 'models' \| 'display'/.test(rwp))
   yes(
     'A2 有 plus_resolve_req 请求帧（rid / sid / reqId / choice / payload?）',
     /\|\s*\{\s*t:\s*'plus_resolve_req'[\s;]+rid:\s*string[\s;]+sid:\s*string[\s;]+reqId:\s*string[\s;]+choice:\s*PlusReqChoice[\s;]+payload\?:\s*ChatResolveReqPayload[\s;]*\}/.test(
@@ -407,8 +407,8 @@ function statics() {
   )
   yes('A9 协议不升版（PLUS_PROTOCOL_VERSION / WEB_PROTOCOL_VERSION 仍为 1）', /export const WEB_PROTOCOL_VERSION = 1\b/.test(rw) && /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp))
   yes(
-    'A10 caps 声明 requests 能力',
-    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models'\]/.test(ad)
+    'A10 caps 声明 requests 能力（#137 追加 display）',
+    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models',\s*'display'\]/.test(ad)
   )
   yes(
     'A11 adapter 分派 plus_resolve_req / plus_closeout_launch 到 handlePlusReqFrame',

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { writeFileAtomic } from './atomic-write'
 import type { ConfigChangedEvent, ConfigSetResult } from '../../shared/config-protocol'
+import type { MessageLevel } from '../../shared/remote-web-plus'
 import { DEVA_HOME_DIRNAME } from '../../shared/brand'
 
 /** 审批方式四档（#130，`antiHandroll.approval`）。与 `antiHandroll.level`（哪些门存在）正交。 */
@@ -27,6 +28,24 @@ export interface AntiHandrollConfig {
   gatekeeperModel?: string
   /** 界面基线目录覆盖（按路径段匹配）。 */
   baselineDirs?: string[]
+}
+
+/** 消息显示档位缺省值（精简）：没配置 / 值不认识时用它。 */
+export const DEFAULT_MESSAGE_LEVEL: MessageLevel = 'brief'
+
+/** 外部输入（config.json / IPC）→ 是否合法档位。 */
+export function isMessageLevel(v: unknown): v is MessageLevel {
+  return v === 'brief' || v === 'noTools' || v === 'noThink' || v === 'all'
+}
+
+/**
+ * `config.json` 顶层 `display` 段（#137）：消息显示档位，一个电脑一个值、所有连接手机共用。
+ * 与 `antiHandroll` 一样只作文档与字段对照的单一声明——配置是自由 JSON，读取端各自 try/catch 回落
+ * （见 `remote/web/display.ts` 的 readDisplayLevel）。
+ */
+export interface DisplayConfig {
+  /** 档位：精简 / 不显示工具调用 / 不展示思考 / 全部消息；缺省 `brief`。 */
+  messageLevel?: MessageLevel
 }
 
 /**

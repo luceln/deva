@@ -10,9 +10,11 @@ import type { ResolveReqResult } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
 import {
   PLUS_PROTOCOL_VERSION,
+  type MessageLevel,
   type PlusActRequest,
   type PlusActResult,
   type PlusBoardTestGate,
+  type PlusDisplayActResult,
   type PlusMemberEntry,
   type PlusModelsAct,
   type PlusModelsActResult,
@@ -25,6 +27,8 @@ import type {
   PlusActOutcome,
   PlusBoardAct,
   PlusBoardData,
+  PlusDisplayAct,
+  PlusDisplayActOutcome,
   PlusMember,
   PlusMemberHistory,
   PlusModelAct,
@@ -212,6 +216,30 @@ function modelFailureText(result: Extract<PlusModelsActResult, { ok: false }>): 
   }
 }
 
+/** `plus_display_act_result` 的失败原因：电脑端给了人话就原文显示，没给再按错误码查表。 */
+function displayFailureText(result: Extract<PlusDisplayActResult, { ok: false }>): string {
+  const raw = result.message?.trim()
+  if (raw) return raw
+  switch (result.error) {
+    case 'bad-action':
+      return t('displayErrBadAction')
+    case 'invalid':
+      return t('displayErrInvalid')
+    case 'busy':
+      return t('displayErrBusy')
+    case 'write-failed':
+      return t('displayErrWriteFailed')
+    default:
+      return t('displayErrUnknown')
+  }
+}
+
+/** 是不是合法的档位取值（帧可能来自旧 / 异常电脑端，落库前先挡掉）。 */
+const MSG_LEVELS: readonly MessageLevel[] = ['brief', 'noTools', 'noThink', 'all']
+function isMessageLevel(v: unknown): v is MessageLevel {
+  return typeof v === 'string' && (MSG_LEVELS as readonly string[]).includes(v)
+}
+
 /** 电脑端成员条目 → 手机端成员元数据（字段名与 mock 的 `PlusMember` 一致）。 */
 function toPlusMember(e: PlusMemberEntry): PlusMember {
   return {
@@ -258,6 +286,10 @@ export class RealPlusClient {
   private requestsLoaded = false
   private modelsRev = 0
   private modelsLoaded = false
+  private displaySupported = false
+  private displayRev = 0
+  private displayLoaded = false
+  private displayLevel: MessageLevel = 'brief'
   private board: BoardSnapshot | null = null
   private pending: PendingSnapshot | null = null
   private memberEntries: PlusMemberEntry[] = []
@@ -277,9 +309,11 @@ export class RealPlusClient {
   private readonly pendingResolves = new Map<string, { resolve: (out: { ok: boolean; message?: string }) => void }>()
   private readonly pendingLaunches = new Set<string>()
   private readonly pendingModelActs = new Map<string, { resolve: (ok: boolean) => void }>()
+  private readonly pendingDisplayActs = new Map<string, { resolve: (out: PlusDisplayActOutcome) => void }>()
   private actSeq = 0
   private reqSeq = 0
   private modelSeq = 0
+  private displaySeq = 0
 
   private mainSid = ''
   private mainTitle = ''
@@ -531,6 +565,35 @@ export class RealPlusClient {
     })
   }
 
+  /** 消息显示档位写操作：映射成 `plus_display_act`，等 `plus_display_act_result` 按 ok 返回最终档位。 */
+  private readonly displayAct: PlusDisplayAct = {
+    set: (level) => this.displaySet(level)
+  }
+
+  private displaySet(level: MessageLevel): Promise<PlusDisplayActOutcome> {
+    if (!this.supported || !this.displaySupported) {
+      return Promise.resolve({ ok: false, message: t('plusReadOnly') })
+    }
+    // 还没收到快照就不发 act（界面在 display 出现前也拿不到 act；这里防住旧闭包）。
+    if (!this.displayLoaded) return Promise.resolve({ ok: false, message: t('plusActDisconnected') })
+    const sender = this.sender
+    if (!sender) return Promise.resolve({ ok: false, message: t('plusActDisconnected') })
+    const rid = `pd_${Date.now().toString(36)}_${++this.displaySeq}`
+    return new Promise<PlusDisplayActOutcome>((resolve) => {
+      this.pendingDisplayActs.set(rid, { resolve })
+      let sent = false
+      try {
+        sent = sender({ t: 'plus_display_act', rid, act: { op: 'set', level } })
+      } catch {
+        sent = false
+      }
+      if (!sent) {
+        this.pendingDisplayActs.delete(rid)
+        resolve({ ok: false, message: t('plusActDisconnected') })
+      }
+    })
+  }
+
   /** 进入成员会话 / 往前翻页：真实连接发 `plus_member_session`，结果走 `plus_member_history` 帧。 */
   private readonly loadMemberHistory = (memberId: string, opts: { before?: number } = {}): void => {
     if (!this.supported || !this.membersSupported) return
@@ -616,6 +679,7 @@ export class RealPlusClient {
     this.clearRequests()
     this.clearMembers()
     this.clearModels()
+    this.clearDisplay()
     this.source = undefined
     if (had) this.emit()
   }
@@ -668,6 +732,15 @@ export class RealPlusClient {
       case 'plus_models_act_result':
         this.onModelActResult(f)
         return
+      case 'plus_display':
+        this.onDisplay(f)
+        return
+      case 'plus_display_delta':
+        this.onDisplayDelta(f)
+        return
+      case 'plus_display_act_result':
+        this.onDisplayActResult(f)
+        return
       default:
         return
     }
@@ -687,6 +760,7 @@ export class RealPlusClient {
         this.clearRequests()
         this.clearMembers()
         this.clearModels()
+        this.clearDisplay()
         this.source = undefined
         this.emit()
       }
@@ -696,17 +770,20 @@ export class RealPlusClient {
     const members = f.features.includes('members')
     const requests = f.features.includes('requests')
     const models = f.features.includes('models')
+    const display = f.features.includes('display')
     const changed =
       !this.supported ||
       this.writable !== writable ||
       this.membersSupported !== members ||
       this.requestsSupported !== requests ||
-      this.modelsSupported !== models
+      this.modelsSupported !== models ||
+      this.displaySupported !== display
     this.supported = true
     this.writable = writable
     this.membersSupported = members
     this.requestsSupported = requests
     this.modelsSupported = models
+    this.displaySupported = display
     if (!writable) {
       const had = this.pendingActs.size > 0
       this.failPendingActs(t('plusReadOnly'))
@@ -729,6 +806,15 @@ export class RealPlusClient {
       this.failPendingModels()
       if (had) this.toastFn?.(t('plusReadOnly'), false)
       this.clearModels()
+    }
+    if (!display) {
+      const had = this.pendingDisplayActs.size > 0
+      this.failPendingDisplay()
+      if (had) this.toastFn?.(t('plusReadOnly'), false)
+      this.clearDisplay()
+    } else if (!this.displayLoaded) {
+      // 可选：caps 声明了 display 但还没收到快照，主动要一次（hello / refresh 也会自动推）。
+      this.requestDisplay()
     }
     if (changed || !this.source) this.rebuild()
   }
@@ -923,6 +1009,64 @@ export class RealPlusClient {
     this.secretsAvailable = false
   }
 
+  /** 消息显示档位快照：rev 比手上大才应用；值不合法整帧忽略（保持旧值）。 */
+  private onDisplay(f: Extract<WebServerFrame, { t: 'plus_display' }>): void {
+    if (!this.supported || !this.displaySupported) return
+    if (!isMessageLevel(f.level)) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.displayRev) return
+    this.displayRev = f.rev
+    this.displayLoaded = true
+    this.displayLevel = f.level
+    this.rebuild()
+  }
+
+  /** 消息显示档位增量：rev 比手上大才应用（丢弃过期 / 重复增量）。 */
+  private onDisplayDelta(f: Extract<WebServerFrame, { t: 'plus_display_delta' }>): void {
+    if (!this.supported || !this.displaySupported || !this.displayLoaded) return
+    if (!isMessageLevel(f.level)) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.displayRev) return
+    this.displayRev = f.rev
+    this.displayLevel = f.level
+    this.rebuild()
+  }
+
+  /** 档位写回执：成功以返回的 level 为准（立即生效，随后 delta 同值会被 rev 规则接受但无变化）。 */
+  private onDisplayActResult(f: Extract<WebServerFrame, { t: 'plus_display_act_result' }>): void {
+    const pending = this.pendingDisplayActs.get(f.rid)
+    if (!pending) return
+    this.pendingDisplayActs.delete(f.rid)
+    if (!f.result.ok) {
+      pending.resolve({ ok: false, message: displayFailureText(f.result) })
+      return
+    }
+    if (isMessageLevel(f.result.level)) {
+      this.displayLoaded = true
+      this.displayLevel = f.result.level
+      this.rebuild()
+      pending.resolve({ ok: true, level: f.result.level })
+      return
+    }
+    pending.resolve({ ok: true })
+  }
+
+  /** 主动要一份档位快照（rid 省略：快照不需要关联回执）。 */
+  private requestDisplay(): void {
+    const sender = this.sender
+    if (!sender) return
+    try {
+      sender({ t: 'plus_display' })
+    } catch {
+      /* 断线：重连后 hello 会再推快照 */
+    }
+  }
+
+  private clearDisplay(): void {
+    this.displaySupported = false
+    this.displayRev = 0
+    this.displayLoaded = false
+    this.displayLevel = 'brief'
+  }
+
   private clearRequests(): void {
     this.requestsSupported = false
     this.requestsRev = 0
@@ -970,10 +1114,12 @@ export class RealPlusClient {
       this.pendingActs.size > 0 ||
       this.pendingResolves.size > 0 ||
       this.pendingLaunches.size > 0 ||
-      this.pendingModelActs.size > 0
+      this.pendingModelActs.size > 0 ||
+      this.pendingDisplayActs.size > 0
     this.failPendingActs(message)
     this.failPendingReqs(message)
     this.failPendingModels()
+    this.failPendingDisplay()
     if (had) this.toastFn?.(message, false)
   }
 
@@ -995,6 +1141,13 @@ export class RealPlusClient {
     const pending = [...this.pendingModelActs.values()]
     this.pendingModelActs.clear()
     for (const p of pending) p.resolve(false)
+  }
+
+  private failPendingDisplay(): void {
+    if (!this.pendingDisplayActs.size) return
+    const pending = [...this.pendingDisplayActs.values()]
+    this.pendingDisplayActs.clear()
+    for (const p of pending) p.resolve({ ok: false, message: t('plusActDisconnected') })
   }
 
   private finish(p: PendingSnapshot): void {
@@ -1035,6 +1188,9 @@ export class RealPlusClient {
       mainTitle: this.mainTitle,
       closeoutLaunch: requests ? this.closeoutLaunch : () => false,
       ...(models ? { modelSettings: this.buildModelSource() } : {}),
+      ...(this.supported && this.displaySupported && this.displayLoaded
+        ? { display: { level: this.displayLevel, act: this.displayAct } }
+        : {}),
       readOnly: !writable
     }
   }

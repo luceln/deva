@@ -290,8 +290,8 @@ function statics() {
   const sec = stripComments(fs.readFileSync(path.join(SVC, 'secrets.ts'), 'utf8'))
 
   yes(
-    'A1 PlusFeature 多了 models（原有四项保留）',
-    /export type PlusFeature = 'board' \| 'board-write' \| 'members' \| 'requests' \| 'models'/.test(rwp)
+    'A1 PlusFeature 多了 models（原有四项保留；#137 追加 display）',
+    /export type PlusFeature = 'board' \| 'board-write' \| 'members' \| 'requests' \| 'models' \| 'display'/.test(rwp)
   )
   yes(
     'A2 有 plus_models 请求帧（rid?）与 plus_models_act 请求帧（rid / act: PlusModelsAct）',
@@ -342,8 +342,8 @@ function statics() {
   )
   yes('A9 协议不升版（PLUS_PROTOCOL_VERSION / WEB_PROTOCOL_VERSION 仍为 1）', /export const WEB_PROTOCOL_VERSION = 1\b/.test(rw) && /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp))
   yes(
-    'A10 caps 声明 models 能力（原四项保留）',
-    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models'\]/.test(ad)
+    'A10 caps 声明 models 能力（原四项保留；#137 追加 display）',
+    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models',\s*'display'\]/.test(ad)
   )
   yes(
     'A11 adapter 分派 plus_models / plus_models_act 到 modelsFeed 与 handlePlusModelsAct',

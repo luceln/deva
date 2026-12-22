@@ -9,7 +9,7 @@ import type {
   ReqResearchBlock
 } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
-import type { PlusModelDef, PlusProvider as WirePlusProvider } from '../shared/remote-web-plus'
+import type { PlusModelDef, PlusProvider as WirePlusProvider, MessageLevel } from '../shared/remote-web-plus'
 import type { WebMessage } from '../shared/remote-web'
 
 /**
@@ -264,6 +264,30 @@ export interface PlusModelSource extends PlusModelSettingsData {
   act: PlusModelAct
 }
 
+/** 档位写入结果：成功以服务器回的 `level` 为准，失败带人话 `message`（界面 toast 后保持原选中）。 */
+export interface PlusDisplayActOutcome {
+  ok: boolean
+  level?: MessageLevel
+  message?: string
+}
+
+/**
+ * #137 消息显示档位写入：真实连接映射为 `plus_display_act` 并等 `plus_display_act_result`；
+ * mock 内存版直接改内存值。界面不乐观改本地，等服务器回调值再更新。
+ */
+export interface PlusDisplayAct {
+  set(level: MessageLevel): Promise<PlusDisplayActOutcome>
+}
+
+/**
+ * 消息显示档位（一个电脑一个值，所有连接手机共用）：`level` 以电脑端下发的快照 / 增量为权威，
+ * `act` 用来改档。真实连接仅在 `plus_caps.features` 含 `display` 时提供。
+ */
+export interface PlusDisplaySource {
+  level: MessageLevel
+  act: PlusDisplayAct
+}
+
 export interface PlusSource {
   board: PlusBoardData
   act: PlusBoardAct
@@ -300,6 +324,8 @@ export interface PlusSource {
   closeoutLaunch(id: string): boolean
   /** 模型设置：真实连接仅在 `plus_caps.features` 含 `models` 时提供；缺省时入口隐藏、页面显示空态。 */
   modelSettings?: PlusModelSource
+  /** 消息显示档位：真实连接仅在 `plus_caps.features` 含 `display` 时提供；缺省时界面回落本地缓存。 */
+  display?: PlusDisplaySource
 }
 
 /** 页面之间的跳转由宿主给（原版 App 用导航栈，mock 用自己的状态）。 */

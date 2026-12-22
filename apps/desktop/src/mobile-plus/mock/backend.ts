@@ -1,12 +1,15 @@
 import { b64uEncode } from '../../shared/remote-crypto'
 import type { WebMessage, WebModel, WebPersona, WebSession } from '../../shared/remote-web'
+import type { MessageLevel } from '../../shared/remote-web-plus'
 import type { Auth, Link, LinkEvents } from '../../mobile/link'
+import { prefGet } from '../../mobile/vault'
 import { t } from '../strings'
 import { evaluateGate } from '../../shared/board-gates'
 import type { MockBridge } from '../plus-bridge'
 import type {
   PlusBoardAct,
   PlusBoardData,
+  PlusDisplayAct,
   PlusModelSettingsData,
   PlusModelSource,
   PlusReqAct,
@@ -21,6 +24,13 @@ import { BOARD, INLINE_REQUEST, MAIN_SID, MEMBERS, MESSAGES, PERSONAS, REQUESTS,
 import { MockLink, type MockLinkHost } from './link'
 
 const noopToast = (): void => undefined
+
+/** mock 的「服务端」档位：初始取本机缓存（模拟电脑端 config.json 里存着的值），之后由 set 改。 */
+const DISPLAY_LEVELS: readonly MessageLevel[] = ['brief', 'noTools', 'noThink', 'all']
+function initialMockDisplay(): MessageLevel {
+  const v = prefGet('displayLevel')
+  return typeof v === 'string' && (DISPLAY_LEVELS as readonly string[]).includes(v) ? (v as MessageLevel) : 'brief'
+}
 
 /**
  * mock 预览里「验收」没有可用的模型：往它那里发消息会被拒（同电脑端「还没有可用的模型」），
@@ -57,6 +67,14 @@ export class MockBackend implements MockBridge, MockLinkHost {
   private runtimeState: Map<string, PlusRuntime> = initialRuntime()
   private modelData: PlusModelSettingsData = MODEL_SETTINGS
   private modelSettings: PlusModelSource
+  private displayLevel: MessageLevel = initialMockDisplay()
+  private readonly displayAct: PlusDisplayAct = {
+    set: async (level) => {
+      this.displayLevel = level
+      this.notify()
+      return { ok: true, level }
+    }
+  }
   private listeners = new Set<() => void>()
   private snapshot: { plus: PlusSource }
   private toast: (text: string, ok?: boolean) => void = noopToast
@@ -370,7 +388,8 @@ export class MockBackend implements MockBridge, MockLinkHost {
       mainSid: MAIN_SID,
       mainTitle: t('mockMainTitle'),
       closeoutLaunch: this.closeoutLaunch,
-      modelSettings: this.modelSettings
+      modelSettings: this.modelSettings,
+      display: { level: this.displayLevel, act: this.displayAct }
     }
   }
 

@@ -647,7 +647,20 @@ const PLUS = {
   boardCancelEmptyHint: ['把需要暂时搁置的卡移到「已取消」后会显示在这里', 'Cards moved to Cancelled appear here'],
   boardEmptyBoard: ['这张板上还没有卡', 'No cards on this board yet'],
   boardEmptyBoardHint: ['点「新建卡」创建第一张卡', 'Tap "New" to create the first one'],
-  boardSearchClear: ['清空搜索', 'Clear search']
+  boardSearchClear: ['清空搜索', 'Clear search'],
+  // #137 消息显示档位（原型）：入口在设置页「提醒与显示」一行「显示档位」
+  levelRowLabel: ['显示档位', 'Display level'],
+  levelBrief: ['精简', 'Brief'],
+  levelNoTools: ['不显示工具调用', 'Hide tool calls'],
+  levelNoThink: ['不展示思考', 'Hide thinking'],
+  levelAll: ['全部消息', 'All messages'],
+  levelThought: ['已思考', 'Thought'],
+  levelRan: ['已运行', 'Ran'],
+  displayErrBadAction: ['无法识别这次档位操作，升级后再试', 'Could not recognize that display-level action'],
+  displayErrInvalid: ['档位取值不合法', 'That display level is not valid'],
+  displayErrBusy: ['电脑端正在导入配置，稍后再试', 'The desktop is importing its configuration; try again shortly'],
+  displayErrWriteFailed: ['无法保存显示档位，请重试', 'Could not save the display level; try again'],
+  displayErrUnknown: ['无法保存显示档位，请重试', 'Could not save the display level; try again']
 } as const
 
 export type StrKey = BaseStrKey | keyof typeof PLUS

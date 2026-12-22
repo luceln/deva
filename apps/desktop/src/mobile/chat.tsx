@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AlarmClock, ChevronLeft, MoreHorizontal } from 'lucide-react'
 import type { WebDelivered, WebMessage, WebPart, WebPersona } from '../shared/remote-web'
 import type { Store } from './App'
@@ -178,6 +178,7 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
               speaker={ext?.speaker}
               enter={enterFrom !== null && Number(m.id) >= enterFrom}
               onOpen={openFile}
+              renderPart={ext?.renderPart}
               dots={here}
               stalled={here && !ready}
               retry={here ? session?.retry : undefined}
@@ -344,6 +345,7 @@ const Reply = memo(function Reply({
   speaker,
   enter,
   onOpen,
+  renderPart,
   dots,
   stalled,
   retry
@@ -357,6 +359,8 @@ const Reply = memo(function Reply({
   /** 现在新挂上的气泡要淡入。 */
   enter: boolean
   onOpen: (file: WebDelivered) => void
+  /** 自定义 part 渲染（二开插槽，缺省走原版）。 */
+  renderPart?: (p: WebPart) => ReactNode | null | undefined
   /** 进行中的点接在这条下面。 */
   dots: boolean
   stalled: boolean
@@ -383,7 +387,7 @@ const Reply = memo(function Reply({
           <div className="ga__who">{speaker}</div>
         ) : null}
         {m.parts.map((p, i) => (
-          <Part key={i} p={p} enter={enter} onOpen={onOpen} />
+          <Part key={i} p={p} enter={enter} onOpen={onOpen} renderPart={renderPart} />
         ))}
         {dots && <Dots stalled={stalled} retry={retry} />}
         {!dots && m.durationMs ? <div className="ga__meta">{t('doneMeta', { d: fmtDuration(m.durationMs) })}</div> : null}
@@ -396,8 +400,21 @@ const Reply = memo(function Reply({
  * 回复里的一段正文 / 一个交付文件 / 一行提示 / 一行回执。要不要淡入在挂上时定下，之后不变（已显示的不会再闪一次）。
  * 回执不淡入：它接替的是末尾那条已经显示着的（见 receipt.tsx）。
  */
-function Part({ p, enter, onOpen }: { p: WebPart; enter: boolean; onOpen: (file: WebDelivered) => void }): React.JSX.Element {
+function Part({
+  p,
+  enter,
+  onOpen,
+  renderPart
+}: {
+  p: WebPart
+  enter: boolean
+  onOpen: (file: WebDelivered) => void
+  renderPart?: (p: WebPart) => ReactNode | null | undefined
+}): React.JSX.Element {
   const [fresh] = useState(enter)
+  // 二开插槽（#137 显示档位）：认识的过程块交给它；返回 undefined 的走原版渲染。
+  const custom = renderPart?.(p)
+  if (custom !== undefined) return <>{custom}</>
   if (p.k === 'receipt') return <Receipt r={p} />
   const cls = fresh ? ' is-new' : ''
   if (p.k === 'text')

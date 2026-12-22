@@ -28,6 +28,7 @@ import { BoardFeed } from './board'
 import { handlePlusAct } from './board-act'
 import type { Conn, ConnHandlers, ConnSink } from './conn'
 import { createDevice, forgetDeviceKey, getDevice, issueTicket, listDevices, patchDevice } from './devices'
+import { DisplayFeed, displayChangedByKeys, handlePlusDisplayAct } from './display'
 import { sendAttachmentImage, sendDelivered, takeUploads, uploadBegin, uploadCancel, uploadChunk, uploadEnd } from './files'
 import { MembersFeed, handleMemberSession, memberLiveFrame, memberStateChanged } from './members'
 import { ModelsFeed, handlePlusModelsAct, modelsChangedByKeys } from './models'
@@ -119,6 +120,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private readonly membersFeed = new MembersFeed(() => this.feedBroadcast())
   private readonly requestsFeed = new RequestsFeed(() => this.feedBroadcast())
   private readonly modelsFeed = new ModelsFeed(() => this.feedBroadcast())
+  private readonly displayFeed = new DisplayFeed(() => this.feedBroadcast())
 
   constructor(
     readonly id: ChannelId,
@@ -158,7 +160,13 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       onConfigChanged((p) => {
         if (modelsChangedByKeys(p.keys)) this.modelsFeed.schedule()
       }),
-      onConfigWritten(() => this.modelsFeed.schedule())
+      onConfigWritten(() => this.modelsFeed.schedule()),
+      // 消息显示档位（#137）：手机 act 写成功会 publishConfigChanged（keys 含 display）→ 这里 schedule；
+      // PC 端 config:set 写盘走 onConfigWritten（不带 keys，任何写盘都 schedule，档位没变则不发帧）。
+      onConfigChanged((p) => {
+        if (displayChangedByKeys(p.keys)) this.displayFeed.schedule()
+      }),
+      onConfigWritten(() => this.displayFeed.schedule())
     )
   }
 
@@ -173,6 +181,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.membersFeed.stop()
     this.requestsFeed.stop()
     this.modelsFeed.stop()
+    this.displayFeed.stop()
     for (const c of [...this.conns]) c.close()
     this.conns.clear()
   }
@@ -228,6 +237,10 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         return this.modelsFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
       case 'plus_models_act':
         return handlePlusModelsAct((f) => conn.send(f), f.rid, f.act)
+      case 'plus_display':
+        return this.displayFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
+      case 'plus_display_act':
+        return handlePlusDisplayAct((f) => conn.send(f), f.rid, f.act)
       case 'plus_act':
         return handlePlusAct((f) => conn.send(f), f.rid, f.act)
       case 'plus_member_session':
@@ -350,6 +363,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.membersFeed.snapshotTo((f) => conn.send(f))
     this.requestsFeed.snapshotTo((f) => conn.send(f))
     await this.modelsFeed.snapshotTo((f) => conn.send(f))
+    this.displayFeed.snapshotTo((f) => conn.send(f))
   }
 
   // ───────── 列表与历史 ─────────
@@ -747,7 +761,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   // ───────── plus 扩展：看板只读 + 写操作 ─────────
 
   private capsFrame(): WebServerFrame {
-    return { t: 'plus_caps', v: PLUS_PROTOCOL_VERSION, features: ['board', 'board-write', 'members', 'requests', 'models'] }
+    return { t: 'plus_caps', v: PLUS_PROTOCOL_VERSION, features: ['board', 'board-write', 'members', 'requests', 'models', 'display'] }
   }
 
   /** plus 的只读下发（看板 / 成员 / 待确认请求）用的发送器：一条已认证连接都没有时返回 null（feed 不发、也不动基线）。 */

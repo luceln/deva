@@ -1868,6 +1868,10 @@ export const forkZhCN = {
         knowledgeWrite: '正在提议写入知识库',
         knowledgeBrief: '正在生成知识简报'
       }
+    },
+    /* #138 交付卡：原型交付物的「查看原型」入口（在系统浏览器打开本机预览地址）。 */
+    deliver: {
+      viewPreview: '查看原型'
     }
   },
   phone: {
@@ -1976,6 +1980,16 @@ export const forkZhCN = {
       s11f1: '没有「添加到主屏幕」→ 必须 https 打开（http 不支持 PWA）。',
       doneTitle: '已经装好了？',
       doneText: '服务器配好过 → 只需重复第 3 步「部署」，nginx、证书、自动续期都是一次性动作，不必重做；地址或域名换了才需要重签证书。'
+    },
+    /* #137 消息档位：与移动端「显示档位」同一套四档与措辞（默认「精简」），排在「中转方式」下面。 */
+    level: {
+      title: '消息档位',
+      hint: '手机端显示哪些消息',
+      brief: '精简',
+      noTools: '不显示工具调用',
+      noThink: '不展示思考',
+      all: '全部消息',
+      saveFail: '没能保存消息档位，请重试'
     }
   },
 } satisfies MessageTree
@@ -3484,6 +3498,10 @@ export const forkEn = {
         knowledgeWrite: 'Proposing knowledge entry',
         knowledgeBrief: 'Generating knowledge brief'
       }
+    },
+    /* #138 deliverables card: "View prototype" entry for a prototype deliverable (opens the local preview URL in the system browser). */
+    deliver: {
+      viewPreview: 'View prototype'
     }
   },
   phone: {
@@ -3585,6 +3603,16 @@ export const forkEn = {
       s11f1: 'No “Add to Home Screen” → it must be opened over https (http doesn’t support PWA).',
       doneTitle: 'Already installed?',
       doneText: 'If the server is already set up, just repeat step 3 (deploy). nginx, the certificate and auto-renewal are one-off steps; reissue only when the address or domain changes.'
+    },
+    /* #137 message display level: same four levels and wording as the mobile “Display level” setting (default Brief). */
+    level: {
+      title: 'Message display level',
+      hint: 'What messages show on your phone',
+      brief: 'Brief',
+      noTools: 'Hide tool calls',
+      noThink: 'Hide thinking',
+      all: 'All messages',
+      saveFail: 'Could not save the message display level; try again'
     }
   },
 } satisfies MessageTree

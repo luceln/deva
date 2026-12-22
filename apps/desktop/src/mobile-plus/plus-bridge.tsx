@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronRight, SquareKanban } from 'lucide-react'
 import type { AppBridge, AppBridgeApi, AppBridgeState, ChatExt } from '../mobile/app-bridge'
 import type { Link, LinkEvents } from '../mobile/link'
@@ -15,6 +15,7 @@ import { consumeDockBack } from './features/cards/dock-back'
 import { ModelSettingsPage } from './features/settings/ModelSettingsPage'
 import { PendingDock } from './features/cards/Dock'
 import { RequestCard } from './features/cards/ReqCard'
+import { loadLevel, saveLevel, DisplayLevelRow, renderDisplayPart, type ExpandSignal, type MsgLevel } from './features/chat/display-level'
 import { ChatStatus, MemberChatHeader, MembersPill, memberPersona } from './features/members/Members'
 import type { PlusMember, PlusNav, PlusSource } from './plus-types'
 import { t } from './strings'
@@ -93,6 +94,39 @@ function useMockBridge(api: AppBridgeApi, mock: MockBridge): AppBridgeState {
 /** mock / 真实两种来源共用的状态组装（含 hook，必须无条件调用）。 */
 function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBridgeState {
   const { link, hist, sessions, personas, topSid, outboxHistRef, toast, open, back, outbox } = api
+
+  // #137 消息显示档位：以电脑端下发的 level 为权威（快照/增量），localStorage 只作首屏占位与本地缓存。
+  // 未连上 / 未声明 display 能力时（mock harness 等）回落本地读写，保持原有体验。
+  const [level, setLevel] = useState<MsgLevel>(() => loadLevel())
+  const [expand, setExpand] = useState<ExpandSignal>({ v: 0, open: false })
+  const serverLevel = plus?.display?.level
+  useEffect(() => {
+    if (!serverLevel) return
+    setLevel(serverLevel)
+    saveLevel(serverLevel) // 仅缓存：下次首屏先显示上次服务端值
+    setExpand((e) => ({ v: e.v + 1, open: false }))
+  }, [serverLevel])
+  const onLevel = (next: MsgLevel): void => {
+    const apply = (final: MsgLevel): void => {
+      setLevel(final)
+      saveLevel(final)
+      // 切档时所有折叠块先收起：新档默认折叠
+      setExpand((e) => ({ v: e.v + 1, open: false }))
+    }
+    const display = plus?.display
+    if (!display) {
+      apply(next)
+      return
+    }
+    // 电脑端权威：成功以返回的 level 为准，失败保持原选中并 toast 返回的 message（不乐观改本地）。
+    void display.act.set(next).then((r) => {
+      if (!r.ok) {
+        if (r.message) toast(r.message, false)
+        return
+      }
+      apply(r.level ?? next)
+    })
+  }
 
   // 真实连接：写请求的发送器、toast、结项后的会话跳转、主对话信息都由这里注入。
   useEffect(() => {
@@ -173,7 +207,10 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     }
 
     // 成员会话可能不在原版 sessions 里（真实连接下成员历史走成员帧），所以不能加 `sessions.has` 条件。
-    const chatExt = plus && topSid ? buildChatExt({ plus, api, open, back, sessions, personas, topSid }) : undefined
+    const chatExt =
+      plus && topSid
+        ? buildChatExt({ plus, api, open, back, sessions, personas, topSid, level, expand })
+        : undefined
 
     const drawerExtra = plus?.board ? (
       <button type="button" className="nav" onClick={() => nav.openBoard()}>
@@ -198,8 +235,11 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
       </>
     ) : null
 
-    return { onFrame, renderPage, drawerExtra, settingsExtra, chatExt }
-  }, [plus, api, open, back, nav, sessions, personas, topSid])
+    // #137 显示档位是全局偏好（同字号），入口在设置页「提醒与显示」分组里（插在原版设置页字号行之后）。
+    const settingsDisplay = <DisplayLevelRow level={level} onLevel={onLevel} />
+
+    return { onFrame, renderPage, drawerExtra, settingsExtra, settingsDisplay, chatExt }
+  }, [plus, api, open, back, nav, sessions, personas, topSid, level, expand])
 }
 
 /** 对话页插槽：把原版 ChatPage 的会话 / 历史 / 标题栏 / 底部停靠区换成二开的样子。
@@ -216,8 +256,10 @@ function buildChatExt(args: {
   sessions: AppBridgeApi['sessions']
   personas: AppBridgeApi['personas']
   topSid: string
+  level: MsgLevel
+  expand: ExpandSignal
 }): ChatExt {
-  const { plus, api, open, back, sessions, personas, topSid } = args
+  const { plus, api, open, back, sessions, personas, topSid, level, expand } = args
   const sid = topSid
   const session = sessions.get(sid)
   // 真实连接的成员会话不在原版 sessions 里，身份与历史都从 plus 取；mock 仍走原版会话与历史。
@@ -306,6 +348,9 @@ function buildChatExt(args: {
       )}
     </>
   )
+
+  // #137 消息显示档位：思考 / 工具过程块的折叠渲染（其余 part 交回原版）；档位入口在设置页。
+  ext.renderPart = (p) => renderDisplayPart(p, { level, expand })
 
   return ext
 }

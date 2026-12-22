@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { WebClientFrame, WebServerFrame, WebSession, WebPersona } from '../shared/remote-web'
+import type { WebClientFrame, WebServerFrame, WebSession, WebPersona, WebPart } from '../shared/remote-web'
 import type { Auth } from './link'
 import type { CachedHistory } from './cache'
 import type { Link } from './link'
@@ -54,6 +54,8 @@ export interface AppBridgeState {
   drawerExtra?: ReactNode
   /** 设置页「管理」与「提醒与显示」之间追加的分组。 */
   settingsExtra?: ReactNode
+  /** 设置页「提醒与显示」分组里、字号行之后追加的一行（#137 显示档位）。 */
+  settingsDisplay?: ReactNode
 }
 
 /**
@@ -82,6 +84,8 @@ export interface ChatExt {
   headerClass?: string
   /** 标题栏右侧追加（「更多」按钮之前）。 */
   headerExtra?: ReactNode
+  /** 自定义 part 渲染（#137）：返回 null 隐藏该 part，返回 undefined 交回原版渲染。 */
+  renderPart?(p: WebPart): ReactNode | null | undefined
   /** 发件箱之后追加的内联卡。 */
   afterOutgoing?: ReactNode
   /** 包住 Composer（状态行 + 停靠区）。 */

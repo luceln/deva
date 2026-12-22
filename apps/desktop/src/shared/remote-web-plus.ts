@@ -55,8 +55,8 @@ import type { WebMessage } from './remote-web'
  */
 export const PLUS_PROTOCOL_VERSION = 1
 
-/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）。 */
-export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models'
+/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）。 */
+export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display'
 
 /**
  * 待确认请求的处置选择（`plus_resolve_req` 的 `choice`）：确认 / 驳回 / 先不动。
@@ -337,6 +337,37 @@ export type PlusModelsActResult =
   | { ok: false; error: PlusModelsError; message?: string }
 
 /**
+ * 消息显示档位（#137，`config.json` 顶层 `display.messageLevel`）。一个电脑一个值，所有连接手机共用。
+ * 与手机端 `MsgLevel`、PC 端 `PhoneRelaySection` 同一套取值：精简 / 不显示工具调用 / 不展示思考 / 全部消息。
+ * 注意：档位只决定「哪一类过程块不发」，投影过滤依赖 #121 的思考/工具明细帧，本轮只做设置与同步。
+ */
+export type MessageLevel = 'brief' | 'noTools' | 'noThink' | 'all'
+
+/** 手机端发来的档位写操作（`plus_display_act` 的 `act`）。 */
+export type PlusDisplayAct = { op: 'set'; level: MessageLevel }
+
+/** `plus_display_act` 的拒绝原因。 */
+export type PlusDisplayError =
+  /** 不认识的操作 / 形状不对。 */
+  | 'bad-action'
+  /** 档位取值不合法。 */
+  | 'invalid'
+  /** 电脑端正在导入配置（`isConfigHeld`），此刻不收写。 */
+  | 'busy'
+  /** 落盘失败。 */
+  | 'write-failed'
+  /** 执行时抛了异常（`message` 带原因）。 */
+  | 'error'
+
+/**
+ * `plus_display_act` 的回执（只回发起连接，rid 原样带回）：成功带回写入后的档位。
+ * 变更本身由随后的 `plus_display_delta` 广播给所有已认证连接。
+ */
+export type PlusDisplayActResult =
+  | { ok: true; level: MessageLevel }
+  | { ok: false; error: PlusDisplayError; message?: string }
+
+/**
  * 成员的一次最近交差（同电脑端 `MemberRef.last`，status 与 `MemberRunStatus` 同一组）。
  * 不放结论原文：那是成员会话里的消息，要看全文进成员会话（`plus_member_session`）。
  */
@@ -431,6 +462,14 @@ export type PlusClientFrame =
    * `plus_models_delta` 给所有已认证连接。
    */
   | { t: 'plus_models_act'; rid: string; act: PlusModelsAct }
+  /** plus 扩展：要一份消息显示档位快照（电脑端回 `plus_display`；rid 原样带回）。hello / refresh 也会自动推。 */
+  | { t: 'plus_display'; rid?: string }
+  /**
+   * plus 扩展：设置消息显示档位（rid 由手机端生成，电脑端用 `plus_display_act_result` 原样带回）。
+   * 走与 PC 的 `config:set` 同一服务层函数（`setConfigDetailed`），写成功后电脑端把新值广播成
+   * `plus_display_delta` 给所有已认证连接，并 `publishConfigChanged({ keys: ['display'] })` 让 PC 渲染层刷新。
+   */
+  | { t: 'plus_display_act'; rid: string; act: PlusDisplayAct }
 
 /** 电脑端 → 手机端的 plus 扩展帧（全部可选；定义见上）。 */
 export type PlusServerFrame =
@@ -546,3 +585,12 @@ export type PlusServerFrame =
     }
   /** `plus_models_act` 的回执（只回发起连接，rid 原样带回）：成功只带 hasKey / available，绝不含密钥内容。 */
   | { t: 'plus_models_act_result'; rid: string; result: PlusModelsActResult }
+  /**
+   * 消息显示档位快照（hello / refresh 后发出；`plus_display` 请求时也回）：一个电脑一个值。
+   * rev 单调递增，客户端只接受比手上更新的 rev。
+   */
+  | { t: 'plus_display'; rid?: string; rev: number; level: MessageLevel }
+  /** 消息显示档位增量（只在客户端已有一份快照之后发）：level 是全量，直接替换。rev 比手上大才应用。 */
+  | { t: 'plus_display_delta'; rev: number; level: MessageLevel }
+  /** `plus_display_act` 的回执（只回发起连接，rid 原样带回）：成功带回写入后的档位。 */
+  | { t: 'plus_display_act_result'; rid: string; result: PlusDisplayActResult }
