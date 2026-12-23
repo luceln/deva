@@ -424,8 +424,13 @@ function releaseSummaryMock(): ReleaseSummary {
         title: '看板四列的语义与拖拽标记',
         cardRef: ref('card_req_10', 10, '看板四列的语义与拖拽标记', 'req', 'building'),
         commits: [
-          { sha: '40067ac8', message: '列滚动条不再挤压卡片' },
-          { sha: '7e20645a', message: '拖拽落点指示线' }
+          /* 提交标题给完整原文（`type(scope): 中文说明 Deva-N / English`）：界面的概括句与提交行
+             都由 `release-summary.ts` 的 `parseCommitSubject` 现拆，mock 不预切。 */
+          {
+            sha: '40067ac8',
+            message: 'feat(board): 列滚动条不再挤压卡片 Deva-10 / overlay the column scrollbar'
+          },
+          { sha: '7e20645a', message: 'fix(board): 拖拽落点指示线 Deva-10 / draw the drop indicator' }
         ]
       },
       {
@@ -433,7 +438,16 @@ function releaseSummaryMock(): ReleaseSummary {
         kind: 'card',
         title: '窗口拉窄后空列收窄就不再自愈',
         cardRef: ref('card_bug_21', 21, '窗口拉窄后空列收窄就不再自愈', 'bug', 'clarified'),
-        commits: [{ sha: 'b17638b2', message: '空列按容器宽度重算' }]
+        commits: [
+          {
+            sha: 'b17638b2',
+            message: 'fix(board): 空列按容器宽度重算 Deva-21 / recompute empty column width'
+          },
+          {
+            sha: '9c3d4e5f',
+            message: 'fix(board): 空列宽度缓存没随容器更新 Deva-21 / stale cached column width'
+          }
+        ]
       },
       {
         /* 已删卡：cardId 还在、title 为空 → 界面显示「#500 已不存在」、不可点。 */
@@ -441,14 +455,18 @@ function releaseSummaryMock(): ReleaseSummary {
         kind: 'card',
         title: '',
         cardRef: ref('card_deleted_500', 500, '', 'req', ''),
-        commits: [{ sha: '231a63f1', message: '已删需求的历史提交' }]
+        commits: [
+          { sha: '231a63f1', message: 'fix: 已删需求的历史提交 Deva-500 / legacy commit of a deleted card' }
+        ]
       },
       {
         key: 'scope:misc',
         kind: 'scope',
         title: '杂项：文案与构建',
         cardRef: null,
-        commits: [{ sha: 'a1b2c3d4', message: '统一导入失败文案口径' }]
+        commits: [
+          { sha: 'a1b2c3d4', message: 'chore: 统一导入失败文案口径 / unify import failure copy' }
+        ]
       }
     ],
     newCards: [

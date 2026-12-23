@@ -2,13 +2,19 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { COLUMN_LABEL_KEY } from './board-shared'
-import type { ReleaseCardRef, ReleaseCardStat, ReleaseSummary } from './release-summary'
+import {
+  groupSummaryLine,
+  parseCommitSubject,
+  type ReleaseCardRef,
+  type ReleaseCardStat,
+  type ReleaseSummary
+} from './release-summary'
 
 /** 卡片视图的分组顺序（与看板侧栏一致：需求 / Bug / 归类）。 */
 const KIND_ORDER: ReleaseCardRef['kind'][] = ['req', 'bug', 'category']
 
 /**
- * 左栏「变更汇总」面板（#113）：整列替换会话列表（`Rail.tsx` 的 `releaseView`），
+ * 左栏「变更汇总」面板：整列替换会话列表（`Rail.tsx` 的 `releaseView`），
  * 与「最近事项」（`ItemsOverviewPane`）同一套整栏替换结构，不新增列、不改列宽。
  *
  * ## 两个视图，共用一次取数
@@ -24,6 +30,11 @@ const KIND_ORDER: ReleaseCardRef['kind'][] = ['req', 'bug', 'category']
  * ## 卡片视图：按卡类型分组
  *
  * 需求 / Bug / 归类，顺序与看板侧栏一致；空分组照样出（与侧栏「空归类也在」同口径），组内按 `seq` 降序。
+ *
+ * ## 视觉层次
+ *
+ * 段标题（12 / 600 / `--fg-muted`）→ 卡条目（13 / 600 / `--fg`，一条一张 1px 边框的卡）→
+ * 次级信息（提交说明 12 / `--fg-muted`，sha 与日期 11 / `--fg-subtle`）。样式见 `redesign.css` 的 `.cf-rel__*`。
  *
  * ## 已删卡
  *
@@ -89,34 +100,40 @@ export function ReleaseSummaryPane({
   const reasonOf = (cardId: string): string =>
     data?.cards.find((c) => c.cardRef.cardId === cardId)?.halfDoneReason ?? ''
 
-  /** 一行卡引用：有标题就可点（打开卡详情），已删卡（`title===''`）/ scope 线不可点。 */
-  const cardRow = (ref: ReleaseCardRef, extra?: React.ReactNode): React.JSX.Element => {
+  /**
+   * 卡条目标题行：`#seq 标题`。有标题就可点（打开卡详情），已删卡（`title===''`）/ `cardId===''` 不可点。
+   * 标题最多两行、超出省略，全文挂 `title`；序号是次级信息（11px `--fg-subtle`）。
+   */
+  const cardHead = (ref: ReleaseCardRef): React.JSX.Element => {
     const missing = ref.title === ''
     const clickable = !missing && ref.cardId !== ''
     const label = missing ? fill(t('cf.release.cardMissing'), { seq: String(ref.seq) }) : `#${ref.seq} ${ref.title}`
-    const body = (
-      <>
-        <span className="cf-items__reftitle" title={label}>
-          {missing ? (
-            <span className="cf-rel__missing">{label}</span>
-          ) : (
-            <>
-              <span className="cf-items__seq">#{ref.seq}</span>
-              {ref.title}
-            </>
-          )}
-        </span>
-        {extra}
-      </>
+    const inner = (
+      <span className="cf-rel__cardtitle" title={label}>
+        {missing ? (
+          <span className="cf-rel__missing">{label}</span>
+        ) : (
+          <>
+            <span className="cf-items__seq">#{ref.seq}</span>
+            {ref.title}
+          </>
+        )}
+      </span>
     )
     return clickable ? (
-      <button type="button" className="cf-items__refcard" onClick={() => onOpenBoardCard(ref.cardId)}>
-        {body}
+      <button type="button" className="cf-items__refcard cf-rel__cardhd" onClick={() => onOpenBoardCard(ref.cardId)}>
+        {inner}
       </button>
     ) : (
-      <div className="cf-items__refcard is-static">{body}</div>
+      <div className="cf-items__refcard cf-rel__cardhd is-static">{inner}</div>
     )
   }
+
+  const reasonLine = (reason: string): React.JSX.Element => (
+    <div className="cf-setrow__note cf-setrow__note--warn cf-rel__reason" title={reason}>
+      {reason}
+    </div>
+  )
 
   const section = (
     key: string,
@@ -126,9 +143,9 @@ export function ReleaseSummaryPane({
     content: React.ReactNode
   ): React.JSX.Element => (
     <section key={key} className="cf-rel__sec">
-      <div className="cf-items__hd">
-        <span className="cf-items__hdt">{title}</span>
-        {count != null && count > 0 && <span className="cf-items__hdc">{count}</span>}
+      <div className="cf-items__hd cf-rel__sechd">
+        <span className="cf-items__hdt cf-rel__sectitle">{title}</span>
+        {count != null && count > 0 && <span className="cf-items__hdc cf-rel__seccount">{count}</span>}
       </div>
       {count == null || count > 0 ? content : <div className="cf-rel__empty">{empty}</div>}
     </section>
@@ -136,7 +153,7 @@ export function ReleaseSummaryPane({
 
   if (!data) {
     return (
-      <div className="cf-items" ref={rootRef}>
+      <div className="cf-rel" ref={rootRef}>
         <div className="cf-empty">
           {failed ? t('cf.release.loadFailed') : t('cf.release.title')}
           {failed && (
@@ -168,28 +185,48 @@ export function ReleaseSummaryPane({
         t('cf.release.secLines'),
         data.groups.length,
         t('cf.release.emptyLines'),
-        <ul className="cf-rel__groups">
-          {data.groups.map((g) => (
-            <li key={g.key} className="cf-items__refgroup">
-              {g.cardRef ? (
-                cardRow(g.cardRef)
-              ) : (
-                <div className="cf-rel__grouptitle">{g.title}</div>
-              )}
-              {g.commits.length > 0 && (
-                <ul className="cf-rel__commits">
-                  {g.commits.map((c) => (
-                    <li key={c.sha} className="cf-rel__commit">
-                      <code className="cf-rel__sha">{c.sha.slice(0, 7)}</code>
-                      <span className="cf-rel__cmsg" title={c.message}>
-                        {c.message}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </li>
-          ))}
+        <ul className="cf-rel__cards">
+          {data.groups.map((g) => {
+            /* 功能线主行：组内最能概括的一条提交说明（已删卡也有）；没有提交时回退成卡标题。 */
+            const summary = g.cardRef ? groupSummaryLine(g.commits) : ''
+            return (
+              <li key={g.key} className="cf-rel__card">
+                {g.cardRef ? (
+                  summary ? (
+                    <>
+                      <div className="cf-rel__linesum" title={summary}>
+                        {summary}
+                      </div>
+                      <div className="cf-rel__linefoot">
+                        {cardHead(g.cardRef)}
+                        <span className="cf-rel__linecount">
+                          {fill(t('cf.release.commitsCount'), { n: String(g.commits.length) })}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    cardHead(g.cardRef)
+                  )
+                ) : (
+                  <div className="cf-rel__scopetitle" title={g.title}>
+                    {g.title}
+                  </div>
+                )}
+                {g.commits.length > 0 && (
+                  <ul className="cf-rel__commits">
+                    {g.commits.map((c) => (
+                      <li key={c.sha} className="cf-rel__commit">
+                        <code className="cf-rel__sha">{c.sha.slice(0, 7)}</code>
+                        <span className="cf-rel__cmsg" title={c.message}>
+                          {parseCommitSubject(c.message).summary}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
 
@@ -199,18 +236,18 @@ export function ReleaseSummaryPane({
           t('cf.release.secHalf'),
           data.halfDone.length,
           t('cf.release.emptyHalf'),
-          <ul className="cf-rel__groups">
+          <ul className="cf-rel__cards">
             {data.halfDone.map((ref) => {
               const reason = reasonOf(ref.cardId)
               return (
-                <li key={`${ref.cardId}-${ref.seq}`} className="cf-rel__cardline">
-                  {cardRow(
-                    ref,
-                    <span className="cf-items__meta">
-                      {ref.column && <span className="cf-items__chip">{colText(ref.column)}</span>}
-                      {reason && <span className="cf-rel__reason" title={reason}>{reason}</span>}
-                    </span>
+                <li key={`${ref.cardId}-${ref.seq}`} className="cf-rel__card">
+                  {cardHead(ref)}
+                  {ref.column && (
+                    <div className="cf-rel__meta">
+                      <span className="cf-badge">{colText(ref.column)}</span>
+                    </div>
                   )}
+                  {reason && reasonLine(reason)}
                 </li>
               )
             })}
@@ -223,18 +260,16 @@ export function ReleaseSummaryPane({
           t('cf.release.secNew'),
           data.newCards.length,
           t('cf.release.emptyNew'),
-          <ul className="cf-rel__groups">
+          <ul className="cf-rel__cards">
             {data.newCards.map(({ cardRef, createdAt }) => (
-              <li key={`${cardRef.cardId}-${cardRef.seq}`} className="cf-rel__cardline">
-                {cardRow(
-                  cardRef,
-                  <span className="cf-items__meta">
-                    {cardRef.column && <span className="cf-items__chip">{colText(cardRef.column)}</span>}
-                    <span className="cf-items__chip">
-                      {fill(t('cf.release.newAt'), { date: fmtDate(createdAt) })}
-                    </span>
+              <li key={`${cardRef.cardId}-${cardRef.seq}`} className="cf-rel__card">
+                {cardHead(cardRef)}
+                <div className="cf-rel__meta">
+                  {cardRef.column && <span className="cf-badge">{colText(cardRef.column)}</span>}
+                  <span className="cf-rel__metaitem">
+                    {fill(t('cf.release.newAt'), { date: fmtDate(createdAt) })}
                   </span>
-                )}
+                </div>
               </li>
             ))}
           </ul>
@@ -246,7 +281,7 @@ export function ReleaseSummaryPane({
         /* 段头不挂计数：这里统计的是文件数，挂在段头会被读成「3 条事项」，下面一行已经写明。 */
         data.uncommitted.files > 0 ? null : 0,
         t('cf.release.emptyUncommitted'),
-        <div className="cf-rel__uncommitted">
+        <div className="cf-rel__card cf-rel__stat">
           {fill(t('cf.release.uncommittedStat'), {
             files: String(data.uncommitted.files),
             add: String(data.uncommitted.additions),
@@ -267,40 +302,34 @@ export function ReleaseSummaryPane({
         )
         return (
           <section key={kind} className="cf-rel__sec">
-            <div className="cf-items__hd">
-              <span className="cf-items__hdt">{title}</span>
-              <span className="cf-items__hdc">{list.length}</span>
+            <div className="cf-items__hd cf-rel__sechd">
+              <span className="cf-items__hdt cf-rel__sectitle">{title}</span>
+              <span className="cf-items__hdc cf-rel__seccount">{list.length}</span>
             </div>
             {list.length === 0 ? (
               <div className="cf-rel__empty">{t('cf.release.emptyGroup')}</div>
             ) : (
-              <ul className="cf-rel__groups">
+              <ul className="cf-rel__cards">
                 {list.map((c) => (
-                  <li key={`${c.cardRef.cardId}-${c.cardRef.seq}`} className="cf-rel__cardline">
-                    {cardRow(
-                      c.cardRef,
-                      <span className="cf-items__meta">
-                        {c.cardRef.column && (
-                          <span className="cf-items__chip">{colText(c.cardRef.column)}</span>
-                        )}
-                        {c.draft && <span className="cf-rel__tag">{t('cf.release.draft')}</span>}
+                  <li key={`${c.cardRef.cardId}-${c.cardRef.seq}`} className="cf-rel__card">
+                    {cardHead(c.cardRef)}
+                    {(c.cardRef.column || c.draft || c.cardRef.closedAt != null || c.commitCount > 0) && (
+                      <div className="cf-rel__meta">
+                        {c.cardRef.column && <span className="cf-badge">{colText(c.cardRef.column)}</span>}
+                        {c.draft && <span className="cf-badge is-accent">{t('cf.release.draft')}</span>}
                         {c.cardRef.closedAt != null && (
-                          <span className="cf-items__chip">
+                          <span className="cf-rel__metaitem">
                             {fill(t('cf.release.closedAt'), { date: fmtDate(c.cardRef.closedAt) })}
                           </span>
                         )}
                         {c.commitCount > 0 && (
-                          <span className="cf-items__chip">
+                          <span className="cf-rel__metaitem">
                             {fill(t('cf.release.commitsCount'), { n: String(c.commitCount) })}
                           </span>
                         )}
-                        {c.halfDoneReason && (
-                          <span className="cf-rel__reason" title={c.halfDoneReason}>
-                            {c.halfDoneReason}
-                          </span>
-                        )}
-                      </span>
+                      </div>
                     )}
+                    {c.halfDoneReason && reasonLine(c.halfDoneReason)}
                   </li>
                 ))}
               </ul>
@@ -312,10 +341,10 @@ export function ReleaseSummaryPane({
   )
 
   return (
-    <div className="cf-items" ref={rootRef}>
-      <div className="cf-items__window">
-        <div>{baseText}</div>
-        <div>{headText}</div>
+    <div className="cf-rel" ref={rootRef}>
+      <div className="cf-items__window cf-rel__summary">
+        <div className="cf-rel__base">{baseText}</div>
+        <div className="cf-rel__ahead">{headText}</div>
       </div>
       {data.note && <div className="cf-rel__note">{data.note}</div>}
 
