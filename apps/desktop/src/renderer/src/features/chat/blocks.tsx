@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import {
   Square,
   Sparkles,
+  History,
   Check,
   ChevronDown,
   ChevronRight,
@@ -224,7 +225,9 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   knowledge_search: { key: 'knowledgeSearch', icon: LibraryBig },
   knowledge_get: { key: 'knowledgeGet', icon: FileText },
   knowledge_write: { key: 'knowledgeWrite', icon: BookPlus },
-  knowledge_brief: { key: 'knowledgeBrief', icon: Telescope }
+  knowledge_brief: { key: 'knowledgeBrief', icon: Telescope },
+  /* #113 变更汇总：只读聚合，图标用时间轴式 History，与「知识简报」的 Telescope 分开。 */
+  release_summary: { key: 'releaseSummary', icon: History }
 }
 
 /** browser 工具的各个动作：每个动作有自己的动词与图标（打开网页、查看页面、点击……）。 */

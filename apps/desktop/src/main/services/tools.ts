@@ -49,6 +49,7 @@ import {
   listDecisionsByScope,
   listProjects,
   moveCardToProject,
+  projectOfFocusRoot,
   readBoardSettings,
   runVerification,
   runVerifications,
@@ -84,8 +85,8 @@ import { noCardContent as boardNoCardContent, noCardSeqContent } from './board-n
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
 import { featureProgress, addFeature, setFeatureStatus, setFeatureText, removeFeature } from './board-features'
-import { isInsideRoot } from './worktree/paths'
 import { ensurePreview, previewKindLabel } from './previews'
+import { computeReleaseSummary } from './release-summary'
 import {
   classifyMove,
   fillAdvanceSeed,
@@ -153,8 +154,7 @@ import {
   BOARD_COLUMN_ORDER,
   closeoutItems,
   effectiveCardType,
-  isBlockingComment,
-  type BoardProject
+  isBlockingComment
 } from '../../shared/board-protocol'
 import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardFeaturePoint, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
 import type { ChatModelConfig, KnowledgeSourceRef, ReqProposalSeed } from '../../shared/chat-protocol'
@@ -1528,6 +1528,24 @@ const fullToolSpecs: ToolSpec[] = [
       },
       required: ['query']
     }
+  },
+  {
+    name: 'release_summary',
+    description:
+      '变更汇总（只读聚合）：列出「上次发版以来做了什么」。按看板项目的仓库目录认仓库，基线按版本序取最新 ' +
+      '`v*` tag（无 tag / tag 不是 HEAD 祖先时退回 main 并说明），区间 `基线..HEAD`。返回：功能线（按卡聚合 + ' +
+      '无卡号按 `type(scope)` 归并）、半成品（卡未结项 / 列实现中待澄清 / 验收 pending 或 fail / 测试门未过或过期 / ' +
+      '缺留痕 / 有无关联提交）、新建卡（`createdAt >= 基线提交时间`，含需求与 Bug、归类单列）、未提交改动统计。' +
+      '与界面「变更记录」面板走同一个函数，同 HEAD 下回执与面板数据逐字段相等。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        root: {
+          type: 'string',
+          description: '仓库目录（看板项目绑定的根目录）。省略则按当前挂载目录推导；推导不出再用第一个绑定目录的项目。'
+        }
+      }
+    }
   }
 ]
 
@@ -2737,39 +2755,6 @@ function boardEntryGuard(a: Record<string, unknown>): { cardId: string; fail?: u
 }
 
 /**
- * 按当前挂载目录推导项目：哪个项目的 `root` 包含它，就属于哪个项目。
- *
- * ## 为什么「子目录算命中」而不是要求完全相等
- *
- * 用户常常在 monorepo 的子包里干活（挂载 `E:\deva\apps\desktop`，项目根是 `E:\deva`）。
- * 要求完全相等的话，他每次都得手动指定项目——那等于把「自动推导」这件事废掉。
- * 反过来「父目录也算命中」是错的：挂载 `E:\` 时它包含所有项目，此时「我在哪个项目里」
- * 没有答案，应该退回「列全部」，而不是随便挑一个。
- *
- * ## 为什么用 `isInsideRoot` 而不是字符串前缀比较
- *
- * `startsWith` 会把 `E:\deva2` 当成 `E:\deva` 的子目录。`isInsideRoot` 归一化后
- * 逐段 `relative()`，大小写 / 尾斜杠 / `\\?\` 差异都被吃掉（见 `worktree/paths.ts` 的注释）。
- *
- * ## 多个项目命中时怎么办
- *
- * 取 `root` **最长**（最具体）的那个：项目根 `E:\deva` 与 `E:\deva\apps\desktop` 同时
- * 包含挂载目录时，后者更具体，是用户心里那个项目。长度相同（同一目录）时按创建时间取早的。
- *
- * 返回 `null` 表示推导不出（没挂载 / 没有项目绑了目录 / 命中的项目已归档）。
- */
-function projectOfFocusRoot(focusRoot: string | null | undefined): BoardProject | null {
-  if (!focusRoot || typeof focusRoot !== 'string' || !focusRoot.trim()) return null
-  let best: BoardProject | null = null
-  for (const p of listProjects()) {
-    if (!p.root) continue
-    if (!isInsideRoot(p.root, focusRoot)) continue
-    if (!best || p.root.length > (best.root?.length ?? 0)) best = p
-  }
-  return best
-}
-
-/**
  * 解析工具入参里的 `project`：显式给了就用它（校验存在），没给就按挂载目录推导。
  *
  * `required: true` 用于 `board_decisions` 这类「必须明确项目」的工具：推导不出来就报错，
@@ -2819,6 +2804,29 @@ function resolveProjectArg(
   }
   // 调用方要「推导不出就列全部」，由它自己处理这个信号。
   return { projectId: '' }
+}
+
+/**
+ * AI 工具 `release_summary`：把 `computeReleaseSummary` 的同一份结果回给模型（不另写计算）。
+ * `root` 显式给了就用，否则按当前挂载目录（`ctx.workspaceRoot`）。与面板同 HEAD 下逐字段相等。
+ */
+async function runReleaseSummaryTool(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const explicit = typeof a.root === 'string' && a.root.trim() ? a.root.trim() : ''
+  const root = explicit || ctx.workspaceRoot || undefined
+  const summary = await computeReleaseSummary(root)
+  const where =
+    summary.cardSource === 'board'
+      ? summary.note
+        ? `（${summary.note}）`
+        : ''
+      : '（没接入看板，只能按提交归并）'
+  const head = summary.head.sha ? `${summary.head.branch}@${summary.head.sha.slice(0, 7)}` : '（无提交）'
+  const summaryLine =
+    summary.base.kind === 'none'
+      ? '没有发版基线'
+      : `领先 ${summary.ahead} 个提交（基线 ${summary.base.name || summary.base.kind}，当前 ${head}）` +
+        `：功能线 ${summary.groups.length} 组、新建卡 ${summary.newCards.length} 张、半成品 ${summary.halfDone.length} 张${where}`
+  return { content: JSON.stringify(summary, null, 2), summary: summaryLine }
 }
 
 async function runBoardList(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
@@ -6896,7 +6904,8 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   knowledge_search: async (a, ctx) => runKnowledgeSearch(a, ctx),
   knowledge_get: async (a, ctx) => runKnowledgeGet(a, ctx),
   knowledge_write: async (a) => runKnowledgeWrite(a),
-  knowledge_brief: async (a, ctx) => runKnowledgeBrief(a, ctx)
+  knowledge_brief: async (a, ctx) => runKnowledgeBrief(a, ctx),
+  release_summary: async (a, ctx) => runReleaseSummaryTool(a, ctx)
 }
 
 export async function executeTool(

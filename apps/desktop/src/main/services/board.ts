@@ -131,6 +131,7 @@ export {
   getProject,
   listProjects,
   moveCardToProject,
+  projectOfFocusRoot,
   unarchiveProject,
   updateProject
 } from './board-project'

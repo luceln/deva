@@ -6,6 +6,7 @@ import type { PreviewEnsureOptions, PreviewEnsureResult, PreviewInfo } from '../
 import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, PhoneVia } from '../shared/phone'
 import type { AgentDraft, AutotaskDraft } from '../shared/drafts'
 import type { SentenceOverview } from '../shared/items-overview'
+import type { ReleaseSummary } from '../shared/release-summary'
 import type { BrowserLiveFrame, BrowserUiState } from '../shared/browser'
 import type { DevicePresetId } from '../shared/device-presets'
 import type {
@@ -1652,6 +1653,15 @@ const api = {
       ipcRenderer.on('items:overview-changed', listener)
       return () => ipcRenderer.removeListener('items:overview-changed', listener)
     }
+  },
+  /**
+   * 变更汇总（#113，`release:summary`，只读聚合）。见 `main/services/release-summary.ts` 与
+   * `shared/release-summary.ts`。`root` 是仓库目录（看板项目绑定的目录），省略时主进程退到第一个绑定项目。
+   * 打开面板取一次即可，不轮询、不订阅变更事件。
+   */
+  release: {
+    summary: (opts: { root?: string }): Promise<ReleaseSummary> =>
+      ipcRenderer.invoke('release:summary', opts ?? {})
   },
   /**
    * 系统剪贴板纯文本读写（走主进程原生 clipboard）。

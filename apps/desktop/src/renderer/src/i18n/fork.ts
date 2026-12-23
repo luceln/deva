@@ -1803,6 +1803,8 @@ export const forkZhCN = {
       knowledgeGet: '读取知识条目',
       knowledgeWrite: '提议写入知识库',
       knowledgeBrief: '生成知识简报',
+      /* #113 变更汇总：只读聚合「上次发版以来」。 */
+      releaseSummary: '查看变更汇总',
     },
     /* 看板工具的**步骤动词**（时间轴「已处理 N 步」里的动词）。键 = 工具 key，
        与 `chat.tool` 同套；三态对应 ToolText 的 doing / base(失败) / done。
@@ -1845,7 +1847,8 @@ export const forkZhCN = {
         knowledgeSearch: '搜索知识库',
         knowledgeGet: '读取知识条目',
         knowledgeWrite: '提议写入知识库',
-        knowledgeBrief: '生成知识简报'
+        knowledgeBrief: '生成知识简报',
+        releaseSummary: '查看变更汇总'
       },
       /* jscpd:ignore-end */
       done: {
@@ -1885,7 +1888,8 @@ export const forkZhCN = {
         knowledgeSearch: '已搜索知识库',
         knowledgeGet: '已读取知识条目',
         knowledgeWrite: '已提议写入知识库',
-        knowledgeBrief: '已生成知识简报'
+        knowledgeBrief: '已生成知识简报',
+        releaseSummary: '已查看变更汇总'
       },
       doing: {
         boardProjects: '正在查看看板项目',
@@ -1924,7 +1928,8 @@ export const forkZhCN = {
         knowledgeSearch: '正在搜索知识库',
         knowledgeGet: '正在读取知识条目',
         knowledgeWrite: '正在提议写入知识库',
-        knowledgeBrief: '正在生成知识简报'
+        knowledgeBrief: '正在生成知识简报',
+        releaseSummary: '正在查看变更汇总'
       }
     },
     /* #138/#139 交付卡：原型条目（不是文件）——整行进 Deva 内置浏览器，旁边外链图标交给系统浏览器。 */
@@ -3491,6 +3496,7 @@ export const forkEn = {
       knowledgeGet: 'Read knowledge entry',
       knowledgeWrite: 'Propose knowledge entry',
       knowledgeBrief: 'Generate knowledge brief',
+      releaseSummary: 'View release summary',
     },
     /* 看板工具的步骤动词（英文）。与 zh 同步。 */
     flow: {
@@ -3531,7 +3537,8 @@ export const forkEn = {
         knowledgeSearch: 'Search knowledge',
         knowledgeGet: 'Read knowledge entry',
         knowledgeWrite: 'Propose knowledge entry',
-        knowledgeBrief: 'Generate knowledge brief'
+        knowledgeBrief: 'Generate knowledge brief',
+        releaseSummary: 'View release summary'
       },
       /* jscpd:ignore-end */
       done: {
@@ -3571,7 +3578,8 @@ export const forkEn = {
         knowledgeSearch: 'Searched knowledge',
         knowledgeGet: 'Read knowledge entry',
         knowledgeWrite: 'Proposed knowledge entry',
-        knowledgeBrief: 'Generated knowledge brief'
+        knowledgeBrief: 'Generated knowledge brief',
+        releaseSummary: 'Viewed release summary'
       },
       doing: {
         boardProjects: 'Viewing board projects',
@@ -3610,7 +3618,8 @@ export const forkEn = {
         knowledgeSearch: 'Searching knowledge',
         knowledgeGet: 'Reading knowledge entry',
         knowledgeWrite: 'Proposing knowledge entry',
-        knowledgeBrief: 'Generating knowledge brief'
+        knowledgeBrief: 'Generating knowledge brief',
+        releaseSummary: 'Viewing release summary'
       }
     },
     /* #138/#139 deliverables card: a prototype row (not a file) — the row opens Deva's built-in browser, the link icon opens the system browser. */
