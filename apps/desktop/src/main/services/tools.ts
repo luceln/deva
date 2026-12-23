@@ -1574,7 +1574,10 @@ const fullToolSpecs: ToolSpec[] = [
       '变更汇总（只读聚合）：列出「上次发版以来做了什么」。按看板项目的仓库目录认仓库，基线按版本序取最新 ' +
       '`v*` tag（无 tag / tag 不是 HEAD 祖先时退回 main 并说明），区间 `基线..HEAD`。返回：功能线（按卡聚合 + ' +
       '无卡号按 `type(scope)` 归并）、半成品（卡未结项 / 列实现中待澄清 / 验收 pending 或 fail / 测试门未过或过期 / ' +
-      '缺留痕 / 有无关联提交）、新建卡（`createdAt >= 基线提交时间`，含需求与 Bug、归类单列）、未提交改动统计。' +
+      '缺留痕 / 有无关联提交）、新建卡（`createdAt >= 基线提交时间`，含需求与 Bug、归类单列）、未完成归类' +
+      '（`incomplete`：本次发版涉及、仍有未完成工作项的归类及工作项清单）、未提交改动统计。' +
+      '`incomplete` 非空表示本次涉及的归类还有未完成的工作项：**发版前必须停下等用户确认或豁免**，不能直接发版；' +
+      '把清单原样告诉用户，等用户明确说可以发（或豁免哪些）再继续。' +
       '与界面「变更记录」面板走同一个函数，同 HEAD 下回执与面板数据逐字段相等。',
     inputSchema: {
       type: 'object',
@@ -2860,11 +2863,27 @@ async function runReleaseSummaryTool(a: Record<string, unknown>, ctx: ToolContex
         : ''
       : '（没接入看板，只能按提交归并）'
   const head = summary.head.sha ? `${summary.head.branch}@${summary.head.sha.slice(0, 7)}` : '（无提交）'
+  /*
+   * #150：`incomplete` 非空 = 本次发版涉及的归类还有未完成工作项。回执必须把「停下」说死，
+   * 否则模型看完摘要会直接推进发版（`note` 只说数据来源，不会拦人）。
+   * 措辞与界面 i18n 同口径（「未完成归类」「未完成 N 张」），不叫「未结算」。
+   */
+  const incText = summary.incomplete.length
+    ? `；⚠ 本次涉及 ${summary.incomplete.length} 张未完成归类：` +
+      summary.incomplete
+        .map((it) => {
+          const cat = `归类 #${it.category.seq} ${it.category.title || '（已删除）'}`
+          const opens = it.open.map((k) => `#${k.seq} ${k.title || '（已删除）'}`).join('、')
+          return `${cat} 还有 ${it.open.length} 张工作项未完成：${opens}`
+        })
+        .join('；') +
+      `，发版前必须停下等用户确认或豁免`
+    : ''
   const summaryLine =
     summary.base.kind === 'none'
-      ? '没有发版基线'
+      ? `没有发版基线${incText}`
       : `领先 ${summary.ahead} 个提交（基线 ${summary.base.name || summary.base.kind}，当前 ${head}）` +
-        `：功能线 ${summary.groups.length} 组、新建卡 ${summary.newCards.length} 张、半成品 ${summary.halfDone.length} 张${where}`
+        `：功能线 ${summary.groups.length} 组、新建卡 ${summary.newCards.length} 张、半成品 ${summary.halfDone.length} 张${where}${incText}`
   return { content: JSON.stringify(summary, null, 2), summary: summaryLine }
 }
 

@@ -1668,6 +1668,14 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* 归类行状态副文（#150）：进度条下一行，11px 弱字；一行放不下就折行，不截断。 */
+.bd-navcat__status {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .bd__catmore.bd-navcat__more {
   position: static;
   top: auto;

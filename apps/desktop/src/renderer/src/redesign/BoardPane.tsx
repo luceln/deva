@@ -48,6 +48,7 @@ import {
   RENDERER_COLUMN_ORDER,
   cardLastAt,
   categoryProgress,
+  categoryStatus,
   hasChildren,
   isCategory,
   isLastColumn,
@@ -1786,10 +1787,13 @@ export function BoardPane({
         }}
         archiveCount={archiveCount}
         onOpenArchive={() => setScreen({ kind: 'archive', tab: 'closed' })}
-        categories={categories.map((c) => {
-          const progress = categoryProgress(childrenOf.get(c.id) ?? [])
-          return { id: c.id, seq: c.seq, title: c.title, delivered: progress.delivered, dropped: progress.dropped, total: progress.total }
-        })}
+        categories={categories.map((c) => ({
+          id: c.id,
+          seq: c.seq,
+          title: c.title,
+          closedAt: c.closedAt ?? null,
+          ...categoryStatus(childrenOf.get(c.id) ?? [], { closed: c.closedAt != null })
+        }))}
         currentCategoryId={openCategory?.id ?? null}
         onPickCategory={(id) => setCategoryId(id)}
         onDropCard={(cardId, categoryId) => void assignToCategory(cardId, categoryId)}

@@ -21,6 +21,7 @@ import {
   type BoardProject,
   type BoardWriteResult
 } from '../../shared/board-protocol'
+import { isClosedCard, isDiscardedCard } from '../../shared/board-gates'
 
 /**
  * 看板 · 存储底层（主进程）：内存 Map + 懒加载 + 原子回写 + 广播 + 只读查询。
@@ -576,9 +577,9 @@ export function sanitizeActor(a: BoardActor | undefined): BoardActor | undefined
   return { id, name }
 }
 
-/** 这张卡是否已结项。判据只用 `closedAt`（`closeout` 可能被手改坏）。 */
+/** 这张卡是否已结项。判据只用 `closedAt`（`closeout` 可能被手改坏）；谓词本体在 `shared/board-gates.ts`。 */
 export function isClosed(c: BoardCard): boolean {
-  return typeof c.closedAt === 'number' && c.closedAt > 0
+  return isClosedCard(c)
 }
 
 /** 卡 / 决策已结项的写操作要拦住的统一返回值。 */
@@ -600,7 +601,7 @@ function closedRejection<T>(c: BoardCard): BoardWriteResult<T> {
  * 而用户真正需要的是「已结项不能再改」）。
  */
 export function isDiscarded(c: BoardCard): boolean {
-  return typeof c.discardedAt === 'number' && c.discardedAt > 0
+  return isDiscardedCard(c)
 }
 
 /**

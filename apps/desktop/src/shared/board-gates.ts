@@ -562,14 +562,19 @@ export function isChildSettled(c: BoardCard): boolean {
   return c.childState === 'done' || c.childState === 'dropped'
 }
 
+/** 一张卡是否已结项（判据只看 `closedAt`；`closeout` 可能被手改坏）。 */
+export function isClosedCard(c: Pick<BoardCard, 'closedAt'>): boolean {
+  return typeof c.closedAt === 'number' && c.closedAt > 0
+}
+
+/** 一张卡是否在回收站里（软删）。判据只看 `discardedAt` 是否有值。 */
+export function isDiscardedCard(c: Pick<BoardCard, 'discardedAt'>): boolean {
+  return typeof c.discardedAt === 'number' && c.discardedAt > 0
+}
+
 /** 某归类名下**仍活着**的工作项（已结项 / 回收站的不算：它们已经不在这张板上了）。 */
 export function liveChildren(parentId: string, cards: readonly BoardCard[]): BoardCard[] {
-  return cards.filter(
-    (c) =>
-      c.parentId === parentId &&
-      !(typeof c.closedAt === 'number' && c.closedAt > 0) &&
-      !(typeof c.discardedAt === 'number' && c.discardedAt > 0)
-  )
+  return cards.filter((c) => c.parentId === parentId && !isClosedCard(c) && !isDiscardedCard(c))
 }
 
 /**
@@ -580,6 +585,43 @@ export function liveChildren(parentId: string, cards: readonly BoardCard[]): Boa
  */
 export function unsettledChildren(parentId: string, cards: readonly BoardCard[]): BoardCard[] {
   return liveChildren(parentId, cards).filter((c) => !isChildSettled(c))
+}
+
+/**
+ * 一张工作项是否「open（未结算且未搁置）」——**唯一判定**，`categoryStatus` 的 `open` 计数与
+ * 发版完整性检查（`main/services/release-summary.ts`）共用这一处，别再各写一份 `childState` 判断。
+ *
+ * 与 `isChildSettled` 的差别只在搁置：搁置（`shelvedAt` 有值）不算结算、但不阻塞，故 open 要排除它。
+ * 入参只取用到的两个字段，方便 `categoryStatus` 传 `Pick<BoardCard, 'childState' | 'shelvedAt'>`。
+ */
+export function isOpenChild(c: Pick<BoardCard, 'childState' | 'shelvedAt'>): boolean {
+  return c.childState !== 'done' && c.childState !== 'dropped' && !c.shelvedAt
+}
+
+/**
+ * 某归类名下「未结算且未搁置」的工作项（发版完整性 #150 的阻塞口径）。
+ * 一律走 `liveChildren`（已排除已结项 / 回收站的工作项）再套 `isOpenChild`——**不在这里另写一份
+ * `childState` / `shelvedAt` 判断**：`categoryStatus` 的 `open` 计数与这里必须是同一个谓词，
+ * 否则左栏的「未完成 N 张」与变更面板的「未完成 N 张」会各说各话。
+ * 注意：结项门用的是 `unsettledChildren`（含搁置——搁置的工作项没做完就不许结项），口径不同别混用。
+ */
+export function openChildren(parentId: string, cards: readonly BoardCard[]): BoardCard[] {
+  return liveChildren(parentId, cards).filter(isOpenChild)
+}
+
+/**
+ * 工作项的所属归类**已结项**时的拒绝文案（#150 父子互锁）；没归类 / 归类没结项返回 null。
+ *
+ * 判定与文案都在这里、主进程 `board-child.ts` 与 `dev-mock/bridge.ts` 共用这一处：两边各写一套
+ * 措辞或各判一次 `closedAt`，迟早有一边说法漂移（同 `draftNotConfirmedMessage` 的做法）。
+ * 谓词用 `isClosedCard`（判据只看 `closedAt`），与 `board-store` 的 `isClosed` 同源。
+ */
+export function closedParentMessage(
+  child: Pick<BoardCard, 'parentId' | 'seq'>,
+  parent: Pick<BoardCard, 'seq' | 'title' | 'closedAt'> | undefined
+): string | null {
+  if (!child.parentId || !parent || !isClosedCard(parent)) return null
+  return `所属归类 #${parent.seq}「${parent.title}」已结项，不能再改这张工作项（${child.seq}）；要改先重开归类`
 }
 
 // ── 结项准入（决策 C/5 + 留痕完整性）──────────────────────────────────────────

@@ -6,16 +6,13 @@ import { fill } from './shell-common'
 import { useAnchoredPopover } from './use-anchored-popover'
 import { BoardProjectPicker, type BoardProjectLite } from './BoardProjectPicker'
 import { BoardColumnScroll } from './BoardColumnScroll'
+import { categoryStatusText, type CategoryStatusInput } from './category-status-text'
 
 /** 导航读取全量归类，工作项搜索不改变这里的集合或进度。 */
-export interface BoardCategoryItem {
+export interface BoardCategoryItem extends CategoryStatusInput {
   id: string
   seq: number
   title: string
-  /** 已交付（done）。与 `dropped` 分开数：取消不是交付（#42）。 */
-  delivered: number
-  dropped: number
-  total: number
 }
 
 function CategoryMenu({ anchor, hasKids, onDissolve, onTrash, onClose }: {
@@ -92,6 +89,7 @@ export function BoardSidebar({
   const { t } = useI18n()
   const [menu, setMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null)
   useEffect(() => { setMenu(null) }, [currentProjectId, collapsed])
+
   return (
     <aside className={`cf-rail bd__left bd-workspace-nav${collapsed ? ' is-collapsed' : ''}`} aria-hidden={collapsed || undefined}>
       <div className="bd-navsec bd-navsec--project">
@@ -186,6 +184,9 @@ export function BoardSidebar({
                             : t('cf.board.categoryNoKids')}
                         </span>
                       </span>
+                      {categoryStatusText(category, t) && (
+                        <span className="bd-navcat__status">{categoryStatusText(category, t)}</span>
+                      )}
                     </button>
                     {/* 空归类也出 ⋯ 菜单（`total === 0` 时菜单里只有「移到回收站」）：
                         以前门槛 `total > 0` 让空归类既没有解散、也没有删除入口，彻底删不掉。 */}

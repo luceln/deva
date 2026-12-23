@@ -71,6 +71,7 @@ git branch -d merge/uninstall-into-dev   # 用完即删
 
 发版是一条串行链，**每一步通过后才走下一步**；任何一步红了就停下来修，修完从出错的那一步重新开始：
 
+0. **发版完整性检查（#150，放行前的必做项）**：调 `release_summary`（独立面板同源，读 `incomplete`）。`incomplete` 非空就逐条列出「归类 #N 标题 还有 M 张工作项未完成：#a #b…」，**停下等用户明确确认或豁免**，确认后才往下走第 1 到 8 步；不硬阻止，但没确认不许继续。全 `pending` 且本次没有活动的 backlog 归类不算（不误报），搁置中的工作项只按「未完成 N 张」计数，不阻塞。
 1. **推 `dev`**：`git push origin dev`（直连 `https://github.com/luceln/deva.git`，不走镜像）。
 2. **等 `dev` 的 CI 绿**：`gh run list --branch dev -R luceln/deva`，直到 `check` 为 `success`。红了先修，修完重推再等。
 3. **合入 `main`**：开临时分支 `merge/dev-into-main`，在它上面合并、跑验证，通过后回 `main` 合入这个临时分支（见「任何合并都在临时分支上做」）。

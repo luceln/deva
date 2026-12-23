@@ -628,6 +628,8 @@ export const forkZhCN = {
       ahead: '领先 {n} 个提交，当前 {branch}',
       /* 事项视图的四段。`cardSource='none'`（没接看板）时只出「功能线 / 未提交」两段。 */
       secLines: '功能线',
+      /* 未完成归类段（#150）：只列本次发版涉及、下面还有未完成工作项的归类；没有就整段不渲染。 */
+      secIncomplete: '未完成归类',
       secHalf: '半成品',
       secNew: '新建卡',
       secUncommitted: '未提交',
@@ -644,6 +646,18 @@ export const forkZhCN = {
       newAt: '新建于 {date}',
       /* 卡已被删：卡号还留着，但打不开、不崩。 */
       cardMissing: '#{seq} 已不存在',
+      /* 根部/顶部未完成归类警示（#150）：只列本次发版涉及、还有未完成工作项的归类。 */
+      warnTitle: '发版前还有未完成的归类',
+      incompleteReq: '归类 #{seq}「{title}」',
+      incompleteLead: '{req}还有 {n} 张工作项未完成：',
+      incompleteShelved: '另搁置 {n} 张',
+      /* 未完成归类段里的展开 / 收起与行内统计。 */
+      expandIncomplete: '展开未完成工作项',
+      collapseIncomplete: '收起未完成工作项',
+      incompleteOpen: '未完成 {n} 张',
+      incompleteStats: '已交付 {delivered}，取消 {dropped}',
+      /* 单卡所属归类（`parentSeq`）：功能线 / 半成品卡上的一行副文。 */
+      parentReq: '所属归类 #{seq}',
       /* 卡片视图三段的分组名（与看板侧栏一致）。 */
       kindReq: '需求',
       kindBug: 'Bug',
@@ -876,6 +890,13 @@ export const forkZhCN = {
          旧口径「{done}/{total}」把放弃也算成完成，十项做完六项、放弃四项会显示 10/10；
          对「交付了多少」是误导，所以拆成三数，分母仍是工作项总数。 */
       categoryProgressParts: '{delivered}/{total} 已交付 · {dropped} 取消',
+      /* 左栏归类行的状态副文（#150，来源 `categoryStatus`）：按阶段与未完成数量给一句。 */
+      categoryStatusOpen: '未完成 {n} 张',
+      categoryStatusBacklog: '未开始 {n} 张',
+      categoryStatusShelved: '搁置 {n} 张',
+      categoryStatusDone: '可结项',
+      categoryStatusClosed: '已结项',
+      categoryStatusJoin: '{a}，{b}',
       /* 跳到归类的 title（悬停说明这一下会去哪）。 */
       categoryJump: '打开 #{seq} 查看这张归类',
       /* 归类视图里，筛选后一张需求都不剩时的空态（与整板空态区分：
@@ -2622,6 +2643,7 @@ export const forkEn = {
       baseTag: 'Since {name}',
       ahead: '{n} commits ahead, on {branch}',
       secLines: 'Feature lines',
+      secIncomplete: 'Unfinished categories',
       secHalf: 'Half-done',
       secNew: 'New cards',
       secUncommitted: 'Uncommitted',
@@ -2636,6 +2658,15 @@ export const forkEn = {
       closedAt: 'Closed {date}',
       newAt: 'Created {date}',
       cardMissing: '#{seq} no longer exists',
+      warnTitle: 'Unfinished categories before release',
+      incompleteReq: 'Category #{seq} “{title}”',
+      incompleteLead: '{req} has {n} unfinished work items:',
+      incompleteShelved: '{n} more shelved',
+      expandIncomplete: 'Show unfinished work items',
+      collapseIncomplete: 'Hide unfinished work items',
+      incompleteOpen: '{n} unfinished',
+      incompleteStats: '{delivered} delivered, {dropped} cancelled',
+      parentReq: 'Parent category #{seq}',
       kindReq: 'Requests',
       kindBug: 'Bugs',
       kindCategory: 'Categories',
@@ -2785,6 +2816,12 @@ export const forkEn = {
       catdCancel: 'Cancel',
       catdAddDone: 'Added {n} work items',
       categoryProgressParts: '{delivered}/{total} delivered · {dropped} cancelled',
+      categoryStatusOpen: '{n} open',
+      categoryStatusBacklog: '{n} not started',
+      categoryStatusShelved: '{n} shelved',
+      categoryStatusDone: 'Ready to close',
+      categoryStatusClosed: 'Closed',
+      categoryStatusJoin: '{a}, {b}',
       categoryJump: 'Open #{seq} to see this group',
       categoryEmpty: 'No matching requests in this group',
       categoryKindEmpty: 'Nothing of this type here — switch back to check the other type',

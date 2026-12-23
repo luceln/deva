@@ -155,6 +155,7 @@ const card = (id, seq, over) => ({
 const FULL = card('c-full', 201, {
   updatedAt: ago(1 * DAY),
   decisions: [decision(ago(1 * DAY))],
+  features: [{ id: 'fp_1', text: '三列布局在 1280 宽下不再挤压', status: 'done' }],
   commits: [commit(ago(1 * DAY))],
   verifications: [verification(ago(1 * DAY))],
   comments: [comment(ago(1 * DAY))],
@@ -218,12 +219,14 @@ const BADGE_CLOSED = clampCard('c-b3', 213, 'building', { closedAt: ago(1 * DAY)
 const BADGE_STALE_ONLY = card('c-b5', 215, {
   updatedAt: ago(12 * DAY),
   decisions: [decision(ago(40 * DAY))],
+  features: [{ id: 'fp_2', text: '三列布局在 1280 宽下不再挤压', status: 'done' }],
   milestones: [milestone(ago(40 * DAY))],
   commits: [commit(ago(40 * DAY))],
   verifications: [verification(ago(40 * DAY))]
 })
 const BADGE_FULL = card('c-b4', 214, {
   decisions: [decision(ago(1 * DAY))],
+  features: [{ id: 'fp_3', text: '三列布局在 1280 宽下不再挤压', status: 'done' }],
   milestones: [milestone(ago(1 * DAY))],
   commits: [commit(ago(1 * DAY))],
   verifications: [verification(ago(1 * DAY))]

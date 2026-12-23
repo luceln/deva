@@ -11,7 +11,7 @@ import {
 } from './board-store'
 /* 工作项结算的纯函数在 `shared/board-gates.ts`（#77 · A9 搬过去，这边转出）；
    `aggregateParentAction` 仍要调 `liveChildren` / `isChildSettled`，所以同时 import。 */
-import { draftNotConfirmed, draftNotConfirmedMessage, isChildSettled, liveChildren } from './board-gates'
+import { draftNotConfirmed, draftNotConfirmedMessage, closedParentMessage, isChildSettled, liveChildren } from './board-gates'
 import { noCardHint } from './board-nocard'
 
 /**
@@ -53,6 +53,21 @@ export type BoardChildState = NonNullable<BoardCard['childState']>
 const CHILD_STATES: readonly string[] = ['pending', 'doing', 'done', 'dropped']
 
 /**
+ * 父子互锁（#150）：工作项的归属归类已结项时，不许再改这张工作项的状态 / 搁置 / 归属。
+ *
+ * 为什么拦：归类结项 = 把它下面的事一并埋进历史（结项门要求工作项先结算完）；结项后还能
+ * 偷偷往工作项里写状态，已结项的归类就会和它名下的事实对不上。要改先重开归类。
+ *
+ * 返回拒绝结果；归类没结项 / 找不到归类 / 归类在回收站（整张归类的历史已丢，不归这条管）时返回 null。
+ * 谓词与文案取自 `shared/board-gates.ts` 的 `closedParentMessage`，与 `dev-mock` 预览同一份。
+ */
+function closedParentReject(c: BoardCard): BoardWriteResult<BoardCard> | null {
+  const message = closedParentMessage(c, c.parentId ? cache.get(c.parentId) : undefined)
+  if (!message) return null
+  return { ok: false, reason: 'invalid', message, card: c }
+}
+
+/**
  * 改工作项状态。
  *
  * 边界：
@@ -91,6 +106,8 @@ export function setChildState(
   if (draftNotConfirmed(c, [...cache.values()].some((x) => x.parentId === c.id))) {
     return { ok: false, reason: 'forbidden', message: draftNotConfirmedMessage(c), card: c }
   }
+  const lockedParent = closedParentReject(c)
+  if (lockedParent) return lockedParent
   if (!CHILD_STATES.includes(state)) {
     return {
       ok: false,
@@ -141,6 +158,8 @@ export function setChildShelved(
   if (!c.parentId) {
     return { ok: false, reason: 'invalid', message: '这张卡不是工作项（没有 parentId），不能搁置', card: c }
   }
+  const lockedParent = closedParentReject(c)
+  if (lockedParent) return lockedParent
   const isShelved = typeof c.shelvedAt === 'number' && c.shelvedAt > 0
   if (isShelved === shelved) {
     /* 幂等：目标状态已经成立，不刷新时间戳（见上方注释），也不落盘。 */
@@ -197,6 +216,9 @@ export function assignChild(
   if (!g.card) return g.reject
   const c = g.card
   const pid = typeof parentId === 'string' ? parentId.trim() : ''
+  /* 互锁（#150）：从已结项归类里摘出 / 搬到别的归类也算改写这张工作项，同样要重开归类。 */
+  const lockedParent = closedParentReject(c)
+  if (lockedParent) return lockedParent
 
   if (!pid) {
     if (!c.parentId) return { ok: true, card: c }

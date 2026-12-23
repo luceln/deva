@@ -54,17 +54,19 @@ import { COMMIT_MANY } from './board-commits-many'
 /* 「谁是归类」的判据与界面**共用一份**（`board-shared.ts` 的 `hasChildren`）：
    界面按它决定卡进不进列，mock 按它决定拦不拦换列。两边各写一套
    就会出现「mock 允许拖、界面里那张卡不在任何列」这种对不上的现象。 */
-import { hasChildren } from '../redesign/board-shared'
+import { categoryStatus, hasChildren } from '../redesign/board-shared'
 import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
 import type { BoardCardCheck, BoardQueueState, BoardTestGateState } from '../../../shared/board-protocol'
 /* #77 · A9：结项准入与推进门的判定在 `shared/board-gates.ts`（主进程同一份），不再在 mock 里照抄。
    拒绝文案要求与主进程逐字一致，共用同一份才不会再漂。 */
 import {
   closeoutGate,
+  closedParentMessage,
   evaluateAdvance,
   evaluateAdvanceTargets,
   formatAdvanceBlockReport,
-  gatesBetween
+  gatesBetween,
+  openChildren
 } from '../../../shared/board-gates'
 import type { BoardAdvanceGate } from '../../../shared/board-protocol'
 /* 事项总览的假数据按「一句话事项」协议给出（`shared/items-overview.ts`，主进程 `items:overview`
@@ -352,12 +354,15 @@ export function readItemsScenario(): ItemsScenario {
  * - **board**（默认）：有看板数据。四段俱全（功能线 / 半成品 / 新建卡 / 未提交），
  *   功能线里含一条 `cardRef` 指向已删卡（`title=''` → 显示「#N 已不存在」）与一条 `scope` 线（`cardRef=null`）。
  * - **none**（`?release=none`）：没接看板，只出功能线 / 未提交两段；未提交为空（验空段）。
+ * - **incomplete**（`?release=incomplete`）：在 board 基础上带未完成归类（#150）：顶部警示块、
+ *   事项视图「未完成归类」段（可展开未完成子卡）、功能线 / 半成品上的「所属归类 #N」。
  *
  * 卡片视图的分组（需求 / Bug / 归类）由 `cards[].cardRef.kind` 决定，这里三组都给到。
  */
-function readReleaseScenario(): 'board' | 'none' {
+function readReleaseScenario(): 'board' | 'none' | 'incomplete' {
   try {
-    return new URLSearchParams(window.location.search).get('release') === 'none' ? 'none' : 'board'
+    const v = new URLSearchParams(window.location.search).get('release')
+    return v === 'none' || v === 'incomplete' ? v : 'board'
   } catch {
     return 'board'
   }
@@ -407,11 +412,12 @@ function releaseSummaryMock(): ReleaseSummary {
       newCards: [],
       cards: [],
       halfDone: [],
+      incomplete: [],
       uncommitted: { files: 0, additions: 0, deletions: 0 }
     }
   }
 
-  return {
+  const summary: ReleaseSummary = {
     base,
     head,
     ahead: 12,
@@ -519,8 +525,59 @@ function releaseSummaryMock(): ReleaseSummary {
       }
     ],
     halfDone: [ref('card_req_14', 14, '草稿：看板列表要能按需加载，几千张卡不一次拉完', 'req', 'clarify')],
+    incomplete: [],
     uncommitted: { files: 3, additions: 42, deletions: 8 }
   }
+
+  if (readReleaseScenario() === 'incomplete') {
+    /* 未完成归类（#150）：**多归类、多子卡**（「未完成子卡很多时」的验收形态）。
+       3 个归类 `#101` / `#103` / `#107`。数字与子卡清单**从种子 `BOARD_ALL_CARDS` 现算**
+       （与左栏 `categoryStatus(childrenOf)` 同一批在册子卡、同口径），不再手填；改了 board mock 也不会漂。
+       子卡取自 board mock 的 `board-groups.ts` 与 `board-data.ts`（#101 另有 `card_req_scope` #92），
+       点警示 / 展开后的条目能落到卡详情并显示同一标题。 */
+    /* 与 `board.list()` 同一份数据：有持久化快照就用快照（预览里拖过 / 结过项之后左栏读的是它），
+       否则用种子。不读内存里的 `boardCards`——那是另一个闭包里的变量，这里取不到。 */
+    const all = (readBoardSnapshot()?.cards ?? BOARD_ALL_CARDS) as unknown as Array<Record<string, unknown>>
+    summary.incomplete = ['card_cat_101', 'card_cat_103', 'card_cat_107'].flatMap((id) => {
+      const cat = all.find((c) => c.id === id)
+      if (!cat) return []
+      /* 与 `board.list()` 同范围：未结项、未进回收站；已结项子卡不算在册（左栏同口径）。 */
+      const kids = all.filter((c) => c.parentId === id && !c.closedAt && !c.discardedAt)
+      const st = categoryStatus(kids as never)
+      const open = openChildren(id, all as never) as unknown as Array<Record<string, unknown>>
+      return [
+        {
+          category: ref(
+            String(cat.id),
+            Number(cat.seq),
+            String(cat.title),
+            'category',
+            String(cat.column ?? 'clarify')
+          ),
+          delivered: st.delivered,
+          dropped: st.dropped,
+          shelved: st.shelved,
+          open: open.map((k) =>
+            ref(
+              String(k.id),
+              Number(k.seq),
+              String(k.title),
+              (k.kind as 'req' | 'bug' | 'category') ?? 'req',
+              String(k.column ?? 'clarify')
+            )
+          ),
+          stage: st.stage
+        }
+      ]
+    })
+    /* 功能线与半成品各挂一条所属归类（`parentSeq`），验单卡上的「所属归类 #N」；
+       两条线挂在两个不同归类上（#101 / #103），三条归类都出现在警示块。 */
+    const first = summary.groups[0]
+    if (first?.cardRef) first.cardRef = { ...first.cardRef, parentSeq: 101 }
+    summary.halfDone = summary.halfDone.map((r) => (r.seq === 14 ? { ...r, parentSeq: 103 } : r))
+  }
+
+  return summary
 }
 
 /**
@@ -937,6 +994,17 @@ function createMockApi(): Record<string, unknown> {
     return { ok: true as const, card }
   }
   const cardById = (id: string) => boardCards.find((c) => c.id === id)
+  /**
+   * 父子互锁（#150）：工作项的归属归类已结项时返回拒绝结果，否则 null。
+   * 谓词与文案取自 `shared/board-gates.ts` 的 `closedParentMessage`（主进程 `board-child.ts` 同一份），
+   * 这里只做「查归类 → 走共享函数 → 包成拒绝结果」。
+   */
+  const closedParentReject = (c: Record<string, unknown>) => {
+    const parent = typeof c.parentId === 'string' ? cardById(c.parentId) : undefined
+    const message = closedParentMessage(c as never, parent as never)
+    if (!message) return null
+    return { ok: false as const, reason: 'invalid' as const, message, card: c }
+  }
   /* #57 误挂纠正的预览数据：一条能真的迁（确认后改 mock 卡并广播），一条确认会被拒（演示失败路径）。
      形状照 `main/services/board-correction.ts` 的 `BoardCorrectionProposal`。预览态不按 sessionId 过滤，
      这样无论打开哪个会话都看得到这两条（真机按会话过滤）。 */
@@ -2516,6 +2584,9 @@ function createMockApi(): Record<string, unknown> {
             message: '这张卡不是子卡（没有 parentId），它没有「子卡状态」；父卡的进度在列上',
             card: cur
           })
+        /* 父子互锁（#150）：所属归类已结项时，改状态 / 搁置都拒。 */
+        const lockedParent = closedParentReject(cur)
+        if (lockedParent) return Promise.resolve(lockedParent)
         const now = Date.now()
         const shelvedNow = typeof cur.shelvedAt === 'number' && cur.shelvedAt > 0
         let next: Record<string, unknown>
@@ -2568,6 +2639,9 @@ function createMockApi(): Record<string, unknown> {
             message: cur.closedAt ? '这张卡已经结项，不能再改' : '这张卡在回收站里，先恢复再操作',
             card: cur
           })
+        /* 父子互锁（#150）：从已结项归类里摘出 / 改挂别的归类也算改写这张工作项。 */
+        const lockedParent = closedParentReject(cur)
+        if (lockedParent) return Promise.resolve(lockedParent)
         const pid = typeof arg?.parentId === 'string' ? arg.parentId.trim() : ''
         const now = Date.now()
         if (!pid) {
