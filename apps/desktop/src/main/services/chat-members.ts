@@ -1081,7 +1081,7 @@ function boardTraceNote(r: MemberModelSwitchResult): string {
     r.boardTrace.reason === 'no-target'
       ? '没有指定目标卡，未写看板留痕'
       : r.boardTrace.reason === 'stale'
-        ? '目标卡在你读取后已被改动，未写留痕（重新 board_get 再试）'
+        ? '目标卡在你读取后已被改动，未写留痕（重读这张卡的最新 target 再试）'
         : r.boardTrace.reason === 'write-failed'
           ? '写看板失败，未留痕'
           : '目标卡不符，未留痕'

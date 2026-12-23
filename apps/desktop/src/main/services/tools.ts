@@ -79,7 +79,7 @@ import {
   normalizeTestTimeoutMs,
   setTestCommand
 } from './board-checks'
-import { assertBoardTarget } from './board-target'
+import { assertBoardTarget, targetRetryHint } from './board-target'
 import { noCardContent as boardNoCardContent, noCardSeqContent } from './board-nocard'
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
@@ -217,7 +217,8 @@ const BOARD_TARGET_PROP = {
   type: 'object',
   description:
     '目标卡快照（防误挂，**必填且五项齐全**）：把 board_get 里的 cardId / projectId / cardType / parentId / revision 原样带回来。' +
-    '顶层卡的 parentId 传 null。服务层逐项比对，不符就拒绝（写错卡 → invalid-target；卡已被改动 → stale，需重新 board_get）。' +
+    '顶层卡的 parentId 传 null。服务层逐项比对，不符就拒绝（写错卡 → invalid-target；卡已被改动 → stale，' +
+    '回执会直接给出最新 target，可直接用它重试；要据最新内容判断再 board_get）。' +
     '**不许只给 cardId**：缺任何一项都按 invalid-target 拒绝，因为「只给 id」挡不住把内容挂到错的卡上。',
   properties: {
     cardId: { type: 'string', description: '目标卡 id（与工具入参 cardId 一致）。' },
@@ -1259,7 +1260,8 @@ const fullToolSpecs: ToolSpec[] = [
       '· `item` → `category` 但这张卡自己是某张归类的工作项：工作项不能再当归类、且只准一层，' +
       '先用 `board_assign_child` 传 `parentId: null` 把它移出，再改类型。\n' +
       '· 已结项 / 在回收站里的卡不能改（先恢复）。\n' +
-      '· `target` 快照与卡当前状态不符会被拒（`invalid-target` 核对卡号，`stale` 重新 `board_get`）。\n\n' +
+      '· `target` 快照与卡当前状态不符会被拒（`invalid-target` 核对卡号；`stale` 时回执会直接给出最新 target，' +
+      '直接用它重试即可，要据最新内容判断再 `board_get`）。\n\n' +
       '**幂等**：已是目标类型（且字段已显式写入）时原样返回、不写盘；老卡没有字段时设成对应类型会显式写盘。',
     inputSchema: {
       type: 'object',
@@ -2691,6 +2693,21 @@ function guardBoardTarget(a: Record<string, unknown>, cardId: string): ToolResul
 }
 
 /**
+ * 写工具成功回执里的 target 提示（#92）。
+ *
+ * 写成功时把这张卡**完整五项快照**（经 `board-target.ts` 的 `targetRetryHint`，与 stale 文案同构）带回去：
+ * 模型要接着给同一张卡补留痕（验收 → 里程碑 → 评论）时，直接把这段 `target: {...}` 原样贴回下一次调用
+ * 即可，不必再 `board_get` 取一次——否则从第二条起必撞 `stale`（每次写 revision 都 +1）。
+ *
+ * **为什么不只给 revision 数字**：`guardBoardTarget` 要求 target 五项齐全，只填 revision 会被拒
+ * 「目标卡快照不完整」，与 stale 分支给完整 JSON 自相矛盾。所以这里必须复用 `targetRetryHint`
+ * （底层是 `snapshotOf`），输出可直接粘贴的完整 target，而不是手搓一份只有 revision 的字符串。
+ */
+function revisionHint(card: BoardCard): string {
+  return `（这张卡现在 revision 是 ${card.revision ?? 0}；接着写它直接用 ${targetRetryHint(card)}）`
+}
+
+/**
  * `runBoard*` 的统一入口守卫：取 `cardId` 并跑目标卡快照硬门。
  *
  * 返回 `{ cardId }` 表示通过、继续干活；返回 `{ fail }` 表示把这份 `ToolResult` 原样交回模型。
@@ -3926,7 +3943,7 @@ async function runBoardComment(a: Record<string, unknown>, ctx: ToolContext): Pr
     : `已给 #${r.card.seq} ${r.card.title} 写了一条评论`
   const tail = linked.length ? `；顺带挂了 ${linked.length} 个提交（${linked.join('、')}）` : ''
   return {
-    content: `${head}${tail}。` + (problems.length ? `\n\n⚠️ 需要你留意：${problems.join('；')}。` : ''),
+    content: `${head}${tail}。${revisionHint(r.card)}` + (problems.length ? `\n\n⚠️ 需要你留意：${problems.join('；')}。` : ''),
     // summary 也要让「有要补救的」看得出来——列表里只显示这一行。
     summary: problems.length
       ? `已写${isReply ? '回复' : '评论'}（${problems.length} 处需留意）`
@@ -3968,7 +3985,7 @@ async function runBoardResolve(a: Record<string, unknown>, ctx: ToolContext): Pr
   const target = r.card.comments.find((x) => x.id === commentId)
   return {
     content:
-      `已把 #${r.card.seq} 上 ${target?.authorName ?? '某人'} 写的那条评论标为已解决。` +
+      `已把 #${r.card.seq} 上 ${target?.authorName ?? '某人'} 写的那条评论标为已解决。${revisionHint(r.card)}` +
       (note ? `\n\n处理说明（本次回执，未写进评论）：${note}` : '') +
       extraNote,
     summary: '已标记已解决'
@@ -4083,6 +4100,20 @@ async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext):
   }
 
   /*
+   * #92 并发竞态：上面 `resolveCommitChecked` / `ensureTestCheck` 都带 await，期间别的会话可能已经写过
+   * 这张卡（revision 变了）。开头那次 `guardBoardTarget` 的快照此刻可能已过期——**在真正落盘前再跑一次
+   * 同一份 target**，后到者被 stale 拒写，而不是拿旧快照覆盖别人的改动。这里到 `addCommit` 之间没有
+   * await，所以「复检 → 落盘」在同一段同步代码里完成，中间不会插进另一次写。
+   *
+   * 这次复检**不会误拒合法的单次写**，依赖 `board-store.ts` 的两条不变量：`testCheck` 不进内容指纹
+   * （`contentHashOf`），且 `recordTestCheck` 不刷 `updatedAt`。所以 `ensureTestCheck` 真跑测试、
+   * 落 `testCheck`、`persist()` 时 `bumpRevisions()` 不会把 revision 顶一格——同一张卡的 target 仍然对得上。
+   * 若哪天有人把 `testCheck` / `updatedAt` 算进指纹，这里就会把「刚跑完测试的合法挂提交」误判成 stale。
+   */
+  const staleGuard = guardBoardTarget(a, cardId)
+  if (staleGuard) return staleGuard
+
+  /*
    * 校验通过时**以 git 里的真实值为准**：sha 存完整 40 位（短前缀会让以后 `deadbeef` 这类
    * 前缀产生歧义），message / author / at 也用 git 的——调用方传错或漏传都不影响落盘内容。
    * 没校验时（无工作区）只能用调用方给的值，message 缺了就是空串（回执会提一句）。
@@ -4110,7 +4141,7 @@ async function runBoardLinkCommit(a: Record<string, unknown>, ctx: ToolContext):
     : ''
   return {
     content:
-      `已把提交 \`${shown}\` 关联到 #${r.card.seq} ${r.card.title}（这张卡现在共 ${total} 个提交）。` +
+      `已把提交 \`${shown}\` 关联到 #${r.card.seq} ${r.card.title}（这张卡现在共 ${total} 个提交）。${revisionHint(r.card)}` +
       unverifiedNote +
       extraNote +
       msgNote,
@@ -4314,7 +4345,7 @@ async function runBoardMove(a: Record<string, unknown>, ctx: ToolContext): Promi
    */
   return {
     content:
-      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` + reasonNote + milestoneNote,
+      `已把 #${r.card.seq} ${r.card.title} 从 ${COLUMN_LABEL[from ?? to]} ${moveWord}。` + reasonNote + milestoneNote + revisionHint(r.card),
     summary: !moved ? '列未变' : forward ? `已推到 ${COLUMN_LABEL[to]}` : `已退回 ${COLUMN_LABEL[to]}`,
     ...(proposal && proposal.kind === 'reqmove'
       ? {
@@ -4366,6 +4397,7 @@ async function runBoardProposeDecision(a: Record<string, unknown>, ctx: ToolCont
         ? `\n这条候选打算取代 \`${replacesDecisionId}\`：那条**现在还没失效**（标失效是人的动作），用户确认这条之后才会被标为已失效。`
         : '') +
       /* 刚补完决策，其余缺口在这里一并报出来（齐备时一个字不加）。 */
+      revisionHint(r.card) +
       gapTail(r.card),
     summary: '已提决策候选',
     /*
@@ -4557,7 +4589,7 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
         `初始状态 pending。项目与列继承自归类（「${pname}」/ ${r.card.column}）。` +
         `**它是草稿**：归类是容器、它的「正式」不等于这件事要做，要用户确认才成立（界面上点它的「确认成立」，` +
         `或在会话里点「草稿转正」卡；确认父归类时也会一并转正）。` +
-        `推进进度用 board_child_state。${briefHint}`,
+        `推进进度用 board_child_state。${revisionHint(r.card)}${briefHint}`,
       summary: '已建工作项',
       /*
        * 子草稿**也出** C 卡：确认工作项已放开（`confirmDraft` 允许），而 AI 建完卡通常正在对话中，
@@ -4570,7 +4602,7 @@ async function runBoardCreate(a: Record<string, unknown>, ctx: ToolContext): Pro
   return {
     content:
       `已建草稿卡 #${r.card.seq} ${r.card.title}（id \`${r.card.id}\`，项目「${pname}」\`${r.card.projectId}\`）。` +
-      `它是草稿：界面上半透明，等用户点确认才成真卡。${briefHint}`,
+      `它是草稿：界面上半透明，等用户点确认才成真卡。${revisionHint(r.card)}${briefHint}`,
     summary: '已建草稿卡',
     /* C 卡（草稿转正）的提议种子（M1）：草稿是工具本身建的，这里只额外挂一条「等用户转正」。 */
     ...draftProposal(ctx, r.card.id)
@@ -4831,7 +4863,7 @@ async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Pro
       content:
         `已记 ${lines.length} 条验收到 #${r.card.seq}（整批一次落盘，这张卡现在共 ${all.length} 条用例）：\n` +
         lines.join('\n') +
-        `\n。${extraNote}`,
+        `\n。${revisionHint(r.card)}${extraNote}`,
       summary: `已记 ${lines.length} 条验收`
     }
   }
@@ -4876,7 +4908,7 @@ async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Pro
     content:
       `已记验收「${typeof a.title === 'string' ? a.title.trim() : ''}」（${result}，${category}）到 #${r.card.seq}。` +
       `这张卡现在共 ${all.length} 条用例；这一条是第 ${runs} 次运行` +
-      `${runs > 1 ? '（上一次的结论已移入历史，界面默认折叠）' : ''}。${extraNote}`,
+      `${runs > 1 ? '（上一次的结论已移入历史，界面默认折叠）' : ''}。${revisionHint(r.card)}${extraNote}`,
     summary: '已记验收'
   }
 }
@@ -4925,7 +4957,7 @@ async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext):
     return {
       content:
         `工作项 #${r.card.seq} 已${a.shelved ? '搁置' : '解冻'}` +
-        `${a.shelved ? '（状态保持不变，解冻后回到原状态）' : ''}。${extraNote}`,
+        `${a.shelved ? '（状态保持不变，解冻后回到原状态）' : ''}。${revisionHint(r.card)}${extraNote}`,
       summary: a.shelved ? '已搁置工作项' : '已解冻工作项'
     }
   }
@@ -4960,7 +4992,7 @@ async function runBoardChildState(a: Record<string, unknown>, ctx: ToolContext):
    */
   const note = parentFollowUp(r.card)
   return {
-    content: `工作项 #${r.card.seq} 的状态已改为 ${state}。${note.content}${extraNote}`,
+    content: `工作项 #${r.card.seq} 的状态已改为 ${state}。${revisionHint(r.card)}${note.content}${extraNote}`,
     summary: note.summary,
     ...(note.reqproposal ? { reqproposal: note.reqproposal } : {})
   }
@@ -5128,7 +5160,7 @@ async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): 
   return {
     content:
       `已把「${typeof a.title === 'string' ? a.title.trim() : ''}」（${stage}）回刷到 #${r.card.seq} 的时间线，` +
-      `这张卡现在共 ${count} 条里程碑。${verifyNote}` +
+      `这张卡现在共 ${count} 条里程碑。${revisionHint(r.card)}${verifyNote}` +
       (reminders.length ? `\n\n${reminders.join('\n')}` : '') +
       extraNote,
     summary: '已回刷里程碑'
@@ -5201,7 +5233,7 @@ async function runBoardUpdate(a: Record<string, unknown>, ctx: ToolContext): Pro
   const accCount = Array.isArray(r.card.acceptance) ? r.card.acceptance.length : 0
   return {
     content:
-      `已更新 #${r.card.seq} ${r.card.title} 的${what}。` +
+      `已更新 #${r.card.seq} ${r.card.title} 的${what}。${revisionHint(r.card)}` +
       (hasDesc && stamp ? `描述时间戳已记为新值（${stamp}），旧正文进了历史（最多留 5 版，可回滚）。` : '') +
       (hasAcc ? (accCount ? `验收标准现有 ${accCount} 条。` : '验收标准已清空。') : '') +
       extraNote,
@@ -5318,7 +5350,7 @@ async function runBoardFeature(a: Record<string, unknown>, ctx: ToolContext): Pr
   const reasonHint = action === 'dropped' && !reason ? '没写理由，建议以后补一句为什么不做，方便回看。' : ''
   return {
     content:
-      `${verb}。#${r.card.seq}「${r.card.title}」${progLine}${reasonHint}\n\n当前功能点：\n${featureListLines(feats)}` +
+      `${verb}。#${r.card.seq}「${r.card.title}」${progLine}${reasonHint}${revisionHint(r.card)}\n\n当前功能点：\n${featureListLines(feats)}` +
       extraNote,
     summary: verb
   }
@@ -5362,7 +5394,7 @@ async function runBoardSetCardType(a: Record<string, unknown>, ctx: ToolContext)
   const toLabel = cardType === 'category' ? '归类' : '工作项'
   if (beforeExplicit === cardType) {
     return {
-      content: `#${r.card.seq}「${r.card.title}」的 cardType 已经是 ${cardType}（${toLabel}），未改动。${extraNote}`,
+      content: `#${r.card.seq}「${r.card.title}」的 cardType 已经是 ${cardType}（${toLabel}），未改动。${revisionHint(r.card)}${extraNote}`,
       summary: '类型未变'
     }
   }
@@ -5376,13 +5408,13 @@ async function runBoardSetCardType(a: Record<string, unknown>, ctx: ToolContext)
         ? `之前没有 cardType 字段，因有 ${kidsBefore} 张工作项被读成归类`
         : '之前没有 cardType 字段，按工作项显示'
     return {
-      content: `已给 #${r.card.seq}「${r.card.title}」显式写入 cardType: ${cardType}（${toLabel}）：${prevDesc}。${hint}${extraNote}`,
+      content: `已给 #${r.card.seq}「${r.card.title}」显式写入 cardType: ${cardType}（${toLabel}）：${prevDesc}。${hint}${revisionHint(r.card)}${extraNote}`,
       summary: '已写入卡片类型'
     }
   }
   const fromLabel = beforeExplicit === 'category' ? '归类' : '工作项'
   return {
-    content: `已把 #${r.card.seq}「${r.card.title}」从${fromLabel}改为${toLabel}（cardType: ${cardType}）。${hint}${extraNote}`,
+    content: `已把 #${r.card.seq}「${r.card.title}」从${fromLabel}改为${toLabel}（cardType: ${cardType}）。${hint}${revisionHint(r.card)}${extraNote}`,
     summary: '已改卡片类型'
   }
 }
@@ -5447,8 +5479,8 @@ async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext)
   if (beforePid === targetPid) {
     return {
       content: targetPid
-        ? `#${after.seq}「${after.title}」已经在归类 ${cardLabel(targetPid)} 下，未改动。${extraNote}`
-        : `#${after.seq}「${after.title}」本来就是独立卡（不属于任何归类），未改动。${extraNote}`,
+        ? `#${after.seq}「${after.title}」已经在归类 ${cardLabel(targetPid)} 下，未改动。${revisionHint(after)}${extraNote}`
+        : `#${after.seq}「${after.title}」本来就是独立卡（不属于任何归类），未改动。${revisionHint(after)}${extraNote}`,
       summary: '归属未变'
     }
   }
@@ -5458,7 +5490,7 @@ async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext)
         `已把 #${after.seq}「${after.title}」从归类 ${cardLabel(beforePid)} 移出：` +
         `已清 parentId / childOrder / childState / shelvedAt，卡本身保留（${after.draft ? '草稿' : '正式'}，列不变）` +
         `${beforeShelved ? '，原搁置标记一并清除' : ''}。` +
-        `它现在是独立卡，可再用 board_set_card_type 改成归类，或用 board_assign_child 挂到别的归类。${extraNote}`,
+        `它现在是独立卡，可再用 board_set_card_type 改成归类，或用 board_assign_child 挂到别的归类。${revisionHint(after)}${extraNote}`,
       summary: '已移出归类'
     }
   }
@@ -5467,7 +5499,7 @@ async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext)
       content:
         `已把 #${after.seq}「${after.title}」挂到归类 ${cardLabel(targetPid)} 下：` +
         `第 ${after.childOrder} 位，工作项状态 ${childStateLabel(after.childState ?? 'pending')}，` +
-        `draft 没动（挂入不代表卡成立：仍是${after.draft ? '草稿，等人确认' : '正式卡'}）。${extraNote}`,
+        `draft 没动（挂入不代表卡成立：仍是${after.draft ? '草稿，等人确认' : '正式卡'}）。${revisionHint(after)}${extraNote}`,
       summary: '已挂入归类'
     }
   }
@@ -5475,7 +5507,7 @@ async function runBoardAssignChild(a: Record<string, unknown>, ctx: ToolContext)
     content:
       `已把 #${after.seq}「${after.title}」从归类 ${cardLabel(beforePid)} 换到 ${cardLabel(targetPid)}：` +
       `第 ${after.childOrder} 位，状态 ${childStateLabel(after.childState ?? 'pending')} 保留` +
-      `${after.shelvedAt ? '，仍处于搁置' : ''}。${extraNote}`,
+      `${after.shelvedAt ? '，仍处于搁置' : ''}。${revisionHint(after)}${extraNote}`,
     summary: '已换归类'
   }
 }
@@ -5536,8 +5568,8 @@ async function runBoardSetTestCommand(a: Record<string, unknown>, ctx: ToolConte
   if (clearing) {
     return {
       content: wasCommand
-        ? `已清空 #${after.seq}「${after.title}」的测试命令：之后挂提交与结项不再跑测试（测试门直接放行）。${extraNote}`
-        : `#${after.seq}「${after.title}」本来就没有配置测试命令，未改动。${extraNote}`,
+        ? `已清空 #${after.seq}「${after.title}」的测试命令：之后挂提交与结项不再跑测试（测试门直接放行）。${revisionHint(after)}${extraNote}`
+        : `#${after.seq}「${after.title}」本来就没有配置测试命令，未改动。${revisionHint(after)}${extraNote}`,
       summary: wasCommand ? '已清空测试命令' : '未配置测试命令'
     }
   }
@@ -5553,6 +5585,7 @@ async function runBoardSetTestCommand(a: Record<string, unknown>, ctx: ToolConte
       '之后 board_link_commit 挂提交与结项前，服务层会自动在当前 HEAD 运行一次；只认退出码 0，' +
       '失败 / 超时 / 命令或 HEAD 变化后的过期结果都会拒绝并回灌 stdout/stderr 尾部。' +
       staleNote +
+      revisionHint(after) +
       extraNote,
     summary: '已设置测试命令'
   }
@@ -5616,7 +5649,7 @@ async function runBoardMoveCard(a: Record<string, unknown>): Promise<ToolResult>
   const o = r.outcome
   if (!o) {
     /* 理论上成功必有 outcome；缺了就按成功给一句，不让回执崩掉。 */
-    return { content: `已迁移 #${r.card.seq}「${r.card.title}」。${extraNote}`, summary: '已跨项目迁移' }
+    return { content: `已迁移 #${r.card.seq}「${r.card.title}」。${revisionHint(r.card)}${extraNote}`, summary: '已跨项目迁移' }
   }
   const nameOf = (id: string): string => listProjects(true).find((p) => p.id === id)?.name ?? id
   const toName = nameOf(o.toProjectId)
@@ -5624,7 +5657,7 @@ async function runBoardMoveCard(a: Record<string, unknown>): Promise<ToolResult>
 
   if (o.sameProject) {
     return {
-      content: `#${c.seq}「${c.title}」本来就在项目「${toName}」里，无需迁移（未改动）。${extraNote}`,
+      content: `#${c.seq}「${c.title}」本来就在项目「${toName}」里，无需迁移（未改动）。${revisionHint(c)}${extraNote}`,
       summary: '已在目标项目'
     }
   }
@@ -5633,7 +5666,7 @@ async function runBoardMoveCard(a: Record<string, unknown>): Promise<ToolResult>
     return {
       content:
         `已把归类 #${c.seq}「${c.title}」连同名下 ${o.childCount} 张工作项一起从项目「${fromName}」迁到「${toName}」；` +
-        `工作项仍挂在它名下（归类 id 不变，parentId 关系保持）。seq / 列 / 草稿 / 留痕均未改动。${extraNote}`,
+        `工作项仍挂在它名下（归类 id 不变，parentId 关系保持）。seq / 列 / 草稿 / 留痕均未改动。${revisionHint(c)}${extraNote}`,
       summary: '已跨项目迁移（归类）'
     }
   }
@@ -5643,12 +5676,12 @@ async function runBoardMoveCard(a: Record<string, unknown>): Promise<ToolResult>
       content:
         `已把工作项 #${c.seq}「${c.title}」从项目「${fromName}」迁到「${toName}」；` +
         `它原来挂在归类 #${pc.seq}「${pc.title}」下（该归类属于旧项目），跨项目后已从该归类移出，` +
-        `parentId / childOrder / childState / 搁置标记一并清除。seq / 列 / 草稿 / 留痕（决策、提交、验收、里程碑、评论）均未改动。${extraNote}`,
+        `parentId / childOrder / childState / 搁置标记一并清除。seq / 列 / 草稿 / 留痕（决策、提交、验收、里程碑、评论）均未改动。${revisionHint(c)}${extraNote}`,
       summary: '已跨项目迁移（工作项）'
     }
   }
   return {
-    content: `已把 #${c.seq}「${c.title}」从项目「${fromName}」迁到「${toName}」。seq / 列 / 草稿 / 留痕均未改动。${extraNote}`,
+    content: `已把 #${c.seq}「${c.title}」从项目「${fromName}」迁到「${toName}」。seq / 列 / 草稿 / 留痕均未改动。${revisionHint(c)}${extraNote}`,
     summary: '已跨项目迁移'
   }
 }

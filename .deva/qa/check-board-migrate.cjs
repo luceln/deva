@@ -409,7 +409,7 @@ async function main() {
   const staleSnap = targetOf('staleCard')
   const bump = await executeTool('board_update', { cardId: 'staleCard', title: '快照卡（改过）', target: staleSnap }, ctx)
   const n8e = await executeTool('board_set_card_type', { cardId: 'staleCard', cardType: 'category', target: staleSnap }, ctx)
-  check('N8e', '旧 revision 快照被拒（stale，要求重新 board_get）', !bump.isError && n8e.isError && n8e.content.includes('已被改动') && n8e.content.includes('重新 board_get'), n8e.content)
+  check('N8e', '旧 revision 快照被拒（stale，直接给可粘贴 target 重试）', !bump.isError && n8e.isError && n8e.content.includes('已被改动') && n8e.content.includes('直接用 target'), n8e.content)
   const n8f = await executeTool('board_set_card_type', { cardId: 'flip', cardType: 'category' }, ctx)
   check('N8f', '缺 target 目标卡快照被拒', n8f.isError && n8f.content.includes('目标卡快照'), n8f.content)
 
