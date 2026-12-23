@@ -804,6 +804,145 @@ body.cf-resizing-y * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* #113 两个入口同一行左右排（最近事项 / 变更记录）：等分宽度，各自省略号收文字。 */
+.cf-items__entries {
+  display: flex;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  margin-bottom: var(--space-1);
+}
+.cf-items__entries .cf-items__entry {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+/* 变更记录面板（#113）：复用「最近事项」的列表 / 引用卡样式，这里只补几处结构专用的。 */
+.cf-rel__segrow {
+  padding: 0 var(--space-2);
+}
+/* `.cf-seg` 本为设置行右侧对齐（margin-left:auto）；放进面板里改为左对齐、占满一行。 */
+.cf-rel__segrow .cf-seg {
+  margin-left: 0;
+  width: 100%;
+}
+.cf-rel__segrow .cf-seg__opt {
+  flex: 1;
+  text-align: center;
+}
+.cf-rel__view[hidden] {
+  display: none;
+}
+/* 口径补充说明（如「没接入看板，只能按提交归并」）：说明不是警告，用弱字色不用橙字。 */
+.cf-rel__note {
+  padding: 0 var(--space-3);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+.cf-rel__sec {
+  display: flex;
+  flex-direction: column;
+}
+.cf-rel__groups {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0 var(--space-2) var(--space-1);
+  list-style: none;
+}
+.cf-rel__grouptitle {
+  padding: var(--space-1);
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.cf-rel__cardline {
+  display: flex;
+}
+/* 带元信息的卡行（半成品 / 新建卡 / 卡片视图）：标题独占第一行，列 / 草稿 / 日期 / 提交数折到第二行，
+   否则标题被后面一串标签挤成省略号，看不出是哪张卡。 */
+.cf-rel__cardline .cf-items__refcard {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  row-gap: 2px;
+}
+.cf-rel__cardline .cf-items__reftitle {
+  flex: 1 1 100%;
+}
+.cf-rel__cardline .cf-items__meta {
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+  row-gap: 2px;
+}
+/* 不可点的卡引用（已删卡 / scope 线）：不显示手型、不给悬停底色。 */
+.cf-items__refcard.is-static {
+  cursor: default;
+}
+.cf-items__refcard.is-static:hover {
+  background: transparent;
+}
+.cf-rel__missing {
+  color: var(--fg-subtle);
+}
+.cf-rel__commits {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0 0 var(--space-1) var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+.cf-rel__commit {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.cf-rel__sha {
+  flex: none;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  color: var(--fg-subtle);
+}
+.cf-rel__cmsg {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+/* 半成品理由：橙字一行，与 `.cf-setrow__note--warn` 同档（11px 橙字，不套徽标）。 */
+.cf-rel__reason {
+  flex: 1 1 100%;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--warning);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 草稿标记：与徽标区分，纯文字小标签。 */
+.cf-rel__tag {
+  flex: none;
+  color: var(--fg-subtle);
+}
+.cf-rel__empty {
+  padding: 0 var(--space-3) var(--space-1);
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.cf-rel__uncommitted {
+  padding: 0 var(--space-3) var(--space-1);
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
 .cf-items {
   display: flex;
   flex-direction: column;

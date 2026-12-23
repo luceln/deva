@@ -75,6 +75,10 @@ import type {
   SentenceOverview,
   SentenceSessionRef
 } from '../../../shared/items-overview'
+/* 变更汇总（#113）的形状：正式协议待主进程落 `shared/release-summary.ts`，
+   那之前先借渲染层的临时类型定义（`redesign/release-summary.ts`），字段名与将来 shared 保持一致。 */
+import type { ReleaseSummary } from '../redesign/release-summary'
+
 /* ══════════════ 看板持久化（预览态） ══════════════
  *
  * 让用户能在 5173 预览里**持续试用看板**（记真需求），刷新不丢。只在浏览器预览生效：
@@ -318,6 +322,165 @@ export function readItemsScenario(): ItemsScenario {
     console.warn('[dev-mock] 读事项总览情景失败，回落 normal', e)
   }
   return 'normal'
+}
+
+/**
+ * 变更汇总（`release:summary`）的假数据 —— 覆盖界面要验的几种形态：
+ *
+ * - **board**（默认）：有看板数据。四段俱全（功能线 / 半成品 / 新建卡 / 未提交），
+ *   功能线里含一条 `cardRef` 指向已删卡（`title=''` → 显示「#N 已不存在」）与一条 `scope` 线（`cardRef=null`）。
+ * - **none**（`?release=none`）：没接看板，只出功能线 / 未提交两段；未提交为空（验空段）。
+ *
+ * 卡片视图的分组（需求 / Bug / 归类）由 `cards[].cardRef.kind` 决定，这里三组都给到。
+ */
+function readReleaseScenario(): 'board' | 'none' {
+  try {
+    return new URLSearchParams(window.location.search).get('release') === 'none' ? 'none' : 'board'
+  } catch {
+    return 'board'
+  }
+}
+
+function releaseSummaryMock(): ReleaseSummary {
+  const now = Date.now()
+  const D = 24 * 60 * 60 * 1000
+  const ref = (
+    cardId: string,
+    seq: number,
+    title: string,
+    kind: 'req' | 'bug' | 'category',
+    column: string,
+    closedAt: number | null = null
+  ): ReleaseSummary['cards'][number]['cardRef'] => ({ cardId, seq, title, kind, column, closedAt })
+
+  const base = { kind: 'tag' as const, name: 'v0.1.18-plus.4', sha: '52e7345', at: now - 3 * D }
+  const head = { branch: 'dev', sha: '40067ac8' }
+
+  if (readReleaseScenario() === 'none') {
+    return {
+      base,
+      head,
+      ahead: 5,
+      cardSource: 'none',
+      note: '没接入看板，只能按提交归并；半成品与新建卡无法列出。',
+      groups: [
+        {
+          key: 'scope:proto',
+          kind: 'scope',
+          title: '原型预览：内置浏览器打开 + 设备预设',
+          cardRef: null,
+          commits: [
+            { sha: '40067ac8', message: '交付原型在内置浏览器打开并加设备预设' },
+            { sha: 'b17638b2', message: '新增 PC 原型托管与手机缩放预览' }
+          ]
+        },
+        {
+          key: 'scope:misc',
+          kind: 'scope',
+          title: '杂项：文案与构建',
+          cardRef: null,
+          commits: [{ sha: '231a63f1', message: '手机端看板归类解散' }]
+        }
+      ],
+      newCards: [],
+      cards: [],
+      halfDone: [],
+      uncommitted: { files: 0, additions: 0, deletions: 0 }
+    }
+  }
+
+  return {
+    base,
+    head,
+    ahead: 12,
+    cardSource: 'board',
+    note: '',
+    groups: [
+      {
+        key: 'card:10',
+        kind: 'card',
+        title: '看板四列的语义与拖拽标记',
+        cardRef: ref('card_req_10', 10, '看板四列的语义与拖拽标记', 'req', 'building'),
+        commits: [
+          { sha: '40067ac8', message: '列滚动条不再挤压卡片' },
+          { sha: '7e20645a', message: '拖拽落点指示线' }
+        ]
+      },
+      {
+        key: 'card:21',
+        kind: 'card',
+        title: '窗口拉窄后空列收窄就不再自愈',
+        cardRef: ref('card_bug_21', 21, '窗口拉窄后空列收窄就不再自愈', 'bug', 'clarified'),
+        commits: [{ sha: 'b17638b2', message: '空列按容器宽度重算' }]
+      },
+      {
+        /* 已删卡：cardId 还在、title 为空 → 界面显示「#500 已不存在」、不可点。 */
+        key: 'card:500',
+        kind: 'card',
+        title: '',
+        cardRef: ref('card_deleted_500', 500, '', 'req', ''),
+        commits: [{ sha: '231a63f1', message: '已删需求的历史提交' }]
+      },
+      {
+        key: 'scope:misc',
+        kind: 'scope',
+        title: '杂项：文案与构建',
+        cardRef: null,
+        commits: [{ sha: 'a1b2c3d4', message: '统一导入失败文案口径' }]
+      }
+    ],
+    newCards: [
+      { cardRef: ref('card_req_11', 11, '评论要能标已解决，计数随之减一', 'req', 'clarified'), createdAt: now - 2 * D },
+      { cardRef: ref('card_bug_23', 23, '评论提交后计数没有刷新', 'bug', 'clarify'), createdAt: now - 1 * D }
+    ],
+    cards: [
+      {
+        cardRef: ref('card_req_10', 10, '看板四列的语义与拖拽标记', 'req', 'building'),
+        draft: false,
+        commitCount: 2,
+        halfDoneReason: ''
+      },
+      {
+        cardRef: ref('card_req_11', 11, '评论要能标已解决，计数随之减一', 'req', 'clarified'),
+        draft: false,
+        commitCount: 3,
+        halfDoneReason: ''
+      },
+      {
+        cardRef: ref('card_req_14', 14, '草稿：看板列表要能按需加载，几千张卡不一次拉完', 'req', 'clarify'),
+        draft: true,
+        commitCount: 0,
+        halfDoneReason: '只拉了首屏，按需加载还没接'
+      },
+      {
+        cardRef: ref('card_bug_21', 21, '窗口拉窄后空列收窄就不再自愈', 'bug', 'clarified'),
+        draft: false,
+        commitCount: 1,
+        halfDoneReason: ''
+      },
+      {
+        cardRef: ref('card_bug_23', 23, '评论提交后计数没有刷新', 'bug', 'clarify'),
+        draft: true,
+        commitCount: 0,
+        halfDoneReason: ''
+      },
+      {
+        /* 归类卡（cardType='category'）：卡片视图单列一组。 */
+        cardRef: ref('card_req_9', 9, '新工作区要能选起点分支，别默认从主目录分叉', 'category', 'building'),
+        draft: false,
+        commitCount: 4,
+        halfDoneReason: ''
+      },
+      {
+        cardRef: ref('card_bug_24', 24, '主目录有未提交文件时，新工作区提示没有说明改动会留在哪', 'category', 'planned', now - 4 * D),
+        draft: false,
+        commitCount: 2,
+        halfDoneReason: ''
+      }
+    ],
+    halfDone: [ref('card_req_14', 14, '草稿：看板列表要能按需加载，几千张卡不一次拉完', 'req', 'clarify')],
+    uncommitted: { files: 3, additions: 42, deletions: 8 }
+  }
 }
 
 /**
@@ -1862,6 +2025,12 @@ function createMockApi(): Record<string, unknown> {
             )
           : delay(itemsOverviewMock()),
       onChanged: () => () => undefined
+    },
+
+    /* 变更汇总（#113，`release:summary`）。只读聚合，假数据见 `releaseSummaryMock`：
+       默认有看板；`?release=none` 切到「没接看板」形态。 */
+    release: {
+      summary: () => delay(releaseSummaryMock())
     },
 
     fs: {

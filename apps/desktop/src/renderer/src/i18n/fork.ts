@@ -597,6 +597,41 @@ export const forkZhCN = {
       modelWriteFailed: '模型设置未能保存，请稍后重试',
       modelBrokenHint: '所选模型当前不可用，最近事项将使用当前模型；请重新选择'
     },
+    /* 变更记录（#113，`redesign/ReleaseSummaryPane.tsx`）：上次发版以来做了哪些功能、哪些是半成品、
+       新建了哪些卡、有哪些未提交改动。二开新增，上游无此面。 */
+    release: {
+      entry: '变更记录',
+      title: '上次发版以来',
+      tabItems: '事项',
+      tabCards: '卡片',
+      baseNone: '没有可比基线',
+      baseTag: '自 {name}',
+      ahead: '领先 {n} 个提交，当前 {branch}',
+      /* 事项视图的四段。`cardSource='none'`（没接看板）时只出「功能线 / 未提交」两段。 */
+      secLines: '功能线',
+      secHalf: '半成品',
+      secNew: '新建卡',
+      secUncommitted: '未提交',
+      emptyLines: '上次发版以来没有新的提交。',
+      emptyHalf: '没有半成品。',
+      emptyNew: '没有新建卡。',
+      emptyUncommitted: '没有未提交的改动。',
+      emptyGroup: '暂无',
+      /* 未提交统计：N 个文件、增删行数。 */
+      uncommittedStat: '{files} 个文件，+{add} / -{del} 行',
+      commitsCount: '{n} 个提交',
+      draft: '草稿',
+      closedAt: '结项 {date}',
+      newAt: '新建于 {date}',
+      /* 卡已被删：卡号还留着，但打不开、不崩。 */
+      cardMissing: '#{seq} 已不存在',
+      /* 卡片视图三段的分组名（与看板侧栏一致）。 */
+      kindReq: '需求',
+      kindBug: 'Bug',
+      kindCategory: '归类',
+      loadFailed: '读不到变更汇总',
+      retry: '重试'
+    },
     /*
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
      * 列名与「谁负责」是本面自己的词，不复用 tasks.*（那是定时任务，语义不同）。
@@ -2534,6 +2569,37 @@ export const forkEn = {
       modelFollowDefault: 'Follow current model ({name})',
       modelWriteFailed: "Couldn't save the model setting. Try again.",
       modelBrokenHint: 'The selected model is unavailable. Recent items will use the current model; choose another.'
+    },
+    /* Change log (#113, `redesign/ReleaseSummaryPane.tsx`): what shipped since the last release,
+       what's half-done, which cards were created, and any uncommitted changes. Fork-only. */
+    release: {
+      entry: 'Change log',
+      title: 'Since last release',
+      tabItems: 'Items',
+      tabCards: 'Cards',
+      baseNone: 'No baseline to compare',
+      baseTag: 'Since {name}',
+      ahead: '{n} commits ahead, on {branch}',
+      secLines: 'Feature lines',
+      secHalf: 'Half-done',
+      secNew: 'New cards',
+      secUncommitted: 'Uncommitted',
+      emptyLines: 'No new commits since the last release.',
+      emptyHalf: 'No half-done cards.',
+      emptyNew: 'No new cards.',
+      emptyUncommitted: 'No uncommitted changes.',
+      emptyGroup: 'None',
+      uncommittedStat: '{files} files, +{add} / -{del} lines',
+      commitsCount: '{n} commits',
+      draft: 'Draft',
+      closedAt: 'Closed {date}',
+      newAt: 'Created {date}',
+      cardMissing: '#{seq} no longer exists',
+      kindReq: 'Requests',
+      kindBug: 'Bugs',
+      kindCategory: 'Categories',
+      loadFailed: 'Could not load the release summary.',
+      retry: 'Retry'
     },
     /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
     board: {
