@@ -4038,6 +4038,15 @@ button.cf-mask__pill:hover {
 .cf-set__row + .cf-set__row {
   border-top: 1px solid var(--border);
 }
+/* 设置行里的整段风险提示（`AntiHandrollSetting` 的审批方式说明）：`.cf-setrow__note` 是给行尾
+   单行备注设计的（`white-space: nowrap` + `flex: none`），这里是独立一行、文案是整句，要能折行。 */
+.cf-setrow__note.cf-ah__note {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .cf-set__label {
   display: flex;
   flex-direction: column;

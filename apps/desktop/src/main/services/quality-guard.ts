@@ -7,6 +7,8 @@
  * 且判据要直接调纯函数。状态放进程内 `Map<sessionId, GuardState>`（不落盘、不加边车字段），
  * 按**任务批次**（`taskId`）切状态：同一任务跨轮共享，只有 `taskId` 变了才清掉任务内字段，
  * 会话级的 `commitApproved` 不随任务清（见 `stateOf` 与 `startNewTask`）。
+ * 唯一落盘的例外是提交放行 `commitApproved`（#135）：assisted / auto 下确认后按**仓库**（仓库根，不是 worktree）
+ * 记进 `data/commit-approval.json`（见 `commit-approval-store.ts`），重启 / 新会话仍记得。
  *
  * 档位：`config.json` 顶层 `antiHandroll.level`，缺省 / 非法 / 读配置失败一律 `standard`
  * （关掉护栏是显式动作，不能因为读配置失败悄悄关掉，同 `knowledgeEnabled()` 的口径）。
@@ -20,8 +22,15 @@ import type { Message } from '../providers/types'
 import { getConfig, type ApprovalMode, type ModelTrustLevel } from './config'
 import { saveBrief } from './brief-store'
 import { briefIntensityOf, type BriefIntensity } from './brief-validate'
+import { isRepoCommitApproved, rememberRepoCommitApproval } from './commit-approval-store'
 
 export type GuardLevel = 'off' | 'standard' | 'strict'
+
+/**
+ * 会话级提交放行的两个桶（#135）：`commit` = `git commit` / `board_link_commit`（本地可撤可回滚），
+ * `push` = `git push`（对外不可逆）。分桶的原因：一份「确认 git commit」的答复不能把 `git push` 也放过去。
+ */
+type CommitBucket = 'commit' | 'push'
 
 /** 读档位：合法值原样，其余一律 `standard`。 */
 export function readGuardLevel(): GuardLevel {
@@ -117,8 +126,11 @@ interface GuardState {
   asked: boolean
   /** 本任务已经放过一次写（后续写不再重复问）。 */
   firstWriteDone: boolean
-  /** 会话级：用户已确认提交（不随任务清）。 */
-  commitApproved: boolean
+  /**
+   * 会话级：用户已确认过的提交类别（不随任务清；#135）。assisted / auto 下确认后置位，
+   * `commit` 桶的放行还会按仓库落盘（见 `commit-approval-store.ts`）。
+   */
+  commitApproved: Set<CommitBucket>
   /** 本任务用户确认过的「基线没有」新增项。 */
   newItemsConfirmed: string[]
   /** 最近一次写门算出的信任分（#130，仅供遥测/调试，不参与放行判定）。 */
@@ -395,7 +407,7 @@ function stateOf(sessionId: string, turnId: string, taskId?: string): GuardState
   const tid = resolveTaskId(sessionId, taskId)
   let st = states.get(sessionId)
   if (!st) {
-    st = { turnId, taskId: tid, ...freshTaskFields(), commitApproved: false }
+    st = { turnId, taskId: tid, ...freshTaskFields(), commitApproved: new Set<CommitBucket>() }
     states.set(sessionId, st)
     return st
   }
@@ -448,11 +460,6 @@ export function noteAsked(sessionId: string, turnId: string): void {
 /** 本轮调过 `ask_user` 且用户已答。 */
 export function wasAsked(sessionId: string, turnId: string): boolean {
   return stateOf(sessionId, turnId).asked
-}
-
-/** 会话级提交放行是否已给。 */
-export function isCommitApproved(sessionId: string, turnId: string): boolean {
-  return stateOf(sessionId, turnId).commitApproved
 }
 
 // ── 遥测（#110 才实现落盘，这里只留接口与 kind） ─────────────────────────────
@@ -1082,10 +1089,15 @@ const GIT_GLOBAL_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '
  * 按**命令段**判而不是整串正则：`echo git commit` 里的 `git` 不是命令位的，不该拦；
  * `cd x && git commit -m y` 的第二段才是。一期仍是字面匹配：藏在 npm 脚本 / shell 别名里的
  * git 提交绕得过（方案 §10 记的缺口）。
+ *
+ * 复合命令里同时有 commit 与 push（`git commit -m x && git push`）时按 `push` 收口：
+ * push 是不可逆的那个动作，档位判定必须按更严的来——否则 auto / 已放行会把整条命令静默放行，
+ * 连带把 push 也放过去。
  */
 export function isCommitCommand(command: string): 'commit' | 'push' | null {
   if (typeof command !== 'string' || !command.trim()) return null
   const segments = command.split(/&&|\|\||[;|\n]/)
+  let sawCommit = false
   for (const seg of segments) {
     const tokens = seg.trim().replace(/^[($`]+/, '').split(/\s+/).filter(Boolean)
     /* 跳过前置的环境变量赋值（`FOO=1 git commit`）。 */
@@ -1102,10 +1114,10 @@ export function isCommitCommand(command: string): 'commit' | 'push' | null {
       if (GIT_GLOBAL_VALUE_OPTS.has(t)) i++
     }
     const sub = tokens[i]
-    if (sub === 'commit') return 'commit'
     if (sub === 'push') return 'push'
+    if (sub === 'commit') sawCommit = true
   }
-  return null
+  return sawCommit ? 'commit' : null
 }
 
 export interface ApprovalGateInput {
@@ -1116,12 +1128,119 @@ export interface ApprovalGateInput {
   history: readonly Message[]
   interactive: boolean
   depth: number
+  /**
+   * 提交放行落盘用的仓库根（#135）：调用方传 `ctx.memoryScopeRoot`——worktree 会话下是主仓库根，
+   * 其余情况等于挂载的工作区；空串 / 纯空白 / null = 没挂载，只记会话级、不落盘。
+   * 叫 `repoRoot` 不叫 `workspaceRoot`：后者在本仓专指工作目录（worktree 路径），见 `worktree/scope.ts`。
+   */
+  repoRoot?: string | null
   ask: GuardAsk
 }
 
+/** 一次提交确认的答复（并发时多个调用共享同一份）。 */
+type CommitAskResult = 'approve' | 'deny' | 'cancel'
+
+/** 提交类动作的三种来源：`git commit` / `git push` / `board_link_commit`。 */
+type CommitKind = 'commit' | 'push' | 'link'
+
+/** 动作 → 会话级放行桶：`git commit` 与 `board_link_commit` 共用 `commit` 桶，`git push` 单独一桶。 */
+function bucketOf(kind: CommitKind): CommitBucket {
+  return kind === 'push' ? 'push' : 'commit'
+}
+
 /**
- * 人工审批门（方案 §7）：`git commit` / `git push` 与 `board_link_commit` 未获确认不放行。
- * 返回 `null` = 放行（落回 `runGatedTool` 正常执行）。`off` 档不拦；无人值守 / 子轮不弹卡直接拒。
+ * 进行中的提交确认（#135）：键 = `会话组根:放行桶`（`commit` 桶 = `git commit` / `board_link_commit`；
+ * `push` 桶单独一把），值 = 正在等用户答复的那一次询问 + 这次询问覆盖的动作集合。
+ * 同一时刻同一桶只允许一张进行中的确认卡，答复回来即摘牌，之后的提交重新按档位判定。
+ *
+ * 真正会并发进这里的是**主会话与成员会话各跑各的轮**（agent 循环里同一步的工具调用是串行 `await` 的，
+ * 同会话同一步的两次提交不会同时到达）：它们同属一个会话组，所以共用这张卡与同一次答复。
+ *
+ * 为什么 `git push` 单独一把：push 不可逆、始终要用户确认，不能被一份「确认 git commit」的答复顺带放行
+ * （`manual` 档下尤其明显：提交卡没提过 push，用户没对它表过态）。
+ */
+const pendingCommitAsks = new Map<string, { promise: Promise<CommitAskResult>; whats: Set<string> }>()
+
+/**
+ * 出确认卡；同一会话组同一桶已有进行中的询问就复用它（并发去重）。
+ * 卡面写这次询问覆盖的**全部**动作（同桶里可能既有 `git commit` 又有 `board_link_commit`），
+ * 所以真正的 `ask` 推迟一个微任务再发：跨会话（主会话 + 成员）同一波到达的调用先到齐，卡面才写全。
+ * 同一步里串行的第二次提交不会走这条（第一次已经确认过，被会话级放行短路）。
+ * 遥测（`commit-ask` / `commit-approve` / `commit-deny`）只按**一次询问**记一条，不按等待者条数记。
+ */
+function askCommitOnce(
+  key: string,
+  what: string,
+  ask: GuardAsk,
+  ev: (kind: GuardEventKind, detail?: string) => void
+): Promise<CommitAskResult> {
+  const inflight = pendingCommitAsks.get(key)
+  if (inflight) {
+    inflight.whats.add(what)
+    return inflight.promise
+  }
+  const whats = new Set<string>([what])
+  const promise = (async (): Promise<CommitAskResult> => {
+    await Promise.resolve()
+    const label = [...whats].join(' / ')
+    ev('commit-ask', label)
+    const answers = await ask([
+      {
+        question: `即将执行 ${label}，确认提交吗？`,
+        options: [{ label: '确认提交' }, { label: '暂不提交' }],
+        multi: false,
+        required: true
+      }
+    ])
+    if (answers === null) {
+      ev('commit-deny', `${label}：用户取消`)
+      return 'cancel'
+    }
+    if ((answers[0] ?? '').trim().startsWith('确认')) {
+      ev('commit-approve', label)
+      return 'approve'
+    }
+    ev('commit-deny', label)
+    return 'deny'
+  })()
+  pendingCommitAsks.set(key, { promise, whats })
+  const clear = (): void => {
+    if (pendingCommitAsks.get(key)?.promise === promise) pendingCommitAsks.delete(key)
+  }
+  promise.then(clear, clear)
+  return promise
+}
+
+/**
+ * 提交是否已放行（#135）：本会话该桶已确认 → 主会话（会话组根）该桶已确认（成员继承，与 #133 同向：
+ * 成员继承主对话）→ 同仓库落盘已确认（跨重启 / 新会话）。只在 assisted / auto 下查：manual 每次问，
+ * 不读任何放行记录。
+ *
+ * 两条边界：`push` 桶不读落盘（对外不可逆，重启 / 新会话要再问）；`commit` 桶的放行不会让 `push` 也免问。
+ */
+function commitAlreadyApproved(sessionId: string, repoRoot: string | null, bucket: CommitBucket): boolean {
+  if (states.get(sessionId)?.commitApproved.has(bucket)) return true
+  const root = groupRootOf(sessionId)
+  if (root !== sessionId && states.get(root)?.commitApproved.has(bucket)) return true
+  if (bucket === 'commit' && repoRoot && isRepoCommitApproved(repoRoot)) return true
+  return false
+}
+
+/**
+ * 人工审批门（方案 §7 + #135 接入 `approval` 档）：`git commit` / `git push` 与 `board_link_commit`
+ * 未获确认不放行。返回 `null` = 放行（落回 `runGatedTool` 正常执行）。
+ *
+ * `level=off` 整道门不拦；否则按 `approval` 档：
+ * - `manual`：每次提交都问（不记放行、不落盘）；
+ * - `assisted`（默认）：会话内一次（按桶记：`commit` 桶 = `git commit` / `board_link_commit`，`push` 桶
+ *   单独记）→ 成员继承主会话同桶放行 → 同仓库落盘（跨重启，只覆盖 `commit` 桶）→ 并发去重
+ *   （主会话与成员会话并行提交时同桶只弹一张卡，卡面写全桶里出现的动作）；
+ * - `auto`：`git commit` / `board_link_commit` 自动放行；`git push` 对外不可逆（方案 §8），
+ *   仍走人工确认，口径同 assisted（会话内一次 / 成员继承）；
+ * - `off`：提交门不拦（`level` 的写门 / 方案校验 / strict 评审要求照旧）。
+ * `strict` 的「`board_link_commit` 前本会话 ≥ 1 轮 Review」按 level 判，与审批方式无关；
+ * 无人值守 / 子轮（`!interactive || depth > 0`）不弹卡直接拒——这条排在放行 / auto 短路之前，
+ * 所以无人值守不吃「已放行」，也不吃 auto 的自动放行（`approval=off` 整道门不拦，排在它之前）。
  */
 export async function checkApprovalGate(input: ApprovalGateInput): Promise<GuardOutcome | null> {
   const { sessionId, turnId, toolName } = input
@@ -1129,22 +1248,27 @@ export async function checkApprovalGate(input: ApprovalGateInput): Promise<Guard
   if (level === 'off') return null
 
   let what = ''
+  let commitKind: CommitKind = 'commit'
   if (toolName === 'run_command') {
     const cmd = input.args && typeof input.args === 'object' ? (input.args as { command?: unknown }).command : undefined
-    const kind = isCommitCommand(typeof cmd === 'string' ? cmd : '')
-    if (!kind) return null
-    what = kind === 'push' ? 'git push' : 'git commit'
+    const k = isCommitCommand(typeof cmd === 'string' ? cmd : '')
+    if (!k) return null
+    commitKind = k
+    what = k === 'push' ? 'git push' : 'git commit'
   } else if (toolName === 'board_link_commit') {
+    commitKind = 'link'
     what = 'board_link_commit'
   } else {
     return null
   }
 
-  const ev = (kind: GuardEventKind, detail?: string): void =>
-    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
+  const ev = (evKind: GuardEventKind, detail?: string): void =>
+    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind: evKind, detail })
   const st = stateOf(sessionId, turnId)
+  const repoRoot = typeof input.repoRoot === 'string' && input.repoRoot.trim() ? input.repoRoot : null
+  const bucket = bucketOf(commitKind)
 
-  /* strict：挂提交前本会话至少跑过 1 轮 Review 评审。 */
+  /* strict：挂提交前本会话至少跑过 1 轮 Review 评审（level 的事，与审批方式无关）。 */
   if (level === 'strict' && toolName === 'board_link_commit' && countSessionReviewRounds(input.history) < 1) {
     return deny(
       'strict 档要求挂提交前本会话至少跑过 1 轮 Review 评审：先用 `run_subagent({ agent: "Review", prompt: … })` 评审改动差异，处理完问题再挂提交。',
@@ -1152,33 +1276,43 @@ export async function checkApprovalGate(input: ApprovalGateInput): Promise<Guard
     )
   }
 
-  if (st.commitApproved) return null
+  const approval = readApprovalMode()
+  /* approval=off：提交门不拦（写门 / 方案校验按 level 另判，不在本函数里）。 */
+  if (approval === 'off') return null
 
+  /* 无人值守 / 子轮：不弹卡直接拒。排在放行与 auto 短路之前，所以不吃已放行、也不吃 auto。 */
   if (!input.interactive || input.depth > 0) {
     return deny(`无人值守（定时任务或子智能体）不能执行 ${what}：等用户明确确认后再提交。`, '无人值守不能提交')
   }
 
-  ev('commit-ask', what)
-  const answers = await input.ask([
-    {
-      question: `即将执行 ${what}，确认提交吗？`,
-      options: [{ label: '确认提交' }, { label: '暂不提交' }],
-      multi: false,
-      required: true
-    }
-  ])
-  if (answers === null) {
-    ev('commit-deny', `${what}：用户取消`)
-    return deny(`用户取消了确认，未执行 ${what}。`, '用户取消')
-  }
-  const a = (answers[0] ?? '').trim()
-  if (a.startsWith('确认')) {
-    st.commitApproved = true
-    ev('commit-approve', what)
+  /*
+   * auto：`git commit` 与 `board_link_commit` 自动放行（本地提交可撤可回滚，不必每次问）；
+   * `git push` 是对外不可逆动作，不自动放行，走下面的人工确认。
+   */
+  if (approval === 'auto' && commitKind !== 'push') {
+    ev('commit-approve', `${what}：approval=auto 自动放行`)
     return null
   }
-  ev('commit-deny', what)
-  return deny(`用户没有确认这次 ${what}，未执行。改完等用户明确确认后再提交。`, '用户未确认提交')
+
+  if (approval !== 'manual' && commitAlreadyApproved(sessionId, repoRoot, bucket)) return null
+
+  const result = await askCommitOnce(`${groupRootOf(sessionId)}:${bucket}`, what, input.ask, ev)
+  if (result === 'cancel') return deny(`用户取消了确认，未执行 ${what}。`, '用户取消')
+  if (result !== 'approve') {
+    return deny(`用户没有确认这次 ${what}，未执行。改完等用户明确确认后再提交。`, '用户未确认提交')
+  }
+  /* manual 每次问：不记放行、不落盘；assisted / auto 记本会话的这个桶（同桶后续提交都放行）。 */
+  if (approval !== 'manual') {
+    st.commitApproved.add(bucket)
+    /*
+     * 落盘的两条边界：
+     * - 只有主会话（会话组根）的放行才落盘：成员放行只在本次会话内有效，不向上、不跨会话扩散
+     *   （与 #133 `noteGroupPassed` 的「只给根会话记」同一口径）；
+     * - `git push` 的放行不落盘：不可逆动作重启 / 新会话要再问一次。
+     */
+    if (bucket === 'commit' && groupRootOf(sessionId) === sessionId) rememberRepoCommitApproval(repoRoot)
+  }
+  return null
 }
 
 // ── exit_plan 四段校验 ───────────────────────────────────────────────────────

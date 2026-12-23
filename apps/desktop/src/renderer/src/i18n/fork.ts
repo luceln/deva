@@ -313,7 +313,7 @@ export const forkZhCN = {
       levelStrict: '严格',
       descOff: '全部关闭：写文件、改界面、出方案、推列、提交都不检查。',
       descStandard:
-        '写文件前须有通过校验的上下文简报；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交前要你确认。',
+        '写文件前须有通过校验的上下文简报；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交门按「审批方式」档位判，不由这一档管。',
       descStrict: '在「标准」之上更严：方案每段正文至少 20 字；挂提交前本会话至少跑过 1 轮 Review 评审。',
       current: '当前',
       choose: '选用这一档',
@@ -324,12 +324,12 @@ export const forkZhCN = {
       approvalManual: '人工确认',
       approvalDescManual: '每道门都等你手动确认，等价于现状，最频繁。',
       approvalAssisted: '信任分驱动（默认）',
-      approvalDescAssisted: '例行小改按信任分默认放行、不弹卡；只有大改、弱模型或近期返工才要调研或找你。',
+      approvalDescAssisted: '例行小改按信任分默认放行、不弹卡；只有大改、弱模型或近期返工才要调研或找你。提交门见下方说明。',
       approvalAuto: '更松',
-      approvalDescAuto: '阈值调高，几乎全部放行，只在硬性安全红线处拦下。',
+      approvalDescAuto: '阈值调高，几乎全部放行，只在硬性安全红线处拦下。提交门见下方说明。',
       approvalOff: '不拦',
-      approvalDescOff: '不弹质量/调研门的确认卡；但这不是把质量护栏关掉，提交门与方案校验仍按上面「质量护栏」档位判定。',
-      approvalNote: '审批方式只影响质量/调研门：approval=off 不等于 level=off，提交门与方案校验仍按质量护栏档位。'
+      approvalDescOff: '不弹质量/调研门的确认卡，提交门也不拦；但这不是把质量护栏关掉，方案四段校验与验收标准检查仍按上面「质量护栏」档位判定。',
+      approvalNote: '审批方式同时管质量/调研门与提交门：人工确认每次提交都问；信任分驱动同一仓库放行一次（主目录与各工作区共用，重启仍有效，成员沿用主对话的放行）；更松时本地提交自动放行，git push 单独确认一次（同会话内记住，新会话再问，不沿用 git commit 的放行）；不拦则提交门不拦。approval=off 不等于 level=off，方案四段校验与验收标准检查仍按质量护栏档位。'
     },
     wt: {
       paneTitle: '工作区',
@@ -2312,7 +2312,7 @@ export const forkEn = {
       levelStrict: 'Strict',
       descOff: 'Everything off: no checks when writing files, editing UI, planning, advancing cards, or committing.',
       descStandard:
-        'A validated context brief before writing files; baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; your approval before committing.',
+        'A validated context brief before writing files; baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; the commit gate follows the Approval setting, not this level.',
       descStrict:
         'Everything in Standard, plus: each plan section needs at least 20 characters, and at least one Review round in this session before linking a commit.',
       current: 'Current',
@@ -2323,12 +2323,12 @@ export const forkEn = {
       approvalManual: 'Manual',
       approvalDescManual: 'Every gate waits for your manual confirmation, same as before, most frequent.',
       approvalAssisted: 'Trust-driven (default)',
-      approvalDescAssisted: 'Routine small edits are allowed by trust score with no card; only large edits, weak models, or recent rework ask for research or your input.',
+      approvalDescAssisted: 'Routine small edits are allowed by trust score with no card; only large edits, weak models, or recent rework ask for research or your input. Commit gate: see the note below.',
       approvalAuto: 'Looser',
-      approvalDescAuto: 'Higher threshold: almost everything is allowed, only hard safety red lines are blocked.',
+      approvalDescAuto: 'Higher threshold: almost everything is allowed, only hard safety red lines are blocked. Commit gate: see the note below.',
       approvalOff: 'No gating',
-      approvalDescOff: 'No quality/research confirmation cards; this does not turn off the guardrails, the commit gate and plan checks still follow the level above.',
-      approvalNote: 'Approval only affects quality/research gates: approval=off is not level=off; the commit gate and plan checks still follow the guardrail level.'
+      approvalDescOff: 'No quality/research confirmation cards, and the commit gate does not block either; this does not turn off the guardrails, the four plan sections and acceptance criteria checks still follow the guardrail level above.',
+      approvalNote: 'Approval also governs the commit gate: Manual asks on every commit; Trust-driven allows once per repository (shared across the main folder and its worktrees, kept across restarts, members inherit the main conversation’s approval); Looser allows local commits automatically, while git push is confirmed once per session (remembered for the session, asked again in a new session, and never reuses the git commit approval); No gating turns the commit gate off. approval=off is not level=off: the four plan sections and acceptance criteria checks still follow the guardrail level.'
     },
     wt: {
       paneTitle: 'Worktrees',

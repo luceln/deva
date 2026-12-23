@@ -86,9 +86,12 @@
 
 ## 五、提交门（硬规则）
 
-- 用户明确确认「前端可行」或明确说「提交」之前，**不 `git commit`、不 `git push`、不 `board_link_commit`、不结项**
+- `git commit` / `board_link_commit` 由提交确认门把关（#135）：`antiHandroll.approval` 四档 —— `manual` 每次问；`assisted`（默认）会话内一次（按桶记：`commit` 桶含 `git commit` / `board_link_commit`，`push` 单独一桶）、放行按仓库落盘（传 `memoryScopeRoot`，worktree 会话记到主仓库）、成员继承主会话同桶放行（成员放行不向上、不落盘）、主会话与成员会话并行提交时同桶只弹一张卡（卡面写全桶里的动作）；`auto` 下 `git commit` / `board_link_commit` 自动放行；`off` 不拦（与 `level=off` 同口径，含无人值守 / 子轮）
+- `git push` 不可逆，**始终要用户确认**（`auto` 档也不自动放行；不吃仓库落盘：重启 / 新会话要再问；`git commit` / `board_link_commit` 的放行不带给 `git push`）；复合命令里只要有一段是 `git push`（如 `git commit -m x && git push`）就按 `git push` 收口
+- 无人值守 / 子轮不弹卡直接拒（不吃已放行、不吃 `auto`；`approval=off` 整道门不拦时除外）
+- `strict` 的「`board_link_commit` 前本会话 ≥ 1 轮 Review」属 `level`，`approval=off` 下照旧拦
+- 未获确认前不 `git commit`、不 `git push`、不 `board_link_commit`、不结项
 - 改动留在工作区或临时分支，交付看截图 / 走查页 / 可跑预览，由用户拍板
-- 项目成员默认无权提交；提交由主会话在用户确认后执行
 - 用户要求撤回时立即撤回，并记录原因
 
 ## 六、用现有 Deva 能力落地（不新造工具）

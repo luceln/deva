@@ -1301,7 +1301,7 @@ function approvalGateLoopTools(input: {
   depth: number
 }): Record<string, (tc: StepToolCall) => Promise<LoopToolOutcome | null>> {
   const { run, interactive, depth } = input
-  const { turnId, sessionId, history } = run.args
+  const { turnId, sessionId, history, ctx } = run.args
   const ask = (questions: AskQuestion[]): Promise<string[] | null> => askUser(turnId, sessionId, questions)
   const make =
     (toolName: 'run_command' | 'board_link_commit') =>
@@ -1314,6 +1314,9 @@ function approvalGateLoopTools(input: {
         history,
         interactive,
         depth,
+        /* #135：提交放行按仓库落盘（跨重启 / 新会话记得）——传 repoRoot: memoryScopeRoot
+           （worktree 会话下是主仓库根），不按 worktree 目录记；没挂载仓库时只记会话级。 */
+        repoRoot: ctx.memoryScopeRoot,
         ask
       })
       return r ? guardOutcome(r) : null

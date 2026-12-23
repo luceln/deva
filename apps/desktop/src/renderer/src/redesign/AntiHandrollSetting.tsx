@@ -17,14 +17,16 @@
  * `config.set` 是顶层浅合并，直接写 `{ antiHandroll: { level } }` 会把同级的 `approval` / `modelTrust`
  * 抹掉；RMW 是双保险，主进程侧另有深合并。
  *
- * ## 审批方式（#130）：与 level 正交的第二轴
+ * ## 审批方式（#130 + #135）：与 level 正交的第二轴
  *
- * `antiHandroll.approval` 管质量/调研门怎么判、何时弹卡，`level` 管哪些门存在，两者正交
+ * `antiHandroll.approval` 管质量/调研门怎么判、何时弹卡，也管提交门（`git commit` / `git push` /
+ * `board_link_commit`，见主进程 `checkApprovalGate`）；`level` 管哪些门存在，两者正交
  * （见 `notes/proposed/2026-12-21-quality-gate-model-approval.md` §4.2）：
- * - `manual`：每道门都等你手动确认，等价现状（最烦）；
- * - `assisted`（默认）：信任分驱动、例行小改默认放行，扣到阈值才要调研或找人；
- * - `auto`：阈值调高，几乎全放，只在硬安全红线拦；
- * - `off`：不拦质量/调研门 —— **但不等于 `level=off`**，提交门、方案校验仍按 `level` 判定。
+ * - `manual`：每道门都等你手动确认，每次提交都问，等价现状（最烦）；
+ * - `assisted`（默认）：信任分驱动、例行小改默认放行，扣到阈值才要调研或找人；提交确认一次后
+ *   同一仓库一直放行（主目录与各工作区共用，重启仍有效，成员沿用主对话的放行）；
+ * - `auto`：阈值调高，几乎全放，只在硬安全红线拦；本地提交自动放行，`git push` 仍要人工确认；
+ * - `off`：质量/调研门与提交门都不拦 —— **但不等于 `level=off`**，方案四段校验与验收标准仍按 `level` 判定。
  *
  * ## 失败态
  *
@@ -211,9 +213,9 @@ export function AntiHandrollSetting(): React.JSX.Element {
           </span>
         </div>
         <OptionRows options={APPROVALS} current={approval} saving={savingApproval} onPick={(v) => void pickApproval(v)} />
-        {/* 跨档提醒：审批方式只影响质量/调研门，别把「不拦」误解成把质量护栏整关掉。 */}
+        {/* 跨档提醒：审批方式同时管质量/调研门与提交门，别把「不拦」误解成把质量护栏整关掉。 */}
         <div className="cf-set__row">
-          <span className="cf-setrow__note cf-setrow__note--warn">{t('cf.antiHandroll.approvalNote')}</span>
+          <span className="cf-setrow__note cf-setrow__note--warn cf-ah__note">{t('cf.antiHandroll.approvalNote')}</span>
         </div>
         {approvalError && (
           <div className="cf-set__row" role="alert">
