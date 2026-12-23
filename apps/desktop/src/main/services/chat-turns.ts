@@ -112,6 +112,7 @@ import {
 } from './chat-state'
 import { toDisplayMessages } from './chat-display'
 import { flushPendingResultInject } from './chat-result-inject'
+import { releaseTurnBudget } from './network-research-gate'
 import {
   systemPrompt,
   sealedSystemPrompt,
@@ -942,6 +943,8 @@ export async function runTurn(
     activeTurns.delete(turnId)
     remoteTurns.delete(turnId)
     turnWaitMs.delete(turnId)
+    // #144 联网调研按回合计预算：回合结束释放，避免 count 随回合数累积。
+    releaseTurnBudget(turnId)
     // ask_main 的「一轮只许一次」计数同样按轮清理（键是 turnId，不清理会随回合数一直涨）。
     clearAskMainUsed(turnId)
     // 记录本轮真实输入 token 作为下轮压缩触发依据（比字符估算准，天然覆盖图片/工具）。

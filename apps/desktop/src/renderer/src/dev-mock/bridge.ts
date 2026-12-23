@@ -780,6 +780,28 @@ function createMockApi(): Record<string, unknown> {
   const chatEmit = (payload: { sessionId: string; event: unknown }): void => {
     chatEventSubs.forEach((f) => f(payload))
   }
+  /* #144：主会话 `sess_preview_5` 里「成员会话 `mem_preview_a`」仍待确认的一张联网调研卡（reqresearch）。
+     默认就有一条，打开预览点成员会话的「界面」等待胶囊即可看到卡片；同意 / 取消走 resolveReq 后置空
+     并广播 `card_resolved(card:'req')`，主会话等待区随 pendingMemberReqs 刷新撤下它。 */
+  const MEMBER_RESEARCH_ID = 'reqresearch_member_preview_1'
+  let pendingMemberResearch: {
+    sid: string
+    memberName: string
+    block: Record<string, unknown>
+  } | null = {
+    sid: 'mem_preview_a',
+    memberName: '界面',
+    block: {
+      kind: 'reqresearch',
+      id: MEMBER_RESEARCH_ID,
+      query: '成员会话里的联网调研审批卡，主会话能不能直接看到并处置',
+      found: '本地代码与 notes 已查到 #106 的联网门与 #144 的主会话投影',
+      gaps: ['上游 req-research 的真实响应格式', '知识库条目的引用写法'],
+      queries: ['req-research response schema', 'knowledge brief web citation format'],
+      maxRounds: 2,
+      status: 'pending'
+    }
+  }
   /* `config:changed` 的订阅者（`config.onChanged` 注册进来）。见 config 命名空间的注释：
      只有 `__externalChange` 会往里 emit，`set` 不 emit —— 与真实主进程「不广播自己写的盘」一致。 */
   const configSubs = new Set<(p: { keys: string[]; source: 'import' | 'external' }) => void>()
@@ -1511,6 +1533,10 @@ function createMockApi(): Record<string, unknown> {
           /* 成员会话也在这份全量里（带 parentId + model）——模型总览读它。 */
           ...MEMBER_SESSIONS.map((s) => ({ ...s }))
         ]),
+      /* #144 主会话可见的成员会话待决需求卡：预览里默认给主会话 sess_preview_5 一张成员 mem_preview_a 的
+         联网调研（reqresearch）样例。真实主进程按成员会话 parentId 归属匹配；这里直接按主会话 id 给。 */
+      pendingMemberReqs: (sessionId: string) =>
+        delay(sessionId === 'sess_preview_5' && pendingMemberResearch ? [pendingMemberResearch] : []),
       send: () => Promise.resolve({ turnId: null }),
       abort: () => Promise.resolve({ ok: true }),
       /*
@@ -1544,6 +1570,16 @@ function createMockApi(): Record<string, unknown> {
         decision: string,
         _payload?: { groups?: Record<string, string[]>; target?: string; reason?: string }
       ) => {
+        /* #144 成员会话里的联网调研卡（主会话投影的样例）：同意→accepted、取消→rejected；
+           从待确认列表撤下并广播 card_resolved(card:'req')，主会话等待区随之刷新。 */
+        if (sessionId === 'mem_preview_a' && toolUseId === MEMBER_RESEARCH_ID) {
+          const status = decision === 'accept' ? 'accepted' : decision === 'cancel' ? 'rejected' : null
+          if (status) {
+            pendingMemberResearch = null
+            chatEmit({ sessionId, event: { type: 'card_resolved', card: 'req', toolUseId, status } })
+            return Promise.resolve({ ok: true as const, status, toolUseId })
+          }
+        }
         /* 「重新分析」：复刻主进程两段演出，让「分析中 → 回填」在预览里真能看到。
            ① 立刻 emit `card_resolved: pending`（store 据此把同块四组清空 → 转「分析中」）；
            ② ~1.2s 后把这些四组换成新结果，emit `done`（store 在非本层流式时 reloadIntoRuntime，

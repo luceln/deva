@@ -121,6 +121,7 @@ import {
   runNetworkResearch,
   saveBrief
 } from './research-brief'
+import { normalizeNetworkQuery } from './network-research-gate'
 import type {
   BriefCitation,
   BriefCompareAdd,
@@ -1447,8 +1448,9 @@ const fullToolSpecs: ToolSpec[] = [
       '- 档 0：`trivial: true`（纯问答 / 单行改动），不跑检索，返回空壳。\n' +
       '- 档 1：默认，只跑本地两路，不出确认卡。\n' +
       '- 档 2：本地无命中 / 命中动协议或主进程（`shared/` `main/` `providers/`）/ 新依赖或新算法（`flags.newDepOrAlgo`）/ ' +
-      '返工 `repeatCount ≥ 3`。档 2 未获联网同意时**不触网**，返回一张 `reqresearch` 确认卡；' +
-      '用户点「同意联网」后带 `networkApproved: true` 再调一次（同 query）才跑网络路。\n' +
+      '返工 `repeatCount ≥ 3`。档 2 **默认自动联网调研**（受每回合预算、24 小时缓存、全局速率约束；' +
+      '`config.json` 的 `knowledge.network.enabled=false` 可关）；未做 / 预算用尽 / 失败原因写在 `gaps`，不编引用。' +
+      '仅保留的付费、登录、内部数据外发、超预算深度调研会出 `reqresearch` 确认卡。\n' +
       '- 简报另落一份 `data/knowledge/briefs/<sessionId>/<ts>.json`；`reuse` 每条带引用，`gaps` 汇总三路缺口与待模型回填项。\n\n' +
       '**两步走（#100 校验）**：\n' +
       '1. 第一次 `knowledge_brief({ query, flags? })` 生成简报（`rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` 为空，`gaps` 会列缺哪几项）。\n' +
@@ -1463,7 +1465,7 @@ const fullToolSpecs: ToolSpec[] = [
       properties: {
         query: { type: 'string', description: '这次简报为哪个需求 / 问题出（查询词）。' },
         trivial: { type: 'boolean', description: '调用方显式标 trivial（纯问答 / 单行改动）→ 档 0，不跑检索。' },
-        networkApproved: { type: 'boolean', description: '用户已同意联网（档 2 时带 true 再调一次才跑网络路）。' },
+        networkApproved: { type: 'boolean', description: '档 2 默认自动联网；仅显式传 false 才关闭（通常不用传）。' },
         repeatCount: { type: 'number', description: '返工次数（#109 传入；≥3 升档 2）。' },
         flags: {
           type: 'object',
@@ -5820,7 +5822,9 @@ async function runKnowledgeSearch(a: Record<string, unknown>, ctx: ToolContext):
       queries: [query],
       maxRounds: DEFAULT_RESEARCH_ROUNDS,
       signal: ctx.signal,
-      sessionId: ctx.sessionId
+      sessionId: ctx.sessionId,
+      turnId: ctx.turnId,
+      networkDeclined: hasDeclinedResearch(ctx.sessionId, query)
     })
     gaps.push(...net.gaps)
     for (const c of net.citations) {
@@ -5957,14 +5961,20 @@ async function runKnowledgeWrite(a: Record<string, unknown>): Promise<ToolResult
   }
 }
 
-/** 这个会话里有没有对同一个 query 取消过联网调研（取消 → 简报 gaps 写「未做网络调研（用户未同意）」）。 */
+/**
+ * 这个会话对同一个 query 的联网调研是否被用户取消过：只看**最近一次**同 query 的 `reqresearch`
+ * （先后有过取消卡与同意卡时以后者为准；归一化同 `network-research-gate` 的缓存键）。
+ */
 function hasDeclinedResearch(sessionId: string | undefined, query: string): boolean {
   if (!sessionId) return false
   const props = getSession(sessionId)?.reqproposals
   if (!props) return false
-  return Object.values(props).some(
-    (e) => e.seed.kind === 'reqresearch' && e.seed.query === query && e.status === 'rejected'
+  const key = normalizeNetworkQuery(query)
+  const list = Object.values(props).filter(
+    (e) => e.seed.kind === 'reqresearch' && normalizeNetworkQuery(e.seed.query) === key
   )
+  const last = list[list.length - 1]
+  return last?.status === 'rejected'
 }
 
 async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
@@ -6014,8 +6024,14 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
     }
   }
 
-  const networkApproved = a.networkApproved === true
-  const networkDeclined = !networkApproved && hasDeclinedResearch(ctx.sessionId, query)
+  /*
+   * #144 默认自动联网（双条件）：配置开启 + 同 query 最近一次没有被取消 → 自动同意；
+   * 模型显式 `networkApproved: false` 才关闭（`networkAuto=false`，不触网、不出卡）。
+   */
+  const modelDenied = a.networkApproved === false
+  const networkDeclined = hasDeclinedResearch(ctx.sessionId, query)
+  const networkApproved = a.networkApproved === true && !modelDenied && !networkDeclined
+  const networkAuto = !modelDenied && !networkDeclined
   const res = await buildBrief({
     query,
     root,
@@ -6024,9 +6040,11 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
     ...(Object.keys(flags).length ? { flags } : {}),
     ...(repeatCount !== undefined ? { repeatCount } : {}),
     networkApproved,
+    networkAuto,
     networkDeclined,
     signal: ctx.signal,
-    sessionId: ctx.sessionId
+    sessionId: ctx.sessionId,
+    turnId: ctx.turnId
   })
   /* `usage.hits` 在简报结束时合并写一次（不每条命中写一次盘）；档 0 没检索 → hitIds 为空 */
   if (res.hitIds.length) recordKnowledgeHits(res.hitIds)
@@ -6036,25 +6054,34 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
    */
   noteBriefRefs(sessionId, [...briefRefsOf(res.brief)], root)
 
-  /* 第一次（生成）或档 2 还没拿到联网同意：原样返回生成器简报，等模型回填后再调一次。 */
-  if (!fillbackFields || res.researchSeed) {
+  /*
+   * 第一次（没带回填字段）才原样返回生成结果；带字段来的第二次调用一律进校验落盘（#144 修掉
+   * `res.researchSeed` 也在时提前短路的 bug）。生产默认自动联网后已不产生种子，种子只留给保留的确认卡场景。
+   */
+  if (!fillbackFields) {
     const saved = saveBrief(sessionId, res.brief)
     const seed = res.researchSeed ? seedForResearch(res.researchSeed) : null
     const head = res.researchSeed
-      ? `档 ${res.tier}：本地已查完，未触网。**已出联网调研确认卡**（不阻塞）：用户点「同意联网」后，` +
-        `下一轮再调用 knowledge_brief（query 相同，networkApproved: true）跑网络检索；点「取消」就按本简报的 gaps 走。\n`
-      : `档 ${res.tier} 简报${saved ? `（已落盘：${saved}）` : ''}：\n`
+      ? `档 ${res.tier}：本地已查完，**已出联网调研确认卡**（仅保留场景）：用户确认后再带 ` +
+        `networkApproved: true 重调 knowledge_brief（query 相同）跑网络检索；取消则按本简报 gaps 走。\n`
+      : `档 ${res.tier} 简报${saved ? `（已落盘：${saved}）` : ''}：` +
+        (res.tier === 2
+          ? '档 2 已按设置自动执行联网调研（受每回合预算与 24 小时缓存约束，未做 / 预算用尽 / 失败原因见 gaps）。\n'
+          : '\n')
     /* 档 0（trivial）走 none 档校验：不催模型回填五项，否则等于没修好 trivial 死路（#131）。 */
-    const hint = fillbackFields
-      ? ''
-      : res.tier === 0
+    const hint =
+      res.tier === 0
         ? `\n\n下一步：本档（trivial）只校验 query。带上同样 query 再调一次 knowledge_brief 即通过。`
         : `\n\n下一步：按上面简报与 gaps 回填 rejected / selfBuild / outOfScope / acceptance / terms` +
           (res.brief.compare ? ' 与 compare: { current, add }' : '') +
           ` 后再调一次 knowledge_brief（query 相同），校验通过后本轮才能写文件。`
     return {
       content: `${head}${JSON.stringify(res.brief, null, 2)}${hint}`,
-      summary: res.researchSeed ? `档 ${res.tier} 简报（待确认联网）` : `档 ${res.tier} 简报`,
+      summary: res.researchSeed
+        ? `档 ${res.tier} 简报（待确认联网）`
+        : res.tier === 2
+          ? `档 2 简报（已自动联网调研）`
+          : `档 ${res.tier} 简报`,
       ...(seed ? { reqproposal: seed } : {})
     }
   }

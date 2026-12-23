@@ -30,6 +30,7 @@ import type {
   PlanResponse,
   TodoState,
   MountResponse,
+  PendingMemberReq,
   DispatchResponse,
   ResolveAutotaskResult,
   ReqDecision,
@@ -979,6 +980,12 @@ const api = {
     /** 载入某会话历史，重建展示气泡 */
     loadSession: (sessionId: string, workspaceRoot: string | null): Promise<DisplayMessage[]> =>
       ipcRenderer.invoke('chat:load-session', sessionId, workspaceRoot),
+    /**
+     * 主会话可见的成员会话待决需求卡（#144）：传主会话 id，按成员会话 parentId 归属匹配。
+     * 返回项 `{ sid, memberName, block }`，`sid` 是成员会话 id；处置与回执落该会话。
+     */
+    pendingMemberReqs: (sessionId: string): Promise<PendingMemberReq[]> =>
+      ipcRenderer.invoke('chat:pending-member-reqs', sessionId),
     /** 对话记录里的图片附件（ref 见 AttachmentChip）：缩略图，full 为 true 时取原图（data URI）；对不上为 null */
     attachmentImage: (sessionId: string, ref: string, full = false): Promise<string | null> =>
       ipcRenderer.invoke('chat:attachment-image', sessionId, ref, full),

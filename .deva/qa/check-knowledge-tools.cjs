@@ -253,8 +253,12 @@ async function runScenario(scen) {
     yes('B3 简报落了一份会话文件', fs.existsSync(dir) && fs.readdirSync(dir).some((n) => n.endsWith('.json')), dir)
     eq('B4 档 1 不出确认种子', r.reqproposal, undefined)
     const r2 = await run('knowledge_brief', { query: 'widget', flags: { newDepOrAlgo: true } })
-    eq('B5 档 2 出 reqresearch 种子', r2.reqproposal && r2.reqproposal.kind, 'reqresearch')
-    eq('B6 种子 maxRounds=2', r2.reqproposal && r2.reqproposal.maxRounds, 2)
+    eq('B5 档 2 默认自动联网、不出 reqresearch 种子', r2.reqproposal, undefined)
+    yes(
+      'B6 档 2 未连 anysearch 时 gaps 写明未做网络调研',
+      String(r2.content).includes('未连接 anysearch MCP，未做网络调研'),
+      String(r2.content).slice(0, 200)
+    )
     const r3 = await run('knowledge_brief', { query: '随便', trivial: true })
     yes('B7 trivial → 档 0', /"tier": 0/.test(r3.content) && r3.reqproposal === undefined, r3.content.slice(0, 80))
     const r4 = await run('knowledge_brief', {})

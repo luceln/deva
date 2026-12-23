@@ -27,7 +27,8 @@ import {
   type SendAttachment,
   type SessionLiveState,
   type StreamStatus,
-  useChatStream
+  useChatStream,
+  useChatState
 } from '../store/chat'
 import { hasUsableModel, useModels } from '../store/models'
 import { NEW_MEMBER_TOKENS } from '../../../shared/mention'
@@ -422,6 +423,8 @@ export function Conversation({
   }
 }): React.JSX.Element {
   const { t, locale } = useI18n()
+  /* #144：主会话里成员会话仍待确认的需求卡，并入对话末尾的等待区（MemberAsks）。 */
+  const { pendingMemberReqs } = useChatState()
   /* 决策候选批量确认（#28）：**按归属看板卡分组**，每组 2 条以上才收拢成一张聚合卡，排在最末。
      用户原话：「感觉是一张卡比较好，不然针对不同看板聚合会让用户感觉决策有些混乱，
      不知道这是哪个看板的决策」——所以聚合单位是一张看板卡，不是整个会话。
@@ -1240,6 +1243,11 @@ export function Conversation({
             })),
             ...(handoff ? [{ sid: m.meta.sessionId, name: m.meta.name, persona: m.persona, handoff }] : [])
           ]
+        }),
+        /* #144：成员会话里的需求卡（联网调研等）——主进程按主会话 id 投影出来，并以成员名 / 头像展示。 */
+        ...pendingMemberReqs.map((r): MemberWait => {
+          const m = members.find((x) => x.meta.sessionId === r.sid)
+          return { sid: r.sid, name: r.memberName, persona: m?.persona, req: r }
         })
       ]
 
@@ -1269,7 +1277,11 @@ export function Conversation({
             <MemberBar
               members={members}
               sessionStates={sessionStates}
-              waiting={(id) => !!pendingCards[id]?.length || !!browserState?.handoff[id]}
+              waiting={(id) =>
+                !!pendingCards[id]?.length ||
+                !!browserState?.handoff[id] ||
+                pendingMemberReqs.some((r) => r.sid === id)
+              }
               onOpen={onOpenMember}
               onRemove={onRemoveMember}
             />

@@ -20,6 +20,20 @@ export const forkZhCN = {
     devicePreset: '设备预设'
   },
   settings: {
+    /* #144 联网调研（knowledge.network）设置分区。
+       阈值/缺省：开 / 每轮 3 / 每小时 30 / 24 小时，与主进程一致。 */
+    knowledgeNetwork: {
+      title: '联网调研',
+      desc: '模型在本地资料不够时，是否允许它提议联网补充。提议会先弹一张确认卡，同意后才会联网。',
+      enabled: '允许联网调研',
+      enabledHint: '关掉后不弹联网确认卡，只在本地资料范围内作答。',
+      perTurnTasks: '每轮最多联网任务数',
+      perTurnTasksHint: '一轮里最多同时调研几个问题（1 到 5）。',
+      hourlyCap: '每小时上限',
+      hourlyCapHint: '每小时最多发起几次联网调研，超过后本轮不再提议。',
+      cacheTtl: '缓存有效期（小时）',
+      cacheTtlHint: '同一问题的调研结果保存多久，期间不再重复联网。'
+    },
     import: {
       title: '导入',
       desc: '把原版 Deva 里的对话、服务商、角色、记忆与技能搬到这里。只补本地没有的，已有的一律不动，重复执行也安全。',
@@ -184,6 +198,11 @@ export const forkZhCN = {
     }
   },
   cf: {
+    /* #144 主对话等待区里，成员会话的需求卡胶囊与回执。 */
+    member: {
+      waitReq: '{name}有一张需求卡等你确认',
+      doneReq: '已处理{name}的需求卡'
+    },
     /* ── 模型总览（A · 紧凑表格）＋「AI 自主切换成员模型」授权开关 ────────────────
        一个入口看全「主对话 + 每位成员现在用什么模型」，并在这里按对象逐个换。
        与输入框贴片的分工：贴片 = 换**当前这一个**对话的模型（即时生效）；总览 = 一次看全、按对象批量。
@@ -2043,6 +2062,19 @@ export const forkEn = {
     devicePreset: 'Device preset'
   },
   settings: {
+    /* #144 web research (knowledge.network) settings section. Defaults: on / 3 / 30 / 24h (same as main). */
+    knowledgeNetwork: {
+      title: 'Web research',
+      desc: 'Whether the model may propose going online when local material is not enough. Each proposal asks for confirmation first.',
+      enabled: 'Allow web research',
+      enabledHint: 'When off, no confirmation card appears and answers stay within local material.',
+      perTurnTasks: 'Tasks per turn',
+      perTurnTasksHint: 'How many questions may be researched at once in a turn (1 to 5).',
+      hourlyCap: 'Hourly cap',
+      hourlyCapHint: 'Maximum web research runs per hour; further proposals wait until the next window.',
+      cacheTtl: 'Cache lifetime (hours)',
+      cacheTtlHint: 'How long a result is kept before the same question may go online again.'
+    },
     import: {
       title: 'Import',
       desc: 'Bring conversations, providers, personas, memories and skills over from the original Deva. Only missing items are added — nothing existing is touched, so running it twice is safe.',
@@ -2196,6 +2228,10 @@ export const forkEn = {
     }
   },
   cf: {
+    member: {
+      waitReq: '{name} has a request card waiting for your confirmation',
+      doneReq: 'Handled {name}’s request card'
+    },
     modelRoster: {
       title: 'Models overview',
       mainRole: 'Main conversation',

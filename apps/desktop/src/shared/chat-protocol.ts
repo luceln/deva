@@ -994,6 +994,27 @@ export type ReqCloseoutBlock = Extract<DisplayBlock, { kind: 'reqcloseout' }>
 export type ReqKnowledgeBlock = Extract<DisplayBlock, { kind: 'reqknowledge' }>
 export type ReqResearchBlock = Extract<DisplayBlock, { kind: 'reqresearch' }>
 
+/** 仍待确认的需求卡块（七种；不含纯通知的 E 卡 `reqmove`）。 */
+export type PendingReqBlock =
+  | ReqCardBlock
+  | ReqDraftBlock
+  | ReqDecisionBlock
+  | ReqAdvanceBlock
+  | ReqCloseoutBlock
+  | ReqKnowledgeBlock
+  | ReqResearchBlock
+
+/**
+ * 成员会话里仍待用户确认的需求卡（#144 主会话投影）。
+ * `sid` 是成员会话 id——处置（`chat:resolve-req`）与回执都落回这个会话，不是主会话。
+ */
+export interface PendingMemberReq {
+  sid: string
+  /** 成员显示名（主对话 members 里的名字，取不到回落成员会话标题）。 */
+  memberName: string
+  block: PendingReqBlock
+}
+
 /**
  * 需求卡提议的**重建种子**：`tool_use` 入参里推不出来、必须当时存一份的那几项。
  *

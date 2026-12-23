@@ -5,13 +5,8 @@ import type {
   AttachmentChip,
   DisplayBlock,
   DisplayMessage,
-  ReqAdvanceBlock,
-  ReqCardBlock,
-  ReqCloseoutBlock,
-  ReqDecisionBlock,
-  ReqDraftBlock,
-  ReqKnowledgeBlock,
-  ReqResearchBlock
+  PendingMemberReq,
+  PendingReqBlock
 } from '../../shared/chat-protocol'
 import { basename } from 'node:path'
 import { type ContentPart, type Message } from '../providers/types'
@@ -28,7 +23,15 @@ import {
 import {
   type TodoEntry
 } from './todos'
-import { getSession, save as saveProject, type StoredNotice, type StoredSession } from './chat-store'
+import {
+  cachedSession,
+  getSession,
+  listSessions,
+  peekReqProposals,
+  save as saveProject,
+  type StoredNotice,
+  type StoredSession
+} from './chat-store'
 /*
  * 只看一张卡（不列全表）：草稿转正卡的状态要以**卡本身**为准，见 `reqCardBlock` 的 reqdraft 分支。
  * 这里依赖方向是 display → store → chat-store，与 chat-store 无环。
@@ -690,16 +693,6 @@ function reqCardBlock(
   return null
 }
 
-/** 仍待确认的需求卡块（七种；不含纯通知的 E 卡 `reqmove`）。 */
-export type PendingReqBlock =
-  | ReqCardBlock
-  | ReqDraftBlock
-  | ReqDecisionBlock
-  | ReqAdvanceBlock
-  | ReqCloseoutBlock
-  | ReqKnowledgeBlock
-  | ReqResearchBlock
-
 const PENDING_REQ_KINDS = new Set<string>([
   'reqcard',
   'reqdraft',
@@ -727,6 +720,27 @@ export function pendingReqBlocks(s: Pick<StoredSession, 'messages' | 'reqproposa
       // 以块上的 status 为准（C 卡会按卡本身是否转正复算），不只信边车里的 pending。
       if (b && PENDING_REQ_KINDS.has(b.kind) && (b as { status?: string }).status === 'pending') out.push(b as PendingReqBlock)
     }
+  }
+  return out
+}
+
+/**
+ * 主对话可见的成员会话待决需求卡投影（#144）：按 `meta.parentId === mainSessionId` 归属匹配，
+ * 而不是只看 `p.sessionId === sessionId`。返回项带成员会话 `sid`，处置与回执仍落原成员会话。
+ * 只扫有 pending 边车的成员会话（`peekReqProposals` 先过滤），不把所有历史载入内存。
+ */
+export function pendingMemberReqBlocks(mainSessionId: string): PendingMemberReq[] {
+  const main = getSession(mainSessionId)
+  const names = new Map((main?.members ?? []).map((m) => [m.sessionId, m.name]))
+  const out: PendingMemberReq[] = []
+  for (const meta of listSessions()) {
+    if (meta.parentId !== mainSessionId) continue
+    const props = peekReqProposals(meta.id)
+    if (!props || !Object.values(props).some((e) => e?.status === 'pending')) continue
+    const s = cachedSession(meta.id) ?? getSession(meta.id)
+    if (!s?.reqproposals) continue
+    const memberName = names.get(meta.id) || meta.title || meta.id
+    for (const block of pendingReqBlocks(s)) out.push({ sid: meta.id, memberName, block })
   }
   return out
 }

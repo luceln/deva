@@ -41,6 +41,8 @@ import type {
   HandoffInfo,
   MemberReport,
   PendingInsertInfo,
+  /** 主会话里成员会话仍待确认的需求卡（#144 主进程投影）。 */
+  PendingMemberReq,
   /** 会话内需求卡的五个块类型（M1 起由 `shared/chat-protocol.ts` 提供，主进程也会产出）。 */
   ReqAdvanceBlock,
   ReqCardBlock,
@@ -56,7 +58,7 @@ import type {
 } from '../../../shared/chat-protocol'
 
 /** 交互卡与交接的协议类型：与主进程共用 shared/chat-protocol.ts。 */
-export type { AskOption, AskQuestion, HandoffInfo, MemberReport }
+export type { AskOption, AskQuestion, HandoffInfo, MemberReport, PendingMemberReq }
 /** 会话内需求卡的块类型：转出供 `features/chat/RequirementCards.tsx` 使用。 */
 export type {
   ReqAdvanceBlock,
@@ -665,6 +667,11 @@ interface ChatContextValue {
    */
   pendingCards: Record<string, PendingCard[]>
   /**
+   * 主会话里成员会话仍待用户确认的需求卡（#144）：由主进程 `chat:pending-member-reqs` 按主会话 id
+   * 投影出来，随成员 req 卡产生 / 处置事件刷新。主对话末尾的等待区据此显示成员的需求卡。
+   */
+  pendingMemberReqs: PendingMemberReq[]
+  /**
    * 回应 ask_user 询问（每题的选中项标签或自由输入），并把该问答卡就地收敛为已答态。
    * sessionId 缺省为当前会话；在主对话里答成员的卡时传成员会话 id。
    */
@@ -717,6 +724,18 @@ interface ChatContextValue {
    * 在那之前这里先放宽（TODO: 主进程合入后删掉 `| 'closeout'`，改用 `ReqDecision`）。
    */
   resolveReq: (
+    toolUseId: string,
+    decision: ReqDecision | 'closeout',
+    payload?: ResolveReqPayload
+  ) => Promise<ResolveReqResult>
+  /**
+   * 处置**成员会话**里的一张需求卡（#144）：与 `resolveReq` 走同一个 `chat:resolve-req`，但会话 id
+   * 用成员会话 `sid`、toolUseId 用其 `block.id`，回执与终态落回成员会话。成功后刷新 `pendingMemberReqs`。
+   *
+   * 主对话里复用现有 req 卡组件时，用 `ChatActionsOverride` 把它们的 `resolveReq` 重定向到这里。
+   */
+  resolveMemberReq: (
+    sid: string,
     toolUseId: string,
     decision: ReqDecision | 'closeout',
     payload?: ResolveReqPayload
@@ -794,6 +813,7 @@ const ACTION_KEYS: Record<ChatActionKey, true> = {
   resolveReport: true,
   resolveAutotask: true,
   resolveReq: true,
+  resolveMemberReq: true,
   cancelTodoList: true,
   stopSubagent: true,
   removeMember: true,
@@ -1574,6 +1594,8 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       return next
     })
   }, [])
+  // #144：主会话里成员会话仍待确认的需求卡（主进程按主会话 id 投影）。切会话 / 收到 req 卡产生·处置事件时刷新。
+  const [pendingMemberReqs, setPendingMemberReqs] = useState<PendingMemberReq[]>([])
   // 各会话活动态（键=sessionId）。ref 供事件回调 / 命令同步读写（不受渲染闭包过期影响），state 驱动渲染。
   const [runtimes, setRuntimes] = useState<Map<string, SessionRuntime>>(() => new Map())
   // 会话绑定覆盖层（对话优先外壳）：persona / 聚焦工作区，在会话**首发落库前**只存渲染态，首发时随
@@ -1616,6 +1638,24 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       return next
     })
   }
+
+  /** 拉一次「主会话里成员会话仍待确认的需求卡」。#144：切会话、req 卡产生 / 处置后调。 */
+  const refreshMemberReqs = useCallback((): void => {
+    const sid = sessionIdRef.current
+    if (!sid) {
+      setPendingMemberReqs([])
+      return
+    }
+    void window.deva.chat.pendingMemberReqs(sid).then(
+      (list) => setPendingMemberReqs(Array.isArray(list) ? list : []),
+      () => setPendingMemberReqs([])
+    )
+  }, [])
+
+  // 切会话 / 首次载入时拉一次成员的待确认需求卡（成员列表变化也靠它兜底）。
+  useEffect(() => {
+    refreshMemberReqs()
+  }, [currentSessionId, refreshMemberReqs])
 
   // 绑定覆盖层唯一写入口：读 ref → 合并 patch → 换新 Map 提交（ref 与 state 同步，事件回调可同步读最新值）。
   const setBinding = useCallback(
@@ -2102,6 +2142,9 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       // 名片决议不属于回合（名片在回合结束后仍可操作）：只要本层缓存着该会话就就地收敛；
       // 没缓存的不必管——下次打开从磁盘重载，边车里已是终态。
       if (ev.type === 'card_resolved') {
+        /* #144：成员会话的需求卡产生（status: 'pending'）或处置后，主对话的成员等待区要跟着刷新——
+           这张卡挂在成员会话 sid 上，`pendingMemberReqs` 由主进程按主会话 id 投影。 */
+        if (ev.card === 'req') refreshMemberReqs()
         if (runtimesRef.current.has(sid)) patchCardBlocks(sid, (blocks) => resolveProposalCard(blocks, ev))
         return
       }
@@ -2332,7 +2375,15 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
   }, [allSessions, providers, scanAllModelSwapStates])
 
   // 回合之外新建的对话（手机上 /new，还没发消息）：没有 turn_start 可借，主进程单独通知刷新列表。
-  useEffect(() => window.deva.chat.onSessionsChanged(() => void refreshSessions()), [refreshSessions])
+  useEffect(
+    () =>
+      window.deva.chat.onSessionsChanged(() => {
+        void refreshSessions()
+        /* #144：成员名单变化（加入 / 移除）可能带来 / 撤走成员的需求卡，一并刷新。 */
+        refreshMemberReqs()
+      }),
+    [refreshSessions, refreshMemberReqs]
+  )
 
   // 与手机同步已读、删除、归档、改模型（见 remote-sync.ts）。
   const dropUnread = (sid: string): void =>
@@ -3214,6 +3265,25 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       return res
     }
 
+    /** 处置成员会话里的一张需求卡（#144）：同一个 resolveReq IPC，会话 id 用成员 sid；成功后刷新投影。 */
+    const resolveMemberReq = async (
+      memberSid: string,
+      toolUseId: string,
+      decision: ReqDecision | 'closeout',
+      payload?: ResolveReqPayload
+    ): Promise<ResolveReqResult> => {
+      const res = await (
+        window.deva.chat.resolveReq as (
+          sid: string,
+          toolUseId: string,
+          decision: ReqDecision | 'closeout',
+          payload?: ResolveReqPayload
+        ) => Promise<ResolveReqResult>
+      )(memberSid, toolUseId, decision, payload)
+      if (res.ok) refreshMemberReqs()
+      return res
+    }
+
     const cancelTodoList = (): void => {
       const sid = sessionIdRef.current
       if (!sid) return
@@ -3263,6 +3333,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       scanModelSwapState,
       applyModelSwap,
       pendingCards,
+      pendingMemberReqs,
       respondAsk,
       respondPlan,
       respondMount,
@@ -3270,6 +3341,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       resolveReport,
       resolveAutotask,
       resolveReq,
+      resolveMemberReq,
       todos: todoStates.get(currentSessionId) ?? EMPTY_TODOS,
       cancelTodoList,
       stopSubagent,
@@ -3284,6 +3356,8 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     sessions,
     allSessions,
     pendingCards,
+    pendingMemberReqs,
+    refreshMemberReqs,
     dropPendingCard,
     currentSessionId,
     todoStates,
@@ -3329,6 +3403,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       draftSession: value.draftSession,
       brokenModels: value.brokenModels,
       pendingCards: value.pendingCards,
+      pendingMemberReqs: value.pendingMemberReqs,
       todos: value.todos,
       pendingInserts: value.pendingInserts,
       memberProgress: value.memberProgress
@@ -3342,6 +3417,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       value.draftSession,
       value.brokenModels,
       value.pendingCards,
+      value.pendingMemberReqs,
       value.todos,
       value.pendingInserts,
       value.memberProgress
@@ -3368,6 +3444,29 @@ export function useChatActions(): ChatActions {
   const ctx = useContext(ChatActionsContext)
   if (!ctx) throw new Error('useChatActions 必须在 ChatProvider 内使用')
   return ctx
+}
+
+/**
+ * 在当前 ChatActions 基础上局部覆盖几个动作，供子树用完即弃地用（#144）。
+ *
+ * 主对话里复用成员会话的需求卡组件时，这些组件内部走的是 `useChatActions().resolveReq`（默认落在
+ * 当前会话）；用本组件把它们的 `resolveReq` 重定向到 `resolveMemberReq(sid, …)`，就能原样复用
+ * 现有 req 卡组件而不改组件签名。其它动作原样透传。
+ */
+export function ChatActionsOverride({
+  overrides,
+  children
+}: {
+  overrides: Partial<ChatActions>
+  children: ReactNode
+}): React.JSX.Element {
+  const base = useContext(ChatActionsContext)
+  const merged = useMemo<ChatActions | null>(
+    () => (base ? { ...base, ...overrides } : null),
+    [base, overrides]
+  )
+  if (!merged) throw new Error('ChatActionsOverride 必须在 ChatProvider 内使用')
+  return <ChatActionsContext.Provider value={merged}>{children}</ChatActionsContext.Provider>
 }
 
 /** 流式输出期间不变的状态（对话列表、活动态、当前绑定、交互卡、清单等）。 */
