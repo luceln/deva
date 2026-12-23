@@ -40,7 +40,7 @@ import {
   usageGateResult,
   usageListingPart
 } from './tool-search'
-import { DEFERRED_MEMBER_TOOLS, MAIN_MEMBER_TOOLS, MEMBER_SIDE_TOOLS } from './members'
+import { DEFERRED_MEMBER_TOOLS, MAIN_MEMBER_TOOLS, MEMBER_SIDE_TOOLS, realUserText } from './members'
 import {
   PARALLEL_READ_TOOLS,
   SUBAGENT_EXCLUDED
@@ -54,6 +54,8 @@ import { sealedDecision } from './sealed'
 import { HANDOFF_TOOL, stubLongInforms } from './handoff'
 import { dispatchMcpTool } from './mcp'
 import { registerReqProposal } from './req-proposal'
+/* #130 第 5 条：灰区 Gatekeeper 的接线（模块加载即把执行器注册进 quality-guard）。 */
+import './gatekeeper'
 import {
   checkApprovalGate,
   checkDecisionGate,
@@ -1266,6 +1268,14 @@ function writeGuardLoopTools(input: {
   const { run, interactive, depth } = input
   const { turnId, sessionId, ctx } = run.args
   const ask = (questions: AskQuestion[]): Promise<string[] | null> => askUser(turnId, sessionId, questions)
+  const latestUserTextOf = (history: Message[]): string => {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const t = realUserText(history[i])
+      if (t === null) continue
+      return t.trim()
+    }
+    return ''
+  }
   const handler = async (tc: StepToolCall): Promise<LoopToolOutcome | null> => {
     /*
      * #132「任务批次」粒度：把本会话当前认领的看板卡 id 作为 `taskId` 传下去（每轮现取）。
@@ -1289,6 +1299,8 @@ function writeGuardLoopTools(input: {
       /* #130 信任分的「模型强度」信号：本轮的模型（provider + model 查 antiHandroll.modelTrust）。 */
       providerId: run.args.model.providerId,
       modelId: run.args.model.model,
+      /* 灰区 Gatekeeper 的 reasoning-blind 输入：用户最近一条消息原文（只给消息，不给模型推理）。 */
+      userText: latestUserTextOf(run.args.history),
       ask
     })
     return r ? guardOutcome(r) : null

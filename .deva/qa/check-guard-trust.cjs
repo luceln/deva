@@ -73,7 +73,8 @@ async function load() {
     entry,
     `export {\n` +
       `  scoreTrust, checkWriteGate, readApprovalMode, readModelTrust, readGatekeeperModel,\n` +
-      `  clearGuard, setGuardReworkResolver, touchesCorePath, touchesDependencyPath\n` +
+      `  clearGuard, setGuardReworkResolver, setGuardParentResolver, noteBriefValidated,\n` +
+      `  clearGroupPass, clearTaskPass, touchesCorePath, touchesDependencyPath\n` +
       `} from ${J('quality-guard')}\n` +
       `export { setConfig, getConfig, reloadConfigFromDisk, mergeAntiHandrollPatch } from ${J('config')}\n`
   )
@@ -94,17 +95,33 @@ async function load() {
               "  if (false && ui && decision === 'pass') {\n    decision = 'research'\n    intensity = 'full'\n"
             )
           } else if (BREAK === 'no-hardline') {
-            must('  const hardRedline = core && (weak || rework > 0)', '  const hardRedline = false')
+            must('  const hardRedline = core && weak && rework > 0', '  const hardRedline = false')
+          } else if (BREAK === 'hardline-any-two') {
+            /* 回退缺陷：硬红线放宽回「核心 + 弱模型 或 核心 + 返工」（#130 修正前的旧口径）→ ⑨ 必红。 */
+            must('  const hardRedline = core && weak && rework > 0', '  const hardRedline = core && (weak || rework > 0)')
           } else if (BREAK === 'no-rework') {
             must('  if (rework > 0) {\n    score -= rework * 10', '  if (false) {\n    score -= rework * 10')
           } else if (BREAK === 'no-core-shortcircuit') {
             must('  if (st.firstWriteDone && !hardSignal) return null', '  if (st.firstWriteDone) return null')
           } else if (BREAK === 'no-exempt-before-ask') {
-            /* 回退缺陷：豁免放行不在 ask 分支之前（选完豁免重试又弹同一张卡）→ ⑰⑱ 必红。 */
+            /* 回退缺陷：豁免放行从 ask 分支之前挪到其后（选完豁免重试又弹同一张卡）→ ⑰ 必红。 */
             must(
-              '  if (st.exempt) {\n    st.firstWriteDone = true\n    ev(\'gate-pass\', `${toolName}：豁免`)\n    return null\n  }\n\n  /* ask（含硬红线）',
-              '  /* ask（含硬红线）'
+              '  if (st.exempt) {\n    st.firstWriteDone = true\n    ev(\'gate-pass\', `${toolName}：豁免`)\n    return null\n  }\n\n  /*\n   * #133：成员会话继承主对话的调研结论——主对话（会话组根）已调研通过且令牌未过期时，成员写门的\n   * research 段直接放行，不再各自出调研卡（消掉「N 成员 N 张卡」）。\n   * **不绕过硬拒绝**：ask（含硬红线）不走这条，仍各判各的（见下一条分支）。\n   */\n',
+              '  /*\n   * #133：成员会话继承主对话的调研结论——主对话（会话组根）已调研通过且令牌未过期时，成员写门的\n   * research 段直接放行，不再各自出调研卡（消掉「N 成员 N 张卡」）。\n   * **不绕过硬拒绝**：ask（含硬红线）不走这条，仍各判各的（见下一条分支）。\n   */\n'
             )
+            must(
+              '  /* ask（含硬红线）：出确认卡找人。简报已通过的上面已放行。 */\n  if (trust.decision === \'ask\') return askTrustCard(input, st, rel, trust, ev)\n',
+              '  /* ask（含硬红线）：出确认卡找人。简报已通过的上面已放行。 */\n  if (trust.decision === \'ask\') return askTrustCard(input, st, rel, trust, ev)\n  if (st.exempt) {\n    st.firstWriteDone = true\n    ev(\'gate-pass\', `${toolName}：豁免`)\n    return null\n  }\n'
+            )
+          } else if (BREAK === 'no-brief-exit') {
+            /* 回退缺陷：简报已通过排在 ask 之后（选「先做调研」后仍弹同一张卡，死循环）→ ⑲ 必红。 */
+            must(
+              '  if (st.briefValidated && st.brief) {\n    const blocked = await checkBaselineForBrief(input, st, rel, ui, trust.intensity, ev)\n    if (blocked) return blocked\n    st.firstWriteDone = true\n    if (isRoot) noteTaskPassed(sessionId, st.taskId)\n    ev(\'gate-pass\', `${toolName}：简报已通过(${trust.decision})`)\n    return null\n  }\n\n  /*\n   * 同一 taskId 上主对话已放行 → 成员继承（上面登记过）：research 段的成员不再各自出调研卡，\n   * ask（含硬红线）同样继承。**不同 taskId 不命中**，仍各自独立判。\n   * 必须排在 ask 分支之前（ask 的成员也继承——用户的放行按任务批次给）。\n   */\n  if (inheritPass) {\n    st.firstWriteDone = true\n    ev(\'gate-pass\', `${toolName}：成员继承同任务放行（taskId=${st.taskId}）`)\n    return null\n  }\n\n  /* ask（含硬红线）：出确认卡找人。简报已通过的上面已放行。 */\n  if (trust.decision === \'ask\') return askTrustCard(input, st, rel, trust, ev)\n',
+              '  /* ask（含硬红线）：出确认卡找人。简报已通过的上面已放行。 */\n  if (trust.decision === \'ask\') return askTrustCard(input, st, rel, trust, ev)\n\n  if (st.briefValidated && st.brief) {\n    const blocked = await checkBaselineForBrief(input, st, rel, ui, trust.intensity, ev)\n    if (blocked) return blocked\n    st.firstWriteDone = true\n    if (isRoot) noteTaskPassed(sessionId, st.taskId)\n    ev(\'gate-pass\', `${toolName}：简报已通过(${trust.decision})`)\n    return null\n  }\n\n  if (inheritPass) {\n    st.firstWriteDone = true\n    ev(\'gate-pass\', `${toolName}：成员继承同任务放行（taskId=${st.taskId}）`)\n    return null\n  }\n'
+            )
+          } else if (BREAK === 'no-task-inherit') {
+            /* 回退缺陷：成员不再继承同一 taskId 的放行（`hasTaskPass` 恒 false）→ ⑳ 必红。 */
+            must('  const inheritPass = !isRoot && hasTaskPass(sessionId, st.taskId)', '  const inheritPass = false')
           } else throw new Error('未知 QA_BREAK=' + BREAK)
           return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
         })
@@ -148,6 +165,21 @@ async function main() {
   const M = await load()
   const ws = path.join(process.env.DEVA_HOME, 'ws')
   fs.mkdirSync(ws, { recursive: true })
+  /* 一份通过校验的简报形状（noteBriefValidated 只存不校验；写门走 brief 时看 compare）。 */
+  const BRIEF = {
+    tier: 0,
+    query: 'q',
+    reuse: [],
+    rejected: [],
+    selfBuild: '',
+    outOfScope: [],
+    acceptance: [],
+    gaps: [],
+    terms: [],
+    citations: [],
+    pendingReview: [],
+    generatedAt: 1
+  }
 
   /* ═══════════ A 配置与读取 ═══════════ */
   removeCfg()
@@ -245,11 +277,29 @@ async function main() {
   tr('⑧ research full（<55）', { relPaths: [A], modelTrust: 'mid', reworkCount: 0 }, (r) => r.decision === 'research' && r.intensity === 'full')
   tr('⑧ ask（<40）：core+low = 30', { relPaths: [A], modelTrust: 'low', reworkCount: 0 }, (r) => r.score === 30 && r.decision === 'ask' && r.intensity === 'full')
 
-  /* ⑨ 硬红线：核心 + 弱模型 / 核心 + 返工 → 直 ask（不管分数多少都 ask） */
-  tr('⑨ 硬红线 core+low → ask', { relPaths: [A], modelTrust: 'low', reworkCount: 0 }, (r) => r.hardRedline === true && r.decision === 'ask')
-  /* 关键歧义用例：core + 强模型 + 返工 1 项 = 100-30-0-10-10 = 50（本应 research），硬红线把它抬到 ask。
-     这条能真正区分「硬红线」是否生效（其余 core+弱模型/返工用例分数已 <40，本身就 ask，测不出硬红线）。 */
-  tr('⑨ 硬红线 core+返工（high, rework1）：50 分本应 research，硬红线 → ask', { relPaths: [A], modelTrust: 'high', reworkCount: 1 }, (r) => r.score === 50 && r.hardRedline === true && r.decision === 'ask')
+  /* ⑨ 硬红线（#130 修正：三条件同时 = 核心目录 + 弱模型 + 返工 > 0）→ 直 ask */
+  tr(
+    '⑨ 硬红线 core+low+返工>0 → ask（三条件同时）',
+    { relPaths: [A], modelTrust: 'low', reworkCount: 1 },
+    (r) => r.hardRedline === true && r.decision === 'ask' && r.score === 20
+  )
+  /* 缺任一条件都不算硬红线：core+low 但无返工（30 分仍按分数 ask，但 hardRedline=false）、
+     core+返工但强模型（50 分 research）、low+返工但非核心（50 分 research，hardRedline=false）。 */
+  tr(
+    '⑨ core+low 无返工 → 不算硬红线（按分数 ask 但 hardRedline=false）',
+    { relPaths: [A], modelTrust: 'low', reworkCount: 0 },
+    (r) => r.hardRedline === false && r.decision === 'ask' && r.score === 30
+  )
+  tr(
+    '⑨ core+返工（high, rework1）→ 不算硬红线（50 分 research，不再抬到 ask）',
+    { relPaths: [A], modelTrust: 'high', reworkCount: 1 },
+    (r) => r.score === 50 && r.hardRedline === false && r.decision === 'research'
+  )
+  tr(
+    '⑨ low+返工（非核心）→ 不算硬红线（hardRedline=false，50 分 research）',
+    { relPaths: [DOC], modelTrust: 'low', reworkCount: 1 },
+    (r) => r.hardRedline === false && r.decision === 'research' && r.score === 50
+  )
   tr('⑨ 核心+强模型+无返工 → 不算硬红线（research）', { relPaths: [A], modelTrust: 'high', reworkCount: 0 }, (r) => r.hardRedline === false && r.decision === 'research' && r.score === 60)
 
   /* ⑩ UI 路径否决 pass：界面路径分数再高也最低 research + 强度至少 full */
@@ -278,8 +328,14 @@ async function main() {
     writeCfg({ antiHandroll: { level: 'standard', approval, modelTrust: { 'p:hi': 'high', 'p:lo': 'low' } } })
     M.reloadConfigFromDisk()
   }
-  const HI = { providerId: 'p', modelId: 'hi' }
+  /* ⑬⑮⑰⑱ 的「硬红线」用例：#130 修正后硬红线是三条件同时（核心 + 弱模型 + 返工 > 0），
+     故这几处要同时注入返工次数，否则 core+low 只是按分数 ask（不算硬红线，auto 档会 pass）。
+     判据名保留「硬红线」是为了与 #130 前的一致口径对齐。 */
   const LO = { providerId: 'p', modelId: 'lo' }
+  const HI = { providerId: 'p', modelId: 'hi' }
+  /* 硬红线三条件之一：返工 > 0（默认 0 → 只按分数判）。 */
+  const REWORK = { reworkCount: 1 }
+  const setRework = (n) => M.setGuardReworkResolver(() => n)
 
   /* ⑪ manual：无简报首写出确认卡 */
   setApproval('manual')
@@ -299,6 +355,7 @@ async function main() {
   r = await gate('s-a-research', 't1', { args: { path: A, content: 'x' }, ...HI })
   yes('⑫ assisted 核心目录(信任分 research) → 写门兜底放行（不再要求简报、不出卡）', r === null && asked.length === 0, { r, asked: asked.length })
   M.clearGuard('s-a-ask')
+  setRework(1)
   asked = []
   r = await gate('s-a-ask', 't1', { args: { path: A, content: 'x' }, ...LO })
   yes('⑫ assisted 硬红线(核心+弱模型) → 出确认卡（问 1 次）', asked.length === 1 && r && r.isError === true, { asked: asked.length })
@@ -310,6 +367,7 @@ async function main() {
   r = await gate('s-auto-pass', 't1', { args: { path: DOC, content: 'x' }, ...LO })
   yes('⑬ auto 非硬红线（弱模型小改）→ 放行（不问）', r === null && asked.length === 0, { r, asked: asked.length })
   M.clearGuard('s-auto-ask')
+  setRework(1)
   asked = []
   r = await gate('s-auto-ask', 't1', { args: { path: A, content: 'x' }, ...LO })
   yes('⑬ auto 硬红线(核心+弱模型) → 出确认卡', asked.length === 1 && r && r.isError === true, { asked: asked.length })
@@ -369,12 +427,58 @@ async function main() {
   /* ⑱ auto 硬红线：同理 */
   setApproval('auto')
   M.clearGuard('s-auto-exempt')
+  setRework(1)
   asked = []
   reply = ['本次豁免']
   r = await gate('s-auto-exempt', 't1', { args: { path: A, content: 'x' }, ...LO })
   yes('⑱ auto 硬红线 → 出确认卡（问 1 次）', asked.length === 1 && r && r.isError === true, { asked: asked.length, summary: r && r.summary })
   r = await gate('s-auto-exempt', 't1', { args: { path: A, content: 'x' }, ...LO })
   yes('⑱ auto 选豁免后重试同一写入 → 放行、不再弹卡', r === null && asked.length === 1, { r, asked: asked.length })
+
+  /* ⑲ #130 修正：ask 有真出口——选「先做调研」后调 knowledge_brief 通过校验 → 放行、不再弹同一张卡。
+     缺陷背景：简报已通过的放行排在 ask 分支之后 → 「先做调研」选项死循环（回来仍被 ask 拦、重复弹卡）。 */
+  setApproval('assisted')
+  M.clearGuard('s-a-research-exit')
+  asked = []
+  reply = ['先做调研（推荐）']
+  r = await gate('s-a-research-exit', 't1', { args: { path: A, content: 'x' }, ...LO })
+  yes(
+    '⑲ 硬红线 ask 选「先做调研」→ 回执指路 knowledge_brief（isError）',
+    asked.length === 1 && r && r.isError === true && String(r.content).includes('knowledge_brief'),
+    { asked: asked.length, summary: r && r.summary }
+  )
+  /* 再调一次（还没做调研）→ 仍被 ask 拦（不能白放） */
+  r = await gate('s-a-research-exit', 't1', { args: { path: A, content: 'x' }, ...LO })
+  yes('⑲ 还没做调研时再写 → 仍出确认卡（不能白放）', asked.length === 2 && r && r.isError === true, { asked: asked.length })
+  /* 模型调了 knowledge_brief 并通过校验 → 同一写入放行、不再弹卡 */
+  M.noteBriefValidated('s-a-research-exit', 't1', BRIEF)
+  asked = []
+  r = await gate('s-a-research-exit', 't1', { args: { path: A, content: 'x' }, ...LO })
+  yes('⑲ 简报通过后同一写入 → 放行、不再弹卡（ask 有真出口）', r === null && asked.length === 0, { r, asked: asked.length })
+
+  /* ⑳ 同一 taskId 上的放行继承（#130 修正）：根会话放行后，成员同一 taskId 继承（含 ask）；
+     换 taskId 不继承；成员自身未继承时仍各自判。 */
+  setApproval('assisted')
+  M.setGuardParentResolver((s) => (String(s).startsWith('mem-') ? 'main-T' : undefined))
+  M.clearGuard('main-T')
+  M.clearGroupPass('main-T')
+  M.clearTaskPass('main-T')
+  asked = []
+  reply = ['本次豁免']
+  r = await gate('main-T', 't1', { args: { path: A, content: 'x' }, ...LO, taskId: 'task-X' })
+  yes('⑳ 根会话 task-X 硬红线 → 出确认卡', asked.length === 1 && r && r.isError === true, { asked: asked.length })
+  r = await gate('main-T', 't1', { args: { path: A, content: 'x' }, ...LO, taskId: 'task-X' })
+  yes('⑳ 根会话选豁免后重试 → 放行', r === null && asked.length === 1, { r, asked: asked.length })
+  /* 根会话换到 task-Z 判 pass（小改 + 强模型）→ 登记 task-Z 已放行 */
+  asked = []
+  r = await gate('main-T', 't1', { args: { path: DOC, content: 'x' }, ...HI, taskId: 'task-Z' })
+  yes('⑳ 根会话 task-Z 小改强模型 → 判 pass 放行并登记该任务已放行', r === null && asked.length === 0, { r, asked: asked.length })
+  asked = []
+  r = await gate('mem-T', 't1', { args: { path: A, content: 'x' }, ...LO, taskId: 'task-Z' })
+  yes('⑳ 成员同一 taskId(task-Z) 继承根的放行（硬红线也不重复弹卡）', r === null && asked.length === 0, { r, asked: asked.length })
+  asked = []
+  r = await gate('mem-T2', 't1', { args: { path: A, content: 'x' }, ...LO, taskId: 'task-Y' })
+  yes('⑳ 成员换 taskId（不同任务）→ 不继承，仍独立出确认卡', asked.length === 1 && r && r.isError === true, { asked: asked.length })
 
   try {
     fs.rmSync(ROOT, { recursive: true, force: true })

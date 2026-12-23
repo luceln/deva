@@ -170,22 +170,61 @@ import { OFFICE_EXT, officeText } from './office-text'
 setGuardTaskIdResolver(claimedCardIdForSession)
 
 /**
- * #130 C（返工信号）：把「本会话当前任务（认领卡）的返工次数」注入给 quality-guard 的信任分。
- * 计法：卡上验收失败（最新结果 + 历史各计 1 次）+ 系统回滚留痕（`systemNote === 'rollback'`）各算 1 项，封顶 3
- * （每项 -10，即最多 -30）。取不到（无认领卡 / 无卡 / 抛错）一律按 0。
+ * #130 C（返工信号）：把「本会话当前任务（认领卡）近期的返工次数」注入给 quality-guard 的信任分。
+ *
+ * **只算近 7 天内、且未被后续重验通过覆盖的返工**（#130 修正：原来按认领卡终身累计，卡一旧就永远扣分）：
+ *  - 验收失败：`verifications` 里最近一次结果（`v.result === 'fail'`）或 `history` 里每条 fail，时间取
+ *    `createdAt` / `at`；同一用例（同一个 `v`）在 `history` 里有**晚于该次 fail 的通过**（`result === 'pass'`）
+ *    → 已被重验覆盖，不再计；`v.result === 'pass'` 且 `history` 无更晚的 fail → 不计。
+ *  - 系统回滚：`comments` 里 `systemNote === 'rollback'` 且时间在窗口内；同一张卡在回滚**之后**又有通过记录
+ *    （任一 verification 的 `result === 'pass'` 且时间晚于该 rollback）→ 视为已处理，不计。
+ * 封顶 3（每项 -10，即最多 -30）。取不到（无认领卡 / 无卡 / 抛错）一律按 0。
  */
+const REWORK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+/** 一条记录的时间戳：数字原样，ISO 字符串转毫秒，取不到按 0（老记录当最旧）。 */
+function timeOf(v: unknown): number {
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string' && v.trim()) {
+    const t = Date.parse(v)
+    if (Number.isFinite(t)) return t
+  }
+  return 0
+}
+
 function guardReworkForSession(sessionId: string): number {
   try {
     const cardId = claimedCardIdForSession(sessionId)
     if (!cardId) return 0
     const card = getCard(cardId)
     if (!card) return 0
+    const now = Date.now()
+    const since = now - REWORK_WINDOW_MS
+    const inWindow = (t: number): boolean => t > 0 && t >= since && t <= now
     let n = 0
+    let lastPassAt = 0
     for (const v of card.verifications ?? []) {
-      if (v.result === 'fail') n++
-      for (const h of v.history ?? []) if (h.result === 'fail') n++
+      const runs = (v.history ?? []).map((h) => ({ result: h.result, at: timeOf(h.at) }))
+      /* 当前结果也看成一条运行记录（时间为 createdAt），与 history 合并后按时间排序。 */
+      const all = [...runs, { result: v.result, at: timeOf(v.createdAt) }].sort((a, b) => a.at - b.at)
+      for (let i = 0; i < all.length; i++) {
+        const r = all[i]
+        if (r.result === 'pass' && r.at > lastPassAt) lastPassAt = r.at
+        if (r.result !== 'fail') continue
+        if (!inWindow(r.at)) continue
+        /* 后续（时间更晚）有通过 → 这次 fail 已被重验通过覆盖，不再扣分。 */
+        const covered = all.slice(i + 1).some((x) => x.result === 'pass' && x.at >= r.at)
+        if (!covered) n++
+      }
     }
-    for (const c of card.comments ?? []) if (c.systemNote === 'rollback') n++
+    for (const c of card.comments ?? []) {
+      if (c.systemNote !== 'rollback') continue
+      const at = timeOf((c as { createdAt?: unknown }).createdAt)
+      if (!inWindow(at)) continue
+      /* 回滚之后已有通过记录 → 视为已处理，不计。 */
+      if (lastPassAt > at) continue
+      n++
+    }
     return Math.min(3, n)
   } catch {
     return 0
