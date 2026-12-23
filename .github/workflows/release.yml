@@ -20,10 +20,10 @@ permissions:
   contents: read
 
 jobs:
-  # 决定这次要打哪些平台：二开小版本（-plus.2 起）不打 mac-arm64——
-  # GitHub 的 arm64 macOS runner 排队久（实测等 15 分钟被取消），小版本不耗这个时间；
-  # 只有跟随上游升级大版本后的第一个版本（<上游版本>-plus.1）才打一次，手动触发（workflow_dispatch）也打。
-  # 代价：Release 里没有 arm64 dmg 时，arm64 Mac 的「检查更新」会显示已是最新（updater 查不到文件就不提示）。
+  # 决定这次要打哪些平台：二开小版本（-plus.2 起）不打 mac 安装包（x64 与 arm64 都不打）——
+  # GitHub 的 macOS runner 排队久（实测 x64 / arm64 都等 15 分钟被取消），小版本不耗这个时间；
+  # 只有跟随上游升级大版本后的第一个版本（<上游版本>-plus.1）才打 mac 包，手动触发（workflow_dispatch）也打。
+  # 代价：Release 里没有 mac dmg 时，Mac 的「检查更新」会显示已是最新（updater 查不到文件就不提示）。
   plan:
     runs-on: ubuntu-latest
     outputs:
@@ -35,11 +35,15 @@ jobs:
         run: |
           node -e '
             const version = require("./apps/desktop/package.json").version
-            const arm64 = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" || version.endsWith("-plus.1")
+            const mac = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" || version.endsWith("-plus.1")
             const include = [
               { name: "win-x64", os: "windows-latest", args: "--win nsis zip --x64" },
-              { name: "mac-x64", os: "macos-15-intel", args: "--mac --x64" },
-              ...(arm64 ? [{ name: "mac-arm64", os: "macos-latest", args: "--mac --arm64" }] : []),
+              ...(mac
+                ? [
+                    { name: "mac-x64", os: "macos-15-intel", args: "--mac --x64" },
+                    { name: "mac-arm64", os: "macos-latest", args: "--mac --arm64" }
+                  ]
+                : []),
               { name: "linux-x64", os: "ubuntu-latest", args: "--linux AppImage deb --x64" }
             ]
             console.log("matrix=" + JSON.stringify({ include }))
