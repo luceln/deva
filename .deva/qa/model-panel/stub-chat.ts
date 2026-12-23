@@ -7,7 +7,7 @@
  *
  * 外部通过 window.__setChat(patch) 改状态并触发重渲染（不走 React 内部 state，桩保持极简）。
  */
-import { useEffect, useReducer } from 'react'
+import { useEffect, useReducer, type ReactNode } from 'react'
 
 export interface ChatPatch {
   currentBinding?: { personaId?: string; focusRoot: string | null; model?: string; effort?: string }
@@ -70,4 +70,9 @@ export function useChatStream(): unknown {
 // ModelSwapDialog 也会从这里取，只要不崩即可。
 export function usePendingCards(): unknown {
   return {}
+}
+
+// MemberBar 复用的成员需求卡会包一层 ChatActionsOverride；桩里直接透传 children。
+export function ChatActionsOverride({ children }: { overrides?: unknown; children: ReactNode }): ReactNode {
+  return children
 }
