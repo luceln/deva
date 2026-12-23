@@ -890,6 +890,39 @@ function deny(content: string, summary: string): GuardOutcome {
 
 const EXEMPT_NOTE = '用户已豁免本轮的前置条件检查，请重新调用刚才的工具。'
 
+/** 写门 / 决策门的前导（两门共用）：放行条件 + 本轮状态 + 事件记录器。 */
+interface GatePreamble {
+  sessionId: string
+  st: GuardState
+  ev: (kind: GuardEventKind, detail?: string) => void
+  approval: ApprovalMode
+  /** 本会话是不是成员组的根（主对话）；成员会话为 false。 */
+  isRoot: boolean
+}
+
+/**
+ * 写门（`checkWriteGate`）与决策门（`checkDecisionGate`）共同的前导：
+ * 子轮 / 定时任务不拦（方案 §2.1）、`level === 'off'`、`approval === 'off'` 一律放行（返回 null），
+ * 否则给出本轮状态 `st`、事件记录器 `ev`、审批模式与是否根会话。
+ */
+function gatePreamble(input: {
+  sessionId: string
+  turnId: string
+  taskId?: string
+  depth?: number
+  interactive?: boolean
+}): GatePreamble | null {
+  const { sessionId, turnId } = input
+  if ((input.depth ?? 0) > 0 || input.interactive === false) return null
+  if (readGuardLevel() === 'off') return null
+  const approval = readApprovalMode()
+  if (approval === 'off') return null
+  const st = stateOf(sessionId, turnId, input.taskId)
+  const ev = (kind: GuardEventKind, detail?: string): void =>
+    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
+  return { sessionId, st, ev, approval, isRoot: groupRootOf(sessionId) === sessionId }
+}
+
 /**
  * 写类工具（`write_file` / `edit_file`）的写前拦截。返回 `null` = 放行（落回原工具执行）。
  *
@@ -897,17 +930,11 @@ const EXEMPT_NOTE = '用户已豁免本轮的前置条件检查，请重新调�
  * → 否则出确认卡（复用 `ask_user`）。
  */
 export async function checkWriteGate(input: WriteGateInput): Promise<GuardOutcome | null> {
-  const { sessionId, turnId, toolName } = input
+  const { toolName } = input
   /* 子轮与定时任务不拦（方案 §2.1）：没有用户在场出确认卡。 */
-  if ((input.depth ?? 0) > 0 || input.interactive === false) return null
-  const level = readGuardLevel()
-  if (level === 'off') return null
-  const approval = readApprovalMode()
-  /* approval=off：不拦调研门（别的门按 level 照旧）。 */
-  if (approval === 'off') return null
-  const st = stateOf(sessionId, turnId, input.taskId)
-  const ev = (kind: GuardEventKind, detail?: string): void =>
-    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
+  const pre = gatePreamble(input)
+  if (!pre) return null
+  const { st, ev, approval } = pre
 
   const abs = targetAbsPath(input.args, input.baseDir)
   const rel = abs ? relForBaseline(abs, input.workspaceRoot) : ''
@@ -1440,16 +1467,9 @@ function decisionScopePaths(scope: string): string[] {
  * 返回 `null` = 放行（落回 `board_propose_decision` 正常执行，决策才会写盘）。
  */
 export async function checkDecisionGate(input: DecisionGateInput): Promise<GuardOutcome | null> {
-  const { sessionId, turnId } = input
-  if ((input.depth ?? 0) > 0 || input.interactive === false) return null
-  const level = readGuardLevel()
-  if (level === 'off') return null
-  const approval = readApprovalMode()
-  if (approval === 'off') return null
-  const st = stateOf(sessionId, turnId, input.taskId)
-  const ev = (kind: GuardEventKind, detail?: string): void =>
-    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
-  const isRoot = groupRootOf(sessionId) === sessionId
+  const pre = gatePreamble(input)
+  if (!pre) return null
+  const { sessionId, st, ev, isRoot, approval } = pre
   /* 同一 taskId 上主对话已放行 → 成员继承（与写门同口径；不同 taskId 不命中）。 */
   if (!isRoot && hasTaskPass(sessionId, st.taskId)) {
     ev('gate-pass', `决策：成员继承同任务放行（taskId=${st.taskId}）`)
