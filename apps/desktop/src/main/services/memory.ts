@@ -22,8 +22,8 @@ import {
  *
  * 每条记忆有类型（user 用户 / feedback 做事方式 / project 进展 / reference 资料）、一句话标题和多行正文。
  * 随消息下发的是标题索引（做事方式类附正文，见 listing.ts），其余正文由模型用 memory_read 按 id 读取——记忆再多
- * 也只占索引的上下文。上限按索引行计：条数与索引总字数两重上限，各层独立；**写满不再拒写**：把最久未更新的
- * 旧条目整条搬进遗忘区（`memory-archive.json`，原文不丢、不吃上下文预算），主记忆里只留一行索引。
+ * 也只占索引的上下文。上限按索引行计：条数与索引总字数两重上限，各层独立；**写满不再拒写**：把最久没被用过 /
+ * 更新过的旧条目整条搬进遗忘区（`memory-archive.json`，原文不丢、不吃上下文预算），主记忆里只留一行索引。
  * 这一步是同步的纯文件操作，不调模型——旧版「撞上限先调模型归纳」最坏要等 90 秒 ×2，且拒写文案又会引导模型
  * 「删几条再写」，反复下来一次写记忆能卡好几分钟，已移除。
  *
@@ -47,6 +47,16 @@ export interface MemoryEntry {
   body: string
   createdAt: number
   updatedAt: number
+  /**
+   * 最近一次被 `memory_read` 按 id 读到正文的时间（毫秒）。只记「真读过正文」：取索引不算（索引每轮自动附带、
+   * 所有条目都在，区分不出来）。不刷 `updatedAt`——它只表示内容变过，混进读取会污染 listing 摘要与「按最近更新」
+   * 排序。淘汰排序用 `max(updatedAt, lastUsedAt)` 作「最近活跃」信号（见 memory-archive.ts）。
+   * 已知副作用：listing 只为预算内按 `updatedAt` 新近的 `feedback` 附正文，这些条目之外永远拿不到使用信号，
+   * 满库时会按 `updatedAt` 先被搬走（卡面明确不改 listing.ts）。
+   */
+  lastUsedAt?: number
+  /** 累计被 `memory_read` 按 id 读到正文的次数（非负整数）。与 `lastUsedAt` 一起作为「用得多少」信号。 */
+  usedCount?: number
 }
 
 /** 写入入参：新增时 type 与 title 必填；按 id 更新时省略的字段保持原值。 */
@@ -194,6 +204,14 @@ export function parseEntry(raw: unknown): { entry: MemoryEntry; legacy: boolean 
   if (typeof e.id !== 'string') return null
   const createdAt = Number(e.createdAt) || 0
   const updatedAt = Number(e.updatedAt) || createdAt
+  /* 使用信号：`lastUsedAt` 得是有限数值（字符串 / NaN / Infinity 都丢），`usedCount` 取非负整数（负数 / 小数 / 非数值丢）。 */
+  const useFields = (): { lastUsedAt?: number; usedCount?: number } => {
+    const out: { lastUsedAt?: number; usedCount?: number } = {}
+    if (typeof e.lastUsedAt === 'number' && Number.isFinite(e.lastUsedAt)) out.lastUsedAt = e.lastUsedAt
+    if (typeof e.usedCount === 'number' && Number.isFinite(e.usedCount) && e.usedCount >= 0)
+      out.usedCount = Math.floor(e.usedCount)
+    return out
+  }
   if (typeof e.title === 'string') {
     return {
       entry: {
@@ -202,7 +220,8 @@ export function parseEntry(raw: unknown): { entry: MemoryEntry; legacy: boolean 
         title: e.title,
         body: typeof e.body === 'string' ? e.body : '',
         createdAt,
-        updatedAt
+        updatedAt,
+        ...useFields()
       },
       legacy: false
     }
@@ -210,7 +229,7 @@ export function parseEntry(raw: unknown): { entry: MemoryEntry; legacy: boolean 
   // v1：每条一句话 content。
   if (typeof e.content !== 'string') return null
   return {
-    entry: { id: e.id, type: 'user', title: firstSentence(e.content), body: e.content, createdAt, updatedAt },
+    entry: { id: e.id, type: 'user', title: firstSentence(e.content), body: e.content, createdAt, updatedAt, ...useFields() },
     legacy: true
   }
 }
@@ -275,6 +294,29 @@ function writeMemoryFile(scope: MemoryScope, file: MemoryFile): void {
 export function listMemories(scope: MemoryScope = GLOBAL_SCOPE): MemoryEntry[] {
   if (scope.kind === 'role' && !isSafeId(scope.personaId)) return []
   return readMemoryFile(scope).entries
+}
+
+/**
+ * 记一次使用信号（#141）：`memory_read` 按 id 读到正文时调用，`lastUsedAt = now`、`usedCount += 1`。
+ *
+ * 只动这两个字段，**不刷 `updatedAt`**：后者表示「内容变过」，混进读取会污染 listing 摘要与「按最近更新」排序。
+ * 找不到的 id 跳过；一个都没命中就不写盘（避免每次读取都白写一次文件）。写盘仍走本文件既有的 tmp + rename。
+ */
+export function touchMemoryUse(scope: MemoryScope, ids: string[]): void {
+  if (scope.kind === 'role' && !isSafeId(scope.personaId)) return
+  const wanted = new Set(ids)
+  if (wanted.size === 0) return
+  const file = readMemoryFile(scope)
+  const now = Date.now()
+  let hit = false
+  for (const e of file.entries) {
+    if (!wanted.has(e.id)) continue
+    e.lastUsedAt = now
+    e.usedCount = (e.usedCount ?? 0) + 1
+    hit = true
+  }
+  if (!hit) return
+  writeMemoryFile(scope, file)
 }
 
 /** 是否有旧版转换来、待模型整理的条目，以及已失败的次数。 */
@@ -408,8 +450,8 @@ export function writeMemory(input: MemoryInput, id?: string, scope: MemoryScope 
   }
   /*
    * 写满不再拒写，也不再调模型归纳（旧路径会同步等模型，最坏 90 秒 ×2；拒写文案又会引导模型
-   * 「删几条再写」，一轮轮叠加成写一条记忆卡几分钟）。改为**同步、纯文件操作**：把最久未更新的
-   * 旧条目整条搬进遗忘区（原文不丢，可查回），腾出空间再写。淘汰顺序见 memory-archive.ts。
+   * 「删几条再写」，一轮轮叠加成写一条记忆卡几分钟）。改为**同步、纯文件操作**：把最久没被用过 /
+   * 更新过的旧条目整条搬进遗忘区（原文不丢，可查回），腾出空间再写。淘汰顺序见 memory-archive.ts。
    */
   let entry: MemoryEntry = { id: newMemoryId(scope, entries), type, title, body, createdAt: now, updatedAt: now }
   const moved: ArchiveEntry[] = []

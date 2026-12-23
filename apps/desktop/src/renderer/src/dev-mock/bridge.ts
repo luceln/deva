@@ -75,6 +75,9 @@ import type {
   SentenceOverview,
   SentenceSessionRef
 } from '../../../shared/items-overview'
+/* 变更汇总（#113）的形状：正式协议待主进程落 `shared/release-summary.ts`，
+   那之前先借渲染层的临时类型定义（`redesign/release-summary.ts`），字段名与将来 shared 保持一致。 */
+import type { ReleaseSummary } from '../redesign/release-summary'
 
 /* ══════════════ 看板持久化（预览态） ══════════════
  *
@@ -103,8 +106,10 @@ import type {
    顺手把 `BOARD_STORAGE_VERSION` 与 key 统一成 20（之前 key 是 v19、常量还停在 18，靠 `v !== 18` 回落）。
    不升的话 5173 里遗留的旧快照会把旧认领关系挡回来。
    20 ↑ 21（#100）：`board-groups.ts` 的种子给几张卡补了 `acceptance`（验收标准），
-   不升的话旧快照里没有这个字段，详情里看不到验收标准区块。 */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v21'
+   不升的话旧快照里没有这个字段，详情里看不到验收标准区块。
+   21 ↑ 22（#142）：种子新增极限长文本样例卡 `card_req_longtext`（seq 99），
+   不升的话 5173 里遗留的 v21 快照里没有这张卡，长文本样例看不到。 */
+const BOARD_STORAGE_KEY = 'deva:board-mock:v22'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
  *  本轮从 12 ↑ 13（#36 第十四批收尾）：`card_req_7`（归类）描述里那段 Markdown 任务列表挪到
  *  `card_req_scope`（#92）—— 归类已经没有功能点页签，描述里再挂着四个勾选框，会被读成
@@ -113,7 +118,7 @@ const BOARD_STORAGE_KEY = 'deva:board-mock:v21'
  *  上一轮 11 ↑ 12：种子给**每一张卡**补了 `cardType`（有子卡的三张是 `'category'`，其余
  *  `'item'`），另加一张无子卡的空归类 `card_req_95`。旧快照里没有 `cardType`，界面按 `'item'`
  *  处理 —— 于是 #7 / #9 / #24 会同时出现在左栏归类组和列里，看着像「归类又混进列了」。 */
-const BOARD_STORAGE_VERSION = 21
+const BOARD_STORAGE_VERSION = 22
 
 /* 15 ↑ 16（#58）：种子给 4 张卡补了 `testCommand` / `testCheck`（#11 通过、#13 失败带输出尾部、
    #17 stale-head、#92 stale-command），不升的话旧快照里没有这几个字段，测试命令区不出现。
@@ -140,6 +145,20 @@ function seedBoardCards(demoCardId: string, manyCommitsCardId: string): Array<Re
 }
 
 /**
+ * `localStorage` 在这个环境里不可用（空来源 / sandboxed iframe：`srcdoc` + `sandbox="allow-scripts"`，
+ * 手机端把原型预览塞进 iframe 时就是这种环境）：碰 `localStorage` 直接抛 `SecurityError`。
+ *
+ * 这**不是**「数据坏了」，而是「这个环境没有持久化」——按正常回落（内存态 / 种子数据）处理，
+ * 不要报 `console.error`，否则 pc 原型在 srcdoc 里一打开就两条红字（#138 阶段 3 判据 A2-pc）。
+ * 手机端 `preview-main.tsx` 对 `navigator.serviceWorker` 的 getter 抛错是同一类处理。
+ */
+function isStorageBlocked(e: unknown): boolean {
+  return typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'SecurityError'
+}
+
+const NO_STORAGE_NOTE = '[board-mock] 当前环境无 localStorage（空来源 / sandboxed），不持久化，按种子 / 内存态运行'
+
+/**
  * 读持久化快照。**任何异常都回落 `null`**（调用方据此用种子）：
  * 坏 JSON、版本不符、结构不对——一个坏 localStorage 不能让看板白屏。
  * 结构校验只做到「是不是对象、cards 是不是数组」，深层字段交给消费方各自兜底。
@@ -164,6 +183,10 @@ function readBoardSnapshot(): BoardPersistSnapshot | null {
     }
     return parsed
   } catch (e) {
+    if (isStorageBlocked(e)) {
+      console.warn(NO_STORAGE_NOTE)
+      return null
+    }
     console.error('[board-mock] 读取 localStorage 失败（坏 JSON？），回落到种子数据', e)
     return null
   }
@@ -174,6 +197,11 @@ function writeBoardSnapshot(snapshot: BoardPersistSnapshot): void {
   try {
     localStorage.setItem(BOARD_STORAGE_KEY, JSON.stringify(snapshot))
   } catch (e) {
+    if (isStorageBlocked(e)) {
+      // 空来源 / sandboxed：本来就没有持久化，改动只留在内存里（刷新回到种子）
+      console.warn(NO_STORAGE_NOTE)
+      return
+    }
     if (e instanceof DOMException && (e.name === 'QuotaExceededError' || e.code === 22)) {
       console.error('[board-mock] localStorage 容量超限，本次改动未持久化（刷新后会丢）。请清理浏览器 localStorage 或换一个浏览器配置。', e)
     } else {
@@ -227,6 +255,26 @@ const delay = <T,>(v: T, ms = 40): Promise<T> =>
   new Promise((r) => setTimeout(() => r(v), ms))
 
 /**
+ * 预览态的项目列表（`board.listProjects` / `getProject` 共用）。
+ *
+ * `default` 必须是第一个：`useBoardProjects` 当前项目不在列表里时回落到 `list[0]`，
+ * 而所有演示卡都不写 `projectId`（按协议缺省归 `default`）—— 放第一个才能保证打开预览
+ * 仍是「默认项目」、看得到全部演示卡。第二个是 #142 的**超长项目样例**：项目名 ≥60 汉字、
+ * `root` 是一条无空格长路径（≥40 字符），验项目选择器 / 卡详情页对长名字与长路径的省略与折行；
+ * 判据 `.deva/qa/check-mock-extremes.cjs` 的项目名字段域会量这两个值。它下面没有卡，切过去是空板。
+ */
+const mockProjects = () => [
+  { id: 'default', name: '默认项目', root: null, createdAt: Date.now(), updatedAt: Date.now() },
+  {
+    id: 'extreme',
+    name: '看板二开与上游合并冲突治理专项（冬季第二阶段）：跨端渲染层与主进程密钥轮换、审计追踪与灰度回滚预案，以及移动端窄屏适配、合并冲突治理与回归判据补齐',
+    root: 'E:\\deva\\worktrees\\board-extremes-2026-winter-phase-two-and-merge-conflict-governance',
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  }
+]
+
+/**
  * 「卡住」红点那条队列项的 `dueAt`：**模块级常量，装载时定一次，之后不再变**。
  *
  * 为什么不用 `Date.now() - 60000` 现算：`BoardClaimBar` 每 5 秒轮询 `queueState()` 一次，
@@ -278,18 +326,201 @@ const isItemsScenario = (v: string | null): v is ItemsScenario =>
  * 都没有就 `normal`。坏值一律回落，不让预览白屏。
  */
 export function readItemsScenario(): ItemsScenario {
-  try {
-    const fromUrl = new URLSearchParams(window.location.search).get('items')
-    if (isItemsScenario(fromUrl)) {
+  const fromUrl = new URLSearchParams(window.location.search).get('items')
+  if (isItemsScenario(fromUrl)) {
+    try {
       localStorage.setItem(ITEMS_SCENARIO_KEY, fromUrl)
-      return fromUrl
+    } catch {
+      /* 空来源 / sandboxed 无 localStorage：本次仍按 URL 情景，只是不记住 */
     }
+    return fromUrl
+  }
+  try {
     const saved = localStorage.getItem(ITEMS_SCENARIO_KEY)
     if (isItemsScenario(saved)) return saved
   } catch (e) {
+    // 空来源 / sandboxed 没有 localStorage：不是「情景读坏了」，静默回落 normal
+    if (isStorageBlocked(e)) return 'normal'
     console.warn('[dev-mock] 读事项总览情景失败，回落 normal', e)
   }
   return 'normal'
+}
+
+/**
+ * 变更汇总（`release:summary`）的假数据 —— 覆盖界面要验的几种形态：
+ *
+ * - **board**（默认）：有看板数据。四段俱全（功能线 / 半成品 / 新建卡 / 未提交），
+ *   功能线里含一条 `cardRef` 指向已删卡（`title=''` → 显示「#N 已不存在」）与一条 `scope` 线（`cardRef=null`）。
+ * - **none**（`?release=none`）：没接看板，只出功能线 / 未提交两段；未提交为空（验空段）。
+ *
+ * 卡片视图的分组（需求 / Bug / 归类）由 `cards[].cardRef.kind` 决定，这里三组都给到。
+ */
+function readReleaseScenario(): 'board' | 'none' {
+  try {
+    return new URLSearchParams(window.location.search).get('release') === 'none' ? 'none' : 'board'
+  } catch {
+    return 'board'
+  }
+}
+
+function releaseSummaryMock(): ReleaseSummary {
+  const now = Date.now()
+  const D = 24 * 60 * 60 * 1000
+  const ref = (
+    cardId: string,
+    seq: number,
+    title: string,
+    kind: 'req' | 'bug' | 'category',
+    column: string,
+    closedAt: number | null = null
+  ): ReleaseSummary['cards'][number]['cardRef'] => ({ cardId, seq, title, kind, column, closedAt })
+
+  const base = { kind: 'tag' as const, name: 'v0.1.18-plus.4', sha: '52e7345', at: now - 3 * D }
+  const head = { branch: 'dev', sha: '40067ac8' }
+
+  if (readReleaseScenario() === 'none') {
+    return {
+      base,
+      head,
+      ahead: 5,
+      cardSource: 'none',
+      note: '没接入看板，只能按提交归并；半成品与新建卡无法列出。',
+      groups: [
+        {
+          key: 'scope:proto',
+          kind: 'scope',
+          title: '原型预览：内置浏览器打开 + 设备预设',
+          cardRef: null,
+          commits: [
+            { sha: '40067ac8', message: '交付原型在内置浏览器打开并加设备预设' },
+            { sha: 'b17638b2', message: '新增 PC 原型托管与手机缩放预览' }
+          ]
+        },
+        {
+          key: 'scope:misc',
+          kind: 'scope',
+          title: '杂项：文案与构建',
+          cardRef: null,
+          commits: [{ sha: '231a63f1', message: '手机端看板归类解散' }]
+        }
+      ],
+      newCards: [],
+      cards: [],
+      halfDone: [],
+      uncommitted: { files: 0, additions: 0, deletions: 0 }
+    }
+  }
+
+  return {
+    base,
+    head,
+    ahead: 12,
+    cardSource: 'board',
+    note: '',
+    groups: [
+      {
+        key: 'card:10',
+        kind: 'card',
+        title: '看板四列的语义与拖拽标记',
+        cardRef: ref('card_req_10', 10, '看板四列的语义与拖拽标记', 'req', 'building'),
+        commits: [
+          /* 提交标题给完整原文（`type(scope): 中文说明 Deva-N / English`）：界面的概括句与提交行
+             都由 `release-summary.ts` 的 `parseCommitSubject` 现拆，mock 不预切。 */
+          {
+            sha: '40067ac8',
+            message: 'feat(board): 列滚动条不再挤压卡片 Deva-10 / overlay the column scrollbar'
+          },
+          { sha: '7e20645a', message: 'fix(board): 拖拽落点指示线 Deva-10 / draw the drop indicator' }
+        ]
+      },
+      {
+        key: 'card:21',
+        kind: 'card',
+        title: '窗口拉窄后空列收窄就不再自愈',
+        cardRef: ref('card_bug_21', 21, '窗口拉窄后空列收窄就不再自愈', 'bug', 'clarified'),
+        commits: [
+          {
+            sha: 'b17638b2',
+            message: 'fix(board): 空列按容器宽度重算 Deva-21 / recompute empty column width'
+          },
+          {
+            sha: '9c3d4e5f',
+            message: 'fix(board): 空列宽度缓存没随容器更新 Deva-21 / stale cached column width'
+          }
+        ]
+      },
+      {
+        /* 已删卡：cardId 还在、title 为空 → 界面显示「#500 已不存在」、不可点。 */
+        key: 'card:500',
+        kind: 'card',
+        title: '',
+        cardRef: ref('card_deleted_500', 500, '', 'req', ''),
+        commits: [
+          { sha: '231a63f1', message: 'fix: 已删需求的历史提交 Deva-500 / legacy commit of a deleted card' }
+        ]
+      },
+      {
+        key: 'scope:misc',
+        kind: 'scope',
+        title: '杂项：文案与构建',
+        cardRef: null,
+        commits: [
+          { sha: 'a1b2c3d4', message: 'chore: 统一导入失败文案口径 / unify import failure copy' }
+        ]
+      }
+    ],
+    newCards: [
+      { cardRef: ref('card_req_11', 11, '评论要能标已解决，计数随之减一', 'req', 'clarified'), createdAt: now - 2 * D },
+      { cardRef: ref('card_bug_23', 23, '评论提交后计数没有刷新', 'bug', 'clarify'), createdAt: now - 1 * D }
+    ],
+    cards: [
+      {
+        cardRef: ref('card_req_10', 10, '看板四列的语义与拖拽标记', 'req', 'building'),
+        draft: false,
+        commitCount: 2,
+        halfDoneReason: ''
+      },
+      {
+        cardRef: ref('card_req_11', 11, '评论要能标已解决，计数随之减一', 'req', 'clarified'),
+        draft: false,
+        commitCount: 3,
+        halfDoneReason: ''
+      },
+      {
+        cardRef: ref('card_req_14', 14, '草稿：看板列表要能按需加载，几千张卡不一次拉完', 'req', 'clarify'),
+        draft: true,
+        commitCount: 0,
+        halfDoneReason: '只拉了首屏，按需加载还没接'
+      },
+      {
+        cardRef: ref('card_bug_21', 21, '窗口拉窄后空列收窄就不再自愈', 'bug', 'clarified'),
+        draft: false,
+        commitCount: 1,
+        halfDoneReason: ''
+      },
+      {
+        cardRef: ref('card_bug_23', 23, '评论提交后计数没有刷新', 'bug', 'clarify'),
+        draft: true,
+        commitCount: 0,
+        halfDoneReason: ''
+      },
+      {
+        /* 归类卡（cardType='category'）：卡片视图单列一组。 */
+        cardRef: ref('card_req_9', 9, '新工作区要能选起点分支，别默认从主目录分叉', 'category', 'building'),
+        draft: false,
+        commitCount: 4,
+        halfDoneReason: ''
+      },
+      {
+        cardRef: ref('card_bug_24', 24, '主目录有未提交文件时，新工作区提示没有说明改动会留在哪', 'category', 'planned', now - 4 * D),
+        draft: false,
+        commitCount: 2,
+        halfDoneReason: ''
+      }
+    ],
+    halfDone: [ref('card_req_14', 14, '草稿：看板列表要能按需加载，几千张卡不一次拉完', 'req', 'clarify')],
+    uncommitted: { files: 3, additions: 42, deletions: 8 }
+  }
 }
 
 /**
@@ -355,7 +586,8 @@ function itemsOverviewMock(): SentenceOverview {
     },
     {
       key: 'item:import-columns',
-      sentence: '导入面板的失败原因拆成三列，看板卡面标签收成两个',
+      sentence:
+        '导入面板的失败原因拆成三列显示，每一列分别对应密钥文件、会话文件与看板快照；看板卡面标签同时收成最多两个，其余折成加号计数，避免窄列把标签挤成竖排',
       state: 'active',
       reason: 'building',
       reasons: ['building'],
@@ -504,6 +736,11 @@ function createMockApi(): Record<string, unknown> {
       const parsed = JSON.parse(raw) as Record<string, unknown>
       return parsed && typeof parsed === 'object' ? { ...CONFIG, ...parsed } : { ...CONFIG }
     } catch (e) {
+      // 空来源 / sandboxed 没有 localStorage：按「无持久化」正常回落种子配置，不报错
+      if (isStorageBlocked(e)) {
+        console.warn(NO_STORAGE_NOTE)
+        return { ...CONFIG }
+      }
       console.error('[board-mock] 读取 config localStorage 失败（坏 JSON？），回落到种子配置', e)
       return { ...CONFIG }
     }
@@ -560,6 +797,28 @@ function createMockApi(): Record<string, unknown> {
   const chatEventSubs = new Set<(payload: { sessionId: string; event: unknown }) => void>()
   const chatEmit = (payload: { sessionId: string; event: unknown }): void => {
     chatEventSubs.forEach((f) => f(payload))
+  }
+  /* #144：主会话 `sess_preview_5` 里「成员会话 `mem_preview_a`」仍待确认的一张联网调研卡（reqresearch）。
+     默认就有一条，打开预览点成员会话的「界面」等待胶囊即可看到卡片；同意 / 取消走 resolveReq 后置空
+     并广播 `card_resolved(card:'req')`，主会话等待区随 pendingMemberReqs 刷新撤下它。 */
+  const MEMBER_RESEARCH_ID = 'reqresearch_member_preview_1'
+  let pendingMemberResearch: {
+    sid: string
+    memberName: string
+    block: Record<string, unknown>
+  } | null = {
+    sid: 'mem_preview_a',
+    memberName: '界面',
+    block: {
+      kind: 'reqresearch',
+      id: MEMBER_RESEARCH_ID,
+      query: '成员会话里的联网调研审批卡，主会话能不能直接看到并处置',
+      found: '本地代码与 notes 已查到 #106 的联网门与 #144 的主会话投影',
+      gaps: ['上游 req-research 的真实响应格式', '知识库条目的引用写法'],
+      queries: ['req-research response schema', 'knowledge brief web citation format'],
+      maxRounds: 2,
+      status: 'pending'
+    }
   }
   /* `config:changed` 的订阅者（`config.onChanged` 注册进来）。见 config 命名空间的注释：
      只有 `__externalChange` 会往里 emit，`set` 不 emit —— 与真实主进程「不广播自己写的盘」一致。 */
@@ -1292,6 +1551,10 @@ function createMockApi(): Record<string, unknown> {
           /* 成员会话也在这份全量里（带 parentId + model）——模型总览读它。 */
           ...MEMBER_SESSIONS.map((s) => ({ ...s }))
         ]),
+      /* #144 主会话可见的成员会话待决需求卡：预览里默认给主会话 sess_preview_5 一张成员 mem_preview_a 的
+         联网调研（reqresearch）样例。真实主进程按成员会话 parentId 归属匹配；这里直接按主会话 id 给。 */
+      pendingMemberReqs: (sessionId: string) =>
+        delay(sessionId === 'sess_preview_5' && pendingMemberResearch ? [pendingMemberResearch] : []),
       send: () => Promise.resolve({ turnId: null }),
       abort: () => Promise.resolve({ ok: true }),
       /*
@@ -1325,6 +1588,16 @@ function createMockApi(): Record<string, unknown> {
         decision: string,
         _payload?: { groups?: Record<string, string[]>; target?: string; reason?: string }
       ) => {
+        /* #144 成员会话里的联网调研卡（主会话投影的样例）：同意→accepted、取消→rejected；
+           从待确认列表撤下并广播 card_resolved(card:'req')，主会话等待区随之刷新。 */
+        if (sessionId === 'mem_preview_a' && toolUseId === MEMBER_RESEARCH_ID) {
+          const status = decision === 'accept' ? 'accepted' : decision === 'cancel' ? 'rejected' : null
+          if (status) {
+            pendingMemberResearch = null
+            chatEmit({ sessionId, event: { type: 'card_resolved', card: 'req', toolUseId, status } })
+            return Promise.resolve({ ok: true as const, status, toolUseId })
+          }
+        }
         /* 「重新分析」：复刻主进程两段演出，让「分析中 → 回填」在预览里真能看到。
            ① 立刻 emit `card_resolved: pending`（store 据此把同块四组清空 → 转「分析中」）；
            ② ~1.2s 后把这些四组换成新结果，emit `done`（store 在非本层流式时 reloadIntoRuntime，
@@ -1831,6 +2104,12 @@ function createMockApi(): Record<string, unknown> {
       onChanged: () => () => undefined
     },
 
+    /* 变更汇总（#113，`release:summary`）。只读聚合，假数据见 `releaseSummaryMock`：
+       默认有看板；`?release=none` 切到「没接看板」形态。 */
+    release: {
+      summary: () => delay(releaseSummaryMock())
+    },
+
     fs: {
       openFolder: () => Promise.resolve(null),
       revealFolder: () => Promise.resolve({ ok: true }),
@@ -1932,16 +2211,13 @@ function createMockApi(): Record<string, unknown> {
        * React 卸载时调 `null()`，报 `destroy is not a function`，`BoardPane` 整块白屏。
        * 这两处正好是 `bridge.ts` 文件头第 15 行说的「首屏方法必须给真实形状」。
        *
-       * 预览态只给一个项目：多项目的增删在预览里不值得做（主进程那侧才是真实现），
-       * 但选择器要有一个像样的名字，排版才看得出对不对。 */
-      listProjects: () =>
-        delay([{ id: 'default', name: '默认项目', root: null, createdAt: Date.now(), updatedAt: Date.now() }]),
+       * 预览态给两个项目：默认项目（所有演示卡都归它，`projectId` 缺省按它解释）以及
+       * 一个**超长名字的项目**（#142 极限长文本样例，验选择器与卡详情页项目名的省略 / 折行）。
+       * 默认项目放在第一个：`useBoardProjects` 当前项目不在列表里时回落到 `list[0]`，
+       * 放第一个才能保证打开预览仍是「默认项目」、看得到全部演示卡。 */
+      listProjects: () => delay(mockProjects()),
       getProject: (id: string) =>
-        Promise.resolve(
-          id === 'default'
-            ? { id: 'default', name: '默认项目', root: null, createdAt: Date.now(), updatedAt: Date.now() }
-            : null
-        ),
+        Promise.resolve(mockProjects().find((p) => p.id === id) ?? null),
       createProject: (input: { name?: string }) =>
         Promise.resolve({ ok: true, card: { id: 'mock-proj', name: String(input?.name ?? ''), root: null, createdAt: Date.now(), updatedAt: Date.now() } }),
       updateProject: (id: string, patch: { name?: string }) =>

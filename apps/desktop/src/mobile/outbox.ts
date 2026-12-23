@@ -53,9 +53,14 @@ function release(o: Outgoing): void {
   for (const f of o.files) if (f.preview) URL.revokeObjectURL(f.preview)
 }
 
+/** 归一化文本：折叠空白（换行 / 连续空格），用于容忍服务端回显与原文的排版差异。 */
+function normText(s: string): string {
+  return s.replace(/\s+/g, ' ').trim()
+}
+
 /** 没有 id 可对时按内容对：只发了附件的（电脑会代填一句提问）只比附件个数。 */
 function same(m: UserMessage, o: Outgoing): boolean {
-  if (o.text.trim()) return m.text.trim() === o.text.trim()
+  if (o.text.trim()) return normText(m.text) === normText(o.text)
   return (m.attachments?.length ?? 0) === o.files.length
 }
 
@@ -109,17 +114,56 @@ export function useOutbox(
         if (!list.length) return list
         const users = h.messages.filter((m): m is UserMessage => m.role === 'user')
         const used = new Set<string>()
-        const keep: Outgoing[] = []
         let changed = false
+
+        /*
+         * 插入消息（回执没给对话记录 id）：服务端回显时可能是「逐条」或把几条按发送顺序拼成一条用户消息
+         * （见 chat-display 的 insert 块、takeInserts）。把待对齐的插入按发送顺序拼起来，与回显的归一化文本
+         * 比对，命中的一条或连续几条一起移走——不靠原文逐字相等，多条合并成一块时也能对上。
+         */
+        const pending = list.filter((o) => o.insert && o.state !== 'failed' && o.at === undefined)
+        const matchedInsert = new Set<string>()
+        if (pending.length) {
+          for (const m of users) {
+            if (used.has(m.id)) continue
+            const nm = normText(m.text)
+            if (!nm) continue
+            let run: Outgoing[] | null = null
+            for (let k = pending.length; k >= 1 && !run; k--) {
+              for (let i = 0; i + k <= pending.length; i++) {
+                const seg = pending.slice(i, i + k)
+                if (seg.some((o) => matchedInsert.has(o.id) || o.known.has(m.id) || !o.text.trim())) continue
+                if (seg.map((o) => normText(o.text)).join(' ') === nm) {
+                  run = seg
+                  break
+                }
+              }
+            }
+            if (!run) continue
+            used.add(m.id)
+            changed = true
+            for (const o of run) {
+              matchedInsert.add(o.id)
+              handOver(o, m, linkRef.current?.deskId)
+            }
+          }
+        }
+
+        const keep: Outgoing[] = []
         for (const o of list) {
           if (o.state === 'failed') {
             keep.push(o)
             continue
           }
+          if (matchedInsert.has(o.id)) continue
           // 发的时候就在的不算（手上的历史可能是旧的：电脑上删过轮，同一个 id 还是之前那条）。
-          const hit = users.find(
-            (m) => !used.has(m.id) && !o.known.has(m.id) && (o.at !== undefined ? m.id === o.at : same(m, o))
-          )
+          // 没有 id 的插入已在上面按回显文本对过，这里不再按内容找（免得误配别的用户消息）。
+          const hit =
+            o.insert && o.at === undefined
+              ? undefined
+              : users.find(
+                  (m) => !used.has(m.id) && !o.known.has(m.id) && (o.at !== undefined ? m.id === o.at : same(m, o))
+                )
           if (hit) {
             used.add(hit.id)
             handOver(o, hit, linkRef.current?.deskId)

@@ -804,6 +804,20 @@ body.cf-resizing-y * {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 两个入口同一行左右排（最近事项 / 变更记录）：等分宽度，各自省略号收文字。 */
+.cf-items__entries {
+  display: flex;
+  gap: var(--space-2);
+  padding: 0 var(--space-2);
+  margin-bottom: var(--space-1);
+}
+.cf-items__entries .cf-items__entry {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+/* 变更记录面板（`redesign/ReleaseSummaryPane.tsx`）的样式在 `.cf-items__*` 之后（约 1255 行起）：
+   那边有一批同名 `.cf-items__*` 基类要被覆盖，必须排在它们后面才生效。 */
 .cf-items {
   display: flex;
   flex-direction: column;
@@ -1112,6 +1126,272 @@ body.cf-resizing-y * {
   flex: none;
   border-bottom: 1px solid var(--border);
   border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+}
+
+/* ── 变更记录面板（`redesign/ReleaseSummaryPane.tsx`）：整列替换会话列表的只读面板 ──
+ *
+ * 层次三档（`design-system.md` 五之二：新代码只用 13 / 12 / 11）：
+ *   段标题   12 / 600 / --fg-muted（下压一条 1px 分隔线，段与段之间留 16px）
+ *   卡条目   13 / 600 / --fg（一条一张卡：1px --border + --bg-elevated，同看板卡 `.bd__card` 的平面观感）
+ *   次级信息 提交说明 12 / --fg-muted；sha、日期、提交数 11 / --fg-subtle
+ * 放在 `.cf-items__*` 之后：`cf-items__hd` / `cf-items__refcard` 等基类要被这里覆盖。
+ */
+.cf-rel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-top: var(--space-1);
+  padding-bottom: var(--space-3);
+}
+/* 顶部基线 / 领先行：原来挤在 10.5px 一行，改成「自哪个版本」12 + 「领先多少」11 两行。 */
+.cf-rel__summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 4px;
+}
+.cf-rel__base {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.cf-rel__ahead {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+/* 口径补充说明（如「没接入看板，只能按提交归并」）：说明不是警告，用弱字色不用橙字。 */
+.cf-rel__note {
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+  overflow-wrap: anywhere;
+}
+.cf-rel__segrow {
+  padding: 0;
+}
+/* `.cf-seg` 本为设置行右侧对齐（margin-left:auto）；放进面板里改为左对齐、占满一行。 */
+.cf-rel__segrow .cf-seg {
+  margin-left: 0;
+  width: 100%;
+}
+.cf-rel__segrow .cf-seg__opt {
+  flex: 1;
+  text-align: center;
+}
+/* 两个视图是同一个 flex 列（段间距 16），隐藏的那份不占高度。 */
+.cf-rel__view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.cf-rel__view[hidden] {
+  display: none;
+}
+.cf-rel__sec {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+/* 段标题：比正文小一档、比元信息大一档（12 / 600 / --fg-muted），底下一条 1px 线把段切开。 */
+.cf-rel__sechd {
+  padding: 0 4px 6px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.cf-rel__sectitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.cf-rel__seccount {
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+/* 条目列表：每条一张卡，卡与卡之间 8px 呼吸。 */
+.cf-rel__cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cf-rel__card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+}
+/* 卡条目里的标题行：继承 `.cf-items__refcard` 的整行按钮，但去掉它的内边距与悬停底色，
+   改成标题文字变主题色（卡片内整行铺底色会和卡边框打架）。 */
+.cf-rel__cardhd {
+  align-items: flex-start;
+  gap: 0;
+  padding: 0;
+  border-radius: var(--radius-sm);
+}
+.cf-rel__cardhd:hover {
+  background: transparent;
+}
+.cf-rel__cardhd:not(.is-static):hover .cf-rel__cardtitle {
+  color: var(--accent);
+}
+.cf-rel__cardhd:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.cf-rel__cardtitle {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  /* 最多两行：长标题折行不截断成一个词，也不把卡撑成一大块。 */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.cf-rel__cardtitle .cf-items__seq {
+  margin-right: 4px;
+}
+/* 不可点的卡条目（已删卡 / scope 线）：不显示手型、不给悬停反馈。 */
+.cf-items__refcard.is-static {
+  cursor: default;
+}
+.cf-items__refcard.is-static:hover {
+  background: transparent;
+}
+.cf-rel__missing {
+  color: var(--fg-subtle);
+  font-weight: 500;
+}
+/* 没挂卡的 scope 线（按提交范围归并的那条）：弱一档的 12 / 600，读得出「不是一张卡」。 */
+.cf-rel__scopetitle {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+/* 功能线组头：主行是概括句（取自组内最能概括的一条提交说明），
+   副行是 `#seq 卡标题`（可点开卡详情）+ 提交数；提交行照旧全列在下面。 */
+.cf-rel__linesum {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.42;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.cf-rel__linefoot {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+}
+/* 副行的卡引用：整行按钮在横排里不再占满宽度，字号降到 12 / 500 / --fg-muted（次级信息）。
+   `flex: 0 1 auto` + 外层 `flex-wrap`：列宽够时「卡标题 + 提交数」同行；标题放不下时提交数整段换到下一行，
+   不会浮在折行标题的第一行右端。 */
+.cf-rel__linefoot .cf-rel__cardhd {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.cf-rel__linefoot .cf-rel__cardtitle {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-muted);
+}
+.cf-rel__linecount {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* 提交行：sha 11px 等宽弱字 + 提交说明 12px 正文色；两列对齐，说明折行不截断。 */
+.cf-rel__commits {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cf-rel__commit {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 8px;
+  min-width: 0;
+}
+.cf-rel__sha {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+.cf-rel__cmsg {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+/* 元信息行：列 / 草稿是 `.cf-badge`（与看板卡面同一枚），日期与提交数用 11px 弱字。 */
+.cf-rel__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.cf-rel__metaitem {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+/* 半成品理由：复用 `.cf-setrow__note--warn` 的 11px 橙字，只放开折行（理由可能是一句话）。
+   双类选择器：`.cf-setrow__note` 的 `white-space: nowrap` 在本块之后定义，同权重会压掉这里。 */
+.cf-rel .cf-rel__reason {
+  flex: none;
+  white-space: normal;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+/* 未提交统计：与卡条目同宽同框，数字等宽。 */
+.cf-rel__stat {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.cf-rel__empty {
+  padding: 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
 }
 
 /* 列表区（消息或角色共用滚动容器） */
@@ -3899,6 +4179,15 @@ button.cf-mask__pill:hover {
 .cf-set__row + .cf-set__row {
   border-top: 1px solid var(--border);
 }
+/* 设置行里的整段风险提示（`AntiHandrollSetting` 的审批方式说明）：`.cf-setrow__note` 是给行尾
+   单行备注设计的（`white-space: nowrap` + `flex: none`），这里是独立一行、文案是整句，要能折行。 */
+.cf-setrow__note.cf-ah__note {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .cf-set__label {
   display: flex;
   flex-direction: column;
@@ -5559,6 +5848,14 @@ button.cf-mask__pill:hover {
   align-items: center;
   flex: none;
 }
+/* 对话行上「本对话模型已失效 / 被禁用」的警示图标：口径同输入框胶囊——真坏用危险色，只是密钥的事用警示色。
+   双类选择器确保压过 .cf-thread__badges 的 --fg-subtle。 */
+.cf-thread__badges .cf-thread__badge.cf-thread__badge--broken {
+  color: var(--danger);
+}
+.cf-thread__badges .cf-thread__badge.cf-thread__badge--broken.is-nokey {
+  color: var(--warning);
+}
 
 /* ---------------------------- 定时任务标签页（左列表 + 右详情） ---------------------------- */
 /* 左列表分组：组标题（复用 .cf-tasks__grouphd）+ 组内任务行；组间留白。 */
@@ -6966,4 +7263,9 @@ body.cf-pop-open * {
 .cf-btn.is-danger:hover {
   background: var(--danger, #dc2626);
   color: #fff;
+}
+/* #138 交付卡「查看原型」：`.btn` 用在 `<a href target="_blank">` 上（复用渲染层外链写法，见 Markdown / BotsPane）——
+   去掉浏览器给链接的下划线，外观与按钮一致（同 redesign.css 的 `a.bots-btn`）。 */
+a.btn {
+  text-decoration: none;
 }

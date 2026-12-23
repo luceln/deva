@@ -5,13 +5,8 @@ import type {
   AttachmentChip,
   DisplayBlock,
   DisplayMessage,
-  ReqAdvanceBlock,
-  ReqCardBlock,
-  ReqCloseoutBlock,
-  ReqDecisionBlock,
-  ReqDraftBlock,
-  ReqKnowledgeBlock,
-  ReqResearchBlock
+  PendingMemberReq,
+  PendingReqBlock
 } from '../../shared/chat-protocol'
 import { basename } from 'node:path'
 import { type ContentPart, type Message } from '../providers/types'
@@ -28,7 +23,15 @@ import {
 import {
   type TodoEntry
 } from './todos'
-import { getSession, save as saveProject, type StoredNotice, type StoredSession } from './chat-store'
+import {
+  cachedSession,
+  getSession,
+  listSessions,
+  peekReqProposals,
+  save as saveProject,
+  type StoredNotice,
+  type StoredSession
+} from './chat-store'
 /*
  * 只看一张卡（不列全表）：草稿转正卡的状态要以**卡本身**为准，见 `reqCardBlock` 的 reqdraft 分支。
  * 这里依赖方向是 display → store → chat-store，与 chat-store 无环。
@@ -77,12 +80,18 @@ export function imageRef(msgIndex: number, partIndex: number, data: string): str
 function attachmentChips(
   parts: ContentPart[],
   msgIndex: number,
-  skip?: Extract<ContentPart, { type: 'text' }>
+  skip?: Extract<ContentPart, { type: 'text' }>,
+  partOffset = 0
 ): AttachmentChip[] {
   const atts: AttachmentChip[] = []
   parts.forEach((p, pi) => {
     if (p.type === 'image')
-      atts.push({ name: p.name ?? '图片', kind: 'image', size: base64Bytes(p.data), ref: imageRef(msgIndex, pi, p.data) })
+      atts.push({
+        name: p.name ?? '图片',
+        kind: 'image',
+        size: base64Bytes(p.data),
+        ref: imageRef(msgIndex, pi + partOffset, p.data)
+      })
     else if (p.type === 'document') atts.push({ name: p.name ?? '文档', kind: 'document', size: base64Bytes(p.data) })
   })
   for (const tp of parts) {
@@ -110,8 +119,8 @@ function attachmentChips(
  * 随插入消息送达的附件贴片（见 chat-inserts.ts）：parts 是那条工具结果回灌消息的内容块，msgIndex 是它在对话
  * 记录里的下标。回灌消息里别的文本块（工具结果之外的通知、插入消息正文）都不以附件前缀开头，不会被误认。
  */
-export function insertAttachmentChips(parts: ContentPart[], msgIndex: number): AttachmentChip[] {
-  return attachmentChips(parts, msgIndex)
+export function insertAttachmentChips(parts: ContentPart[], msgIndex: number, partOffset = 0): AttachmentChip[] {
+  return attachmentChips(parts, msgIndex, undefined, partOffset)
 }
 
 /** 插入成员当前工作的任务消息（见 members.ts）：执行步骤里显示时去掉标记前缀。 */
@@ -435,11 +444,15 @@ export function toDisplayMessages(messages: Message[], sources: DisplaySources =
           } else if (bg) b.status = bg
         }
         // 随这步工具结果交给模型的插入消息：执行步骤里的一个节点，排在本步之后。
-        for (const p of parts) {
+        // 连发多条时每条各自成一个块（见 takeInsertsList）；每条只带自己那段附件（上一段之后、本条正文之前）。
+        let segStart = 0
+        for (let i = 0; i < parts.length; i++) {
+          const p = parts[i]
           if (p.type !== 'text') continue
           const inserted = insertBody(p.text)
           if (inserted === null) continue
-          const attachments = insertAttachmentChips(parts, curIndex)
+          const attachments = insertAttachmentChips(parts.slice(segStart, i), curIndex, segStart)
+          segStart = i + 1
           lastAssistant.blocks.push({
             kind: 'insert',
             text: plainTaskText(inserted),
@@ -680,16 +693,6 @@ function reqCardBlock(
   return null
 }
 
-/** 仍待确认的需求卡块（七种；不含纯通知的 E 卡 `reqmove`）。 */
-export type PendingReqBlock =
-  | ReqCardBlock
-  | ReqDraftBlock
-  | ReqDecisionBlock
-  | ReqAdvanceBlock
-  | ReqCloseoutBlock
-  | ReqKnowledgeBlock
-  | ReqResearchBlock
-
 const PENDING_REQ_KINDS = new Set<string>([
   'reqcard',
   'reqdraft',
@@ -717,6 +720,27 @@ export function pendingReqBlocks(s: Pick<StoredSession, 'messages' | 'reqproposa
       // 以块上的 status 为准（C 卡会按卡本身是否转正复算），不只信边车里的 pending。
       if (b && PENDING_REQ_KINDS.has(b.kind) && (b as { status?: string }).status === 'pending') out.push(b as PendingReqBlock)
     }
+  }
+  return out
+}
+
+/**
+ * 主对话可见的成员会话待决需求卡投影（#144）：按 `meta.parentId === mainSessionId` 归属匹配，
+ * 而不是只看 `p.sessionId === sessionId`。返回项带成员会话 `sid`，处置与回执仍落原成员会话。
+ * 只扫有 pending 边车的成员会话（`peekReqProposals` 先过滤），不把所有历史载入内存。
+ */
+export function pendingMemberReqBlocks(mainSessionId: string): PendingMemberReq[] {
+  const main = getSession(mainSessionId)
+  const names = new Map((main?.members ?? []).map((m) => [m.sessionId, m.name]))
+  const out: PendingMemberReq[] = []
+  for (const meta of listSessions()) {
+    if (meta.parentId !== mainSessionId) continue
+    const props = peekReqProposals(meta.id)
+    if (!props || !Object.values(props).some((e) => e?.status === 'pending')) continue
+    const s = cachedSession(meta.id) ?? getSession(meta.id)
+    if (!s?.reqproposals) continue
+    const memberName = names.get(meta.id) || meta.title || meta.id
+    for (const block of pendingReqBlocks(s)) out.push({ sid: meta.id, memberName, block })
   }
   return out
 }

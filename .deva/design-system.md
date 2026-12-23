@@ -244,6 +244,24 @@
 
 `.cf-btn`（34px 高，`is-primary`，css:4960）、`.cf-input` / `.cf-textarea`（34px 高，css:4442）、`.cf-modal`（css:3311）、`.cf-badge`（css:3555）、`.cf-ctx`（右键菜单，css:447）、`.cf-empty`（css:3198）、`.cf-field` / `.cf-field__label`（css:4418）。下拉浮层不自绘，复用 `app.css` 的 `.select-menu`（css:634 明确"外观沿用统一下拉框"）。
 
+### 3.4 长文本处理（**强制**）
+
+三类手段，按「这段文本允不允许被截断」来选，不要混用：
+
+| 手段 | CSS | 用在哪 | 仓内实例 |
+| --- | --- | --- | --- |
+| 单行省略 | `white-space: nowrap; overflow: hidden; text-overflow: ellipsis;` | 单行标题、名称、路径、时间旁的主标签；全文另有 `title` 或详情入口可看全 | `.cf-thread__title`（redesign.css:1565-1574）、`.row__title`（mobile.css:116） |
+| 多行 clamp | `display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: N; overflow: hidden;` | 卡面标题、结论片段、toast 正文这类「最多 N 行」的块 | 卡面标题 2 行（board.css:5946）、长正文 3 行（board.css:4421-4427）、结论 2 行（board.css:4557-4568）、git err 5 行（redesign.css:2337-2341） |
+| 强制断行 | `overflow-wrap: anywhere;`（或 `word-break: break-word`） | 描述、评论、结论等任意长正文；无空格长串（URL / 路径 / 文件名） | `.mx` 多处（plus.css:239）、`dispatch-card.css:91`、`member-report-card.css:75` |
+
+要点：
+
+- **`-webkit-line-clamp` 必须配 `display: -webkit-box`**（否则不生效），只跑 Chromium，本产品只跑 Electron，够用。折不折按**字符数**判（见 `LONG_TEXT_CHARS`），不按行数——行数随容器宽度变，会时而有「展开全文」时而没有，看着像 bug。
+- **禁止用 `word-break: break-all` 断英文单词**：它会把 `React` 劈成 `Rea` / `ct`。现有两处 `break-all` 只用在**代码 / 命令串**（`.mx-verifyrow__cmd` 命令输出 plus.css:2325、`.card code` 行内代码 mobile.css:462），这类无词边界的机器串可以；正常含英文单词的叙述一律用 `overflow-wrap: anywhere`。
+- **该换行不省略的文本**：描述、评论（body）、结论（决策正文、结项结论）。这些要让人读全，只折行、不截断；确需收起时给「展开全文」，不要永久省略。
+
+界面文本域的极限样例要求（每个界面文本域必须有超长样例，判据强制；正常长度由默认数据覆盖，空态由界面用例覆盖）见 `apps/desktop/src/renderer/src/dev-mock/README.md` 与 `apps/desktop/src/mobile-plus/mock/` 下的 `README.md` 的「mock 必须自带极限样例」一节。
+
 ---
 
 ## 四、列表行结构（以 `ThreadRow` 为例）

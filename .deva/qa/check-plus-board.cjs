@@ -322,7 +322,7 @@ async function main() {
   const pushSnap = (adapterSrc.match(/private async pushPlusSnapshot\([\s\S]*?\n  \}\n/) || [''])[0]
   yes(
     '⑧ adapter 在 hello / refresh 里声明能力并推快照（共用 pushPlusSnapshot）',
-    /conn\.send\(this\.capsFrame\(\)\)\n\s*this\.boardFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/.test(pushSnap) &&
+    /conn\.send\(this\.capsFrame\(\)\)\n\s*(?:this\.previewFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*)?this\.boardFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/.test(pushSnap) &&
       (adapterSrc.match(/await this\.pushPlusSnapshot\(conn\)/g) || []).length === 2,
     `pushPlusSnapshot 体内=${pushSnap.length} 字符，调用=${(adapterSrc.match(/await this\.pushPlusSnapshot\(conn\)/g) || []).length}`
   )

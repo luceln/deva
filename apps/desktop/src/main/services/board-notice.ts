@@ -304,6 +304,18 @@ export function textCommitAdded(card: CardRef, sha: string): string {
   return `用户手动把提交 ${shortSha(sha)} 挂到了 ${cardRef(card)}`
 }
 
+/** 人记了一条验收结果。 */
+export function textVerificationAdded(card: CardRef, title: string): string {
+  const b = brief(title, 40)
+  return b ? `用户给 ${cardRef(card)} 记了一条验收「${b}」` : `用户给 ${cardRef(card)} 记了一条验收`
+}
+
+/** 人记了一条里程碑。 */
+export function textMilestoneAdded(card: CardRef, title: string): string {
+  const b = brief(title, 40)
+  return b ? `用户给 ${cardRef(card)} 记了一条里程碑「${b}」` : `用户给 ${cardRef(card)} 记了一条里程碑`
+}
+
 /** 人删掉了一条提交关联（典型场景：修 amend 留下的死链）。 */
 export function textCommitRemoved(card: CardRef, sha: string): string {
   return `用户删掉了 ${cardRef(card)} 上指向 ${shortSha(sha)} 的提交关联`

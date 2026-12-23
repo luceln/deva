@@ -29,6 +29,7 @@ import type {
   DispatchResponse,
   ModelSwapResult,
   MountResponse,
+  PendingMemberReq,
   PlanResponse,
   ResolveAutotaskResult,
   TakenInserts
@@ -116,7 +117,7 @@ import {
   rewinding,
   historyLocked
 } from './chat-state'
-import { loadDisplay, displayOf } from './chat-display'
+import { loadDisplay, displayOf, pendingMemberReqBlocks } from './chat-display'
 import { resolveReqWithTestGate, type ReqDecision, type ResolveReqResult } from './req-resolve'
 import { cancelBackground, wakeForNotices } from './background-tasks'
 import { pendingHandoffs } from './chat-task-handoff'
@@ -960,6 +961,15 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle(
     'chat:load-session',
     (_e, sessionId: string, _workspaceRoot: string | null): DisplayMessage[] => loadDisplay(sessionId)
+  )
+
+  /*
+   * 主会话可见的成员会话待决需求卡（#144）：传**主会话 id**，按成员会话 `parentId` 归属匹配。
+   * 返回项的 `sid` 是成员会话 id，处置（`chat:resolve-req`）与回执都落回该成员会话。
+   */
+  ipcMain.handle(
+    'chat:pending-member-reqs',
+    (_e, sessionId: string): PendingMemberReq[] => pendingMemberReqBlocks(sessionId)
   )
 
   // 对话记录里的图片附件：缩略图或原图（见 attachment-image.ts）。

@@ -10,14 +10,20 @@ import type { ResolveReqResult } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
 import {
   PLUS_PROTOCOL_VERSION,
+  type MessageLevel,
   type PlusActRequest,
   type PlusActResult,
   type PlusBoardTestGate,
+  type PlusDisplayActResult,
   type PlusMemberEntry,
   type PlusModelsAct,
   type PlusModelsActResult,
-  type PlusProvider
+  type PlusPreviewItem,
+  type PlusProvider,
+  type PlusUpdateActResult,
+  type PlusUpdateOp
 } from '../shared/remote-web-plus'
+import type { UpdateMode, UpdateRelease, UpdateState } from '../shared/update'
 import type { WebClientFrame, WebServerFrame } from '../shared/remote-web'
 import { mergeHistory } from '../mobile/history-merge'
 import { t } from './strings'
@@ -25,6 +31,8 @@ import type {
   PlusActOutcome,
   PlusBoardAct,
   PlusBoardData,
+  PlusDisplayAct,
+  PlusDisplayActOutcome,
   PlusMember,
   PlusMemberHistory,
   PlusModelAct,
@@ -35,7 +43,10 @@ import type {
   PlusReqPayload,
   PlusRequest,
   PlusRuntime,
-  PlusSource
+  PlusSource,
+  PlusUpdateAct,
+  PlusUpdateActOutcome,
+  PlusUpdateSource
 } from './plus-types'
 
 /**
@@ -212,6 +223,95 @@ function modelFailureText(result: Extract<PlusModelsActResult, { ok: false }>): 
   }
 }
 
+/** `plus_display_act_result` 的失败原因：电脑端给了人话就原文显示，没给再按错误码查表。 */
+function displayFailureText(result: Extract<PlusDisplayActResult, { ok: false }>): string {
+  const raw = result.message?.trim()
+  if (raw) return raw
+  switch (result.error) {
+    case 'bad-action':
+      return t('displayErrBadAction')
+    case 'invalid':
+      return t('displayErrInvalid')
+    case 'busy':
+      return t('displayErrBusy')
+    case 'write-failed':
+      return t('displayErrWriteFailed')
+    default:
+      return t('displayErrUnknown')
+  }
+}
+
+/** `plus_update_act_result` 的失败原因：优先电脑端原文，没有原文时按错误码给可操作提示。 */
+function updateFailureText(result: Extract<PlusUpdateActResult, { ok: false }>): string {
+  const raw = result.message?.trim()
+  if (raw) return raw
+  return result.error === 'unsupported' ? t('updManual') : t('updFailed')
+}
+
+/** `plus_update_act` 请求超时：电脑端 20s 内没回执（连线假活 / 电脑卡住）就按失败收口，界面可重试。 */
+const UPDATE_ACT_TIMEOUT_MS = 20_000
+
+/** 合法的电脑端安装方式 / 更新状态（帧可能来自旧或异常电脑端，落库前先挡掉）。 */
+const UPDATE_MODES: readonly UpdateMode[] = ['auto', 'manual', 'portable']
+function isUpdateMode(v: unknown): v is UpdateMode {
+  return typeof v === 'string' && (UPDATE_MODES as readonly string[]).includes(v)
+}
+function isUpdateRelease(v: unknown): v is UpdateRelease {
+  if (!v || typeof v !== 'object') return false
+  const r = v as { version?: unknown; pageUrl?: unknown }
+  return typeof r.version === 'string' && r.version.length > 0 && typeof r.pageUrl === 'string'
+}
+function isUpdateState(v: unknown): v is UpdateState {
+  if (!v || typeof v !== 'object') return false
+  const s = v as { phase?: unknown; [k: string]: unknown }
+  switch (s.phase) {
+    case 'idle':
+    case 'checking':
+    case 'latest':
+      return true
+    case 'available':
+      return isUpdateRelease(s.release) && isUpdateMode(s.mode) && (s.file === null || typeof s.file === 'string')
+    case 'downloading':
+      return isUpdateRelease(s.release) && typeof s.percent === 'number' && Number.isFinite(s.percent)
+    case 'downloaded':
+      return isUpdateRelease(s.release)
+    case 'error':
+      return (
+        (s.stage === 'check' || s.stage === 'download') &&
+        typeof s.message === 'string' &&
+        (s.release === undefined || isUpdateRelease(s.release))
+      )
+    default:
+      return false
+  }
+}
+
+/** 是不是合法的档位取值（帧可能来自旧 / 异常电脑端，落库前先挡掉）。 */
+const MSG_LEVELS: readonly MessageLevel[] = ['brief', 'noTools', 'noThink', 'all']
+function isMessageLevel(v: unknown): v is MessageLevel {
+  return typeof v === 'string' && (MSG_LEVELS as readonly string[]).includes(v)
+}
+
+/**
+ * 原型清单帧里的一项 → `PlusPreviewItem`；字段不合法（缺 id/title/status/updatedAt）返回 null，
+ * 顶层在 `onPreview` 里过滤掉这些项，宁可少显示也不让脏数据把界面弄崩。
+ */
+function toPreviewItem(v: unknown): PlusPreviewItem | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o.id !== 'string' || !o.id) return null
+  if (typeof o.title !== 'string') return null
+  if (o.status !== 'building' && o.status !== 'ready' && o.status !== 'failed') return null
+  if (typeof o.updatedAt !== 'number' || !Number.isFinite(o.updatedAt)) return null
+  const item: PlusPreviewItem = { id: o.id, title: o.title, status: o.status, updatedAt: o.updatedAt }
+  if (typeof o.error === 'string' && o.error) item.error = o.error
+  if (typeof o.sid === 'string' && o.sid) item.sid = o.sid
+  if (typeof o.tool === 'string' && o.tool) item.tool = o.tool
+  if (typeof o.index === 'number' && Number.isInteger(o.index) && o.index >= 0) item.index = o.index
+  if (o.kind === 'mobile' || o.kind === 'pc') item.kind = o.kind
+  return item
+}
+
 /** 电脑端成员条目 → 手机端成员元数据（字段名与 mock 的 `PlusMember` 一致）。 */
 function toPlusMember(e: PlusMemberEntry): PlusMember {
   return {
@@ -258,6 +358,19 @@ export class RealPlusClient {
   private requestsLoaded = false
   private modelsRev = 0
   private modelsLoaded = false
+  private displaySupported = false
+  private displayRev = 0
+  private displayLoaded = false
+  private displayLevel: MessageLevel = 'brief'
+  private updateSupported = false
+  private updateRev = 0
+  private updateLoaded = false
+  private updateVersion = ''
+  private updateInstallMode: UpdateMode = 'manual'
+  private updateState: UpdateState = { phase: 'idle' }
+  private previewSupported = false
+  private previewRev = 0
+  private previewItems: PlusPreviewItem[] = []
   private board: BoardSnapshot | null = null
   private pending: PendingSnapshot | null = null
   private memberEntries: PlusMemberEntry[] = []
@@ -277,9 +390,13 @@ export class RealPlusClient {
   private readonly pendingResolves = new Map<string, { resolve: (out: { ok: boolean; message?: string }) => void }>()
   private readonly pendingLaunches = new Set<string>()
   private readonly pendingModelActs = new Map<string, { resolve: (ok: boolean) => void }>()
+  private readonly pendingDisplayActs = new Map<string, { resolve: (out: PlusDisplayActOutcome) => void }>()
+  private readonly pendingUpdateActs = new Map<string, { resolve: (out: PlusUpdateActOutcome) => void; timer: number }>()
   private actSeq = 0
   private reqSeq = 0
   private modelSeq = 0
+  private displaySeq = 0
+  private updateSeq = 0
 
   private mainSid = ''
   private mainTitle = ''
@@ -531,6 +648,71 @@ export class RealPlusClient {
     })
   }
 
+  /** 消息显示档位写操作：映射成 `plus_display_act`，等 `plus_display_act_result` 按 ok 返回最终档位。 */
+  private readonly displayAct: PlusDisplayAct = {
+    set: (level) => this.displaySet(level)
+  }
+
+  private displaySet(level: MessageLevel): Promise<PlusDisplayActOutcome> {
+    if (!this.supported || !this.displaySupported) {
+      return Promise.resolve({ ok: false, message: t('plusReadOnly') })
+    }
+    // 还没收到快照就不发 act（界面在 display 出现前也拿不到 act；这里防住旧闭包）。
+    if (!this.displayLoaded) return Promise.resolve({ ok: false, message: t('plusActDisconnected') })
+    const sender = this.sender
+    if (!sender) return Promise.resolve({ ok: false, message: t('plusActDisconnected') })
+    const rid = `pd_${Date.now().toString(36)}_${++this.displaySeq}`
+    return new Promise<PlusDisplayActOutcome>((resolve) => {
+      this.pendingDisplayActs.set(rid, { resolve })
+      let sent = false
+      try {
+        sent = sender({ t: 'plus_display_act', rid, act: { op: 'set', level } })
+      } catch {
+        sent = false
+      }
+      if (!sent) {
+        this.pendingDisplayActs.delete(rid)
+        resolve({ ok: false, message: t('plusActDisconnected') })
+      }
+    })
+  }
+
+  /** 电脑端更新操作：映射成 `plus_update_act`，等 `plus_update_act_result` 按 ok 返回（20s 无回执按超时失败）。 */
+  private readonly updateAct: PlusUpdateAct = {
+    check: () => this.updateRequest('check'),
+    download: () => this.updateRequest('download'),
+    install: () => this.updateRequest('install')
+  }
+
+  private updateRequest(op: PlusUpdateOp): Promise<PlusUpdateActOutcome> {
+    if (!this.supported || !this.updateSupported) {
+      return Promise.resolve({ ok: false, message: t('plusActDisconnected') })
+    }
+    // 还没收到快照就不发 act（界面在 update 快照出现前按钮也禁用；这里防住旧闭包）。
+    if (!this.updateLoaded) return Promise.resolve({ ok: false, message: t('plusActDisconnected') })
+    const sender = this.sender
+    if (!sender) return Promise.resolve({ ok: false, message: t('plusActDisconnected') })
+    const rid = `pu_${Date.now().toString(36)}_${++this.updateSeq}`
+    return new Promise<PlusUpdateActOutcome>((resolve) => {
+      const timer = window.setTimeout(() => {
+        if (!this.pendingUpdateActs.delete(rid)) return
+        resolve({ ok: false, message: t('updTimeout') })
+      }, UPDATE_ACT_TIMEOUT_MS)
+      this.pendingUpdateActs.set(rid, { resolve, timer })
+      let sent = false
+      try {
+        sent = sender({ t: 'plus_update_act', rid, op })
+      } catch {
+        sent = false
+      }
+      if (!sent) {
+        window.clearTimeout(timer)
+        this.pendingUpdateActs.delete(rid)
+        resolve({ ok: false, message: t('plusActDisconnected') })
+      }
+    })
+  }
+
   /** 进入成员会话 / 往前翻页：真实连接发 `plus_member_session`，结果走 `plus_member_history` 帧。 */
   private readonly loadMemberHistory = (memberId: string, opts: { before?: number } = {}): void => {
     if (!this.supported || !this.membersSupported) return
@@ -608,6 +790,13 @@ export class RealPlusClient {
   reset(): void {
     const had = this.source !== undefined
     this.failPending(t('plusActDisconnected'))
+    this.failPendingUpdateActs(t('plusActDisconnected'))
+    this.clearSnapshot()
+    if (had) this.emit()
+  }
+
+  /** 清空能力标志、快照与各子模块缓存（断开与能力收回共用）。 */
+  private clearSnapshot(): void {
     this.supported = false
     this.writable = false
     this.rev = 0
@@ -616,8 +805,10 @@ export class RealPlusClient {
     this.clearRequests()
     this.clearMembers()
     this.clearModels()
+    this.clearDisplay()
+    this.clearUpdate()
+    this.clearPreviews()
     this.source = undefined
-    if (had) this.emit()
   }
 
   /** 喂一帧；非 plus 帧忽略。 */
@@ -668,6 +859,24 @@ export class RealPlusClient {
       case 'plus_models_act_result':
         this.onModelActResult(f)
         return
+      case 'plus_display':
+        this.onDisplay(f)
+        return
+      case 'plus_display_delta':
+        this.onDisplayDelta(f)
+        return
+      case 'plus_display_act_result':
+        this.onDisplayActResult(f)
+        return
+      case 'plus_update':
+        this.onUpdate(f)
+        return
+      case 'plus_update_act_result':
+        this.onUpdateActResult(f)
+        return
+      case 'plus_preview':
+        this.onPreview(f)
+        return
       default:
         return
     }
@@ -679,15 +888,7 @@ export class RealPlusClient {
       // 旧电脑端 / 未声明 board：入口保持隐藏；若此前已显示，则整份收回。
       if (this.supported || this.source) {
         this.failPending(t('plusReadOnly'))
-        this.supported = false
-        this.writable = false
-        this.rev = 0
-        this.board = null
-        this.pending = null
-        this.clearRequests()
-        this.clearMembers()
-        this.clearModels()
-        this.source = undefined
+        this.clearSnapshot()
         this.emit()
       }
       return
@@ -696,17 +897,26 @@ export class RealPlusClient {
     const members = f.features.includes('members')
     const requests = f.features.includes('requests')
     const models = f.features.includes('models')
+    const display = f.features.includes('display')
+    const update = f.features.includes('update')
+    const preview = f.features.includes('preview')
     const changed =
       !this.supported ||
       this.writable !== writable ||
       this.membersSupported !== members ||
       this.requestsSupported !== requests ||
-      this.modelsSupported !== models
+      this.modelsSupported !== models ||
+      this.displaySupported !== display ||
+      this.updateSupported !== update ||
+      this.previewSupported !== preview
     this.supported = true
     this.writable = writable
     this.membersSupported = members
     this.requestsSupported = requests
     this.modelsSupported = models
+    this.displaySupported = display
+    this.updateSupported = update
+    this.previewSupported = preview
     if (!writable) {
       const had = this.pendingActs.size > 0
       this.failPendingActs(t('plusReadOnly'))
@@ -730,6 +940,22 @@ export class RealPlusClient {
       if (had) this.toastFn?.(t('plusReadOnly'), false)
       this.clearModels()
     }
+    if (!display) {
+      const had = this.pendingDisplayActs.size > 0
+      this.failPendingDisplay()
+      if (had) this.toastFn?.(t('plusReadOnly'), false)
+      this.clearDisplay()
+    } else if (!this.displayLoaded) {
+      // 可选：caps 声明了 display 但还没收到快照，主动要一次（hello / refresh 也会自动推）。
+      this.requestDisplay()
+    }
+    if (!update) {
+      const had = this.pendingUpdateActs.size > 0
+      this.failPendingUpdateActs(t('plusReadOnly'))
+      if (had) this.toastFn?.(t('plusReadOnly'), false)
+      this.clearUpdate()
+    }
+    if (!preview) this.clearPreviews()
     if (changed || !this.source) this.rebuild()
   }
 
@@ -923,6 +1149,122 @@ export class RealPlusClient {
     this.secretsAvailable = false
   }
 
+  /** 消息显示档位快照：rev 比手上大才应用；值不合法整帧忽略（保持旧值）。 */
+  private onDisplay(f: Extract<WebServerFrame, { t: 'plus_display' }>): void {
+    if (!this.supported || !this.displaySupported) return
+    if (!isMessageLevel(f.level)) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.displayRev) return
+    this.displayRev = f.rev
+    this.displayLoaded = true
+    this.displayLevel = f.level
+    this.rebuild()
+  }
+
+  /** 消息显示档位增量：rev 比手上大才应用（丢弃过期 / 重复增量）。 */
+  private onDisplayDelta(f: Extract<WebServerFrame, { t: 'plus_display_delta' }>): void {
+    if (!this.supported || !this.displaySupported || !this.displayLoaded) return
+    if (!isMessageLevel(f.level)) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.displayRev) return
+    this.displayRev = f.rev
+    this.displayLevel = f.level
+    this.rebuild()
+  }
+
+  /** 档位写回执：成功以返回的 level 为准（立即生效，随后 delta 同值会被 rev 规则接受但无变化）。 */
+  private onDisplayActResult(f: Extract<WebServerFrame, { t: 'plus_display_act_result' }>): void {
+    const pending = this.pendingDisplayActs.get(f.rid)
+    if (!pending) return
+    this.pendingDisplayActs.delete(f.rid)
+    if (!f.result.ok) {
+      pending.resolve({ ok: false, message: displayFailureText(f.result) })
+      return
+    }
+    if (isMessageLevel(f.result.level)) {
+      this.displayLoaded = true
+      this.displayLevel = f.result.level
+      this.rebuild()
+      pending.resolve({ ok: true, level: f.result.level })
+      return
+    }
+    pending.resolve({ ok: true })
+  }
+
+  /** 电脑端更新快照 / 增量（同型，按 rev 丢弃过期帧）：版本、安装方式与更新状态。 */
+  private onUpdate(f: Extract<WebServerFrame, { t: 'plus_update' }>): void {
+    if (!this.supported || !this.updateSupported) return
+    if (typeof f.version !== 'string' || !f.version) return
+    if (!isUpdateMode(f.installMode) || !isUpdateState(f.state)) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.updateRev) return
+    this.updateRev = f.rev
+    this.updateLoaded = true
+    this.updateVersion = f.version
+    this.updateInstallMode = f.installMode
+    this.updateState = f.state
+    this.rebuild()
+  }
+
+  /** 更新操作回执：成功只代表电脑端受理（状态变化随后由 `plus_update` 推送）；失败优先给电脑端原文。 */
+  private onUpdateActResult(f: Extract<WebServerFrame, { t: 'plus_update_act_result' }>): void {
+    const pending = this.pendingUpdateActs.get(f.rid)
+    if (!pending) return
+    window.clearTimeout(pending.timer)
+    this.pendingUpdateActs.delete(f.rid)
+    if (!f.result.ok) {
+      pending.resolve({ ok: false, message: updateFailureText(f.result) })
+      return
+    }
+    pending.resolve({ ok: true })
+  }
+
+  /**
+   * 原型清单（#138 阶段 4）：整份替换，不做增量追加；`rev` 可选，带了就只接受比手上大的（丢弃重复/过期帧）。
+   * 逐项过滤非法项；`items` 缺失按空清单处理（显示空态，而不是退回本地默认）。收到即视为已加载。
+   */
+  private onPreview(f: Extract<WebServerFrame, { t: 'plus_preview' }>): void {
+    if (!this.supported || !this.previewSupported) return
+    if (f.k !== 'list') return
+    if (f.rev !== undefined) {
+      if (!Number.isInteger(f.rev) || f.rev <= this.previewRev) return
+      this.previewRev = f.rev
+    }
+    const items = Array.isArray(f.items) ? f.items : []
+    this.previewItems = items.map(toPreviewItem).filter((x): x is PlusPreviewItem => x !== null)
+    this.rebuild()
+  }
+
+  /** 主动要一份档位快照（rid 省略：快照不需要关联回执）。 */
+  private requestDisplay(): void {
+    const sender = this.sender
+    if (!sender) return
+    try {
+      sender({ t: 'plus_display' })
+    } catch {
+      /* 断线：重连后 hello 会再推快照 */
+    }
+  }
+
+  private clearDisplay(): void {
+    this.displaySupported = false
+    this.displayRev = 0
+    this.displayLoaded = false
+    this.displayLevel = 'brief'
+  }
+
+  private clearUpdate(): void {
+    this.updateSupported = false
+    this.updateRev = 0
+    this.updateLoaded = false
+    this.updateVersion = ''
+    this.updateInstallMode = 'manual'
+    this.updateState = { phase: 'idle' }
+  }
+
+  private clearPreviews(): void {
+    this.previewSupported = false
+    this.previewRev = 0
+    this.previewItems = []
+  }
+
   private clearRequests(): void {
     this.requestsSupported = false
     this.requestsRev = 0
@@ -970,10 +1312,14 @@ export class RealPlusClient {
       this.pendingActs.size > 0 ||
       this.pendingResolves.size > 0 ||
       this.pendingLaunches.size > 0 ||
-      this.pendingModelActs.size > 0
+      this.pendingModelActs.size > 0 ||
+      this.pendingDisplayActs.size > 0 ||
+      this.pendingUpdateActs.size > 0
     this.failPendingActs(message)
     this.failPendingReqs(message)
     this.failPendingModels()
+    this.failPendingDisplay()
+    this.failPendingUpdateActs(message)
     if (had) this.toastFn?.(message, false)
   }
 
@@ -995,6 +1341,23 @@ export class RealPlusClient {
     const pending = [...this.pendingModelActs.values()]
     this.pendingModelActs.clear()
     for (const p of pending) p.resolve(false)
+  }
+
+  private failPendingDisplay(): void {
+    if (!this.pendingDisplayActs.size) return
+    const pending = [...this.pendingDisplayActs.values()]
+    this.pendingDisplayActs.clear()
+    for (const p of pending) p.resolve({ ok: false, message: t('plusActDisconnected') })
+  }
+
+  private failPendingUpdateActs(message: string): void {
+    if (!this.pendingUpdateActs.size) return
+    const pending = [...this.pendingUpdateActs.values()]
+    this.pendingUpdateActs.clear()
+    for (const p of pending) {
+      window.clearTimeout(p.timer)
+      p.resolve({ ok: false, message })
+    }
   }
 
   private finish(p: PendingSnapshot): void {
@@ -1035,7 +1398,21 @@ export class RealPlusClient {
       mainTitle: this.mainTitle,
       closeoutLaunch: requests ? this.closeoutLaunch : () => false,
       ...(models ? { modelSettings: this.buildModelSource() } : {}),
+      ...(this.supported && this.displaySupported && this.displayLoaded
+        ? { display: { level: this.displayLevel, act: this.displayAct } }
+        : {}),
+      ...(this.supported && this.updateSupported ? { update: this.buildUpdateSource() } : {}),
+      ...(this.supported && this.previewSupported ? { previews: { items: this.previewItems } } : {}),
       readOnly: !writable
+    }
+  }
+
+  private buildUpdateSource(): PlusUpdateSource {
+    return {
+      version: this.updateVersion,
+      installMode: this.updateInstallMode,
+      state: this.updateState,
+      act: this.updateAct
     }
   }
 

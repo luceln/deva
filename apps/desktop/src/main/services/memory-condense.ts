@@ -199,15 +199,24 @@ async function runCondense(
       }
     }
     const backup = backupMemories(scope, verdict.entries)
-    replaceMemories(scope, parsed.entries)
+    /*
+     * 读信号不在 `contentOf` 的比较范围里（`touchMemoryUse` 不刷 `updatedAt`），所以等待模型期间发生的读不会
+     * 触发漂移拒绝；写回前按 id 把当前最新的 `lastUsedAt` / `usedCount` 补到结果上，避免回卷成快照值。
+     */
+    const curById = new Map(verdict.entries.map((e) => [e.id, e]))
+    const entries = parsed.entries.map((e) => {
+      const cur = curById.get(e.id)
+      return cur ? { ...e, lastUsedAt: cur.lastUsedAt, usedCount: cur.usedCount } : e
+    })
+    replaceMemories(scope, entries)
     const usedBefore = memoryUsage(before)
-    const usedAfter = memoryUsage(parsed.entries)
+    const usedAfter = memoryUsage(entries)
     return {
       ok: true,
       before: { count: before.length, used: usedBefore },
-      after: { count: parsed.entries.length, used: usedAfter },
+      after: { count: entries.length, used: usedAfter },
       freed: usedBefore - usedAfter,
-      changed: countChanged(before, parsed.entries, []),
+      changed: countChanged(before, entries, []),
       freedSpace: usedAfter < usedBefore,
       backup,
       skipped: []

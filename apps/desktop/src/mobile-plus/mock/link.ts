@@ -1,6 +1,9 @@
 import type { LinkEvents, LinkPhase } from '../../mobile/link'
+import { gzipSync, strToU8 } from 'fflate'
 import { t } from '../strings'
 import { WEB_PROTOCOL_VERSION, type WebClientFrame, type WebMessage, type WebModel, type WebPersona, type WebServerFrame, type WebSession } from '../../shared/remote-web'
+import { PROMPT_SAMPLES } from './data'
+import { previewHtmlFor } from './previews'
 
 /**
  * mock 传输层：实现与真实 `Link` 同一组公开方法，不建 WebSocket、不做加密握手。
@@ -27,6 +30,7 @@ export interface MockLinkHost {
 
 export class MockLink {
   private closed = true
+  private connected = false
   private timers = new Set<number>()
   private replies = new Map<string, number>()
   private seq = 0
@@ -41,18 +45,25 @@ export class MockLink {
     return this.host.deskId
   }
 
+  /** 与真实 `Link.ready` 对齐（#138 阶段 3 的 PreviewFrame 只在 ready 后拉原型）。 */
+  get ready(): boolean {
+    return !this.closed && this.connected
+  }
+
   start(): void {
     this.closed = false
+    this.connected = false
     this.ev.onPhase({ kind: 'connecting', step: 0 })
     this.later(() => {
       if (this.closed) return
+      this.connected = true
       const ok: WebServerFrame = {
         t: 'ok',
         v: WEB_PROTOCOL_VERSION,
         desk: { id: this.host.deskId, computer: this.host.computer },
         device: { id: 'mock-device', name: this.deviceName },
         sessions: this.host.sessions(),
-        prompts: [],
+        prompts: PROMPT_SAMPLES,
         vapid: null
       }
       this.ev.onFrame(ok)
@@ -61,8 +72,24 @@ export class MockLink {
     }, 30)
   }
 
+  /**
+   * #140 mock 的「重启并安装」：断开一下再 ready，让设置页的 RestartingRow 走真实的
+   * 「观察断开 → 重连带回 plus_update → 清待重启」路径（mock 的 plus 是注入的，不会自己 reset）。
+   */
+  simulateReconnect(delay = 900): void {
+    if (this.closed) return
+    this.connected = false
+    this.ev.onPhase({ kind: 'connecting', step: 0 })
+    this.later(() => {
+      if (this.closed) return
+      this.connected = true
+      this.ev.onPhase({ kind: 'ready' })
+    }, delay)
+  }
+
   stop(): void {
     this.closed = true
+    this.connected = false
     for (const id of this.timers) window.clearTimeout(id)
     this.timers.clear()
     for (const id of this.replies.values()) window.clearTimeout(id)
@@ -203,9 +230,16 @@ export class MockLink {
         this.host.setModel(f.sid, f.ref)
         this.emitSession(f.sid)
         return { ok: true, message: '' }
+      /* 判据用：把 action 帧（如 plan 的 {k:'plan',key,d}）记到页面上，供 Playwright 读取，
+         证明「批准并执行」走的是现有 plan 动作而不是只改了本地状态。mock 专属，生产构建不含。 */
+      case 'action':
+        ;(globalThis as unknown as { __mockActions?: unknown[] }).__mockActions = [
+          ...(((globalThis as unknown as { __mockActions?: unknown[] }).__mockActions) ?? []),
+          f
+        ]
+        return { ok: true, message: '' }
       case 'rename':
       case 'push':
-      case 'action':
       case 'task':
       default:
         return { ok: true, message: '' }
@@ -224,8 +258,17 @@ export class MockLink {
     return null
   }
 
-  async file(): Promise<{ ok: boolean; message?: string }> {
-    return { ok: false, message: 'mock 预览没有文件内容' }
+  async file(
+    sid: string,
+    tool: string,
+    index: number,
+    onProgress?: (p: number) => void
+  ): Promise<{ ok: boolean; message?: string; name?: string; mime?: string; blob?: Blob }> {
+    // 原型预览（#148）：按打开定位给一份 gzip 过的 mock HTML，走真实 `PreviewFrame` 的 gz 解压 + srcdoc 链路。
+    const html = previewHtmlFor(sid, tool, index)
+    if (html === undefined) return { ok: false, message: 'mock 预览没有文件内容' }
+    onProgress?.(1)
+    return { ok: true, name: `${sid}-${index}.html.gz`, mime: 'application/gzip', blob: new Blob([gzipSync(strToU8(html))], { type: 'application/gzip' }) }
   }
 
   async upload(_blob: Blob, _name: string, onProgress: (p: number) => void): Promise<{ uid?: string; message?: string }> {

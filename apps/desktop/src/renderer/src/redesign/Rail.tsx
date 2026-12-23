@@ -14,6 +14,7 @@ import {
   FolderMinus,
   Globe,
   Check,
+  History,
   Kanban,
   ListChecks,
   ListFilter,
@@ -23,6 +24,7 @@ import {
   Search,
   Smartphone,
   Trash2,
+  TriangleAlert,
   Users,
   X
 } from 'lucide-react'
@@ -35,11 +37,15 @@ import {
   type SessionLiveState,
   type SessionMeta
 } from '../store/chat'
+import type { BrokenRef } from '../store/modelSwap'
+import { brokenInfoOf } from './ModelPanel'
 import { useI18n } from '../i18n/i18n'
 import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { ProfilePanel } from './ProfilePanel'
 import { ItemsOverviewPane } from './ItemsOverviewPane'
 import { useItemsOverview } from './use-items-overview'
+import { ReleaseSummaryPane } from './ReleaseSummaryPane'
+import { useReleaseSummary } from './use-release-summary'
 import {
   basename,
   DragBar,
@@ -247,6 +253,7 @@ export function Rail({
   personas,
   currentSessionId,
   sessionStates,
+  brokenModels,
   viewPersonaId,
   onOpenThread,
   onOpenProfile,
@@ -273,6 +280,11 @@ export function Rail({
   personas: Persona[]
   currentSessionId: string
   sessionStates: Record<string, SessionLiveState>
+  /**
+   * 各主对话的模型失效清单（store 的 brokenModels，主进程 scan 的结论）。行上标红用——对每一行调用
+   * `brokenInfoOf(s.id, s.id, s.model, brokenModels)`，与输入框胶囊同一份判定，口径天然一致。
+   */
+  brokenModels: Record<string, BrokenRef[]>
   viewPersonaId: string | null
   onOpenThread: (id: string) => void
   onOpenProfile: (id: string) => void
@@ -318,6 +330,8 @@ export function Rail({
   const [archiveView, setArchiveView] = useState(false)
   // 最近事项：左栏顶部一行入口，点开整列替换成总览（与 archiveView 同一套结构，不新增列、不改列宽）。
   const [overviewView, setOverviewView] = useState(false)
+  // 变更记录（#113）：与「最近事项」同一行右侧入口，点开同样整列替换（互斥：进一个就退出另一个）。
+  const [releaseView, setReleaseView] = useState(false)
   // 右键归档的次数：每归档一次加一，NewChatMenu 据此在 + 右上角短暂亮一枚归档角标，提示去这里找回。
   const [archiveHint, setArchiveHint] = useState(0)
   // 各对话在内置浏览器里开着几个网页（对话行上打地球徽标）；整栏订阅一次，不让每行各自监听
@@ -344,6 +358,8 @@ export function Rail({
     [sessionStates]
   )
   const overview = useItemsOverview(overviewView, anyStreaming)
+  /* 变更汇总（#113）：打开面板时取一次（`root` 由主进程按当前项目兜底，渲染层暂不传）。 */
+  const release = useReleaseSummary(releaseView, undefined)
   /* 顶行与入口行的计数直接取主进程下发的 `badge`（等你处理 + 进行中，不含刚完成）：
      口径在主进程算一份，界面不再自己按组数，免得两处给出两个数。 */
   const overviewCount = overview.data?.badge ?? 0
@@ -368,6 +384,7 @@ export function Rail({
   useEffect(() => {
     setFilterOpen(false)
     setOverviewView(false)
+    setReleaseView(false)
   }, [tab])
   const asideRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -381,6 +398,7 @@ export function Rail({
     clearFilters()
     setArchiveView(false)
     setOverviewView(false)
+    setReleaseView(false)
     const el = document.activeElement
     if (el instanceof HTMLElement && asideRef.current?.contains(el)) el.blur()
   }, [collapsed, peek])
@@ -511,7 +529,7 @@ export function Rail({
   const batch = useThreadBatch(select, listed, sessionStates)
   // 换到角色 tab、进出已归档对话、浮出的列表收回：都退出多选（选的是另一份列表了）。
   const exitSelect = select.exit
-  useEffect(() => exitSelect(), [tab, archiveView, overviewView, exitSelect])
+  useEffect(() => exitSelect(), [tab, archiveView, overviewView, releaseView, exitSelect])
   useEffect(() => {
     if (collapsed && !peek) exitSelect()
   }, [collapsed, peek, exitSelect])
@@ -586,6 +604,8 @@ export function Rail({
       memberFaces={members.map((x) => x.persona)}
       state={sessionStates[s.id]}
       membersWorking={members.map((x) => x.working)}
+      // 本对话自己的模型已失效 / 被禁用（口径同输入框胶囊：brokenInfoOf 对本会话的判定）。
+      broken={brokenKindOf(s, brokenModels)}
       browserPages={browserPages[s.id] ?? 0}
       tasks={tasksBySession[s.id] ?? []}
       active={s.id === currentSessionId}
@@ -641,6 +661,19 @@ export function Rail({
             <span className="cf-rail__title">{t('cf.items.title')}</span>
             {/* 取不到数据时不显示「0」：0 会被读成「一件在推的都没有」，与「读不到」是两件事。 */}
             {overview.data && <span className="cf-rail__count">{overviewCount}</span>}
+          </>
+        ) : tab === 'chats' && releaseView ? (
+          // 变更记录：顶行换成「← 上次发版以来」，返回即回到会话列表。入口不显示计数。
+          <>
+            <button
+              className="cf-rail__back"
+              title={t('cf.backToChats')}
+              aria-label={t('cf.backToChats')}
+              onClick={() => setReleaseView(false)}
+            >
+              <ArrowLeft size={16} />
+            </button>
+            <span className="cf-rail__title">{t('cf.release.title')}</span>
           </>
         ) : tab === 'chats' && archiveView ? (
           // 已归档对话：顶行换成「← 已归档对话 N」，返回即回到对话列表（搜索词与筛选原样保留）。
@@ -784,13 +817,26 @@ export function Rail({
         )}
       </div>
 
-      {/* 入口行常驻在列表外：放进列表会随滚动走掉，而它带着「有多少件在推」的计数。 */}
-      {tab === 'chats' && !archiveView && !overviewView && (
-        <button className="cf-items__entry" onClick={() => setOverviewView(true)}>
-          <ListChecks size={15} aria-hidden />
-          <span className="cf-items__entryt">{t('cf.items.title')}</span>
-          {overviewCount > 0 && <span className="cf-badge is-accent">{overviewCount}</span>}
-        </button>
+      {/* 入口行常驻在列表外：放进列表会随滚动走掉，而它带着「有多少件在推」的计数。
+          两个入口同一行左右排：左「最近事项」（带计数），右「变更记录」（#113，不显示计数）。 */}
+      {tab === 'chats' && !archiveView && !overviewView && !releaseView && (
+        <div className="cf-items__entries">
+          <button className="cf-items__entry" onClick={() => setOverviewView(true)}>
+            <ListChecks size={15} aria-hidden />
+            <span className="cf-items__entryt">{t('cf.items.title')}</span>
+            {overviewCount > 0 && <span className="cf-badge is-accent">{overviewCount}</span>}
+          </button>
+          <button
+            className="cf-items__entry"
+            onClick={() => {
+              setOverviewView(false)
+              setReleaseView(true)
+            }}
+          >
+            <History size={15} aria-hidden />
+            <span className="cf-items__entryt">{t('cf.release.entry')}</span>
+          </button>
+        </div>
       )}
 
       {/* 角色 tab：角色为空只会是还没加载完（默认角色 Deva 删不掉），先留空，不落到「未找到匹配项」。 */}
@@ -804,6 +850,13 @@ export function Rail({
               setOverviewView(false)
               onOpenThread(id)
             }}
+            onOpenBoardCard={onOpenBoardCard}
+          />
+        ) : tab === 'chats' && releaseView ? (
+          <ReleaseSummaryPane
+            data={release.data}
+            failed={release.failed}
+            onRetry={release.reload}
             onOpenBoardCard={onOpenBoardCard}
           />
         ) : tab === 'chats' && archiveView ? (
@@ -1173,6 +1226,13 @@ export function GroupFace({
   )
 }
 
+/** 本对话自己的模型是否已失效：真坏（被删 / 被禁用 / 引用非法）→ 'broken'，只是密钥的事 → 'nokey'，好着 → null。 */
+function brokenKindOf(s: SessionMeta, brokenModels: Record<string, BrokenRef[]>): 'broken' | 'nokey' | null {
+  const bi = brokenInfoOf(s.id, s.id, s.model, brokenModels)
+  if (!bi.broken) return null
+  return bi.onlyNoKey ? 'nokey' : 'broken'
+}
+
 function ThreadRow({
   session,
   owner,
@@ -1181,6 +1241,7 @@ function ThreadRow({
   membersWorking,
   browserPages,
   tasks,
+  broken,
   active,
   picked,
   onClick,
@@ -1199,6 +1260,8 @@ function ThreadRow({
   browserPages: number
   /** 绑定在这个对话上的定时任务（>0 时打闹钟徽标，悬停列出任务名）。 */
   tasks: TaskRecord[]
+  /** 本对话自己的模型已失效（'broken' 危险色 / 'nokey' 警示色，口径同输入框胶囊）；null 不标。 */
+  broken: 'broken' | 'nokey' | null
   active: boolean
   onClick: () => void
   onContext: (e: React.MouseEvent) => void
@@ -1274,8 +1337,18 @@ function ThreadRow({
           ) : (
             <div className="cf-thread__owner">{owner?.name ?? ''}</div>
           )}
-          {(isTask || tasks.length > 0 || browserPages > 0) && (
+          {(broken || isTask || tasks.length > 0 || browserPages > 0) && (
             <span className="cf-thread__badges">
+              {/* 本对话自己的模型已失效 / 被禁用：危险色是「真坏（得换模型）」，警示色是「只是密钥的事」，
+                  与输入框胶囊的 BrokenChip 同口径（brokenInfoOf 的 onlyNoKey）。 */}
+              {broken && (
+                <span
+                  className={`cf-thread__badge cf-thread__badge--broken${broken === 'nokey' ? ' is-nokey' : ''}`}
+                  title={broken === 'nokey' ? t('cf.modelSwap.noKey') : t('cf.modelSwap.broken')}
+                >
+                  <TriangleAlert size={13} />
+                </span>
+              )}
               {(isTask || tasks.length > 0) && (
                 <span
                   className="cf-thread__badge"

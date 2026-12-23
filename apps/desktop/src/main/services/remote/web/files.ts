@@ -1,6 +1,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, promises as fs, rmSync, statSync, writeSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { b64uDecode, b64uEncode } from '../../../../shared/remote-crypto'
+import type { InsertAttachment } from '../../../../shared/chat-protocol'
 import {
   FILE_CHUNK_BYTES,
   MAX_DOWNLOAD_BYTES,
@@ -12,6 +13,7 @@ import { stageUploadedFile } from '../../attachments'
 import { attachmentImage } from '../../attachment-image'
 import { getDevaHome } from '../../config'
 import { deliveredPath } from '../../deliverables'
+import { previewBySourceSync, previewDir, PREVIEW_GZIP_MAX_BYTES } from '../../previews'
 import { officeText } from '../../office-text'
 
 /**
@@ -148,18 +150,29 @@ export function uploadCancel(device: string, uidRaw: unknown): void {
   if (u && u.device === device) dropUpload(uid, true)
 }
 
-/** 发消息时：上传 id → 文件路径（只认这台设备自己传完的）。有任何一个对不上返回 null。 */
-export function takeUploads(device: string, ids: unknown): string[] | null {
+/** 图片扩展名：上传件按它分出插入附件的 kind（其余算 file；正文读取交给 buildAttachmentPart 按扩展名判）。 */
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.heif', '.bmp'])
+
+/**
+ * 发消息时：上传 id → 附件（只认这台设备自己传完的）。有任何一个对不上返回 null。
+ * 返回带 name / kind：普通发送只用 path，回合中插入要拼成 `InsertAttachment[]`（与桌面 insertMessage 同形）。
+ */
+export function takeUploads(device: string, ids: unknown): InsertAttachment[] | null {
   if (ids === undefined) return []
   if (!Array.isArray(ids) || ids.length > MAX_PENDING_UPLOADS) return null
-  const paths: string[] = []
+  const out: InsertAttachment[] = []
   for (const id of ids) {
     const u = typeof id === 'string' ? uploads.get(id) : undefined
     if (!u || u.device !== device || !u.done) return null
-    paths.push(u.path)
+    out.push({
+      path: u.path,
+      name: u.name,
+      kind: IMAGE_EXT.has(extname(u.name).toLowerCase()) ? 'image' : 'file',
+      ...(u.size ? { size: u.size } : {})
+    })
   }
   for (const id of ids) uploads.delete(id as string)
-  return paths
+  return out
 }
 
 // ───────── 下载 / 预览 ─────────
@@ -222,6 +235,32 @@ export async function sendDelivered(f: { rid: unknown; sid: unknown; tool: unkno
   }
   const name = basename(path)
   const ext = extname(path).toLowerCase()
+  // 原型交付物登记过单文件 gzip（#138 阶段 3）：直接下发 gz，手机端拿到的是一份单文件。
+  // 没登记 / 没生成 gz（非单文件或超 30MB）→ 走原来的按扩展名逻辑。
+  const preview = previewBySourceSync(f.sid, path)
+  if (preview?.gzip) {
+    const dir = previewDir(preview.sessionId, preview.id)
+    const gzPath = dir ? join(dir, 'preview.html.gz') : null
+    if (gzPath) {
+      try {
+        const gzStat = await fs.stat(gzPath)
+        // #147：单文件 gz 上限 30MB（注册时已卡，这里再兜一次，避免旧登记 / 被改大的文件把手机撑爆）。
+        if (gzStat.size > PREVIEW_GZIP_MAX_BYTES) return fail('原型单文件超过 30MB，请在电脑上查看。')
+        const buf = await fs.readFile(gzPath)
+        return await sendBytes(
+          rid,
+          buf,
+          { name: `${preview.kind}-preview.html.gz`, size: buf.length, mime: 'application/gzip', kind: 'binary' },
+          send
+        )
+      } catch {
+        /* gz 读不出（被删 / 权限）：回落原文件 */
+      }
+    }
+  } else if (preview?.gzipNote) {
+    // 登记时就知道压不了（超 30MB / 含外部资源）：直接把原因给手机端，不让它去拉一个注定失败的普通文件。
+    return fail(preview.gzipNote)
+  }
   try {
     if (MARKDOWN.has(ext) || TEXT.has(ext)) {
       const buf = await readHead(path, MAX_TEXT_CHARS * 3)

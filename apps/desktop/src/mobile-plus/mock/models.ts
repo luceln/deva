@@ -53,6 +53,28 @@ export const MODEL_SETTINGS: PlusModelSettingsData = {
       enabled: true,
       hasKey: false,
       models: [{ id: 'qwen2.5:14b', name: 'qwen2.5:14b', enabled: true }]
+    },
+    // #142 超长边界样例：服务商名 / 接口地址 / 文档地址 / 模型名与 id 均为超长或无空格长串，
+    // 验证模型设置列表、服务商详情在窄屏下的省略与折行。
+    {
+      id: 'prov_extreme',
+      name: '超长服务商名称样例用于验证模型设置列表在窄屏下的省略与换行这是刻意写得很长的服务商名字超过六十字的边界阈值继续延长文字凑够长度',
+      kind: 'custom',
+      purpose: 'llm',
+      adapter: 'openai',
+      apiHost: 'https://very-long-api-host-name-without-any-spaces.example.com/v1/chat/completions/endpoint/that/is/long',
+      accent: '#8a8a94',
+      docUrl: 'https://example.com/docs/very/long/path/without/spaces/abcdef0123456789',
+      enabled: false,
+      hasKey: false,
+      models: [
+        {
+          id: 'extreme-model-id-with-a-very-long-name-0123456789',
+          name: '超长模型名称样例用于验证模型列表在窄屏下的省略与换行这是刻意写得很长的模型名字超过六十字的边界阈值继续延长文字凑够了长度',
+          enabled: false
+        },
+        { id: 'normal-extreme-model', name: '普通模型', enabled: false }
+      ]
     }
   ],
   activeModelId: 'prov_openai:gpt-4o',

@@ -15,7 +15,25 @@
 import type { MessageTree } from './messages'
 
 export const forkZhCN = {
+  /* #139 内置浏览器的设备预设入口（按钮上的悬停提示；档名本身来自 shared/device-presets.ts，两端共用）。 */
+  browser: {
+    devicePreset: '设备预设'
+  },
   settings: {
+    /* #144 联网调研（knowledge.network）设置分区。
+       阈值/缺省：开 / 每轮 3 / 每小时 30 / 24 小时，与主进程一致。 */
+    knowledgeNetwork: {
+      title: '联网调研',
+      desc: '模型在本地资料不够时，是否允许它提议联网补充。提议会先弹一张确认卡，同意后才会联网。',
+      enabled: '允许联网调研',
+      enabledHint: '关掉后不弹联网确认卡，只在本地资料范围内作答。',
+      perTurnTasks: '每轮最多联网任务数',
+      perTurnTasksHint: '一轮里最多同时调研几个问题（1 到 5）。',
+      hourlyCap: '每小时上限',
+      hourlyCapHint: '每小时最多发起几次联网调研，超过后本轮不再提议。',
+      cacheTtl: '缓存有效期（小时）',
+      cacheTtlHint: '同一问题的调研结果保存多久，期间不再重复联网。'
+    },
     import: {
       title: '导入',
       desc: '把原版 Deva 里的对话、服务商、角色、记忆与技能搬到这里。只补本地没有的，已有的一律不动，重复执行也安全。',
@@ -180,6 +198,11 @@ export const forkZhCN = {
     }
   },
   cf: {
+    /* #144 主对话等待区里，成员会话的需求卡胶囊与回执。 */
+    member: {
+      waitReq: '{name}有一张需求卡等你确认',
+      doneReq: '已处理{name}的需求卡'
+    },
     /* ── 模型总览（A · 紧凑表格）＋「AI 自主切换成员模型」授权开关 ────────────────
        一个入口看全「主对话 + 每位成员现在用什么模型」，并在这里按对象逐个换。
        与输入框贴片的分工：贴片 = 换**当前这一个**对话的模型（即时生效）；总览 = 一次看全、按对象批量。
@@ -309,7 +332,7 @@ export const forkZhCN = {
       levelStrict: '严格',
       descOff: '全部关闭：写文件、改界面、出方案、推列、提交都不检查。',
       descStandard:
-        '写文件前须有通过校验的上下文简报；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交前要你确认。',
+        '写文件前须有通过校验的上下文简报；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交门按「审批方式」档位判，不由这一档管。',
       descStrict: '在「标准」之上更严：方案每段正文至少 20 字；挂提交前本会话至少跑过 1 轮 Review 评审。',
       current: '当前',
       choose: '选用这一档',
@@ -320,12 +343,12 @@ export const forkZhCN = {
       approvalManual: '人工确认',
       approvalDescManual: '每道门都等你手动确认，等价于现状，最频繁。',
       approvalAssisted: '信任分驱动（默认）',
-      approvalDescAssisted: '例行小改按信任分默认放行、不弹卡；只有大改、弱模型或近期返工才要调研或找你。',
+      approvalDescAssisted: '例行小改按信任分默认放行、不弹卡；只有大改、弱模型或近期返工才要调研或找你。提交门见下方说明。',
       approvalAuto: '更松',
-      approvalDescAuto: '阈值调高，几乎全部放行，只在硬性安全红线处拦下。',
+      approvalDescAuto: '阈值调高，几乎全部放行，只在硬性安全红线处拦下。提交门见下方说明。',
       approvalOff: '不拦',
-      approvalDescOff: '不弹质量/调研门的确认卡；但这不是把质量护栏关掉，提交门与方案校验仍按上面「质量护栏」档位判定。',
-      approvalNote: '审批方式只影响质量/调研门：approval=off 不等于 level=off，提交门与方案校验仍按质量护栏档位。'
+      approvalDescOff: '不弹质量/调研门的确认卡，提交门也不拦；但这不是把质量护栏关掉，方案四段校验与验收标准检查仍按上面「质量护栏」档位判定。',
+      approvalNote: '审批方式同时管质量/调研门与提交门：人工确认每次提交都问；信任分驱动同一仓库放行一次（主目录与各工作区共用，重启仍有效，成员沿用主对话的放行）；更松时本地提交自动放行，git push 单独确认一次（同会话内记住，新会话再问，不沿用 git commit 的放行）；不拦则提交门不拦。approval=off 不等于 level=off，方案四段校验与验收标准检查仍按质量护栏档位。'
     },
     wt: {
       paneTitle: '工作区',
@@ -592,6 +615,41 @@ export const forkZhCN = {
       modelFollowDefault: '跟随当前模型（{name}）',
       modelWriteFailed: '模型设置未能保存，请稍后重试',
       modelBrokenHint: '所选模型当前不可用，最近事项将使用当前模型；请重新选择'
+    },
+    /* 变更记录（#113，`redesign/ReleaseSummaryPane.tsx`）：上次发版以来做了哪些功能、哪些是半成品、
+       新建了哪些卡、有哪些未提交改动。二开新增，上游无此面。 */
+    release: {
+      entry: '变更记录',
+      title: '上次发版以来',
+      tabItems: '事项',
+      tabCards: '卡片',
+      baseNone: '没有可比基线',
+      baseTag: '自 {name}',
+      ahead: '领先 {n} 个提交，当前 {branch}',
+      /* 事项视图的四段。`cardSource='none'`（没接看板）时只出「功能线 / 未提交」两段。 */
+      secLines: '功能线',
+      secHalf: '半成品',
+      secNew: '新建卡',
+      secUncommitted: '未提交',
+      emptyLines: '上次发版以来没有新的提交。',
+      emptyHalf: '没有半成品。',
+      emptyNew: '没有新建卡。',
+      emptyUncommitted: '没有未提交的改动。',
+      emptyGroup: '暂无',
+      /* 未提交统计：N 个文件、增删行数。 */
+      uncommittedStat: '{files} 个文件，+{add} / -{del} 行',
+      commitsCount: '{n} 个提交',
+      draft: '草稿',
+      closedAt: '结项 {date}',
+      newAt: '新建于 {date}',
+      /* 卡已被删：卡号还留着，但打不开、不崩。 */
+      cardMissing: '#{seq} 已不存在',
+      /* 卡片视图三段的分组名（与看板侧栏一致）。 */
+      kindReq: '需求',
+      kindBug: 'Bug',
+      kindCategory: '归类',
+      loadFailed: '读不到变更汇总',
+      retry: '重试'
     },
     /*
      * 看板（redesign/BoardPane.tsx）。二开新增，上游无此面。
@@ -1745,6 +1803,8 @@ export const forkZhCN = {
       knowledgeGet: '读取知识条目',
       knowledgeWrite: '提议写入知识库',
       knowledgeBrief: '生成知识简报',
+      /* #113 变更汇总：只读聚合「上次发版以来」。 */
+      releaseSummary: '查看变更汇总',
     },
     /* 看板工具的**步骤动词**（时间轴「已处理 N 步」里的动词）。键 = 工具 key，
        与 `chat.tool` 同套；三态对应 ToolText 的 doing / base(失败) / done。
@@ -1787,7 +1847,8 @@ export const forkZhCN = {
         knowledgeSearch: '搜索知识库',
         knowledgeGet: '读取知识条目',
         knowledgeWrite: '提议写入知识库',
-        knowledgeBrief: '生成知识简报'
+        knowledgeBrief: '生成知识简报',
+        releaseSummary: '查看变更汇总'
       },
       /* jscpd:ignore-end */
       done: {
@@ -1827,7 +1888,8 @@ export const forkZhCN = {
         knowledgeSearch: '已搜索知识库',
         knowledgeGet: '已读取知识条目',
         knowledgeWrite: '已提议写入知识库',
-        knowledgeBrief: '已生成知识简报'
+        knowledgeBrief: '已生成知识简报',
+        releaseSummary: '已查看变更汇总'
       },
       doing: {
         boardProjects: '正在查看看板项目',
@@ -1866,8 +1928,17 @@ export const forkZhCN = {
         knowledgeSearch: '正在搜索知识库',
         knowledgeGet: '正在读取知识条目',
         knowledgeWrite: '正在提议写入知识库',
-        knowledgeBrief: '正在生成知识简报'
+        knowledgeBrief: '正在生成知识简报',
+        releaseSummary: '正在查看变更汇总'
       }
+    },
+    /* #138/#139 交付卡：原型条目（不是文件）——整行进 Deva 内置浏览器，旁边外链图标交给系统浏览器。 */
+    deliver: {
+      viewPreview: '查看原型',
+      previewOpenFailed: '无法在内置浏览器中打开原型，请重试',
+      protoBadge: '原型',
+      protoKindMobile: '手机原型',
+      protoKindPc: 'PC 原型'
     }
   },
   phone: {
@@ -1976,12 +2047,39 @@ export const forkZhCN = {
       s11f1: '没有「添加到主屏幕」→ 必须 https 打开（http 不支持 PWA）。',
       doneTitle: '已经装好了？',
       doneText: '服务器配好过 → 只需重复第 3 步「部署」，nginx、证书、自动续期都是一次性动作，不必重做；地址或域名换了才需要重签证书。'
+    },
+    /* #137 消息档位：与移动端「显示档位」同一套四档与措辞（默认「精简」），排在「中转方式」下面。 */
+    level: {
+      title: '消息档位',
+      hint: '手机端显示哪些消息',
+      brief: '精简',
+      noTools: '不显示工具调用',
+      noThink: '不展示思考',
+      all: '全部消息',
+      saveFail: '没能保存消息档位，请重试'
     }
   },
 } satisfies MessageTree
 
 export const forkEn = {
+  /* #139 device-preset entry in the built-in browser (hover text; preset names come from shared/device-presets.ts, shared by both sides). */
+  browser: {
+    devicePreset: 'Device preset'
+  },
   settings: {
+    /* #144 web research (knowledge.network) settings section. Defaults: on / 3 / 30 / 24h (same as main). */
+    knowledgeNetwork: {
+      title: 'Web research',
+      desc: 'Whether the model may propose going online when local material is not enough. Each proposal asks for confirmation first.',
+      enabled: 'Allow web research',
+      enabledHint: 'When off, no confirmation card appears and answers stay within local material.',
+      perTurnTasks: 'Tasks per turn',
+      perTurnTasksHint: 'How many questions may be researched at once in a turn (1 to 5).',
+      hourlyCap: 'Hourly cap',
+      hourlyCapHint: 'Maximum web research runs per hour; further proposals wait until the next window.',
+      cacheTtl: 'Cache lifetime (hours)',
+      cacheTtlHint: 'How long a result is kept before the same question may go online again.'
+    },
     import: {
       title: 'Import',
       desc: 'Bring conversations, providers, personas, memories and skills over from the original Deva. Only missing items are added — nothing existing is touched, so running it twice is safe.',
@@ -2135,6 +2233,10 @@ export const forkEn = {
     }
   },
   cf: {
+    member: {
+      waitReq: '{name} has a request card waiting for your confirmation',
+      doneReq: 'Handled {name}’s request card'
+    },
     modelRoster: {
       title: 'Models overview',
       mainRole: 'Main conversation',
@@ -2251,7 +2353,7 @@ export const forkEn = {
       levelStrict: 'Strict',
       descOff: 'Everything off: no checks when writing files, editing UI, planning, advancing cards, or committing.',
       descStandard:
-        'A validated context brief before writing files; baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; your approval before committing.',
+        'A validated context brief before writing files; baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; the commit gate follows the Approval setting, not this level.',
       descStrict:
         'Everything in Standard, plus: each plan section needs at least 20 characters, and at least one Review round in this session before linking a commit.',
       current: 'Current',
@@ -2262,12 +2364,12 @@ export const forkEn = {
       approvalManual: 'Manual',
       approvalDescManual: 'Every gate waits for your manual confirmation, same as before, most frequent.',
       approvalAssisted: 'Trust-driven (default)',
-      approvalDescAssisted: 'Routine small edits are allowed by trust score with no card; only large edits, weak models, or recent rework ask for research or your input.',
+      approvalDescAssisted: 'Routine small edits are allowed by trust score with no card; only large edits, weak models, or recent rework ask for research or your input. Commit gate: see the note below.',
       approvalAuto: 'Looser',
-      approvalDescAuto: 'Higher threshold: almost everything is allowed, only hard safety red lines are blocked.',
+      approvalDescAuto: 'Higher threshold: almost everything is allowed, only hard safety red lines are blocked. Commit gate: see the note below.',
       approvalOff: 'No gating',
-      approvalDescOff: 'No quality/research confirmation cards; this does not turn off the guardrails, the commit gate and plan checks still follow the level above.',
-      approvalNote: 'Approval only affects quality/research gates: approval=off is not level=off; the commit gate and plan checks still follow the guardrail level.'
+      approvalDescOff: 'No quality/research confirmation cards, and the commit gate does not block either; this does not turn off the guardrails, the four plan sections and acceptance criteria checks still follow the guardrail level above.',
+      approvalNote: 'Approval also governs the commit gate: Manual asks on every commit; Trust-driven allows once per repository (shared across the main folder and its worktrees, kept across restarts, members inherit the main conversation’s approval); Looser allows local commits automatically, while git push is confirmed once per session (remembered for the session, asked again in a new session, and never reuses the git commit approval); No gating turns the commit gate off. approval=off is not level=off: the four plan sections and acceptance criteria checks still follow the guardrail level.'
     },
     wt: {
       paneTitle: 'Worktrees',
@@ -2508,6 +2610,37 @@ export const forkEn = {
       modelFollowDefault: 'Follow current model ({name})',
       modelWriteFailed: "Couldn't save the model setting. Try again.",
       modelBrokenHint: 'The selected model is unavailable. Recent items will use the current model; choose another.'
+    },
+    /* Change log (#113, `redesign/ReleaseSummaryPane.tsx`): what shipped since the last release,
+       what's half-done, which cards were created, and any uncommitted changes. Fork-only. */
+    release: {
+      entry: 'Change log',
+      title: 'Since last release',
+      tabItems: 'Items',
+      tabCards: 'Cards',
+      baseNone: 'No baseline to compare',
+      baseTag: 'Since {name}',
+      ahead: '{n} commits ahead, on {branch}',
+      secLines: 'Feature lines',
+      secHalf: 'Half-done',
+      secNew: 'New cards',
+      secUncommitted: 'Uncommitted',
+      emptyLines: 'No new commits since the last release.',
+      emptyHalf: 'No half-done cards.',
+      emptyNew: 'No new cards.',
+      emptyUncommitted: 'No uncommitted changes.',
+      emptyGroup: 'None',
+      uncommittedStat: '{files} files, +{add} / -{del} lines',
+      commitsCount: '{n} commits',
+      draft: 'Draft',
+      closedAt: 'Closed {date}',
+      newAt: 'Created {date}',
+      cardMissing: '#{seq} no longer exists',
+      kindReq: 'Requests',
+      kindBug: 'Bugs',
+      kindCategory: 'Categories',
+      loadFailed: 'Could not load the release summary.',
+      retry: 'Retry'
     },
     /* Board (redesign/BoardPane.tsx). Fork-only: upstream has no such surface. */
     board: {
@@ -3363,6 +3496,7 @@ export const forkEn = {
       knowledgeGet: 'Read knowledge entry',
       knowledgeWrite: 'Propose knowledge entry',
       knowledgeBrief: 'Generate knowledge brief',
+      releaseSummary: 'View release summary',
     },
     /* 看板工具的步骤动词（英文）。与 zh 同步。 */
     flow: {
@@ -3403,7 +3537,8 @@ export const forkEn = {
         knowledgeSearch: 'Search knowledge',
         knowledgeGet: 'Read knowledge entry',
         knowledgeWrite: 'Propose knowledge entry',
-        knowledgeBrief: 'Generate knowledge brief'
+        knowledgeBrief: 'Generate knowledge brief',
+        releaseSummary: 'View release summary'
       },
       /* jscpd:ignore-end */
       done: {
@@ -3443,7 +3578,8 @@ export const forkEn = {
         knowledgeSearch: 'Searched knowledge',
         knowledgeGet: 'Read knowledge entry',
         knowledgeWrite: 'Proposed knowledge entry',
-        knowledgeBrief: 'Generated knowledge brief'
+        knowledgeBrief: 'Generated knowledge brief',
+        releaseSummary: 'Viewed release summary'
       },
       doing: {
         boardProjects: 'Viewing board projects',
@@ -3482,8 +3618,17 @@ export const forkEn = {
         knowledgeSearch: 'Searching knowledge',
         knowledgeGet: 'Reading knowledge entry',
         knowledgeWrite: 'Proposing knowledge entry',
-        knowledgeBrief: 'Generating knowledge brief'
+        knowledgeBrief: 'Generating knowledge brief',
+        releaseSummary: 'Viewing release summary'
       }
+    },
+    /* #138/#139 deliverables card: a prototype row (not a file) — the row opens Deva's built-in browser, the link icon opens the system browser. */
+    deliver: {
+      viewPreview: 'View prototype',
+      previewOpenFailed: 'Couldn’t open the prototype in Deva’s browser; try again',
+      protoBadge: 'Prototype',
+      protoKindMobile: 'Mobile prototype',
+      protoKindPc: 'PC prototype'
     }
   },
   phone: {
@@ -3585,6 +3730,16 @@ export const forkEn = {
       s11f1: 'No “Add to Home Screen” → it must be opened over https (http doesn’t support PWA).',
       doneTitle: 'Already installed?',
       doneText: 'If the server is already set up, just repeat step 3 (deploy). nginx, the certificate and auto-renewal are one-off steps; reissue only when the address or domain changes.'
+    },
+    /* #137 message display level: same four levels and wording as the mobile “Display level” setting (default Brief). */
+    level: {
+      title: 'Message display level',
+      hint: 'What messages show on your phone',
+      brief: 'Brief',
+      noTools: 'Hide tool calls',
+      noThink: 'Hide thinking',
+      all: 'All messages',
+      saveFail: 'Could not save the message display level; try again'
     }
   },
 } satisfies MessageTree

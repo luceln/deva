@@ -18,7 +18,13 @@ import type {
   MemberMeta
 } from '../../../preload'
 import type { MemberCardHandlers } from './member-card-handlers'
-import { type PendingCard, type SessionLiveState } from '../store/chat'
+import {
+  type PendingCard,
+  type PendingMemberReq,
+  type SessionLiveState,
+  ChatActionsOverride,
+  useChatActions
+} from '../store/chat'
 import { useI18n } from '../i18n/i18n'
 import { AUTO_SHAPE, isAvatarShape, serializeAvatarSpec } from '../components/humation'
 import { BlockView, formatDuration } from '../features/chat/blocks'
@@ -198,7 +204,12 @@ export type MemberWait = {
   name: string
   persona?: Persona
   isNew?: boolean
-} & ({ card: PendingCard; handoff?: undefined } | { card?: undefined; handoff: BrowserHandoffWait })
+} & (
+  | { card: PendingCard; handoff?: undefined; req?: undefined }
+  | { card?: undefined; handoff: BrowserHandoffWait; req?: undefined }
+  /* #144：成员会话里的需求卡（联网调研等），复用 `BlockView` 画卡、`resolveMemberReq` 处置。 */
+  | { req: PendingMemberReq; card?: undefined; handoff?: undefined }
+)
 
 /** 成员在内置浏览器里等你操作（同 BrowserUiState.handoff 的一项）。 */
 type BrowserHandoffWait = { tab: string; reason: string; message: string }
@@ -215,7 +226,8 @@ const MEMBER_RECEIPT_HOLD_MS = 1100
 const MEMBER_ROW_OUT_MS = 300
 
 /** 一件等你处理的事的稳定标识（React key、展开状态都用它）。 */
-const memberWaitId = (w: MemberWait): string => (w.handoff ? `ho:${w.sid}` : `${w.sid}:${w.card.key}`)
+const memberWaitId = (w: MemberWait): string =>
+  w.handoff ? `ho:${w.sid}` : w.req ? `${w.sid}:req:${w.req.block.id}` : `${w.sid}:${w.card.key}`
 
 /**
  * 正在离开的一行：你刚处理完的（text = 回执文案，先停留再收起），或在别处处理掉 / 撤销的（text 为空，直接收起）。
@@ -244,6 +256,7 @@ export function MemberAsks({
   onOpenMember: (memberSessionId: string) => void
 }): React.JSX.Element | null {
   const { t } = useI18n()
+  const actions = useChatActions()
   // 展开的那件：undefined = 自动（最早一件卡片），null = 用户收起了，字符串 = 用户点开的那件（不在了按自动处理）。
   const [open, setOpen] = useState<string | null | undefined>(undefined)
   const [leaving, setLeaving] = useState<MemberAskLeaving[]>([])
@@ -366,6 +379,58 @@ export function MemberAsks({
                 <span className="cf-mask__text">{fill(t(`cf.member.waitBrowser.${reason}`), { name })}</span>
                 <span className="cf-mask__go">{t('browser.goHandle')}</span>
               </button>
+            </Fold>
+          )
+        }
+
+        if (w.req) {
+          /* #144：成员会话的需求卡。复用 BlockView（内部按 kind 画 ReqResearchCard 等）；
+             处置经 ChatActionsOverride 把 `resolveReq` 重定向到成员会话 sid，成功后给回执并收起。 */
+          const req = w.req
+          const isOpen = !leave && openId === id
+          return (
+            <Fold key={id} className="cf-mask" open={!leave?.out} instant={instant}>
+              {receipt ?? (
+                <button
+                  type="button"
+                  className={`cf-mask__pill${isOpen ? ' is-open' : ''}`}
+                  aria-expanded={isOpen}
+                  title={isOpen ? t('cf.member.waitFold') : undefined}
+                  onClick={() => {
+                    if (!leave) setOpen(isOpen ? null : id)
+                  }}
+                >
+                  {face}
+                  <span className="cf-mask__text">{fill(t('cf.member.waitReq'), { name })}</span>
+                  <ChevronDown size={13} className="cf-mask__chev" />
+                </button>
+              )}
+              <Fold className="cf-mask__fold" open={isOpen} instant={instant}>
+                <div className="cf-mask__card">
+                  <ChatActionsOverride
+                    overrides={{
+                      resolveReq: async (toolId, decision, payload) => {
+                        const res = await actions.resolveMemberReq(sid, toolId, decision, payload)
+                        if (res.ok && !leave) done(w, index, 'cf.member.doneReq', true)
+                        return res
+                      }
+                    }}
+                  >
+                    <BlockView
+                      block={req.block}
+                      thinkingDone
+                      bare
+                      onAsk={() => undefined}
+                      extra={
+                        <button type="button" className="cf-mask__open" onClick={() => !leave && onOpenMember(sid)}>
+                          <MessageSquare size={12} />
+                          {t('cf.member.viewLog')}
+                        </button>
+                      }
+                    />
+                  </ChatActionsOverride>
+                </div>
+              </Fold>
             </Fold>
           )
         }

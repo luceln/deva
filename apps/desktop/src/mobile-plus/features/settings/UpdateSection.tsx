@@ -1,0 +1,207 @@
+import { useEffect, useState } from 'react'
+import { NativeDialog } from '../../../mobile/dialog'
+import { RELEASES_URL } from '../../../shared/update'
+import type { PlusUpdateSource } from '../../plus-types'
+import { t } from '../../strings'
+import { markRestartPending } from '../../update-restart'
+
+type Act = 'check' | 'download' | 'install'
+
+/**
+ * 设置页「电脑端更新」（#140）：所有状态以电脑端 `plus_update` 为权威，操作只在点按钮时发。
+ * 快照没到（version 为空）或电脑端没连上（ready=false）时按钮禁用；下载 / 安装是否可用取决于安装方式。
+ */
+export function UpdateSection({
+  update,
+  ready,
+  busy
+}: {
+  update: PlusUpdateSource
+  ready: boolean
+  busy: number
+}): React.JSX.Element {
+  const [pending, setPending] = useState<Act | null>(null)
+  const [actError, setActError] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const version = update.version
+  const hasSnapshot = version.length > 0
+  const blocked = !ready || !hasSnapshot || pending !== null
+  const state = update.state
+
+  // 电脑端推送了新状态（检查完成、开始下载、出错等）就清掉上一次操作失败提示，避免旧错误一直挂着。
+  useEffect(() => setActError(null), [state.phase])
+
+  const run = async (op: Exclude<Act, 'install'>): Promise<void> => {
+    if (blocked) return
+    setActError(null)
+    setPending(op)
+    const r = await update.act[op]()
+    setPending(null)
+    if (!r.ok) setActError(r.message || t('updFailed'))
+  }
+
+  const confirmInstall = async (): Promise<void> => {
+    setConfirming(false)
+    if (blocked) return
+    setActError(null)
+    setPending('install')
+    const r = await update.act.install()
+    setPending(null)
+    if (!r.ok) {
+      setActError(r.message || t('updFailed'))
+      return
+    }
+    // 电脑端已受理：先乐观进入重启等待态；记录的是「重启前的版本」，重连后版本变了才弹成功提示。
+    // 失败（ok:false）不回退到这一态。
+    markRestartPending(version)
+  }
+
+  let status = t('updIdle')
+  const notes: React.ReactNode[] = []
+  let action: React.ReactNode = null
+  const notesLink = (href: string, key: string): React.ReactNode => (
+    <span key={key}>
+      <a className="linkbtn" href={href} target="_blank" rel="noreferrer">
+        {t('updNotes')}
+      </a>
+    </span>
+  )
+
+  switch (state.phase) {
+    case 'idle':
+      action = (
+        <button type="button" className="btn" disabled={blocked} onClick={() => void run('check')}>
+          {t('updCheck')}
+        </button>
+      )
+      break
+    case 'checking':
+      status = t('updChecking')
+      action = (
+        <button type="button" className="btn" disabled>
+          {t('updChecking')}
+        </button>
+      )
+      break
+    case 'latest':
+      status = t('updLatest')
+      action = (
+        <button type="button" className="btn" disabled={blocked} onClick={() => void run('check')}>
+          {t('updCheck')}
+        </button>
+      )
+      break
+    case 'available': {
+      status = t('updAvailable', { version: `v${state.release.version}` })
+      notes.push(notesLink(state.release.pageUrl, 'notes'))
+      if (update.installMode === 'auto') {
+        action = (
+          <button type="button" className="btn" disabled={blocked} onClick={() => void run('download')}>
+            {t('updDownload')}
+          </button>
+        )
+      } else {
+        notes.push(
+          <span key="manual" className="upd-note">
+            {t('updManual')}
+          </span>
+        )
+      }
+      break
+    }
+    case 'downloading': {
+      const percent = Math.max(0, Math.min(100, Math.round(state.percent)))
+      status = t('updDownloading', { percent })
+      notes.push(
+        <span key="bar" className="bar upd-bar">
+          <i style={{ width: `${percent}%` }} />
+        </span>
+      )
+      break
+    }
+    case 'downloaded':
+      status = t('updDownloaded', { version: `v${state.release.version}` })
+      notes.push(
+        <span key="hint" className="upd-note">
+          {t('updInstallHint')}
+        </span>
+      )
+      action = (
+        <button type="button" className="btn btn--primary" disabled={blocked} onClick={() => setConfirming(true)}>
+          {t('updInstall')}
+        </button>
+      )
+      break
+    case 'error':
+      status = t('updFailed')
+      notes.push(
+        <span key="message" className="upd-note">
+          {state.message}
+        </span>
+      )
+      notes.push(notesLink(state.release?.pageUrl ?? RELEASES_URL, 'notes'))
+      action = (
+        <button
+          type="button"
+          className="btn"
+          disabled={blocked}
+          onClick={() => void run(state.stage === 'download' && state.release ? 'download' : 'check')}
+        >
+          {t('updRetry')}
+        </button>
+      )
+      break
+  }
+
+  return (
+    <>
+      <div className="cell">
+        <span className="cell__k">
+          <b>{t('updVersion')}</b>
+        </span>
+        <span className="cell__v">{hasSnapshot ? `v${version}` : '—'}</span>
+      </div>
+      <div className="cell">
+        <span className="cell__k">
+          <b>{t('updStatus')}</b>
+          <span>{status}</span>
+          {!ready && (
+            <span className="upd-note">
+              {t('updOffline')}
+            </span>
+          )}
+          {actError && <span className="upd-note">{actError}</span>}
+          {notes}
+        </span>
+        {action}
+      </div>
+      {confirming && (
+        <NativeDialog
+          title={t('updInstall')}
+          message={busy > 0 ? t('updInstallBusy', { n: busy }) : t('updInstallHint')}
+          confirmLabel={t('updInstall')}
+          danger={busy > 0}
+          onCancel={() => setConfirming(false)}
+          onConfirm={() => void confirmInstall()}
+        />
+      )}
+    </>
+  )
+}
+
+/** 「正在重启并安装…」等待行：跨导航 / 刷新保留，不依赖 plus 能力是否还在。 */
+export function RestartingRow({ slow }: { slow: boolean }): React.JSX.Element {
+  return (
+    <div className="cell">
+      <span className="cell__k">
+        <b>{t('updRestarting')}</b>
+        <span className="upd-note">{slow ? t('updRestartSlow') : t('updRestartingHint')}</span>
+      </span>
+      {!slow && (
+        <span className="cell__v">
+          <span className="spin" />
+        </span>
+      )}
+    </div>
+  )
+}

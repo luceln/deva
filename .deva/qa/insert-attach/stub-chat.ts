@@ -7,7 +7,7 @@
  * 外部通过 `window.__setChat(patch)` 改状态；`window.__calls` 记录 `insert` 的实际入参，
  * 断言据此判断「附件真的随插话交出去了」——不是只看界面上有没有 chip。
  */
-import { useEffect, useReducer } from 'react'
+import { useEffect, useReducer, type ReactNode } from 'react'
 
 interface ChatState {
   pendingInserts: string[]
@@ -104,4 +104,9 @@ export function useChatActions(): Record<string, (...args: unknown[]) => unknown
 /** Composer 只用到 DraftPreview 相关的草稿通知；桩保持空实现。 */
 export function useDraftPreview(): string | null {
   return null
+}
+
+/** MemberBar 复用的成员需求卡会包一层 ChatActionsOverride；桩里直接透传 children。 */
+export function ChatActionsOverride({ children }: { overrides?: unknown; children: ReactNode }): ReactNode {
+  return children
 }

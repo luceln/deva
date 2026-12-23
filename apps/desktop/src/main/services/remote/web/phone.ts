@@ -16,6 +16,7 @@ import { cancelPairTickets, consumeTicket, deviceKey, failTicket, issueTicket, l
 import { createSecureGate, type SecretResult } from './secure'
 import { relayPageUrl, startRelayClient, type RelayClient } from './relay'
 import { lanAddresses, startLanServer, type LanServer } from './server'
+import { hasAnyPreview, onPreviewsChanged } from '../../previews'
 
 /**
  * 把面板上填的中转地址规范化成**存进配置的那个值**；不合法返回 `null`。
@@ -182,6 +183,13 @@ class PhoneChannel extends PhoneAdapter {
   private relayGen = 0
   private lan: LanServer | null = null
   private closed = false
+  /**
+   * 有已登记的预览（#138 阶段 1）：预览地址 /preview/... 走内网 server，PC localUrl 与手机 lanUrl 都指向它，
+   * 所以哪怕只经中转配对、没有任何局域网设备，也得把内网 server 起来（只在这一条满足时才起，不常开）。
+   */
+  private previewWanted = false
+  /** 预览登记通知的退订句柄（stop 时退订，避免旧通道被换掉后还响应通知）。 */
+  private offPreviews: (() => void) | null = null
   /** 扫码（qr）/ 复制的链接（link）要求通道开到什么时候。 */
   private holds: Record<PhoneVia, { qr: number; link: number }> = { relay: { qr: 0, link: 0 }, lan: { qr: 0, link: 0 } }
   private holdTimer: ReturnType<typeof setTimeout> | null = null
@@ -202,6 +210,11 @@ class PhoneChannel extends PhoneAdapter {
     await super.start(host)
     this.hub = host
     this.closed = false
+    this.previewWanted = hasAnyPreview()
+    this.offPreviews = onPreviewsChanged(() => {
+      this.previewWanted = hasAnyPreview()
+      void this.sync()
+    })
     const id = this.id
     this.gate = createSecureGate({
       sink: this,
@@ -232,6 +245,8 @@ class PhoneChannel extends PhoneAdapter {
 
   async stop(): Promise<void> {
     this.closed = true
+    this.offPreviews?.()
+    this.offPreviews = null
     if (this.holdTimer) clearTimeout(this.holdTimer)
     this.holdTimer = null
     await this.queue
@@ -293,7 +308,12 @@ class PhoneChannel extends PhoneAdapter {
   private wanted(via: PhoneVia): boolean {
     const now = Date.now()
     const h = this.holds[via]
-    return h.qr > now || h.link > now || listDevices(this.id).some((d) => viaOf(d) === via)
+    return (
+      h.qr > now ||
+      h.link > now ||
+      (via === 'lan' && this.previewWanted) ||
+      listDevices(this.id).some((d) => viaOf(d) === via)
+    )
   }
 
   private async reconcile(): Promise<void> {

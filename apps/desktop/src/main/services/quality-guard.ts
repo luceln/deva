@@ -7,6 +7,8 @@
  * 且判据要直接调纯函数。状态放进程内 `Map<sessionId, GuardState>`（不落盘、不加边车字段），
  * 按**任务批次**（`taskId`）切状态：同一任务跨轮共享，只有 `taskId` 变了才清掉任务内字段，
  * 会话级的 `commitApproved` 不随任务清（见 `stateOf` 与 `startNewTask`）。
+ * 唯一落盘的例外是提交放行 `commitApproved`（#135）：assisted / auto 下确认后按**仓库**（仓库根，不是 worktree）
+ * 记进 `data/commit-approval.json`（见 `commit-approval-store.ts`），重启 / 新会话仍记得。
  *
  * 档位：`config.json` 顶层 `antiHandroll.level`，缺省 / 非法 / 读配置失败一律 `standard`
  * （关掉护栏是显式动作，不能因为读配置失败悄悄关掉，同 `knowledgeEnabled()` 的口径）。
@@ -20,8 +22,15 @@ import type { Message } from '../providers/types'
 import { getConfig, type ApprovalMode, type ModelTrustLevel } from './config'
 import { saveBrief } from './brief-store'
 import { briefIntensityOf, type BriefIntensity } from './brief-validate'
+import { isRepoCommitApproved, rememberRepoCommitApproval } from './commit-approval-store'
 
 export type GuardLevel = 'off' | 'standard' | 'strict'
+
+/**
+ * 会话级提交放行的两个桶（#135）：`commit` = `git commit` / `board_link_commit`（本地可撤可回滚），
+ * `push` = `git push`（对外不可逆）。分桶的原因：一份「确认 git commit」的答复不能把 `git push` 也放过去。
+ */
+type CommitBucket = 'commit' | 'push'
 
 /** 读档位：合法值原样，其余一律 `standard`。 */
 export function readGuardLevel(): GuardLevel {
@@ -117,8 +126,11 @@ interface GuardState {
   asked: boolean
   /** 本任务已经放过一次写（后续写不再重复问）。 */
   firstWriteDone: boolean
-  /** 会话级：用户已确认提交（不随任务清）。 */
-  commitApproved: boolean
+  /**
+   * 会话级：用户已确认过的提交类别（不随任务清；#135）。assisted / auto 下确认后置位，
+   * `commit` 桶的放行还会按仓库落盘（见 `commit-approval-store.ts`）。
+   */
+  commitApproved: Set<CommitBucket>
   /** 本任务用户确认过的「基线没有」新增项。 */
   newItemsConfirmed: string[]
   /** 最近一次写门算出的信任分（#130，仅供遥测/调试，不参与放行判定）。 */
@@ -183,6 +195,80 @@ export function guardReworkCount(sessionId: string): number {
     return 0
   }
 }
+
+// ── 成员继承主对话的调研放行（#133） ──────────────────────────────────────────
+
+/**
+ * 父会话 id 的来源注入点（#133）。成员会话的 `parentId` 在 `chat-store`，直接 import 会成环
+ * （`chat-store → quality-guard → chat-store`）。`tools.ts` 模块初始化时注入 `(sid) => getSession(sid)?.parentId`。
+ */
+let parentResolver: ((sessionId: string) => string | undefined) | null = null
+
+/** 注入父会话来源（`tools.ts` 注入 `getSession(sid)?.parentId`；判据可注入桩）。 */
+export function setGuardParentResolver(fn: (sessionId: string) => string | undefined): void {
+  parentResolver = fn
+}
+
+/** 成员继承令牌的默认有效期（30 分钟）：代表「本次派发批次」的时间窗，过期后成员重新各自过门。 */
+const GROUP_PASS_TTL_MS = 30 * 60 * 1000
+
+/**
+ * 已通过令牌：`groupRoot → { issuedAt, expiresAt, taskId }`。
+ * 主对话做完调研（简报通过）后给它的会话组挂一张，成员会话在写门 research 段可继承放行，
+ * 消掉「N 成员 N 张调研卡」。**不落盘**（进程内 Map，与 `states` 同口径；设计 §10 不加边车字段）。
+ */
+const groupPasses = new Map<string, { issuedAt: number; expiresAt: number; taskId: string }>()
+
+/**
+ * 沿 `parentId` 链找会话组根（没有父会话的那个）；找不到 / 成环时回落自身。
+ * 防成环：最多走 50 层，超过就按当前节点收口。
+ */
+function groupRootOf(sessionId: string): string {
+  let cur = sessionId
+  for (let i = 0; i < 50; i++) {
+    let parent: string | undefined
+    try {
+      parent = parentResolver ? parentResolver(cur) : undefined
+    } catch {
+      parent = undefined
+    }
+    const p = typeof parent === 'string' ? parent.trim() : ''
+    if (!p || p === cur) return cur
+    cur = p
+  }
+  return cur
+}
+
+/**
+ * 主对话（会话组根）调研通过后登记放行令牌（#133）。只给「根会话」记：成员自己做完调研不向上发牌，
+ * 避免「某成员通过 → 其它成员跟着放」。`ttlMs` 仅供判据注入短有效期用，生产走默认。
+ */
+export function noteGroupPassed(sessionId: string, ttlMs?: number): void {
+  if (groupRootOf(sessionId) !== sessionId) return
+  const now = Date.now()
+  const ttl = typeof ttlMs === 'number' && ttlMs > 0 ? ttlMs : GROUP_PASS_TTL_MS
+  groupPasses.set(sessionId, { issuedAt: now, expiresAt: now + ttl, taskId: resolveTaskId(sessionId) })
+}
+
+/** 清掉某会话组（或组内任一成员）的放行令牌（新任务 / 删会话时调）。 */
+export function clearGroupPass(sessionId: string): void {
+  const root = groupRootOf(sessionId)
+  groupPasses.delete(root)
+  groupPasses.delete(sessionId)
+}
+
+/**
+ * 成员会话能否继承主对话的调研放行（#133）：自身不是根、且所属组的令牌未过期。
+ * **只用于把 research 段（要调研）降为放行**——硬拒绝（ask / 硬红线）另判，不走这条（见调用点）。
+ */
+export function hasGroupPass(sessionId: string): boolean {
+  const root = groupRootOf(sessionId)
+  if (root === sessionId) return false
+  const t = groupPasses.get(root)
+  if (!t) return false
+  return t.expiresAt > Date.now()
+}
+
 
 /** 信任分判定的输入信号（#130 三信号 + 审批方式）。纯函数 `scoreTrust` 的入参。 */
 export interface TrustSignals {
@@ -321,7 +407,7 @@ function stateOf(sessionId: string, turnId: string, taskId?: string): GuardState
   const tid = resolveTaskId(sessionId, taskId)
   let st = states.get(sessionId)
   if (!st) {
-    st = { turnId, taskId: tid, ...freshTaskFields(), commitApproved: false }
+    st = { turnId, taskId: tid, ...freshTaskFields(), commitApproved: new Set<CommitBucket>() }
     states.set(sessionId, st)
     return st
   }
@@ -340,13 +426,15 @@ function stateOf(sessionId: string, turnId: string, taskId?: string): GuardState
  */
 export function startNewTask(sessionId: string): void {
   const st = states.get(sessionId)
-  if (!st) return
-  Object.assign(st, freshTaskFields())
+  if (st) Object.assign(st, freshTaskFields())
+  /* #133：开新任务（换卡/重认领）→ 清掉本会话组的放行令牌，成员不再继承上一批次的调研结论。 */
+  clearGroupPass(sessionId)
 }
 
 /** 删会话时清状态（与 `clearProvenance` 同一处调）。 */
 export function clearGuard(sessionId: string): void {
   states.delete(sessionId)
+  clearGroupPass(sessionId)
 }
 
 /** `knowledge_brief` 校验通过后登记。 */
@@ -354,6 +442,8 @@ export function noteBriefValidated(sessionId: string, turnId: string, brief: Res
   const st = stateOf(sessionId, turnId)
   st.briefValidated = true
   st.brief = brief
+  /* #133：主对话（会话组根）调研通过 → 给会话组挂放行令牌，成员写门 research 段可继承。 */
+  noteGroupPassed(sessionId)
 }
 
 /** 本轮通过校验的简报（没有则 undefined）。 */
@@ -370,11 +460,6 @@ export function noteAsked(sessionId: string, turnId: string): void {
 /** 本轮调过 `ask_user` 且用户已答。 */
 export function wasAsked(sessionId: string, turnId: string): boolean {
   return stateOf(sessionId, turnId).asked
-}
-
-/** 会话级提交放行是否已给。 */
-export function isCommitApproved(sessionId: string, turnId: string): boolean {
-  return stateOf(sessionId, turnId).commitApproved
 }
 
 // ── 遥测（#110 才实现落盘，这里只留接口与 kind） ─────────────────────────────
@@ -747,6 +832,7 @@ async function runAssistedWriteGate(
   })
   st.trustScore = trust.score
   st.decision = trust.decision
+  const isRoot = groupRootOf(sessionId) === sessionId
   const hardSignal = core || dep
   if (st.firstWriteDone && !hardSignal) return null
 
@@ -758,6 +844,17 @@ async function runAssistedWriteGate(
   if (st.exempt) {
     st.firstWriteDone = true
     ev('gate-pass', `${toolName}：豁免`)
+    return null
+  }
+
+  /*
+   * #133：成员会话继承主对话的调研结论——主对话（会话组根）已调研通过且令牌未过期时，成员写门的
+   * research 段直接放行，不再各自出调研卡（消掉「N 成员 N 张卡」）。
+   * **不绕过硬拒绝**：ask（含硬红线）不走这条，仍各判各的（见下一条分支）。
+   */
+  if (!isRoot && trust.decision !== 'ask' && hasGroupPass(sessionId)) {
+    st.firstWriteDone = true
+    ev('gate-pass', `${toolName}：成员继承主对话调研放行`)
     return null
   }
 
@@ -777,19 +874,53 @@ async function runAssistedWriteGate(
     ev('gate-pass', `${toolName}：信任分放行 ${trust.score}`)
     return null
   }
-  /* research：要求先出简报（不出卡）。 */
-  ev('gate-block', `${toolName} → ${rel || '（无 path）'} 需调研(${trust.intensity})`)
-  const intensityHint =
-    trust.intensity === 'light'
-      ? 'light：至少 rejected + acceptance'
-      : trust.intensity === 'full'
-        ? 'full：全套（含改界面 compare）'
-        : 'none：只需 query'
-  return deny(
-    `这次改动按信任分需要先做调研（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
-      `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再写文件。`,
-    '需先做上下文简报'
-  )
+  /*
+   * #129 / #133 尾部分叉：
+   *  - 根会话（主对话）：写前门降为兜底——research 段不再要求补简报、直接放行（调研主战场已在写决策节点）。
+   *    但**界面路径仍要求基线对照**（#131）：改 renderer/mobile 没有 compare 的简报时仍拦，保住「改界面先看基线」。
+   *  - 成员会话：未继承到主对话令牌时，research 段仍要求先做调研（保住「成员各自过门」的安全边界）；
+   *    继承到令牌的在上面已放行。这样「N 成员 N 张卡」由继承消掉，而不是把成员的调研门整个拆掉。
+   */
+  if (!isRoot) {
+    ev('gate-block', `${toolName} → ${rel || '（无 path）'} 需调研(${trust.intensity})（成员未继承令牌）`)
+    const intensityHint =
+      trust.intensity === 'light'
+        ? 'light：至少 rejected + acceptance'
+        : trust.intensity === 'full'
+          ? 'full：全套（含改界面 compare）'
+          : 'none：只需 query'
+    return deny(
+      `这次改动按信任分需要先做调研（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
+        `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再写文件。`,
+      '需先做上下文简报'
+    )
+  }
+  /* 界面路径兜底：即便写前门降级，改界面没有基线对照（compare）仍要拦（#131）。 */
+  if (ui) {
+    ev('baseline-block', `缺 compare（兜底）：${rel}`)
+    const answers = await input.ask([
+      {
+        question: `这次要改界面路径（${rel}），但本轮还没有带基线对照（compare：baseline / current / add）的简报。怎么处理？`,
+        options: [{ label: '先补简报（推荐）' }, { label: '本次豁免' }],
+        multi: false,
+        required: true
+      }
+    ])
+    if (answers === null) return deny('用户取消了本次写入（没有豁免）。请先用 knowledge_brief 补基线对照并通过校验再写。', '用户取消')
+    const a = (answers[0] ?? '').trim()
+    if (a.includes('豁免')) {
+      st.exempt = true
+      ev('gate-exempt', `${toolName}：缺基线对照（兜底）`)
+      return deny(EXEMPT_NOTE, '用户已豁免本轮')
+    }
+    return deny(
+      '缺基线对照：改界面任务（renderer/ / mobile/）的简报必须带 compare（baseline 带引用、current 现状、add 要加什么）。请重新调用 knowledge_brief 回填 compare 并通过校验后再写。',
+      '缺基线对照'
+    )
+  }
+  st.firstWriteDone = true
+  ev('gate-pass', `${toolName}：兜底放行（信任分 ${trust.score} ${trust.decision}）`)
+  return null
 }
 
 /** assisted/auto 档「信任分扣到 ask / 硬红线」的确认卡（先做调研 / 本次豁免）。 */
@@ -820,6 +951,129 @@ async function askTrustCard(
   return deny('用户选择先做调研：请先调 knowledge_brief 出上下文简报，校验通过后再写文件。', '需先做上下文简报')
 }
 
+// ── 写决策节点调研门（#129） ─────────────────────────────────────────────────
+
+/**
+ * 决策门输入。与 `WriteGateInput` 分开：写决策时还没有目标文件内容，判「问题大小」用的是
+ * 决策的 `scope`（模块名 / 文件路径），而不是要写的文件。
+ */
+export interface DecisionGateInput {
+  sessionId: string
+  turnId: string
+  /** 任务批次 id（可选）：看板认领卡 id 等；不传则「本会话同一任务」。见 `resolveTaskId`。 */
+  taskId?: string
+  /** 决策的生效范围（`board_propose_decision` 的 `scope`）：模块名或文件路径，用来估问题大小。 */
+  scope: string
+  /** 当前模型 provider id（信任分「模型强度」信号）。 */
+  providerId?: string
+  /** 当前模型 id。 */
+  modelId?: string
+  /** 子轮深度（> 0 不拦：子智能体写入归父轮任务，父轮本身要过门）。 */
+  depth?: number
+  /** 是否交互式（`false` = 无人值守，不拦：没有用户在场出确认卡）。 */
+  interactive?: boolean
+  ask: GuardAsk
+}
+
+/** 从决策 `scope` 里抽出像路径 / 文件名的 token，用来估「问题大小」。 */
+function decisionScopePaths(scope: string): string[] {
+  const raw = typeof scope === 'string' ? scope.trim() : ''
+  if (!raw) return []
+  return raw
+    .split(/[、,，;；\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+    .filter((s) => /[\\/]/.test(s) || /\.[A-Za-z0-9]+$/.test(s))
+}
+
+/**
+ * #129 写决策节点的调研门：`board_propose_decision` 落盘前（见 `agent-loop.ts` 的 `decisionGateLoopTools`）
+ * 按信任分判一次要不要先做调研。
+ *
+ * 为什么挪到写决策：决策是「定方向」的那一刻，错了后面全错；写前门（`checkWriteGate`）降为兜底。
+ * 判定复用同一套 `scoreTrust`（问题大小 / 模型强度 / 返工），不另起阈值：
+ *  - `pass`：小修小补的策略决策 → 直接放行，不要求简报（也不联网）；
+ *  - `research`：中段 → 返回 `isError` 指路 `knowledge_brief`（本地两路；联网只走现有 `reqresearch` 卡，不强制）；
+ *  - `ask` / 硬红线：出确认卡（先做调研 / 本次豁免）。
+ *
+ * 本任务已通过简报（写过一次调研）的决策直接放行：一次调研覆盖同一任务内多个决策点，不重复拦。
+ * 返回 `null` = 放行（落回 `board_propose_decision` 正常执行，决策才会写盘）。
+ */
+export async function checkDecisionGate(input: DecisionGateInput): Promise<GuardOutcome | null> {
+  const { sessionId, turnId } = input
+  if ((input.depth ?? 0) > 0 || input.interactive === false) return null
+  const level = readGuardLevel()
+  if (level === 'off') return null
+  const approval = readApprovalMode()
+  if (approval === 'off') return null
+  const st = stateOf(sessionId, turnId, input.taskId)
+  const ev = (kind: GuardEventKind, detail?: string): void =>
+    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
+
+  /* 本任务已通过简报（决策前/别的决策点已做过调研）→ 放行，不重复拦。 */
+  if (st.briefValidated && st.brief) {
+    ev('gate-pass', `决策：本任务简报已通过`)
+    return null
+  }
+  if (st.exempt) {
+    ev('gate-pass', `决策：豁免`)
+    return null
+  }
+
+  const relPaths = decisionScopePaths(input.scope)
+  const trust = scoreTrust({
+    relPaths,
+    touchesDependency: relPaths.some(touchesDependencyPath),
+    bigChange: false,
+    modelTrust: readModelTrust(input.providerId ?? '', input.modelId ?? ''),
+    reworkCount: guardReworkCount(sessionId),
+    approval
+  })
+  st.trustScore = trust.score
+  st.decision = trust.decision
+
+  if (trust.decision === 'pass') {
+    ev('gate-pass', `决策放行 ${trust.score}`)
+    return null
+  }
+  if (trust.decision === 'ask') {
+    /* 硬红线 / 扣到底：出确认卡找人（先做调研 / 本次豁免）。 */
+    ev('gate-block', `决策 信任分 ${trust.score} 需人工确认`)
+    const answers = await input.ask([
+      {
+        question:
+          `这条决策按信任分判定需要人工确认（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
+          `先把调研结论作为决策依据，还是直接记？`,
+        options: [{ label: '先做调研（推荐）' }, { label: '本次豁免' }],
+        multi: false,
+        required: true
+      }
+    ])
+    if (answers === null) return deny('用户取消了这条决策（没有豁免）。请先调 knowledge_brief 出简报并通过校验再写决策。', '用户取消')
+    const a = (answers[0] ?? '').trim()
+    if (a.includes('豁免')) {
+      st.exempt = true
+      ev('gate-exempt', '决策')
+      return deny(EXEMPT_NOTE, '用户已豁免本轮')
+    }
+    return deny('用户选择先做调研：请先调 knowledge_brief 出上下文简报，校验通过后再提这条决策。', '需先做上下文简报')
+  }
+
+  /* research：中段 → 要求先做一次调研（本地两路；不强制联网），调研结论作为决策依据。 */
+  ev('gate-block', `决策 → ${input.scope || '（无 scope）'} 需调研(${trust.intensity})`)
+  const intensityHint =
+    trust.intensity === 'light'
+      ? 'light：至少 rejected + acceptance'
+      : trust.intensity === 'full'
+        ? 'full：全套（含改界面 compare）'
+        : 'none：只需 query'
+  return deny(
+    `这条决策按信任分需要先做一次调研，把结论作为决策依据留痕（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
+      `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再提这条决策。`,
+    '决策前需先做上下文简报'
+  )
+}
+
 // ── 人工审批门（提交门） ─────────────────────────────────────────────────────
 
 /** 与 `tools.ts` 的 `autoCaptureCommitFromCommand` 共用同一份（挪来这里避免两份正则漂移）。 */
@@ -835,10 +1089,15 @@ const GIT_GLOBAL_VALUE_OPTS = new Set(['-C', '-c', '--git-dir', '--work-tree', '
  * 按**命令段**判而不是整串正则：`echo git commit` 里的 `git` 不是命令位的，不该拦；
  * `cd x && git commit -m y` 的第二段才是。一期仍是字面匹配：藏在 npm 脚本 / shell 别名里的
  * git 提交绕得过（方案 §10 记的缺口）。
+ *
+ * 复合命令里同时有 commit 与 push（`git commit -m x && git push`）时按 `push` 收口：
+ * push 是不可逆的那个动作，档位判定必须按更严的来——否则 auto / 已放行会把整条命令静默放行，
+ * 连带把 push 也放过去。
  */
 export function isCommitCommand(command: string): 'commit' | 'push' | null {
   if (typeof command !== 'string' || !command.trim()) return null
   const segments = command.split(/&&|\|\||[;|\n]/)
+  let sawCommit = false
   for (const seg of segments) {
     const tokens = seg.trim().replace(/^[($`]+/, '').split(/\s+/).filter(Boolean)
     /* 跳过前置的环境变量赋值（`FOO=1 git commit`）。 */
@@ -855,10 +1114,10 @@ export function isCommitCommand(command: string): 'commit' | 'push' | null {
       if (GIT_GLOBAL_VALUE_OPTS.has(t)) i++
     }
     const sub = tokens[i]
-    if (sub === 'commit') return 'commit'
     if (sub === 'push') return 'push'
+    if (sub === 'commit') sawCommit = true
   }
-  return null
+  return sawCommit ? 'commit' : null
 }
 
 export interface ApprovalGateInput {
@@ -869,12 +1128,119 @@ export interface ApprovalGateInput {
   history: readonly Message[]
   interactive: boolean
   depth: number
+  /**
+   * 提交放行落盘用的仓库根（#135）：调用方传 `ctx.memoryScopeRoot`——worktree 会话下是主仓库根，
+   * 其余情况等于挂载的工作区；空串 / 纯空白 / null = 没挂载，只记会话级、不落盘。
+   * 叫 `repoRoot` 不叫 `workspaceRoot`：后者在本仓专指工作目录（worktree 路径），见 `worktree/scope.ts`。
+   */
+  repoRoot?: string | null
   ask: GuardAsk
 }
 
+/** 一次提交确认的答复（并发时多个调用共享同一份）。 */
+type CommitAskResult = 'approve' | 'deny' | 'cancel'
+
+/** 提交类动作的三种来源：`git commit` / `git push` / `board_link_commit`。 */
+type CommitKind = 'commit' | 'push' | 'link'
+
+/** 动作 → 会话级放行桶：`git commit` 与 `board_link_commit` 共用 `commit` 桶，`git push` 单独一桶。 */
+function bucketOf(kind: CommitKind): CommitBucket {
+  return kind === 'push' ? 'push' : 'commit'
+}
+
 /**
- * 人工审批门（方案 §7）：`git commit` / `git push` 与 `board_link_commit` 未获确认不放行。
- * 返回 `null` = 放行（落回 `runGatedTool` 正常执行）。`off` 档不拦；无人值守 / 子轮不弹卡直接拒。
+ * 进行中的提交确认（#135）：键 = `会话组根:放行桶`（`commit` 桶 = `git commit` / `board_link_commit`；
+ * `push` 桶单独一把），值 = 正在等用户答复的那一次询问 + 这次询问覆盖的动作集合。
+ * 同一时刻同一桶只允许一张进行中的确认卡，答复回来即摘牌，之后的提交重新按档位判定。
+ *
+ * 真正会并发进这里的是**主会话与成员会话各跑各的轮**（agent 循环里同一步的工具调用是串行 `await` 的，
+ * 同会话同一步的两次提交不会同时到达）：它们同属一个会话组，所以共用这张卡与同一次答复。
+ *
+ * 为什么 `git push` 单独一把：push 不可逆、始终要用户确认，不能被一份「确认 git commit」的答复顺带放行
+ * （`manual` 档下尤其明显：提交卡没提过 push，用户没对它表过态）。
+ */
+const pendingCommitAsks = new Map<string, { promise: Promise<CommitAskResult>; whats: Set<string> }>()
+
+/**
+ * 出确认卡；同一会话组同一桶已有进行中的询问就复用它（并发去重）。
+ * 卡面写这次询问覆盖的**全部**动作（同桶里可能既有 `git commit` 又有 `board_link_commit`），
+ * 所以真正的 `ask` 推迟一个微任务再发：跨会话（主会话 + 成员）同一波到达的调用先到齐，卡面才写全。
+ * 同一步里串行的第二次提交不会走这条（第一次已经确认过，被会话级放行短路）。
+ * 遥测（`commit-ask` / `commit-approve` / `commit-deny`）只按**一次询问**记一条，不按等待者条数记。
+ */
+function askCommitOnce(
+  key: string,
+  what: string,
+  ask: GuardAsk,
+  ev: (kind: GuardEventKind, detail?: string) => void
+): Promise<CommitAskResult> {
+  const inflight = pendingCommitAsks.get(key)
+  if (inflight) {
+    inflight.whats.add(what)
+    return inflight.promise
+  }
+  const whats = new Set<string>([what])
+  const promise = (async (): Promise<CommitAskResult> => {
+    await Promise.resolve()
+    const label = [...whats].join(' / ')
+    ev('commit-ask', label)
+    const answers = await ask([
+      {
+        question: `即将执行 ${label}，确认提交吗？`,
+        options: [{ label: '确认提交' }, { label: '暂不提交' }],
+        multi: false,
+        required: true
+      }
+    ])
+    if (answers === null) {
+      ev('commit-deny', `${label}：用户取消`)
+      return 'cancel'
+    }
+    if ((answers[0] ?? '').trim().startsWith('确认')) {
+      ev('commit-approve', label)
+      return 'approve'
+    }
+    ev('commit-deny', label)
+    return 'deny'
+  })()
+  pendingCommitAsks.set(key, { promise, whats })
+  const clear = (): void => {
+    if (pendingCommitAsks.get(key)?.promise === promise) pendingCommitAsks.delete(key)
+  }
+  promise.then(clear, clear)
+  return promise
+}
+
+/**
+ * 提交是否已放行（#135）：本会话该桶已确认 → 主会话（会话组根）该桶已确认（成员继承，与 #133 同向：
+ * 成员继承主对话）→ 同仓库落盘已确认（跨重启 / 新会话）。只在 assisted / auto 下查：manual 每次问，
+ * 不读任何放行记录。
+ *
+ * 两条边界：`push` 桶不读落盘（对外不可逆，重启 / 新会话要再问）；`commit` 桶的放行不会让 `push` 也免问。
+ */
+function commitAlreadyApproved(sessionId: string, repoRoot: string | null, bucket: CommitBucket): boolean {
+  if (states.get(sessionId)?.commitApproved.has(bucket)) return true
+  const root = groupRootOf(sessionId)
+  if (root !== sessionId && states.get(root)?.commitApproved.has(bucket)) return true
+  if (bucket === 'commit' && repoRoot && isRepoCommitApproved(repoRoot)) return true
+  return false
+}
+
+/**
+ * 人工审批门（方案 §7 + #135 接入 `approval` 档）：`git commit` / `git push` 与 `board_link_commit`
+ * 未获确认不放行。返回 `null` = 放行（落回 `runGatedTool` 正常执行）。
+ *
+ * `level=off` 整道门不拦；否则按 `approval` 档：
+ * - `manual`：每次提交都问（不记放行、不落盘）；
+ * - `assisted`（默认）：会话内一次（按桶记：`commit` 桶 = `git commit` / `board_link_commit`，`push` 桶
+ *   单独记）→ 成员继承主会话同桶放行 → 同仓库落盘（跨重启，只覆盖 `commit` 桶）→ 并发去重
+ *   （主会话与成员会话并行提交时同桶只弹一张卡，卡面写全桶里出现的动作）；
+ * - `auto`：`git commit` / `board_link_commit` 自动放行；`git push` 对外不可逆（方案 §8），
+ *   仍走人工确认，口径同 assisted（会话内一次 / 成员继承）；
+ * - `off`：提交门不拦（`level` 的写门 / 方案校验 / strict 评审要求照旧）。
+ * `strict` 的「`board_link_commit` 前本会话 ≥ 1 轮 Review」按 level 判，与审批方式无关；
+ * 无人值守 / 子轮（`!interactive || depth > 0`）不弹卡直接拒——这条排在放行 / auto 短路之前，
+ * 所以无人值守不吃「已放行」，也不吃 auto 的自动放行（`approval=off` 整道门不拦，排在它之前）。
  */
 export async function checkApprovalGate(input: ApprovalGateInput): Promise<GuardOutcome | null> {
   const { sessionId, turnId, toolName } = input
@@ -882,22 +1248,27 @@ export async function checkApprovalGate(input: ApprovalGateInput): Promise<Guard
   if (level === 'off') return null
 
   let what = ''
+  let commitKind: CommitKind = 'commit'
   if (toolName === 'run_command') {
     const cmd = input.args && typeof input.args === 'object' ? (input.args as { command?: unknown }).command : undefined
-    const kind = isCommitCommand(typeof cmd === 'string' ? cmd : '')
-    if (!kind) return null
-    what = kind === 'push' ? 'git push' : 'git commit'
+    const k = isCommitCommand(typeof cmd === 'string' ? cmd : '')
+    if (!k) return null
+    commitKind = k
+    what = k === 'push' ? 'git push' : 'git commit'
   } else if (toolName === 'board_link_commit') {
+    commitKind = 'link'
     what = 'board_link_commit'
   } else {
     return null
   }
 
-  const ev = (kind: GuardEventKind, detail?: string): void =>
-    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
+  const ev = (evKind: GuardEventKind, detail?: string): void =>
+    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind: evKind, detail })
   const st = stateOf(sessionId, turnId)
+  const repoRoot = typeof input.repoRoot === 'string' && input.repoRoot.trim() ? input.repoRoot : null
+  const bucket = bucketOf(commitKind)
 
-  /* strict：挂提交前本会话至少跑过 1 轮 Review 评审。 */
+  /* strict：挂提交前本会话至少跑过 1 轮 Review 评审（level 的事，与审批方式无关）。 */
   if (level === 'strict' && toolName === 'board_link_commit' && countSessionReviewRounds(input.history) < 1) {
     return deny(
       'strict 档要求挂提交前本会话至少跑过 1 轮 Review 评审：先用 `run_subagent({ agent: "Review", prompt: … })` 评审改动差异，处理完问题再挂提交。',
@@ -905,33 +1276,43 @@ export async function checkApprovalGate(input: ApprovalGateInput): Promise<Guard
     )
   }
 
-  if (st.commitApproved) return null
+  const approval = readApprovalMode()
+  /* approval=off：提交门不拦（写门 / 方案校验按 level 另判，不在本函数里）。 */
+  if (approval === 'off') return null
 
+  /* 无人值守 / 子轮：不弹卡直接拒。排在放行与 auto 短路之前，所以不吃已放行、也不吃 auto。 */
   if (!input.interactive || input.depth > 0) {
     return deny(`无人值守（定时任务或子智能体）不能执行 ${what}：等用户明确确认后再提交。`, '无人值守不能提交')
   }
 
-  ev('commit-ask', what)
-  const answers = await input.ask([
-    {
-      question: `即将执行 ${what}，确认提交吗？`,
-      options: [{ label: '确认提交' }, { label: '暂不提交' }],
-      multi: false,
-      required: true
-    }
-  ])
-  if (answers === null) {
-    ev('commit-deny', `${what}：用户取消`)
-    return deny(`用户取消了确认，未执行 ${what}。`, '用户取消')
-  }
-  const a = (answers[0] ?? '').trim()
-  if (a.startsWith('确认')) {
-    st.commitApproved = true
-    ev('commit-approve', what)
+  /*
+   * auto：`git commit` 与 `board_link_commit` 自动放行（本地提交可撤可回滚，不必每次问）；
+   * `git push` 是对外不可逆动作，不自动放行，走下面的人工确认。
+   */
+  if (approval === 'auto' && commitKind !== 'push') {
+    ev('commit-approve', `${what}：approval=auto 自动放行`)
     return null
   }
-  ev('commit-deny', what)
-  return deny(`用户没有确认这次 ${what}，未执行。改完等用户明确确认后再提交。`, '用户未确认提交')
+
+  if (approval !== 'manual' && commitAlreadyApproved(sessionId, repoRoot, bucket)) return null
+
+  const result = await askCommitOnce(`${groupRootOf(sessionId)}:${bucket}`, what, input.ask, ev)
+  if (result === 'cancel') return deny(`用户取消了确认，未执行 ${what}。`, '用户取消')
+  if (result !== 'approve') {
+    return deny(`用户没有确认这次 ${what}，未执行。改完等用户明确确认后再提交。`, '用户未确认提交')
+  }
+  /* manual 每次问：不记放行、不落盘；assisted / auto 记本会话的这个桶（同桶后续提交都放行）。 */
+  if (approval !== 'manual') {
+    st.commitApproved.add(bucket)
+    /*
+     * 落盘的两条边界：
+     * - 只有主会话（会话组根）的放行才落盘：成员放行只在本次会话内有效，不向上、不跨会话扩散
+     *   （与 #133 `noteGroupPassed` 的「只给根会话记」同一口径）；
+     * - `git push` 的放行不落盘：不可逆动作重启 / 新会话要再问一次。
+     */
+    if (bucket === 'commit' && groupRootOf(sessionId) === sessionId) rememberRepoCommitApproval(repoRoot)
+  }
+  return null
 }
 
 // ── exit_plan 四段校验 ───────────────────────────────────────────────────────

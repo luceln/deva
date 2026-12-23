@@ -14,7 +14,7 @@ import { Drawer } from './drawer'
 import { FilePage } from './files'
 import { Home, NewChatSheet } from './home'
 import type { AppBridge, AppBridgeState, LinkEventsOf } from './app-bridge'
-import { mergeHistory } from './history-merge'
+import { mergeHistory, reuse } from './history-merge'
 import { Link, deviceName, type Auth, type LinkPhase } from './link'
 import { InstallSheet, NotifySheet, Splash, StatePage } from './onboard'
 import { useOutbox, type Outbox, type Outgoing } from './outbox'
@@ -46,6 +46,7 @@ export type Page =
   | { name: 'boardCard'; id: string; tab?: string }
   | { name: 'archive'; tab?: 'closed' | 'trash' }
   | { name: 'modelSettings' }
+  | { name: 'previews' }
 export type Overlay = null | 'drawer' | 'new' | 'install' | 'notify' | 'scan'
 export type Filter = { kind: 'all' } | { kind: 'tasks' } | { kind: 'persona'; id: string } | { kind: 'archived' }
 export type TextSize = 'sm' | 'md' | 'lg'
@@ -317,7 +318,15 @@ export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element 
     switch (f.t) {
       case 'ok': {
         // 第一次连上这台电脑：已有的对话都算看过，不然满屏未读红点。
-        if (localStorage.getItem(SEEN_KEY(deskId)) === null) {
+        // #138 阶段 3：原型预览在 srcdoc 空来源 iframe 里跑（sandbox 只给 allow-scripts），这里读 localStorage
+        // 会抛 SecurityError；读不到就按「没缓存过」处理，不能让它把整个原型页面卡成白屏。
+        let seenRaw: string | null = null
+        try {
+          seenRaw = localStorage.getItem(SEEN_KEY(deskId))
+        } catch {
+          /* 空来源 / 隐私模式 */
+        }
+        if (seenRaw === null) {
           const base = new Map(f.sessions.map((s) => [s.id, s.updatedAt]))
           setSeen(base)
           try {
@@ -367,8 +376,22 @@ export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element 
         return
       case 'history': {
         const cur = histRef.current.get(f.sid)
-        // 电脑推来的进行中这一轮接不上手上已有的（最新一页还没到）：丢掉，别拿这一小段把整段换掉。
-        if (f.live && (!cur || f.start > cur.total)) return
+        /*
+         * 电脑推来的进行中这一轮接不上手上已有的（最新一页还没到 / 漏了帧）：不能拿它整段替换（会丢掉已有内容），
+         * 也不能整帧丢掉（发件箱对不上回显、乐观插入条会一直挂着，见 outbox.reconcile）。没有底就拿这一帧当底，
+         * 有底就把它接在后面（新消息的序号都大于已有的，接上不会撞车）。
+         */
+        if (f.live && (!cur || f.start > cur.total)) {
+          const h: CachedHistory = cur
+            ? { messages: [...cur.messages, ...reuse(cur, f.messages)], start: cur.start, total: Math.max(cur.total, f.end) }
+            : { messages: f.messages, start: f.start, total: f.end }
+          histRef.current = new Map(histRef.current).set(f.sid, h)
+          setHist((m) => new Map(m).set(f.sid, h))
+          void saveHistory(deskId, f.sid, h)
+          outbox.reconcile(f.sid, h, sessionsRef.current.get(f.sid)?.busy ?? false)
+          if (f.end >= f.total) live.settle(f.sid)
+          return
+        }
         const h = mergeHistory(cur, f)
         histRef.current = new Map(histRef.current).set(f.sid, h)
         setHist((m) => new Map(m).set(f.sid, h))
@@ -704,8 +727,8 @@ export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element 
 
   let page: React.JSX.Element
   if (top.name === 'chat') page = <ChatPage key={top.sid} store={store} sid={top.sid} ext={ext.chatExt} />
-  else if (top.name === 'settings') page = <Settings store={store} extraSection={ext.settingsExtra} />
-  else if (top.name === 'file') page = <FilePage store={store} sid={top.sid} file={top.file} />
+  else if (top.name === 'settings') page = <Settings store={store} extraSection={ext.settingsExtra} displayExtra={ext.settingsDisplay} />
+  else if (top.name === 'file') page = <FilePage store={store} sid={top.sid} file={top.file} extra={ext.filePreview?.({ sid: top.sid, file: top.file })} />
   else if (top.name === 'task') page = <TaskPage key={top.id} store={store} id={top.id} />
   else page = (ext.renderPage?.(top) as React.JSX.Element | null) ?? <Home store={store} />
 

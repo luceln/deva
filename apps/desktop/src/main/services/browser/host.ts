@@ -35,14 +35,22 @@ import {
   browserSession,
   closePage,
   closeSessionPages,
+  createPage,
   currentBySession,
+  ensureCdp,
   markHostWindow,
   notifyPagesChanged,
+  sessionPages,
+  setCurrent,
   setInUseCheck,
   setPagesChangedListener,
   setWindowPageFactory,
+  VIEWPORT,
   type BrowserPage
 } from './pages'
+import { normalizeUrl } from './url'
+import { loadErrorText } from './errors'
+import { DEVICE_PRESETS, defaultPresetForKind, type DevicePreset, type DevicePresetId } from '../../../shared/device-presets'
 
 import {
   BROWSER_CHROME,
@@ -143,7 +151,8 @@ export function uiState(): BrowserUiState {
       url: url === 'about:blank' ? '' : url,
       loading: p.wc.isLoading(),
       canGoBack: h.canGoBack(),
-      canGoForward: h.canGoForward()
+      canGoForward: h.canGoForward(),
+      device: p.device
     })
   }
   return {
@@ -288,6 +297,12 @@ function layout(): void {
   const bounds = { x: FRAME, y: top, width: Math.max(0, w - FRAME * 2), height: Math.max(0, h - top - FRAME) }
   for (const v of views.values()) v.setBounds(bounds)
   if (active && views.has(active)) win.contentView.addChildView(views.get(active)!)
+  // 容器尺寸变了：按新容器重算缩放，让模拟的视口继续适配（#139）
+  for (const p of allPages()) {
+    if (p.kind !== 'window' || !views.has(p.id) || p.device === 'auto') continue
+    const preset = devicePresetById(p.device)
+    if (preset) applyDeviceToPage(p, preset)
+  }
 }
 
 /** 显示器增减 / 分辨率变化后，系统可能把屏幕外的窗口挪回可见区域：收起状态下重新挪出去。 */
@@ -530,10 +545,176 @@ export function closeSessionHandoff(sessionId: string): void {
   clearOperating(sessionId)
 }
 
+/* ───────── 设备预设 / 打开网址（#139） ───────── */
+
+function devicePresetById(id: DevicePresetId): DevicePreset | undefined {
+  return DEVICE_PRESETS.find((p) => p.id === id)
+}
+
+/** 网页视图所在容器（布局后的可视区）尺寸：窗口页取视图 bounds，离屏页取默认视口。 */
+function containerSize(p: BrowserPage): { width: number; height: number } {
+  if (p.kind === 'window') {
+    const v = views.get(p.id)
+    if (v) {
+      const b = v.getBounds()
+      if (b.width > 0 && b.height > 0) return { width: b.width, height: b.height }
+    }
+  }
+  return { width: VIEWPORT.width, height: VIEWPORT.height }
+}
+
+/**
+ * 应用设备预设：只改网页视口 + DPR（enableDeviceEmulation / disableDeviceEmulation），不动 UA、不改窗口尺寸。
+ * scale 让模拟视口整体缩放适配容器（取宽高两个方向的最小比例，且不超过 1：小屏设备原样显示，放不下时缩小）。
+ */
+function applyDeviceToPage(p: BrowserPage, preset: DevicePreset): void {
+  p.device = preset.id
+  const wc = p.wc
+  if (wc.isDestroyed()) return
+  if (preset.width == null || preset.height == null || preset.dpr == null) {
+    wc.disableDeviceEmulation()
+    return
+  }
+  const c = containerSize(p)
+  const scale = Math.max(0.1, Math.min(1, c.width / preset.width, c.height / preset.height))
+  wc.enableDeviceEmulation({
+    screenPosition: 'mobile',
+    screenSize: { width: preset.width, height: preset.height },
+    viewPosition: { x: 0, y: 0 },
+    viewSize: { width: preset.width, height: preset.height },
+    deviceScaleFactor: preset.dpr,
+    scale: Math.round(scale * 1000) / 1000
+  })
+}
+
+/** 设置某标签的设备预设（per-tab 记忆）。auto = 关闭模拟。 */
+export function setPageDevice(tabId: unknown, presetId: unknown): { ok: boolean; error?: string } {
+  if (typeof tabId !== 'string') return { ok: false, error: '缺少标签 id' }
+  const p = pageById(tabId)
+  if (!p) return { ok: false, error: '标签不存在' }
+  const preset = typeof presetId === 'string' ? devicePresetById(presetId as DevicePresetId) : undefined
+  if (!preset) return { ok: false, error: '未知的设备预设' }
+  applyDeviceToPage(p, preset)
+  push()
+  return { ok: true }
+}
+
+function sameUrl(a: string, b: string): boolean {
+  if (a === b) return true
+  return a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
+}
+
+/** 该标签是否就是这个网址：已落地的 wc.getURL() 或刚下达的目标 intendedUrl 任一命中都算。 */
+function pageMatchesUrl(p: BrowserPage, url: string): boolean {
+  if (p.wc.isDestroyed()) return false
+  if (p.intendedUrl && sameUrl(p.intendedUrl, url)) return true
+  return sameUrl(p.wc.getURL(), url)
+}
+
+/** 打开失败时尽量在网页里写一段可读提示（页面环境不可写就只靠 notice，不抛）。 */
+function showLoadErrorInPage(page: BrowserPage, target: string, msg: string): void {
+  if (page.wc.isDestroyed()) return
+  const text = `无法打开页面\n\n${target}\n${msg}`
+  const script = `(() => {
+    const show = () => {
+      const d = document
+      const box = d.createElement('div')
+      box.setAttribute('style', 'margin:0;padding:24px 28px;font:14px/1.7 system-ui,-apple-system,sans-serif;color:#b91c1c;white-space:pre-wrap;word-break:break-all')
+      box.textContent = ${JSON.stringify(text)}
+      if (d.body) d.body.replaceChildren(box)
+      else d.documentElement.appendChild(box)
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', show, { once: true })
+    else show()
+  })()`
+  void page.wc.executeJavaScript(script).catch(() => {})
+}
+
+/**
+ * 接上标签的导航事件（#139 打开原型标签）：
+ * - 跳到别的网址后清掉 intendedUrl，免得以后把已经跳走的标签误当同 URL 复用；
+ * - 主框架加载失败（排除 ERR_ABORTED）写 notice 并尽量在页面内给出可读中文提示，不只留白屏。
+ */
+function watchOpenedPage(page: BrowserPage, url: string): void {
+  const wc = page.wc
+  const onNav = (_e: unknown, navigatedUrl: string): void => {
+    if (!navigatedUrl || navigatedUrl === 'about:blank' || navigatedUrl.startsWith('data:')) return
+    if (!sameUrl(navigatedUrl, url)) {
+      page.intendedUrl = undefined
+      wc.off('did-navigate', onNav)
+    }
+  }
+  wc.on('did-navigate', onNav)
+  wc.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return // -3 = ERR_ABORTED：被新导航 / stop 打断，不算失败
+    if (wc.isDestroyed()) return
+    const target = validatedURL || url
+    const msg = loadErrorText(errorDescription || '')
+    page.notices.push(`打开 ${target} 失败：${msg}`)
+    showLoadErrorInPage(page, target, msg)
+  })
+}
+
+/**
+ * 在内置浏览器里打开一个网址（交付卡「查看原型」等）：窗口没开 / 收起到屏幕外时先展开。
+ * 复用本对话里同 URL 的已有标签（不重复开；判重同时比 wc.getURL() 与建页即记的 intendedUrl，
+ * 同一 tick 两次点击 / Promise.all 并发也只开一个），否则新建标签；kind 给新标签决定默认设备预设
+ * （mobile→iPhone 16，pc→auto）。网址校验复用 normalizeUrl（只放行 http/https/file，含本机 127.0.0.1/preview/...）。
+ */
+export function openUrlInBrowser(
+  sessionId: unknown,
+  rawUrl: unknown,
+  kind?: unknown
+): { ok: true; tabId: string } | { ok: false; error: string } {
+  if (typeof sessionId !== 'string' || !sessionId) return { ok: false, error: '缺少对话 id' }
+  const raw = typeof rawUrl === 'string' ? rawUrl.trim() : ''
+  if (!raw) return { ok: false, error: '缺少网址' }
+  const url = normalizeUrl(raw)
+  if (!url) return { ok: false, error: '无法打开这个地址（只支持 http、https 和本机文件）' }
+  ensureWindow()
+  const existing = sessionPages(sessionId).find((p) => p.kind === 'window' && pageMatchesUrl(p, url))
+  if (existing) {
+    // 点过交付卡的原型标签一直留标签条（shown），复用 / 新建都标上
+    existing.shown = true
+    setCurrent(existing)
+    showWindow(existing.id, true)
+    return { ok: true, tabId: existing.id }
+  }
+  const page = createPage(sessionId, true)
+  page.shown = true
+  // 建页即记目标网址：loadURL 在 ensureCdp 之后才异步发起，这之前并发第二次判重靠它命中
+  page.intendedUrl = url
+  watchOpenedPage(page, url)
+  const k = kind === 'mobile' || kind === 'pc' ? kind : undefined
+  const preset = devicePresetById(k ? defaultPresetForKind(k) : 'auto')
+  if (preset) applyDeviceToPage(page, preset)
+  void ensureCdp(page)
+    .then(() => page.wc.loadURL(url))
+    .catch(() => {})
+  showWindow(page.id, true)
+  return { ok: true, tabId: page.id }
+}
+
 /* ───────── IPC ───────── */
 
 function pageById(id: unknown): BrowserPage | undefined {
   return typeof id === 'string' ? allPages().find((p) => p.id === id && p.kind === 'window') : undefined
+}
+
+/** 弹系统原生菜单并等它关闭（应用内弹层会被网页视图盖住）；at 为屏幕坐标，非法值按 0。 */
+function popupMenu(
+  items: MenuItemConstructorOptions[],
+  win: BrowserWindow,
+  at?: { x?: number; y?: number }
+): Promise<void> {
+  return new Promise((resolve) => {
+    Menu.buildFromTemplate(items).popup({
+      window: win,
+      x: Math.round(Number(at?.x) || 0),
+      y: Math.round(Number(at?.y) || 0),
+      callback: () => resolve()
+    })
+  })
 }
 
 let registered = false
@@ -557,6 +738,31 @@ export function registerBrowserIpc(): void {
     const tab = opts.tab ?? (opts.sessionId ? currentBySession()[opts.sessionId] : undefined)
     showWindow(tab ?? null, true)
     return { ok: true }
+  })
+  // 打开网址（#139，交付卡「查看原型」）：复用本对话同 URL 标签或新建，按 kind 给默认设备预设
+  ipcMain.handle('browser:open-url', (_e, sessionId: unknown, opts: unknown) => {
+    const o = opts && typeof opts === 'object' ? (opts as { url?: unknown; kind?: unknown }) : {}
+    return openUrlInBrowser(sessionId, o.url, o.kind)
+  })
+  // 设置某标签的设备预设（#139）。auto = 关闭模拟
+  ipcMain.handle('browser:set-device', (_e, tab: unknown, presetId: unknown) => setPageDevice(tab, presetId))
+  // 设备预设菜单（#139）：系统原生单选菜单（应用内弹层会被网页视图盖住），当前 preset 打勾，取消返回 null
+  ipcMain.handle('browser:preset-menu', (_e, tab: string, at: { x?: number; y?: number }) => {
+    const p = pageById(tab)
+    if (!p || !win || win.isDestroyed()) return { presetId: null }
+    const w = win
+    let chosen: DevicePresetId | null = null
+    const items: MenuItemConstructorOptions[] = DEVICE_PRESETS.map((preset) => ({
+      label: preset.label,
+      type: 'radio',
+      checked: p.device === preset.id,
+      click: () => {
+        chosen = preset.id
+        applyDeviceToPage(p, preset)
+        push()
+      }
+    }))
+    return popupMenu(items, w, at).then(() => ({ presetId: chosen }))
   })
   ipcMain.handle('browser:dock', () => {
     dock()
@@ -626,14 +832,7 @@ export function registerBrowserIpc(): void {
       { label: text('openExternal'), enabled: web, click: () => void shell.openExternal(url) }
     ]
     const w = win
-    return new Promise((resolve) => {
-      Menu.buildFromTemplate(items).popup({
-        window: w,
-        x: Math.round(Number(at?.x) || 0),
-        y: Math.round(Number(at?.y) || 0),
-        callback: () => resolve({ ok: true })
-      })
-    })
+    return popupMenu(items, w, at).then(() => ({ ok: true }))
   })
   // 胶囊悬停预览：网页当前画面（宽 480）
   ipcMain.handle('browser:thumbnail', async (_e, tab: string) => {

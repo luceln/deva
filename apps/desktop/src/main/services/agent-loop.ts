@@ -56,6 +56,7 @@ import { dispatchMcpTool } from './mcp'
 import { registerReqProposal } from './req-proposal'
 import {
   checkApprovalGate,
+  checkDecisionGate,
   checkWriteGate,
   noteAsked,
   readGuardLevel,
@@ -68,6 +69,7 @@ import {
   getSession
 } from './chat-store'
 import { trimHistoryImages } from './image-trim'
+import { autoHostDeliveredPreview } from './previews'
 import { isEn } from '../locale'
 import { type Recorder, type WriteSnap } from './checkpoints'
 import {
@@ -189,11 +191,11 @@ interface AgentLoopArgs {
    */
   takeFollowups?: () => string | null
   /**
-   * 取走本会话待送达的插入消息（见 pendingInserts），返回合并后的原文与附件内容块（没有则 null，见
-   * chat-inserts.ts）：每步工具结果回灌前、取完通知之后调用，有则附在最后（附件在前、原文在后），并发 insert 事件。
-   * 仅主轮传入。
+   * 取走本会话待送达的插入消息（见 pendingInserts），逐条返回各自的原文与附件内容块（没有则 null，见
+   * chat-inserts.ts）：每步工具结果回灌前、取完通知之后调用，每条各自附一段（附件在前、原文在后）并各发一次
+   * insert 事件，各自成一个 insert 块（不合并成一条）。仅主轮传入。
    */
-  takeInserts?: () => Promise<InsertDelivery | null>
+  takeInserts?: () => Promise<InsertDelivery[] | null>
   /**
    * 每收到一次真实用量即回调（主轮据此持久化 lastInputTokens 作压缩触发依据）。
    * input 为**总提示 token**（含缓存命中/写入）；cacheRead/cacheWrite 仅供观测，不参与任何判定。
@@ -354,12 +356,16 @@ function askUser(
 function reviewPlan(
   turnId: string,
   sessionId: string,
-  plan: string
+  plan: string,
+  toolUseId: string
 ): Promise<PlanVerdict | null> {
   const key = genId('plan')
   emit(turnId, sessionId, { type: 'plan_review', key, plan })
   notifyPending(turnId, sessionId, { kind: 'plan' })
-  return timedWait(turnId, new Promise((resolve) => pendingPlan.set(key, { resolve, turnId, sessionId })))
+  return timedWait(
+    turnId,
+    new Promise((resolve) => pendingPlan.set(key, { resolve, turnId, sessionId, plan, toolUseId }))
+  )
 }
 
 /**
@@ -1216,17 +1222,20 @@ async function runStepTools(run: LoopRun, st: ModelStep): Promise<LoopResult | n
   const followup = abortedHere ? null : (args.takeFollowups?.() ?? null)
   if (followup) resultParts.push({ type: 'text', text: followup })
   // 回合进行中用户插入的消息：同样附在本步工具结果之后（排在通知后面，离模型的下一步最近）。中止时不取，
-  // 由回合收尾退回输入框。
+  // 由回合收尾退回输入框。逐条附、各自成一个 insert 块（连发两条不再并成一条）。
   const inserted = abortedHere ? null : ((await args.takeInserts?.()) ?? null)
   if (inserted) {
-    resultParts.push(...inserted.parts, { type: 'text', text: insertText(inserted.text, isEn()) })
-    // 图片贴片的 ref 指向这条回灌消息即将落进历史的位置（见 imageRef）。
-    const attachments = insertAttachmentChips(resultParts, history.length)
-    emit(turnId, sessionId, {
-      type: 'insert',
-      text: plainTaskText(inserted.text),
-      ...(attachments.length ? { attachments } : {})
-    })
+    for (const d of inserted) {
+      const base = resultParts.length
+      resultParts.push(...d.parts, { type: 'text', text: insertText(d.text, isEn()) })
+      // 图片贴片的 ref 指向这条回灌消息即将落进历史的位置（见 imageRef）；只取本条带来的附件贴片。
+      const attachments = insertAttachmentChips(resultParts.slice(base), history.length, base)
+      emit(turnId, sessionId, {
+        type: 'insert',
+        text: plainTaskText(d.text),
+        ...(attachments.length ? { attachments } : {})
+      })
+    }
   }
   history.push({ role: 'user', content: resultParts })
   args.onStep?.()
@@ -1297,7 +1306,7 @@ function approvalGateLoopTools(input: {
   depth: number
 }): Record<string, (tc: StepToolCall) => Promise<LoopToolOutcome | null>> {
   const { run, interactive, depth } = input
-  const { turnId, sessionId, history } = run.args
+  const { turnId, sessionId, history, ctx } = run.args
   const ask = (questions: AskQuestion[]): Promise<string[] | null> => askUser(turnId, sessionId, questions)
   const make =
     (toolName: 'run_command' | 'board_link_commit') =>
@@ -1310,11 +1319,45 @@ function approvalGateLoopTools(input: {
         history,
         interactive,
         depth,
+        /* #135：提交放行按仓库落盘（跨重启 / 新会话记得）——传 repoRoot: memoryScopeRoot
+           （worktree 会话下是主仓库根），不按 worktree 目录记；没挂载仓库时只记会话级。 */
+        repoRoot: ctx.memoryScopeRoot,
         ask
       })
       return r ? guardOutcome(r) : null
     }
   return { run_command: make('run_command'), board_link_commit: make('board_link_commit') }
+}
+
+/**
+ * #129 写决策节点的调研门（`board_propose_decision`）：落盘前按信任分判要不要先做调研。
+ * 放在闸门前处理（与写前门同层，能拿到 `ask_user` 的 `ask` 闭包），返回 `null` = 放行、落回原工具执行。
+ * 子轮（depth > 0）与定时任务（!interactive）不拦。
+ */
+function decisionGateLoopTools(input: {
+  run: LoopRun
+  interactive: boolean
+  depth: number
+}): Record<string, (tc: StepToolCall) => Promise<LoopToolOutcome | null>> {
+  const { run, interactive, depth } = input
+  const { turnId, sessionId } = run.args
+  const ask = (questions: AskQuestion[]): Promise<string[] | null> => askUser(turnId, sessionId, questions)
+  const handler = async (tc: StepToolCall): Promise<LoopToolOutcome | null> => {
+    const scope = typeof (tc.args as { scope?: unknown })?.scope === 'string' ? String((tc.args as { scope?: unknown }).scope) : ''
+    const r = await checkDecisionGate({
+      sessionId,
+      turnId,
+      taskId: claimedCardIdForSession(sessionId),
+      scope,
+      depth,
+      interactive,
+      providerId: run.args.model.providerId,
+      modelId: run.args.model.model,
+      ask
+    })
+    return r ? guardOutcome(r) : null
+  }
+  return { board_propose_decision: handler }
 }
 
 function buildLoopTools(
@@ -1384,7 +1427,7 @@ function buildLoopTools(
           }
         }
       }
-      const verdict = await reviewPlan(turnId, sessionId, plan)
+      const verdict = await reviewPlan(turnId, sessionId, plan, tc.id)
       const decision = verdict?.decision ?? null
       const feedback = verdict?.feedback
       // 决定存入 plans 边车（按 toolUseId），供重开还原计划卡；null=取消。仅主轮回调。
@@ -1424,6 +1467,12 @@ function buildLoopTools(
      * 子轮（depth > 0）与定时任务（!interactive）不拦：没有用户在场出确认卡；子轮写入归父轮任务。
      */
     ...writeGuardLoopTools({ run, interactive, depth }),
+
+    /*
+     * #129 写决策节点的调研门：`board_propose_decision` 落盘前按信任分判要不要先做调研
+     * （写前门已降为兜底）。返回 null 落回 runGatedTool 正常执行，决策才会写盘。
+     */
+    ...decisionGateLoopTools({ run, interactive, depth }),
 
     /*
      * #100 人工审批门（提交门）：`run_command` 里的 `git commit` / `git push` 与 `board_link_commit`
@@ -1651,6 +1700,9 @@ async function runGatedTool(
   if (res.delivered && !isSub) {
     const s = getSession(sessionId)
     if (s) s.delivered = { ...s.delivered, [tc.id]: res.delivered }
+    // #147 会话内自动托管：#138 阶段 3 的遗留缺口——交付物是原型入口就立刻在后台 ensurePreview，
+    // 不等用户点「查看原型」。失败由 job 表记 failed（手机端清单据此显示原因），不打断回合。
+    for (const p of res.delivered) void autoHostDeliveredPreview(sessionId, p)?.catch(() => undefined)
   }
   /*
    * 会话内需求卡（M1）：只登记，不落板。

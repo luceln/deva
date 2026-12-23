@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { writeFileAtomic } from './atomic-write'
 import type { ConfigChangedEvent, ConfigSetResult } from '../../shared/config-protocol'
+import type { MessageLevel } from '../../shared/remote-web-plus'
 import { DEVA_HOME_DIRNAME } from '../../shared/brand'
 
 /** 审批方式四档（#130，`antiHandroll.approval`）。与 `antiHandroll.level`（哪些门存在）正交。 */
@@ -27,6 +28,45 @@ export interface AntiHandrollConfig {
   gatekeeperModel?: string
   /** 界面基线目录覆盖（按路径段匹配）。 */
   baselineDirs?: string[]
+}
+
+/** 消息显示档位缺省值（精简）：没配置 / 值不认识时用它。 */
+export const DEFAULT_MESSAGE_LEVEL: MessageLevel = 'brief'
+
+/** 外部输入（config.json / IPC）→ 是否合法档位。 */
+export function isMessageLevel(v: unknown): v is MessageLevel {
+  return v === 'brief' || v === 'noTools' || v === 'noThink' || v === 'all'
+}
+
+/**
+ * `config.json` 顶层 `display` 段（#137）：消息显示档位，一个电脑一个值、所有连接手机共用。
+ * 与 `antiHandroll` 一样只作文档与字段对照的单一声明——配置是自由 JSON，读取端各自 try/catch 回落
+ * （见 `remote/web/display.ts` 的 readDisplayLevel）。
+ */
+export interface DisplayConfig {
+  /** 档位：精简 / 不显示工具调用 / 不展示思考 / 全部消息；缺省 `brief`。 */
+  messageLevel?: MessageLevel
+}
+
+/**
+ * `config.json` 顶层 `knowledge` 段（#106 / #144）：知识模块总开关与联网调研门配置。
+ * 只作文档与字段对照的单一声明——读取端（`knowledge.ts` 的 `knowledgeEnabled`、
+ * `network-research-gate.ts` 的 `readNetworkConfig`）各自 try/catch 回落。
+ */
+export interface KnowledgeConfig {
+  /** 知识模块总开关；`false` 关闭全部 knowledge_* 检索与写入（缺省开）。 */
+  enabled?: boolean
+  /** 联网调研门（#144：默认自动联网、按回合预算、24h 缓存、全局速率兜底）。 */
+  network?: {
+    /** `false` 关闭自动联网（缺省开）。 */
+    enabled?: boolean
+    /** 每个用户回合最多几个调研任务（默认 3，硬上限 5）。 */
+    perTurnTasks?: number
+    /** 全局每小时最多几次调研任务（默认 30）。 */
+    hourlyCap?: number
+    /** 相同 / 近似查询缓存有效期，毫秒（默认 24 小时；0 = 不读缓存）。 */
+    cacheTtlMs?: number
+  }
 }
 
 /**
@@ -512,6 +552,34 @@ export function mergeAntiHandrollPatch(patch: Record<string, unknown>): Record<s
   return { ...patch, antiHandroll: { ...disk, ...(inc as Record<string, unknown>) } }
 }
 
+/**
+ * 把补丁里的 `knowledge` 段**深合并**到磁盘上的 `knowledge` 上（`network` 再合并一层）。
+ *
+ * 与 `mergeAntiHandrollPatch` 同一个理由：`setConfig` 顶层是替换语义，设置页只写
+ * `{knowledge:{network:{enabled:false}}}` 会把这个对象整个换掉，把 `knowledge.enabled` 等兄弟键一起抹掉。
+ */
+export function mergeKnowledgePatch(patch: Record<string, unknown>): Record<string, unknown> {
+  if (!patch || typeof patch !== 'object') return patch
+  if (!Object.prototype.hasOwnProperty.call(patch, 'knowledge')) return patch
+  const inc = patch.knowledge
+  if (inc === undefined) return patch
+  if (!inc || typeof inc !== 'object' || Array.isArray(inc)) return patch
+  const diskRaw = peekConfigForMerge().knowledge
+  const disk = diskRaw && typeof diskRaw === 'object' && !Array.isArray(diskRaw) ? (diskRaw as Record<string, unknown>) : {}
+  const incObj = inc as Record<string, unknown>
+  const diskNet =
+    disk.network && typeof disk.network === 'object' && !Array.isArray(disk.network)
+      ? (disk.network as Record<string, unknown>)
+      : {}
+  const incNet =
+    incObj.network && typeof incObj.network === 'object' && !Array.isArray(incObj.network)
+      ? (incObj.network as Record<string, unknown>)
+      : null
+  const merged: Record<string, unknown> = { ...disk, ...incObj }
+  if (incNet) merged.network = { ...diskNet, ...incNet }
+  return { ...patch, knowledge: merged }
+}
+
 /** 一条排队补丁的应用结果（裸下标，由调用方包成自己的失败类型——config 层不 import 导入协议）。 */
 export interface HeldPatchOutcome {
   /** 应用失败的补丁下标（落盘失败）。 */
@@ -541,7 +609,7 @@ export function applyHeldPatches(held: Array<Record<string, unknown>>): HeldPatc
     if (Object.prototype.hasOwnProperty.call(patch, 'models')) touchedModels = true
     const r = patch.removedProviders
     if (Array.isArray(r)) for (const id of r) if (typeof id === 'string') removedIds.add(id)
-    if (!setConfig(mergeAntiHandrollPatch(mergeModelsPatch(patch)))) failures.push({ index })
+    if (!setConfig(mergeKnowledgePatch(mergeAntiHandrollPatch(mergeModelsPatch(patch))))) failures.push({ index })
   }
   return { failures, touchedModels, removedIds }
 }
@@ -812,7 +880,7 @@ export function registerConfigIpc(getWindow: () => BrowserWindow | null): void {
       if (patch && typeof patch === 'object') heldPatches.push(patch)
       return { ok: true, queued: true }
     }
-    const ok = setConfig(mergeAntiHandrollPatch(mergeModelsPatch(patch)))
+    const ok = setConfig(mergeKnowledgePatch(mergeAntiHandrollPatch(mergeModelsPatch(patch))))
     return { ok, ...(ok ? {} : { error: 'config-write-failed' }) }
   })
 }

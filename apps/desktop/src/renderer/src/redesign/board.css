@@ -4984,11 +4984,15 @@ button.bd__fptext {
    这里不另造一个橙色类：那会让同一件事有两套写法，以后调色还要改两处。 */
 
 /* 详情页的留痕缺口摘要：`.cf-setrow__note--warn` 是 11px 橙字、`flex: none` + `nowrap`
-   （它是给设置行用的），这里是一整句、必须能换行，所以显式放开并给一点上边距。 */
-.bd__gapswarn {
+   （它是给设置行用的），这里是一整句、必须能换行，所以显式放开并给一点上边距。
+   **用双类选择器抬高权重**：`.cf-setrow__note` 的 `white-space: nowrap` 在另一张样式表里以同权重
+   出现，单类 `.bd__gapswarn` 会被它压回 nowrap（320 宽实测 sw 283 > cw 201 被容器裁掉）。
+   `overflow-wrap: anywhere` 另为无空格长 token（如 `cf.board.gap_features_empty`）兜底，让它也能断行。 */
+.cf-setrow__note.bd__gapswarn {
   display: block;
   margin-top: 8px;
   white-space: normal;
+  overflow-wrap: anywhere;
   line-height: 1.55;
 }
 

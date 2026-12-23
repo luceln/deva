@@ -17,19 +17,18 @@
  *     ⑩ UI 路径否决 pass（最低 research，强度至少 full）。
  *   C 写门按 approval 四档分叉（checkWriteGate）：
  *     ⑪ manual：无简报首写出确认卡；
- *     ⑫ assisted（默认）：小改静默放行 / 核心要求简报（不出卡）/ 硬红线出卡；
+ *     ⑫ assisted（默认）：小改静默放行 / 核心中段兜底放行（#129 调研挪到决策点，不再要求简报、不出卡）/ 硬红线出卡；
  *     ⑬ auto：非硬红线一律放行 / 硬红线出卡；
  *     ⑭ off：不拦；
- *     ⑮ firstWriteDone 不短路核心：先小改放行后写核心，仍被重新判定；
- *     ⑯ 返工解析器接入：注入返工次数后，同一小改从放行降级为要求调研；
+ *     ⑮ firstWriteDone 不短路核心：先小改放行后写核心（弱模型硬红线），仍被重新判定出卡；
+ *     ⑯ 返工解析器接入：注入返工次数后，同一小改（弱模型）从放行降级为出确认卡；
  *     ⑰ assisted 硬红线出卡 → 选「本次豁免」→ 重试同一写入放行、不再弹卡（豁免只属本任务）；
  *     ⑱ auto 硬红线出卡 → 选「本次豁免」→ 重试同一写入放行、不再弹卡。
  *
  * 反向注入（`--break=`）：
  *   - `no-ui-veto`：把 scoreTrust 里「界面路径否决 pass」掐掉 → ⑩ 必红；
  *   - `no-hardline`：把硬红线掐掉 → ⑨ 必红；
- *   - `no-rework`：把返工扣分掐掉 → ⑦ 与 ⑯ 必红；
- *   - `no-core-shortcircuit`：把「firstWriteDone 只对非硬信号短路」改成无条件短路 → ⑮ 必红；
+ *   - `no-rework`：把返工扣分掐掉 → ⑦ 与 ⑯ 必红； *   - `no-core-shortcircuit`：把「firstWriteDone 只对非硬信号短路」改成无条件短路 → ⑮ 必红；
  *   - `no-exempt-before-ask`：把豁免放行从 ask 分支之前拿掉（回退缺陷）→ ⑰⑱ 必红。
  *
  * 用法：`node .deva/qa/check-guard-trust.cjs [--break=<name>]`
@@ -298,7 +297,7 @@ async function main() {
   M.clearGuard('s-a-research')
   asked = []
   r = await gate('s-a-research', 't1', { args: { path: A, content: 'x' }, ...HI })
-  yes('⑫ assisted 核心目录 → 要求简报（isError、不出卡）', r && r.isError === true && asked.length === 0 && String(r.content).includes('简报'), { isError: r && r.isError, asked: asked.length })
+  yes('⑫ assisted 核心目录(信任分 research) → 写门兜底放行（不再要求简报、不出卡）', r === null && asked.length === 0, { r, asked: asked.length })
   M.clearGuard('s-a-ask')
   asked = []
   r = await gate('s-a-ask', 't1', { args: { path: A, content: 'x' }, ...LO })
@@ -332,20 +331,20 @@ async function main() {
   r = await gate('s-core', 't1', { args: { path: 'docs/y.md', content: 'x' }, ...HI })
   yes('⑮ 再写非核心 → 短路放行', r === null && asked.length === 0, { r })
   asked = []
-  r = await gate('s-core', 't1', { args: { path: A, content: 'x' }, ...HI })
-  yes('⑮ 再写核心目录 → 不被短路，重新判定要求简报', r && r.isError === true && asked.length === 0, { r: r && r.summary, asked: asked.length })
+  r = await gate('s-core', 't1', { args: { path: A, content: 'x' }, ...LO })
+  yes('⑮ 再写核心目录(弱模型硬红线) → 不被 firstWriteDone 短路，仍出卡', asked.length === 1 && r && r.isError === true, { r: r && r.summary, asked: asked.length })
 
-  /* ⑯ 返工解析器接入：注入返工次数后同一小改从放行降级为要求调研 */
+  /* ⑯ 返工解析器接入：注入返工次数后，同一小改（弱模型）从「research 段兜底放行」降级为「出确认卡」 */
   setApproval('assisted')
   M.setGuardReworkResolver((sid) => (sid === 's-rework' ? 3 : 0))
   M.clearGuard('s-norework')
   asked = []
-  r = await gate('s-norework', 't1', { args: { path: DOC, content: 'x' }, ...HI })
-  yes('⑯ 无返工（解析器返回 0）：强模型小改 → 放行', r === null && asked.length === 0, { r })
+  r = await gate('s-norework', 't1', { args: { path: DOC, content: 'x' }, ...LO })
+  yes('⑯ 无返工（解析器返回 0）：弱模型小改 60 分 → research 段兜底放行', r === null && asked.length === 0, { r })
   M.clearGuard('s-rework')
   asked = []
-  r = await gate('s-rework', 't1', { args: { path: DOC, content: 'x' }, ...HI })
-  yes('⑯ 返工 3 项（解析器返回 3）：同一小改 → 降级为要求调研', r && r.isError === true && asked.length === 0 && String(r.content).includes('简报'), { isError: r && r.isError, asked: asked.length })
+  r = await gate('s-rework', 't1', { args: { path: DOC, content: 'x' }, ...LO })
+  yes('⑯ 返工 3 项（解析器返回 3）：同一小改扣到 30 分 → 出确认卡', asked.length === 1 && r && r.isError === true, { asked: asked.length, summary: r && r.summary })
 
   /* ⑰ assisted 硬红线（核心 + 弱模型）：选「本次豁免」后重试同一写入放行、不再弹卡。
      缺陷背景：豁免放行排在 ask 分支之后 → 选完豁免重试又弹同一张卡，硬红线场景没有出口。 */

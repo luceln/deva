@@ -19,6 +19,7 @@ import {
   requireHuman,
   writableCard
 } from './board-store'
+import { isInsideRoot } from './worktree/paths'
 
 /**
  * 看板 · 项目 CRUD（主进程）。
@@ -57,6 +58,42 @@ export function listProjects(includeArchived = false): BoardProject[] {
 export function getProject(id: string): BoardProject | null {
   ensureLoaded()
   return projectCache.get(id) ?? null
+}
+
+/**
+ * 按当前挂载目录推导项目：哪个项目的 `root` 包含它，就属于哪个项目。
+ *
+ * ## 为什么「子目录算命中」而不是要求完全相等
+ *
+ * 用户常常在 monorepo 的子包里干活（挂载 `E:\deva\apps\desktop`，项目根是 `E:\deva`）。
+ * 要求完全相等的话，他每次都得手动指定项目——那等于把「自动推导」这件事废掉。
+ * 反过来「父目录也算命中」是错的：挂载 `E:\` 时它包含所有项目，此时「我在哪个项目里」
+ * 没有答案，应该退回「列全部」，而不是随便挑一个。
+ *
+ * ## 为什么用 `isInsideRoot` 而不是字符串前缀比较
+ *
+ * `startsWith` 会把 `E:\deva2` 当成 `E:\deva` 的子目录。`isInsideRoot` 归一化后
+ * 逐段 `relative()`，大小写 / 尾斜杠 / `\\?\` 差异都被吃掉（见 `worktree/paths.ts` 的注释）。
+ *
+ * ## 多个项目命中时怎么办
+ *
+ * 取 `root` **最长**（最具体）的那个：项目根 `E:\deva` 与 `E:\deva\apps\desktop` 同时
+ * 包含挂载目录时，后者更具体，是用户心里那个项目。长度相同（同一目录）时按创建时间取早的。
+ *
+ * 返回 `null` 表示推导不出（没挂载 / 没有项目绑了目录 / 命中的项目已归档）。
+ *
+ * **共用**：`tools.ts` 的 `board_*` 依目录推导项目与 `release-summary.ts` 的仓库匹配都调它，
+ * 落在这里而不是 `tools.ts`，避免 `tools → release-summary → tools` 的反向 import 成环。
+ */
+export function projectOfFocusRoot(focusRoot: string | null | undefined): BoardProject | null {
+  if (!focusRoot || typeof focusRoot !== 'string' || !focusRoot.trim()) return null
+  let best: BoardProject | null = null
+  for (const p of listProjects()) {
+    if (!p.root) continue
+    if (!isInsideRoot(p.root, focusRoot)) continue
+    if (!best || p.root.length > (best.root?.length ?? 0)) best = p
+  }
+  return best
 }
 
 /* ── 项目写的三个小工具 ───────────────────────────────────────────────────────

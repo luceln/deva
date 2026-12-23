@@ -162,6 +162,8 @@ const STR = {
   fileLoading: ['正在从电脑取文件…', 'Getting the file from your computer…'],
   fileDownload: ['保存 / 分享', 'Save / Share'],
   fileNoPreview: ['这种文件不能直接预览。', 'This file can’t be previewed here.'],
+  viewPreview: ['查看原型', 'View prototype'],
+  previewOnComputer: ['请在电脑上查看', 'View on computer'],
   // 交互卡
   askFrom: ['{who} 想问你', '{who} has a question'],
   submit: ['提交', 'Submit'],

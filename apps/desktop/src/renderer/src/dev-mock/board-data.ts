@@ -1506,6 +1506,89 @@ export const BOARD_REQ_CARDS = [
     creator: BOARD_DEVA,
     priority: 'P2' as const,
     tags: ['留痕', '样板']
+  },
+
+  /* ══════════════ 极限长文本样例（#142） ══════════════
+   *
+   * 新增的**集中卡** `card_req_longtext`：把「会显示到界面」的各类长文本集中放好，平时开预览点开它
+   * 就能看到长文本状态下各区块的折行 / 截断 / 滚动，不必走查时再临时注入。标题的**极限样例仍用
+   * `card_req_longtitle`**（`--break=truncate-title` 针对它），本卡不再重复标题的极限值；其余正常卡
+   * 仍保持短文案，正常与极限两种状态并存、互不干扰（散进正常卡会让既有走查的断言与截图全部漂移，
+   * 所以集中单独一条）。
+   *
+   * 阈值：中文 ≥60 字，或一个无空格长串（URL / 路径 / 文件名，非中文非空白）≥40 字符。
+   * 判据 `.deva/qa/check-mock-extremes.cjs` 按字段域量最长样例，这张卡供它吃：
+   * 里程碑标题 / 里程碑详情 / 提交信息 / 验收标题 / 验收命令 / 验收证据 / 决策否掉方案。
+   */
+  {
+    id: 'card_req_longtext',
+    seq: 99,
+    title: '极限长文本样例：各类文本域的超长与不换行串都集中在这张卡上',
+    kind: 'req' as const,
+    cardType: 'item' as const,
+    column: 'clarify' as const,
+    draft: false,
+    dragged: false,
+    createdAt: NOW - D * 2,
+    updatedAt: NOW - H * 4,
+    enteredColumnAt: NOW - D * 2,
+    creator: BOARD_DEVA,
+    priority: 'P2' as const,
+    tags: ['边界', '长文本'],
+    description: [
+      '这一张卡把所有会显示到界面的长文本集中放好：描述、里程碑、提交、验收、决策各来一条极限值，',
+      '平时开预览点开它就能看到长文本的折行与截断，不必再走查时临时注入。',
+      '',
+      '一个故意不换行的长串（验 `overflow-wrap` / 横向滚动，不撑破容器）：',
+      '',
+      'https://deva.example.com/knowledge/briefs/session-2026-12-23T13-41-07Z/2026-12-23-approval-gate-commit-integration-and-extremes-fixture-report-abcdef0123456789',
+      '',
+      '一段中文长描述（≥60 字）用来验正文列在窄窗口下拉到 320px 时中文按字折行、行高不被撑开、',
+      '段落之间不出现横向溢出条，也不把右侧的滚动条挤到看不见的位置，长 URL 与长 sha 都留在各自容器内。'
+    ].join('\n'),
+    comments: [shortNote(NOW - H * 5)],
+    decisions: [
+      decision('dc_longtext_1', 6, {
+        conclusion: '极限长文本样例集中成一张卡，不散进其它卡',
+        rejected:
+          '把超长里程碑、超长提交说明、超长验收标题分散塞进已有的十几张正常卡里，让每张卡都顺带长一点，看起来数据更「自然」也不必再造一张卡，结果正常样例不再是正常样例、既有走查与截图也全部要重来',
+        reason: '集中成一张卡，走查长文本时只要点开它，正常卡仍保持短文案，两种状态互不干扰；散进正常卡会让既有走查的断言与截图全部漂移',
+        scope: 'dev-mock/board-data.ts',
+        stage: 'scope',
+        decidedAt: NOW - H * 5
+      })
+    ],
+    /* 提交：一条超长标题（≥60 字）+ 一个 40 位 sha。界面上提交行按两列折行，sha 定长不换行。 */
+    commits: [
+      seedCommit(
+        'c99abcdef0123456789abcdef0123456789abcde',
+        'fix(board): 列宽拖到最窄时卡片标题与下拉箭头连排并溢出容器边缘，改成标题单行省略、箭头固定右侧且不参与收缩，同时保证鼠标悬停仍能看到完整标题',
+        NOW - H * 8
+      )
+    ],
+    verifications: [
+      {
+        id: 'vf_longtext_1',
+        title: '极限长文本在窄窗口下按字折行、不出现横向溢出条、也不把右侧滚动条挤出可视区，长地址与长 sha 都留在自己的容器内不撑破布局，更不与相邻区块的边框重叠、不把整个页面撑出横向滚动',
+        category: 'positive' as const,
+        command:
+          'node .deva/qa/check-board-comment-blocking/ui-guard-with-an-extremely-long-script-file-name-0123456789.cjs',
+        result: 'pass' as const,
+        evidence:
+          'E1，320px 列宽下该卡七个区块的 scrollWidth 全部等于 clientWidth，页面 documentElement 也没有横向滚动；长 URL 与 40 位 sha 都在自身容器内换行或保持定长，右侧滚动条位置与正常宽度时一致、没有被内容挤走',
+        createdAt: NOW - H * 7
+      }
+    ],
+    milestones: [
+      {
+        id: 'ms_longtext_1',
+        at: NOW - D * 2,
+        stage: 'clarify' as const,
+        title: '需求提出：把「会显示到界面」的各类长文本集中成一张卡，默认数据里就带超长样例，平时打开预览就能看到长文本状态，不必每次走查再临时注入、也不让正常卡跟着变长',
+        detail:
+          '起因是走查长文本时要临时注入数据；补成常驻样例后，正常卡与极限卡同时存在，改样式时两种状态可以同屏对照，既不必每次重建数据，也不用担心注入脚本与产品组件互相干扰'
+      }
+    ]
   }
 ]
 export const BOARD_BUG_CARDS = [
@@ -2114,5 +2197,5 @@ export const BOARD_ALL_CARDS = [
  * 不编造协议里没有的字段：只保留 `BoardFile` 里真实存在的 `lastSeq`。
  */
 export const BOARD_META = {
-  lastSeq: 98 /* 演示草稿卡 card_req_26 手动给 seq 26，不占自增号；card_req_95 是空归类样板 */
+  lastSeq: 99 /* 演示草稿卡 card_req_26 手动给 seq 26，不占自增号；card_req_95 是空归类样板；card_req_longtext（#142）占 99 */
 }

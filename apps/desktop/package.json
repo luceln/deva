@@ -1,6 +1,6 @@
 {
   "name": "devaplus",
-  "version": "0.1.18-plus.5",
+  "version": "0.1.18-plus.6",
   "description": "Deva 桌面应用",
   "main": "./out/main/index.js",
   "author": "sqfcy",
@@ -10,8 +10,10 @@
   "scripts": {
     "dev": "npm run build:mobile && electron-vite dev",
     "dev:renderer": "vite --config vite.renderer.config.ts",
-    "build": "electron-vite build && npm run build:mobile",
+    "build": "electron-vite build && npm run build:mobile && npm run build:mobile-preview && npm run build:pc-preview",
     "build:mobile": "vite build --config vite.mobile-plus.config.ts",
+    "build:mobile-preview": "vite build --config vite.mobile-plus-preview.config.ts",
+    "build:pc-preview": "vite build --config vite.renderer-preview.config.ts",
     "start": "electron-vite preview",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
@@ -71,6 +73,7 @@
     "rehype-highlight": "^7.0.1",
     "remark-gfm": "^4.0.0",
     "typescript": "^5.7.2",
-    "vite": "^5.4.11"
+    "vite": "^5.4.11",
+    "vite-plugin-singlefile": "^2.3.4"
   }
 }

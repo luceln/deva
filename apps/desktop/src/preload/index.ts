@@ -2,10 +2,13 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { EffortLevel } from '../shared/effort'
 import type { UpdateState } from '../shared/update'
 import type { DeliverableInfo } from '../shared/deliverables'
+import type { PreviewEnsureOptions, PreviewEnsureResult, PreviewInfo } from '../shared/previews'
 import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, PhoneVia } from '../shared/phone'
 import type { AgentDraft, AutotaskDraft } from '../shared/drafts'
 import type { SentenceOverview } from '../shared/items-overview'
+import type { ReleaseSummary } from '../shared/release-summary'
 import type { BrowserLiveFrame, BrowserUiState } from '../shared/browser'
+import type { DevicePresetId } from '../shared/device-presets'
 import type {
   ChatSendRequest,
   ChatInsertRequest,
@@ -28,6 +31,7 @@ import type {
   PlanResponse,
   TodoState,
   MountResponse,
+  PendingMemberReq,
   DispatchResponse,
   ResolveAutotaskResult,
   ReqDecision,
@@ -977,6 +981,12 @@ const api = {
     /** 载入某会话历史，重建展示气泡 */
     loadSession: (sessionId: string, workspaceRoot: string | null): Promise<DisplayMessage[]> =>
       ipcRenderer.invoke('chat:load-session', sessionId, workspaceRoot),
+    /**
+     * 主会话可见的成员会话待决需求卡（#144）：传主会话 id，按成员会话 parentId 归属匹配。
+     * 返回项 `{ sid, memberName, block }`，`sid` 是成员会话 id；处置与回执落该会话。
+     */
+    pendingMemberReqs: (sessionId: string): Promise<PendingMemberReq[]> =>
+      ipcRenderer.invoke('chat:pending-member-reqs', sessionId),
     /** 对话记录里的图片附件（ref 见 AttachmentChip）：缩略图，full 为 true 时取原图（data URI）；对不上为 null */
     attachmentImage: (sessionId: string, ref: string, full = false): Promise<string | null> =>
       ipcRenderer.invoke('chat:attachment-image', sessionId, ref, full),
@@ -1645,6 +1655,15 @@ const api = {
     }
   },
   /**
+   * 变更汇总（#113，`release:summary`，只读聚合）。见 `main/services/release-summary.ts` 与
+   * `shared/release-summary.ts`。`root` 是仓库目录（看板项目绑定的目录），省略时主进程退到第一个绑定项目。
+   * 打开面板取一次即可，不轮询、不订阅变更事件。
+   */
+  release: {
+    summary: (opts: { root?: string }): Promise<ReleaseSummary> =>
+      ipcRenderer.invoke('release:summary', opts ?? {})
+  },
+  /**
    * 系统剪贴板纯文本读写（走主进程原生 clipboard）。
    * sandbox 下 navigator.clipboard.readText 不可靠，故读/写统一走这里。
    */
@@ -1669,6 +1688,15 @@ const api = {
     /** 在系统文件管理器中显示并选中该文件。 */
     reveal: (sessionId: string, toolUseId: string, index: number): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('deliverables:reveal', sessionId, toolUseId, index)
+  },
+  /**
+   * 原型预览（#138 阶段 1）：把构建产物登记到 DEVA_HOME/previews/<sid>/<id>/ 并拿内网 server 的地址。
+   * `ensure` 幂等（同一 <sid>/<id> 重复登记复用）；`source` 传交付物路径时，deliverables:inspect 会把它标为原型。
+   */
+  previews: {
+    ensure: (sessionId: string, opts?: PreviewEnsureOptions): Promise<PreviewEnsureResult> =>
+      ipcRenderer.invoke('previews:ensure', sessionId, opts ?? {}),
+    list: (sessionId: string): Promise<PreviewInfo[]> => ipcRenderer.invoke('previews:list', sessionId)
   },
   /** 角色的默认工作区（没挂载工作区时的落点，见 main/services/role-home.ts）：角色编辑页用。 */
   workspace: {
@@ -1696,6 +1724,21 @@ const api = {
     /** 展开窗口：切到指定标签，或某个对话的当前标签。 */
     open: (opts: { tab?: string; sessionId?: string } = {}): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('browser:open', opts),
+    /**
+     * 在内置浏览器里打开一个网址（#139，交付卡「查看原型」等）：窗口没开先展开，复用本对话同 URL 标签或新建；
+     * kind 决定新标签的默认设备预设（mobile→iPhone 16，pc→auto）。返回新/复用的 tabId 或错误。
+     */
+    openUrl: (
+      sessionId: string,
+      opts: { url: string; kind?: 'mobile' | 'pc' }
+    ): Promise<{ ok: true; tabId: string } | { ok: false; error: string }> =>
+      ipcRenderer.invoke('browser:open-url', sessionId, opts),
+    /** 设置某标签的设备预设（#139，per-tab）：auto = 关闭模拟。 */
+    setDevice: (tabId: string, presetId: DevicePresetId): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke('browser:set-device', tabId, presetId),
+    /** 弹出系统原生设备预设菜单（#139，单选、当前项打勾）；返回选中的 presetId，取消返回 null。 */
+    presetMenu: (tabId: string, at: { x: number; y: number }): Promise<{ presetId: DevicePresetId | null }> =>
+      ipcRenderer.invoke('browser:preset-menu', tabId, at),
     /** 收起到胶囊（网页继续在后台运行）。 */
     dock: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('browser:dock'),
     /** 关闭某对话打开的全部网页（正等用户操作时不关，返回 ok:false）。 */

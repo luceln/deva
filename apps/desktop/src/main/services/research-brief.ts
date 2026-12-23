@@ -6,8 +6,8 @@
  * 1. 路 1 本地：`searchProjectDocs`（`AGENTS.md` + `notes/`，范围与 `loadProjectDocChain` 一致）+ `searchLocal`（全项目扫描）；
  * 2. 路 2 存量：`searchStock`（结项 stable / `notes/implemented` / 记忆）+ `items.json`（`searchKnowledge`）；
  * 3. 合并成 `reuse`（每条带引用）、汇总三路 `gaps`、标 `pendingReview`（`reviewAt < now`）；
- * 4. `classifyBriefTier()` 分档；档 2 且未获联网同意 → 给 `researchSeed`（`knowledge_brief` 返回
- *    `reqresearch` 种子，由用户点「同意联网」）；已获同意 → 跑网络循环（只认已连接的 anysearch MCP）；
+ * 4. `classifyBriefTier()` 分档；档 2 默认自动跑网络循环（受每回合预算 / 24h 缓存 / 全局速率约束，
+ *    只认已连接的 anysearch MCP）；只有未进入自动模式的旧调用才返回 `researchSeed`；
  * 5. 模型回填的 `rejected` / `outOfScope` / `terms` 生成器先检查非空，缺了写进 `gaps`。
  *
  * ## 为什么轮次与引用白名单只在内存里
@@ -35,6 +35,12 @@ import { dispatchMcpTool, findConnectedTools, type ConnectedMcpTool } from './mc
 import { LOCAL_TOP_K, searchLocal, searchProjectDocs, type LocalHit } from './knowledge-local'
 import { searchKnowledge } from './knowledge'
 import { searchStock } from './knowledge-stock'
+import {
+  lookupNetworkCache,
+  precheckNetworkGate,
+  storeNetworkCache,
+  takeNetworkTask
+} from './network-research-gate'
 
 /** 网络调研默认轮数 / 上限（note §4.3：默认 2、上限 3）。 */
 export const DEFAULT_RESEARCH_ROUNDS = 2
@@ -153,6 +159,10 @@ export interface NetworkResearchInput {
   maxRounds?: number
   signal?: AbortSignal
   sessionId?: string
+  /** 本轮 id（#144 回合预算的键）。 */
+  turnId?: string
+  /** 同一 query 最近一次 `reqresearch` 被用户取消。 */
+  networkDeclined?: boolean
 }
 
 export interface NetworkResearchResult {
@@ -163,6 +173,8 @@ export interface NetworkResearchResult {
   /** 本次循环里 search / extract 见过的 URL（**不持久化**，只给判据 / 调试看）。 */
   searchedUrls: string[]
   extractedUrls: string[]
+  /** 命中 24 小时缓存（未触网、未消耗预算）。 */
+  cached?: boolean
 }
 
 const URL_RE = /https?:\/\/[^\s"'<>)\]]+/g
@@ -214,22 +226,38 @@ function buildCitation(url: string, content: string): BriefCitation {
  *  - 停止条件：轮数到顶 / 引用够（`ENOUGH_CITATIONS`）/ 本轮没搜出新 URL。
  */
 export async function runNetworkResearch(input: NetworkResearchInput): Promise<NetworkResearchResult> {
+  const blocked = (gap: string): NetworkResearchResult => ({
+    citations: [],
+    gaps: [gap],
+    rounds: 0,
+    searchedUrls: [],
+    extractedUrls: []
+  })
+  /* 开关 / 用户取消先判：关掉或同一 query 取消过，连缓存也不读。 */
+  const pre = precheckNetworkGate({ declined: input.networkDeclined })
+  if (!pre.ok) return blocked(pre.gap)
+  /* 缓存命中不触网、不消耗回合预算，也不计入每小时速率。 */
+  const cached = lookupNetworkCache(input.query)
+  if (cached) {
+    return { citations: cached, gaps: [], rounds: 0, searchedUrls: [], extractedUrls: [], cached: true }
+  }
+  const tools = findConnectedTools('anysearch')
+  const searchTool = pickAnysearchTool(tools, 'search')
+  const extractTool = pickAnysearchTool(tools, 'extract')
+  if (!searchTool) return blocked('未连接 anysearch MCP，未做网络调研')
+  /* 确认要真的触网才占额度：同回合的并发调用在第一个 await 之前就同步扣减。 */
+  const allow = takeNetworkTask({
+    query: input.query,
+    turnId: input.turnId,
+    sessionId: input.sessionId,
+    declined: input.networkDeclined
+  })
+  if (!allow.ok) return blocked(allow.gap)
+
   const maxRounds = Math.min(
     MAX_RESEARCH_ROUNDS,
     Math.max(1, Math.floor(input.maxRounds ?? DEFAULT_RESEARCH_ROUNDS))
   )
-  const tools = findConnectedTools('anysearch')
-  const searchTool = pickAnysearchTool(tools, 'search')
-  const extractTool = pickAnysearchTool(tools, 'extract')
-  if (!searchTool) {
-    return {
-      citations: [],
-      gaps: ['未连接 anysearch MCP，未做网络调研'],
-      rounds: 0,
-      searchedUrls: [],
-      extractedUrls: []
-    }
-  }
   const searchedUrls: string[] = []
   const extractedUrls: string[] = []
   const citations: BriefCitation[] = []
@@ -238,40 +266,45 @@ export async function runNetworkResearch(input: NetworkResearchInput): Promise<N
   const queries = baseQueries.length ? baseQueries : [input.query]
   let rounds = 0
 
-  for (let round = 0; round < maxRounds; round++) {
-    rounds++
-    /* 第一轮跑给定查询词；之后轮给每个查询词加「best practice」再搜一次（仍是同一查询词族） */
-    const roundQueries = round === 0 ? queries : queries.map((q) => `${q} best practice`)
-    const roundUrls: string[] = []
-    for (const q of roundQueries) {
-      const r = await dispatchMcpTool(searchTool.fqName, { query: q }, input.signal, input.sessionId)
-      if (r.isError) {
-        gaps.push(`anysearch search 失败：${firstLine(r.content)}`)
-        continue
+  try {
+    for (let round = 0; round < maxRounds; round++) {
+      rounds++
+      /* 第一轮跑给定查询词；之后轮给每个查询词加「best practice」再搜一次（仍是同一查询词族） */
+      const roundQueries = round === 0 ? queries : queries.map((q) => `${q} best practice`)
+      const roundUrls: string[] = []
+      for (const q of roundQueries) {
+        const r = await dispatchMcpTool(searchTool.fqName, { query: q }, input.signal, input.sessionId)
+        if (r.isError) {
+          gaps.push(`anysearch search 失败：${firstLine(r.content)}`)
+          continue
+        }
+        for (const u of extractUrls(r.content)) {
+          if (!searchedUrls.includes(u)) searchedUrls.push(u)
+          if (!roundUrls.includes(u)) roundUrls.push(u)
+        }
       }
-      for (const u of extractUrls(r.content)) {
-        if (!searchedUrls.includes(u)) searchedUrls.push(u)
-        if (!roundUrls.includes(u)) roundUrls.push(u)
+      if (!extractTool) {
+        gaps.push('未连接 anysearch 的 extract 工具（只 search 不能作为引用）')
+        break
       }
-    }
-    if (!extractTool) {
-      gaps.push('未连接 anysearch 的 extract 工具（只 search 不能作为引用）')
-      break
-    }
-    const toExtract = roundUrls.filter((u) => !extractedUrls.includes(u)).slice(0, MAX_EXTRACTS_PER_ROUND)
-    for (const url of toExtract) {
-      const r = await dispatchMcpTool(extractTool.fqName, { url }, input.signal, input.sessionId)
-      if (r.isError) {
-        gaps.push(`extract 失败（${url}）：${firstLine(r.content)}`)
-        continue
+      const toExtract = roundUrls.filter((u) => !extractedUrls.includes(u)).slice(0, MAX_EXTRACTS_PER_ROUND)
+      for (const url of toExtract) {
+        const r = await dispatchMcpTool(extractTool.fqName, { url }, input.signal, input.sessionId)
+        if (r.isError) {
+          gaps.push(`extract 失败（${url}）：${firstLine(r.content)}`)
+          continue
+        }
+        extractedUrls.push(url)
+        citations.push(buildCitation(url, r.content))
       }
-      extractedUrls.push(url)
-      citations.push(buildCitation(url, r.content))
+      if (citations.length >= ENOUGH_CITATIONS) break
+      if (round > 0 && toExtract.length === 0) break
     }
-    if (citations.length >= ENOUGH_CITATIONS) break
-    if (round > 0 && toExtract.length === 0) break
+  } catch (e) {
+    gaps.push(`网络调研失败：${firstLine((e as Error)?.message ?? String(e))}，未做网络调研`)
   }
-  if (!citations.length) gaps.push('网络调研没有取到可引用的正文（extract 无结果）')
+  if (!citations.length) gaps.push('网络调研没有取到可引用的正文（extract 无结果），未做网络调研')
+  if (citations.length) storeNetworkCache(input.query, citations)
   return { citations, gaps, rounds, searchedUrls, extractedUrls }
 }
 
@@ -286,12 +319,19 @@ export interface BuildBriefInput {
   flags?: { newDepOrAlgo?: boolean; needsCompare?: boolean }
   /** 返工次数（#109 传入）。 */
   repeatCount?: number
-  /** 用户已同意联网（档 2 走网络路）。 */
+  /** 显式允许档 2 联网（旧的确认卡回填路径 / 库调用）；生产默认走 `networkAuto`。 */
   networkApproved?: boolean
+  /**
+   * 档 2 自动联网（#144）：真 = 直接跑网络循环；假 = 明确不联网且不出确认卡；
+   * 缺省 = 旧库调用，保留 `researchSeed` 分支。
+   */
+  networkAuto?: boolean
   /** 用户已明确拒绝联网（之前取消过 `reqresearch` 卡）。 */
   networkDeclined?: boolean
   signal?: AbortSignal
   sessionId?: string
+  /** 本轮 id（回合预算）。 */
+  turnId?: string
 }
 
 /** `reqresearch` 种子里由生成器填的四个字段（`query` 另带）。 */
@@ -320,8 +360,9 @@ function pushUnique(target: string[], items: string[]): void {
  * 生成一份上下文简报（不写盘——写盘由调用方做，便于判据直调）。
  *
  * 档 0：不跑任何检索，直接给一份空壳简报（字段齐全）。
- * 档 2 且 `networkApproved` 为假：不触网，返回 `researchSeed`；`networkDeclined` 为真时 `gaps`
- * 写「未做网络调研（用户未同意）」，否则写「未做网络调研（待用户同意联网）」。
+ * 档 2：`networkDeclined` 为真写「未做网络调研（用户未同意）」；`networkAuto` / `networkApproved` 为真
+ * 直接跑联网循环（开关、预算、缓存、速率由 gate 判定，缺口写进 `gaps`）；`networkAuto === false` 写
+ * 「未做网络调研（已关闭联网）」；两者都缺省（旧库调用）才返回 `researchSeed`。
  */
 export async function buildBrief(input: BuildBriefInput): Promise<BuildBriefResult> {
   const now = Date.now()
@@ -400,20 +441,26 @@ export async function buildBrief(input: BuildBriefInput): Promise<BuildBriefResu
     compare = { baseline, current: [], add: [] }
   }
 
-  /* 路 3：档 2 才谈网络；未获同意先出确认卡（不触网） */
+  /* 路 3：档 2（#144 默认自动联网；保留的确认卡 / 旧库调用才出 researchSeed） */
   let citations: BriefCitation[] = []
   let researchSeed: ResearchSeedFields | null = null
   if (tier === 2) {
-    if (input.networkApproved) {
+    if (input.networkDeclined) {
+      gaps.push('未做网络调研（用户未同意）')
+    } else if (input.networkApproved === true || input.networkAuto === true) {
       const net = await runNetworkResearch({
         query,
         queries: deriveQueries(query),
         maxRounds: DEFAULT_RESEARCH_ROUNDS,
         signal: input.signal,
-        sessionId: input.sessionId
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        networkDeclined: input.networkDeclined
       })
       citations = net.citations
       pushUnique(gaps, net.gaps)
+    } else if (input.networkAuto === false) {
+      gaps.push('未做网络调研（已关闭联网）')
     } else {
       researchSeed = {
         query,
@@ -422,9 +469,7 @@ export async function buildBrief(input: BuildBriefInput): Promise<BuildBriefResu
         queries: deriveQueries(query),
         maxRounds: DEFAULT_RESEARCH_ROUNDS
       }
-      gaps.push(
-        input.networkDeclined ? '未做网络调研（用户未同意）' : '未做网络调研（待用户同意联网）'
-      )
+      gaps.push('未做网络调研（待用户同意联网）')
     }
   }
 

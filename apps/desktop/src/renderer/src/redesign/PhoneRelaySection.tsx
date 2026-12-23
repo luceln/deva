@@ -69,6 +69,22 @@ let relayDraftUrl: string | null = null
 
 type RelayMode = 'official' | 'self'
 
+/**
+ * 消息档位（#137）：**与移动端「显示档位」同一套取值与措辞**（`mobile-plus/features/chat/display-level.tsx` 的
+ * `MsgLevel`：brief / noTools / noThink / all，默认 brief），这里不另起一套枚举或别名。
+ * 唯一值是 `config.json` 顶层 `display.messageLevel`，读写走既有 `config:get` / `config:set`（顶层浅合并），
+ * 外部改动（手机端等）经 `config:changed`（keys 含 `display`）刷新。
+ */
+type MsgLevel = 'brief' | 'noTools' | 'noThink' | 'all'
+const MSG_LEVELS: readonly MsgLevel[] = ['brief', 'noTools', 'noThink', 'all']
+
+/** 从整份配置里取 `display.messageLevel`；缺省、类型不对或不认识的值一律回落默认「精简」。 */
+function levelOfConfig(cfg: Record<string, unknown> | null | undefined): MsgLevel {
+  const display = cfg && typeof cfg === 'object' ? (cfg as { display?: unknown }).display : undefined
+  const raw = display && typeof display === 'object' ? (display as { messageLevel?: unknown }).messageLevel : undefined
+  return typeof raw === 'string' && (MSG_LEVELS as readonly string[]).includes(raw) ? (raw as MsgLevel) : 'brief'
+}
+
 /** 一条可复制的命令块：`lang` 只用于头部标签，`text` 原样喂给剪贴板（不含预期输出）。 */
 type CmdBlock = { lang: string; text: string }
 
@@ -385,6 +401,58 @@ export function PhoneRelaySection({
    * 「我现在还差什么」一眼可见。不记忆：每次进来都从收起开始。
    */
   const [guideOpen, setGuideOpen] = useState(false)
+  /**
+   * 消息档位（#137）：唯一值 `config.json` 顶层 `display.messageLevel`，缺省「精简」。
+   * 挂载时经 `config:get` 读一次；外部改动（手机端等）经 `config:changed`（keys 含 `display`）刷新；
+   * 自己点选用 `config:set` 写，成功后重读一次 `config:get` 按回流值更新（`set` 自己不会广播 changed）。
+   */
+  const [level, setLevel] = useState<MsgLevel>('brief')
+  /** 写盘期间锁住控件，避免连点让两次 set/get 交错。 */
+  const [levelBusy, setLevelBusy] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    const read = (): void => {
+      void window.deva.config
+        .get()
+        .then((cfg) => {
+          if (live) setLevel(levelOfConfig(cfg))
+        })
+        .catch(() => {
+          /* 读不到就保持当前值（初值「精简」），不打断面板。 */
+        })
+    }
+    read()
+    /* 同 store/models 那条订阅的防御：preload 未及时更新时 onChanged 可能不存在，退化为只在挂载时读一次。 */
+    const onChanged = window.deva.config.onChanged
+    const off =
+      typeof onChanged === 'function'
+        ? onChanged((p) => {
+            if (p.keys.includes('display')) read()
+          })
+        : undefined
+    return () => {
+      live = false
+      off?.()
+    }
+  }, [])
+
+  /** 选档：先写 `display.messageLevel`，成功后重读配置按回流值更新；失败保留原选中并提示。 */
+  const pickLevel = (next: MsgLevel): void => {
+    if (next === level || levelBusy) return
+    setLevelBusy(true)
+    void window.deva.config
+      .set({ display: { messageLevel: next } })
+      .then((res) => {
+        if (res && res.ok === false) throw new Error(res.error || 'config-set-failed')
+        return window.deva.config.get()
+      })
+      .then((cfg) => setLevel(levelOfConfig(cfg)))
+      .catch(() => {
+        toast.show({ variant: 'error', message: t('phone.level.saveFail') })
+      })
+      .finally(() => setLevelBusy(false))
+  }
 
   /* 外部改了地址（另开面板、或本次保存后主进程推送）→ 跟着更新。
      只在「新地址非空」时覆盖草稿：切官方（relayUrl 置空）不能把用户填了一半的草稿抹掉。 */
@@ -533,7 +601,7 @@ export function PhoneRelaySection({
     refresh()
   }
 
-  /* 局域网：整块不渲染（连「中转方式」都不出现）。 */
+  /* 局域网：整块不渲染（连「中转方式」都不出现）。消息档位跟着中转方式这一块走，局域网下也没有。 */
   if (via === 'lan') return null
 
   return (
@@ -562,6 +630,33 @@ export function PhoneRelaySection({
         </div>
       </div>
 
+      {/* 消息档位（#137）：紧跟「中转方式」下面一行。给已连接手机设的显示档位，四档同移动端「显示档位」
+          （精简 / 不显示工具调用 / 不展示思考 / 全部消息），默认精简。读写 config.json 顶层
+          `display.messageLevel`（config:get / config:set），外部改动经 config:changed(keys 含 display) 刷新。 */}
+      <div className="bots-card">
+        <div className="bots-card__row">
+          <div className="bots-card__label">
+            {t('phone.level.title')}
+            <span className="bots-card__hint">{t('phone.level.hint')}</span>
+          </div>
+          <div className="cf-seg" role="radiogroup" aria-label={t('phone.level.title')}>
+            {MSG_LEVELS.map((k) => (
+              <button
+                key={k}
+                type="button"
+                role="radio"
+                aria-checked={level === k}
+                className={`cf-seg__opt${level === k ? ' is-on' : ''}`}
+                disabled={levelBusy}
+                onClick={() => pickLevel(k)}
+              >
+                {t(`phone.level.${k}`)}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
       {mode === 'self' && (
         /*
          * **一张卡**装完整个自建中转教程（前置三条 → 地址 → 第 0 步 → 11 步）。
@@ -569,7 +664,7 @@ export function PhoneRelaySection({
          * 用户原话：「教程卡片有些啰嗦了，一个自建中转教程不就行了？搞这么多卡片」。
          * 原来每样东西一张 `.bots-card`，一屏能堆六七张卡、每张只装一句话。
          * 现在卡内用 `.cf-set__row` 分行（它自带 `+ .cf-set__row` 的上分隔线，是设置区现成的行体系），
-         * 只有「中转方式」留在外面独立一张——那是模式开关，不属于教程。
+         * 只有「中转方式」（及紧跟它的「消息档位」）留在外面独立成卡——那是模式开关/通用设置，不属于教程。
          */
         <div className="cf-set relay-tut">
           {/* 前置三条：只列「必须有」的三样。 */}

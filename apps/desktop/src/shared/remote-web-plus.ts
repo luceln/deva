@@ -20,9 +20,16 @@ import type {
   BoardColumn,
   BoardCommentInput,
   BoardDecision,
+  BoardDecisionInput,
   BoardDecisionStatusInput,
   BoardFeatureWriteAction,
-  BoardProject
+  BoardMilestone,
+  BoardProject,
+  BoardProjectCreate,
+  BoardProjectDeleteMode,
+  BoardProjectUpdate,
+  BoardVerificationCategory,
+  BoardVerificationResult
 } from './board-protocol'
 import type {
   ChatResolveReqPayload,
@@ -37,7 +44,9 @@ import type {
   ResolveReqResult
 } from './chat-protocol'
 import type { EffortLevel } from './effort'
+import type { PreviewKind } from './previews'
 import type { WebMessage } from './remote-web'
+import type { UpdateMode, UpdateState } from './update'
 
 /**
  * plus 扩展版本（二开手机端接入后端用，**不升** `WEB_PROTOCOL_VERSION`）。
@@ -48,8 +57,8 @@ import type { WebMessage } from './remote-web'
  */
 export const PLUS_PROTOCOL_VERSION = 1
 
-/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）。 */
-export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models'
+/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）、原型预览清单（`preview`）。 */
+export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update' | 'preview'
 
 /**
  * 待确认请求的处置选择（`plus_resolve_req` 的 `choice`）：确认 / 驳回 / 先不动。
@@ -147,6 +156,53 @@ export type PlusActRequest =
   | { act: 'decision-remove'; id: string; decisionId: string }
   /** 结项（`taskboard:closeout`）：先跑卡上的测试命令（测试门），再过结项门写 4 项与 closedAt。 */
   | { act: 'closeout'; id: string; values: BoardCloseoutValues }
+  /**
+   * 新增一条决策（`addDecision`）：手机人工发起。`status` 通常传 `proposed`（「提议」），人也能直接写 `confirmed`。
+   * `decidedBy` 由电脑端按身份填（恒 `user`），请求里不接受（那是让手机自封身份）。
+   */
+  | { act: 'decision-add'; id: string; input: Omit<BoardDecisionInput, 'decidedBy'> }
+  /** 记一次验收运行（`runVerification`）：同 `title` 视为同一用例的重跑，旧结论进 `history`；category / result 由服务层校验。 */
+  | {
+      act: 'verify'
+      id: string
+      input: {
+        title: string
+        category: BoardVerificationCategory
+        result: BoardVerificationResult
+        command?: string
+        evidence?: string
+      }
+    }
+  /** 记一条里程碑（`addMilestone`）：stage 六值之一；本版无 CR 实体，`link.kind: 'cr'` 会被服务层拒。 */
+  | {
+      act: 'milestone'
+      id: string
+      input: { stage: BoardMilestone['stage']; title: string; detail?: string; link?: BoardMilestone['link'] }
+    }
+  /**
+   * 挂一个提交（与 `board_link_commit` 同源）：先 `resolveCommitChecked` 校验 sha（无工作区放行但注明「未校验」），
+   * 再 `ensureTestCheck` 跑 #58 测试门（未过 / 超时 / 过期都不挂），最后 `addCommit` 落盘。sha 为 4-40 位十六进制。
+   */
+  | {
+      act: 'commit-add'
+      id: string
+      sha: string
+      message?: string
+      author?: string
+      package?: string
+      additions?: number
+      deletions?: number
+    }
+  /** 新建项目（`createProject`）：`input.name` 必填，`input.root` 可空（只记录、不探活）。 */
+  | { act: 'project-create'; input: BoardProjectCreate }
+  /** 改项目（`updateProject`）：改名 / 设根目录（`patch.name` / `patch.root`）。 */
+  | { act: 'project-update'; id: string; patch: BoardProjectUpdate }
+  /** 归档项目（`archiveProject`）：项目保留、卡一张不动，只是从列表收起。 */
+  | { act: 'project-archive'; id: string }
+  /** 恢复归档项目（`unarchiveProject`）。 */
+  | { act: 'project-unarchive'; id: string }
+  /** 删除项目（`deleteProject`）：`mode` 必填（`archive` 归档整个项目 / `move` 迁卡到 `moveTo` 后删）。 */
+  | { act: 'project-delete'; id: string; mode: BoardProjectDeleteMode }
 
 /**
  * `plus_act` 的回执：就是现有 `BoardWriteResult` / `BoardAdvanceResult` 的联合形状（值来自服务层
@@ -283,6 +339,49 @@ export type PlusModelsActResult =
   | { ok: false; error: PlusModelsError; message?: string }
 
 /**
+ * 消息显示档位（#137，`config.json` 顶层 `display.messageLevel`）。一个电脑一个值，所有连接手机共用。
+ * 与手机端 `MsgLevel`、PC 端 `PhoneRelaySection` 同一套取值：精简 / 不显示工具调用 / 不展示思考 / 全部消息。
+ * 注意：档位只决定「哪一类过程块不发」，投影过滤依赖 #121 的思考/工具明细帧，本轮只做设置与同步。
+ */
+export type MessageLevel = 'brief' | 'noTools' | 'noThink' | 'all'
+
+/** 手机端发来的档位写操作（`plus_display_act` 的 `act`）。 */
+export type PlusDisplayAct = { op: 'set'; level: MessageLevel }
+
+/** `plus_display_act` 的拒绝原因。 */
+export type PlusDisplayError =
+  /** 不认识的操作 / 形状不对。 */
+  | 'bad-action'
+  /** 档位取值不合法。 */
+  | 'invalid'
+  /** 电脑端正在导入配置（`isConfigHeld`），此刻不收写。 */
+  | 'busy'
+  /** 落盘失败。 */
+  | 'write-failed'
+  /** 执行时抛了异常（`message` 带原因）。 */
+  | 'error'
+
+/**
+ * `plus_display_act` 的回执（只回发起连接，rid 原样带回）：成功带回写入后的档位。
+ * 变更本身由随后的 `plus_display_delta` 广播给所有已认证连接。
+ */
+export type PlusDisplayActResult =
+  | { ok: true; level: MessageLevel }
+  | { ok: false; error: PlusDisplayError; message?: string }
+
+/* ───────────── 远程更新（#140，`plus_update` / `plus_update_act`）───────────── */
+
+/** 手机端发起的更新操作（`plus_update_act` 的 `op`）：检查 / 下载 / 重启并安装。 */
+export type PlusUpdateOp = 'check' | 'download' | 'install'
+
+/** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。error 含义：bad-op = 不认识的 op；invalid = 入参形状不对；
+ * busy = 当前 phase 不接受这个操作（与 updater 的守卫同源）；unsupported = 当前安装方式不支持应用内下载；
+ * error = 执行时抛了异常（`message` 带原因）。 */
+export type PlusUpdateActResult =
+  | { ok: true }
+  | { ok: false; error: 'bad-op' | 'invalid' | 'busy' | 'unsupported' | 'error'; message?: string }
+
+/**
  * 成员的一次最近交差（同电脑端 `MemberRef.last`，status 与 `MemberRunStatus` 同一组）。
  * 不放结论原文：那是成员会话里的消息，要看全文进成员会话（`plus_member_session`）。
  */
@@ -377,6 +476,19 @@ export type PlusClientFrame =
    * `plus_models_delta` 给所有已认证连接。
    */
   | { t: 'plus_models_act'; rid: string; act: PlusModelsAct }
+  /** plus 扩展：要一份消息显示档位快照（电脑端回 `plus_display`；rid 原样带回）。hello / refresh 也会自动推。 */
+  | { t: 'plus_display'; rid?: string }
+  /**
+   * plus 扩展：设置消息显示档位（rid 由手机端生成，电脑端用 `plus_display_act_result` 原样带回）。
+   * 走与 PC 的 `config:set` 同一服务层函数（`setConfigDetailed`），写成功后电脑端把新值广播成
+   * `plus_display_delta` 给所有已认证连接，并 `publishConfigChanged({ keys: ['display'] })` 让 PC 渲染层刷新。
+   */
+  | { t: 'plus_display_act'; rid: string; act: PlusDisplayAct }
+  /**
+   * plus 扩展：远程更新操作（#140）：check = 检查更新；download = 应用内下载（仅 installMode === 'auto'）；
+   * install = 重启并安装（仅 phase === 'downloaded'）。电脑端用 `plus_update_act_result` 原样带回 rid。
+   */
+  | { t: 'plus_update_act'; rid: string; op: PlusUpdateOp }
 
 /** 电脑端 → 手机端的 plus 扩展帧（全部可选；定义见上）。 */
 export type PlusServerFrame =
@@ -492,3 +604,46 @@ export type PlusServerFrame =
     }
   /** `plus_models_act` 的回执（只回发起连接，rid 原样带回）：成功只带 hasKey / available，绝不含密钥内容。 */
   | { t: 'plus_models_act_result'; rid: string; result: PlusModelsActResult }
+  /**
+   * 消息显示档位快照（hello / refresh 后发出；`plus_display` 请求时也回）：一个电脑一个值。
+   * rev 单调递增，客户端只接受比手上更新的 rev。
+   */
+  | { t: 'plus_display'; rid?: string; rev: number; level: MessageLevel }
+  /** 消息显示档位增量（只在客户端已有一份快照之后发）：level 是全量，直接替换。rev 比手上大才应用。 */
+  | { t: 'plus_display_delta'; rev: number; level: MessageLevel }
+  /** `plus_display_act` 的回执（只回发起连接，rid 原样带回）：成功带回写入后的档位。 */
+  | { t: 'plus_display_act_result'; rid: string; result: PlusDisplayActResult }
+  /**
+   * 更新状态快照 / 增量（#140，同型）：hello / refresh 后发快照，之后状态变了只发增量。
+   * rev 单调递增，客户端只接受比手上更新的 rev；version / installMode 进程内恒定，增量只跟 state。
+   */
+  | { t: 'plus_update'; rid?: string; rev: number; version: string; installMode: UpdateMode; state: UpdateState }
+  /** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。 */
+  | { t: 'plus_update_act_result'; rid: string; result: PlusUpdateActResult }
+  /**
+   * 原型清单帧（#138 阶段 4 手机端消费）：hello / refresh 后紧跟 `plus_caps` 发出，之后清单变化时重发。
+   * **首帧必须带当前全量 `items`（空清单发 `[]`）**，手机端整份替换，断线重连才不会残留旧清单或堆重复条目。
+   * `k: 'list'` 是目前唯一的清单形状；`rev` 可选、单调递增，客户端只接受比手上更新的 rev（不带 rev 时总是应用）。
+   * `status: 'ready'` 的项带打开定位 `sid` + `tool` + `index`（与 `WebDelivered` 同口径），手机端据此走既有
+   * `Link.file` 拉 gz + `srcdoc` 预览，不自己拼路径；`building` 显示进行中；`failed` 显示 `error` 文案。
+   */
+  | { t: 'plus_preview'; k: 'list'; rev?: number; items: PlusPreviewItem[] }
+
+/**
+ * 原型清单里的一项（#138 阶段 4）：`status` 三态 + `updatedAt`；`ready` 时附打开定位。
+ * 打开定位沿用 `WebDelivered` 的 `sid` + `tool` + `index` 三元组（电脑端指定，手机端只读不拼路径），
+ * `kind` 区分手机/PC 原型（决定用 `PreviewFrame` 还是 `pc-preview` 渲染），与 `shared/previews.ts` 的 `PreviewKind` 一致。
+ */
+export interface PlusPreviewItem {
+  id: string
+  title: string
+  status: 'building' | 'ready' | 'failed'
+  updatedAt: number
+  /** `failed` 时的错误文案（主进程给，手机端直接展示，不白屏）。 */
+  error?: string
+  /** `ready` 时的打开定位：所属会话 + 交付文件位置。缺任一项则手机端只能提示「在电脑上查看」。 */
+  sid?: string
+  tool?: string
+  index?: number
+  kind?: PreviewKind
+}

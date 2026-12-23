@@ -32,6 +32,10 @@ export interface EntryLike {
   body: string
   createdAt: number
   updatedAt: number
+  /** 最近一次被 `memory_read` 按 id 读到正文的时间（毫秒）；没有 = 从未按 id 读过。原样带进归档。 */
+  lastUsedAt?: number
+  /** 累计被 `memory_read` 按 id 读到正文的次数；没有 = 0。原样带进归档。 */
+  usedCount?: number
 }
 
 /** 遗忘区条目：原条目的内容字段 + 归档元信息。 */
@@ -100,6 +104,8 @@ export function appendArchive(
       body: v.body,
       createdAt: v.createdAt,
       updatedAt: v.updatedAt,
+      ...(typeof v.lastUsedAt === 'number' ? { lastUsedAt: v.lastUsedAt } : {}),
+      ...(typeof v.usedCount === 'number' ? { usedCount: v.usedCount } : {}),
       archivedAt: now,
       reason
     }
@@ -147,19 +153,27 @@ export interface EvictionPlan {
 /**
  * 挑出「最该搬走」的条目，**排名小的先搬**。
  *
- * 排序键（依次比较）：
- *  ① 最近 3 天内被更新过 → 排到最后（那是用户 / 模型刚动过的，不该最先丢）；
- *  ② `updatedAt` 早的优先（最久没被改过的先走）；
- *  ③ `createdAt` 早的优先。
+ * 淘汰信号取自 `memory_read`：按 id **读到正文**才记一次（`lastUsedAt` / `usedCount`，见 `memory.ts` 的
+ * `touchMemoryUse`）。取索引不算——索引每轮自动附带、所有条目都在，区分不出谁真被用过。
+ * 已知副作用：`listing.ts` 只给预算内按 `updatedAt` 新近的 `feedback` 附正文（卡面明确不改 listing），
+ * 预算外 / 其他类型的条目永远拿不到使用信号；满库时这些条目只能按 `updatedAt` 先后被搬走。
  *
- * 本期**不引入** `lastSeenAt` / `seenCount` 使用信号（等上游原版）：只看「多久没更新」。
- * 后果：一条很久没改、但每轮都在注入的老偏好可能被搬走——它仍完整留在归档文件里，可查回。
+ * 排序键（依次比较，小的先搬）：
+ *  ① `activeAt = max(updatedAt, lastUsedAt ?? 0)` 在最近 3 天内的 → 排到最后（刚用过 / 改过的先留）；
+ *  ② `activeAt` 早的优先（最久没被用过、也没更新过的先走）；
+ *  ③ `usedCount ?? 0` 少的优先——**只在 ① ② 的 `activeAt` 同值时打破平局**，不是主信号（多数条目没有使用记录）；
+ *  ④ `updatedAt` 早的优先；
+ *  ⑤ `createdAt` 早的优先。
+ * 一条很久没改、但常被读取的条目，因 `activeAt` 更新而靠后；真被搬走时也完整留在归档文件里，可查回。
  */
 export function pickEvictionVictims<Entry extends EntryLike>(entries: Entry[], plan: EvictionPlan): Entry[] {
   const now = Date.now()
   const FRESH_MS = 3 * 24 * 60 * 60 * 1000
-  const rank = (e: EntryLike): [number, number, number] => [
-    now - e.updatedAt < FRESH_MS ? 1 : 0,
+  const activeAt = (e: EntryLike): number => Math.max(e.updatedAt, e.lastUsedAt ?? 0)
+  const rank = (e: EntryLike): [number, number, number, number, number] => [
+    now - activeAt(e) < FRESH_MS ? 1 : 0,
+    activeAt(e),
+    e.usedCount ?? 0,
     e.updatedAt,
     e.createdAt
   ]

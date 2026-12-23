@@ -8,7 +8,9 @@ import {
   ExternalLink,
   File,
   FolderOpen,
-  Package
+  Monitor,
+  Package,
+  Smartphone
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
 import { type ChatBlock, useChatState } from '../../store/chat'
@@ -131,6 +133,16 @@ export function DeliverablesCard({
       )
   }
 
+  // 原型（#138/#139）主入口：在 Deva 内置浏览器里打开，新标签按原型种类给默认设备预设（手机原型→iPhone 16）
+  const openPreview = (url: string, kind: NonNullable<DeliverableInfo['preview']>['kind']): void => {
+    void window.deva.browser
+      .openUrl(sessionId, { url, kind })
+      .catch(() => ({ ok: false }))
+      .then((r) => {
+        if (!r.ok) toast.show({ variant: 'error', message: t('chat.deliver.previewOpenFailed') })
+      })
+  }
+
   const platform = window.deva.platform
   // 所在目录：在角色的默认工作区里写「Deva 的工作区」（子目录接在后面），不写一长串路径；完整路径在悬停提示里。
   const dirLabel = (f: DeliverableInfo): string => {
@@ -186,62 +198,105 @@ export function DeliverablesCard({
           const missing = loaded && f.size === null
           const canOpen = loaded && !missing && f.openable
           const thumb = thumbs[i]
-          // 点整行：能打开就打开，否则在文件夹中显示（可执行 / 脚本类文件不直接打开）。
-          const primary = (): void => (canOpen ? open(i) : reveal(i))
+          /* 原型（#138/#139）：这一行代表「前端 + mock 原型」，不是文件——不显示打开文件 / 文件夹 / 复制路径，
+             点整行（原型图标 + 名称）就是主入口：在 Deva 内置浏览器里打开；旁边一枚外链图标才交给系统浏览器。 */
+          const proto = f.preview
+          // 点整行：原型进内置浏览器；普通文件能打开就打开，否则在文件夹中显示（可执行 / 脚本类文件不直接打开）。
+          const primary = (): void =>
+            proto ? openPreview(proto.localUrl, proto.kind) : canOpen ? open(i) : reveal(i)
           return (
-            <div key={f.path} className={`deliv__item${missing ? ' is-missing' : ''}`}>
+            <div
+              key={f.path}
+              className={`deliv__item${missing ? ' is-missing' : ''}${proto ? ' is-proto' : ''}`}
+            >
               <button
                 type="button"
                 className="deliv__main"
                 onClick={primary}
-                disabled={!loaded || missing}
-                title={f.path}
+                disabled={!loaded || (missing && !proto)}
+                title={proto ? `${t('chat.deliver.viewPreview')}\n${f.path}` : f.path}
               >
                 <span className="deliv__thumb">
-                  {thumb ? <img src={thumb} alt="" draggable={false} /> : <File size={20} />}
+                  {proto ? (
+                    proto.kind === 'pc' ? (
+                      <Monitor size={20} />
+                    ) : (
+                      <Smartphone size={20} />
+                    )
+                  ) : thumb ? (
+                    <img src={thumb} alt="" draggable={false} />
+                  ) : (
+                    <File size={20} />
+                  )}
                 </span>
                 <span className="deliv__meta">
-                  <span className="deliv__name">{f.name}</span>
+                  {proto ? (
+                    <span className="deliv__titlerow">
+                      <span className="deliv__name">{f.name}</span>
+                      <span className="deliv__badge">{t('chat.deliver.protoBadge')}</span>
+                    </span>
+                  ) : (
+                    <span className="deliv__name">{f.name}</span>
+                  )}
                   <span className="deliv__sub">
-                    {missing
-                      ? t('chat.deliver.missing')
-                      : loaded
-                        ? `${formatSize(f.size ?? 0)} · ${dirLabel(f)}`
-                        : dirLabel(f)}
+                    {proto
+                      ? t(proto.kind === 'pc' ? 'chat.deliver.protoKindPc' : 'chat.deliver.protoKindMobile')
+                      : missing
+                        ? t('chat.deliver.missing')
+                        : loaded
+                          ? `${formatSize(f.size ?? 0)} · ${dirLabel(f)}`
+                          : dirLabel(f)}
                   </span>
                 </span>
               </button>
               <span className="deliv__actions">
-                {canOpen && (
-                  <button
-                    type="button"
+                {proto ? (
+                  /* 外链图标：系统默认浏览器打开（target=_blank 由主进程 windowOpenHandler → shell.openExternal）。
+                     内置浏览器入口是整行本身，所以这里不再放第二枚「查看原型」图标。 */
+                  <a
                     className="deliv__act"
-                    onClick={() => open(i)}
-                    title={t('chat.deliver.open')}
-                    aria-label={t('chat.deliver.open')}
+                    href={proto.localUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={t('browser.openExternal')}
+                    aria-label={t('browser.openExternal')}
                   >
                     <ExternalLink size={14} />
-                  </button>
+                  </a>
+                ) : (
+                  <>
+                    {canOpen && (
+                      <button
+                        type="button"
+                        className="deliv__act"
+                        onClick={() => open(i)}
+                        title={t('chat.deliver.open')}
+                        aria-label={t('chat.deliver.open')}
+                      >
+                        <ExternalLink size={14} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="deliv__act"
+                      onClick={() => reveal(i)}
+                      disabled={!loaded || missing}
+                      title={revealLabel}
+                      aria-label={revealLabel}
+                    >
+                      <FolderOpen size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      className="deliv__act"
+                      onClick={() => copyPath(i, f.path)}
+                      title={t('chat.deliver.copyPath')}
+                      aria-label={t('chat.deliver.copyPath')}
+                    >
+                      {copied === i ? <Check size={14} /> : <Copy size={14} />}
+                    </button>
+                  </>
                 )}
-                <button
-                  type="button"
-                  className="deliv__act"
-                  onClick={() => reveal(i)}
-                  disabled={!loaded || missing}
-                  title={revealLabel}
-                  aria-label={revealLabel}
-                >
-                  <FolderOpen size={14} />
-                </button>
-                <button
-                  type="button"
-                  className="deliv__act"
-                  onClick={() => copyPath(i, f.path)}
-                  title={t('chat.deliver.copyPath')}
-                  aria-label={t('chat.deliver.copyPath')}
-                >
-                  {copied === i ? <Check size={14} /> : <Copy size={14} />}
-                </button>
               </span>
             </div>
           )

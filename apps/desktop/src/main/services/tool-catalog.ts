@@ -99,6 +99,8 @@ const CATALOG: Record<string, ToolTraits> = {
   board_search: { category: 'read', parallel: true, member: false },
   // 改代码前查决策：这条最该并发（一次查多个模块）。
   board_decisions: { category: 'read', parallel: true, member: false },
+  // 变更汇总（#113）：只读聚合「上次发版以来的功能线 / 半成品 / 新建卡 / 未提交」，与面板共用同一函数。
+  release_summary: { category: 'read', parallel: true, member: false },
   // 写入类：归 edit（检查点 / 回滚据此识别改动，与 write_file 同一档）。
   board_comment: { category: 'edit', member: false },
   /*

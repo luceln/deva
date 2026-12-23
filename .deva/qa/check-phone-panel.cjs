@@ -176,6 +176,12 @@ async function main() {
       el.scrollTop = 0
     })
 
+    /**
+     * 点「中转方式」分段控件。**切中转方式有二次确认弹窗**（`PhoneRelaySection` 的 `switchMode` →
+     * `dialog.confirm`，标题「切换中转方式？」，确认按钮「切换」）：不点确认，mode 不会变，后面
+     * `.relay-tut` / 地址框 / 折叠头都不会渲染。已经在目标模式时 `switchMode` 直接 return、不弹窗，
+     * 所以等不到弹窗就按原样继续。
+     */
     const clickMode = async (label) => {
       const ok = await page.evaluate((lb) => {
         const b = [...document.querySelectorAll('.cf-seg__opt')].find((x) => x.textContent.trim() === lb)
@@ -184,7 +190,24 @@ async function main() {
         return true
       }, label)
       if (!ok) throw new Error(`找不到「${label}」`)
-      await sleep(300)
+      const confirmed = await page.evaluate(async () => {
+        const t0 = Date.now()
+        while (Date.now() - t0 < 800) {
+          const card = [...document.querySelectorAll('.modal__card')].find((c) =>
+            c.textContent.includes('切换中转方式')
+          )
+          const btns = card ? [...card.querySelectorAll('.modal__actions button')] : []
+          const btn = btns[btns.length - 1]
+          if (btn && !btn.disabled) {
+            btn.click()
+            return true
+          }
+          await new Promise((r) => setTimeout(r, 20))
+        }
+        return false
+      })
+      /* 确认后 switchMode 还要清远程设备 + 落盘（异步）：多等一点，等新状态画出来。 */
+      await sleep(confirmed ? 600 : 300)
     }
 
     /* 当前 url 输入框：`.relay-urlbox__field` 里那个（自建态下唯一）。 */
@@ -484,13 +507,31 @@ async function main() {
     })
     chk(savedUrl === 'https://120.46.60.188', '自建地址保存成功（切官方才有东西可切）', savedUrl)
 
-    /* 点「官方中转」，立刻抓过程态（异步落盘期间的那一帧）。 */
+    /* 点「官方中转」，先过二次确认弹窗的「切换」，再抓过程态（异步落盘期间的那一帧，最短停留 400ms）。 */
     const switchingSeen = await page.evaluate(async () => {
+      const waitFor = async (fn, ms) => {
+        const t0 = Date.now()
+        while (Date.now() - t0 < ms) {
+          const r = fn()
+          if (r) return r
+          await new Promise((res) => setTimeout(res, 15))
+        }
+        return null
+      }
       const b = [...document.querySelectorAll('.cf-seg__opt')].find((x) => x.textContent.trim() === '官方中转')
       b.click()
-      /* 落盘是异步的：等一拍再抓，过程态应该还在。 */
-      await new Promise((r) => setTimeout(r, 30))
-      const m = document.querySelector('.relay-switching')
+      /* 确认弹窗：不点「切换」就停在弹窗上，mode 不会变，过程态也不会出现。 */
+      const confirm = await waitFor(() => {
+        const card = [...document.querySelectorAll('.modal__card')].find((c) =>
+          c.textContent.includes('切换中转方式')
+        )
+        const btns = card ? [...card.querySelectorAll('.modal__actions button')] : []
+        const btn = btns[btns.length - 1]
+        return btn && !btn.disabled ? btn : null
+      }, 1200)
+      if (confirm) confirm.click()
+      /* 落盘是异步的：确认后立刻轮询，过程态最短停留 400ms（见 PhoneRelaySection 的 setSwitching）。 */
+      const m = await waitFor(() => document.querySelector('.relay-switching'), 900)
       return { shown: !!m, text: m ? m.textContent.replace(/\s+/g, ' ').trim() : null }
     })
     chk(switchingSeen.shown, '切回官方时出现过程态遮罩', JSON.stringify(switchingSeen))

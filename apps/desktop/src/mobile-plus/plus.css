@@ -1900,6 +1900,14 @@
   align-items: center;
   gap: 6px;
 }
+/* 决策「范围」是一段可能很长的文件路径；胶囊默认 nowrap 会把整行撑破 .mx-scroll。
+   最小改动：只给这枚范围胶囊放开折行，长路径在自身宽度内换行，不再横向溢出。 */
+.mx .mx-dec__scope {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .mx .mx-dec__acts {
   display: flex;
   flex-wrap: wrap;
@@ -3023,4 +3031,226 @@ dialog.dlg::backdrop {
 }
 .mx .mx-tl__item--advance {
   border-left-color: var(--accent);
+}
+
+/* ───────── #137 消息显示档位（原型）：入口在设置页「提醒与显示」的「显示档位」一行 ───────── */
+/* 思考 / 工具过程块：照 PC 时间轴（app.css 的 .tl 系列）——图标节点 + 一行「已思考 / 已运行 <命令>」+ 右侧箭头，
+ * 点开看全文 / 命令输出。触屏不用省略号截断（要点开就能读全）。类名独立成 mx-dl__，不占用看板时间轴的 mx-tl__。
+ */
+.mx .mx-dl__item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  column-gap: 10px;
+  align-self: stretch;
+  max-width: 100%;
+  padding-bottom: 10px;
+}
+.mx .mx-dl__item:last-child {
+  padding-bottom: 0;
+}
+/* 竖线：从本节点图标下方接到下一节点（PC .tl__item::before 同款）。 */
+.mx .mx-dl__item:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 9.5px;
+  top: 21px;
+  bottom: -1px;
+  width: 1px;
+  background: var(--border-strong);
+}
+.mx .mx-dl__node {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 22px;
+  color: var(--fg-subtle);
+}
+.mx .mx-dl__main {
+  min-width: 0;
+}
+.mx .mx-dl__line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--fg-muted);
+}
+/* 可展开的行：悬停底色贴内容走，左右各让出 6px 以免文字贴边（PC button.tl__line 同款）。 */
+button.mx-dl__line {
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: -6px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--fg-muted);
+  text-align: left;
+  cursor: pointer;
+}
+button.mx-dl__line:hover {
+  background: var(--bg-hover);
+}
+.mx .mx-dl__caret {
+  flex: none;
+  color: var(--fg-subtle);
+  transition: transform 0.15s ease;
+}
+.mx .mx-dl__item.is-open > .mx-dl__main > .mx-dl__line .mx-dl__caret {
+  transform: rotate(90deg);
+}
+.mx .mx-dl__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 工具行：动词与结果说明不收缩，放不下时只省略对象（长命令 / 长路径）。 */
+.mx .mx-dl__text--tool {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mx .mx-dl__text--tool > * {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mx .mx-dl__text--tool > .mx-dl__obj {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.mx .mx-dl__verb {
+  font-weight: 500;
+}
+.mx .mx-dl__obj {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  font-variant-ligatures: none;
+}
+.mx .mx-dl__body {
+  margin-top: 2px;
+}
+.mx .mx-dl__think {
+  max-width: 100%;
+  overflow-x: auto;
+}
+/* 命令展开后的完整命令：外框 + 表头，正文保留换行、长行折行，超过约 220px 在框内纵向滚动。 */
+.mx .mx-dl__cmd {
+  margin: 2px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.mx .mx-dl__cmd-head {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+.mx .mx-dl__cmd-body {
+  margin: 0;
+  padding: 6px 10px;
+  max-height: 220px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* #140 设置页「电脑端更新」（不在 .mx 下）：长错误 / 说明换行，进度条不把行撑出屏幕。 */
+.set .upd-note { display: block; overflow-wrap: anywhere; }
+.set .upd-bar { display: block; width: 100%; max-width: 220px; margin-top: 3px; }
+
+/* ───────── 原型入口（#148，消费 plus_preview 清单帧） ───────── */
+.mx .mx-pvlist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+.mx .mx-pv__main--static {
+  cursor: default;
+}
+.mx .mx-pv__hint,
+.mx .mx-pv__err,
+.mx .mx-pv__warn {
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.mx .mx-pv__hint {
+  color: var(--fg-subtle);
+}
+.mx .mx-pv__err {
+  color: var(--danger);
+}
+.mx .mx-pv__warn {
+  color: var(--warning);
+}
+.mx .mx-pvst {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.mx .mx-pvst--ready {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.mx .mx-pvst--building {
+  background: var(--bg-inset);
+  color: var(--fg-muted);
+}
+.mx .mx-pvst--failed {
+  background: var(--bg-inset);
+  color: var(--danger);
+}
+
+/* 预览浮层：原生 dialog 全屏铺满，内部 PreviewFrame 撑满（结构复用 .mx-top / .pv） */
+.mx .mx-pvover {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+.mx .mx-pvover[open] {
+  display: flex;
+  flex-direction: column;
+}
+.mx .mx-pvover__top {
+  flex: none;
+}
+.mx .mx-pvover__spacer {
+  flex: none;
+  width: 8px;
+}
+.mx .mx-pvover__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
 }

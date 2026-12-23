@@ -1,15 +1,19 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { createReadStream, existsSync, statSync } from 'node:fs'
-import { networkInterfaces } from 'node:os'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { MAX_FRAME_CHARS } from '../../../../shared/remote-web'
+import { isPreviewId, isPreviewSessionId, previewDir } from '../../previews'
 import type { RawConn, RawSink } from './conn'
 
 /**
- * 内网直连：桌面端自带的 HTTP 服务。托管手机网页（构建产物 out/mobile）并在 /ws 上接 WebSocket。
+ * 内网直连：桌面端自带的 HTTP 服务。托管手机网页（构建产物 out/mobile）、原型预览（DEVA_HOME/previews/<sid>/<id>/）
+ * 并在 /ws 上接 WebSocket。
  * 监听全部网卡（手机在同一 Wi-Fi 下扫码即连）；页面只走相对路径，经中转或反代时同样可用。
  */
+
+/** 本机可供局域网访问的 IPv4 地址（常见家用 / 办公网段排前面）：实现在 ./lan.ts，预览 URL 也用它。 */
+export { lanAddresses } from './lan'
 
 export interface LanServer {
   port: number
@@ -37,24 +41,16 @@ export function mobileRoot(): string {
   return resolve(join(__dirname, '..', 'mobile'))
 }
 
-/** 本机可供局域网访问的 IPv4 地址（常见的家用 / 办公网段排前面）。 */
-export function lanAddresses(): string[] {
-  const out: string[] = []
-  for (const list of Object.values(networkInterfaces()))
-    for (const i of list ?? []) {
-      if (i.internal || i.family !== 'IPv4') continue
-      // 169.254 = 没拿到 DHCP 的自动地址，手机连不上；WSL / Hyper-V 的虚拟网卡也常用它
-      if (i.address.startsWith('169.254.')) continue
-      out.push(i.address)
-    }
-  const rank = (a: string): number =>
-    a.startsWith('192.168.') ? 0 : a.startsWith('10.') ? 1 : /^172\.(1[6-9]|2\d|3[01])\./.test(a) ? 2 : 3
-  return [...new Set(out)].sort((a, b) => rank(a) - rank(b))
-}
-
 export function startLanServer(port: number, sink: RawSink): Promise<LanServer> {
   const root = mobileRoot()
-  const server: Server = createServer((req, res) => serveStatic(root, req, res))
+  const server: Server = createServer((req, res) => {
+    const path = (req.url ?? '/').split('?')[0]
+    if (path === '/preview' || path.startsWith('/preview/')) {
+      servePreview(req, res)
+      return
+    }
+    serveStatic(root, req, res)
+  })
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME_CHARS * 3 })
 
   server.on('upgrade', (req, socket, head) => {
@@ -127,20 +123,86 @@ function accept(ws: WebSocket, req: IncomingMessage, sink: RawSink): void {
 }
 
 const NOT_BUILT = 'Deva 手机网页尚未构建（out/mobile 缺失）。'
+const PREVIEW_MISSING = '预览不存在或已失效'
+/** `/preview/<sid>/<id>[/<rest>]`：两段 id 只认白名单字符（不在这里做目录扫描）。 */
+const PREVIEW_ROUTE = /^\/preview\/([^/]+)\/([^/]+)(\/.*)?$/
 
-function serveStatic(root: string, req: IncomingMessage, res: ServerResponse): void {
+/** 读请求路径（解码、去掉查询串）。方法不对或编码非法时已回好 405 / 400 并返回 null。 */
+function readPath(req: IncomingMessage, res: ServerResponse): string | null {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405).end()
-    return
+    return null
   }
-  let path: string
   try {
-    path = decodeURIComponent((req.url ?? '/').split('?')[0])
+    return decodeURIComponent((req.url ?? '/').split('?')[0])
   } catch {
     res.writeHead(400).end()
+    return null
+  }
+}
+
+/**
+ * 原型预览（#138 阶段 1）：`/preview/<sid>/<id>/...` → `DEVA_HOME/previews/<sid>/<id>/`。
+ * 根目录由 previews.ts 的白名单拼出（不是整盘）；穿越校验与 out/mobile 共用 serveFile 的同一套。
+ * 没有这个预览（目录或 index.html 缺失）一律 404，不 500。
+ */
+function servePreview(req: IncomingMessage, res: ServerResponse): void {
+  const path = readPath(req, res)
+  if (path === null) return
+  const m = PREVIEW_ROUTE.exec(path)
+  if (!m || !isPreviewSessionId(m[1]) || !isPreviewId(m[2])) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end(PREVIEW_MISSING)
     return
   }
+  const sid = m[1]
+  const id = m[2]
+  const rest = m[3]
+  const dir = previewDir(sid, id)
+  if (!dir || !existsSync(join(dir, 'index.html'))) {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end(PREVIEW_MISSING)
+    return
+  }
+  // 不带结尾斜杠时补上：页面里的相对路径（./assets/…）要靠它解析到预览目录下，而不是上一层。
+  if (rest === undefined) {
+    res.writeHead(302, { location: `/preview/${sid}/${id}/` }).end()
+    return
+  }
+  // 元数据（preview.json）含本机路径，gzip 副本（preview.html.gz）是给手机端下载用的附属物：
+// 都不经静态路由对外提供（Windows 文件名不分大小写，按小写比）。
+  const tail = rest.split('/').pop()?.toLowerCase()
+  if (tail === 'preview.json' || tail === 'preview.html.gz') {
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found')
+    return
+  }
+  serveFile(dir, rest, req, res, { missingStatus: 404, missingText: PREVIEW_MISSING })
+}
+
+function serveStatic(root: string, req: IncomingMessage, res: ServerResponse): void {
+  const path = readPath(req, res)
+  if (path === null) return
+  serveFile(root, path, req, res, { missingStatus: 503, missingText: NOT_BUILT })
+}
+
+/** 在一个白名单根（out/mobile 或 previews/<sid>/<id>）里按相对路径发文件：防穿越 + 单页回退 + 流式发送。 */
+function serveFile(
+  root: string,
+  relPath: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: { missingStatus: number; missingText: string }
+): void {
+  let path = relPath
   if (path === '/' || path === '') path = '/index.html'
+  // 反斜杠在 Windows 上是分隔符、在 POSIX 上是合法文件名字符：一律拒掉，免得绕出根目录。
+  if (path.includes('\0') || path.includes('\\')) {
+    res.writeHead(403).end()
+    return
+  }
+  // `..` 段直接拒：normalize 会把根上的 /.. 折叠成 /，穿越请求就会静默落成 200（单页回退），不如明着 403。
+  if (path.split('/').some((seg) => seg === '..')) {
+    res.writeHead(403).end()
+    return
+  }
   // 拼完再 resolve，确保落在 root 之内（防 ../ 穿越）。
   const file = resolve(join(root, normalize(path)))
   if (file !== root && !file.startsWith(root + sep)) {
@@ -151,12 +213,12 @@ function serveStatic(root: string, req: IncomingMessage, res: ServerResponse): v
   if (!existsSync(target) || statSync(target).isDirectory()) {
     // 静态资源缺失 404；其余未知路径回首页（单页应用，以后加前端路由也不用改）。
     if (extname(path)) {
-      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end(path === '/index.html' ? NOT_BUILT : 'Not found')
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end(path === '/index.html' ? opts.missingText : 'Not found')
       return
     }
     target = join(root, 'index.html')
     if (!existsSync(target)) {
-      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' }).end(NOT_BUILT)
+      res.writeHead(opts.missingStatus, { 'content-type': 'text/plain; charset=utf-8' }).end(opts.missingText)
       return
     }
   }

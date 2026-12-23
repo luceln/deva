@@ -660,6 +660,61 @@ function genReason(kind: string): GitFailReason {
   return 'error'
 }
 
+/**
+ * 采集一个目录的完整 git 状态（分支 / upstream / ahead-behind / 分组文件），供 IPC `git:status`
+ * 与主进程内部只读聚合（`release-summary.ts` 的未提交段）复用。**不发 IPC、不校验路径**：
+ * 路径校验在 IPC 入口 `assertInside`；内调用方自己保证目录可信。
+ *
+ * `opts.filterToTrustedRoots === false` 时跳过「只保留受信根内文件」的过滤——看板项目根不一定会先被
+ * `trustRoot`（只开过会话的目录才登记），此时过滤会把该仓库的文件全滤掉，未提交段就成了 0。
+ */
+export async function collectGitStatus(
+  dir: string,
+  opts: { filterToTrustedRoots?: boolean } = {}
+): Promise<GitStatus> {
+  const st = await runGitRaw(dir, [
+    'status',
+    '--porcelain=v2',
+    '--branch',
+    '--untracked-files=all',
+    '-z'
+  ])
+  if (st.code !== 0) return emptyStatus(dir) // 非仓库 / 无 git
+  const top = await runGitRaw(dir, ['rev-parse', '--show-toplevel'])
+  const root = top.code === 0 && top.stdout.trim() ? resolve(top.stdout.trim()) : resolve(dir)
+  const parsed = parsePorcelainV2(st.stdout, root)
+  // 只保留落在受信根内的文件（常见情形 root===项目根，无过滤；子目录场景下过滤根外文件）。
+  // 须批量判定：未跟踪文件逐个列出（-uall），大仓可达上万条，逐条 assertInside 会把主进程卡住。
+  const keepInside = async (list: GitFileStatus[]): Promise<GitFileStatus[]> => {
+    const ok = await insideRootFlags(list.map((f) => f.path))
+    return list.filter((_, i) => ok[i])
+  }
+  const [staged, unstaged, conflicts] =
+    opts.filterToTrustedRoots === false
+      ? [parsed.staged, parsed.unstaged, parsed.conflicts]
+      : await Promise.all([
+          keepInside(parsed.staged),
+          keepInside(parsed.unstaged),
+          keepInside(parsed.conflicts)
+        ])
+  const remotes = await listRemotes(dir)
+  const merge = await runGitRaw(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])
+  return {
+    isRepo: true,
+    root,
+    branch: parsed.branch,
+    detached: parsed.detached,
+    upstream: parsed.upstream,
+    ahead: parsed.ahead,
+    behind: parsed.behind,
+    remotes,
+    mergeInProgress: merge.code === 0,
+    staged,
+    unstaged,
+    conflicts
+  }
+}
+
 // ── IPC 注册 ─────────────────────────────────────────────────────────────────
 
 export function registerGitIpc(): void {
@@ -679,44 +734,7 @@ export function registerGitIpc(): void {
   // 核心：完整状态（分支 / upstream / ahead-behind / 分组文件）
   ipcMain.handle('git:status', async (_e, dir: string): Promise<GitStatus> => {
     assertInside(dir)
-    const st = await runGitRaw(dir, [
-      'status',
-      '--porcelain=v2',
-      '--branch',
-      '--untracked-files=all',
-      '-z'
-    ])
-    if (st.code !== 0) return emptyStatus(dir) // 非仓库 / 无 git
-    const top = await runGitRaw(dir, ['rev-parse', '--show-toplevel'])
-    const root = top.code === 0 && top.stdout.trim() ? resolve(top.stdout.trim()) : resolve(dir)
-    const parsed = parsePorcelainV2(st.stdout, root)
-    // 只保留落在受信根内的文件（常见情形 root===项目根，无过滤；子目录场景下过滤根外文件）。
-    // 须批量判定：未跟踪文件逐个列出（-uall），大仓可达上万条，逐条 assertInside 会把主进程卡住。
-    const keepInside = async (list: GitFileStatus[]): Promise<GitFileStatus[]> => {
-      const ok = await insideRootFlags(list.map((f) => f.path))
-      return list.filter((_, i) => ok[i])
-    }
-    const [staged, unstaged, conflicts] = await Promise.all([
-      keepInside(parsed.staged),
-      keepInside(parsed.unstaged),
-      keepInside(parsed.conflicts)
-    ])
-    const remotes = await listRemotes(dir)
-    const merge = await runGitRaw(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])
-    return {
-      isRepo: true,
-      root,
-      branch: parsed.branch,
-      detached: parsed.detached,
-      upstream: parsed.upstream,
-      ahead: parsed.ahead,
-      behind: parsed.behind,
-      remotes,
-      mergeInProgress: merge.code === 0,
-      staged,
-      unstaged,
-      conflicts
-    }
+    return collectGitStatus(dir)
   })
 
   // 文件级 diff：staged→index↔HEAD；unstaged→worktree↔index；未跟踪→读全文件当新增

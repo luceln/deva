@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight, Download, FileText, Folder } from 'lucide-react'
 import type { WebDelivered } from '../shared/remote-web'
 import type { Store } from './App'
@@ -65,29 +65,61 @@ export function AttachmentCard({ name, kind }: { name: string; kind?: string }):
 }
 
 export function FileCard({ file, onOpen, className }: { file: WebDelivered; onOpen: () => void; className?: string }): React.JSX.Element {
-  return (
-    <button className={`file${className ? ` ${className}` : ''}`} onClick={onOpen}>
+  const cls = `file${className ? ` ${className}` : ''}`
+  const body = (
+    <>
       <FileTile name={file.name} />
       <span className="file__k">
         <b>{file.name}</b>
         <span>{t('filePreview')}</span>
       </span>
       <ChevronRight size={17} className="file__chev" />
-    </button>
+    </>
+  )
+  // #138 阶段 1：原型交付物在卡片右侧多一个「查看原型」入口；lanUrl 为 null（电脑没拿到内网 IP）时不显示，手机打不开 127.0.0.1。
+  // 阶段 2：mobile 原型仍新标签打开托管页；pc 原型改为进 FilePage（由扩展插槽给缩放预览）。
+  // 阶段 3：gz 通道的原型（两种 kind）也统一进 FilePage（扩展插槽拉 gz 后用 srcdoc 预览），不再走 lanUrl 外链；
+  // gz 通道不依赖 lanUrl，拿不到内网 IP 也照样给「查看原型」入口。
+  // 异地（中继）下手机无法判断 lanUrl 是否可达：没有 gz 的旧原型不再给内网外链，改成「请在电脑上查看」提示。
+  const pv = file.preview
+  if (!pv) {
+    return (
+      <button className={cls} onClick={onOpen}>
+        {body}
+      </button>
+    )
+  }
+  return (
+    <div className={`${cls} file--proto`}>
+      <button className="file__main" onClick={onOpen}>
+        {body}
+      </button>
+      {pv.gzip === true ? (
+        <button className="file__proto" onClick={onOpen}>
+          {t('viewPreview')}
+        </button>
+      ) : (
+        <span className="file__proto" style={{ color: 'var(--fg-subtle)', fontWeight: 500 }}>
+          {t('previewOnComputer')}
+        </span>
+      )}
+    </div>
   )
 }
 
 /** 交付文件预览页（取过的文件在这一次打开里记住，返回再进不重新下载）。 */
 const fileCache = new Map<string, FileResult>()
 
-export function FilePage({ store, sid, file }: { store: Store; sid: string; file: WebDelivered }): React.JSX.Element {
+export function FilePage({ store, sid, file, extra }: { store: Store; sid: string; file: WebDelivered; extra?: ReactNode }): React.JSX.Element {
   const key = `${store.deskId}|${sid}|${file.tool}|${file.index}`
+  // 扩展接缝（二开）：给了 `extra` 就由它替代下面「取交付文件字节」的预览内容（如 PC 原型缩放预览），不再取字节。
+  const hasExtra = extra != null
   const [res, setRes] = useState<FileResult | null>(() => fileCache.get(key) ?? null)
   const [progress, setProgress] = useState(0)
   const [url, setUrl] = useState<string | null>(null)
 
   useEffect(() => {
-    if (res || !store.link || !store.ready) return
+    if (hasExtra || res || !store.link || !store.ready) return
     let alive = true
     void store.link.file(sid, file.tool, file.index, (p) => alive && setProgress(p)).then((r) => {
       if (!alive) return
@@ -97,7 +129,7 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
     return () => {
       alive = false
     }
-  }, [res, store.link, store.ready, sid, file, key])
+  }, [hasExtra, res, store.link, store.ready, sid, file, key])
 
   useEffect(() => {
     if (!res?.blob) return
@@ -129,6 +161,10 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
 
   // 网页文件：电脑按文本给内容，这里按扩展名改成渲染（源码仍可用右上角保存 / 分享拿到）。
   const html = !!res?.ok && res.kind === 'text' && /^html?$/.test(extOf(res.name ?? file.name))
+  // #138 阶段 1：原型交付物在顶栏多一个「查看原型」外链（新标签打开同 Wi-Fi 的 lanUrl）；null 不显示。
+  // 阶段 2：扩展插槽接管整块内容（如 PC 原型缩放预览）时，顶栏外链不再重复出现。
+  // 阶段 3：没有 gz 的旧原型在异地（中继）下内网地址不可达，不再给 lanUrl 外链，改成「请在电脑上查看」提示。
+  const previewNoGzip = file.preview != null && file.preview.gzip !== true
 
   return (
     <div className="page">
@@ -140,12 +176,14 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
           <b>{file.name}</b>
           {res?.size !== undefined && <span>{fmtBytes(res.size)}</span>}
         </div>
+        {previewNoGzip && !hasExtra && <span className="tb__st">{t('previewOnComputer')}</span>}
         {res?.ok && (
           <button className="ib" aria-label={t('fileDownload')} onClick={() => void save()}>
             <Download size={21} strokeWidth={1.8} />
           </button>
         )}
       </header>
+      {extra ?? (
       <div className={`scroll fileview${html ? ' fileview--frame' : ''}`}>
         {!res ? (
           <div className="fileview__wait">
@@ -185,6 +223,7 @@ export function FilePage({ store, sid, file }: { store: Store; sid: string; file
         )}
         {res?.truncated && <div className="note note--center">{t('fileTruncated')}</div>}
       </div>
+      )}
     </div>
   )
 }

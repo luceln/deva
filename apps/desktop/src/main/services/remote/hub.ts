@@ -18,11 +18,13 @@ import {
 } from '../personas'
 import { personaWorkspace } from '../role-home'
 import { resolveDefaultEffort, resolveDefaultModel, resolveModelRefOrNull } from '../model-resolve'
+import { pendingPlan } from '../chat-state'
 import { previewSchedule } from '../tasks'
 import type { TaskCreateInput } from '../tasks-types'
 import { paginate } from './paginate'
 import { checkWorkspaceFree } from '../worktree/occupancy'
 import { chatStyle, deliverReply, followTurn, hideTyping, resumeTyping, type ChatReplyPost } from './chat-reply'
+import { promptBelongsToSession } from './web/views'
 import { seededShape } from '../../../shared/avatar-shape'
 import { getChannelConfig, updateChannelConfig } from './store'
 import type {
@@ -277,6 +279,27 @@ function homeChats(sessionId?: string): ChatAddress[] {
       seen.add(chatKey(c))
       out.push(c)
     }
+  }
+  return out
+}
+
+/**
+ * 已配对且在线的手机网页设备（web 通道的私聊）。它们只出现在 homeChats 里，从不进 bindings，
+ * 所以 watchersOf 看不到它们。见 openPrompt 为什么要把它们并进收件人。
+ */
+function webHomeChats(sessionId: string): ChatAddress[] {
+  return homeChats(sessionId).filter((c) => getChannelConfig(c.channel).platform === 'web')
+}
+
+/** 合并两组私聊，按 chatKey 去重（保留先出现的顺序）。 */
+function dedupeChats(chats: ChatAddress[]): ChatAddress[] {
+  const seen = new Set<string>()
+  const out: ChatAddress[] = []
+  for (const c of chats) {
+    const k = chatKey(c)
+    if (seen.has(k)) continue
+    seen.add(k)
+    out.push(c)
   }
   return out
 }
@@ -720,7 +743,9 @@ const TASK_ERRORS: Record<string, string> = {
 
 function openPrompt(turnId: string, sessionId: string, view: PromptView): void {
   const watchers = watchersOf(sessionId)
-  const chats = watchers.length ? watchers : homeChats(sessionId)
+  // 收件人：有 IM watcher 时不能只发 watcher —— 已配对在线的手机网页设备不进 bindings，只靠 homeChats 才看得到；
+  // 二选一会把手机整份排除（手机端就丢帧了）。这里 watcher 与 web 设备取并集；没有 watcher 时退回 homeChats。
+  const chats = dedupeChats(watchers.length ? [...watchers, ...webHomeChats(sessionId)] : homeChats(sessionId))
   const p: PromptTrack = {
     view,
     turnId,
@@ -729,6 +754,41 @@ function openPrompt(turnId: string, sessionId: string, view: PromptView): void {
   }
   prompts.set(view.key, p)
   renderPrompt(p)
+}
+
+/**
+ * 把仍在等用户批准的 plan 补建回交互卡 track。
+ *
+ * `prompts` 只在 `plan_review` 实时事件且 hub 有通道时由 `openPrompt` 写入；手机通道当时没起、
+ * 或进程重启后再打开对话，内存里就没有这张 plan，`attachOpenPrompts` 无 track 可补。
+ * `pendingPlan` 是同一进程内待决 plan 的权威来源，按它的归属匹配现场建 track；已有 key 不重建。
+ */
+function ensurePendingPlanPrompts(sessionId: string): void {
+  for (const [key, p] of pendingPlan) {
+    if (prompts.has(key)) continue
+    if (!promptBelongsToSession({ sessionId: p.sessionId }, sessionId)) continue
+    openPrompt(p.turnId, p.sessionId, {
+      kind: 'plan',
+      key,
+      sessionId: p.sessionId,
+      sessionTitle: sessionTitle(p.sessionId),
+      plan: p.plan,
+      state: 'open'
+    })
+  }
+}
+
+/**
+ * 把一个私聊补进某会话仍 open 的交互卡的收件人（切到该对话时补发；IM 与手机网页共用）。
+ * IM 私聊由 joinTurn 的调用点触发；手机网页设备没有 bindings，切到对话时由 adapter.history 调这里。
+ */
+export function attachOpenPrompts(chat: ChatAddress, sessionId: string): void {
+  ensurePendingPlanPrompts(sessionId)
+  for (const p of prompts.values())
+    if (promptBelongsToSession(p.view, sessionId) && !p.posts.some((x) => chatKey(x.chat) === chatKey(chat))) {
+      p.posts.push({ chat, chain: Promise.resolve() })
+      renderPrompt(p)
+    }
 }
 
 function renderPrompt(p: PromptTrack): void {
@@ -1222,12 +1282,7 @@ async function useSession(chat: ChatAddress, sid: string): Promise<void> {
     ].join('')
   })
   // 切到一个正停在交互卡上的对话：把卡补发到这个私聊。
-  for (const p of prompts.values())
-    if (p.sessionId === sid && !p.posts.some((x) => chatKey(x.chat) === chatKey(chat))) {
-      const post: PromptPost = { chat, chain: Promise.resolve() }
-      p.posts.push(post)
-      renderPrompt(p)
-    }
+  attachOpenPrompts(chat, sid)
   const turnId = sessionTurn.get(sid)
   const t = turnId ? turns.get(turnId) : undefined
   if (t && !t.finished) {

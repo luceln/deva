@@ -198,7 +198,8 @@ export function seedForKnowledge(input: {
 }
 
 /**
- * `knowledge_brief` 档 2 → I 卡（联网调研确认，#106）。
+ * `knowledge_brief` 档 2 → I 卡（联网调研确认，#106）。#144 起档 2 默认自动联网，本种子只留给
+ * 保留的确认场景（设置关闭 / 付费 / 登录 / 内部数据外发 / 超预算深度调研）。
  * 不触网、不写盘；用户点「同意联网」后由回灌机制把结果写回那条 `tool_result`，AI 下一轮带
  * `networkApproved: true` 再调一次 `knowledge_brief`。
  */

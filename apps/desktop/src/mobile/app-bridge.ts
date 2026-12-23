@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { WebClientFrame, WebServerFrame, WebSession, WebPersona } from '../shared/remote-web'
+import type { WebClientFrame, WebServerFrame, WebSession, WebPersona, WebPart, WebDelivered } from '../shared/remote-web'
 import type { Auth } from './link'
 import type { CachedHistory } from './cache'
 import type { Link } from './link'
@@ -54,6 +54,10 @@ export interface AppBridgeState {
   drawerExtra?: ReactNode
   /** 设置页「管理」与「提醒与显示」之间追加的分组。 */
   settingsExtra?: ReactNode
+  /** 设置页「提醒与显示」分组里、字号行之后追加的一行（#137 显示档位）。 */
+  settingsDisplay?: ReactNode
+  /** 交付文件页的整块内容插槽（#138 阶段 2 PC 原型缩放预览）：返回节点则替代原版取字节预览，返回 null 交回原版。 */
+  filePreview?(args: { sid: string; file: WebDelivered }): ReactNode | null
 }
 
 /**
@@ -72,6 +76,12 @@ export interface ChatExt {
   /** 气泡上方显示的发言人（成员会话里是成员名）。 */
   speaker?: string
   emptyText?: string
+  /**
+   * 当前是成员会话时，填该成员的会话 id（= 成员 id）。给了它，页面会把归属这个成员的交互卡
+   * （`p.member.id` 或 `p.view.sessionId` 等于它）也当成本页自己的卡渲染，让成员会话里也能看到
+   * 并答复它的审批 / 计划 / 挂载卡（#143）。主对话页不填。
+   */
+  memberId?: string
   hideMemberAsks?: boolean
   /** 进入 / 更新时拉最新一页（缺省走 `link.history(sid)`）。 */
   loadLatest?(): void
@@ -82,6 +92,8 @@ export interface ChatExt {
   headerClass?: string
   /** 标题栏右侧追加（「更多」按钮之前）。 */
   headerExtra?: ReactNode
+  /** 自定义 part 渲染（#137）：返回 null 隐藏该 part，返回 undefined 交回原版渲染。 */
+  renderPart?(p: WebPart): ReactNode | null | undefined
   /** 发件箱之后追加的内联卡。 */
   afterOutgoing?: ReactNode
   /** 包住 Composer（状态行 + 停靠区）。 */

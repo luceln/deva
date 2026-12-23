@@ -1,23 +1,29 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import { ChevronRight, SquareKanban } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { AppWindow, ChevronRight, SquareKanban } from 'lucide-react'
 import type { AppBridge, AppBridgeApi, AppBridgeState, ChatExt } from '../mobile/app-bridge'
 import type { Link, LinkEvents } from '../mobile/link'
 import type { CachedHistory } from '../mobile/cache'
 import type { Page } from '../mobile/App'
 import type { Auth } from '../mobile/link'
 import type { DeskCred } from '../mobile/vault'
-import type { WebClientFrame, WebServerFrame } from '../shared/remote-web'
+import type { WebClientFrame, WebServerFrame, WebDelivered } from '../shared/remote-web'
 import { RealPlusClient } from './plus-real'
+import { PreviewFrame } from './preview-frame'
+import { isGzipPreview } from './preview-gz'
 import { ArchivePage } from './features/board/ArchivePage'
 import { BoardPage } from './features/board/BoardPage'
 import { CardPage } from './features/board/CardPage'
 import { consumeDockBack } from './features/cards/dock-back'
 import { ModelSettingsPage } from './features/settings/ModelSettingsPage'
+import { PreviewsPage } from './features/previews/PreviewsPage'
+import { RestartingRow, UpdateSection } from './features/settings/UpdateSection'
 import { PendingDock } from './features/cards/Dock'
 import { RequestCard } from './features/cards/ReqCard'
+import { loadLevel, saveLevel, DisplayLevelRow, renderDisplayPart, type ExpandSignal, type MsgLevel } from './features/chat/display-level'
 import { ChatStatus, MemberChatHeader, MembersPill, memberPersona } from './features/members/Members'
 import type { PlusMember, PlusNav, PlusSource } from './plus-types'
 import { t } from './strings'
+import { observeRestartConnection, useRestartPending } from './update-restart'
 
 /**
  * 手机网页端二开的全部接入逻辑：原版 `mobile/App` 只认 `AppBridge` 这个通用扩展点
@@ -94,6 +100,50 @@ function useMockBridge(api: AppBridgeApi, mock: MockBridge): AppBridgeState {
 function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBridgeState {
   const { link, hist, sessions, personas, topSid, outboxHistRef, toast, open, back, outbox } = api
 
+  // #140 电脑端更新：重启等待态独立于 plus 能力（断线瞬间 plus 会先消失，这一行还要留在设置页）。
+  // link.ready 每次 App 渲染都是当前值（phase 变化会重渲染本 hook），据此观察「断开 → 重连带回 plus_update」。
+  const ready = link?.ready === true
+  const restartPending = useRestartPending()
+  const hasUpdate = plus?.update !== undefined
+  const updateVersion = plus?.update?.version ?? null
+  useEffect(() => {
+    // 重启重连回来且版本确实变了 → 弹一次「已更新到 vX」（版本用电脑端下发的，手机端不自己拼）。
+    observeRestartConnection(ready, hasUpdate, updateVersion, (v) => toast(t('updUpdated', { version: v }), true))
+  }, [ready, hasUpdate, updateVersion, toast])
+
+  // #137 消息显示档位：以电脑端下发的 level 为权威（快照/增量），localStorage 只作首屏占位与本地缓存。
+  // 未连上 / 未声明 display 能力时（mock harness 等）回落本地读写，保持原有体验。
+  const [level, setLevel] = useState<MsgLevel>(() => loadLevel())
+  const [expand, setExpand] = useState<ExpandSignal>({ v: 0, open: false })
+  const serverLevel = plus?.display?.level
+  useEffect(() => {
+    if (!serverLevel) return
+    setLevel(serverLevel)
+    saveLevel(serverLevel) // 仅缓存：下次首屏先显示上次服务端值
+    setExpand((e) => ({ v: e.v + 1, open: false }))
+  }, [serverLevel])
+  const onLevel = (next: MsgLevel): void => {
+    const apply = (final: MsgLevel): void => {
+      setLevel(final)
+      saveLevel(final)
+      // 切档时所有折叠块先收起：新档默认折叠
+      setExpand((e) => ({ v: e.v + 1, open: false }))
+    }
+    const display = plus?.display
+    if (!display) {
+      apply(next)
+      return
+    }
+    // 电脑端权威：成功以返回的 level 为准，失败保持原选中并 toast 返回的 message（不乐观改本地）。
+    void display.act.set(next).then((r) => {
+      if (!r.ok) {
+        if (r.message) toast(r.message, false)
+        return
+      }
+      apply(r.level ?? next)
+    })
+  }
+
   // 真实连接：写请求的发送器、toast、结项后的会话跳转、主对话信息都由这里注入。
   useEffect(() => {
     realPlus.setSender(link ? (f: WebClientFrame) => link.send(f) : null)
@@ -155,6 +205,7 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
       openArchive: (tab) => open({ name: 'archive', tab }),
       openSettings: () => open({ name: 'settings' }),
       openModelSettings: () => open({ name: 'modelSettings' }),
+      openPreviews: () => open({ name: 'previews' }),
       back,
       toast: (text, ok) => toast(text, ok)
     }),
@@ -169,37 +220,83 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
       if (page.name === 'boardCard') return <CardPage key={page.id} source={plus} id={page.id} initialTab={page.tab} nav={nav} />
       if (page.name === 'archive') return <ArchivePage source={plus} tab={page.tab} nav={nav} />
       if (page.name === 'modelSettings') return <ModelSettingsPage source={plus?.modelSettings} nav={nav} />
+      if (page.name === 'previews') return <PreviewsPage source={plus} link={link} nav={nav} />
       return null
     }
 
     // 成员会话可能不在原版 sessions 里（真实连接下成员历史走成员帧），所以不能加 `sessions.has` 条件。
-    const chatExt = plus && topSid ? buildChatExt({ plus, api, open, back, sessions, personas, topSid }) : undefined
+    const chatExt =
+      plus && topSid
+        ? buildChatExt({ plus, api, open, back, sessions, personas, topSid, level, expand })
+        : undefined
 
-    const drawerExtra = plus?.board ? (
-      <button type="button" className="nav" onClick={() => nav.openBoard()}>
-        <SquareKanban size={21} strokeWidth={1.8} />
-        {t('board')}
-        <ChevronRight size={16} className="nav__n" />
-      </button>
-    ) : null
-
-    const settingsExtra = plus?.modelSettings ? (
+    const drawerExtra = plus?.board || plus?.previews ? (
       <>
-        <div className="set__cap">{t('settingsModels')}</div>
-        <div className="group">
-          <button type="button" className="cell" onClick={() => nav.openModelSettings()}>
-            <span className="cell__k">
-              <b>{t('modelSettings')}</b>
-              <span>{t('modelSettingsHint')}</span>
-            </span>
-            <ChevronRight size={17} className="cell__v" />
+        {plus?.board && (
+          <button type="button" className="nav" onClick={() => nav.openBoard()}>
+            <SquareKanban size={21} strokeWidth={1.8} />
+            {t('board')}
+            <ChevronRight size={16} className="nav__n" />
           </button>
-        </div>
+        )}
+        {plus?.previews && (
+          <button type="button" className="nav" onClick={() => nav.openPreviews()}>
+            <AppWindow size={21} strokeWidth={1.8} />
+            {t('previewEntry')}
+            <ChevronRight size={16} className="nav__n" />
+          </button>
+        )}
       </>
     ) : null
 
-    return { onFrame, renderPage, drawerExtra, settingsExtra, chatExt }
-  }, [plus, api, open, back, nav, sessions, personas, topSid])
+    const busyChats = [...sessions.values()].filter((s) => s.busy).length
+    const updateRow = restartPending ? (
+      <RestartingRow slow={restartPending.slow} />
+    ) : plus?.update ? (
+      <UpdateSection update={plus.update} ready={ready} busy={busyChats} />
+    ) : null
+    const hasModels = !!plus?.modelSettings
+    const settingsExtra =
+      hasModels || updateRow ? (
+        <>
+          {hasModels && (
+            <>
+              <div className="set__cap">{t('settingsModels')}</div>
+              <div className="group">
+                <button type="button" className="cell" onClick={() => nav.openModelSettings()}>
+                  <span className="cell__k">
+                    <b>{t('modelSettings')}</b>
+                    <span>{t('modelSettingsHint')}</span>
+                  </span>
+                  <ChevronRight size={17} className="cell__v" />
+                </button>
+              </div>
+            </>
+          )}
+          {updateRow && (
+            <>
+              <div className="set__cap">{t('updCap')}</div>
+              <div className="group">{updateRow}</div>
+            </>
+          )}
+        </>
+      ) : null
+
+    // #137 显示档位是全局偏好（同字号），入口在设置页「提醒与显示」分组里（插在原版设置页字号行之后）。
+    const settingsDisplay = <DisplayLevelRow level={level} onLevel={onLevel} />
+
+    // #138 阶段 3：原型交付物在交付文件页里预览。
+    // - gzip === true：手机端接管两种 kind，由 PreviewFrame 拉 gz、解压成 HTML 后放进 srcdoc iframe；
+    // - 没有 gz（旧原型 / gz 未产）：异地无法判断内网 lanUrl 是否可达，统一不给内网外链，
+    //   这里返回 null 交回原版按普通文件预览（卡片与文件页顶栏另显示「请在电脑上查看」）。
+    const filePreview = ({ sid, file }: { sid: string; file: WebDelivered }): React.ReactNode | null => {
+      const pv = file.preview
+      if (!pv || !isGzipPreview(pv)) return null
+      return <PreviewFrame key={`${sid}|${pv.id}`} link={link?.ready ? link : null} sid={sid} file={file} />
+    }
+
+    return { onFrame, renderPage, drawerExtra, settingsExtra, settingsDisplay, filePreview, chatExt }
+  }, [plus, api, link, open, back, nav, sessions, personas, topSid, level, expand, ready, restartPending])
 }
 
 /** 对话页插槽：把原版 ChatPage 的会话 / 历史 / 标题栏 / 底部停靠区换成二开的样子。
@@ -216,8 +313,10 @@ function buildChatExt(args: {
   sessions: AppBridgeApi['sessions']
   personas: AppBridgeApi['personas']
   topSid: string
+  level: MsgLevel
+  expand: ExpandSignal
 }): ChatExt {
-  const { plus, api, open, back, sessions, personas, topSid } = args
+  const { plus, api, open, back, sessions, personas, topSid, level, expand } = args
   const sid = topSid
   const session = sessions.get(sid)
   // 真实连接的成员会话不在原版 sessions 里，身份与历史都从 plus 取；mock 仍走原版会话与历史。
@@ -251,6 +350,8 @@ function buildChatExt(args: {
     waiting,
     speaker: member?.name,
     emptyText: member ? t('memberEmpty', { name: member.name }) : undefined,
+    // 成员会话页把归属该成员的交互卡当本页自己的卡渲染（#143，见 chat.tsx 过滤）。
+    memberId: member?.id,
     hideMemberAsks: !!member,
     // 进入 / 对话有更新：真实成员会话走成员历史帧；mock 的成员会话仍走原版 history。
     loadLatest: () => {
@@ -306,6 +407,9 @@ function buildChatExt(args: {
       )}
     </>
   )
+
+  // #137 消息显示档位：思考 / 工具过程块的折叠渲染（其余 part 交回原版）；档位入口在设置页。
+  ext.renderPart = (p) => renderDisplayPart(p, { level, expand })
 
   return ext
 }

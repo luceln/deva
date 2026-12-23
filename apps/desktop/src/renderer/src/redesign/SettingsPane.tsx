@@ -40,6 +40,7 @@ import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { useTheme } from '../theme/ThemeContext'
 import { readChatFontSize, saveChatFontSize, type ChatFontSize } from '../theme/chatFontSize'
 import { ModelSettings } from '../features/settings/ModelSettings'
+import { KnowledgeNetworkSettings } from '../features/settings/KnowledgeNetwork'
 import { clipName, IS_MAC, AvatarStack, Segmented, Toggle } from './shell-common'
 
 /* ============================ 系统设置（Part H） ============================ */
@@ -200,6 +201,8 @@ function GeneralPane(): React.JSX.Element {
           </div>
         )}
       </div>
+      {/* #144：联网调研（knowledge.network）。放在「通用」里的独立分区，沿用同一套行结构。 */}
+      <KnowledgeNetworkSettings />
     </>
   )
 }

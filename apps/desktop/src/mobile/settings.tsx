@@ -11,7 +11,7 @@ import type { DeskCred } from './vault'
  * 设置（抽屉底部进入）：电脑（可连多台）· 提醒与显示 · 这台手机。
  * 电脑分组右上「管理」：每行右侧出现「删除」（微信式），点「完成」收起；管理时点行不切换。
  */
-export function Settings({ store, extraSection }: { store: Store; extraSection?: React.ReactNode }): React.JSX.Element {
+export function Settings({ store, extraSection, displayExtra }: { store: Store; extraSection?: React.ReactNode; displayExtra?: React.ReactNode }): React.JSX.Element {
   const via = location.protocol === 'https:' ? t('viaRelay') : t('viaLan')
   const notifyHint =
     store.notify === 'need-install'
@@ -145,6 +145,7 @@ export function Settings({ store, extraSection }: { store: Store; extraSection?:
               ))}
             </span>
           </div>
+          {displayExtra}
         </div>
 
         <div className="set__cap">{t('thisPhone')}</div>

@@ -53,6 +53,20 @@ export function snapshotOf(c: BoardCard): Required<Pick<BoardTargetSnapshot, 'ca
 }
 
 /**
+ * 「直接用这份最新 target 重试」里的可粘贴片段（`target: {...}`，#92）。
+ *
+ * 两个调用点共用：`assertBoardTarget` 的 stale 拒写文案、以及 `tools.ts` 写成功回执里的
+ * `revisionHint`。两处必须同构，否则模型看到的「照抄重试」和「接着写」两种提示格式会打架。
+ *
+ * **为什么不再说「内容不必重读」**：revision 变了恰恰说明别人刚写过这张卡，内容 / 字段可能已经变了
+ * （例如别人刚补了一条「方案改了，别按旧方案写」的评论）；让模型「不必重读」有风险。这里只给可粘贴的
+ * target，要据最新内容判断时仍应 `board_get`。
+ */
+export function targetRetryHint(card: BoardCard): string {
+  return `target: ${JSON.stringify(snapshotOf(card))}`
+}
+
+/**
  * 校验 AI 带来的目标快照。返回 `{ ok:true }` 才允许写。
  *
  * **宽容只在「快照没给某个字段」时**：老调用点 / 内部写若不传 projectId / cardType / parentId / revision，
@@ -108,7 +122,9 @@ export function assertBoardTarget(target: BoardTargetSnapshot | undefined | null
       return {
         ok: false,
         reason: 'stale',
-        message: `这张卡已被改动（快照 revision ${want}，实际 ${actual}）：重新 board_get 拿到最新内容后再写`
+        message:
+          `这张卡已被改动（快照 revision ${want}，实际 ${actual}）：` +
+          `请直接用 ${targetRetryHint(c)} 重试（若还要据最新内容判断，先 board_get）`
       }
     }
   }

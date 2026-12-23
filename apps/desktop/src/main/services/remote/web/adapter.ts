@@ -22,15 +22,20 @@ import { onBoardChanged } from '../../board-store'
 import { resolveDefaultEffort, resolveDefaultModel, resolveModelRefOrNull } from '../../model-resolve'
 import { getPersona } from '../../personas'
 import { listTasks, onTasksChanged } from '../../tasks'
-import { RETRY_TEXT, TOOL_HINTS, createSessionFor, removePairedUser, runningTurnOf, sessionWaiting } from '../hub'
+import { RETRY_TEXT, TOOL_HINTS, attachOpenPrompts, createSessionFor, removePairedUser, runningTurnOf, sessionWaiting } from '../hub'
 import type { AdapterHost, ChannelId, ChatAddress, MessageHandle, NoticeView, PromptView, RemoteAdapter } from '../types'
 import { BoardFeed } from './board'
 import { handlePlusAct } from './board-act'
 import type { Conn, ConnHandlers, ConnSink } from './conn'
 import { createDevice, forgetDeviceKey, getDevice, issueTicket, listDevices, patchDevice } from './devices'
+import { DisplayFeed, displayChangedByKeys, handlePlusDisplayAct } from './display'
 import { sendAttachmentImage, sendDelivered, takeUploads, uploadBegin, uploadCancel, uploadChunk, uploadEnd } from './files'
 import { MembersFeed, handleMemberSession, memberLiveFrame, memberStateChanged } from './members'
 import { ModelsFeed, handlePlusModelsAct, modelsChangedByKeys } from './models'
+import { onUpdateState } from '../../updater'
+import { onPreviewsChanged } from '../../previews'
+import { UpdateFeed, handlePlusUpdateAct } from './update'
+import { PreviewFeed } from './preview'
 import { sendPush, vapidOf, type PushMessage } from './push'
 import { RequestsFeed, handlePlusReqFrame, requestChanged } from './requests'
 import { taskAction, taskList } from './tasks'
@@ -119,6 +124,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private readonly membersFeed = new MembersFeed(() => this.feedBroadcast())
   private readonly requestsFeed = new RequestsFeed(() => this.feedBroadcast())
   private readonly modelsFeed = new ModelsFeed(() => this.feedBroadcast())
+  private readonly displayFeed = new DisplayFeed(() => this.feedBroadcast())
+  private readonly updateFeed = new UpdateFeed(() => this.feedBroadcast())
+  private readonly previewFeed = new PreviewFeed(() => this.feedBroadcast())
 
   constructor(
     readonly id: ChannelId,
@@ -158,7 +166,17 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       onConfigChanged((p) => {
         if (modelsChangedByKeys(p.keys)) this.modelsFeed.schedule()
       }),
-      onConfigWritten(() => this.modelsFeed.schedule())
+      onConfigWritten(() => this.modelsFeed.schedule()),
+      // 消息显示档位（#137）：手机 act 写成功会 publishConfigChanged（keys 含 display）→ 这里 schedule；
+      // PC 端 config:set 写盘走 onConfigWritten（不带 keys，任何写盘都 schedule，档位没变则不发帧）。
+      onConfigChanged((p) => {
+        if (displayChangedByKeys(p.keys)) this.displayFeed.schedule()
+      }),
+      onConfigWritten(() => this.displayFeed.schedule()),
+      // 远程更新（#140）：updater 每次 setState 都通知这里，去抖后只推变了的 state。
+      onUpdateState(() => this.updateFeed.schedule()),
+      // 原型清单（#147）：登记成功 / 自动托管进行中 / 失败都由 onPreviewsChanged 通知，去抖后整份重发。
+      onPreviewsChanged(() => this.previewFeed.schedule())
     )
   }
 
@@ -173,6 +191,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.membersFeed.stop()
     this.requestsFeed.stop()
     this.modelsFeed.stop()
+    this.displayFeed.stop()
+    this.updateFeed.stop()
+    this.previewFeed.stop()
     for (const c of [...this.conns]) c.close()
     this.conns.clear()
   }
@@ -228,10 +249,20 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         return this.modelsFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
       case 'plus_models_act':
         return handlePlusModelsAct((f) => conn.send(f), f.rid, f.act)
+      case 'plus_display':
+        return this.displayFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
+      case 'plus_display_act':
+        return handlePlusDisplayAct((f) => conn.send(f), f.rid, f.act)
+      case 'plus_update_act':
+        return handlePlusUpdateAct((f) => conn.send(f), f.rid, f.op)
       case 'plus_act':
         return handlePlusAct((f) => conn.send(f), f.rid, f.act)
       case 'plus_member_session':
         handleMemberSession(conn, f.memberId, f.before, f.limit)
+        // 只打开成员页、没打开主对话时，也要把成员会话来源的交互卡补发给这台手机。
+        // before 有值 = 往前翻旧页，不是当前入口，不补发（避免翻历史时重复推卡）。
+        if (conn.device && typeof f.memberId === 'string' && typeof f.before !== 'number')
+          attachOpenPrompts({ channel: this.id, chatId: conn.device }, f.memberId)
         // 成员会话刚载入内存：它的待确认请求这才进得了快照 / 增量（见 requests.ts 文件头）。
         this.requestsFeed.schedule()
         return
@@ -346,10 +377,14 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     conn.send({ t: 'tasks', list: taskList() })
     // plus 扩展（可选帧）：先声明能力，再给看板、成员与待确认请求的只读快照。旧手机忽略这些帧。
     conn.send(this.capsFrame())
+    // 原型清单紧随能力声明发出（契约：caps 之后紧接着首份清单帧，首帧带当前全量，空清单也发 []）。
+    this.previewFeed.snapshotTo((f) => conn.send(f))
     this.boardFeed.snapshotTo((f) => conn.send(f))
     this.membersFeed.snapshotTo((f) => conn.send(f))
     this.requestsFeed.snapshotTo((f) => conn.send(f))
     await this.modelsFeed.snapshotTo((f) => conn.send(f))
+    this.displayFeed.snapshotTo((f) => conn.send(f))
+    this.updateFeed.snapshotTo((f) => conn.send(f))
   }
 
   // ───────── 列表与历史 ─────────
@@ -432,7 +467,11 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.requestsFeed.schedule()
     const n = typeof limit === 'number' && limit > 0 ? Math.min(limit, 200) : HISTORY_PAGE
     const older = typeof before === 'number' && before >= 0
-    if (!older) conn.viewing = sid
+    if (!older) {
+      conn.viewing = sid
+      // 切到某会话：把该会话仍 open 的交互卡补发给这台手机（对齐 useSession 给 IM 私聊补发，见 attachOpenPrompts）。
+      if (conn.device) attachOpenPrompts({ channel: this.id, chatId: conn.device }, sid)
+    }
     const end = older ? Math.min(before, all.length) : all.length
     const start = Math.max(0, end - n)
     const messages = toWebRange(all, start, end, getChatRuntime()?.isBusy(sid) ?? false, sid)
@@ -470,7 +509,6 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     if (!session) return reply(false, '这个对话不存在或已被删除。')
     if (sessionWaiting(id)) return reply(false, '对话正在等你在卡片上决定，请先处理卡片。')
     const busy = rt.isBusy(id)
-    if (busy && f.files?.length) return reply(false, '这一轮还在进行中，带附件的消息请等这一轮结束后再发。')
     const files = takeUploads(did, f.files)
     if (!files) return reply(false, '附件已失效，请重新添加。')
     if (!body && !files.length) return reply(false, '消息为空。')
@@ -479,9 +517,14 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       resolveModelRefOrNull(session.model) ?? resolveModelRefOrNull(persona?.model) ?? resolveDefaultModel()
     if (!model) return reply(false, '还没有可用的模型，请先在电脑端的设置里配置并选定模型。')
 
-    // 对话正在进行：与电脑上一样插入当前这一轮，当前步骤结束后交给模型。
+    // 对话正在进行：与电脑上一样插入当前这一轮，当前步骤结束后交给模型（带附件也一样，见 insertMessage）。
     if (busy) {
-      const r = rt.insert({ sessionId: id, text: body, model })
+      const r = rt.insert({
+        sessionId: id,
+        text: body,
+        model,
+        ...(files.length ? { attachments: files } : {})
+      })
       if (r.ok) return reply(true, '已插入进行中的这一轮。')
       return reply(false, r.reason === 'busy' ? '上一轮还在进行中，稍后再试。' : '没能插入这条消息。')
     }
@@ -493,7 +536,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         workspaceRoot: null,
         modelRef: `${model.providerId}:${model.model}`,
         effort: session.effort ?? resolveDefaultEffort(),
-        attachments: files.length ? files : undefined
+        attachments: files.length ? files.map((a) => a.path) : undefined
       })
       this.fromPhone.add(id)
       reply(true, undefined, lastUserMessageId(loadDisplay(id)))
@@ -739,7 +782,11 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   // ───────── plus 扩展：看板只读 + 写操作 ─────────
 
   private capsFrame(): WebServerFrame {
-    return { t: 'plus_caps', v: PLUS_PROTOCOL_VERSION, features: ['board', 'board-write', 'members', 'requests', 'models'] }
+    return {
+      t: 'plus_caps',
+      v: PLUS_PROTOCOL_VERSION,
+      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview']
+    }
   }
 
   /** plus 的只读下发（看板 / 成员 / 待确认请求）用的发送器：一条已认证连接都没有时返回 null（feed 不发、也不动基线）。 */

@@ -9,7 +9,8 @@ import type {
   ReqResearchBlock
 } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
-import type { PlusModelDef, PlusProvider as WirePlusProvider } from '../shared/remote-web-plus'
+import type { PlusModelDef, PlusProvider as WirePlusProvider, MessageLevel, PlusPreviewItem as WirePlusPreviewItem } from '../shared/remote-web-plus'
+import type { UpdateMode, UpdateState } from '../shared/update'
 import type { WebMessage } from '../shared/remote-web'
 
 /**
@@ -264,6 +265,69 @@ export interface PlusModelSource extends PlusModelSettingsData {
   act: PlusModelAct
 }
 
+/** 档位写入结果：成功以服务器回的 `level` 为准，失败带人话 `message`（界面 toast 后保持原选中）。 */
+export interface PlusDisplayActOutcome {
+  ok: boolean
+  level?: MessageLevel
+  message?: string
+}
+
+/**
+ * #137 消息显示档位写入：真实连接映射为 `plus_display_act` 并等 `plus_display_act_result`；
+ * mock 内存版直接改内存值。界面不乐观改本地，等服务器回调值再更新。
+ */
+export interface PlusDisplayAct {
+  set(level: MessageLevel): Promise<PlusDisplayActOutcome>
+}
+
+/**
+ * 消息显示档位（一个电脑一个值，所有连接手机共用）：`level` 以电脑端下发的快照 / 增量为权威，
+ * `act` 用来改档。真实连接仅在 `plus_caps.features` 含 `display` 时提供。
+ */
+export interface PlusDisplaySource {
+  level: MessageLevel
+  act: PlusDisplayAct
+}
+
+/** 远程更新操作（#140）的回执：失败优先带电脑端原文，界面对失败原因给出可操作提示。 */
+export interface PlusUpdateActOutcome {
+  ok: boolean
+  message?: string
+}
+
+/** 远程更新操作（#140）：检查 / 应用内下载 / 重启并安装；只有 `installMode === 'auto'` 才提供下载。 */
+export interface PlusUpdateAct {
+  check(): Promise<PlusUpdateActOutcome>
+  download(): Promise<PlusUpdateActOutcome>
+  install(): Promise<PlusUpdateActOutcome>
+}
+
+/**
+ * 电脑端更新（#140）：`version` / `installMode` / `state` 以电脑端 `plus_update` 快照 / 增量为权威。
+ * 真实连接只在 `plus_caps.features` 含 `update` 时提供；快照未到 `version` 为空串（界面显示「—」并禁用按钮）。
+ */
+export interface PlusUpdateSource {
+  version: string
+  installMode: UpdateMode
+  state: UpdateState
+  act: PlusUpdateAct
+}
+
+/**
+ * 原型预览清单项（#138 阶段 4 #148）：与 `shared/remote-web-plus.ts` 的 `PlusPreviewItem` 同形，
+ * 这里只是给二开界面一个本地名字。
+ */
+export type PlusPreviewItem = WirePlusPreviewItem
+
+/**
+ * 原型预览清单（#138 阶段 4 #148）：真实连接只在 `plus_caps.features` 含 `preview` 且收到 `plus_preview`
+ * 清单帧时提供；缺省时原型入口隐藏、页面不出现。mock 直接注入同样形状的清单。
+ * `items` 是整份清单（每次帧到达整份替换，不做增量追加），断线重连后由首帧恢复，不会堆重复条目。
+ */
+export interface PlusPreviewSource {
+  items: PlusPreviewItem[]
+}
+
 export interface PlusSource {
   board: PlusBoardData
   act: PlusBoardAct
@@ -300,6 +364,12 @@ export interface PlusSource {
   closeoutLaunch(id: string): boolean
   /** 模型设置：真实连接仅在 `plus_caps.features` 含 `models` 时提供；缺省时入口隐藏、页面显示空态。 */
   modelSettings?: PlusModelSource
+  /** 消息显示档位：真实连接仅在 `plus_caps.features` 含 `display` 时提供；缺省时界面回落本地缓存。 */
+  display?: PlusDisplaySource
+  /** 电脑端更新（#140）：真实连接仅在 `plus_caps.features` 含 `update` 时提供。 */
+  update?: PlusUpdateSource
+  /** 原型预览清单：真实连接仅在 `plus_caps.features` 含 `preview` 时提供；缺省时入口隐藏。 */
+  previews?: PlusPreviewSource
 }
 
 /** 页面之间的跳转由宿主给（原版 App 用导航栈，mock 用自己的状态）。 */
@@ -309,6 +379,7 @@ export interface PlusNav {
   openArchive(tab?: 'closed' | 'trash'): void
   openSettings(): void
   openModelSettings(): void
+  openPreviews(): void
   back(): void
   /** 一次性结果提示：走原版 `store.toast`（顶部 `.toast`，2.6 秒消失；`ok=false` 为错误态）。 */
   toast(text: string, ok?: boolean): void

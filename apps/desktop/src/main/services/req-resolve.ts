@@ -1013,12 +1013,13 @@ function resolveKnowledge(
 }
 
 /**
- * I 卡：联网调研确认（#106）。
+ * I 卡：联网调研确认（#106；#144 起档 2 默认自动联网，本卡只留给设置关闭 / 付费 / 登录 /
+ * 内部数据外发 / 超预算深度调研等保留场景）。
  *
  *  - 「同意联网」（`accept`）→ 回灌让 AI 下一轮带 `networkApproved: true` 再调 `knowledge_brief`
  *    （本卡自己不触网、不写盘）；
- *  - 「取消」（`cancel`）→ 不联网；AI 下次调 `knowledge_brief` 时由 handler 读边车把
- *    「未做网络调研（用户未同意）」写进 `gaps`。
+ *  - 「取消」（`cancel`）→ 不联网；同一 query 最近一次边车是 rejected 时，自动模式不再联网，
+ *    由 handler 把「未做网络调研（用户未同意）」写进 `gaps`。
  */
 function resolveResearch(
   s: StoredSession,

@@ -1,0 +1,40 @@
+/* #138 阶段 2：PC 原型缩放预览（PcPreviewFrame）。
+   组件挂在原版 FilePage 的 .page 里（不在二开根类 .mx 下），所以单独一份 css，与 plus.css 的 .mx 作用域互不干扰。 */
+.pcp {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-panel);
+}
+/* 内层按 1280 宽排版、整体缩放；transform-origin 与尺寸由 pc-preview.tsx 按容器实时算。 */
+.pcp__frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 0;
+  background: #fff;
+  color-scheme: light;
+  transform-origin: top left;
+}
+.pcp__shot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: top center;
+  background: var(--bg-panel);
+}
+/* 「交互 / 截图」切换：浮在预览区底部中间，复用原版 .seg（mobile.css）。 */
+.pcp__switch {
+  position: absolute;
+  left: 50%;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 1;
+  padding: 3px;
+  border-radius: 13px;
+  background: var(--bg);
+  box-shadow: var(--shadow);
+}
