@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import { basename, dirname, extname, isAbsolute } from 'node:path'
 import type { DeliverableInfo } from '../../shared/deliverables'
 import { getSession } from './chat-store'
-import { previewBySourceSync } from './previews'
+import { autoHostDeliveredPreview, previewBySourceSync, previewKindOfSource } from './previews'
 import { roleHomeOf } from './role-home'
 
 /**
@@ -73,8 +73,21 @@ export function registerDeliverablesIpc(): void {
     'deliverables:inspect',
     async (_e, sessionId: unknown, toolUseId: unknown): Promise<DeliverableInfo[]> => {
       // 会话里登记的预览：元数据 source 与交付物路径一致 → 该交付物是原型（#138 阶段 1 的识别标记）。
+      const paths = deliveredPaths(sessionId, toolUseId)
+      // #147 会话内自动托管：交付卡要看「查看原型」了，路径是原型入口且还没登记 → 这里自动 ensurePreview（幂等），
+      // 不再依赖用户手动触发；登记成功才带 preview 字段，失败（产物没构建等）只当普通文件显示，不拖垮整张卡。
+      await Promise.all(
+        paths.map(async (p) => {
+          if (previewBySourceSync(sessionId, p) || !previewKindOfSource(p)) return
+          try {
+            await autoHostDeliveredPreview(sessionId, p)
+          } catch {
+            /* 托管失败不抛：下面按未登记处理 */
+          }
+        })
+      )
       return Promise.all(
-        deliveredPaths(sessionId, toolUseId).map(async (p) => {
+        paths.map(async (p) => {
           const st = await fs.stat(p).catch(() => null)
           const home = roleHomeOf(dirname(p))
           const pv = previewBySourceSync(sessionId, p)

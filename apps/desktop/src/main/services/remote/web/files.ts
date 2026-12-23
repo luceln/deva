@@ -13,7 +13,7 @@ import { stageUploadedFile } from '../../attachments'
 import { attachmentImage } from '../../attachment-image'
 import { getDevaHome } from '../../config'
 import { deliveredPath } from '../../deliverables'
-import { previewBySourceSync, previewDir } from '../../previews'
+import { previewBySourceSync, previewDir, PREVIEW_GZIP_MAX_BYTES } from '../../previews'
 import { officeText } from '../../office-text'
 
 /**
@@ -243,6 +243,9 @@ export async function sendDelivered(f: { rid: unknown; sid: unknown; tool: unkno
     const gzPath = dir ? join(dir, 'preview.html.gz') : null
     if (gzPath) {
       try {
+        const gzStat = await fs.stat(gzPath)
+        // #147：单文件 gz 上限 30MB（注册时已卡，这里再兜一次，避免旧登记 / 被改大的文件把手机撑爆）。
+        if (gzStat.size > PREVIEW_GZIP_MAX_BYTES) return fail('原型单文件超过 30MB，请在电脑上查看。')
         const buf = await fs.readFile(gzPath)
         return await sendBytes(
           rid,
@@ -254,6 +257,9 @@ export async function sendDelivered(f: { rid: unknown; sid: unknown; tool: unkno
         /* gz 读不出（被删 / 权限）：回落原文件 */
       }
     }
+  } else if (preview?.gzipNote) {
+    // 登记时就知道压不了（超 30MB / 含外部资源）：直接把原因给手机端，不让它去拉一个注定失败的普通文件。
+    return fail(preview.gzipNote)
   }
   try {
     if (MARKDOWN.has(ext) || TEXT.has(ext)) {

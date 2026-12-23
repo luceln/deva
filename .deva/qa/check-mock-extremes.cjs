@@ -105,6 +105,7 @@ async function build() {
       `export * as board from ${JSON.stringify(path.join(SRC, 'renderer/src/dev-mock/board-data.ts'))}`,
       `export * as data from ${JSON.stringify(path.join(SRC, 'renderer/src/dev-mock/data.ts'))}`,
       `export * as mobile from ${JSON.stringify(path.join(SRC, 'mobile-plus/mock/data.ts'))}`,
+      `export * as previews from ${JSON.stringify(path.join(SRC, 'mobile-plus/mock/previews.ts'))}`,
       `export * as models from ${JSON.stringify(path.join(SRC, 'mobile-plus/mock/models.ts'))}`,
       `import { createMockUpdate } from ${updatePath}`,
       /* update 的版本号是模块内常量，构造一个不启动定时器的实例取初值即可（data() 只读状态）。 */
@@ -165,6 +166,7 @@ function domains(ns) {
   const board = ns.board
   const data = ns.data
   const mobile = ns.mobile
+  const previews = ns.previews
   const models = ns.models
   const update = ns.update
   const cards = board.BOARD_ALL_CARDS || []
@@ -187,6 +189,8 @@ function domains(ns) {
   return [
     /* ── 看板（dev-mock/board-data.ts） ── */
     { id: 'board.card.title', label: '看板·卡片标题', source: 'board', keys: ['title'], pick: () => flat(cards, (c) => c.title) },
+    { id: 'mobile.preview.title', label: '手机端·原型标题', source: 'previews', keys: ['title'], pick: () => flat(previews.PREVIEWS || [], (x) => x.title) },
+    { id: 'mobile.preview.error', label: '手机端·原型构建错误', source: 'previews', keys: ['error'], pick: () => flat(previews.PREVIEWS || [], (x) => x.error) },
     { id: 'board.card.desc', label: '看板·卡片描述', source: 'board', keys: ['description'], pick: () => flat(cards, (c) => joinDesc(c.description)) },
     { id: 'board.comment.body', label: '看板·评论正文', source: 'board', keys: ['body'], pick: () => cards.flatMap((c) => flat(c.comments || [], (x) => x.body)) },
     { id: 'board.decision.conclusion', label: '看板·决策结论', source: 'board', keys: ['conclusion'], pick: () => cards.flatMap((c) => flat(c.decisions || [], (x) => x.conclusion)) },
@@ -409,6 +413,8 @@ const BREAK_TARGETS = {
   'truncate-mobile-project': ['project.name', 'project.root'],
   'truncate-mobile-session': ['session.preview', 'mobile.session.title'],
   'truncate-mobile-request': ['mobile.request.title', 'mobile.request.desc', 'mobile.request.conclusion', 'mobile.request.cardTitle'],
+  'truncate-preview-title': ['mobile.preview.title'],
+  'truncate-preview-error': ['mobile.preview.error'],
   /* 自检两条护栏本身有效：往豁免键塞长值 / 往非文本键塞中文长正文，对应 meta 断言必须变红。 */
   'exempt-violation': ['meta.exempt.reverse'],
   'nontext-violation': ['meta.nontext.nolongtext']
@@ -518,6 +524,10 @@ function applyBreak(ns) {
         b.cardTitle = short(b.cardTitle)
       }
     }
+  } else if (BREAK === 'truncate-preview-title') {
+    for (const p of ns.previews.PREVIEWS || []) p.title = short(p.title)
+  } else if (BREAK === 'truncate-preview-error') {
+    for (const p of ns.previews.PREVIEWS || []) if (p.error) p.error = short(p.error)
   }
 }
 
@@ -616,6 +626,8 @@ const NON_TEXT = {
   stage: '枚举（clarify/plan/build/scope/detail…）',
   state: '枚举（open/…）',
   status: '枚举（active/paused、confirmed/proposed、pass/fail…）',
+  tool: '工具名固定标识（present_files 等）',
+  index: '交付物序号（数值）',
   supersedes: '内部引用键（取代的目标决策 id）',
   theme: '枚举（dark/light）',
   to: '枚举（列名）',
@@ -696,6 +708,7 @@ async function main() {
   collectStringValues(ns.board, vals)
   collectStringValues(ns.data, vals)
   collectStringValues(ns.mobile, vals)
+  collectStringValues(ns.previews, vals)
   collectStringValues(ns.models, vals)
   collectStringValues(ns.update, vals)
 

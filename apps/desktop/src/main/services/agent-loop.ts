@@ -69,6 +69,7 @@ import {
   getSession
 } from './chat-store'
 import { trimHistoryImages } from './image-trim'
+import { autoHostDeliveredPreview } from './previews'
 import { isEn } from '../locale'
 import { type Recorder, type WriteSnap } from './checkpoints'
 import {
@@ -1699,6 +1700,9 @@ async function runGatedTool(
   if (res.delivered && !isSub) {
     const s = getSession(sessionId)
     if (s) s.delivered = { ...s.delivered, [tc.id]: res.delivered }
+    // #147 会话内自动托管：#138 阶段 3 的遗留缺口——交付物是原型入口就立刻在后台 ensurePreview，
+    // 不等用户点「查看原型」。失败由 job 表记 failed（手机端清单据此显示原因），不打断回合。
+    for (const p of res.delivered) void autoHostDeliveredPreview(sessionId, p)?.catch(() => undefined)
   }
   /*
    * 会话内需求卡（M1）：只登记，不落板。

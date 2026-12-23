@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronRight, SquareKanban } from 'lucide-react'
+import { AppWindow, ChevronRight, SquareKanban } from 'lucide-react'
 import type { AppBridge, AppBridgeApi, AppBridgeState, ChatExt } from '../mobile/app-bridge'
 import type { Link, LinkEvents } from '../mobile/link'
 import type { CachedHistory } from '../mobile/cache'
@@ -15,6 +15,7 @@ import { BoardPage } from './features/board/BoardPage'
 import { CardPage } from './features/board/CardPage'
 import { consumeDockBack } from './features/cards/dock-back'
 import { ModelSettingsPage } from './features/settings/ModelSettingsPage'
+import { PreviewsPage } from './features/previews/PreviewsPage'
 import { RestartingRow, UpdateSection } from './features/settings/UpdateSection'
 import { PendingDock } from './features/cards/Dock'
 import { RequestCard } from './features/cards/ReqCard'
@@ -204,6 +205,7 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
       openArchive: (tab) => open({ name: 'archive', tab }),
       openSettings: () => open({ name: 'settings' }),
       openModelSettings: () => open({ name: 'modelSettings' }),
+      openPreviews: () => open({ name: 'previews' }),
       back,
       toast: (text, ok) => toast(text, ok)
     }),
@@ -218,6 +220,7 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
       if (page.name === 'boardCard') return <CardPage key={page.id} source={plus} id={page.id} initialTab={page.tab} nav={nav} />
       if (page.name === 'archive') return <ArchivePage source={plus} tab={page.tab} nav={nav} />
       if (page.name === 'modelSettings') return <ModelSettingsPage source={plus?.modelSettings} nav={nav} />
+      if (page.name === 'previews') return <PreviewsPage source={plus} link={link} nav={nav} />
       return null
     }
 
@@ -227,12 +230,23 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
         ? buildChatExt({ plus, api, open, back, sessions, personas, topSid, level, expand })
         : undefined
 
-    const drawerExtra = plus?.board ? (
-      <button type="button" className="nav" onClick={() => nav.openBoard()}>
-        <SquareKanban size={21} strokeWidth={1.8} />
-        {t('board')}
-        <ChevronRight size={16} className="nav__n" />
-      </button>
+    const drawerExtra = plus?.board || plus?.previews ? (
+      <>
+        {plus?.board && (
+          <button type="button" className="nav" onClick={() => nav.openBoard()}>
+            <SquareKanban size={21} strokeWidth={1.8} />
+            {t('board')}
+            <ChevronRight size={16} className="nav__n" />
+          </button>
+        )}
+        {plus?.previews && (
+          <button type="button" className="nav" onClick={() => nav.openPreviews()}>
+            <AppWindow size={21} strokeWidth={1.8} />
+            {t('previewEntry')}
+            <ChevronRight size={16} className="nav__n" />
+          </button>
+        )}
+      </>
     ) : null
 
     const busyChats = [...sessions.values()].filter((s) => s.busy).length

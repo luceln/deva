@@ -22,6 +22,7 @@ import { createMockBoardAct } from './board-act'
 import { createMockModelAct, MODEL_SETTINGS } from './models'
 import { createMockUpdate } from './update'
 import { BOARD, INLINE_REQUEST, MAIN_SID, MEMBERS, MESSAGES, PERSONAS, REQUESTS, SESSIONS, initialRuntime } from './data'
+import { PREVIEWS } from './previews'
 import { MockLink, type MockLinkHost } from './link'
 
 const noopToast = (): void => undefined
@@ -400,7 +401,8 @@ export class MockBackend implements MockBridge, MockLinkHost {
       closeoutLaunch: this.closeoutLaunch,
       modelSettings: this.modelSettings,
       display: { level: this.displayLevel, act: this.displayAct },
-      update: { ...this.mockUpdate.data(), act: this.mockUpdate.act }
+      update: { ...this.mockUpdate.data(), act: this.mockUpdate.act },
+      previews: { items: PREVIEWS }
     }
   }
 

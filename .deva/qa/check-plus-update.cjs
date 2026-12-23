@@ -327,7 +327,7 @@ function statics() {
   check(
     'S1',
     'PlusFeature 含 update',
-    /export type PlusFeature = 'board' \| 'board-write' \| 'members' \| 'requests' \| 'models' \| 'display' \| 'update'/.test(
+    /export type PlusFeature = 'board' \| 'board-write' \| 'members' \| 'requests' \| 'models' \| 'display' \| 'update'(?: \| 'preview')?/.test(
       rwp
     )
   )
@@ -359,7 +359,7 @@ function statics() {
   check(
     'S6',
     'caps 的 features 含 update',
-    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models',\s*'display',\s*'update'\]/.test(ad)
+    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models',\s*'display',\s*'update'(?:,\s*'preview')?\]/.test(ad)
   )
   check(
     'S7a',

@@ -18,6 +18,7 @@ import {
   type PlusMemberEntry,
   type PlusModelsAct,
   type PlusModelsActResult,
+  type PlusPreviewItem,
   type PlusProvider,
   type PlusUpdateActResult,
   type PlusUpdateOp
@@ -291,6 +292,26 @@ function isMessageLevel(v: unknown): v is MessageLevel {
   return typeof v === 'string' && (MSG_LEVELS as readonly string[]).includes(v)
 }
 
+/**
+ * 原型清单帧里的一项 → `PlusPreviewItem`；字段不合法（缺 id/title/status/updatedAt）返回 null，
+ * 顶层在 `onPreview` 里过滤掉这些项，宁可少显示也不让脏数据把界面弄崩。
+ */
+function toPreviewItem(v: unknown): PlusPreviewItem | null {
+  if (!v || typeof v !== 'object') return null
+  const o = v as Record<string, unknown>
+  if (typeof o.id !== 'string' || !o.id) return null
+  if (typeof o.title !== 'string') return null
+  if (o.status !== 'building' && o.status !== 'ready' && o.status !== 'failed') return null
+  if (typeof o.updatedAt !== 'number' || !Number.isFinite(o.updatedAt)) return null
+  const item: PlusPreviewItem = { id: o.id, title: o.title, status: o.status, updatedAt: o.updatedAt }
+  if (typeof o.error === 'string' && o.error) item.error = o.error
+  if (typeof o.sid === 'string' && o.sid) item.sid = o.sid
+  if (typeof o.tool === 'string' && o.tool) item.tool = o.tool
+  if (typeof o.index === 'number' && Number.isInteger(o.index) && o.index >= 0) item.index = o.index
+  if (o.kind === 'mobile' || o.kind === 'pc') item.kind = o.kind
+  return item
+}
+
 /** 电脑端成员条目 → 手机端成员元数据（字段名与 mock 的 `PlusMember` 一致）。 */
 function toPlusMember(e: PlusMemberEntry): PlusMember {
   return {
@@ -347,6 +368,9 @@ export class RealPlusClient {
   private updateVersion = ''
   private updateInstallMode: UpdateMode = 'manual'
   private updateState: UpdateState = { phase: 'idle' }
+  private previewSupported = false
+  private previewRev = 0
+  private previewItems: PlusPreviewItem[] = []
   private board: BoardSnapshot | null = null
   private pending: PendingSnapshot | null = null
   private memberEntries: PlusMemberEntry[] = []
@@ -767,6 +791,12 @@ export class RealPlusClient {
     const had = this.source !== undefined
     this.failPending(t('plusActDisconnected'))
     this.failPendingUpdateActs(t('plusActDisconnected'))
+    this.clearSnapshot()
+    if (had) this.emit()
+  }
+
+  /** 清空能力标志、快照与各子模块缓存（断开与能力收回共用）。 */
+  private clearSnapshot(): void {
     this.supported = false
     this.writable = false
     this.rev = 0
@@ -777,8 +807,8 @@ export class RealPlusClient {
     this.clearModels()
     this.clearDisplay()
     this.clearUpdate()
+    this.clearPreviews()
     this.source = undefined
-    if (had) this.emit()
   }
 
   /** 喂一帧；非 plus 帧忽略。 */
@@ -844,6 +874,9 @@ export class RealPlusClient {
       case 'plus_update_act_result':
         this.onUpdateActResult(f)
         return
+      case 'plus_preview':
+        this.onPreview(f)
+        return
       default:
         return
     }
@@ -855,17 +888,7 @@ export class RealPlusClient {
       // 旧电脑端 / 未声明 board：入口保持隐藏；若此前已显示，则整份收回。
       if (this.supported || this.source) {
         this.failPending(t('plusReadOnly'))
-        this.supported = false
-        this.writable = false
-        this.rev = 0
-        this.board = null
-        this.pending = null
-        this.clearRequests()
-        this.clearMembers()
-        this.clearModels()
-        this.clearDisplay()
-        this.clearUpdate()
-        this.source = undefined
+        this.clearSnapshot()
         this.emit()
       }
       return
@@ -876,6 +899,7 @@ export class RealPlusClient {
     const models = f.features.includes('models')
     const display = f.features.includes('display')
     const update = f.features.includes('update')
+    const preview = f.features.includes('preview')
     const changed =
       !this.supported ||
       this.writable !== writable ||
@@ -883,7 +907,8 @@ export class RealPlusClient {
       this.requestsSupported !== requests ||
       this.modelsSupported !== models ||
       this.displaySupported !== display ||
-      this.updateSupported !== update
+      this.updateSupported !== update ||
+      this.previewSupported !== preview
     this.supported = true
     this.writable = writable
     this.membersSupported = members
@@ -891,6 +916,7 @@ export class RealPlusClient {
     this.modelsSupported = models
     this.displaySupported = display
     this.updateSupported = update
+    this.previewSupported = preview
     if (!writable) {
       const had = this.pendingActs.size > 0
       this.failPendingActs(t('plusReadOnly'))
@@ -929,6 +955,7 @@ export class RealPlusClient {
       if (had) this.toastFn?.(t('plusReadOnly'), false)
       this.clearUpdate()
     }
+    if (!preview) this.clearPreviews()
     if (changed || !this.source) this.rebuild()
   }
 
@@ -1189,6 +1216,22 @@ export class RealPlusClient {
     pending.resolve({ ok: true })
   }
 
+  /**
+   * 原型清单（#138 阶段 4）：整份替换，不做增量追加；`rev` 可选，带了就只接受比手上大的（丢弃重复/过期帧）。
+   * 逐项过滤非法项；`items` 缺失按空清单处理（显示空态，而不是退回本地默认）。收到即视为已加载。
+   */
+  private onPreview(f: Extract<WebServerFrame, { t: 'plus_preview' }>): void {
+    if (!this.supported || !this.previewSupported) return
+    if (f.k !== 'list') return
+    if (f.rev !== undefined) {
+      if (!Number.isInteger(f.rev) || f.rev <= this.previewRev) return
+      this.previewRev = f.rev
+    }
+    const items = Array.isArray(f.items) ? f.items : []
+    this.previewItems = items.map(toPreviewItem).filter((x): x is PlusPreviewItem => x !== null)
+    this.rebuild()
+  }
+
   /** 主动要一份档位快照（rid 省略：快照不需要关联回执）。 */
   private requestDisplay(): void {
     const sender = this.sender
@@ -1214,6 +1257,12 @@ export class RealPlusClient {
     this.updateVersion = ''
     this.updateInstallMode = 'manual'
     this.updateState = { phase: 'idle' }
+  }
+
+  private clearPreviews(): void {
+    this.previewSupported = false
+    this.previewRev = 0
+    this.previewItems = []
   }
 
   private clearRequests(): void {
@@ -1353,6 +1402,7 @@ export class RealPlusClient {
         ? { display: { level: this.displayLevel, act: this.displayAct } }
         : {}),
       ...(this.supported && this.updateSupported ? { update: this.buildUpdateSource() } : {}),
+      ...(this.supported && this.previewSupported ? { previews: { items: this.previewItems } } : {}),
       readOnly: !writable
     }
   }

@@ -3172,3 +3172,85 @@ button.mx-dl__line:hover {
 /* #140 设置页「电脑端更新」（不在 .mx 下）：长错误 / 说明换行，进度条不把行撑出屏幕。 */
 .set .upd-note { display: block; overflow-wrap: anywhere; }
 .set .upd-bar { display: block; width: 100%; max-width: 220px; margin-top: 3px; }
+
+/* ───────── 原型入口（#148，消费 plus_preview 清单帧） ───────── */
+.mx .mx-pvlist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+.mx .mx-pv__main--static {
+  cursor: default;
+}
+.mx .mx-pv__hint,
+.mx .mx-pv__err,
+.mx .mx-pv__warn {
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.mx .mx-pv__hint {
+  color: var(--fg-subtle);
+}
+.mx .mx-pv__err {
+  color: var(--danger);
+}
+.mx .mx-pv__warn {
+  color: var(--warning);
+}
+.mx .mx-pvst {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.mx .mx-pvst--ready {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.mx .mx-pvst--building {
+  background: var(--bg-inset);
+  color: var(--fg-muted);
+}
+.mx .mx-pvst--failed {
+  background: var(--bg-inset);
+  color: var(--danger);
+}
+
+/* 预览浮层：原生 dialog 全屏铺满，内部 PreviewFrame 撑满（结构复用 .mx-top / .pv） */
+.mx .mx-pvover {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--bg);
+  color: var(--fg);
+}
+.mx .mx-pvover[open] {
+  display: flex;
+  flex-direction: column;
+}
+.mx .mx-pvover__top {
+  flex: none;
+}
+.mx .mx-pvover__spacer {
+  flex: none;
+  width: 8px;
+}
+.mx .mx-pvover__body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}

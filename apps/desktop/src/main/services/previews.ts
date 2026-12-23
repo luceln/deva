@@ -13,6 +13,7 @@ import {
   type PreviewKind
 } from '../../shared/previews'
 import { getDevaHome } from './config'
+import { getSession } from './chat-store'
 import { listBots } from './remote/store'
 import { lanAddresses } from './remote/web/lan'
 
@@ -58,8 +59,18 @@ const POSTER_TIMEOUT_MS = 15000
  * 只给单文件产物（还引用 ./assets/ 的不压）；压完超过 GZIP_MAX_BYTES 不写，手机端按普通文件处理。
  */
 const GZIP_FILE = 'preview.html.gz'
-const GZIP_MAX_BYTES = 30 * 1024 * 1024
+export const PREVIEW_GZIP_MAX_BYTES = 30 * 1024 * 1024
 const gzip = promisify(gzipCallback)
+
+/** gzip 副本没能生成的原因（#147）：超 30MB / 含外部资源 / 压缩或写盘失败。 */
+type GzipSkip = 'too-large' | 'multi-file' | 'error'
+
+/** 原因 → 给手机端的提示（sendDelivered 原样回给它，手机端据此提示「请在电脑上查看」）。 */
+const GZIP_NOTES: Record<GzipSkip, string> = {
+  'too-large': '原型单文件超过 30MB，请在电脑上查看。',
+  'multi-file': '原型包含外部资源，无法作为单文件下发，请在电脑上查看。',
+  error: '原型压缩失败，请在电脑上查看。'
+}
 
 const META_FILE = 'preview.json'
 const META_VERSION = 1
@@ -79,6 +90,8 @@ interface PreviewMeta {
   stamp: string
   /** 是否已生成单文件 gzip 副本（preview.html.gz）；缺省 = 没有（旧登记 / 非单文件 / 超限）。 */
   gzip?: boolean
+  /** 没生成 gzip 副本的原因（#147）：有它就说明是刻意跳过，重复 ensure 不再白压一次 30MB 大文件。 */
+  gzipSkip?: GzipSkip
 }
 
 /** 预览根目录：DEVA_HOME/previews（白名单根，内网 server 的 /preview 路由只能读它下面）。 */
@@ -128,6 +141,7 @@ function toInfo(meta: PreviewMeta): PreviewInfo {
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
     ...(meta.gzip ? { gzip: true } : {}),
+    ...(meta.gzipSkip ? { gzipNote: GZIP_NOTES[meta.gzipSkip] } : {}),
     path,
     localUrl: `http://127.0.0.1:${port}${path}`,
     lanUrl: ip ? `http://${ip}:${port}${path}` : null
@@ -150,7 +164,10 @@ function parseMeta(input: unknown): PreviewMeta | null {
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
     stamp: raw.stamp,
-    ...(raw.gzip === true ? { gzip: true } : {})
+    ...(raw.gzip === true ? { gzip: true } : {}),
+    ...(raw.gzipSkip === 'too-large' || raw.gzipSkip === 'multi-file' || raw.gzipSkip === 'error'
+      ? { gzipSkip: raw.gzipSkip }
+      : {})
   }
 }
 
@@ -335,18 +352,18 @@ interface RegisterBase {
 /**
  * 把预览目录里的 index.html 压成 preview.html.gz（#138 阶段 3）。只压单文件产物：HTML 里还引用 ./assets/
  * 的（构建没开单文件插件）压了也缺资源，直接不压；压完超过 GZIP_MAX_BYTES 不写。
- * 附属物：任何失败都只返回 false，不抛、不阻断登记本身。
+ * 附属物：失败不抛、不阻断登记本身，但要把原因带回去（#147：手机端据此提示「请在电脑上查看」）。
  */
-async function compressPreview(dir: string): Promise<boolean> {
+async function compressPreview(dir: string): Promise<{ ok: true } | { ok: false; skip: GzipSkip }> {
   try {
     const html = await fs.readFile(join(dir, 'index.html'), 'utf8')
-    if (html.includes('./assets/')) return false
+    if (html.includes('./assets/')) return { ok: false, skip: 'multi-file' }
     const gz = await gzip(Buffer.from(html, 'utf8'))
-    if (gz.length > GZIP_MAX_BYTES) return false
+    if (gz.length > PREVIEW_GZIP_MAX_BYTES) return { ok: false, skip: 'too-large' }
     await fs.writeFile(join(dir, GZIP_FILE), gz)
-    return true
+    return { ok: true }
   } catch {
-    return false
+    return { ok: false, skip: 'error' }
   }
 }
 
@@ -372,11 +389,31 @@ async function register(src: string, dir: string, base: RegisterBase): Promise<P
         ...(nextTitle !== existing.title || nextSource !== existing.source ? { updatedAt: Date.now() } : {})
       }
       // 复用分支也可能缺 gz（旧登记 / 上次压缩失败）：单文件就现补一份，失败不影响复用。
+      // #147：上次已经明确跳过（超 30MB / 含外部资源）就沿用结论，不再每次 ensure 都白压一遍大文件。
       const hasGz = existsSync(join(dir, GZIP_FILE))
-      if ((!hasGz && (await compressPreview(dir))) || (hasGz && patched.gzip !== true)) {
-        patched = { ...patched, gzip: true }
+      if (hasGz) {
+        if (patched.gzip !== true) {
+          patched = { ...patched, gzip: true }
+          delete patched.gzipSkip
+        }
+      } else if (!patched.gzipSkip) {
+        const comp = await compressPreview(dir)
+        if (comp.ok) {
+          patched = { ...patched, gzip: true }
+          delete patched.gzipSkip
+        } else {
+          patched = { ...patched, gzipSkip: comp.skip }
+          delete patched.gzip
+        }
+      } else {
+        delete patched.gzip
       }
-      if (existing.title !== nextTitle || existing.source !== nextSource || existing.gzip !== patched.gzip) {
+      if (
+        existing.title !== nextTitle ||
+        existing.source !== nextSource ||
+        existing.gzip !== patched.gzip ||
+        existing.gzipSkip !== patched.gzipSkip
+      ) {
         await writeMeta(dir, patched)
       }
       return { ok: true, preview: toInfo(patched), reused: true }
@@ -403,8 +440,10 @@ async function register(src: string, dir: string, base: RegisterBase): Promise<P
     try {
       await fs.cp(src, staging, { recursive: true })
       if (!existsSync(join(staging, 'index.html'))) throw new Error('产物缺少 index.html')
-      // 单文件产物压一份给手机端取用（附属物：失败 / 非单文件 / 超 30MB 都只是没有 gz）。
-      if (await compressPreview(staging)) meta.gzip = true
+      // 单文件产物压一份给手机端取用（附属物：失败 / 非单文件 / 超 30MB 都只是没有 gz，原因记在元数据里）。
+      const comp = await compressPreview(staging)
+      if (comp.ok) meta.gzip = true
+      else meta.gzipSkip = comp.skip
       await writeMeta(staging, meta)
       if (existsSync(dir)) {
         await fs.rename(dir, old)
@@ -480,6 +519,136 @@ export function hasAnyPreview(): boolean {
     return false
   }
   return sessions.some((sid) => listPreviewsSync(sid).length > 0)
+}
+
+/** 交付物绝对路径 → 原型种类（只认构建输出 `out/{mobile,pc}-preview/index.html`）；不是原型返回 null。 */
+export function previewKindOfSource(source: unknown): PreviewKind | null {
+  if (typeof source !== 'string' || !source) return null
+  const p = source.replace(/\\/g, '/').toLowerCase()
+  if (p.endsWith('/out/mobile-preview/index.html')) return 'mobile'
+  if (p.endsWith('/out/pc-preview/index.html')) return 'pc'
+  return null
+}
+
+/** 所有会话下已登记的预览（#147 手机端清单用）：只扫 previews 根下的会话目录，不遍历对话。 */
+export function listAllPreviewsSync(): PreviewInfo[] {
+  let sessions: string[]
+  try {
+    sessions = readdirSync(previewsRoot(), { withFileTypes: true })
+      .filter((e) => e.isDirectory() && isPreviewSessionId(e.name))
+      .map((e) => e.name)
+  } catch {
+    return []
+  }
+  const out: PreviewInfo[] = []
+  for (const sid of sessions) out.push(...listPreviewsSync(sid))
+  return out.sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export interface PreviewLocator {
+  tool: string
+  index: number
+}
+
+/**
+ * 预览源文件在该会话里的「打开定位」：present_files 的 toolUseId + 文件在该次交付里的序号（#147）。
+ * 手机端拿 `Link.file(sid, tool, index)` 就能复用既有交付通道取到 gz，不自己拼路径。
+ *
+ * 先在会话边车的 `delivered`（present_files 成功时由 agent-loop 记录）里找源文件；老会话没有边车时
+ * 再退回扫消息里的 present_files 调用参数（只认绝对路径，与 deliverables 的兜底同口径）。
+ */
+export function previewLocatorSync(sessionId: string, source: unknown): PreviewLocator | null {
+  if (typeof source !== 'string' || !source || !isPreviewSessionId(sessionId)) return null
+  const s = getSession(sessionId)
+  if (!s) return null
+  const delivered = s.delivered
+  if (delivered) {
+    for (const tool of Object.keys(delivered)) {
+      const paths = delivered[tool]
+      if (!Array.isArray(paths)) continue
+      const index = paths.indexOf(source)
+      if (index >= 0) return { tool, index }
+    }
+  }
+  for (const m of s.messages) {
+    if (m.role !== 'assistant' || typeof m.content === 'string') continue
+    for (const part of m.content) {
+      if (part.type !== 'tool_use' || part.name !== 'present_files') continue
+      const input = part.input as { paths?: unknown } | null
+      const paths = input?.paths
+      if (!Array.isArray(paths)) continue
+      const abs = paths.filter((x): x is string => typeof x === 'string')
+      const index = abs.indexOf(source)
+      if (index >= 0) return { tool: part.id, index }
+    }
+  }
+  return null
+}
+
+/** 会话内自动托管（#147）的在途状态：building / failed 的瞬时视图；成功后就从表里消失（由已登记元数据表示 ready）。 */
+export interface PreviewJobView {
+  sessionId: string
+  id: string
+  kind: PreviewKind
+  status: 'building' | 'failed'
+  error?: string
+  updatedAt: number
+}
+
+interface PreviewJob extends PreviewJobView {}
+
+const jobs = new Map<string, PreviewJob>()
+/** 同一 (sid,id) 正在跑的自动托管：并发 inspect / present_files 复用同一个 Promise，不重复 build。 */
+const flights = new Map<string, Promise<PreviewEnsureResult>>()
+
+/** 当前 building / failed 的自动托管项（ready 不在这里，由 listAllPreviewsSync 给）。 */
+export function previewJobViews(): PreviewJobView[] {
+  return [...jobs.values()].map((j) => ({ ...j }))
+}
+
+/**
+ * 会话内自动托管（#147）：交付物是构建输出的原型入口时，自动 `ensurePreview`，不再等用户手动触发。
+ * - 幂等：同一 (sid,id) 并发只跑一次；产物没变时 register 复用已有登记，不重复拷贝；
+ * - 状态：building 期间进 job 表；失败留 failed + 错误文案（手机端清单据此提示），成功即移除；
+ * - 回滚：交给 register 的 staging + 旧目录恢复，失败不留半成品（旧预览仍可用）。
+ * 返回 null 表示这个交付路径不是原型入口（调用方无需处理）。
+ */
+export function autoHostDeliveredPreview(sessionId: unknown, source: unknown): Promise<PreviewEnsureResult> | null {
+  const kind = previewKindOfSource(source)
+  if (!kind || !isPreviewSessionId(sessionId)) return null
+  const id = kind
+  const key = `${sessionId}/${id}`
+  const running = flights.get(key)
+  if (running) return running
+  jobs.set(key, { sessionId, id, kind, status: 'building', updatedAt: Date.now() })
+  notifyPreviewsChanged()
+  const job = (async (): Promise<PreviewEnsureResult> => {
+    let r: PreviewEnsureResult
+    try {
+      r = await ensurePreview(sessionId, { kind, id, source: source as string, title: previewKindLabel(kind) })
+    } catch (e) {
+      r = fail('write-failed', (e as Error)?.message ?? String(e))
+    }
+    if (r.ok) {
+      jobs.delete(key)
+    } else {
+      jobs.set(key, {
+        sessionId,
+        id,
+        kind,
+        status: 'failed',
+        error: r.message || r.error,
+        updatedAt: Date.now()
+      })
+    }
+    notifyPreviewsChanged()
+    return r
+  })()
+  flights.set(key, job)
+  void job.finally(() => {
+    if (flights.get(key) === job) flights.delete(key)
+  })
+  return job
 }
 
 /**

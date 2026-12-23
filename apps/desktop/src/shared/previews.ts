@@ -34,6 +34,11 @@ export interface PreviewInfo {
    * 可选：旧登记 / 非单文件产物 / 超过 30MB 时缺省，消费方按 false 处理。
    */
   gzip?: boolean
+  /**
+   * 没生成 gzip 副本时的原因提示（#147）：`超 30MB` / `含外部资源` / `压缩失败`。
+   * 主进程在手机端取该原型交付物时原样回给它当错误说明（不白屏、不误报成网络错误）。
+   */
+  gzipNote?: string
 }
 
 /** `previews:ensure` 的入参：kind 缺省 mobile，id 缺省 = kind（同一会话同一类原型只登记一份，重复登记复用）。 */

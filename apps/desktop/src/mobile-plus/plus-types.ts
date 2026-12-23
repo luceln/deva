@@ -9,7 +9,7 @@ import type {
   ReqResearchBlock
 } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
-import type { PlusModelDef, PlusProvider as WirePlusProvider, MessageLevel } from '../shared/remote-web-plus'
+import type { PlusModelDef, PlusProvider as WirePlusProvider, MessageLevel, PlusPreviewItem as WirePlusPreviewItem } from '../shared/remote-web-plus'
 import type { UpdateMode, UpdateState } from '../shared/update'
 import type { WebMessage } from '../shared/remote-web'
 
@@ -313,6 +313,21 @@ export interface PlusUpdateSource {
   act: PlusUpdateAct
 }
 
+/**
+ * 原型预览清单项（#138 阶段 4 #148）：与 `shared/remote-web-plus.ts` 的 `PlusPreviewItem` 同形，
+ * 这里只是给二开界面一个本地名字。
+ */
+export type PlusPreviewItem = WirePlusPreviewItem
+
+/**
+ * 原型预览清单（#138 阶段 4 #148）：真实连接只在 `plus_caps.features` 含 `preview` 且收到 `plus_preview`
+ * 清单帧时提供；缺省时原型入口隐藏、页面不出现。mock 直接注入同样形状的清单。
+ * `items` 是整份清单（每次帧到达整份替换，不做增量追加），断线重连后由首帧恢复，不会堆重复条目。
+ */
+export interface PlusPreviewSource {
+  items: PlusPreviewItem[]
+}
+
 export interface PlusSource {
   board: PlusBoardData
   act: PlusBoardAct
@@ -353,6 +368,8 @@ export interface PlusSource {
   display?: PlusDisplaySource
   /** 电脑端更新（#140）：真实连接仅在 `plus_caps.features` 含 `update` 时提供。 */
   update?: PlusUpdateSource
+  /** 原型预览清单：真实连接仅在 `plus_caps.features` 含 `preview` 时提供；缺省时入口隐藏。 */
+  previews?: PlusPreviewSource
 }
 
 /** 页面之间的跳转由宿主给（原版 App 用导航栈，mock 用自己的状态）。 */
@@ -362,6 +379,7 @@ export interface PlusNav {
   openArchive(tab?: 'closed' | 'trash'): void
   openSettings(): void
   openModelSettings(): void
+  openPreviews(): void
   back(): void
   /** 一次性结果提示：走原版 `store.toast`（顶部 `.toast`，2.6 秒消失；`ok=false` 为错误态）。 */
   toast(text: string, ok?: boolean): void

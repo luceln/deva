@@ -1,7 +1,9 @@
 import type { LinkEvents, LinkPhase } from '../../mobile/link'
+import { gzipSync, strToU8 } from 'fflate'
 import { t } from '../strings'
 import { WEB_PROTOCOL_VERSION, type WebClientFrame, type WebMessage, type WebModel, type WebPersona, type WebServerFrame, type WebSession } from '../../shared/remote-web'
 import { PROMPT_SAMPLES } from './data'
+import { previewHtmlFor } from './previews'
 
 /**
  * mock 传输层：实现与真实 `Link` 同一组公开方法，不建 WebSocket、不做加密握手。
@@ -256,8 +258,17 @@ export class MockLink {
     return null
   }
 
-  async file(): Promise<{ ok: boolean; message?: string }> {
-    return { ok: false, message: 'mock 预览没有文件内容' }
+  async file(
+    sid: string,
+    tool: string,
+    index: number,
+    onProgress?: (p: number) => void
+  ): Promise<{ ok: boolean; message?: string; name?: string; mime?: string; blob?: Blob }> {
+    // 原型预览（#148）：按打开定位给一份 gzip 过的 mock HTML，走真实 `PreviewFrame` 的 gz 解压 + srcdoc 链路。
+    const html = previewHtmlFor(sid, tool, index)
+    if (html === undefined) return { ok: false, message: 'mock 预览没有文件内容' }
+    onProgress?.(1)
+    return { ok: true, name: `${sid}-${index}.html.gz`, mime: 'application/gzip', blob: new Blob([gzipSync(strToU8(html))], { type: 'application/gzip' }) }
   }
 
   async upload(_blob: Blob, _name: string, onProgress: (p: number) => void): Promise<{ uid?: string; message?: string }> {

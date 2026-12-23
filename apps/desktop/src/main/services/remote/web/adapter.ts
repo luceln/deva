@@ -33,7 +33,9 @@ import { sendAttachmentImage, sendDelivered, takeUploads, uploadBegin, uploadCan
 import { MembersFeed, handleMemberSession, memberLiveFrame, memberStateChanged } from './members'
 import { ModelsFeed, handlePlusModelsAct, modelsChangedByKeys } from './models'
 import { onUpdateState } from '../../updater'
+import { onPreviewsChanged } from '../../previews'
 import { UpdateFeed, handlePlusUpdateAct } from './update'
+import { PreviewFeed } from './preview'
 import { sendPush, vapidOf, type PushMessage } from './push'
 import { RequestsFeed, handlePlusReqFrame, requestChanged } from './requests'
 import { taskAction, taskList } from './tasks'
@@ -124,6 +126,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private readonly modelsFeed = new ModelsFeed(() => this.feedBroadcast())
   private readonly displayFeed = new DisplayFeed(() => this.feedBroadcast())
   private readonly updateFeed = new UpdateFeed(() => this.feedBroadcast())
+  private readonly previewFeed = new PreviewFeed(() => this.feedBroadcast())
 
   constructor(
     readonly id: ChannelId,
@@ -171,7 +174,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       }),
       onConfigWritten(() => this.displayFeed.schedule()),
       // 远程更新（#140）：updater 每次 setState 都通知这里，去抖后只推变了的 state。
-      onUpdateState(() => this.updateFeed.schedule())
+      onUpdateState(() => this.updateFeed.schedule()),
+      // 原型清单（#147）：登记成功 / 自动托管进行中 / 失败都由 onPreviewsChanged 通知，去抖后整份重发。
+      onPreviewsChanged(() => this.previewFeed.schedule())
     )
   }
 
@@ -188,6 +193,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.modelsFeed.stop()
     this.displayFeed.stop()
     this.updateFeed.stop()
+    this.previewFeed.stop()
     for (const c of [...this.conns]) c.close()
     this.conns.clear()
   }
@@ -371,6 +377,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     conn.send({ t: 'tasks', list: taskList() })
     // plus 扩展（可选帧）：先声明能力，再给看板、成员与待确认请求的只读快照。旧手机忽略这些帧。
     conn.send(this.capsFrame())
+    // 原型清单紧随能力声明发出（契约：caps 之后紧接着首份清单帧，首帧带当前全量，空清单也发 []）。
+    this.previewFeed.snapshotTo((f) => conn.send(f))
     this.boardFeed.snapshotTo((f) => conn.send(f))
     this.membersFeed.snapshotTo((f) => conn.send(f))
     this.requestsFeed.snapshotTo((f) => conn.send(f))
@@ -777,7 +785,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     return {
       t: 'plus_caps',
       v: PLUS_PROTOCOL_VERSION,
-      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update']
+      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview']
     }
   }
 

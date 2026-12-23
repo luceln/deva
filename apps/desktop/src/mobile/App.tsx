@@ -46,6 +46,7 @@ export type Page =
   | { name: 'boardCard'; id: string; tab?: string }
   | { name: 'archive'; tab?: 'closed' | 'trash' }
   | { name: 'modelSettings' }
+  | { name: 'previews' }
 export type Overlay = null | 'drawer' | 'new' | 'install' | 'notify' | 'scan'
 export type Filter = { kind: 'all' } | { kind: 'tasks' } | { kind: 'persona'; id: string } | { kind: 'archived' }
 export type TextSize = 'sm' | 'md' | 'lg'

@@ -44,6 +44,7 @@ import type {
   ResolveReqResult
 } from './chat-protocol'
 import type { EffortLevel } from './effort'
+import type { PreviewKind } from './previews'
 import type { WebMessage } from './remote-web'
 import type { UpdateMode, UpdateState } from './update'
 
@@ -56,8 +57,8 @@ import type { UpdateMode, UpdateState } from './update'
  */
 export const PLUS_PROTOCOL_VERSION = 1
 
-/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）。 */
-export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update'
+/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）、原型预览清单（`preview`）。 */
+export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update' | 'preview'
 
 /**
  * 待确认请求的处置选择（`plus_resolve_req` 的 `choice`）：确认 / 驳回 / 先不动。
@@ -619,3 +620,30 @@ export type PlusServerFrame =
   | { t: 'plus_update'; rid?: string; rev: number; version: string; installMode: UpdateMode; state: UpdateState }
   /** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。 */
   | { t: 'plus_update_act_result'; rid: string; result: PlusUpdateActResult }
+  /**
+   * 原型清单帧（#138 阶段 4 手机端消费）：hello / refresh 后紧跟 `plus_caps` 发出，之后清单变化时重发。
+   * **首帧必须带当前全量 `items`（空清单发 `[]`）**，手机端整份替换，断线重连才不会残留旧清单或堆重复条目。
+   * `k: 'list'` 是目前唯一的清单形状；`rev` 可选、单调递增，客户端只接受比手上更新的 rev（不带 rev 时总是应用）。
+   * `status: 'ready'` 的项带打开定位 `sid` + `tool` + `index`（与 `WebDelivered` 同口径），手机端据此走既有
+   * `Link.file` 拉 gz + `srcdoc` 预览，不自己拼路径；`building` 显示进行中；`failed` 显示 `error` 文案。
+   */
+  | { t: 'plus_preview'; k: 'list'; rev?: number; items: PlusPreviewItem[] }
+
+/**
+ * 原型清单里的一项（#138 阶段 4）：`status` 三态 + `updatedAt`；`ready` 时附打开定位。
+ * 打开定位沿用 `WebDelivered` 的 `sid` + `tool` + `index` 三元组（电脑端指定，手机端只读不拼路径），
+ * `kind` 区分手机/PC 原型（决定用 `PreviewFrame` 还是 `pc-preview` 渲染），与 `shared/previews.ts` 的 `PreviewKind` 一致。
+ */
+export interface PlusPreviewItem {
+  id: string
+  title: string
+  status: 'building' | 'ready' | 'failed'
+  updatedAt: number
+  /** `failed` 时的错误文案（主进程给，手机端直接展示，不白屏）。 */
+  error?: string
+  /** `ready` 时的打开定位：所属会话 + 交付文件位置。缺任一项则手机端只能提示「在电脑上查看」。 */
+  sid?: string
+  tool?: string
+  index?: number
+  kind?: PreviewKind
+}
