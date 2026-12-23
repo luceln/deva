@@ -192,7 +192,7 @@ const info = (l, v) => console.log(`INFO ${l} :: ${v}`)
   /*
    * 原 S.consolidate（记忆写满自动归纳）已退役，整段删除。两条原因：
    * ① 它测的入口 `writeMemoryWithConsolidation` 已随「归纳移出写入路径」一起删除（写满改由 memory.ts
-   *    把最久未更新的旧条目搬进遗忘区，见 memory-archive.ts，判据是 .deva/qa/check-memory-archive.cjs）；
+   *    把最久没被用过 / 更新过的旧条目搬进遗忘区，见 memory-archive.ts，判据是 .deva/qa/check-memory-archive.cjs）；
    * ② 它本身早已失效：用的是 v1 的字符串 API（`writeMemory('一条新记忆', …)`）与 v1 条目形状
    *    （`content` 字段），v2 下 `writeMemory` 要 `MemoryInput` 对象、条目是 type/title/body。
    * 留着只会一直报红或假装绿，不如删掉——现在跑 `consolidate` 这个 case 会报 unknown case。

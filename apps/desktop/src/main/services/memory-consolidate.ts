@@ -10,7 +10,7 @@ import { memoryPath, type MemoryEntry, type MemoryScope } from './memory'
  *
  * 上游这个文件原本只有一个入口：`memory_write` 撞上限时先调模型把旧条目归纳一遍再写
  *（`writeMemoryWithConsolidation`）。那条路径已删除——它同步等模型，最坏 90 秒 ×2，拒写文案又引导模型
- * 「删几条再写」，实测一次写记忆能卡 5~6 分钟。写满现在由 `memory.ts` 自己把最久未更新的旧条目搬进
+ * 「删几条再写」，实测一次写记忆能卡 5~6 分钟。写满现在由 `memory.ts` 自己把最久没被用过 / 更新过的旧条目搬进
  * 遗忘区（`memory-archive.ts`，毫秒级、不调模型），所以归纳这条支路整体下线。
  *
  * 留下的三个函数是「用户显式点一键整理」（`memory:condense`，见 memory-condense.ts）与

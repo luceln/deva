@@ -12,6 +12,7 @@ import {
   memoryTypeLabel,
   scopeKindOfId,
   scopeLabel,
+  touchMemoryUse,
   writeMemory,
   type MemoryAccess,
   type MemoryEntry,
@@ -55,7 +56,7 @@ export const MEMORY_TOOL_SPECS: ToolSpec[] = [
       'scope：global = 用户本人、对所有角色都适用；role = 你这个角色做自己这类工作的经验；project = 只在当前工作区有用（须已挂载工作区）。' +
       '不带 id 为新增（type、title 必填）；带已有 id 为更新，省略的字段保持原值，scope 可省略（按 id 前缀定位：m_ 全局、r_ 角色、p_ 项目）。同一主题请带 id 更新，不要重复新增。' +
       '**必须**在写本轮最终回复之前调用（先记再回复，回复里顺带告知），严禁写完回复再补记——回复之后的调用会让整段回复被界面收进过程里。' +
-      `标题 ≤${MEMORY_TITLE_MAX} 字，正文 ≤${MEMORY_BODY_MAX} 字；不得记录密码、密钥等敏感信息或一次性任务细节。写满时系统会把最久没更新过的旧记忆整条搬进遗忘区（原文不删、可查回），结果里会说明搬了哪些。` +
+      `标题 ≤${MEMORY_TITLE_MAX} 字，正文 ≤${MEMORY_BODY_MAX} 字；不得记录密码、密钥等敏感信息或一次性任务细节。写满时系统会把最久没被用过 / 更新过的旧记忆整条搬进遗忘区（原文不删、可查回），结果里会说明搬了哪些。` +
       '请始终用本工具写入记忆（会做去重与上限校验），不要用 write_file 等直接改记忆文件。',
     inputSchema: {
       type: 'object',
@@ -137,6 +138,8 @@ export async function memoryReadTool(a: Record<string, unknown>, ctx: ToolContex
   if (ids.length) {
     const out: string[] = []
     const titles: string[] = []
+    /* 按层收集「真读到正文」的 id：读完再逐层记一次使用（`touchMemoryUse`），同一层只写一次盘。 */
+    const usedByScope = new Map<ScopeKind, { scope: MemoryScope; ids: string[] }>()
     for (const raw of ids) {
       const id = raw.trim()
       const kind = scopeKindOfId(id)
@@ -153,8 +156,15 @@ export async function memoryReadTool(a: Record<string, unknown>, ctx: ToolContex
       if (entry) {
         titles.push(entry.title)
         out.push(fullEntry(entry, layerName(kind, access, ctx)))
+        if (scope) {
+          const slot = usedByScope.get(kind) ?? { scope, ids: [] }
+          slot.ids.push(id)
+          usedByScope.set(kind, slot)
+        }
       } else out.push(`[${id}] 不存在${scope ? '' : '（当前未挂载工作区，无法读取项目记忆）'}`)
     }
+    /* 使用信号只算按 id 读到正文；不存在的 id 不记，读到就逐层各写一次盘（不存在的层不写）。 */
+    for (const { scope, ids: hitIds } of usedByScope.values()) touchMemoryUse(scope, hitIds)
     // 摘要写读到的标题（工具行上给用户看读了哪几条，不露 id）。
     return { content: out.join('\n\n'), summary: titles.length ? titles.join('、') : '未找到' }
   }
@@ -226,12 +236,12 @@ export async function memoryWriteTool(a: Record<string, unknown>, ctx: ToolConte
       isError: true
     }
   // 直调主进程 memory 服务（去重 + 上限在服务内校验）。写满**不再拒写、也不再调模型归纳**：
-  // 服务里把最久未更新的旧条目搬进遗忘区腾位，同步返回（纯文件操作，毫秒级）。
+  // 服务里把最久没被用过 / 更新过的旧条目搬进遗忘区腾位，同步返回（纯文件操作，毫秒级）。
   const r = writeMemory(input, id, scope)
   if (!r.ok) return { content: r.error, summary: '未写入', isError: true }
   const moved = r.moved ?? []
   const note = moved.length
-    ? `（为腾出空间，已把 ${moved.length} 条最久未更新的旧记忆搬进遗忘区：${moved
+    ? `（为腾出空间，已把 ${moved.length} 条最久没被用过 / 更新过的旧记忆搬进遗忘区：${moved
         .slice(0, 5)
         .map((m) => m.title)
         .join('、')}${moved.length > 5 ? ` 等 ${moved.length} 条` : ''}。原文完整保留在 ${archivePath(scope)}，需要时用 read_file 查看；主记忆里留了一行索引。）\n`

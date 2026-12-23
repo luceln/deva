@@ -72,7 +72,12 @@ async function tidy(scope: MemoryScope, model: CompactModelConfig, tries: number
   // 整理期间被改过或删掉的不覆盖：只更新仍在、且没被改过的条目。
   const byId = new Map(result.map((e) => [e.id, e]))
   const was = new Map(before.map((e) => [e.id, e.updatedAt]))
-  const merged = listMemories(scope).map((cur) => (was.get(cur.id) === cur.updatedAt ? (byId.get(cur.id) ?? cur) : cur))
+  /* `touchMemoryUse` 不刷 `updatedAt`：命中「内容没被改过」时也要把当前的使用信号带过去，别被模型返回时的旧快照覆盖。 */
+  const merged = listMemories(scope).map((cur) => {
+    if (was.get(cur.id) !== cur.updatedAt) return cur
+    const next = byId.get(cur.id)
+    return next ? { ...next, lastUsedAt: cur.lastUsedAt, usedCount: cur.usedCount } : cur
+  })
   finishMemoryTidy(scope, merged, true)
 }
 

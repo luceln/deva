@@ -873,7 +873,7 @@ async function scenarioMemIdem(): Promise<void> {
 /* ───────── 场景 ④：记忆写满（新语义：搬进遗忘区，不再拒写） ───────── */
 
 /**
- * `824f465` 之后「写满」不再是「拒写 + 整轮亮红」，而是把**最久未更新**的旧条目整条搬进遗忘区
+ * `824f465` 之后「写满」不再是「拒写 + 整轮亮红」，而是把**最久没被用过 / 更新过**的旧条目整条搬进遗忘区
  * （`memory-archive.json`），主记忆里留一行 `m_archive` 索引后照常写入。
  *
  * 旧判据（`added=0` / 两条进 failed / `ok=false` / 条数不变）断的是**被取代的旧行为**，
@@ -988,7 +988,7 @@ async function scenarioBudget(): Promise<void> {
   check('记忆写满·全新鲜：毫秒级返回', elapsed2 < 1000, `${elapsed2}ms`)
   const moved2 = r2.ok ? (r2.moved ?? []) : []
   check('记忆写满·全新鲜：还是搬走了一条（新鲜 ≠ 不可搬）', moved2.length > 0, `搬走 ${moved2.length} 条`)
-  eq('记忆写满·全新鲜：搬的是「新鲜条目里最久未更新」的那条', moved2[0]?.originalId, oldest?.id)
+  eq('记忆写满·全新鲜：搬的是「新鲜条目里最近活跃最早」的那条', moved2[0]?.originalId, oldest?.id)
   eq('记忆写满·全新鲜：搬走原因是超预算', moved2[0]?.reason, 'budget')
   const archivedAgain = readArchive(archivePath(GLOBAL_SCOPE)).find((a) => a.originalId === oldest?.id)
   check(
