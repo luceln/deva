@@ -10,6 +10,7 @@ import type {
 } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
 import type { PlusModelDef, PlusProvider as WirePlusProvider, MessageLevel } from '../shared/remote-web-plus'
+import type { UpdateMode, UpdateState } from '../shared/update'
 import type { WebMessage } from '../shared/remote-web'
 
 /**
@@ -288,6 +289,30 @@ export interface PlusDisplaySource {
   act: PlusDisplayAct
 }
 
+/** 远程更新操作（#140）的回执：失败优先带电脑端原文，界面对失败原因给出可操作提示。 */
+export interface PlusUpdateActOutcome {
+  ok: boolean
+  message?: string
+}
+
+/** 远程更新操作（#140）：检查 / 应用内下载 / 重启并安装；只有 `installMode === 'auto'` 才提供下载。 */
+export interface PlusUpdateAct {
+  check(): Promise<PlusUpdateActOutcome>
+  download(): Promise<PlusUpdateActOutcome>
+  install(): Promise<PlusUpdateActOutcome>
+}
+
+/**
+ * 电脑端更新（#140）：`version` / `installMode` / `state` 以电脑端 `plus_update` 快照 / 增量为权威。
+ * 真实连接只在 `plus_caps.features` 含 `update` 时提供；快照未到 `version` 为空串（界面显示「—」并禁用按钮）。
+ */
+export interface PlusUpdateSource {
+  version: string
+  installMode: UpdateMode
+  state: UpdateState
+  act: PlusUpdateAct
+}
+
 export interface PlusSource {
   board: PlusBoardData
   act: PlusBoardAct
@@ -326,6 +351,8 @@ export interface PlusSource {
   modelSettings?: PlusModelSource
   /** 消息显示档位：真实连接仅在 `plus_caps.features` 含 `display` 时提供；缺省时界面回落本地缓存。 */
   display?: PlusDisplaySource
+  /** 电脑端更新（#140）：真实连接仅在 `plus_caps.features` 含 `update` 时提供。 */
+  update?: PlusUpdateSource
 }
 
 /** 页面之间的跳转由宿主给（原版 App 用导航栈，mock 用自己的状态）。 */

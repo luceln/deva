@@ -683,6 +683,31 @@ const PLUS = {
   previewTooLarge: ['原型过大，请在电脑上查看', 'This prototype is too large; open it on your computer'],
   previewUnpackTooLarge: ['原型解压后超过大小上限，请在电脑上查看', 'This prototype exceeds the size limit after unpacking; open it on your computer'],
   previewUnavailable: ['原型内容不可用，请在电脑上查看', 'This prototype content is unavailable; open it on your computer'],
+  // #140 电脑端更新
+  updCap: ['电脑端更新', 'Computer update'],
+  updVersion: ['当前版本', 'Current version'],
+  updStatus: ['更新状态', 'Update status'],
+  updIdle: ['尚未检查更新', 'Not checked yet'],
+  updCheck: ['检查更新', 'Check for updates'],
+  updChecking: ['正在检查更新…', 'Checking for updates…'],
+  updLatest: ['已是最新版本', 'You’re on the latest version'],
+  updAvailable: ['发现新版本 {version}', 'New version {version} available'],
+  updDownload: ['下载更新', 'Download update'],
+  updDownloading: ['正在下载 {percent}%', 'Downloading {percent}%'],
+  updDownloaded: ['新版本 {version} 已下载', 'New version {version} downloaded'],
+  updInstall: ['重启并安装', 'Restart and install'],
+  updInstallHint: ['安装时电脑端会重启；暂不安装的话，下次退出 Deva 时会自动完成。', 'Your computer will restart to install it. If you skip now, it will finish the next time Deva quits.'],
+  updInstallBusy: ['电脑上有 {n} 个对话正在进行，会中止', 'Chats in progress on the computer ({n}) will be stopped'],
+  updRestarting: ['正在重启并安装…', 'Restarting and installing…'],
+  updRestartingHint: ['装好后会自动重连，通常十几秒。', 'It reconnects automatically once installed, usually 10 to 20 seconds.'],
+  updRestartSlow: ['还没连上？请确认电脑上的 Deva 已启动。', 'Still not connected? Make sure Deva is running on the computer.'],
+  updFailed: ['无法完成更新', 'Could not complete the update'],
+  updRetry: ['重试', 'Retry'],
+  updNotes: ['更新说明', 'Release notes'],
+  updManual: ['这台电脑的安装方式不支持远程安装，请在电脑上更新。', 'This installation cannot be installed remotely; update it on the computer.'],
+  updOffline: ['电脑端未连接', 'Not connected to the computer'],
+  updTimeout: ['电脑端响应超时，请重试', 'The computer did not respond; try again'],
+  updUpdated: ['已更新到 v{version}', 'Updated to v{version}']
 } as const
 
 export type StrKey = BaseStrKey | keyof typeof PLUS

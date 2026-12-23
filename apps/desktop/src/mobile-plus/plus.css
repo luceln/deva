@@ -3160,3 +3160,7 @@ button.mx-dl__line:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* #140 设置页「电脑端更新」（不在 .mx 下）：长错误 / 说明换行，进度条不把行撑出屏幕。 */
+.set .upd-note { display: block; overflow-wrap: anywhere; }
+.set .upd-bar { display: block; width: 100%; max-width: 220px; margin-top: 3px; }

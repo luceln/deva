@@ -343,7 +343,7 @@ function statics() {
   yes('A9 协议不升版（PLUS_PROTOCOL_VERSION / WEB_PROTOCOL_VERSION 仍为 1）', /export const WEB_PROTOCOL_VERSION = 1\b/.test(rw) && /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp))
   yes(
     'A10 caps 声明 models 能力（原四项保留；#137 追加 display）',
-    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models',\s*'display'\]/.test(ad)
+    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models',\s*'display'(?:,\s*'update')?\]/.test(ad)
   )
   yes(
     'A11 adapter 分派 plus_models / plus_models_act 到 modelsFeed 与 handlePlusModelsAct',

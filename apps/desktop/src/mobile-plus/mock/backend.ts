@@ -20,6 +20,7 @@ import type {
 import { colLabel, nextColumn, type MobileColumn } from '../features/board/board-model'
 import { createMockBoardAct } from './board-act'
 import { createMockModelAct, MODEL_SETTINGS } from './models'
+import { createMockUpdate } from './update'
 import { BOARD, INLINE_REQUEST, MAIN_SID, MEMBERS, MESSAGES, PERSONAS, REQUESTS, SESSIONS, initialRuntime } from './data'
 import { MockLink, type MockLinkHost } from './link'
 
@@ -67,6 +68,8 @@ export class MockBackend implements MockBridge, MockLinkHost {
   private runtimeState: Map<string, PlusRuntime> = initialRuntime()
   private modelData: PlusModelSettingsData = MODEL_SETTINGS
   private modelSettings: PlusModelSource
+  private mockUpdate: ReturnType<typeof createMockUpdate>
+  private mockLink: MockLink | null = null
   private displayLevel: MessageLevel = initialMockDisplay()
   private readonly displayAct: PlusDisplayAct = {
     set: async (level) => {
@@ -98,12 +101,19 @@ export class MockBackend implements MockBridge, MockLinkHost {
       }
     })
     this.reqAct = async (item, choice, payload) => this.handleReq(item, choice, payload)
+    this.mockUpdate = createMockUpdate({
+      notify: () => this.notify(),
+      reconnect: () => this.mockLink?.simulateReconnect(900)
+    })
     this.snapshot = { plus: this.buildPlus() }
   }
 
   // ── MockBridge ──
-  createLink = (_deskId: string, _auth: Auth, ev: LinkEvents, deviceName: string): Link =>
-    new MockLink(this, ev, deviceName) as unknown as Link
+  createLink = (_deskId: string, _auth: Auth, ev: LinkEvents, deviceName: string): Link => {
+    const link = new MockLink(this, ev, deviceName)
+    this.mockLink = link
+    return link as unknown as Link
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -389,7 +399,8 @@ export class MockBackend implements MockBridge, MockLinkHost {
       mainTitle: t('mockMainTitle'),
       closeoutLaunch: this.closeoutLaunch,
       modelSettings: this.modelSettings,
-      display: { level: this.displayLevel, act: this.displayAct }
+      display: { level: this.displayLevel, act: this.displayAct },
+      update: { ...this.mockUpdate.data(), act: this.mockUpdate.act }
     }
   }
 

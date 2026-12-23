@@ -32,6 +32,8 @@ import { DisplayFeed, displayChangedByKeys, handlePlusDisplayAct } from './displ
 import { sendAttachmentImage, sendDelivered, takeUploads, uploadBegin, uploadCancel, uploadChunk, uploadEnd } from './files'
 import { MembersFeed, handleMemberSession, memberLiveFrame, memberStateChanged } from './members'
 import { ModelsFeed, handlePlusModelsAct, modelsChangedByKeys } from './models'
+import { onUpdateState } from '../../updater'
+import { UpdateFeed, handlePlusUpdateAct } from './update'
 import { sendPush, vapidOf, type PushMessage } from './push'
 import { RequestsFeed, handlePlusReqFrame, requestChanged } from './requests'
 import { taskAction, taskList } from './tasks'
@@ -121,6 +123,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private readonly requestsFeed = new RequestsFeed(() => this.feedBroadcast())
   private readonly modelsFeed = new ModelsFeed(() => this.feedBroadcast())
   private readonly displayFeed = new DisplayFeed(() => this.feedBroadcast())
+  private readonly updateFeed = new UpdateFeed(() => this.feedBroadcast())
 
   constructor(
     readonly id: ChannelId,
@@ -166,7 +169,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       onConfigChanged((p) => {
         if (displayChangedByKeys(p.keys)) this.displayFeed.schedule()
       }),
-      onConfigWritten(() => this.displayFeed.schedule())
+      onConfigWritten(() => this.displayFeed.schedule()),
+      // 远程更新（#140）：updater 每次 setState 都通知这里，去抖后只推变了的 state。
+      onUpdateState(() => this.updateFeed.schedule())
     )
   }
 
@@ -182,6 +187,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.requestsFeed.stop()
     this.modelsFeed.stop()
     this.displayFeed.stop()
+    this.updateFeed.stop()
     for (const c of [...this.conns]) c.close()
     this.conns.clear()
   }
@@ -241,6 +247,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         return this.displayFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
       case 'plus_display_act':
         return handlePlusDisplayAct((f) => conn.send(f), f.rid, f.act)
+      case 'plus_update_act':
+        return handlePlusUpdateAct((f) => conn.send(f), f.rid, f.op)
       case 'plus_act':
         return handlePlusAct((f) => conn.send(f), f.rid, f.act)
       case 'plus_member_session':
@@ -364,6 +372,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.requestsFeed.snapshotTo((f) => conn.send(f))
     await this.modelsFeed.snapshotTo((f) => conn.send(f))
     this.displayFeed.snapshotTo((f) => conn.send(f))
+    this.updateFeed.snapshotTo((f) => conn.send(f))
   }
 
   // ───────── 列表与历史 ─────────
@@ -761,7 +770,11 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   // ───────── plus 扩展：看板只读 + 写操作 ─────────
 
   private capsFrame(): WebServerFrame {
-    return { t: 'plus_caps', v: PLUS_PROTOCOL_VERSION, features: ['board', 'board-write', 'members', 'requests', 'models', 'display'] }
+    return {
+      t: 'plus_caps',
+      v: PLUS_PROTOCOL_VERSION,
+      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update']
+    }
   }
 
   /** plus 的只读下发（看板 / 成员 / 待确认请求）用的发送器：一条已认证连接都没有时返回 null（feed 不发、也不动基线）。 */

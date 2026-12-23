@@ -41,6 +41,8 @@ interface LatestRelease {
 
 let getWindow: () => BrowserWindow | null = () => null
 let state: UpdateState = { phase: 'idle' }
+/** 状态监听器（手机端 plus_update 推送用，见 onUpdateState）；与 IPC 推送同时通知。 */
+const listeners = new Set<(s: UpdateState) => void>()
 /** 最近一次查到的新版；下载失败后「重试」直接用它，不用重新检查。 */
 let found: { release: UpdateRelease; mode: UpdateMode; installerUrl: string | null } | null = null
 /** 首次下载时才配置（也就只有 Windows exe 安装的会用到）。 */
@@ -50,6 +52,19 @@ function setState(next: UpdateState): void {
   state = next
   const win = getWindow()
   if (win && !win.isDestroyed()) win.webContents.send('update:state', state)
+  for (const cb of listeners) {
+    try {
+      cb(state)
+    } catch {
+      /* 单个监听方出错不影响更新状态机 */
+    }
+  }
+}
+
+/** 订阅更新状态变化（只在状态真的被 setState 改时回调）；返回取消订阅函数。 */
+export function onUpdateState(cb: (s: UpdateState) => void): () => void {
+  listeners.add(cb)
+  return () => listeners.delete(cb)
 }
 
 function errorText(e: unknown): string {
@@ -81,6 +96,16 @@ function compareVersions(a: string, b: string): number {
  */
 function canAutoInstall(): boolean {
   return process.platform === 'win32' && app.isPackaged && installedByNsis()
+}
+
+/** 本机的安装方式（同一口径在检查与快照两处用，避免两处算得不一样）。 */
+function installModeOf(): UpdateMode {
+  return canAutoInstall() ? 'auto' : isPortable() ? 'portable' : 'manual'
+}
+
+/** 给手机端 plus_update 快照 / 增量用的只读状态：本机版本、安装方式与当前更新状态。 */
+export function updateSnapshot(): { version: string; installMode: UpdateMode; state: UpdateState } {
+  return { version: app.getVersion(), installMode: installModeOf(), state }
 }
 
 /**
@@ -191,10 +216,12 @@ function assetReady(tag: string, name: string): Promise<boolean> {
   })
 }
 
-async function check(): Promise<void> {
+/**
+ * 检查更新。返回 true = 已受理（结果经 state / 监听器推送）；false = 被 phase 守卫挡下（正在检查 / 下载 / 已下好）。
+ */
+export async function checkUpdate(): Promise<boolean> {
   // 正在下载 / 已下好时不重查，免得把进度或「重启并安装」冲掉
-  if (state.phase === 'checking' || state.phase === 'downloading' || state.phase === 'downloaded')
-    return
+  if (state.phase === 'checking' || state.phase === 'downloading' || state.phase === 'downloaded') return false
   setState({ phase: 'checking' })
   try {
     const { tag, hasFile } = await latestRelease()
@@ -202,9 +229,9 @@ async function check(): Promise<void> {
     if (compareVersions(version, app.getVersion()) <= 0) {
       found = null
       setState({ phase: 'latest' })
-      return
+      return true
     }
-    const mode: UpdateMode = canAutoInstall() ? 'auto' : isPortable() ? 'portable' : 'manual'
+    const mode: UpdateMode = installModeOf()
     // 发版时常是先在网页上发布 Release、CI 几分钟后才把安装包传上来：本机要用的文件传完之前不算有新版，
     // 免得用户点了下载却下不到（Windows 自动更新还要 latest.yml）
     const name = installerName(version)
@@ -214,7 +241,7 @@ async function check(): Promise<void> {
     if (!ready) {
       found = null
       setState({ phase: 'latest' })
-      return
+      return true
     }
     const release = { version, pageUrl: `${RELEASES}/tag/${tag}` }
     const installerUrl = name ? `${RELEASES}/download/${tag}/${encodeURIComponent(name)}` : null
@@ -223,6 +250,7 @@ async function check(): Promise<void> {
   } catch (e) {
     setState({ phase: 'error', stage: 'check', message: errorText(e) })
   }
+  return true
 }
 
 function getUpdater(): AppUpdater {
@@ -230,7 +258,7 @@ function getUpdater(): AppUpdater {
   updater = autoUpdater
   updater.autoDownload = false
   // 当前是预发布版时 electron-updater 默认打开它、改读 feed 里最新的一个（可能又是预发布版），
-  // 和 check() 读的 releases/latest（只有正式版）对不上；固定只升正式版
+  // 和 checkUpdate() 读的 releases/latest（只有正式版）对不上；固定只升正式版
   updater.allowPrerelease = false
   // 下好了没点「重启并安装」：下次退出时静默装上（不自动重开）
   updater.autoInstallOnAppQuit = true
@@ -243,12 +271,16 @@ function getUpdater(): AppUpdater {
   return updater
 }
 
-async function download(): Promise<void> {
-  if (!found || state.phase === 'downloading' || state.phase === 'downloaded') return
+/**
+ * 下载更新（仅 installMode === 'auto' 走应用内下载；其余打开浏览器下载页，同上游）。
+ * 返回 true = 已受理；false = 被 phase / found 守卫挡下。
+ */
+export async function downloadUpdate(): Promise<boolean> {
+  if (!found || state.phase === 'downloading' || state.phase === 'downloaded') return false
   const { release, mode, installerUrl } = found
   if (mode !== 'auto') {
     await shell.openExternal(installerUrl ?? release.pageUrl)
-    return
+    return true
   }
   setState({ phase: 'downloading', release, percent: 0 })
   try {
@@ -262,21 +294,27 @@ async function download(): Promise<void> {
   } catch (e) {
     setState({ phase: 'error', stage: 'download', message: errorText(e), release })
   }
+  return true
 }
 
-async function install(): Promise<void> {
-  if (state.phase !== 'downloaded' || !updater) return
+/**
+ * 重启并安装（仅 phase === 'downloaded' 且 updater 已就绪）。
+ * 返回 true = 已受理（quitAndInstall 随即执行）；false = 被 phase 守卫挡下。
+ */
+export async function installUpdate(): Promise<boolean> {
+  if (state.phase !== 'downloaded' || !updater) return false
   // 先把进行中的回合收尾落盘：quitAndInstall 会立刻拉起安装程序，安装程序一两秒后就强杀还没退出的 DevaPlus，
   // 等不到 before-quit 里那 3 秒收尾
   await settleActiveTurns(3000)
   // 静默安装 + 装完自动重开
   updater.quitAndInstall(true, true)
+  return true
 }
 
 export function registerUpdaterIpc(getWin: () => BrowserWindow | null): void {
   getWindow = getWin
   ipcMain.handle('update:get-state', (): UpdateState => state)
-  ipcMain.handle('update:check', () => check())
-  ipcMain.handle('update:download', () => download())
-  ipcMain.handle('update:install', () => install())
+  ipcMain.handle('update:check', () => checkUpdate())
+  ipcMain.handle('update:download', () => downloadUpdate())
+  ipcMain.handle('update:install', () => installUpdate())
 }

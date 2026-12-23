@@ -45,6 +45,7 @@ import type {
 } from './chat-protocol'
 import type { EffortLevel } from './effort'
 import type { WebMessage } from './remote-web'
+import type { UpdateMode, UpdateState } from './update'
 
 /**
  * plus 扩展版本（二开手机端接入后端用，**不升** `WEB_PROTOCOL_VERSION`）。
@@ -55,8 +56,8 @@ import type { WebMessage } from './remote-web'
  */
 export const PLUS_PROTOCOL_VERSION = 1
 
-/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）。 */
-export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display'
+/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）。 */
+export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update'
 
 /**
  * 待确认请求的处置选择（`plus_resolve_req` 的 `choice`）：确认 / 驳回 / 先不动。
@@ -367,6 +368,18 @@ export type PlusDisplayActResult =
   | { ok: true; level: MessageLevel }
   | { ok: false; error: PlusDisplayError; message?: string }
 
+/* ───────────── 远程更新（#140，`plus_update` / `plus_update_act`）───────────── */
+
+/** 手机端发起的更新操作（`plus_update_act` 的 `op`）：检查 / 下载 / 重启并安装。 */
+export type PlusUpdateOp = 'check' | 'download' | 'install'
+
+/** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。error 含义：bad-op = 不认识的 op；invalid = 入参形状不对；
+ * busy = 当前 phase 不接受这个操作（与 updater 的守卫同源）；unsupported = 当前安装方式不支持应用内下载；
+ * error = 执行时抛了异常（`message` 带原因）。 */
+export type PlusUpdateActResult =
+  | { ok: true }
+  | { ok: false; error: 'bad-op' | 'invalid' | 'busy' | 'unsupported' | 'error'; message?: string }
+
 /**
  * 成员的一次最近交差（同电脑端 `MemberRef.last`，status 与 `MemberRunStatus` 同一组）。
  * 不放结论原文：那是成员会话里的消息，要看全文进成员会话（`plus_member_session`）。
@@ -470,6 +483,11 @@ export type PlusClientFrame =
    * `plus_display_delta` 给所有已认证连接，并 `publishConfigChanged({ keys: ['display'] })` 让 PC 渲染层刷新。
    */
   | { t: 'plus_display_act'; rid: string; act: PlusDisplayAct }
+  /**
+   * plus 扩展：远程更新操作（#140）：check = 检查更新；download = 应用内下载（仅 installMode === 'auto'）；
+   * install = 重启并安装（仅 phase === 'downloaded'）。电脑端用 `plus_update_act_result` 原样带回 rid。
+   */
+  | { t: 'plus_update_act'; rid: string; op: PlusUpdateOp }
 
 /** 电脑端 → 手机端的 plus 扩展帧（全部可选；定义见上）。 */
 export type PlusServerFrame =
@@ -594,3 +612,10 @@ export type PlusServerFrame =
   | { t: 'plus_display_delta'; rev: number; level: MessageLevel }
   /** `plus_display_act` 的回执（只回发起连接，rid 原样带回）：成功带回写入后的档位。 */
   | { t: 'plus_display_act_result'; rid: string; result: PlusDisplayActResult }
+  /**
+   * 更新状态快照 / 增量（#140，同型）：hello / refresh 后发快照，之后状态变了只发增量。
+   * rev 单调递增，客户端只接受比手上更新的 rev；version / installMode 进程内恒定，增量只跟 state。
+   */
+  | { t: 'plus_update'; rid?: string; rev: number; version: string; installMode: UpdateMode; state: UpdateState }
+  /** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。 */
+  | { t: 'plus_update_act_result'; rid: string; result: PlusUpdateActResult }

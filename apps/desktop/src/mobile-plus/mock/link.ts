@@ -69,6 +69,21 @@ export class MockLink {
     }, 30)
   }
 
+  /**
+   * #140 mock 的「重启并安装」：断开一下再 ready，让设置页的 RestartingRow 走真实的
+   * 「观察断开 → 重连带回 plus_update → 清待重启」路径（mock 的 plus 是注入的，不会自己 reset）。
+   */
+  simulateReconnect(delay = 900): void {
+    if (this.closed) return
+    this.connected = false
+    this.ev.onPhase({ kind: 'connecting', step: 0 })
+    this.later(() => {
+      if (this.closed) return
+      this.connected = true
+      this.ev.onPhase({ kind: 'ready' })
+    }, delay)
+  }
+
   stop(): void {
     this.closed = true
     this.connected = false

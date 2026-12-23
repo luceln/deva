@@ -408,7 +408,7 @@ function statics() {
   yes('A9 协议不升版（PLUS_PROTOCOL_VERSION / WEB_PROTOCOL_VERSION 仍为 1）', /export const WEB_PROTOCOL_VERSION = 1\b/.test(rw) && /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp))
   yes(
     'A10 caps 声明 requests 能力（#137 追加 display）',
-    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models',\s*'display'\]/.test(ad)
+    /features:\s*\['board',\s*'board-write',\s*'members',\s*'requests',\s*'models',\s*'display'(?:,\s*'update')?\]/.test(ad)
   )
   yes(
     'A11 adapter 分派 plus_resolve_req / plus_closeout_launch 到 handlePlusReqFrame',

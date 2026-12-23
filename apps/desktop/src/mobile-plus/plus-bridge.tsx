@@ -15,12 +15,14 @@ import { BoardPage } from './features/board/BoardPage'
 import { CardPage } from './features/board/CardPage'
 import { consumeDockBack } from './features/cards/dock-back'
 import { ModelSettingsPage } from './features/settings/ModelSettingsPage'
+import { RestartingRow, UpdateSection } from './features/settings/UpdateSection'
 import { PendingDock } from './features/cards/Dock'
 import { RequestCard } from './features/cards/ReqCard'
 import { loadLevel, saveLevel, DisplayLevelRow, renderDisplayPart, type ExpandSignal, type MsgLevel } from './features/chat/display-level'
 import { ChatStatus, MemberChatHeader, MembersPill, memberPersona } from './features/members/Members'
 import type { PlusMember, PlusNav, PlusSource } from './plus-types'
 import { t } from './strings'
+import { observeRestartConnection, useRestartPending } from './update-restart'
 
 /**
  * 手机网页端二开的全部接入逻辑：原版 `mobile/App` 只认 `AppBridge` 这个通用扩展点
@@ -96,6 +98,17 @@ function useMockBridge(api: AppBridgeApi, mock: MockBridge): AppBridgeState {
 /** mock / 真实两种来源共用的状态组装（含 hook，必须无条件调用）。 */
 function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBridgeState {
   const { link, hist, sessions, personas, topSid, outboxHistRef, toast, open, back, outbox } = api
+
+  // #140 电脑端更新：重启等待态独立于 plus 能力（断线瞬间 plus 会先消失，这一行还要留在设置页）。
+  // link.ready 每次 App 渲染都是当前值（phase 变化会重渲染本 hook），据此观察「断开 → 重连带回 plus_update」。
+  const ready = link?.ready === true
+  const restartPending = useRestartPending()
+  const hasUpdate = plus?.update !== undefined
+  const updateVersion = plus?.update?.version ?? null
+  useEffect(() => {
+    // 重启重连回来且版本确实变了 → 弹一次「已更新到 vX」（版本用电脑端下发的，手机端不自己拼）。
+    observeRestartConnection(ready, hasUpdate, updateVersion, (v) => toast(t('updUpdated', { version: v }), true))
+  }, [ready, hasUpdate, updateVersion, toast])
 
   // #137 消息显示档位：以电脑端下发的 level 为权威（快照/增量），localStorage 只作首屏占位与本地缓存。
   // 未连上 / 未声明 display 能力时（mock harness 等）回落本地读写，保持原有体验。
@@ -222,20 +235,38 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
       </button>
     ) : null
 
-    const settingsExtra = plus?.modelSettings ? (
-      <>
-        <div className="set__cap">{t('settingsModels')}</div>
-        <div className="group">
-          <button type="button" className="cell" onClick={() => nav.openModelSettings()}>
-            <span className="cell__k">
-              <b>{t('modelSettings')}</b>
-              <span>{t('modelSettingsHint')}</span>
-            </span>
-            <ChevronRight size={17} className="cell__v" />
-          </button>
-        </div>
-      </>
+    const busyChats = [...sessions.values()].filter((s) => s.busy).length
+    const updateRow = restartPending ? (
+      <RestartingRow slow={restartPending.slow} />
+    ) : plus?.update ? (
+      <UpdateSection update={plus.update} ready={ready} busy={busyChats} />
     ) : null
+    const hasModels = !!plus?.modelSettings
+    const settingsExtra =
+      hasModels || updateRow ? (
+        <>
+          {hasModels && (
+            <>
+              <div className="set__cap">{t('settingsModels')}</div>
+              <div className="group">
+                <button type="button" className="cell" onClick={() => nav.openModelSettings()}>
+                  <span className="cell__k">
+                    <b>{t('modelSettings')}</b>
+                    <span>{t('modelSettingsHint')}</span>
+                  </span>
+                  <ChevronRight size={17} className="cell__v" />
+                </button>
+              </div>
+            </>
+          )}
+          {updateRow && (
+            <>
+              <div className="set__cap">{t('updCap')}</div>
+              <div className="group">{updateRow}</div>
+            </>
+          )}
+        </>
+      ) : null
 
     // #137 显示档位是全局偏好（同字号），入口在设置页「提醒与显示」分组里（插在原版设置页字号行之后）。
     const settingsDisplay = <DisplayLevelRow level={level} onLevel={onLevel} />
@@ -251,7 +282,7 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     }
 
     return { onFrame, renderPage, drawerExtra, settingsExtra, settingsDisplay, filePreview, chatExt }
-  }, [plus, api, link, open, back, nav, sessions, personas, topSid, level, expand])
+  }, [plus, api, link, open, back, nav, sessions, personas, topSid, level, expand, ready, restartPending])
 }
 
 /** 对话页插槽：把原版 ChatPage 的会话 / 历史 / 标题栏 / 底部停靠区换成二开的样子。
