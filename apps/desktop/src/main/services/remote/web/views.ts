@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
-import type { DisplayMessage } from '../../../../shared/chat-protocol'
+import type { DisplayBlock, DisplayMessage } from '../../../../shared/chat-protocol'
+import type { MessageLevel } from '../../../../shared/remote-web-plus'
 import { agentReceipt, askReceipt, autotaskReceipt, planReceipt } from '../../../../shared/remote-receipts'
 import type { PromptView } from '../../../../shared/remote-views'
 import type {
@@ -25,6 +26,7 @@ import { ATTACHMENTS_ONLY_QUESTION } from '../../attachments'
 import { getConfig } from '../../config'
 import { resolveDefaultModel, resolveModelRefOrNull } from '../../model-resolve'
 import { getPersona, listPersonas } from '../../personas'
+import { readDisplayLevel } from './display'
 
 /**
  * 电脑端数据 → 手机端视图：消息归约（只留正文、附件、交付文件与提示）、列表摘要、角色、成员。
@@ -77,18 +79,33 @@ function previewsBySource(sid: string): Map<string, WebDeliveredPreview> {
   return map
 }
 
+/** 消息显示档位（#137）：工具调用过程块只在「不展示思考」「全部消息」两档下发，精简档不下发（与旧版一致）。 */
+function toolVisible(level: MessageLevel): boolean {
+  return level === 'noThink' || level === 'all'
+}
+
+/** 工具块 → 手机折叠行 part（#137）：命令取 args.command、摘要取展示投影已有的 summary，不下发完整入参与结果。 */
+function toolPart(b: Extract<DisplayBlock, { kind: 'tool' }>): WebPart {
+  const args = b.args && typeof b.args === 'object' ? (b.args as { command?: unknown }) : null
+  const command = typeof args?.command === 'string' && args.command.trim() ? args.command : undefined
+  const text = b.summary?.trim() || undefined
+  return { k: 'tool', name: b.name, ...(command ? { command } : {}), ...(text ? { text } : {}) }
+}
+
 /**
  * 展示投影 → 手机端消息。助手的一轮只留最后那段正文（工作过程见 endReply），交付的文件、提示、处理过的交互卡的回执
  * 跟在它出现的位置；进行中插入的消息拆成一条用户消息排在中间。什么都不剩的返回空数组。
  * running = 这是进行中的那一轮：还没处理的计划在投影里和「审阅已结束」长得一样（都没有决定），这时不出回执。
  * sid / previews = 该会话的预览索引（toWebRange 传入）：present_files 交付的绝对路径命中时给 file 项挂 preview。
+ * level = 消息显示档位（#137）：工具调用过程块只在 noThink / all 档下发（思考块要等 #121 落盘，本投影暂不产出）。
  */
 export function toWebMessages(
   m: DisplayMessage,
   index: number,
   running = false,
   sid?: string,
-  previews?: Map<string, WebDeliveredPreview>
+  previews?: Map<string, WebDeliveredPreview>,
+  level: MessageLevel = readDisplayLevel()
 ): WebMessage[] {
   const out: WebMessage[] = []
   const id = (): string => (out.length ? `${index}.${out.length}` : String(index))
@@ -157,7 +174,7 @@ export function toWebMessages(
             parts.push({ k: 'file', file })
           })
         }
-      }
+      } else if (toolVisible(level)) parts.push(toolPart(b))
     } else if (b.kind === 'notice') note(NOTICE_TEXT[b.code] ?? b.code)
     else if (b.kind === 'error') note(`出错：${b.message}`)
     else if (b.kind === 'compaction') note(b.steps ? `此前 ${b.steps} 步已压缩为摘要` : '较早的对话已压缩为摘要')
@@ -176,10 +193,12 @@ export function toWebMessages(
 /** 展示投影 [start, end) → 手机端消息。running = 对话正在进行（投影的最后一条就是进行中的那一轮）。 */
 export function toWebRange(all: DisplayMessage[], start: number, end: number, running: boolean, sid?: string): WebMessage[] {
   const previews = sid ? previewsBySource(sid) : undefined
+  // 档位在一次投影里只读一次：同一页里的每条消息按同一个档位决定发不发过程块。
+  const level = readDisplayLevel()
   const out: WebMessage[] = []
   for (let i = start; i < end; i++) {
     const report = sid ? reportOf(all, i, sid) : undefined
-    const list = toWebMessages(report?.msg ?? all[i], i, running && i === all.length - 1, sid, previews)
+    const list = toWebMessages(report?.msg ?? all[i], i, running && i === all.length - 1, sid, previews, level)
     if (report) for (const m of list) if (m.role === 'assistant') m.from = report.from
     out.push(...list)
   }

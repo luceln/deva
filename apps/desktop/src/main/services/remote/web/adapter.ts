@@ -11,7 +11,7 @@ import {
   type WebServerFrame,
   type WebSession
 } from '../../../../shared/remote-web'
-import { PLUS_PROTOCOL_VERSION } from '../../../../shared/remote-web-plus'
+import { PLUS_PROTOCOL_VERSION, type MessageLevel } from '../../../../shared/remote-web-plus'
 import { getChatRuntime } from '../../chat'
 import { onChatEvent, onReadChanged, onSessionsChanged, onStepSaved, type ChatEventPayload } from '../../chat-bus'
 import { onConfigChanged, onConfigWritten } from '../../config'
@@ -28,9 +28,9 @@ import { BoardFeed } from './board'
 import { handlePlusAct } from './board-act'
 import type { Conn, ConnHandlers, ConnSink } from './conn'
 import { createDevice, forgetDeviceKey, getDevice, issueTicket, listDevices, patchDevice } from './devices'
-import { DisplayFeed, displayChangedByKeys, handlePlusDisplayAct } from './display'
+import { DisplayFeed, displayChangedByKeys, handlePlusDisplayAct, readDisplayLevel } from './display'
 import { sendAttachmentImage, sendDelivered, takeUploads, uploadBegin, uploadCancel, uploadChunk, uploadEnd } from './files'
-import { MembersFeed, handleMemberSession, memberLiveFrame, memberStateChanged } from './members'
+import { MembersFeed, handleMemberSession, memberHistoryPage, memberLiveFrame, memberStateChanged } from './members'
 import { ModelsFeed, handlePlusModelsAct, modelsChangedByKeys } from './models'
 import { onUpdateState } from '../../updater'
 import { onPreviewsChanged } from '../../previews'
@@ -125,6 +125,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private readonly requestsFeed = new RequestsFeed(() => this.feedBroadcast())
   private readonly modelsFeed = new ModelsFeed(() => this.feedBroadcast())
   private readonly displayFeed = new DisplayFeed(() => this.feedBroadcast())
+  /** 上次见到的消息显示档位（#137）：只有档位真变了才给正在看的会话重发历史（手机按新档位重取过程块）。 */
+  private displayLevelSeen: MessageLevel | null = null
   private readonly updateFeed = new UpdateFeed(() => this.feedBroadcast())
   private readonly previewFeed = new PreviewFeed(() => this.feedBroadcast())
 
@@ -136,6 +138,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   async start(host: AdapterHost): Promise<void> {
     this.host = host
     this.stopped = false
+    this.displayLevelSeen = readDisplayLevel()
     this.unsubscribe.push(
       onChatEvent((p) => {
         this.onEvent(p)
@@ -170,9 +173,15 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       // 消息显示档位（#137）：手机 act 写成功会 publishConfigChanged（keys 含 display）→ 这里 schedule；
       // PC 端 config:set 写盘走 onConfigWritten（不带 keys，任何写盘都 schedule，档位没变则不发帧）。
       onConfigChanged((p) => {
-        if (displayChangedByKeys(p.keys)) this.displayFeed.schedule()
+        if (displayChangedByKeys(p.keys)) {
+          this.displayFeed.schedule()
+          this.syncDisplayLevel()
+        }
       }),
-      onConfigWritten(() => this.displayFeed.schedule()),
+      onConfigWritten(() => {
+        this.displayFeed.schedule()
+        this.syncDisplayLevel()
+      }),
       // 远程更新（#140）：updater 每次 setState 都通知这里，去抖后只推变了的 state。
       onUpdateState(() => this.updateFeed.schedule()),
       // 原型清单（#147）：登记成功 / 自动托管进行中 / 失败都由 onPreviewsChanged 通知，去抖后整份重发。
@@ -493,6 +502,34 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       ? memberLiveFrame(sid, messages, start, all.length)
       : { t: 'history', sid, messages, start, end: all.length, total: all.length, live: true }
     for (const c of to) c.send(frame)
+  }
+
+  /**
+   * 消息显示档位真变了（#137）：给正在看某会话的连接重发最新一页历史，手机据此按新档位重取过程块。
+   * 投影本身按档位过滤（views.toWebMessages），这里只补「已加载的历史还停在旧档位」这一段；重复写同一档位不发帧。
+   */
+  private syncDisplayLevel(): void {
+    const level = readDisplayLevel()
+    if (level === this.displayLevelSeen) return
+    const had = this.displayLevelSeen !== null
+    this.displayLevelSeen = level
+    if (!had) return
+    for (const c of this.conns) {
+      if (!c.device || !c.viewing) continue
+      const sid = c.viewing
+      const s = getSession(sid)
+      if (!s) continue
+      if (s.parentId) {
+        const r = memberHistoryPage(sid, undefined, undefined)
+        if (r) c.send(r.frame)
+        continue
+      }
+      const all = loadDisplay(sid)
+      const end = all.length
+      const start = Math.max(0, end - HISTORY_PAGE)
+      const messages = toWebRange(all, start, end, getChatRuntime()?.isBusy(sid) ?? false, sid)
+      c.send({ t: 'history', sid, messages, start, end, total: all.length })
+    }
   }
 
   // ───────── 发送 / 停止 / 新建 / 卡片动作 ─────────

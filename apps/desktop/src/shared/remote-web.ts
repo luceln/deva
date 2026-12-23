@@ -164,11 +164,17 @@ export interface WebReceipt {
   detail?: string
 }
 
-/** 一条助手回复里的内容：一段正文、一个交付的文件、一行提示（已停止、出错等）、一行回执，按出现的先后排列。 */
+/**
+ * 一条助手回复里的内容：一段正文、一个交付文件、一行提示（已停止、出错等）、一行回执、一次工具调用，
+ * 按出现的先后排列。
+ * `tool`（#137 消息显示档位）：只有「不展示思考」「全部消息」两档下发，精简档不下发（与旧版一致）；
+ * 手机端折叠成「已运行 <命令>」一行，点开看 `command` / `text`（工具摘要）。
+ */
 export type WebPart =
   | { k: 'text'; text: string }
   | { k: 'file'; file: WebDelivered }
   | { k: 'note'; text: string }
+  | { k: 'tool'; name: string; command?: string; text?: string }
   | WebReceipt
 
 /**

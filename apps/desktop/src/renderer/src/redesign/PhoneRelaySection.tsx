@@ -367,8 +367,8 @@ export function PhoneRelaySection({
 }: {
   state: PhoneState
   /**
-   * 扫码后手机走哪条路。**局域网时整块不渲染**（连「中转方式」卡都不出现）：
-   * 局域网直连根本不经过任何服务器，把中转配置摆在那里只会让人以为还得配一遍。
+   * 扫码后手机走哪条路。**局域网时不渲染「中转方式」那一块**（局域网直连不经过任何服务器，
+   * 把中转配置摆在那里只会让人以为还得配一遍）；「消息档位」是通用显示设置，两种方式都常驻显示。
    */
   via: PhoneVia
   /** 当前中转方式。**由 `PhoneDetail` 持有**：二维码的可扫与否要按它判断（自建态地址还没填 → 码不可用），
@@ -601,8 +601,38 @@ export function PhoneRelaySection({
     refresh()
   }
 
-  /* 局域网：整块不渲染（连「中转方式」都不出现）。消息档位跟着中转方式这一块走，局域网下也没有。 */
-  if (via === 'lan') return null
+  /* 消息档位（#137）：给已连接手机设的显示档位，四档同移动端「显示档位」（精简 / 不显示工具调用 /
+     不展示思考 / 全部消息），默认精简。读写 config.json 顶层 `display.messageLevel`（config:get / config:set），
+     外部改动经 config:changed(keys 含 display) 刷新。
+     **不随连接方式变化**：它是通用显示设置，局域网连接、甚至没有手机在线时也常驻显示（用户 2026-12-23 要求）。 */
+  const levelCard = (
+    <div className="bots-card">
+      <div className="bots-card__row">
+        <div className="bots-card__label">
+          {t('phone.level.title')}
+          <span className="bots-card__hint">{t('phone.level.hint')}</span>
+        </div>
+        <div className="cf-seg" role="radiogroup" aria-label={t('phone.level.title')}>
+          {MSG_LEVELS.map((k) => (
+            <button
+              key={k}
+              type="button"
+              role="radio"
+              aria-checked={level === k}
+              className={`cf-seg__opt${level === k ? ' is-on' : ''}`}
+              disabled={levelBusy}
+              onClick={() => pickLevel(k)}
+            >
+              {t(`phone.level.${k}`)}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+
+  /* 局域网：只不渲染「中转方式」那一块（局域网直连不经过任何服务器），消息档位仍常驻显示。 */
+  if (via === 'lan') return <>{levelCard}</>
 
   return (
     <>
@@ -630,32 +660,7 @@ export function PhoneRelaySection({
         </div>
       </div>
 
-      {/* 消息档位（#137）：紧跟「中转方式」下面一行。给已连接手机设的显示档位，四档同移动端「显示档位」
-          （精简 / 不显示工具调用 / 不展示思考 / 全部消息），默认精简。读写 config.json 顶层
-          `display.messageLevel`（config:get / config:set），外部改动经 config:changed(keys 含 display) 刷新。 */}
-      <div className="bots-card">
-        <div className="bots-card__row">
-          <div className="bots-card__label">
-            {t('phone.level.title')}
-            <span className="bots-card__hint">{t('phone.level.hint')}</span>
-          </div>
-          <div className="cf-seg" role="radiogroup" aria-label={t('phone.level.title')}>
-            {MSG_LEVELS.map((k) => (
-              <button
-                key={k}
-                type="button"
-                role="radio"
-                aria-checked={level === k}
-                className={`cf-seg__opt${level === k ? ' is-on' : ''}`}
-                disabled={levelBusy}
-                onClick={() => pickLevel(k)}
-              >
-                {t(`phone.level.${k}`)}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      {levelCard}
 
       {mode === 'self' && (
         /*
