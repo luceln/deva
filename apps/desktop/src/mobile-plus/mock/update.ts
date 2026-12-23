@@ -3,7 +3,8 @@ import type { PlusUpdateAct, PlusUpdateActOutcome } from '../plus-types'
 
 /** mock 电脑当前版本 / 检查到的下一版（`?mock=1` 走完整更新状态机用）。 */
 const CURRENT_VERSION = '0.1.18-plus.5'
-const NEXT_VERSION = '0.1.18-plus.6'
+// #142 边界样例：下一版用超长的预发布版本号（无空格长串 ≥40），验证设置页「当前版本」行在窄屏下的折行。
+const NEXT_VERSION = '0.1.18-plus.6-canary.20261223.build.abcdef0123456789'
 const NEXT_RELEASE: UpdateRelease = {
   version: NEXT_VERSION,
   pageUrl: `${RELEASES_URL}/tag/v${NEXT_VERSION}`

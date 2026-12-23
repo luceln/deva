@@ -1900,6 +1900,14 @@
   align-items: center;
   gap: 6px;
 }
+/* 决策「范围」是一段可能很长的文件路径；胶囊默认 nowrap 会把整行撑破 .mx-scroll。
+   最小改动：只给这枚范围胶囊放开折行，长路径在自身宽度内换行，不再横向溢出。 */
+.mx .mx-dec__scope {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .mx .mx-dec__acts {
   display: flex;
   flex-wrap: wrap;

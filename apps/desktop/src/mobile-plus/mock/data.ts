@@ -55,7 +55,17 @@ function decision(
 export const PROJECTS: BoardProject[] = [
   { id: 'proj_deva', name: 'Deva', root: 'E:/deva', createdAt: ag(30 * DAY), updatedAt: ag(HOUR) },
   { id: 'proj_plus', name: 'Deva Plus', root: null, createdAt: ag(90 * DAY), updatedAt: ag(2 * DAY) },
-  { id: 'proj_empty', name: isEn ? 'Empty project' : '空项目', root: null, createdAt: ag(5 * DAY), updatedAt: ag(5 * DAY) }
+  { id: 'proj_empty', name: isEn ? 'Empty project' : '空项目', root: null, createdAt: ag(5 * DAY), updatedAt: ag(5 * DAY) },
+  // #142 超长边界样例：项目名 ≥60 字 + 根目录是无空格长路径（≥40 字符），验证项目选择器 / 项目名在窄屏下的省略与换行。
+  {
+    id: 'proj_extreme',
+    name: isEn
+      ? 'Very long project name sample to verify truncation and wrapping of the project picker on narrow screens while exceeding sixty characters'
+      : '超长项目名称样例用于验证项目选择器在窄屏下的省略与换行这是刻意写得很长的项目名称确保超过六十字的边界阈值继续延长文字凑够长度',
+    root: 'E:/very/long/project/root/path/without/any/spaces/that/exceeds/forty/characters/extreme-project-root',
+    createdAt: ag(7 * DAY),
+    updatedAt: ag(3 * DAY)
+  }
 ]
 
 /** 建卡时补齐必填字段，免得每张卡都抄一遍。 */
@@ -322,6 +332,106 @@ const CARD_105 = card({
   ]
 })
 
+/**
+ * #142 超长边界样例卡：把一个卡面上各文本域的超长样例集中在一张卡上，`?mock=1` 直接就能看到长文本排版。
+ * - 中文域（标题 / 描述 / 验收 / 决策结论与理由 / 里程碑标题与详情 / 功能点 / 提交信息 / 评论 / 负责人）均 ≥60 字；
+ * - 无空格长串单独成条：`tags` 里一条长标签、`acceptance` 一条纯 URL、`comments` 一条纯 URL、`decisions.scope` 一条长路径、`commits.sha` 40 位。
+ * 只用于边界观察，不代表真实需求；布局被撑破要另开 bug 卡，不要改数据凑合。
+ */
+const CARD_106 = card({
+  id: 'card_106',
+  seq: 106,
+  title: isEn
+    ? 'Extremely long card title sample to verify wrapping and ellipsis of a card title on narrow screens while intentionally exceeding sixty characters in total'
+    : '超长卡片标题用来验证窄屏下标题的自动换行与末尾省略是否正常这是一个刻意写得很长的标题确保它超过六十个字的边界并继续延长一些内容',
+  column: 'clarify',
+  projectId: 'proj_deva',
+  priority: 'P1',
+  owner: {
+    id: 'm_extreme',
+    name: isEn
+      ? 'Very long member name sample for truncation and wrapping of the member pill and card owner on narrow screens exceeding sixty characters'
+      : '超长成员名称样例用于验证成员胶囊与看板负责人显示在窄屏下是否会自动省略或换行这是刻意写得很长的成员名字确保超过六十字阈值'
+  },
+  tags: ['手机端', '超长标签', 'very-long-tag-without-spaces-0123456789abcdefghij'],
+  description: isEn
+    ? 'This is an extremely long card description sample used to verify that body text wraps correctly at a narrow width without pushing the card status off screen, and it keeps going to stay comfortably above the sixty character boundary for testing.'
+    : '这是一段超长的卡片描述文本用来验证正文在三百二十像素宽度下能否按字符正确折行并且不会把卡片右侧的进度与状态挤出屏幕这里继续补充一些文字让它稳稳超过六十字的阈值',
+  acceptance: [
+    isEn
+      ? 'This is an extremely long acceptance criterion sample used to verify wrapping in the acceptance list on narrow screens without producing any horizontal scrolling and it deliberately exceeds the sixty character boundary.'
+      : '这是一条超长的验收标准用来验证验收列表在窄屏下的换行表现它应当完整折行并且不会出现横向滚动这里继续延长文字确保超过六十字的阈值',
+    'https://example.com/downloads/2026/12/very-long-file-name-without-any-spaces-abcdef1234567890.tar.gz',
+    ''
+  ],
+  decisions: [
+    decision(
+      'd106',
+      isEn
+        ? 'An extremely long decision conclusion sample used to verify wrapping and ellipsis of the decision card on narrow screens without breaking the container horizontally.'
+        : '这是一条超长的决策结论用来验证决策卡片在窄屏下的折行与省略表现它应当完整显示并且不会横向撑破容器这是一个刻意超过六十字的样例',
+      isEn
+        ? 'A long decision reason sample that also needs wrapping verification, written with a long run of plain text so it exceeds the sixty character boundary without relying on spaces.'
+        : '超长的决策理由同样需要验证折行这里写很长一段中文没有任何英文单词只有连续的中文字符用来测试纯中文文本的换行表现是否可靠并超过六十个字',
+      'apps/desktop/src/mobile-plus/features/board/CardDetailDecisionItemComponent.tsx',
+      'scope',
+      'proposed',
+      2 * HOUR
+    )
+  ],
+  milestones: [
+    {
+      id: 'ms106',
+      at: ag(DAY),
+      stage: 'build',
+      title: isEn
+        ? 'An extremely long milestone title sample used to verify timeline wrapping on narrow screens while intentionally exceeding sixty characters in total length'
+        : '里程碑标题超长样例用于验证时间线在窄屏下的换行这是一个刻意写得很长的里程碑标题超过六十字的边界样例继续延长文字凑够长度了',
+      detail: isEn
+        ? 'An extremely long milestone detail sample used to verify wrapping of description text on narrow screens without overflowing the container horizontally.'
+        : '里程碑详情的超长样例用来验证说明文字在窄屏下的折行表现这里写很长一段中文确保超过六十字并且不会横向溢出容器边界继续延长文字'
+    }
+  ],
+  features: [
+    {
+      id: 'f106',
+      text: isEn
+        ? 'An extremely long feature point text sample used to verify wrapping and ellipsis in the feature list on narrow screens while exceeding sixty characters.'
+        : '功能点超长样例用来验证功能列表在窄屏下的换行与省略表现这是一条刻意写得很长的功能点文字确保超过六十个字的边界阈值继续延长',
+      status: 'todo'
+    }
+  ],
+  commits: [
+    {
+      sha: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+      message: isEn
+        ? 'fix(mobile): a very long commit message sample used to verify wrapping and ellipsis in the commit list on narrow screens while exceeding sixty characters'
+        : 'fix(mobile): 修复超长提交信息在窄屏提交列表里的换行与省略这是一个刻意写得很长的提交信息用来验证排版是否超过六十字的边界阈值继续延长文字',
+      package: 'mobile',
+      additions: 12,
+      deletions: 3,
+      source: 'agent',
+      at: ag(DAY)
+    }
+  ],
+  comments: [
+    mkComment(
+      'c106a',
+      deva,
+      isEn
+        ? 'This is an extremely long comment body sample used to verify auto wrapping and bubble width of comments on narrow screens without breaking the container and it exceeds sixty characters.'
+        : '这是一条超长的评论正文用来验证评论在窄屏下的自动折行与气泡宽度是否正常它应该完整换行显示不会撑破容器这里继续延长确保超过六十个字',
+      3 * HOUR
+    ),
+    mkComment(
+      'c106b',
+      user,
+      'https://example.com/downloads/2026/12/very-long-file-name-without-any-spaces-abcdef1234567890.tar.gz',
+      2 * HOUR
+    )
+  ]
+})
+
 const CARD_60 = card({
   id: 'card_60',
   seq: 60,
@@ -482,6 +592,7 @@ export const CARDS: BoardCard[] = [
   CARD_103,
   CARD_104,
   CARD_105,
+  CARD_106,
   CARD_60,
   CARD_61,
   CARD_62,
@@ -570,11 +681,36 @@ export const SESSIONS: WebSession[] = [
     kind: 'task',
     tasks: [isEn ? 'Nightly summary' : '每日小结']
   },
+  // #142 超长边界样例会话：标题 ≥60 字、预览带无空格长链接，验证会话列表在窄屏下的省略与换行。
+  {
+    id: 'mock-chat-extreme',
+    title: isEn
+      ? 'Extremely long chat title sample to verify ellipsis and wrapping of the session list on narrow screens while intentionally exceeding sixty characters'
+      : '超长会话标题用来验证首页会话列表在窄屏下的省略与换行这是一个刻意写得很长的会话标题名称超过六十字的边界样例继续延长文字凑够',
+    personaId: 'general',
+    createdAt: ag(4 * DAY),
+    updatedAt: ag(4 * HOUR),
+    preview: isEn
+      ? 'A very long chat preview sample used to verify the second line ellipsis, followed by a long no-space link https://example.com/a/very/long/url/without/spaces/0123456789abcdefghij'
+      : '这是一条超长的会话预览文本用来验证列表里第二行的省略表现后面还带一个很长的不含空格的链接用于测试省略与换行是否正常并且超过六十字',
+    previewRole: 'assistant',
+    busy: false,
+    waiting: false,
+    kind: 'chat'
+  },
   // 成员会话：不进首页列表（hidden），从成员胶囊或抽屉成员区进入。
   ...[
     ['m_backend', isEn ? 'Backend' : '后端', isEn ? 'Board IPC is wired on the desktop' : '看板 IPC 已在电脑端接好', 'done'],
     ['m_review', isEn ? 'Reviewer' : '审查', isEn ? 'Reviewed the first UI pass' : '已审查第一版界面', 'failed'],
-    ['m_verify', isEn ? 'QA' : '验收', isEn ? 'Re-testing the dock at 360px' : '正在复测 360 宽下的停靠区', 'done']
+    ['m_verify', isEn ? 'QA' : '验收', isEn ? 'Re-testing the dock at 360px' : '正在复测 360 宽下的停靠区', 'done'],
+    [
+      'm_extreme',
+      isEn
+        ? 'Very long member name sample for truncation and wrapping of the member pill on narrow screens exceeding sixty characters'
+        : '超长成员名称样例用于验证成员胶囊与看板负责人显示在窄屏下是否会自动省略或换行这是刻意写得很长的成员名字确保超过六十字阈值',
+      isEn ? 'A long member preview sample that exceeds sixty characters for wrapping verification on narrow screens' : '超长成员预览样例用于验证成员会话列表在窄屏下的省略与换行这是刻意写得很长的一段文字确保超过六十字',
+      'done'
+    ]
   ].map(([id, title, preview]) => ({
     id,
     title,
@@ -717,6 +853,24 @@ export const MESSAGES: Record<string, WebMessage[]> = {
   'mock-task-nightly': [
     { id: '1', role: 'assistant', parts: [{ k: 'text', text: '昨晚汇总了 12 条对话：2 条待跟进、1 条卡在验收门。' }] }
   ],
+  // #142 超长边界样例会话的历史：正文里有一条纯 URL 长串与一条超长中文。
+  'mock-chat-extreme': [
+    {
+      id: '1',
+      role: 'assistant',
+      parts: [
+        {
+          k: 'text',
+          text: '这是一条超长的消息正文用于验证消息气泡在窄屏下的自动折行与宽度表现它应当完整换行显示并且不会横向撑破聊天区域这里继续延长文字确保超过六十字的边界阈值'
+        }
+      ]
+    },
+    {
+      id: '2',
+      role: 'user',
+      text: 'https://example.com/downloads/2026/12/very-long-file-name-without-any-spaces-abcdef1234567890.tar.gz'
+    }
+  ],
   m_backend: [
     { id: '1', role: 'assistant', parts: [{ k: 'text', text: '看板查询接口已经整理完，手机端需要的字段都齐了。' }] }
   ],
@@ -726,6 +880,18 @@ export const MESSAGES: Record<string, WebMessage[]> = {
   ],
   m_verify: [
     { id: '1', role: 'assistant', parts: [{ k: 'text', text: '正在复测 360 宽下的停靠区，目前滚动和展开都正常。' }] }
+  ],
+  m_extreme: [
+    {
+      id: '1',
+      role: 'assistant',
+      parts: [
+        {
+          k: 'text',
+          text: '这是超长成员会话里的一条消息用于验证成员会话在窄屏下的消息折行表现这里继续延长文字确保超过六十字的边界阈值并且不会横向溢出容器'
+        }
+      ]
+    }
   ]
 }
 
@@ -849,6 +1015,31 @@ export const REQUESTS: PlusRequest[] = [
       total: 1,
       reason: '这条评论属于 #99，被误挂到了 #98'
     }
+  },
+  // #142 超长边界样例：请求卡的标题 / 描述（reqcard）与决策结论（reqdecision），
+  // 验证确认卡在窄屏下的折行与省略；正常样例仍留在上面不动。
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqcard',
+      id: 'rb_extreme',
+      title: '超长请求标题样例用来验证确认卡的标题在窄屏下的自动换行与末尾省略是否正常这是一个刻意写得很长的标题确保它超过六十个字的边界并继续延长',
+      desc: '这是一段超长的请求描述文本用来验证确认卡正文在窄屏下能否按字符正确折行并且不会把右侧按钮挤出屏幕这里继续补充一些文字让它稳稳超过六十字的阈值',
+      cardKind: 'req',
+      sessionTitle: isEn ? 'Main chat' : '主对话'
+    }
+  },
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqdecision',
+      id: 'd_extreme',
+      conclusion: '超长决策结论样例用来验证决策确认卡在窄屏下的折行与省略表现它应当完整显示并且不会横向撑破容器这是一个刻意超过六十字的样例继续延长文字',
+      reason: '超长决策理由样例同样需要验证折行这里写很长一段中文没有任何英文单词只有连续的中文字符用来测试纯中文文本的换行表现是否可靠并超过六十个字',
+      stage: 'scope',
+      seq: 106,
+      cardTitle: '超长卡片标题用来验证窄屏下标题的自动换行与末尾省略是否正常这是一个刻意写得很长的标题确保它超过六十个字的边界并继续延长一些内容'
+    }
   }
 ]
 
@@ -892,6 +1083,28 @@ export const MEMBERS: PlusMember[] = [
     parentSid: MAIN_SID,
     parentName: 'Deva',
     last: { task: '复测 360 宽', status: 'failed', at: ag(5 * HOUR) }
+  },
+  // #142 超长边界样例成员：名字 / 职责 / 任务 / 最近任务均超长，验证成员胶囊、抽屉成员区与卡负责人在窄屏下的省略与换行。
+  {
+    id: 'm_extreme',
+    name: isEn
+      ? 'Very long member name sample for truncation and wrapping of the member pill on narrow screens exceeding sixty characters'
+      : '超长成员名称样例用于验证成员胶囊与看板负责人显示在窄屏下是否会自动省略或换行这是刻意写得很长的成员名字确保超过六十字阈值',
+    duty: isEn
+      ? 'An extremely long duty description sample to verify wrapping of the member card on narrow screens exceeding sixty characters in total'
+      : '超长职责说明样例用于验证成员卡片在窄屏下的换行与省略表现这里刻意写得很长确保超过六十个字的边界阈值继续延长文字凑够长度了',
+    task: isEn
+      ? 'An extremely long in-progress task sample to verify ellipsis and wrapping of member tasks on narrow screens exceeding sixty characters'
+      : '超长任务说明样例用于验证成员正在进行中的任务在窄屏下是否会自动省略并换行显示这里继续延长文字确保超过六十个字的边界阈值凑够',
+    parentSid: MAIN_SID,
+    parentName: 'Deva',
+    last: {
+      task: isEn
+        ? 'A very long latest task sample used to verify ellipsis and wrapping on narrow screens while exceeding sixty characters in total length'
+        : '超长最近任务样例用于验证成员最近任务在窄屏下的省略与换行这里刻意写得很长确保超过六十个字的边界阈值继续延长文字凑够长度',
+      status: 'done',
+      at: ag(2 * HOUR)
+    }
   }
 ]
 

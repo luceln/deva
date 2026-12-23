@@ -201,7 +201,7 @@ function DecisionItem({
       )}
       {status === 'superseded' && !supersededBy && <div className="mx-row__meta">{t('boardDecisionSupersededUnknown')}</div>}
       <div className="mx-dec__sline">
-        <span className="mx-chip" title={d.scope}>
+        <span className="mx-chip mx-dec__scope" title={d.scope}>
           {d.scope}
         </span>
         {decidedTs !== null && <span className="mx-row__meta">{decidedText}</span>}

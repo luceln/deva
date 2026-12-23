@@ -45,6 +45,24 @@ window.deva = createMockDeva()  // 浏览器里：挂假桥
 - 依赖注入：`ItemsOverviewPane` 已接受 `onOpenBoardCard` / `onOpenThread` 回调（[ItemsOverviewPane.tsx:49-50](../redesign/ItemsOverviewPane.tsx)），
   新组件照这个形状收 props，别在里面直接读 `store/chat`。
 
+## mock 必须自带极限样例
+
+**每个界面文本域必须有超长样例**（`.deva/qa/` 下的 `check-mock-extremes.cjs` 判据强制）。正常长度由默认数据覆盖；空态由界面用例覆盖，不要求每个域都有空串样例。
+
+阈值（与手机端 mock 那份 README、`check-mock-extremes.cjs` 统一）：
+
+- 超长 = 中文 **≥60 字**，或一个**无空格长串 ≥40 字符**（URL / 路径 / 文件名）。
+
+为什么要这样：
+
+- 平时 `pnpm dev:renderer` 开预览，看到的是正常长度的数据，**长文本的折行、截断、撑破在这一步根本不会出现**，等真机或用户那边才炸。
+- 走查时临时往 `data.ts` 塞一条长样例能验一次，但**不入库**，下次重写 mock 又没了，等于每次重做。
+- 固定进默认 mock，等于把「长文本」这一边界状态变成每次预览都跑得出来的常驻用例。
+
+样例写法照 `board-data.ts:1346-1350` 的「超长标题」卡：**边界样例单独成条**，注释写明它在验哪一类边界（卡面 160px 最窄列截断 + 详情页标题换行），不把超长混进正常卡里，免得一个变量干扰别的形态。
+
+新增字段 / 新增模块时，**同一个提交里**把对应的超长样例一起补上，别留到以后。
+
 ## ⚠️ 改 `main.tsx` 时要守住的一条
 
 `redesign/shell-common.tsx:37` 有一行**模块级**语句：

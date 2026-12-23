@@ -106,8 +106,10 @@ import type { ReleaseSummary } from '../redesign/release-summary'
    顺手把 `BOARD_STORAGE_VERSION` 与 key 统一成 20（之前 key 是 v19、常量还停在 18，靠 `v !== 18` 回落）。
    不升的话 5173 里遗留的旧快照会把旧认领关系挡回来。
    20 ↑ 21（#100）：`board-groups.ts` 的种子给几张卡补了 `acceptance`（验收标准），
-   不升的话旧快照里没有这个字段，详情里看不到验收标准区块。 */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v21'
+   不升的话旧快照里没有这个字段，详情里看不到验收标准区块。
+   21 ↑ 22（#142）：种子新增极限长文本样例卡 `card_req_longtext`（seq 99），
+   不升的话 5173 里遗留的 v21 快照里没有这张卡，长文本样例看不到。 */
+const BOARD_STORAGE_KEY = 'deva:board-mock:v22'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
  *  本轮从 12 ↑ 13（#36 第十四批收尾）：`card_req_7`（归类）描述里那段 Markdown 任务列表挪到
  *  `card_req_scope`（#92）—— 归类已经没有功能点页签，描述里再挂着四个勾选框，会被读成
@@ -116,7 +118,7 @@ const BOARD_STORAGE_KEY = 'deva:board-mock:v21'
  *  上一轮 11 ↑ 12：种子给**每一张卡**补了 `cardType`（有子卡的三张是 `'category'`，其余
  *  `'item'`），另加一张无子卡的空归类 `card_req_95`。旧快照里没有 `cardType`，界面按 `'item'`
  *  处理 —— 于是 #7 / #9 / #24 会同时出现在左栏归类组和列里，看着像「归类又混进列了」。 */
-const BOARD_STORAGE_VERSION = 21
+const BOARD_STORAGE_VERSION = 22
 
 /* 15 ↑ 16（#58）：种子给 4 张卡补了 `testCommand` / `testCheck`（#11 通过、#13 失败带输出尾部、
    #17 stale-head、#92 stale-command），不升的话旧快照里没有这几个字段，测试命令区不出现。
@@ -251,6 +253,26 @@ const phoneListeners = new Set<(s: PhoneMockState) => void>()
  */
 const delay = <T,>(v: T, ms = 40): Promise<T> =>
   new Promise((r) => setTimeout(() => r(v), ms))
+
+/**
+ * 预览态的项目列表（`board.listProjects` / `getProject` 共用）。
+ *
+ * `default` 必须是第一个：`useBoardProjects` 当前项目不在列表里时回落到 `list[0]`，
+ * 而所有演示卡都不写 `projectId`（按协议缺省归 `default`）—— 放第一个才能保证打开预览
+ * 仍是「默认项目」、看得到全部演示卡。第二个是 #142 的**超长项目样例**：项目名 ≥60 汉字、
+ * `root` 是一条无空格长路径（≥40 字符），验项目选择器 / 卡详情页对长名字与长路径的省略与折行；
+ * 判据 `.deva/qa/check-mock-extremes.cjs` 的项目名字段域会量这两个值。它下面没有卡，切过去是空板。
+ */
+const mockProjects = () => [
+  { id: 'default', name: '默认项目', root: null, createdAt: Date.now(), updatedAt: Date.now() },
+  {
+    id: 'extreme',
+    name: '看板二开与上游合并冲突治理专项（冬季第二阶段）：跨端渲染层与主进程密钥轮换、审计追踪与灰度回滚预案，以及移动端窄屏适配、合并冲突治理与回归判据补齐',
+    root: 'E:\\deva\\worktrees\\board-extremes-2026-winter-phase-two-and-merge-conflict-governance',
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  }
+]
 
 /**
  * 「卡住」红点那条队列项的 `dueAt`：**模块级常量，装载时定一次，之后不再变**。
@@ -546,7 +568,8 @@ function itemsOverviewMock(): SentenceOverview {
     },
     {
       key: 'item:import-columns',
-      sentence: '导入面板的失败原因拆成三列，看板卡面标签收成两个',
+      sentence:
+        '导入面板的失败原因拆成三列显示，每一列分别对应密钥文件、会话文件与看板快照；看板卡面标签同时收成最多两个，其余折成加号计数，避免窄列把标签挤成竖排',
       state: 'active',
       reason: 'building',
       reasons: ['building'],
@@ -2134,16 +2157,13 @@ function createMockApi(): Record<string, unknown> {
        * React 卸载时调 `null()`，报 `destroy is not a function`，`BoardPane` 整块白屏。
        * 这两处正好是 `bridge.ts` 文件头第 15 行说的「首屏方法必须给真实形状」。
        *
-       * 预览态只给一个项目：多项目的增删在预览里不值得做（主进程那侧才是真实现），
-       * 但选择器要有一个像样的名字，排版才看得出对不对。 */
-      listProjects: () =>
-        delay([{ id: 'default', name: '默认项目', root: null, createdAt: Date.now(), updatedAt: Date.now() }]),
+       * 预览态给两个项目：默认项目（所有演示卡都归它，`projectId` 缺省按它解释）以及
+       * 一个**超长名字的项目**（#142 极限长文本样例，验选择器与卡详情页项目名的省略 / 折行）。
+       * 默认项目放在第一个：`useBoardProjects` 当前项目不在列表里时回落到 `list[0]`，
+       * 放第一个才能保证打开预览仍是「默认项目」、看得到全部演示卡。 */
+      listProjects: () => delay(mockProjects()),
       getProject: (id: string) =>
-        Promise.resolve(
-          id === 'default'
-            ? { id: 'default', name: '默认项目', root: null, createdAt: Date.now(), updatedAt: Date.now() }
-            : null
-        ),
+        Promise.resolve(mockProjects().find((p) => p.id === id) ?? null),
       createProject: (input: { name?: string }) =>
         Promise.resolve({ ok: true, card: { id: 'mock-proj', name: String(input?.name ?? ''), root: null, createdAt: Date.now(), updatedAt: Date.now() } }),
       updateProject: (id: string, patch: { name?: string }) =>

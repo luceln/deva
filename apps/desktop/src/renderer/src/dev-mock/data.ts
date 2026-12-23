@@ -43,12 +43,15 @@ export const PERSONAS = [
   {
     id: 'persona-front',
     name: '界面',
-    description: '负责渲染层与界面文案',
+    /* #142 极限长文本样例：人格描述与提示词各留一条超长（其它两位人格仍保持短文案作正常样例）。 */
+    description:
+      '负责渲染层与界面文案：模型胶囊失效标红、替换对话框与 store action、各设置面板的加载与空态，以及界面文案的中英同键与语气统一，都归这个角色；改完先跑类型检查与走查脚本，通过后再交用户确认',
     avatar: avatarJson('seed2'),
     avatarImage: '',
     model: '',
     workspace: 'E:\\deva',
-    prompt: '你负责渲染层。',
+    prompt:
+      '你负责渲染层与界面文案。改动只落在 apps/desktop/src/renderer 下；界面文案中英必须同键同义；组件优先复用仓内已有实现与类名，不自造同类样式；改完用 typecheck:web 与对应走查脚本验证，通过后再交用户确认',
     enabled: true
   },
   {
@@ -122,6 +125,20 @@ export const SESSIONS = [
     personaId: 'general',
     focusRoot: null,
     archived: true
+  },
+  {
+    /* #142 极限长文本样例：会话标题留一条超长（其它会话仍是短标题作正常样例）。
+       排到最后（updatedAt 最旧）——打开预览默认落 `updatedAt` 最大的那条，不会被它抢走首屏。 */
+    id: 'sess_preview_longtitle',
+    title:
+      '把导入面板的失败原因按密钥文件、会话文件与看板快照分成三列显示，同时把重复写了两遍文件名的提示语收成一句，并统一「无法 + 动词」的正式句式',
+    createdAt: T0 - 86400000 * 12,
+    updatedAt: T0 - 86400000 * 11,
+    personaId: 'persona-front',
+    focusRoot: 'E:\\deva',
+    model: 'preview:deepseek-v4',
+    effort: 'default',
+    archived: false
   }
 ]
 
@@ -716,6 +733,29 @@ export const MESSAGES: Record<string, unknown[]> = {
       ],
       durationMs: 2800
     }
+  ],
+  /* #142 极限长文本样例：一条超长用户消息（中文 ≥60 字 + 一个不换行的长 URL），
+     验聊天气泡 / 正文列在窄窗口下的折行与横向滚动（URL 不许撑破气泡）。 */
+  sess_preview_longtitle: [
+    {
+      role: 'user',
+      text: [
+        '把导入面板的失败原因按密钥文件、会话文件与看板快照分成三列显示，同时把 32 条重复写了两遍文件名的提示语收成一句：',
+        '对象列有名字时不再重复，对象列是破折号时补上主语，统一之后每一条失败原因都要能脱离对象列单独读懂。',
+        '参考文档：https://deva.example.com/knowledge/briefs/session-2026-12-23T13-41-07Z/import-panel-failure-copy-unification-and-extremes-fixture-abcdef0123456789'
+      ].join('\n'),
+      attachments: []
+    },
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'text',
+          text: '收到。先把现有提示语按「密钥文件 / 会话文件 / 看板快照」三类归并，再统一成「无法 + 动词」的正式句式，最后补一条能 grep 的判据。'
+        }
+      ],
+      durationMs: 3600
+    }
   ]
 }
 
@@ -751,8 +791,11 @@ export const TASKS = [
   },
   {
     id: 'task_preview_2',
-    title: '每周检查依赖更新',
-    prompt: '检查 package.json 里过期的依赖，列出可升级项。',
+    /* #142 极限长文本样例：任务标题 + 提示词各留一条超长（另外两条任务仍保持短文案作正常样例）。 */
+    title:
+      '每周检查一次依赖更新：把 apps/desktop 与根 workspace 下所有 package.json 里过期的直接依赖列出来，标出可升级到的主版本并给出升级风险评估，最后按建议升级、暂缓、需要先补测试三档排好优先级',
+    prompt:
+      '检查 package.json 里过期的依赖，列出可升级项；对每一项给出当前版本、可升到的主版本、升级风险（破坏性变更 / 需要同步改的调用点）与是否建议本轮升级，最后按「建议升级 / 暂缓 / 需要先补测试」三档分类整理成一张表',
     schedule: { kind: 'once', at: '2026-12-01T10:00', tz: 'Asia/Shanghai' },
     auth: { personaId: 'persona-back', modelRef: 'preview:deepseek-v4' },
     sessionId: 'sess_preview_3',
