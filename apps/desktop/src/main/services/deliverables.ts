@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import { basename, dirname, extname, isAbsolute } from 'node:path'
 import type { DeliverableInfo } from '../../shared/deliverables'
 import { getSession } from './chat-store'
-import { listPreviews } from './previews'
+import { previewBySourceSync } from './previews'
 import { roleHomeOf } from './role-home'
 
 /**
@@ -73,12 +73,11 @@ export function registerDeliverablesIpc(): void {
     'deliverables:inspect',
     async (_e, sessionId: unknown, toolUseId: unknown): Promise<DeliverableInfo[]> => {
       // 会话里登记的预览：元数据 source 与交付物路径一致 → 该交付物是原型（#138 阶段 1 的识别标记）。
-      const previews = await listPreviews(sessionId)
       return Promise.all(
         deliveredPaths(sessionId, toolUseId).map(async (p) => {
           const st = await fs.stat(p).catch(() => null)
           const home = roleHomeOf(dirname(p))
-          const pv = previews.find((x) => x.source === p)
+          const pv = previewBySourceSync(sessionId, p)
           return {
             path: p,
             name: basename(p),

@@ -13,6 +13,7 @@ import { stageUploadedFile } from '../../attachments'
 import { attachmentImage } from '../../attachment-image'
 import { getDevaHome } from '../../config'
 import { deliveredPath } from '../../deliverables'
+import { previewBySourceSync, previewDir } from '../../previews'
 import { officeText } from '../../office-text'
 
 /**
@@ -234,6 +235,26 @@ export async function sendDelivered(f: { rid: unknown; sid: unknown; tool: unkno
   }
   const name = basename(path)
   const ext = extname(path).toLowerCase()
+  // 原型交付物登记过单文件 gzip（#138 阶段 3）：直接下发 gz，手机端拿到的是一份单文件。
+  // 没登记 / 没生成 gz（非单文件或超 30MB）→ 走原来的按扩展名逻辑。
+  const preview = previewBySourceSync(f.sid, path)
+  if (preview?.gzip) {
+    const dir = previewDir(preview.sessionId, preview.id)
+    const gzPath = dir ? join(dir, 'preview.html.gz') : null
+    if (gzPath) {
+      try {
+        const buf = await fs.readFile(gzPath)
+        return await sendBytes(
+          rid,
+          buf,
+          { name: `${preview.kind}-preview.html.gz`, size: buf.length, mime: 'application/gzip', kind: 'binary' },
+          send
+        )
+      } catch {
+        /* gz 读不出（被删 / 权限）：回落原文件 */
+      }
+    }
+  }
   try {
     if (MARKDOWN.has(ext) || TEXT.has(ext)) {
       const buf = await readHead(path, MAX_TEXT_CHARS * 3)

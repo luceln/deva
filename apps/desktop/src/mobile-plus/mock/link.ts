@@ -27,6 +27,7 @@ export interface MockLinkHost {
 
 export class MockLink {
   private closed = true
+  private connected = false
   private timers = new Set<number>()
   private replies = new Map<string, number>()
   private seq = 0
@@ -41,11 +42,18 @@ export class MockLink {
     return this.host.deskId
   }
 
+  /** 与真实 `Link.ready` 对齐（#138 阶段 3 的 PreviewFrame 只在 ready 后拉原型）。 */
+  get ready(): boolean {
+    return !this.closed && this.connected
+  }
+
   start(): void {
     this.closed = false
+    this.connected = false
     this.ev.onPhase({ kind: 'connecting', step: 0 })
     this.later(() => {
       if (this.closed) return
+      this.connected = true
       const ok: WebServerFrame = {
         t: 'ok',
         v: WEB_PROTOCOL_VERSION,
@@ -63,6 +71,7 @@ export class MockLink {
 
   stop(): void {
     this.closed = true
+    this.connected = false
     for (const id of this.timers) window.clearTimeout(id)
     this.timers.clear()
     for (const id of this.replies.values()) window.clearTimeout(id)

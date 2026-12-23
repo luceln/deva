@@ -8,7 +8,8 @@ import type { Auth } from '../mobile/link'
 import type { DeskCred } from '../mobile/vault'
 import type { WebClientFrame, WebServerFrame, WebDelivered } from '../shared/remote-web'
 import { RealPlusClient } from './plus-real'
-import { PcPreviewFrame } from './pc-preview'
+import { PreviewFrame } from './preview-frame'
+import { isGzipPreview } from './preview-gz'
 import { ArchivePage } from './features/board/ArchivePage'
 import { BoardPage } from './features/board/BoardPage'
 import { CardPage } from './features/board/CardPage'
@@ -239,16 +240,18 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     // #137 显示档位是全局偏好（同字号），入口在设置页「提醒与显示」分组里（插在原版设置页字号行之后）。
     const settingsDisplay = <DisplayLevelRow level={level} onLevel={onLevel} />
 
-    // #138 阶段 2：PC 原型交付物在交付文件页里用缩放预览（PcPreviewFrame）；其它交付物返回 null 交回原版取字节预览。
-    const filePreview = ({ file }: { sid: string; file: WebDelivered }): React.ReactNode | null => {
+    // #138 阶段 3：原型交付物在交付文件页里预览。
+    // - gzip === true：手机端接管两种 kind，由 PreviewFrame 拉 gz、解压成 HTML 后放进 srcdoc iframe；
+    // - 没有 gz（旧原型 / gz 未产）：异地无法判断内网 lanUrl 是否可达，统一不给内网外链，
+    //   这里返回 null 交回原版按普通文件预览（卡片与文件页顶栏另显示「请在电脑上查看」）。
+    const filePreview = ({ sid, file }: { sid: string; file: WebDelivered }): React.ReactNode | null => {
       const pv = file.preview
-      if (!pv || pv.kind !== 'pc' || !pv.lanUrl) return null
-      const posterUrl = pv.poster === true ? `${pv.lanUrl.replace(/\/?$/, '/')}poster.png` : null
-      return <PcPreviewFrame src={pv.lanUrl} posterUrl={posterUrl} />
+      if (!pv || !isGzipPreview(pv)) return null
+      return <PreviewFrame key={`${sid}|${pv.id}`} link={link?.ready ? link : null} sid={sid} file={file} />
     }
 
     return { onFrame, renderPage, drawerExtra, settingsExtra, settingsDisplay, filePreview, chatExt }
-  }, [plus, api, open, back, nav, sessions, personas, topSid, level, expand])
+  }, [plus, api, link, open, back, nav, sessions, personas, topSid, level, expand])
 }
 
 /** 对话页插槽：把原版 ChatPage 的会话 / 历史 / 标题栏 / 底部停靠区换成二开的样子。

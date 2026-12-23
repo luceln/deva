@@ -85,6 +85,7 @@ import { createCorrectionProposal, type CorrectionRecordRef } from './board-corr
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
 import { featureProgress, addFeature, setFeatureStatus, setFeatureText, removeFeature } from './board-features'
 import { isInsideRoot } from './worktree/paths'
+import { ensurePreview, previewKindLabel } from './previews'
 import {
   classifyMove,
   fillAdvanceSeed,
@@ -1881,6 +1882,17 @@ export function writeTargetPath(
 
 /** present_files 一次最多交付的文件数。 */
 const PRESENT_MAX = 20
+
+/**
+ * 交付物是不是原型构建入口（out/mobile-preview/index.html 或 out/pc-preview/index.html）。
+ * 按正斜杠、小写比（Windows 路径不分大小写）；命中就自动登记预览（#138 阶段 3）。
+ */
+function previewKindOfDelivered(abs: string): 'mobile' | 'pc' | null {
+  const p = abs.replace(/\\/g, '/').toLowerCase()
+  if (p.endsWith('/out/mobile-preview/index.html')) return 'mobile'
+  if (p.endsWith('/out/pc-preview/index.html')) return 'pc'
+  return null
+}
 
 /** 解析「搜索根目录」（读取语义）：给了 path 用之，否则回落项目根；两者皆缺则报错。 */
 /**
@@ -6331,6 +6343,14 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
     // 成功时只回一句：路径已在调用参数里，再列一遍只是白占上下文（失败时逐条列原因，模型要据此修正）。
     // 合并过重复路径就说一声，免得模型对着「传了 2 个、展示 1 个」以为自己没传对。
     const merged = list.length > files.length ? '（重复的路径已合并为一个。）' : ''
+    // 交付原型入口（out/{mobile,pc}-preview/index.html）时自动登记预览：source 直接用这里交付的绝对路径，
+    // 与 delivered 边车同源，交付卡 / 手机投影才能配上。后台跑不阻塞交付；登记失败只体现为没有预览。
+    if (ctx.sessionId) {
+      for (const abs of files) {
+        const kind = previewKindOfDelivered(abs)
+        if (kind) void ensurePreview(ctx.sessionId, { kind, source: abs, title: previewKindLabel(kind) })
+      }
+    }
     return {
       content: `已交付 ${files.length} 个文件，交付卡将在本轮回复结束后显示在回复末尾。${merged}`,
       summary: `${files.length} 个文件`,

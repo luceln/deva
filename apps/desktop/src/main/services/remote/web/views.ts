@@ -16,7 +16,7 @@ import type {
   WebSpeaker
 } from '../../../../shared/remote-web'
 import { listTasks } from '../../tasks'
-import { listPreviewsSync, previewDir } from '../../previews'
+import { previewIndexBySourceSync, previewDir } from '../../previews'
 import type { ContentPart } from '../../../providers/types'
 import { getSession, type ChatSessionMeta, type StoredSession } from '../../chat-store'
 import type { MemberRef } from '../../members'
@@ -61,14 +61,14 @@ function deliveredAbsolutePaths(sid: string | undefined, toolId: string, argsPat
 function previewsBySource(sid: string): Map<string, WebDeliveredPreview> {
   const map = new Map<string, WebDeliveredPreview>()
   try {
-    for (const p of listPreviewsSync(sid)) {
-      if (!p.source) continue
+    for (const [source, p] of previewIndexBySourceSync(sid)) {
       const dir = previewDir(sid, p.id)
-      map.set(p.source, {
+      map.set(source, {
         id: p.id,
         kind: p.kind,
         lanUrl: p.lanUrl,
-        poster: dir ? existsSync(join(dir, 'poster.png')) : false
+        poster: dir ? existsSync(join(dir, 'poster.png')) : false,
+        gzip: p.gzip === true
       })
     }
   } catch {

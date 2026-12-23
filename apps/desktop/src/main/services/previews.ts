@@ -2,6 +2,8 @@ import { BrowserWindow, ipcMain, type NativeImage } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { promises as fs, existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
+import { gzip as gzipCallback } from 'node:zlib'
 import {
   PREVIEW_ID_RE,
   type PreviewEnsureOptions,
@@ -40,11 +42,24 @@ const BUILD_COMMANDS: Record<PreviewKind, string> = {
 /** 各处提示里对原型种类的称呼。 */
 const KIND_LABELS: Record<PreviewKind, string> = { mobile: '手机原型', pc: 'PC 原型' }
 
+/** 提示 / 标题里对原型种类的称呼（工具层自动登记时用它当 title）。 */
+export function previewKindLabel(kind: PreviewKind): string {
+  return KIND_LABELS[kind]
+}
+
 /** 预览首屏截图（poster）：交付卡 / 手机端列表用它做缩略图，缺省没有就按无截图处理。 */
 const POSTER_FILE = 'poster.png'
 const POSTER_WIDTH = 1280
 const POSTER_HEIGHT = 800
 const POSTER_TIMEOUT_MS = 15000
+
+/**
+ * 单文件预览的 gzip 副本（#138 阶段 3）：手机端取这个交付物时直接下发它，省流量也更省手机内存。
+ * 只给单文件产物（还引用 ./assets/ 的不压）；压完超过 GZIP_MAX_BYTES 不写，手机端按普通文件处理。
+ */
+const GZIP_FILE = 'preview.html.gz'
+const GZIP_MAX_BYTES = 30 * 1024 * 1024
+const gzip = promisify(gzipCallback)
 
 const META_FILE = 'preview.json'
 const META_VERSION = 1
@@ -62,6 +77,8 @@ interface PreviewMeta {
   updatedAt: number
   /** 来源产物的指纹（文件数:字节数:最新 mtime）：没变就复用已有登记，不重复拷贝。 */
   stamp: string
+  /** 是否已生成单文件 gzip 副本（preview.html.gz）；缺省 = 没有（旧登记 / 非单文件 / 超限）。 */
+  gzip?: boolean
 }
 
 /** 预览根目录：DEVA_HOME/previews（白名单根，内网 server 的 /preview 路由只能读它下面）。 */
@@ -110,6 +127,7 @@ function toInfo(meta: PreviewMeta): PreviewInfo {
     ...(meta.source ? { source: meta.source } : {}),
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
+    ...(meta.gzip ? { gzip: true } : {}),
     path,
     localUrl: `http://127.0.0.1:${port}${path}`,
     lanUrl: ip ? `http://${ip}:${port}${path}` : null
@@ -131,7 +149,8 @@ function parseMeta(input: unknown): PreviewMeta | null {
     ...(typeof raw.source === 'string' ? { source: raw.source } : {}),
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
-    stamp: raw.stamp
+    stamp: raw.stamp,
+    ...(raw.gzip === true ? { gzip: true } : {})
   }
 }
 
@@ -313,6 +332,24 @@ interface RegisterBase {
   source?: string
 }
 
+/**
+ * 把预览目录里的 index.html 压成 preview.html.gz（#138 阶段 3）。只压单文件产物：HTML 里还引用 ./assets/
+ * 的（构建没开单文件插件）压了也缺资源，直接不压；压完超过 GZIP_MAX_BYTES 不写。
+ * 附属物：任何失败都只返回 false，不抛、不阻断登记本身。
+ */
+async function compressPreview(dir: string): Promise<boolean> {
+  try {
+    const html = await fs.readFile(join(dir, 'index.html'), 'utf8')
+    if (html.includes('./assets/')) return false
+    const gz = await gzip(Buffer.from(html, 'utf8'))
+    if (gz.length > GZIP_MAX_BYTES) return false
+    await fs.writeFile(join(dir, GZIP_FILE), gz)
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function register(src: string, dir: string, base: RegisterBase): Promise<PreviewEnsureResult> {
   if (!existsSync(join(src, 'index.html'))) {
     return fail(
@@ -328,16 +365,20 @@ async function register(src: string, dir: string, base: RegisterBase): Promise<P
       // 没传的字段沿用已有的（调用方不带 title 时不该把已有的标题抹掉）。
       const nextTitle = base.title ?? existing.title
       const nextSource = base.source ?? existing.source
-      if (existing.title === nextTitle && existing.source === nextSource) {
-        return { ok: true, preview: toInfo(existing), reused: true }
-      }
-      const patched: PreviewMeta = {
+      let patched: PreviewMeta = {
         ...existing,
         ...(nextTitle ? { title: nextTitle } : {}),
         ...(nextSource ? { source: nextSource } : {}),
-        updatedAt: Date.now()
+        ...(nextTitle !== existing.title || nextSource !== existing.source ? { updatedAt: Date.now() } : {})
       }
-      await writeMeta(dir, patched)
+      // 复用分支也可能缺 gz（旧登记 / 上次压缩失败）：单文件就现补一份，失败不影响复用。
+      const hasGz = existsSync(join(dir, GZIP_FILE))
+      if ((!hasGz && (await compressPreview(dir))) || (hasGz && patched.gzip !== true)) {
+        patched = { ...patched, gzip: true }
+      }
+      if (existing.title !== nextTitle || existing.source !== nextSource || existing.gzip !== patched.gzip) {
+        await writeMeta(dir, patched)
+      }
       return { ok: true, preview: toInfo(patched), reused: true }
     }
     const parent = dirname(dir)
@@ -362,6 +403,8 @@ async function register(src: string, dir: string, base: RegisterBase): Promise<P
     try {
       await fs.cp(src, staging, { recursive: true })
       if (!existsSync(join(staging, 'index.html'))) throw new Error('产物缺少 index.html')
+      // 单文件产物压一份给手机端取用（附属物：失败 / 非单文件 / 超 30MB 都只是没有 gz）。
+      if (await compressPreview(staging)) meta.gzip = true
       await writeMeta(staging, meta)
       if (existsSync(dir)) {
         await fs.rename(dir, old)
@@ -406,6 +449,19 @@ export function listPreviewsSync(sessionId: unknown): PreviewInfo[] {
     out.push(toInfo(meta))
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/** 已登记预览按 source（交付物绝对路径）索引。匹配口径只在这里：deliverables 与手机投影都走它。 */
+export function previewIndexBySourceSync(sessionId: unknown): Map<string, PreviewInfo> {
+  const index = new Map<string, PreviewInfo>()
+  for (const p of listPreviewsSync(sessionId)) if (p.source) index.set(p.source, p)
+  return index
+}
+
+/** 交付物路径 → 该会话已登记的预览（没有就是 null）。 */
+export function previewBySourceSync(sessionId: unknown, source: unknown): PreviewInfo | null {
+  if (typeof source !== 'string' || !source) return null
+  return previewIndexBySourceSync(sessionId).get(source) ?? null
 }
 
 /** IPC 用的异步入口：复用同步实现（预览目录很小）。 */

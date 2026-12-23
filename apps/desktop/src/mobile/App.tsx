@@ -317,7 +317,15 @@ export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element 
     switch (f.t) {
       case 'ok': {
         // 第一次连上这台电脑：已有的对话都算看过，不然满屏未读红点。
-        if (localStorage.getItem(SEEN_KEY(deskId)) === null) {
+        // #138 阶段 3：原型预览在 srcdoc 空来源 iframe 里跑（sandbox 只给 allow-scripts），这里读 localStorage
+        // 会抛 SecurityError；读不到就按「没缓存过」处理，不能让它把整个原型页面卡成白屏。
+        let seenRaw: string | null = null
+        try {
+          seenRaw = localStorage.getItem(SEEN_KEY(deskId))
+        } catch {
+          /* 空来源 / 隐私模式 */
+        }
+        if (seenRaw === null) {
           const base = new Map(f.sessions.map((s) => [s.id, s.updatedAt]))
           setSeen(base)
           try {

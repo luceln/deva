@@ -673,7 +673,16 @@ const PLUS = {
   pcPreviewInteract: ['交互', 'Interact'],
   pcPreviewShot: ['截图', 'Screenshot'],
   pcPreviewFrame: ['PC 原型', 'PC prototype'],
-  pcPreviewShotAlt: ['原型截图', 'Prototype screenshot']
+  pcPreviewShotAlt: ['原型截图', 'Prototype screenshot'],
+  // #138 阶段 3 手机端 gz 原型预览（PreviewFrame）
+  previewMockBadge: ['原型预览（假数据）', 'Prototype preview (mock data)'],
+  previewFrameTitle: ['手机原型', 'Mobile prototype'],
+  previewLoading: ['正在载入原型…', 'Loading prototype…'],
+  previewPullFailed: ['无法获取原型内容，请重试', 'Could not fetch the prototype; try again'],
+  previewRetry: ['重试', 'Retry'],
+  previewTooLarge: ['原型过大，请在电脑上查看', 'This prototype is too large; open it on your computer'],
+  previewUnpackTooLarge: ['原型解压后超过大小上限，请在电脑上查看', 'This prototype exceeds the size limit after unpacking; open it on your computer'],
+  previewUnavailable: ['原型内容不可用，请在电脑上查看', 'This prototype content is unavailable; open it on your computer'],
 } as const
 
 export type StrKey = BaseStrKey | keyof typeof PLUS

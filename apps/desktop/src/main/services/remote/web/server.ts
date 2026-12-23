@@ -167,8 +167,10 @@ function servePreview(req: IncomingMessage, res: ServerResponse): void {
     res.writeHead(302, { location: `/preview/${sid}/${id}/` }).end()
     return
   }
-  // 元数据（preview.json）含本机路径，不对外提供（Windows 文件名不分大小写，按小写比）。
-  if (rest.split('/').pop()?.toLowerCase() === 'preview.json') {
+  // 元数据（preview.json）含本机路径，gzip 副本（preview.html.gz）是给手机端下载用的附属物：
+// 都不经静态路由对外提供（Windows 文件名不分大小写，按小写比）。
+  const tail = rest.split('/').pop()?.toLowerCase()
+  if (tail === 'preview.json' || tail === 'preview.html.gz') {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found')
     return
   }

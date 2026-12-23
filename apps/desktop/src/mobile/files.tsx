@@ -78,8 +78,11 @@ export function FileCard({ file, onOpen, className }: { file: WebDelivered; onOp
   )
   // #138 阶段 1：原型交付物在卡片右侧多一个「查看原型」入口；lanUrl 为 null（电脑没拿到内网 IP）时不显示，手机打不开 127.0.0.1。
   // 阶段 2：mobile 原型仍新标签打开托管页；pc 原型改为进 FilePage（由扩展插槽给缩放预览）。
-  const lanUrl = file.preview?.lanUrl ?? null
-  if (!lanUrl) {
+  // 阶段 3：gz 通道的原型（两种 kind）也统一进 FilePage（扩展插槽拉 gz 后用 srcdoc 预览），不再走 lanUrl 外链；
+  // gz 通道不依赖 lanUrl，拿不到内网 IP 也照样给「查看原型」入口。
+  // 异地（中继）下手机无法判断 lanUrl 是否可达：没有 gz 的旧原型不再给内网外链，改成「请在电脑上查看」提示。
+  const pv = file.preview
+  if (!pv) {
     return (
       <button className={cls} onClick={onOpen}>
         {body}
@@ -91,14 +94,14 @@ export function FileCard({ file, onOpen, className }: { file: WebDelivered; onOp
       <button className="file__main" onClick={onOpen}>
         {body}
       </button>
-      {file.preview?.kind === 'pc' ? (
+      {pv.gzip === true ? (
         <button className="file__proto" onClick={onOpen}>
           {t('viewPreview')}
         </button>
       ) : (
-        <a className="file__proto" href={lanUrl} target="_blank" rel="noreferrer">
-          {t('viewPreview')}
-        </a>
+        <span className="file__proto" style={{ color: 'var(--fg-subtle)', fontWeight: 500 }}>
+          {t('previewOnComputer')}
+        </span>
       )}
     </div>
   )
@@ -160,7 +163,8 @@ export function FilePage({ store, sid, file, extra }: { store: Store; sid: strin
   const html = !!res?.ok && res.kind === 'text' && /^html?$/.test(extOf(res.name ?? file.name))
   // #138 阶段 1：原型交付物在顶栏多一个「查看原型」外链（新标签打开同 Wi-Fi 的 lanUrl）；null 不显示。
   // 阶段 2：扩展插槽接管整块内容（如 PC 原型缩放预览）时，顶栏外链不再重复出现。
-  const previewUrl = file.preview?.lanUrl ?? null
+  // 阶段 3：没有 gz 的旧原型在异地（中继）下内网地址不可达，不再给 lanUrl 外链，改成「请在电脑上查看」提示。
+  const previewNoGzip = file.preview != null && file.preview.gzip !== true
 
   return (
     <div className="page">
@@ -172,11 +176,7 @@ export function FilePage({ store, sid, file, extra }: { store: Store; sid: strin
           <b>{file.name}</b>
           {res?.size !== undefined && <span>{fmtBytes(res.size)}</span>}
         </div>
-        {previewUrl && !hasExtra && (
-          <a className="tb__act" href={previewUrl} target="_blank" rel="noreferrer">
-            {t('viewPreview')}
-          </a>
-        )}
+        {previewNoGzip && !hasExtra && <span className="tb__st">{t('previewOnComputer')}</span>}
         {res?.ok && (
           <button className="ib" aria-label={t('fileDownload')} onClick={() => void save()}>
             <Download size={21} strokeWidth={1.8} />

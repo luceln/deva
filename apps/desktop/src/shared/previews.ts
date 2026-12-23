@@ -29,6 +29,11 @@ export interface PreviewInfo {
   localUrl: string
   /** 同 Wi-Fi 手机打开：`http://<内网 IP>:<port>/preview/<sid>/<id>/`；没拿到内网 IP 时为 null。 */
   lanUrl: string | null
+  /**
+   * 是否已生成单文件 gzip 副本（preview.html.gz，手机端取交付文件时直接下发）。
+   * 可选：旧登记 / 非单文件产物 / 超过 30MB 时缺省，消费方按 false 处理。
+   */
+  gzip?: boolean
 }
 
 /** `previews:ensure` 的入参：kind 缺省 mobile，id 缺省 = kind（同一会话同一类原型只登记一份，重复登记复用）。 */

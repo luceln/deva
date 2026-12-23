@@ -132,6 +132,11 @@ export interface WebDeliveredPreview {
    * 是否已有首屏截图（preview 目录下的 poster.png）。可选：老数据 / 没截到图时缺省，手机端按 false 处理。
    */
   poster?: boolean
+  /**
+   * 是否已生成单文件 gzip 副本（preview.html.gz）。可选：老数据 / 非单文件产物时缺省，按 false 处理。
+   * 手机端取这个交付物时若为 true，电脑端直接下发 gz 而不是原 HTML。
+   */
+  gzip?: boolean
 }
 
 /** 助手消息里交付的文件（present_files）。tool + index 定位到那次交付里的第几个文件。 */

@@ -75,7 +75,6 @@ import type {
   SentenceOverview,
   SentenceSessionRef
 } from '../../../shared/items-overview'
-
 /* ══════════════ 看板持久化（预览态） ══════════════
  *
  * 让用户能在 5173 预览里**持续试用看板**（记真需求），刷新不丢。只在浏览器预览生效：
@@ -140,6 +139,20 @@ function seedBoardCards(demoCardId: string, manyCommitsCardId: string): Array<Re
 }
 
 /**
+ * `localStorage` 在这个环境里不可用（空来源 / sandboxed iframe：`srcdoc` + `sandbox="allow-scripts"`，
+ * 手机端把原型预览塞进 iframe 时就是这种环境）：碰 `localStorage` 直接抛 `SecurityError`。
+ *
+ * 这**不是**「数据坏了」，而是「这个环境没有持久化」——按正常回落（内存态 / 种子数据）处理，
+ * 不要报 `console.error`，否则 pc 原型在 srcdoc 里一打开就两条红字（#138 阶段 3 判据 A2-pc）。
+ * 手机端 `preview-main.tsx` 对 `navigator.serviceWorker` 的 getter 抛错是同一类处理。
+ */
+function isStorageBlocked(e: unknown): boolean {
+  return typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'SecurityError'
+}
+
+const NO_STORAGE_NOTE = '[board-mock] 当前环境无 localStorage（空来源 / sandboxed），不持久化，按种子 / 内存态运行'
+
+/**
  * 读持久化快照。**任何异常都回落 `null`**（调用方据此用种子）：
  * 坏 JSON、版本不符、结构不对——一个坏 localStorage 不能让看板白屏。
  * 结构校验只做到「是不是对象、cards 是不是数组」，深层字段交给消费方各自兜底。
@@ -164,6 +177,10 @@ function readBoardSnapshot(): BoardPersistSnapshot | null {
     }
     return parsed
   } catch (e) {
+    if (isStorageBlocked(e)) {
+      console.warn(NO_STORAGE_NOTE)
+      return null
+    }
     console.error('[board-mock] 读取 localStorage 失败（坏 JSON？），回落到种子数据', e)
     return null
   }
@@ -174,6 +191,11 @@ function writeBoardSnapshot(snapshot: BoardPersistSnapshot): void {
   try {
     localStorage.setItem(BOARD_STORAGE_KEY, JSON.stringify(snapshot))
   } catch (e) {
+    if (isStorageBlocked(e)) {
+      // 空来源 / sandboxed：本来就没有持久化，改动只留在内存里（刷新回到种子）
+      console.warn(NO_STORAGE_NOTE)
+      return
+    }
     if (e instanceof DOMException && (e.name === 'QuotaExceededError' || e.code === 22)) {
       console.error('[board-mock] localStorage 容量超限，本次改动未持久化（刷新后会丢）。请清理浏览器 localStorage 或换一个浏览器配置。', e)
     } else {
@@ -278,15 +300,21 @@ const isItemsScenario = (v: string | null): v is ItemsScenario =>
  * 都没有就 `normal`。坏值一律回落，不让预览白屏。
  */
 export function readItemsScenario(): ItemsScenario {
-  try {
-    const fromUrl = new URLSearchParams(window.location.search).get('items')
-    if (isItemsScenario(fromUrl)) {
+  const fromUrl = new URLSearchParams(window.location.search).get('items')
+  if (isItemsScenario(fromUrl)) {
+    try {
       localStorage.setItem(ITEMS_SCENARIO_KEY, fromUrl)
-      return fromUrl
+    } catch {
+      /* 空来源 / sandboxed 无 localStorage：本次仍按 URL 情景，只是不记住 */
     }
+    return fromUrl
+  }
+  try {
     const saved = localStorage.getItem(ITEMS_SCENARIO_KEY)
     if (isItemsScenario(saved)) return saved
   } catch (e) {
+    // 空来源 / sandboxed 没有 localStorage：不是「情景读坏了」，静默回落 normal
+    if (isStorageBlocked(e)) return 'normal'
     console.warn('[dev-mock] 读事项总览情景失败，回落 normal', e)
   }
   return 'normal'
@@ -504,6 +532,11 @@ function createMockApi(): Record<string, unknown> {
       const parsed = JSON.parse(raw) as Record<string, unknown>
       return parsed && typeof parsed === 'object' ? { ...CONFIG, ...parsed } : { ...CONFIG }
     } catch (e) {
+      // 空来源 / sandboxed 没有 localStorage：按「无持久化」正常回落种子配置，不报错
+      if (isStorageBlocked(e)) {
+        console.warn(NO_STORAGE_NOTE)
+        return { ...CONFIG }
+      }
       console.error('[board-mock] 读取 config localStorage 失败（坏 JSON？），回落到种子配置', e)
       return { ...CONFIG }
     }
