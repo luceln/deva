@@ -18,11 +18,13 @@ import {
 } from '../personas'
 import { personaWorkspace } from '../role-home'
 import { resolveDefaultEffort, resolveDefaultModel, resolveModelRefOrNull } from '../model-resolve'
+import { pendingPlan } from '../chat-state'
 import { previewSchedule } from '../tasks'
 import type { TaskCreateInput } from '../tasks-types'
 import { paginate } from './paginate'
 import { checkWorkspaceFree } from '../worktree/occupancy'
 import { chatStyle, deliverReply, followTurn, hideTyping, resumeTyping, type ChatReplyPost } from './chat-reply'
+import { promptBelongsToSession } from './web/views'
 import { seededShape } from '../../../shared/avatar-shape'
 import { getChannelConfig, updateChannelConfig } from './store'
 import type {
@@ -755,12 +757,35 @@ function openPrompt(turnId: string, sessionId: string, view: PromptView): void {
 }
 
 /**
+ * 把仍在等用户批准的 plan 补建回交互卡 track。
+ *
+ * `prompts` 只在 `plan_review` 实时事件且 hub 有通道时由 `openPrompt` 写入；手机通道当时没起、
+ * 或进程重启后再打开对话，内存里就没有这张 plan，`attachOpenPrompts` 无 track 可补。
+ * `pendingPlan` 是同一进程内待决 plan 的权威来源，按它的归属匹配现场建 track；已有 key 不重建。
+ */
+function ensurePendingPlanPrompts(sessionId: string): void {
+  for (const [key, p] of pendingPlan) {
+    if (prompts.has(key)) continue
+    if (!promptBelongsToSession({ sessionId: p.sessionId }, sessionId)) continue
+    openPrompt(p.turnId, p.sessionId, {
+      kind: 'plan',
+      key,
+      sessionId: p.sessionId,
+      sessionTitle: sessionTitle(p.sessionId),
+      plan: p.plan,
+      state: 'open'
+    })
+  }
+}
+
+/**
  * 把一个私聊补进某会话仍 open 的交互卡的收件人（切到该对话时补发；IM 与手机网页共用）。
  * IM 私聊由 joinTurn 的调用点触发；手机网页设备没有 bindings，切到对话时由 adapter.history 调这里。
  */
 export function attachOpenPrompts(chat: ChatAddress, sessionId: string): void {
+  ensurePendingPlanPrompts(sessionId)
   for (const p of prompts.values())
-    if (p.sessionId === sessionId && !p.posts.some((x) => chatKey(x.chat) === chatKey(chat))) {
+    if (promptBelongsToSession(p.view, sessionId) && !p.posts.some((x) => chatKey(x.chat) === chatKey(chat))) {
       p.posts.push({ chat, chain: Promise.resolve() })
       renderPrompt(p)
     }

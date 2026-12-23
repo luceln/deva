@@ -30,10 +30,18 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
   const history = ext?.history ?? store.hist.get(sid)
   const outgoing = store.outbox.get(sid) ?? []
   // 这个对话的交互卡：自己的排在末尾；成员在等你的（显示在主对话里，见 member-asks.tsx）排在最后，不挡主对话的输入和进度。
+  // 成员会话页额外认一层 member.id / view.sessionId：成员卡的 promptSid 是主对话 id，不补这层它的审批卡会被滤掉（#143）。
+  const memberId = ext?.memberId
   const [prompts, memberAsks] = useMemo(() => {
-    const all = [...store.prompts.values()].filter((p) => promptSid(p) === sid).sort((a, b) => a.at - b.at)
+    const all = [...store.prompts.values()]
+      .filter(
+        (p) => promptSid(p) === sid || (memberId != null && (p.member?.id === memberId || p.view.sessionId === memberId))
+      )
+      .sort((a, b) => a.at - b.at)
+    // 成员会话页：归属该成员的卡按本页普通卡内联显示（就地答复），不再走主对话末尾的「成员在等你」胶囊。
+    if (memberId != null) return [all, []]
     return [all.filter((p) => !p.member), all.filter((p) => p.member)]
-  }, [store.prompts, sid])
+  }, [store.prompts, sid, memberId])
   const [menu, setMenu] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)

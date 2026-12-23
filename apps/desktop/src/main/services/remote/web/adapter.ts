@@ -253,6 +253,10 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         return handlePlusAct((f) => conn.send(f), f.rid, f.act)
       case 'plus_member_session':
         handleMemberSession(conn, f.memberId, f.before, f.limit)
+        // 只打开成员页、没打开主对话时，也要把成员会话来源的交互卡补发给这台手机。
+        // before 有值 = 往前翻旧页，不是当前入口，不补发（避免翻历史时重复推卡）。
+        if (conn.device && typeof f.memberId === 'string' && typeof f.before !== 'number')
+          attachOpenPrompts({ channel: this.id, chatId: conn.device }, f.memberId)
         // 成员会话刚载入内存：它的待确认请求这才进得了快照 / 增量（见 requests.ts 文件头）。
         this.requestsFeed.schedule()
         return

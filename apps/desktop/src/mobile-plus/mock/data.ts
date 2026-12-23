@@ -1,5 +1,5 @@
 import type { BoardCard, BoardComment, BoardDecision, BoardProject } from '../../shared/board-protocol'
-import type { WebMessage, WebPart, WebPersona, WebSession } from '../../shared/remote-web'
+import type { WebMessage, WebPart, WebPersona, WebPrompt, WebSession } from '../../shared/remote-web'
 import type { PlusBoardData, PlusMember, PlusRequest, PlusRuntime } from '../plus-types'
 import { isEn } from '../strings'
 
@@ -1055,6 +1055,44 @@ export const INLINE_REQUEST: PlusRequest = {
     sessionTitle: isEn ? 'Main chat' : '主对话'
   }
 }
+
+/**
+ * #143 plan 卡样例：随 `ok` 帧的 `prompts` 交给原版 prompts store，批准 / 继续完善 / 忽略仍走
+ * 现有 plan 动作（`{k:'plan',key,d}`，回执见 `shared/remote-receipts.ts` 的 `planReceipt`）。两张：
+ * - `plan_member_review`：归属审查成员的 plan，`member.sid` = 主对话、`view.sessionId` = 成员会话
+ *   `m_review`（与真实下发一致：成员卡挂在主对话 → 主对话走 `MemberAsks` 胶囊；手机进成员会话
+ *   要能就地看到并操作，靠 `mobile/chat.tsx` 的 memberId 过滤层）。
+ * - `plan_main_regression`：主对话自己的一张 plan，用来回归「主对话自身的卡照常内联显示」（`LivePromptSlot`）。
+ */
+export const PROMPT_SAMPLES: WebPrompt[] = [
+  {
+    at: ag(8 * MIN),
+    view: {
+      kind: 'plan',
+      key: 'plan_main_regression',
+      sessionId: MAIN_SID,
+      sessionTitle: isEn ? 'Main chat' : '主对话',
+      plan: isEn
+        ? '# Main-chat plan (regression sample)\n\nA plan produced by the main chat itself, used to check the main chat still renders its own prompt inline.\n\n- Step 1: verify the board IPC protocol (plan-main-143)\n- Step 2: add the mobile rendering criteria\n- Step 3: run typecheck and i18n checks'
+        : '# 主对话方案（回归样例）\n\n这是主对话自身产生的一张计划卡，用来回归「主对话的交互卡照常内联显示」。\n\n- 第一步：核对看板 IPC 协议（plan-main-143）\n- 第二步：补齐手机端渲染判据\n- 第三步：跑 typecheck 与 i18n 校验',
+      state: 'open'
+    }
+  },
+  {
+    at: ag(5 * MIN),
+    view: {
+      kind: 'plan',
+      key: 'plan_member_review',
+      sessionId: 'm_review',
+      sessionTitle: isEn ? 'Reviewer' : '审查',
+      plan: isEn
+        ? '# Reviewer plan awaiting approval (#143 sample)\n\nThe reviewer submitted this review plan; approve it to run.\n\n- Step 1: review the board IPC changes (plan-member-143)\n- Step 2: run typecheck:web and the criteria\n- Step 3: summarize the issue list'
+        : '# 审查成员待批准方案（#143 样例）\n\n审查成员提交的提交前审查计划，等你批准后执行。\n\n- 第一步：审查看板 IPC 改动（plan-member-143）\n- 第二步：跑 typecheck:web 与判据\n- 第三步：汇总问题清单',
+      state: 'open'
+    },
+    member: { sid: MAIN_SID, name: isEn ? 'Reviewer' : '审查', id: 'm_review' }
+  }
+]
 
 export const MEMBERS: PlusMember[] = [
   {

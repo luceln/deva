@@ -32,7 +32,15 @@ export const pendingAsk = new Map<
 /** 待用户批准的 exit_plan 计划审阅（键 → resolve + 所属轮次）；null 表示取消/中止。 */
 export const pendingPlan = new Map<
   string,
-  { resolve: (verdict: PlanVerdict | null) => void; turnId: string; sessionId: string }
+  {
+    resolve: (verdict: PlanVerdict | null) => void
+    turnId: string
+    sessionId: string
+    /** 计划正文，供手机端补发缺失的交互卡 track 时重建 PromptView。 */
+    plan: string
+    /** exit_plan 的工具调用 id（与 plans 边车同键）。 */
+    toolUseId: string
+  }
 >()
 
 /**

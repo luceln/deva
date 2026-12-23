@@ -293,6 +293,26 @@ export function promptMember(view: PromptView): WebPromptMember | undefined {
   return undefined
 }
 
+/**
+ * 交互卡最终归属的显示会话：成员会话产生的卡归它的主对话；父会话已不存在（孤儿成员）时归成员会话自身。
+ * 与 promptMember 的口径一致，但 promptMember 只服务「成员在等你处理」的展示分支，孤儿会返回 undefined。
+ */
+export function promptOwnerSid(view: Pick<PromptView, 'sessionId'>): string {
+  const own = view.sessionId
+  const parent = getSession(own)?.parentId
+  return parent && getSession(parent) ? parent : own
+}
+
+/**
+ * 这张卡是否该出现在指定会话的界面里。两种会话 id 都算：
+ *  · 卡自己的会话 id（手机打开成员页时，成员会话产生的卡仍要补发给它）；
+ *  · 卡最终归属的显示会话 id（手机打开主对话时，成员会话的卡要补发到主对话）。
+ * 只用于补发匹配；桌面 / 手机各自原有的投影分支不变。
+ */
+export function promptBelongsToSession(view: Pick<PromptView, 'sessionId'>, sessionId: string): boolean {
+  return view.sessionId === sessionId || promptOwnerSid(view) === sessionId
+}
+
 /** 推送通知与胶囊同一句：只写谁在等什么（同电脑端，不写问题的具体内容）。 */
 export function memberWaitText(view: PromptView, m: WebPromptMember): string {
   if (view.kind === 'ask') return `${m.name}在等你回答`

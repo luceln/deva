@@ -355,12 +355,16 @@ function askUser(
 function reviewPlan(
   turnId: string,
   sessionId: string,
-  plan: string
+  plan: string,
+  toolUseId: string
 ): Promise<PlanVerdict | null> {
   const key = genId('plan')
   emit(turnId, sessionId, { type: 'plan_review', key, plan })
   notifyPending(turnId, sessionId, { kind: 'plan' })
-  return timedWait(turnId, new Promise((resolve) => pendingPlan.set(key, { resolve, turnId, sessionId })))
+  return timedWait(
+    turnId,
+    new Promise((resolve) => pendingPlan.set(key, { resolve, turnId, sessionId, plan, toolUseId }))
+  )
 }
 
 /**
@@ -1422,7 +1426,7 @@ function buildLoopTools(
           }
         }
       }
-      const verdict = await reviewPlan(turnId, sessionId, plan)
+      const verdict = await reviewPlan(turnId, sessionId, plan, tc.id)
       const decision = verdict?.decision ?? null
       const feedback = verdict?.feedback
       // 决定存入 plans 边车（按 toolUseId），供重开还原计划卡；null=取消。仅主轮回调。

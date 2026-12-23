@@ -206,7 +206,7 @@ const PLUS = {
   memberNeverTasked: ['还没派过任务', 'No tasks yet'],
   memberBack: ['返回 {owner}', 'Back to {owner}'],
   memberEmpty: ['{name} 还没有收到任务，也可以直接跟它说。', '{name} has not received a task yet; you can also talk to it directly.'],
-  memberWaitHint: ['成员正在等你处理，请回主对话的卡片答复。', 'The member is waiting for you. Answer its card in the main chat.'],
+  memberWaitHint: ['成员正在等你处理，可直接在下方卡片答复。', 'The member is waiting for you. Answer the card below.'],
   statusBusy: ['正在处理', 'Working'],
   statusDoing: ['正在处理：{task}', 'Working: {task}'],
   statusWaiting: ['{name} 在等你', '{name} is waiting for you'],

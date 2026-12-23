@@ -336,6 +336,8 @@ function buildChatExt(args: {
     waiting,
     speaker: member?.name,
     emptyText: member ? t('memberEmpty', { name: member.name }) : undefined,
+    // 成员会话页把归属该成员的交互卡当本页自己的卡渲染（#143，见 chat.tsx 过滤）。
+    memberId: member?.id,
     hideMemberAsks: !!member,
     // 进入 / 对话有更新：真实成员会话走成员历史帧；mock 的成员会话仍走原版 history。
     loadLatest: () => {

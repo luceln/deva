@@ -1,6 +1,7 @@
 import type { LinkEvents, LinkPhase } from '../../mobile/link'
 import { t } from '../strings'
 import { WEB_PROTOCOL_VERSION, type WebClientFrame, type WebMessage, type WebModel, type WebPersona, type WebServerFrame, type WebSession } from '../../shared/remote-web'
+import { PROMPT_SAMPLES } from './data'
 
 /**
  * mock 传输层：实现与真实 `Link` 同一组公开方法，不建 WebSocket、不做加密握手。
@@ -60,7 +61,7 @@ export class MockLink {
         desk: { id: this.host.deskId, computer: this.host.computer },
         device: { id: 'mock-device', name: this.deviceName },
         sessions: this.host.sessions(),
-        prompts: [],
+        prompts: PROMPT_SAMPLES,
         vapid: null
       }
       this.ev.onFrame(ok)
@@ -227,9 +228,16 @@ export class MockLink {
         this.host.setModel(f.sid, f.ref)
         this.emitSession(f.sid)
         return { ok: true, message: '' }
+      /* 判据用：把 action 帧（如 plan 的 {k:'plan',key,d}）记到页面上，供 Playwright 读取，
+         证明「批准并执行」走的是现有 plan 动作而不是只改了本地状态。mock 专属，生产构建不含。 */
+      case 'action':
+        ;(globalThis as unknown as { __mockActions?: unknown[] }).__mockActions = [
+          ...(((globalThis as unknown as { __mockActions?: unknown[] }).__mockActions) ?? []),
+          f
+        ]
+        return { ok: true, message: '' }
       case 'rename':
       case 'push':
-      case 'action':
       case 'task':
       default:
         return { ok: true, message: '' }
