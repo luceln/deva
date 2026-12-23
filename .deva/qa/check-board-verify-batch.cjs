@@ -16,6 +16,9 @@
  *                     新用例 history 为空（「按用例维度」规矩不变）。
  *  4. `single-unchanged` 不给 `items`（单条写法）→ 行为不变：正常写、回执是单条口径；
  *                     revision 过期仍拒「目标卡已变化，重新读取」；缺 title/category/result 报参数无效。
+ *  5. `batch-shape`   `items` 形状不是合法数组时逐条拒绝、报错可读不崩、盘字节不变：
+ *                     空数组 `[]`、非数组 `'abc'` / `123`、元素非对象 `[null]` / `[1]` /
+ *                     第二条为字符串（报错指明「第 2 条」）。
  *
  * 每个场景独立子进程 + 独立 DEVA_HOME（board-store 模块级只读一次盘）；bundle 在父进程构建一次。
  *
@@ -26,10 +29,19 @@
  *  - `--break=no-rollback`：`transaction()` 遇上 `ok:false` 不回滚 → `batch-rollback` 必须变红
  *    （前 2 条留在内存 / 盘上）。
  *  - `--break=no-index`：失败消息不包「第 N 条：」→ `batch-rollback` 必须变红。
+ *  - `--break=no-empty-check`：去掉空数组拦截（`raw.length === 0`）→ `batch-shape` 必须变红
+ *    （空数组落到合法分支、返回成功而不是「未改板」）。
+ *  - `--break=no-nonarray-check`：去掉「items 必须是数组」拦截 → `batch-shape` 必须变红
+ *    （非数组落到单条缺参分支，报错不再是「items 必须是数组」）。
+ *  - `--break=no-item-shape-check`：去掉数组元素「必须是对象」拦截 → `batch-shape` 必须变红
+ *    （`[null]` / `[1]` 不再报「第 N 条：必须是对象」）。
  *
  * 跑法：
  *   node .deva/qa/check-board-verify-batch.cjs
  *   node .deva/qa/check-board-verify-batch.cjs --break=no-tx
+ *   node .deva/qa/check-board-verify-batch.cjs --break=no-empty-check
+ *   node .deva/qa/check-board-verify-batch.cjs --break=no-nonarray-check
+ *   node .deva/qa/check-board-verify-batch.cjs --break=no-item-shape-check
  */
 'use strict'
 const fs = require('fs')
@@ -47,7 +59,7 @@ const BREAK = (process.argv.find((a) => a.startsWith('--break=')) ?? '').slice('
 const NOW = 1700000000000
 const AI = { kind: 'ai', id: 'ai-1', name: 'AI' }
 
-const SCENARIOS = ['batch-10', 'batch-rollback', 'batch-rerun', 'single-unchanged']
+const SCENARIOS = ['batch-10', 'batch-rollback', 'batch-rerun', 'single-unchanged', 'batch-shape']
 
 async function buildBundle(breakMode) {
   const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
@@ -96,6 +108,37 @@ async function buildBundle(breakMode) {
           const anchor = 'return { ...r, message: `第 ${i + 1} 条：${r.message ?? \'\'}` }'
           if (!src.includes(anchor)) throw new Error('break no-index 锚点没命中')
           src = src.replace(anchor, 'return { ...r }')
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
+        })
+      }
+      if (breakMode === 'no-empty-check') {
+        /* 空数组拦截去掉 → items: [] 落到合法分支，返回成功而不是「未改板」。 */
+        build.onLoad({ filter: /services[\\/]tools\.ts$/ }, (args) => {
+          let src = fs.readFileSync(args.path, 'utf8')
+          /* 单行锚点：tools.ts 工作副本是 CRLF，带换行的锚点会失配。 */
+          const anchor = 'if (raw.length === 0) {'
+          if (!src.includes(anchor)) throw new Error('break no-empty-check 锚点没命中')
+          src = src.replace(anchor, 'if (false && raw.length === 0) {')
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
+        })
+      }
+      if (breakMode === 'no-nonarray-check') {
+        /* 「items 必须是数组」拦截去掉 → 非数组落到单条缺参分支，报错文案不同。 */
+        build.onLoad({ filter: /services[\\/]tools\.ts$/ }, (args) => {
+          let src = fs.readFileSync(args.path, 'utf8')
+          const anchor = '  if (a.items !== undefined && !Array.isArray(a.items)) {'
+          if (!src.includes(anchor)) throw new Error('break no-nonarray-check 锚点没命中')
+          src = src.replace(anchor, '  if (false && a.items !== undefined && !Array.isArray(a.items)) {')
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
+        })
+      }
+      if (breakMode === 'no-item-shape-check') {
+        /* 数组元素「必须是对象」拦截去掉 → [null] / [1] 不再报「第 N 条：必须是对象」。 */
+        build.onLoad({ filter: /services[\\/]tools\.ts$/ }, (args) => {
+          let src = fs.readFileSync(args.path, 'utf8')
+          const anchor = "      if (!it || typeof it !== 'object') {"
+          if (!src.includes(anchor)) throw new Error('break no-item-shape-check 锚点没命中')
+          src = src.replace(anchor, '      if (false) {')
           return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
         })
       }
@@ -316,6 +359,35 @@ async function runScenario(scen) {
     return
   }
 
+  if (scen === 'batch-shape') {
+    writeBoard([mkCard({})])
+    M.store.getCard('c1')
+    const beforeBytes = boardBytes()
+    const beforeCard = JSON.stringify(M.store.getCard('c1'))
+
+    /* 六种非法形状逐条试：都必须被拒、报错可读不崩、盘字节零变化。 */
+    const shapeCase = async (label, items, re) => {
+      const r = await M.tools.executeTool('board_verify', { cardId: 'c1', target: target(), items }, ctx)
+      const content = String(r.content ?? '')
+      assert(`${label} → 拒（isError）`, r.isError === true, JSON.stringify(r).slice(0, 160))
+      assert(`${label} → 报错原文匹配`, re.test(content), content.slice(0, 200))
+      eq(`${label} → summary=参数无效`, r.summary, '参数无效')
+      eq(`${label} → 盘字节不变`, boardBytes() === beforeBytes, true)
+    }
+
+    await shapeCase('Z1 items: [] 空数组', [], /items 是空数组[\s\S]*未改板/)
+    await shapeCase('Z2 items: "abc" 非数组', 'abc', /items 必须是数组[\s\S]*未改板/)
+    await shapeCase('Z3 items: 123 非数组', 123, /items 必须是数组[\s\S]*未改板/)
+    await shapeCase('Z4 items: [null] 元素非对象', [null], /第 1 条：必须是对象/)
+    await shapeCase('Z5 items: [1] 元素非对象', [1], /第 1 条：必须是对象/)
+    await shapeCase('Z6 第二条为字符串', [vItem(1), 'x'], /第 2 条：必须是对象/)
+
+    eq('Z7 六种边界都拒后仍零写入（verifications 0）', (diskCard('c1').verifications ?? []).length, 0)
+    eq('Z8 六种边界都拒后 revision 仍 0', diskCard('c1').revision ?? 0, 0)
+    eq('Z9 六种边界都拒后内存卡未变', JSON.stringify(M.store.getCard('c1')) === beforeCard, true)
+    return
+  }
+
   console.error(`不认识的场景：${scen}`)
   process.exit(1)
 }
@@ -343,7 +415,14 @@ if (MODE) {
 async function main() {
   const bundle = await buildBundle(BREAK)
   const rows = []
-  const breakScenarios = { 'no-tx': ['batch-10'], 'no-rollback': ['batch-rollback'], 'no-index': ['batch-rollback'] }
+  const breakScenarios = {
+    'no-tx': ['batch-10'],
+    'no-rollback': ['batch-rollback'],
+    'no-index': ['batch-rollback'],
+    'no-empty-check': ['batch-shape'],
+    'no-nonarray-check': ['batch-shape'],
+    'no-item-shape-check': ['batch-shape']
+  }
   const only = BREAK ? breakScenarios[BREAK] ?? [] : SCENARIOS
   if (BREAK && only.length === 0) {
     console.log(`--break=${BREAK} 不认识（可选：${Object.keys(breakScenarios).join(' / ')}）`)
