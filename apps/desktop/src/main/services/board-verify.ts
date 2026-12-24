@@ -5,7 +5,7 @@ import {
   type BoardVerificationResult,
   type BoardWriteResult
 } from '../../shared/board-protocol'
-import { persist, writableCard, type BoardClaimSource, touchClaim } from './board-store'
+import { persist, writableCard, writeFailedText, type BoardClaimSource, touchClaim } from './board-store'
 import { transaction } from './board-tx'
 import { randomUUID } from 'crypto'
 
@@ -165,7 +165,7 @@ export function runVerification(
   c.updatedAt = now
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '写验收')
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -264,7 +264,7 @@ export function removeVerification(cardId: string, verificationId: string): Boar
   if (!c.verifications.length) delete c.verifications
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }

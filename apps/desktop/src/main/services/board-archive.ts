@@ -23,7 +23,7 @@
  *    不可恢复的删除不交给「点一下按钮」，也不交给「到期自动扫一遍」。
  */
 import { type BoardCard, type BoardWriteResult } from '../../shared/board-protocol'
-import { cache, ensureLoaded, isClosed, isDiscarded, persist } from './board-store'
+import { cache, ensureLoaded, isClosed, isDiscarded, persist, writeFailedText } from './board-store'
 import { noCardContent } from './board-nocard'
 
 /**
@@ -75,7 +75,7 @@ export function restoreDiscarded(id: string): BoardWriteResult<BoardCard> {
   delete c.discardedAt
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已恢复，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已恢复，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -154,7 +154,7 @@ export function reopenCard(id: string): BoardWriteResult<BoardCard> {
   c.enteredColumnAt = now
   c.updatedAt = now
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已重新打开，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已重新打开，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }

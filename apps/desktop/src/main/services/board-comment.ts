@@ -13,6 +13,7 @@ import {
   requireHuman,
   touchClaim,
   writableCard,
+  writeFailedText,
   type BoardClaimSource
 } from './board-store'
 
@@ -225,7 +226,7 @@ export function addComment(
 
   c.updatedAt = now
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   /*
    * 入队放在 persist **之后**：队列是内存态、会立刻起定时器，而落盘失败时那张评论
@@ -336,7 +337,7 @@ export function setCommentResolved(
   target.resolved = resolved === true
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   /*
    * 标成已解决 = 这条不再需要 AI 处理 → **从唤醒队列里丢掉**（在写盘成功之后丢：
@@ -397,7 +398,7 @@ export function setCommentBlocking(
   target.blocking = blocking === true
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   /*
    * 切成「记录型」（`blocking === false`）= 这条不再需要 AI 处理 → **从唤醒队列里丢掉**
@@ -461,7 +462,7 @@ export function removeComment(
   c.comments = c.comments.filter((x) => !ids.has(x.id))
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   /* 删掉的评论不留在唤醒队列里（各自只在真动了队列时才广播，合批窗口内合成一条）。 */
   for (const id of ids) dropPendingComment(cardId, id)

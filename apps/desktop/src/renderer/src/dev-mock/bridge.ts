@@ -56,7 +56,13 @@ import { COMMIT_MANY } from './board-commits-many'
    就会出现「mock 允许拖、界面里那张卡不在任何列」这种对不上的现象。 */
 import { categoryStatus, hasChildren } from '../redesign/board-shared'
 import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
-import type { BoardCardCheck, BoardQueueState, BoardTestGateState } from '../../../shared/board-protocol'
+import type {
+  BoardCardCheck,
+  BoardQueueState,
+  BoardTestGateState,
+  BoardWriteFailure,
+  BoardWriteFailureKind
+} from '../../../shared/board-protocol'
 /* #77 · A9：结项准入与推进门的判定在 `shared/board-gates.ts`（主进程同一份），不再在 mock 里照抄。
    拒绝文案要求与主进程逐字一致，共用同一份才不会再漂。 */
 import {
@@ -829,6 +835,56 @@ function createMockApi(): Record<string, unknown> {
   let boardCards: Array<Record<string, unknown>> =
     persisted?.cards ?? seedBoardCards(demoCardId, manyCommitsCardId)
   const boardSubs = new Set<() => void>()
+  /*
+   * 写盘失败状态（#152，预览态）：真机是主进程 `board-write-state.ts` 的模块级状态
+   * + `taskboard:write-failure-changed` 推送。预览里没有真实写盘冲突，所以由
+   * `__previewWriteFailure(kind)` 直接设 / 清，用来演示提示条与「重新载入看板」按钮。
+   *
+   * 三种 kind 对应主进程的 `BoardWriteFailureKind`（文案照主进程 `board-merge.ts` 的口径）：
+   *   conflict / io / load-failed；传 `null` 或不传 = 恢复到正常（推 null）。
+   * 初始值读 URL `?writeFailure=conflict|io|load-failed`（判据 / 预览直接看那条提示条）。
+   */
+  const writeFailureSubs = new Set<(s: BoardWriteFailure | null) => void>()
+  const writeFailureSample = (kind: BoardWriteFailureKind): BoardWriteFailure => {
+    if (kind === 'conflict') {
+      return {
+        kind,
+        /** 照主进程冲突文案（冲突卡号 / 盘上那份保留 / 重新载入看板恢复）的骨架：一条真实的长句。 */
+        message:
+          '检测到外部写入与本次改动冲突：卡片 #7「滚动跟随时不要抢用户的手动位置」的标题已被别的进程改过，两边改的是同一张卡，无法自动合并。本次没有写入 board.json，盘上那份原样保留。点「重新载入看板」可以按盘上的内容重新载入（内存里尚未保存的改动会丢失），之后就能正常写入。',
+        at: Date.now()
+      }
+    }
+    if (kind === 'io') {
+      return {
+        kind,
+        message: '无法写入 board.json：文件被其他程序占用或没有写权限。本次改动只在内存里，没有存到磁盘。释放占用或修好权限后点「重新载入看板」；在此之前不要关闭应用，否则这次改动会丢失。',
+        at: Date.now()
+      }
+    }
+    return {
+      kind,
+      message: '读取 board.json 失败：文件内容不是合法的 JSON，已把原文件改名保留（board.json.corrupt-<时间戳>），写盘被拦住以免覆盖。修好文件后点「重新载入看板」。',
+      at: Date.now()
+    }
+  }
+  const readWriteFailureScenario = (): BoardWriteFailureKind | null => {
+    try {
+      const v = new URLSearchParams(window.location.search).get('writeFailure')
+      return v === 'conflict' || v === 'io' || v === 'load-failed' ? v : null
+    } catch {
+      return null
+    }
+  }
+  let writeFailureState: BoardWriteFailure | null = (() => {
+    const k = readWriteFailureScenario()
+    return k ? writeFailureSample(k) : null
+  })()
+  const pushWriteFailure = (next?: BoardWriteFailureKind | null): BoardWriteFailure | null => {
+    writeFailureState = next ? writeFailureSample(next) : null
+    writeFailureSubs.forEach((f) => f(writeFailureState))
+    return writeFailureState
+  }
   /*
    * 队列状态订阅（预览态）：真机走主进程 `board-comments-queue.ts` 的 60ms 合批广播
    * （`taskboard:queue-changed`，载荷与 `queueState()` 同形）→ preload 的 `board.onQueueChanged`。
@@ -3209,6 +3265,35 @@ function createMockApi(): Record<string, unknown> {
        * 用法（5173 控制台 / 判据）：`window.deva.board.__previewQueueChanged({ entries: [...] })`。
        */
       __previewQueueChanged: (next?: BoardQueueState) => Promise.resolve(pushQueueChanged(next)),
+      /*
+       * ── 写盘失败状态与「重新载入看板」（#152，预览态）──
+       * 照 preload 的签名：`writeFailure()` 取现状、`onWriteFailureChanged(cb)` 订阅（返回退订）、
+       * `reload()` 以盘上为准重载。预览里「盘上」= 种子快照（没有 localStorage 就是 BOARD_ALL_CARDS），
+       * 重载成功 → 清写盘失败状态并广播一次 `taskboard:changed`（界面整列重绘）。
+       * `?writeFailure=conflict` 或控制台 `__previewWriteFailure('conflict')` 演示提示条。
+       */
+      writeFailure: () => Promise.resolve(writeFailureState ? { ...writeFailureState } : null),
+      onWriteFailureChanged: (cb: (state: BoardWriteFailure | null) => void) => {
+        writeFailureSubs.add(cb)
+        return () => {
+          writeFailureSubs.delete(cb)
+        }
+      },
+      reload: (): Promise<{ ok: boolean; message?: string }> => {
+        /* 重载：把内存里的卡整份换回种子（= 盘上那份），清失败状态，广播一次让界面重绘。 */
+        boardCards = seedBoardCards(demoCardId, manyCommitsCardId)
+        try {
+          localStorage.removeItem(BOARD_STORAGE_KEY)
+        } catch {
+          /* localStorage 不可用（sandboxed iframe）：内存态已经重置，不影响本次演示 */
+        }
+        pushWriteFailure(null)
+        boardSubs.forEach((f) => f())
+        return Promise.resolve({ ok: true })
+      },
+      /* 只在预览存在：`__previewWriteFailure('conflict' | 'io' | 'load-failed' | null)` 设 / 清失败态。 */
+      __previewWriteFailure: (kind?: BoardWriteFailureKind | null) =>
+        Promise.resolve(pushWriteFailure(kind ?? null)),
       setSettings: (patch: Record<string, unknown>) => {
         const clean = { ...patch }
         /* 与主进程 `writeBoardSettings` 同口径：defaultKind 只接受三者之一，非法值忽略。 */

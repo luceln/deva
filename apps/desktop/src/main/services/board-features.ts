@@ -5,7 +5,7 @@ import {
   type BoardFeatureStatus,
   type BoardWriteResult
 } from '../../shared/board-protocol'
-import { persist, touchClaim, writableCard, type BoardClaimSource } from './board-store'
+import { persist, touchClaim, writableCard, writeFailedText, type BoardClaimSource } from './board-store'
 
 /**
  * 看板 · 功能点（主进程）：独立字段的读写 + 从描述正文的一次性迁移。
@@ -140,7 +140,7 @@ function writable(cardId: string): { card: BoardCard } | { reject: BoardWriteRes
 /** 写盘并组织结果（与 `board-decision.ts` 同一套三态回执）。 */
 function commit(card: BoardCard): BoardWriteResult<BoardCard> {
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card }
   }
   return { ok: true, card }
 }

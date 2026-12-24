@@ -9,6 +9,7 @@ import { noCardContent } from './board-nocard'
 import { migrateFeaturesIntoFields, pendingFeatureMigrations } from './board-features'
 import { installTxBackend, inTransaction, markTxDirty } from './board-tx'
 import { BOARD_BACKUP_KEEP, DiskBaseline, backupBoardBeforeWrite } from './board-merge'
+import { clearWriteFailure, getWriteFailure, setWriteFailure, writeFailedText } from './board-write-state'
 import {
   BOARD_CLAIMS_MAX,
   BOARD_COLUMN_ORDER,
@@ -19,9 +20,16 @@ import {
   type BoardFile,
   type BoardKind,
   type BoardProject,
+  type BoardReloadResult,
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { isClosedCard, isDiscardedCard } from '../../shared/board-gates'
+
+/*
+ * 写盘失败状态与 `write-failed` 文案的读取口（实现在 `board-write-state.ts`，`board-tx.ts` 直接用那边）：
+ * 写入口与测试从本模块取即可，不必各自去找那个模块。
+ */
+export { getWriteFailure, writeFailedText }
 
 /**
  * 看板 · 存储底层（主进程）：内存 Map + 懒加载 + 原子回写 + 广播 + 只读查询。
@@ -175,6 +183,12 @@ let loaded = false
 let loadFailed = false
 
 /**
+ * 最近一次载入失败的原因文本（`quarantineCorruptBoard` 记下）。给 `persist` 守卫的失败文案与
+ * `reloadBoardFromDisk` 的返回文案用；载入成功时清空。
+ */
+let lastLoadErrorMessage: string | null = null
+
+/**
  * 广播用的窗口引用，`registerBoardIpc`（`board-ipc.ts`）时注入。
  *
  * 放在 store 而不是 ipc：`emitChanged()` 在这个文件里，广播的接收方是渲染层窗口。
@@ -239,6 +253,7 @@ export function ensureLoaded(): void {
 
   /* 阶段二：构建内存态。走到这里说明文件本身是好的（读 + 解析 + 结构都过了）。 */
   loadFailed = false
+  lastLoadErrorMessage = null
   try {
     for (const raw of parsed.cards) {
       const c = normalizeCard(raw)
@@ -366,6 +381,7 @@ function quarantineCorruptBoard(e: unknown): void {
   const err = e as NodeJS.ErrnoException
   /* `ENOENT` = 从没跑过真后端（首次运行），是正常空看板，不算失败、不做备份。 */
   if (err?.code === 'ENOENT') return
+  lastLoadErrorMessage = (e as Error)?.message ?? String(e)
   const corruptBackup = `${boardFile()}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
   try {
     renameSync(boardFile(), corruptBackup)
@@ -452,11 +468,9 @@ export function persist(): boolean {
    * 广播照发（见函数末尾）：广播描述内存态，与磁盘是否写成无关，这条既有约定不变。
    */
   if (loadFailed) {
-    console.warn(
-      '[board] board.json 载入失败（loadFailed=true），拒绝覆盖写盘以免销毁原始文件；' +
-        '本次改动只在内存里，重启后回到文件现状。原文件已保留为同目录 board.json.corrupt-<时间戳>，' +
-        '可从那里手工抢救需要的卡，修好后重启即可。'
-    )
+    const message = loadFailedWriteMessage()
+    console.warn(`[board] 写盘已中止：${message}（loadFailed=true，本次改动只在内存里）`)
+    setWriteFailure('load-failed', message)
     emitChanged()
     return false
   }
@@ -468,6 +482,7 @@ export function persist(): boolean {
   )
   if (!sync.ok) {
     console.warn(`[board] 写盘已中止：${sync.message}`)
+    setWriteFailure(sync.kind, syncFailureMessage(sync))
     emitChanged()
     return false
   }
@@ -495,12 +510,91 @@ export function persist(): boolean {
     writeFileAtomic(boardFile(), text)
     /* 写成功后把同步基线挪到这份内容；写失败时基线停在盘上那份（合并过的话），下次写盘会再对一次。 */
     diskBaseline.markSynced(cache.values(), projectCache.values(), text)
+    /* 写盘真的成功了：清掉此前的失败状态（读过失败横幅的界面据此收起）。 */
+    clearWriteFailure()
   } catch (e) {
     ok = false
-    console.warn('[board] 写入 board.json 失败：', (e as Error)?.message ?? e)
+    const detail = (e as Error)?.message ?? String(e)
+    console.warn('[board] 写入 board.json 失败：', detail)
+    setWriteFailure('io', writeFailureIoMessage(detail))
   }
   emitChanged()
   return ok
+}
+
+/**
+ * 载入失败（`loadFailed=true`）时写盘拒绝的说明。写盘守卫与「重新载入看板」失败共用这一句。
+ */
+function loadFailedWriteMessage(): string {
+  const why = lastLoadErrorMessage ? `（${lastLoadErrorMessage}）` : ''
+  return (
+    `看板文件 board.json 载入失败${why}，为避免覆盖原文件已拒绝写盘；` +
+    '原文件已按损坏处理保留（改名为 board.json.corrupt-<时间戳>；改名失败则原样留在原地）。' +
+    '请检查该文件，修好后点击「重新载入看板」或重启应用'
+  )
+}
+
+/** 写盘前的同步失败（冲突 / IO）的说明：原因 + 恢复办法。 */
+function syncFailureMessage(sync: { kind: 'conflict' | 'io'; message: string }): string {
+  const tail =
+    sync.kind === 'conflict'
+      ? '请点击界面上的「重新载入看板」（会丢弃内存里尚未保存的改动、以盘上内容为准），或重启应用'
+      : '请检查磁盘空间与 board.json 的读写权限后重试，或重启应用'
+  return `${sync.message}。${tail}`
+}
+
+/** 写盘本身抛错（权限 / 磁盘满 / 文件被占）的说明。 */
+function writeFailureIoMessage(detail: string): string {
+  return `写入 board.json 失败（${detail}），本次改动未写入磁盘。请检查磁盘空间与 board.json 的写入权限后重试，或重启应用`
+}
+
+/**
+ * 重新载入看板（#152）：丢掉内存态，重新从 `board.json` 读一份，语义与重启进程等价。
+ *
+ * ## 为什么需要它
+ *
+ * 外部改过 `board.json` 且与内存里同一张卡的两边改动合不上时，`persist()` 拒写并不会推进同步基线
+ * 和 `revision`（冲突分支直接返回 false）——之后每一次写盘都撞同一个冲突，不重启就永远写不进去。
+ * 这条出口让用户（界面上的「重新载入看板」按钮）不用杀进程也能恢复：以盘上那份为准，重载后
+ * 写盘恢复正常。
+ *
+ * ## 做法
+ *
+ * 清空 `cache` / `projectCache` / `cardContentHashes`、`lastSeq` 归零、`loaded` 与 `loadFailed` 复位，
+ * 连同 `diskBaseline` 整份清掉（否则盘上文件已被删除时 `ensureLoaded` 不会重设基线，下次写盘仍被
+ * 「已被外部删除」拦住），然后重跑 `ensureLoaded()` 按盘上内容重建内存、指纹与基线。
+ *
+ * ## 失败时
+ *
+ * 文件读不出 / 解析不了 / 结构异常 → 走既有的 `quarantineCorruptBoard` 语义（原文件改名成
+ * `board.json.corrupt-<时间戳>` 保留、`loadFailed=true`），**如实返回 `{ ok:false, message }`**，
+ * 不静默当空看板成功；并把写盘失败状态记成 `load-failed`（之后 `persist()` 仍被守卫拦住）。
+ *
+ * 成功 → 清掉写盘失败状态、`emitChanged()` 广播一次（界面用 `taskboard:changed` 重绘）。
+ */
+export function reloadBoardFromDisk(): BoardReloadResult {
+  /*
+   * 旧失败态在重载开始时就清掉（不在末尾清）：重载期间 `ensureLoaded` 里的功能点迁移可能自己调
+   * `persist()`，那次写盘若失败会重新记上状态——末尾无条件清会把新失败抹掉。
+   */
+  clearWriteFailure()
+  cache.clear()
+  projectCache.clear()
+  cardContentHashes.clear()
+  lastSeq = 0
+  loaded = false
+  loadFailed = false
+  lastLoadErrorMessage = null
+  diskBaseline.reset()
+  ensureLoaded()
+  if (loadFailed) {
+    const message = `重新载入看板失败：${loadFailedWriteMessage()}`
+    setWriteFailure('load-failed', message)
+    emitChanged()
+    return { ok: false, message }
+  }
+  emitChanged()
+  return { ok: true }
 }
 
 /** 主进程内订阅看板变更（目前无消费方，留给手机端 / 后台任务）。 */

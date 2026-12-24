@@ -23,7 +23,7 @@
  */
 import type { BoardCard, BoardTargetSnapshot } from '../../shared/board-protocol'
 import { randomUUID } from 'node:crypto'
-import { cache, getCard, isClosed, isDiscarded, persist } from './board-store'
+import { cache, getCard, isClosed, isDiscarded, persist, writeFailedText } from './board-store'
 import { assertBoardTarget, snapshotOf } from './board-target'
 import { noCardContent, noCardHint } from './board-nocard'
 
@@ -233,7 +233,7 @@ export function confirmBoardCorrection(proposalId: string): ConfirmCorrectionRes
     target.verifications = targetBackup.verifications
     target.milestones = targetBackup.milestones
     target.commits = targetBackup.commits
-    return { ok: false, reason: 'write-failed', message: '内存已还原，但写入 board.json 失败，纠正未生效' }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已还原，但写入 board.json 失败，纠正未生效') }
   }
 
   p.appliedAt = Date.now()

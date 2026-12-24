@@ -8,7 +8,7 @@ import {
   type BoardCardCreate,
   type BoardWriteResult
 } from '../../shared/board-protocol'
-import { persist, getCard, requireHuman, sessionTitleOf, writableCard } from './board-store'
+import { persist, getCard, requireHuman, sessionTitleOf, writableCard, writeFailedText } from './board-store'
 import { startNewTask } from './quality-guard'
 import { confirmDraft, createCard } from './board-card'
 import { noCardContent } from './board-nocard'
@@ -105,7 +105,7 @@ export function claimCardByHuman(
   c.claims = [{ sessionId: sid, lastActiveAt: now, ...(name ? { name } : {}) }]
   c.updatedAt = now
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
 
   /*
@@ -255,7 +255,7 @@ export function unclaimCard(
   c.claims = next
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   /*
    * 这里**不**通知那个会话（与 `claimCardByHuman` 不对称）。

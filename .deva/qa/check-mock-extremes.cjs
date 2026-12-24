@@ -31,7 +31,7 @@
  *   node .deva/qa/check-mock-extremes.cjs --list    打印每个文本域当前最长样例长度（补数据用）
  *   node .deva/qa/check-mock-extremes.cjs --break=<name>
  *     反向注入：把某个新/旧样例在运行时截短，断言对应文本域随之变红，证明它确实依赖该样例。
- *     可选：truncate-title / truncate-sentence / truncate-acceptance / truncate-longtext-card /
+ *     可选：truncate-title / truncate-sentence / truncate-acceptance / truncate-writefailure / truncate-longtext-card /
  *           truncate-mobile-card / truncate-mobile-member / truncate-prov-extreme / truncate-update-version /
  *           truncate-mobile-project / truncate-mobile-session / truncate-mobile-request /
  *           truncate-model-host / exempt-violation / nontext-violation（后两条自检两条护栏断言本身有效）
@@ -140,6 +140,27 @@ function updateVersions() {
   const re = /\bNEXT_VERSION\s*=\s*(['"])((?:\\.|(?!\1)[^\\])*)\1/g
   let m
   while ((m = re.exec(code))) out.push(m[2])
+  return out
+}
+
+/* ── 从 bridge.ts 静态抽写盘失败样例文案（#152，已剥注释） ─────────────────────
+ * 只认 `writeFailureSample` 函数块里的 `message:` 字面量：bridge.ts 全文有几十处别的
+ * `message:`（提交信息、测试结果），整文件扫会把它们混进这个域。 */
+function writeFailureMessages() {
+  const raw = fs.readFileSync(path.join(SRC, 'renderer/src/dev-mock/bridge.ts'), 'utf8')
+  const code = stripComments(raw)
+  const start = code.indexOf('const writeFailureSample = ')
+  if (start < 0) return []
+  /* 函数块到下一个「两空格缩进的 `}`」结束（块内都是四空格以上缩进）。 */
+  const rest = code.slice(start)
+  const end = rest.search(/\r?\n  \}\r?\n/)
+  const block = end > 0 ? rest.slice(0, end) : rest
+  const out = []
+  const re = /\bmessage:\s*(['"])((?:\\.|(?!\1)[^\\])*)\1/g
+  let m
+  while ((m = re.exec(block))) {
+    out.push(m[2].replace(/\\n/g, '\n').replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, '\\'))
+  }
   return out
 }
 
@@ -378,6 +399,8 @@ function domains(ns) {
 
     /* ── 事项总览（bridge.ts，静态抽 sentence） ── */
     { id: 'items.sentence', label: '事项总览·一句话', source: 'bridge', keys: [], pick: () => itemsSentences() },
+    /* ── 看板写盘失败提示条（#152，bridge.ts，静态抽 writeFailureSample 的 message） ── */
+    { id: 'board.writeFailure.message', label: '看板·写盘失败原因文案', source: 'bridge', keys: [], pick: () => writeFailureMessages() },
 
     /* ── 手机端（mobile-plus/mock/data.ts） ── */
     { id: 'mobile.card.title', label: '手机端·卡片标题', source: 'mobile', keys: ['title'], pick: () => flat(mcards, (c) => c.title) },
@@ -395,7 +418,13 @@ function domains(ns) {
     { id: 'mobile.request.conclusion', label: '手机端·请求决策结论', source: 'mobile', keys: ['conclusion'], pick: () => flat(mreqBlocks, (b) => b.conclusion) },
     { id: 'mobile.request.cardTitle', label: '手机端·请求引用卡标题', source: 'mobile', keys: ['cardTitle'], pick: () => flat(mreqBlocks, (b) => b.cardTitle) },
     { id: 'mobile.session.title', label: '手机端·会话标题', source: 'mobile', keys: ['title'], pick: () => flat(mobile.SESSIONS || [], (s) => s.title) },
-    { id: 'mobile.plan.text', label: '手机端·计划卡正文', source: 'mobile', keys: ['plan'], pick: () => flat([...(mobile.PROMPT_SAMPLES || []), ...(mobile.ASK_PROMPTS || [])], (p) => p.view && p.view.plan) }
+    { id: 'mobile.plan.text', label: '手机端·计划卡正文', source: 'mobile', keys: ['plan'], pick: () => flat([...(mobile.PROMPT_SAMPLES || []), ...(mobile.ASK_PROMPTS || [])], (p) => p.view && p.view.plan) },
+    /* #121 流式草稿 / 待办清单 / 回滚面板（mobile-plus/mock/data.ts 的 MOCK_*） */
+    { id: 'mobile.todo.content', label: '手机端·待办条目内容', source: 'mobile', keys: ['content'], pick: () => flat((mobile.MOCK_TODO && mobile.MOCK_TODO.active && mobile.MOCK_TODO.active.items) || [], (x) => x.content) },
+    { id: 'mobile.rewind.rel', label: '手机端·回滚预览文件路径', source: 'mobile', keys: ['rel'], pick: () => flat(mobile.MOCK_REWIND && mobile.MOCK_REWIND.files ? mobile.MOCK_REWIND.files.flat() : [], (f) => f.rel) },
+    { id: 'mobile.rewind.command', label: '手机端·回滚预览命令', source: 'mobile', keys: ['commands'], pick: () => flat(mobile.MOCK_REWIND && mobile.MOCK_REWIND.commands ? mobile.MOCK_REWIND.commands.flat() : [], (c) => c) },
+    { id: 'mobile.stream.think', label: '手机端·流式思考分片', source: 'mobile', keys: ['think'], pick: () => flat(mobile.MOCK_STREAM ? mobile.MOCK_STREAM.think : [], (x) => x) },
+    { id: 'mobile.stream.command', label: '手机端·流式工具命令', source: 'mobile', keys: ['command'], pick: () => flat([mobile.MOCK_STREAM && mobile.MOCK_STREAM.tool ? mobile.MOCK_STREAM.tool.command : ''], (x) => x) }
   ]
 }
 
@@ -403,6 +432,7 @@ function domains(ns) {
 const BREAK_TARGETS = {
   'truncate-title': ['board.card.title'],
   'truncate-sentence': ['items.sentence'],
+  'truncate-writefailure': ['board.writeFailure.message'],
   'truncate-acceptance': ['mobile.acceptance'],
   'truncate-longtext-card': ['board.decision.rejected', 'board.commit.message', 'board.verify.title', 'board.milestone.title', 'board.milestone.detail'],
   'truncate-mobile-card': ['mobile.card.title', 'mobile.card.desc', 'mobile.decision.conclusion', 'mobile.decision.reason', 'card.tags', 'decision.scope', 'mobile.feature.text', 'mobile.comment.body', 'mobile.milestone.title', 'mobile.milestone.detail', 'mobile.commit.message'],
@@ -415,6 +445,7 @@ const BREAK_TARGETS = {
   'truncate-mobile-request': ['mobile.request.title', 'mobile.request.desc', 'mobile.request.conclusion', 'mobile.request.cardTitle'],
   'truncate-preview-title': ['mobile.preview.title'],
   'truncate-preview-error': ['mobile.preview.error'],
+  'truncate-mobile-chat-mock': ['mobile.todo.content', 'mobile.rewind.rel', 'mobile.rewind.command', 'mobile.stream.think', 'mobile.stream.command'],
   /* 自检两条护栏本身有效：往豁免键塞长值 / 往非文本键塞中文长正文，对应 meta 断言必须变红。 */
   'exempt-violation': ['meta.exempt.reverse'],
   'nontext-violation': ['meta.nontext.nolongtext']
@@ -485,6 +516,16 @@ function applyBreak(ns) {
     for (const f of c.features || []) f.text = short(f.text)
     for (const x of c.commits || []) x.message = short(x.message)
     for (const cm of c.comments || []) cm.body = short(cm.body)
+  } else if (BREAK === 'truncate-mobile-chat-mock') {
+    const todo = ns.mobile.MOCK_TODO && ns.mobile.MOCK_TODO.active
+    const rewind = ns.mobile.MOCK_REWIND
+    const stream = ns.mobile.MOCK_STREAM
+    if (!todo || !rewind || !stream) throw new Error('break truncate-mobile-chat-mock：找不到 MOCK_TODO / MOCK_REWIND / MOCK_STREAM')
+    for (const it of todo.items) it.content = short(it.content)
+    for (const f of rewind.files.flat()) f.rel = short(f.rel)
+    for (const arr of rewind.commands) for (let i = 0; i < arr.length; i += 1) arr[i] = short(arr[i])
+    stream.think = stream.think.map(short)
+    stream.tool.command = short(stream.tool.command)
   } else if (BREAK === 'truncate-mobile-member') {
     const m = (ns.mobile.MEMBERS || []).find((x) => x.id === 'm_extreme')
     if (!m) throw new Error('break truncate-mobile-member：找不到 m_extreme')
@@ -547,7 +588,6 @@ const EXEMPT = {
   stderrTail: '终端错误尾部片段：诊断附加信息',
   dropReason: '丢弃原因短句：附属于功能点状态',
   basis: '消息块内闸门判定的一句话依据：结构化诊断信息',
-  content: '消息块内工具结果条目（短条目）：结构化载荷',
   improve1: '结项复盘改进要点：短要点',
   improve2: '结项复盘改进要点：短要点',
   stable1: '结项复盘稳定点：短要点',
@@ -623,6 +663,7 @@ const NON_TEXT = {
   sha: 'Git 提交哈希（定长 40 位十六进制）',
   sid: '内部引用键（会话 id）',
   source: '枚举（agent/human）',
+  action: '枚举（restore/delete/create/none）：回滚对单个文件的动作',
   stage: '枚举（clarify/plan/build/scope/detail…）',
   state: '枚举（open/…）',
   status: '枚举（active/paused、confirmed/proposed、pass/fail…）',
@@ -724,7 +765,7 @@ async function main() {
   applyBreak(ns)
   const doms = domains(ns)
   /* 抽取阶段截短（items.sentence 走静态抽取、无法运行时改对象；acceptance 多源，统一在此截短）。 */
-  const TRUNC = { 'truncate-sentence': 'items.sentence', 'truncate-acceptance': 'mobile.acceptance' }
+  const TRUNC = { 'truncate-sentence': 'items.sentence', 'truncate-acceptance': 'mobile.acceptance', 'truncate-writefailure': 'board.writeFailure.message' }
 
   /* 每个域取最长样例 */
   const rows = []

@@ -74,8 +74,10 @@ import type {
   BoardProjectDeleteMode,
   BoardProjectUpdate,
   BoardQueueState,
+  BoardReloadResult,
   BoardSettings,
   BoardTestGateState,
+  BoardWriteFailure,
   BoardWriteResult
 } from '../shared/board-protocol'
 /**
@@ -1492,6 +1494,30 @@ const api = {
      * 之后的状态全部走 `onQueueChanged` 的推送，不要再按秒轮询。
      */
     queueState: (): Promise<BoardQueueState> => ipcRenderer.invoke('taskboard:queue-state'),
+    /*
+     * ── 写盘失败状态与「重新载入看板」（#152）──
+     *
+     * 盘上 board.json 被外部改过、且与本进程内存里的同卡改动合不上时，主进程拒写盘并保持拒写
+     * （不重载就一直撞同一冲突）。界面据 `writeFailure()` / `onWriteFailureChanged` 显示提示，
+     * 用户点「重新载入看板」调 `reload()`：丢掉内存里尚未落盘的改动，以盘上那份为准重新载入，
+     * 之后写盘恢复。
+     */
+    /**
+     * 重新载入看板：清空内存态并以盘上 `board.json` 为准重新载入（语义同重启）。
+     * 内存里尚未保存的改动会被丢弃；失败时返回 `{ ok:false, message }`（文件损坏时原文件已改名保留）。
+     */
+    reload: (): Promise<BoardReloadResult> => ipcRenderer.invoke('taskboard:reload'),
+    /** 最近一次写盘失败的状态（写成功 / 重新载入成功后为 null）。 */
+    writeFailure: (): Promise<BoardWriteFailure | null> => ipcRenderer.invoke('taskboard:write-failure'),
+    /**
+     * 订阅写盘失败状态变化（`taskboard:write-failure-changed`）。
+     * 载荷 = `BoardWriteFailure | null`（`null` 表示已恢复：写盘成功或重新载入成功）。返回取消订阅函数。
+     */
+    onWriteFailureChanged: (cb: (state: BoardWriteFailure | null) => void): (() => void) => {
+      const listener = (_e: unknown, state: BoardWriteFailure | null): void => cb(state)
+      ipcRenderer.on('taskboard:write-failure-changed', listener)
+      return () => ipcRenderer.removeListener('taskboard:write-failure-changed', listener)
+    },
     /*
      * ── 项目（多项目）──
      *

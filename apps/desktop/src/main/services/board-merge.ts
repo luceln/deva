@@ -27,10 +27,13 @@ export interface MemBoard {
   lastSeq: number
 }
 
-/** `DiskBaseline.sync` 的结果：放行给出盘上原文（供备份）与合并后的 `lastSeq`；拒写给原因。 */
+/** 拒写的原因种类：`conflict` = 外部写入 / 删除导致合不了；`io` = 读写 / 解析 board.json 本身失败。 */
+export type SyncFailureKind = 'conflict' | 'io'
+
+/** `DiskBaseline.sync` 的结果：放行给出盘上原文（供备份）与合并后的 `lastSeq`；拒写给原因与种类。 */
 export type SyncOutcome =
   | { ok: true; diskText: string | null; lastSeq: number }
-  | { ok: false; message: string }
+  | { ok: false; kind: SyncFailureKind; message: string }
 
 /** 合并结果：成功给出合并后的表；失败给出「两边都改且改得不一样」的 id 列表。 */
 export type MergeResult<T> = { ok: true; out: Map<string, T> } | { ok: false; conflicts: string[] }
@@ -94,6 +97,18 @@ export function mergeThreeWay<T>(base: Map<string, string>, disk: Map<string, T>
     }
   }
   return conflicts.length ? { ok: false, conflicts } : { ok: true, out }
+}
+
+/** 冲突卡在提示里的可读名字：优先内存里那份（我们改过的那份），否则盘上那份，都没有就退回 id。 */
+function cardConflictLabel(id: string, mem: Map<string, BoardCard>, disk: Map<string, BoardCard>): string {
+  const c = mem.get(id) ?? disk.get(id)
+  return c ? `#${c.seq}「${c.title}」` : id
+}
+
+/** 冲突项目的可读名字（同 `cardConflictLabel`）。 */
+function projectConflictLabel(id: string, mem: Map<string, BoardProject>, disk: Map<string, BoardProject>): string {
+  const p = mem.get(id) ?? disk.get(id)
+  return p ? `「${p.name}」` : id
 }
 
 /** 盘上原文解析成归一后的卡 / 项目表；读不出来给出原因（调用方据此拒写）。 */
@@ -178,6 +193,17 @@ export class DiskBaseline {
   }
 
   /**
+   * 丢弃整份基线（`reloadBoardFromDisk` 清内存时一起调）：重载后的基线要按重新读到的盘上内容重建，
+   * 不能沿用旧基线。盘上文件已被删除时 `ensureLoaded` 会提前返回、不会重设基线——这时必须靠这里
+   * 把指纹清成 `null`，否则下次写盘会被「盘上被外部删除」拦住、永远建不回文件。
+   */
+  reset(): void {
+    this.syncedCards.clear()
+    this.syncedProjects.clear()
+    this.fingerprint = null
+  }
+
+  /**
    * 写盘前与盘上对一次基线：盘上没被外部动过直接放行；动过就读盘做三方合并（合不了拒写）。
    *
    * 返回的 `diskText` 供写盘前的备份用（备份的是**即将被覆盖的盘上原文**）。
@@ -189,11 +215,11 @@ export class DiskBaseline {
     } catch (e) {
       const err = e as NodeJS.ErrnoException
       if (err?.code !== 'ENOENT') {
-        return { ok: false, message: `读取盘上 board.json 失败（${err?.message ?? String(e)}），本次不写盘，盘上那份原样保留` }
+        return { ok: false, kind: 'io', message: `读取盘上 board.json 失败（${err?.message ?? String(e)}），本次不写盘，盘上那份原样保留` }
       }
       /* 文件不存在：本进程也从没见过它 = 正常首次写入；上次见过、这次没了 = 被外部删掉，拒写。 */
       if (this.fingerprint !== null) {
-        return { ok: false, message: '盘上 board.json 已被外部删除（本进程上次读到过它），本次不写盘以免凭空重建' }
+        return { ok: false, kind: 'conflict', message: '盘上 board.json 已被外部删除（本进程上次读到过它），本次不写盘以免凭空重建' }
       }
       return { ok: true, diskText: null, lastSeq: mem.lastSeq }
     }
@@ -202,20 +228,28 @@ export class DiskBaseline {
 
     /* 盘上被外部改过：解析 + 归一，再与内存做卡级 / 项目级三方合并。 */
     const disk = parseDiskBoard(diskText)
-    if (!disk.ok) return { ok: false, message: disk.message }
+    if (!disk.ok) return { ok: false, kind: 'io', message: disk.message }
 
     const mergedCards = mergeThreeWay(this.syncedCards, disk.cards, mem.cards)
     if (!mergedCards.ok) {
       return {
         ok: false,
-        message: `检测到外部写入与本次改动冲突（同一张卡两边都改了：${mergedCards.conflicts.join(', ')}），本次不写盘，盘上那份原样保留`
+        kind: 'conflict',
+        message:
+          '检测到外部写入与本次改动冲突（同一张卡两边都改了：' +
+          mergedCards.conflicts.map((id) => cardConflictLabel(id, mem.cards, disk.cards)).join('、') +
+          '），本次不写盘，盘上那份原样保留'
       }
     }
     const mergedProjects = mergeThreeWay(this.syncedProjects, disk.projects, mem.projects)
     if (!mergedProjects.ok) {
       return {
         ok: false,
-        message: `检测到外部写入与本次改动冲突（项目两边都改了：${mergedProjects.conflicts.join(', ')}），本次不写盘，盘上那份原样保留`
+        kind: 'conflict',
+        message:
+          '检测到外部写入与本次改动冲突（项目两边都改了：' +
+          mergedProjects.conflicts.map((id) => projectConflictLabel(id, mem.projects, disk.projects)).join('、') +
+          '），本次不写盘，盘上那份原样保留'
       }
     }
     /* 序号取两边较大者：外部新建的卡可能已经用掉更大的号，不能让我们再发一遍撞号。 */

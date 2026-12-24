@@ -6,6 +6,7 @@ import {
   isDiscarded,
   persist,
   writableCard,
+  writeFailedText,
   type BoardClaimSource,
   touchClaim
 } from './board-store'
@@ -128,7 +129,7 @@ export function setChildState(
   c.updatedAt = Date.now()
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '改工作项状态')
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -170,7 +171,7 @@ export function setChildShelved(
   c.updatedAt = Date.now()
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, shelved ? '搁置工作项' : '解冻工作项')
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -229,7 +230,7 @@ export function assignChild(
     c.updatedAt = Date.now()
     touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '移出归类')
     if (!persist()) {
-      return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+      return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
     }
     return { ok: true, card: c }
   }
@@ -299,7 +300,7 @@ export function assignChild(
   c.updatedAt = Date.now()
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '挂到归类')
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }

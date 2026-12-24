@@ -8,7 +8,7 @@ import type {
   BoardCommitRef,
   BoardWriteResult
 } from '../../shared/board-protocol'
-import { persist, touchClaim, writableCard, type BoardClaimSource } from './board-store'
+import { persist, touchClaim, writableCard, writeFailedText, type BoardClaimSource } from './board-store'
 
 /**
  * 提交解析（主进程）：把 sha 前缀变成 `BoardCommitRef`、把一次提交的文件改动解析成 diff 行。
@@ -201,7 +201,7 @@ export function addCommit(
   c.updatedAt = Date.now()
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '挂提交')
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -223,7 +223,7 @@ export function removeCommit(cardId: string, sha: string): BoardWriteResult<Boar
   c.commits = list.filter((x) => x.sha !== sha)
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -315,7 +315,7 @@ export function addCommitComment(
 
   c.updatedAt = now
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }

@@ -8,7 +8,17 @@ import {
   type BoardDecisionStatusInput,
   type BoardWriteResult
 } from '../../shared/board-protocol'
-import { cache, ensureLoaded, isHuman, persist, requireHuman, touchClaim, writableCard, type BoardClaimSource } from './board-store'
+import {
+  cache,
+  ensureLoaded,
+  isHuman,
+  persist,
+  requireHuman,
+  touchClaim,
+  writableCard,
+  writeFailedText,
+  type BoardClaimSource
+} from './board-store'
 import { transaction } from './board-tx'
 
 /**
@@ -135,7 +145,7 @@ export function addDecision(
   c.updatedAt = now
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '写决策')
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -309,7 +319,7 @@ export function setDecisionStatus(
     }
 
     if (!persist()) {
-      return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+      return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
     }
     return { ok: true, card: c }
   }
@@ -355,7 +365,7 @@ export function setDecisionRejectReason(
   /* 不碰 `decidedAt`：这里只补/改/清一句理由，状态仍是 `rejected`，不是一次新的裁决。 */
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -384,7 +394,7 @@ export function setDecisionStage(
   d.stage = stage
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -409,7 +419,7 @@ export function removeDecision(cardId: string, decisionId: string, caller?: Boar
   c.decisions = (c.decisions ?? []).filter((x) => x.id !== decisionId)
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }

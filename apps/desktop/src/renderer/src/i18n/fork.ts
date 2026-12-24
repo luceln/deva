@@ -909,6 +909,13 @@ export const forkZhCN = {
       /* 归类一个工作项都没有（空归类）。**不能沿用上面两条**：那两条都在说「换个类型 / 清筛选」，
          而空归类里切页签、清搜索都还是空的，只会让人以为功能坏了。这里给唯一的下一步：去详情添加。 */
       categoryNoKidsHint: '这个归类还没有工作项。打开「归类详情」可以添加。',
+      /* ── #152 写盘失败提示条（`BoardWriteBanner`）── */
+      /* 冲突：盘上 board.json 被外部改过、同卡合并合不上，主进程拒写。 */
+      writeConflictTitle: '看板没有写入磁盘：盘上的文件被外部改过',
+      /* 其余两类（io / load-failed）：读写 board.json 本身失败、载入时读不出来。 */
+      writeFailedTitle: '看板没有写入磁盘',
+      reloadFromDisk: '重新载入看板',
+      reloadFailed: '重新载入看板失败',
       /* 左栏归类组的第一项：不选任何归类 = 看全部列。
          以前「取消选中」只能再点一次已选中的那条，属隐藏交互，用户发现不了。 */
       categoryAll: '全部',
@@ -2827,6 +2834,10 @@ export const forkEn = {
       categoryKindEmpty: 'Nothing of this type here — switch back to check the other type',
       categoryNoKidsHint: 'No work items in this category yet. Open "Category details" to add some.',
       categoryAll: 'All',
+      writeConflictTitle: 'Board not saved: the file on disk was changed outside the app',
+      writeFailedTitle: 'Board not saved',
+      reloadFromDisk: 'Reload board',
+      reloadFailed: 'Could not reload the board',
       more: 'More',
       detachFromCategory: 'Move out of group',
       detachDone: 'Moved out of the group — it is a standalone request now',

@@ -44,6 +44,7 @@ import {
   projectCache,
   touchClaim,
   writableCard,
+  writeFailedText,
   type BoardClaimSource
 } from './board-store'
 import { transaction } from './board-tx'
@@ -314,7 +315,7 @@ export function setTestCommand(
       clearing ? '清除测试命令' : '设置测试命令'
     )
     if (!persist()) {
-      return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+      return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
     }
     return { ok: true, card: c }
   })
@@ -344,7 +345,7 @@ function recordTestCheck(cardId: string, check: BoardCardCheck): BoardWriteResul
   const c = g.card
   c.testCheck = check
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '测试结果已算出，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('测试结果已算出，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
