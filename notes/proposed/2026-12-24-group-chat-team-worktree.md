@@ -137,6 +137,36 @@
 6. **判不准宁问人别猜**（Claude Code 重名先问、OpenClaw 匹配不到就不送、Jules 先出计划待批、Devin 有派发前确认开关，4 个来源）：支持我们的「判不准问用户 + 合并卡拍板」。
 7. **没找到**把「多个 agent 放同一群、由群内管理者统一分发」当默认模型的产品（检索非穷尽）：最接近的是 Claude Code Agent Teams（1:1 邮箱非共享群、teammate 消息人看不到）、OpenClaw Team preset（人只和 coordinator 对话）、OpenClaw 多 bot 同群（显式 @ 路由）、Claude Tag（单 agent 入 Slack 频道）。我们要做的「自己会话拉成群」在这几家里都没现成形态，需自研部分分发判定的产品层。
 
+## 现实组织协作对照（2026-12-24 调研）
+
+一手资料摘要（正文已读，出处见括号）：
+- **团队拓扑**（teamtopologies.com / Fowler bliki）：四类团队 stream-aligned / enabling / complicated-subsystem / platform；三种交互模式 collaboration / X-as-a-Service / facilitation，且「关系会随目标变化」；原则含「消除团队依赖」。
+- **康威定律**（Fowler）：按层（前端/后端/数据库）分团队 → 分层架构，每个需求都要跨层协作；按工序（分析/设计/编码/测试）分 → 大量交接。
+- **Spotify 模型复盘**（Jeremiah Lee）：矩阵式双汇报导致「无人对交付负责」；教训「Autonomy requires alignment」「跨团队协作流程必须定义」。
+- **Amazon two-pizza team**（AWS 官方）：单一主线程所有权；团队太忙拆而不扩；领导给「护栏（guardrails）」不给「关卡（tollgates）」。**DACI / DRI**（Atlassian、GitLab）：一个决定只有一个 Approver，DRI 按任务级指派、按维度可不同人；Contributors 有发言权无投票权。
+- **Tech Lead 与 EM 分工**（GitLab Handbook）：Tech Lead 不是管理岗、绑定具体主题；职责含拆任务、跟踪进度、清阻塞。
+- **Scrum**（Scrum Guide 2020）：PO 是一个人不是一个委员会；Sprint Backlog 的「怎么做」由开发者自行决定；同一产品多团队必须共用同一套 Definition of Done。
+- **RFC / design doc**（Google，Malte Ubl）：达成共识 + 组织记忆；含 Context/Goals/Non-goals/Alternatives/APIs；可轻量评审或开会评审。
+- **Amazon 六页纸 + 静读**、**Disagree and Commit**、**70% 信息就决策 + 可逆决定走轻量流程、真分歧立刻升级**（Bezos 股东信）。
+- **Scrum of Scrums**（Scrum.org）：各团队派能干活的技术负责人同步依赖并就地重规划，明确反对变成向上汇报；**PI Planning**（SAFe）：识别依赖。
+- **看板**（Kanban University）：WIP 上限造就拉式系统（pull）；卡片分「选项」与「承诺点」；每列写清进入条件；「Stop starting, start finishing」。
+- **代码所有权 / 并行**（GitHub CODEOWNERS、merge queue、Fowler feature toggles）：路径所有权 + 合并串行化 + feature flag 藏中间态。
+- **Slack 频道规范**（Slack 官方）：频道按项目/团队组织；结论用「Also send to #channel」回主频道；@ 只用于具体请求；用 emoji 当状态协议（👀 在看 / ✅ 通过 / ✋ 认领）。
+- **Claude Tag**（Anthropic 公告）：一个频道一个共享的 @Claude，多人协作接续同一段对话；上下文按频道隔离；有审计与花费上限；可 DM。
+
+对我们的启示（可采信的标了来源强度）：
+1. 按**模块/价值流**分常设团队（stream-aligned），「方向（前端/后端/架构）」更像跨团队的职能社区（Chapter/Guild），而不是会话单元；按「测试部」这种工序切会带来大量 hand-off。（Fowler + teamtopologies）
+2. 群管理 = **single-threaded leader + Approver**：给意图、定边界、拿决定、清阻塞；不写实现细节、不绕过团队主负责人指挥其成员、不代团队做 DoD 判定。（AWS 官方 + DACI + GitLab DRI）
+3. **决策分档**：可逆且影响小（卡片怎么拆、谁认领）群管理/团队当场拍；不可逆（合并、接口变更、拆团、改 DoD）走决定卡给用户拍板。（Amazon 股东信 + DACI）
+4. **群里开会三段**：提案（问题/目标/非目标/备选/接口）→ 挑战（有发言权无投票权）→ 结论（Approver 拍板后回主频道留档）。（Google design doc + Amazon 六页纸 + Slack 结论回频道）
+5. **允许反对、决定后 commit、真分歧立刻升级给用户**（不能靠耗谁更有耐心）。（Amazon LP + 2016 信）
+6. **协调会 = Scrum of Scrums**：各团队发言模板是「我要做什么 / 我需要谁给什么 / 我会挡谁」，产出是**依赖**，不是进度汇报。（Scrum.org + SAFe）
+7. **派单用拉式（pull）**：群管理握优先级 + 每团队 WIP 上限；看板卡分「选项」与「已承诺（开始干）」；每列写清进入条件；「怎么做」由团队自己定。（Kanban 官方 + Scrum Guide）
+8. **多团队并行三件套**：路径所有权（CODEOWNERS 式）+ 先契约后编码（design doc 的 APIs 段）+ 合并串行化（merge queue）+ 共用一套 DoD；未完成中间态用 feature flag 藏。（≥3 来源）
+9. **群聊信息卫生照 Slack**：结论回主频道、@ 只用于具体请求、状态用短反应不刷屏；**上下文按会话作用域隔离**（不要把全部团队共享同一份记忆）。（Slack 官方 + Anthropic Claude Tag）
+
+对现有方案的修正建议（按上面 2/3/4/7 条）：群里开会不必新造「会议实体」，落成**群内的一轮讨论 + 结论消息（可顶置）+ 决策/看板卡**即可；分发判定里「不可逆事项」与「可逆事项」走不同确认档（可逆：群管理直接派，记一笔；不可逆：出决定卡给用户）；「用户拍板合并卡」正好对应 Approver=用户。
+
 ## 已检查
 
 已检查，`notes/proposed/` 与 `notes/implemented/` 无同主题旧 note；`notes/implemented/2026-11-18-worktree-parallel-spec.md`、`2026-11-23-worktree-root-custom.md` 讲的是 **git worktree 并行开发本身**（已落地、本方案复用其底层），与本文的「群聊/团队入口」不是同一件事；`notes/rejected/2026-12-10-member-worktree-dropped.md` 否的是「成员独立工作区」，本文已说明区别。
