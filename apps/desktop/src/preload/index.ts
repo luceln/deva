@@ -1756,6 +1756,10 @@ const api = {
     install: (): Promise<void> => ipcRenderer.invoke('update:install'),
     /** 切「接收预览版更新」（#155）：写 config.json 的 `update.acceptPreview`，返回是否写入成功。 */
     setAcceptPreview: (v: boolean): Promise<boolean> => ipcRenderer.invoke('update:set-accept-preview', v),
+    /** 更新镜像地址（#158）：读 config.json 的 `update.mirrorUrl`，空串 = 没配（只走 GitHub）。 */
+    getMirror: (): Promise<string> => ipcRenderer.invoke('update:get-mirror'),
+    /** 写更新镜像地址（#158）：空串清空；非法地址 / 写盘失败返回 false。 */
+    setMirror: (v: string): Promise<boolean> => ipcRenderer.invoke('update:set-mirror', v),
     onState: (cb: (state: UpdateState) => void): (() => void) => {
       const listener = (_e: unknown, state: UpdateState): void => cb(state)
       ipcRenderer.on('update:state', listener)

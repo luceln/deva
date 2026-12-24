@@ -947,7 +947,14 @@ const zhCN: MessageTree = {
       retry: '重试',
       openReleases: '前往下载页',
       acceptPreview: '接收预览版更新',
-      acceptPreviewHint: '默认关闭。开启后，检查更新会发现预览版（Windows 安装版走应用内增量更新）。'
+      acceptPreviewHint: '默认关闭。开启后，检查更新会发现预览版（Windows 安装版走应用内增量更新）。',
+      mirrorUrl: '更新镜像地址',
+      mirrorUrlHint: '留空 = 直连 GitHub；填了先走镜像，失败再回落 GitHub。',
+      mirrorUrlPlaceholder: 'https://你的镜像地址/update',
+      mirrorSave: '保存',
+      mirrorSaved: '已保存，检查更新时优先走镜像',
+      mirrorCleared: '已清空，检查更新改为直连 GitHub',
+      mirrorSaveFail: '无法保存更新镜像地址：请确认地址以 http:// 或 https:// 开头且格式正确，然后重试'
     }
   },
   models: {
@@ -2640,7 +2647,16 @@ const en: MessageTree = {
       openReleases: 'Open downloads page',
       acceptPreview: 'Receive preview updates',
       acceptPreviewHint:
-        'Off by default. When enabled, checking for updates also finds preview releases (in-app incremental updates apply to the Windows installer build).'
+        'Off by default. When enabled, checking for updates also finds preview releases (in-app incremental updates apply to the Windows installer build).',
+      mirrorUrl: 'Update mirror URL',
+      mirrorUrlHint:
+        'Leave empty to connect to GitHub directly. When set, update checks try the mirror first and fall back to GitHub if it fails.',
+      mirrorUrlPlaceholder: 'https://your-mirror.example.com/update',
+      mirrorSave: 'Save',
+      mirrorSaved: 'Saved. Update checks will try the mirror first.',
+      mirrorCleared: 'Cleared. Update checks now connect to GitHub directly.',
+      mirrorSaveFail:
+        'Couldn’t save the update mirror URL: make sure it starts with http:// or https:// and is a valid URL, then try again.'
     }
   },
   models: {

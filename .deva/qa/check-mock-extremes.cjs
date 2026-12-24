@@ -36,7 +36,9 @@
  *   node .deva/qa/check-mock-extremes.cjs --list    打印每个文本域当前最长样例长度（补数据用）
  *   node .deva/qa/check-mock-extremes.cjs --break=<name>
  *     反向注入：把某个新/旧样例在运行时截短，断言对应文本域随之变红，证明它确实依赖该样例。
- *     可选：truncate-title / truncate-sentence / truncate-acceptance / truncate-writefailure / truncate-longtext-card /
+ *     可选：truncate-title / truncate-sentence / truncate-acceptance / truncate-writefailure / truncate-mirrorurl /
+ *           truncate-releasenotes /
+ *           truncate-longtext-card /
  *           truncate-mobile-card / truncate-mobile-member / truncate-prov-extreme / truncate-update-version /
  *           truncate-mobile-project / truncate-mobile-session / truncate-mobile-request /
  *           truncate-model-host / exempt-violation / desktop-exempt-violation / nontext-violation
@@ -168,6 +170,24 @@ function writeFailureMessages() {
     out.push(m[2].replace(/\\n/g, '\n').replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, '\\'))
   }
   return out
+}
+
+/* ── 从 bridge.ts 静态抽更新镜像地址样例（#158，已剥注释） ─────────────────────
+ * 只认 `let updateMirror = '…'` 那一处初值：bridge.ts 全文还有别的 URL 字面量，整文件扫会混进来。 */
+function updateMirrorSample() {
+  const raw = fs.readFileSync(path.join(SRC, 'renderer/src/dev-mock/bridge.ts'), 'utf8')
+  const code = stripComments(raw)
+  const m = /\blet\s+updateMirror\s*=\s*(['"])((?:\\.|(?!\1)[^\\])*)\1/.exec(code)
+  return m ? [m[2].replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, '\\')] : []
+}
+
+/* ── 从 bridge.ts 静态抽镜像版本说明正文样例（#158 收尾，已剥注释） ─────────────────
+ * 只认 `const UPDATE_NOTES_MOCK = ` 那一处模板字符串（整段正文，含换行与那条超长行）。 */
+function updateNotesSample() {
+  const raw = fs.readFileSync(path.join(SRC, 'renderer/src/dev-mock/bridge.ts'), 'utf8')
+  const code = stripComments(raw)
+  const m = /\bconst\s+UPDATE_NOTES_MOCK\s*=\s*`([\s\S]*?)`/.exec(code)
+  return m ? [m[1]] : []
 }
 
 /* ── 从 bridge.ts 静态抽事项总览的 `sentence:`（已剥注释） ──────────────────── */
@@ -407,6 +427,10 @@ function domains(ns) {
     { id: 'items.sentence', label: '事项总览·一句话', source: 'bridge', keys: [], pick: () => itemsSentences() },
     /* ── 看板写盘失败提示条（#152，bridge.ts，静态抽 writeFailureSample 的 message） ── */
     { id: 'board.writeFailure.message', label: '看板·写盘失败原因文案', source: 'bridge', keys: [], pick: () => writeFailureMessages() },
+    /* ── 更新镜像地址（#158，bridge.ts，静态抽 updateMirror 的初值） ── */
+    { id: 'update.mirrorUrl', label: '设置·更新镜像地址', source: 'bridge', keys: [], pick: () => updateMirrorSample() },
+    /* ── 更新·版本说明正文（#158 收尾，bridge.ts，静态抽 UPDATE_NOTES_MOCK 模板字符串） ── */
+    { id: 'update.releaseNotes', label: '更新·版本说明正文', source: 'bridge', keys: [], pick: () => updateNotesSample() },
 
     /* ── 手机端（mobile-plus/mock/data.ts） ── */
     { id: 'mobile.card.title', label: '手机端·卡片标题', source: 'mobile', keys: ['title'], pick: () => flat(mcards, (c) => c.title) },
@@ -469,6 +493,8 @@ const BREAK_TARGETS = {
   'truncate-title': ['board.card.title'],
   'truncate-sentence': ['items.sentence'],
   'truncate-writefailure': ['board.writeFailure.message'],
+  'truncate-mirrorurl': ['update.mirrorUrl'],
+  'truncate-releasenotes': ['update.releaseNotes'],
   'truncate-acceptance': ['mobile.acceptance'],
   'truncate-longtext-card': ['board.decision.rejected', 'board.commit.message', 'board.verify.title', 'board.milestone.title', 'board.milestone.detail'],
   'truncate-mobile-card': ['mobile.card.title', 'mobile.card.desc', 'mobile.decision.conclusion', 'mobile.decision.reason', 'card.tags', 'decision.scope', 'mobile.feature.text', 'mobile.comment.body', 'mobile.milestone.title', 'mobile.milestone.detail', 'mobile.commit.message'],
@@ -848,7 +874,7 @@ async function main() {
   applyBreak(ns)
   const doms = domains(ns)
   /* 抽取阶段截短（items.sentence 走静态抽取、无法运行时改对象；acceptance 多源，统一在此截短）。 */
-  const TRUNC = { 'truncate-sentence': 'items.sentence', 'truncate-acceptance': 'mobile.acceptance', 'truncate-writefailure': 'board.writeFailure.message' }
+  const TRUNC = { 'truncate-sentence': 'items.sentence', 'truncate-acceptance': 'mobile.acceptance', 'truncate-writefailure': 'board.writeFailure.message', 'truncate-mirrorurl': 'update.mirrorUrl', 'truncate-releasenotes': 'update.releaseNotes' }
 
   /* 每个域取最长样例 */
   const rows = []

@@ -154,7 +154,17 @@ const au = {
   async downloadUpdate() {
     if (Array.isArray(C.euDownloads)) C.euDownloads.push(1)
     if (C.downloadGate) await C.downloadGate
-    if (C.downloadError) throw new Error(C.downloadError)
+    if (C.downloadError) {
+      const msg = C.downloadError
+      // failFirstDownload：只让第一次（镜像）失败，切回 GitHub 重试那一次成功
+      if (C.failFirstDownload) C.downloadError = null
+      throw new Error(msg)
+    }
+  },
+  // #158：按本次来源切 feed（镜像 generic / GitHub github）。记下来给判据断言，行为本身由 checkForUpdates 的桩数据决定。
+  setFeedURL(opts) {
+    if (!C.feedCalls) C.feedCalls = []
+    C.feedCalls.push(opts)
   },
   quitAndInstall(a, b) { C.quitCalls.push({ at: Date.now(), args: [a, b] }) }
 }
@@ -169,7 +179,12 @@ exports.autoUpdater = au
   if (C.httpGate) await C.httpGate
   if (C.httpError) throw new Error(C.httpError)
   if (typeof C.httpImpl === 'function') return C.httpImpl(u, init)
-  return { ok: true, status: 200, json: async () => ({ tag_name: C.latestTag, assets: C.assets }) }
+  return {
+    ok: true,
+    status: 200,
+    json: async () => ({ tag_name: C.latestTag, assets: C.assets }),
+    text: async () => (C.httpText ?? '')
+  }
 }
 `,
     chat: head + `exports.settleActiveTurns = async (ms) => { C.settleCalls.push(ms) }\n`,
@@ -216,25 +231,30 @@ async function buildBundle({ outDir, entryCode, stubs, BREAK, BREAKS }) {
       }
     }
   ]
-  if (BREAK) plugins.push(makeBreakPlugin(BREAK, BREAKS))
-  const b = await esbuild.build({
-    entryPoints: [entry],
-    bundle: true,
-    write: false,
-    platform: 'node',
-    format: 'cjs',
-    target: 'node20',
-    logLevel: 'error',
-    nodePaths: [path.join(REPO, 'node_modules'), path.join(REPO, 'apps', 'desktop', 'node_modules')],
-    plugins
-  })
+  let b
+  try {
+    if (BREAK) plugins.push(makeBreakPlugin(BREAK, BREAKS))
+    b = await esbuild.build({
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      platform: 'node',
+      format: 'cjs',
+      target: 'node20',
+      logLevel: 'error',
+      nodePaths: [path.join(REPO, 'node_modules'), path.join(REPO, 'apps', 'desktop', 'node_modules')],
+      plugins
+    })
+  } finally {
+    // 构建失败（比如 --break 锚点不在）也删掉入口，别在 dist 里留临时 .ts
+    try {
+      fs.unlinkSync(entry)
+    } catch {
+      /* ignore */
+    }
+  }
   const bundle = path.join(outDir, `bundle-${process.pid}-${Math.random().toString(36).slice(2, 8)}.cjs`)
   fs.writeFileSync(bundle, b.outputFiles[0].text)
-  try {
-    fs.unlinkSync(entry)
-  } catch {
-    /* ignore */
-  }
   return bundle
 }
 

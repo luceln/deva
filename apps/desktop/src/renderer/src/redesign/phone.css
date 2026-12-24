@@ -418,7 +418,7 @@
   color: var(--fg);
 }
 
-/* 服务器地址那一行：标签在左，保存按钮在输入框行尾（见 `.relay-urlbox__field`）。 */
+/* 服务器地址那一行：标签在左，保存按钮在输入框行尾（见 redesign.css 的 `.cf-urlbox__field`）。 */
 .relay-urlrow {
   align-items: flex-start;
 }
@@ -431,24 +431,8 @@
   background: var(--bg-panel);
 }
 
-/* 地址输入框与它下面的校验提示：左右内边距对齐 14px（同 `.cf-set__row`），
-   顶部不留缝——它紧接上面那行的标签。 */
-.relay-urlbox {
-  padding: 0 14px 12px;
-}
-/* 地址输入框与保存按钮同一行：输入框吃掉剩余宽度，按钮固定在右端不收缩。 */
-.relay-urlbox__field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.relay-urlbox__field .cf-input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.relay-urlbox__field .btn {
-  flex: none;
-}
+/* 地址输入框与它下面的校验提示：`.relay-urlbox` / `.relay-urlbox__field` 的样式与更新镜像地址行
+   共用 redesign.css 里那一份 `.cf-urlbox` / `.cf-urlbox__field`（含 320 宽的折行），这里不再另写。 */
 
 /* 步骤正文（命令块 + 判据）：与标题行同一左边界，右边界对齐行的内边距。 */
 .relay-step__body {

@@ -6,11 +6,36 @@
 /** 所有版本的下载页：检查失败时给用户兜底。与 updater.ts 的 RELEASES 同源（上游是 sqfcyily/deva）。 */
 export const RELEASES_URL = 'https://github.com/luceln/deva/releases'
 
+/**
+ * 更新镜像地址的规范化（#158）：只认 http(s) 开头的合法 URL，返回去掉首尾空白与末尾斜杠的字符串；
+ * 空串 = 未配置（返回 ''）；其它（非字符串、其它协议、不是 URL）一律按未配置处理（返回 null）。
+ * 不做别的清洗——用户填什么就存什么，只去掉拼接 `<base>/latest.yml` 时会多出来的末尾斜杠。
+ * 主进程（updater.ts 的 readMirrorUrl / setMirrorUrl）与渲染层预览态（dev-mock/bridge.ts）共用这一份；
+ * 只用到 URL，主进程 / preload / 渲染层 / 手机端四个运行环境都有。
+ */
+export function normalizeMirrorUrl(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  const s = v.trim().replace(/\/+$/, '')
+  if (!s) return ''
+  try {
+    const u = new URL(s)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    return s
+  } catch {
+    return null
+  }
+}
+
 export interface UpdateRelease {
   /** 不带 v 前缀，如 0.1.7 */
   version: string
   /** 该版本的 Release 页面（更新说明） */
   pageUrl: string
+  /**
+   * 版本说明正文（Markdown，可选）。#158：只有候选来自用户自填的更新镜像、且镜像上有 `notes/<版本>.md` 时才有；
+   * 来自 GitHub（或镜像没提供）时缺省，界面仍按 `pageUrl` 给链接。
+   */
+  notes?: string
 }
 
 /**

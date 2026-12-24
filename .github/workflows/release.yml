@@ -155,3 +155,33 @@ jobs:
         run: |
           echo "Release：${{ steps.release.outputs.url }}" >> "$GITHUB_STEP_SUMMARY"
           echo "如果是草稿（本地推 tag 触发的），检查版本说明后在 GitHub 上点「Publish release」发布。" >> "$GITHUB_STEP_SUMMARY"
+
+  # 把更新文件同步到自建更新镜像（用户自填的更新源，见 docs/更新镜像部署.md）。
+  # 与 release 分开：镜像没配或传失败只让这个 job 红，GitHub Release 已经发布成功，不受影响。
+  mirror:
+    needs: [build, release]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 生成版本说明
+        run: node .github/scripts/release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-x64
+          path: mirror
+
+      - name: 上传到更新镜像
+        env:
+          UPDATE_HOST: ${{ secrets.UPDATE_HOST }}
+          UPDATE_USER: ${{ secrets.UPDATE_USER }}
+          UPDATE_SSH_KEY: ${{ secrets.UPDATE_SSH_KEY }}
+          UPDATE_PORT: ${{ secrets.UPDATE_PORT }}
+          UPDATE_DIR: ${{ secrets.UPDATE_DIR }}
+        run: |
+          bash .github/scripts/update-mirror.sh "${GITHUB_REF_NAME#v}" release-notes.md \
+            mirror/latest.yml mirror/*-setup.exe mirror/*-setup.exe.blockmap

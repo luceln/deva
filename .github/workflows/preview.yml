@@ -116,3 +116,31 @@ jobs:
           while IFS= read -r tag; do
             [ -z "$tag" ] || gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
           done < old-preview-tags.txt
+
+  # 预览通道（plus.yml）也同步到自建更新镜像，见 docs/更新镜像部署.md；不碰 latest.yml。
+  mirror:
+    needs: [build, release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 生成版本说明
+        run: node .github/scripts/release-notes.mjs "v${{ needs.build.outputs.version }}" > release-notes.md
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-win-x64
+          path: mirror
+
+      - name: 上传到更新镜像
+        env:
+          UPDATE_HOST: ${{ secrets.UPDATE_HOST }}
+          UPDATE_USER: ${{ secrets.UPDATE_USER }}
+          UPDATE_SSH_KEY: ${{ secrets.UPDATE_SSH_KEY }}
+          UPDATE_PORT: ${{ secrets.UPDATE_PORT }}
+          UPDATE_DIR: ${{ secrets.UPDATE_DIR }}
+        run: |
+          bash .github/scripts/update-mirror.sh "${{ needs.build.outputs.version }}" release-notes.md \
+            mirror/plus.yml mirror/*-setup.exe mirror/*-setup.exe.blockmap

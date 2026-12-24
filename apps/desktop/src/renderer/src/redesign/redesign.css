@@ -4365,6 +4365,34 @@ button.cf-mask__pill:hover {
   color: var(--fg-subtle);
 }
 
+/* 设置卡片里的「地址输入 + 保存」一行：UpdateSection 的更新镜像地址与 PhoneRelaySection 的中转地址
+   共用这一份定义（原先只有 phone.css 里的 `.relay-urlbox*`，UpdateSection 把同样的属性内联重写了一遍）。
+   左右内边距对齐 14px（同 `.cf-set__row`），顶部不留缝——它紧接上面那行的标签。
+   `.relay-urlbox*` 是 PhoneRelaySection 沿用的旧类名：QA 判据 `check-phone-panel.cjs` 按它定位，故留作别名，
+   与新名共用同一组规则，不另写一份。 */
+.cf-urlbox,
+.relay-urlbox {
+  padding: 0 14px 12px;
+}
+/* 输入框吃掉剩余宽度（基准 140px、`min-width: 0` 可缩到 0）；放不下时保存按钮折到下一行
+   （`flex-wrap`），窄到 320 也不顶出横向滚动。 */
+.cf-urlbox__field,
+.relay-urlbox__field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.cf-urlbox__field .cf-input,
+.relay-urlbox__field .cf-input {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.cf-urlbox__field .btn,
+.relay-urlbox__field .btn {
+  flex: none;
+}
+
 /* 分段选择器 */
 .cf-seg {
   margin-left: auto;
@@ -5569,6 +5597,10 @@ button.cf-mask__pill:hover {
 }
 .cf-schedprev.is-invalid {
   color: var(--danger);
+}
+/* 行首图标不参与收缩：提示文案很长（窄窗口、英文长句）时，`flex-shrink` 默认会把 13px 的图标挤成几像素宽。 */
+.cf-schedprev > svg {
+  flex: none;
 }
 /* ---- 头像收成一枚可点缩略图（信息表单里）；点击切到头像编辑面板 ---- */
 .cf-avapick {

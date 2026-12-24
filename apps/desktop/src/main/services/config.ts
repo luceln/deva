@@ -49,13 +49,19 @@ export interface DisplayConfig {
 }
 
 /**
- * `config.json` 顶层 `update` 段（#155）：检查更新的预览通道开关。
- * 只作文档与字段对照的单一声明——读取端是 `updater.ts` 的 `readAcceptPreview`，严格 `=== true` 才算开，
- * 缺省 / 非布尔都按关闭；唯一写入口是 `updater.ts` 的 `setAcceptPreview`。
+ * `config.json` 顶层 `update` 段（#155 / #158）：检查更新的预览通道开关与更新镜像地址。
+ * 只作文档与字段对照的单一声明——读取端是 `updater.ts` 的 `readAcceptPreview`（严格 `=== true` 才算开，
+ * 缺省 / 非布尔都按关闭）与 `readMirrorUrl`（只认 http(s) 合法 URL，其余按未配置）；写入口分别是
+ * `updater.ts` 的 `setAcceptPreview` / `setMirrorUrl`。
  */
 export interface UpdateConfig {
   /** 接收预览版更新：开时检查更新把非 draft 的预览 Release 也算进候选（缺省关）。 */
   acceptPreview?: boolean
+  /**
+   * 更新镜像地址（#158，如 `https://120.46.60.188/update`）：用户自己填，没有默认值；空串 / 缺省 = 不启用，
+   * 完全只走 GitHub。填了之后检查与下载优先走镜像，失败回落 GitHub。
+   */
+  mirrorUrl?: string
 }
 
 /**

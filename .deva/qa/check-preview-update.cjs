@@ -101,8 +101,8 @@ const BREAKS = {
     file: /services[\\/]updater\.ts$/,
     edits: [
       [
-        "  const r = setConfigDetailed({ update: { acceptPreview: v } })\n  if (!r.ok) {\n    console.warn(`[updater] 写「接收预览版更新」失败：${r.code ?? 'unknown'}`)\n    return false\n  }\n  syncAcceptPreview(v)\n",
-        '  const r = setConfigDetailed({ update: { acceptPreview: v } })\n  void r\n  syncAcceptPreview(v)\n'
+        "  const r = setConfigDetailed({ update: { ...updateSection(), acceptPreview: v } })\n  if (!r.ok) {\n    console.warn(`[updater] 写「接收预览版更新」失败：${r.code ?? 'unknown'}`)\n    return false\n  }\n  syncAcceptPreview(v)\n",
+        '  const r = setConfigDetailed({ update: { ...updateSection(), acceptPreview: v } })\n  void r\n  syncAcceptPreview(v)\n'
       ]
     ]
   },
@@ -156,7 +156,7 @@ const BREAKS = {
     file: /services[\\/]updater\.ts$/,
     edits: [
       [
-        '    if (compareVersions(r.updateInfo.version, release.version) !== 0) {\n      found = null\n      throw new Error(`更新源已变化（实际可用 ${r.updateInfo.version}），请重新检查更新`)\n    }\n',
+        '  if (compareVersions(r.updateInfo.version, release.version) !== 0) {\n    found = null\n    throw new Error(`更新源已变化（实际可用 ${r.updateInfo.version}），请重新检查更新`)\n  }\n',
         ''
       ]
     ]

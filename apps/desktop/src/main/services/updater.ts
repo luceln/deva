@@ -4,10 +4,14 @@
  * 检查：默认查 GitHub 上最新的正式版（预发布版不算），和本机版本比较；设置里打开「接收预览版更新」
  * （#155）后改查 plus 通道里**按发布时间最新**的一条 Release（预览版与正式版同属该通道，见 latestCandidate）。
  * 来源见 latestRelease / latestCandidate：先问 API，不行再读网页 / releases.atom。
+ * 用户填了更新镜像（#158，config.json 的 `update.mirrorUrl`，没有默认值）时**先读镜像**的 `<通道>.yml`：
+ * 镜像读到合法版本号且不高于本机 → 直接收口为已是最新（不打 GitHub）；非 2xx、超时、yml 解析失败、
+ * 版本号不合法才回落上面的 GitHub 检查；没填就完全不碰镜像。
  * 有新版时按安装方式分两种（见 shared/update.ts 的 UpdateMode）：
  *  - Windows 上用 exe 装的：electron-updater 读 Release 里的 latest.yml（开着「接收预览版更新」时读
  *    plus.yml——通道由 getUpdater() 按开关显式把 updater.channel 设成 'plus' / 'latest'），应用内下载
  *    （校验 sha512），点「重启并安装」后静默覆盖安装并自动重开；下好了没点，下次退出时也会装上；
+ *    候选来自镜像时 feed 设成 generic（镜像目录），下载抛错再切回 GitHub feed 重试一次；
  *  - Windows 便携版（zip 解压运行的）：在浏览器里打开新版 zip 的直链，用户解压替换；
  *  - 其他情形（mac 包没正式签名做不了自动安装、开发模式）：在浏览器里打开对应安装包的直链。
  *
@@ -16,7 +20,10 @@
  */
 import { app, ipcMain, net, shell, type BrowserWindow } from 'electron'
 import { autoUpdater, type AppUpdater } from 'electron-updater'
-import type { UpdateMode, UpdateRelease, UpdateState, UpdateStateInput } from '../../shared/update'
+// 读镜像的 channel yml 用 electron-updater 自己那个解析器（同一个 js-yaml，字段形状与它下载时读的一致）。
+// 不引 js-yaml 是因为它不是本包的依赖（只随 electron-updater 装进来），深引已锁版本的 out 路径更稳。
+import { parseUpdateInfo } from 'electron-updater/out/providers/Provider'
+import { normalizeMirrorUrl, type UpdateMode, type UpdateRelease, type UpdateState, type UpdateStateInput } from '../../shared/update'
 import { httpFetch } from '../http'
 import { getConfig, isConfigHeld, setConfigDetailed } from './config'
 import { settleActiveTurns } from './chat'
@@ -41,6 +48,15 @@ const RELEASES_ATOM = `${RELEASES}.atom`
  */
 const ATOM_TAG_HREF = new RegExp(`href="${RELEASES.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/tag/([^"?#\\s]+)"`, 'g')
 const TIMEOUT_MS = 15_000
+/**
+ * 更新镜像（#158）：**没有默认地址**，由用户在 config.json 的 `update.mirrorUrl` 自己填，比如
+ * `https://120.46.60.188/update`（对应 ECS 上 nginx 的 /var/www/deva-update 静态目录，CI 把 latest.yml /
+ * plus.yml / 安装包 / blockmap / notes/<版本>.md 同步上去）。填了就优先读镜像、失败回落 GitHub；没填完全不碰镜像。
+ * 下面两个常量是两条路共用的：GitHub feed 的仓库坐标（与 electron-builder.yml 的 publish 一致），
+ * 以及预览 / 正式通道各自读哪个 yml（镜像与 eu 的 GenericProvider 都按这个文件名取）。
+ */
+const GITHUB_FEED = { provider: 'github', owner: 'luceln', repo: 'deva' } as const
+const CHANNEL_FILE = { latest: 'latest.yml', plus: 'plus.yml' } as const
 
 interface GithubRelease {
   tag_name: string
@@ -62,12 +78,15 @@ interface LatestRelease {
   hasFile: (name: string) => Promise<boolean>
 }
 
+/** 这次候选是从哪儿查到的（#158）：决定 getUpdater() 用哪个 feed，镜像下载失败时也据此切回 GitHub。 */
+type FeedSource = { kind: 'mirror'; url: string } | { kind: 'github' }
+
 let getWindow: () => BrowserWindow | null = () => null
 let state: UpdateState = { phase: 'idle', acceptPreview: false }
 /** 状态监听器（手机端 plus_update 推送用，见 onUpdateState）；与 IPC 推送同时通知。 */
 const listeners = new Set<(s: UpdateState) => void>()
 /** 最近一次查到的新版；下载失败后「重试」直接用它，不用重新检查。 */
-let found: { release: UpdateRelease; mode: UpdateMode; installerUrl: string | null } | null = null
+let found: { release: UpdateRelease; mode: UpdateMode; installerUrl: string | null; feed: FeedSource } | null = null
 /** 首次下载时才配置（也就只有 Windows exe 安装的会用到）。 */
 let updater: AppUpdater | null = null
 /**
@@ -85,6 +104,43 @@ function readAcceptPreview(): boolean {
   const v =
     u && typeof u === 'object' && !Array.isArray(u) ? (u as { acceptPreview?: unknown }).acceptPreview : undefined
   return v === true
+}
+
+/** config.json 顶层 `update` 段现在的原始内容（写回时先摊开它，别把同段的其它键冲掉）。 */
+function updateSection(): Record<string, unknown> {
+  const u = getConfig().update
+  return u && typeof u === 'object' && !Array.isArray(u) ? { ...(u as Record<string, unknown>) } : {}
+}
+
+/** 当前生效的更新镜像地址；空串 = 没配（只走 GitHub）。 */
+function readMirrorUrl(): string {
+  return normalizeMirrorUrl(updateSection().mirrorUrl) ?? ''
+}
+
+/** 设置页读的当前更新镜像地址（空串 = 没配）。 */
+export function getMirrorUrl(): string {
+  return readMirrorUrl()
+}
+
+/**
+ * 设置更新镜像地址（#158）：写 config.json 的 `update.mirrorUrl`（`setConfigDetailed`，同段其它键保留）。
+ * 值非法（不是 http(s) URL，且不是用来清空的空串）返回 false 且不写盘；配置导入中 / 写盘失败返回 false；
+ * 与当前值相同短路返回 true（不写盘）。
+ */
+export function setMirrorUrl(v: string): boolean {
+  const next = normalizeMirrorUrl(v)
+  if (next === null) return false
+  if (readMirrorUrl() === next) return true
+  if (isConfigHeld()) return false
+  const update = updateSection()
+  if (next) update.mirrorUrl = next
+  else delete update.mirrorUrl
+  const r = setConfigDetailed({ update })
+  if (!r.ok) {
+    console.warn(`[updater] 写更新镜像地址失败：${r.code ?? 'unknown'}`)
+    return false
+  }
+  return true
 }
 
 function setState(next: UpdateStateInput): void {
@@ -138,7 +194,8 @@ export function setAcceptPreview(v: boolean): boolean {
     return true
   }
   if (isConfigHeld()) return false
-  const r = setConfigDetailed({ update: { acceptPreview: v } })
+  // 摊开同段的其它键（如 #158 的 mirrorUrl）：setConfigDetailed 顶层是替换语义，只写 acceptPreview 会把它们冲掉
+  const r = setConfigDetailed({ update: { ...updateSection(), acceptPreview: v } })
   if (!r.ok) {
     console.warn(`[updater] 写「接收预览版更新」失败：${r.code ?? 'unknown'}`)
     return false
@@ -396,6 +453,71 @@ function metadataReady(acceptPreview: boolean, hasFile: (name: string) => Promis
 }
 
 /**
+ * 镜像上的 channel yml（electron-builder 产物）里本文件用得到的字段。只拿 version 判有没有新版，
+ * 其余字段留着对照（files[].url/sha512/size 与 path/sha512 是 eu 下载时读的同一份，这里不重复校验）。
+ */
+interface ChannelYml {
+  version?: unknown
+  releaseDate?: unknown
+  path?: unknown
+  sha512?: unknown
+  files?: { url?: unknown; sha512?: unknown; size?: unknown }[]
+}
+
+/**
+ * 从用户填的更新镜像读候选版本（#158）：预览通道读 `plus.yml`，正式通道读 `latest.yml`。
+ * 返回三态，调用方必须分开处理：
+ *  - `found`：镜像上有比本机更新的版本（带 notes 与 feed）；
+ *  - `latest`：镜像的 yml 读到了、版本号合法，但不高于本机——**镜像这一步是成功的**，调用方直接收口为
+ *    「已是最新」，不许再回落 GitHub（对连不上 github.com 的用户，这是填了镜像后最常见的场景；
+ *    回落会等 GitHub 两次超时再报「检查更新失败」）；
+ *  - `failed`：非 2xx、超时、yml 解析失败、版本号不合法——镜像这一步没成，调用方回落 GitHub 检查。
+ * notes 取 `<镜像>/notes/<版本>.md`（CI 上传的 Markdown），拿不到就空串。
+ */
+async function mirrorCandidate(mirrorUrl: string, acceptPreview: boolean): Promise<MirrorProbe> {
+  const file = acceptPreview ? CHANNEL_FILE.plus : CHANNEL_FILE.latest
+  const url = `${mirrorUrl}/${file}`
+  try {
+    const res = await httpFetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const info = parseUpdateInfo(await res.text(), file, new URL(url)) as ChannelYml
+    const version = typeof info?.version === 'string' ? info.version.trim() : ''
+    if (!/^\d+\.\d+\.\d+/.test(version)) throw new Error('version missing')
+    if (compareVersions(version, app.getVersion()) <= 0) return { kind: 'latest' }
+    return { kind: 'found', version, notes: await mirrorNotes(mirrorUrl, version), feed: { kind: 'mirror', url: mirrorUrl } }
+  } catch (e) {
+    console.warn('[updater] 更新镜像不可用，回落 GitHub：', errorText(e))
+    return { kind: 'failed' }
+  }
+}
+
+/** `<镜像>/notes/<版本>.md`（CI 按 `.github/scripts/update-mirror.sh` 上传的 Markdown）里这一版的说明；非 2xx / 异常返回空串。 */
+async function mirrorNotes(mirrorUrl: string, version: string): Promise<string> {
+  try {
+    const res = await httpFetch(`${mirrorUrl}/notes/${encodeURIComponent(version)}.md`, {
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    })
+    if (!res.ok) return ''
+    return (await res.text()).trimEnd()
+  } catch {
+    return ''
+  }
+}
+
+/** 镜像通道的候选：版本号、版本说明与来源（feed）。 */
+interface MirrorCandidate {
+  version: string
+  notes: string
+  feed: FeedSource
+}
+
+/** `mirrorCandidate()` 的三态：有新版 / 镜像说本机已是最新 / 镜像这一步失败（可回落 GitHub）。 */
+type MirrorProbe =
+  | ({ kind: 'found' } & MirrorCandidate)
+  | { kind: 'latest' }
+  | { kind: 'failed' }
+
+/**
  * 检查更新。返回 true = 已受理（结果经 state / 监听器推送）；false = 被 phase 守卫挡下（正在检查 / 下载 / 已下好）。
  */
 export async function checkUpdate(): Promise<boolean> {
@@ -403,36 +525,66 @@ export async function checkUpdate(): Promise<boolean> {
   if (state.phase === 'checking' || state.phase === 'downloading' || state.phase === 'downloaded') return false
   const seq = ++checkSeq
   const acceptPreview = readAcceptPreview()
+  const mirrorUrl = readMirrorUrl()
   setState({ phase: 'checking' })
   try {
-    // 开关关：只查正式版（releases/latest，原路径不变）；开：plus 通道里按发布时间最新的一条（含预览版）
-    const { tag, hasFile } = await (acceptPreview ? latestCandidate() : latestRelease())
-    if (seq !== checkSeq) return true
-    const version = tag.replace(/^v/, '')
-    if (compareVersions(version, app.getVersion()) <= 0) {
-      found = null
-      setState({ phase: 'latest' })
-      return true
-    }
     const mode: UpdateMode = installModeOf()
-    // 发版时常是先在网页上发布 Release、CI 几分钟后才把安装包传上来：本机要用的文件传完之前不算有新版，
-    // 免得用户点了下载却下不到（Windows 自动更新还要 latest.yml；预览通道还要 plus.yml）
-    const name = installerName(version)
-    const ready =
-      name === null ||
-      (await Promise.all([hasFile(name), mode === 'auto' ? metadataReady(acceptPreview, hasFile) : true])).every(
-        Boolean
-      )
-    if (seq !== checkSeq) return true
-    if (!ready) {
-      found = null
-      setState({ phase: 'latest' })
-      return true
+    let picked: { release: UpdateRelease; installerUrl: string | null; feed: FeedSource } | null = null
+    // 用户填了更新镜像（#158）就先读镜像；没填完全不碰它，行为与之前一字不差
+    let fromMirror: MirrorCandidate | null = null
+    if (mirrorUrl) {
+      const probe = await mirrorCandidate(mirrorUrl, acceptPreview)
+      if (seq !== checkSeq) return true
+      // 镜像读通了、本机已是最新（或更新）→ 直接收口，不打 GitHub（见 mirrorCandidate 注释）
+      if (probe.kind === 'latest') {
+        found = null
+        setState({ phase: 'latest' })
+        return true
+      }
+      if (probe.kind === 'found') fromMirror = probe
     }
-    const release = { version, pageUrl: `${RELEASES}/tag/${tag}` }
-    const installerUrl = name ? `${RELEASES}/download/${tag}/${encodeURIComponent(name)}` : null
-    found = { release, mode, installerUrl }
-    setState({ phase: 'available', release, mode, file: name })
+    if (fromMirror) {
+      const name = installerName(fromMirror.version)
+      const tag = `v${fromMirror.version}`
+      picked = {
+        release: { version: fromMirror.version, pageUrl: `${RELEASES}/tag/${tag}`, notes: fromMirror.notes },
+        // 镜像只托管 Windows 安装包（CI 的 mirror job 只传 setup.exe），便携版 / mac / linux 的直链仍走 GitHub
+        installerUrl: name ? `${RELEASES}/download/${tag}/${encodeURIComponent(name)}` : null,
+        feed: fromMirror.feed
+      }
+    } else {
+      // 开关关：只查正式版（releases/latest，原路径不变）；开：plus 通道里按发布时间最新的一条（含预览版）
+      const { tag, hasFile } = await (acceptPreview ? latestCandidate() : latestRelease())
+      if (seq !== checkSeq) return true
+      const version = tag.replace(/^v/, '')
+      if (compareVersions(version, app.getVersion()) <= 0) {
+        found = null
+        setState({ phase: 'latest' })
+        return true
+      }
+      // 发版时常是先在网页上发布 Release、CI 几分钟后才把安装包传上来：本机要用的文件传完之前不算有新版，
+      // 免得用户点了下载却下不到（Windows 自动更新还要 latest.yml；预览通道还要 plus.yml）
+      const name = installerName(version)
+      const ready =
+        name === null ||
+        (await Promise.all([hasFile(name), mode === 'auto' ? metadataReady(acceptPreview, hasFile) : true])).every(
+          Boolean
+        )
+      if (seq !== checkSeq) return true
+      if (!ready) {
+        found = null
+        setState({ phase: 'latest' })
+        return true
+      }
+      picked = {
+        release: { version, pageUrl: `${RELEASES}/tag/${tag}` },
+        installerUrl: name ? `${RELEASES}/download/${tag}/${encodeURIComponent(name)}` : null,
+        feed: { kind: 'github' }
+      }
+    }
+    const { release, installerUrl, feed } = picked
+    found = { release, mode, installerUrl, feed }
+    setState({ phase: 'available', release, mode, file: installerName(release.version) })
   } catch (e) {
     if (seq !== checkSeq) return true
     setState({ phase: 'error', stage: 'check', message: errorText(e) })
@@ -440,7 +592,7 @@ export async function checkUpdate(): Promise<boolean> {
   return true
 }
 
-function getUpdater(): AppUpdater {
+function getUpdater(feed: FeedSource): AppUpdater {
   const allowPrerelease = readAcceptPreview()
   if (!updater) {
     updater = autoUpdater
@@ -467,7 +619,31 @@ function getUpdater(): AppUpdater {
   updater.allowPrerelease = allowPrerelease
   updater.channel = allowPrerelease ? 'plus' : 'latest'
   updater.allowDowngrade = false
+  /*
+   * feed 也每次按本次来源显式设（#158）：走镜像时 generic（镜像目录），走 GitHub 时显式设回 github——
+   * setFeedURL 只替换 provider 与 clientPromise（AppUpdater.js:195-207），不设回的话上一次留在 generic 会一直用下去。
+   * 探针实测：setFeedURL 不会清 updateInfoAndProvider（上次 check 留下的），但 checkForUpdates 每次都重新走
+   * getUpdateInfoAndProvider → clientPromise → 新 provider，所以切 feed 后再 check 读的就是新 feed 的 yml。
+   */
+  updater.setFeedURL(feed.kind === 'mirror' ? { provider: 'generic', url: feed.url } : GITHUB_FEED)
   return updater
+}
+
+/**
+ * 让 eu 按 release 读一遍 feed 的元数据并核对版本（#158 抽出来给镜像 / GitHub 两条路共用）。
+ * electron-updater 得先自己查一遍（读 Release 里的更新元数据：正式通道 latest.yml，预览通道 plus.yml）才能下载。
+ */
+async function prepareDownload(u: AppUpdater, release: UpdateRelease): Promise<void> {
+  const r = await u.checkForUpdates()
+  if (!r || compareVersions(r.updateInfo.version, app.getVersion()) <= 0)
+    throw new Error('update metadata not found in this release')
+  // 检查到点下载之间（或下载失败后过一阵点「重试」）又发了新 Release 时，eu 会按最新 feed 选到更新的版本装上，
+  // 而 state 记的仍是检查时报的 release——界面显示的与实际安装的对不上。这时不下载：清掉旧候选（「重试」不再
+  // 拿它），让用户重新检查更新
+  if (compareVersions(r.updateInfo.version, release.version) !== 0) {
+    found = null
+    throw new Error(`更新源已变化（实际可用 ${r.updateInfo.version}），请重新检查更新`)
+  }
 }
 
 /**
@@ -476,26 +652,25 @@ function getUpdater(): AppUpdater {
  */
 export async function downloadUpdate(): Promise<boolean> {
   if (!found || state.phase === 'downloading' || state.phase === 'downloaded') return false
-  const { release, mode, installerUrl } = found
+  const { release, mode, installerUrl, feed } = found
   if (mode !== 'auto') {
     await shell.openExternal(installerUrl ?? release.pageUrl)
     return true
   }
   setState({ phase: 'downloading', release, percent: 0 })
   try {
-    const u = getUpdater()
-    // electron-updater 得先自己查一遍（读 Release 里的更新元数据：正式通道 latest.yml，预览通道 plus.yml）才能下载
-    const r = await u.checkForUpdates()
-    if (!r || compareVersions(r.updateInfo.version, app.getVersion()) <= 0)
-      throw new Error('update metadata not found in this release')
-    // 检查到点下载之间（或下载失败后过一阵点「重试」）又发了新 Release 时，eu 会按最新 feed 选到更新的版本装上，
-    // 而 state 记的仍是检查时报的 release——界面显示的与实际安装的对不上。这时不下载：清掉旧候选（「重试」不再
-    // 拿它），让用户重新检查更新
-    if (compareVersions(r.updateInfo.version, release.version) !== 0) {
-      found = null
-      throw new Error(`更新源已变化（实际可用 ${r.updateInfo.version}），请重新检查更新`)
+    try {
+      const u = getUpdater(feed)
+      await prepareDownload(u, release)
+      await u.downloadUpdate()
+    } catch (e) {
+      // 镜像下载失败（装包不在 / 校验不过 / 网络断）：切回 GitHub feed 再试一次；版本已变（found 被清）时不重试
+      if (feed.kind !== 'mirror' || found === null) throw e
+      console.warn('[updater] 镜像下载失败，切回 GitHub 重试：', errorText(e))
+      const u = getUpdater({ kind: 'github' })
+      await prepareDownload(u, release)
+      await u.downloadUpdate()
     }
-    await u.downloadUpdate()
     setState({ phase: 'downloaded', release })
   } catch (e) {
     setState({ phase: 'error', stage: 'download', message: errorText(e), release })
@@ -529,4 +704,7 @@ export function registerUpdaterIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('update:set-accept-preview', (_e, v: unknown): boolean =>
     typeof v === 'boolean' ? setAcceptPreview(v) : false
   )
+  // 更新镜像地址（#158）：不进 UpdateState（避免动手机端协议），单独一对通道读写 config.json 的 update.mirrorUrl
+  ipcMain.handle('update:get-mirror', (): string => getMirrorUrl())
+  ipcMain.handle('update:set-mirror', (_e, v: unknown): boolean => (typeof v === 'string' ? setMirrorUrl(v) : false))
 }

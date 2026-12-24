@@ -75,7 +75,7 @@ import {
   openChildren
 } from '../../../shared/board-gates'
 import type { BoardAdvanceGate } from '../../../shared/board-protocol'
-import { RELEASES_URL, type UpdateState } from '../../../shared/update'
+import { normalizeMirrorUrl, RELEASES_URL, type UpdateState } from '../../../shared/update'
 /* 事项总览的假数据按「一句话事项」协议给出（`shared/items-overview.ts`，主进程 `items:overview`
    的返回形状）：mock 是协议的镜子，不从渲染层 import 类型。 */
 import type {
@@ -929,6 +929,37 @@ function createMockApi(): Record<string, unknown> {
     }
     return true
   }
+  /*
+   * 更新镜像地址（#158，预览态）：真机是 config.json 的 `update.mirrorUrl`，走 `update:get-mirror` /
+   * `update:set-mirror`。这里照主进程 `normalizeMirrorUrl` / `setMirrorUrl` 的语义：
+   *  - 去首尾空白与末尾斜杠；空串 = 未配置（清除，直连 GitHub）；
+   *  - 不是 http(s) 开头、或不是合法 URL → 返回 false 且不改当前值；
+   *  - 与当前值相同短路返回 true（不写盘）。
+   * 初值给一条**超长 URL**（无空格长串 ≥ 40 字符），供 `.deva/qa/check-mock-extremes.cjs` 的
+   * `update.mirrorUrl` 文本域量折行。不做持久化：刷新预览回到这条初值。
+   */
+  let updateMirror = 'https://mirror.example.com/deva/update/very-long-path-for-extreme-check'
+  /* 地址规范化与主进程共用 `shared/update.ts` 的 `normalizeMirrorUrl`（同一份纯逻辑，mock 直接 import，不再复刻）。 */
+  const setMirrorMock = (v: unknown): boolean => {
+    const next = normalizeMirrorUrl(v)
+    if (next === null) return false
+    if (next === updateMirror) return true
+    updateMirror = next
+    return true
+  }
+  /*
+   * 镜像自带的版本说明正文（#158 收尾）：真机是 `<镜像>/notes/<版本>.md` 的 Markdown 原文，只在候选来自
+   * 更新镜像时才有（来自 GitHub 时 release 没有 notes，界面只给 pageUrl 链接）。这里给一段带标题、列表与
+   * 一条**超长行**（无空格长串 ≥ 40 字符，供 check-mock-extremes 的 `update.releaseNotes` 文本域量折行）的样例；
+   * 只有填了更新镜像（`updateMirror` 非空）时才挂到 release 上——清空镜像保存后再检查，就是「没有 notes」那一态。
+   */
+  const UPDATE_NOTES_MOCK = `## 更新内容
+
+- 设置 › 关于新增「更新镜像地址」：留空直连 GitHub，填了先走镜像、失败再回落 GitHub
+- 镜像源下载更新时直接显示版本说明正文，不再只能点 GitHub 的更新说明链接
+
+完整变更日志：https://github.com/luceln/deva/releases/tag/v0.1.19-preview.1/very-long-changelog-path-without-any-space-1234567890
+`
   const checkUpdateMock = (): Promise<void> => {
     if (
       updateState.phase === 'checking' ||
@@ -937,6 +968,8 @@ function createMockApi(): Record<string, unknown> {
     )
       return Promise.resolve()
     const acceptPreview = updateState.acceptPreview
+    /* 发起检查时就记下有没有镜像：中途改镜像地址不影响这一轮结果（同主进程的 checkSeq 口径）。 */
+    const hasMirror = updateMirror !== ''
     pushUpdateState({ phase: 'checking', acceptPreview })
     window.setTimeout(() => {
       /* 发起检查后开关变了 / 中途换了 phase：这份结果按主进程的 checkSeq 口径作废，不覆盖 state。 */
@@ -948,7 +981,12 @@ function createMockApi(): Record<string, unknown> {
       pushUpdateState({
         phase: 'available',
         acceptPreview,
-        release: { version: '0.1.19-preview.1', pageUrl: `${RELEASES_URL}/tag/v0.1.19-preview.1` },
+        release: {
+          version: '0.1.19-preview.1',
+          pageUrl: `${RELEASES_URL}/tag/v0.1.19-preview.1`,
+          /* 同主进程：只有候选来自更新镜像时才带 notes；没填镜像（GitHub 候选）就不带这个字段。 */
+          ...(hasMirror ? { notes: UPDATE_NOTES_MOCK } : {})
+        },
         /* 预览版走手动下载：界面给出更新说明链接与安装说明，不演 Windows 增量更新那一路。 */
         mode: 'manual',
         file: null
@@ -2259,6 +2297,9 @@ function createMockApi(): Record<string, unknown> {
       install: () => Promise.resolve(),
       /* 同主进程 `update:set-accept-preview`：非布尔不收（返回 false）；写成功返回 true 并推新 state。 */
       setAcceptPreview: (v: boolean) => Promise.resolve(typeof v === 'boolean' ? applyAcceptPreview(v) : false),
+      /* 更新镜像地址（#158）：读当前值（空串 = 未配置）；写返回是否保存（非法值 false 且不改值）。 */
+      getMirror: () => Promise.resolve(updateMirror),
+      setMirror: (v: string) => Promise.resolve(setMirrorMock(v)),
       onState: (cb: (state: UpdateState) => void) => {
         updateSubs.add(cb)
         return () => {
