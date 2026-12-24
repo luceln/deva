@@ -35,16 +35,17 @@ const OPENABLE = new Set([
 const THUMB_SIZE = 128
 
 /** 一次交付查询的结果：`entries` 是原始项，下标与 `WebDelivered.index` / 桌面 IPC 的 `index` 一一对应。 */
-type DeliveredLookup = { entries: unknown[] } | 'invalid' | 'not-found'
+export type DeliveredLookup = { entries: unknown[] } | 'invalid' | 'not-found'
 
 /**
  * 该对话里那次 present_files 调用交付的**原始项**（不过滤、不挪下标）——所有「按 sid + 调用 id + 序号找交付物」
- * 的入口都从这一份派生（桌面 inspect / open / thumbnail / reveal 与手机的文件下载 / reveal 同一口径）：
+ * 的入口都从这一份派生（桌面 inspect / open / thumbnail / reveal、手机的文件下载 / reveal，以及手机消息投影的
+ * `path` / `size`）：
  *  - 会话边车 `delivered`（已解析、去重）优先；
  *  - 边车缺失时回落历史里该调用的入参 `paths`（早期版本把解析后的路径直接写进了参数，没有边车）；
  *  - 没有该会话 / 没有这个调用 / 该调用不是 present_files → `not-found`；是 present_files 但入参没有 `paths` 数组 → `invalid`。
  */
-function deliveredEntries(sessionId: unknown, toolUseId: unknown): DeliveredLookup {
+export function deliveredEntries(sessionId: unknown, toolUseId: unknown): DeliveredLookup {
   if (typeof sessionId !== 'string' || !sessionId || typeof toolUseId !== 'string' || !toolUseId) return 'invalid'
   const s = getSession(sessionId)
   if (!s) return 'not-found'
@@ -63,7 +64,7 @@ function deliveredEntries(sessionId: unknown, toolUseId: unknown): DeliveredLook
 }
 
 /** 某一项是不是可用路径：非空字符串且是绝对路径（早期会话入参里可能有相对路径 / 非字符串项）。 */
-function usablePath(x: unknown): x is string {
+export function usablePath(x: unknown): x is string {
   return typeof x === 'string' && x !== '' && isAbsolute(x)
 }
 

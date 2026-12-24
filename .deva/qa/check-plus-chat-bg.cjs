@@ -15,7 +15,9 @@
  *     notice 的 `code` 引用 `shared/chat-protocol.ts` 的 `NoticeCode` / `NOTICE_CODES` 单一来源（`WebNoticeCode` 不再另写字面量，
  *     判据也从同一份取表）。views 投影逐种验证：三块都带非空 `text`；notice 的 8 个 code 都有文案；compaction 的 first / steps 分支对。
  *  4. **WebDelivered.path / size**：只对已交付、且磁盘上确实是文件的才下发（真实路径 + 真实字节数）；文件不存在 /
- *     是目录 → 两个字段都省略（不造）。
+ *     是目录 → 两个字段都省略（不造）。查法只走 `deliverables.ts` 的 `deliveredEntries`（与 inspect / reveal 同口径）：
+ *     会话 / 调用查不到或没有 sid 时也不从块 args 另算；旧会话混合入参里相对路径 / 非字符串项也占原始下标出一块
+ *     （非字符串项 name 为空串、无 path / size），与桌面交付卡 inspect 的数组下标一致。
  *  5. **后台任务快照（ChatBgHub）**：名单来自会话 `background` 边车 + 运行表 `backgroundSubagents`（实时定 running）；
  *     指纹去重（相同快照不再发）；`step` 只在运行中有，来自带 `bg` 与 `parent` 的工具事件（tool_call 记、tool_result 清），
  *     不带 `bg` / 没有 `parent` 的事件不动它；任务结束不再带 `step`；`forget` / `clear` 清指纹；会话已被删时 `refresh`
@@ -337,14 +339,21 @@ function statics() {
       /ok: \(await revealDelivered\(sessionId, toolUseId, index\)\) === 'ok'/.test(dl)
   )
   yes(
-    'S12b 交付物查法单一来源：deliveredEntries 取原始项（不过滤不挪位），deliveredPath / revealDelivered / inspect 都从它派生（无第二套 revealTarget / deliveredPaths）',
-    (dl.match(/function deliveredEntries\(/g) || []).length === 1 &&
-      (dl.match(/deliveredEntries\(/g) || []).length === 4 &&
+    'S12b 交付物查法单一来源：deliveredEntries / usablePath 只在 deliverables.ts 定义并导出，deliveredPath / revealDelivered / inspect 与 views 投影都从它派生（无第二套自抄）',
+    /export function deliveredEntries\(/.test(dl) &&
+      (dl.match(/function deliveredEntries\(/g) || []).length === 1 &&
+      /export function usablePath\(/.test(dl) &&
+      (dl.match(/function usablePath\(/g) || []).length === 1 &&
       !/function revealTarget\(/.test(dl) &&
       !/function deliveredPaths\(/.test(dl) &&
       /export function deliveredPath\([\s\S]{0,180}deliveredEntries\(/.test(dl) &&
       /export async function revealDelivered\([\s\S]{0,320}deliveredEntries\(/.test(dl) &&
-      /deliverables:inspect[\s\S]{0,260}deliveredEntries\(/.test(dl)
+      /deliverables:inspect[\s\S]{0,260}deliveredEntries\(/.test(dl) &&
+      /import \{[^}]*\bdeliveredEntries\b[^}]*\} from '\.\.\/\.\.\/deliverables'/.test(vw) &&
+      /import \{[^}]*\busablePath\b[^}]*\} from '\.\.\/\.\.\/deliverables'/.test(vw) &&
+      (vw.match(/deliveredEntries\(/g) || []).length >= 1 &&
+      !/\.delivered\b/.test(vw) &&
+      !/isAbsolute\(/.test(vw)
   )
   yes(
     'S13 views 投影：notice / error / compaction 三种新块各自成块（带 text），交付物带 path + size',
@@ -569,8 +578,10 @@ async function main() {
   yes('N1 notice 块：{ k: notice, code, text }，text 必填且非空', !!N && N.code === 'aborted' && typeof N.text === 'string' && N.text.length > 0, JSON.stringify(N))
   const allCodes = NOTICE_CODES.map((code) => partsOf([{ kind: 'notice', code }]).find((p) => p.k === 'notice'))
   yes(
-    'N2 notice 的 8 个 code 全部有中文文案（text 非空、code 原样）',
-    allCodes.every((p, i) => p && p.code === NOTICE_CODES[i] && typeof p.text === 'string' && p.text.length > 0 && p.text !== p.code),
+    'N2 notice 的 8 个 code 全部有中文文案（text 非空、code 原样；NOTICE_CODES 解析出 8 个才算，空数组不得恒真）',
+    NOTICE_CODES.length === 8 &&
+      allCodes.length === 8 &&
+      allCodes.every((p, i) => p && p.code === NOTICE_CODES[i] && typeof p.text === 'string' && p.text.length > 0 && p.text !== p.code),
     JSON.stringify(allCodes.map((p) => p && p.text))
   )
   const E = partOf([{ kind: 'error', message: '请求失败：HTTP 401' }], 'error')
@@ -622,6 +633,69 @@ async function main() {
   yes('D2 磁盘上不存在的交付物不带 path/size（不造）', !!files[1] && !('path' in files[1]) && !('size' in files[1]), JSON.stringify(files[1]))
   yes('D3 交付记录指向目录（不是文件）不带 path/size', !!files[2] && !('path' in files[2]) && !('size' in files[2]), JSON.stringify(files[2]))
   yes('D4 三个交付物的 tool / index / name 仍原样保留', files.map((f) => `${f.tool}:${f.index}:${f.name}`).join(',') === 'tu_pf:0:real.txt,tu_pf:1:missing.txt,tu_pf:2:adir', JSON.stringify(files))
+
+  /* 交付物查法只走 deliveredEntries：旧会话混合入参（相对路径 / 非字符串 / 绝对路径）每一项都占原始下标、都出块
+     （与桌面 inspect 的数组下标同一口径），只有绝对路径那项带 path / size；非字符串项 name 为空串。 */
+  const MXSID = 'sess_deliv_mix'
+  const sMixV = store.ensureSession(MXSID, { personaId: 'general' })
+  sMixV.messages = [
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_mixv', name: 'present_files', input: { paths: ['rel0.txt', 42, realFile] } }] }
+  ]
+  sMixV.delivered = undefined
+  store.save(MXSID)
+  const mixParts = (V.toWebMessages(
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'tool',
+          id: 'tu_mixv',
+          name: 'present_files',
+          args: { paths: ['rel0.txt', 42, realFile] },
+          status: 'ok',
+          summary: '交付 3 个文件'
+        }
+      ]
+    },
+    1,
+    false,
+    MXSID,
+    undefined,
+    'all'
+  )[0] || {}).parts || []
+  const mixFiles = mixParts.filter((p) => p.k === 'file').map((p) => p.file)
+  yes(
+    'D5 旧交付物混合入参：3 项全出、下标不挪位（非字符串项也占位、name 空串），只有绝对路径那项带 path / size',
+    mixFiles.length === 3 &&
+      mixFiles.map((f) => `${f.index}:${f.name}`).join(',') === '0:rel0.txt,1:,2:real.txt' &&
+      !('path' in mixFiles[0]) &&
+      !('path' in mixFiles[1]) &&
+      mixFiles[2].path === realFile &&
+      mixFiles[2].size === 11,
+    JSON.stringify(mixFiles)
+  )
+  /* 会话在但查不到这次交付（deliveredEntries → not-found）/ 没有 sid（→ invalid）：不从块 args 另算 path / size */
+  const EMPTYSID = 'sess_deliv_empty'
+  const sEmpty = store.ensureSession(EMPTYSID, { personaId: 'general' })
+  sEmpty.messages = []
+  sEmpty.delivered = undefined
+  store.save(EMPTYSID)
+  const oneBlock = { kind: 'tool', id: 'tu_nf', name: 'present_files', args: { paths: [realFile] }, status: 'ok', summary: '交付 1 个文件' }
+  const nfParts = (V.toWebMessages({ role: 'assistant', blocks: [oneBlock] }, 1, false, EMPTYSID, undefined, 'all')[0] || {}).parts || []
+  const nfFile = (nfParts.find((p) => p.k === 'file') || {}).file
+  yes(
+    'D6 会话里查不到该交付（not-found）：块仍按原始下标在，但不从 args 另算 path / size（与 inspect 回 [] 同口径）',
+    !!nfFile && nfFile.index === 0 && nfFile.name === 'real.txt' && !('path' in nfFile) && !('size' in nfFile),
+    JSON.stringify(nfFile)
+  )
+  const noSidFile = ((V.toWebMessages({ role: 'assistant', blocks: [oneBlock] }, 1, false, undefined, undefined, 'all')[0] || {}).parts || []).find(
+    (p) => p.k === 'file'
+  )
+  yes(
+    'D7 没有 sid（invalid）：同样不给 path / size',
+    !!noSidFile && !('path' in noSidFile.file) && !('size' in noSidFile.file),
+    JSON.stringify(noSidFile)
+  )
 
   /* ── A. 两动作的回执（chat-act，运行时用桩） ─────────────────────────────── */
   const chatStub = path.join(OUT, `chat-stub-${process.pid}.ts`)

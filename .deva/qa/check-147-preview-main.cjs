@@ -345,6 +345,23 @@ async function previewTests(mod) {
     JSON.stringify(loc)
   )
   check('B3e', 'previewKindOfSource 只认 out/{mobile,pc}-preview/index.html', P.previewKindOfSource(MOBILE_SRC) === 'mobile' && P.previewKindOfSource(PC_SRC) === 'pc' && P.previewKindOfSource(path.join(OUT, 'other.html')) === null)
+  /* 无边车老会话：入参混合（相对路径 / 非字符串 / 绝对路径）按原始下标找，不因前面不可用项前移（与 deliveredPath 同口径） */
+  globalThis.__QA147.sessions.s4 = {
+    messages: [
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'tu-old', name: 'present_files', input: { paths: ['out/rel.html', 42, MOBILE_SRC] } }]
+      }
+    ]
+  }
+  const locOld = P.previewLocatorSync('s4', MOBILE_SRC)
+  check(
+    'B3f',
+    '无边车老会话混合入参：previewLocatorSync 按原始下标定位（第 2 项，不是过滤后的第 0 项）',
+    locOld?.tool === 'tu-old' && locOld.index === 2,
+    JSON.stringify(locOld)
+  )
+  check('B3g', '相对路径项不参与匹配（「只认绝对路径」）', P.previewLocatorSync('s4', 'out/rel.html') === null)
 
   // 失败回滚：旧预览保持可用、不留半成品
   const rOld = await P.ensurePreview('s2', { kind: 'pc', source: PC_SRC, title: 'PC 原型' })

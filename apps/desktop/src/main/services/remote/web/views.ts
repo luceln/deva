@@ -1,5 +1,5 @@
 import { existsSync, statSync } from 'node:fs'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { DisplayBlock, DisplayMessage, NoticeCode } from '../../../../shared/chat-protocol'
 import type { MessageLevel } from '../../../../shared/remote-web-plus'
 import { partVisible, toolCommandOf } from '../../../../shared/remote-web-plus'
@@ -19,6 +19,7 @@ import type {
 } from '../../../../shared/remote-web'
 import { listTasks } from '../../tasks'
 import { previewIndexBySourceSync, previewDir } from '../../previews'
+import { deliveredEntries, usablePath } from '../../deliverables'
 import type { ContentPart } from '../../../providers/types'
 import { getSession, type ChatSessionMeta, type StoredSession } from '../../chat-store'
 import type { MemberRef } from '../../members'
@@ -70,15 +71,15 @@ function deliveredStat(abs: string | undefined): { path: string; size: number } 
 }
 
 /**
- * 该次 present_files 交付的绝对路径（交回手机端按它匹配已登记预览）。取法顺序与 `deliverables.ts` 的
- * `deliveredEntries` 一致：会话边车 `delivered`（已解析、去重）优先，缺失时回落工具入参（这里直接用手头的块 args）。
- * 返回数组**与原始下标对齐**（不是绝对路径的项留 `undefined` 占位，不滤掉）——滤掉会让后面的项前移、挂错文件，
- * 与 `WebDelivered.index` / `reveal` 的原始下标口径就对不上了。
+ * 该次 present_files 交付的可用绝对路径：直接查桌面 `deliverables.ts` 的 `deliveredEntries` / `usablePath`
+ *（会话边车 `delivered` 优先、缺边车回落历史入参；会话不存在 / 查不到这次调用 / 入参无效时不给任何路径，
+ * 与 `deliverables:inspect` 回 []、`reveal` 回 invalid / not-found 同一口径，不另从手头的块 args 兜一层）。
+ * 返回数组**与原始下标对齐**（`WebDelivered.index` / `reveal` 同口径）：缺项 / 非绝对路径留 `undefined` 占位、
+ * 不滤掉，滤掉会让后面的项前移、挂错文件。
  */
-function deliveredAbsolutePaths(sid: string | undefined, toolId: string, argsPaths: unknown): (string | undefined)[] {
-  const raw = sid ? getSession(sid)?.delivered?.[toolId] : undefined
-  const list: unknown[] = raw ?? (Array.isArray(argsPaths) ? argsPaths : [])
-  return list.map((x) => (typeof x === 'string' && x !== '' && isAbsolute(x) ? x : undefined))
+function deliveredAbsolutePaths(sid: string | undefined, toolId: string): (string | undefined)[] {
+  const r = deliveredEntries(sid, toolId)
+  return typeof r === 'string' ? [] : r.entries.map((x) => (usablePath(x) ? x : undefined))
 }
 
 /** 某会话已登记预览按「交付物绝对路径」索引，供交付文件投影时挂 preview；只读本会话，读盘失败当作没有。 */
@@ -185,16 +186,17 @@ export function toWebMessages(
       if (b.name === 'present_files' && b.status === 'ok') {
         const paths = (b.args as { paths?: unknown } | null)?.paths
         if (Array.isArray(paths)) {
-          const resolved = deliveredAbsolutePaths(sid, b.id, paths)
+          const resolved = deliveredAbsolutePaths(sid, b.id)
+          // 每一项都占原始下标（与桌面交付卡 inspect 的数组下标、`reveal` 的 index 同一口径）：早期会话入参里的
+          // 相对路径 / 非字符串项也出一块，只是不带 path / size——不挪后面的项，也不一边留占位一边跳过。
           paths.forEach((p, i) => {
-            if (typeof p !== 'string') return
-            const abs = resolved[i] ?? (isAbsolute(p) ? p : undefined)
+            const abs = resolved[i]
             const pv = abs ? previews?.get(abs) : undefined
             const real = deliveredStat(abs)
             const file: WebDelivered = {
               tool: b.id,
               index: i,
-              name: basename(p),
+              name: typeof p === 'string' ? basename(p) : '',
               ...(pv ? { preview: pv } : {}),
               ...(real ? { path: real.path, size: real.size } : {})
             }
