@@ -11,6 +11,7 @@ import type { EffortLevel } from '../shared/effort'
 import {
   PLUS_PROTOCOL_VERSION,
   type MessageLevel,
+  type PlusChatAct,
   type PlusChatActError,
   type PlusChatStreamTool,
   type PlusActRequest,
@@ -97,7 +98,7 @@ const READ_ONLY_FAIL = (): Promise<PlusActOutcome> =>
   Promise.resolve({ ok: false, message: t('plusReadOnly') })
 
 /** 回滚相关动作（`plus_chat_act`）：电脑端没声明 `rewind` 能力时不发帧，直接按「不认识这个操作」收口。 */
-const REWIND_ACTS: ReadonlySet<string> = new Set(['rewind-list', 'rewind-preview', 'rewind-apply', 'rewind-undo', 'delete-turns'])
+const REWIND_ACTS: ReadonlySet<PlusChatAct['k']> = new Set(['rewind-list', 'rewind-preview', 'rewind-apply', 'rewind-undo', 'delete-turns'])
 
 /** 真实连接没有 `board-write` 能力时的空实现：所有写操作直接回只读失败，界面同时按 `readOnly` 隐藏写控件。 */
 export function createReadOnlyBoardAct(): PlusBoardAct {

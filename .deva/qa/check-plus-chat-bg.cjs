@@ -12,12 +12,14 @@
  *     `revealDelivered`，与桌面 IPC 同一个函数）。
  *  3. **三种新块**：`WebPart` 加 `compaction`（text + summary + first? + steps?）、`error`（text = 原始 message）、
  *     `notice`（code + text）；**三种的 `text` 都是必填**（旧手机只认 text / file / receipt，其余走 `note` 兜底）。
- *     views 投影逐种验证：三块都带非空 `text`；notice 的 8 个 code 都有文案；compaction 的 first / steps 分支对。
+ *     notice 的 `code` 引用 `shared/chat-protocol.ts` 的 `NoticeCode` / `NOTICE_CODES` 单一来源（`WebNoticeCode` 不再另写字面量，
+ *     判据也从同一份取表）。views 投影逐种验证：三块都带非空 `text`；notice 的 8 个 code 都有文案；compaction 的 first / steps 分支对。
  *  4. **WebDelivered.path / size**：只对已交付、且磁盘上确实是文件的才下发（真实路径 + 真实字节数）；文件不存在 /
  *     是目录 → 两个字段都省略（不造）。
  *  5. **后台任务快照（ChatBgHub）**：名单来自会话 `background` 边车 + 运行表 `backgroundSubagents`（实时定 running）；
  *     指纹去重（相同快照不再发）；`step` 只在运行中有，来自带 `bg` 与 `parent` 的工具事件（tool_call 记、tool_result 清），
- *     不带 `bg` / 没有 `parent` 的事件不动它；任务结束不再带 `step`；`forget` / `clear` 清指纹。
+ *     不带 `bg` / 没有 `parent` 的事件不动它；任务结束不再带 `step`；`forget` / `clear` 清指纹；会话已被删时 `refresh`
+ *     直接返回 false（不广播空快照、不填指纹）。
  *  6. **接线**：adapter 的 onChatEvent 喂 `chatBg.onEvent`；`onBackgroundChanged` → `chatBg.refresh`；打开会话 / 成员会话
  *     补发 `sendBgTo`（`take` 记指纹，只发这台连接）；会话没了 forget；stop() 清；caps 的 features 含 `'chat-bg'`；subagent-run 在
  *     任务开始与结束都 `publishBackgroundChanged`。能力位口径（对齐手机端）：电脑端在 `plus_caps` 里声明 `chat-bg`，
@@ -97,7 +99,7 @@ const BREAKS = {
       edits: [["parts.push({ k: 'error', text: b.message })", "parts.push({ k: 'error' } as never)"]]
     }
   ],
-  /** 能力位去掉 chat-bg → S1 / S7 必须变红。 */
+  /** caps 的 features 去掉 chat-bg → S8 必须变红。 */
   'no-chat-bg-feature': [
     { filter: /web[\\/]adapter\.ts$/, edits: [[`, 'rewind', 'chat-bg']`, `, 'rewind']`]] }
   ],
@@ -223,7 +225,13 @@ function breakPlugin() {
 /* ── 静态：协议、类型、接线 ─────────────────────────────────────────────────── */
 
 const ACT_ERRORS = ['bad-action', 'invalid', 'not-found', 'busy', 'no-undo', 'bad-turn', 'error']
-const NOTICE_CODES = ['truncated', 'empty', 'refused', 'restored', 'aborted', 'step_limit', 'repeated', 'degenerate']
+/* 终止码单一来源：`shared/chat-protocol.ts` 的 `NOTICE_CODES`（`NoticeCode` 是它的成员类型，`remote-web.ts` 的
+ * `WebNoticeCode` 只引用它）。判据从同一份取表，不另写字面量；契约仍要求 8 个码（丢了就 S6 红）。 */
+function noticeCodesOf(cp) {
+  const m = cp.match(/export const NOTICE_CODES = \[([\s\S]*?)\] as const/)
+  return m ? (m[1].match(/'([^']+)'/g) || []).map((x) => x.slice(1, -1)) : []
+}
+const NOTICE_CODES = noticeCodesOf(stripComments(readSrc(path.join(SHARED, 'chat-protocol.ts'))))
 
 function statics() {
   const rwp = stripComments(readSrc(path.join(SHARED, 'remote-web-plus.ts')))
@@ -269,13 +277,15 @@ function statics() {
     errBlock.replace(/\s+/g, ' ').slice(0, 160)
   )
   yes(
-    'S6 WebPart 三新块：compaction（text + summary + first? + steps?）/ error（text）/ notice（code + text），text 均必填',
+    'S6 WebPart 三新块：compaction（text + summary + first? + steps?）/ error（text）/ notice（code + text），text 均必填；notice 的 code 用 chat-protocol 的 NoticeCode 单一来源',
     /\{ k: 'compaction'; text: string; summary: string; first\?: boolean; steps\?: number \}/.test(rw) &&
       /\{ k: 'error'; text: string \}/.test(rw) &&
       /\{ k: 'notice'; code: WebNoticeCode; text: string \}/.test(rw) &&
       !/\{ k: '(?:compaction|error|notice)'[^}]*\btext\?:/.test(rw) &&
-      (rw.match(/export type WebNoticeCode =[\s\S]*?export type WebPart/) || [''])[0].split("'").length === NOTICE_CODES.length * 2 + 1 &&
-      NOTICE_CODES.every((c) => rw.includes(`'${c}'`))
+      /export type WebNoticeCode = NoticeCode\b/.test(rw) &&
+      /import type \{[^}]*\bNoticeCode\b[^}]*\} from '\.\/chat-protocol'/.test(rw) &&
+      !/export type WebNoticeCode =\s*\|/.test(rw) &&
+      NOTICE_CODES.length === 8
   )
   const wdStart = rw.indexOf('export interface WebDelivered {')
   const wd = rw.slice(wdStart, rw.indexOf('\n}', wdStart))
@@ -327,6 +337,16 @@ function statics() {
       /ok: \(await revealDelivered\(sessionId, toolUseId, index\)\) === 'ok'/.test(dl)
   )
   yes(
+    'S12b 交付物查法单一来源：deliveredEntries 取原始项（不过滤不挪位），deliveredPath / revealDelivered / inspect 都从它派生（无第二套 revealTarget / deliveredPaths）',
+    (dl.match(/function deliveredEntries\(/g) || []).length === 1 &&
+      (dl.match(/deliveredEntries\(/g) || []).length === 4 &&
+      !/function revealTarget\(/.test(dl) &&
+      !/function deliveredPaths\(/.test(dl) &&
+      /export function deliveredPath\([\s\S]{0,180}deliveredEntries\(/.test(dl) &&
+      /export async function revealDelivered\([\s\S]{0,320}deliveredEntries\(/.test(dl) &&
+      /deliverables:inspect[\s\S]{0,260}deliveredEntries\(/.test(dl)
+  )
+  yes(
     'S13 views 投影：notice / error / compaction 三种新块各自成块（带 text），交付物带 path + size',
     /parts\.push\(\{ k: 'notice', code: b\.code, text: NOTICE_TEXT\[b\.code\] \?\? b\.code \}\)/.test(vw) &&
       /parts\.push\(\{ k: 'error', text: b\.message \}\)/.test(vw) &&
@@ -346,11 +366,12 @@ async function main() {
       `export * as BG from ${JSON.stringify(path.join(WEB, 'chat-bg.ts'))}`,
       `export * as V from ${JSON.stringify(path.join(WEB, 'views.ts'))}`,
       `export * as C from ${JSON.stringify(path.join(SVC, 'chat-state.ts'))}`,
-      `export * as store from ${JSON.stringify(path.join(SVC, 'chat-store.ts'))}`
+      `export * as store from ${JSON.stringify(path.join(SVC, 'chat-store.ts'))}`,
+      `export * as SX from ${JSON.stringify(path.join(SVC, 'subagent-store.ts'))}`
     ].join('\n'),
     breakPlugin()
   )
-  const { BG, V, C, store } = B
+  const { BG, V, C, store, SX } = B
 
   /* ── B. 后台任务快照（ChatBgHub） ─────────────────────────────────────────── */
   const sid = 'sess_bg_1'
@@ -426,22 +447,63 @@ async function main() {
   eq('B11 任务结束：快照保留该项但 running=false、无 step', lastB().list, [{ id: 'tu_bg1', agent: 'Explore', title: '查数据源', running: false }])
 
   // 边车写 running 但已不在运行表（进程退出过）：按 running:false 下发
-  C.backgroundSubagents.delete('tu_bg1')
+  // 先把快照推回 running:true 并广播——B11 刚发过同样的 false 快照，不改回的话下面的 refresh 会被指纹去重吞掉，断言读到的还是 B11 那一帧
   s.background = { tu_bg1: 'running' }
-  hub.refresh(sid)
-  yes('B12 边车 running 但运行表没有 → running:false（不以边车为准）', lastB().list[0].running === false, JSON.stringify(lastB()))
+  C.backgroundSubagents.set('tu_bg1', entry)
+  const b12back = hub.refresh(sid)
+  C.backgroundSubagents.delete('tu_bg1')
+  const b12n = bf.length
+  yes(
+    'B12 边车写 running 但运行表没有 → running:false（不以边车为准），且这一帧是真新播的（帧数 +1）',
+    b12back === true && lastB().list[0].running === true && hub.refresh(sid) === true && bf.length === b12n + 1 && lastB().list[0].id === 'tu_bg1' && lastB().list[0].running === false,
+    JSON.stringify(lastB())
+  )
 
-  // 续聊卡（send_to_subagent）：记录挂在 to 上，标题优先本次 description
+  // 续聊卡（send_to_subagent）：记录挂在 to 指向的子智能体上，标题优先本次 description，agent 取记录里的类型名
   s.messages.push({
     role: 'assistant',
     content: [{ type: 'tool_use', id: 'tu_bg2', name: 'send_to_subagent', input: { to: 'sub_x', description: '接着查', prompt: 'y' } }]
+  })
+  SX.saveSubagent({
+    id: 'sub_x',
+    sessionId: sid,
+    agent: 'Explore',
+    description: '原任务描述',
+    originToolId: 'tu_bg0',
+    toolIds: ['tu_bg0', 'tu_bg2'],
+    workspaceRoot: null,
+    system: '',
+    tools: [],
+    messages: [],
+    createdAt: Date.now(),
+    updatedAt: Date.now()
   })
   s.background = { tu_bg2: 'running' }
   store.save(sid)
   C.backgroundSubagents.set('tu_bg2', { ...entry, subagentId: 'sub_x', group: 'g2' })
   hub.refresh(sid)
   const t2 = lastB().list.find((x) => x.id === 'tu_bg2')
-  yes('B13 续聊（send_to_subagent）：id 是本次调用 id，title 取本次 description，agent 回落调用入参', !!t2 && t2.title === '接着查' && t2.agent === 'sub_x' || (!!t2 && t2.title === '接着查'), JSON.stringify(lastB().list))
+  yes(
+    'B13 续聊（send_to_subagent）：id 是本次调用 id，title 取本次 description，agent 取 to 指向的记录里的类型名',
+    !!t2 && t2.title === '接着查' && t2.agent === 'Explore',
+    JSON.stringify(lastB().list)
+  )
+  // 记录被清理且入参不带 agent：agent 回落为空串、title 回落为空串（不拿 to 的 id 充数）
+  s.messages.push({
+    role: 'assistant',
+    content: [{ type: 'tool_use', id: 'tu_bg3', name: 'send_to_subagent', input: { to: 'sub_missing', description: '', prompt: 'z' } }]
+  })
+  s.background = { tu_bg2: 'running', tu_bg3: 'running' }
+  store.save(sid)
+  C.backgroundSubagents.set('tu_bg3', { ...entry, subagentId: 'sub_missing', group: 'g3' })
+  hub.refresh(sid)
+  const t3 = lastB().list.find((x) => x.id === 'tu_bg3')
+  yes(
+    'B13b 续聊无记录且入参没有 agent：agent 回落为空串、title 回落为空串（不拿 to 的 id 充数）',
+    !!t3 && t3.agent === '' && t3.title === '' && t3.running === true,
+    JSON.stringify(lastB().list)
+  )
+  C.backgroundSubagents.delete('tu_bg3')
 
   hub.forget(sid)
   s.background = { tu_bg1: 'ok' }
@@ -462,10 +524,34 @@ async function main() {
     hub.snapshot(EMPTY_SID).length === 0 && hub.refresh(EMPTY_SID) === true && bf.length === 1 && Array.isArray(lastB().list) && lastB().list.length === 0 && lastB().sid === EMPTY_SID && hub.refresh(EMPTY_SID) === false && bf.length === 1,
     JSON.stringify(bf)
   )
+
+  // step 只出现在「运行中且有步骤」的任务上；缺省连键都不出（不序列化 undefined / null）
+  C.backgroundSubagents.set('tu_bg2', { ...entry, group: 'g2' })
+  s.background = { tu_bg1: 'ok', tu_bg2: 'running' }
+  hub.refresh(sid)
+  hub.onEvent(sid, { type: 'tool_call', id: 't9', name: 'run_command', args: { command: 'npm run build' }, bg: true, parent: 'tu_bg2' })
+  const snap17 = hub.snapshot(sid)
+  const live17 = snap17.find((x) => x.id === 'tu_bg2')
+  const dead17 = snap17.find((x) => x.id === 'tu_bg1')
   yes(
-    'B17 step 缺省时不出现 step 键（不序列化 undefined / null），运行中的任务也是',
-    !('step' in hub.snapshot(sid)[0]) && JSON.stringify(hub.snapshot(sid)).indexOf('"step"') === -1 && !JSON.stringify(lastB()).includes('"step":null'),
-    JSON.stringify(hub.snapshot(sid))
+    'B17 step 缺省时不出现 step 键（不序列化 undefined / null）：已结束无 step 的任务没有该键，运行中且有步骤的带 step 字符串',
+    !!dead17 &&
+      !('step' in dead17) &&
+      JSON.stringify(dead17) === '{"id":"tu_bg1","agent":"Explore","title":"查数据源","running":false}' &&
+      !!live17 &&
+      live17.running === true &&
+      live17.step === 'npm run build' &&
+      !JSON.stringify(snap17).includes('"step":null') &&
+      !JSON.stringify(snap17).includes('"step":undefined'),
+    JSON.stringify(snap17)
+  )
+
+  // 会话被删（forget 之后后台子智能体收尾 / 边车晚到还会 refresh）：直接返回 false，不广播已删会话的空快照、也不填指纹
+  const b18n = bf.length
+  yes(
+    'B18 会话已不存在时 refresh 直接返回 false：不广播空快照、不填指纹',
+    hub.refresh('sess_deleted_never_created') === false && bf.length === b18n,
+    `frames=${bf.length}`
   )
 
   /* ── V. 三新块与交付物 path/size（views 投影） ───────────────────────────── */
@@ -638,6 +724,27 @@ async function main() {
   yes('C9d reveal 旧交付物但序号对不上 → not-found', f[0].ok === false && f[0].error === 'not-found', JSON.stringify(f))
   f = await call('c9e', 'sess_no_such', { k: 'reveal', tool: 'tu_pf', index: 0 })
   yes('C9e reveal 会话不存在 → not-found', f[0].ok === false && f[0].error === 'not-found', JSON.stringify(f))
+
+  /* 旧交付物混合入参（中间项才是真实路径）：序号按原始下标走，不前移（['rel0', abs1, 'rel2'] 的第 1 项就是 abs1） */
+  const MIXID = 'sess_act_mix'
+  const sMix = A.store.ensureSession(MIXID, { personaId: 'general' })
+  sMix.messages = [
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_mix', name: 'present_files', input: { paths: ['rel0.txt', realFile, 'rel2.txt'] } }] }
+  ]
+  sMix.delivered = undefined
+  A.store.save(MIXID)
+  f = await call('c9f', MIXID, { k: 'reveal', tool: 'tu_mix', index: 1 })
+  yes(
+    'C9f 旧交付物混合入参：index 1 就是第 1 项（不因第 0 项不可用而前移），真的是它才交给 showItemInFolder',
+    f[0].ok === true && f[0].data.index === 1 && globalThis.__revealedRows.length === 2 && globalThis.__revealedRows[1] === realFile,
+    JSON.stringify([f, globalThis.__revealedRows])
+  )
+  f = await call('c9g', MIXID, { k: 'reveal', tool: 'tu_mix', index: 0 })
+  yes(
+    'C9g 同一次交付里第 0 项是不可用相对路径 → invalid（不挪到第 1 项）',
+    f[0].ok === false && f[0].error === 'invalid' && globalThis.__revealedRows.length === 2,
+    JSON.stringify(f)
+  )
 
   globalThis.__chatRuntime = null
   f = await call('c10', SID, { k: 'stop-subagent', id: 'tu_bg1' })

@@ -1,5 +1,6 @@
 import type { ActionValue, PromptView } from './remote-views'
 import type { PreviewKind } from './previews'
+import type { NoticeCode } from './chat-protocol'
 import type { PlusClientFrame, PlusServerFrame } from './remote-web-plus'
 
 /**
@@ -172,18 +173,10 @@ export interface WebReceipt {
 }
 
 /**
- * 规则提示的终止码（与 `DisplayBlock` 的 notice 同口径，8 个取值）。
- * 手机端 `notice` 块只拿它定样式 / 图标，正文一律用帧里算好的 `text`。
+ * 规则提示的终止码（手机端 `notice` 块的 `code`）：就是 `shared/chat-protocol.ts` 的 `NoticeCode`（单一来源，
+ * 不另写字面量）。手机端只拿它定样式 / 图标，正文一律用帧里算好的 `text`。
  */
-export type WebNoticeCode =
-  | 'truncated'
-  | 'empty'
-  | 'refused'
-  | 'restored'
-  | 'aborted'
-  | 'step_limit'
-  | 'repeated'
-  | 'degenerate'
+export type WebNoticeCode = NoticeCode
 
 /**
  * 一条助手回复里的内容：一段正文、一个交付文件、一行提示（已停止、出错等）、一行回执、一次工具调用，

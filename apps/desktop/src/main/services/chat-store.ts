@@ -20,7 +20,7 @@ import { clearProvenance } from './brief-provenance'
 import { clearGuard } from './quality-guard'
 import type { EffortLevel, Message } from '../providers/types'
 import type { CheckpointRec } from './checkpoints'
-import type { MemberVerdict, ReqProposalEntry } from '../../shared/chat-protocol'
+import type { MemberVerdict, NoticeCode, ReqProposalEntry } from '../../shared/chat-protocol'
 import type { MemberRef } from './members'
 import type { TodoEntry } from './todos'
 import type { PromptShape } from './context-breakdown'
@@ -277,7 +277,7 @@ export interface StoredNotice {
   /** kind='error' 时的错误文案。 */
   message?: string
   /** kind='notice' 时的提示码（aborted=用户中止了本轮，其前内容为中止前已产出的部分）。 */
-  code?: 'truncated' | 'empty' | 'refused' | 'restored' | 'aborted' | 'step_limit' | 'repeated' | 'degenerate'
+  code?: NoticeCode
 }
 
 /** 会话元信息（左侧列表用，不含正文）。 */

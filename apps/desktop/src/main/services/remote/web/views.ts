@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
-import type { DisplayBlock, DisplayMessage } from '../../../../shared/chat-protocol'
+import type { DisplayBlock, DisplayMessage, NoticeCode } from '../../../../shared/chat-protocol'
 import type { MessageLevel } from '../../../../shared/remote-web-plus'
 import { partVisible, toolCommandOf } from '../../../../shared/remote-web-plus'
 import { agentReceipt, askReceipt, autotaskReceipt, planReceipt } from '../../../../shared/remote-receipts'
@@ -35,7 +35,7 @@ import { readDisplayLevel } from './display'
 
 const PREVIEW_CHARS = 80
 
-const NOTICE_TEXT: Record<string, string> = {
+const NOTICE_TEXT: Record<NoticeCode, string> = {
   truncated: '回复达到长度上限被截断',
   empty: '本轮没有产生回复',
   refused: '模型拒绝回答或被内容策略拦截',
@@ -70,17 +70,15 @@ function deliveredStat(abs: string | undefined): { path: string; size: number } 
 }
 
 /**
- * 该次 present_files 交付的绝对路径（交回手机端按它匹配已登记预览）。取法与交付卡 deliverables:inspect 同一口径：
- * 会话边车 `delivered`（已解析、去重）优先，缺失时回落工具入参里的绝对路径。序号与 args.paths 一一对应。
+ * 该次 present_files 交付的绝对路径（交回手机端按它匹配已登记预览）。取法顺序与 `deliverables.ts` 的
+ * `deliveredEntries` 一致：会话边车 `delivered`（已解析、去重）优先，缺失时回落工具入参（这里直接用手头的块 args）。
+ * 返回数组**与原始下标对齐**（不是绝对路径的项留 `undefined` 占位，不滤掉）——滤掉会让后面的项前移、挂错文件，
+ * 与 `WebDelivered.index` / `reveal` 的原始下标口径就对不上了。
  */
-function deliveredAbsolutePaths(sid: string | undefined, toolId: string, argsPaths: unknown): string[] {
-  if (sid) {
-    const recorded = getSession(sid)?.delivered?.[toolId]
-    if (recorded) return recorded
-  }
-  return Array.isArray(argsPaths)
-    ? argsPaths.filter((x): x is string => typeof x === 'string' && isAbsolute(x))
-    : []
+function deliveredAbsolutePaths(sid: string | undefined, toolId: string, argsPaths: unknown): (string | undefined)[] {
+  const raw = sid ? getSession(sid)?.delivered?.[toolId] : undefined
+  const list: unknown[] = raw ?? (Array.isArray(argsPaths) ? argsPaths : [])
+  return list.map((x) => (typeof x === 'string' && x !== '' && isAbsolute(x) ? x : undefined))
 }
 
 /** 某会话已登记预览按「交付物绝对路径」索引，供交付文件投影时挂 preview；只读本会话，读盘失败当作没有。 */

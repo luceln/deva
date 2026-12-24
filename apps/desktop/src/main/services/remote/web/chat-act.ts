@@ -48,7 +48,7 @@ function isRewindMode(v: unknown): v is RewindMode {
   return v === 'both' || v === 'conversation' || v === 'code'
 }
 
-function isTurn(v: unknown): v is number {
+function isNonNegInt(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v) && v >= 0
 }
 
@@ -102,13 +102,13 @@ export function handlePlusChatAct(
         case 'rewind-list':
           return ok(kind, rt.rewindList(sid))
         case 'rewind-preview': {
-          if (!isTurn(a.turn)) return fail('invalid', 'turn 必须是非负整数轮号')
+          if (!isNonNegInt(a.turn)) return fail('invalid', 'turn 必须是非负整数轮号')
           const r = await rt.rewindPreview(sid, a.turn)
           if (!r) return fail('not-found', '这个对话或这一轮不存在。')
           return ok(kind, r)
         }
         case 'rewind-apply': {
-          if (!isTurn(a.turn)) return fail('invalid', 'turn 必须是非负整数轮号')
+          if (!isNonNegInt(a.turn)) return fail('invalid', 'turn 必须是非负整数轮号')
           if (!isRewindMode(a.mode)) return fail('invalid', 'mode 只能是 both / conversation / code')
           const force = Array.isArray(a.force)
             ? a.force.filter((p): p is string => typeof p === 'string')
@@ -129,7 +129,7 @@ export function handlePlusChatAct(
           return fail(r.error, r.error === 'no-undo' ? '没有可撤销的回滚。' : '这个对话正在进行中，请等它结束后再撤销。')
         }
         case 'delete-turns': {
-          if (!Array.isArray(a.turns) || !a.turns.every(isTurn)) return fail('invalid', 'turns 必须是非负整数轮号数组')
+          if (!Array.isArray(a.turns) || !a.turns.every(isNonNegInt)) return fail('invalid', 'turns 必须是非负整数轮号数组')
           const r = rt.deleteTurns(sid, a.turns)
           if (!r) return fail('busy', '这个对话正在进行中，请等它结束后再删除。')
           return ok(kind, r)
@@ -143,7 +143,7 @@ export function handlePlusChatAct(
         case 'reveal': {
           const tool = typeof a.tool === 'string' ? a.tool.trim() : ''
           if (!tool) return fail('invalid', 'tool 必须是交付调用的编号')
-          if (!isTurn(a.index)) return fail('invalid', 'index 必须是非负整数')
+          if (!isNonNegInt(a.index)) return fail('invalid', 'index 必须是非负整数')
           const r = await revealDelivered(sid, tool, a.index)
           if (r === 'invalid') return fail('invalid', '这个交付物没有可用的电脑路径，无法在电脑上显示。')
           if (r === 'not-found') return fail('not-found', '这个对话里没有这个交付文件，或文件已不存在。')

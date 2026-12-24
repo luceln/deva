@@ -6,8 +6,10 @@
  * C 静态（把 `mobile-plus/mock/data.ts` 用 esbuild 打包后 import 真数据）：
  *   C1 mock 的三种新块（compaction / error / notice）都带非空 `text`（旧手机不认新块时走 `note` 原样显示）；
  *   C2 mock 里三种新块都出现过（compaction 含 steps / first / 普通三种形态，error 与 notice 各至少一条）；
- *   C3 mock 的后台任务（标题 / 成员名 / 步骤）、压缩摘要、交付物路径各带一条超长样例（中文≥60 或 无空格串≥40）；
- *   C4 mock 的交付物卡同时有「带 path + size」与「不带 path」两种（后者不显示元信息行）。
+ *   C3 mock 的交付物卡同时有「带 path + size」与「不带 path」两种（后者不显示元信息行）；
+ *   C4 mock 的后台任务有运行中与已结束两种（停止按钮只给运行中的）。
+ *   （超长样例的 60/40 阈值口径归 `check-mock-extremes.cjs` 的 `mobile.bg.*` / `mobile.part.summary` /
+ *   `mobile.deliverable.path` 统一判，本判据不重复量一遍。）
  * A 真实帧路径（`plus-harness.html#o=harness-desk.s1`，`plus_caps.features` 含 `chat` / `chat-bg`）：
  *   A1 后台任务胶囊（`plus_chat_bg` 整份快照）：没收到过快照时不显示；收到后显示首条运行中任务的标题 / agent / step
  *      与在跑数；点开弹层列出全部任务（运行中的才有「停止」）；点「停止」发出 `plus_chat_act` 的
@@ -119,36 +121,6 @@ function cleanupBundle() {
   BUNDLE = ''
 }
 
-const HAN = /\p{Script=Han}/u
-function cjkCount(s) {
-  let n = 0
-  for (const ch of s) if (HAN.test(ch)) n += 1
-  return n
-}
-function isCjkSide(cp) {
-  return (
-    (cp >= 0x2e80 && cp <= 0x9fff) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe30 && cp <= 0xfe4f) ||
-    (cp >= 0xff00 && cp <= 0xffef) ||
-    (cp >= 0x3000 && cp <= 0x303f)
-  )
-}
-function maxNoSpaceToken(s) {
-  let cur = 0
-  let max = 0
-  for (const ch of s) {
-    const cp = ch.codePointAt(0)
-    if (/\s/.test(ch) || isCjkSide(cp)) cur = 0
-    else {
-      cur += 1
-      if (cur > max) max = cur
-    }
-  }
-  return max
-}
-const isLong = (s) => typeof s === 'string' && (cjkCount(s) >= 60 || maxNoSpaceToken(s) >= 40)
-
 function runStatic() {
   Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, configurable: true })
   const ns = require(BUNDLE)
@@ -172,26 +144,16 @@ function runStatic() {
     `compaction ${cmps.length}（steps=${hasSteps} first=${hasFirst} plain=${hasPlain}）；error ${errs.length}；notice ${nots.length}`
   )
   const bg = ns.MOCK_BG || []
-  const longTitle = bg.some((x) => isLong(x.title))
-  const longAgent = bg.some((x) => isLong(x.agent))
-  const longStep = bg.some((x) => isLong(x.step))
-  const longSummary = cmps.some((p) => isLong(p.summary))
   const files = parts.filter((p) => p && p.k === 'file').map((p) => p.file)
-  const longPath = files.some((f) => isLong(f && f.path))
-  check(
-    'C3 mock 的后台任务 / 压缩摘要 / 交付物路径各带超长样例',
-    bg.length >= 2 && longTitle && longAgent && longStep && longSummary && longPath,
-    `bg ${bg.length}（标题=${longTitle} 成员名=${longAgent} 步骤=${longStep}）；摘要=${longSummary}；路径=${longPath}`
-  )
   const withMeta = files.filter((f) => typeof f.path === 'string' && typeof f.size === 'number')
   const plainFile = files.filter((f) => typeof f.path !== 'string')
   check(
-    'C4 mock 的交付物卡同时有带 path+size 与不带 path 两种',
+    'C3 mock 的交付物卡同时有带 path+size 与不带 path 两种',
     withMeta.length >= 1 && plainFile.length >= 1,
     `带元信息 ${withMeta.length} 张；纯旧卡 ${plainFile.length} 张`
   )
   check(
-    'C5 mock 的后台任务有运行中与已结束两种（停止按钮只给运行中的）',
+    'C4 mock 的后台任务有运行中与已结束两种（停止按钮只给运行中的）',
     bg.some((x) => x.running === true && typeof x.step === 'string') && bg.some((x) => x.running === false),
     `在跑 ${bg.filter((x) => x.running).length} / 已结束 ${bg.filter((x) => !x.running).length}`
   )

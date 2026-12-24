@@ -314,11 +314,10 @@ function statics() {
       !/\{ t: 'plus_chat_inserts';[^\n]*\brev:/.test(rwp)
   )
   const feat = (rwp.match(/export type PlusFeature = [^\n]*/) || [''])[0]
+  /* 能力位整表（11 项）由 check-plus-chat-bg 的 S1 守；这里只守阶段约束：版本仍为 1，阶段 2 没给自己加能力位。 */
   yes(
-    'S26 能力位（PlusFeature 11 项：既有 10 项 + 阶段 3 的 chat-bg，无 inserts / returned）且协议版本仍为 1',
-    /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp) &&
-      ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind', 'chat-bg'].every((f) => feat.includes(`'${f}'`)) &&
-      (feat.match(/'/g) || []).length === 22,
+    'S26 阶段约束：协议版本仍为 1，PlusFeature 没有 inserts / returned（整表由 check-plus-chat-bg S1 守）',
+    /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp) && !feat.includes("'inserts'") && !feat.includes("'returned'"),
     feat
   )
   yes(

@@ -20,6 +20,11 @@
  *   逐个值走一遍所有 bundle，收集所有「值为字符串 / 字符串数组」的键名；每个键名必须落在
  *   「被某文本域消费」或 `EXEMPT`（短文本键）/ `NON_TEXT`（非文本键）两张表之一。漏一个就 FAIL。
  *
+ *   同名键在不同 mock 来源口径可以不同（例：手机端 `summary` 是压缩摘要长文本域，桌面 mock 的 `summary`
+ *   是工具 / 任务摘要短句；`path` 手机端是交付物路径文本域，桌面 mock 是工具入参路径）。所以反向校验
+ *   **按来源**取要查的值：表里裸键名查所有来源，写成 `来源:键`（如 `data:summary`）只查那个来源，
+ *   既不误伤同名长文本域，也不让桌面那侧的同名键失去反向校验。
+ *
  *   `EXEMPT`：**短文本**字段（作者名、列名短标签、路径短值…）——它们仍会被折行约束，
  *     所以加**反向校验**：豁免键下若出现达到阈值的值就 FAIL（要么改域量它，要么别豁免）。
  *   `NON_TEXT`：**非文本**键（id / 哈希 / 枚举 / 数值 / 布尔 / JSON 结构）——阈值是「文本折行」口径，
@@ -34,7 +39,8 @@
  *     可选：truncate-title / truncate-sentence / truncate-acceptance / truncate-writefailure / truncate-longtext-card /
  *           truncate-mobile-card / truncate-mobile-member / truncate-prov-extreme / truncate-update-version /
  *           truncate-mobile-project / truncate-mobile-session / truncate-mobile-request /
- *           truncate-model-host / exempt-violation / nontext-violation（后两条自检两条护栏断言本身有效）
+ *           truncate-model-host / exempt-violation / desktop-exempt-violation / nontext-violation
+ *           （后三条自检护栏断言本身有效：全局豁免、按来源豁免 data:summary、非文本键）
  * 退出码：0 全 PASS / 反向注入目标都变红；1 有缺口 / 反向注入没变红。
  */
 'use strict'
@@ -478,6 +484,7 @@ const BREAK_TARGETS = {
   'truncate-mobile-chat-mock': ['mobile.todo.content', 'mobile.rewind.rel', 'mobile.rewind.command', 'mobile.stream.think', 'mobile.stream.command', 'mobile.bg.title', 'mobile.bg.agent', 'mobile.bg.step', 'mobile.part.summary', 'mobile.deliverable.path'],
   /* 自检两条护栏本身有效：往豁免键塞长值 / 往非文本键塞中文长正文，对应 meta 断言必须变红。 */
   'exempt-violation': ['meta.exempt.reverse'],
+  'desktop-exempt-violation': ['meta.exempt.reverse'],
   'nontext-violation': ['meta.nontext.nolongtext']
 }
 
@@ -641,6 +648,8 @@ const EXEMPT = {
   stable1: '结项复盘稳定点：短要点',
   stable2: '结项复盘稳定点：短要点',
   strong: '消息分片里的强调文字：短句',
+  /* #121 阶段 3：手机端压缩摘要 `summary` 走 mobile.part.summary 文本域；桌面 mock 的同名键仍是短句，按来源保留豁免与反向校验。 */
+  'data:summary': '桌面 mock 的工具调用 / 任务运行摘要：短句（手机端压缩摘要另由 mobile.part.summary 计量）',
   tasks: '会话关联任务标签：短标签',
   label: '选项 / 按钮短标签：固定短词',
   question: '交互卡提问文案：当前样例为一句短问句'
@@ -693,6 +702,8 @@ const NON_TEXT = {
   parentSid: '内部引用键（父会话 id）',
   pattern: '消息块内工具调用参数（正则）：结构化载荷',
   personaId: '内部引用键（人格 id）',
+  /* #121 阶段 3：手机端交付物 / 回滚文件路径 `path` 走 mobile.deliverable.path 文本域；桌面 mock 的同名键按来源归非文本。 */
+  'data:path': '消息块内工具调用参数（文件路径）：结构化载荷（手机端交付物路径另由 mobile.deliverable.path 计量）',
   phase: '枚举（idle/checking/available/downloading…）',
   previewRole: '枚举（user/assistant）',
   priority: '枚举（P0/P1/P2）',
@@ -791,22 +802,47 @@ function collectStringValues(node, out) {
 async function main() {
   await build()
   const ns = require(BUNDLE)
-  /* 键归类 / 反向校验都基于**原始数据**（在反向注入改坏之前采集）。 */
+  /* 键归类 / 反向校验都基于**原始数据**（在反向注入改坏之前采集）。
+   * 按 mock 来源分开存（`bySrc`）：同名键在不同来源口径可以不同，按（来源, 键）归类与做反向校验；
+   * `vals` 是所有来源合并后的全部字符串值（裸键名的全局护栏与自检注入仍用它）。 */
+  const bySrc = new Map()
   const vals = new Map()
-  collectStringValues(ns.board, vals)
-  collectStringValues(ns.data, vals)
-  collectStringValues(ns.mobile, vals)
-  collectStringValues(ns.previews, vals)
-  collectStringValues(ns.models, vals)
-  collectStringValues(ns.update, vals)
+  for (const [src, mod] of [
+    ['board', ns.board],
+    ['data', ns.data],
+    ['mobile', ns.mobile],
+    ['previews', ns.previews],
+    ['models', ns.models],
+    ['update', ns.update]
+  ]) {
+    const m = new Map()
+    collectStringValues(mod, m)
+    bySrc.set(src, m)
+    for (const [k, arr] of m) {
+      if (!vals.has(k)) vals.set(k, [])
+      vals.get(k).push(...arr)
+    }
+  }
+  /* 表里一条要校验的值：裸键名看全部来源（`vals`），`来源:键` 只看那个来源。 */
+  const tableValues = (entry) => {
+    const i = entry.indexOf(':')
+    if (i < 0) return vals.get(entry) || []
+    const m = bySrc.get(entry.slice(0, i))
+    return (m && m.get(entry.slice(i + 1))) || []
+  }
 
-  /* 自检注入：直接改采集到的值，验证两条护栏断言真会红（不动 mock 源码）。 */
+  /* 自检注入：直接改采集到的值，验证护栏断言真会红（不动 mock 源码）。 */
   if (BREAK === 'exempt-violation') {
     const long = '这是一个刻意写得很长的豁免键值用来验证反向校验能不能真的抓到它继续延长文字确保中文字数稳稳超过六十个字的阈值再补一些内容让它一定达标不会被漏掉'
     vals.set('label', [...(vals.get('label') || []), long])
   } else if (BREAK === 'nontext-violation') {
     const long = '这是一段塞进非文本键里的中文长正文用来验证护栏能不能真的抓到它继续延长文字确保中文字数稳稳超过六十个字的阈值再补一些内容让它一定达标不会被漏掉'
     vals.set('output', [...(vals.get('output') || []), long])
+  } else if (BREAK === 'desktop-exempt-violation') {
+    /* 按来源豁免的 `data:summary`：往桌面来源的 summary 里塞一条超长正文，反向校验必须变红。 */
+    const long = '这是一段刻意写进桌面 mock 摘要键里的中文长正文用来验证按来源豁免的 summary 反向校验还能不能真的抓到它继续延长文字确保中文字数稳稳超过六十个字的阈值再补一些内容让它一定达标不会被漏掉'
+    const m = bySrc.get('data')
+    m.set('summary', [...(m.get('summary') || []), long])
   }
 
   applyBreak(ns)
@@ -876,7 +912,7 @@ async function main() {
   console.log('\n=== 短文本豁免表反向校验（豁免键下不得出现超长样例） ===')
   const exemptHit = []
   for (const k of Object.keys(EXEMPT)) {
-    const list = vals.get(k) || []
+    const list = tableValues(k) || []
     let mc = 0
     let mt = 0
     let sample = ''
@@ -911,7 +947,7 @@ async function main() {
   check('meta.nontext', '非文本键表每条都有非空理由', nonTextReason.length === 0, nonTextReason.length ? `缺理由：${nonTextReason.join(', ')}` : `${Object.keys(NON_TEXT).length} 条非文本键均有理由`)
   const nonTextLong = []
   for (const k of Object.keys(NON_TEXT)) {
-    const list = vals.get(k) || []
+    const list = tableValues(k) || []
     const worst = list.reduce((m, s) => Math.max(m, cjkCount(s)), 0)
     if (worst >= QUALIFY_CJK) nonTextLong.push(`${k}（中文 ${worst}）`)
   }

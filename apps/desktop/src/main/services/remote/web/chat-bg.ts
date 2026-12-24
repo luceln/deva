@@ -92,8 +92,12 @@ export class ChatBgHub {
     return list
   }
 
-  /** 重算某会话的快照：与上次发出的不同才广播 `plus_chat_bg`。返回是否真的发了帧。 */
+  /**
+   * 重算某会话的快照：与上次发出的不同才广播 `plus_chat_bg`。返回是否真的发了帧。
+   * 会话已经删了（`forget` 之后还有后台子智能体收尾 / 边车晚到）直接返回 false：不向连接广播一个已删会话的空快照。
+   */
   refresh(sid: string): boolean {
+    if (!getSession(sid)) return false
     const list = this.snapshot(sid)
     // 结束了的任务不再留步骤（任务结束即删；列表里只对 running 的带 step）。
     const mine = this.steps.get(sid)

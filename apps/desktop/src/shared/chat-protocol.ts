@@ -702,6 +702,26 @@ export interface KnowledgeSourceRef {
   memoryId?: string
 }
 
+/**
+ * 回合终态提示码（弱化提示气泡）。**唯一来源**：`DisplayBlock`（主进程展示投影）、`StoredNotice`（会话边车）、
+ * 渲染层 store 的 `ChatBlock`、`WebNoticeCode`（手机端 `notice` 块）都引用这一份，不各自手写。
+ * - truncated=达输出上限被截断 / empty=通篇无回复 / refused=模型拒绝或内容策略拦截 / restored=仅回滚了代码 /
+ * - aborted=用户中止本轮 / step_limit=达到单次运行步数上限 / repeated=相同工具调用无进展 / degenerate=输出重复。
+ */
+export const NOTICE_CODES = [
+  'truncated',
+  'empty',
+  'refused',
+  'restored',
+  'aborted',
+  'step_limit',
+  'repeated',
+  'degenerate'
+] as const
+
+/** 回合终态提示码（`NOTICE_CODES` 的成员类型）。 */
+export type NoticeCode = (typeof NOTICE_CODES)[number]
+
 /** 重建历史用的展示消息（主进程从 provider Message[] 归约，去掉 base64 负载）。 */
 export type DisplayBlock =
   | { kind: 'text'; text: string }
@@ -711,10 +731,7 @@ export type DisplayBlock =
    * 弱化提示气泡：truncated=达输出上限被截断 / empty=通篇无回复 / restored=仅回滚了代码 /
    * aborted=用户中止了本轮（由 StoredNotice 边车还原）。
    */
-  | {
-      kind: 'notice'
-      code: 'truncated' | 'empty' | 'refused' | 'restored' | 'aborted' | 'step_limit' | 'repeated' | 'degenerate'
-    }
+  | { kind: 'notice'; code: NoticeCode }
   /**
    * 压缩提示（由 messages 里的摘要标记还原），摘要正文默认折叠。两轮之间压缩：自成一条，分隔线 +「以上对话
    * 已压缩为摘要」（first = 前面没有任何消息，旧版压缩删掉了原文，改写「较早的对话已压缩为摘要」）。

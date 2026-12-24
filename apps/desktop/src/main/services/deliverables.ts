@@ -34,63 +34,50 @@ const OPENABLE = new Set([
 
 const THUMB_SIZE = 128
 
+/** 一次交付查询的结果：`entries` 是原始项，下标与 `WebDelivered.index` / 桌面 IPC 的 `index` 一一对应。 */
+type DeliveredLookup = { entries: unknown[] } | 'invalid' | 'not-found'
+
 /**
- * 该对话里那次 present_files 调用交付的文件：取会话边车 delivered（已解析、去重）。
- * 边车缺失时回落历史里该调用参数中的绝对路径（早期版本把解析后的路径直接写进了参数，没有边车）。
+ * 该对话里那次 present_files 调用交付的**原始项**（不过滤、不挪下标）——所有「按 sid + 调用 id + 序号找交付物」
+ * 的入口都从这一份派生（桌面 inspect / open / thumbnail / reveal 与手机的文件下载 / reveal 同一口径）：
+ *  - 会话边车 `delivered`（已解析、去重）优先；
+ *  - 边车缺失时回落历史里该调用的入参 `paths`（早期版本把解析后的路径直接写进了参数，没有边车）；
+ *  - 没有该会话 / 没有这个调用 / 该调用不是 present_files → `not-found`；是 present_files 但入参没有 `paths` 数组 → `invalid`。
  */
-function deliveredPaths(sessionId: unknown, toolUseId: unknown): string[] {
-  if (typeof sessionId !== 'string' || typeof toolUseId !== 'string') return []
-  const s = getSession(sessionId)
-  if (!s) return []
-  const recorded = s.delivered?.[toolUseId]
-  if (recorded) return recorded
-  for (const m of s.messages) {
-    if (m.role !== 'assistant' || typeof m.content === 'string') continue
-    for (const p of m.content) {
-      if (p.type !== 'tool_use' || p.id !== toolUseId) continue
-      if (p.name !== 'present_files') return []
-      const paths = (p.input as { paths?: unknown } | null)?.paths
-      return Array.isArray(paths)
-        ? paths.filter((x): x is string => typeof x === 'string' && isAbsolute(x))
-        : []
-    }
-  }
-  return []
-}
-
-export function deliveredPath(sessionId: unknown, toolUseId: unknown, index: unknown): string | null {
-  if (typeof index !== 'number' || !Number.isInteger(index)) return null
-  return deliveredPaths(sessionId, toolUseId)[index] ?? null
-}
-
-/** `revealDelivered` 的三态结果：手机端 `plus_chat_act` 的 `reveal` 按它翻成 invalid / not-found（#121 阶段 3）。 */
-export type RevealDeliveredResult = 'ok' | 'invalid' | 'not-found'
-
-/** 该会话里那次交付的「第 index 项为什么不可用」：区分载荷/旧记录没有可用路径（invalid）与目标对不上（not-found）。 */
-function revealTarget(sessionId: string, toolUseId: string, index: number): string | 'invalid' | 'not-found' {
+function deliveredEntries(sessionId: unknown, toolUseId: unknown): DeliveredLookup {
+  if (typeof sessionId !== 'string' || !sessionId || typeof toolUseId !== 'string' || !toolUseId) return 'invalid'
   const s = getSession(sessionId)
   if (!s) return 'not-found'
   const recorded = s.delivered?.[toolUseId]
-  if (recorded) {
-    const p = recorded[index]
-    if (p === undefined) return 'not-found'
-    return typeof p === 'string' && p && isAbsolute(p) ? p : 'invalid'
-  }
-  // 无边车（早期会话）：回落那次 present_files 调用的入参。
+  if (recorded) return { entries: recorded }
   for (const m of s.messages) {
     if (m.role !== 'assistant' || typeof m.content === 'string') continue
     for (const p of m.content) {
       if (p.type !== 'tool_use' || p.id !== toolUseId) continue
       if (p.name !== 'present_files') return 'not-found'
       const paths = (p.input as { paths?: unknown } | null)?.paths
-      if (!Array.isArray(paths)) return 'invalid'
-      const raw = paths[index]
-      if (raw === undefined) return 'not-found'
-      return typeof raw === 'string' && raw && isAbsolute(raw) ? raw : 'invalid'
+      return Array.isArray(paths) ? { entries: paths } : 'invalid'
     }
   }
   return 'not-found'
 }
+
+/** 某一项是不是可用路径：非空字符串且是绝对路径（早期会话入参里可能有相对路径 / 非字符串项）。 */
+function usablePath(x: unknown): x is string {
+  return typeof x === 'string' && x !== '' && isAbsolute(x)
+}
+
+/** 第 index 项交付物的可用路径（按原始下标取，不因前面的非路径项挪位）；没有 / 不可用 → null。 */
+export function deliveredPath(sessionId: unknown, toolUseId: unknown, index: unknown): string | null {
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) return null
+  const r = deliveredEntries(sessionId, toolUseId)
+  if (typeof r === 'string') return null
+  const p = r.entries[index]
+  return usablePath(p) ? p : null
+}
+
+/** `revealDelivered` 的三态结果：手机端 `plus_chat_act` 的 `reveal` 按它翻成 invalid / not-found（#121 阶段 3）。 */
+export type RevealDeliveredResult = 'ok' | 'invalid' | 'not-found'
 
 /**
  * 在文件夹中显示该对话里那次交付的第 index 个文件（`deliverables:reveal` 与手机 `plus_chat_act` 的 `reveal`
@@ -106,10 +93,13 @@ export async function revealDelivered(
 ): Promise<RevealDeliveredResult> {
   if (typeof sessionId !== 'string' || !sessionId || typeof toolUseId !== 'string' || !toolUseId) return 'invalid'
   if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) return 'invalid'
-  const target = revealTarget(sessionId, toolUseId, index)
-  if (target === 'invalid' || target === 'not-found') return target
-  if (!(await isFile(target))) return 'not-found'
-  shell.showItemInFolder(target)
+  const r = deliveredEntries(sessionId, toolUseId)
+  if (typeof r === 'string') return r
+  const raw = r.entries[index]
+  if (raw === undefined) return 'not-found'
+  if (!usablePath(raw)) return 'invalid'
+  if (!(await isFile(raw))) return 'not-found'
+  shell.showItemInFolder(raw)
   return 'ok'
 }
 
@@ -122,22 +112,34 @@ export function registerDeliverablesIpc(): void {
   ipcMain.handle(
     'deliverables:inspect',
     async (_e, sessionId: unknown, toolUseId: unknown): Promise<DeliverableInfo[]> => {
-      // 会话里登记的预览：元数据 source 与交付物路径一致 → 该交付物是原型（#138 阶段 1 的识别标记）。
-      const paths = deliveredPaths(sessionId, toolUseId)
+      const r = deliveredEntries(sessionId, toolUseId)
+      const entries = typeof r === 'string' ? [] : r.entries
+      // 交付卡的序号 = 这里的数组下标 = 原始下标（open / thumbnail / reveal 与手机端 `WebDelivered.index` 同一口径）：
+      // 每一项都占一个位置、不滤掉不可用项，否则后面的项会前移，点开就对上别的文件。
+      const usable = entries.map((x) => (usablePath(x) ? x : null))
       // #147 会话内自动托管：交付卡要看「查看原型」了，路径是原型入口且还没登记 → 这里自动 ensurePreview（幂等），
       // 不再依赖用户手动触发；登记成功才带 preview 字段，失败（产物没构建等）只当普通文件显示，不拖垮整张卡。
       await Promise.all(
-        paths.map(async (p) => {
-          if (previewBySourceSync(sessionId, p) || !previewKindOfSource(p)) return
-          try {
-            await autoHostDeliveredPreview(sessionId, p)
-          } catch {
-            /* 托管失败不抛：下面按未登记处理 */
-          }
-        })
+        usable
+          .filter((p): p is string => p !== null)
+          .map(async (p) => {
+            if (previewBySourceSync(sessionId, p) || !previewKindOfSource(p)) return
+            try {
+              await autoHostDeliveredPreview(sessionId, p)
+            } catch {
+              /* 托管失败不抛：下面按未登记处理 */
+            }
+          })
       )
       return Promise.all(
-        paths.map(async (p) => {
+        entries.map(async (raw, i) => {
+          const p = usable[i]
+          if (!p) {
+            // 早期会话入参里的相对路径 / 非字符串项：没有可用路径（与 reveal 回 invalid 同口径）——不 stat、不给 size、
+            // 不可打开，但仍占住这个下标（与手机端为它出的 file 块同一位置）。
+            const text = typeof raw === 'string' ? raw : ''
+            return { path: text, name: text ? basename(text) : '', dir: text ? dirname(text) : '', size: null, openable: false }
+          }
           const st = await fs.stat(p).catch(() => null)
           const home = roleHomeOf(dirname(p))
           const pv = previewBySourceSync(sessionId, p)
