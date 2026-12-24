@@ -329,6 +329,8 @@ export interface LoopRun {
 /** 一步模型请求的产出，见 streamModelStep。 */
 interface ModelStep {
   assistantText: string
+  /** 本步思考全文（#121 起随 tool_use 落进 StoredSession.thinking，手机回看据此还原思考块）。 */
+  thinking: string
   toolCalls: StepToolCall[]
   stopReason: StopReason
   /** 本步被中止 / 出错打断（而非干净结束），见 commitStep。 */
@@ -964,7 +966,7 @@ async function streamModelStep(run: LoopRun): Promise<ModelStep> {
     }
     break // 本步干净结束
   }
-  return { assistantText, toolCalls, stopReason, interrupted, pendingUsage, usageGated }
+  return { assistantText, toolCalls, stopReason, interrupted, pendingUsage, usageGated, thinking: thinkingText }
 }
 
 /**
@@ -993,6 +995,13 @@ async function commitStep(
     })
   if (content.length) history.push({ role: 'assistant', content })
   if (assistantText) run.finalText = assistantText
+  // 思考落盘（#121）：按本步首个 tool_use 的 id 记这份思考（只作展示，不进 messages / 不回放模型）。
+  // 没有工具调用的收尾步无 tool_use 可作键，不记（旧会话无此字段，回看不产思考块）。
+  if (st.thinking.trim() && toolCalls.length) {
+    const anchor = toolCalls[0].id
+    const sess = getSession(sessionId)
+    if (sess) sess.thinking = { ...sess.thinking, [anchor]: st.thinking }
+  }
 
   const cut: 'aborted' | 'error' | 'degenerate' | null =
     interrupted ?? (stopReason === 'aborted' || stopReason === 'error' ? stopReason : null)

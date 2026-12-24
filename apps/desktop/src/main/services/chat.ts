@@ -32,6 +32,8 @@ import type {
   PendingMemberReq,
   PlanResponse,
   ResolveAutotaskResult,
+  RewindApplyResult,
+  RewindUndoResult,
   TakenInserts
 } from '../../shared/chat-protocol'
 import { ipcMain, type BrowserWindow } from 'electron'
@@ -299,6 +301,7 @@ function deleteTurns(s: StoredSession, turnIndices: number[]): void {
   s.checkpoints = prune(s.checkpoints)
   s.background = prune(s.background)
   s.durations = prune(s.durations)
+  s.thinking = prune(s.thinking)
   // 派发在被删轮次里、仍在后台跑的子智能体就地中止（不再通知）；创建或续聊发生在被删轮次的子智能体整条删除：
   // 删掉的内容模型不再看到，子智能体的上下文里也不该留着。
   cancelBackground(s.id, liveUseIds)
@@ -349,6 +352,17 @@ export interface ChatRuntime {
   setModel(sessionId: string, modelRef: string): boolean
   setArchived(sessionId: string, archived: boolean): boolean
   deleteSession(sessionId: string): void
+  /**
+   * #121：会话动作（撤回插入 / 压缩 / 删轮 / 回滚四件套）。桌面 IPC 与手机 `plus_chat_act` 共用这一组
+   * 服务层入口（锁 / 历史改写闸门一视同仁），逻辑只写一份（见文件下方「对话框服务层入口」一节）。
+   */
+  rewindList(sessionId: string): { turns: RewindTurnStat[]; canUndo: boolean }
+  rewindPreview(sessionId: string, turn: number): Promise<{ files: RewindFile[]; commands: string[] } | null>
+  rewindApply(req: ChatRewindApplyRequest): Promise<RewindApplyResult>
+  rewindUndo(sessionId: string): Promise<RewindUndoResult>
+  deleteTurns(sessionId: string, turns: number[]): DisplayMessage[] | null
+  withdrawInserts(sessionId: string): TakenInserts
+  compact(sessionId: string): Promise<{ turnId: string; status: CompactStatus; message?: string }>
 }
 let chatRuntime: ChatRuntime | null = null
 export function getChatRuntime(): ChatRuntime | null {
@@ -574,6 +588,209 @@ function answerDispatch(payload: DispatchResponse): boolean {
   return true
 }
 
+/* ───────── 对话框服务层入口（#121）：桌面 IPC 与手机 `plus_chat_act` 共用这一组函数，逻辑只写一份 ───────── */
+
+/** 回滚面板列表屏：每轮自身的改动量 + 能否撤销上次回滚。 */
+function rewindListOf(sessionId: string): { turns: RewindTurnStat[]; canUndo: boolean } {
+  const s = getSession(sessionId)
+  if (!s) return { turns: [], canUndo: false }
+  return { turns: summarizeTurns(s, turnToolIds(s.messages)), canUndo: pendingUndo.has(sessionId) }
+}
+
+/** 回滚面板详情屏：回到第 turn 轮之前要动哪些文件与哪些命令的影响撤不回。 */
+async function rewindPreviewOf(
+  sessionId: string,
+  turn: number
+): Promise<{ files: RewindFile[]; commands: string[] } | null> {
+  const s = getSession(sessionId)
+  if (!s) return null
+  const turns = turnToolIds(s.messages)
+  if (!Number.isInteger(turn) || turn < 0 || turn >= turns.length) return null
+  return publicPreview(await planRewind(s, turns.slice(turn).flat(), s.focusRoot ?? null))
+}
+
+/** 执行回滚：回到第 turn 轮开始之前（代码类恢复文件，对话类删掉第 turn 轮起的全部轮）。 */
+async function rewindApplyTo(req: ChatRewindApplyRequest): Promise<RewindApplyResult> {
+  const s = getSession(req.sessionId)
+  if (!s) return { ok: false, error: 'no-session' }
+  if (historyLocked(s.id)) return { ok: false, error: 'busy' }
+  const turns = turnToolIds(s.messages)
+  const k = req.turn
+  if (!Number.isInteger(k) || k < 0 || k >= turns.length) return { ok: false, error: 'bad-turn' }
+  const withCode = req.mode === 'both' || req.mode === 'code'
+  const withConversation = req.mode === 'both' || req.mode === 'conversation'
+
+  rewinding.add(s.id)
+  try {
+    // 撤销快照：deleteTurns 对这些字段一律整体重新赋值（不原地改），故存引用即可；
+    // lastKnown 会被 applyFiles 原地更新，须拷一份。
+    const undo: RewindUndo = {
+      files: [],
+      state: {
+        messages: s.messages,
+        notices: s.notices,
+        proposals: s.proposals,
+        asks: s.asks,
+        summaries: s.summaries,
+        delivered: s.delivered,
+        background: s.background,
+        durations: s.durations,
+        thinking: s.thinking,
+        plans: s.plans,
+        autotasks: s.autotasks,
+        todos: s.todos,
+        todoCancelled: s.todoCancelled,
+        checkpoints: s.checkpoints,
+        lastKnown: s.lastKnown ? { ...s.lastKnown } : undefined,
+        restoreNote: s.restoreNote,
+        lastInputTokens: s.lastInputTokens
+      }
+    }
+
+    let restored: string[] = []
+    let skipped: { rel: string; reason: RewindStatus | 'error' }[] = []
+    if (withCode) {
+      const plan = await planRewind(s, turns.slice(k).flat(), s.focusRoot ?? null)
+      const force = new Set((req.force ?? []).filter((p): p is string => typeof p === 'string'))
+      const r = await applyFiles(s, plan, force)
+      restored = r.restored
+      skipped = r.skipped
+      undo.files = r.undo
+    }
+
+    if (withConversation) {
+      deleteTurns(
+        s,
+        Array.from({ length: turns.length - k }, (_, i) => k + i)
+      )
+      // 实测输入量描述的是删轮前的长历史，留着会让下一轮误触发压缩；清掉即回落字符估算。
+      s.lastInputTokens = undefined
+    } else if (restored.length) {
+      // 仅恢复代码：对话还记着被撤销的改动——下一条消息把回滚说明带给模型，并在对话流里留一条提示。
+      const note = buildRestoreNote(restored)
+      s.restoreNote = s.restoreNote ? `${s.restoreNote}\n\n${note}` : note
+      s.notices = [
+        ...(s.notices ?? []),
+        { after: s.messages.length, kind: 'notice', code: 'restored' }
+      ]
+    }
+
+    if (withConversation || restored.length) pendingUndo.set(s.id, undo)
+    s.updatedAt = Date.now()
+    saveProject(s.id)
+    if (withConversation) emitTodos(s)
+    return { ok: true, messages: displayOf(s), restored, skipped }
+  } finally {
+    rewinding.delete(s.id)
+    // 回滚期间结束的后台子智能体：此刻再为它们起轮。推迟一拍，让回滚结果先于新一轮的事件到达渲染层
+    //（渲染层拿到结果会整份替换气泡）。
+    setTimeout(() => wakeForNotices(s.id), 0)
+  }
+}
+
+/** 撤销上次回滚：文件写回回滚前的字节（只动回滚后未再被改过的），对话状态整体换回快照。 */
+async function rewindUndoOf(sessionId: string): Promise<RewindUndoResult> {
+  const s = getSession(sessionId)
+  const undo = pendingUndo.get(sessionId)
+  if (!s || !undo) return { ok: false, error: 'no-undo' }
+  if (historyLocked(sessionId)) return { ok: false, error: 'busy' }
+  rewinding.add(sessionId)
+  try {
+    pendingUndo.delete(sessionId)
+    const r = await undoFiles(undo.files)
+    Object.assign(s, undo.state)
+    s.updatedAt = Date.now()
+    saveProject(sessionId)
+    collectBlobs(s)
+    emitTodos(s)
+    return { ok: true, messages: displayOf(s), restored: r.restored, skipped: r.skipped }
+  } finally {
+    rewinding.delete(sessionId)
+    setTimeout(() => wakeForNotices(sessionId), 0)
+  }
+}
+
+/** 按「轮」删除对话（同步删上下文）；历史被锁时返回 null。 */
+function deleteTurnsOf(sessionId: string, turns: number[]): DisplayMessage[] | null {
+  const s = getSession(sessionId)
+  if (!s) return []
+  if (historyLocked(sessionId)) return null
+  deleteTurns(s, Array.isArray(turns) ? turns : [])
+  // 撤销上次回滚会把刚删掉的轮复活，快照就此失效；被删轮的 blob 随之可回收。
+  pendingUndo.delete(sessionId)
+  saveProject(sessionId)
+  collectBlobs(s)
+  emitTodos(s)
+  return displayOf(s)
+}
+
+/** 撤回本会话全部待送达的插入消息（合并后的原文 + 附件）。 */
+function withdrawInsertsOf(sessionId: string): TakenInserts {
+  return takeInserts(sessionId) ?? { text: '', attachments: [] }
+}
+
+/**
+ * 手动压缩（桌面输入框 /compact 与手机 `plus_chat_act` 的 compact 共用）：立即压缩历史，只回发 compacted + done。
+ * 返回压缩结果（status / message）与此次的 turnId。
+ */
+async function compactSessionOf(
+  sessionId: string,
+  model?: ChatModelConfig
+): Promise<{ turnId: string; status: CompactStatus; message?: string }> {
+  // 历史正被改写（见 historyLocked）：不压，请求直接失败，渲染层撤掉占位并提示原因。
+  if (historyLocked(sessionId))
+    throw new Error(
+      isEn()
+        ? 'This chat is busy right now. Try compacting again when it finishes.'
+        : '这个对话正在进行中，请等它结束后再压缩。'
+    )
+  const turnId = genId('turn')
+  const controller = new AbortController()
+  activeTurns.set(turnId, controller)
+  compacting.add(sessionId)
+  let status: CompactStatus = 'none'
+  let message: string | undefined
+  try {
+    const session = getSession(sessionId)
+    if (session) {
+      // 桌面端传渲染层的同名模型；手机端没有这一份，回落到当前默认模型（与 runTurn 的回落同源）。
+      const fallback = model ?? resolveDefaultModel()
+      if (!fallback)
+        throw new Error(
+          isEn()
+            ? 'No model is available yet. Configure one in Settings → Models.'
+            : '还没有可用的模型，请先在设置里配置并选定模型。'
+        )
+      // 与 runTurn 同源：按**本对话**模型（快照固定）压缩——窗口与摘要模型都用它，删除则回落 model。
+      const r = await compactWithStatus(turnId, sessionId, {
+        session,
+        model: resolveModelRef(session.model, fallback),
+        signal: controller.signal
+      })
+      status = r.status
+      message = r.message
+      if (status === 'failed') console.warn('[compaction] 手动压缩失败：', message)
+      if (status === 'compacted') {
+        // 压缩不删消息，被压的轮照样能回滚（检查点保留）；撤销快照是改写前的整份历史，随之作废。
+        pendingUndo.delete(sessionId)
+        saveProject(sessionId)
+      }
+    }
+    emit(turnId, sessionId, { type: 'compacted', scope: 'manual', status, message })
+  } catch (e) {
+    status = 'failed'
+    message = (e as Error)?.message ?? String(e)
+    emit(turnId, sessionId, { type: 'compacted', scope: 'manual', status, message })
+  } finally {
+    activeTurns.delete(turnId)
+    compacting.delete(sessionId)
+    emit(turnId, sessionId, { type: 'done', stopReason: 'end_turn' })
+    // 压缩期间结束的后台子智能体：此刻再为它们起轮。
+    wakeForNotices(sessionId)
+  }
+  return { turnId, status, message }
+}
+
 export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   setWindowGetter(getWin)
   // 渲染层只是总线的一个订阅者（远程通道是另一个，见 remote/hub.ts）。
@@ -624,7 +841,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('chat:insert', (_e, payload: ChatInsertRequest): ChatInsertResult => insertMessage(payload))
   ipcMain.handle(
     'chat:withdraw-inserts',
-    (_e, sessionId: string): TakenInserts => takeInserts(sessionId) ?? { text: '', attachments: [] }
+    (_e, sessionId: string): TakenInserts => withdrawInsertsOf(sessionId)
   )
 
   /* 说明：persona 绑定与聚焦工作区都已由 ensureSession 落在 session 上，runTurn 内直接读取 —— 见其实现。 */
@@ -633,53 +850,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle(
     'chat:compact',
     async (_e, payload: ChatCompactRequest): Promise<{ turnId: string }> => {
-      const { sessionId, model } = payload
-      // 历史正被改写（见 historyLocked）：不压，请求直接失败，渲染层撤掉占位并提示原因。
-      if (historyLocked(sessionId))
-        throw new Error(
-          isEn()
-            ? 'This chat is busy right now. Try compacting again when it finishes.'
-            : '这个对话正在进行中，请等它结束后再压缩。'
-        )
-      const turnId = genId('turn')
-      const controller = new AbortController()
-      activeTurns.set(turnId, controller)
-      compacting.add(sessionId)
-      try {
-        const session = getSession(sessionId)
-        let status: CompactStatus = 'none'
-        let message: string | undefined
-        if (session) {
-          // 与 runTurn 同源：按**本对话**模型（快照固定）压缩——窗口与摘要模型都用它，删除则回落 model。
-          const r = await compactWithStatus(turnId, sessionId, {
-            session,
-            model: resolveModelRef(session.model, model),
-            signal: controller.signal
-          })
-          status = r.status
-          message = r.message
-          if (status === 'failed') console.warn('[compaction] 手动压缩失败：', message)
-          if (status === 'compacted') {
-            // 压缩不删消息，被压的轮照样能回滚（检查点保留）；撤销快照是改写前的整份历史，随之作废。
-            pendingUndo.delete(sessionId)
-            saveProject(sessionId)
-          }
-        }
-        emit(turnId, sessionId, { type: 'compacted', scope: 'manual', status, message })
-      } catch (e) {
-        emit(turnId, sessionId, {
-          type: 'compacted',
-          scope: 'manual',
-          status: 'failed',
-          message: (e as Error)?.message ?? String(e)
-        })
-      } finally {
-        activeTurns.delete(turnId)
-        compacting.delete(sessionId)
-        emit(turnId, sessionId, { type: 'done', stopReason: 'end_turn' })
-        // 压缩期间结束的后台子智能体：此刻再为它们起轮。
-        wakeForNotices(sessionId)
-      }
+      const { turnId } = await compactSessionOf(payload.sessionId, payload.model)
       return { turnId }
     }
   )
@@ -1141,18 +1312,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
       sessionId: string,
       _workspaceRoot: string | null,
       turnIndices: number[]
-    ): DisplayMessage[] | null => {
-      const s = getSession(sessionId)
-      if (!s) return []
-      if (historyLocked(sessionId)) return null
-      deleteTurns(s, Array.isArray(turnIndices) ? turnIndices : [])
-      // 撤销上次回滚会把刚删掉的轮复活，快照就此失效；被删轮的 blob 随之可回收。
-      pendingUndo.delete(sessionId)
-      saveProject(sessionId)
-      collectBlobs(s)
-      emitTodos(s)
-      return displayOf(s)
-    }
+    ): DisplayMessage[] | null => deleteTurnsOf(sessionId, turnIndices)
   )
 
   // 待办清单：渲染层切到某会话时拉取当前状态（此后的变化都走 todos 事件推送）。
@@ -1183,151 +1343,21 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   // 回滚面板列表屏：每轮自身的改动量（文件数 / +N −M / 是否跑过命令）+ 能否撤销上次回滚。
   ipcMain.handle(
     'chat:rewind-list',
-    (_e, sessionId: string): { turns: RewindTurnStat[]; canUndo: boolean } => {
-      const s = getSession(sessionId)
-      if (!s) return { turns: [], canUndo: false }
-      return { turns: summarizeTurns(s, turnToolIds(s.messages)), canUndo: pendingUndo.has(sessionId) }
-    }
+    (_e, sessionId: string): { turns: RewindTurnStat[]; canUndo: boolean } => rewindListOf(sessionId)
   )
 
   // 回滚面板详情屏：回到第 turn 轮之前要动哪些文件（动作 / 状态 / +N −M）与哪些命令的影响撤不回。
   ipcMain.handle(
     'chat:rewind-preview',
-    async (
-      _e,
-      sessionId: string,
-      turn: number
-    ): Promise<{ files: RewindFile[]; commands: string[] } | null> => {
-      const s = getSession(sessionId)
-      if (!s) return null
-      const turns = turnToolIds(s.messages)
-      if (!Number.isInteger(turn) || turn < 0 || turn >= turns.length) return null
-      return publicPreview(await planRewind(s, turns.slice(turn).flat(), s.focusRoot ?? null))
-    }
+    async (_e, sessionId: string, turn: number): Promise<{ files: RewindFile[]; commands: string[] } | null> =>
+      rewindPreviewOf(sessionId, turn)
   )
 
   // 执行回滚：回到第 turn 轮开始之前。代码类模式恢复文件，对话类模式删掉第 turn 轮起的全部轮。
-  ipcMain.handle(
-    'chat:rewind-apply',
-    async (
-      _e,
-      req: ChatRewindApplyRequest
-    ): Promise<
-      | {
-          ok: true
-          messages: DisplayMessage[]
-          restored: string[]
-          skipped: { rel: string; reason: RewindStatus | 'error' }[]
-        }
-      | { ok: false; error: 'no-session' | 'busy' | 'bad-turn' }
-    > => {
-      const s = getSession(req.sessionId)
-      if (!s) return { ok: false, error: 'no-session' }
-      if (historyLocked(s.id)) return { ok: false, error: 'busy' }
-      const turns = turnToolIds(s.messages)
-      const k = req.turn
-      if (!Number.isInteger(k) || k < 0 || k >= turns.length) return { ok: false, error: 'bad-turn' }
-      const withCode = req.mode === 'both' || req.mode === 'code'
-      const withConversation = req.mode === 'both' || req.mode === 'conversation'
-
-      rewinding.add(s.id)
-      try {
-        // 撤销快照：deleteTurns 对这些字段一律整体重新赋值（不原地改），故存引用即可；
-        // lastKnown 会被 applyFiles 原地更新，须拷一份。
-        const undo: RewindUndo = {
-          files: [],
-          state: {
-            messages: s.messages,
-            notices: s.notices,
-            proposals: s.proposals,
-            asks: s.asks,
-            summaries: s.summaries,
-            delivered: s.delivered,
-            background: s.background,
-            durations: s.durations,
-            plans: s.plans,
-            autotasks: s.autotasks,
-            todos: s.todos,
-            todoCancelled: s.todoCancelled,
-            checkpoints: s.checkpoints,
-            lastKnown: s.lastKnown ? { ...s.lastKnown } : undefined,
-            restoreNote: s.restoreNote,
-            lastInputTokens: s.lastInputTokens
-          }
-        }
-
-        let restored: string[] = []
-        let skipped: { rel: string; reason: RewindStatus | 'error' }[] = []
-        if (withCode) {
-          const plan = await planRewind(s, turns.slice(k).flat(), s.focusRoot ?? null)
-          const force = new Set((req.force ?? []).filter((p): p is string => typeof p === 'string'))
-          const r = await applyFiles(s, plan, force)
-          restored = r.restored
-          skipped = r.skipped
-          undo.files = r.undo
-        }
-
-        if (withConversation) {
-          deleteTurns(
-            s,
-            Array.from({ length: turns.length - k }, (_, i) => k + i)
-          )
-          // 实测输入量描述的是删轮前的长历史，留着会让下一轮误触发压缩；清掉即回落字符估算。
-          s.lastInputTokens = undefined
-        } else if (restored.length) {
-          // 仅恢复代码：对话还记着被撤销的改动——下一条消息把回滚说明带给模型，并在对话流里留一条提示。
-          const note = buildRestoreNote(restored)
-          s.restoreNote = s.restoreNote ? `${s.restoreNote}\n\n${note}` : note
-          s.notices = [
-            ...(s.notices ?? []),
-            { after: s.messages.length, kind: 'notice', code: 'restored' }
-          ]
-        }
-
-        if (withConversation || restored.length) pendingUndo.set(s.id, undo)
-        s.updatedAt = Date.now()
-        saveProject(s.id)
-        if (withConversation) emitTodos(s)
-        return { ok: true, messages: displayOf(s), restored, skipped }
-      } finally {
-        rewinding.delete(s.id)
-        // 回滚期间结束的后台子智能体：此刻再为它们起轮。推迟一拍，让回滚结果先于新一轮的事件到达渲染层
-        //（渲染层拿到结果会整份替换气泡）。
-        setTimeout(() => wakeForNotices(s.id), 0)
-      }
-    }
-  )
+  ipcMain.handle('chat:rewind-apply', async (_e, req: ChatRewindApplyRequest): Promise<RewindApplyResult> => rewindApplyTo(req))
 
   // 撤销上次回滚：文件写回回滚前的字节（只动回滚后未再被改过的），对话状态整体换回快照。
-  ipcMain.handle(
-    'chat:rewind-undo',
-    async (
-      _e,
-      sessionId: string
-    ): Promise<
-      | { ok: true; messages: DisplayMessage[]; restored: string[]; skipped: string[] }
-      | { ok: false; error: 'no-undo' | 'busy' }
-    > => {
-      const s = getSession(sessionId)
-      const undo = pendingUndo.get(sessionId)
-      if (!s || !undo) return { ok: false, error: 'no-undo' }
-      if (historyLocked(sessionId)) return { ok: false, error: 'busy' }
-      rewinding.add(sessionId)
-      try {
-        pendingUndo.delete(sessionId)
-        const r = await undoFiles(undo.files)
-        Object.assign(s, undo.state)
-        s.updatedAt = Date.now()
-        saveProject(sessionId)
-        collectBlobs(s)
-        emitTodos(s)
-        return { ok: true, messages: displayOf(s), restored: r.restored, skipped: r.skipped }
-      } finally {
-        rewinding.delete(sessionId)
-        setTimeout(() => wakeForNotices(sessionId), 0)
-      }
-    }
-  )
+  ipcMain.handle('chat:rewind-undo', async (_e, sessionId: string): Promise<RewindUndoResult> => rewindUndoOf(sessionId))
 
   ipcMain.handle('chat:ask-response', (_e, payload: AskResponse): { ok: boolean } => ({
     ok: answerAsk(payload)
@@ -1371,6 +1401,13 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     deleteSession: (sessionId) => {
       deleteSessionAll(sessionId)
       publishRemoteChange({ sessionId, kind: 'deleted' })
-    }
+    },
+    rewindList: rewindListOf,
+    rewindPreview: rewindPreviewOf,
+    rewindApply: rewindApplyTo,
+    rewindUndo: rewindUndoOf,
+    deleteTurns: deleteTurnsOf,
+    withdrawInserts: withdrawInsertsOf,
+    compact: (sessionId) => compactSessionOf(sessionId)
   }
 }

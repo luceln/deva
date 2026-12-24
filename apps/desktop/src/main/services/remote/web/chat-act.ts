@@ -1,0 +1,138 @@
+import type { PlusChatActError, PlusChatActKey } from '../../../../shared/remote-web-plus'
+import type { RewindMode } from '../../../../shared/chat-protocol'
+import type { WebServerFrame } from '../../../../shared/remote-web'
+import { getChatRuntime } from '../../chat'
+
+/**
+ * 手机端 plus 扩展：会话动作（#121，`plus_chat_act`）。
+ *
+ * 请求-响应式：手机发 `{ t: 'plus_chat_act', rid, sid, act }`，电脑端只回发起连接一条
+ * `plus_chat_act_result`（rid 原样带回）：成功 `{ ok: true, k, data }`，失败 `{ ok: false, error, message }`。
+ *
+ * ## 走哪条路
+ * 全部转给 `ChatRuntime` 的服务层入口（与桌面 IPC `chat:*` 同一个函数，见 chat.ts「对话框服务层入口」一节）：
+ * 历史改写锁（historyLocked）、回滚期间锁、检查点、模型回落都在那一层，手机不绕过、也不另写一份。
+ *
+ * ## 各动作的 data（与桌面 IPC 的返回同形）
+ *  - `withdraw`：`TakenInserts`（撤回的全部待送达插入消息：合并原文 + 附件）
+ *  - `compact`：`{ turnId, status, message? }`（与 `chat:compact` 同形）
+ *  - `rewind-list`：`{ turns: RewindTurnStat[], canUndo }`
+ *  - `rewind-preview`：`{ files: RewindFile[], commands: string[] }`
+ *  - `rewind-apply`：`RewindApplyResult`
+ *  - `rewind-undo`：`RewindUndoResult`
+ *  - `delete-turns`：`DisplayMessage[]`（删完后的展示气泡）
+ *
+ * ## 不做
+ * 不校验会话是否成员会话（主对话与成员会话一视同仁）；不在服务端做二次确认（回滚的「覆盖冲突文件」由手机
+ * 在预览里勾选后经 `force` 传来，主进程只认重算计划里确为冲突的那些）。
+ */
+
+/** 全部动作键（与 `PlusChatActKey` 一一对应）：认不出的 k 回 bad-action。 */
+const ACT_KEYS: readonly PlusChatActKey[] = [
+  'withdraw',
+  'compact',
+  'rewind-list',
+  'rewind-preview',
+  'rewind-apply',
+  'rewind-undo',
+  'delete-turns'
+]
+
+function isRewindMode(v: unknown): v is RewindMode {
+  return v === 'both' || v === 'conversation' || v === 'code'
+}
+
+function isTurn(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0
+}
+
+/**
+ * `plus_chat_act` 的通道处理：执行一次会话动作，回 `plus_chat_act_result`（只回发起连接，rid 原样带回）。
+ * 缺 rid 回现有错误帧 `err`（没法关联回执）。
+ */
+export function handlePlusChatAct(
+  send: (f: WebServerFrame) => void,
+  rid: unknown,
+  sid: unknown,
+  act: unknown
+): void {
+  if (typeof rid !== 'string' || !rid) {
+    send({ t: 'err', code: 'bad_request', message: 'plus_chat_act 缺少 rid，无法回执' })
+    return
+  }
+  const ok = (key: PlusChatActKey, data: unknown): void => {
+    send({ t: 'plus_chat_act_result', rid, ok: true, k: key, data })
+  }
+  const fail = (error: PlusChatActError, message?: string): void => {
+    send({ t: 'plus_chat_act_result', rid, ok: false, error, ...(message ? { message } : {}) })
+  }
+  if (!act || typeof act !== 'object' || typeof (act as { k?: unknown }).k !== 'string') {
+    fail('bad-action', 'act 形状不对')
+    return
+  }
+  const k = (act as { k: string }).k
+  if (!(ACT_KEYS as readonly string[]).includes(k)) {
+    fail('bad-action', `不认识的动作：${k}`)
+    return
+  }
+  const kind = k as PlusChatActKey
+  if (typeof sid !== 'string' || !sid) {
+    fail('invalid', '缺少会话编号 sid')
+    return
+  }
+  const rt = getChatRuntime()
+  if (!rt) {
+    fail('error', 'Deva 还没准备好，请稍后再试。')
+    return
+  }
+  const a = act as Record<string, unknown>
+  void (async () => {
+    try {
+      switch (kind) {
+        case 'withdraw':
+          return ok(kind, rt.withdrawInserts(sid))
+        case 'compact':
+          return ok(kind, await rt.compact(sid))
+        case 'rewind-list':
+          return ok(kind, rt.rewindList(sid))
+        case 'rewind-preview': {
+          if (!isTurn(a.turn)) return fail('invalid', 'turn 必须是非负整数轮号')
+          const r = await rt.rewindPreview(sid, a.turn)
+          if (!r) return fail('not-found', '这个对话或这一轮不存在。')
+          return ok(kind, r)
+        }
+        case 'rewind-apply': {
+          if (!isTurn(a.turn)) return fail('invalid', 'turn 必须是非负整数轮号')
+          if (!isRewindMode(a.mode)) return fail('invalid', 'mode 只能是 both / conversation / code')
+          const force = Array.isArray(a.force)
+            ? a.force.filter((p): p is string => typeof p === 'string')
+            : undefined
+          const r = await rt.rewindApply({
+            sessionId: sid,
+            turn: a.turn,
+            mode: a.mode,
+            ...(force ? { force } : {})
+          })
+          if (r.ok) return ok(kind, r)
+          // no-session 与桌面 IPC 的语义一致：会话不存在；busy / bad-turn 原样带回。
+          return fail(r.error === 'no-session' ? 'not-found' : r.error)
+        }
+        case 'rewind-undo': {
+          const r = await rt.rewindUndo(sid)
+          if (r.ok) return ok(kind, r)
+          return fail(r.error, r.error === 'no-undo' ? '没有可撤销的回滚。' : '这个对话正在进行中，请等它结束后再撤销。')
+        }
+        case 'delete-turns': {
+          if (!Array.isArray(a.turns) || !a.turns.every(isTurn)) return fail('invalid', 'turns 必须是非负整数轮号数组')
+          const r = rt.deleteTurns(sid, a.turns)
+          if (!r) return fail('busy', '这个对话正在进行中，请等它结束后再删除。')
+          return ok(kind, r)
+        }
+      }
+    } catch (e) {
+      const message = (e as Error)?.message ?? String(e)
+      console.warn(`[remote-web] plus_chat_act 执行异常（rid ${rid}, ${kind}）：${message}`)
+      fail('error', message)
+    }
+  })()
+}

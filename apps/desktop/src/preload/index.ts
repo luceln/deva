@@ -41,7 +41,12 @@ import type {
   ContextUsage,
   BlockedProviderRef,
   BrokenRef,
-  ModelSwapResult
+  ModelSwapResult,
+  RewindTurnStat,
+  RewindPreview,
+  RewindApplyRequest,
+  RewindApplyResult,
+  RewindUndoResult
 } from '../shared/chat-protocol'
 import type { ConfigChangedEvent, ConfigSetResult } from '../shared/config-protocol'
 // 二开独有的两块通道独立成模块（上游没有这些功能，搬出去可避免上游改动本文件时冲突）。
@@ -193,63 +198,7 @@ export interface MemberMeta {
 /** 名片草稿（角色 / 定时任务）：主进程与渲染层共用 shared/drafts.ts。 */
 export type { AgentDraft, AutotaskDraft }
 
-/** 回滚列表里每轮自身的改动量（与 services/checkpoints.ts 的 RewindTurnStat 对齐）。 */
-export interface RewindTurnStat {
-  turn: number
-  fileCount: number
-  added: number
-  removed: number
-  /** 含近似 / 二进制 / 过大等无法精确计数的文件。 */
-  approx: boolean
-  hasExec: boolean
-}
-
-/** 回滚对单个文件的动作：写回 / 删除（目标是不存在）/ 重建（现已不存在）/ 无需改动。 */
-export type RewindAction = 'restore' | 'delete' | 'create' | 'none'
-/** ok=可回滚；conflict=回滚点之后被外部改过；link=链接文件跳过。 */
-export type RewindStatus = 'ok' | 'conflict' | 'link' | 'blob_missing' | 'too_large'
-
-/** 回滚预览里的一个文件（只有摘要，不含内容；与 services/checkpoints.ts 的 RewindFile 对齐）。 */
-export interface RewindFile {
-  path: string
-  rel: string
-  action: RewindAction
-  status: RewindStatus
-  added?: number
-  removed?: number
-  approx?: boolean
-  binary?: boolean
-}
-
-export interface RewindPreview {
-  files: RewindFile[]
-  /** 目标轮起跑过的命令：其影响无法撤销，面板只提示条数不逐条列出。 */
-  commands: string[]
-}
-
-/** 回滚模式：both=代码与对话 / conversation=仅对话 / code=仅代码。 */
-export type RewindMode = 'both' | 'conversation' | 'code'
-
-export interface RewindApplyRequest {
-  sessionId: string
-  turn: number
-  mode: RewindMode
-  /** 勾选「仍然覆盖」的冲突文件路径（RewindFile.path）。 */
-  force?: string[]
-}
-
-export type RewindApplyResult =
-  | {
-      ok: true
-      messages: DisplayMessage[]
-      restored: string[]
-      skipped: { rel: string; reason: RewindStatus | 'error' }[]
-    }
-  | { ok: false; error: 'no-session' | 'busy' | 'bad-turn' }
-
-export type RewindUndoResult =
-  | { ok: true; messages: DisplayMessage[]; restored: string[]; skipped: string[] }
-  | { ok: false; error: 'no-undo' | 'busy' }
+/** 回滚（#121）：九件套类型唯一来源在 shared/chat-protocol.ts，由上面的 `export type *` 整份转发，不再复述。 */
 
 /** 技能记录（与 services/skills.ts 的 SkillRecord 对齐）。 */
 export interface SkillRecord {

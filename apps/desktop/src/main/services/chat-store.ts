@@ -179,6 +179,13 @@ export interface StoredSession {
    */
   durations?: Record<string, number>
   /**
+   * 思考过程边车（#121）：按该步**首个** tool_use 的 id 记录这一步的思考全文（思考不进 messages、不回放给模型，
+   * 只作展示）。手机端 `plus_chat_stream` 流式帧之外的「历史回看 / 重连补发」据它还原思考块（见 views.ts 的
+   * toWebMessages）。按 toolUseId 记录，故压缩重排 messages 无需调整；按轮删除时随 tool_use 修剪（同 durations）。
+   * 旧会话没有这个字段：不产出思考块。没有工具调用的收尾步不记（无 tool_use 作键）。
+   */
+  thinking?: Record<string, string>
+  /**
    * @deprecated 已废弃的「项目分桶键」（旧 IDE 式外壳遗留）。对话优先外壳无项目概念、`listSessions` 列全部，
    * 故此字段不再读写；仅为兼容历史 JSON 保留可选声明（读时忽略、新存不产生）。见文件头注释。
    */

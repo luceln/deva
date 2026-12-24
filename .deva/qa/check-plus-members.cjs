@@ -28,7 +28,7 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { stripComments } = require('./lib/strip-comments.cjs')
+const { stripComments, sliceBraced } = require('./lib/strip-comments.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -240,7 +240,15 @@ function statics() {
   )
   yes(
     'A16 pushSession：成员会话不再广播 session_gone（只有真没了才发）',
-    /if \(!m\) return this\.broadcast\(\{ t: 'session_gone', sid \}\)\n\s*if \(!this\.visible\(m\)\) return\n/.test(ad)
+    (() => {
+      // 只断言「真没了才广播 session_gone、其后紧跟成员会话的静默返回」；forget 归 check-plus-chat-stream 的 S15 管，免得挪个位置就无关变红。
+      const at = ad.indexOf('if (!m) {')
+      const brace = at >= 0 ? ad.indexOf('{', at) : -1
+      const body = brace >= 0 ? sliceBraced(ad, brace) : null
+      if (!body) return false
+      const after = ad.slice(brace + body.length)
+      return /return this\.broadcast\(\{ t: 'session_gone', sid \}\)/.test(body) && /^\s*if \(!this\.visible\(m\)\) return/.test(after)
+    })()
   )
   yes('A17 原版 visible() 语义未改（成员会话仍不进原版列表）', /private visible\(m: ChatSessionMeta\): boolean \{\n\s*return !m\.parentId\n\s*\}/.test(ad))
   yes(

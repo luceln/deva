@@ -20,12 +20,16 @@ import { loadDisplay } from '../../chat-display'
 import { getSession, listSessions, type ChatSessionMeta } from '../../chat-store'
 import { onBoardChanged } from '../../board-store'
 import { resolveDefaultEffort, resolveDefaultModel, resolveModelRefOrNull } from '../../model-resolve'
+import { todoState } from '../../todos'
 import { getPersona } from '../../personas'
 import { listTasks, onTasksChanged } from '../../tasks'
 import { RETRY_TEXT, TOOL_HINTS, attachOpenPrompts, createSessionFor, removePairedUser, runningTurnOf, sessionWaiting } from '../hub'
 import type { AdapterHost, ChannelId, ChatAddress, MessageHandle, NoticeView, PromptView, RemoteAdapter } from '../types'
 import { BoardFeed } from './board'
 import { handlePlusAct } from './board-act'
+import { handlePlusChatAct } from './chat-act'
+import { ChatStreamHub } from './chat-stream'
+import { ChatTodosHub } from './chat-todos'
 import type { Conn, ConnHandlers, ConnSink } from './conn'
 import { createDevice, forgetDeviceKey, getDevice, issueTicket, listDevices, patchDevice } from './devices'
 import { DisplayFeed, displayChangedByKeys, handlePlusDisplayAct, readDisplayLevel } from './display'
@@ -129,6 +133,12 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private displayLevelSeen: MessageLevel | null = null
   private readonly updateFeed = new UpdateFeed(() => this.feedBroadcast())
   private readonly previewFeed = new PreviewFeed(() => this.feedBroadcast())
+  /** 对话流式增量（#121）：节流合并正文 / 思考 / 工具步，只推给正看着该会话的连接（viewersOf）。 */
+  private readonly chatStream = new ChatStreamHub((sid, frame) => {
+    for (const c of this.viewersOf(sid)) c.send(frame)
+  })
+  /** 待办清单状态（#121）：状态变化才广播（整份替换 state）。 */
+  private readonly chatTodos = new ChatTodosHub((frame) => this.broadcast(frame))
 
   constructor(
     readonly id: ChannelId,
@@ -142,6 +152,10 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.unsubscribe.push(
       onChatEvent((p) => {
         this.onEvent(p)
+        // 流式增量（#121）：正文 / 思考 / 工具步的节流增量，只推给正看着该会话的连接；终态不新增帧。
+        this.chatStream.onEvent(p.turnId, p.sessionId, p.event)
+        // 待办清单（#121）：状态变化才广播（整份替换）。
+        if (p.event.type === 'todos') this.chatTodos.note(p.sessionId, p.event.state)
         // 成员开始 / 结束一轮、停下等用户处理：去抖后只推变了的那几位成员。
         if (memberStateChanged(p.event.type)) this.membersFeed.schedule()
         // 新铸出的需求卡 / 需求卡已决议：去抖后只推变了的那几条待确认请求。
@@ -203,6 +217,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.displayFeed.stop()
     this.updateFeed.stop()
     this.previewFeed.stop()
+    this.chatStream.stop()
+    this.chatTodos.clear()
     for (const c of [...this.conns]) c.close()
     this.conns.clear()
   }
@@ -266,6 +282,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         return handlePlusUpdateAct((f) => conn.send(f), f.rid, f.op)
       case 'plus_act':
         return handlePlusAct((f) => conn.send(f), f.rid, f.act)
+      case 'plus_chat_act':
+        return handlePlusChatAct((f) => conn.send(f), f.rid, f.sid, f.act)
       case 'plus_member_session':
         handleMemberSession(conn, f.memberId, f.before, f.limit)
         // 只打开成员页、没打开主对话时，也要把成员会话来源的交互卡补发给这台手机。
@@ -274,6 +292,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
           attachOpenPrompts({ channel: this.id, chatId: conn.device }, f.memberId)
         // 成员会话刚载入内存：它的待确认请求这才进得了快照 / 增量（见 requests.ts 文件头）。
         this.requestsFeed.schedule()
+        // 打开的是最新一页（handleMemberSession 已把 conn.viewing 记成它）：补发当前待办清单状态。
+        if (conn.device && conn.viewing === f.memberId) this.sendTodosTo(conn, conn.viewing)
         return
       case 'plus_resolve_req':
       case 'plus_closeout_launch':
@@ -485,6 +505,22 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     const start = Math.max(0, end - n)
     const messages = toWebRange(all, start, end, getChatRuntime()?.isBusy(sid) ?? false, sid)
     conn.send({ t: 'history', sid, messages, start, end, total: all.length })
+    // 打开最新一页 = 正看着这个会话：补发它当前的待办清单状态（（#121）此后按变化广播，见 ChatTodosHub）。
+    if (!older) this.sendTodosTo(conn, sid)
+  }
+
+  /**
+   * 给正看着某会话的连接发一份该会话的当前待办清单状态（#121）。
+   * 打开会话时补一份；之后状态变化由 ChatTodosHub 按变化广播给所有已认证连接。
+   */
+  private sendTodosTo(conn: Conn, sid: string): void {
+    const s = getSession(sid)
+    conn.send({ t: 'plus_chat_todos', sid, state: todoState(s?.todos, s?.todoCancelled) })
+  }
+
+  /** 正看着某个会话的手机连接（`conn.device && conn.viewing === sid`）：流式增量 / live 帧共用这一处。 */
+  private viewersOf(sid: string): Conn[] {
+    return [...this.conns].filter((c) => c.device && c.viewing === sid)
   }
 
   /**
@@ -493,7 +529,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
    * 成员会话走 plus 的成员帧（同形、同用 WebMessage）：原版 history 帧只认主对话。
    */
   private pushTurn(sid: string): void {
-    const to = [...this.conns].filter((c) => c.device && c.viewing === sid)
+    const to = this.viewersOf(sid)
     if (!to.length) return
     const all = loadDisplay(sid)
     const start = turnStartIndex(all)
@@ -515,7 +551,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.displayLevelSeen = level
     if (!had) return
     for (const c of this.conns) {
-      if (!c.device || !c.viewing) continue
+      if (!(c.device && c.viewing)) continue
       const sid = c.viewing
       const s = getSession(sid)
       if (!s) continue
@@ -764,6 +800,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     const l = this.live.get(sid)
     if (this.stopped || !l?.dirty) return
     l.dirty = false
+    // 先后边界（#121）：先把节流窗口里未发的增量 flush 出去，再推整轮 live 帧（中间不能 await）。
+    // 反过来的话，最后一步的 live 帧之后还会冒出一帧尾量 delta，手机会把它当新内容再画一遍。
+    this.chatStream.flush(sid)
     this.pushTurn(sid)
   }
 
@@ -796,7 +835,12 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         this.pushedAt.set(sid, Date.now())
         const m = listSessions().find((s) => s.id === sid)
         const { hidden, owned } = this.taskIndex()
-        if (!m) return this.broadcast({ t: 'session_gone', sid })
+        if (!m) {
+          // 会话没了：流式增量与待办指纹一并丢掉，免得同 id 重建时沿用旧状态。
+          this.chatStream.forget(sid)
+          this.chatTodos.forget(sid)
+          return this.broadcast({ t: 'session_gone', sid })
+        }
         // 成员会话不进原版对话列表（由 plus 成员帧下发）：它变了不发 session_gone，免得手机当成这个对话没了。
         if (!this.visible(m)) return
         this.broadcast({ t: 'session', s: this.sessionView(m, owned.get(m.id), undefined, hidden.has(m.id)) })
@@ -822,7 +866,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     return {
       t: 'plus_caps',
       v: PLUS_PROTOCOL_VERSION,
-      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview']
+      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind']
     }
   }
 

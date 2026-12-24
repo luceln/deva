@@ -172,6 +172,8 @@ export interface WebReceipt {
  */
 export type WebPart =
   | { k: 'text'; text: string }
+  /** 思考块（#121）：由 StoredSession.thinking 边车按 tool_use id 还原；按档位可见（不显示思考档不下发）。 */
+  | { k: 'thinking'; text: string }
   | { k: 'file'; file: WebDelivered }
   | { k: 'note'; text: string }
   | { k: 'tool'; name: string; command?: string; text?: string }

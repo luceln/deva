@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import type { DisplayBlock, DisplayMessage } from '../../../../shared/chat-protocol'
 import type { MessageLevel } from '../../../../shared/remote-web-plus'
+import { partVisible, toolCommandOf } from '../../../../shared/remote-web-plus'
 import { agentReceipt, askReceipt, autotaskReceipt, planReceipt } from '../../../../shared/remote-receipts'
 import type { PromptView } from '../../../../shared/remote-views'
 import type {
@@ -79,15 +80,11 @@ function previewsBySource(sid: string): Map<string, WebDeliveredPreview> {
   return map
 }
 
-/** 消息显示档位（#137）：工具调用过程块只在「不展示思考」「全部消息」两档下发，精简档不下发（与旧版一致）。 */
-function toolVisible(level: MessageLevel): boolean {
-  return level === 'noThink' || level === 'all'
-}
+/* 过程块可见性（档位 → thinking / tool）：判定在 `shared/remote-web-plus.ts` 的 `partVisible`（与手机端共用）。 */
 
-/** 工具块 → 手机折叠行 part（#137）：命令取 args.command、摘要取展示投影已有的 summary，不下发完整入参与结果。 */
+/** 工具块 → 手机折叠行 part（#137）：命令取 `toolCommandOf(args.command)`（与流式 tool 帧同一口径）、摘要取展示投影已有的 summary，不下发完整入参与结果。 */
 function toolPart(b: Extract<DisplayBlock, { kind: 'tool' }>): WebPart {
-  const args = b.args && typeof b.args === 'object' ? (b.args as { command?: unknown }) : null
-  const command = typeof args?.command === 'string' && args.command.trim() ? args.command : undefined
+  const command = toolCommandOf(b.args)
   const text = b.summary?.trim() || undefined
   return { k: 'tool', name: b.name, ...(command ? { command } : {}), ...(text ? { text } : {}) }
 }
@@ -97,7 +94,8 @@ function toolPart(b: Extract<DisplayBlock, { kind: 'tool' }>): WebPart {
  * 跟在它出现的位置；进行中插入的消息拆成一条用户消息排在中间。什么都不剩的返回空数组。
  * running = 这是进行中的那一轮：还没处理的计划在投影里和「审阅已结束」长得一样（都没有决定），这时不出回执。
  * sid / previews = 该会话的预览索引（toWebRange 传入）：present_files 交付的绝对路径命中时给 file 项挂 preview。
- * level = 消息显示档位（#137）：工具调用过程块只在 noThink / all 档下发（思考块要等 #121 落盘，本投影暂不产出）。
+ * level = 消息显示档位（#137）：工具调用过程块只在 noThink / all 档下发，思考块只在 noTools / all 档下发（#121 起
+ * 思考从 StoredSession.thinking 边车按 tool_use id 还原，旧会话无该字段就不产思考块）。
  */
 export function toWebMessages(
   m: DisplayMessage,
@@ -121,6 +119,8 @@ export function toWebMessages(
   }
   let parts: WebPart[] = []
   let texts: string[] = []
+  // 思考边车（#121）：按 tool_use id 取本步思考全文；旧会话无该字段 → 不产思考块。
+  const thinking = sid ? getSession(sid)?.thinking : undefined
   const endText = (): void => {
     const text = texts.join('\n\n').trim()
     texts = []
@@ -162,6 +162,9 @@ export function toWebMessages(
       if (b.text.trim()) out.push({ id: id(), role: 'user', text: b.text })
     } else if (b.kind === 'tool') {
       endText()
+      // 思考块（#121）：本步思考记在该步首个 tool_use 的 id 上，遇到它就先出思考块（按档位可见）。
+      const think = thinking?.[b.id]
+      if (think && partVisible(level, 'thinking')) parts.push({ k: 'thinking', text: think })
       if (b.name === 'present_files' && b.status === 'ok') {
         const paths = (b.args as { paths?: unknown } | null)?.paths
         if (Array.isArray(paths)) {
@@ -174,7 +177,7 @@ export function toWebMessages(
             parts.push({ k: 'file', file })
           })
         }
-      } else if (toolVisible(level)) parts.push(toolPart(b))
+      } else if (partVisible(level, 'tool')) parts.push(toolPart(b))
     } else if (b.kind === 'notice') note(NOTICE_TEXT[b.code] ?? b.code)
     else if (b.kind === 'error') note(`出错：${b.message}`)
     else if (b.kind === 'compaction') note(b.steps ? `此前 ${b.steps} 步已压缩为摘要` : '较早的对话已压缩为摘要')
