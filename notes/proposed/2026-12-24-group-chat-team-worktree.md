@@ -1,0 +1,106 @@
+# 群聊 + 并行开发：以「项目群聊」为入口，加入团队即开工作区（worktree）
+
+> 状态：方案待实施（用户已拍板 5 项关键取舍，见「已定」）。
+> 定位一句话：用户只在**群聊**里说话；群聊管理把话分给不同**团队会话**；每个会话＝一个团队，各自绑一个 worktree（分支 + 目录）并行开发。worktree 是内部实现，用户不选目录、也看不到这个词。
+
+## 已定（用户 2026-12-24 拍板）
+
+1. **群聊承载形态**：复用「主会话 + 成员会话」——群 = 一条主会话（打 `group` 标记、`focusRoot` 为空，只引用一个 `baseRepo` 作分支起点）；群成员 = 各团队会话（成员子会话）。
+2. **任务落点**：群分发出来的任务**直接进看板卡**；沿用既有 D4 口径（群聊分发先问用户 → 建草稿卡 → 用户确认成立，不静默建正式卡）。**判定线：只要这次会动代码 / 产出交付物，就必须在看板有记录（建卡）；纯聊天、问答、只读咨询这类简单事不建卡。**
+3. **worktree 创建时机**：**加入团队即自动建**（从 `baseRepo` 的 HEAD 建分支 + 目录），用户零感知。
+4. **删团队 / 删群时 worktree**：**保留**，另给删除入口（`worktree:remove` 默认保留分支），避免丢未合并改动。
+5. **分发判定**：主智能体 LLM 默认判定（聊天 / 新建任务 / 追加 / 忽略），用户可 `@团队` 显式覆盖，判不准时问用户。
+
+## 为什么这样做
+
+- **用户当前痛点是效率**：worktree 并行开发主链路已落地（`main/services/worktree/` 18 文件，见 `notes/implemented/2026-11-18-worktree-parallel-spec.md`），但入口是「新建工作区」弹窗，把内部实现暴露给了用户；用户要的是「加入一个团队」这种目标导向的入口，而不是先理解 worktree。
+- **「会话绑目录」今天已经存在**：`StoredSession.focusRoot`（主会话）与成员 `root`（`chat-members.ts` 的 `addMember` / `memberListing`）；worktree 关联靠 `focusRoot === worktree.path`（`worktree/brief.ts`）。缺的只是「群聊入口 + 分发 + 把每个团队会话落到独立 worktree」这一层，不重造底层。
+- **对齐 DeepSeek SuperAgent 原型**（`deepseek-ai/dsh-superagent-prototype` docs/001-domain.md）：Source→Trigger→Eval→Ticket→Assignment→Executor Session(+目录)→Report→Channel。本方案只取其「一个执行会话一个工作目录、主会话评估分发、结果回源」的思想，**不引入它的 Eval/Mandate/Subscription/Policy 等独立实体**，全部映射到本仓已有机制。
+- **与已否掉的「成员独立工作区」不是同一件事**：`notes/rejected/2026-12-10-member-worktree-dropped.md` 否的是「给现有成员模型加一层成员 × worktree 的可选绑定、当独立功能做」；本方案是把群聊/团队当主入口、入群即建 worktree 是主链路内在一步，分发才是核心。
+
+## 概念映射（不新增 SuperAgent 实体）
+
+| SuperAgent | 本仓对应 |
+| --- | --- |
+| Source | 群聊（团队群），引用 `baseRepo` 主检出；外部源（飞书/GitHub）本阶段不做 |
+| Trigger | 群内一条用户消息（可 `@某团队`） |
+| Thread | 团队会话（一条 `StoredSession`）及其围绕某任务的连续上下文 |
+| Eval | 分发判定（群主会话主智能体一轮内判：聊天 / 新建 / 追加 / 忽略），不新增对象 |
+| Ticket | 看板卡（用户已定：任务直接进看板卡） |
+| Assignment | `member_send` 派给团队会话（正忙则插入当前轮末） |
+| Executor Session | 团队会话（成员子会话）+ 它的 worktree |
+| Report | 成员交差回传块 + W4 合并判断卡（`wakeForMerge`） |
+| Channel | 回到群聊（团队以自己身份在群里回复） |
+| Attention | 现有 attention 红点 / 合并判断卡 / ask_user / 待处理需求 |
+| Policy | 权限模式 + 合并门（四项检查） |
+| Subscription | 群成员关系（谁在群里 = 哪些团队） |
+
+**关系**：`worktree : 会话 = 1:1`、`worktree : 任务 = 1:N`（worktree 是团队级长期资源，不按任务建删）。群（主会话）本身不绑目录。
+
+## 主流程
+
+1. 用户在群里说一句 → 群主会话（分发者）拿到这句话 + 成员名单（职责、目录、分支、忙闲）。
+2. **分发判定**四选一：① 聊天/问答 → 直接答不派；② 新建任务 → 按职责/空闲/用户点名选团队 → **建看板卡（只要会动代码 / 产出交付物就建卡，纯问答不建；沿 D4：先问用户 → 草稿 → 用户确认）** → `member_send` 派给该团队；③ 追加到已有任务 → 找该任务所属团队 → `member_send` 追加；④ 判不准 → `ask_user`。
+3. 团队会话在自己的 worktree 里干活（现有 `runTurn`，工具跑在 `focusRoot` = worktree）。
+4. 回报：团队交差 → 以自己身份在群里回复结论 → 若 worktree → 目标分支确有待合并改动，出 W4 合并判断卡。
+5. 合并：用户点「合并」→ `wakeForMerge` 唤醒群主会话，由主智能体用 git 工具执行合并（主进程不自己跑 `git merge`，该约束不变）。
+6. 收尾：合并后 worktree 默认保留，用户可在设置›工作区（`WorktreePane`）或提示入口删除。
+
+**状态机**（复用 `MemberRunStatus`，不新造）：`idle` → `working` → `review`（交差待合并/验收）→ `blocked`（等用户/出错）。
+
+**并发规则**：同一团队会话同时只做一件事（`busySessions`）；同一 worktree 只归一个会话用（`checkWorkspaceFree`）；不同团队各自阻塞在自己 worktree 并行；团队内多任务串行排队。
+
+## 入口与界面形态（文字骨架）
+
+- 列表里一条带「群」标记的会话项，头像用现有 `GroupFace`（有成员时自动堆叠）。
+- 打开群聊：中列群消息流（用户 + 各团队以自己身份回复的结论）；头部群成员区（`MemberBar`），每个团队负责人头像旁显示目录标签 + 分支名（复用 `useWorktreeLabel`）。
+- 开新群（两条路）：①「新建会话」菜单里选「团队群」→ 选一个项目/仓库作 `baseRepo`；② **已有会话在会话菜单里「转为团队群」** → 给该会话打 `group` 标记 + 选 `baseRepo`，历史与已有成员保留。不单独放一个显眼大按钮。
+- **加入团队（两条路）**：① 新建角色 → 建成员会话 + 自动建 worktree；② **把已有会话拉进来当团队** → 该会话 `parentId` 设为群会话 id、群里加成员记录（`sessionId` 指向它）、按「入群即开工作区」给它建 worktree 并改挂 `focusRoot`/`root`；历史保留、会话 id 不变。改挂目录前要提示（它原来的工作目录会被换成新 worktree）。成员会话 id 不依赖 `mem_` 前缀（已 grep 确认无强依赖）。
+- **加入团队**：点「＋ 加入团队」→ 选/建一个角色 → 系统自动 `worktree:create` 并从 `baseRepo` HEAD 建分支、绑定，全程不弹选目录。这就是「入群 = 加入团队 = 开新工作区」。
+- 原「新建工作区」按钮：**隐藏**，建 worktree 收进「加入团队」动作内部；`NewWorktreePicker` 的选起点降级为系统默认；`WorktreePane` 保留在设置里作高级查看/删除。
+- **用户进入单个团队会话单独聊**：**可以**。点团队头像进入该团队会话（成员会话本就可见可进），在这里发消息等于直接派给这个团队、不经过群分发判定；与群分发共用同一 `busySessions` 串行，不会并行两轮。单独聊里若会动代码，**同样要建/挂看板卡**（同一条判定线）。群里能看到该团队的进展与交差结论，不会因为进单聊就与群脱节。
+
+## 复用与改动面
+
+**直接复用（不动）**：`worktree/` 的 create / precheck / merge / merge-dryrun / set-target / remove / list / brief / pending / occupancy / store；`members` 全套（`addMember` / `member_send` / `member_stop` / `MemberRef` / 交差回传 / `report_merge_verdict` / `wakeForMerge`）；渲染层 `GroupFace` / `MemberBar` / `useWorktreeLabel` / `MergePanel` / `WorktreePane`。
+
+**主进程改动（尽量小）**：`StoredSession` 加 `group?: boolean` + `baseRepo?: string`（持久化不变，仍是一会话一文件）；新增「入群即建 worktree」服务函数（`addMember` 路径或独立服务里调 `createWorktree`，**失败回滚成员创建**，不建出「没有目录的团队」）；分发判定用群主会话主智能体现有的管理者 prompt 扩写群语境。
+
+**渲染层新增**：群会话列表呈现 + 群标记；「＋ 加入团队」入口 + 建 worktree 进度（复用 `worktree:progress`）；成员卡片显示目录/分支；隐藏 Composer「新工作区」按钮。
+
+**手机端**：本阶段不做（不建群、不建 worktree）。
+
+## 失效模式与边界
+
+- 崩溃恢复：`worktree/create` 的意图记录 + 清理机制；群/团队会话落盘后重启，成员与 worktree 记录都在（`store.ts`）。
+- worktree 创建失败：回滚成员创建，给「为团队准备工作副本失败」这类普通文案（不甩 worktree 术语），可重试。
+- 合并冲突：沿用 merge 四项检查，不自动 abort/reset/stash/删分支；冲突时合并卡阻断并给涉及路径。
+- 目录占用：`checkWorkspaceFree` 拦「另一棵树占用」；一团队一 worktree 天然不撞。
+- 删团队/删群：worktree 默认保留（用户已定），另给删除入口。
+- 分发误判：不确定时 `ask_user` 或草稿卡待确认；允许 `member_send` 重派纠正。
+- 重复发言：分发在同一轮只调一次 `member_send`；重发同一句应判「追加」而非新建；重复点「加入团队」不建两个 worktree。
+- 用户直接进团队会话说话与群分发并存：`resumeMemberTask` / `noteMemberDirectTask` 已处理，同一 `busySessions` 串行。
+
+## 考虑过哪些替代方案（及否掉原因）
+
+- **A2 新建独立「群」会话容器**（新 `GroupSession` 类型 + `TeamSessionRef[]`，与主会话/成员模型平行）：语义最干净，但新协议、新持久化、新分发、新交差、新 UI，几乎重写一套，且与现有 members/worktree 大量重复，违背复用优先。否。
+- **任务落团队会话内轻量任务（架构推荐）**：用户选了「直接进看板卡」——跨团队留痕和追溯更重要，故任务落看板卡。否。
+- **一个工单一个 worktree（照搬 SuperAgent）**：建 worktree 要 `git worktree add` + 装依赖，按任务建删成本极高、分支管理复杂；本仓 worktree 的既定语义是长期并行的第二棵树。否，改为一团队一 worktree。
+- **只靠用户显式 `@团队` 分发**：可预测但用户负担大；改为 LLM 默认判定 + `@团队` 覆盖 + 判不准问。
+- **删团队连带删 worktree**：易丢未合并改动；改为默认保留、另给删除入口。
+
+## 后果
+
+- 换来：入口从「新建工作区」变成「加入团队」，用户不见 worktree 术语；群聊成为并行开发的调度台，一团队一分支互不干扰；任务进看板卡后跨团队留痕可追溯。
+- 牺牲：群主会话要承担分发判定（多一层 LLM 判断的成本与误判风险）；「成员」语义从「部下」升级为「团队负责人」，需要在文案与权限上理顺；看板卡数量会增加（每个群任务一张卡）。
+- 债：`StoredSession` 新增 `group` / `baseRepo` 字段（协议字段无产出方不得留，实现时同批消费）；旧「新建工作区」入口隐藏后，`NewWorktreePicker` 的选起点逻辑要降级为系统默认，别留孤儿入口。
+
+## 怎么验证
+
+- 判据（实施时补 `.deva/qa/`）：正常（群发言 → 正确团队接单 → 看板卡建立 → 在其 worktree 干活 → 结论回群 → 合并卡 → 合并成功）、空（空群提示先加入团队）、长（超长任务描述/交差结论）、错（建 worktree 失败回滚可重试、合并冲突阻断给路径、非 git 项目建群提示）、重复（同一句重发不被当两个任务、重复点加入团队不建两个 worktree）、并发（两团队互不影响、同一团队派单串行、同一 worktree 不被两会话占用）。
+- 反向验证：`--break` 注入「不自动建 worktree」「不回滚失败成员」「分发重复派发」等，须逐条真红。
+- 真机：主进程有单实例锁时渲染层走 dev-mock 预览 + 无头 Chromium；主进程层用真实 `worktree/create` 源码 + 独立临时 `DEVA_HOME` 复现建/删/合并。
+
+## 已检查
+
+已检查，`notes/proposed/` 与 `notes/implemented/` 无同主题旧 note；`notes/implemented/2026-11-18-worktree-parallel-spec.md`、`2026-11-23-worktree-root-custom.md` 讲的是 **git worktree 并行开发本身**（已落地、本方案复用其底层），与本文的「群聊/团队入口」不是同一件事；`notes/rejected/2026-12-10-member-worktree-dropped.md` 否的是「成员独立工作区」，本文已说明区别。
