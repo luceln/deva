@@ -1,0 +1,116 @@
+# 合入 dev 自动打一个 Windows 预览包，发布成 prerelease Release（v<version>，tag 带 .dev.<run>）。
+# 应用里「设置 › 关于 › 接收预览版更新」打开后，检查更新会发现这些预览版；正式版仍由 release.yml 走。
+#
+# 版本号：`<x.y.z>-plus.<N>.dev.<run_number>`，N 取 apps/desktop/package.json 里当前的 plus 序号（不加 1）。
+# 为什么不是 `-plus.<N+1>-dev.<run>`：连字符会把 prerelease 拼成 ['plus','7-dev',3]，semver 规定数字标识符
+# 低于非数字标识符，装了预览版的人会认为后续正式版 (plus.7 / plus.8) 不是更新；改成 `.dev.` 后
+# 排序是 plus.6 < plus.6.dev.* < plus.7，与 electron-updater 的 semver 比较一致。
+# 版本号只在 runner 工作区改、不提交，避免再触发工作流。
+#
+# 只打 Windows 安装版（nsis）：便携 zip / mac / Linux 不走预览通道；publish.channel=plus 让 electron-builder
+# 产出 plus.yml（electron-updater 在 allowPrerelease 时按预发布通道 'plus' 读它，正式版仍用 latest.yml）。
+# 预览 Release 标 prerelease，所以不会出现在 GitHub 的 releases/latest 里，正式版检查更新不受影响。
+name: Preview
+
+on:
+  push:
+    branches: [dev]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'notes/**'
+      - '.deva/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# 新 push 取消还没跑完的旧预览打包；预览包只留最近 5 个
+concurrency:
+  group: preview-dev
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: 生成预览版本号
+        id: ver
+        shell: bash
+        run: |
+          node - <<'EOF'
+          const fs = require("fs")
+          const file = "apps/desktop/package.json"
+          const pkg = JSON.parse(fs.readFileSync(file, "utf8"))
+          const m = /^(\d+\.\d+\.\d+)-plus\.(\d+)$/.exec(pkg.version)
+          if (!m) {
+            console.error(`apps/desktop/package.json 的 version 不是 <x.y.z>-plus.<N>：${pkg.version}`)
+            process.exit(1)
+          }
+          const version = `${m[1]}-plus.${m[2]}.dev.${process.env.GITHUB_RUN_NUMBER}`
+          pkg.version = version
+          fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n")
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`)
+          console.log(`预览版本号：${version}`)
+          EOF
+
+      - run: pnpm build
+
+      - name: 打包
+        working-directory: apps/desktop
+        # -c.win.publish.channel=plus：更新元数据文件由 latest.yml 改名 plus.yml（与 win.publish 的其余字段合并）
+        run: pnpm exec electron-builder --win nsis --x64 --publish never -c.win.publish.channel=plus
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-win-x64
+          # setup.exe + blockmap 用于增量下载，plus.yml 是预览通道的更新元数据
+          path: |
+            apps/desktop/dist/*-setup.exe
+            apps/desktop/dist/*-setup.exe.blockmap
+            apps/desktop/dist/plus.yml
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-win-x64
+          path: release
+
+      - name: 创建预览 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.build.outputs.version || '' }}
+          files: release/*
+          prerelease: true
+          draft: false
+          generate_release_notes: true
+
+      - name: 清理旧的预览 Release（只留最近 5 个）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | contains(".dev."))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' \
+            > old-preview-tags.txt
+          while IFS= read -r tag; do
+            [ -z "$tag" ] || gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          done < old-preview-tags.txt

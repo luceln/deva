@@ -387,12 +387,12 @@ export type PlusDisplayActResult =
 
 /* ───────────── 远程更新（#140，`plus_update` / `plus_update_act`）───────────── */
 
-/** 手机端发起的更新操作（`plus_update_act` 的 `op`）：检查 / 下载 / 重启并安装。 */
-export type PlusUpdateOp = 'check' | 'download' | 'install'
+/** 手机端发起的更新操作（`plus_update_act` 的 `op`）：检查 / 下载 / 重启并安装 / 切「接收预览版更新」（#155）。 */
+export type PlusUpdateOp = 'check' | 'download' | 'install' | 'set-accept-preview'
 
-/** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。error 含义：bad-op = 不认识的 op；invalid = 入参形状不对；
- * busy = 当前 phase 不接受这个操作（与 updater 的守卫同源）；unsupported = 当前安装方式不支持应用内下载；
- * error = 执行时抛了异常（`message` 带原因）。 */
+/** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。error 含义：bad-op = 不认识的 op；invalid = 入参形状不对
+ * （如 set-accept-preview 的 acceptPreview 不是布尔）；busy = 当前 phase 不接受这个操作（与 updater 的守卫同源）；
+ * unsupported = 当前安装方式不支持应用内下载；error = 执行时抛了异常或写设置失败（`message` 带原因）。 */
 export type PlusUpdateActResult =
   | { ok: true }
   | { ok: false; error: 'bad-op' | 'invalid' | 'busy' | 'unsupported' | 'error'; message?: string }
@@ -502,9 +502,10 @@ export type PlusClientFrame =
   | { t: 'plus_display_act'; rid: string; act: PlusDisplayAct }
   /**
    * plus 扩展：远程更新操作（#140）：check = 检查更新；download = 应用内下载（仅 installMode === 'auto'）；
-   * install = 重启并安装（仅 phase === 'downloaded'）。电脑端用 `plus_update_act_result` 原样带回 rid。
+   * install = 重启并安装（仅 phase === 'downloaded'）；set-accept-preview = 切「接收预览版更新」（#155，该 op
+   * 必须带布尔 `acceptPreview`，缺 / 非布尔回 invalid、不写设置；其余 op 不带）。电脑端用 `plus_update_act_result` 原样带回 rid。
    */
-  | { t: 'plus_update_act'; rid: string; op: PlusUpdateOp }
+  | { t: 'plus_update_act'; rid: string; op: PlusUpdateOp; acceptPreview?: boolean }
   /**
    * plus 扩展（#121）：对一个会话发起动作（撤回 / 压缩 / 回滚列预览与应用撤销 / 删轮），请求-响应式：
    * 电脑端走与桌面同一条服务层入口（锁 / 闸门一视同仁），只回发起连接一条 `plus_chat_act_result`（rid 原样带回）。

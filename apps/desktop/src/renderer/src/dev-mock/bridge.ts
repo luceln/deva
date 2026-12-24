@@ -75,6 +75,7 @@ import {
   openChildren
 } from '../../../shared/board-gates'
 import type { BoardAdvanceGate } from '../../../shared/board-protocol'
+import { RELEASES_URL, type UpdateState } from '../../../shared/update'
 /* 事项总览的假数据按「一句话事项」协议给出（`shared/items-overview.ts`，主进程 `items:overview`
    的返回形状）：mock 是协议的镜子，不从渲染层 import 类型。 */
 import type {
@@ -904,6 +905,56 @@ function createMockApi(): Record<string, unknown> {
     queueSnapshot = next ?? seedQueueSnapshot()
     queueSubs.forEach((f) => f(queueSnapshot))
     return queueSnapshot
+  }
+  /*
+   * 「接收预览版更新」与检查更新（#155，预览态）：真机是主进程 `updater.ts` 的模块级 state（`update:state`
+   * 推送）+ `update:set-accept-preview`。这里只照最小一份，不演完整状态机：
+   *  - `acceptPreview` 是每个 phase 都带的状态字段，默认关；`setAcceptPreview(v)` 改它并推一次 `onState`
+   *    （同主进程 `syncAcceptPreview`：下载中 / 已下好只换开关值、不动 phase；其余 phase 旧候选作废，回 idle）。
+   *  - `check()` 的结果受开关影响：关时只出正式版（预览里就是「已是最新版本」），开时能查到预览版（`available`）。
+   *  - 不做持久化：刷新预览回到默认关（真机写 config.json）。下载 / 安装仍是 no-op。
+   */
+  let updateState: UpdateState = { phase: 'idle', acceptPreview: false }
+  const updateSubs = new Set<(s: UpdateState) => void>()
+  const pushUpdateState = (next: UpdateState): void => {
+    updateState = next
+    updateSubs.forEach((f) => f(updateState))
+  }
+  const applyAcceptPreview = (next: boolean): boolean => {
+    if (updateState.acceptPreview === next) return true
+    if (updateState.phase === 'downloading' || updateState.phase === 'downloaded') {
+      pushUpdateState({ ...updateState, acceptPreview: next })
+    } else {
+      pushUpdateState({ phase: 'idle', acceptPreview: next })
+    }
+    return true
+  }
+  const checkUpdateMock = (): Promise<void> => {
+    if (
+      updateState.phase === 'checking' ||
+      updateState.phase === 'downloading' ||
+      updateState.phase === 'downloaded'
+    )
+      return Promise.resolve()
+    const acceptPreview = updateState.acceptPreview
+    pushUpdateState({ phase: 'checking', acceptPreview })
+    window.setTimeout(() => {
+      /* 发起检查后开关变了 / 中途换了 phase：这份结果按主进程的 checkSeq 口径作废，不覆盖 state。 */
+      if (updateState.phase !== 'checking' || updateState.acceptPreview !== acceptPreview) return
+      if (!acceptPreview) {
+        pushUpdateState({ phase: 'latest', acceptPreview })
+        return
+      }
+      pushUpdateState({
+        phase: 'available',
+        acceptPreview,
+        release: { version: '0.1.19-preview.1', pageUrl: `${RELEASES_URL}/tag/v0.1.19-preview.1` },
+        /* 预览版走手动下载：界面给出更新说明链接与安装说明，不演 Windows 增量更新那一路。 */
+        mode: 'manual',
+        file: null
+      })
+    }, 300)
+    return Promise.resolve()
   }
   /* 会话事件订阅：预览态复刻主进程 `chat:event` 广播。当前只服务「结项卡重新分析」的两段演出
      （① 打回分析中 ② 重跑完成回填），其余场景仍无推送。 */
@@ -2202,11 +2253,18 @@ function createMockApi(): Record<string, unknown> {
     },
 
     update: {
-      getState: () => Promise.resolve({ status: 'idle' }),
-      check: () => Promise.resolve(),
+      getState: () => Promise.resolve(updateState),
+      check: () => checkUpdateMock(),
       download: () => Promise.resolve(),
       install: () => Promise.resolve(),
-      onState: noopSub
+      /* 同主进程 `update:set-accept-preview`：非布尔不收（返回 false）；写成功返回 true 并推新 state。 */
+      setAcceptPreview: (v: boolean) => Promise.resolve(typeof v === 'boolean' ? applyAcceptPreview(v) : false),
+      onState: (cb: (state: UpdateState) => void) => {
+        updateSubs.add(cb)
+        return () => {
+          updateSubs.delete(cb)
+        }
+      }
     },
 
     clipboard: {

@@ -1754,6 +1754,8 @@ const api = {
     check: (): Promise<void> => ipcRenderer.invoke('update:check'),
     download: (): Promise<void> => ipcRenderer.invoke('update:download'),
     install: (): Promise<void> => ipcRenderer.invoke('update:install'),
+    /** 切「接收预览版更新」（#155）：写 config.json 的 `update.acceptPreview`，返回是否写入成功。 */
+    setAcceptPreview: (v: boolean): Promise<boolean> => ipcRenderer.invoke('update:set-accept-preview', v),
     onState: (cb: (state: UpdateState) => void): (() => void) => {
       const listener = (_e: unknown, state: UpdateState): void => cb(state)
       ipcRenderer.on('update:state', listener)

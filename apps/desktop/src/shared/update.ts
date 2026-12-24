@@ -22,12 +22,20 @@ export interface UpdateRelease {
 export type UpdateMode = 'auto' | 'manual' | 'portable'
 
 export type UpdateState =
-  | { phase: 'idle' }
-  | { phase: 'checking' }
-  | { phase: 'latest' }
+  | { phase: 'idle'; acceptPreview: boolean }
+  | { phase: 'checking'; acceptPreview: boolean }
+  | { phase: 'latest'; acceptPreview: boolean }
   /** file：manual 时浏览器里要下载的文件名（没有对应文件、只能打开 Release 页面时为 null），界面据此给安装说明。 */
-  | { phase: 'available'; release: UpdateRelease; mode: UpdateMode; file: string | null }
-  | { phase: 'downloading'; release: UpdateRelease; percent: number }
-  | { phase: 'downloaded'; release: UpdateRelease }
+  | { phase: 'available'; release: UpdateRelease; mode: UpdateMode; file: string | null; acceptPreview: boolean }
+  | { phase: 'downloading'; release: UpdateRelease; percent: number; acceptPreview: boolean }
+  | { phase: 'downloaded'; release: UpdateRelease; acceptPreview: boolean }
   /** stage=download 时带上 release：界面可以「重试下载」，不用重新检查。 */
-  | { phase: 'error'; stage: 'check' | 'download'; message: string; release?: UpdateRelease }
+  | { phase: 'error'; stage: 'check' | 'download'; message: string; release?: UpdateRelease; acceptPreview: boolean }
+
+/**
+ * 各分支去掉 `acceptPreview` 的形状：构造下一状态时只描述 phase 相关字段。
+ * `acceptPreview`（#155「接收预览版更新」）由主进程 `updater.ts` 的 `setState()` 一处统一填，调用方不传——
+ * 每个 phase 都带它，界面与手机端在任何状态下都能显示 / 切换开关。
+ */
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+export type UpdateStateInput = DistributiveOmit<UpdateState, 'acceptPreview'>

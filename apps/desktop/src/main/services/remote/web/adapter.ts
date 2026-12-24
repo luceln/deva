@@ -39,9 +39,9 @@ import { DisplayFeed, displayChangedByKeys, handlePlusDisplayAct, readDisplayLev
 import { sendAttachmentImage, sendDelivered, takeUploads, uploadBegin, uploadCancel, uploadChunk, uploadEnd } from './files'
 import { MembersFeed, handleMemberSession, memberHistoryPage, memberLiveFrame, memberStateChanged } from './members'
 import { ModelsFeed, handlePlusModelsAct, modelsChangedByKeys } from './models'
-import { onUpdateState } from '../../updater'
+import { onUpdateState, syncAcceptPreviewFromConfig } from '../../updater'
 import { onPreviewsChanged } from '../../previews'
-import { UpdateFeed, handlePlusUpdateAct } from './update'
+import { UpdateFeed, handlePlusUpdateAct, updateChangedByKeys } from './update'
 import { PreviewFeed } from './preview'
 import { sendPush, vapidOf, type PushMessage } from './push'
 import { RequestsFeed, handlePlusReqFrame, requestChanged } from './requests'
@@ -213,6 +213,18 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       }),
       // 远程更新（#140）：updater 每次 setState 都通知这里，去抖后只推变了的 state。
       onUpdateState(() => this.updateFeed.schedule()),
+      // 预览版通道（#155）：config.json 的 `update` 段被外部改（手改文件 / 外部广播）时先把 state 对齐再推；
+      // 本进程写盘（电脑 IPC / 手机 act）走 onConfigWritten，与 display 同一写法。
+      onConfigChanged((p) => {
+        if (updateChangedByKeys(p.keys)) {
+          syncAcceptPreviewFromConfig()
+          this.updateFeed.schedule()
+        }
+      }),
+      onConfigWritten(() => {
+        syncAcceptPreviewFromConfig()
+        this.updateFeed.schedule()
+      }),
       // 原型清单（#147）：登记成功 / 自动托管进行中 / 失败都由 onPreviewsChanged 通知，去抖后整份重发。
       onPreviewsChanged(() => this.previewFeed.schedule())
     )
@@ -296,7 +308,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       case 'plus_display_act':
         return handlePlusDisplayAct((f) => conn.send(f), f.rid, f.act)
       case 'plus_update_act':
-        return handlePlusUpdateAct((f) => conn.send(f), f.rid, f.op)
+        return handlePlusUpdateAct((f) => conn.send(f), f.rid, f.op, f.acceptPreview)
       case 'plus_act':
         return handlePlusAct((f) => conn.send(f), f.rid, f.act)
       case 'plus_chat_act':

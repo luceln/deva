@@ -82,7 +82,7 @@ const BASELINE = {
   deliverables: null,
   workspace: null,
   browser: null,
-  update: null,
+  update: ['setAcceptPreview'],
   remote: null,
   phone: null,
   /* #152：二开新增的看板写盘失败出口 / 重载出口（只锁这三个二开独有方法，上游方法不列）。 */
@@ -101,7 +101,9 @@ const KEY_CHANNELS = [
   'worktree:merge-dryrun',
   'worktree:changed',
   'worktree:size',
-  'worktree:progress'
+  'worktree:progress',
+  /* #155：切「接收预览版更新」的二开通道。 */
+  'update:set-accept-preview'
 ]
 
 let fails = 0

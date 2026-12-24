@@ -1,43 +1,46 @@
 #!/usr/bin/env node
 /**
- * #140 判据：手机端远程更新（`plus_update` 快照 / 增量、`plus_update_act` 操作、手机端消费）。
+ * #140 / #155 判据：手机端远程更新（`plus_update` 快照 / 增量、`plus_update_act` 操作、手机端消费）。
  *
  * 测产品真身（esbuild 打包后 import，不在判据里复刻逻辑）：
- *   S  协议与接线：caps 的 features 含 `update`、帧定义、adapter 分派与快照位置
+ *   S  协议与接线：caps 的 features 含 `update`、帧定义（`plus_update_act` 带 `acceptPreview?` / `PlusUpdateOp` 四值）、
+ *      adapter 分派（含第 4 参 `f.acceptPreview`）与快照位置
  *   F  UpdateFeed（真 DeltaFeed）：快照 / 增量帧形状、rev 递增、同状态不发、percent 变化发一帧、
  *      无连接不发且不耗 rev
  *   G  handlePlusUpdateAct + 真 updater：非法 phase 回 busy / unsupported 且不触发底层
  *      （httpFetch / shell.openExternal / quitAndInstall 计数 0）；合法 downloaded 下 install 先回执、
- *      约 300ms 后恰好触发一次
+ *      约 300ms 后恰好触发一次；`set-accept-preview`（#155）：合法 true / false 写 config 并更新 state、
+ *      非布尔回 invalid 且不写 config、写盘失败回 error 且 state 不动
  *   M  手机端 RealPlusClient：无 `update` 能力不出 update 源、快照 / 增量 / 过期帧 / 脏帧、
- *      act 回执与失败文案、20s 超时、reset 清空
+ *      act 回执与失败文案、20s 超时、reset 清空、`acceptPreview` 解析与 setAcceptPreview act（#155）
  *
  * 桩：electron（app / shell / net / ipcMain）、electron-updater（autoUpdater）、updater 依赖的
  * `../http` / `./chat` / `./portable`，全部经 esbuild onResolve 换成虚拟模块，计数挂在
  * `globalThis.__UPD__` 上供判据读取。updater 被真身打包（不是替身），所以 phase 守卫验的是真代码。
+ * `DEVA_HOME` 指到临时目录（updater 读写真 config 模块，#155），不动用户真实配置。
+ * 预览通道的候选 / 回落 / 版本比较 / allowPrerelease 等主进程逻辑在 `check-preview-update.cjs`。
  *
  * 平台：自动下载（installMode === 'auto'）只在 win32 + 安装版成立，脚本运行期间把
  * `process.platform` 临时置为 'win32'（结束时还原），保证在 mac / linux 上也能跑。
  *
  * 用法：
  *   node .deva/qa/check-plus-update.cjs
- *   node .deva/qa/check-plus-update.cjs --break=<name>   （可选见 BREAKS）
+ *   node .deva/qa/check-plus-update.cjs --break=<name>   （可选见 BREAKS / BREAK_WANT）
  * 退出码：0 全通过；1 有失败 / 反向注入没变色。
  */
 'use strict'
 const fs = require('fs')
 const path = require('path')
 const { stripComments } = require('./lib/strip-comments.cjs')
+const H = require('./lib/updater-harness.cjs')
 
-const QA = __dirname
-const REPO = path.resolve(QA, '..', '..')
-const SRC = path.join(REPO, 'apps', 'desktop', 'src')
-const SVC = path.join(SRC, 'main', 'services')
-const WEB = path.join(SVC, 'remote', 'web')
-const SHARED = path.join(SRC, 'shared')
+const { QA, REPO, SRC, SVC, WEB, SHARED } = H
 const MOBILE_PLUS = path.join(SRC, 'mobile-plus')
 const OUT = path.join(QA, 'dist', 'plus-update')
-const BREAK = (process.argv.find((a) => a.startsWith('--break')) || '').split('=')[1] || ''
+const BREAK = H.breakArg()
+
+/* #155：updater 现在读写真实的 config 模块（DEVA_HOME/config.json）。指到临时目录，绝不碰用户真实配置。 */
+const { root: ROOT, cfgFile: CFG_FILE, writeCfg } = H.makeTempHome('deva-plus-update-')
 
 /* ── 浏览器全局桩（mobile/strings 模块加载时读 navigator.language；plus-real 用 window 定时器） ── */
 Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, configurable: true, writable: true })
@@ -109,148 +112,40 @@ const BREAKS = {
   'no-timeout': {
     file: /mobile-plus[\\/]plus-real\.ts$/,
     edits: [['const UPDATE_ACT_TIMEOUT_MS = 20_000', 'const UPDATE_ACT_TIMEOUT_MS = 50']]
+  },
+  'accept-invalid': {
+    file: /remote[\\/]web[\\/]update\.ts$/,
+    edits: [['        if (typeof acceptPreview !== \'boolean\') {', '        if (false) {']]
+  },
+  'accept-ok-on-fail': {
+    file: /remote[\\/]web[\\/]update\.ts$/,
+    edits: [['        if (setAcceptPreview(acceptPreview)) reply({ ok: true })', '        if (setAcceptPreview(acceptPreview) || true) reply({ ok: true })']]
   }
 }
 
-/* ── 虚拟桩模块源码 ─────────────────────────────────────────────────────────── */
+/* ── 虚拟桩模块源码（共用 lib/updater-harness.cjs 的桩，控制对象挂 globalThis.__UPD__） ── */
 
-const STUBS = {
-  electron: `
-const C = globalThis.__UPD__
-exports.app = {
-  getVersion: () => C.version,
-  get isPackaged() { return C.packaged },
-  get runningUnderARM64Translation() { return false },
-  whenReady: () => Promise.resolve(),
-  on() {},
-  once() {}
-}
-exports.ipcMain = { handle() {} }
-exports.shell = {
-  openExternal: (u) => { C.openCalls.push(String(u)); return Promise.resolve() }
-}
-exports.net = {
-  fetch: (u) => { C.netCalls.push(String(u)); return Promise.reject(new Error('net.fetch 不应被调用')) },
-  request: () => { C.netRequests.push(1); throw new Error('net.request 不应被调用') }
-}
-exports.BrowserWindow = class {}
-`,
-  'electron-updater': `
-const C = globalThis.__UPD__
-const handlers = Object.create(null)
-const au = {
-  autoDownload: true,
-  allowPrerelease: true,
-  autoInstallOnAppQuit: false,
-  on(ev, fn) { (handlers[ev] || (handlers[ev] = [])).push(fn); return au },
-  emit(ev, payload) { for (const fn of handlers[ev] || []) fn(payload) },
-  async checkForUpdates() { C.updChecks += 1; return { updateInfo: { version: C.latestYmlVersion } } },
-  async downloadUpdate() {
-    if (C.downloadGate) await C.downloadGate
-    if (C.downloadError) throw new Error(C.downloadError)
-  },
-  quitAndInstall(a, b) { C.quitCalls.push({ at: Date.now(), args: [a, b] }) }
-}
-C.autoUpdater = au
-exports.autoUpdater = au
-`,
-  http: `
-const C = globalThis.__UPD__
-exports.httpFetch = async (url) => {
-  C.httpCalls.push(String(url))
-  if (C.httpGate) await C.httpGate
-  if (C.httpError) throw new Error(C.httpError)
-  return { ok: true, status: 200, json: async () => ({ tag_name: C.latestTag, assets: C.assets }) }
-}
-`,
-  chat: `
-const C = globalThis.__UPD__
-exports.settleActiveTurns = async (ms) => { C.settleCalls.push(ms) }
-`,
-  portable: `
-const C = globalThis.__UPD__
-exports.installedByNsis = () => C.installedByNsis
-exports.isPortable = () => C.portable
-`
-}
+const STUBS = H.updaterStubs('__UPD__')
 
 /* ── 构建 bundle（真 update.ts / delta-feed.ts / updater.ts / plus-real.ts） ───────── */
 
 let BUNDLE = ''
 
 async function build() {
-  const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
-  fs.mkdirSync(OUT, { recursive: true })
-  const entry = path.join(OUT, `entry-${process.pid}.ts`)
-  fs.writeFileSync(
-    entry,
-    [
+  BUNDLE = await H.buildBundle({
+    outDir: OUT,
+    entryCode: [
       `export * as update from ${JSON.stringify(path.join(WEB, 'update.ts'))}`,
       `export * as delta from ${JSON.stringify(path.join(WEB, 'delta-feed.ts'))}`,
       `export * as updater from ${JSON.stringify(path.join(SVC, 'updater.ts'))}`,
       `export * as plusReal from ${JSON.stringify(path.join(MOBILE_PLUS, 'plus-real.ts'))}`,
       `export * as strings from ${JSON.stringify(path.join(MOBILE_PLUS, 'strings.ts'))}`,
       `export * as rwp from ${JSON.stringify(path.join(SHARED, 'remote-web-plus.ts'))}`
-    ].join('\n')
-  )
-  const plugins = [
-    {
-      name: 'stubs',
-      setup(b) {
-        b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub' }))
-        b.onResolve({ filter: /^electron-updater$/ }, () => ({ path: 'electron-updater', namespace: 'stub' }))
-        b.onResolve({ filter: /^\.\.\/http$/ }, (a) =>
-          /updater\.ts$/.test(a.importer) ? { path: 'http', namespace: 'stub' } : undefined
-        )
-        b.onResolve({ filter: /^\.\/chat$/ }, (a) =>
-          /updater\.ts$/.test(a.importer) ? { path: 'chat', namespace: 'stub' } : undefined
-        )
-        b.onResolve({ filter: /^\.\/portable$/ }, (a) =>
-          /updater\.ts$/.test(a.importer) ? { path: 'portable', namespace: 'stub' } : undefined
-        )
-        b.onLoad({ filter: /.*/, namespace: 'stub' }, (a) => ({
-          contents: STUBS[a.path],
-          loader: 'js',
-          resolveDir: OUT
-        }))
-      }
-    }
-  ]
-  if (BREAK) {
-    const spec = BREAKS[BREAK]
-    if (!spec) throw new Error(`未知的 --break=${BREAK}（可选：${Object.keys(BREAKS).join(' / ')}）`)
-    plugins.push({
-      name: 'break',
-      setup(b) {
-        b.onLoad({ filter: spec.file }, (a) => {
-          let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
-          for (const [from, to] of spec.edits) {
-            if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了：${from.slice(0, 60)}`)
-            src = src.replace(from, to)
-          }
-          return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
-        })
-      }
-    })
-  }
-  const b = await esbuild.build({
-    entryPoints: [entry],
-    bundle: true,
-    write: false,
-    platform: 'node',
-    format: 'cjs',
-    target: 'node20',
-    logLevel: 'error',
-    nodePaths: [path.join(REPO, 'node_modules'), path.join(REPO, 'apps', 'desktop', 'node_modules')],
-    plugins
+    ].join('\n'),
+    stubs: STUBS,
+    BREAK,
+    BREAKS
   })
-  BUNDLE = path.join(OUT, `bundle-${process.pid}.cjs`)
-  fs.writeFileSync(BUNDLE, b.outputFiles[0].text)
-  try {
-    fs.unlinkSync(entry)
-  } catch {
-    /* ignore */
-  }
 }
 
 const ASSETS = [
@@ -261,64 +156,40 @@ const ASSETS = [
 
 /** 每次 fresh() 都造一份新控制对象 + 重新 require bundle（updater / plus-real 的模块状态全新）。 */
 function fresh(over) {
-  const C = {
-    version: '0.1.18',
-    packaged: false,
-    installedByNsis: false,
-    portable: false,
-    latestTag: 'v9.9.9',
-    latestYmlVersion: '9.9.9',
-    assets: ASSETS,
-    httpCalls: [],
-    openCalls: [],
-    netCalls: [],
-    netRequests: [],
-    quitCalls: [],
-    settleCalls: [],
-    updChecks: 0,
-    httpGate: null,
-    httpError: null,
-    downloadGate: null,
-    downloadError: null,
-    autoUpdater: null,
-    ...over
-  }
-  globalThis.__UPD__ = C
-  delete require.cache[require.resolve(BUNDLE)]
-  const mod = require(BUNDLE)
-  return { mod, C }
+  return H.loadFresh({
+    bundle: BUNDLE,
+    controlGlobal: '__UPD__',
+    writeCfg,
+    defaults: () => ({
+      version: '0.1.18',
+      packaged: false,
+      installedByNsis: false,
+      portable: false,
+      latestTag: 'v9.9.9',
+      latestYmlVersion: '9.9.9',
+      assets: ASSETS,
+      httpCalls: [],
+      openCalls: [],
+      netCalls: [],
+      netRequests: [],
+      quitCalls: [],
+      settleCalls: [],
+      updChecks: 0,
+      ipcHandlers: {},
+      httpGate: null,
+      httpError: null,
+      downloadGate: null,
+      downloadError: null,
+      autoUpdater: null
+    }),
+    over
+  })
 }
 
-/* ── 断言与工具 ────────────────────────────────────────────────────────────── */
+/* ── 断言与工具（共用 lib/updater-harness.cjs） ─────────────────────────────── */
 
-let pass = 0
-let fail = 0
-const results = []
-function check(id, label, cond, detail) {
-  const good = !!cond
-  results.push({ id, good })
-  if (good) {
-    pass += 1
-    console.log(`  PASS ${id} ${label}${detail !== undefined ? ` :: ${detail}` : ''}`)
-  } else {
-    fail += 1
-    console.log(`  FAIL ${id} ${label}${detail !== undefined ? ` :: ${detail}` : ''}`)
-  }
-}
-const wait = (ms) => new Promise((r) => setTimeout(r, ms))
-async function waitFor(fn, ms = 800) {
-  const t0 = Date.now()
-  while (Date.now() - t0 < ms) {
-    if (fn()) return true
-    await wait(5)
-  }
-  return !!fn()
-}
-const deferred = () => {
-  let resolve
-  const promise = new Promise((r) => (resolve = r))
-  return { promise, resolve }
-}
+const { check, state: R } = H.createReporter()
+const { wait, waitFor, deferred } = H
 
 function statics() {
   const rwp = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8'))
@@ -340,8 +211,8 @@ function statics() {
   )
   check(
     'S3',
-    'plus_update_act 请求帧（rid / op）',
-    /\|\s*\{\s*t:\s*'plus_update_act';\s*rid:\s*string;\s*op:\s*PlusUpdateOp\s*\}/.test(rwp)
+    'plus_update_act 请求帧（rid / op / acceptPreview?）',
+    /\|\s*\{\s*t:\s*'plus_update_act';\s*rid:\s*string;\s*op:\s*PlusUpdateOp;\s*acceptPreview\?:\s*boolean\s*\}/.test(rwp)
   )
   check(
     'S4',
@@ -350,8 +221,8 @@ function statics() {
   )
   check(
     'S5',
-    'PlusUpdateOp 三值、PlusUpdateActResult 错误码（bad-op / invalid / busy / unsupported / error）',
-    /export type PlusUpdateOp = 'check' \| 'download' \| 'install'/.test(rwp) &&
+    'PlusUpdateOp 四值（含 set-accept-preview）、PlusUpdateActResult 错误码（bad-op / invalid / busy / unsupported / error）',
+    /export type PlusUpdateOp = 'check' \| 'download' \| 'install' \| 'set-accept-preview'/.test(rwp) &&
       /export type PlusUpdateActResult =\s*\|\s*\{ ok: true \}\s*\|\s*\{ ok: false; error: 'bad-op' \| 'invalid' \| 'busy' \| 'unsupported' \| 'error'; message\?: string \}/.test(
         rwp
       )
@@ -378,8 +249,8 @@ function statics() {
   )
   check(
     'S7d',
-    'adapter：plus_update_act 交给 handlePlusUpdateAct((f) => conn.send(f), f.rid, f.op)',
-    /case 'plus_update_act':\s*\n\s*return handlePlusUpdateAct\(\(f\) => conn\.send\(f\), f\.rid, f\.op\)/.test(ad)
+    'adapter：plus_update_act 交给 handlePlusUpdateAct((f) => conn.send(f), f.rid, f.op, f.acceptPreview)',
+    /case 'plus_update_act':\s*\n\s*return handlePlusUpdateAct\(\(f\) => conn\.send\(f\), f\.rid, f\.op, f\.acceptPreview\)/.test(ad)
   )
   check('S7e', 'adapter：stop() 里 updateFeed.stop()', /this\.updateFeed\.stop\(\)/.test(ad))
   const authAt = ad.indexOf('if (!did) return conn.close()')
@@ -688,6 +559,71 @@ async function actTests() {
     )
     check('G7b', 'downloaded 下 check 不触发底层（httpFetch 不增加）', C.httpCalls.length === httpBefore, `${httpBefore} → ${C.httpCalls.length}`)
   }
+
+  /* G9：set-accept-preview（#155）——合法 true/false 写 config 并更新 state；非布尔回 invalid 且不写 config；写失败回 error */
+  {
+    let { mod, C } = fresh()
+    const U = mod.update
+    const all = []
+    const send = (f) => all.push(f)
+    const replyOf = (rid) => all.find((f) => f.t === 'plus_update_act_result' && f.rid === rid)
+    const snap = () => mod.updater.updateSnapshot()
+    const cfg = () => JSON.parse(fs.readFileSync(CFG_FILE, 'utf8'))
+
+    U.handlePlusUpdateAct(send, 'p1', 'set-accept-preview', true)
+    await waitFor(() => replyOf('p1'))
+    check(
+      'G9a',
+      'set-accept-preview(true) → ok:true，config.update.acceptPreview=true，state.acceptPreview=true',
+      replyOf('p1')?.result?.ok === true && cfg().update?.acceptPreview === true && snap().state.acceptPreview === true,
+      JSON.stringify({ r: replyOf('p1')?.result, cfg: cfg().update, st: snap().state.acceptPreview })
+    )
+
+    U.handlePlusUpdateAct(send, 'p2', 'set-accept-preview', false)
+    await waitFor(() => replyOf('p2'))
+    check(
+      'G9b',
+      'set-accept-preview(false) → ok:true，config.update.acceptPreview=false，state.acceptPreview=false',
+      replyOf('p2')?.result?.ok === true && cfg().update?.acceptPreview === false && snap().state.acceptPreview === false,
+      JSON.stringify({ r: replyOf('p2')?.result, cfg: cfg().update, st: snap().state.acceptPreview })
+    )
+
+    const badVals = [undefined, 'true', 1, null, {}, 'false', 0]
+    const before = JSON.stringify(cfg())
+    let n = 0
+    for (const bad of badVals) {
+      const rid = `pbad${++n}`
+      U.handlePlusUpdateAct(send, rid, 'set-accept-preview', bad)
+      await waitFor(() => replyOf(rid))
+    }
+    const allInvalid = badVals.map((_, i) => replyOf(`pbad${i + 1}`)).every(
+      (r) => r && r.result && r.result.ok === false && r.result.error === 'invalid' && typeof r.result.message === 'string'
+    )
+    check('G9c', 'set-accept-preview 非布尔（含缺省）→ ok:false / invalid', allInvalid, JSON.stringify(badVals.map((_, i) => replyOf(`pbad${i + 1}`)?.result)))
+    check(
+      'G9d',
+      '非布尔被拒后不写 config、state 不变（仍 false）',
+      JSON.stringify(cfg()) === before && snap().state.acceptPreview === false,
+      JSON.stringify({ cfg: cfg(), st: snap().state.acceptPreview })
+    )
+
+    /* 写盘失败：把 config.json 改坏 → rereadForWrite 判 corrupt、拒绝写入 → setAcceptPreview 返回 false → 回 error、state 不动 */
+    const stateBefore = JSON.stringify(snap().state)
+    writeCfg('{ 坏 json')
+    U.handlePlusUpdateAct(send, 'pfail', 'set-accept-preview', true)
+    await waitFor(() => replyOf('pfail'))
+    check(
+      'G9e',
+      '写 config 失败 → ok:false / error，state 不变（acceptPreview 仍 false）',
+      replyOf('pfail')?.result?.ok === false &&
+        replyOf('pfail').result.error === 'error' &&
+        typeof replyOf('pfail').result.message === 'string' &&
+        JSON.stringify(snap().state) === stateBefore,
+      JSON.stringify({ r: replyOf('pfail')?.result, st: snap().state })
+    )
+    check('G9f', '写失败时磁盘 config 不被覆盖（仍是坏文件原文）', fs.readFileSync(CFG_FILE, 'utf8') === '{ 坏 json')
+    writeCfg({})
+  }
 }
 
 /* ── M：手机端 RealPlusClient ───────────────────────────────────────────────── */
@@ -728,14 +664,15 @@ async function mobileTests() {
     const s2 = client.getPlus()
     check(
       'M2',
-      'caps 含 update → 出现 update 源（version 空串 / installMode manual / state idle / 三个 act）',
+      'caps 含 update → 出现 update 源（version 空串 / installMode manual / state idle / 四个 act / acceptPreview false）',
       !!s2 &&
         !!s2.update &&
         s2.update.version === '' &&
         s2.update.installMode === 'manual' &&
         s2.update.state.phase === 'idle' &&
-        ['check', 'download', 'install'].every((k) => typeof s2.update.act[k] === 'function'),
-      JSON.stringify(s2 && s2.update && { v: s2.update.version, m: s2.update.installMode, p: s2.update.state.phase })
+        s2.update.acceptPreview === false &&
+        ['check', 'download', 'install', 'setAcceptPreview'].every((k) => typeof s2.update.act[k] === 'function'),
+      JSON.stringify(s2 && s2.update && { v: s2.update.version, m: s2.update.installMode, p: s2.update.state.phase, a: s2.update.acceptPreview })
     )
 
     client.handleFrame({ t: 'plus_update', rev: 1, version: '0.1.18', installMode: 'auto', state: { phase: 'downloaded', release: RELEASE } })
@@ -872,6 +809,78 @@ async function mobileTests() {
     client.handleFrame({ t: 'plus_update', rev: 1, version: '0.2.0', installMode: 'manual', state: { phase: 'idle' } })
     check('M11d', 'reset 后 rev 归零（rev 1 的快照可再次应用）', client.getPlus().update.version === '0.2.0', client.getPlus().update.version)
   }
+
+  /* M12：#155 acceptPreview 在手机端的解析、旧电脑端容忍、setAcceptPreview act 帧 */
+  {
+    const { client, sent } = mkClient()
+    caps(client, [...BASE, 'update'])
+    client.handleFrame({
+      t: 'plus_update',
+      rev: 1,
+      version: '0.1.18-plus.6',
+      installMode: 'auto',
+      state: { phase: 'idle', acceptPreview: true }
+    })
+    check(
+      'M12a',
+      '快照 state.acceptPreview=true → source.acceptPreview=true',
+      client.getPlus().update.acceptPreview === true,
+      JSON.stringify(client.getPlus().update.acceptPreview)
+    )
+
+    /* 旧电脑端：state 不带 acceptPreview → 按 false（开关不能凭空亮起） */
+    client.handleFrame({ t: 'plus_update', rev: 2, version: '0.1.18-plus.6', installMode: 'auto', state: { phase: 'idle' } })
+    check(
+      'M12b',
+      '旧电脑端 state 无 acceptPreview → source.acceptPreview=false（不凭空亮起）',
+      client.getPlus().update.acceptPreview === false,
+      JSON.stringify(client.getPlus().update.acceptPreview)
+    )
+
+    /* 脏帧：acceptPreview 非布尔 → 整帧丢弃 */
+    client.handleFrame({
+      t: 'plus_update',
+      rev: 3,
+      version: '9.9.9',
+      installMode: 'auto',
+      state: { phase: 'latest', acceptPreview: 'yes' }
+    })
+    check(
+      'M12c',
+      'acceptPreview 非布尔的快照整帧丢弃（version / phase / acceptPreview 均不变）',
+      client.getPlus().update.version === '0.1.18-plus.6' &&
+        client.getPlus().update.state.phase === 'idle' &&
+        client.getPlus().update.acceptPreview === false,
+      JSON.stringify({ v: client.getPlus().update.version, p: client.getPlus().update.state.phase, a: client.getPlus().update.acceptPreview })
+    )
+
+    /* setAcceptPreview act：帧带 acceptPreview，其余 op 不带该字段 */
+    client.handleFrame({ t: 'plus_update', rev: 4, version: '0.1.18-plus.6', installMode: 'auto', state: { phase: 'idle', acceptPreview: false } })
+    const pSet = client.getPlus().update.act.setAcceptPreview(true)
+    await wait(0)
+    const fSet = sent.find((f) => f.t === 'plus_update_act' && f.op === 'set-accept-preview')
+    check(
+      'M12d',
+      'act.setAcceptPreview(true) 发 op=set-accept-preview 且带 acceptPreview:true',
+      !!fSet && fSet.acceptPreview === true && typeof fSet.rid === 'string' && fSet.rid.length > 0,
+      JSON.stringify(fSet)
+    )
+    client.handleFrame({ t: 'plus_update_act_result', rid: fSet.rid, result: { ok: true } })
+    const rSet = await pSet
+    check('M12e', 'setAcceptPreview 的 ok 回执 → {ok:true}', rSet.ok === true, JSON.stringify(rSet))
+
+    const pChk = client.getPlus().update.act.check()
+    await wait(0)
+    const fChk = sent.find((f) => f.t === 'plus_update_act' && f.op === 'check')
+    check(
+      'M12f',
+      'check 帧不带 acceptPreview 字段（只有 set-accept-preview 才附）',
+      !!fChk && !('acceptPreview' in fChk),
+      JSON.stringify(fChk && Object.keys(fChk))
+    )
+    client.handleFrame({ t: 'plus_update_act_result', rid: fChk.rid, result: { ok: true } })
+    await pChk
+  }
 }
 
 /* ── 主入口 ──────────────────────────────────────────────────────────────── */
@@ -885,7 +894,9 @@ const BREAK_WANT = {
   'snapshot-no-rid': ['F1'],
   'install-instant': ['G8g'],
   'mobile-ungated': ['M1'],
-  'no-timeout': ['M8a']
+  'no-timeout': ['M8a'],
+  'accept-invalid': ['G9c', 'G9d'],
+  'accept-ok-on-fail': ['G9e']
 }
 
 async function main() {
@@ -903,22 +914,7 @@ async function main() {
   console.log('\n=== M 手机端 RealPlusClient ===')
   await mobileTests()
 
-  console.log(`\n结果：PASS ${pass} / FAIL ${fail}`)
-
-  if (!BREAK) {
-    process.exit(fail > 0 ? 1 : 0)
-  }
-
-  const want = BREAK_WANT[BREAK]
-  if (!want) {
-    console.log(`\n  --break=${BREAK} 不认识（可选：${Object.keys(BREAK_WANT).join(' / ')}）`)
-    process.exit(1)
-  }
-  const red = new Set(results.filter((r) => !r.good).map((r) => r.id))
-  const missed = want.filter((id) => !red.has(id))
-  for (const id of want) console.log(`  ${red.has(id) ? 'RED ' : 'GREEN'} ${id}（注入 ${BREAK} 后应当变红）`)
-  console.log(missed.length ? `\n  反向失败：${missed.join(', ')} 没变色` : '\n  反向通过：该红的都红了')
-  process.exit(missed.length > 0 ? 1 : 0)
+  H.finish({ state: R, BREAK, BREAK_WANT })
 }
 
 main()
@@ -927,12 +923,9 @@ main()
     process.exitCode = 1
   })
 
-/* process.exit 会跳过 finally，临时 bundle 与平台还原放到 exit 钩子里（同步执行）。 */
-process.on('exit', () => {
-  try {
-    if (BUNDLE) fs.unlinkSync(BUNDLE)
-  } catch {
-    /* ignore */
-  }
-  Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true })
+/* process.exit 会跳过 finally，临时 bundle / 临时目录与平台还原放到 exit 钩子里（同步执行）。 */
+H.onExit(() => {
+  if (BUNDLE) fs.unlinkSync(BUNDLE)
 })
+H.onExit(() => fs.rmSync(ROOT, { recursive: true, force: true }))
+H.onExit(() => Object.defineProperty(process, 'platform', { value: realPlatform, configurable: true }))

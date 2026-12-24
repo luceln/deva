@@ -1,0 +1,337 @@
+/**
+ * 更新类判据脚本（check-preview-update / check-plus-update）共用脚手架。
+ *
+ * 两个脚本都靠「esbuild 把真源码打成一份内存产物 → 在临时 DEVA_HOME 里 require → 读挂在
+ * globalThis 上的控制对象」跑产品真身。路径常量、临时配置目录、esbuild 打包与桩解析、
+ * `--break` 反向注入、断言计数与退出码这些**与用例无关**的部分只写这一份：
+ * 两边各抄一遍的后果是改一个坑（比如 esbuild 的 nodePaths）要同时改两处，漏一处就假绿。
+ *
+ * 留在各自脚本里的只有：控制对象字段（fresh 的默认值）、桩的来源里与用例有关的钩子
+ * （通过控制对象上的函数回调注入，见 `updaterStubs`）、用例断言与 `BREAKS` / `BREAK_WANT`。
+ *
+ * 桩的接线约定（`updaterStubs(globalName)` 生成的五个虚拟模块）：
+ *   electron            app.getVersion → C.version、isPackaged → C.packaged、ipcMain.handle 记到
+ *                       C.ipcHandlers、shell.openExternal 记到 C.openCalls；net.fetch / net.request
+ *                       优先调 C.netFetch / C.netRequest（没有就记一次调用并抛错）
+ *   electron-updater    autoUpdater：on/emit、checkForUpdates（按 allowPrerelease 选
+ *                       C.plusYmlVersion ?? C.latestYmlVersion，C.allowAtCheck 存在时记下当时的取值）、
+ *                       downloadUpdate（C.euDownloads 是数组时记一次被调，C.downloadGate / C.downloadError）、quitAndInstall；
+ *                       `channel` 按真 AppUpdater 的访问器语义：赋值会把 allowDowngrade 置 true，
+ *                       已有值时再赋非字符串 / 空串抛错（AppUpdater.js:34-46）——没有这条，
+ *                       「channel 赋值后 allowDowngrade 被复位」的断言会恒绿
+ *   http                httpFetch：记 C.httpCalls、C.httpGate 闸门、C.httpError 抛错；有 C.httpImpl
+ *                       就交给它（否则返回 { tag_name: C.latestTag, assets: C.assets }）
+ *   chat                settleActiveTurns 记 C.settleCalls
+ *   portable            installedByNsis / isPortable → C.installedByNsis / C.portable
+ */
+'use strict'
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+
+const QA = path.resolve(__dirname, '..')
+const REPO = path.resolve(QA, '..', '..')
+const SRC = path.join(REPO, 'apps', 'desktop', 'src')
+const SVC = path.join(SRC, 'main', 'services')
+const WEB = path.join(SVC, 'remote', 'web')
+const SHARED = path.join(SRC, 'shared')
+const STUB = path.join(QA, 'stub-electron.cjs')
+
+/** 取 `--break=<name>` 里的名字（没有就空串）。 */
+function breakArg(argv = process.argv) {
+  return (argv.find((a) => a.startsWith('--break')) || '').split('=')[1] || ''
+}
+
+/**
+ * 临时 DEVA_HOME + config.json 读写助手。判据绝不碰用户真实配置（见 .deva/qa/AGENTS.md）。
+ * 返回的 root 由脚本在 exit 钩子里删掉。
+ */
+function makeTempHome(prefix) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  const home = path.join(root, 'home')
+  process.env.DEVA_HOME = home
+  process.env.TEST_HOME = home
+  process.env.TEST_APPDATA = path.join(root, 'app')
+  process.env.TEST_TMP = root
+  for (const k of ['DEVA_HOME', 'TEST_HOME', 'TEST_APPDATA', 'TEST_TMP']) fs.mkdirSync(process.env[k], { recursive: true })
+  const cfgFile = path.join(home, 'config.json')
+  const writeCfg = (obj) =>
+    fs.writeFileSync(cfgFile, typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2))
+  const readCfg = () => JSON.parse(fs.readFileSync(cfgFile, 'utf8'))
+  writeCfg({})
+  return { root, home, cfgFile, writeCfg, readCfg }
+}
+
+/** 断言计数与逐行输出（PASS id label :: detail）。 */
+function createReporter() {
+  const state = { pass: 0, fail: 0, results: [] }
+  function check(id, label, cond, detail) {
+    const good = !!cond
+    state.results.push({ id, good })
+    if (good) {
+      state.pass += 1
+      console.log(`  PASS ${id} ${label}${detail !== undefined ? ` :: ${detail}` : ''}`)
+    } else {
+      state.fail += 1
+      console.log(`  FAIL ${id} ${label}${detail !== undefined ? ` :: ${detail}` : ''}`)
+    }
+  }
+  return { check, state }
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+async function waitFor(fn, ms = 800) {
+  const t0 = Date.now()
+  while (Date.now() - t0 < ms) {
+    if (fn()) return true
+    await wait(5)
+  }
+  return !!fn()
+}
+const deferred = () => {
+  let resolve
+  const promise = new Promise((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+/* ── 虚拟桩模块源码（控制对象名由调用方给出） ──────────────────────────────────── */
+
+function updaterStubs(globalName) {
+  const head = `const C = globalThis.${globalName}\n`
+  return {
+    electron:
+      head +
+      `exports.app = {
+  getVersion: () => C.version,
+  get isPackaged() { return C.packaged },
+  get runningUnderARM64Translation() { return false },
+  whenReady: () => Promise.resolve(),
+  on() {},
+  once() {}
+}
+exports.ipcMain = { handle(ch, fn) { C.ipcHandlers[ch] = fn } }
+exports.shell = { openExternal: (u) => { C.openCalls.push(String(u)); return Promise.resolve() } }
+exports.BrowserWindow = class {}
+exports.net = {
+  fetch: (u, opts) => {
+    const s = String(u)
+    if (typeof C.netFetch === 'function') return C.netFetch(s, opts)
+    C.netCalls.push(s)
+    return Promise.reject(new Error('net.fetch 不应被调用: ' + s))
+  },
+  request: (opts) => {
+    if (typeof C.netRequest === 'function') return C.netRequest(opts)
+    C.netRequests.push(1)
+    throw new Error('net.request 不应被调用')
+  }
+}
+`,
+    'electron-updater':
+      head +
+      `const handlers = Object.create(null)
+let _channel = null
+const au = {
+  autoDownload: true,
+  allowPrerelease: false,
+  allowDowngrade: false,
+  autoInstallOnAppQuit: false,
+  get channel() { return _channel },
+  set channel(v) {
+    if (_channel != null && (typeof v !== 'string' || v.length === 0)) {
+      throw new Error('ERR_UPDATER_INVALID_CHANNEL: ' + String(v))
+    }
+    _channel = v
+    au.allowDowngrade = true
+  },
+  on(ev, fn) { (handlers[ev] || (handlers[ev] = [])).push(fn); return au },
+  emit(ev, payload) { for (const fn of handlers[ev] || []) fn(payload) },
+  async checkForUpdates() {
+    C.updChecks += 1
+    if (C.allowAtCheck) C.allowAtCheck.push(au.allowPrerelease)
+    const version = au.allowPrerelease ? (C.plusYmlVersion ?? C.latestYmlVersion) : C.latestYmlVersion
+    return { updateInfo: { version } }
+  },
+  async downloadUpdate() {
+    if (Array.isArray(C.euDownloads)) C.euDownloads.push(1)
+    if (C.downloadGate) await C.downloadGate
+    if (C.downloadError) throw new Error(C.downloadError)
+  },
+  quitAndInstall(a, b) { C.quitCalls.push({ at: Date.now(), args: [a, b] }) }
+}
+C.autoUpdater = au
+exports.autoUpdater = au
+`,
+    http:
+      head +
+      `exports.httpFetch = async (url, init) => {
+  const u = String(url)
+  C.httpCalls.push(u)
+  if (C.httpGate) await C.httpGate
+  if (C.httpError) throw new Error(C.httpError)
+  if (typeof C.httpImpl === 'function') return C.httpImpl(u, init)
+  return { ok: true, status: 200, json: async () => ({ tag_name: C.latestTag, assets: C.assets }) }
+}
+`,
+    chat: head + `exports.settleActiveTurns = async (ms) => { C.settleCalls.push(ms) }\n`,
+    portable:
+      head +
+      `exports.installedByNsis = () => C.installedByNsis
+exports.isPortable = () => C.portable
+`
+  }
+}
+
+/* ── esbuild：真源码 + 虚拟桩 + --break 内存注入 ─────────────────────────────────── */
+
+/**
+ * 把入口代码打成一份 cjs 产物，返回产物路径（调用方在 exit 钩子里删）。
+ * `stubs` 是 { 模块名: 源码 }；`electron` / `electron-updater` 以及 updater 依赖的
+ * `../http` / `./chat` / `./portable`（只对 updater.ts）走虚拟模块，其余按正常解析。
+ */
+async function buildBundle({ outDir, entryCode, stubs, BREAK, BREAKS }) {
+  const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
+  fs.mkdirSync(outDir, { recursive: true })
+  const entry = path.join(outDir, `entry-${process.pid}.ts`)
+  fs.writeFileSync(entry, entryCode)
+  const plugins = [
+    {
+      name: 'stubs',
+      setup(b) {
+        b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub' }))
+        b.onResolve({ filter: /^electron-updater$/ }, () => ({ path: 'electron-updater', namespace: 'stub' }))
+        b.onResolve({ filter: /^\.\.\/http$/ }, (a) =>
+          /updater\.ts$/.test(a.importer) ? { path: 'http', namespace: 'stub' } : undefined
+        )
+        b.onResolve({ filter: /^\.\/chat$/ }, (a) =>
+          /updater\.ts$/.test(a.importer) ? { path: 'chat', namespace: 'stub' } : undefined
+        )
+        b.onResolve({ filter: /^\.\/portable$/ }, (a) =>
+          /updater\.ts$/.test(a.importer) ? { path: 'portable', namespace: 'stub' } : undefined
+        )
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, (a) => ({
+          contents: stubs[a.path],
+          loader: 'js',
+          resolveDir: outDir
+        }))
+      }
+    }
+  ]
+  if (BREAK) plugins.push(makeBreakPlugin(BREAK, BREAKS))
+  const b = await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    logLevel: 'error',
+    nodePaths: [path.join(REPO, 'node_modules'), path.join(REPO, 'apps', 'desktop', 'node_modules')],
+    plugins
+  })
+  const bundle = path.join(outDir, `bundle-${process.pid}-${Math.random().toString(36).slice(2, 8)}.cjs`)
+  fs.writeFileSync(bundle, b.outputFiles[0].text)
+  try {
+    fs.unlinkSync(entry)
+  } catch {
+    /* ignore */
+  }
+  return bundle
+}
+
+/** `--break=<name>` 的 esbuild 插件：在内存里改源码，锚点不在就抛错（防「反向注入其实是锚点失效」）。 */
+function makeBreakPlugin(BREAK, BREAKS) {
+  const spec = BREAKS[BREAK]
+  if (!spec) throw new Error(`未知的 --break=${BREAK}（可选：${Object.keys(BREAKS).join(' / ')}）`)
+  return {
+    name: 'break',
+    setup(b) {
+      b.onLoad({ filter: spec.file }, (a) => {
+        let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
+        for (const [from, to] of spec.edits) {
+          if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了：${from.slice(0, 60)}`)
+          src = src.replace(from, to)
+        }
+        return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
+      })
+    }
+  }
+}
+
+/**
+ * 每次 fresh：写一份新的配置、装新的控制对象到 globalThis[controlGlobal]、清 require 缓存后重新
+ * require bundle（模块级状态全新）。`defaults` 是该脚本控制对象的默认字段（对象或返回新对象的函数，
+ * 含数组的用函数免得多次 fresh 共用同一个数组），`over` 覆盖之；
+ * `over.config` 是写进 config.json 的配置对象（缺省 `{}`）。
+ */
+function loadFresh({ bundle, controlGlobal, defaults, over, writeCfg, onCreate }) {
+  const { config, ...rest } = over || {}
+  if (writeCfg) writeCfg(config ?? {})
+  const C = { ...(typeof defaults === 'function' ? defaults() : defaults), ...rest }
+  globalThis[controlGlobal] = C
+  delete require.cache[require.resolve(bundle)]
+  const mod = require(bundle)
+  if (onCreate) onCreate(mod, C)
+  return { mod, C }
+}
+
+/** exit 钩子里依次跑的清理函数（删临时产物 / 删临时目录 / 还原 process.platform）。 */
+const exitHooks = []
+let exitHooked = false
+function onExit(fn) {
+  if (!exitHooked) {
+    exitHooked = true
+    process.on('exit', () => {
+      for (const f of exitHooks) {
+        try {
+          f()
+        } catch {
+          /* ignore */
+        }
+      }
+    })
+  }
+  exitHooks.push(fn)
+}
+
+/**
+ * 收尾：打印 PASS/FAIL；没有 `--break` 时 fail>0 退 1；有 `--break` 时核对该红的断言确实红了。
+ * `BREAK_WANT[name]` 是这条反向注入该弄红的断言 id 列表。
+ */
+function finish({ state, BREAK, BREAK_WANT }) {
+  console.log(`\n结果：PASS ${state.pass} / FAIL ${state.fail}`)
+  if (!BREAK) {
+    process.exit(state.fail > 0 ? 1 : 0)
+  }
+  const want = BREAK_WANT[BREAK]
+  if (!want) {
+    console.log(`\n  --break=${BREAK} 不认识（可选：${Object.keys(BREAK_WANT).join(' / ')}）`)
+    process.exit(1)
+  }
+  const red = new Set(state.results.filter((r) => !r.good).map((r) => r.id))
+  const missed = want.filter((id) => !red.has(id))
+  for (const id of want) console.log(`  ${red.has(id) ? 'RED ' : 'GREEN'} ${id}（注入 ${BREAK} 后应当变红）`)
+  console.log(missed.length ? `\n  反向失败：${missed.join(', ')} 没变色` : '\n  反向通过：该红的都红了')
+  process.exit(missed.length > 0 ? 1 : 0)
+}
+
+module.exports = {
+  QA,
+  REPO,
+  SRC,
+  SVC,
+  WEB,
+  SHARED,
+  STUB,
+  breakArg,
+  makeTempHome,
+  createReporter,
+  wait,
+  waitFor,
+  deferred,
+  updaterStubs,
+  buildBundle,
+  makeBreakPlugin,
+  loadFresh,
+  onExit,
+  finish
+}

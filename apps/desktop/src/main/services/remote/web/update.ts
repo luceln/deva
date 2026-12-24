@@ -1,17 +1,18 @@
 import type { PlusUpdateActResult, PlusUpdateOp } from '../../../../shared/remote-web-plus'
 import type { WebServerFrame } from '../../../../shared/remote-web'
 import type { UpdateMode, UpdateState } from '../../../../shared/update'
-import { checkUpdate, downloadUpdate, installUpdate, updateSnapshot } from '../../updater'
+import { checkUpdate, downloadUpdate, installUpdate, setAcceptPreview, updateSnapshot } from '../../updater'
 import { DeltaFeed } from './delta-feed'
 
 /**
- * 手机端远程更新（#140）：把主进程 updater 的状态同步给手机，并把手机的 check / download / install 操作
- * 交给同一套 updater 函数（不绕过它的 phase 守卫）。
+ * 手机端远程更新（#140 / #155）：把主进程 updater 的状态同步给手机，并把手机的 check / download / install /
+ * set-accept-preview 操作交给同一套 updater 函数（不绕过它的 phase 守卫）。
  *
  * ## 帧
  *  - 快照与增量同型：`plus_update`（rev + version + installMode + state）。hello / refresh 后发快照，
  *    之后 updater 状态变化经 onUpdateState → schedule 去抖后发增量；增量只跟 state（version/installMode
- *    进程内恒定），state 没变（重复 set 同一 phase）不发帧。
+ *    进程内恒定），state 没变（重复 set 同一 phase）不发帧。`state` 里的 `acceptPreview`（#155）也参与
+ *    增量比较，开关一变就会推。
  *  - 回执 `plus_update_act_result` 只回发起连接。
  *
  * ## 不做
@@ -20,6 +21,11 @@ import { DeltaFeed } from './delta-feed'
 
 /** 更新状态去抖：下载进度最多约 3 帧/秒。 */
 const UPDATE_DEBOUNCE_MS = 300
+
+/** `config:changed` 的 keys 里哪些与更新设置有关（#155：「接收预览版更新」在 config.json 的 `update` 段）。 */
+export function updateChangedByKeys(keys: readonly string[]): boolean {
+  return keys.includes('update')
+}
 
 /** 更新下发状态（快照 / 增量共用）。 */
 export interface UpdateFeedState {
@@ -80,21 +86,37 @@ export class UpdateFeed extends DeltaFeed<UpdateFeedState, UpdateBaseline> {
  *  - download 且 installMode !== 'auto' → unsupported（不触发 shell.openExternal，浏览器下载由用户在电脑上做）；
  *  - install 先按 updateSnapshot() 的 phase 判断（与 updater 的守卫同源）：不是 downloaded → busy；
  *    通过则先发 ok 回执，再等 300ms 触发 installUpdate()（quitAndInstall 会拉起安装程序，回执要先发出去）；
+ *  - set-accept-preview 必须带布尔 `acceptPreview`，缺 / 非布尔 → invalid（不写 config）；写设置失败 → error；
+ *    成功后 updater 会推新的 `plus_update` 增量，手机界面以快照里的 `acceptPreview` 为准；
  *  - 其余调 checkUpdate / downloadUpdate，返回 false → busy。
  */
-export function handlePlusUpdateAct(send: (f: WebServerFrame) => void, rid: unknown, op: unknown): void {
+export function handlePlusUpdateAct(
+  send: (f: WebServerFrame) => void,
+  rid: unknown,
+  op: unknown,
+  acceptPreview?: unknown
+): void {
   if (typeof rid !== 'string' || !rid) {
     send({ t: 'err', code: 'bad_request', message: 'plus_update_act 缺少 rid，无法回执' })
     return
   }
   const reply = (result: PlusUpdateActResult): void => send({ t: 'plus_update_act_result', rid, result })
-  if (op !== 'check' && op !== 'download' && op !== 'install') {
+  if (op !== 'check' && op !== 'download' && op !== 'install' && op !== 'set-accept-preview') {
     reply({ ok: false, error: 'bad-op', message: `不认识的操作：${String(op)}` })
     return
   }
   const act: PlusUpdateOp = op
   void (async () => {
     try {
+      if (act === 'set-accept-preview') {
+        if (typeof acceptPreview !== 'boolean') {
+          reply({ ok: false, error: 'invalid', message: 'acceptPreview 必须是 true 或 false' })
+          return
+        }
+        if (setAcceptPreview(acceptPreview)) reply({ ok: true })
+        else reply({ ok: false, error: 'error', message: '保存设置失败，开关未改动' })
+        return
+      }
       const snap = updateSnapshot()
       if (act === 'download' && snap.installMode !== 'auto') {
         reply({ ok: false, error: 'unsupported', message: '当前安装方式不支持应用内下载更新，请在电脑上操作' })

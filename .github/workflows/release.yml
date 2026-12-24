@@ -25,6 +25,10 @@ jobs:
   # 只有跟随上游升级大版本后的第一个版本（<上游版本>-plus.1）才打 mac 包，手动触发（workflow_dispatch）也打。
   # 代价：Release 里没有 mac dmg 时，Mac 的「检查更新」会显示已是最新（updater 查不到文件就不提示）。
   plan:
+    # 预览包由 preview.yml 自己发布（tag 形如 v0.1.18-plus.6.dev.3，也以 v 开头），
+    # 不能让它们再走一遍正式发版（会重复建 Release、还把预发布包当正式包传上去）。
+    # GitHub Actions 的 tags 过滤不支持排除，用 job 级 if 挡住；plan 跳过则下游 build / release 一起跳过。
+    if: github.event_name != 'push' || !contains(github.ref_name, '.dev.')
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}

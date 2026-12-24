@@ -311,16 +311,20 @@ export interface PlusUpdateAct {
   check(): Promise<PlusUpdateActOutcome>
   download(): Promise<PlusUpdateActOutcome>
   install(): Promise<PlusUpdateActOutcome>
+  /** 切换「接收预览版更新」（#155）：电脑端写设置后推 `plus_update` 快照，界面以快照的 `acceptPreview` 为准。 */
+  setAcceptPreview(next: boolean): Promise<PlusUpdateActOutcome>
 }
 
 /**
  * 电脑端更新（#140）：`version` / `installMode` / `state` 以电脑端 `plus_update` 快照 / 增量为权威。
  * 真实连接只在 `plus_caps.features` 含 `update` 时提供；快照未到 `version` 为空串（界面显示「—」并禁用按钮）。
+ * `acceptPreview`（#155）：电脑端是否接收预览版更新，默认关闭。
  */
 export interface PlusUpdateSource {
   version: string
   installMode: UpdateMode
   state: UpdateState
+  acceptPreview: boolean
   act: PlusUpdateAct
 }
 

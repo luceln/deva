@@ -721,6 +721,8 @@ const PLUS = {
   updOffline: ['电脑端未连接', 'Not connected to the computer'],
   updTimeout: ['电脑端响应超时，请重试', 'The computer did not respond; try again'],
   updUpdated: ['已更新到 v{version}', 'Updated to v{version}'],
+  updAcceptPreview: ['接收预览版更新', 'Receive preview updates'],
+  updAcceptPreviewHint: ['默认关闭。开启后，检查更新会发现电脑端的预览版（Windows 安装版走应用内增量更新）。', 'Off by default. When enabled, checking for updates also finds preview releases on your computer (in-app incremental updates apply to the Windows installer build).'],
 
   // ── #121 会话动作（plus_chat_act）与流式 / 待办 / 回滚面板 ──
   // 错误码（PlusChatActError 七码；无 forbidden / conflict）

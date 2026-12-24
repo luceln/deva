@@ -304,7 +304,9 @@ function isUpdateRelease(v: unknown): v is UpdateRelease {
 }
 function isUpdateState(v: unknown): v is UpdateState {
   if (!v || typeof v !== 'object') return false
-  const s = v as { phase?: unknown; [k: string]: unknown }
+  const s = v as { phase?: unknown; acceptPreview?: unknown; [k: string]: unknown }
+  // #155：「接收预览版更新」形态是布尔；旧电脑端不带这个字段时按关闭处理（开关不能凭空亮起）。
+  if (s.acceptPreview !== undefined && typeof s.acceptPreview !== 'boolean') return false
   switch (s.phase) {
     case 'idle':
     case 'checking':
@@ -452,7 +454,9 @@ export class RealPlusClient {
   private updateLoaded = false
   private updateVersion = ''
   private updateInstallMode: UpdateMode = 'manual'
-  private updateState: UpdateState = { phase: 'idle' }
+  private updateState: UpdateState = { phase: 'idle', acceptPreview: false }
+  /** #155：电脑端是否接收预览版更新（`plus_update` 的 `state.acceptPreview`），默认关闭。 */
+  private updateAcceptPreview = false
   private previewSupported = false
   private previewRev = 0
   private previewItems: PlusPreviewItem[] = []
@@ -783,10 +787,11 @@ export class RealPlusClient {
   private readonly updateAct: PlusUpdateAct = {
     check: () => this.updateRequest('check'),
     download: () => this.updateRequest('download'),
-    install: () => this.updateRequest('install')
+    install: () => this.updateRequest('install'),
+    setAcceptPreview: (next) => this.updateRequest('set-accept-preview', next)
   }
 
-  private updateRequest(op: PlusUpdateOp): Promise<PlusUpdateActOutcome> {
+  private updateRequest(op: PlusUpdateOp, acceptPreview?: boolean): Promise<PlusUpdateActOutcome> {
     if (!this.supported || !this.updateSupported) {
       return Promise.resolve({ ok: false, message: t('plusActDisconnected') })
     }
@@ -803,7 +808,13 @@ export class RealPlusClient {
       this.pendingUpdateActs.set(rid, { resolve, timer })
       let sent = false
       try {
-        sent = sender({ t: 'plus_update_act', rid, op })
+        // #155：只有 set-accept-preview 带 acceptPreview（该 op 必填），其余 op 不带。
+        sent = sender({
+          t: 'plus_update_act',
+          rid,
+          op,
+          ...(acceptPreview !== undefined ? { acceptPreview } : {})
+        })
       } catch {
         sent = false
       }
@@ -1370,6 +1381,8 @@ export class RealPlusClient {
     this.updateVersion = f.version
     this.updateInstallMode = f.installMode
     this.updateState = f.state
+    // #155：老电脑端的 state 不带 acceptPreview，按关闭处理。
+    this.updateAcceptPreview = f.state.acceptPreview === true
     this.rebuild()
   }
 
@@ -1426,7 +1439,8 @@ export class RealPlusClient {
     this.updateLoaded = false
     this.updateVersion = ''
     this.updateInstallMode = 'manual'
-    this.updateState = { phase: 'idle' }
+    this.updateState = { phase: 'idle', acceptPreview: false }
+    this.updateAcceptPreview = false
   }
 
   private clearPreviews(): void {
@@ -1821,6 +1835,7 @@ export class RealPlusClient {
       version: this.updateVersion,
       installMode: this.updateInstallMode,
       state: this.updateState,
+      acceptPreview: this.updateAcceptPreview,
       act: this.updateAct
     }
   }
