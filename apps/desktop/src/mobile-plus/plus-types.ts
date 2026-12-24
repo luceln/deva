@@ -6,10 +6,19 @@ import type {
   ReqDecisionBlock,
   ReqDraftBlock,
   ReqKnowledgeBlock,
-  ReqResearchBlock
+  ReqResearchBlock,
+  TodoState
 } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
-import type { PlusModelDef, PlusProvider as WirePlusProvider, MessageLevel, PlusPreviewItem as WirePlusPreviewItem } from '../shared/remote-web-plus'
+import type {
+  MessageLevel,
+  PlusChatAct,
+  PlusChatActError,
+  PlusChatActKey,
+  PlusModelDef,
+  PlusProvider as WirePlusProvider,
+  PlusPreviewItem as WirePlusPreviewItem
+} from '../shared/remote-web-plus'
 import type { UpdateMode, UpdateState } from '../shared/update'
 import type { WebMessage } from '../shared/remote-web'
 
@@ -370,6 +379,15 @@ export interface PlusSource {
   update?: PlusUpdateSource
   /** 原型预览清单：真实连接仅在 `plus_caps.features` 含 `preview` 时提供；缺省时入口隐藏。 */
   previews?: PlusPreviewSource
+  /** #121 实时会话状态（流式草稿 + 待办清单）：真实连接仅在 `plus_caps.features` 含 `chat` 时提供。 */
+  chatLive?: (sid: string) => PlusChatLive
+  /** #121 会话动作（撤回 / 压缩 / 回滚 / 删轮）：真实连接仅在 `plus_caps.features` 含 `chat` 时提供；缺省时入口隐藏。 */
+  chatAct?: PlusChatActApi
+  /**
+   * 电脑端是否声明 `rewind` 能力（`plus_caps.features`）：回滚面板与按轮删除（依赖 `rewind-list` 的轮次统计）
+   * 只在为 true 时出现；只声明 `chat` 时菜单只留压缩 / 撤回。
+   */
+  chatRewind?: boolean
 }
 
 /** 页面之间的跳转由宿主给（原版 App 用导航栈，mock 用自己的状态）。 */
@@ -383,4 +401,38 @@ export interface PlusNav {
   back(): void
   /** 一次性结果提示：走原版 `store.toast`（顶部 `.toast`，2.6 秒消失；`ok=false` 为错误态）。 */
   toast(text: string, ok?: boolean): void
+}
+
+/* ───────── #121：流式草稿 / 待办 / 会话动作（`plus_chat_stream`、`plus_chat_todos`、`plus_chat_act`） ───────── */
+
+import type { StreamDraft } from './features/chat/stream-draft'
+export type { StreamDraft, DraftStep, ChatStreamDelta } from './features/chat/stream-draft'
+export type { PlusChatActError } from '../shared/remote-web-plus'
+
+/** 对话页上可发起的会话动作（与 `PlusChatAct` 的七动作一一对应，`k` 同名）。 */
+export type PlusChatAction = PlusChatAct
+
+/** 一次会话动作的结果：成功带电脑端回的 `data`（形状按 `k`），失败带错误码与可读文案 `message`。 */
+export type PlusChatActOutcome =
+  | { ok: true; k: PlusChatActKey; data: unknown }
+  | { ok: false; error: PlusChatActError; message: string }
+
+/**
+ * #121 手机端会话动作（`plus_chat_act`）：真实连接按 sid 发帧并等 `plus_chat_act_result`（rid 关联）；
+ * mock 直接走内存模拟。失败时 `message` 已按 `PlusChatActError` 翻成人话，界面原样提示并保持可重试。
+ */
+export interface PlusChatActApi {
+  run(sid: string, act: PlusChatAction): Promise<PlusChatActOutcome>
+}
+
+/**
+ * 当前会话的实时状态（`plus_chat_stream` + `plus_chat_todos`）：
+ * - `stream`：正在写的草稿（`mid` = 这一轮的 turnId；没有在用流式时缺省）；`rev` 单调，乱序 / 重复帧丢弃；
+ * - `todos`：该会话的待办清单状态（整份替换；没有发过 `plus_chat_todos` 时缺省 = 未知，不显示胶囊）。
+ */
+export interface PlusChatLive {
+  /** 本会话当前的流式草稿（按 sid 取用）。 */
+  stream?: StreamDraft
+  /** 本会话的待办清单状态；`undefined` = 还没收到过。 */
+  todos?: TodoState
 }

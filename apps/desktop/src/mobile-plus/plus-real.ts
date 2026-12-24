@@ -11,6 +11,9 @@ import type { EffortLevel } from '../shared/effort'
 import {
   PLUS_PROTOCOL_VERSION,
   type MessageLevel,
+  type PlusChatAct,
+  type PlusChatActError,
+  type PlusChatStreamTool,
   type PlusActRequest,
   type PlusActResult,
   type PlusBoardTestGate,
@@ -23,6 +26,7 @@ import {
   type PlusUpdateActResult,
   type PlusUpdateOp
 } from '../shared/remote-web-plus'
+import type { TodoState } from '../shared/chat-protocol'
 import type { UpdateMode, UpdateRelease, UpdateState } from '../shared/update'
 import type { WebClientFrame, WebServerFrame } from '../shared/remote-web'
 import { mergeHistory } from '../mobile/history-merge'
@@ -31,6 +35,9 @@ import type {
   PlusActOutcome,
   PlusBoardAct,
   PlusBoardData,
+  PlusChatActApi,
+  PlusChatActOutcome,
+  PlusChatLive,
   PlusDisplayAct,
   PlusDisplayActOutcome,
   PlusMember,
@@ -46,8 +53,10 @@ import type {
   PlusSource,
   PlusUpdateAct,
   PlusUpdateActOutcome,
-  PlusUpdateSource
+  PlusUpdateSource,
+  StreamDraft
 } from './plus-types'
+import { applyStreamDelta, draftAfterLive } from './features/chat/stream-draft'
 
 /**
  * 真实连接（`mobile-plus/` 消费侧）的看板数据源。
@@ -83,6 +92,9 @@ type PendingAct = {
 
 const READ_ONLY_FAIL = (): Promise<PlusActOutcome> =>
   Promise.resolve({ ok: false, message: t('plusReadOnly') })
+
+/** 回滚相关动作（`plus_chat_act`）：电脑端没声明 `rewind` 能力时不发帧，直接按「不认识这个操作」收口。 */
+const REWIND_ACTS: ReadonlySet<PlusChatAct['k']> = new Set(['rewind-list', 'rewind-preview', 'rewind-apply', 'rewind-undo', 'delete-turns'])
 
 /** 真实连接没有 `board-write` 能力时的空实现：所有写操作直接回只读失败，界面同时按 `readOnly` 隐藏写控件。 */
 export function createReadOnlyBoardAct(): PlusBoardAct {
@@ -241,6 +253,31 @@ function displayFailureText(result: Extract<PlusDisplayActResult, { ok: false }>
   }
 }
 
+/**
+ * `plus_chat_act_result` 的失败原因（#121）：优先电脑端原文（带具体会话 / 轮号），没给再按 `PlusChatActError` 七码查表。
+ * 七个码里没有 forbidden / conflict：它们不属于本动作集，状态未知一律给「操作没有成功，请重试」并保留可重试。
+ */
+function chatActFailureText(result: { error: PlusChatActError; message?: string }): string {
+  const raw = result.message?.trim()
+  if (raw) return raw
+  switch (result.error) {
+    case 'bad-action':
+      return t('chatErrBadAction')
+    case 'invalid':
+      return t('chatErrInvalid')
+    case 'not-found':
+      return t('chatErrNotFound')
+    case 'busy':
+      return t('chatErrBusy')
+    case 'no-undo':
+      return t('chatErrNoUndo')
+    case 'bad-turn':
+      return t('chatErrBadTurn')
+    default:
+      return t('chatErrUnknown')
+  }
+}
+
 /** `plus_update_act_result` 的失败原因：优先电脑端原文，没有原文时按错误码给可操作提示。 */
 function updateFailureText(result: Extract<PlusUpdateActResult, { ok: false }>): string {
   const raw = result.message?.trim()
@@ -296,6 +333,14 @@ function isMessageLevel(v: unknown): v is MessageLevel {
  * 原型清单帧里的一项 → `PlusPreviewItem`；字段不合法（缺 id/title/status/updatedAt）返回 null，
  * 顶层在 `onPreview` 里过滤掉这些项，宁可少显示也不让脏数据把界面弄崩。
  */
+/** `plus_chat_todos` 的 `state` 做最小归一：`active` 缺省或形状不对按无清单（`{ active: null }`），不把帧里的空值写进状态。 */
+export function normalizeTodoState(v: TodoState | undefined | null): TodoState {
+  const a = v && typeof v === 'object' ? (v as TodoState).active : null
+  if (!a || typeof a !== 'object') return { active: null }
+  const items = Array.isArray(a.items) ? a.items.filter((i) => i && typeof i.content === 'string') : []
+  return { active: { ...a, items } }
+}
+
 function toPreviewItem(v: unknown): PlusPreviewItem | null {
   if (!v || typeof v !== 'object') return null
   const o = v as Record<string, unknown>
@@ -371,6 +416,15 @@ export class RealPlusClient {
   private previewSupported = false
   private previewRev = 0
   private previewItems: PlusPreviewItem[] = []
+  private chatSupported = false
+  /** 电脑端 `plus_caps.features` 含 `rewind`：回滚与按轮删除可用（只声明 `chat` 时菜单只留压缩 / 撤回）。 */
+  private rewindSupported = false
+  /** #121 每会话一条正在写的流式草稿（键 = sid；按 mid 归并，新一轮换 mid 就从头起一份）。 */
+  private chatDrafts = new Map<string, StreamDraft>()
+  /** #121 每会话的待办清单状态（整份替换；收到过才有）。 */
+  private chatTodos = new Map<string, TodoState>()
+  private readonly pendingChatActs = new Map<string, { sid: string; resolve: (out: PlusChatActOutcome) => void }>()
+  private chatSeq = 0
   private board: BoardSnapshot | null = null
   private pending: PendingSnapshot | null = null
   private memberEntries: PlusMemberEntry[] = []
@@ -808,6 +862,7 @@ export class RealPlusClient {
     this.clearDisplay()
     this.clearUpdate()
     this.clearPreviews()
+    this.clearChat()
     this.source = undefined
   }
 
@@ -877,6 +932,25 @@ export class RealPlusClient {
       case 'plus_preview':
         this.onPreview(f)
         return
+      case 'plus_chat_stream':
+        this.onChatStream(f)
+        return
+      case 'plus_chat_todos':
+        this.onChatTodos(f)
+        return
+      case 'plus_chat_act_result':
+        this.onChatActResult(f)
+        return
+      case 'session_gone':
+        if (typeof f.sid === 'string') this.forgetChat(f.sid)
+        return
+      case 'session':
+        // 会话转空闲（一轮结束 / 停止）：这一轮不再有正在写的草稿（终态已由 live 帧收下）。
+        if (f.s && f.s.id && !f.s.busy && !f.s.waiting) this.syncIdleSessions([f.s.id])
+        return
+      case 'sessions':
+        if (Array.isArray(f.list)) this.syncIdleSessions(f.list.filter((x) => !x.busy && !x.waiting).map((x) => x.id))
+        return
       default:
         return
     }
@@ -900,6 +974,8 @@ export class RealPlusClient {
     const display = f.features.includes('display')
     const update = f.features.includes('update')
     const preview = f.features.includes('preview')
+    const chat = f.features.includes('chat')
+    const rewind = f.features.includes('rewind')
     const changed =
       !this.supported ||
       this.writable !== writable ||
@@ -908,7 +984,9 @@ export class RealPlusClient {
       this.modelsSupported !== models ||
       this.displaySupported !== display ||
       this.updateSupported !== update ||
-      this.previewSupported !== preview
+      this.previewSupported !== preview ||
+      this.chatSupported !== chat ||
+      this.rewindSupported !== rewind
     this.supported = true
     this.writable = writable
     this.membersSupported = members
@@ -917,6 +995,8 @@ export class RealPlusClient {
     this.displaySupported = display
     this.updateSupported = update
     this.previewSupported = preview
+    this.chatSupported = chat
+    this.rewindSupported = rewind
     if (!writable) {
       const had = this.pendingActs.size > 0
       this.failPendingActs(t('plusReadOnly'))
@@ -956,6 +1036,7 @@ export class RealPlusClient {
       this.clearUpdate()
     }
     if (!preview) this.clearPreviews()
+    if (!chat) this.clearChat()
     if (changed || !this.source) this.rebuild()
   }
 
@@ -1020,9 +1101,17 @@ export class RealPlusClient {
     this.memberEntries = Array.isArray(f.members) ? f.members : []
     const ids = new Set(this.memberEntries.map((m) => m.id))
     const next = new Map(this.memberHistories)
-    for (const id of next.keys()) if (!ids.has(id)) next.delete(id)
+    const gone: string[] = []
+    for (const id of next.keys()) {
+      if (ids.has(id)) continue
+      next.delete(id)
+      gone.push(id)
+    }
     this.memberHistories = next
+    // 成员条目消失（主对话被删）：它名下的草稿与待办一并清掉，不能留到下次连上。
+    if (gone.length) this.dropChat(gone)
     this.rebuild()
+    this.syncMemberIdle()
   }
 
   /** 成员增量：changed 按 id 整项覆盖，gone 删除整项（含其历史）；rev 比手上大才应用。 */
@@ -1039,8 +1128,22 @@ export class RealPlusClient {
       const next = new Map(this.memberHistories)
       for (const id of gone) next.delete(id)
       this.memberHistories = next
+      this.dropChat(gone)
     }
     this.rebuild()
+    this.syncMemberIdle()
+  }
+
+  /** 成员会话空闲了（不在工作中也不在等用户）：丢掉那一轮草稿（`done` / `error` 之后的收尾）。 */
+  private syncMemberIdle(): void {
+    if (!this.chatDrafts.size) return
+    const idle: string[] = []
+    for (const m of this.memberEntries) {
+      if (!this.chatDrafts.has(m.id)) continue
+      const rt = runtimeOf(m)
+      if (!rt.busy && !rt.waiting) idle.push(m.id)
+    }
+    if (idle.length) this.syncIdleSessions(idle)
   }
 
   /** 成员会话一页 / 进行中这一轮：与主对话 history 同一套合并口径，live 接不上已有区间就丢掉。 */
@@ -1059,6 +1162,11 @@ export class RealPlusClient {
     const next = new Map(this.memberHistories)
     next.set(f.memberId, h)
     this.memberHistories = next
+    // #121 成员会话的整轮 live 帧 / 最新一页：草稿**替换**（内容清空，mid / rev 保留），
+    // 之后的同 mid delta 在替换后的空白上继续追加（live 那条消息由对话页从成员历史里画）。
+    if ((f.live || f.end >= f.total) && this.chatDrafts.has(f.memberId)) {
+      this.chatDrafts = new Map(this.chatDrafts).set(f.memberId, draftAfterLive(this.chatDrafts.get(f.memberId)!))
+    }
     this.rebuild()
   }
 
@@ -1265,6 +1373,175 @@ export class RealPlusClient {
     this.previewItems = []
   }
 
+  /**
+   * 能力收回（`plus_caps` 不再含 `chat`）/ 连接重置（`clearSnapshot`）：草稿、待办一并清掉，
+   * 在途的会话动作按失败收口（`failPendingChatActs` 给可读提示并回执，界面保持可重试）。
+   */
+  private clearChat(): void {
+    this.chatSupported = false
+    this.rewindSupported = false
+    this.chatDrafts = new Map()
+    this.chatTodos = new Map()
+    this.failPendingChatActs(t('plusActDisconnected'))
+  }
+
+  /**
+   * 流式草稿（#121，`plus_chat_stream`）：一帧 delta 并进该会话的草稿。
+   *  - 按 `rev` 单调丢弃重复 / 乱序帧（同号或更小的直接丢）；
+   *  - 同一 `mid` 的增量在现有草稿上继续追加；新一轮（换 mid）从头起；
+   *  - `reset` 清空这一轮已画出的内容重来；
+   *  - `tool` 是整帧快照（按 `id` 整项替换，不拼接）。
+   */
+  private onChatStream(f: Extract<WebServerFrame, { t: 'plus_chat_stream' }>): void {
+    if (!this.supported || !this.chatSupported) return
+    if (typeof f.sid !== 'string' || !f.sid || typeof f.mid !== 'string' || !f.mid) return
+    if (f.k !== 'delta') return
+    if (!Number.isInteger(f.rev)) return
+    const cur = this.chatDrafts.get(f.sid)
+    const next = applyStreamDelta(cur, {
+      mid: f.mid,
+      rev: f.rev,
+      k: 'delta',
+      ...(typeof f.text === 'string' ? { text: f.text } : {}),
+      ...(typeof f.think === 'string' ? { think: f.think } : {}),
+      ...(f.tool ? { tool: f.tool as PlusChatStreamTool } : {}),
+      ...(f.reset === true ? { reset: true as const } : {})
+    })
+    if (next === cur) return
+    this.chatDrafts = new Map(this.chatDrafts).set(f.sid, next)
+    this.rebuild()
+  }
+
+  /** 待办清单状态（#121，`plus_chat_todos`）：整份替换该会话的 `state`（不按档位过滤）。 */
+  private onChatTodos(f: Extract<WebServerFrame, { t: 'plus_chat_todos' }>): void {
+    if (!this.supported || !this.chatSupported) return
+    if (typeof f.sid !== 'string' || !f.sid) return
+    const state = f.state ?? { active: null }
+    const next = normalizeTodoState(state)
+    if (JSON.stringify(this.chatTodos.get(f.sid)) === JSON.stringify(next)) return
+    this.chatTodos = new Map(this.chatTodos).set(f.sid, next)
+    this.rebuild()
+  }
+
+  /** `plus_chat_act_result`：按 rid 找到发起方并收口（成功带 data，失败带错误码 + 可读文案）。 */
+  private onChatActResult(f: Extract<WebServerFrame, { t: 'plus_chat_act_result' }>): void {
+    const pending = this.pendingChatActs.get(f.rid)
+    if (!pending) return
+    this.pendingChatActs.delete(f.rid)
+    if (f.ok) {
+      pending.resolve({ ok: true, k: f.k, data: f.data })
+      return
+    }
+    pending.resolve({ ok: false, error: f.error, message: chatActFailureText(f) })
+  }
+
+  /**
+   * 整轮 live 帧 / 最新一页历史到达后（原版 `App` 已把它并进 `hist`）：把该会话的草稿**替换**掉。
+   *
+   * 口径（#121）：「live 整轮替换、其后的 delta 追加」。live 帧那条消息由原版对话页从历史里画出来
+   * （`history` 帧 / `plus_member_history` 帧都进了原版渲染的历史），所以这里把草稿内容清空、
+   * `mid` 与 `rev` 保留：后续同 `mid` 的 delta 仍被认作同一轮、继续追加，不会因 rev 回退被丢。
+   * 多步回合每步落盘都会推一次整轮 live 帧，live 之后还有下一步 / 工具结果的同 mid 增量，所以不清掉草稿。
+   */
+  noteHistoryApplied(sid: string): void {
+    const cur = this.chatDrafts.get(sid)
+    if (!cur) return
+    const next = draftAfterLive(cur)
+    if (next.text === cur.text && next.steps.length === cur.steps.length) return
+    this.chatDrafts = new Map(this.chatDrafts).set(sid, next)
+    this.rebuild()
+  }
+
+  /** `session` / `sessions` 帧：空闲的会话不再有正在写的草稿（`done` / `error` 后的状态行由会话帧给）。 */
+  private syncIdleSessions(ids: string[]): void {
+    if (!this.chatDrafts.size) return
+    let changed = false
+    const next = new Map(this.chatDrafts)
+    for (const id of ids) if (next.delete(id)) changed = true
+    if (!changed) return
+    this.chatDrafts = next
+    this.rebuild()
+  }
+
+  /** 删除会话 / 成员条目消失时清掉它的草稿与待办（`session_gone`、成员快照差集、成员增量 gone）。 */
+  forgetChat(sid: string): void {
+    if (!this.dropChat([sid])) return
+    this.rebuild()
+  }
+
+  /** 从草稿与待办表里删掉这些 id（不动渲染）；有变化返回 true。批量清（成员快照差集）时只 rebuild 一次。 */
+  private dropChat(ids: string[]): boolean {
+    let changed = false
+    for (const id of ids) {
+      if (!this.chatDrafts.has(id) && !this.chatTodos.has(id)) continue
+      if (this.chatDrafts.has(id)) {
+        const drafts = new Map(this.chatDrafts)
+        drafts.delete(id)
+        this.chatDrafts = drafts
+      }
+      if (this.chatTodos.has(id)) {
+        const todos = new Map(this.chatTodos)
+        todos.delete(id)
+        this.chatTodos = todos
+      }
+      changed = true
+    }
+    return changed
+  }
+
+  /** 该会话的实时状态（流式草稿 + 待办清单）；没有任何状态返回 undefined。 */
+  private readonly chatLive = (sid: string): PlusChatLive => {
+    const out: PlusChatLive = {}
+    const d = this.chatDrafts.get(sid)
+    if (d) out.stream = d
+    const td = this.chatTodos.get(sid)
+    if (td) out.todos = td
+    return out
+  }
+
+  /** 会话动作（#121，`plus_chat_act`）：发帧并等 `plus_chat_act_result`（rid 关联，断线立即失败）。 */
+  private readonly chatAct: PlusChatActApi = {
+    run: (sid, act) => this.requestChatAct(sid, act)
+  }
+
+  private requestChatAct(sid: string, act: PlusChatAct): Promise<PlusChatActOutcome> {
+    const sender = this.sender
+    if (!this.supported || !this.chatSupported) {
+      return Promise.resolve({ ok: false, error: 'bad-action', message: t('plusReadOnly') })
+    }
+    if (REWIND_ACTS.has(act.k) && !this.rewindSupported) {
+      return Promise.resolve({ ok: false, error: 'bad-action', message: t('chatErrBadAction') })
+    }
+    if (!sender) return Promise.resolve({ ok: false, error: 'error', message: t('plusActDisconnected') })
+    const rid = `pc_${Date.now().toString(36)}_${++this.chatSeq}`
+    return new Promise<PlusChatActOutcome>((resolve) => {
+      this.pendingChatActs.set(rid, { sid, resolve })
+      let sent = false
+      try {
+        sent = sender({ t: 'plus_chat_act', rid, sid, act })
+      } catch {
+        sent = false
+      }
+      if (!sent) {
+        this.pendingChatActs.delete(rid)
+        resolve({ ok: false, error: 'error', message: t('plusActDisconnected') })
+      }
+    })
+  }
+
+  /**
+   * 在途会话动作的收口（断线 / 重置 / 能力收回）：一律按失败回执并弹可读提示，界面保持可重试。
+   * 由 `clearChat` 调（`reset()` 经 `clearSnapshot` 到它），是这条路唯一的一处；
+   * 失败提示由这里自己弹（`failPending` 的 `had` 不算它），所以收口没做时界面上没有任何可读反馈。
+   */
+  private failPendingChatActs(message: string): void {
+    if (!this.pendingChatActs.size) return
+    const pending = [...this.pendingChatActs.values()]
+    this.pendingChatActs.clear()
+    this.toastFn?.(message, false)
+    for (const p of pending) p.resolve({ ok: false, error: 'error', message })
+  }
+
   private clearRequests(): void {
     this.requestsSupported = false
     this.requestsRev = 0
@@ -1403,6 +1680,7 @@ export class RealPlusClient {
         : {}),
       ...(this.supported && this.updateSupported ? { update: this.buildUpdateSource() } : {}),
       ...(this.supported && this.previewSupported ? { previews: { items: this.previewItems } } : {}),
+      ...(this.supported && this.chatSupported ? { chatLive: this.chatLive, chatAct: this.chatAct, chatRewind: this.rewindSupported } : {}),
       readOnly: !writable
     }
   }

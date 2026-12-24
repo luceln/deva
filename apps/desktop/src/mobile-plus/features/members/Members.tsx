@@ -177,12 +177,15 @@ export function MemberChatHeader({
   member,
   ownerName,
   busy,
-  onBack
+  onBack,
+  extra
 }: {
   member: PlusMember
   ownerName: string
   busy?: boolean
   onBack(): void
+  /** 标题栏右侧追加（#121 会话操作按钮，排在原版「更多」之前）。 */
+  extra?: React.ReactNode
 }): React.JSX.Element {
   const back = t('memberBack', { owner: ownerName })
   return (
@@ -196,6 +199,7 @@ export function MemberChatHeader({
       <b className="tb__title mx-member__name" title={member.duty || undefined}>
         {member.name}
       </b>
+      {extra}
     </>
   )
 }

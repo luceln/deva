@@ -720,7 +720,86 @@ const PLUS = {
   updManual: ['这台电脑的安装方式不支持远程安装，请在电脑上更新。', 'This installation cannot be installed remotely; update it on the computer.'],
   updOffline: ['电脑端未连接', 'Not connected to the computer'],
   updTimeout: ['电脑端响应超时，请重试', 'The computer did not respond; try again'],
-  updUpdated: ['已更新到 v{version}', 'Updated to v{version}']
+  updUpdated: ['已更新到 v{version}', 'Updated to v{version}'],
+
+  // ── #121 会话动作（plus_chat_act）与流式 / 待办 / 回滚面板 ──
+  // 错误码（PlusChatActError 七码；无 forbidden / conflict）
+  chatErrBadAction: ['这台电脑不认识这个操作', 'This desktop does not recognise that action'],
+  chatErrInvalid: ['操作参数不对，没有执行', 'The request was invalid and was not executed'],
+  chatErrNotFound: ['这个对话或这一轮不在了', 'That conversation or turn is gone'],
+  chatErrBusy: ['这个对话正在进行中，等它结束后再试一次', 'This conversation is busy; try again once it finishes'],
+  chatErrNoUndo: ['没有可以撤销的回滚', 'There is no rewind to undo'],
+  chatErrBadTurn: ['这一轮不存在，刷新后再试', 'That turn does not exist; refresh and try again'],
+  chatErrUnknown: ['操作没有成功，请重试', 'That did not work. Try again'],
+  // 入口（对话页「更多」/ 消息菜单）
+  chatActs: ['会话操作', 'Chat actions'],
+  chatActRewind: ['回滚到某一轮', 'Rewind to a turn'],
+  chatActCompact: ['压缩历史', 'Compact history'],
+  chatActCompactDone: ['历史已压缩', 'History compacted'],
+  chatActCompactNone: ['没有可压缩的历史', 'Nothing to compact'],
+  chatActCompactFailed: ['压缩没有成功', 'Compaction failed'],
+  chatActDelete: ['删除消息', 'Delete messages'],
+  chatActDeleteSelected: ['删除选中的 {n} 条', 'Delete {n} selected'],
+  chatActDeleteDone: ['已删除 {n} 轮', 'Deleted {n} turns'],
+  chatActSelectDone: ['完成', 'Done'],
+  chatActDeleteHint: ['选中要删除的消息（按轮删除），再点下面的删除。', 'Pick the messages to delete (by turn), then tap delete.'],
+  chatActDeleteNone: ['还没有选中消息', 'Nothing selected yet'],
+  chatActWithdraw: ['撤回待送达消息', 'Withdraw pending messages'],
+  chatActWithdrawNone: ['没有待送达的消息可撤回', 'No pending messages to withdraw'],
+  chatActWithdrawFiles: ['{n} 个附件', '{n} attachments'],
+  // 回滚面板（rewind-list → rewind-preview → rewind-apply / rewind-undo）
+  // 词与电脑端 `cf.rewind.*`（renderer/src/i18n/messages.ts）逐条同源：同一个面板两端同一套说法，别另起一套。
+  rewindTitle: ['回到检查点', 'Rewind to checkpoint'],
+  rewindListHint: ['选一轮回到它开始之前：这一轮及之后的改动会被撤回。', 'Pick a turn to go back to just before it; changes from that turn onward are undone.'],
+  rewindEmpty: ['还没有可以回到的轮次。', 'No turns to go back to yet.'],
+  rewindUndoLast: ['撤销上次回滚', 'Undo last rewind'],
+  rewindLoading: ['加载中…', 'Loading…'],
+  rewindBack: ['返回列表', 'Back to list'],
+  rewindDetailHint: ['回到这一轮开始之前', 'Go back to just before this turn'],
+  rewindFilesHeading: ['文件', 'Files'],
+  rewindNoFiles: ['这一轮起没有记录到文件改动，只能恢复对话。', 'No file changes were recorded from this turn on — only the conversation can be restored.'],
+  rewindHasExec: ['这一轮运行过命令，命令的影响无法撤销', 'Commands ran in this turn; their effects can’t be undone'],
+  rewindCommandsHint: ['这一轮起运行过 {n} 条命令，命令的影响无法撤销', '{n} command(s) ran from this turn on; their effects can’t be undone'],
+  rewindFilesN: ['{n} 个文件', '{n} files'],
+  rewindActionRestore: ['恢复', 'Restore'],
+  rewindActionDelete: ['删除', 'Delete'],
+  rewindActionCreate: ['重建', 'Recreate'],
+  rewindActionNone: ['无需改动', 'Unchanged'],
+  rewindActionSkip: ['跳过', 'Skip'],
+  rewindStatusConflict: ['回滚点之后被外部修改过，默认跳过', 'Modified outside Deva after the checkpoint — skipped by default'],
+  rewindStatusLink: ['链接文件（符号链接 / 硬链接），为安全起见不回写', 'Linked file (symlink / hard link) — not written back, for safety'],
+  rewindStatusBlobMissing: ['备份已缺失，无法恢复', 'Backup is missing — can’t be restored'],
+  rewindStatusTooLarge: ['文件过大，当时没有备份', 'Too large — it wasn’t backed up at the time'],
+  rewindForce: ['仍然覆盖', 'Overwrite anyway'],
+  rewindChanged: ['已变更', 'changed'],
+  rewindCode: ['仅恢复代码', 'Restore code only'],
+  rewindConversation: ['仅恢复对话', 'Restore conversation only'],
+  rewindBoth: ['恢复代码和对话', 'Restore code and conversation'],
+  rewindDone: ['已回滚', 'Rewound'],
+  rewindUndone: ['已撤销回滚', 'Rewind undone'],
+  rewindRestoredN: ['恢复了 {n} 个文件', '{n} files restored'],
+  rewindSkippedN: ['{n} 个文件被跳过', '{n} files skipped'],
+  rewindBadTurn: ['这一轮已经不存在了。', 'That turn no longer exists.'],
+  // 待办清单（plus_chat_todos）：词与电脑端 `chat.todo.*`（renderer/src/i18n/messages.ts）同源
+  todoUntitled: ['任务清单', 'Task list'],
+  todoWaiting: ['待开始', 'Not started'],
+  todoDoneOf: ['{done}/{total}', '{done}/{total}'],
+  todoExpand: ['查看待办清单', 'View todo list'],
+  // 流式状态行（plus_chat_stream 的 done / error 只更新状态，不期待终态帧）
+  chatStreamWriting: ['正在回复…', 'Writing…'],
+  // 会话动作的 toast / 提示
+  chatActFailed: ['操作没有成功', 'The action failed'],
+  chatActCopy: ['复制', 'Copy'],
+  chatActCopied: ['已复制', 'Copied'],
+  chatRetry: ['重试', 'Try again'],
+  rewindTurnUntitled: ['（附件）', '(attachment)'],
+  rewindTurnN: ['第 {n} 轮', 'Turn {n}'],
+  // 待办条目状态
+  todoDone: ['已完成', 'Done'],
+  todoDoing: ['进行中', 'In progress'],
+  todoPending: ['待办', 'To do'],
+  // mock 会话动作的占位文案
+  mockCompactSummary: ['（mock）前面的对话已压缩成摘要', '(mock) earlier messages compacted into a summary']
 } as const
 
 export type StrKey = BaseStrKey | keyof typeof PLUS

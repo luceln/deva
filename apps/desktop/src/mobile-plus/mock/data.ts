@@ -1,4 +1,5 @@
 import type { BoardCard, BoardComment, BoardDecision, BoardProject } from '../../shared/board-protocol'
+import type { RewindFile, TodoState } from '../../shared/chat-protocol'
 import type { WebMessage, WebPart, WebPersona, WebPrompt, WebSession } from '../../shared/remote-web'
 import type { PlusBoardData, PlusMember, PlusRequest, PlusRuntime } from '../plus-types'
 import { isEn } from '../strings'
@@ -1153,4 +1154,103 @@ export function initialRuntime(): Map<string, PlusRuntime> {
     ['m_review', { busy: false, waiting: true, task: '等你确认审查范围' }],
     ['m_verify', { busy: false }]
   ])
+}
+
+/* ───────── #121 流式草稿 / 待办清单 / 回滚面板样例 ───────── */
+
+/** mock 流式回复的正文、思考分片与工具步（`mock/chat.ts` 按它逐帧推进；每类各带一条超长样例）。 */
+export const MOCK_STREAM = {
+  think: [
+    isEn
+      ? 'Let me check the conversation history first: list what the user asked for in recent turns, which files were changed, and which questions are still waiting for confirmation, '
+      : '先看一下当前对话的历史，把最近几轮里用户提过的要求、改过的文件和还在等确认的问题逐条列出来，再决定这一轮应该怎么回答才不遗漏任何一处细节，',
+    isEn ? 'then decide how to answer.' : '再决定怎么回答。'
+  ],
+  text: isEn
+    ? 'Got it, noted in this chat. This is a mock streamed reply used to walk through incremental text appends, thinking and tool blocks showing or hiding per display level, and the live frame replacing the draft at the end of each step. The text is deliberately long enough to wrap across several lines on a narrow screen so the scroll follow can be checked too.'
+    : '收到，已经记在当前对话里了。这是一段 mock 流式回复，用来走查正文逐字追加、思考与工具块按显示档位显隐、每步落盘时整轮 live 帧替换草稿之后继续追加，以及窄屏下多行折行时的跟底滚动。这段话刻意写得长一些，确保在手机宽度下会折成好几行，方便检查贴底滚动和气泡宽度。',
+  tool: {
+    name: 'Bash',
+    command: 'npm run typecheck && npx vite build --config vite.mobile-plus.config.production.extended.ts',
+    summary: isEn ? 'type check passed' : '类型检查通过'
+  }
+}
+
+/** 流式回合进行中的待办清单（最后一项带超长内容，验证待办弹层里的折行）。 */
+export const MOCK_TODO: TodoState = {
+  active: {
+    id: 'mock_todo_121',
+    title: isEn ? 'Mock turn' : 'Mock 流式回合',
+    items: [
+      { content: isEn ? 'Read the conversation history' : '读取当前对话的历史', status: 'in_progress' },
+      { content: isEn ? 'Run the type check' : '跑一次类型检查', status: 'pending' },
+      {
+        content: isEn
+          ? 'Summarize the changes in a reply long enough to wrap across several lines on a narrow screen so the to-do sheet wrapping can be verified'
+          : '把这一轮的改动整理成回复，并在窄屏下逐行检查待办清单弹层里的长条目能否正常折行不被截断，这里刻意写得很长以确保超过六十个中文字的阈值',
+        status: 'pending'
+      }
+    ],
+    createdAt: ag(4000),
+    updatedAt: ag(4000)
+  }
+}
+
+/**
+ * 回滚面板的 mock 预览（按轮号取模）：第 0 组含「写回 + 冲突」两个文件，第 1 组含「重建 + 链接跳过」，
+ * 第 2 组含「删除」；命令条数用于验证「命令无法撤销」的提示。文件路径里带一条超长样例（窄屏省略）。
+ */
+export const MOCK_REWIND: { files: RewindFile[][]; commands: string[][] } = {
+  files: [
+    [
+      {
+        path: '/mock/workspace/src/mobile/chat.tsx',
+        rel: 'src/mobile/chat.tsx',
+        action: 'restore',
+        status: 'ok',
+        added: 12,
+        removed: 3
+      },
+      {
+        path: '/mock/workspace/src/mobile-plus/features/very-long-directory-name-for-rewind-preview-check/plus.css',
+        rel: 'src/mobile-plus/features/very-long-directory-name-for-rewind-preview-check/plus.css',
+        action: 'restore',
+        status: 'conflict',
+        added: 8,
+        removed: 0
+      }
+    ],
+    [
+      {
+        path: '/mock/workspace/src/mobile-plus/features/chat/DraftReply.tsx',
+        rel: 'src/mobile-plus/features/chat/DraftReply.tsx',
+        action: 'create',
+        status: 'ok',
+        added: 40,
+        removed: 0,
+        approx: true
+      },
+      {
+        path: '/mock/workspace/src/mobile-plus/linked-assets',
+        rel: 'src/mobile-plus/linked-assets',
+        action: 'none',
+        status: 'link'
+      }
+    ],
+    [
+      {
+        path: '/mock/workspace/src/mobile-plus/old-draft.tsx',
+        rel: 'src/mobile-plus/old-draft.tsx',
+        action: 'delete',
+        status: 'ok',
+        added: 0,
+        removed: 26
+      }
+    ]
+  ],
+  commands: [
+    [],
+    ['npm run typecheck && npx vite build --config vite.mobile-plus.config.production.extended.ts'],
+    []
+  ]
 }

@@ -21,6 +21,9 @@ import { PendingDock } from './features/cards/Dock'
 import { RequestCard } from './features/cards/ReqCard'
 import { loadLevel, saveLevel, DisplayLevelRow, renderDisplayPart, type ExpandSignal, type MsgLevel } from './features/chat/display-level'
 import { ChatStatus, MemberChatHeader, MembersPill, memberPersona } from './features/members/Members'
+import { ChatActs } from './features/chat/ChatActs'
+import { DraftReply } from './features/chat/DraftReply'
+import { TodoCapsule } from './features/chat/TodoCapsule'
 import type { PlusMember, PlusNav, PlusSource } from './plus-types'
 import { t } from './strings'
 import { observeRestartConnection, useRestartPending } from './update-restart'
@@ -44,6 +47,13 @@ export function plusOnFrame(f: WebServerFrame): void {
   // 新握手 / 重连：旧连接的 plus 能力与快照先收回，等随后的 plus_caps + 快照重建。
   if (f.t === 'ok') realPlus.reset()
   realPlus.handleFrame(f)
+  // #121 整轮 live 帧 / 最新一页历史（`history` 帧 `end >= total`）：`App.onFrame` 会先调本函数、后把历史并入
+  // `hist`，所以这时原版的历史还没更新；把草稿替换挪到下一轮（微任务）——原版 switch 同步执行完就并好了。
+  // 成员会话的 `plus_member_history` 在 `RealPlusClient.onMemberHistory` 里同步并入并替换草稿，不走这里。
+  if (f.t === 'history' && f.end >= f.total) {
+    const sid = f.sid
+    queueMicrotask(() => realPlus.noteHistoryApplied(sid))
+  }
 }
 
 /** 入口传给原版 `App` 的扩展对象：连接怎么建、启动参数从哪来、响应式部分用哪个 hook。 */
@@ -331,6 +341,14 @@ function buildChatExt(args: {
   const busy = member ? memberBusy : session?.busy ?? false
   const waiting = member ? memberWaiting : !!session?.waiting
 
+  // #121 实时会话状态：流式草稿（`plus_chat_stream` 增量拼出来）与待办清单（`plus_chat_todos`）。
+  // 只有 `plus_caps.features` 含 `chat` 时 `chatLive` / `chatAct` 才在；旧电脑不给这两个字段，界面保持原样。
+  const live = plus.chatLive?.(sid)
+  const loadLatest = (): void => {
+    if (!api.link) return
+    if (member && loadMemberHistory) loadMemberHistory(sid)
+    else api.link.history(sid)
+  }
   const inlineRequests = plus.requests.filter((r) => r.sid === sid && r.block.kind === 'reqcard')
   // 会话自己的成员：按 parentSid 认（不能拿整份 plus.members，那会把别的主对话的成员也画进当前会话；
   // 也不能只按 session.members 的 id 认——@ 加入的成员那里给的是角色 id，不是成员会话 id）。
@@ -354,33 +372,60 @@ function buildChatExt(args: {
     memberId: member?.id,
     hideMemberAsks: !!member,
     // 进入 / 对话有更新：真实成员会话走成员历史帧；mock 的成员会话仍走原版 history。
-    loadLatest: () => {
-      if (!api.link) return
-      if (member && loadMemberHistory) loadMemberHistory(sid)
-      else api.link.history(sid)
-    },
+    loadLatest,
     loadOlder: (before) => {
       if (member && loadMemberHistory) loadMemberHistory(sid, { before })
       else api.link?.history(sid, { before })
     }
   }
 
+  // #121 会话动作（回滚 / 删轮 / 撤回 / 压缩）：`chatAct` 只在电脑端声明 `chat` 能力时才有。
+  // 动作改写历史后要重拉最新一页（会话 updatedAt 不一定变，靠 chat.tsx 的 updatedAt 效应拉不到）。
+  const history = memberHistory ?? api.hist.get(sid)
+  const acts = plus.chatAct ? (
+    <ChatActs
+      sid={sid}
+      act={plus.chatAct}
+      rewind={plus.chatRewind === true}
+      messages={history?.messages ?? []}
+      onMutated={loadLatest}
+      onNotice={api.toast}
+    />
+  ) : null
+
   if (member) {
     ext.headerClass = 'mx-memberhead'
-    ext.header = (
-      <MemberChatHeader member={member} ownerName={ownerName} busy={busy} onBack={back} />
-    )
-  } else if (sessionMembers.length > 0) {
+    ext.header = <MemberChatHeader member={member} ownerName={ownerName} busy={busy} onBack={back} extra={acts} />
+  } else if (sessionMembers.length > 0 || acts) {
     ext.headerExtra = (
-      <MembersPill members={sessionMembers} runtime={plus.runtime} onOpenMember={(id) => open({ name: 'chat', sid: id })} />
+      <>
+        {sessionMembers.length > 0 && (
+          <MembersPill members={sessionMembers} runtime={plus.runtime} onOpenMember={(id) => open({ name: 'chat', sid: id })} />
+        )}
+        {acts}
+      </>
     )
   }
 
-  if (inlineRequests.length > 0) {
-    ext.afterOutgoing = inlineRequests.map((r) => (
-      <RequestCard key={r.block.id} item={r} act={plus.reqAct} onOpenCard={(id) => open({ name: 'boardCard', id })} />
-    ))
+  const afterOutgoing: React.ReactNode[] = inlineRequests.map((r) => (
+    <RequestCard key={r.block.id} item={r} act={plus.reqAct} onOpenCard={(id) => open({ name: 'boardCard', id })} />
+  ))
+  // 正在写的回复（`plus_chat_stream` 的增量）：接在发件箱 / 内联卡之后、原版三个点之前。
+  // 内容为空（还没字 / 刚被整轮 live 帧替换成空）时不渲染，让原版那三个点继续显示。
+  if (live?.stream) {
+    afterOutgoing.push(
+      <DraftReply
+        key="__draft"
+        draft={live.stream}
+        level={level}
+        expand={expand}
+        persona={persona}
+        seed={seed}
+        speaker={member?.name}
+      />
+    )
   }
+  if (afterOutgoing.length > 0) ext.afterOutgoing = afterOutgoing
 
   ext.footer = (composer) => (
     <>
@@ -393,6 +438,8 @@ function buildChatExt(args: {
           onNotice={api.toast}
         />
       )}
+      {/* #121 待办清单（`plus_chat_todos`）：进行中的清单显示成一行胶囊，点开看全部条目。 */}
+      <TodoCapsule state={live?.todos} />
       {/* 成员会话与主对话共用同一个 Composer（后端零改动，走同一个 send 帧）：已移除的成员只读、不渲染输入框；
           成员在等你处理时不发消息（发送键置灰），输入框上方提示回主对话的卡片答复。 */}
       {member?.removed ? null : (
