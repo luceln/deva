@@ -101,6 +101,25 @@
 - 反向验证：`--break` 注入「不自动建 worktree」「不回滚失败成员」「分发重复派发」等，须逐条真红。
 - 真机：主进程有单实例锁时渲染层走 dev-mock 预览 + 无头 Chromium；主进程层用真实 `worktree/create` 源码 + 独立临时 `DEVA_HOME` 复现建/删/合并。
 
+## 业界对照（2026-12-24 联网调研）
+
+一手来源（官方文档 / GitHub API）摘要，翻旧笔记的更新点：
+- **AutoGen 已归档**（`archived: true`，2026-11-12 最后推送），继任 Microsoft Agent Framework（Workflow 图 + `MagenticBuilder` manager_agent；`request_info` 可挂起等外部输入、`FileCheckpointStorage` 断点续跑；Swarm/SelectorGroupChat 仍在 roadmap）。
+- **LangGraph 的 supervisor / swarm 包都已归档**；LangChain 新多 agent 指南改推 Subagents / Handoffs / Skills / **Router** / Custom workflow。
+- **Claude Code 有正式 Agent Teams**：lead 会话委派、teammate 可自领共享任务清单、`SendMessage` + 邮箱文件、idle 通知；**teammate 不在 worktree 隔离**，只有 `--worktree` / 子代理 `isolation: worktree` / 后台 agent view 会话才各自进 worktree，并 `git worktree lock` 防清扫误删。
+- **OpenClaw**（形态离我们最近）：多 agent 靠 bindings 路由或 `Team preset`（coordinator + researcher/writer/reviewer）；**托管 worktree 一任务一 checkout + 分支**，移除前先存快照、有活跃 run 永不删；群聊多 bot 只回被 @ 的那个；steering queue 默认在「步与步之间」读入，不打断正在跑的工具。
+- 云任务侧：Codex 云一任务一容器、Jules/Devin 一任务一 VM、Copilot coding agent 一任务一分支一 PR、Conductor 一任务一 workspace（含独立 worktree + 分支 + 端口）。
+- container-use 已归档；MetaGPT 近 11 个月无提交。
+
+对照结论（对我们的取舍）：
+1. **一任务一 worktree 是业界主流**（Claude Code / Cursor / Conductor / OpenClaw；容器派 Codex / Jules / Devin 同构）。本方案坚持「一团队一 worktree、任务 1:N」是成本取舍（用户已批），不冲突，但**补齐 two 项**：worktree 建后 `git worktree lock`、清理前先快照（防清扫误删）。
+2. **并行写要串行或按文件分区**（4 个独立来源）：一团队一 worktree 已绕开共享目录并行写；但**多团队可能改到同一批文件**，分发建卡时可做一次「与在跑的团队路径重叠提示」。
+3. **忙时新消息不打断工具，在两次工具调用之间读入**（OpenClaw steering / Claude Code 跨会话消息）：与我们的「正忙插入」一致，但落地点是「下一次工具调用前」而非整轮结束，实现时核对。
+4. **回报语义**：等上级空下来再接、每条只投递一次、上级可沉默（NO_REPLY）、能熬过重启；崩溃只补「中断」通知不重放（OpenClaw announce）。可直接写成验收用例。
+5. **状态位 + 只在需要时叫醒上级**（Devin Needs you / Claude Code Needs input / Codex Active-Done，3 个独立来源）：群/成员列表用状态位，而不是刷消息。
+6. **判不准宁问人别猜**（Claude Code 重名先问、OpenClaw 匹配不到就不送、Jules 先出计划待批、Devin 有派发前确认开关，4 个来源）：支持我们的「判不准问用户 + 合并卡拍板」。
+7. **没找到**把「多个 agent 放同一群、由群内管理者统一分发」当默认模型的产品（检索非穷尽）：最接近的是 Claude Code Agent Teams（1:1 邮箱非共享群、teammate 消息人看不到）、OpenClaw Team preset（人只和 coordinator 对话）、OpenClaw 多 bot 同群（显式 @ 路由）、Claude Tag（单 agent 入 Slack 频道）。我们要做的「自己会话拉成群」在这几家里都没现成形态，需自研部分分发判定的产品层。
+
 ## 已检查
 
 已检查，`notes/proposed/` 与 `notes/implemented/` 无同主题旧 note；`notes/implemented/2026-11-18-worktree-parallel-spec.md`、`2026-11-23-worktree-root-custom.md` 讲的是 **git worktree 并行开发本身**（已落地、本方案复用其底层），与本文的「群聊/团队入口」不是同一件事；`notes/rejected/2026-12-10-member-worktree-dropped.md` 否的是「成员独立工作区」，本文已说明区别。
