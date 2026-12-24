@@ -73,8 +73,10 @@ jobs:
 
       - name: 打包
         working-directory: apps/desktop
-        # -c.win.publish.channel=plus：更新元数据文件由 latest.yml 改名 plus.yml（与 win.publish 的其余字段合并）
-        run: pnpm exec electron-builder --win nsis --x64 --publish never -c.win.publish.channel=plus
+        # --config.win.publish.channel=plus：更新元数据文件由 latest.yml 改名 plus.yml（与 win.publish 的其余字段合并）。
+        # 必须写长选项：Windows runner 的 shell 是 pwsh，它会把短选项 -c.win... 拆成 `-c` 与 `.win...`，
+        # electron-builder 把后者当配置文件名去读（2026-12-24 首次 Preview run 的 ENOENT 就是这个）。
+        run: pnpm exec electron-builder --win nsis --x64 --publish never --config.win.publish.channel=plus
 
       - uses: actions/upload-artifact@v4
         with:

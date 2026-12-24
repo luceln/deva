@@ -30,7 +30,7 @@
 
 **为什么 check 的候选按「发布先后」而不是「最高 semver」**：electron-updater 在 `allowPrerelease=true` 时取 `releases.atom` 里第一条同通道的 tag（按发布时间倒序，`GitHubProvider.js:51-82`），而 semver 下 `0.1.18-plus.7.dev.1 > 0.1.18-plus.7`（前缀相同时更长者更大）。正式 `v0.1.18-plus.7` 晚于同号 dev 预览发布后，取 max 会让 check 报 `plus.7.dev.k` 而下载拿到正式 `plus.7`，已在正式 plus.7 的用户会被反复提示有 dev.k 可更新、点下载报 `update metadata not found`。改为同一来源、同一条规则后两边选到的版本一致；`tagChannel(tag)` 校验版本号形状并只认 `plus` 通道（正式版 `0.1.18-plus.7` 的预发布首段也是 `plus`，所以「开着但只有正式版」自然选到正式版）。
 
-**为什么 `getUpdater()` 显式设 `updater.channel`**：`-c.win.publish.channel=plus` 会把 `channel: plus` 烘进预览包的 `app-update.yml`，`GitHubProvider.channel` getter 取 `updater.channel || options.channel`，而 `allowPrerelease=false` 时不回落 `latest.yml`——装了预览包的用户关开关后下载正式版会 404。现在每次下载前设 `channel = 开 ? 'plus' : 'latest'`、`allowPrerelease = 开`，并紧跟 `allowDowngrade = false`（`channel` 的 setter 会把它置成 true；不能设 `null`，`_channel` 非 null 时赋 null 会抛 `ERR_UPDATER_INVALID_CHANNEL`）。
+**为什么 `getUpdater()` 显式设 `updater.channel`**：`--config.win.publish.channel=plus` 会把 `channel: plus` 烘进预览包的 `app-update.yml`，`GitHubProvider.channel` getter 取 `updater.channel || options.channel`，而 `allowPrerelease=false` 时不回落 `latest.yml`——装了预览包的用户关开关后下载正式版会 404。现在每次下载前设 `channel = 开 ? 'plus' : 'latest'`、`allowPrerelease = 开`，并紧跟 `allowDowngrade = false`（`channel` 的 setter 会把它置成 true；不能设 `null`，`_channel` 非 null 时赋 null 会抛 `ERR_UPDATER_INVALID_CHANNEL`）。
 
 **下载前核对版本**：`downloadUpdate()` 里 electron-updater 的 `checkForUpdates()` 返回的版本与候选 `release.version` 不等（检查与点下载之间又发了新 Release）时，清 `found` 并报错走 `error` / `download`，不让 eu 装上一个 `state.release` 里没有记录的新版本；界面这次报错后点「检查更新」即可拿到新候选（「重试」不会再拿旧候选）。
 
@@ -39,7 +39,7 @@
 - 没有「关掉开关就降级回同号正式版」的通路（`plus.6.dev.3` 高于正式 `plus.6`，不会提示降级）；升下一个正式版（`plus.7`）正常，预览版本身按 `plus.6 < plus.6.dev.* < plus.7` 递增。
 - 每次 push `dev` 会消耗 GitHub Actions Windows 时长（文档类路径已 `paths-ignore`）；`release.yml` 的 `plan` job 靠 `if` 挡 `*.dev.*` tag，GitHub 的 tags 过滤不支持排除。
 - `setConfigDetailed({ update: { acceptPreview } })` 是顶层 `update` 段整体替换：现在该段只有这一个字段，以后往 `update` 段加字段要改成合并式。`setAcceptPreview` 在值相同时短路（不写盘），但 `config.ts` 本身没有同值短路。
-- 工作流只能在 GitHub 上真跑：静态核对做了（heredoc 在 Windows Git Bash 实测、`-c.win.publish.channel=plus` 经 yargs 实测与 `win.publish` 深合并保留 provider/owner/repo、`release.yml` 的 `if` 对 `workflow_dispatch` 放行 / 对 `*.dev.*` tag 拦下），实际 run 的结果没看到。
+- 工作流只能在 GitHub 上真跑：静态核对做了（heredoc 在 Windows Git Bash 实测、`--config.win.publish.channel=plus` 与 `win.publish` 深合并保留 provider/owner/repo、`release.yml` 的 `if` 对 `workflow_dispatch` 放行 / 对 `*.dev.*` tag 拦下）。第一次真跑（2026-12-24，run 51600786124）在「打包」步挂了：Windows runner 的 shell 是 pwsh，它把短选项 `-c.win.publish.channel=plus` 拆成 `-c` 与 `.win.publish.channel=plus`，electron-builder 把后者当配置文件路径去读（`ENOENT ... apps\desktop\.win.publish.channel=plus`）；改用长选项 `--config.win.publish.channel=plus` 后重跑通过。
 - 判据 `check-plus-update.cjs` 的旧桩（`allowPrerelease: true`、`httpFetch` 只回 `{tag_name, assets}`）已随新契约改掉，预览回落场景的完整桩在 `check-preview-update.cjs`。
 
 ## 怎么验证
