@@ -15,6 +15,7 @@ import type { RawSink } from './conn'
 import { cancelPairTickets, consumeTicket, deviceKey, failTicket, issueTicket, listDevices, ticketSecret, type PhoneDevice } from './devices'
 import { createSecureGate, type SecretResult } from './secure'
 import { relayPageUrl, startRelayClient, type RelayClient } from './relay'
+import { syncRelayPage } from './page-sync'
 import { lanAddresses, startLanServer, type LanServer } from './server'
 import { hasAnyPreview, onPreviewsChanged } from '../../previews'
 
@@ -353,6 +354,15 @@ class PhoneChannel extends PhoneAdapter {
       sink: this.gate,
       onState: (state, error) => {
         if (gen === this.relayGen) this.setLink('relay', state, state === 'error' ? error : undefined)
+        /*
+         * 连上自建中转后顺手把自带的手机页同步上去（#157）：官方中转（relayUrl 为空）不推——那是别人的服务。
+         * 不阻塞连接、不弹 UI；同一中转推成功过一次后 syncRelayPage 自己会跳过，失败只记日志、下次重连再试。
+         */
+        if (state === 'on' && gen === this.relayGen && this.settings.relayUrl) {
+          void syncRelayPage({ relayUrl: this.settings.relayUrl, deskId: this.settings.deskId, key }).catch((e) =>
+            console.warn(`[relay-page] 同步手机页失败：${(e as Error)?.message ?? e}`)
+          )
+        }
       }
     })
   }

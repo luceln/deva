@@ -340,7 +340,7 @@ export type WebServerFrame =
     }
   /** 配对 / 安装成功：设备 id 与设备密钥，手机存好，以后用它重连。 */
   | { t: 'paired'; device: string; key: string }
-  | { t: 'err'; code: 'bad_request' | 'gone'; message: string }
+  | { t: 'err'; code: 'bad_request' | 'gone' | 'version'; message: string }
   | { t: 'sessions'; list: WebSession[] }
   | { t: 'session'; s: WebSession }
   | { t: 'session_gone'; sid: string }

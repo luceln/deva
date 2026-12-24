@@ -22,7 +22,9 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/opt/deva-relay/data
+# 手机页自动同步（#157）要在 public 的同级建临时目录再 rename 换页，整个 /opt/deva-relay 都要可写
+# （install.sh 会把该目录归 deva-relay）；只放开 data 的话每次 PUT 都会 EROFS/EACCES。
+ReadWritePaths=/opt/deva-relay
 
 [Install]
 WantedBy=multi-user.target

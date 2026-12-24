@@ -41,6 +41,9 @@ cp -r "$SRC/public" "$APP/public.new"
 [ -d "$APP/public" ] && mv "$APP/public" "$APP/public.old"
 mv "$APP/public.new" "$APP/public"
 rm -rf "$APP/public.old"
+# 手机页自动同步（#157）会在 public 的同级建临时目录再 rename 换页：$APP 本身（建/改名临时目录）
+# 与 public（改名换页）都要归 deva-relay 可写。复制以 root 做，所以放在复制之后。
+chown -R deva-relay:deva-relay "$APP"
 
 # 配置：只在第一次写默认值，之后改端口、证书都在这个文件里，部署不覆盖。
 if [ ! -f "$CONF/relay.env" ]; then

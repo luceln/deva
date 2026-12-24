@@ -34,6 +34,11 @@ export class DeskKeys {
     return this.hashes.size
   }
 
+  /** 这个 id 是否已经登记过（只读，不登记、不改动）。 */
+  has(id: string): boolean {
+    return this.hashes.has(id)
+  }
+
   /** 校验桌面密钥；这个 id 还没登记过就登记下来。存盘失败时不登记，返回 error。 */
   verify(id: string, key: string): KeyVerdict {
     const hash = sha256(key)

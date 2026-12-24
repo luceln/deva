@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { DeskKeys } from './keys'
+import { PageStore } from './page'
 import { MAX_FRAME, Relay, closeQuietly } from './relay'
 import { serveStatic } from './static'
 
@@ -95,6 +96,7 @@ function main(): void {
     fail(`读取桌面登记失败（${cfg.dataDir}）：${(e as Error).message}`)
   }
   const relay = new Relay()
+  const pages = new PageStore(cfg.publicDir)
   // maxPayload 按字节算，MAX_FRAME 按字符算（UTF-8 最多 3 字节一个字符）；按字符的上限在 relay.ts 里检查。
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_FRAME * 3 })
   const alive = new WeakSet<WebSocket>()
@@ -114,7 +116,35 @@ function main(): void {
       res.writeHead(426, { 'content-type': 'text/plain; charset=utf-8' }).end('expected websocket')
       return
     }
+    if (path === '/page/version') {
+      pages.version(req, res)
+      return
+    }
+    const page = /^\/page\/([^/]+)$/.exec(path)
+    if (page) {
+      void putPage(req, res, page[1]).catch((e: Error) => {
+        console.error(`[relay] 处理手机页上传出错：${e.message}`)
+        if (!res.headersSent) res.writeHead(500).end()
+      })
+      return
+    }
     serveStatic(cfg.publicDir, req, res)
+  }
+
+  /** 上传手机页（PUT /page/<桌面 id>）：须带已登记桌面的密钥。 */
+  const putPage = async (req: IncomingMessage, res: ServerResponse, id: string): Promise<void> => {
+    const json = (status: number, body: unknown): void => {
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(JSON.stringify(body))
+    }
+    if (!ID.test(id)) return json(400, { error: 'bad_request', message: '桌面 id 无效' })
+    const key = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '').trim()
+    if (!key) return json(401, { error: 'auth', message: '缺少桌面密钥' })
+    // 只认已登记的桌面：verify 对没见过的 id 会顺手登记，这里不能让任意 id 用自带的密钥顶上来。
+    if (!keys.has(id)) return json(403, { error: 'forbidden', message: '这台电脑还没有连过中转' })
+    const verdict = keys.verify(id, key)
+    if (verdict === 'forbidden') return json(403, { error: 'forbidden', message: '桌面密钥不对' })
+    if (verdict === 'error') return json(503, { error: 'storage', message: '桌面登记文件写不进去' })
+    await pages.put(req, res)
   }
   const server: Server = cfg.tls ? createHttpsServer(cfg.tls, onRequest) : createHttpServer(onRequest)
 

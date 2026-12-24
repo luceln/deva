@@ -389,7 +389,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private async hello(conn: Conn, f: Extract<WebClientFrame, { t: 'hello' }>): Promise<void> {
     if (conn.device) return
     if (f.v !== WEB_PROTOCOL_VERSION) {
-      conn.send({ t: 'err', code: 'bad_request', message: '手机网页与电脑端 Deva 的版本不匹配，请刷新页面或更新电脑上的 Deva。' })
+      // code 必须是 'version'（手机端 link.ts 只认它才会显示「需要更新」页；'bad_request' 会被静默重连）
+      conn.send({ t: 'err', code: 'version', message: '手机网页与电脑端 Deva 的版本不匹配，请刷新页面或更新电脑上的 Deva。' })
       return conn.close()
     }
     const kind = f.kind === 'standalone' ? 'standalone' : 'browser'

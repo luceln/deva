@@ -343,6 +343,11 @@ export class Link {
         this.setPhase({ kind: 'auth', message: t('removedLead'), removed: true, pairing: false })
         this.ws?.close()
         return
+      case 'err':
+        // 电脑端在 hello 版本不匹配时回的是加密 err 帧（明文 err 只走中转 / 握手前）；与 onPlain 同样进「需要更新」页。
+        // 其它 code（bad_request / gone）保持原样：落到下面交给上层处理。
+        if (f.code === 'version') return this.setPhase({ kind: 'version', message: f.message })
+        break
       case 'file_chunk': {
         const c = this.chunks.get(f.rid)
         if (!c) return
