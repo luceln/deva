@@ -2,6 +2,7 @@ import type { PlusChatActError, PlusChatActKey } from '../../../../shared/remote
 import type { RewindMode } from '../../../../shared/chat-protocol'
 import type { WebServerFrame } from '../../../../shared/remote-web'
 import { getChatRuntime } from '../../chat'
+import { revealDelivered } from '../../deliverables'
 
 /**
  * 手机端 plus 扩展：会话动作（#121，`plus_chat_act`）。
@@ -21,6 +22,9 @@ import { getChatRuntime } from '../../chat'
  *  - `rewind-apply`：`RewindApplyResult`
  *  - `rewind-undo`：`RewindUndoResult`
  *  - `delete-turns`：`DisplayMessage[]`（删完后的展示气泡）
+ *  - `stop-subagent`：`{ id }`（停掉的后台任务 id；同 `chat:stop-subagent`，找不到 / 已结束回 `not-found`）
+ *  - `reveal`：`{ tool, index }`（在电脑上显示的那个交付物；同 `deliverables:reveal`：载荷缺字段 / 没有可用 path 的
+ *    旧交付物回 `invalid`，目标对不上（无此调用 / 无此序号 / 文件不在磁盘上）回 `not-found`）
  *
  * ## 不做
  * 不校验会话是否成员会话（主对话与成员会话一视同仁）；不在服务端做二次确认（回滚的「覆盖冲突文件」由手机
@@ -35,7 +39,9 @@ const ACT_KEYS: readonly PlusChatActKey[] = [
   'rewind-preview',
   'rewind-apply',
   'rewind-undo',
-  'delete-turns'
+  'delete-turns',
+  'stop-subagent',
+  'reveal'
 ]
 
 function isRewindMode(v: unknown): v is RewindMode {
@@ -127,6 +133,21 @@ export function handlePlusChatAct(
           const r = rt.deleteTurns(sid, a.turns)
           if (!r) return fail('busy', '这个对话正在进行中，请等它结束后再删除。')
           return ok(kind, r)
+        }
+        case 'stop-subagent': {
+          const id = typeof a.id === 'string' ? a.id.trim() : ''
+          if (!id) return fail('invalid', 'id 必须是后台任务编号')
+          if (!rt.stopSubagent(sid, id)) return fail('not-found', '这个后台任务不存在或已经结束。')
+          return ok(kind, { id })
+        }
+        case 'reveal': {
+          const tool = typeof a.tool === 'string' ? a.tool.trim() : ''
+          if (!tool) return fail('invalid', 'tool 必须是交付调用的编号')
+          if (!isTurn(a.index)) return fail('invalid', 'index 必须是非负整数')
+          const r = await revealDelivered(sid, tool, a.index)
+          if (r === 'invalid') return fail('invalid', '这个交付物没有可用的电脑路径，无法在电脑上显示。')
+          if (r === 'not-found') return fail('not-found', '这个对话里没有这个交付文件，或文件已不存在。')
+          return ok(kind, { tool, index: a.index })
         }
       }
     } catch (e) {

@@ -821,7 +821,27 @@ const PLUS = {
   insertWithdraw: ['撤回', 'Withdraw'],
   insertReturnedFiles: ['{n} 个附件没有放回输入框，请重新添加', '{n} attachments were not put back — add them again'],
   // mock 会话动作的占位文案
-  mockCompactSummary: ['（mock）前面的对话已压缩成摘要', '(mock) earlier messages compacted into a summary']
+  mockCompactSummary: ['（mock）前面的对话已压缩成摘要', '(mock) earlier messages compacted into a summary'],
+  // ── #121 阶段 3：三种新消息块（compaction / error / notice），词与电脑端 chat.notice.* 同源 ──
+  noticeCompacted: ['以上对话已压缩为摘要', 'Conversation above compacted into a summary'],
+  noticeCompactedFirst: ['较早的对话已压缩为摘要', 'Earlier conversation compacted into a summary'],
+  noticeCompactedSteps: ['此前 {n} 步已压缩为摘要', 'Previous {n} steps compacted into a summary'],
+  noticeCompactedStepsNone: ['此前的步骤已压缩为摘要', 'Earlier steps compacted into a summary'],
+  noticeShow: ['查看摘要', 'Show summary'],
+  noticeHide: ['收起', 'Hide'],
+  noticeError: ['出错了', 'Something went wrong'],
+  // ── #121 阶段 3：后台任务胶囊（plus_chat_bg + stop-subagent） ──
+  bgTitle: ['后台任务', 'Background tasks'],
+  bgRunningCount: ['{n} 个在跑', '{n} running'],
+  bgRunning: ['进行中', 'Running'],
+  bgDone: ['已结束', 'Finished'],
+  bgStop: ['停止', 'Stop'],
+  bgStopping: ['正在停止…', 'Stopping…'],
+  bgStopped: ['已停止「{title}」', 'Stopped “{title}”'],
+  // ── #121 阶段 3：交付物卡（path / size / reveal） ──
+  fileReveal: ['在电脑上显示', 'Show on computer'],
+  fileRevealed: ['已在电脑上显示', 'Shown on the computer'],
+  fileRevealFailed: ['无法在电脑上显示这个文件', 'Could not show this file on the computer']
 } as const
 
 export type StrKey = BaseStrKey | keyof typeof PLUS

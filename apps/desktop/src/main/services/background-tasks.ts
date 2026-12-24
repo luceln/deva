@@ -60,6 +60,18 @@ export interface PendingNotice {
 export const pendingNotices = new Map<string, PendingNotice[]>()
 
 /**
+ * 用户停止一个后台子智能体（电脑端 Task 卡停止键与手机 `plus_chat_act` 的 `stop-subagent` 共用这一处）：
+ * 它照常收尾，结论随下一轮交给模型，但不为此自动起一轮。找不到 / 不属于这个会话 → false。
+ */
+export function stopBackgroundSubagent(sessionId: string, toolUseId: string): boolean {
+  const b = backgroundSubagents.get(toolUseId)
+  if (!b || b.sessionId !== sessionId) return false
+  b.stoppedByUser = true
+  b.controller.abort()
+  return true
+}
+
+/**
  * 中止某会话的后台子智能体（keep 中的调用 id 除外），一律按 silent 处理。用于删会话 / 清空 / 按轮删除 /
  * 回滚：派发它的调用已不在上下文里，它的结论也就无处可交。连同已排队、尚未投递的通知一并撤回。
  */

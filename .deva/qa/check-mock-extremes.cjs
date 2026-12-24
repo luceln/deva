@@ -424,7 +424,37 @@ function domains(ns) {
     { id: 'mobile.rewind.rel', label: '手机端·回滚预览文件路径', source: 'mobile', keys: ['rel'], pick: () => flat(mobile.MOCK_REWIND && mobile.MOCK_REWIND.files ? mobile.MOCK_REWIND.files.flat() : [], (f) => f.rel) },
     { id: 'mobile.rewind.command', label: '手机端·回滚预览命令', source: 'mobile', keys: ['commands'], pick: () => flat(mobile.MOCK_REWIND && mobile.MOCK_REWIND.commands ? mobile.MOCK_REWIND.commands.flat() : [], (c) => c) },
     { id: 'mobile.stream.think', label: '手机端·流式思考分片', source: 'mobile', keys: ['think'], pick: () => flat(mobile.MOCK_STREAM ? mobile.MOCK_STREAM.think : [], (x) => x) },
-    { id: 'mobile.stream.command', label: '手机端·流式工具命令', source: 'mobile', keys: ['command'], pick: () => flat([mobile.MOCK_STREAM && mobile.MOCK_STREAM.tool ? mobile.MOCK_STREAM.tool.command : ''], (x) => x) }
+    { id: 'mobile.stream.command', label: '手机端·流式工具命令', source: 'mobile', keys: ['command'], pick: () => flat([mobile.MOCK_STREAM && mobile.MOCK_STREAM.tool ? mobile.MOCK_STREAM.tool.command : ''], (x) => x) },
+    /* #121 阶段 3：后台任务胶囊（`MOCK_BG`）、压缩摘要（`compaction.summary`）、交付物路径（`path`，含回滚文件路径） */
+    { id: 'mobile.bg.title', label: '手机端·后台任务标题', source: 'mobile', keys: ['title'], pick: () => flat(mobile.MOCK_BG || [], (x) => x.title) },
+    { id: 'mobile.bg.agent', label: '手机端·后台任务成员名', source: 'mobile', keys: ['agent'], pick: () => flat(mobile.MOCK_BG || [], (x) => x.agent) },
+    { id: 'mobile.bg.step', label: '手机端·后台任务步骤说明', source: 'mobile', keys: ['step'], pick: () => flat(mobile.MOCK_BG || [], (x) => x.step) },
+    {
+      id: 'mobile.part.summary',
+      label: '手机端·压缩摘要正文（compaction.summary）',
+      source: 'mobile',
+      keys: ['summary'],
+      pick: () => [
+        ...Object.values(mobile.MESSAGES || {}).flatMap((arr) =>
+          flat(arr || [], (m) => (m && m.parts ? m.parts.filter((p) => p && p.k === 'compaction').map((p) => p.summary) : []))
+        ),
+        ...flat([mobile.MOCK_STREAM && mobile.MOCK_STREAM.tool ? mobile.MOCK_STREAM.tool.summary : ''], (x) => x)
+      ]
+    },
+    {
+      id: 'mobile.deliverable.path',
+      label: '手机端·交付物 / 回滚文件路径',
+      source: 'mobile',
+      keys: ['path'],
+      pick: () => [
+        ...Object.values(mobile.MESSAGES || {}).flatMap((arr) =>
+          flat(arr || [], (m) =>
+            m && m.parts ? m.parts.filter((p) => p && p.k === 'file').map((p) => p.file && p.file.path) : []
+          )
+        ),
+        ...flat(mobile.MOCK_REWIND && mobile.MOCK_REWIND.files ? mobile.MOCK_REWIND.files.flat() : [], (f) => f.path)
+      ]
+    }
   ]
 }
 
@@ -445,7 +475,7 @@ const BREAK_TARGETS = {
   'truncate-mobile-request': ['mobile.request.title', 'mobile.request.desc', 'mobile.request.conclusion', 'mobile.request.cardTitle'],
   'truncate-preview-title': ['mobile.preview.title'],
   'truncate-preview-error': ['mobile.preview.error'],
-  'truncate-mobile-chat-mock': ['mobile.todo.content', 'mobile.rewind.rel', 'mobile.rewind.command', 'mobile.stream.think', 'mobile.stream.command'],
+  'truncate-mobile-chat-mock': ['mobile.todo.content', 'mobile.rewind.rel', 'mobile.rewind.command', 'mobile.stream.think', 'mobile.stream.command', 'mobile.bg.title', 'mobile.bg.agent', 'mobile.bg.step', 'mobile.part.summary', 'mobile.deliverable.path'],
   /* 自检两条护栏本身有效：往豁免键塞长值 / 往非文本键塞中文长正文，对应 meta 断言必须变红。 */
   'exempt-violation': ['meta.exempt.reverse'],
   'nontext-violation': ['meta.nontext.nolongtext']
@@ -522,10 +552,28 @@ function applyBreak(ns) {
     const stream = ns.mobile.MOCK_STREAM
     if (!todo || !rewind || !stream) throw new Error('break truncate-mobile-chat-mock：找不到 MOCK_TODO / MOCK_REWIND / MOCK_STREAM')
     for (const it of todo.items) it.content = short(it.content)
-    for (const f of rewind.files.flat()) f.rel = short(f.rel)
+    for (const f of rewind.files.flat()) {
+      f.rel = short(f.rel)
+      f.path = short(f.path)
+    }
     for (const arr of rewind.commands) for (let i = 0; i < arr.length; i += 1) arr[i] = short(arr[i])
     stream.think = stream.think.map(short)
     stream.tool.command = short(stream.tool.command)
+    stream.tool.summary = short(stream.tool.summary)
+    /* #121 阶段 3：后台任务（MOCK_BG）、压缩摘要（compaction.summary）、交付物路径（file.path） */
+    for (const b of ns.mobile.MOCK_BG || []) {
+      b.title = short(b.title)
+      b.agent = short(b.agent)
+      if (b.step) b.step = short(b.step)
+    }
+    for (const arr of Object.values(ns.mobile.MESSAGES || {})) {
+      for (const m of arr || []) {
+        for (const p of (m && m.parts) || []) {
+          if (p && p.k === 'compaction' && typeof p.summary === 'string') p.summary = short(p.summary)
+          if (p && p.k === 'file' && p.file && typeof p.file.path === 'string') p.file.path = short(p.file.path)
+        }
+      }
+    }
   } else if (BREAK === 'truncate-mobile-member') {
     const m = (ns.mobile.MEMBERS || []).find((x) => x.id === 'm_extreme')
     if (!m) throw new Error('break truncate-mobile-member：找不到 m_extreme')
@@ -593,7 +641,6 @@ const EXEMPT = {
   stable1: '结项复盘稳定点：短要点',
   stable2: '结项复盘稳定点：短要点',
   strong: '消息分片里的强调文字：短句',
-  summary: '消息块 / 任务运行摘要：短句',
   tasks: '会话关联任务标签：短标签',
   label: '选项 / 按钮短标签：固定短词',
   question: '交互卡提问文案：当前样例为一句短问句'
@@ -605,6 +652,7 @@ const EXEMPT = {
 const NON_TEXT = {
   id: '标识（card_req_7 / prov_openai…）：唯一键，不作可读文本折行（模型 id 的长样例另走 模型·标识 文本域）',
   MAIN_SID: '内部常量（主会话 id = mock-main）',
+  MOCK_BLOCKS_SID: '内部常量（#121 阶段 3 演示会话 id = mock-chat-blocks）',
   accent: '颜色值（#4d6bfe）',
   adapter: '枚举（openai/anthropic）',
   activeEffort: '枚举（default/high/low）',
@@ -618,7 +666,7 @@ const NON_TEXT = {
   cardType: '枚举（category/item）',
   category: '枚举（positive/negative/regression）',
   childState: '枚举（doing/dropped）',
-  code: '枚举 / 错误码（refused/degraded）',
+  code: '枚举 / 错误码（refused/degraded/truncated/restored…）',
   column: '枚举（planned/building/clarify）',
   cron: 'cron 表达式（定长语法串）',
   decidedBy: '内部引用键（裁决人 id）',
@@ -643,7 +691,6 @@ const NON_TEXT = {
   package: '枚举（renderer/main/mobile）',
   parentId: '内部引用键（父卡 / 父评论 id）',
   parentSid: '内部引用键（父会话 id）',
-  path: '消息块内工具调用参数（文件路径）：结构化载荷',
   pattern: '消息块内工具调用参数（正则）：结构化载荷',
   personaId: '内部引用键（人格 id）',
   phase: '枚举（idle/checking/available/downloading…）',

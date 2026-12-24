@@ -26,12 +26,15 @@ import { ChatActs } from './features/chat/ChatActs'
 import { DraftReply } from './features/chat/DraftReply'
 import { TodoCapsule } from './features/chat/TodoCapsule'
 import { InsertCapsule } from './features/chat/InsertCapsule'
+import { BgCapsule } from './features/chat/BgCapsule'
+import { BlockView } from './features/chat/BlockViews'
+import { DeliverableCard, hasDeliverableMeta } from './features/chat/DeliverableCard'
 import { MessageMenu, openMessageMenu } from './features/chat/MessageMenu'
 import { buildCommands, buildComposerExt, buildMentionables } from './features/chat/PlusComposer'
 import { renderUserText as renderUserTextNodes } from './features/chat/UserText'
 import { getComposerDraft, restoreDraftText, subscribeDrafts, type ComposerDraft } from './features/chat/composer-draft'
 import { requestChatActs } from './features/chat/chat-acts-open'
-import type { PlusMember, PlusNav, PlusSource } from './plus-types'
+import type { PlusDelivered, PlusExtraPart, PlusMember, PlusNav, PlusSource } from './plus-types'
 import { t } from './strings'
 import { observeRestartConnection, useRestartPending } from './update-restart'
 
@@ -514,6 +517,11 @@ function buildChatExt(args: {
           onNotice={api.toast}
         />
       )}
+      {/* #121 阶段 3 后台任务（`plus_chat_bg` 整份快照）：有任务时显示一行胶囊，点开看列表、可停某一条；
+          电脑端没声明 `chat-bg` 能力位时 `live.bg` 缺省，胶囊不出现。 */}
+      {live?.bg && live.bg.length > 0 && (
+        <BgCapsule sid={sid} tasks={live.bg} act={plus.chatAct} onNotice={api.toast} />
+      )}
       {/* #121 待办清单（`plus_chat_todos`）：进行中的清单显示成一行胶囊，点开看全部条目。 */}
       <TodoCapsule state={live?.todos} />
       {/* #121 阶段 2 待送达的插入消息（`plus_chat_inserts`）：回合进行中插进去、当前步骤还没结束的消息；
@@ -548,7 +556,29 @@ function buildChatExt(args: {
   )
 
   // #137 消息显示档位：思考 / 工具过程块的折叠渲染（其余 part 交回原版）；档位入口在设置页。
-  ext.renderPart = (p) => renderDisplayPart(p, { level, expand })
+  // #121 阶段 3：三种新块（compaction / error / notice）与带 `path` / `size` 的交付物卡先在这里接手，
+  // 其余照旧交给显示档位（`renderDisplayPart` 不认识的返回 undefined，原版渲染）。
+  ext.renderPart = (p) => {
+    const k = (p as { k?: string }).k
+    if (k === 'compaction' || k === 'error' || k === 'notice') {
+      return <BlockView p={p as unknown as PlusExtraPart} />
+    }
+    if (k === 'file') {
+      const f = (p as unknown as { file?: PlusDelivered }).file
+      if (f && hasDeliverableMeta(f)) {
+        return (
+          <DeliverableCard
+            sid={sid}
+            file={f}
+            onOpen={() => open({ name: 'file', sid, file: f })}
+            act={plus.chatAct}
+            onNotice={api.toast}
+          />
+        )
+      }
+    }
+    return renderDisplayPart(p, { level, expand })
+  }
 
   return ext
 }

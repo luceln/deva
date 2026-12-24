@@ -63,6 +63,56 @@ export function deliveredPath(sessionId: unknown, toolUseId: unknown, index: unk
   return deliveredPaths(sessionId, toolUseId)[index] ?? null
 }
 
+/** `revealDelivered` 的三态结果：手机端 `plus_chat_act` 的 `reveal` 按它翻成 invalid / not-found（#121 阶段 3）。 */
+export type RevealDeliveredResult = 'ok' | 'invalid' | 'not-found'
+
+/** 该会话里那次交付的「第 index 项为什么不可用」：区分载荷/旧记录没有可用路径（invalid）与目标对不上（not-found）。 */
+function revealTarget(sessionId: string, toolUseId: string, index: number): string | 'invalid' | 'not-found' {
+  const s = getSession(sessionId)
+  if (!s) return 'not-found'
+  const recorded = s.delivered?.[toolUseId]
+  if (recorded) {
+    const p = recorded[index]
+    if (p === undefined) return 'not-found'
+    return typeof p === 'string' && p && isAbsolute(p) ? p : 'invalid'
+  }
+  // 无边车（早期会话）：回落那次 present_files 调用的入参。
+  for (const m of s.messages) {
+    if (m.role !== 'assistant' || typeof m.content === 'string') continue
+    for (const p of m.content) {
+      if (p.type !== 'tool_use' || p.id !== toolUseId) continue
+      if (p.name !== 'present_files') return 'not-found'
+      const paths = (p.input as { paths?: unknown } | null)?.paths
+      if (!Array.isArray(paths)) return 'invalid'
+      const raw = paths[index]
+      if (raw === undefined) return 'not-found'
+      return typeof raw === 'string' && raw && isAbsolute(raw) ? raw : 'invalid'
+    }
+  }
+  return 'not-found'
+}
+
+/**
+ * 在文件夹中显示该对话里那次交付的第 index 个文件（`deliverables:reveal` 与手机 `plus_chat_act` 的 `reveal`
+ * 共用这一处）：只认交付记录里解析出来的路径，且磁盘上确实是文件才放行。返回三态：
+ *  - `invalid`：载荷缺字段（无会话 / 无调用 id / index 非法），或该交付物没有可用的路径（早期会话没边车、入参不是绝对路径）；
+ *  - `not-found`：会话里没有这个交付调用、这个序号、或文件已不在磁盘上 / 不是文件；
+ *  - `ok`：已交给 `shell.showItemInFolder`。
+ */
+export async function revealDelivered(
+  sessionId: unknown,
+  toolUseId: unknown,
+  index: unknown
+): Promise<RevealDeliveredResult> {
+  if (typeof sessionId !== 'string' || !sessionId || typeof toolUseId !== 'string' || !toolUseId) return 'invalid'
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0) return 'invalid'
+  const target = revealTarget(sessionId, toolUseId, index)
+  if (target === 'invalid' || target === 'not-found') return target
+  if (!(await isFile(target))) return 'not-found'
+  shell.showItemInFolder(target)
+  return 'ok'
+}
+
 async function isFile(p: string): Promise<boolean> {
   const st = await fs.stat(p).catch(() => null)
   return Boolean(st?.isFile())
@@ -138,11 +188,7 @@ export function registerDeliverablesIpc(): void {
 
   ipcMain.handle(
     'deliverables:reveal',
-    async (_e, sessionId: unknown, toolUseId: unknown, index: unknown): Promise<{ ok: boolean }> => {
-      const p = deliveredPath(sessionId, toolUseId, index)
-      if (!p || !(await isFile(p))) return { ok: false }
-      shell.showItemInFolder(p)
-      return { ok: true }
-    }
+    async (_e, sessionId: unknown, toolUseId: unknown, index: unknown): Promise<{ ok: boolean }> =>
+      ({ ok: (await revealDelivered(sessionId, toolUseId, index)) === 'ok' })
   )
 }

@@ -121,7 +121,7 @@ import {
 } from './chat-state'
 import { loadDisplay, displayOf, pendingMemberReqBlocks } from './chat-display'
 import { resolveReqWithTestGate, type ReqDecision, type ResolveReqResult } from './req-resolve'
-import { cancelBackground, wakeForNotices } from './background-tasks'
+import { cancelBackground, stopBackgroundSubagent, wakeForNotices } from './background-tasks'
 import { pendingHandoffs } from './chat-task-handoff'
 import { memberDispatches, memberGroupDone, markMemberSetting, resolveReport, setMemberFolder, setOpenTasks } from './chat-members'
 // 回传块解析：pruneReports 按「消息正文里还解析得出这个交差 id」判断记录是否还该留着。
@@ -363,6 +363,8 @@ export interface ChatRuntime {
   deleteTurns(sessionId: string, turns: number[]): DisplayMessage[] | null
   withdrawInserts(sessionId: string): TakenInserts
   compact(sessionId: string): Promise<{ turnId: string; status: CompactStatus; message?: string }>
+  /** 停掉该会话的一个后台子智能体（#121 阶段 3 手机 `plus_chat_act` 的 `stop-subagent`，与 `chat:stop-subagent` 同一函数）。 */
+  stopSubagent(sessionId: string, toolUseId: string): boolean
 }
 let chatRuntime: ChatRuntime | null = null
 export function getChatRuntime(): ChatRuntime | null {
@@ -1291,15 +1293,12 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
 
   // 停止一个后台运行的子智能体（Task 卡上的停止键）。toolUseId = 开出它的那次调用 id（即卡片 id）。
   // 它照常收尾：Task 卡定格「已停止」，结论（含停止前的输出）随下一轮交给模型，但不为此自动起一轮。
+  // 逻辑在 background-tasks.ts 的 stopBackgroundSubagent（手机 plus_chat_act 的 stop-subagent 走同一处）。
   ipcMain.handle(
     'chat:stop-subagent',
-    (_e, sessionId: string, toolUseId: string): { ok: boolean } => {
-      const b = backgroundSubagents.get(toolUseId)
-      if (!b || b.sessionId !== sessionId) return { ok: false }
-      b.stoppedByUser = true
-      b.controller.abort()
-      return { ok: true }
-    }
+    (_e, sessionId: string, toolUseId: string): { ok: boolean } => ({
+      ok: stopBackgroundSubagent(sessionId, toolUseId)
+    })
   )
 
   // 按「轮」删除对话（同步删上下文）。id 全局唯一 → 按 id。turnIndices 为 0 基轮下标集合。
@@ -1408,6 +1407,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     rewindUndo: rewindUndoOf,
     deleteTurns: deleteTurnsOf,
     withdrawInserts: withdrawInsertsOf,
-    compact: (sessionId) => compactSessionOf(sessionId)
+    compact: (sessionId) => compactSessionOf(sessionId),
+    stopSubagent: stopBackgroundSubagent
   }
 }

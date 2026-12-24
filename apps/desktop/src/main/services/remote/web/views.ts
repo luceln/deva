@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import type { DisplayBlock, DisplayMessage } from '../../../../shared/chat-protocol'
 import type { MessageLevel } from '../../../../shared/remote-web-plus'
@@ -44,6 +44,29 @@ const NOTICE_TEXT: Record<string, string> = {
   step_limit: '达到单次运行的步数上限',
   repeated: '相同的工具调用连续多次没有进展，已停止',
   degenerate: '模型输出陷入重复，已停止'
+}
+
+/**
+ * 压缩提示给旧手机兜底的一整句（新手机用 `summary` / `steps` / `first` 自己拼）。措辞与电脑端
+ * `chat.notice.compacted*` 同一口径：进行中压缩按步数，两轮之间压缩看是不是前面什么都没剩（`first`）。
+ */
+function compactionText(b: Extract<DisplayBlock, { kind: 'compaction' }>): string {
+  if (b.steps !== undefined) return b.steps > 0 ? `此前 ${b.steps} 步已压缩为摘要` : '此前的步骤已压缩为摘要'
+  return b.first ? '较早的对话已压缩为摘要' : '以上对话已压缩为摘要'
+}
+
+/**
+ * 交付物的真实路径与大小（#121 阶段 3）：只认交付记录里解析好的那个路径，且磁盘上确实是文件才给；
+ * 取不到（没记录 / 已删 / 不是文件）就都不给，不造。与 `deliverables:inspect` 的 path / size 同一口径。
+ */
+function deliveredStat(abs: string | undefined): { path: string; size: number } | undefined {
+  if (!abs) return undefined
+  try {
+    const st = statSync(abs)
+    return st.isFile() ? { path: abs, size: st.size } : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -146,10 +169,6 @@ export function toWebMessages(
     if (next.length) out.push({ id: id(), role: 'assistant', parts: next, durationMs: last ? m.durationMs : undefined })
     parts = []
   }
-  const note = (text: string): void => {
-    endText()
-    parts.push({ k: 'note', text })
-  }
   // 还没处理的卡片不出回执：手机上显示的是那张卡本身（对话末尾）。
   const receipt = (r: WebReceipt | null): void => {
     endText()
@@ -173,15 +192,36 @@ export function toWebMessages(
             if (typeof p !== 'string') return
             const abs = resolved[i] ?? (isAbsolute(p) ? p : undefined)
             const pv = abs ? previews?.get(abs) : undefined
-            const file: WebDelivered = { tool: b.id, index: i, name: basename(p), ...(pv ? { preview: pv } : {}) }
+            const real = deliveredStat(abs)
+            const file: WebDelivered = {
+              tool: b.id,
+              index: i,
+              name: basename(p),
+              ...(pv ? { preview: pv } : {}),
+              ...(real ? { path: real.path, size: real.size } : {})
+            }
             parts.push({ k: 'file', file })
           })
         }
       } else if (partVisible(level, 'tool')) parts.push(toolPart(b))
-    } else if (b.kind === 'notice') note(NOTICE_TEXT[b.code] ?? b.code)
-    else if (b.kind === 'error') note(`出错：${b.message}`)
-    else if (b.kind === 'compaction') note(b.steps ? `此前 ${b.steps} 步已压缩为摘要` : '较早的对话已压缩为摘要')
-    else if (b.kind === 'agentcard') receipt(b.status === 'pending' ? null : agentReceipt(b.draft.name, b.status === 'accepted'))
+    } else if (b.kind === 'notice') {
+      // 新块（#121 阶段 3）：`code` 定样式 / 图标，`text` 是算好的一整句——必填，旧手机走 `note` 兜底。
+      endText()
+      parts.push({ k: 'notice', code: b.code, text: NOTICE_TEXT[b.code] ?? b.code })
+    } else if (b.kind === 'error') {
+      // `text` 是原始 message（手机端自己配图标 / 样式，不加「出错：」前缀）。
+      endText()
+      parts.push({ k: 'error', text: b.message })
+    } else if (b.kind === 'compaction') {
+      endText()
+      parts.push({
+        k: 'compaction',
+        text: compactionText(b),
+        summary: b.summary,
+        ...(b.first ? { first: true } : {}),
+        ...(b.steps !== undefined ? { steps: b.steps } : {})
+      })
+    } else if (b.kind === 'agentcard') receipt(b.status === 'pending' ? null : agentReceipt(b.draft.name, b.status === 'accepted'))
     else if (b.kind === 'autotaskcard')
       receipt(b.status === 'pending' ? null : autotaskReceipt(b.draft.title, b.status === 'created'))
     // answers 缺省 = 还没回答（进行中）或从没回答过（旧记录），都不出回执。

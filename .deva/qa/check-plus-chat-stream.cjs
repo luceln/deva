@@ -18,7 +18,8 @@
  *  3b. **输入框能力（#121 阶段 2）**：`plus_chat_inserts` 是待送达插入消息的整份快照（`sid` + `pending: PendingInsertInfo[]`，
  *     无 `k`、无 `rev`），`ChatInsertsHub` 指纹去重、变化才广播、打开会话 / 重连补发（`snapshot`）、取走后空列表；
  *     `plus_chat_returned`（`sid` + `text` + 附件名数组）是一次性事件，只发 `viewersOf(sid)`、不进快照、重连不重放；
- *     `PLUS_PROTOCOL_VERSION` 仍为 1、`PlusFeature` 不加新能力位；引用解析纯函数在 `shared/quote.ts`
+ *     `PLUS_PROTOCOL_VERSION` 仍为 1、阶段 2 自己不加能力位（能力位现为 11 项 = 既有 10 项 + 阶段 3 的 `chat-bg`，见
+ *     `check-plus-chat-bg`）；引用解析纯函数在 `shared/quote.ts`
  *     （`splitQuotes` / `leadingQuote` / `withQuote` / `quotePlain`），`ConvMessage.tsx` 不再自己定义、`quoteOf` 留渲染层。
  *  4. **过程块可见性 / 思考边车投影（views.toWebMessages）**：档位 → 过程块可见性的唯一判定是 shared 的
  *     `partVisible`（thinking 只在 `noTools` / `all`，tool 只在 `noThink` / `all`）；思考块按 tool_use id 从
@@ -314,10 +315,10 @@ function statics() {
   )
   const feat = (rwp.match(/export type PlusFeature = [^\n]*/) || [''])[0]
   yes(
-    'S26 阶段 2 不加能力位（PlusFeature 仍 10 项、无 inserts / returned）且协议版本仍为 1',
+    'S26 能力位（PlusFeature 11 项：既有 10 项 + 阶段 3 的 chat-bg，无 inserts / returned）且协议版本仍为 1',
     /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp) &&
-      ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind'].every((f) => feat.includes(`'${f}'`)) &&
-      (feat.match(/'/g) || []).length === 20,
+      ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind', 'chat-bg'].every((f) => feat.includes(`'${f}'`)) &&
+      (feat.match(/'/g) || []).length === 22,
     feat
   )
   yes(

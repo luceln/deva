@@ -39,6 +39,7 @@ import {
 } from './chat-state'
 import { buildSubagentTools, CHANGE_REPORT_RULE, buildSubagentSystem } from './chat-prompts'
 import { bgGroupsWaiting, setBackgroundState, enqueueNotice } from './background-tasks'
+import { publishBackgroundChanged } from './chat-bus'
 import { countReviewRounds, recordGuardEvent, REVIEW_MAX_ROUNDS } from './quality-guard'
 import { resolveModelRefOrNull } from './model-resolve'
 import type { ToolContext } from './tools'
@@ -540,9 +541,13 @@ function launchBackgroundSubagent(
   saveSubagent(rec)
   backgroundSubagents.set(tc.id, entry)
   setBackgroundState(sessionId, tc.id, 'running', '后台运行中')
+  // 手机端 plus_chat_bg 快照据此重算（见 remote/web/chat-bg.ts）：任务开始。
+  publishBackgroundChanged(sessionId)
   void runSubagentLoop(run, rec, tc, bg)
     .then((r) => {
       backgroundSubagents.delete(tc.id)
+      // 手机端 plus_chat_bg 快照据此重算：任务结束（成功 / 失败 / 被停止都在这条路）。
+      publishBackgroundChanged(sessionId)
       // 它开的后台网页同回合结束一样计时（用户停止的不会自动起轮，见下）
       markBrowserTurnEnded(sessionId)
       // 同组（同一轮派出）还有在跑的：交给最后结束的那一个唤醒主智能体，一并汇总（见下）。

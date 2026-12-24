@@ -14,7 +14,7 @@ import {
 import type { InsertAttachment } from '../../../../shared/chat-protocol'
 import { PLUS_PROTOCOL_VERSION, type MessageLevel } from '../../../../shared/remote-web-plus'
 import { getChatRuntime } from '../../chat'
-import { onChatEvent, onReadChanged, onSessionsChanged, onStepSaved, type ChatEventPayload } from '../../chat-bus'
+import { onBackgroundChanged, onChatEvent, onReadChanged, onSessionsChanged, onStepSaved, type ChatEventPayload } from '../../chat-bus'
 import { onConfigChanged, onConfigWritten } from '../../config'
 import { markRead, readAtOf } from '../../read-sync'
 import { loadDisplay } from '../../chat-display'
@@ -29,6 +29,7 @@ import type { AdapterHost, ChannelId, ChatAddress, MessageHandle, NoticeView, Pr
 import { BoardFeed } from './board'
 import { handlePlusAct } from './board-act'
 import { handlePlusChatAct } from './chat-act'
+import { ChatBgHub } from './chat-bg'
 import { ChatInsertsHub } from './chat-inserts'
 import { ChatStreamHub } from './chat-stream'
 import { ChatTodosHub } from './chat-todos'
@@ -143,6 +144,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private readonly chatTodos = new ChatTodosHub((frame) => this.broadcast(frame))
   /** 待送达的插入消息（#121 阶段 2）：变化才广播（整份快照 pending）；退回输入框是一次性事件，另见 sendReturned。 */
   private readonly chatInserts = new ChatInsertsHub((frame) => this.broadcast(frame))
+  /** 后台任务（#121 阶段 3）：状态变化才广播（整份快照 list）；步骤来自带 bg 戳的工具事件。 */
+  private readonly chatBg = new ChatBgHub((frame) => this.broadcast(frame))
 
   constructor(
     readonly id: ChannelId,
@@ -164,6 +167,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         // 只发正看着该会话的连接（不进快照、重连不重放）。
         if (p.event.type === 'inserts') this.chatInserts.note(p.sessionId, p.event.pending)
         else if (p.event.type === 'inserts_returned') this.sendReturned(p.sessionId, p.event)
+        // 后台任务（#121 阶段 3）：子智能体内部的工具事件（bg）折算成它当前的步骤；只有步骤真变了才广播新快照。
+        this.chatBg.onEvent(p.sessionId, p.event)
         // 成员开始 / 结束一轮、停下等用户处理：去抖后只推变了的那几位成员。
         if (memberStateChanged(p.event.type)) this.membersFeed.schedule()
         // 新铸出的需求卡 / 需求卡已决议：去抖后只推变了的那几条待确认请求。
@@ -177,6 +182,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         this.requestsFeed.schedule()
       }),
       onStepSaved((sid) => this.onStepSaved(sid)),
+      // 后台子智能体开始 / 结束（#121 阶段 3）：重算该会话的后台任务快照，变了才广播 plus_chat_bg。
+      onBackgroundChanged((sid) => this.chatBg.refresh(sid)),
       // 在电脑或手机上看过了：手机的未读红点跟着变。
       onReadChanged((c) => this.pushSession(c.sessionId)),
       onTasksChanged(() => this.scheduleList()),
@@ -228,6 +235,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.chatStream.stop()
     this.chatTodos.clear()
     this.chatInserts.clear()
+    this.chatBg.clear()
     for (const c of [...this.conns]) c.close()
     this.conns.clear()
   }
@@ -305,6 +313,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         if (conn.device && conn.viewing === f.memberId) {
           this.sendTodosTo(conn, conn.viewing)
           this.sendInsertsTo(conn, conn.viewing)
+          this.sendBgTo(conn, conn.viewing)
         }
         return
       case 'plus_resolve_req':
@@ -521,6 +530,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     if (!older) {
       this.sendTodosTo(conn, sid)
       this.sendInsertsTo(conn, sid)
+      this.sendBgTo(conn, sid)
     }
   }
 
@@ -539,6 +549,11 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
    */
   private sendInsertsTo(conn: Conn, sid: string): void {
     conn.send({ t: 'plus_chat_inserts', sid, pending: this.chatInserts.snapshot(sid) })
+  }
+
+  /** 给正看着某会话的连接发一份该会话当前的后台任务快照（#121 阶段 3）。之后状态变化由 ChatBgHub 按变化广播。 */
+  private sendBgTo(conn: Conn, sid: string): void {
+    conn.send({ t: 'plus_chat_bg', sid, list: this.chatBg.take(sid) })
   }
 
   /**
@@ -878,6 +893,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
           this.chatStream.forget(sid)
           this.chatTodos.forget(sid)
           this.chatInserts.forget(sid)
+          this.chatBg.forget(sid)
           return this.broadcast({ t: 'session_gone', sid })
         }
         // 成员会话不进原版对话列表（由 plus 成员帧下发）：它变了不发 session_gone，免得手机当成这个对话没了。
@@ -905,7 +921,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     return {
       t: 'plus_caps',
       v: PLUS_PROTOCOL_VERSION,
-      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind']
+      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind', 'chat-bg']
     }
   }
 

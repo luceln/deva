@@ -11,7 +11,6 @@ import type { EffortLevel } from '../shared/effort'
 import {
   PLUS_PROTOCOL_VERSION,
   type MessageLevel,
-  type PlusChatAct,
   type PlusChatActError,
   type PlusChatStreamTool,
   type PlusActRequest,
@@ -37,8 +36,11 @@ import type {
   PlusBoardData,
   PlusChatActApi,
   PlusChatActOutcome,
+  PlusChatBgFrame,
+  PlusChatBgTask,
   PlusChatLive,
   PlusChatReturned,
+  PlusChatAction,
   PlusDisplayAct,
   PlusDisplayActOutcome,
   PlusMember,
@@ -95,7 +97,7 @@ const READ_ONLY_FAIL = (): Promise<PlusActOutcome> =>
   Promise.resolve({ ok: false, message: t('plusReadOnly') })
 
 /** 回滚相关动作（`plus_chat_act`）：电脑端没声明 `rewind` 能力时不发帧，直接按「不认识这个操作」收口。 */
-const REWIND_ACTS: ReadonlySet<PlusChatAct['k']> = new Set(['rewind-list', 'rewind-preview', 'rewind-apply', 'rewind-undo', 'delete-turns'])
+const REWIND_ACTS: ReadonlySet<string> = new Set(['rewind-list', 'rewind-preview', 'rewind-apply', 'rewind-undo', 'delete-turns'])
 
 /** 真实连接没有 `board-write` 能力时的空实现：所有写操作直接回只读失败，界面同时按 `readOnly` 隐藏写控件。 */
 export function createReadOnlyBoardAct(): PlusBoardAct {
@@ -355,6 +357,29 @@ export function normalizeInserts(v: PendingInsertInfo[] | undefined | null): Pen
   return out
 }
 
+/**
+ * `plus_chat_bg` 的 `list` 做最小归一（#121 阶段 3）：非数组按空；缺 `id` 的整项丢掉，
+ * `agent` / `title` 非字符串按空串，`running` 只认 true，`step` 空串按缺省。脏项宁可少显示也不让胶囊崩掉。
+ */
+export function normalizeBgTasks(v: PlusChatBgTask[] | undefined | null): PlusChatBgTask[] {
+  if (!Array.isArray(v)) return []
+  const out: PlusChatBgTask[] = []
+  for (const raw of v) {
+    if (!raw || typeof raw !== 'object') continue
+    const r = raw as unknown as Record<string, unknown>
+    if (typeof r.id !== 'string' || !r.id) continue
+    const step = typeof r.step === 'string' && r.step ? r.step : undefined
+    out.push({
+      id: r.id,
+      agent: typeof r.agent === 'string' ? r.agent : '',
+      title: typeof r.title === 'string' ? r.title : '',
+      running: r.running === true,
+      ...(step ? { step } : {})
+    })
+  }
+  return out
+}
+
 function toPreviewItem(v: unknown): PlusPreviewItem | null {
   if (!v || typeof v !== 'object') return null
   const o = v as Record<string, unknown>
@@ -433,12 +458,16 @@ export class RealPlusClient {
   private chatSupported = false
   /** 电脑端 `plus_caps.features` 含 `rewind`：回滚与按轮删除可用（只声明 `chat` 时菜单只留压缩 / 撤回）。 */
   private rewindSupported = false
+  /** #121 阶段 3 电脑端 `plus_caps.features` 含 `chat-bg`：后台任务胶囊可用（没声明时不收 `plus_chat_bg`）。 */
+  private chatBgSupported = false
   /** #121 每会话一条正在写的流式草稿（键 = sid；按 mid 归并，新一轮换 mid 就从头起一份）。 */
   private chatDrafts = new Map<string, StreamDraft>()
   /** #121 每会话的待办清单状态（整份替换；收到过才有）。 */
   private chatTodos = new Map<string, TodoState>()
   /** #121 阶段 2 每会话待送达的插入消息（`plus_chat_inserts` 整份快照；空数组 = 没有，直接删键）。 */
   private chatInserts = new Map<string, PendingInsertInfo[]>()
+  /** #121 阶段 3 每会话的后台任务（`plus_chat_bg` 整份快照；空列表 = 没有，直接删键）。 */
+  private chatBg = new Map<string, PlusChatBgTask[]>()
   /** #121 阶段 2 退回输入框的订阅者（`plus_chat_returned` 一次性事件，不进状态、不重放）。 */
   private readonly returnedListeners = new Set<(ev: PlusChatReturned) => void>()
   private readonly pendingChatActs = new Map<string, { sid: string; resolve: (out: PlusChatActOutcome) => void }>()
@@ -962,6 +991,9 @@ export class RealPlusClient {
       case 'plus_chat_returned':
         this.onChatReturned(f)
         return
+      case 'plus_chat_bg':
+        this.onChatBg(f)
+        return
       case 'plus_chat_act_result':
         this.onChatActResult(f)
         return
@@ -1000,6 +1032,7 @@ export class RealPlusClient {
     const preview = f.features.includes('preview')
     const chat = f.features.includes('chat')
     const rewind = f.features.includes('rewind')
+    const chatBg = f.features.includes('chat-bg')
     const changed =
       !this.supported ||
       this.writable !== writable ||
@@ -1010,7 +1043,8 @@ export class RealPlusClient {
       this.updateSupported !== update ||
       this.previewSupported !== preview ||
       this.chatSupported !== chat ||
-      this.rewindSupported !== rewind
+      this.rewindSupported !== rewind ||
+      this.chatBgSupported !== chatBg
     this.supported = true
     this.writable = writable
     this.membersSupported = members
@@ -1021,6 +1055,9 @@ export class RealPlusClient {
     this.previewSupported = preview
     this.chatSupported = chat
     this.rewindSupported = rewind
+    this.chatBgSupported = chatBg
+    // 能力收回：后台任务胶囊随之收起（快照直接清掉，重新声明后由电脑端补发）。
+    if (!chatBg && this.chatBg.size) this.chatBg = new Map()
     if (!writable) {
       const had = this.pendingActs.size > 0
       this.failPendingActs(t('plusReadOnly'))
@@ -1404,9 +1441,11 @@ export class RealPlusClient {
   private clearChat(): void {
     this.chatSupported = false
     this.rewindSupported = false
+    this.chatBgSupported = false
     this.chatDrafts = new Map()
     this.chatTodos = new Map()
     this.chatInserts = new Map()
+    this.chatBg = new Map()
     this.failPendingChatActs(t('plusActDisconnected'))
   }
 
@@ -1458,6 +1497,22 @@ export class RealPlusClient {
     if (next.length) map.set(f.sid, next)
     else map.delete(f.sid)
     this.chatInserts = map
+    this.rebuild()
+  }
+
+  /**
+   * 后台任务（#121 阶段 3，`plus_chat_bg`）：整份快照替换该会话的列表——新 sid 键进来、已有 sid 键整份换掉，不合并；
+   * 空列表 = 没有后台任务（删键，胶囊收起）。电脑端没声明 `chat-bg` 能力时不收这条帧（退回原样，不显示胶囊）。
+   */
+  private onChatBg(f: PlusChatBgFrame): void {
+    if (!this.supported || !this.chatBgSupported) return
+    if (typeof f.sid !== 'string' || !f.sid) return
+    const next = normalizeBgTasks(f.list)
+    if (JSON.stringify(this.chatBg.get(f.sid) ?? []) === JSON.stringify(next)) return
+    const map = new Map(this.chatBg)
+    if (next.length) map.set(f.sid, next)
+    else map.delete(f.sid)
+    this.chatBg = map
     this.rebuild()
   }
 
@@ -1548,12 +1603,17 @@ export class RealPlusClient {
         ins.delete(id)
         this.chatInserts = ins
       }
+      if (this.chatBg.has(id)) {
+        const bg = new Map(this.chatBg)
+        bg.delete(id)
+        this.chatBg = bg
+      }
       changed = true
     }
     return changed
   }
 
-  /** 该会话的实时状态（流式草稿 + 待办清单 + 待送达插入）；没有任何状态返回 undefined。 */
+  /** 该会话的实时状态（流式草稿 + 待办清单 + 待送达插入 + 后台任务）；没有任何状态返回 undefined。 */
   private readonly chatLive = (sid: string): PlusChatLive => {
     const out: PlusChatLive = {}
     const d = this.chatDrafts.get(sid)
@@ -1562,6 +1622,8 @@ export class RealPlusClient {
     if (td) out.todos = td
     const ins = this.chatInserts.get(sid)
     if (ins?.length) out.inserts = ins
+    const bg = this.chatBg.get(sid)
+    if (bg?.length) out.bg = bg
     return out
   }
 
@@ -1570,7 +1632,7 @@ export class RealPlusClient {
     run: (sid, act) => this.requestChatAct(sid, act)
   }
 
-  private requestChatAct(sid: string, act: PlusChatAct): Promise<PlusChatActOutcome> {
+  private requestChatAct(sid: string, act: PlusChatAction): Promise<PlusChatActOutcome> {
     const sender = this.sender
     if (!this.supported || !this.chatSupported) {
       return Promise.resolve({ ok: false, error: 'bad-action', message: t('plusReadOnly') })

@@ -1,9 +1,9 @@
 import type { PendingInsertInfo, RewindMode, RewindTurnStat, TodoItem, TodoState } from '../../shared/chat-protocol'
-import type { WebMessage } from '../../shared/remote-web'
+import type { WebDelivered, WebMessage } from '../../shared/remote-web'
 import { applyStreamDelta, emptyDraft, type ChatStreamDelta, type StreamDraft } from '../features/chat/stream-draft'
-import type { PlusChatActApi, PlusChatActError, PlusChatActOutcome, PlusChatLive } from '../plus-types'
+import type { PlusChatActApi, PlusChatActError, PlusChatActOutcome, PlusChatBgTask, PlusChatLive } from '../plus-types'
 import { t } from '../strings'
-import { MOCK_REWIND, MOCK_STREAM, MOCK_TODO } from './data'
+import { MOCK_BG, MOCK_BLOCKS_SID, MOCK_REWIND, MOCK_STREAM, MOCK_TODO } from './data'
 
 /**
  * #121 mock 的实时会话状态（`?mock=1` 预览用）：流式草稿 / 待办清单 / 会话动作（`plus_chat_act` 七动作）。
@@ -89,6 +89,8 @@ export function createMockChat(host: MockChatHost): {
   const pending = new Map<string, { text: string }[]>()
   /** 上次回滚前的历史快照（「撤销上次回滚」用）。 */
   const undo = new Map<string, WebMessage[]>()
+  /** #121 阶段 3 每会话的后台任务（mock 的 `plus_chat_bg` 整份快照等价物）：只给演示会话预置，停止后改列表。 */
+  const bg = new Map<string, PlusChatBgTask[]>([[MOCK_BLOCKS_SID, MOCK_BG.map((x) => ({ ...x }))]])
   const timers = new Map<string, number[]>()
   let seq = 0
 
@@ -182,6 +184,8 @@ export function createMockChat(host: MockChatHost): {
     if (td) out.todos = td
     const ins = pendingOf(sid)
     if (ins.length) out.inserts = ins
+    const tasks = bg.get(sid)
+    if (tasks?.length) out.bg = tasks
     return out
   }
 
@@ -267,6 +271,31 @@ export function createMockChat(host: MockChatHost): {
         host.setHistory(sid, next)
         host.sync(sid)
         return ok('delete-turns', next)
+      }
+      /* #121 阶段 3：停一条后台任务（对应 `plus_chat_bg` 快照里的一项）；找不到 id 回 not-found。 */
+      case 'stop-subagent': {
+        if (typeof act.id !== 'string' || !act.id) return fail('invalid', t('chatErrInvalid'))
+        const list = bg.get(sid) ?? []
+        if (!list.some((x) => x.id === act.id)) return fail('not-found', t('chatErrNotFound'))
+        bg.set(sid, list.map((x) => (x.id === act.id ? { ...x, running: false } : x)))
+        host.notify()
+        return ok('stop-subagent', null)
+      }
+      /* #121 阶段 3：在电脑上显示交付物（`tool` + `index` 定位历史里的那张交付物卡）；没有 path 的旧交付物回 invalid。 */
+      case 'reveal': {
+        if (typeof act.tool !== 'string' || !act.tool || !isTurn(act.index)) return fail('invalid', t('chatErrInvalid'))
+        let found: (WebDelivered & { path?: string }) | undefined
+        for (const m of host.history(sid)) {
+          if (m.role !== 'assistant') continue
+          for (const p of m.parts) {
+            if (p.k !== 'file') continue
+            const f = p.file as WebDelivered & { path?: string }
+            if (f.tool === act.tool && f.index === act.index) found = f
+          }
+        }
+        if (!found) return fail('not-found', t('chatErrNotFound'))
+        if (!found.path) return fail('invalid', t('fileRevealFailed'))
+        return ok('reveal', null)
       }
       default:
         return fail('bad-action', t('chatErrBadAction'))
