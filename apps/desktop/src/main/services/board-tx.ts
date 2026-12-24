@@ -44,6 +44,7 @@
  */
 import type { BoardCard, BoardProject, BoardWriteResult } from '../../shared/board-protocol'
 import type { DiskBaselineSnapshot } from './board-merge'
+import { writeFailedText } from './board-write-state'
 
 /** 事务嵌套深度。0 = 不在事务里。 */
 let depth = 0
@@ -164,6 +165,6 @@ function writeFailed(): BoardWriteResult<never> {
   return {
     ok: false,
     reason: 'write-failed',
-    message: '内存已更新，但写入 board.json 失败（本次改动已整体回滚）'
+    message: writeFailedText('内存已更新，但写入 board.json 失败（本次改动已整体回滚）')
   }
 }

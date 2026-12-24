@@ -1477,6 +1477,33 @@ export type BoardWriteResult<T> =
     }
 
 /**
+ * 看板最近一次写盘失败的种类（#152）。`persist()` 每次失败都会记一条，写成功或重新载入成功后清空。
+ *
+ * - `conflict`：写盘前与盘上比对发现被外部改过，且卡级 / 项目级三方合并合不了（同一张卡两边都改 /
+ *   项目两边都改）或盘上 `board.json` 被外部删除。本次不写盘、盘上那份原样保留。
+ *   **不会再自愈**：冲突不推进基线与 revision，之后的每次写盘都撞同一冲突；要「重新载入看板」或重启应用。
+ * - `io`：读写 `board.json` 本身失败（权限 / 磁盘满 / 文件被占 / 盘上内容读不出来）。
+ * - `load-failed`：本次载入时 `board.json` 读不出来（已按损坏处理保留原文件），写盘守卫拒绝全量覆盖。
+ */
+export type BoardWriteFailureKind = 'conflict' | 'io' | 'load-failed'
+
+/** 最近一次写盘失败的状态（`taskboard:write-failure` 的返回、`taskboard:write-failure-changed` 的载荷）。 */
+export interface BoardWriteFailure {
+  kind: BoardWriteFailureKind
+  /** 给人看的一句话：是什么原因、盘上那份是否保留、怎么恢复（含「重新载入看板」的指引） */
+  message: string
+  /** 最近一次失败发生的时刻（epoch ms） */
+  at: number
+}
+
+/** 「重新载入看板」（`taskboard:reload`）的结果：丢弃内存里未落盘的改动，以盘上 `board.json` 为准。 */
+export interface BoardReloadResult {
+  ok: boolean
+  /** `ok:false` 时说明为什么没载入成功（文件读不出来 / 解析失败，已按损坏处理保留原文件） */
+  message?: string
+}
+
+/**
  * 推进门的一道门（#51）：进某一列之前必须成立的硬证据。
  *
  * `evidence` 是「凭什么通过」/`missing` 是「还缺什么事实」——两条都给人看也回灌给 AI。

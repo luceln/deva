@@ -8,13 +8,28 @@
  *   3. `selfBuild` 非空且 `askedThisTurn: false` 报错；`askedThisTurn: true` 时不报；
  *   4. `uiTask: true` 且无 `compare` 报错；
  *   5. `compare.add` 有 `inBaseline: false` 未确认报错，`confirmed: true` 时过；
- *   6. `terms` 里 `coined: true` 且本轮没问过用户 → 报错；
- *   7. 全部补齐后 `ok: true`。
+ *   6. `terms` 里 `coined: true` 且本轮没问过用户 → 报错（#151 返修：该条补齐了四要素，断言看 message 里的
+ *      「自造词」，不被四要素遮蔽）；本轮问过用户 → 通过（自造词免可核 `sourceRef`）；
+ *   7. 全部补齐后 `ok: true`；
+ *   8. （#151）`restatement` 空 / `externalAcceptance` 空或有空白项 / 术语缺 `plain`·`quote`·`askFor`·`sourceRef` /
+ *      `sourceRef` 不可核（没抓过的网址、越界行号） / `clarifications` 非空但本轮没问过 → 各报对应 issue；
+ *      补齐或 `askedThisTurn: true` → 通过；`clarifications` 空数组不要求问过；
+ *   9. （#151）`light` 档也要求 `restatement` + `externalAcceptance`；`none` 档不要求；`clarifications` 只在 `full` 查
+ *      （`light` 档非空且本轮没问过也放行）。
  *
  * 反向注入（`--break=`）：
  *   - `no-ref-check`：`checkRef` 恒返回 null（不核引用）→ 判据 2 必红；
  *   - `no-confirm`：不看 `confirmed`（基线没有的新增项直接过）→ 判据 5 必红；
- *   - `no-asked`：不看 `askedThisTurn` → 判据 3 必红。
+ *   - `no-asked`：不看 `askedThisTurn`（只关 selfBuild 那条）→ 判据 3 必红。
+ *
+ * #151 追加（restatement / terms 四要素 / 可核 sourceRef / clarifications 须问过）：
+ *   - `no-restatement`：`checkRestatement` 恒不报 → 判据 ⑧ restatement / ⑨ light 缺 restatement 必红；
+ *   - `no-source-ref-check`：`terms[*].sourceRef` 不调 `checkRef` → 判据 ⑧ 两条 sourceRef 不可核必红；
+ *   - `no-clarif-asked`：`clarifications` 不看 `askedThisTurn` → 判据 ⑧ clarifications 未问过必红；
+ *   - `coined-needs-sourceref`（返修）：自造词也要 `sourceRef` → 判据 ⑥ 自造词问过即通过 必红；
+ *   - `no-coined-asked`（返修）：自造词不看 `askedThisTurn` → 判据 ⑥ 自造词未经确认必红；
+ *   - `clarif-in-light`（返修）：把 `clarifications` 须问过的规则也塞进 light 档 → 判据 ⑨「light 档 clarifications 非空且
+ *     本轮没问过仍通过」必红（钉住 light 有意不查 clarifications，不被顺手搬进去）。
  *
  * 用法：`node .deva/qa/check-guard-validate.cjs [--break=<name>]`
  */
@@ -77,7 +92,22 @@ async function load() {
           } else if (BREAK === 'no-confirm') {
             must("if (item.inBaseline === false && item.confirmed !== true) {", 'if (false) {')
           } else if (BREAK === 'no-asked') {
-            must("} else if (brief.selfBuild.trim() && !opts.askedThisTurn) {", '} else if (false) {')
+            must('  if (typeof brief.selfBuild === \'string\' && brief.selfBuild.trim() && !opts.askedThisTurn) {', '  if (false) {')
+          } else if (BREAK === 'no-restatement') {
+            must("  if (typeof brief.restatement !== 'string' || !brief.restatement.trim()) {", '  if (false) {')
+          } else if (BREAK === 'no-source-ref-check') {
+            must("        const bad = checkRef(sourceRef, prov, opts.root)\n        if (bad) add(`terms[${i}]`, `terms[${i}] 的 sourceRef \\`${sourceRef}\\`：${bad}`)", '        void sourceRef')
+          } else if (BREAK === 'no-clarif-asked') {
+            must('    if (!opts.askedThisTurn) {\n      add(\'clarifications\'', '    if (false) {\n      add(\'clarifications\'')
+          } else if (BREAK === 'coined-needs-sourceref') {
+            must('      if (coined) return\n', '')
+          } else if (BREAK === 'no-coined-asked') {
+            must('      if (coined && !opts.askedThisTurn) {', '      if (false) {')
+          } else if (BREAK === 'clarif-in-light') {
+            must(
+              '    checkRestatement(brief, add)\n    checkExternalAcceptance(brief, add)\n    return { ok: issues.length === 0, issues }',
+              "    checkRestatement(brief, add)\n    checkExternalAcceptance(brief, add)\n    if (Array.isArray(brief.clarifications) && brief.clarifications.length > 0 && !opts.askedThisTurn) add('clarifications', 'light 也查 clarifications')\n    return { ok: issues.length === 0, issues }"
+            )
           } else throw new Error('未知 QA_BREAK=' + BREAK)
           return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
         })
@@ -135,8 +165,20 @@ async function main() {
     selfBuild: '',
     outOfScope: ['不改手机端'],
     acceptance: ['正常：空输入不崩'],
+    restatement: '按上下文简报（context brief）的做法：先读盘上原文再合并，冲突时不写盘',
+    externalAcceptance: ['运行 node .deva/qa/check-guard-validate.cjs 全绿'],
+    clarifications: [],
     gaps: [],
-    terms: [{ term: '上下文简报（context brief）', source: '本仓 notes/implemented' }],
+    terms: [
+      {
+        term: '上下文简报（context brief）',
+        source: '本仓 notes/implemented',
+        plain: '把一次检索到的可复用实现与缺口整理成一份结构化摘要',
+        quote: '上下文简报',
+        sourceRef: 'src/widget.ts:1',
+        askFor: '让 agent 在写代码前先给出可复用的实现与引用'
+      }
+    ],
     citations: [],
     pendingReview: []
   }
@@ -145,6 +187,97 @@ async function main() {
   /* 7. 补齐后 ok */
   const rOk = M.validateBrief(full, prov, { uiTask: false, askedThisTurn: false, root: ws })
   yes('⑦ 补齐后 ok: true', rOk.ok === true, JSON.stringify(rOk.issues))
+
+  /* 8. #151：restatement / externalAcceptance / terms 四要素 / sourceRef 可核 / clarifications 须问过 */
+  const rNoRestate = M.validateBrief({ ...full, restatement: '  ' }, prov, { uiTask: false, askedThisTurn: false, root: ws })
+  yes('⑧ restatement 为空 → 报 restatement', fieldsOf(rNoRestate).includes('restatement'), msgOf(rNoRestate, 'restatement'))
+  const rNoExt = M.validateBrief({ ...full, externalAcceptance: [] }, prov, { uiTask: false, askedThisTurn: false, root: ws })
+  yes('⑧ externalAcceptance 为空 → 报 externalAcceptance', fieldsOf(rNoExt).includes('externalAcceptance'), msgOf(rNoExt, 'externalAcceptance'))
+  const rExtBlank = M.validateBrief({ ...full, externalAcceptance: ['运行测试', '   '] }, prov, { uiTask: false, askedThisTurn: false, root: ws })
+  yes('⑧ externalAcceptance 有一条空白 → 报 externalAcceptance[1]', fieldsOf(rExtBlank).includes('externalAcceptance[1]'), JSON.stringify(fieldsOf(rExtBlank)))
+  for (const [key, label] of [['plain', 'plain'], ['quote', 'quote'], ['askFor', 'askFor']]) {
+    const rMissing = M.validateBrief(
+      { ...full, terms: [{ ...full.terms[0], [key]: '' }] },
+      prov,
+      { uiTask: false, askedThisTurn: false, root: ws }
+    )
+    yes(`⑧ 术语缺 ${label} → 报 terms[0]`, fieldsOf(rMissing).includes('terms[0]') && msgOf(rMissing, 'terms[0]').includes(label), msgOf(rMissing, 'terms[0]'))
+  }
+  const rNoSrcRef = M.validateBrief({ ...full, terms: [{ ...full.terms[0], sourceRef: '' }] }, prov, { uiTask: false, askedThisTurn: false, root: ws })
+  yes('⑧ 术语缺 sourceRef → 报 terms[0]', msgOf(rNoSrcRef, 'terms[0]').includes('sourceRef'), msgOf(rNoSrcRef, 'terms[0]'))
+  const rBadSrcRef = M.validateBrief({ ...full, terms: [{ ...full.terms[0], sourceRef: 'https://example.com/never-fetched' }] }, prov, { uiTask: false, askedThisTurn: false, root: ws })
+  yes('⑧ sourceRef 是本会话没抓过的网址 → 报 terms[0] 不可核', msgOf(rBadSrcRef, 'terms[0]').includes('sourceRef') && msgOf(rBadSrcRef, 'terms[0]').includes('没抓取过'), msgOf(rBadSrcRef, 'terms[0]'))
+  const rBadSrcFile = M.validateBrief({ ...full, terms: [{ ...full.terms[0], sourceRef: 'src/widget.ts:99' }] }, prov, { uiTask: false, askedThisTurn: false, root: ws })
+  yes('⑧ sourceRef 行号越界 → 报 terms[0] 不可核', msgOf(rBadSrcFile, 'terms[0]').includes('行号越界'), msgOf(rBadSrcFile, 'terms[0]'))
+  const rClarNoAsk = M.validateBrief(
+    { ...full, clarifications: [{ question: '改卡面还是详情页？', chosen: '详情页' }] },
+    prov,
+    { uiTask: false, askedThisTurn: false, root: ws }
+  )
+  yes('⑧ clarifications 非空但本轮没问过 → 报 clarifications', fieldsOf(rClarNoAsk).includes('clarifications'), msgOf(rClarNoAsk, 'clarifications'))
+  const rClarAsked = M.validateBrief(
+    { ...full, clarifications: [{ question: '改卡面还是详情页？', chosen: '详情页' }] },
+    prov,
+    { uiTask: false, askedThisTurn: true, root: ws }
+  )
+  yes('⑧ clarifications 非空且本轮问过 → 通过', rClarAsked.ok === true, JSON.stringify(rClarAsked.issues))
+  const rClarBad = M.validateBrief({ ...full, clarifications: [{ question: '改哪里？', chosen: '' }] }, prov, { uiTask: false, askedThisTurn: true, root: ws })
+  yes('⑧ clarifications 缺 chosen → 报 clarifications[0]', fieldsOf(rClarBad).includes('clarifications[0]'), msgOf(rClarBad, 'clarifications[0]'))
+  const rClarEmpty = M.validateBrief({ ...full, clarifications: [] }, prov, { uiTask: false, askedThisTurn: false, root: ws })
+  yes('⑧ clarifications 空数组且没问过 → 不报', rClarEmpty.ok === true, JSON.stringify(rClarEmpty.issues))
+
+  /* 9. #151：light 档也要求 restatement + externalAcceptance */
+  const lightBase = {
+    tier: 1,
+    query: 'widget',
+    generatedAt: 1700000000000,
+    reuse: [],
+    rejected: ['不复用现成库：它是同步 API，这里要异步'],
+    selfBuild: '',
+    outOfScope: [],
+    acceptance: ['正常：空输入不崩'],
+    gaps: [],
+    terms: [],
+    citations: [],
+    pendingReview: []
+  }
+  const lightMissing = M.validateBrief(lightBase, [], { uiTask: false, askedThisTurn: false, root: ws, intensity: 'light' })
+  yes(
+    '⑨ light 缺 restatement / externalAcceptance → 两项都报（rejected / acceptance 过了）',
+    !fieldsOf(lightMissing).includes('rejected') && !fieldsOf(lightMissing).includes('acceptance') && fieldsOf(lightMissing).includes('restatement') && fieldsOf(lightMissing).includes('externalAcceptance'),
+    JSON.stringify(fieldsOf(lightMissing))
+  )
+  const lightOk = M.validateBrief(
+    { ...lightBase, restatement: '用术语重写后的需求', externalAcceptance: ['跑 node .deva/qa/check-guard-validate.cjs'] },
+    [],
+    { uiTask: false, askedThisTurn: false, root: ws, intensity: 'light' }
+  )
+  yes('⑨ light 补齐 restatement + externalAcceptance → 通过', lightOk.ok === true, JSON.stringify(lightOk.issues))
+  /* light 档**有意**不查 clarifications（只在 full 查，见 `brief-validate.ts` light 分支注释）：
+     非空但本轮没问过也放行。防「把 full 档的 clarifications 规则误搬进 light」的回归
+     （反向注入 `clarif-in-light` 把该规则塞进 light 分支 → 这条必红）。 */
+  const lightClar = M.validateBrief(
+    { ...lightBase, restatement: 'x', externalAcceptance: ['y'], clarifications: [{ question: 'q', chosen: 'c' }] },
+    [],
+    { uiTask: false, askedThisTurn: false, root: ws, intensity: 'light' }
+  )
+  yes(
+    '⑨ light 档 clarifications 非空且本轮没问过 → 仍通过（clarifications 只在 full 查）',
+    lightClar.ok === true,
+    JSON.stringify(lightClar.issues)
+  )
+  const lightBlankExt = M.validateBrief(
+    { ...lightBase, restatement: 'x', externalAcceptance: ['  '] },
+    [],
+    { uiTask: false, askedThisTurn: false, root: ws, intensity: 'light' }
+  )
+  yes(
+    '⑨ light externalAcceptance 只有空白 → 报 externalAcceptance[0]',
+    fieldsOf(lightBlankExt).some((f) => f.startsWith('externalAcceptance')),
+    JSON.stringify(fieldsOf(lightBlankExt))
+  )
+  const noneSkip = M.validateBrief(lightBase, [], { uiTask: false, askedThisTurn: false, root: ws, intensity: 'none' })
+  yes('⑨ none 档不要求 restatement / externalAcceptance（trivial 空壳能过）', noneSkip.ok === true, JSON.stringify(noneSkip.issues))
 
   /* 2. 引用核验 */
   const rMissing = M.validateBrief({ ...full, reuse: [{ text: 'x', ref: 'src/missing.ts:1' }] }, prov, { uiTask: false, askedThisTurn: false, root: ws })
@@ -183,13 +316,25 @@ async function main() {
   )
   yes('⑤ confirmed: true → 过', rAddOk.ok === true, JSON.stringify(rAddOk.issues))
 
-  /* 6. 自造词须用户确认 */
+  /* 6. 自造词须用户确认（#151 返修：补齐四要素，让这条只剩自造词规则可失败；断言看 message 里的「自造词」） */
   const rCoined = M.validateBrief(
-    { ...full, terms: [{ term: '写前门', source: '自造', coined: true }] },
+    {
+      ...full,
+      terms: [{ term: '写前门', source: '自造', coined: true, plain: '写文件前的拦截门', quote: '写前门', askFor: '让 agent 先补简报再写' }]
+    },
     prov,
     { uiTask: false, askedThisTurn: false, root: ws }
   )
-  yes('⑥ 自造词未经用户确认 → 报错', fieldsOf(rCoined).includes('terms[0]'), msgOf(rCoined, 'terms[0]'))
+  yes('⑥ 自造词未经用户确认 → 报错', fieldsOf(rCoined).includes('terms[0]') && msgOf(rCoined, 'terms[0]').includes('自造词'), msgOf(rCoined, 'terms[0]'))
+  const rCoinedAsked = M.validateBrief(
+    {
+      ...full,
+      terms: [{ term: '写前门', source: '自造', coined: true, plain: '写文件前的拦截门', quote: '写前门', askFor: '让 agent 先补简报再写' }]
+    },
+    prov,
+    { uiTask: false, askedThisTurn: true, root: ws }
+  )
+  yes('⑥ 自造词本轮问过用户 → 通过（自造词免可核 sourceRef，见 ⑧）', rCoinedAsked.ok === true, JSON.stringify(rCoinedAsked.issues))
 
   try {
     fs.rmSync(ROOT, { recursive: true, force: true })

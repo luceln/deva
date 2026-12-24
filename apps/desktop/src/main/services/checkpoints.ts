@@ -5,6 +5,7 @@ import { getDevaHome } from './config'
 import { looksBinary, writeTargetPath } from './tools'
 import { lineCount, lineStats } from './line-stats'
 import type { StoredSession } from './chat-store'
+import type { RewindAction, RewindFile, RewindStatus, RewindTurnStat } from '../../shared/chat-protocol'
 
 /**
  * 文件检查点 + 回滚（对标 Claude Code 的 /rewind）。
@@ -375,16 +376,9 @@ export function removeSessionCheckpoints(id: string): void {
 
 // ───────────────────────── 回滚 ─────────────────────────
 
-/** 回滚列表里每轮的摘要（该轮自身的改动量，来自记录里存的统计）。 */
-export interface RewindTurnStat {
-  turn: number
-  fileCount: number
-  added: number
-  removed: number
-  /** 含近似 / 二进制 / 过大等无法精确计数的文件。 */
-  approx: boolean
-  hasExec: boolean
-}
+/** 回滚四件套类型（RewindTurnStat / RewindAction / RewindStatus / RewindFile）唯一来源在
+ *  `shared/chat-protocol.ts`（#121 起从 preload 与这里去重，两处转导出），此处只转出。 */
+export type { RewindTurnStat, RewindAction, RewindStatus, RewindFile }
 
 export function summarizeTurns(s: StoredSession, turnIds: string[][]): RewindTurnStat[] {
   return turnIds.map((ids, turn) => {
@@ -406,21 +400,6 @@ export function summarizeTurns(s: StoredSession, turnIds: string[][]): RewindTur
       }
     return { turn, fileCount: keys.size, added, removed, approx, hasExec }
   })
-}
-
-export type RewindAction = 'restore' | 'delete' | 'create' | 'none'
-export type RewindStatus = 'ok' | 'conflict' | 'link' | 'blob_missing' | 'too_large'
-
-/** 预览里的一个文件（发给渲染层；不含任何内容，只有摘要）。 */
-export interface RewindFile {
-  path: string
-  rel: string
-  action: RewindAction
-  status: RewindStatus
-  added?: number
-  removed?: number
-  approx?: boolean
-  binary?: boolean
 }
 
 interface PlanItem extends RewindFile {

@@ -260,6 +260,7 @@ export interface RewindUndo {
     delivered: StoredSession['delivered']
     background: StoredSession['background']
     durations: StoredSession['durations']
+    thinking: StoredSession['thinking']
     plans: StoredSession['plans']
     autotasks: StoredSession['autotasks']
     todos: StoredSession['todos']

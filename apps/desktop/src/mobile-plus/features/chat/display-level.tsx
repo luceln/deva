@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Check, ChevronRight, Lightbulb, SquareTerminal } from 'lucide-react'
 import type { WebPart } from '../../../shared/remote-web'
+import { partVisible } from '../../../shared/remote-web-plus'
 import { Markdown } from '../../../mobile/cards'
 import { prefGet, prefSet } from '../../../mobile/vault'
 import { t } from '../../strings'
@@ -55,12 +56,6 @@ type ToolPart = { k: 'tool'; name?: string; command?: string; output?: string; t
 
 function kindOf(p: WebPart): string {
   return (p as { k?: string }).k ?? ''
-}
-
-/** 四档下过程块的可见性：精简全藏；不显示工具调用只留思考；不展示思考只留工具；全部消息都留。 */
-function visible(level: MsgLevel, kind: 'thinking' | 'tool'): boolean {
-  if (kind === 'thinking') return level === 'noTools' || level === 'all'
-  return level === 'noThink' || level === 'all'
 }
 
 /**
@@ -166,7 +161,7 @@ function TimelineRow({
 export function renderDisplayPart(p: WebPart, opts: { level: MsgLevel; expand: ExpandSignal }): ReactNode | null | undefined {
   const k = kindOf(p)
   if (k === 'thinking') {
-    if (!visible(opts.level, 'thinking')) return null
+    if (!partVisible(opts.level, 'thinking')) return null
     const text = (p as unknown as ThinkingPart).text ?? ''
     return (
       <TimelineRow
@@ -182,7 +177,7 @@ export function renderDisplayPart(p: WebPart, opts: { level: MsgLevel; expand: E
     )
   }
   if (k === 'tool') {
-    if (!visible(opts.level, 'tool')) return null
+    if (!partVisible(opts.level, 'tool')) return null
     const d = p as unknown as ToolPart
     const command = d.command ?? ''
     const out = d.output ?? d.text ?? ''

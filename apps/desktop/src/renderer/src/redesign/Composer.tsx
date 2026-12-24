@@ -56,7 +56,7 @@ import { GitWidget, WorkspaceMenu } from './GitWidget'
 // 模型与思考等级、上下文占用在同一块 ModelPanel 里（上游 9daa64f 重写）。
 // 二开的「模型失效标红 + 批量替换」已嫁接到上游三贴片形态上（见 ModelPanel.tsx）：失效时模型贴片换成
 // BrokenChip（chip is-broken）并直接开「模型总览」对话框；密钥用不了的服务商由 ModelMenu 的 blocked 标成不可选。
-import { leadingQuote, withQuote, quotePlain } from './ConvMessage'
+import { leadingQuote, quotePlain, withQuote } from '../../../shared/quote'
 import { ModelPanel } from './ModelPanel'
 
 /**

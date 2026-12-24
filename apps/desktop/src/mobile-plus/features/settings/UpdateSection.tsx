@@ -23,13 +23,20 @@ export function UpdateSection({
   const [pending, setPending] = useState<Act | null>(null)
   const [actError, setActError] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
+  const [toggling, setToggling] = useState(false)
+  const [toggleError, setToggleError] = useState<string | null>(null)
   const version = update.version
   const hasSnapshot = version.length > 0
   const blocked = !ready || !hasSnapshot || pending !== null
   const state = update.state
+  // #155：显示值以电脑端快照里的 acceptPreview 为准，切完等电脑端推新快照才翻过去。
+  const acceptPreview = update.acceptPreview
+  const toggleBlocked = blocked || toggling
 
   // 电脑端推送了新状态（检查完成、开始下载、出错等）就清掉上一次操作失败提示，避免旧错误一直挂着。
   useEffect(() => setActError(null), [state.phase])
+  // 开关被电脑端改过来（自己切成功或电脑上切了）也清掉上一次切换失败提示。
+  useEffect(() => setToggleError(null), [acceptPreview])
 
   const run = async (op: Exclude<Act, 'install'>): Promise<void> => {
     if (blocked) return
@@ -38,6 +45,15 @@ export function UpdateSection({
     const r = await update.act[op]()
     setPending(null)
     if (!r.ok) setActError(r.message || t('updFailed'))
+  }
+
+  const toggleAcceptPreview = async (): Promise<void> => {
+    if (toggleBlocked) return
+    setToggleError(null)
+    setToggling(true)
+    const r = await update.act.setAcceptPreview(!acceptPreview)
+    setToggling(false)
+    if (!r.ok) setToggleError(r.message || t('updFailed'))
   }
 
   const confirmInstall = async (): Promise<void> => {
@@ -174,6 +190,22 @@ export function UpdateSection({
           {notes}
         </span>
         {action}
+      </div>
+      {/* #155：预览版通道开关，和 PC 一样挂在状态下边；`.sw` 沿用原版设置页通知开关的写法。 */}
+      <div className="cell">
+        <span className="cell__k">
+          <b>{t('updAcceptPreview')}</b>
+          <span>{t('updAcceptPreviewHint')}</span>
+          {toggleError && <span className="upd-note">{toggleError}</span>}
+        </span>
+        <button
+          type="button"
+          className={`sw${acceptPreview ? ' is-on' : ''}`}
+          disabled={toggleBlocked}
+          aria-pressed={acceptPreview}
+          aria-label={t('updAcceptPreview')}
+          onClick={() => void toggleAcceptPreview()}
+        />
       </div>
       {confirming && (
         <NativeDialog

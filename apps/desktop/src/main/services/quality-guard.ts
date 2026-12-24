@@ -20,9 +20,11 @@ import type { GateOpts } from '../../shared/board-gates'
 import { DEFAULT_UI_BASELINE_DIRS, type ResearchBrief } from '../../shared/research-brief'
 import type { Message } from '../providers/types'
 import { getConfig, type ApprovalMode, type ModelTrustLevel } from './config'
+import type { ChatModelConfig } from '../../shared/chat-protocol'
 import { saveBrief } from './brief-store'
 import { briefIntensityOf, type BriefIntensity } from './brief-validate'
 import { isRepoCommitApproved, rememberRepoCommitApproval } from './commit-approval-store'
+import { getProvenance } from './brief-provenance'
 
 export type GuardLevel = 'off' | 'standard' | 'strict'
 
@@ -269,6 +271,48 @@ export function hasGroupPass(sessionId: string): boolean {
   return t.expiresAt > Date.now()
 }
 
+/**
+ * 同一 taskId 上的「已放行任务」记录（#130 修正）：根会话在 assisted / auto 档被信任分判为 `pass` 放行
+ * （非界面路径、非硬信号）时登记一次，30 分钟有效；成员会话**在同一 taskId** 上可继承放行，
+ * 不再一个成员任务各弹一张调研卡。
+ *
+ * 只认「根会话主动放行」这一种，不认成员的豁免、不认 ask 后的豁免（那些由发送方用 `sharePass` 显式登记）。
+ * 不同 taskId（换卡 / 新会话）不继承——`taskId` 对不上就不命中。
+ */
+const taskPasses = new Map<string, { taskId: string; expiresAt: number }>()
+
+/** 登记某会话组当前 taskId 已被放行（`taskId` 传实际生效的任务批次 id）。只给根会话记。 */
+export function noteTaskPassed(sessionId: string, taskId: string, ttlMs?: number): void {
+  const root = groupRootOf(sessionId)
+  if (root !== sessionId) return
+  const t = typeof taskId === 'string' ? taskId.trim() : ''
+  if (!t) return
+  const now = Date.now()
+  const ttl = typeof ttlMs === 'number' && ttlMs > 0 ? ttlMs : GROUP_PASS_TTL_MS
+  taskPasses.set(root, { taskId: t, expiresAt: now + ttl })
+}
+
+/**
+ * 成员会话在同一 taskId 上可继承的放行（#130 修正）：自身不是根、所属组登记过放行、任务批次一致且未过期。
+ * `hasPass` 不传时调用方先算出来再传，避免重复解析。
+ */
+export function hasTaskPass(sessionId: string, taskId?: string): boolean {
+  const root = groupRootOf(sessionId)
+  if (root === sessionId) return false
+  const t = taskPasses.get(root)
+  if (!t) return false
+  if (t.expiresAt <= Date.now()) return false
+  const cur = typeof taskId === 'string' && taskId.trim() ? taskId.trim() : resolveTaskId(sessionId)
+  return t.taskId === cur
+}
+
+/** 清掉某会话组的「已放行任务」记录（开新任务 / 删会话时调，与 `clearGroupPass` 同处）。 */
+export function clearTaskPass(sessionId: string): void {
+  const root = groupRootOf(sessionId)
+  taskPasses.delete(root)
+  taskPasses.delete(sessionId)
+}
+
 
 /** 信任分判定的输入信号（#130 三信号 + 审批方式）。纯函数 `scoreTrust` 的入参。 */
 export interface TrustSignals {
@@ -313,7 +357,8 @@ const TRUST_LIGHT = 55
  *  - 问题大小：核心目录(shared/main/providers) -30、界面基线 -15、可能加依赖 -25、改动大 -20 / 1-3 文件 -10；
  *  - 模型强度：high 0 / mid -15 / low -30；
  *  - 返工：每项 -10，封顶 -30（3 项）。
- *  - 硬红线：**核心目录 + 弱模型（low）** 或 **核心目录 + 返工** → 直接 ask。
+ *  - 硬红线：**核心目录 + 弱模型（low）+ 返工记录 > 0 三条件同时** → 直接 ask（单条信号不够硬：核心目录普通小改、
+ *    弱模型但不碰核心、核心目录但近期没返工，分别落在 research 段即可）。
  *  - `assisted`（默认）：pass≥70 / research 40–70（light 55–70、full 40–55）/ ask<40，且**界面路径否决 pass**
  *    （最低 research，强度至少 full，保住 #131 的 compare）；`auto`：除硬红线外几乎全 pass（界面路径仍留 research+full 保 compare）。
  */
@@ -359,7 +404,8 @@ export function scoreTrust(sig: TrustSignals): TrustResult {
   score = Math.max(0, Math.min(100, score))
 
   const weak = sig.modelTrust === 'low'
-  const hardRedline = core && (weak || rework > 0)
+  /* 三条件同时（#130 修正）：核心目录 + 弱模型 + 近期返工。缺一都只按分数走 research / pass。 */
+  const hardRedline = core && weak && rework > 0
   const approval = sig.approval ?? 'assisted'
 
   let decision: TrustResult['decision']
@@ -382,7 +428,7 @@ export function scoreTrust(sig: TrustSignals): TrustResult {
   if (hardRedline) {
     decision = 'ask'
     intensity = 'full'
-    reasons.push('硬红线：核心目录 + 弱模型/返工 → 直接找人')
+    reasons.push('硬红线：核心目录 + 弱模型 + 近期返工 → 直接找人')
   }
   /* 界面路径否决 pass：#131 拍板「改界面路径即升 full」，最低 research 且强度至少 full（保 compare）。 */
   if (ui && decision === 'pass') {
@@ -429,12 +475,14 @@ export function startNewTask(sessionId: string): void {
   if (st) Object.assign(st, freshTaskFields())
   /* #133：开新任务（换卡/重认领）→ 清掉本会话组的放行令牌，成员不再继承上一批次的调研结论。 */
   clearGroupPass(sessionId)
+  clearTaskPass(sessionId)
 }
 
 /** 删会话时清状态（与 `clearProvenance` 同一处调）。 */
 export function clearGuard(sessionId: string): void {
   states.delete(sessionId)
   clearGroupPass(sessionId)
+  clearTaskPass(sessionId)
 }
 
 /** `knowledge_brief` 校验通过后登记。 */
@@ -444,6 +492,8 @@ export function noteBriefValidated(sessionId: string, turnId: string, brief: Res
   st.brief = brief
   /* #133：主对话（会话组根）调研通过 → 给会话组挂放行令牌，成员写门 research 段可继承。 */
   noteGroupPassed(sessionId)
+  /* 同上：口径一致的「已放行任务」，按当前任务批次登记。 */
+  noteTaskPassed(sessionId, st.taskId)
 }
 
 /** 本轮通过校验的简报（没有则 undefined）。 */
@@ -476,6 +526,7 @@ export type GuardEventKind =
   | 'commit-ask'
   | 'commit-approve'
   | 'commit-deny'
+  | 'gatekeeper'
 
 export interface GuardEvent {
   at: number
@@ -491,6 +542,210 @@ export interface GuardEvent {
  */
 export function recordGuardEvent(_event: GuardEvent): void {
   /* #110：写 ~/.deva-plus/data/guard-events/<date>.jsonl */
+}
+
+// ── 灰区 Gatekeeper（#130 第 5 条） ──────────────────────────────────────────
+
+/** 灰区评审的结论（与 `subagents.ts` 的 Gatekeeper 提示词三态一致）。 */
+export type GatekeeperDecision = 'pass' | 'research' | 'ask'
+
+/** 评审结果：成功带三态与理由；失败带可读错误（`error`），调用方按「只记不拦」继续。 */
+export interface GatekeeperOutcome {
+  ok: boolean
+  decision?: GatekeeperDecision
+  reasons?: string[]
+  /** 失败时的可读原因（超时 / 模型未配置 / 调用失败 / 输出无法解析）。 */
+  error?: string
+  /** 实际用的模型引用（`providerId:modelId`；回落父轮时为父轮的引用）。 */
+  modelRef?: string
+  /** 是否换了模型（默认要求换模型类；没配 / 解析不到 → 回落父轮并提示）。 */
+  switched: boolean
+  /** 是否回落父轮。 */
+  fallback: boolean
+  /** 给用户/日志看的一行提示（如「未配置评审模型，已回落父轮」）。 */
+  note?: string
+}
+
+/**
+ * Gatekeeper 执行器：由 `subagents.ts` 侧注入（避免 quality-guard ↔ subagent-run 互相 import 成环）。
+ * 入参是 reasoning-blind 的文本包（用户消息 + 工具调用名与参数 + 溯源摘要），返回三态结论。
+ */
+export type GatekeeperRunner = (input: {
+  sessionId: string
+  turnId: string
+  /** 评审用的模型引用（`providerId:modelId`）：已按 `antiHandroll.gatekeeperModel` 解析过；没配为 undefined。 */
+  modelRef?: string
+  /** 父轮模型（回落时用）。 */
+  parentModel: ChatModelConfig
+  /** reasoning-blind 的评审包。 */
+  brief: string
+  /** 超时毫秒（默认 GATEKEEPER_TIMEOUT_MS）。 */
+  timeoutMs: number
+}) => Promise<{ decision?: GatekeeperDecision; reasons?: string[]; error?: string }>
+
+let gatekeeperRunner: GatekeeperRunner | null = null
+
+/** 注入 Gatekeeper 执行器（`subagents.ts` 模块初始化时调一次）。 */
+export function setGatekeeperRunner(runner: GatekeeperRunner): void {
+  gatekeeperRunner = runner
+}
+
+/** 灰区评审超时（毫秒）：超时按失败处理、只记不拦，主会话不卡住。 */
+export const GATEKEEPER_TIMEOUT_MS = 30 * 1000
+
+/**
+ * 是否该调 Gatekeeper（#130 第 5 条）：只在**信任分落灰区 / 信号边界或冲突**时调，不是每次写都调。
+ * 判据（纯函数）：
+ *  - 分数落在阈值边界附近（±GATEKEEPER_BAND 内，阈值 70 / 40）；
+ *  - 或信号冲突：模型强度 high 但改核心 / 弱模型但只改文档 / 返工 > 0 但分数仍高；
+ *  - 或判 `ask`（含硬红线）——人已经要被问，多一个独立信号值得记。
+ * 简单直白（score 明显高、无冲突）不调。
+ */
+const GATEKEEPER_BAND = 12
+
+export function shouldAskGatekeeper(trust: TrustResult, sig: { core: boolean; weak: boolean; rework: number }): boolean {
+  if (trust.decision === 'ask') return true
+  const near = (t: number): boolean => Math.abs(trust.score - t) <= GATEKEEPER_BAND
+  if (near(TRUST_PASS) || near(TRUST_RESEARCH)) return true
+  /* 信号冲突：弱模型但改动很轻（不碰核心、无返工）→ 分数可能仍高，评审独立看一眼。 */
+  if (sig.weak && !sig.core && sig.rework === 0 && trust.decision !== 'pass') return true
+  /* 返工 > 0 但分数仍过阈值 → 冲突（近期返工却没扣到底），评审看一眼。 */
+  if (sig.rework > 0 && trust.decision === 'pass') return true
+  return false
+}
+
+/**
+ * 调一次 Gatekeeper（#130 第 5 条）——**灰度：只记不拦**。返回值只用于遥测 / 日志，不影响写门判定。
+ *
+ * - 模型：`antiHandroll.gatekeeperModel`（`providerId:modelId`）经 `resolveModelRefOrNull` 解析；
+ *   没配 / 解析不到 → **回落父轮模型**并在 note 里提示（默认要求换模型类，换不了就明说）。
+ * - 超时 / 未配置 / 调用失败 / 输出解析不了 → 返回 `ok:false` 与可读 `error`，**不抛、不卡主会话**。
+ * - 输入是 reasoning-blind 的文本包（调用方拼好）：只含用户消息 + 工具调用名与参数 + 溯源摘要。
+ */
+export async function runGatekeeper(input: {
+  sessionId: string
+  turnId: string
+  parentModel: ChatModelConfig
+  brief: string
+  /** 调用方给的超时（判据可传短值）；缺省 GATEKEEPER_TIMEOUT_MS。 */
+  timeoutMs?: number
+}): Promise<GatekeeperOutcome> {
+  const parentRef = `${input.parentModel.providerId}:${input.parentModel.model}`
+  const wanted = readGatekeeperModel()
+  let modelRef: string | undefined
+  let note: string | undefined
+  let fallback = true
+  if (!wanted) {
+    note = '未配置灰区评审模型（antiHandroll.gatekeeperModel），已回落父轮模型'
+  } else {
+    const resolved = resolveGatekeeperModelRef(wanted)
+    if (!resolved) {
+      note = `配置的灰区评审模型「${wanted}」不可用（未找到或未启用），已回落父轮模型`
+    } else {
+      modelRef = resolved
+      fallback = resolved === parentRef
+      if (fallback) note = '配置的灰区评审模型与父轮相同（未换模型）'
+    }
+  }
+  if (!gatekeeperRunner) {
+    return {
+      ok: false,
+      error: '灰区评审执行器未注入（Gatekeeper 未接线）',
+      modelRef: modelRef ?? parentRef,
+      switched: false,
+      fallback,
+      note
+    }
+  }
+  const timeoutMs = input.timeoutMs && input.timeoutMs > 0 ? input.timeoutMs : GATEKEEPER_TIMEOUT_MS
+  try {
+    const r = await withTimeout(
+      gatekeeperRunner({
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        modelRef,
+        parentModel: input.parentModel,
+        brief: input.brief,
+        timeoutMs
+      }),
+      timeoutMs
+    )
+    if (!r || r.error) {
+      return {
+        ok: false,
+        error: r?.error || '灰区评审没有返回结论',
+        modelRef: modelRef ?? parentRef,
+        switched: !!modelRef && !fallback,
+        fallback,
+        note
+      }
+    }
+    return {
+      ok: true,
+      decision: r.decision,
+      reasons: r.reasons ?? [],
+      modelRef: modelRef ?? parentRef,
+      switched: !!modelRef && !fallback,
+      fallback,
+      note
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    return {
+      ok: false,
+      error: msg === 'GATEKEEPER_TIMEOUT' ? `灰区评审超时（${timeoutMs}ms），已放弃` : `灰区评审失败：${msg}`,
+      modelRef: modelRef ?? parentRef,
+      switched: !!modelRef && !fallback,
+      fallback,
+      note
+    }
+  }
+}
+
+/** 超时包装：超时 reject 一个带标记的错误（外层转成可读文案）。 */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((res, rej) => {
+    let done = false
+    const timer = setTimeout(() => {
+      if (done) return
+      done = true
+      rej(new Error('GATEKEEPER_TIMEOUT'))
+    }, ms)
+    p.then(
+      (v) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        res(v)
+      },
+      (e) => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        rej(e)
+      }
+    )
+  })
+}
+
+/**
+ * 解析 `antiHandroll.gatekeeperModel` 引用：交给 `model-resolve` 的 `resolveModelRefOrNull`（由调用方注入，
+ * 避免 quality-guard 直接 import model-resolve → 可能成环）。注入缺省时视为「不可用」。
+ * 返回值 = 规范化后的 `providerId:modelId`（与父轮引用同形，便于比较是否真换了模型）。
+ */
+let gatekeeperModelResolver: ((ref: string) => string | null) | null = null
+
+/** 注入模型引用解析器（`subagents.ts` 初始化时调；返回规范化的 `providerId:modelId` 或 null）。 */
+export function setGatekeeperModelResolver(resolver: (ref: string) => string | null): void {
+  gatekeeperModelResolver = resolver
+}
+
+function resolveGatekeeperModelRef(ref: string): string | null {
+  try {
+    return gatekeeperModelResolver ? gatekeeperModelResolver(ref) : null
+  } catch {
+    return null
+  }
 }
 
 // ── 基线目录（改界面任务判定） ────────────────────────────────────────────────
@@ -611,6 +866,8 @@ export interface WriteGateInput {
   providerId?: string
   /** 当前模型 id（同上，与 providerId 组合查 `antiHandroll.modelTrust`）。 */
   modelId?: string
+  /** 用户最近一条消息的原文（灰区 Gatekeeper 的 reasoning-blind 输入用；缺省 → 评审包不带用户消息）。 */
+  userText?: string
   ask: GuardAsk
 }
 
@@ -631,7 +888,55 @@ function deny(content: string, summary: string): GuardOutcome {
   return { content, summary, isError: true }
 }
 
+/** 回填清单（写门 / 决策门指路文案共用，#151 起含 reframe/sharpen 四项）。 */
+const BRIEF_FILLBACK_HINT =
+  'rejected / selfBuild / outOfScope / acceptance / restatement（用术语重写后的需求）/ externalAcceptance（外部可验证的验收：测试 / 命令 / 观察）/ ' +
+  'terms（每条四要素 plain + quote + sourceRef + askFor；自造词免 sourceRef，须本轮 ask_user 拍板）/ ' +
+  '有歧义先列 2–3 个候选再 ask_user（问过填 clarifications）/ compare…'
+
+/** 强度档 → 一句话说明（#151：light 起也要 restatement + externalAcceptance）。 */
+function briefIntensityHint(intensity: BriefIntensity): string {
+  return intensity === 'light'
+    ? 'light：至少 rejected + acceptance + restatement + externalAcceptance'
+    : intensity === 'full'
+      ? 'full：全套（含 terms 四要素与可核 sourceRef（自造词免 sourceRef，须本轮 ask_user 拍板）、改界面 compare）'
+      : 'none：只需 query'
+}
+
 const EXEMPT_NOTE = '用户已豁免本轮的前置条件检查，请重新调用刚才的工具。'
+
+/** 写门 / 决策门的前导（两门共用）：放行条件 + 本轮状态 + 事件记录器。 */
+interface GatePreamble {
+  sessionId: string
+  st: GuardState
+  ev: (kind: GuardEventKind, detail?: string) => void
+  approval: ApprovalMode
+  /** 本会话是不是成员组的根（主对话）；成员会话为 false。 */
+  isRoot: boolean
+}
+
+/**
+ * 写门（`checkWriteGate`）与决策门（`checkDecisionGate`）共同的前导：
+ * 子轮 / 定时任务不拦（方案 §2.1）、`level === 'off'`、`approval === 'off'` 一律放行（返回 null），
+ * 否则给出本轮状态 `st`、事件记录器 `ev`、审批模式与是否根会话。
+ */
+function gatePreamble(input: {
+  sessionId: string
+  turnId: string
+  taskId?: string
+  depth?: number
+  interactive?: boolean
+}): GatePreamble | null {
+  const { sessionId, turnId } = input
+  if ((input.depth ?? 0) > 0 || input.interactive === false) return null
+  if (readGuardLevel() === 'off') return null
+  const approval = readApprovalMode()
+  if (approval === 'off') return null
+  const st = stateOf(sessionId, turnId, input.taskId)
+  const ev = (kind: GuardEventKind, detail?: string): void =>
+    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
+  return { sessionId, st, ev, approval, isRoot: groupRootOf(sessionId) === sessionId }
+}
 
 /**
  * 写类工具（`write_file` / `edit_file`）的写前拦截。返回 `null` = 放行（落回原工具执行）。
@@ -640,17 +945,11 @@ const EXEMPT_NOTE = '用户已豁免本轮的前置条件检查，请重新调�
  * → 否则出确认卡（复用 `ask_user`）。
  */
 export async function checkWriteGate(input: WriteGateInput): Promise<GuardOutcome | null> {
-  const { sessionId, turnId, toolName } = input
+  const { toolName } = input
   /* 子轮与定时任务不拦（方案 §2.1）：没有用户在场出确认卡。 */
-  if ((input.depth ?? 0) > 0 || input.interactive === false) return null
-  const level = readGuardLevel()
-  if (level === 'off') return null
-  const approval = readApprovalMode()
-  /* approval=off：不拦调研门（别的门按 level 照旧）。 */
-  if (approval === 'off') return null
-  const st = stateOf(sessionId, turnId, input.taskId)
-  const ev = (kind: GuardEventKind, detail?: string): void =>
-    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
+  const pre = gatePreamble(input)
+  if (!pre) return null
+  const { st, ev, approval } = pre
 
   const abs = targetAbsPath(input.args, input.baseDir)
   const rel = abs ? relForBaseline(abs, input.workspaceRoot) : ''
@@ -697,7 +996,7 @@ export async function checkWriteGate(input: WriteGateInput): Promise<GuardOutcom
     return deny(EXEMPT_NOTE, '用户已豁免本轮')
   }
   return deny(
-    '用户选择先做调研：请先调 `knowledge_brief` 出上下文简报，按提示回填字段（rejected / selfBuild / outOfScope / acceptance / terms / compare…），校验通过后再写文件。',
+    `用户选择先做调研：请先调 \`knowledge_brief\` 出上下文简报，按提示回填字段（${BRIEF_FILLBACK_HINT}），校验通过后再写文件。`,
     '需先做上下文简报'
   )
 }
@@ -832,9 +1131,24 @@ async function runAssistedWriteGate(
   })
   st.trustScore = trust.score
   st.decision = trust.decision
+  /* 灰区 Gatekeeper（#130 第 5 条）：只在灰区 / 信号边界或冲突时调；**灰度只记不拦**。 */
+  maybeRunGatekeeper(input, st, rel, trust, core, dep)
   const isRoot = groupRootOf(sessionId) === sessionId
   const hardSignal = core || dep
   if (st.firstWriteDone && !hardSignal) return null
+
+  /*
+   * 同一 taskId 上已放行 / 已豁免的继承（#130 修正）：
+   *  - 根会话在 assisted / auto 档按信任分判为 pass（或 research 但已做过调研）放行后，登记该任务批次已放行；
+   *    成员会话在同一 taskId 上继承放行，不再每个成员任务各弹一张调研卡 / 确认卡（ask 含硬红线也继承——
+   *    用户的放行是按任务批次给的，同一任务里不该再问一遍）。
+   *  - 不同 taskId（换卡 / 新批次）不命中，仍各自独立判。
+   *  - 根的豁免（`st.exempt`）不跨会话继承：豁免是「本轮这一张卡」的答复，由用户在确认卡里逐次给出。
+   */
+  if (isRoot && (trust.decision === 'pass' || (trust.decision === 'research' && st.briefValidated))) {
+    noteTaskPassed(sessionId, st.taskId)
+  }
+  const inheritPass = !isRoot && hasTaskPass(sessionId, st.taskId)
 
   /*
    * 已豁免本轮（确认卡里选了「本次豁免」）：硬信号也放行。
@@ -858,17 +1172,35 @@ async function runAssistedWriteGate(
     return null
   }
 
-  /* ask（含硬红线）：出确认卡找人，即便简报已通过也要人拍板。 */
-  if (trust.decision === 'ask') return askTrustCard(input, st, rel, trust, ev)
-
-  /* 简报已通过 → 过基线对照后放行。 */
+  /*
+   * 简报已通过（#130 修正：ask 也有真出口）：
+   * 用户选「先做调研」后模型调了 knowledge_brief 并通过校验 → 这里放行（ask 含硬红线同样走这条）。
+   * **必须排在 ask 分支之前**：否则「先做调研」选项是个死循环——回来仍被 ask 拦，重复弹同一张卡。
+   * 走之前照旧过基线对照（改界面路径缺 compare / 新增项未确认仍拦）。
+   */
   if (st.briefValidated && st.brief) {
     const blocked = await checkBaselineForBrief(input, st, rel, ui, trust.intensity, ev)
     if (blocked) return blocked
     st.firstWriteDone = true
+    if (isRoot) noteTaskPassed(sessionId, st.taskId)
     ev('gate-pass', `${toolName}：简报已通过(${trust.decision})`)
     return null
   }
+
+  /*
+   * 同一 taskId 上主对话已放行 → 成员继承（上面登记过）：research 段的成员不再各自出调研卡，
+   * ask（含硬红线）同样继承。**不同 taskId 不命中**，仍各自独立判。
+   * 必须排在 ask 分支之前（ask 的成员也继承——用户的放行按任务批次给）。
+   */
+  if (inheritPass) {
+    st.firstWriteDone = true
+    ev('gate-pass', `${toolName}：成员继承同任务放行（taskId=${st.taskId}）`)
+    return null
+  }
+
+  /* ask（含硬红线）：出确认卡找人。简报已通过的上面已放行。 */
+  if (trust.decision === 'ask') return askTrustCard(input, st, rel, trust, ev)
+
   if (trust.decision === 'pass') {
     st.firstWriteDone = true
     ev('gate-pass', `${toolName}：信任分放行 ${trust.score}`)
@@ -883,15 +1215,9 @@ async function runAssistedWriteGate(
    */
   if (!isRoot) {
     ev('gate-block', `${toolName} → ${rel || '（无 path）'} 需调研(${trust.intensity})（成员未继承令牌）`)
-    const intensityHint =
-      trust.intensity === 'light'
-        ? 'light：至少 rejected + acceptance'
-        : trust.intensity === 'full'
-          ? 'full：全套（含改界面 compare）'
-          : 'none：只需 query'
     return deny(
       `这次改动按信任分需要先做调研（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
-        `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再写文件。`,
+        `请先调 knowledge_brief 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），校验通过后再写文件。`,
       '需先做上下文简报'
     )
   }
@@ -923,6 +1249,156 @@ async function runAssistedWriteGate(
   return null
 }
 
+/**
+ * 灰区 Gatekeeper 的触发点（#130 第 5 条）：`shouldAskGatekeeper` 为真才调，**只记不拦**（灰度）。
+ *
+ * - 不 await（后台跑，不占写门时间）：写门本身不等评审结论，主会话不卡住；结果只写遥测 / 日志。
+ * - 输入 reasoning-blind：由 `buildGatekeeperBrief` 拼（用户消息 + 工具调用名与参数 + 溯源摘要，**不含推理**）。
+ * - 父轮模型来自 `input.providerId` + `input.modelId`；没给模型就不调（无法回落父轮）。
+ */
+function maybeRunGatekeeper(
+  input: WriteGateInput,
+  _st: GuardState,
+  rel: string,
+  trust: TrustResult,
+  core: boolean,
+  _dep: boolean
+): void {
+  try {
+    const weak = readModelTrust(input.providerId ?? '', input.modelId ?? '') === 'low'
+    const rework = guardReworkCount(input.sessionId)
+    if (!shouldAskGatekeeper(trust, { core, weak, rework })) return
+    const pid = (input.providerId ?? '').trim()
+    const mid = (input.modelId ?? '').trim()
+    if (!pid || !mid) return
+    const parentModel: ChatModelConfig = {
+      adapter: 'openai',
+      providerId: pid,
+      baseURL: '',
+      model: mid
+    }
+    const brief = buildGatekeeperBrief({
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      toolName: input.toolName,
+      args: input.args,
+      rel,
+      trust,
+      userText: input.userText
+    })
+    void runGatekeeper({
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      parentModel,
+      brief
+    }).then((out) => {
+      const detail = out.ok
+        ? `灰区评审 ${out.decision ?? '?'}（${(out.reasons ?? []).join('；') || '无理由'}）` +
+          `；模型 ${out.modelRef ?? '?'}${out.switched ? '（换模型）' : out.fallback ? '（回落父轮）' : ''}` +
+          (out.note ? `；${out.note}` : '') +
+          '；灰度只记不拦'
+        : `灰区评审失败（只记不拦）：${out.error ?? '未知错误'}` + (out.note ? `；${out.note}` : '')
+      recordGuardEvent({
+        at: Date.now(),
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        kind: 'gatekeeper',
+        detail
+      })
+      try {
+        console.warn(`[gatekeeper] ${input.sessionId} ${detail}`)
+      } catch {
+        /* 日志失败不影响 */
+      }
+    })
+  } catch {
+    /* 灰区评审任何异常都不影响写门（只记不拦） */
+  }
+}
+
+/**
+ * 拼 Gatekeeper 的 reasoning-blind 输入包：**只给可核实的事实**，不含模型推理 / 自述。
+ * 内容：本次要写的工具名与参数摘要（路径、改动大小）、目标相对路径、信任分结论与理由、
+ * 溯源摘要（本会话真实读过的来源计数），以及**当前用户消息**（由调用方传 `userText` 时附上）。
+ */
+export function buildGatekeeperBrief(input: {
+  sessionId: string
+  turnId: string
+  toolName: string
+  args: unknown
+  rel: string
+  trust: TrustResult
+  /** 用户最近一条消息的原文（可选：没传时只给信号摘要）。 */
+  userText?: string
+}): string {
+  const lines: string[] = []
+  lines.push('【本次动作】')
+  lines.push(`工具：${input.toolName}`)
+  lines.push(`目标（相对工作区）：${input.rel || '（无 path）'}`)
+  lines.push(`参数摘要：${summarizeArgsForGatekeeper(input.args)}`)
+  lines.push('')
+  lines.push('【信任分判定】')
+  lines.push(`结论：${input.trust.decision}（分数 ${input.trust.score}）`)
+  lines.push(`理由：${input.trust.reasons.join('；') || '（无）'}`)
+  lines.push('')
+  lines.push('【溯源摘要】')
+  lines.push(provenanceDigest(input.sessionId))
+  if (input.userText && input.userText.trim()) {
+    lines.push('')
+    lines.push('【用户最近一条消息】')
+    lines.push(input.userText.trim())
+  }
+  return lines.join('\n')
+}
+
+/** 工具入参摘要（只留参数名与短值；不贴整份文件内容，避免把评审上下文撑爆）。 */
+/**
+ * reasoning-blind：工具入参里形如推理 / 自述的字段一律不进评审包（字段名含 thinking / reasoning /
+ * thought / analysis / rationale / selfReflection 等）。模型自己写的推理就是评审要独立判断的东西，
+ * 拿它当真值送过去等于提前把结论喂给评审者（#130 第 5 条要求 reasoning-blind）。
+ */
+const REASONING_ARG_KEYS = /thinking|reasoning|thought|analysis|rationale|reflect|self[-_]?\w*note|commentary/i
+
+function summarizeArgsForGatekeeper(args: unknown): string {
+  if (!args || typeof args !== 'object') return '（无）'
+  const a = args as Record<string, unknown>
+  const parts: string[] = []
+  for (const k of Object.keys(a)) {
+    if (REASONING_ARG_KEYS.test(k)) continue
+    const v = a[k]
+    if (typeof v === 'string') {
+      const s = v.length > 120 ? `${v.slice(0, 120)}…（${v.length} 字符）` : v
+      parts.push(`${k}=${JSON.stringify(s)}`)
+    } else if (typeof v === 'number' || typeof v === 'boolean' || v === null) {
+      parts.push(`${k}=${String(v)}`)
+    } else if (Array.isArray(v)) {
+      parts.push(`${k}=[${v.length} 项]`)
+    } else if (v && typeof v === 'object') {
+      parts.push(`${k}={…}`)
+    }
+  }
+  return parts.join('；') || '（无）'
+}
+
+/** 溯源摘要：本会话真实读过的路径 / 抓取过的网址各几条（只给计数与少量样例，不含推理）。 */
+function provenanceDigest(sessionId: string): string {
+  try {
+    const entries = getProvenance(sessionId)
+    const paths = entries.filter((e) => e.kind === 'path')
+    const urls = entries.filter((e) => e.kind === 'url')
+    const sample = [
+      ...paths.slice(-3).map((e) => (e.kind === 'path' ? e.path : '')),
+      ...urls.slice(-3).map((e) => (e.kind === 'url' ? e.url : ''))
+    ].filter(Boolean)
+    return (
+      `读过路径 ${paths.length} 处、抓取网址 ${urls.length} 个` +
+      (sample.length ? `；样例：${sample.join('、')}` : '；尚无')
+    )
+  } catch {
+    return '（溯源摘要不可用）'
+  }
+}
+
 /** assisted/auto 档「信任分扣到 ask / 硬红线」的确认卡（先做调研 / 本次豁免）。 */
 async function askTrustCard(
   input: WriteGateInput,
@@ -948,7 +1424,10 @@ async function askTrustCard(
     ev('gate-exempt', toolName)
     return deny(EXEMPT_NOTE, '用户已豁免本轮')
   }
-  return deny('用户选择先做调研：请先调 knowledge_brief 出上下文简报，校验通过后再写文件。', '需先做上下文简报')
+  return deny(
+    `用户选择先做调研：请先调 \`knowledge_brief\` 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），按提示回填字段（${BRIEF_FILLBACK_HINT}），校验通过后再写文件。`,
+    '需先做上下文简报'
+  )
 }
 
 // ── 写决策节点调研门（#129） ─────────────────────────────────────────────────
@@ -1000,15 +1479,14 @@ function decisionScopePaths(scope: string): string[] {
  * 返回 `null` = 放行（落回 `board_propose_decision` 正常执行，决策才会写盘）。
  */
 export async function checkDecisionGate(input: DecisionGateInput): Promise<GuardOutcome | null> {
-  const { sessionId, turnId } = input
-  if ((input.depth ?? 0) > 0 || input.interactive === false) return null
-  const level = readGuardLevel()
-  if (level === 'off') return null
-  const approval = readApprovalMode()
-  if (approval === 'off') return null
-  const st = stateOf(sessionId, turnId, input.taskId)
-  const ev = (kind: GuardEventKind, detail?: string): void =>
-    recordGuardEvent({ at: Date.now(), sessionId, turnId, kind, detail })
+  const pre = gatePreamble(input)
+  if (!pre) return null
+  const { sessionId, st, ev, isRoot, approval } = pre
+  /* 同一 taskId 上主对话已放行 → 成员继承（与写门同口径；不同 taskId 不命中）。 */
+  if (!isRoot && hasTaskPass(sessionId, st.taskId)) {
+    ev('gate-pass', `决策：成员继承同任务放行（taskId=${st.taskId}）`)
+    return null
+  }
 
   /* 本任务已通过简报（决策前/别的决策点已做过调研）→ 放行，不重复拦。 */
   if (st.briefValidated && st.brief) {
@@ -1031,6 +1509,7 @@ export async function checkDecisionGate(input: DecisionGateInput): Promise<Guard
   })
   st.trustScore = trust.score
   st.decision = trust.decision
+  if (isRoot && trust.decision === 'pass') noteTaskPassed(sessionId, st.taskId)
 
   if (trust.decision === 'pass') {
     ev('gate-pass', `决策放行 ${trust.score}`)
@@ -1056,20 +1535,17 @@ export async function checkDecisionGate(input: DecisionGateInput): Promise<Guard
       ev('gate-exempt', '决策')
       return deny(EXEMPT_NOTE, '用户已豁免本轮')
     }
-    return deny('用户选择先做调研：请先调 knowledge_brief 出上下文简报，校验通过后再提这条决策。', '需先做上下文简报')
+    return deny(
+      `用户选择先做调研：请先调 \`knowledge_brief\` 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），按提示回填字段（${BRIEF_FILLBACK_HINT}），校验通过后再提这条决策。`,
+      '需先做上下文简报'
+    )
   }
 
   /* research：中段 → 要求先做一次调研（本地两路；不强制联网），调研结论作为决策依据。 */
   ev('gate-block', `决策 → ${input.scope || '（无 scope）'} 需调研(${trust.intensity})`)
-  const intensityHint =
-    trust.intensity === 'light'
-      ? 'light：至少 rejected + acceptance'
-      : trust.intensity === 'full'
-        ? 'full：全套（含改界面 compare）'
-        : 'none：只需 query'
   return deny(
     `这条决策按信任分需要先做一次调研，把结论作为决策依据留痕（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
-      `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再提这条决策。`,
+      `请先调 knowledge_brief 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），校验通过后再提这条决策。`,
     '决策前需先做上下文简报'
   )
 }

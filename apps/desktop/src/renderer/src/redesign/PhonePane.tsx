@@ -451,7 +451,8 @@ export function PhoneDetail({ state }: { state: PhoneState }): React.JSX.Element
           必须在人决定扫码之前就看到，所以紧跟在扫码卡之后。 */}
       <p className="bots-warn">{t('phone.security')}</p>
       {/* 自建中转：方式 / 地址 / 怎么搭。读的是本面板同一份 PhoneState（`relayUrl` 非空 = 自建）。
-          局域网时整块不渲染——局域网直连不走任何服务器，摆在那里只会让人以为还得配。 */}
+          局域网时不渲染「中转方式」这一块——局域网直连不走任何服务器，摆在那里只会让人以为还得配；
+          但「消息档位」是通用显示设置，局域网下仍常驻显示（见 PhoneRelaySection）。 */}
       <PhoneRelaySection
         state={state}
         via={via}

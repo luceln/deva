@@ -3,13 +3,15 @@
  * 子智能体自己再跑一遍 runAgentLoop；所需的父轮入参与状态经 LoopRun 传入。
  */
 import type { ContentPart, Message } from '../providers/types'
+import type { ChatModelConfig } from '../../shared/chat-protocol'
 import { runAgentLoop, type LoopRun } from './agent-loop'
 import {
   GENERAL_SUBAGENT,
   FORK_AGENT,
   getSubagentByName,
   isForkAgent,
-  subagentSummaries
+  subagentSummaries,
+  type SubagentDef
 } from './subagents'
 import {
   enqueueFollowup,
@@ -37,8 +39,10 @@ import {
 } from './chat-state'
 import { buildSubagentTools, CHANGE_REPORT_RULE, buildSubagentSystem } from './chat-prompts'
 import { bgGroupsWaiting, setBackgroundState, enqueueNotice } from './background-tasks'
+import { publishBackgroundChanged } from './chat-bus'
 import { countReviewRounds, recordGuardEvent, REVIEW_MAX_ROUNDS } from './quality-guard'
 import { resolveModelRefOrNull } from './model-resolve'
+import type { ToolContext } from './tools'
 
 /**
  * fork 的起始历史：主对话历史的浅拷贝（消息对象按不可变对待、与主对话共享）+ 一条合成的回灌消息。
@@ -388,6 +392,61 @@ async function runSubagentLoop(
 }
 
 /**
+ * 跑一次 Gatekeeper 评审（#130 第 5 条）：**与 `run_subagent` 走同一套子轮编排**（`runAgentLoop` → `runTurn`
+ * 的同一套模型请求，绝不自己拼 `streamChat`）。
+ *
+ * 与普通子智能体的区别：
+ * - 记录**不落盘**（不调 `saveSubagent`）、**不占**子智能体 busy 槽、**不发**任何对话事件（`turnId: ''` 且
+ *   事件由 `runAgentLoop` 按子轮丢弃，`bg: true`）——它是一次内部评审，不是对话里的 Task 卡；
+ * - 工具表固定为空（`tools: []`），单轮；
+ * - 只跑一轮：`maxSteps: 1`，模型若仍调工具则由 `runAgentLoop` 按截断收尾；
+ * - 无追加消息 / 无通知 / 不接 `recorder`（不写检查点）。
+ * 超时由调用方（`quality-guard.runGatekeeper`）的 `withTimeout` 兜住；这里不自己计时（同一套控制器）。
+ */
+export async function runGatekeeperReview(input: {
+  sessionId: string
+  turnId: string
+  /** 评审用的模型（`resolveModelRefOrNull` 解析后的结果；没配 / 不可用时传父轮模型）。 */
+  model: ChatModelConfig
+  personaId: string
+  ctx: ToolContext
+  controller: AbortController
+  /** reasoning-blind 评审包（用户消息 + 工具调用名与参数 + 溯源摘要）。 */
+  brief: string
+  /** 工作目录（子智能体系统提示词里的路径基准）。 */
+  dir: { root: string | null; home: string | null }
+  /** 评审者定义（`subagents.ts` 的 GATEKEEPER_SUBAGENT）。 */
+  def: SubagentDef
+}): Promise<{ text: string; isErr: boolean; error?: string }> {
+  const history: Message[] = [{ role: 'user', content: input.brief }]
+  const sub = await runAgentLoop({
+    turnId: '',
+    sessionId: input.sessionId,
+    history,
+    system: buildSubagentSystem(input.def, input.dir),
+    tools: [],
+    personaId: input.personaId,
+    model: input.model,
+    ctx: { ...input.ctx, signal: input.controller.signal },
+    controller: input.controller,
+    maxSteps: 1,
+    depth: 1,
+    interactive: false,
+    allowAskUser: false,
+    allowSubagents: false,
+    agentName: input.def.name,
+    background: true
+  })
+  const aborted = sub.stopReason === 'aborted'
+  const isErr = sub.stopReason === 'error' || aborted || sub.stopReason === 'degenerate'
+  return {
+    text: sub.text.trim(),
+    isErr,
+    ...(isErr ? { error: sub.errorMessage ?? (aborted ? '评审被中止' : '评审模型调用失败') } : {})
+  }
+}
+
+/**
  * 执行一次 run_subagent / send_to_subagent，只把结论文本交回父轮；任何解析/执行失败都捕获成结论，
  * 父轮继续，绝不整轮失败。结论末尾附子智能体 ID，供模型之后用 send_to_subagent 找回它。
  * **可并发调用**：完成即定格自己那张 Task 卡（按调用 id 归属，与完成先后无关）。
@@ -482,9 +541,13 @@ function launchBackgroundSubagent(
   saveSubagent(rec)
   backgroundSubagents.set(tc.id, entry)
   setBackgroundState(sessionId, tc.id, 'running', '后台运行中')
+  // 手机端 plus_chat_bg 快照据此重算（见 remote/web/chat-bg.ts）：任务开始。
+  publishBackgroundChanged(sessionId)
   void runSubagentLoop(run, rec, tc, bg)
     .then((r) => {
       backgroundSubagents.delete(tc.id)
+      // 手机端 plus_chat_bg 快照据此重算：任务结束（成功 / 失败 / 被停止都在这条路）。
+      publishBackgroundChanged(sessionId)
       // 它开的后台网页同回合结束一样计时（用户停止的不会自动起轮，见下）
       markBrowserTurnEnded(sessionId)
       // 同组（同一轮派出）还有在跑的：交给最后结束的那一个唤醒主智能体，一并汇总（见下）。

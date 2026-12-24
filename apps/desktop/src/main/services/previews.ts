@@ -1,7 +1,7 @@
 import { BrowserWindow, ipcMain, type NativeImage } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { promises as fs, existsSync, readdirSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip as gzipCallback } from 'node:zlib'
 import {
@@ -577,8 +577,9 @@ export function previewLocatorSync(sessionId: string, source: unknown): PreviewL
       const input = part.input as { paths?: unknown } | null
       const paths = input?.paths
       if (!Array.isArray(paths)) continue
-      const abs = paths.filter((x): x is string => typeof x === 'string')
-      const index = abs.indexOf(source)
+      // 按原始下标找（与 deliverables 的 deliveredEntries / deliveredPath 同口径）：先过滤再 indexOf 会让下标前移，
+      // 手机拿 Link.file(sid, tool, index) 就指到别的项；非绝对路径项不参与匹配（「只认绝对路径」）。
+      const index = paths.findIndex((x) => typeof x === 'string' && isAbsolute(x) && x === source)
       if (index >= 0) return { tool: part.id, index }
     }
   }

@@ -12,8 +12,9 @@ import { LinkStatus } from './onboard'
 import type { Outgoing } from './outbox'
 import { promptSid } from './prompts'
 import { LivePromptSlot, Receipt } from './receipt'
+import { useLongPress } from './long-press'
 import { fmtDuration, t } from './strings'
-import type { ChatExt } from './app-bridge'
+import type { ChatExt, MessagePress } from './app-bridge'
 
 /**
  * 对话页（同 IM）：你发的消息在右侧气泡；助手的回复在左侧头像 + 气泡里，一轮只显示最后那段正文（最终回复）。
@@ -174,7 +175,17 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
           </div>
         )}
         {messages.map((m) => {
-          if (m.role === 'user') return <UserMessage key={m.id} m={m} store={store} sid={sid} />
+          if (m.role === 'user')
+            return (
+              <UserMessage
+                key={m.id}
+                m={m}
+                store={store}
+                sid={sid}
+                onLongPress={ext?.onMessageLongPress}
+                renderUserText={ext?.renderUserText}
+              />
+            )
           const here = dotsInLast && m === last
           return (
             <Reply
@@ -187,6 +198,7 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
               enter={enterFrom !== null && Number(m.id) >= enterFrom}
               onOpen={openFile}
               renderPart={ext?.renderPart}
+              onLongPress={ext?.onMessageLongPress}
               dots={here}
               stalled={here && !ready}
               retry={here ? session?.retry : undefined}
@@ -194,7 +206,7 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
           )
         })}
         {outgoing.map((o) => (
-          <OutgoingMessage key={o.id} o={o} store={store} />
+          <OutgoingMessage key={o.id} o={o} store={store} renderUserText={ext?.renderUserText} />
         ))}
         {ext?.afterOutgoing}
         {prompts.map((p) => (
@@ -214,9 +226,11 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
         <div className="msgs__pad" />
       </div>
       {ext?.footer ? (
-        ext.footer(<Composer store={store} sid={sid} busy={busy} waiting={waiting} onSent={() => (stick.current = true)} />)
+        ext.footer(
+          <Composer store={store} sid={sid} busy={busy} waiting={waiting} onSent={() => (stick.current = true)} ext={ext.composer} />
+        )
       ) : (
-        <Composer store={store} sid={sid} busy={busy} waiting={waiting} onSent={() => (stick.current = true)} />
+        <Composer store={store} sid={sid} busy={busy} waiting={waiting} onSent={() => (stick.current = true)} ext={ext?.composer} />
       )}
       {menu && session && <ChatMenu store={store} s={session} onClose={() => setMenu(false)} />}
     </div>
@@ -274,12 +288,26 @@ function Typing({
  * store 每次都是新对象，只比缩略图用得到的连接与电脑。
  */
 const UserMessage = memo(
-  function UserMessage({ m, store, sid }: { m: Extract<WebMessage, { role: 'user' }>; store: Store; sid: string }): React.JSX.Element {
+  function UserMessage({
+    m,
+    store,
+    sid,
+    onLongPress,
+    renderUserText
+  }: {
+    m: Extract<WebMessage, { role: 'user' }>
+    store: Store
+    sid: string
+    onLongPress?: (m: MessagePress) => void
+    renderUserText?: (text: string) => ReactNode
+  }): React.JSX.Element {
+    const press = useLongPress(onLongPress && m.text ? () => onLongPress({ id: m.id, role: 'user', text: m.text }) : undefined)
     if (m.notify) return <div className="sys">{m.text}</div>
     const images = m.attachments?.filter((a) => a.kind === 'image' && a.ref) ?? []
     const others = m.attachments?.filter((a) => !(a.kind === 'image' && a.ref)) ?? []
+    const custom = m.text && renderUserText ? renderUserText(m.text) : null
     return (
-      <div className="u-wrap">
+      <div className="u-wrap" {...press}>
         {images.length > 0 && (
           <div className="thumbs">
             {images.map((a) => (
@@ -294,18 +322,33 @@ const UserMessage = memo(
             ))}
           </div>
         )}
-        {m.text && <div className="u">{m.text}</div>}
+        {m.text && <div className="u">{custom ?? m.text}</div>}
       </div>
     )
   },
   (a, b) =>
-    a.m === b.m && a.sid === b.sid && a.store.link === b.store.link && a.store.ready === b.store.ready && a.store.deskId === b.store.deskId
+    a.m === b.m &&
+    a.sid === b.sid &&
+    a.onLongPress === b.onLongPress &&
+    a.renderUserText === b.renderUserText &&
+    a.store.link === b.store.link &&
+    a.store.ready === b.store.ready &&
+    a.store.deskId === b.store.deskId
 )
 
 /** 发出去还没出现在对话记录里的消息：发送中稍等片刻才显示转圈；失败的写明原因，可重发或删除。 */
-function OutgoingMessage({ o, store }: { o: Outgoing; store: Store }): React.JSX.Element {
+function OutgoingMessage({
+  o,
+  store,
+  renderUserText
+}: {
+  o: Outgoing
+  store: Store
+  renderUserText?: (text: string) => ReactNode
+}): React.JSX.Element {
   const images = o.files.filter((f) => f.preview)
   const others = o.files.filter((f) => !f.preview)
+  const custom = o.text && renderUserText ? renderUserText(o.text) : null
   return (
     <div className={`u-wrap is-out is-${o.state}`}>
       {images.length > 0 && (
@@ -327,7 +370,7 @@ function OutgoingMessage({ o, store }: { o: Outgoing; store: Store }): React.JSX
       {o.text && (
         <div className="u-line">
           {o.state === 'sending' && <span className="spin u-spin" />}
-          <div className="u">{o.text}</div>
+          <div className="u">{custom ?? o.text}</div>
         </div>
       )}
       {o.state === 'failed' && (
@@ -356,7 +399,8 @@ const Reply = memo(function Reply({
   renderPart,
   dots,
   stalled,
-  retry
+  retry,
+  onLongPress
 }: {
   m: Extract<WebMessage, { role: 'assistant' }>
   persona?: WebPersona
@@ -373,11 +417,18 @@ const Reply = memo(function Reply({
   dots: boolean
   stalled: boolean
   retry?: string
+  /** 长按（电脑浏览器右键）整条回复：带各段正文拼起来的纯文本（没有正文不给）。 */
+  onLongPress?: (m: MessagePress) => void
 }): React.JSX.Element {
   // 成员交差 / 定时任务告知的那条：是它在说话，画它的头像，气泡上面写它的名字（同电脑端）。
   const from = m.from
+  const plain = m.parts
+    .filter((p): p is Extract<WebPart, { k: 'text' }> => p.k === 'text')
+    .map((p) => p.text)
+    .join('\n')
+  const press = useLongPress(onLongPress && plain ? () => onLongPress({ id: m.id, role: 'assistant', text: plain }) : undefined)
   return (
-    <div className="ga">
+    <div className="ga" {...press}>
       {!from ? (
         <Avatar persona={persona} seed={seed} size={34} />
       ) : from.task ? (

@@ -1,6 +1,7 @@
 import type { BoardCard, BoardComment, BoardDecision, BoardProject } from '../../shared/board-protocol'
+import type { RewindFile, TodoState } from '../../shared/chat-protocol'
 import type { WebMessage, WebPart, WebPersona, WebPrompt, WebSession } from '../../shared/remote-web'
-import type { PlusBoardData, PlusMember, PlusRequest, PlusRuntime } from '../plus-types'
+import type { PlusBoardData, PlusChatBgTask, PlusMember, PlusRequest, PlusRuntime } from '../plus-types'
 import { isEn } from '../strings'
 
 /**
@@ -616,6 +617,9 @@ export const BOARD: PlusBoardData = { projects: PROJECTS, cards: CARDS, testGate
 
 export const MAIN_SID = 'mock-main'
 
+/** #121 阶段 3 演示会话：三种新块、交付物 path·size 与后台任务胶囊都在这一条里（其它会话没有后台任务）。 */
+export const MOCK_BLOCKS_SID = 'mock-chat-blocks'
+
 /** mock 里的电脑与连接状态（抽屉顶部状态块用）。 */
 export const MOCK_COMPUTER = {
   name: isEn ? 'Deva computer' : 'Deva 的电脑',
@@ -693,6 +697,19 @@ export const SESSIONS: WebSession[] = [
     preview: isEn
       ? 'A very long chat preview sample used to verify the second line ellipsis, followed by a long no-space link https://example.com/a/very/long/url/without/spaces/0123456789abcdefghij'
       : '这是一条超长的会话预览文本用来验证列表里第二行的省略表现后面还带一个很长的不含空格的链接用于测试省略与换行是否正常并且超过六十字',
+    previewRole: 'assistant',
+    busy: false,
+    waiting: false,
+    kind: 'chat'
+  },
+  // #121 阶段 3：三种新块（compaction / error / notice）、交付物 path·size 与后台任务胶囊的演示会话。
+  {
+    id: MOCK_BLOCKS_SID,
+    title: isEn ? 'Blocks and background tasks' : '消息块与后台任务',
+    personaId: 'general',
+    createdAt: ag(2 * DAY),
+    updatedAt: ag(30 * MIN),
+    preview: isEn ? 'Summary, error and deliverables are all in this chat' : '压缩摘要、报错与交付物都在这条对话里',
     previewRole: 'assistant',
     busy: false,
     waiting: false,
@@ -869,6 +886,66 @@ export const MESSAGES: Record<string, WebMessage[]> = {
       id: '2',
       role: 'user',
       text: 'https://example.com/downloads/2026/12/very-long-file-name-without-any-spaces-abcdef1234567890.tar.gz'
+    }
+  ],
+  // #121 阶段 3：三种新块（compaction / error / notice）与带 path / size 的交付物卡，各带一条超长样例；
+  // 三种新块都带 `text`（旧手机不认新块时按 `note` 原样显示）。
+  [MOCK_BLOCKS_SID]: [
+    {
+      id: '1',
+      role: 'user',
+      text: isEn ? 'Compact the history and hand me the report file.' : '把历史压缩一下，顺便把报告文件发我。'
+    },
+    {
+      id: '2',
+      role: 'assistant',
+      parts: [
+        {
+          k: 'compaction',
+          text: isEn ? 'Previous 3 steps compacted into a summary' : '此前 3 步已压缩为摘要',
+          summary: isEn
+            ? '## Summary\n\n- The previous turn wired the three new mobile blocks into the message flow, reusing the desktop capsule, red error line and gray notice line.\n- The deliverable card now shows the path and size, and tapping "Show on computer" opens its folder on the desktop.\n- This summary is a deliberately long sample used to verify wrapping and scrolling on narrow screens after expanding, exceeding sixty characters on purpose without horizontal overflow.'
+            : '## 摘要\n\n- 上一轮把手机端的三种新块接进了消息流，样式沿用电脑端的胶囊、红字报错与灰字提示。\n- 交付物卡补上了路径与大小，点一下「在电脑上显示」就让电脑打开所在文件夹。\n- 这条摘要是超长样例，用来验证展开后在窄屏下的折行与滚动，确保超过六十个中文字的阈值而不横向溢出。',
+          steps: 3
+        },
+        { k: 'text', text: isEn ? 'Compacted.' : '压缩好了。' },
+        { k: 'error', text: isEn ? 'request failed: upstream timeout after 60000ms; this is the raw message from the desktop shown as is (deliberately long to verify the error block wraps on narrow screens and keeps line breaks without horizontal overflow)\nsecond line: line breaks are preserved' : '请求失败：上游在 60000ms 后超时，这是电脑端给的原始报错文案原样显示不做改写（这里故意写得很长用来验证报错块在窄屏下会自动折行并且保留换行不会横向溢出容器）\n第二行：保留换行' },
+        { k: 'notice', code: 'truncated', text: isEn ? 'This reply was truncated because it was too long; this sentence is computed by the desktop and shown as is on the phone (deliberately long to verify the notice line wraps on narrow screens without horizontal overflow).' : '这一轮回复太长被截断了，只显示前面这一段；这是电脑端算好的整句文案手机端原样显示，这里故意写得很长用来验证提示行在窄屏下的折行不会横向溢出容器' }
+      ] as unknown as WebPart[]
+    },
+    { id: '3', role: 'user', text: isEn ? 'Show me the file.' : '把文件给我。' },
+    {
+      id: '4',
+      role: 'assistant',
+      parts: [
+        {
+          k: 'compaction',
+          text: isEn ? 'Earlier conversation compacted into a summary' : '较早的对话已压缩为摘要',
+          summary: isEn ? 'Earlier conversation compacted into a summary (first).' : '较早的对话已压缩成摘要（first 样例）。',
+          first: true
+        },
+        {
+          k: 'compaction',
+          text: isEn ? 'Conversation above compacted into a summary' : '以上对话已压缩为摘要',
+          summary: isEn ? 'Conversation above compacted into a summary.' : '以上对话已压缩成摘要。'
+        },
+        {
+          k: 'notice',
+          code: 'restored',
+          text: isEn ? 'Earlier steps were restored from the history.' : '已从历史里恢复上一步。'
+        },
+        {
+          k: 'file',
+          file: {
+            tool: 'present_files',
+            index: 0,
+            name: isEn ? 'mobile-blocks-report.md' : '手机端消息块走查报告.md',
+            path: '/Users/deva/workspace/deva/docs/reports/2026/12/mobile-blocks/very-long-directory-name-for-deliverable-card-wrap-check/手机端消息块走查报告.md',
+            size: 20480
+          }
+        },
+        { k: 'file', file: { tool: 'present_files', index: 1, name: 'notes.txt' } }
+      ] as unknown as WebPart[]
     }
   ],
   m_backend: [
@@ -1154,3 +1231,135 @@ export function initialRuntime(): Map<string, PlusRuntime> {
     ['m_verify', { busy: false }]
   ])
 }
+
+/* ───────── #121 流式草稿 / 待办清单 / 回滚面板样例 ───────── */
+
+/** mock 流式回复的正文、思考分片与工具步（`mock/chat.ts` 按它逐帧推进；每类各带一条超长样例）。 */
+export const MOCK_STREAM = {
+  think: [
+    isEn
+      ? 'Let me check the conversation history first: list what the user asked for in recent turns, which files were changed, and which questions are still waiting for confirmation, '
+      : '先看一下当前对话的历史，把最近几轮里用户提过的要求、改过的文件和还在等确认的问题逐条列出来，再决定这一轮应该怎么回答才不遗漏任何一处细节，',
+    isEn ? 'then decide how to answer.' : '再决定怎么回答。'
+  ],
+  text: isEn
+    ? 'Got it, noted in this chat. This is a mock streamed reply used to walk through incremental text appends, thinking and tool blocks showing or hiding per display level, and the live frame replacing the draft at the end of each step. The text is deliberately long enough to wrap across several lines on a narrow screen so the scroll follow can be checked too.'
+    : '收到，已经记在当前对话里了。这是一段 mock 流式回复，用来走查正文逐字追加、思考与工具块按显示档位显隐、每步落盘时整轮 live 帧替换草稿之后继续追加，以及窄屏下多行折行时的跟底滚动。这段话刻意写得长一些，确保在手机宽度下会折成好几行，方便检查贴底滚动和气泡宽度。',
+  tool: {
+    name: 'Bash',
+    command: 'npm run typecheck && npx vite build --config vite.mobile-plus.config.production.extended.ts',
+    summary: isEn ? 'type check passed' : '类型检查通过'
+  }
+}
+
+/** 流式回合进行中的待办清单（最后一项带超长内容，验证待办弹层里的折行）。 */
+export const MOCK_TODO: TodoState = {
+  active: {
+    id: 'mock_todo_121',
+    title: isEn ? 'Mock turn' : 'Mock 流式回合',
+    items: [
+      { content: isEn ? 'Read the conversation history' : '读取当前对话的历史', status: 'in_progress' },
+      { content: isEn ? 'Run the type check' : '跑一次类型检查', status: 'pending' },
+      {
+        content: isEn
+          ? 'Summarize the changes in a reply long enough to wrap across several lines on a narrow screen so the to-do sheet wrapping can be verified'
+          : '把这一轮的改动整理成回复，并在窄屏下逐行检查待办清单弹层里的长条目能否正常折行不被截断，这里刻意写得很长以确保超过六十个中文字的阈值',
+        status: 'pending'
+      }
+    ],
+    createdAt: ag(4000),
+    updatedAt: ag(4000)
+  }
+}
+
+/**
+ * 回滚面板的 mock 预览（按轮号取模）：第 0 组含「写回 + 冲突」两个文件，第 1 组含「重建 + 链接跳过」，
+ * 第 2 组含「删除」；命令条数用于验证「命令无法撤销」的提示。文件路径里带一条超长样例（窄屏省略）。
+ */
+export const MOCK_REWIND: { files: RewindFile[][]; commands: string[][] } = {
+  files: [
+    [
+      {
+        path: '/mock/workspace/src/mobile/chat.tsx',
+        rel: 'src/mobile/chat.tsx',
+        action: 'restore',
+        status: 'ok',
+        added: 12,
+        removed: 3
+      },
+      {
+        path: '/mock/workspace/src/mobile-plus/features/very-long-directory-name-for-rewind-preview-check/plus.css',
+        rel: 'src/mobile-plus/features/very-long-directory-name-for-rewind-preview-check/plus.css',
+        action: 'restore',
+        status: 'conflict',
+        added: 8,
+        removed: 0
+      }
+    ],
+    [
+      {
+        path: '/mock/workspace/src/mobile-plus/features/chat/DraftReply.tsx',
+        rel: 'src/mobile-plus/features/chat/DraftReply.tsx',
+        action: 'create',
+        status: 'ok',
+        added: 40,
+        removed: 0,
+        approx: true
+      },
+      {
+        path: '/mock/workspace/src/mobile-plus/linked-assets',
+        rel: 'src/mobile-plus/linked-assets',
+        action: 'none',
+        status: 'link'
+      }
+    ],
+    [
+      {
+        path: '/mock/workspace/src/mobile-plus/old-draft.tsx',
+        rel: 'src/mobile-plus/old-draft.tsx',
+        action: 'delete',
+        status: 'ok',
+        added: 0,
+        removed: 26
+      }
+    ]
+  ],
+  commands: [
+    [],
+    ['npm run typecheck && npx vite build --config vite.mobile-plus.config.production.extended.ts'],
+    []
+  ]
+}
+
+/**
+ * #121 阶段 3 后台任务（`plus_chat_bg` 整份快照的 mock）：两条在跑 + 一条已结束；标题 / agent / step 各带一条超长样例
+ * （验证胶囊的省略号与弹层里的折行）。`mock/chat.ts` 只把它挂给 `MOCK_BLOCKS_SID`，其它会话没有后台任务。
+ */
+export const MOCK_BG: PlusChatBgTask[] = [
+  {
+    id: 'bg_1',
+    agent: isEn ? 'Backend' : '后端',
+    title: isEn ? 'Wire the background task capsule' : '接手机端后台任务胶囊',
+    running: true,
+    step: isEn ? 'Running the type check and waiting for the result' : '正在跑类型检查，等结果回来'
+  },
+  {
+    id: 'bg_2',
+    agent: isEn
+      ? 'Extremely long agent name sample used to verify that the member name inside the background task sheet wraps on narrow screens without pushing the status and the stop button off screen'
+      : '负责后台任务调度的超长成员名称样例用来验证胶囊弹层里的成员名在窄屏下能正常折行而不把状态和停止按钮挤出屏幕再补一些文字确保超过六十字',
+    title: isEn
+      ? 'Extremely long background task title sample used to verify that the title is truncated with an ellipsis on the capsule and wraps completely inside the sheet on narrow screens without horizontal overflow'
+      : '超长后台任务标题样例用来验证胶囊里的标题在窄屏下被省略号截断而点开弹层后能完整折行显示不横向溢出容器再延长一些文字确保超过六十字阈值',
+    running: true,
+    step: isEn
+      ? 'Extremely long step description sample used to verify that the step line is truncated on the capsule and wraps completely inside the sheet on narrow screens without being cut off'
+      : '超长步骤说明样例用来验证胶囊副标题在窄屏下的省略以及弹层里步骤行的完整折行显示不被截断再延长一些文字确保超过六十字阈值方便走查'
+  },
+  {
+    id: 'bg_3',
+    agent: isEn ? 'Reviewer' : '审查',
+    title: isEn ? 'Review the deliverable card' : '审查交付物卡',
+    running: false
+  }
+]

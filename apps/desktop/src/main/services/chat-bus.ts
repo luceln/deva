@@ -71,6 +71,20 @@ export function onSessionsChanged(listener: () => void): () => void {
 }
 
 /**
+ * 某会话的后台子智能体名单 / 状态变了（开始、结束：成功 / 失败 / 被中止）。
+ *
+ * 手机端的 `plus_chat_bg` 快照据此重算（见 `remote/web/chat-bg.ts` 的 `ChatBgHub.refresh`）；与 `sessions`
+ * 分开一个 topic，订阅方只有远程通道（渲染层走 `chat:event` 里的 bg 事件，不看这条）。
+ */
+export function publishBackgroundChanged(sessionId: string): void {
+  bus.emit('bg', sessionId)
+}
+
+export function onBackgroundChanged(listener: (sessionId: string) => void): () => void {
+  return subscribe<string>('bg', listener)
+}
+
+/**
  * 工作区（git worktree）清单变了：创建成功、删除、状态变化。
  *
  * 与 `sessions` 分开一个 topic 而不是复用它：两个清单的生命周期与订阅方不同——worktree 列表只在

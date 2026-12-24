@@ -125,6 +125,7 @@ import {
 import { normalizeNetworkQuery } from './network-research-gate'
 import type {
   BriefCitation,
+  BriefClarification,
   BriefCompareAdd,
   BriefReuseItem,
   BriefTerm,
@@ -170,22 +171,61 @@ import { OFFICE_EXT, officeText } from './office-text'
 setGuardTaskIdResolver(claimedCardIdForSession)
 
 /**
- * #130 C（返工信号）：把「本会话当前任务（认领卡）的返工次数」注入给 quality-guard 的信任分。
- * 计法：卡上验收失败（最新结果 + 历史各计 1 次）+ 系统回滚留痕（`systemNote === 'rollback'`）各算 1 项，封顶 3
- * （每项 -10，即最多 -30）。取不到（无认领卡 / 无卡 / 抛错）一律按 0。
+ * #130 C（返工信号）：把「本会话当前任务（认领卡）近期的返工次数」注入给 quality-guard 的信任分。
+ *
+ * **只算近 7 天内、且未被后续重验通过覆盖的返工**（#130 修正：原来按认领卡终身累计，卡一旧就永远扣分）：
+ *  - 验收失败：`verifications` 里最近一次结果（`v.result === 'fail'`）或 `history` 里每条 fail，时间取
+ *    `createdAt` / `at`；同一用例（同一个 `v`）在 `history` 里有**晚于该次 fail 的通过**（`result === 'pass'`）
+ *    → 已被重验覆盖，不再计；`v.result === 'pass'` 且 `history` 无更晚的 fail → 不计。
+ *  - 系统回滚：`comments` 里 `systemNote === 'rollback'` 且时间在窗口内；同一张卡在回滚**之后**又有通过记录
+ *    （任一 verification 的 `result === 'pass'` 且时间晚于该 rollback）→ 视为已处理，不计。
+ * 封顶 3（每项 -10，即最多 -30）。取不到（无认领卡 / 无卡 / 抛错）一律按 0。
  */
+const REWORK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+
+/** 一条记录的时间戳：数字原样，ISO 字符串转毫秒，取不到按 0（老记录当最旧）。 */
+function timeOf(v: unknown): number {
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string' && v.trim()) {
+    const t = Date.parse(v)
+    if (Number.isFinite(t)) return t
+  }
+  return 0
+}
+
 function guardReworkForSession(sessionId: string): number {
   try {
     const cardId = claimedCardIdForSession(sessionId)
     if (!cardId) return 0
     const card = getCard(cardId)
     if (!card) return 0
+    const now = Date.now()
+    const since = now - REWORK_WINDOW_MS
+    const inWindow = (t: number): boolean => t > 0 && t >= since && t <= now
     let n = 0
+    let lastPassAt = 0
     for (const v of card.verifications ?? []) {
-      if (v.result === 'fail') n++
-      for (const h of v.history ?? []) if (h.result === 'fail') n++
+      const runs = (v.history ?? []).map((h) => ({ result: h.result, at: timeOf(h.at) }))
+      /* 当前结果也看成一条运行记录（时间为 createdAt），与 history 合并后按时间排序。 */
+      const all = [...runs, { result: v.result, at: timeOf(v.createdAt) }].sort((a, b) => a.at - b.at)
+      for (let i = 0; i < all.length; i++) {
+        const r = all[i]
+        if (r.result === 'pass' && r.at > lastPassAt) lastPassAt = r.at
+        if (r.result !== 'fail') continue
+        if (!inWindow(r.at)) continue
+        /* 后续（时间更晚）有通过 → 这次 fail 已被重验通过覆盖，不再扣分。 */
+        const covered = all.slice(i + 1).some((x) => x.result === 'pass' && x.at >= r.at)
+        if (!covered) n++
+      }
     }
-    for (const c of card.comments ?? []) if (c.systemNote === 'rollback') n++
+    for (const c of card.comments ?? []) {
+      if (c.systemNote !== 'rollback') continue
+      const at = timeOf((c as { createdAt?: unknown }).createdAt)
+      if (!inWindow(at)) continue
+      /* 回滚之后已有通过记录 → 视为已处理，不计。 */
+      if (lastPassAt > at) continue
+      n++
+    }
     return Math.min(3, n)
   } catch {
     return 0
@@ -1453,11 +1493,14 @@ const fullToolSpecs: ToolSpec[] = [
       '仅保留的付费、登录、内部数据外发、超预算深度调研会出 `reqresearch` 确认卡。\n' +
       '- 简报另落一份 `data/knowledge/briefs/<sessionId>/<ts>.json`；`reuse` 每条带引用，`gaps` 汇总三路缺口与待模型回填项。\n\n' +
       '**两步走（#100 校验）**：\n' +
-      '1. 第一次 `knowledge_brief({ query, flags? })` 生成简报（`rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` 为空，`gaps` 会列缺哪几项）。\n' +
-      '2. 按简报与 `gaps` 回填后**再调一次**（query 相同）：带 `rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms`，' +
+      '1. 第一次 `knowledge_brief({ query, flags? })` 生成简报（`rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` / `restatement` / `externalAcceptance` / `clarifications` 为空，`gaps` 会列缺哪几项）。\n' +
+      '2. 按简报与 `gaps` 回填后**再调一次**（query 相同）：带 `rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` / `restatement` / `externalAcceptance`（有歧义再带 `clarifications`），' +
       '改界面任务再带 `compare: { current, add }`（`baseline` 由生成器给）。工具会把回填字段合进简报 → 跑校验 → ' +
       '不通过回 `isError` 并逐条列问题（不落盘）；**通过才落盘并标「本轮已通过」**，本轮随后的 `write_file` / `edit_file` 才能放行。\n' +
-      '回填要点：每条引用都要是本会话真读过 / 抓过的（`path:line` 的行号要在已读区间内、网址要 `web_fetch` 过）；' +
+      '回填要点：`restatement` 用上面 `terms` 的词重写需求（reframe）；`externalAcceptance` 写除你我之外能证明结果的测试 / 命令 / 观察（sharpen）；' +
+      '`terms` 每条给四要素 `plain`（一句话意思）+ `quote`（需求原话片段）+ `sourceRef`（可核的业界出处）+ `askFor`（用它能让 agent 去要什么）；' +
+      '需求有多种解法时先列 2–3 个候选再 `ask_user`，问过才把 `clarifications: [{ question, chosen }]` 填上；属于偏好、实验定不了的选择留给用户；' +
+      '每条引用都要是本会话真读过 / 抓过的（`path:line` 的行号要在已读区间内、网址要 `web_fetch` 过）；' +
       '`selfBuild` 非空、`terms` 里 `coined: true` 的自造词，都要本轮先用 `ask_user` 让用户拍板；' +
       '`compare.add` 每条 `{ text, inBaseline, confirmed? }`，`inBaseline: false`（基线里没有）的须用户确认后写 `confirmed: true`。',
     inputSchema: {
@@ -1479,15 +1522,47 @@ const fullToolSpecs: ToolSpec[] = [
         selfBuild: { type: 'string', description: '回填：自研理由（前四类为何都不行）；没有自研给空串。非空时本轮须先经 ask_user 让用户拍板。' },
         outOfScope: { type: 'array', items: { type: 'string' }, description: '回填：不做什么（至少 1 条）。' },
         acceptance: { type: 'array', items: { type: 'string' }, description: '回填：验收标准（正常 / 空 / 长 / 错 / 重复 / 并发 / 审美与操作便利，至少 1 条）。' },
+        restatement: {
+          type: 'string',
+          description: '回填：用上面 terms 的术语重写后的需求（light / full 必填，非空）。'
+        },
+        externalAcceptance: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '回填：外部可验证的验收（除你我之外什么能证明结果正确，如测试 / 命令 / 观察；light / full 必填，至少 1 条）。'
+        },
+        clarifications: {
+          type: 'array',
+          description: '回填：澄清过的歧义（有多解先列 2–3 个候选再 ask_user，本轮真问过才准填；[{ question, chosen }]）。',
+          items: {
+            type: 'object',
+            properties: {
+              question: { type: 'string', description: '问用户的歧义点。' },
+              chosen: { type: 'string', description: '用户选定 / 采纳的做法。' }
+            },
+            required: ['question', 'chosen']
+          }
+        },
         terms: {
           type: 'array',
-          description: '回填：关键概念的业界叫法与出处（至少 1 条）。',
+          description:
+            '回填：关键概念的业界叫法与出处（至少 1 条）。full 档每条须给 plain / quote / sourceRef / askFor 四要素（自造词免 sourceRef，但要本轮先 ask_user 让用户确认）。',
           items: {
             type: 'object',
             properties: {
               term: { type: 'string', description: '业界已有叫法（中文为主，英文原词括注）。' },
-              source: { type: 'string', description: '出处（标准 / 文档 / 仓内既有命名）。' },
-              coined: { type: 'boolean', description: '是不是自造词；true 时本轮须先经 ask_user 让用户确认。' }
+              source: {
+                type: 'string',
+                description: '出处的文字说明（标准 / 文档 / 仓内既有命名）。不参与引用核验（要核验请填 sourceRef），但以「自造」开头视同 coined（按自造词处理）。'
+              },
+              coined: { type: 'boolean', description: '是不是自造词；true 时本轮须先经 ask_user 让用户确认。' },
+              plain: { type: 'string', description: '用一句话说清这个词是什么意思。' },
+              quote: { type: 'string', description: '需求原话里被这个词命名的片段。' },
+              sourceRef: {
+                type: 'string',
+                description: '业界出处的可核引用（path:line / #N / k_xxx / 本会话抓过的网址）；只有它被核验。自造词免填。'
+              },
+              askFor: { type: 'string', description: '用它之后能让 agent 去要什么。' }
             },
             required: ['term']
           }
@@ -1535,7 +1610,10 @@ const fullToolSpecs: ToolSpec[] = [
       '变更汇总（只读聚合）：列出「上次发版以来做了什么」。按看板项目的仓库目录认仓库，基线按版本序取最新 ' +
       '`v*` tag（无 tag / tag 不是 HEAD 祖先时退回 main 并说明），区间 `基线..HEAD`。返回：功能线（按卡聚合 + ' +
       '无卡号按 `type(scope)` 归并）、半成品（卡未结项 / 列实现中待澄清 / 验收 pending 或 fail / 测试门未过或过期 / ' +
-      '缺留痕 / 有无关联提交）、新建卡（`createdAt >= 基线提交时间`，含需求与 Bug、归类单列）、未提交改动统计。' +
+      '缺留痕 / 有无关联提交）、新建卡（`createdAt >= 基线提交时间`，含需求与 Bug、归类单列）、未完成归类' +
+      '（`incomplete`：本次发版涉及、仍有未完成工作项的归类及工作项清单）、未提交改动统计。' +
+      '`incomplete` 非空表示本次涉及的归类还有未完成的工作项：**发版前必须停下等用户确认或豁免**，不能直接发版；' +
+      '把清单原样告诉用户，等用户明确说可以发（或豁免哪些）再继续。' +
       '与界面「变更记录」面板走同一个函数，同 HEAD 下回执与面板数据逐字段相等。',
     inputSchema: {
       type: 'object',
@@ -2821,11 +2899,27 @@ async function runReleaseSummaryTool(a: Record<string, unknown>, ctx: ToolContex
         : ''
       : '（没接入看板，只能按提交归并）'
   const head = summary.head.sha ? `${summary.head.branch}@${summary.head.sha.slice(0, 7)}` : '（无提交）'
+  /*
+   * #150：`incomplete` 非空 = 本次发版涉及的归类还有未完成工作项。回执必须把「停下」说死，
+   * 否则模型看完摘要会直接推进发版（`note` 只说数据来源，不会拦人）。
+   * 措辞与界面 i18n 同口径（「未完成归类」「未完成 N 张」），不叫「未结算」。
+   */
+  const incText = summary.incomplete.length
+    ? `；⚠ 本次涉及 ${summary.incomplete.length} 张未完成归类：` +
+      summary.incomplete
+        .map((it) => {
+          const cat = `归类 #${it.category.seq} ${it.category.title || '（已删除）'}`
+          const opens = it.open.map((k) => `#${k.seq} ${k.title || '（已删除）'}`).join('、')
+          return `${cat} 还有 ${it.open.length} 张工作项未完成：${opens}`
+        })
+        .join('；') +
+      `，发版前必须停下等用户确认或豁免`
+    : ''
   const summaryLine =
     summary.base.kind === 'none'
-      ? '没有发版基线'
+      ? `没有发版基线${incText}`
       : `领先 ${summary.ahead} 个提交（基线 ${summary.base.name || summary.base.kind}，当前 ${head}）` +
-        `：功能线 ${summary.groups.length} 组、新建卡 ${summary.newCards.length} 张、半成品 ${summary.halfDone.length} 张${where}`
+        `：功能线 ${summary.groups.length} 组、新建卡 ${summary.newCards.length} 张、半成品 ${summary.halfDone.length} 张${where}${incText}`
   return { content: JSON.stringify(summary, null, 2), summary: summaryLine }
 }
 
@@ -6076,11 +6170,12 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
         (res.tier === 2
           ? '档 2 已按设置自动执行联网调研（受每回合预算与 24 小时缓存约束，未做 / 预算用尽 / 失败原因见 gaps）。\n'
           : '\n')
-    /* 档 0（trivial）走 none 档校验：不催模型回填五项，否则等于没修好 trivial 死路（#131）。 */
+    /* 档 0（trivial）走 none 档校验：不催模型回填各项，否则等于没修好 trivial 死路（#131）。 */
     const hint =
       res.tier === 0
         ? `\n\n下一步：本档（trivial）只校验 query。带上同样 query 再调一次 knowledge_brief 即通过。`
-        : `\n\n下一步：按上面简报与 gaps 回填 rejected / selfBuild / outOfScope / acceptance / terms` +
+        : `\n\n下一步：按上面简报与 gaps 回填 rejected / selfBuild / outOfScope / acceptance / restatement / externalAcceptance / terms（每条给 plain / quote / sourceRef / askFor 四要素；自造词免 sourceRef，须本轮 ask_user 拍板）` +
+          `（有歧义先列 2–3 个候选再 ask_user，问过填 clarifications）` +
           (res.brief.compare ? ' 与 compare: { current, add }' : '') +
           ` 后再调一次 knowledge_brief（query 相同），校验通过后本轮才能写文件。`
     return {
@@ -6170,7 +6265,11 @@ function finalizeBriefFillback(
   }
 }
 
-/** 简报里的引用（reuse / citations / compare.baseline）→ 溯源登记的形状。 */
+/**
+ * 简报里的引用（reuse / citations / compare.baseline）→ 溯源登记的形状。
+ * **`terms[].sourceRef` 刻意不登记**：登记等于把它变成白名单（没读过也能过），只在 `brief-validate.ts`
+ * 的 `checkRef` 里按已读记录核验。
+ */
 function briefRefsOf(brief: ResearchBrief): Array<{ ref?: string; fetchedAt?: number }> {
   return [
     ...(Array.isArray(brief.reuse) ? brief.reuse.map((r) => ({ ref: r?.ref })) : []),
@@ -6183,9 +6282,18 @@ function briefRefsOf(brief: ResearchBrief): Array<{ ref?: string; fetchedAt?: nu
 
 /** 回填字段是否给了（任一存在即算「这次是带着回填来校验的」）。 */
 function hasFillbackFields(a: Record<string, unknown>): boolean {
-  return ['rejected', 'selfBuild', 'outOfScope', 'acceptance', 'terms', 'compare', 'extraReuse'].some(
-    (k) => a[k] !== undefined
-  )
+  return [
+    'rejected',
+    'selfBuild',
+    'outOfScope',
+    'acceptance',
+    'restatement',
+    'externalAcceptance',
+    'clarifications',
+    'terms',
+    'compare',
+    'extraReuse'
+  ].some((k) => a[k] !== undefined)
 }
 
 /**
@@ -6215,12 +6323,36 @@ function normalizeTerms(v: unknown): BriefTerm[] {
       const term = typeof o.term === 'string' ? o.term.trim() : ''
       if (!term) continue
       const source = typeof o.source === 'string' ? o.source.trim() : ''
+      /* #151：reframe 四要素 + sourceRef 透传（校验在 brief-validate；这里只做形状归一，缺的留给校验报）。 */
+      const plain = typeof o.plain === 'string' ? o.plain.trim() : ''
+      const quote = typeof o.quote === 'string' ? o.quote.trim() : ''
+      const sourceRef = typeof o.sourceRef === 'string' ? o.sourceRef.trim() : ''
+      const askFor = typeof o.askFor === 'string' ? o.askFor.trim() : ''
       out.push({
         term,
         ...(source ? { source } : {}),
-        ...(o.coined === true ? { coined: true } : {})
+        ...(o.coined === true ? { coined: true } : {}),
+        ...(plain ? { plain } : {}),
+        ...(quote ? { quote } : {}),
+        ...(sourceRef ? { sourceRef } : {}),
+        ...(askFor ? { askFor } : {})
       })
     }
+  }
+  return out
+}
+
+/** #151：clarifications 回填空数组 / 非数组一律归为 []（校验只看「非空时是否问过」）。 */
+function normalizeClarifications(v: unknown): BriefClarification[] {
+  if (!Array.isArray(v)) return []
+  const out: BriefClarification[] = []
+  for (const raw of v) {
+    if (!raw || typeof raw !== 'object') continue
+    const o = raw as Record<string, unknown>
+    const question = typeof o.question === 'string' ? o.question.trim() : ''
+    const chosen = typeof o.chosen === 'string' ? o.chosen.trim() : ''
+    if (!question && !chosen) continue
+    out.push({ question, chosen })
   }
   return out
 }
@@ -6271,6 +6403,9 @@ function mergeBriefFillback(brief: ResearchBrief, a: Record<string, unknown>): R
   if (a.selfBuild !== undefined) out.selfBuild = typeof a.selfBuild === 'string' ? a.selfBuild.trim() : ''
   if (a.outOfScope !== undefined) out.outOfScope = strListOf(a.outOfScope)
   if (a.acceptance !== undefined) out.acceptance = strListOf(a.acceptance)
+  if (a.restatement !== undefined) out.restatement = typeof a.restatement === 'string' ? a.restatement.trim() : ''
+  if (a.externalAcceptance !== undefined) out.externalAcceptance = strListOf(a.externalAcceptance)
+  if (a.clarifications !== undefined) out.clarifications = normalizeClarifications(a.clarifications)
   if (a.terms !== undefined) out.terms = normalizeTerms(a.terms)
   if (a.extraReuse !== undefined) {
     const extra = normalizeExtraReuse(a.extraReuse).filter((x) => !out.reuse.some((r) => r.ref === x.ref))

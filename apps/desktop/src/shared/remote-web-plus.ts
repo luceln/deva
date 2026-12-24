@@ -34,6 +34,7 @@ import type {
 import type {
   ChatResolveReqPayload,
   MemberRunStatus,
+  PendingInsertInfo,
   ReqAdvanceBlock,
   ReqCardBlock,
   ReqCloseoutBlock,
@@ -41,7 +42,9 @@ import type {
   ReqDraftBlock,
   ReqKnowledgeBlock,
   ReqResearchBlock,
-  ResolveReqResult
+  ResolveReqResult,
+  RewindMode,
+  TodoState
 } from './chat-protocol'
 import type { EffortLevel } from './effort'
 import type { PreviewKind } from './previews'
@@ -57,8 +60,8 @@ import type { UpdateMode, UpdateState } from './update'
  */
 export const PLUS_PROTOCOL_VERSION = 1
 
-/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）、原型预览清单（`preview`）。 */
-export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update' | 'preview'
+/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）、原型预览清单（`preview`）、对话流式增量与待办（`chat`）、检查点回滚（`rewind`）、后台任务胶囊（`chat-bg`，`plus_chat_bg` 与 `plus_chat_act` 的 `stop-subagent`）。 */
+export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update' | 'preview' | 'chat' | 'rewind' | 'chat-bg'
 
 /**
  * 待确认请求的处置选择（`plus_resolve_req` 的 `choice`）：确认 / 驳回 / 先不动。
@@ -345,6 +348,19 @@ export type PlusModelsActResult =
  */
 export type MessageLevel = 'brief' | 'noTools' | 'noThink' | 'all'
 
+/** 受显示档位控制的过程块种类：`thinking` = 思考过程块（#121），`tool` = 工具调用块。 */
+export type ProcessPartKind = 'thinking' | 'tool'
+
+/**
+ * 「显示档位 → 过程块可见性」的**唯一判定**（#137 / #121）：主进程历史投影（`main/services/remote/web/views.ts`）
+ * 与手机端折叠块（`mobile-plus` 的 display-level）共用这一处，别两边各写一套 `level === …`。
+ * 四档：`brief` 全藏；`noTools` 只留思考；`noThink` 只留工具调用；`all` 都留。
+ */
+export function partVisible(level: MessageLevel, kind: ProcessPartKind): boolean {
+  if (kind === 'thinking') return level === 'noTools' || level === 'all'
+  return level === 'noThink' || level === 'all'
+}
+
 /** 手机端发来的档位写操作（`plus_display_act` 的 `act`）。 */
 export type PlusDisplayAct = { op: 'set'; level: MessageLevel }
 
@@ -371,12 +387,12 @@ export type PlusDisplayActResult =
 
 /* ───────────── 远程更新（#140，`plus_update` / `plus_update_act`）───────────── */
 
-/** 手机端发起的更新操作（`plus_update_act` 的 `op`）：检查 / 下载 / 重启并安装。 */
-export type PlusUpdateOp = 'check' | 'download' | 'install'
+/** 手机端发起的更新操作（`plus_update_act` 的 `op`）：检查 / 下载 / 重启并安装 / 切「接收预览版更新」（#155）。 */
+export type PlusUpdateOp = 'check' | 'download' | 'install' | 'set-accept-preview'
 
-/** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。error 含义：bad-op = 不认识的 op；invalid = 入参形状不对；
- * busy = 当前 phase 不接受这个操作（与 updater 的守卫同源）；unsupported = 当前安装方式不支持应用内下载；
- * error = 执行时抛了异常（`message` 带原因）。 */
+/** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。error 含义：bad-op = 不认识的 op；invalid = 入参形状不对
+ * （如 set-accept-preview 的 acceptPreview 不是布尔）；busy = 当前 phase 不接受这个操作（与 updater 的守卫同源）；
+ * unsupported = 当前安装方式不支持应用内下载；error = 执行时抛了异常或写设置失败（`message` 带原因）。 */
 export type PlusUpdateActResult =
   | { ok: true }
   | { ok: false; error: 'bad-op' | 'invalid' | 'busy' | 'unsupported' | 'error'; message?: string }
@@ -486,9 +502,16 @@ export type PlusClientFrame =
   | { t: 'plus_display_act'; rid: string; act: PlusDisplayAct }
   /**
    * plus 扩展：远程更新操作（#140）：check = 检查更新；download = 应用内下载（仅 installMode === 'auto'）；
-   * install = 重启并安装（仅 phase === 'downloaded'）。电脑端用 `plus_update_act_result` 原样带回 rid。
+   * install = 重启并安装（仅 phase === 'downloaded'）；set-accept-preview = 切「接收预览版更新」（#155，该 op
+   * 必须带布尔 `acceptPreview`，缺 / 非布尔回 invalid、不写设置；其余 op 不带）。电脑端用 `plus_update_act_result` 原样带回 rid。
    */
-  | { t: 'plus_update_act'; rid: string; op: PlusUpdateOp }
+  | { t: 'plus_update_act'; rid: string; op: PlusUpdateOp; acceptPreview?: boolean }
+  /**
+   * plus 扩展（#121）：对一个会话发起动作（撤回 / 压缩 / 回滚列预览与应用撤销 / 删轮），请求-响应式：
+   * 电脑端走与桌面同一条服务层入口（锁 / 闸门一视同仁），只回发起连接一条 `plus_chat_act_result`（rid 原样带回）。
+   * act 见 `PlusChatAct`。sid = 目标会话（成员会话同样可用）。
+   */
+  | { t: 'plus_chat_act'; rid: string; sid: string; act: PlusChatAct }
 
 /** 电脑端 → 手机端的 plus 扩展帧（全部可选；定义见上）。 */
 export type PlusServerFrame =
@@ -628,6 +651,53 @@ export type PlusServerFrame =
    * `Link.file` 拉 gz + `srcdoc` 预览，不自己拼路径；`building` 显示进行中；`failed` 显示 `error` 文案。
    */
   | { t: 'plus_preview'; k: 'list'; rev?: number; items: PlusPreviewItem[] }
+  /**
+   * 对话流式增量（#121）：只发给正看着这个会话的连接（`conn.viewing === sid`），不按档位过滤——档位只决定
+   * 历史消息里带不带过程块，正在发生的这一轮一律给。**判别字段是 `k`**（与 `plus_preview` 的 `k: 'list'`、
+   * `plus_chat_act` 的 `k` 同一命名，不用 `kind`）。`mid` = 这一轮的 `turnId`（同一轮所有增量共用一个 mid，
+   * 手机按它归并成一条正在写的消息；收尾时由 `history` / `plus_member_history` 的 live 帧整轮替换，故 mid
+   * 不需要等于历史消息 id）；`rev` 整数单调，客户端只接受比手上更大的 rev；`reset` = 这一轮被重置（清空重来）。
+   * `text` / `think` 是正文 / 思考增量（节流合并，对齐电脑端 250ms）；`tool` 是该步工具调用的整帧（running→ok/error）。
+   * **终态不新增 done 帧**：收尾沿用既有 `history` / `plus_member_history` 的 live 帧；适配器推 live 帧前
+   * 先 flush 未发增量（见 `chat-stream.ts` 契约），该步已含在 live 帧里的尾量不会在其后再补发一帧；但多步回合里
+   * `onStepSaved` 每步落盘都推整轮 live 帧（`mid` 整轮固定为 `turnId`），live 帧之后仍会有下一步 / 工具结果的
+   * 同 `mid` 增量帧，消费端按「live 整轮替换、其后的 delta 追加」处理。
+   */
+  | {
+      t: 'plus_chat_stream'
+      sid: string
+      mid: string
+      rev: number
+      k: 'delta'
+      text?: string
+      think?: string
+      tool?: PlusChatStreamTool
+      reset?: true
+    }
+  /** 某会话待办清单状态（#121）：状态变化才发（整份替换 `state`，不按档位过滤）。 */
+  | { t: 'plus_chat_todos'; sid: string; state: TodoState }
+  /**
+   * 某会话的后台任务（#121 阶段 3）：**整份快照**（`list` 为空数组 = 没有后台任务），任务名单 / 步骤变化才发
+   * （指纹去重），打开会话 / 重连拉历史时随最新一页补发。没有 `k`、没有 `rev`——与 `plus_chat_todos` 同一口径。
+   * 含正在运行的（`running: true`，带当前步骤 `step`）与本会话已结束的（`running: false`）。
+   * 能力位 `chat-bg` 由电脑端在 `plus_caps` 里声明（单向，与其余 plus 帧同一惯例）：旧手机忽略不认识的帧，
+   * 新手机按收到的 `plus_caps` 判断收不收；不设手机→电脑端的能力声明帧。
+   */
+  | { t: 'plus_chat_bg'; sid: string; list: PlusChatBgTask[] }
+  /**
+   * 某会话待送达的插入消息（#121 阶段 2，输入框能力）：**整份快照**（`pending` 为空数组 = 没有待送达），
+   * 内容变化才发（指纹去重），打开会话 / 重连拉历史时随最新一页补发。没有 `k`、没有 `rev`——与 `plus_chat_todos`
+   * 同一口径。`pending` 复用 `shared/chat-protocol.ts` 的 `PendingInsertInfo`（text + 附件名）。
+   */
+  | { t: 'plus_chat_inserts'; sid: string; pending: PendingInsertInfo[] }
+  /**
+   * 回合被停止 / 出错时未送达的插入退回输入框（#121 阶段 2）：**一次性事件**，只发正看着该会话的连接
+   * （`viewersOf(sid)`），不进快照、重连不重放。`text` 是这些插入合并后的正文，`attachments` 是附件名。
+   */
+  | { t: 'plus_chat_returned'; sid: string; text: string; attachments: string[] }
+  /** `plus_chat_act` 的回执（只回发起连接，rid 原样带回）：成功回显动作键 `k` + data；失败带错误码与可读 message。 */
+  | { t: 'plus_chat_act_result'; rid: string; ok: true; k: PlusChatActKey; data: unknown }
+  | { t: 'plus_chat_act_result'; rid: string; ok: false; error: PlusChatActError; message?: string }
 
 /**
  * 原型清单里的一项（#138 阶段 4）：`status` 三态 + `updatedAt`；`ready` 时附打开定位。
@@ -647,3 +717,71 @@ export interface PlusPreviewItem {
   index?: number
   kind?: PreviewKind
 }
+
+/* ───────── #121：对话流式增量 / 待办 / 会话动作 的细分类型 ───────── */
+
+/** 流式增量里的一个工具调用步（#121）：`args` 与状态摘要随 `tool_call` / `tool_result` 更新。 */
+export interface PlusChatStreamTool {
+  id: string
+  name: string
+  args: unknown
+  status: 'running' | 'ok' | 'error'
+  summary?: string
+  command?: string
+}
+
+/**
+ * 后台任务快照里的一项（#121 阶段 3，`plus_chat_bg`）：某会话的一个后台子智能体（数据源同电脑端 Task 卡：
+ * `backgroundSubagents` 运行表 + 会话 `background` 边车，`running` 取运行表的实时状态）。
+ * - `id` = 开出它的那次调用 id（即 Task 卡 id），也是 `stop-subagent` 的定位键；
+ * - `agent` = 子智能体类型名（`General` / `Explore` …，同 Task 卡的显示名）；
+ * - `title` = 任务标题（派发时的 `description`，没有则回落 `agent`）；
+ * - `step` = 当前这一步在做什么（只在运行中给：有命令给命令，否则「工具名 + 文件路径」；缺省 = 没有步骤说明）。
+ */
+export interface PlusChatBgTask {
+  id: string
+  agent: string
+  title: string
+  running: boolean
+  step?: string
+}
+
+/** 从工具入参里取展示用命令（`args.command`）：非空字符串才给、原样不截断。主进程两处共用（`views.ts` 历史工具块 / `chat-stream.ts` 流式 tool 帧），口径单源。 */
+export function toolCommandOf(args: unknown): string | undefined {
+  if (!args || typeof args !== 'object') return undefined
+  const c = (args as { command?: unknown }).command
+  return typeof c === 'string' && c.trim() ? c : undefined
+}
+
+/**
+ * `plus_chat_act` 的动作（#121）：与电脑端会话动作一一对应，`k` 是动作键。
+ * 回滚相关复用 `shared/chat-protocol.ts` 的类型（`RewindMode`），不另造字段。
+ * 阶段 3 两动作：
+ * - `stop-subagent`：停掉某个后台子智能体（`id` = `plus_chat_bg` 快照里的任务 id，同电脑端 `chat:stop-subagent`）；
+ *   找不到 / 已结束回 `not-found`，缺 `id` 回 `invalid`；
+ * - `reveal`：在电脑上显示交付物（`tool` + `index` = 该交付物卡的 `WebDelivered.tool` / `.index`，同 `deliverables:reveal`）；
+ *   载荷缺字段 / 没有可用 path 的旧交付物回 `invalid`，目标对不上（无此调用 / 无此序号 / 文件不在磁盘上）回 `not-found`。
+ */
+export type PlusChatAct =
+  | { k: 'withdraw' }
+  | { k: 'compact' }
+  | { k: 'rewind-list' }
+  | { k: 'rewind-preview'; turn: number }
+  | { k: 'rewind-apply'; turn: number; mode: RewindMode; force?: string[] }
+  | { k: 'rewind-undo' }
+  | { k: 'delete-turns'; turns: number[] }
+  | { k: 'stop-subagent'; id: string }
+  | { k: 'reveal'; tool: string; index: number }
+
+/** `plus_chat_act_result` 成功时回显的 `k`：与请求动作键同名（withdraw / compact / … / reveal）。 */
+export type PlusChatActKey = PlusChatAct['k']
+
+/** `plus_chat_act_result` 失败时的错误码：桌面端按动作语义翻成这些码，手机端据此给提示。 */
+export type PlusChatActError =
+  | 'bad-action'
+  | 'invalid'
+  | 'not-found'
+  | 'busy'
+  | 'no-undo'
+  | 'bad-turn'
+  | 'error'

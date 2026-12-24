@@ -7,7 +7,7 @@ import {
 } from '../../shared/board-protocol'
 import { runGitRaw } from './git'
 import { listRoots } from './fs-guard'
-import { persist, touchClaim, writableCard, type BoardClaimSource } from './board-store'
+import { persist, touchClaim, writableCard, writeFailedText, type BoardClaimSource } from './board-store'
 
 /**
  * 看板 · 里程碑回刷（主进程）：**AI 专属的写入口**。
@@ -186,7 +186,7 @@ export function addMilestone(
   })
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '回刷里程碑')
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }

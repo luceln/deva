@@ -1,17 +1,28 @@
 import type { BoardAdvanceGate, BoardCard, BoardColumn, BoardDecision, BoardFeatureWriteAction, BoardKind, BoardPriority, BoardProject } from '../shared/board-protocol'
 import type {
+  PendingInsertInfo,
   ReqAdvanceBlock,
   ReqCardBlock,
   ReqCloseoutBlock,
   ReqDecisionBlock,
   ReqDraftBlock,
   ReqKnowledgeBlock,
-  ReqResearchBlock
+  ReqResearchBlock,
+  TodoState
 } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
-import type { PlusModelDef, PlusProvider as WirePlusProvider, MessageLevel, PlusPreviewItem as WirePlusPreviewItem } from '../shared/remote-web-plus'
+import type {
+  MessageLevel,
+  PlusChatAct,
+  PlusChatActError,
+  PlusChatActKey,
+  PlusChatBgTask,
+  PlusModelDef,
+  PlusProvider as WirePlusProvider,
+  PlusPreviewItem as WirePlusPreviewItem
+} from '../shared/remote-web-plus'
 import type { UpdateMode, UpdateState } from '../shared/update'
-import type { WebMessage } from '../shared/remote-web'
+import type { WebDelivered, WebMessage, WebPart, WebServerFrame } from '../shared/remote-web'
 
 /**
  * 二开手机端的共享类型（`plus/` 内唯一数据入口）。
@@ -300,16 +311,20 @@ export interface PlusUpdateAct {
   check(): Promise<PlusUpdateActOutcome>
   download(): Promise<PlusUpdateActOutcome>
   install(): Promise<PlusUpdateActOutcome>
+  /** 切换「接收预览版更新」（#155）：电脑端写设置后推 `plus_update` 快照，界面以快照的 `acceptPreview` 为准。 */
+  setAcceptPreview(next: boolean): Promise<PlusUpdateActOutcome>
 }
 
 /**
  * 电脑端更新（#140）：`version` / `installMode` / `state` 以电脑端 `plus_update` 快照 / 增量为权威。
  * 真实连接只在 `plus_caps.features` 含 `update` 时提供；快照未到 `version` 为空串（界面显示「—」并禁用按钮）。
+ * `acceptPreview`（#155）：电脑端是否接收预览版更新，默认关闭。
  */
 export interface PlusUpdateSource {
   version: string
   installMode: UpdateMode
   state: UpdateState
+  acceptPreview: boolean
   act: PlusUpdateAct
 }
 
@@ -370,6 +385,20 @@ export interface PlusSource {
   update?: PlusUpdateSource
   /** 原型预览清单：真实连接仅在 `plus_caps.features` 含 `preview` 时提供；缺省时入口隐藏。 */
   previews?: PlusPreviewSource
+  /** #121 实时会话状态（流式草稿 + 待办清单）：真实连接仅在 `plus_caps.features` 含 `chat` 时提供。 */
+  chatLive?: (sid: string) => PlusChatLive
+  /** #121 会话动作（撤回 / 压缩 / 回滚 / 删轮）：真实连接仅在 `plus_caps.features` 含 `chat` 时提供；缺省时入口隐藏。 */
+  chatAct?: PlusChatActApi
+  /**
+   * 电脑端是否声明 `rewind` 能力（`plus_caps.features`）：回滚面板与按轮删除（依赖 `rewind-list` 的轮次统计）
+   * 只在为 true 时出现；只声明 `chat` 时菜单只留压缩 / 撤回。
+   */
+  chatRewind?: boolean
+  /**
+   * #121 阶段 2 插入消息退回（`plus_chat_returned`，一次性事件）：回合被停止 / 出错时未送达的插入合并后退回输入框。
+   * 真实连接与 mock 都提供；旧电脑端没有这条帧、也不会调回调。
+   */
+  chatReturned?(cb: (ev: PlusChatReturned) => void): () => void
 }
 
 /** 页面之间的跳转由宿主给（原版 App 用导航栈，mock 用自己的状态）。 */
@@ -383,4 +412,71 @@ export interface PlusNav {
   back(): void
   /** 一次性结果提示：走原版 `store.toast`（顶部 `.toast`，2.6 秒消失；`ok=false` 为错误态）。 */
   toast(text: string, ok?: boolean): void
+}
+
+/* ───────── #121：流式草稿 / 待办 / 会话动作（`plus_chat_stream`、`plus_chat_todos`、`plus_chat_act`） ───────── */
+
+import type { StreamDraft } from './features/chat/stream-draft'
+export type { StreamDraft, DraftStep, ChatStreamDelta } from './features/chat/stream-draft'
+export type { PlusChatAct, PlusChatActError, PlusChatActKey, PlusChatBgTask } from '../shared/remote-web-plus'
+export type { WebNoticeCode } from '../shared/remote-web'
+
+/** 对话页上可发起的会话动作（`shared/remote-web-plus.ts` 的 `PlusChatAct`：七动作 + 阶段 3 的 stop-subagent / reveal）。 */
+export type PlusChatAction = PlusChatAct
+
+/** 一次会话动作的结果：成功带电脑端回的 `data`（形状按 `k`），失败带错误码与可读文案 `message`。 */
+export type PlusChatActOutcome =
+  | { ok: true; k: PlusChatActKey; data: unknown }
+  | { ok: false; error: PlusChatActError; message: string }
+
+/**
+ * #121 手机端会话动作（`plus_chat_act`）：真实连接按 sid 发帧并等 `plus_chat_act_result`（rid 关联）；
+ * mock 直接走内存模拟。失败时 `message` 已按 `PlusChatActError` 翻成人话，界面原样提示并保持可重试。
+ */
+export interface PlusChatActApi {
+  run(sid: string, act: PlusChatAction): Promise<PlusChatActOutcome>
+}
+
+/** #121 阶段 3 `plus_chat_bg` 帧：某会话后台任务的**整份快照**（全量替换，不做增量合并）。 */
+export type PlusChatBgFrame = Extract<WebServerFrame, { t: 'plus_chat_bg' }>
+
+/**
+ * 当前会话的实时状态（`plus_chat_stream` + `plus_chat_todos` + `plus_chat_bg`）：
+ * - `stream`：正在写的草稿（`mid` = 这一轮的 turnId；没有在用流式时缺省）；`rev` 单调，乱序 / 重复帧丢弃；
+ * - `todos`：该会话的待办清单状态（整份替换；没有发过 `plus_chat_todos` 时缺省 = 未知，不显示胶囊）；
+ * - `bg`：该会话的后台任务（`plus_chat_bg` 整份快照；电脑端没声明 `chat-bg` 能力 / 没收到过时缺省）。
+ */
+export interface PlusChatLive {
+  /** 本会话当前的流式草稿（按 sid 取用）。 */
+  stream?: StreamDraft
+  /** 本会话的待办清单状态；`undefined` = 还没收到过。 */
+  todos?: TodoState
+  /** 本会话待送达的插入消息（`plus_chat_inserts` 整份快照）；`undefined` = 还没收到过，空数组 = 没有。 */
+  inserts?: PendingInsertInfo[]
+  /** 本会话的后台任务（`plus_chat_bg` 整份快照）；`undefined` = 没有 / 电脑端没声明 `chat-bg` 能力。 */
+  bg?: PlusChatBgTask[]
+}
+
+/* ───────── #121 阶段 3：三种新消息块 / 交付物路径大小（`shared/remote-web.ts` 的 `WebPart` / `WebDelivered` 同批扩展） ───────── */
+
+/**
+ * 阶段 3 新增的三种消息块，直接取共享 `WebPart` 对应的分支（三种都带 `text`：旧手机走 `note` 兜底原样显示）：
+ * - `compaction`：压缩提示。`steps` 有值 = 一轮进行中压缩（「此前 N 步已压缩为摘要」）；`first` = 较早的对话；
+ *   都没有 = 两轮之间压缩（「以上对话已压缩为摘要」）。新手机用 `summary` / `steps` / `first` 自己拼，不拿 `text` 当摘要。
+ * - `error`：请求失败，`text` 是原始 message。
+ * - `notice`：回合终止说明，`text` 是电脑端算好的整句文案（`code` 见 `WebNoticeCode`，只用来定样式 / 图标）。
+ */
+export type PlusCompactionPart = Extract<WebPart, { k: 'compaction' }>
+export type PlusErrorPart = Extract<WebPart, { k: 'error' }>
+export type PlusNoticePart = Extract<WebPart, { k: 'notice' }>
+export type PlusExtraPart = PlusCompactionPart | PlusErrorPart | PlusNoticePart
+
+/** 交付物卡用的文件信息：共享 `WebDelivered`（阶段 3 起带可选 `path` / `size`，只对已交付文件下发）。 */
+export type PlusDelivered = WebDelivered
+
+/** #121 阶段 2 退回输入框的插入消息（`plus_chat_returned`）：正文已合并，附件只有文件名。 */
+export interface PlusChatReturned {
+  sid: string
+  text: string
+  attachments: string[]
 }

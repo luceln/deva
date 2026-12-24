@@ -49,6 +49,16 @@ export interface DisplayConfig {
 }
 
 /**
+ * `config.json` 顶层 `update` 段（#155）：检查更新的预览通道开关。
+ * 只作文档与字段对照的单一声明——读取端是 `updater.ts` 的 `readAcceptPreview`，严格 `=== true` 才算开，
+ * 缺省 / 非布尔都按关闭；唯一写入口是 `updater.ts` 的 `setAcceptPreview`。
+ */
+export interface UpdateConfig {
+  /** 接收预览版更新：开时检查更新把非 draft 的预览 Release 也算进候选（缺省关）。 */
+  acceptPreview?: boolean
+}
+
+/**
  * `config.json` 顶层 `knowledge` 段（#106 / #144）：知识模块总开关与联网调研门配置。
  * 只作文档与字段对照的单一声明——读取端（`knowledge.ts` 的 `knowledgeEnabled`、
  * `network-research-gate.ts` 的 `readNetworkConfig`）各自 try/catch 回落。

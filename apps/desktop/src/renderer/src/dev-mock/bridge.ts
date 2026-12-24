@@ -54,19 +54,28 @@ import { COMMIT_MANY } from './board-commits-many'
 /* 「谁是归类」的判据与界面**共用一份**（`board-shared.ts` 的 `hasChildren`）：
    界面按它决定卡进不进列，mock 按它决定拦不拦换列。两边各写一套
    就会出现「mock 允许拖、界面里那张卡不在任何列」这种对不上的现象。 */
-import { hasChildren } from '../redesign/board-shared'
+import { categoryStatus, hasChildren } from '../redesign/board-shared'
 import { BOARD_COLUMN_ORDER, effectiveCardType } from '../../../shared/board-protocol'
-import type { BoardCardCheck, BoardQueueState, BoardTestGateState } from '../../../shared/board-protocol'
+import type {
+  BoardCardCheck,
+  BoardQueueState,
+  BoardTestGateState,
+  BoardWriteFailure,
+  BoardWriteFailureKind
+} from '../../../shared/board-protocol'
 /* #77 · A9：结项准入与推进门的判定在 `shared/board-gates.ts`（主进程同一份），不再在 mock 里照抄。
    拒绝文案要求与主进程逐字一致，共用同一份才不会再漂。 */
 import {
   closeoutGate,
+  closedParentMessage,
   evaluateAdvance,
   evaluateAdvanceTargets,
   formatAdvanceBlockReport,
-  gatesBetween
+  gatesBetween,
+  openChildren
 } from '../../../shared/board-gates'
 import type { BoardAdvanceGate } from '../../../shared/board-protocol'
+import { RELEASES_URL, type UpdateState } from '../../../shared/update'
 /* 事项总览的假数据按「一句话事项」协议给出（`shared/items-overview.ts`，主进程 `items:overview`
    的返回形状）：mock 是协议的镜子，不从渲染层 import 类型。 */
 import type {
@@ -352,12 +361,15 @@ export function readItemsScenario(): ItemsScenario {
  * - **board**（默认）：有看板数据。四段俱全（功能线 / 半成品 / 新建卡 / 未提交），
  *   功能线里含一条 `cardRef` 指向已删卡（`title=''` → 显示「#N 已不存在」）与一条 `scope` 线（`cardRef=null`）。
  * - **none**（`?release=none`）：没接看板，只出功能线 / 未提交两段；未提交为空（验空段）。
+ * - **incomplete**（`?release=incomplete`）：在 board 基础上带未完成归类（#150）：顶部警示块、
+ *   事项视图「未完成归类」段（可展开未完成子卡）、功能线 / 半成品上的「所属归类 #N」。
  *
  * 卡片视图的分组（需求 / Bug / 归类）由 `cards[].cardRef.kind` 决定，这里三组都给到。
  */
-function readReleaseScenario(): 'board' | 'none' {
+function readReleaseScenario(): 'board' | 'none' | 'incomplete' {
   try {
-    return new URLSearchParams(window.location.search).get('release') === 'none' ? 'none' : 'board'
+    const v = new URLSearchParams(window.location.search).get('release')
+    return v === 'none' || v === 'incomplete' ? v : 'board'
   } catch {
     return 'board'
   }
@@ -407,11 +419,12 @@ function releaseSummaryMock(): ReleaseSummary {
       newCards: [],
       cards: [],
       halfDone: [],
+      incomplete: [],
       uncommitted: { files: 0, additions: 0, deletions: 0 }
     }
   }
 
-  return {
+  const summary: ReleaseSummary = {
     base,
     head,
     ahead: 12,
@@ -519,8 +532,59 @@ function releaseSummaryMock(): ReleaseSummary {
       }
     ],
     halfDone: [ref('card_req_14', 14, '草稿：看板列表要能按需加载，几千张卡不一次拉完', 'req', 'clarify')],
+    incomplete: [],
     uncommitted: { files: 3, additions: 42, deletions: 8 }
   }
+
+  if (readReleaseScenario() === 'incomplete') {
+    /* 未完成归类（#150）：**多归类、多子卡**（「未完成子卡很多时」的验收形态）。
+       3 个归类 `#101` / `#103` / `#107`。数字与子卡清单**从种子 `BOARD_ALL_CARDS` 现算**
+       （与左栏 `categoryStatus(childrenOf)` 同一批在册子卡、同口径），不再手填；改了 board mock 也不会漂。
+       子卡取自 board mock 的 `board-groups.ts` 与 `board-data.ts`（#101 另有 `card_req_scope` #92），
+       点警示 / 展开后的条目能落到卡详情并显示同一标题。 */
+    /* 与 `board.list()` 同一份数据：有持久化快照就用快照（预览里拖过 / 结过项之后左栏读的是它），
+       否则用种子。不读内存里的 `boardCards`——那是另一个闭包里的变量，这里取不到。 */
+    const all = (readBoardSnapshot()?.cards ?? BOARD_ALL_CARDS) as unknown as Array<Record<string, unknown>>
+    summary.incomplete = ['card_cat_101', 'card_cat_103', 'card_cat_107'].flatMap((id) => {
+      const cat = all.find((c) => c.id === id)
+      if (!cat) return []
+      /* 与 `board.list()` 同范围：未结项、未进回收站；已结项子卡不算在册（左栏同口径）。 */
+      const kids = all.filter((c) => c.parentId === id && !c.closedAt && !c.discardedAt)
+      const st = categoryStatus(kids as never)
+      const open = openChildren(id, all as never) as unknown as Array<Record<string, unknown>>
+      return [
+        {
+          category: ref(
+            String(cat.id),
+            Number(cat.seq),
+            String(cat.title),
+            'category',
+            String(cat.column ?? 'clarify')
+          ),
+          delivered: st.delivered,
+          dropped: st.dropped,
+          shelved: st.shelved,
+          open: open.map((k) =>
+            ref(
+              String(k.id),
+              Number(k.seq),
+              String(k.title),
+              (k.kind as 'req' | 'bug' | 'category') ?? 'req',
+              String(k.column ?? 'clarify')
+            )
+          ),
+          stage: st.stage
+        }
+      ]
+    })
+    /* 功能线与半成品各挂一条所属归类（`parentSeq`），验单卡上的「所属归类 #N」；
+       两条线挂在两个不同归类上（#101 / #103），三条归类都出现在警示块。 */
+    const first = summary.groups[0]
+    if (first?.cardRef) first.cardRef = { ...first.cardRef, parentSeq: 101 }
+    summary.halfDone = summary.halfDone.map((r) => (r.seq === 14 ? { ...r, parentSeq: 103 } : r))
+  }
+
+  return summary
 }
 
 /**
@@ -773,6 +837,56 @@ function createMockApi(): Record<string, unknown> {
     persisted?.cards ?? seedBoardCards(demoCardId, manyCommitsCardId)
   const boardSubs = new Set<() => void>()
   /*
+   * 写盘失败状态（#152，预览态）：真机是主进程 `board-write-state.ts` 的模块级状态
+   * + `taskboard:write-failure-changed` 推送。预览里没有真实写盘冲突，所以由
+   * `__previewWriteFailure(kind)` 直接设 / 清，用来演示提示条与「重新载入看板」按钮。
+   *
+   * 三种 kind 对应主进程的 `BoardWriteFailureKind`（文案照主进程 `board-merge.ts` 的口径）：
+   *   conflict / io / load-failed；传 `null` 或不传 = 恢复到正常（推 null）。
+   * 初始值读 URL `?writeFailure=conflict|io|load-failed`（判据 / 预览直接看那条提示条）。
+   */
+  const writeFailureSubs = new Set<(s: BoardWriteFailure | null) => void>()
+  const writeFailureSample = (kind: BoardWriteFailureKind): BoardWriteFailure => {
+    if (kind === 'conflict') {
+      return {
+        kind,
+        /** 照主进程冲突文案（冲突卡号 / 盘上那份保留 / 重新载入看板恢复）的骨架：一条真实的长句。 */
+        message:
+          '检测到外部写入与本次改动冲突：卡片 #7「滚动跟随时不要抢用户的手动位置」的标题已被别的进程改过，两边改的是同一张卡，无法自动合并。本次没有写入 board.json，盘上那份原样保留。点「重新载入看板」可以按盘上的内容重新载入（内存里尚未保存的改动会丢失），之后就能正常写入。',
+        at: Date.now()
+      }
+    }
+    if (kind === 'io') {
+      return {
+        kind,
+        message: '无法写入 board.json：文件被其他程序占用或没有写权限。本次改动只在内存里，没有存到磁盘。释放占用或修好权限后点「重新载入看板」；在此之前不要关闭应用，否则这次改动会丢失。',
+        at: Date.now()
+      }
+    }
+    return {
+      kind,
+      message: '读取 board.json 失败：文件内容不是合法的 JSON，已把原文件改名保留（board.json.corrupt-<时间戳>），写盘被拦住以免覆盖。修好文件后点「重新载入看板」。',
+      at: Date.now()
+    }
+  }
+  const readWriteFailureScenario = (): BoardWriteFailureKind | null => {
+    try {
+      const v = new URLSearchParams(window.location.search).get('writeFailure')
+      return v === 'conflict' || v === 'io' || v === 'load-failed' ? v : null
+    } catch {
+      return null
+    }
+  }
+  let writeFailureState: BoardWriteFailure | null = (() => {
+    const k = readWriteFailureScenario()
+    return k ? writeFailureSample(k) : null
+  })()
+  const pushWriteFailure = (next?: BoardWriteFailureKind | null): BoardWriteFailure | null => {
+    writeFailureState = next ? writeFailureSample(next) : null
+    writeFailureSubs.forEach((f) => f(writeFailureState))
+    return writeFailureState
+  }
+  /*
    * 队列状态订阅（预览态）：真机走主进程 `board-comments-queue.ts` 的 60ms 合批广播
    * （`taskboard:queue-changed`，载荷与 `queueState()` 同形）→ preload 的 `board.onQueueChanged`。
    * 预览里队列不会自己变，`board.__previewQueueChanged(entries?)` 改快照并推一次，
@@ -791,6 +905,56 @@ function createMockApi(): Record<string, unknown> {
     queueSnapshot = next ?? seedQueueSnapshot()
     queueSubs.forEach((f) => f(queueSnapshot))
     return queueSnapshot
+  }
+  /*
+   * 「接收预览版更新」与检查更新（#155，预览态）：真机是主进程 `updater.ts` 的模块级 state（`update:state`
+   * 推送）+ `update:set-accept-preview`。这里只照最小一份，不演完整状态机：
+   *  - `acceptPreview` 是每个 phase 都带的状态字段，默认关；`setAcceptPreview(v)` 改它并推一次 `onState`
+   *    （同主进程 `syncAcceptPreview`：下载中 / 已下好只换开关值、不动 phase；其余 phase 旧候选作废，回 idle）。
+   *  - `check()` 的结果受开关影响：关时只出正式版（预览里就是「已是最新版本」），开时能查到预览版（`available`）。
+   *  - 不做持久化：刷新预览回到默认关（真机写 config.json）。下载 / 安装仍是 no-op。
+   */
+  let updateState: UpdateState = { phase: 'idle', acceptPreview: false }
+  const updateSubs = new Set<(s: UpdateState) => void>()
+  const pushUpdateState = (next: UpdateState): void => {
+    updateState = next
+    updateSubs.forEach((f) => f(updateState))
+  }
+  const applyAcceptPreview = (next: boolean): boolean => {
+    if (updateState.acceptPreview === next) return true
+    if (updateState.phase === 'downloading' || updateState.phase === 'downloaded') {
+      pushUpdateState({ ...updateState, acceptPreview: next })
+    } else {
+      pushUpdateState({ phase: 'idle', acceptPreview: next })
+    }
+    return true
+  }
+  const checkUpdateMock = (): Promise<void> => {
+    if (
+      updateState.phase === 'checking' ||
+      updateState.phase === 'downloading' ||
+      updateState.phase === 'downloaded'
+    )
+      return Promise.resolve()
+    const acceptPreview = updateState.acceptPreview
+    pushUpdateState({ phase: 'checking', acceptPreview })
+    window.setTimeout(() => {
+      /* 发起检查后开关变了 / 中途换了 phase：这份结果按主进程的 checkSeq 口径作废，不覆盖 state。 */
+      if (updateState.phase !== 'checking' || updateState.acceptPreview !== acceptPreview) return
+      if (!acceptPreview) {
+        pushUpdateState({ phase: 'latest', acceptPreview })
+        return
+      }
+      pushUpdateState({
+        phase: 'available',
+        acceptPreview,
+        release: { version: '0.1.19-preview.1', pageUrl: `${RELEASES_URL}/tag/v0.1.19-preview.1` },
+        /* 预览版走手动下载：界面给出更新说明链接与安装说明，不演 Windows 增量更新那一路。 */
+        mode: 'manual',
+        file: null
+      })
+    }, 300)
+    return Promise.resolve()
   }
   /* 会话事件订阅：预览态复刻主进程 `chat:event` 广播。当前只服务「结项卡重新分析」的两段演出
      （① 打回分析中 ② 重跑完成回填），其余场景仍无推送。 */
@@ -937,6 +1101,17 @@ function createMockApi(): Record<string, unknown> {
     return { ok: true as const, card }
   }
   const cardById = (id: string) => boardCards.find((c) => c.id === id)
+  /**
+   * 父子互锁（#150）：工作项的归属归类已结项时返回拒绝结果，否则 null。
+   * 谓词与文案取自 `shared/board-gates.ts` 的 `closedParentMessage`（主进程 `board-child.ts` 同一份），
+   * 这里只做「查归类 → 走共享函数 → 包成拒绝结果」。
+   */
+  const closedParentReject = (c: Record<string, unknown>) => {
+    const parent = typeof c.parentId === 'string' ? cardById(c.parentId) : undefined
+    const message = closedParentMessage(c as never, parent as never)
+    if (!message) return null
+    return { ok: false as const, reason: 'invalid' as const, message, card: c }
+  }
   /* #57 误挂纠正的预览数据：一条能真的迁（确认后改 mock 卡并广播），一条确认会被拒（演示失败路径）。
      形状照 `main/services/board-correction.ts` 的 `BoardCorrectionProposal`。预览态不按 sessionId 过滤，
      这样无论打开哪个会话都看得到这两条（真机按会话过滤）。 */
@@ -2078,11 +2253,18 @@ function createMockApi(): Record<string, unknown> {
     },
 
     update: {
-      getState: () => Promise.resolve({ status: 'idle' }),
-      check: () => Promise.resolve(),
+      getState: () => Promise.resolve(updateState),
+      check: () => checkUpdateMock(),
       download: () => Promise.resolve(),
       install: () => Promise.resolve(),
-      onState: noopSub
+      /* 同主进程 `update:set-accept-preview`：非布尔不收（返回 false）；写成功返回 true 并推新 state。 */
+      setAcceptPreview: (v: boolean) => Promise.resolve(typeof v === 'boolean' ? applyAcceptPreview(v) : false),
+      onState: (cb: (state: UpdateState) => void) => {
+        updateSubs.add(cb)
+        return () => {
+          updateSubs.delete(cb)
+        }
+      }
     },
 
     clipboard: {
@@ -2516,6 +2698,9 @@ function createMockApi(): Record<string, unknown> {
             message: '这张卡不是子卡（没有 parentId），它没有「子卡状态」；父卡的进度在列上',
             card: cur
           })
+        /* 父子互锁（#150）：所属归类已结项时，改状态 / 搁置都拒。 */
+        const lockedParent = closedParentReject(cur)
+        if (lockedParent) return Promise.resolve(lockedParent)
         const now = Date.now()
         const shelvedNow = typeof cur.shelvedAt === 'number' && cur.shelvedAt > 0
         let next: Record<string, unknown>
@@ -2568,6 +2753,9 @@ function createMockApi(): Record<string, unknown> {
             message: cur.closedAt ? '这张卡已经结项，不能再改' : '这张卡在回收站里，先恢复再操作',
             card: cur
           })
+        /* 父子互锁（#150）：从已结项归类里摘出 / 改挂别的归类也算改写这张工作项。 */
+        const lockedParent = closedParentReject(cur)
+        if (lockedParent) return Promise.resolve(lockedParent)
         const pid = typeof arg?.parentId === 'string' ? arg.parentId.trim() : ''
         const now = Date.now()
         if (!pid) {
@@ -3135,6 +3323,35 @@ function createMockApi(): Record<string, unknown> {
        * 用法（5173 控制台 / 判据）：`window.deva.board.__previewQueueChanged({ entries: [...] })`。
        */
       __previewQueueChanged: (next?: BoardQueueState) => Promise.resolve(pushQueueChanged(next)),
+      /*
+       * ── 写盘失败状态与「重新载入看板」（#152，预览态）──
+       * 照 preload 的签名：`writeFailure()` 取现状、`onWriteFailureChanged(cb)` 订阅（返回退订）、
+       * `reload()` 以盘上为准重载。预览里「盘上」= 种子快照（没有 localStorage 就是 BOARD_ALL_CARDS），
+       * 重载成功 → 清写盘失败状态并广播一次 `taskboard:changed`（界面整列重绘）。
+       * `?writeFailure=conflict` 或控制台 `__previewWriteFailure('conflict')` 演示提示条。
+       */
+      writeFailure: () => Promise.resolve(writeFailureState ? { ...writeFailureState } : null),
+      onWriteFailureChanged: (cb: (state: BoardWriteFailure | null) => void) => {
+        writeFailureSubs.add(cb)
+        return () => {
+          writeFailureSubs.delete(cb)
+        }
+      },
+      reload: (): Promise<{ ok: boolean; message?: string }> => {
+        /* 重载：把内存里的卡整份换回种子（= 盘上那份），清失败状态，广播一次让界面重绘。 */
+        boardCards = seedBoardCards(demoCardId, manyCommitsCardId)
+        try {
+          localStorage.removeItem(BOARD_STORAGE_KEY)
+        } catch {
+          /* localStorage 不可用（sandboxed iframe）：内存态已经重置，不影响本次演示 */
+        }
+        pushWriteFailure(null)
+        boardSubs.forEach((f) => f())
+        return Promise.resolve({ ok: true })
+      },
+      /* 只在预览存在：`__previewWriteFailure('conflict' | 'io' | 'load-failed' | null)` 设 / 清失败态。 */
+      __previewWriteFailure: (kind?: BoardWriteFailureKind | null) =>
+        Promise.resolve(pushWriteFailure(kind ?? null)),
       setSettings: (patch: Record<string, unknown>) => {
         const clean = { ...patch }
         /* 与主进程 `writeBoardSettings` 同口径：defaultKind 只接受三者之一，非法值忽略。 */

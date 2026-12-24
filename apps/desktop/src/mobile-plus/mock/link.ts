@@ -24,6 +24,10 @@ export interface MockLinkHost {
   session(sid: string): WebSession | undefined
   /** 发送前的校验（同电脑端 `send`）：返回拒绝原因，undefined = 收下。 */
   rejectSend(sid: string, text: string, files?: string[]): string | undefined
+  /** #121 流式回复：由 mock 后端按 `MOCK_STREAM` 逐帧推进草稿（返回 true 表示这一轮由它收尾，不走固定的 700ms 回执）。 */
+  streamReply?(sid: string, text: string, insert: boolean): boolean
+  /** 停止这一轮的模拟流式（用户点了停止）。 */
+  stopStream?(sid: string): void
   models(): WebModel[]
   personas(): WebPersona[]
 }
@@ -119,6 +123,13 @@ export class MockLink {
     this.ev.onFrame({ t: 'sessions', list: this.host.sessions() })
   }
 
+  /** #121 流式收尾 / 会话动作改写历史后：把最新历史与会话帧推给 App。 */
+  syncSession(sid: string): void {
+    if (this.closed) return
+    this.emitHistory(sid)
+    this.emitSession(sid)
+  }
+
   send(f: WebClientFrame): boolean {
     if (this.closed) return false
     switch (f.t) {
@@ -139,6 +150,7 @@ export class MockLink {
           this.timers.delete(timer)
           this.replies.delete(f.sid)
         }
+        this.host.stopStream?.(f.sid)
         this.host.setBusy(f.sid, false)
         this.emitSession(f.sid)
         return true
@@ -171,6 +183,8 @@ export class MockLink {
     if (this.closed) return { ok: false, message: t('notConnected') }
     const refused = this.host.rejectSend(sid, text, files)
     if (refused) return { ok: false, message: refused }
+    // #121：发送时会话正忙 → 这条是「待送达的插入消息」，mock 记下来供「撤回」取回。
+    const insert = this.host.session(sid)?.busy === true
     const { at } = this.host.appendUser(sid, text, files)
     this.emitHistory(sid)
     this.host.setBusy(sid, true, t('busy'))
@@ -180,6 +194,8 @@ export class MockLink {
       window.clearTimeout(existing)
       this.timers.delete(existing)
     }
+    // #121：有流式模拟时由它逐帧推进草稿并收尾；没有（或纯附件）才走原来的 700ms 固定回执。
+    if (!files?.length && this.host.streamReply?.(sid, text, insert)) return { ok: true, at }
     const timer = this.later(() => {
       this.replies.delete(sid)
       if (this.closed) return

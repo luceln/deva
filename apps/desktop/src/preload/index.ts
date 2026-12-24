@@ -41,7 +41,12 @@ import type {
   ContextUsage,
   BlockedProviderRef,
   BrokenRef,
-  ModelSwapResult
+  ModelSwapResult,
+  RewindTurnStat,
+  RewindPreview,
+  RewindApplyRequest,
+  RewindApplyResult,
+  RewindUndoResult
 } from '../shared/chat-protocol'
 import type { ConfigChangedEvent, ConfigSetResult } from '../shared/config-protocol'
 // 二开独有的两块通道独立成模块（上游没有这些功能，搬出去可避免上游改动本文件时冲突）。
@@ -69,8 +74,10 @@ import type {
   BoardProjectDeleteMode,
   BoardProjectUpdate,
   BoardQueueState,
+  BoardReloadResult,
   BoardSettings,
   BoardTestGateState,
+  BoardWriteFailure,
   BoardWriteResult
 } from '../shared/board-protocol'
 /**
@@ -193,63 +200,7 @@ export interface MemberMeta {
 /** 名片草稿（角色 / 定时任务）：主进程与渲染层共用 shared/drafts.ts。 */
 export type { AgentDraft, AutotaskDraft }
 
-/** 回滚列表里每轮自身的改动量（与 services/checkpoints.ts 的 RewindTurnStat 对齐）。 */
-export interface RewindTurnStat {
-  turn: number
-  fileCount: number
-  added: number
-  removed: number
-  /** 含近似 / 二进制 / 过大等无法精确计数的文件。 */
-  approx: boolean
-  hasExec: boolean
-}
-
-/** 回滚对单个文件的动作：写回 / 删除（目标是不存在）/ 重建（现已不存在）/ 无需改动。 */
-export type RewindAction = 'restore' | 'delete' | 'create' | 'none'
-/** ok=可回滚；conflict=回滚点之后被外部改过；link=链接文件跳过。 */
-export type RewindStatus = 'ok' | 'conflict' | 'link' | 'blob_missing' | 'too_large'
-
-/** 回滚预览里的一个文件（只有摘要，不含内容；与 services/checkpoints.ts 的 RewindFile 对齐）。 */
-export interface RewindFile {
-  path: string
-  rel: string
-  action: RewindAction
-  status: RewindStatus
-  added?: number
-  removed?: number
-  approx?: boolean
-  binary?: boolean
-}
-
-export interface RewindPreview {
-  files: RewindFile[]
-  /** 目标轮起跑过的命令：其影响无法撤销，面板只提示条数不逐条列出。 */
-  commands: string[]
-}
-
-/** 回滚模式：both=代码与对话 / conversation=仅对话 / code=仅代码。 */
-export type RewindMode = 'both' | 'conversation' | 'code'
-
-export interface RewindApplyRequest {
-  sessionId: string
-  turn: number
-  mode: RewindMode
-  /** 勾选「仍然覆盖」的冲突文件路径（RewindFile.path）。 */
-  force?: string[]
-}
-
-export type RewindApplyResult =
-  | {
-      ok: true
-      messages: DisplayMessage[]
-      restored: string[]
-      skipped: { rel: string; reason: RewindStatus | 'error' }[]
-    }
-  | { ok: false; error: 'no-session' | 'busy' | 'bad-turn' }
-
-export type RewindUndoResult =
-  | { ok: true; messages: DisplayMessage[]; restored: string[]; skipped: string[] }
-  | { ok: false; error: 'no-undo' | 'busy' }
+/** 回滚（#121）：九件套类型唯一来源在 shared/chat-protocol.ts，由上面的 `export type *` 整份转发，不再复述。 */
 
 /** 技能记录（与 services/skills.ts 的 SkillRecord 对齐）。 */
 export interface SkillRecord {
@@ -1544,6 +1495,30 @@ const api = {
      */
     queueState: (): Promise<BoardQueueState> => ipcRenderer.invoke('taskboard:queue-state'),
     /*
+     * ── 写盘失败状态与「重新载入看板」（#152）──
+     *
+     * 盘上 board.json 被外部改过、且与本进程内存里的同卡改动合不上时，主进程拒写盘并保持拒写
+     * （不重载就一直撞同一冲突）。界面据 `writeFailure()` / `onWriteFailureChanged` 显示提示，
+     * 用户点「重新载入看板」调 `reload()`：丢掉内存里尚未落盘的改动，以盘上那份为准重新载入，
+     * 之后写盘恢复。
+     */
+    /**
+     * 重新载入看板：清空内存态并以盘上 `board.json` 为准重新载入（语义同重启）。
+     * 内存里尚未保存的改动会被丢弃；失败时返回 `{ ok:false, message }`（文件损坏时原文件已改名保留）。
+     */
+    reload: (): Promise<BoardReloadResult> => ipcRenderer.invoke('taskboard:reload'),
+    /** 最近一次写盘失败的状态（写成功 / 重新载入成功后为 null）。 */
+    writeFailure: (): Promise<BoardWriteFailure | null> => ipcRenderer.invoke('taskboard:write-failure'),
+    /**
+     * 订阅写盘失败状态变化（`taskboard:write-failure-changed`）。
+     * 载荷 = `BoardWriteFailure | null`（`null` 表示已恢复：写盘成功或重新载入成功）。返回取消订阅函数。
+     */
+    onWriteFailureChanged: (cb: (state: BoardWriteFailure | null) => void): (() => void) => {
+      const listener = (_e: unknown, state: BoardWriteFailure | null): void => cb(state)
+      ipcRenderer.on('taskboard:write-failure-changed', listener)
+      return () => ipcRenderer.removeListener('taskboard:write-failure-changed', listener)
+    },
+    /*
      * ── 项目（多项目）──
      *
      * 项目是**互斥单值归属**（不是标签）：一张卡只属于一个项目。
@@ -1779,6 +1754,8 @@ const api = {
     check: (): Promise<void> => ipcRenderer.invoke('update:check'),
     download: (): Promise<void> => ipcRenderer.invoke('update:download'),
     install: (): Promise<void> => ipcRenderer.invoke('update:install'),
+    /** 切「接收预览版更新」（#155）：写 config.json 的 `update.acceptPreview`，返回是否写入成功。 */
+    setAcceptPreview: (v: boolean): Promise<boolean> => ipcRenderer.invoke('update:set-accept-preview', v),
     onState: (cb: (state: UpdateState) => void): (() => void) => {
       const listener = (_e: unknown, state: UpdateState): void => cb(state)
       ipcRenderer.on('update:state', listener)

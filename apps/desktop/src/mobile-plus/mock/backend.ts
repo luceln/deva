@@ -9,6 +9,7 @@ import type { MockBridge } from '../plus-bridge'
 import type {
   PlusBoardAct,
   PlusBoardData,
+  PlusChatReturned,
   PlusDisplayAct,
   PlusModelSettingsData,
   PlusModelSource,
@@ -19,6 +20,7 @@ import type {
 } from '../plus-types'
 import { colLabel, nextColumn, type MobileColumn } from '../features/board/board-model'
 import { createMockBoardAct } from './board-act'
+import { createMockChat } from './chat'
 import { createMockModelAct, MODEL_SETTINGS } from './models'
 import { createMockUpdate } from './update'
 import { BOARD, INLINE_REQUEST, MAIN_SID, MEMBERS, MESSAGES, PERSONAS, REQUESTS, SESSIONS, initialRuntime } from './data'
@@ -70,6 +72,9 @@ export class MockBackend implements MockBridge, MockLinkHost {
   private modelData: PlusModelSettingsData = MODEL_SETTINGS
   private modelSettings: PlusModelSource
   private mockUpdate: ReturnType<typeof createMockUpdate>
+  private chat: ReturnType<typeof createMockChat>
+  /** #121 阶段 2 退回输入框的订阅者（mock 的 `plus_chat_returned` 等价物：停止回合时未送达的插入退回）。 */
+  private readonly returnedSubs = new Set<(ev: PlusChatReturned) => void>()
   private mockLink: MockLink | null = null
   private displayLevel: MessageLevel = initialMockDisplay()
   private readonly displayAct: PlusDisplayAct = {
@@ -106,7 +111,38 @@ export class MockBackend implements MockBridge, MockLinkHost {
       notify: () => this.notify(),
       reconnect: () => this.mockLink?.simulateReconnect(900)
     })
+    // #121 mock 的流式草稿 / 待办清单 / 会话动作：历史改写走同一份 mock 历史，改完推帧给 App。
+    this.chat = createMockChat({
+      history: (sid) => this.histories.get(sid) ?? [],
+      setHistory: (sid, list) => {
+        this.histories.set(sid, list)
+      },
+      session: (sid) => this.sessionsState.find((s) => s.id === sid),
+      endTurn: (sid, text) => {
+        this.appendAssistant(sid, text)
+        this.setBusy(sid, false)
+        this.mockLink?.syncSession(sid)
+      },
+      sync: (sid) => {
+        this.mockLink?.syncSession(sid)
+        this.notify()
+      },
+      returned: (sid, text, attachments) => {
+        for (const cb of [...this.returnedSubs]) cb({ sid, text, attachments })
+      },
+      notify: () => this.notify()
+    })
     this.snapshot = { plus: this.buildPlus() }
+  }
+
+  // ── #121 mock 流式回复（MockLink 发送后调用） ──
+  streamReply = (sid: string, text: string, insert: boolean): boolean => {
+    this.chat.stream(sid, text, insert)
+    return true
+  }
+
+  stopStream = (sid: string): void => {
+    this.chat.stop(sid)
   }
 
   // ── MockBridge ──
@@ -402,7 +438,16 @@ export class MockBackend implements MockBridge, MockLinkHost {
       modelSettings: this.modelSettings,
       display: { level: this.displayLevel, act: this.displayAct },
       update: { ...this.mockUpdate.data(), act: this.mockUpdate.act },
-      previews: { items: PREVIEWS }
+      previews: { items: PREVIEWS },
+      chatLive: (sid) => this.chat.live(sid),
+      chatAct: this.chat.act,
+      chatRewind: true,
+      chatReturned: (cb) => {
+        this.returnedSubs.add(cb)
+        return () => {
+          this.returnedSubs.delete(cb)
+        }
+      }
     }
   }
 

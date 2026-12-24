@@ -945,7 +945,9 @@ const zhCN: MessageTree = {
       checkFailed: '检查更新失败',
       downloadFailed: '下载更新失败',
       retry: '重试',
-      openReleases: '前往下载页'
+      openReleases: '前往下载页',
+      acceptPreview: '接收预览版更新',
+      acceptPreviewHint: '默认关闭。开启后，检查更新会发现预览版（Windows 安装版走应用内增量更新）。'
     }
   },
   models: {
@@ -2635,7 +2637,10 @@ const en: MessageTree = {
       checkFailed: 'Couldn’t check for updates',
       downloadFailed: 'Couldn’t download the update',
       retry: 'Retry',
-      openReleases: 'Open downloads page'
+      openReleases: 'Open downloads page',
+      acceptPreview: 'Receive preview updates',
+      acceptPreviewHint:
+        'Off by default. When enabled, checking for updates also finds preview releases (in-app incremental updates apply to the Windows installer build).'
     }
   },
   models: {

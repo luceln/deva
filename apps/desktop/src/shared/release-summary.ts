@@ -8,6 +8,7 @@
  * 本文件只放**能同时被四个运行环境 import** 的东西：类型定义 + 纯函数，不 import electron / fs / node:*，
  * 不碰 window / document。
  */
+import type { CategoryStatus } from './board-shared-logic'
 
 /** 卡类型：需求 / Bug / 归类（归类是 `cardType='category'` 的卡，本面板按 kind 单独成组）。 */
 export type ReleaseCardKind = 'req' | 'bug' | 'category'
@@ -22,6 +23,29 @@ export interface ReleaseCardRef {
   column: string
   /** 结项时刻（毫秒）；未结项为 null。 */
   closedAt: number | null
+  /** 所属归类（工作项的 `parentId` 对应归类的 seq）；独立卡 / 归类 / 已删卡没有这个字段（#150）。 */
+  parentSeq?: number
+}
+
+/**
+ * 本次发版涉及的一类「还有未结算工作项」的归类（#150 发版完整性检查）。
+ *
+ * 只查本次发版**涉及**的归类：本次区间有提交的卡所属归类、本次新建的归类、有 doing 工作项的归类。
+ * 全 `pending` 且本次没有活动的 `backlog` 归类不进清单。搁置中的工作项只计 `shelved`，不算阻塞。
+ */
+export interface ReleaseIncomplete {
+  /** 归类本身。 */
+  category: ReleaseCardRef
+  /** 已交付（done）的工作项数。 */
+  delivered: number
+  /** 已取消（dropped）的工作项数。 */
+  dropped: number
+  /** 搁置中（shelvedAt 有值）的工作项数；不阻塞，只计数。 */
+  shelved: number
+  /** 未结算且未搁置的工作项（pending / doing），逐张列出。 */
+  open: ReleaseCardRef[]
+  /** 归类派生状态（`categoryStatus().stage`）。 */
+  stage: CategoryStatus['stage']
 }
 
 /**
@@ -77,6 +101,8 @@ export interface ReleaseSummary {
   cards: ReleaseCardStat[]
   /** 半成品卡（`cards` 里 `halfDoneReason` 非空的那批，单独列出）。 */
   halfDone: ReleaseCardRef[]
+  /** 本次发版涉及、且还有未结算工作项的归类（#150）；没有时为空数组。 */
+  incomplete: ReleaseIncomplete[]
   /** 未提交改动统计。 */
   uncommitted: { files: number; additions: number; deletions: number }
 }

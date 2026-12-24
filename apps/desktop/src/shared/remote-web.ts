@@ -1,5 +1,6 @@
 import type { ActionValue, PromptView } from './remote-views'
 import type { PreviewKind } from './previews'
+import type { NoticeCode } from './chat-protocol'
 import type { PlusClientFrame, PlusServerFrame } from './remote-web-plus'
 
 /**
@@ -149,6 +150,13 @@ export interface WebDelivered {
    * 手机端据 lanUrl 是否为 null 决定是否显示「打开原型」入口。
    */
   preview?: WebDeliveredPreview
+  /**
+   * 交付物的真实绝对路径与文件大小（#121 阶段 3）：只对**已交付文件**、且电脑端交付记录里能取到磁盘上确实存在的
+   * 那个文件时才给（同 `deliverables:inspect` 的 path / size 口径）；取不到就省略，不造。
+   * `path` 也是手机端 `reveal`（在电脑上显示）的可用判据。旧手机不认这两个字段，忽略。
+   */
+  path?: string
+  size?: number
 }
 
 /**
@@ -164,11 +172,34 @@ export interface WebReceipt {
   detail?: string
 }
 
-/** 一条助手回复里的内容：一段正文、一个交付的文件、一行提示（已停止、出错等）、一行回执，按出现的先后排列。 */
+/**
+ * 规则提示的终止码（手机端 `notice` 块的 `code`）：就是 `shared/chat-protocol.ts` 的 `NoticeCode`（单一来源，
+ * 不另写字面量）。手机端只拿它定样式 / 图标，正文一律用帧里算好的 `text`。
+ */
+export type WebNoticeCode = NoticeCode
+
+/**
+ * 一条助手回复里的内容：一段正文、一个交付文件、一行提示（已停止、出错等）、一行回执、一次工具调用，
+ * 按出现的先后排列。
+ * `tool`（#137 消息显示档位）：只有「不展示思考」「全部消息」两档下发，精简档不下发（与旧版一致）；
+ * 手机端折叠成「已运行 <命令>」一行，点开看 `command` / `text`（工具摘要）。
+ *
+ * `compaction` / `error` / `notice`（#121 阶段 3）：**三个都必须带必填的 `text`**——旧手机只认 `receipt` / `text` /
+ * `file` 三分支，其余一律落到 `note` 兜底（`<div className="note">{p.text}</div>`），少了下发方就会出空行。
+ */
 export type WebPart =
   | { k: 'text'; text: string }
+  /** 思考块（#121）：由 StoredSession.thinking 边车按 tool_use id 还原；按档位可见（不显示思考档不下发）。 */
+  | { k: 'thinking'; text: string }
   | { k: 'file'; file: WebDelivered }
   | { k: 'note'; text: string }
+  | { k: 'tool'; name: string; command?: string; text?: string }
+  /** 压缩提示（#121 阶段 3）：`summary` 是摘要正文（手机端折叠显示）；`steps` 有值 = 一轮进行中压缩；`first` = 前面没有任何消息。`text` 是给旧手机兜底的一整句。 */
+  | { k: 'compaction'; text: string; summary: string; first?: boolean; steps?: number }
+  /** 请求失败红框（#121 阶段 3）：`text` 是原始 message（电脑端不加前缀，手机端自己配图标 / 样式）。 */
+  | { k: 'error'; text: string }
+  /** 回合终止说明（#121 阶段 3）：`code` 定样式 / 图标，`text` 是电脑端算好的整句文案（旧手机直接当 `note` 显示）。 */
+  | { k: 'notice'; code: WebNoticeCode; text: string }
   | WebReceipt
 
 /**

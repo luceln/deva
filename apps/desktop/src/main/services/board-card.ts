@@ -42,6 +42,7 @@ import {
   sanitizeActor,
   touchClaim,
   writableCard,
+  writeFailedText,
   type BoardClaimSource
 } from './board-store'
 
@@ -269,7 +270,7 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
   }
   cache.set(card.id, card)
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card }
   }
   return { ok: true, card }
 }
@@ -443,7 +444,7 @@ export function updateCard(input: BoardCardUpdate, caller?: BoardCaller): BoardW
 
   c.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -511,7 +512,7 @@ export function setCardType(
   c.updatedAt = Date.now()
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, cardType === 'category' ? '改成归类' : '改成工作项')
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -576,7 +577,7 @@ export function deleteCard(id: string, caller?: BoardCaller): BoardWriteResult<n
   c.discardedAt = now
   c.updatedAt = now
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已移入回收站，但写入 board.json 失败' }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已移入回收站，但写入 board.json 失败') }
   }
   return { ok: true, card: null }
 }
@@ -644,7 +645,7 @@ export function confirmDraft(id: string, caller?: BoardCaller): BoardWriteResult
     child.updatedAt = now
   }
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }
@@ -1195,7 +1196,7 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 而用户看不出原因。真要那么做，必须先在协议里加 `closedFromColumn`。
    */
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已结项，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已结项，但写入 board.json 失败'), card: c }
   }
   return { ok: true, card: c }
 }

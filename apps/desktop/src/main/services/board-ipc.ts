@@ -5,7 +5,8 @@ import { listClosed, listTrash, reopenCard, restoreDiscarded } from './board-arc
 import { addComment, removeComment, setCommentBlocking, setCommentResolved } from './board-comment'
 import { confirmBoardCorrection, listBoardCorrections } from './board-correction'
 import { addDecision, removeDecision, setDecisionRejectReason, setDecisionStage, setDecisionStatus } from './board-decision'
-import { ensureLoaded, getCard, isClosed, isDiscarded, listCards, setBoardWindow } from './board-store'
+import { ensureLoaded, getCard, getWriteFailure, isClosed, isDiscarded, listCards, reloadBoardFromDisk, setBoardWindow } from './board-store'
+import { onWriteFailureChanged } from './board-write-state'
 import { readBoardSettings, writeBoardSettings } from './board-settings'
 import { addCommit, addCommitComment, removeCommit } from './board-commits'
 import {
@@ -85,8 +86,10 @@ import {
   type BoardProjectDeleteMode,
   type BoardProjectUpdate,
   type BoardQueueState,
+  type BoardReloadResult,
   type BoardSettings,
   type BoardTestGateState,
+  type BoardWriteFailure,
   type BoardWriteResult
 } from '../../shared/board-protocol'
 
@@ -333,6 +336,12 @@ export function sessionTitle(sessionId: string): string {
  */
 let queuePushOff: (() => void) | null = null
 
+/**
+ * 写盘失败状态推送的取消订阅句柄（#152，同 `queuePushOff`：重复调用 `registerBoardIpc` 时先撤旧的）。
+ * 推 `taskboard:write-failure-changed`，载荷 = `BoardWriteFailure | null`（写成功 / 重新载入成功后为 null）。
+ */
+let writeFailurePushOff: (() => void) | null = null
+
 export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
   setBoardWindow(getWindow)
 
@@ -356,8 +365,33 @@ export function registerBoardIpc(getWindow: () => BrowserWindow | null): void {
     }
   })
 
+  /*
+   * 写盘失败状态推送（#152）：`taskboard:write-failure-changed`，载荷 = `BoardWriteFailure | null`。
+   * 失败时推原因（冲突 / IO / 载入失败），写盘成功或「重新载入看板」成功后推 null 让界面收起提示。
+   * 界面也可用 `taskboard:write-failure` 拉一次当前值（窗口晚于失败发生打开的场合）。
+   */
+  writeFailurePushOff?.()
+  writeFailurePushOff = onWriteFailureChanged((state) => {
+    try {
+      getWindow()?.webContents.send('taskboard:write-failure-changed', state)
+    } catch {
+      /* 窗口已销毁 / 正在关闭：广播失败不影响写盘本身 */
+    }
+  })
+
   ipcMain.handle('taskboard:list', (): BoardCard[] => listCards())
   ipcMain.handle('taskboard:get', (_e, id: string): BoardCard | null => getCard(id))
+
+  /*
+   * #152：写盘失败状态的读取与「重新载入看板」出口。
+   *
+   * - `taskboard:write-failure`：最近一次写盘失败状态（无失败 / 已恢复时 null）；
+   * - `taskboard:reload`：丢内存态、以盘上 board.json 为准重新载入（等价重启；冲突拒写后靠它恢复）。
+   *
+   * 两者都不写盘、不改盘上文件（重载只在文件损坏时按既有 quarantine 语义改名保留原文件）。
+   */
+  ipcMain.handle('taskboard:write-failure', (): BoardWriteFailure | null => getWriteFailure())
+  ipcMain.handle('taskboard:reload', (): BoardReloadResult => reloadBoardFromDisk())
 
   /* ── 项目 CRUD 七个通道 ───────────────────────────────────────────────────────
    *

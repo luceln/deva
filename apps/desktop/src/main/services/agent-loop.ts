@@ -40,7 +40,7 @@ import {
   usageGateResult,
   usageListingPart
 } from './tool-search'
-import { DEFERRED_MEMBER_TOOLS, MAIN_MEMBER_TOOLS, MEMBER_SIDE_TOOLS } from './members'
+import { DEFERRED_MEMBER_TOOLS, MAIN_MEMBER_TOOLS, MEMBER_SIDE_TOOLS, realUserText } from './members'
 import {
   PARALLEL_READ_TOOLS,
   SUBAGENT_EXCLUDED
@@ -54,6 +54,8 @@ import { sealedDecision } from './sealed'
 import { HANDOFF_TOOL, stubLongInforms } from './handoff'
 import { dispatchMcpTool } from './mcp'
 import { registerReqProposal } from './req-proposal'
+/* #130 第 5 条：灰区 Gatekeeper 的接线（模块加载即把执行器注册进 quality-guard）。 */
+import './gatekeeper'
 import {
   checkApprovalGate,
   checkDecisionGate,
@@ -327,6 +329,8 @@ export interface LoopRun {
 /** 一步模型请求的产出，见 streamModelStep。 */
 interface ModelStep {
   assistantText: string
+  /** 本步思考全文（#121 起随 tool_use 落进 StoredSession.thinking，手机回看据此还原思考块）。 */
+  thinking: string
   toolCalls: StepToolCall[]
   stopReason: StopReason
   /** 本步被中止 / 出错打断（而非干净结束），见 commitStep。 */
@@ -962,7 +966,7 @@ async function streamModelStep(run: LoopRun): Promise<ModelStep> {
     }
     break // 本步干净结束
   }
-  return { assistantText, toolCalls, stopReason, interrupted, pendingUsage, usageGated }
+  return { assistantText, toolCalls, stopReason, interrupted, pendingUsage, usageGated, thinking: thinkingText }
 }
 
 /**
@@ -991,6 +995,13 @@ async function commitStep(
     })
   if (content.length) history.push({ role: 'assistant', content })
   if (assistantText) run.finalText = assistantText
+  // 思考落盘（#121）：按本步首个 tool_use 的 id 记这份思考（只作展示，不进 messages / 不回放模型）。
+  // 没有工具调用的收尾步无 tool_use 可作键，不记（旧会话无此字段，回看不产思考块）。
+  if (st.thinking.trim() && toolCalls.length) {
+    const anchor = toolCalls[0].id
+    const sess = getSession(sessionId)
+    if (sess) sess.thinking = { ...sess.thinking, [anchor]: st.thinking }
+  }
 
   const cut: 'aborted' | 'error' | 'degenerate' | null =
     interrupted ?? (stopReason === 'aborted' || stopReason === 'error' ? stopReason : null)
@@ -1266,6 +1277,14 @@ function writeGuardLoopTools(input: {
   const { run, interactive, depth } = input
   const { turnId, sessionId, ctx } = run.args
   const ask = (questions: AskQuestion[]): Promise<string[] | null> => askUser(turnId, sessionId, questions)
+  const latestUserTextOf = (history: Message[]): string => {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const t = realUserText(history[i])
+      if (t === null) continue
+      return t.trim()
+    }
+    return ''
+  }
   const handler = async (tc: StepToolCall): Promise<LoopToolOutcome | null> => {
     /*
      * #132「任务批次」粒度：把本会话当前认领的看板卡 id 作为 `taskId` 传下去（每轮现取）。
@@ -1289,6 +1308,8 @@ function writeGuardLoopTools(input: {
       /* #130 信任分的「模型强度」信号：本轮的模型（provider + model 查 antiHandroll.modelTrust）。 */
       providerId: run.args.model.providerId,
       modelId: run.args.model.model,
+      /* 灰区 Gatekeeper 的 reasoning-blind 输入：用户最近一条消息原文（只给消息，不给模型推理）。 */
+      userText: latestUserTextOf(run.args.history),
       ask
     })
     return r ? guardOutcome(r) : null

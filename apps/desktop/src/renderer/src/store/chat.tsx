@@ -40,6 +40,7 @@ import type {
   DisplayMessage,
   HandoffInfo,
   MemberReport,
+  NoticeCode,
   PendingInsertInfo,
   /** 主会话里成员会话仍待确认的需求卡（#144 主进程投影）。 */
   PendingMemberReq,
@@ -265,10 +266,7 @@ export type ChatBlock =
    * 只收主进程会落盘的那几种（与 DisplayBlock 同集）：不落盘的提示（尚未选择模型 / 无需压缩 /
    * 压缩失败 / 发送失败）一律走 toast——做成气泡重启即消失，前后不一致。
    */
-  | {
-      kind: 'notice'
-      code: 'truncated' | 'empty' | 'refused' | 'restored' | 'aborted' | 'step_limit' | 'repeated' | 'degenerate'
-    }
+  | { kind: 'notice'; code: NoticeCode }
   /**
    * 压缩提示（只来自主进程重建），摘要正文默认折叠、点开才显示。steps 有值 = 一轮进行中压缩，是执行步骤里的
    * 一个节点（「此前 N 步已压缩为摘要」，不计入步数）；否则是两轮之间自成一条的分隔提示（first = 前面没有消息）。

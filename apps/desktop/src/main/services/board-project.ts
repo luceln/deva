@@ -17,7 +17,8 @@ import {
   persist,
   projectCache,
   requireHuman,
-  writableCard
+  writableCard,
+  writeFailedText
 } from './board-store'
 import { isInsideRoot } from './worktree/paths'
 
@@ -194,7 +195,7 @@ export function createProject(input: BoardProjectCreate): BoardWriteResult<Board
   const project: BoardProject = { id: randomUUID(), name, root, createdAt: Date.now(), updatedAt: Date.now() }
   projectCache.set(project.id, project)
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已创建，但写入 board.json 失败', card: project }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已创建，但写入 board.json 失败'), card: project }
   }
   return { ok: true, card: project }
 }
@@ -250,7 +251,7 @@ export function updateProject(id: string, patch: BoardProjectUpdate): BoardWrite
   p.root = nextRoot
   p.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已更新，但写入 board.json 失败', card: p }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已更新，但写入 board.json 失败'), card: p }
   }
   return { ok: true, card: p }
 }
@@ -283,7 +284,7 @@ export function archiveProject(id: string): BoardWriteResult<BoardProject> {
   p.archivedAt = Date.now()
   p.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已归档，但写入 board.json 失败', card: p }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已归档，但写入 board.json 失败'), card: p }
   }
   return { ok: true, card: p }
 }
@@ -308,7 +309,7 @@ export function unarchiveProject(id: string): BoardWriteResult<BoardProject> {
   delete p.archivedAt
   p.updatedAt = Date.now()
   if (!persist()) {
-    return { ok: false, reason: 'write-failed', message: '内存已恢复，但写入 board.json 失败', card: p }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已恢复，但写入 board.json 失败'), card: p }
   }
   return { ok: true, card: p }
 }
@@ -410,7 +411,7 @@ export function deleteProject(
     p.archivedAt = Date.now()
     p.updatedAt = Date.now()
     if (!persist()) {
-      return { ok: false, reason: 'write-failed', message: '内存已归档，但写入 board.json 失败' }
+      return { ok: false, reason: 'write-failed', message: writeFailedText('内存已归档，但写入 board.json 失败') }
     }
     return { ok: true, card: null }
   }
@@ -418,7 +419,7 @@ export function deleteProject(
   /* 没有卡的正常情况：直接把项目删掉，不必问卡的去向。 */
   if (affected.length === 0) {
     projectCache.delete(id)
-    if (!persist()) return { ok: false, reason: 'write-failed', message: '内存已删除，但写入 board.json 失败' }
+    if (!persist()) return { ok: false, reason: 'write-failed', message: writeFailedText('内存已删除，但写入 board.json 失败') }
     return { ok: true, card: null }
   }
 
@@ -469,7 +470,7 @@ export function deleteProject(
   projectCache.delete(id)
   if (!persist()) {
     /* 内存已改（卡迁走、项目已删），只是没落盘。按 `BoardWriteResult` 的口径如实报 `write-failed`。 */
-    return { ok: false, reason: 'write-failed', message: '内存已迁移并删除，但写入 board.json 失败', moved }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已迁移并删除，但写入 board.json 失败'), moved }
   }
   return { ok: true, card: null, moved }
 }
@@ -624,7 +625,7 @@ export function moveCardToProject(
 
   if (!persist()) {
     /* 内存已迁移，只是没落盘。按 `BoardWriteResult` 口径如实报 `write-failed`（带新值）。 */
-    return { ok: false, reason: 'write-failed', message: '内存已迁移，但写入 board.json 失败', card: c }
+    return { ok: false, reason: 'write-failed', message: writeFailedText('内存已迁移，但写入 board.json 失败'), card: c }
   }
   return {
     ok: true,

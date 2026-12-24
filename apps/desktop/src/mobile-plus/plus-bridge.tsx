@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AppWindow, ChevronRight, SquareKanban } from 'lucide-react'
-import type { AppBridge, AppBridgeApi, AppBridgeState, ChatExt } from '../mobile/app-bridge'
+import type { AppBridge, AppBridgeApi, AppBridgeState, ChatExt, ComposerSuggestItem, MessagePress } from '../mobile/app-bridge'
+import { NEW_MEMBER_TOKENS } from '../shared/mention'
 import type { Link, LinkEvents } from '../mobile/link'
 import type { CachedHistory } from '../mobile/cache'
 import type { Page } from '../mobile/App'
@@ -21,7 +22,19 @@ import { PendingDock } from './features/cards/Dock'
 import { RequestCard } from './features/cards/ReqCard'
 import { loadLevel, saveLevel, DisplayLevelRow, renderDisplayPart, type ExpandSignal, type MsgLevel } from './features/chat/display-level'
 import { ChatStatus, MemberChatHeader, MembersPill, memberPersona } from './features/members/Members'
-import type { PlusMember, PlusNav, PlusSource } from './plus-types'
+import { ChatActs } from './features/chat/ChatActs'
+import { DraftReply } from './features/chat/DraftReply'
+import { TodoCapsule } from './features/chat/TodoCapsule'
+import { InsertCapsule } from './features/chat/InsertCapsule'
+import { BgCapsule } from './features/chat/BgCapsule'
+import { BlockView } from './features/chat/BlockViews'
+import { DeliverableCard, hasDeliverableMeta } from './features/chat/DeliverableCard'
+import { MessageMenu, openMessageMenu } from './features/chat/MessageMenu'
+import { buildCommands, buildComposerExt, buildMentionables } from './features/chat/PlusComposer'
+import { renderUserText as renderUserTextNodes } from './features/chat/UserText'
+import { getComposerDraft, restoreDraftText, subscribeDrafts, type ComposerDraft } from './features/chat/composer-draft'
+import { requestChatActs } from './features/chat/chat-acts-open'
+import type { PlusDelivered, PlusExtraPart, PlusMember, PlusNav, PlusSource } from './plus-types'
 import { t } from './strings'
 import { observeRestartConnection, useRestartPending } from './update-restart'
 
@@ -44,6 +57,13 @@ export function plusOnFrame(f: WebServerFrame): void {
   // 新握手 / 重连：旧连接的 plus 能力与快照先收回，等随后的 plus_caps + 快照重建。
   if (f.t === 'ok') realPlus.reset()
   realPlus.handleFrame(f)
+  // #121 整轮 live 帧 / 最新一页历史（`history` 帧 `end >= total`）：`App.onFrame` 会先调本函数、后把历史并入
+  // `hist`，所以这时原版的历史还没更新；把草稿替换挪到下一轮（微任务）——原版 switch 同步执行完就并好了。
+  // 成员会话的 `plus_member_history` 在 `RealPlusClient.onMemberHistory` 里同步并入并替换草稿，不走这里。
+  if (f.t === 'history' && f.end >= f.total) {
+    const sid = f.sid
+    queueMicrotask(() => realPlus.noteHistoryApplied(sid))
+  }
 }
 
 /** 入口传给原版 `App` 的扩展对象：连接怎么建、启动参数从哪来、响应式部分用哪个 hook。 */
@@ -144,6 +164,51 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     })
   }
 
+  // #121 阶段 2 输入框草稿（按会话存内存，见 features/chat/composer-draft.ts）：订阅当前会话，
+  // 正文 / 引用条一变就重渲染，`ext.composer` 随之更新（长按引用、`/rewind` 退回、撤回放回都靠它）。
+  const draftSid = topSid ?? ''
+  const draft = useSyncExternalStore(subscribeDrafts, () => getComposerDraft(draftSid))
+  // @ 提及候选与用户消息里的 @ 上色用同一份名单（只主对话有；成员会话不给 @ 联想，同电脑端）。
+  const mentionables = useMemo<ComposerSuggestItem[]>(() => {
+    if (!plus || !topSid) return []
+    const member = plus.members.find((m) => m.id === topSid)
+    const session = sessions.get(topSid)
+    const ownerId = session?.personaId ?? 'general'
+    const ownerName = personas.get(ownerId)?.name ?? 'Deva'
+    return buildMentionables({
+      member,
+      sessionMembers: plus.members.filter((m) => !m.removed && m.parentSid === topSid),
+      personas,
+      ownerId,
+      ownerName
+    })
+  }, [plus, topSid, sessions, personas])
+  const mentionKey = mentionables.map((c) => c.name).join('\n')
+  // 用户消息正文的渲染（引用成块 + @ 上色）：按名单缓存成稳定引用，原版 `UserMessage` 的 memo 才认得住
+  // （每次渲染都给新函数会让整页用户消息跟着流式增量重渲染）。
+  const renderUserText = useMemo(() => {
+    const names = mentionables.length ? [...mentionables.map((c) => c.name), ...NEW_MEMBER_TOKENS] : []
+    return (text: string) => renderUserTextNodes(text, names)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentionKey])
+  const onMessageLongPress = useCallback(
+    (m: MessagePress) => {
+      if (topSid) openMessageMenu(topSid, m)
+    },
+    [topSid]
+  )
+
+  // #121 阶段 2 退回输入框（`plus_chat_returned`，一次性事件）：回合被停止 / 出错时未送达的插入放回该会话的草稿；
+  // 附件在手机端只拿得回文件名（协议不带可用路径），不放回，用 toast 说明。
+  const chatReturned = plus?.chatReturned
+  useEffect(() => {
+    if (!chatReturned) return
+    return chatReturned((ev) => {
+      restoreDraftText(ev.sid, ev.text)
+      if (ev.attachments.length) toast(t('insertReturnedFiles', { n: ev.attachments.length }), false)
+    })
+  }, [chatReturned, toast])
+
   // 真实连接：写请求的发送器、toast、结项后的会话跳转、主对话信息都由这里注入。
   useEffect(() => {
     realPlus.setSender(link ? (f: WebClientFrame) => link.send(f) : null)
@@ -227,7 +292,7 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     // 成员会话可能不在原版 sessions 里（真实连接下成员历史走成员帧），所以不能加 `sessions.has` 条件。
     const chatExt =
       plus && topSid
-        ? buildChatExt({ plus, api, open, back, sessions, personas, topSid, level, expand })
+        ? buildChatExt({ plus, api, open, back, sessions, personas, topSid, level, expand, draft, mentionables, renderUserText, onMessageLongPress })
         : undefined
 
     const drawerExtra = plus?.board || plus?.previews ? (
@@ -296,7 +361,7 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     }
 
     return { onFrame, renderPage, drawerExtra, settingsExtra, settingsDisplay, filePreview, chatExt }
-  }, [plus, api, link, open, back, nav, sessions, personas, topSid, level, expand, ready, restartPending])
+  }, [plus, api, link, open, back, nav, sessions, personas, topSid, level, expand, ready, restartPending, draft, mentionables, renderUserText, onMessageLongPress])
 }
 
 /** 对话页插槽：把原版 ChatPage 的会话 / 历史 / 标题栏 / 底部停靠区换成二开的样子。
@@ -315,8 +380,16 @@ function buildChatExt(args: {
   topSid: string
   level: MsgLevel
   expand: ExpandSignal
+  /** #121 阶段 2：当前会话的输入框草稿（正文 + 引用条）。 */
+  draft: ComposerDraft
+  /** #121 阶段 2：`@` 提及候选（主对话才有）。 */
+  mentionables: ComposerSuggestItem[]
+  /** 用户消息正文的自定义渲染（引用成块 + @ 上色），按名单缓存过的稳定引用。 */
+  renderUserText: (text: string) => React.ReactNode
+  /** 长按一条消息（打开「复制 / 引用」菜单），按会话缓存过的稳定引用。 */
+  onMessageLongPress: (m: MessagePress) => void
 }): ChatExt {
-  const { plus, api, open, back, sessions, personas, topSid, level, expand } = args
+  const { plus, api, open, back, sessions, personas, topSid, level, expand, draft, mentionables, renderUserText, onMessageLongPress } = args
   const sid = topSid
   const session = sessions.get(sid)
   // 真实连接的成员会话不在原版 sessions 里，身份与历史都从 plus 取；mock 仍走原版会话与历史。
@@ -331,6 +404,14 @@ function buildChatExt(args: {
   const busy = member ? memberBusy : session?.busy ?? false
   const waiting = member ? memberWaiting : !!session?.waiting
 
+  // #121 实时会话状态：流式草稿（`plus_chat_stream` 增量拼出来）与待办清单（`plus_chat_todos`）。
+  // 只有 `plus_caps.features` 含 `chat` 时 `chatLive` / `chatAct` 才在；旧电脑不给这两个字段，界面保持原样。
+  const live = plus.chatLive?.(sid)
+  const loadLatest = (): void => {
+    if (!api.link) return
+    if (member && loadMemberHistory) loadMemberHistory(sid)
+    else api.link.history(sid)
+  }
   const inlineRequests = plus.requests.filter((r) => r.sid === sid && r.block.kind === 'reqcard')
   // 会话自己的成员：按 parentSid 认（不能拿整份 plus.members，那会把别的主对话的成员也画进当前会话；
   // 也不能只按 session.members 的 id 认——@ 加入的成员那里给的是角色 id，不是成员会话 id）。
@@ -354,33 +435,76 @@ function buildChatExt(args: {
     memberId: member?.id,
     hideMemberAsks: !!member,
     // 进入 / 对话有更新：真实成员会话走成员历史帧；mock 的成员会话仍走原版 history。
-    loadLatest: () => {
-      if (!api.link) return
-      if (member && loadMemberHistory) loadMemberHistory(sid)
-      else api.link.history(sid)
-    },
+    loadLatest,
     loadOlder: (before) => {
       if (member && loadMemberHistory) loadMemberHistory(sid, { before })
       else api.link?.history(sid, { before })
     }
   }
 
+  // #121 会话动作（回滚 / 删轮 / 撤回 / 压缩）：`chatAct` 只在电脑端声明 `chat` 能力时才有。
+  // 动作改写历史后要重拉最新一页（会话 updatedAt 不一定变，靠 chat.tsx 的 updatedAt 效应拉不到）。
+  const history = memberHistory ?? api.hist.get(sid)
+  const acts = plus.chatAct ? (
+    <ChatActs
+      sid={sid}
+      act={plus.chatAct}
+      rewind={plus.chatRewind === true}
+      messages={history?.messages ?? []}
+      onMutated={loadLatest}
+      onNotice={api.toast}
+    />
+  ) : null
+
   if (member) {
     ext.headerClass = 'mx-memberhead'
-    ext.header = (
-      <MemberChatHeader member={member} ownerName={ownerName} busy={busy} onBack={back} />
-    )
-  } else if (sessionMembers.length > 0) {
+    ext.header = <MemberChatHeader member={member} ownerName={ownerName} busy={busy} onBack={back} extra={acts} />
+  } else if (sessionMembers.length > 0 || acts) {
     ext.headerExtra = (
-      <MembersPill members={sessionMembers} runtime={plus.runtime} onOpenMember={(id) => open({ name: 'chat', sid: id })} />
+      <>
+        {sessionMembers.length > 0 && (
+          <MembersPill members={sessionMembers} runtime={plus.runtime} onOpenMember={(id) => open({ name: 'chat', sid: id })} />
+        )}
+        {acts}
+      </>
     )
   }
 
-  if (inlineRequests.length > 0) {
-    ext.afterOutgoing = inlineRequests.map((r) => (
-      <RequestCard key={r.block.id} item={r} act={plus.reqAct} onOpenCard={(id) => open({ name: 'boardCard', id })} />
-    ))
+  const afterOutgoing: React.ReactNode[] = inlineRequests.map((r) => (
+    <RequestCard key={r.block.id} item={r} act={plus.reqAct} onOpenCard={(id) => open({ name: 'boardCard', id })} />
+  ))
+  // 正在写的回复（`plus_chat_stream` 的增量）：接在发件箱 / 内联卡之后、原版三个点之前。
+  // 内容为空（还没字 / 刚被整轮 live 帧替换成空）时不渲染，让原版那三个点继续显示。
+  if (live?.stream) {
+    afterOutgoing.push(
+      <DraftReply
+        key="__draft"
+        draft={live.stream}
+        level={level}
+        expand={expand}
+        persona={persona}
+        seed={seed}
+        speaker={member?.name}
+      />
+    )
   }
+  if (afterOutgoing.length > 0) ext.afterOutgoing = afterOutgoing
+
+  // #121 阶段 2 输入框能力（引用条 / `/` 指令 / `@` 提及 / 回合中插入）：只在电脑端声明 `chat` 能力时接上；
+  // 旧电脑端没有 `chatAct` / `chatReturned`，输入框保持原版行为（不接管正文与提交）。
+  if (plus.chatAct) {
+    const canRewind = plus.chatRewind === true
+    ext.composer = buildComposerExt({
+      sid,
+      draft,
+      commands: buildCommands(canRewind),
+      mentions: mentionables,
+      canRewind,
+      onRewind: () => requestChatActs(sid, 'rewind')
+    })
+  }
+  ext.onMessageLongPress = onMessageLongPress
+  ext.renderUserText = renderUserText
 
   ext.footer = (composer) => (
     <>
@@ -393,6 +517,29 @@ function buildChatExt(args: {
           onNotice={api.toast}
         />
       )}
+      {/* #121 阶段 3 后台任务（`plus_chat_bg` 整份快照）：有任务时显示一行胶囊，点开看列表、可停某一条；
+          电脑端没声明 `chat-bg` 能力位时 `live.bg` 缺省，胶囊不出现。 */}
+      {live?.bg && live.bg.length > 0 && (
+        <BgCapsule sid={sid} tasks={live.bg} act={plus.chatAct} onNotice={api.toast} />
+      )}
+      {/* #121 待办清单（`plus_chat_todos`）：进行中的清单显示成一行胶囊，点开看全部条目。 */}
+      <TodoCapsule state={live?.todos} />
+      {/* #121 阶段 2 待送达的插入消息（`plus_chat_inserts`）：回合进行中插进去、当前步骤还没结束的消息；
+          「撤回」成功后正文放回输入框（附件在手机上拿不回，用 toast 说明）。 */}
+      {plus.chatAct && live?.inserts && live.inserts.length > 0 && (
+        <InsertCapsule
+          sid={sid}
+          pending={live.inserts}
+          act={plus.chatAct}
+          onReturned={(text, files) => {
+            restoreDraftText(sid, text)
+            if (files > 0) api.toast(t('insertReturnedFiles', { n: files }), false)
+          }}
+          onNotice={api.toast}
+        />
+      )}
+      {/* 长按消息的「复制 / 引用」菜单：常驻订阅（没打开时什么都不渲染），引用写进输入框顶部的引用条。 */}
+      <MessageMenu sid={sid} onNotice={api.toast} />
       {/* 成员会话与主对话共用同一个 Composer（后端零改动，走同一个 send 帧）：已移除的成员只读、不渲染输入框；
           成员在等你处理时不发消息（发送键置灰），输入框上方提示回主对话的卡片答复。 */}
       {member?.removed ? null : (
@@ -409,7 +556,29 @@ function buildChatExt(args: {
   )
 
   // #137 消息显示档位：思考 / 工具过程块的折叠渲染（其余 part 交回原版）；档位入口在设置页。
-  ext.renderPart = (p) => renderDisplayPart(p, { level, expand })
+  // #121 阶段 3：三种新块（compaction / error / notice）与带 `path` / `size` 的交付物卡先在这里接手，
+  // 其余照旧交给显示档位（`renderDisplayPart` 不认识的返回 undefined，原版渲染）。
+  ext.renderPart = (p) => {
+    const k = (p as { k?: string }).k
+    if (k === 'compaction' || k === 'error' || k === 'notice') {
+      return <BlockView p={p as unknown as PlusExtraPart} />
+    }
+    if (k === 'file') {
+      const f = (p as unknown as { file?: PlusDelivered }).file
+      if (f && hasDeliverableMeta(f)) {
+        return (
+          <DeliverableCard
+            sid={sid}
+            file={f}
+            onOpen={() => open({ name: 'file', sid, file: f })}
+            act={plus.chatAct}
+            onNotice={api.toast}
+          />
+        )
+      }
+    }
+    return renderDisplayPart(p, { level, expand })
+  }
 
   return ext
 }

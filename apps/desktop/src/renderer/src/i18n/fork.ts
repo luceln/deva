@@ -332,7 +332,7 @@ export const forkZhCN = {
       levelStrict: '严格',
       descOff: '全部关闭：写文件、改界面、出方案、推列、提交都不检查。',
       descStandard:
-        '写文件前须有通过校验的上下文简报；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交门按「审批方式」档位判，不由这一档管。',
+        '写文件前须有通过校验的上下文简报（含需求澄清：用术语重写需求、术语表、外部可验证的验收）；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交门按「审批方式」档位判，不由这一档管。',
       descStrict: '在「标准」之上更严：方案每段正文至少 20 字；挂提交前本会话至少跑过 1 轮 Review 评审。',
       current: '当前',
       choose: '选用这一档',
@@ -628,6 +628,8 @@ export const forkZhCN = {
       ahead: '领先 {n} 个提交，当前 {branch}',
       /* 事项视图的四段。`cardSource='none'`（没接看板）时只出「功能线 / 未提交」两段。 */
       secLines: '功能线',
+      /* 未完成归类段（#150）：只列本次发版涉及、下面还有未完成工作项的归类；没有就整段不渲染。 */
+      secIncomplete: '未完成归类',
       secHalf: '半成品',
       secNew: '新建卡',
       secUncommitted: '未提交',
@@ -644,6 +646,18 @@ export const forkZhCN = {
       newAt: '新建于 {date}',
       /* 卡已被删：卡号还留着，但打不开、不崩。 */
       cardMissing: '#{seq} 已不存在',
+      /* 根部/顶部未完成归类警示（#150）：只列本次发版涉及、还有未完成工作项的归类。 */
+      warnTitle: '发版前还有未完成的归类',
+      incompleteReq: '归类 #{seq}「{title}」',
+      incompleteLead: '{req}还有 {n} 张工作项未完成：',
+      incompleteShelved: '另搁置 {n} 张',
+      /* 未完成归类段里的展开 / 收起与行内统计。 */
+      expandIncomplete: '展开未完成工作项',
+      collapseIncomplete: '收起未完成工作项',
+      incompleteOpen: '未完成 {n} 张',
+      incompleteStats: '已交付 {delivered}，取消 {dropped}',
+      /* 单卡所属归类（`parentSeq`）：功能线 / 半成品卡上的一行副文。 */
+      parentReq: '所属归类 #{seq}',
       /* 卡片视图三段的分组名（与看板侧栏一致）。 */
       kindReq: '需求',
       kindBug: 'Bug',
@@ -876,6 +890,13 @@ export const forkZhCN = {
          旧口径「{done}/{total}」把放弃也算成完成，十项做完六项、放弃四项会显示 10/10；
          对「交付了多少」是误导，所以拆成三数，分母仍是工作项总数。 */
       categoryProgressParts: '{delivered}/{total} 已交付 · {dropped} 取消',
+      /* 左栏归类行的状态副文（#150，来源 `categoryStatus`）：按阶段与未完成数量给一句。 */
+      categoryStatusOpen: '未完成 {n} 张',
+      categoryStatusBacklog: '未开始 {n} 张',
+      categoryStatusShelved: '搁置 {n} 张',
+      categoryStatusDone: '可结项',
+      categoryStatusClosed: '已结项',
+      categoryStatusJoin: '{a}，{b}',
       /* 跳到归类的 title（悬停说明这一下会去哪）。 */
       categoryJump: '打开 #{seq} 查看这张归类',
       /* 归类视图里，筛选后一张需求都不剩时的空态（与整板空态区分：
@@ -888,6 +909,13 @@ export const forkZhCN = {
       /* 归类一个工作项都没有（空归类）。**不能沿用上面两条**：那两条都在说「换个类型 / 清筛选」，
          而空归类里切页签、清搜索都还是空的，只会让人以为功能坏了。这里给唯一的下一步：去详情添加。 */
       categoryNoKidsHint: '这个归类还没有工作项。打开「归类详情」可以添加。',
+      /* ── #152 写盘失败提示条（`BoardWriteBanner`）── */
+      /* 冲突：盘上 board.json 被外部改过、同卡合并合不上，主进程拒写。 */
+      writeConflictTitle: '看板没有写入磁盘：盘上的文件被外部改过',
+      /* 其余两类（io / load-failed）：读写 board.json 本身失败、载入时读不出来。 */
+      writeFailedTitle: '看板没有写入磁盘',
+      reloadFromDisk: '重新载入看板',
+      reloadFailed: '重新载入看板失败',
       /* 左栏归类组的第一项：不选任何归类 = 看全部列。
          以前「取消选中」只能再点一次已选中的那条，属隐藏交互，用户发现不了。 */
       categoryAll: '全部',
@@ -2353,7 +2381,7 @@ export const forkEn = {
       levelStrict: 'Strict',
       descOff: 'Everything off: no checks when writing files, editing UI, planning, advancing cards, or committing.',
       descStandard:
-        'A validated context brief before writing files; baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; the commit gate follows the Approval setting, not this level.',
+        'A validated context brief before writing files (including requirement clarification: the request restated in agreed terms, a glossary, and externally verifiable acceptance); baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; the commit gate follows the Approval setting, not this level.',
       descStrict:
         'Everything in Standard, plus: each plan section needs at least 20 characters, and at least one Review round in this session before linking a commit.',
       current: 'Current',
@@ -2622,6 +2650,7 @@ export const forkEn = {
       baseTag: 'Since {name}',
       ahead: '{n} commits ahead, on {branch}',
       secLines: 'Feature lines',
+      secIncomplete: 'Unfinished categories',
       secHalf: 'Half-done',
       secNew: 'New cards',
       secUncommitted: 'Uncommitted',
@@ -2636,6 +2665,15 @@ export const forkEn = {
       closedAt: 'Closed {date}',
       newAt: 'Created {date}',
       cardMissing: '#{seq} no longer exists',
+      warnTitle: 'Unfinished categories before release',
+      incompleteReq: 'Category #{seq} “{title}”',
+      incompleteLead: '{req} has {n} unfinished work items:',
+      incompleteShelved: '{n} more shelved',
+      expandIncomplete: 'Show unfinished work items',
+      collapseIncomplete: 'Hide unfinished work items',
+      incompleteOpen: '{n} unfinished',
+      incompleteStats: '{delivered} delivered, {dropped} cancelled',
+      parentReq: 'Parent category #{seq}',
       kindReq: 'Requests',
       kindBug: 'Bugs',
       kindCategory: 'Categories',
@@ -2785,11 +2823,21 @@ export const forkEn = {
       catdCancel: 'Cancel',
       catdAddDone: 'Added {n} work items',
       categoryProgressParts: '{delivered}/{total} delivered · {dropped} cancelled',
+      categoryStatusOpen: '{n} open',
+      categoryStatusBacklog: '{n} not started',
+      categoryStatusShelved: '{n} shelved',
+      categoryStatusDone: 'Ready to close',
+      categoryStatusClosed: 'Closed',
+      categoryStatusJoin: '{a}, {b}',
       categoryJump: 'Open #{seq} to see this group',
       categoryEmpty: 'No matching requests in this group',
       categoryKindEmpty: 'Nothing of this type here — switch back to check the other type',
       categoryNoKidsHint: 'No work items in this category yet. Open "Category details" to add some.',
       categoryAll: 'All',
+      writeConflictTitle: 'Board not saved: the file on disk was changed outside the app',
+      writeFailedTitle: 'Board not saved',
+      reloadFromDisk: 'Reload board',
+      reloadFailed: 'Could not reload the board',
       more: 'More',
       detachFromCategory: 'Move out of group',
       detachDone: 'Moved out of the group — it is a standalone request now',

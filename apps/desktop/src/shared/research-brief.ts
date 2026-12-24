@@ -11,7 +11,7 @@
  * | 字段 | 谁来填 |
  * | --- | --- |
  * | `reuse` / `compare` / `gaps` / `citations` / `pendingReview` | 生成器（路 1 / 路 2 / 路 3） |
- * | `rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` | 模型回填（生成器只检查非空，缺了记 `gaps`） |
+ * | `rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` / `restatement` / `externalAcceptance` / `clarifications` | 模型回填（生成器只检查非空，缺了记 `gaps`） |
  *
  * 纯类型文件：不 import 任何环境相关模块，四方可读。
  */
@@ -62,14 +62,36 @@ export interface BriefCompare {
   add: BriefCompareAdd[]
 }
 
-/** 关键概念的业界叫法与出处（防自造词）。 */
+/** 关键概念的业界叫法与出处（防自造词；reframe：给术语 + 用术语重写需求）。 */
 export interface BriefTerm {
   /** 业界已有叫法（中文为主，英文原词括注）。 */
   term: string
-  /** 出处（标准 / 文档 / 仓内既有命名）。 */
+  /**
+   * 出处的文字说明（标准 / 文档 / 仓内既有命名）。不参与引用核验（要核验请用 `sourceRef`），
+   * 但以「自造」开头视同 `coined`（按自造词处理：须本轮 `ask_user` 拍板，免 `sourceRef`）。
+   */
   source?: string
   /** 是不是自造词（业界查不到通行叫法才允许造；`true` 时本轮须经 `ask_user` 让用户确认）。 */
   coined?: boolean
+  /** 用一句话说清这个词是什么意思（reframe 四要素之一，full 档必填）。 */
+  plain?: string
+  /** 用户需求原话里被这个词命名的片段（reframe 四要素之一，full 档必填）。 */
+  quote?: string
+  /**
+   * 业界出处引用（标准 / 文档 / 论文 / 仓内命名，须可核；full 档必填且过引用溯源核验）。
+   * **自造词免**：`coined` 为真（或 `source` 以「自造」开头）时跳过必填与核验，改由全局 `askedThisTurn` 把住。
+   */
+  sourceRef?: string
+  /** 用它之后能让 agent 去要什么（reframe 四要素之一，full 档必填）。 */
+  askFor?: string
+}
+
+/** 澄清过的一处歧义（sharpen：需求有多种解法时先列 2–3 个再问，问过才准回填）。 */
+export interface BriefClarification {
+  /** 问用户的歧义点（如「这是改卡面还是详情页？」）。 */
+  question: string
+  /** 用户选定 / 采纳的做法。 */
+  chosen: string
 }
 
 /**
@@ -110,6 +132,12 @@ export interface ResearchBrief {
   outOfScope: string[]
   /** 验收标准：正常 / 空 / 长 / 错 / 重复 / 并发 / 审美与操作便利（模型 + 卡上验收标准）。 */
   acceptance: string[]
+  /** 用术语重写后的需求（reframe 收尾：把需求原话用上文术语改写；light / full 必填，模型回填；空串 = 还没填）。 */
+  restatement: string
+  /** 外部可验证的验收（sharpen：除你我之外什么能证明结果正确，如测试 / 命令 / 观察；light / full 必填；空数组 = 还没填）。 */
+  externalAcceptance: string[]
+  /** 澄清过的歧义（sharpen：有多解先列 2–3 个再 ask_user；非空时本轮须真问过用户；空数组 = 没歧义 / 还没填）。 */
+  clarifications: BriefClarification[]
   /** 没查到、没解决的（三路缺口汇总 + 生成器发现缺字段时补记）。 */
   gaps: string[]
   /** 关键概念的业界叫法 + 出处（非空，模型回填）。 */

@@ -122,6 +122,9 @@ function emptyBrief(tier: BriefTier, query: string, now: number): ResearchBrief 
     selfBuild: '',
     outOfScope: [],
     acceptance: [],
+    restatement: '',
+    externalAcceptance: [],
+    clarifications: [],
     gaps: [],
     terms: [],
     citations: [],
@@ -427,6 +430,8 @@ export async function buildBrief(input: BuildBriefInput): Promise<BuildBriefResu
   gaps.push('rejected 为空（需补：考虑过什么、为什么不选）')
   gaps.push('outOfScope 为空（需补：不做什么）')
   gaps.push('terms 为空（需补：关键概念的业界叫法与出处）')
+  gaps.push('restatement 为空（需补：用术语重写后的需求）')
+  gaps.push('externalAcceptance 为空（需补：外部可验证的验收，如测试 / 命令 / 观察）')
 
   /* compare：改界面（命中 renderer/ / mobile/ 或模型标 needsCompare）时给出基线（带引用） */
   let compare: BriefCompare | undefined
@@ -483,6 +488,9 @@ export async function buildBrief(input: BuildBriefInput): Promise<BuildBriefResu
     selfBuild: '',
     outOfScope: [],
     acceptance: [],
+    restatement: '',
+    externalAcceptance: [],
+    clarifications: [],
     gaps,
     terms: [],
     citations,

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
 import { COLUMN_LABEL_KEY } from './board-shared'
@@ -54,6 +55,8 @@ export function ReleaseSummaryPane({
 }): React.JSX.Element {
   const { t, locale } = useI18n()
   const [view, setView] = useState<'items' | 'cards'>('items')
+  /** 未完成归类段里哪几条归类展开了未完成子卡（默认收起，key 见 `incKey`）。 */
+  const [openIncomplete, setOpenIncomplete] = useState<Record<string, boolean>>({})
   const rootRef = useRef<HTMLDivElement>(null)
   /** 两个视图各自的滚动位置（滚动容器是外层 `.cf-list`，不是本面板）。 */
   const scrollPos = useRef<{ items: number; cards: number }>({ items: 0, cards: 0 })
@@ -135,6 +138,64 @@ export function ReleaseSummaryPane({
     </div>
   )
 
+  /** 所属归类副文（#150）：只有归属归类带着 `parentSeq` 时才出现。 */
+  const parentLine = (ref: ReleaseCardRef): React.JSX.Element | null =>
+    ref.parentSeq != null ? (
+      <span className="cf-rel__parent">{fill(t('cf.release.parentReq'), { seq: String(ref.parentSeq) })}</span>
+    ) : null
+
+  /** 未完成归类段每一行归类的展开 key（已删卡也稳得住，用 seq 兜底）。 */
+  const incKey = (ref: ReleaseCardRef): string => (ref.cardId || `seq:${ref.seq}`)
+
+  /** 未完成归类警示里的归类名：「归类 #120「…」」；已删卡回落成「#120 已不存在」。 */
+  const incompleteReqLabel = (ref: ReleaseCardRef): string =>
+    ref.title === ''
+      ? fill(t('cf.release.cardMissing'), { seq: String(ref.seq) })
+      : fill(t('cf.release.incompleteReq'), { seq: String(ref.seq), title: ref.title })
+
+  /** 顶部警示里一句「归类 #120…还有 N 张工作项未完成：」；分类可点就包成按钮。 */
+  const incompleteLead = (ref: ReleaseCardRef, n: number): React.JSX.Element => {
+    const text = fill(t('cf.release.incompleteLead'), {
+      req: incompleteReqLabel(ref),
+      n: String(n)
+    })
+    const clickable = ref.title !== '' && ref.cardId !== ''
+    return clickable ? (
+      <button
+        type="button"
+        className="cf-rel__warnref"
+        title={text}
+        onClick={() => onOpenBoardCard(ref.cardId)}
+      >
+        {text}
+      </button>
+    ) : (
+      <span className="cf-rel__warnref is-static">{text}</span>
+    )
+  }
+
+  /** 顶部警示里一张未完成子卡的短引用（`#121`），可点开详情；已删卡不可点。 */
+  const incompleteChip = (ref: ReleaseCardRef, key: string): React.JSX.Element => {
+    const missing = ref.title === ''
+    const label = missing ? fill(t('cf.release.cardMissing'), { seq: String(ref.seq) }) : `#${ref.seq}`
+    const tip = missing ? label : `#${ref.seq} ${ref.title}`
+    return !missing && ref.cardId !== '' ? (
+      <button
+        key={key}
+        type="button"
+        className="cf-rel__warnchip"
+        title={tip}
+        onClick={() => onOpenBoardCard(ref.cardId)}
+      >
+        #{ref.seq}
+      </button>
+    ) : (
+      <span key={key} className="cf-rel__warnchip is-static" title={tip}>
+        #{ref.seq}
+      </span>
+    )
+  }
+
   const section = (
     key: string,
     title: string,
@@ -199,13 +260,17 @@ export function ReleaseSummaryPane({
                       </div>
                       <div className="cf-rel__linefoot">
                         {cardHead(g.cardRef)}
+                        {parentLine(g.cardRef)}
                         <span className="cf-rel__linecount">
                           {fill(t('cf.release.commitsCount'), { n: String(g.commits.length) })}
                         </span>
                       </div>
                     </>
                   ) : (
-                    cardHead(g.cardRef)
+                    <div className="cf-rel__linefoot">
+                      {cardHead(g.cardRef)}
+                      {parentLine(g.cardRef)}
+                    </div>
                   )
                 ) : (
                   <div className="cf-rel__scopetitle" title={g.title}>
@@ -230,6 +295,66 @@ export function ReleaseSummaryPane({
         </ul>
       )}
 
+      {/* 未完成归类（#150）：按归类成段，排在功能线之后、半成品之前；没有就整段不渲染。 */}
+      {showCardSections &&
+        data.incomplete.length > 0 &&
+        section(
+          'incomplete',
+          t('cf.release.secIncomplete'),
+          data.incomplete.length,
+          '',
+          <ul className="cf-rel__cards">
+            {data.incomplete.map((inc) => {
+              const key = incKey(inc.category)
+              const open = !!openIncomplete[key]
+              return (
+                <li key={key} className="cf-rel__card cf-rel__inccard">
+                  <div className="cf-rel__inchead">
+                    <button
+                      type="button"
+                      className="cf-rel__inctoggle"
+                      aria-expanded={open}
+                      aria-label={open ? t('cf.release.collapseIncomplete') : t('cf.release.expandIncomplete')}
+                      title={open ? t('cf.release.collapseIncomplete') : t('cf.release.expandIncomplete')}
+                      onClick={() => setOpenIncomplete((prev) => ({ ...prev, [key]: !open }))}
+                    >
+                      {open ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
+                    </button>
+                    <div className="cf-rel__incmain">
+                      {cardHead(inc.category)}
+                      <div className="cf-rel__meta">
+                        <span className="cf-rel__metaitem">
+                          {fill(t('cf.release.incompleteOpen'), { n: String(inc.open.length) })}
+                        </span>
+                        {inc.shelved > 0 && (
+                          <span className="cf-rel__metaitem">
+                            {fill(t('cf.release.incompleteShelved'), { n: String(inc.shelved) })}
+                          </span>
+                        )}
+                        <span className="cf-rel__metaitem">
+                          {fill(t('cf.release.incompleteStats'), {
+                            delivered: String(inc.delivered),
+                            dropped: String(inc.dropped)
+                          })}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  {open && inc.open.length > 0 && (
+                    <ul className="cf-rel__inckids">
+                      {inc.open.map((ref) => (
+                        <li key={`${ref.cardId}-${ref.seq}`} className="cf-rel__inckid">
+                          {cardHead(ref)}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        )}
+
       {showCardSections &&
         section(
           'half',
@@ -242,9 +367,10 @@ export function ReleaseSummaryPane({
               return (
                 <li key={`${ref.cardId}-${ref.seq}`} className="cf-rel__card">
                   {cardHead(ref)}
-                  {ref.column && (
+                  {(ref.column || ref.parentSeq != null) && (
                     <div className="cf-rel__meta">
-                      <span className="cf-badge">{colText(ref.column)}</span>
+                      {ref.column && <span className="cf-badge">{colText(ref.column)}</span>}
+                      {parentLine(ref)}
                     </div>
                   )}
                   {reason && reasonLine(reason)}
@@ -347,6 +473,36 @@ export function ReleaseSummaryPane({
         <div className="cf-rel__ahead">{headText}</div>
       </div>
       {data.note && <div className="cf-rel__note">{data.note}</div>}
+
+      {/* 发版完整性警示（#150）：两视图共用，本次涉及的归类还有未完成工作项就逐条列出；
+         不硬拦发版，只把未完成清单和入口摆到最上面。 */}
+      {data.incomplete.length > 0 && (
+        <div className="cf-rel__warn" role="alert">
+          <div className="cf-rel__warnhd">
+            <AlertTriangle size={14} aria-hidden />
+            <span>{t('cf.release.warnTitle')}</span>
+          </div>
+          <ul className="cf-rel__warnlist">
+            {data.incomplete.map((inc) => (
+              <li key={`w-${incKey(inc.category)}`} className="cf-rel__warnitem">
+                <div className="cf-rel__warnline">
+                  {incompleteLead(inc.category, inc.open.length)}
+                  {inc.shelved > 0 && (
+                    <span className="cf-rel__warnshelved">
+                      {fill(t('cf.release.incompleteShelved'), { n: String(inc.shelved) })}
+                    </span>
+                  )}
+                </div>
+                {inc.open.length > 0 && (
+                  <div className="cf-rel__warnchips">
+                    {inc.open.map((ref, i) => incompleteChip(ref, `${ref.cardId}-${ref.seq}-${i}`))}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="cf-rel__segrow">
         <div className="cf-seg" role="tablist">

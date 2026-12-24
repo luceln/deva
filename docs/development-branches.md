@@ -71,6 +71,7 @@ git branch -d merge/uninstall-into-dev   # 用完即删
 
 发版是一条串行链，**每一步通过后才走下一步**；任何一步红了就停下来修，修完从出错的那一步重新开始：
 
+0. **发版完整性检查（#150，放行前的必做项）**：调 `release_summary`（独立面板同源，读 `incomplete`）。`incomplete` 非空就逐条列出「归类 #N 标题 还有 M 张工作项未完成：#a #b…」，**停下等用户明确确认或豁免**，确认后才往下走第 1 到 8 步；不硬阻止，但没确认不许继续。全 `pending` 且本次没有活动的 backlog 归类不算（不误报），搁置中的工作项只按「未完成 N 张」计数，不阻塞。
 1. **推 `dev`**：`git push origin dev`（直连 `https://github.com/luceln/deva.git`，不走镜像）。
 2. **等 `dev` 的 CI 绿**：`gh run list --branch dev -R luceln/deva`，直到 `check` 为 `success`。红了先修，修完重推再等。
 3. **合入 `main`**：开临时分支 `merge/dev-into-main`，在它上面合并、跑验证，通过后回 `main` 合入这个临时分支（见「任何合并都在临时分支上做」）。
@@ -87,3 +88,13 @@ git branch -d merge/uninstall-into-dev   # 用完即删
 ## CI 触发
 
 `.github/workflows/ci.yml` 对推送到 `main`、`dev` 或匹配 `feat/**` 的分支运行 CI，例如 `feat/member-worktree` 和 `feat/worktree/member`。`pull_request` 触发保持原样，不增加目标分支过滤。以上是 CI 触发规则，不是发布授权；打包与发版仍由 `release.yml` 负责。
+
+## 预览版通道
+
+给想尝新的人一个装在 Windows 上的预览包，**不替代正式发版**：
+
+- **什么时候出**：`preview.yml` 在 push 到 `dev` 时触发（只改了 `**.md`、`docs/**`、`notes/**`、`.deva/**` 时不触发；也可在 Actions 页手动 `Run workflow`）。只打 Windows 安装版（nsis），打包前用 `--config.win.publish.channel=plus` 让 electron-builder 产出 `plus.yml`（Windows runner 是 pwsh，短选项 `-c.win...` 会被拆成 `-c` 与 `.win...`，必须写长选项）。
+- **版本号**：`<x.y.z>-plus.<N>.dev.<run_number>`，`N` 取 `apps/desktop/package.json` 当前的 plus 序号（**不加 1**），只在 runner 工作区改、不提交。这个写法的排序是 `plus.6 < plus.6.dev.* < plus.7 < plus.7.dev.* < plus.8`（同号的 dev 预览按 semver 高于同号正式版，所以下次正式版要 bump 到下一个 N 才能被在跑预览版的人认成更新）；换成 `-plus.7-dev.*` 会因为数字标识符低于非数字标识符，让装了预览版的人收不到后续正式版。
+- **Release 形态**：tag `v<version>`，标 `prerelease: true`。GitHub 的 `releases/latest` 看不到它，所以正式版用户的「检查更新」不受影响。只留最近 5 个预览 Release（旧的在 `release` job 里清理）。
+- **用户侧怎么装**：设置 › 关于 › 打开「接收预览版更新」，再点「检查更新」。开关存在 `config.json` 的 `update.acceptPreview`（默认关）；关着时仍读 `releases/latest`，打开时读「非 draft、通道为 `plus` 里发布最晚的一个 Release」（API `releases?per_page=30` 按 `published_at`，失败回落 `releases.atom` 按 feed 顺序取第一条，与 electron-updater 选版的来源同口径；不按 semver 取最大，否则正式版晚于同号 dev 预览发布时会与实际安装包错配）。下载由 electron-updater 按开关显式设 `updater.channel`（开 `plus`、关 `latest`）与 `allowPrerelease` 并复位 `allowDowngrade`：关开关时即使预览包的 `app-update.yml` 烘焙了 `channel: plus`（`--config.win.publish.channel=plus` 带来）也读 `latest.yml`。手机端设置页的「电脑端更新」有同一个开关。
+- **正式发版不受预览 tag 影响**：`v*-plus.*.dev.*` 也以 `v` 开头，`release.yml` 的 `plan` job 用 `if` 把带 `.dev.` 的 tag 挡掉，这类 tag 不会触发正式打包。

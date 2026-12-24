@@ -29,12 +29,15 @@ import type {
   ReleaseCardStat,
   ReleaseCommit,
   ReleaseGroup,
+  ReleaseIncomplete,
   ReleaseNewCard,
   ReleaseSummary
 } from '../../shared/release-summary'
 import { parseCommitSubject } from '../../shared/release-summary'
+import { categoryStatus } from '../../shared/board-shared-logic'
+import { liveChildren, openChildren } from '../../shared/board-gates'
 import { runGitRaw, collectGitStatus } from './git'
-import { allCards, DEFAULT_PROJECT_ID } from './board-store'
+import { allCards, isClosed, DEFAULT_PROJECT_ID } from './board-store'
 import { listProjects, projectOfFocusRoot } from './board-project'
 import { parseCardSeqs } from './board-commit-parse'
 import { missingCoreRecords } from './board-record-gaps'
@@ -55,6 +58,7 @@ function emptySummary(note: string): ReleaseSummary {
     newCards: [],
     cards: [],
     halfDone: [],
+    incomplete: [],
     uncommitted: { files: 0, additions: 0, deletions: 0 }
   }
 }
@@ -126,6 +130,7 @@ async function readHead(root: string): Promise<{ branch: string; sha: string }> 
 function buildGroups(
   commits: ReleaseCommit[],
   cardBySeq: Map<number, BoardCard>,
+  cardsById: Map<string, BoardCard>,
   cardSource: 'board' | 'none',
   children: Set<string>
 ): { groups: ReleaseGroup[]; commitCountByCard: Map<string, number> } {
@@ -165,7 +170,7 @@ function buildGroups(
     const idOrSeq = Number(m[1])
     const card = cardBySeq.get(idOrSeq) ?? null
     const ref: ReleaseCardRef = card
-      ? cardRefOf(card, children.has(card.id))
+      ? cardRefOf(card, children.has(card.id), cardsById)
       : { cardId: '', seq: idOrSeq, title: '', kind: 'req', column: '', closedAt: null }
     groups.push({ key, kind: 'card', title: card ? card.title : '', cardRef: ref, commits: list })
     if (card) commitCountByCard.set(card.id, list.length)
@@ -183,16 +188,100 @@ function buildGroups(
   return { groups, commitCountByCard }
 }
 
-/** 一张卡 → `ReleaseCardRef`。`hasChildren` 用于老数据（无 `cardType`）判定归类。 */
-function cardRefOf(card: BoardCard, hasChildren: boolean): ReleaseCardRef {
+/** 项目下的全部卡（含已结项、回收站：归类下的工作项可能已结项但没改 `childState`，要按卡面算）。 */
+function projectCardsOf(project: BoardProject, all: readonly BoardCard[]): BoardCard[] {
+  return all.filter((c) => (c.projectId || DEFAULT_PROJECT_ID) === project.id)
+}
+
+/**
+ * 发版完整性（#150）：本次发版**涉及**的归类里，还有没有未结算的工作项。
+ *
+ * 哪些归类算「涉及」：本次区间有提交的卡所属归类、本次新建的分类、有 doing 工作项的归类。
+ * 全 pending 且本次没有活动的 backlog 归类不算（旧卡不该每次发版都被拉出来）。
+ * 一份归类进清单的条件是「还有未结算工作项」（`openChildren` 同口径，用项目全量卡算；已结项的归类不算）；
+ * 已结项与回收站里的归类不在本检查里（结项时结项门已拦过；回收站的卡已经不在看板上）。搁置中的工作项只计 `shelved`，
+ * 不算阻塞。输出顺序固定：去重后按归类 seq 升序，方便界面与判据比对。
+ */
+function collectIncomplete(
+  projectCards: BoardCard[],
+  groups: ReleaseGroup[],
+  newCards: ReleaseNewCard[],
+  cardSource: 'board' | 'none',
+  all: readonly BoardCard[]
+): ReleaseIncomplete[] {
+  if (cardSource !== 'board' || projectCards.length === 0) return []
+  const byId = new Map(projectCards.map((c) => [c.id, c]))
+  const allById = new Map(all.map((c) => [c.id, c]))
+  const hasKids = new Set(all.filter((c) => c.parentId).map((c) => c.parentId!))
+  const isCategoryOf = (c: BoardCard): boolean => effectiveCardType(c, hasKids.has(c.id)) === 'category'
+
+  const touched = new Set<string>()
+  const touchCategory = (c: BoardCard): void => {
+    if (isCategoryOf(c)) touched.add(c.id)
+    else if (c.parentId) touched.add(c.parentId)
+  }
+  for (const g of groups) {
+    if (g.kind !== 'card' || !g.cardRef?.cardId) continue
+    const c = byId.get(g.cardRef.cardId)
+    if (c) touchCategory(c)
+  }
+  for (const n of newCards) {
+    const c = byId.get(n.cardRef.cardId)
+    if (c) touchCategory(c)
+  }
+  for (const c of projectCards) {
+    if (c.childState === 'doing' && c.parentId && allById.has(c.parentId)) touched.add(c.parentId)
+  }
+
+  const out: ReleaseIncomplete[] = []
+  for (const catId of touched) {
+    const cat = allById.get(catId)
+    if (!cat || !isCategoryOf(cat)) continue
+    /* 已结项的归类不进清单：结项时结项门（`closeoutGate`）已拦过未结算工作项，这里若再列会重复打扰。 */
+    if (isClosed(cat)) continue
+    /* 回收站的归类同样不进：它已经不在看板上，用户把它移进回收站就是不想再被它打扰。 */
+    if (cat.discardedAt) continue
+    /* 工作项不跨项目（assignChild 拦了），但按全量算更稳：`liveChildren` 只按 parentId 收。 */
+    const kids = liveChildren(catId, all)
+    /* 阻塞口径：`openChildren` = 未结算且未搁置（与 `categoryStatus` 的 open 同一处定义），搁置单独计数不阻塞。 */
+    const open = openChildren(catId, all)
+    if (open.length === 0) continue
+    /* 走到这里说明归类没结项（上面已 continue），故不传 `closed`——传了也是恒 false 的无效入参。 */
+    const st = categoryStatus(kids)
+    out.push({
+      category: cardRefOf(cat, true, allById),
+      delivered: st.delivered,
+      dropped: st.dropped,
+      shelved: st.shelved,
+      open: open
+        .slice()
+        .sort((a, b) => (a.childOrder ?? a.seq) - (b.childOrder ?? b.seq))
+        .map((k) => cardRefOf(k, hasKids.has(k.id), allById)),
+      stage: st.stage
+    })
+  }
+  return out.sort((a, b) => a.category.seq - b.category.seq)
+}
+
+/**
+ * 一张卡 → `ReleaseCardRef`。`hasChildren` 用于老数据（无 `cardType`）判定归类。
+ * `cardsById` 由本函数一处补 `parentSeq`（工作项的所属归类 seq），调用点不再各自查表处理。
+ */
+function cardRefOf(
+  card: BoardCard,
+  hasChildren: boolean,
+  cardsById: Map<string, BoardCard>
+): ReleaseCardRef {
   const kind: ReleaseCardKind = effectiveCardType(card, hasChildren) === 'category' ? 'category' : card.kind
+  const parentSeq = card.parentId ? cardsById.get(card.parentId)?.seq : undefined
   return {
     cardId: card.id,
     seq: card.seq,
     title: card.title,
     kind,
     column: card.column,
-    closedAt: typeof card.closedAt === 'number' ? card.closedAt : null
+    closedAt: typeof card.closedAt === 'number' ? card.closedAt : null,
+    ...(typeof parentSeq === 'number' ? { parentSeq } : {})
   }
 }
 
@@ -261,9 +350,9 @@ function resolveProject(root: string | null | undefined): { project: BoardProjec
 }
 
 /** 项目下的卡按 seq 建索引（只收本项目的卡；老卡没有 projectId 归默认项目）。 */
-function cardsOfProject(project: BoardProject): Map<number, BoardCard> {
+function cardsOfProject(project: BoardProject, all: readonly BoardCard[]): Map<number, BoardCard> {
   const map = new Map<number, BoardCard>()
-  for (const c of allCards()) {
+  for (const c of all) {
     if ((c.projectId || DEFAULT_PROJECT_ID) !== project.id) continue
     map.set(c.seq, c)
   }
@@ -271,15 +360,24 @@ function cardsOfProject(project: BoardProject): Map<number, BoardCard> {
 }
 
 /** 新建卡：createdAt >= baseTime，排除回收站，createdAt 降序。 */
-function collectNewCards(project: BoardProject, baseTime: number, children: Set<string>): ReleaseNewCard[] {
+function collectNewCards(
+  project: BoardProject,
+  baseTime: number,
+  children: Set<string>,
+  cardsById: Map<string, BoardCard>,
+  all: readonly BoardCard[]
+): ReleaseNewCard[] {
   if (baseTime <= 0) return []
-  return allCards()
+  return all
     .filter(
       (c) =>
         (c.projectId || DEFAULT_PROJECT_ID) === project.id && !c.discardedAt && c.createdAt >= baseTime
     )
     .sort((a, b) => b.createdAt - a.createdAt)
-    .map((c) => ({ cardRef: cardRefOf(c, children.has(c.id)), createdAt: c.createdAt }))
+    .map((c) => ({
+      cardRef: cardRefOf(c, children.has(c.id), cardsById),
+      createdAt: c.createdAt
+    }))
 }
 
 /** 写一份快照到 `~/.deva-plus/releases/<sha>.json`（失败不影响返回）。 */
@@ -327,12 +425,17 @@ export async function computeReleaseSummary(root?: string | null): Promise<Relea
   }
 
   const cardSource: 'board' | 'none' = project ? 'board' : 'none'
-  const cardBySeq = project ? cardsOfProject(project) : new Map<number, BoardCard>()
+  /* 全量卡只取一次快照，传进各内部函数——避免在同一份计算里反复 `allCards()`（#150：原 5 次）。 */
+  const all = allCards()
+  const cardBySeq = project ? cardsOfProject(project, all) : new Map<number, BoardCard>()
+  const projectCards = project ? projectCardsOf(project, all) : []
+  const cardsById = new Map(all.map((c) => [c.id, c]))
   const children = new Set<string>()
-  for (const c of allCards()) if (c.parentId) children.add(c.parentId)
-  const { groups, commitCountByCard } = buildGroups(commits, cardBySeq, cardSource, children)
+  for (const c of all) if (c.parentId) children.add(c.parentId)
+  const { groups, commitCountByCard } = buildGroups(commits, cardBySeq, cardsById, cardSource, children)
 
-  const newCards = project && base.kind !== 'none' ? collectNewCards(project, base.at, children) : []
+  const newCards =
+    project && base.kind !== 'none' ? collectNewCards(project, base.at, children, cardsById, all) : []
 
   /* 卡片视图：功能线卡 ∪ 半成品卡 ∪ 新建卡，按 cardId 去重。 */
   const statById = new Map<string, ReleaseCardStat>()
@@ -340,7 +443,7 @@ export async function computeReleaseSummary(root?: string | null): Promise<Relea
     if (statById.has(card.id)) return
     const commitCount = commitCountByCard.get(card.id) ?? 0
     statById.set(card.id, {
-      cardRef: cardRefOf(card, children.has(card.id)),
+      cardRef: cardRefOf(card, children.has(card.id), cardsById),
       draft: card.draft === true,
       commitCount,
       halfDoneReason: halfDoneReasonOf(card, commitCount)
@@ -372,6 +475,7 @@ export async function computeReleaseSummary(root?: string | null): Promise<Relea
     newCards,
     cards,
     halfDone,
+    incomplete: collectIncomplete(projectCards, groups, newCards, cardSource, all),
     uncommitted
   }
   writeSnapshot(summary)

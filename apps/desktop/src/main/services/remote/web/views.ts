@@ -1,6 +1,8 @@
-import { existsSync } from 'node:fs'
-import { basename, isAbsolute, join } from 'node:path'
-import type { DisplayMessage } from '../../../../shared/chat-protocol'
+import { existsSync, statSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import type { DisplayBlock, DisplayMessage, NoticeCode } from '../../../../shared/chat-protocol'
+import type { MessageLevel } from '../../../../shared/remote-web-plus'
+import { partVisible, toolCommandOf } from '../../../../shared/remote-web-plus'
 import { agentReceipt, askReceipt, autotaskReceipt, planReceipt } from '../../../../shared/remote-receipts'
 import type { PromptView } from '../../../../shared/remote-views'
 import type {
@@ -17,6 +19,7 @@ import type {
 } from '../../../../shared/remote-web'
 import { listTasks } from '../../tasks'
 import { previewIndexBySourceSync, previewDir } from '../../previews'
+import { deliveredEntries, usablePath } from '../../deliverables'
 import type { ContentPart } from '../../../providers/types'
 import { getSession, type ChatSessionMeta, type StoredSession } from '../../chat-store'
 import type { MemberRef } from '../../members'
@@ -25,6 +28,7 @@ import { ATTACHMENTS_ONLY_QUESTION } from '../../attachments'
 import { getConfig } from '../../config'
 import { resolveDefaultModel, resolveModelRefOrNull } from '../../model-resolve'
 import { getPersona, listPersonas } from '../../personas'
+import { readDisplayLevel } from './display'
 
 /**
  * 电脑端数据 → 手机端视图：消息归约（只留正文、附件、交付文件与提示）、列表摘要、角色、成员。
@@ -32,7 +36,7 @@ import { getPersona, listPersonas } from '../../personas'
 
 const PREVIEW_CHARS = 80
 
-const NOTICE_TEXT: Record<string, string> = {
+const NOTICE_TEXT: Record<NoticeCode, string> = {
   truncated: '回复达到长度上限被截断',
   empty: '本轮没有产生回复',
   refused: '模型拒绝回答或被内容策略拦截',
@@ -44,17 +48,38 @@ const NOTICE_TEXT: Record<string, string> = {
 }
 
 /**
- * 该次 present_files 交付的绝对路径（交回手机端按它匹配已登记预览）。取法与交付卡 deliverables:inspect 同一口径：
- * 会话边车 `delivered`（已解析、去重）优先，缺失时回落工具入参里的绝对路径。序号与 args.paths 一一对应。
+ * 压缩提示给旧手机兜底的一整句（新手机用 `summary` / `steps` / `first` 自己拼）。措辞与电脑端
+ * `chat.notice.compacted*` 同一口径：进行中压缩按步数，两轮之间压缩看是不是前面什么都没剩（`first`）。
  */
-function deliveredAbsolutePaths(sid: string | undefined, toolId: string, argsPaths: unknown): string[] {
-  if (sid) {
-    const recorded = getSession(sid)?.delivered?.[toolId]
-    if (recorded) return recorded
+function compactionText(b: Extract<DisplayBlock, { kind: 'compaction' }>): string {
+  if (b.steps !== undefined) return b.steps > 0 ? `此前 ${b.steps} 步已压缩为摘要` : '此前的步骤已压缩为摘要'
+  return b.first ? '较早的对话已压缩为摘要' : '以上对话已压缩为摘要'
+}
+
+/**
+ * 交付物的真实路径与大小（#121 阶段 3）：只认交付记录里解析好的那个路径，且磁盘上确实是文件才给；
+ * 取不到（没记录 / 已删 / 不是文件）就都不给，不造。与 `deliverables:inspect` 的 path / size 同一口径。
+ */
+function deliveredStat(abs: string | undefined): { path: string; size: number } | undefined {
+  if (!abs) return undefined
+  try {
+    const st = statSync(abs)
+    return st.isFile() ? { path: abs, size: st.size } : undefined
+  } catch {
+    return undefined
   }
-  return Array.isArray(argsPaths)
-    ? argsPaths.filter((x): x is string => typeof x === 'string' && isAbsolute(x))
-    : []
+}
+
+/**
+ * 该次 present_files 交付的可用绝对路径：直接查桌面 `deliverables.ts` 的 `deliveredEntries` / `usablePath`
+ *（会话边车 `delivered` 优先、缺边车回落历史入参；会话不存在 / 查不到这次调用 / 入参无效时不给任何路径，
+ * 与 `deliverables:inspect` 回 []、`reveal` 回 invalid / not-found 同一口径，不另从手头的块 args 兜一层）。
+ * 返回数组**与原始下标对齐**（`WebDelivered.index` / `reveal` 同口径）：缺项 / 非绝对路径留 `undefined` 占位、
+ * 不滤掉，滤掉会让后面的项前移、挂错文件。
+ */
+function deliveredAbsolutePaths(sid: string | undefined, toolId: string): (string | undefined)[] {
+  const r = deliveredEntries(sid, toolId)
+  return typeof r === 'string' ? [] : r.entries.map((x) => (usablePath(x) ? x : undefined))
 }
 
 /** 某会话已登记预览按「交付物绝对路径」索引，供交付文件投影时挂 preview；只读本会话，读盘失败当作没有。 */
@@ -77,18 +102,30 @@ function previewsBySource(sid: string): Map<string, WebDeliveredPreview> {
   return map
 }
 
+/* 过程块可见性（档位 → thinking / tool）：判定在 `shared/remote-web-plus.ts` 的 `partVisible`（与手机端共用）。 */
+
+/** 工具块 → 手机折叠行 part（#137）：命令取 `toolCommandOf(args.command)`（与流式 tool 帧同一口径）、摘要取展示投影已有的 summary，不下发完整入参与结果。 */
+function toolPart(b: Extract<DisplayBlock, { kind: 'tool' }>): WebPart {
+  const command = toolCommandOf(b.args)
+  const text = b.summary?.trim() || undefined
+  return { k: 'tool', name: b.name, ...(command ? { command } : {}), ...(text ? { text } : {}) }
+}
+
 /**
  * 展示投影 → 手机端消息。助手的一轮只留最后那段正文（工作过程见 endReply），交付的文件、提示、处理过的交互卡的回执
  * 跟在它出现的位置；进行中插入的消息拆成一条用户消息排在中间。什么都不剩的返回空数组。
  * running = 这是进行中的那一轮：还没处理的计划在投影里和「审阅已结束」长得一样（都没有决定），这时不出回执。
  * sid / previews = 该会话的预览索引（toWebRange 传入）：present_files 交付的绝对路径命中时给 file 项挂 preview。
+ * level = 消息显示档位（#137）：工具调用过程块只在 noThink / all 档下发，思考块只在 noTools / all 档下发（#121 起
+ * 思考从 StoredSession.thinking 边车按 tool_use id 还原，旧会话无该字段就不产思考块）。
  */
 export function toWebMessages(
   m: DisplayMessage,
   index: number,
   running = false,
   sid?: string,
-  previews?: Map<string, WebDeliveredPreview>
+  previews?: Map<string, WebDeliveredPreview>,
+  level: MessageLevel = readDisplayLevel()
 ): WebMessage[] {
   const out: WebMessage[] = []
   const id = (): string => (out.length ? `${index}.${out.length}` : String(index))
@@ -104,6 +141,8 @@ export function toWebMessages(
   }
   let parts: WebPart[] = []
   let texts: string[] = []
+  // 思考边车（#121）：按 tool_use id 取本步思考全文；旧会话无该字段 → 不产思考块。
+  const thinking = sid ? getSession(sid)?.thinking : undefined
   const endText = (): void => {
     const text = texts.join('\n\n').trim()
     texts = []
@@ -129,10 +168,6 @@ export function toWebMessages(
     if (next.length) out.push({ id: id(), role: 'assistant', parts: next, durationMs: last ? m.durationMs : undefined })
     parts = []
   }
-  const note = (text: string): void => {
-    endText()
-    parts.push({ k: 'note', text })
-  }
   // 还没处理的卡片不出回执：手机上显示的是那张卡本身（对话末尾）。
   const receipt = (r: WebReceipt | null): void => {
     endText()
@@ -145,23 +180,48 @@ export function toWebMessages(
       if (b.text.trim()) out.push({ id: id(), role: 'user', text: b.text })
     } else if (b.kind === 'tool') {
       endText()
+      // 思考块（#121）：本步思考记在该步首个 tool_use 的 id 上，遇到它就先出思考块（按档位可见）。
+      const think = thinking?.[b.id]
+      if (think && partVisible(level, 'thinking')) parts.push({ k: 'thinking', text: think })
       if (b.name === 'present_files' && b.status === 'ok') {
         const paths = (b.args as { paths?: unknown } | null)?.paths
         if (Array.isArray(paths)) {
-          const resolved = deliveredAbsolutePaths(sid, b.id, paths)
+          const resolved = deliveredAbsolutePaths(sid, b.id)
+          // 每一项都占原始下标（与桌面交付卡 inspect 的数组下标、`reveal` 的 index 同一口径）：早期会话入参里的
+          // 相对路径 / 非字符串项也出一块，只是不带 path / size——不挪后面的项，也不一边留占位一边跳过。
           paths.forEach((p, i) => {
-            if (typeof p !== 'string') return
-            const abs = resolved[i] ?? (isAbsolute(p) ? p : undefined)
+            const abs = resolved[i]
             const pv = abs ? previews?.get(abs) : undefined
-            const file: WebDelivered = { tool: b.id, index: i, name: basename(p), ...(pv ? { preview: pv } : {}) }
+            const real = deliveredStat(abs)
+            const file: WebDelivered = {
+              tool: b.id,
+              index: i,
+              name: typeof p === 'string' ? basename(p) : '',
+              ...(pv ? { preview: pv } : {}),
+              ...(real ? { path: real.path, size: real.size } : {})
+            }
             parts.push({ k: 'file', file })
           })
         }
-      }
-    } else if (b.kind === 'notice') note(NOTICE_TEXT[b.code] ?? b.code)
-    else if (b.kind === 'error') note(`出错：${b.message}`)
-    else if (b.kind === 'compaction') note(b.steps ? `此前 ${b.steps} 步已压缩为摘要` : '较早的对话已压缩为摘要')
-    else if (b.kind === 'agentcard') receipt(b.status === 'pending' ? null : agentReceipt(b.draft.name, b.status === 'accepted'))
+      } else if (partVisible(level, 'tool')) parts.push(toolPart(b))
+    } else if (b.kind === 'notice') {
+      // 新块（#121 阶段 3）：`code` 定样式 / 图标，`text` 是算好的一整句——必填，旧手机走 `note` 兜底。
+      endText()
+      parts.push({ k: 'notice', code: b.code, text: NOTICE_TEXT[b.code] ?? b.code })
+    } else if (b.kind === 'error') {
+      // `text` 是原始 message（手机端自己配图标 / 样式，不加「出错：」前缀）。
+      endText()
+      parts.push({ k: 'error', text: b.message })
+    } else if (b.kind === 'compaction') {
+      endText()
+      parts.push({
+        k: 'compaction',
+        text: compactionText(b),
+        summary: b.summary,
+        ...(b.first ? { first: true } : {}),
+        ...(b.steps !== undefined ? { steps: b.steps } : {})
+      })
+    } else if (b.kind === 'agentcard') receipt(b.status === 'pending' ? null : agentReceipt(b.draft.name, b.status === 'accepted'))
     else if (b.kind === 'autotaskcard')
       receipt(b.status === 'pending' ? null : autotaskReceipt(b.draft.title, b.status === 'created'))
     // answers 缺省 = 还没回答（进行中）或从没回答过（旧记录），都不出回执。
@@ -176,10 +236,12 @@ export function toWebMessages(
 /** 展示投影 [start, end) → 手机端消息。running = 对话正在进行（投影的最后一条就是进行中的那一轮）。 */
 export function toWebRange(all: DisplayMessage[], start: number, end: number, running: boolean, sid?: string): WebMessage[] {
   const previews = sid ? previewsBySource(sid) : undefined
+  // 档位在一次投影里只读一次：同一页里的每条消息按同一个档位决定发不发过程块。
+  const level = readDisplayLevel()
   const out: WebMessage[] = []
   for (let i = start; i < end; i++) {
     const report = sid ? reportOf(all, i, sid) : undefined
-    const list = toWebMessages(report?.msg ?? all[i], i, running && i === all.length - 1, sid, previews)
+    const list = toWebMessages(report?.msg ?? all[i], i, running && i === all.length - 1, sid, previews, level)
     if (report) for (const m of list) if (m.role === 'assistant') m.from = report.from
     out.push(...list)
   }

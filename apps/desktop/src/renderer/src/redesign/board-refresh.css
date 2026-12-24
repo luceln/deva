@@ -1668,6 +1668,14 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* 归类行状态副文（#150）：进度条下一行，11px 弱字；一行放不下就折行，不截断。 */
+.bd-navcat__status {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .bd__catmore.bd-navcat__more {
   position: static;
   top: auto;
@@ -2022,4 +2030,59 @@
 }
 .bd__testerror {
   margin: 0;
+}
+
+/* ── #152 写盘失败提示条（`BoardWriteBanner`）──────────────────────────────
+ *
+ * 位置：`BoardWorkspace` 的顶栏下沿与主体（`.bd-workspace__body`）之间，一条占满整宽的横带，
+ * **不是浮层**（不要 z-index / 绝对定位）：它不遮任何列、任何按钮，也不随主体一起滚走。
+ * 形状沿用 `.cf-rel__warn` / `.cf-imp__gate` 的安静警告框（1px 有色边框 + 8% 底色 + `--radius`），
+ * 不另造 token。冲突用 warning 橙（盘上的文件被别人改，不是本机坏了）；读写失败用 danger 红。 */
+.bd-writefail {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--warning) 40%, var(--border));
+  background: color-mix(in srgb, var(--warning) 8%, var(--bg));
+  min-width: 0;
+}
+.bd-writefail.is-error {
+  border-bottom-color: color-mix(in srgb, var(--danger) 40%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg));
+}
+.bd-writefail__icon {
+  flex: none;
+  color: var(--warning);
+}
+.bd-writefail.is-error .bd-writefail__icon {
+  color: var(--danger);
+}
+.bd-writefail__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.bd-writefail__title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--warning);
+}
+.bd-writefail.is-error .bd-writefail__title {
+  color: var(--danger);
+}
+/* 主进程那句话是长句（是什么原因、盘上那份是否保留、怎么恢复），必须能折行。 */
+.bd-writefail__msg {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+.bd-writefail__btn {
+  flex: none;
+  margin-left: auto;
 }

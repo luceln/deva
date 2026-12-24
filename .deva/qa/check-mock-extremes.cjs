@@ -20,6 +20,11 @@
  *   逐个值走一遍所有 bundle，收集所有「值为字符串 / 字符串数组」的键名；每个键名必须落在
  *   「被某文本域消费」或 `EXEMPT`（短文本键）/ `NON_TEXT`（非文本键）两张表之一。漏一个就 FAIL。
  *
+ *   同名键在不同 mock 来源口径可以不同（例：手机端 `summary` 是压缩摘要长文本域，桌面 mock 的 `summary`
+ *   是工具 / 任务摘要短句；`path` 手机端是交付物路径文本域，桌面 mock 是工具入参路径）。所以反向校验
+ *   **按来源**取要查的值：表里裸键名查所有来源，写成 `来源:键`（如 `data:summary`）只查那个来源，
+ *   既不误伤同名长文本域，也不让桌面那侧的同名键失去反向校验。
+ *
  *   `EXEMPT`：**短文本**字段（作者名、列名短标签、路径短值…）——它们仍会被折行约束，
  *     所以加**反向校验**：豁免键下若出现达到阈值的值就 FAIL（要么改域量它，要么别豁免）。
  *   `NON_TEXT`：**非文本**键（id / 哈希 / 枚举 / 数值 / 布尔 / JSON 结构）——阈值是「文本折行」口径，
@@ -31,10 +36,11 @@
  *   node .deva/qa/check-mock-extremes.cjs --list    打印每个文本域当前最长样例长度（补数据用）
  *   node .deva/qa/check-mock-extremes.cjs --break=<name>
  *     反向注入：把某个新/旧样例在运行时截短，断言对应文本域随之变红，证明它确实依赖该样例。
- *     可选：truncate-title / truncate-sentence / truncate-acceptance / truncate-longtext-card /
+ *     可选：truncate-title / truncate-sentence / truncate-acceptance / truncate-writefailure / truncate-longtext-card /
  *           truncate-mobile-card / truncate-mobile-member / truncate-prov-extreme / truncate-update-version /
  *           truncate-mobile-project / truncate-mobile-session / truncate-mobile-request /
- *           truncate-model-host / exempt-violation / nontext-violation（后两条自检两条护栏断言本身有效）
+ *           truncate-model-host / exempt-violation / desktop-exempt-violation / nontext-violation
+ *           （后三条自检护栏断言本身有效：全局豁免、按来源豁免 data:summary、非文本键）
  * 退出码：0 全 PASS / 反向注入目标都变红；1 有缺口 / 反向注入没变红。
  */
 'use strict'
@@ -140,6 +146,27 @@ function updateVersions() {
   const re = /\bNEXT_VERSION\s*=\s*(['"])((?:\\.|(?!\1)[^\\])*)\1/g
   let m
   while ((m = re.exec(code))) out.push(m[2])
+  return out
+}
+
+/* ── 从 bridge.ts 静态抽写盘失败样例文案（#152，已剥注释） ─────────────────────
+ * 只认 `writeFailureSample` 函数块里的 `message:` 字面量：bridge.ts 全文有几十处别的
+ * `message:`（提交信息、测试结果），整文件扫会把它们混进这个域。 */
+function writeFailureMessages() {
+  const raw = fs.readFileSync(path.join(SRC, 'renderer/src/dev-mock/bridge.ts'), 'utf8')
+  const code = stripComments(raw)
+  const start = code.indexOf('const writeFailureSample = ')
+  if (start < 0) return []
+  /* 函数块到下一个「两空格缩进的 `}`」结束（块内都是四空格以上缩进）。 */
+  const rest = code.slice(start)
+  const end = rest.search(/\r?\n  \}\r?\n/)
+  const block = end > 0 ? rest.slice(0, end) : rest
+  const out = []
+  const re = /\bmessage:\s*(['"])((?:\\.|(?!\1)[^\\])*)\1/g
+  let m
+  while ((m = re.exec(block))) {
+    out.push(m[2].replace(/\\n/g, '\n').replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, '\\'))
+  }
   return out
 }
 
@@ -378,6 +405,8 @@ function domains(ns) {
 
     /* ── 事项总览（bridge.ts，静态抽 sentence） ── */
     { id: 'items.sentence', label: '事项总览·一句话', source: 'bridge', keys: [], pick: () => itemsSentences() },
+    /* ── 看板写盘失败提示条（#152，bridge.ts，静态抽 writeFailureSample 的 message） ── */
+    { id: 'board.writeFailure.message', label: '看板·写盘失败原因文案', source: 'bridge', keys: [], pick: () => writeFailureMessages() },
 
     /* ── 手机端（mobile-plus/mock/data.ts） ── */
     { id: 'mobile.card.title', label: '手机端·卡片标题', source: 'mobile', keys: ['title'], pick: () => flat(mcards, (c) => c.title) },
@@ -395,7 +424,43 @@ function domains(ns) {
     { id: 'mobile.request.conclusion', label: '手机端·请求决策结论', source: 'mobile', keys: ['conclusion'], pick: () => flat(mreqBlocks, (b) => b.conclusion) },
     { id: 'mobile.request.cardTitle', label: '手机端·请求引用卡标题', source: 'mobile', keys: ['cardTitle'], pick: () => flat(mreqBlocks, (b) => b.cardTitle) },
     { id: 'mobile.session.title', label: '手机端·会话标题', source: 'mobile', keys: ['title'], pick: () => flat(mobile.SESSIONS || [], (s) => s.title) },
-    { id: 'mobile.plan.text', label: '手机端·计划卡正文', source: 'mobile', keys: ['plan'], pick: () => flat([...(mobile.PROMPT_SAMPLES || []), ...(mobile.ASK_PROMPTS || [])], (p) => p.view && p.view.plan) }
+    { id: 'mobile.plan.text', label: '手机端·计划卡正文', source: 'mobile', keys: ['plan'], pick: () => flat([...(mobile.PROMPT_SAMPLES || []), ...(mobile.ASK_PROMPTS || [])], (p) => p.view && p.view.plan) },
+    /* #121 流式草稿 / 待办清单 / 回滚面板（mobile-plus/mock/data.ts 的 MOCK_*） */
+    { id: 'mobile.todo.content', label: '手机端·待办条目内容', source: 'mobile', keys: ['content'], pick: () => flat((mobile.MOCK_TODO && mobile.MOCK_TODO.active && mobile.MOCK_TODO.active.items) || [], (x) => x.content) },
+    { id: 'mobile.rewind.rel', label: '手机端·回滚预览文件路径', source: 'mobile', keys: ['rel'], pick: () => flat(mobile.MOCK_REWIND && mobile.MOCK_REWIND.files ? mobile.MOCK_REWIND.files.flat() : [], (f) => f.rel) },
+    { id: 'mobile.rewind.command', label: '手机端·回滚预览命令', source: 'mobile', keys: ['commands'], pick: () => flat(mobile.MOCK_REWIND && mobile.MOCK_REWIND.commands ? mobile.MOCK_REWIND.commands.flat() : [], (c) => c) },
+    { id: 'mobile.stream.think', label: '手机端·流式思考分片', source: 'mobile', keys: ['think'], pick: () => flat(mobile.MOCK_STREAM ? mobile.MOCK_STREAM.think : [], (x) => x) },
+    { id: 'mobile.stream.command', label: '手机端·流式工具命令', source: 'mobile', keys: ['command'], pick: () => flat([mobile.MOCK_STREAM && mobile.MOCK_STREAM.tool ? mobile.MOCK_STREAM.tool.command : ''], (x) => x) },
+    /* #121 阶段 3：后台任务胶囊（`MOCK_BG`）、压缩摘要（`compaction.summary`）、交付物路径（`path`，含回滚文件路径） */
+    { id: 'mobile.bg.title', label: '手机端·后台任务标题', source: 'mobile', keys: ['title'], pick: () => flat(mobile.MOCK_BG || [], (x) => x.title) },
+    { id: 'mobile.bg.agent', label: '手机端·后台任务成员名', source: 'mobile', keys: ['agent'], pick: () => flat(mobile.MOCK_BG || [], (x) => x.agent) },
+    { id: 'mobile.bg.step', label: '手机端·后台任务步骤说明', source: 'mobile', keys: ['step'], pick: () => flat(mobile.MOCK_BG || [], (x) => x.step) },
+    {
+      id: 'mobile.part.summary',
+      label: '手机端·压缩摘要正文（compaction.summary）',
+      source: 'mobile',
+      keys: ['summary'],
+      pick: () => [
+        ...Object.values(mobile.MESSAGES || {}).flatMap((arr) =>
+          flat(arr || [], (m) => (m && m.parts ? m.parts.filter((p) => p && p.k === 'compaction').map((p) => p.summary) : []))
+        ),
+        ...flat([mobile.MOCK_STREAM && mobile.MOCK_STREAM.tool ? mobile.MOCK_STREAM.tool.summary : ''], (x) => x)
+      ]
+    },
+    {
+      id: 'mobile.deliverable.path',
+      label: '手机端·交付物 / 回滚文件路径',
+      source: 'mobile',
+      keys: ['path'],
+      pick: () => [
+        ...Object.values(mobile.MESSAGES || {}).flatMap((arr) =>
+          flat(arr || [], (m) =>
+            m && m.parts ? m.parts.filter((p) => p && p.k === 'file').map((p) => p.file && p.file.path) : []
+          )
+        ),
+        ...flat(mobile.MOCK_REWIND && mobile.MOCK_REWIND.files ? mobile.MOCK_REWIND.files.flat() : [], (f) => f.path)
+      ]
+    }
   ]
 }
 
@@ -403,6 +468,7 @@ function domains(ns) {
 const BREAK_TARGETS = {
   'truncate-title': ['board.card.title'],
   'truncate-sentence': ['items.sentence'],
+  'truncate-writefailure': ['board.writeFailure.message'],
   'truncate-acceptance': ['mobile.acceptance'],
   'truncate-longtext-card': ['board.decision.rejected', 'board.commit.message', 'board.verify.title', 'board.milestone.title', 'board.milestone.detail'],
   'truncate-mobile-card': ['mobile.card.title', 'mobile.card.desc', 'mobile.decision.conclusion', 'mobile.decision.reason', 'card.tags', 'decision.scope', 'mobile.feature.text', 'mobile.comment.body', 'mobile.milestone.title', 'mobile.milestone.detail', 'mobile.commit.message'],
@@ -415,8 +481,10 @@ const BREAK_TARGETS = {
   'truncate-mobile-request': ['mobile.request.title', 'mobile.request.desc', 'mobile.request.conclusion', 'mobile.request.cardTitle'],
   'truncate-preview-title': ['mobile.preview.title'],
   'truncate-preview-error': ['mobile.preview.error'],
+  'truncate-mobile-chat-mock': ['mobile.todo.content', 'mobile.rewind.rel', 'mobile.rewind.command', 'mobile.stream.think', 'mobile.stream.command', 'mobile.bg.title', 'mobile.bg.agent', 'mobile.bg.step', 'mobile.part.summary', 'mobile.deliverable.path'],
   /* 自检两条护栏本身有效：往豁免键塞长值 / 往非文本键塞中文长正文，对应 meta 断言必须变红。 */
   'exempt-violation': ['meta.exempt.reverse'],
+  'desktop-exempt-violation': ['meta.exempt.reverse'],
   'nontext-violation': ['meta.nontext.nolongtext']
 }
 
@@ -485,6 +553,34 @@ function applyBreak(ns) {
     for (const f of c.features || []) f.text = short(f.text)
     for (const x of c.commits || []) x.message = short(x.message)
     for (const cm of c.comments || []) cm.body = short(cm.body)
+  } else if (BREAK === 'truncate-mobile-chat-mock') {
+    const todo = ns.mobile.MOCK_TODO && ns.mobile.MOCK_TODO.active
+    const rewind = ns.mobile.MOCK_REWIND
+    const stream = ns.mobile.MOCK_STREAM
+    if (!todo || !rewind || !stream) throw new Error('break truncate-mobile-chat-mock：找不到 MOCK_TODO / MOCK_REWIND / MOCK_STREAM')
+    for (const it of todo.items) it.content = short(it.content)
+    for (const f of rewind.files.flat()) {
+      f.rel = short(f.rel)
+      f.path = short(f.path)
+    }
+    for (const arr of rewind.commands) for (let i = 0; i < arr.length; i += 1) arr[i] = short(arr[i])
+    stream.think = stream.think.map(short)
+    stream.tool.command = short(stream.tool.command)
+    stream.tool.summary = short(stream.tool.summary)
+    /* #121 阶段 3：后台任务（MOCK_BG）、压缩摘要（compaction.summary）、交付物路径（file.path） */
+    for (const b of ns.mobile.MOCK_BG || []) {
+      b.title = short(b.title)
+      b.agent = short(b.agent)
+      if (b.step) b.step = short(b.step)
+    }
+    for (const arr of Object.values(ns.mobile.MESSAGES || {})) {
+      for (const m of arr || []) {
+        for (const p of (m && m.parts) || []) {
+          if (p && p.k === 'compaction' && typeof p.summary === 'string') p.summary = short(p.summary)
+          if (p && p.k === 'file' && p.file && typeof p.file.path === 'string') p.file.path = short(p.file.path)
+        }
+      }
+    }
   } else if (BREAK === 'truncate-mobile-member') {
     const m = (ns.mobile.MEMBERS || []).find((x) => x.id === 'm_extreme')
     if (!m) throw new Error('break truncate-mobile-member：找不到 m_extreme')
@@ -547,13 +643,13 @@ const EXEMPT = {
   stderrTail: '终端错误尾部片段：诊断附加信息',
   dropReason: '丢弃原因短句：附属于功能点状态',
   basis: '消息块内闸门判定的一句话依据：结构化诊断信息',
-  content: '消息块内工具结果条目（短条目）：结构化载荷',
   improve1: '结项复盘改进要点：短要点',
   improve2: '结项复盘改进要点：短要点',
   stable1: '结项复盘稳定点：短要点',
   stable2: '结项复盘稳定点：短要点',
   strong: '消息分片里的强调文字：短句',
-  summary: '消息块 / 任务运行摘要：短句',
+  /* #121 阶段 3：手机端压缩摘要 `summary` 走 mobile.part.summary 文本域；桌面 mock 的同名键仍是短句，按来源保留豁免与反向校验。 */
+  'data:summary': '桌面 mock 的工具调用 / 任务运行摘要：短句（手机端压缩摘要另由 mobile.part.summary 计量）',
   tasks: '会话关联任务标签：短标签',
   label: '选项 / 按钮短标签：固定短词',
   question: '交互卡提问文案：当前样例为一句短问句'
@@ -565,6 +661,7 @@ const EXEMPT = {
 const NON_TEXT = {
   id: '标识（card_req_7 / prov_openai…）：唯一键，不作可读文本折行（模型 id 的长样例另走 模型·标识 文本域）',
   MAIN_SID: '内部常量（主会话 id = mock-main）',
+  MOCK_BLOCKS_SID: '内部常量（#121 阶段 3 演示会话 id = mock-chat-blocks）',
   accent: '颜色值（#4d6bfe）',
   adapter: '枚举（openai/anthropic）',
   activeEffort: '枚举（default/high/low）',
@@ -578,7 +675,7 @@ const NON_TEXT = {
   cardType: '枚举（category/item）',
   category: '枚举（positive/negative/regression）',
   childState: '枚举（doing/dropped）',
-  code: '枚举 / 错误码（refused/degraded）',
+  code: '枚举 / 错误码（refused/degraded/truncated/restored…）',
   column: '枚举（planned/building/clarify）',
   cron: 'cron 表达式（定长语法串）',
   decidedBy: '内部引用键（裁决人 id）',
@@ -603,9 +700,10 @@ const NON_TEXT = {
   package: '枚举（renderer/main/mobile）',
   parentId: '内部引用键（父卡 / 父评论 id）',
   parentSid: '内部引用键（父会话 id）',
-  path: '消息块内工具调用参数（文件路径）：结构化载荷',
   pattern: '消息块内工具调用参数（正则）：结构化载荷',
   personaId: '内部引用键（人格 id）',
+  /* #121 阶段 3：手机端交付物 / 回滚文件路径 `path` 走 mobile.deliverable.path 文本域；桌面 mock 的同名键按来源归非文本。 */
+  'data:path': '消息块内工具调用参数（文件路径）：结构化载荷（手机端交付物路径另由 mobile.deliverable.path 计量）',
   phase: '枚举（idle/checking/available/downloading…）',
   previewRole: '枚举（user/assistant）',
   priority: '枚举（P0/P1/P2）',
@@ -623,6 +721,7 @@ const NON_TEXT = {
   sha: 'Git 提交哈希（定长 40 位十六进制）',
   sid: '内部引用键（会话 id）',
   source: '枚举（agent/human）',
+  action: '枚举（restore/delete/create/none）：回滚对单个文件的动作',
   stage: '枚举（clarify/plan/build/scope/detail…）',
   state: '枚举（open/…）',
   status: '枚举（active/paused、confirmed/proposed、pass/fail…）',
@@ -703,28 +802,53 @@ function collectStringValues(node, out) {
 async function main() {
   await build()
   const ns = require(BUNDLE)
-  /* 键归类 / 反向校验都基于**原始数据**（在反向注入改坏之前采集）。 */
+  /* 键归类 / 反向校验都基于**原始数据**（在反向注入改坏之前采集）。
+   * 按 mock 来源分开存（`bySrc`）：同名键在不同来源口径可以不同，按（来源, 键）归类与做反向校验；
+   * `vals` 是所有来源合并后的全部字符串值（裸键名的全局护栏与自检注入仍用它）。 */
+  const bySrc = new Map()
   const vals = new Map()
-  collectStringValues(ns.board, vals)
-  collectStringValues(ns.data, vals)
-  collectStringValues(ns.mobile, vals)
-  collectStringValues(ns.previews, vals)
-  collectStringValues(ns.models, vals)
-  collectStringValues(ns.update, vals)
+  for (const [src, mod] of [
+    ['board', ns.board],
+    ['data', ns.data],
+    ['mobile', ns.mobile],
+    ['previews', ns.previews],
+    ['models', ns.models],
+    ['update', ns.update]
+  ]) {
+    const m = new Map()
+    collectStringValues(mod, m)
+    bySrc.set(src, m)
+    for (const [k, arr] of m) {
+      if (!vals.has(k)) vals.set(k, [])
+      vals.get(k).push(...arr)
+    }
+  }
+  /* 表里一条要校验的值：裸键名看全部来源（`vals`），`来源:键` 只看那个来源。 */
+  const tableValues = (entry) => {
+    const i = entry.indexOf(':')
+    if (i < 0) return vals.get(entry) || []
+    const m = bySrc.get(entry.slice(0, i))
+    return (m && m.get(entry.slice(i + 1))) || []
+  }
 
-  /* 自检注入：直接改采集到的值，验证两条护栏断言真会红（不动 mock 源码）。 */
+  /* 自检注入：直接改采集到的值，验证护栏断言真会红（不动 mock 源码）。 */
   if (BREAK === 'exempt-violation') {
     const long = '这是一个刻意写得很长的豁免键值用来验证反向校验能不能真的抓到它继续延长文字确保中文字数稳稳超过六十个字的阈值再补一些内容让它一定达标不会被漏掉'
     vals.set('label', [...(vals.get('label') || []), long])
   } else if (BREAK === 'nontext-violation') {
     const long = '这是一段塞进非文本键里的中文长正文用来验证护栏能不能真的抓到它继续延长文字确保中文字数稳稳超过六十个字的阈值再补一些内容让它一定达标不会被漏掉'
     vals.set('output', [...(vals.get('output') || []), long])
+  } else if (BREAK === 'desktop-exempt-violation') {
+    /* 按来源豁免的 `data:summary`：往桌面来源的 summary 里塞一条超长正文，反向校验必须变红。 */
+    const long = '这是一段刻意写进桌面 mock 摘要键里的中文长正文用来验证按来源豁免的 summary 反向校验还能不能真的抓到它继续延长文字确保中文字数稳稳超过六十个字的阈值再补一些内容让它一定达标不会被漏掉'
+    const m = bySrc.get('data')
+    m.set('summary', [...(m.get('summary') || []), long])
   }
 
   applyBreak(ns)
   const doms = domains(ns)
   /* 抽取阶段截短（items.sentence 走静态抽取、无法运行时改对象；acceptance 多源，统一在此截短）。 */
-  const TRUNC = { 'truncate-sentence': 'items.sentence', 'truncate-acceptance': 'mobile.acceptance' }
+  const TRUNC = { 'truncate-sentence': 'items.sentence', 'truncate-acceptance': 'mobile.acceptance', 'truncate-writefailure': 'board.writeFailure.message' }
 
   /* 每个域取最长样例 */
   const rows = []
@@ -788,7 +912,7 @@ async function main() {
   console.log('\n=== 短文本豁免表反向校验（豁免键下不得出现超长样例） ===')
   const exemptHit = []
   for (const k of Object.keys(EXEMPT)) {
-    const list = vals.get(k) || []
+    const list = tableValues(k) || []
     let mc = 0
     let mt = 0
     let sample = ''
@@ -823,7 +947,7 @@ async function main() {
   check('meta.nontext', '非文本键表每条都有非空理由', nonTextReason.length === 0, nonTextReason.length ? `缺理由：${nonTextReason.join(', ')}` : `${Object.keys(NON_TEXT).length} 条非文本键均有理由`)
   const nonTextLong = []
   for (const k of Object.keys(NON_TEXT)) {
-    const list = vals.get(k) || []
+    const list = tableValues(k) || []
     const worst = list.reduce((m, s) => Math.max(m, cjkCount(s)), 0)
     if (worst >= QUALIFY_CJK) nonTextLong.push(`${k}（中文 ${worst}）`)
   }

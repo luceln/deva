@@ -48,6 +48,7 @@ import {
   RENDERER_COLUMN_ORDER,
   cardLastAt,
   categoryProgress,
+  categoryStatus,
   hasChildren,
   isCategory,
   isLastColumn,
@@ -75,6 +76,8 @@ import { NewCardDialog } from './BoardColumnView'
 import { BoardCategoryBoard } from './BoardCategoryBoard'
 import { BoardCategoryHeader } from './BoardCategoryHeader'
 import { BoardWorkspace } from './BoardWorkspace'
+import { BoardWriteBanner } from './BoardWriteBanner'
+import { useBoardWriteFailure } from './use-board-write-failure'
 import { useBoardDetailLayout } from './use-board-detail-layout'
 import { useBoardSettings } from './board-settings'
 import './board.css'
@@ -169,6 +172,8 @@ export function BoardPane({
   const { t } = useI18n()
   const toast = useToast()
   const dialog = useDialog()
+  /* 写盘失败状态（#152）：只在这里订阅一次，结果交给下面那条提示条；`clear` 用于重载成功后立刻收起。 */
+  const { failure: writeFailure, clear: clearWriteFailure } = useBoardWriteFailure()
   const [cards, setCards] = useState<BoardCard[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
@@ -1786,10 +1791,13 @@ export function BoardPane({
         }}
         archiveCount={archiveCount}
         onOpenArchive={() => setScreen({ kind: 'archive', tab: 'closed' })}
-        categories={categories.map((c) => {
-          const progress = categoryProgress(childrenOf.get(c.id) ?? [])
-          return { id: c.id, seq: c.seq, title: c.title, delivered: progress.delivered, dropped: progress.dropped, total: progress.total }
-        })}
+        categories={categories.map((c) => ({
+          id: c.id,
+          seq: c.seq,
+          title: c.title,
+          closedAt: c.closedAt ?? null,
+          ...categoryStatus(childrenOf.get(c.id) ?? [], { closed: c.closedAt != null })
+        }))}
         currentCategoryId={openCategory?.id ?? null}
         onPickCategory={(id) => setCategoryId(id)}
         onDropCard={(cardId, categoryId) => void assignToCategory(cardId, categoryId)}
@@ -1898,6 +1906,11 @@ export function BoardPane({
         loadError={loadError ? t('cf.board.loadFailed') : null}
         loading={loading}
         onReload={() => void reload()}
+        writeBanner={
+          writeFailure ? (
+            <BoardWriteBanner failure={writeFailure} onReloaded={clearWriteFailure} />
+          ) : null
+        }
         onCloseInspection={() => setScreen(null)}
       />
 

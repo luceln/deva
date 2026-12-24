@@ -10,11 +10,12 @@
  *  2. 基线里列出的命名空间，其每个方法名都必须还在；
  *  3. 二开通道字符串仍在——抓「方法还在、但通道名被改」这种更隐蔽的漂移。
  *
- * ## ⚠️ 覆盖盲区：24 个命名空间里只有 3 个守方法名，其余 21 个是 `null`
+ * ## ⚠️ 覆盖盲区：25 个命名空间里只有 4 个守方法名，其余 21 个是 `null`
  *
  * `BASELINE` 里 `null` 的含义是「**只守这个命名空间存在，不守它有哪些方法**」。
- * 现在只有 `import`（3 个）、`worktree`（13 个）、`window`（6 个）给了具体清单——
- * 因为这三处是我们二开独有的、随时可能被上游改动「顺手」动到的东西。
+ * 现在只有 `import`（3 个）、`worktree`（13 个）、`window`（6 个）、`board`（3 个，仅 #152 新增的
+ * `reload` / `writeFailure` / `onWriteFailureChanged`）给了具体清单——
+ * 因为这几处是我们二开独有的、随时可能被上游改动「顺手」动到的东西。
  * 其余 21 个（`chat`、`memory`、`skills`、`terminal`、`git` …）沿用的是上游的方法集，共 200 多个方法名：
  * 全列进基线等于每次合并上游都要同步一份拷贝，维护成本高且容易过时，所以刻意不列。
  *
@@ -81,9 +82,11 @@ const BASELINE = {
   deliverables: null,
   workspace: null,
   browser: null,
-  update: null,
+  update: ['setAcceptPreview'],
   remote: null,
-  phone: null
+  phone: null,
+  /* #152：二开新增的看板写盘失败出口 / 重载出口（只锁这三个二开独有方法，上游方法不列）。 */
+  board: ['onWriteFailureChanged', 'reload', 'writeFailure']
 }
 
 /** 二开通道名：搬模块时最容易被改错的东西。 */
@@ -98,7 +101,9 @@ const KEY_CHANNELS = [
   'worktree:merge-dryrun',
   'worktree:changed',
   'worktree:size',
-  'worktree:progress'
+  'worktree:progress',
+  /* #155：切「接收预览版更新」的二开通道。 */
+  'update:set-accept-preview'
 ]
 
 let fails = 0

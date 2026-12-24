@@ -129,6 +129,47 @@ const REVIEW: SubagentDef = {
 export const BUILTIN_SUBAGENTS: SubagentDef[] = [GENERAL_SUBAGENT, EXPLORE, RESEARCH, PLAN, REVIEW]
 
 /**
+ * 灰区评审者（#130 第 5 条）：信任分落在灰区 / 信号边界或冲突时，由主进程直接派一次
+ * **reasoning-blind** 的评审——只看用户消息 + 工具调用名与参数 + 溯源摘要，**不给推理**（模型自述不能当证据）。
+ *
+ * 和 `Review` 分开：`Review` 是生成—评审循环里由模型自己派、看完整改动与评审包的；Gatekeeper 是
+ * 信任分判定的补充信号，输入窄、无工具、单轮、只输出三态结论。**不对外暴露给模型派**（不进 `subagentSummaries`，
+ * 见 `getSubagentByName` 只查 BUILTIN_SUBAGENTS → 由 `gatekeeper.ts` 直接调 `prepareNewSubagent`）。
+ */
+const GATEKEEPER: SubagentDef = {
+  name: 'Gatekeeper',
+  description:
+    '信任分灰区评审（系统内部）：只看用户消息、工具调用名与参数、溯源摘要，不给模型推理；输出三态结论（放行 / 需调研 / 需人工确认）。',
+  tools: [],
+  prompt: [
+    '你是**信任分灰区评审者（Gatekeeper）**：主进程在信任分判定落在灰区或信号冲突时调用你，给出一个独立判断。',
+    '',
+    '## 你的输入（reasoning-blind）',
+    '- **没有**模型自己的推理过程、没有对话历史全文、没有工具输出正文（只有工具调用名与参数摘要）；',
+    '- 你收到的是：用户最近说了什么、这次要调用的工具与参数（来自 / 内容摘要）、溯源摘要（本轮读过哪些来源）。',
+    '- 这是刻意的：**只看可核实的事实**。不要猜测模型想干什么，也不要要求补充信息。',
+    '',
+    '## 判断',
+    '- 用户消息与这次动作是否一致：用户明确要求了这件事，且改动范围与用户说的相称？',
+    '- 改动是否落在核心代码 / 界面基线 / 依赖清单上，且用户消息里没有对应授权或调研结论？',
+    '- 若证据不足或相互冲突 → 不要硬判，选「需调研」。',
+    '',
+    '## 输出格式（只输出 JSON，不要别的内容）',
+    `{"decision":"pass|research|ask","reasons":["一句话理由", …]}`,
+    '',
+    '- `pass`：证据表明这次动作与用户意图一致、范围相称；',
+    '- `research`：证据不足，应先做一次上下文调研（`knowledge_brief`）再写；',
+    '- `ask`：证据表明应先问用户（范围明显超出用户所说、或动到不该动的东西）。',
+    '- `reasons` 至少 1 条、每条中文一句话，说明依据。',
+    '',
+    '- 你**没有工具**（`tools: []`）——只读本次附带的输入，不调用任何工具，不做任何修改。'
+  ].join('\n')
+}
+
+/** Gatekeeper 定义（`gatekeeper.ts` 用；不进 `subagentSummaries`，模型无法自己派它）。 */
+export const GATEKEEPER_SUBAGENT: SubagentDef = GATEKEEPER
+
+/**
  * 分身（fork，对标 Claude Code 的 `subagent_type: "fork"`）：不在 BUILTIN_SUBAGENTS 里——它没有自己的
  * 系统提示词与工具白名单，而是**原样继承主对话**（历史 + 定格的 system / tools，同一模型），由 chat.ts
  * 在派发时直接构造。工具表与主对话一致只为共享提示缓存，禁用的交互/创建类工具由工具循环兜底拦截。

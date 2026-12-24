@@ -41,6 +41,8 @@ export interface WorkspaceProps {
   loadError?: string | null
   loading?: boolean
   onReload: () => void
+  /** 写盘失败提示条（#152）：有失败时在顶栏下方横带渲染，跨列、跨详情都在。 */
+  writeBanner?: React.ReactNode
   workspaceRef: (element: HTMLElement | null) => void
   /**
    * 关闭检查栏。**只由 `Esc` 调用**：这一屏是非模态并排（Notion side peek / M3 standard
@@ -55,6 +57,7 @@ export function BoardWorkspace({
   showDrafts, draftCount, onCreate, cancelled, onCancelledChange, cancelCount,
   cards, parentsOf, actions, onSetColumn, boardRef, sideCollapsed, onToggleSide,
   categoryContent, context, contextEmpty, detail, fullDetail, selectedId, loadError, loading, onReload, workspaceRef,
+  writeBanner,
   onCloseInspection
 }: WorkspaceProps): React.JSX.Element {
   const { t } = useI18n()
@@ -221,6 +224,8 @@ export function BoardWorkspace({
         点另一张卡是切换成那张卡（Notion side peek / Windows list-details 的语义）。
         因此这里不挂点外关闭的捕获器，也不遮挡指针。
       */}
+      {/* 写盘失败提示条：顶栏与主体之间的横带（不是浮层），不给主体任何遮挡。 */}
+      {writeBanner}
       <div key="body" className="bd-workspace__body">
         {!fullDetail && <div className="bd-workspace__results">
           {context}

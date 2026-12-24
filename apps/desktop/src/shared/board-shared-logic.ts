@@ -18,6 +18,7 @@ import {
   type BlockName,
   type RecordGap
 } from './board-record-gaps'
+import { isOpenChild } from './board-gates'
 /* ══════════════════════ 列：工作流链 vs 展示序 ══════════════════════
  *
  * ## 为什么「已取消」只加在渲染层，不加进 shared 的 `BoardColumn`
@@ -158,6 +159,70 @@ export function categoryProgress(kids: BoardCard[]): { delivered: number; droppe
     else if (s === 'dropped') dropped++
   }
   return { delivered, dropped, total: kids.length }
+}
+
+/**
+ * 归类（需求容器）的派生状态（#150）。**不落盘**：同一份 `kids` 每次算出来都一样，存进卡里只会漂。
+ *
+ * - `total` 工作项总数（含搁置）；`delivered` / `dropped` 与 `categoryProgress` 同口径（搁置两边都不算）；
+ * - `shelved` 搁置中（`shelvedAt` 有值）的数量，`open` 未结算且未搁置的数量（`pending` + `doing`）；
+ * - `stage`：
+ *   - `empty` 一个工作项都没有（未结项）；结项的空归类是 `closed`；
+ *   - `done` 全部结算完（只剩 done / dropped / 搁置，搁置中的活不算）——**优先于 `closed`**：已结项的归类仍要看出下面是否留着未结算的工作项；
+ *   - `closed` 归类本身已结项（`opts.closed`）且还有没结算的工作项；
+ *   - `in-progress` 有 `doing`，或有 `done`/`dropped`（已动过），或调用方给了 `opts.active`（归类本身有活动）；
+ *   - `backlog` 其余：全 `pending` 且没有活动。
+ * - `childStates` 四态各几个（搁置中的按它记着的原状态计，与 `isChildSettled` 的「保留原状态」一致）。
+ */
+export interface CategoryStatus {
+  total: number
+  delivered: number
+  dropped: number
+  shelved: number
+  open: number
+  stage: 'empty' | 'backlog' | 'in-progress' | 'done' | 'closed'
+  childStates: { pending: number; doing: number; done: number; dropped: number }
+}
+
+export function categoryStatus(
+  kids: ReadonlyArray<Pick<BoardCard, 'childState' | 'shelvedAt'>> | undefined,
+  opts?: { closed?: boolean; active?: boolean }
+): CategoryStatus {
+  const list = kids ?? []
+  const p = categoryProgress(list as BoardCard[])
+  const childStates = { pending: 0, doing: 0, done: 0, dropped: 0 }
+  let shelved = 0
+  let open = 0
+  let started = false
+  for (const k of list) {
+    const s = k.childState ?? 'pending'
+    if (s in childStates) childStates[s as keyof typeof childStates]++
+    if (k.shelvedAt) {
+      shelved++
+      continue
+    }
+    if (isOpenChild(k)) open++
+    if (s !== 'pending') started = true
+  }
+  let stage: CategoryStatus['stage']
+  /* 「全结算」按任务视角算：只剩 done / dropped / 搁置（搁置中的活两边都不算，`categoryProgress` 同口径）。
+     `open` 是「未结算且未搁置」（含 doing），故 `open === 0` 即全结算。
+     全结算先于 `closed`：已结项的归类仍要看出它下面是否还留着未结算的工作项（#150 互锁提示用），
+     `stage` 是派生状态、不是是否结项；结项与否看 `ReleaseCardRef.closedAt`。 */
+  if (list.length === 0) stage = opts?.closed ? 'closed' : 'empty'
+  else if (open === 0) stage = 'done'
+  else if (opts?.closed) stage = 'closed'
+  else if (childStates.doing > 0 || started || opts?.active) stage = 'in-progress'
+  else stage = 'backlog'
+  return {
+    total: list.length,
+    delivered: p.delivered,
+    dropped: p.dropped,
+    shelved,
+    open,
+    stage,
+    childStates
+  }
 }
 
 /**

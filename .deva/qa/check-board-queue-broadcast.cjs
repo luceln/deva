@@ -142,6 +142,10 @@ export function isHuman(..._a: any[]): boolean {
   return true
 }
 export function touchClaim(..._a: any[]): void {}
+/* #152：board-comment.ts 的 write-failed 文案走 writeFailedText，桩里照直回原串（本判据不验失败状态）。 */
+export function writeFailedText(s: string): string {
+  return s
+}
 export type BoardClaimSource = any
 `
 

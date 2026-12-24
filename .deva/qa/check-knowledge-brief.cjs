@@ -3,7 +3,8 @@
  * 判据：#106 上下文简报生成器（`main/services/research-brief.ts` 的 `buildBrief` / `runNetworkResearch` / `saveBrief`）。
  *
  * 锁这些事：
- *   1. 档 1：本地命中 → `reuse` 带 `path:line` 引用、`researchSeed` 为 null、`gaps` 列出待模型回填的三项；
+ *   1. 档 1：本地命中 → `reuse` 带 `path:line` 引用、`researchSeed` 为 null、`gaps` 列出待模型回填的各项
+ *      （含 #151 的 `restatement` / `externalAcceptance`）；
  *   2. 档 2 未获联网同意：**不触网**，返回 `researchSeed`（query / found / gaps / queries / maxRounds=2），
  *      `gaps` 写「待用户同意联网」；`networkDeclined` 时写「用户未同意」；
  *   3. 档 2 已获同意但没连 anysearch MCP：`runNetworkResearch` 回「未连接 anysearch MCP」并记 `gaps`、
@@ -12,17 +13,21 @@
  *   5. `items.json` 命中的条目进 `reuse`（ref 用来源指针或 `knowledge:<id>`）且 `hitIds` 返回；
  *      `buildBrief` 自身不写 `usage.hits`（调用方结束后合并写一次）；
  *   6. `saveBrief` 按会话落盘、会话 id 做文件名安全化（`../` 不越出目录）；空会话 id 返回 null。
- *   7. **#131 分级回填**：`briefIntensityOf` 分档→强度映射（改界面→恒 full（档 0 撞界面路径也升）、档 2→full、
- *      档 0→none、其余→light）；`validateBrief` 按强度分级校验（none 只校验 query、light 只要求
- *      rejected+acceptance、full 全套；`uiTask` 为真时不管传什么都升 full）；强度缺失回落 full；
- *      `trivial:true` 的空壳简报走 none 能过门（修掉「空壳 reuse 为空反而过不了」的死路）；
+ *   7. **#131 分级回填 + #151 需求澄清**：`briefIntensityOf` 分档→强度映射（改界面→恒 full（档 0 撞界面路径也升）、
+ *      档 2→full、档 0→none、其余→light）；`validateBrief` 按强度分级校验（none 只校验 query；
+ *      **light 要求 rejected + acceptance + restatement + externalAcceptance**（#151）；
+ *      full 全套，另含 terms 四要素 / 可核 `sourceRef` / `clarifications` 须问过用户；`uiTask` 为真时不管传什么都升
+ *      full）；强度缺失回落 full；`trivial:true` 的空壳简报走 none 能过门（修掉「空壳 reuse 为空反而过不了」的死路）；
  *      `selfBuild` 非空 / `terms` 含 `coined:true` 的 `ask_user` 前置与强度无关，始终检查。
  *   8. **#131 生产形状**（`production-wiring` 场景，走 `executeTool('knowledge_brief')` + `checkWriteGate`）：
  *      - 缺陷 A：trivial 首次返回档 0 简报并提示「带同 query 再调一次」；第二次同 query 走 none 校验通过；
  *        通过后写非界面路径放行；写 renderer 路径 → 出「缺基线对照」确认卡（改界面路径即升 full 要 compare）；
  *      - 缺陷 B：会话认领了看板卡（`claimedCardIdForSession` = cardA）时 `knowledge_brief` 通过 → 写门直接放行
  *        （`noteBriefValidated` / `wasAsked` 与写门落同一个 `taskId` 桶，不再「简报刚通过写门又拦」）；
- *        light 简报写 renderer 路径 → 升 full 要 compare；写非界面路径 → 按 light 免 compare 放行。
+ *        light 简报写 renderer 路径 → 升 full 要 compare；写非界面路径 → 按 light 免 compare 放行；
+ *      - #151 档位（P13–P18）：light 缺 restatement / externalAcceptance 不过、补齐才过；full 的 `terms[].sourceRef`
+ *        不可核不过（没抓过的网址 / 本会话没读过的文件）、`clarifications` 没问过用户不过、整套回填通过
+ *        （`src/extra.ts` 不在 reuse 里，用 `noteProvenance` 模拟 read_file 后才可核，见 P18a/P18b）。
  *
  * 反向注入（`--break=`，esbuild onLoad 改 research-brief.ts / brief-validate.ts）：
  *   - `no-network-gate`：档 2 不看 `networkApproved` 直接跑网络 → `tier2-seed` 场景红（没有确认种子）；
@@ -31,7 +36,9 @@
  *   - `none-skips-query`：none 档连 query 都不校验 → `intensity-tiers` 场景红（空 query 的 trivial 也放行）；
  *   - `ui-not-full`：`validateBrief` 里 `uiTask` 不再升 full → `intensity-tiers` 的 T13/T13b 红；
  *   - `no-taskid-resolver`：`quality-guard` 的 `resolveTaskId` 不认注入的解析器（只认显式 taskId / 回落 sess:）
- *     → `production-wiring` 的 P7/P8 红（有认领卡时简报记在 sess 桶、写门查 cardA 桶又拦）。
+ *     → `production-wiring` 的 P7/P8 红（有认领卡时简报记在 sess 桶、写门查 cardA 桶又拦）；
+ *   - `gaps-no-new`（#151）：`buildBrief` 不写 restatement / externalAcceptance 两条 gaps → `local-tier1` 的 L6 红；
+ *   - `light-no-ext`（#151）：`checkExternalAcceptance` 恒不报 → `intensity-tiers` 的 T9b 与 `production-wiring` 的 P13 红。
  *
  * 用法：`node .deva/qa/check-knowledge-brief.cjs [--break=<name>]`（退出码 0 = 全过）
  */
@@ -122,6 +129,7 @@ async function buildBundle() {
       `export * from ${J('brief-validate')}\n` +
       /* #131 生产形状（缺陷 A/B）：工具层 + 写门 + 板库的认领查询（`tools.ts` 加载时就注入了 taskId 解析器）。 */
       `export { executeTool } from ${J('tools')}\n` +
+      `export { noteProvenance } from ${J('brief-provenance')}\n` +
       `export { checkWriteGate, clearGuard, getValidatedBrief } from ${J('quality-guard')}\n` +
       `export { claimedCardIdForSession, touchClaim, getCard } from ${J('board-store')}\n` +
       `export { reloadConfigFromDisk } from ${J('config')}\n`
@@ -139,13 +147,12 @@ async function buildBundle() {
         b.onLoad({ filter: /[\\/]main[\\/]services[\\/]research-brief\.ts$/ }, (a) => {
           let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
           if (BREAK === 'no-network-gate') {
-            src = mustReplace(src, '    if (input.networkApproved) {', '    if (true) {')
+            /* 现网代码（#144 自动联网起）：档 2 的闸是 `networkApproved === true || networkAuto === true`。 */
+            src = mustReplace(src, '    } else if (input.networkApproved === true || input.networkAuto === true) {', '    } else if (true) {')
           } else if (BREAK === 'no-declined-text') {
-            src = mustReplace(
-              src,
-              "        input.networkDeclined ? '未做网络调研（用户未同意）' : '未做网络调研（待用户同意联网）'",
-              "        '未做网络调研（待用户同意联网）'"
-            )
+            src = mustReplace(src, "      gaps.push('未做网络调研（用户未同意）')", "      gaps.push('未做网络调研（待用户同意联网）')")
+          } else if (BREAK === 'gaps-no-new') {
+            src = mustReplace(src, "  gaps.push('restatement 为空（需补：用术语重写后的需求）')\n  gaps.push('externalAcceptance 为空（需补：外部可验证的验收，如测试 / 命令 / 观察）')\n", '')
           }
           /* 其余 break 改的是 brief-validate.ts / quality-guard.ts，这里原样放行。 */
           return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
@@ -162,6 +169,8 @@ async function buildBundle() {
             )
           } else if (BREAK === 'ui-not-full') {
             src = mustReplace(src, "  const intensity: BriefIntensity = opts.uiTask ? 'full' : requested", '  const intensity: BriefIntensity = requested')
+          } else if (BREAK === 'light-no-ext') {
+            src = mustReplace(src, 'function checkExternalAcceptance(brief: ResearchBrief, add: (field: string, message: string) => void): void {', 'function checkExternalAcceptance(brief: ResearchBrief, add: (field: string, message: string) => void): void {\n  return')
           }
           return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
         })
@@ -208,7 +217,8 @@ async function runScenario(scen) {
     yes('L3 reuse 带 path:line 引用', typeof ref === 'string' && /^src\/widget\.ts:\d+$/.test(ref), ref)
     eq('L4 档 1 不出联网确认种子', r.researchSeed, null)
     eq('L5 档 1 不触网（无引用）', r.brief.citations, [])
-    yes('L6 gaps 列出待模型回填的三项', ['rejected 为空', 'outOfScope 为空', 'terms 为空'].every((t) => r.brief.gaps.some((g) => g.includes(t))), JSON.stringify(r.brief.gaps))
+    yes('L6 gaps 列出待模型回填的各项', ['rejected 为空', 'outOfScope 为空', 'terms 为空', 'restatement 为空', 'externalAcceptance 为空'].every((t) => r.brief.gaps.some((g) => g.includes(t))), JSON.stringify(r.brief.gaps))
+    eq('L6b 新字段默认值（restatement 空串 / externalAcceptance 空数组 / clarifications 空数组）', [r.brief.restatement, r.brief.externalAcceptance, r.brief.clarifications], ['', [], []])
     eq('L7 简报字段齐全', typeof r.brief.generatedAt === 'number' && Array.isArray(r.brief.acceptance) && typeof r.brief.selfBuild === 'string', true)
     eq('L8 没动 items.json（absent 时不建文件）', fs.existsSync(itemsFile()), false)
     return
@@ -329,7 +339,7 @@ async function runScenario(scen) {
     const rEmptyQuery = B.validateBrief({ ...triv.brief, query: '   ' }, [], { uiTask: false, askedThisTurn: false, root, intensity: 'none' })
     yes('T8 none 仍校验 query（空 query 不过）', rEmptyQuery.ok === false && rEmptyQuery.issues.some((i) => i.field === 'query'), JSON.stringify(rEmptyQuery.issues))
 
-    /* ⑤ light：只要求 rejected ≥1 + acceptance ≥1 */
+    /* ⑤ light：要求 rejected ≥1 + acceptance ≥1 + restatement 非空 + externalAcceptance 非空（#151） */
     const light = {
       tier: 1,
       query: 'widget',
@@ -339,13 +349,19 @@ async function runScenario(scen) {
       selfBuild: '',
       outOfScope: [],
       acceptance: ['正常：空输入不崩'],
+      restatement: '用 terms 里的术语重写后的需求',
+      externalAcceptance: ['运行 node .deva/qa/check-knowledge-brief.cjs 全绿'],
       gaps: [],
       terms: [],
       citations: [],
       pendingReview: []
     }
     const rLight = B.validateBrief(light, [], { uiTask: false, askedThisTurn: false, root, intensity: 'light' })
-    yes('T9 light 只填 rejected+acceptance 就过', rLight.ok === true, JSON.stringify(rLight.issues))
+    yes('T9 light 填 rejected+acceptance+restatement+externalAcceptance 就过', rLight.ok === true, JSON.stringify(rLight.issues))
+    const rLightNoRestate = B.validateBrief({ ...light, restatement: '' }, [], { uiTask: false, askedThisTurn: false, root, intensity: 'light' })
+    yes('T9a light 缺 restatement → 报 restatement', rLightNoRestate.ok === false && rLightNoRestate.issues.some((i) => i.field === 'restatement'), JSON.stringify(rLightNoRestate.issues.map((i) => i.field)))
+    const rLightNoExt = B.validateBrief({ ...light, externalAcceptance: [] }, [], { uiTask: false, askedThisTurn: false, root, intensity: 'light' })
+    yes('T9b light 缺 externalAcceptance → 报 externalAcceptance', rLightNoExt.ok === false && rLightNoExt.issues.some((i) => i.field === 'externalAcceptance'), JSON.stringify(rLightNoExt.issues.map((i) => i.field)))
     const rLightNoRej = B.validateBrief({ ...light, rejected: [] }, [], { uiTask: false, askedThisTurn: false, root, intensity: 'light' })
     yes('T10 light 缺 rejected → 报 rejected', rLightNoRej.issues.some((i) => i.field === 'rejected'), JSON.stringify(rLightNoRej.issues))
     const rLightNoAcc = B.validateBrief({ ...light, acceptance: ['  '] }, [], { uiTask: false, askedThisTurn: false, root, intensity: 'light' })
@@ -449,8 +465,18 @@ async function runScenario(scen) {
     const ctxB = ctxOf('sess-B', 'tB1')
     const c1 = await B.executeTool('knowledge_brief', { query: 'widget' }, ctxB)
     yes('P8 有认领卡：首次出档 1 简报（待回填）', c1.isError !== true && /"tier": 1/.test(c1.content) && c1.summary !== '简报已通过校验', c1.summary)
-    const c2 = await B.executeTool('knowledge_brief', { query: 'widget', rejected: ['不复用现成库：同步 API 不适用'], acceptance: ['正常：空输入不崩'] }, ctxB)
-    yes('P9 有认领卡：回填 rejected+acceptance（light）→ 校验通过', c2.isError !== true && c2.summary === '简报已通过校验', JSON.stringify({ isError: c2.isError, summary: c2.summary, content: String(c2.content).slice(0, 200) }))
+    const c2 = await B.executeTool(
+      'knowledge_brief',
+      {
+        query: 'widget',
+        rejected: ['不复用现成库：同步 API 不适用'],
+        acceptance: ['正常：空输入不崩'],
+        restatement: '按上下文简报（context brief）先读盘再合并',
+        externalAcceptance: ['运行 node .deva/qa/check-knowledge-brief.cjs 全绿']
+      },
+      ctxB
+    )
+    yes('P9 有认领卡：回填 rejected+acceptance+restatement+externalAcceptance（light）→ 校验通过', c2.isError !== true && c2.summary === '简报已通过校验', JSON.stringify({ isError: c2.isError, summary: c2.summary, content: String(c2.content).slice(0, 200) }))
     const got = B.getValidatedBrief('sess-B', 'tB1')
     yes('P10 通过记录落在卡片桶（getValidatedBrief 取得到）', !!got, got && got.query)
     asked = []
@@ -459,6 +485,106 @@ async function runScenario(scen) {
     asked = []
     r = await gateOf('sess-B', 'tB1', NO_UI)
     yes('P12 有认领卡：knowledge_brief 通过 → 写非界面路径直接放行（不再弹确认卡）', r === null && asked.length === 0, JSON.stringify({ r, asked: asked.length }))
+
+    /* ── ④ #151：light 档缺 restatement / externalAcceptance 校验不过（不落盘、不标通过） ── */
+    /* 把会话的信任分压到 research/light 段：reuse 命中 ≥4 条路径（score 100-20-15=65，mid 档模型）。
+       注：前面的 sess-A/B/U 都在这些文件落盘之前跑完，不受影响。 */
+    for (const n of ['a', 'b', 'c']) {
+      fs.writeFileSync(path.join(root, 'src', `widget-${n}.ts`), `export const widget${n} = "缓存逻辑 ${n}"\n`)
+    }
+    const ctxC = ctxOf('sess-C', 'tC1')
+    await B.executeTool('knowledge_brief', { query: 'widget' }, ctxC)
+    const c3 = await B.executeTool('knowledge_brief', { query: 'widget', rejected: ['不自研'], acceptance: ['正常'] }, ctxC)
+    yes(
+      'P13 light 档只回填 rejected+acceptance（缺 restatement / externalAcceptance）→ 校验不过，且不报 full 档才查的 outOfScope（钉住确实走 light）',
+      c3.isError === true &&
+        c3.summary === '简报校验未通过' &&
+        c3.content.includes('restatement') &&
+        c3.content.includes('externalAcceptance') &&
+        !c3.content.includes('outOfScope'),
+      JSON.stringify({ isError: c3.isError, summary: c3.summary, content: String(c3.content).slice(0, 240) })
+    )
+    const c4 = await B.executeTool(
+      'knowledge_brief',
+      { query: 'widget', rejected: ['不自研'], acceptance: ['正常'], restatement: '按上下文简报（context brief）先读盘再合并', externalAcceptance: ['跑 node .deva/qa/check-knowledge-brief.cjs'] },
+      ctxC
+    )
+    yes('P14 light 档补齐 restatement + externalAcceptance → 通过', c4.isError !== true && c4.summary === '简报已通过校验', JSON.stringify({ isError: c4.isError, summary: c4.summary, content: String(c4.content).slice(0, 240) }))
+    /* full 档（新依赖 → 升档）：terms 四要素与可核 sourceRef 缺一不过；补不齐就不落盘。 */
+    /* 落一个 core 路径（main/）让信任分掉进 full 段：core -30、≥4 文件 -20、mid -15 → 35 → ask → full。 */
+    fs.mkdirSync(path.join(root, 'apps', 'desktop', 'src', 'main'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'apps', 'desktop', 'src', 'main', 'widget.ts'), 'export const widgetMain = "main 侧缓存"\n')
+    const ctxD = ctxOf('sess-D', 'tD1')
+    const d1 = await B.executeTool('knowledge_brief', { query: 'widget', flags: { newDepOrAlgo: true } }, ctxD)
+    yes('P15 新依赖 → 档 2（full）', /"tier": 2/.test(d1.content), d1.content.slice(0, 80))
+    const d2 = await B.executeTool(
+      'knowledge_brief',
+      {
+        query: 'widget',
+        flags: { newDepOrAlgo: true },
+        rejected: ['不自研'],
+        acceptance: ['正常'],
+        restatement: '按上下文简报（context brief）先读盘再合并',
+        externalAcceptance: ['跑 node .deva/qa/check-knowledge-brief.cjs'],
+        terms: [{ term: '上下文简报（context brief）', plain: '一次检索结果的摘要', quote: '简报', askFor: '让 agent 先列可复用实现', sourceRef: 'https://example.com/not-fetched' }]
+      },
+      ctxD
+    )
+    yes(
+      'P16 full 档术语 sourceRef 是本会话没抓过的网址 → 校验不过（报不可核）',
+      d2.isError === true && d2.summary === '简报校验未通过' && d2.content.includes('sourceRef'),
+      JSON.stringify({ isError: d2.isError, summary: d2.summary, content: String(d2.content).slice(0, 240) })
+    )
+    const d3 = await B.executeTool(
+      'knowledge_brief',
+      {
+        query: 'widget',
+        flags: { newDepOrAlgo: true },
+        rejected: ['不自研'],
+        acceptance: ['正常'],
+        restatement: '按上下文简报（context brief）先读盘再合并',
+        externalAcceptance: ['跑 node .deva/qa/check-knowledge-brief.cjs'],
+        terms: [{ term: '上下文简报（context brief）', plain: '一次检索结果的摘要', quote: '简报', askFor: '让 agent 先列可复用实现', sourceRef: 'src/widget.ts:1' }],
+        clarifications: [{ question: '改卡面还是详情页？', chosen: '详情页' }]
+      },
+      ctxD
+    )
+    yes(
+      'P17 full 档 clarifications 非空但本轮没 ask_user 过 → 校验不过（报 clarifications）',
+      d3.isError === true && d3.summary === '简报校验未通过' && d3.content.includes('clarifications'),
+      JSON.stringify({ isError: d3.isError, summary: d3.summary, content: String(d3.content).slice(0, 240) })
+    )
+    /*
+     * `executeTool('read_file')` 在这里**不会**登记溯源（`noteProvenance` 只在生产循环 `agent-loop.ts:1717`
+     * 的 `runGatedTool` 末尾调），所以要测「sourceRef 须本会话真读过」得直接调 `noteProvenance` 模拟一次成功的
+     * read_file。`src/extra.ts` 刻意不在本会话简报的 `reuse` 里（名字与内容都不含 widget 关键词），否则
+     * `noteBriefRefs` 会把 reuse 里的 `path:line` 先登记成白名单，就测不到「没读过 → 不可核」这条。
+     */
+    fs.writeFileSync(path.join(root, 'src', 'extra.ts'), 'export const extra = 1\n')
+    const dFill = (sourceRef) => ({
+      query: 'widget',
+      flags: { newDepOrAlgo: true },
+      rejected: ['不自研'],
+      outOfScope: ['不改手机端'],
+      acceptance: ['正常'],
+      restatement: '按上下文简报（context brief）先读盘再合并',
+      externalAcceptance: ['跑 node .deva/qa/check-knowledge-brief.cjs'],
+      terms: [{ term: '上下文简报（context brief）', plain: '一次检索结果的摘要', quote: '简报', askFor: '让 agent 先列可复用实现', sourceRef }]
+    })
+    const d3b = await B.executeTool('knowledge_brief', dFill('src/extra.ts:1'), ctxD)
+    yes(
+      'P18a full 档 sourceRef 指向本会话没读过的文件 → 校验不过（报没读过）',
+      d3b.isError === true && d3b.summary === '简报校验未通过' && d3b.content.includes('没读过'),
+      JSON.stringify({ isError: d3b.isError, summary: d3b.summary, content: String(d3b.content).slice(0, 240) })
+    )
+    const noted = B.noteProvenance('sess-D', 'read_file', { path: 'src/extra.ts' }, { content: '     1\texport const extra = 1' }, root)
+    yes('P18b 模拟一次成功的 read_file 登记溯源（noteProvenance 返回 true）', noted === true, String(noted))
+    const d4 = await B.executeTool('knowledge_brief', dFill('src/extra.ts:1'), ctxD)
+    yes(
+      'P18 full 档整套回填（terms 四要素 + 可核 sourceRef，clarifications 空）→ 通过',
+      d4.isError !== true && d4.summary === '简报已通过校验',
+      JSON.stringify({ isError: d4.isError, summary: d4.summary, content: String(d4.content).slice(0, 300) })
+    )
     return
   }
 
