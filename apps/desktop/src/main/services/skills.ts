@@ -245,8 +245,89 @@ const BUILTIN_CREATE_MCP: SkillRecord = {
   source: 'builtin'
 }
 
+/*
+ * 内置技能 `reframe` / `sharpen`：正文原样集成自 pstack 技能包（不改写、不缩写）。
+ *
+ * 来源：https://github.com/cursor/plugins 仓库 `pstack/skills/reframe/SKILL.md` 与 `.../sharpen/SKILL.md`
+ *      （取自提交 9e278fe4，pstack 0.15.48）。
+ * 许可：MIT License，Copyright (c) 2026 Lauren Tan。
+ * 说明：上游为 Cursor 插件格式，frontmatter 的 `disable-model-invocation` 在本应用无对应语义，故省略，
+ *      `name` / `description` 取上游原值，正文四个步骤一字未改。本仓库无 NOTICE / 第三方声明文件，
+ *      署名与许可随本条内置技能记录（`license` 与 `metadata` 字段）一并保留。
+ */
+const REFRAME_INSTRUCTIONS = `Teach the operator the expert words for what they are building. Start from their own files, code and description, not a summary.
+
+If their description could name more than one problem, first list the two or three problems it could be, each with the one term that names it and the sign that would tell it apart from the others. Then teach the words for the most likely one and say why you picked it.
+
+1. Give 8 to 12 terms, ranked by how much each would change what gets built. For each, give the word and its meaning in one plain sentence, the part of their description it names, one real project, paper or system that uses it that way, with a link, and what it lets them ask an agent for.
+2. Pick 2 or 3 neighboring fields that solved the same shape of problem under other names. For each, say what carries over, where the analogy breaks, and which terms come back.
+3. Name what they didn't mention but should care about.
+4. Rewrite their description with the new words.
+
+Open every link and confirm it uses the term that way. Cut any citation you can't confirm. No padding.`
+
+/** 内置 `reframe`（原样集成自 cursor/plugins 的 pstack，MIT，Copyright (c) 2026 Lauren Tan）。 */
+const BUILTIN_REFRAME: SkillRecord = {
+  id: 'reframe',
+  name: 'reframe',
+  description:
+    'Teach the expert words for what the operator is building, borrow words from neighboring fields that solved the same problem, then rewrite their description with them. Use for /reframe.',
+  trigger: '输入 /reframe 时触发：给正在做的东西找到领域里的专业术语，再据此重写描述。',
+  allowedTools: [],
+  license: 'MIT',
+  compatibility: '',
+  metadata: {
+    upstream: 'https://github.com/cursor/plugins/blob/main/pstack/skills/reframe/SKILL.md',
+    commit: '9e278fe4',
+    author: 'Lauren Tan (poteto)',
+    license: 'MIT'
+  },
+  instructions: REFRAME_INSTRUCTIONS,
+  enabled: true,
+  roles: null,
+  source: 'builtin'
+}
+
+const SHARPEN_INSTRUCTIONS = `I want a deeper version of this task, not a bigger one. Before rewriting it, do four things:
+
+1. Say what a top professional in this field would do here that I'm not asking for.
+2. Name the rawest material they would start from instead of what has already been digested for me.
+3. Name the specific methods and tools they would use.
+4. Say what, other than you or me, would show the result is right.
+
+Then rewrite my prompt to ask for exactly that.
+
+Have the rewritten prompt ask the agent to prototype any choice an experiment can settle and recommend an option based on what it observed. Leave product or preference choices that no experiment can settle for me to make.`
+
+/** 内置 `sharpen`（原样集成自 cursor/plugins 的 pstack，MIT，Copyright (c) 2026 Lauren Tan）。 */
+const BUILTIN_SHARPEN: SkillRecord = {
+  id: 'sharpen',
+  name: 'sharpen',
+  description: 'Make a task deeper, not bigger, then rewrite the prompt. Use for /sharpen.',
+  trigger: '输入 /sharpen 时触发：把任务做深而不是做大，再据此重写提示词。',
+  allowedTools: [],
+  license: 'MIT',
+  compatibility: '',
+  metadata: {
+    upstream: 'https://github.com/cursor/plugins/blob/main/pstack/skills/sharpen/SKILL.md',
+    commit: '9e278fe4',
+    author: 'Lauren Tan (poteto)',
+    license: 'MIT'
+  },
+  instructions: SHARPEN_INSTRUCTIONS,
+  enabled: true,
+  roles: null,
+  source: 'builtin'
+}
+
 /** 内置元技能按 id 索引（generalize：不同保留 id 返回各自的内置常量，勿一律返回 create-skill）。 */
-const BUILTIN_SKILLS: SkillRecord[] = [BUILTIN_CREATE_SKILL, BUILTIN_CREATE_AGENT, BUILTIN_CREATE_MCP]
+const BUILTIN_SKILLS: SkillRecord[] = [
+  BUILTIN_CREATE_SKILL,
+  BUILTIN_CREATE_AGENT,
+  BUILTIN_CREATE_MCP,
+  BUILTIN_REFRAME,
+  BUILTIN_SHARPEN
+]
 const BUILTIN_BY_ID = new Map<string, SkillRecord>(BUILTIN_SKILLS.map((s) => [s.id, s]))
 
 /** 保留 id：不可被磁盘技能占用（防同名目录影子），upsert/import 生成 id 时亦回避。 */
