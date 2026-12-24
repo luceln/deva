@@ -98,4 +98,63 @@ export interface ChatExt {
   afterOutgoing?: ReactNode
   /** 包住 Composer（状态行 + 停靠区）。 */
   footer?(composer: ReactNode): ReactNode
+  /** 输入框扩展（#121 阶段 2）：引用条、/ 指令与 @ 提及联想、提交前拦截。缺省 = 原版输入框。 */
+  composer?: ComposerExt
+  /** 长按（电脑浏览器右键）一条消息：给出消息 id、角色与纯文本（助手消息取各段正文拼接）。 */
+  onMessageLongPress?(m: MessagePress): void
+  /** 用户消息正文的自定义渲染（引用分段、@ 提及上色）；返回 null / undefined 交回原版纯文本。 */
+  renderUserText?(text: string): ReactNode
+}
+
+/** 长按一条消息时给二开层的信息。 */
+export interface MessagePress {
+  id: string
+  role: 'user' | 'assistant'
+  /** 消息的纯文本（没有文字的消息为空串）。 */
+  text: string
+}
+
+/** 输入框联想候选（`/` 指令与 `@` 提及共用一份形状）。 */
+export interface ComposerSuggestItem {
+  /** 稳定键（列表渲染用）。 */
+  key: string
+  /** 写回输入框的名字（不含 `/` `@` 前缀）。 */
+  name: string
+  /** 候选行主文字（缺省用 name）。 */
+  label?: string
+  /** 副说明（指令用途 / 成员职责）。 */
+  desc?: string
+  /** 名字后的短标签（「成员」）。 */
+  tag?: string
+}
+
+export interface ComposerSuggest {
+  /** 浮层标题（「指令」/「请成员协助」）。 */
+  title: string
+  items: ComposerSuggestItem[]
+}
+
+/**
+ * 输入框扩展（#121 阶段 2）：缺省字段一律不生效，行为与原版输入框完全一致。
+ * 原版只负责「文字 / 附件 / 发送」这些通用动作；正文草稿、引用、指令、提及都由二开层在这里挂进来。
+ */
+export interface ComposerExt {
+  /** 受控正文（二开层按会话存草稿、接退回的插入消息）：给了就由二开层持有，原版只在编辑时回调 `onTextChange`。 */
+  text?: string
+  onTextChange?(text: string): void
+  /** 输入框上方的一行（引用条等），返回 null 不占位。 */
+  top?: ReactNode
+  /** 按当前文字与光标位置给联想候选；没有候选返回 null。 */
+  suggest?(text: string, caret: number): ComposerSuggest | null
+  /** 采纳候选：返回替换后的整段文字与光标位置。 */
+  pick?(text: string, caret: number, item: ComposerSuggestItem): { text: string; caret: number }
+  /** 实际发出的文本（引用在前、空一行接正文）。缺省用输入框原文。 */
+  compose?(text: string): string
+  /**
+   * 提交前拦截（发送键 / 回车都走这里）：
+   *  - 'send'：照常发送（正文取 `compose` 的结果）；
+   *  - 'handled'：二开层已处理（如 /rewind 打开了回滚面板），输入框清空、不发送；
+   *  - 'keep'：不发送也不清空（如回合进行中敲了本地指令）。
+   */
+  submit?(text: string, ctx: { insert: boolean }): 'send' | 'handled' | 'keep'
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronLeft,
@@ -24,6 +24,7 @@ import type { WebMessage } from '../../../shared/remote-web'
 import { Sheet } from '../../primitives/Sheet'
 import type { PlusChatActApi, PlusChatActOutcome, PlusChatAction } from '../../plus-types'
 import { isEn, t, type StrKey } from '../../strings'
+import { subscribeChatActs } from './chat-acts-open'
 
 /**
  * #121 会话操作（`plus_chat_act` 七动作的移动端入口）：
@@ -154,6 +155,27 @@ export function ChatActs({
     setForce(new Set())
     setPreview(null)
   }
+
+  // 输入框的 `/rewind` 指令（见 chat-acts-open.ts）：唤出回滚屏，与菜单按钮进同一屏；没有 rewind 能力时忽略。
+  // 经 ref 取最新的 toRewind / rewind，订阅只按 sid 建一次。
+  const actsRef = useRef({ toRewind, rewind })
+  actsRef.current = { toRewind, rewind }
+  useEffect(
+    () =>
+      subscribeChatActs((s, view) => {
+        if (s !== sid) return
+        if (view === 'rewind') {
+          if (!actsRef.current.rewind) return
+          actsRef.current.toRewind()
+          setOpen(true)
+          return
+        }
+        setView({ k: 'menu' })
+        setErr(null)
+        setOpen(true)
+      }),
+    [sid]
+  )
 
   // 详情屏：进屏就取该轮预览（`undefined` 语义用「preview 不是这一轮」表达 = 加载中）。
   const detailTurn = view.k === 'rewindDetail' ? view.turn : -1

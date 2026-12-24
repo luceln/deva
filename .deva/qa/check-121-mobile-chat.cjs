@@ -1175,11 +1175,27 @@ async function runMock(browser, width) {
     check(`W${width} B mock 压缩成功 toast「历史已压缩」`, !!t4, t4 || '')
     await waitFn(page, () => (document.querySelector('dialog.sheet') ? null : true), null, 2500)
 
+    /* 撤回（mock）：回合进行中再插一条成为「待送达」，再从动作菜单撤回取回文本（回合正常收尾后待送达已清空，撤不回）。 */
+    const clickSend = () =>
+      page.evaluate(() => {
+        const b = document.querySelector('.cmp__go')
+        if (!b || b.classList.contains('is-stop') || b.classList.contains('is-off') || b.disabled) return false
+        b.click()
+        return true
+      })
+    await page.type('.cmp__input', '先发一条')
+    await sleep(80)
+    await clickSend()
+    await waitFn(page, () => (document.querySelector('.cmp__go.is-stop') ? true : null), null, 3000)
+    await page.type('.cmp__input', '待送达的那句')
+    await sleep(80)
+    await clickSend()
+    await waitFn(page, () => (document.querySelector('.mx-ins') ? true : null), null, 1500)
     await openMenu()
     await clickTextSel(page, 'dialog.sheet button', '撤回待送达消息')
     const taken = await waitFn(page, () => (document.querySelector('dialog.sheet .mx-acts__taken-text') ? true : null), null, 4000)
     const tk = (await dialogText(page)) || ''
-    check(`W${width} B mock 撤回取回待送达文本`, !!taken && tk.includes('测试流式回复'), tk.replace(/\n/g, ' | '))
+    check(`W${width} B mock 撤回取回待送达文本`, !!taken && tk.includes('待送达的那句'), tk.replace(/\n/g, ' | '))
     await closeDialog(page)
     await waitFn(page, () => (document.querySelector('dialog.sheet') ? null : true), null, 2500)
 

@@ -6,7 +6,7 @@ import {
   type BoardColumn,
   type BoardProject
 } from '../shared/board-protocol'
-import type { ResolveReqResult } from '../shared/chat-protocol'
+import type { PendingInsertInfo, ResolveReqResult } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
 import {
   PLUS_PROTOCOL_VERSION,
@@ -38,6 +38,7 @@ import type {
   PlusChatActApi,
   PlusChatActOutcome,
   PlusChatLive,
+  PlusChatReturned,
   PlusDisplayAct,
   PlusDisplayActOutcome,
   PlusMember,
@@ -341,6 +342,19 @@ export function normalizeTodoState(v: TodoState | undefined | null): TodoState {
   return { active: { ...a, items } }
 }
 
+/** `plus_chat_inserts` 的 `pending` 做最小归一：非数组按空；每项只认 `text` 字符串与附件名数组，空的整项丢掉。 */
+export function normalizeInserts(v: PendingInsertInfo[] | undefined | null): PendingInsertInfo[] {
+  if (!Array.isArray(v)) return []
+  const out: PendingInsertInfo[] = []
+  for (const raw of v) {
+    if (!raw || typeof raw !== 'object') continue
+    const text = typeof raw.text === 'string' ? raw.text : ''
+    const attachments = Array.isArray(raw.attachments) ? raw.attachments.filter((a): a is string => typeof a === 'string') : []
+    if (text || attachments.length) out.push({ text, attachments })
+  }
+  return out
+}
+
 function toPreviewItem(v: unknown): PlusPreviewItem | null {
   if (!v || typeof v !== 'object') return null
   const o = v as Record<string, unknown>
@@ -423,6 +437,10 @@ export class RealPlusClient {
   private chatDrafts = new Map<string, StreamDraft>()
   /** #121 每会话的待办清单状态（整份替换；收到过才有）。 */
   private chatTodos = new Map<string, TodoState>()
+  /** #121 阶段 2 每会话待送达的插入消息（`plus_chat_inserts` 整份快照；空数组 = 没有，直接删键）。 */
+  private chatInserts = new Map<string, PendingInsertInfo[]>()
+  /** #121 阶段 2 退回输入框的订阅者（`plus_chat_returned` 一次性事件，不进状态、不重放）。 */
+  private readonly returnedListeners = new Set<(ev: PlusChatReturned) => void>()
   private readonly pendingChatActs = new Map<string, { sid: string; resolve: (out: PlusChatActOutcome) => void }>()
   private chatSeq = 0
   private board: BoardSnapshot | null = null
@@ -938,6 +956,12 @@ export class RealPlusClient {
       case 'plus_chat_todos':
         this.onChatTodos(f)
         return
+      case 'plus_chat_inserts':
+        this.onChatInserts(f)
+        return
+      case 'plus_chat_returned':
+        this.onChatReturned(f)
+        return
       case 'plus_chat_act_result':
         this.onChatActResult(f)
         return
@@ -1382,6 +1406,7 @@ export class RealPlusClient {
     this.rewindSupported = false
     this.chatDrafts = new Map()
     this.chatTodos = new Map()
+    this.chatInserts = new Map()
     this.failPendingChatActs(t('plusActDisconnected'))
   }
 
@@ -1421,6 +1446,40 @@ export class RealPlusClient {
     if (JSON.stringify(this.chatTodos.get(f.sid)) === JSON.stringify(next)) return
     this.chatTodos = new Map(this.chatTodos).set(f.sid, next)
     this.rebuild()
+  }
+
+  /** 待送达的插入消息（#121 阶段 2，`plus_chat_inserts`）：整份快照替换，空数组 = 没有（删键，胶囊随之收起）。 */
+  private onChatInserts(f: Extract<WebServerFrame, { t: 'plus_chat_inserts' }>): void {
+    if (!this.supported || !this.chatSupported) return
+    if (typeof f.sid !== 'string' || !f.sid) return
+    const next = normalizeInserts(f.pending)
+    if (JSON.stringify(this.chatInserts.get(f.sid) ?? []) === JSON.stringify(next)) return
+    const map = new Map(this.chatInserts)
+    if (next.length) map.set(f.sid, next)
+    else map.delete(f.sid)
+    this.chatInserts = map
+    this.rebuild()
+  }
+
+  /**
+   * 退回输入框（#121 阶段 2，`plus_chat_returned`）：一次性事件，不分发给状态、不进快照。
+   * 订阅者在 `plus-bridge` 里把正文放回该会话的草稿（见 `composer-draft.ts`）。
+   */
+  private onChatReturned(f: Extract<WebServerFrame, { t: 'plus_chat_returned' }>): void {
+    if (!this.supported || !this.chatSupported) return
+    if (typeof f.sid !== 'string' || !f.sid) return
+    const text = typeof f.text === 'string' ? f.text : ''
+    const attachments = Array.isArray(f.attachments) ? f.attachments.filter((a): a is string => typeof a === 'string') : []
+    if (!text.trim() && !attachments.length) return
+    for (const cb of [...this.returnedListeners]) cb({ sid: f.sid, text, attachments })
+  }
+
+  /** 订阅退回输入框事件；返回取消订阅。 */
+  private readonly onReturned = (cb: (ev: PlusChatReturned) => void): (() => void) => {
+    this.returnedListeners.add(cb)
+    return () => {
+      this.returnedListeners.delete(cb)
+    }
   }
 
   /** `plus_chat_act_result`：按 rid 找到发起方并收口（成功带 data，失败带错误码 + 可读文案）。 */
@@ -1469,11 +1528,11 @@ export class RealPlusClient {
     this.rebuild()
   }
 
-  /** 从草稿与待办表里删掉这些 id（不动渲染）；有变化返回 true。批量清（成员快照差集）时只 rebuild 一次。 */
+  /** 从草稿 / 待办 / 待送达插入表里删掉这些 id（不动渲染）；有变化返回 true。批量清（成员快照差集）时只 rebuild 一次。 */
   private dropChat(ids: string[]): boolean {
     let changed = false
     for (const id of ids) {
-      if (!this.chatDrafts.has(id) && !this.chatTodos.has(id)) continue
+      if (!this.chatDrafts.has(id) && !this.chatTodos.has(id) && !this.chatInserts.has(id)) continue
       if (this.chatDrafts.has(id)) {
         const drafts = new Map(this.chatDrafts)
         drafts.delete(id)
@@ -1484,18 +1543,25 @@ export class RealPlusClient {
         todos.delete(id)
         this.chatTodos = todos
       }
+      if (this.chatInserts.has(id)) {
+        const ins = new Map(this.chatInserts)
+        ins.delete(id)
+        this.chatInserts = ins
+      }
       changed = true
     }
     return changed
   }
 
-  /** 该会话的实时状态（流式草稿 + 待办清单）；没有任何状态返回 undefined。 */
+  /** 该会话的实时状态（流式草稿 + 待办清单 + 待送达插入）；没有任何状态返回 undefined。 */
   private readonly chatLive = (sid: string): PlusChatLive => {
     const out: PlusChatLive = {}
     const d = this.chatDrafts.get(sid)
     if (d) out.stream = d
     const td = this.chatTodos.get(sid)
     if (td) out.todos = td
+    const ins = this.chatInserts.get(sid)
+    if (ins?.length) out.inserts = ins
     return out
   }
 
@@ -1680,7 +1746,9 @@ export class RealPlusClient {
         : {}),
       ...(this.supported && this.updateSupported ? { update: this.buildUpdateSource() } : {}),
       ...(this.supported && this.previewSupported ? { previews: { items: this.previewItems } } : {}),
-      ...(this.supported && this.chatSupported ? { chatLive: this.chatLive, chatAct: this.chatAct, chatRewind: this.rewindSupported } : {}),
+      ...(this.supported && this.chatSupported
+        ? { chatLive: this.chatLive, chatAct: this.chatAct, chatRewind: this.rewindSupported, chatReturned: this.onReturned }
+        : {}),
       readOnly: !writable
     }
   }

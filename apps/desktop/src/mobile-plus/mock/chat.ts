@@ -1,5 +1,5 @@
-import type { RewindMode, RewindTurnStat, TodoItem, TodoState } from '../../shared/chat-protocol'
-import type { WebAttachment, WebMessage } from '../../shared/remote-web'
+import type { PendingInsertInfo, RewindMode, RewindTurnStat, TodoItem, TodoState } from '../../shared/chat-protocol'
+import type { WebMessage } from '../../shared/remote-web'
 import { applyStreamDelta, emptyDraft, type ChatStreamDelta, type StreamDraft } from '../features/chat/stream-draft'
 import type { PlusChatActApi, PlusChatActError, PlusChatActOutcome, PlusChatLive } from '../plus-types'
 import { t } from '../strings'
@@ -22,6 +22,8 @@ export interface MockChatHost {
   endTurn(sid: string, text: string): void
   /** 改写了历史 / 会话：推最新历史与会话帧。 */
   sync(sid: string): void
+  /** 回合被停止 / 出错：未送达的插入合并后退回输入框（对应真实连接的 `plus_chat_returned`）。 */
+  returned?(sid: string, text: string, attachments: string[]): void
   notify(): void
 }
 
@@ -83,8 +85,8 @@ export function createMockChat(host: MockChatHost): {
 } {
   const drafts = new Map<string, StreamDraft>()
   const todos = new Map<string, TodoState>()
-  /** 待送达的插入消息（mock 只记文本，撤回时原样返回）。 */
-  const pending = new Map<string, { text: string; attachments: WebAttachment[] }[]>()
+  /** 待送达的插入消息（mock 只记文本，撤回时原样返回；对应真实连接的 `plus_chat_inserts` 快照）。 */
+  const pending = new Map<string, { text: string }[]>()
   /** 上次回滚前的历史快照（「撤销上次回滚」用）。 */
   const undo = new Map<string, WebMessage[]>()
   const timers = new Map<string, number[]>()
@@ -95,21 +97,39 @@ export function createMockChat(host: MockChatHost): {
     timers.delete(sid)
   }
 
+  const pendingOf = (sid: string): PendingInsertInfo[] => (pending.get(sid) ?? []).map((x) => ({ text: x.text, attachments: [] }))
+
   const setTodo = (sid: string, state: TodoState): void => {
     todos.set(sid, state)
     host.notify()
   }
 
+  /** 停止 / 出错：待送达的插入合并后退回输入框（同主进程 `flushInserts` 的 giveBack）。 */
   const stop = (sid: string): void => {
     clearTimers(sid)
     const hadDraft = drafts.delete(sid)
     const hadTodo = todos.delete(sid)
-    if (hadDraft || hadTodo) host.notify()
+    const queue = pending.get(sid)
+    if (queue?.length) {
+      pending.delete(sid)
+      host.returned?.(
+        sid,
+        queue
+          .map((x) => x.text)
+          .filter(Boolean)
+          .join('\n\n'),
+        []
+      )
+    }
+    if (hadDraft || hadTodo || queue?.length) host.notify()
   }
 
   const stream = (sid: string, text: string, insert: boolean): void => {
     clearTimers(sid)
-    if (insert) pending.set(sid, [...(pending.get(sid) ?? []), { text, attachments: [] }])
+    if (insert) {
+      pending.set(sid, [...(pending.get(sid) ?? []), { text }])
+      host.notify()
+    }
     const mid = `mock_turn_${++seq}`
     let draft = emptyDraft(mid, 0)
     const push = (patch: Omit<ChatStreamDelta, 'mid' | 'rev' | 'k'>): void => {
@@ -142,6 +162,8 @@ export function createMockChat(host: MockChatHost): {
         timers.delete(sid)
         drafts.delete(sid)
         todos.delete(sid)
+        // 一轮正常收尾：待送达的插入已随这一轮送达（记录里已有这条用户消息），胶囊收起。
+        pending.delete(sid)
         host.notify()
         host.endTurn(sid, reply)
       }]
@@ -158,6 +180,8 @@ export function createMockChat(host: MockChatHost): {
     if (d) out.stream = d
     const td = todos.get(sid)
     if (td) out.todos = td
+    const ins = pendingOf(sid)
+    if (ins.length) out.inserts = ins
     return out
   }
 
@@ -168,8 +192,12 @@ export function createMockChat(host: MockChatHost): {
       case 'withdraw': {
         const list = pending.get(sid) ?? []
         pending.delete(sid)
-        const text = list.map((x) => x.text).filter(Boolean).join('\n\n')
-        return ok('withdraw', { text, attachments: list.flatMap((x) => x.attachments) })
+        const text = list
+          .map((x) => x.text)
+          .filter(Boolean)
+          .join('\n\n')
+        host.notify()
+        return ok('withdraw', { text, attachments: [] })
       }
       case 'compact': {
         if (busy(sid)) return fail('error', t('chatErrBusy'))

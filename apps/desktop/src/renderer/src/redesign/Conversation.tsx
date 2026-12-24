@@ -55,12 +55,12 @@ import {
   type MentionLookup,
   MentionContext,
   quoteOf,
-  splitQuotes,
   type MemberReportHead,
   withoutHeadline,
   MemberInlineFace,
   ConvMessage
 } from './ConvMessage'
+import { splitQuotes } from '../../../shared/quote'
 import { type SlashCommand, type ComposerPrefill, MemberProgressNotice, Composer } from './Composer'
 
 /**

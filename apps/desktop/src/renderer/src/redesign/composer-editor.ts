@@ -38,6 +38,8 @@ import { createEmptyHistoryState, registerHistory } from '@lexical/history'
 import { $canShowPlaceholder } from '@lexical/text'
 import { mentionRanges } from '../../../shared/mention'
 import { slashTokens } from '../../../shared/slash'
+import { triggerAt, triggerReplaceEnd, type ComposerTrigger } from '../../../shared/composer-trigger'
+export { triggerReplaceEnd, type ComposerTrigger }
 
 /*
  * 对话输入框的编辑器内核（Lexical 纯文本模式，取代原 textarea）。
@@ -252,52 +254,14 @@ function $syncTokens(isToken: (name: string, whole: string) => boolean, mentionN
   return pending
 }
 
-/**
- * 光标所在的「词」以 `/` 或 `@` 开头（在开头或空白之后）：外层据此弹出技能 / 成员联想。
- * query = `/` `@` 之后到光标的部分；end = 这个词的末尾（采纳时并不整个换掉，换到哪里见 triggerReplaceEnd）；
- * alone = 除了这个词，输入框里没有别的内容（/compact、/rewind 只在这时可选）。
- */
-export interface ComposerTrigger {
-  char: '/' | '@'
-  query: string
-  start: number
-  end: number
-  alone: boolean
-}
-
-/** 光标处的联想触发词（见 ComposerTrigger）；没有或选区未折叠时为 null。 */
+/** 光标处的联想触发词（见 ComposerTrigger）；没有或选区未折叠时为 null。Lexical 只负责取 text 与光标，判定在 shared。 */
 function $triggerAt(): ComposerTrigger | null {
   const block = $getRoot().getFirstChild()
   const leaves = $isElementNode(block) ? block.getChildren() : []
   const caret = $caretOffset(block, leaves)
   if (caret === null) return null
   const text = leaves.map((n) => n.getTextContent()).join('')
-  let start = caret
-  while (start > 0 && !/\s/.test(text[start - 1])) start--
-  const char = text[start]
-  if (char !== '/' && char !== '@') return null
-  const query = text.slice(start + 1, caret)
-  const word = char === '/' ? /[A-Za-z0-9_-]/ : /[^\s@]/
-  if (![...query].every((c) => word.test(c))) return null
-  let end = caret
-  while (end < text.length && word.test(text[end])) end++
-  return { char, query, start, end, alone: !text.slice(0, start).trim() && !text.slice(end).trim() }
-}
-
-/**
- * 采纳联想 name（不含 `/` `@`）时要换掉的区间终点：`/` `@` 与已敲的部分，再加上光标后与名字余下部分对得上的字
- * （光标落在词中间时，如「@后|端」采纳「后端」）。光标后的其余文字是用户原有的内容，不能当成这个词一并换掉——
- * 中文不靠空格分词，在一段话前敲 @ 时，这个「词」会一直延伸到整段话的末尾。
- */
-export function triggerReplaceEnd(text: string, trigger: ComposerTrigger, name: string): number {
-  const caret = trigger.start + 1 + trigger.query.length
-  const typed = trigger.query.toLowerCase()
-  const full = name.toLowerCase()
-  const rest = full.startsWith(typed) ? full.slice(typed.length) : ''
-  const after = text.slice(caret, trigger.end).toLowerCase()
-  let k = 0
-  while (k < rest.length && k < after.length && rest[k] === after[k]) k++
-  return caret + k
+  return triggerAt(text, caret)
 }
 
 const sameTrigger = (a: ComposerTrigger | null, b: ComposerTrigger | null): boolean =>

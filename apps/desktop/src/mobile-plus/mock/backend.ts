@@ -9,6 +9,7 @@ import type { MockBridge } from '../plus-bridge'
 import type {
   PlusBoardAct,
   PlusBoardData,
+  PlusChatReturned,
   PlusDisplayAct,
   PlusModelSettingsData,
   PlusModelSource,
@@ -72,6 +73,8 @@ export class MockBackend implements MockBridge, MockLinkHost {
   private modelSettings: PlusModelSource
   private mockUpdate: ReturnType<typeof createMockUpdate>
   private chat: ReturnType<typeof createMockChat>
+  /** #121 阶段 2 退回输入框的订阅者（mock 的 `plus_chat_returned` 等价物：停止回合时未送达的插入退回）。 */
+  private readonly returnedSubs = new Set<(ev: PlusChatReturned) => void>()
   private mockLink: MockLink | null = null
   private displayLevel: MessageLevel = initialMockDisplay()
   private readonly displayAct: PlusDisplayAct = {
@@ -123,6 +126,9 @@ export class MockBackend implements MockBridge, MockLinkHost {
       sync: (sid) => {
         this.mockLink?.syncSession(sid)
         this.notify()
+      },
+      returned: (sid, text, attachments) => {
+        for (const cb of [...this.returnedSubs]) cb({ sid, text, attachments })
       },
       notify: () => this.notify()
     })
@@ -435,7 +441,13 @@ export class MockBackend implements MockBridge, MockLinkHost {
       previews: { items: PREVIEWS },
       chatLive: (sid) => this.chat.live(sid),
       chatAct: this.chat.act,
-      chatRewind: true
+      chatRewind: true,
+      chatReturned: (cb) => {
+        this.returnedSubs.add(cb)
+        return () => {
+          this.returnedSubs.delete(cb)
+        }
+      }
     }
   }
 

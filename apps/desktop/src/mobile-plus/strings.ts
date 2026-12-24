@@ -798,6 +798,28 @@ const PLUS = {
   todoDone: ['已完成', 'Done'],
   todoDoing: ['进行中', 'In progress'],
   todoPending: ['待办', 'To do'],
+  // #121 阶段 2 输入框：引用 / 联想 / 待送达插入胶囊（词与电脑端 cf.slash.* / cf.member.* / cf.insert.* 同源）
+  composerCmdTitle: ['指令', 'Commands'],
+  composerCmdCompact: ['压缩发给模型的上下文，对话记录不变', 'Compact the context sent to the model; the conversation stays as is'],
+  composerCmdRewind: ['回到之前的检查点，撤回代码和 / 或对话', 'Go back to an earlier checkpoint — undo code and/or conversation'],
+  composerMentionTitle: ['请成员协助', 'Bring in a member'],
+  composerNewMember: ['新建成员', 'New member'],
+  composerNewMemberDesc: [
+    '描述职责，由 {owner} 创建；仅参与当前对话，不作为全局角色',
+    'Describe the responsibilities and {owner} creates it; scoped to this conversation, not a global role'
+  ],
+  composerMentionJoin: ['加入本对话，由 {owner} 派活', 'Join this chat; {owner} assigns the work'],
+  composerMemberTag: ['成员', 'Member'],
+  composerNewToken: ['新建成员', 'NewMember'],
+  composerMsgActions: ['消息操作', 'Message actions'],
+  composerQuote: ['引用', 'Quote'],
+  composerQuoteRemove: ['取消引用', 'Remove quote'],
+  insertPending: ['待插入', 'Queued'],
+  insertPendingHint: ['当前步骤结束后送达', 'Delivered after the current step'],
+  insertCount: ['{n} 条', '{n} messages'],
+  insertFiles: ['{n} 个附件', '{n} attachments'],
+  insertWithdraw: ['撤回', 'Withdraw'],
+  insertReturnedFiles: ['{n} 个附件没有放回输入框，请重新添加', '{n} attachments were not put back — add them again'],
   // mock 会话动作的占位文案
   mockCompactSummary: ['（mock）前面的对话已压缩成摘要', '(mock) earlier messages compacted into a summary']
 } as const

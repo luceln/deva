@@ -34,6 +34,7 @@ import type {
 import type {
   ChatResolveReqPayload,
   MemberRunStatus,
+  PendingInsertInfo,
   ReqAdvanceBlock,
   ReqCardBlock,
   ReqCloseoutBlock,
@@ -674,6 +675,17 @@ export type PlusServerFrame =
     }
   /** 某会话待办清单状态（#121）：状态变化才发（整份替换 `state`，不按档位过滤）。 */
   | { t: 'plus_chat_todos'; sid: string; state: TodoState }
+  /**
+   * 某会话待送达的插入消息（#121 阶段 2，输入框能力）：**整份快照**（`pending` 为空数组 = 没有待送达），
+   * 内容变化才发（指纹去重），打开会话 / 重连拉历史时随最新一页补发。没有 `k`、没有 `rev`——与 `plus_chat_todos`
+   * 同一口径。`pending` 复用 `shared/chat-protocol.ts` 的 `PendingInsertInfo`（text + 附件名）。
+   */
+  | { t: 'plus_chat_inserts'; sid: string; pending: PendingInsertInfo[] }
+  /**
+   * 回合被停止 / 出错时未送达的插入退回输入框（#121 阶段 2）：**一次性事件**，只发正看着该会话的连接
+   * （`viewersOf(sid)`），不进快照、重连不重放。`text` 是这些插入合并后的正文，`attachments` 是附件名。
+   */
+  | { t: 'plus_chat_returned'; sid: string; text: string; attachments: string[] }
   /** `plus_chat_act` 的回执（只回发起连接，rid 原样带回）：成功回显动作键 `k` + data；失败带错误码与可读 message。 */
   | { t: 'plus_chat_act_result'; rid: string; ok: true; k: PlusChatActKey; data: unknown }
   | { t: 'plus_chat_act_result'; rid: string; ok: false; error: PlusChatActError; message?: string }

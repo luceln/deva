@@ -11,6 +11,7 @@ import {
   type WebServerFrame,
   type WebSession
 } from '../../../../shared/remote-web'
+import type { InsertAttachment } from '../../../../shared/chat-protocol'
 import { PLUS_PROTOCOL_VERSION, type MessageLevel } from '../../../../shared/remote-web-plus'
 import { getChatRuntime } from '../../chat'
 import { onChatEvent, onReadChanged, onSessionsChanged, onStepSaved, type ChatEventPayload } from '../../chat-bus'
@@ -28,6 +29,7 @@ import type { AdapterHost, ChannelId, ChatAddress, MessageHandle, NoticeView, Pr
 import { BoardFeed } from './board'
 import { handlePlusAct } from './board-act'
 import { handlePlusChatAct } from './chat-act'
+import { ChatInsertsHub } from './chat-inserts'
 import { ChatStreamHub } from './chat-stream'
 import { ChatTodosHub } from './chat-todos'
 import type { Conn, ConnHandlers, ConnSink } from './conn'
@@ -139,6 +141,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   })
   /** 待办清单状态（#121）：状态变化才广播（整份替换 state）。 */
   private readonly chatTodos = new ChatTodosHub((frame) => this.broadcast(frame))
+  /** 待送达的插入消息（#121 阶段 2）：变化才广播（整份快照 pending）；退回输入框是一次性事件，另见 sendReturned。 */
+  private readonly chatInserts = new ChatInsertsHub((frame) => this.broadcast(frame))
 
   constructor(
     readonly id: ChannelId,
@@ -156,6 +160,10 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         this.chatStream.onEvent(p.turnId, p.sessionId, p.event)
         // 待办清单（#121）：状态变化才广播（整份替换）。
         if (p.event.type === 'todos') this.chatTodos.note(p.sessionId, p.event.state)
+        // 待送达的插入消息（#121 阶段 2）：变化才广播整份快照；回合被停止 / 出错时退回输入框是一次性事件，
+        // 只发正看着该会话的连接（不进快照、重连不重放）。
+        if (p.event.type === 'inserts') this.chatInserts.note(p.sessionId, p.event.pending)
+        else if (p.event.type === 'inserts_returned') this.sendReturned(p.sessionId, p.event)
         // 成员开始 / 结束一轮、停下等用户处理：去抖后只推变了的那几位成员。
         if (memberStateChanged(p.event.type)) this.membersFeed.schedule()
         // 新铸出的需求卡 / 需求卡已决议：去抖后只推变了的那几条待确认请求。
@@ -219,6 +227,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.previewFeed.stop()
     this.chatStream.stop()
     this.chatTodos.clear()
+    this.chatInserts.clear()
     for (const c of [...this.conns]) c.close()
     this.conns.clear()
   }
@@ -292,8 +301,11 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
           attachOpenPrompts({ channel: this.id, chatId: conn.device }, f.memberId)
         // 成员会话刚载入内存：它的待确认请求这才进得了快照 / 增量（见 requests.ts 文件头）。
         this.requestsFeed.schedule()
-        // 打开的是最新一页（handleMemberSession 已把 conn.viewing 记成它）：补发当前待办清单状态。
-        if (conn.device && conn.viewing === f.memberId) this.sendTodosTo(conn, conn.viewing)
+        // 打开的是最新一页（handleMemberSession 已把 conn.viewing 记成它）：补发当前待办清单状态与待送达插入消息。
+        if (conn.device && conn.viewing === f.memberId) {
+          this.sendTodosTo(conn, conn.viewing)
+          this.sendInsertsTo(conn, conn.viewing)
+        }
         return
       case 'plus_resolve_req':
       case 'plus_closeout_launch':
@@ -505,8 +517,11 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     const start = Math.max(0, end - n)
     const messages = toWebRange(all, start, end, getChatRuntime()?.isBusy(sid) ?? false, sid)
     conn.send({ t: 'history', sid, messages, start, end, total: all.length })
-    // 打开最新一页 = 正看着这个会话：补发它当前的待办清单状态（（#121）此后按变化广播，见 ChatTodosHub）。
-    if (!older) this.sendTodosTo(conn, sid)
+    // 打开最新一页 = 正看着这个会话：补发它当前的待办清单状态与待送达的插入消息（（#121）此后按变化广播）。
+    if (!older) {
+      this.sendTodosTo(conn, sid)
+      this.sendInsertsTo(conn, sid)
+    }
   }
 
   /**
@@ -516,6 +531,29 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private sendTodosTo(conn: Conn, sid: string): void {
     const s = getSession(sid)
     conn.send({ t: 'plus_chat_todos', sid, state: todoState(s?.todos, s?.todoCancelled) })
+  }
+
+  /**
+   * 给正看着某会话的连接发一份该会话当前待送达的插入消息（#121 阶段 2）。
+   * 打开会话 / 重连拉最新一页时补一份；之后变化由 ChatInsertsHub 按变化广播给所有已认证连接。
+   */
+  private sendInsertsTo(conn: Conn, sid: string): void {
+    conn.send({ t: 'plus_chat_inserts', sid, pending: this.chatInserts.snapshot(sid) })
+  }
+
+  /**
+   * 回合被停止 / 出错，未送达的插入消息退回手机输入框（#121 阶段 2）：**一次性事件**，只发正看着该会话的连接
+   * （`viewersOf`），不进快照、重连不重放。附件只给文件名（手机拿不到电脑上的路径）。
+   */
+  private sendReturned(sid: string, event: { text: string; attachments?: InsertAttachment[] }): void {
+    const frame = {
+      t: 'plus_chat_returned' as const,
+      sid,
+      text: event.text,
+      attachments: (event.attachments ?? []).map((a) => a.name)
+    }
+    const viewers = this.viewersOf(sid)
+    for (const c of viewers) c.send(frame)
   }
 
   /** 正看着某个会话的手机连接（`conn.device && conn.viewing === sid`）：流式增量 / live 帧共用这一处。 */
@@ -836,9 +874,10 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         const m = listSessions().find((s) => s.id === sid)
         const { hidden, owned } = this.taskIndex()
         if (!m) {
-          // 会话没了：流式增量与待办指纹一并丢掉，免得同 id 重建时沿用旧状态。
+          // 会话没了：流式增量与待办 / 插入消息指纹一并丢掉，免得同 id 重建时沿用旧状态。
           this.chatStream.forget(sid)
           this.chatTodos.forget(sid)
+          this.chatInserts.forget(sid)
           return this.broadcast({ t: 'session_gone', sid })
         }
         // 成员会话不进原版对话列表（由 plus 成员帧下发）：它变了不发 session_gone，免得手机当成这个对话没了。

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, Camera, FileUp, Image as ImageIcon, Plus, X } from 'lucide-react'
 import { MAX_UPLOAD_BYTES } from '../shared/remote-web'
 import type { Store } from './App'
+import type { ComposerExt, ComposerSuggestItem } from './app-bridge'
 import { FileTile } from './files'
 import { fmtBytes, t } from './strings'
 
@@ -51,23 +52,40 @@ export function Composer({
   sid,
   busy,
   waiting,
-  onSent
+  onSent,
+  ext
 }: {
   store: Store
   sid: string
   busy: boolean
   waiting: boolean
   onSent: () => void
+  /** 二开扩展（#121 阶段 2）：引用条 / 联想 / 提交拦截；不传时行为与原版一致。 */
+  ext?: ComposerExt
 }): React.JSX.Element {
-  const [text, setText] = useState('')
+  const [own, setOwn] = useState('')
   const [menu, setMenu] = useState(false)
   const [files, setFiles] = useState<Pending[]>([])
+  /** 光标位置（联想按光标处的词算）与当前高亮项。 */
+  const [caret, setCaret] = useState(0)
+  const [sel, setSel] = useState(0)
+  /** 这一次 / @ 词已被 Esc 收起（文字再变就重新可唤出）。 */
+  const [dismissed, setDismissed] = useState(false)
   const ta = useRef<HTMLTextAreaElement>(null)
   const pickPhoto = useRef<HTMLInputElement>(null)
   const pickCamera = useRef<HTMLInputElement>(null)
   const pickFile = useRef<HTMLInputElement>(null)
+  const caretAfter = useRef<number | null>(null)
+  const extRef = useRef(ext)
+  extRef.current = ext
+  // 二开层给了 `text` 就由它持有正文（按会话存草稿、接退回的插入消息）；没给就是原版自己的局部状态。
+  const controlled = ext?.text !== undefined
+  const text = controlled ? ext!.text! : own
+  const setText = (next: string): void => {
+    if (controlled) extRef.current?.onTextChange?.(next)
+    else setOwn(next)
+  }
   const { link, ready } = store
-
   // 输入框随内容长高（最多约 6 行）。没到上限时不许滚动：行高的小数会让内容比框高出零点几像素，
   // 电脑版 Chrome 会因此在右侧画出一条滚动条。
   useEffect(() => {
@@ -77,6 +95,17 @@ export function Composer({
     const h = el.scrollHeight
     el.style.height = `${Math.min(h, 150)}px`
     el.style.overflowY = h > 150 ? 'auto' : 'hidden'
+  }, [text])
+
+  // 采纳候选后把光标放回替换后的词尾（setText 是异步的，等这一轮画完再设选区）。
+  useEffect(() => {
+    const el = ta.current
+    if (!el || caretAfter.current === null) return
+    const pos = caretAfter.current
+    caretAfter.current = null
+    el.focus()
+    el.setSelectionRange(pos, pos)
+    setCaret(pos)
   }, [text])
 
   // 离开对话：没发出去的上传作废。
@@ -128,20 +157,44 @@ export function Composer({
 
   const uploading = files.some((f) => !f.uid && !f.error)
   const okFiles = files.filter((f) => f.uid)
-  const body = text.trim()
-  const canSend = ready && !uploading && (!!body || okFiles.length > 0) && !waiting
+  /** 实际发出的文本（二开层可拼上引用）；与原版一样去掉首尾空白。 */
+  const outText = (ext?.compose ? ext.compose(text) : text).trim()
+  const canSend = ready && !uploading && (!!outText.trim() || okFiles.length > 0) && !waiting
+
+  // 联想候选（/ 指令、@ 提及）：按光标处的词由二开层给；Esc 收起后文字再变才重新出现。
+  const sug = ext?.suggest && !dismissed ? ext.suggest(text, caret) : null
+  const cur = sug && sug.items.length ? Math.min(sel, sug.items.length - 1) : -1
+  const pickItem = (item: ComposerSuggestItem): void => {
+    if (!ext?.pick) return
+    const next = ext.pick(text, caret, item)
+    caretAfter.current = next.caret
+    setText(next.text)
+    setSel(0)
+    setDismissed(false)
+  }
 
   // 同 IM：点发送立刻显示在对话末尾、清空输入框，回执与对话记录在后台对上（见 outbox.ts）。
   const send = (): void => {
     if (!canSend) return
+    const verdict = ext?.submit ? ext.submit(text, { insert: busy }) : 'send'
+    if (verdict === 'handled') {
+      setText('')
+      setCaret(0)
+      setDismissed(false)
+      ta.current?.focus()
+      return
+    }
+    if (verdict !== 'send') return
     if (busy && okFiles.length) return store.toast(t('attachBusy'), false)
     store.outboxOps.send(
       sid,
-      body,
+      outText,
       okFiles.map((f) => ({ uid: f.uid!, name: f.name, preview: f.preview })),
       busy
     )
     setText('')
+    setCaret(0)
+    setDismissed(false)
     // 照片预览交给发件箱（消息对上以后由它释放）；出错没发的附件这里释放。
     for (const f of files) if (f.preview && !f.uid) URL.revokeObjectURL(f.preview)
     setFiles([])
@@ -149,10 +202,32 @@ export function Composer({
     ta.current?.focus()
   }
 
-  const showStop = busy && !body && !files.length
+  const showStop = busy && !outText.trim() && !files.length
+  const placeholder = busy ? t('composerBusy') : t('composer')
 
   return (
     <div className="cmp">
+      {ext?.top}
+      {sug && sug.items.length > 0 && (
+        <div className="cmp__suggest" role="listbox" aria-label={sug.title}>
+          <div className="cmp__suggest-t">{sug.title}</div>
+          {sug.items.map((it, i) => (
+            <button
+              key={it.key}
+              type="button"
+              role="option"
+              aria-selected={i === cur}
+              className={`cmp__suggest-row${i === cur ? ' is-on' : ''}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => pickItem(it)}
+            >
+              <span className="cmp__suggest-name">{it.label ?? it.name}</span>
+              {it.tag ? <span className="cmp__suggest-tag">{it.tag}</span> : null}
+              {it.desc ? <span className="cmp__suggest-desc">{it.desc}</span> : null}
+            </button>
+          ))}
+        </div>
+      )}
       {files.length > 0 && (
         <div className="cmp__files">
           {files.map((f) => (
@@ -176,12 +251,41 @@ export function Composer({
           ref={ta}
           className="cmp__input"
           rows={1}
-          placeholder={busy ? t('composerBusy') : t('composer')}
+          placeholder={placeholder}
           value={text}
           enterKeyHint="send"
           onFocus={() => setMenu(false)}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value)
+            setCaret(e.target.selectionStart)
+            setSel(0)
+            setDismissed(false)
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={(e) => {
+            if (sug && sug.items.length) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setSel((cur + 1) % sug.items.length)
+                return
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setSel((cur - 1 + sug.items.length) % sug.items.length)
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setDismissed(true)
+                return
+              }
+              if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                e.preventDefault()
+                const it = sug.items[cur]
+                if (it) pickItem(it)
+                return
+              }
+            }
             // 电脑浏览器里 Enter 发送、Shift+Enter 换行；手机键盘的 Enter 是换行，用按钮发。
             if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) {
               e.preventDefault()

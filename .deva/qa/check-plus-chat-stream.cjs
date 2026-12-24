@@ -15,6 +15,11 @@
  *  2b. **跨帧先后（live 帧边界）**：适配器 `onStepSaved` 必须先 `chatStream.flush(sid)` 再 `pushTurn(sid)`（中间不 await）——
  *     已发出的整轮 live 帧之后不得再出现同一 `mid` 的非 reset 增量帧。
  *  3. **待办清单（ChatTodosHub）**：状态变化才广播（整份替换），相同状态不重复发；`forget` / `clear` 清指纹。
+ *  3b. **输入框能力（#121 阶段 2）**：`plus_chat_inserts` 是待送达插入消息的整份快照（`sid` + `pending: PendingInsertInfo[]`，
+ *     无 `k`、无 `rev`），`ChatInsertsHub` 指纹去重、变化才广播、打开会话 / 重连补发（`snapshot`）、取走后空列表；
+ *     `plus_chat_returned`（`sid` + `text` + 附件名数组）是一次性事件，只发 `viewersOf(sid)`、不进快照、重连不重放；
+ *     `PLUS_PROTOCOL_VERSION` 仍为 1、`PlusFeature` 不加新能力位；引用解析纯函数在 `shared/quote.ts`
+ *     （`splitQuotes` / `leadingQuote` / `withQuote` / `quotePlain`），`ConvMessage.tsx` 不再自己定义、`quoteOf` 留渲染层。
  *  4. **过程块可见性 / 思考边车投影（views.toWebMessages）**：档位 → 过程块可见性的唯一判定是 shared 的
  *     `partVisible`（thinking 只在 `noTools` / `all`，tool 只在 `noThink` / `all`）；思考块按 tool_use id 从
  *     `StoredSession.thinking` 取；旧会话无该字段不产思考块；思考块排在本步工具块之前。
@@ -103,6 +108,33 @@ const BREAKS = {
   ],
   'todos-always-send': [
     { filter: /chat-todos\.ts$/, edits: [['    if (this.last.get(sid) === sig) return false', '    void sig']] }
+  ],
+  /** 插入消息快照不去重（相同内容也重复广播）→ I2 必须变红。 */
+  'inserts-always-send': [
+    { filter: /web[\\/]chat-inserts\.ts$/, edits: [['    if (this.last.get(sid) === sig) return false', '    void sig']] }
+  ],
+  /** hub 记了指纹却不广播帧 → I1 必须变红。 */
+  'no-inserts-frame': [
+    {
+      filter: /web[\\/]chat-inserts\.ts$/,
+      edits: [['    this.broadcast({ t: \'plus_chat_inserts\', sid, pending })\n    return true', '    return true']]
+    }
+  ],
+  /** snapshot 恒空 → 打开会话 / 重连补发拿到空列表 → I4 / P1 / P5 必须变红。 */
+  'no-inserts-snapshot': [{ filter: /web[\\/]chat-inserts\.ts$/, edits: [['    return this.now.get(sid) ?? []', '    return []']] }],
+  /** 打开会话（最新一页）不再补发 inserts → P1 / P5 必须变红。 */
+  'no-inserts-resend': [
+    {
+      filter: /remote[\\/]web[\\/]adapter\.ts$/,
+      edits: [['      this.sendTodosTo(conn, sid)\n      this.sendInsertsTo(conn, sid)', '      this.sendTodosTo(conn, sid)']]
+    }
+  ],
+  /** 退回事件发给所有连接（含没在看这个会话的）→ P4 必须变红。 */
+  'returned-broadcast': [
+    {
+      filter: /remote[\\/]web[\\/]adapter\.ts$/,
+      edits: [['    const viewers = this.viewersOf(sid)\n    for (const c of viewers) c.send(frame)', '    for (const c of this.conns) c.send(frame)']]
+    }
   ],
   'think-any-level': [
     {
@@ -267,6 +299,63 @@ function statics() {
     (ad.match(/this\.sendTodosTo\(conn, /g) || []).length === 2 && /conn\.send\(\{ t: 'plus_chat_todos', sid, state: todoState\(s\?\.todos, s\?\.todoCancelled\) \}\)/.test(ad)
   )
 
+  const ci = stripComments(readSrc(path.join(WEB, 'chat-inserts.ts')))
+  const qt = stripComments(readSrc(path.join(SHARED, 'quote.ts')))
+  const cm = stripComments(readSrc(path.join(SRC, 'renderer', 'src', 'redesign', 'ConvMessage.tsx')))
+  const cp = stripComments(readSrc(path.join(SRC, 'renderer', 'src', 'redesign', 'Composer.tsx')))
+  const cv = stripComments(readSrc(path.join(SRC, 'renderer', 'src', 'redesign', 'Conversation.tsx')))
+  yes(
+    'S25 plus_chat_inserts 快照帧（sid / pending: PendingInsertInfo[]，无 k、无 rev）与 plus_chat_returned 一次性事件（sid / text / attachments: string[]）',
+    /\{ t: 'plus_chat_inserts'; sid: string; pending: PendingInsertInfo\[\] \}/.test(rwp) &&
+      /\{ t: 'plus_chat_returned'; sid: string; text: string; attachments: string\[\] \}/.test(rwp) &&
+      /import type \{[^}]*PendingInsertInfo[^}]*\} from '\.\/chat-protocol'/.test(rwp) &&
+      !/\{ t: 'plus_chat_inserts';[^\n]*\bk:/.test(rwp) &&
+      !/\{ t: 'plus_chat_inserts';[^\n]*\brev:/.test(rwp)
+  )
+  const feat = (rwp.match(/export type PlusFeature = [^\n]*/) || [''])[0]
+  yes(
+    'S26 阶段 2 不加能力位（PlusFeature 仍 10 项、无 inserts / returned）且协议版本仍为 1',
+    /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp) &&
+      ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind'].every((f) => feat.includes(`'${f}'`)) &&
+      (feat.match(/'/g) || []).length === 20,
+    feat
+  )
+  yes(
+    'S27 adapter 接线：inserts → chatInserts.note（广播）、inserts_returned → sendReturned（只发 viewersOf）、打开会话与成员会话补发 sendInsertsTo、stop 清、会话没了 forget',
+    /if \(p\.event\.type === 'inserts'\) this\.chatInserts\.note\(p\.sessionId, p\.event\.pending\)/.test(ad) &&
+      /else if \(p\.event\.type === 'inserts_returned'\) this\.sendReturned\(p\.sessionId, p\.event\)/.test(ad) &&
+      /new ChatInsertsHub\(\(frame\) => this\.broadcast\(frame\)\)/.test(ad) &&
+      (ad.match(/this\.sendInsertsTo\(conn, /g) || []).length === 2 &&
+      /conn\.send\(\{ t: 'plus_chat_inserts', sid, pending: this\.chatInserts\.snapshot\(sid\) \}\)/.test(ad) &&
+      /this\.chatInserts\.clear\(\)/.test(ad) &&
+      /this\.chatInserts\.forget\(sid\)/.test(ad) &&
+      /for \(const c of viewers\) c\.send\(frame\)/.test(ad)
+  )
+  yes(
+    'S28 chat-inserts.ts 的 ChatInsertsHub：note / snapshot / forget / clear + 指纹去重（JSON.stringify 相同不发），帧形状整份快照',
+    /export class ChatInsertsHub/.test(ci) &&
+      /note\(sid: string, pending: PendingInsertInfo\[\]\): boolean/.test(ci) &&
+      /snapshot\(sid: string\): PendingInsertInfo\[\]/.test(ci) &&
+      /forget\(sid: string\): void/.test(ci) &&
+      /clear\(\): void/.test(ci) &&
+      /const sig = JSON\.stringify\(pending\)/.test(ci) &&
+      /if \(this\.last\.get\(sid\) === sig\) return false/.test(ci) &&
+      /this\.broadcast\(\{ t: 'plus_chat_inserts', sid, pending \}\)/.test(ci)
+  )
+  yes(
+    'S29 引用解析纯函数在 shared/quote.ts（splitQuotes / leadingQuote / withQuote / quotePlain），ConvMessage 不再自己定义、quoteOf 仍在渲染层，Composer / Conversation 改从 shared 引用',
+    ['splitQuotes', 'leadingQuote', 'withQuote', 'quotePlain'].every((f) => new RegExp(`export function ${f}\\(`).test(qt)) &&
+      /export type UserTextSeg = \{ quote: boolean; text: string \}/.test(qt) &&
+      /export function withoutQuotes\(/.test(qt) &&
+      !/(?:export )?function (?:splitQuotes|leadingQuote|withQuote|quotePlain)\(/.test(cm) &&
+      /export function quoteOf\(sel: Selection \| null\)/.test(cm) &&
+      /import \{[^}]*splitQuotes[^}]*\} from '\.\.\/\.\.\/\.\.\/shared\/quote'/.test(cm) &&
+      /import \{[^}]*leadingQuote[^}]*\} from '\.\.\/\.\.\/\.\.\/shared\/quote'/.test(cp) &&
+      /\bwithQuote\b/.test(cp) &&
+      /import \{ splitQuotes \} from '\.\.\/\.\.\/\.\.\/shared\/quote'/.test(cv) &&
+      !/\n\s+splitQuotes,/.test(cv)
+  )
+
   yes(
     'S17 chat-act 的七个动作都转给 ChatRuntime 服务层（与桌面 IPC 同一个函数）',
     ['withdrawInserts(', 'compact(', 'rewindList(', 'rewindPreview(', 'rewindApply(', 'rewindUndo(', 'deleteTurns('].every((m) => ca.includes(`rt.${m}`))
@@ -360,12 +449,13 @@ async function main() {
     [
       `export * as S from ${JSON.stringify(path.join(WEB, 'chat-stream.ts'))}`,
       `export * as T from ${JSON.stringify(path.join(WEB, 'chat-todos.ts'))}`,
+      `export * as I from ${JSON.stringify(path.join(WEB, 'chat-inserts.ts'))}`,
       `export * as V from ${JSON.stringify(path.join(WEB, 'views.ts'))}`,
       `export * as store from ${JSON.stringify(path.join(SVC, 'chat-store.ts'))}`
     ].join('\n'),
     breakPlugin()
   )
-  const { S, T, V, store } = B
+  const { S, T, I, V, store } = B
 
   /* ── 1. 流式增量 ─────────────────────────────────────────────────────────── */
   const frames = []
@@ -489,6 +579,31 @@ async function main() {
   yes('T6 clear 清掉所有指纹', todos.note('s1', st1) === true && todos.note('s2', st1) === true && tf.length === 6)
   tf.length = 0
   yes('T7 空清单（active:null）也照发（null 是合法状态）', todos.note('s3', { active: null }) === true && tf[0].state.active === null)
+
+  /* ── 2b. 待送达的插入消息快照（#121 阶段 2） ─────────────────────────────── */
+  const inf = []
+  const ins = new I.ChatInsertsHub((f) => inf.push(f))
+  const ip1 = [{ text: '插话一', attachments: ['a.png'] }]
+  const ip2 = [
+    { text: '插话一', attachments: ['a.png'] },
+    { text: '插话二', attachments: [] }
+  ]
+  yes(
+    'I1 首次 note 广播一帧 plus_chat_inserts（sid / pending 整份快照）',
+    ins.note('s1', ip1) === true && inf.length === 1 && inf[0].t === 'plus_chat_inserts' && inf[0].sid === 's1' && JSON.stringify(inf[0].pending) === JSON.stringify(ip1),
+    JSON.stringify(inf)
+  )
+  yes('I2 相同快照不重复发（返回 false）', ins.note('s1', [{ text: '插话一', attachments: ['a.png'] }]) === false && inf.length === 1, `frames=${inf.length}`)
+  yes('I3 内容变化才再发', ins.note('s1', ip2) === true && inf.length === 2 && inf[1].pending.length === 2)
+  yes('I4 snapshot 返回当前快照', JSON.stringify(ins.snapshot('s1')) === JSON.stringify(ip2))
+  yes('I5 没收到过事件的会话 snapshot 为空数组', JSON.stringify(ins.snapshot('nope')) === '[]')
+  yes('I6 不同会话各自记指纹与快照', ins.note('s2', ip1) === true && inf.length === 3 && inf[2].sid === 's2' && JSON.stringify(ins.snapshot('s2')) === JSON.stringify(ip1) && JSON.stringify(ins.snapshot('s1')) === JSON.stringify(ip2))
+  yes('I7 取走（drain）后 note([]) 广播空列表、快照变空', ins.note('s1', []) === true && inf.length === 4 && JSON.stringify(inf[3].pending) === '[]' && ins.snapshot('s1').length === 0)
+  yes('I8 空列表重复 note 不再发', ins.note('s1', []) === false && inf.length === 4)
+  ins.forget('s1')
+  yes('I9 forget 清掉指纹与快照（同内容可再发）', JSON.stringify(ins.snapshot('s1')) === '[]' && ins.note('s1', []) === true && inf.length === 5 && ins.note('s1', []) === false)
+  ins.clear()
+  yes('I10 clear 清掉所有会话的指纹与快照', JSON.stringify(ins.snapshot('s2')) === '[]' && ins.note('s2', ip1) === true && inf.length === 6)
 
   /* ── 3. 思考边车 → 手机消息投影 ─────────────────────────────────────────── */
   const TH = 'sess_think_1'
@@ -648,6 +763,129 @@ async function main() {
   globalThis.__chatRuntime = null
   f1 = await call('r18', SID, { k: 'withdraw' })
   yes('A22 运行时未就绪 → error + 可读 message', f1[0].ok === false && f1[0].error === 'error' && typeof f1[0].message === 'string' && f1[0].message.length > 0, JSON.stringify(f1))
+
+  /* ── 5. adapter 接线（#121 阶段 2）：事件 → 广播 / 去重 / 打开会话补发 / returned 只发 viewer / forget / stop ── */
+  const AB = await esbuildBuild(
+    [
+      `export * as ad from ${JSON.stringify(path.join(WEB, 'adapter.ts'))}`,
+      `export * as bus from ${JSON.stringify(path.join(SVC, 'chat-bus.ts'))}`,
+      `export * as st from ${JSON.stringify(path.join(SVC, 'chat-store.ts'))}`
+    ].join('\n'),
+    breakPlugin()
+  )
+  const ASID = 'sess_ins_1'
+  const sIns = AB.st.ensureSession(ASID, { personaId: 'general' })
+  sIns.messages = []
+  AB.st.save(ASID)
+  const adapter = new AB.ad.PhoneAdapter('web', { deskId: 'desk_ins', onDevicesChanged() {}, onPaired() {} })
+  await adapter.start({ onMessage() {}, onAction: async () => ({ ok: true }), onState() {} })
+  const mkConn = () => {
+    const frames = []
+    const conn = {
+      via: 'lan',
+      remote: 'test',
+      auth: { kind: 'resume', id: 'dev_ins' },
+      device: 'dev_ins',
+      visible: true,
+      viewing: undefined,
+      send: (f) => frames.push(f),
+      close() {}
+    }
+    const h = adapter.attach(conn)
+    return { conn, frames, h }
+  }
+  const insOf = (fr) => fr.filter((f) => f.t === 'plus_chat_inserts')
+  const retOf = (fr) => fr.filter((f) => f.t === 'plus_chat_returned')
+
+  const c1 = mkConn()
+  const c2 = mkConn()
+  c1.h.onFrame({ t: 'history', sid: ASID })
+  await sleep(10)
+  yes(
+    'P1 打开会话（最新一页）补发 plus_chat_inserts（当前快照，初始空列表）并且只发给这台连接',
+    c1.conn.viewing === ASID &&
+      insOf(c1.frames).length === 1 &&
+      insOf(c1.frames)[0].sid === ASID &&
+      JSON.stringify(insOf(c1.frames)[0].pending) === '[]' &&
+      insOf(c2.frames).length === 0,
+    JSON.stringify(c1.frames.map((f) => f.t))
+  )
+
+  c1.frames.length = 0
+  c2.frames.length = 0
+  const evIns = (pending) => AB.bus.publishChatEvent({ turnId: '', sessionId: ASID, event: { type: 'inserts', pending } })
+  evIns([{ text: '插话一', attachments: ['a.png'] }])
+  yes(
+    'P2 inserts 事件 → 广播 plus_chat_inserts 给所有已认证连接（在看与没在看的都收到）',
+    insOf(c1.frames).length === 1 &&
+      insOf(c2.frames).length === 1 &&
+      JSON.stringify(insOf(c2.frames)[0].pending) === JSON.stringify([{ text: '插话一', attachments: ['a.png'] }]),
+    JSON.stringify([c1.frames, c2.frames])
+  )
+  c1.frames.length = 0
+  c2.frames.length = 0
+  evIns([{ text: '插话一', attachments: ['a.png'] }])
+  yes('P3 同一快照重复来事件不再广播（指纹去重）', insOf(c1.frames).length === 0 && insOf(c2.frames).length === 0, `${c1.frames.length}/${c2.frames.length}`)
+
+  AB.bus.publishChatEvent({
+    turnId: '',
+    sessionId: ASID,
+    event: { type: 'inserts_returned', text: '插话一', attachments: [{ path: 'E:/tmp/a.png', name: 'a.png', kind: 'image' }] }
+  })
+  const r1 = retOf(c1.frames)
+  yes(
+    'P4 inserts_returned 只发给正看着该会话的连接（frame: sid / text / attachments 文件名数组）',
+    r1.length === 1 &&
+      r1[0].sid === ASID &&
+      r1[0].text === '插话一' &&
+      JSON.stringify(r1[0].attachments) === JSON.stringify(['a.png']) &&
+      retOf(c2.frames).length === 0 &&
+      insOf(c2.frames).length === 0,
+    JSON.stringify([c1.frames, c2.frames])
+  )
+
+  const c3 = mkConn()
+  c3.h.onFrame({ t: 'history', sid: ASID })
+  await sleep(10)
+  yes(
+    'P5 重连 / 重新打开会话：补发当前 inserts 快照，不重放 plus_chat_returned（一次性事件不进快照）',
+    insOf(c3.frames).length === 1 &&
+      JSON.stringify(insOf(c3.frames)[0].pending) === JSON.stringify([{ text: '插话一', attachments: ['a.png'] }]) &&
+      retOf(c3.frames).length === 0,
+    JSON.stringify(c3.frames.map((f) => f.t))
+  )
+
+  c1.frames.length = 0
+  evIns([])
+  yes('P6 取走 / 退回后事件带空列表 → 广播 pending: []', insOf(c1.frames).length === 1 && JSON.stringify(insOf(c1.frames)[0].pending) === '[]', JSON.stringify(c1.frames))
+  const c4 = mkConn()
+  c4.h.onFrame({ t: 'history', sid: ASID })
+  await sleep(10)
+  yes('P7 快照已空：再打开会话补发的是空列表', insOf(c4.frames).length === 1 && JSON.stringify(insOf(c4.frames)[0].pending) === '[]')
+
+  const GSID = 'sess_ins_gone'
+  c1.frames.length = 0
+  AB.bus.publishChatEvent({ turnId: '', sessionId: GSID, event: { type: 'inserts', pending: [{ text: '待删会话', attachments: [] }] } })
+  yes('P8 任意会话的 inserts 事件都广播（帧自带 sid）', insOf(c1.frames).length === 1 && insOf(c1.frames)[0].sid === GSID)
+  c1.frames.length = 0
+  AB.bus.publishReadChanged({ sessionId: GSID, at: Date.now(), source: 'desktop' })
+  await sleep(40)
+  const goneFrame = c1.frames.find((f) => f.t === 'session_gone')
+  c1.frames.length = 0
+  AB.bus.publishChatEvent({ turnId: '', sessionId: GSID, event: { type: 'inserts', pending: [{ text: '待删会话', attachments: [] }] } })
+  yes('P9 会话没了 → forget 清掉该会话的插入指纹与快照（同内容再来事件重新广播）', !!goneFrame && insOf(c1.frames).length === 1, JSON.stringify(c1.frames.map((f) => f.t)))
+
+  c1.frames.length = 0
+  c2.frames.length = 0
+  await adapter.stop()
+  AB.bus.publishChatEvent({ turnId: '', sessionId: ASID, event: { type: 'inserts', pending: [{ text: '停之后', attachments: [] }] } })
+  AB.bus.publishChatEvent({ turnId: '', sessionId: ASID, event: { type: 'inserts_returned', text: '停之后', attachments: [] } })
+  await sleep(10)
+  yes(
+    'P10 stop() 后 inserts / returned 事件不再发帧（已取消订阅，连接已关）',
+    insOf(c1.frames).length === 0 && insOf(c2.frames).length === 0 && retOf(c1.frames).length === 0 && retOf(c2.frames).length === 0,
+    `${c1.frames.length}/${c2.frames.length}`
+  )
 
   console.log(`\n${pass} 通过 / ${fail} 失败`)
   try {

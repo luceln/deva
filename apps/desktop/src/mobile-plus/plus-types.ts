@@ -1,5 +1,6 @@
 import type { BoardAdvanceGate, BoardCard, BoardColumn, BoardDecision, BoardFeatureWriteAction, BoardKind, BoardPriority, BoardProject } from '../shared/board-protocol'
 import type {
+  PendingInsertInfo,
   ReqAdvanceBlock,
   ReqCardBlock,
   ReqCloseoutBlock,
@@ -388,6 +389,11 @@ export interface PlusSource {
    * 只在为 true 时出现；只声明 `chat` 时菜单只留压缩 / 撤回。
    */
   chatRewind?: boolean
+  /**
+   * #121 阶段 2 插入消息退回（`plus_chat_returned`，一次性事件）：回合被停止 / 出错时未送达的插入合并后退回输入框。
+   * 真实连接与 mock 都提供；旧电脑端没有这条帧、也不会调回调。
+   */
+  chatReturned?(cb: (ev: PlusChatReturned) => void): () => void
 }
 
 /** 页面之间的跳转由宿主给（原版 App 用导航栈，mock 用自己的状态）。 */
@@ -435,4 +441,13 @@ export interface PlusChatLive {
   stream?: StreamDraft
   /** 本会话的待办清单状态；`undefined` = 还没收到过。 */
   todos?: TodoState
+  /** 本会话待送达的插入消息（`plus_chat_inserts` 整份快照）；`undefined` = 还没收到过，空数组 = 没有。 */
+  inserts?: PendingInsertInfo[]
+}
+
+/** #121 阶段 2 退回输入框的插入消息（`plus_chat_returned`）：正文已合并，附件只有文件名。 */
+export interface PlusChatReturned {
+  sid: string
+  text: string
+  attachments: string[]
 }

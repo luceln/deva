@@ -3634,3 +3634,199 @@ button.mx-dl__line:hover {
   justify-content: flex-end;
   padding-top: 4px;
 }
+
+/* ── #121 阶段 2 输入框能力（引用条 / `/` 指令与 `@` 提及联想 / 待送达插入胶囊 / 用户消息引用与 @） ── */
+
+/* 联想面板（`/` 指令、`@` 提及）：浮在输入区上方、与输入框左右对齐；行高 44px 够手指点。
+   定位锚是原版 `.cmp`（`position: relative`），`bottom: 100%` 落在整个输入区（含引用条、附件）之上。 */
+.mx .cmp__suggest {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 100%;
+  z-index: 30;
+  max-height: 46dvh;
+  overflow-y: auto;
+  margin-bottom: 4px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+}
+.mx .cmp__suggest-t {
+  position: sticky;
+  top: 0;
+  padding: 8px 14px 6px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+.mx .cmp__suggest-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 14px;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 15px;
+  text-align: left;
+}
+.mx .cmp__suggest-row.is-on {
+  background: var(--bg-hover);
+}
+.mx .cmp__suggest-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.mx .cmp__suggest-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.mx .cmp__suggest-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+/* 引用条（输入框上方一行，同电脑端 `.cf-quotebar`：左竖线 + 灰字一行，✕ 取消引用）。 */
+.mx .cmp__quote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 2px 6px;
+  padding-left: 10px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--fg-muted);
+}
+.mx .cmp__quote-ico {
+  flex: none;
+  color: var(--fg-subtle);
+}
+.mx .cmp__quote-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.mx .cmp__quote-x {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg-subtle);
+}
+.mx .cmp__quote-x:active {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+/* 待送达的插入消息胶囊（`plus_chat_inserts`）：与待办胶囊同一行式，右侧一个「撤回」。 */
+.mx .mx-ins {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin: 0 12px 6px;
+  padding: 0 6px 0 12px;
+  border-radius: 12px;
+  background: var(--bg-inset);
+  color: var(--fg);
+  font-size: 13.5px;
+}
+.mx .mx-ins__ico {
+  flex: none;
+  color: var(--fg-muted);
+}
+.mx .mx-ins__label {
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+.mx .mx-ins__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mx .mx-ins__files {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.mx .mx-ins__n {
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.mx .mx-ins__btn {
+  flex: none;
+  min-height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+.mx .mx-ins__btn:disabled {
+  opacity: 0.5;
+}
+.mx .mx-ins__btn:active:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+/* 用户消息里的引用段（`> ` 行，见 features/chat/UserText.tsx）：弱化字色 + 左竖线，正文照常。
+   原版 `.u` 是 `white-space: pre-wrap`，这里靠块级 span 分段。 */
+.mx .mx-utext__quote {
+  display: block;
+  margin: 2px 0 6px;
+  padding-left: 9px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--fg-muted);
+}
+.mx .mx-utext__quote:first-child {
+  margin-top: 0;
+}
+.mx .mx-utext__quote:last-child {
+  margin-bottom: 0;
+}
+/* 正文里会生效的 @名字：主题色加粗（同电脑端 `.cf-mention` 的弱化上色，手机没有头像只上色）。 */
+.mx .mx-mention {
+  color: var(--accent);
+  font-weight: 600;
+}
