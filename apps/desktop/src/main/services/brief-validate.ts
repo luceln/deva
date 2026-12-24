@@ -35,8 +35,8 @@ export interface ValidateOpts {
   /**
    * 调研强度（#131 分级回填）：
    *  - `none`：只校验 query 有效，其余全免（`trivial:true` 走这里，修掉空壳 reuse 为空过不了门的死路）；
-   *  - `light`：只要求 `rejected` ≥1 + `acceptance` ≥1；
-   *  - `full`：维持全套（含改界面 `compare`）。
+   *  - `light`：要求 `rejected` ≥1 + `acceptance` ≥1 + `restatement` 非空 + `externalAcceptance` 非空（#151）；
+   *  - `full`：全套（含改界面 `compare`、`terms[*]` 四要素与 `sourceRef` 可核、`clarifications` 须问过用户）。
    * **缺省 / 非法一律回落 `full`（安全侧）**：写前门将来由信任分（#130）传入，现在不传即按 full 校验。
    * **`uiTask` 为真时不管传什么都升 `full`**（改界面路径即升 full）。
    * `selfBuild` 非空、`terms` 含 `coined:true` 的 `ask_user` 前置与强度无关，始终检查。
@@ -50,7 +50,7 @@ export interface ValidateOpts {
  *    档 0 的 trivial 撞上界面路径也一样升，不出现「简报按档 0 免 compare、写门按路径又要 compare」两套口径打架；
  *  - 档 2（本地无命中 / 动协议或主进程 / 新依赖或新算法 / 返工≥3）→ `full`：全套；
  *  - 档 0（`trivial` 空壳）→ `none`：只校验 query，修掉「空壳 reuse 为空反而过不了门」的死路；
- *  - 其余（档 1：本地有命中、非核心、非新依赖）→ `light`：只要求 rejected + acceptance。
+ *  - `light`：`rejected` + `acceptance` + `restatement` + `externalAcceptance`（#151 起，reframe/sharpen 收尾必填）。
  *
  * 方案 §4.5 的最终口径是「由信任分（#130）决定强度，模型自报只作参考」。信任分未落地前，
  * 这里用已确定性的 `classifyBriefTier` 结果作代理，不另造一套信号；#130 落地后只需换本函数的来源，
@@ -112,6 +112,25 @@ function nonEmptyStrings(v: unknown): string[] | null {
   return v.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((x) => x.length > 0)
 }
 
+/** restatement（用术语重写后的需求）非空：light / full 都要求（reframe 收尾）。 */
+function checkRestatement(brief: ResearchBrief, add: (field: string, message: string) => void): void {
+  if (typeof brief.restatement !== 'string' || !brief.restatement.trim()) {
+    add('restatement', 'restatement 为空（用术语重写后的需求）')
+  }
+}
+
+/** externalAcceptance（外部可验证的验收）非空数组且每条非空：light / full 都要求（sharpen）。 */
+function checkExternalAcceptance(brief: ResearchBrief, add: (field: string, message: string) => void): void {
+  const ea = Array.isArray(brief.externalAcceptance) ? brief.externalAcceptance : []
+  if (ea.length === 0) {
+    add('externalAcceptance', 'externalAcceptance 为空（至少 1 条：除你我之外什么能证明结果正确，如测试 / 命令 / 观察）')
+    return
+  }
+  ea.forEach((x, i) => {
+    if (typeof x !== 'string' || !x.trim()) add(`externalAcceptance[${i}]`, `externalAcceptance[${i}] 为空`)
+  })
+}
+
 /**
  * 校验一份简报。纯函数（除读文件数行号外无副作用），判据可直接调。
  * `prov` 传 `getProvenance(sessionId)`。
@@ -150,10 +169,14 @@ export function validateBrief(brief: ResearchBrief, prov: ProvEntry[], opts: Val
   /* ── none：只要求 query 有效（上面已查），其余全免；修掉 trivial 空壳过不了门的死路 ── */
   if (intensity === 'none') return { ok: issues.length === 0, issues }
 
-  /* ── light：只要求 rejected ≥1 + acceptance ≥1，其余免 ── */
+  /* ── light：要求 rejected ≥1 + acceptance ≥1，另加 restatement 非空 + externalAcceptance 非空（#151） ──
+   * 有意不查 `clarifications` / 术语四要素 / `sourceRef`（那些只在 full 档）：light 是「小改、本地有命中」档，
+   * 与批准方案一致，避免把完整澄清流程强加到每次小改。 */
   if (intensity === 'light') {
     if (!(nonEmptyStrings(brief.rejected) ?? []).length) add('rejected', 'rejected 为空（至少 1 条：考虑过什么、为什么不选）')
     if (!(nonEmptyStrings(brief.acceptance) ?? []).length) add('acceptance', 'acceptance 为空（至少 1 条验收标准）')
+    checkRestatement(brief, add)
+    checkExternalAcceptance(brief, add)
     return { ok: issues.length === 0, issues }
   }
 
@@ -234,12 +257,47 @@ export function validateBrief(brief: ResearchBrief, prov: ProvEntry[], opts: Val
     add('acceptance', 'acceptance 为空（至少 1 条验收标准）')
   }
 
-  /* ── terms：非空 + term 非空（自造词确认已在上方与强度无关处统一检查） ── */
+  /* ── restatement / externalAcceptance（#151）：full 也必填 ── */
+  checkRestatement(brief, add)
+  checkExternalAcceptance(brief, add)
+
+  /* ── terms：非空 + term 非空 + 四要素（plain / quote / sourceRef / askFor）非空 + sourceRef 可核 ──
+   * 自造词（`coined: true` 或 `source` 以「自造」开头）**免 sourceRef**：按定义查不到通行叫法，
+   * 逼模型填只会拿不相干的 path:line 顶上；它的把关是上面的 `askedThisTurn`（本轮问过用户）。 */
   if (Array.isArray(brief.terms)) {
     if (brief.terms.length === 0) add('terms', 'terms 为空（至少 1 条：关键概念的业界叫法与出处）')
     brief.terms.forEach((t, i) => {
       const term = typeof t?.term === 'string' ? t.term.trim() : ''
       if (!term) add(`terms[${i}]`, `terms[${i}] 的 term 为空`)
+      const plain = typeof t?.plain === 'string' ? t.plain.trim() : ''
+      if (!plain) add(`terms[${i}]`, `terms[${i}] 缺 plain（用一句话说清这个词是什么意思）`)
+      const quote = typeof t?.quote === 'string' ? t.quote.trim() : ''
+      if (!quote) add(`terms[${i}]`, `terms[${i}] 缺 quote（需求原话里被这个词命名的片段）`)
+      const askFor = typeof t?.askFor === 'string' ? t.askFor.trim() : ''
+      if (!askFor) add(`terms[${i}]`, `terms[${i}] 缺 askFor（用它之后能让 agent 去要什么）`)
+      const source = typeof t?.source === 'string' ? t.source.trim() : ''
+      const coined = t?.coined === true || source.startsWith('自造')
+      if (coined) return
+      const sourceRef = typeof t?.sourceRef === 'string' ? t.sourceRef.trim() : ''
+      if (!sourceRef) {
+        add(`terms[${i}]`, `terms[${i}] 缺 sourceRef（业界的标准 / 文档 / 论文 / 仓内命名出处，须可核）`)
+      } else {
+        const bad = checkRef(sourceRef, prov, opts.root)
+        if (bad) add(`terms[${i}]`, `terms[${i}] 的 sourceRef \`${sourceRef}\`：${bad}`)
+      }
+    })
+  }
+
+  /* ── clarifications：有歧义先问过用户才准回填（sharpen） ── */
+  if (Array.isArray(brief.clarifications) && brief.clarifications.length > 0) {
+    if (!opts.askedThisTurn) {
+      add('clarifications', '填了澄清记录但本轮没经 ask_user 问过用户（有歧义先列 2–3 个选项再问，问过再回填）')
+    }
+    brief.clarifications.forEach((c, i) => {
+      const question = typeof c?.question === 'string' ? c.question.trim() : ''
+      const chosen = typeof c?.chosen === 'string' ? c.chosen.trim() : ''
+      if (!question) add(`clarifications[${i}]`, `clarifications[${i}] 缺 question`)
+      if (!chosen) add(`clarifications[${i}]`, `clarifications[${i}] 缺 chosen（用户选定 / 采纳的做法）`)
     })
   }
 

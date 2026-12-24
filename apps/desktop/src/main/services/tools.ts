@@ -125,6 +125,7 @@ import {
 import { normalizeNetworkQuery } from './network-research-gate'
 import type {
   BriefCitation,
+  BriefClarification,
   BriefCompareAdd,
   BriefReuseItem,
   BriefTerm,
@@ -1492,11 +1493,14 @@ const fullToolSpecs: ToolSpec[] = [
       '仅保留的付费、登录、内部数据外发、超预算深度调研会出 `reqresearch` 确认卡。\n' +
       '- 简报另落一份 `data/knowledge/briefs/<sessionId>/<ts>.json`；`reuse` 每条带引用，`gaps` 汇总三路缺口与待模型回填项。\n\n' +
       '**两步走（#100 校验）**：\n' +
-      '1. 第一次 `knowledge_brief({ query, flags? })` 生成简报（`rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` 为空，`gaps` 会列缺哪几项）。\n' +
-      '2. 按简报与 `gaps` 回填后**再调一次**（query 相同）：带 `rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms`，' +
+      '1. 第一次 `knowledge_brief({ query, flags? })` 生成简报（`rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` / `restatement` / `externalAcceptance` / `clarifications` 为空，`gaps` 会列缺哪几项）。\n' +
+      '2. 按简报与 `gaps` 回填后**再调一次**（query 相同）：带 `rejected` / `selfBuild` / `outOfScope` / `acceptance` / `terms` / `restatement` / `externalAcceptance`（有歧义再带 `clarifications`），' +
       '改界面任务再带 `compare: { current, add }`（`baseline` 由生成器给）。工具会把回填字段合进简报 → 跑校验 → ' +
       '不通过回 `isError` 并逐条列问题（不落盘）；**通过才落盘并标「本轮已通过」**，本轮随后的 `write_file` / `edit_file` 才能放行。\n' +
-      '回填要点：每条引用都要是本会话真读过 / 抓过的（`path:line` 的行号要在已读区间内、网址要 `web_fetch` 过）；' +
+      '回填要点：`restatement` 用上面 `terms` 的词重写需求（reframe）；`externalAcceptance` 写除你我之外能证明结果的测试 / 命令 / 观察（sharpen）；' +
+      '`terms` 每条给四要素 `plain`（一句话意思）+ `quote`（需求原话片段）+ `sourceRef`（可核的业界出处）+ `askFor`（用它能让 agent 去要什么）；' +
+      '需求有多种解法时先列 2–3 个候选再 `ask_user`，问过才把 `clarifications: [{ question, chosen }]` 填上；属于偏好、实验定不了的选择留给用户；' +
+      '每条引用都要是本会话真读过 / 抓过的（`path:line` 的行号要在已读区间内、网址要 `web_fetch` 过）；' +
       '`selfBuild` 非空、`terms` 里 `coined: true` 的自造词，都要本轮先用 `ask_user` 让用户拍板；' +
       '`compare.add` 每条 `{ text, inBaseline, confirmed? }`，`inBaseline: false`（基线里没有）的须用户确认后写 `confirmed: true`。',
     inputSchema: {
@@ -1518,15 +1522,47 @@ const fullToolSpecs: ToolSpec[] = [
         selfBuild: { type: 'string', description: '回填：自研理由（前四类为何都不行）；没有自研给空串。非空时本轮须先经 ask_user 让用户拍板。' },
         outOfScope: { type: 'array', items: { type: 'string' }, description: '回填：不做什么（至少 1 条）。' },
         acceptance: { type: 'array', items: { type: 'string' }, description: '回填：验收标准（正常 / 空 / 长 / 错 / 重复 / 并发 / 审美与操作便利，至少 1 条）。' },
+        restatement: {
+          type: 'string',
+          description: '回填：用上面 terms 的术语重写后的需求（light / full 必填，非空）。'
+        },
+        externalAcceptance: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '回填：外部可验证的验收（除你我之外什么能证明结果正确，如测试 / 命令 / 观察；light / full 必填，至少 1 条）。'
+        },
+        clarifications: {
+          type: 'array',
+          description: '回填：澄清过的歧义（有多解先列 2–3 个候选再 ask_user，本轮真问过才准填；[{ question, chosen }]）。',
+          items: {
+            type: 'object',
+            properties: {
+              question: { type: 'string', description: '问用户的歧义点。' },
+              chosen: { type: 'string', description: '用户选定 / 采纳的做法。' }
+            },
+            required: ['question', 'chosen']
+          }
+        },
         terms: {
           type: 'array',
-          description: '回填：关键概念的业界叫法与出处（至少 1 条）。',
+          description:
+            '回填：关键概念的业界叫法与出处（至少 1 条）。full 档每条须给 plain / quote / sourceRef / askFor 四要素（自造词免 sourceRef，但要本轮先 ask_user 让用户确认）。',
           items: {
             type: 'object',
             properties: {
               term: { type: 'string', description: '业界已有叫法（中文为主，英文原词括注）。' },
-              source: { type: 'string', description: '出处（标准 / 文档 / 仓内既有命名）。' },
-              coined: { type: 'boolean', description: '是不是自造词；true 时本轮须先经 ask_user 让用户确认。' }
+              source: {
+                type: 'string',
+                description: '出处的文字说明（标准 / 文档 / 仓内既有命名）。不参与引用核验（要核验请填 sourceRef），但以「自造」开头视同 coined（按自造词处理）。'
+              },
+              coined: { type: 'boolean', description: '是不是自造词；true 时本轮须先经 ask_user 让用户确认。' },
+              plain: { type: 'string', description: '用一句话说清这个词是什么意思。' },
+              quote: { type: 'string', description: '需求原话里被这个词命名的片段。' },
+              sourceRef: {
+                type: 'string',
+                description: '业界出处的可核引用（path:line / #N / k_xxx / 本会话抓过的网址）；只有它被核验。自造词免填。'
+              },
+              askFor: { type: 'string', description: '用它之后能让 agent 去要什么。' }
             },
             required: ['term']
           }
@@ -6134,11 +6170,12 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
         (res.tier === 2
           ? '档 2 已按设置自动执行联网调研（受每回合预算与 24 小时缓存约束，未做 / 预算用尽 / 失败原因见 gaps）。\n'
           : '\n')
-    /* 档 0（trivial）走 none 档校验：不催模型回填五项，否则等于没修好 trivial 死路（#131）。 */
+    /* 档 0（trivial）走 none 档校验：不催模型回填各项，否则等于没修好 trivial 死路（#131）。 */
     const hint =
       res.tier === 0
         ? `\n\n下一步：本档（trivial）只校验 query。带上同样 query 再调一次 knowledge_brief 即通过。`
-        : `\n\n下一步：按上面简报与 gaps 回填 rejected / selfBuild / outOfScope / acceptance / terms` +
+        : `\n\n下一步：按上面简报与 gaps 回填 rejected / selfBuild / outOfScope / acceptance / restatement / externalAcceptance / terms（每条给 plain / quote / sourceRef / askFor 四要素；自造词免 sourceRef，须本轮 ask_user 拍板）` +
+          `（有歧义先列 2–3 个候选再 ask_user，问过填 clarifications）` +
           (res.brief.compare ? ' 与 compare: { current, add }' : '') +
           ` 后再调一次 knowledge_brief（query 相同），校验通过后本轮才能写文件。`
     return {
@@ -6228,7 +6265,11 @@ function finalizeBriefFillback(
   }
 }
 
-/** 简报里的引用（reuse / citations / compare.baseline）→ 溯源登记的形状。 */
+/**
+ * 简报里的引用（reuse / citations / compare.baseline）→ 溯源登记的形状。
+ * **`terms[].sourceRef` 刻意不登记**：登记等于把它变成白名单（没读过也能过），只在 `brief-validate.ts`
+ * 的 `checkRef` 里按已读记录核验。
+ */
 function briefRefsOf(brief: ResearchBrief): Array<{ ref?: string; fetchedAt?: number }> {
   return [
     ...(Array.isArray(brief.reuse) ? brief.reuse.map((r) => ({ ref: r?.ref })) : []),
@@ -6241,9 +6282,18 @@ function briefRefsOf(brief: ResearchBrief): Array<{ ref?: string; fetchedAt?: nu
 
 /** 回填字段是否给了（任一存在即算「这次是带着回填来校验的」）。 */
 function hasFillbackFields(a: Record<string, unknown>): boolean {
-  return ['rejected', 'selfBuild', 'outOfScope', 'acceptance', 'terms', 'compare', 'extraReuse'].some(
-    (k) => a[k] !== undefined
-  )
+  return [
+    'rejected',
+    'selfBuild',
+    'outOfScope',
+    'acceptance',
+    'restatement',
+    'externalAcceptance',
+    'clarifications',
+    'terms',
+    'compare',
+    'extraReuse'
+  ].some((k) => a[k] !== undefined)
 }
 
 /**
@@ -6273,12 +6323,36 @@ function normalizeTerms(v: unknown): BriefTerm[] {
       const term = typeof o.term === 'string' ? o.term.trim() : ''
       if (!term) continue
       const source = typeof o.source === 'string' ? o.source.trim() : ''
+      /* #151：reframe 四要素 + sourceRef 透传（校验在 brief-validate；这里只做形状归一，缺的留给校验报）。 */
+      const plain = typeof o.plain === 'string' ? o.plain.trim() : ''
+      const quote = typeof o.quote === 'string' ? o.quote.trim() : ''
+      const sourceRef = typeof o.sourceRef === 'string' ? o.sourceRef.trim() : ''
+      const askFor = typeof o.askFor === 'string' ? o.askFor.trim() : ''
       out.push({
         term,
         ...(source ? { source } : {}),
-        ...(o.coined === true ? { coined: true } : {})
+        ...(o.coined === true ? { coined: true } : {}),
+        ...(plain ? { plain } : {}),
+        ...(quote ? { quote } : {}),
+        ...(sourceRef ? { sourceRef } : {}),
+        ...(askFor ? { askFor } : {})
       })
     }
+  }
+  return out
+}
+
+/** #151：clarifications 回填空数组 / 非数组一律归为 []（校验只看「非空时是否问过」）。 */
+function normalizeClarifications(v: unknown): BriefClarification[] {
+  if (!Array.isArray(v)) return []
+  const out: BriefClarification[] = []
+  for (const raw of v) {
+    if (!raw || typeof raw !== 'object') continue
+    const o = raw as Record<string, unknown>
+    const question = typeof o.question === 'string' ? o.question.trim() : ''
+    const chosen = typeof o.chosen === 'string' ? o.chosen.trim() : ''
+    if (!question && !chosen) continue
+    out.push({ question, chosen })
   }
   return out
 }
@@ -6329,6 +6403,9 @@ function mergeBriefFillback(brief: ResearchBrief, a: Record<string, unknown>): R
   if (a.selfBuild !== undefined) out.selfBuild = typeof a.selfBuild === 'string' ? a.selfBuild.trim() : ''
   if (a.outOfScope !== undefined) out.outOfScope = strListOf(a.outOfScope)
   if (a.acceptance !== undefined) out.acceptance = strListOf(a.acceptance)
+  if (a.restatement !== undefined) out.restatement = typeof a.restatement === 'string' ? a.restatement.trim() : ''
+  if (a.externalAcceptance !== undefined) out.externalAcceptance = strListOf(a.externalAcceptance)
+  if (a.clarifications !== undefined) out.clarifications = normalizeClarifications(a.clarifications)
   if (a.terms !== undefined) out.terms = normalizeTerms(a.terms)
   if (a.extraReuse !== undefined) {
     const extra = normalizeExtraReuse(a.extraReuse).filter((x) => !out.reuse.some((r) => r.ref === x.ref))

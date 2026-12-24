@@ -888,6 +888,21 @@ function deny(content: string, summary: string): GuardOutcome {
   return { content, summary, isError: true }
 }
 
+/** 回填清单（写门 / 决策门指路文案共用，#151 起含 reframe/sharpen 四项）。 */
+const BRIEF_FILLBACK_HINT =
+  'rejected / selfBuild / outOfScope / acceptance / restatement（用术语重写后的需求）/ externalAcceptance（外部可验证的验收：测试 / 命令 / 观察）/ ' +
+  'terms（每条四要素 plain + quote + sourceRef + askFor；自造词免 sourceRef，须本轮 ask_user 拍板）/ ' +
+  '有歧义先列 2–3 个候选再 ask_user（问过填 clarifications）/ compare…'
+
+/** 强度档 → 一句话说明（#151：light 起也要 restatement + externalAcceptance）。 */
+function briefIntensityHint(intensity: BriefIntensity): string {
+  return intensity === 'light'
+    ? 'light：至少 rejected + acceptance + restatement + externalAcceptance'
+    : intensity === 'full'
+      ? 'full：全套（含 terms 四要素与可核 sourceRef（自造词免 sourceRef，须本轮 ask_user 拍板）、改界面 compare）'
+      : 'none：只需 query'
+}
+
 const EXEMPT_NOTE = '用户已豁免本轮的前置条件检查，请重新调用刚才的工具。'
 
 /** 写门 / 决策门的前导（两门共用）：放行条件 + 本轮状态 + 事件记录器。 */
@@ -981,7 +996,7 @@ export async function checkWriteGate(input: WriteGateInput): Promise<GuardOutcom
     return deny(EXEMPT_NOTE, '用户已豁免本轮')
   }
   return deny(
-    '用户选择先做调研：请先调 `knowledge_brief` 出上下文简报，按提示回填字段（rejected / selfBuild / outOfScope / acceptance / terms / compare…），校验通过后再写文件。',
+    `用户选择先做调研：请先调 \`knowledge_brief\` 出上下文简报，按提示回填字段（${BRIEF_FILLBACK_HINT}），校验通过后再写文件。`,
     '需先做上下文简报'
   )
 }
@@ -1200,15 +1215,9 @@ async function runAssistedWriteGate(
    */
   if (!isRoot) {
     ev('gate-block', `${toolName} → ${rel || '（无 path）'} 需调研(${trust.intensity})（成员未继承令牌）`)
-    const intensityHint =
-      trust.intensity === 'light'
-        ? 'light：至少 rejected + acceptance'
-        : trust.intensity === 'full'
-          ? 'full：全套（含改界面 compare）'
-          : 'none：只需 query'
     return deny(
       `这次改动按信任分需要先做调研（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
-        `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再写文件。`,
+        `请先调 knowledge_brief 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），校验通过后再写文件。`,
       '需先做上下文简报'
     )
   }
@@ -1415,7 +1424,10 @@ async function askTrustCard(
     ev('gate-exempt', toolName)
     return deny(EXEMPT_NOTE, '用户已豁免本轮')
   }
-  return deny('用户选择先做调研：请先调 knowledge_brief 出上下文简报，校验通过后再写文件。', '需先做上下文简报')
+  return deny(
+    `用户选择先做调研：请先调 \`knowledge_brief\` 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），按提示回填字段（${BRIEF_FILLBACK_HINT}），校验通过后再写文件。`,
+    '需先做上下文简报'
+  )
 }
 
 // ── 写决策节点调研门（#129） ─────────────────────────────────────────────────
@@ -1523,20 +1535,17 @@ export async function checkDecisionGate(input: DecisionGateInput): Promise<Guard
       ev('gate-exempt', '决策')
       return deny(EXEMPT_NOTE, '用户已豁免本轮')
     }
-    return deny('用户选择先做调研：请先调 knowledge_brief 出上下文简报，校验通过后再提这条决策。', '需先做上下文简报')
+    return deny(
+      `用户选择先做调研：请先调 \`knowledge_brief\` 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），按提示回填字段（${BRIEF_FILLBACK_HINT}），校验通过后再提这条决策。`,
+      '需先做上下文简报'
+    )
   }
 
   /* research：中段 → 要求先做一次调研（本地两路；不强制联网），调研结论作为决策依据。 */
   ev('gate-block', `决策 → ${input.scope || '（无 scope）'} 需调研(${trust.intensity})`)
-  const intensityHint =
-    trust.intensity === 'light'
-      ? 'light：至少 rejected + acceptance'
-      : trust.intensity === 'full'
-        ? 'full：全套（含改界面 compare）'
-        : 'none：只需 query'
   return deny(
     `这条决策按信任分需要先做一次调研，把结论作为决策依据留痕（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
-      `请先调 knowledge_brief 出上下文简报（强度 ${intensityHint}），校验通过后再提这条决策。`,
+      `请先调 knowledge_brief 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），校验通过后再提这条决策。`,
     '决策前需先做上下文简报'
   )
 }

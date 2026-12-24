@@ -97,11 +97,15 @@ validateBrief(brief: ResearchBrief, prov: ProvenanceEntry[], opts: {
 | `selfBuild` | 非空时必须 `askedThisTurn`；空串可以（没自研） | 「填了自研理由但本轮没经 `ask_user` 拍板」 |
 | `outOfScope` | 非空数组 | 「outOfScope 为空」 |
 | `acceptance` | 非空数组 | 「acceptance 为空（至少 1 条验收标准）」 |
-| `terms` | 非空数组；每条 `term` 非空；出现自造词（`source` 以「自造」开头或空且带 `coined: true`）时必须 `coinedConfirmed === true` | 「terms 为空」/「自造词 X 未经用户确认」 |
+| `restatement`（#151） | 去空白后非空（`light` / `full` 都查；`none` 免） | 「restatement 为空（用术语重写后的需求）」 |
+| `externalAcceptance`（#151） | 非空数组且每条非空串（`light` / `full` 都查；`none` 免） | 「externalAcceptance 为空（至少 1 条：除你我之外什么能证明结果正确，如测试 / 命令 / 观察）」 |
+| `clarifications`（#151，`full` 档） | 非空时须本轮 `askedThisTurn === true`，每条 `question` / `chosen` 非空；空数组不要求问过 | 「填了澄清记录但本轮没经 ask_user 问过用户」 |
+| `terms` | 非空数组；每条 `term` 非空；出现自造词（`coined: true` 或 `source` 以「自造」开头）时必须本轮 `askedThisTurn`（与强度无关） | 「terms 为空」/「自造词 X 未经用户确认」 |
+| `terms[]` 四要素（#151，`full` 档） | 每条 `plain` / `quote` / `askFor` 非空；非自造词还须 `sourceRef` 非空且过引用溯源核验（同 `reuse[].ref` 的三种形态）；**自造词免 `sourceRef`** | 「terms[i] 缺 plain / quote / askFor / sourceRef」/「sourceRef 不可核」 |
 | `gaps` | 可以是空数组（允许「没缺口」） | 不校验 |
 
 - `selfBuild` 的「已 `ask_user`」怎么判：`agent-loop.ts:1313` 的 `ask_user` 处理里调 `noteAsked(sessionId, turnId)`（同 `quality-guard.ts` 的按轮状态）；`askedThisTurn` 由调用方传入。
-- `terms` 的自造词：`shared/research-brief.ts:43` 的 `BriefTerm` 加可选 `coined?: boolean`；校验时 `coined === true` 要求用户确认过（同 `ask_user` 记录，或 `compare.add` 那类 `confirmed` 标记由 `ask_user` 答复写回）。
+- `terms` 的自造词：`shared/research-brief.ts` 的 `BriefTerm` 加可选 `coined?: boolean`；校验时 `coined === true`（或 `source` 以「自造」开头）要求本轮 `askedThisTurn`（同 `selfBuild`）。**自造词只认全局 `askedThisTurn`，不设逐词标记**（不设 `coinedConfirmed` 这类字段：一个字段没人消费就是放宽契约，确认过没有是全局事实，按词记会漂移）；自造词按定义查不到通行叫法，故免 `sourceRef` 必填与核验。
 
 ### 1.5 落点表（第 1 部分）
 

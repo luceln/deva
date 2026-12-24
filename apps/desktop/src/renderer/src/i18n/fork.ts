@@ -332,7 +332,7 @@ export const forkZhCN = {
       levelStrict: '严格',
       descOff: '全部关闭：写文件、改界面、出方案、推列、提交都不检查。',
       descStandard:
-        '写文件前须有通过校验的上下文简报；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交门按「审批方式」档位判，不由这一档管。',
+        '写文件前须有通过校验的上下文简报（含需求澄清：用术语重写需求、术语表、外部可验证的验收）；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交门按「审批方式」档位判，不由这一档管。',
       descStrict: '在「标准」之上更严：方案每段正文至少 20 字；挂提交前本会话至少跑过 1 轮 Review 评审。',
       current: '当前',
       choose: '选用这一档',
@@ -2381,7 +2381,7 @@ export const forkEn = {
       levelStrict: 'Strict',
       descOff: 'Everything off: no checks when writing files, editing UI, planning, advancing cards, or committing.',
       descStandard:
-        'A validated context brief before writing files; baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; the commit gate follows the Approval setting, not this level.',
+        'A validated context brief before writing files (including requirement clarification: the request restated in agreed terms, a glossary, and externally verifiable acceptance); baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; the commit gate follows the Approval setting, not this level.',
       descStrict:
         'Everything in Standard, plus: each plan section needs at least 20 characters, and at least one Review round in this session before linking a commit.',
       current: 'Current',

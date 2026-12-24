@@ -274,6 +274,8 @@ async function scenarioFillback() {
   eq('F2 首次：不是「已通过校验」', first.summary !== '简报已通过校验', true)
   /* 删掉已落盘简报，逼第二次调用重新走 buildBrief 后的校验分支（不能靠复用路径绕过） */
   fs.rmSync(path.join(dataDir(), 'knowledge', 'briefs', 'sess-fill'), { recursive: true, force: true })
+  /* #151 口径：full 档除 rejected / acceptance 外还要 restatement + externalAcceptance，
+     术语还要四要素（plain / quote / sourceRef / askFor）且 sourceRef 可核（这里指 reuse 已登记的 src/widget.ts:1）。 */
   const second = await B.executeTool(
     'knowledge_brief',
     {
@@ -283,7 +285,18 @@ async function scenarioFillback() {
       selfBuild: '',
       outOfScope: ['不改渲染层'],
       acceptance: ['正常：自动联网出引用'],
-      terms: [{ term: '缓存', source: '业界通用叫法' }]
+      restatement: '按缓存（cache）的做法：先读盘上原文再合并，冲突时不写盘',
+      externalAcceptance: ['跑 node .deva/qa/check-144-network-gate.cjs 全绿'],
+      terms: [
+        {
+          term: '缓存（cache）',
+          source: '业界通用叫法',
+          plain: '把查过的结果存起来，下次同样的查询直接用',
+          quote: '缓存',
+          sourceRef: 'src/widget.ts:1',
+          askFor: '让 agent 先查本会话有没有同查询的旧结果，有就直接复用'
+        }
+      ]
     },
     ctx
   )
