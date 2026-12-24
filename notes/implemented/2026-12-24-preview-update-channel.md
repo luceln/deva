@@ -53,3 +53,5 @@ node .deva/qa/check-plus-update.cjs       # 85 PASS / 0 FAIL：远程 update 协
 两个脚本共用 `.deva/qa/lib/updater-harness.cjs` 的脚手架（虚拟桩、esbuild 打包、`--break` 内存注入）。反向验证（均已逐条跑过并红在预期断言）：`check-preview-update.cjs --break=off-hits-list|no-draft-filter|ignore-published-at|no-channel-filter|no-created-at-fallback|no-same-value-short-circuit|write-fail-still-state|allow-prerelease-false|open-asset-ready|no-atom-fallback|atom-any-tag|atom-decode-body|channel-not-set-when-off|downgrade-not-reset|drop-download-version-check`；`check-plus-update.cjs --break=accept-invalid|accept-ok-on-fail`（及其余既有 `--break`）。
 
 工作流本身只有在 GitHub 上跑过才算真验：合入 `dev` 后看 Actions 的 Preview run 产出 prerelease Release（资产 `DevaPlus-<version>-setup.exe`、`.blockmap`、`plus.yml`），以及 `release.yml` 不在 `*.dev.*` tag 上被触发。
+
+2026-12-24 真跑结果（push `dev` 到 `e2a40e89`）：Preview run `51602490236` 成功（build 2m46s、release 30s），产出 `v0.1.18-plus.7.dev.2`，`isPrerelease=true`，资产 `DevaPlus-0.1.18-plus.7.dev.2-setup.exe`、`.blockmap`、`plus.yml`；同批 run 列表里没有 Release 工作流因该 tag 触发。
