@@ -93,6 +93,7 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
 
   // 往前翻页后保持视线位置；在底部时新内容到达跟到底（刚进来、或落下超过一屏时直接到底）。
   // 在画出来之前就调好位置：不然刚进来会先画出最上面那几条、下一帧才跳到底。
+  // `ext.followKey`（二开流式草稿）也在这里：草稿不在 history 里，每次增长靠它换引用触发同一套规则。
   useLayoutEffect(() => {
     const el = listRef.current
     if (!el) return
@@ -111,7 +112,7 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
       auto.current = true
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
     }
-  }, [firstId, history, outgoing.length, typing, prompts.length, memberAsks.length, session?.retry, enterFrom])
+  }, [firstId, history, outgoing.length, typing, prompts.length, memberAsks.length, session?.retry, enterFrom, ext?.followKey])
 
   const onScroll = (): void => {
     const el = listRef.current
@@ -140,7 +141,9 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
   // 最后一条是成员 / 定时任务说的话时不算：主角色的点和卡另起一组，不接在别人的头像下面。
   const lastIsReply = !outgoing.length && last?.role === 'assistant' && !last.from
   const cardOpen = prompts.some((p) => p.view.state === 'open')
-  const dotsInLast = typing && lastIsReply && !prompts.length
+  // 二开层在 afterOutgoing 里已经画了「正在写的回复」（流式草稿）时，原版的三点整个不渲染（见 ChatExt.dotsHidden）。
+  const showDots = typing && !ext?.dotsHidden
+  const dotsInLast = showDots && lastIsReply && !prompts.length
   const empty = history && history.total === 0 && !busy && !prompts.length && !memberAsks.length && !outgoing.length
 
   return (
@@ -212,7 +215,7 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
         {prompts.map((p) => (
           <LivePromptSlot key={p.view.key} p={p} onAction={store.act} who={persona} seed={seed} cont={lastIsReply} />
         ))}
-        {typing && !dotsInLast && !cardOpen && (
+        {showDots && !dotsInLast && !cardOpen && (
           <Typing
             persona={persona}
             seed={seed}

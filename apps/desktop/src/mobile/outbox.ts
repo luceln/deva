@@ -127,7 +127,23 @@ export function useOutbox(
           for (const m of users) {
             if (used.has(m.id)) continue
             const nm = normText(m.text)
-            if (!nm) continue
+            if (!nm) {
+              // 只发了附件的插入消息：电脑代填一句提问（投影成空正文 + 附件），按附件个数对一条待对齐的插入。
+              const hit = pending.find(
+                (o) =>
+                  !matchedInsert.has(o.id) &&
+                  !o.known.has(m.id) &&
+                  !o.text.trim() &&
+                  o.files.length > 0 &&
+                  (m.attachments?.length ?? 0) === o.files.length
+              )
+              if (!hit) continue
+              used.add(m.id)
+              changed = true
+              matchedInsert.add(hit.id)
+              handOver(hit, m, linkRef.current?.deskId)
+              continue
+            }
             let run: Outgoing[] | null = null
             for (let k = pending.length; k >= 1 && !run; k--) {
               for (let i = 0; i + k <= pending.length; i++) {

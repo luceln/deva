@@ -40,7 +40,7 @@ import { sendAttachmentImage, sendDelivered, takeUploads, uploadBegin, uploadCan
 import { MembersFeed, handleMemberSession, memberHistoryPage, memberLiveFrame, memberStateChanged } from './members'
 import { ModelsFeed, handlePlusModelsAct, modelsChangedByKeys } from './models'
 import { onUpdateState, syncAcceptPreviewFromConfig } from '../../updater'
-import { onPreviewsChanged } from '../../previews'
+import { onPreviewsChanged, retryFailedPreviews } from '../../previews'
 import { UpdateFeed, handlePlusUpdateAct, updateChangedByKeys } from './update'
 import { PreviewFeed } from './preview'
 import { sendPush, vapidOf, type PushMessage } from './push'
@@ -295,6 +295,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     switch (f.t) {
       case 'refresh':
         conn.send({ t: 'sessions', list: this.sessionList() })
+        // #170：刷新时顺带重试过了防抖的 failed 原型托管（不 await，失败只留痕）；要在快照之前发起，
+        // 重试的 building 状态才赶得上这次 plus_preview 快照。
+        retryFailedPreviews()
         await this.pushPlusSnapshot(conn)
         return
       case 'plus_board':
@@ -426,6 +429,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       vapid: vapid?.pub ?? null
     })
     // 角色 / 任务 / 能力声明 + plus 扩展的四个只读快照（顺序见 pushPlusSnapshot）。
+    // #170：握手时顺带重试过了防抖的 failed 原型托管（不 await，失败只留痕）；在快照之前发起，building 赶得上首份清单。
+    retryFailedPreviews()
     await this.pushPlusSnapshot(conn)
   }
 

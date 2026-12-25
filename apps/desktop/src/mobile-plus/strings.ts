@@ -219,7 +219,6 @@ const PLUS = {
   mockEmptyHistory: ['这段对话还没有消息。', 'No messages in this chat yet.'],
   mockAttachmentPreview: ['[附件]', '[Attachment]'],
   mockSendWaiting: ['对话正在等你在卡片上决定，请先处理卡片。', 'This chat is waiting for your decision on a card. Handle the card first.'],
-  mockSendBusyFiles: ['这一轮还在进行中，带附件的消息请等这一轮结束后再发。', 'This turn is still running. Send attachments after it finishes.'],
   mockSendNoModel: ['还没有可用的模型，请先在手机端抽屉的「设置 › 模型设置」里配置并选定模型。', 'No model is available. Configure and select one under Settings › Model settings in the drawer on this phone.'],
   // 设置 · 模型设置（手机端）
   menuOpen: ['打开菜单', 'Open menu'],
@@ -840,6 +839,10 @@ const PLUS = {
   bgStop: ['停止', 'Stop'],
   bgStopping: ['正在停止…', 'Stopping…'],
   bgStopped: ['已停止「{title}」', 'Stopped “{title}”'],
+  // 两条胶囊合并成一行（同时有在跑的后台任务与未完成待办清单时）
+  capsuleOpen: ['查看后台任务与待办', 'View background tasks and to-do'],
+  capsuleBothTitle: ['后台任务与待办', 'Background tasks and to-do'],
+  capsuleTodoSum: ['待办 {done}/{total}', 'To-do {done}/{total}'],
   // ── #121 阶段 3：交付物卡（path / size / reveal） ──
   fileReveal: ['在电脑上显示', 'Show on computer'],
   fileRevealed: ['已在电脑上显示', 'Shown on the computer'],

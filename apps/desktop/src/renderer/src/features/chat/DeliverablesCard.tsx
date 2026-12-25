@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import {
   Check,
   ChevronDown,
@@ -8,14 +8,17 @@ import {
   ExternalLink,
   File,
   FolderOpen,
+  Loader2,
   Monitor,
   Package,
-  Smartphone
+  Smartphone,
+  TriangleAlert
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
 import { type ChatBlock, useChatState } from '../../store/chat'
 import { useToast } from '../../components/ToastProvider'
 import type { DeliverableInfo } from '../../../../shared/deliverables'
+import { previewKindOfSource, type PreviewEnsureResult, type PreviewKind } from '../../../../shared/previews'
 
 /**
  * 交付卡（present_files 成功后，回合结束时排在回复末尾，见 DeliveryCards）：模型交付给用户的成品文件，每个一行——
@@ -65,38 +68,81 @@ export function DeliverablesCard({
   const [expanded, setExpanded] = useState(false)
   // 整张卡收起（点标题）：默认展开——交付物就是这一轮的结果；收起状态不保存，重开对话恢复展开。
   const [cardOpen, setCardOpen] = useState(true)
+  // 原型入口未登记时的「重新登记」：按条目序号记在途与失败原因，同卡多条互不影响。
+  const [reregistering, setReregistering] = useState<Record<number, boolean>>({})
+  const [reregisterErrors, setReregisterErrors] = useState<Record<number, string>>({})
+
+  /** 把一次 inspect 的结果落到卡片上（缩略图按需取并缓存）；`alive` 为假时不再改状态（组件已切走）。 */
+  const applyInspect = useCallback(
+    (list: DeliverableInfo[], alive: () => boolean): void => {
+      if (!alive()) return
+      setFiles(list)
+      setLoaded(true)
+      list.forEach((f, i) => {
+        if (f.size === null) return
+        const key = `${sessionId}:${block.id}:${i}`
+        if (thumbCache.has(key)) {
+          setThumbs((prev) => ({ ...prev, [i]: thumbCache.get(key) ?? null }))
+          return
+        }
+        void window.deva.deliverables
+          .thumbnail(sessionId, block.id, i)
+          .catch(() => null)
+          .then((url) => {
+            thumbCache.set(key, url)
+            if (alive()) setThumbs((prev) => ({ ...prev, [i]: url }))
+          })
+      })
+    },
+    [sessionId, block.id]
+  )
 
   useEffect(() => {
     let alive = true
     void window.deva.deliverables
       .inspect(sessionId, block.id)
-      .then((list) => {
-        if (!alive) return
-        setFiles(list)
-        setLoaded(true)
-        list.forEach((f, i) => {
-          if (f.size === null) return
-          const key = `${sessionId}:${block.id}:${i}`
-          if (thumbCache.has(key)) {
-            setThumbs((prev) => ({ ...prev, [i]: thumbCache.get(key) ?? null }))
-            return
-          }
-          void window.deva.deliverables
-            .thumbnail(sessionId, block.id, i)
-            .catch(() => null)
-            .then((url) => {
-              thumbCache.set(key, url)
-              if (alive) setThumbs((prev) => ({ ...prev, [i]: url }))
-            })
-        })
-      })
+      .then((list) => applyInspect(list, () => alive))
       .catch(() => {
         if (alive) setLoaded(true)
       })
     return () => {
       alive = false
     }
-  }, [sessionId, block.id])
+  }, [sessionId, block.id, applyInspect])
+
+  /**
+   * 原型入口未登记（主进程自动托管失败，inspect 没带 preview）时的「重新登记」：调 `previews:ensure`
+   * 按该条的路径与种类重新登记。成功就重拉 inspect，该行变成原型行（带 preview、整行查看原型）；
+   * 失败在行下显示 `result.message`（不弹窗、不 toast）。进行中禁用按钮，防连点。
+   */
+  const reregister = (i: number, source: string, kind: PreviewKind): void => {
+    if (reregistering[i]) return
+    setReregistering((prev) => ({ ...prev, [i]: true }))
+    setReregisterErrors((prev) => {
+      if (!(i in prev)) return prev
+      const next = { ...prev }
+      delete next[i]
+      return next
+    })
+    const settle = (r: PreviewEnsureResult): void => {
+      setReregistering((prev) => {
+        const next = { ...prev }
+        delete next[i]
+        return next
+      })
+      if (r.ok) {
+        void window.deva.deliverables
+          .inspect(sessionId, block.id)
+          .then((list) => applyInspect(list, () => true))
+          .catch(() => {})
+        return
+      }
+      setReregisterErrors((prev) => ({ ...prev, [i]: r.message || t('chat.deliver.reregisterFailed') }))
+    }
+    void window.deva.previews.ensure(sessionId, { kind, source }).then(settle, (e: unknown) =>
+      settle({ ok: false, error: 'write-failed', message: e instanceof Error ? e.message : String(e) })
+    )
+  }
 
   useEffect(() => {
     if (copied === null) return
@@ -201,104 +247,128 @@ export function DeliverablesCard({
           /* 原型（#138/#139）：这一行代表「前端 + mock 原型」，不是文件——不显示打开文件 / 文件夹 / 复制路径，
              点整行（原型图标 + 名称）就是主入口：在 Deva 内置浏览器里打开；旁边一枚外链图标才交给系统浏览器。 */
           const proto = f.preview
+          /* 原型入口但 inspect 没带 preview（自动托管失败）：给一枚「重新登记」按钮，成功后再变成原型行。 */
+          const pendingKind = proto ? null : previewKindOfSource(f.path)
+          const reregBusy = !!reregistering[i]
+          const reregError = reregisterErrors[i]
           // 点整行：原型进内置浏览器；普通文件能打开就打开，否则在文件夹中显示（可执行 / 脚本类文件不直接打开）。
           const primary = (): void =>
             proto ? openPreview(proto.localUrl, proto.kind) : canOpen ? open(i) : reveal(i)
           return (
-            <div
-              key={f.path}
-              className={`deliv__item${missing ? ' is-missing' : ''}${proto ? ' is-proto' : ''}`}
-            >
-              <button
-                type="button"
-                className="deliv__main"
-                onClick={primary}
-                disabled={!loaded || (missing && !proto)}
-                title={proto ? `${t('chat.deliver.viewPreview')}\n${f.path}` : f.path}
+            <Fragment key={f.path}>
+              <div
+                className={`deliv__item${missing ? ' is-missing' : ''}${proto ? ' is-proto' : ''}`}
               >
-                <span className="deliv__thumb">
-                  {proto ? (
-                    proto.kind === 'pc' ? (
-                      <Monitor size={20} />
+                <button
+                  type="button"
+                  className="deliv__main"
+                  onClick={primary}
+                  disabled={!loaded || (missing && !proto)}
+                  title={proto ? `${t('chat.deliver.viewPreview')}\n${f.path}` : f.path}
+                >
+                  <span className="deliv__thumb">
+                    {proto ? (
+                      proto.kind === 'pc' ? (
+                        <Monitor size={20} />
+                      ) : (
+                        <Smartphone size={20} />
+                      )
+                    ) : thumb ? (
+                      <img src={thumb} alt="" draggable={false} />
                     ) : (
-                      <Smartphone size={20} />
-                    )
-                  ) : thumb ? (
-                    <img src={thumb} alt="" draggable={false} />
-                  ) : (
-                    <File size={20} />
-                  )}
-                </span>
-                <span className="deliv__meta">
-                  {proto ? (
-                    <span className="deliv__titlerow">
-                      <span className="deliv__name">{f.name}</span>
-                      <span className="deliv__badge">{t('chat.deliver.protoBadge')}</span>
-                    </span>
-                  ) : (
-                    <span className="deliv__name">{f.name}</span>
-                  )}
-                  <span className="deliv__sub">
-                    {proto
-                      ? t(proto.kind === 'pc' ? 'chat.deliver.protoKindPc' : 'chat.deliver.protoKindMobile')
-                      : missing
-                        ? t('chat.deliver.missing')
-                        : loaded
-                          ? `${formatSize(f.size ?? 0)} · ${dirLabel(f)}`
-                          : dirLabel(f)}
+                      <File size={20} />
+                    )}
                   </span>
-                </span>
-              </button>
-              <span className="deliv__actions">
-                {proto ? (
-                  /* 外链图标：系统默认浏览器打开（target=_blank 由主进程 windowOpenHandler → shell.openExternal）。
-                     内置浏览器入口是整行本身，所以这里不再放第二枚「查看原型」图标。 */
-                  <a
-                    className="deliv__act"
-                    href={proto.localUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    title={t('browser.openExternal')}
-                    aria-label={t('browser.openExternal')}
-                  >
-                    <ExternalLink size={14} />
-                  </a>
-                ) : (
-                  <>
-                    {canOpen && (
+                  <span className="deliv__meta">
+                    {proto ? (
+                      <span className="deliv__titlerow">
+                        <span className="deliv__name">{f.name}</span>
+                        <span className="deliv__badge">{t('chat.deliver.protoBadge')}</span>
+                      </span>
+                    ) : (
+                      <span className="deliv__name">{f.name}</span>
+                    )}
+                    <span className="deliv__sub">
+                      {proto
+                        ? t(proto.kind === 'pc' ? 'chat.deliver.protoKindPc' : 'chat.deliver.protoKindMobile')
+                        : missing
+                          ? t('chat.deliver.missing')
+                          : loaded
+                            ? `${formatSize(f.size ?? 0)} · ${dirLabel(f)}`
+                            : dirLabel(f)}
+                    </span>
+                  </span>
+                </button>
+                <span className="deliv__actions">
+                  {pendingKind && (
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => reregister(i, f.path, pendingKind)}
+                      disabled={reregBusy}
+                      title={t('chat.deliver.reregisterHint')}
+                    >
+                      {reregBusy && <Loader2 size={13} className="spin" />}
+                      {t('chat.deliver.reregister')}
+                    </button>
+                  )}
+                  {proto ? (
+                    /* 外链图标：系统默认浏览器打开（target=_blank 由主进程 windowOpenHandler → shell.openExternal）。
+                       内置浏览器入口是整行本身，所以这里不再放第二枚「查看原型」图标。 */
+                    <a
+                      className="deliv__act"
+                      href={proto.localUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={t('browser.openExternal')}
+                      aria-label={t('browser.openExternal')}
+                    >
+                      <ExternalLink size={14} />
+                    </a>
+                  ) : (
+                    <>
+                      {canOpen && (
+                        <button
+                          type="button"
+                          className="deliv__act"
+                          onClick={() => open(i)}
+                          title={t('chat.deliver.open')}
+                          aria-label={t('chat.deliver.open')}
+                        >
+                          <ExternalLink size={14} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="deliv__act"
-                        onClick={() => open(i)}
-                        title={t('chat.deliver.open')}
-                        aria-label={t('chat.deliver.open')}
+                        onClick={() => reveal(i)}
+                        disabled={!loaded || missing}
+                        title={revealLabel}
+                        aria-label={revealLabel}
                       >
-                        <ExternalLink size={14} />
+                        <FolderOpen size={14} />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="deliv__act"
-                      onClick={() => reveal(i)}
-                      disabled={!loaded || missing}
-                      title={revealLabel}
-                      aria-label={revealLabel}
-                    >
-                      <FolderOpen size={14} />
-                    </button>
-                    <button
-                      type="button"
-                      className="deliv__act"
-                      onClick={() => copyPath(i, f.path)}
-                      title={t('chat.deliver.copyPath')}
-                      aria-label={t('chat.deliver.copyPath')}
-                    >
-                      {copied === i ? <Check size={14} /> : <Copy size={14} />}
-                    </button>
-                  </>
-                )}
-              </span>
-            </div>
+                      <button
+                        type="button"
+                        className="deliv__act"
+                        onClick={() => copyPath(i, f.path)}
+                        title={t('chat.deliver.copyPath')}
+                        aria-label={t('chat.deliver.copyPath')}
+                      >
+                        {copied === i ? <Check size={14} /> : <Copy size={14} />}
+                      </button>
+                    </>
+                  )}
+                </span>
+              </div>
+              {reregError && (
+                /* 重登失败的行内提示：红字 + 警示图标，在这一行下面（不弹窗、不 toast）；成功时清空。 */
+                <div className="deliv__err" role="alert">
+                  <TriangleAlert size={13} />
+                  <span>{reregError}</span>
+                </div>
+              )}
+            </Fragment>
           )
         })}
       </div>

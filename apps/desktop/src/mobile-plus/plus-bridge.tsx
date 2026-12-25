@@ -23,10 +23,9 @@ import { RequestCard } from './features/cards/ReqCard'
 import { loadLevel, saveLevel, DisplayLevelRow, renderDisplayPart, type ExpandSignal, type MsgLevel } from './features/chat/display-level'
 import { ChatStatus, MemberChatHeader, MembersPill, memberPersona } from './features/members/Members'
 import { ChatActs } from './features/chat/ChatActs'
-import { DraftReply } from './features/chat/DraftReply'
-import { TodoCapsule } from './features/chat/TodoCapsule'
+import { DraftReply, draftShown } from './features/chat/DraftReply'
+import { InputCapsules } from './features/chat/InputCapsules'
 import { InsertCapsule } from './features/chat/InsertCapsule'
-import { BgCapsule } from './features/chat/BgCapsule'
 import { BlockView } from './features/chat/BlockViews'
 import { DeliverableCard, hasDeliverableMeta } from './features/chat/DeliverableCard'
 import { MessageMenu, openMessageMenu } from './features/chat/MessageMenu'
@@ -476,6 +475,8 @@ function buildChatExt(args: {
   // 正在写的回复（`plus_chat_stream` 的增量）：接在发件箱 / 内联卡之后、原版三个点之前。
   // 内容为空（还没字 / 刚被整轮 live 帧替换成空）时不渲染，让原版那三个点继续显示。
   if (live?.stream) {
+    // 草稿画得出内容时原版那三个点整组让位（只藏点会留下头像 + 空的 ga__col，见 ChatExt.dotsHidden）。
+    ext.dotsHidden = draftShown(live.stream, level)
     afterOutgoing.push(
       <DraftReply
         key="__draft"
@@ -489,6 +490,9 @@ function buildChatExt(args: {
     )
   }
   if (afterOutgoing.length > 0) ext.afterOutgoing = afterOutgoing
+  // #121 流式草稿不在 history 里：把草稿对象当增长信号交给对话页（每次增量都是新对象），
+  // 这样思考 / 工具行 / 正文陆续到达时也按「在底部才跟随」的规则贴底（原版只认 history 等依赖）。
+  ext.followKey = live?.stream
 
   // #121 阶段 2 输入框能力（引用条 / `/` 指令 / `@` 提及 / 回合中插入）：只在电脑端声明 `chat` 能力时接上；
   // 旧电脑端没有 `chatAct` / `chatReturned`，输入框保持原版行为（不接管正文与提交）。
@@ -517,13 +521,10 @@ function buildChatExt(args: {
           onNotice={api.toast}
         />
       )}
-      {/* #121 阶段 3 后台任务（`plus_chat_bg` 整份快照）：有任务时显示一行胶囊，点开看列表、可停某一条；
-          电脑端没声明 `chat-bg` 能力位时 `live.bg` 缺省，胶囊不出现。 */}
-      {live?.bg && live.bg.length > 0 && (
-        <BgCapsule sid={sid} tasks={live.bg} act={plus.chatAct} onNotice={api.toast} />
-      )}
-      {/* #121 待办清单（`plus_chat_todos`）：进行中的清单显示成一行胶囊，点开看全部条目。 */}
-      <TodoCapsule state={live?.todos} />
+      {/* #121 阶段 3 后台任务（`plus_chat_bg` 整份快照）与待办清单（`plus_chat_todos`）：
+          只在有内容时显示（有在跑的任务 / 清单还有未完成项），两条都有时合并成一行，点开弹层分两段；
+          电脑端没声明 `chat-bg` 能力位时 `live.bg` 缺省，后台任务自然不出现。 */}
+      <InputCapsules sid={sid} tasks={live?.bg} todo={live?.todos} act={plus.chatAct} onNotice={api.toast} />
       {/* #121 阶段 2 待送达的插入消息（`plus_chat_inserts`）：回合进行中插进去、当前步骤还没结束的消息；
           「撤回」成功后正文放回输入框（附件在手机上拿不回，用 toast 说明）。 */}
       {plus.chatAct && live?.inserts && live.inserts.length > 0 && (

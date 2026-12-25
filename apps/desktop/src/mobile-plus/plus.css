@@ -2821,6 +2821,12 @@ dialog.dlg::backdrop {
 .mx dialog.sheet::backdrop {
   background: var(--dim);
 }
+/* 弹层打开时 `showModal()` 会把焦点落到可滚动的 `.sheet__list` 上（Chrome 给滚动容器默认焦点环），
+   内容超出一屏的弹层（如两条胶囊合并后的分段弹层在 320 宽）会出现一圈黑框。它是滚动区不是控件，
+   不画 UA 默认外框；键盘 Tab 仍会落到弹层里的按钮（各自带焦点环）。 */
+.mx dialog.sheet .sheet__list:focus-visible {
+  outline: none;
+}
 
 /* ───────── 卡片条目补充（CardRow 的标题头 / 归属 / 底行 / 进度） ───────── */
 .mx .mx-card--item {
@@ -3183,6 +3189,13 @@ button.mx-dl__line:hover {
 .mx .mx-pv__main--static {
   cursor: default;
 }
+/* 失败行的「重试」按钮（#170）：贴在卡片右侧、垂直居中；正文列 flex:1 min-width:0，320 宽也不挤坏换行。
+   按钮本身用原版 `.btn` + `.mx-btn--sm`，这里只补布局，不另造控件样式。 */
+.mx .mx-pv__retry {
+  flex: none;
+  align-self: center;
+  margin-right: 10px;
+}
 .mx .mx-pv__hint,
 .mx .mx-pv__err,
 .mx .mx-pv__warn {
@@ -3257,11 +3270,7 @@ button.mx-dl__line:hover {
 
 /* ───────── #121 流式草稿 / 待办清单 / 会话操作（回滚、删轮、撤回、压缩） ───────── */
 
-/* 正在写的回复：版式同原版 `.ga`；有草稿时把原版那三个跳动的点藏起来（草稿空了它自己会回来）。 */
-.mx .msgs:has(.mx-draft) .bb--dots {
-  display: none;
-}
-
+/* 正在写的回复：版式同原版 `.ga`；草稿画得出内容时原版的三点在渲染层就不画（见 ChatExt.dotsHidden）。 */
 /* 待办清单胶囊（输入框上方一行）：进行中一项 + 完成数，点开看全部条目。 */
 .mx .mx-todo {
   flex: none;
@@ -3976,6 +3985,89 @@ button.mx-dl__line:hover {
 }
 .mx .mx-bg__stop:active:not(:disabled) {
   background: var(--bg-hover);
+}
+
+/* ── 两条胶囊合并（同时在跑的后台任务 + 未完成的待办清单） ──
+   一行摘要（在跑数 + 待办完成数，两段之间用间距分隔、不加中点），点开弹层分两段：后台任务段 + 待办段，各带标题与列表。 */
+.mx .mx-caps {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin: 0 12px 6px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--bg-inset);
+  color: var(--fg);
+  font-size: 13.5px;
+  text-align: left;
+}
+.mx .mx-caps:active {
+  background: var(--bg-hover);
+}
+.mx .mx-caps__ico {
+  flex: none;
+  display: inline-flex;
+  color: var(--accent);
+}
+.mx .mx-caps__sum {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+.mx .mx-caps__part {
+  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mx .mx-caps__part--sub {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-subtle);
+}
+.mx .mx-caps__sheet {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 4px;
+}
+.mx .mx-caps__sec + .mx-caps__sec {
+  margin-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.mx .mx-caps__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 20px;
+  font-size: 12.5px;
+  color: var(--fg-subtle);
+}
+.mx .mx-caps__hicon {
+  flex: none;
+}
+.mx .mx-caps__htitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--fg);
+}
+.mx .mx-caps__hcount {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+/* 合并弹层里每段紧跟标题行，列表首条不再补上边线（与后台任务段的 `.mx-bg__item:first-child` 一致）。 */
+.mx .mx-caps__sec .mx-todo__item:first-child {
+  border-top: none;
 }
 
 /* ── #121 阶段 3：三种新消息块（compaction / error / notice），版式照电脑端 `.msg__compaction` / `.msg__error` / `.msg__notice` ── */

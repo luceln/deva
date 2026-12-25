@@ -6,12 +6,16 @@ import { promisify } from 'node:util'
 import { gzip as gzipCallback } from 'node:zlib'
 import {
   PREVIEW_ID_RE,
+  previewKindOfSource,
   type PreviewEnsureOptions,
   type PreviewEnsureResult,
   type PreviewError,
   type PreviewInfo,
   type PreviewKind
 } from '../../shared/previews'
+
+/** 判定单源在 shared/previews.ts（#170）：这里重导出，tools.ts / deliverables.ts 仍从 './previews' 取，不用改。 */
+export { previewKindOfSource }
 import { getDevaHome } from './config'
 import { getSession } from './chat-store'
 import { listBots } from './remote/store'
@@ -312,7 +316,18 @@ function schedulePoster(dir: string): void {
 }
 
 /**
- * 登记（或复用）一个预览：把 out/<kind> 的产物拷进 `previews/<sid>/<id>/`，写元数据后整体换上去。
+ * 产物源目录（#163）：交付路径是绝对路径、且 `previewKindOfSource(source)` 与 kind 对得上时，取**交付文件所在目录**
+ * （用户项目里的 `out/<kind>-preview`）；source 缺失 / 不合法（IPC 手动调用、老调用方）时退回应用自带的
+ * `out/<kind>-preview` 保持兼容——那只在开发 Deva 自身时与交付目录重合，安装版里它在 asar 内（自带演示页），
+ * 不能当用户原型用。
+ */
+function sourceDirOf(kind: PreviewKind, srcName: string, source: string | undefined): string {
+  if (source && isAbsolute(source) && previewKindOfSource(source) === kind) return dirname(resolve(source))
+  return resolve(join(__dirname, '..', srcName))
+}
+
+/**
+ * 登记（或复用）一个预览：把源目录（见 `sourceDirOf`）的产物拷进 `previews/<sid>/<id>/`，写元数据后整体换上去。
  * 幂等：产物指纹没变、目录里 index.html 还在 → 直接复用已有登记（reused: true），不重复拷贝。
  * 失败回滚：先拷到隐藏的 staging 目录，全部写完才 rename 成正式目录；旧目录先挪开，失败时挪回去。
  */
@@ -329,11 +344,13 @@ export async function ensurePreview(sessionId: unknown, opts?: unknown): Promise
   const source = typeof o.source === 'string' && o.source.trim() ? o.source.trim().slice(0, 1024) : undefined
   const srcName = SOURCE_DIRS[kind]
   if (!srcName) return fail('not-built', '该原型种类暂不支持。')
-  const src = resolve(join(__dirname, '..', srcName))
+  const src = sourceDirOf(kind, srcName, source)
   return serial(`${sessionId}/${id}`, () => register(src, dir, { sessionId, id, kind, title, source })).then((r) => {
     // 登记成功就补一张首屏截图（PC / 手机都适用）：产物换了或上次失败时 poster 缺失，这里后台补上，
     // 不阻塞登记返回；截图是附属物，失败不写 poster.png（投影时 poster=false），成功后再通知一次刷新。
     if (r.ok) {
+      // #170：直接 ensurePreview（IPC / 手动重登）成功时也清掉同键的 failed job，否则一次失败会一直压在清单上。
+      jobs.delete(`${sessionId}/${id}`)
       if (!existsSync(join(dir, POSTER_FILE))) schedulePoster(dir)
       notifyPreviewsChanged()
     }
@@ -371,7 +388,7 @@ async function register(src: string, dir: string, base: RegisterBase): Promise<P
   if (!existsSync(join(src, 'index.html'))) {
     return fail(
       'not-built',
-      `${KIND_LABELS[base.kind]}产物不存在（out/${SOURCE_DIRS[base.kind]}），请先运行 ${BUILD_COMMANDS[base.kind]}。`
+      `${KIND_LABELS[base.kind]}产物不存在：${join(src, 'index.html')}。请先把原型生成到该目录（out/${SOURCE_DIRS[base.kind]}/index.html；Deva 自身原型：${BUILD_COMMANDS[base.kind]}）。`
     )
   }
   try {
@@ -521,15 +538,6 @@ export function hasAnyPreview(): boolean {
   return sessions.some((sid) => listPreviewsSync(sid).length > 0)
 }
 
-/** 交付物绝对路径 → 原型种类（只认构建输出 `out/{mobile,pc}-preview/index.html`）；不是原型返回 null。 */
-export function previewKindOfSource(source: unknown): PreviewKind | null {
-  if (typeof source !== 'string' || !source) return null
-  const p = source.replace(/\\/g, '/').toLowerCase()
-  if (p.endsWith('/out/mobile-preview/index.html')) return 'mobile'
-  if (p.endsWith('/out/pc-preview/index.html')) return 'pc'
-  return null
-}
-
 /** 所有会话下已登记的预览（#147 手机端清单用）：只扫 previews 根下的会话目录，不遍历对话。 */
 export function listAllPreviewsSync(): PreviewInfo[] {
   let sessions: string[]
@@ -551,6 +559,45 @@ export interface PreviewLocator {
 }
 
 /**
+ * 遍历某会话的交付路径（#147 的定位与 #170 的 source 反查共用）：会话边车 `delivered` 优先，
+ * 再退回消息里 present_files 的调用参数。回调拿原始下标（与 deliverables 的 deliveredEntries / deliveredPath 同口径：
+ * 先过滤再 indexOf 会让下标前移，手机拿 Link.file(sid, tool, index) 就指到别的项）；返回非 undefined 即停止并带出结果。
+ */
+function findDelivered<T>(
+  sessionId: unknown,
+  visit: (hit: { tool: string; index: number; path: string }) => T | undefined
+): T | undefined {
+  if (!isPreviewSessionId(sessionId)) return undefined
+  const s = getSession(sessionId)
+  if (!s) return undefined
+  const lists: { tool: string; paths: unknown[] }[] = []
+  const delivered = s.delivered
+  if (delivered) {
+    for (const tool of Object.keys(delivered)) {
+      const paths = delivered[tool]
+      if (Array.isArray(paths)) lists.push({ tool, paths })
+    }
+  }
+  for (const m of s.messages) {
+    if (m.role !== 'assistant' || typeof m.content === 'string') continue
+    for (const part of m.content) {
+      if (part.type !== 'tool_use' || part.name !== 'present_files') continue
+      const paths = (part.input as { paths?: unknown } | null)?.paths
+      if (Array.isArray(paths)) lists.push({ tool: part.id, paths })
+    }
+  }
+  for (const { tool, paths } of lists) {
+    for (let index = 0; index < paths.length; index++) {
+      const path = paths[index]
+      if (typeof path !== 'string') continue
+      const hit = visit({ tool, index, path })
+      if (hit !== undefined) return hit
+    }
+  }
+  return undefined
+}
+
+/**
  * 预览源文件在该会话里的「打开定位」：present_files 的 toolUseId + 文件在该次交付里的序号（#147）。
  * 手机端拿 `Link.file(sid, tool, index)` 就能复用既有交付通道取到 gz，不自己拼路径。
  *
@@ -558,32 +605,11 @@ export interface PreviewLocator {
  * 再退回扫消息里的 present_files 调用参数（只认绝对路径，与 deliverables 的兜底同口径）。
  */
 export function previewLocatorSync(sessionId: string, source: unknown): PreviewLocator | null {
-  if (typeof source !== 'string' || !source || !isPreviewSessionId(sessionId)) return null
-  const s = getSession(sessionId)
-  if (!s) return null
-  const delivered = s.delivered
-  if (delivered) {
-    for (const tool of Object.keys(delivered)) {
-      const paths = delivered[tool]
-      if (!Array.isArray(paths)) continue
-      const index = paths.indexOf(source)
-      if (index >= 0) return { tool, index }
-    }
-  }
-  for (const m of s.messages) {
-    if (m.role !== 'assistant' || typeof m.content === 'string') continue
-    for (const part of m.content) {
-      if (part.type !== 'tool_use' || part.name !== 'present_files') continue
-      const input = part.input as { paths?: unknown } | null
-      const paths = input?.paths
-      if (!Array.isArray(paths)) continue
-      // 按原始下标找（与 deliverables 的 deliveredEntries / deliveredPath 同口径）：先过滤再 indexOf 会让下标前移，
-      // 手机拿 Link.file(sid, tool, index) 就指到别的项；非绝对路径项不参与匹配（「只认绝对路径」）。
-      const index = paths.findIndex((x) => typeof x === 'string' && isAbsolute(x) && x === source)
-      if (index >= 0) return { tool: part.id, index }
-    }
-  }
-  return null
+  if (typeof source !== 'string' || !source) return null
+  const hit = findDelivered(sessionId, ({ tool, index, path }) =>
+    isAbsolute(path) && path === source ? { tool, index } : undefined
+  )
+  return hit ?? null
 }
 
 /** 会话内自动托管（#147）的在途状态：building / failed 的瞬时视图；成功后就从表里消失（由已登记元数据表示 ready）。 */
@@ -602,9 +628,25 @@ const jobs = new Map<string, PreviewJob>()
 /** 同一 (sid,id) 正在跑的自动托管：并发 inspect / present_files 复用同一个 Promise，不重复 build。 */
 const flights = new Map<string, Promise<PreviewEnsureResult>>()
 
+/** failed job 的过期时长（#170）：超过 5 分钟不再进手机清单、也不再自动重试（重新交付一次即可）。 */
+export const PREVIEW_FAILED_TTL_MS = 5 * 60 * 1000
+
+/** 自动重试的防抖（#170）：刚失败的 job 不立刻重跑，隔 10 秒后在 hello / refresh 时才重试。 */
+export const PREVIEW_RETRY_DEBOUNCE_MS = 10_000
+
 /** 当前 building / failed 的自动托管项（ready 不在这里，由 listAllPreviewsSync 给）。 */
 export function previewJobViews(): PreviewJobView[] {
-  return [...jobs.values()].map((j) => ({ ...j }))
+  const now = Date.now()
+  const out: PreviewJobView[] = []
+  for (const [key, j] of jobs) {
+    // #170：failed 只是瞬时提示，超过 TTL 就丢掉（building 不过期：等它自己收口成 ready / failed）。
+    if (j.status === 'failed' && now - j.updatedAt > PREVIEW_FAILED_TTL_MS) {
+      jobs.delete(key)
+      continue
+    }
+    out.push({ ...j })
+  }
+  return out
 }
 
 /**
@@ -615,7 +657,7 @@ export function previewJobViews(): PreviewJobView[] {
  * 返回 null 表示这个交付路径不是原型入口（调用方无需处理）。
  */
 export function autoHostDeliveredPreview(sessionId: unknown, source: unknown): Promise<PreviewEnsureResult> | null {
-  const kind = previewKindOfSource(source)
+  const kind = typeof source === 'string' ? previewKindOfSource(source) : null
   if (!kind || !isPreviewSessionId(sessionId)) return null
   const id = kind
   const key = `${sessionId}/${id}`
@@ -650,6 +692,83 @@ export function autoHostDeliveredPreview(sessionId: unknown, source: unknown): P
     if (flights.get(key) === job) flights.delete(key)
   })
   return job
+}
+
+/** 会话里某个预览 id 的源路径（#170）：已登记元数据的 source 优先；没登记 / 没 source 就按交付记录找尾缀匹配的绝对路径。 */
+function previewSourceOf(sessionId: string, id: PreviewKind): string | null {
+  const registered = listPreviewsSync(sessionId).find(
+    (p) => p.id === id && typeof p.source === 'string' && isAbsolute(p.source) && previewKindOfSource(p.source) === id
+  )
+  if (registered?.source) return registered.source
+  const delivered = findDelivered(sessionId, ({ path }) =>
+    isAbsolute(path) && previewKindOfSource(path) === id ? path : undefined
+  )
+  return delivered ?? null
+}
+
+/** `retryPreview` 的结果（#170）：`rejected` 是帧级错误（invalid / not-found），`done` 是重新登记的结果摘要（手机端直接展示）。 */
+export type PreviewRetryResult =
+  | { status: 'rejected'; error: 'invalid' | 'not-found'; message: string }
+  | { status: 'done'; ok: boolean; error?: string; message?: string }
+
+function isPreviewKind(v: unknown): v is PreviewKind {
+  return v === 'mobile' || v === 'pc'
+}
+
+/**
+ * 重新登记一份原型（#170，手机端 failed 项的「重试」与自动重试共用）：按 preview id（mobile / pc）找回源路径，
+ * 再走一次 autoHostDeliveredPreview（与首次交付同一入口，幂等复用 / 失败回滚都照旧）。
+ * - 会话编号 / id 不合法 → `rejected` invalid；会话不存在 → `rejected` not-found；
+ * - 找不到源路径（没登记过、会话里也没有对应尾缀的交付记录）→ `done` ok:false not-built；
+ * - 找到 → `done`，ok / error / message 取自 ensurePreview（message 可直接给手机端展示）。
+ */
+export async function retryPreview(sessionId: unknown, id: unknown): Promise<PreviewRetryResult> {
+  if (!isPreviewSessionId(sessionId)) return { status: 'rejected', error: 'invalid', message: '会话编号不合法。' }
+  if (!isPreviewKind(id)) return { status: 'rejected', error: 'invalid', message: '原型 id 只能是 mobile 或 pc。' }
+  if (!getSession(sessionId)) return { status: 'rejected', error: 'not-found', message: '这个对话不存在。' }
+  const source = previewSourceOf(sessionId, id)
+  if (!source) {
+    return {
+      status: 'done',
+      ok: false,
+      error: 'not-built',
+      message: `${KIND_LABELS[id]}的产物还没构建，或这个对话里没有它的交付记录。请在电脑上交付绝对路径的 out/${SOURCE_DIRS[id]}/index.html。`
+    }
+  }
+  const job = autoHostDeliveredPreview(sessionId, source)
+  if (!job) {
+    return {
+      status: 'done',
+      ok: false,
+      error: 'not-built',
+      message: `${KIND_LABELS[id]}的交付路径不是原型入口（要 out/${SOURCE_DIRS[id]}/index.html）。`
+    }
+  }
+  const r = await job
+  if (r.ok) return { status: 'done', ok: true }
+  return { status: 'done', ok: false, error: r.error, message: r.message || r.error }
+}
+
+/**
+ * 自动重试过防抖的 failed 托管项（#170，hello / refresh 时调）：只对 failed 且 `updatedAt` 距今已超过
+ * PREVIEW_RETRY_DEBOUNCE_MS、且找得到源路径的 job 逐个重新托管。不 await、不抛：重试结果照常经 job 表 +
+ * onPreviewsChanged 推给手机；刚失败的不立刻重试（否则手机每次刷新都触发一轮大概率仍失败的构建）。
+ */
+export function retryFailedPreviews(): void {
+  try {
+    const now = Date.now()
+    for (const j of previewJobViews()) {
+      if (j.status !== 'failed') continue
+      if (now - j.updatedAt < PREVIEW_RETRY_DEBOUNCE_MS) continue
+      if (!isPreviewKind(j.id)) continue
+      const source = previewSourceOf(j.sessionId, j.id)
+      if (!source) continue
+      const job = autoHostDeliveredPreview(j.sessionId, source)
+      if (job) void job.catch((e) => console.warn('[previews] 自动重试失败：', (e as Error)?.message ?? String(e)))
+    }
+  } catch (e) {
+    console.warn('[previews] retryFailedPreviews 异常：', (e as Error)?.message ?? String(e))
+  }
 }
 
 /**

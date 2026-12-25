@@ -113,6 +113,13 @@ class HarnessLink {
   }
 
   private seq = 0
+  private up = 0
+
+  /** 走查用：附件上传直接给一个 id（不真传字节），`sendText` 的 `files` 里能看到它。 */
+  async upload(_blob: Blob, _name: string, onProgress: (p: number) => void): Promise<{ uid?: string; message?: string }> {
+    onProgress(1)
+    return { uid: `h-up-${++this.up}` }
+  }
 
   async sendText(sid: string, text: string, files?: string[]): Promise<{ ok: boolean; message?: string; at?: string }> {
     // 记下界面真正发出的 `send` 帧，测试据此断言 sid 是成员 id、走的是同一条发消息通道。

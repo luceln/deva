@@ -1966,7 +1966,11 @@ export const forkZhCN = {
       previewOpenFailed: '无法在内置浏览器中打开原型，请重试',
       protoBadge: '原型',
       protoKindMobile: '手机原型',
-      protoKindPc: 'PC 原型'
+      protoKindPc: 'PC 原型',
+      /* #170：原型入口自动登记失败时（inspect 没带 preview）该行上的「重新登记」按钮与失败提示。 */
+      reregister: '重新登记',
+      reregisterHint: '这个原型还没登记成功，点这里再登记一次',
+      reregisterFailed: '重新登记失败，请稍后再试'
     }
   },
   phone: {
@@ -3676,7 +3680,11 @@ export const forkEn = {
       previewOpenFailed: 'Couldn’t open the prototype in Deva’s browser; try again',
       protoBadge: 'Prototype',
       protoKindMobile: 'Mobile prototype',
-      protoKindPc: 'PC prototype'
+      protoKindPc: 'PC prototype',
+      /* #170: when auto-registering a prototype entry failed (inspect has no preview), the row offers “Register again”. */
+      reregister: 'Register again',
+      reregisterHint: 'This prototype isn’t registered yet; click to register it again',
+      reregisterFailed: 'Couldn’t register the prototype again; try again'
     }
   },
   phone: {

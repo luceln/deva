@@ -85,7 +85,7 @@ import { noCardContent as boardNoCardContent, noCardSeqContent } from './board-n
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
 import { featureProgress, addFeature, setFeatureStatus, setFeatureText, removeFeature } from './board-features'
-import { ensurePreview, previewKindLabel } from './previews'
+import { ensurePreview, previewKindLabel, previewKindOfSource } from './previews'
 import { computeReleaseSummary } from './release-summary'
 import {
   classifyMove,
@@ -386,7 +386,7 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'present_files',
     description:
-      '把本次任务产出的成品文件交付给用户：用户会看到一张交付卡，可直接查看缩略图、用默认应用打开或在文件夹中定位。交付卡在本轮回复结束后才显示，位于回复末尾（你最后一段文字之后），与调用时机无关。适用：生成的网页、文档、表格、演示稿、图片、音视频、数据导出等需要用户查看或使用的成品。不适用：中间产物、临时脚本，以及只是修改项目源码的编程任务。在文件全部写好后调用一次（调用时会核对文件是否存在），列出全部成品（最多 20 个）；网站等多文件产物只交付入口文件（如 index.html）。调用后照常用文字简要说明交付了什么，无需逐个列出文件路径。',
+      '把本次任务产出的成品文件交付给用户：用户会看到一张交付卡，可直接查看缩略图、用默认应用打开或在文件夹中定位。交付卡在本轮回复结束后才显示，位于回复末尾（你最后一段文字之后），与调用时机无关。适用：生成的网页、文档、表格、演示稿、图片、音视频、数据导出等需要用户查看或使用的成品。不适用：中间产物、临时脚本，以及只是修改项目源码的编程任务。在文件全部写好后调用一次（调用时会核对文件是否存在），列出全部成品（最多 20 个）；网站等多文件产物只交付入口文件（如 index.html）。交付路径以 out/mobile-preview/index.html 或 out/pc-preview/index.html 结尾时会自动登记为原型预览（手机视口 / PC 视口），详见 prototype-preview 技能。调用后照常用文字简要说明交付了什么，无需逐个列出文件路径。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1980,17 +1980,6 @@ export function writeTargetPath(
 
 /** present_files 一次最多交付的文件数。 */
 const PRESENT_MAX = 20
-
-/**
- * 交付物是不是原型构建入口（out/mobile-preview/index.html 或 out/pc-preview/index.html）。
- * 按正斜杠、小写比（Windows 路径不分大小写）；命中就自动登记预览（#138 阶段 3）。
- */
-function previewKindOfDelivered(abs: string): 'mobile' | 'pc' | null {
-  const p = abs.replace(/\\/g, '/').toLowerCase()
-  if (p.endsWith('/out/mobile-preview/index.html')) return 'mobile'
-  if (p.endsWith('/out/pc-preview/index.html')) return 'pc'
-  return null
-}
 
 /** 解析「搜索根目录」（读取语义）：给了 path 用之，否则回落项目根；两者皆缺则报错。 */
 /**
@@ -6514,10 +6503,11 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
     // 合并过重复路径就说一声，免得模型对着「传了 2 个、展示 1 个」以为自己没传对。
     const merged = list.length > files.length ? '（重复的路径已合并为一个。）' : ''
     // 交付原型入口（out/{mobile,pc}-preview/index.html）时自动登记预览：source 直接用这里交付的绝对路径，
-    // 与 delivered 边车同源，交付卡 / 手机投影才能配上。后台跑不阻塞交付；登记失败只体现为没有预览。
+    // 与 delivered 边车同源，交付卡 / 手机投影才能配上。判定只用 previews.ts 的 previewKindOfSource（#163：一处判定）。
+    // 后台跑不阻塞交付；登记失败只体现为没有预览。
     if (ctx.sessionId) {
       for (const abs of files) {
-        const kind = previewKindOfDelivered(abs)
+        const kind = previewKindOfSource(abs)
         if (kind) void ensurePreview(ctx.sessionId, { kind, source: abs, title: previewKindLabel(kind) })
       }
     }

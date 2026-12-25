@@ -727,6 +727,7 @@ const NON_TEXT = {
   parentId: '内部引用键（父卡 / 父评论 id）',
   parentSid: '内部引用键（父会话 id）',
   pattern: '消息块内工具调用参数（正则）：结构化载荷',
+  paths: 'present_files 入参里的交付路径数组（#170 交付卡演练场）：结构化载荷，各项作标识交给 inspect，不作可读文本折行',
   personaId: '内部引用键（人格 id）',
   /* #121 阶段 3：手机端交付物 / 回滚文件路径 `path` 走 mobile.deliverable.path 文本域；桌面 mock 的同名键按来源归非文本。 */
   'data:path': '消息块内工具调用参数（文件路径）：结构化载荷（手机端交付物路径另由 mobile.deliverable.path 计量）',

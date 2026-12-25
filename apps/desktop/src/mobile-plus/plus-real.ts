@@ -1655,6 +1655,10 @@ export class RealPlusClient {
     if (REWIND_ACTS.has(act.k) && !this.rewindSupported) {
       return Promise.resolve({ ok: false, error: 'bad-action', message: t('chatErrBadAction') })
     }
+    // #170 原型重试依赖预览能力：电脑端没声明 preview 时不发帧（界面也不会出现这个按钮）。
+    if (act.k === 'preview-retry' && !this.previewSupported) {
+      return Promise.resolve({ ok: false, error: 'bad-action', message: t('chatErrBadAction') })
+    }
     if (!sender) return Promise.resolve({ ok: false, error: 'error', message: t('plusActDisconnected') })
     const rid = `pc_${Date.now().toString(36)}_${++this.chatSeq}`
     return new Promise<PlusChatActOutcome>((resolve) => {

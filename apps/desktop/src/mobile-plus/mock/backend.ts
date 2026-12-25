@@ -135,9 +135,9 @@ export class MockBackend implements MockBridge, MockLinkHost {
     this.snapshot = { plus: this.buildPlus() }
   }
 
-  // ── #121 mock 流式回复（MockLink 发送后调用） ──
-  streamReply = (sid: string, text: string, insert: boolean): boolean => {
-    this.chat.stream(sid, text, insert)
+  // ── #121 mock 流式回复（MockLink 发送后调用；`files` 是附件文件名，插入这一轮时挂进待送达胶囊） ──
+  streamReply = (sid: string, text: string, insert: boolean, files?: string[]): boolean => {
+    this.chat.stream(sid, text, insert, files)
     return true
   }
 
@@ -258,11 +258,10 @@ export class MockBackend implements MockBridge, MockLinkHost {
     return PERSONAS
   }
 
-  /** 模拟电脑端 `send` 的校验（`main/services/remote/web/adapter.ts` 的 sendText）：等用户处理、进行中带附件、没有可用模型。 */
-  rejectSend(sid: string, _text: string, files?: string[]): string | undefined {
+  /** 模拟电脑端 `send` 的校验（`main/services/remote/web/adapter.ts` 的 sendText）：等用户处理、没有可用模型（进行中带附件电脑端收，走插入）。 */
+  rejectSend(sid: string, _text: string, _files?: string[]): string | undefined {
     const rt = this.runtimeState.get(sid)
     if (rt?.waiting) return t('mockSendWaiting')
-    if (rt?.busy && files?.length) return t('mockSendBusyFiles')
     if (sid === MOCK_NO_MODEL_MEMBER) return t('mockSendNoModel')
     return undefined
   }

@@ -25,7 +25,7 @@ export interface MockLinkHost {
   /** 发送前的校验（同电脑端 `send`）：返回拒绝原因，undefined = 收下。 */
   rejectSend(sid: string, text: string, files?: string[]): string | undefined
   /** #121 流式回复：由 mock 后端按 `MOCK_STREAM` 逐帧推进草稿（返回 true 表示这一轮由它收尾，不走固定的 700ms 回执）。 */
-  streamReply?(sid: string, text: string, insert: boolean): boolean
+  streamReply?(sid: string, text: string, insert: boolean, files?: string[]): boolean
   /** 停止这一轮的模拟流式（用户点了停止）。 */
   stopStream?(sid: string): void
   models(): WebModel[]
@@ -37,6 +37,8 @@ export class MockLink {
   private connected = false
   private timers = new Set<number>()
   private replies = new Map<string, number>()
+  /** 上传过的附件：uid → 原文件名（发送时电脑端按文件名记进待送达 / 对话记录，mock 照此还原）。 */
+  private uploaded = new Map<string, string>()
   private seq = 0
 
   constructor(
@@ -183,9 +185,10 @@ export class MockLink {
     if (this.closed) return { ok: false, message: t('notConnected') }
     const refused = this.host.rejectSend(sid, text, files)
     if (refused) return { ok: false, message: refused }
-    // #121：发送时会话正忙 → 这条是「待送达的插入消息」，mock 记下来供「撤回」取回。
+    const names = files?.map((uid) => this.uploaded.get(uid) ?? uid)
+    // #121：发送时会话正忙 → 这条是「待送达的插入消息」（带附件也一样），mock 记下来供「撤回」取回。
     const insert = this.host.session(sid)?.busy === true
-    const { at } = this.host.appendUser(sid, text, files)
+    const { at } = this.host.appendUser(sid, text, names)
     this.emitHistory(sid)
     this.host.setBusy(sid, true, t('busy'))
     this.emitSession(sid)
@@ -194,8 +197,8 @@ export class MockLink {
       window.clearTimeout(existing)
       this.timers.delete(existing)
     }
-    // #121：有流式模拟时由它逐帧推进草稿并收尾；没有（或纯附件）才走原来的 700ms 固定回执。
-    if (!files?.length && this.host.streamReply?.(sid, text, insert)) return { ok: true, at }
+    // #121：有流式模拟时由它逐帧推进草稿并收尾（带附件的也一样）；没有（测试 harness）才走原来的 700ms 固定回执。
+    if (this.host.streamReply?.(sid, text, insert, names)) return { ok: true, at }
     const timer = this.later(() => {
       this.replies.delete(sid)
       if (this.closed) return
@@ -289,7 +292,9 @@ export class MockLink {
 
   async upload(_blob: Blob, _name: string, onProgress: (p: number) => void): Promise<{ uid?: string; message?: string }> {
     onProgress(1)
-    return { uid: `mock-up-${++this.seq}` }
+    const uid = `mock-up-${++this.seq}`
+    this.uploaded.set(uid, _name)
+    return { uid }
   }
 }
 

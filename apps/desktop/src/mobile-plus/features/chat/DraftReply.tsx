@@ -6,6 +6,11 @@ import { t } from '../../strings'
 import { renderDisplayPart, type ExpandSignal, type MsgLevel } from './display-level'
 import { draftMessage, type StreamDraft } from './stream-draft'
 
+/** 草稿此刻画不画得出内容（有内容才渲染草稿、原版那三个点随之让位，见 plus-bridge 的 `ext.dotsHidden`）。 */
+export function draftShown(draft: StreamDraft, level: MsgLevel): boolean {
+  return draftMessage(draft, level, partVisible) !== null
+}
+
 /**
  * #121 流式草稿的那条「正在写的回复」：交给原版对话页同一个消息流（`afterOutgoing` 插槽）画在末尾。
  *

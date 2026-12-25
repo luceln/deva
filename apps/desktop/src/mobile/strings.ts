@@ -136,7 +136,6 @@ const STR = {
   attachFile: ['文件', 'Files'],
   uploading: ['上传中', 'Uploading'],
   uploadFailed: ['上传失败', 'Upload failed'],
-  attachBusy: ['这一轮还在进行中，带附件的消息请等它结束后再发。', 'This turn is still running. Send attachments after it finishes.'],
   // 对话操作
   archive: ['归档', 'Archive'],
   unarchive: ['取消归档', 'Unarchive'],

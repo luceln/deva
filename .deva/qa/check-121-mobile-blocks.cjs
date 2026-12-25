@@ -16,20 +16,27 @@
  *      `{ k:'stop-subagent', id }` 并收到回执 toast；第二份快照整份替换（旧任务消失，不是合并）；
  *      空列表快照后胶囊消失；`stop-subagent` 回 not-found 时原样 toast 电脑端的 message 且按钮可重试。
  *   A3 能力位：`plus_caps.features` 不含 `chat-bg` 时不显示胶囊（收到快照也不收）；声明后显示；能力位收回后胶囊收起。
+ *   A5 两条胶囊的显隐与合并（后台任务 `plus_chat_bg` + 待办 `plus_chat_todos`，位置不变）：
+ *      无在跑任务（全部已结束）且清单全完成 → 两胶囊都不渲染；只有在跑任务 → 单个后台任务胶囊（弹层仍列全部任务）；
+ *      只有未完成清单（含已完成项）→ 单个待办胶囊；两者都有 → 合并成一行摘要（在跑数 + 待办完成数），
+ *      点开弹层分两段（后台任务段 + 待办段，各带标题与列表），能点开关闭；长标题 / 长条目在 390 与 320 宽不溢出、无横向滚动。
  *   A2 三种新块：compaction 显示「此前 N 步已压缩为摘要 / 较早的对话 / 以上对话」三种标题，摘要默认折叠、
  *      点开看 summary（不是 text）、再点收起；`first` 带 `is-first`；error 原样显示 message（保留换行、可选中）；
  *      notice 按 code 定样式（`mx-notice--<code>`）正文用 text；窄屏下不横向溢出。
  *   A4 交付物卡：带 `path` / `size` 的卡片显示路径行与大小（`20 KB`）；不带的不显示元信息行（沿用原版卡片）；
  *      点「在电脑上显示」发出 `{ k:'reveal', tool, index }` 并 toast 成功；失败原样 toast 电脑端 message 且可重试。
  * B mock 预览（`?mock=1#o=mock-desk.mock-chat-blocks`，390 与 320 两档）：胶囊显示 mock 后台任务、弹层列 3 条、
- *   停一条后 toast 且条目变已结束、胶囊在跑数减一；三种新块与交付物卡都渲染出来、摘要可展开、reveal 成功 toast、
- *   超长文本不横向溢出、无 pageerror。
+ *   停一条后 toast 且条目变已结束、胶囊在跑数减一；发一条消息让待办清单出现 → 两条合并成一行摘要，
+ *   弹层分两段（后台任务 3 条含超长标题 + 待办 3 条含超长条目）、可关闭、不横向溢出；
+ *   三种新块与交付物卡都渲染出来、摘要可展开、reveal 成功 toast、超长文本不横向溢出、无 pageerror。
  *
  * ## 反向注入（`--break=…`）
  *   no-cap-gate     `plus-real.ts` 的 `chat-bg` 能力位判断改成恒真 → A3 无能力位不显示胶囊断言必须变红。
  *   merge-bg        `plus-real.ts` 的 `onChatBg` 改成按旧列表拼接（合并）→ A1 第二份快照整份替换断言必须变红。
  *   no-block-text   `mock/data.ts` 的 error 块去掉 `text` → C1 三种新块都带非空 text 断言必须变红。
  *   no-reveal       `DeliverableCard.tsx` 的 reveal 改成发错 tool / index → A4 reveal 帧断言必须变红。
+ *   no-capsule-gate `BgCapsule.tsx` 的 `runningBg` 改成返回全部任务（含已结束）→ A5「两条都不渲染」断言必须变红。
+ *   no-capsule-merge `InputCapsules.tsx` 两条都有时改回各自渲染 → A5「合并成一个胶囊」断言必须变红。
  *
  * 用法：
  *   node .deva/qa/check-121-mobile-blocks.cjs
@@ -37,6 +44,8 @@
  *   node .deva/qa/check-121-mobile-blocks.cjs --break=merge-bg
  *   node .deva/qa/check-121-mobile-blocks.cjs --break=no-block-text
  *   node .deva/qa/check-121-mobile-blocks.cjs --break=no-reveal
+ *   node .deva/qa/check-121-mobile-blocks.cjs --break=no-capsule-gate
+ *   node .deva/qa/check-121-mobile-blocks.cjs --break=no-capsule-merge
  * 退出码：0 全通过（反向则「确实变红」才算通过）；1 有失败 / 反向没变色 / 基础设施出错。
  */
 'use strict'
@@ -55,14 +64,18 @@ const CFG = path.join(APP, '.qa121b.tmp.config.ts')
 const PLUS_REAL = path.join(APP, 'src', 'mobile-plus', 'plus-real.ts')
 const DELIV = path.join(APP, 'src', 'mobile-plus', 'features', 'chat', 'DeliverableCard.tsx')
 const DATA = path.join(APP, 'src', 'mobile-plus', 'mock', 'data.ts')
+const BG_CAPSULE = path.join(APP, 'src', 'mobile-plus', 'features', 'chat', 'BgCapsule.tsx')
+const INPUT_CAPSULES = path.join(APP, 'src', 'mobile-plus', 'features', 'chat', 'InputCapsules.tsx')
 const MOCK_SID = 'mock-chat-blocks'
 
 const CAP_GATE_RE = /const chatBg = f\.features\.includes\('chat-bg'\)/
 const BG_REPLACE_RE = /const map = new Map\(this\.chatBg\)\r?\n    if \(next\.length\) map\.set\(f\.sid, next\)/
 const BLOCK_TEXT_RE = /\{ k: 'error', text: [^\n]+\},/
 const REVEAL_ARGS_RE = /tool: file\.tool, index: file\.index/
+const BG_RUNNING_RE = /return tasks \? tasks\.filter\(\(x\) => x\.running\) : \[\]/
+const CAPS_MERGE_RE = /return <MergedCapsule sid=\{sid\} tasks=\{tasks\} running=\{running\.length\} todo=\{active\} act=\{act\} onNotice=\{onNotice\} \/>/
 
-const BREAKS = ['no-cap-gate', 'merge-bg', 'no-block-text', 'no-reveal']
+const BREAKS = ['no-cap-gate', 'merge-bg', 'no-block-text', 'no-reveal', 'no-capsule-gate', 'no-capsule-merge']
 if (BREAK && !BREAKS.includes(BREAK)) {
   console.error(`未知的 --break=${BREAK}（可选：${BREAKS.join(' / ')}）`)
   process.exit(1)
@@ -451,6 +464,149 @@ async function runBg(page, width) {
   await waitFn(page, () => (document.querySelector('.mx-bg') ? null : true), null, 3000)
 }
 
+/** A5：两条胶囊的显隐与合并（`plus_chat_bg` + `plus_chat_todos`，输入框上方、位置不变）。 */
+const CAP_LONG_BG = {
+  id: 'cl1',
+  agent: '负责后台任务调度的超长成员名称样例用来验证胶囊弹层里的成员名在窄屏下能正常折行而不把状态和停止按钮挤出屏幕再补一些文字确保超过六十字',
+  title: '超长后台任务标题样例用来验证胶囊里的标题在窄屏下被省略号截断而点开弹层后能完整折行显示不横向溢出容器再延长一些文字确保超过六十字阈值',
+  running: true,
+  step: '超长步骤说明样例用来验证胶囊副标题在窄屏下的省略以及弹层里步骤行的完整折行显示不被截断再延长一些文字确保超过六十字阈值方便走查'
+}
+const CAP_LONG_TODO_TITLE = '超长待办清单标题样例用来验证合并弹层里待办段的标题在窄屏下被省略号截断而不把右侧完成数挤出屏幕再补一些文字确保超过六十字'
+const CAP_LONG_TODO_ITEM =
+  '把这一轮的改动整理成回复，并在窄屏下逐行检查合并胶囊弹层里的长条目能否正常折行不被截断，这里刻意写得很长以确保超过六十个中文字的阈值'
+
+async function runCapsules(page, width) {
+  const sid = 's1'
+  const bgFrame = (list) => emit(page, { t: 'plus_chat_bg', sid, list })
+  const todoFrame = (active) => emit(page, { t: 'plus_chat_todos', sid, state: { active } })
+  const todoOf = (items, title = '这一轮要做的事') => ({ id: 'cap_td', title, items, createdAt: 1, updatedAt: 1 })
+  const caps = () =>
+    page.evaluate(() => ({
+      bg: document.querySelectorAll('.mx-bg').length,
+      todo: document.querySelectorAll('.mx-todo').length,
+      both: document.querySelectorAll('.mx-caps').length
+    }))
+
+  /* ① 无在跑任务（全部已结束）且清单全完成 → 两胶囊都不渲染。 */
+  await bgFrame([
+    { id: 'c1', agent: '审查', title: '审查交付物卡', running: false },
+    { id: 'c2', agent: '后端', title: '接后台任务胶囊', running: false }
+  ])
+  await todoFrame(todoOf([{ content: '读取历史', status: 'completed' }, { content: '跑类型检查', status: 'completed' }]))
+  await sleep(400)
+  const none = await caps()
+  check('A5 无在跑任务且清单全完成时两条胶囊都不渲染', none.bg === 0 && none.todo === 0 && none.both === 0, `W${width} ${JSON.stringify(none)}`)
+
+  /* ② 只有在跑任务 → 单个后台任务胶囊（弹层仍列出含已结束的全部任务）。 */
+  await todoFrame(null)
+  await bgFrame([
+    { id: 'c1', agent: '审查', title: '审查交付物卡', running: false },
+    { id: 'c3', agent: '后端', title: '接后台任务胶囊', running: true, step: '正在跑类型检查' }
+  ])
+  const onlyBg = await waitFn(page, () => (document.querySelector('.mx-bg') ? true : null), null, 3000)
+  const c2 = await caps()
+  check('A5 只有在跑任务时只渲染后台任务胶囊', !!onlyBg && c2.bg === 1 && c2.todo === 0 && c2.both === 0, `W${width} ${JSON.stringify(c2)}`)
+  await page.evaluate(() => { const b = document.querySelector('.mx-bg'); if (b) b.click() })
+  const bgItems = await waitFn(page, () => (document.querySelectorAll('dialog.sheet .mx-bg__item').length === 2 ? true : null), null, 3000)
+  check('A5 后台任务胶囊弹层仍列出全部任务（含已结束）', !!bgItems, `W${width}`)
+  await closeDialog(page)
+  await waitFn(page, () => (document.querySelector('dialog.sheet') ? null : true), null, 2500)
+
+  /* ③ 只有未完成清单 → 单个待办胶囊（有已完成项但还有未完成项时仍显示）。 */
+  await bgFrame([])
+  await waitFn(page, () => (document.querySelector('.mx-bg') ? null : true), null, 3000)
+  await todoFrame(todoOf([{ content: '读取历史', status: 'completed' }, { content: '跑类型检查', status: 'in_progress' }]))
+  const onlyTodo = await waitFn(page, () => (document.querySelector('.mx-todo') ? true : null), null, 3000)
+  const c3 = await caps()
+  check('A5 只有未完成清单时只渲染待办胶囊', !!onlyTodo && c3.bg === 0 && c3.todo === 1 && c3.both === 0, `W${width} ${JSON.stringify(c3)}`)
+
+  /* ④ 两者都有 → 合并成一行摘要，点开弹层分两段（后台任务段 + 待办段），能点开关闭。 */
+  await bgFrame([CAP_LONG_BG, { id: 'c4', agent: '审查', title: '审查交付物卡', running: false }])
+  await todoFrame(todoOf([{ content: '读取历史', status: 'completed' }, { content: CAP_LONG_TODO_ITEM, status: 'in_progress' }], CAP_LONG_TODO_TITLE))
+  const merged = await waitFn(
+    page,
+    () => {
+      const el = document.querySelector('.mx-caps')
+      const t = el ? el.innerText || '' : ''
+      return t.includes('1 个在跑') && t.includes('待办 1/2') ? t : null
+    },
+    null,
+    3000
+  )
+  const c4 = await caps()
+  check(
+    'A5 两者都有时合并成一个胶囊（一行摘要：在跑数 + 待办完成数）',
+    !!merged && c4.both === 1 && c4.bg === 0 && c4.todo === 0,
+    `W${width} ${JSON.stringify(c4)} :: ${(merged || '').replace(/\n/g, ' | ')}`
+  )
+  await page.evaluate(() => { const b = document.querySelector('.mx-caps'); if (b) b.click() })
+  const sheetOk = await waitFn(page, () => (document.querySelectorAll('dialog.sheet .mx-caps__sec').length === 2 ? true : null), null, 3000)
+  const secInfo = await page.evaluate(() => {
+    const d = document.querySelector('dialog.sheet')
+    if (!d) return null
+    const secs = [...d.querySelectorAll('.mx-caps__sec')]
+    return {
+      title: (d.querySelector('.sheet__t') ? d.querySelector('.sheet__t').innerText : '').trim(),
+      heads: secs.map((s) => (s.querySelector('.mx-caps__head') ? s.querySelector('.mx-caps__head').innerText || '' : '').replace(/\n/g, ' | ')),
+      bgItems: secs[0] ? secs[0].querySelectorAll('.mx-bg__item').length : 0,
+      bgStops: secs[0] ? secs[0].querySelectorAll('.mx-bg__stop').length : 0,
+      todoItems: secs[1] ? secs[1].querySelectorAll('.mx-todo__item').length : 0,
+      text: d.innerText || ''
+    }
+  })
+  check(
+    'A5 合并弹层分两段：后台任务段（全部任务，运行中的可停）+ 待办段（全部条目）',
+    !!sheetOk &&
+      !!secInfo &&
+      secInfo.heads[0].includes('后台任务') &&
+      secInfo.heads[0].includes('1 个在跑') &&
+      secInfo.heads[1].includes(CAP_LONG_TODO_TITLE) &&
+      secInfo.heads[1].includes('1/2') &&
+      secInfo.bgItems === 2 &&
+      secInfo.bgStops === 1 &&
+      secInfo.todoItems === 2 &&
+      secInfo.text.includes('审查交付物卡') &&
+      secInfo.text.includes(CAP_LONG_TODO_ITEM),
+    `W${width} ${JSON.stringify(secInfo && { heads: secInfo.heads, bg: secInfo.bgItems, stops: secInfo.bgStops, todo: secInfo.todoItems })}`
+  )
+  await closeDialog(page)
+  const closed = await waitFn(page, () => (document.querySelector('dialog.sheet') ? null : true), null, 2500)
+  check('A5 合并弹层可关闭', !!closed, `W${width}`)
+
+  /* ⑤ 长标题在 390 / 320 宽不溢出、不顶出横向滚动（胶囊摘要一行省略，页面无横向滚动）。 */
+  const fit = await page.evaluate(() => {
+    const el = document.querySelector('.mx-caps')
+    const de = document.documentElement
+    const sum = el ? el.querySelector('.mx-caps__sum') : null
+    return {
+      page: { sw: de.scrollWidth, cw: de.clientWidth },
+      cap: el ? { sw: el.scrollWidth, cw: el.clientWidth, h: el.getBoundingClientRect().height } : null,
+      sum: sum ? { sw: sum.scrollWidth, cw: sum.clientWidth } : null
+    }
+  })
+  check(
+    'A5 合并胶囊长摘要不溢出（页面无横向滚动、胶囊单行内省略）',
+    !!fit.cap && fit.page.sw <= fit.page.cw + 1 && fit.cap.sw <= fit.cap.cw + 1 && fit.sum.sw <= fit.sum.cw + 1 && fit.cap.h < 60,
+    `W${width} ${JSON.stringify(fit)}`
+  )
+  await page.evaluate(() => { const b = document.querySelector('.mx-caps'); if (b) b.click() })
+  await waitFn(page, () => (document.querySelector('dialog.sheet .mx-caps__sec') ? true : null), null, 3000)
+  const sheetFit = await page.evaluate(() => {
+    const d = document.querySelector('dialog.sheet')
+    const de = document.documentElement
+    return { sw: d ? d.scrollWidth : 0, cw: d ? d.clientWidth : 0, psw: de.scrollWidth, pcw: de.clientWidth }
+  })
+  check('A5 合并弹层长标题 / 长条目在窄屏不横向溢出', sheetFit.sw <= sheetFit.cw + 1 && sheetFit.psw <= sheetFit.pcw + 1, `W${width} ${JSON.stringify(sheetFit)}`)
+  await closeDialog(page)
+  await waitFn(page, () => (document.querySelector('dialog.sheet') ? null : true), null, 2500)
+
+  /* 收尾：清掉这一轮的帧，后面的用例不受影响。 */
+  await todoFrame(null)
+  await bgFrame([])
+  await waitFn(page, () => (!document.querySelector('.mx-caps') && !document.querySelector('.mx-todo') && !document.querySelector('.mx-bg') ? true : null), null, 3000)
+}
+
 /** A3：能力位（无 chat-bg 不显示；声明后显示；收回后收起）。 */
 async function runNoCap(page, width) {
   const sid = 's1'
@@ -632,6 +788,7 @@ async function runHarness(browser, width) {
   try {
     check(`W${width} A 真实帧对话页打开`, !!a.chat)
     await runBg(a.page, width)
+    await runCapsules(a.page, width)
     await runBlocks(a.page, width)
     await runDeliverable(a.page, width)
     check(`W${width} A 真实帧页无 pageerror`, a.errors.length === 0, a.errors.join(' | '))
@@ -696,6 +853,86 @@ async function runMock(browser, width) {
     await waitFn(page, () => (document.querySelector('dialog.sheet') ? null : true), null, 2500)
     const cap2 = await waitFn(page, () => { const el = document.querySelector('.mx-bg'); const t = el ? el.innerText || '' : ''; return t.includes('1 个在跑') ? t : null }, null, 3000)
     check(`W${width} B mock 停一条后胶囊在跑数减一`, !!cap2, (cap2 || '').replace(/\n/g, ' | '))
+
+    /* 两条胶囊合并（dev-mock）：该会话还有 1 条在跑的后台任务，发一条消息让待办清单出现 → 合并成一行摘要。 */
+    await page.type('.cmp__input', '测两条胶囊合并')
+    await sleep(80)
+    const sentMsg = await page.evaluate(() => {
+      const b = document.querySelector('.cmp__go')
+      if (!b || b.classList.contains('is-stop') || b.classList.contains('is-off')) return false
+      b.click()
+      return true
+    })
+    const mergedCap = sentMsg
+      ? await waitFn(
+          page,
+          () => {
+            const el = document.querySelector('.mx-caps')
+            const t = el ? el.innerText || '' : ''
+            return t.includes('1 个在跑') && t.includes('待办 0/3') ? t : null
+          },
+          null,
+          3000
+        )
+      : null
+    const mc = await page.evaluate(() => ({
+      both: document.querySelectorAll('.mx-caps').length,
+      bg: document.querySelectorAll('.mx-bg').length,
+      todo: document.querySelectorAll('.mx-todo').length
+    }))
+    check(
+      `W${width} B mock 在跑任务 + 未完成清单合并成一个胶囊（1 个在跑 + 待办 0/3）`,
+      !!mergedCap && mc.both === 1 && mc.bg === 0 && mc.todo === 0,
+      `${JSON.stringify(mc)} :: ${(mergedCap || '').replace(/\n/g, ' | ')}`
+    )
+    await page.evaluate(() => { const b = document.querySelector('.mx-caps'); if (b) b.click() })
+    const mSheet = await waitFn(page, () => (document.querySelectorAll('dialog.sheet .mx-caps__sec').length === 2 ? true : null), null, 3000)
+    const mInfo = await page.evaluate(() => {
+      const d = document.querySelector('dialog.sheet')
+      if (!d) return null
+      const secs = [...d.querySelectorAll('.mx-caps__sec')]
+      return {
+        title: (d.querySelector('.sheet__t') ? d.querySelector('.sheet__t').innerText : '').trim(),
+        heads: secs.map((s) => (s.querySelector('.mx-caps__head') ? s.querySelector('.mx-caps__head').innerText || '' : '').replace(/\n/g, ' | ')),
+        bgItems: secs[0] ? secs[0].querySelectorAll('.mx-bg__item').length : 0,
+        bgStops: secs[0] ? secs[0].querySelectorAll('.mx-bg__stop').length : 0,
+        todoItems: secs[1] ? secs[1].querySelectorAll('.mx-todo__item').length : 0,
+        text: d.innerText || ''
+      }
+    })
+    check(
+      `W${width} B mock 合并弹层分两段（后台任务 3 条含超长标题 + 待办 3 条含超长条目）`,
+      !!mSheet &&
+        !!mInfo &&
+        mInfo.heads[0].includes('后台任务') &&
+        mInfo.heads[0].includes('1 个在跑') &&
+        mInfo.heads[1].includes('Mock 流式回合') &&
+        mInfo.heads[1].includes('0/3') &&
+        mInfo.bgItems === 3 &&
+        mInfo.bgStops === 1 &&
+        mInfo.todoItems === 3 &&
+        mInfo.text.includes('超长后台任务标题样例') &&
+        mInfo.text.includes('把这一轮的改动整理成回复'),
+      `W${width} ${JSON.stringify(mInfo && { heads: mInfo.heads, bg: mInfo.bgItems, stops: mInfo.bgStops, todo: mInfo.todoItems })}`
+    )
+    await closeDialog(page)
+    const mClosed = await waitFn(page, () => (document.querySelector('dialog.sheet') ? null : true), null, 2500)
+    check(`W${width} B mock 合并弹层可关闭`, !!mClosed)
+    const mFit = await page.evaluate(() => {
+      const el = document.querySelector('.mx-caps')
+      const de = document.documentElement
+      const sum = el ? el.querySelector('.mx-caps__sum') : null
+      return {
+        page: { sw: de.scrollWidth, cw: de.clientWidth },
+        cap: el ? { sw: el.scrollWidth, cw: el.clientWidth } : null,
+        sum: sum ? { sw: sum.scrollWidth, cw: sum.clientWidth } : null
+      }
+    })
+    check(
+      `W${width} B mock 合并胶囊不横向溢出`,
+      !!mFit.cap && mFit.page.sw <= mFit.page.cw + 1 && mFit.cap.sw <= mFit.cap.cw + 1 && mFit.sum.sw <= mFit.sum.cw + 1,
+      JSON.stringify(mFit)
+    )
 
     const cmpN = await waitFn(page, () => document.querySelectorAll('.mx-cmp').length || null, null, 6000)
     check(`W${width} B mock 压缩块渲染 3 条（steps / first / 普通）`, cmpN === 3, `count=${cmpN}`)
@@ -775,6 +1012,13 @@ function patchDisk() {
     )
   else if (BREAK === 'no-block-text') patchFile(DATA, BLOCK_TEXT_RE, "{ k: 'error' },")
   else if (BREAK === 'no-reveal') patchFile(DELIV, REVEAL_ARGS_RE, "tool: 'wrong', index: -1")
+  else if (BREAK === 'no-capsule-gate') patchFile(BG_CAPSULE, BG_RUNNING_RE, 'return tasks ? [...tasks] : []')
+  else if (BREAK === 'no-capsule-merge')
+    patchFile(
+      INPUT_CAPSULES,
+      CAPS_MERGE_RE,
+      'return (\n    <>\n      <BgCapsule sid={sid} tasks={tasks} act={act} onNotice={onNotice} />\n      <TodoCapsule state={todo} />\n    </>\n  )'
+    )
 }
 function restoreDisk() {
   for (const o of orig) {
@@ -811,6 +1055,18 @@ const BREAK_CASES = {
     run: (page) => runDeliverable(page, 390),
     red: 'A4 点「在电脑上显示」发出 reveal 帧（tool + index）',
     say: '把 reveal 参数改错后「发出 reveal 帧（tool + index）」断言确变红'
+  },
+  'no-capsule-gate': {
+    features: ['board', 'chat', 'chat-bg'],
+    run: (page) => runCapsules(page, 390),
+    red: 'A5 无在跑任务且清单全完成时两条胶囊都不渲染',
+    say: '把「有在跑任务」的判定改成列表非空后「两条都不渲染」断言确变红'
+  },
+  'no-capsule-merge': {
+    features: ['board', 'chat', 'chat-bg'],
+    run: (page) => runCapsules(page, 390),
+    red: 'A5 两者都有时合并成一个胶囊（一行摘要：在跑数 + 待办完成数）',
+    say: '两条都有时改回各自渲染后「合并成一个胶囊」断言确变红'
   }
 }
 

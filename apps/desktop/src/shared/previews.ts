@@ -55,3 +55,17 @@ export type PreviewError = 'invalid' | 'not-built' | 'write-failed'
 export type PreviewEnsureResult =
   | { ok: true; preview: PreviewInfo; reused: boolean }
   | { ok: false; error: PreviewError; message?: string }
+
+/**
+ * 交付物绝对路径 → 原型种类（只认构建输出 `out/{mobile,pc}-preview/index.html`）；不是原型返回 null。
+ * 判定单源（#170）：主进程（`main/services/previews.ts` 重导出给 tools / deliverables）与渲染层（交付卡、
+ * dev-mock）都 import 这里，不要再各写一份。Windows 反斜杠先归一，大小写不敏感。
+ */
+export function previewKindOfSource(source: string): PreviewKind | null {
+  // 运行时可能拿到非字符串（IPC / 边车里的脏数据），与旧实现一致返回 null。
+  if (typeof source !== 'string' || !source) return null
+  const p = source.replace(/\\/g, '/').toLowerCase()
+  if (p.endsWith('/out/mobile-preview/index.html')) return 'mobile'
+  if (p.endsWith('/out/pc-preview/index.html')) return 'pc'
+  return null
+}

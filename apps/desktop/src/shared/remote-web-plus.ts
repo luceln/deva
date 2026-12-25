@@ -761,6 +761,11 @@ export function toolCommandOf(args: unknown): string | undefined {
  *   找不到 / 已结束回 `not-found`，缺 `id` 回 `invalid`；
  * - `reveal`：在电脑上显示交付物（`tool` + `index` = 该交付物卡的 `WebDelivered.tool` / `.index`，同 `deliverables:reveal`）；
  *   载荷缺字段 / 没有可用 path 的旧交付物回 `invalid`，目标对不上（无此调用 / 无此序号 / 文件不在磁盘上）回 `not-found`。
+ * - `preview-retry`（#170）：重新登记一份原型预览，`id` = 预览 id（`mobile` | `pc`，同 `PlusPreviewItem.id`）。
+ *   成功回 `{ ok: true, k: 'preview-retry', data }`，`data` = `{ ok: boolean; error?: string; message?: string }`：
+ *   `ok:false` 时 `error` 是原因码（如 `not-built` / `write-failed`），`message` 可直接展示给用户；
+ *   id 不认回帧级 `invalid`、会话不存在回 `not-found`。不新开 plus 能力名：`chat` 已覆盖本动作
+ *   （手机端拿不到 `chat` 能力时不会发它）。
  */
 export type PlusChatAct =
   | { k: 'withdraw' }
@@ -772,6 +777,7 @@ export type PlusChatAct =
   | { k: 'delete-turns'; turns: number[] }
   | { k: 'stop-subagent'; id: string }
   | { k: 'reveal'; tool: string; index: number }
+  | { k: 'preview-retry'; id: string }
 
 /** `plus_chat_act_result` 成功时回显的 `k`：与请求动作键同名（withdraw / compact / … / reveal）。 */
 export type PlusChatActKey = PlusChatAct['k']

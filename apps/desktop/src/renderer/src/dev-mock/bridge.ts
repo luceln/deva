@@ -76,6 +76,8 @@ import {
 } from '../../../shared/board-gates'
 import type { BoardAdvanceGate } from '../../../shared/board-protocol'
 import { normalizeMirrorUrl, RELEASES_URL, type UpdateState } from '../../../shared/update'
+/* #170：原型入口判定与交付卡共用一份（shared/previews.ts），别在 mock 里再抄一遍。 */
+import { previewKindOfSource } from '../../../shared/previews'
 /* 事项总览的假数据按「一句话事项」协议给出（`shared/items-overview.ts`，主进程 `items:overview`
    的返回形状）：mock 是协议的镜子，不从渲染层 import 类型。 */
 import type {
@@ -1112,6 +1114,67 @@ function createMockApi(): Record<string, unknown> {
       if (b) return b as Record<string, unknown>
     }
     return undefined
+  }
+
+  /* ══════════ #170 交付卡「重新登记」演练场 ══════════
+   *
+   * 真主进程里 `deliverables:inspect` 对原型入口会自动尝试托管登记（`autoHostDeliveredPreview`），
+   * 失败时只当普通文件、不带 `preview`；`previews:ensure` 是手动重登入口。mock 里给同一形状：
+   *   · `registeredPreviews` 预置一份「已登记」的 PC 原型（`pc-registered`）→ 交付卡上它是原型行；
+   *   · 另两条原型入口（手机 / PC）**没登记** → 显示「重新登记」；
+   *   · `previews.ensure` 默认成功并把登记写进这份表，再 `inspect` 就能带 `preview`（「查看原型」出现）；
+   *     带 `?deliverPreview=fail` 打开预览时 ensure 回 `ok:false`（照主进程产物缺失的提示文案），
+   *     验失败时行内红字显示 `message`。
+   * 只在浏览器预览生效（`install.ts` 的 `if (window.deva) return` 保证 Electron 里不挂）。 */
+  const PREVIEW_FAIL =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return new URLSearchParams(window.location.search).get('deliverPreview') === 'fail'
+      } catch {
+        return false
+      }
+    })()
+  interface MockPreviewReg {
+    id: string
+    kind: 'mobile' | 'pc'
+    source: string
+  }
+  const registeredPreviews = new Map<string, MockPreviewReg>()
+  const previewKey = (sid: string, source: string): string => `${sid}\u0000${source}`
+  registeredPreviews.set(
+    previewKey('sess_preview_deliver', 'E:\\deva\\demo\\pc-registered\\out\\pc-preview\\index.html'),
+    { id: 'pc', kind: 'pc', source: 'E:\\deva\\demo\\pc-registered\\out\\pc-preview\\index.html' }
+  )
+  /** `deliverables:inspect` 的假实现：从会话里那次 present_files 的路径现算 `DeliverableInfo[]`。 */
+  const deliverableInfos = (sid: string, toolUseId: string): Array<Record<string, unknown>> => {
+    const block = findAssistantBlock(sid, toolUseId, 'tool')
+    const paths = (block?.args as { paths?: unknown } | undefined)?.paths
+    if (!Array.isArray(paths)) return []
+    return (paths as unknown[])
+      .filter((p): p is string => typeof p === 'string' && p !== '')
+      .map((p) => {
+        const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+        const name = p.slice(cut + 1)
+        const reg = previewKindOfSource(p) ? registeredPreviews.get(previewKey(sid, p)) : undefined
+        const info: Record<string, unknown> = {
+          path: p,
+          name,
+          dir: p.slice(0, Math.max(cut, 0)),
+          size: name.endsWith('.md') ? 1234 : 48213,
+          openable: true
+        }
+        if (reg) {
+          info.preview = {
+            id: reg.id,
+            kind: reg.kind,
+            path: p,
+            localUrl: `http://127.0.0.1:17800/preview/${sid}/${reg.id}/`,
+            lanUrl: null
+          }
+        }
+        return info
+      })
   }
   /* 看板设置：3 个开关 + 3 个设置项。默认值与 board-data.ts 的 BOARD_META 无关，
      是界面自己的偏好，所以写在这里。首次为默认，之后随快照持久化。 */
@@ -2348,7 +2411,47 @@ function createMockApi(): Record<string, unknown> {
     deliverables: {
       open: () => Promise.resolve({ ok: true }),
       reveal: () => Promise.resolve({ ok: true }),
-      openFile: () => Promise.resolve({ ok: true })
+      openFile: () => Promise.resolve({ ok: true }),
+      /* #170：交付卡按会话 + 调用 id 取条目；原型是否带 preview 由 above 的登记表决定。 */
+      inspect: (sid: string, toolUseId: string) => delay(deliverableInfos(sid, toolUseId)),
+      thumbnail: () => Promise.resolve(null)
+    },
+
+    /* #170：`previews:ensure`（手动重新登记原型）。成功写进 mock 登记表 → 再 inspect 就带 preview；
+       `?deliverPreview=fail` 时回「产物不存在」失败，验行内红字。 */
+    previews: {
+      ensure: (
+        sid: string,
+        opts?: { kind?: 'mobile' | 'pc'; id?: string; title?: string; source?: string }
+      ) => {
+        const kind = opts?.kind === undefined ? 'mobile' : opts.kind
+        const id = opts?.id === undefined ? kind : opts.id
+        const source = typeof opts?.source === 'string' ? opts.source : ''
+        if (PREVIEW_FAIL) {
+          const label = kind === 'pc' ? 'PC 原型' : '手机原型'
+          const dir = kind === 'pc' ? 'pc-preview' : 'mobile-preview'
+          const cmd = kind === 'pc' ? 'npm run build:pc-preview' : 'npm run build:mobile-preview'
+          return delay({
+            ok: false as const,
+            error: 'not-built' as const,
+            message: `${label}产物不存在：E:\\deva\\out\\${dir}\\index.html。请先把原型生成到该目录（out/${dir}/index.html；Deva 自身原型：${cmd}）。`
+          })
+        }
+        registeredPreviews.set(previewKey(sid, source), { id, kind, source })
+        return delay({
+          ok: true as const,
+          preview: {
+            id,
+            sessionId: sid,
+            kind,
+            source,
+            path: `/preview/${sid}/${id}/`,
+            localUrl: `http://127.0.0.1:17800/preview/${sid}/${id}/`,
+            lanUrl: null
+          },
+          reused: false
+        })
+      }
     },
 
     /* 看板（命名空间 board，通道 taskboard:*）。形状照 preload/index.ts:1250 与

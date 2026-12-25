@@ -421,7 +421,11 @@ export type { StreamDraft, DraftStep, ChatStreamDelta } from './features/chat/st
 export type { PlusChatAct, PlusChatActError, PlusChatActKey, PlusChatBgTask } from '../shared/remote-web-plus'
 export type { WebNoticeCode } from '../shared/remote-web'
 
-/** 对话页上可发起的会话动作（`shared/remote-web-plus.ts` 的 `PlusChatAct`：七动作 + 阶段 3 的 stop-subagent / reveal）。 */
+/**
+ * 对话页上可发起的会话动作（`shared/remote-web-plus.ts` 的 `PlusChatAct`）：
+ * 撤回 / 压缩 / 回滚 / 删轮 + 阶段 3 的 stop-subagent / reveal + #170 原型重试 `preview-retry`。
+ * `preview-retry` 只由原型预览页的失败行发起，`id` = 清单项 `item.id`（`mobile` / `pc`）。
+ */
 export type PlusChatAction = PlusChatAct
 
 /** 一次会话动作的结果：成功带电脑端回的 `data`（形状按 `k`），失败带错误码与可读文案 `message`。 */

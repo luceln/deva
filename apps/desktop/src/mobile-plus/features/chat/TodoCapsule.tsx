@@ -1,18 +1,36 @@
 import { useState } from 'react'
 import { Check, Circle, CircleDot, ListTodo } from 'lucide-react'
-import type { TodoItem, TodoState } from '../../../shared/chat-protocol'
+import type { TodoItem, TodoList as TodoListData, TodoState } from '../../../shared/chat-protocol'
 import { Sheet } from '../../primitives/Sheet'
 import { isEn, t } from '../../strings'
+
+/** 清单还有未完成项时返回当前清单，否则 null（没有清单 / 全部完成）。 */
+export function openTodo(state?: TodoState): TodoListData | null {
+  const active = state?.active
+  return active && active.items.some((x) => x.status !== 'completed') ? active : null
+}
+
+/** 待办条目列表（单条胶囊的弹层与合并弹层的「待办」段共用）。 */
+export function TodoList({ items }: { items: TodoItem[] }): React.JSX.Element {
+  return (
+    <ul className="mx-todo__items">
+      {items.map((x, i) => (
+        <TodoLine key={i} item={x} />
+      ))}
+    </ul>
+  )
+}
 
 /**
  * #121 待办清单胶囊（`plus_chat_todos`）：输入框上方一行，显示当前清单的进行中一项与完成数，
  * 点开底部弹层看全部条目（同电脑端 `TodoCapsule` 的胶囊 + 面板两段，只是手机上展开改走 `Sheet` 弹层）。
- * 没有进行中的清单（从未建 / 已全部完成 / 取消）时不渲染（`state.active == null`）。
+ * 只在清单还有未完成项（存在 `status !== 'completed'` 的条目）时渲染（`openTodo` 非空）：
+ * 没有清单（从未建 / 取消，`state.active == null`）或已全部完成都不渲染，不再常驻占住消息区。
  * 状态整份来自 `plus_chat_todos`（按 sid 存），这里只展示、不提供写操作。
  */
 export function TodoCapsule({ state }: { state?: TodoState }): React.JSX.Element | null {
   const [open, setOpen] = useState(false)
-  const active = state?.active
+  const active = openTodo(state)
   if (!active) return null
   const total = active.items.length
   const done = active.items.filter((x) => x.status === 'completed').length
@@ -40,11 +58,7 @@ export function TodoCapsule({ state }: { state?: TodoState }): React.JSX.Element
               <ListTodo size={14} aria-hidden className="mx-todo__ico" />
               <span className="mx-todo__count">{t('todoDoneOf', { done, total })}</span>
             </div>
-            <ul className="mx-todo__items">
-              {active.items.map((x, i) => (
-                <TodoLine key={i} item={x} />
-              ))}
-            </ul>
+            <TodoList items={active.items} />
           </div>
         </Sheet>
       )}

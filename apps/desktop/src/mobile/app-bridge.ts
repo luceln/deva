@@ -96,6 +96,16 @@ export interface ChatExt {
   renderPart?(p: WebPart): ReactNode | null | undefined
   /** 发件箱之后追加的内联卡。 */
   afterOutgoing?: ReactNode
+  /**
+   * 不在 `history` 里的新内容（二开流式草稿）：值 / 引用一变就按「在底部才跟随」的规则再贴一次底。
+   * 草稿每次增量都换新对象（`mobile-plus/features/chat/stream-draft.ts`），直接传它即可。缺省只看原有依赖。
+   */
+  followKey?: unknown
+  /**
+   * afterOutgoing 里已经画了「正在写的回复」（流式草稿）时为 true：原版那三个跳动的点不再渲染（独立的一组和
+   * 末尾回复里的都不画）。只藏点会留下头像 + 空的 ga__col，所以必须整组不渲染。缺省 = 原版照旧显示。
+   */
+  dotsHidden?: boolean
   /** 包住 Composer（状态行 + 停靠区）。 */
   footer?(composer: ReactNode): ReactNode
   /** 输入框扩展（#121 阶段 2）：引用条、/ 指令与 @ 提及联想、提交前拦截。缺省 = 原版输入框。 */

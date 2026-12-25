@@ -15,8 +15,12 @@
  *      （附件拿不回，toast 说明）；`pending: []` 后胶囊收起。
  *   A6 退回输入框（`plus_chat_returned`）：正文排在已有草稿之前、中间空一行；附件同样只用 toast 说明。
  *   A7 能力收回（`plus_caps` 不再含 `chat`）：输入框回到原版（不再有 `/` 联想、不受二开草稿控制）。
+ *   A8 回合进行中（busy）带附件的消息照常发出：不再被拦（无「带附件的消息请等这一轮结束」toast），`send` 帧带附件 id，
+ *      输入框清空；待送达插入胶囊只有附件时显示附件名、带文字时显示回形针计数。
  *   B mock 预览（`?mock=1#o=mock-desk.mock-main`）：长按引用 → 发送后消息里出现引用块；回合进行中插一句出现插入胶囊；
  *      点停止后插入消息退回输入框；`/rewind` 打开回滚面板；无 pageerror、无横向溢出。
+ *   C mock 回合进行中插入带附件的消息：不弹拦截 toast、出现带附件名的待送达胶囊、输入框清空、outbox 对上回执
+ *      （历史里出现带附件的用户消息，无乐观气泡 / 失败态），回合收尾胶囊收起。
  *
  * ## 反向注入（`--break=…`）
  *   no-quote-compose     `PlusComposer` 的 `compose` 不拼引用（原样返回正文）→ A1 引用随正文发出的断言必须变红。
@@ -24,6 +28,7 @@
  *   no-rewind-cmd        `submit` 不认 `/rewind` → A3 `/rewind` 唤出回滚面板的断言必须变红。
  *   no-insert-capsule    不渲染 `InsertCapsule` → A5 插入胶囊断言必须变红。
  *   no-returned-restore  收到 `plus_chat_returned` 不放回草稿 → A6 退回输入框断言必须变红。
+ *   no-busy-attach       把「busy + 附件」拦截注回 `Composer.send` → A8 带附件照常发出的断言必须变红。
  *
  * 用法：
  *   node .deva/qa/check-121-mobile-input.cjs
@@ -45,8 +50,12 @@ const BREAK = (process.argv.find((a) => a.startsWith('--break')) || '').split('=
 const CFG = path.join(APP, '.qa121-input.tmp.config.ts')
 const PLUS_COMPOSER = path.join(APP, 'src', 'mobile-plus', 'features', 'chat', 'PlusComposer.tsx')
 const PLUS_BRIDGE = path.join(APP, 'src', 'mobile-plus', 'plus-bridge.tsx')
+const COMPOSER = path.join(APP, 'src', 'mobile', 'composer.tsx')
+/** 判据上传用的临时附件（真实文件，上传走后返回文件名的路径）；跑完删掉。 */
+const TMP_ATTACH_NAME = 'qa-attach-report.txt'
+const TMP_ATTACH = path.join(require('os').tmpdir(), `deva-qa-${process.pid}-${TMP_ATTACH_NAME}`)
 
-const BREAKS = ['no-quote-compose', 'no-mention', 'no-rewind-cmd', 'no-insert-capsule', 'no-returned-restore']
+const BREAKS = ['no-quote-compose', 'no-mention', 'no-rewind-cmd', 'no-insert-capsule', 'no-returned-restore', 'no-busy-attach']
 if (BREAK && !BREAKS.includes(BREAK)) {
   console.error(`未知的 --break=${BREAK}（可选：${BREAKS.join(' / ')}）`)
   process.exit(1)
@@ -281,6 +290,27 @@ async function longPress(page, selector) {
   }, selector)
   return true
 }
+
+/** 挂 toast 观察器：记下这之后出现过的每条 toast 文字（toast 会自己消失，事后轮询会漏）。 */
+const watchToasts = (page) =>
+  page.evaluate(() => {
+    window.__toasts = []
+    if (window.__toastObs) window.__toastObs.disconnect()
+    const scan = () => {
+      for (const el of document.querySelectorAll('.toast')) {
+        const t = el.innerText || ''
+        if (t && !window.__toasts.includes(t)) window.__toasts.push(t)
+      }
+    }
+    window.__toastObs = new MutationObserver(scan)
+    window.__toastObs.observe(document.body, { subtree: true, childList: true, characterData: true })
+    scan()
+  })
+const readToasts = (page) =>
+  page.evaluate(() => {
+    if (window.__toastObs) window.__toastObs.disconnect()
+    return window.__toasts || []
+  })
 
 const waitToast = (page, text, timeout = 4000) =>
   waitFn(
@@ -600,6 +630,99 @@ async function runRevoke(page) {
   await sleep(200)
 }
 
+/**
+ * A8：回合进行中（busy）带附件的消息照常发出（不再被 `Composer.send` 拦下）。
+ * 走真实 `Link` 接缝：附件先传完（harness 的 `upload` 直接给 id）→ 点发送 → `send` 帧带 `files`、输入框清空、无拦截 toast；
+ * 待送达插入胶囊：只有附件时写附件名、带文字时写回形针计数。
+ */
+async function runBusyAttach(page) {
+  const sid = 's1'
+  const busySession = {
+    id: sid,
+    title: '测试对话',
+    personaId: 'general',
+    createdAt: Date.now() - 60_000,
+    updatedAt: Date.now(),
+    preview: '你好',
+    busy: true,
+    waiting: false,
+    kind: 'chat'
+  }
+  await emit(page, { t: 'session', s: busySession })
+  await sleep(200)
+
+  const inputs = await page.$$('.cmp input[type=file]')
+  await inputs[inputs.length - 1].uploadFile(TMP_ATTACH)
+  const uploaded = await waitFn(
+    page,
+    () => {
+      const c = document.querySelector('.cmp__files .chip')
+      if (!c || c.classList.contains('is-error') || c.querySelector('.chip__prog')) return null
+      const b = document.querySelector('.cmp__go')
+      return b && !b.classList.contains('is-stop') && !b.classList.contains('is-off') ? true : null
+    },
+    null,
+    5000
+  )
+  check('A8 回合进行中选好附件：传完、发送键可点', !!uploaded)
+
+  await typeInput(page, '看图')
+  await watchToasts(page)
+  const len = await sentLen(page)
+  const sent = await clickSend(page)
+  const f = sent ? await nextFrame(page, len, 'send') : null
+  const files = f && Array.isArray(f.frame.files) ? f.frame.files : []
+  check(
+    'A8 回合进行中带附件照常发出（send 帧带附件 id）',
+    !!f && f.frame.sid === sid && (f.frame.text || '') === '看图' && files.length === 1 && /^h-up-/.test(files[0]),
+    f ? JSON.stringify(f.frame) : '未发出 send 帧'
+  )
+  const toastsA8 = await readToasts(page)
+  check(
+    'A8 回合进行中带附件不再弹拦截 toast',
+    !toastsA8.some((x) => /带附件的消息请等|还在进行中/.test(x)),
+    JSON.stringify(toastsA8)
+  )
+  const after = await page.evaluate(() => ({
+    val: document.querySelector('.cmp__input') ? document.querySelector('.cmp__input').value : null,
+    chips: document.querySelectorAll('.cmp__files .chip').length
+  }))
+  check('A8 带附件发出后输入框清空、附件条消失', after.val === '' && after.chips === 0, JSON.stringify(after))
+
+  /* 待送达插入胶囊的附件显示：只有附件 → 文字位置写附件名；文字 + 多个附件 → 回形针旁写数量。 */
+  await emit(page, { t: 'plus_chat_inserts', sid, pending: [{ text: '', attachments: [TMP_ATTACH_NAME] }] })
+  const onlyFile = await waitFn(
+    page,
+    (name) => {
+      const el = document.querySelector('.mx-ins')
+      const t = el ? el.innerText || '' : ''
+      return t.includes(name) ? t : null
+    },
+    TMP_ATTACH_NAME,
+    2500
+  )
+  const clip1 = await page.evaluate(() => !!document.querySelector('.mx-ins__files'))
+  check('A8 只有附件的待送达插入胶囊显示附件名', !!onlyFile && clip1 && !/个附件/.test(onlyFile), onlyFile || '')
+
+  await emit(page, { t: 'plus_chat_inserts', sid, pending: [{ text: '插一句', attachments: [TMP_ATTACH_NAME, 'b.png'] }] })
+  const withWords = await waitFn(
+    page,
+    () => {
+      const el = document.querySelector('.mx-ins')
+      if (!el) return null
+      const n = el.querySelector('.mx-ins__files')
+      return (n && (n.innerText || '').includes('2') && (el.innerText || '').includes('插一句')) ? true : null
+    },
+    null,
+    2500
+  )
+  check('A8 文字 + 多个附件的待送达插入胶囊显示回形针数量', !!withWords)
+  await emit(page, { t: 'plus_chat_inserts', sid, pending: [] })
+  await waitFn(page, () => (document.querySelector('.mx-ins') ? null : true), null, 2500)
+  await emit(page, { t: 'session', s: { ...busySession, busy: false } })
+  await sleep(200)
+}
+
 async function runHarness(browser, width) {
   const { page, errors, chat } = await openHarness(browser, width)
   try {
@@ -610,6 +733,7 @@ async function runHarness(browser, width) {
     await runInserts(page)
     await runReturned(page)
     await runRevoke(page)
+    await runBusyAttach(page)
     const ov = await overflow(page)
     check(`W${width} A 对话页无横向溢出`, ov.sw <= ov.cw + 1, `doc ${ov.sw}/${ov.cw}`)
     check(`W${width} A 无 pageerror`, errors.length === 0, errors.join(' | '))
@@ -718,6 +842,102 @@ async function runMock(browser, width) {
   }
 }
 
+/* ── C mock：回合进行中插入带附件的消息（mock 主对话一开始就是 busy，没有在跑的流） ───────── */
+async function runMockAttach(browser) {
+  const { page, errors } = await mkPage(browser, 390)
+  try {
+    await page.goto(BASE + '/?mock=1#o=mock-desk.mock-main', { waitUntil: 'domcontentloaded', timeout: 20000 })
+    const chat = await waitFn(page, () => (document.querySelector('.page--chat') ? true : null), null, 15000)
+    check('C 回合进行中带附件：mock 主对话打开', !!chat)
+    const busy = await waitFn(page, () => (document.querySelector('.cmp__go.is-stop') ? true : null), null, 5000)
+    check('C 回合进行中带附件：会话一开始处于进行中（输入框是停止键）', !!busy)
+
+    const inputs = await page.$$('.cmp input[type=file]')
+    await inputs[inputs.length - 1].uploadFile(TMP_ATTACH)
+    const uploaded = await waitFn(
+      page,
+      () => {
+        const c = document.querySelector('.cmp__files .chip')
+        if (!c || c.classList.contains('is-error') || c.querySelector('.chip__prog')) return null
+        const b = document.querySelector('.cmp__go')
+        return b && !b.classList.contains('is-stop') && !b.classList.contains('is-off') ? true : null
+      },
+      null,
+      5000
+    )
+    check('C 回合进行中带附件：选好文件传完、发送键可点（不是停止键）', !!uploaded)
+
+    await watchToasts(page)
+    const sent = await clickSend(page)
+    const cap = await waitFn(
+      page,
+      (name) => {
+        const el = document.querySelector('.mx-ins')
+        const t = el ? el.innerText || '' : ''
+        return t.includes(name) ? t : null
+      },
+      TMP_ATTACH_NAME,
+      3000
+    )
+    const clip = await page.evaluate(() => !!document.querySelector('.mx-ins__files'))
+    check('C 回合进行中插入带附件的消息：出现待送达胶囊并显示附件名', !!sent && !!cap && clip, (cap || '').replace(/\n/g, ' | '))
+
+    const toastsC = await readToasts(page)
+    check(
+      'C 回合进行中带附件不再被拦（无「带附件的消息请等这一轮结束」toast）',
+      !toastsC.some((x) => /带附件的消息请等|还在进行中/.test(x)),
+      JSON.stringify(toastsC)
+    )
+
+    const cleared = await page.evaluate(() => ({
+      val: document.querySelector('.cmp__input') ? document.querySelector('.cmp__input').value : null,
+      chips: document.querySelectorAll('.cmp__files .chip').length
+    }))
+    check('C 带附件插入发出后输入框清空、附件条消失', cleared.val === '' && cleared.chips === 0, JSON.stringify(cleared))
+
+    /* outbox 回执：附件消息落进对话记录（只出现一次）、乐观气泡被换掉、无失败态。 */
+    const landed = await waitFn(
+      page,
+      (name) => {
+        const msgs = document.querySelector('.msgs')
+        if (!msgs) return null
+        const atts = [...msgs.querySelectorAll('.atts')].filter((e) => (e.innerText || '').includes(name)).length
+        const out = msgs.querySelectorAll('.u-wrap.is-out').length
+        const failed = msgs.querySelectorAll('.u-fail').length
+        return atts === 1 && out === 0 && failed === 0 ? { atts, out, failed } : null
+      },
+      TMP_ATTACH_NAME,
+      4000
+    )
+    check('C 回合进行中插入带附件的消息：outbox 对上回执（记录里正好一条带附件消息、无乐观气泡 / 失败态）', !!landed, JSON.stringify(landed))
+
+    /* 回合收尾（mock 流式 2450ms 结束）：待送达胶囊收起，附件消息还在，无失败态。 */
+    const settled = await waitFn(
+      page,
+      () => {
+        const d = document.querySelector('.mx-draft')
+        const ins = document.querySelector('.mx-ins')
+        const b = document.querySelector('.cmp__go')
+        return !d && !ins && b && !b.classList.contains('is-stop') ? true : null
+      },
+      null,
+      9000
+    )
+    const after = await page.evaluate(() => ({
+      out: document.querySelectorAll('.u-wrap.is-out').length,
+      failed: document.querySelectorAll('.u-fail').length,
+      atts: [...document.querySelectorAll('.msgs .atts')].filter((e) => (e.innerText || '').includes('qa-attach-report')).length
+    }))
+    check('C 回合收尾后待送达胶囊收起、附件消息保留且无失败态', !!settled && after.out === 0 && after.failed === 0 && after.atts === 1, JSON.stringify(after))
+
+    const ov = await overflow(page)
+    check('C 回合进行中带附件：对话页无横向溢出', ov.sw <= ov.cw + 1, `doc ${ov.sw}/${ov.cw}`)
+    check('C 回合进行中带附件：无 pageerror', errors.length === 0, errors.join(' | '))
+  } finally {
+    await page.close().catch(() => {})
+  }
+}
+
 /* ── 反向注入（改磁盘文件，跑完还原） ─────────────────────────────────────── */
 let orig = []
 function patchFile(file, re, to) {
@@ -734,6 +954,12 @@ function patchDisk() {
   else if (BREAK === 'no-insert-capsule')
     patchFile(PLUS_BRIDGE, /\{plus\.chatAct && live\?\.inserts && live\.inserts\.length > 0 && \(/, '{false && live?.inserts && live.inserts.length > 0 && (')
   else if (BREAK === 'no-returned-restore') patchFile(PLUS_BRIDGE, /restoreDraftText\(ev\.sid, ev\.text\)/, 'void ev.text')
+  else if (BREAK === 'no-busy-attach')
+    patchFile(
+      COMPOSER,
+      /if \(verdict !== 'send'\) return\n/,
+      "if (verdict !== 'send') return\n    if (busy && okFiles.length) return store.toast('这一轮还在进行中，带附件的消息请等它结束后再发。', false)\n"
+    )
 }
 function restoreDisk() {
   for (const o of orig) {
@@ -751,7 +977,8 @@ const BREAK_CASES = {
   'no-mention': { run: (page) => runMention(page), red: 'A4 输入 `@` 出现提及联想', say: '提及候选恒空后 @ 提及断言确变红' },
   'no-rewind-cmd': { run: (page) => runSlash(page), red: 'A3 `/rewind` 唤出回滚面板', say: '不认 /rewind 后唤出回滚面板的断言确变红' },
   'no-insert-capsule': { run: (page) => runInserts(page), red: 'A5 plus_chat_inserts 出现待送达插入胶囊', say: '不渲染插入胶囊后胶囊断言确变红' },
-  'no-returned-restore': { run: (page) => runReturned(page), red: 'A6 plus_chat_returned 把正文放回输入框', say: '退回不放回草稿后退回输入框断言确变红' }
+  'no-returned-restore': { run: (page) => runReturned(page), red: 'A6 plus_chat_returned 把正文放回输入框', say: '退回不放回草稿后退回输入框断言确变红' },
+  'no-busy-attach': { run: (page) => runBusyAttach(page), red: 'A8 回合进行中带附件照常发出', say: '把 busy + 附件拦截注回后带附件照常发出的断言确变红' }
 }
 
 async function runBreak(browser) {
@@ -776,6 +1003,11 @@ function cleanup() {
   } catch {
     /* ignore */
   }
+  try {
+    if (fs.existsSync(TMP_ATTACH)) fs.unlinkSync(TMP_ATTACH)
+  } catch {
+    /* ignore */
+  }
 }
 
 async function main() {
@@ -785,6 +1017,7 @@ async function main() {
   let browser = null
   let infraError = false
   if (BREAK) patchDisk()
+  fs.writeFileSync(TMP_ATTACH, 'qa attach content\n')
   startServer()
   const up = await waitServer(45000)
   if (!up) {
@@ -805,6 +1038,7 @@ async function main() {
     else {
       for (const width of [390, 320]) await runHarness(browser, width)
       await runMock(browser, 390)
+      await runMockAttach(browser)
     }
   } catch (e) {
     console.error('判据崩了：', e && e.stack ? e.stack : e)

@@ -26,6 +26,15 @@
  *   A4 附带：每次进删除屏都重拉轮次统计（成功改写动作 / 关掉弹层后旧的 stats 作废）。
  * B mock 预览（`?mock=1#o=mock-desk.mock-main`）：发一条消息 → 草稿按 `MOCK_STREAM` 逐帧推进（思考 / 工具 / 正文）
  *   且待办胶囊随回合出现、结束收起 → 回合结束草稿收成历史消息；会话操作菜单四动作在 mock 里都能走通。
+ * B2 流式草稿增长时的贴底滚动（同 mock 主对话，关掉浏览器滚动锚定 `overflow-anchor:none` 量对话页自己的逻辑）：
+ *   F1 一直在底部：草稿每次增长（思考 / 工具 / 正文增量）落定后 gap<2，回合收尾正文进 history 后仍贴底；
+ *   F2 用户手动上滑后：后续增长与正文到达都不抢滚（仍停在原处、gap>100）；
+ *   F3 `prefers-reduced-motion: reduce`：直接跳到底，全程没有平滑滚动的中间帧（gap 始终 <2）。
+ *   草稿不在 history 里，靠 `ext.followKey`（plus-bridge 传 `live.stream`，每次增量换新对象）触发同一套贴底规则。
+ * B3 空头像判据（`?mock=1#o=mock-desk.mock-chat-blocks`，带思考 / 工具过程行的会话，全部消息档位）：
+ *   F4 流式草稿的每一帧（DOM 每次变化 + 每个 rAF）都不存在「有头像但 `ga__col` 内无内容」的 `.ga` 组
+ *   （高度 0 即视为无内容）。原版三点与二开草稿之间切换时，只藏三点不撤头像会漏出这样的空组；
+ *   现在由 `ChatExt.dotsHidden`（plus-bridge 按 `draftShown` 判定）整组不渲染原版三点。
  *
  * ## 反向注入（`--break=…`）
  *   dup-rev              把 `stream-draft.ts` 的 rev 单调守卫改坏（重复帧照收）→ A1 重复 rev 断言必须变红。
@@ -33,6 +42,9 @@
  *   no-live-reset        让 `stream-draft.ts` 的 `draftAfterLive` 原样返回（整轮 live 帧不清草稿）→ A6 整轮替换断言必须变红。
  *   no-fail-pending-chat 把 `plus-real.ts` 的 `failPendingChatActs` 变空实现 → A7 重连时在途动作按失败收口的断言必须变红。
  *   no-rewind-gate       让 `ChatActs.tsx` 忽略 `rewind` 能力位（回滚 / 删除入口恒显示）→ A8 断言必须变红。
+ *   no-draft-follow      把 `plus-bridge.tsx` 的 `ext.followKey = live?.stream` 改成 `void 0` → F1 贴底断言必须变红。
+ *   empty-avatar         让 `chat.tsx` 忽略 `ext.dotsHidden`（三点照画）并在 `plus.css` 加回「有草稿时藏 `.bb--dots`」
+ *                        → F4 空头像断言必须变红（只藏点、头像留着的老形态）。
  *
  * 用法：
  *   node .deva/qa/check-121-mobile-chat.cjs
@@ -41,6 +53,8 @@
  *   node .deva/qa/check-121-mobile-chat.cjs --break=no-live-reset
  *   node .deva/qa/check-121-mobile-chat.cjs --break=no-fail-pending-chat
  *   node .deva/qa/check-121-mobile-chat.cjs --break=no-rewind-gate
+ *   node .deva/qa/check-121-mobile-chat.cjs --break=no-draft-follow
+ *   node .deva/qa/check-121-mobile-chat.cjs --break=empty-avatar
  * 退出码：0 全通过（反向则「确实变红」才算通过）；1 有失败 / 反向没变色 / 基础设施出错。
  */
 'use strict'
@@ -60,14 +74,18 @@ const DRAFT = path.join(APP, 'src', 'mobile-plus', 'features', 'chat', 'stream-d
 const DRAFT_REPLY = path.join(APP, 'src', 'mobile-plus', 'features', 'chat', 'DraftReply.tsx')
 const PLUS_REAL = path.join(APP, 'src', 'mobile-plus', 'plus-real.ts')
 const CHAT_ACTS = path.join(APP, 'src', 'mobile-plus', 'features', 'chat', 'ChatActs.tsx')
+const PLUS_BRIDGE = path.join(APP, 'src', 'mobile-plus', 'plus-bridge.tsx')
+const PLUS_CSS = path.join(APP, 'src', 'mobile-plus', 'plus.css')
+const CHAT_TSX = path.join(APP, 'src', 'mobile', 'chat.tsx')
 const DRAFT_REV_RE = /if \(same && f\.rev <= cur\.rev\) return cur/
 const DRAFT_VISIBLE_RE = /draftMessage\(draft, level, partVisible\)/
 const DRAFT_PART_RE = /renderDisplayPart\(p, \{ level, expand \}\)/
 const DRAFT_AFTER_LIVE_RE = /return \{ mid: draft\.mid, rev: draft\.rev, text: '', steps: \[\] \}/
 const FAIL_PENDING_CHAT_RE = /(private failPendingChatActs\(message: string\): void \{\r?\n\s*)if \(!this\.pendingChatActs\.size\) return/
 const REWIND_GATE_RE = /\{rewind && \(/g
+const FOLLOW_KEY_RE = /ext\.followKey = live\?\.stream/
 
-const BREAKS = ['dup-rev', 'no-level-filter', 'no-live-reset', 'no-fail-pending-chat', 'no-rewind-gate']
+const BREAKS = ['dup-rev', 'no-level-filter', 'no-live-reset', 'no-fail-pending-chat', 'no-rewind-gate', 'no-draft-follow', 'empty-avatar']
 if (BREAK && !BREAKS.includes(BREAK)) {
   console.error(`未知的 --break=${BREAK}（可选：${BREAKS.join(' / ')}）`)
   process.exit(1)
@@ -1207,6 +1225,252 @@ async function runMock(browser, width) {
   }
 }
 
+/* ── B2 流式草稿增长时的贴底滚动（mock 主对话，390×844） ───────────────────── */
+/** 挂 16ms 采样器：记录 `.msgs` 的 scrollHeight / clientHeight / scrollTop / gap 与草稿文字长度。 */
+function startScrollTrace(page) {
+  return page.evaluate(() => {
+    window.__trace = []
+    const el = document.querySelector('.msgs')
+    if (!el) return false
+    const t0 = performance.now()
+    window.__timer = setInterval(() => {
+      const d = document.querySelector('.mx-draft')
+      window.__trace.push({
+        t: Math.round(performance.now() - t0),
+        sh: el.scrollHeight,
+        ch: el.clientHeight,
+        st: Math.round(el.scrollTop * 100) / 100,
+        gap: Math.round((el.scrollHeight - el.clientHeight - el.scrollTop) * 100) / 100,
+        draft: d ? (d.innerText || '').length : -1
+      })
+    }, 16)
+    return true
+  })
+}
+/** 增长点（scrollHeight 变大）与每个增长点落定后的 gap（到下一次增长前的最小 gap）。 */
+function growthSettle(trace) {
+  const growth = []
+  for (let i = 1; i < trace.length; i++) if (trace[i].sh > trace[i - 1].sh) growth.push(i)
+  return growth.map((gi, k) => {
+    const end = k + 1 < growth.length ? growth[k + 1] : trace.length
+    let min = Infinity
+    for (let j = gi; j < end; j++) if (trace[j].gap < min) min = trace[j].gap
+    return { sh: trace[gi].sh, draft: trace[gi].draft, settleGap: min }
+  })
+}
+/**
+ * 流式草稿（思考 / 工具行 / 正文）不在 history 里：每帧增量都必须靠 `ext.followKey` 触发同一套贴底规则。
+ * 用例关掉浏览器的滚动锚定（`overflow-anchor: none`），免得锚定把「贴底逻辑没触发」掩盖掉。
+ *   F1 一直在底部：草稿每次增长 + 回合收尾后 gap<2；
+ *   F2 用户手动上滑后：后续增长与正文到达都不抢滚；
+ *   F3 prefers-reduced-motion：直接跳到底，全程没有平滑滚动的中间帧（gap 始终 <2）。
+ */
+async function runMockFollow(browser) {
+  const open = async ({ reducedMotion = false } = {}) => {
+    const { page, errors } = await mkPage(browser, 390)
+    if (reducedMotion) await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }])
+    await setLevelOnNewDocument(page, 'all')
+    await page.goto(BASE + '/?mock=1#o=mock-desk.mock-main', { waitUntil: 'domcontentloaded', timeout: 20000 })
+    const chat = await waitFn(page, () => (document.querySelector('.page--chat') ? true : null), null, 15000)
+    await sleep(1200)
+    await page.addStyleTag({ content: '.msgs{overflow-anchor:none}' })
+    return { page, errors, chat }
+  }
+  const send = async (page) => {
+    await page.type('.cmp__input', '测一下贴底滚动')
+    await sleep(80)
+    return page.evaluate(() => {
+      const b = document.querySelector('.cmp__go')
+      if (!b || b.classList.contains('is-stop') || b.classList.contains('is-off')) return false
+      b.click()
+      return true
+    })
+  }
+  const settled = (page) =>
+    waitFn(
+      page,
+      () => {
+        const d = document.querySelector('.mx-draft')
+        const m = document.querySelector('.msgs')
+        return !d && m && (m.innerText || '').includes('这是一段 mock 流式回复') ? true : null
+      },
+      null,
+      9000
+    )
+  const stopTrace = (page) =>
+    page.evaluate(() => {
+      clearInterval(window.__timer)
+      return window.__trace
+    })
+
+  /* F1 一直在底部：每次增长后贴底 */
+  {
+    const { page, errors, chat } = await open()
+    try {
+      check('F1 贴底用例：mock 对话页打开', !!chat)
+      check('F1 贴底用例：挂上滚动采样', await startScrollTrace(page))
+      check('F1 贴底用例：发送消息', await send(page))
+      check('F1 贴底用例：回合结束', !!(await settled(page)))
+      await sleep(500)
+      const trace = await stopTrace(page)
+      const grows = growthSettle(trace)
+      const draftGrows = grows.filter((g) => g.draft >= 0)
+      const draftWorst = Math.max(...draftGrows.map((g) => g.settleGap))
+      const worst = Math.max(...grows.map((g) => g.settleGap))
+      check('F1 贴底用例：流式草稿有多次增长（思考 / 工具 / 正文）', draftGrows.length >= 4, `draft=${draftGrows.length} all=${grows.length}`)
+      // 草稿每次增长落定后都贴到底（gap<2）。发出消息那次增长离第一帧草稿只有 200ms，平滑滚动可能差最后一帧就被下一帧接上，故整体只要求 gap≤2。
+      check(
+        'F1 在底部时每次增长后贴底（草稿每次增长落定 gap<2）',
+        draftGrows.length >= 4 && draftWorst < 2,
+        `draftWorst=${draftWorst} gaps=${JSON.stringify(grows.map((g) => g.settleGap))}`
+      )
+      check('F1 增长之间没有被甩开（每次增长落定 gap≤2）', grows.length >= 5 && worst <= 2, `worst=${worst}`)
+      const last = trace[trace.length - 1]
+      check('F1 回合收尾（正文进 history）后仍贴底', last.gap < 2, `gap=${last.gap}`)
+      check('F1 贴底用例：无 pageerror', errors.length === 0, errors.join(' | '))
+    } finally {
+      await page.close().catch(() => {})
+    }
+  }
+  /* F2 用户手动上滑后不再跟随 */
+  {
+    const { page, errors } = await open()
+    try {
+      check('F2 上滑用例：发送消息', await send(page))
+      const hasDraft = await waitFn(page, () => (document.querySelector('.mx-draft') ? true : null), null, 3000)
+      check('F2 上滑用例：草稿出现', !!hasDraft)
+      await sleep(150)
+      const up = await page.evaluate(() => {
+        const el = document.querySelector('.msgs')
+        // 先 touchstart（手指一动就不再算自动滚动），再上滑 400px 离开底部。
+        el.dispatchEvent(new Event('touchstart', { bubbles: true }))
+        el.scrollTop = el.scrollTop - 400
+        return { st: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }
+      })
+      check('F2 上滑用例：手动上滑离开底部', up.gap > 100, JSON.stringify(up))
+      check('F2 上滑用例：回合结束', !!(await settled(page)))
+      await sleep(500)
+      const end = await page.evaluate(() => {
+        const el = document.querySelector('.msgs')
+        return { st: el.scrollTop, gap: el.scrollHeight - el.clientHeight - el.scrollTop }
+      })
+      check(
+        'F2 用户上滑后流式增长与正文到达都不抢滚',
+        end.gap > 100 && end.st <= up.st + 20,
+        JSON.stringify({ up, end })
+      )
+      check('F2 上滑用例：无 pageerror', errors.length === 0, errors.join(' | '))
+    } finally {
+      await page.close().catch(() => {})
+    }
+  }
+  /* F3 prefers-reduced-motion 直接跳到底 */
+  {
+    const { page, errors } = await open({ reducedMotion: true })
+    try {
+      check('F3 reduced-motion 用例：挂上滚动采样', await startScrollTrace(page))
+      check('F3 reduced-motion 用例：发送消息', await send(page))
+      check('F3 reduced-motion 用例：回合结束', !!(await settled(page)))
+      await sleep(400)
+      const trace = await stopTrace(page)
+      const maxGap = Math.max(...trace.map((s) => s.gap))
+      check('F3 prefers-reduced-motion 直接跳到底（全程无平滑中间帧 gap>2）', trace.length > 0 && maxGap < 2, `maxGap=${maxGap}`)
+      check('F3 reduced-motion 用例：无 pageerror', errors.length === 0, errors.join(' | '))
+    } finally {
+      await page.close().catch(() => {})
+    }
+  }
+}
+
+/**
+ * F4 空头像判据：流式草稿期间任何时刻都不存在「有头像但 `ga__col` 里没内容」的 `.ga` 组。
+ * 场景：`mock-chat-blocks`（带思考 / 工具过程行的会话），全部消息档位；回合进行中草稿反复重画
+ * （思考 → 工具 → 正文），原版「三点」与二开草稿之间每切换一次都可能漏出空组。
+ * 检查挂在 MutationObserver（DOM 每次变化）+ rAF（每帧）上，`.ga__col` 高度 < 1 即算无内容。
+ */
+async function runMockAvatar(browser) {
+  const { page, errors } = await mkPage(browser, 390)
+  try {
+    await setLevelOnNewDocument(page, 'all')
+    await page.goto(BASE + '/?mock=1#o=mock-desk.mock-chat-blocks', { waitUntil: 'domcontentloaded', timeout: 20000 })
+    const chat = await waitFn(page, () => (document.querySelector('.page--chat') ? true : null), null, 15000)
+    check('F4 空头像用例：mock 对话页打开', !!chat)
+    await sleep(600)
+    /* mock 主对话一开始标成进行中：先停掉回到空闲，再发一条自己的消息看完整一轮。 */
+    await page.evaluate(() => {
+      const b = document.querySelector('.cmp__go.is-stop')
+      if (b) b.click()
+    })
+    await sleep(600)
+    const armed = await page.evaluate(() => {
+      const msgs = document.querySelector('.msgs')
+      if (!msgs) return false
+      const out = { bad: [], checks: 0, drafts: 0 }
+      window.__ava = out
+      const check = () => {
+        out.checks++
+        if (document.querySelector('.mx-draft')) out.drafts++
+        for (const g of msgs.querySelectorAll('.ga')) {
+          if (!g.querySelector('.ava')) continue
+          const col = g.querySelector(':scope > .ga__col')
+          const h = col ? col.getBoundingClientRect().height : -1
+          if (h < 1) {
+            out.bad.push({ h: Math.round(h * 10) / 10, cls: g.className, html: g.outerHTML.replace(/\s+/g, ' ').slice(0, 220) })
+          }
+        }
+      }
+      window.__avaObs = new MutationObserver(check)
+      window.__avaObs.observe(msgs, { subtree: true, childList: true, characterData: true, attributes: true })
+      const loop = () => {
+        check()
+        window.__avaRaf = requestAnimationFrame(loop)
+      }
+      window.__avaRaf = requestAnimationFrame(loop)
+      check()
+      return true
+    })
+    check('F4 空头像用例：挂上逐帧检查（DOM 变化 + rAF）', armed)
+    await page.type('.cmp__input', '测空头像')
+    await sleep(60)
+    const sent = await page.evaluate(() => {
+      const b = document.querySelector('.cmp__go')
+      if (!b || b.classList.contains('is-off') || b.classList.contains('is-stop')) return false
+      b.click()
+      return true
+    })
+    check('F4 空头像用例：发送消息', sent)
+    const done = await waitFn(
+      page,
+      () => {
+        const d = document.querySelector('.mx-draft')
+        const b = document.querySelector('.cmp__go')
+        return !d && b && !b.classList.contains('is-stop') ? true : null
+      },
+      null,
+      9000
+    )
+    await sleep(300)
+    const res = await page.evaluate(() => {
+      cancelAnimationFrame(window.__avaRaf)
+      if (window.__avaObs) window.__avaObs.disconnect()
+      return { bad: window.__ava.bad, checks: window.__ava.checks, drafts: window.__ava.drafts }
+    })
+    check(
+      'F4 空头像用例：回合跑完、草稿阶段被采到',
+      !!done && res.drafts > 0 && res.checks > 10,
+      JSON.stringify({ done: !!done, drafts: res.drafts, checks: res.checks })
+    )
+    check(
+      'F4 任何时刻都不存在「有头像但 ga__col 内无内容」的组',
+      res.bad.length === 0,
+      res.bad.length ? `${res.bad.length} 次，如 ${JSON.stringify(res.bad[0])}` : `checks=${res.checks}`
+    )
+    check('F4 空头像用例：无 pageerror', errors.length === 0, errors.join(' | '))
+  } finally {
+    await page.close().catch(() => {})
+  }
+}
+
 /* ── 反向注入（改磁盘文件，跑完还原） ─────────────────────────────────────── */
 /** 被改过的源文件原文（还原用；一次 --break 可能改多处 / 多个文件）。 */
 let orig = []
@@ -1226,6 +1490,11 @@ function patchDisk() {
   } else if (BREAK === 'no-live-reset') patchFile(DRAFT, DRAFT_AFTER_LIVE_RE, 'return draft')
   else if (BREAK === 'no-fail-pending-chat') patchFile(PLUS_REAL, FAIL_PENDING_CHAT_RE, '$1if (this.pendingChatActs.size >= 0) return')
   else if (BREAK === 'no-rewind-gate') patchFile(CHAT_ACTS, REWIND_GATE_RE, '{true && (')
+  else if (BREAK === 'no-draft-follow') patchFile(PLUS_BRIDGE, FOLLOW_KEY_RE, 'void 0')
+  else if (BREAK === 'empty-avatar') {
+    patchFile(CHAT_TSX, /const showDots = typing && !ext\?\.dotsHidden/, 'const showDots = typing')
+    patchFile(PLUS_CSS, /(\.mx \.mx-todo \{)/, '.mx .msgs:has(.mx-draft) .bb--dots { display: none; }\n$1')
+  }
 }
 function restoreDisk() {
   for (const o of orig) {
@@ -1272,18 +1541,33 @@ const BREAK_CASES = {
     run: (page) => runNoRewind(page),
     red: 'A8 只声明 chat 不声明 rewind',
     say: '不按 rewind 能力位收口后回滚入口隐藏断言确变红'
+  },
+  'no-draft-follow': {
+    mock: true,
+    red: 'F1 在底部时每次增长后贴底',
+    say: '去掉 ext.followKey 后流式草稿增长的贴底断言确变红'
+  },
+  'empty-avatar': {
+    mock: true,
+    avatar: true,
+    red: 'F4 任何时刻都不存在「有头像但 ga__col 内无内容」的组',
+    say: '只藏三点不撤头像后空头像断言确变红'
   }
 }
 
 async function runBreak(browser) {
   const c = BREAK_CASES[BREAK]
-  const { page, errors, chat } = await openHarness(browser, 390, c.level)
-  try {
-    check(`break ${BREAK} 注入生效：对话页打开`, !!chat)
-    await c.run(page)
-    check(`break ${BREAK} 无 pageerror`, errors.length === 0, errors.join(' | '))
-  } finally {
-    await page.close().catch(() => {})
+  if (c.avatar) await runMockAvatar(browser)
+  else if (c.mock) await runMockFollow(browser)
+  else {
+    const { page, errors, chat } = await openHarness(browser, 390, c.level)
+    try {
+      check(`break ${BREAK} 注入生效：对话页打开`, !!chat)
+      await c.run(page)
+      check(`break ${BREAK} 无 pageerror`, errors.length === 0, errors.join(' | '))
+    } finally {
+      await page.close().catch(() => {})
+    }
   }
   const red = results.find((r) => r.id.startsWith(c.red))
   const ok = !!red && !red.good
@@ -1326,6 +1610,8 @@ async function main() {
     else {
       for (const width of [390, 320]) await runHarness(browser, width)
       await runMock(browser, 390)
+      await runMockFollow(browser)
+      await runMockAvatar(browser)
     }
   } catch (e) {
     console.error('判据崩了：', e && e.stack ? e.stack : e)

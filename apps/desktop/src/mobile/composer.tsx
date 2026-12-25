@@ -185,7 +185,8 @@ export function Composer({
       return
     }
     if (verdict !== 'send') return
-    if (busy && okFiles.length) return store.toast(t('attachBusy'), false)
+    // 回合进行中带附件的消息同样照常发：电脑端 `send` 在 busy 时走 `rt.insert`（insertMessage 收附件），
+    // 与纯文字插入走同一条路（见 main/services/remote/web/adapter.ts 的 sendText）。
     store.outboxOps.send(
       sid,
       outText,

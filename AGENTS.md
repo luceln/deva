@@ -94,6 +94,7 @@ fix(board): 列滚动条不再挤压卡片 Deva-21 / overlay the column scrollba
 
 - **动手前查既有硬规则 + 列边界状态清单**（空 / 长 / 错 / 重复 / 并发），交用户确认。硬规则必须有出处（代码注释里的「硬要求 / A47 / §编号」、`notes/implemented/`、`.deva/design-system.md`），不许凭印象。**「重复」一类最易漏**：同一个纯函数连调两次返回同一值吗？
 - **原型先出无样式骨架再上样式**，骨架阶段难看是对的。结构错了要重画，样式错了只需换 CSS，混在一轮里会连带返工。原型样式从产品文件精确抽取，**禁止手抄 token**。
+- **手机端界面改完先出原型预览给用户看**（#162）：在 `apps/desktop` 跑 `npm run build:mobile-preview`（恒开 mock，产物 `out/mobile-preview/index.html` 单文件），再用 `present_files` 交付它。手机在 App 抽屉「原型预览」页打开（走当前连接，远程中转同样可用）；同 Wi-Fi 也可开 `http://<内网IP>:17800/preview/<sid>/mobile/`。别只让用户重启桌面实例推页再看。
 - **自测不只是看一眼**：每个可点控件点一遍；重复操作试两次；窗口拉窄看一次；核对「显示的」与「实际用的」是不是同一个值。
 - **mock 默认数据要带超长样例**：改界面或 mock 时，每个界面文本域都要有超长样例（超长 = 中文 ≥60 字，或无空格长串 ≥40 字符；判据 `check-mock-extremes.cjs` 强制）。正常长度由默认数据覆盖，空态由界面用例覆盖，不要求每个域都有空串样例。细节见 `apps/desktop/src/renderer/src/dev-mock/README.md` 与 `.deva/qa/` 下的 `check-mock-extremes.cjs`。
 

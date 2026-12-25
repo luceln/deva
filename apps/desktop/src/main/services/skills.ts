@@ -320,13 +320,65 @@ const BUILTIN_SHARPEN: SkillRecord = {
   source: 'builtin'
 }
 
+/**
+ * 内置技能 `prototype-preview` 的正文：指导模型把可交互的 HTML 原型写到约定路径、用 present_files 交付，
+ * 让用户直接在手机 Deva App 的「原型预览」页或电脑端内置浏览器里看。
+ * 关键约束（都与代码口径对齐，改代码时同步改这里）：
+ *  - 只有交付路径以 `/out/mobile-preview/index.html` 或 `/out/pc-preview/index.html` 结尾才自动托管
+ *    （`previews.ts` 的 `previewKindOfSource`，tools.ts 的交付入口也用它）；
+ *  - 交付必须用 `present_files`（`agent-loop.ts` 交付成功后才调 `autoHostDeliveredPreview`）；
+ *  - 单文件（HTML 里不能含 `./assets/`）、gzip 后 ≤ 30MB（`previews.ts` 的 `PREVIEW_GZIP_MAX_BYTES`），
+ *    否则手机端拿不到，只提示「请在电脑上查看」。
+ */
+const PROTOTYPE_PREVIEW_INSTRUCTIONS = `你正在给用户交付一个**可交互的 HTML 原型（页面原型）**，让用户直接在手机或电脑上看效果。
+
+## 何时用
+- 用户要看界面效果、页面原型、可交互原型（手机视口或 PC 视口），或界面改动后要给用户预览时。
+- 原型必须是**一个自包含的 HTML 文件**：CSS、JS、图标全部内联在里面，不要引用 \`./assets/\` 目录、外链脚本、外部字体或图片地址。HTML 里只要出现 \`./assets/\`，系统就判定它是多文件原型，不生成手机端的单文件副本，手机上看不到。
+
+## 输出路径（决定会不会被自动托管）
+- 手机视口（手机页面、App 页面）：写到 \`out/mobile-preview/index.html\`
+- PC 视口（桌面网页、管理后台）：写到 \`out/pc-preview/index.html\`
+- 路径相对**当前项目根目录**，文件名必须是 \`index.html\`。只有交付的绝对路径以 \`/out/mobile-preview/index.html\` 或 \`/out/pc-preview/index.html\` 结尾（不区分大小写）时，系统才会把它登记为「原型预览」；其它路径交付只会当普通文件，没有预览入口。
+- 同一会话同一视口只登记一份：改了原型直接覆盖同一个文件再交付一次。
+
+## 交付
+- 写完必须用 \`present_files\` 交付那个文件的**绝对路径**——只有交付才会触发自动登记，不交付就没有预览入口。
+- 不要自己起本地服务器，也不要让用户自己去开浏览器看文件路径。
+
+## 告诉用户在哪看
+- 手机：打开手机 Deva App，在抽屉里点「原型预览」页，点开这一条就能看。走当前连接，局域网直连和远程中转都能看，不需要手机和电脑在同一个 Wi-Fi。
+- 电脑：对话里的交付卡上，原型那一行带「原型」徽标，点整行就在 Deva 的内置浏览器里打开（手机原型默认用 iPhone 16 设备预设，PC 原型自适应）；旁边的外链图标用系统浏览器打开。
+
+## 坑
+- 单文件原型压成 gzip 后超过 30MB，或引用了 \`./assets/\` 等外部资源：手机端拿不到，只会提示「请在电脑上查看」。去掉大图 base64、精简假数据或改为内联后再交付。
+- 原型只读本地假数据（mock），不要在原型里请求后端接口、也不要写入真实密钥。`
+
+/** 内置 `prototype-preview`：随安装包分发、全角色可用的原型预览交付指引（#162）。 */
+const BUILTIN_PROTOTYPE_PREVIEW: SkillRecord = {
+  id: 'prototype-preview',
+  name: 'prototype-preview',
+  description:
+    '把可交互的 HTML 页面原型做成单文件并交付给用户看：手机视口写到 out/mobile-preview/index.html、PC 视口写到 out/pc-preview/index.html，用 present_files 交付后用户在手机 Deva App 的「原型预览」页或电脑端内置浏览器里打开。用户说「出个原型看看」「做个页面原型」「原型预览」时用。',
+  trigger: '用户要看页面原型、可交互原型、界面效果预览（手机或 PC 视口），或界面改动后要给用户看原型时触发。',
+  allowedTools: ['present_files'],
+  license: '',
+  compatibility: '',
+  metadata: {},
+  instructions: PROTOTYPE_PREVIEW_INSTRUCTIONS,
+  enabled: true,
+  roles: null,
+  source: 'builtin'
+}
+
 /** 内置元技能按 id 索引（generalize：不同保留 id 返回各自的内置常量，勿一律返回 create-skill）。 */
 const BUILTIN_SKILLS: SkillRecord[] = [
   BUILTIN_CREATE_SKILL,
   BUILTIN_CREATE_AGENT,
   BUILTIN_CREATE_MCP,
   BUILTIN_REFRAME,
-  BUILTIN_SHARPEN
+  BUILTIN_SHARPEN,
+  BUILTIN_PROTOTYPE_PREVIEW
 ]
 const BUILTIN_BY_ID = new Map<string, SkillRecord>(BUILTIN_SKILLS.map((s) => [s.id, s]))
 
@@ -567,13 +619,15 @@ export function setSkillEnabled(id: string, enabled: boolean): boolean {
 // ── 运行期（chat.ts 直接调用）───────────────────────────────────────────────
 
 /**
- * 内置元技能离不开的工具。对话里没有这个工具时（成员会话、定时任务、子智能体都剔除了创建类工具），该技能既不列出
+ * 内置技能离不开的工具。对话里没有这个工具时（成员会话、定时任务、子智能体都剔除了创建类工具；
+ * 成员会话与子智能体也没有 present_files，见 tool-catalog.ts 的 member / subagent: false），该技能既不列出
  * 也不加载——不然模型看到清单会以为自己能做，加载后才发现调不了。
  */
 const BUILTIN_REQUIRES: Record<string, string> = {
   'create-skill': 'create_skill',
   'create-agent': 'propose_agent',
-  'create-mcp': 'create_mcp'
+  'create-mcp': 'create_mcp',
+  'prototype-preview': 'present_files'
 }
 
 /**

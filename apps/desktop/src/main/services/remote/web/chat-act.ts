@@ -3,6 +3,7 @@ import type { RewindMode } from '../../../../shared/chat-protocol'
 import type { WebServerFrame } from '../../../../shared/remote-web'
 import { getChatRuntime } from '../../chat'
 import { revealDelivered } from '../../deliverables'
+import { retryPreview } from '../../previews'
 
 /**
  * 手机端 plus 扩展：会话动作（#121，`plus_chat_act`）。
@@ -25,6 +26,10 @@ import { revealDelivered } from '../../deliverables'
  *  - `stop-subagent`：`{ id }`（停掉的后台任务 id；同 `chat:stop-subagent`，找不到 / 已结束回 `not-found`）
  *  - `reveal`：`{ tool, index }`（在电脑上显示的那个交付物；同 `deliverables:reveal`：载荷缺字段 / 没有可用 path 的
  *    旧交付物回 `invalid`，目标对不上（无此调用 / 无此序号 / 文件不在磁盘上）回 `not-found`）
+ *  - `preview-retry`（#170）：`{ ok, error?, message? }`——按 preview id（mobile / pc）重新登记那份原型预览
+ *    （同 `previews.ts` 的 retryPreview：find source → autoHostDeliveredPreview）；id 不认回 `invalid`、
+ *    会话不存在回 `not-found`；找不到产物 / 没交付记录时帧仍是成功，`data.ok === false` 且带 `error` + 可读 `message`。
+ *    没有新开 plus 能力名：`chat` 已覆盖本动作（手机端拿不到 `chat` 能力就不发它）。
  *
  * ## 不做
  * 不校验会话是否成员会话（主对话与成员会话一视同仁）；不在服务端做二次确认（回滚的「覆盖冲突文件」由手机
@@ -41,7 +46,8 @@ const ACT_KEYS: readonly PlusChatActKey[] = [
   'rewind-undo',
   'delete-turns',
   'stop-subagent',
-  'reveal'
+  'reveal',
+  'preview-retry'
 ]
 
 function isRewindMode(v: unknown): v is RewindMode {
@@ -148,6 +154,16 @@ export function handlePlusChatAct(
           if (r === 'invalid') return fail('invalid', '这个交付物没有可用的电脑路径，无法在电脑上显示。')
           if (r === 'not-found') return fail('not-found', '这个对话里没有这个交付文件，或文件已不存在。')
           return ok(kind, { tool, index: a.index })
+        }
+        case 'preview-retry': {
+          // #170：id 不认 / 会话不存在是帧级错误（rejected）；其余（找不到产物、登记失败）是 data.ok:false + 可读 message。
+          const r = await retryPreview(sid, typeof a.id === 'string' ? a.id.trim() : a.id)
+          if (r.status === 'rejected') return fail(r.error, r.message)
+          return ok(kind, {
+            ok: r.ok,
+            ...(r.error ? { error: r.error } : {}),
+            ...(r.message ? { message: r.message } : {})
+          })
         }
       }
     } catch (e) {

@@ -139,6 +139,19 @@ export const SESSIONS = [
     model: 'preview:deepseek-v4',
     effort: 'default',
     archived: false
+  },
+  {
+    /* #170 交付卡「重新登记」演练场：见 `MESSAGES.sess_preview_deliver` 与 bridge 的 `previews` 桩。
+       排到最后（updatedAt 最旧），不抢预览首屏。 */
+    id: 'sess_preview_deliver',
+    title: '原型交付卡与重新登记',
+    createdAt: T0 - 86400000 * 14,
+    updatedAt: T0 - 86400000 * 13,
+    personaId: 'general',
+    focusRoot: 'E:\\deva',
+    model: 'preview:deepseek-v4',
+    effort: 'default',
+    archived: false
   }
 ]
 
@@ -755,6 +768,37 @@ export const MESSAGES: Record<string, unknown[]> = {
         }
       ],
       durationMs: 3600
+    }
+  ],
+  /* #170 交付卡「重新登记」演练场。一次 present_files 交付 4 个文件：
+     1. 手机原型入口、没登记成功（inspect 没带 preview）→ 该行显示「重新登记」；
+     2. PC 原型入口、没登记成功 → 同样显示「重新登记」（验 kind 按路径判定为 pc）；
+     3. PC 原型入口、已登记（mock 的 `previews` 桩预置了登记）→ 原型行（「查看原型」+ 原型徽标），不出按钮；
+     4. 普通文件 → 不出「重新登记」。
+     inspect / thumbnail / previews.ensure 的假实现见 bridge.ts 的 `deliverables` 与 `previews`。 */
+  sess_preview_deliver: [
+    { role: 'user', text: '把两个原型和说明文档一起交付，看看交付卡上的原型入口长什么样。', attachments: [] },
+    {
+      role: 'assistant',
+      blocks: [
+        { kind: 'text', text: '已生成手机原型、PC 原型和说明文档，一起交付。' },
+        {
+          kind: 'tool',
+          id: 'tool_preview_deliver',
+          name: 'present_files',
+          args: {
+            paths: [
+              'E:\\deva\\demo\\mobile-demo\\out\\mobile-preview\\index.html',
+              'E:\\deva\\demo\\pc-demo\\out\\pc-preview\\index.html',
+              'E:\\deva\\demo\\pc-registered\\out\\pc-preview\\index.html',
+              'E:\\deva\\demo\\reports\\release-summary.md'
+            ]
+          },
+          status: 'ok',
+          summary: '4 个文件'
+        }
+      ],
+      durationMs: 5200
     }
   ]
 }
