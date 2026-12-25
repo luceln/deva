@@ -12,7 +12,20 @@
  *    （进 `takeNotices`，下次输入带入）。`wake:false` 必须真进队列、不能被吞。
  * 4. **文案只陈述用户做了什么**（`m_6bce97f4`）：不出现「用户认可 / 用户希望 / 按用户意见」。
  *
- * ## 反向验证（跑完手工做，做完必须恢复）
+ * ## 反向验证（可执行）
+ *
+ * `--break=<name>` 用 esbuild 插件在内存里改源码（锚点不在就报错，防「反向注入其实是锚点失效」），
+ * 随后核对该红的断言确实红了：
+ *
+ * | `--break=` | 注入什么 | 必须变红的断言 |
+ * | --- | --- | --- |
+ * | `re-add-ack` | 恢复 #198 删掉的 `ackEnd` 段（只在起轮路径生效） | `T7` |
+ * | `ack-in-body` | 把收尾句塞回 `board-notice` 的共用 body（= #24 之前的形态） | `T1` / `T4` |
+ *
+ * 更早的 `break-board-ack-scope.cjs` 就是这两条注入的另一份实现，已随 #198 并进来（那个脚本的前提
+ * 「起轮路径该带收尾句」已经不成立，留着只会一直红）。
+ *
+ * 其余的破坏方式仍需手工做（做完必须恢复）：
  *
  * | 破坏方式 | 应变红的断言 |
  * | --- | --- |
@@ -29,7 +42,7 @@
  * | 把 `board-ipc.ts` `assign-child` 的 `noop` 改成恒 false（或删掉 `if (!r.ok || noop) return r` 里的 `noop`） | `human-writes` 的 W A26–A28（独立卡移出）、A30（同父重复挂入） |
  * | 删掉 `req-resolve.ts` `resolveAdvance` 的 `queueBoardNotice` | `advance` 的 A1 |
  *
- * 用法：node .deva/qa/check-board-action-notice.cjs [--child <场景>]
+ * 用法：node .deva/qa/check-board-action-notice.cjs [--child <场景>] [--break=<name>]
  */
 'use strict'
 const fs = require('fs')
@@ -37,12 +50,59 @@ const os = require('os')
 const path = require('path')
 const { spawnSync } = require('child_process')
 const { stripComments } = require('./lib/strip-comments.cjs')
+const H = require('./lib/updater-harness.cjs')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
 const SRC = path.join(REPO, 'apps', 'desktop', 'src')
 const SVC = path.join(SRC, 'main', 'services')
 const STUB = path.join(QA, 'stub-electron.cjs')
+
+/** `--break=<name>` 的名字（没有就空串）。 */
+const BREAK = H.breakArg()
+
+/**
+ * 反向注入：两条都把 #198 删掉的收尾指令加回去，看断言会不会红。
+ *
+ * `re-add-ack` 恢复的是「按作用域生效」的原貌（只有 `noticeTurnContent` 传 true）；
+ * `ack-in-body` 回到更早的形态（收尾句长在共用 body 里，两条投递路径都带）。两条都要成立：
+ * 只验一条的话，「两条路径正文一致」这条新不变量没被反向验证过。
+ */
+const BREAKS = {
+  're-add-ack': {
+    file: /background-tasks\.ts$/,
+    edits: [
+      [
+        'function noticeText(queue: PendingNotice[]): string {',
+        "function noticeText(queue: PendingNotice[], ackEnd = false): string {\n  const ack = ackEnd ? '\\n\\n请用一句话确认收到后结束本轮，等待用户下一步指示。' : ''"
+      ],
+      ["  return queue.map((n) => n.body).join('\\n\\n') + tail", "  return queue.map((n) => n.body).join('\\n\\n') + ack + tail"],
+      ['    noticeText(queue)\n  )', '    noticeText(queue, true)\n  )']
+    ]
+  },
+  'ack-in-body': {
+    file: /board-notice\.ts$/,
+    edits: [
+      [
+        "      batch.items.map((w) => `· ${w.text}`).join('\\n')",
+        "      batch.items.map((w) => `· ${w.text}`).join('\\n') +\n      (wake ? '\\n\\n请用一句话确认收到后结束本轮，等待用户下一步指示。' : '')"
+      ]
+    ]
+  }
+}
+
+const BREAK_WANT = {
+  /* 注入的 ack 段不区分 `shown`、也不区分哪条通知，所以凡走 `noticeText` 的路径都会带上：
+   * 起轮正文（T7）、shown 分支（T10）、以及「两条路径正文一致」那条不变量（T11）都会红。 */
+  're-add-ack': ['T7', 'T10', 'T11'],
+  'ack-in-body': ['T1', 'T4', 'T11']
+}
+
+/* 名字写错了就直接收场：让 esbuild 插件在九个子进程里各抛一次只会刷一屏看不懂的「子进程异常退出」。 */
+if (BREAK && !BREAK_WANT[BREAK] && process.argv[2] !== '--child') {
+  console.log(`--break=${BREAK} 不认识（可选：${Object.keys(BREAK_WANT).join(' / ')}）`)
+  process.exit(1)
+}
 
 const NOW = 1700000000000
 const SID = 'sess-notice'
@@ -117,12 +177,14 @@ async function runChild(scenario) {
       `export * as stub from ${JSON.stringify(STUB)}`
     ].join('\n')
   )
-  const b = esbuild.buildSync({
+  /* `buildSync` 不支持 plugins，而 `--break` 靠 esbuild 插件在内存里改源码，所以这里走异步 build。 */
+  const b = await esbuild.build({
     entryPoints: [entry],
     bundle: true,
     write: false,
     platform: 'node',
     format: 'cjs',
+    ...(BREAK ? { plugins: [H.makeBreakPlugin(BREAK, BREAKS)] } : {}),
     target: 'node20',
     logLevel: 'silent',
     alias: { electron: STUB },
@@ -190,19 +252,21 @@ async function runChild(scenario) {
     assert('X3 唤醒的正文里 false 那条也在（不因最后一条 false 被吞）', /推进到/.test(q[0].body) && /标签/.test(q[0].body), q[0].body.replace(/\n/g, '⏎'))
   }
 
-  // ── text-split：收尾提示只进「专为通知起的一轮」，绝不进注入进行中的轮 ─────────────
-  if (scenario === 'text-split') {
+  // ── no-ack：通知正文不带任何收尾指令，两条投递路径都验（#198）──────────────────
+  if (scenario === 'no-ack') {
     writeBoard([card(CARD, 1, { column: 'planned' })])
     seedSession()
     lock()
     M.notice.queueBoardNotice(SID, { text: '用户确认把 #1「卡 1」推进到「实现中」', wake: true })
     M.notice.flushBoardNotices(SID)
     const q = notices()
-    const ACK = /结束本轮/
+    /* 咬「结束本轮」与它后面那半句两种字样：只咬其中一个，#198 把句子改个说法就又漏过去。 */
+    const ACK = /结束本轮|等待用户下一步指示|等待用户的新指示/
     const flat = (s) => (s ?? '').replace(/\n/g, '⏎')
     assert('T1 唤醒通知的 body 不含收尾指令', q.length === 1 && !ACK.test(q[0].body), flat(q[0]?.body))
     assert('T2 body 里没有「停止 / 暂停」这类指令', !/(停止|暂停)/.test(q[0]?.body ?? ''), flat(q[0]?.body))
-    assert('T3 唤醒通知带上 ackTurnEnd 标记', q[0]?.ackTurnEnd === true, String(q[0]?.ackTurnEnd))
+    /* #198 删掉了整个 `ackTurnEnd` 字段：入队对象上不该再有它（运行时的真对象，不是 grep 源码）。 */
+    assert('T3 通知对象上不再有 ackTurnEnd 标记（字段已删）', q.length === 1 && !('ackTurnEnd' in q[0]), JSON.stringify(Object.keys(q[0] ?? {})))
 
     /* 会话忙（上面已上锁）→ 通知随工具结果注入**正在进行的**那一轮，走的就是 takeNotices。
      * 这一条咬的是「主任务被通知停掉」那个缺陷，别再被 body 顺带带回来。 */
@@ -211,7 +275,7 @@ async function runChild(scenario) {
     assert('T5 忙时注入仍带通用尾注「请据此继续推进原来的任务」', /请据此继续推进原来的任务/.test(injected ?? ''), flat(injected))
     assert('T6 注入后队列清空（既有语义不变）', notices().length === 0, String(notices().length))
 
-    /* 专为通知起一轮：那一轮上下文只有这条通知，收尾提示必须还在（否则模型会自己找活干）。 */
+    /* 专为通知起一轮：不再替模型判断该不该收尾（#198），正文与忙时注入逐字一致。 */
     const model = { adapter: 'openai', providerId: '', baseURL: '', model: '' }
     const fresh = M.bg.noticeTurnContent([
       {
@@ -219,12 +283,16 @@ async function runChild(scenario) {
         headline: '看板动作',
         body: '【看板动作】用户刚刚在界面上做了这些事：\n· 用户确认把 #1「卡 1」推进到「实现中」',
         wake: true,
-        ackTurnEnd: true,
         model
       }
     ])
-    assert('T7 专为通知起的那一轮带收尾提示', ACK.test(fresh), flat(fresh))
+    assert('T7 专为通知起的那一轮也不带收尾提示', !ACK.test(fresh), flat(fresh))
     assert('T8 起轮正文同样保留通用尾注', /请据此继续推进原来的任务/.test(fresh), flat(fresh))
+    assert(
+      'T11 起轮正文 = 通知行 + 忙时注入的同一段正文（两条路径正文与尾注逐字一致）',
+      fresh === `看板动作\n${injected}`,
+      JSON.stringify({ fresh: flat(fresh).slice(0, 120), injected: flat(injected).slice(0, 120) })
+    )
 
     /* shown 分支（内容已直接显示给用户）文案不许被这次改动碰坏。 */
     const shownText = M.bg.noticeTurnContent([
@@ -235,7 +303,7 @@ async function runChild(scenario) {
       /不必转述/.test(shownText) && !/请据此继续推进原来的任务/.test(shownText),
       flat(shownText)
     )
-    assert('T10 shown 通知没有 ackTurnEnd 时不拼收尾指令', !ACK.test(shownText), flat(shownText))
+    assert('T10 shown 通知同样不拼收尾指令', !ACK.test(shownText), flat(shownText))
   }
 
   // ── advance：确认推进 → wake:true 通知 ─────────────────────────────────────
@@ -803,7 +871,7 @@ function runParent() {
   const SCENARIOS = [
     ['merge', 'M 一次操作两处记录 → 合并成一条'],
     ['mixed-wake', 'X 混批 wake 取并集、不丢信息'],
-    ['text-split', 'T 收尾提示只进专为通知起的那一轮（忙时注入不带）'],
+    ['no-ack', 'T 通知正文不带任何收尾指令（两条投递路径都验，#198）'],
     ['advance', 'A 确认推进 → 唤醒通知'],
     ['decision', 'D 确认决策 → 唤醒通知'],
     ['draft', 'C 确认草稿 → 唤醒通知'],
@@ -812,12 +880,17 @@ function runParent() {
     ['human-writes', 'W 人工写入口（含 #36 两条新通道）各出一条通知、wake 分档正确、幂等空操作不发通知']
   ]
 
+  /* 反向注入时要核对「哪条断言变红了」，所以把子进程里 FAIL 的断言 id 收集起来。 */
+  const RED_IDS = new Set()
   for (const [name, label] of SCENARIOS) {
     console.log(`\n${label}`)
-    const r = spawnSync(process.execPath, [__filename, '--child', name], { encoding: 'utf8' })
+    const r = spawnSync(process.execPath, [__filename, '--child', name, ...(BREAK ? [`--break=${BREAK}`] : [])], {
+      encoding: 'utf8'
+    })
     const out = (r.stdout || '') + (r.stderr || '')
     const p = (out.match(/^\s+PASS /gm) || []).length
     const f = (out.match(/^\s+FAIL /gm) || []).length
+    for (const m of out.matchAll(/^\s+FAIL (\S+)/gm)) RED_IDS.add(m[1])
     for (const line of out.split('\n')) if (/^\s+(PASS|FAIL|〔)/.test(line)) console.log(line)
     pass += p
     fail += f
@@ -941,9 +1014,50 @@ function runParent() {
     assert('S5 确认决策发了通知', /textDecision\(/.test(rr), 'textDecision')
     assert('S6 确认草稿发了通知', /textConfirmDraft\(/.test(rr), 'textConfirmDraft')
     assert('S7 「先不动」也发了通知（wake:false）', /textAdvanceHold\(/.test(rr), 'textAdvanceHold')
+
+    /* ── #198：通知轮的收尾指令整套删掉，不留残迹 ──
+     * 只删「拼装」而留下字段／调用参数的话，下一个人会以为它还有作用（写了 marker 却没处生效），
+     * 迟早又拼回去。这里三处一起咬：字段、拼装函数签名、以及那句的字面。 */
+    const bg = stripComments(fs.readFileSync(path.join(SVC, 'background-tasks.ts'), 'utf8'))
+    assert('S8 background-tasks.ts 不再有 ackTurnEnd 字段', !/ackTurnEnd/.test(bg), /ackTurnEnd/.test(bg) ? '仍有' : '已删')
+    assert(
+      'S9 noticeText 不再有 ackEnd 参数（拼装点已删，不是留着不用）',
+      /function noticeText\(queue: PendingNotice\[\]\): string/.test(bg) && !/ackEnd/.test(bg),
+      (bg.match(/function noticeText\([^)]*\)/) || ['未找到'])[0]
+    )
+    assert('S10 board-notice.ts 不再有 ackTurnEnd 标记', !/ackTurnEnd/.test(notice), /ackTurnEnd/.test(notice) ? '仍有' : '已删')
+    /* 全 main 源码搜那句字面（`agent-loop.ts` 的「用户忽略了这份计划」是另一句、措辞不同，不会误伤）。
+     * 先剥注释：注释里写「去掉了哪一句」是必要的说明，不是残留的拼装代码。 */
+    const sentence = '请用一句话确认收到后结束本轮'
+    const offenders = []
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name)
+        if (e.isDirectory()) walk(p)
+        else if (/\.ts$/.test(e.name) && stripComments(fs.readFileSync(p, 'utf8')).includes(sentence)) {
+          offenders.push(path.relative(SVC, p))
+        }
+      }
+    }
+    walk(path.join(SRC, 'main'))
+    assert('S11 main 源码里没有「请用一句话确认收到后结束本轮」这句', offenders.length === 0, offenders.join(',') || '0 命中')
   }
 
   console.log(`\n结果：PASS ${pass} / FAIL ${fail}`)
+
+  if (BREAK) {
+    /* 反向注入：核对该红的断言确实红了（口径同 lib/updater-harness.cjs 的 finish）。 */
+    const want = BREAK_WANT[BREAK]
+    if (!want) {
+      console.log(`\n  --break=${BREAK} 不认识（可选：${Object.keys(BREAK_WANT).join(' / ')}）`)
+      process.exit(1)
+    }
+    const red = RED_IDS
+    const missed = want.filter((id) => !red.has(id))
+    for (const id of want) console.log(`  ${red.has(id) ? 'RED ' : 'GREEN'} ${id}（注入 ${BREAK} 后应当变红）`)
+    console.log(missed.length ? `\n  反向失败：${missed.join(', ')} 没变色` : '\n  反向通过：该红的都红了')
+    process.exit(missed.length > 0 ? 1 : 0)
+  }
   process.exit(fail ? 1 : 0)
 }
 

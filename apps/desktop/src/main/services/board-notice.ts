@@ -32,10 +32,10 @@
  *
  * 只陈述**用户实际做了什么**（`m_6bce97f4`）：不写「用户认可 / 希望 / 按用户意见」。
  *
- * 需要 AI 收尾时**不写进正文**：正文有两条投递路径（专为它起一轮 / 会话忙时注入正在进行的轮），
- * 写进去会让后者那轮把主任务停掉。改用 `ackTurnEnd` 标记，由 `background-tasks.ts` 的
- * `noticeTurnContent`（只用于起新轮）拼上「请用一句话确认收到后结束本轮」。
- * 这句本身是照上游 `agent-loop.ts` 里「用户忽略了这份计划」那条的写法。
+ * 正文里**不写任何收尾 / 停止指令**：同一条正文有两条投递路径（专为它起一轮 / 会话忙时注入正在进行的轮），
+ * 写进去会让后者那一轮把主任务停掉。这一条现在是全链路成立——`background-tasks.ts` 的两条路径都不再拼
+ * 收尾指令（#198 去掉了原先只给「专为通知起的一轮」加的那句「请用一句话确认收到后结束本轮」）。
+ * 模型自己看通知内容决定回一句还是接着处理，不由我们替它判断。
  *
  * ## 为什么放 IPC 层与 `req-resolve` 层，不放领域写函数
  *
@@ -121,8 +121,8 @@ export function flushBoardNotices(sessionId?: string): number {
      *
      * 这条 body 有两条投递路径：专为通知起一轮（`noticeTurnContent`）、以及会话忙时随工具结果注入
      * **正在进行的**那一轮（`takeNotices` → `noticeText`）。后者是同一个字符串，写在这里就等于让
-     * 「正在干活的那一轮」收到「结束本轮」——实测会把主任务当场停掉。
-     * 要模型收尾时用 `ackTurnEnd` 标记，由 `background-tasks.ts` 只在起新轮那处拼上（见该字段注释）。
+     * 「正在干活的那一轮」收到「结束本轮」——实测会把主任务当场停掉。而两条路径拼装出来的正文与尾注
+     * 现在完全一致，也都**不带**收尾指令（#198），所以这里不放，两条路径就都不会有。
      */
     const body =
       '【看板动作】用户刚刚在界面上做了这些事：\n' +
@@ -132,7 +132,6 @@ export function flushBoardNotices(sessionId?: string): number {
       headline: head,
       body,
       wake,
-      ackTurnEnd: wake,
       model: modelOf(sid)
     })
     sent++

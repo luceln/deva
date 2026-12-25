@@ -36,13 +36,6 @@ export interface PendingNotice {
   wake: boolean
   /** 派发时的模型：自动起轮时本对话模型解析不了就用它。 */
   model: ChatModelConfig
-  /**
-   * 用户只是在界面上点了做什么（看板动作通知）：**专为它起的那一轮**只要回一句「收到」就该收尾。
-   *
-   * 这个标记只在 `noticeTurnContent`（专为通知起轮）里生效；会话忙时随工具结果注入**正在进行的**那一轮
-   * 走 `takeNotices` → `noticeText(queue)`，不带收尾提示——那一轮有实际的活要干。
-   */
-  ackTurnEnd?: boolean
   /** 内容已直接显示给用户（成员交差、用户直接跟成员说的话）：主智能体不必转述。 */
   shown?: boolean
   /** 派发它的那一轮是手机端发起的：为它自动起的一轮同样按手机端算（全是这种通知时）。 */
@@ -97,33 +90,28 @@ export function takeNotices(sessionId: string): string | null {
 }
 
 /**
- * 通知正文：各条 body 依次拼接 +（可选）收尾提示 + 通用尾注。
+ * 通知正文：各条 body 依次拼接 + 通用尾注。
  *
- * `ackEnd` **只在专为通知起的那一轮**传 true（见 `noticeTurnContent`）：那一轮的上下文只有这条通知，
- * 让模型回一句「收到」就收尾是对的。会话忙时通知随工具结果注入**正在进行的**那一轮，走
- * `takeNotices` → `noticeText(queue)`，默认**不带**——那一轮有实际的活要干，读到「结束本轮」就会把任务停下
- * （实测：用户在跑着的会话里点看板，主任务当场收尾）。
+ * **不拼任何收尾 / 停止指令**（用户 2026-12-25 拍板去掉「请用一句话确认收到后结束本轮」：#198）。
+ * 原因：同一条正文有两条投递路径——专为它起一轮（`noticeTurnContent`）与会话忙时随工具结果注入
+ * **正在进行的**那一轮（`takeNotices`）。后者那一轮有实际的活要干，读到「结束本轮」就会把主任务当场停下；
+ * 而前者也不该由我们替模型判断「这条通知值不值得继续干活」。回一句还是接着处理，交给模型自己看通知内容决定。
  *
- * 收尾提示排在通用尾注**之前**，与它原本长在看板 body 末尾时的顺序一致；尾注
- * 「请据此继续推进原来的任务」是上游原文，位置与措辞都不动。
+ * 两条路径因此**正文一致**，差异只在 `noticeTurnContent` 多出的通知行与回传块（见该函数）。
  */
-function noticeText(queue: PendingNotice[], ackEnd = false): string {
-  const ack =
-    ackEnd && queue.some((n) => n.ackTurnEnd)
-      ? '\n\n请用一句话确认收到后结束本轮，等待用户下一步指示。'
-      : ''
+function noticeText(queue: PendingNotice[]): string {
   const tail = queue.every((n) => n.shown)
     ? '\n\n（以上是系统自动发送的通知，不是用户发来的消息。这些内容用户已经直接看到，不必转述；需要据此安排下一步时再用。）'
     : '\n\n（以上是系统自动发送的后台任务通知，不是用户发来的消息。请据此继续推进原来的任务；结论里对用户要紧的部分，记得转述给用户（标明已直接显示给用户的除外）。）'
-  return queue.map((n) => n.body).join('\n\n') + ack + tail
+  return queue.map((n) => n.body).join('\n\n') + tail
 }
 
 /**
- * 「专为通知起的那一轮」的消息正文（不含 `NOTIFY_MARKER`）：通知行 + 回传块 + 正文 + 收尾提示。
+ * 「专为通知起的那一轮」的消息正文（不含 `NOTIFY_MARKER`）：通知行 + 回传块 + 正文。
  *
- * 两个起轮路径（看板评论那一路、纯通知那一路）**共用它**，收尾提示因此只有一个拼装点，
- * 不会出现「改了一条路径、忘了另一条」。`takeNotices`（随工具结果注入进行中的轮 / 随用户下一条消息）
- * **不**用它，也就永远拿不到收尾提示。
+ * 两个起轮路径（看板评论那一路、纯通知那一路）**共用它**，所以「起轮那条消息长什么样」只有一个拼装点，
+ * 不会出现「改了一条路径、忘了另一条」。它与 `takeNotices`（随工具结果注入进行中的轮 / 随用户下一条消息）
+ * 的差别只有前面的通知行与回传块——**正文与尾注完全一致**，都不带收尾指令（见 `noticeText`）。
  */
 export function noticeTurnContent(queue: PendingNotice[]): string {
   return (
@@ -134,7 +122,7 @@ export function noticeTurnContent(queue: PendingNotice[]): string {
       .map((n) => n.reportBlock)
       .join('\n') +
     (queue.some((n) => n.reportBlock) ? '\n' : '') +
-    noticeText(queue, true)
+    noticeText(queue)
   )
 }
 
