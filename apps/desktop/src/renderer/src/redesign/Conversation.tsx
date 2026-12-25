@@ -183,6 +183,101 @@ function lastTopOf(el: HTMLElement, next?: number): number {
 }
 
 /**
+ * 视野锚点：内容高度变化（收起工作过程、卡片收敛成一行、流式正文变长）前后，把读者正在看的那一行钉住。
+ *
+ * 为什么需要：`.cf-msgs` 关掉了浏览器的滚动锚定（`overflow-anchor: none`，见 redesign.css——补段那套手写
+ * 落位与它各算一遍会打架），于是内容高度一变、`scrollTop` 不动，画面就整体滑一截：收缩发生在视野上方时，
+ * 读者正在读的内容被整段推走。这里按锚点相对视口顶的偏移把 `scrollTop` 补回来。
+ *
+ * 锚点取**视野上沿那个元素**（`elementsFromPoint`，细到段落里的一行），不取消息根节点：收缩常常就发生在
+ * 读者正在读的这条消息内部（末条里那张卡收进时间轴），消息根节点一动不动，量不出位移。
+ * 元素被换掉（卡片收敛、块重建）时退回消息根节点，两者各记各的偏移。
+ *
+ * 与补段的 `anchorRef` / `restoreAnchor` 是两套：那套只在补一段更早历史时用，抓取与落位之间隔着一次渲染、
+ * 由 `loadingRef` 管闸门；这套每次布局都重记，覆盖流式正文与卡片收敛这些随时发生的高度变化。
+ * 贴底时一律不记也不补——由落底副作用直接落到新的底部。
+ */
+const visAnchorMap = new WeakMap<
+  HTMLElement,
+  { node: HTMLElement | null; nodeDoc: number; id: string; rootDoc: number; scrollTop: number } | null
+>()
+
+/** 元素在「内容坐标系」里的位置：不随 `scrollTop` 变，只随内容自身移动（收缩、插入）变。 */
+function docPosOf(el: HTMLDivElement, n: HTMLElement): number {
+  return n.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
+}
+
+/** 视野上沿那个元素（`.cf-msgs` 内最深、且不吸顶的一个），取不到时给 null。 */
+function topElementOf(el: HTMLDivElement): HTMLElement | null {
+  const box = el.getBoundingClientRect()
+  // 取中间那一列：消息正文居中对齐，上沿正中基本都落在正文里，而不是头像列或左侧留白上。
+  for (const n of document.elementsFromPoint(box.left + el.clientWidth / 2, box.top + 2)) {
+    if (n === el || !el.contains(n)) continue
+    // 吸顶 / 固定的元素不跟内容走（工作过程折叠条吸在可视区上沿）：拿它当锚点量不出任何位移。
+    const pos = getComputedStyle(n).position
+    if (pos === 'sticky' || pos === 'fixed') continue
+    return n as HTMLElement
+  }
+  return null
+}
+
+/** 记下视野上沿的位置（脱离跟随时才记）。 */
+function captureVisual(el: HTMLDivElement, following: boolean): void {
+  if (following) {
+    visAnchorMap.delete(el)
+    return
+  }
+  const node = topElementOf(el)
+  const root = node?.closest<HTMLElement>('[data-msg-id]') ?? null
+  visAnchorMap.set(el, {
+    node,
+    nodeDoc: node ? docPosOf(el, node) : 0,
+    id: root?.dataset.msgId ?? '',
+    rootDoc: root ? docPosOf(el, root) : 0,
+    scrollTop: el.scrollTop
+  })
+}
+
+/**
+ * 把锚点摆回原来相对视口顶的位置。
+ *
+ * **量的是锚点在内容坐标系里挪了多少**（{@link docPosOf}），不是它相对视口挪了多少：
+ * 后者混着浏览器夹位量——内容变矮到「滚动余量不够」时，浏览器会在布局那一刻把 `scrollTop` 夹到新上限，
+ * 等于画面已经自己往下滑了一截。夹位量与收缩量在「相对视口」的位移里加在一起，分不开；
+ * 而在内容坐标系里，夹位根本不影响锚点的位置，量到的就是纯粹的内容位移。
+ * 真机实测（900×520，展开的需求卡收起详情）：相对视口算会多补一段夹位量，200px 的收缩被补成 290px、一路夹到顶。
+ *
+ * 落点 = 变化前的 `scrollTop` 减去「锚点在内容坐标系里上移了多少」，于是读者正在看的那一行不动；
+ * 收缩发生在视野下方时锚点位置不变，`scrollTop` 也就不动。落点由浏览器夹到 `[0, max]`：
+ * 收缩量超过滚动余量时读者会落到新的底部，这是物理上唯一可能的位置（底部上移了那么多），
+ * 也是「不靠留白占位」的代价。
+ *
+ * 写完后把基线的 `scrollTop` 同步成实际采纳值，保证幂等：同一次收缩 RO 与 scroll 两条路径都会调到这里，
+ * 不幂等就会把自己刚写的位移当成内容位移再补一遍。
+ */
+function restoreVisual(el: HTMLDivElement): void {
+  const a = visAnchorMap.get(el)
+  if (!a) return
+  let node: HTMLElement | null = null
+  let doc = a.nodeDoc
+  if (a.node && a.node.isConnected) node = a.node
+  else if (a.id) {
+    node = el.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(a.id)}"]`)
+    doc = a.rootDoc
+  }
+  if (!node) {
+    visAnchorMap.delete(el)
+    return
+  }
+  // 锚点在内容坐标系里往上移了多少（收缩发生在它上方时为正），`scrollTop` 就要同比减多少。
+  const target = a.scrollTop - (doc - docPosOf(el, node))
+  if (Math.abs(target - el.scrollTop) >= 1) {
+    writeScrollTop(el, target)
+    a.scrollTop = el.scrollTop
+  }
+}
+
+/**
  * 右侧「对话轮次索引」面板参数。纯渲染层视觉常量：不持久化、不给设置项。
  * 面板只索引用户消息（对话的锚点），轮次少时不出现，避免短对话占位。
  */
@@ -503,21 +598,16 @@ export function Conversation({
   const stickRef = useRef(true)
   const [atBottom, setAtBottom] = useState(true)
   /**
-   * 跟随状态的可见镜像（{@link stickRef} 的 state 版）：交给末条消息，决定**回合结束时**要不要
-   * 马上收回它撑住的高度（见 `ConvMessage` 的高度撑住）。
+   * 改跟随状态（{@link stickRef}），并顺带把视野锚点基线重置。
    *
-   * 为什么非得让消息知道：收回会让末条消息一下变矮，若读者此刻在它上方不远处，浏览器会把
-   * `scrollTop` 夹到新的最大值，视口直接跳到更早的内容上（#25 实测：上滚 60px 后回合结束，
-   * 视口一次性上跳 101px）。所以「收回」得等读者回到底部再做，中间先把空白撑着。
-   *
-   * 只有末条消息拿它（其余传常量 true），否则每次脱离 / 恢复跟随都会把所有消息重渲染一遍。
+   * 基线必须跟着跟随态重置（见 `captureVisual`）：贴底时内容变化由落底副作用接管、不记锚点；若留着
+   * 脱离前的旧锚点，恢复跟随后再断开时会拿旧位置去补，画面被拽回很远的地方。
    */
-  const [following, setFollowing] = useState(true)
-  /** 改跟随状态：ref 同步给人读，state 给渲染用（值没变就不触发渲染）。 */
   const setStick = useCallback((v: boolean): void => {
     if (stickRef.current === v) return
     stickRef.current = v
-    setFollowing(v)
+    const el = scrollRef.current
+    if (el) captureVisual(el, v)
   }, [])
   /** 补段闸门：一次只跑一个，渲染落位完成前不再触发（惯性滚动会在一个手势里刷出几十个 scroll 事件）。 */
   const loadingRef = useRef(false)
@@ -810,6 +900,8 @@ export function Conversation({
     jumpedRef.current = turn
     // 直接落位，不用 behavior:"smooth"：长对话里一路滚过去既慢又晃眼。
     writeScrollTop(el, top)
+    // 落位改了位置，锚点基线跟着重记（脱离跟随时也要，否则下一次内容变化会按旧位置补）。
+    captureVisual(el, stickRef.current)
     setActiveTurn(turn)
   }
   // 跳到某一轮：已渲染就直接滚过去；还没渲染则改为从该轮起渲染一段（不把中间的轮全渲染出来），渲染后再落位，
@@ -843,6 +935,8 @@ export function Conversation({
       pendingBottomRef.current = false
       writeScrollTop(el, el.scrollHeight)
     }
+    // 上面几处都改过滚动位置：锚点基线一律重记，否则脱离跟随时下一次内容变化会拿旧位置去补（见 captureVisual）。
+    captureVisual(el, stickRef.current)
     // 换范围后已渲染的轮变了（补段插在上方、跳转换了整段），当前轮得重算一次。
     // 不加这一步时，补段落位后高亮要靠随后的 scroll 事件才更新，而落位若恰好没产生位移就没有事件。
     scheduleActive()
@@ -903,10 +997,16 @@ export function Conversation({
 
   // 新内容到达：仅当仍贴底才自动滚到底；用户上滚查看历史时保持不动。
   // 用 layout effect：新 chunk 已在 DOM 里，必须在**绘制前**落底，否则会闪一帧「最新几行还压在折痕下面」。
+  // 脱离跟随时反过来：把读者正在看的那一行钉在原位（内容在它上方变高变矮都不该带走视野，见 restoreVisual）。
   useLayoutEffect(() => {
-    if (!stickRef.current) return
     const el = scrollRef.current
-    if (el) writeScrollTop(el, el.scrollHeight)
+    if (!el) return
+    if (stickRef.current) {
+      writeScrollTop(el, el.scrollHeight)
+      return
+    }
+    restoreVisual(el)
+    captureVisual(el, false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, streaming])
 
@@ -930,7 +1030,10 @@ export function Conversation({
     pendingJumpRef.current = null
     pendingBottomRef.current = false
     const el = scrollRef.current
-    if (el) writeScrollTop(el, el.scrollHeight)
+    if (el) {
+      writeScrollTop(el, el.scrollHeight)
+      captureVisual(el, true)
+    }
   }, [currentSessionId])
 
   // 换了渲染范围后（刚打开 / 刚补过一段 / 刚跳转 / 删轮后）离边缘仍不远（内容填不满一屏等）：
@@ -976,8 +1079,19 @@ export function Conversation({
    * 输入框里的按键不算：用户可能在编辑一条很长的消息，按 ArrowUp 是在移动光标，不是想滚对话。
    */
   useEffect(() => {
+    /*
+     * 只认滚在对话区（`.cf-msgs`）里的。
+     *
+     * 原来挂在 `window` 上、不分区域：侧栏、成员面板、设置页上滚一格也 detach——读者只是在别处翻动，
+     * 就被判成「不想跟了」，而脱离跟随会让内容变矮时不再落底（#200 那块空白更不容易收回）。
+     * 判据取「事件目标在滚动容器内」，不用坐标算区域：滚动条、内嵌浮层都自然算在内或排除。
+     */
     const onWheel = (e: WheelEvent): void => {
-      if (e.deltaY < 0) detach()
+      if (e.deltaY >= 0) return
+      const el = scrollRef.current
+      // `e.target` 未必是节点：合成事件（判据脚本、扩展）常常派在 window 上，`contains` 会抛 TypeError。
+      if (!el || !(e.target instanceof Node) || !el.contains(e.target)) return
+      detach()
     }
     let touchY: number | null = null
     const onTouchStart = (e: TouchEvent): void => {
@@ -1028,6 +1142,15 @@ export function Conversation({
     const shrunk = el.scrollHeight < lastHeightOf(el) - 0.5
     lastHeightOf(el, el.scrollHeight)
     /*
+     * 内容变矮会同时把 `scrollTop` 夹小，这一拍的 scroll 事件既不是「用户往上滚」也不是「用户回到底部」。
+     * 脱离跟随时先按位移把视野补回去（见 restoreVisual），并且这一拍不许恢复跟随——恢复了就直接落到底，
+     * 读者正在读的那一段再也回不来。真该恢复贴底的情形（内容矮到不足一屏）由尺寸观察那条兜
+     * （见下面 RO 的 `atBottomOf` 分支）。
+     */
+    if (shrunk && !stickRef.current) restoreVisual(el)
+    const movingUp = top < prevTop - 0.01 && !shrunk
+    const atBot = isTail && !movingUp && resumeNearBottom(el)
+    /*
      * 恢复跟随 = **位置贴底 且 本帧不是向上**，两个条件都要。
      *
      * 只看位置不行：浏览器把滚轮/触摸板的位移做成分帧平滑动画，头两帧只有 0.5~2px（真机实测
@@ -1039,9 +1162,8 @@ export function Conversation({
      * 方向照样算得出来——所以拖到最底仍能恢复跟随（`.deva/qa/check-conv-stream-follow.cjs` 的 B12）。
      * 方向容差用 0.01 而不是 1：0.57px 这种首帧必须算「向上」，1px 的宽限会把它漏掉。
      */
-    const movingUp = top < prevTop - 0.01 && !shrunk
-    const atBot = isTail && !movingUp && resumeNearBottom(el)
-    if (atBot) setStick(true)
+    // 内容变矮那一拍即使落到「够近」也不恢复跟随：读者还在上面读，一回底就再也回不去（见上面的 restoreVisual）。
+    if (atBot && !shrunk) setStick(true)
     // 脱离的兜底：拖滚动条不走 wheel / touch / key，只能看方向。
     // 只在「本次 scroll 是往上走的」时判，且不覆盖刚被输入事件 / 贴底恢复设过的状态。
     else if (movingUp && stickRef.current) setStick(false)
@@ -1049,6 +1171,18 @@ export function Conversation({
     const showJump = !(isTail && dist <= BOTTOM_THRESHOLD)
     setAtBottom(!showJump)
     scheduleActive()
+    /*
+     * 锚点基线的重记时机：**只在不收缩的那一拍**。
+     *
+     * 收缩时不能重记：浏览器在布局那一刻就把 `scrollTop` 夹到新的上限，随后的 scroll 事件里读到的已是
+     * 「夹过之后」的状态，拿它当基线就把夹位量吞掉了——`restoreVisual` 于是多减一次，真机实测
+     * 200px 的收缩被减成 290px、一路夹到顶。
+     * 保留变化前的基线才对：`delta` 里既有「上方收缩了多少」也含「被夹回多少」，
+     * `现在的 scrollTop + delta` 正好落回原位（`restoreVisual` 里已写清这个抵消关系）。
+     *
+     * 非收缩拍必须重记：那是「用户自己滚了」，基线不跟上，下一次内容变化会按旧位置多补一段。
+     */
+    if (!shrunk) captureVisual(el, stickRef.current)
     if (from > 0 && el.scrollTop < LOAD_MORE_PX) loadEarlier()
     else if (!isTail && dist < LOAD_MORE_PX) loadLater()
   }
@@ -1079,6 +1213,13 @@ export function Conversation({
         if (!atBottomOf(el)) writeScrollTop(el, el.scrollHeight)
         return
       }
+      /*
+       * 脱离跟随：内容高度一变（收起工作过程、卡片收敛成一行、流式正文变长）就先把读者正在看的那一行
+       * 钉住，再重记锚点。这条接手了末条消息原来「把峰值高度写成 min-height 撑住」的活（#200）：
+       * 不留白，按内容位移补 `scrollTop` 把画面摆回原处。
+       */
+      restoreVisual(el)
+      captureVisual(el, false)
       /*
        * 只有「内容真的变矮」（折叠块收起、步骤折叠）才在这里恢复跟随。
        *
@@ -1133,8 +1274,8 @@ export function Conversation({
   const stableRewind = useStableCallback((): boolean => openRewind())
 
   // 底部工作状态行。本轮已有「工作过程」折叠条时，常规的「正在做什么 + 计时」已在折叠条里，只剩等待作答 /
-  // 重连 / 压缩这些特殊状态；它们放进这条消息的末尾，紧跟步骤与卡片——放在消息列表下面的话，进行中消息底部
-  // 撑住的空白（见 ConvMessage）会把它和上面的步骤隔开。还没有折叠条时照常放在列表下方。
+  // 重连 / 压缩这些特殊状态；它们放进这条消息的末尾，紧跟步骤与卡片——放在消息列表下面的话，会和上面的
+  // 步骤隔开一段（列表底部还有输入区上方的留白）。还没有折叠条时照常放在列表下方。
   // 回复还什么都没出（请求中）时也放进这条消息，就在角色名下面、正文将出现的位置，显示为三个跳动的点；
   // 正文或思考一到即被替换。
   const lastMsg = messages[messages.length - 1]
@@ -1223,8 +1364,6 @@ export function Conversation({
         taskPersona={report?.task ? taskPersonaOf(report.task) : undefined}
         taskOwner={memberView?.owner}
         active={!selecting && streaming && i === messages.length - 1}
-        latest={i === messages.length - 1}
-        following={i === messages.length - 1 ? following : true}
         elapsedSec={i === messages.length - 1 ? streamStatus.elapsedSec : 0}
         footer={statusInMsg && !selecting && i === messages.length - 1 ? statusLine : undefined}
         dataTurn={turn}

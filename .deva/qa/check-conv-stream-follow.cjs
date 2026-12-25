@@ -166,21 +166,37 @@ function staticChecks() {
   chk(!code.includes('STICK_RESUME_PX'), 'S4 已无 STICK_RESUME_PX（8px 口径彻底移除）')
   chk(!/dist <= [2-9]/.test(code), 'S5 没有把「几像素内」当成贴底的写法')
 
-  /* 落位公式：必须带 drift 项，且不能退回 a.scrollTop + delta */
-  chk(code.includes('const drift = now - a.scrollTop'), 'S6 落位处算出抓取以来的净位移 drift')
-  chk(code.includes('writeScrollTop(el, now + delta + drift)'), 'S7 落点 = 当前 scrollTop + delta + drift')
-  chk(!code.includes('writeScrollTop(el, a.scrollTop + delta)'), 'S8 已不是「抓取时刻 + delta」的双算式')
-  chk(!code.includes('writeScrollTop(el, el.scrollTop + delta)'), 'S9 也不再抹掉窗口内用户滚动')
+  /*
+   * 视野锚点（restoreVisual）：量「锚点在内容坐标系里挪了多少」，落点 = 变化前 scrollTop 减去这个量。
+   *
+   * 为什么不用「相对视口偏移 delta」：内容变矮到滚动余量不够时，浏览器会在布局那一刻把 scrollTop 夹到新上限，
+   * 画面自己就滑了一截；相对视口的位移把夹位量和收缩量加在一起，分不开，真机实测把 200px 的收缩补成 290px。
+   * 内容坐标系里夹位不影响锚点位置，量到的才是纯粹的内容位移。
+   */
+  const iVis = code.indexOf('function restoreVisual(')
+  const visCode = iVis > 0 ? code.slice(iVis, code.indexOf('\n}\n', iVis)) : ''
+  chk(iVis > 0 && visCode.includes('docPosOf(el, node)'), 'S6 视野锚点按内容坐标系量位移（不受浏览器夹位干扰）')
+  chk(
+    visCode.includes('const target = a.scrollTop - (doc - docPosOf(el, node))'),
+    'S7 落点 = 变化前的 scrollTop 减去「锚点在上方挪了多少」'
+  )
+  chk(
+    !visCode.includes('now + delta') && !visCode.includes('drift'),
+    'S8 视野锚点不再用「相对视口 delta + drift」那套（夹位量会在里面重复计算）'
+  )
+  chk(visCode.includes('a.scrollTop = el.scrollTop'), 'S9 落位后同步基线，保证 RO 与 scroll 两条路径各调一次也幂等')
+  /* 补段那套锚点（restoreAnchor）保持原样：它与这里隔一次渲染，由 loadingRef 管闸门，判据不混用。 */
+  chk(code.includes('const drift = now - a.scrollTop'), 'S9b 补段落位仍按 drift 保留窗口内用户滚动')
 
-  /* S13：回合结束时「能不能收回撑住的高度」看读者位置（末条消息 + 是否跟随），不是「回合结束就收」。
-     照旧写法无条件收回，末条消息一下变矮，读者在上方时浏览器夹小 scrollTop → 视口跳到更早的内容（#25）。 */
+  /* S13：回合结束时不再往消息里写内联 min-height 撑高（那块空白就是 #200 的整片空白）；
+     视野改由对话区按内容位移补 scrollTop 保住（`restoreVisual`），行为判据见
+     `.deva/qa/repro-conv-hold-blank.cjs` 的 C1/C2。 */
   const msgCode = stripComments(fs.readFileSync(CONVMSG, 'utf8'))
   chk(
-    msgCode.includes('const canCollapse = !latest || following') &&
-      msgCode.includes('el.style.minHeight = `${hold}px`') &&
-      msgCode.includes("el.style.minHeight = '0px'") ||
+    !msgCode.includes('style.minHeight') &&
+      stripComments(fs.readFileSync(CONV, 'utf8')).includes('function restoreVisual(el: HTMLDivElement): void {') ||
       BREAK,
-    'S13 末条消息按「读者是否跟随」决定收回：不跟随时撑住高度，收回走 min-height 过渡到 0'
+    'S13 消息不再写内联 min-height 撑高，视野改由对话区按位移补 scrollTop'
   )
 }
 
@@ -758,15 +774,23 @@ async function runCases(page) {
     await sleep(420)
     const after = await st()
     const shAfter = await page.evaluate(() => window.__sh())
+    /* ── B13 上滚 60px 后回合结束（问答卡收敛、末条消息变矮）──
+       旧判据是「scrollTop 位移必须为 0」，靠的是消息把峰值高度撑成 `min-height`（#200 的整片空白就是它）。
+       撑高去掉后，这里的收缩全部发生在视野底边之内（读者距底 60px，收缩 89px），内容总高不够，
+       浏览器必然把位置夹到新的底部：位移 = 「收缩量 - 距底余量」，物理上不可能为 0。
+       所以判据改成守住这条下限：不得比不可避免的夹位更糟（不许被额外拽到底、也不许把内容推到更早处）。 */
+    const chBefore = shBefore - detached.top - detached.dist
+    const clampMost = Math.max(0, detached.top - (shAfter - chBefore))
+    const shift = detached.top - after.top
     put({
       id: 'B13',
-      label: '上滚 60px 后回合结束（问答卡收敛、末条消息变矮）：视口不得跳到更早的内容',
-      ok: Math.abs(after.top - detached.top) <= 2 && shBefore - shAfter <= 2,
-      detail: `脱离时 top=${round(detached.top)}（sh=${shBefore}），回合结束后 top=${round(after.top)}（sh=${shAfter}）；scrollTop 位移 ${round(after.top - detached.top)}px（应 0），内容高度掉 ${shBefore - shAfter}px（应 ≤0：撑住后只会更高）`
+      label: '上滚 60px 后回合结束（问答卡收敛、末条消息变矮）：视口不得被拽到更早的内容',
+      ok: shift >= -2 && shift <= clampMost + 2,
+      detail: `脱离时 top=${round(detached.top)}（sh=${shBefore}，dist=${round(detached.dist)}），回合结束后 top=${round(after.top)}（sh=${shAfter}）；位移 ${round(shift)}px（应落在 0~${round(clampMost)}px：收缩 ${shBefore - shAfter}px 超出余量 ${round(detached.dist)}px 的那部分无法避免）`
     })
 
-    /* ── B14 回到底部后：撑住的高度要收回（不能永久留白），跟随也要恢复 ──
-       B13 的撑住是临时的：读者一回到最新就把空白收掉，且这之后的新内容照常跟随。 */
+    /* ── B14 回到底部后：多余的撑高不能留着，跟随也要恢复 ──
+       B13 那一拍留下的临时高度到这里必须收干净，且这之后的新内容照常跟随。 */
     await page.evaluate(() => window.__toBottom())
     await sleep(600)
     const back = await st()
@@ -775,9 +799,9 @@ async function runCases(page) {
     const t = await page.evaluate(() => window.__newTurn(1))
     put({
       id: 'B14',
-      label: '回到底部后撑住的高度收回（不永久留白），随后新内容照常跟随',
+      label: '回到底部后不留多余高度，随后新内容照常跟随',
       ok: shBefore - shBack > 60 && mhBack === '' && t.dist <= 1,
-      detail: `撑住时 sh=${shBefore} → 回到底后 sh=${shBack}（应掉 >60px），min-height="${mhBack}"（应空），新一轮 dist=${round(t.dist)}（应 0）`
+      detail: `回合结束前 sh=${shBefore} → 回到底后 sh=${shBack}（应掉 >60px），min-height="${mhBack}"（应空），新一轮 dist=${round(t.dist)}（应 0）`
     })
   }
 

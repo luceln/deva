@@ -157,13 +157,6 @@ function UserText({ text }: { text: string }): React.JSX.Element {
   )
 }
 
-/**
- * 进行中消息出现这些元素时不撑住高度（见 ConvMessage）：工作过程里用户展开着的节点 / 折叠条，
- * 以及还在等用户处置的问答、计划、挂载卡。
- */
-const NO_HOLD =
-  '.msg__process [aria-expanded="true"], .ask:not(.is-answered), .msg__plan:not(.is-decided), .msg__mount:not(.is-decided)'
-
 /** 成员交差回复的标题行（见 Conversation reportOf）。 */
 export interface MemberReportHead {
   /** 「前端已完成：任务」。 */
@@ -204,8 +197,6 @@ export const ConvMessage = memo(function ConvMessage({
   taskPersona,
   taskOwner,
   active,
-  latest,
-  following = true,
   elapsedSec,
   footer,
   dataTurn,
@@ -229,13 +220,6 @@ export const ConvMessage = memo(function ConvMessage({
   /** 成员对话里派任务的主对话角色：主智能体派来的任务画成它说的话。 */
   taskOwner?: Persona
   active: boolean
-  /** 是否为对话里最后一条消息（进行中撑住的高度在它不再是最后一条时释放）。 */
-  latest: boolean
-  /**
-   * 读者是否还跟着底部（`Conversation` 的 stick 态）。回合结束时据此决定能不能立刻收回撑住的高度：
-   * 收回会让本条一下变矮，读者若在它上方不远处，浏览器会把 `scrollTop` 夹小、视口跳到更早的内容上。
-   */
-  following: boolean
   /** 本轮已用秒数（进行中的折叠条标题末尾显示；只对 active 的消息有意义）。 */
   elapsedSec: number
   /** 接在消息内容末尾的底部状态行（只交给进行中的那条：已有折叠条时是等待作答 / 重连 / 压缩，还没内容时是思考中）。 */
@@ -259,105 +243,13 @@ export const ConvMessage = memo(function ConvMessage({
   onOpenReqCard?: (cardId: string) => void
 }): React.JSX.Element {
   const { t } = useI18n()
-  // 「工作过程」是否展开：进行中与结束后都默认收起；用户点开后在本次挂载内保持（跨过回合结束也不变）。
-  const [processOpen, setProcessOpen] = useState(false)
-  // 进行中消息高度只增不减：当前步骤区域随内容伸缩（5 个并行工具 → 1 行思考 → 1 个工具）、中间说明收进
-  // 折叠条，都会让消息变矮，页面跟着上下拉扯。故把本轮出现过的最大高度记作最小高度，空出的地方留在消息
-  // 底部。回合结束后用 0.25s 平滑收回到实际高度（直接释放的话，最终回复很短时会一下缩掉一大截）。
-  // 用户在消息里点了按钮（开合折叠条、思考 / 子智能体节点、各种卡片）立即释放：那是有意的伸缩，
-  // 否则点开思考再收起，撑高的那截会一直留着，「回到最新」就落到一片空白上。
-  // 以下两种情况不记高度（见 NO_HOLD），恢复后从当时的高度重新记：
-  // · 工作过程里有用户展开着的东西（折叠条本身、计划 / 思考 / 提问等节点）：展开的节点可能随后被自动换掉
-  //   （当前步骤前进到下一步），它撑出的高度不该留下。
-  // · 有等你处置的问答 / 计划 / 挂载卡：回合停着等你，本无抖动可防；处置后卡片收进折叠条是你造成的收缩，
-  //   而且常是在输入框里按回车提交，不经过按钮点击，上面的释放管不到。
-  const contentRef = useRef<HTMLDivElement>(null)
-  const peakRef = useRef(0)
-  /** 上一次量到的高度（NO_HOLD 场景也记）：回合结束要撑住多少，得拿收缩前的高度算。 */
-  const lastHeightRef = useRef(0)
-  /** 平滑收回的定时器：新一次撑住 / 收回前先清掉，免得它把刚撑上的高度清空。 */
-  const releaseTimerRef = useRef<number | undefined>(undefined)
-  const releasePeak = (): void => {
-    peakRef.current = 0
-    if (releaseTimerRef.current !== undefined) {
-      clearTimeout(releaseTimerRef.current)
-      releaseTimerRef.current = undefined
-    }
-    const el = contentRef.current
-    if (!el) return
-    el.style.transition = ''
-    el.style.minHeight = ''
-  }
-  useLayoutEffect(() => {
-    if (!active) return
-    const el = contentRef.current
-    if (!el) return
-    const ro = new ResizeObserver(() => {
-      const h = el.getBoundingClientRect().height
-      if (el.querySelector(NO_HOLD)) {
-        /*
-         * 等你处置的卡片：不撑高度，但要记下它此刻多高 —— 回合结束时读者若还在上方，得按这个高度撑住，
-         * 否则卡片一收敛成已答、内容变矮，滚动位置就被夹下去。取较大值：下面 releasePeak 之后还会再来
-         * 一次回调，那次量到的是收掉撑高之后的矮高度，会把这里记的值冲掉。
-         */
-        if (h > lastHeightRef.current) lastHeightRef.current = h
-        if (peakRef.current) releasePeak()
-        return
-      }
-      lastHeightRef.current = h
-      if (h > peakRef.current) {
-        peakRef.current = h
-        el.style.minHeight = `${h}px`
-      }
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [active])
-  /**
-   * 撑住的高度何时收回：回合结束，且（读者在底部 或 本条已不是最后一条）。
-   *
-   * 读者在中间读的时候收，等于把他下面的内容抽走：浏览器把 `scrollTop` 夹到新的最大值，视口一次性
-   * 跳到更早的内容上（#25 实测：上滚 60px 后回合结束，视口一下上跳 101px，看到的是上一轮的卡片）。
-   * 所以这种时候先把高度撑着，等读者回到底部再收。
-   *
-   * 撑住这一刻**只写 `min-height`、不量布局**：一量就会触发那次夹位，之后再撑回来，`scrollTop`
-   * 已经掉下去回不来了。高度取「本轮峰值」或「上一次量到的实际高度」（没撑过高度的 NO_HOLD 场景
-   * 靠后者，比如等你作答的问答卡刚被收敛成已答）。
+  /*
+   * 消息自己不再撑高度。原来做法是把本轮出现过的最大高度写成 `min-height`，让内容伸缩时页面不上下拉扯；
+   * 但内容比峰值矮时，差额就是一块纯空白（在正文之下、滚动区之内），贴底时整屏都是它（#200）。
+   * 现在改由对话区在内容变高变矮时按**内容位移**补 `scrollTop`：见 `Conversation.tsx` 的
+   * `captureVisual` / `restoreVisual`。这里只保留「工作过程」的展开态。
    */
-  const canCollapse = !latest || following
-  useLayoutEffect(() => {
-    if (active) return
-    const el = contentRef.current
-    if (!el) return
-    if (!canCollapse) {
-      // 读者还在上方：把高度撑着。只写 `min-height`，这一支里不量布局。
-      const hold = Math.max(peakRef.current, lastHeightRef.current)
-      if (hold > 0 && !el.style.minHeight) el.style.minHeight = `${hold}px`
-      return
-    }
-    // 收回已经在进行（0.25s 过渡里）：跟着状态抖一下也别再动它。
-    if (releaseTimerRef.current !== undefined) return
-    if (!el.style.minHeight) return
-    lastHeightRef.current = 0
-    peakRef.current = 0
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      releasePeak()
-      return
-    }
-    /*
-     * 收回 = `min-height` 过渡到 0。**不是**「先清掉 min-height、量出自然高度、再过渡回去」：
-     * 清掉那一刻内容先塌一截，浏览器把 `scrollTop` 夹小、并派一个 scroll 事件；等 min-height 又撑回去，
-     * 事件里看到的高度已经复原，`onScroll` 的「变矮」判据认不出这是自己干的，只当用户上滚 → 断开跟随。
-     * #25 实测：读者回到底部、收起撑住的空白时，跟随被这一下断掉，下一轮不再跟随。
-     */
-    el.style.transition = 'min-height 0.25s ease'
-    el.style.minHeight = '0px'
-    if (releaseTimerRef.current !== undefined) clearTimeout(releaseTimerRef.current)
-    releaseTimerRef.current = window.setTimeout(() => {
-      releaseTimerRef.current = undefined
-      releasePeak()
-    }, 300)
-  }, [active, canCollapse])
+  const [processOpen, setProcessOpen] = useState(false)
   // 后台任务通知（后台子智能体结束后自动起的那一轮的起点）：一行居中的系统通知，不画成用户气泡。
   // 仍保留 is-user + data-turn：它是一轮的起点，右键删轮 / 跳转定位都靠它。
   // 成员交差的通知：不显示（其后主角色的回复就是交差内容），只留一个不占高度的锚点——它仍是一轮的起点，
@@ -531,13 +423,7 @@ export const ConvMessage = memo(function ConvMessage({
       {taskSpeaker ? <TaskSpeakerFace persona={taskPersona} size={32} /> : <Avatar persona={owner} size={32} />}
       <div className="cf-msg__body">
         {!split && <div className="cf-msg__head">{name}</div>}
-        <div
-          className="msg__content"
-          ref={contentRef}
-          onClickCapture={(e) => {
-            if ((e.target as HTMLElement).closest('button')) releasePeak()
-          }}
-        >
+        <div className="msg__content">
           {report && (
             <div className="cf-mreport">
               {report.persona && <MemberInlineFace persona={report.persona} />}
