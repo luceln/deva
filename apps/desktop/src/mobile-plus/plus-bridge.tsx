@@ -142,31 +142,54 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
   const [level, setLevel] = useState<MsgLevel>(() => loadLevel())
   const [expand, setExpand] = useState<ExpandSignal>({ v: 0, open: false })
   const serverLevel = plus?.display?.level
+  /** 电脑端已确认的档位：快照 / 增量 / 回执成功时更新，回执失败回滚到这里（见 `onLevel`）。 */
+  const confirmedLevel = useRef<MsgLevel | undefined>(serverLevel)
+  /** 正在等回执的目标档位（最新一次点击）；非空表示本机有乐观切档在飞。 */
+  const levelTarget = useRef<MsgLevel | null>(null)
+  const levelSeq = useRef(0)
   useEffect(() => {
     if (!serverLevel) return
+    confirmedLevel.current = serverLevel
+    // #194 连点 A→B：A 的回执（以及它引起的重发）会把电脑端档位带成 A，那是旧值，不能盖掉刚点的 B。
+    if (levelTarget.current !== null && serverLevel !== levelTarget.current) return
     setLevel(serverLevel)
     saveLevel(serverLevel) // 仅缓存：下次首屏先显示上次服务端值
-    setExpand((e) => ({ v: e.v + 1, open: false }))
   }, [serverLevel])
+  // 显示的档位一变就把所有折叠块收起（新档默认折叠）：乐观切档、失败回滚、电脑端改档都走这一处。
+  useEffect(() => {
+    setExpand((e) => ({ v: e.v + 1, open: false }))
+  }, [level])
   const onLevel = (next: MsgLevel): void => {
-    const apply = (final: MsgLevel): void => {
-      setLevel(final)
-      saveLevel(final)
-      // 切档时所有折叠块先收起：新档默认折叠
-      setExpand((e) => ({ v: e.v + 1, open: false }))
-    }
+    // 已经显示这一档（含连点两次同一档）：不再写一次，免得两次回执互相赛跑。
+    if (next === level) return
     const display = plus?.display
     if (!display) {
-      apply(next)
+      // 没有电脑端可写（注入源 / 未声明 display 能力）：就地生效。
+      setLevel(next)
+      saveLevel(next)
       return
     }
-    // 电脑端权威：成功以返回的 level 为准，失败保持原选中并 toast 返回的 message（不乐观改本地）。
+    const seq = ++levelSeq.current
+    levelTarget.current = next
+    // #194 乐观切档：点了就换文字，不等回执——电脑端要先把「按新档位重发历史」排到下一轮才回执。
+    // 回执回来再以它给的 level 收口；失败回滚到电脑端已确认的档位并把原因说出来。
+    setLevel(next)
+    saveLevel(next)
     void display.act.set(next).then((r) => {
+      // 后面又点过一次：这次的回执作废（发出去的写仍会落地，最终档位以最新那次为准）。
+      if (seq !== levelSeq.current) return
+      levelTarget.current = null
       if (!r.ok) {
+        const back = confirmedLevel.current ?? level
+        setLevel(back)
+        saveLevel(back)
         if (r.message) toast(r.message, false)
         return
       }
-      apply(r.level ?? next)
+      const final = r.level ?? next
+      confirmedLevel.current = final
+      setLevel(final)
+      saveLevel(final)
     })
   }
 
