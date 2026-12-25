@@ -86,6 +86,7 @@ fix(board): 列滚动条不再挤压卡片 Deva-21 / overlay the column scrollba
 
 - **决策记录在 `notes/`**：`proposed/` 未落地、`implemented/` 已落地、`archived/` 冻结只读（不得改）。
   新增一条必须检查它是否取代了旧决策，被取代的移入 `archived/`——规则见 `notes/AGENTS.md`。
+- **事故复盘在 `docs/postmortem/`**：机制不直观、是系统性缺口的非笔误、重新发现成本高——三条同时成立就必须写一篇，骨架与判据见 `docs/postmortem/README.md`。**写前先脱敏**：`docs/` 走 GitHub Pages 原样公开，不写本机路径、用户名、内网地址、密钥；不适合公开的留在 `notes/`。
 - **一次性文件用完即删**，不进仓库：排查记录、临时脚本、补丁包都不留。
 
 ## 功能开发流程

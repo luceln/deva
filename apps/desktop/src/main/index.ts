@@ -47,6 +47,8 @@ import { registerToastIdentity } from './services/portable'
 import { recordDevaHome } from './services/deva-home-registry'
 import { integrateAppImage } from './services/appimage'
 import { bindCrashLogPath, installCrashHandlers, logCrash } from './services/crash-log'
+import { bindAppLogPath, installConsoleLogBridge } from './services/app-log'
+import { registerLogsIpc } from './services/logs-ipc'
 import { APP_DISPLAY_NAME, DEVA_HOME_DIRNAME_DEV } from '../shared/brand'
 import {
   disposeAllPages,
@@ -130,11 +132,14 @@ isolateDevData()
  * 崩溃取证（全局兜底）：**尽早装**，闪退可能发生在下面任何一步初始化里。
  *
  * 正式版没有控制台，主进程遇到未捕获异常会静默死掉、什么都不留——用户看到的就是「闪退、查不到痕迹」。
- * 这里装的是同步落盘的纯文本记录（`~/.deva-plus/logs/main-crash.log`，dev 在 `...-dev` 下），
+ * 这里装的是同步落盘的纯文本记录（在 `app.getPath('userData')/logs/main-crash.log`；
+ * dev 的 userData 是 `.../devaplus/dev`，见 `isolateDevData`），
  * 与 `crashReporter` 的 minidump 互补：那个要符号表才能读，这个直接 cat 就能看。
  * 必须在 ready 前装——ready 之前的崩溃同样要留痕（早到的记录先攒在内存，ready 后补写）。
  */
 installCrashHandlers()
+/* 运行日志（按天落盘）接管 console.warn / console.error：装在崩溃兜底之后，崩溃那条不会记两遍。 */
+installConsoleLogBridge()
 /*
  * `crashReporter.start` 同样要在 ready 前（官方要求：早于任何 `render-process-gone`）。
  * `uploadToServer: false`——本应用没有上报服务，dump 一律留本地
@@ -440,6 +445,9 @@ if (!app.requestSingleInstanceLock()) {
    */
   const crashLog = bindCrashLogPath()
   console.info(`[crash] 崩溃日志：${crashLog}`)
+  // 运行日志（按天落盘）：与崩溃日志同一目录，ready 后定路径并补写早到的行
+  const appLog = bindAppLogPath()
+  console.info(`[app-log] 运行日志：${appLog}`)
   try {
     console.info(`[crash] minidump 目录：${app.getPath('crashDumps')}`)
   } catch {
@@ -602,6 +610,9 @@ if (!app.requestSingleInstanceLock()) {
 
   // 检查更新（设置 → 关于；只在用户点按钮时检查，Windows exe 安装的可应用内下载并覆盖安装）
   registerUpdaterIpc(() => mainWindow)
+
+  // 运行日志（#195）：渲染层 / 手机端回传 warn/error，以及导出近 3 天的日志 zip
+  registerLogsIpc(() => mainWindow)
 
   // 内置浏览器的登录窗口挂在主窗口上
   setMainWindowGetter(() => mainWindow)

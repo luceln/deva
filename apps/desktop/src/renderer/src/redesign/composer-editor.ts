@@ -39,6 +39,7 @@ import { $canShowPlaceholder } from '@lexical/text'
 import { mentionRanges } from '../../../shared/mention'
 import { slashTokens } from '../../../shared/slash'
 import { triggerAt, triggerReplaceEnd, type ComposerTrigger } from '../../../shared/composer-trigger'
+import { reportError } from '../log-bridge'
 export { triggerReplaceEnd, type ComposerTrigger }
 
 /*
@@ -314,7 +315,7 @@ export function useComposerEditor(handlers: ComposerEditorHandlers): ComposerEdi
     createEditor({
       namespace: 'deva-composer',
       nodes: [SlashTokenNode, MentionNode],
-      onError: (err) => console.error('[composer]', err)
+      onError: (err) => reportError('[composer]', err)
     })
   )
   const [empty, setEmpty] = useState(true)

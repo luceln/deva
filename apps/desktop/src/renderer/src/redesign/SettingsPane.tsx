@@ -23,6 +23,7 @@ import {
   GitBranch
 } from 'lucide-react'
 import { UpdateSection } from './UpdateSection'
+import { ExportLogRow } from './ExportLogRow'
 import { ImportPane } from './ImportPane'
 import { BackupPane } from './BackupPane'
 import { WorktreePane } from './WorktreePane'
@@ -919,6 +920,8 @@ function AboutPane(): React.JSX.Element {
         </div>
         {t('app.tagline') && <p className="cf-about__desc">{t('app.tagline')}</p>}
         <UpdateSection />
+        {/* #196：导出近 3 天运行日志 zip（排查用）。同一张 .cf-set 卡片，与 UpdateSection 的设置行同宽。 */}
+        <ExportLogRow />
       </div>
     </>
   )

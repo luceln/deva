@@ -785,6 +785,8 @@ function itemsOverviewMock(): SentenceOverview {
 
 /** 假桥。命名空间与方法的形状照 `preload/index.ts:678` 的 `api`，返回类型照各自真实声明。 */
 function createMockApi(): Record<string, unknown> {
+  /** #195 预览用：每次点「导出日志」给不同的保存路径，便于连点两次验证成功态会刷新。 */
+  let exportCount = 0
   /* 配置是唯一一份「跨调用保持」的状态：config.set 写进来，config.getSync 读得到，
      否则改主题/语言后界面会立刻弹回，看起来像坏了。
      **跨刷新也要保持**（与真实主进程写 config.json 一致）：主题、语言、左栏宽度 / 收起态都是用户偏好，
@@ -3731,6 +3733,20 @@ function createMockApi(): Record<string, unknown> {
     workspace: {},
     import: {},
     backup: { onExportProgress: noopSub, onRestoreProgress: noopSub },
+    /* #195 运行日志：预览里点「导出日志」要能看到成功态（含超长路径的折行样例）与真实形状。
+       `exportLogs` 每次返回成功且轮换路径，落盘是主进程的事，浏览器里没有文件系统。
+       返回路径故意超长（无空格长串 ≥40 字符），走查时看得到折行而不撑破行宽。 */
+    logs: {
+      write: () => Promise.resolve({ ok: true }),
+      exportLogs: () => {
+        exportCount += 1
+        const stamp = `2026-12-25-${String(exportCount).padStart(2, '0')}`
+        return Promise.resolve({
+          ok: true,
+          path: `C:\\Users\\preview-user\\AppData\\Roaming\\devaplus\\logs\\devaplus-logs-export-${stamp}-runtime-diagnostics.zip`
+        })
+      }
+    },
     remote: { getState: () => Promise.resolve({ bots: [] }), onChanged: noopSub, onScan: noopSub },
     /* 手机版：mock 里当作「已添加、已启用、还没配对设备」，面板能直接点进去看详情。
        缺 `added` 时列表里没有这一行，详情页也就到不了。

@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { seedProviders, type Provider, type ModelDef, type ProviderPurpose } from '../mock/models'
 import type { EffortLevel } from '../../../preload'
 import type { ConfigSetResult } from '../../../shared/config-protocol'
+import { reportWarn } from '../log-bridge'
 
 /**
  * 模型配置（全局，与项目无关）。
@@ -377,7 +378,7 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
         })
       } catch (e) {
         // 通道异常：保住两份 ref，下次回写继续声明这批删除。
-        console.warn('[models] config write threw', e)
+        reportWarn('[models] config write threw', e)
         return
       }
       // 这里**不加 unmounted 守卫**：ref 的回收不依赖组件还在不在，写成功就该收 ——
@@ -389,7 +390,7 @@ export function ModelsProvider({ children }: { children: ReactNode }): React.JSX
         removedProvidersRef.current = settleRemovedProviders(removedProvidersRef.current, removed)
         removedModelsRef.current = settleRemovedModels(removedModelsRef.current, removedModels)
       } else {
-        console.warn('[models] config write failed', r?.error)
+        reportWarn('[models] config write failed', r?.error)
       }
     })()
   }, [hydrated, providers, activeModelId, activeEffort])

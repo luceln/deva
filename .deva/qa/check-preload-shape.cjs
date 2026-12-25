@@ -86,7 +86,9 @@ const BASELINE = {
   remote: null,
   phone: null,
   /* #152：二开新增的看板写盘失败出口 / 重载出口（只锁这三个二开独有方法，上游方法不列）。 */
-  board: ['onWriteFailureChanged', 'reload', 'writeFailure']
+  board: ['onWriteFailureChanged', 'reload', 'writeFailure'],
+  /* #195：运行日志（回传 warn/error 与导出近 3 天日志 zip），整个命名空间都是二开独有。 */
+  logs: ['exportLogs', 'write']
 }
 
 /** 二开通道名：搬模块时最容易被改错的东西。 */
@@ -105,7 +107,10 @@ const KEY_CHANNELS = [
   /* #155：切「接收预览版更新」的二开通道；#158：更新镜像地址读写。 */
   'update:set-accept-preview',
   'update:get-mirror',
-  'update:set-mirror'
+  'update:set-mirror',
+  /* #195：运行日志（回传与导出）。 */
+  'logs:write',
+  'logs:export'
 ]
 
 let fails = 0

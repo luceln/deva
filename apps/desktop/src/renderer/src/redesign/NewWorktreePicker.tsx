@@ -7,6 +7,7 @@ import type {
   WorktreePrecheckOk
 } from '../../../shared/worktree-protocol'
 import './worktree-picker.css'
+import { reportError } from '../log-bridge'
 
 /**
  * 「＋ 新工作区」的起点选择器（W7b）。
@@ -402,7 +403,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
           await probe(branchRef.current.trim() || branchFromSlug(checkRef.current?.slug ?? 'worktree'))
         } catch (e) {
           /* 与名字路径同理：异常不能只留在控制台，界面要有话说。 */
-          console.error('[NewWorktreePicker] 起点探测失败', e)
+          reportError('[NewWorktreePicker] 起点探测失败', e)
           if (seq === seqRef.current) setFail({ reason: 'error', message: t('cf.wtpick.reason.error') })
         } finally {
           if (seq === seqRef.current) setChecking(false)
@@ -482,7 +483,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
       try {
         r = await probe(wanted)
       } catch (e) {
-        console.error('[NewWorktreePicker] 补探测失败', e)
+        reportError('[NewWorktreePicker] 补探测失败', e)
         setChecking(false)
         setBusy(false)
         setFail({ reason: 'error', message: t('cf.wtpick.reason.error') })
@@ -538,7 +539,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
       }
       setFail({ reason: res.reason, message: createMessage(res, t) })
     } catch (e) {
-      console.error('[NewWorktreePicker] create 失败', e)
+      reportError('[NewWorktreePicker] create 失败', e)
       setFail({ reason: 'error', message: t('cf.wtpick.reason.error') })
     } finally {
       setBusy(false)
@@ -765,7 +766,7 @@ export function NewWorktreePicker({ repoRoot, onClose, onCreated }: NewWorktreeP
                        （旧实现里等于按钮永久灰、`fail` 还是 null，用户没有任何提示）。
                        现在 `checking` 不参与门禁，卡住也不会灰按钮；这里再把它放平、
                        并把「检查失败」显式说出来，免得用户只看到一次失败的转圈。 */
-                    console.error('[NewWorktreePicker] 改名探测失败', e)
+                    reportError('[NewWorktreePicker] 改名探测失败', e)
                     if (seq === seqRef.current) setFail({ reason: 'error', message: t('cf.wtpick.reason.error') })
                   } finally {
                     if (seq === seqRef.current) setChecking(false)

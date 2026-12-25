@@ -8,6 +8,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import './styles/tokens.css'
 import './styles/app.css'
+import { installLogBridge } from './log-bridge'
 import { App } from './App'
 import { ThemeProvider } from './theme/ThemeContext'
 import { I18nProvider } from './i18n/i18n'
@@ -24,6 +25,8 @@ import { applyChatFontSize, readChatFontSize } from './theme/chatFontSize'
 
 // 文字大小须在首帧前生效，否则长对话会先按标准字号排一遍再跳
 applyChatFontSize(readChatFontSize())
+// 渲染层未捕获异常回传主进程日志（#196）：装在首帧渲染之前，启动期的错也能落盘。
+installLogBridge()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

@@ -61,6 +61,7 @@ import { ListNode, ListItemNode } from '@lexical/list'
 import { LinkNode } from '@lexical/link'
 import { $createParagraphNode, $getRoot, type EditorState } from 'lexical'
 import { useI18n } from '../i18n/i18n'
+import { reportError } from '../log-bridge'
 import { $createImageNode, $isImageNode, ImageNode } from './ImageNode'
 import type { UploadError } from './media-upload'
 import {
@@ -456,8 +457,8 @@ export function RichText({
       }
     },
     onError: (e: Error) => {
-      /* 富文本出错不该整页崩：打到控制台，编辑区留空可继续用。 */
-      console.error('[board] description editor', e)
+      /* 富文本出错不该整页崩：照旧打到控制台，同时回传主进程日志（#196）。 */
+      reportError('[board] description editor', e)
     }
   }
 

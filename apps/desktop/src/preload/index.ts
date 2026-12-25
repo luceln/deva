@@ -53,6 +53,7 @@ import type { ConfigChangedEvent, ConfigSetResult } from '../shared/config-proto
 import { importApi } from './import'
 import { backupApi } from './backup'
 import { worktreeApi } from './worktree'
+import { logsApi } from './logs'
 import type {
   BoardAdvancePreview,
   BoardAdvanceResult,
@@ -754,6 +755,8 @@ const api = {
   import: importApi,
   /** 备份包：导出到本地文件 / 从本地文件还原（整机复原，与 import 的「补缺」是两件事）。 */
   backup: backupApi,
+  /** 运行日志（#195）：回传 warn/error 与导出近 3 天日志 zip。 */
+  logs: logsApi,
   /** 本机用户资料（个人资料面板）：头像 spec 存 config.json，图片另存 ~/.deva-plus/profile/。 */
   profile: {
     get: (): Promise<UserProfile> => ipcRenderer.invoke('profile:get'),

@@ -203,6 +203,15 @@ export const forkZhCN = {
       waitReq: '{name}有一张需求卡等你确认',
       doneReq: '已处理{name}的需求卡'
     },
+    /* #195 设置 › 关于 › 导出日志（运行日志 zip，排查用）。 */
+    logExport: {
+      title: '导出日志',
+      hint: '打包近 3 天的运行日志（已脱敏），发给支持排查问题',
+      btn: '导出日志',
+      exporting: '正在导出…',
+      done: '已导出：{path}',
+      failed: '导出失败，请重试'
+    },
     /* ── 模型总览（A · 紧凑表格）＋「AI 自主切换成员模型」授权开关 ────────────────
        一个入口看全「主对话 + 每位成员现在用什么模型」，并在这里按对象逐个换。
        与输入框贴片的分工：贴片 = 换**当前这一个**对话的模型（即时生效）；总览 = 一次看全、按对象批量。
@@ -2268,6 +2277,15 @@ export const forkEn = {
     member: {
       waitReq: '{name} has a request card waiting for your confirmation',
       doneReq: 'Handled {name}’s request card'
+    },
+    /* #196 Settings › About › export logs (runtime log zip for troubleshooting). */
+    logExport: {
+      title: 'Export logs',
+      hint: 'Bundle the last 3 days of runtime logs (redacted) to share when troubleshooting',
+      btn: 'Export logs',
+      exporting: 'Exporting…',
+      done: 'Exported: {path}',
+      failed: 'Could not export logs, please try again'
     },
     modelRoster: {
       title: 'Models overview',

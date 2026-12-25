@@ -29,9 +29,10 @@
  *  · `installCrashHandlers()` 可以在 ready 前调用——早到的错误先攒在内存里；
  *  · ready 后调 `bindCrashLogPath()` 定下真路径，攒下的那几条在那一刻补写。
  */
-import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'fs'
+import { appendFileSync, existsSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { app } from 'electron'
+import { formatLine, rotateIfNeeded as rotateShared, safeJson } from './log-format'
 
 /** 单个日志文件的上限；超过就把现有内容轮转成 `.1`（只留一份旧档，够事后看最近一次崩溃）。 */
 const MAX_BYTES = 2 * 1024 * 1024
@@ -43,19 +44,9 @@ let logPath: string | null = null
 /** ready 之前发生的崩溃先攒着，路径定下后补写（不丢早到的那些）。 */
 const pending: string[] = []
 
-/** 统一格式：`[ISO时间] [类型] 正文`，正文里的换行原样保留（栈本来就是多行）。 */
+/** 统一格式：`[ISO时间] [类型] 正文`，正文里的换行原样保留（栈本来就是多行）。共用 `log-format.ts`。 */
 function format(kind: string, body: string, extra?: Record<string, unknown>): string {
-  const head = `[${new Date().toISOString()}] [${kind}]`
-  const tail = extra && Object.keys(extra).length ? ` ${safeJson(extra)}` : ''
-  return `${head} ${body}${tail}\n`
-}
-
-function safeJson(v: unknown): string {
-  try {
-    return JSON.stringify(v)
-  } catch {
-    return '[unserializable]'
-  }
+  return formatLine([kind], body, extra)
 }
 
 /**
@@ -68,15 +59,9 @@ function describe(e: unknown): string {
   return safeJson(e)
 }
 
-/** 超过上限就轮转：现有内容挪到 `.1`（覆盖旧档），随后重新开始。 */
-function rotateIfNeeded(path: string): void {
-  try {
-    if (!existsSync(path)) return
-    if (statSync(path).size < MAX_BYTES) return
-    renameSync(path, `${path}.1`)
-  } catch {
-    // 轮转失败不该反过来把这次取证也搞丢：继续往原文件追加。
-  }
+/** 轮转：每次按本文件的上限判（共用实现，见 `log-format.ts`）。 */
+function rotate(path: string): void {
+  rotateShared(path, MAX_BYTES)
 }
 
 /**
@@ -96,7 +81,7 @@ export function logCrash(kind: string, body: string, extra?: Record<string, unkn
   try {
     const dir = join(logPath, '..')
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    rotateIfNeeded(logPath)
+    rotate(logPath)
     appendFileSync(logPath, line, 'utf8')
   } catch (err) {
     // 写不进去也不能让取证本身把进程再弄死一次（这个函数会在崩溃路径上被调用）。
@@ -115,7 +100,7 @@ export function bindCrashLogPath(): string {
     const dir = join(logPath, '..')
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
     if (pending.length) {
-      rotateIfNeeded(logPath)
+      rotate(logPath)
       appendFileSync(logPath, pending.join(''), 'utf8')
       pending.length = 0
     }
