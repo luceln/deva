@@ -502,6 +502,23 @@ export function Conversation({
   // 恢复跟随。ref 供滚动副作用同步读取（避免闭包过期、其变化不触发副作用重跑），state 仅驱动浮标显隐。
   const stickRef = useRef(true)
   const [atBottom, setAtBottom] = useState(true)
+  /**
+   * 跟随状态的可见镜像（{@link stickRef} 的 state 版）：交给末条消息，决定**回合结束时**要不要
+   * 马上收回它撑住的高度（见 `ConvMessage` 的高度撑住）。
+   *
+   * 为什么非得让消息知道：收回会让末条消息一下变矮，若读者此刻在它上方不远处，浏览器会把
+   * `scrollTop` 夹到新的最大值，视口直接跳到更早的内容上（#25 实测：上滚 60px 后回合结束，
+   * 视口一次性上跳 101px）。所以「收回」得等读者回到底部再做，中间先把空白撑着。
+   *
+   * 只有末条消息拿它（其余传常量 true），否则每次脱离 / 恢复跟随都会把所有消息重渲染一遍。
+   */
+  const [following, setFollowing] = useState(true)
+  /** 改跟随状态：ref 同步给人读，state 给渲染用（值没变就不触发渲染）。 */
+  const setStick = useCallback((v: boolean): void => {
+    if (stickRef.current === v) return
+    stickRef.current = v
+    setFollowing(v)
+  }, [])
   /** 补段闸门：一次只跑一个，渲染落位完成前不再触发（惯性滚动会在一个手势里刷出几十个 scroll 事件）。 */
   const loadingRef = useRef(false)
   /**
@@ -788,7 +805,7 @@ export function Conversation({
     // 贴底态会卡在错值（§4.8 流式跟随据此决策）。这里用**严格**的 `AT_BOTTOM_EPS`：落点是程序算的、
     // 精确到底，不像人手滚那样停在 3~8px 外（那个尺度归 onScroll 的 `resumeNearBottom` 管）。
     const atBot = isTail && el.scrollHeight - top - el.clientHeight <= AT_BOTTOM_EPS
-    stickRef.current = atBot
+    setStick(atBot)
     setAtBottom(atBot)
     jumpedRef.current = turn
     // 直接落位，不用 behavior:"smooth"：长对话里一路滚过去既慢又晃眼。
@@ -901,7 +918,7 @@ export function Conversation({
 
   // 切换会话（Conversation 不按会话重挂载）：复位贴底并直接滚到底；同时退出选择态（选择只属当前对话）。
   useEffect(() => {
-    stickRef.current = true
+    setStick(true)
     setAtBottom(true)
     setSelecting(false)
     setSelected(new Set())
@@ -943,9 +960,9 @@ export function Conversation({
    */
   const detach = useCallback((): void => {
     if (!stickRef.current) return
-    stickRef.current = false
+    setStick(false)
     setAtBottom(false)
-  }, [])
+  }, [setStick])
 
   /**
    * 监听输入事件来判脱离跟随。
@@ -1024,10 +1041,10 @@ export function Conversation({
      */
     const movingUp = top < prevTop - 0.01 && !shrunk
     const atBot = isTail && !movingUp && resumeNearBottom(el)
-    if (atBot) stickRef.current = true
+    if (atBot) setStick(true)
     // 脱离的兜底：拖滚动条不走 wheel / touch / key，只能看方向。
     // 只在「本次 scroll 是往上走的」时判，且不覆盖刚被输入事件 / 贴底恢复设过的状态。
-    else if (movingUp && stickRef.current) stickRef.current = false
+    else if (movingUp && stickRef.current) setStick(false)
     // 按钮显隐用宽松阈值：它只是给用户一个退路，不该等到快贴底才出现。
     const showJump = !(isTail && dist <= BOTTOM_THRESHOLD)
     setAtBottom(!showJump)
@@ -1073,7 +1090,7 @@ export function Conversation({
       if (prevH !== null && el.scrollHeight >= prevH) return
       prevH = el.scrollHeight
       if (!atBottomOf(el)) return
-      stickRef.current = true
+      setStick(true)
       setAtBottom(true)
     })
     ro.observe(el)
@@ -1086,7 +1103,7 @@ export function Conversation({
   const jumpToLatest = (): void => {
     const el = scrollRef.current
     if (!el) return
-    stickRef.current = true
+    setStick(true)
     setAtBottom(true)
     if (!isTail) {
       resetToTail()
@@ -1105,7 +1122,7 @@ export function Conversation({
 
   // 发送后必看到自己的消息与回复：无论此刻是否上滚，都恢复贴底跟随。
   const handleSend = (text: string, attachments?: SendAttachment[]): Promise<boolean> => {
-    stickRef.current = true
+    setStick(true)
     setAtBottom(true)
     if (!isTail) resetToTail()
     return onSend(text, attachments)
@@ -1207,6 +1224,7 @@ export function Conversation({
         taskOwner={memberView?.owner}
         active={!selecting && streaming && i === messages.length - 1}
         latest={i === messages.length - 1}
+        following={i === messages.length - 1 ? following : true}
         elapsedSec={i === messages.length - 1 ? streamStatus.elapsedSec : 0}
         footer={statusInMsg && !selecting && i === messages.length - 1 ? statusLine : undefined}
         dataTurn={turn}

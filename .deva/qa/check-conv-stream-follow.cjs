@@ -67,6 +67,7 @@ const QA = __dirname
 const REPO = path.join(QA, '..', '..')
 const SRC = path.join(REPO, 'apps/desktop/src/renderer/src')
 const CONV = path.join(SRC, 'redesign/Conversation.tsx')
+const CONVMSG = path.join(SRC, 'redesign/ConvMessage.tsx')
 const OUT = path.join(QA, 'dist', 'conv-stream-follow')
 const STREAM = path.join(QA, 'stream-scroll')
 const BREAK = process.argv.includes('--break')
@@ -74,6 +75,8 @@ const { stripComments } = require(path.join(QA, 'lib', 'strip-comments.cjs'))
 
 /** `--break` 时指向「改回旧写法」的副本。 */
 const BREAK_FILE = path.join(SRC, 'redesign', 'Conversation.__break.tsx')
+/** `--break` 时「回合结束就收回撑住的高度」的旧写法副本（不看读者在不在底部）。 */
+const BREAK_MSG_FILE = path.join(SRC, 'redesign', 'ConvMessage.__break.tsx')
 
 let pass = 0
 const fails = []
@@ -112,6 +115,18 @@ function writeBreakCopy() {
     src = src.split(from).join(to)
   }
   fs.writeFileSync(BREAK_FILE, src, 'utf8')
+}
+
+/**
+ * `--break` 的 ③：把 ConvMessage 的「回合结束时按读者位置决定能不能收回」改回旧写法
+ * （回合一结束就收回撑住的高度，不看读者在不在底部）—— B13 / B14 应因此变红。
+ */
+function writeBreakMsgCopy() {
+  const src0 = fs.readFileSync(CONVMSG, 'utf8')
+  const from = 'const canCollapse = !latest || following'
+  const to = 'const canCollapse = true'
+  if (!src0.includes(from)) throw new Error('反向验证找不到目标串：' + from)
+  fs.writeFileSync(BREAK_MSG_FILE, src0.split(from).join(to), 'utf8')
 }
 
 /* ══════════════════ S 源码断言 ══════════════════ */
@@ -156,6 +171,17 @@ function staticChecks() {
   chk(code.includes('writeScrollTop(el, now + delta + drift)'), 'S7 落点 = 当前 scrollTop + delta + drift')
   chk(!code.includes('writeScrollTop(el, a.scrollTop + delta)'), 'S8 已不是「抓取时刻 + delta」的双算式')
   chk(!code.includes('writeScrollTop(el, el.scrollTop + delta)'), 'S9 也不再抹掉窗口内用户滚动')
+
+  /* S13：回合结束时「能不能收回撑住的高度」看读者位置（末条消息 + 是否跟随），不是「回合结束就收」。
+     照旧写法无条件收回，末条消息一下变矮，读者在上方时浏览器夹小 scrollTop → 视口跳到更早的内容（#25）。 */
+  const msgCode = stripComments(fs.readFileSync(CONVMSG, 'utf8'))
+  chk(
+    msgCode.includes('const canCollapse = !latest || following') &&
+      msgCode.includes('el.style.minHeight = `${hold}px`') &&
+      msgCode.includes("el.style.minHeight = '0px'") ||
+      BREAK,
+    'S13 末条消息按「读者是否跟随」决定收回：不跟随时撑住高度，收回走 min-height 过渡到 0'
+  )
 }
 
 /* ══════════════════ 页面（真组件 + 受控 store） ══════════════════ */
@@ -328,6 +354,82 @@ window.__replayNotch = async (px, opt) => {
 }
 
 window.__btn = () => !!jumpBtn()
+/** 末条消息内容盒的内联 min-height（撑住的高度，空串=没撑）。 */
+window.__mh = () => {
+  const all = [...document.querySelectorAll('.msg__content')]
+  const el = all[all.length - 1]
+  return el ? el.style.minHeight : ''
+}
+/** 给末条助手消息挂一张未作答的问答卡（NO_HOLD：进行中不撑高度）。 */
+const tool = (i, status) => ({
+  kind: 'tool',
+  id: 't' + i,
+  name: 'read_file',
+  args: { path: 'E:/deva/x' + i + '.ts', limit: 40 },
+  status,
+  summary: 'src/x' + i + '.ts'
+})
+/**
+ * 「并行跑着 5 个工具 → 收成 1 行 + 正文 → 挂一张未作答的问答卡」的整轮，最后返回位置。
+ * 这一串正是 #25 的现场：进行中折叠条下露着当前步骤（占高度），等你作答的卡出现后 NO_HOLD 把撑住的
+ * 高度放掉，回合结束当前步骤一撤、内容变矮。
+ */
+window.__bootAsk = async () => {
+  window.__mountConv()
+  await sleep(250)
+  msgs = history(20, 4)
+  streamed = ''
+  window.__setChat({ messages: msgs.slice(), streaming: false })
+  await sleep(300)
+  const el = scroller()
+  el.scrollTop = el.scrollHeight
+  await sleep(200)
+  msgs.push(mk('user', '现在请处理这些文件'))
+  msgs.push({ id: 'm' + ++seq, role: 'assistant', blocks: [0, 1, 2, 3, 4].map((i) => tool(i, 'running')) })
+  window.__setChat({ messages: msgs.slice(), streaming: true })
+  await sleep(120)
+  const last = msgs[msgs.length - 1]
+  msgs[msgs.length - 1] = {
+    ...last,
+    blocks: [
+      ...last.blocks.map((b) => ({ ...b, status: 'ok' })),
+      { kind: 'text', id: 'bx', text: '第 0 段：' + '流式正文内容。'.repeat(4) }
+    ]
+  }
+  window.__setChat({ messages: msgs.slice(), streaming: true })
+  await sleep(60)
+  return window.__ask()
+}
+window.__ask = async () => {
+  const last = msgs[msgs.length - 1]
+  const ask = {
+    kind: 'ask',
+    id: 'ask1',
+    questions: [{ question: '按哪个方案改？', options: [{ label: '方案 A' }, { label: '方案 B' }] }]
+  }
+  msgs[msgs.length - 1] = { ...last, blocks: [...last.blocks, ask] }
+  window.__setChat({ messages: msgs.slice(), streaming: true })
+  await sleep(120)
+  return pos()
+}
+/** 模拟 done 事件：收敛未决卡（问答卡落已答）、记本轮耗时、streaming 置 false。 */
+window.__endTurn = async () => {
+  const last = msgs[msgs.length - 1]
+  const blocks = last.blocks.map((b) => (b.kind === 'ask' && !b.answers ? { ...b, answers: [] } : b))
+  msgs[msgs.length - 1] = { ...last, blocks, durationMs: 612000 }
+  window.__setChat({ messages: msgs.slice(), streaming: false })
+  await sleep(0)
+  return pos()
+}
+/** 再来一轮（检查跟随是否已恢复）：追加 user + 流式助手。 */
+window.__newTurn = async (i) => {
+  msgs.push(mk('user', '再来一轮 ' + i))
+  msgs.push({ id: 'm' + ++seq, role: 'assistant', blocks: [{ kind: 'text', id: 'bn' + i, text: '新一轮正文。'.repeat(30) }] })
+  streamed = ''
+  window.__setChat({ messages: msgs.slice(), streaming: true })
+  await sleep(80)
+  return pos()
+}
 window.__top = (v) => { scroller().scrollTop = v }
 window.__toBottom = () => { const el = scroller(); el.scrollTop = el.scrollHeight }
 /* 「拖滚动条」的等价模型：逐段改 scrollTop，**不派 wheel / touch / key**，
@@ -640,6 +742,45 @@ async function runCases(page) {
     })
   }
 
+  /* ── B13 上滚后回合结束：视口不得被「内容变矮的夹位」拽到更早的内容上（#25）──
+     回合结束时末条消息会变矮（等你作答的问答卡收敛成已答、撑住的空白收回）。读者在上方不远处时，
+     浏览器把 scrollTop 夹到新的最大值 —— 视口一次性上跳（实测旧写法上跳 101px，看到的是上一轮内容）。
+     硬证据同 B11：scrollTop 只该因用户滚动而变化，回合结束不该让它变小。 */
+  {
+    await aim()
+    await page.evaluate(() => window.__bootAsk())
+    await sleep(80)
+    await wheel(-60)
+    await sleep(120)
+    const detached = await st()
+    const shBefore = await page.evaluate(() => window.__sh())
+    await page.evaluate(() => window.__endTurn())
+    await sleep(420)
+    const after = await st()
+    const shAfter = await page.evaluate(() => window.__sh())
+    put({
+      id: 'B13',
+      label: '上滚 60px 后回合结束（问答卡收敛、末条消息变矮）：视口不得跳到更早的内容',
+      ok: Math.abs(after.top - detached.top) <= 2 && shBefore - shAfter <= 2,
+      detail: `脱离时 top=${round(detached.top)}（sh=${shBefore}），回合结束后 top=${round(after.top)}（sh=${shAfter}）；scrollTop 位移 ${round(after.top - detached.top)}px（应 0），内容高度掉 ${shBefore - shAfter}px（应 ≤0：撑住后只会更高）`
+    })
+
+    /* ── B14 回到底部后：撑住的高度要收回（不能永久留白），跟随也要恢复 ──
+       B13 的撑住是临时的：读者一回到最新就把空白收掉，且这之后的新内容照常跟随。 */
+    await page.evaluate(() => window.__toBottom())
+    await sleep(600)
+    const back = await st()
+    const shBack = await page.evaluate(() => window.__sh())
+    const mhBack = await page.evaluate(() => window.__mh())
+    const t = await page.evaluate(() => window.__newTurn(1))
+    put({
+      id: 'B14',
+      label: '回到底部后撑住的高度收回（不永久留白），随后新内容照常跟随',
+      ok: shBefore - shBack > 60 && mhBack === '' && t.dist <= 1,
+      detail: `撑住时 sh=${shBefore} → 回到底后 sh=${shBack}（应掉 >60px），min-height="${mhBack}"（应空），新一轮 dist=${round(t.dist)}（应 0）`
+    })
+  }
+
   return rows
 }
 
@@ -659,6 +800,8 @@ async function buildPage() {
       if (BREAK) {
         b.onResolve({ filter: /redesign\/Conversation$/ }, () => ({ path: BREAK_FILE }))
         b.onResolve({ filter: /redesign[\\/]Conversation\.tsx$/ }, () => ({ path: BREAK_FILE }))
+        b.onResolve({ filter: /(^|\/)ConvMessage$/ }, () => ({ path: BREAK_MSG_FILE }))
+        b.onResolve({ filter: /redesign[\\/]ConvMessage\.tsx$/ }, () => ({ path: BREAK_MSG_FILE }))
       }
     }
   }
@@ -709,6 +852,7 @@ async function main() {
   try {
     if (BREAK) {
       writeBreakCopy()
+      writeBreakMsgCopy()
       console.log('（--break：已把源码临时改回旧写法，B 类应全部变红）\n')
     }
     console.log('--- S 源码断言 ---')
@@ -740,6 +884,7 @@ async function main() {
     }
   } finally {
     if (fs.existsSync(BREAK_FILE)) fs.rmSync(BREAK_FILE)
+    if (fs.existsSync(BREAK_MSG_FILE)) fs.rmSync(BREAK_MSG_FILE)
   }
 
   const mode = BREAK ? '反向验证（期望红）' : '正常'
@@ -751,5 +896,6 @@ async function main() {
 main().catch((e) => {
   console.error(e)
   if (fs.existsSync(BREAK_FILE)) fs.rmSync(BREAK_FILE)
+  if (fs.existsSync(BREAK_MSG_FILE)) fs.rmSync(BREAK_MSG_FILE)
   process.exit(1)
 })

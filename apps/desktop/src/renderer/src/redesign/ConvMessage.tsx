@@ -205,6 +205,7 @@ export const ConvMessage = memo(function ConvMessage({
   taskOwner,
   active,
   latest,
+  following = true,
   elapsedSec,
   footer,
   dataTurn,
@@ -230,6 +231,11 @@ export const ConvMessage = memo(function ConvMessage({
   active: boolean
   /** 是否为对话里最后一条消息（进行中撑住的高度在它不再是最后一条时释放）。 */
   latest: boolean
+  /**
+   * 读者是否还跟着底部（`Conversation` 的 stick 态）。回合结束时据此决定能不能立刻收回撑住的高度：
+   * 收回会让本条一下变矮，读者若在它上方不远处，浏览器会把 `scrollTop` 夹小、视口跳到更早的内容上。
+   */
+  following: boolean
   /** 本轮已用秒数（进行中的折叠条标题末尾显示；只对 active 的消息有意义）。 */
   elapsedSec: number
   /** 接在消息内容末尾的底部状态行（只交给进行中的那条：已有折叠条时是等待作答 / 重连 / 压缩，还没内容时是思考中）。 */
@@ -267,47 +273,91 @@ export const ConvMessage = memo(function ConvMessage({
   //   而且常是在输入框里按回车提交，不经过按钮点击，上面的释放管不到。
   const contentRef = useRef<HTMLDivElement>(null)
   const peakRef = useRef(0)
+  /** 上一次量到的高度（NO_HOLD 场景也记）：回合结束要撑住多少，得拿收缩前的高度算。 */
+  const lastHeightRef = useRef(0)
+  /** 平滑收回的定时器：新一次撑住 / 收回前先清掉，免得它把刚撑上的高度清空。 */
+  const releaseTimerRef = useRef<number | undefined>(undefined)
   const releasePeak = (): void => {
     peakRef.current = 0
+    if (releaseTimerRef.current !== undefined) {
+      clearTimeout(releaseTimerRef.current)
+      releaseTimerRef.current = undefined
+    }
     const el = contentRef.current
     if (!el) return
     el.style.transition = ''
     el.style.minHeight = ''
   }
   useLayoutEffect(() => {
+    if (!active) return
     const el = contentRef.current
     if (!el) return
-    if (active) {
-      const ro = new ResizeObserver(() => {
-        if (el.querySelector(NO_HOLD)) {
-          if (peakRef.current) releasePeak()
-          return
-        }
-        const h = el.getBoundingClientRect().height
-        if (h > peakRef.current) {
-          peakRef.current = h
-          el.style.minHeight = `${h}px`
-        }
-      })
-      ro.observe(el)
-      return () => ro.disconnect()
-    }
-    // 回合结束：撑住的空白平滑收回。先量出不撑时的实际高度，再从撑住的高度过渡过去。
-    const held = el.style.minHeight
-    if (!held) return
-    releasePeak()
-    const natural = el.getBoundingClientRect().height
-    if (natural >= parseFloat(held) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
-    el.style.minHeight = held
-    void el.getBoundingClientRect() // 让过渡从撑住的高度起步
-    el.style.transition = 'min-height 0.25s ease'
-    el.style.minHeight = `${natural}px`
-    const timer = setTimeout(releasePeak, 300)
-    return () => clearTimeout(timer)
+    const ro = new ResizeObserver(() => {
+      const h = el.getBoundingClientRect().height
+      if (el.querySelector(NO_HOLD)) {
+        /*
+         * 等你处置的卡片：不撑高度，但要记下它此刻多高 —— 回合结束时读者若还在上方，得按这个高度撑住，
+         * 否则卡片一收敛成已答、内容变矮，滚动位置就被夹下去。取较大值：下面 releasePeak 之后还会再来
+         * 一次回调，那次量到的是收掉撑高之后的矮高度，会把这里记的值冲掉。
+         */
+        if (h > lastHeightRef.current) lastHeightRef.current = h
+        if (peakRef.current) releasePeak()
+        return
+      }
+      lastHeightRef.current = h
+      if (h > peakRef.current) {
+        peakRef.current = h
+        el.style.minHeight = `${h}px`
+      }
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
   }, [active])
+  /**
+   * 撑住的高度何时收回：回合结束，且（读者在底部 或 本条已不是最后一条）。
+   *
+   * 读者在中间读的时候收，等于把他下面的内容抽走：浏览器把 `scrollTop` 夹到新的最大值，视口一次性
+   * 跳到更早的内容上（#25 实测：上滚 60px 后回合结束，视口一下上跳 101px，看到的是上一轮的卡片）。
+   * 所以这种时候先把高度撑着，等读者回到底部再收。
+   *
+   * 撑住这一刻**只写 `min-height`、不量布局**：一量就会触发那次夹位，之后再撑回来，`scrollTop`
+   * 已经掉下去回不来了。高度取「本轮峰值」或「上一次量到的实际高度」（没撑过高度的 NO_HOLD 场景
+   * 靠后者，比如等你作答的问答卡刚被收敛成已答）。
+   */
+  const canCollapse = !latest || following
   useLayoutEffect(() => {
-    if (!latest) releasePeak()
-  }, [latest])
+    if (active) return
+    const el = contentRef.current
+    if (!el) return
+    if (!canCollapse) {
+      // 读者还在上方：把高度撑着。只写 `min-height`，这一支里不量布局。
+      const hold = Math.max(peakRef.current, lastHeightRef.current)
+      if (hold > 0 && !el.style.minHeight) el.style.minHeight = `${hold}px`
+      return
+    }
+    // 收回已经在进行（0.25s 过渡里）：跟着状态抖一下也别再动它。
+    if (releaseTimerRef.current !== undefined) return
+    if (!el.style.minHeight) return
+    lastHeightRef.current = 0
+    peakRef.current = 0
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      releasePeak()
+      return
+    }
+    /*
+     * 收回 = `min-height` 过渡到 0。**不是**「先清掉 min-height、量出自然高度、再过渡回去」：
+     * 清掉那一刻内容先塌一截，浏览器把 `scrollTop` 夹小、并派一个 scroll 事件；等 min-height 又撑回去，
+     * 事件里看到的高度已经复原，`onScroll` 的「变矮」判据认不出这是自己干的，只当用户上滚 → 断开跟随。
+     * #25 实测：读者回到底部、收起撑住的空白时，跟随被这一下断掉，下一轮不再跟随。
+     */
+    el.style.transition = 'min-height 0.25s ease'
+    el.style.minHeight = '0px'
+    if (releaseTimerRef.current !== undefined) clearTimeout(releaseTimerRef.current)
+    releaseTimerRef.current = window.setTimeout(() => {
+      releaseTimerRef.current = undefined
+      releasePeak()
+    }, 300)
+  }, [active, canCollapse])
   // 后台任务通知（后台子智能体结束后自动起的那一轮的起点）：一行居中的系统通知，不画成用户气泡。
   // 仍保留 is-user + data-turn：它是一轮的起点，右键删轮 / 跳转定位都靠它。
   // 成员交差的通知：不显示（其后主角色的回复就是交差内容），只留一个不占高度的锚点——它仍是一轮的起点，
