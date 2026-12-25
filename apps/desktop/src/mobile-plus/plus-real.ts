@@ -1809,6 +1809,7 @@ export class RealPlusClient {
       requests: requests ? this.requestEntries : [],
       reqAct: requests ? this.reqAct : this.readOnlyReqAct,
       members: members ? this.memberEntries.map(toPlusMember) : [],
+      membersLoaded: members && this.membersLoaded,
       runtime: members
         ? new Map(this.memberEntries.map((m) => [m.id, runtimeOf(m)]))
         : new Map(),

@@ -430,6 +430,7 @@ export class MockBackend implements MockBridge, MockLinkHost {
       requests: this.requestsState,
       reqAct: this.reqAct,
       members: MEMBERS,
+      membersLoaded: true,
       runtime: this.runtimeState,
       mainSid: MAIN_SID,
       mainTitle: t('mockMainTitle'),

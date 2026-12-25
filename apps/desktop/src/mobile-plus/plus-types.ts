@@ -360,6 +360,12 @@ export interface PlusSource {
   requests: PlusRequest[]
   reqAct: PlusReqAct
   members: PlusMember[]
+  /**
+   * 成员列表快照（`plus_members`）是否已经到过。重连 / 能力重声明后 `members` 会暂时为空——
+   * 那是「还没到」不是「成员都没了」，成员会话页不能据此退回上一页（#193）。
+   * mock 与旧注入源恒为 true（它们的 members 是常量）。
+   */
+  membersLoaded: boolean
   /** 成员 -> 运行态（成员会话 id 作键）。 */
   runtime: Map<string, PlusRuntime>
   /**

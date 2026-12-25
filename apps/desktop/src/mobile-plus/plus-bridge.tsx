@@ -251,10 +251,12 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
   // 成员会话页：成员条目整项消失（主对话被删）就退回上一页。
   // 真实连接里成员会话没有原版 session，原版 ChatPage 的「会话被删退回」不覆盖这种情形，所以在这里补一条。
   // 连接重置 / 能力收回时 `plus` 为空不算 gone；`knownMember` 记住当前 sid 曾是成员会话。
+  // 重连后 `plus_caps` 先到、`plus_members` 还没到（中间隔着看板快照的整批推送）：那时 `members` 为空是
+  // 「还没到」而不是「都没了」，等成员快照到了（`membersLoaded`）才判 gone（#193：进成员会话被弹回去）。
   const knownMember = useRef<string | null>(null)
   if (plus && topSid && plus.members.some((m) => m.id === topSid)) knownMember.current = topSid
   useEffect(() => {
-    if (plus && topSid && knownMember.current === topSid && !plus.members.some((m) => m.id === topSid)) back()
+    if (plus?.membersLoaded && topSid && knownMember.current === topSid && !plus.members.some((m) => m.id === topSid)) back()
   }, [plus, topSid, back])
 
   // 成员会话的发件箱：真实连接的成员历史走 plus 帧（原版 history 帧只认主对话），快照一变就对一次，

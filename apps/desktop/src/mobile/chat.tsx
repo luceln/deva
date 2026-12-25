@@ -166,7 +166,25 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
           <MoreHorizontal size={23} strokeWidth={1.8} />
         </button>
       </header>
-      <div className="scroll msgs" ref={listRef} onScroll={onScroll} onTouchStart={takeOver} onWheel={takeOver}>
+      {/* 点了消息流里的折叠行（展开「已思考」/ 工具行 / 压缩摘要）就停止贴底：用户正在看那块内容，
+          流式内容再增长时不能把他拽回底部（#193：最新一条的「已思考」点开像没有内容，其实是展开的正文被贴底顶到屏幕上方；
+          滚回底部会重新跟随，见 onScroll）。只认 `aria-expanded`（展开/收起控件）：点交互卡的选项按钮仍照旧跟随回复，
+          与 `display-level.tsx` 里「点单行不跟随、展开全部才跟随」的约定一致。 */}
+      <div
+        className="scroll msgs"
+        ref={listRef}
+        onScroll={onScroll}
+        onTouchStart={takeOver}
+        onWheel={takeOver}
+        onClickCapture={(e) => {
+          if (!(e.target as HTMLElement | null)?.closest('button[aria-expanded]')) return
+          stick.current = false
+          auto.current = false
+          // 打断在飞的平滑滚动：它落到最底会经 onScroll 把跟随又打开，展开的那块就又被顶走了。
+          const el = listRef.current
+          if (el) el.scrollTo({ top: el.scrollTop, behavior: 'instant' })
+        }}
+      >
         {history && history.start > 0 && <div className="msgs__more">{ready ? <span className="spin" /> : t('loadMore')}</div>}
         {empty && <div className="empty">{ext?.emptyText ?? t('chatEmpty')}</div>}
         {/* 本机没有缓存、电脑的那一页还没到：三个跳动的点占位（稍等片刻才出现，缓存秒到时不闪）；连不上电脑时点停下。 */}
