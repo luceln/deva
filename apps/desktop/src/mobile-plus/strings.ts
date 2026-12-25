@@ -674,7 +674,6 @@ const PLUS = {
   pcPreviewFrame: ['PC 原型', 'PC prototype'],
   pcPreviewShotAlt: ['原型截图', 'Prototype screenshot'],
   // #138 阶段 3 手机端 gz 原型预览（PreviewFrame）
-  previewMockBadge: ['原型预览（假数据）', 'Prototype preview (mock data)'],
   previewFrameTitle: ['手机原型', 'Mobile prototype'],
   previewLoading: ['正在载入原型…', 'Loading prototype…'],
   previewPullFailed: ['无法获取原型内容，请重试', 'Could not fetch the prototype; try again'],

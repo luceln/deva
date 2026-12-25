@@ -266,6 +266,14 @@ async function runMock(browser, width) {
       12000
     )
     check(`W${width} 走既有 sandbox iframe（srcdoc + allow-scripts）`, !!(frame && frame.sandbox === 'allow-scripts' && frame.hasMarker), JSON.stringify(frame))
+    /* 原型外壳不挂「假数据」角标：它浮在预览右上角会挡住原型内容，原型要与正式界面一致。
+       外壳的拉取中 / 失败 / 重试是产品功能，仍要保留（见 E 段），这里只守角标不回来。 */
+    const badge = await page.evaluate(() => {
+      const d = document.querySelector('dialog.mx-pvover[open]')
+      if (!d) return null
+      return { badges: d.querySelectorAll('.pv__badge').length, hasMockText: (d.innerText || '').includes('假数据') }
+    })
+    check(`W${width} 预览无「假数据」角标`, !!badge && badge.badges === 0 && !badge.hasMockText, JSON.stringify(badge))
     const ovOver = await overflow(page, null)
     check(`W${width} 浮层全屏且无横向溢出`, ovOver.docSW <= ovOver.docCW + 1, JSON.stringify(ovOver))
     const closed = await page.evaluate(() => {

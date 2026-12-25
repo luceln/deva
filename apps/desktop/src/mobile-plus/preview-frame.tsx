@@ -101,7 +101,6 @@ export function PreviewFrame({ link, sid, file }: { link: Link | null; sid: stri
 
   return (
     <div className="pv">
-      <span className="pv__badge">{t('previewMockBadge')}</span>
       {phase.kind === 'ready' ? (
         kind === 'pc' ? (
           <PcPreviewFrame html={phase.html} />
