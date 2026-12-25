@@ -78,7 +78,9 @@ const PLUS_BRIDGE = path.join(APP, 'src', 'mobile-plus', 'plus-bridge.tsx')
 const PLUS_CSS = path.join(APP, 'src', 'mobile-plus', 'plus.css')
 const CHAT_TSX = path.join(APP, 'src', 'mobile', 'chat.tsx')
 const DRAFT_REV_RE = /if \(same && f\.rev <= cur\.rev\) return cur/
-const DRAFT_VISIBLE_RE = /draftMessage\(draft, level, partVisible\)/
+// 带 /g：DraftReply.tsx 里有两处同样写法的调用（草稿是否显示 + 渲染草稿正文），只换首处会让注入改到
+// 不参与渲染的那一处、A2 仍绿（#160 验收抓到）。两处都要换，所以这里必须全局替换。
+const DRAFT_VISIBLE_RE = /draftMessage\(draft, level, partVisible\)/g
 const DRAFT_PART_RE = /renderDisplayPart\(p, \{ level, expand \}\)/
 const DRAFT_AFTER_LIVE_RE = /return \{ mid: draft\.mid, rev: draft\.rev, text: '', steps: \[\] \}/
 const FAIL_PENDING_CHAT_RE = /(private failPendingChatActs\(message: string\): void \{\r?\n\s*)if \(!this\.pendingChatActs\.size\) return/
