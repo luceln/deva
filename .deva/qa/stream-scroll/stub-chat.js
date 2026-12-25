@@ -19,7 +19,9 @@ export function useChatState() {
     sessions: [],
     brokenModels: {},
     memberProgress: [],
-    pendingInserts: []
+    pendingInserts: [],
+    /* #144：Conversation 读它并在末尾渲染成员需求等待卡；缺了会 `.map` 崩。 */
+    pendingMemberReqs: []
   }
 }
 
@@ -29,11 +31,17 @@ export function useChatActions() {
     stopSubagent: () => undefined,
     insert: () => Promise.resolve(true),
     send: () => Promise.resolve(true),
-    withdrawInserts: () => Promise.resolve({ text: '', attachments: [] })
+    withdrawInserts: () => Promise.resolve({ text: '', attachments: [] }),
+    resolveReq: () => Promise.resolve({ ok: true })
   }
 }
 
 /** 草稿预览：Composer 之外也有引用。 */
 export function useDraftPreview() {
   return null
+}
+
+/** #144 加入：MemberBar 用它把需求卡里的 resolveReq 重定向到成员会话；桩里只需透传 children。 */
+export function ChatActionsOverride({ children }) {
+  return children
 }
