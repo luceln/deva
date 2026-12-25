@@ -129,6 +129,13 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     // 重启重连回来且版本确实变了 → 弹一次「已更新到 vX」（版本用电脑端下发的，手机端不自己拼）。
     observeRestartConnection(ready, hasUpdate, updateVersion, (v) => toast(t('updUpdated', { version: v }), true))
   }, [ready, hasUpdate, updateVersion, toast])
+  // #192 重启等待态期间让 Link 用短间隔重连：默认 5s→60s 退避，电脑重启回来还要再等最长 60s 才连上。
+  // Link 在 mobile/（原版不依赖 mobile-plus），用开关方法注入；mock 的 Link 没有这个方法，可选调用。
+  const restarting = restartPending !== null
+  useEffect(() => {
+    link?.setFastReconnect?.(restarting)
+    return () => link?.setFastReconnect?.(false)
+  }, [link, restarting])
 
   // #137 消息显示档位：以电脑端下发的 level 为权威（快照/增量），localStorage 只作首屏占位与本地缓存。
   // 未连上 / 未声明 display 能力时（mock harness 等）回落本地读写，保持原有体验。

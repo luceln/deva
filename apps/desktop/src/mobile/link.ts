@@ -48,6 +48,13 @@ const RECONNECT_MAX_MS = 60_000
 /** 电脑不在线：从 5 秒起翻倍，同样封顶 1 分钟。 */
 const OFFLINE_RETRY_MIN_MS = 5000
 const OFFLINE_RETRY_MAX_MS = 60_000
+/**
+ * #192 电脑端更新重启等待期间：重启实测常需 1 分钟以上，默认退避让「电脑已经回来」还得再等最长 60s。
+ * 等待态里改用 1s 起、封顶 5s 的短间隔（只在重启等待态期间，见 `setFastReconnect`），
+ * 拿到新快照后恢复默认间隔，不会长期占用中转连接额度。
+ */
+const FAST_RECONNECT_MIN_MS = 1000
+const FAST_RECONNECT_MAX_MS = 5000
 const REQUEST_TIMEOUT_MS = 20_000
 /**
  * 连接是否还通：ping 一路经中转到电脑再回 pong（电脑不在线时中转直接回 offline）。
@@ -101,6 +108,8 @@ export class Link {
   private hi: { hi: PhoneHi; priv: Uint8Array } | null = null
   private phase: LinkPhase = { kind: 'connecting', step: 0 }
   private chunks = new Map<string, { parts: Uint8Array[]; total: number; got: number; onProgress?: (p: number) => void }>()
+  /** #192 电脑端重启等待态：重连间隔缩短为 FAST_RECONNECT_*（由二开层开关，原版恒为 false）。 */
+  private fastReconnect = false
 
   constructor(
     readonly deskId: string,
@@ -254,15 +263,34 @@ export class Link {
   }
 
   /**
-   * 隔一段时间再连（间隔见 RECONNECT_* / OFFLINE_RETRY_*）。页面在后台时不连：通知走 Web Push，后台用不上这条连接，
-   * 回到前台时 onVisible 会立即重连。
+   * #192 电脑端更新重启等待期间打开：重连改用短间隔；若此刻正在等退避计时，直接取消等待立刻重连。
+   * 关闭后（拿到重连快照）后续断线恢复默认间隔。原版手机端不调用，行为不变。
+   */
+  setFastReconnect(on: boolean): void {
+    if (this.fastReconnect === on) return
+    this.fastReconnect = on
+    if (!on || this.closed || this.timer === null) return
+    if (document.visibilityState === 'hidden') return
+    window.clearTimeout(this.timer)
+    this.timer = null
+    this.attempt = 0
+    this.connect()
+  }
+
+  /**
+   * 隔一段时间再连（间隔见 RECONNECT_* / OFFLINE_RETRY_* / FAST_RECONNECT_*）。页面在后台时不连：通知走 Web Push，
+   * 后台用不上这条连接，回到前台时 onVisible 会立即重连。
    */
   private scheduleReconnect(): void {
     if (this.closed || this.timer !== null) return
     const offline = this.phase.kind === 'offline'
     if (!offline) this.setPhase({ kind: 'connecting', step: 0 })
     if (document.visibilityState === 'hidden') return
-    const [min, max] = offline ? [OFFLINE_RETRY_MIN_MS, OFFLINE_RETRY_MAX_MS] : [RECONNECT_MIN_MS, RECONNECT_MAX_MS]
+    const [min, max] = this.fastReconnect
+      ? [FAST_RECONNECT_MIN_MS, FAST_RECONNECT_MAX_MS]
+      : offline
+        ? [OFFLINE_RETRY_MIN_MS, OFFLINE_RETRY_MAX_MS]
+        : [RECONNECT_MIN_MS, RECONNECT_MAX_MS]
     const delay = Math.min(max, min * 2 ** Math.min(this.attempt, 6))
     this.attempt++
     this.timer = window.setTimeout(() => {

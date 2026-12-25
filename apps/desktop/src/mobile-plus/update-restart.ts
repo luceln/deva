@@ -26,12 +26,13 @@ export interface RestartPending {
 
 export interface RestartPendingView {
   version: string
-  /** 超过 120s 仍未回来：提示用户去电脑上确认 Deva 已启动。 */
+  /** 超过 RESTART_SLOW_MS（60s）仍未回来：提示用户去电脑上确认 Deva 已启动。 */
   slow: boolean
 }
 
 const PREF = 'updateRestartPending'
-export const RESTART_SLOW_MS = 120_000
+/** #192 安装重启实测常需 1 分钟左右：超过 60s 还没连上就提示去电脑上确认（原 120s 太久，用户只看到转圈）。 */
+export const RESTART_SLOW_MS = 60_000
 export const RESTART_TIMEOUT_MS = 600_000
 
 let current: RestartPending | null = load()
@@ -141,7 +142,7 @@ export function useRestartPending(): RestartPendingView | null {
     return () => {
       for (const timer of timers) window.clearTimeout(timer)
     }
-    // rev 变化（mark / clear / 观察断开）时重排 120s / 10min 两个定时器。
+    // rev 变化（mark / clear / 观察断开）时重排 60s / 10min 两个定时器。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rev])
 
