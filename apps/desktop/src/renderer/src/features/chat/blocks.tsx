@@ -100,6 +100,7 @@ import {
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
 import { REPEAT_STOP, TASK_MAX_STEPS } from '../../../../shared/limits'
+import { BOARD_COLUMN_ORDER } from '../../../../shared/board-protocol'
 import { useExtensions } from '../../store/extensions'
 import { useChatState } from '../../store/chat'
 import type { AttachChip, ChatBlock, ChatMessage, StreamStatus, ToolStatus } from '../../store/chat'
@@ -110,6 +111,7 @@ import { useProfile } from '../../store/profile'
 import { TaskConfirmCard } from './TaskConfirmCard'
 import { ReqAdvanceCard, ReqCloseoutCard, ReqCreateCard, ReqDecisionCard, ReqDraftCard, ReqKnowledgeCard, ReqMoveNotice, ReqResearchCard } from './RequirementCards'
 import { useDecisionHidden } from './DecisionBatchCard'
+import { fillTo } from './req-cards-shared'
 import { DeliverablesCard } from './DeliverablesCard'
 import { WorkspaceMountCard } from './MountCard'
 import { DispatchRequestCard, type DispatchRespond } from './DispatchRequestCard'
@@ -1856,6 +1858,106 @@ function TimelineDecision({
 }
 
 /**
+ * 时间轴上已处置的需求卡（B / C / F / G / H / I）能落到的块。
+ * 处置完（终态）的卡不再是等你点的卡，与 `reqdecision` 同一口径收进「工作过程」。
+ */
+type SettledReqBlock = Extract<
+  ChatBlock,
+  { kind: 'reqcard' | 'reqdraft' | 'reqadvance' | 'reqcloseout' | 'reqknowledge' | 'reqresearch' }
+>
+
+/**
+ * 已处置需求卡在时间轴上的一行：图标 + 动词 + 对象 + 补充说明。
+ * 动词按卡种与终态取（`chat.flow.req.*`）；对象是卡号 + 标题（B 卡没有卡号，只有标题）。
+ */
+function reqStepOf(
+  block: SettledReqBlock,
+  t: (key: string) => string
+): { icon: React.ReactNode; verb: string; subject: string; extra?: string } {
+  switch (block.kind) {
+    case 'reqcard': {
+      const created = block.status === 'accepted'
+      return {
+        icon: <FolderPlus size={14} />,
+        verb: t(created ? 'chat.flow.req.createDone' : 'chat.flow.req.createDismissed'),
+        subject: block.title.trim() || t('cf.board.untitled'),
+        ...(created ? { extra: block.sessionTitle } : {})
+      }
+    }
+    case 'reqdraft': {
+      const confirmed = block.status === 'accepted'
+      return {
+        icon: <ClipboardList size={14} />,
+        verb: t(confirmed ? 'chat.flow.req.draftDone' : 'chat.flow.req.draftCanceled'),
+        subject: `#${block.seq} ${block.title}`,
+        ...(confirmed ? { extra: block.columnLabel } : {})
+      }
+    }
+    case 'reqadvance': {
+      const done = block.status === 'done'
+      /* 回退（目标列早于起始列）与向前推进分开说；目标列用 `fillTo` 填进动词，与卡面
+         `cf.board.advanceBackDone` / `advanceDoneTo` 同一档措辞（「已回退到「待澄清」」）。 */
+      const back = BOARD_COLUMN_ORDER.indexOf(block.to) < BOARD_COLUMN_ORDER.indexOf(block.from)
+      return {
+        icon: <ArrowRight size={14} />,
+        verb: done
+          ? fillTo(t(back ? 'chat.flow.req.advanceBack' : 'chat.flow.req.advanceDone'), t(`cf.board.col_${block.to}`))
+          : t('chat.flow.req.advanceHeld'),
+        subject: `#${block.seq} ${block.title}`
+      }
+    }
+    case 'reqcloseout': {
+      const done = block.status === 'done'
+      return {
+        icon: <ClipboardCheck size={14} />,
+        verb: t(done ? 'chat.flow.req.closeoutDone' : 'chat.flow.req.closeoutCanceled'),
+        subject: `#${block.seq} ${block.title}`
+      }
+    }
+    case 'reqknowledge': {
+      const saved = block.status === 'accepted'
+      return {
+        icon: <BookPlus size={14} />,
+        verb: t(saved ? 'chat.flow.req.knowledgeDone' : 'chat.flow.req.knowledgeCanceled'),
+        subject: block.title
+      }
+    }
+    default: {
+      const approved = block.status === 'accepted'
+      return {
+        icon: <Telescope size={14} />,
+        verb: t(approved ? 'chat.flow.req.researchDone' : 'chat.flow.req.researchCanceled'),
+        subject: block.query
+      }
+    }
+  }
+}
+
+/**
+ * 时间轴上已处置的需求卡（B / C / F / G / H / I）：确认 / 取消之后它就是这一轮的一步记录，
+ * 不再是等你点的卡。与 `TimelinePlan` / `TimelineDecision` 同一口径——处置完收进「工作过程」，
+ * 不再作为固定块占着消息末尾（2026-12 用户报：确认过的卡还一直钉在底部挡住最新回复）。
+ */
+function TimelineReqCard({ block }: { block: SettledReqBlock }): React.JSX.Element {
+  const { t } = useI18n()
+  const step = reqStepOf(block, t)
+  return (
+    <li className="tl__item">
+      <span className="tl__node">{step.icon}</span>
+      <div className="tl__main">
+        <div className="tl__line">
+          <span className="tl__text">
+            <span className="tl__verb">{step.verb}</span>
+            <span>{step.subject}</span>
+            {step.extra && <span className="tl__extra">{step.extra}</span>}
+          </span>
+        </div>
+      </div>
+    </li>
+  )
+}
+
+/**
  * 时间轴上已完成的待办清单：「已完成清单 + 标题 + 条目数」，点开看全部条目。清单全部完成时落在对话流里
  * （输入框上方的进度胶囊随之收起）。纯展示，不进模型上下文。
  */
@@ -2075,6 +2177,15 @@ export function Timeline({
         if (b.kind === 'plan') return <TimelinePlan key={b.key} block={b} />
         if (b.kind === 'mount') return <TimelineMount key={b.key} block={b} />
         if (b.kind === 'reqdecision') return <TimelineDecision key={b.id} block={b} />
+        if (
+          b.kind === 'reqcard' ||
+          b.kind === 'reqdraft' ||
+          b.kind === 'reqadvance' ||
+          b.kind === 'reqcloseout' ||
+          b.kind === 'reqknowledge' ||
+          b.kind === 'reqresearch'
+        )
+          return <TimelineReqCard key={b.id} block={b} />
         if (b.kind === 'todolist') return <TimelineTodo key={b.id} block={b} />
         if (b.kind === 'insert')
           return <TimelineInsert key={`i${index}`} text={b.text} attachments={b.attachments} />
@@ -2130,8 +2241,39 @@ function isTimelineStep(b: ChatBlock): boolean {
        「工作过程」折叠条，不再作为固定块占着消息末尾。未决时它仍在 `isPinned` 里常驻可见。 */
     case 'reqdecision':
       return (b.status ?? 'pending') !== 'pending'
+    /* B / C / F / G / H / I 六张需求卡同一口径：处置完（终态）收进「工作过程」，未决时留在外面。 */
+    case 'reqcard':
+    case 'reqdraft':
+    case 'reqadvance':
+    case 'reqcloseout':
+    case 'reqknowledge':
+    case 'reqresearch':
+      return reqSettled(b)
     default:
       return false
+  }
+}
+
+/**
+ * 需求卡是否已到终态（不再是等你点的卡）。
+ *
+ * 缺省 = 待确认：老边车没有 `status` 的按待确认处理，不能当成已完成藏起来——反了会把真正
+ * 等用户点的那张卡收进折叠条。各卡终态取值照 `shared/chat-protocol.ts` 的 DisplayBlock：
+ * B/C/I 是 `accepted` / `rejected`，F 是 `done` / `held`，G 是 `done` / `held` / `stale`，
+ * H 是 `accepted` / `rejected` / `stale`。
+ */
+function reqSettled(b: SettledReqBlock): boolean {
+  switch (b.kind) {
+    case 'reqcard':
+    case 'reqdraft':
+    case 'reqresearch':
+      return b.status === 'accepted' || b.status === 'rejected'
+    case 'reqadvance':
+      return b.status === 'done' || b.status === 'held'
+    case 'reqcloseout':
+      return b.status === 'done' || b.status === 'held' || b.status === 'stale'
+    case 'reqknowledge':
+      return b.status === 'accepted' || b.status === 'rejected' || b.status === 'stale'
   }
 }
 
@@ -2184,17 +2326,24 @@ function isPinned(b: ChatBlock): boolean {
     case 'notice':
       return true
     /* 会话内需求卡 B–F：五张都是「要用户看见或处置的结果」，不是过程，
-       必须留在对话流里原位置（否则会被 `splitProcess` 收进「工作过程」折叠条）。 */
+       必须留在对话流里原位置（否则会被 `splitProcess` 收进「工作过程」折叠条）。
+       **处置完（终态）就不再是固定块**：与下面 `plan` / `mount` 的 `!b.decided` 同一口径，
+       收进「工作过程」随信息流上移，展开折叠条仍能翻到（2026-12 用户报：确认过的卡
+       「一直在底部……看不到你最新的消息」）。未决时留在外面等你点。 */
     case 'reqcard':
     case 'reqdraft':
-    case 'reqmove':
     case 'reqadvance':
     case 'reqcloseout':
+      return !reqSettled(b)
+    /* E 状态回刷通知（`reqmove`）没有待确认态、也没有终态：它本来就是一条事后告知，
+       一直留在原位置（2026-12 停靠区设计也明确不收它）。 */
+    case 'reqmove':
       return true
-    /* #106 H 知识入库 / I 联网调研：同 G 卡一样是「待确认的结果」，终态也是这条提议的记录，常驻不折叠。 */
+    /* #106 H 知识入库 / I 联网调研：同 G 卡一样是「待确认的结果」——未决常驻不折叠，
+       处置完（accepted / rejected / stale）收进「工作过程」。 */
     case 'reqknowledge':
     case 'reqresearch':
-      return true
+      return !reqSettled(b)
     /*
      * 决策候选（D）**处置完就不再是固定块**：与上面 `plan` / `mount` 的 `!b.decided` 同一口径。
      * 未决时它是「等你点的结果」，必须留在外面；确认 / 否决之后它只是这条决策的记录，

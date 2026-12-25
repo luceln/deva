@@ -578,6 +578,22 @@ const zhCN: MessageTree = {
       decision: {
         accepted: '已入库决策',
         rejected: '已驳回决策候选'
+      },
+      /* 处置过的需求卡（B / C / F / G / H / I）收进工作过程后的节点文字：每种卡按终态分档。 */
+      req: {
+        createDone: '已建卡并认领',
+        createDismissed: '未建卡',
+        draftDone: '已转正为正式卡',
+        draftCanceled: '草稿卡未转正',
+        advanceDone: '已推进到「{to}」',
+        advanceBack: '已回退到「{to}」',
+        advanceHeld: '未推进，保留原列',
+        closeoutDone: '已结项',
+        closeoutCanceled: '未结项',
+        knowledgeDone: '已写入知识库',
+        knowledgeCanceled: '未写入知识库',
+        researchDone: '已同意联网调研',
+        researchCanceled: '未做联网调研'
       }
     },
     process: {
@@ -2282,6 +2298,21 @@ const en: MessageTree = {
       decision: {
         accepted: 'Decision recorded',
         rejected: 'Decision candidate rejected'
+      },
+      req: {
+        createDone: 'Card created and claimed',
+        createDismissed: 'Card not created',
+        draftDone: 'Draft confirmed as a real card',
+        draftCanceled: 'Draft left as is',
+        advanceDone: 'Moved to “{to}”',
+        advanceBack: 'Moved back to “{to}”',
+        advanceHeld: 'Not moved, kept in its column',
+        closeoutDone: 'Closed out',
+        closeoutCanceled: 'Closeout canceled',
+        knowledgeDone: 'Saved to the knowledge base',
+        knowledgeCanceled: 'Nothing written to the knowledge base',
+        researchDone: 'Web research approved',
+        researchCanceled: 'No web research done'
       }
     },
     process: {
