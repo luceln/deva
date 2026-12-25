@@ -1,7 +1,7 @@
 import type { PlusUpdateActResult, PlusUpdateOp } from '../../../../shared/remote-web-plus'
 import type { WebServerFrame } from '../../../../shared/remote-web'
 import type { UpdateMode, UpdateState } from '../../../../shared/update'
-import { checkUpdate, downloadUpdate, installUpdate, setAcceptPreview, updateSnapshot } from '../../updater'
+import { canCheckUpdate, canDownloadUpdate, checkUpdate, downloadUpdate, installUpdate, setAcceptPreview, updateSnapshot } from '../../updater'
 import { DeltaFeed } from './delta-feed'
 
 /**
@@ -88,7 +88,9 @@ export class UpdateFeed extends DeltaFeed<UpdateFeedState, UpdateBaseline> {
  *    通过则先发 ok 回执，再等 300ms 触发 installUpdate()（quitAndInstall 会拉起安装程序，回执要先发出去）；
  *  - set-accept-preview 必须带布尔 `acceptPreview`，缺 / 非布尔 → invalid（不写 config）；写设置失败 → error；
  *    成功后 updater 会推新的 `plus_update` 增量，手机界面以快照里的 `acceptPreview` 为准；
- *  - 其余调 checkUpdate / downloadUpdate，返回 false → busy。
+ *  - check / download（#190）：先按 updater 的同步守卫（canCheckUpdate / canDownloadUpdate，与函数内守卫同源）
+ *    判能否受理：不能 → busy；能 → **先回 ok 回执再后台执行** checkUpdate / downloadUpdate（下载整包约 5 分钟，
+ *    手机端等回执只有 20 秒）；进度与结果由 updater 的 plus_update 推送。
  */
 export function handlePlusUpdateAct(
   send: (f: WebServerFrame) => void,
@@ -133,9 +135,20 @@ export function handlePlusUpdateAct(
         }, 300)
         return
       }
-      const accepted = act === 'check' ? await checkUpdate() : await downloadUpdate()
-      if (accepted) reply({ ok: true })
-      else reply({ ok: false, error: 'busy', message: '当前更新状态不能执行这个操作' })
+      if (act === 'check' || act === 'download') {
+        if (!(act === 'check' ? canCheckUpdate() : canDownloadUpdate())) {
+          reply({ ok: false, error: 'busy', message: '当前更新状态不能执行这个操作' })
+          return
+        }
+        // 先回执、再后台执行（#190）：动作本身可能跑几分钟，回执不能等它结束；结果与进度由 plus_update 推送。
+        reply({ ok: true })
+        const run = act === 'check' ? checkUpdate() : downloadUpdate()
+        void run.catch((e) => {
+          const message = (e as Error)?.message ?? String(e)
+          console.warn(`[remote-web] plus_update_act ${act} 后台执行异常（rid ${rid}）：${message}`)
+        })
+        return
+      }
     } catch (e) {
       const message = (e as Error)?.message ?? String(e)
       console.warn(`[remote-web] plus_update_act 执行异常（rid ${rid}）：${message}`)

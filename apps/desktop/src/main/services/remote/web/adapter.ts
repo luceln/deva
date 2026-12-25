@@ -134,6 +134,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private readonly displayFeed = new DisplayFeed(() => this.feedBroadcast())
   /** 上次见到的消息显示档位（#137）：只有档位真变了才给正在看的会话重发历史（手机按新档位重取过程块）。 */
   private displayLevelSeen: MessageLevel | null = null
+  /** 档位重发已排到下一轮事件循环（#194）：同一轮里多次改档位只重发一次。 */
+  private displaySyncPending = false
   private readonly updateFeed = new UpdateFeed(() => this.feedBroadcast())
   private readonly previewFeed = new PreviewFeed(() => this.feedBroadcast())
   /** 对话流式增量（#121）：节流合并正文 / 思考 / 工具步，只推给正看着该会话的连接（viewersOf）。 */
@@ -204,12 +206,12 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       onConfigChanged((p) => {
         if (displayChangedByKeys(p.keys)) {
           this.displayFeed.schedule()
-          this.syncDisplayLevel()
+          this.scheduleDisplaySync()
         }
       }),
       onConfigWritten(() => {
         this.displayFeed.schedule()
-        this.syncDisplayLevel()
+        this.scheduleDisplaySync()
       }),
       // 远程更新（#140）：updater 每次 setState 都通知这里，去抖后只推变了的 state。
       onUpdateState(() => this.updateFeed.schedule()),
@@ -435,9 +437,10 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   }
 
   /**
-   * 角色 / 任务 / 能力声明 + plus 扩展的四个只读快照（看板、成员、待确认请求、模型设置）。
+   * 角色 / 任务 / 能力声明 + plus 扩展的只读快照（看板、成员、待确认请求、模型设置、显示档位、电脑端更新）。
    * hello 与 refresh 共用这一份，顺序固定：先声明能力再发快照；模型设置快照要读密钥有无（异步），
    * 放最后并 await，免得后续增量抢在快照前面到。
+   * #189：电脑端更新快照紧跟 caps / preview 发（不等模型快照读密钥），否则手机端要等 10 秒才出「设置 → 电脑端更新」。
    */
   private async pushPlusSnapshot(conn: Conn): Promise<void> {
     // 角色带头像图片，体积可能不小：单独一帧，免得首帧太大。
@@ -447,12 +450,13 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     conn.send(this.capsFrame())
     // 原型清单紧随能力声明发出（契约：caps 之后紧接着首份清单帧，首帧带当前全量，空清单也发 []）。
     this.previewFeed.snapshotTo((f) => conn.send(f))
+    // 电脑端更新快照也提前到模型快照（要读密钥、异步）之前（#189），手机端不必等它。
+    this.updateFeed.snapshotTo((f) => conn.send(f))
     this.boardFeed.snapshotTo((f) => conn.send(f))
     this.membersFeed.snapshotTo((f) => conn.send(f))
     this.requestsFeed.snapshotTo((f) => conn.send(f))
     await this.modelsFeed.snapshotTo((f) => conn.send(f))
     this.displayFeed.snapshotTo((f) => conn.send(f))
-    this.updateFeed.snapshotTo((f) => conn.send(f))
   }
 
   // ───────── 列表与历史 ─────────
@@ -609,6 +613,24 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       ? memberLiveFrame(sid, messages, start, all.length)
       : { t: 'history', sid, messages, start, end: all.length, total: all.length, live: true }
     for (const c of to) c.send(frame)
+  }
+
+  /**
+   * 档位变了：把「给正在看的连接按新档位重发最新一页历史」排到当前调用栈之外（#194）。
+   *
+   * 重发是同步重投影（`loadDisplay` + `toWebRange`，成员会话还要过 `memberHistoryPage`），会话长时
+   * 能把调用方整个拖住几秒。手机 `plus_display_act` 要等 `plus_display_act_result` 才换档位文字，
+   * 而这步又是在「写配置 → publishConfigChanged」的同步栈上被触发的——回执排在重发后面，手机就
+   * 卡三四秒才变。写配置本身必须同步（回执要如实反映写盘结果），所以只把重发这一步挪后。
+   */
+  private scheduleDisplaySync(): void {
+    if (this.displaySyncPending) return
+    this.displaySyncPending = true
+    setImmediate(() => {
+      this.displaySyncPending = false
+      if (this.stopped) return
+      this.syncDisplayLevel()
+    })
   }
 
   /**

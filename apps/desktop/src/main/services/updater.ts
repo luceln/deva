@@ -518,11 +518,26 @@ type MirrorProbe =
   | { kind: 'failed' }
 
 /**
+ * `checkUpdate` 的 phase 守卫（#190 单一来源）：正在检查 / 下载 / 已下好时不重查，免得把进度或「重启并安装」冲掉。
+ * 导出给 `remote/web/update.ts` 先判能否受理（不能回 busy，能就先回执再后台执行）。
+ */
+export function canCheckUpdate(): boolean {
+  return state.phase !== 'checking' && state.phase !== 'downloading' && state.phase !== 'downloaded'
+}
+
+/**
+ * `downloadUpdate` 的 found / phase 守卫（#190 单一来源）：没查到候选、或正在下载 / 已下好时不受理。
+ */
+export function canDownloadUpdate(): boolean {
+  return found !== null && state.phase !== 'downloading' && state.phase !== 'downloaded'
+}
+
+/**
  * 检查更新。返回 true = 已受理（结果经 state / 监听器推送）；false = 被 phase 守卫挡下（正在检查 / 下载 / 已下好）。
  */
 export async function checkUpdate(): Promise<boolean> {
   // 正在下载 / 已下好时不重查，免得把进度或「重启并安装」冲掉
-  if (state.phase === 'checking' || state.phase === 'downloading' || state.phase === 'downloaded') return false
+  if (!canCheckUpdate()) return false
   const seq = ++checkSeq
   const acceptPreview = readAcceptPreview()
   const mirrorUrl = readMirrorUrl()
@@ -651,7 +666,8 @@ async function prepareDownload(u: AppUpdater, release: UpdateRelease): Promise<v
  * 返回 true = 已受理；false = 被 phase / found 守卫挡下。
  */
 export async function downloadUpdate(): Promise<boolean> {
-  if (!found || state.phase === 'downloading' || state.phase === 'downloaded') return false
+  // `!found` 落在 canDownloadUpdate() 里（单一来源），这里再写一遍只是给 TS 收窄类型
+  if (!canDownloadUpdate() || !found) return false
   const { release, mode, installerUrl, feed } = found
   if (mode !== 'auto') {
     await shell.openExternal(installerUrl ?? release.pageUrl)

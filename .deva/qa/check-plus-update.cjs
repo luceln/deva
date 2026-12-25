@@ -120,6 +120,16 @@ const BREAKS = {
   'accept-ok-on-fail': {
     file: /remote[\\/]web[\\/]update\.ts$/,
     edits: [['        if (setAcceptPreview(acceptPreview)) reply({ ok: true })', '        if (setAcceptPreview(acceptPreview) || true) reply({ ok: true })']]
+  },
+  /* #190：把 check/download 改回「等动作结束再回执」→ G0a / G8a0 / G8b0 必红 */
+  'await-before-reply': {
+    file: /remote[\\/]web[\\/]update\.ts$/,
+    edits: [
+      [
+        "        reply({ ok: true })\n        const run = act === 'check' ? checkUpdate() : downloadUpdate()",
+        "        const run = act === 'check' ? checkUpdate() : downloadUpdate()\n        await run\n        reply({ ok: true })"
+      ]
+    ]
   }
 }
 
@@ -256,6 +266,20 @@ function statics() {
   const authAt = ad.indexOf('if (!did) return conn.close()')
   const caseAt = ad.indexOf("case 'plus_update_act':")
   check('S8', 'plus_update_act 分派在已认证连接检查之后', authAt > 0 && caseAt > authAt, `auth=${authAt} case=${caseAt}`)
+  /* #189：update 快照提前到 caps / preview 之后、board 与 await models 之前（手机端不必等模型快照读密钥）。 */
+  const pushSnap = (ad.match(/private async pushPlusSnapshot\([\s\S]*?\n  \}\n/) || [''])[0]
+  const atUpdate = pushSnap.indexOf('this.updateFeed.snapshotTo(')
+  const atBoard = pushSnap.indexOf('this.boardFeed.snapshotTo(')
+  const atModels = pushSnap.indexOf('await this.modelsFeed.snapshotTo(')
+  check(
+    'S9',
+    'pushPlusSnapshot 顺序（#189）：caps → preview → update 紧邻，update 在 board 与 await models 之前',
+    /conn\.send\(this\.capsFrame\(\)\)\n\s*this\.previewFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.updateFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/.test(ad) &&
+      atUpdate > 0 &&
+      atUpdate < atBoard &&
+      atUpdate < atModels,
+    `update=${atUpdate} board=${atBoard} models=${atModels}`
+  )
 }
 
 /* ── F：UpdateFeed（真 DeltaFeed） ───────────────────────────────────────────── */
@@ -395,10 +419,17 @@ async function actTests() {
     const snap = () => mod.updater.updateSnapshot()
 
     U.handlePlusUpdateAct(send, 'c1', 'check')
-    await waitFor(() => replyOf('c1'))
+    const r0 = replyOf('c1')
+    check(
+      'G0a',
+      'check 回执同步到达、不等检查完成（此刻 phase 仍是 checking）',
+      !!r0 && r0.result.ok === true && snap().state.phase === 'checking',
+      JSON.stringify({ r: r0?.result, phase: snap().state.phase })
+    )
+    await waitFor(() => snap().state.phase === 'available')
     check(
       'G0',
-      'manual 下 check 被受理：ok、state=available、installMode=manual',
+      'manual 下 check 被受理：ok、state 走到 available、installMode=manual',
       replyOf('c1')?.result?.ok === true && snap().state.phase === 'available' && snap().installMode === 'manual',
       JSON.stringify({ r: replyOf('c1')?.result, phase: snap().state.phase, mode: snap().installMode })
     )
@@ -490,8 +521,8 @@ async function actTests() {
     check('G6b', 'checking 下 install 不触发底层（quitAndInstall 0 次）', C.quitCalls.length === 0, `quitCalls=${C.quitCalls.length}`)
 
     gate.resolve()
-    await waitFor(() => replyOf('k1'))
-    check('G6c', '挂起的 check 放行后回执 ok、state=available', replyOf('k1')?.result?.ok === true && snap().state.phase === 'available', JSON.stringify({ r: replyOf('k1')?.result, phase: snap().state.phase }))
+    await waitFor(() => snap().state.phase === 'available')
+    check('G6c', '挂起的 check 放行后 state 走到 available（回执 k1 早在此前已到、ok）', replyOf('k1')?.result?.ok === true && snap().state.phase === 'available', JSON.stringify({ r: replyOf('k1')?.result, phase: snap().state.phase }))
   }
 
   /* G7 / G8：auto 安装方式，合法 phase 下 install 恰好触发一次 */
@@ -504,10 +535,17 @@ async function actTests() {
     const snap = () => mod.updater.updateSnapshot()
 
     U.handlePlusUpdateAct(send, 'd1', 'check')
-    await waitFor(() => replyOf('d1'))
+    const r1 = replyOf('d1')
+    check(
+      'G8a0',
+      'auto 下 check 回执同步到达、不等检查完成（此刻 phase 仍是 checking）',
+      !!r1 && r1.result.ok === true && snap().state.phase === 'checking',
+      JSON.stringify({ r: r1?.result, phase: snap().state.phase })
+    )
+    await waitFor(() => snap().state.phase === 'available')
     check(
       'G8a',
-      'auto 下 check → ok，state=available（mode=auto、file=setup.exe）',
+      'auto 下 check → ok，state 走到 available（mode=auto、file=setup.exe）',
       replyOf('d1')?.result?.ok === true &&
         snap().state.phase === 'available' &&
         snap().state.mode === 'auto' &&
@@ -515,8 +553,17 @@ async function actTests() {
       JSON.stringify(snap().state)
     )
 
+    const dgate = deferred()
+    C.downloadGate = dgate.promise
     U.handlePlusUpdateAct(send, 'd2', 'download')
-    await waitFor(() => replyOf('d2'))
+    const r2 = replyOf('d2')
+    check(
+      'G8b0',
+      'auto 下 download 回执同步到达、不等下载完成（此刻 phase 仍是 downloading）',
+      !!r2 && r2.result.ok === true && snap().state.phase === 'downloading',
+      JSON.stringify({ r: r2?.result, phase: snap().state.phase })
+    )
+    dgate.resolve()
     await waitFor(() => snap().state.phase === 'downloaded')
     check(
       'G8b',
@@ -896,7 +943,8 @@ const BREAK_WANT = {
   'mobile-ungated': ['M1'],
   'no-timeout': ['M8a'],
   'accept-invalid': ['G9c', 'G9d'],
-  'accept-ok-on-fail': ['G9e']
+  'accept-ok-on-fail': ['G9e'],
+  'await-before-reply': ['G0a', 'G8a0', 'G8b0']
 }
 
 async function main() {

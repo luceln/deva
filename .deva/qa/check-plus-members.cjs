@@ -223,7 +223,7 @@ function statics() {
   )
   yes(
     'A13 成员快照紧跟 caps + 看板快照，模型快照排最后并 await',
-    /conn\.send\(this\.capsFrame\(\)\)\n\s*(?:this\.previewFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*)?this\.boardFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.membersFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.requestsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*await this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/.test(
+    /conn\.send\(this\.capsFrame\(\)\)\n\s*(?:this\.previewFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*)?(?:this\.updateFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*)?this\.boardFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.membersFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*this\.requestsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)\n\s*await this\.modelsFeed\.snapshotTo\(\(f\) => conn\.send\(f\)\)/.test(
       ad
     )
   )
