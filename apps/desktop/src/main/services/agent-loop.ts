@@ -54,6 +54,7 @@ import { sealedDecision } from './sealed'
 import { HANDOFF_TOOL, stubLongInforms } from './handoff'
 import { dispatchMcpTool } from './mcp'
 import { registerReqProposal } from './req-proposal'
+import { thinkingTailAnchor } from './thinking-anchor'
 /* #130 第 5 条：灰区 Gatekeeper 的接线（模块加载即把执行器注册进 quality-guard）。 */
 import './gatekeeper'
 import {
@@ -996,11 +997,15 @@ async function commitStep(
   if (content.length) history.push({ role: 'assistant', content })
   if (assistantText) run.finalText = assistantText
   // 思考落盘（#121）：按本步首个 tool_use 的 id 记这份思考（只作展示，不进 messages / 不回放模型）。
-  // 没有工具调用的收尾步无 tool_use 可作键，不记（旧会话无此字段，回看不产思考块）。
-  if (st.thinking.trim() && toolCalls.length) {
-    const anchor = toolCalls[0].id
+  // #195：没有工具调用的收尾步没有 tool_use 可作键，改按最终回答正文的锚点记进 `thinkingTail`
+  // （否则纯聊天 / 最后一次回答那一步的思考不落盘，手机回看「已思考」展开为空）。
+  // 子轮只走 tool_use 那条（行为不变）；子轮的收尾正文是它自己的结论、不进宿主会话的消息，
+  // 记 thinkingTail 只会变成查不到的孤儿记录，故 `!isSub` 只挡收尾分支。
+  if (st.thinking.trim()) {
     const sess = getSession(sessionId)
-    if (sess) sess.thinking = { ...sess.thinking, [anchor]: st.thinking }
+    if (sess && toolCalls.length) sess.thinking = { ...sess.thinking, [toolCalls[0].id]: st.thinking }
+    else if (sess && !isSub && assistantText.trim())
+      sess.thinkingTail = { ...sess.thinkingTail, [thinkingTailAnchor(assistantText)]: st.thinking }
   }
 
   const cut: 'aborted' | 'error' | 'degenerate' | null =

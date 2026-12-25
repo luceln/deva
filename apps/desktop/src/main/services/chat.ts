@@ -126,6 +126,8 @@ import { pendingHandoffs } from './chat-task-handoff'
 import { memberDispatches, memberGroupDone, markMemberSetting, resolveReport, setMemberFolder, setOpenTasks } from './chat-members'
 // 回传块解析：pruneReports 按「消息正文里还解析得出这个交差 id」判断记录是否还该留着。
 import { parseReportBlock } from './members'
+// 收尾步思考边车的键（#195）：剪记录时按消息里的 text 块重算锚点。
+import { thinkingTailAnchor } from './thinking-anchor'
 import {
   type ScheduledTurnResult,
   insertMessage,
@@ -193,6 +195,31 @@ function pruneReports(
 }
 
 /**
+ * 剪掉「正文已被删掉」的收尾步思考边车记录（#195）。
+ *
+ * `s.thinkingTail` 的键是最终回答正文的锚点（`thinkingTailAnchor`，见 services/thinking-anchor.ts），不是 tool_use id，
+ * 套不进 deleteTurns 里那个按 `liveUseIds` 过滤的 `prune`。存活判据同 pruneReports：按存活消息里的 text 块重算锚点，
+ * 只留命中的。删轮之后那段正文没了，记录就永远读不到——留着只是跟着会话文件无界累积。
+ */
+function pruneThinkingTail(
+  messages: Message[],
+  tail?: StoredSession['thinkingTail']
+): StoredSession['thinkingTail'] {
+  if (!tail) return tail
+  const live = new Set<string>()
+  for (const m of messages) {
+    if (typeof m.content === 'string') {
+      if (m.content.trim()) live.add(thinkingTailAnchor(m.content))
+      continue
+    }
+    for (const p of m.content) if (p.type === 'text' && p.text.trim()) live.add(thinkingTailAnchor(p.text))
+  }
+  const out: NonNullable<StoredSession['thinkingTail']> = {}
+  for (const [k, v] of Object.entries(tail)) if (live.has(k)) out[k] = v
+  return out
+}
+
+/**
  * 按「轮」删除对话（同步删除模型上下文）。turnIndices 为 0 基轮下标集合（越界者忽略）。
  * 就地重写 s.messages，并同步：① 重锚/丢弃 notices 边车；② 清理按 toolUseId 记录的边车
  * （proposals/asks/summaries）——只保留仍存活的 tool_use。压缩摘要保留（全部轮都删时才一并清空）。
@@ -232,6 +259,9 @@ function deleteTurns(s: StoredSession, turnIndices: number[]): void {
     s.checkpoints = {}
     s.background = {}
     s.durations = {}
+    // 思考边车同样按 tool_use id / 正文锚点归属，随消息清空一并清（#195 补上原先漏清的 thinking）。
+    s.thinking = {}
+    s.thinkingTail = {}
     // 成员交差的判断/拍板边车（W4）按交差 id 记，键不是 toolUseId，见下面 deleteTurns 里的 pruneReports。
     s.reports = {}
     cancelBackground(s.id)
@@ -302,6 +332,8 @@ function deleteTurns(s: StoredSession, turnIndices: number[]): void {
   s.background = prune(s.background)
   s.durations = prune(s.durations)
   s.thinking = prune(s.thinking)
+  // 收尾步思考（#195）：键是正文锚点不是 tool_use id，套不进上面的 prune，按存活消息的 text 块重算（同 pruneReports）。
+  s.thinkingTail = pruneThinkingTail(s.messages, s.thinkingTail)
   // 派发在被删轮次里、仍在后台跑的子智能体就地中止（不再通知）；创建或续聊发生在被删轮次的子智能体整条删除：
   // 删掉的内容模型不再看到，子智能体的上下文里也不该留着。
   cancelBackground(s.id, liveUseIds)
@@ -638,6 +670,7 @@ async function rewindApplyTo(req: ChatRewindApplyRequest): Promise<RewindApplyRe
         background: s.background,
         durations: s.durations,
         thinking: s.thinking,
+        thinkingTail: s.thinkingTail,
         plans: s.plans,
         autotasks: s.autotasks,
         todos: s.todos,

@@ -22,6 +22,7 @@ import { previewIndexBySourceSync, previewDir } from '../../previews'
 import { deliveredEntries, usablePath } from '../../deliverables'
 import type { ContentPart } from '../../../providers/types'
 import { getSession, type ChatSessionMeta, type StoredSession } from '../../chat-store'
+import { thinkingTailAnchor } from '../../thinking-anchor'
 import type { MemberRef } from '../../members'
 import { AUTO_SHAPE, isAvatarShape } from '../../../../shared/avatar-shape'
 import { ATTACHMENTS_ONLY_QUESTION } from '../../attachments'
@@ -143,6 +144,8 @@ export function toWebMessages(
   let texts: string[] = []
   // 思考边车（#121）：按 tool_use id 取本步思考全文；旧会话无该字段 → 不产思考块。
   const thinking = sid ? getSession(sid)?.thinking : undefined
+  // 收尾步思考边车（#195）：没有工具调用的最终回答那一步，思考按正文锚点记（见 services/thinking-anchor.ts）。
+  const thinkingTail = sid ? getSession(sid)?.thinkingTail : undefined
   const endText = (): void => {
     const text = texts.join('\n\n').trim()
     texts = []
@@ -155,6 +158,9 @@ export function toWebMessages(
     return list.filter((p, i) => p.k !== 'text' || i === keep)
   }
 
+  // 收尾步思考（#195）：按最后一个 text 块的原文查 thinkingTail。不用拼接后的整段——写入侧记的是单步
+  // assistant 正文（截断续写时两段会被拼成一段，「最后一块的原文」才与它对得上）。
+  let lastText = ''
   /**
    * 收尾这一段回复：只留最后那段正文，之前的旁白都是工作过程，不显示（见 WebMessage 的注释）。
    *
@@ -165,8 +171,17 @@ export function toWebMessages(
   const endReply = (last: boolean): void => {
     endText()
     const next = keepLastText(parts)
+    // 收尾步思考（#195）：没有工具调用的那一步，思考按最终回答正文的锚点记在 thinkingTail 边车
+    // （见 services/thinking-anchor.ts）。保留下来的这段正文命中锚点就把它插在正文前（按档位可见）；
+    // 命不中（旧会话、正文后来改写过）就不出块，宁可少一块也不张冠李戴。
+    const at = next.map((p) => p.k).lastIndexOf('text')
+    if (at >= 0 && lastText.trim() && partVisible(level, 'thinking')) {
+      const think = thinkingTail?.[thinkingTailAnchor(lastText)]
+      if (think) next.splice(at, 0, { k: 'thinking', text: think })
+    }
     if (next.length) out.push({ id: id(), role: 'assistant', parts: next, durationMs: last ? m.durationMs : undefined })
     parts = []
+    lastText = ''
   }
   // 还没处理的卡片不出回执：手机上显示的是那张卡本身（对话末尾）。
   const receipt = (r: WebReceipt | null): void => {
@@ -174,8 +189,10 @@ export function toWebMessages(
     if (r) parts.push(r)
   }
   for (const b of m.blocks) {
-    if (b.kind === 'text') texts.push(b.text)
-    else if (b.kind === 'insert') {
+    if (b.kind === 'text') {
+      texts.push(b.text)
+      lastText = b.text
+    } else if (b.kind === 'insert') {
       endReply(false)
       if (b.text.trim()) out.push({ id: id(), role: 'user', text: b.text })
     } else if (b.kind === 'tool') {
