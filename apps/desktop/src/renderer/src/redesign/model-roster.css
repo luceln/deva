@@ -416,10 +416,6 @@
   /* `.cf-set` 自带 `margin-top: var(--space-4)`；这里离表格更近一档、水平与头部同缩进 16。 */
   margin: var(--space-3) var(--space-4) var(--space-3);
 }
-/* 「关掉不回滚」：只在开时出现，接在说明同一行（inline），不另起一行，开关一拨不改块高。 */
-.mr__autonomynote {
-  color: var(--fg-subtle);
-}
 
 /* ── 页脚：按 .modal__card 的节奏（padding 16 + 按钮 30 = 62）；左侧状态行始终有文案（不是空预留位） ── */
 .mr__foot {

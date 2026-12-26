@@ -36,10 +36,10 @@
  * 读配置失败不能悄悄显示成「关闭」。
  */
 import { useState } from 'react'
-import { Check } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
+import { Segmented } from './shell-common'
 
-/** 三档（与主进程 `quality-guard.ts` 的合法值一致）。 */
+/** 三档（与主进程 `quality-guard.ts` 的合法值一致）。`descKey` 是悬浮提示：说明「当前这一档是什么意思」。 */
 type Level = 'off' | 'standard' | 'strict'
 
 const LEVELS: ReadonlyArray<{ value: Level; nameKey: string; descKey: string }> = [
@@ -61,6 +61,11 @@ const APPROVALS: ReadonlyArray<{ value: Approval; nameKey: string; descKey: stri
   { value: 'auto', nameKey: 'cf.antiHandroll.approvalAuto', descKey: 'cf.antiHandroll.approvalDescAuto' },
   { value: 'off', nameKey: 'cf.antiHandroll.approvalOff', descKey: 'cf.antiHandroll.approvalDescOff' }
 ]
+
+/** 取当前档位对应的说明键（行悬浮提示跟着选中档位走）。 */
+function descKeyOf<T extends string>(list: ReadonlyArray<{ value: T; descKey: string }>, v: T): string {
+  return list.find((o) => o.value === v)?.descKey ?? list[0].descKey
+}
 
 function isApproval(v: unknown): v is Approval {
   return v === 'manual' || v === 'assisted' || v === 'auto' || v === 'off'
@@ -96,46 +101,12 @@ function readAntiHandroll(): Record<string, unknown> {
   }
 }
 
-/** 一组单选项的渲染：level 与 approval 两处结构相同，抽出来免得复制两份一模一样的行。 */
-function OptionRows<T extends string>({
-  options,
-  current,
-  saving,
-  onPick
-}: {
-  options: ReadonlyArray<{ value: T; nameKey: string; descKey: string }>
-  current: T
-  saving: boolean
-  onPick: (value: T) => void
-}): React.JSX.Element {
-  const { t } = useI18n()
-  return (
-    <>
-      {options.map(({ value, nameKey, descKey }) => {
-        const on = value === current
-        return (
-          <div key={value} className="cf-set__row">
-            <span className="cf-set__label">
-              {t(nameKey)}
-              <span className="cf-set__hint">{t(descKey)}</span>
-            </span>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={on}
-              className={`btn btn--sm${on ? ' btn--primary' : ''}`}
-              style={{ marginLeft: 'auto', flex: 'none' }}
-              disabled={saving || on}
-              onClick={() => onPick(value)}
-            >
-              {on && <Check size={13} aria-hidden />}
-              {on ? t('cf.antiHandroll.current') : t('cf.antiHandroll.choose')}
-            </button>
-          </div>
-        )
-      })}
-    </>
-  )
+/** 把 `{ value, nameKey }` 数组摊成 `Segmented` 要的 `{ v, label }`。 */
+function segOptions<T extends string>(
+  list: ReadonlyArray<{ value: T; nameKey: string }>,
+  t: (k: string) => string
+): Array<{ v: string; label: string }> {
+  return list.map(({ value, nameKey }) => ({ v: value, label: t(nameKey) }))
 }
 
 export function AntiHandrollSetting(): React.JSX.Element {
@@ -188,14 +159,21 @@ export function AntiHandrollSetting(): React.JSX.Element {
 
   return (
     <>
-      <section className="cf-set" role="radiogroup" aria-label={t('cf.antiHandroll.label')}>
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('cf.antiHandroll.label')}
-            <span className="cf-set__hint">{t('cf.antiHandroll.hint')}</span>
-          </span>
+      {/* 两行，一行一个分段控件——照原版 `GeneralPane` 的写法：`div.cf-set__label` 只放标签，
+          控件靠 `.cf-seg` 自带的 `margin-left: auto` 贴右；行里不写解释文字。
+          解释挂在原生 `title`（悬浮提示）上：区块总述在 `<section>` 上，两行的说明跟着**当前选中档位**变
+          （hover 看到的正好是「这一档是什么意思」）。两轴正交：`level` 管哪些门存在，`approval` 管门怎么判、
+          提交门何时拦。 */}
+      <section className="cf-set" title={t('cf.antiHandroll.hint')}>
+        <div className="cf-set__row" title={t(descKeyOf(LEVELS, level))}>
+          <div className="cf-set__label">{t('cf.antiHandroll.label')}</div>
+          <Segmented
+            value={level}
+            onChange={(v) => void pickLevel(v as Level)}
+            ariaLabel={t('cf.antiHandroll.label')}
+            options={segOptions(LEVELS, t)}
+          />
         </div>
-        <OptionRows options={LEVELS} current={level} saving={savingLevel} onPick={(v) => void pickLevel(v)} />
         {levelError && (
           <div className="cf-set__row" role="alert">
             <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: 12, color: 'var(--danger)' }}>
@@ -203,20 +181,18 @@ export function AntiHandrollSetting(): React.JSX.Element {
             </span>
           </div>
         )}
-      </section>
-
-      <section className="cf-set" role="radiogroup" aria-label={t('cf.antiHandroll.approvalLabel')}>
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('cf.antiHandroll.approvalLabel')}
-            <span className="cf-set__hint">{t('cf.antiHandroll.approvalHint')}</span>
-          </span>
+        <div className="cf-set__row" title={t(descKeyOf(APPROVALS, approval))}>
+          <div className="cf-set__label">{t('cf.antiHandroll.approvalLabel')}</div>
+          <Segmented
+            value={approval}
+            onChange={(v) => void pickApproval(v as Approval)}
+            ariaLabel={t('cf.antiHandroll.approvalLabel')}
+            options={segOptions(APPROVALS, t)}
+          />
         </div>
-        <OptionRows options={APPROVALS} current={approval} saving={savingApproval} onPick={(v) => void pickApproval(v)} />
-        {/* 跨档提醒：审批方式同时管质量/调研门与提交门，别把「不拦」误解成把质量护栏整关掉。 */}
-        <div className="cf-set__row">
-          <span className="cf-setrow__note cf-setrow__note--warn cf-ah__note">{t('cf.antiHandroll.approvalNote')}</span>
-        </div>
+        {/* 这里原有一行橙色长提示（为什么「不拦」不等于把质量护栏关掉）。设置页行内不写解释文字
+            （照原版 `GeneralPane`），那层含义记在这里与文件头注释里：`approval=off` 只关提交门，
+            方案四段校验与验收标准检查仍按 `level` 判定。 */}
         {approvalError && (
           <div className="cf-set__row" role="alert">
             <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: 12, color: 'var(--danger)' }}>

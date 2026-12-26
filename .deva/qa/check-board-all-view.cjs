@@ -12,7 +12,7 @@
  *     A6 单板下左栏归类组仍全量显示（不因切板消失）
  *     A7 全部视图点「新建卡」：板属只有 需求 / Bug 两项（没有「全部」），默认落需求
  *     A8 Bug 单板点「新建卡」：默认落 Bug（单板新建行为与改前一致）
- *     A9 设置 › 看板偏好 › 默认看板：选项含 全部 / 需求 / Bug，默认「全部」选中
+ *     A9 设置 › 看板 › 默认看板：选项含 全部 / 需求 / Bug，默认「全部」选中
  *     A10 在设置里改默认板为「需求」→ 刷新后默认停在需求板（旧配置显式 req 行为不变）；
  *         改回「全部」→ 刷新后默认回到全部；mock 收到非法 defaultKind 时忽略、不写坏
  *   C 主进程设置读写（bundle `main/services/board-settings.ts`，独立临时 DEVA_HOME）：
@@ -450,7 +450,7 @@ async function runUi() {
     )
     await closeModal()
 
-    /* A9 设置 › 看板偏好 › 默认看板 */
+    /* A9 设置 › 看板 › 默认看板 */
     const openBoardSettings = async () => {
       await page.evaluate(() => {
         const b = [...document.querySelectorAll('.cf-navbtn')].find((x) =>
@@ -461,7 +461,7 @@ async function runUi() {
       await sleep(400)
       await page.evaluate(() => {
         const n = [...document.querySelectorAll('.cf-nav__item')].find((x) =>
-          (x.textContent || '').includes('看板偏好')
+          (x.textContent || '').trim() === '看板'
         )
         n?.click()
       })
@@ -483,7 +483,7 @@ async function runUi() {
     const setRadios0 = await defaultKindRadios()
     ok(
       'A9',
-      '设置 › 看板偏好 › 默认看板：选项含 全部 / 需求 / Bug，默认「全部」选中',
+      '设置 › 看板 › 默认看板：选项含 全部 / 需求 / Bug，默认「全部」选中',
       JSON.stringify(setRadios0.map((r) => r.text)) === JSON.stringify(['全部', '需求', 'Bug']) &&
         setRadios0.find((r) => r.text === '全部')?.checked === true,
       JSON.stringify(setRadios0)

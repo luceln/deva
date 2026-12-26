@@ -160,12 +160,12 @@ export function WorktreeRootSetting(): React.JSX.Element {
 
   return (
     <section className="cf-set">
-      {/* ── 标题行：标签 + 徽标 + 更改 / 恢复默认 ── */}
-      <div className="cf-set__row">
-        <span className="cf-set__label">
-          {t('cf.wt.rootLabel')}
-          <span className="cf-set__hint">{t('cf.wt.rootHint')}</span>
-        </span>
+      {/* ── 标题行：标签 + 徽标 + 更改 / 恢复默认 ──
+          照原版 `GeneralPane`：`div.cf-set__label` 只放标签，行里不写解释文字。
+          原 hint「工作区都建在这里，不能建到外面」挂在行的 `title`（悬浮提示）上：根目录之下才建工作区，
+          不能建到外面。 */}
+      <div className="cf-set__row" title={t('cf.wt.rootHint')}>
+        <div className="cf-set__label">{t('cf.wt.rootLabel')}</div>
         <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 'var(--space-2)' }}>
           <span className={modified ? 'cf-badge is-accent' : 'cf-badge'}>
             {modified ? t('cf.wt.rootModified') : t('cf.wt.rootDefault')}

@@ -167,10 +167,7 @@ else {
 /* ── 4. 文案已改成生产短文案（不许把长解释加回去）── */
 console.log('\n== 4. 生产短文案（旧的长段解释不许回潮）==')
 const SHORT = [
-  ['intro', '卸载重装后导回来，和原来一模一样。'],
-  ['exportDesc', '会话、附件、角色、记忆、技能、配置、定时任务'],
   ['plainWarning', '密钥明文'],
-  ['restoreDesc', '覆盖前会先自动备份一份'],
   ['overwriteWarn', '会覆盖当前数据']
 ]
 for (const [key, want] of SHORT) {

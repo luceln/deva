@@ -5,12 +5,21 @@
  * 读 `window.deva.config.get()` 的 `knowledge.network`；写 `config.set({ knowledge: { network } })`——
  * 主进程对 `knowledge` 段做深合并，只写 `network` 不会抹掉同段其它键（如 `knowledge.xxx`）。
  *
- * 结构照 `GeneralPane` / `BoardSettings` 的既有写法：`.cf-set` + `.cf-set__row` 行；开关用 `Switch`，
- * 数字项用 `.cf-input`。缺省值与主进程一致：开 / 3 / 30 / 24h。
+ * 结构照原版 `GeneralPane` 的写法：`h2.cf-pane__title` + `.cf-set` + `.cf-set__row` 行（`div.cf-set__label`
+ * + 行尾控件），**行里不写解释文字**——原版的行没有任何 hint，说明写在这里。
+ * 开关用设置页的 `Toggle`（`.cf-switch`，不是 `features/settings/Switch` 的 `.switch`），数字项用 `.cf-input`。
+ * 两者都要自己贴右：`.cf-set__row` 没有 `justify-content`，靠控件自带的 `margin-left: auto` 推到行尾——
+ * `.cf-switch` / `.cf-seg` 有，`.cf-input` 没有，所以数字框在 `NUM_INPUT_STYLE` 里补上，否则会停在标签右侧。
+ * 各字段的意思（原先是行内 hint，用户要求删掉）：
+ * - `enabled`：关掉后不弹联网确认卡，只在本地资料范围内作答；
+ * - `perTurnTasks`：一轮里最多同时调研几个问题（1 到 5）；
+ * - `hourlyCap`：每小时最多发起几次联网调研，超过后本轮不再提议；
+ * - `cacheTtlMs`：同一问题的调研结果保存多久，期间不再重复联网。
+ * 缺省值与主进程一致：开 / 3 / 30 / 24h。
  */
 import { useEffect, useState } from 'react'
-import { useI18n } from '../../i18n/i18n'
-import { Switch } from './Switch'
+import { useI18n } from '../i18n/i18n'
+import { Toggle } from './shell-common'
 
 /** 与主进程默认一致：开 / 每轮 3 / 每小时 30 / 24 小时。 */
 const DEFAULT_NETWORK = {
@@ -19,6 +28,9 @@ const DEFAULT_NETWORK = {
   hourlyCap: 30,
   cacheTtlMs: 24 * 60 * 60 * 1000
 } as const
+
+/** 三个数字框同一宽度（放得下 4 位数 + 步进箭头），并靠 `margin-left: auto` 贴到行尾。 */
+const NUM_INPUT_STYLE = { width: 88, marginLeft: 'auto', flex: 'none' } as const
 
 type KnowledgeNetwork = {
   enabled: boolean
@@ -76,25 +88,16 @@ export function KnowledgeNetworkSettings(): React.JSX.Element {
 
   return (
     <>
-      <h2 className="cf-pane__title">{t('settings.knowledgeNetwork.title')}</h2>
-      <p className="cf-pane__desc">{t('settings.knowledgeNetwork.desc')}</p>
-      <div className="cf-set">
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('settings.knowledgeNetwork.enabled')}
-            <span className="cf-set__hint">{t('settings.knowledgeNetwork.enabledHint')}</span>
-          </span>
-          <Switch
-            checked={net.enabled}
-            onChange={(v) => persist({ ...net, enabled: v })}
-            title={t('settings.knowledgeNetwork.enabled')}
-          />
+      {/* 原有一个「联网调研」小节标题（`h2.cf-pane__title`），已删：原版每页只有 tab 名一个标题，
+          同一页里再出现一个同样式的标题会像是第二个页面标题。分组靠 `.cf-set` 卡片区分。
+          整段说明挂在卡片的 `title`（原生悬浮提示）上，每行各自的解释挂在行上。 */}
+      <div className="cf-set" title={t('settings.knowledgeNetwork.desc')}>
+        <div className="cf-set__row" title={t('settings.knowledgeNetwork.enabledHint')}>
+          <div className="cf-set__label">{t('settings.knowledgeNetwork.enabled')}</div>
+          <Toggle on={net.enabled} onChange={() => persist({ ...net, enabled: !net.enabled })} />
         </div>
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('settings.knowledgeNetwork.perTurnTasks')}
-            <span className="cf-set__hint">{t('settings.knowledgeNetwork.perTurnTasksHint')}</span>
-          </span>
+        <div className="cf-set__row" title={t('settings.knowledgeNetwork.perTurnTasksHint')}>
+          <div className="cf-set__label">{t('settings.knowledgeNetwork.perTurnTasks')}</div>
           <input
             className="cf-input"
             type="number"
@@ -104,15 +107,12 @@ export function KnowledgeNetworkSettings(): React.JSX.Element {
             value={net.perTurnTasks}
             disabled={!net.enabled}
             aria-label={t('settings.knowledgeNetwork.perTurnTasks')}
-            style={{ width: 72 }}
+            style={NUM_INPUT_STYLE}
             onChange={(e) => persist({ ...net, perTurnTasks: clampInt(e.target.value, 1, 5, net.perTurnTasks) })}
           />
         </div>
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('settings.knowledgeNetwork.hourlyCap')}
-            <span className="cf-set__hint">{t('settings.knowledgeNetwork.hourlyCapHint')}</span>
-          </span>
+        <div className="cf-set__row" title={t('settings.knowledgeNetwork.hourlyCapHint')}>
+          <div className="cf-set__label">{t('settings.knowledgeNetwork.hourlyCap')}</div>
           <input
             className="cf-input"
             type="number"
@@ -121,15 +121,12 @@ export function KnowledgeNetworkSettings(): React.JSX.Element {
             value={net.hourlyCap}
             disabled={!net.enabled}
             aria-label={t('settings.knowledgeNetwork.hourlyCap')}
-            style={{ width: 88 }}
+            style={NUM_INPUT_STYLE}
             onChange={(e) => persist({ ...net, hourlyCap: clampInt(e.target.value, 1, 9999, net.hourlyCap) })}
           />
         </div>
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('settings.knowledgeNetwork.cacheTtl')}
-            <span className="cf-set__hint">{t('settings.knowledgeNetwork.cacheTtlHint')}</span>
-          </span>
+        <div className="cf-set__row" title={t('settings.knowledgeNetwork.cacheTtlHint')}>
+          <div className="cf-set__label">{t('settings.knowledgeNetwork.cacheTtl')}</div>
           <input
             className="cf-input"
             type="number"
@@ -138,7 +135,7 @@ export function KnowledgeNetworkSettings(): React.JSX.Element {
             value={hours}
             disabled={!net.enabled}
             aria-label={t('settings.knowledgeNetwork.cacheTtl')}
-            style={{ width: 88 }}
+            style={NUM_INPUT_STYLE}
             onChange={(e) => {
               const raw = e.target.value
               setHours(raw)

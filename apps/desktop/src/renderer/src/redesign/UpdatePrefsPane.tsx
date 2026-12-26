@@ -1,0 +1,161 @@
+/**
+ * 设置 › 更新：二开的更新偏好（「接收预览版更新」开关 + 「更新镜像地址」输入框）。
+ *
+ * ## 为什么单独一个 tab，不挂在关于页
+ *
+ * 原版关于页只有 hero（图标 / 名字 / 版本 / tagline）与「检查更新」那一块，全部居中。二开的这两项
+ * 是 `.cf-set` 行式设置，塞进关于页会跟原版居中的 hero 打架（用户原话：「二开的设置放在关于 tab 里
+ * 跟原版的都不协调」）。所以另开一个「更新」tab，关于页恢复原版。
+ *
+ * ## 结构
+ *
+ * 照原版 `GeneralPane`：`h2.cf-pane__title` + 一张 `.cf-set` 卡片，行是 `div.cf-set__label` + 行尾控件，
+ * **行里不写解释文字**——原两条 hint 的意思写在这里：
+ * - 接收预览版更新（#155）：默认关闭，开启后检查更新会发现预览版（Windows 安装版走应用内增量更新）；
+ * - 更新镜像地址（#158）：留空 = 直连 GitHub；填了先走镜像，失败再回落 GitHub。
+ * 控件贴右靠自带 `margin-left: auto`：`Toggle` 的 `.cf-switch` 有；输入框在 inline style 里补上。
+ * 值在主进程 config.json 的 `update.mirrorUrl`，走 `update.getMirror` / `update.setMirror`；
+ * 预览版通道走 `update.setAcceptPreview`，且只有主进程回 `true` 才翻开关（写失败不假装保存成功）。
+ */
+import { useEffect, useRef, useState } from 'react'
+import { Loader2, TriangleAlert } from 'lucide-react'
+import { useI18n } from '../i18n/i18n'
+import { useToast } from '../components/ToastProvider'
+import { Toggle } from './shell-common'
+
+export function UpdatePrefsPane(): React.JSX.Element {
+  const { t } = useI18n()
+  const toast = useToast()
+  /* 「接收预览版更新」的显示值：跟主进程推送 / 快照里的 `acceptPreview` 一致。
+     切换时只有主进程回 `true` 才翻过来；回 `false`（写设置失败）保持原值。 */
+  const [acceptPreview, setAcceptPreview] = useState(false)
+  const [savingPreview, setSavingPreview] = useState(false)
+  /* 更新镜像地址：输入框草稿 + 保存中 + 保存失败的行内提示。值不进 UpdateState，只在挂载时取一次、
+     保存成功后按回流值校准。 */
+  const [mirror, setMirror] = useState('')
+  const [savingMirror, setSavingMirror] = useState(false)
+  const [mirrorError, setMirrorError] = useState('')
+  /** 用户已经动过输入框：挂载时取回的值不再覆盖草稿（与预览开关「推送优先」同一个理由）。 */
+  const mirrorTouched = useRef(false)
+
+  useEffect(() => {
+    let live = true
+    // 预览版开关跟主进程状态走：先订阅推送，再取一次快照（取回之前已收到推送就以推送为准）
+    const off = window.deva.update.onState((s) => setAcceptPreview(s.acceptPreview))
+    void window.deva.update.getState().then((s) => {
+      if (live) setAcceptPreview(s.acceptPreview)
+    })
+    void window.deva.update
+      .getMirror()
+      .then((v) => {
+        if (live && !mirrorTouched.current && typeof v === 'string') setMirror(v)
+      })
+      .catch(() => {
+        /* 读不到就保持空串（界面显示「留空 = 直连 GitHub」），不打断设置页 */
+      })
+    return () => {
+      live = false
+      off()
+    }
+  }, [])
+
+  const toggleAcceptPreview = (next: boolean): void => {
+    if (savingPreview) return
+    setSavingPreview(true)
+    void window.deva.update
+      .setAcceptPreview(next)
+      .then((ok) => {
+        if (ok) setAcceptPreview(next)
+      })
+      .catch(() => {
+        /* IPC 失败同样保持原值——设置没存进去就不能显示成已开 */
+      })
+      .finally(() => setSavingPreview(false))
+  }
+
+  /**
+   * 保存更新镜像地址：交互与 `PhoneRelaySection` 的中转地址一致——保存中禁用、成功弹 toast、
+   * 失败行内提示。`setMirror` 回 `false`（地址不是 http(s) URL 或写盘失败）时保留用户输入的原值并报错，
+   * 不假装保存成功；清空后保存 = 恢复直连 GitHub（主进程会删掉 `update.mirrorUrl`）。
+   */
+  const saveMirror = (): void => {
+    if (savingMirror) return
+    setSavingMirror(true)
+    setMirrorError('')
+    void window.deva.update
+      .setMirror(mirror)
+      .then((ok) => {
+        if (!ok) {
+          setMirrorError(t('settings.update.mirrorSaveFail'))
+          return
+        }
+        toast.show({
+          variant: 'success',
+          message: mirror.trim() ? t('settings.update.mirrorSaved') : t('settings.update.mirrorCleared')
+        })
+        /* 主进程会去掉首尾空白与末尾斜杠：按它存下的值回填输入框；读不到就保留输入原样。 */
+        return window.deva.update
+          .getMirror()
+          .then((v) => {
+            if (typeof v === 'string') setMirror(v)
+          })
+          .catch(() => {})
+      })
+      .catch(() => setMirrorError(t('settings.update.mirrorSaveFail')))
+      .finally(() => setSavingMirror(false))
+  }
+
+  return (
+    <>
+      <h2 className="cf-pane__title">{t('cf.updatePane.title')}</h2>
+      <section className="cf-set">
+        <div className="cf-set__row" title={t('settings.update.acceptPreviewHint')}>
+          <div className="cf-set__label">{t('settings.update.acceptPreview')}</div>
+          <Toggle
+            on={acceptPreview}
+            disabled={savingPreview}
+            onChange={() => toggleAcceptPreview(!acceptPreview)}
+          />
+        </div>
+        {/* 更新镜像地址：一行——标签 + 输入框（`margin-left: auto` 贴右，宽到能看清大半条 URL，
+            窄屏可收缩）+ 保存按钮。 */}
+        <div className="cf-set__row" title={t('settings.update.mirrorUrlHint')}>
+          <div className="cf-set__label">{t('settings.update.mirrorUrl')}</div>
+          <input
+            className="cf-input"
+            style={{ flex: '0 1 240px', minWidth: 96, marginLeft: 'auto' }}
+            value={mirror}
+            placeholder={t('settings.update.mirrorUrlPlaceholder')}
+            aria-label={t('settings.update.mirrorUrl')}
+            disabled={savingMirror}
+            onChange={(e) => {
+              mirrorTouched.current = true
+              setMirror(e.target.value)
+              if (mirrorError) setMirrorError('')
+            }}
+          />
+          <button
+            type="button"
+            className="btn btn--primary btn--sm"
+            onClick={saveMirror}
+            disabled={savingMirror}
+          >
+            {savingMirror && <Loader2 size={13} className="spin" />}
+            {t('settings.update.mirrorSave')}
+          </button>
+        </div>
+        {/* 保存失败的行内提示：同 PhoneRelaySection 的校验失败提示——红字 + 警示图标
+            （`.cf-schedprev.is-invalid`，TasksPane 也复用成通用提交失败提示）；橙色 `.cf-setrow__note--warn`
+            是风险提示，校验失败不用它。 */}
+        {mirrorError && (
+          <div className="cf-set__row" role="alert">
+            <div className="cf-schedprev is-invalid">
+              <TriangleAlert size={13} />
+              <span>{mirrorError}</span>
+            </div>
+          </div>
+        )}
+      </section>
+    </>
+  )
+}

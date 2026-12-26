@@ -1,20 +1,26 @@
 /**
- * 设置页：通用、模型、扩展（技能 / MCP / 角色授权）、导入、关于。
+ * 设置页：原版四项（通用、模型、扩展、关于）＋ 二开的三项（对话、数据、更新），看板 / 工作区照旧。
+ *
+ * tab 怎么分（用户 2026-12 定）：**原版那四个 tab 的名称与相对顺序不动**（通用 / 模型 / 扩展 / 关于），
+ * 二开塞进「通用」的项（成员交差回流、联网调研）与「看板」里的质量护栏归到自己的「对话」tab；
+ * 「导入 + 备份 + 导出日志」合成「数据」；二开的更新偏好（预览版通道、镜像地址）单开「更新」tab，
+ * 不塞进原版关于页——「二开的设置放在关于 tab 里跟原版的都不协调」。
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Archive,
   Brain,
   ChevronLeft,
   ChevronRight,
   Cog,
-  Download,
+  Database,
   Info,
   Kanban,
   Lock,
+  MessageSquare,
   Plug,
   Plus,
   Puzzle,
+  RefreshCw,
   ShieldCheck,
   Trash2,
   Unlock,
@@ -23,6 +29,7 @@ import {
   GitBranch
 } from 'lucide-react'
 import { UpdateSection } from './UpdateSection'
+import { UpdatePrefsPane } from './UpdatePrefsPane'
 import { ExportLogRow } from './ExportLogRow'
 import { ImportPane } from './ImportPane'
 import { BackupPane } from './BackupPane'
@@ -41,18 +48,20 @@ import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { useTheme } from '../theme/ThemeContext'
 import { readChatFontSize, saveChatFontSize, type ChatFontSize } from '../theme/chatFontSize'
 import { ModelSettings } from '../features/settings/ModelSettings'
-import { KnowledgeNetworkSettings } from '../features/settings/KnowledgeNetwork'
+import { KnowledgeNetworkSettings } from './KnowledgeNetwork'
 import { clipName, IS_MAC, AvatarStack, Segmented, Toggle } from './shell-common'
+import { useMemberWakeReportDefault } from './member-wake-report'
 
 /* ============================ 系统设置（Part H） ============================ */
 type SettingsSection =
   | 'general'
   | 'models'
   | 'extensions'
+  | 'dialog'
   | 'board'
   | 'worktrees'
-  | 'import'
-  | 'backup'
+  | 'data'
+  | 'update'
   | 'about'
 
 /** 打开设置时的落点：哪一页，以及（扩展页）直接打开哪一项的详情。 */
@@ -64,19 +73,20 @@ export function Settings({ initial, onClose }: { initial?: SettingsInit; onClose
   // 直达的扩展详情只在首次进入扩展页时生效；切到别的页再回来是普通的扩展列表。
   const [extTarget, setExtTarget] = useState(initial?.ext ?? null)
   const nav: Array<{ id: SettingsSection; icon: React.ReactNode; label: string }> = [
+    // ── 原版四项（通用 / 模型 / 扩展 / 关于）名称与相对顺序不动，二开项插在中间 ──
     { id: 'general', icon: <Cog size={15} />, label: t('settings.general') },
     { id: 'models', icon: <Brain size={15} />, label: t('settings.models') },
     { id: 'extensions', icon: <Puzzle size={15} />, label: t('activity.extensions') },
-    // 看板排在扩展之后、工作区之前：它是日常在用的功能面（列宽、草稿、缺段提示都是偏好），
-    // 不该和「导入 / 备份 / 关于」这些偶尔进的一次性动作埋在一起；但它也不是启动第一眼要改的
-    // 东西，所以不放到「通用 / 模型」之前。
+    // 「对话」：二开的 AI 行为类设置（成员交差回流默认、质量护栏 + 审批方式、联网调研）。
+    // 这些原在「通用」与「看板」里，跟原版那几项混在一起用户说「位置有点乱」。
+    { id: 'dialog', icon: <MessageSquare size={15} />, label: t('cf.dialogPane.title') },
+    // 看板偏好（草稿显示、自动确认、列宽、默认板）：日常在用的功能面，排在扩展 / 对话之后、工作区之前。
     { id: 'board', icon: <Kanban size={15} />, label: t('cf.board.settingsNav') },
-    // 工作区排在扩展之后：它是「管理已有的」，与「导入」一样不是天天进，但要能在设置里找到。
     { id: 'worktrees', icon: <GitBranch size={15} />, label: t('cf.wt.paneTitle') },
-    // 「导入」排在扩展之后、关于之前：是一次性的迁移动作，不放最显眼（日常用不到），也不埋到最后。
-    { id: 'import', icon: <Download size={15} />, label: t('settings.import.title') },
-    // 「备份」紧挨着「导入」：两者都是「数据进出」类动作，放在一起用户才能分清导入是补缺、备份是复原。
-    { id: 'backup', icon: <Archive size={15} />, label: t('cf.backup.title') },
+    // 「数据」= 导入 + 备份 + 导出日志：三件都是「数据进出」，分两个 tab 用户分不清，合成一页。
+    { id: 'data', icon: <Database size={15} />, label: t('cf.dataPane.title') },
+    // 「更新」：二开的更新偏好（预览版通道、镜像地址），紧挨「关于」——原版关于页只留 hero + 检查更新。
+    { id: 'update', icon: <RefreshCw size={15} />, label: t('cf.updatePane.title') },
     { id: 'about', icon: <Info size={15} />, label: t('settings.about') }
   ]
   return (
@@ -109,16 +119,11 @@ export function Settings({ initial, onClose }: { initial?: SettingsInit; onClose
             {section === 'general' && <GeneralPane />}
             {section === 'models' && <ModelSettings />}
             {section === 'extensions' && <ExtensionsPane initialOpen={extTarget} />}
-            {section === 'board' && (
-              <>
-                <BoardSettingsPanel />
-                {/* 质量护栏档位（#100）：与看板偏好同属「看板」分区，单独一块 `.cf-set`。 */}
-                <AntiHandrollSetting />
-              </>
-            )}
+            {section === 'dialog' && <DialogPane />}
+            {section === 'board' && <BoardSettingsPanel />}
             {section === 'worktrees' && <WorktreePane />}
-            {section === 'import' && <ImportPane />}
-            {section === 'backup' && <BackupPane />}
+            {section === 'data' && <DataPane />}
+            {section === 'update' && <UpdatePrefsPane />}
             {section === 'about' && <AboutPane />}
           </div>
         </div>
@@ -148,11 +153,15 @@ function GeneralPane(): React.JSX.Element {
     setChatFontSize(next)
     saveChatFontSize(next)
   }
+  /* 这一页只留原版那四项（语言 / 主题 / 文字大小 / 关窗驻留托盘）。
+     二开的两项（成员交差回流默认 → `DialogPane`；联网调研 → `DialogPane` 里的 KnowledgeNetworkSettings）
+     已挪走：用户原话「位置有点乱，这些设置项位置，tab 要重新分配」。 */
   return (
     <>
       <h2 className="cf-pane__title">{t('settings.general')}</h2>
       <div className="cf-set">
-        <div className="cf-set__row">
+        {/* 行里不写解释文字：每行的说明挂在行自身的 `title`（原生悬浮提示）上。 */}
+        <div className="cf-set__row" title={t('settings.languageHint')}>
           <div className="cf-set__label">{t('settings.language')}</div>
           <Segmented
             value={locale}
@@ -164,7 +173,7 @@ function GeneralPane(): React.JSX.Element {
             ]}
           />
         </div>
-        <div className="cf-set__row">
+        <div className="cf-set__row" title={t('settings.themeHint')}>
           <div className="cf-set__label">
             {t('settings.theme')}
           </div>
@@ -179,7 +188,7 @@ function GeneralPane(): React.JSX.Element {
             ]}
           />
         </div>
-        <div className="cf-set__row">
+        <div className="cf-set__row" title={t('settings.chatFontSizeHint')}>
           <div className="cf-set__label">{t('settings.chatFontSize')}</div>
           <Segmented
             value={chatFontSize}
@@ -194,7 +203,7 @@ function GeneralPane(): React.JSX.Element {
           />
         </div>
         {isWin && (
-          <div className="cf-set__row">
+          <div className="cf-set__row" title={t('settings.closeToTrayHint')}>
             <div className="cf-set__label">
               {t('settings.closeToTray')}
             </div>
@@ -202,8 +211,73 @@ function GeneralPane(): React.JSX.Element {
           </div>
         )}
       </div>
-      {/* #144：联网调研（knowledge.network）。放在「通用」里的独立分区，沿用同一套行结构。 */}
+    </>
+  )
+}
+
+/**
+ * 「对话」分区：二开的 AI 行为类设置集中在这里，不跟原版「通用」「看板」混在一起。
+ *
+ * 三块按「用户最常改的在前」排：成员交差回流默认 → 质量护栏（含审批方式）→ 联网调研。
+ * 每块都是一张 `.cf-set` 卡片（`.cf-set` 自带 `margin-top: var(--space-4)`，块与块之间就是卡片间距）；
+ * 联网调研自带小节标题（`KnowledgeNetworkSettings` 里的 `h2.cf-pane__title`，已带 `marginTop`）。
+ */
+function DialogPane(): React.JSX.Element {
+  const { t } = useI18n()
+  const toast = useToast()
+  /* #201：成员交差回流的全局默认（只管新建会话的默认值，不动已有会话）。
+     真正生效的是会话级那一层，入口在对话列表右键会话里（见 Rail 的 wakeReportItems）。 */
+  const wakeDefault = useMemberWakeReportDefault()
+  return (
+    <>
+      <h2 className="cf-pane__title">{t('cf.dialogPane.title')}</h2>
+      <div className="cf-set">
+        {/* 照原版 GeneralPane 的写法：`div.cf-set__label` 只放标签，右侧一个开关，不加 hint。
+            说明挂在行的 `title`（悬浮提示）上：新建会话的默认值，不管已有会话。 */}
+        <div className="cf-set__row" title={t('cf.wakeReport.defaultLabelHint')}>
+          <div className="cf-set__label">{t('cf.wakeReport.defaultLabel')}</div>
+          <Toggle
+            on={wakeDefault.on}
+            disabled={wakeDefault.busy}
+            onChange={() => {
+              // 走真实 IPC：只有主进程回 ok 才翻转显示（hook 内部处理），写失败保留原值并弹错。
+              void wakeDefault.set(!wakeDefault.on).then((ok) => {
+                if (!ok) {
+                  toast.show({
+                    variant: 'error',
+                    message: t('cf.wakeReport.defaultSaveFailed'),
+                    duration: 8000
+                  })
+                }
+              })
+            }}
+          />
+        </div>
+      </div>
+      {/* 质量护栏档位（#100）：原挂在「看板」分区，现归到「对话」——它管的是 AI 行为，不是看板偏好。 */}
+      <AntiHandrollSetting />
+      {/* #144：联网调研（knowledge.network）。 */}
       <KnowledgeNetworkSettings />
+    </>
+  )
+}
+
+/**
+ * 「数据」分区：导入 + 备份 + 导出日志三块合一页。
+ *
+ * 原先是「导入」「备份」两个 tab，导出日志在关于页；三件都是「数据进出」类动作，合成一页用户才分得清
+ * （导入 = 从原版补缺、备份 = 导出 / 还原、导出日志 = 排查用）。小节标题由各组件自己出
+ * （`h2.cf-pane__title` + `marginTop`，与「对话」页联网调研同一种写法），页面标题只有这一个。
+ */
+function DataPane(): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <>
+      <h2 className="cf-pane__title">{t('cf.dataPane.title')}</h2>
+      <ImportPane />
+      <BackupPane />
+      {/* #196：导出近 3 天运行日志 zip（排查用）。原在关于页，随「数据」tab 挪来。 */}
+      <ExportLogRow />
     </>
   )
 }
@@ -907,6 +981,7 @@ function McpKvEditor({
   )
 }
 
+/** 关于页 = 原版（hero + 检查更新）；二开的导出日志已去「数据」tab，更新偏好已去「更新」tab。 */
 function AboutPane(): React.JSX.Element {
   const { t } = useI18n()
   return (
@@ -920,8 +995,6 @@ function AboutPane(): React.JSX.Element {
         </div>
         {t('app.tagline') && <p className="cf-about__desc">{t('app.tagline')}</p>}
         <UpdateSection />
-        {/* #196：导出近 3 天运行日志 zip（排查用）。同一张 .cf-set 卡片，与 UpdateSection 的设置行同宽。 */}
-        <ExportLogRow />
       </div>
     </>
   )

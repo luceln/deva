@@ -169,8 +169,12 @@ export function WorktreePane(): React.JSX.Element {
     <div className="cf-wt">
       <div className="cf-wt__head">
         <div className="cf-wt__headtext">
-          <h3 className="cf-wt__title">{t('cf.wt.paneTitle')}</h3>
-          <p className="cf-wt__hint">{t('cf.wt.paneHint')}</p>
+          {/* 这里原有一句总述（`cf.wt.paneHint`：每个工作区是独立目录、有自己的依赖、改动互不影响）。
+              设置页只留标题、行内不写解释文字（照原版 `GeneralPane`）；这句话挂在标题的 `title`
+              （原生悬浮提示）上，hover 才看得到。 */}
+          <h3 className="cf-wt__title" title={t('cf.wt.paneHint')}>
+            {t('cf.wt.paneTitle')}
+          </h3>
         </div>
         <button
           type="button"

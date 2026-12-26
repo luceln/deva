@@ -237,7 +237,6 @@ if (/\bcf-btn\b/.test(FEATURE)) {
 console.log('\n== 6. i18n 词条齐全（中英各一份）==')
 const KEYS = [
   'rootLabel',
-  'rootHint',
   'rootDefault',
   'rootModified',
   'rootChange',
@@ -264,7 +263,6 @@ else bad(`引用了未定义词条`, undef.join(', '))
 console.log('\n== 7. 根目录文案不许写长解释 ==')
 const LIMITS = {
   rootLabel: 6,
-  rootHint: 22,
   rootDefault: 6,
   rootModified: 6,
   rootChange: 6,

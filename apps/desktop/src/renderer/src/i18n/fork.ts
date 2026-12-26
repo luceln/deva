@@ -20,29 +20,39 @@ export const forkZhCN = {
     devicePreset: '设备预设'
   },
   settings: {
+    /* 原版「通用」那几行的悬浮提示（`title` 属性）：原版行上没有说明，二开补上，写法照原版风格（短句、无句号）。 */
+    languageHint: '界面显示语言，切换后立即生效',
+    themeHint: '界面配色，可跟随系统',
+    chatFontSizeHint: '对话正文的字号',
+    closeToTrayHint: '关闭窗口后留在系统托盘，不退出应用',
+    /* 更新相关三处悬浮提示：「关于」页的检查更新按钮、「更新」页的两行设置。 */
+    update: {
+      checkHint: '手动检查是否有新版本',
+      acceptPreviewHint: '开启后检查更新会包含预览版（Windows 安装版走应用内增量更新）',
+      mirrorUrlHint: '留空直连 GitHub；填写后优先走镜像，失败回退 GitHub'
+    },
     /* #144 联网调研（knowledge.network）设置分区。
        阈值/缺省：开 / 每轮 3 / 每小时 30 / 24 小时，与主进程一致。 */
     knowledgeNetwork: {
-      title: '联网调研',
-      desc: '模型在本地资料不够时，是否允许它提议联网补充。提议会先弹一张确认卡，同意后才会联网。',
+      /* 行内不写解释文字：下面这些 `*Hint` / `desc` 都挂在 `title`（原生悬浮提示）上，见 KnowledgeNetwork.tsx。 */
+      desc: '本地资料不足时允许模型提议联网，提议经确认卡同意后才联网',
       enabled: '允许联网调研',
-      enabledHint: '关掉后不弹联网确认卡，只在本地资料范围内作答。',
+      enabledHint: '关闭后不再提议联网，回答限于本地资料',
       perTurnTasks: '每轮最多联网任务数',
-      perTurnTasksHint: '一轮里最多同时调研几个问题（1 到 5）。',
+      perTurnTasksHint: '每轮最多同时调研的问题数，1 至 5',
       hourlyCap: '每小时上限',
-      hourlyCapHint: '每小时最多发起几次联网调研，超过后本轮不再提议。',
+      hourlyCapHint: '每小时联网调研次数上限，超出后不再提议',
       cacheTtl: '缓存有效期（小时）',
-      cacheTtlHint: '同一问题的调研结果保存多久，期间不再重复联网。'
+      cacheTtlHint: '调研结果的缓存时长，期间同一问题不重复联网'
     },
     import: {
-      title: '导入',
-      desc: '把原版 Deva 里的对话、服务商、角色、记忆与技能搬到这里。只补本地没有的，已有的一律不动，重复执行也安全。',
+      desc: '从原版 Deva 导入对话、服务商、角色、记忆与技能；只补缺失项，可重复执行',
       unavailable: '当前版本还没接通导入通道，请重启应用后再试。',
       source: '原版数据目录',
-      sourceHint: '只读，不会修改原版任何文件',
+      sourceHint: '只读，不修改原版文件',
       probing: '正在检查…',
       overview: '原版数据',
-      overviewHint: '含应用自带的服务商与角色；实际只导入你自己加的那些',
+      overviewHint: '含应用自带的服务商与角色，实际只导入你新增的部分',
       gateRunning: '原版 Deva 正在运行，请先退出它再导入。',
       gateNoSource: '没有找到原版 Deva 的数据目录，可能还没用过原版。',
       recheck: '重新检查',
@@ -198,15 +208,27 @@ export const forkZhCN = {
     }
   },
   cf: {
+    /* 二开新增的三个设置 tab 名（nav 项与页面 `h2.cf-pane__title` 共用同一键）。
+       「对话」= 成员交差回流默认 + 质量护栏 + 联网调研；「数据」= 导入 + 备份 + 导出日志；
+       「更新」= 预览版通道 + 更新镜像地址（二开更新偏好，不塞进原版关于页）。 */
+    dialogPane: {
+      title: '对话'
+    },
+    dataPane: {
+      title: '数据'
+    },
+    updatePane: {
+      title: '更新'
+    },
     /* #144 主对话等待区里，成员会话的需求卡胶囊与回执。 */
     member: {
       waitReq: '{name}有一张需求卡等你确认',
       doneReq: '已处理{name}的需求卡'
     },
-    /* #195 设置 › 关于 › 导出日志（运行日志 zip，排查用）。 */
+    /* #195 设置 › 数据 › 导出日志（运行日志 zip，排查用）。 */
     logExport: {
       title: '导出日志',
-      hint: '打包近 3 天的运行日志（已脱敏），发给支持排查问题',
+      hint: '打包近 3 天的运行日志（已脱敏），用于排查问题',
       btn: '导出日志',
       exporting: '正在导出…',
       done: '已导出：{path}',
@@ -274,16 +296,27 @@ export const forkZhCN = {
       close: '关闭',
       noCandidates: '没有可用的模型。请先在「设置 › 模型」添加并启用一个模型。',
       autonomyTitle: '允许 AI 自主切换成员模型',
-      autonomyDesc: '开启后，AI 会根据任务为成员挑选并更换模型。',
-      autonomyOffNote: '关闭只阻止新的自主切换，已经换过的模型不会退回。',
+      autonomyDesc: '允许 AI 按任务为成员选择并更换模型',
+      autonomyOffNote: '关闭后不再自动切换，已切换的模型保留',
       autonomySaveFailed: '无法保存授权开关，请重试。',
 
     },
+    /* ── #201「成员交差回流主智能体」开关：设置里那一项只管新建会话的默认值，会话菜单里的三态管这一个会话。
+       开关只管「交差」这一档（成员任务完成时回不回流主智能体），不管讨论期「发言档」（成员以自己身份直连）。 */
+    wakeReport: {
+      defaultLabel: '新建会话默认回流主智能体',
+      defaultLabelHint: '新建会话的默认值：成员交差后是否把结论回流到主智能体',
+      defaultSaveFailed: '无法保存默认设置，请重试。',
+      section: '成员交差回流',
+      follow: '跟随全局默认（当前：{state}）',
+      stateOn: '开',
+      stateOff: '关',
+      saveFailed: '无法保存开关，请重试。'
+    },
     backup: {
-      title: '备份',
-      intro: '卸载重装后导回来，和原来一模一样。',
+      intro: '卸载重装后恢复原有数据',
       exportTitle: '导出备份',
-      exportDesc: '会话、附件、角色、记忆、技能、配置、定时任务',
+      exportDesc: '包含会话、附件、角色、记忆、技能、配置与定时任务',
       plainWarning: '密钥明文',
       exportBtn: '导出到文件',
       /*
@@ -298,7 +331,7 @@ export const forkZhCN = {
       exportDone: '已导出：{path}',
       exportFailed: '导出失败：磁盘空间不足',
       restoreTitle: '从备份还原',
-      restoreDesc: '覆盖前会先自动备份一份',
+      restoreDesc: '恢复前自动备份当前数据',
       chooseBtn: '选择备份包…',
       restoreBtn: '开始还原',
       overwriteConfirmBtn: '确认覆盖并还原',
@@ -339,31 +372,26 @@ export const forkZhCN = {
       levelOff: '关闭',
       levelStandard: '标准',
       levelStrict: '严格',
-      descOff: '全部关闭：写文件、改界面、出方案、推列、提交都不检查。',
-      descStandard:
-        '写文件前须有通过校验的上下文简报（含需求澄清：用术语重写需求、术语表、外部可验证的验收）；改界面目录前先做基线对照；方案四段齐全；卡上没有验收标准不能推进到「实现中」；提交门按「审批方式」档位判，不由这一档管。',
-      descStrict: '在「标准」之上更严：方案每段正文至少 20 字；挂提交前本会话至少跑过 1 轮 Review 评审。',
-      current: '当前',
-      choose: '选用这一档',
+      descOff: '全部关闭：写文件、改界面、出方案、推列、提交均不检查',
+      descStandard: '写文件前需通过校验的上下文简报；改界面前做基线对照；方案四段齐全；无验收标准不进「实现中」；提交门由「审批方式」判定',
+      descStrict: '较「标准」更严：方案每段不少于 20 字；挂提交前本会话至少 1 轮 Review',
       saveFailed: '无法保存这一档，配置未写入磁盘',
       /* ── #130 审批方式（与 level 正交）：质量/调研门怎么判、何时弹卡 ── */
       approvalLabel: '审批方式',
-      approvalHint: '信任分驱动，默认放行；越往下越宽松',
       approvalManual: '人工确认',
-      approvalDescManual: '每道门都等你手动确认，等价于现状，最频繁。',
       approvalAssisted: '信任分驱动（默认）',
-      approvalDescAssisted: '例行小改按信任分默认放行、不弹卡；只有大改、弱模型或近期返工才要调研或找你。提交门见下方说明。',
       approvalAuto: '更松',
-      approvalDescAuto: '阈值调高，几乎全部放行，只在硬性安全红线处拦下。提交门见下方说明。',
       approvalOff: '不拦',
-      approvalDescOff: '不弹质量/调研门的确认卡，提交门也不拦；但这不是把质量护栏关掉，方案四段校验与验收标准检查仍按上面「质量护栏」档位判定。',
-      approvalNote: '审批方式同时管质量/调研门与提交门：人工确认每次提交都问；信任分驱动同一仓库放行一次（主目录与各工作区共用，重启仍有效，成员沿用主对话的放行）；更松时本地提交自动放行，git push 单独确认一次（同会话内记住，新会话再问，不沿用 git commit 的放行）；不拦则提交门不拦。approval=off 不等于 level=off，方案四段校验与验收标准检查仍按质量护栏档位。'
+      approvalDescManual: '每道门都需手动确认，最频繁',
+      approvalDescAssisted: '例行小改按信任分放行；大改、弱模型或近期返工才需调研或确认',
+      approvalDescAuto: '阈值更高，几乎全部放行，仅硬性安全红线拦下',
+      approvalDescOff: '不弹质量与调研确认卡，提交门也不拦；质量护栏档位仍然生效'
     },
     wt: {
       paneTitle: '工作区',
-      paneHint: '每个工作区是一个独立目录，有自己的一份依赖，改动互不影响。',
+      paneHint: '每个工作区是独立目录，有独立依赖，改动互不影响',
       rootLabel: '根目录',
-      rootHint: '工作区都建在这里，不能建到外面',
+      rootHint: '工作区均创建于此目录下',
       rootDefault: '默认',
       rootModified: '已修改',
       rootChange: '更改',
@@ -1485,15 +1513,16 @@ export const forkZhCN = {
       closeoutClosedGroupProcess: '流程改进',
 
       /* ── 看板设置屏 ── */
-      /* 设置页里的分区名。与看板 tab 同名（都叫「看板」）会让「设置 › 看板」看起来像
-         在设置弹窗里开了第二个看板；加「偏好」二字是说明这里只放偏好，不是看板本身。 */
-      settingsNav: '看板偏好',
+      /* 设置页里的分区名：用户定名「看板」（原先叫「看板偏好」，改名时把「偏好」二字去掉了）。 */
+      settingsNav: '看板',
       setShowDrafts: '显示草稿卡',
-      setShowDraftsHint: '关掉后草稿卡不从列里出现，看板只看已成立的卡',
+      setShowDraftsHint: '关闭后草稿卡不出现在列中，仅显示已成立的卡',
       setAutoConfirm: '拖到实现中时自动确认',
-      setAutoConfirmHint: '关掉后拖进去仍是「手工改列，未确认」，要自己点确认',
+      setAutoConfirmHint: '关闭后拖入列仍标记为手工改列，需自行确认',
       setColumnWidth: '列宽',
       setDefaultKind: '默认看板',
+      setColumnWidthHint: '看板列的宽度（像素）',
+      setDefaultKindHint: '打开看板时默认显示的卡片类型',
       settingsWriteFailed: '设置没存住',
       /* ── 【prototype】会话内「需求卡」全部形态（`features/chat/RequirementCards.tsx` +
          `redesign/RequirementBar.tsx`）──
@@ -2108,28 +2137,36 @@ export const forkEn = {
     devicePreset: 'Device preset'
   },
   settings: {
+    /* Hover text (`title`) for the stock General rows: the original rows carry no description, these are added by the fork. */
+    languageHint: 'Display language; applies immediately',
+    themeHint: 'Color scheme, may follow the system',
+    chatFontSizeHint: 'Font size of conversation text',
+    closeToTrayHint: 'Keep the app in the system tray after closing the window',
+    update: {
+      checkHint: 'Check for a new version manually',
+      acceptPreviewHint: 'When on, update checks include preview releases (in-app incremental updates apply to the Windows installer)',
+      mirrorUrlHint: 'Leave empty to use GitHub directly; when set, the mirror is tried first and GitHub is used as fallback'
+    },
     /* #144 web research (knowledge.network) settings section. Defaults: on / 3 / 30 / 24h (same as main). */
     knowledgeNetwork: {
-      title: 'Web research',
-      desc: 'Whether the model may propose going online when local material is not enough. Each proposal asks for confirmation first.',
+      desc: 'Allow the model to propose web research when local material is insufficient; proposals require confirmation',
       enabled: 'Allow web research',
-      enabledHint: 'When off, no confirmation card appears and answers stay within local material.',
+      enabledHint: 'When off, no web research is proposed and answers stay within local material',
       perTurnTasks: 'Tasks per turn',
-      perTurnTasksHint: 'How many questions may be researched at once in a turn (1 to 5).',
+      perTurnTasksHint: 'Maximum research questions per turn (1 to 5)',
       hourlyCap: 'Hourly cap',
-      hourlyCapHint: 'Maximum web research runs per hour; further proposals wait until the next window.',
+      hourlyCapHint: 'Hourly limit on web research runs; further proposals stop once reached',
       cacheTtl: 'Cache lifetime (hours)',
-      cacheTtlHint: 'How long a result is kept before the same question may go online again.'
+      cacheTtlHint: 'How long results are cached; the same question is not researched again meanwhile'
     },
     import: {
-      title: 'Import',
-      desc: 'Bring conversations, providers, personas, memories and skills over from the original Deva. Only missing items are added — nothing existing is touched, so running it twice is safe.',
+      desc: 'Import conversations, providers, personas, memories and skills from the original Deva; only missing items are added and it can be run repeatedly',
       unavailable: 'This build isn’t wired for importing yet. Restart the app and try again.',
       source: 'Source data folder',
-      sourceHint: 'Read-only — the original app’s files are never modified',
+      sourceHint: 'Read-only; the original files are not modified',
       probing: 'Checking…',
       overview: 'In the original app',
-      overviewHint: 'Built-in providers and personas included; only your own additions are imported',
+      overviewHint: 'Includes built-in providers and personas; only your own additions are imported',
       gateRunning: 'The original Deva is running — quit it before importing.',
       gateNoSource: 'No original Deva data folder found. Perhaps you never used it.',
       recheck: 'Check again',
@@ -2274,14 +2311,23 @@ export const forkEn = {
     }
   },
   cf: {
+    dialogPane: {
+      title: 'Dialog'
+    },
+    dataPane: {
+      title: 'Data'
+    },
+    updatePane: {
+      title: 'Updates'
+    },
     member: {
       waitReq: '{name} has a request card waiting for your confirmation',
       doneReq: 'Handled {name}’s request card'
     },
-    /* #196 Settings › About › export logs (runtime log zip for troubleshooting). */
+    /* #196 Settings › Data › export logs (runtime log zip for troubleshooting). */
     logExport: {
       title: 'Export logs',
-      hint: 'Bundle the last 3 days of runtime logs (redacted) to share when troubleshooting',
+      hint: 'Bundle the last 3 days of runtime logs (redacted) for troubleshooting',
       btn: 'Export logs',
       exporting: 'Exporting…',
       done: 'Exported: {path}',
@@ -2342,16 +2388,28 @@ export const forkEn = {
       close: 'Close',
       noCandidates: 'No usable models. Add and enable one in Settings › Models first.',
       autonomyTitle: 'Let AI switch member models on its own',
-      autonomyDesc: 'When on, AI picks and switches member models by task.',
-      autonomyOffNote: 'Turning it off only blocks new autonomous switches; models already switched are kept.',
+      autonomyDesc: 'Allow AI to pick and switch member models by task',
+      autonomyOffNote: 'Turning it off stops new switches; models already switched are kept',
       autonomySaveFailed: 'Could not save the switch. Try again.',
 
     },
+    /* #201 member handoff reporting: the Settings row only sets the default for new conversations;
+       the three-state item in a conversation's menu is the one that applies. It only covers task handoff,
+       not discussion-phase messages (members still speak directly as their own team). */
+    wakeReport: {
+      defaultLabel: 'New conversations report back to the main agent',
+      defaultLabelHint: 'Default for new conversations: whether member handoffs report back to the main agent',
+      defaultSaveFailed: 'Could not save the default. Try again.',
+      section: 'Member handoff reporting',
+      follow: 'Follow the default (currently {state})',
+      stateOn: 'on',
+      stateOff: 'off',
+      saveFailed: 'Could not save the switch. Try again.'
+    },
     backup: {
-      title: 'Backup',
-      intro: 'Restore it after a clean reinstall and everything is exactly as it was.',
+      intro: 'Restore your data after a clean reinstall',
       exportTitle: 'Export backup',
-      exportDesc: 'Conversations, attachments, personas, memories, skills, settings, scheduled tasks',
+      exportDesc: 'Covers conversations, attachments, personas, memories, skills, settings and scheduled tasks',
       plainWarning: 'Keys in plain text',
       exportBtn: 'Export to file',
       exportPreparing: 'Preparing…',
@@ -2361,7 +2419,7 @@ export const forkEn = {
       exportDone: 'Exported: {path}',
       exportFailed: 'Export failed: not enough disk space',
       restoreTitle: 'Restore from backup',
-      restoreDesc: 'A backup copy is saved before overwriting',
+      restoreDesc: 'A backup of the current data is saved before restoring',
       chooseBtn: 'Choose backup file…',
       restoreBtn: 'Restore',
       overwriteConfirmBtn: 'Overwrite and restore',
@@ -2401,31 +2459,25 @@ export const forkEn = {
       levelOff: 'Off',
       levelStandard: 'Standard',
       levelStrict: 'Strict',
-      descOff: 'Everything off: no checks when writing files, editing UI, planning, advancing cards, or committing.',
-      descStandard:
-        'A validated context brief before writing files (including requirement clarification: the request restated in agreed terms, a glossary, and externally verifiable acceptance); baseline comparison before editing UI folders; plans with all four sections; acceptance criteria on the card before moving to Building; the commit gate follows the Approval setting, not this level.',
-      descStrict:
-        'Everything in Standard, plus: each plan section needs at least 20 characters, and at least one Review round in this session before linking a commit.',
-      current: 'Current',
-      choose: 'Use this level',
+      descOff: 'All off: no checks when writing files, editing UI, planning, advancing cards or committing',
+      descStandard: 'Validated context brief before writing files; baseline comparison before UI edits; four-section plans; acceptance criteria required before Building; the commit gate follows Approval',
+      descStrict: 'Stricter than Standard: each plan section at least 20 characters; at least one Review round in this session before linking a commit',
       saveFailed: 'Could not save this level; the config file was not written',
       approvalLabel: 'Approval',
-      approvalHint: 'Trust-score driven, allows by default; lower options are looser',
       approvalManual: 'Manual',
-      approvalDescManual: 'Every gate waits for your manual confirmation, same as before, most frequent.',
       approvalAssisted: 'Trust-driven (default)',
-      approvalDescAssisted: 'Routine small edits are allowed by trust score with no card; only large edits, weak models, or recent rework ask for research or your input. Commit gate: see the note below.',
       approvalAuto: 'Looser',
-      approvalDescAuto: 'Higher threshold: almost everything is allowed, only hard safety red lines are blocked. Commit gate: see the note below.',
       approvalOff: 'No gating',
-      approvalDescOff: 'No quality/research confirmation cards, and the commit gate does not block either; this does not turn off the guardrails, the four plan sections and acceptance criteria checks still follow the guardrail level above.',
-      approvalNote: 'Approval also governs the commit gate: Manual asks on every commit; Trust-driven allows once per repository (shared across the main folder and its worktrees, kept across restarts, members inherit the main conversation’s approval); Looser allows local commits automatically, while git push is confirmed once per session (remembered for the session, asked again in a new session, and never reuses the git commit approval); No gating turns the commit gate off. approval=off is not level=off: the four plan sections and acceptance criteria checks still follow the guardrail level.'
+      approvalDescManual: 'Every gate waits for manual confirmation; most frequent',
+      approvalDescAssisted: 'Routine small edits pass by trust score; large edits, weak models or recent rework ask for research or confirmation',
+      approvalDescAuto: 'Higher threshold: almost everything passes, only hard safety red lines are blocked',
+      approvalDescOff: 'No quality or research confirmation cards and the commit gate does not block; the guardrail level still applies'
     },
     wt: {
       paneTitle: 'Worktrees',
-      paneHint: 'Each worktree is its own folder with its own dependencies; changes do not affect each other.',
+      paneHint: 'Each worktree is a separate folder with its own dependencies; changes do not affect each other',
       rootLabel: 'Root folder',
-      rootHint: 'All worktrees go here and cannot be placed outside it',
+      rootHint: 'All worktrees are created under this folder',
       rootDefault: 'Default',
       rootModified: 'Modified',
       rootChange: 'Change',
@@ -3281,13 +3333,15 @@ export const forkEn = {
       closeoutClosedGroupKnowledge: 'Durable knowledge',
       closeoutClosedGroupProcess: 'Process improvements',
 
-      settingsNav: 'Board preferences',
+      settingsNav: 'Board',
       setShowDrafts: 'Show draft cards',
-      setShowDraftsHint: 'When off, drafts stay out of the columns and the board only shows settled cards',
+      setShowDraftsHint: 'When off, draft cards do not appear in columns; only settled cards are shown',
       setAutoConfirm: 'Confirm on drop into In progress',
-      setAutoConfirmHint: 'When off, a card dropped there stays marked as moved by hand',
+      setAutoConfirmHint: 'When off, a card dropped into a column is still marked as moved by hand and needs confirmation',
       setColumnWidth: 'Column width',
       setDefaultKind: 'Default board',
+      setColumnWidthHint: 'Board column width in pixels',
+      setDefaultKindHint: 'Card type shown when opening the board',
       settingsWriteFailed: 'Setting was not saved',
       /* ── 【prototype】in-conversation requirement cards (see the zh block above) ── */
       badge: '{n} linked requirements',

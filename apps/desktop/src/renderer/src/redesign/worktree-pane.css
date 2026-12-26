@@ -16,9 +16,11 @@
   min-width: 0;
 }
 .cf-wt__title {
+  /* 与其它 tab 的页面标题（`.cf-pane__title`，15px/700）对齐：每页只有 tab 名这一个标题，
+     样式得一致，否则「工作区」看着像普通小标题而不是页面标题。 */
   margin: 0;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 15px;
+  font-weight: 700;
   color: var(--fg);
 }
 .cf-wt__hint {

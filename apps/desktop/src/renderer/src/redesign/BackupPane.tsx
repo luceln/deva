@@ -317,16 +317,17 @@ export function BackupPane(): React.JSX.Element {
 
   return (
     <div className="cf-backup">
-      <h2 className="cf-pane__title">{t('cf.backup.title')}</h2>
-      <p className="cf-pane__desc">{t('cf.backup.intro')}</p>
+      {/* 原有一个「备份」小节标题（`h2.cf-pane__title`），已删：原版每页只有 tab 名一个标题，
+          同一页里再出现一个同样式的标题会像是第二个页面标题。分组靠 `.cf-set` 卡片区分。
+          原 intro 的说明挂在卡片的 `title`（原生悬浮提示）上，行级说明挂在各行上。 */}
 
-      <section className="cf-set">
-        {/* ───────── 导出 ───────── */}
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('cf.backup.exportTitle')}
-            <span className="cf-set__hint">{t('cf.backup.exportDesc')}</span>
-          </span>
+      <section className="cf-set" title={t('cf.backup.intro')}>
+        {/* ───────── 导出 ─────────
+            行结构照原版 `GeneralPane`：`div.cf-set__label` 只放标签、右侧控件区用 `margin-left: auto`
+            贴右，**行里不写解释文字**。原 exportDesc（导出含什么：会话、附件、角色、记忆、技能、配置、
+            定时任务）写在行的 `title`（悬浮提示）里。 */}
+        <div className="cf-set__row" title={t('cf.backup.exportDesc')}>
+          <div className="cf-set__label">{t('cf.backup.exportTitle')}</div>
           <span className="cf-backup__acts">
             {/*
              * 密钥明文：原来是整段警告框。用户确认改成一行提示 —— 常驻、不折叠，
@@ -352,12 +353,10 @@ export function BackupPane(): React.JSX.Element {
           </div>
         )}
 
-        {/* ───────── 还原 ───────── */}
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('cf.backup.restoreTitle')}
-            <span className="cf-set__hint">{t('cf.backup.restoreDesc')}</span>
-          </span>
+        {/* ───────── 还原 ─────────
+            原 restoreDesc「覆盖前会先自动备份一份」写在行的 `title`（悬浮提示）里；界面上不写。 */}
+        <div className="cf-set__row" title={t('cf.backup.restoreDesc')}>
+          <div className="cf-set__label">{t('cf.backup.restoreTitle')}</div>
           <span className="cf-backup__acts">
             <button className="btn" onClick={() => void doInspect()} disabled={resPhase === 'running'}>
               {resPhase === 'inspecting' ? <Loader2 size={14} className="cf-spin" /> : <Upload size={14} />}

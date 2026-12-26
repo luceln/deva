@@ -139,9 +139,15 @@ const MOCK_CONSOLE_COUNT = (() => {
 })()
 chk('S8', 'dev-mock / mock 的 console 保持原样（不回传）', MOCK_CONSOLE_COUNT >= 10, `${MOCK_CONSOLE_COUNT} 处`)
 
-/* S9 设置页 AboutPane 挂了导出日志那一行 */
-chk('S9', 'AboutPane 渲染 <ExportLogRow />', /<ExportLogRow\s*\/>/.test(settingsSrc), 'AboutPane 内')
-chk('S10', 'AboutPane 引入 ExportLogRow', /import\s*\{\s*ExportLogRow\s*\}\s*from\s*'\.\/ExportLogRow'/.test(settingsSrc))
+/* S9 设置页 DataPane（「数据」tab）挂了导出日志那一行
+   —— 原在关于页（#196），2026-12 tab 重分配后挪到「数据」：关于页只留原版 hero + 检查更新。 */
+chk(
+  'S9',
+  'DataPane 渲染 <ExportLogRow />',
+  /function DataPane[\s\S]*?<ExportLogRow\s*\/>/.test(settingsSrc),
+  'DataPane 内'
+)
+chk('S10', '设置页引入 ExportLogRow', /import\s*\{\s*ExportLogRow\s*\}\s*from\s*'\.\/ExportLogRow'/.test(settingsSrc))
 
 /* S11 导出按钮用 .btn，不用 .cf-btn；行结构用 .cf-set / .cf-set__row */
 chk('S11', 'ExportLogRow 用 .btn 不用 .cf-btn', /className="btn btn--sm"/.test(landingSrc) && !/cf-btn/.test(landingSrc))

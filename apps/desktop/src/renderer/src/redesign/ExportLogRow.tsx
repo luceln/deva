@@ -1,15 +1,18 @@
 /**
- * 设置 › 关于 › 「导出日志」（#196 第②步）。
+ * 设置 › 数据 › 「导出日志」（#196 第②步）。
  *
- * ## 为什么单独一个文件而不是写进 AboutPane
+ * ## 为什么单独一个文件而不是写进 DataPane
  *
- * `SettingsPane.tsx` 已 925 行（AGENTS.md 约定源文件超约 800 行新功能另建模块）。
- * 这一行自带状态机（导出中 / 成功 / 失败 / 取消），自洽，抽出来 AboutPane 只加一行引用。
+ * `SettingsPane.tsx` 已 900 多行（AGENTS.md 约定源文件超约 800 行新功能另建模块）。
+ * 这一行自带状态机（导出中 / 成功 / 失败 / 取消），自洽，DataPane 只加一行引用。
+ * 位置：原在关于页（#196），2026-12 tab 重分配时随「数据」tab 挪来（导入 + 备份 + 导出日志同页）。
  *
  * ## 交互口径
  *
- * - 按钮走 `.btn` 体系（不用 `.cf-btn`），行结构用 `.cf-set` / `.cf-set__row`，与 UpdateSection
- *   里那两行设置同宽（`.cf-about` 是居中列，这里拉满 380 并改回左对齐）。
+ * - 按钮走 `.btn` 体系（不用 `.cf-btn`），行结构用 `.cf-set` / `.cf-set__row`，卡片宽与同页
+ *   导入 / 备份两张卡片一致（`.cf-set` 撑满 `.cf-pane` 可见宽度）。
+ * - 行结构照原版 `GeneralPane`：`div.cf-set__label` 只放标签，右侧按钮用 `margin-left: auto` 贴右，
+ *   行里不写解释文字（原 hint 已删，说明都写在本注释里）。
  * - 成功：在行下原样显示保存路径（`exportDone: '已导出：{path}'`）。
  * - 取消：**不提示**（同备份页的 `cancel-discard` 口径，用户自己按的取消没必要报错）。
  * - 失败：原样显示主进程给的 `message`（它已写成一句人话），不吞。
@@ -67,15 +70,13 @@ export function ExportLogRow(): React.JSX.Element {
   }
 
   return (
-    <section className="cf-set" style={{ alignSelf: 'stretch', textAlign: 'left', width: '100%' }}>
-      <div className="cf-set__row" style={{ flexWrap: 'wrap' }}>
-        <span
-          className="cf-set__label"
-          style={{ flex: '1 1 0%', minWidth: 'min(100%, 160px)', overflowWrap: 'anywhere' }}
-        >
-          {t('cf.logExport.title')}
-          <span className="cf-set__hint">{t('cf.logExport.hint')}</span>
-        </span>
+    /* 卡片宽靠 `.cf-set` 自己撑满 `.cf-pane` 可见宽度（原先在关于页的居中列里才需要 inline 的
+       `alignSelf: stretch` / `textAlign: left`，挪到「数据」页后不再需要）。 */
+    <section className="cf-set">
+      <div className="cf-set__row" title={t('cf.logExport.hint')}>
+        {/* 照原版 `GeneralPane`：`div.cf-set__label` 只放标签（原 hint 挂在行的 `title` 悬浮提示上），
+            行里不写解释文字。 */}
+        <div className="cf-set__label">{t('cf.logExport.title')}</div>
         <span style={{ marginLeft: 'auto', display: 'inline-flex', flex: 'none' }}>
           <button
             type="button"

@@ -217,18 +217,15 @@ export function ImportPane(): React.JSX.Element {
   const skippedTotal = rows.reduce((n, r) => n + r.skipped, 0)
 
   if (!available) {
-    return (
-      <>
-        <h2 className="cf-pane__title">{t('settings.import.title')}</h2>
-        <p className="cf-pane__desc">{t('settings.import.unavailable')}</p>
-      </>
-    )
+    return <div className="cf-empty" title={t('settings.import.desc')}>{t('settings.import.unavailable')}</div>
   }
 
   return (
     <>
-      <h2 className="cf-pane__title">{t('settings.import.title')}</h2>
-      <p className="cf-pane__desc">{t('settings.import.desc')}</p>
+      {/* 原有一个「导入」小节标题（`h2.cf-pane__title`），已删：原版每页只有 tab 名一个标题，
+          同一页里再出现一个同样式的标题会像是第二个页面标题。分组靠 `.cf-set` 卡片本身区分
+          （导入、备份、导出日志各一张卡），卡片里的行标签已能说明各自是什么。
+          整段说明挂在卡片的 `title`（原生悬浮提示）上，行级说明挂在各行上。 */}
 
       {/* 闸门：只在有问题时占位（一切正常时不必多一行「可以导入」的废话）。 */}
       {gate && !gate.ok && (
@@ -241,23 +238,19 @@ export function ImportPane(): React.JSX.Element {
         </div>
       )}
 
-      <div className="cf-set">
-        {/* 源目录只读展示：路径由主进程拼，渲染层不持有可写句柄，也就不给编辑入口。 */}
-        <div className="cf-set__row">
-          <div className="cf-set__label">
-            {t('settings.import.source')}
-            <span className="cf-set__hint">{t('settings.import.sourceHint')}</span>
-          </div>
+      <div className="cf-set" title={t('settings.import.desc')}>
+        {/* 源目录只读展示：路径由主进程拼，渲染层不持有可写句柄，也就不给编辑入口。
+            原 sourceHint「只读，不会修改原版任何文件」写在行的 `title`（悬浮提示）里，行里不写可见文字。 */}
+        <div className="cf-set__row" title={t('settings.import.sourceHint')}>
+          <div className="cf-set__label">{t('settings.import.source')}</div>
           <code className="cf-imp__path" title={gate?.ok ? gate.sourceHome : ''}>
             {gate?.ok ? gate.sourceHome : probing ? t('settings.import.probing') : '—'}
           </code>
         </div>
         {gate?.ok && (
-          <div className="cf-set__row cf-imp__row--block">
-            <div className="cf-set__label">
-              {t('settings.import.overview')}
-              <span className="cf-set__hint">{t('settings.import.overviewHint')}</span>
-            </div>
+          <div className="cf-set__row cf-imp__row--block" title={t('settings.import.overviewHint')}>
+            {/* 原 overviewHint「含应用自带的服务商与角色；实际只导入你自己加的那些」写在行的 `title` 里。 */}
+            <div className="cf-set__label">{t('settings.import.overview')}</div>
             <div className="cf-imp__stats">
               {statCells(gate.summary, t).map((c) => (
                 <span key={c.label} className="cf-imp__stat">

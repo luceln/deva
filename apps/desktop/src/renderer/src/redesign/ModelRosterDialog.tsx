@@ -632,25 +632,15 @@ export function ModelRosterDialog({
       </div>
 
       {/* 授权开关与表格同屏：两者讲的是同一件事（成员现在/以后能不能换模型），分开摆会各说一套。
-          结构直接复用设置弹窗的 `.cf-set` / `.cf-set__row`：一行「标题 + 说明（hint 小字）」、开关居右。
-          「关掉不回滚」这句只在开时出现，且**接在说明同一行**（不另起一行）：另起一行会把这一块撑高
-          18px、卡片在遮罩居中会整体上移 9px，开关一拨就跳。关时不渲染、不占位（不留空框）。 */}
+          结构照原版 `GeneralPane` 的 `.cf-set` / `.cf-set__row`：`div.cf-set__label` 只放标签，
+          开关居右，**行里不写解释文字**。解释挂在行的 `title`（悬浮提示）上：按开关状态给
+          `autonomyDesc`（开：AI 按任务为成员挑模型）/ `autonomyOffNote`（关：只阻止新的切换，已换的保留）。 */}
       <section className="cf-set mr__autonomy">
-        <div className="cf-set__row">
-          <span className="cf-set__label">
-            {t('cf.modelRoster.autonomyTitle')}
-            <span className="cf-set__hint">
-              {t('cf.modelRoster.autonomyDesc')}
-              {autonomy.on && (
-                <>
-                  {' '}
-                  <span className="mr__autonomynote" title={t('cf.modelRoster.autonomyOffNote')}>
-                    {t('cf.modelRoster.autonomyOffNote')}
-                  </span>
-                </>
-              )}
-            </span>
-          </span>
+        <div
+          className="cf-set__row"
+          title={t(autonomy.on ? 'cf.modelRoster.autonomyDesc' : 'cf.modelRoster.autonomyOffNote')}
+        >
+          <div className="cf-set__label">{t('cf.modelRoster.autonomyTitle')}</div>
           <Toggle
             on={autonomy.on}
             disabled={autonomy.busy}
