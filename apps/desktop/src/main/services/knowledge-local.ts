@@ -9,8 +9,9 @@
  *    （读前 8000 字节找 NUL，不另写 1KB 口径）；符号链接 `dirent.isSymbolicLink()` 跳过。
  *  - 上限：总 8000 文件（到数即停，`gaps` 注明）/ 单文件 512 KB / top-k = 5。
  *  - 排除文件（不打开）：`.d.ts`、`.map`、`*.min.js`、常见二进制扩展名。
- *  - 匹配：文件名 + 行内容 `includes(q)`（`query.trim().toLowerCase()`，与 `board_search` 同款语义），
- *    每个文件记首处 `path:line`；`excerpt` 截前 160 字符（与 #100 的引用溯源核验一致）。
+ *  - 匹配：把查询分词（ASCII 词去停用词 + 中文 bigram，见 `tokenizeQuery`），文件名 / 行内容命中任一词即算，
+ *    按**命中词数**降序取前 top-k；`excerpt` 取首个命中行、截前 160 字符（与 #100 的引用溯源核验一致）。
+ *    **不再整句 `substring`**：自然语言整句几乎命中 0（#205 / #207 的根因之一）。
  *  - **只读**：不写任何文件。
  */
 import { promises as fs } from 'fs'
@@ -78,6 +79,41 @@ function clipExcerpt(s: string): string {
   return one.length > LOCAL_EXCERPT_CHARS ? one.slice(0, LOCAL_EXCERPT_CHARS) + '…' : one
 }
 
+/** 英文 / 常见虚词停用词（整句查询里大量噪声词，去掉后按实义词命中）。 */
+const QUERY_STOPWORDS = new Set([
+  'the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with', 'as', 'by', 'at', 'is', 'are', 'was',
+  'were', 'be', 'been', 'this', 'that', 'these', 'those', 'it', 'its', 'from', 'into', 'not', 'no', 'but', 'so',
+  'do', 'does', 'did', 'can', 'could', 'should', 'would', 'will', 'if', 'then', 'else', 'when', 'where', 'who',
+  'what', 'which', 'how', 'why', 'i', 'we', 'you', 'they', 'he', 'she', 'my', 'our', 'your', 'there', 'here',
+  'about', 'after', 'before', 'up', 'down', 'out', 'off', 'over', 'than'
+])
+
+/**
+ * 查询分词（#205 / #207 治本）：整句 `substring` 命中≈0，改按词匹配。
+ * - ASCII / 数字：按非字母数字切出单词，去停用词、去单字母（`the` / `a` 这类不参与命中）；
+ * - 中文（CJK）：连续汉字切成 **bigram**（如「设置页新增模型」→ 设置 / 置页 / 页新 / 新增 / 增模 / 模型），
+ *   单字保留。bigram 是中文无词典检索的常用切分，能显著提召回又不像单字那样噪声过大。
+ * 返回去重后的词表；纯停用词 / 全太短的查询返回空数组（调用方据此判「无有效词」）。
+ */
+export function tokenizeQuery(query: string): string[] {
+  const raw = (query ?? '').trim().toLowerCase()
+  if (!raw) return []
+  const tokens = new Set<string>()
+  const re = /[a-z0-9_]+|[\u3400-\u9fff\uf900-\ufaff]+/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(raw))) {
+    const run = m[0]
+    if (/^[a-z0-9_]+$/.test(run)) {
+      if (run.length >= 2 && !QUERY_STOPWORDS.has(run)) tokens.add(run)
+    } else if (run.length === 1) {
+      tokens.add(run)
+    } else {
+      for (let i = 0; i + 2 <= run.length; i++) tokens.add(run.slice(i, i + 2))
+    }
+  }
+  return [...tokens]
+}
+
 /** 文件是否按扩展名直接排除（不打开）：`.d.ts` / `.map` / `*.min.js` / 二进制扩展名。 */
 export function isExcludedFile(relOrName: string): boolean {
   const name = (relOrName.slice(relOrName.lastIndexOf('/') + 1) || relOrName).toLowerCase()
@@ -130,8 +166,16 @@ async function* walkLocal(
   yield* walk(root, '')
 }
 
-/** 读一个文件并找首处命中；排除 / 超大 / 二进制 / 读失败都返回 null。 */
-async function matchFile(abs: string, rel: string, q: string): Promise<LocalHit | null> {
+/**
+ * 读一个文件并按**命中词数**打分（命中 0 返回 null）；排除 / 超大 / 二进制 / 读失败都返回 null。
+ * 文件名命中与任一行命中都算该词命中；`excerpt` 取首个含命中词的行（只命中文件名时取首个非空行）。
+ */
+async function matchFile(
+  abs: string,
+  rel: string,
+  tokens: string[]
+): Promise<{ hit: LocalHit; score: number } | null> {
+  if (!tokens.length) return null
   if (isExcludedFile(rel)) return null
   let st
   try {
@@ -149,21 +193,35 @@ async function matchFile(abs: string, rel: string, q: string): Promise<LocalHit 
   }
   if (looksBinary(buf)) return null
   const lines = buf.toString('utf8').split(/\r\n|\r|\n/)
+  const lowerLines = lines.map((l) => l.toLowerCase())
   const name = rel.slice(rel.lastIndexOf('/') + 1).toLowerCase()
-  if (name.includes(q)) {
-    const first = lines.findIndex((l) => l.trim())
-    return {
-      path: rel,
-      line: first >= 0 ? first + 1 : 1,
-      excerpt: clipExcerpt(first >= 0 ? lines[first] : name)
+  let score = 0
+  let firstMatchLine = -1
+  for (const t of tokens) {
+    let matched = name.includes(t)
+    if (!matched) {
+      for (let i = 0; i < lowerLines.length; i++) {
+        if (lowerLines[i].includes(t)) {
+          matched = true
+          if (firstMatchLine < 0) firstMatchLine = i
+          break
+        }
+      }
     }
+    if (matched) score++
   }
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].toLowerCase().includes(q)) {
-      return { path: rel, line: i + 1, excerpt: clipExcerpt(lines[i]) }
-    }
+  if (score === 0) return null
+  let line: number
+  let excerpt: string
+  if (firstMatchLine >= 0) {
+    line = firstMatchLine + 1
+    excerpt = clipExcerpt(lines[firstMatchLine])
+  } else {
+    const fi = lines.findIndex((l) => l.trim())
+    line = fi >= 0 ? fi + 1 : 1
+    excerpt = clipExcerpt(fi >= 0 ? lines[fi] : name)
   }
-  return null
+  return { hit: { path: rel, line, excerpt }, score }
 }
 
 /**
@@ -178,42 +236,40 @@ export async function searchLocal(
   const topK = opts?.topK ?? LOCAL_TOP_K
   const maxFiles = opts?.maxFiles ?? LOCAL_MAX_FILES
   const concurrency = Math.max(1, opts?.concurrency ?? LOCAL_CONCURRENCY)
-  const q = (query ?? '').trim().toLowerCase()
+  const raw = (query ?? '').trim()
   if (!root) return { hits: [], scanned: 0, truncated: false, gaps: ['未挂载工作区，未跑本地检索'] }
-  if (!q) return { hits: [], scanned: 0, truncated: false, gaps: ['查询为空，未跑本地检索'] }
+  if (!raw) return { hits: [], scanned: 0, truncated: false, gaps: ['查询为空，未跑本地检索'] }
+  const tokens = tokenizeQuery(raw)
+  if (!tokens.length) return { hits: [], scanned: 0, truncated: false, gaps: ['查询没有有效词（都是停用词 / 太短），未跑本地检索'] }
 
   const state: WalkState = { count: 0, truncated: false }
-  const hits: LocalHit[] = []
+  const candidates: { hit: LocalHit; score: number }[] = []
   const gaps: string[] = []
   let batch: { abs: string; rel: string }[] = []
 
-  const flush = async (): Promise<boolean> => {
-    if (!batch.length) return false
+  const flush = async (): Promise<void> => {
+    if (!batch.length) return
     const cur = batch
     batch = []
-    const results = await Promise.all(cur.map((f) => matchFile(f.abs, f.rel, q)))
-    for (const r of results) {
-      if (!r) continue
-      hits.push(r)
-      if (hits.length >= topK) return true
-    }
-    return false
+    const results = await Promise.all(cur.map((f) => matchFile(f.abs, f.rel, tokens)))
+    for (const r of results) if (r) candidates.push(r)
   }
 
-  let stop = false
   try {
     for await (const f of walkLocal(root, maxFiles, state)) {
       batch.push(f)
-      if (batch.length >= concurrency) {
-        stop = await flush()
-        if (stop) break
-      }
+      if (batch.length >= concurrency) await flush()
     }
   } catch (e) {
     gaps.push(`本地检索中途失败：${(e as Error)?.message ?? String(e)}`)
   }
-  if (!stop && batch.length) await flush()
+  if (batch.length) await flush()
   if (state.truncated) gaps.push(`只扫了前 ${maxFiles} 个文件（目录太大，到上限即停）`)
+  /* 按命中词数降序（同分按路径升序，结果确定），取前 topK——命中越多越相关，不再「遍历到哪是哪」。 */
+  const hits = candidates
+    .sort((a, b) => b.score - a.score || (a.hit.path < b.hit.path ? -1 : a.hit.path > b.hit.path ? 1 : 0))
+    .slice(0, topK)
+    .map((c) => c.hit)
   return { hits, scanned: state.count, truncated: state.truncated, gaps }
 }
 
@@ -227,9 +283,11 @@ export async function searchProjectDocs(
   query: string,
   topK = LOCAL_TOP_K
 ): Promise<LocalSearchResult> {
-  const q = (query ?? '').trim().toLowerCase()
+  const raw = (query ?? '').trim()
   if (!root) return { hits: [], scanned: 0, truncated: false, gaps: ['未挂载工作区，未跑本地检索'] }
-  if (!q) return { hits: [], scanned: 0, truncated: false, gaps: [] }
+  if (!raw) return { hits: [], scanned: 0, truncated: false, gaps: [] }
+  const tokens = tokenizeQuery(raw)
+  if (!tokens.length) return { hits: [], scanned: 0, truncated: false, gaps: [] }
   const hits: LocalHit[] = []
   let scanned = 0
   const seen = new Set<string>()
@@ -248,7 +306,8 @@ export async function searchProjectDocs(
     const rel = doc.dir ? `${doc.dir}/${PROJECT_DOC_NAME}` : PROJECT_DOC_NAME
     const lines = doc.content.split('\n')
     for (let i = 0; i < lines.length; i++) {
-      if (lines[i].toLowerCase().includes(q)) {
+      const low = lines[i].toLowerCase()
+      if (tokens.some((t) => low.includes(t))) {
         if (pushHit({ path: rel, line: i + 1, excerpt: clipExcerpt(lines[i]) })) {
           return { hits, scanned, truncated: false, gaps: [] }
         }
@@ -282,8 +341,8 @@ export async function searchProjectDocs(
   try {
     for await (const f of walkNotes(notesRoot, 'notes', 1)) {
       scanned++
-      const h = await matchFile(f.abs, f.rel, q)
-      if (h && pushHit(h)) break
+      const h = await matchFile(f.abs, f.rel, tokens)
+      if (h && pushHit(h.hit)) break
     }
   } catch (e) {
     return {

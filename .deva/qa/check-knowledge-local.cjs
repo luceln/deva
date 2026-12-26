@@ -12,7 +12,8 @@
  *
  * 反向注入（`--break=`，esbuild onLoad 改 knowledge-local.ts）：
  *   - `no-exclude`：`isExcludedFile` 不排除 `.d.ts` / `.map` / `.min.js` → `exclude` 场景红；
- *   - `no-topk-stop`：`searchLocal` 到 top-k 不停 → `topk-truncate` 场景红（命中数超过 5）；
+ *   - `no-topk-stop`：去掉 top-k 截断（`.slice(0, topK)` 放开）→ `topk-truncate` 场景红（命中数超过 5）；
+ *   - `no-tokenize`：`tokenizeQuery` 退回整串（不切词）→ `token-hit` 场景红（中文整句命中 0）；
  *   - `no-truncate-gap`：截断时不写 `gaps` → `topk-truncate` 场景红。
  *
  * 用法：`node .deva/qa/check-knowledge-local.cjs [--break=<name>]`（退出码 0 = 全过）
@@ -81,7 +82,9 @@ async function buildBundle() {
               '  if (false) return true'
             )
           } else if (BREAK === 'no-topk-stop') {
-            must('      if (hits.length >= topK) return true', '      if (false) return true')
+            must('    .slice(0, topK)', '    .slice(0, 100000)')
+          } else if (BREAK === 'no-tokenize') {
+            must('  const tokens = new Set<string>()', '  if (raw) return [raw]\n  const tokens = new Set<string>()')
           } else if (BREAK === 'no-truncate-gap') {
             must('  if (state.truncated) gaps.push(`只扫了前 ${maxFiles} 个文件（目录太大，到上限即停）`)', '  void state')
           } else {
@@ -167,6 +170,21 @@ async function runScenario(scen) {
     return
   }
 
+  if (scen === 'token-hit') {
+    /* 自然语言整句（中文）：整句 substring 命中≈0；分词 bigram 后应命中「设置页」「模型」等文件。 */
+    plant(work, {
+      'a.ts': 'const 设置页 = 1\n',
+      'b.ts': 'const 模型下拉 = 1\n',
+      'c.ts': 'const unrelated = 1\n'
+    })
+    const r = await L.searchLocal(work, '设置页新增模型下拉', { topK: 5 })
+    yes('K1 中文自然语言整句分词后命中 ≥2 个文件（旧 substring 命中≈0）', r.hits.length >= 2, JSON.stringify(r.hits.map((h) => h.path)))
+    const paths = r.hits.map((h) => h.path).sort()
+    yes('K2 命中含「设置页」「模型」两文件', paths.includes('a.ts') && paths.includes('b.ts'), paths.join(','))
+    yes('K3 无关文件不命中', !r.hits.some((h) => h.path === 'c.ts'), paths.join(','))
+    return
+  }
+
   if (scen === 'docs-scope') {
     plant(work, {
       'AGENTS.md': '# 根\nneedle 根说明\n',
@@ -199,7 +217,7 @@ async function runScenario(scen) {
 }
 
 /* ══════════════════ 主控 ══════════════════ */
-const SCENARIOS = ['constants', 'exclude', 'topk-truncate', 'docs-scope', 'no-root']
+const SCENARIOS = ['constants', 'exclude', 'topk-truncate', 'token-hit', 'docs-scope', 'no-root']
 
 async function main() {
   if (MODE.startsWith('--scenario=')) {
