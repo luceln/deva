@@ -3055,8 +3055,13 @@ dialog.dlg::backdrop {
 .mx .mx-dl__item:last-child {
   padding-bottom: 0;
 }
-/* 竖线：从本节点图标下方接到下一节点（PC .tl__item::before 同款）。 */
-.mx .mx-dl__item:not(:last-child)::before {
+/*
+ * 竖线：每行节点下方都画一段（PC `.tl__item:not(:last-child)::before` 同款线：左 9.5px、1px 宽、主题
+ * `--border-strong`，贯穿展开后的正文左侧）。PC 用 `:not(:last-child)` 接到下一节点；手机端每行独立挂在
+ * `.ga__col` 里，最新那条正在流式思考的后面没有兄弟节点，照搬 `:last-child` 会把它的竖线漏掉（#193：
+ * 最新「已思考」展开后正文左侧没有线，与上面历史的对不上），所以每行都画。
+ */
+.mx .mx-dl__item::before {
   content: '';
   position: absolute;
   left: 9.5px;

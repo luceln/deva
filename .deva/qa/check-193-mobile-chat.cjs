@@ -11,6 +11,11 @@
  *   G2 之后再来一帧思考增量：**展开的正文仍停在原处**（不在视口上方、gap 没有被拉回 0），后继文字照常追加；
  *   G3 滚回底部后重新跟随：再来增量仍贴底（gap<2）——停止跟随不等于永久不跟；
  *   G4 差 30px（仍在跟随阈值内）时点开：先收起再展开，增量到达同样不被拽走。
+ * R 最新流式「已思考」展开后正文左侧的竖线（`mobile-plus/plus.css` 的 `.mx-dl__item::before`）：
+ *   R1 正在流式思考的最新那条展开后有竖线，计算样式与历史「已思考」逐项相等（同款线，不是另画一套）；
+ *   R2 竖线贯穿展开正文整段（不只是第一行）：从条目顶 +21px 画到条目底 +1px，覆盖正文 rect 的上下沿；
+ *   R3 收起态同样有竖线、与历史同款；
+ *   R4 深色主题下两侧仍是同一条 `--border-strong`，且随主题换色（不是写死浅色）。
  * M 成员会话不因「成员快照还没到」被误判已删而退回（`plus-bridge.tsx` 的 `knownMember` + `PlusSource.membersLoaded`）：
  *   M1 进成员会话 → 重连（`ok` → 重置 → `plus_caps` 先到、`plus_members` 还没到）：仍停在成员会话页，
  *      不被弹回上一页；成员快照补到后照旧；
@@ -19,11 +24,13 @@
  * ## 反向注入（`--break=…`）
  *   no-hold-on-click   把 `chat.tsx` 里点控件就停跟随的那行改成空操作 → G2 必须变红。
  *   no-members-loaded  把 `plus-bridge.tsx` 的 `membersLoaded` 闸门去掉 → M1 必须变红。
+ *   no-rail-last       把 `plus.css` 的竖线规则改回 `.mx-dl__item:not(:last-child)::before`（改前的老写法）→ R 必须变红。
  *
  * 用法：
  *   node .deva/qa/check-193-mobile-chat.cjs
  *   node .deva/qa/check-193-mobile-chat.cjs --break=no-hold-on-click
  *   node .deva/qa/check-193-mobile-chat.cjs --break=no-members-loaded
+ *   node .deva/qa/check-193-mobile-chat.cjs --break=no-rail-last
  * 退出码：0 全通过（反向则「确实变红」才算通过）；1 有失败 / 反向没变色 / 基础设施出错。
  */
 'use strict'
@@ -41,8 +48,9 @@ const BREAK = (process.argv.find((a) => a.startsWith('--break')) || '').split('=
 const CFG = path.join(APP, '.qa193.tmp.config.ts')
 const CHAT_TSX = path.join(APP, 'src', 'mobile', 'chat.tsx')
 const PLUS_BRIDGE = path.join(APP, 'src', 'mobile-plus', 'plus-bridge.tsx')
+const PLUS_CSS = path.join(APP, 'src', 'mobile-plus', 'plus.css')
 
-const BREAKS = ['no-hold-on-click', 'no-members-loaded']
+const BREAKS = ['no-hold-on-click', 'no-members-loaded', 'no-rail-last']
 if (BREAK && !BREAKS.includes(BREAK)) {
   console.error(`未知的 --break=${BREAK}（可选：${BREAKS.join(' / ')}）`)
   process.exit(1)
@@ -147,6 +155,8 @@ function patchDisk() {
     )
   else if (BREAK === 'no-members-loaded')
     patchFile(PLUS_BRIDGE, /if \(plus\?\.membersLoaded && topSid && knownMember\.current === topSid/, 'if (plus && topSid && knownMember.current === topSid')
+  else if (BREAK === 'no-rail-last')
+    patchFile(PLUS_CSS, /\.mx \.mx-dl__item::before \{/, '.mx .mx-dl__item:not(:last-child)::before {')
 }
 function restoreDisk() {
   for (const o of orig) {
@@ -170,6 +180,34 @@ async function waitFn(page, fn, arg, timeout = 8000, interval = 80) {
   return null
 }
 const emit = (page, f) => page.evaluate((x) => window.__plusHarness && window.__plusHarness.emit(x), f)
+
+/** 读一个 `.mx-dl__item` 的竖线（`::before`）计算样式与几何：竖线段 + 展开正文 rect。 */
+function readRail(page, sel) {
+  return page.evaluate((s) => {
+    const item = document.querySelector(s)
+    if (!item) return null
+    const cs = getComputedStyle(item, '::before')
+    const r = item.getBoundingClientRect()
+    const body = item.querySelector('.mx-dl__body')
+    const br = body ? body.getBoundingClientRect() : null
+    return {
+      open: item.className.includes('is-open'),
+      content: cs.content,
+      position: cs.position,
+      left: cs.left,
+      top: cs.top,
+      bottom: cs.bottom,
+      width: cs.width,
+      bg: cs.backgroundColor,
+      itemTop: r.top,
+      itemBottom: r.bottom,
+      bodyTop: br ? br.top : null,
+      bodyBottom: br ? br.bottom : null
+    }
+  }, sel)
+}
+/** 两处竖线的画法是否逐项相同（同一条线，不是另画一套）。 */
+const railSame = (a, b) => !!a && !!b && ['content', 'position', 'left', 'top', 'bottom', 'width', 'bg'].every((k) => a[k] === b[k])
 
 function findChrome() {
   const cands = [
@@ -206,6 +244,22 @@ async function runHold(browser) {
     check('G0 打开对话页（真实帧 harness，全部消息档）', !!chat)
     await emit(page, { t: 'plus_caps', v: 1, features: ['board', 'chat', 'rewind'] })
     const sid = 's1'
+    // 落一条已结束的历史消息（思考 + 正文 + 用时），后面 R 段拿它的「已思考」竖线做对照。
+    await emit(page, {
+      t: 'history',
+      sid,
+      messages: [
+        {
+          id: 'hist_1',
+          role: 'assistant',
+          parts: [{ k: 'thinking', text: '历史思考正文。'.repeat(30) }, { k: 'text', text: '历史回复' }],
+          durationMs: 1200
+        }
+      ],
+      start: 0,
+      end: 1,
+      total: 1
+    })
     let rev = 0
     const delta = (extra) => emit(page, { t: 'plus_chat_stream', sid, mid: 'turn_1', rev: ++rev, k: 'delta', ...extra })
     const geom = () =>
@@ -281,6 +335,44 @@ async function runHold(browser) {
     await sleep(600)
     const afterNear = await geom()
     check('G4 差 30px 时点开展开块后增量到达仍不拽走', afterNear.gap >= 20 && Math.abs((afterNear.bodyTop ?? 0) - (openedAgain.bodyTop ?? 0)) <= 4, `gap=${afterNear.gap} top=${afterNear.bodyTop} was=${openedAgain.bodyTop}`)
+
+    /* ── R：最新流式「已思考」展开后正文左侧的竖线与历史同款 ── */
+    const histReady = await waitFn(page, () => (document.querySelector('.ga:not(.mx-draft) .mx-dl__item') ? true : null), null, 5000)
+    check('R0 历史「已思考」对照样例就位', !!histReady)
+    const liveRail = await readRail(page, '.mx-draft .mx-dl__item')
+    const histRail = await readRail(page, '.ga:not(.mx-draft) .mx-dl__item')
+    const hasLine = (x) => !!x && x.content !== 'none' && x.content !== 'normal' && x.content !== '' && x.position === 'absolute' && x.width === '1px' && x.bg !== 'rgba(0, 0, 0, 0)'
+    check('R1 最新流式「已思考」有竖线（伪元素画线）', hasLine(liveRail), JSON.stringify(liveRail && { content: liveRail.content, position: liveRail.position, width: liveRail.width, bg: liveRail.bg }))
+    check('R1 与历史「已思考」竖线逐项同款', hasLine(histRail) && railSame(liveRail, histRail), JSON.stringify({ live: liveRail && { left: liveRail.left, top: liveRail.top, bottom: liveRail.bottom, width: liveRail.width, bg: liveRail.bg }, hist: histRail && { left: histRail.left, top: histRail.top, bottom: histRail.bottom, width: histRail.width, bg: histRail.bg } }))
+    // R2 贯穿整段正文：线从条目顶 +21px 画到条目底 +1px，展开正文 rect 的上下沿都落在线段里。
+    const railStart = liveRail ? liveRail.itemTop + 21 : null
+    const railEnd = liveRail ? liveRail.itemBottom + 1 : null
+    check(
+      'R2 竖线贯穿展开正文整段（不只第一行）',
+      !!liveRail && hasLine(liveRail) && liveRail.open && liveRail.bodyTop !== null && liveRail.bodyBottom - liveRail.bodyTop > 100 && railStart <= liveRail.bodyTop && railEnd >= liveRail.bodyBottom,
+      JSON.stringify(liveRail && { open: liveRail.open, railStart: railStart && Math.round(railStart), railEnd: railEnd && Math.round(railEnd), bodyTop: liveRail.bodyTop && Math.round(liveRail.bodyTop), bodyBottom: liveRail.bodyBottom && Math.round(liveRail.bodyBottom) })
+    )
+    // R3 收起态：线不随展开内容消失，仍与历史同款
+    await page.evaluate(() => {
+      const b = document.querySelector('.mx-draft .mx-dl__line')
+      if (b) b.click()
+    })
+    await sleep(150)
+    const closedRail = await readRail(page, '.mx-draft .mx-dl__item')
+    check('R3 收起态同样有竖线且与历史同款', hasLine(closedRail) && closedRail.open === false && railSame(closedRail, histRail), JSON.stringify(closedRail && { open: closedRail.open, content: closedRail.content, width: closedRail.width, bg: closedRail.bg }))
+    // R4 深色主题：两侧仍是同一条线、随主题换色（不是写死浅色）
+    const prevTheme = await page.evaluate(() => document.documentElement.getAttribute('data-theme'))
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark'
+    })
+    await sleep(120)
+    const darkLive = await readRail(page, '.mx-draft .mx-dl__item')
+    const darkHist = await readRail(page, '.ga:not(.mx-draft) .mx-dl__item')
+    check('R4 深色下最新与历史竖线同款且随主题换色', hasLine(darkLive) && railSame(darkLive, darkHist) && !!liveRail && darkLive.bg !== liveRail.bg, JSON.stringify({ darkLive: darkLive && darkLive.bg, darkHist: darkHist && darkHist.bg, light: liveRail && liveRail.bg }))
+    await page.evaluate((v) => {
+      if (v === null) document.documentElement.removeAttribute('data-theme')
+      else document.documentElement.setAttribute('data-theme', v)
+    }, prevTheme)
     check('G 无 pageerror', errors.length === 0, errors.join(' | '))
   } finally {
     await page.close().catch(() => {})
@@ -409,7 +501,7 @@ async function main() {
 
   console.log(`\n[qa] ${pass} pass / ${fail} fail`)
   if (BREAK) {
-    const red = BREAK === 'no-hold-on-click' ? 'G2' : 'M1 重连后'
+    const red = BREAK === 'no-hold-on-click' ? 'G2' : BREAK === 'no-rail-last' ? 'R' : 'M1 重连后'
     const failed = results.some((r) => r.id.startsWith(red) && !r.good)
     console.log(failed ? `[qa] 反向通过：${BREAK} 注入让 ${red} 变红` : `[qa] 反向失败：${BREAK} 注入后 ${red} 仍绿（注入没生效？）`)
     process.exitCode = failed ? 0 : 1
