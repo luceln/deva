@@ -19,6 +19,8 @@
  *  5. **成员会话历史与增量**：`memberHistoryPage` 只认成员会话（主对话 / 不存在 → null）；分页（before / limit /
  *     默认 40 / 上限 200 / 越界夹紧）与主对话 history 同口径；消息与主对话同形（WebMessage）；最新一页
  *     subscribe=true 并记在连接上；进行中推送帧是 `plus_member_history` 且带 live；主对话 history 帧不变。
+ *     主智能体派来的任务消息（成员会话里那条 user 消息）投影要带上任务说明（`task.note`），
+ *     三段顺序 title → quote（旧记录）→ note，与 PC 的 `ConvMessage` 一致（H21 / H22）。
  *  6. **空态**：没有成员时快照是空数组、没有增量帧；没收到过快照（无基线）时不发增量。
  *  7. **反向注入**（`--break=`）：每个变体都要让至少一条断言红（见 BREAKS）。
  *
@@ -106,7 +108,19 @@ const BREAKS = {
       "  return { t: 'history', sid: memberId, messages, start, end, total: end, live: true }"
     ]
   ],
-  'subscribe-always': [['  if (r.subscribe) conn.viewing = r.frame.memberId', '  conn.viewing = r.frame.memberId']]
+  'subscribe-always': [['  if (r.subscribe) conn.viewing = r.frame.memberId', '  conn.viewing = r.frame.memberId']],
+  /* 手机端任务消息漏 note（用户报的现象）：改回「只拼标题 + 用户原话」→ H21 / H22 必须变红 */
+  'no-task-note': [
+    [
+      "    let text = m.task ? [m.task.title, m.task.quote, m.task.note].filter(Boolean).join('\\n\\n') || m.text : m.text",
+      "    let text = m.task ? [m.task.title, m.task.quote].filter(Boolean).join('\\n') || m.text : m.text"
+    ]
+  ]
+}
+
+/* 注入改哪个文件：原有一律改 `remote/web/members.ts`（历史与增量口径）；任务消息投影在 `views.ts` 的 user 分支。 */
+const BREAK_TARGETS = {
+  'no-task-note': /web[\\/]views\.ts$/
 }
 
 /* ── 构建 bundle（真 chat-store / chat-state / views，不桩业务模块） ─────────────── */
@@ -132,7 +146,7 @@ async function build() {
     plugins.push({
       name: 'break',
       setup(b) {
-        b.onLoad({ filter: /remote[\\/]web[\\/]members\.ts$/ }, (a) => {
+        b.onLoad({ filter: BREAK_TARGETS[BREAK] || /remote[\\/]web[\\/]members\.ts$/ }, (a) => {
           let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
           for (const [from, to] of edits) {
             if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了：${from.slice(0, 60)}`)
@@ -536,6 +550,49 @@ async function main() {
   const off = ['text_delta', 'thinking_delta', 'tool_call', 'tool_result', 'auto_retry', 'reconnecting', 'member_report', 'todos', 'insert']
   yes('H19 memberStateChanged：回合与交互卡事件触发', on.every((t) => M.memberStateChanged(t) === true), on.filter((t) => !M.memberStateChanged(t)).join(','))
   yes('H20 memberStateChanged：正文流等不触发', off.every((t) => M.memberStateChanged(t) === false), off.filter((t) => M.memberStateChanged(t)).join(','))
+
+  /* ── 5b. 任务消息投影：主智能体派来的任务要带上任务说明（note） ──────────────
+   * 用户报的现象：电脑端看得到整段任务说明，手机端只剩一行标题。根因在 `views.ts` 的 user 分支只拼了
+   * `title` + `quote`（旧记录的「用户原话」），漏了 `note`（主智能体写的任务说明，即 `member_send` 的 message）。
+   * 这里走真 `chat-display` 解析 + 真 `views` 投影（与手机端同一条路），断言 text 里 title / note 都在、顺序与 PC 一致。
+   */
+  const TASK_MEMBER = 'mem_task'
+  const TASK_NOTE = '先把 #193 之外的独立验收边界过一遍：谁改的哪一块、回滚点在哪，然后按条给结论。'
+  mk(TASK_MEMBER, {
+    title: '验收',
+    parentId: MAIN1,
+    updatedAt: T + 6,
+    messages: [
+      {
+        role: 'user',
+        content: `⟦deva:member-task⟧【主智能体派来的任务】实现中卡独立验收（除 #193）\n\n【任务说明】\n${TASK_NOTE}`
+      }
+    ]
+  })
+  const pTask = M.memberHistoryPage(TASK_MEMBER, undefined, undefined)
+  eq(
+    'H21 任务消息投影：标题 + 任务说明（note）都在 text 里，顺序 title → note',
+    pTask && pTask.frame.messages[0] && pTask.frame.messages[0].text,
+    `实现中卡独立验收（除 #193）\n\n${TASK_NOTE}`
+  )
+  /* 旧记录还带「用户原话」段：顺序 title → quote → note（同 PC 的 quote 分支，缺一不可） */
+  mk('mem_task_old', {
+    title: '前端',
+    parentId: MAIN1,
+    updatedAt: T + 7,
+    messages: [
+      {
+        role: 'user',
+        content: '⟦deva:member-task⟧【主智能体派来的任务】改按钮样式\n\n【用户原话】\n把提交按钮改成蓝色\n\n【任务说明】\n顺手把圆角统一到 6px'
+      }
+    ]
+  })
+  const pOld = M.memberHistoryPage('mem_task_old', undefined, undefined)
+  eq(
+    'H22 旧记录（带用户原话）：标题 → 原话 → 说明 三段都在且顺序不变',
+    pOld && pOld.frame.messages[0] && pOld.frame.messages[0].text,
+    '改按钮样式\n\n把提交按钮改成蓝色\n\n顺手把圆角统一到 6px'
+  )
 
   /* ── 6. 增量只带变化成员（MembersFeed 状态机） ───────────────────────────── */
   const frames = []

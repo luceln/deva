@@ -132,7 +132,9 @@ export function toWebMessages(
   const id = (): string => (out.length ? `${index}.${out.length}` : String(index))
   if (m.role === 'user') {
     if (m.quiet) return out
-    let text = m.task ? [m.task.title, m.task.quote].filter(Boolean).join('\n') || m.text : m.text
+    // 成员会话里主智能体派来的任务：标题 + 「你的原话」（旧记录才有）+ 任务说明（note）。顺序与 PC 一致
+    // （`ConvMessage.tsx` 的 task 分支：标题在 meta 行，正文是 note）；漏了 note 手机上就只剩一行标题。
+    let text = m.task ? [m.task.title, m.task.quote, m.task.note].filter(Boolean).join('\n\n') || m.text : m.text
     // 只发了附件：代填的那句提问不是用户说的，不显示（同手机上发出时的样子）。
     if (m.attachments.length && text === ATTACHMENTS_ONLY_QUESTION) text = ''
     if (!text.trim() && !m.attachments.length) return out
