@@ -24,6 +24,8 @@ import type {
   ChatModelSwapApplyRequest,
   ChatModelSwapScanRequest,
   ChatMemberModelAutonomySetRequest,
+  ChatMemberWakeReportSetRequest,
+  ChatMemberWakeReportDefaultSetRequest,
   ChatRenameSessionRequest,
   ChatRemoteChange,
   DisplayMessage,
@@ -918,6 +920,28 @@ const api = {
      */
     memberModelAutonomySet: (req: ChatMemberModelAutonomySetRequest): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:member-model-autonomy-set', req),
+    /**
+     * #201：本对话的「成员交差回流主智能体」**显式设置**（三态）。`null` = 没设过、跟随全局默认；
+     * `true` / `false` = 本对话自己设过。有效值（会话值 ?? 全局默认）由主进程在交付时算，界面不复算。
+     */
+    memberWakeReportGet: (mainId: string): Promise<boolean | null> =>
+      ipcRenderer.invoke('chat:member-wake-report-get', { mainId }),
+    /**
+     * #201：开关本对话的「成员交差回流」。`enabled` 传 `null` = 恢复跟随全局默认（删掉会话设置）。
+     * ok=false 表示没落盘（内存已回滚），界面应提示稍后重试。
+     */
+    memberWakeReportSet: (req: ChatMemberWakeReportSetRequest): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('chat:member-wake-report-set', req),
+    /**
+     * #201：全局默认「新建会话默认是否回流」（`config.json` 的 `memberWakeReport.default`，出厂 true）。
+     * 改它只改默认值，不去改已有会话各自的设置。
+     */
+    memberWakeReportDefaultGet: (): Promise<boolean> =>
+      ipcRenderer.invoke('chat:member-wake-report-default-get'),
+    /** #201：写全局默认（只管新建会话的默认）。ok=false 表示没落盘（配置导入中或写盘失败）。 */
+    memberWakeReportDefaultSet: (
+      req: ChatMemberWakeReportDefaultSetRequest
+    ): Promise<{ ok: boolean }> => ipcRenderer.invoke('chat:member-wake-report-default-set', req),
     /** 切换本对话思考等级并立即落库（不等下一次发送）。 */
     setEffort: (req: ChatSetEffortRequest): Promise<{ ok: true }> =>
       ipcRenderer.invoke('chat:set-effort', req),

@@ -23,15 +23,19 @@
  *  - 队列里虽有一条 wake=false，但同时有 wake=true → 照样起轮（不被不唤醒那条挡住）
  *  - 混合多条 → 一次唤醒合并成一轮（不按条数起轮）
  *  - `historyLocked()` 为真 → 不起轮（历史正在改写）
- *  - 反证（--reverse）同时注入**三处**错误实现，**实测红 12 条**、exit 1：
+ *  - #201 开关：本对话开着「成员交差回流主智能体」时，`never` 派发的交差也走通知支、
+ *    `enqueueNotice` 恰好 1 次、`pendingMemberReports` 空、`commitMemberReports` 一次都不调（S7f / S10）；
+ *    关掉时行为与改动前一致（S7g / S11）；成员报错路径不受影响（S12）
+ *  - 反证（--reverse）同时注入**五处**错误实现，**实测红 17 条**、exit 1：
  *      尾部 3 条（S1/S1/S3）：wake 判断换成「有队列就起轮」→ 纯汇报也起了轮
- *      中段 3 条（S7a×2 / S7d）：needsVerdict 恒 false → 走不了判断支
+ *      中段 4 条（S7a×2 / S7d / S7f）：needsVerdict 恒 false → 走不了判断支
+ *      交付 4 条（S10a / S10b / S10c / S11a）：开关归一被忽略、纯汇报支也发通知
  *      幂等 6 条（S8b×4 / S8c×2）：删掉「已拍板就拒绝」→ 拍板后判断被无声覆盖
  *    数字写在这里是为了别把它当成「只红一条」——红了才叫反向验证成立，红几条要跟实际对上。
  *
  * ## 用法
- *   node check-w4-ac9.cjs                   正向验证（46 PASS）
- *   node check-w4-ac9.cjs --reverse         注入三处错误实现，实测 12 条变红、exit 1
+ *   node check-w4-ac9.cjs                   正向验证（63 PASS）
+ *   node check-w4-ac9.cjs --reverse         注入五处错误实现，实测 17 条变红、exit 1
  */
 const esbuild = require('esbuild')
 const fs = require('fs')
@@ -337,6 +341,8 @@ async function main() {
 
   /* ---- 场景 7~8：链路中段——deliverConclusion 是否真把 wake 交出去（审查 MEDIUM）---- */
   runMidChain()
+  /* ---- 场景 10~12：#201 开关开着时交差真的回流主智能体（enqueueNotice 而非 member report）---- */
+  await runDeliveryChain()
   /* ---- 场景 9：幂等保护——已拍板的不能再改判断（审查 R2 HIGH）---- */
   runVerdictGuard()
 
@@ -490,21 +496,23 @@ function buildMidChain() {
   // 剥注释：只影响可读性，不改逻辑。函数体本身逐字节保留。
   const src = stripComments(fs.readFileSync(CM_SRC, 'utf8'))
 
-  const parts = ['planConclusion', 'noticeHead', 'noticeBodyHead'].map((n) => [n, extractFn(src, n)])
+  const parts = ['planConclusion', 'noticeHead', 'noticeBodyHead', 'effectiveWake'].map((n) => [n, extractFn(src, n)])
   const missing = parts.filter(([, code]) => !code).map(([n]) => n)
   if (missing.length) throw new Error(`抽不到函数：${missing.join(', ')}（改名了？判据需要跟着改）`)
 
   /*
-   * 编译成一个返回 planConclusion 的工厂。四个外部符号由参数注入：
+   * 编译成一个返回 planConclusion 的工厂。外部符号由参数注入：
    *  · personaName  → 主角色的名字（桩成 'Deva'）
    *  · allDispatches → 还没交差的派发（判据控制「同组还有没有人在做」）
    *  · memberGroupsWaiting → 跨次交差的组等待集（判据自己建）
    *  · isEn → 语言（桩成中文）
+   *  · memberWakeReportOn → #201 的会话开关（`effectiveWake` 用它；判据按场景给 true / false）
    * MEMBER_NOTICE_TAG 来自 members.ts 的常量，原样给值。
    */
   const tsCode = `
 ${parts.find(([n]) => n === 'noticeHead')[1]}
 ${parts.find(([n]) => n === 'noticeBodyHead')[1]}
+${parts.find(([n]) => n === 'effectiveWake')[1]}
 ${parts.find(([n]) => n === 'planConclusion')[1]}
 return planConclusion
 `
@@ -513,9 +521,9 @@ return planConclusion
   if (reverse) {
     // 反证：把「唤醒且不用等」换成「永远不判断」——正是 HIGH/AC9 分流的真实缺陷形态
     // （needsVerdict 算错 → 走了纯汇报支 → 从不预取改动、模型永远拿不到判断请求）。
-    const before = finalTs
+    const snapshot = finalTs
     finalTs = finalTs.replace('const needsVerdict = wake && !deferred', 'const needsVerdict = false')
-    if (finalTs === before) {
+    if (finalTs === snapshot) {
       console.error('反证注入失败：planConclusion 里找不到 needsVerdict 那一句，判据已失效')
       process.exit(2)
     }
@@ -528,6 +536,7 @@ return planConclusion
     'memberGroupsWaiting',
     'isEn',
     'MEMBER_NOTICE_TAG',
+    'memberWakeReportOn',
     code
   )
   const after = crypto.createHash('md5').update(fs.readFileSync(CM_SRC, 'utf8')).digest('hex')
@@ -559,14 +568,18 @@ function runMidChain() {
     ...over
   })
 
-  /** 真调 planConclusion（产品源码原样），只把四个外部符号按场景喂进去。 */
-  const planWith = ({ dispatches = [], waiting = new Set(), closing, toMain }) => {
+  /**
+   * 真调 planConclusion（产品源码原样），只把外部符号按场景喂进去。
+   * `wakeReport` = #201「成员交差回流主智能体」在本对话是否开启（缺省关，即现行为）。
+   */
+  const planWith = ({ dispatches = [], waiting = new Set(), closing, toMain, wakeReport = false }) => {
     const plan = makePlan(
       () => 'Deva',
       () => dispatches,
       waiting,
       () => false,
-      MEMBER_NOTICE_TAG
+      MEMBER_NOTICE_TAG,
+      () => wakeReport
     )
     return plan(main, ref, closing ?? [mkDispatch()], '导入面板', 'done', '补了 6 个码的文案。', undefined, toMain)
   }
@@ -624,6 +637,191 @@ function runMidChain() {
     'S7e toMain 的标题带上「要你做什么」',
     p5.notice && p5.notice.headline
   )
+
+  /* ---- S7f / S7g：#201 开关对同一份派发的影响（同一场景，只切开关）---- */
+  const offDispatch = mkDispatch(off)
+  const pOn = planWith({ dispatches: [], closing: [offDispatch], wakeReport: true })
+  check(pOn.kind === 'notice', 'S7f 开关开 + never 派发：走通知支（回流主智能体）', `kind=${pOn.kind}`)
+  check(pOn.notice ? pOn.notice.wake === true : false, 'S7f 开关开 + never 派发：唤醒根会话', `wake=${pOn.notice && pOn.notice.wake}`)
+  check(
+    pOn.report ? pOn.report.needsVerdict === true : false,
+    "S7f 开关开 + never 派发：带 report（等价 'group'，走预取改动 / 判断那一支）",
+    `needsVerdict=${pOn.report && pOn.report.needsVerdict}`
+  )
+  const pOff = planWith({ dispatches: [], closing: [offDispatch], wakeReport: false })
+  check(pOff.kind === 'report', 'S7g 开关关 + 同一份 never 派发：仍是纯汇报（现行为不变）', `kind=${pOff.kind}`)
+}
+
+/* --------------------------------------------------------------------------
+ * 4. 交付层：#201 开关开着时「交差真的回流主智能体」
+ *
+ * 上一节验的是分流（plan.kind）。但「回流」的落地结果是**交付做了什么**：
+ * 走通知支 = `enqueueNotice` 一次（随后 `wakeForNotices` 起轮唤醒主智能体），
+ * 走纯汇报支 = 写进 `pendingMemberReports`（由 `commitMemberReports` 以成员身份落进主对话）。
+ *
+ * 只验 plan.kind 挡不住一种真实缺陷：把开关的归一写对了、却仍调 `addMemberReport`（比如两支都调、
+ * 或把 notice 也交给 commitMemberReports 藏起来）——那正是卡片里明确否掉的做法
+ * （「不要复用 commitMemberReports 再藏消息」：那条 assistant 消息会以主智能体自己的话进它上下文）。
+ * 所以这里真调 `deliverPlan`，只桩掉它的对外副作用（enqueueNotice / worktreeMergeGate / readMemberDiff）
+ * 与写盘侧（commitMemberReports / getSession），断言**调用次数**与队列状态。
+ * ------------------------------------------------------------------------ */
+
+function buildDeliveryChain() {
+  const { stripComments } = require(path.join(here, 'lib/strip-comments.cjs'))
+  const before = crypto.createHash('md5').update(fs.readFileSync(CM_SRC, 'utf8')).digest('hex')
+  const src = stripComments(fs.readFileSync(CM_SRC, 'utf8'))
+  const names = [
+    'noticeHead',
+    'noticeBodyHead',
+    'effectiveWake',
+    'planConclusion',
+    'addMemberReport',
+    'deliverPlan',
+    'memberFolderOf',
+    'reportBlockOf'
+  ]
+  const parts = names.map((n) => [n, extractFn(src, n)])
+  const missing = parts.filter(([, code]) => !code).map(([n]) => n)
+  if (missing.length) throw new Error(`抽不到函数：${missing.join(', ')}（改名了？判据需要跟着改）`)
+  let tsCode = `${parts.map(([, code]) => code).join('\n')}\nreturn { planConclusion, deliverPlan }\n`
+  if (reverse) {
+    /*
+     * 反证（#201，两条都是真实会写出来的错误实现）：
+     *  ① 开关归一被忽略（effectiveWake 永远回 never）→ 开了回流也不回流，结论仍以成员身份写进主对话；
+     *  ② 纯汇报支也顺手发一条通知（「复用 commitMemberReports 又唤醒」）→ 关掉开关也会多起一轮。
+     */
+    const snap1 = tsCode
+    tsCode = tsCode.replace("return main && memberWakeReportOn(main) ? 'group' : 'never'", "return 'never'")
+    if (tsCode === snap1) {
+      console.error('反证注入失败：effectiveWake 里找不到开关归一那一句，判据已失效')
+      process.exit(2)
+    }
+    const snap2 = tsCode
+    tsCode = tsCode.replace(
+      'addMemberReport(main.id, { ...plan.report, diff: null })',
+      "addMemberReport(main.id, { ...plan.report, diff: null }); enqueueNotice(main.id, { headline: 'x', body: 'y', wake: true })"
+    )
+    if (tsCode === snap2) {
+      console.error('反证注入失败：deliverPlan 里找不到纯汇报那一支，判据已失效')
+      process.exit(2)
+    }
+  }
+  const code = esbuild.transformSync(tsCode, { loader: 'ts', format: 'cjs' }).code
+  const after = crypto.createHash('md5').update(fs.readFileSync(CM_SRC, 'utf8')).digest('hex')
+  if (after !== before) throw new Error('chat-members.ts 在抽取过程中被改动了？')
+  /* eslint-disable no-new-func */
+  return new Function(
+    'personaName',
+    'allDispatches',
+    'memberGroupsWaiting',
+    'isEn',
+    'MEMBER_NOTICE_TAG',
+    'memberWakeReportOn',
+    'pendingMemberReports',
+    'commitMemberReports',
+    'enqueueNotice',
+    'worktreeMergeGate',
+    'readMemberDiff',
+    'buildReportBlock',
+    'formatDiffForModel',
+    'getSession',
+    'genId',
+    'headOf',
+    'parseReplySteps',
+    'diffPaths',
+    code
+  )
+}
+
+async function runDeliveryChain() {
+  const MEMBER_NOTICE_TAG = '</成员通知>'
+  const mk = () => {
+    const state = { notices: [], commits: 0, reports: new Map() }
+    const build = buildDeliveryChain()
+    return {
+      state,
+      mod: build(
+        () => 'Deva',
+        () => [],
+        new Set(),
+        () => false,
+        MEMBER_NOTICE_TAG,
+        // 开关模块（member-wake-report.ts）的替身：按场景喂进来的会话属性判定（真实现由 check-member-wake 验）。
+        (session) => !!session && session.memberWakeReport === true,
+        state.reports,
+        () => {
+          state.commits += 1
+        },
+        (id, n) => state.notices.push({ id, n }),
+        () => Promise.resolve({ show: false }),
+        () => Promise.resolve(null),
+        () => '<成员回传>',
+        () => '[改动摘要]',
+        () => undefined,
+        (p) => `${p}_1`,
+        (s) => s,
+        () => [],
+        () => []
+      )
+    }
+  }
+
+  /** 一轮「成员交差」：真调 planConclusion 算计划，再真调 deliverPlan 执行它。 */
+  const deliver = async (mod, { wake, wakeReport }) => {
+    const dispatch = {
+      toolUseId: 'tu_d1',
+      model: 'test:model',
+      wake,
+      group: 'g10',
+      task: '导入面板',
+      delivered: true
+    }
+    const main = { id: SID, messages: [], members: [], memberWakeReport: wakeReport }
+    const plan = mod.planConclusion(main, { sessionId: 'mem_1', name: '前端' }, [dispatch], '导入面板', 'done', '补了 6 个码的文案。', undefined, undefined)
+    mod.deliverPlan(main, plan, 'mem_1')
+    // deliverPlan 要拍板那一支经 worktreeMergeGate 的 promise 链才 enqueueNotice：等一个宏任务。
+    await new Promise((r) => setTimeout(r, 20))
+    return { plan, main }
+  }
+
+  /* ---- S10：开关开 + never 派发 → 交差回流（enqueueNotice 一次、不写 member report）---- */
+  {
+    const { state, mod } = mk()
+    const { plan } = await deliver(mod, { wake: 'never', wakeReport: true })
+    check(plan.kind === 'notice', 'S10a 开关开：交差走通知支', `kind=${plan.kind}`)
+    check(state.notices.length === 1, 'S10a enqueueNotice 恰好 1 次（回流主智能体的入口只有一个）', `次数=${state.notices.length}`)
+    check(
+      state.notices[0] ? state.notices[0].n.wake === true : false,
+      'S10b 交出去的通知带 wake=true（随后 wakeForNotices 会起轮唤醒主智能体）',
+      `wake=${state.notices[0] && state.notices[0].n.wake}`
+    )
+    check(state.reports.size === 0, 'S10b pendingMemberReports 空（没有排队等写的成员汇报）', `size=${state.reports.size}`)
+    check(state.commits === 0, 'S10c commitMemberReports 一次都没调（不把结论写进主对话冒充成员身份）', `调用=${state.commits}`)
+  }
+
+  /* ---- S11：开关关 + 同一场景 → 现行为（成员以自己的身份回复，不唤醒）---- */
+  {
+    const { state, mod } = mk()
+    const { plan } = await deliver(mod, { wake: 'never', wakeReport: false })
+    check(plan.kind === 'report', 'S11a 开关关：交差仍走纯汇报支', `kind=${plan.kind}`)
+    check(state.notices.length === 0, 'S11a 开关关：不发通知（不唤醒根会话）', `次数=${state.notices.length}`)
+    check(state.reports.size === 1, 'S11b 开关关：结论进 pendingMemberReports（以成员身份落进主对话）', `size=${state.reports.size}`)
+    check(state.commits === 1, 'S11b commitMemberReports 恰好 1 次', `调用=${state.commits}`)
+  }
+
+  /* ---- S12：开关开 + 成员报错 → 错误处理路径不受影响（仍唤醒，不是被开关带出来的）---- */
+  {
+    const { state, mod } = mk()
+    const dispatch = { toolUseId: 'tu_d3', model: 'test:model', wake: 'never', group: 'g12', task: '导入面板', delivered: true }
+    const main = { id: SID, messages: [], members: [], memberWakeReport: true }
+    const plan = mod.planConclusion(main, { sessionId: 'mem_1', name: '前端' }, [dispatch], '导入面板', 'failed', '只做到一半。', '命令超时', undefined)
+    mod.deliverPlan(main, plan, 'mem_1')
+    await new Promise((r) => setTimeout(r, 20))
+    check(plan.kind === 'notice', 'S12a 开关开 + 成员报错：走通知支', `kind=${plan.kind}`)
+    check(plan.notice ? plan.notice.wake === true : false, 'S12a 报错仍然唤醒主智能体（补救机会不因回流而变）', `wake=${plan.notice && plan.notice.wake}`)
+    check(state.notices.length === 1, 'S12b 报错也恰好一条通知', `次数=${state.notices.length}`)
+    check(state.reports.size === 0 && state.commits === 0, 'S12b 报错不写 member report', `reports=${state.reports.size} commits=${state.commits}`)
+  }
 }
 
 /**

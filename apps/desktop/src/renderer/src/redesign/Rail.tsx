@@ -40,6 +40,7 @@ import {
 import type { BrokenRef } from '../store/modelSwap'
 import { brokenInfoOf } from './ModelPanel'
 import { useI18n } from '../i18n/i18n'
+import { useToast } from '../components/ToastProvider'
 import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { ProfilePanel } from './ProfilePanel'
 import { ItemsOverviewPane } from './ItemsOverviewPane'
@@ -62,6 +63,7 @@ import { useWorktreeLabel } from './worktree-label'
 import { ThreadSelectBar, useThreadBatch, useThreadSelect } from './ThreadSelect'
 import { memberPersona } from './MemberBar'
 import { useDraftPreview } from './Composer'
+import { useMemberWakeReport, type MemberWakeReportSetting } from './member-wake-report'
 
 /**
  * 花名册手动排序不再按名称（角色可改名 → 名称排序会跳位）：改由用户拖拽 / 置顶决定，顺序以 id 列表
@@ -316,6 +318,7 @@ export function Rail({
   onInputBlur: () => void
 }): React.JSX.Element {
   const { t, locale } = useI18n()
+  const toast = useToast()
   // 右键菜单态（对话/角色行共用一个，同一时刻至多一个）。
   const [menu, setMenu] = useState<RowMenu | null>(null)
   // 搜索词：对话 / 角色 tab 共用一个输入框，但各记各的（检索对象不同，残留词会误导），切 tab 不清空。
@@ -587,6 +590,45 @@ export function Rail({
   const pinPersona = (id: string): void => {
     const ids = personas.map((p) => p.id)
     onReorderPersonas([id, ...ids.filter((x) => x !== id)])
+  }
+  /*
+   * #201 成员交差回流：右键会话菜单里的三态（跟随全局 / 开 / 关）。会话级才是真正生效的那一层
+   * （全局默认在设置里，只管新建会话）。菜单没开时 mainId 传 null，不读数也不置忙。
+   */
+  const wake = useMemberWakeReport(menu?.kind === 'thread' ? menu.id : null)
+  const wakeReportItems = (id: string): CtxEntry[] => {
+    // 只在有成员（未移除）的会话里出现：没有成员就没有交差可回流，摆出来只是噪音。
+    const members = (sessions.find((x) => x.id === id)?.members ?? []).filter((m) => !m.removed)
+    if (!members.length) return []
+    const pick = (next: MemberWakeReportSetting): void => {
+      void wake.set(next).then((ok) => {
+        if (!ok) toast.show({ variant: 'error', message: t('cf.wakeReport.saveFailed'), duration: 8000 })
+      })
+    }
+    return [
+      { kind: 'separator' },
+      { kind: 'section', label: t('cf.wakeReport.section') },
+      {
+        label: fill(t('cf.wakeReport.follow'), {
+          state: wake.globalDefault ? t('cf.wakeReport.stateOn') : t('cf.wakeReport.stateOff')
+        }),
+        checked: wake.stored === null,
+        disabled: wake.busy,
+        onClick: () => pick(null)
+      },
+      {
+        label: t('cf.wakeReport.stateOn'),
+        checked: wake.stored === true,
+        disabled: wake.busy,
+        onClick: () => pick(true)
+      },
+      {
+        label: t('cf.wakeReport.stateOff'),
+        checked: wake.stored === false,
+        disabled: wake.busy,
+        onClick: () => pick(false)
+      }
+    ]
   }
   // 对话行（对话列表与已归档对话共用）：右键菜单记下是否已归档，菜单项随之不同。
   const threadRow = (s: SessionMeta): React.JSX.Element => {
@@ -919,6 +961,7 @@ export function Rail({
               : menu.kind === 'thread' && menu.archived
               ? [
                   multiSelectItem(menu.id),
+                  ...wakeReportItems(menu.id),
                   {
                     label: t('cf.unarchive'),
                     icon: <ArchiveRestore size={14} />,
@@ -944,6 +987,7 @@ export function Rail({
                     onClick: () => onRenameThread(menu.id, menu.title)
                   },
                   multiSelectItem(menu.id),
+                  ...wakeReportItems(menu.id),
                   {
                     label: t('cf.archive'),
                     icon: <Archive size={14} />,

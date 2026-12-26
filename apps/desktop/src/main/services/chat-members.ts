@@ -60,6 +60,7 @@ import { notifyReplyDone } from './reply-notify'
 import { ensureSession, getSession, save as saveProject, saveOutcome, type StoredSession } from './chat-store'
 import { isEn } from '../locale'
 import { getMemberModelAutonomy } from './member-model-autonomy'
+import { memberWakeReportOn } from './member-wake-report'
 import { isUsableRef } from './model-availability'
 import {
   browserHasHandoff
@@ -166,6 +167,24 @@ function parseWake(a: Record<string, unknown>): MemberWake {
   return a.report_to_me === true ? 'group' : 'never'
 }
 
+/**
+ * 交差时**真正生效**的唤醒档位（#201「成员交差回流主智能体」）。
+ *
+ * 判定收敛到这一处，三处必须同源（只改一处会出现「提示说交给主智能体了却不唤醒」）：
+ * `planConclusion`（分流）、`recordConclusion`（主对话里的进度提示）、`sendToMember`（派任务回执文案）。
+ *
+ * 开关只管「交差」这一档：派发时 `wake` 是 `'never'`（没要求唤醒）的，本对话开了「成员交差回流」就视作
+ * `'group'`——同一轮派出的几项都交差后再唤醒主智能体一次；没开就还是 `'never'`（成员以自己的身份直接回复
+ * 用户，现行为）。派发时已经要了唤醒的（`'now'` / `'group'`）与 `report_to_main` 都不受影响。
+ *
+ * **交付时读**（每次交差现读 `memberWakeReportOn`），不在派发时把结论写进派发的 `wake`：在飞的派发也跟着
+ * 开关变化生效，且不把开关状态冻结进落盘记录。`main` 缺失（会话已删）时不启用开关，保持原行为。
+ */
+function effectiveWake(main: StoredSession | undefined, d: Pick<MemberDispatch, 'wake'>): MemberWake {
+  if (d.wake !== 'never') return d.wake
+  return main && memberWakeReportOn(main) ? 'group' : 'never'
+}
+
 /** 成员会话的插入消息送达了模型（见 chat-turns.ts takeInserts）：其中的派发从此算交到成员手里。 */
 export function markDispatchesDelivered(sid: string, ids: string[]): void {
   for (const d of memberDispatches.get(sid) ?? []) if (ids.includes(d.toolUseId)) d.delivered = true
@@ -210,7 +229,7 @@ function memberProgress(mainId: string): MemberProgressGroup[] {
     const name = nameOf(sid)
     if (!name) continue
     for (const d of list) {
-      if (d.wake === 'never') continue
+      if (effectiveWake(main, d) === 'never') continue
       const g = groups.get(d.group) ?? { items: [] }
       // 同组里它还有一项在做：显示为进行中（先交回的那项不单列「已完成」，同一组一人只占一格）。
       if (!g.items.some((i) => i.sid === sid && i.status === 'running'))
@@ -223,7 +242,8 @@ function memberProgress(mainId: string): MemberProgressGroup[] {
 
 /** 推送主对话的成员进度（会话级，空 turnId）；先删去已没人在做的组。 */
 function emitMemberProgress(mainId: string): void {
-  const running = new Set(allDispatches().filter((d) => d.wake !== 'never').map((d) => d.group))
+  const main = getSession(mainId)
+  const running = new Set(allDispatches().filter((d) => effectiveWake(main, d) !== 'never').map((d) => d.group))
   for (const [g, rec] of memberGroupDone) if (rec.mainId === mainId && !running.has(g)) memberGroupDone.delete(g)
   emit('', mainId, { type: 'member_progress', groups: memberProgress(mainId) })
 }
@@ -285,6 +305,7 @@ function addMemberReport(mainId: string, report: PendingMemberReport): void {
 function deliverPlan(main: StoredSession, plan: ConclusionPlan, memberId: string): void {
   if (plan.kind === 'report') {
     // 不唤醒支：纯汇报，不预取改动（AC9），直接入队（commitMemberReports 里编码回传块）。
+    // #201：本对话开着「成员交差回流」时 never 已被 effectiveWake 归一成 group，到不了这一支。
     addMemberReport(main.id, { ...plan.report, diff: null })
     return
   }
@@ -796,6 +817,8 @@ function sendToMember(
   if (!title)
     return { content: '缺少任务标题（task）。', summary: '缺少任务', isError: true }
   const owner = personaName(main)
+  // 交差后实际怎么走（回流主智能体还是成员直接回复用户）：回执说实话必须与交付时同一判定（见 effectiveWake）。
+  const eff = effectiveWake(main, { wake })
   const first = !sub.messages.some((m) => m.role === 'user')
   const busy = busySessions.has(sub.id)
   // 不附用户原话：任务由主智能体理解后派发，说明（message）由它写完整；首次派发附上主对话最近几轮作背景。
@@ -843,9 +866,9 @@ function sendToMember(
     emitMemberProgress(main.id)
     return {
       content:
-        wake === 'never'
-          ? `成员「${member.name}」正在处理上一项任务，这条已插入它当前的工作，完成后它会以自己的身份直接回复用户。`
-          : wake === 'now'
+        eff === 'never'
+          ? `成员「${member.name}」正在处理上一项任务，这条已插入它当前的工作，完成后它会以自己的身份直接回复用户（本对话没开「成员交差回流」，要它回流给你可传 wake，或在设置里打开）。`
+          : eff === 'now'
             ? `成员「${member.name}」正在处理上一项任务，这条已插入它当前的工作，这一项完成后会立刻唤醒你处理结果（不等同一轮派出的其他成员）。`
             : `成员「${member.name}」正在处理上一项任务，这条已插入它当前的工作，完成后会唤醒你处理结果。`,
       summary: `已交给「${member.name}」`,
@@ -865,11 +888,11 @@ function sendToMember(
   return {
     content:
       `已交给成员「${member.name}」，它在后台工作。` +
-      (wake === 'never'
-        ? '完成后它会以自己的身份在对话里直接回复用户（不经过你，你不必转述）；出错时系统会唤醒你处理；'
-        : wake === 'now'
+      (eff === 'never'
+        ? '完成后它会以自己的身份在对话里直接回复用户（不经过你，你不必转述；本对话没开「成员交差回流」，要它回流给你可传 wake，或在设置里打开）；出错时系统会唤醒你处理；'
+        : eff === 'now'
           ? '这一项完成后系统会立刻唤醒你处理结果（不等同一轮派出的其他成员）；'
-          : '完成后系统会唤醒你处理结果；') +
+          : '完成后系统会唤醒你处理结果（是否回流由本对话的设置与你派任务时指定的 wake 决定）；') +
       '在此之前不要等待、轮询或猜测它的结果，可以接着派其他成员、做别的事，或先简短回复用户（不用复述派了什么，界面上看得到）。',
     summary: `已交给「${member.name}」`,
     isError: false
@@ -1463,7 +1486,8 @@ function recordConclusion(
   saveProject(main.id)
   publishSessionsChanged()
   // 要汇总的组：更新主对话的进度提示（最后一位交差时提示消失，随后唤醒主智能体汇总）。
-  for (const g of new Set(closing.filter((d) => d.wake !== 'never').map((d) => d.group)))
+  // 判定与交付同源（effectiveWake）：开着「成员交差回流」时，派任务时写成 never 的也算要汇总。
+  for (const g of new Set(closing.filter((d) => effectiveWake(main, d) !== 'never').map((d) => d.group)))
     noteMemberDone(main.id, g, sid, ref.removed ? null : status)
   return title
 }
@@ -1473,6 +1497,10 @@ function recordConclusion(
  * 主对话里回一条结论原文（不调用模型，见 commitMemberReports）；出错时不显示，唤醒主智能体处理；被停止的不显示
  * 也不唤醒。派任务时 wake 不是 'never' 的改为以通知唤醒主智能体处理（'group' 同一轮派出的几项等最后一个交差
  * 再唤醒一次，'now' 一交差就唤醒、不等同组）；成员调用了 report_to_main（toMain）的同样唤醒主智能体。
+ *
+ * #201「成员交差回流主智能体」：本对话开了这个开关时，派任务时写成 `'never'` 的这几项按 `'group'` 处理
+ * （归一在 `effectiveWake`，**交付时现读**开关）——结论以通知回流主智能体、由它判断后回复用户，不走
+ * `commitMemberReports` 那条「成员以自己的身份直接回复用户」的路。
  *
  * W4：**分流算在 planConclusion（同步，纯粹根据派发状态），交付在 deliverPlan**。这么拆是为了让
  * 「谁唤醒、谁不唤醒」一眼可见且不被异步的改动预取污染——AC9 的三支就靠这一层分开：
@@ -1508,12 +1536,18 @@ function planConclusion(
   let wake = false
   // 有组还有在做的（含它自己手上同组的另一项）：交给那组最后一个交差的那次唤醒一并处理。
   let deferred = false
+  /*
+   * 实效档位（#201）：本对话开了「成员交差回流主智能体」时，派发时写成 'never' 的这几项按 'group' 处理
+   * （见 effectiveWake）。下面三个筛选——groups / pending / closingNow——都经它，判定与开关同源，
+   * 免得「开关开了却仍走不唤醒那一支」或反过来。
+   */
+  const eff = (d: MemberDispatch): MemberWake => effectiveWake(main, d)
   // 只有 'group' 参与汇总判定；'now' 一交差就唤醒，不进来（见下面 closingNow 那段）。
-  const groups = new Set(closing.filter((d) => d.wake === 'group').map((d) => d.group))
+  const groups = new Set(closing.filter((d) => eff(d) === 'group').map((d) => d.group))
   if (groups.size) {
     const pending = allDispatches()
     for (const g of groups) {
-      if (pending.some((d) => d.wake === 'group' && d.group === g)) {
+      if (pending.some((d) => eff(d) === 'group' && d.group === g)) {
         deferred = true
         if (status !== 'stopped') memberGroupsWaiting.add(g)
       } else {
@@ -1528,7 +1562,7 @@ function planConclusion(
    *  - 「被停止的不单独唤醒」与 'group' 一样保留（停止不是交差），只是同组已在等唤醒时照样唤醒；
    *  - 真唤醒时把所属组从 memberGroupsWaiting 删掉：那次「欠唤醒」由本次唤醒兑付（队列里的通知会被一起取走）。
    */
-  const closingNow = closing.filter((d) => d.wake === 'now')
+  const closingNow = closing.filter((d) => eff(d) === 'now')
   if (closingNow.length) {
     const nowGroups = new Set(closingNow.map((d) => d.group))
     if (status !== 'stopped' || [...nowGroups].some((g) => memberGroupsWaiting.has(g))) {
@@ -1543,6 +1577,7 @@ function planConclusion(
     : `${ref.name}已完成${title ? `：${title}` : ''}`
   if (!wake && !deferred) {
     // 不要汇总、正常交回：成员以自己的身份（头像和名字）在主对话里回复（不调用模型，见 commitMemberReports）。
+    // 开着「成员交差回流」时走不到这里（never 已被 effectiveWake 归一成 group，上面必给 wake 或 deferred）。
     if (status === 'done')
       return {
         kind: 'report',
@@ -1622,12 +1657,14 @@ function replyTask(sub: StoredSession, main: StoredSession, rawTask: string, raw
   const title = recordConclusion(main, ref, sub.id, [hit], 'done', conclusion)
   deliverConclusion(main, ref, [hit], title, 'done', conclusion, undefined, undefined)
   const owner = personaName(main)
+  // 回执说实话必须与交付同一判定（effectiveWake）：开着「成员交差回流」时 never 那一项也会进通知支。
+  const eff = effectiveWake(main, hit)
   return {
     content:
-      (hit.wake !== 'never'
+      (eff !== 'never'
         ? `已把「${hit.task}」的结论交给${owner}处理。`
         : `已把「${hit.task}」的结论以你的身份回复用户。`) + '接着做其余的任务；最终回复里不要再重复这项的结论。',
-    summary: hit.wake !== 'never' ? `已交给${owner}` : '已回复用户',
+    summary: eff !== 'never' ? `已交给${owner}` : '已回复用户',
     isError: false
   }
 }

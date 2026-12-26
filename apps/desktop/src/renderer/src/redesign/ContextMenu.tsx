@@ -2,6 +2,7 @@
  * 右键菜单（对话列表、Git、工作区、对话流共用）。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Check } from 'lucide-react'
 
 /** 菜单条目：普通项点击即执行并关闭菜单；separator=分隔线；section=不可点的分组标题；filter=过滤框（按 label 过滤普通项）。 */
 interface CtxItem {
@@ -11,6 +12,12 @@ interface CtxItem {
   /** 禁用项：灰显 + 悬停说明（title），不可点（如系统默认角色的删除项）。 */
   disabled?: boolean
   title?: string
+  /**
+   * 单选组里的当前项：带勾、`role="menuitemradio"` + `aria-checked`。
+   * 不给（undefined）= 普通动作项，`role="menuitem"`——两者别混，读屏要靠这个区分「点了就执行」与「选了这一档」。
+   * 同一组里未选中的项也写 `false`，这样三者都按单选渲染、文字左缘对齐（图标位留空，见 `.cf-ctx__glyph`）。
+   */
+  checked?: boolean
   onClick: () => void
 }
 
@@ -91,11 +98,13 @@ export function ContextMenu({
             )
           }
           if (q && !it.label.toLowerCase().includes(q)) return null
+          const radio = it.checked !== undefined
           return (
             <button
               key={i}
               type="button"
-              role="menuitem"
+              role={radio ? 'menuitemradio' : 'menuitem'}
+              aria-checked={radio ? it.checked : undefined}
               className={`cf-ctx__item${it.danger ? ' is-danger' : ''}`}
               disabled={it.disabled}
               title={it.title}
@@ -104,7 +113,8 @@ export function ContextMenu({
                 it.onClick()
               }}
             >
-              {it.icon}
+              {/* 单选组：选中那项打勾，未选中的占同宽空白（文字左缘对齐，不因换项左右跳）。 */}
+              {it.checked === true ? <Check size={14} aria-hidden /> : radio ? <span className="cf-ctx__glyph" aria-hidden /> : it.icon}
               <span>{it.label}</span>
             </button>
           )

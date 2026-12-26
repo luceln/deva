@@ -120,6 +120,16 @@ export interface StoredSession {
    */
   memberModelAutonomy?: boolean
   /**
+   * 「成员交差回流主智能体」开关（#201）：本对话里成员完成任务（交差）时，结论先回流主智能体、由它判断后回复
+   * 用户，还是成员以自己的身份（头像和名字）直接回复用户。缺省（`undefined`）= 跟随全局默认
+   * （`config.json` 的 `memberWakeReport.default`，出厂 true）——旧会话与「恢复跟随全局」都是这一态。
+   *
+   * 它是**真正生效的那一层**（可覆盖全局）；群聊会话在交差档恒回流、关不掉（等 #154 落 `group` 字段）。
+   * 只管「交差」这一档，不管讨论期的「发言档」。**交付时读**（见 chat-members.ts 的 effectiveWake，
+   * 读写判定见 member-wake-report.ts），不在派发时把结果写进派发的 `wake`——在飞的派发也跟着生效。
+   */
+  memberWakeReport?: boolean
+  /**
    * 项目成员名单（主对话上；见 services/members.ts）。存在对话属性里而不在消息里：压缩、按轮删除都不影响；
    * 移除只做标记（removed），成员会话保留。缺省 = 没有成员。
    */

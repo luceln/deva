@@ -17,9 +17,9 @@
  * ## 做法（照 check-w4-ac9.cjs 的路子：只改副本，产品文件一个字节不动）
  *
  *  1. 读 `chat-members.ts` 源码，把 `planConclusion` / `parseWake` / `openTaskWake` /
- *     `memberGroupsWaiting` 这四个**模块私有的**符号补一行 `export { … as __… }`，
- *     写成 `dist/member-wake/` 下的插桩副本（产品文件前后比 md5，不一致就 exit 2）。
- *     补 export 只是为了把它们取出来看，函数体一个字不动。
+ *     `memberGroupsWaiting` / `effectiveWake` 这几个**模块私有的**符号补一行 `export { … as __… }`，
+ *     并从 `member-wake-report.ts` 补导出开关的读/写函数，写成 `dist/member-wake/` 下的插桩副本
+ *     （产品文件前后比 md5，不一致就 exit 2）。补 export 只是为了把它们取出来看，函数体一个字不动。
  *  2. esbuild 把副本打成 bundle（`electron` 指向 `stub-electron.cjs`；副本在 dist/ 下，
  *     它自己的相对 import 由插件按 `main/services/` 解析，产品源码之间的 import 照常由 esbuild 解析）。
  *  3. `memberDispatches` 是产品导出的派发表，直接把 fixture 摆进去就当「还有谁在做」；
@@ -39,6 +39,13 @@
  *   9 now + stopped：不单独唤醒；同组已在等唤醒时仍唤醒
  *  10 now 唤醒后把该组从 memberGroupsWaiting 清掉（不留欠唤醒），且自己不往里加
  *  11 「写路径只写 wake」的契约：`sendToMember` 函数体里不再出现 `reportToMe`
+ *  12 #201「成员交差回流主智能体」：本对话开了开关时，派任务时写成 never 的交差也走 notice 支唤醒主智能体
+ *  13 #201：开关开 + 同一轮派出的两项都是 never → 第一个压住、最后一个才唤醒（等同 group 的汇总语义）
+ *  14 #201：会话没显式设过开关（undefined）→ 跟随全局默认；显式值优先于全局
+ *  15 #201：全局默认（config.json 的 memberWakeReport.default）出厂 true、可写可读
+ *  16 #201 的同源契约：planConclusion / recordConclusion / sendToMember / replyTask 四处都经
+ *     `effectiveWake` 判定（不是各自看原始 `wake`）——静态契约，理由同第 11 条
+ *  17 #201 会话级开关的三态读写：true / false / null（恢复跟随全局），以及会话不存在时的失败口径
  *
  * ## 第 11 条为什么是静态契约检查，而不是再插桩
  *
@@ -53,16 +60,20 @@
  *
  * ## 反向验证（--reverse）
  *
- * 每条行为都有对应的错误实现，逐个注入、逐个实跑，**列出的每一条都必须变红**（见 MUTATIONS，共 13 条；
+ * 每条行为都有对应的错误实现，逐个注入、逐个实跑，**列出的每一条都必须变红**（见 MUTATIONS，共 19 条；
  * 其中 `write-path-comment-mention` 是 `expect: []`，表示「这一处必须**保持全绿**」——它反过来证明
  * 第 11 条「先剥注释再断言」不是摆设：不剥的话，函数体里一句提到 `reportToMe` 的注释就会让判据假红）。
  * 只注入一处就宣布「反向成立」是不够的：不同行为要各自的红项对得上，才说明断言真落在那段代码上。
  * 写这条判据时实测过一次「注入后一条都没红」——那次的注入（`wake || !deferred`）与产品行为等价，
  * 于是它什么也没证明；后来换成 `= true` / `= wake` 两条，并补了 7c 才真正守住 `!deferred`。
  *
+ * #201 的四处注入（`switch-ignored` / `switch-always-on` / `record-raw-wake` / `receipt-raw-wake` /
+ * `reply-raw-wake` / `plan-raw-wake`）验的是同一件事的两面：开关**真的**改变了分流（12/13/14），
+ * 以及四处判定**真的**只走一个入口（16）——只验前者，把回执改回原始 `wake` 照样全绿。
+ *
  * 用法：
- *   node check-member-wake.cjs                      正向（应全绿）
- *   node check-member-wake.cjs --reverse=all       逐条注入错误实现，核对红项
+ *   node check-member-wake.cjs                      正向（应全绿，61 条）
+ *   node check-member-wake.cjs --reverse=all       逐条注入错误实现，核对红项（19 条全部成立）
  *   node check-member-wake.cjs --reverse=drop-now  只跑某一条
  */
 'use strict'
@@ -96,20 +107,35 @@ const { stripComments } = require(path.join(QA, 'lib', 'strip-comments.cjs'))
  * ------------------------------------------------------------------------ */
 
 /**
- * 副本末尾补的导出。四个符号都是模块私有的：
+ * 副本末尾补的导出。符号都是模块私有的：
  *  · planConclusion —— 分流本体（要验的就是它）
  *  · parseWake —— member_send 入参 → 三态
  *  · openTaskWake —— 落盘的旧记录 → 三态
  *  · memberGroupsWaiting —— 「已有交差、还在等同组」的组集合（第 10 条要验它被清掉）
+ *  · effectiveWake —— #201 的归一（never + 开关开 → group）
+ *  · member-wake-report 的三件（开关的读 / 全局默认的读与写）—— 第 12~15 条用
  */
 const PROBE_EXPORT =
   '\nexport { planConclusion as __planConclusion, parseWake as __parseWake,' +
-  ' openTaskWake as __openTaskWake, memberGroupsWaiting as __memberGroupsWaiting }\n'
+  ' openTaskWake as __openTaskWake, memberGroupsWaiting as __memberGroupsWaiting,' +
+  ' effectiveWake as __effectiveWake }\n' +
+  "import { memberWakeReportOn as __probeOn, readMemberWakeReportDefault as __probeDef," +
+  ' setMemberWakeReportDefault as __probeSetDef, setMemberWakeReport as __probeSet,' +
+  " getMemberWakeReportSetting as __probeGetSetting } from './member-wake-report'\n" +
+  "import { ensureSession as __ensureSession } from './chat-store'\n" +
+  'export { __probeOn, __probeDef, __probeSetDef, __probeSet, __probeGetSetting, __ensureSession }\n'
 
 /** 找不到补 export 的锚点 / 函数被改名 / 私有符号被搬走时**必须报错**，不能静默当成「验过了」。 */
 function instrument(src) {
   const problems = []
-  for (const name of ['planConclusion', 'parseWake', 'openTaskWake', 'memberGroupsWaiting']) {
+  for (const name of [
+    'planConclusion',
+    'parseWake',
+    'openTaskWake',
+    'memberGroupsWaiting',
+    'effectiveWake',
+    'memberWakeReportOn'
+  ]) {
     if (!src.includes(name)) problems.push(`源码里找不到 ${name}（被改名或搬走了？本判据的断言对象已不存在）`)
   }
   // 锚在「这几个符号确实在同一个文件里」这件事上：planConclusion 的定义行。
@@ -194,7 +220,14 @@ const dispatch = (over) => ({
   ...over
 })
 
-const MAIN = { id: 's_main' }
+const MAIN = { id: 's_main', memberWakeReport: false }
+/**
+ * #201：本对话**显式开了**「成员交差回流主智能体」。用显式值而不是靠全局默认，
+ * 免得判据结果跟着某台机器上的 config.json 飘。
+ */
+const MAIN_ON = { id: 's_main_on', memberWakeReport: true }
+/** #201：从没设过开关（`undefined`）——跟随全局默认，用来验回落。 */
+const MAIN_FOLLOW = { id: 's_main_follow' }
 const REF = { sessionId: 's_sub', name: '前端', removed: false }
 
 /**
@@ -236,8 +269,8 @@ function evaluate(m, src) {
     m.memberDispatches.clear()
     m.__memberGroupsWaiting.clear()
   }
-  const plan = (closing, status = 'done', text = '做完了', toMain = undefined) =>
-    m.__planConclusion(MAIN, REF, closing, '任务', status, text, undefined, toMain)
+  const plan = (closing, status = 'done', text = '做完了', toMain = undefined, main = MAIN) =>
+    m.__planConclusion(main, REF, closing, '任务', status, text, undefined, toMain)
 
   /* ── 1. 同轮 A=now、B=group：A 立刻醒，B 交差再醒一次 ───────────────── */
   {
@@ -458,6 +491,162 @@ function evaluate(m, src) {
     )
   }
 
+  /* ── 12. #201 开关开：never 也回流主智能体（走 notice 支） ─────────────
+   * 这就是这张卡的核心行为：开关开着时，「派任务时没要唤醒」的活交差后也要唤醒主智能体、
+   * 由它判断后再回复用户，而不是成员自己去跟用户说话。 */
+  {
+    reset()
+    const N = dispatch({ toolUseId: 'tu_N', wake: 'never', group: 'g12' })
+    const p = plan([N], 'done', '补了文案', undefined, MAIN_ON)
+    say('12a', '开关开 + never 交差 → 走通知支（不再以成员身份直接回复用户）', p.kind === 'notice', `kind=${p.kind}`)
+    say(
+      '12b',
+      '开关开 + never 交差 → 唤醒主智能体',
+      p.kind === 'notice' && p.notice.wake === true,
+      `kind=${p.kind} wake=${p.notice ? p.notice.wake : '-'}`
+    )
+    say(
+      '12c',
+      '开关开 + never 交差 → 带 report 且 needsVerdict=true（才走预取改动 / 判断那一支）',
+      !!p.report && p.report.needsVerdict === true,
+      `report=${p.report ? p.report.needsVerdict : '无'}`
+    )
+    // 12d：同一场景、开关关掉 → 仍是纯汇报。开关只影响这一档，不许把现行为一起改掉。
+    const off = plan([N], 'done', '补了文案', undefined, MAIN)
+    say('12d', '开关关 + 同一场景 → 仍是纯汇报（现行为不变）', off.kind === 'report', `kind=${off.kind}`)
+  }
+
+  /* ── 13. #201 开关开 + 同一轮派出的两项都是 never：等同 group 的汇总语义 ──
+   * 视作 'group' 的意思就是「等这一轮派出的几项都交差再唤醒一次」，不是「每个成员一交差就打一轮」。 */
+  {
+    reset()
+    const A = dispatch({ toolUseId: 'tu_A', wake: 'never', group: 'g13' })
+    const B = dispatch({ toolUseId: 'tu_B', wake: 'never', group: 'g13' })
+    m.memberDispatches.set('s_sub', [B])
+    const pa = plan([A], 'done', 'A 做完了', undefined, MAIN_ON)
+    say(
+      '13a',
+      '开关开 + 同轮两项：第一个交差不唤醒（等其余几项）',
+      pa.kind === 'notice' && pa.notice.wake === false,
+      `kind=${pa.kind} wake=${pa.notice ? pa.notice.wake : '-'}`
+    )
+    say('13b', '开关开 + 同轮两项：第一个交差被压住、不出合并卡', pa.report === undefined, `report=${pa.report ? '有' : '无'}`)
+    m.memberDispatches.clear()
+    const pb = plan([B], 'done', 'B 做完了', undefined, MAIN_ON)
+    say(
+      '13c',
+      '开关开 + 同轮两项：最后一个交差唤醒主智能体',
+      pb.kind === 'notice' && pb.notice.wake === true,
+      `kind=${pb.kind} wake=${pb.notice ? pb.notice.wake : '-'}`
+    )
+  }
+
+  /* ── 14. #201 三层优先级：会话设置 > 全局默认 ────────────────────────
+   * 先把全局默认复位到出厂值（上一次运行若中途失败可能留下 false，判据不该依赖历史残留）。 */
+  {
+    if (m.__probeDef() !== true) m.__probeSetDef(true)
+    const def = m.__probeDef()
+    say(
+      '14a',
+      '会话没设开关（undefined）→ 读全局默认',
+      m.__probeOn(MAIN_FOLLOW) === def,
+      `on=${m.__probeOn(MAIN_FOLLOW)} default=${def}`
+    )
+    say('14b', '会话显式 false 压过全局默认', m.__probeOn(MAIN) === false, `on=${m.__probeOn(MAIN)}`)
+    say('14c', '会话显式 true 压过全局默认', m.__probeOn(MAIN_ON) === true, `on=${m.__probeOn(MAIN_ON)}`)
+    reset()
+    const N = dispatch({ toolUseId: 'tu_N', wake: 'never', group: 'g14' })
+    const p = plan([N], 'done', 'x', undefined, MAIN_FOLLOW)
+    say(
+      '14d',
+      '会话没设开关时，交差行为与全局默认一致（出厂默认下就是回流）',
+      def ? p.kind === 'notice' && p.notice.wake === true : p.kind === 'report',
+      `default=${def} kind=${p.kind} wake=${p.notice ? p.notice.wake : '-'}`
+    )
+  }
+
+  /* ── 15. #201 全局默认（config.json 的 memberWakeReport.default）读写 ──
+   * 走产品自己的读/写函数；DEVA_HOME 已隔离到 dist/member-wake/home，不碰用户真实配置。写完恢复。 */
+  {
+    const wrote = m.__probeSetDef(false)
+    say('15a', '写「新建会话默认」= false 落盘成功', wrote === true, `ok=${wrote}`)
+    say('15b', '写完读回 false', m.__probeDef() === false, `default=${m.__probeDef()}`)
+    say(
+      '15c',
+      '全局默认关掉后，没设过会话开关的会话就是不回流',
+      m.__probeOn(MAIN_FOLLOW) === false,
+      `on=${m.__probeOn(MAIN_FOLLOW)}`
+    )
+    const again = m.__probeSetDef(false)
+    say('15d', '同值连写两次幂等（第二次也返回成功）', again === true, `ok=${again}`)
+    const restored = m.__probeSetDef(true)
+    say('15e', '恢复出厂默认 true', restored === true && m.__probeDef() === true, `ok=${restored} default=${m.__probeDef()}`)
+  }
+
+  /* ── 16. #201 同源契约：四处判定都经 effectiveWake（静态契约，理由同第 11 条）──
+   * `recordConclusion` / `sendToMember` / `replyTask` 要真跑得造会话、成员解析、写盘一堆前置；
+   * 而它们出错的样子很具体：planConclusion 走 notice 支唤醒了主智能体，那几处却仍按原始 wake 说话
+   * （回执说「已回复用户」、提示说没人要汇总），提示与实际相反。所以断言「判定入口唯一」这件事本身。 */
+  {
+    const code = stripComments(src)
+    const rc = functionBodyOf(code, 'recordConclusion')
+    say(
+      '16a',
+      'recordConclusion 的进度提示经 effectiveWake（不再直接筛 d.wake）',
+      !!rc && rc.text.includes('effectiveWake(main, d)') && !rc.text.includes("d.wake !== 'never'"),
+      rc ? (rc.text.includes('effectiveWake(main, d)') ? '经 effectiveWake' : '仍在筛原始 d.wake') : '没找到函数'
+    )
+    const sm = functionBodyOf(code, 'sendToMember')
+    say(
+      '16b',
+      'sendToMember 的回执文案经 effectiveWake（不再直接看原始 wake 参数）',
+      !!sm && sm.text.includes('effectiveWake(main, { wake })') && !sm.text.includes("wake === 'never'"),
+      sm ? (sm.text.includes('effectiveWake(main, { wake })') ? '经 effectiveWake' : '仍在看原始 wake') : '没找到函数'
+    )
+    const rt = functionBodyOf(code, 'replyTask')
+    say(
+      '16c',
+      'replyTask 的回执经 effectiveWake（不再直接看 hit.wake）',
+      !!rt && rt.text.includes('effectiveWake(main, hit)') && !rt.text.includes("hit.wake !== 'never'"),
+      rt ? (rt.text.includes('effectiveWake(main, hit)') ? '经 effectiveWake' : '仍在看原始 hit.wake') : '没找到函数'
+    )
+    const pc = functionBodyOf(code, 'planConclusion')
+    say(
+      '16d',
+      'planConclusion 的三个筛选（groups / pending / closingNow）都经 eff，不再有原始 d.wake ===',
+      !!pc && pc.text.includes('effectiveWake(main, d)') && !pc.text.includes('d.wake ==='),
+      pc ? (pc.text.includes('d.wake ===') ? '某处仍在直接比原始 wake' : '经 effectiveWake') : '没找到函数'
+    )
+  }
+
+  /* ── 17. #201 会话级开关的读写（界面依赖的三态：true / false / null）──────
+   * 真跑 `setMemberWakeReport` / `getMemberWakeReportSetting`（落在隔离的 DEVA_HOME 里）。
+   * 界面要分清「跟随全局」与「显式设成与全局相同」，只回有效值这两态分不开——所以三态要单独守。 */
+  {
+    const sid = 'qa_wake_report_session'
+    // 建一条会话（`ensureSession` 只写缓存）；先确保它是「没设过」的初始态。
+    const s = m.__ensureSession(sid)
+    delete s.memberWakeReport
+    say('17a', '没设过时读回 null（跟随全局默认）', m.__probeGetSetting(sid) === null, `value=${m.__probeGetSetting(sid)}`)
+    const okOn = m.__probeSet(sid, true)
+    say('17b', '写 true 落盘成功、读回 true', okOn === true && m.__probeGetSetting(sid) === true, `ok=${okOn} value=${m.__probeGetSetting(sid)}`)
+    const okOff = m.__probeSet(sid, false)
+    say('17c', '写 false 落盘成功、读回 false', okOff === true && m.__probeGetSetting(sid) === false, `ok=${okOff} value=${m.__probeGetSetting(sid)}`)
+    const okNull = m.__probeSet(sid, null)
+    say(
+      '17d',
+      '写 null = 恢复跟随全局（读回 null）',
+      okNull === true && m.__probeGetSetting(sid) === null,
+      `ok=${okNull} value=${m.__probeGetSetting(sid)}`
+    )
+    say(
+      '17e',
+      '会话不存在时无处可存：set 返回 false、get 回 null',
+      m.__probeSet('qa_no_such_session', true) === false && m.__probeGetSetting('qa_no_such_session') === null,
+      `set=${m.__probeSet('qa_no_such_session', true)} get=${m.__probeGetSetting('qa_no_such_session')}`
+    )
+  }
+
   return out
 }
 
@@ -476,7 +665,7 @@ const MUTATIONS = [
     name: 'drop-now',
     desc: "删掉 'now' 那段（= 三态只做了 group/never，now 落回不唤醒）",
     apply: (src) => {
-      const start = src.indexOf("  const closingNow = closing.filter((d) => d.wake === 'now')")
+      const start = src.indexOf("  const closingNow = closing.filter((d) => eff(d) === 'now')")
       if (start < 0) {
         console.error("反证注入失败：找不到 closingNow 那段")
         process.exit(2)
@@ -496,17 +685,17 @@ const MUTATIONS = [
     apply: (src) =>
       mustReplace(
         src,
-        "const groups = new Set(closing.filter((d) => d.wake === 'group').map((d) => d.group))",
+        "const groups = new Set(closing.filter((d) => eff(d) === 'group').map((d) => d.group))",
         'const groups = new Set(closing.filter((d) => d.reportToMe).map((d) => d.group))',
         "groups 只收 'group'"
       ),
-    expect: ['1c', '2b', '2c', '2d', '4b', '4c', '7b', '7c']
+    expect: ['1c', '2b', '2c', '2d', '4b', '4c', '7b', '7c', '12a', '12b', '12c', '13a', '13b', '13c', '14d']
   },
   {
     name: 'needsverdict-always',
     desc: 'needsVerdict 恒 true（deferred 交差也带 report → 还没齐就出合并判断卡）',
     apply: (src) => mustReplace(src, 'const needsVerdict = wake && !deferred', 'const needsVerdict = true', 'needsVerdict 判定'),
-    expect: ['2b', '4b', '7b', '7c']
+    expect: ['2b', '4b', '7b', '7c', '13b']
   },
   {
     name: 'needsverdict-drop-deferred',
@@ -525,7 +714,7 @@ const MUTATIONS = [
     name: 'gate-wake-only',
     desc: '交付闸门只看 wake（`if (!wake)`）：deferred 的交差也被当普通汇报发出去',
     apply: (src) => mustReplace(src, 'if (!wake && !deferred) {', 'if (!wake) {', '交付闸门 !wake && !deferred'),
-    expect: ['2b', '4b', '7b']
+    expect: ['2b', '4b', '7b', '13a', '13b']
   },
   {
     name: 'groups-include-never',
@@ -533,11 +722,11 @@ const MUTATIONS = [
     apply: (src) =>
       mustReplace(
         src,
-        "const groups = new Set(closing.filter((d) => d.wake === 'group').map((d) => d.group))",
+        "const groups = new Set(closing.filter((d) => eff(d) === 'group').map((d) => d.group))",
         "const groups = new Set(closing.filter((d) => d.wake !== 'now').map((d) => d.group))",
         "groups 只收 'group'"
       ),
-    expect: ['3a', '3b', '5c']
+    expect: ['3a', '3b', '5c', '12d']
   },
   {
     name: 'parse-default-group',
@@ -592,6 +781,66 @@ const MUTATIONS = [
         "now 的 stopped 判定"
       ),
     expect: ['9b']
+  },
+  {
+    name: 'switch-ignored',
+    desc: '#201 开关被忽略（effectiveWake 永远回 never）= 开了回流也不唤醒',
+    apply: (src) =>
+      mustReplace(
+        src,
+        "return main && memberWakeReportOn(main) ? 'group' : 'never'",
+        "return 'never'",
+        'effectiveWake 的开关归一'
+      ),
+    expect: ['12a', '12b', '12c', '13a', '13b', '13c', '14d']
+  },
+  {
+    name: 'switch-always-on',
+    desc: '#201 开关被写死成开（effectiveWake 永远回 group）= 关掉也照样回流',
+    apply: (src) =>
+      mustReplace(
+        src,
+        "return main && memberWakeReportOn(main) ? 'group' : 'never'",
+        "return 'group'",
+        'effectiveWake 的开关归一'
+      ),
+    expect: ['3a', '3b', '5c', '12d']
+  },
+  {
+    name: 'record-raw-wake',
+    desc: 'recordConclusion 回到直接筛原始 d.wake（唤醒与进度提示两处不同源）',
+    apply: (src) =>
+      mustReplace(
+        src,
+        'closing.filter((d) => effectiveWake(main, d) !== \'never\')',
+        "closing.filter((d) => d.wake !== 'never')",
+        'recordConclusion 的进度提示判定'
+      ),
+    expect: ['16a']
+  },
+  {
+    name: 'receipt-raw-wake',
+    desc: 'sendToMember 的回执回到原始 wake 参数（提示与实际走的支不一致）',
+    apply: (src) => mustReplace(src, 'const eff = effectiveWake(main, { wake })', 'const eff = wake', 'sendToMember 的回执判定'),
+    expect: ['16b']
+  },
+  {
+    name: 'reply-raw-wake',
+    desc: 'replyTask 的回执回到原始 hit.wake（说「已回复用户」其实已交给主智能体）',
+    apply: (src) => mustReplace(src, 'const eff = effectiveWake(main, hit)', 'const eff = hit.wake', 'replyTask 的回执判定'),
+    expect: ['16c']
+  },
+  {
+    name: 'plan-raw-wake',
+    desc: 'planConclusion 的 groups 回到原始 d.wake（开关开着也不回流，但回执说回流）',
+    apply: (src) =>
+      mustReplace(
+        src,
+        "const groups = new Set(closing.filter((d) => eff(d) === 'group').map((d) => d.group))",
+        "const groups = new Set(closing.filter((d) => d.wake === 'group').map((d) => d.group))",
+        'groups 经 eff'
+      ),
+    expect: ['12a', '12b', '12c', '13a', '13b', '13c', '14d', '16d']
   }
 ]
 

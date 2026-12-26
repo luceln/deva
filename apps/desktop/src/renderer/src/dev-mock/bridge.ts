@@ -1079,6 +1079,10 @@ function createMockApi(): Record<string, unknown> {
   const failedOnce = new Set<string>()
   /** 授权开关「写失败一次」的演示位：`__previewAutonomyFailOnce()` 置位，下次 Set 回 ok:false。 */
   let autonomyFailOnce = false
+  /* #201 成员交差回流开关的预览态两份值：全局默认（出厂 true）与「写失败一次」演示位。
+     会话级那一份直接挂在 mockSessions 行上（`row.memberWakeReport`，undefined = 跟随全局）。 */
+  let wakeReportDefault = true
+  let wakeReportFailOnce = false
   const publishSessions = (): void => {
     sessionSubs.forEach((f) => f())
   }
@@ -2129,6 +2133,41 @@ function createMockApi(): Record<string, unknown> {
       },
       __previewAutonomyFailOnce: () => {
         autonomyFailOnce = true
+        return Promise.resolve(true)
+      },
+      /*
+       * #201 成员交差回流开关（真实现见 main/services/member-wake-report.ts）。
+       * get 回**会话层显式设置的三态**（null = 没设过、跟随全局默认）；set 真写 `mockSessions` 并广播，
+       * 菜单重开时勾选才跟着变。全局默认那一路存在 `wakeReportDefault`（出厂 true）。
+       * `__previewWakeReportFailOnce()` 让下一次 Set 回 ok:false，验失败保留原值 + toast。
+       */
+      memberWakeReportGet: (mainId: string) => {
+        const v = autonomyRow(mainId)?.memberWakeReport
+        return delay(v === true || v === false ? v : null)
+      },
+      memberWakeReportSet: (req: { mainId: string; enabled: boolean | null }) => {
+        const row = autonomyRow(req?.mainId ?? '')
+        if (!row) return delay({ ok: false })
+        if (wakeReportFailOnce) {
+          wakeReportFailOnce = false
+          return delay({ ok: false })
+        }
+        if (req?.enabled === true || req?.enabled === false) row.memberWakeReport = req.enabled
+        else delete row.memberWakeReport
+        publishSessions()
+        return delay({ ok: true })
+      },
+      memberWakeReportDefaultGet: () => delay(wakeReportDefault),
+      memberWakeReportDefaultSet: (req: { enabled: boolean }) => {
+        if (wakeReportFailOnce) {
+          wakeReportFailOnce = false
+          return delay({ ok: false })
+        }
+        wakeReportDefault = req?.enabled === true
+        return delay({ ok: true })
+      },
+      __previewWakeReportFailOnce: () => {
+        wakeReportFailOnce = true
         return Promise.resolve(true)
       },
       /*

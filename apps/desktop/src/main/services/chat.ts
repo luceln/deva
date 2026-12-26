@@ -12,6 +12,8 @@ import type {
   ChatModelSwapApplyRequest,
   ChatModelSwapScanRequest,
   ChatMemberModelAutonomySetRequest,
+  ChatMemberWakeReportSetRequest,
+  ChatMemberWakeReportDefaultSetRequest,
   ChatRenameSessionRequest,
   ChatResolveReqPayload,
   ChatRewindApplyRequest,
@@ -56,6 +58,12 @@ import {
 } from './model-resolve'
 import { applyModelSwap, scanSessionsByModel } from './model-swap'
 import { getMemberModelAutonomy, setMemberModelAutonomy } from './member-model-autonomy'
+import {
+  getMemberWakeReportSetting,
+  readMemberWakeReportDefault,
+  setMemberWakeReport,
+  setMemberWakeReportDefault
+} from './member-wake-report'
 import { listProvidersWithUnusableKey } from './model-availability'
 import {
   createTask,
@@ -1078,6 +1086,32 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     'chat:member-model-autonomy-set',
     (_e, payload: ChatMemberModelAutonomySetRequest): { ok: boolean } => ({
       ok: setMemberModelAutonomy(payload?.mainId ?? '', payload?.enabled === true)
+    })
+  )
+
+  /*
+   * #201「成员交差回流主智能体」开关：会话级那一个是真正生效的一层，全局那一个是「新建会话默认」。
+   *
+   * 判定只在主进程（`member-wake-report.ts` / `chat-members.ts` 的 `effectiveWake`）——界面只读写这一格。
+   * get 回的是**会话层显式设置的三态**（`null` = 没设过、跟随全局默认），界面据此显示「跟随全局 / 开 / 关」；
+   * 有效值（会话值 ?? 全局默认）由主进程在交付时算，界面不复算。
+   */
+  ipcMain.handle(
+    'chat:member-wake-report-get',
+    (_e, payload: { mainId?: string }): boolean | null => getMemberWakeReportSetting(payload?.mainId ?? '')
+  )
+  ipcMain.handle(
+    'chat:member-wake-report-set',
+    (_e, payload: ChatMemberWakeReportSetRequest): { ok: boolean } => ({
+      // enabled 传 null（或没传）= 恢复跟随全局默认（删掉会话属性）。
+      ok: setMemberWakeReport(payload?.mainId ?? '', payload?.enabled ?? null)
+    })
+  )
+  ipcMain.handle('chat:member-wake-report-default-get', (): boolean => readMemberWakeReportDefault())
+  ipcMain.handle(
+    'chat:member-wake-report-default-set',
+    (_e, payload: ChatMemberWakeReportDefaultSetRequest): { ok: boolean } => ({
+      ok: setMemberWakeReportDefault(payload?.enabled === true)
     })
   )
 

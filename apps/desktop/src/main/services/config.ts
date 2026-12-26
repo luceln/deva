@@ -65,6 +65,17 @@ export interface UpdateConfig {
 }
 
 /**
+ * `config.json` 顶层 `memberWakeReport` 段（#201）：「成员交差回流主智能体」的**全局默认**——
+ * 也就是设置页那一项「新建会话默认是否回流」，出厂 `true`。改它只改默认值，不去改写已有会话各自的设置。
+ * 与其它段一样，这里只作文档与字段对照的单一声明；读取端是 `member-wake-report.ts` 的
+ * `readMemberWakeReportDefault`（严格 `=== false` 才算关），写入口是 `setMemberWakeReportDefault`。
+ */
+export interface MemberWakeReportConfig {
+  /** 新建会话默认的「成员交差回流主智能体」；缺省 / 非布尔都按出厂 `true`（要关掉必须显式关）。 */
+  default?: boolean
+}
+
+/**
  * `config.json` 顶层 `knowledge` 段（#106 / #144）：知识模块总开关与联网调研门配置。
  * 只作文档与字段对照的单一声明——读取端（`knowledge.ts` 的 `knowledgeEnabled`、
  * `network-research-gate.ts` 的 `readNetworkConfig`）各自 try/catch 回落。

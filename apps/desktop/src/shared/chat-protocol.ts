@@ -553,6 +553,28 @@ export interface ChatMemberModelAutonomySetRequest {
 }
 
 /**
+ * 「成员交差回流主智能体」开关（#201）的会话级写入请求。
+ *
+ * 语义（用户已拍板，决策 eec4588b）：
+ *  - 只管「交差」这一档（成员任务完成时回不回流主智能体），不管讨论期的「发言档」；
+ *  - `enabled = true / false`：写这一格的会话设置——它是**真正生效的那一层**，可覆盖全局默认；
+ *  - `enabled = null`：恢复跟随全局默认（删掉会话设置）；
+ *  - 群聊会话（`group === true`，见 #154）在交差档恒回流、这里关不掉。
+ *
+ * 存在会话属性上（`StoredSession.memberWakeReport`）；全局默认在 `config.json` 的
+ * `memberWakeReport.default`（「新建会话默认是否回流」，出厂 true）。见 chat:member-wake-report-set。
+ */
+export interface ChatMemberWakeReportSetRequest {
+  mainId: string
+  enabled: boolean | null
+}
+
+/** 写「新建会话默认是否回流」（全局默认，出厂 true）的请求。见 chat:member-wake-report-default-set。 */
+export interface ChatMemberWakeReportDefaultSetRequest {
+  enabled: boolean
+}
+
+/**
  * 切换单个成员模型的结果（服务层唯一判定，见 chat-members.ts switchMemberModel）。
  *
  * 刻意做成带 `status` 的判别联合而不是布尔：用户与模型都要能分清
