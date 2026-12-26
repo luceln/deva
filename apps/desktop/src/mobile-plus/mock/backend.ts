@@ -123,6 +123,10 @@ export class MockBackend implements MockBridge, MockLinkHost {
         this.setBusy(sid, false)
         this.mockLink?.syncSession(sid)
       },
+      // 插入消息送达（这一轮收尾时）：补进 mock 的历史，随 endTurn 的历史帧一起推给 App。
+      appendUser: (sid, text, files) => {
+        this.appendUser(sid, text, files)
+      },
       sync: (sid) => {
         this.mockLink?.syncSession(sid)
         this.notify()

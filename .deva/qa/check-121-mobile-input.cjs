@@ -17,8 +17,9 @@
  *   A7 能力收回（`plus_caps` 不再含 `chat`）：输入框回到原版（不再有 `/` 联想、不受二开草稿控制）。
  *   A8 回合进行中（busy）带附件的消息照常发出：不再被拦（无「带附件的消息请等这一轮结束」toast），`send` 帧带附件 id，
  *      输入框清空；待送达插入胶囊只有附件时显示附件名、带文字时显示回形针计数。
- *   B mock 预览（`?mock=1#o=mock-desk.mock-main`）：长按引用 → 发送后消息里出现引用块；回合进行中插一句出现插入胶囊；
- *      点停止后插入消息退回输入框；`/rewind` 打开回滚面板；无 pageerror、无横向溢出。
+ *   B mock 预览（`?mock=1#o=mock-desk.mock-main`）：长按引用 → 发送后消息里出现引用块；回合进行中插一句出现插入胶囊、
+ *      送达前不占对话流气泡；点停止后插入消息退回输入框、发件箱里这条跟着撤掉（不留「消息没有送达」）；
+ *      `/rewind` 打开回滚面板；无 pageerror、无横向溢出。
  *   C mock 回合进行中插入带附件的消息：不弹拦截 toast、出现带附件名的待送达胶囊、输入框清空、outbox 对上回执
  *      （历史里出现带附件的用户消息，无乐观气泡 / 失败态），回合收尾胶囊收起。
  *
@@ -29,6 +30,7 @@
  *   no-insert-capsule    不渲染 `InsertCapsule` → A5 插入胶囊断言必须变红。
  *   no-returned-restore  收到 `plus_chat_returned` 不放回草稿 → A6 退回输入框断言必须变红。
  *   no-busy-attach       把「busy + 附件」拦截注回 `Composer.send` → A8 带附件照常发出的断言必须变红。
+ *   insert-optimistic    插入重新按普通消息在对话流里乐观上屏（`chat.tsx` 去掉插入过滤）→ B「未送达前不占气泡」必须变红。
  *
  * 用法：
  *   node .deva/qa/check-121-mobile-input.cjs
@@ -51,11 +53,12 @@ const CFG = path.join(APP, '.qa121-input.tmp.config.ts')
 const PLUS_COMPOSER = path.join(APP, 'src', 'mobile-plus', 'features', 'chat', 'PlusComposer.tsx')
 const PLUS_BRIDGE = path.join(APP, 'src', 'mobile-plus', 'plus-bridge.tsx')
 const COMPOSER = path.join(APP, 'src', 'mobile', 'composer.tsx')
+const CHAT = path.join(APP, 'src', 'mobile', 'chat.tsx')
 /** 判据上传用的临时附件（真实文件，上传走后返回文件名的路径）；跑完删掉。 */
 const TMP_ATTACH_NAME = 'qa-attach-report.txt'
 const TMP_ATTACH = path.join(require('os').tmpdir(), `deva-qa-${process.pid}-${TMP_ATTACH_NAME}`)
 
-const BREAKS = ['no-quote-compose', 'no-mention', 'no-rewind-cmd', 'no-insert-capsule', 'no-returned-restore', 'no-busy-attach']
+const BREAKS = ['no-quote-compose', 'no-mention', 'no-rewind-cmd', 'no-insert-capsule', 'no-returned-restore', 'no-busy-attach', 'insert-optimistic']
 if (BREAK && !BREAKS.includes(BREAK)) {
   console.error(`未知的 --break=${BREAK}（可选：${BREAKS.join(' / ')}）`)
   process.exit(1)
@@ -803,6 +806,15 @@ async function runMock(browser, width) {
     const capN = await page.evaluate(() => document.querySelectorAll('.mx-ins').length)
     check(`W${width} B 回合进行中插入一句出现待送达胶囊（仅 1 条）`, !!insSent && !!cap && capN === 1 && !cap.includes('条'), `${(cap || '').replace(/\n/g, ' | ')}`)
 
+    /*
+     * 插入在送达之前不是对话里的一条消息（主进程还挂在 `pendingInserts` 队列里，能撤回）；电脑端那时也只有
+     * 输入框上方的待送达胶囊，所以手机端不把这条画进对话流，免得比电脑端先上屏、送达后又跳到回复中间。
+     */
+    const insBubble = await page.evaluate(
+      () => [...document.querySelectorAll('.msgs .u-wrap.is-out')].filter((e) => (e.innerText || '').includes('插一句')).length
+    )
+    check(`W${width} B 回合进行中插入未送达前不占对话流气泡`, insBubble === 0, `is-out 含「插一句」=${insBubble}`)
+
     /* 停止这一轮（输入框已清空 → 按钮是停止键）：未送达的插入退回输入框。 */
     const stopped = await page.evaluate(() => {
       const b = document.querySelector('.cmp__go.is-stop')
@@ -822,6 +834,14 @@ async function runMock(browser, width) {
     check(`W${width} B 停止回合后待送达的插入退回输入框（输入框正好是「插一句」）`, !!stopped && !!back, JSON.stringify(back))
     const insGone = await waitFn(page, () => (document.querySelector('.mx-ins') ? null : true), null, 3000)
     check(`W${width} B 退回后插入胶囊收起`, !!insGone)
+    /* 退回输入框之后发件箱里那条插入也要没了：留着会在一轮结束后变成「消息没有送达」挂在对话流末尾，正文却已在输入框里。 */
+    const gone = await sleep(600).then(() =>
+      page.evaluate(() => ({
+        out: [...document.querySelectorAll('.msgs .u-wrap.is-out')].filter((e) => (e.innerText || '').includes('插一句')).length,
+        fail: document.querySelectorAll('.msgs .u-fail').length
+      }))
+    )
+    check(`W${width} B 退回输入框后发件箱不再挂着这条插入`, gone.out === 0 && gone.fail === 0, JSON.stringify(gone))
     await clearInput(page)
 
     /* `/rewind`：mock 里唤出回滚面板并列出轮次。 */
@@ -960,6 +980,12 @@ function patchDisk() {
       /if \(verdict !== 'send'\) return\n/,
       "if (verdict !== 'send') return\n    if (busy && okFiles.length) return store.toast('这一轮还在进行中，带附件的消息请等它结束后再发。', false)\n"
     )
+  else if (BREAK === 'insert-optimistic')
+    patchFile(
+      CHAT,
+      /const outgoing = \(store\.outbox\.get\(sid\) \?\? \[\]\)\.filter\(\(o\) => !o\.insert \|\| o\.state === 'failed'\)/,
+      'const outgoing = store.outbox.get(sid) ?? []'
+    )
 }
 function restoreDisk() {
   for (const o of orig) {
@@ -978,18 +1004,28 @@ const BREAK_CASES = {
   'no-rewind-cmd': { run: (page) => runSlash(page), red: 'A3 `/rewind` 唤出回滚面板', say: '不认 /rewind 后唤出回滚面板的断言确变红' },
   'no-insert-capsule': { run: (page) => runInserts(page), red: 'A5 plus_chat_inserts 出现待送达插入胶囊', say: '不渲染插入胶囊后胶囊断言确变红' },
   'no-returned-restore': { run: (page) => runReturned(page), red: 'A6 plus_chat_returned 把正文放回输入框', say: '退回不放回草稿后退回输入框断言确变红' },
-  'no-busy-attach': { run: (page) => runBusyAttach(page), red: 'A8 回合进行中带附件照常发出', say: '把 busy + 附件拦截注回后带附件照常发出的断言确变红' }
+  'no-busy-attach': { run: (page) => runBusyAttach(page), red: 'A8 回合进行中带附件照常发出', say: '把 busy + 附件拦截注回后带附件照常发出的断言确变红' },
+  'insert-optimistic': {
+    /* 这条断言在 mock 页（B 段），要整台 browser 自己开页，不走 runBreak 的 harness 页。 */
+    ownPage: true,
+    run: (browser) => runMock(browser, 390),
+    red: 'W390 B 回合进行中插入未送达前不占对话流气泡',
+    say: '把插入按普通消息乐观上屏后「未送达前不占气泡」的断言确变红'
+  }
 }
 
 async function runBreak(browser) {
   const c = BREAK_CASES[BREAK]
-  const { page, errors, chat } = await openHarness(browser, 390)
-  try {
-    check(`break ${BREAK} 注入生效：对话页打开`, !!chat)
-    await c.run(page)
-    check(`break ${BREAK} 无 pageerror`, errors.length === 0, errors.join(' | '))
-  } finally {
-    await page.close().catch(() => {})
+  if (c.ownPage) await c.run(browser)
+  else {
+    const { page, errors, chat } = await openHarness(browser, 390)
+    try {
+      check(`break ${BREAK} 注入生效：对话页打开`, !!chat)
+      await c.run(page)
+      check(`break ${BREAK} 无 pageerror`, errors.length === 0, errors.join(' | '))
+    } finally {
+      await page.close().catch(() => {})
+    }
   }
   const red = results.find((r) => r.id.startsWith(c.red))
   const ok = !!red && !red.good

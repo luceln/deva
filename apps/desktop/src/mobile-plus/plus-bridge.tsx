@@ -82,6 +82,21 @@ export interface MockBridge {
 
 const noopPlus = (): PlusSource | undefined => undefined
 
+/**
+ * 把某会话发件箱里还没失败的插入条目撤掉（`plus_chat_returned` 退回输入框与「撤回」两条路都调）。
+ *
+ * 撤回 / 退回之后这条插入已不在主进程的待送达队列里（`plus_chat_inserts` 快照随之变空），正文也放回了输入框；
+ * 发件箱里若还留着它，这一轮结束时 `mobile/outbox.ts` 的 settle 会把它标成「消息没有送达」并走进对话流，
+ * 看着像发重了一遍。
+ */
+function dropInsertEntries(
+  entries: AppBridgeApi['outbox']['outbox'],
+  discard: AppBridgeApi['outbox']['discard'],
+  sid: string
+): void {
+  for (const o of entries.get(sid) ?? []) if (o.insert && o.state !== 'failed') discard(sid, o.id)
+}
+
 /** 生产连接的 bridge：`plus` 只来自真实帧。 */
 export function usePlusBridge(api: AppBridgeApi): AppBridgeState {
   const real = useSyncExternalStore(realPlus.subscribe, realPlus.getPlus)
@@ -233,10 +248,11 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
   useEffect(() => {
     if (!chatReturned) return
     return chatReturned((ev) => {
+      dropInsertEntries(outbox.outbox, outbox.discard, ev.sid)
       restoreDraftText(ev.sid, ev.text)
       if (ev.attachments.length) toast(t('insertReturnedFiles', { n: ev.attachments.length }), false)
     })
-  }, [chatReturned, toast])
+  }, [chatReturned, outbox.outbox, outbox.discard, toast])
 
   // 真实连接：写请求的发送器、toast、结项后的会话跳转、主对话信息都由这里注入。
   useEffect(() => {
@@ -524,7 +540,12 @@ function buildChatExt(args: {
   if (afterOutgoing.length > 0) ext.afterOutgoing = afterOutgoing
   // #121 流式草稿不在 history 里：把草稿对象当增长信号交给对话页（每次增量都是新对象），
   // 这样思考 / 工具行 / 正文陆续到达时也按「在底部才跟随」的规则贴底（原版只认 history 等依赖）。
-  ext.followKey = live?.stream
+  /*
+   * 「跟着贴底」的信号（见 chat.tsx 的 useLayoutEffect）：草稿每次增长换一个字符串（同 mid 的 rev 单调），
+   * 待送达插入胶囊的条数也算进去——胶囊进出停靠区会让消息列表变高 / 变矮，少这一项时胶囊出现后列表会停在
+   * 离底一段的位置，要等下一次草稿增量才贴回去（判据 check-121-mobile-chat 的 F3 抓到的就是这一帧）。
+   */
+  ext.followKey = `${live?.inserts?.length ?? 0}|${live?.stream ? `${live.stream.mid}:${live.stream.rev}` : '-'}`
 
   // #121 阶段 2 输入框能力（引用条 / `/` 指令 / `@` 提及 / 回合中插入）：只在电脑端声明 `chat` 能力时接上；
   // 旧电脑端没有 `chatAct` / `chatReturned`，输入框保持原版行为（不接管正文与提交）。
@@ -565,6 +586,7 @@ function buildChatExt(args: {
           pending={live.inserts}
           act={plus.chatAct}
           onReturned={(text, files) => {
+            dropInsertEntries(api.outbox.outbox, api.outbox.discard, sid)
             restoreDraftText(sid, text)
             if (files > 0) api.toast(t('insertReturnedFiles', { n: files }), false)
           }}

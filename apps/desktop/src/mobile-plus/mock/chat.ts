@@ -22,6 +22,8 @@ export interface MockChatHost {
   endTurn(sid: string, text: string): void
   /** 改写了历史 / 会话：推最新历史与会话帧。 */
   sync(sid: string): void
+  /** 插入消息送达（这一轮收尾时）：按发送顺序补进对话记录，与主进程「下一步才看到」的时机一致。 */
+  appendUser?(sid: string, text: string, files?: string[]): void
   /** 回合被停止 / 出错：未送达的插入合并后退回输入框（对应真实连接的 `plus_chat_returned`）。 */
   returned?(sid: string, text: string, attachments: string[]): void
   notify(): void
@@ -164,8 +166,11 @@ export function createMockChat(host: MockChatHost): {
         timers.delete(sid)
         drafts.delete(sid)
         todos.delete(sid)
-        // 一轮正常收尾：待送达的插入已随这一轮送达（记录里已有这条用户消息），胶囊收起。
+        // 一轮正常收尾：待送达的插入在这一步才算送达（主进程里是下一步的 `takeInserts`），
+        // 逐条按发送顺序补进对话记录（带附件的一条带上附件名），胶囊这才收起。
+        const delivered = pending.get(sid) ?? []
         pending.delete(sid)
+        for (const x of delivered) host.appendUser?.(sid, x.text, x.attachments)
         host.notify()
         host.endTurn(sid, reply)
       }]

@@ -29,7 +29,12 @@ export function ChatPage({ store, sid, ext }: { store: Store; sid: string; ext?:
   const persona = ext?.persona ?? (session ? store.personas.get(session.personaId ?? 'general') : undefined)
   const seed = ext?.seed ?? session?.personaId
   const history = ext?.history ?? store.hist.get(sid)
-  const outgoing = store.outbox.get(sid) ?? []
+  /*
+   * 回合中插入的消息（`o.insert`）送达之前不是对话里的一条消息：电脑端那时也只有输入框上方的「待插入」胶囊
+   * （见 chat-turns.ts 的 pendingInserts / views.ts 的 insert 块），所以不把它画成对话流里的用户气泡——
+   * 否则它比电脑端先上屏，送达后又出现在当前回复的中间，与先显示的那条对不上位置。失败的仍要显示（重发 / 删除）。
+   */
+  const outgoing = (store.outbox.get(sid) ?? []).filter((o) => !o.insert || o.state === 'failed')
   // 这个对话的交互卡：自己的排在末尾；成员在等你的（显示在主对话里，见 member-asks.tsx）排在最后，不挡主对话的输入和进度。
   // 成员会话页额外认一层 member.id / view.sessionId：成员卡的 promptSid 是主对话 id，不补这层它的审批卡会被滤掉（#143）。
   const memberId = ext?.memberId

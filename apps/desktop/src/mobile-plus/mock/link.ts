@@ -186,10 +186,18 @@ export class MockLink {
     const refused = this.host.rejectSend(sid, text, files)
     if (refused) return { ok: false, message: refused }
     const names = files?.map((uid) => this.uploaded.get(uid) ?? uid)
-    // #121：发送时会话正忙 → 这条是「待送达的插入消息」（带附件也一样），mock 记下来供「撤回」取回。
+    /*
+     * #121：发送时会话正忙 → 这条是「待送达的插入消息」（带附件也一样），mock 记下来供「撤回」取回。
+     * 与主进程一致（`chat-turns.ts` 的 `insertMessage`）：插入**不立刻**进对话记录，那时界面上只有输入框上方的
+     * 待送达胶囊，要等这一轮收尾才由流式模拟按发送顺序补进历史（见 `mock/chat.ts` 的收尾步）；因此回执也不带
+     * 对话记录的 id。手机端不该把它当普通消息先显示在对话流里。
+     */
     const insert = this.host.session(sid)?.busy === true
-    const { at } = this.host.appendUser(sid, text, names)
-    this.emitHistory(sid)
+    let at: string | undefined
+    if (!insert) {
+      at = this.host.appendUser(sid, text, names).at
+      this.emitHistory(sid)
+    }
     this.host.setBusy(sid, true, t('busy'))
     this.emitSession(sid)
     const existing = this.replies.get(sid)
