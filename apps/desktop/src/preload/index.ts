@@ -171,6 +171,11 @@ export interface ChatSessionMeta {
   members?: MemberMeta[]
   /** 成员会话所属的主对话 id（成员会话不进左侧列表，故列表里的对话恒无此字段）。 */
   parentId?: string
+  /**
+   * 这条会话有没有待确认的需求卡（#193，与 `chat-store.ts` 的 `ChatSessionMeta.pendingReq` 对齐）。
+   * 只给主进程的 `plus_requests` 聚合扫描用来跳过读盘，渲染层不读它。
+   */
+  pendingReq?: boolean
 }
 
 /** 项目成员（与 services/members.ts 的 MemberRef 对齐）。 */

@@ -309,6 +309,18 @@ export interface ChatSessionMeta {
   /** 最近一次「有动作」（回合里调过工具）的时刻与当时用户原话摘要（#59 最近事项用）。见 StoredSession.lastActivityAt。 */
   lastActivityAt?: number
   lastActivityText?: string
+  /**
+   * 这条会话里有没有**待确认**的需求卡（`reqproposals` 里存在 `status === 'pending'` 的条目）。
+   *
+   * `plus_requests` 的聚合扫描要遍历全部会话（`remote/web/requests.ts` 的 `readRequestsState`），
+   * 而要判断「有没有」原本只能把整份会话文件 `readFileSync + JSON.parse` 一遍——本机 53 个会话 105MB
+   * 实测 2.8 秒，还会把主进程 event loop 占死、把手机首屏的 `history` 帧挡在后面（#193）。有了这个
+   * 布尔，绝大多数会话只读索引就能跳过，不必开文件。
+   *
+   * `undefined` = 旧索引 / 还没回填，**不能当成「没有」**：那会把坏文件或尚未回填的会话里的待确认卡漏掉，
+   * 调用方遇到 `undefined` 仍然要读盘，读到之后再回填（见 `markPendingReq`）。
+   */
+  pendingReq?: boolean
 }
 
 /**
@@ -353,6 +365,12 @@ const sessionCache = new Map<string, StoredSession>()
 // id -> 元信息（左侧列表的真源，内存态）。ensureSession 即时写入、save 落盘；null = 尚未载入。
 let indexCache: Map<string, ChatSessionMeta> | null = null
 
+/** 待确认需求卡的判定：`reqproposals` 里有没有 `status === 'pending'` 的条目（索引标记与读盘函数同一口径）。 */
+function hasPendingReq(props: StoredSession['reqproposals']): boolean {
+  if (!props || typeof props !== 'object' || Array.isArray(props)) return false
+  return Object.values(props).some((e) => e?.status === 'pending')
+}
+
 function metaOf(s: StoredSession): ChatSessionMeta {
   return {
     id: s.id,
@@ -367,7 +385,8 @@ function metaOf(s: StoredSession): ChatSessionMeta {
     ...(s.members?.length ? { members: s.members } : {}),
     ...(s.parentId ? { parentId: s.parentId } : {}),
     ...(typeof s.lastActivityAt === 'number' ? { lastActivityAt: s.lastActivityAt } : {}),
-    ...(typeof s.lastActivityText === 'string' && s.lastActivityText ? { lastActivityText: s.lastActivityText } : {})
+    ...(typeof s.lastActivityText === 'string' && s.lastActivityText ? { lastActivityText: s.lastActivityText } : {}),
+    pendingReq: hasPendingReq(s.reqproposals)
   }
 }
 
@@ -427,6 +446,9 @@ export function isIndexTrusted(): boolean {
 /**
  * 索引落盘（**唯一**清 dirty 的地方）。**返回是否写成功。**
  *
+ * 导出给 `remote/web/requests.ts` 的 `readRequestsState` 用：它把旧索引缺的 `pendingReq` 一次性回填完
+ * 再调这里落一次盘（#193，见那里的顶部注释）。
+ *
  * 以前静默吞掉：理由是「单条对话文件已是真源，下次成功保存即自愈」。作为后台自愈路径这没问题，但
  * `save()` 必须知道结果——索引没更新，`listSessions` 读到的仍是旧列表，用户那边就是「没保存」。
  * `indexCache` 尚未建立（还没列过会话）时返回 true：没有要写的东西，不算失败。
@@ -437,7 +459,7 @@ export function isIndexTrusted(): boolean {
  * 所以清标记放在**写出成功之后**，而且写出的是 `indexCache` 的全量（`indexCache` 由 ensureIndex 全量重建
  * 或由 save 逐条维护，两者都保证覆盖所有已知会话）。
  */
-function persistIndex(): boolean {
+export function persistIndex(): boolean {
   if (!indexCache) return true
   try {
     writeFileAtomic(indexPath(), JSON.stringify([...indexCache.values()], null, 2))
@@ -786,15 +808,56 @@ export function peekSessionLite(id: string): { hasDialogue: boolean } {
  * 文件不存在 / 解析失败 / 字段形状不对 → undefined。
  */
 export function peekReqProposals(id: string): Record<string, ReqProposalEntry> | undefined {
+  const r = probeReqProposals(id)
+  if (!r.ok) return undefined
+  return Object.keys(r.props).length ? r.props : undefined
+}
+
+/**
+ * 读出某会话的需求卡边车的**原始**结果，把「读不出来」与「读出来了、里面没有」分开（#193）。
+ *
+ * `peekReqProposals` 把两者都压成 `undefined`——对它的两个调用方没问题（读不出就当没有），但
+ * `readRequestsState` 要拿这个结论**回填索引**并永久跳过该会话：把「读不出来」也标成「没有 pending」，
+ * 坏文件里的待确认卡就再也不会出现在手机上。所以这里保留三态，回填只在 `ok` 时才写。
+ */
+function probeReqProposals(id: string): { ok: true; props: Record<string, ReqProposalEntry> } | { ok: false } {
   const cached = sessionCache.get(id)
-  if (cached) return cached.reqproposals
+  if (cached) {
+    const props = cached.reqproposals
+    return { ok: true, props: props && typeof props === 'object' && !Array.isArray(props) ? props : {} }
+  }
   try {
     const s = JSON.parse(readFileSync(fileForId(id), 'utf8')) as StoredSession
     const props = s?.reqproposals
-    return props && typeof props === 'object' && !Array.isArray(props) ? props : undefined
+    return { ok: true, props: props && typeof props === 'object' && !Array.isArray(props) ? props : {} }
   } catch {
-    return undefined
+    return { ok: false }
   }
+}
+
+/**
+ * 只读判断某会话有没有**待确认**的需求卡（#193）。`true` / `false` = 真的读到了；`undefined` = 读不出来
+ * （文件不在 / 解析失败）。调用方不能把 `undefined` 当成「没有」——那会把坏文件里的卡永久漏掉。
+ *
+ * 与 `peekReqProposals` 同源（同一份读盘逻辑），只是多保留了「读不出来」这一态。
+ */
+export function peekPendingReq(id: string): boolean | undefined {
+  const r = probeReqProposals(id)
+  if (!r.ok) return undefined
+  return hasPendingReq(r.props)
+}
+
+/**
+ * 把「有没有待确认需求卡」的结论回填进索引（#193）。只改内存里这一条，**不落盘**：调用方遍历完一起
+ * `persistIndex()` 一次，免得一个会话写一趟 `_index.json`。返回是否真有变化（没变化不必写盘）。
+ *
+ * 索引里没有这条（还没建索引 / 会话已删）时返回 false——那种情况本来就没有可回填的条目。
+ */
+export function markPendingReq(id: string, pending: boolean): boolean {
+  const m = indexCache?.get(id)
+  if (!m || m.pendingReq === pending) return false
+  indexCache!.set(id, { ...m, pendingReq: pending })
+  return true
 }
 
 /** 消息里有没有一轮对话（至少一条 `user` 或 `assistant` 角色的消息）。见 `peekSessionLite`。 */
