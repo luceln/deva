@@ -23,7 +23,7 @@ import { createMockBoardAct } from './board-act'
 import { createMockChat } from './chat'
 import { createMockModelAct, MODEL_SETTINGS } from './models'
 import { createMockUpdate } from './update'
-import { BOARD, INLINE_REQUEST, MAIN_SID, MEMBERS, MESSAGES, PERSONAS, REQUESTS, SESSIONS, initialRuntime } from './data'
+import { BOARD, INLINE_REQUEST, MAIN_SID, MEMBERS, MESSAGES, MOCK_THINKING, PERSONAS, REQUESTS, SESSIONS, initialRuntime } from './data'
 import { PREVIEWS } from './previews'
 import { MockLink, type MockLinkHost } from './link'
 
@@ -442,6 +442,11 @@ export class MockBackend implements MockBridge, MockLinkHost {
       chatLive: (sid) => this.chat.live(sid),
       chatAct: this.chat.act,
       chatRewind: true,
+      // #203 占位块按需拉取：mock 直接查内存表（键 `${sid}|${src}|${id}`），查不到回 not-found（同电脑端删轮后的表现）。
+      chatThinking: (sid, src, id) => {
+        const text = MOCK_THINKING[`${sid}|${src}|${id}`]
+        return Promise.resolve(text === undefined ? { ok: false as const, error: 'not-found' as const } : { ok: true as const, text })
+      },
       chatReturned: (cb) => {
         this.returnedSubs.add(cb)
         return () => {

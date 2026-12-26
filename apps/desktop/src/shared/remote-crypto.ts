@@ -238,8 +238,23 @@ export class SecureChannel {
 
   /** 对象 → 加密帧。 */
   seal(payload: unknown): SealedFrame {
+    return this.sealAt(this.sendSeq++, payload)
+  }
+
+  /**
+   * 试封（#203）：封出来的帧 JSON 超过 `maxChars` 就返回 `{ tooLarge }`，**且不消耗发送序号**。
+   * 被拦下的帧对端收不到，序号不能前进——否则下一条帧的序号对不上，对端解不开只能断开。
+   */
+  sealWithin(payload: unknown, maxChars: number): { text: string } | { tooLarge: number } {
+    const text = JSON.stringify(this.sealAt(this.sendSeq, payload))
+    if (text.length > maxChars) return { tooLarge: text.length }
+    this.sendSeq++
+    return { text }
+  }
+
+  private sealAt(seq: number, payload: unknown): SealedFrame {
     const plain = enc.encode(JSON.stringify(payload))
-    const box = chacha20poly1305(this.sendKey, nonceOf(this.sendSeq++)).encrypt(plain)
+    const box = chacha20poly1305(this.sendKey, nonceOf(seq)).encrypt(plain)
     return { t: 'x', d: b64uEncode(box) }
   }
 

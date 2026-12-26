@@ -2,7 +2,7 @@ import { existsSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { DisplayBlock, DisplayMessage, NoticeCode } from '../../../../shared/chat-protocol'
 import type { MessageLevel } from '../../../../shared/remote-web-plus'
-import { partVisible, toolCommandOf } from '../../../../shared/remote-web-plus'
+import { partVisible, toolBodyText, toolCommandOf } from '../../../../shared/remote-web-plus'
 import { agentReceipt, askReceipt, autotaskReceipt, planReceipt } from '../../../../shared/remote-receipts'
 import type { PromptView } from '../../../../shared/remote-views'
 import type {
@@ -15,8 +15,10 @@ import type {
   WebPersona,
   WebPromptMember,
   WebReceipt,
-  WebSpeaker
+  WebSpeaker,
+  WebPartSrc
 } from '../../../../shared/remote-web'
+import { THINKING_INLINE_CHARS, TOOL_COMMAND_PREVIEW_CHARS } from '../../../../shared/remote-web'
 import { listTasks } from '../../tasks'
 import { previewIndexBySourceSync, previewDir } from '../../previews'
 import { deliveredEntries, usablePath } from '../../deliverables'
@@ -105,11 +107,34 @@ function previewsBySource(sid: string): Map<string, WebDeliveredPreview> {
 
 /* 过程块可见性（档位 → thinking / tool）：判定在 `shared/remote-web-plus.ts` 的 `partVisible`（与手机端共用）。 */
 
-/** 工具块 → 手机折叠行 part（#137）：命令取 `toolCommandOf(args.command)`（与流式 tool 帧同一口径）、摘要取展示投影已有的 summary，不下发完整入参与结果。 */
+/**
+ * 工具块 → 手机折叠行 part（#137）：命令取 `toolCommandOf(args.command)`（与流式 tool 帧同一口径），不下发完整入参与结果。
+ * #203 命令与摘要都不再内联：`command` 只留折叠行显示的前 `TOOL_COMMAND_PREVIEW_CHARS` 字符，`chars` 是展开正文
+ * （`toolBodyText(完整命令, 摘要)`）的长度，`id` = tool_use id（与展示下标无关），手机点开时按 `(sid, 'tool', id)` 拉。
+ * 既没有命令也没有摘要（如只回了个 ok 的调用）没什么可拉的，照旧只带 name。
+ */
 function toolPart(b: Extract<DisplayBlock, { kind: 'tool' }>): WebPart {
   const command = toolCommandOf(b.args)
-  const text = b.summary?.trim() || undefined
-  return { k: 'tool', name: b.name, ...(command ? { command } : {}), ...(text ? { text } : {}) }
+  const summary = b.summary?.trim() || undefined
+  const head = command ? command.slice(0, TOOL_COMMAND_PREVIEW_CHARS) : undefined
+  if (!command && !summary) return { k: 'tool', name: b.name }
+  return {
+    k: 'tool',
+    name: b.name,
+    ...(head ? { command: head } : {}),
+    chars: toolBodyText(command, summary).length,
+    id: b.id
+  }
+}
+
+/**
+ * 思考块 → 手机端 part（#203）：不超过 `THINKING_INLINE_CHARS` 的整段内联在 `text` 里（不拉取）；
+ * 超过的出占位块——`text` 是空串（旧手机落到 `note` 只出一行空行，不再带预览），正文等手机点开时按
+ * `(sid, src, id)` 发 `plus_thinking` 拉（见 thinking.ts）。`id` 是边车里的键，不用展示下标（会随删轮漂移）。
+ */
+function thinkingPart(text: string, src: WebPartSrc, id: string): WebPart {
+  if (text.length <= THINKING_INLINE_CHARS) return { k: 'thinking', text }
+  return { k: 'thinking', text: '', chars: text.length, src, id }
 }
 
 /**
@@ -178,8 +203,9 @@ export function toWebMessages(
     // 命不中（旧会话、正文后来改写过）就不出块，宁可少一块也不张冠李戴。
     const at = next.map((p) => p.k).lastIndexOf('text')
     if (at >= 0 && lastText.trim() && partVisible(level, 'thinking')) {
-      const think = thinkingTail?.[thinkingTailAnchor(lastText)]
-      if (think) next.splice(at, 0, { k: 'thinking', text: think })
+      const anchor = thinkingTailAnchor(lastText)
+      const think = thinkingTail?.[anchor]
+      if (think) next.splice(at, 0, thinkingPart(think, 'tail', anchor))
     }
     if (next.length) out.push({ id: id(), role: 'assistant', parts: next, durationMs: last ? m.durationMs : undefined })
     parts = []
@@ -196,12 +222,17 @@ export function toWebMessages(
       lastText = b.text
     } else if (b.kind === 'insert') {
       endReply(false)
-      if (b.text.trim()) out.push({ id: id(), role: 'user', text: b.text })
+      // 只带附件的插入（正文为空）也要出这一条：原先按正文判空整条丢掉，手机端就看不到它，
+      // 发件箱里那条永远对不上回执，回合结束会误报「这一轮已结束，消息没有送达」。
+      const attachments: WebAttachment[] = (b.attachments ?? []).map((a) => ({ name: a.name, kind: a.kind, ref: a.ref }))
+      if (b.text.trim() || attachments.length) {
+        out.push({ id: id(), role: 'user', text: b.text, attachments: attachments.length ? attachments : undefined })
+      }
     } else if (b.kind === 'tool') {
       endText()
       // 思考块（#121）：本步思考记在该步首个 tool_use 的 id 上，遇到它就先出思考块（按档位可见）。
       const think = thinking?.[b.id]
-      if (think && partVisible(level, 'thinking')) parts.push({ k: 'thinking', text: think })
+      if (think && partVisible(level, 'thinking')) parts.push(thinkingPart(think, 'step', b.id))
       if (b.name === 'present_files' && b.status === 'ok') {
         const paths = (b.args as { paths?: unknown } | null)?.paths
         if (Array.isArray(paths)) {
@@ -265,6 +296,54 @@ export function toWebRange(all: DisplayMessage[], start: number, end: number, ru
     out.push(...list)
   }
   return out
+}
+
+/** 一页消息的密封后字符预算（#203）：中转单帧 1MiB、内网 1.5MiB，留 100k 余量给信封与估偏。 */
+const PAGE_SEALED_BUDGET = 900_000
+
+/**
+ * 明文 UTF-8 字节 → 密封帧字符数的估算（`shared/remote-crypto.ts` 的 seal：base64 展开 4/3，外加约 80 字符的信封）。
+ * 实测 454,093 对估算 454,084，偏小一点点但同一量级。
+ */
+export function sealedCharsEstimate(plainBytes: number): number {
+  return Math.ceil((plainBytes * 4) / 3) + 80
+}
+
+/** `fitToBudget` 的结果：裁过的消息与它们对应的展示投影起始下标。 */
+export interface FittedPage {
+  messages: WebMessage[]
+  /** 裁页后第一条消息对应的展示投影下标（没裁就是原 start）。 */
+  start: number
+}
+
+/**
+ * 把一页消息裁进封包预算（#203）：超预算就从页头按「展示投影下标」整组丢消息（同一条消息拆出来的「序号.1」
+ * 一起丢，新 start 才对得上），直到估算的密封长度 ≤ 预算；至少留最新的一组（单条超预算也照发，交给 secure.ts 兜底）。
+ * `shell` = 最终帧去掉 `messages` 的那层（t / sid / start / end / total …），用来估固定开销。
+ */
+export function fitToBudget(messages: WebMessage[], start: number, shell: Record<string, unknown>): FittedPage {
+  const base = Buffer.byteLength(JSON.stringify({ ...shell, messages: [] })) - 2
+  const sizes = messages.map((m) => Buffer.byteLength(JSON.stringify(m)))
+  const suffix = new Array<number>(sizes.length + 1).fill(0)
+  for (let i = sizes.length - 1; i >= 0; i--) suffix[i] = suffix[i + 1] + sizes[i]
+  /** 从第 from 条起到末尾装进帧里的明文字节数（[ + 各项 + 逗号 + ]）。 */
+  const plainBytes = (from: number): number => {
+    const n = sizes.length - from
+    return n <= 0 ? base + 2 : base + 2 + suffix[from] + n - 1
+  }
+  const groupOf = (m: WebMessage): string => m.id.split('.')[0]
+  let cut = 0
+  while (cut < messages.length && sealedCharsEstimate(plainBytes(cut)) > PAGE_SEALED_BUDGET) {
+    const key = groupOf(messages[cut])
+    let next = cut
+    while (next < messages.length && groupOf(messages[next]) === key) next++
+    if (next >= messages.length) break
+    cut = next
+  }
+  if (cut === 0) return { messages, start }
+  const kept = messages.slice(cut)
+  const newStart = Number(groupOf(kept[0]))
+  return { messages: kept, start: Number.isFinite(newStart) ? newStart : start }
 }
 
 /**

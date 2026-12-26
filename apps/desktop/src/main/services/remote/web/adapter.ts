@@ -46,7 +46,9 @@ import { PreviewFeed } from './preview'
 import { sendPush, vapidOf, type PushMessage } from './push'
 import { RequestsFeed, handlePlusReqFrame, requestChanged } from './requests'
 import { taskAction, taskList } from './tasks'
+import { handlePlusThinking } from './thinking'
 import {
+  fitToBudget,
   lastUserMessageId,
   memberWaitText,
   modelList,
@@ -318,6 +320,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         return handlePlusAct((f) => conn.send(f), f.rid, f.act)
       case 'plus_chat_act':
         return handlePlusChatAct((f) => conn.send(f), f.rid, f.sid, f.act)
+      case 'plus_thinking':
+        return handlePlusThinking((f) => conn.send(f), f)
       case 'plus_member_session':
         handleMemberSession(conn, f.memberId, f.before, f.limit)
         // 只打开成员页、没打开主对话时，也要把成员会话来源的交互卡补发给这台手机。
@@ -547,7 +551,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     const end = older ? Math.min(before, all.length) : all.length
     const start = Math.max(0, end - n)
     const messages = toWebRange(all, start, end, getChatRuntime()?.isBusy(sid) ?? false, sid)
-    conn.send({ t: 'history', sid, messages, start, end, total: all.length })
+    // #203：一页装不下（密封后超中转单帧）就从页头整组丢消息，`start` 跟着前移（手机按它续翻）。
+    const page = fitToBudget(messages, start, { t: 'history', sid, start, end, total: all.length })
+    conn.send({ t: 'history', sid, messages: page.messages, start: page.start, end, total: all.length })
     // 打开最新一页 = 正看着这个会话：补发它当前的待办清单状态与待送达的插入消息（（#121）此后按变化广播）。
     if (!older) {
       this.sendTodosTo(conn, sid)
@@ -657,7 +663,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
       const end = all.length
       const start = Math.max(0, end - HISTORY_PAGE)
       const messages = toWebRange(all, start, end, getChatRuntime()?.isBusy(sid) ?? false, sid)
-      c.send({ t: 'history', sid, messages, start, end, total: all.length })
+      const page = fitToBudget(messages, start, { t: 'history', sid, start, end, total: all.length })
+      c.send({ t: 'history', sid, messages: page.messages, start: page.start, end, total: all.length })
     }
   }
 
@@ -961,7 +968,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     return {
       t: 'plus_caps',
       v: PLUS_PROTOCOL_VERSION,
-      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind', 'chat-bg']
+      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind', 'chat-bg', 'thinking']
     }
   }
 

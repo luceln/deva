@@ -749,6 +749,19 @@ export const PERSONAS: WebPersona[] = [
 ]
 
 /** 真实 App 的对话页历史：主对话、列表里的对话与成员会话各一份，消息结构同电脑端下发。 */
+/**
+ * #203 占位块按需拉取的 mock 数据源（键 `${sid}|${src}|${id}`）：占位块（带 `id`）点开时由 mock 的
+ * `chatThinking` 从这里取全文（对应电脑端的 `plus_thinking`）。工具块的值是展开正文（`$ 完整命令` + 摘要）。
+ */
+export const MOCK_THINKING: Record<string, string> = {
+  'mock-chat-board|step|th_demo_1': isEn
+    ? 'Check how the filter is applied: the query returns all cards first, then the client filters by tag and owner. It looks like the filter runs before the card list is merged, so cards from the later page are not filtered. (This is a longer thinking block so you can expand it and read the whole thing after it is folded.) If the merge happens after filtering, the result should be stable; comparing the two orders tells us where the fix goes.'
+    : '先看筛选是在哪一步生效的：查询先返回全部卡片，再由前端按标签与负责人过滤。看起来筛选发生在卡片列表合并之前，所以后一页拉回来的卡没有被过滤掉。如果是合并之后才筛选，结果应该稳定；把两种顺序对比一下就能判断问题出在哪一步。（这里是一段较长的思考文字，用来演示折叠后点开看全文。）',
+  'mock-chat-board|tool|tc_demo_1': isEn
+    ? '$ board_list --project deva --tag mobile\n{"cards":[{"seq":99,"tags":["mobile","ui"]},{"seq":98,"tags":["mobile","dock"]}],"total":2}\nfilter: tag=mobile -> 2 matched, 1 stale row left unfiltered'
+    : '$ board_list --project deva --tag mobile\n{"cards":[{"seq":99,"tags":["手机端","界面"]},{"seq":98,"tags":["手机端","停靠区"]}],"total":2}\nfilter: tag=手机端 -> 命中 2 条，另有 1 条旧数据没被过滤'
+}
+
 export const MESSAGES: Record<string, WebMessage[]> = {
   [MAIN_SID]: [
     { id: '1', role: 'user', text: '把手机端二开界面接到真实 App 上，用 mock 数据跑起来。' },
@@ -819,7 +832,8 @@ export const MESSAGES: Record<string, WebMessage[]> = {
     }
   ],
   // #137 消息显示档位演示（原型）：一条消息里同时有思考块、工具调用块、结论与回执，四档差异都能看到。
-  // 思考 / 工具明细帧见 #121，这里用 mock 的扩展 part 先造出来（不改 shared 的 WebPart 协议）。
+  // #203：这里的思考块与工具块是**占位**（带 `id`，正文在 `MOCK_THINKING` 里），点开折叠行才经 mock 的
+  // `chatThinking` 取全文——与电脑端 `plus_thinking` 的按需拉取走同一条路。
   'mock-chat-board': [
     { id: '1', role: 'user', text: isEn ? 'Why is the board filter not taking effect? Also summarize the query result.' : '看板筛选为什么没生效？顺便把查询结果整理出来。' },
     {
@@ -828,17 +842,17 @@ export const MESSAGES: Record<string, WebMessage[]> = {
       parts: [
         {
           k: 'thinking',
-          text: isEn
-            ? 'Check how the filter is applied: the query returns all cards first, then the client filters by tag and owner. It looks like the filter runs before the card list is merged, so cards from the later page are not filtered. (This is a longer thinking block so you can expand it and read the whole thing after it is folded.) If the merge happens after filtering, the result should be stable; comparing the two orders tells us where the fix goes.'
-            : '先看筛选是在哪一步生效的：查询先返回全部卡片，再由前端按标签与负责人过滤。看起来筛选发生在卡片列表合并之前，所以后一页拉回来的卡没有被过滤掉。如果是合并之后才筛选，结果应该稳定；把两种顺序对比一下就能判断问题出在哪一步。（这里是一段较长的思考文字，用来演示折叠后点开看全文。）'
+          text: '',
+          chars: MOCK_THINKING['mock-chat-board|step|th_demo_1'].length,
+          src: 'step',
+          id: 'th_demo_1'
         },
         {
           k: 'tool',
           name: 'run_command',
           command: 'board_list --project deva --tag mobile',
-          output: isEn
-            ? '{"cards":[{"seq":99,"tags":["mobile","ui"]},{"seq":98,"tags":["mobile","dock"]}],"total":2}\nfilter: tag=mobile -> 2 matched, 1 stale row left unfiltered'
-            : '{"cards":[{"seq":99,"tags":["手机端","界面"]},{"seq":98,"tags":["手机端","停靠区"]}],"total":2}\nfilter: tag=手机端 -> 命中 2 条，另有 1 条旧数据没被过滤'
+          chars: MOCK_THINKING['mock-chat-board|tool|tc_demo_1'].length,
+          id: 'tc_demo_1'
         },
         {
           k: 'text',

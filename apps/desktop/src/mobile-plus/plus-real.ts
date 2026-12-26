@@ -23,12 +23,13 @@ import {
   type PlusModelsActResult,
   type PlusPreviewItem,
   type PlusProvider,
+  type PlusThinkingError,
   type PlusUpdateActResult,
   type PlusUpdateOp
 } from '../shared/remote-web-plus'
 import type { TodoState } from '../shared/chat-protocol'
 import type { UpdateMode, UpdateRelease, UpdateState } from '../shared/update'
-import type { WebClientFrame, WebServerFrame } from '../shared/remote-web'
+import type { WebClientFrame, WebPartSrc, WebServerFrame } from '../shared/remote-web'
 import { mergeHistory } from '../mobile/history-merge'
 import { t } from './strings'
 import type {
@@ -55,12 +56,14 @@ import type {
   PlusRequest,
   PlusRuntime,
   PlusSource,
+  PlusThinkingOutcome,
   PlusUpdateAct,
   PlusUpdateActOutcome,
   PlusUpdateSource,
   StreamDraft
 } from './plus-types'
 import { applyStreamDelta, draftAfterLive } from './features/chat/stream-draft'
+import { clearThinkingCache, resetThinkingInflight } from './features/chat/thinking-cache'
 
 /**
  * 真实连接（`mobile-plus/` 消费侧）的看板数据源。
@@ -291,6 +294,8 @@ function updateFailureText(result: Extract<PlusUpdateActResult, { ok: false }>):
 
 /** `plus_update_act` 请求超时：电脑端 20s 内没回执（连线假活 / 电脑卡住）就按失败收口，界面可重试。 */
 const UPDATE_ACT_TIMEOUT_MS = 20_000
+/** #203 占位块拉取（`plus_thinking`）等头帧 + 全部分块的上限：超时按失败收口（界面可重试）。 */
+const THINKING_TIMEOUT_MS = 20_000
 
 /** 合法的电脑端安装方式 / 更新状态（帧可能来自旧或异常电脑端，落库前先挡掉）。 */
 const UPDATE_MODES: readonly UpdateMode[] = ['auto', 'manual', 'portable']
@@ -477,6 +482,17 @@ export class RealPlusClient {
   private readonly returnedListeners = new Set<(ev: PlusChatReturned) => void>()
   private readonly pendingChatActs = new Map<string, { sid: string; resolve: (out: PlusChatActOutcome) => void }>()
   private chatSeq = 0
+  /** #203 电脑端 `plus_caps.features` 含 `thinking`：思考块 / 工具块占位可按需拉取（没声明时不发 `plus_thinking`）。 */
+  private thinkingSupported = false
+  /**
+   * #203 在途的占位块拉取（键 = rid）：收齐 `chunks` 块 `plus_thinking_chunk` 后拼起来收口。
+   * 断线 / 能力收回一律按失败收口（`failPendingThinking`）；`clearChat` 同时清掉 thinking-cache 的在途与缓存。
+   */
+  private readonly pendingThinking = new Map<
+    string,
+    { sid: string; chunks: number; got: Map<number, string>; resolve: (out: PlusThinkingOutcome) => void; timer: number }
+  >()
+  private thinkingSeq = 0
   private board: BoardSnapshot | null = null
   private pending: PendingSnapshot | null = null
   private memberEntries: PlusMemberEntry[] = []
@@ -1009,6 +1025,12 @@ export class RealPlusClient {
       case 'plus_chat_act_result':
         this.onChatActResult(f)
         return
+      case 'plus_thinking':
+        this.onThinking(f)
+        return
+      case 'plus_thinking_chunk':
+        this.onThinkingChunk(f)
+        return
       case 'session_gone':
         if (typeof f.sid === 'string') this.forgetChat(f.sid)
         return
@@ -1045,6 +1067,7 @@ export class RealPlusClient {
     const chat = f.features.includes('chat')
     const rewind = f.features.includes('rewind')
     const chatBg = f.features.includes('chat-bg')
+    const thinking = f.features.includes('thinking')
     const changed =
       !this.supported ||
       this.writable !== writable ||
@@ -1056,7 +1079,8 @@ export class RealPlusClient {
       this.previewSupported !== preview ||
       this.chatSupported !== chat ||
       this.rewindSupported !== rewind ||
-      this.chatBgSupported !== chatBg
+      this.chatBgSupported !== chatBg ||
+      this.thinkingSupported !== thinking
     this.supported = true
     this.writable = writable
     this.membersSupported = members
@@ -1068,8 +1092,11 @@ export class RealPlusClient {
     this.chatSupported = chat
     this.rewindSupported = rewind
     this.chatBgSupported = chatBg
+    this.thinkingSupported = thinking
     // 能力收回：后台任务胶囊随之收起（快照直接清掉，重新声明后由电脑端补发）。
     if (!chatBg && this.chatBg.size) this.chatBg = new Map()
+    // #203 能力收回（或重连换了电脑端）：在途的占位拉取按失败收口，界面显示可重试。
+    if (!thinking) this.failPendingThinking(t('plusActDisconnected'))
     if (!writable) {
       const had = this.pendingActs.size > 0
       this.failPendingActs(t('plusReadOnly'))
@@ -1457,10 +1484,13 @@ export class RealPlusClient {
     this.chatSupported = false
     this.rewindSupported = false
     this.chatBgSupported = false
+    this.thinkingSupported = false
     this.chatDrafts = new Map()
     this.chatTodos = new Map()
     this.chatInserts = new Map()
     this.chatBg = new Map()
+    this.failPendingThinking(t('plusActDisconnected'))
+    resetThinkingInflight()
     this.failPendingChatActs(t('plusActDisconnected'))
   }
 
@@ -1602,6 +1632,8 @@ export class RealPlusClient {
   private dropChat(ids: string[]): boolean {
     let changed = false
     for (const id of ids) {
+      // #203 会话没了（`session_gone` / 成员条目消失）：这个 sid 的占位块缓存与在途一并清掉。
+      clearThinkingCache(id)
       if (!this.chatDrafts.has(id) && !this.chatTodos.has(id) && !this.chatInserts.has(id)) continue
       if (this.chatDrafts.has(id)) {
         const drafts = new Map(this.chatDrafts)
@@ -1675,6 +1707,88 @@ export class RealPlusClient {
       }
     })
   }
+
+  /**
+   * #203 占位块按需拉取（`plus_thinking`）：发帧并按 rid 等头帧 + 分块（见 `onThinking` / `onThinkingChunk`）。
+   * 超时 20 秒、断线立即失败（`failPendingThinking`），失败一律回 `{ ok:false, error:'failed' }`，界面可重试。
+   * 电脑端没声明 `thinking` 能力（旧版）/ 没有连接时直接失败，不发帧。
+   */
+  private requestThinking(sid: string, src: WebPartSrc, id: string): Promise<PlusThinkingOutcome> {
+    const sender = this.sender
+    if (!this.supported || !this.thinkingSupported || !sender) return Promise.resolve({ ok: false, error: 'failed' })
+    const rid = `pt_${Date.now().toString(36)}_${++this.thinkingSeq}`
+    return new Promise<PlusThinkingOutcome>((resolve) => {
+      const timer = window.setTimeout(() => {
+        const p = this.pendingThinking.get(rid)
+        if (!p) return
+        this.pendingThinking.delete(rid)
+        p.resolve({ ok: false, error: 'failed' })
+      }, THINKING_TIMEOUT_MS)
+      this.pendingThinking.set(rid, { sid, chunks: 0, got: new Map(), resolve, timer })
+      let sent = false
+      try {
+        sent = sender({ t: 'plus_thinking', rid, sid, src, id })
+      } catch {
+        sent = false
+      }
+      if (!sent) {
+        window.clearTimeout(timer)
+        this.pendingThinking.delete(rid)
+        resolve({ ok: false, error: 'failed' })
+      }
+    })
+  }
+
+  private finishThinking(rid: string, out: PlusThinkingOutcome): void {
+    const p = this.pendingThinking.get(rid)
+    if (!p) return
+    this.pendingThinking.delete(rid)
+    window.clearTimeout(p.timer)
+    p.resolve(out)
+  }
+
+  /**
+   * `plus_thinking` 头帧：`ok: true` 且 `chunks === 0` 就直接是全文（放得下），否则记下分块数等 `plus_thinking_chunk`；
+   * `ok: false` 带错误码（`not-found` / `too-large` / `invalid` / `error`）收口，界面据此显示提示或可重试。
+   */
+  private onThinking(f: Extract<WebServerFrame, { t: 'plus_thinking' }>): void {
+    const p = this.pendingThinking.get(f.rid)
+    if (!p) return
+    if (!f.ok) {
+      this.finishThinking(f.rid, { ok: false, error: f.error as PlusThinkingError, ...(f.message ? { message: f.message } : {}) })
+      return
+    }
+    const chunks = Number.isInteger(f.chunks) && f.chunks > 0 ? f.chunks : 0
+    if (chunks === 0) {
+      this.finishThinking(f.rid, { ok: true, text: typeof f.text === 'string' ? f.text : '' })
+      return
+    }
+    // 超长分块：只把分块数记下，等块帧收齐（同 rid）。
+    this.pendingThinking.set(f.rid, { ...p, chunks })
+  }
+
+  /** `plus_thinking_chunk`：按 `i` 去重收块，收齐后按 i 升序拼成全文收口（乱序到达也能拼对）。 */
+  private onThinkingChunk(f: Extract<WebServerFrame, { t: 'plus_thinking_chunk' }>): void {
+    const p = this.pendingThinking.get(f.rid)
+    if (!p || p.chunks <= 0) return
+    if (!Number.isInteger(f.i) || f.i < 0 || f.i >= p.chunks) return
+    if (p.got.has(f.i)) return
+    if (typeof f.text !== 'string') return
+    p.got.set(f.i, f.text)
+    if (p.got.size < p.chunks) return
+    let text = ''
+    for (let i = 0; i < p.chunks; i++) text += p.got.get(i) ?? ''
+    this.finishThinking(f.rid, { ok: true, text })
+  }
+
+  /** 在途的占位块拉取按失败收口（断线 / 重置 / 能力收回）。不弹 toast：展开的那一行自己显示「失败可重试」。 */
+  private failPendingThinking(_message: string): void {
+    if (!this.pendingThinking.size) return
+    for (const rid of [...this.pendingThinking.keys()]) this.finishThinking(rid, { ok: false, error: 'failed' })
+  }
+
+  private readonly chatThinking = (sid: string, src: WebPartSrc, id: string): Promise<PlusThinkingOutcome> =>
+    this.requestThinking(sid, src, id)
 
   /**
    * 在途会话动作的收口（断线 / 重置 / 能力收回）：一律按失败回执并弹可读提示，界面保持可重试。
@@ -1831,6 +1945,7 @@ export class RealPlusClient {
       ...(this.supported && this.chatSupported
         ? { chatLive: this.chatLive, chatAct: this.chatAct, chatRewind: this.rewindSupported, chatReturned: this.onReturned }
         : {}),
+      ...(this.supported && this.thinkingSupported ? { chatThinking: this.chatThinking } : {}),
       readOnly: !writable
     }
   }

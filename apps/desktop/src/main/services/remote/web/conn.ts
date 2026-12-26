@@ -10,6 +10,12 @@ export interface RawConn {
   readonly via: 'lan' | 'relay'
   /** 来源描述（日志用：内网 ip / 中转连接 id）。 */
   readonly remote: string
+  /**
+   * #203 单帧文本（密封后的整条 JSON）的长度上限（字符）：超了就别发。
+   * 中转收到超限帧会关掉整条桌面连接（所有手机一起掉线），内网 ws 按 `maxPayload` 断开整条连接；
+   * 不设 = 不检查（测试 / 旧传输实现）。
+   */
+  readonly maxTextChars?: number
   sendText(text: string): void
   close(code?: number): void
 }

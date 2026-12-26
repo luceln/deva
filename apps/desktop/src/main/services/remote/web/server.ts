@@ -98,6 +98,8 @@ function accept(ws: WebSocket, req: IncomingMessage, sink: RawSink): void {
   const conn: RawConn = {
     via: 'lan',
     remote,
+    // #203：ws 的 maxPayload 是字节数（密封文本纯 ASCII，字符数 = 字节数）；留 64 字节给信封。
+    maxTextChars: MAX_FRAME_CHARS * 3 - 64,
     sendText: (text) => {
       if (ws.readyState === ws.OPEN) ws.send(text)
     },

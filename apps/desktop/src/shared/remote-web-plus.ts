@@ -48,7 +48,7 @@ import type {
 } from './chat-protocol'
 import type { EffortLevel } from './effort'
 import type { PreviewKind } from './previews'
-import type { WebMessage } from './remote-web'
+import type { WebMessage, WebPartSrc } from './remote-web'
 import type { UpdateMode, UpdateState } from './update'
 
 /**
@@ -60,8 +60,18 @@ import type { UpdateMode, UpdateState } from './update'
  */
 export const PLUS_PROTOCOL_VERSION = 1
 
-/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）、原型预览清单（`preview`）、对话流式增量与待办（`chat`）、检查点回滚（`rewind`）、后台任务胶囊（`chat-bg`，`plus_chat_bg` 与 `plus_chat_act` 的 `stop-subagent`）。 */
-export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update' | 'preview' | 'chat' | 'rewind' | 'chat-bg'
+/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）、原型预览清单（`preview`）、对话流式增量与待办（`chat`）、检查点回滚（`rewind`）、后台任务胶囊（`chat-bg`，`plus_chat_bg` 与 `plus_chat_act` 的 `stop-subagent`）、思考块按需拉取（`thinking`，`plus_thinking`）。 */
+export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update' | 'preview' | 'chat' | 'rewind' | 'chat-bg' | 'thinking'
+
+/**
+ * #203 思考块按需拉取（`plus_thinking`）每块的字符上限：最坏 3 字节/字（中文）≈ 120KB UTF-8，
+ * 密封后约 160KB，远小于中转 1MiB 的单帧上限（见 `secure.ts` 的出站兜底）。
+ */
+export const THINKING_CHUNK_CHARS = 40_000
+/** #203 单个思考块的全文上限（字符）：再长手机也放不下，电脑端直接回 `too-large`，提示去电脑上看。 */
+export const THINKING_MAX_CHARS = 2_000_000
+/** `plus_thinking` 失败帧的错误码（手机端据此给提示 / 清缓存）。 */
+export type PlusThinkingError = 'invalid' | 'not-found' | 'too-large' | 'error'
 
 /**
  * 待确认请求的处置选择（`plus_resolve_req` 的 `choice`）：确认 / 驳回 / 先不动。
@@ -512,6 +522,13 @@ export type PlusClientFrame =
    * act 见 `PlusChatAct`。sid = 目标会话（成员会话同样可用）。
    */
   | { t: 'plus_chat_act'; rid: string; sid: string; act: PlusChatAct }
+  /**
+   * #203 plus 扩展：拉一段思考块的全文（`WebPart` 的 thinking 占位块带 `src` / `id` / `chars`）。
+   * `sid` 是主会话或成员会话的 id；`src` 缺省按 `'step'`；`id` 是占位块里的稳定键。
+   * 电脑端回一条 `plus_thinking` 头帧（放得下就带全文 `chunks: 0`，否则随后按 i 升序发 `chunks` 条
+   * `plus_thinking_chunk`），或一条 `ok: false` 的 `plus_thinking` 失败帧。只读，不改会话历史。
+   */
+  | { t: 'plus_thinking'; rid: string; sid: string; src?: WebPartSrc; id: string }
 
 /** 电脑端 → 手机端的 plus 扩展帧（全部可选；定义见上）。 */
 export type PlusServerFrame =
@@ -698,6 +715,15 @@ export type PlusServerFrame =
   /** `plus_chat_act` 的回执（只回发起连接，rid 原样带回）：成功回显动作键 `k` + data；失败带错误码与可读 message。 */
   | { t: 'plus_chat_act_result'; rid: string; ok: true; k: PlusChatActKey; data: unknown }
   | { t: 'plus_chat_act_result'; rid: string; ok: false; error: PlusChatActError; message?: string }
+  /**
+   * #203 `plus_thinking` 的头帧（只回发起连接，rid 原样带回）：`chars` = 全文长度。
+   * 放得下（≤ `THINKING_CHUNK_CHARS`）就直接带 `text` 且 `chunks: 0`；否则 `chunks > 0`，
+   * 随后按 i 升序到达 `chunks` 条 `plus_thinking_chunk`，全部收齐拼起来才是全文。
+   */
+  | { t: 'plus_thinking'; rid: string; ok: true; chars: number; chunks: number; text?: string }
+  | { t: 'plus_thinking'; rid: string; ok: false; error: PlusThinkingError; message?: string }
+  /** #203 思考块的一块：`i` 从 0 起，与头帧同 rid，每块不超过 `THINKING_CHUNK_CHARS` 字符。 */
+  | { t: 'plus_thinking_chunk'; rid: string; i: number; text: string }
 
 /**
  * 原型清单里的一项（#138 阶段 4）：`status` 三态 + `updatedAt`；`ready` 时附打开定位。
@@ -751,6 +777,16 @@ export function toolCommandOf(args: unknown): string | undefined {
   if (!args || typeof args !== 'object') return undefined
   const c = (args as { command?: unknown }).command
   return typeof c === 'string' && c.trim() ? c : undefined
+}
+
+/**
+ * #203 工具块展开后的正文（`$ 完整命令` + 摘要；没有命令就只给摘要）：主进程按它算占位块的 `chars`、
+ * 拉取帧（`plus_thinking` 的 `src: 'tool'`）按它回全文，手机端内联路径也照它拼，口径单源。
+ */
+export function toolBodyText(command?: string, summary?: string): string {
+  const out = summary ?? ''
+  if (!command) return out
+  return out ? `$ ${command}\n${out}` : `$ ${command}`
 }
 
 /**

@@ -19,10 +19,11 @@ import type {
   PlusChatBgTask,
   PlusModelDef,
   PlusProvider as WirePlusProvider,
-  PlusPreviewItem as WirePlusPreviewItem
+  PlusPreviewItem as WirePlusPreviewItem,
+  PlusThinkingError
 } from '../shared/remote-web-plus'
 import type { UpdateMode, UpdateState } from '../shared/update'
-import type { WebDelivered, WebMessage, WebPart, WebServerFrame } from '../shared/remote-web'
+import type { WebDelivered, WebMessage, WebPart, WebServerFrame, WebPartSrc } from '../shared/remote-web'
 
 /**
  * 二开手机端的共享类型（`plus/` 内唯一数据入口）。
@@ -405,6 +406,11 @@ export interface PlusSource {
    * 真实连接与 mock 都提供；旧电脑端没有这条帧、也不会调回调。
    */
   chatReturned?(cb: (ev: PlusChatReturned) => void): () => void
+  /**
+   * #203 思考块按需拉取：真实连接仅在 `plus_caps.features` 含 `thinking` 时提供（旧电脑端没有这条帧、
+   * 也不会出占位块）；mock 直接按内存里的表回。缺省时占位块点开只能显示加载失败。
+   */
+  chatThinking?: PlusChatThinking
 }
 
 /** 页面之间的跳转由宿主给（原版 App 用导航栈，mock 用自己的状态）。 */
@@ -446,6 +452,17 @@ export type PlusChatActOutcome =
 export interface PlusChatActApi {
   run(sid: string, act: PlusChatAction): Promise<PlusChatActOutcome>
 }
+
+/** #203 思考块按需拉取的结果（`plus_thinking`）：成功带全文；失败带错误码（`failed` = 断线 / 超时等本地原因）。 */
+export type PlusThinkingOutcome =
+  | { ok: true; text: string }
+  | { ok: false; error: PlusThinkingError | 'failed'; message?: string }
+
+/**
+ * #203 拉一段思考块的全文（`plus_thinking`）：`sid` 是主会话或成员会话的 id，`src` / `id` 来自占位块
+ * （`WebPart` 的 thinking 变体；`src` 缺省按 `'step'`）。真实连接按 rid 等头帧 + 分块，mock 直接查表。
+ */
+export type PlusChatThinking = (sid: string, src: WebPartSrc, id: string) => Promise<PlusThinkingOutcome>
 
 /** #121 阶段 3 `plus_chat_bg` 帧：某会话后台任务的**整份快照**（全量替换，不做增量合并）。 */
 export type PlusChatBgFrame = Extract<WebServerFrame, { t: 'plus_chat_bg' }>

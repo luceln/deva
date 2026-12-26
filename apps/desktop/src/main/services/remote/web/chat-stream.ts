@@ -31,6 +31,26 @@ import type { WebServerFrame } from '../../../../shared/remote-web'
 /** 增量合并窗口（毫秒）：与 PC 端流式渲染节流同一档。 */
 export const CHAT_STREAM_THROTTLE_MS = 250
 
+/** #203 一帧增量最多带这么多字符的正文 / 思考：一次 flush 攒下的长文本按它拆成多帧，单帧不超中转上限。 */
+const STREAM_TEXT_CHUNK_CHARS = 8_000
+/** #203 工具入参序列化后超过这么多字符就整帧不带 `args`（手机只渲染 `command` / `summary` / `name`）。 */
+const STREAM_TOOL_ARGS_CHARS = 8_000
+
+/**
+ * 流式 tool 帧的发出版本（#203）：入参太大的整个省略 `args`。
+ * 实测单个 tool_call 的 args 可到几十万字符（长文件内容），密封后一帧就能把中转 1MiB 的单帧上限顶穿、关掉整条连接。
+ */
+function streamTool(tool: PlusChatStreamTool): PlusChatStreamTool {
+  let size = 0
+  try {
+    size = JSON.stringify(tool.args)?.length ?? 0
+  } catch {
+    size = 0
+  }
+  if (size <= STREAM_TOOL_ARGS_CHARS) return { ...tool }
+  return { ...tool, args: undefined }
+}
+
 type ChatStreamFrame = Extract<WebServerFrame, { t: 'plus_chat_stream' }>
 
 /** 一帧可带的增量载荷（都缺省就是空帧，不发）。 */
@@ -157,19 +177,27 @@ export class ChatStreamHub {
       this.emit(sid, st, { reset: true })
     }
     if (st.text || st.think) {
-      const extra: { text?: string; think?: string } = {}
-      if (st.text) extra.text = st.text
-      if (st.think) extra.think = st.think
+      const text = st.text
+      const think = st.think
       st.text = ''
       st.think = ''
-      this.emit(sid, st, extra)
+      // #203：一次 flush 攒下的正文 / 思考可能很长，按块拆成多帧发（每帧带同一段下标处的正文与思考块）。
+      const rounds = Math.max(Math.ceil(text.length / STREAM_TEXT_CHUNK_CHARS), Math.ceil(think.length / STREAM_TEXT_CHUNK_CHARS))
+      for (let i = 0; i < rounds; i++) {
+        const extra: { text?: string; think?: string } = {}
+        const t = text.slice(i * STREAM_TEXT_CHUNK_CHARS, (i + 1) * STREAM_TEXT_CHUNK_CHARS)
+        const k = think.slice(i * STREAM_TEXT_CHUNK_CHARS, (i + 1) * STREAM_TEXT_CHUNK_CHARS)
+        if (t) extra.text = t
+        if (k) extra.think = k
+        this.emit(sid, st, extra)
+      }
     }
     if (st.dirty.size) {
       const ids = [...st.dirty]
       st.dirty.clear()
       for (const id of ids) {
         const tool = st.tools.get(id)
-        if (tool) this.emit(sid, st, { tool: { ...tool } })
+        if (tool) this.emit(sid, st, { tool: streamTool(tool) })
       }
     }
   }

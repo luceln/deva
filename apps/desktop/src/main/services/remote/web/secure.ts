@@ -24,6 +24,9 @@ export interface GateOptions {
 /** 握手（含第一帧密文）必须在这段时间内完成。 */
 const AUTH_TIMEOUT_MS = 15_000
 
+/** #203 出站帧被兜底拦下时回给手机的那句（手机把 `err.message` 原样弹 toast）。 */
+const TOO_LARGE_MESSAGE = '这条内容太大，手机端显示不了，请在电脑上查看。'
+
 export function createSecureGate(opts: GateOptions): RawSink {
   return {
     attach(raw: RawConn): RawHandlers {
@@ -92,7 +95,20 @@ export function createSecureGate(opts: GateOptions): RawSink {
             auth: a,
             visible: true,
             send: (frame) => {
-              if (!closed) raw.sendText(JSON.stringify(ch.seal(frame)))
+              if (closed) return
+              const max = raw.maxTextChars
+              if (max !== undefined) {
+                const sealed = ch.sealWithin(frame, max)
+                if ('text' in sealed) return raw.sendText(sealed.text)
+                // #203 出站兜底：超限帧不能发（中转会把整条桌面连接关掉、所有手机一起掉线），
+                // 记一行日志后改发一条小 err（手机弹 toast），而不是让连接静默断掉。
+                // 用 sealWithin 试封：被拦下那帧不占发送序号，这条 err 用的还是原序号，手机才解得开。
+                console.warn(`[remote/web] 出站帧超限已拦下：t=${frame.t} len=${sealed.tooLarge} max=${max}`)
+                const err = ch.sealWithin({ t: 'err', code: 'too_large', message: TOO_LARGE_MESSAGE }, max)
+                if ('text' in err) raw.sendText(err.text)
+                return
+              }
+              raw.sendText(JSON.stringify(ch.seal(frame)))
             },
             close: () => shut()
           }

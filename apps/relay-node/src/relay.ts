@@ -13,6 +13,8 @@ import type { RawData, WebSocket } from 'ws'
 
 /** 单帧上限（字符数），与 apps/relay 相同。 */
 export const MAX_FRAME = 1024 * 1024
+// #203 电脑端按这个数给自己的出站帧留 64 字符余量（桌面端 `main/services/remote/web/relay.ts` 的
+// RELAY_MAX_TEXT_CHARS），所以这里只能加不能减。桌面侧超限的帧由 secure.ts 拦下改发 err，不会打到中转。
 const OFFLINE = JSON.stringify({ t: 'offline' })
 /**
  * 电脑每 20 秒发一次 'ping'。这么久没收到电脑的任何消息就当它已断：网络切换、电脑睡眠、

@@ -5,7 +5,7 @@ import { loadDisplay } from '../../chat-display'
 import { getSession, listSessions } from '../../chat-store'
 import type { MemberRef } from '../../members'
 import { DeltaFeed } from './delta-feed'
-import { toWebRange } from './views'
+import { fitToBudget, toWebRange } from './views'
 
 /**
  * 手机端 plus 扩展的成员只读下发：成员列表（含运行态）的快照 / 增量与成员会话的一页消息（adapter.ts 只负责接线）。
@@ -156,8 +156,10 @@ export function memberHistoryPage(memberId: unknown, before: unknown, limit: unk
   const end = older ? Math.min(before, all.length) : all.length
   const start = Math.max(0, end - n)
   const messages = toWebRange(all, start, end, busySessions.has(id), id)
+  // #203：与主对话 history 同一份裁页预算（成员会话工具块多，一页常装不下），`start` 跟着前移。
+  const page = fitToBudget(messages, start, { t: 'plus_member_history', memberId: id, start, end, total: all.length })
   return {
-    frame: { t: 'plus_member_history', memberId: id, messages, start, end, total: all.length },
+    frame: { t: 'plus_member_history', memberId: id, messages: page.messages, start: page.start, end, total: all.length },
     subscribe: !older
   }
 }

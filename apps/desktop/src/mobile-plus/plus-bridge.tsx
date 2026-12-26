@@ -7,7 +7,7 @@ import type { CachedHistory } from '../mobile/cache'
 import type { Page } from '../mobile/App'
 import type { Auth } from '../mobile/link'
 import type { DeskCred } from '../mobile/vault'
-import type { WebClientFrame, WebServerFrame, WebDelivered } from '../shared/remote-web'
+import type { WebClientFrame, WebServerFrame, WebDelivered, WebPartSrc } from '../shared/remote-web'
 import { RealPlusClient } from './plus-real'
 import { PreviewFrame } from './preview-frame'
 import { isGzipPreview } from './preview-gz'
@@ -610,7 +610,10 @@ function buildChatExt(args: {
         )
       }
     }
-    return renderDisplayPart(p, { level, expand })
+    // #203 思考块按需拉取：占位块（带 `id`）点开时才经这里拉全文（缓存 / 去重 / 并发 2 在 thinking-cache）。
+    const chatThinking = plus.chatThinking
+    const thinking = chatThinking ? { sid, fetch: (s: string, src: WebPartSrc, id: string) => chatThinking(s, src, id) } : undefined
+    return renderDisplayPart(p, { level, expand, ...(thinking ? { thinking } : {}) })
   }
 
   return ext

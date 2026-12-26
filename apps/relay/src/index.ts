@@ -20,6 +20,8 @@ export interface Env {
 const ID = /^[A-Za-z0-9_-]{8,64}$/
 /** 单帧上限：Cloudflare WebSocket 单条消息 1 MiB（帧是加密后的密文，分块上传 / 下载每块远小于此）。 */
 const MAX_FRAME = 1024 * 1024
+// #203 电脑端按这个数给自己的出站帧留 64 字符余量（`main/services/remote/web/relay.ts` 的 RELAY_MAX_TEXT_CHARS），
+// 所以这里只能加不能减：调小会让桌面端已有的预留失效。桌面侧超限的帧由 secure.ts 拦下改发 err，不会打到中转。
 const OFFLINE = JSON.stringify({ t: 'offline' })
 /**
  * 桌面端心跳：桌面每 20 秒发一条 'ping'，由运行时直接回 'pong'（自动应答，不唤醒 DO、不计费）。

@@ -17,6 +17,15 @@ const PING_EVERY_MS = 20_000
 const DEAD_AFTER_MS = 45_000
 const LOST = '与中转的连接没有响应，正在重连'
 
+/** 中转单帧上限（字符）：与 apps/relay、apps/relay-node 的 `MAX_FRAME` 同值（中转不调这个数，这里只是对齐）。 */
+const RELAY_MAX_FRAME_CHARS = 1024 * 1024
+/**
+ * #203 出站帧的文本上限：中转按整条信封 `{"t":"msg","c":"<uuid>","d":"…"}` 的长度判超限
+ * （`apps/relay/src/index.ts`、`apps/relay-node/src/relay.ts` 的 `msg.length > MAX_FRAME` 会直接关掉整条桌面连接），
+ * 信封固定开销 61 字符，留 64。
+ */
+const RELAY_MAX_TEXT_CHARS = RELAY_MAX_FRAME_CHARS - 64
+
 export interface RelayClient {
   close(): void
 }
@@ -136,6 +145,7 @@ export function startRelayClient(opts: RelayOptions): RelayClient {
         const conn: RawConn = {
           via: 'relay',
           remote: `relay:${c}`,
+          maxTextChars: RELAY_MAX_TEXT_CHARS,
           sendText: (text) => sendEnvelope({ t: 'msg', c, d: text }),
           close: () => {
             sendEnvelope({ t: 'close', c })

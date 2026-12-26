@@ -662,6 +662,12 @@ const PLUS = {
   levelAll: ['全部消息', 'All messages'],
   levelThought: ['已思考', 'Thought'],
   levelRan: ['已运行', 'Ran'],
+  // #203 思考块按需拉取（占位块点开才拉全文）
+  thinkLoading: ['正在载入…', 'Loading…'],
+  thinkGone: ['这段思考已不在了（可能被删轮或回滚）', 'This thinking is gone (the turn was deleted or rewound)'],
+  toolGone: ['这次调用的记录已不在了（可能被删轮或回滚）', 'This tool call is gone (the turn was deleted or rewound)'],
+  thinkFailed: ['无法载入这段内容，请重试', 'Could not load this content; try again'],
+  thinkTooLarge: ['这段内容太长，请在电脑上查看', 'This is too long to show here; view it on the desktop'],
   displayErrBadAction: ['无法识别这次档位操作，升级后再试', 'Could not recognize that display-level action'],
   displayErrInvalid: ['档位取值不合法', 'That display level is not valid'],
   displayErrBusy: ['电脑端正在导入配置，稍后再试', 'The desktop is importing its configuration; try again shortly'],

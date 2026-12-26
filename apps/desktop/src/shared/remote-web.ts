@@ -179,6 +179,25 @@ export interface WebReceipt {
 export type WebNoticeCode = NoticeCode
 
 /**
+ * #203 占位块按需拉取的取数来源：
+ *  - step = `StoredSession.thinking`（键是 tool_use id，该步思考全文）；
+ *  - tail = `StoredSession.thinkingTail`（键是最终回答正文的锚点，见 services/thinking-anchor.ts）；
+ *  - tool = 该次工具调用的展开正文「`$ 完整命令` + 摘要」（命令取 tool_use 入参的 `command`，摘要取
+ *    `StoredSession.summaries[id]`；键是 tool_use id）。
+ * 显式给出来源，拉取侧不用按 id 形状猜是哪一条边车。
+ */
+export type WebPartSrc = 'step' | 'tail' | 'tool'
+
+/** #203 思考块整段内联的上限（字符数）：不超过它的短思考照旧整段放进 `text`，超过的出占位按需拉。 */
+export const THINKING_INLINE_CHARS = 200
+
+/**
+ * #203 工具块占位时 `command` 只留折叠行显示的前这么多字符（折叠行本来就 CSS 省略号截断）：
+ * 命令中位 174 字符、最大 12k，整条内联是历史帧的大头；展开后的完整命令与摘要点开时再拉。
+ */
+export const TOOL_COMMAND_PREVIEW_CHARS = 60
+
+/**
  * 一条助手回复里的内容：一段正文、一个交付文件、一行提示（已停止、出错等）、一行回执、一次工具调用，
  * 按出现的先后排列。
  * `tool`（#137 消息显示档位）：只有「不展示思考」「全部消息」两档下发，精简档不下发（与旧版一致）；
@@ -189,11 +208,23 @@ export type WebNoticeCode = NoticeCode
  */
 export type WebPart =
   | { k: 'text'; text: string }
-  /** 思考块（#121）：由 StoredSession.thinking 边车按 tool_use id 还原；按档位可见（不显示思考档不下发）。 */
-  | { k: 'thinking'; text: string }
+  /**
+   * 思考块（#121）：由 StoredSession.thinking 边车按 tool_use id 还原；按档位可见（不显示思考档不下发）。
+   * #203 按需拉取：`id` 有值 = 占位块，`text` 是空串（正文要手机点开再发 `plus_thinking` 按
+   * `(sid, src ?? 'step', id)` 拉），`chars` 是全文长度（折叠行只用得到长度）；`src` 指明取自哪条边车
+   * （step = `StoredSession.thinking`，tail = `StoredSession.thinkingTail`）。
+   * `id` 缺省 = `text` 就是全文：`THINKING_INLINE_CHARS` 以内的短思考整段内联（不拉），或旧电脑端的老行为。
+   */
+  | { k: 'thinking'; text: string; chars?: number; src?: WebPartSrc; id?: string }
   | { k: 'file'; file: WebDelivered }
   | { k: 'note'; text: string }
-  | { k: 'tool'; name: string; command?: string; text?: string }
+  /**
+   * 工具调用块（#137）：折叠行显示「已运行 <command>」（没有 command 时用 name），展开看 `$ 命令` + 摘要。
+   * #203 命令与摘要都放占位里：`id` 有值 = 占位块——`command` 只留前 `TOOL_COMMAND_PREVIEW_CHARS` 个字符
+   * （折叠行够用），`chars` 是展开正文（`toolBodyText(完整命令, 摘要)`）的长度，摘要不进 `text`；
+   * 手机点开时按 `(sid, 'tool', id)` 发 `plus_thinking` 拉展开正文。`id` 缺省 = 老电脑端的老行为（内联）。
+   */
+  | { k: 'tool'; name: string; command?: string; text?: string; chars?: number; id?: string }
   /** 压缩提示（#121 阶段 3）：`summary` 是摘要正文（手机端折叠显示）；`steps` 有值 = 一轮进行中压缩；`first` = 前面没有任何消息。`text` 是给旧手机兜底的一整句。 */
   | { k: 'compaction'; text: string; summary: string; first?: boolean; steps?: number }
   /** 请求失败红框（#121 阶段 3）：`text` 是原始 message（电脑端不加前缀，手机端自己配图标 / 样式）。 */
@@ -340,7 +371,7 @@ export type WebServerFrame =
     }
   /** 配对 / 安装成功：设备 id 与设备密钥，手机存好，以后用它重连。 */
   | { t: 'paired'; device: string; key: string }
-  | { t: 'err'; code: 'bad_request' | 'gone' | 'version'; message: string }
+  | { t: 'err'; code: 'bad_request' | 'gone' | 'version' | 'too_large'; message: string }
   | { t: 'sessions'; list: WebSession[] }
   | { t: 'session'; s: WebSession }
   | { t: 'session_gone'; sid: string }

@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Check, ChevronRight, Lightbulb, SquareTerminal } from 'lucide-react'
-import type { WebPart } from '../../../shared/remote-web'
-import { partVisible } from '../../../shared/remote-web-plus'
+import type { WebPart, WebPartSrc } from '../../../shared/remote-web'
+import { partVisible, toolBodyText } from '../../../shared/remote-web-plus'
 import { Markdown } from '../../../mobile/cards'
 import { prefGet, prefSet } from '../../../mobile/vault'
 import { t } from '../../strings'
+import { peekThinking, pullThinking, type ThinkingFetcher, type ThinkingOutcome } from './thinking-cache'
 
 /**
  * #137 消息显示档位（第一轮：纯前端 + dev-mock 原型）。
@@ -50,9 +51,15 @@ export interface ExpandSignal {
   open: boolean
 }
 
-/** 原型阶段 mock 塞进 parts 的过程块（正式帧见 #121）。 */
-type ThinkingPart = { k: 'thinking'; text: string }
-type ToolPart = { k: 'tool'; name?: string; command?: string; output?: string; text?: string }
+/** 思考 / 工具块：`WebPart` 的对应变体（#121 起由电脑端投影下发；#203 起长思考只发占位，带 `id` 时点开再拉）。 */
+type ThinkingPart = { k: 'thinking'; text?: string; chars?: number; src?: WebPartSrc; id?: string }
+type ToolPart = { k: 'tool'; name?: string; command?: string; output?: string; text?: string; chars?: number; id?: string }
+
+/** #203 占位思考块的拉取入口：`sid` = 当前会话（主会话或成员会话），`fetch` = 当前连接的 `plus_thinking`。 */
+export interface ThinkingLoad {
+  sid: string
+  fetch: ThinkingFetcher
+}
 
 function kindOf(p: WebPart): string {
   return (p as { k?: string }).k ?? ''
@@ -155,23 +162,131 @@ function TimelineRow({
 }
 
 /**
+ * #203 占位块展开后的正文：点开才拉（本组件只在 `TimelineRow` 展开时挂载）。
+ * 四态：加载中（转圈）/ 已到（交 `render` 画）/ 不在了（not-found，提示可能被删轮或回滚）/ 失败（可重试）。
+ * 拉取经 `thinking-cache`（同 key 去重、LRU 缓存、并发 2）；切走会话时组件卸载，结果回来不写进别处。
+ * 思考块与工具块共用这一份（`src` 区分），只有「已到」怎么画不同。
+ */
+function LazyBody({
+  sid,
+  src,
+  id,
+  fetcher,
+  render
+}: {
+  sid: string
+  src: WebPartSrc
+  id: string
+  fetcher: ThinkingFetcher
+  render(text: string): ReactNode
+}): React.JSX.Element {
+  const [outcome, setOutcome] = useState<ThinkingOutcome | null>(() => {
+    const hit = peekThinking(sid, src, id)
+    return hit === null ? null : { ok: true, text: hit }
+  })
+  const [tries, setTries] = useState(0)
+  useEffect(() => {
+    if (outcome) return
+    let alive = true
+    void pullThinking(fetcher, sid, src, id).then((r) => {
+      if (alive) setOutcome(r)
+    })
+    return () => {
+      alive = false
+    }
+  }, [outcome, tries, sid, src, id, fetcher])
+
+  if (!outcome)
+    return (
+      <div className="mx-dl__think mx-dl__think--state" role="status">
+        <span className="spin" aria-hidden />
+        <span>{t('thinkLoading')}</span>
+      </div>
+    )
+  if (outcome.ok) return <>{render(outcome.text)}</>
+  if (outcome.error === 'not-found')
+    return (
+      <div className="mx-dl__think mx-dl__think--state" role="status">
+        <span>{t(src === 'tool' ? 'toolGone' : 'thinkGone')}</span>
+      </div>
+    )
+  if (outcome.error === 'too-large')
+    return (
+      <div className="mx-dl__think mx-dl__think--state" role="status">
+        <span>{t('thinkTooLarge')}</span>
+      </div>
+    )
+  return (
+    <div className="mx-dl__think mx-dl__think--state" role="alert">
+      <span>{t('thinkFailed')}</span>
+      <button
+        type="button"
+        className="btn mx-btn--sm"
+        onClick={() => {
+          setOutcome(null)
+          setTries((n) => n + 1)
+        }}
+      >
+        {t('chatRetry')}
+      </button>
+    </div>
+  )
+}
+
+/** 没有拉取入口（旧连接 / 草稿流式帧）时占位块展开一律显示失败可重试。 */
+const NO_FETCH: ThinkingFetcher = () => Promise.resolve({ ok: false, error: 'failed' })
+
+/** 工具块展开后的版式（#137）：`shell` 表头 + `$ 命令` 与摘要（或占位块拉回来的整段展开正文）。 */
+function ToolCmd({ text }: { text: string }): React.JSX.Element {
+  return (
+    <div className="mx-dl__cmd">
+      <div className="mx-dl__cmd-head">shell</div>
+      <pre className="mx-dl__cmd-body">{text}</pre>
+    </div>
+  )
+}
+
+/**
  * chatExt.renderPart 的实现：认识思考 / 工具块就按档位渲染或隐藏（null），
  * 其余（正文 / 交付文件 / 提示 / 回执）返回 undefined 交回原版渲染。
+ *
+ * #203 两种块都有「内联」与「占位」两种形态：不带 `id` = 内联（短思考 / 老电脑端 / 没命令没摘要的工具块），
+ * 照旧直接画；带 `id` = 占位——折叠行照旧（「已思考」/「已运行 <命令前 60 字>」），点开才由 `opts.thinking`
+ * 拉全文（`src` 区分 thinking 边车与工具调用）。没给 `opts.thinking` 时占位块展开显示加载失败可重试。
  */
-export function renderDisplayPart(p: WebPart, opts: { level: MsgLevel; expand: ExpandSignal }): ReactNode | null | undefined {
+export function renderDisplayPart(
+  p: WebPart,
+  opts: { level: MsgLevel; expand: ExpandSignal; thinking?: ThinkingLoad }
+): ReactNode | null | undefined {
   const k = kindOf(p)
+  const loader = opts.thinking
   if (k === 'thinking') {
     if (!partVisible(opts.level, 'thinking')) return null
-    const text = (p as unknown as ThinkingPart).text ?? ''
+    const d = p as unknown as ThinkingPart
+    const id = d.id ?? ''
     return (
       <TimelineRow
         icon={<Lightbulb size={14} />}
         line={<span className="mx-dl__text">{t('levelThought')}</span>}
         expand={opts.level === 'all' ? opts.expand : undefined}
         body={
-          <div className="mx-dl__think">
-            <Markdown text={text} />
-          </div>
+          id ? (
+            <LazyBody
+              sid={loader?.sid ?? ''}
+              src={d.src ?? 'step'}
+              id={id}
+              fetcher={loader?.fetch ?? NO_FETCH}
+              render={(text) => (
+                <div className="mx-dl__think">
+                  <Markdown text={text} />
+                </div>
+              )}
+            />
+          ) : (
+            <div className="mx-dl__think">
+              <Markdown text={d.text ?? ''} />
+            </div>
+          )
         }
       />
     )
@@ -182,6 +297,7 @@ export function renderDisplayPart(p: WebPart, opts: { level: MsgLevel; expand: E
     const command = d.command ?? ''
     const out = d.output ?? d.text ?? ''
     const obj = command || d.name || ''
+    const id = d.id ?? ''
     return (
       <TimelineRow
         icon={<SquareTerminal size={14} />}
@@ -193,10 +309,17 @@ export function renderDisplayPart(p: WebPart, opts: { level: MsgLevel; expand: E
         }
         expand={opts.level === 'all' ? opts.expand : undefined}
         body={
-          <div className="mx-dl__cmd">
-            <div className="mx-dl__cmd-head">shell</div>
-            <pre className="mx-dl__cmd-body">{command ? `$ ${command}${out ? `\n${out}` : ''}` : out}</pre>
-          </div>
+          id ? (
+            <LazyBody
+              sid={loader?.sid ?? ''}
+              src="tool"
+              id={id}
+              fetcher={loader?.fetch ?? NO_FETCH}
+              render={(text) => <ToolCmd text={text} />}
+            />
+          ) : (
+            <ToolCmd text={toolBodyText(command || undefined, out || undefined)} />
+          )
         }
       />
     )
