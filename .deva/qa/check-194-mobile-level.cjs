@@ -130,12 +130,19 @@ async function waitServer(timeout) {
 
 /* ── 反向注入：改源码 → 跑 → 还原 ─────────────────────────────────────────── */
 let orig = []
+/**
+ * 锚点按 LF 归一后的文本匹配，写回时还原原文件的换行（`core.autocrlf=true` 时工作区是 CRLF，
+ * 多行锚点只写 `\n` 会永远命中不了）；`orig` 存原始字节，还原时原样写回。
+ */
 function patchFile(file, re, to) {
   const cur = fs.readFileSync(file, 'utf8')
-  if (!re.test(cur)) throw new Error(`反向注入锚点未命中：${path.basename(file)} 无 ${re}`)
+  const crlf = cur.includes('\r\n')
+  const lf = crlf ? cur.replace(/\r\n/g, '\n') : cur
+  if (!re.test(lf)) throw new Error(`反向注入锚点未命中：${path.basename(file)} 无 ${re}`)
   if (!orig.some((o) => o.file === file)) orig.push({ file, text: cur })
   re.lastIndex = 0
-  fs.writeFileSync(file, cur.replace(re, to))
+  const next = lf.replace(re, to)
+  fs.writeFileSync(file, crlf ? next.replace(/\n/g, '\r\n') : next)
 }
 function patchDisk() {
   // 去掉乐观切档的两行（setLevel / saveLevel），退回「等回执才换字」的旧行为。
