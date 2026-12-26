@@ -160,9 +160,9 @@ function staticTests() {
   const erBody = erBrace >= 0 ? sliceBraced(viewsSrc, erBrace) : null
   check(
     'S8',
-    "endReply 在 keepLastText 之后、最后一个 text 块之前插 thinking 块，且受 partVisible(level,'thinking') 管",
+    "endReply 在 keepLastText 之后、最后一个 text 块之前插 thinking 块（#203 起经 thinkingPart 出占位），且受 partVisible(level,'thinking') 管",
     !!erBody &&
-      erBody.indexOf('keepLastText(parts)') < erBody.indexOf("next.splice(at, 0, { k: 'thinking', text: think })") &&
+      erBody.indexOf('keepLastText(parts)') < erBody.indexOf("next.splice(at, 0, thinkingPart(think, 'tail', anchor))") &&
       /next\.map\(\(p\) => p\.k\)\.lastIndexOf\('text'\)/.test(erBody) &&
       /partVisible\(level, 'thinking'\)/.test(erBody)
   )

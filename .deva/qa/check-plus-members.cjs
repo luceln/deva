@@ -266,8 +266,9 @@ function statics() {
   )
   yes('A17 原版 visible() 语义未改（成员会话仍不进原版列表）', /private visible\(m: ChatSessionMeta\): boolean \{\n\s*return !m\.parentId\n\s*\}/.test(ad))
   yes(
-    'A18 原版 history 帧与主对话分页未改',
-    /conn\.send\(\{ t: 'history', sid, messages, start, end, total: all\.length \}\)/.test(ad) &&
+    'A18 原版 history 帧仍按页下发（分页上限 200 / HISTORY_PAGE 未改），#203 起再经 fitToBudget 裁页',
+    /conn\.send\(\{ t: 'history', sid, messages: page\.messages, start: page\.start, end, total: all\.length \}\)/.test(ad) &&
+      /const page = fitToBudget\(messages, start, \{ t: 'history', sid, start, end, total: all\.length \}\)/.test(ad) &&
       /const n = typeof limit === 'number' && limit > 0 \? Math\.min\(limit, 200\) : HISTORY_PAGE/.test(ad)
   )
   yes(

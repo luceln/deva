@@ -393,9 +393,12 @@ function statics() {
     /partVisible\(level, 'thinking'\)/.test(vw) && /partVisible\(level, 'tool'\)/.test(vw) && !/function (?:think|tool)Visible/.test(vw)
   )
   yes(
-    'S21 toWebMessages 从思考边车按 tool_use id 取思考全文并排在工具块之前（按 partVisible）',
+    'S21 toWebMessages 从思考边车按 tool_use id 取思考全文并排在工具块之前（按 partVisible）；#203 超 200 字出占位块',
     /const thinking = sid \? getSession\(sid\)\?\.thinking : undefined/.test(vw) &&
-      /const think = thinking\?\.\[b\.id\]\s*\n\s*if \(think && partVisible\(level, 'thinking'\)\) parts\.push\(\{ k: 'thinking', text: think \}\)/.test(vw)
+      /const think = thinking\?\.\[b\.id\]\s*\n\s*if \(think && partVisible\(level, 'thinking'\)\) parts\.push\(thinkingPart\(think, 'step', b\.id\)\)/.test(vw) &&
+      /function thinkingPart\(text: string, src: WebPartSrc, id: string\): WebPart \{\s*\n\s*if \(text\.length <= THINKING_INLINE_CHARS\) return \{ k: 'thinking', text \}\s*\n\s*return \{ k: 'thinking', text: '', chars: text\.length, src, id \}/.test(
+        vw
+      )
   )
   yes(
     'S24 PlusChatActError 不含没有产出方的错误码（forbidden / conflict）',
