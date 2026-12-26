@@ -30,6 +30,7 @@
  *   - `no-coined-asked`（返修）：自造词不看 `askedThisTurn` → 判据 ⑥ 自造词未经确认必红；
  *   - `clarif-in-light`（返修）：把 `clarifications` 须问过的规则也塞进 light 档 → 判据 ⑨「light 档 clarifications 非空且
  *     本轮没问过仍通过」必红（钉住 light 有意不查 clarifications，不被顺手搬进去）。
+ *   - `no-empty-baseline-escape`：空基线不再按 light 放行 → 判据 ⑩ 两条放行断言必红（钉住 #205/#207 的空基线死路修复）。
  *
  * 用法：`node .deva/qa/check-guard-validate.cjs [--break=<name>]`
  */
@@ -107,6 +108,12 @@ async function load() {
             must(
               '    checkRestatement(brief, add)\n    checkExternalAcceptance(brief, add)\n    return { ok: issues.length === 0, issues }',
               "    checkRestatement(brief, add)\n    checkExternalAcceptance(brief, add)\n    if (Array.isArray(brief.clarifications) && brief.clarifications.length > 0 && !opts.askedThisTurn) add('clarifications', 'light 也查 clarifications')\n    return { ok: issues.length === 0, issues }"
+            )
+          } else if (BREAK === 'no-empty-baseline-escape') {
+            /* 回退缺陷：空基线不再按 light 放行（又把「改界面 + 本机无基线」变回死路）→ ⑩ 两条放行断言必红。 */
+            must(
+              "    if (hasVerifiableReuse || brief.compare.noBaseline === true) intensity = 'light'",
+              "    if (false) intensity = 'light'"
             )
           } else throw new Error('未知 QA_BREAK=' + BREAK)
           return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
@@ -315,6 +322,34 @@ async function main() {
     { uiTask: true, askedThisTurn: false, root: ws }
   )
   yes('⑤ confirmed: true → 过', rAddOk.ok === true, JSON.stringify(rAddOk.issues))
+
+  /* ⑩ 空基线兜底（#205 / #207）：full + uiTask 但本机无基线时不再硬失败 */
+  const cmpEmpty = { baseline: [], current: ['现状一行'], add: [{ text: '新增做法', inBaseline: true }] }
+  const rEmptyNoEvidence = M.validateBrief(
+    { ...full, reuse: [{ text: 'x', ref: 'src/widget.ts:99' }], compare: cmpEmpty },
+    prov,
+    { uiTask: true, askedThisTurn: false, root: ws }
+  )
+  yes(
+    '⑩ uiTask + 空基线 + 无可核 reuse → 仍报 compare.baseline',
+    fieldsOf(rEmptyNoEvidence).includes('compare.baseline'),
+    JSON.stringify(fieldsOf(rEmptyNoEvidence))
+  )
+  const rEmptyEvidence = M.validateBrief({ ...full, compare: cmpEmpty }, prov, { uiTask: true, askedThisTurn: false, root: ws })
+  yes('⑩ uiTask + 空基线 + 可核 reuse 证据 → 按 light 放行（不报 compare.baseline）', rEmptyEvidence.ok === true, JSON.stringify(rEmptyEvidence.issues))
+  const rEmptyDeclared = M.validateBrief(
+    { ...full, reuse: [{ text: 'x', ref: 'src/widget.ts:99' }], compare: { ...cmpEmpty, noBaseline: true } },
+    prov,
+    { uiTask: true, askedThisTurn: false, root: ws }
+  )
+  yes('⑩ uiTask + 空基线 + 显式 noBaseline 声明 → 放行（即便 reuse 不可核）', rEmptyDeclared.ok === true, JSON.stringify(rEmptyDeclared.issues))
+  /* 有基线时仍走 full、逐条核引用（不放成摆设）：baseline 引用越界 → 报错 */
+  const rBaselineOob = M.validateBrief(
+    { ...full, compare: { baseline: [{ text: 'x', ref: 'src/widget.ts:99' }], current: ['x'], add: [{ text: 'y', inBaseline: true }] } },
+    prov,
+    { uiTask: true, askedThisTurn: false, root: ws }
+  )
+  yes('⑩ 有基线但引用越界 → 仍报 compare.baseline[0]（有基线不放成摆设）', fieldsOf(rBaselineOob).includes('compare.baseline[0]'), JSON.stringify(fieldsOf(rBaselineOob)))
 
   /* 6. 自造词须用户确认（#151 返修：补齐四要素，让这条只剩自造词规则可失败；断言看 message 里的「自造词」） */
   const rCoined = M.validateBrief(

@@ -145,7 +145,27 @@ export function validateBrief(brief: ResearchBrief, prov: ProvEntry[], opts: Val
      与 `briefIntensityOf` 的「改界面路径即升 full」同一口径，不留一条免 compare 的缝。 */
   const requested: BriefIntensity =
     opts.intensity === 'none' || opts.intensity === 'light' ? opts.intensity : 'full'
-  const intensity: BriefIntensity = opts.uiTask ? 'full' : requested
+  let intensity: BriefIntensity = opts.uiTask ? 'full' : requested
+  /*
+   * 空基线兜底（#205 / #207）：full 档（改界面 `uiTask` 或档 2）要求 `compare.baseline` 非空且引用可核，
+   * 但本机**确实没有基线**时这是死路。这里放行两种合法情形，改按 `light` 强度校验（只要求
+   * rejected / acceptance / restatement / externalAcceptance）：
+   *   - 显式声明 `compare.noBaseline: true`（本机无基线）；
+   *   - 简报里已有 ≥1 条**可核**的 reuse 引用（`checkRef` 过、本会话溯源覆盖），证明模型确实读过东西。
+   * **有基线时不受影响**：`baseline` 非空仍走 full、逐条核引用，不放成摆设。
+   */
+  if (
+    intensity === 'full' &&
+    brief.compare &&
+    Array.isArray(brief.compare.baseline) &&
+    brief.compare.baseline.length === 0
+  ) {
+    const hasVerifiableReuse = (Array.isArray(brief.reuse) ? brief.reuse : []).some((item) => {
+      const ref = typeof item?.ref === 'string' ? item.ref.trim() : ''
+      return ref !== '' && checkRef(ref, prov, opts.root) === null
+    })
+    if (hasVerifiableReuse || brief.compare.noBaseline === true) intensity = 'light'
+  }
 
   /* ── query：所有强度都要有效 ── */
   if (typeof brief.query !== 'string' || !brief.query.trim()) add('query', '字段 query 缺失或为空')

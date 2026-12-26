@@ -60,6 +60,11 @@ export interface BriefCompare {
   current: string[]
   /** 要加什么（模型回填）；「基线没有」的项 `inBaseline: false`，须用户确认。 */
   add: BriefCompareAdd[]
+  /**
+   * 本机确实没有可对照的基线（本地检索零命中）时的显式声明。
+   * 为真时校验器不再硬卡 `baseline` 非空（否则「改界面 + 无基线」是死路）；有基线时仍要求真实可核引用。
+   */
+  noBaseline?: boolean
 }
 
 /** 关键概念的业界叫法与出处（防自造词；reframe：给术语 + 用术语重写需求）。 */

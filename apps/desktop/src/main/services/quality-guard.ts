@@ -875,7 +875,17 @@ type BaselineGap = { kind: 'missing' } | { kind: 'unconfirmed'; items: string[] 
 
 function baselineGapOf(brief: ResearchBrief): BaselineGap {
   const c = brief.compare
-  if (!c || !Array.isArray(c.baseline) || c.baseline.length === 0) return { kind: 'missing' }
+  if (!c) return { kind: 'missing' }
+  if (!Array.isArray(c.baseline) || c.baseline.length === 0) {
+    /* 本机无基线：显式声明 noBaseline，或简报里已有带引用的 reuse 证据 → 不再强求 compare.baseline
+       （改界面 + 本地检索零命中曾是死路，见 #205 / #207）。其余情况照旧按 missing 拦。 */
+    if (c.noBaseline === true) return null
+    const hasReuseRef = (Array.isArray(brief.reuse) ? brief.reuse : []).some(
+      (r) => typeof r?.ref === 'string' && r.ref.trim().length > 0
+    )
+    if (hasReuseRef) return null
+    return { kind: 'missing' }
+  }
   const pending = (Array.isArray(c.add) ? c.add : [])
     .filter((x) => x && x.inBaseline === false && x.confirmed !== true)
     .map((x) => String(x.text ?? '').trim())
@@ -1400,6 +1410,44 @@ function provenanceDigest(sessionId: string): string {
 }
 
 /** assisted/auto 档「信任分扣到 ask / 硬红线」的确认卡（先做调研 / 本次豁免）。 */
+/**
+ * 「先做调研 / 本次豁免」确认卡的唯一实现：写门 ask 分支（`askTrustCard`）与决策门 ask / research 分支共用，不各写一份。
+ * - 选「本次豁免」→ 置 `st.exempt` 并返回带 `EXEMPT_NOTE` 的 deny（调用方重试即放行）；
+ * - 选「先做调研」→ 返回指路 `knowledge_brief` 的 deny；
+ * - 取消（`null`）→ 返回「用户取消」的 deny。
+ * `where` 进事件详情、`subject` 进问题、`todo` 进后续动作、`cancelWhat` 进取消文案，
+ * 让写门（这次改动 / 再写文件）与决策门（这条决策 / 再提这条决策）共用同一段逻辑。
+ */
+async function askResearchOrExemptCard(
+  ask: GuardAsk,
+  st: GuardState,
+  trust: TrustResult,
+  ev: (kind: GuardEventKind, detail?: string) => void,
+  opts: { where: string; subject: string; todo: string; cancelWhat: string }
+): Promise<GuardOutcome | null> {
+  const { where, subject, todo, cancelWhat } = opts
+  ev('gate-block', `${where} 信任分 ${trust.score} 需人工确认`)
+  const answers = await ask([
+    {
+      question: `${subject}按信任分判定需要人工确认（${trust.reasons.join('；')}；分数 ${trust.score}）。怎么处理？`,
+      options: [{ label: '先做调研（推荐）' }, { label: '本次豁免' }],
+      multi: false,
+      required: true
+    }
+  ])
+  if (answers === null) return deny(`用户取消了${cancelWhat}（没有豁免）。请先调 knowledge_brief 出简报并通过校验后${todo}。`, '用户取消')
+  const a = (answers[0] ?? '').trim()
+  if (a.includes('豁免')) {
+    st.exempt = true
+    ev('gate-exempt', where)
+    return deny(EXEMPT_NOTE, '用户已豁免本轮')
+  }
+  return deny(
+    `用户选择先做调研：请先调 \`knowledge_brief\` 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），按提示回填字段（${BRIEF_FILLBACK_HINT}），校验通过后${todo}。`,
+    '需先做上下文简报'
+  )
+}
+
 async function askTrustCard(
   input: WriteGateInput,
   st: GuardState,
@@ -1407,27 +1455,12 @@ async function askTrustCard(
   trust: TrustResult,
   ev: (kind: GuardEventKind, detail?: string) => void
 ): Promise<GuardOutcome | null> {
-  const { toolName } = input
-  ev('gate-block', `${toolName} → ${rel || '（无 path）'} 信任分 ${trust.score} 需人工确认`)
-  const answers = await input.ask([
-    {
-      question: `这次改动按信任分判定需要人工确认（${trust.reasons.join('；')}；分数 ${trust.score}）。怎么处理？`,
-      options: [{ label: '先做调研（推荐）' }, { label: '本次豁免' }],
-      multi: false,
-      required: true
-    }
-  ])
-  if (answers === null) return deny('用户取消了本次写入（没有豁免）。请先调 knowledge_brief 出简报并通过校验再写。', '用户取消')
-  const a = (answers[0] ?? '').trim()
-  if (a.includes('豁免')) {
-    st.exempt = true
-    ev('gate-exempt', toolName)
-    return deny(EXEMPT_NOTE, '用户已豁免本轮')
-  }
-  return deny(
-    `用户选择先做调研：请先调 \`knowledge_brief\` 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），按提示回填字段（${BRIEF_FILLBACK_HINT}），校验通过后再写文件。`,
-    '需先做上下文简报'
-  )
+  return askResearchOrExemptCard(input.ask, st, trust, ev, {
+    where: `${input.toolName} → ${rel || '（无 path）'}`,
+    subject: '这次改动',
+    todo: '再写文件',
+    cancelWhat: '本次写入'
+  })
 }
 
 // ── 写决策节点调研门（#129） ─────────────────────────────────────────────────
@@ -1515,39 +1548,18 @@ export async function checkDecisionGate(input: DecisionGateInput): Promise<Guard
     ev('gate-pass', `决策放行 ${trust.score}`)
     return null
   }
-  if (trust.decision === 'ask') {
-    /* 硬红线 / 扣到底：出确认卡找人（先做调研 / 本次豁免）。 */
-    ev('gate-block', `决策 信任分 ${trust.score} 需人工确认`)
-    const answers = await input.ask([
-      {
-        question:
-          `这条决策按信任分判定需要人工确认（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
-          `先把调研结论作为决策依据，还是直接记？`,
-        options: [{ label: '先做调研（推荐）' }, { label: '本次豁免' }],
-        multi: false,
-        required: true
-      }
-    ])
-    if (answers === null) return deny('用户取消了这条决策（没有豁免）。请先调 knowledge_brief 出简报并通过校验再写决策。', '用户取消')
-    const a = (answers[0] ?? '').trim()
-    if (a.includes('豁免')) {
-      st.exempt = true
-      ev('gate-exempt', '决策')
-      return deny(EXEMPT_NOTE, '用户已豁免本轮')
-    }
-    return deny(
-      `用户选择先做调研：请先调 \`knowledge_brief\` 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），按提示回填字段（${BRIEF_FILLBACK_HINT}），校验通过后再提这条决策。`,
-      '需先做上下文简报'
-    )
-  }
-
-  /* research：中段 → 要求先做一次调研（本地两路；不强制联网），调研结论作为决策依据。 */
-  ev('gate-block', `决策 → ${input.scope || '（无 scope）'} 需调研(${trust.intensity})`)
-  return deny(
-    `这条决策按信任分需要先做一次调研，把结论作为决策依据留痕（${trust.reasons.join('；')}；分数 ${trust.score}）。` +
-      `请先调 knowledge_brief 出上下文简报（强度 ${briefIntensityHint(trust.intensity)}），校验通过后再提这条决策。`,
-    '决策前需先做上下文简报'
-  )
+  /*
+   * ask（硬红线 / 扣到底）与 research（中段）都出「先做调研 / 本次豁免」确认卡——复用写门同一张卡，
+   * 不再对 research 直接 deny。原因：research 曾是不带豁免出口的死拦（#205 / #207 卡死根因），
+   * 用户既没得选也没法继续；现在可选「本次豁免」放行，或「先做调研」补简报。
+   * 非 pass 一律到这里出卡（不做静默放行兜底），三态之外的值也按需调研处理。
+   */
+  return askResearchOrExemptCard(input.ask, st, trust, ev, {
+    where: `决策 → ${input.scope || '（无 scope）'}`,
+    subject: '这条决策',
+    todo: '再提这条决策',
+    cancelWhat: '这条决策'
+  })
 }
 
 // ── 人工审批门（提交门） ─────────────────────────────────────────────────────

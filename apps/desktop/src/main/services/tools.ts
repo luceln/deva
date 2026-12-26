@@ -1584,6 +1584,10 @@ const fullToolSpecs: ToolSpec[] = [
                 },
                 required: ['text', 'inBaseline']
               }
+            },
+            noBaseline: {
+              type: 'boolean',
+              description: '本机确实没有可对照的基线（本地检索零命中）时置 true，校验器不再硬卡 baseline 非空；有基线时不要填。'
             }
           }
         },
@@ -6402,10 +6406,12 @@ function mergeBriefFillback(brief: ResearchBrief, a: Record<string, unknown>): R
   }
   if (a.compare !== undefined) {
     const c = (a.compare && typeof a.compare === 'object' ? a.compare : {}) as Record<string, unknown>
+    const noBaseline = c.noBaseline === true || out.compare?.noBaseline === true
     out.compare = {
       baseline: out.compare?.baseline ?? [],
       current: strListOf(c.current),
-      add: normalizeCompareAdd(c.add)
+      add: normalizeCompareAdd(c.add),
+      ...(noBaseline ? { noBaseline: true } : {})
     }
   }
   return out

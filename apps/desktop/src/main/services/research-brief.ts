@@ -443,7 +443,17 @@ export async function buildBrief(input: BuildBriefInput): Promise<BuildBriefResu
       ref: `${h.path}:${h.line}`,
       kind: 'repo' as const
     }))
-    compare = { baseline, current: [], add: [] }
+    compare = {
+      baseline,
+      current: [],
+      add: [],
+      ...(baseline.length === 0 ? { noBaseline: true } : {})
+    }
+    if (baseline.length === 0) {
+      gaps.push(
+        '本地无基线（compare.baseline 为空）：已标 noBaseline，校验按 light 放行；若其实有可复用基线，请回填 baseline 的 path:line 引用'
+      )
+    }
   }
 
   /* 路 3：档 2（#144 默认自动联网；保留的确认卡 / 旧库调用才出 researchSeed） */
