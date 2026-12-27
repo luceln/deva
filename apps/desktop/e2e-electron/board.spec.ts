@@ -1,7 +1,6 @@
 import fs from 'node:fs'
-import path from 'node:path'
 import { expect, test } from '@playwright/test'
-import { launchApp, measureViewport } from './helpers/app'
+import { launchApp, measureViewport, readBoard } from './helpers/app'
 
 /**
  * 桌面端真机 e2e 主场景（看板 #210）。
@@ -23,10 +22,10 @@ test('[E1] 正常：新建卡走真 IPC，卡面可见且重开应用仍在', as
   /* 标题带本次运行的时间戳：断言才有意义（写死一个固定标题，库里本来就有一张就永远绿）。 */
   const title = `e2e 真机卡 ${Date.now().toString(36)}`
   const run = await launchApp()
-  const { home, win, errors } = run
+  const { home, win } = run
   try {
-    /* 「不弹可见窗口」不是嘴上承诺：主窗口必须真的不可见。 */
-    expect(run.windowHidden).toBe(true)
+    /* app 自己只建一个主窗口（app 侧状态，能在用例里断言）。 */
+    expect(run.windowCount).toBe(1)
 
     await win.getByLabel('看板').click()
     await expect(win.getByText('这张板上还没有卡')).toBeVisible()
@@ -40,7 +39,7 @@ test('[E1] 正常：新建卡走真 IPC，卡面可见且重开应用仍在', as
     await win.screenshot({ path: testInfo.outputPath('e1-detail.png') })
 
     /* 真落盘：board.json 里必须有这张卡，字段是主进程写出来的（不是界面自己编的）。 */
-    const board = await readBoardAfterWrite(home)
+    const board = await readBoard(home)
     const found = board.cards.find((c) => c.title === title) as Record<string, unknown> | undefined
     expect(found).toBeTruthy()
     const saved = found as { title: string; column?: string; draft?: boolean }
@@ -48,6 +47,8 @@ test('[E1] 正常：新建卡走真 IPC，卡面可见且重开应用仍在', as
     expect(saved.title).toBe(title)
     expect(saved.column).toBe('clarify')
     expect(saved.draft).toBe(true)
+    /* 第一段实例的 console 错误在这里断言（不是拿它的 errors 去断言第二个实例）。 */
+    expect(run.errors).toEqual([])
   } finally {
     await run.close({ keepData: true })
   }
@@ -58,7 +59,8 @@ test('[E1] 正常：新建卡走真 IPC，卡面可见且重开应用仍在', as
     await again.win.getByLabel('看板').click()
     await expect(again.win.getByText(title).first()).toBeVisible()
     await again.win.screenshot({ path: testInfo.outputPath('e1-reopen.png') })
-    expect(errors).toEqual([])
+    /* 第二个实例自己的 console 错误单独断言。 */
+    expect(again.errors).toEqual([])
   } finally {
     await again.close()
   }
@@ -96,16 +98,19 @@ test('[E3] 长：60 字以上中文 + 无空格超长串，卡面与页面都不
     await run.win.getByRole('button', { name: '创建', exact: true }).click()
     await expect(run.win.getByText(LONG_TOKEN).first()).toBeVisible()
 
-    /* 详情页：标题区与整页都不许被长串撑出横向滚动。 */
-    const detail = await measureViewport(run.win)
+    /* 详情页：标题区与整页都不许被长串撑出横向滚动。
+       `missing` 为空的断言排在 overflow 前面——选择器若写错（命中 0），overflow 断言会恒绿。 */
+    const detail = await measureViewport(run.win, 'detail')
+    expect(detail.missing).toEqual([])
     expect(detail.doc.scrollWidth).toBeLessThanOrEqual(detail.doc.clientWidth)
     expect(detail.overflowing).toEqual([])
     await run.win.screenshot({ path: testInfo.outputPath('e3-detail.png') })
 
-    /* 看板列里：卡面同理。 */
+    /* 看板列里：卡面同理（`.bd__cols` / `.bd__col` / `.bd__card` 都必须真命中）。 */
     await run.win.getByRole('button', { name: '返回看板' }).first().click()
     await expect(run.win.getByText(LONG_TOKEN).first()).toBeVisible()
-    const board = await measureViewport(run.win)
+    const board = await measureViewport(run.win, 'board')
+    expect(board.missing).toEqual([])
     expect(board.doc.scrollWidth).toBeLessThanOrEqual(board.doc.clientWidth)
     expect(board.overflowing).toEqual([])
     await run.win.screenshot({ path: testInfo.outputPath('e3-board.png') })
@@ -118,20 +123,3 @@ test('[E3] 长：60 字以上中文 + 无空格超长串，卡面与页面都不
     await run.close()
   }
 })
-
-/** 等 board.json 出现并解析（主进程写盘有几百毫秒的去抖）。 */
-async function readBoardAfterWrite(home: string): Promise<{ cards: Array<Record<string, unknown>> }> {
-  const file = path.join(home, 'board.json')
-  const deadline = Date.now() + 20_000
-  while (Date.now() < deadline) {
-    if (fs.existsSync(file)) {
-      try {
-        return JSON.parse(fs.readFileSync(file, 'utf8')) as { cards: Array<Record<string, unknown>> }
-      } catch {
-        /* 写一半的中间态，继续等 */
-      }
-    }
-    await new Promise((r) => setTimeout(r, 200))
-  }
-  throw new Error('board.json 20 秒内没有落盘')
-}

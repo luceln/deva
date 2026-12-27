@@ -10,7 +10,9 @@
  *   S  静态（剥注释）：
  *      S1 独立配置：testDir 指向 e2e-electron、workers 1、retries 0、失败留 trace
  *      S2 手机端那套没被本卡改动：`playwright.config.ts` 的 testDir 仍是 `./e2e`、`test:e2e` 脚本照旧
- *      S3 spec 里没有恒真断言，且关键断言咬住「运行时才知道的值」（落盘标题 / scrollWidth 对比 / console 错误数）
+ *      S3 spec 里没有恒真断言，且关键断言咬住「运行时才知道的值」（落盘标题 / scrollWidth 对比 /
+ *         console 错误数 / 两处 `expect(x.missing).toEqual([])`——那两行是「选择器命中 0 不算通过」的钉子，
+ *         删掉它们 overflow 断言会对着空集恒绿）
  *      S4 spec 不用 CSS 隐藏去掩盖渲染问题（禁 style.display / visibility / hidden 注入）
  *      S5 每个场景独立进程 + 临时 DEVA_HOME（helper 里 mkdtemp + DEVA_HOME + 必关应用）
  *   E  运行时（真主进程，来自 Playwright 结果）：
@@ -28,6 +30,7 @@
  *   node .deva/qa/check-210-desktop-e2e.cjs
  *   node .deva/qa/check-210-desktop-e2e.cjs --break=stub-locator   # 把选择器改成不存在的 → E1/E3 必红
  *   node .deva/qa/check-210-desktop-e2e.cjs --break=true-assert     # 把关键断言改成恒真 → S3 必红
+ *   node .deva/qa/check-210-desktop-e2e.cjs --break=no-missing-assert  # 删掉 missing 命中为空的钉子 → S3 必红
  * 退出码：0 全通过；1 有失败 / 反向注入没变色。
  */
 'use strict'
@@ -67,6 +70,19 @@ const BREAKS = {
   'true-assert': {
     file: 'board.spec.ts',
     edits: [['expect(saved.title).toBe(title)', 'expect(true).toBe(true)']]
+  },
+  // 把一个量测选择器改回不存在的类名：S3b 必须抓到（曾经就是这么恒绿的）
+  'bad-class': {
+    file: 'helpers/app.ts',
+    edits: [["'.bd__card'", "'.bd-card'"]]
+  },
+  // 删掉「missing 命中为空」那两行断言：S3 必须抓到（删了它们 overflow 断言会对着空集恒绿）
+  'no-missing-assert': {
+    file: 'board.spec.ts',
+    edits: [
+      ['expect(detail.missing).toEqual([])', 'void detail.missing'],
+      ['expect(board.missing).toEqual([])', 'void board.missing']
+    ]
   }
 }
 
@@ -75,6 +91,24 @@ const BREAKS = {
 function readSrc(root, file) {
   const p = path.join(root, file)
   return fs.existsSync(p) ? stripComments(fs.readFileSync(p, 'utf8')) : ''
+}
+
+/** renderer 全部源码（剥注释），用于核对选择器类名真的存在。读一次缓存住。 */
+let _rendererSrc = null
+function readRendererSource() {
+  if (_rendererSrc !== null) return _rendererSrc
+  const root = path.join(APP, 'src', 'renderer', 'src')
+  const parts = []
+  const walk = (d) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name)
+      if (e.isDirectory()) walk(p)
+      else if (/\.(tsx?|css)$/.test(e.name)) parts.push(stripComments(fs.readFileSync(p, 'utf8')))
+    }
+  }
+  walk(root)
+  _rendererSrc = parts.join('\n')
+  return _rendererSrc
 }
 
 function staticTests(specRoot) {
@@ -112,11 +146,34 @@ function staticTests(specRoot) {
   const bitesOverflow = /expect\([^\n]*scrollWidth[^\n]*\)\.toBeLessThanOrEqual\(/.test(all)
   const bitesConsole = /expect\([^)\n]*errors[^)\n]*\)\.toEqual\(\[\]\)/.test(all)
   const uniqueRunId = /const title = `[^`]*\$\{/.test(all)
+  /* 「命中 0 不算通过」那两行（详情页 / 看板各一处）：删掉它们，overflow 断言会对着空集恒绿，
+     S3 / S3b / E3 都不会变色——所以这里把两行的存在数钉住。 */
+  const missingPins = (all.match(/expect\(\w+\.missing\)\.toEqual\(\[\]\)/g) || []).length
   check(
     'S3',
-    'spec 断言咬住运行时值（落盘标题 / scrollWidth 对比 / console 错误数），且没有恒真断言',
-    !triviallyTrue && bitesSavedTitle && bitesOverflow && bitesConsole && uniqueRunId,
-    JSON.stringify({ triviallyTrue, bitesSavedTitle, bitesOverflow, bitesConsole, uniqueRunId })
+    'spec 断言咬住运行时值（落盘标题 / scrollWidth 对比 / console 错误数 / missing 命中为空的钉子），且没有恒真断言',
+    !triviallyTrue && bitesSavedTitle && bitesOverflow && bitesConsole && uniqueRunId && missingPins >= 2,
+    JSON.stringify({ triviallyTrue, bitesSavedTitle, bitesOverflow, bitesConsole, uniqueRunId, missingPins })
+  )
+
+  /* S3b 布局量测用的类名必须真在 renderer 源码里有定义：
+     写错一个（曾把 `.bd__card` 写成 `.bd-card`）→ querySelectorAll 命中 0 → overflow 断言恒绿。 */
+  const helper = readSrc(specRoot, 'helpers/app.ts')
+  const boxesBlock = (helper.match(/export const LAYOUT_BOXES = \[([\s\S]*?)\] as const/) || [])[1] || ''
+  const reqBlock = (helper.match(/export const REQUIRED_HITS[^=]*= \{([\s\S]*?)\n\}/) || [])[1] || ''
+  const pick = (s) => Array.from(s.matchAll(/'(\.[\w-]+)'/g)).map((m) => m[1])
+  const boxes = pick(boxesBlock)
+  const required = pick(reqBlock)
+  const rendererSrc = readRendererSource()
+  const missingInRenderer = [...new Set([...boxes, ...required])].filter(
+    (cls) => !new RegExp(`(?<![\\w-])${cls.slice(1)}(?![\\w-])`).test(rendererSrc)
+  )
+  const requiredNotInBoxes = required.filter((c) => !boxes.includes(c))
+  check(
+    'S3b',
+    '布局量测的选择器类名都在 renderer 源码里有定义（命中 0 就不会被当空跑通过）',
+    boxes.length >= 4 && required.length >= 3 && missingInRenderer.length === 0 && requiredNotInBoxes.length === 0,
+    JSON.stringify({ boxes: boxes.length, required: required.length, missingInRenderer, requiredNotInBoxes })
   )
 
   /* S4 不许用 CSS 隐藏掩盖渲染 */
@@ -124,7 +181,6 @@ function staticTests(specRoot) {
   check('S4', 'spec 不靠 CSS 隐藏掩盖渲染问题（无 display/visibility/hidden 注入）', !masks, JSON.stringify({ masks }))
 
   /* S5 独立进程 + 临时 DEVA_HOME */
-  const helper = readSrc(specRoot, 'helpers/app.ts')
   check(
     'S5',
     '每个场景独立进程 + 临时 DEVA_HOME（mkdtemp + DEVA_HOME + 每个用例必关应用）',
@@ -151,20 +207,25 @@ function prepareBreakCopy() {
     src = src.split(from).join(to)
   }
   fs.writeFileSync(target, src)
-  /* 临时配置：指向拷贝目录，产物也放在 dist 下，跑完一起删。 */
-  const cfg = path.join(BREAK_DIR, 'playwright.break.config.cjs')
-  fs.writeFileSync(
-    cfg,
-    `const { defineConfig } = require(${JSON.stringify(path.join(REPO, 'node_modules', '@playwright', 'test'))})\n` +
-      `module.exports = defineConfig({\n` +
-      `  testDir: ${JSON.stringify(BREAK_DIR)},\n` +
-      `  outputDir: ${JSON.stringify(path.join(BREAK_DIR, 'out'))},\n` +
-      `  workers: 1, fullyParallel: false, retries: 0, timeout: 180000,\n` +
-      `  expect: { timeout: 15000 },\n` +
-      `  use: { trace: 'retain-on-failure', screenshot: 'only-on-failure', video: 'off' },\n` +
-      `  reporter: [['list'], ['json', { outputFile: ${JSON.stringify(path.join(BREAK_DIR, 'results.json'))} }]]\n` +
-      `})\n`
-  )
+  /* 配置用**真配置原文**改路径，不手抄一份：手抄的第二份配置会与真配置悄悄漂移（真配置改了这边不跟）。 */
+  const subs = [
+    [/testDir:\s*'\.\/e2e-electron'/, `testDir: ${JSON.stringify(BREAK_DIR)}`],
+    [
+      /outputDir:\s*'\.\/test-results\/electron'/,
+      `outputDir: ${JSON.stringify(path.join(BREAK_DIR, 'out'))}`
+    ],
+    [
+      /outputFile:\s*'\.\/test-results\/electron\/results\.json'/,
+      `outputFile: ${JSON.stringify(path.join(BREAK_DIR, 'results.json'))}`
+    ]
+  ]
+  let text = fs.readFileSync(CONFIG, 'utf8')
+  for (const [re, to] of subs) {
+    if (!re.test(text)) throw new Error(`反向注入：真配置里没找到锚点 ${re}`)
+    text = text.replace(re, to)
+  }
+  const cfg = path.join(BREAK_DIR, 'playwright.electron.config.ts')
+  fs.writeFileSync(cfg, text, 'utf8')
   return { config: cfg, e2e: BREAK_DIR, results: path.join(BREAK_DIR, 'results.json'), out: path.join(BREAK_DIR, 'out') }
 }
 
@@ -348,7 +409,9 @@ function runtimeTests(run1, run2, neg, ctx) {
 
 const BREAK_WANT = {
   'stub-locator': ['E1'],
-  'true-assert': ['S3']
+  'true-assert': ['S3'],
+  'bad-class': ['S3b'],
+  'no-missing-assert': ['S3']
 }
 
 function main() {

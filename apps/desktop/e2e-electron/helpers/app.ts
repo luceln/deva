@@ -27,8 +27,11 @@ export interface LaunchedApp {
   root: string
   /** 渲染层报告的 console error / 未捕获异常，用例末尾断言为空。 */
   errors: string[]
-  /** 窗口是否真的藏起来了（「不弹可见窗口」这条要能被断言，而不是嘴上承诺）。 */
-  windowHidden: boolean
+  /**
+   * 应用自己建了几个窗口（app 自身状态，能在用例里当断言）。
+   * 注意这里**不**返回「窗口是否被隐藏」：那是本 helper 自己设的状态，回读一遍不构成证据（同义反复）。
+   */
+  windowCount: number
   /**
    * 关掉应用并删掉临时目录。用例必须放在 `finally` 里调，否则会留一堆后台进程。
    * `keepData: true` 只关进程、保留 home 与磁盘数据（「重开应用数据还在」那条要用它）。
@@ -70,18 +73,24 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<LaunchedApp> 
   win.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
 
   /* 不弹可见窗口：主窗口是 `show: false` 建出来的，随后由 ready-to-show / 首帧兜底计时器 `win.show()`
-     拉起。这里把它设成**零不透明 + 不进任务栏**——对外完全看不见，但 Chromium 仍在正常渲染。
+     拉起（实测那一刻 `isVisible()` 为 true，还会抢焦点）。这里把它设成**零不透明 + 不进任务栏 + 不占焦点**
+     ——对外完全看不见，但 Chromium 仍在正常渲染。
      不能改成 `hide()`：隐藏窗口会停止动画帧，Playwright 的可操作判定（visible/stable）会一直等下去，
      点击全部 30 秒超时；那是把「窗口藏起来」换成「测试点不动」，问题只是挪了地方。
-     也不能靠渲染层 CSS 藏内容——那是用隐藏掩盖渲染问题。 */
-  const windowHidden = await app.evaluate(({ BrowserWindow }) => {
+     也不能靠渲染层 CSS 藏内容——那是用隐藏掩盖渲染问题。
+     注意：这段是**本 helper 做的事**，所以它不回读自己的结果当断言（回读 setOpacity 恒等于 0，恒绿）。 */
+  const windowCount = await app.evaluate(({ BrowserWindow }) => {
     const wins = BrowserWindow.getAllWindows()
-    for (const w of wins) {
-      if (!w.isVisible()) w.once('show', () => w.setOpacity(0))
+    const quiet = (w: Electron.BrowserWindow): void => {
       w.setOpacity(0)
       w.setSkipTaskbar(true)
+      w.blur()
     }
-    return wins.length > 0 && wins.every((w) => w.getOpacity() === 0)
+    for (const w of wins) {
+      quiet(w)
+      w.on('show', () => quiet(w))
+    }
+    return wins.length
   })
 
   await win.waitForLoadState('domcontentloaded')
@@ -93,7 +102,7 @@ export async function launchApp(opts: LaunchOptions = {}): Promise<LaunchedApp> 
     if (!opts.keepData) fs.rmSync(root, { recursive: true, force: true })
   }
 
-  return { app, win, home, root, errors, windowHidden, close }
+  return { app, win, home, root, errors, windowCount, close }
 }
 
 /** 等磁盘上的 board.json 出现/可解析，返回解析后的内容（`state.board.cards`）。 */
@@ -114,48 +123,90 @@ export async function readBoard(home: string): Promise<{ cards: Array<Record<str
   throw new Error(`board.json 迟迟没有落盘或解析不了${last ? `（${last}）` : ''}`)
 }
 
-/** 量页面几何：纵向/横向是否溢出 + 可点控件尺寸分布。 */
-export async function measureViewport(win: Page): Promise<{
+/**
+ * 量布局用的选择器。**每个类名都必须在 renderer 源码里真有定义**——写错一个，`querySelectorAll`
+ * 查不到就是空集，`expect(overflowing).toEqual([])` 会恒绿（写过一版把 `.bd__card` 拼成 `.bd-card`，
+ * 就是这么恒绿的）。判据 S3b 逐个核类名是否存在于 `renderer/src`。
+ */
+export const LAYOUT_BOXES = [
+  '.bd__card',
+  '.bd__col',
+  '.bd__cols',
+  '.bd__detailwrap',
+  '.cf-conv',
+  '.cf-thread',
+  'h1',
+  'h2'
+] as const
+
+/**
+ * 两种视图下**必须命中 ≥1 个**的选择器（命中 0 = 选择器写错或界面没渲染，两者都是红）。
+ * 详情页没有列与卡（`.bd__col` / `.bd__card` 只在列表视图），所以两套分开列。
+ */
+export const REQUIRED_HITS: Record<'detail' | 'board', string[]> = {
+  detail: ['.cf-conv', '.bd__detailwrap'],
+  board: ['.bd__cols', '.bd__col', '.bd__card']
+}
+
+/** 量页面几何：几个选择器各命中多少 + 是否横向溢出 + 可点控件尺寸分布。 */
+export async function measureViewport(
+  win: Page,
+  view: 'detail' | 'board'
+): Promise<{
   doc: { scrollWidth: number; clientWidth: number }
+  hits: Record<string, number>
+  /** REQUIRED_HITS[view] 里命中 0 的选择器（非空 = 断言不成立，别把它当空跑通过）。 */
+  missing: string[]
   overflowing: Array<{ cls: string; scrollWidth: number; clientWidth: number }>
   clickables: { total: number; ok44: number; minH: number; minW: number; sample: Array<{ t: string; h: number; w: number }> }
 }> {
-  return win.evaluate(() => {
-    const de = document.documentElement
-    const overflowing: Array<{ cls: string; scrollWidth: number; clientWidth: number }> = []
-    const boxes = ['.bd-card', '.bd-col', '.bd__cols', '.cf-thread', '.conv__body', 'h1', 'h2']
-    for (const el of Array.from(document.querySelectorAll(boxes.join(',')))) {
-      if (el.scrollWidth > el.clientWidth + 1) {
-        overflowing.push({
-          cls: String(el.className || '').slice(0, 40),
-          scrollWidth: el.scrollWidth,
-          clientWidth: el.clientWidth
+  const required = REQUIRED_HITS[view]
+  const r = await win.evaluate(
+    ({ boxes, required }) => {
+      const de = document.documentElement
+      const hits: Record<string, number> = {}
+      const overflowing: Array<{ cls: string; scrollWidth: number; clientWidth: number }> = []
+      for (const sel of boxes) {
+        const found = Array.from(document.querySelectorAll(sel))
+        hits[sel] = found.length
+        for (const el of found) {
+          if (el.scrollWidth > el.clientWidth + 1) {
+            overflowing.push({
+              cls: String(el.className || sel).slice(0, 40),
+              scrollWidth: el.scrollWidth,
+              clientWidth: el.clientWidth
+            })
+          }
+        }
+      }
+      const clickables: Array<{ t: string; h: number; w: number }> = []
+      const sel = 'button, [role="button"], a, input, textarea, [role="radio"], select'
+      for (const el of Array.from(document.querySelectorAll(sel))) {
+        const b = el.getBoundingClientRect()
+        const s = getComputedStyle(el)
+        if (!b.width || !b.height || s.display === 'none' || s.visibility === 'hidden') continue
+        clickables.push({
+          t: String(el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 16),
+          h: Math.round(b.height),
+          w: Math.round(b.width)
         })
       }
-    }
-    const clickables: Array<{ t: string; h: number; w: number }> = []
-    const sel = 'button, [role="button"], a, input, textarea, [role="radio"], select'
-    for (const el of Array.from(document.querySelectorAll(sel))) {
-      const b = el.getBoundingClientRect()
-      const s = getComputedStyle(el)
-      if (!b.width || !b.height || s.display === 'none' || s.visibility === 'hidden') continue
-      clickables.push({
-        t: String(el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 16),
-        h: Math.round(b.height),
-        w: Math.round(b.width)
-      })
-    }
-    const bad = clickables.filter((c) => c.h < 44 || c.w < 44)
-    return {
-      doc: { scrollWidth: de.scrollWidth, clientWidth: de.clientWidth },
-      overflowing,
-      clickables: {
-        total: clickables.length,
-        ok44: clickables.length - bad.length,
-        minH: clickables.length ? Math.min(...clickables.map((c) => c.h)) : 0,
-        minW: clickables.length ? Math.min(...clickables.map((c) => c.w)) : 0,
-        sample: bad.slice(0, 6)
+      const bad = clickables.filter((c) => c.h < 44 || c.w < 44)
+      return {
+        doc: { scrollWidth: de.scrollWidth, clientWidth: de.clientWidth },
+        hits,
+        missing: required.filter((s) => !hits[s]),
+        overflowing,
+        clickables: {
+          total: clickables.length,
+          ok44: clickables.length - bad.length,
+          minH: clickables.length ? Math.min(...clickables.map((c) => c.h)) : 0,
+          minW: clickables.length ? Math.min(...clickables.map((c) => c.w)) : 0,
+          sample: bad.slice(0, 6)
+        }
       }
-    }
-  })
+    },
+    { boxes: [...LAYOUT_BOXES], required }
+  )
+  return r
 }
