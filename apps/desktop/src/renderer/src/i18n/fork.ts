@@ -380,13 +380,10 @@ export const forkZhCN = {
       levelOff: '关闭',
       levelStandard: '标准',
       levelStrict: '严格',
-      descOff: '全部关闭：写文件、改界面、出方案、推列、提交均不检查',
+      descOff: '默认关闭；在上面选「标准」或「严格」开启后，写文件前要过上下文简报、改界面前做基线对照、方案需四段齐全、无验收标准不进「实现中」、提交前要你确认',
       descStandard: '写文件前需通过校验的上下文简报；改界面前做基线对照；方案四段齐全；无验收标准不进「实现中」；提交门由「审批方式」判定',
       descStrict: '较「标准」更严：方案每段不少于 20 字；挂提交前本会话至少 1 轮 Review',
       saveFailed: '无法保存这一档，配置未写入磁盘',
-      /* 默认档是 off：这行只在选「关闭」时显示，告诉新用户门在哪、开了多出哪几道（句末无句号）。 */
-      offGuide:
-        '默认关闭：在上面选「标准」或「严格」开启后，写文件前要过上下文简报、改界面前做基线对照、方案需四段齐全、无验收标准不进「实现中」、提交前要你确认',
       /* ── #130 审批方式（与 level 正交）：质量/调研门怎么判、何时弹卡 ── */
       approvalLabel: '审批方式',
       approvalManual: '人工确认',
@@ -2477,12 +2474,10 @@ export const forkEn = {
       levelOff: 'Off',
       levelStandard: 'Standard',
       levelStrict: 'Strict',
-      descOff: 'All off: no checks when writing files, editing UI, planning, advancing cards or committing',
+      descOff: 'Off by default; pick Standard or Strict above to turn it on, and you then get a validated context brief before files are written, baseline comparison before UI edits, four-section plans, acceptance criteria before Building, and your confirmation before committing',
       descStandard: 'Validated context brief before writing files; baseline comparison before UI edits; four-section plans; acceptance criteria required before Building; the commit gate follows Approval',
       descStrict: 'Stricter than Standard: each plan section at least 20 characters; at least one Review round in this session before linking a commit',
       saveFailed: 'Could not save this level; the config file was not written',
-      offGuide:
-        'Off by default: pick Standard or Strict above to turn it on, and you then get a validated context brief before files are written, baseline comparison before UI edits, four-section plans, acceptance criteria before Building, and your confirmation before committing',
       approvalLabel: 'Approval',
       approvalManual: 'Manual',
       approvalAssisted: 'Trust-driven (default)',

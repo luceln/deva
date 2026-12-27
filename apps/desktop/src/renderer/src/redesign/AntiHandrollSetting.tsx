@@ -12,8 +12,9 @@
  *
  * 主进程 `readGuardLevel()` 缺省给 `off`（缺省 / 非法 / 读失败一律 `off`），所以**没配过的人一进来看到的就是
  * 「关闭」**。光显示「关闭」不够：新用户不知道有这么一道门、也不知道上哪儿开、开了多出什么。
- * 档位选在 `off` 时，下面多出一行说明（`cf.antiHandroll.offGuide`）：默认关闭、在上面选「标准」或「严格」开启、
- * 开启后多出的五道门。选了别的档位这行就消失（不再是新用户，不再占版面）。
+ * 这层引导**只走档位行的 `title`（悬浮提示）**，不占版面：`off` 档的 `descOff` 写「默认关闭 + 在上面选
+ * 标准/严格开启后多出哪几道门」（#205 口径：设置页行内不留说明文字）。曾经在关闭时多挂一行
+ * `.cf-set__hint` 行内说明，已按该口径删除并把这层信息并进 `descOff`（#205）。
  *
  * ## 为什么自己拉值、自己保存
  *
@@ -181,15 +182,6 @@ export function AntiHandrollSetting(): React.JSX.Element {
             options={segOptions(LEVELS, t)}
           />
         </div>
-        {level === 'off' && (
-          /* 默认档是 `off`，新用户一进来看到的就是「关闭」——这一行告诉他们门在哪、开了多出哪几道。
-             用产品既有的 `.cf-set__hint`（11px 弱色，与 PhoneRelaySection 的引导同一写法）而不是
-             `.cf-setrow__note--warn`：档位关闭是全体的正常起点，不是异常状态，橙色警示会把常态说成故障。
-             选了别的档位这行就不出现。 */
-          <div className="cf-set__row">
-            <div className="cf-set__hint">{t('cf.antiHandroll.offGuide')}</div>
-          </div>
-        )}
         {levelError && (
           <div className="cf-set__row" role="alert">
             <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: 12, color: 'var(--danger)' }}>
