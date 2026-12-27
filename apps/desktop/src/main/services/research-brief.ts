@@ -23,13 +23,13 @@
  */
 import { REPEAT_WARN } from '../../shared/limits'
 import {
-  DEFAULT_UI_BASELINE_DIRS,
   type BriefCitation,
   type BriefCompare,
   type BriefReuseItem,
   type BriefTier,
   type ResearchBrief
 } from '../../shared/research-brief'
+import { isBaselinePath, resolveBaselineDirs, resolveCoreSegments, touchesCorePath } from './quality-guard'
 import { listProjects } from './board-project'
 import { dispatchMcpTool, findConnectedTools, type ConnectedMcpTool } from './mcp'
 import { LOCAL_TOP_K, searchLocal, searchProjectDocs, type LocalHit } from './knowledge-local'
@@ -50,17 +50,15 @@ const MAX_EXTRACTS_PER_ROUND = 3
 const ENOUGH_CITATIONS = 2
 const EXCERPT_CHARS = 160
 
-/** 动协议或主进程：命中路径含 `shared/` / `main/` / `providers/`。 */
-const CORE_PATH_RE = /(^|\/)(shared|main|providers)\//
-/** 界面路径：默认 `renderer/` / `mobile/`（命中即 `compare` 必填）——默认表在 `shared/research-brief.ts`。 */
-const UI_PATH_RE = new RegExp(`(^|/)(${DEFAULT_UI_BASELINE_DIRS.join('|')})/`)
+/** 动协议或主进程（#166）：核心目录段按工作区探测实际目录，不再写死 `shared/main/providers`。
+ *  界面目录（同样探测）：`renderer` / `mobile` / `app` / `pages` / `web` 等，见 `quality-guard` 的 `resolveBaselineDirs`。 */
 
 export interface BriefTierInput {
   /** 调用方显式标 trivial（纯问答 / 单行改动）→ 档 0。 */
   trivial?: boolean
   /** 路 1 / 路 2 的命中数。 */
   localHits: number
-  /** 路 1 命中路径含 `shared/` / `main/` / `providers/`。 */
+  /** 路 1 命中路径含核心目录（#166：核心段按工作区探测，缺省回落 shared/main/providers）。 */
   touchesProtocolOrMain: boolean
   /** 新依赖 / 新算法（模型 flags）或 `reuse` 为空。 */
   newDepOrAlgo: boolean
@@ -87,14 +85,16 @@ export function classifyBriefTier(input: BriefTierInput): BriefTier {
   return 1
 }
 
-/** 命中路径里有没有动协议或主进程的（`shared/` / `main/` / `providers/`）。 */
-export function pathsTouchCore(paths: string[]): boolean {
-  return paths.some((p) => CORE_PATH_RE.test(p.replace(/\\/g, '/')))
+/** 命中路径里有没有动核心目录（#166：核心段按工作区探测，`root` 缺省用配置 + 历史默认）。 */
+export function pathsTouchCore(paths: string[], root?: string | null): boolean {
+  const segments = resolveCoreSegments(root ?? null)
+  return paths.some((p) => touchesCorePath(p, segments))
 }
 
-/** 命中路径里有没有界面目录（`renderer/` / `mobile/`）。 */
-export function pathsTouchUi(paths: string[]): boolean {
-  return paths.some((p) => UI_PATH_RE.test(p.replace(/\\/g, '/')))
+/** 命中路径里有没有界面目录（#166：界面目录按工作区探测，`root` 缺省用配置 + 历史默认）。 */
+export function pathsTouchUi(paths: string[], root?: string | null): boolean {
+  const dirs = resolveBaselineDirs(root ?? null)
+  return paths.some((p) => isBaselinePath(p, dirs))
 }
 
 /* 调研强度（#131 分级回填）的 `briefIntensityOf` 在 `brief-validate.ts`：写门（`quality-guard`）与回填侧
@@ -416,8 +416,9 @@ export async function buildBrief(input: BuildBriefInput): Promise<BuildBriefResu
   if (reuseEmpty) gaps.push('本地检索无命中（路 1 / 路 2 都没有）')
 
   const route1Paths = [...docs.hits, ...local.hits].map((h) => h.path)
-  const touchesCore = pathsTouchCore(route1Paths)
-  const touchesUi = pathsTouchUi(route1Paths)
+  const uiBaselineDirs = resolveBaselineDirs(root)
+  const touchesCore = pathsTouchCore(route1Paths, root)
+  const touchesUi = pathsTouchUi(route1Paths, root)
   const tier = classifyBriefTier({
     trivial: false,
     localHits: reuse.length,
@@ -437,7 +438,7 @@ export async function buildBrief(input: BuildBriefInput): Promise<BuildBriefResu
   let compare: BriefCompare | undefined
   if (input.flags?.needsCompare === true || touchesUi) {
     const allHits = [...docs.hits, ...local.hits]
-    const uiHits = allHits.filter((h) => UI_PATH_RE.test(h.path.replace(/\\/g, '/')))
+    const uiHits = allHits.filter((h) => isBaselinePath(h.path, uiBaselineDirs))
     const baseline = (uiHits.length ? uiHits : allHits).map((h) => ({
       text: h.excerpt,
       ref: `${h.path}:${h.line}`,

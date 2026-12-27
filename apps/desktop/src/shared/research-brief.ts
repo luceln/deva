@@ -19,12 +19,92 @@
 export type BriefTier = 0 | 1 | 2
 
 /**
- * 界面基线目录（改界面任务判定用，路径段匹配）：默认 `renderer` / `mobile`。
- * 唯一一份默认表：生成器（`research-brief.ts` 的 `pathsTouchUi`）与写前拦截
- * （`quality-guard.ts` 的 `isBaselinePath`）都从这里取，避免两处各写一份漂移；
- * 主进程侧可用 `config.json` 的 `antiHandroll.baselineDirs` 覆盖。
+ * 界面基线目录候选名（#166，按路径段匹配）。**真实存在于工作区才采用**（见 `detectUiBaselineDirs`）；
+ * 裸 `src` 不作界面目录——它会让整仓源码都命中「改界面」，等于把这条判断废掉。
+ */
+export const UI_BASELINE_CANDIDATES: readonly string[] = [
+  'renderer',
+  'mobile',
+  'app',
+  'pages',
+  'web',
+  'frontend',
+  'ui',
+  'client'
+]
+
+/**
+ * 界面基线目录（改界面任务判定用，路径段匹配）：**工作区探测不到时的兜底**，`renderer` / `mobile`。
+ * 正常路径是 `detectUiBaselineDirs` 按工作区实际目录探测（#166）；这里保留历史默认表，
+ * 用于「无工作区信号」的场景（生成器 `pathsTouchUi` 的缺省、没有根可探时），避免空表让这条判断永不触发。
+ * 主进程侧可用 `config.json` 的 `antiHandroll.baselineDirs` 覆盖（配置优先、不探测）。
  */
 export const DEFAULT_UI_BASELINE_DIRS: readonly string[] = ['renderer', 'mobile']
+
+/** 核心目录兜底（#166）：工作区探测不到时的历史默认。探测到的实际目录优先，见 `detectCoreSegments`。 */
+export const DEFAULT_CORE_SEGMENTS: readonly string[] = ['shared', 'main', 'providers']
+
+/**
+ * 工作区探测信号（#166，纯数据，便于判据直接构造而不用碰 fs）。
+ *
+ * 由主进程侧（`quality-guard.ts` 的 `workspaceSignals`）读磁盘填好，再交给纯函数
+ * `detectUiBaselineDirs` / `detectCoreSegments` 选目录——读盘与选目录分开，选目录可单测。
+ */
+export interface WorkspaceSignals {
+  /** 工作区内真实存在的目录（相对根 POSIX，可含多级，如 `app` / `src/app`）。 */
+  dirs: string[]
+  /** `package.json` 的 dependencies / devDependencies / peerDependencies 键名。 */
+  deps: string[]
+  /** 根目录下存在的前端配置文件基名（`vite.config.ts` / `next.config.mjs` / `svelte.config.js` 等）。 */
+  configFiles: string[]
+}
+
+/** 从目录路径集合里取所有出现过的路径段名（`src/app` → `src`、`app`）。 */
+function segmentNames(dirs: string[]): Set<string> {
+  const names = new Set<string>()
+  for (const d of dirs) for (const seg of d.split('/')) if (seg) names.add(seg)
+  return names
+}
+
+/** 按技术栈信号给出「值得看的界面目录」：next/nuxt → app/pages；react/vue/svelte/vite → app/pages（裸 src 排除）；无信号 → 全候选集。 */
+function stackUiCandidates(sig: WorkspaceSignals): readonly string[] {
+  const deps = new Set(sig.deps.map((d) => d.toLowerCase()))
+  const cfgs = sig.configFiles.map((c) => c.toLowerCase())
+  const has = (...names: string[]): boolean => names.some((n) => deps.has(n))
+  const hasCfg = (base: string): boolean => cfgs.some((c) => c === base || c.startsWith(base + '.'))
+  if (has('next', 'nuxt') || hasCfg('next.config') || hasCfg('nuxt.config')) return ['app', 'pages']
+  if (
+    has('react', 'vue', 'svelte', 'vite', 'preact', 'astro', 'solid-js') ||
+    hasCfg('vite.config') ||
+    hasCfg('svelte.config') ||
+    hasCfg('astro.config')
+  ) {
+    /* react/vue/svelte/vite 常见源码根是 `src` / `app` / `pages`；`src` 是裸目录、不当界面，只留 app/pages。 */
+    return ['app', 'pages']
+  }
+  return UI_BASELINE_CANDIDATES
+}
+
+/**
+ * 由工作区信号推断界面基线目录（纯函数，#166）：候选集里真实存在的那些，按候选顺序返回；探测不到返回空
+ * （由调用方兜底 `DEFAULT_UI_BASELINE_DIRS`）。探测误判的代价是「少拦一道」而非「误拦」——
+ * 所以只认真实存在的目录，不猜。
+ */
+export function detectUiBaselineDirs(sig: WorkspaceSignals): string[] {
+  const names = segmentNames(sig.dirs)
+  const cands = stackUiCandidates(sig)
+  const out: string[] = []
+  for (const c of cands) if (names.has(c) && !out.includes(c)) out.push(c)
+  return out
+}
+
+/** 由工作区信号推断核心目录（纯函数，#166）：历史核心目录名里真实存在的那些；探测不到返回空（调用方兜底）。 */
+export function detectCoreSegments(sig: WorkspaceSignals): string[] {
+  const names = segmentNames(sig.dirs)
+  const out: string[] = []
+  for (const c of DEFAULT_CORE_SEGMENTS) if (names.has(c) && !out.includes(c)) out.push(c)
+  return out
+}
 
 /** 一条可引用的来源（本地 `path:line` / 看板卡号 `#N` / 知识条目 id / 网址）。 */
 export interface BriefReuseItem {

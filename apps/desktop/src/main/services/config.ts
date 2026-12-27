@@ -26,8 +26,10 @@ export interface AntiHandrollConfig {
   modelTrust?: Record<string, ModelTrustLevel>
   /** 灰区评审模型引用 `providerId:modelId`（可选，灰区兜底用）。 */
   gatekeeperModel?: string
-  /** 界面基线目录覆盖（按路径段匹配）。 */
+  /** 界面基线目录覆盖（按路径段匹配）。未配置时按工作区探测（#166）。 */
   baselineDirs?: string[]
+  /** 核心目录段覆盖（命中即视为「动核心」，按路径段匹配）。未配置时按工作区探测（#166）。 */
+  coreSegments?: string[]
 }
 
 /** 消息显示档位缺省值（精简）：没配置 / 值不认识时用它。 */

@@ -16,10 +16,18 @@
  * 的老配置照旧生效。非法值 / 读配置失败与「缺省」同规则回落 `off`——用户没明确选过就不拦。
  */
 
+import { readFileSync, readdirSync, type Dirent } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import type { AskQuestion } from '../../shared/chat-protocol'
 import type { GateOpts } from '../../shared/board-gates'
-import { DEFAULT_UI_BASELINE_DIRS, type ResearchBrief } from '../../shared/research-brief'
+import {
+  DEFAULT_CORE_SEGMENTS,
+  DEFAULT_UI_BASELINE_DIRS,
+  detectCoreSegments,
+  detectUiBaselineDirs,
+  type ResearchBrief,
+  type WorkspaceSignals
+} from '../../shared/research-brief'
 import type { Message } from '../providers/types'
 import { getConfig, type ApprovalMode, type ModelTrustLevel } from './config'
 import type { ChatModelConfig } from '../../shared/chat-protocol'
@@ -337,6 +345,10 @@ export interface TrustSignals {
   reworkCount: number
   /** 审批方式（assisted / auto 影响阈值；manual / off 不走到本函数）。缺省 assisted。 */
   approval?: ApprovalMode
+  /** 界面基线目录（#166）。写门传入按工作区探测的结果；缺省用「配置 + 历史默认」这一份。 */
+  uiDirs?: string[]
+  /** 核心目录段（#166）。同上：写门传入探测结果，缺省用「配置 + 历史默认」。 */
+  coreSegments?: string[]
 }
 
 export interface TrustResult {
@@ -361,9 +373,10 @@ const TRUST_LIGHT = 55
 /**
  * 信任分判定（#130 B）：起始 100，按**问题大小 / 模型强度 / 返工**三项扣分，得三态结论。
  *
- * 纯函数，不读配置、不碰 fs——所有信号由调用方给（写门从目标路径 + 模型 + 返工解析器取；
- * `knowledge_brief` 回填侧从简报引用 + 会话模型 + 返工解析器取）。阈值口径见批次说明：
- *  - 问题大小：核心目录(shared/main/providers) -30、界面基线 -15、可能加依赖 -25、改动大 -20 / 1-3 文件 -10；
+ * 纯函数：所有信号由调用方给（写门从目标路径 + 模型 + 返工解析器取；`knowledge_brief` 回填侧从简报引用 +
+ * 会话模型 + 返工解析器取）。界面/核心目录段可由 `uiDirs` / `coreSegments` 传入（#166 按工作区探测）；
+ * 缺省时用 `isBaselinePath` / `touchesCorePath` 的默认口径（配置 + 历史默认），不再写死本仓目录名。阈值：
+ *  - 问题大小：核心目录 -30、界面基线 -15、可能加依赖 -25、改动大 -20 / 1-3 文件 -10；
  *  - 模型强度：high 0 / mid -15 / low -30；
  *  - 返工：每项 -10，封顶 -30（3 项）。
  *  - 硬红线：**核心目录 + 弱模型（low）+ 返工记录 > 0 三条件同时** → 直接 ask（单条信号不够硬：核心目录普通小改、
@@ -375,13 +388,13 @@ export function scoreTrust(sig: TrustSignals): TrustResult {
   const reasons: string[] = []
   let score = 100
   const paths = Array.isArray(sig.relPaths) ? sig.relPaths.filter((p) => typeof p === 'string' && p.trim()) : []
-  const core = paths.some(touchesCorePath)
-  const ui = paths.some((p) => isBaselinePath(p))
+  const core = paths.some((p) => touchesCorePath(p, sig.coreSegments))
+  const ui = paths.some((p) => isBaselinePath(p, sig.uiDirs))
   const dep = sig.touchesDependency === true || paths.some(touchesDependencyPath)
 
   if (core) {
     score -= 30
-    reasons.push('改核心目录(shared/main/providers) -30')
+    reasons.push('改核心目录 -30')
   }
   if (ui) {
     score -= 15
@@ -762,33 +775,117 @@ function resolveGatekeeperModelRef(ref: string): string | null {
 /** 默认的界面基线目录（路径段匹配）：唯一一份在 `shared/research-brief.ts`（生成器也用）。 */
 export const DEFAULT_BASELINE_DIRS: readonly string[] = DEFAULT_UI_BASELINE_DIRS
 
-function baselineDirs(): string[] {
+/*
+ * 工作区目录探测（#166）：默认目录不再写死 Deva 本仓的目录名。读盘信号 → 纯函数选目录（`detectUiBaselineDirs`
+ * / `detectCoreSegments` 在 `shared/research-brief.ts`）。探测误判代价是「少拦一道」而非「误拦」（antiHandroll
+ * 缺省 off，见 #165）：探测不出就回落历史默认，宁可漏判也不乱报。
+ */
+
+/** 探目录时跳过的重目录（`node_modules` 等不承载界面/核心源码）。 */
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'out', 'build', '.next', '.nuxt', 'coverage', '.cache', '.turbo'])
+/** 目录扫描深度上限：`apps/desktop/src/main` 这类到第 5 段，取 6 留余量；再深意义不大、代价变大。 */
+const SCAN_DEPTH = 6
+/** 探测结果缓存（按根 + 60s TTL）：写门每次写都调，避免反复扫树；工作区变化慢，60s 足够。 */
+const signalsCache = new Map<string, { at: number; sig: WorkspaceSignals }>()
+
+/** 读工作区信号：package.json 依赖 + 前端配置 + 目录树（限深、跳过重目录与符号链接）。读失败一律当作空信号。 */
+function workspaceSignals(root: string | null): WorkspaceSignals {
+  const empty: WorkspaceSignals = { dirs: [], deps: [], configFiles: [] }
+  if (!root) return empty
+  const cached = signalsCache.get(root)
+  if (cached && Date.now() - cached.at < 60_000) return cached.sig
+  const sig: WorkspaceSignals = { dirs: [], deps: [], configFiles: [] }
   try {
-    const raw = getConfig().antiHandroll
-    if (raw && typeof raw === 'object') {
-      const dirs = (raw as { baselineDirs?: unknown }).baselineDirs
-      if (Array.isArray(dirs)) {
-        const list = dirs
-          .map((d) => (typeof d === 'string' ? d.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : ''))
-          .filter((d) => d.length > 0)
-        if (list.length) return list
+    try {
+      const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as Record<string, unknown>
+      for (const key of ['dependencies', 'devDependencies', 'peerDependencies']) {
+        const o = pkg?.[key]
+        if (o && typeof o === 'object') for (const name of Object.keys(o as Record<string, unknown>)) sig.deps.push(name)
+      }
+    } catch {
+      /* 无 package.json / 解析失败：没有依赖信号 */
+    }
+    try {
+      for (const name of readdirSync(root)) if (/^(vite|next|nuxt|svelte|astro)\.config\./.test(name)) sig.configFiles.push(name)
+    } catch {
+      /* 读根目录失败：没有配置文件信号 */
+    }
+    const walk = (base: string, prefix: string, depth: number): void => {
+      if (depth > SCAN_DEPTH) return
+      let entries: Dirent[]
+      try {
+        entries = readdirSync(base, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const e of entries) {
+        if (!e.isDirectory() || e.isSymbolicLink()) continue
+        if (e.name.startsWith('.') || SKIP_DIRS.has(e.name)) continue
+        const rel = prefix ? `${prefix}/${e.name}` : e.name
+        sig.dirs.push(rel)
+        walk(resolve(base, e.name), rel, depth + 1)
       }
     }
+    walk(root, '', 1)
   } catch {
-    /* 读配置失败按默认目录 */
+    /* 任何意外的 fs 错误都当作空信号（宁可漏判） */
   }
-  return [...DEFAULT_BASELINE_DIRS]
+  signalsCache.set(root, { at: Date.now(), sig })
+  return sig
+}
+
+/** 配置里的字符串目录表（去空白、去首尾斜杠、反斜杠转正），空 / 非法返回 undefined。 */
+function configDirList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const list = raw
+    .map((d) => (typeof d === 'string' ? d.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') : ''))
+    .filter((d) => d.length > 0)
+  return list.length ? list : undefined
+}
+
+/** 读 `antiHandroll` 段（读配置失败返回 undefined，各取用点各自回落）。 */
+function antiHandrollConfig(): Record<string, unknown> | undefined {
+  try {
+    const raw = getConfig().antiHandroll
+    return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 解析界面基线目录（#166）：配置 `antiHandroll.baselineDirs` 优先 → 否则按工作区探测 →
+ * 探测为空回落历史默认 `DEFAULT_BASELINE_DIRS`。传 `null` 根（无工作区上下文）时等于「只读配置 + 回落默认」。
+ */
+export function resolveBaselineDirs(root: string | null): string[] {
+  const cfg = configDirList(antiHandrollConfig()?.baselineDirs)
+  if (cfg) return cfg
+  const detected = detectUiBaselineDirs(workspaceSignals(root))
+  return detected.length ? detected : [...DEFAULT_BASELINE_DIRS]
+}
+
+/** 解析核心目录（#166）：配置 `antiHandroll.coreSegments` 优先 → 探测 → 探测为空回落历史默认。 */
+export function resolveCoreSegments(root: string | null): string[] {
+  const cfg = configDirList(antiHandrollConfig()?.coreSegments)
+  if (cfg) return cfg
+  const detected = detectCoreSegments(workspaceSignals(root))
+  return detected.length ? detected : [...DEFAULT_CORE_SEGMENTS]
+}
+
+function baselineDirs(): string[] {
+  return resolveBaselineDirs(null)
 }
 
 /**
  * 相对路径是否落在界面基线目录里。**按路径段匹配**，不是子串：
  * `apps/desktop/src/renderer/src/x.tsx` 真、`docs/renderer.md` 假。
+ * `dirs` 缺省时用「配置 + 历史默认」这一份（写门会传入按工作区探测的结果，见 #166）。
  */
-export function isBaselinePath(relPath: string): boolean {
+export function isBaselinePath(relPath: string, dirs?: string[]): boolean {
   const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
   if (!norm) return false
   const segs = norm.split('/')
-  for (const d of baselineDirs()) {
+  for (const d of dirs ?? baselineDirs()) {
     const want = d.split('/')
     if (want.length === 1) {
       if (segs.includes(want[0])) return true
@@ -801,14 +898,19 @@ export function isBaselinePath(relPath: string): boolean {
   return false
 }
 
-/** 核心目录（#130 问题大小信号）：命中即 -30。`providers` 在 `main/` 下，单列保留语义清晰。 */
-const CORE_SEGMENTS = new Set(['shared', 'main', 'providers'])
+function coreSegments(): string[] {
+  return resolveCoreSegments(null)
+}
 
-/** 相对路径是否落在核心目录（`shared/` / `main/` / `providers/`），按路径段匹配。 */
-export function touchesCorePath(relPath: string): boolean {
+/**
+ * 相对路径是否落在核心目录（命中即 -30，见 `scoreTrust`），按路径段匹配。
+ * `segments` 缺省时用「配置 + 历史默认」；写门传入按工作区探测的结果（#166）。
+ */
+export function touchesCorePath(relPath: string, segments?: string[]): boolean {
   const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '')
   if (!norm) return false
-  return norm.split('/').some((seg) => CORE_SEGMENTS.has(seg))
+  const set = new Set(segments ?? coreSegments())
+  return norm.split('/').some((seg) => set.has(seg))
 }
 
 /** 依赖清单文件名（#130 问题大小信号）：改这些 = 可能加依赖 -25。 */
@@ -972,7 +1074,8 @@ export async function checkWriteGate(input: WriteGateInput): Promise<GuardOutcom
 
   const abs = targetAbsPath(input.args, input.baseDir)
   const rel = abs ? relForBaseline(abs, input.workspaceRoot) : ''
-  const ui = rel ? isBaselinePath(rel) : false
+  const uiDirs = resolveBaselineDirs(input.workspaceRoot)
+  const ui = rel ? isBaselinePath(rel, uiDirs) : false
 
   /* assisted / auto：信任分驱动（不沿用「本轮第一次后一律放行」）。 */
   if (approval !== 'manual') return runAssistedWriteGate(input, st, ev, rel, ui)
@@ -1138,7 +1241,9 @@ async function runAssistedWriteGate(
   ui: boolean
 ): Promise<GuardOutcome | null> {
   const { sessionId, toolName } = input
-  const core = rel ? touchesCorePath(rel) : false
+  const uiDirs = resolveBaselineDirs(input.workspaceRoot)
+  const coreSegments = resolveCoreSegments(input.workspaceRoot)
+  const core = rel ? touchesCorePath(rel, coreSegments) : false
   const dep = rel ? touchesDependencyPath(rel) : false
   const trust = scoreTrust({
     relPaths: rel ? [rel] : [],
@@ -1146,7 +1251,9 @@ async function runAssistedWriteGate(
     bigChange: isBigWrite(input.args),
     modelTrust: readModelTrust(input.providerId ?? '', input.modelId ?? ''),
     reworkCount: guardReworkCount(sessionId),
-    approval: readApprovalMode()
+    approval: readApprovalMode(),
+    uiDirs,
+    coreSegments
   })
   st.trustScore = trust.score
   st.decision = trust.decision
