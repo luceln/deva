@@ -15,6 +15,10 @@
  *         删掉它们 overflow 断言会对着空集恒绿）
  *      S4 spec 不用 CSS 隐藏去掩盖渲染问题（禁 style.display / visibility / hidden 注入）
  *      S5 每个场景独立进程 + 临时 DEVA_HOME（helper 里 mkdtemp + DEVA_HOME + 必关应用）
+ *      S6 预构建产物不比源码旧：e2e 起的是 `out/main/index.js` + `out/renderer/index.html`，
+ *         产物一过期，跑绿的就是「上一份源码」的绿灯（实测过一次：src/main 09:19 有改动，
+ *         `out/` 还是 12-26 的，`out/main/index.js` 里 grep 不到当天新增的文案）。过期就
+ *         `cd apps/desktop && npx electron-vite build` 再来。
  *   E  运行时（真主进程，来自 Playwright 结果）：
  *      E1 正常：新建卡走真 IPC → 卡面可见 → board.json 真落盘 → 重开应用仍可见
  *      E2 空：看板空态与会话起点文案正确、无 console error
@@ -28,6 +32,7 @@
  *
  * 用法：
  *   node .deva/qa/check-210-desktop-e2e.cjs
+ *   node .deva/qa/check-210-desktop-e2e.cjs --static-only       # 只跑 S 静态段（不跑 Playwright，改静态断言时用）
  *   node .deva/qa/check-210-desktop-e2e.cjs --break=stub-locator   # 把选择器改成不存在的 → E1/E3 必红
  *   node .deva/qa/check-210-desktop-e2e.cjs --break=true-assert     # 把关键断言改成恒真 → S3 必红
  *   node .deva/qa/check-210-desktop-e2e.cjs --break=no-missing-assert  # 删掉 missing 命中为空的钉子 → S3 必红
@@ -48,6 +53,7 @@ const RESULTS_DIR = path.join(APP, 'test-results', 'electron')
 const BREAK_DIR = path.join(QA, 'dist', 'e2e-210-break')
 const CLI = path.join(REPO, 'node_modules', '@playwright', 'test', 'cli.js')
 const BREAK = H.breakArg()
+const STATIC_ONLY = process.argv.includes('--static-only')
 const { check, state } = H.createReporter()
 
 /* 每个用例的 id 与 Playwright 标题前缀一致；标题变了判据会红（避免「跑了一堆却没人对上号」）。 */
@@ -189,6 +195,52 @@ function staticTests(specRoot) {
       mkdtemp: /mkdtempSync\(/.test(helper),
       devaHome: /DEVA_HOME:\s*home/.test(helper),
       close: /app\.close\(\)/.test(helper)
+    })
+  )
+
+  /* S6 预构建产物新鲜度：`_electron.launch` 起的是 `out/main/index.js`（渲染层走 `out/renderer/`），
+     不看源码。产物旧了这条 e2e 照样全绿，但验的是上一份源码——「11:12 的绿灯验 12-26 的产物」
+     就是这么来的。判据只能比 mtime：内容对不对得靠 E 段真跑。 */
+  const newestIn = (dirs) => {
+    let newest = { p: null, t: 0 }
+    const walk = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        const p = path.join(d, e.name)
+        if (e.isDirectory()) walk(p)
+        else if (/\.(tsx?|css)$/.test(e.name)) {
+          const t = fs.statSync(p).mtimeMs
+          if (t > newest.t) newest = { p, t }
+        }
+      }
+    }
+    for (const d of dirs) {
+      const abs = path.join(APP, d)
+      if (fs.existsSync(abs)) walk(abs)
+    }
+    return newest
+  }
+  const mtimeOf = (rel) => {
+    const abs = path.join(APP, rel)
+    return fs.existsSync(abs) ? fs.statSync(abs).mtimeMs : 0
+  }
+  /* main 与 preload 打在 out/main/index.js（preload 只换路径），renderer 打在 out/renderer/index.html。 */
+  const mainNewest = newestIn(['src/main', 'src/shared', 'src/preload'])
+  const webNewest = newestIn(['src/renderer/src'])
+  const mainAt = mtimeOf('out/main/index.js')
+  const webAt = mtimeOf('out/renderer/index.html')
+  const staleMain = mainNewest.t > mainAt
+  const staleWeb = webNewest.t > webAt
+  check(
+    'S6',
+    '预构建产物不比源码旧：out/main/index.js ≥ src/main·shared·preload、out/renderer/index.html ≥ src/renderer/src（过期就先 npx electron-vite build）',
+    mainAt > 0 && webAt > 0 && !staleMain && !staleWeb,
+    JSON.stringify({
+      staleMain,
+      staleWeb,
+      mainNewest: mainNewest.p && path.relative(APP, mainNewest.p),
+      webNewest: webNewest.p && path.relative(APP, webNewest.p),
+      mainLagMs: mainNewest.t > mainAt ? Math.round(mainNewest.t - mainAt) : 0,
+      webLagMs: webNewest.t > webAt ? Math.round(webNewest.t - webAt) : 0
     })
   )
 }
@@ -416,6 +468,7 @@ const BREAK_WANT = {
 
 function main() {
   console.log(`工作目录：${APP}`)
+  if (STATIC_ONLY && BREAK) throw new Error('--static-only 不与 --break 合用：反向注入要核对哪条断言变红，缺了 E 段核不全')
 
   /* 反向注入先做：静态检查要读**被注入的那份拷贝**，否则「断言改成恒真 → S3 必红」永远验不出来。 */
   const breakCtx = BREAK ? prepareBreakCopy() : null
@@ -427,6 +480,11 @@ function main() {
 
   console.log('=== S 静态 ===')
   staticTests(specRoot)
+  if (STATIC_ONLY) {
+    /* 只跑静态段：改静态断言时用它快速迭代，不用每次等 Playwright 那三趟。 */
+    console.log(`\n静态段：PASS ${state.pass} / FAIL ${state.fail}（--static-only，没跑 Playwright）`)
+    process.exit(state.fail > 0 ? 1 : 0)
+  }
 
   let target = {
     config: CONFIG,
@@ -448,7 +506,9 @@ function main() {
     console.log(`\n=== 反向注入 ${BREAK}（改的是 ${breakCtx.e2e} 里的拷贝）===`)
   }
 
-  fs.rmSync(RESULTS_DIR, { recursive: true, force: true })
+  /* 只有正常那趟才清自己的证据目录：反向那趟的产物在 BREAK_DIR 里，删 RESULTS_DIR 会把
+     上次正常跑的证据清掉（复审指出：注入一次，产物目录就空了）。 */
+  if (!breakCtx) fs.rmSync(RESULTS_DIR, { recursive: true, force: true })
 
   console.log('\n=== E 运行时：第 1 遍 ===')
   const run1 = runPlaywright({ ...target, results: target.results, out: target.out1, invert: true, appDir: target.appDir })
