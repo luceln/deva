@@ -19,12 +19,14 @@
 const esbuild = require('esbuild')
 const { stripComments } = require('./lib/strip-comments.cjs')
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
 const SRC_DIR = path.join(REPO, 'apps', 'desktop', 'src')
 const PROPOSAL = path.join(SRC_DIR, 'main', 'services', 'req-proposal.ts')
+const GUARD = path.join(SRC_DIR, 'main', 'services', 'quality-guard.ts')
 const GATES_SRC = path.join(SRC_DIR, 'shared', 'board-gates.ts')
 const DIR = path.join(QA, 'dist', 'advance-seed-gates')
 const BREAK = (process.argv.find((a) => a.startsWith('--break=')) || '').slice('--break='.length)
@@ -69,6 +71,7 @@ async function build() {
     entry,
     `export * from ${JSON.stringify(PROPOSAL)}
 export * from ${JSON.stringify(GATES_SRC)}
+export { gateOpts } from ${JSON.stringify(GUARD)}
 export { ctl } from ${JSON.stringify(stubs)}
 `
   )
@@ -93,6 +96,25 @@ export { ctl } from ${JSON.stringify(stubs)}
           if (/quality-guard\.ts$/.test(args.importer)) return { path: stubBrief }
           return null
         })
+      }
+    },
+    /*
+     * electron 桩：`config.ts`（以及它身后一片 services）顶部 `import { app, ipcMain } from 'electron'`，
+     * 不桩就会把 node_modules/electron 的 index.js 打进来——它按 `__dirname` 找 `path.txt`，在 bundle 所在目录
+     * 找不到就抛 `Electron failed to install correctly`（本判据只测 gates / targets，根本不需要真的 electron）。
+     */
+    {
+      name: 'stub-electron',
+      setup(b) {
+        b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'electron-stub' }))
+        b.onLoad({ filter: /.*/, namespace: 'electron-stub' }, () => ({
+          contents: `export const app = { getPath: () => ${JSON.stringify(process.env.DEVA_HOME || os.homedir())} }
+export const ipcMain = { on() {}, handle() {}, removeHandler() {} }
+export const BrowserWindow = class {}
+export default { app, ipcMain }
+`,
+          loader: 'js'
+        }))
       }
     }
   ]
@@ -153,9 +175,16 @@ async function main() {
   const seed = api.classifyMove('planned', 'building', '留痕齐了', gatesOn)
   check(!!seed && seed.kind === 'reqadvance', 'G0 向前经过开着的质量门 → 列推提议')
   const filled = api.fillAdvanceSeed(seed, 'c1')
-  const toGates = api.gatesBetween(card, 'building')
-  const checkTo = api.evaluateAdvance(card, 'building')
-  const expectTargets = api.evaluateAdvanceTargets(card).targets
+  /*
+   * 期望值用 `gateOpts()` 算，别省掉 opts：`fillAdvanceSeed` 每次按当前档位现算 opts
+   * （`quality-guard.ts` 的 `gateOpts()`，缺省档 off → `requireAcceptance: false`）。
+   * #165 把缺省档从 standard 改成 off 之后，不传 opts 的 `evaluateAdvance` 仍按缺省 `true` 判，
+   * 两边口径不再相等——不是产品行为变了，是判据的参照物没跟着档位走。
+   */
+  const opts = api.gateOpts()
+  const toGates = api.gatesBetween(card, 'building', opts)
+  const checkTo = api.evaluateAdvance(card, 'building', opts)
+  const expectTargets = api.evaluateAdvanceTargets(card, opts).targets
   check(
     Array.isArray(filled.gates) &&
       filled.gates.length > 0 &&

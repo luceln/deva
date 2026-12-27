@@ -38,7 +38,55 @@
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
-const { stripComments } = require('./lib/strip-comments.cjs')
+const { stripComments, sliceBraced } = require('./lib/strip-comments.cjs')
+
+/**
+ * 切出一个具名函数 / 方法 / 箭头回调的整段函数体（按花括号配平），替代 `[\s\S]{0,N}` 长度窗口。
+ *
+ * 窗口的 N 永远调不准：函数长一点就够不到（假红），开大了又会跨到隔壁函数（假绿）。
+ * 按花括号配平切的是「这一个函数的边界」，长度无关。
+ *
+ * `needle` 是函数名在源码里的**唯一出现处**（`export function foo(` / `export async function foo(` 等）：
+ * 从它之后先配平**参数表的圆括号**（参数类型里带 `{ id: string }` 这种花括号，直接找第一个 `{`
+ * 会切到类型字面量上）；再从 `)` 之后找函数体的 `{`——**跳过返回类型里的 `{ … }` 字面量**
+ * （`): { conclusion: string; isErr: boolean } {` 这种，第一个 `{` 是返回类型，不是函数体）。
+ * 找不到 needle / 参数表配不平 / 找不到函数体 / 花括号配不平（源码是坏的）→ 返回 `null`，
+ * 调用方据此判红而不是当成「找到了」。
+ */
+function fnBodyOf(src, needle) {
+  const at = src.indexOf(needle)
+  if (at < 0) return null
+  if (src.indexOf(needle, at + 1) >= 0) return null // 出现多处 → 有歧义，不猜
+  const paren = src.indexOf('(', at + needle.length - 1)
+  if (paren < 0) return null
+  let depth = 0
+  let close = -1
+  for (let i = paren; i < src.length; i++) {
+    if (src[i] === '(') depth += 1
+    else if (src[i] === ')') {
+      depth -= 1
+      if (depth === 0) {
+        close = i
+        break
+      }
+    }
+  }
+  if (close < 0) return null
+  /* 从 `)` 之后找函数体的 `{`：先试第一个 `{`，若它的配对 `}` 之后（跳过空白）紧跟的仍是 `{`，
+     说明刚切到的是返回类型字面量，那个才是函数体。箭头函数 / 普通函数都收敛到「以 `{` 起、配平结束」。 */
+  let from = close + 1
+  for (let guard = 0; guard < 8; guard++) {
+    const open = src.indexOf('{', from)
+    if (open < 0) return null
+    const block = sliceBraced(src, open)
+    if (!block) return null
+    const after = /^\s*\{/.test(src.slice(open + block.length))
+    if (!after) return block
+    from = src.indexOf('{', open + block.length)
+    if (from < 0) return null
+  }
+  return null
+}
 
 const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
@@ -103,7 +151,7 @@ const BREAKS = {
   ],
   /** caps 的 features 去掉 chat-bg → S8 必须变红。 */
   'no-chat-bg-feature': [
-    { filter: /web[\\/]adapter\.ts$/, edits: [[`, 'rewind', 'chat-bg']`, `, 'rewind']`]] }
+    { filter: /web[\\/]adapter\.ts$/, edits: [[`'rewind', 'chat-bg', 'thinking'`, `'rewind', 'thinking'`]] }
   ],
   /** stop-subagent 失败回执用了一个新错误码 → C3 / S5 必须变红。 */
   'new-error-code': [
@@ -146,7 +194,7 @@ const BREAKS = {
   ],
   /** ACT_KEYS 漏掉 stop-subagent → C1 必须变红。 */
   'no-stop-action': [
-    { filter: /web[\\/]chat-act\.ts$/, edits: [[`  'stop-subagent',\n  'reveal'\n]`, `  'reveal'\n]`]] }
+    { filter: /web[\\/]chat-act\.ts$/, edits: [[`  'stop-subagent',\n  'reveal',`, `  'reveal',`]] }
   ]
 }
 
@@ -314,8 +362,21 @@ function statics() {
     'S10 subagent-run 在任务开始（入运行表后）与结束（出运行表后）各推一次 publishBackgroundChanged(sessionId)',
     /import \{ publishBackgroundChanged \} from '\.\/chat-bus'/.test(sr) &&
       (sr.match(/publishBackgroundChanged\(sessionId\)/g) || []).length === 2 &&
-      /backgroundSubagents\.set\(tc\.id, entry\)[\s\S]{0,160}publishBackgroundChanged\(sessionId\)/.test(sr) &&
-      /backgroundSubagents\.delete\(tc\.id\)[\s\S]{0,200}publishBackgroundChanged\(sessionId\)/.test(sr)
+      (() => {
+        /* 切出 launchBackgroundSubagent 的整段函数体（按花括号配平），在函数体内断「入表后推一次、出表后推一次」。
+           原来这两条是 `[\s\S]{0,160}` / `[\s\S]{0,200}` 长度窗口：函数一长就够不到（假红）、开大了会跨到隔壁
+           函数（假绿）。切边界与长度无关，且顺带排除了「窗口能跨到别的函数去凑出一次匹配」。 */
+        const body = fnBodyOf(sr, 'function launchBackgroundSubagent(')
+        if (!body) return false
+        const setAt = body.indexOf('backgroundSubagents.set(tc.id, entry)')
+        const delAt = body.indexOf('backgroundSubagents.delete(tc.id)')
+        const pubs = [...body.matchAll(/publishBackgroundChanged\(sessionId\)/g)].map((m) => m.index)
+        return setAt >= 0 && delAt >= 0 && pubs.length === 2 && pubs[0] > setAt && pubs[1] > delAt
+      })(),
+    `函数体 ${(() => {
+      const b = fnBodyOf(sr, 'function launchBackgroundSubagent(')
+      return b ? `${b.length} 字 / publish ${(b.match(/publishBackgroundChanged\(sessionId\)/g) || []).length} 次` : '切不出来'
+    })()}`
   )
   const keys = (ca.match(/const ACT_KEYS: readonly PlusChatActKey\[\] = \[[\s\S]*?\]/) || [''])[0]
   const failCodes = [...ca.matchAll(/fail\('([a-z-]+)'/g)].map((m) => m[1])
@@ -346,9 +407,15 @@ function statics() {
       (dl.match(/function usablePath\(/g) || []).length === 1 &&
       !/function revealTarget\(/.test(dl) &&
       !/function deliveredPaths\(/.test(dl) &&
-      /export function deliveredPath\([\s\S]{0,180}deliveredEntries\(/.test(dl) &&
-      /export async function revealDelivered\([\s\S]{0,320}deliveredEntries\(/.test(dl) &&
-      /deliverables:inspect[\s\S]{0,260}deliveredEntries\(/.test(dl) &&
+      /* 三处「体内确实调了 deliveredEntries」按花括号配平切出各自函数体再断，不用长度窗口
+         （原来分别是 `[\s\S]{0,180}` / `{0,320}` / `{0,260}`：窗口长度是拍的，函数一变长就假红、
+         开大了又能从别的函数凑出匹配）。 */
+      (() => {
+        const a = fnBodyOf(dl, 'export function deliveredPath(')
+        const b = fnBodyOf(dl, 'export async function revealDelivered(')
+        const c = fnBodyOf(dl, 'deliverables:inspect')
+        return Boolean(a) && /deliveredEntries\(/.test(a) && Boolean(b) && /deliveredEntries\(/.test(b) && Boolean(c) && /deliveredEntries\(/.test(c)
+      })() &&
       /import \{[^}]*\bdeliveredEntries\b[^}]*\} from '\.\.\/\.\.\/deliverables'/.test(vw) &&
       /import \{[^}]*\busablePath\b[^}]*\} from '\.\.\/\.\.\/deliverables'/.test(vw) &&
       (vw.match(/deliveredEntries\(/g) || []).length >= 1 &&

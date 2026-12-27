@@ -8,7 +8,9 @@
  *
  * 两次注入都只把修复**改回去**，看 `absorbed` 会不会变红：
  *  ① 不补广播（`externalKeys` 恒空）→ `absorbed(a)` 必须红；
- *  ② 接管时不同步 `lastWritten` → `absorbed(b)`（回写 models 别被判外部改动）必须红。
+ *  ② 接管后回写时不再按「要写的值等于磁盘值」放行（`setConfigDetailed` 的冲突判定少一条）→ `absorbed(b)` 必须红。
+ *     注：早期 ② 注入的是 `rereadForWrite` 里的 `alignLastWritten(changedKeys)`，那条在 #55 之后已不在写路径上
+ *     （对齐 `lastWritten` 只剩 `reloadConfigFromDisk` 一处），所以锚点换成了现在真正撑住 `absorbed(b)` 的那行。
  *
  * 只改仓库源码副本、跑完由 finally 还原。跑法：node .deva/qa/break-config-absorb.cjs
  */
@@ -28,9 +30,9 @@ const INJECTIONS = [
     expect: ['absorbed(a): 被接管的外部改动仍然广播了 models']
   },
   {
-    name: '② 接管磁盘内容时不同步 lastWritten 基线',
-    from: "  alignLastWritten(changedKeys)\n  return { kind: 'ok', changedKeys }",
-    to: "  return { kind: 'ok', changedKeys }",
+    name: '② 接管后回写不再按「要写的值等于磁盘值」放行（冲突判定少一条）',
+    from: "    if (diskJson === JSON.stringify(patch[key])) continue // 这次要写的正是磁盘上的值，覆盖是空操作",
+    to: '',
     expect: ['absorbed(b): 接管后回写 models 不被判外部改动']
   }
 ]

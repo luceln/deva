@@ -1,26 +1,39 @@
 /*
- * 子卡「功能点」清单（#27）的真渲染判据。
+ * 子卡「功能点」清单（#27 起，#29 换真值）的真渲染判据。
  *
- * 背景：子卡按协议不可能有子卡（`board-protocol.ts:750`），原来的「子项」页签对子卡是死区。
- * 现在子卡那一页改成把描述正文里的 `- [ ]` 清单渲染成可勾选「功能点」，勾选写回正文那一行。
+ * 背景：#27 时功能点是从描述正文里的 `- [ ]` 解析出来的；#29 之后**真值换成独立字段
+ * `card.features`**（`BoardFeaturePoint[]`，`shared/board-protocol.ts`），界面由
+ * `BoardCardFeatures.tsx` 渲染（`.bd__fplist` / `.bd__fpitem` / `.bd__fptext` /
+ * `.bd__stepcount`），挂在 `BoardCardDetail.tsx` 的阅读轨道（`renderOverview`）里。
+ * 写回走 `onFeatureWrite(cardId, action)` 的**按 `id` 局部写**（`BoardFeatureWriteAction`），
+ * 不按下标、也不整段重写描述（见 `shared/board-protocol.ts` 的注释）。
  *
- * ## 为什么不能只看 `taskProgress`
- * `taskProgress` 只给 `{done,total}`，拿不到「第几行」。写回必须按**行号**定位，
- * 否则两条同文本任务会认错行（按文本 indexOf 首次匹配永远改第一条）。本判据专门卡这一点：
- * 点**第二条**重复项，断言只第二行变、第一行不变。
+ * ## 为什么不能只看进度数
+ * 进度 `2/3` 只给 `{settled,total}`（`(done+dropped)/total`），取决于哪几条变了看不出来。
+ * 「按 id 局部写」是协议硬要求：点第二条必须报第二条的 id，不能报第一条（按下标 / 按文本
+ * indexOf 首次匹配都会指错）。本判据专门卡这一点。
  *
  * ## 判据
- *   1. 3 条清单 → 3 行，勾选态与正文一致（2 勾 1 未勾），标题显示 2/3
- *   2. 两条同文本：点第二条 → 只第二行 `[x]`，第一行不变
- *   3. 空描述 → 空态，不出现 `0/0`
- *   4. 父卡 → 无「功能点」清单（`.bd__fplist` 0 个），仍是子卡列表
+ *   F1  3 条 features → 3 行 `.bd__fpitem`
+ *   F2  勾选态与状态一致（done 勾、todo / dropped 不勾；dropped 的框禁用）
+ *   F3  标题进度 2/3（done + dropped 算了结）
+ *   F4  两条同文本的 features 都渲染出两行
+ *   F5  点第二条 → onFeatureWrite 收到 `{ action:'toggle', id: <第二条的 id> }`（按 id，不按下标）
+ *   F6  不做乐观更新：父层没刷新前，界面勾选态不变（写成功由上层 reload 带快照回来）
+ *   F7  空 features → 空态 `.cf-empty`、无清单行
+ *   F8  空态不出现 `0/0`
+ *   F9  父卡（归类）无「功能点」清单（`.bd__fplist` 0 个）
+ *   F10 父卡仍是工作项列表（`.bd-catd__row` 有行）
  *
- * ## 反向（`--break`）
- *   A. 把写回改成按文本 indexOf 首次匹配（onLoad 注入 buggy 版 `board-shared.ts`）→ 判据 2 红
- *   B. 把子卡分支短路（`if (isChildCard)` → `if (false)`，回落到子卡列表渲染）→ 判据 1 红
- *   两条反向都靠 esbuild onLoad 在打包期注入，改的是「被编译进去的那份源码」，不是断言本身。
+ * ## 反向（`--break`）——都在打包期 onLoad 注入，不动磁盘源码
+ *   a（`--break` 或 `--break=a`）：`BoardCardFeatures.tsx` 的勾选写回改成按**数组下标 [0]** 的 id
+ *      → F5 红（点第二条也报第一条的 id）。其余不动。
+ *   b（`--break=b`）：`const empty = features.length === 0` → `true`（功能点区块短路成空态）
+ *      → 所有读「行」的断言（F1 / F2 / F4 / F5 / F6）红（渲染不出行，点也点不到）；
+ *      读「空态 / 父卡」的 F7–F10 与读标题计数的 F3 保持通过（计数仍由 features 算出）。
+ *   两条反向都要求「该红的红了、不该红的没红」，逐条对 `BREAK_WANT` 核对，不是「有红就算」。
  *
- * 用法：node .deva/qa/check-board-feature-points.cjs [--break]
+ * 用法：node .deva/qa/check-board-feature-points.cjs [--break | --break=a | --break=b]
  * 产物：.deva/qa/dist/board-feature-points/{child,empty,parent}.png
  */
 const fs = require('fs')
@@ -28,44 +41,73 @@ const os = require('os')
 const path = require('path')
 const esbuild = require('esbuild')
 const { launchQaBrowser } = require(path.join(__dirname, 'lib', 'qa-browser.cjs'))
+const { findChrome } = require(path.join(__dirname, '_render', 'browser-run.cjs'))
 
 const QA = __dirname
 const REPO = path.join(QA, '..', '..')
 const R = (p) => path.join(REPO, 'apps/desktop/src/renderer/src', p)
 const OUT = path.join(QA, 'dist', 'board-feature-points')
-/* 反向分两路，各自单独打包一次（同时打会把子卡分支也短路掉，A 点不到复选框）：
-   --break 或 --break=a → A：按文本 indexOf 写回，验判据 2 变红
-   --break=b           → B：子卡回落子卡列表，验判据 1 变红 */
+/* 反向分两路，各自单独打包一次（同时打会把功能点区块也短路掉，a 点不到复选框）：
+   --break 或 --break=a → a：写回按数组下标 [0]，验 F5 变红
+   --break=b           → b：功能点区块短路成空态，验 F1 / F4 / F5 变红 */
 const BREAK_ARG = process.argv.find((a) => a === '--break' || a.startsWith('--break='))
 const BREAK = BREAK_ARG === '--break' ? 'a' : (BREAK_ARG || '').split('=')[1] || ''
+/* b 把功能点区块短路成空态：所有读「行」的断言（F1/F2/F4/F5/F6）必然一起红——那是同一个
+   根因的下游，不是误伤。读「空态 / 父卡」的 F7–F10 与 header 的 F3 保持通过（计数仍在标题里）。 */
+const BREAK_WANT = {
+  a: ['F5'],
+  b: ['F1', 'F2', 'F4', 'F5', 'F6']
+}
+if (BREAK && !BREAK_WANT[BREAK]) {
+  console.log(`--break=${BREAK} 不认识（可选：a / b）`)
+  process.exit(1)
+}
 
-const SHARED = R('redesign/board-shared.ts')
+const FEATURES = R('redesign/BoardCardFeatures.tsx')
 const DETAIL = R('redesign/BoardCardDetail.tsx')
 
 const CSS = [R('styles/tokens.css'), R('styles/app.css'), R('redesign/redesign.css'), R('redesign/board.css')]
 
-/* 子卡：parentId 非空。描述正文含清单。 */
+/* 子卡（归类下的工作项）：真值在 `features` 数组，描述正文里没有清单行。
+   done 勾、todo 不勾、dropped 不勾且框禁用；进度 (done+dropped)/total = 2/3。 */
 const CHILD_3 = {
   id: 'bc_fp_child',
   seq: 11,
   title: '子卡：功能点演示',
   kind: 'req',
+  cardType: 'item',
   column: 'clarified',
   draft: false,
   parentId: 'bc_fp_parent',
   createdAt: 1,
   updatedAt: 1,
-  description: '- [x] 第一条已完成\n- [ ] 第二条待办\n- [x] 第三条已完成',
+  description: '普通描述，没有清单行。',
+  features: [
+    { id: 'fp_1', text: '第一条已完成', status: 'done' },
+    { id: 'fp_2', text: '第二条待办', status: 'todo' },
+    { id: 'fp_3', text: '第三条不做', status: 'dropped', dropReason: '不在本期' }
+  ],
   comments: [],
   decisions: []
 }
-const CHILD_DUP = { ...CHILD_3, id: 'bc_fp_dup', seq: 12, description: '- [ ] 重复项\n- [ ] 重复项' }
-const CHILD_EMPTY = { ...CHILD_3, id: 'bc_fp_empty', seq: 13, description: '' }
+/* 两条**文本相同**、id 不同的功能点：按 id 写必须点到第二条的 id（按文本 indexOf / 按下标都会指错）。 */
+const CHILD_DUP = {
+  ...CHILD_3,
+  id: 'bc_fp_dup',
+  seq: 12,
+  features: [
+    { id: 'fp_dup_a', text: '重复项', status: 'todo' },
+    { id: 'fp_dup_b', text: '重复项', status: 'todo' }
+  ]
+}
+const CHILD_EMPTY = { ...CHILD_3, id: 'bc_fp_empty', seq: 13, description: '', features: [] }
+/* 父卡：归类（显式 cardType: 'category'），带一个工作项。归类的页签里没有「功能点」。 */
 const PARENT = {
   id: 'bc_fp_parent',
   seq: 10,
-  title: '父卡：子卡列表',
+  title: '父卡：工作项列表',
   kind: 'req',
+  cardType: 'category',
   column: 'clarify',
   draft: false,
   createdAt: 1,
@@ -79,6 +121,7 @@ const KID = {
   seq: 11,
   title: '子卡：功能点演示',
   kind: 'req',
+  cardType: 'item',
   column: 'clarified',
   draft: false,
   dragged: false,
@@ -116,7 +159,10 @@ function Detail({ card, kids, tab }) {
       onAddComment={asyncNoop}
       onResolveComment={asyncNoop}
       onDeleteComment={asyncNoop}
-      onSaveDetail={async (patch) => { window.__saved.push(patch) }}
+      onSaveDetail={async (patch) => { window.__saved.push({ kind: 'detail', patch }) }}
+      /* 功能点按 id 局部写：把收到的 (cardId, action) 原样存下来给断言读。写成功返回 true；
+         组件不做乐观更新，界面刷新由上层 reload 负责（这里不重渲染）。 */
+      onFeatureWrite={async (cardId, action) => { window.__saved.push({ kind: 'feature', cardId, action }); return true }}
       onOpenCommit={noop}
       onOpenSession={noop}
       onChangeColumn={noop}
@@ -133,9 +179,9 @@ function Detail({ card, kids, tab }) {
 function App() {
   return (
     <div className="bd__wrap" style={{ padding: 16, display: 'flex', gap: 24, flexWrap: 'wrap' }}>
-      <div id="stage-three" style={{ width: 900 }}><Detail card={CHILD_3} kids={[]} tab="kids" /></div>
-      <div id="stage-dup" style={{ width: 900 }}><Detail card={CHILD_DUP} kids={[]} tab="kids" /></div>
-      <div id="stage-empty" style={{ width: 900 }}><Detail card={CHILD_EMPTY} kids={[]} tab="kids" /></div>
+      <div id="stage-three" style={{ width: 900 }}><Detail card={CHILD_3} kids={[]} tab="desc" /></div>
+      <div id="stage-dup" style={{ width: 900 }}><Detail card={CHILD_DUP} kids={[]} tab="desc" /></div>
+      <div id="stage-empty" style={{ width: 900 }}><Detail card={CHILD_EMPTY} kids={[]} tab="desc" /></div>
       <div id="stage-parent" style={{ width: 900 }}><Detail card={PARENT} kids={[KID]} tab="kids" /></div>
     </div>
   )
@@ -143,30 +189,19 @@ function App() {
 createRoot(document.getElementById('root')).render(<ToastProvider><App /></ToastProvider>)
 `
 
-function patchSharedBuggy(src) {
-  /* 把 toggleTaskItem 换成「按文本 indexOf 首次匹配」的错版，用于反向验证判据 2。 */
-  const start = src.indexOf('export function toggleTaskItem')
-  if (start < 0) throw new Error('找不到 toggleTaskItem（board-shared.ts 结构变了？）')
-  const end = src.indexOf('\n}\n', start)
-  if (end < 0) throw new Error('找不到 toggleTaskItem 结尾')
-  const buggy = [
-    'export function toggleTaskItem(md: string, index: number): string {',
-    '  const items = taskItems(md)',
-    '  const target = items[index]',
-    '  if (!target) return md',
-    '  const lines = md.split("\\n")',
-    '  const at = lines.findIndex((l) => l.includes(target.text))',
-    '  if (at < 0) return md',
-    '  lines[at] = lines[at].replace(/^([ \\t]*[-*+][ \\t]+\\[)([ xX])(\\])/, (_m, h, mk, t) => h + (mk === " " ? "x" : " ") + t)',
-    '  return lines.join("\\n")'
-  ].join('\n')
-  return src.slice(0, start) + buggy + src.slice(end)
+/* ── 反向注入（onLoad 改的是被编译进去的那份源码，不动磁盘文件）── */
+
+function patchBreakA(src) {
+  const from = "onChange={() => void write({ action: 'toggle', id: f.id })}"
+  const to = "onChange={() => void write({ action: 'toggle', id: features[0].id })}"
+  if (src.split(from).length !== 2) throw new Error('BoardCardFeatures 的 toggle 写回锚点不唯一 / 不在了')
+  return src.replace(from, to)
 }
 
-function patchDetailToKids(src) {
-  const a = '    if (isChildCard) {'
-  if (src.split(a).length - 1 !== 1) throw new Error('BoardCardDetail 里 isChildCard 分支不唯一，反向替换有歧义')
-  return src.replace(a, '    if (false) {')
+function patchBreakB(src) {
+  const from = 'const empty = features.length === 0'
+  if (src.split(from).length !== 2) throw new Error('BoardCardFeatures 的 empty 判定锚点不唯一 / 不在了')
+  return src.replace(from, 'const empty = true')
 }
 
 async function build(which) {
@@ -207,16 +242,12 @@ async function build(which) {
           b.onResolve({ filter: /i18n-zh\.cjs$/ }, () => ({ path: path.join(dir, 'i18n-zh-shim.cjs') }))
           b.onResolve({ filter: /i18n\/i18n$/ }, () => ({ path: path.join(QA, '_render', 'stub-env.cjs') }))
           b.onResolve({ filter: /components\/ToastProvider$/ }, () => ({ path: path.join(QA, '_render', 'stub-env.cjs') }))
-          /* 反向：把被编译进去的那份源码换掉（onLoad，不改磁盘文件）。按 which 只打一路。 */
-          if (which === 'a') {
-            b.onLoad({ filter: /board-shared\.ts$/ }, (args) =>
-              args.path === SHARED ? { contents: patchSharedBuggy(fs.readFileSync(SHARED, 'utf8')), loader: 'ts' } : null
-            )
-          }
-          if (which === 'b') {
-            b.onLoad({ filter: /BoardCardDetail\.tsx$/ }, (args) =>
-              args.path === DETAIL ? { contents: patchDetailToKids(fs.readFileSync(DETAIL, 'utf8')), loader: 'tsx' } : null
-            )
+          if (which) {
+            b.onLoad({ filter: /BoardCardFeatures\.tsx$/ }, (args) => {
+              if (args.path !== FEATURES) return null
+              const raw = fs.readFileSync(FEATURES, 'utf8')
+              return { contents: which === 'a' ? patchBreakA(raw) : patchBreakB(raw), loader: 'tsx' }
+            })
           }
         }
       }
@@ -236,17 +267,6 @@ async function build(which) {
   return dir
 }
 
-function findChrome() {
-  const cands = [
-    process.env.CHROME_PATH,
-    'C:/Program Files/Google/Chrome/Application/chrome.exe',
-    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
-    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google/Chrome/Application/chrome.exe') : null
-  ].filter(Boolean)
-  for (const p of cands) if (fs.existsSync(p)) return p
-  return null
-}
-
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
   const chrome = findChrome()
@@ -258,13 +278,13 @@ async function main() {
   const browser = await launchQaBrowser(puppeteer, { label: 'check-board-feature-points', executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] })
   let pass = 0
   const fails = []
-  const chk = (c, label, d) => {
+  const chk = (id, c, label, d) => {
     if (c) {
       pass++
-      console.log(`  PASS ${label}${d ? ` :: ${d}` : ''}`)
+      console.log(`  PASS ${id} ${label}${d ? ` :: ${d}` : ''}`)
     } else {
-      fails.push(label)
-      console.log(`  FAIL ${label}${d ? ` :: ${d}` : ''}`)
+      fails.push(`${id} ${label}`)
+      console.log(`  FAIL ${id} ${label}${d ? ` :: ${d}` : ''}`)
     }
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -276,17 +296,23 @@ async function main() {
     await page.goto(url, { waitUntil: 'networkidle0' })
     await page.waitForSelector('.bd__fplist, .cf-empty')
 
+    /* 只认「功能点」那一个区块（按小标题文案定位 `.bd__dsec`）：同一屏里还有别的 `.cf-empty` /
+       `.bd__stepcount`（工作项区块），全局 querySelector 会认错块。 */
     const rows = (id) =>
       page.evaluate((sid) => {
         const host = document.getElementById(sid)
-        const items = [...host.querySelectorAll('.bd__fplist .bd__fpitem')]
+        const secs = [...host.querySelectorAll('.bd__dsec')]
+        const sec = secs.find((s) => (s.querySelector('h2')?.textContent ?? '').trim().startsWith('功能点')) || null
+        const items = sec ? [...sec.querySelectorAll('.bd__fplist .bd__fpitem')] : []
         return {
+          hasSection: !!sec,
           count: items.length,
-          checked: items.map((li) => li.querySelector('input').checked),
-          texts: items.map((li) => li.querySelector('.bd__fptext').textContent),
-          header: host.querySelector('.bd__stepcount')?.textContent ?? null,
-          hasEmpty: !!host.querySelector('.cf-empty'),
-          childRows: host.querySelectorAll('.bd__kidlist .bd__kidrow, .bd__kidlist > *').length,
+          checked: items.map((li) => li.querySelector('input.bd__fpbox')?.checked ?? null),
+          disabled: items.map((li) => li.querySelector('input.bd__fpbox')?.disabled ?? null),
+          texts: items.map((li) => li.querySelector('.bd__fptext')?.textContent ?? null),
+          header: sec ? (sec.querySelector('.bd__stepcount')?.textContent ?? null) : null,
+          hasEmpty: sec ? !!sec.querySelector('.cf-empty') : false,
+          childRows: host.querySelectorAll('.bd-catd__row, .bd__kidlist > *').length,
           rawText: host.textContent || ''
         }
       }, id)
@@ -296,64 +322,72 @@ async function main() {
     const empty = await rows('stage-empty')
     const parent = await rows('stage-parent')
 
-    if (BREAK === 'a') {
-      console.log('\n--- 反向 A（按文本 indexOf 写回）---')
-      await page.evaluate(() => {
-        document.getElementById('stage-dup').querySelectorAll('.bd__fplist input')[1].click()
-      })
-      await sleep(200)
-      const savedA = await page.evaluate(() => window.__saved[window.__saved.length - 1]?.description ?? '')
-      const linesA = savedA.split('\n')
-      chk(
-        linesA[0] !== '- [ ] 重复项',
-        '判据 2 能红：按文本首次匹配时，点第二条会改到第一条',
-        `line0=${JSON.stringify(linesA[0])} line1=${JSON.stringify(linesA[1])}`
-      )
-    } else if (BREAK === 'b') {
-      console.log('\n--- 反向 B（子卡回落子卡列表）---')
-      chk(three.count !== 3, '判据 1 能红：子卡回落到子卡列表渲染，渲染不出 3 行功能点', `fplist=${three.count}`)
+    console.log('\n--- 子卡 3 条功能点（done / todo / dropped）---')
+    chk('F1', three.count === 3, '渲染 3 行功能点', `n=${three.count} texts=${JSON.stringify(three.texts)}`)
+    chk(
+      'F2',
+      JSON.stringify(three.checked) === JSON.stringify([true, false, false]) &&
+        JSON.stringify(three.disabled) === JSON.stringify([false, false, true]),
+      '勾选态与状态一致（done 勾 / todo 不勾 / dropped 不勾且禁用）',
+      `checked=${JSON.stringify(three.checked)} disabled=${JSON.stringify(three.disabled)}`
+    )
+    chk('F3', three.header === '2/3', '标题进度 2/3（done+dropped 算了结）', `header=${three.header}`)
+    await page.screenshot({ path: path.join(OUT, 'child.png'), fullPage: true })
+
+    console.log('\n--- 两条同文本：点第二条 → 按 id 写第二条 ---')
+    chk('F4', dup.count === 2 && dup.texts[0] === dup.texts[1] && dup.texts[0] === '重复项', '两条功能点文本确实相同且都渲染', JSON.stringify(dup.texts))
+    await page.evaluate(() => {
+      window.__saved.length = 0
+      const host = document.getElementById('stage-dup')
+      const secs = [...host.querySelectorAll('.bd__dsec')]
+      const sec = secs.find((s) => (s.querySelector('h2')?.textContent ?? '').trim().startsWith('功能点'))
+      const box = sec ? sec.querySelectorAll('.bd__fplist input.bd__fpbox')[1] : null
+      if (box) box.click()
+    })
+    await sleep(200)
+    const saved = await page.evaluate(() => window.__saved.slice())
+    const feat = saved.filter((x) => x.kind === 'feature').pop() || null
+    chk(
+      'F5',
+      !!feat && feat.cardId === 'bc_fp_dup' && feat.action?.action === 'toggle' && feat.action?.id === 'fp_dup_b',
+      '点第二条 → onFeatureWrite 收到按 id 的 toggle（第二条的 id，不是第一条 / 下标）',
+      JSON.stringify(feat)
+    )
+    const dupAfter = await rows('stage-dup')
+    chk(
+      'F6',
+      JSON.stringify(dupAfter.checked) === JSON.stringify([false, false]),
+      '不做乐观更新：父层未刷新前界面勾选态不变（等上层带新快照回来）',
+      JSON.stringify(dupAfter.checked)
+    )
+
+    console.log('\n--- 空 features ---')
+    chk('F7', empty.count === 0 && empty.hasEmpty === true && empty.hasSection === true, '空 features → 空态、无清单行', `fplist=${empty.count} empty=${empty.hasEmpty} sec=${empty.hasSection}`)
+    chk('F8', !/0\/0/.test(empty.rawText), '空态不出现 0/0', `header=${empty.header}`)
+    await page.screenshot({ path: path.join(OUT, 'empty.png'), fullPage: true })
+
+    console.log('\n--- 父卡（归类）---')
+    chk('F9', parent.count === 0 && !parent.hasSection, '父卡无「功能点」区块 / 清单', `fplist=${parent.count} sec=${parent.hasSection}`)
+    chk('F10', parent.childRows > 0, '父卡仍是工作项列表', `childRows=${parent.childRows}`)
+    await page.screenshot({ path: path.join(OUT, 'parent.png'), fullPage: true })
+
+    console.log(`\n结论${BREAK ? `[反向验证 --break=${BREAK}（期望红）]` : '[正常]'}：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
+    if (!BREAK) {
+      if (fails.length) process.exitCode = 1
+      console.log('截图：' + ['child.png', 'empty.png', 'parent.png'].map((f) => path.join(OUT, f)).join('\n      '))
     } else {
-      console.log('\n--- 子卡 3 条清单 ---')
-      chk(three.count === 3, '渲染 3 行清单', `n=${three.count} texts=${JSON.stringify(three.texts)}`)
-      chk(
-        JSON.stringify(three.checked) === JSON.stringify([true, false, true]),
-        '勾选态与正文一致（[x]→勾、[ ]→未勾）',
-        JSON.stringify(three.checked)
-      )
-      chk(three.header === '2/3', '标题进度 2/3', `header=${three.header}`)
-      await page.screenshot({ path: path.join(OUT, 'child.png'), fullPage: true })
-
-      console.log('\n--- 两条同文本 ---')
-      chk(dup.count === 2 && dup.texts[0] === dup.texts[1], '两条清单文本确实相同', JSON.stringify(dup.texts))
-      await page.evaluate(() => {
-        document.getElementById('stage-dup').querySelectorAll('.bd__fplist input')[1].click()
-      })
-      await sleep(200)
-      const savedDup = await page.evaluate(() => window.__saved[window.__saved.length - 1]?.description ?? '')
-      const dl = savedDup.split('\n')
-      chk(
-        dl[0] === '- [ ] 重复项' && dl[1] === '- [x] 重复项',
-        '点第二条重复项 → 只第二行变 [x]，第一行仍 [ ]',
-        `line0=${JSON.stringify(dl[0])} line1=${JSON.stringify(dl[1])}`
-      )
-      /* 勾选后组件内勾选态也应更新为 [false,true] */
-      const dupAfter = await rows('stage-dup')
-      chk(JSON.stringify(dupAfter.checked) === JSON.stringify([false, true]), 'UI 勾选态同步（第二行变勾）', JSON.stringify(dupAfter.checked))
-
-      console.log('\n--- 空描述 ---')
-      chk(empty.count === 0 && empty.hasEmpty === true, '空描述 → 空态、无清单行', `fplist=${empty.count} empty=${empty.hasEmpty}`)
-      chk(!/0\/0/.test(empty.rawText), '空态不出现 0/0', '')
-      await page.screenshot({ path: path.join(OUT, 'empty.png'), fullPage: true })
-
-      console.log('\n--- 父卡 ---')
-      chk(parent.count === 0, '父卡无「功能点」清单', `fplist=${parent.count}`)
-      chk(parent.childRows > 0, '父卡仍是子卡列表', `childRows=${parent.childRows}`)
-      await page.screenshot({ path: path.join(OUT, 'parent.png'), fullPage: true })
+      /* 反向模式逐条核对：该红的都红了，且**不该红的没红**（全红不算反向通过）。 */
+      const want = BREAK_WANT[BREAK]
+      const redIds = fails.map((f) => f.split(' ')[0])
+      const missed = want.filter((id) => !redIds.includes(id))
+      const extra = redIds.filter((id) => !want.includes(id))
+      for (const id of want) console.log(`  ${missed.includes(id) ? 'GREEN' : 'RED  '} ${id}（注入 ${BREAK} 后应当变红）`)
+      for (const id of extra) console.log(`  EXTRA ${id}（不在预期清单里，不该红）`)
+      if (missed.length) console.log(`  反向失败：${missed.join(', ')} 没变红`)
+      if (extra.length) console.log(`  反向失败：${extra.join(', ')} 不该红却红了`)
+      if (!missed.length && !extra.length) console.log('  反向通过：预期红的都红了，其余保持通过')
+      process.exitCode = missed.length || extra.length ? 1 : 0
     }
-
-    console.log(`\n结论${BREAK ? '[反向验证（期望红）]' : '[正常]'}：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
-    if (!BREAK) console.log('截图：' + ['child.png', 'empty.png', 'parent.png'].map((f) => path.join(OUT, f)).join('\n      '))
-    if (fails.length) process.exitCode = 1
   } finally {
     await browser.close()
     fs.rmSync(dir, { recursive: true, force: true })
