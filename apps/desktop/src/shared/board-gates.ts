@@ -329,8 +329,10 @@ export const CR_GATE_SINCE = Date.parse('2026-12-15T23:03:06+08:00')
 /**
  * 卡上是否已经写明「本卡在 CR 流程建立前完成、未走独立 CR」。
  *
- * 只认**明确的否定式**（「未走 CR」「没有 CR 环节」「CR 流程建立前」），
+ * 只认**明确的否定式**（「未走 CR」「没走独立 CR」「无独立 CR」「CR 流程建立前」），
  * 不认「CR 完成」——那说的是走过 CR，意思正好相反。
+ * 也**不认宽泛的「无 / 没有」前缀**（#217）：「无 CR 反馈」「没有 CR 意见」说的是没收到反馈，
+ * 不是「为什么没走 CR」，拿它们放行等于给一句无关的话开门。
  *
  * 扫里程碑的 title / detail（verify、close 阶段最自然）与卡上评论正文。
  * **结项说明（`closeout` 四字段）不在此列**：它在结项那一刻才写，而这门在结项之前评估，
@@ -340,7 +342,7 @@ export const CR_GATE_SINCE = Date.parse('2026-12-15T23:03:06+08:00')
  * 扫全卡评论会让「随便一条评论写句未走 CR」就把门放行。
  */
 const CR_ABSENT_NOTE =
-  /(未走|没走|没有|无)\s*(独立\s*)?CR|CR\s*[^。\n]{0,10}(之前|以前|前完成|前做完|尚未建立|未建立)/
+  /(未走|没走)\s*(独立\s*)?CR|(无|没有|没)\s*独立\s*CR|CR\s*[^。\n]{0,10}(之前|以前|前完成|前做完|尚未建立|未建立)/
 
 export function crAbsenceNoted(card: BoardCard): boolean {
   const texts: string[] = []
@@ -547,7 +549,9 @@ export function closeoutItemGaps(card: BoardCard, opts?: GateOpts): CloseoutItem
    * cr 单独判（`crStageGap`）：它要的不只是「有这条 stage」，还要 CR 引用或写明原因；
    * 老卡按创建时间分档（见 `CR_GATE_SINCE`）。其余两个 stage 仍是「有没有」的简单判断。
    */
-  const legacyBeforeCr = typeof card.createdAt === 'number' && card.createdAt < CR_GATE_SINCE
+  /* `createdAt > 0`：#217 补齐边界——0 / 缺失是「没填」而不是「1970 年建的」，按新卡处理。 */
+  const legacyBeforeCr =
+    typeof card.createdAt === 'number' && card.createdAt > 0 && card.createdAt < CR_GATE_SINCE
   for (const [key, label, detail, fix] of stageGaps) {
     const stage = key.split('-')[1]
     if (stage === 'cr') {

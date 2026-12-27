@@ -5259,7 +5259,16 @@ async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): 
         isError: true
       }
     }
-    const ref = typeof l.ref === 'string' ? l.ref.trim() : ''
+    // 先判类型：非字符串（如 ref: 123）是类型错误，不能兜成空串说成「不能为空」（#217）。
+    const rawRef: unknown = l.ref
+    if (rawRef !== undefined && typeof rawRef !== 'string') {
+      return {
+        content: `link.ref 必须是字符串，收到：${typeof rawRef}。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    const ref = typeof rawRef === 'string' ? rawRef.trim() : ''
     if (!ref) {
       return {
         content: `link.ref（${kind === 'cr' ? 'CR 编号 / 链接 / 标识' : '提交 sha'}）不能为空。${extraNote}`,

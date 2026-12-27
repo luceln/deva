@@ -31,6 +31,8 @@
  *  T4  工具层未知 kind（`pr`）→ 拒，文案说「只能是 commit 或 cr」
  *  T5  工具层 commit link 仍做软校验：ref `zzz`（非 sha 形状）→ 回执含「未能在当前工作区里解析到」
  *      （证明 kind 分支没有把提交那条一起关掉）
+ *  T6  工具层 link.ref 非字符串（`ref: 123`）→ 拒（isError），文案含「必须是字符串」且**不含**「不能为空」
+ *      （工具层在调 addMilestone 之前也得把类型错误报对，不能兜成空串说「不能为空」）
  *  S1  源码（剥注释后）`tools.ts` / `board-milestone.ts` 不再出现「本版没有 CR 实体」这类拒绝话术
  *  N1  `normalizeCard` 原样保留 cr link（`board-normalize.ts` 的放行回归）
  *  G1  新卡：有 cr 里程碑、无 link、没写原因 → 报 `milestone-cr`，detail 说清「既没有 CR 引用，也没写明为什么没走 CR」
@@ -40,12 +42,32 @@
  *  G5  新卡：根本没有 cr 里程碑，评论写了原因 → 仍报「缺少 cr 阶段的里程碑」（新卡不吃老卡那套豁免）
  *  G6  老卡（createdAt < CR_GATE_SINCE）：有 cr 里程碑、无 link、无原因 → 不报（老卡口径不变）
  *  G7  老卡：缺 cr、没写原因 → 报，文案仍是「本卡建于 CR 通关流程建立之前」（分档没被 #214 顺手删掉）
+ *  G8  新卡：cr 里程碑 title「无 CR 反馈」→ 仍报（含糊表述不算「为什么没走 CR」）
+ *  G9  新卡：cr 里程碑 detail「没有 CR 意见」→ 仍报
+ *  G10 新卡：detail「未走 CR」→ 不报（明确否定式）
+ *  G11 新卡：detail「没走独立 CR：改动很小」→ 不报
+ *  G12 新卡：detail「无独立 CR」→ 不报
+ *  G13 新卡：detail「本卡在 CR 流程建立前完成」→ 不报
+ *  G14 老卡：缺 cr，评论只写「无 CR 反馈」→ 仍报（含糊表述不算留痕）
+ *  G15 老卡：缺 cr，评论写「没走独立 CR」→ 不报（明确句式仍认）
+ *  G16 createdAt: 0 的卡缺 cr → 按新卡处理：detail 是「缺少 cr 阶段的里程碑」，不带老卡话术
+ *  G17 createdAt: 0 的卡有 cr 里程碑但无 link 无原因 → 报（老卡才会放行；0 不是老卡）
+ *  P4  `link.ref` 非字符串（`ref: 123`）→ 拒，文案是「ref 必须是字符串」（不是「不能为空」）
  *
  * ## 反向注入（必须变红）
  *
- *   `--break=cr-stage-only`  cr 判定改回「只看有没有 stage=cr 的里程碑」→ G1 / G4 红
- *   `--break=cr-note-any`    cr 判定改成无条件放行（= 把「写明原因」这半废掉）→ G1 / G4 / G5 红
- *   `--break=old-reject`     board-milestone 恢复旧行为（cr 一律拒绝）→ P1 / T2 红（反向证明断言咬得住）
+ *   `--break=cr-stage-only`  cr 判定改回「只看有没有 stage=cr 的里程碑」→ G1 / G4 / G8 / G9 / G17 红
+ *   `--break=cr-note-any`    cr 判定改成无条件放行（= 把「写明原因」这半废掉）
+ *                            → G1 / G4 / G5 / G8 / G9 / G16 / G17 红
+ *   `--break=old-reject`     board-milestone 恢复旧行为（cr 一律拒绝）→ P1 / P2 / P4 / T2 / T2b 红
+ *   `--break=note-wide`      把 CR_ABSENT_NOTE 退回 #217 之前的宽正则（`(没有|无)\s*CR` 也认）
+ *                            → G8 / G9 / G14 红（含糊表述被放行）
+ *   `--break=ref-type`       把 `link.ref` 的类型校验退回旧写法（非字符串当空串）
+ *                            → P4 红（文案又变回「不能为空」）
+ *   `--break=ref-type-tool`  把**工具层** `board_milestone` 的 ref 类型校验退回旧写法 → T6 红
+ *   `--break=zero-legacy`    去掉 `createdAt > 0`（0 又按老卡算）→ G16 / G17 红
+ *
+ * 反向模式逐条核对 `BREAK_WANT`：预期红的都红了，**且不在预期清单里的红（EXTRA）判失败**。
  *
  * 用法：
  *   node .deva/qa/check-milestone-cr-entity.cjs
@@ -65,12 +87,16 @@ const STUB = path.join(QA, 'stub-electron.cjs')
 const DIST = path.join(QA, 'dist', 'milestone-cr-entity')
 const BREAK = (process.argv.find((a) => a.startsWith('--break=')) || '').slice('--break='.length)
 
-const BREAKS = ['cr-stage-only', 'cr-note-any', 'old-reject']
-/** 每条反向注入必须变红的断言 id 前缀。 */
+const BREAKS = ['cr-stage-only', 'cr-note-any', 'old-reject', 'note-wide', 'ref-type', 'ref-type-tool', 'zero-legacy']
+/** 每条反向注入必须变红的断言 id（按实际行为校准：只列真正依赖被改那处的断言，其余红了算 EXTRA）。 */
 const BREAK_WANT = {
-  'cr-stage-only': ['G1 ', 'G4 '],
-  'cr-note-any': ['G1 ', 'G4 ', 'G5 '],
-  'old-reject': ['P1 ', 'T2 ']
+  'cr-stage-only': ['G1', 'G4', 'G8', 'G9', 'G17'],
+  'cr-note-any': ['G1', 'G4', 'G5', 'G8', 'G9', 'G16', 'G17'],
+  'old-reject': ['P1', 'P2', 'P4', 'T2', 'T2b'],
+  'note-wide': ['G8', 'G9', 'G14'],
+  'ref-type': ['P4'],
+  'ref-type-tool': ['T6'],
+  'zero-legacy': ['G16', 'G17']
 }
 if (BREAK && !BREAKS.includes(BREAK)) {
   console.error(`未知的 --break=${BREAK}（可选：${BREAKS.join(' / ')}）`)
@@ -101,7 +127,11 @@ function breakPlugin(esbuild) {
     setup(b) {
       b.onLoad({ filter: re }, (a) => {
         const src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
-        if (!src.includes(from)) throw new Error(`--break=${BREAK} 的锚点不在了（${tag}）：${from}`)
+        /* 锚点必须唯一命中：命中 0 次是「锚点过期」，命中 >1 次会 `replace` 只换第一处而打错位置。 */
+        const hits = src.split(from).length - 1
+        if (hits !== 1) {
+          throw new Error(`--break=${BREAK} 的锚点命中 ${hits} 次（要求恰好 1 次，${tag}）：${from.slice(0, 120)}`)
+        }
         return { contents: src.replace(from, to), loader: 'ts', resolveDir: path.dirname(a.path) }
       })
     }
@@ -133,6 +163,50 @@ function breakPlugin(esbuild) {
         "    if (link.kind !== 'commit' && link.kind !== 'cr') {\n",
         "    if (link.kind === 'cr') {\n      return { ok: false, reason: 'invalid', message: '本版没有 CR / PR 实体（注入）', card: c }\n    }\n    if (link.kind !== 'commit') {\n",
         'old-reject'
+      )
+    ]
+  }
+  if (BREAK === 'note-wide') {
+    /* 退回 #217 之前的宽正则（`(没有|无)\s*CR` 也认）：含糊的「无 CR 反馈」「没有 CR 意见」会被放行。 */
+    return [
+      patch(
+        /shared[\\/]board-gates\.ts$/,
+        "  /(未走|没走)\\s*(独立\\s*)?CR|(无|没有|没)\\s*独立\\s*CR|CR\\s*[^。\\n]{0,10}(之前|以前|前完成|前做完|尚未建立|未建立)/\n",
+        "  /(未走|没走|没有|无)\\s*(独立\\s*)?CR|CR\\s*[^。\\n]{0,10}(之前|以前|前完成|前做完|尚未建立|未建立)/\n",
+        'note-wide'
+      )
+    ]
+  }
+  if (BREAK === 'ref-type') {
+    /* 退回旧写法：非字符串的 ref 被当空串 → 文案变回「不能为空」。 */
+    return [
+      patch(
+        /services[\\/]board-milestone\.ts$/,
+        "    const rawRef: unknown = link.ref\n    if (rawRef !== undefined && typeof rawRef !== 'string') {\n      return {\n        ok: false,\n        reason: 'invalid',\n        message: `link.ref 必须是字符串，收到：${typeof rawRef}`,\n        card: c\n      }\n    }\n    const ref = typeof rawRef === 'string' ? rawRef.trim() : ''\n",
+        "    const ref = typeof link.ref === 'string' ? link.ref.trim() : ''\n",
+        'ref-type'
+      )
+    ]
+  }
+  if (BREAK === 'ref-type-tool') {
+    /* 退回工具层旧写法：`board_milestone` handler 在调 addMilestone 前把非字符串 ref 兜成空串。 */
+    return [
+      patch(
+        /services[\\/]tools\.ts$/,
+        "    const rawRef: unknown = l.ref\n    if (rawRef !== undefined && typeof rawRef !== 'string') {\n      return {\n        content: `link.ref 必须是字符串，收到：${typeof rawRef}。${extraNote}`,\n        summary: '参数无效',\n        isError: true\n      }\n    }\n    const ref = typeof rawRef === 'string' ? rawRef.trim() : ''\n",
+        "    const ref = typeof l.ref === 'string' ? l.ref.trim() : ''\n",
+        'ref-type-tool'
+      )
+    ]
+  }
+  if (BREAK === 'zero-legacy') {
+    /* 去掉 `createdAt > 0`：createdAt: 0 又按老卡算（0 < CR_GATE_SINCE）。 */
+    return [
+      patch(
+        /shared[\\/]board-gates\.ts$/,
+        "  const legacyBeforeCr =\n    typeof card.createdAt === 'number' && card.createdAt > 0 && card.createdAt < CR_GATE_SINCE\n",
+        "  const legacyBeforeCr = typeof card.createdAt === 'number' && card.createdAt < CR_GATE_SINCE\n",
+        'zero-legacy'
       )
     ]
   }
@@ -234,7 +308,8 @@ async function main() {
     card({ id: 't2', seq: 5, createdAt: FRESH, updatedAt: FRESH }),
     card({ id: 't3', seq: 6, createdAt: FRESH, updatedAt: FRESH }),
     card({ id: 't4', seq: 7, createdAt: FRESH, updatedAt: FRESH }),
-    card({ id: 't5', seq: 8, createdAt: FRESH, updatedAt: FRESH })
+    card({ id: 't5', seq: 8, createdAt: FRESH, updatedAt: FRESH }),
+    card({ id: 'svc4', seq: 9, createdAt: FRESH, updatedAt: FRESH })
   ])
 
   const M = require(await buildBundle())
@@ -262,6 +337,13 @@ async function main() {
     r3.ok === false && /只能是 commit 或 cr/.test(r3.message ?? ''),
     'P3 未知 kind（pr）仍拒（放宽只到 commit / cr 两值）',
     { ok: r3.ok, msg: r3.message }
+  )
+  /* #217：ref 类型不对要给类型文案，不能把「不是字符串」说成「不能为空」。 */
+  const r4 = addMilestone('svc4', { stage: 'cr', title: 'CR', link: { kind: 'cr', ref: 123 } })
+  ok(
+    r4.ok === false && /ref 必须是字符串/.test(r4.message ?? '') && !/不能为空/.test(r4.message ?? ''),
+    'P4 link.ref 非字符串（ref: 123）→ 拒，文案是「ref 必须是字符串」（不是「不能为空」）',
+    { ok: r4.ok, msg: r4.message }
   )
 
   console.log('-- 工具层 schema 与执行（T）--')
@@ -313,6 +395,14 @@ async function main() {
     t5.isError !== true && /未能在当前工作区里解析到/.test(t5c) && /还没挂到这张卡上/.test(t5c),
     'T5 commit link 仍做软校验（非 sha 形状 → 两条提醒都在，kind 分支没把提交那条关掉）',
     t5c.slice(0, 260)
+  )
+  /* #217：工具层也要先把「非字符串」当类型错误报，别在调 addMilestone 之前兜成空串说「不能为空」。 */
+  const t6 = await call('t5', { stage: 'cr', title: 'CR', link: { kind: 'cr', ref: 123 } })
+  const t6c = String(t6.content ?? '')
+  ok(
+    t6.isError === true && /必须是字符串/.test(t6c) && !/不能为空/.test(t6c),
+    'T6 工具层 link.ref 非字符串（ref: 123）→ 拒，文案含「必须是字符串」且不含「不能为空」',
+    { isError: t6.isError, content: t6c.slice(0, 200) }
   )
 
   console.log('-- 源码话术（S）--')
@@ -424,18 +514,55 @@ async function main() {
     g7
   )
 
+  /* ── #217 三条遗留：CR_ABSENT_NOTE 收紧 / createdAt: 0 按新卡 ── */
+  const gapOf = (detail) => crGap(gateBase({ milestones: withCr({ detail }) }))
+  const noCrGap = (detail) => !keys(gateBase({ milestones: withCr({ detail }) })).includes('milestone-cr')
+
+  /* 含糊表述不是「为什么没走 CR」：以前 `(没有|无)\s*CR` 也认，把它们放行了。 */
+  const g8 = crGap(gateBase({ milestones: withCr({ title: '无 CR 反馈' }) }))
+  ok(!!g8, 'G8 新卡：cr 里程碑 title「无 CR 反馈」→ 仍报 milestone-cr（含糊表述不得放行）', g8)
+  const g9 = gapOf('没有 CR 意见')
+  ok(!!g9, 'G9 新卡：cr 里程碑 detail「没有 CR 意见」→ 仍报 milestone-cr（含糊表述不得放行）', g9)
+
+  /* 明确句式才放行：四种写法各断一条，收紧时不能把真的否定式一起收没了。 */
+  ok(noCrGap('未走 CR'), 'G10 新卡：detail「未走 CR」→ 明确否定式，放行', gapOf('未走 CR'))
+  ok(noCrGap('没走独立 CR：改动很小'), 'G11 新卡：detail「没走独立 CR」→ 放行', gapOf('没走独立 CR：改动很小'))
+  ok(noCrGap('无独立 CR'), 'G12 新卡：detail「无独立 CR」→ 放行', gapOf('无独立 CR'))
+  ok(noCrGap('本卡在 CR 流程建立前完成'), 'G13 新卡：detail「CR 流程建立前完成」→ 放行', gapOf('本卡在 CR 流程建立前完成'))
+
+  /* 老卡那条扫全卡的 `crAbsenceNoted` 走同一张正则表：含糊表述同样不得当留痕。 */
+  const legacyVague = keys(
+    gateBase({ createdAt: LEGACY, updatedAt: LEGACY, comments: [{ id: 'cm-vague', body: '无 CR 反馈', createdAt: LEGACY }] })
+  )
+  ok(legacyVague.includes('milestone-cr'), 'G14 老卡：缺 cr，评论只写「无 CR 反馈」→ 仍报（含糊表述不算留痕）', legacyVague)
+  const legacyExplicit = keys(
+    gateBase({ createdAt: LEGACY, updatedAt: LEGACY, comments: [{ id: 'cm-explicit', body: '没走独立 CR', createdAt: LEGACY }] })
+  )
+  ok(!legacyExplicit.includes('milestone-cr'), 'G15 老卡：缺 cr，评论写「没走独立 CR」→ 不报（明确句式仍认）', legacyExplicit)
+
+  /* createdAt: 0 是「没填」不是「1970 年建的」：按新卡处理（以前 0 < CR_GATE_SINCE 被当老卡）。 */
+  const g16 = crGap(gateBase({ createdAt: 0, updatedAt: 0 }))
+  ok(
+    !!g16 && g16.detail === '缺少 cr 阶段的里程碑',
+    'G16 createdAt: 0 的卡缺 cr → 按新卡处理（detail 是「缺少 cr 阶段的里程碑」，不带老卡话术）',
+    g16
+  )
+  const g17 = crGap(gateBase({ createdAt: 0, updatedAt: 0, milestones: withCr({}) }))
+  ok(!!g17, 'G17 createdAt: 0 的卡有 cr 里程碑但无 link 无原因 → 仍报（老卡才放行；0 不是老卡）', g17)
+
   console.log('')
   console.log(`结果：PASS ${pass} / FAIL ${fails.length}${BREAK ? `（--break=${BREAK}）` : ''}`)
   if (BREAK) {
-    const want = BREAK_WANT[BREAK] || []
-    const hit = want.every((id) => fails.some((f) => f.startsWith(id)))
-    console.log(`反向注入 --break=${BREAK}：期望变红 ${JSON.stringify(want)}；实际红 ${JSON.stringify(fails)}`)
-    if (!hit) {
-      console.log('结论：FAIL —— 反向注入没让指定断言变红（断言可能是空断言）')
-      process.exit(1)
-    }
-    console.log('结论：PASS —— 反向注入已让指定断言变红')
-    return
+    const want = BREAK_WANT[BREAK]
+    const redIds = fails.map((f) => f.split(' ')[0])
+    const missed = want.filter((id) => !redIds.includes(id))
+    const extra = redIds.filter((id) => !want.includes(id))
+    for (const id of want) console.log(`  ${missed.includes(id) ? 'GREEN' : 'RED  '} ${id}（注入 ${BREAK} 后应当变红）`)
+    for (const id of extra) console.log(`  EXTRA ${id}（不在预期清单里，不该红）`)
+    if (missed.length) console.log(`反向失败：${missed.join(', ')} 没变红`)
+    if (extra.length) console.log(`反向失败：${extra.join(', ')} 不该红却红了`)
+    if (!missed.length && !extra.length) console.log('结论：PASS —— 反向通过：预期红的都红了，其余保持通过')
+    process.exit(missed.length || extra.length ? 1 : 0)
   }
   if (fails.length) {
     console.log('失败项：' + fails.join('；'))

@@ -150,7 +150,16 @@ export function addMilestone(
     if (link.kind !== 'commit' && link.kind !== 'cr') {
       return { ok: false, reason: 'invalid', message: `link.kind 只能是 commit 或 cr，收到：${String(link.kind)}`, card: c }
     }
-    const ref = typeof link.ref === 'string' ? link.ref.trim() : ''
+    const rawRef: unknown = link.ref
+    if (rawRef !== undefined && typeof rawRef !== 'string') {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `link.ref 必须是字符串，收到：${typeof rawRef}`,
+        card: c
+      }
+    }
+    const ref = typeof rawRef === 'string' ? rawRef.trim() : ''
     if (!ref) {
       return {
         ok: false,

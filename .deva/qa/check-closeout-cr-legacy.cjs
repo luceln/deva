@@ -29,8 +29,10 @@
  *
  * ## 反向注入
  *
- *   `--break=cr-boundary`  把 `legacyBeforeCr` 写成恒 false（即去掉分档）→ P3 / P4 变红
+ *   `--break=cr-boundary`  把 `legacyBeforeCr` 写成恒 false（即去掉分档）→ P2 / P3 / P4 / P7 / P9 变红
  *   `--break=cr-noreason`  把有原因就放行改成无条件放行 → P2 / P8 变红
+ *
+ * 反向模式按 `BREAK_WANT` 逐条核对：预期红的都红了，**且预期外的红（EXTRA）判失败**。
  *
  * 用法：`node .deva/qa/check-closeout-cr-legacy.cjs`（退出码 0 = 全过）
  */
@@ -45,6 +47,12 @@ const SRC = path.join(REPO, 'apps', 'desktop', 'src')
 const STUB = path.join(QA, 'stubs', 'electron.cjs')
 const DIST = path.join(QA, 'dist', 'closeout-cr-legacy')
 const BREAK = (process.argv.find((a) => a.startsWith('--break=')) || '').slice('--break='.length)
+
+/** 每条反向注入必须变红的断言 id（按实际行为校准；预期外的红算 EXTRA 判失败）。 */
+const BREAK_WANT = {
+  'cr-boundary': ['P2', 'P3', 'P4', 'P7', 'P9'],
+  'cr-noreason': ['P2', 'P8']
+}
 
 let pass = 0
 const fails = []
@@ -61,16 +69,21 @@ function ok(cond, name, detail) {
 /** 统一 LF 再比：源码是 CRLF，多行锚点直接用 \n 匹配会假报「锚点过期」。 */
 function mustReplace(src, from, to, label) {
   const lf = (s) => s.replace(/\r\n/g, '\n')
-  if (!lf(src).includes(lf(from))) throw new Error(`--break=${BREAK} 的锚点已不在源码里（${label}）`)
+  /* 锚点必须唯一命中：0 次是「锚点过期」，>1 次会 `replace` 只换第一处而打错位置。 */
+  const hits = lf(src).split(lf(from)).length - 1
+  if (hits !== 1) {
+    throw new Error(`--break=${BREAK} 的锚点命中 ${hits} 次（要求恰好 1 次，${label}）：${lf(from).slice(0, 120)}`)
+  }
   return lf(src).replace(lf(from), lf(to))
 }
 
 function breakPatch(src) {
   if (BREAK === 'cr-boundary') {
+    /* #217 起老卡判定带 `createdAt > 0`（0 / 缺失按新卡），源码是两行写法。 */
     return mustReplace(
       src,
-      'const legacyBeforeCr = typeof card.createdAt === \'number\' && card.createdAt < CR_GATE_SINCE',
-      'const legacyBeforeCr = false',
+      "  const legacyBeforeCr =\n    typeof card.createdAt === 'number' && card.createdAt > 0 && card.createdAt < CR_GATE_SINCE",
+      '  const legacyBeforeCr = false',
       'cr 分档'
     )
   }
@@ -247,6 +260,18 @@ async function main() {
 
   console.log('')
   console.log(`${pass} PASS / ${fails.length} FAIL${BREAK ? `（--break=${BREAK}）` : ''}`)
+  if (BREAK) {
+    const want = BREAK_WANT[BREAK] || []
+    const redIds = fails.map((f) => f.split(' ')[0])
+    const missed = want.filter((id) => !redIds.includes(id))
+    const extra = redIds.filter((id) => !want.includes(id))
+    for (const id of want) console.log(`  ${missed.includes(id) ? 'GREEN' : 'RED  '} ${id}（注入 ${BREAK} 后应当变红）`)
+    for (const id of extra) console.log(`  EXTRA ${id}（不在预期清单里，不该红）`)
+    if (missed.length) console.log(`反向失败：${missed.join(', ')} 没变红`)
+    if (extra.length) console.log(`反向失败：${extra.join(', ')} 不该红却红了`)
+    if (!missed.length && !extra.length) console.log('反向通过：预期红的都红了，其余保持通过')
+    process.exit(missed.length || extra.length ? 1 : 0)
+  }
   if (fails.length) {
     console.log('失败项：' + fails.join('；'))
     process.exit(1)
