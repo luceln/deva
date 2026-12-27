@@ -25,7 +25,7 @@ import { lanAddresses } from './remote/web/lan'
  * 原型预览托管（#138 阶段 1）：把构建产物登记到 `DEVA_HOME/previews/<sid>/<id>/`，由内网 server 以
  * `/preview/<sid>/<id>/` 托管给同 Wi-Fi 的手机浏览器（路由见 remote/web/server.ts 的 servePreview）。
  *
- * 构建不在这里做：产物由手机端 `npm run build:mobile-preview` 输出到 out/mobile-preview，本模块只负责
+ * 构建不在这里做：产物由项目自己的构建方式输出到 out/mobile-preview，本模块只负责
  * 「拷贝落盘 + 元数据 + 幂等复用 + 失败回滚」。
  *
  * 元数据写在预览目录的 `preview.json`：`{ v, id, sessionId, kind, title?, source?, createdAt, updatedAt, stamp }`。
@@ -37,12 +37,6 @@ const DEFAULT_LAN_PORT = 17800
 
 /** 各原型种类的构建产物目录（相对 out/，即 __dirname 的上一级）：手机原型、PC 原型。 */
 const SOURCE_DIRS: Partial<Record<PreviewKind, string>> = { mobile: 'mobile-preview', pc: 'pc-preview' }
-
-/** 各原型种类产物缺失时提示用户运行的构建命令（与 package.json 的 scripts 对应）。 */
-const BUILD_COMMANDS: Record<PreviewKind, string> = {
-  mobile: 'npm run build:mobile-preview',
-  pc: 'npm run build:pc-preview'
-}
 
 /** 各处提示里对原型种类的称呼。 */
 const KIND_LABELS: Record<PreviewKind, string> = { mobile: '手机原型', pc: 'PC 原型' }
@@ -388,7 +382,7 @@ async function register(src: string, dir: string, base: RegisterBase): Promise<P
   if (!existsSync(join(src, 'index.html'))) {
     return fail(
       'not-built',
-      `${KIND_LABELS[base.kind]}产物不存在：${join(src, 'index.html')}。请先把原型生成到该目录（out/${SOURCE_DIRS[base.kind]}/index.html；Deva 自身原型：${BUILD_COMMANDS[base.kind]}）。`
+      `${KIND_LABELS[base.kind]}产物不存在：${join(src, 'index.html')}。请先把原型生成到该目录（out/${SOURCE_DIRS[base.kind]}/index.html）。`
     )
   }
   try {

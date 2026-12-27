@@ -53,7 +53,7 @@ process.env.TEST_TMP = ROOT
 for (const k of ['DEVA_HOME', 'TEST_HOME', 'TEST_APPDATA', 'TEST_TMP']) fs.mkdirSync(process.env[k], { recursive: true })
 fs.writeFileSync(
   path.join(process.env.DEVA_HOME, 'config.json'),
-  JSON.stringify({ models: { activeModelId: 'm1:gpt', providers: [] } }, null, 2)
+  JSON.stringify({ models: { activeModelId: 'm1:gpt', providers: [] }, antiHandroll: { level: 'standard' } }, null, 2)
 )
 
 let pass = 0

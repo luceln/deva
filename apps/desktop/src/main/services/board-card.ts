@@ -21,6 +21,7 @@ import {
   type BoardWriteResult
 } from '../../shared/board-protocol'
 import { closeoutGate } from './board-child'
+import { gateOpts } from './quality-guard'
 import { noCardContent, noCardHint } from './board-nocard'
 import { draftNotConfirmed, draftNotConfirmedMessage } from '../../shared/board-gates'
 
@@ -1146,7 +1147,7 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 位置在「列 / 回收站」之后：那些是「这张卡现在根本不该结」的理由，说得更准；
    * 修完准入条件才能谈缺什么。
    */
-  const gate = closeoutGate(c, cards, closeoutTestGap)
+  const gate = closeoutGate(c, cards, closeoutTestGap, gateOpts())
   if (!gate.ok) return { ok: false, reason: 'invalid', message: gate.message, card: c }
   const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
   // `closedAt` 由主进程铸，不信调用方传的值（脚本可能传未来时间，让归档排序错乱）。

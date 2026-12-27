@@ -1,5 +1,5 @@
 /**
- * 存量知识（路 2）的只读来源（#106）：结项稳定知识、`notes/implemented`、长期记忆。
+ * 存量知识（路 2）的只读来源（#106）：结项稳定知识、长期记忆，以及**项目里若有** `notes/implemented` 目录时的决策记录。
  *
  * ## 三条来源都是「现读」，不建副本、不建索引
  *
@@ -89,7 +89,7 @@ export function closeoutEntries(): StockEntry[] {
 }
 
 /**
- * `notes/implemented/*.md` 按 `##` 小节切。
+ * 项目 `notes/implemented/*.md` 按 `##` 小节切（可选来源：项目里没有这个目录就跳过，不算缺口）。
  * 返回 `entries` 与 `gaps`（目录不存在不算缺口——新仓库可能还没有 notes；读单个文件失败记缺口）。
  */
 export function notesImplementedEntries(root: string | null): { entries: StockEntry[]; gaps: string[] } {

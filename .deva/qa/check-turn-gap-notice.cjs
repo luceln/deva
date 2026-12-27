@@ -63,11 +63,17 @@ const boardPath = () => path.join(process.env.DEVA_HOME, 'board.json')
 const readBoard = () => JSON.parse(fs.readFileSync(boardPath(), 'utf8'))
 const cardOf = (id) => readBoard().cards.find((c) => c.id === id)
 
+/* 进列时刻钉死在**固定旧 epoch**（2023-11-14），不许写 `Date.now() - N`：
+ * #209 的 fail-first 门对「进列时刻 < FAIL_FIRST_SINCE（2026-12-27 00:00 +08）」的老卡豁免。
+ * 相对此刻造卡，今天豁免、从 12-28 起不豁免——`FULL` 里那条「一次就 pass」的验收会被报成缺口，
+ * T13/T14 会在没人改代码的情况下自己变红。这里的卡都是老卡（门另有 check-board-fail-first 在验）。 */
+const OLD_EPOCH = 1700000000000
+
 const mkCard = (o) => ({
   id: o.id, seq: o.seq ?? 1, title: o.title ?? 'QA 缺口卡', kind: o.kind ?? 'req',
   column: o.column ?? 'building', projectId: 'p1', draft: o.draft ?? false,
   createdAt: Date.now() - 3 * DAY, updatedAt: Date.now() - DAY,
-  enteredColumnAt: Date.now() - DAY,
+  enteredColumnAt: OLD_EPOCH,
   comments: [], decisions: [], claims: [], creator: { id: 'user', name: '本机用户' },
   ...(o.comments ? { comments: o.comments } : {}),
   ...(o.verifications ? { verifications: o.verifications } : {}),

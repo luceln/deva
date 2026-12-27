@@ -123,7 +123,7 @@ export function validateTestCommand(
         ok: false,
         message:
           `测试命令不支持 shell 语法（发现 \`${ch === '\n' || ch === '\r' ? '换行' : ch}\`）：` +
-          '只写可执行文件与参数（如 `npm test`、`node .deva/qa/check-x.cjs`）；需要管道 / `&&` / 重定向时写进 npm 脚本。'
+          '只写可执行文件与参数（如 `npm test`、`pytest tests/test_order.py`）；需要管道 / `&&` / 重定向时写进 npm 脚本。'
       }
     }
     cur += ch

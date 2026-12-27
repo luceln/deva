@@ -54,7 +54,7 @@ function decision(
 }
 
 export const PROJECTS: BoardProject[] = [
-  { id: 'proj_deva', name: 'Deva', root: 'E:/deva', createdAt: ag(30 * DAY), updatedAt: ag(HOUR) },
+  { id: 'proj_deva', name: 'Deva', root: '/workspace/deva', createdAt: ag(30 * DAY), updatedAt: ag(HOUR) },
   { id: 'proj_plus', name: 'Deva Plus', root: null, createdAt: ag(90 * DAY), updatedAt: ag(2 * DAY) },
   { id: 'proj_empty', name: isEn ? 'Empty project' : '空项目', root: null, createdAt: ag(5 * DAY), updatedAt: ag(5 * DAY) },
   // #142 超长边界样例：项目名 ≥60 字 + 根目录是无空格长路径（≥40 字符），验证项目选择器 / 项目名在窄屏下的省略与换行。
@@ -374,7 +374,7 @@ const CARD_106 = card({
       isEn
         ? 'A long decision reason sample that also needs wrapping verification, written with a long run of plain text so it exceeds the sixty character boundary without relying on spaces.'
         : '超长的决策理由同样需要验证折行这里写很长一段中文没有任何英文单词只有连续的中文字符用来测试纯中文文本的换行表现是否可靠并超过六十个字',
-      'apps/desktop/src/mobile-plus/features/board/CardDetailDecisionItemComponent.tsx',
+      '/workspace/project/src/features/board/CardDetailDecisionItemComponent.tsx',
       'scope',
       'proposed',
       2 * HOUR
@@ -758,8 +758,8 @@ export const MOCK_THINKING: Record<string, string> = {
     ? 'Check how the filter is applied: the query returns all cards first, then the client filters by tag and owner. It looks like the filter runs before the card list is merged, so cards from the later page are not filtered. (This is a longer thinking block so you can expand it and read the whole thing after it is folded.) If the merge happens after filtering, the result should be stable; comparing the two orders tells us where the fix goes.'
     : '先看筛选是在哪一步生效的：查询先返回全部卡片，再由前端按标签与负责人过滤。看起来筛选发生在卡片列表合并之前，所以后一页拉回来的卡没有被过滤掉。如果是合并之后才筛选，结果应该稳定；把两种顺序对比一下就能判断问题出在哪一步。（这里是一段较长的思考文字，用来演示折叠后点开看全文。）',
   'mock-chat-board|tool|tc_demo_1': isEn
-    ? '$ board_list --project deva --tag mobile\n{"cards":[{"seq":99,"tags":["mobile","ui"]},{"seq":98,"tags":["mobile","dock"]}],"total":2}\nfilter: tag=mobile -> 2 matched, 1 stale row left unfiltered'
-    : '$ board_list --project deva --tag mobile\n{"cards":[{"seq":99,"tags":["手机端","界面"]},{"seq":98,"tags":["手机端","停靠区"]}],"total":2}\nfilter: tag=手机端 -> 命中 2 条，另有 1 条旧数据没被过滤'
+    ? '$ board_list --project deva --tag mobile\n{"cards":[{"seq":99,"tags":["mobile","ui"],"file":"/workspace/project/src/features/board/filter/CardFilterPipeline.ts"},{"seq":98,"tags":["mobile","dock"]}],"total":2}\nfilter: tag=mobile -> 2 matched, 1 stale row left unfiltered'
+    : '$ board_list --project deva --tag mobile\n{"cards":[{"seq":99,"tags":["手机端","界面"],"file":"/workspace/project/src/features/board/filter/CardFilterPipeline.ts"},{"seq":98,"tags":["手机端","停靠区"]}],"total":2}\nfilter: tag=手机端 -> 命中 2 条，另有 1 条旧数据没被过滤'
 }
 
 export const MESSAGES: Record<string, WebMessage[]> = {

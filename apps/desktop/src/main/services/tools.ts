@@ -72,7 +72,9 @@ import {
 } from './board'
 import { resolveCommitChecked } from './board-commits'
 import { advanceCard } from './board-advance'
-import { closeoutGateExempt, closeoutItemGaps, evaluateAdvance, formatAdvanceBlockReport } from './board-gates'
+/* ACCEPTANCE_RULE（验收口径：三自检 + 指认验证方式）的措辞唯一定义在 shared/board-gates.ts，
+   推进门的拒绝文案也用它，所以放 shared；这里只引用，别再另抄一份。 */
+import { closeoutGateExempt, closeoutItemGaps, evaluateAdvance, formatAdvanceBlockReport, ACCEPTANCE_RULE } from './board-gates'
 import {
   closeoutTestGap,
   ensureTestCheck,
@@ -271,17 +273,6 @@ const BOARD_TARGET_PROP = {
   },
   required: ['cardId', 'projectId', 'cardType', 'parentId', 'revision']
 }
-
-/**
- * 验收标准的三自检 + 指认验证方式（#209）。
- *
- * 三处描述共用这一句：`board_update` 描述正文里的那条 bullet、它的 `acceptance` 参数、
- * `knowledge_brief` 的 `acceptance` 回填。**各写一套措辞必然会有一处停在上一个口径**，
- * 而模型看的就是描述——所以合成一个常量，别在三个地方各抄一遍。
- */
-const ACCEPTANCE_RULE =
-  '**每条验收都要过三自检**：① 能写成一条断言；② 两个人读结论一致；③ 能自动或规则判定。' +
-  '每条后面跟「验证：判据文件名 或 命令」（例：`验证：.deva/qa/check-x.cjs`）——没有验证方式的验收不算验收。'
 
 /** 完整定义。工具表用的是下面的 toolSpecs：按需加载的几个换成一句话描述 + 参数骨架。 */
 const fullToolSpecs: ToolSpec[] = [
@@ -786,8 +777,7 @@ const fullToolSpecs: ToolSpec[] = [
       '**该写**——提交信息、里程碑、决策区都承载不了的东西：取舍过程（试过什么、为什么放弃）、阻塞、关键发现、对用户提问的回复、阶段性交付说明。\n' +
       '**不该写**——① **纯进度**播报（「开始做了」「继续」「接下来做 X」）：卡上的列和里程碑已经回答了「到哪一步」；' +
       '② 复述提交内容（提交已经挂在卡上）：这两类写进去就是同一条事实的第二份拷贝，而两份迟早会漂。\n' +
-      '**建议带上证据**（本仓参照的原始做法：「每条评论都带 commit link、CR link 和验证证据，方便后续回溯」）：' +
-      '写进对应的提交 sha、跑过的命令与它的输出结论（`PASS 12 / FAIL 0` 这种）。这是**建议不是硬要求**——' +
+      '**建议带上证据**：写进对应的提交 sha、跑过的命令与它的输出结论（如 `PASS 12 / FAIL 0` 这种），方便后续回溯。这是**建议不是硬要求**——' +
       '补充说明型的评论不必带，别为了凑证据编一段。\n\n' +
       '**正文不要求固定段落标题**：按内容需要写标题，没必要时一段话说完；不套模板、不为了「看起来完整」补小节。\n\n' +
       '**你写的评论是「记录型」，不挡澄清门**（协议上 `blocking: false`）：它留痕用，不会把卡锁在「待澄清」。' +
@@ -965,7 +955,7 @@ const fullToolSpecs: ToolSpec[] = [
       '**如实写**：跑过就是 pass，没跑就 pending，跑失败了写 fail（`evidence` 里放真实输出）。' +
       '这条记录是给用户看的账，谎报不会让代码变对，只会让人以为验过了。\n\n' +
       '**测试前置（#209）：先记 fail，再记 pass**。先按验收标准写判据、跑一次把失败输出留成 `result: "fail"`' +
-      '（`evidence` 放红的那次输出；`--break` 反向注入把实现改坏得到的那次也算），' +
+      '（`evidence` 放红的那次输出；先把实现改坏、跑出一次红得到的那次也算），' +
       '实现后**同一个 `title`** 再记 `result: "pass"`——重跑同 title 时旧的 fail 自动进 `history`。' +
       '结项门要求**至少一条**用例满足「history 里出现过 fail、当前是 pass」，没有就先红一次再补，别一次就写 pass。\n\n' +
       '**验收带来新事实就更新概览**：某个猜想被证伪、实现比原计划少一块，用 `board_update` 把结论并进描述；' +
@@ -1213,6 +1203,7 @@ const fullToolSpecs: ToolSpec[] = [
       '## 边界\n' +
       '· 只能对「实现中」（building）的卡提议结项，其它列会拒绝；\n' +
       '· **功能点必须全部了结**：还有 `todo` 的条目时结项被拦（做完标 done、决定不做标 dropped 并写理由）；\n' +
+      '· **先失败后通过**（#209）：结项还要求至少一条验收留下过「先失败后通过」的运行记录——同一 `title` 先记一条 fail、实现后再记 pass；没有的话结项门会拦，按缺口提示补齐（`board_get` 能看到缺哪条）。\n' +
       '· 本工具**不结项**、不写盘；用户点「取消」→ 板上零变化。',
     inputSchema: {
       type: 'object',
@@ -1373,12 +1364,12 @@ const fullToolSpecs: ToolSpec[] = [
       '给卡设置 / 清空测试命令（#58 测试门）。卡上配了测试命令后，`board_link_commit` 挂提交与结项前，' +
       '服务层会在当前 HEAD 自动运行一次（已有未过期的通过结果则复用）：只认退出码 0，' +
       '失败 / 超时 / 未执行 / 命令或 HEAD 变了旧结果过期都会拒绝并把 stdout/stderr 尾部回灌给你。\n\n' +
-      '- **设置**：传 `command`（如 `npm test`、`node .deva/qa/check-x.cjs`），可带 `timeoutMs`（缺省 120000，范围 100–600000）。\n' +
+      '- **设置**：传 `command`（如 `npm test`、`npm run test:unit`），可带 `timeoutMs`（缺省 120000，范围 100–600000）。\n' +
       '- **清空**：`command` 传 `null` 或空串（清空后不跑测试、门直接放行；旧卡缺省即未配，不迁移）。\n' +
       '- **执行方式**：命令不经 shell，只拆成「可执行文件 + 参数」；不支持管道 / 重定向 / `&&` / `;` / `$()`，' +
       '复合逻辑请写进 npm 脚本。工作目录取这张卡所属看板项目的根目录（项目没绑定目录时会被拒绝）。\n' +
       '- **什么时候配（#209）**：**有行为类验收标准的卡就配**——`command` 指向本次判据' +
-      '（如 `node .deva/qa/check-x.cjs`）或 npm 脚本，由测试门在当前 HEAD 真跑一遍。' +
+      '（如 `npm test`、`npm run test:unit`）或 npm 脚本，由测试门在当前 HEAD 真跑一遍。' +
       '它与「先失败后通过」的证据链互补：门查历史证据（有没有先红过），`testCommand` 查此刻跑不跑得通。',
     inputSchema: {
       type: 'object',
@@ -1442,8 +1433,8 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'knowledge_search',
     description:
-      '知识检索（#106）：路 1 本地代码 / AGENTS.md / notes/（`path:line` 命中，top-k=5），路 2 存量知识' +
-      '（结项稳定知识、notes/implemented 小节、长期记忆、知识库 items.json）。每次现扫现算，不建索引、不写盘。\n\n' +
+      '知识检索（#106）：路 1 本地代码与 AGENTS.md（`path:line` 命中，top-k=5；项目里若有 `notes/` 目录也一并检索），路 2 存量知识' +
+      '（结项稳定知识、项目 `notes/implemented` 小节、长期记忆、知识库 items.json）。每次现扫现算，不建索引、不写盘。\n\n' +
       '- 默认 `route: "local"` 不触网；`route: "network"` 时才联网（用当前已连接的 anysearch MCP；' +
       '未连接会在缺口里写明，不会崩）。',
     inputSchema: {
@@ -1464,8 +1455,8 @@ const fullToolSpecs: ToolSpec[] = [
     name: 'knowledge_get',
     description:
       '按条目 id 或指针读一条知识（#106）。`id` 查 `~/.deva-plus/knowledge/items.json`；`pointer` 支持 ' +
-      '`#N`（结项稳定知识）、`memory:<id>`（长期记忆）、`notes/implemented/<file>:<line>`（notes 小节）、' +
-      '`<项目内路径>:<line>`（本地文件片段）。只读。',
+      '`#N`（结项稳定知识）、`memory:<id>`（长期记忆）、`<项目内路径>:<line>`（本地文件片段）、' +
+      '`notes/implemented/<file>:<line>`（项目若有 `notes/` 目录，读该文件的所在小节）。只读。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1504,7 +1495,7 @@ const fullToolSpecs: ToolSpec[] = [
   {
     name: 'knowledge_brief',
     description:
-      '生成一份上下文简报（#106）：跑本地两路（代码 / AGENTS.md / notes/ + 存量知识 / items.json）→ 分档 0/1/2 → ' +
+      '生成一份上下文简报（#106）：跑本地两路（代码与 AGENTS.md（项目若有 `notes/` 目录也一并扫）+ 存量知识 / items.json）→ 分档 0/1/2 → ' +
       '返回简报 JSON（字段见 `shared/research-brief.ts`）。\n\n' +
       '- 档 0：`trivial: true`（纯问答 / 单行改动），不跑检索，返回空壳。\n' +
       '- 档 1：默认，只跑本地两路，不出确认卡。\n' +
@@ -1713,6 +1704,7 @@ export function buildPlanTool(): ToolSpec {
       '`## 否决的替代方案`（至少一条考虑过但没选的方案及否掉的原因）、' +
       '`## 验收标准`（正常 / 空 / 长 / 错 / 重复 / 并发，可执行可测）、' +
       '`## 不做什么`（明确不做的边界）。\n' +
+      '`## 验收标准` 那一段按验收口径写：' + ACCEPTANCE_RULE + '\n' +
       '提交前须先用 ask_user 澄清所有影响方案的未决问题，得到答复后再提交（不要与 ask_user 在同一次回复中调用）；计划中不得留有待用户回答的问题，确需假设的写成「默认采用 X」。不要用 ask_user 询问「计划是否可行」，征求批准正是本工具的职责。调用即暂停：用户批准后你直接按此计划执行，无需再次征求授权；用户若选择继续完善，结果里会附上用户的回复（修改意见或提问），请据此回应、需要时调整后重新提交；未附回复时等待用户的下一条消息，在收到反馈前不要重复调用。用户若忽略计划，不要执行，也不要重新提交。',
     inputSchema: {
       type: 'object',
@@ -3441,7 +3433,7 @@ function gapTail(card: BoardCard): string {
   const testGap = skipCloseout ? null : closeoutTestGap(card)
   const closeoutGaps = skipCloseout
     ? []
-    : [...closeoutItemGaps(card), ...(testGap ? [testGap] : [])].filter((g) => {
+    : [...closeoutItemGaps(card, gateOpts()), ...(testGap ? [testGap] : [])].filter((g) => {
         if (g.key === 'decision' && covered.has('no-decision')) return false
         if (g.key === 'verification' && covered.has('no-verification')) return false
         return true
@@ -4869,7 +4861,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
       summary: '不在实现中',
       isError: true
     }
-  const gate = closeoutGate(fresh, cardsNow, closeoutTestGap)
+  const gate = closeoutGate(fresh, cardsNow, closeoutTestGap, gateOpts())
   if (!gate.ok) return { content: gate.message, summary: '结项条件不满足', isError: true }
 
   /* 四组：字符串数组 → 去空白、丢空条、每组截 5（与结项屏 §3.3.2 的每组 1–5 同口径）。 */

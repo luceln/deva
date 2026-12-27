@@ -484,6 +484,22 @@ function domains(ns) {
         ),
         ...flat(mobile.MOCK_REWIND && mobile.MOCK_REWIND.files ? mobile.MOCK_REWIND.files.flat() : [], (f) => f.path)
       ]
+    },
+    /* #203 占位块的按需拉取正文（`MOCK_THINKING`，键是 `${sid}|${src}|${id}`，一个键一个文本域）：
+     * 折叠行点开后才经 `chatThinking` 取到并显示，思考块与工具块是两块不同的显示字段，各量各的。 */
+    {
+      id: 'mobile.thinking.body',
+      label: '手机端·思考块按需拉取正文（MOCK_THINKING step）',
+      source: 'mobile',
+      keys: ['mock-chat-board|step|th_demo_1'],
+      pick: () => flat([mobile.MOCK_THINKING ? mobile.MOCK_THINKING['mock-chat-board|step|th_demo_1'] : ''], (x) => x)
+    },
+    {
+      id: 'mobile.tool.body',
+      label: '手机端·工具块按需拉取展开正文（MOCK_THINKING tool）',
+      source: 'mobile',
+      keys: ['mock-chat-board|tool|tc_demo_1'],
+      pick: () => flat([mobile.MOCK_THINKING ? mobile.MOCK_THINKING['mock-chat-board|tool|tc_demo_1'] : ''], (x) => x)
     }
   ]
 }
@@ -507,7 +523,7 @@ const BREAK_TARGETS = {
   'truncate-mobile-request': ['mobile.request.title', 'mobile.request.desc', 'mobile.request.conclusion', 'mobile.request.cardTitle'],
   'truncate-preview-title': ['mobile.preview.title'],
   'truncate-preview-error': ['mobile.preview.error'],
-  'truncate-mobile-chat-mock': ['mobile.todo.content', 'mobile.rewind.rel', 'mobile.rewind.command', 'mobile.stream.think', 'mobile.stream.command', 'mobile.bg.title', 'mobile.bg.agent', 'mobile.bg.step', 'mobile.part.summary', 'mobile.deliverable.path'],
+  'truncate-mobile-chat-mock': ['mobile.todo.content', 'mobile.rewind.rel', 'mobile.rewind.command', 'mobile.stream.think', 'mobile.stream.command', 'mobile.bg.title', 'mobile.bg.agent', 'mobile.bg.step', 'mobile.part.summary', 'mobile.deliverable.path', 'mobile.thinking.body', 'mobile.tool.body'],
   /* 自检两条护栏本身有效：往豁免键塞长值 / 往非文本键塞中文长正文，对应 meta 断言必须变红。 */
   'exempt-violation': ['meta.exempt.reverse'],
   'desktop-exempt-violation': ['meta.exempt.reverse'],
@@ -606,6 +622,10 @@ function applyBreak(ns) {
           if (p && p.k === 'file' && p.file && typeof p.file.path === 'string') p.file.path = short(p.file.path)
         }
       }
+    }
+    /* #203 占位块的按需拉取正文（`MOCK_THINKING`）。 */
+    for (const k of Object.keys(ns.mobile.MOCK_THINKING || {})) {
+      if (typeof ns.mobile.MOCK_THINKING[k] === 'string') ns.mobile.MOCK_THINKING[k] = short(ns.mobile.MOCK_THINKING[k])
     }
   } else if (BREAK === 'truncate-mobile-member') {
     const m = (ns.mobile.MEMBERS || []).find((x) => x.id === 'm_extreme')
@@ -743,6 +763,7 @@ const NON_TEXT = {
   replaces: '内部引用键（被取代的决策 id）',
   result: '枚举（pass/fail/pending）',
   role: '枚举（user/assistant/system）',
+  src: '枚举（step/tool）：占位块的来源标识（plus_thinking 按需拉取用），正文在 mobile.thinking.body / mobile.tool.body 两个文本域',
   seq: '序号（短数字）',
   sessionId: '内部引用键（会话 id）',
   sha: 'Git 提交哈希（定长 40 位十六进制）',

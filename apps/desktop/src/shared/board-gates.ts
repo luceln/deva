@@ -39,17 +39,41 @@ export interface AdvanceCheck {
 }
 
 /**
- * 推进门的可选开关（#100）。缺省 `{ requireAcceptance: true }`——「进入实现中」那道门要求卡的
+ * 质量护栏那几道门的可选开关（#100）。缺省 `{ requireAcceptance: true }`——「进入实现中」那道门要求卡的
  * `acceptance`（验收标准）非空；`antiHandroll.level === 'off'` 档由调用方传 `false` 放行老卡。
+ *
+ * 两个开关都由主进程 `quality-guard.ts` 的 `gateOpts()` 按档位算（同一条 `level === 'off'` 口径），
+ * shared 层不读配置，只认调用方传进来的开关。
  */
 export interface GateOpts {
   /** 缺省 true：「进入实现中（building）」要求 `card.acceptance` 非空。 */
   requireAcceptance?: boolean
+  /**
+   * 缺省 true：结项要求至少一条验收留下过「先失败后通过」的运行记录（#209 `failFirstVerdict`）。
+   * `off` 档传 `false`：那道门是为「本仓先红后绿」立的，档位关掉时不拦新用户。
+   */
+  requireFailFirst?: boolean
 }
 
 function requireAcceptance(opts?: GateOpts): boolean {
   return opts?.requireAcceptance !== false
 }
+
+function requireFailFirst(opts?: GateOpts): boolean {
+  return opts?.requireFailFirst !== false
+}
+
+/**
+ * 验收标准的三自检 + 指认验证方式（#209）——**验收口径的唯一一份措辞**。
+ *
+ * 说话的对象都是模型（工具描述、门禁拒绝文案、计划模板），所以放在 shared：`tools.ts` 的
+ * `board_update` 描述正文 / 它的 `acceptance` 参数 / `knowledge_brief` 的 `acceptance` 回填 /
+ * `exit_plan` 的计划模板，以及本文件的推进门拒绝文案，全都拼这一句。
+ * 各写一套措辞必然会有一处停在上一个口径，而模型看的就是这些文案，所以别在别处再抄一遍。
+ */
+export const ACCEPTANCE_RULE =
+  '**每条验收都要过三自检**：① 能写成一条断言；② 两个人读结论一致；③ 能自动或规则判定。' +
+  '每条后面跟「验证：判据文件名 或 命令」（例：`验证：npm test -- order.test.ts`）——没有验证方式的验收不算验收。'
 
 /** 卡上非空的验收标准条目（逐条 trim、去空）。 */
 export function acceptanceItems(card: BoardCard): string[] {
@@ -112,7 +136,9 @@ export function evaluateGate(card: BoardCard, column: BoardColumn, opts?: GateOp
      */
     const needAcc = column === 'building' && requireAcceptance(opts)
     const acc = acceptanceItems(card)
-    const accGap = '验收标准为空：推进到「实现中」前先用 board_update 写 acceptance（正常 / 空 / 长 / 错 / 重复 / 并发）'
+    const accGap =
+      '验收标准为空：推进到「实现中」前先用 board_update 写 acceptance（正常 / 空 / 长 / 错 / 重复 / 并发）。' +
+      ACCEPTANCE_RULE
     if (confirmed.length > 0) {
       const last = confirmed[confirmed.length - 1]
       if (needAcc && acc.length === 0) {
@@ -372,16 +398,21 @@ export function failFirstExempt(card: BoardCard): boolean {
  * 逐条验收判定「先失败后通过」（**纯函数，判据直调**）。
  *
  * 语义（弱档，用户 2026-12-26 拍板）：**至少一条** `verification` 满足
- * 「`history` 里出现过 `result='fail'`、当前 `result='pass'`」即可，不要求每条 `acceptance` 都配。
- * 当前那次结果**不算**进「失败过」——只看 `history`（同 `title` 重跑时旧的结论自动进 `history`）。
+ * 「历史上出现过 `result='fail'`、当前 `result='pass'`」即可，不要求每条 `acceptance` 都配。
+ * 当前那次结果**不算**进「失败过」——看 `everFailed`（写入端置的黏性事实）或 `history` 里的旧 fail。
+ *
+ * 为什么两路都看：`history` 只留最近 `MAX_HISTORY` 条，一条用例 fail 一次后连过 21 轮，那条 fail
+ * 就被滚出去了；`everFailed` 是写入端置的黏性标记，不会跟着截断丢（老数据没有这个字段，
+ * 只能退回查 `history`，所以两路取或）。
  */
 export function failFirstVerdict(card: BoardCard): FailFirstVerdict {
   const list = card.verifications ?? []
   const total = list.length
   if (total === 0) return { ok: false, state: 'no-verification', total }
   if (failFirstExempt(card)) return { ok: true, state: 'exempt', total }
-  /* 只看 history：当前 result 是「最新一次」，失败过是指以前某次红过。 */
-  const everFailed = (v: BoardVerification): boolean => (v.history ?? []).some((h) => h.result === 'fail')
+  /* 只看「以前红过」：当前 result 是「最新一次」，若它就是 fail 则由下面的 latest-fail 接住。 */
+  const everFailed = (v: BoardVerification): boolean =>
+    v.everFailed === true || (v.history ?? []).some((h) => h.result === 'fail')
   const hit = list.find((v) => everFailed(v) && v.result === 'pass')
   if (hit) return { ok: true, state: 'ok', title: hit.title, total }
   const regressed = list.find((v) => everFailed(v) && v.result === 'fail')
@@ -414,12 +445,12 @@ function failFirstGap(v: FailFirstVerdict): CloseoutItemGap {
     label: '先失败后通过',
     detail: `现有 ${v.total} 条验收里没有任何一条留下过失败记录（都是一次就 pass）——没有先失败的运行记录`,
     fix:
-      '按测试前置走一遍：先用 board_verify 记一条 fail（先写判据跑出红的那次，或用 --break 反向注入把实现改坏得到），' +
+      '按测试前置走一遍：先用 board_verify 记一条 fail（先写测试跑出一次红，或先把实现改坏、跑出一次红并记下输出），' +
       '实现后同一个 title 再记一条 pass（旧的 fail 自动进 history）；至少一条用例满足即可'
   }
 }
 
-export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
+export function closeoutItemGaps(card: BoardCard, opts?: GateOpts): CloseoutItemGap[] {
   const gaps: CloseoutItemGap[] = []
   const core = missingCoreRecords(card)
   if (core.includes('decision')) {
@@ -498,8 +529,10 @@ export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
    *  - `exempt`（门上线前就进列的老卡）不报；
    *  - 其余三种态各报一句不同的话（无先红记录 / 最新回归 fail / 最新还 pending）。
    */
-  const failFirst = failFirstVerdict(card)
-  if (!failFirst.ok && failFirst.state !== 'no-verification') gaps.push(failFirstGap(failFirst))
+  if (requireFailFirst(opts)) {
+    const failFirst = failFirstVerdict(card)
+    if (!failFirst.ok && failFirst.state !== 'no-verification') gaps.push(failFirstGap(failFirst))
+  }
 
   /*
    * **功能点还有没做完的**（#84，用户原话「功能点必须全部完成才能结项」）。
@@ -775,7 +808,9 @@ export function closeoutGate(
    * 所以不放在 shared；主进程传 `closeoutTestGap`，dev-mock 预览没有 git 与项目根，不传即跳过这一步。
    * 这是唯一的「主进程多一项、预览少一项」的差异，其余判定与拒绝文案两边逐字同源。
    */
-  testGapOf?: (card: BoardCard) => CloseoutItemGap | null
+  testGapOf?: (card: BoardCard) => CloseoutItemGap | null,
+  /** 档位开关（#100）：`requireFailFirst: false`（`level=off`）时不查「先失败后通过」那条缺口。 */
+  opts?: GateOpts
 ):
   | { ok: true }
   | { ok: false; message: string } {
@@ -794,7 +829,7 @@ export function closeoutGate(
      * 判定**不在这里写**：与 `board_get` 的缺口提示共用 `board-gates.ts` 的 `closeoutItemGaps`。
      * 两套口径必然漂移，而漂了就是「结项说齐了、列表说缺一样」。
      */
-    const baseGaps = closeoutItemGaps(card)
+    const baseGaps = closeoutItemGaps(card, opts)
     /* #58 测试门：卡上配了 testCommand 时，测试没通过 / 没跑过 / 已过期也算一项结项缺口。 */
     const testGap = testGapOf ? testGapOf(card) : null
     const gaps = testGap ? [...baseGaps, testGap] : baseGaps

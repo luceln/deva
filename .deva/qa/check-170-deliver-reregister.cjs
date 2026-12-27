@@ -25,6 +25,7 @@
  *   - `no-error`   → 失败不写行内报错 → F2 红
  *   - `wrong-kind` → 调 ensure 固定传 mobile（不按路径判）→ C2 红
  *   - `no-disable` → 进行中不禁用按钮 → C1 红
+ *   - `repo-tail`  → mock 的 ensure 失败文案塞回本仓绝对路径 + `npm run …` 尾巴 → F3 红
  *
  * 用法：
  *   node .deva/qa/check-170-deliver-reregister.cjs
@@ -50,14 +51,15 @@ const CFG = path.join(APP, '.qa170.tmp.config.ts')
 const BREAK_ARG = process.argv.find((a) => a.startsWith('--break'))
 const BREAK = BREAK_ARG ? BREAK_ARG.split('=')[1] || '' : ''
 
-const BREAKS = ['no-button', 'no-refresh', 'no-error', 'wrong-kind', 'no-disable']
+const BREAKS = ['no-button', 'no-refresh', 'no-error', 'wrong-kind', 'no-disable', 'repo-tail']
 /** 每个反向注入必须变红的断言（断言 id 见各 `check(...)`）。 */
 const BREAK_WANT = {
   'no-button': ['B1 手机原型入口（未登记）有「重新登记」按钮'],
   'no-refresh': ['B3 成功后该行变为原型行（原型徽标 + 查看原型，按钮消失）'],
   'no-error': ['F2 失败后行内出现报错（.deliv__err，role=alert，带警示图标）'],
   'wrong-kind': ['C2 ensure 的 kind 按路径判为 pc'],
-  'no-disable': ['C1 进行中按钮禁用 + 转圈，连点不重复调 ensure']
+  'no-disable': ['C1 进行中按钮禁用 + 转圈，连点不重复调 ensure'],
+  'repo-tail': ['F3 行内文本 = ensure 返回的 message（含「手机原型产物不存在」与产物路径约定，且无本仓绝对路径 / npm 脚本名），不是 toast / 弹窗']
 }
 if (BREAK && !BREAKS.includes(BREAK)) {
   console.error(`未知的 --break=${BREAK}（可选：${BREAKS.join(' / ')}）`)
@@ -91,15 +93,19 @@ const REPL: Record<string, [RegExp, string]> = {
   'no-refresh': [/\\.then\\(\\(list\\) => applyInspect\\(list, \\(\\) => true\\)\\)/, '.then(() => {})'],
   'no-error': [/setReregisterErrors\\(\\(prev\\) => \\(\\{ \\.\\.\\.prev, \\[i\\]: r\\.message \\|\\| t\\('chat\\.deliver\\.reregisterFailed'\\) \\}\\)\\)/, 'void r'],
   'wrong-kind': [/onClick=\\{\\(\\) => reregister\\(i, f\\.path, pendingKind\\)\\}/, 'onClick={() => reregister(i, f.path, "mobile")}'],
-  'no-disable': [/disabled=\\{reregBusy\\}/, 'disabled={false}']
+  'no-disable': [/disabled=\\{reregBusy\\}/, 'disabled={false}'],
+  'repo-tail': [/产物不存在：请先把原型生成到该目录/, '产物不存在：E:\\\\deva\\\\out\\\\请先跑 npm run 生成到该目录']
 }
+/* 反向注入改哪个文件：默认是交付卡，repo-tail 改的是 mock 桥（文案源头）。 */
+const TARGET: Record<string, string> = { 'repo-tail': 'dev-mock/bridge.ts' }
 function qa170Break() {
   return {
     name: 'qa170-break',
     enforce: 'pre' as const,
     transform(code: string, id: string) {
       if (!BREAK) return null
-      if (!id.replace(/\\\\/g, '/').endsWith('features/chat/DeliverablesCard.tsx')) return null
+      const sfx = TARGET[BREAK] || 'features/chat/DeliverablesCard.tsx'
+      if (!id.replace(/\\\\/g, '/').endsWith(sfx)) return null
       const r = REPL[BREAK]
       if (!r) throw new Error('[qa170] 未知 --break=' + BREAK)
       if (!r[0].test(code)) throw new Error('[qa170] break 没命中源码：' + r[0])
@@ -489,8 +495,17 @@ async function run(browser) {
     const failEl = await page.$('.deliv')
     if (failEl) await failEl.screenshot({ path: path.join(OUT, 'rows-fail.png') }).catch(() => {})
     check(
-      'F3 行内文本 = ensure 返回的 message（含「手机原型产物不存在」），不是 toast / 弹窗',
-      !!errInfo && !!msg && errInfo.text === msg && msg.includes('手机原型产物不存在') && msg.includes('build:mobile-preview') && dialogs.length === failsBefore,
+      'F3 行内文本 = ensure 返回的 message（含「手机原型产物不存在」与产物路径约定，且无本仓绝对路径 / npm 脚本名），不是 toast / 弹窗',
+      !!errInfo &&
+        !!msg &&
+        errInfo.text === msg &&
+        msg.includes('手机原型产物不存在') &&
+        msg.includes('out/mobile-preview/index.html') &&
+        !/build:mobile-preview/.test(msg) &&
+        /* 本仓尾巴：文案是给所有用户看的，不能出现本机绝对路径或本仓 npm 脚本名 */
+        !/E:\\deva/i.test(msg) &&
+        !/npm run/.test(msg) &&
+        dialogs.length === failsBefore,
       JSON.stringify({ text: errInfo?.text, msg, dialogs: dialogs.length })
     )
     const failRow = await page.evaluate(() => {

@@ -203,7 +203,7 @@ exports.isPortable = () => C.portable
  * `stubs` 是 { 模块名: 源码 }；`electron` / `electron-updater` 以及 updater 依赖的
  * `../http` / `./chat` / `./portable`（只对 updater.ts）走虚拟模块，其余按正常解析。
  */
-async function buildBundle({ outDir, entryCode, stubs, BREAK, BREAKS }) {
+async function buildBundle({ outDir, entryCode, stubs, BREAK, BREAKS, extraPlugins }) {
   const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
   fs.mkdirSync(outDir, { recursive: true })
   const entry = path.join(outDir, `entry-${process.pid}.ts`)
@@ -233,6 +233,9 @@ async function buildBundle({ outDir, entryCode, stubs, BREAK, BREAKS }) {
   ]
   let b
   try {
+    /* 调用方自带插件（如把 `./chat-store` 换成桩）：排在桩插件之后、break 之前，
+       与原先手写 buildBundle 时的顺序一致——先解析、再改源码。 */
+    if (Array.isArray(extraPlugins)) plugins.push(...extraPlugins)
     if (BREAK) plugins.push(makeBreakPlugin(BREAK, BREAKS))
     b = await esbuild.build({
       entryPoints: [entry],

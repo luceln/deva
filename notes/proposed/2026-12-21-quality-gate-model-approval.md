@@ -166,8 +166,9 @@
 要点：`assisted` 是**默认且偏放行**，不是「先拦了再找理由放」。绝大多数例行小改在 `assisted` 下连卡都不出。
 
 - `level` 仍管「哪些门存在」：`off` 全关 / `standard` 全开 / `strict` 加严（exit_plan 每段≥20 字、挂提交前至少 1 轮 Review）。
-- 两轴组合：`level=standard, approval=assisted`（默认）= 门都在、调研门按信任分宽松放行。`approval=manual` = 回到现状。
-- 读法沿用 `readGuardLevel()` 回落口径（缺失/非法/读失败一律默认，默认不得是「关闭」）。设置界面扩 `AntiHandrollSetting.tsx` 加一组「审批方式」单选。
+- 两轴组合：`level=standard, approval=assisted` = 门都在、调研门按信任分宽松放行。`approval=manual` = 回到现状。
+  （2026-12-27 用户拍板后默认组合是 `level=off, approval=assisted`：`level` 缺省改成 `off`，见 [anti-handroll 方案](./2026-12-20-anti-handroll-impl.md) §8；`approval` 仍缺省 `assisted`，不得回落 `off`。）
+- 读法沿用 `readGuardLevel()` 回落口径（缺失/非法/读失败一律 `assisted`，不得是「关闭」）。设置界面扩 `AntiHandrollSetting.tsx` 加一组「审批方式」单选。
 
 ### 4.3 判定：信任分驱动，默认放行
 

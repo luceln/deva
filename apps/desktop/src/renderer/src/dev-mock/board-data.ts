@@ -234,9 +234,9 @@ export const BOARD_REQ_CARDS = [
       shortNote(T0 - H * 2)
     ],
     /* #58 测试门样例（归类卡也配测试命令）：一条通过的检查 → gate passed。用来验归类详情的测试命令区。 */
-    testCommand: 'node .deva/qa/check-copy-tone.cjs',
+    testCommand: 'npm run test:copy',
     testCheck: {
-      command: 'node .deva/qa/check-copy-tone.cjs',
+      command: 'npm run test:copy',
       exitCode: 0,
       ok: true,
       at: NOW - H * 6,
@@ -295,7 +295,7 @@ export const BOARD_REQ_CARDS = [
         conclusion: '对象列显示具体文件名时，原因列不再复述该名字',
         rejected: '原因列一律自带主语（写全「密钥文件 secrets.json 无法保存」）',
         reason:
-          '实测 32 条 import reason 里有 11 条把文件名写了两遍：左边对象列已经是 `secrets.json`，右边再说「secrets.json 无法读取」等于同一句话读两遍，而这一列本来就窄，重复的名字会把真正的原因（为什么读不出来）挤到第二行。反过来，对象列显示 `—`（没有具体对象）的那几条，原因列必须自带主语，否则单独读这一句根本不知道在说什么。这两条是同一个判据的两面：原因列要能脱离对象列独立读懂，但不得把对象列字符串抄一遍。所以最终口径不是「一律带主语」也不是「一律不带」，而是看对象列有没有具体值——列里有名字就不重复，列里是破折号就补上去。这个判定写进了 `.deva/design-system.md` §五之三 的第 3 条，并且配了可 grep 的判据：对象列为 `—` 的条目必须匹配 `/无法|没能/` 且含类类别主语（「密钥文件」「会话文件」这类），不匹配的当场报红。',
+          '实测 32 条 import reason 里有 11 条把文件名写了两遍：左边对象列已经是 `secrets.json`，右边再说「secrets.json 无法读取」等于同一句话读两遍，而这一列本来就窄，重复的名字会把真正的原因（为什么读不出来）挤到第二行。反过来，对象列显示 `—`（没有具体对象）的那几条，原因列必须自带主语，否则单独读这一句根本不知道在说什么。这两条是同一个判据的两面：原因列要能脱离对象列独立读懂，但不得把对象列字符串抄一遍。所以最终口径不是「一律带主语」也不是「一律不带」，而是看对象列有没有具体值——列里有名字就不重复，列里是破折号就补上去。这个判定写进了团队设计规范的 §五之三 第 3 条，并且配了可 grep 的判据：对象列为 `—` 的条目必须匹配 `/无法|没能/` 且含类类别主语（「密钥文件」「会话文件」这类），不匹配的当场报红。',
         scope: 'board.css',
         stage: 'detail',
         decidedBy: 'persona-front',
@@ -336,7 +336,7 @@ export const BOARD_REQ_CARDS = [
         id: 'vf_7_1',
         title: 'i18n 词条键集合与基线一致',
         category: 'positive' as const,
-        command: 'node .deva/qa/check-i18n-keys.cjs',
+        command: 'npm run test:i18n',
         result: 'pass' as const,
         evidence: 'PASS i18n key 集合与基线一致 :: en=2109, zh-CN=2110',
         createdAt: T0 - H * 6
@@ -354,7 +354,7 @@ export const BOARD_REQ_CARDS = [
         id: 'vf_7_2',
         title: '失败文案规范自查（48 条 reason）',
         category: 'negative' as const,
-        command: 'node .deva/qa/check-fail-copy.cjs',
+        command: 'npm run test:copy',
         /* 最新结果：通过（修过之后）。旧的 fail 在 history 里——证明确实修过。 */
         result: 'pass' as const,
         evidence: 'PASS 48 条 reason 均符合「无法 + 动词」口径；0 处口语化残留',
@@ -362,8 +362,8 @@ export const BOARD_REQ_CARDS = [
         history: [
           {
             result: 'fail' as const,
-            command: 'node .deva/qa/check-fail-copy.cjs',
-            evidence: '4 条仍用「……不了」句式，需改成「无法 + 动词」；详见 .deva/qa/out/fail-copy.txt',
+            command: 'npm run test:copy',
+            evidence: '4 条仍用「……不了」句式，需改成「无法 + 动词」；详见 test-results/fail-copy.txt',
             at: T0 - D * 2
           }
         ]
@@ -372,7 +372,7 @@ export const BOARD_REQ_CARDS = [
         id: 'vf_7_3',
         title: '设计系统 §五之三 条款回溯核对',
         category: 'regression' as const,
-        command: 'node .deva/qa/check-design-clauses.cjs',
+        command: 'npm run test:design',
         result: 'pending' as const,
         evidence: '等待 §五之三 第 3 条改写落地后再跑一次',
         createdAt: T0 - H * 1
@@ -700,9 +700,9 @@ export const BOARD_REQ_CARDS = [
       ...Array.from({ length: 28 }, (_, i) =>
         fullReport(
           i % 3 === 0
-            ? '`.deva/board/interview/tree.json` 里第 ' + (i + 1) + ' 条决策'
+            ? '需求访谈记录里的第 ' + (i + 1) + ' 条决策'
             : i % 3 === 1
-              ? '`notes/implemented/` 里同主题的旧决策'
+              ? '设计文档里同主题的旧决策'
               : '`redesign/BoardCardDetail.tsx` 的现有区块划分',
           T0 - H * (40 + i)
         )
@@ -886,7 +886,7 @@ export const BOARD_REQ_CARDS = [
       timeoutMs: 90000,
       headSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4d',
       stdoutTail: [
-        ' RUN  v2.1.0 E:/deva/apps/desktop',
+        ' RUN  v2.1.0 /workspace/apps/desktop',
         '',
         ' ❯ src/history-keep.test.ts (3 tests | 2 failed) 2104ms',
         '   × 只保留最近 50 条：第 51 条写入后 oldest 仍是第 1 条',
@@ -993,9 +993,9 @@ export const BOARD_REQ_CARDS = [
     tags: ['备份'],
     enteredColumnAt: NOW - D * 31,
     /* #58 测试门样例（已过期 stale-head）：检查在旧 HEAD 上通过，之后 HEAD 变了 → gate stale-head。 */
-    testCommand: 'node .deva/qa/check-backup-fields.cjs',
+    testCommand: 'npm run test:backup',
     testCheck: {
-      command: 'node .deva/qa/check-backup-fields.cjs',
+      command: 'npm run test:backup',
       exitCode: 0,
       ok: true,
       at: NOW - D * 3,
@@ -1078,9 +1078,9 @@ export const BOARD_REQ_CARDS = [
     ],
     enteredColumnAt: NOW - D * 5,
     /* #58 测试门样例（已过期 stale-command）：卡上命令与最近一次检查跑的命令不一致 → gate stale-command。 */
-    testCommand: 'node .deva/qa/check-import-panel.cjs --strict',
+    testCommand: 'npm run test:import -- --strict',
     testCheck: {
-      command: 'node .deva/qa/check-import-panel.cjs',
+      command: 'npm run test:import',
       exitCode: 0,
       ok: true,
       at: NOW - H * 8,
@@ -1413,7 +1413,7 @@ export const BOARD_REQ_CARDS = [
         id: 'vf_96_1',
         title: '落后区块的时间标签转橙',
         category: 'positive' as const,
-        command: 'node .deva/qa/check-board-gaps-ui.cjs',
+        command: 'npm run test:board-ui',
         result: 'pass' as const,
         evidence: 'E1 · warn=true，色值 rgb(217,134,11)',
         createdAt: NOW - D * 30
@@ -1457,7 +1457,7 @@ export const BOARD_REQ_CARDS = [
         id: 'vf_97_1',
         title: '正常态不挂 warn 类',
         category: 'positive' as const,
-        command: 'node .deva/qa/check-board-gaps-ui.cjs',
+        command: 'npm run test:board-ui',
         result: 'pass' as const,
         evidence: 'E2 · warn=false，色值 rgb(138,138,148)',
         createdAt: NOW - H * 5
@@ -1553,7 +1553,7 @@ export const BOARD_REQ_CARDS = [
         rejected:
           '把超长里程碑、超长提交说明、超长验收标题分散塞进已有的十几张正常卡里，让每张卡都顺带长一点，看起来数据更「自然」也不必再造一张卡，结果正常样例不再是正常样例、既有走查与截图也全部要重来',
         reason: '集中成一张卡，走查长文本时只要点开它，正常卡仍保持短文案，两种状态互不干扰；散进正常卡会让既有走查的断言与截图全部漂移',
-        scope: 'dev-mock/board-data.ts',
+        scope: 'src/board/board-data.ts',
         stage: 'scope',
         decidedAt: NOW - H * 5
       })
@@ -1572,7 +1572,7 @@ export const BOARD_REQ_CARDS = [
         title: '极限长文本在窄窗口下按字折行、不出现横向溢出条、也不把右侧滚动条挤出可视区，长地址与长 sha 都留在自己的容器内不撑破布局，更不与相邻区块的边框重叠、不把整个页面撑出横向滚动',
         category: 'positive' as const,
         command:
-          'node .deva/qa/check-board-comment-blocking/ui-guard-with-an-extremely-long-script-file-name-0123456789.cjs',
+          'node scripts/checks/board-comment-blocking/ui-guard-with-an-extremely-long-script-file-name-0123456789.cjs',
         result: 'pass' as const,
         evidence:
           'E1，320px 列宽下该卡七个区块的 scrollWidth 全部等于 clientWidth，页面 documentElement 也没有横向滚动；长 URL 与 40 位 sha 都在自身容器内换行或保持定长，右侧滚动条位置与正常宽度时一致、没有被内容挤走',
@@ -1859,7 +1859,7 @@ export const BOARD_CHILD_CARDS = [
       '## 判据',
       '',
       '```bash',
-      'node .deva/qa/check-copy-tone.cjs',
+      'npm run test:copy',
       '# 期望：无「…不了 / 不出来」  PASS',
       '```',
       '',
@@ -1935,7 +1935,7 @@ export const BOARD_CHILD_CARDS = [
         conclusion: '样板卡挂在 #7 归类下，用子卡而不是独立卡',
         rejected: '造一张独立的顶层卡，标题写「页签样板」',
         reason: '用户当前就在看 #7 这个归类，挂上去一进左栏就能找到；独立卡会混进正常列，还要额外解释',
-        scope: 'dev-mock/board-data.ts',
+        scope: 'src/board/board-data.ts',
         stage: 'scope',
         decidedAt: NOW - D * 4
       }),
@@ -1952,7 +1952,7 @@ export const BOARD_CHILD_CARDS = [
         createdAt: NOW - D * 8,
         conclusion: '样板卡做成独立的顶层卡，不挂任何归类',
         reason: '当时想让样板卡与业务卡彻底分开，避免污染归类计数',
-        scope: 'dev-mock/board-data.ts',
+        scope: 'src/board/board-data.ts',
         stage: 'semantic',
         status: 'superseded',
         supersedes: 'dc_c5_1',
@@ -1970,7 +1970,7 @@ export const BOARD_CHILD_CARDS = [
         id: 'vf_c5_1',
         title: '七个页签的计数徽标都非零',
         category: 'positive' as const,
-        command: 'node .deva/qa/check-board-tabs-count.cjs',
+        command: 'npm run test:board-tabs',
         result: 'pass' as const,
         evidence: 'E1 · 描述/功能点/决策/提交/验收/动态/评论 = 7/7 页签有计数',
         createdAt: NOW - H * 30
@@ -1979,7 +1979,7 @@ export const BOARD_CHILD_CARDS = [
         id: 'vf_c5_2',
         title: '描述区把 `**加粗**` 渲染成粗体而不是字面星号',
         category: 'negative' as const,
-        command: 'node .deva/qa/check-markdown-render.cjs',
+        command: 'npm run test:markdown',
         result: 'fail' as const,
         evidence: 'E2 · 第二段行尾的 `**` 被原样显示，怀疑嵌套在代码块后没闭合',
         createdAt: NOW - H * 14
@@ -1988,7 +1988,7 @@ export const BOARD_CHILD_CARDS = [
         id: 'vf_c5_3',
         title: '改动只碰样板卡，96/97/98 三张对照组不受影响',
         category: 'regression' as const,
-        command: 'node .deva/qa/check-board-gaps-ui.cjs',
+        command: 'npm run test:board-ui',
         result: 'pass' as const,
         evidence: 'E3 · 三张卡的四组留痕时间戳与颜色判定全部沿用旧值',
         createdAt: NOW - H * 8

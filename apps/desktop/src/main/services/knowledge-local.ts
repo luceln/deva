@@ -276,7 +276,7 @@ export async function searchLocal(
 /**
  * `AGENTS.md` 与 `notes/` 的定点检索：读取范围**与 `loadProjectDocChain` 一致**
  * （同一批 `AGENTS.md` 文档、深度 ≤ `PROJECT_DOC_MAX_DEPTH`、跳过隐藏目录与 `IGNORE_DIRS`），不另起一套范围。
- * `notes/` 只读根下 `notes/` 子树（`archived/` 不特殊处理：命中照常给，由引用方自行判断）。
+ * `notes/` 是可选来源：项目里没有这个目录就跳过（有的话只读根下 `notes/` 子树，`archived/` 不特殊处理：命中照常给，由引用方自行判断）。
  */
 export async function searchProjectDocs(
   root: string | null,
@@ -316,7 +316,7 @@ export async function searchProjectDocs(
     }
   }
 
-  /* notes/：同一深度上限与隐藏目录规则（根下 notes 子树，逐层不超 PROJECT_DOC_MAX_DEPTH） */
+  /* notes/：项目里若有 notes/ 目录才读（同一深度上限与隐藏目录规则，逐层不超 PROJECT_DOC_MAX_DEPTH） */
   const notesRoot = join(root, 'notes')
   async function* walkNotes(
     dir: string,

@@ -1185,12 +1185,21 @@ export interface BoardVerification {
   /** 最近一次运行的时间（epoch ms）。 */
   createdAt: number
   /**
+   * 这条用例**历史上出现过 `fail`** 的黏性事实（#209 结项门「先失败后通过」照它判）。
+   *
+   * 为什么单列一个字段、不靠 `history` 里能不能翻到旧 fail：`history` 只留最近 20 条
+   * （`board-verify.ts` 的 `MAX_HISTORY`），一条用例 fail 一次后连过 21 轮，那条 fail 就被滚出去了。
+   * 那时「曾经先红过」是**发生过的事实**，不该因为翻不到记录就当作没发生——所以写入端一旦见过 fail
+   * 就把它置 `true`，此后截断、重跑都不再改回去。
+   *
+   * 老数据没有这个字段：判定同时看 `history` 里有没有 fail，两边任一成立都算（向后兼容）。
+   */
+  everFailed?: boolean
+  /**
    * 历史运行（不含最新那次）；默认不展开展示。
    *
-   * **它是结项门「先失败后通过」的证据来源**（#209）：至少一条用例的 `history` 里出现过
-   * `fail`、当前 `result === 'pass'`，结项才算走过测试前置（判定在
-   * `board-gates.ts` 的 `failFirstVerdict`）。所以别把旧的 fail 从 `history` 里删掉——
-   * 删了就变成「一次就 pass」，那正是这道门要抓的形态。
+   * 它是最新 N 次运行的账（会滚），**不是**「先失败后通过」的唯一依据——那条判定走 `everFailed`
+   * （见上）并在老数据上回退查 `history`，由 `board-gates.ts` 的 `failFirstVerdict` 负责。
    */
   history?: BoardVerificationRun[]
 }

@@ -10,8 +10,10 @@
  * 唯一落盘的例外是提交放行 `commitApproved`（#135）：assisted / auto 下确认后按**仓库**（仓库根，不是 worktree）
  * 记进 `data/commit-approval.json`（见 `commit-approval-store.ts`），重启 / 新会话仍记得。
  *
- * 档位：`config.json` 顶层 `antiHandroll.level`，缺省 / 非法 / 读配置失败一律 `standard`
- * （关掉护栏是显式动作，不能因为读配置失败悄悄关掉，同 `knowledgeEnabled()` 的口径）。
+ * 档位：`config.json` 顶层 `antiHandroll.level`，缺省 / 非法 / 读配置失败一律 `off`。
+ * 2026-12-27 用户拍板：新用户没选过就不该被默认开着这套门（写前简报、界面基线对照、
+ * 验收标准推进门、提交确认、方案四段），要开由设置页自己选；显式存了 `standard` / `strict`
+ * 的老配置照旧生效。非法值 / 读配置失败与「缺省」同规则回落 `off`——用户没明确选过就不拦。
  */
 
 import { relative, resolve } from 'node:path'
@@ -34,7 +36,7 @@ export type GuardLevel = 'off' | 'standard' | 'strict'
  */
 type CommitBucket = 'commit' | 'push'
 
-/** 读档位：合法值原样，其余一律 `standard`。 */
+/** 读档位：合法值原样，其余一律 `off`（缺省不拦，用户显式选了才开）。 */
 export function readGuardLevel(): GuardLevel {
   try {
     const raw = getConfig().antiHandroll
@@ -43,14 +45,15 @@ export function readGuardLevel(): GuardLevel {
       if (lv === 'off' || lv === 'standard' || lv === 'strict') return lv
     }
   } catch {
-    /* 读配置失败按默认（standard）——不能因为配置读不出来就把护栏关掉 */
+    /* 读配置失败按默认（off）——与缺省同一条规则：用户没明确选过就不拦 */
   }
-  return 'standard'
+  return 'off'
 }
 
-/** 给 `shared/board-gates.ts` 的推进门用：`off` 档不要求 `acceptance`。 */
+/** 给 `shared/board-gates.ts` 的推进门 / 结项门用：`off` 档不要求 `acceptance`，也不要求「先失败后通过」。 */
 export function gateOpts(): GateOpts {
-  return { requireAcceptance: readGuardLevel() !== 'off' }
+  const on = readGuardLevel() !== 'off'
+  return { requireAcceptance: on, requireFailFirst: on }
 }
 
 const APPROVAL_MODES: readonly ApprovalMode[] = ['manual', 'assisted', 'auto', 'off']
@@ -58,8 +61,9 @@ const APPROVAL_MODES: readonly ApprovalMode[] = ['manual', 'assisted', 'auto', '
 /**
  * 审批方式（#130，`antiHandroll.approval`）。缺失 / 非法 / 读失败**一律回落 `assisted`**。
  *
- * ⚠️ 默认**不得是 `off`**：关掉审批是显式动作，不能因为配置读不出来 / 拼写错误就悄悄把所有调研门放开
- * （与 `readGuardLevel` 默认 `standard` 同一口径）。合法值里的 `off` 是真的关（用户显式选的）。
+ * ⚠️ 这里默认仍**不是 `off`**：审批方式只管「门存在时怎么判」，`level=off` 下整道门本就不存在
+ * （`gatePreamble` / `checkApprovalGate` 先判 level）；而 `standard` / `strict` 下把 approval 误判成
+ * `off` 会静默放开所有调研与提交门。合法值里的 `off` 是真的关（用户显式选的）。
  */
 export function readApprovalMode(): ApprovalMode {
   try {

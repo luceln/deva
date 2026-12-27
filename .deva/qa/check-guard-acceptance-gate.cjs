@@ -7,8 +7,8 @@
  *   2. `acceptance` 非空 → `ok: true`；
  *   3. `opts.requireAcceptance: false`（`off` 档）→ 与加门之前一致（`ok: true`）；
  *   4. `planned` 门不受影响（没有 `acceptance` 也过）；
- *   5. 服务层 `advanceCard`：`standard` 下无 `acceptance` 从「方案确认」推「实现中」被拒并给出缺口文案；
- *      有 `acceptance` → 推得过去；`off` 档 → 无 `acceptance` 也推得过去。
+ *   5. 服务层 `advanceCard`：显式 `standard` 下无 `acceptance` 从「方案确认」推「实现中」被拒并给出缺口文案；
+ *      有 `acceptance` → 推得过去；`off` 档与缺省（无 config.json）→ 无 `acceptance` 也推得过去。
  *
  * 反向注入（`--break=`）：
  *   - `no-gate`：`requireAcceptance` 恒 false（门不生效）→ 判据 1 必红；
@@ -160,11 +160,17 @@ async function main() {
   const g4 = M.evaluateGate(cardNoAcc, 'planned')
   yes('④ planned 门不受 acceptance 影响', g4.ok === true, JSON.stringify(g4.missing))
 
-  /* 5. 服务层 advanceCard */
+  /* 5. 服务层 advanceCard——先显式钉 standard（2026-12-27 拍板后缺省是 off，不钉的话这条会变成测缺省） */
+  fs.writeFileSync(
+    path.join(process.env.DEVA_HOME, 'config.json'),
+    JSON.stringify({ antiHandroll: { level: 'standard' } })
+  )
+  M.reloadConfigFromDisk()
   writeBoard([
     mkCard({ id: 'c-noacc', seq: 1 }),
     mkCard({ id: 'c-acc', seq: 2, acceptance: ['正常：能打开'] }),
-    mkCard({ id: 'c-off', seq: 3 })
+    mkCard({ id: 'c-off', seq: 3 }),
+    mkCard({ id: 'c-default', seq: 4 })
   ])
   M.ensureLoaded()
   const r1 = M.advanceCard('c-noacc', 'building', M.BOARD_HUMAN_CALLER)
@@ -177,6 +183,12 @@ async function main() {
   M.reloadConfigFromDisk()
   const r3 = M.advanceCard('c-off', 'building', M.BOARD_HUMAN_CALLER)
   yes('⑤ off 档无 acceptance 也推得过去', r3.ok === true, JSON.stringify(r3).slice(0, 120))
+
+  /* 缺省（没 config.json）＝ off：无 acceptance 也推得过去 */
+  fs.rmSync(path.join(process.env.DEVA_HOME, 'config.json'), { force: true })
+  M.reloadConfigFromDisk()
+  const r4 = M.advanceCard('c-default', 'building', M.BOARD_HUMAN_CALLER)
+  yes('⑤ 缺省（无 config.json）无 acceptance 也推得过去', r4.ok === true, JSON.stringify(r4).slice(0, 120))
 
   try {
     fs.rmSync(ROOT, { recursive: true, force: true })

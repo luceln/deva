@@ -121,7 +121,7 @@ export const COMMIT_DEMO: BoardCommitRef[] = [
 export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
   '9f2c1a03b8e4d6f2a0c8e6b4d2f0a8c6e4b2d0f8': [
     {
-      path: 'apps/desktop/src/renderer/src/redesign/RichText.tsx',
+      path: 'src/ui/rich-text.tsx',
       additions: 46,
       deletions: 2,
       lines: [
@@ -140,7 +140,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
       ]
     },
     {
-      path: 'apps/desktop/src/renderer/src/redesign/board.css',
+      path: 'src/board/board.css',
       additions: 34,
       deletions: 0,
       lines: [
@@ -154,7 +154,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
       ]
     },
     {
-      path: 'apps/desktop/src/renderer/src/i18n/fork.ts',
+      path: 'src/i18n/messages.ts',
       additions: 2,
       deletions: 2,
       lines: [
@@ -168,7 +168,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
   ],
   '515b845d2f1a7c3e9b4d6a8f0c2e5b7d9a1f3c5e': [
     {
-      path: 'apps/desktop/src/renderer/src/redesign/BoardCardDetail.tsx',
+      path: 'src/board/card-detail.tsx',
       additions: 120,
       deletions: 3,
       lines: [
@@ -188,7 +188,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
       ]
     },
     {
-      path: 'apps/desktop/src/renderer/src/redesign/board.css',
+      path: 'src/board/board.css',
       additions: 34,
       deletions: 1,
       lines: [
@@ -202,7 +202,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
       ]
     },
     {
-      path: 'apps/desktop/src/renderer/src/i18n/fork.ts',
+      path: 'src/i18n/messages.ts',
       additions: 8,
       deletions: 0,
       lines: [
@@ -220,7 +220,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
   ],
   '33733098c5a7e9b1d3f5a7c9e1b3d5f7a9c1e3b5': [
     {
-      path: 'apps/desktop/src/renderer/src/redesign/board-api.ts',
+      path: 'src/board/board-api.ts',
       additions: 64,
       deletions: 0,
       lines: [
@@ -238,7 +238,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
       ]
     },
     {
-      path: 'apps/desktop/src/renderer/src/dev-mock/bridge.ts',
+      path: 'src/board/bridge.ts',
       additions: 25,
       deletions: 0,
       lines: [
@@ -257,7 +257,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
     /* 一个文件两个 hunk：`BoardCommitDetail` 靠 `path` 判选中，同一 path 出现两次会两个都高亮，
        所以这条提交的改动**必须合成一个文件项**。 */
     {
-      path: 'apps/desktop/src/renderer/src/i18n/fork.ts',
+      path: 'src/i18n/messages.ts',
       additions: 6,
       deletions: 12,
       lines: [
@@ -278,7 +278,7 @@ export const COMMIT_FILES: Record<string, BoardCommitFile[]> = {
     },
     /* 纯删除的文件：验「只减不增」时左侧增删数与前缀不打架。 */
     {
-      path: 'apps/desktop/src/renderer/src/redesign/BoardSteps.tsx',
+      path: 'src/board/board-steps.tsx',
       additions: 0,
       deletions: 64,
       lines: [

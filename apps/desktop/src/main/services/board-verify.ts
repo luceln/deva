@@ -71,6 +71,9 @@ export interface BoardVerificationInput {
  * 留 20 条（含最新那次在外）足够回溯「最近哪几轮开始红的」。
  *
  * 丢弃方向：**丢最旧的**（`history` 末尾 = 最旧，见下方追加顺序）。
+ *
+ * 截断会滚掉旧 fail，所以「曾经失败过」不能只靠 `history`——`runVerification` 另把它记进
+ * `BoardVerification.everFailed`（黏性事实，只置 true 不置回），结项门「先失败后通过」读的是它。
  */
 const MAX_HISTORY = 20
 
@@ -124,6 +127,13 @@ export function runVerification(
 
   const list = c.verifications ?? []
   const prev = list.find((v) => v.title === title)
+  /*
+   * 「历史上出现过 fail」的黏性事实（#209）：旧的最新结果、旧标记、这一次的 result 任一为 fail 就置 true。
+   * 只置 true、从不改回 false——`history` 有上限（`MAX_HISTORY`），滚掉旧 fail 不等于没红过。
+   * 老卡没有这个字段：只有真的见过 fail 才写 `everFailed: true`（不写 false，不凭空给老数据添键）。
+   */
+  const everFailed =
+    prev?.everFailed === true || prev?.result === 'fail' || input.result === 'fail' ? true : undefined
 
   let next: BoardVerification
   if (prev) {
@@ -147,6 +157,7 @@ export function runVerification(
       createdAt: now,
       ...(command ? { command } : {}),
       ...(evidence ? { evidence } : {}),
+      ...(everFailed ? { everFailed } : {}),
       ...(history.length ? { history: history.slice(-MAX_HISTORY) } : {})
     }
   } else {
@@ -157,7 +168,8 @@ export function runVerification(
       result: input.result,
       createdAt: now,
       ...(command ? { command } : {}),
-      ...(evidence ? { evidence } : {})
+      ...(evidence ? { evidence } : {}),
+      ...(everFailed ? { everFailed } : {})
     }
   }
 

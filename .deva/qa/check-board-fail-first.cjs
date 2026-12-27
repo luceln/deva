@@ -28,108 +28,79 @@
  *  F9  新卡边界：enteredColumnAt 恰好等于分界 → 算新卡，仍要被拦
  *  F10 只豁免这一条：老卡缺 acceptance 推进「实现中」照样被拦（决策 5582391b 不放宽）
  *  F11 一条验收都没有 → 只报既有 verification 缺口，不重复报 fail-first
+ *      （走 `failFirstVerdict` 的 `total === 0` 早退分支，**不受下面两处注入影响**）
  *  F12 弱档：3 条验收里只有 1 条先红 → 通过
  *  F13 长：30 条 acceptance + 40 条 verification（20 条各带 5 条 history）→ 判定 < 50ms
  *  F14 缺口三件套成对：label / detail / fix 都非空（缺口 + 补法）
+ *  F15 黏性标记 `everFailed`：1 条 fail + 21 条 pass（fail 已被 history 的 `slice(-20)` 滚掉）→ 仍 ok
+ *  F15b 对照：同一条 history 不带 `everFailed`（老数据）→ 判 no-fail（证明 F15 靠的是黏性标记）
+ *  F16  档位开关（#100）：`opts.requireFailFirst === false`（`antiHandroll.level === 'off'`）→ 这条缺口不报、
+ *       closeoutGate 也不因它拒；不给 opts（缺省 true）→ 照报（老调用方语义不变）
  *
- * ## 反向注入
+ * ## 反向注入（`--break` 必须精确打红 BREAK_WANT 里列的那几条，不是「有红就算」）
  *
- *   `--break=fail-first-always-true`  判定恒真 → F3 / F4 / F5 / F6 / F9 / F11 变红
- *   `--break=exempt-all`              老卡豁免恒真 → F9 变红
+ *   `--break=fail-first-always-true`  判定恒真 → F3 / F3b / F4 / F5 / F5b / F6 / F9 / F14 / F15b 变红
+ *                                     （F11 不红：走 total===0 早退；F15 不红：黏性标记那条仍判 ok；
+ *                                      F15b 红：`hit = list[0]` 让「不带 everFailed 的老数据」也被判 ok，
+ *                                      对照那一侧正好掉下来）
+ *   `--break=exempt-all`              老卡豁免恒真 → F3 / F3b / F4 / F5 / F5b / F6 / F8b / F9 / F14 /
+ *                                      F15 / F15b 变红（F15 红：state 从 ok 变 exempt；F8b 红：豁免判定本身被改坏）
+ *   `--break=ff-ignores-opts`         档位开关恒真 → F16 必红
  *
  * 用法：`node .deva/qa/check-board-fail-first.cjs`（退出码 0 = 全过）
  */
 'use strict'
-const esbuild = require('esbuild')
 const fs = require('fs')
 const path = require('path')
+const H = require('./lib/updater-harness.cjs')
 
-const QA = __dirname
-const REPO = path.resolve(QA, '..', '..')
-const SRC = path.join(REPO, 'apps', 'desktop', 'src')
-const STUB = path.join(QA, 'stubs', 'electron.cjs')
-const DIST = path.join(QA, 'dist', 'board-fail-first')
-const BREAK = (process.argv.find((a) => a.startsWith('--break=')) || '').slice('--break='.length)
+const DIST = path.join(H.QA, 'dist', 'board-fail-first')
+const BREAK = H.breakArg()
+const { check, state } = H.createReporter()
 
-let pass = 0
-const fails = []
-function ok(cond, name, detail) {
-  if (cond) {
-    pass++
-    console.log(`PASS  ${name}`)
-  } else {
-    fails.push(name)
-    console.log(`FAIL  ${name}${detail !== undefined ? '  → ' + JSON.stringify(detail) : ''}`)
+/* 反向注入：改的是 esbuild 内存里的源码，锚点不在就抛错（防「锚点失效被读成注入成功」）。 */
+const BREAKS = {
+  'fail-first-always-true': {
+    file: /[\\/]shared[\\/]board-gates\.ts$/,
+    edits: [["  const hit = list.find((v) => everFailed(v) && v.result === 'pass')", '  const hit = list[0]']]
+  },
+  'exempt-all': {
+    file: /[\\/]shared[\\/]board-gates\.ts$/,
+    edits: [['export function failFirstExempt(card: BoardCard): boolean {\n', 'export function failFirstExempt(card: BoardCard): boolean {\n  if (true) return true\n']]
+  },
+  'ff-ignores-opts': {
+    file: /[\\/]shared[\\/]board-gates\.ts$/,
+    edits: [['  return opts?.requireFailFirst !== false', '  return true']]
   }
 }
 
-/** 统一 LF 再比：源码是 CRLF，多行锚点直接用 \n 匹配会假报「锚点过期」。 */
-function mustReplace(src, from, to, label) {
-  const lf = (s) => s.replace(/\r\n/g, '\n')
-  if (!lf(src).includes(lf(from))) throw new Error(`--break=${BREAK} 的锚点已不在源码里（${label}）`)
-  return lf(src).replace(lf(from), lf(to))
-}
-
-function breakPatch(src) {
-  if (BREAK === 'fail-first-always-true') {
-    return mustReplace(
-      src,
-      '  const hit = list.find((v) => everFailed(v) && v.result === \'pass\')',
-      '  const hit = list[0]',
-      '先失败后通过判定'
-    )
-  }
-  if (BREAK === 'exempt-all') {
-    return mustReplace(
-      src,
-      'export function failFirstExempt(card: BoardCard): boolean {\n',
-      'export function failFirstExempt(card: BoardCard): boolean {\n  if (true) return true\n',
-      '老卡豁免'
-    )
-  }
-  throw new Error(`未知的 --break：${BREAK}`)
-}
-
-async function buildBundle() {
-  fs.mkdirSync(DIST, { recursive: true })
-  const entry = path.join(DIST, 'entry.ts')
-  fs.writeFileSync(
-    entry,
-    `export { closeoutItemGaps, closeoutGate, evaluateGate, FAIL_FIRST_SINCE, failFirstVerdict, failFirstExempt } from ${JSON.stringify(
-      path.join(SRC, 'shared', 'board-gates.ts')
-    )}\n`
-  )
-  const out = path.join(DIST, BREAK ? `bundle-${BREAK}.cjs` : 'bundle.cjs')
-  const plugins = BREAK
-    ? [
-        {
-          name: 'break',
-          setup(b) {
-            b.onLoad({ filter: /[\\/]shared[\\/]board-gates\.ts$/ }, (a) => {
-              const src = breakPatch(fs.readFileSync(a.path, 'utf8'))
-              return { contents: src, loader: 'ts', resolveDir: path.dirname(a.path) }
-            })
-          }
-        }
-      ]
-    : []
-  await esbuild.build({
-    entryPoints: [entry],
-    bundle: true,
-    platform: 'node',
-    format: 'cjs',
-    target: 'node20',
-    outfile: out,
-    alias: { electron: STUB },
-    plugins,
-    nodePaths: [path.join(REPO, 'node_modules'), path.join(REPO, 'apps', 'desktop', 'node_modules')],
-    logLevel: 'error'
-  })
-  return out
+/** 该红的断言 id：`finish()` 逐条核对是否真变红（只看退出码分不清「锚点过期」与「断言验到了」）。
+ *  每一档都把**实际会红的全部 id** 列全，不只列「主要的几条」——漏列的 id 悄悄变绿时没人会发现。 */
+const BREAK_WANT = {
+  'fail-first-always-true': ['F3', 'F3b', 'F4', 'F5', 'F5b', 'F6', 'F9', 'F14', 'F15b'],
+  'exempt-all': ['F3', 'F3b', 'F4', 'F5', 'F5b', 'F6', 'F8b', 'F9', 'F14', 'F15', 'F15b'],
+  'ff-ignores-opts': ['F16']
 }
 
 async function main() {
-  const api = require(await buildBundle())
+  const bundle = await H.buildBundle({
+    outDir: DIST,
+    entryCode: `export { closeoutItemGaps, closeoutGate, evaluateGate, FAIL_FIRST_SINCE, failFirstVerdict, failFirstExempt } from ${JSON.stringify(
+      path.join(H.SRC, 'shared', 'board-gates.ts')
+    )}\n`,
+    stubs: { electron: fs.readFileSync(H.STUB, 'utf8') },
+    BREAK,
+    BREAKS
+  })
+  H.onExit(() => {
+    try {
+      fs.unlinkSync(bundle)
+    } catch {
+      /* ignore */
+    }
+  })
+
+  const api = require(bundle)
   const SINCE = api.FAIL_FIRST_SINCE
   const DAY = 24 * 60 * 60 * 1000
   /* 新卡 / 老卡都以分界常量推出来，判据本身不另抄日期。 */
@@ -179,32 +150,36 @@ async function main() {
   ]
 
   // F1 分界常量 = 本门上线时刻
-  ok(
+  check(
+    'F1',
+    '分界常量是 #209 门上线时刻（2026-12-27T00:00:00+08:00）',
     SINCE === Date.parse('2026-12-27T00:00:00+08:00') && !Number.isNaN(SINCE),
-    'F1 分界常量是 #209 门上线时刻（2026-12-27T00:00:00+08:00）',
     SINCE
   )
 
   // F2 正常：history 有 fail、当前 pass
   const good = base({})
-  ok(!keys(good).includes('fail-first'), 'F2 正常：history 有 fail、当前 pass → 不报 fail-first', keys(good))
-  ok(
+  check('F2', '正常：history 有 fail、当前 pass → 不报 fail-first', !keys(good).includes('fail-first'), keys(good))
+  check(
+    'F2b',
+    '正常卡 closeoutGate 整体 ok:true（缺口列表为空）',
     api.closeoutGate(good, [good]).ok === true,
-    'F2b 正常卡 closeoutGate 整体 ok:true（缺口列表为空）',
     api.closeoutGate(good, [good])
   )
 
   // F3 空：首次即 pass（history 为空）
   const noHistory = base({ verifications: onlyPass(FRESH) })
   const g3 = ffOf(noHistory)
-  ok(
+  check(
+    'F3',
+    '空：首次即 pass（history 空）→ 报 fail-first，文案含「没有先失败的运行记录」',
     !!g3 && /没有先失败的运行记录/.test(g3.detail ?? ''),
-    'F3 空：首次即 pass（history 空）→ 报 fail-first，文案含「没有先失败的运行记录」',
     g3
   )
-  ok(
+  check(
+    'F3b',
+    '缺口 fix 说清怎么补（board_verify 先记 fail、实现后记 pass）',
     !!g3 && /board_verify/.test(g3.fix ?? '') && /fail/.test(g3.fix ?? '') && /pass/.test(g3.fix ?? ''),
-    'F3b 缺口 fix 说清怎么补（board_verify 先记 fail、实现后记 pass）',
     g3
   )
 
@@ -222,9 +197,10 @@ async function main() {
     ]
   })
   const g4 = ffOf(regressed)
-  ok(
+  check(
+    'F4',
+    '错（回归）：曾 fail、最新又 fail → 报，文案与「无先红记录」可区分',
     !!g4 && !/没有先失败的运行记录/.test(g4.detail ?? '') && /回归|又/.test(g4.detail ?? ''),
-    'F4 错（回归）：曾 fail、最新又 fail → 报，文案与「无先红记录」可区分',
     g4
   )
 
@@ -242,14 +218,11 @@ async function main() {
     ]
   })
   const g5 = ffOf(pending)
-  ok(
-    !!g5 && /pending|待验|没跑完/.test(g5.detail ?? ''),
-    'F5 错（pending）：曾 fail、最新还是 pending → 报第三种文案',
-    g5
-  )
-  ok(
+  check('F5', '错（pending）：曾 fail、最新还是 pending → 报第三种文案', !!g5 && /pending|待验|没跑完/.test(g5.detail ?? ''), g5)
+  check(
+    'F5b',
+    '三种情形的 detail 各不相同（无先红 / 回归 fail / 还 pending）',
     !!g3 && !!g4 && !!g5 && new Set([g3.detail, g4.detail, g5.detail]).size === 3,
-    'F5b 三种情形的 detail 各不相同（无先红 / 回归 fail / 还 pending）',
     [g3 && g3.detail, g4 && g4.detail, g5 && g5.detail]
   )
 
@@ -270,9 +243,10 @@ async function main() {
     ]
   })
   const g6 = ffOf(twoPass)
-  ok(
+  check(
+    'F6',
+    '重复：连跑两次 pass（history 无 fail）→ 仍报，与首次即 pass 同口径',
     !!g6 && /没有先失败的运行记录/.test(g6.detail ?? ''),
-    'F6 重复：连跑两次 pass（history 无 fail）→ 仍报，与首次即 pass 同口径',
     g6
   )
 
@@ -292,24 +266,21 @@ async function main() {
       }
     ]
   })
-  ok(
+  check(
+    'F7',
+    '重复：fail 写两次 + 当前 pass → 通过，fail-first 缺口不重复计',
     gaps(twoFail).filter((g) => g.key === 'fail-first').length === 0,
-    'F7 重复：fail 写两次 + 当前 pass → 通过，fail-first 缺口不重复计',
     keys(twoFail)
   )
 
   // F8 老卡豁免：enteredColumnAt 在分界之前
   const legacy = base({ enteredColumnAt: LEGACY, createdAt: LEGACY, verifications: onlyPass(LEGACY) })
-  ok(
-    !keys(legacy).includes('fail-first'),
-    'F8 老卡豁免：enteredColumnAt 在门前 → 不因缺先红记录被拒',
-    keys(legacy)
-  )
-  ok(api.failFirstExempt(legacy) === true && api.failFirstExempt(good) === false, 'F8b 豁免判定本身：老卡 true、新卡 false')
+  check('F8', '老卡豁免：enteredColumnAt 在门前 → 不因缺先红记录被拒', !keys(legacy).includes('fail-first'), keys(legacy))
+  check('F8b', '豁免判定本身：老卡 true、新卡 false', api.failFirstExempt(legacy) === true && api.failFirstExempt(good) === false)
 
   // F9 新卡边界：enteredColumnAt 恰好等于分界
   const boundary = base({ enteredColumnAt: SINCE, createdAt: SINCE, verifications: onlyPass(SINCE) })
-  ok(keys(boundary).includes('fail-first'), 'F9 新卡边界：enteredColumnAt 恰等于分界 → 算新卡，仍被拦', keys(boundary))
+  check('F9', '新卡边界：enteredColumnAt 恰等于分界 → 算新卡，仍被拦', keys(boundary).includes('fail-first'), keys(boundary))
 
   // F10 只豁免「先失败后通过」这一条：老卡缺 acceptance 推进 building 照样被拦（决策 5582391b）
   const legacyNoAcc = base({
@@ -321,17 +292,19 @@ async function main() {
     verifications: []
   })
   const gate = api.evaluateGate(legacyNoAcc, 'building')
-  ok(
+  check(
+    'F10',
+    '老卡缺 acceptance 推进「实现中」仍被拦（不顺手放宽 5582391b）',
     gate.ok === false && gate.missing.some((m) => /验收标准为空/.test(m)),
-    'F10 老卡缺 acceptance 推进「实现中」仍被拦（不顺手放宽 5582391b）',
     gate
   )
 
   // F11 一条验收都没有 → 只报既有 verification 缺口，不重复报 fail-first
   const noVerify = base({ verifications: [] })
-  ok(
+  check(
+    'F11',
+    '没有验收时只报既有 verification 缺口，不重复报 fail-first（走 total===0 早退分支）',
     keys(noVerify).includes('verification') && !keys(noVerify).includes('fail-first'),
-    'F11 没有验收时只报既有 verification 缺口，不重复报 fail-first',
     keys(noVerify)
   )
 
@@ -350,11 +323,7 @@ async function main() {
       { id: 'v3', title: '一次就过的另一条', category: 'negative', result: 'pass', createdAt: FRESH }
     ]
   })
-  ok(
-    !keys(weak).includes('fail-first'),
-    'F12 弱档：至少一条先失败后通过即可（其余一次过不拦）',
-    keys(weak)
-  )
+  check('F12', '弱档：至少一条先失败后通过即可（其余一次过不拦）', !keys(weak).includes('fail-first'), keys(weak))
 
   // F13 长：30 条 acceptance + 40 条 verification（20 条各带 5 条 history）→ < 50ms
   const big = base({
@@ -381,22 +350,76 @@ async function main() {
   const t0 = process.hrtime.bigint()
   for (let i = 0; i < 20; i++) api.closeoutItemGaps(big)
   const ms = Number(process.hrtime.bigint() - t0) / 1e6 / 20
-  ok(ms < 50, `F13 长：30 条 acceptance + 40 条 verification（20 条各带 5 条 history）→ 单次判定 ${ms.toFixed(2)}ms < 50ms`)
+  check('F13', `长：30 条 acceptance + 40 条 verification（20 条各带 5 条 history）→ 单次判定 ${ms.toFixed(2)}ms < 50ms`, ms < 50, `${ms.toFixed(2)}ms`)
 
   // F14 缺口三件套成对
   const g14 = g3
-  ok(
+  check(
+    'F14',
+    '缺口 + 补法成对（label / detail / fix 都非空且 label 说清是哪一条）',
     !!g14 && !!g14.label && !!g14.detail && !!g14.fix && g14.label.includes('先失败'),
-    'F14 缺口 + 补法成对（label / detail / fix 都非空且 label 说清是哪一条）',
     g14
   )
 
-  console.log('')
-  console.log(`${pass} PASS / ${fails.length} FAIL${BREAK ? `（--break=${BREAK}）` : ''}`)
-  if (fails.length) {
-    console.log('失败项：' + fails.join('；'))
-    process.exit(1)
-  }
+  /*
+   * F15 黏性标记 `everFailed`：1 条 fail 之后又连跑 21 条 pass，`history` 只留最近 20 条，
+   * 那条 old fail 早被 `slice(-20)` 滚出去了——只看 history 的话会误判成「一次就过」，
+   * 把一条真走完了先红后绿的用例重新拦下来。写入端置的 `everFailed: true` 就是防这个。
+   */
+  const rolled = base({
+    verifications: [
+      {
+        id: 'v1',
+        title: '验的东西',
+        category: 'positive',
+        result: 'pass',
+        createdAt: FRESH,
+        everFailed: true,
+        history: Array.from({ length: 20 }, (_, i) => ({ result: 'pass', at: FRESH - 20000 + i * 1000 }))
+      }
+    ]
+  })
+  check(
+    'F15',
+    '长（#209 黏性标记）：1 条 fail + 21 条 pass、fail 已被 history 的 slice(-20) 滚掉 → 仍判 ok、不报缺口',
+    api.failFirstVerdict(rolled).state === 'ok' && !keys(rolled).includes('fail-first'),
+    { verdict: api.failFirstVerdict(rolled), keys: keys(rolled) }
+  )
+  /* 对照：同一条 history 但不带 everFailed（老数据形态）→ 只能靠 history，判 no-fail。
+     没有这条对照，F15 无法证明「是黏性标记在起作用」而不是别的原因让它变绿。 */
+  const rolledNoFlag = base({
+    verifications: [
+      {
+        id: 'v1',
+        title: '验的东西',
+        category: 'positive',
+        result: 'pass',
+        createdAt: FRESH,
+        history: Array.from({ length: 20 }, (_, i) => ({ result: 'pass', at: FRESH - 20000 + i * 1000 }))
+      }
+    ]
+  })
+  check(
+    'F15b',
+    '对照：同一条 history 不带 everFailed（老数据）→ 判 no-fail 并报缺口（证明确实靠黏性标记）',
+    api.failFirstVerdict(rolledNoFlag).state === 'no-fail' && keys(rolledNoFlag).includes('fail-first'),
+    { verdict: api.failFirstVerdict(rolledNoFlag), keys: keys(rolledNoFlag) }
+  )
+
+  /* F16 档位开关：`antiHandroll.level === 'off'` 时调用方传 `requireFailFirst: false`，这条缺口不报；
+     不给 opts 的调用方（连 dev-mock 预览）仍按缺省 true 报——别把「档位关掉」写成「把门删掉」。 */
+  const ffOff = api.closeoutItemGaps(noHistory, { requireFailFirst: false }).map((g) => g.key)
+  check(
+    'F16',
+    '档位 off：`requireFailFirst: false` → 不报 fail-first，closeoutGate 也不因它拒；不给 opts（缺省 true）→ 照报',
+    !ffOff.includes('fail-first') &&
+      keys(noHistory).includes('fail-first') &&
+      api.closeoutGate(noHistory, [noHistory], undefined, { requireFailFirst: false }).ok === true &&
+      api.closeoutGate(noHistory, [noHistory]).ok === false,
+    { offKeys: ffOff, defaultKeys: keys(noHistory), offGate: api.closeoutGate(noHistory, [noHistory], undefined, { requireFailFirst: false }).ok }
+  )
+
+  H.finish({ state, BREAK, BREAK_WANT })
 }
 
 main().catch((e) => {

@@ -75,6 +75,7 @@ import {
   openChildren
 } from '../../../shared/board-gates'
 import type { BoardAdvanceGate } from '../../../shared/board-protocol'
+import type { GateOpts } from '../../../shared/board-gates'
 import { normalizeMirrorUrl, RELEASES_URL, type UpdateState } from '../../../shared/update'
 /* #170：原型入口判定与交付卡共用一份（shared/previews.ts），别在 mock 里再抄一遍。 */
 import { previewKindOfSource } from '../../../shared/previews'
@@ -1281,6 +1282,16 @@ function createMockApi(): Record<string, unknown> {
    * `formatAdvanceBlockReport` 直接 import，别的几个也是。
    */
 
+  /*
+   * 门的档位开关（#100）：真机缺省 `antiHandroll.level=off`，`gateOpts()` 给出
+   * `{ requireAcceptance: false, requireFailFirst: false }`（`main/services/quality-guard.ts:54`）。
+   * 预览照这个形状钉住同一组字段名（`GateOpts` 就这两个键），不然预览会拦真机不拦的推列 / 结项，
+   * 等于「预览测的是另一套行为」。
+   * **要让预览演「门真的会拦」，把 mock config 的 `antiHandroll.level` 写成 `standard`
+   * 并让这里跟着读档位**，不要改这里的常量猜——那是两套口径漂移的起点。
+   */
+  const MOCK_GATE_OPTS: GateOpts = { requireAcceptance: false, requireFailFirst: false }
+
 
   /* ── #58 测试门（只读视图，mock 用卡上已有字段按主进程 `evaluateTestGate` 的判定顺序模拟） ──
      判定顺序与 `board-gates.ts` 的 `evaluateTestGate` 同口径：
@@ -1565,7 +1576,7 @@ function createMockApi(): Record<string, unknown> {
         gates: [],
         maxReachable: null
       }
-    const check = evaluateAdvance(cur as never, target as never)
+    const check = evaluateAdvance(cur as never, target as never, MOCK_GATE_OPTS)
     const forced = !check.ok && force === true
     if (!check.ok && !forced)
       return {
@@ -1654,7 +1665,7 @@ function createMockApi(): Record<string, unknown> {
         maxReachable: null,
         message: `#${String(cur.seq)} 是归类卡（不占列），不按列推进；进度由子卡汇总`
       }
-    const { targets, maxReachable } = evaluateAdvanceTargets(cur as never)
+    const { targets, maxReachable } = evaluateAdvanceTargets(cur as never, MOCK_GATE_OPTS)
     if (to === undefined) return { ok: true, gatesOk: false, from: cur.column, gates: [], targets, maxReachable }
     const fromIdx = BOARD_COLUMN_ORDER.indexOf(cur.column as never)
     const toIdx = BOARD_COLUMN_ORDER.indexOf(to as never)
@@ -1669,7 +1680,7 @@ function createMockApi(): Record<string, unknown> {
         maxReachable,
         message: `目标列「${String(to)}」不在当前列「${String(cur.column)}」之后`
       }
-    const gates = gatesBetween(cur as never, to as never)
+    const gates = gatesBetween(cur as never, to as never, MOCK_GATE_OPTS)
     return {
       ok: true,
       gatesOk: gates.length > 0 && gates.every((g) => g.ok),
@@ -2201,8 +2212,8 @@ function createMockApi(): Record<string, unknown> {
         const target =
           to && BOARD_COLUMN_ORDER.indexOf(to) > fromIdx ? to : BOARD_COLUMN_ORDER[fromIdx + 1]
         if (!target) return Promise.resolve({ ok: false as const })
-        const check = evaluateAdvance(card as never, target)
-        const { targets } = evaluateAdvanceTargets(card as never)
+        const check = evaluateAdvance(card as never, target, MOCK_GATE_OPTS)
+        const { targets } = evaluateAdvanceTargets(card as never, MOCK_GATE_OPTS)
         const toolUseId = `tu_adv_${Date.now()}`
         const basis = '演示：推进跨质量门，需要你确认'
         const seq = Number(card.seq)
@@ -2471,11 +2482,12 @@ function createMockApi(): Record<string, unknown> {
         if (PREVIEW_FAIL) {
           const label = kind === 'pc' ? 'PC 原型' : '手机原型'
           const dir = kind === 'pc' ? 'pc-preview' : 'mobile-preview'
-          const cmd = kind === 'pc' ? 'npm run build:pc-preview' : 'npm run build:mobile-preview'
+          /* 与主进程 `previews.ts` 的 `not-built` 同口径：只说产物路径约定，不写死本机绝对路径或构建脚本名
+             （那句是给所有用户看的，用户项目里没有本仓的 `E:\deva` 与 `npm run …`）。 */
           return delay({
             ok: false as const,
             error: 'not-built' as const,
-            message: `${label}产物不存在：E:\\deva\\out\\${dir}\\index.html。请先把原型生成到该目录（out/${dir}/index.html；Deva 自身原型：${cmd}）。`
+            message: `${label}产物不存在：请先把原型生成到该目录（out/${dir}/index.html）。`
           })
         }
         registeredPreviews.set(previewKey(sid, source), { id, kind, source })
@@ -2812,7 +2824,10 @@ function createMockApi(): Record<string, unknown> {
             message: '这张卡在回收站里，不能结项',
             card: cur
           })
-        const gate = closeoutGate(cur as never, boardCards as never)
+        /* 与真机缺省档一致（`level=off` → `gateOpts()` 的 `requireFailFirst: false`）：预览里的卡不该
+           因为缺省档就永远挂着「先失败后通过」缺口，那样看起来像永远结不了项。
+           `testGapOf` 不传（预览没有 git 与项目根），只能靠占位参数跳过它。 */
+        const gate = closeoutGate(cur as never, boardCards as never, undefined, MOCK_GATE_OPTS)
         if (!gate.ok)
           return Promise.resolve({ ok: false as const, reason: 'invalid', message: gate.message, card: cur })
         const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')

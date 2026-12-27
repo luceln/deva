@@ -42,8 +42,8 @@ export const PREVIEWS: PlusPreviewItem[] = [
     status: 'failed',
     updatedAt: mins(20),
     error: isEn
-      ? 'Build failed: cannot find entry file E:/deva/apps/desktop/out/mobile-preview/missing-preview-entry-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
-      : '构建失败：找不到入口文件 E:/deva/apps/desktop/out/mobile-preview/missing-preview-entry-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+      ? 'Build failed: cannot find entry file /workspace/out/mobile-preview/missing-preview-entry-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+      : '构建失败：找不到入口文件 /workspace/out/mobile-preview/missing-preview-entry-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
   },
   {
     id: 'pv_extreme',

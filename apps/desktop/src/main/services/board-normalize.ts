@@ -277,6 +277,8 @@ export function normalizeCard(raw: unknown): BoardCard | null {
             createdAt: x.createdAt,
             ...(typeof x.command === 'string' && x.command.trim() ? { command: x.command } : {}),
             ...(typeof x.evidence === 'string' && x.evidence.trim() ? { evidence: x.evidence } : {}),
+            /* #209：粘性标记「历史上出现过 fail」——只认 `true`，别的值当没有（结项门靠它判先失败后通过）。 */
+            ...(x.everFailed === true ? { everFailed: true } : {}),
             ...(history.length ? { history } : {})
           }
         })

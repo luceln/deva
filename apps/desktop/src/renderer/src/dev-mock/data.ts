@@ -900,6 +900,15 @@ export const CONFIG = {
   theme: 'dark' as const,
   locale: 'zh-CN' as const,
   closeToTray: true,
+  /* #213 提示词扩展开关（`promptExtras`）：默认全关，设置页里打开才注入对应规范。
+     两个键都要给：预览里漏一个，开关就永远读不到「开」的状态，验不出切换。 */
+  promptExtras: {
+    methodGranularity: false,
+    observabilityTracing: false
+  },
+  /* 质量护栏（`antiHandroll`）**故意不写进这里**：真机「没配过」就是 `off` 档、审批方式回落 `assisted`，
+     预览要演同一件事（设置页显示「关闭」并给出开启引导）。写进 `CONFIG` 反而会让 check-mock-extremes
+     的键归类多出 `level` / `approval` 两个未分类键；用户在预览里改过之后照旧经 config.set 落 localStorage。 */
   layout: {
     sidebarWidth: 300,
     sidebarCollapsed: false,

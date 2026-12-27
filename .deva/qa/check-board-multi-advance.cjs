@@ -238,6 +238,9 @@ async function runScenario(scen) {
   const boardPath = path.join(home, 'board.json')
   const chatsDir = path.join(home, 'data', 'chats')
   fs.mkdirSync(chatsDir, { recursive: true })
+  /* 2026-12-27 拍板后 guard 缺省档是 off（不再要求 acceptance）；本判据验的是 standard 档的门，
+     显式钉住，免得断言变成「缺省 off 不拦」。 */
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ antiHandroll: { level: 'standard' } }, null, 2))
 
   let pass = 0
   let fail = 0

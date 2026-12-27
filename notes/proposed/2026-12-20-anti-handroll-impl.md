@@ -24,7 +24,7 @@
 | 看板卡 `acceptance` | `shared/board-protocol.ts:812` 加字段；`main/services/board-normalize.ts:72` 白名单 + `normalizeCard` 输出；`shared/board-gates.ts:46` 的 `evaluateGate(card,'building')` 加一道「验收标准非空」 | 做（字段 + 门）；流程归 #107 |
 | 生成—评审循环 | 复用 `run_subagent`：`subagents.ts:101` 加内置子智能体 `Review`；`chat-prompts.ts:269` 加可选 `model` 入参；轮次上限拦在 `subagent-run.ts:121` 的 `prepareNewSubagent` | 做 |
 | 人工审批门 | `loopTools` 加 `run_command`（拦 `git commit` / `git push`）与 `board_link_commit` 两项，批准后记会话级放行 | 做 |
-| 设置开关 | `config.json` 顶层 `antiHandroll: { level: 'off' \| 'standard' \| 'strict' }`，默认 `standard`；主进程读在 `quality-guard.ts`，渲染层新组件挂 `renderer/src/redesign/SettingsPane.tsx:109` | 主进程做；设置页 UI 归界面 |
+| 设置开关 | `config.json` 顶层 `antiHandroll: { level: 'off' \| 'standard' \| 'strict' }`，默认 `off`（2026-12-27 用户拍板，原为 `standard`）；主进程读在 `quality-guard.ts`，渲染层新组件挂 `renderer/src/redesign/SettingsPane.tsx:109` | 主进程做；设置页 UI 归界面 |
 | 遥测 | 只在 `quality-guard.ts` 留 `recordGuardEvent()` 空函数与调用点 | 不实现（#110） |
 | `run_command` 写文件绕过 | 不拦，记缺口 | 不做 |
 
@@ -356,15 +356,15 @@ const states = new Map<string, GuardState>()  // sessionId → state
 ### 8.1 存哪、怎么读
 
 - `config.json` 顶层键 `antiHandroll: { level: 'off' | 'standard' | 'strict' }`。理由：`config.json` 是主进程明文配置（`main/services/config.ts:8-15`），`getConfig()`（`:214`）直接读，渲染层用 `window.deva.config.set` 写（顶层浅合并，`preload/index.ts:768` → `ipcMain.handle('config:set')` `config.ts:733`）。不放进 `board-settings.json`（那是看板界面偏好，`board-settings.ts:8-17` 说明了它和配置是两回事）。
-- 读取：`quality-guard.ts` 的 `readGuardLevel()`：`getConfig().antiHandroll?.level`，合法值取之；缺失 / 非法 / 读配置抛错一律回落 `'standard'`（同 `knowledgeEnabled()`（`main/services/knowledge.ts:123`）的写法：关掉开关是显式动作，读配置失败不能悄悄关掉护栏）。
+- 读取：`quality-guard.ts` 的 `readGuardLevel()`：`getConfig().antiHandroll?.level`，合法值取之；缺失 / 非法 / 读配置抛错一律回落 `'off'`。**2026-12-27 用户拍板改成默认 `off`**（原为 `standard`）：新用户没选过就不该被默认开着这套门，要开由设置页自己选；显式存了 `standard` / `strict` 的老配置照旧生效。
 - 不写进 `shared/`：只有主进程读它（`shared/` 的类型不需要它）。
 
 ### 8.2 三档各管什么（默认值，见 §13）
 
 | 档 | 前置条件检查（§2） | 基线对照（§3） | `exit_plan` 四段（§4） | `acceptance` 推进门（§5） | 提交门（§7） | 评审循环（§6） |
 | --- | --- | --- | --- | --- | --- | --- |
-| `off` | 关 | 关 | 关 | 关（`requireAcceptance: false`） | 关 | 可手动派 `Review`，不拦轮次 |
-| `standard`（默认） | 开（`write_file` / `edit_file`） | 开（`renderer/` `mobile/`） | 开（四段有内容即可） | 开 | 开 | 开；默认建议 2 轮、上限 3 轮 |
+| `off`（默认） | 关 | 关 | 关 | 关（`requireAcceptance: false`） | 关 | 可手动派 `Review`，不拦轮次 |
+| `standard` | 开（`write_file` / `edit_file`） | 开（`renderer/` `mobile/`） | 开（四段有内容即可） | 开 | 开 | 开；默认建议 2 轮、上限 3 轮 |
 | `strict` | 开 | 开 | 开 + 每段正文 ≥ 20 字 | 开 | 开 + `board_link_commit` 前要求本会话至少跑过 1 轮 `Review`（`countReviewRounds ≥ 1`） | 开；`strict` 下改代码后必须跑 ≥ 1 轮评审才能挂提交 |
 
 ### 8.3 渲染层要改的文件（归界面成员）
@@ -447,7 +447,7 @@ const states = new Map<string, GuardState>()  // sessionId → state
 7. `.deva/qa/check-guard-card-field.cjs`：`normalizeCard` 保留 `acceptance`（连续读盘两次仍在）、空数组不落盘、老卡没有该键不被补键；`board_update` 写 / 清 `acceptance`；`board_get` 回执带该段。
 8. `.deva/qa/check-guard-review.cjs`：`countReviewRounds` 只数本轮真正用户消息之后的 `run_subagent(agent: 'Review')`；第 4 次 `prepareNewSubagent` 返回上限错误；`model` 未给时不改模型、给了非法引用回落父轮并在结论里带「同模型评审」提示；`rec.messages` 长度 1（全新上下文）。
 9. `.deva/qa/check-guard-commit-gate.cjs`：`isCommitCommand` 对 `git commit -m x` / `git push origin dev` 为真，对 `git log --oneline` / `echo git commit`（无 `git` 词边界）为假；`checkApprovalGate` 未放行时 `board_link_commit` 出确认卡分支、确认后放行且 `commitApproved` 跨轮保留；`off` 档不拦。
-10. `.deva/qa/check-guard-level.cjs`：`readGuardLevel` 缺配置 / 非法值 / 配置损坏 → `standard`；`off` / `strict` 原样。
+10. `.deva/qa/check-guard-level.cjs`：`readGuardLevel` 缺配置 / 非法值 / 配置损坏 → `off`（2026-12-27 改）；`off` / `standard` / `strict` 原样；缺省 `off` 下写门 / 提交门 / 基线对照 / `acceptance` 推进门 / 结项「先失败后通过」都不拦（配 `standard` 对照）。
 11. 回归：`check-tool-result-reqproposal.cjs`、`check-tool-meta.cjs`、`check-i18n-keys.cjs`、`check-board-conversation-sync.cjs`（`shared/board-gates.ts` 的文案与 mock 同源）、`check-feature-points-fields.cjs` 不红。
 12. 真机（归 #107 验收）：`off` 档下旧卡能从 `planned` 推到 `building`；`standard` 下旧卡被拦、补 `acceptance` 后通过；无简报写文件出确认卡，选「本次豁免」后本轮放行、下一轮用户消息后再拦。
 

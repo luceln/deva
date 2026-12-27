@@ -4,9 +4,16 @@
  * ## 三档各管什么
  *
  * 档位定义在主进程 `quality-guard.ts` 与 `notes/proposed/2026-12-20-anti-handroll-impl.md` §8.2：
- * - `off`：全部拦截点关闭；
- * - `standard`（默认）：五个拦截点全开（上下文简报、界面基线对照、`exit_plan` 四段、验收标准推进门、提交前确认）；
+ * - `off`（默认，2026-12-27 起）：全部拦截点关闭 —— 缺省不拦，要开由用户自己在设置页选；
+ * - `standard`：五个拦截点全开（上下文简报、界面基线对照、`exit_plan` 四段、验收标准推进门、提交前确认）；
  * - `strict`：在 `standard` 之上，`exit_plan` 每段正文 ≥ 20 字，且 `board_link_commit` 前本会话至少跑过 1 轮 `Review`。
+ *
+ * ## 默认 `off` 的界面义务
+ *
+ * 主进程 `readGuardLevel()` 缺省给 `off`（缺省 / 非法 / 读失败一律 `off`），所以**没配过的人一进来看到的就是
+ * 「关闭」**。光显示「关闭」不够：新用户不知道有这么一道门、也不知道上哪儿开、开了多出什么。
+ * 档位选在 `off` 时，下面多出一行说明（`cf.antiHandroll.offGuide`）：默认关闭、在上面选「标准」或「严格」开启、
+ * 开启后多出的五道门。选了别的档位这行就消失（不再是新用户，不再占版面）。
  *
  * ## 为什么自己拉值、自己保存
  *
@@ -32,8 +39,8 @@
  *
  * 写盘失败（`ok: false` 或通道抛错）**不改界面上的当前档**，只在下方原样显示失败原因：
  * 档位显示必须与磁盘一致，不能点完就亮成新档位、实际没存进去。
- * 读不到 / 非法值：`level` 按 `standard`、`approval` 按 `assisted` 显示，与主进程回落一致——
- * 读配置失败不能悄悄显示成「关闭」。
+ * 读不到 / 非法值：`level` 按 `off`、`approval` 按 `assisted` 显示，与主进程回落一致——
+ * 没明确选过档位 = 不拦；界面不能再把「没存过」显示成 `standard`（那会让用户以为门是开的）。
  */
 import { useState } from 'react'
 import { useI18n } from '../i18n/i18n'
@@ -71,13 +78,13 @@ function isApproval(v: unknown): v is Approval {
   return v === 'manual' || v === 'assisted' || v === 'auto' || v === 'off'
 }
 
-/** 读当前档位；缺失 / 非法 / 读配置抛错一律回落 `standard`（护栏不能因读失败被悄悄关掉）。 */
+/** 读当前档位；缺失 / 非法 / 读配置抛错一律回落 `off`（与主进程 `readGuardLevel()` 同一条规则：没明确选过就不拦）。 */
 function readLevel(): Level {
   try {
     const raw = (window.deva?.config?.getSync?.()?.antiHandroll as { level?: unknown } | undefined)?.level
-    return isLevel(raw) ? raw : 'standard'
+    return isLevel(raw) ? raw : 'off'
   } catch {
-    return 'standard'
+    return 'off'
   }
 }
 
@@ -174,6 +181,15 @@ export function AntiHandrollSetting(): React.JSX.Element {
             options={segOptions(LEVELS, t)}
           />
         </div>
+        {level === 'off' && (
+          /* 默认档是 `off`，新用户一进来看到的就是「关闭」——这一行告诉他们门在哪、开了多出哪几道。
+             用产品既有的 `.cf-set__hint`（11px 弱色，与 PhoneRelaySection 的引导同一写法）而不是
+             `.cf-setrow__note--warn`：档位关闭是全体的正常起点，不是异常状态，橙色警示会把常态说成故障。
+             选了别的档位这行就不出现。 */
+          <div className="cf-set__row">
+            <div className="cf-set__hint">{t('cf.antiHandroll.offGuide')}</div>
+          </div>
+        )}
         {levelError && (
           <div className="cf-set__row" role="alert">
             <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-2)', fontSize: 12, color: 'var(--danger)' }}>

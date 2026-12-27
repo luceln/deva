@@ -549,7 +549,17 @@ async function previewTests(mod) {
   const nb = await P.autoHostDeliveredPreview('s3', MOBILE_SRC)
   fs.renameSync(MOBILE_SRC_DIR + '.bak', MOBILE_SRC_DIR)
   const nbJob = P.previewJobViews().find((j) => j.sessionId === 's3' && j.id === 'mobile')
-  check('B5', '产物不存在：返回 not-built，failed 带构建命令提示，不建半成品目录', nb?.ok === false && nb.error === 'not-built' && /build:mobile-preview/.test(nb.message) && nbJob?.status === 'failed' && !fs.existsSync(path.join(HOME_MAIN, 'previews', 's3')), JSON.stringify(nb))
+  check(
+    'B5',
+    '产物不存在：返回 not-built，failed 文案给产物路径约定（不写死本仓构建脚本名），不建半成品目录',
+    nb?.ok === false &&
+      nb.error === 'not-built' &&
+      nb.message.includes('out/mobile-preview/index.html') &&
+      !/build:mobile-preview/.test(nb.message) &&
+      nbJob?.status === 'failed' &&
+      !fs.existsSync(path.join(HOME_MAIN, 'previews', 's3')),
+    JSON.stringify(nb)
+  )
 
   // 路径校验（previews.ts 白名单）
   check(

@@ -19,6 +19,23 @@
  *  5. `batch-shape`   `items` 形状不是合法数组时逐条拒绝、报错可读不崩、盘字节不变：
  *                     空数组 `[]`、非数组 `'abc'` / `123`、元素非对象 `[null]` / `[1]` /
  *                     第二条为字符串（报错指明「第 2 条」）。
+ *  6. `repeat-pass`   **单条写入路径连写两次 pass**（真调 `board-verify.ts` 的 `runVerification`，
+ *                     不 mock 写入）：仍是一条用例、history 里那条也是 pass、**不产生任何 fail 记录**、
+ *                     `everFailed` 不为 true（盘上也不出现这个键）。
+ *  7. `repeat-fail`   同一条连写两次 fail → 顶层 + history 一共两条 fail（没有互相覆盖），
+ *                     `everFailed === true` 并真落进 board.json。
+ *  8. `everfailed-sticky` 走**写入路径**的黏性事实：先 fail 一次、再 pass 21 次 →
+ *                     history 被 `slice(-20)` 滚成 20 条（滚掉的那条正是 fail，逐条核对过），
+ *                     `everFailed` 仍为 true。这是 #209 结项门读的那一位，此前只有手造 fixture
+ *                     （`check-board-fail-first.cjs` 的 F15）验过读侧，写入侧一行断言都没有。
+ *  9. `concurrent-same-rev` 同一 `revision` 快照 `Promise.all` 并发写同一张卡 →
+ *                     **恰好一笔成功、一笔被拒**且回执要求重取 revision；只有一条用例、
+ *                     history 一条首轮 fail、没丢也没重复；`revision` 只 +1。
+ *                     ⚠️ 这条路径是**同步串行**的（`runVerification` 返回结果而不是 Promise，
+ *                     `runBoardVerify` 里没有 await 间隙）——「并发」在这里的实情是：同一 tick 发起
+ *                     两笔、带同一份 revision 快照，能被拦下靠的是 revision 快照门，不是并发锁。
+ *                     判据把这句话落成两半：`Q0` 断言写入函数是同步的，`C1/C2` 断言一成一拒。
+ *                     哪天写入路径变成真异步，`Q0` 会先红，提醒这条要重新设计。
  *
  * 每个场景独立子进程 + 独立 DEVA_HOME（board-store 模块级只读一次盘）；bundle 在父进程构建一次。
  *
@@ -35,6 +52,8 @@
  *    （非数组落到单条缺参分支，报错不再是「items 必须是数组」）。
  *  - `--break=no-item-shape-check`：去掉数组元素「必须是对象」拦截 → `batch-shape` 必须变红
  *    （`[null]` / `[1]` 不再报「第 N 条：必须是对象」）。
+ *  - `--break=no-everfailed`：把 `board-verify.ts` 里给 `everFailed` 赋值那行改成 `undefined`
+ *    → `everfailed-sticky` 与 `repeat-fail` 必须都变红（写入端一删，全仓没有别的判据会红）。
  *
  * 跑法：
  *   node .deva/qa/check-board-verify-batch.cjs
@@ -42,6 +61,7 @@
  *   node .deva/qa/check-board-verify-batch.cjs --break=no-empty-check
  *   node .deva/qa/check-board-verify-batch.cjs --break=no-nonarray-check
  *   node .deva/qa/check-board-verify-batch.cjs --break=no-item-shape-check
+ *   node .deva/qa/check-board-verify-batch.cjs --break=no-everfailed
  */
 'use strict'
 const fs = require('fs')
@@ -59,7 +79,17 @@ const BREAK = (process.argv.find((a) => a.startsWith('--break=')) ?? '').slice('
 const NOW = 1700000000000
 const AI = { kind: 'ai', id: 'ai-1', name: 'AI' }
 
-const SCENARIOS = ['batch-10', 'batch-rollback', 'batch-rerun', 'single-unchanged', 'batch-shape']
+const SCENARIOS = [
+  'batch-10',
+  'batch-rollback',
+  'batch-rerun',
+  'single-unchanged',
+  'batch-shape',
+  'repeat-pass',
+  'repeat-fail',
+  'everfailed-sticky',
+  'concurrent-same-rev'
+]
 
 async function buildBundle(breakMode) {
   const esbuild = require(path.join(REPO, 'node_modules', 'esbuild'))
@@ -139,6 +169,17 @@ async function buildBundle(breakMode) {
           const anchor = "      if (!it || typeof it !== 'object') {"
           if (!src.includes(anchor)) throw new Error('break no-item-shape-check 锚点没命中')
           src = src.replace(anchor, '      if (false) {')
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
+        })
+      }
+      if (breakMode === 'no-everfailed') {
+        /* 删掉「给 everFailed 赋值」那一行：写入侧的黏性标记不再落盘，只靠读侧 fixture 的判据照样全绿。 */
+        build.onLoad({ filter: /services[\\/]board-verify\.ts$/ }, (args) => {
+          let src = fs.readFileSync(args.path, 'utf8')
+          const anchor =
+            "    prev?.everFailed === true || prev?.result === 'fail' || input.result === 'fail' ? true : undefined"
+          if (!src.includes(anchor)) throw new Error('break no-everfailed 锚点没命中')
+          src = src.replace(anchor, '    undefined')
           return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
         })
       }
@@ -388,6 +429,151 @@ async function runScenario(scen) {
     return
   }
 
+  /* ── 单条写入路径（真调 board-verify.ts 的 runVerification，不 mock） ── */
+  if (scen === 'repeat-pass') {
+    writeBoard([mkCard({})])
+    M.store.getCard('c1')
+    const r1 = M.verifyMod.runVerification('c1', {
+      title: '重复用例',
+      category: 'positive',
+      result: 'pass',
+      evidence: '第一次过'
+    })
+    assert(
+      'Q0 写入函数是同步的（返回结果而不是 Promise —— 并发场景靠这个事实成立）',
+      !(r1 instanceof Promise) && r1 && typeof r1.ok === 'boolean',
+      String(r1 && r1.constructor && r1.constructor.name)
+    )
+    const r2 = M.verifyMod.runVerification('c1', {
+      title: '重复用例',
+      category: 'positive',
+      result: 'pass',
+      evidence: '第二次还是过'
+    })
+    assert('Q1 两次 pass 写入都成功', r1.ok === true && r2.ok === true, JSON.stringify({ a: r1.ok, b: r2.ok }))
+    const c = diskCard('c1')
+    const v = (c.verifications ?? []).find((x) => x.title === '重复用例')
+    eq('Q2 仍是同一条用例（不是堆成两条）', (c.verifications ?? []).length, 1)
+    eq('Q3 顶层 result = pass', v ? v.result : null, 'pass')
+    eq('Q4 history 里那一条也是 pass（全程没红过）', (v?.history ?? []).map((h) => h.result), ['pass'])
+    assert('Q5 everFailed 不为 true（没红过就不写这个键）', v && v.everFailed !== true, JSON.stringify({ everFailed: v?.everFailed }))
+    assert('Q6 board.json 原文里不出现 everFailed', !boardBytes().includes('everFailed'), `bytes=${boardBytes().length}`)
+    return
+  }
+
+  if (scen === 'repeat-fail') {
+    writeBoard([mkCard({})])
+    M.store.getCard('c1')
+    const r1 = M.verifyMod.runVerification('c1', {
+      title: '重复失败用例',
+      category: 'regression',
+      result: 'fail',
+      evidence: '第一次红'
+    })
+    const r2 = M.verifyMod.runVerification('c1', {
+      title: '重复失败用例',
+      category: 'regression',
+      result: 'fail',
+      evidence: '第二次还是红'
+    })
+    assert('X1 两次 fail 写入都成功', r1.ok === true && r2.ok === true, JSON.stringify({ a: r1.ok, b: r2.ok }))
+    const c = diskCard('c1')
+    const v = (c.verifications ?? []).find((x) => x.title === '重复失败用例')
+    eq('X2 仍是同一条用例', (c.verifications ?? []).length, 1)
+    eq('X3 顶层 + history 一共两条 fail（没有互相覆盖）', [v?.result, ...((v?.history ?? []).map((h) => h.result))], ['fail', 'fail'])
+    eq('X4 两次的证据都在（顶层是新的、history 是上一次的）', [v?.evidence, v?.history?.[0]?.evidence], ['第二次还是红', '第一次红'])
+    assert('X5 everFailed === true（写入端真的置了这个黏性标记）', v?.everFailed === true, JSON.stringify({ everFailed: v?.everFailed }))
+    assert('X6 board.json 原文里落了 everFailed: true', /"everFailed": true/.test(boardBytes()), 'raw board.json')
+    return
+  }
+
+  if (scen === 'everfailed-sticky') {
+    writeBoard([mkCard({})])
+    M.store.getCard('c1')
+    const first = M.verifyMod.runVerification('c1', {
+      title: '先红后绿用例',
+      category: 'positive',
+      result: 'fail',
+      evidence: '首轮红'
+    })
+    assert('Y1 第 1 次 fail 写入成功', first.ok === true, JSON.stringify({ ok: first.ok }))
+    let last = first
+    for (let i = 2; i <= 22; i++) {
+      last = M.verifyMod.runVerification('c1', {
+        title: '先红后绿用例',
+        category: 'positive',
+        result: 'pass',
+        evidence: `第 ${i} 次`
+      })
+    }
+    assert('Y2 之后 21 次 pass 写入全部成功', last.ok === true, JSON.stringify({ ok: last.ok }))
+    const c = diskCard('c1')
+    const v = (c.verifications ?? []).find((x) => x.title === '先红后绿用例')
+    eq('Y3 顶层 result = pass', v?.result, 'pass')
+    eq('Y4 history 被 slice(-20) 滚成 20 条（上限真的生效）', (v?.history ?? []).length, 20)
+    assert(
+      'Y5 滚过之后 history 里一条 fail 都没有（证明旧 fail 已被滚掉）',
+      (v?.history ?? []).length > 0 && (v?.history ?? []).every((h) => h.result === 'pass'),
+      JSON.stringify((v?.history ?? []).map((h) => h.result))
+    )
+    eq('Y6 滚掉的正是首轮 fail：history 最早那条是「第 2 次」', v?.history?.[0]?.evidence, '第 2 次')
+    assert('Y7 everFailed 仍为 true（走写入路径的黏性标记，不是手造 fixture）', v?.everFailed === true, JSON.stringify({ everFailed: v?.everFailed }))
+    return
+  }
+
+  if (scen === 'concurrent-same-rev') {
+    writeBoard([
+      mkCard({
+        verifications: [
+          {
+            id: 'v1',
+            title: '并发用例',
+            category: 'positive',
+            result: 'fail',
+            createdAt: NOW,
+            evidence: '首轮红'
+          }
+        ]
+      })
+    ])
+    M.store.getCard('c1')
+    const rev = diskCard('c1').revision ?? 0
+    const snap = { ...target(), revision: rev }
+    /* 同一 tick 发起两笔、带同一份 revision 快照：看的是快照门与「没有丢失更新」。 */
+    const [a, b] = await Promise.all([
+      M.tools.executeTool('board_verify', { cardId: 'c1', target: snap, title: '并发用例', category: 'positive', result: 'pass', evidence: '并发甲' }, ctx),
+      M.tools.executeTool('board_verify', { cardId: 'c1', target: snap, title: '并发用例', category: 'positive', result: 'pass', evidence: '并发乙' }, ctx)
+    ])
+    const oks = [a, b].filter((r) => r.isError !== true)
+    const bads = [a, b].filter((r) => r.isError === true)
+    const okEvidence = a.isError !== true ? '并发甲' : '并发乙'
+    const badEvidence = a.isError !== true ? '并发乙' : '并发甲'
+    eq('C1 两笔并发写：恰好一笔成功', oks.length, 1)
+    eq('C2 另一笔被拒', bads.length, 1)
+    assert(
+      'C3 被拒那笔的回执说清 rev 已过期 + 怎么恢复（summary 是 stale 那一档，正文给出新 revision 的 target）',
+      bads.length === 1 &&
+        String(bads[0].summary ?? '') === '目标卡已变化，重新读取' &&
+        new RegExp(`快照 revision ${rev}，实际 ${rev + 1}`).test(String(bads[0].content ?? '')) &&
+        /重试/.test(String(bads[0].content ?? '')) &&
+        String(bads[0].content ?? '').includes(`"revision":${rev + 1}`),
+      JSON.stringify({ summary: bads[0]?.summary, content: String(bads[0]?.content ?? '').slice(0, 240) })
+    )
+    const c = diskCard('c1')
+    const v = (c.verifications ?? []).find((x) => x.title === '并发用例')
+    eq('C4 盘上仍只有一条用例（没被覆盖成两条）', (c.verifications ?? []).length, 1)
+    eq('C5 顶层 result = pass（成功那笔的结果）', v?.result, 'pass')
+    eq('C6 history 一条（首轮 fail），没丢也没重复', (v?.history ?? []).map((h) => h.result), ['fail'])
+    eq('C7 顶层证据是成功那笔的', v?.evidence, okEvidence)
+    assert(
+      'C8 被拒那笔的证据一个字都没进 board.json（写入被整笔挡住）',
+      !boardBytes().includes(badEvidence),
+      `被拒证据=${badEvidence}`
+    )
+    eq('C9 revision 只 +1（被拒那笔没落盘）', (c.revision ?? 0) - rev, 1)
+    return
+  }
+
   console.error(`不认识的场景：${scen}`)
   process.exit(1)
 }
@@ -421,7 +607,8 @@ async function main() {
     'no-index': ['batch-rollback'],
     'no-empty-check': ['batch-shape'],
     'no-nonarray-check': ['batch-shape'],
-    'no-item-shape-check': ['batch-shape']
+    'no-item-shape-check': ['batch-shape'],
+    'no-everfailed': ['everfailed-sticky', 'repeat-fail']
   }
   const only = BREAK ? breakScenarios[BREAK] ?? [] : SCENARIOS
   if (BREAK && only.length === 0) {
@@ -470,10 +657,12 @@ async function main() {
   }
   console.log(`\n结果：PASS ${totalP} / FAIL ${totalF}`)
   if (BREAK) {
-    const target = only[0]
-    const red = rows[0] && rows[0].fails > 0 && !rows[0].crashed
-    console.log(`反向验证（--break=${BREAK}）：${target} ${red ? '已变红，该断言有效' : '仍然全绿 —— 假绿！'}`)
-    process.exit(red ? 0 : 1)
+    /* 列出的每个场景都必须真变红：只看第一个或只看退出码，分不清「锚点过期 / 断言没咬住」与真的验到了。 */
+    const allRed = rows.length === only.length && rows.every((r) => r.fails > 0 && !r.crashed)
+    console.log(
+      `反向验证（--break=${BREAK}）：${only.join(' / ')} ${allRed ? '已全部变红，该断言有效' : '没有全部变红 —— 假绿！'}`
+    )
+    process.exit(allRed ? 0 : 1)
   }
   process.exit(totalF > 0 ? 1 : 0)
 }

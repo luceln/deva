@@ -48,10 +48,16 @@ process.env.DEVA_HOME = home
 fs.mkdirSync(path.join(home, 'data', 'chats'), { recursive: true })
 const boardPath = () => path.join(home, 'board.json')
 
+/* 进列时刻钉死在一个**固定旧 epoch**（2023-11-14），不许写 `Date.now() - N`：
+ * #209 的 fail-first 门按「进列时刻 < FAIL_FIRST_SINCE（2026-12-27 00:00 +08）」豁免老卡。
+ * 用相对此刻造出来的卡，今天（12-27）还在豁免区、明天（12-28）起就不豁免了——一次就过的验收会被
+ * 报成缺口，本判据 G5 会在没人改代码的情况下自己变红。这里的卡一律算老卡（门另有 check-board-fail-first 在验）。 */
+const OLD_EPOCH = 1700000000000
+
 const mkCard = (o) => ({
   id: o.id, seq: o.seq ?? 1, title: o.title ?? '缺口卡', kind: 'req',
   column: o.column ?? 'building', projectId: 'p1', draft: false, dragged: false,
-  createdAt: Date.now() - 3 * DAY, updatedAt: Date.now() - DAY, enteredColumnAt: Date.now() - DAY,
+  createdAt: Date.now() - 3 * DAY, updatedAt: Date.now() - DAY, enteredColumnAt: OLD_EPOCH,
   comments: [], decisions: [], claims: [], creator: { id: 'user', name: '本机用户' },
   /* 这几个字段**必须从 `o` 里显式搬过来**：`mkCard` 吃的是一个扁平对象，用例是
    * `mkCard({ ...unevenRecords(), updatedAt })` 这样把各区块摊平传进来的。
