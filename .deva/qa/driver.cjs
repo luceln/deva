@@ -22,15 +22,19 @@ const ELECTRON_BIN = path.join(REPO, 'node_modules', 'electron', 'dist', 'electr
 const SCENARIOS = process.argv.slice(2).filter((a) => !a.startsWith('--'))
 const KEEP = process.argv.includes('--keep')
 const SEEDED = process.argv.includes('--seeded')
-const ALL = ['shape', 'brandhome', 'full', 'sweep', 'memidem', 'budget', 'broken', 'writefail', 'mcp', 'mcpsrc', 'mcptgt', 'mcpipc', 'mcpunsafe', 'keyless', 'keytri', 'keydecrypt', 'keynoenc', 'cfgcorrupt', 'cfgabsent', 'swapfail', 'swapindex', 'swapstale', 'kindcopy', 'swapws', 'blockedturn', 'secretscorrupt', 'secretsabsent', 'swapcand', 'blockedlist', 'wtpaths', 'wtstore', 'wtprecheck', 'wtcreate', 'wtremove', 'wtbrief', 'wtsweep', 'wtlock', 'worktree', 'insatt', 'rekey', 'plugmgr', 'sessync', 'memcond', 'wtmerge', 'dangclass', 'locks', 'nosource', 'empty', 'gate', 'skills', 'resume', 'xproc', 'personas']
+const ALL = ['shape', 'brandhome', 'functionsize', 'cardheadings', 'full', 'sweep', 'memidem', 'budget', 'broken', 'writefail', 'mcp', 'mcpsrc', 'mcptgt', 'mcpipc', 'mcpunsafe', 'keyless', 'keytri', 'keydecrypt', 'keynoenc', 'cfgcorrupt', 'cfgabsent', 'swapfail', 'swapindex', 'swapstale', 'kindcopy', 'swapws', 'blockedturn', 'secretscorrupt', 'secretsabsent', 'swapcand', 'blockedlist', 'wtpaths', 'wtstore', 'wtprecheck', 'wtcreate', 'wtremove', 'wtbrief', 'wtsweep', 'wtlock', 'worktree', 'insatt', 'rekey', 'plugmgr', 'sessync', 'memcond', 'wtmerge', 'dangclass', 'locks', 'nosource', 'empty', 'gate', 'skills', 'resume', 'xproc', 'personas']
 
 /**
- * 不跑导入夹具、直接调仓库校验脚本的场景：`shape` 与 `brandhome`。
+ * 不跑导入夹具、直接调仓库校验脚本的场景：`shape`、`brandhome`、`functionsize`、`cardheadings`。
  *
  * 为什么放进 driver：这些判据都是「编译不报、跑起来才炸」的静默失效——
  *  · `check-preload-shape.cjs` / `check-i18n-keys.cjs`：删一个方法、丢一个词条，tsc 与 build 全绿；
  *  · `check-brand-home.cjs`：默认数据目录或安装标识一变，程序安静地去新目录，用户看到「数据全没了」。
  *    尤其这一条：driver 的每个场景都设 `DEVA_HOME`，**默认路径只有在这里被真正测到**。
+ *  · `check-function-size.cjs`：AGENTS.md「函数超过约 150 行要拆」这条没有任何编译期检查，没有它
+ *    600 行的函数照写；它守「只拦新增」（存量在基线里，基线里没有的超阈值函数就红）。
+ *  · `check-card-desc-headings.cjs`：`board_create` / `board_update` 的写卡描述要求带三个固定小标题
+ *    （事实源 / 不做什么 / 约束与禁止项），改描述时掉一个小标题编译与跑起来都看不出来。
  * 它们以前只靠人记得单独跑，等于白写。挂进 driver 之后，本地跑一次全量就覆盖到，CI 也顺着 driver 一起守住。
  *
  * 每个脚本各自带退出码，这里串行跑、任一非 0 即本场景失败。
@@ -40,7 +44,9 @@ const SCRIPT_SCENARIOS = {
     { name: 'preload 形状', script: path.join(QA, 'check-preload-shape.cjs') },
     { name: 'i18n 结构', script: path.join(QA, 'check-i18n-keys.cjs') }
   ],
-  brandhome: [{ name: '品牌与数据目录', script: path.join(QA, 'check-brand-home.cjs') }]
+  brandhome: [{ name: '品牌与数据目录', script: path.join(QA, 'check-brand-home.cjs') }],
+  functionsize: [{ name: '函数大小棘轮', script: path.join(QA, 'check-function-size.cjs') }],
+  cardheadings: [{ name: '卡面三小标题', script: path.join(QA, 'check-card-desc-headings.cjs') }]
 }
 
 /**

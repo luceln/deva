@@ -19,6 +19,7 @@
 | [评论分待处理与记录型](implemented/2026-12-17-comment-blocking-vs-record.md) | 门禁只数未解决的**待处理**一级评论，`resolved` 回归讨论闭环；AI 写的评论恒记录型（可关自己的）、只能由人升级；唤醒队列只收待处理一级，人回复时入队那条一级；界面切换只在未解决非系统留痕评论上出现 | `shared/board-protocol.ts` 的 `isBlockingComment`、`board-gates.ts`、`board-comment.ts` 的 `setCommentBlocking`、`board-comments-queue.ts`、`check-board-comment-blocking.cjs`（105 断言 / 18 注入） |
 | [会话侧最近事项总览](implemented/2026-12-13-session-items-overview.md) | 侧栏整列替换（`archiveView` 同构）、零布局改动；第一步只做 `items:overview` 只读聚合（不用 `listCards`，用 `allCards`+`listClosed`，阈值只 `STALE_DAYS`）；矮屏完成组 20vh、折叠「… N 条」 | `items-overview.ts`、`shared/items-overview.ts`、`ItemsOverviewPane.tsx`、`use-items-overview.ts`、`Rail.tsx` |
 | [提交卡号可选、取消 `[skip-board]` 标记](implemented/2026-12-18-commit-card-optional.md) | 提交无卡号时就不写号，不另造豁免标记；卡号只用于按号自动挂卡 | `AGENTS.md`、`board-commit-parse.ts`、`.deva/qa/check-commit-capture.cjs` |
+| [函数大小棘轮](implemented/2026-12-27-function-size-gate.md) | 函数 ≥150 行走基线棘轮只拦新增（存量 157 个全进基线）；不装 eslint 的理由见 proposed 的防静默失败那条；卡面三小标题只进 `board_create`/`board_update` 工具描述、不新增字段 | `.deva/qa/check-function-size.cjs`、`.function-size-baseline.json`、`.deva/qa/check-card-desc-headings.cjs`、`tools.ts` 的 `CARD_DESC_HEADINGS_RULE` |
 
 ## rejected —— 讨论过，决定不做（别再重提）
 

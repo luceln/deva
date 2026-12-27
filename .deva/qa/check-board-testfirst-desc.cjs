@@ -38,11 +38,9 @@
  * 用法：`node .deva/qa/check-board-testfirst-desc.cjs`（退出码 0 = 全过）
  */
 'use strict'
-const fs = require('fs')
 const path = require('path')
 const H = require('./lib/updater-harness.cjs')
 
-const SRC_MAIN = path.join(H.SRC, 'main', 'services')
 const DIST = path.join(H.QA, 'dist', 'board-testfirst-desc')
 const BREAK = H.breakArg()
 const { check, state } = H.createReporter()
@@ -88,38 +86,11 @@ function hasSelfCheck(text) {
 }
 
 async function main() {
-  /* `board-store` / `board-merge` 里的 `./chat-store` 换成桩：这两个模块的其余依赖太重，
-     与本判据要断的东西（工具描述文本）无关。插件交给 lib 的 buildBundle 统一装配。 */
-  const stubPath = path.join(DIST, 'chat-store-stub.ts')
-  const extraPlugins = [
-    {
-      name: 'stub-chat-store',
-      setup(b) {
-        b.onResolve({ filter: /^\.\/chat-store$/ }, (args) => {
-          if (/board-(store|merge)\.ts$/.test(args.importer)) return { path: stubPath }
-          return null
-        })
-      }
-    }
-  ]
-  fs.mkdirSync(DIST, { recursive: true })
-  if (!fs.existsSync(stubPath)) fs.writeFileSync(stubPath, 'export function getSession(): any { return null }\n')
-
-  const bundle = await H.buildBundle({
-    outDir: DIST,
-    entryCode: `export { toolSpecs } from ${JSON.stringify(path.join(SRC_MAIN, 'tools'))}\n`,
-    stubs: { electron: fs.readFileSync(H.STUB, 'utf8') },
-    BREAK,
-    BREAKS,
-    extraPlugins
-  })
-  H.onExit(() => {
-    try {
-      fs.unlinkSync(bundle)
-    } catch {
-      /* ignore */
-    }
-  })
+  /* 装配（chat-store 桩 + entryCode + electron 桩）在 lib 的 buildToolSpecsBundle 里，与
+     check-card-desc-headings.cjs 共用同一份：tools.ts 的依赖图一变，桩的过滤条件只改一处。
+     `board-store` / `board-merge` 里的 `./chat-store` 换成桩，因为这两个模块的其余依赖太重、
+     与本判据要断的东西（工具描述文本）无关。 */
+  const bundle = await H.buildToolSpecsBundle({ outDir: DIST, BREAK, BREAKS })
 
   const { toolSpecs } = require(bundle)
   const spec = (name) => toolSpecs.find((t) => t.name === name)

@@ -1,5 +1,7 @@
 /**
  * 更新类判据脚本（check-preview-update / check-plus-update）共用脚手架。
+ * 另外导出 `buildToolSpecsBundle`：读打包后 `toolSpecs` 的那两条判据
+ * （check-card-desc-headings / check-board-testfirst-desc）共用同一份装配，见该函数注释。
  *
  * 两个脚本都靠「esbuild 把真源码打成一份内存产物 → 在临时 DEVA_HOME 里 require → 读挂在
  * globalThis 上的控制对象」跑产品真身。路径常量、临时配置目录、esbuild 打包与桩解析、
@@ -261,6 +263,51 @@ async function buildBundle({ outDir, entryCode, stubs, BREAK, BREAKS, extraPlugi
   return bundle
 }
 
+/**
+ * 打一份 `toolSpecs` 的 bundle，供「读打包后的真实工具描述」类判据用
+ * （`check-card-desc-headings.cjs` / `check-board-testfirst-desc.cjs`）。
+ *
+ * 这两条判据断的都是 `tools.ts` 里拼出来的工具描述文本，不是源码字符串（断源码会被注释与
+ * 常量绕过去），所以都要「esbuild 打 `tools.ts` → require → 读 `toolSpecs`」。
+ * 装配部分（`board-store` / `board-merge` 的 `./chat-store` 换成桩、entryCode、electron 桩、
+ * 产物清理）两边各抄一遍的后果是：`tools.ts` 的依赖图一变，桩的过滤条件要同时改两处，
+ * 漏一处就假绿（见文件头）。所以只写这一份。
+ *
+ * `outDir` 由调用方给（各自在 `dist/<判据名>` 下，互不干扰）；`BREAK` / `BREAKS` 原样交给
+ * `buildBundle`（`check-card-desc-headings.cjs` 的注入改运行时数据，不需要传）。
+ * 产物在进程 exit 时自动删除，调用方不用再挂 `onExit`。
+ */
+async function buildToolSpecsBundle({ outDir, BREAK, BREAKS, extraPlugins }) {
+  const stubPath = path.join(outDir, 'chat-store-stub.ts')
+  fs.mkdirSync(outDir, { recursive: true })
+  if (!fs.existsSync(stubPath)) fs.writeFileSync(stubPath, 'export function getSession(): any { return null }\n')
+  const stubChatStore = {
+    name: 'stub-chat-store',
+    setup(b) {
+      b.onResolve({ filter: /^\.\/chat-store$/ }, (args) => {
+        if (/board-(store|merge)\.ts$/.test(args.importer)) return { path: stubPath }
+        return null
+      })
+    }
+  }
+  const bundle = await buildBundle({
+    outDir,
+    entryCode: `export { toolSpecs } from ${JSON.stringify(path.join(SVC, 'tools'))}\n`,
+    stubs: { electron: fs.readFileSync(STUB, 'utf8') },
+    BREAK,
+    BREAKS,
+    extraPlugins: [stubChatStore, ...(Array.isArray(extraPlugins) ? extraPlugins : [])]
+  })
+  onExit(() => {
+    try {
+      fs.unlinkSync(bundle)
+    } catch {
+      /* ignore */
+    }
+  })
+  return bundle
+}
+
 /** `--break=<name>` 的 esbuild 插件：在内存里改源码，锚点不在就抛错（防「反向注入其实是锚点失效」）。 */
 function makeBreakPlugin(BREAK, BREAKS) {
   const spec = BREAKS[BREAK]
@@ -353,6 +400,7 @@ module.exports = {
   deferred,
   updaterStubs,
   buildBundle,
+  buildToolSpecsBundle,
   makeBreakPlugin,
   loadFresh,
   onExit,
