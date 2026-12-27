@@ -36,6 +36,13 @@
  *                     两笔、带同一份 revision 快照，能被拦下靠的是 revision 快照门，不是并发锁。
  *                     判据把这句话落成两半：`Q0` 断言写入函数是同步的，`C1/C2` 断言一成一拒。
  *                     哪天写入路径变成真异步，`Q0` 会先红，提醒这条要重新设计。
+ * 10. `go-round`       **写入 → 落盘 → 重启回读**闭环（#209 粘性标记）：写 fail 一次 + pass 21 次
+ *                     （history 被 `slice(-20)` 滚成 20 条 pass），再由**另一个新进程**第一次
+ *                     `getCard` 触发 `ensureLoaded → normalizeCard` 读盘，断言读回来的卡
+ *                     `everFailed === true`、`failFirstVerdict` 判 ok、`closeoutItemGaps` 不报
+ *                     `fail-first`，并断言 `failFirstExempt === false`（不走老卡豁免兜底）。
+ *                     前面 7/8 两条只证明「盘上写了」，F15 的手造 fixture 又绕开了 `normalizeCard`
+ *                     ——`board-normalize.ts:281` 那行保留不保留 `everFailed`，此前没有任何判据咬它。
  *
  * 每个场景独立子进程 + 独立 DEVA_HOME（board-store 模块级只读一次盘）；bundle 在父进程构建一次。
  *
@@ -54,6 +61,8 @@
  *    （`[null]` / `[1]` 不再报「第 N 条：必须是对象」）。
  *  - `--break=no-everfailed`：把 `board-verify.ts` 里给 `everFailed` 赋值那行改成 `undefined`
  *    → `everfailed-sticky` 与 `repeat-fail` 必须都变红（写入端一删，全仓没有别的判据会红）。
+ *  - `--break=no-everfailed-read`：把 `board-normalize.ts` 里保留 `everFailed` 的那一行删掉
+ *    → `go-round` 必须变红（写进盘了、读回来被归一化裁掉，只有重启回读这一段能发现）。
  *
  * 跑法：
  *   node .deva/qa/check-board-verify-batch.cjs
@@ -88,7 +97,8 @@ const SCENARIOS = [
   'repeat-pass',
   'repeat-fail',
   'everfailed-sticky',
-  'concurrent-same-rev'
+  'concurrent-same-rev',
+  'go-round'
 ]
 
 async function buildBundle(breakMode) {
@@ -102,7 +112,8 @@ async function buildBundle(breakMode) {
     [
       `export * as tools from ${JSON.stringify(path.join(SVC, 'tools.ts'))}`,
       `export * as store from ${JSON.stringify(path.join(SVC, 'board-store.ts'))}`,
-      `export * as verifyMod from ${JSON.stringify(path.join(SVC, 'board-verify.ts'))}`
+      `export * as verifyMod from ${JSON.stringify(path.join(SVC, 'board-verify.ts'))}`,
+      `export * as gates from ${JSON.stringify(path.join(REPO, 'apps', 'desktop', 'src', 'shared', 'board-gates.ts'))}`
     ].join('\n')
   )
   const breakPlugin = {
@@ -169,6 +180,18 @@ async function buildBundle(breakMode) {
           const anchor = "      if (!it || typeof it !== 'object') {"
           if (!src.includes(anchor)) throw new Error('break no-item-shape-check 锚点没命中')
           src = src.replace(anchor, '      if (false) {')
+          return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
+        })
+      }
+      if (breakMode === 'no-everfailed-read') {
+        /* 删掉 normalizeCard 里保留 everFailed 的那一行 → 写进盘了，重启读盘时被归一裁掉。 */
+        build.onLoad({ filter: /services[\\/]board-normalize\.ts$/ }, (args) => {
+          let src = fs.readFileSync(args.path, 'utf8')
+          const anchor = '            ...(x.everFailed === true ? { everFailed: true } : {}),\n'
+          if (!src.includes(anchor.replace(/\n/g, '\r\n')) && !src.includes(anchor)) {
+            throw new Error('break no-everfailed-read 锚点没命中')
+          }
+          src = src.replace(anchor.replace(/\n/g, '\r\n'), '').replace(anchor, '')
           return { contents: src, loader: 'ts', resolveDir: path.dirname(args.path) }
         })
       }
@@ -574,6 +597,75 @@ async function runScenario(scen) {
     return
   }
 
+  /* ── 写入 → 落盘 → 重启回读（#209 粘性标记）：这条新进程读盘，走 ensureLoaded → normalizeCard ── */
+  if (scen === 'go-round-readback') {
+    const card = M.store.getCard('c1') /* 首次调用即触发读盘 + normalizeCard（不是内存里那张卡） */
+    const v = ((card && card.verifications) ?? []).find((x) => x.title === '先红后绿用例')
+    assert(
+      'W1 新进程读盘后 everFailed 仍为 true（normalizeCard 保留了那一行）',
+      v?.everFailed === true,
+      JSON.stringify({ everFailed: v?.everFailed })
+    )
+    assert(
+      'W2 读回来的卡判 ok（不是 no-fail：history 里已无 fail，全靠黏性标记）',
+      M.gates.failFirstVerdict(card).state === 'ok',
+      JSON.stringify(M.gates.failFirstVerdict(card))
+    )
+    assert(
+      'W3 这张卡没被老卡豁免兜底（exempt=false，判定真的走了）',
+      M.gates.failFirstExempt(card) === false,
+      JSON.stringify({ enteredColumnAt: card?.enteredColumnAt, createdAt: card?.createdAt })
+    )
+    const keys = M.gates.closeoutItemGaps(card).map((g) => g.key)
+    assert('W4 结项门不报 fail-first（重启后合规的卡不会被误拦）', !keys.includes('fail-first'), JSON.stringify(keys))
+    return
+  }
+
+  if (scen === 'go-round') {
+    const at = Date.parse('2026-12-28T00:00:00+08:00') /* 门上线之后建的卡，不吃老卡豁免 */
+    writeBoard([{ ...mkCard({}), createdAt: at, updatedAt: at, enteredColumnAt: at }])
+    M.store.getCard('c1')
+    const first = M.verifyMod.runVerification('c1', {
+      title: '先红后绿用例',
+      category: 'positive',
+      result: 'fail',
+      evidence: '首轮红'
+    })
+    assert('G1 第 1 次 fail 写入成功', first.ok === true, JSON.stringify({ ok: first.ok }))
+    let last = first
+    for (let i = 2; i <= 22; i++) {
+      last = M.verifyMod.runVerification('c1', {
+        title: '先红后绿用例',
+        category: 'positive',
+        result: 'pass',
+        evidence: `第 ${i} 次`
+      })
+    }
+    assert('G2 之后 21 次 pass 写入全部成功', last.ok === true, JSON.stringify({ ok: last.ok }))
+    const v = (diskCard('c1').verifications ?? []).find((x) => x.title === '先红后绿用例')
+    assert(
+      'G3 盘上 history 已滚成 20 条全 pass（旧 fail 滚掉了），且 everFailed: true 落了盘',
+      (v?.history ?? []).length === 20 &&
+        (v?.history ?? []).every((h) => h.result === 'pass') &&
+        /"everFailed": true/.test(boardBytes()),
+      JSON.stringify({ hist: (v?.history ?? []).length, everFailed: v?.everFailed })
+    )
+    /* 同进程里 store 已经是内存卡，证明不了「重启后回读」：起新进程，只读盘。 */
+    const rb = spawnSync(process.execPath, [__filename, 'go-round-readback'], {
+      env: process.env,
+      encoding: 'utf8',
+      timeout: 120000
+    })
+    const rbOut = `${rb.stdout ?? ''}${rb.stderr ?? ''}`
+    process.stdout.write(rbOut)
+    assert(
+      'G4 读盘子进程干净跑完（exit 0、走到了收尾行；它的 FAIL 行会计入本场景）',
+      rb.status === 0 && /〔go-round-readback〕done/.test(rbOut),
+      JSON.stringify({ status: rb.status, out: rbOut.slice(0, 160) })
+    )
+    return
+  }
+
   console.error(`不认识的场景：${scen}`)
   process.exit(1)
 }
@@ -608,7 +700,8 @@ async function main() {
     'no-empty-check': ['batch-shape'],
     'no-nonarray-check': ['batch-shape'],
     'no-item-shape-check': ['batch-shape'],
-    'no-everfailed': ['everfailed-sticky', 'repeat-fail']
+    'no-everfailed': ['everfailed-sticky', 'repeat-fail'],
+    'no-everfailed-read': ['go-round']
   }
   const only = BREAK ? breakScenarios[BREAK] ?? [] : SCENARIOS
   if (BREAK && only.length === 0) {

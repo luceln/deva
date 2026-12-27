@@ -18,16 +18,17 @@
  *    ＋ 120 字符长 URL ＋ 260 字符长命令；另有 fail / pending / 回归各一条，四个用例分三组。
  *  - 历史默认折叠 → 量测前**逐个点开**「历史 N 次」。不点开的话 21 条记录根本没进 DOM，
  *    量出来「不溢出」等于没量（R2 断言展开后历史行数 = 23）。
- *  - 断点真的切了才量得出差异：900 舞台 `.bd__dtabs` 左右内距 12px（`@container ≤980`），
- *    1280 舞台 20px（R3）。
+ *  - 断点真的切了才量得出差异：900 与 1280 舞台的 `.bd__dtabs` 内距不相等、且两宽落在
+ *    `board.css` 里 `@container bd-detail (max-width: Npx)` 某条断点的两侧（断点从 CSS 读，
+ *    不写死 12px / 20px 这类视觉数值，见 R3b）。
  *
  * ## 断言（逐行 `PASS/FAIL <id> <label> :: detail`）
  *
  *   R1 渲染成功、无 pageerror / console.error
  *   R2 两个舞台都真渲染了验收页签：`.bd__verifyrow` 命中 4、展开前历史行 0、展开后 23，
  *      15 个布局选择器逐个命中 ≥1（**命中 0 的选择器单独列出来判红**——写错一个类名就「不溢出」是假绿）
- *   R3 容器查询生效：900 舞台 `.bd__dtabs` 内距 12px、1280 舞台 20px，`.bd__detailwrap` 的
- *      `container-name` 是 `bd-detail`
+ *   R3 容器查询生效：`.bd__detailwrap` 的 `container-name` 是 `bd-detail`；两宽 `.bd__dtabs`
+ *      内距不相等，且 900 / 1280 落在 CSS 里 bd-detail 断点的两侧
  *   R4 夹具真的是「长」的：长结论文本在 DOM 里且长度 ≥60；`.bd__verifytitle` 至少一条真被截断
  *      （scrollWidth > clientWidth 且 text-overflow: ellipsis）；`.bd__verifycmd` 真在内部横向滚
  *   O<宽>a 舞台根（`.bd__detailwrap`）自身 scrollWidth ≤ clientWidth
@@ -362,15 +363,11 @@ async function build() {
   return dir
 }
 
+/* 找 Chrome 只有一处实现：`_render/browser-run.cjs` 的 `findChrome`。
+   它比这里原先那份严一档——`CHROME_PATH` 设了但文件不存在会直接抛错，不静默回落候选表
+   （回落的后果是「以为指定了路径，实际用另一个」，排查时看哪都对不上）。 */
 function findChrome() {
-  const cands = [
-    process.env.CHROME_PATH,
-    'C:/Program Files/Google/Chrome/Application/chrome.exe',
-    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
-    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google/Chrome/Application/chrome.exe') : null
-  ].filter(Boolean)
-  for (const p of cands) if (fs.existsSync(p)) return p
-  return null
+  return require(path.join(__dirname, '_render', 'browser-run.cjs')).findChrome()
 }
 
 /**
@@ -586,16 +583,24 @@ async function main() {
       WIDTHS.every((w) => measured[w].containerName === 'bd-detail'),
       JSON.stringify(Object.fromEntries(WIDTHS.map((w) => [w, measured[w].containerName])))
     )
+    /* 容器查询真的按宽度切了：不写死 12px / 20px 这类视觉数值，改判两件事——
+       (a) 两个舞台的内距不相等（真的走了两套规则），(b) 900 与 1280 落在 board.css 里
+       `@container bd-detail (max-width: Npx)` 某条断点的两侧（断点从 CSS 里读，改了数值不用改判据）。 */
+    const bps = Array.from(
+      fs.readFileSync(R('redesign/board.css'), 'utf8').matchAll(/@container bd-detail \(max-width: (\d+)px\)/g)
+    ).map((m) => Number(m[1]))
+    const straddles = bps.filter((bp) => 900 <= bp && 1280 > bp)
     chk(
       'R3b',
-      '@container ≤980 真的切了：900 舞台 .bd__dtabs 内距 12px、1280 舞台 20px',
-      measured[900].dtabsPadL === '12px' &&
-        measured[900].dtabsPadR === '12px' &&
-        measured[1280].dtabsPadL === '20px' &&
-        measured[1280].dtabsPadR === '20px',
-      JSON.stringify(
-        Object.fromEntries(WIDTHS.map((w) => [w, [measured[w].dtabsPadL, measured[w].dtabsPadR]]))
-      )
+      '容器查询真按宽度切了：900 与 1280 舞台的 .bd__dtabs 内距不相等，且两个宽度落在 board.css 里 bd-detail 断点的两侧',
+      straddles.length > 0 &&
+        measured[900].dtabsPadL !== measured[1280].dtabsPadL &&
+        measured[900].dtabsPadR !== measured[1280].dtabsPadR,
+      JSON.stringify({
+        bps,
+        straddles,
+        pads: Object.fromEntries(WIDTHS.map((w) => [w, [measured[w].dtabsPadL, measured[w].dtabsPadR]]))
+      })
     )
 
     /* ── R4：夹具真的是「长」的（不是拿一两条短数据蒙一条绿）── */

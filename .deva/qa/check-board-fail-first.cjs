@@ -25,7 +25,10 @@
  *  F6  重复：同一用例连跑两次 pass（history 两条 pass）→ 仍报，且与 F3 同口径
  *  F7  重复：fail 连写两次（history 两条 fail）→ 通过，fail-first 缺口不重复计
  *  F8  老卡豁免：enteredColumnAt 在分界之前 → 不因缺先红记录被拒
+ *  F8b 豁免判定本身：老卡 true、新卡 false
+ *  F8c 老数据缺 enteredColumnAt：只给 createdAt（门前）→ 仍豁免（回退 createdAt 的那一支）
  *  F9  新卡边界：enteredColumnAt 恰好等于分界 → 算新卡，仍要被拦
+ *  F9b 新卡缺 enteredColumnAt：只给 createdAt（门后）→ 仍算新卡、照报（回退不能变成恒豁免）
  *  F10 只豁免这一条：老卡缺 acceptance 推进「实现中」照样被拦（决策 5582391b 不放宽）
  *  F11 一条验收都没有 → 只报既有 verification 缺口，不重复报 fail-first
  *      （走 `failFirstVerdict` 的 `total === 0` 早退分支，**不受下面两处注入影响**）
@@ -39,13 +42,18 @@
  *
  * ## 反向注入（`--break` 必须精确打红 BREAK_WANT 里列的那几条，不是「有红就算」）
  *
- *   `--break=fail-first-always-true`  判定恒真 → F3 / F3b / F4 / F5 / F5b / F6 / F9 / F14 / F15b 变红
+ *   `--break=fail-first-always-true`  判定恒真 → F3 / F3b / F4 / F5 / F5b / F6 / F9 / F9b / F14 /
+ *                                     F15b / F16 变红
  *                                     （F11 不红：走 total===0 早退；F15 不红：黏性标记那条仍判 ok；
  *                                      F15b 红：`hit = list[0]` 让「不带 everFailed 的老数据」也被判 ok，
- *                                      对照那一侧正好掉下来）
- *   `--break=exempt-all`              老卡豁免恒真 → F3 / F3b / F4 / F5 / F5b / F6 / F8b / F9 / F14 /
- *                                      F15 / F15b 变红（F15 红：state 从 ok 变 exempt；F8b 红：豁免判定本身被改坏）
+ *                                      对照那一侧正好掉下来；F9b / F16 红：这两条都断言「该报 fail-first」，
+ *                                      判定恒真后缺口不再出现）
+ *   `--break=exempt-all`              老卡豁免恒真 → F3 / F3b / F4 / F5 / F5b / F6 / F8b / F9 / F9b /
+ *                                      F14 / F15 / F15b / F16 变红（F15 红：state 从 ok 变 exempt；
+ *                                      F8b 红：豁免判定本身被改坏；F9b / F16 红：豁免恒真后该报的缺口没了）
  *   `--break=ff-ignores-opts`         档位开关恒真 → F16 必红
+ *   `--break=ff-no-fallback`          老数据回退 `createdAt` 改成 `undefined` → F8c 必红
+ *                                     （F9b 仍绿：它那一侧本来就不该豁免；两侧一红一绿才说明分支持平）
  *
  * 用法：`node .deva/qa/check-board-fail-first.cjs`（退出码 0 = 全过）
  */
@@ -71,15 +79,21 @@ const BREAKS = {
   'ff-ignores-opts': {
     file: /[\\/]shared[\\/]board-gates\.ts$/,
     edits: [['  return opts?.requireFailFirst !== false', '  return true']]
+  },
+  'ff-no-fallback': {
+    file: /[\\/]shared[\\/]board-gates\.ts$/,
+    /* 老数据缺 enteredColumnAt 时不回退 createdAt（直接当新卡）→ F8c 必红。 */
+    edits: [['? card.enteredColumnAt : card.createdAt', '? card.enteredColumnAt : undefined']]
   }
 }
 
 /** 该红的断言 id：`finish()` 逐条核对是否真变红（只看退出码分不清「锚点过期」与「断言验到了」）。
  *  每一档都把**实际会红的全部 id** 列全，不只列「主要的几条」——漏列的 id 悄悄变绿时没人会发现。 */
 const BREAK_WANT = {
-  'fail-first-always-true': ['F3', 'F3b', 'F4', 'F5', 'F5b', 'F6', 'F9', 'F14', 'F15b'],
-  'exempt-all': ['F3', 'F3b', 'F4', 'F5', 'F5b', 'F6', 'F8b', 'F9', 'F14', 'F15', 'F15b'],
-  'ff-ignores-opts': ['F16']
+  'fail-first-always-true': ['F3', 'F3b', 'F4', 'F5', 'F5b', 'F6', 'F9', 'F9b', 'F14', 'F15b', 'F16'],
+  'exempt-all': ['F3', 'F3b', 'F4', 'F5', 'F5b', 'F6', 'F8b', 'F9', 'F9b', 'F14', 'F15', 'F15b', 'F16'],
+  'ff-ignores-opts': ['F16'],
+  'ff-no-fallback': ['F8c']
 }
 
 async function main() {
@@ -136,7 +150,9 @@ async function main() {
     features: [{ id: 'f1', text: '做的事', status: 'done' }],
     milestones: [
       { id: 'm1', stage: 'build', title: '实现', at: FRESH },
-      { id: 'm2', stage: 'cr', title: '代码审查', at: FRESH },
+      /* #214：cr 那条要带 CR 引用（或写明没走 CR），否则缺一条 `milestone-cr` 缺口，
+         下面「正常卡 closeoutGate 整体 ok」的断言就不是在验 fail-first 这一条了。 */
+      { id: 'm2', stage: 'cr', title: '代码审查', at: FRESH, link: { kind: 'cr', ref: '#123' } },
       { id: 'm3', stage: 'verify', title: '验收', detail: '通过', at: FRESH }
     ],
     ...over
@@ -281,6 +297,25 @@ async function main() {
   // F9 新卡边界：enteredColumnAt 恰好等于分界
   const boundary = base({ enteredColumnAt: SINCE, createdAt: SINCE, verifications: onlyPass(SINCE) })
   check('F9', '新卡边界：enteredColumnAt 恰等于分界 → 算新卡，仍被拦', keys(boundary).includes('fail-first'), keys(boundary))
+
+  /* F8c / F9b 老数据兼容分支：门上线前的卡没有 `enteredColumnAt` 这个字段，只能回退看 `createdAt`。
+     两侧都要钉住——缺了回退，老卡会被当新卡永远结不了项；回退写成恒真，新卡就被整条门放过了。 */
+  const legacyNoEntered = base({ createdAt: LEGACY, updatedAt: LEGACY, verifications: onlyPass(LEGACY) })
+  delete legacyNoEntered.enteredColumnAt
+  check(
+    'F8c',
+    '老数据缺 enteredColumnAt：只给 createdAt（门前）→ 仍豁免（failFirstExempt=true、不报 fail-first）',
+    api.failFirstExempt(legacyNoEntered) === true && !keys(legacyNoEntered).includes('fail-first'),
+    { exempt: api.failFirstExempt(legacyNoEntered), keys: keys(legacyNoEntered) }
+  )
+  const freshNoEntered = base({ createdAt: FRESH, updatedAt: FRESH, verifications: onlyPass(FRESH) })
+  delete freshNoEntered.enteredColumnAt
+  check(
+    'F9b',
+    '新卡缺 enteredColumnAt：只给 createdAt（门后）→ 仍算新卡、照报 fail-first（回退不能变恒豁免）',
+    api.failFirstExempt(freshNoEntered) === false && keys(freshNoEntered).includes('fail-first'),
+    { exempt: api.failFirstExempt(freshNoEntered), keys: keys(freshNoEntered) }
+  )
 
   // F10 只豁免「先失败后通过」这一条：老卡缺 acceptance 推进 building 照样被拦（决策 5582391b）
   const legacyNoAcc = base({
