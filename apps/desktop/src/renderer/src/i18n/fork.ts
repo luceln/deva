@@ -25,6 +25,14 @@ export const forkZhCN = {
     themeHint: '界面配色，可跟随系统',
     chatFontSizeHint: '对话正文的字号',
     closeToTrayHint: '关闭窗口后留在系统托盘，不退出应用',
+    /* #213 提示词扩展：两个规范注入开关（`promptExtras` 段，缺省 false）。规范正文在主进程。 */
+    promptExtras: {
+      methodGranularity: '拆方法',
+      methodGranularityHint: '每轮带上拆方法规范：函数多长算长（按语言给信号）、按业务动作拆、拆完证明行为没变',
+      observabilityTracing: '可观测性',
+      observabilityTracingHint: '每轮带上可观测性规范：先看项目现有 trace / 日志基建，再按 traceId 反查调用链或做最小埋点',
+      saveFailed: '无法保存这个开关，配置未写入磁盘'
+    },
     /* 更新相关三处悬浮提示：「关于」页的检查更新按钮、「更新」页的两行设置。 */
     update: {
       checkHint: '手动检查是否有新版本',
@@ -376,6 +384,9 @@ export const forkZhCN = {
       descStandard: '写文件前需通过校验的上下文简报；改界面前做基线对照；方案四段齐全；无验收标准不进「实现中」；提交门由「审批方式」判定',
       descStrict: '较「标准」更严：方案每段不少于 20 字；挂提交前本会话至少 1 轮 Review',
       saveFailed: '无法保存这一档，配置未写入磁盘',
+      /* 默认档是 off：这行只在选「关闭」时显示，告诉新用户门在哪、开了多出哪几道（句末无句号）。 */
+      offGuide:
+        '默认关闭：在上面选「标准」或「严格」开启后，写文件前要过上下文简报、改界面前做基线对照、方案需四段齐全、无验收标准不进「实现中」、提交前要你确认',
       /* ── #130 审批方式（与 level 正交）：质量/调研门怎么判、何时弹卡 ── */
       approvalLabel: '审批方式',
       approvalManual: '人工确认',
@@ -406,7 +417,7 @@ export const forkZhCN = {
       refresh: '刷新',
       empty: '还没有独立工作区。在新建会话时选「独立工作区」即可创建。',
       loadFailed: '读取工作区列表失败：{msg}',
-      storeUnreadable: '工作区记录文件无法读取，下面显示的不是全部工作区。可以在设置里重试，或检查 ~/.deva 下的记录文件。',
+      storeUnreadable: '工作区记录文件无法读取，下面显示的不是全部工作区。请在设置里重试。',
       notWired: '这个操作还没接通',
       detached: '分离头指针',
       unmanagedTitle: 'git 里登记、但不是 Deva 建的',
@@ -1446,7 +1457,7 @@ export const forkZhCN = {
       rollbackEvidenceDecisions: '失效的决策：',
       rollbackEvidenceItem: '- 「{conclusion}」（涉及 {scope}，{stage}级）',
       rollbackEvidenceSource:
-        '原文依据（`.deva/art/article.md:128`）：「如果评论涉及需求语义或范围变更，会回到 requirements 或 plan 阶段重新确认，而不是在当前层面硬改」。',
+        '规则原话：「如果评论涉及需求语义或范围变更，会回到 requirements 或 plan 阶段重新确认，而不是在当前层面硬改」。',
       /* 草稿转正 = **原地转成正式卡，列不动**（`board-card.ts` 的 `confirmDraft` 只清 draft/dragged）。
          文案必须如实说「转成正式卡」，不能说「进入下一列」——那会让人以为卡换了列。 */
       confirmed: '已确认，卡片已转为正式卡',
@@ -2142,6 +2153,13 @@ export const forkEn = {
     themeHint: 'Color scheme, may follow the system',
     chatFontSizeHint: 'Font size of conversation text',
     closeToTrayHint: 'Keep the app in the system tray after closing the window',
+    promptExtras: {
+      methodGranularity: 'Method granularity',
+      methodGranularityHint: 'Adds method-granularity rules to every turn: how long is too long (per language), split by business action, prove behaviour is unchanged after splitting',
+      observabilityTracing: 'Observability',
+      observabilityTracingHint: 'Adds observability rules to every turn: check the existing trace / log setup first, then trace a call chain by traceId or add minimal instrumentation',
+      saveFailed: 'Could not save this switch; the config file was not written'
+    },
     update: {
       checkHint: 'Check for a new version manually',
       acceptPreviewHint: 'When on, update checks include preview releases (in-app incremental updates apply to the Windows installer)',
@@ -2463,6 +2481,8 @@ export const forkEn = {
       descStandard: 'Validated context brief before writing files; baseline comparison before UI edits; four-section plans; acceptance criteria required before Building; the commit gate follows Approval',
       descStrict: 'Stricter than Standard: each plan section at least 20 characters; at least one Review round in this session before linking a commit',
       saveFailed: 'Could not save this level; the config file was not written',
+      offGuide:
+        'Off by default: pick Standard or Strict above to turn it on, and you then get a validated context brief before files are written, baseline comparison before UI edits, four-section plans, acceptance criteria before Building, and your confirmation before committing',
       approvalLabel: 'Approval',
       approvalManual: 'Manual',
       approvalAssisted: 'Trust-driven (default)',
@@ -2492,7 +2512,7 @@ export const forkEn = {
       refresh: 'Refresh',
       empty: 'No worktrees yet. Pick "separate worktree" when starting a new chat to create one.',
       loadFailed: 'Could not load worktrees: {msg}',
-      storeUnreadable: 'The worktree record file could not be read, so this is not the full list. Retry, or check the record file under ~/.deva.',
+      storeUnreadable: 'The worktree record file could not be read, so this is not the full list. Try again from Settings.',
       notWired: 'This action is not wired up yet',
       detached: 'detached HEAD',
       unmanagedTitle: 'Registered in git but not created by Deva',
@@ -3272,7 +3292,7 @@ export const forkEn = {
       rollbackEvidenceDecisions: 'Stale decisions:',
       rollbackEvidenceItem: '- "{conclusion}" ({scope}, {stage} level)',
       rollbackEvidenceSource:
-        'Source (`.deva/art/article.md:128`): "if the comment involves a change of requirement semantics or scope, it goes back to the requirements or plan stage for re-confirmation, rather than being patched in place."',
+        'Rule wording: "if the comment involves a change of requirement semantics or scope, it goes back to the requirements or plan stage for re-confirmation, rather than being patched in place."',
       /* Confirming a draft turns it into a regular card **in place, the column does not change**. */
       confirmed: 'Confirmed; the card is now a regular card',
       confirmFailed: 'Could not confirm this card; it may have changed',

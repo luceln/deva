@@ -36,6 +36,7 @@ import { BackupPane } from './BackupPane'
 import { WorktreePane } from './WorktreePane'
 import { BoardSettingsPanel } from './BoardSettings'
 import { AntiHandrollSetting } from './AntiHandrollSetting'
+import { PromptExtrasSetting } from './PromptExtrasSetting'
 import devaIcon from '../../../../build/icon.svg'
 import type { McpKV, McpServer, McpStatus, Persona, Skill } from '../mock/extensions'
 import { Markdown } from '../features/chat/Markdown'
@@ -256,6 +257,9 @@ function DialogPane(): React.JSX.Element {
       </div>
       {/* 质量护栏档位（#100）：原挂在「看板」分区，现归到「对话」——它管的是 AI 行为，不是看板偏好。 */}
       <AntiHandrollSetting />
+      {/* #213 提示词扩展：拆方法 / 可观测性两个规范注入开关，紧挨质量护栏——同属「AI 写代码时的规矩」，
+          与看板偏好、联网调研不是一类。组件自己出一张 `.cf-set` 卡片，不加小节标题（每页只有 tab 名一个标题）。 */}
+      <PromptExtrasSetting />
       {/* #144：联网调研（knowledge.network）。 */}
       <KnowledgeNetworkSettings />
     </>

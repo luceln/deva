@@ -18,7 +18,7 @@ export type ModelTrustLevel = 'high' | 'mid' | 'low'
  * readApprovalMode / readModelTrust）。新增字段改这里一处即可对照。
  */
 export interface AntiHandrollConfig {
-  /** 哪些门存在：`off` 全关 / `standard` 全开 / `strict` 加严。缺省 `standard`。 */
+  /** 哪些门存在：`off` 全关 / `standard` 全开 / `strict` 加严。缺省 `off`（不拦）。 */
   level?: 'off' | 'standard' | 'strict'
   /** 审批方式（与 level 正交）：`manual` / `assisted`（默认）/ `auto` / `off`。缺省不得回落成 `off`。 */
   approval?: ApprovalMode
@@ -94,6 +94,21 @@ export interface KnowledgeConfig {
     /** 相同 / 近似查询缓存有效期，毫秒（默认 24 小时；0 = 不读缓存）。 */
     cacheTtlMs?: number
   }
+}
+
+/**
+ * `config.json` 顶层 `promptExtras` 段（#213）：两个默认可选规范开关——「拆方法」「可观测性」。
+ *
+ * 只作文档与字段对照的单一声明：读取端是 `prompt-extras.ts` 的 `readPromptExtras`（严格 `=== true`
+ * 才算开，缺省 / 非布尔 / null 一律按关）；写入端是设置页发来的 `config:set` 补丁，由本文件的
+ * `mergePromptExtrasPatch` 与本段深合并后再落盘（保住同段另一个开关）；关着时两段规范一个字都不拼进
+ * 系统提示词，开了每轮自动带上（`chat-prompts.ts` 三处入口同口径）。
+ */
+export interface PromptExtrasConfig {
+  /** 「拆方法」：函数粒度信号、按业务动作拆、拆完证明行为没变（缺省关）。 */
+  methodGranularity?: boolean
+  /** 「可观测性」：先看现有 trace / 日志基建，按 traceId 反查调用链或做最小埋点（缺省关）。 */
+  observabilityTracing?: boolean
 }
 
 /**
@@ -607,6 +622,24 @@ export function mergeKnowledgePatch(patch: Record<string, unknown>): Record<stri
   return { ...patch, knowledge: merged }
 }
 
+/**
+ * 把补丁里的 `promptExtras` 段**深合并**（一层：键合并，值整体替换）到磁盘上的 `promptExtras` 上。
+ *
+ * 与 `mergeAntiHandrollPatch` / `mergeKnowledgePatch` 同一个理由：`setConfig` 顶层是替换语义，设置页
+ * 只写 `{promptExtras:{methodGranularity:true}}` 会把这个对象整个换掉，把同段的 `observabilityTracing`
+ * 一起抹掉——用户只开了「拆方法」一个开关，另一格却静默关掉了（而且看起来像随机回弹）。
+ */
+export function mergePromptExtrasPatch(patch: Record<string, unknown>): Record<string, unknown> {
+  if (!patch || typeof patch !== 'object') return patch
+  if (!Object.prototype.hasOwnProperty.call(patch, 'promptExtras')) return patch
+  const inc = patch.promptExtras
+  if (inc === undefined) return patch // undefined = 删键，原样交给 setConfig
+  if (!inc || typeof inc !== 'object' || Array.isArray(inc)) return patch
+  const diskRaw = peekConfigForMerge().promptExtras
+  const disk = diskRaw && typeof diskRaw === 'object' && !Array.isArray(diskRaw) ? (diskRaw as Record<string, unknown>) : {}
+  return { ...patch, promptExtras: { ...disk, ...(inc as Record<string, unknown>) } }
+}
+
 /** 一条排队补丁的应用结果（裸下标，由调用方包成自己的失败类型——config 层不 import 导入协议）。 */
 export interface HeldPatchOutcome {
   /** 应用失败的补丁下标（落盘失败）。 */
@@ -636,7 +669,7 @@ export function applyHeldPatches(held: Array<Record<string, unknown>>): HeldPatc
     if (Object.prototype.hasOwnProperty.call(patch, 'models')) touchedModels = true
     const r = patch.removedProviders
     if (Array.isArray(r)) for (const id of r) if (typeof id === 'string') removedIds.add(id)
-    if (!setConfig(mergeKnowledgePatch(mergeAntiHandrollPatch(mergeModelsPatch(patch))))) failures.push({ index })
+    if (!setConfig(mergePromptExtrasPatch(mergeKnowledgePatch(mergeAntiHandrollPatch(mergeModelsPatch(patch)))))) failures.push({ index })
   }
   return { failures, touchedModels, removedIds }
 }
@@ -907,7 +940,7 @@ export function registerConfigIpc(getWindow: () => BrowserWindow | null): void {
       if (patch && typeof patch === 'object') heldPatches.push(patch)
       return { ok: true, queued: true }
     }
-    const ok = setConfig(mergeKnowledgePatch(mergeAntiHandrollPatch(mergeModelsPatch(patch))))
+    const ok = setConfig(mergePromptExtrasPatch(mergeKnowledgePatch(mergeAntiHandrollPatch(mergeModelsPatch(patch)))))
     return { ok, ...(ok ? {} : { error: 'config-write-failed' }) }
   })
 }
