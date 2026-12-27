@@ -23,7 +23,8 @@ import type {
   BoardCard,
   BoardCardCheck,
   BoardColumn,
-  BoardTestGateReason
+  BoardTestGateReason,
+  BoardVerification
 } from './board-protocol'
 import { BOARD_COLUMN_ORDER, effectiveCardType, isBlockingComment } from './board-protocol'
 import { missingCoreRecords } from './board-record-gaps'
@@ -238,6 +239,8 @@ export interface CloseoutItemGap {
     | 'verification-pass'
     /* #58 测试门：卡上配置了测试命令但最近一次检查未通过 / 未跑过 / 已过期。 */
     | 'test'
+    /* #209 测试前置：至少一条验收要留下过「先 fail 后 pass」的运行记录。 */
+    | 'fail-first'
     /* #84 功能点：还有没做完（todo）的条目。已废弃（dropped）的不算。 */
     | 'feature-open'
   label: string
@@ -268,6 +271,7 @@ export function closeoutGateExempt(card: BoardCard, cards: readonly BoardCard[])
  * 判定口径（#51）：提交 ≥1、`cr` 阶段里程碑、`verify` 阶段里程碑、`build` 阶段里程碑、
  * 至少一条 `result === 'pass'` 的验收；原有决策 / 验收 / 提交存在性检查保留。
  * 归类（归类）与回收站 / 已丢弃卡的豁免由调用方按 `closeoutGateExempt` 先判。
+ * #209 追加一条：至少一条验收留下过「先 fail 后 pass」的运行记录（`failFirstVerdict`）。
  */
 /**
  * 结项门**开始要求 cr 里程碑**的时刻（epoch ms）。
@@ -311,6 +315,108 @@ export function crAbsenceNoted(card: BoardCard): boolean {
   }
   for (const c of card.comments ?? []) texts.push(String(c.body ?? ''))
   return texts.some((t) => CR_ABSENT_NOTE.test(t))
+}
+
+// ── 测试前置证据链（#209）─────────────────────────────────────────────────────
+
+/**
+ * 「先失败后通过」这道门**开始要求**的时刻（epoch ms）。
+ *
+ * 引入：#209（用户 2026-12-26 拍板「测试必须前置」）。取本门上线当日零点——这道门按「天」分档，
+ * 逐秒精度只会让判据更脆（同 `CR_GATE_SINCE` 的分界思路）。
+ *
+ * **为什么以 `enteredColumnAt` 为界，而不是 `createdAt`**：这道门问的是「这张卡进到当前这一列之后，
+ * 有没有按测试前置跑过一轮」。门上线前就停在列里的卡，当时没有任何规则要求先红，拿它去卡后来的门
+ * 等于追溯立法；上线后才进列的卡（含老卡被推进）规则就在，必须走。
+ *
+ * **只放宽「先失败后通过」这一条**：老卡缺 `acceptance` 推进「实现中」照样被拦——那是 DoR 的本意，
+ * 决策 `5582391b`（2026-12-20 已确认）明确否掉了老卡 acceptance 豁免。两条规则对象不同，别混。
+ */
+export const FAIL_FIRST_SINCE = Date.parse('2026-12-27T00:00:00+08:00')
+
+/**
+ * 「先失败后通过」的判定结果。
+ *
+ * 六种态：`ok`（有一条先红后绿）/ `exempt`（老卡，本门不适用）/ `no-verification`（一条验收都没有，
+ * 由既有 `verification` 缺口报，本门不重复报）/ `no-fail`（都一次就过）/ `latest-fail`（先红过但最新又红）/
+ * `latest-pending`（先红过但还没跑完）。后三种要**三种不同文案**：改的人要一眼看出该补哪一步。
+ */
+export type FailFirstState =
+  | 'ok'
+  | 'exempt'
+  | 'no-verification'
+  | 'no-fail'
+  | 'latest-fail'
+  | 'latest-pending'
+
+export interface FailFirstVerdict {
+  ok: boolean
+  state: FailFirstState
+  /** `ok` 时命中的那条用例；`latest-fail` / `latest-pending` 时是最新还没过的那条。 */
+  title?: string
+  /** 卡上有多少条验收（写进缺口文案，让人知道扫了多少条）。 */
+  total: number
+}
+
+/**
+ * 这张卡是不是「门上线前就进列」的老卡（#209 豁免）。
+ * `enteredColumnAt` 缺失（老数据）时退回 `createdAt`——两者都缺才会算新卡。
+ */
+export function failFirstExempt(card: BoardCard): boolean {
+  const at =
+    typeof card.enteredColumnAt === 'number' && card.enteredColumnAt > 0 ? card.enteredColumnAt : card.createdAt
+  return typeof at === 'number' && at < FAIL_FIRST_SINCE
+}
+
+/**
+ * 逐条验收判定「先失败后通过」（**纯函数，判据直调**）。
+ *
+ * 语义（弱档，用户 2026-12-26 拍板）：**至少一条** `verification` 满足
+ * 「`history` 里出现过 `result='fail'`、当前 `result='pass'`」即可，不要求每条 `acceptance` 都配。
+ * 当前那次结果**不算**进「失败过」——只看 `history`（同 `title` 重跑时旧的结论自动进 `history`）。
+ */
+export function failFirstVerdict(card: BoardCard): FailFirstVerdict {
+  const list = card.verifications ?? []
+  const total = list.length
+  if (total === 0) return { ok: false, state: 'no-verification', total }
+  if (failFirstExempt(card)) return { ok: true, state: 'exempt', total }
+  /* 只看 history：当前 result 是「最新一次」，失败过是指以前某次红过。 */
+  const everFailed = (v: BoardVerification): boolean => (v.history ?? []).some((h) => h.result === 'fail')
+  const hit = list.find((v) => everFailed(v) && v.result === 'pass')
+  if (hit) return { ok: true, state: 'ok', title: hit.title, total }
+  const regressed = list.find((v) => everFailed(v) && v.result === 'fail')
+  if (regressed) return { ok: false, state: 'latest-fail', title: regressed.title, total }
+  const pending = list.find((v) => everFailed(v) && v.result === 'pending')
+  if (pending) return { ok: false, state: 'latest-pending', title: pending.title, total }
+  return { ok: false, state: 'no-fail', total }
+}
+
+/** 把「先失败后通过」的判定拼成结项缺口（缺口 + 补法成对，三种态三句话）。 */
+function failFirstGap(v: FailFirstVerdict): CloseoutItemGap {
+  if (v.state === 'latest-fail') {
+    return {
+      key: 'fail-first',
+      label: '先失败后通过',
+      detail: `用例「${v.title}」先失败过，但最新一次又是 fail（回归）`,
+      fix: `把「${v.title}」重新跑到 pass：同一个 title 再调 board_verify 记 pass，旧的 fail 自动进 history`
+    }
+  }
+  if (v.state === 'latest-pending') {
+    return {
+      key: 'fail-first',
+      label: '先失败后通过',
+      detail: `用例「${v.title}」先失败过，但最新一次还是 pending（没跑完）`,
+      fix: `跑完「${v.title}」，同一个 title 再调 board_verify 记 pass（最新的那次是 pass 才算通过）`
+    }
+  }
+  return {
+    key: 'fail-first',
+    label: '先失败后通过',
+    detail: `现有 ${v.total} 条验收里没有任何一条留下过失败记录（都是一次就 pass）——没有先失败的运行记录`,
+    fix:
+      '按测试前置走一遍：先用 board_verify 记一条 fail（先写判据跑出红的那次，或用 --break 反向注入把实现改坏得到），' +
+      '实现后同一个 title 再记一条 pass（旧的 fail 自动进 history）；至少一条用例满足即可'
+  }
 }
 
 export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
@@ -383,6 +489,17 @@ export function closeoutItemGaps(card: BoardCard): CloseoutItemGap[] {
       fix: '用 board_verify 跑一条通过（result=pass）'
     })
   }
+
+  /*
+   * **测试前置的证据链**（#209）：至少一条验收留下过「先 fail 后 pass」的运行记录。
+   *
+   * 判定在 `failFirstVerdict`（纯函数，判据直调）；这里只决定「什么态才报缺口」：
+   *  - 一条验收都没有（`no-verification`）时**不重复报**——上面 `verification` 那条已经说了「还没有验收」；
+   *  - `exempt`（门上线前就进列的老卡）不报；
+   *  - 其余三种态各报一句不同的话（无先红记录 / 最新回归 fail / 最新还 pending）。
+   */
+  const failFirst = failFirstVerdict(card)
+  if (!failFirst.ok && failFirst.state !== 'no-verification') gaps.push(failFirstGap(failFirst))
 
   /*
    * **功能点还有没做完的**（#84，用户原话「功能点必须全部完成才能结项」）。

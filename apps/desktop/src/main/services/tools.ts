@@ -272,6 +272,17 @@ const BOARD_TARGET_PROP = {
   required: ['cardId', 'projectId', 'cardType', 'parentId', 'revision']
 }
 
+/**
+ * 验收标准的三自检 + 指认验证方式（#209）。
+ *
+ * 三处描述共用这一句：`board_update` 描述正文里的那条 bullet、它的 `acceptance` 参数、
+ * `knowledge_brief` 的 `acceptance` 回填。**各写一套措辞必然会有一处停在上一个口径**，
+ * 而模型看的就是描述——所以合成一个常量，别在三个地方各抄一遍。
+ */
+const ACCEPTANCE_RULE =
+  '**每条验收都要过三自检**：① 能写成一条断言；② 两个人读结论一致；③ 能自动或规则判定。' +
+  '每条后面跟「验证：判据文件名 或 命令」（例：`验证：.deva/qa/check-x.cjs`）——没有验证方式的验收不算验收。'
+
 /** 完整定义。工具表用的是下面的 toolSpecs：按需加载的几个换成一句话描述 + 参数骨架。 */
 const fullToolSpecs: ToolSpec[] = [
   {
@@ -953,6 +964,10 @@ const fullToolSpecs: ToolSpec[] = [
       '一条也是数组也可以（`items: [一条]`）。只写一条时用顶层字段即可。\n\n' +
       '**如实写**：跑过就是 pass，没跑就 pending，跑失败了写 fail（`evidence` 里放真实输出）。' +
       '这条记录是给用户看的账，谎报不会让代码变对，只会让人以为验过了。\n\n' +
+      '**测试前置（#209）：先记 fail，再记 pass**。先按验收标准写判据、跑一次把失败输出留成 `result: "fail"`' +
+      '（`evidence` 放红的那次输出；`--break` 反向注入把实现改坏得到的那次也算），' +
+      '实现后**同一个 `title`** 再记 `result: "pass"`——重跑同 title 时旧的 fail 自动进 `history`。' +
+      '结项门要求**至少一条**用例满足「history 里出现过 fail、当前是 pass」，没有就先红一次再补，别一次就写 pass。\n\n' +
       '**验收带来新事实就更新概览**：某个猜想被证伪、实现比原计划少一块，用 `board_update` 把结论并进描述；' +
       '新冒出来要做的事落成 `board_feature` 条目——别只留在验收结论里。',
     inputSchema: {
@@ -1230,7 +1245,9 @@ const fullToolSpecs: ToolSpec[] = [
       '· `board_get` 回执里出现「描述落后」缺口（说明描述比最新留痕旧）。\n\n' +
       '· **只改你传的字段**：传 `description` 改描述正文（整体替换，不是追加）；传 `title` 改标题；传 `acceptance` 改验收标准（整体替换，传 `null` 或空数组 = 清空）；其余字段一概不动。\n' +
       '· **验收标准（`acceptance`）**：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发）。' +
-      '推进到「实现中（building）」前必须非空（`standard` / `strict` 档，`off` 档不拦）；与「验收」页签的验收证据（`board_verify`）不是一回事。\n' +
+      '推进到「实现中（building）」前必须非空（`standard` / `strict` 档，`off` 档不拦）；与「验收」页签的验收证据（`board_verify`）不是一回事。' +
+      ACCEPTANCE_RULE +
+      '\n' +
       '· 技术上有兜底：旧正文自动进「描述历史」（最多留 5 版，可回滚），并记 `descriptionUpdatedAt` / `descriptionUpdatedBy`。\n' +
       '  但**别把它当草稿纸**——概览写的是当前真相，不是改动流水。\n' +
       '· **已结项 / 在回收站里的卡会被拒**（结项、丢弃是终态，改不了）。\n' +
@@ -1248,7 +1265,8 @@ const fullToolSpecs: ToolSpec[] = [
           items: { type: 'string' },
           description:
             '验收标准（可选）：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发）。整体替换；' +
-            '传空数组或 null 清空；不传 = 不改。'
+            '传空数组或 null 清空；不传 = 不改。' +
+            ACCEPTANCE_RULE
         }
       },
       required: ['cardId', 'target']
@@ -1358,7 +1376,10 @@ const fullToolSpecs: ToolSpec[] = [
       '- **设置**：传 `command`（如 `npm test`、`node .deva/qa/check-x.cjs`），可带 `timeoutMs`（缺省 120000，范围 100–600000）。\n' +
       '- **清空**：`command` 传 `null` 或空串（清空后不跑测试、门直接放行；旧卡缺省即未配，不迁移）。\n' +
       '- **执行方式**：命令不经 shell，只拆成「可执行文件 + 参数」；不支持管道 / 重定向 / `&&` / `;` / `$()`，' +
-      '复合逻辑请写进 npm 脚本。工作目录取这张卡所属看板项目的根目录（项目没绑定目录时会被拒绝）。',
+      '复合逻辑请写进 npm 脚本。工作目录取这张卡所属看板项目的根目录（项目没绑定目录时会被拒绝）。\n' +
+      '- **什么时候配（#209）**：**有行为类验收标准的卡就配**——`command` 指向本次判据' +
+      '（如 `node .deva/qa/check-x.cjs`）或 npm 脚本，由测试门在当前 HEAD 真跑一遍。' +
+      '它与「先失败后通过」的证据链互补：门查历史证据（有没有先红过），`testCommand` 查此刻跑不跑得通。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1521,7 +1542,12 @@ const fullToolSpecs: ToolSpec[] = [
         rejected: { type: 'array', items: { type: 'string' }, description: '回填：考虑过什么、为什么不选（至少 1 条）。' },
         selfBuild: { type: 'string', description: '回填：自研理由（前四类为何都不行）；没有自研给空串。非空时本轮须先经 ask_user 让用户拍板。' },
         outOfScope: { type: 'array', items: { type: 'string' }, description: '回填：不做什么（至少 1 条）。' },
-        acceptance: { type: 'array', items: { type: 'string' }, description: '回填：验收标准（正常 / 空 / 长 / 错 / 重复 / 并发 / 审美与操作便利，至少 1 条）。' },
+        acceptance: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            '回填：验收标准（正常 / 空 / 长 / 错 / 重复 / 并发 / 审美与操作便利，至少 1 条）。' + ACCEPTANCE_RULE
+        },
         restatement: {
           type: 'string',
           description: '回填：用上面 terms 的术语重写后的需求（light / full 必填，非空）。'

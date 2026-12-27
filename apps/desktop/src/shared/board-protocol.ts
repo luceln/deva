@@ -1184,7 +1184,14 @@ export interface BoardVerification {
   evidence?: string
   /** 最近一次运行的时间（epoch ms）。 */
   createdAt: number
-  /** 历史运行（不含最新那次）；默认不展开展示。 */
+  /**
+   * 历史运行（不含最新那次）；默认不展开展示。
+   *
+   * **它是结项门「先失败后通过」的证据来源**（#209）：至少一条用例的 `history` 里出现过
+   * `fail`、当前 `result === 'pass'`，结项才算走过测试前置（判定在
+   * `board-gates.ts` 的 `failFirstVerdict`）。所以别把旧的 fail 从 `history` 里删掉——
+   * 删了就变成「一次就 pass」，那正是这道门要抓的形态。
+   */
   history?: BoardVerificationRun[]
 }
 
