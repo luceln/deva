@@ -231,18 +231,25 @@ export function seedForResearch(input: {
  *    落到另一个项目，于是「用户看到的卡」与「落下的卡」不是同一件事；
  *  - `sessionTitle`：写进 `claims.name` 的那行，同理要定格（会话可能在此期间改名）；
  *  - `dup`：提议时判重的结果。确认时**不重新判重**：判重是「提议时刻的事实」，再算一次会让
- *    同一张卡前后提示不一致，而且用户正是看过那句提示才点的按钮。
+ *    同一张卡前后提示不一致，而且用户正是看过那句提示才点的按钮；
+ *  - `description`：AI 提议时给的卡描述（#216）。`board_propose_create` 的 schema 早就承诺了能写描述，
+ *    但以前 handler 没读、种子也没带，模型传了就静默丢。现在**传了就进种子**（空白 / 没传不带键），
+ *    确认建卡时写进新卡的 `description`。
  */
 export function seedForCreate(input: {
   projectId: string
   sessionTitle: string
   dup?: { seq: number; title: string; draft: boolean; closed: boolean }
+  description?: string
 }): ReqProposalSeed {
   return {
     kind: 'reqcard',
     projectId: input.projectId,
     sessionTitle: input.sessionTitle,
-    ...(input.dup ? { dup: input.dup } : {})
+    ...(input.dup ? { dup: input.dup } : {}),
+    ...(typeof input.description === 'string' && input.description.trim()
+      ? { description: input.description }
+      : {})
   }
 }
 

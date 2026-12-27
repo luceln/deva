@@ -1071,9 +1071,10 @@ function reqBlockFromSeed(
     return {
       kind: 'reqcard',
       id: toolUseId,
-      // 卡面（标题/正文/类型）只能从工具入参取（`board_propose_create` 不写盘，板上没有卡）。
+      // 标题只能从工具入参取（`board_propose_create` 不写盘，板上没有卡）；描述优先读种子（#216），
+      // 缺则回落入参——老边车里没有 `description`，只读种子会让老对话的 B 卡描述变空白。
       title: str(a.title),
-      desc: str(a.description),
+      desc: typeof seed.description === 'string' ? seed.description : str(a.description),
       cardKind: a.kind === 'bug' ? 'bug' : 'req',
       sessionTitle: seed.sessionTitle,
       // 判重命中才带 `dup`（命中才带键、没命中不带，与重建同一写法）。

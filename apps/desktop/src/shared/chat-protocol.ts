@@ -1190,7 +1190,10 @@ export type ReqProposalSeed =
    *    再解析一次就会落到另一个项目（用户看到的卡与落下的卡不是同一件事）；
    *  - `sessionTitle`：「创建并认领」写进 `claims.name` 的那行，同理要定格；
    *  - `dup`：提议时判重命中的结果。**确认时不重新判重**——判重是「提议时刻的事实」，
-   *    确认时再算会让同一张卡前后提示不一致（而且用户已经看过那句提示才点的按钮）。
+   *    确认时再算会让同一张卡前后提示不一致（而且用户已经看过那句提示才点的按钮）；
+   *  - `description`：AI 提议时给的卡描述（#216）。进种子是因为确认时「用户没改描述」也要把
+   *    AI 那段落到卡上，而确认路径只能从 tool_use 入参读——入参被截断 / 历史被改写后就读不回来。
+   *    和 `dup` 一样是**提议时刻的快照**；**空描述 / 没传时不带这个键**（不是 undefined）。
    */
   | {
       kind: 'reqcard'
@@ -1205,6 +1208,8 @@ export type ReqProposalSeed =
        * 判断顺序（与 `dupHintOf()` 逐条对应）：先 `closed`、再 `draft`、否则普通。
        */
       dup?: { seq: number; title: string; draft: boolean; closed: boolean }
+      /** AI 提议的卡描述（#216）。没传 / 空白时**不带这个键**；确认建卡时写进卡的 `description`。 */
+      description?: string
     }
   /**
    * G 结项提议（`board_propose_closeout`）：不写盘，只登记提议；用户确认后由 `chat:resolve-req` 调

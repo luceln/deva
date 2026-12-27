@@ -1184,6 +1184,7 @@ const fullToolSpecs: ToolSpec[] = [
       '但这只做**精确**比对——标题写法差得远就不会命中，所以你自己**仍应先 `board_search` 看一眼**。\n\n' +
       '## 边界\n' +
       '· `project` 与 `board_create` 同口径：省略按当前挂载目录推导，推导不出会报错要求显式指定；\n' +
+      '· 传了 `description` 会随提议定格进种子，用户点「创建并认领」时写进新卡描述（用户在卡上改过则以改过的为准）；\n' +
       '· 用户点「不建」→ 板上**确实什么都没留**（本工具本来就没写盘）；\n' +
       '· 用户点「创建并认领」→ 建一张**正式卡**（`draft: false`）并认领给当前会话。',
     inputSchema: {
@@ -4799,6 +4800,7 @@ async function runBoardProposeCreate(a: Record<string, unknown>, ctx: ToolContex
   const seed = seedForCreate({
     projectId,
     sessionTitle,
+    ...(typeof a.description === 'string' ? { description: a.description } : {}),
     ...(dup ? { dup: { seq: dup.seq, title: dup.title, draft: dup.draft, closed: dup.closed } } : {})
   })
 

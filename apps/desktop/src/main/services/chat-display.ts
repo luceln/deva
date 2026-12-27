@@ -554,7 +554,9 @@ function reqCardBlock(
       kind: 'reqcard',
       id: toolUseId,
       title: str(a.title),
-      desc: str(a.description),
+      /* 描述优先读种子（#216），缺则回落工具入参：老边车没有 `description`，只读种子会让老对话里
+         的 B 卡描述变空白（同 `reqdecision` 的 conclusion 口径）。 */
+      desc: typeof seed.description === 'string' ? seed.description : str(a.description),
       cardKind: a.kind === 'bug' ? 'bug' : 'req',
       sessionTitle: seed.sessionTitle,
       /* 判重命中才带 `dup`（与 `entry.error` 同一写法：命中才带、没命中不带键，不是 undefined）。

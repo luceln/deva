@@ -264,9 +264,11 @@ function resolveCreate(
   const description =
     typeof payload?.description === 'string'
       ? payload.description
-      : typeof input.description === 'string'
-        ? input.description
-        : undefined
+      : typeof seed.description === 'string'
+        ? seed.description
+        : typeof input.description === 'string'
+          ? input.description
+          : undefined
 
   if (!yes) {
     /* 「不建」：**一次写入口都不调**。板上本来就没有这张卡（工具没写盘），所以什么都不用做。
