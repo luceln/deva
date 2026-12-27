@@ -74,7 +74,7 @@ export const BOARD_GUIDE = [
   '- 每次交付 / 推进后要补的留痕清单（**回合收尾会替你查一遍缺口、以及「哪一块多久没动」，但那要等用户下一次开口才带进来，别拿它当兜底**）：① 决策——方案定了就用 board_propose_decision 记一条，reason 写清为什么选它；② 里程碑——往前换列已自动回刷一条，需要「为什么 / 卡在哪 / 验证了什么」的细节时再补一次 board_milestone；③ 进展评论——做了什么、发现了什么、怎么解决的；④ 验收——跑过就写 pass，没跑写 pending，失败写 fail 并附真实输出。',
   '- 工作项进度用 board_child_state：「先不做」＝shelved: true（**不改变状态**，解冻后回到原状态），「不做了」＝state 取 dropped，两件事别混。已搁置时改状态会被拒，要先解冻。',
   '- 整理已有看板（迁移）：老卡（没有 cardType 字段、因有工作项被读成归类）用 board_set_card_type 显式改成 category；散卡挂上归类 / 从归类移出 / 换归类用 board_assign_child（parentId 传归类卡 id，移出传 null）。两者都按 target 快照校验；名下还有工作项的归类不能改成工作项，要先逐张移出或换归类。',
-  '- 里程碑用 board_milestone 回刷（**你写，界面只读**）：推进到一个阶段就在时间线上记一条「发生了什么事」。同一个 stage 可以写多条（推进被退回又来一次 = 两件事），别为了「去重」把它合并成一条。link 只能带 commit（本版没有 CR 实体）；把「为什么/细节」写进 detail。',
+  '- 里程碑用 board_milestone 回刷（**你写，界面只读**）：推进到一个阶段就在时间线上记一条「发生了什么事」。同一个 stage 可以写多条（推进被退回又来一次 = 两件事），别为了「去重」把它合并成一条。link 可带 commit（`{ kind: "commit", ref }`）或 CR（`{ kind: "cr", ref }`，ref 是 CR 编号 / 链接 / 标识）；cr 那条没有 CR 引用就在 detail 写明为什么没走 CR。把「为什么/细节」写进 detail。',
   '- **概览（描述）必须随留痕更新**：描述是这张卡的「现在是什么状态、为什么」，不是流水账。写完决策 / 验收 / 里程碑、或推进到新阶段后，回头看一眼描述——它对不上现在的结论就用 board_update 重写（旧的并进新的，别只追加一句）。旧正文会自动进「描述历史」（最多 5 版，可回滚），所以放心改。board_get 会打出「描述最后更新」与历史摘要；出现「描述落后」缺口就是在提醒你这件事。技术上有兜底不等于可以偷懒：概览写的是当前真相。',
   '- 决策要落到功能点上：决策只装「定了什么、为什么」，可勾的条目在 features。已确认的决策 ≥1 而功能点还是空的，board_get 会报缺口——把「接下来真正要做的事」用 board_feature 落成条目（做完标 done，决定不做标 dropped 并写理由）。',
   '- 结项前功能点必须全部了结：还有 todo 的条目会被拦下，先标 done 或 dropped。',
@@ -243,7 +243,6 @@ export {
 export {
   addMilestone,
   canResolveCommit,
-  CR_ENTITY_EXISTS,
   milestoneReminders,
   type BoardMilestoneInput
 } from './board-milestone'

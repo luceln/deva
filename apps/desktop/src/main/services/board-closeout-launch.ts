@@ -83,7 +83,7 @@ function noticeBody(card: BoardCard): string {
     '请按下面几步做结项：',
     `1. 先 \`board_get\` 读这张卡（${card.id}）的完整留痕：描述、决策（含被否方案与理由）、提交、验收、评论。`,
     '2. 若结项条件有缺项（决策 / 验收 / 提交任一为空、缺 `pass` 验收、或缺 build / cr / verify 阶段里程碑时，`board_propose_closeout` 会被拒并点名缺哪项），',
-    '   先补齐再提议：决策用 `board_propose_decision`（要用户在卡上确认）、验收用 `board_verify` 记证据（至少一条 result=pass）、提交用 `board_link_commit` 挂上、里程碑用 `board_milestone` 补 build / cr / verify。',
+    `   先补齐再提议：决策用 \`board_propose_decision\`（要用户在卡上确认）、验收用 \`board_verify\` 记证据（至少一条 result=pass）、提交用 \`board_link_commit\` 挂上、里程碑用 \`board_milestone\` 补 build / cr / verify（cr 那条：有 CR 编号或链接就带 \`link: { kind: 'cr', ref: '...' }\`，没有独立 CR 就在 detail 写明原因）。`,
     '3. 据此拟四组结项内容：',
     '   · `stable1`（这次定下来的事实）/ `stable2`（值得沉淀的做法）',
     '   · `improve1`（下次该照做的有效经验）/ `improve2`（下次该避免的弯路）',

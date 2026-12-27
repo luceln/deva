@@ -489,7 +489,7 @@ function actVerify(a: Record<string, unknown>): PlusActResult {
   }))
 }
 
-/** 记里程碑（`addMilestone`）：stage 六值 / title 空值由服务层判；本版无 CR 实体，link.kind:'cr' 会被拒。 */
+/** 记里程碑（`addMilestone`）：stage 六值 / title 空值 / link.kind 与 ref 由服务层判（#214 起支持 `kind: 'cr'`）。 */
 function actMilestone(a: Record<string, unknown>): PlusActResult {
   const id = str(a.id)
   if (!id) return invalid('milestone 缺少 id')

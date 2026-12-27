@@ -87,10 +87,12 @@ const fullRecords = () => ({
   decisions: [{ id: 'd0', conclusion: '定了', reason: '因为 X', scope: 'main', stage: 'scope', status: 'confirmed', decidedBy: 'user', createdAt: Date.now() - DAY }],
   verifications: [{ id: 'v0', title: '用例', category: 'positive', result: 'pass', createdAt: Date.now() - DAY, runs: [] }],
   commits: [{ sha: 'abcdef1234', message: 'feat: x', at: Date.now() - DAY }],
-  /* #51 结项条件也齐：build / cr / verify 三个阶段里程碑 + 至少一条 pass 验收。 */
+  /* #51 结项条件也齐：build / cr / verify 三个阶段里程碑 + 至少一条 pass 验收。
+     #214 起 cr 那条不只要求「有这个 stage」：要带 CR 引用（`link.kind: 'cr'`）或写明为什么没走 CR，
+     否则这张卡会报「cr 阶段里程碑既没有 CR 引用，也没写明为什么没走 CR」——它就不是「齐备」了。 */
   milestones: [
     { id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' },
-    { id: 'm1', at: Date.now() - DAY, stage: 'cr', title: 'CR 完成' },
+    { id: 'm1', at: Date.now() - DAY, stage: 'cr', title: 'CR 完成', link: { kind: 'cr', ref: '#123' } },
     { id: 'm2', at: Date.now() - DAY, stage: 'verify', title: '验收通过' }
   ],
   /* 「齐备」是**五块**齐备：评论也算一块，漏了它这张卡就是「评论 0 条（空）」，

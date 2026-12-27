@@ -1227,7 +1227,12 @@ export interface BoardMilestone {
   stage: 'clarify' | 'plan' | 'build' | 'cr' | 'verify' | 'close'
   title: string
   detail?: string
-  /** 关联链接：一次提交或一个 CR。 */
+  /**
+   * 关联链接：一次提交（`commit`，`ref` 是 sha），或一次 CR（`cr`，#214 启用：
+   * `ref` 是 CR 的编号 / 链接 / 标识，如 `#123`、一条链接、`CR-7`；只有「非空」一条校验，
+   * 不做 git 校验也不生成可点链接，界面按 `CR <ref>` 文本渲染）。
+   * 没走独立 CR 的卡不带 link，把原因写进 `detail`——结项门认二者其一。
+   */
   link?: { kind: 'commit' | 'cr'; ref: string }
 }
 

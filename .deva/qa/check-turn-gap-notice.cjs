@@ -103,7 +103,9 @@ const FULL = {
   commits: [{ sha: 'abcdef1234', message: 'feat: x', at: Date.now() - DAY }],
   milestones: [
     { id: 'm0', at: Date.now() - DAY, stage: 'build', title: '推进到实现中' },
-    { id: 'm1', at: Date.now() - DAY, stage: 'cr', title: 'CR 完成' },
+    /* #214：cr 那条要带 CR 引用（或写明为什么没走 CR），否则这张「齐备卡」会多出一条
+       `milestone-cr` 缺口，T13/T14 就不是在验「齐备的卡一个字不加」了。 */
+    { id: 'm1', at: Date.now() - DAY, stage: 'cr', title: 'CR 完成', link: { kind: 'cr', ref: '#123' } },
     { id: 'm2', at: Date.now() - DAY, stage: 'verify', title: '验收通过' }
   ]
 }

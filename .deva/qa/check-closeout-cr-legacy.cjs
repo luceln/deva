@@ -75,7 +75,8 @@ function breakPatch(src) {
     )
   }
   if (BREAK === 'cr-noreason') {
-    return mustReplace(src, 'if (crAbsenceNoted(card)) continue', 'if (true) continue', 'cr 原因留痕')
+    /* #214 后 cr 判定抽到 `crStageGap`：老卡「有原因就放行」那行变成 `if (crAbsenceNoted(card)) return null`。 */
+    return mustReplace(src, 'if (crAbsenceNoted(card)) return null', 'if (true) return null', 'cr 原因留痕')
   }
   throw new Error(`未知的 --break：${BREAK}`)
 }

@@ -38,10 +38,12 @@ import { persist, touchClaim, writableCard, writeFailedText, type BoardClaimSour
  *
  * ## `cr` 与 `close` 两个 stage 的处置
  *
- * - `cr`：`link.kind === 'cr'` 需要**有真实 CR 实体**才能写。本仓没有 CR/PR 实体
- *   （只有 `commits`），所以 `link: { kind: 'cr' }` **一律拒绝**，并告诉模型改传 commit。
- *   不造假数据：存一个点不进去的 ref，界面上就是一条死链（与 `board_link_commit` 那条
- *   「先经 git 校验 sha」的理由完全一致）。
+ * - `cr`：`link: { kind: 'cr', ref }` **可以写**（#214）：`ref` 是 CR 的编号 / 链接 / 标识（如 `#123`、
+ *   一条 https 链接、`CR-7`），只有「非空」一条校验——**不做 git 校验**（CR 不在本仓 git 里，
+ *   也还没接任何远端平台 API）。界面把它渲染成 `CR <ref>` 文本（`BoardCardDetail.tsx` 的
+ *   `milestoneCr`），不生成可点链接，所以不会出现「点开是 404」的死链。
+ *   没走独立 CR 的卡就不带 link，把原因写进 `detail`——结项门认「CR 引用」或「写明为什么没走」
+ *   二者其一（`shared/board-gates.ts` 的 `crStageGap`）。
  * - `close`：**允许 AI 写，但结项流程自己也会落一条**（`closeoutCard` 里）。这不是重复——
  *   AI 写的是「我判断可以结项了」，结项写的是「用户已经确认把它结掉了」，两者时间与主体都不同。
  *   若在结项时由 `closeoutCard` 顺手替 AI 补一条，会出现「卡已结项但没有 close 事件」
@@ -57,7 +59,7 @@ export interface BoardMilestoneInput {
   /** 一句话说清发生了什么（「澄清完成：边界口径与用户对齐」）。不是结项结论。 */
   title: string
   detail?: string
-  /** 关联链接：一次提交（`commit`）或一个 CR（`cr`，见下方「cr 没有实体」）。 */
+  /** 关联链接：一次提交（`commit`）或一个 CR（`cr`，ref 是 CR 编号 / 链接 / 标识）。 */
   link?: { kind: 'commit' | 'cr'; ref: string }
 }
 
@@ -71,22 +73,6 @@ export interface BoardMilestoneInput {
 /** 同 stage 重复写的提醒窗口（毫秒）。只在回执里提一句，不拦截。 */
 const SAME_STAGE_HINT_MS = 60_000
 
-// ── `cr` 有没有实体 ─────────────────────────────────────────────────────────
-
-/**
- * 本仓有没有「CR」这个实体？
- *
- * **没有**。全仓只有 `commits`（`board-commits.ts` 把 sha 解析成 `BoardCommitRef`），
- * 没有任何 PR / MR / CR 的数据结构、没有远端平台接口。协议里 `link.kind` 的 `'cr'`
- * 是为**将来接真实 CR** 留的位置（见 `BoardMilestone.link` 的注释），当前写它只会得到
- * 一条点不开的字符串。
- *
- * 所以这里是**显式拒绝**而不是「想办法凑一个 ref」：凑出来的 ref 会进用户文件、
- * 被界面渲染成一个链接，而它指向的东西不存在——比不写更糟。
- */
-/* 留一个名字而不是散落的 `false`：将来真接了 CR，改这一处即可。 */
-export const CR_ENTITY_EXISTS = false
-
 // ── 写入口 ──────────────────────────────────────────────────────────────────
 
 /**
@@ -97,7 +83,8 @@ export const CR_ENTITY_EXISTS = false
  *    **已结项不能回刷**：结项是终态，之后不该再冒出新事件（`close` 那条由结项自己落）。
  *  - `stage` 不在六值里 → `invalid`，不回落（回落成 `build` 会把「验收通过」记成「实现」）。
  *  - `title` 为空 → `invalid`。里程碑的 title 是时间线上唯一读得懂的字段。
- *  - `link.kind === 'cr'` → `invalid` + 说清原因（见 `CR_ENTITY_EXISTS`）。
+ *  - `link.kind` 只能是 `commit` 或 `cr`；`ref` 非空即可（空白也算空）。
+ *    `cr` 的 `ref` **不做 git 校验**：CR 编号 / 链接 / 标识都不在 git 里（未接任何远端平台 API）。
  *  - `link.kind === 'commit'` 的 `ref`：**不在这里做 git 校验**。理由与 `addCommit` 不同：
  *    里程碑的 link 是「这件事关联了哪个提交」，而该提交应当已经由 `board_link_commit`
  *    挂到这张卡上并经 git 校验；这里再查一遍会跑一次 git、并在「提交属于另一个仓库」
@@ -160,22 +147,19 @@ export function addMilestone(
   const link = input?.link
   let normalizedLink: BoardMilestone['link'] | undefined
   if (link) {
-    if (link.kind === 'cr') {
-      return {
-        ok: false,
-        reason: 'invalid',
-        message:
-          '这一版没有 CR / PR 实体，`link.kind: "cr"` 写不了（存进去只会是一条点不开的死链）。' +
-          '请改传 `link: { kind: "commit", ref: "<sha>" }`，或干脆不带 link，把 CR 情况写进 detail。',
-        card: c
-      }
-    }
-    if (link.kind !== 'commit') {
+    if (link.kind !== 'commit' && link.kind !== 'cr') {
       return { ok: false, reason: 'invalid', message: `link.kind 只能是 commit 或 cr，收到：${String(link.kind)}`, card: c }
     }
     const ref = typeof link.ref === 'string' ? link.ref.trim() : ''
-    if (!ref) return { ok: false, reason: 'invalid', message: 'link.ref（commit sha）不能为空', card: c }
-    normalizedLink = { kind: 'commit', ref }
+    if (!ref) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `link.ref（${link.kind === 'cr' ? 'CR 编号 / 链接 / 标识' : 'commit sha'}）不能为空`,
+        card: c
+      }
+    }
+    normalizedLink = { kind: link.kind, ref }
   }
 
   appendMilestone(c, {

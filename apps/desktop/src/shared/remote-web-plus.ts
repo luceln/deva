@@ -186,7 +186,7 @@ export type PlusActRequest =
         evidence?: string
       }
     }
-  /** 记一条里程碑（`addMilestone`）：stage 六值之一；本版无 CR 实体，`link.kind: 'cr'` 会被服务层拒。 */
+  /** 记一条里程碑（`addMilestone`）：stage 六值之一；link.kind 只能是 `commit` 或 `cr`（#214 起 cr 可写）。 */
   | {
       act: 'milestone'
       id: string

@@ -23,6 +23,7 @@ import type {
   BoardCard,
   BoardCardCheck,
   BoardColumn,
+  BoardMilestone,
   BoardTestGateReason,
   BoardVerification
 } from './board-protocol'
@@ -317,6 +318,11 @@ export function closeoutGateExempt(card: BoardCard, cards: readonly BoardCard[])
  * 门立起来之前老卡就在记这件事（2026-12-17 只读统计：56 张未结项老卡里 35 张有 build、
  * 16 张有 verify 里程碑），缺了补的是真的发生过的实现与验收；而 CR 是随这道门才出现的环节
  * （同批老卡里 0 张有 cr）——没有事实可补，要求补就是在逼人填一条假里程碑。
+ *
+ * **#214 之后：CR 实体有了（`board_milestone.link.kind === 'cr'`），老卡仍按创建时间豁免。**
+ * 这条时间分界没有取消——它管的是「建卡时规则在不在」，与「现在能不能写 CR 引用」无关：
+ * 老卡当时没有规则要求走 CR，现在放开 `kind: 'cr'` 也不该反过来要求它们补一条。
+ * 新卡的判定从「有没有 cr 里程碑」细化为「有 CR 引用，或在这条 cr 里程碑里写明为什么没走 CR」。
  */
 export const CR_GATE_SINCE = Date.parse('2026-12-15T23:03:06+08:00')
 
@@ -329,6 +335,9 @@ export const CR_GATE_SINCE = Date.parse('2026-12-15T23:03:06+08:00')
  * 扫里程碑的 title / detail（verify、close 阶段最自然）与卡上评论正文。
  * **结项说明（`closeout` 四字段）不在此列**：它在结项那一刻才写，而这门在结项之前评估，
  * 要求一个当时还不存在的字段等于自相矛盾。
+ *
+ * **#214 起只给老卡用这条**：新卡的原因必须写在**那条 cr 里程碑**里（见下方 `crStageGap`），
+ * 扫全卡评论会让「随便一条评论写句未走 CR」就把门放行。
  */
 const CR_ABSENT_NOTE =
   /(未走|没走|没有|无)\s*(独立\s*)?CR|CR\s*[^。\n]{0,10}(之前|以前|前完成|前做完|尚未建立|未建立)/
@@ -341,6 +350,56 @@ export function crAbsenceNoted(card: BoardCard): boolean {
   }
   for (const c of card.comments ?? []) texts.push(String(c.body ?? ''))
   return texts.some((t) => CR_ABSENT_NOTE.test(t))
+}
+
+/** 这条 cr 里程碑自己有没有写明「为什么没走 CR」（只读它的 title / detail，不看评论）。 */
+function crMilestoneNoted(m: BoardMilestone): boolean {
+  return CR_ABSENT_NOTE.test(String(m.title ?? '')) || CR_ABSENT_NOTE.test(String(m.detail ?? ''))
+}
+
+/** 「新卡没补齐 CR」时给模型的补法（缺 cr 里程碑 / 有里程碑但既无引用又无原因，共用同一句）。 */
+const CR_FIX =
+  '用 `board_milestone` 补一条 cr 阶段里程碑：有 CR 编号或链接就带上 `link: { kind: \'cr\', ref: \'...\' }`；' +
+  '没有独立 CR 就在 detail 写明原因'
+
+/**
+ * cr 阶段的结项缺口（#214）：老卡守原口径，新卡要求「CR 引用或写明原因」二者其一。
+ *
+ * 为什么不像 build / verify 那样只看「有没有这个 stage」：cr 这条门要的是「有没有走过 CR 这一环」，
+ * 光有一条 stage 为 `cr` 的里程碑可以是「CR 反馈处理完了」这句空话——所以要看有没有 CR 引用（能点开的那个号），
+ * 或者明说为什么没走。
+ *
+ * 为什么**只看那条 cr 里程碑**的 title / detail（不扫全卡评论、也不扫别的里程碑）：
+ * 扫全卡时卡上任何一句「未走 CR」都会放行这条门（`crAbsenceNoted` 就是扫全卡），
+ * 那等于让无关的评论替这条门作保。
+ *
+ * 为什么老卡不跟着要 CR 引用：老卡建卡时没有 CR 实体也没有这条规则（见 `CR_GATE_SINCE`），
+ * 现有口径（缺 cr 阶段才要说明原因）原样保留，免得把已经能结的老卡重新卡住。
+ */
+function crStageGap(card: BoardCard, legacyBeforeCr: boolean): CloseoutItemGap | null {
+  const crMilestones = (card.milestones ?? []).filter((m) => m.stage === 'cr')
+  if (legacyBeforeCr) {
+    if (crMilestones.length > 0) return null
+    if (crAbsenceNoted(card)) return null
+    return {
+      key: 'milestone-cr',
+      label: 'cr 阶段里程碑',
+      detail: '缺少 cr 阶段的里程碑；本卡建于 CR 通关流程建立之前（2026-12-15 之前）',
+      fix:
+        '在 verify / close 阶段的里程碑或一条评论里写明「本卡在 CR 流程建立前完成，未走独立 CR」；' +
+        '若其实走过 CR，直接补一条 cr 阶段里程碑'
+    }
+  }
+  if (crMilestones.length === 0) {
+    return { key: 'milestone-cr', label: 'cr 阶段里程碑', detail: '缺少 cr 阶段的里程碑', fix: CR_FIX }
+  }
+  if (crMilestones.some((m) => m.link?.kind === 'cr' || crMilestoneNoted(m))) return null
+  return {
+    key: 'milestone-cr',
+    label: 'cr 阶段里程碑',
+    detail: 'cr 阶段里程碑既没有 CR 引用，也没写明为什么没走 CR',
+    fix: CR_FIX
+  }
 }
 
 // ── 测试前置证据链（#209）─────────────────────────────────────────────────────
@@ -481,30 +540,22 @@ export function closeoutItemGaps(card: BoardCard, opts?: GateOpts): CloseoutItem
   const stages = new Set((card.milestones ?? []).map((m) => m.stage))
   const stageGaps: Array<[CloseoutItemGap['key'], string, string, string]> = [
     ['milestone-build', 'build 阶段里程碑', '缺少 build 阶段的里程碑', '用 board_milestone 补一条 build 阶段里程碑'],
-    ['milestone-cr', 'cr 阶段里程碑', '缺少 cr 阶段的里程碑', '用 board_milestone 补一条 cr 阶段里程碑'],
+    ['milestone-cr', 'cr 阶段里程碑', '缺少 cr 阶段的里程碑', CR_FIX],
     ['milestone-verify', 'verify 阶段里程碑', '缺少 verify 阶段的里程碑', '用 board_milestone 补一条 verify 阶段里程碑']
   ]
   /*
-   * cr 按卡的创建时间分档（见 `CR_GATE_SINCE`）：老卡允许缺，但必须留下原因；
-   * 新卡仍是硬门。文案不能只说「缺 cr 里程碑」——那会让 AI 去补一条假的 cr 里程碑，
-   * 而这条路要的是「承认没走，并说清为什么」。
+   * cr 单独判（`crStageGap`）：它要的不只是「有这条 stage」，还要 CR 引用或写明原因；
+   * 老卡按创建时间分档（见 `CR_GATE_SINCE`）。其余两个 stage 仍是「有没有」的简单判断。
    */
   const legacyBeforeCr = typeof card.createdAt === 'number' && card.createdAt < CR_GATE_SINCE
   for (const [key, label, detail, fix] of stageGaps) {
     const stage = key.split('-')[1]
-    if (stages.has(stage as never)) continue
-    if (stage === 'cr' && legacyBeforeCr) {
-      if (crAbsenceNoted(card)) continue
-      gaps.push({
-        key: 'milestone-cr',
-        label: 'cr 阶段里程碑',
-        detail: '缺少 cr 阶段的里程碑；本卡建于 CR 通关流程建立之前（2026-12-15 之前）',
-        fix:
-          '在 verify / close 阶段的里程碑或一条评论里写明「本卡在 CR 流程建立前完成，未走独立 CR」；' +
-          '若其实走过 CR，直接补一条 cr 阶段里程碑'
-      })
+    if (stage === 'cr') {
+      const gap = crStageGap(card, legacyBeforeCr)
+      if (gap) gaps.push(gap)
       continue
     }
+    if (stages.has(stage as never)) continue
     gaps.push({ key, label, detail, fix })
   }
 

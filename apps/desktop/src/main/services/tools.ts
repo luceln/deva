@@ -1043,7 +1043,9 @@ const fullToolSpecs: ToolSpec[] = [
       '结项时候选只从决策 / 提交 / 验收里抽，**不从里程碑抽**，原因就在这。\n\n' +
       '**同一个 stage 可以写多条，别去重**：验收被退回后又通过一次是两件事，合并成一条会让时间线撒谎。' +
       '（1 分钟内同 stage 重复写，回执会提醒你确认是「又发生了一次」还是「重复调了」。）\n\n' +
-      '**link 只能带 commit**：本版没有 CR / PR 实体，传 `kind: "cr"` 会被拒。CR 相关情况写进 detail。\n' +
+      '**link 可带 commit 或 CR**：`{ kind: "commit", ref: "<sha>" }` 挂这次改动对应的提交，' +
+      '`{ kind: "cr", ref: "<编号或链接>" }` 挂这次 CR（如 `#123`、一条链接、`CR-7`）。' +
+      '没走独立 CR 就不要带 link，把原因写进 detail（结项门认「CR 引用」或「写明为什么没走 CR」其一）。\n' +
       '**结项不由你直接写**：你判断可以结了，就调 `board_propose_closeout` 在会话里推结项卡，用户点「确认入库」才真正结项；不要叫用户去板子上找卡手动点结项。\n' +
       '**推进到新阶段后看一眼概览**：描述还写着上一阶段的样子，就用 `board_update` 重写' +
       '（`board_get` 回执里出现「描述落后」缺口就是这个信号）。',
@@ -1059,13 +1061,14 @@ const fullToolSpecs: ToolSpec[] = [
             '阶段：clarify=澄清完成 / plan=方案确认 / build=进入实现或代码完成 / cr=CR 反馈处理 / verify=验收通过 / close=判断可结项。'
         },
         title: { type: 'string', description: '一句话说清发生了什么（如「澄清完成：三处边界口径已与用户对齐」）。' },
-        detail: { type: 'string', description: '细节（可选）：为什么、卡在哪、下一步。CR 的链接也写这里。' },
+        detail: { type: 'string', description: '细节（可选）：为什么、卡在哪、下一步。CR 链接也写这里。' },
         link: {
           type: 'object',
-          description: '关联提交（可选）：{ kind: "commit", ref: "<sha>" }。kind 只能是 commit。',
+          description:
+            '关联提交或 CR（可选）：{ kind: "commit", ref: "<sha>" } 或 { kind: "cr", ref: "<编号或链接>" }。',
           properties: {
-            kind: { type: 'string', enum: ['commit'], description: '只能 commit（本版没有 CR 实体）。' },
-            ref: { type: 'string', description: '提交 sha（完整或前缀）。' }
+            kind: { type: 'string', enum: ['commit', 'cr'], description: 'commit=提交 sha，cr=CR 的编号 / 链接 / 标识。' },
+            ref: { type: 'string', description: '提交 sha（完整或前缀），或 CR 的编号 / 链接 / 标识（非空即可）。' }
           },
           required: ['kind', 'ref']
         }
@@ -5199,8 +5202,7 @@ function parentFollowUp(child: BoardCard): ParentFollowUp {
  *
  * 服务层 `addMilestone` 负责全部枚举与空值校验；工具层只做三件它做不了的事：
  *  ① 类型收窄（`stage` / `link.kind` 的字面量联合）；
- *  ② 把 `kind: "cr"` 的拒绝说得能执行（服务层已经拒了，这里先给一句更具体的引导，
- *     因为模型传 cr 是**对文章的忠实**——文章说「每条评论都带 CR link」，它是照做才错的）；
+ *  ② 把 `link` 的形状说清怎么改（不静默丢掉）；
  *  ③ 把「同 stage 刚写过」「link 里的提交还没挂到卡上」这两条提醒拼进回执。
  */
 const MILESTONE_PARAMS = ['cardId', 'stage', 'title', 'detail', 'link', 'target'] as const
@@ -5229,34 +5231,29 @@ async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): 
   if (rawLink !== undefined && rawLink !== null && rawLink !== '') {
     if (typeof rawLink !== 'object' || Array.isArray(rawLink)) {
       return {
-        content: `link 必须是对象 { kind: 'commit', ref: '<sha>' }，收到：${JSON.stringify(rawLink)}。${extraNote}`,
+        content: `link 必须是对象 { kind: 'commit', ref: '<sha>' } 或 { kind: 'cr', ref: '<编号或链接>' }，收到：${JSON.stringify(rawLink)}。${extraNote}`,
         summary: '参数无效',
         isError: true
       }
     }
     const l = rawLink as Record<string, unknown>
     const kind = l.kind
-    if (kind === 'cr') {
-      /*
-       * 这一条**必须在服务层拒绝之前**给：模型传 cr 是照文章的「每条评论都带 CR link」做的，
-       * 所以它需要知道「不是你不该带，而是这一版还没有 CR 实体」，否则它会换个字段名重试。
-       */
+    if (kind !== 'commit' && kind !== 'cr') {
       return {
-        content:
-          '本版没有 CR / PR 实体，`link.kind: "cr"` 写不了（存进去只会是一条点不开的死链）。\n' +
-          '两个替代：① `link: { kind: "commit", ref: "<sha>" }` 挂这次改动对应的提交；' +
-          '② 不带 link，把 CR 编号 / 链接写进 `detail` 文本。' +
-          extraNote,
-        summary: '本版没有 CR 实体',
+        content: `link.kind 只能是 commit 或 cr，收到：${String(kind)}。${extraNote}`,
+        summary: '参数无效',
         isError: true
       }
     }
-    if (kind !== 'commit') {
-      return { content: `link.kind 只能是 commit（本版没有 cr），收到：${String(kind)}。${extraNote}`, summary: '参数无效', isError: true }
-    }
     const ref = typeof l.ref === 'string' ? l.ref.trim() : ''
-    if (!ref) return { content: `link.ref（提交 sha）不能为空。${extraNote}`, summary: '参数无效', isError: true }
-    link = { kind: 'commit', ref }
+    if (!ref) {
+      return {
+        content: `link.ref（${kind === 'cr' ? 'CR 编号 / 链接 / 标识' : '提交 sha'}）不能为空。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    link = { kind, ref }
   }
 
   const r = addMilestone(
@@ -5275,14 +5272,17 @@ async function runBoardMilestone(a: Record<string, unknown>, ctx: ToolContext): 
    * 提交 link 的**软校验**：能认出就说「已校验」，认不出就说「未校验」，两者都**不拒绝**
    * ——提交可能刚提交还没被 `board_link_commit` 挂上，甚至在另一个仓库里。
    * 关键是不假装校验过（同 `board_link_commit` 的 `no-workspace` 分支）。
+   * **只对 `kind === 'commit'` 做**：`canResolveCommit` 认的是 sha 形状（`/^[0-9a-f]{4,40}$/i`），
+   * CR 的 `#123` / 链接一律认不出，对 cr 调它只会得到一句「未能在当前工作区里解析到」的假话。
    */
   let verifyNote = ''
-  if (link) {
+  if (link && link.kind === 'commit') {
     const ok = await canResolveCommit(link.ref)
     verifyNote = ok ? '' : `（提交 \`${link.ref}\` 未能在当前工作区里解析到，链接照存，但点开可能是空的。）`
   }
 
-  const reminders = milestoneReminders(r.card, stage as (typeof MILESTONE_STAGES)[number], link?.ref)
+  /* `linkRef` 同样只传 commit：`milestoneReminders` 拿它比卡的 `commits[].sha`，cr 的 ref 永远比不上。 */
+  const reminders = milestoneReminders(r.card, stage as (typeof MILESTONE_STAGES)[number], link?.kind === 'commit' ? link.ref : undefined)
   const count = (r.card.milestones ?? []).length
   return {
     content:
