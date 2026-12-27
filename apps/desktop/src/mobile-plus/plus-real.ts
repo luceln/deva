@@ -10,6 +10,7 @@ import type { PendingInsertInfo, ResolveReqResult } from '../shared/chat-protoco
 import type { EffortLevel } from '../shared/effort'
 import {
   PLUS_PROTOCOL_VERSION,
+  type GuardLevel,
   type MessageLevel,
   type PlusChatAct,
   type PlusChatActError,
@@ -341,6 +342,15 @@ function isMessageLevel(v: unknown): v is MessageLevel {
 }
 
 /**
+ * 质量护栏档位（`plus_guard` / `plus_guard_delta` 的 `level`）的合法取值，与 `GuardLevel` 同域。
+ * 用 `Record<GuardLevel, true>` 而不是数组：值域加了新档位时这里不跟着加会编译不过。
+ */
+const GUARD_LEVELS: Record<GuardLevel, true> = { off: true, standard: true, strict: true }
+function isGuardLevel(v: unknown): v is GuardLevel {
+  return typeof v === 'string' && Object.prototype.hasOwnProperty.call(GUARD_LEVELS, v)
+}
+
+/**
  * 原型清单帧里的一项 → `PlusPreviewItem`；字段不合法（缺 id/title/status/updatedAt）返回 null，
  * 顶层在 `onPreview` 里过滤掉这些项，宁可少显示也不让脏数据把界面弄崩。
  */
@@ -454,6 +464,11 @@ export class RealPlusClient {
   private displayRev = 0
   private displayLoaded = false
   private displayLevel: MessageLevel = 'brief'
+  /** 质量护栏档位（`plus_guard` / `plus_guard_delta`，只读）：`guardSupported` 来自 caps 的 `guard`。 */
+  private guardSupported = false
+  private guardRev = 0
+  private guardLoaded = false
+  private guardLevel: GuardLevel = 'off'
   private updateSupported = false
   private updateRev = 0
   private updateLoaded = false
@@ -935,6 +950,7 @@ export class RealPlusClient {
     this.clearMembers()
     this.clearModels()
     this.clearDisplay()
+    this.clearGuard()
     this.clearUpdate()
     this.clearPreviews()
     this.clearChat()
@@ -997,6 +1013,12 @@ export class RealPlusClient {
         return
       case 'plus_display_act_result':
         this.onDisplayActResult(f)
+        return
+      case 'plus_guard':
+        this.onGuard(f)
+        return
+      case 'plus_guard_delta':
+        this.onGuardDelta(f)
         return
       case 'plus_update':
         this.onUpdate(f)
@@ -1062,6 +1084,7 @@ export class RealPlusClient {
     const requests = f.features.includes('requests')
     const models = f.features.includes('models')
     const display = f.features.includes('display')
+    const guard = f.features.includes('guard')
     const update = f.features.includes('update')
     const preview = f.features.includes('preview')
     const chat = f.features.includes('chat')
@@ -1075,6 +1098,7 @@ export class RealPlusClient {
       this.requestsSupported !== requests ||
       this.modelsSupported !== models ||
       this.displaySupported !== display ||
+      this.guardSupported !== guard ||
       this.updateSupported !== update ||
       this.previewSupported !== preview ||
       this.chatSupported !== chat ||
@@ -1087,6 +1111,7 @@ export class RealPlusClient {
     this.requestsSupported = requests
     this.modelsSupported = models
     this.displaySupported = display
+    this.guardSupported = guard
     this.updateSupported = update
     this.previewSupported = preview
     this.chatSupported = chat
@@ -1128,6 +1153,13 @@ export class RealPlusClient {
     } else if (!this.displayLoaded) {
       // 可选：caps 声明了 display 但还没收到快照，主动要一次（hello / refresh 也会自动推）。
       this.requestDisplay()
+    }
+    /* 质量护栏档位只读（没有写操作帧）：caps 不含 `guard` 的老电脑端清掉，按 `off` 算门；
+       声明了但快照还没到，主动要一次（hello / refresh 也会自动推）。 */
+    if (!guard) {
+      this.clearGuard()
+    } else if (!this.guardLoaded) {
+      this.requestGuard()
     }
     if (!update) {
       const had = this.pendingUpdateActs.size > 0
@@ -1397,6 +1429,30 @@ export class RealPlusClient {
     pending.resolve({ ok: true })
   }
 
+  /**
+   * 质量护栏档位快照（`plus_guard`）：rev 比手上大才应用；`level` 不合法整帧忽略（保持旧值）。
+   * 只读，没有回执帧要等。
+   */
+  private onGuard(f: Extract<WebServerFrame, { t: 'plus_guard' }>): void {
+    if (!this.supported || !this.guardSupported) return
+    if (!isGuardLevel(f.level)) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.guardRev) return
+    this.guardRev = f.rev
+    this.guardLoaded = true
+    this.guardLevel = f.level
+    this.rebuild()
+  }
+
+  /** 质量护栏档位增量（`plus_guard_delta`）：只在已有快照之后应用，rev 比手上大才收。 */
+  private onGuardDelta(f: Extract<WebServerFrame, { t: 'plus_guard_delta' }>): void {
+    if (!this.supported || !this.guardSupported || !this.guardLoaded) return
+    if (!isGuardLevel(f.level)) return
+    if (!Number.isInteger(f.rev) || f.rev <= this.guardRev) return
+    this.guardRev = f.rev
+    this.guardLevel = f.level
+    this.rebuild()
+  }
+
   /** 电脑端更新快照 / 增量（同型，按 rev 丢弃过期帧）：版本、安装方式与更新状态。 */
   private onUpdate(f: Extract<WebServerFrame, { t: 'plus_update' }>): void {
     if (!this.supported || !this.updateSupported) return
@@ -1453,11 +1509,29 @@ export class RealPlusClient {
     }
   }
 
+  /** 主动要一份质量护栏档位快照（同 display：rid 省略，不需要关联回执）。 */
+  private requestGuard(): void {
+    const sender = this.sender
+    if (!sender) return
+    try {
+      sender({ t: 'plus_guard' })
+    } catch {
+      /* 断线：重连后 hello 会再推快照 */
+    }
+  }
+
   private clearDisplay(): void {
     this.displaySupported = false
     this.displayRev = 0
     this.displayLoaded = false
     this.displayLevel = 'brief'
+  }
+
+  private clearGuard(): void {
+    this.guardSupported = false
+    this.guardRev = 0
+    this.guardLoaded = false
+    this.guardLevel = 'off'
   }
 
   private clearUpdate(): void {
@@ -1940,6 +2014,8 @@ export class RealPlusClient {
       ...(this.supported && this.displaySupported && this.displayLoaded
         ? { display: { level: this.displayLevel, act: this.displayAct } }
         : {}),
+      /* 老电脑端（caps 没 `guard`）或快照还没到：不给 `guardLevel`，界面按 `off` 算门（见 gateOptsOf）。 */
+      ...(this.supported && this.guardSupported && this.guardLoaded ? { guardLevel: this.guardLevel } : {}),
       ...(this.supported && this.updateSupported ? { update: this.buildUpdateSource() } : {}),
       ...(this.supported && this.previewSupported ? { previews: { items: this.previewItems } } : {}),
       ...(this.supported && this.chatSupported

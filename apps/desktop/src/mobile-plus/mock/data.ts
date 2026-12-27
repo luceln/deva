@@ -334,6 +334,28 @@ const CARD_105 = card({
 })
 
 /**
+ * 门控档位样例（#165 尾巴）：方案已确认、**没写验收标准**的老卡。
+ * 电脑端 `antiHandroll.level=off`（缺省档）时 building 门不要求 `acceptance`，点「推进到实现中」直接过；
+ * `standard` / `strict` 档会被「验收标准为空」拦下并给缺口框。用来验手机端的推进门判定跟着电脑端档位走
+ * （不是手机端自己按「缺省 true」拦）。推进后 mock 里它会挪进「实现中」，刷新即回到方案确认。
+ */
+const CARD_107 = card({
+  id: 'card_107',
+  seq: 107,
+  title: '老卡：方案已确认但没写验收标准',
+  column: 'planned',
+  sessionId: 'mock-main',
+  sessionTitle: isEn ? 'Main chat' : '主对话',
+  priority: 'P2',
+  tags: ['门控'],
+  description: '护栏档位样例：关闭档能直接进「实现中」，标准 / 严格档会被验收标准缺口拦下。',
+  decisions: [
+    decision('d107', '推进门按电脑端下发的档位判', '手机端和电脑端读同一份档位，不各判一套', 'plus/features/board/BoardPage.tsx', 'scope', 'confirmed', 5 * HOUR)
+  ],
+  features: [{ id: 'f107', text: '推进门跟着档位走', status: 'todo' }]
+})
+
+/**
  * #142 超长边界样例卡：把一个卡面上各文本域的超长样例集中在一张卡上，`?mock=1` 直接就能看到长文本排版。
  * - 中文域（标题 / 描述 / 验收 / 决策结论与理由 / 里程碑标题与详情 / 功能点 / 提交信息 / 评论 / 负责人）均 ≥60 字；
  * - 无空格长串单独成条：`tags` 里一条长标签、`acceptance` 一条纯 URL、`comments` 一条纯 URL、`decisions.scope` 一条长路径、`commits.sha` 40 位。
@@ -593,6 +615,7 @@ export const CARDS: BoardCard[] = [
   CARD_103,
   CARD_104,
   CARD_105,
+  CARD_107,
   CARD_106,
   CARD_60,
   CARD_61,

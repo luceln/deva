@@ -12,6 +12,7 @@ import type {
 } from '../shared/chat-protocol'
 import type { EffortLevel } from '../shared/effort'
 import type {
+  GuardLevel,
   MessageLevel,
   PlusChatAct,
   PlusChatActError,
@@ -301,6 +302,15 @@ export interface PlusDisplaySource {
   act: PlusDisplayAct
 }
 
+/**
+ * 质量护栏档位（`config.json` 的 `antiHandroll.level`）：值域单源在 `shared/remote-web-plus.ts`
+ * 的 `GuardLevel`（主进程 `quality-guard.ts` 也从那里转导出），这里只换个名字供 `mobile-plus/` 用。
+ *
+ * 电脑端通过 `plus_guard` / `plus_guard_delta` 帧下发（`plus_caps.features` 含 `guard` 才启用），
+ * 手机端只读消费、没有写操作帧；拿不到（老电脑端 / 还没收到快照）时 `gateOptsOf` 按 `off`。
+ */
+export type PlusGuardLevel = GuardLevel
+
 /** 远程更新操作（#140）的回执：失败优先带电脑端原文，界面对失败原因给出可操作提示。 */
 export interface PlusUpdateActOutcome {
   ok: boolean
@@ -388,6 +398,12 @@ export interface PlusSource {
   modelSettings?: PlusModelSource
   /** 消息显示档位：真实连接仅在 `plus_caps.features` 含 `display` 时提供；缺省时界面回落本地缓存。 */
   display?: PlusDisplaySource
+  /**
+   * 质量护栏档位（#165 尾巴）：推进门 / 结项门的 `GateOpts` 按它算（见 `features/board/gate-opts.ts`）。
+   * 真实连接仅在 `plus_caps.features` 含 `guard` 且已收到 `plus_guard` 快照时提供；
+   * 缺省（老电脑端 / 快照还没到）时 `gateOptsOf` 按 `off`，与 `readGuardLevel()` 的回落同一条规则。
+   */
+  guardLevel?: PlusGuardLevel
   /** 电脑端更新（#140）：真实连接仅在 `plus_caps.features` 含 `update` 时提供。 */
   update?: PlusUpdateSource
   /** 原型预览清单：真实连接仅在 `plus_caps.features` 含 `preview` 时提供；缺省时入口隐藏。 */

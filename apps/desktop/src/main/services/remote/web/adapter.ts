@@ -36,6 +36,7 @@ import { ChatTodosHub } from './chat-todos'
 import type { Conn, ConnHandlers, ConnSink } from './conn'
 import { createDevice, forgetDeviceKey, getDevice, issueTicket, listDevices, patchDevice } from './devices'
 import { DisplayFeed, displayChangedByKeys, handlePlusDisplayAct, readDisplayLevel } from './display'
+import { GuardFeed, guardChangedByKeys } from './guard'
 import { sendAttachmentImage, sendDelivered, takeUploads, uploadBegin, uploadCancel, uploadChunk, uploadEnd } from './files'
 import { MembersFeed, handleMemberSession, memberHistoryPage, memberLiveFrame, memberStateChanged } from './members'
 import { ModelsFeed, handlePlusModelsAct, modelsChangedByKeys } from './models'
@@ -134,6 +135,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private readonly requestsFeed = new RequestsFeed(() => this.feedBroadcast())
   private readonly modelsFeed = new ModelsFeed(() => this.feedBroadcast())
   private readonly displayFeed = new DisplayFeed(() => this.feedBroadcast())
+  /** 质量护栏档位（#165 尾巴）：手机端看板推进门 / 结项门的 GateOpts 按它算（只读下发）。 */
+  private readonly guardFeed = new GuardFeed(() => this.feedBroadcast())
   /** 上次见到的消息显示档位（#137）：只有档位真变了才给正在看的会话重发历史（手机按新档位重取过程块）。 */
   private displayLevelSeen: MessageLevel | null = null
   /** 档位重发已排到下一轮事件循环（#194）：同一轮里多次改档位只重发一次。 */
@@ -215,6 +218,13 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         this.displayFeed.schedule()
         this.scheduleDisplaySync()
       }),
+      // 质量护栏档位（#165 尾巴）：只读下发，手机端按它算 GateOpts。
+      // PC 端设置页改档位走 config:set 写盘（onConfigWritten，任何写盘都 schedule，没变不发）；
+      // 手改 config.json 走 onConfigChanged（keys 含 antiHandroll）。两条都只读不写，不会自激。
+      onConfigChanged((p) => {
+        if (guardChangedByKeys(p.keys)) this.guardFeed.schedule()
+      }),
+      onConfigWritten(() => this.guardFeed.schedule()),
       // 远程更新（#140）：updater 每次 setState 都通知这里，去抖后只推变了的 state。
       onUpdateState(() => this.updateFeed.schedule()),
       // 预览版通道（#155）：config.json 的 `update` 段被外部改（手改文件 / 外部广播）时先把 state 对齐再推；
@@ -246,6 +256,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.requestsFeed.stop()
     this.modelsFeed.stop()
     this.displayFeed.stop()
+    this.guardFeed.stop()
     this.updateFeed.stop()
     this.previewFeed.stop()
     this.chatStream.stop()
@@ -314,6 +325,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         return this.displayFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
       case 'plus_display_act':
         return handlePlusDisplayAct((f) => conn.send(f), f.rid, f.act)
+      case 'plus_guard':
+        return this.guardFeed.snapshotTo((f) => conn.send(f), typeof f.rid === 'string' ? f.rid : undefined)
       case 'plus_update_act':
         return handlePlusUpdateAct((f) => conn.send(f), f.rid, f.op, f.acceptPreview)
       case 'plus_act':
@@ -441,7 +454,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   }
 
   /**
-   * 角色 / 任务 / 能力声明 + plus 扩展的只读快照（看板、成员、待确认请求、模型设置、显示档位、电脑端更新）。
+   * 角色 / 任务 / 能力声明 + plus 扩展的只读快照（看板、成员、待确认请求、模型设置、显示档位、质量护栏档位、电脑端更新）。
    * hello 与 refresh 共用这一份，顺序固定：先声明能力再发快照；模型设置快照要读密钥有无（异步），
    * 放最后并 await，免得后续增量抢在快照前面到。
    * #189：电脑端更新快照紧跟 caps / preview 发（不等模型快照读密钥），否则手机端要等 10 秒才出「设置 → 电脑端更新」。
@@ -461,6 +474,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.requestsFeed.snapshotTo((f) => conn.send(f))
     await this.modelsFeed.snapshotTo((f) => conn.send(f))
     this.displayFeed.snapshotTo((f) => conn.send(f))
+    this.guardFeed.snapshotTo((f) => conn.send(f))
   }
 
   // ───────── 列表与历史 ─────────
@@ -968,7 +982,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     return {
       t: 'plus_caps',
       v: PLUS_PROTOCOL_VERSION,
-      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind', 'chat-bg', 'thinking']
+      features: ['board', 'board-write', 'members', 'requests', 'models', 'display', 'update', 'preview', 'chat', 'rewind', 'chat-bg', 'thinking', 'guard']
     }
   }
 

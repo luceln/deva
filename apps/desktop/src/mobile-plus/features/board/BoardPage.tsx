@@ -30,6 +30,7 @@ import type { PlusBoardAct, PlusNav, PlusSource } from '../../plus-types'
 import { Sheet } from '../../primitives/Sheet'
 import { Seg } from '../../primitives/Seg'
 import { MobileTopBar } from '../../primitives/MobileTopBar'
+import { gateOptsOf } from './gate-opts'
 import {
   activityLabel,
   categoryProgress,
@@ -214,6 +215,9 @@ export function BoardPage({ source, nav }: { source?: PlusSource; nav: PlusNav }
   }
 
   const act = source.act
+  /* 门控开关按电脑端下发的档位算（`gateOptsOf`：off 档不要求验收标准 / 先失败后通过）：
+     不传 opts 会落回 shared 的「缺省 true」，`antiHandroll.level=off` 的桌面上同一张卡就会被手机端拦下。 */
+  const gateOpts = gateOptsOf(source.guardLevel)
   /** 真实连接第 1-2 步只有只读快照：看板不提供新建 / 推进 / 菜单等写入口。 */
   const readOnly = source.readOnly === true
   const toggleGroup = (key: string): void =>
@@ -247,7 +251,7 @@ export function BoardPage({ source, nav }: { source?: PlusSource; nav: PlusNav }
     if (!to) return
     const last = lastAdvance.current.get(card.id) ?? 0
     if (Date.now() - last < 500) return
-    const gate = evaluateGate(card, to)
+    const gate = evaluateGate(card, to, gateOpts)
     if (gate.ok) {
       markAdvance(card.id)
       void act.advance(card.id).then((r) => {
@@ -261,7 +265,7 @@ export function BoardPage({ source, nav }: { source?: PlusSource; nav: PlusNav }
     const fromIdx = STAGES.indexOf(card.column as MobileColumn)
     let maxReachable: MobileColumn | null = fromIdx >= 0 ? (card.column as MobileColumn) : null
     for (let i = fromIdx + 1; fromIdx >= 0 && i < STAGES.length; i++) {
-      if (evaluateGate(card, STAGES[i]).ok) maxReachable = STAGES[i]
+      if (evaluateGate(card, STAGES[i], gateOpts).ok) maxReachable = STAGES[i]
       else break
     }
     setGateDialog({ card, to, gates: [gate], maxReachable, dragged: false })
@@ -282,7 +286,7 @@ export function BoardPage({ source, nav }: { source?: PlusSource; nav: PlusNav }
     const last = lastAdvance.current.get(card.id) ?? 0
     if (Date.now() - last < 500) return
     if (toIdx > fromIdx) {
-      const check = evaluateAdvance(card, to)
+      const check = evaluateAdvance(card, to, gateOpts)
       if (!check.ok) {
         setGateDialog({
           card,

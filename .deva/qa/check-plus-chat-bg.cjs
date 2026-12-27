@@ -248,8 +248,8 @@ function statics() {
 
   const feat = (rwp.match(/export type PlusFeature = [^\n]*/) || [''])[0]
   yes(
-    'S1 PLUS_PROTOCOL_VERSION 仍为 1，PlusFeature 含 chat-bg（共 11 项）',
-    /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp) && feat.includes("'chat-bg'") && (feat.match(/'/g) || []).length === 22,
+    'S1 PLUS_PROTOCOL_VERSION 仍为 1，PlusFeature 含 chat-bg（至少 11 项，后续能力位可追加）',
+    /export const PLUS_PROTOCOL_VERSION = 1\b/.test(rwp) && feat.includes("'chat-bg'") && (feat.match(/'/g) || []).length >= 22,
     feat
   )
   yes(

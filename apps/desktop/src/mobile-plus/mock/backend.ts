@@ -11,6 +11,7 @@ import type {
   PlusBoardData,
   PlusChatReturned,
   PlusDisplayAct,
+  PlusGuardLevel,
   PlusModelSettingsData,
   PlusModelSource,
   PlusReqAct,
@@ -19,6 +20,7 @@ import type {
   PlusSource
 } from '../plus-types'
 import { colLabel, nextColumn, type MobileColumn } from '../features/board/board-model'
+import { gateOptsOf } from '../features/board/gate-opts'
 import { createMockBoardAct } from './board-act'
 import { createMockChat } from './chat'
 import { createMockModelAct, MODEL_SETTINGS } from './models'
@@ -34,6 +36,19 @@ const DISPLAY_LEVELS: readonly MessageLevel[] = ['brief', 'noTools', 'noThink', 
 function initialMockDisplay(): MessageLevel {
   const v = prefGet('displayLevel')
   return typeof v === 'string' && (DISPLAY_LEVELS as readonly string[]).includes(v) ? (v as MessageLevel) : 'brief'
+}
+
+/**
+ * mock 的「电脑端配置」质量护栏档位（`antiHandroll.level`）：缺省 `off`，与真机缺省档同口径
+ * （主进程 `readGuardLevel()` 缺省 / 非法一律 `off`）。默认 `off` 时推进门不要求验收标准；
+ * **要让 mock 演「门真的会拦」，把本地缓存 `deva.pref.mockGuardLevel` 设成 `standard`**（同桌面
+ * `dev-mock/bridge.ts` 的 `MOCK_GATE_OPTS` 注释口径）。键名带 `mock` 前缀：真机没有手机上这个设置项，
+ * 它只是 mock 假装的那份电脑端配置，别当成手机端偏好。
+ */
+const MOCK_GUARD_LEVELS: readonly PlusGuardLevel[] = ['off', 'standard', 'strict']
+function initialMockGuard(): PlusGuardLevel {
+  const v = prefGet('mockGuardLevel')
+  return typeof v === 'string' && (MOCK_GUARD_LEVELS as readonly string[]).includes(v) ? (v as PlusGuardLevel) : 'off'
 }
 
 /**
@@ -77,6 +92,8 @@ export class MockBackend implements MockBridge, MockLinkHost {
   private readonly returnedSubs = new Set<(ev: PlusChatReturned) => void>()
   private mockLink: MockLink | null = null
   private displayLevel: MessageLevel = initialMockDisplay()
+  /** 质量护栏档位（mock 假装的电脑端 `antiHandroll.level`）：推进门的 `GateOpts` 按它算，缺省 `off`。 */
+  private readonly guardLevel: PlusGuardLevel = initialMockGuard()
   private readonly displayAct: PlusDisplayAct = {
     set: async (level) => {
       this.displayLevel = level
@@ -318,7 +335,7 @@ export class MockBackend implements MockBridge, MockLinkHost {
       const known = (v: string): v is MobileColumn => v === 'clarified' || v === 'planned' || v === 'building'
       const to: MobileColumn | null = known(b.to) ? b.to : nextColumn(c.column)
       if (!to) return this.fail(t('reqErrUnknown'))
-      const gate = evaluateGate(c, to)
+      const gate = evaluateGate(c, to, gateOptsOf(this.guardLevel))
       if (!gate.ok) return this.fail(gate.missing.join('；'))
       this.act.setColumn(c.id, to)
       this.removeRequest(b.id)
@@ -441,6 +458,7 @@ export class MockBackend implements MockBridge, MockLinkHost {
       closeoutLaunch: this.closeoutLaunch,
       modelSettings: this.modelSettings,
       display: { level: this.displayLevel, act: this.displayAct },
+      guardLevel: this.guardLevel,
       update: { ...this.mockUpdate.data(), act: this.mockUpdate.act },
       previews: { items: PREVIEWS },
       chatLive: (sid) => this.chat.live(sid),

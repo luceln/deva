@@ -27,8 +27,13 @@ import { saveBrief } from './brief-store'
 import { briefIntensityOf, type BriefIntensity } from './brief-validate'
 import { isRepoCommitApproved, rememberRepoCommitApproval } from './commit-approval-store'
 import { getProvenance } from './brief-provenance'
+import type { GuardLevel } from '../../shared/remote-web-plus'
 
-export type GuardLevel = 'off' | 'standard' | 'strict'
+/**
+ * 质量护栏档位：定义在 `shared/remote-web-plus.ts`（手机端 `plus_guard` 帧的 `level` 也用它），
+ * 这里只转导出，值域单源不另写一份。
+ */
+export type { GuardLevel }
 
 /**
  * 会话级提交放行的两个桶（#135）：`commit` = `git commit` / `board_link_commit`（本地可撤可回滚），

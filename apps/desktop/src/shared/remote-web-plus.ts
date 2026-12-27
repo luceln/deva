@@ -60,8 +60,8 @@ import type { UpdateMode, UpdateState } from './update'
  */
 export const PLUS_PROTOCOL_VERSION = 1
 
-/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）、原型预览清单（`preview`）、对话流式增量与待办（`chat`）、检查点回滚（`rewind`）、后台任务胶囊（`chat-bg`，`plus_chat_bg` 与 `plus_chat_act` 的 `stop-subagent`）、思考块按需拉取（`thinking`，`plus_thinking`）。 */
-export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update' | 'preview' | 'chat' | 'rewind' | 'chat-bg' | 'thinking'
+/** plus 扩展能力名：看板只读（`board`）、看板写操作（`board-write`，`plus_act`）、成员与成员会话（`members`）、待确认请求（`requests`）、模型设置与密钥（`models`）、消息显示档位（`display`）、远程更新（`update`）、原型预览清单（`preview`）、对话流式增量与待办（`chat`）、检查点回滚（`rewind`）、后台任务胶囊（`chat-bg`，`plus_chat_bg` 与 `plus_chat_act` 的 `stop-subagent`）、思考块按需拉取（`thinking`，`plus_thinking`）、质量护栏档位（`guard`，`plus_guard`）。 */
+export type PlusFeature = 'board' | 'board-write' | 'members' | 'requests' | 'models' | 'display' | 'update' | 'preview' | 'chat' | 'rewind' | 'chat-bg' | 'thinking' | 'guard'
 
 /**
  * #203 思考块按需拉取（`plus_thinking`）每块的字符上限：最坏 3 字节/字（中文）≈ 120KB UTF-8，
@@ -371,6 +371,14 @@ export function partVisible(level: MessageLevel, kind: ProcessPartKind): boolean
   return level === 'noThink' || level === 'all'
 }
 
+/**
+ * 质量护栏档位（#165 尾巴，`config.json` 的 `antiHandroll.level`）。值域与主进程
+ * `main/services/quality-guard.ts` 的 `GuardLevel` 同一份（那边从这里取，别再声明第二份）：
+ * `off` 全关 / `standard` 全开 / `strict` 加严；缺省 / 非法 / 读配置失败一律按 `off`。
+ * 手机端看板推进门 / 结项门的 `GateOpts` 按它换算（`on = level !== 'off'`，与 `gateOpts()` 同一条规则）。
+ */
+export type GuardLevel = 'off' | 'standard' | 'strict'
+
 /** 手机端发来的档位写操作（`plus_display_act` 的 `act`）。 */
 export type PlusDisplayAct = { op: 'set'; level: MessageLevel }
 
@@ -504,6 +512,11 @@ export type PlusClientFrame =
   | { t: 'plus_models_act'; rid: string; act: PlusModelsAct }
   /** plus 扩展：要一份消息显示档位快照（电脑端回 `plus_display`；rid 原样带回）。hello / refresh 也会自动推。 */
   | { t: 'plus_display'; rid?: string }
+  /**
+   * plus 扩展（#165 尾巴）：要一份质量护栏档位快照（电脑端回 `plus_guard`；rid 原样带回）。
+   * hello / refresh 也会自动推；只读，没有对应的写操作帧（档位只在电脑端设置页改）。
+   */
+  | { t: 'plus_guard'; rid?: string }
   /**
    * plus 扩展：设置消息显示档位（rid 由手机端生成，电脑端用 `plus_display_act_result` 原样带回）。
    * 走与 PC 的 `config:set` 同一服务层函数（`setConfigDetailed`），写成功后电脑端把新值广播成
@@ -653,6 +666,14 @@ export type PlusServerFrame =
   | { t: 'plus_display_delta'; rev: number; level: MessageLevel }
   /** `plus_display_act` 的回执（只回发起连接，rid 原样带回）：成功带回写入后的档位。 */
   | { t: 'plus_display_act_result'; rid: string; result: PlusDisplayActResult }
+  /**
+   * 质量护栏档位快照（#165 尾巴；hello / refresh 后发出，`plus_guard` 请求时也回）：一个电脑一个值。
+   * `level` 就是 `config.json` 的 `antiHandroll.level`（`GuardLevel`，缺省 / 非法按 `off`）。
+   * rev 单调递增，客户端只接受比手上更新的 rev。
+   */
+  | { t: 'plus_guard'; rid?: string; rev: number; level: GuardLevel }
+  /** 质量护栏档位增量（只在客户端已有一份快照之后发）：level 是全量，直接替换。rev 比手上大才应用。 */
+  | { t: 'plus_guard_delta'; rev: number; level: GuardLevel }
   /**
    * 更新状态快照 / 增量（#140，同型）：hello / refresh 后发快照，之后状态变了只发增量。
    * rev 单调递增，客户端只接受比手上更新的 rev；version / installMode 进程内恒定，增量只跟 state。
