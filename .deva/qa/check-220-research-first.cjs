@@ -12,10 +12,14 @@
  * ## 断言
  *
  *  R1a 【先调研再动手】段在主轮 systemPrompt 里，且①②③④ 四点序号都在（常驻段，不靠设置开关）
- *  R1b ① 三个搜索源齐且按序：要解决的问题本身 → GitHub 上同类高星项目 → linux.do 社区开源推广帖
+ *  R1b ① 来源清单七组齐且按序：要解决的问题本身 → GitHub 高星 → 社区（linux.do/V2EX/Reddit/HN）→ 微信公众号 → 大厂博客/InfoQ/Martin Fowler → arXiv/官方文档 → Stack Overflow/SegmentFault/掘金/知乎/OSChina/阿里云 → 垂直与官方论坛
+ *  R1f ① 微信公众号那项写明 site:mp.weixin.qq.com 搜 + 搜到直接读全文（含大厂技术团队）
+ *  R1g ① Stack Overflow 那项写明含 agents.stackoverflow.com + SegmentFault/掘金/知乎/OSChina/阿里云开发者社区
+ *  R1h ① 最后一组含 Hugging Face 论坛、OpenAI 开发者社区、语言官方论坛（Python 与 Rust 等）
  *  R1c ② 出处可点开 + 写清选了它（或否掉它）的理由
  *  R1d ③ 没找到要写明「查了哪些地方、没找到」，不假装查过
  *  R1e ④ 纯 bug 修复 / 小改文案等不必调研（有豁免，不是一律要求调研）
+ *  R1i ④ 的例外：同一个 bug 修过多次仍复发（反复修不好）时，必须先联网调研成因与业界做法
  *  R2  该段零本仓专名：`.deva` / `check-*.cjs` / `board_verify` 零命中（对所有用户项目成立）
  *  T1  三身份同口径：主轮 / 定时任务 / 成员三份提示词里的这段文案一字不差
  *  T2  三身份都真有这一段（不是只有主轮有）
@@ -25,19 +29,27 @@
  *
  * ## 反向注入（`--break=<名>`，在 esbuild 内存拷贝里改源码，不动仓库文件）
  *
- *   drop-linuxdo 删掉「linux.do 等社区的开源推广帖」（只留「社区的开源推广帖」）→ 只红 R1b
+ *   drop-linuxdo 删掉「→ linux.do、V2EX、Reddit、Hacker News 等社区的开源推广帖与讨论」→ 只红 R1b
+ *   drop-wechat 删掉「→ 微信公众号的技术文章（含大厂技术团队，用 site:mp.weixin.qq.com 搜，搜到直接读全文）」→ 红 R1b 与 R1f
+ *   drop-so 删掉「→ Stack Overflow（含 agents.stackoverflow.com）、SegmentFault、掘金、知乎、OSChina、阿里云开发者社区等问答与踩坑帖」→ 红 R1b 与 R1g
+ *   drop-forum 删掉「→ Hugging Face 论坛、OpenAI 开发者社区、Python 与 Rust 等语言官方论坛」→ 红 R1b 与 R1h
  *   drop-notfound 删掉 ③ 整句（换成「③ 查过就行；」）→ 只红 R1d
  *   drop-reasons 删掉「选了它（或否掉它）的理由」的措辞 → 只红 R1c
+ *   drop-retry-rule 删掉「；但同一个 bug 修过多次仍复发（反复修不好）时，必须先联网调研这类问题的成因与业界做法」→ 只红 R1i
  *
- * 三条注入都改的是**共用常量**（三身份同源），所以 T1 三份仍一字不差、T2 也都还在；
+ * 七条注入都改的是**共用常量**（三身份同源），所以 T1 三份仍一字不差、T2 也都还在；
  * 切片锚点只用结构（行首 `【先调研再动手】` + 序号），不依赖被改的句子，避免连带红。
  * 预期外的红报 EXTRA 判失败。
  *
  * 用法：
  *   node .deva/qa/check-220-research-first.cjs
  *   node .deva/qa/check-220-research-first.cjs --break=drop-linuxdo
+ *   node .deva/qa/check-220-research-first.cjs --break=drop-wechat
+ *   node .deva/qa/check-220-research-first.cjs --break=drop-so
+ *   node .deva/qa/check-220-research-first.cjs --break=drop-forum
  *   node .deva/qa/check-220-research-first.cjs --break=drop-notfound
  *   node .deva/qa/check-220-research-first.cjs --break=drop-reasons
+ *   node .deva/qa/check-220-research-first.cjs --break=drop-retry-rule
  * 退出码：0 全通过（反向 = 该红的红了且无 EXTRA）；1 有失败 / 反向没打中 / 锚点失效。
  */
 'use strict'
@@ -58,7 +70,21 @@ const PROMPTS = /[\\/]services[\\/]chat-prompts\.ts$/
 
 const BREAKS = {
   'drop-linuxdo': {
-    edits: [['再搜 linux.do 等社区的开源推广帖', '再搜社区的开源推广帖']]
+    edits: [[' → linux.do、V2EX、Reddit、Hacker News 等社区的开源推广帖与讨论', '']]
+  },
+  'drop-wechat': {
+    edits: [[' → 微信公众号的技术文章（含大厂技术团队，用 site:mp.weixin.qq.com 搜，搜到直接读全文）', '']]
+  },
+  'drop-so': {
+    edits: [
+      [
+        ' → Stack Overflow（含 agents.stackoverflow.com）、SegmentFault、掘金、知乎、OSChina、阿里云开发者社区等问答与踩坑帖',
+        ''
+      ]
+    ]
+  },
+  'drop-forum': {
+    edits: [[' → Hugging Face 论坛、OpenAI 开发者社区、Python 与 Rust 等语言官方论坛', '']]
   },
   'drop-notfound': {
     edits: [
@@ -70,6 +96,9 @@ const BREAKS = {
   },
   'drop-reasons': {
     edits: [['写清出处链接以及选了它（或否掉它）的理由', '写清出处链接']]
+  },
+  'drop-retry-rule': {
+    edits: [['；但同一个 bug 修过多次仍复发（反复修不好）时，必须先联网调研这类问题的成因与业界做法', '']]
   }
 }
 
@@ -165,16 +194,90 @@ async function main() {
     sec ? sec.slice(0, 60) : '（没找到该段）'
   )
 
-  // ── R1b ① 三个搜索源齐且按序 ─────────────────────────────────────────────
+  // ── R1b ① 来源清单齐且按序 ───────────────────────────────────────────────
   const pProblem = i1.indexOf('要解决的问题')
   const pGithub = i1.indexOf('GitHub')
   const pLinuxdo = i1.indexOf('linux.do')
-  const ordered = pProblem >= 0 && pGithub > pProblem && pLinuxdo > pGithub
+  const pWechat = i1.indexOf('微信公众号')
+  const pBlog = i1.indexOf('大厂技术博客')
+  const pArxiv = i1.indexOf('arXiv')
+  const pDoc = i1.indexOf('官方文档')
+  const pSo = i1.indexOf('Stack Overflow')
+  const pForum = i1.indexOf('Hugging Face 论坛')
+  const ordered =
+    pGithub > pProblem &&
+    pLinuxdo > pGithub &&
+    pWechat > pLinuxdo &&
+    pBlog > pWechat &&
+    pArxiv > pBlog &&
+    pDoc > pArxiv &&
+    pSo > pDoc &&
+    pForum > pSo
   check(
     'R1b',
-    '① 三个搜索源齐且按序：先搜要解决的问题本身 → GitHub 上同类高星项目 → linux.do 社区开源推广帖',
-    ordered && /高星/.test(i1) && /开源推广/.test(i1),
-    JSON.stringify({ pProblem, pGithub, pLinuxdo, text: i1.slice(0, 120) })
+    '① 来源清单七组齐且按序：要解决的问题本身 → GitHub 高星 → 社区（linux.do/V2EX/Reddit/HN）→ 微信公众号 → 大厂博客/InfoQ/Martin Fowler → arXiv/官方文档 → Stack Overflow/SegmentFault/掘金/知乎/OSChina/阿里云 → 垂直与官方论坛（HF/OpenAI/语言官方）',
+    pProblem >= 0 &&
+      ordered &&
+      /高星/.test(i1) &&
+      /V2EX/.test(i1) &&
+      /Reddit/.test(i1) &&
+      /Hacker News/.test(i1) &&
+      /InfoQ/.test(i1) &&
+      /Martin Fowler/.test(i1) &&
+      /官方文档/.test(i1) &&
+      /Stack Overflow/.test(i1) &&
+      /SegmentFault/.test(i1) &&
+      /掘金/.test(i1) &&
+      /知乎/.test(i1) &&
+      /OSChina/.test(i1) &&
+      /阿里云开发者社区/.test(i1) &&
+      /OpenAI 开发者社区/.test(i1) &&
+      /语言官方论坛/.test(i1),
+    JSON.stringify({ pProblem, pGithub, pLinuxdo, pWechat, pBlog, pArxiv, pDoc, pSo, pForum })
+  )
+
+  // ── R1f 微信公众号那项：写明 site:mp.weixin.qq.com 搜 + 搜到直接读全文 ─────
+  const wechatItem = /微信公众号[^；、]*/.test(i1) ? i1.match(/微信公众号[^；、]*/)[0] : ''
+  const r1f =
+    /site:mp\.weixin\.qq\.com/.test(wechatItem) &&
+    /搜/.test(wechatItem) &&
+    /(直接)?读全文/.test(wechatItem) &&
+    /(大厂技术团队|含大厂)/.test(wechatItem)
+  check(
+    'R1f',
+    '① 微信公众号那项写明用 site:mp.weixin.qq.com 搜、搜到直接读全文（含大厂技术团队）',
+    r1f,
+    wechatItem.slice(0, 160)
+  )
+
+  // ── R1g Stack Overflow 那项：含 agents.stackoverflow.com + 各问答站 ────────
+  const soItem = /Stack Overflow[^；]*/.test(i1) ? i1.match(/Stack Overflow[^；]*/)[0] : ''
+  const r1g =
+    /agents\.stackoverflow\.com/.test(soItem) &&
+    /SegmentFault/.test(soItem) &&
+    /掘金/.test(soItem) &&
+    /知乎/.test(soItem) &&
+    /OSChina/.test(soItem) &&
+    /阿里云开发者社区/.test(soItem)
+  check(
+    'R1g',
+    '① Stack Overflow 那项写明含 agents.stackoverflow.com，并列出 SegmentFault / 掘金 / 知乎 / OSChina / 阿里云开发者社区',
+    r1g,
+    soItem.slice(0, 160)
+  )
+
+  // ── R1h 最后一组（垂直 / 官方论坛）───────────────────────────────────────
+  const forumItem = i1.includes('→ Hugging Face 论坛') ? i1.slice(i1.indexOf('→ Hugging Face 论坛') + 2) : ''
+  const r1h =
+    /Hugging Face 论坛/.test(forumItem) &&
+    /OpenAI 开发者社区/.test(forumItem) &&
+    /语言官方论坛/.test(forumItem) &&
+    /(Python 与 Rust 等|语言官方论坛)/.test(forumItem)
+  check(
+    'R1h',
+    '① 最后一组是垂直 / 官方论坛：Hugging Face 论坛、OpenAI 开发者社区、语言官方论坛（Python 与 Rust 等）',
+    r1h,
+    forumItem.slice(0, 160)
   )
 
   // ── R1c ② 出处可点开 + 选/否理由 ────────────────────────────────────────
@@ -193,6 +296,16 @@ async function main() {
   // ── R1e ④ 纯 bug 修复 / 小改文案不必调研 ────────────────────────────────
   const r1e = /bug 修复/.test(i4) && /小改文案|改文案/.test(i4) && /(不必|不需要|不用)调研/.test(i4)
   check('R1e', '④ 纯 bug 修复 / 小改文案等不必调研（有豁免，不是一律要求）', r1e, i4.slice(0, 120))
+
+  // ── R1i ④ 的例外：同一 bug 反复修不好时，必须先联网调研成因与业界做法 ──────
+  const retryClause = '；但同一个 bug 修过多次仍复发（反复修不好）时，必须先联网调研这类问题的成因与业界做法'
+  const r1i = i4.includes(retryClause)
+  check(
+    'R1i',
+    '④ 有例外条款：同一个 bug 修过多次仍复发（反复修不好）时，必须先联网调研这类问题的成因与业界做法',
+    r1i,
+    i4.slice(-100)
+  )
 
   // ── R2 零本仓专名 ────────────────────────────────────────────────────────
   const bans = ['\\.deva', 'check-[\\w.-]*\\.cjs', 'board_verify']
@@ -246,8 +359,12 @@ async function main() {
 
 // --break 的预期清单按实际行为校准：只列真正依赖那一句的断言
 BREAKS['drop-linuxdo'].want = ['R1b']
+BREAKS['drop-wechat'].want = ['R1b', 'R1f']
+BREAKS['drop-so'].want = ['R1b', 'R1g']
+BREAKS['drop-forum'].want = ['R1b', 'R1h']
 BREAKS['drop-notfound'].want = ['R1d']
 BREAKS['drop-reasons'].want = ['R1c']
+BREAKS['drop-retry-rule'].want = ['R1i']
 
 main().catch((e) => {
   console.error('判据崩了：', e && e.stack ? e.stack : e)
