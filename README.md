@@ -24,6 +24,27 @@
 
 ***
 
+## ❤️ 赞助商
+
+> [想出现在这里？](mailto:sqfcy@qq.com)
+
+<table>
+  <tr>
+    <td width="180" align="center" valign="middle">
+      <a href="https://cloud.tencent.com/act/cps/redirect?redirect=2446&amp;cps_key=5b2fd10525a4ad7dde1c98fbdf05a8db&amp;from=console" rel="sponsored nofollow" target="_blank">
+        <img src="sponsor/logos/tencent-cloud.svg" width="150" alt="腾讯云" />
+      </a>
+    </td>
+    <td valign="middle">
+      <b>腾讯云</b> —— 腾讯旗下的云计算服务品牌，提供云服务器、云数据库、对象存储 COS、CDN、短信等云产品，
+      覆盖应用部署、数据存储、内容分发与消息通知等场景，个人开发者与企业均可按需使用。
+      当前多款云产品特惠热卖中，<a href="https://cloud.tencent.com/act/cps/redirect?redirect=2446&amp;cps_key=5b2fd10525a4ad7dde1c98fbdf05a8db&amp;from=console" rel="sponsored nofollow" target="_blank">立即访问</a>
+    </td>
+  </tr>
+</table>
+
+***
+
 Deva 是运行在本机的桌面 AI Agent，以对话为唯一入口。交代一个目标，角色即可从调研、动手到交付独立完成；工作需要分工时，主角色在当前对话中添加成员并行处理，完成后汇总交付。角色、定时任务、技能、MCP 服务与工作区挂载均可在对话中发起，经确认后生效。全部数据保存在本机。
 
 <p align="center">

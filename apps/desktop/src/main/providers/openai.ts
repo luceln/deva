@@ -74,8 +74,18 @@ function imageUrlPart(p: ImagePart): OpenAIContentPart {
   return { type: 'image_url', image_url: { url: `data:${p.mediaType};base64,${p.data}` } }
 }
 
-/** 把归一化消息展开成 OpenAI 消息序列（一条 assistant 的工具结果会裂成多条 tool 消息）。 */
-function mapMessages(system: string | undefined, messages: Message[], gemini: boolean): OpenAIMessage[] {
+/**
+ * 把归一化消息展开成 OpenAI 消息序列（一条 assistant 的工具结果会裂成多条 tool 消息）。
+ * `carry` = 「轮次内保留思考」且这条消息的思考在轮次内（见 GenerateRequest.reasoningCarry）：
+ * 为 true 时把 text 块上的 `thinking` 原文写进 `reasoning_content`（回传给模型）；
+ * 为 false 时照旧不写（调用方已把轮次外的 thinking 剥掉，这里只会落回下面的空串兜底）。
+ */
+function mapMessages(
+  system: string | undefined,
+  messages: Message[],
+  gemini: boolean,
+  carry: boolean
+): OpenAIMessage[] {
   const out: OpenAIMessage[] = []
   if (system) out.push({ role: 'system', content: system })
 
@@ -93,7 +103,7 @@ function mapMessages(system: string | undefined, messages: Message[], gemini: bo
       const toolUses = m.content.filter(
         (p): p is Extract<ContentPart, { type: 'tool_use' }> => p.type === 'tool_use'
       )
-      out.push({
+      const msg: OpenAIMessage = {
         role: 'assistant',
         content: text || null,
         tool_calls: toolUses.length
@@ -104,7 +114,15 @@ function mapMessages(system: string | undefined, messages: Message[], gemini: bo
               ...geminiSignature(gemini, t, i)
             }))
           : undefined
-      })
+      }
+      if (carry) {
+        const think = m.content
+          .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text')
+          .map((p) => p.thinking ?? '')
+          .join('')
+        if (think) msg.reasoning_content = think
+      }
+      out.push(msg)
       continue
     }
 
@@ -140,20 +158,26 @@ function mapMessages(system: string | undefined, messages: Message[], gemini: bo
 
 /**
  * 思考参数 → OpenAI Chat 请求字段（格式见 shared/effort.ts 的 ThinkFormat）。未选等级时返回空对象，
- * 请求体与改造前逐字节一致。国产家族先发各自的开思考开关，能调档的再附标准 reasoning_effort。
+ * 请求体与改造前逐字节一致。国产家族先发各自的开思考开关，能调档的再附标准 reasoning_effort；
+ * 按预算调档的型号（通义 3.7 及更早）改附 thinking_budget——它与 reasoning_effort 同传即 400，
+ * 故二者互斥（能力表已保证同一档只出其中一个）。
  */
 function thinkingFields(e: EffortRequest | undefined): Record<string, unknown> {
   if (!e) return {}
-  const effort = e.effort ? { reasoning_effort: e.effort } : {}
+  const level = e.budget
+    ? { thinking_budget: e.budget }
+    : e.effort
+      ? { reasoning_effort: e.effort }
+      : {}
   switch (e.format) {
     case 'deepseek':
-      return { thinking: { type: 'enabled' }, ...effort }
+      return { thinking: { type: 'enabled' }, ...level }
     case 'zai':
-      return { thinking: { type: 'enabled', clear_thinking: false }, ...effort }
+      return { thinking: { type: 'enabled', clear_thinking: false }, ...level }
     case 'qwen':
-      return { enable_thinking: true, ...effort }
+      return { enable_thinking: true, ...level }
     default:
-      return effort
+      return level
   }
 }
 
@@ -203,9 +227,13 @@ export async function* streamOpenAI(
   req: GenerateRequest
 ): AsyncGenerator<StreamEvent> {
   const url = `${cfg.baseURL.replace(/\/$/, '')}/chat/completions`
-  const messages = mapMessages(req.system, req.messages, isGemini(cfg.baseURL, req.model))
-  // DeepSeek 思考模式要求每条回放的助手消息都带 reasoning_content（缺了即 400）。本应用不留思维链，
-  // 补空串即可满足（pi-ai 同样如此兜底）。
+  // 「轮次内保留思考」（config.carryThinking）：只对认 reasoning_content 的模型族（DeepSeek 系）生效 ——
+  // 别的服务商多数不认这个字段，塞进去可能 400。轮次外的 thinking 已由调用方剥掉（model-view.ts 的
+  // stripThinkingBeforeLap），这里只认轮次内的，不自己判边界。
+  const carryThinking = req.reasoningCarry === true && req.effort?.reasoningField === true
+  const messages = mapMessages(req.system, req.messages, isGemini(cfg.baseURL, req.model), carryThinking)
+  // DeepSeek 思考模式要求每条回放的助手消息都带 reasoning_content（缺了即 400）。不回传时补空串即可
+  // 满足（pi-ai 同样如此兜底）；回传时上面已写进轮次内的原文，这里只补其余的空串。
   if (req.effort?.reasoningField)
     for (const m of messages) if (m.role === 'assistant') m.reasoning_content ??= ''
   const body = {

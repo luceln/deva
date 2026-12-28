@@ -68,6 +68,7 @@ import {
 } from './quality-guard'
 import { noteProvenance } from './brief-provenance'
 import { claimedCardIdForSession } from './board-store'
+import { getConfig } from './config'
 import {
   getSession
 } from './chat-store'
@@ -81,7 +82,8 @@ import {
   modelMessages,
   needsCompactionMidTurn,
   rememberContextLimit,
-  rememberOutputBudget
+  rememberOutputBudget,
+  stripThinkingBeforeLap
 } from './compaction'
 import { trailingRepetition, watchRepetition } from './repetition'
 import { parseAskQuestions } from './ask-questions'
@@ -199,6 +201,12 @@ interface AgentLoopArgs {
    * insert 事件，各自成一个 insert 块（不合并成一条）。仅主轮传入。
    */
   takeInserts?: () => Promise<InsertDelivery[] | null>
+  /**
+   * 本轮次起点在 `history` 里的下标（给「轮次内保留思考」划边界，见 model-view.ts 的 lapStartOf）。
+   * 传函数而不是数字：轮中压缩会往 history 中间插摘要、下标会变，每步现算才准。
+   * 缺省 = 不划边界（整个视图都算轮次内）。
+   */
+  lapStart?: () => number
   /**
    * 每收到一次真实用量即回调（主轮据此持久化 lastInputTokens 作压缩触发依据）。
    * input 为**总提示 token**（含缓存命中/写入）；cacheRead/cacheWrite 仅供观测，不参与任何判定。
@@ -330,7 +338,12 @@ export interface LoopRun {
 /** 一步模型请求的产出，见 streamModelStep。 */
 interface ModelStep {
   assistantText: string
-  /** 本步思考全文（#121 起随 tool_use 落进 StoredSession.thinking，手机回看据此还原思考块）。 */
+  /**
+   * 本步思考全文。两个消费方，同一份来源：
+   *  · 展示：随 tool_use 落进 `StoredSession.thinking` 边车（#121；收尾步记 `thinkingTail`，#195），手机回看据此还原思考块；
+   *  · 回传模型：config.carryThinking 开着时另写进助手 text 块的 `thinking` 字段（上游「轮次内保留思考」，见 commitStep）。
+   * 不另设 `thinkingText` 第二个字段——上游那个字段与本字段是同一段文本。
+   */
   thinking: string
   toolCalls: StepToolCall[]
   stopReason: StopReason
@@ -657,6 +670,12 @@ async function streamModelStep(run: LoopRun): Promise<ModelStep> {
     // 本次请求实际发出的消息：清单附完之后再取，末条才带着清单。
     const sent = modelMessages(history)
     pendingUsage = unknownUsages(sent, offeredTools)
+    // 「轮次内保留思考」（config.carryThinking）：开着时，把**轮次之外**的助手消息上的 thinking 剥掉
+    // ——只对本次请求的视图剥，历史里的原文留着；轮次内的照旧留着，交给适配器写进 reasoning_content。
+    // 开关缺省 / 关着 = 不剥不传（适配器只补空串，与改造前逐字节一致）。
+    const carryThinking = getConfig().carryThinking === true && args.lapStart !== undefined
+    const lapStart = carryThinking ? (args.lapStart as () => number)() : -1
+    const sentForModel = carryThinking ? stripThinkingBeforeLap(sent, history, lapStart) : sent
 
     for await (const ev of streamChat(
       { adapter: model.adapter, providerId: model.providerId, baseURL: model.baseURL },
@@ -668,11 +687,13 @@ async function streamModelStep(run: LoopRun): Promise<ModelStep> {
         sessionId,
         // 旧回合的工具图片换成文字说明、本回合超预算的较早图片也裁掉；定时任务只是告知的长内容只留标题
         // （见 handoff.ts stubLongInforms）。只影响本次请求，历史不动。
-        messages: trimHistoryImages(stubLongInforms(sent)),
+        messages: trimHistoryImages(stubLongInforms(sentForModel)),
         tools,
         signal: controller.signal,
         maxTokens: stepBudget,
         effort: stepEffort?.req,
+        // 「轮次内保留思考」：适配器据此把轮次内的 thinking 写进 reasoning_content（见 providers/types.ts）。
+        ...(carryThinking ? { reasoningCarry: true } : {}),
         // 工具循环每步都要把 system + tools + 全量历史整个重发一遍，是提示缓存最典型的受益者
         // （Anthropic 才需显式断点；OpenAI/DeepSeek 自动命中，此开关对它们无作用）。
         // 子智能体同样走这里：其 system/tools 与主轮不同，自成一套缓存条目，各缓各的。
@@ -985,7 +1006,16 @@ async function commitStep(
   const { assistantText, toolCalls, stopReason, interrupted } = st
   // 落地本步助手消息（文本 + 工具调用）。被中止 / 出错打断时同样落地已收到的部分。
   const content: ContentPart[] = []
-  if (assistantText) content.push({ type: 'text', text: assistantText })
+  /*
+   * 「轮次内保留思考」（上游，config.carryThinking，默认关）：开着时把本步思考写进助手 text 块的 `thinking`
+   * 字段，适配器据此回传模型（轮次外由 model-view 的 stripThinkingBeforeLap 剥掉）；关着时一个字都不写，
+   * 历史里不存第二份思考——展示那一路走下面的 `StoredSession.thinking` 边车（本地 #121），与这里互不依赖。
+   * 关着不写也保证关掉开关后旧数据（若曾开过）不会再回传：适配器只在 reasoningCarry 时才读该字段。
+   */
+  const carryThinking = getConfig().carryThinking === true && st.thinking !== ''
+  if (assistantText)
+    content.push({ type: 'text', text: assistantText, ...(carryThinking ? { thinking: st.thinking } : {}) })
+  else if (carryThinking) content.push({ type: 'text', text: '', thinking: st.thinking })
   for (const tc of toolCalls)
     content.push({
       type: 'tool_use',

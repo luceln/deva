@@ -24,6 +24,7 @@ import {
   groupBlocks,
   splitProcess
 } from '../features/chat/blocks'
+import { ClearNotice } from './ClearNotice'
 import { fill, Avatar } from './shell-common'
 import type { DispatchReqHandler } from './member-card-handlers'
 import { TaskSpeakerFace, HandoffNotice } from './TaskBar'
@@ -207,7 +208,13 @@ export const ConvMessage = memo(function ConvMessage({
   onDispatchReq,
   onOpenProposal,
   onOpenAutotask,
-  onOpenReqCard
+  onOpenReqCard,
+  isLastClear,
+  onUndoClear,
+  onBranchFromClear,
+  onArchiveClear,
+  onDeleteClear,
+  clearDisabled
 }: {
   msg: ChatMessage
   /** 成员交差的回复：标题行（「前端已完成：任务」）单独画、前面带成员的小头像（msg 里已去掉这一行）。 */
@@ -241,6 +248,15 @@ export const ConvMessage = memo(function ConvMessage({
   onOpenAutotask: (taskId: string) => void
   /** 【prototype】需求卡 E 的「查看卡片」：卡 id 交给外壳定位（见 `BlockView.onOpenReqCard`）。 */
   onOpenReqCard?: (cardId: string) => void
+  /** 本条是不是「最后一条清空标记」（只有它显示撤销 / 更多操作）。 */
+  isLastClear?: boolean
+  onUndoClear?: () => void
+  onBranchFromClear?: () => void
+  onArchiveClear?: () => void
+  /** count = 清空前的消息条数（删除确认框与 toast 用）。 */
+  onDeleteClear?: (count: number) => void
+  /** 回合进行中：清空分隔线上的操作禁用。 */
+  clearDisabled?: boolean
 }): React.JSX.Element {
   const { t } = useI18n()
   /*
@@ -280,6 +296,23 @@ export const ConvMessage = memo(function ConvMessage({
     return (
       <div className="cf-msg is-compaction" data-turn={dataTurn} data-msg-id={msg.id}>
         <CompactionNotice summary={only.summary} first={only.first} />
+      </div>
+    )
+  }
+  // 清空上下文分隔线：之上是仍然可见但不再发给模型的旧消息。
+  // 只有「最后一条清空标记」才带操作按钮——清空过多次时，只有最新那条是当前有效的边界。
+  if (msg.role === 'assistant' && only?.kind === 'cleared') {
+    return (
+      <div className="cf-msg is-cleared" data-turn={dataTurn}>
+        <ClearNotice
+          count={only.count}
+          showActions={isLastClear}
+          disabled={clearDisabled}
+          onUndo={onUndoClear}
+          onBranch={onBranchFromClear}
+          onArchive={onArchiveClear}
+          onDelete={onDeleteClear ? () => onDeleteClear(only.count) : undefined}
+        />
       </div>
     )
   }

@@ -106,6 +106,7 @@ import { useChatState } from '../../store/chat'
 import type { AttachChip, ChatBlock, ChatMessage, StreamStatus, ToolStatus } from '../../store/chat'
 import { AttachmentList } from '../../redesign/attachments'
 import { CopyButton, Markdown } from './Markdown'
+import { ClearNotice } from '../../redesign/ClearNotice'
 import { HumationFace, PersonaFace, USER_AVATAR_SEED, seededShape } from '../../components/humation'
 import { useProfile } from '../../store/profile'
 import { TaskConfirmCard } from './TaskConfirmCard'
@@ -841,6 +842,7 @@ export function BlockView({
   if (block.kind === 'step') return null
 
   if (block.kind === 'compaction') return <CompactionNotice summary={block.summary} first={block.first} />
+  if (block.kind === 'cleared') return <ClearNotice count={block.count} />
 
   // notice：回合终止说明（中止 / 截断 / 空回合等），一行灰字配黄色图标，区别于红色错误
   if (block.kind === 'notice') {
@@ -2028,6 +2030,7 @@ function TimelineMount({ block }: { block: Extract<ChatBlock, { kind: 'mount' }>
  * 摘要正文默认折叠、点开才看——它是写给模型的上下文，不该以角色的口吻整段摊在对话里。
  * first = 前面没有任何消息（旧版压缩删掉了原文）：改写「较早的对话已压缩为摘要」，也不画分隔线。
  */
+
 export function CompactionNotice({ summary, first = false }: { summary: string; first?: boolean }): React.JSX.Element {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)

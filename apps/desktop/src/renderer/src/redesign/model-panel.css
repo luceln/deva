@@ -311,7 +311,6 @@
   font-weight: 400;
   color: var(--fg-subtle);
 }
-
 /* 模型菜单底部的「模型总览」入口：与上面的模型行同一档高，用一条上边框把「选模型」
    和「看全员的模型」分成两件事，不给它主色（它不是默认动作）。
    自带不透明的 --bg-elevated 底：它是 flex 兄弟节点、本就不叠在列表上，但列表底部滚过的
@@ -334,4 +333,29 @@
 .cf-mp__roster:hover {
   background: var(--bg-hover);
   color: var(--fg);
+}
+
+/* 上下文卡片里的「清空上下文」按钮（ClearContextButton.tsx）：格线隔开，居中，危险色描边 */
+.cf-mp__clear {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: center;
+}
+.cf-mp__clear-btn {
+  padding: 4px 12px;
+  border: 1px solid color-mix(in srgb, #e5674a 45%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, #e5674a 8%, var(--bg-inset));
+  font-size: 12px;
+  color: #e5674a;
+  cursor: pointer;
+}
+.cf-mp__clear-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, #e5674a 16%, var(--bg-inset));
+}
+.cf-mp__clear-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
 }

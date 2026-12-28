@@ -9,6 +9,7 @@ import type { SentenceOverview } from '../shared/items-overview'
 import type { ReleaseSummary } from '../shared/release-summary'
 import type { BrowserLiveFrame, BrowserUiState } from '../shared/browser'
 import type { DevicePresetId } from '../shared/device-presets'
+import type { SponsorResolution } from '../shared/sponsor'
 import type {
   ChatSendRequest,
   ChatInsertRequest,
@@ -740,6 +741,15 @@ const api = {
       return () => ipcRenderer.removeListener('config:changed', listener)
     }
   },
+  /** 赞助商内置中转站启动验证结果（内置默认配置随包集成；每次启动向官方中转验证一次）。 */
+  sponsor: {
+    getConfig: (): Promise<SponsorResolution> => ipcRenderer.invoke('sponsor:get-config'),
+    onChanged: (cb: (resolution: SponsorResolution) => void): (() => void) => {
+      const listener = (_e: unknown, resolution: SponsorResolution): void => cb(resolution)
+      ipcRenderer.on('sponsor:changed', listener)
+      return () => ipcRenderer.removeListener('sponsor:changed', listener)
+    }
+  },
   /** 技能（全局 ~/.deva-plus/skills）：列出 / 读取 / 上传导入 / 删除 / 启停。渲染层不写技能文件——创建经上传，或经对话（create_skill 工具 / 主智能体直接写技能目录）。 */
   skills: {
     list: (): Promise<SkillRecord[]> => ipcRenderer.invoke('skills:list'),
@@ -996,6 +1006,39 @@ const api = {
       turnIndices: number[]
     ): Promise<DisplayMessage[] | null> =>
       ipcRenderer.invoke('chat:delete-turns', sessionId, workspaceRoot, turnIndices),
+    /**
+     * 清空上下文：在记录末尾插一条边界标记（不删消息），模型之后的请求只看到标记之后的内容。
+     * 返回重建后的展示气泡；对话正在进行 / 压缩 / 回滚时不改，回 null。
+     */
+    clearContext: (sessionId: string): Promise<DisplayMessage[] | null> =>
+      ipcRenderer.invoke('chat:clear-context', sessionId),
+    /** 撤销最后一次清空（摘掉那条标记，模型视图退回清理前）。返回重建后的展示气泡；没有可撤的标记时回 null。 */
+    undoClear: (sessionId: string): Promise<DisplayMessage[] | null> =>
+      ipcRenderer.invoke('chat:undo-clear', sessionId),
+    /**
+     * 从某一条清空处分出新会话（继承那次清空之前的全部历史），返回新会话 id；没有清空标记时回 null。
+     * `at` = 清空标记在记录里的绝对下标（cleared 块的 count）；省略 = 最后一条清空。
+     */
+    branchFromClear: (sessionId: string, at?: number): Promise<{ id: string } | null> =>
+      ipcRenderer.invoke('chat:branch-from-clear', sessionId, at),
+    /**
+     * 归档清空前的记录：另存为一条已归档的新对话，并从当前对话移除清空前的全部消息（含清空标记）。
+     * 不切换当前对话。返回新对话 id 与当前对话重建后的展示气泡；无法操作（无清空 / 历史正被改写）回 null。
+     */
+    archiveBeforeClear: (sessionId: string): Promise<{ id: string; messages: DisplayMessage[] } | null> =>
+      ipcRenderer.invoke('chat:archive-before-clear', sessionId),
+    /**
+     * 删除清空前的记录：永久移除最后一次清空之前的全部消息与该清空标记。返回重建后的展示气泡；
+     * 无法操作（无清空 / 历史正被改写）回 null。
+     */
+    deleteBeforeClear: (sessionId: string): Promise<DisplayMessage[] | null> =>
+      ipcRenderer.invoke('chat:delete-before-clear', sessionId),
+    /**
+     * 全部清除：清空这段对话的全部上下文（消息、待办、边车、检查点），对话本身保留、标题回到自动标题。
+     * 返回清空后重建的展示气泡（此时为空数组）；对话正忙（进行中 / 压缩 / 回滚）时不执行，回 null。
+     */
+    clearAllContext: (sessionId: string, workspaceRoot: string | null): Promise<DisplayMessage[] | null> =>
+      ipcRenderer.invoke('chat:clear-all-context', sessionId, workspaceRoot),
     /** 待办清单：某会话的当前状态（切到该会话时拉取，此后的变化走 todos 事件）。 */
     todos: (sessionId: string): Promise<TodoState> => ipcRenderer.invoke('chat:todos', sessionId),
     /** 上下文占用：按 modelRef（本对话生效模型）算窗口与压缩线；模型解析不了回 null。 */

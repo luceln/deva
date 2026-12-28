@@ -18,6 +18,13 @@ export interface TextPart {
    * 这里留用户实际打的字。只在主进程内部使用，适配器只发 text，不会发给模型。
    */
   display?: string
+  /**
+   * 这一段助手回复的**思考过程原文**（只为统计与「轮次内保留思考」而存）。
+   *
+   * 纪律：只在主进程内部用，适配器默认只发 `text` 不回灌——只有开了「轮次内保留思考」
+   * （config.carryThinking）且在本轮次之内时，才把它放进请求（见 stripThinkingBeforeLap / reasoningCarry）。
+   */
+  thinking?: string
 }
 /**
  * 随消息下发的清单种类。guide：按需加载工具的完整用法（tool_search 等给出，见 tool-search.ts）；
@@ -128,10 +135,18 @@ export interface GenerateRequest {
    * 思考参数（已按模型能力表收敛、映射好，见 shared/effort.ts 的 effortRequest）。
    * 缺省 = 不发任何思考 / 推理参数，请求体与改造前逐字节一致。适配器按 format 放进各家字段：
    * standard → Anthropic adaptive thinking + output_config.effort / OpenAI Chat reasoning_effort /
-   * Responses reasoning.effort；deepseek / zai / qwen（仅 OpenAI Chat）→ 各家私有开关 + 可选 reasoning_effort；
+   * Responses reasoning.effort；deepseek / zai / qwen（仅 OpenAI Chat）→ 各家私有开关 + 可选 reasoning_effort
+   * 或 thinking_budget（通义按预算调档的型号，与 reasoning_effort 互斥）；
    * compat（仅 Anthropic，国产兼容端点）→ output_config.effort + 必要时 thinking.type。
    */
   effort?: EffortRequest
+  /**
+   * 「轮次内保留思考」开关（config.carryThinking）：true 时适配器把助手消息 text 块上的
+   * `thinking` 原文放进请求（OpenAI 兼容家族写 `reasoning_content`），让模型在同一轮次里看见自己上一步的思考。
+   * 边界由调用方（agent-loop）负责：轮次之外的助手消息上 `thinking` 已被剥掉（见 model-view.ts 的
+   * stripThinkingBeforeLap），轮次一换上一轮思考就不再发。缺省 / false = 与改造前逐字节一致（只补空串）。
+   */
+  reasoningCarry?: boolean
 }
 
 export type ErrorKind =
@@ -289,11 +304,14 @@ export function isOutputLimitRejection(status: number, body: string): boolean {
 }
 
 /**
- * 请求被拒是否因为思考等级参数（reasoning_effort / output_config.effort / adaptive thinking 等）不被该模型
- * 或网关接受。只在请求确实带了这些参数时才作此判定（effortSent），否则同样字眼的 400 照常归类。
+ * 请求被拒是否因为思考等级参数（reasoning_effort / thinking_budget / output_config.effort / adaptive thinking 等）
+ * 不被该模型或网关接受。只在请求确实带了这些参数时才作此判定（effortSent），否则同样字眼的 400 照常归类。
  */
 function isEffortRejection(status: number, body: string): boolean {
-  return status === 400 && /reasoning_effort|reasoning|effort|output_config|thinking|adaptive/i.test(body)
+  return (
+    status === 400 &&
+    /reasoning_effort|reasoning|effort|output_config|thinking|adaptive|budget/i.test(body)
+  )
 }
 
 /**

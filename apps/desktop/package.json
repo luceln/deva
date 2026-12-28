@@ -8,20 +8,21 @@
   "license": "MIT",
   "desktopName": "devaplus.desktop",
   "scripts": {
-    "dev": "npm run build:mobile && electron-vite dev",
+    "gen:sponsor": "node scripts/gen-sponsor-default.mjs",
+    "dev": "npm run gen:sponsor && npm run build:mobile && electron-vite dev",
     "dev:renderer": "vite --config vite.renderer.config.ts",
-    "build": "electron-vite build && npm run build:mobile && npm run build:mobile-preview && npm run build:pc-preview",
+    "build": "npm run gen:sponsor && electron-vite build && npm run build:mobile && npm run build:mobile-preview && npm run build:pc-preview",
     "build:mobile": "vite build --config vite.mobile-plus.config.ts",
     "build:mobile-preview": "vite build --config vite.mobile-plus-preview.config.ts",
     "build:pc-preview": "vite build --config vite.renderer-preview.config.ts",
     "start": "electron-vite preview",
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
-    "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "typecheck": "npm run gen:sponsor && npm run typecheck:node && npm run typecheck:web",
     "test:e2e": "playwright test",
-    "build:win": "electron-vite build && electron-builder --win",
-    "build:mac": "electron-vite build && electron-builder --mac",
-    "build:linux": "electron-vite build && electron-builder --linux"
+    "build:win": "npm run gen:sponsor && electron-vite build && electron-builder --win",
+    "build:mac": "npm run gen:sponsor && electron-vite build && electron-builder --mac",
+    "build:linux": "npm run gen:sponsor && electron-vite build && electron-builder --linux"
   },
   "dependencies": {
     "@electron-toolkit/utils": "^3.0.0",

@@ -3,13 +3,20 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { getConfig, getDevaHome, registerConfigIpc } from './services/config'
 import { startConfigWatcher } from './services/config-watch'
-
+import {
+  clampToWorkArea,
+  flushWindowState,
+  loadWindowState,
+  trackWindowState,
+  windowBoundsOptions
+} from './services/window-state'
 import { getAppIcon, getTrayIcon } from './services/tray-icon'
 import { registerWorkspaceIpc } from './services/workspace'
 import { registerSecretsIpc } from './services/secrets'
 import { registerProviderIpc } from './services/provider'
 import { registerImportIpc } from './importer-ipc'
 import { registerBackupIpc } from './backup-ipc'
+import { registerSponsorIpc } from './services/sponsor'
 import { hasActiveTurns, registerChatIpc, settleActiveTurns } from './services/chat'
 import { registerContextUsageIpc } from './services/context-usage'
 import { registerReadSyncIpc } from './services/read-sync'
@@ -237,9 +244,15 @@ function overlayOptions(
 }
 
 function createWindow(): void {
+  // 上次关窗时的尺寸 / 位置（含是否最大化）；不可信时返回 null，回落默认 1280×820。
+  const saved = loadWindowState()
+  const bounds = windowBoundsOptions(saved)
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 820,
+    // x / y 为 undefined 时 Electron 按平台默认居中，等同原来的行为。
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
     minWidth: 940,
     minHeight: 600,
     show: false,
@@ -279,6 +292,14 @@ function createWindow(): void {
   }
   win.once('ready-to-show', () => revealOnce('ready-to-show'))
   win.webContents.once('did-finish-load', () => revealOnce('did-finish-load'))
+  // 上次是以最大化关的，还原成最大化。
+  if (bounds.maximized) win.maximize()
+  // 夹回工作区必须无条件做，不能只在最大化分支里：
+  // loadWindowState 的校验是「与某块屏幕有交集」，只要有 1 像素可见就算通过。
+  // 拔掉外接屏后窗口可能整块落在屏幕外、只剩一条边在内，不夹取就表现为「窗口几乎看不见」。
+  // 放在 maximize 之后：最大化窗口背后的普通尺寸也要落在工作区内，否则取消最大化会跳出去。
+  clampToWorkArea(win)
+  trackWindowState(win)
   win.webContents.on('did-fail-load', (_e, code, desc, url) => {
     console.error(`[window] 页面加载失败 ${code} ${desc} ${url}`)
     // 正式版没有控制台：加载失败同样要落文件，否则「打开是白屏」事后无法定位。
@@ -512,6 +533,9 @@ if (!app.requestSingleInstanceLock()) {
   // 服务商探针（拉取模型清单，复用密钥解密）
   registerProviderIpc()
 
+  // 赞助商内置中转站（随包内置默认配置，启动时向远端验证一次）
+  registerSponsorIpc()
+
   // 从原版 Deva 导入数据（手动触发；只补缺、幂等，原版全程只读）
   registerImportIpc(() => mainWindow)
   registerBackupIpc(() => mainWindow)
@@ -642,6 +666,8 @@ let turnsSettled = false
 let settling = false
 app.on('before-quit', (e) => {
   isQuitting = true
+  // 关窗驻留托盘时 close 里已经存过；这里兜托盘「退出」与系统关机这两条不经过 close 的路由。
+  flushWindowState(mainWindow)
   if (!turnsSettled && hasActiveTurns()) {
     e.preventDefault()
     if (settling) return

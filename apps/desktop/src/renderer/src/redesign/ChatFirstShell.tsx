@@ -95,6 +95,11 @@ export function ChatFirstShell(): React.JSX.Element {
     setArchived,
     deleteSessions,
     deleteTurns,
+    clearContext,
+    undoClear,
+    branchFromClear,
+    archiveBeforeClear,
+    deleteBeforeClear,
     mountFocus,
     respondAsk,
     respondPlan,
@@ -118,6 +123,8 @@ export function ChatFirstShell(): React.JSX.Element {
   useEffect(() => onInsertsReturned(restoreToComposer), [onInsertsReturned])
 
   const [railTab, setRailTab] = useState<RailTab>('chats')
+  // 归档次数（右键归档 / 清空分隔线里归档都加一）：变化时在「新建对话」+ 右上角短暂亮归档角标。
+  const [archiveHint, setArchiveHint] = useState(0)
   // 图标栏「对话」按钮的红点：其他对话有新消息或待你处理时亮起（与头像红点同口径）。只认列表里看得到的对话：
   // 删除正在跑的对话时回合被中止，随后的 done 仍会给它记一条未读；已归档的不再提醒（含仍待确认的名片）。
   // 不过滤就成了点开找不到的红点。
@@ -680,6 +687,55 @@ export function ChatFirstShell(): React.JSX.Element {
       if (ok) deleteSession(id)
     })()
   }
+  // 聊天区右键的「清空上下文」：先弹居中确认框，确认后走 store.clearContext——在记录末尾插边界标记
+  // （不删消息），模型之后的请求只看到标记之后的内容，分隔线上还能撤销或从此处分支。
+  const clearCurrentContext = (): void => {
+    void (async () => {
+      const ok = await dialog.confirm({
+        title: t('chat.panel.clearContext'),
+        message: t('chat.panel.clearConfirm'),
+        variant: 'danger',
+        confirmText: t('chat.panel.clearOk')
+      })
+      if (!ok) return
+      const done = await clearContext()
+      if (!done) toast.show({ variant: 'warning', message: t('chat.panel.clearBusy') })
+    })()
+  }
+  // 清空分隔线上的操作（撤销 / 分支对话 / 归档）：成功 toast 一条，失败（会话正忙 / 历史被改写）统一提示先停止本轮。
+  const runClearAction = (fn: () => Promise<boolean>, doneKey: string): void => {
+    void (async () => {
+      if (await fn()) toast.show({ message: t(doneKey) })
+      else toast.show({ variant: 'warning', message: t('chat.notice.clearedBusy') })
+    })()
+  }
+  // 归档清空前的记录：与右键归档同一套反馈——toast + 「新建对话」+ 右上角归档角标动效（提示去已归档对话里找回）。
+  const archiveCleared = (): void => {
+    void (async () => {
+      if (await archiveBeforeClear()) {
+        toast.show({ message: t('chat.notice.clearedArchiveDone') })
+        setArchiveHint((n) => n + 1)
+      } else {
+        toast.show({ variant: 'warning', message: t('chat.notice.clearedBusy') })
+      }
+    })()
+  }
+  // 删除清空前的记录：不可恢复，先弹居中确认框；确认后走 store.deleteBeforeClear。
+  const deleteCleared = (count: number): void => {
+    void (async () => {
+      const n = String(count)
+      const ok = await dialog.confirm({
+        title: fill(t('chat.notice.clearedDeleteConfirmTitle'), { n }),
+        message: fill(t('chat.notice.clearedDeleteConfirmMsg'), { n }),
+        variant: 'danger',
+        confirmText: t('chat.notice.clearedDeleteConfirmOk')
+      })
+      if (!ok) return
+      const done = await deleteBeforeClear()
+      if (done) toast.show({ message: fill(t('chat.notice.clearedDeleteDone'), { n }) })
+      else toast.show({ variant: 'warning', message: t('chat.notice.clearedBusy') })
+    })()
+  }
   // 重命名对话：居中输入框，预填当前标题并全选。没改不让提交；清空也可提交（= 恢复自动标题）。
   const renameThread = (id: string, title: string): void => {
     void (async () => {
@@ -698,6 +754,7 @@ export function ChatFirstShell(): React.JSX.Element {
   const archiveThread = (id: string, title: string): void => {
     const wasCurrent = id === currentSessionId
     setArchived(id, true)
+    setArchiveHint((n) => n + 1)
     const name = clipName(title || t('chat.untitled'))
     toast.show({
       message: locale === 'en' ? `Archived “${name}”` : `已归档「${name}」`,
@@ -909,6 +966,7 @@ export function ChatFirstShell(): React.JSX.Element {
               onDeletePersona={deletePersona}
               onReorderPersonas={reorderPersonas}
               boundTasks={boundTasks}
+              archiveHint={archiveHint}
               collapsed={collapsed}
               peek={collapsed && peek}
               onHover={peekStay}
@@ -949,7 +1007,12 @@ export function ChatFirstShell(): React.JSX.Element {
                 onOpenProposal={openProposal}
                 onOpenAutotask={openAutotask}
                 onResolveReport={resolveReport}
+                onUndoClear={() => runClearAction(undoClear, 'chat.notice.clearedUndoDone')}
+                onBranchFromClear={() => runClearAction(branchFromClear, 'chat.notice.clearedBranchDone')}
+                onArchiveClear={archiveCleared}
+                onDeleteClear={deleteCleared}
                 onDeleteTurns={deleteTurnsWithConfirm}
+                onClearContext={clearCurrentContext}
                 archived={!!railSessions.find((s) => s.id === currentSessionId)?.archived}
                 onUnarchive={() => setArchived(currentSessionId, false)}
                 /* 会话头部「看板认领胶囊」点击：跳到看板并打开那张卡。

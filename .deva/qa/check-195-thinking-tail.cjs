@@ -71,11 +71,11 @@ const BREAKS = {
   },
   'no-clear-tail': {
     file: /services[\\/]chat\.ts$/,
-    edits: [['    s.thinking = {}\n    s.thinkingTail = {}', '    s.thinking = {}']]
+    edits: [['  s.thinking = {}\n  s.thinkingTail = {}', '  s.thinking = {}']]
   },
   'no-clear-thinking': {
     file: /services[\\/]chat\.ts$/,
-    edits: [['    s.thinking = {}\n    s.thinkingTail = {}', '    s.thinkingTail = {}']]
+    edits: [['  s.thinking = {}\n  s.thinkingTail = {}', '  s.thinkingTail = {}']]
   },
   'thinking-any-level': {
     file: /web[\\/]views\.ts$/,
@@ -138,10 +138,17 @@ function staticTests() {
   const clearAt = chatSrc.indexOf('if (del.size === ranges.length) {')
   const clearBrace = clearAt >= 0 ? chatSrc.indexOf('{', clearAt) : -1
   const clearBody = clearBrace >= 0 ? sliceBraced(chatSrc, clearBrace) : null
+  // 上游 0.1.19 把「删空全部轮」抽成了 clearAllTurns(s)：清空项（含二开新增的 thinking / thinkingTail）改落在它体内，
+  // 删空分支只调它。故认两种落点：分支体内直接清（旧写法），或分支调 clearAllTurns(s) 且它体内清这两项。
+  const allAt = chatSrc.indexOf('function clearAllTurns(')
+  const allBrace = allAt >= 0 ? chatSrc.indexOf('{', allAt) : -1
+  const allBody = allBrace >= 0 ? sliceBraced(chatSrc, allBrace) : null
+  const clearsThinking = (body) =>
+    !!body && /s\.thinking = \{\}/.test(body) && /s\.thinkingTail = \{\}/.test(body)
   check(
     'S5',
     '删空全部轮分支把 s.thinking 与 s.thinkingTail 都清成 {}',
-    !!clearBody && /s\.thinking = \{\}/.test(clearBody) && /s\.thinkingTail = \{\}/.test(clearBody)
+    (clearsThinking(allBody) && !!clearBody && /clearAllTurns\(s\)/.test(clearBody)) || clearsThinking(clearBody)
   )
   check(
     'S6',

@@ -32,6 +32,25 @@ One conversation, a whole AI team
 
 ---
 
+## ❤️ Sponsors
+
+> [Want to appear here?](mailto:sqfcy@qq.com)
+
+<table>
+  <tr>
+    <td width="180" align="center" valign="middle">
+      <a href="https://cloud.tencent.com/act/cps/redirect?redirect=2446&amp;cps_key=5b2fd10525a4ad7dde1c98fbdf05a8db&amp;from=console" rel="sponsored nofollow" target="_blank">
+        <img src="sponsor/logos/tencent-cloud.svg" width="150" alt="Tencent Cloud" />
+      </a>
+    </td>
+    <td valign="middle">
+      <b>Tencent Cloud</b> — Tencent's cloud computing brand, offering cloud servers, cloud databases, object storage COS, CDN, SMS and more for application deployment, data storage, content delivery and messaging, for both individual developers and enterprises. Many cloud products are on sale now. <a href="https://cloud.tencent.com/act/cps/redirect?redirect=2446&amp;cps_key=5b2fd10525a4ad7dde1c98fbdf05a8db&amp;from=console" rel="sponsored nofollow" target="_blank">Learn more</a>
+    </td>
+  </tr>
+</table>
+
+---
+
 Deva is a desktop AI agent that runs on your machine, with the conversation as its single entry point. Give it a goal and a persona takes it from research through hands-on work to delivery; when the work calls for a division of labor, the lead persona adds members to the current conversation, runs them in parallel and delivers the combined result. Personas, scheduled tasks, skills, MCP servers and workspace mounts can all be requested in conversation and take effect once you confirm them. All data stays on your machine.
 
 <p align="center">

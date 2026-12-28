@@ -2,7 +2,7 @@
  * 对话流：分段渲染、滚动跟随、轮次目录。
  */
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Archive, ArchiveRestore, Check, Copy, ListChecks, RotateCcw, TextQuote } from 'lucide-react'
+import { Archive, ArchiveRestore, Check, Copy, Eraser, ListChecks, RotateCcw, TextQuote } from 'lucide-react'
 import type { Persona } from '../mock/extensions'
 import type { MemberMeta, TaskRecord } from '../../../preload'
 import { SubagentProgressNotice } from '../features/chat/BackgroundTasks'
@@ -47,6 +47,7 @@ import {
 import { RewindModal } from './RewindModal'
 import { fill, useStableCallback, Avatar } from './shell-common'
 import { ContextMenu } from './ContextMenu'
+import { canStartNewContext } from './ClearNotice'
 import { type MemberEntry, MemberBar, type MemberWait, MemberAsks } from './MemberBar'
 import type { DispatchReqHandler, MemberCardHandlers } from './member-card-handlers'
 import { TaskBar, TaskLogHead, MemberLogHead } from './TaskBar'
@@ -393,7 +394,12 @@ export function Conversation({
   onOpenProposal,
   onOpenAutotask,
   onResolveReport,
+  onUndoClear,
+  onBranchFromClear,
+  onArchiveClear,
+  onDeleteClear,
   onDeleteTurns,
+  onClearContext,
   archived,
   onUnarchive,
   onOpenBoardCard,
@@ -447,8 +453,18 @@ export function Conversation({
   onOpenAutotask: (taskId: string) => void
   /** 成员回传卡拍板（W4）：merge / hold。主进程记下决定后重载会话，回执显示在卡上。 */
   onResolveReport: (reportId: string, kind: 'merge' | 'hold') => void
+  /** 撤销最后一次清空（清空分隔线上的「撤销」）。省略则不画操作。 */
+  onUndoClear?: () => void
+  /** 从最后一次清空处分出新会话并切换过去。 */
+  onBranchFromClear?: () => void
+  /** 归档清空前的记录（另存为一条已归档的新对话并从当前对话移除）。 */
+  onArchiveClear?: () => void
+  /** 删除清空前的记录（永久删除，含二次确认）；count = 清空前的消息条数。 */
+  onDeleteClear?: (count: number) => void
   /** 按「轮」删除选中轮次（含破坏性确认）；返回是否已删（true=退出选择态并清空选择）。 */
   onDeleteTurns: (turnIndices: number[]) => Promise<boolean>
+  /** 全部清除：清空这段对话的全部上下文（含破坏性确认）。 */
+  onClearContext: () => void
   /** 当前对话已归档：标题栏显示「已归档」与「移回对话列表」。 */
   archived: boolean
   onUnarchive: () => void
@@ -634,6 +650,7 @@ export function Conversation({
     selection: string
     quote: string
     canDelete: boolean
+    canClear: boolean
   } | null>(null)
   // 每条消息所属轮下标：与 groupTurns 同源（每遇 user +1），前言为 -1；供常态渲染在根节点标注 data-turn。
   const turnOf = useMemo(() => {
@@ -975,12 +992,22 @@ export function Conversation({
     const sel = window.getSelection()
     const selection = (sel?.toString() ?? '').trim()
     const canDelete = !streaming && messages.length > 0
-    if (!selection && !canDelete) return
+    // 「开启新对话」只在可用时列出：非流式，且上次清空后已产生新消息（空对话 / 刚清空还没发消息时不可用）。
+    const canClear = !streaming && canStartNewContext(messages)
+    if (!selection && !canDelete && !canClear) return
     e.preventDefault()
     const hit = (e.target as HTMLElement).closest('[data-turn]') as HTMLElement | null
     const n = hit ? Number(hit.dataset.turn) : NaN
     const turn = Number.isInteger(n) && n >= 0 ? n : null
-    setCtxMenu({ x: e.clientX, y: e.clientY, turn, selection, quote: selection ? quoteOf(sel) : '', canDelete })
+    setCtxMenu({
+      x: e.clientX,
+      y: e.clientY,
+      turn,
+      selection,
+      quote: selection ? quoteOf(sel) : '',
+      canDelete,
+      canClear
+    })
   }
   // 复制选中文字到系统剪贴板：优先走原生 clipboard 桥（sandbox 下最稳），失败回退 navigator.clipboard。
   const copySelection = (text: string): void => {
@@ -1322,6 +1349,15 @@ export function Conversation({
       .sort((a, b) => b.meta.name.length - a.meta.name.length)[0]
     return { headline, persona: who?.persona }
   }
+  /** 「最后一条清空标记」的下标：只有它显示操作（清空过多次时，旧的边界已失效）。 */
+  const lastClearIdx = ((): number => {
+    for (let k = messages.length - 1; k >= 0; k--) {
+      const b = messages[k].blocks
+      if (messages[k].role === 'assistant' && b.length === 1 && b[0]?.kind === 'cleared') return k
+    }
+    return -1
+  })()
+
   const renderMsg = (m: ChatMessage, i: number, turn?: number): React.JSX.Element => {
     /*
      * W4 成员回传卡：主进程把交差的结构化块编码进轮起点消息，显示成一张卡（纯汇报 / 要拍板两种形态）。
@@ -1377,6 +1413,12 @@ export function Conversation({
         /* 【prototype】需求卡 E 的「查看卡片」：复用已有的「跳到看板并打开这张卡」通道
            （与认领胶囊同一个回调），不新增 prop —— 语义完全一致。 */
         onOpenReqCard={onOpenBoardCard}
+        isLastClear={i === lastClearIdx}
+        onUndoClear={onUndoClear}
+        onBranchFromClear={onBranchFromClear}
+        onArchiveClear={onArchiveClear}
+        onDeleteClear={onDeleteClear}
+        clearDisabled={streaming}
       />
     )
   }
@@ -1612,6 +1654,16 @@ export function Conversation({
                     label: t('cf.selectToDelete'),
                     icon: <ListChecks size={14} />,
                     onClick: () => setSelecting(true)
+                  }
+                ]
+              : []),
+            ...(ctxMenu.canClear
+              ? [
+                  // 开启新对话：插边界标记、不删消息（可撤销 / 从此处分支）。放在同一处右键菜单里，与「选择删除」相邻。
+                  {
+                    label: t('chat.panel.clearContext'),
+                    icon: <Eraser size={14} />,
+                    onClick: onClearContext
                   }
                 ]
               : [])

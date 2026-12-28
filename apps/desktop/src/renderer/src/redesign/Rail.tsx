@@ -271,6 +271,7 @@ export function Rail({
   onDeletePersona,
   onReorderPersonas,
   boundTasks,
+  archiveHint,
   collapsed,
   peek,
   onHover,
@@ -307,6 +308,8 @@ export function Rail({
   onReorderPersonas: (ids: string[]) => void
   /** 绑定在各主对话上的定时任务（主对话行上打闹钟徽标）。 */
   boundTasks: TaskRecord[]
+  /** 归档次数（右键归档 / 清空分隔线里归档都加一）；变化时在「新建对话」+ 右上角短暂亮归档角标。 */
+  archiveHint: number
   /** 会话列表已收起（列宽归零、列表藏在对话区下面）。 */
   collapsed: boolean
   /** 收起时浮出：整块浮在对话区上方。 */
@@ -335,8 +338,7 @@ export function Rail({
   const [overviewView, setOverviewView] = useState(false)
   // 变更记录（#113）：与「最近事项」同一行右侧入口，点开同样整列替换（互斥：进一个就退出另一个）。
   const [releaseView, setReleaseView] = useState(false)
-  // 右键归档的次数：每归档一次加一，NewChatMenu 据此在 + 右上角短暂亮一枚归档角标，提示去这里找回。
-  const [archiveHint, setArchiveHint] = useState(0)
+  // 归档角标（archiveHint）上游已从本组件提到 ChatFirstShell：这里只收 prop，不再自己记 state。
   // 各对话在内置浏览器里开着几个网页（对话行上打地球徽标）；整栏订阅一次，不让每行各自监听
   const browserState = useBrowserState()
   // 各主对话绑定的定时任务（对话行上打闹钟徽标，悬停列出任务名）
@@ -995,10 +997,7 @@ export function Rail({
                     // 反过来已归档的对话一开始新一轮就会移回列表（主进程 emitTurnStart），故「进行中」与「已归档」互斥。
                     disabled: sessionStates[menu.id]?.streaming === true,
                     title: sessionStates[menu.id]?.streaming ? t('cf.archiveBusy') : undefined,
-                    onClick: () => {
-                      setArchiveHint((n) => n + 1)
-                      onArchiveThread(menu.id, menu.title)
-                    }
+                    onClick: () => onArchiveThread(menu.id, menu.title)
                   },
                   {
                     label: t('cf.deleteChat'),

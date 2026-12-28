@@ -185,6 +185,11 @@ export interface ChatInsertRequest {
   model: ChatModelConfig
   /** 随这条消息带的附件；只有附件、没有文字也能插入。 */
   attachments?: InsertAttachment[]
+  /**
+   * 立即插入：不等当前步骤结束，直接中断本轮（停掉正在进行的思考 / 生成 / 工具执行，与按停止键同一条链路），
+   * 把本条消息作为下一轮立刻发出。缺省走上面的常规插入。
+   */
+  immediate?: boolean
 }
 
 /**
@@ -760,6 +765,11 @@ export type DisplayBlock =
    * 一轮进行中压缩：steps 有值，是这一轮执行步骤里的一个节点（「此前 N 步已压缩为摘要」）。
    */
   | { kind: 'compaction'; summary: string; steps?: number; first?: boolean }
+  /**
+   * 清空上下文分隔线（不删消息，只在边界画一条线）。`count` = 该标记之前的消息条数
+   * （界面文案「之上 N 条不再发给模型」用它；也是「从此分支」的 `at`）。见 chat:clear-context。
+   */
+  | { kind: 'cleared'; count: number }
   /** 请求失败红框：由 StoredNotice 边车还原（原样展示错误文案）。 */
   | { kind: 'error'; message: string }
   /** 角色名片：propose_agent 的提议。status 终态（accepted/rejected）由 StoredSession.proposals 边车持久化。 */
@@ -1750,8 +1760,11 @@ export type ChatStreamEvent =
    * 附件一并退回——插话带的截图不能因为回合被停就丢了。
    */
   | { type: 'inserts_returned'; text: string; attachments?: InsertAttachment[] }
-  /** durationMs：本轮耗时（扣除等用户处置的时间），渲染层据此给工作过程折叠条显示「已处理 X」。 */
-  | { type: 'done'; stopReason: StopReason; durationMs?: number }
+  /**
+   * durationMs：本轮耗时（扣除等用户处置的时间），渲染层据此给工作过程折叠条显示「已处理 X」。
+   * interrupted：本轮被插入的消息打断，紧接着会以那条消息起新一轮——渲染层不补「已中止」提示。
+   */
+  | { type: 'done'; stopReason: StopReason; durationMs?: number; interrupted?: boolean }
   /**
    * 成员交差已记进主对话、以成员的身份显示（会话级，空 turnId；见 commitMemberReports）：渲染层从主进程重载该对话。
    */
