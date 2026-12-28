@@ -1,0 +1,44 @@
+# Release mac 的自动重跑：只在「job 连一个 step 都没跑起来就被取消」时触发——那是 GitHub 的 macOS arm64
+# hosted runner 排队爆满、约 15 分钟后被后端取消（annotation: The job was not acquired by Runner of type hosted
+# even after multiple attempts / Due to capacity constraints...）。真失败（编译错、版本号不符）不自动重跑，
+# 留给人看日志。
+#
+# 重跑用的是 `gh run rerun --failed`：只重跑失败（含被取消）的 job 以及依赖它的 job，已成功的 job 保留
+# 上次输出、artifact 还在（官方 docs: Re-running workflows and jobs）。最多尝试 5 次，再多就是这天的
+# runner 池子挤不下，重试也没意义，需要人看。
+#
+# 为什么用 workflow_run 而不是在 Release mac 里自己重试：job 是「还在排队就被取消」，本地没有可重试的
+# 步骤——必须在 run 结束后从外面调 API。这也是 GitHub 官方文档没有内建自动重试时的通行做法。
+name: Release mac retry
+
+on:
+  workflow_run:
+    # 写的是 release-mac.yml 的 name（不是文件名）
+    workflows: ['Release mac']
+    types:
+      - completed
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    steps:
+      - name: 排队被取消时重跑失败的 job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RUN="${{ github.event.workflow_run.id }}"
+          echo "run $RUN 第 ${{ github.event.workflow_run.run_attempt }} 次尝试，结论 ${{ github.event.workflow_run.conclusion }}"
+          # 被取消且一个 step 都没跑（steps 为空）＝没拿到 runner 就超时，不是代码/打包失败
+          UNACQUIRED=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled" and ((.steps | length) == 0))] | length')
+          echo "排不上队被取消的 job 数：$UNACQUIRED"
+          if [ "$UNACQUIRED" -gt 0 ]; then
+            gh run rerun "$RUN" --failed --repo "$GITHUB_REPOSITORY"
+          else
+            echo "没有排不上队的 job（是真失败），不自动重跑，留给人看日志。"
+          fi

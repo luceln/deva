@@ -1,0 +1,111 @@
+# mac 安装包（x64 + arm64）单独一个 workflow。
+#
+# 为什么拆出来：GitHub 的 macOS arm64 hosted runner 容量紧张时，排在队里的 job 约 15 分钟就被后端取消
+# （annotation: The job was not acquired by Runner of type hosted / Due to capacity constraints, jobs targeting
+# macOS arm64 runners may experience longer queue times）。放在 release.yml 的 matrix 里时，它一被取消，
+# 下游的 release / mirror 一起 skipped，已经打好的 Windows / Linux 包也发不出去。拆开后 mac 失败只影响
+# mac 这两个包；失败后由 release-mac-retry.yml 用 --failed 自动重跑（只重跑失败的 job，已成功的 mac 包
+# 不重打），最多 5 次尝试。
+#
+# 触发：只有跟随上游升版本后的第一个版本（<上游版本>-plus.1）才打 mac 包——macOS runner 排队久，小版本
+# 不耗这个时间（tag 过滤写 `v*-plus.1`，`.dev.` 预览 tag 不以它结尾所以不会触发）；也可以在 Actions 页
+# 选 Release mac → Run workflow 手动试打包。
+# 代价：Release 里没有 mac dmg 时，Mac 的「检查更新」会显示已是最新（updater 查不到文件就不提示）。
+#
+# dmg 传到与 release.yml 同一个 tag 的 Release 里：softprops 会更新已存在的 Release（正文与
+# Windows / Linux 的版本说明由 release.yml 写，这边不传 body，避免两边各写一遍）。
+name: Release mac
+
+on:
+  push:
+    tags:
+      - 'v*-plus.1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - id: matrix
+        shell: bash
+        run: |
+          node -e '
+            const include = [
+              { name: "mac-x64", os: "macos-15-intel", args: "--mac --x64" },
+              { name: "mac-arm64", os: "macos-latest", args: "--mac --arm64" }
+            ]
+            console.log("matrix=" + JSON.stringify({ include }))
+          ' >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # 一个架构被取消时不把另一个也取消（arm64 排队失败不影响已打好的 x64）
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      # 没有 Apple 开发者证书，跳过钥匙串查找签名身份；mac 包由 afterPack 钩子做 ad-hoc 签名
+      CSC_IDENTITY_AUTO_DISCOVERY: false
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 校验 tag 与 package.json 版本一致
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          PKG_VERSION=$(node -p "require('./apps/desktop/package.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$PKG_VERSION" ]; then
+            echo "::error::tag $GITHUB_REF_NAME 与 apps/desktop/package.json 的版本 v$PKG_VERSION 不一致"
+            exit 1
+          fi
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm build
+
+      - name: 打包
+        working-directory: apps/desktop
+        # 显式 --publish never：CI 环境下 electron-builder 默认会尝试自己发布，发布统一交给下面的 release job
+        run: pnpm exec electron-builder ${{ matrix.args }} --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: apps/desktop/dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    needs: build
+    # 手动「Run workflow」只试打包，不发版
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: 把 dmg 传到同一个 tag 的 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          # 与 release.yml 同一口径：二开正式版号带 `-plus.` 不算预发布（标成 prerelease 会让
+          # releases/latest 看不到它，用户「检查更新」永远说已是最新）
+          prerelease: ${{ contains(github.ref_name, '-') && !contains(github.ref_name, '-plus.') }}
+          draft: false

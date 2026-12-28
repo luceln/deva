@@ -77,7 +77,7 @@ git branch -d merge/uninstall-into-dev   # 用完即删
 3. **合入 `main`**：开临时分支 `merge/dev-into-main`，在它上面合并、跑验证，通过后回 `main` 合入这个临时分支（见「任何合并都在临时分支上做」）。
 4. **推 `main`**：`git push origin main`。
 5. **等 `main` 的 CI 绿**：同上，确认 `main` 上的 `check` 是 `success`。
-6. **打 tag 发版**：`main` CI 绿了才打 `v*` tag 并推送，`release.yml` 由 tag 触发打包。版本号提交本身也要先合进 `main`（`main` 拒收直接提交，走临时分支）。
+6. **打 tag 发版**：`main` CI 绿了才打 `v*` tag 并推送，`release.yml` 由 tag 触发打包（Windows + Linux）。mac 安装包（dmg）由 `release-mac.yml` 单独打：只在 `<上游版本>-plus.1` 的 tag 上触发，与 `release.yml` 互不阻塞（macOS arm64 runner 排队被取消时不拖住另外两个平台的发布）；被取消时 `release-mac-retry.yml` 自动 `gh run rerun --failed` 重跑，最多 5 次。版本号提交本身也要先合进 `main`（`main` 拒收直接提交，走临时分支）。
 7. **回流 `main` → `dev`**：开临时分支 `merge/main-into-dev`，在它上面 `git merge main`，通过后回 `dev` 合入，删临时分支并 `git push origin dev`。这一步把版本号提交与发布线上的合并提交带回开发线；不打 tag 前做也不迟，但必须做。
 8. **构建并交付安装包**。
 
@@ -87,7 +87,7 @@ git branch -d merge/uninstall-into-dev   # 用完即删
 
 ## CI 触发
 
-`.github/workflows/ci.yml` 对推送到 `main`、`dev` 或匹配 `feat/**` 的分支运行 CI，例如 `feat/member-worktree` 和 `feat/worktree/member`。`pull_request` 触发保持原样，不增加目标分支过滤。以上是 CI 触发规则，不是发布授权；打包与发版仍由 `release.yml` 负责。
+`.github/workflows/ci.yml` 对推送到 `main`、`dev` 或匹配 `feat/**` 的分支运行 CI，例如 `feat/member-worktree` 和 `feat/worktree/member`。`pull_request` 触发保持原样，不增加目标分支过滤。以上是 CI 触发规则，不是发布授权；打包与发版由 `release.yml`（Windows / Linux）与 `release-mac.yml`（mac，只有 `-plus.1` 的 tag）负责。
 
 ## 预览版通道
 

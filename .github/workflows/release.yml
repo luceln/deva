@@ -1,4 +1,5 @@
-# 有新的 v* tag 时打包 Windows（exe 安装包 + zip 便携版）/ macOS 安装包 / Linux（AppImage + deb），传到对应的 GitHub Release，并按提交自动生成版本说明。
+# 有新的 v* tag 时打包 Windows（exe 安装包 + zip 便携版）/ Linux（AppImage + deb），传到对应的 GitHub Release，并按提交自动生成版本说明。
+# mac 安装包（dmg）在 release-mac.yml：只有 <上游版本>-plus.1 才打，且拆开以免它的 runner 排队失败拖住这里的发布。
 # 发版前先改 apps/desktop/package.json 的 version 并提交，然后二选一：
 #  - 在 GitHub 网页上新建 Release（顺带建 tag）并直接发布：CI 几分钟后传上安装包、把自动生成的说明接在
 #    网页上写的说明后面（没写就只有自动生成的）。之后随时可以在网页上改说明。
@@ -7,7 +8,7 @@
 #    二开版由 AI 自动发版，不设人工审稿环节，所以不走草稿。
 # 本地预览版本说明：node .github/scripts/release-notes.mjs v<version> HEAD
 # 只想试打包（比如改了打包配置）：在 Actions 页选 Release →「Run workflow」，各平台的包作为 artifact 留在本次运行里，
-# 不建 Release、不校验版本。
+# 不建 Release、不校验版本；mac 的试打包选 Release mac →「Run workflow」。
 name: Release
 
 on:
@@ -20,10 +21,10 @@ permissions:
   contents: read
 
 jobs:
-  # 决定这次要打哪些平台：二开小版本（-plus.2 起）不打 mac 安装包（x64 与 arm64 都不打）——
-  # GitHub 的 macOS runner 排队久（实测 x64 / arm64 都等 15 分钟被取消），小版本不耗这个时间；
-  # 只有跟随上游升级大版本后的第一个版本（<上游版本>-plus.1）才打 mac 包，手动触发（workflow_dispatch）也打。
-  # 代价：Release 里没有 mac dmg 时，Mac 的「检查更新」会显示已是最新（updater 查不到文件就不提示）。
+  # 决定这次要打哪些平台：这里只打 Windows 与 Linux。
+  # mac 安装包（x64 + arm64）拆在 release-mac.yml：GitHub 的 macOS arm64 hosted runner 容量紧张时，
+  # 排队的 job 约 15 分钟就被后端取消；放在同一个 matrix 里会把它下游的 release / mirror 一起 skipped，
+  # 已打好的 Windows / Linux 包也发不出去。mac 只在 <上游版本>-plus.1 时才打，见那个文件的注释。
   plan:
     # 预览包由 preview.yml 自己发布（tag 形如 v0.1.18-plus.6.dev.3，也以 v 开头），
     # 不能让它们再走一遍正式发版（会重复建 Release、还把预发布包当正式包传上去）。
@@ -38,16 +39,8 @@ jobs:
         shell: bash
         run: |
           node -e '
-            const version = require("./apps/desktop/package.json").version
-            const mac = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" || version.endsWith("-plus.1")
             const include = [
               { name: "win-x64", os: "windows-latest", args: "--win nsis zip --x64" },
-              ...(mac
-                ? [
-                    { name: "mac-x64", os: "macos-15-intel", args: "--mac --x64" },
-                    { name: "mac-arm64", os: "macos-latest", args: "--mac --arm64" }
-                  ]
-                : []),
               { name: "linux-x64", os: "ubuntu-latest", args: "--linux AppImage deb --x64" }
             ]
             console.log("matrix=" + JSON.stringify({ include }))
