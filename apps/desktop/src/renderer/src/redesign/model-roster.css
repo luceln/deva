@@ -24,7 +24,13 @@
  *   · head / filters / batch / foot 定高；其余块不能「内容多了就长高」。
  */
 
-.modal__card:has(> .cf-modal__head) {
+/*
+ * 只作用于模型总览自己的卡片（`.mr__card`）。原来是 `.modal__card:has(> .cf-modal__head)`，
+ * 任何带这种头部的弹层都会被改成零内边距 + overflow hidden——二开弹层陆续补上原版头部后
+ * （群设置、选仓库、加入团队、看板几个弹层），每张卡都得再写一遍覆盖把它扳回来。
+ * 普通表单弹层的头部规则在 `dialog-head.css`（`.cf-dlghead`），两边互不干扰。
+ */
+.modal__card.mr__card {
   /*
    * 高度由内容决定、只设上限：`max-height: min(560px, 82vh)` 与 `.cf-modal` 完全同口径
    * （设置弹窗就是 `height: min(560px, 82vh)`）；宽度由 `<Modal width={720}>` 给，与设置同宽。

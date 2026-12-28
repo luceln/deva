@@ -105,7 +105,8 @@ export interface MemberToolResult {
 
 /**
  * 一次派任务（member_send）：toolUseId 供按轮删除时撤回通知，model（当时主轮的模型）供主智能体空闲时自动起轮。
- * wake = 派任务时要求的唤醒档位（三态，见 members.ts 的 MemberWake）；group = 派出它的主轮 id：同一轮派出、
+ * wake = 派任务时要求的唤醒档位（三态，见 members.ts 的 MemberWake）；**缺省（派单时没传）** 由 effectiveWake
+ * 按会话定档：普通会话 `'now'`、群会话 `'group'`。group = 派出它的主轮 id：同一轮派出、
  * `'group'` 的几项等最后一个交差才唤醒一次，`'now'` 的例外——一交差就唤醒、不等同组（见 planConclusion）。
  * task = 任务标题（交差标题用）。
  * delivered = 任务消息已到成员手里：空闲时派来的起轮即到；插进来的要等某一步送达，还在插入队列里的不算本轮交差。
@@ -113,7 +114,7 @@ export interface MemberToolResult {
 export interface MemberDispatch {
   toolUseId: string
   model: ChatModelConfig
-  wake: MemberWake
+  wake?: MemberWake
   group: string
   task: string
   delivered: boolean
@@ -158,13 +159,18 @@ function openTaskWake(o: OpenTask): MemberWake {
 }
 
 /**
- * member_send 入参里的唤醒档位：优先认 `wake`（三态）；没传或传了非法值时回落到旧的
- * `report_to_me`（`true` = `'group'`、否则 `'never'`），老调用方与老提示词照旧能用。
+ * member_send 入参里的唤醒档位：优先认 `wake`（三态）；没传或传了非法值时回落到旧的 `report_to_me`
+ * （`true` = `'group'`、`false` = `'never'`），老调用方与老提示词照旧能用。
+ *
+ * 两样都没传返回 `undefined`——那是「派单时没传」，不是 `'never'`：缺省档由 `effectiveWake` 按会话定
+ * （#224：普通会话 `'now'`、群会话 `'group'`）。压成 `'never'` 的话缺省档就永远走不到 `'now'`。
  */
-function parseWake(a: Record<string, unknown>): MemberWake {
+function parseWake(a: Record<string, unknown>): MemberWake | undefined {
   const w = a.wake
   if (w === 'now' || w === 'group' || w === 'never') return w
-  return a.report_to_me === true ? 'group' : 'never'
+  if (a.report_to_me === true) return 'group'
+  if (a.report_to_me === false) return 'never'
+  return undefined
 }
 
 /**
@@ -173,6 +179,11 @@ function parseWake(a: Record<string, unknown>): MemberWake {
  * 判定收敛到这一处，三处必须同源（只改一处会出现「提示说交给主智能体了却不唤醒」）：
  * `planConclusion`（分流）、`recordConclusion`（主对话里的进度提示）、`sendToMember`（派任务回执文案）。
  *
+ * ## 缺省档（#224）：派单时没传 wake（`d.wake === undefined`）
+ *
+ * 普通会话 → `'now'`（这一项一交差就唤醒主智能体，逐项处理）；群会话 → `'group'`（仍是攒批，群管理汇总后回群）。
+ * 显式传了的（`'now'` / `'group'` / `'never'`）不走这一支，下面几条只管显式档位。
+ *
  * 开关只管「交差」这一档：派发时 `wake` 是 `'never'`（没要求唤醒）的，本对话开了「成员交差回流」就视作
  * `'group'`——同一轮派出的几项都交差后再唤醒主智能体一次；没开就还是 `'never'`（成员以自己的身份直接回复
  * 用户，现行为）。派发时已经要了唤醒的（`'now'` / `'group'`）与 `report_to_main` 都不受影响。
@@ -180,7 +191,10 @@ function parseWake(a: Record<string, unknown>): MemberWake {
  * **交付时读**（每次交差现读 `memberWakeReportOn`），不在派发时把结论写进派发的 `wake`：在飞的派发也跟着
  * 开关变化生效，且不把开关状态冻结进落盘记录。`main` 缺失（会话已删）时不启用开关，保持原行为。
  */
-function effectiveWake(main: StoredSession | undefined, d: Pick<MemberDispatch, 'wake'>): MemberWake {
+export function effectiveWake(main: StoredSession | undefined, d: Pick<MemberDispatch, 'wake'>): MemberWake {
+  // 缺省档（#224）：派单时没传 wake —— 普通会话逐项交差即唤醒，群会话仍攒批。这一行是判据的反向注入锚点，别改写法。
+  if (d.wake === undefined)
+    return main?.group === true ? 'group' : 'now'
   if (d.wake !== 'never') return d.wake
   return main && memberWakeReportOn(main) ? 'group' : 'never'
 }
@@ -207,8 +221,12 @@ const memberGroupsWaiting = new Set<string>()
 /**
  * 要主智能体汇总的派发组里已交差的成员（键 = 组，即派出它们的主轮 id），按交差先后：主对话据此显示
  * 「前端、后端已完成」的居中提示（见 emitMemberProgress）。组里没人还在做时整组删去，提示随之消失。
+ * task = 这一项的任务标题（进度条显示它）；已交差的不在跑，since 恒 null。
  */
-export const memberGroupDone = new Map<string, { mainId: string; items: { sid: string; status: MemberRunStatus }[] }>()
+export const memberGroupDone = new Map<
+  string,
+  { mainId: string; items: { sid: string; status: MemberRunStatus; task: string; since: number | null }[] }
+>()
 
 /** 主对话里还有成员在做的汇总组：每组已交差的在前（按交差先后），还在做的在后。 */
 function memberProgress(mainId: string): MemberProgressGroup[] {
@@ -220,7 +238,7 @@ function memberProgress(mainId: string): MemberProgressGroup[] {
     if (rec.mainId !== mainId) continue
     const items = rec.items.flatMap((i) => {
       const name = nameOf(i.sid)
-      return name ? [{ sid: i.sid, name, status: i.status }] : []
+      return name ? [{ sid: i.sid, name, status: i.status, task: i.task, since: i.since }] : []
     })
     groups.set(g, { items })
   }
@@ -233,7 +251,10 @@ function memberProgress(mainId: string): MemberProgressGroup[] {
       const g = groups.get(d.group) ?? { items: [] }
       // 同组里它还有一项在做：显示为进行中（先交回的那项不单列「已完成」，同一组一人只占一格）。
       if (!g.items.some((i) => i.sid === sid && i.status === 'running'))
-        g.items = [...g.items.filter((i) => i.sid !== sid), { sid, name, status: 'running' }]
+        g.items = [
+          ...g.items.filter((i) => i.sid !== sid),
+          { sid, name, status: 'running', task: d.task, since: busySince.get(sid) ?? null }
+        ]
       groups.set(d.group, g)
     }
   }
@@ -249,10 +270,16 @@ function emitMemberProgress(mainId: string): void {
 }
 
 /** 汇总组里一位成员交差（status 为 null：成员已被移除，只从组里拿掉）。 */
-function noteMemberDone(mainId: string, group: string, sid: string, status: MemberRunStatus | null): void {
+function noteMemberDone(
+  mainId: string,
+  group: string,
+  sid: string,
+  status: MemberRunStatus | null,
+  task: string
+): void {
   const rec = memberGroupDone.get(group) ?? { mainId, items: [] }
   rec.items = rec.items.filter((i) => i.sid !== sid)
-  if (status) rec.items.push({ sid, status })
+  if (status) rec.items.push({ sid, status, task, since: null })
   memberGroupDone.set(group, rec)
   emitMemberProgress(mainId)
 }
@@ -803,7 +830,7 @@ function sendToMember(
   note: string,
   toolUseId: string,
   model: ChatModelConfig,
-  wake: MemberWake,
+  wake: MemberWake | undefined,
   group: string
 ): MemberToolResult {
   const sub = getSession(member.sessionId)
@@ -836,7 +863,15 @@ function sendToMember(
   if (!member.effortSet && main.effort) sub.effort = main.effort
   const prevTask = member.task
   const prevOpen = openTasksOf(member)
-  const open: OpenTask = { toolUseId, wake, group, task: title }
+  const open: OpenTask = {
+    toolUseId,
+    // 缺省档（没传 wake）在落盘时定成具体的档位（经 effectiveWake 同一个入口），重启后 resumeMemberTask 读回来
+    // 才是「普通会话 now / 群会话 group」；显式 never 仍原样落盘，交差时现读开关（不冻结开关状态）。
+    wake: wake ?? effectiveWake(main, { wake }),
+    group,
+    task: title,
+    at: Date.now()
+  }
   member.task = title
   // 正忙：追加在手上的任务后面，各自交差；空闲：取代没做完的旧任务（主智能体重新派了）。
   setOpenTasks(member, busy ? [...prevOpen, open] : [open])
@@ -918,6 +953,21 @@ function stopMember(main: StoredSession, member: MemberRef): MemberToolResult {
 }
 
 /**
+ * 成员在等什么才能接着做（等用户回答 / 等主智能体答复 / 等批准计划 / 等选文件夹 / 等确认派发 / 等在网页上操作）：
+ * 没有则返回 ''。`member_status` 与 `scheduleOf`（state 的 waiting）共用这一处，别各写一份。
+ */
+function waitingReason(id: string): string {
+  if ([...pendingAsk.values()].some((p) => p.sessionId === id)) return '在等用户回答问题'
+  // ask_main 与「等用户」并列：都是等一句话才能接着做，只是答复方是主智能体（见 memberSideTool 的 ask_main）。
+  if ([...pendingAskMain.values()].some((p) => p.sessionId === id)) return '在等主智能体答复它的提问'
+  if ([...pendingPlan.values()].some((p) => p.sessionId === id)) return '在等用户批准计划'
+  if ([...pendingMount.values()].some((p) => p.sessionId === id)) return '在等用户选择文件夹'
+  if ([...pendingDispatch.values()].some((p) => p.sessionId === id)) return '在等用户确认派发'
+  if (browserHasHandoff(id)) return '在等用户在网页上操作（如登录）'
+  return ''
+}
+
+/**
  * member_status：成员的当前状态与最近一次结论（结论取成员会话里最近一次收尾的回复全文，名单上只存了前 200 字）。
  * 对话压缩后较早的交差只剩摘要，主智能体汇总各成员情况时据此补全。
  */
@@ -943,39 +993,29 @@ function memberStatus(main: StoredSession, rawName: string): MemberToolResult {
     if (min < 1440) return `${Math.round(min / 60)} 小时前`
     return `${Math.round(min / 1440)} 天前`
   }
-  const waitingOf = (id: string): string =>
-    [...pendingAsk.values()].some((p) => p.sessionId === id)
-      ? '在等用户回答问题'
-      : // ask_main 与「等用户」并列：都是等一句话才能接着做，只是答复方是主智能体（见 memberSideTool 的 ask_main）。
-        [...pendingAskMain.values()].some((p) => p.sessionId === id)
-        ? '在等主智能体答复它的提问'
-        : [...pendingPlan.values()].some((p) => p.sessionId === id)
-          ? '在等用户批准计划'
-          : [...pendingMount.values()].some((p) => p.sessionId === id)
-            ? '在等用户选择文件夹'
-            : [...pendingDispatch.values()].some((p) => p.sessionId === id)
-              ? '在等用户确认派发'
-              : browserHasHandoff(id)
-                ? '在等用户在网页上操作（如登录）'
-                : ''
   const mainRoot = main.focusRoot ?? null
   const blocks = pick.map((m) => {
     const item = memberItem(m, mainRoot)
     const lines = [
       `【${m.name}】${item.fromRole ? '（协助者）' : ''}${item.folder === NO_FOLDER ? '未指定文件夹' : `负责 ${item.folder}`}：${m.duty || '（未写职责）'}`
     ]
+    const open = openTasksOf(m)
     if (busySessions.has(m.sessionId)) {
       const since = busySince.get(m.sessionId)
-      const waiting = waitingOf(m.sessionId)
+      const waiting = waitingReason(m.sessionId)
+      // 正在做的是派来的第一项（openTasks[0]）；没有派来的记录（用户直接在成员会话里说的话）才退回名单上的最近标题。
+      const current = open[0]?.task ?? m.task ?? ''
       lines.push(
-        `状态：工作中${m.task ? `，正在做「${m.task}」` : ''}` +
+        `状态：工作中${current ? `，正在做「${current}」` : ''}` +
           (since ? `，已用 ${Math.max(1, Math.round((now - since) / 60000))} 分钟` : '') +
           (waiting ? `；${waiting}` : '')
       )
+      // 忙时插进来的排队项全部列出（#224）：不止报「正在做」那一项，主智能体据此看得到还压着哪些活。
+      const queued = open.slice(1).map((o) => o.task ?? '').filter(Boolean)
+      if (queued.length) lines.push(`排队中（${queued.length} 项）：「${queued.join('」「')}」`)
     } else {
       lines.push('状态：空闲')
       // 派来的任务没做完（被停止、出错或 Deva 重启中断）：用户在成员会话里让它接着做时，完成后照常交回。
-      const open = openTasksOf(m)
       if (open.length) {
         const titles = open.map((o) => o.task ?? m.task ?? '').filter(Boolean)
         lines.push(
@@ -1002,6 +1042,91 @@ function memberStatus(main: StoredSession, rawName: string): MemberToolResult {
     summary: pick.length + pickTasks.length === 1 ? '已查看' : `已查看 ${counts.join('、')}`,
     isError: false
   }
+}
+
+/**
+ * 调度表的一行（#224，见 `scheduleOf`）：主智能体一行、每个未移除的成员一行。只读投影，不落盘。
+ *
+ * - `task / wake / group / at` 是**当前项**（`openTasks[0]`）的；没有当前项时 `task=''`、`wake/group/at` 为 null。
+ * - `since` = 已用时起点（`busySince`，不在跑则 null）；`last` = 最近一次交差。
+ * - `queue` = 排在后面的项（`openTasks.slice(1)`，不含当前项）。
+ */
+export type ScheduleRow = {
+  /** 成员会话 id；主智能体那一行 = mainId。 */
+  sid: string
+  /** 成员名 / 主智能体名（personaName）。 */
+  name: string
+  role: 'main' | 'member'
+  state: 'running' | 'waiting' | 'queued' | 'idle'
+  task: string
+  wake: MemberWake | null
+  group: string | null
+  at: number | null
+  since: number | null
+  last: MemberRef['last'] | null
+  queue: { task: string; wake: MemberWake; group: string; at: number | null }[]
+}
+
+/**
+ * 主对话的只读调度表（#224）：第 0 行是主智能体，之后每个未移除的成员一行。
+ *
+ * 会话不存在、或没有成员且没有名下定时任务时返回 `[]`（不抛）。成员的 `state`：在跑 → `running`
+ * （在等用户 / 等主智能体答复等 → `waiting`）；不在跑但有没做完的 `openTasks` → `queued`；否则 `idle`。
+ * 纯读：不改状态、不落盘，同一状态连调两次结果一致。
+ */
+export function scheduleOf(mainId: string): ScheduleRow[] {
+  const main = getSession(mainId)
+  if (!main) return []
+  const members = activeMembers(main.members)
+  if (!members.length && !ownedTasks(main).length) return []
+  const mainSince = busySince.get(mainId)
+  const rows: ScheduleRow[] = [
+    {
+      sid: mainId,
+      name: personaName(main),
+      role: 'main',
+      state: busySessions.has(mainId) ? 'running' : 'idle',
+      task: '',
+      wake: null,
+      group: null,
+      at: null,
+      since: typeof mainSince === 'number' ? mainSince : null,
+      last: null,
+      queue: []
+    }
+  ]
+  for (const m of members) {
+    const open = openTasksOf(m)
+    const cur = open[0]
+    const busy = busySessions.has(m.sessionId)
+    const since = busySince.get(m.sessionId)
+    const state: ScheduleRow['state'] = busy
+      ? waitingReason(m.sessionId)
+        ? 'waiting'
+        : 'running'
+      : open.length
+        ? 'queued'
+        : 'idle'
+    rows.push({
+      sid: m.sessionId,
+      name: m.name,
+      role: 'member',
+      state,
+      task: cur?.task ?? '',
+      wake: cur ? openTaskWake(cur) : null,
+      group: cur ? cur.group : null,
+      at: cur && typeof cur.at === 'number' ? cur.at : null,
+      since: typeof since === 'number' ? since : null,
+      last: m.last ?? null,
+      queue: open.slice(1).map((o) => ({
+        task: o.task ?? '',
+        wake: openTaskWake(o),
+        group: o.group,
+        at: typeof o.at === 'number' ? o.at : null
+      }))
+    })
+  }
+  return rows
 }
 
 /** 点错名字时告诉主角色现有哪些成员与定时任务。 */
@@ -1226,7 +1351,9 @@ export async function mainMemberTool(
     if (task)
       return tc.name === 'member_stop'
         ? stopTask(task)
-        : askTask(main, task, str('task'), str('message'), tc.id, model, parseWake(a))
+        : // 定时任务那条线（taskAsks）没有「缺省档」：没传 wake 仍是 'never'（答完以任务身份发进主对话），
+          // 与 #224 之前的成员缺省一致，不跟着成员改成 now。
+          askTask(main, task, str('task'), str('message'), tc.id, model, parseWake(a) ?? 'never')
     return {
       content: `没有名为「${str('member')}」的成员或定时任务。${rosterNames(main)}`,
       summary: '没有这个成员',
@@ -1488,7 +1615,7 @@ function recordConclusion(
   // 要汇总的组：更新主对话的进度提示（最后一位交差时提示消失，随后唤醒主智能体汇总）。
   // 判定与交付同源（effectiveWake）：开着「成员交差回流」时，派任务时写成 never 的也算要汇总。
   for (const g of new Set(closing.filter((d) => effectiveWake(main, d) !== 'never').map((d) => d.group)))
-    noteMemberDone(main.id, g, sid, ref.removed ? null : status)
+    noteMemberDone(main.id, g, sid, ref.removed ? null : status, title)
   return title
 }
 

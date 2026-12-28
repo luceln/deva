@@ -31,7 +31,7 @@
  *   2 同轮两个 group：第一个交差 wake=false 且被压住（无 report），第二个才唤醒
  *   3 单个 never 正常完成：kind=report、无唤醒
  *   4 `report_to_me: true` 等价 'group'（同组齐了才唤醒）
- *   5 `report_to_me: false` / 不传参数 等价 'never'
+ *   5 `report_to_me: false` 等价 'never'；#224 起不传参数返回 `undefined`（缺省档交给 effectiveWake 分流）
  *   6 `wake` 传非法值 + `report_to_me: true` → 回落 'group'，不崩
  *   7 `needsVerdict` 未被带偏：now 且未压住 → 有 report；group 被压住 → 无 report；
  *     7c 补的是 `&& !deferred` 那半句唯一可观察处：同一次交差既醒（now）又有组还没齐 → 只醒、不出合并卡
@@ -109,7 +109,7 @@ const { stripComments } = require(path.join(QA, 'lib', 'strip-comments.cjs'))
 /**
  * 副本末尾补的导出。符号都是模块私有的：
  *  · planConclusion —— 分流本体（要验的就是它）
- *  · parseWake —— member_send 入参 → 三态
+ *  · parseWake —— member_send 入参 → 三态（#224 起：没传返回 `undefined`，缺省档由 effectiveWake 定）
  *  · openTaskWake —— 落盘的旧记录 → 三态
  *  · memberGroupsWaiting —— 「已有交差、还在等同组」的组集合（第 10 条要验它被清掉）
  *  · effectiveWake —— #201 的归一（never + 开关开 → group）
@@ -346,7 +346,11 @@ function evaluate(m, src) {
   {
     reset()
     say('5a', 'report_to_me: false → never', m.__parseWake({ report_to_me: false }) === 'never', '')
-    say('5b', '不传 wake 也不传 report_to_me → never（默认档）', m.__parseWake({ task: 'x' }) === 'never', '')
+    /*
+     * #224（用户确认的决策，2026-12-29）：没传 wake 返回 `undefined`，表示「派单时没传」，缺省档交给
+     * `effectiveWake` 按会话类型分流（普通会话 now / 群会话 group）。压成 'never' 的话缺省档永远走不到 'now'。
+     */
+    say('5b', '不传 wake 也不传 report_to_me → undefined（缺省档交给 effectiveWake 分流）', m.__parseWake({ task: 'x' }) === undefined, `wake=${m.__parseWake({ task: 'x' })}`)
     const N = dispatch({ toolUseId: 'tu_N', wake: m.__parseWake({ report_to_me: false }) })
     const p = plan([N])
     say('5c', '旧参数 false 派的那项交差 → 纯回复、不唤醒', p.kind === 'report', `kind=${p.kind}`)
@@ -364,7 +368,8 @@ function evaluate(m, src) {
     }
     say('6a', "wake='always' + report_to_me: true → 回落 group（不崩）", threw === null && w1 === 'group', threw ? `抛错：${threw}` : `wake=${w1}`)
     const w2 = m.__parseWake({ wake: 'sometimes' })
-    say('6b', "wake 非法又没有旧参数 → 回落 never", w2 === 'never', `wake=${w2}`)
+    // #224（用户确认的决策）：非法 wake 且没旧参数 = 「没传」，回 undefined，由 effectiveWake 按会话分缺省档。
+    say('6b', 'wake 非法又没有旧参数 → 回落 undefined（缺省档交给 effectiveWake）', w2 === undefined, `wake=${w2}`)
     let threw2 = null
     try {
       const N = dispatch({ toolUseId: 'tu_N', wake: w1 })
@@ -597,11 +602,16 @@ function evaluate(m, src) {
       rc ? (rc.text.includes('effectiveWake(main, d)') ? '经 effectiveWake' : '仍在筛原始 d.wake') : '没找到函数'
     )
     const sm = functionBodyOf(code, 'sendToMember')
+    /*
+     * 必须断言 `const eff = effectiveWake(...)` 这一整句：`sendToMember` 里写 OpenTask 那一行也调
+     * 同样的 `effectiveWake(main, { wake })`，只查片段的话把回执改成 `const eff = wake` 仍会假绿。
+     */
+    const effCall = 'const eff = effectiveWake(main, { wake })'
     say(
       '16b',
       'sendToMember 的回执文案经 effectiveWake（不再直接看原始 wake 参数）',
-      !!sm && sm.text.includes('effectiveWake(main, { wake })') && !sm.text.includes("wake === 'never'"),
-      sm ? (sm.text.includes('effectiveWake(main, { wake })') ? '经 effectiveWake' : '仍在看原始 wake') : '没找到函数'
+      !!sm && sm.text.includes(effCall) && !sm.text.includes("wake === 'never'"),
+      sm ? (sm.text.includes(effCall) ? '经 effectiveWake' : '仍在看原始 wake') : '没找到函数'
     )
     const rt = functionBodyOf(code, 'replyTask')
     say(
@@ -706,8 +716,14 @@ const MUTATIONS = [
   {
     name: 'parse-ignore-legacy',
     desc: 'parseWake 不再回落旧参数（`report_to_me` 失效，老调用方全部降成 never）',
+    // #224 起 parseWake 的旧参数回落是两行（true→group / false→never），单行锚点对不上；改断 true 那一行。
     apply: (src) =>
-      mustReplace(src, "return a.report_to_me === true ? 'group' : 'never'", "return 'never'", 'parseWake 的旧参数回落'),
+      mustReplace(
+        src,
+        "if (a.report_to_me === true) return 'group'",
+        "if (a.report_to_me === true) return 'never'",
+        'parseWake 的旧参数回落（true → group）'
+      ),
     expect: ['4a', '4b', '4c', '6a']
   },
   {
@@ -730,19 +746,26 @@ const MUTATIONS = [
   },
   {
     name: 'parse-default-group',
-    desc: "parseWake 的缺省档写成 'group'（默认不再是不唤醒）",
-    apply: (src) => mustReplace(src, "return a.report_to_me === true ? 'group' : 'never'", "return a.report_to_me === true ? 'group' : 'group'", 'parseWake 的旧参数回落'),
-    expect: ['5a', '5b', '5c', '6b']
+    desc: "parseWake 的缺省返回值写成 'group'（#224 的 undefined 缺省档被压成 group）",
+    apply: (src) =>
+      mustReplace(
+        src,
+        "if (a.report_to_me === false) return 'never'" + String.fromCharCode(10) + '  return undefined',
+        "if (a.report_to_me === false) return 'never'" + String.fromCharCode(10) + "  return 'group'",
+        'parseWake 的缺省返回值'
+      ),
+    expect: ['5b', '6b']
   },
   {
     name: 'write-path-legacy-bool',
     desc: '写路径改回布尔 `reportToMe`（落盘记录不带 wake → planConclusion 静默当 never）',
+    // #224 起 sendToMember 写 OpenTask 是对象字面量（wake 那行走缺省档），所以锚点从整行对象改成 `wake:` 那一行。
     apply: (src) =>
       mustReplace(
         src,
-        'const open: OpenTask = { toolUseId, wake, group, task: title }',
-        'const open: OpenTask = { toolUseId, reportToMe: wake !== \'never\', group, task: title }',
-        'sendToMember 写 OpenTask 的那行（只写 wake）'
+        'wake: wake ?? effectiveWake(main, { wake }),',
+        "reportToMe: wake !== 'never',",
+        'sendToMember 写 OpenTask 的 wake 那行'
       ),
     expect: ['11b']
   },
@@ -752,9 +775,9 @@ const MUTATIONS = [
     apply: (src) =>
       mustReplace(
         src,
-        'const open: OpenTask = { toolUseId, wake, group, task: title }',
-        '// 旧字段 reportToMe 已废，不要再写它\n  const open: OpenTask = { toolUseId, wake, group, task: title }',
-        'sendToMember 写 OpenTask 的那行（只写 wake）'
+        'wake: wake ?? effectiveWake(main, { wake }),',
+        '// 旧字段 reportToMe 已废，不要再写它' + String.fromCharCode(10) + '    wake: wake ?? effectiveWake(main, { wake }),',
+        'sendToMember 写 OpenTask 的 wake 那行'
       ),
     expect: []
   },

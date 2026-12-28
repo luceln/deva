@@ -1,4 +1,5 @@
 import { Modal } from '../components/Modal'
+import { DialogHead } from './DialogHead'
 import { useI18n } from '../i18n/i18n'
 
 /**
@@ -35,9 +36,11 @@ export function RemoveBranchDialog({
   const { t } = useI18n()
   return (
     <Modal open onClose={() => onDone(false)} labelledBy="cf-wt-branchask-title">
-      <h2 id="cf-wt-branchask-title" className="modal__title">
-        {t('cf.wt.remove.branchAsk').replace('{branch}', branch)}
-      </h2>
+      <DialogHead
+        titleId="cf-wt-branchask-title"
+        title={t('cf.wt.remove.branchAsk').replace('{branch}', branch)}
+        onClose={() => onDone(false)}
+      />
       <div className="modal__body">{t('cf.wt.remove.branchAskBody').replace('{branch}', branch)}</div>
       <div className="modal__actions">
         {/* 破坏性那个：次要样式、不拿焦点，Tab 才到得了 */}

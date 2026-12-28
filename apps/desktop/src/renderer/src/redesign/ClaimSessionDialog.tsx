@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Modal } from '../components/Modal'
+import { DialogHead } from './DialogHead'
 import { useI18n } from '../i18n/i18n'
 import './claim-dialog.css'
 import type { ChatSessionMeta } from '../../../preload'
@@ -91,9 +92,12 @@ export function ClaimSessionDialog({
 
   return (
     <Modal open onClose={onClose} width={460} labelledBy="cf-board-claim-title" className="bd-dialog">
-      <h3 className="modal__title" id="cf-board-claim-title" data-modal-drag>
-        {t('cf.board.claimPickTitle')}
-      </h3>
+      <DialogHead
+        titleId="cf-board-claim-title"
+        title={t('cf.board.claimPickTitle')}
+        busy={busy}
+        onClose={onClose}
+      />
       <p className="modal__text">
         #{cardSeq} {cardTitle}
       </p>

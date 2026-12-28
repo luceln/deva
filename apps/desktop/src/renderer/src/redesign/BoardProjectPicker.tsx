@@ -3,6 +3,7 @@ import { ChevronDown, Folder, Plus } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { Modal } from '../components/Modal'
 import { boardApi } from './board-api'
+import { DialogHead } from './DialogHead'
 import './board-project.css'
 
 /**
@@ -212,11 +213,13 @@ function CreateProjectDialog({
 
   return (
     <Modal open onClose={onClose} width={420} labelledBy="bdp-create-title" className="bd-dialog">
+      <DialogHead
+        titleId="bdp-create-title"
+        title={t('cf.board.projectNew')}
+        busy={busy}
+        onClose={onClose}
+      />
       <div className="bdp__dlg">
-        <h2 className="bdp__dlgtitle" id="bdp-create-title" data-modal-drag>
-          {t('cf.board.projectNew')}
-        </h2>
-
         <label className="bdp__field">
           <span className="bdp__label">{t('cf.board.projectName')}</span>
           <input

@@ -38,6 +38,23 @@ export interface MemberEntry {
   persona?: Persona
 }
 
+/**
+ * 名单条目的未交差派发（#224）：`openTasks` 第 0 项 = 当前在做的，其后 = 排队项。
+ *
+ * `MemberMeta`（preload 的类型声明）没写这个字段，但主进程 `chat-store.ts` 的 `metaOf` 把 `s.members`
+ * （`MemberRef`，见 services/members.ts）原样下发，运行时带着 `openTasks` / 旧字段 `openTask`。
+ * 这里按结构读它，不另造数据；等 preload 把 `openTasks` 补进 `MemberMeta` 后可直接改读类型字段。
+ */
+type MemberOpenTasks = { openTasks?: { task?: string }[]; openTask?: { task?: string } }
+
+/** 成员的当前项与排队项（都取任务标题，空的丢掉）。 */
+export function memberQueueOf(meta: MemberMeta): { current: string; queued: string[] } {
+  const raw = meta as MemberMeta & MemberOpenTasks
+  const list = raw.openTasks ?? (raw.openTask ? [raw.openTask] : [])
+  const tasks = list.map((o) => (o.task || '').trim()).filter(Boolean)
+  return { current: tasks[0] ?? '', queued: tasks.slice(1) }
+}
+
 /** 老成员（2026-11-11 前建的，没存形状）的头像 spec：形状按旧取法现算（冻结，不随形状库变），部件与配色按 seed 生成。 */
 const LEGACY_MEMBER_AVATAR = serializeAvatarSpec({ shape: AUTO_SHAPE })
 
@@ -109,6 +126,9 @@ export function MemberBar({
             const wait = waiting(meta.sessionId)
             const busy = !wait && !!live?.streaming
             const last = meta.last
+            /* #224：在忙的成员把排队项全列出来（`member_status` 侧已列全，界面不截断、不省略）。 */
+            const q = memberQueueOf(meta)
+            const queuedText = busy && q.queued.length ? fill(t('cf.member.queued'), { names: q.queued.join(t('cf.member.nameSep')) }) : ''
             let sub: React.ReactNode
             if (wait) {
               sub = <span className="cf-members__text">{meta.task || meta.duty}</span>
@@ -116,7 +136,7 @@ export function MemberBar({
               sub = (
                 <>
                   <Loader2 size={12} className="spin cf-members__now" />
-                  <span className="cf-members__text">{meta.task || t('cf.member.doingUnknown')}</span>
+                  <span className="cf-members__text">{meta.task || q.current || t('cf.member.doingUnknown')}</span>
                   {live?.startedAt && (
                     <span className="cf-members__time">
                       {formatDuration(Math.max(0, Math.floor((Date.now() - live.startedAt) / 1000)), t)}
@@ -163,6 +183,11 @@ export function MemberBar({
                       {wait && <span className="cf-members__state is-wait">{t('cf.member.waitShort')}</span>}
                     </span>
                     <span className="cf-members__sub">{sub}</span>
+                    {!!queuedText && (
+                      <span className="cf-members__sub cf-members__sub--queue">
+                        <span className="cf-members__queued">{queuedText}</span>
+                      </span>
+                    )}
                   </span>
                 </button>
                 <button

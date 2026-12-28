@@ -22,8 +22,7 @@ import { THINKING_INLINE_CHARS, TOOL_COMMAND_PREVIEW_CHARS } from '../../../../s
 import { listTasks } from '../../tasks'
 import { previewIndexBySourceSync, previewDir } from '../../previews'
 import { deliveredEntries, usablePath } from '../../deliverables'
-import type { ContentPart } from '../../../providers/types'
-import { getSession, type ChatSessionMeta, type StoredSession } from '../../chat-store'
+import { getSession, type ChatSessionMeta } from '../../chat-store'
 import { thinkingTailAnchor } from '../../thinking-anchor'
 import type { MemberRef } from '../../members'
 import { AUTO_SHAPE, isAvatarShape } from '../../../../shared/avatar-shape'
@@ -36,8 +35,6 @@ import { readDisplayLevel } from './display'
 /**
  * 电脑端数据 → 手机端视图：消息归约（只留正文、附件、交付文件与提示）、列表摘要、角色、成员。
  */
-
-const PREVIEW_CHARS = 80
 
 const NOTICE_TEXT: Record<NoticeCode, string> = {
   truncated: '回复达到长度上限被截断',
@@ -399,23 +396,11 @@ export function turnStartIndex(all: DisplayMessage[]): number {
   return Math.max(0, all.length - 1)
 }
 
-/** 列表第二行：最近一条有正文的消息（用户或助手），去掉标记与多余空白。 */
-export function previewOf(s: StoredSession): { text: string; role?: 'user' | 'assistant' } {
-  for (let i = s.messages.length - 1; i >= 0; i--) {
-    const m = s.messages[i]
-    const parts: ContentPart[] = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content
-    const text = parts
-      .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text' && !p.listing)
-      .map((p) => p.text)
-      .join(' ')
-      .replace(/<[^>]{1,80}>/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-    if (!text) continue
-    return { text: text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text, role: m.role }
-  }
-  return { text: '' }
-}
+/**
+ * 列表第二行预览的唯一实现在 `chat-store.ts` 的 `previewOf`（索引 `preview` 字段由它算出，见 #219）。
+ * 这里转导出给旧的测量脚本用，不再另写一份。
+ */
+export { previewOf } from '../../chat-store'
 
 type WebMember = { id: string; name: string; avatar?: string; personaId?: string }
 

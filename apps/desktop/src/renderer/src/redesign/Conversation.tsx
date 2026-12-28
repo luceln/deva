@@ -222,7 +222,16 @@ function topElementOf(el: HTMLDivElement): HTMLElement | null {
   return null
 }
 
-/** 记下视野上沿的位置（脱离跟随时才记）。 */
+/**
+ * 记下视野上沿的位置（脱离跟随时才记）。
+ *
+ * **锚点必须落在一条消息根 `[data-msg-id]` 上**（#221）：视野上沿可能是 `StatusIndicator`、
+ * 流式思考预览这类**回合结束就卸载 / 重建的临时节点**，它们没有稳定身份；直接拿节点当锚点，
+ * 下一次渲染节点没了（或 React 复用到了别处），补出来的位移就是错的，甚至把视口一路拽到顶。
+ * 所以这里记「消息根 id + 根内偏移」：节点还在同一个根里就按节点精确补；节点没了但根还在，
+ * 退到根的位置补（精度降一档，但不会跳顶）；根也没了就不补。
+ * 不在任何消息根里的临时节点**不留空锚点**（清掉旧锚点，宁可不补也不补错）。
+ */
 function captureVisual(el: HTMLDivElement, following: boolean): void {
   if (following) {
     visAnchorMap.delete(el)
@@ -230,48 +239,60 @@ function captureVisual(el: HTMLDivElement, following: boolean): void {
   }
   const node = topElementOf(el)
   const root = node?.closest<HTMLElement>('[data-msg-id]') ?? null
+  if (!root) {
+    visAnchorMap.delete(el)
+    return
+  }
+  const rootDoc = docPosOf(el, root)
   visAnchorMap.set(el, {
     node,
     nodeDoc: node ? docPosOf(el, node) : 0,
-    id: root?.dataset.msgId ?? '',
-    rootDoc: root ? docPosOf(el, root) : 0,
+    id: root.dataset.msgId ?? '',
+    rootDoc,
     scrollTop: el.scrollTop
   })
 }
 
 /**
- * 把锚点摆回原来相对视口顶的位置。
+ * 把锚点摆回原来相对视口顶的位置（统一入口，补段 / 收缩 / 尺寸变化都走它）。
  *
  * **量的是锚点在内容坐标系里挪了多少**（{@link docPosOf}），不是它相对视口挪了多少：
  * 后者混着浏览器夹位量——内容变矮到「滚动余量不够」时，浏览器会在布局那一刻把 `scrollTop` 夹到新上限，
  * 等于画面已经自己往下滑了一截。夹位量与收缩量在「相对视口」的位移里加在一起，分不开；
  * 而在内容坐标系里，夹位根本不影响锚点的位置，量到的就是纯粹的内容位移。
- * 真机实测（900×520，展开的需求卡收起详情）：相对视口算会多补一段夹位量，200px 的收缩被补成 290px、一路夹到顶。
  *
- * 落点 = 变化前的 `scrollTop` 减去「锚点在内容坐标系里上移了多少」，于是读者正在看的那一行不动；
- * 收缩发生在视野下方时锚点位置不变，`scrollTop` 也就不动。落点由浏览器夹到 `[0, max]`：
- * 收缩量超过滚动余量时读者会落到新的底部，这是物理上唯一可能的位置（底部上移了那么多），
- * 也是「不靠留白占位」的代价。
+ * 落点加 `clamp` 到 `[0, scrollHeight - clientHeight]`：没有夹取时，锚点节点被 React 复用 / 挪位后
+ * `target` 可能是任意负数，浏览器把它夹到 0，画面直接跳到对话最顶（#221 的根因）。
+ * 落底路径（贴底时的 `writeScrollTop(el, el.scrollHeight)`）不经过这里，别把落底改掉。
  *
  * 写完后把基线的 `scrollTop` 同步成实际采纳值，保证幂等：同一次收缩 RO 与 scroll 两条路径都会调到这里，
  * 不幂等就会把自己刚写的位移当成内容位移再补一遍。
  */
-function restoreVisual(el: HTMLDivElement): void {
+function reconcileScroll(el: HTMLDivElement, preferCurrent = false): void {
   const a = visAnchorMap.get(el)
   if (!a) return
-  let node: HTMLElement | null = null
-  let doc = a.nodeDoc
-  if (a.node && a.node.isConnected) node = a.node
-  else if (a.id) {
-    node = el.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(a.id)}"]`)
-    doc = a.rootDoc
-  }
-  if (!node) {
+  let thenDoc: number
+  let nowDoc: number
+  const rootNow = a.id ? el.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(a.id)}"]`) : null
+  // 节点还在、且仍属于同一条消息根：按节点精确补偿。
+  if (a.node && a.node.isConnected && (!rootNow || rootNow.contains(a.node))) {
+    thenDoc = a.nodeDoc
+    nowDoc = docPosOf(el, a.node)
+  } else if (rootNow) {
+    // 节点被换掉（回合结束卸载临时节点）但消息根还在：退到根的位置补，精度降一档。
+    thenDoc = a.rootDoc
+    nowDoc = docPosOf(el, rootNow)
+  } else {
+    // 根也没了（消息被删）：不补，避免按失效锚点乱跳。
     visAnchorMap.delete(el)
     return
   }
-  // 锚点在内容坐标系里往上移了多少（收缩发生在它上方时为正），`scrollTop` 就要同比减多少。
-  const target = a.scrollTop - (doc - docPosOf(el, node))
+  const max = el.scrollHeight - el.clientHeight
+  // 补段路径（preferCurrent）用**落位这一刻**的 scrollTop：抓取到落位之间用户可能又滚了，
+  // 那一段必须保留（`a.scrollTop` 是抓取那一刻的值，会把它抹掉）。收缩 / 尺寸变化路径仍用
+  // `a.scrollTop`：浏览器夹位会改小 `el.scrollTop`，拿实时值会把夹位量当成用户位移吞掉。
+  const base = preferCurrent ? el.scrollTop : a.scrollTop
+  const target = Math.max(0, Math.min(base - (thenDoc - nowDoc), max))
   if (Math.abs(target - el.scrollTop) >= 1) {
     writeScrollTop(el, target)
     a.scrollTop = el.scrollTop
@@ -627,15 +648,6 @@ export function Conversation({
   }, [])
   /** 补段闸门：一次只跑一个，渲染落位完成前不再触发（惯性滚动会在一个手势里刷出几十个 scroll 事件）。 */
   const loadingRef = useRef(false)
-  /**
-   * 补段用的元素锚点：补之前记下「首个底边越过视口顶边的那条消息」的 id 与它相对视口顶的偏移，
-   * 补完把它摆回同一位置。**同时记下当时的 scrollTop**，见 {@link restoreAnchor}。
-   *
-   * 为什么不能用「距底距离」：内容是在**上方**插入的，而距底距离把底部的增长也算进补偿里；
-   * 更要命的是它与「用户此刻在看哪一行」无关——实测按距底距离落位后，用户视野从第 17 个问题跳到了第 13 个。
-   * 元素锚点只受「锚点以上的变化」影响，正是这里想要的语义。
-   */
-  const anchorRef = useRef<{ id: string; offset: number; scrollTop: number } | null>(null)
 
   // 选择态（按轮删除）：selecting=是否在选择模式；selected=选中的轮下标集合（0 基，与 groupTurns 一致）。
   const [selecting, setSelecting] = useState(false)
@@ -701,66 +713,17 @@ export function Conversation({
   const pendingBottomRef = useRef(false)
 
   /**
-   * 记下当前视野顶部的消息作锚点（补段前后按它摆位，见 anchorRef）。
-   * 用 `data-msg-id`（稳定 id，见 ConvMessage）而不是 `data-turn`：同一轮里有多条消息（用户气泡、
-   * 助手回复、卡片），turn 会重复，作为锚点分不清是哪一条。
+   * 补段前记下视野锚点。**统一走 `captureVisual`**（消息根 + 根内偏移，#221）：
+   * 旧公式按「锚点元素 id + 相对视口偏移 + scrollTop」各记一套，与视觉锚点两套并存、`scrollTop` 算两遍，
+   * 是补段后视野被多推一段的来源。现在只有一套。
    */
-  const captureAnchor = (el: HTMLDivElement): void => {
-    const vTop = el.getBoundingClientRect().top
-    for (const n of el.querySelectorAll<HTMLElement>('[data-msg-id]')) {
-      const r = n.getBoundingClientRect()
-      // 首个「底边还在视口顶边之下」的消息就是视野里的第一条。
-      if (r.bottom > vTop) {
-        anchorRef.current = {
-          id: n.dataset.msgId ?? '',
-          offset: r.top - vTop,
-          scrollTop: el.scrollTop
-        }
-        return
-      }
-    }
-    anchorRef.current = null
-  }
+  const captureAnchor = (el: HTMLDivElement): void => captureVisual(el, false)
 
   /**
-   * 把锚点消息摆回补段前的位置（补段渲染后、绘制前调用）。
-   *
-   * 记法约定：抓取时 `scrollTop = T0`、锚点离视口顶 `o0`；上方插入一段后锚点的内容坐标增加 `I`；
-   * 落位这一刻 `scrollTop = T1`。`delta` 是「锚点现在离视口顶的距离」减 `o0`，即
-   * `delta = I - (T1 - T0)`——它把「上方插入了多少」和「这期间视口自己挪了多少」混在一起了。
-   *
-   * 于是要摆回原位，落点应当是 `T1 + I`（= 当前 scrollTop 再加回上方插入量）。化成可用量：
-   *
-   * ```
-   *   T1 + I = T1 + delta + (T1 - T0)
-   *          = el.scrollTop + delta + (el.scrollTop - a.scrollTop)
-   * ```
-   *
-   * **为什么要加那个差**：抓取（`captureAnchor`）发生在 `loadEarlier` 触发的那一刻，而真正的渲染与
-   * 落位要等 React 走完这一帧，中间用户常常还在滚（惯性、触摸板连发，实测一帧内就能再加 40px）。
-   * 只用 `el.scrollTop + delta` 会把这一帧里用户自己滚的那段抹掉；只用 `a.scrollTop + delta`
-   * 则把那段**算了两遍**（落成 `T1 + delta + (T0 - T1)` 的形状），视口被多推 `2×` 用户位移——
-   * 这正是「往上翻历史，补一段被拽一次」的成因（#25 那次改动就踩在这里，注释里「不能抹掉用户那段」
-   * 的推理方向是反的）。
-   *
-   * 前提：抓取到落位之间只有用户滚动。这在本路径成立——补段只在「已脱离跟随」时触发，
-   * 而贴底的程序写入（chunk 跟随的 `[messages, streaming]` 副作用）要求 `stickRef` 为真；
-   * 且该副作用声明在本副作用之后，同一次 commit 里后跑，落点仍以它为准（跟随优先）。
+   * 补段渲染后摆回原位。**统一走 `reconcileScroll`**（#221）：旧的 `now + delta + drift` 公式
+   * 与视觉锚点各算一遍 `scrollTop`，已删除；沿用 `a.scrollTop = el.scrollTop` 的幂等基线。
    */
-  const restoreAnchor = (el: HTMLDivElement): void => {
-    const a = anchorRef.current
-    anchorRef.current = null
-    if (!a || !a.id) return
-    const n = el.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(a.id)}"]`)
-    if (!n) return
-    const vTop = el.getBoundingClientRect().top
-    const delta = n.getBoundingClientRect().top - vTop - a.offset
-    // 读一次当前值：同一条式子里再读会读到写完之后的值。
-    const now = el.scrollTop
-    // 抓取之后视口的净位移（用户滚动；本路径下没有别的写入者，见上方前提）。
-    const drift = now - a.scrollTop
-    if (Math.abs(delta) >= 1 || Math.abs(drift) >= 1) writeScrollTop(el, now + delta + drift)
-  }
+  const restoreAnchor = (el: HTMLDivElement): void => reconcileScroll(el, true)
 
   const loadEarlier = (): void => {
     // 闸门：一次只补一段，补完（useLayoutEffect 落位）之前不再触发。
@@ -1032,7 +995,7 @@ export function Conversation({
       writeScrollTop(el, el.scrollHeight)
       return
     }
-    restoreVisual(el)
+    reconcileScroll(el)
     captureVisual(el, false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, streaming])
@@ -1052,7 +1015,6 @@ export function Conversation({
     setCtxMenu(null)
     setRewind(null)
     setActiveTurn(-1)
-    anchorRef.current = null
     loadingRef.current = false
     pendingJumpRef.current = null
     pendingBottomRef.current = false
@@ -1174,7 +1136,7 @@ export function Conversation({
      * 读者正在读的那一段再也回不来。真该恢复贴底的情形（内容矮到不足一屏）由尺寸观察那条兜
      * （见下面 RO 的 `atBottomOf` 分支）。
      */
-    if (shrunk && !stickRef.current) restoreVisual(el)
+    if (shrunk && !stickRef.current) reconcileScroll(el)
     const movingUp = top < prevTop - 0.01 && !shrunk
     const atBot = isTail && !movingUp && resumeNearBottom(el)
     /*
@@ -1245,7 +1207,7 @@ export function Conversation({
        * 钉住，再重记锚点。这条接手了末条消息原来「把峰值高度写成 min-height 撑住」的活（#200）：
        * 不留白，按内容位移补 `scrollTop` 把画面摆回原处。
        */
-      restoreVisual(el)
+      reconcileScroll(el)
       captureVisual(el, false)
       /*
        * 只有「内容真的变矮」（折叠块收起、步骤折叠）才在这里恢复跟随。

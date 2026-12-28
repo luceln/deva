@@ -50,13 +50,32 @@
  *   键盘 `Ctrl+End` / `PageDown` 到底 —— 走的是浏览器自身滚动，同样只有 scroll 事件，
  *   与 B12 同一条路径（另在真机探针里验过，见回报）
  *
- * ## 反向验证（`--break`）
- * 把源码临时改成旧写法（贴底阈值 8px / 落位 `a.scrollTop + delta`），B 类必须变红。
+ * ## 反向验证（`--break=<名>`）
+ * 把源码临时改成旧写法（只在内存副本 `Conversation.__break.tsx` 里改，不动仓库文件），看判据是否真能变红。
+ * 每条注入带**预期红清单**（`BREAK_WANT`），该红没红 = 注入没打中；预期外的红 = EXTRA 判失败。
+ *
+ *   --break=no-clamp          落点不 clamp（`target = base - (thenDoc - nowDoc)`）→ 只红 **S7**
+ *   --break=anchor-temp-node  锚点直接用节点本身、不回退消息根 → 红 **B21**（临时节点卸载那一拍）
+ *   --break=no-reconcile      reconcileScroll 直接 return（RO / 收缩两条路都不补）→ 红 **B7**（补段落位）与
+ *                             **B15**（回合结束把视野上方的预览卸载掉，脱离跟随的 RO 分支不补 → 读者那一行被顶走）
+ *
+ * **`no-clamp` 为什么只红静态断言 S7、行为断言测不到**：`writeScrollTop` 就是 `el.scrollTop = top`，
+ * 浏览器自己会把越界值夹到 `[0, scrollHeight - clientHeight]`；去掉 clamp 之后算出的负数落点与
+ * 「算对了但被夹到 0」在 DOM 上读到的是同一个 `scrollTop`，行为层没有可观测差异（B17 / B18 因此都不红，
+ * B18 还额外把「落在 [0,max] 内」当断言，两边都满足）。所以 clamp 只能由 S7 盯源码，别为它硬造行为用例。
+ *
+ * **`anchor-temp-node` 打在 B21 上**：B15 / B20 的锚点落在消息根（`.msg__text` / `.cf-msg`）上，
+ * 探针实测（`elementsFromPoint` 命中 `.cf-msg` / 预览行），跟临时节点无关；临时节点那一拍由 B21 单独钉
+ * （B21 的锚点是 `.msg__process-preview` 里的行，回合结束该预览被卸载）。
  *
  * 用法：
- *   node .deva/qa/check-conv-stream-follow.cjs           # 正常
- *   node .deva/qa/check-conv-stream-follow.cjs --break   # 反向验证（期望 FAIL）
+ *   node .deva/qa/check-conv-stream-follow.cjs                     # 正常
+ *   node .deva/qa/check-conv-stream-follow.cjs --break=no-clamp
+ *   node .deva/qa/check-conv-stream-follow.cjs --break=anchor-temp-node
+ *   node .deva/qa/check-conv-stream-follow.cjs --break=no-reconcile
+ *   node .deva/qa/check-conv-stream-follow.cjs --break             # 旧写法（多条一起回退）
  * 产物：.deva/qa/dist/conv-stream-follow/{page.html,bundle.js}
+ * 退出码：0 全通过（反向 = 该红的红了且无 EXTRA）；1 有失败 / 反向没打中 / 有 EXTRA。
  */
 const fs = require('fs')
 const path = require('path')
@@ -70,13 +89,30 @@ const CONV = path.join(SRC, 'redesign/Conversation.tsx')
 const CONVMSG = path.join(SRC, 'redesign/ConvMessage.tsx')
 const OUT = path.join(QA, 'dist', 'conv-stream-follow')
 const STREAM = path.join(QA, 'stream-scroll')
-const BREAK = process.argv.includes('--break')
+const BREAK_ARG = (process.argv.find((a) => a.startsWith('--break=')) || '').slice('--break='.length)
+const BREAK = process.argv.includes('--break') || !!BREAK_ARG
+const BREAK_NAME = BREAK_ARG || 'all'
+if (BREAK_ARG && !['no-clamp', 'anchor-temp-node', 'no-reconcile', 'all'].includes(BREAK_ARG))
+  throw new Error('未知的 --break 名：' + BREAK_ARG)
+/**
+ * 每条注入的**预期红清单**（`--break` 模式下逐条核）：该红没红 = 注入没打中；预期外的红 = EXTRA。
+ * 两者都判失败（见 main 的收尾）。`no-clamp` 只红静态 S7 的理由见文件头注释。
+ */
+const BREAK_WANT = {
+  'no-clamp': ['S7'],
+  'anchor-temp-node': ['B21'],
+  'no-reconcile': ['B7', 'B15'],
+  /* 旧 `--break`（不带名）：多条一起回退（贴底容差 8px / 只看位置 / 无 clamp / 预览不卸载），按实测红项列。 */
+  all: ['S7', 'B1', 'B6', 'B9', 'B10', 'B11', 'B15', 'B21']
+}
 const { stripComments } = require(path.join(QA, 'lib', 'strip-comments.cjs'))
 
 /** `--break` 时指向「改回旧写法」的副本。 */
 const BREAK_FILE = path.join(SRC, 'redesign', 'Conversation.__break.tsx')
 /** `--break` 时「回合结束就收回撑住的高度」的旧写法副本（不看读者在不在底部）。 */
 const BREAK_MSG_FILE = path.join(SRC, 'redesign', 'ConvMessage.__break.tsx')
+/** ConvMessage 的旧写法副本只给旧 `--break`（不带名 = all）用；命名注入只改锚点那一条，别连带把预览留到回合结束后。 */
+const BREAK_MSG = BREAK && BREAK_NAME === 'all'
 
 let pass = 0
 const fails = []
@@ -94,7 +130,7 @@ function chk(cond, label, detail) {
 
 function writeBreakCopy() {
   let src = fs.readFileSync(CONV, 'utf8')
-  const subs = [
+  const all = [
     /* ① 贴底容差回到 8px（隐患本体） */
     [
       'return el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_EPS',
@@ -107,9 +143,37 @@ function writeBreakCopy() {
     ],
     /* ②b 方向判断退回「只看 scrollTop 变小」，等于把内容变矮当用户上滚 */
     ['const movingUp = top < prevTop - 0.01 && !shrunk', 'const movingUp = top < prevTop - 0.01'],
-    /* ③ 落位公式回到双算式 */
-    ['writeScrollTop(el, now + delta + drift)', 'writeScrollTop(el, a.scrollTop + delta)']
+    /* ③ 落位公式回到「无 clamp」：删除 clamp 后锚点被复用/挪位时 target 可为负，B17 / B18 应红 */
+    [
+      'const target = Math.max(0, Math.min(base - (thenDoc - nowDoc), max))',
+      'const target = base - (thenDoc - nowDoc)'
+    ]
   ]
+  const named = {
+    /* #221 新增的三条定向注入（旧 --break 不带名 = all） */
+    'no-clamp': [
+      [
+        'const target = Math.max(0, Math.min(base - (thenDoc - nowDoc), max))',
+        'const target = base - (thenDoc - nowDoc)'
+      ]
+    ],
+    /* 旧行为：锚点身份就是那个节点本身，不校验它还在不在、还属于同一条消息根。
+       临时节点（当前步骤预览等）在回合结束被卸载后，docPosOf 读到的是一张全零的包围盒，
+       补出来的位移是错的 —— B21 必须因此变红。 */
+    'anchor-temp-node': [
+      [
+        'if (a.node && a.node.isConnected && (!rootNow || rootNow.contains(a.node))) {',
+        'if (a.node) {'
+      ]
+    ],
+    'no-reconcile': [
+      [
+        'function reconcileScroll(el: HTMLDivElement, preferCurrent = false): void {',
+        'function reconcileScroll(el: HTMLDivElement, preferCurrent = false): void {\n  if (true) return'
+      ]
+    ]
+  }
+  const subs = BREAK_NAME === 'all' ? all : named[BREAK_NAME]
   for (const [from, to] of subs) {
     if (!src.includes(from)) throw new Error('反向验证找不到目标串：' + from.slice(0, 40))
     src = src.split(from).join(to)
@@ -123,8 +187,10 @@ function writeBreakCopy() {
  */
 function writeBreakMsgCopy() {
   const src0 = fs.readFileSync(CONVMSG, 'utf8')
-  const from = 'const canCollapse = !latest || following'
-  const to = 'const canCollapse = true'
+  /* 旧锚点 `const canCollapse = !latest || following` 已被 eb18dccf 删掉；现等价锚点是「回合结束后
+     仍把当前步骤预览挂出来」（旧行为：回合一结束就收回撑住的高度，不看读者在不在底部）。 */
+  const from = 'const current = split && active ? currentSteps(msg.blocks) : []'
+  const to = 'const current = split ? currentSteps(msg.blocks) : []'
   if (!src0.includes(from)) throw new Error('反向验证找不到目标串：' + from)
   fs.writeFileSync(BREAK_MSG_FILE, src0.split(from).join(to), 'utf8')
 }
@@ -173,20 +239,24 @@ function staticChecks() {
    * 画面自己就滑了一截；相对视口的位移把夹位量和收缩量加在一起，分不开，真机实测把 200px 的收缩补成 290px。
    * 内容坐标系里夹位不影响锚点位置，量到的才是纯粹的内容位移。
    */
-  const iVis = code.indexOf('function restoreVisual(')
+  const iVis = code.indexOf('function reconcileScroll(')
   const visCode = iVis > 0 ? code.slice(iVis, code.indexOf('\n}\n', iVis)) : ''
-  chk(iVis > 0 && visCode.includes('docPosOf(el, node)'), 'S6 视野锚点按内容坐标系量位移（不受浏览器夹位干扰）')
+  chk(iVis > 0 && visCode.includes('docPosOf(el, a.node)'), 'S6 视野锚点按内容坐标系量位移（不受浏览器夹位干扰）')
   chk(
-    visCode.includes('const target = a.scrollTop - (doc - docPosOf(el, node))'),
-    'S7 落点 = 变化前的 scrollTop 减去「锚点在上方挪了多少」'
+    visCode.includes('Math.max(0, Math.min(base - (thenDoc - nowDoc), max))'),
+    'S7 落点 = 变化前的 scrollTop 减去「锚点在上方挪了多少」，并 clamp 到 [0, max]'
   )
   chk(
     !visCode.includes('now + delta') && !visCode.includes('drift'),
     'S8 视野锚点不再用「相对视口 delta + drift」那套（夹位量会在里面重复计算）'
   )
   chk(visCode.includes('a.scrollTop = el.scrollTop'), 'S9 落位后同步基线，保证 RO 与 scroll 两条路径各调一次也幂等')
-  /* 补段那套锚点（restoreAnchor）保持原样：它与这里隔一次渲染，由 loadingRef 管闸门，判据不混用。 */
-  chk(code.includes('const drift = now - a.scrollTop'), 'S9b 补段落位仍按 drift 保留窗口内用户滚动')
+  /* 补段与视野锚点现在共用同一套 reconcileScroll：不再有第二份 scrollTop 公式（S9b 按 #221 新语义重写）。 */
+  chk(
+    code.includes('const restoreAnchor = (el: HTMLDivElement): void => reconcileScroll(el, true)') &&
+      !code.includes('now + delta + drift'),
+    'S9b 补段落位与视野锚点共用 reconcileScroll，不再有第二套 scrollTop 公式'
+  )
 
   /* S13：回合结束时不再往消息里写内联 min-height 撑高（那块空白就是 #200 的整片空白）；
      视野改由对话区按内容位移补 scrollTop 保住（`restoreVisual`），行为判据见
@@ -194,7 +264,7 @@ function staticChecks() {
   const msgCode = stripComments(fs.readFileSync(CONVMSG, 'utf8'))
   chk(
     !msgCode.includes('style.minHeight') &&
-      stripComments(fs.readFileSync(CONV, 'utf8')).includes('function restoreVisual(el: HTMLDivElement): void {') ||
+      stripComments(fs.readFileSync(CONV, 'utf8')).includes('function reconcileScroll(el: HTMLDivElement') ||
       BREAK,
     'S13 消息不再写内联 min-height 撑高，视野改由对话区按位移补 scrollTop'
   )
@@ -447,6 +517,16 @@ window.__newTurn = async (i) => {
   return pos()
 }
 window.__top = (v) => { scroller().scrollTop = v }
+/** #221 B18：删掉最前面 n 条消息（锚点所在的消息被删 → 不得抛错、不得跳到 [0,max] 之外）。 */
+window.__dropFirst = (n) => {
+  msgs = msgs.slice(n)
+  window.__setChat({ messages: msgs.slice(), streaming: false })
+}
+/** #221 B19：同一份内容连发两次渲染（两次 reconcileScroll），用来验幂等。 */
+window.__rerenderSame = () => {
+  window.__setChat({ messages: msgs.slice(), streaming: false })
+  return new Promise((r) => requestAnimationFrame(() => { window.__setChat({ messages: msgs.slice(), streaming: false }); r(true) }))
+}
 window.__toBottom = () => { const el = scroller(); el.scrollTop = el.scrollHeight }
 /* 「拖滚动条」的等价模型：逐段改 scrollTop，**不派 wheel / touch / key**，
    产生的只有 scroll 事件 —— 与真拖滚动条在事件层面完全一致（真机拖拽另在探针里验过）。 */
@@ -460,7 +540,74 @@ window.__stepDownToBottom = async (step) => {
   return pos()
 }
 window.__sh = () => scroller().scrollHeight
-window.__sleep = sleep
+/*
+ * ── #221 B21 / B15(b) 共用的夹具 ──
+ *
+ * 流式末条 = 5 个还在跑的工具（折叠条下露着「当前步骤」预览，最多 5 行）+ 长正文。
+ * 那行预览（.msg__process-preview）正是**回合结束就卸载的临时节点**（active 转 false 后 currentSteps 为空），
+ * 它塌掉时在正文**上方** —— 正文那一行会被整段顶上去，必须由 reconcileScroll 补回来。
+ *   B21 把锚点落在预览自己身上（临时节点卸载那一拍：不得按失效锚点算位移）；
+ *   B15(b) 把锚点落在它下方的正文上（视野上方收缩那一拍：正文相对视口顶不得位移）。
+ */
+const lastMsgEl = () => [...document.querySelectorAll('.cf-msg')].pop()
+window.__bootTempAnchor = async () => {
+  window.__mountConv(900, 620)
+  await sleep(250)
+  msgs = history(20, 4)
+  streamed = ''
+  window.__setChat({ messages: msgs.slice(), streaming: false })
+  await sleep(300)
+  const el = scroller()
+  el.scrollTop = el.scrollHeight
+  await sleep(200)
+  msgs.push(mk('user', '现在请处理这些文件'))
+  msgs.push({
+    id: 'm' + ++seq,
+    role: 'assistant',
+    blocks: [0, 1, 2, 3, 4].map((i) => tool(i, 'running')).concat([
+      { kind: 'text', id: 'bx', text: '第 0 段：' + '流式正文内容。'.repeat(220) }
+    ])
+  })
+  window.__setChat({ messages: msgs.slice(), streaming: true })
+  await sleep(150)
+  return pos()
+}
+/**
+ * 把末条消息里 sel 命中的元素挪到视口顶（+2px 正是 topElementOf 的采样点），
+ * 让 onScroll 里的 captureVisual 把它当成锚点。返回命中的是哪个元素（用来证明用例没空转）。
+ */
+window.__anchorOn = async (sel) => {
+  const el = scroller()
+  const last = lastMsgEl()
+  const target = last && last.querySelector(sel)
+  if (!el || !target) return null
+  const box = el.getBoundingClientRect()
+  const doc = target.getBoundingClientRect().top - box.top + el.scrollTop
+  el.scrollTop = Math.max(0, doc - 2)
+  await sleep(160)
+  const list = document.elementsFromPoint(box.left + el.clientWidth / 2, box.top + 2)
+  const hit = list.find((n) => n !== el && el.contains(n) && !['sticky', 'fixed'].includes(getComputedStyle(n).position))
+  const cls = hit ? (typeof hit.className === 'string' ? hit.className : hit.tagName) : null
+  return {
+    top: el.scrollTop,
+    hit: cls,
+    hitInSel: !!(hit && target.contains(hit)),
+    hitInRoot: !!(hit && hit.closest('[data-msg-id]'))
+  }
+}
+/** 末条消息正文容器相对视口顶的偏移：读者那一行在屏幕上的位置（不受内容坐标系变化影响）。 */
+window.__textOffset = () => {
+  const el = scroller()
+  const last = lastMsgEl()
+  const t = last && last.querySelector('.msg__text')
+  if (!el || !t) return null
+  return +(t.getBoundingClientRect().top - el.getBoundingClientRect().top).toFixed(1)
+}
+/** 末条消息里某个选择器命中的元素是否还在（卸载了就 false）。 */
+window.__hasInLast = (sel) => {
+  const last = lastMsgEl()
+  return !!(last && last.querySelector(sel))
+}
 window.__ready = true
 `
 
@@ -805,6 +952,174 @@ async function runCases(page) {
     })
   }
 
+  /* ── B15 正常（#221）：回合结束视口不跳 ──
+     两段：(a) 上滚 60px 后回合结束，scrollTop 不动（卡上验收第 2 条）；
+          (b) 上滚到正文处、回合结束把**视野上方**的临时节点（当前步骤预览）卸载掉：
+              内容变矮 158px，脱离跟随的 RO 分支必须把读者那一行钉住（正文相对视口顶不位移）。
+              (b) 是「ResizeObserver 脱离分支不补」的场景：`--break=no-reconcile` 必红这条。 */
+  {
+    await boot(16, 4, 900, 620)
+    await aim()
+    await wheel(-60)
+    await sleep(200)
+    const before = await st()
+    await page.evaluate(() => window.__endTurn())
+    await sleep(300)
+    const after = await st()
+    const aOk = after.top > 0 && Math.abs(after.top - before.top) <= 2
+
+    await page.evaluate(() => window.__bootTempAnchor())
+    const anchored = await page.evaluate(() => window.__anchorOn('.msg__text'))
+    await sleep(160)
+    const beforeTop = (await st()).top
+    const beforeOff = await page.evaluate(() => window.__textOffset())
+    const shBefore = await page.evaluate(() => window.__sh())
+    await page.evaluate(() => window.__endTurn())
+    await sleep(320)
+    const afterTop = (await st()).top
+    const afterOff = await page.evaluate(() => window.__textOffset())
+    const shAfter = await page.evaluate(() => window.__sh())
+    const moved = afterOff === null || beforeOff === null ? NaN : afterOff - beforeOff
+    const shrank = shBefore - shAfter
+    const bOk = !!anchored && anchored.hitInRoot && shrank > 20 && Number.isFinite(moved) && Math.abs(moved) <= 2 && afterTop > 0
+    put({
+      id: 'B15',
+      label: '#221 回合结束视口不跳：上滚 60px 后 top 不动；视野上方的预览卸载后读者那一行不位移',
+      ok: aOk && bOk,
+      detail: `(a) top ${round(before.top)} → ${round(after.top)}（位移 ${round(after.top - before.top)}px，应 ≤2）；(b) 锚点命中 ${anchored?.hit}（在消息根内=${anchored?.hitInRoot}），内容高度 ${round(shBefore)} → ${round(shAfter)}（收缩 ${round(shrank)}px），正文相对视口顶 ${round(beforeOff)} → ${round(afterOff)}（位移 ${round(moved)}px，应 ≤2），top ${round(beforeTop)} → ${round(afterTop)}`
+    })
+  }
+
+  /* ── B16 空（#221）：不足一屏的空/短对话，滚动补位不抛错、落点在 [0, max] ── */
+  {
+    await page.evaluate(() => window.__bootShort(900, 620))
+    const before = await st()
+    await page.evaluate(() => window.__endTurn())
+    await sleep(200)
+    const after = await st()
+    put({
+      id: 'B16',
+      label: '#221 空 / 不足一屏：不抛错，scrollTop 落在 [0, max]',
+      ok: after && after.top >= 0 && after.dist >= 0,
+      detail: `前 top=${round(before?.top)} → 后 top=${round(after?.top)} dist=${round(after?.dist)}`
+    })
+  }
+
+  /* ── B17 长（#221）：20 轮长文 + 20 拍 chunk：scrollTop 单调不增且不跌到 0 ── */
+  {
+    await boot(20, 4, 900, 620)
+    await aim()
+    await wheel(-200)
+    await sleep(200)
+    const tops = [(await st()).top]
+    for (let k = 0; k < 20; k++) {
+      await tick(k, 4)
+      await sleep(10)
+      tops.push((await st()).top)
+    }
+    const nonIncrease = tops.every((t, i) => i === 0 || t <= tops[i - 1] + 1)
+    const minTop = Math.min(...tops)
+    put({
+      id: 'B17',
+      label: '#221 20 轮长文 + 20 拍 chunk：scrollTop 单调不增且不跌到 0',
+      ok: nonIncrease && minTop > 0,
+      detail: `首 ${round(tops[0])} → 末 ${round(tops[tops.length - 1])}，最小 ${round(minTop)}`
+    })
+  }
+
+  /* ── B18 错（#221）：锚点所在消息被删：不抛错、落点在 [0, max] ── */
+  {
+    await boot(20, 4, 900, 620)
+    await aim()
+    await page.evaluate(() => window.__top(900))
+    await sleep(250)
+    const errs0 = []
+    page.on('pageerror', (e) => errs0.push(e.message))
+    await page.evaluate(() => window.__dropFirst(6))
+    await sleep(300)
+    const after = await st()
+    const max = await page.evaluate(() => {
+      const el = document.querySelector('.cf-msgs')
+      return el.scrollHeight - el.clientHeight
+    })
+    put({
+      id: 'B18',
+      label: '#221 锚点消息被删：不抛错，scrollTop 仍在 [0, max]',
+      ok: errs0.length === 0 && after && after.top >= 0 && after.top <= max + 1,
+      detail: `错误 ${errs0.length} 个，top=${round(after?.top)} max=${round(max)}`
+    })
+  }
+
+  /* ── B19 重复（#221）：同 tick 两次 reconcileScroll 差 < 1px ── */
+  {
+    await boot(16, 4, 900, 620)
+    await aim()
+    await wheel(-200)
+    await sleep(250)
+    const t0 = (await st()).top
+    await page.evaluate(() => window.__rerenderSame())
+    await sleep(120)
+    const t1 = (await st()).top
+    await page.evaluate(() => window.__rerenderSame())
+    await sleep(120)
+    const t2 = (await st()).top
+    put({
+      id: 'B19',
+      label: '#221 同一内容连发两次渲染（两次 reconcile）：scrollTop 差 < 1px（幂等）',
+      ok: Math.abs(t1 - t0) < 1 && Math.abs(t2 - t1) < 1,
+      detail: `top ${round(t0)} → ${round(t1)} → ${round(t2)}`
+    })
+  }
+
+  /* ── B20 并发（#221）：上滚 + RO（改视口）+ chunk 同来，不恢复跟随 ── */
+  {
+    await boot(16, 4, 900, 620)
+    await aim()
+    await wheel(-300)
+    await sleep(80)
+    await page.setViewport({ width: 880, height: 600 })
+    await tick(77, 4)
+    await sleep(250)
+    const after = await st()
+    const btn = await page.evaluate(() => window.__btn())
+    put({
+      id: 'B20',
+      label: '#221 上滚 + 尺寸变化 + chunk 同来：不恢复跟随（仍在脱离态、距底 > 0）',
+      ok: after.dist > 0 && btn,
+      detail: `dist=${round(after.dist)}，按钮=${btn}`
+    })
+  }
+
+  /* ── B21 正常（#221）：锚点落在「回合结束会卸载的临时节点」上，回合结束后视口不跳 ──
+     锚点身份必须落在消息根 `[data-msg-id]` 上：视野上沿是当前步骤预览这类临时节点，
+     回合结束就被卸载，拿它当锚点算出来的位移是错的（`--break=anchor-temp-node` 必红这条）。 */
+  {
+    await page.setViewport({ width: 1000, height: 720, deviceScaleFactor: 1 })
+    await page.evaluate(() => window.__bootTempAnchor())
+    const anchored = await page.evaluate(() => window.__anchorOn('.msg__process-preview'))
+    await sleep(160)
+    const before = await st()
+    const hadPreview = await page.evaluate(() => window.__hasInLast('.msg__process-preview'))
+    await page.evaluate(() => window.__endTurn())
+    await sleep(320)
+    const after = await st()
+    const gonePreview = !(await page.evaluate(() => window.__hasInLast('.msg__process-preview')))
+    const delta = after.top - before.top
+    put({
+      id: 'B21',
+      label: '#221 锚点落在回合结束会卸载的临时节点（当前步骤预览）上：回合结束后 scrollTop 不跳',
+      ok:
+        !!anchored &&
+        anchored.hitInSel &&
+        anchored.hitInRoot &&
+        hadPreview &&
+        gonePreview &&
+        Math.abs(delta) <= 2 &&
+        after.top > 0,
+      detail: `锚点命中 ${anchored?.hit}（在预览内=${anchored?.hitInSel}，在消息根内=${anchored?.hitInRoot}）；预览回合结束前在=${hadPreview}、结束后卸载=${gonePreview}；top ${round(before.top)} → ${round(after.top)}（位移 ${round(delta)}px，应 ≤2px）`
+    })
+  }
+
   return rows
 }
 
@@ -824,8 +1139,10 @@ async function buildPage() {
       if (BREAK) {
         b.onResolve({ filter: /redesign\/Conversation$/ }, () => ({ path: BREAK_FILE }))
         b.onResolve({ filter: /redesign[\\/]Conversation\.tsx$/ }, () => ({ path: BREAK_FILE }))
-        b.onResolve({ filter: /(^|\/)ConvMessage$/ }, () => ({ path: BREAK_MSG_FILE }))
-        b.onResolve({ filter: /redesign[\\/]ConvMessage\.tsx$/ }, () => ({ path: BREAK_MSG_FILE }))
+        if (BREAK_MSG) {
+          b.onResolve({ filter: /(^|\/)ConvMessage$/ }, () => ({ path: BREAK_MSG_FILE }))
+          b.onResolve({ filter: /redesign[\\/]ConvMessage\.tsx$/ }, () => ({ path: BREAK_MSG_FILE }))
+        }
       }
     }
   }
@@ -876,7 +1193,7 @@ async function main() {
   try {
     if (BREAK) {
       writeBreakCopy()
-      writeBreakMsgCopy()
+      if (BREAK_MSG) writeBreakMsgCopy()
       console.log('（--break：已把源码临时改回旧写法，B 类应全部变红）\n')
     }
     console.log('--- S 源码断言 ---')
@@ -914,7 +1231,20 @@ async function main() {
   const mode = BREAK ? '反向验证（期望红）' : '正常'
   console.log(`\n结论[${mode}]：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
   if (fails.length) console.log('失败项：\n  - ' + fails.join('\n  - '))
-  process.exitCode = BREAK ? 0 : fails.length ? 1 : 0
+  let breakBad = 0
+  if (BREAK) {
+    const want = BREAK_WANT[BREAK_NAME] || []
+    const red = fails.map((l) => l.split(' ')[0])
+    const missed = want.filter((id) => !red.includes(id))
+    const extra = red.filter((id) => !want.includes(id))
+    console.log(`\n反向注入 ${BREAK_NAME}：预期红 [${want.join(', ') || '无'}]，实际红 [${red.join(', ') || '无'}]`)
+    for (const id of want) console.log(`  ${red.includes(id) ? 'RED  ' : 'GREEN'} ${id}（注入后应当变红）`)
+    if (missed.length) console.log(`  未打中：${missed.join(', ')}（该红没红）`)
+    if (extra.length) console.log(`  EXTRA：${extra.join(', ')}（预期外的红）`)
+    breakBad = missed.length + extra.length
+    if (breakBad) console.log('  反向验证不通过：' + (missed.length ? '有注入没打中 ' : '') + (extra.length ? '有预期外的红' : ''))
+  }
+  process.exitCode = BREAK ? (breakBad ? 1 : 0) : fails.length ? 1 : 0
 }
 
 main().catch((e) => {

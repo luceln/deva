@@ -34,9 +34,11 @@ import { TodoCapsule } from '../features/chat/Todos'
 import { BackgroundCapsule } from '../features/chat/BackgroundTasks'
 import { BrowserCapsule } from '../features/browser/BrowserCapsule'
 import { useDockOrder } from '../features/chat/dockOrder'
+import type { MemberProgressGroup } from '../../../shared/chat-protocol'
 import { type AttachKind, type SendAttachment, useChatState, useChatActions } from '../store/chat'
 import { rolesAllow, useExtensions } from '../store/extensions'
 import { NEW_MEMBER_TOKENS } from '../../../shared/mention'
+import { formatDuration } from '../features/chat/blocks'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import {
@@ -296,6 +298,15 @@ export function MemberProgressNotice({
   const shown = memberProgress
     .map((g) => ({ g, done: g.items.filter((i) => i.status === 'done') }))
     .filter((x) => x.done.length > 0)
+  /* #224：还在做的那项带 `task`（任务标题）与 `since`（开始时间）——悬停里写「正在做「任务」　已用 1 分 20 秒」，
+     已用时要走，所以有带 since 的进行中项时每秒重渲染一次（同 MemberBar 的用时）。 */
+  const ticking = shown.some(({ g }) => g.items.some((i) => i.status === 'running' && typeof i.since === 'number'))
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (!ticking) return
+    const id = window.setInterval(() => setTick((n) => n + 1), 1000)
+    return () => window.clearInterval(id)
+  }, [ticking])
   if (!shown.length) return null
   return (
     <>
@@ -311,7 +322,7 @@ export function MemberProgressNotice({
         const title = [
           ...g.items
             .filter((i) => i.status === 'done' || i.status === 'running')
-            .map((i) => `${i.name}　${i.status === 'done' ? t('cf.member.progressStDone') : t('cf.member.working')}`),
+            .map((i) => progressItemLine(i, t)),
           fill(t('cf.member.progressHint'), { owner: ownerName })
         ].join('\n')
         return (
@@ -325,6 +336,24 @@ export function MemberProgressNotice({
       })}
     </>
   )
+}
+
+/**
+ * 进度悬停里的一位成员（#224）：已交差写「已完成「任务标题」」；还在做写「正在做「任务标题」　已用 1 分 20 秒」
+ * （`since` 是开始时间，没有就不写用时；`task` 为空时退回旧的「工作中」/「已完成」，不显示空引号）。
+ */
+function progressItemLine(i: MemberProgressGroup['items'][number], t: (key: string) => string): string {
+  const task = (i.task || '').trim()
+  if (i.status === 'done')
+    return `${i.name}　${task ? fill(t('cf.member.progressDone'), { task }) : t('cf.member.progressStDone')}`
+  const doing = task ? fill(t('cf.member.progressDoing'), { task }) : t('cf.member.working')
+  const used =
+    typeof i.since === 'number'
+      ? `　${fill(t('cf.member.progressUsed'), {
+          time: formatDuration(Math.max(0, Math.floor((Date.now() - i.since) / 1000)), t)
+        })}`
+      : ''
+  return `${i.name}　${doing}${used}`
 }
 
 /** 某会话草稿的一行摘要：正文（空白归一），只有附件时为附件名；没有草稿为 null。 */

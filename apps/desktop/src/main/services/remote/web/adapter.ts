@@ -17,8 +17,8 @@ import { getChatRuntime } from '../../chat'
 import { onBackgroundChanged, onChatEvent, onReadChanged, onSessionsChanged, onStepSaved, type ChatEventPayload } from '../../chat-bus'
 import { onConfigChanged, onConfigWritten } from '../../config'
 import { markRead, readAtOf } from '../../read-sync'
-import { loadDisplay } from '../../chat-display'
-import { getSession, listSessions, type ChatSessionMeta } from '../../chat-store'
+import { loadDisplay, pendingReqBlocks } from '../../chat-display'
+import { backfillPreview, cachedSession, getSession, listSessions, persistIndex, type ChatSessionMeta } from '../../chat-store'
 import { onBoardChanged } from '../../board-store'
 import { resolveDefaultEffort, resolveDefaultModel, resolveModelRefOrNull } from '../../model-resolve'
 import { todoState } from '../../todos'
@@ -122,7 +122,8 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private prompts = new Map<string, WebPrompt>()
   /** 已为哪些「卡片 key|设备」发过推送（同一张卡只推一次）。 */
   private promptPushed = new Set<string>()
-  private previews = new Map<string, { updatedAt: number; text: string; role?: 'user' | 'assistant' }>()
+  /** 旧索引缺 preview 的会话正在后台回填（见 backfillPreviews）。 */
+  private backfilling = false
   private pushTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private pushedAt = new Map<string, number>()
   private listTimer: ReturnType<typeof setTimeout> | null = null
@@ -341,8 +342,10 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         // before 有值 = 往前翻旧页，不是当前入口，不补发（避免翻历史时重复推卡）。
         if (conn.device && typeof f.memberId === 'string' && typeof f.before !== 'number')
           attachOpenPrompts({ channel: this.id, chatId: conn.device }, f.memberId)
-        // 成员会话刚载入内存：它的待确认请求这才进得了快照 / 增量（见 requests.ts 文件头）。
-        this.requestsFeed.schedule()
+        // 成员会话刚载入内存：它**带着**待确认需求卡时才需要重算待确认请求并补进增量（见 requests.ts 文件头）。
+        // 没卡就不 schedule——否则每打开一个成员页都去抖后跑一次全量扫描（本机 53 个会话 0.4 秒，实测 #219）。
+        const opened = typeof f.memberId === 'string' ? cachedSession(f.memberId) : undefined
+        if (opened && pendingReqBlocks(opened).length) this.requestsFeed.schedule()
         // 打开的是最新一页（handleMemberSession 已把 conn.viewing 记成它）：补发当前待办清单状态与待送达插入消息。
         if (conn.device && conn.viewing === f.memberId) {
           this.sendTodosTo(conn, conn.viewing)
@@ -469,8 +472,9 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     this.previewFeed.snapshotTo((f) => conn.send(f))
     // 电脑端更新快照也提前到模型快照（要读密钥、异步）之前（#189），手机端不必等它。
     this.updateFeed.snapshotTo((f) => conn.send(f))
-    this.boardFeed.snapshotTo((f) => conn.send(f))
+    // #219：成员快照排在 board 之前——看板帧本机实测 2.4MB / 13 帧，手机右上角成员图标要等它发完才出现。
     this.membersFeed.snapshotTo((f) => conn.send(f))
+    this.boardFeed.snapshotTo((f) => conn.send(f))
     this.requestsFeed.snapshotTo((f) => conn.send(f))
     await this.modelsFeed.snapshotTo((f) => conn.send(f))
     this.displayFeed.snapshotTo((f) => conn.send(f))
@@ -505,22 +509,45 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   private sessionList(): WebSession[] {
     const { hidden, owned } = this.taskIndex()
     const models = modelList()
-    return listSessions()
-      .filter((s) => this.visible(s))
-      .map((m) => this.sessionView(m, owned.get(m.id), models, hidden.has(m.id)))
+    const visible = listSessions().filter((s) => this.visible(s))
+    // 旧索引没带 preview 的会话（升级后第一次连接）：先按空串显示，后台逐个回填再推一帧 session（#219）。
+    this.backfillPreviews(visible)
+    return visible.map((m) => this.sessionView(m, owned.get(m.id), models, hidden.has(m.id)))
+  }
+
+  /**
+   * 旧索引里缺 `preview` 的会话：分帧回填（每帧一条，不把主线程一口气占满），补完落一次索引；
+   * 每条补上都推一帧 `session`，手机列表的预览行随之出现。只回填手机列表会展示的（可见）会话。
+   */
+  private backfillPreviews(metas: ChatSessionMeta[]): void {
+    if (this.backfilling) return
+    const todo = metas.filter((m) => m.preview === undefined).map((m) => m.id)
+    if (!todo.length) return
+    this.backfilling = true
+    const step = (): void => {
+      const id = todo.shift()
+      if (!id || this.stopped) {
+        this.backfilling = false
+        if (!this.stopped) persistIndex()
+        return
+      }
+      if (backfillPreview(id)) this.pushSession(id, true)
+      setImmediate(step)
+    }
+    setImmediate(step)
   }
 
   private sessionView(m: ChatSessionMeta, tasks?: string[], models?: WebModel[], hidden = false): WebSession {
     const live = this.live.get(m.id)
-    const pv = this.preview(m.id, m.updatedAt)
     return {
       id: m.id,
       title: m.title || '新对话',
       personaId: m.personaId,
       createdAt: m.createdAt,
       updatedAt: m.updatedAt,
-      preview: pv.text,
-      previewRole: pv.role,
+      // 预览读索引（metaOf 写入，每次保存刷新），不再为列表第二行把整份会话读进内存（#219）。
+      preview: m.preview ?? '',
+      previewRole: m.previewRole,
       busy: !!live || (getChatRuntime()?.isBusy(m.id) ?? false),
       waiting: sessionWaiting(m.id),
       status: live?.status,
@@ -536,13 +563,14 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     }
   }
 
-  private preview(sid: string, updatedAt: number): { text: string; role?: 'user' | 'assistant' } {
-    const hit = this.previews.get(sid)
-    if (hit && hit.updatedAt === updatedAt) return hit
-    const s = getSession(sid)
-    const pv = s ? previewOf(s) : { text: '' }
-    this.previews.set(sid, { updatedAt, ...pv })
-    return pv
+  /**
+   * 某会话的列表预览：优先用索引里的 `preview`（每次保存都会刷新）；旧索引缺这个字段时当场算一次
+   * （只有单条会话的调用方——推送通知正文——才走这里，列表路径不读会话，见 `sessionView`）。
+   */
+  private previewOfMeta(m: ChatSessionMeta): { text: string; role?: 'user' | 'assistant' } {
+    if (m.preview !== undefined) return { text: m.preview, role: m.previewRole }
+    const s = getSession(m.id)
+    return s ? previewOf(s) : { text: '' }
   }
 
   /**
@@ -896,7 +924,6 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
         return touch({ status: undefined, retry: undefined })
       case 'done':
         this.live.delete(sessionId)
-        this.previews.delete(sessionId)
         this.pushSession(sessionId, true)
         // 落盘与标题更新可能晚于 done 事件：稍后再推一次，并据此发「回复完成」推送。
         setTimeout(() => {
@@ -924,7 +951,7 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
     const phoneTurn = this.fromPhone.delete(sid)
     const m = listSessions().find((s) => s.id === sid)
     if (!m || m.parentId || m.archived) return
-    const pv = this.preview(sid, m.updatedAt)
+    const pv = this.previewOfMeta(m)
     if (pv.role !== 'assistant' || !pv.text) return
     const persona = m.personaId ? getPersona(m.personaId) : null
     this.notifyDevices(

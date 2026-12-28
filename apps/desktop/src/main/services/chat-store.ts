@@ -18,7 +18,7 @@ import { modelFirst } from './model-view'
 import { removeToolResults } from './tool-results'
 import { clearProvenance } from './brief-provenance'
 import { clearGuard } from './quality-guard'
-import type { EffortLevel, Message } from '../providers/types'
+import type { ContentPart, EffortLevel, Message } from '../providers/types'
 import type { CheckpointRec } from './checkpoints'
 import type { MemberVerdict, NoticeCode, ReqProposalEntry } from '../../shared/chat-protocol'
 import type { MemberRef } from './members'
@@ -124,7 +124,7 @@ export interface StoredSession {
    * 用户，还是成员以自己的身份（头像和名字）直接回复用户。缺省（`undefined`）= 跟随全局默认
    * （`config.json` 的 `memberWakeReport.default`，出厂 true）——旧会话与「恢复跟随全局」都是这一态。
    *
-   * 它是**真正生效的那一层**（可覆盖全局）；群聊会话在交差档恒回流、关不掉（等 #154 落 `group` 字段）。
+   * 它是**真正生效的那一层**（可覆盖全局）；群聊会话在交差档恒回流、关不掉（`group` 字段已在，群聊本版未下发）。
    * 只管「交差」这一档，不管讨论期的「发言档」。**交付时读**（见 chat-members.ts 的 effectiveWake，
    * 读写判定见 member-wake-report.ts），不在派发时把结果写进派发的 `wake`——在飞的派发也跟着生效。
    */
@@ -139,6 +139,12 @@ export interface StoredSession {
    * 删除主对话时一并删除。
    */
   parentId?: string
+  /**
+   * 群聊会话标记（#154）。#154 群聊本版**未下发**，字段先留着：`chat-members.ts` 的 `effectiveWake`
+   * 按它区分缺省档——`group === true` 时没传 wake 走 `'group'`（攒批），普通会话走 `'now'`（逐项唤醒，见 #224）。
+   * 缺省 = 普通会话。
+   */
+  group?: boolean
   /**
    * 角色名片（propose_agent 提议）的终态边车，按 toolUseId 记录 accepted/rejected。
    * 名片本体随 Message[] 天然存活，但其接受/拒绝终态无处落——此边车确保重开不退回 pending、
@@ -337,6 +343,18 @@ export interface ChatSessionMeta {
    * 调用方遇到 `undefined` 仍然要读盘，读到之后再回填（见 `markPendingReq`）。
    */
   pendingReq?: boolean
+  /**
+   * 对话列表第二行的预览（最近一条有正文的消息，截断到 80 字）。见 `previewOf`。
+   *
+   * 写进索引是为了手机连接时**不再为列表里每个会话整读一遍文件**（#219）：21 个可见会话 28MB，
+   * 逐个 `getSession` 实测 3.4–4.1 秒，全耗在列表第二行这一句上。
+   *
+   * `undefined` = 旧索引没这个字段（不是「没有预览」）：调用方先按空串显示，再由 `backfillPreview`
+   * 逐个读文件回填并落盘——回填在后台分帧做，不挡住连接。
+   */
+  preview?: string
+  /** 预览那句是谁说的（手机列表给用户消息加「我：」）。与 `preview` 一起写入。 */
+  previewRole?: 'user' | 'assistant'
 }
 
 /**
@@ -381,13 +399,54 @@ const sessionCache = new Map<string, StoredSession>()
 // id -> 元信息（左侧列表的真源，内存态）。ensureSession 即时写入、save 落盘；null = 尚未载入。
 let indexCache: Map<string, ChatSessionMeta> | null = null
 
+/*
+ * 会话对象的「改动戳」：每次 saveOutcome 给它换一个新号。`chat-display.ts` 的展示投影缓存
+ * （`displayOf`）以它 + 对象身份判定是否作废——不另存一份内容真值，只看这份会话对象被保存过没有（#219）。
+ * 用 WeakMap 按对象记：删会话 / 清缓存后重新载入的是新对象，自然不命中，不必另做清理。
+ */
+const sessionStamps = new WeakMap<StoredSession, number>()
+let sessionStampSeq = 0
+
+/** 某会话对象当前的改动戳（从没保存过的是 0）。见 `saveOutcome` 与 `chat-display.ts` 的 `displayOf`。 */
+export function sessionStamp(s: StoredSession): number {
+  return sessionStamps.get(s) ?? 0
+}
+
 /** 待确认需求卡的判定：`reqproposals` 里有没有 `status === 'pending'` 的条目（索引标记与读盘函数同一口径）。 */
 function hasPendingReq(props: StoredSession['reqproposals']): boolean {
   if (!props || typeof props !== 'object' || Array.isArray(props)) return false
   return Object.values(props).some((e) => e?.status === 'pending')
 }
 
+/** 列表第二行预览最多保留多少字（超出加省略号）。 */
+const PREVIEW_CHARS = 80
+
+/**
+ * 列表第二行：最近一条有正文的消息（用户或助手），去掉标记与多余空白。
+ *
+ * 只在这里实现一份：`metaOf` 把它写进索引（`preview` / `previewRole`），手机端列表直接读索引，
+ * 不再为了这一句把整份会话读进内存（#219，见 `ChatSessionMeta.preview`）。
+ */
+export function previewOf(s: Pick<StoredSession, 'messages'>): { text: string; role?: 'user' | 'assistant' } {
+  const messages = s.messages ?? []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    const parts: ContentPart[] = typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : m.content
+    const text = parts
+      .filter((p): p is Extract<ContentPart, { type: 'text' }> => p.type === 'text' && !p.listing)
+      .map((p) => p.text)
+      .join(' ')
+      .replace(/<[^>]{1,80}>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!text) continue
+    return { text: text.length > PREVIEW_CHARS ? `${text.slice(0, PREVIEW_CHARS)}…` : text, role: m.role }
+  }
+  return { text: '' }
+}
+
 function metaOf(s: StoredSession): ChatSessionMeta {
+  const pv = previewOf(s)
   return {
     id: s.id,
     title: s.title,
@@ -402,7 +461,9 @@ function metaOf(s: StoredSession): ChatSessionMeta {
     ...(s.parentId ? { parentId: s.parentId } : {}),
     ...(typeof s.lastActivityAt === 'number' ? { lastActivityAt: s.lastActivityAt } : {}),
     ...(typeof s.lastActivityText === 'string' && s.lastActivityText ? { lastActivityText: s.lastActivityText } : {}),
-    pendingReq: hasPendingReq(s.reqproposals)
+    pendingReq: hasPendingReq(s.reqproposals),
+    preview: pv.text,
+    ...(pv.role ? { previewRole: pv.role } : {})
   }
 }
 
@@ -714,6 +775,8 @@ export function saveOutcome(id: string): SaveOutcome {
   const s = sessionCache.get(id)
   // 缓存里没有 = 不知道要写什么。明确返回 not-saved：静默返回会让调用方以为存过了。
   if (!s) return 'not-saved'
+  // 这次保存可能带着刚写进内存的改动（甚至写盘失败）：换一个改动戳，让展示投影缓存作废（#219）。
+  sessionStamps.set(s, ++sessionStampSeq)
   /*
    * ⚠️ **write-ahead**：先立脏标记，再写主数据。
    *
@@ -873,6 +936,36 @@ export function markPendingReq(id: string, pending: boolean): boolean {
   const m = indexCache?.get(id)
   if (!m || m.pendingReq === pending) return false
   indexCache!.set(id, { ...m, pendingReq: pending })
+  return true
+}
+
+/**
+ * 给旧索引里缺 `preview` 的那一条补上预览（#219）：读一次会话文件算 `previewOf`，写回内存索引。
+ * **不落盘**（调用方回填完一批再 `persistIndex()` 一次，同 `markPendingReq`）。返回是否真有变化。
+ *
+ * - 已在 `sessionCache` 里的会话直接读缓存，不重复读盘。
+ * - 只读主文件，**不读拆分文件（compacted jsonl）**：预览要的是最后一条有正文的消息，主文件里那段
+ *   「模型还看得到」的尾部已经够了（压缩前的旧消息不会是最近一条）。
+ * - 文件不存在 / 解析失败 → 不回填（返回 false），下次再试；把「读不出」当成「空预览」会让那条
+ *   会话以后永远显示空行。
+ * - 索引里没有这条 / 已经有 `preview` → 不动。
+ */
+export function backfillPreview(id: string): boolean {
+  const m = indexCache?.get(id)
+  if (!m || m.preview !== undefined) return false
+  const cached = sessionCache.get(id)
+  let pv: { text: string; role?: 'user' | 'assistant' }
+  if (cached) pv = previewOf(cached)
+  else {
+    try {
+      const s = JSON.parse(readFileSync(fileForId(id), 'utf8')) as StoredSession
+      if (!s || !Array.isArray(s.messages)) return false
+      pv = previewOf(s)
+    } catch {
+      return false
+    }
+  }
+  indexCache!.set(id, { ...m, preview: pv.text, ...(pv.role ? { previewRole: pv.role } : {}) })
   return true
 }
 

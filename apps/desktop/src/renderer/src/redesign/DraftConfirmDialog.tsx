@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { FileText } from 'lucide-react'
 import { Modal } from '../components/Modal'
+import { DialogHead } from './DialogHead'
 import { useI18n } from '../i18n/i18n'
 import { boardApi, type BoardCardFull as BoardCard } from './board-api'
 import { COLUMN_LABEL_KEY, type RendererColumn } from './board-shared'
@@ -80,9 +81,12 @@ export function DraftConfirmDialog({
 
   return (
     <Modal open onClose={onClose} width={460} labelledBy="cf-draft-confirm-title" className="bd-dialog">
-      <h3 className="modal__title" id="cf-draft-confirm-title" data-modal-drag>
-        {t('cf.board.draftConfirmTitle')}
-      </h3>
+      <DialogHead
+        titleId="cf-draft-confirm-title"
+        title={t('cf.board.draftConfirmTitle')}
+        busy={busy}
+        onClose={onClose}
+      />
 
       <div className="cf-draftcf">
         <div className="cf-draftcf__head">

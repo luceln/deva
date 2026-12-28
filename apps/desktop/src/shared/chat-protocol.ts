@@ -123,9 +123,18 @@ export interface MemberReport {
  * 要主智能体汇总的一组派发（同一主轮派出、wake 不是 never）的进度：主对话里显示「前端已完成」「2 位成员已完成」
  * 的居中提示（带已完成成员的头像），全部交差时整组消失、主智能体开始汇总。items 里已交差的在前（按交差先后），
  * 还在做的（running）在后；sid 是成员会话 id（渲染层据此画头像）。
+ *
+ * task / since 是 #224 加的必有字段（不加 `?`：消费方按必有读）：task = 这一项的任务标题（没有则 ''）；
+ * since = 还在做的那项的开始时间（已用时起点，没有则 null），已交差的不在跑、恒 null。
  */
 export type MemberProgressGroup = {
-  items: { sid: string; name: string; status: MemberRunStatus | 'running' }[]
+  items: {
+    sid: string
+    name: string
+    status: MemberRunStatus | 'running'
+    task: string
+    since: number | null
+  }[]
 }
 
 /** 成员会话里主智能体派来的任务（见 members.ts MEMBER_TASK_MARKER）：工作记录里画成「X 派来的任务」。 */

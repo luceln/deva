@@ -231,7 +231,12 @@ export const forkZhCN = {
     /* #144 主对话等待区里，成员会话的需求卡胶囊与回执。 */
     member: {
       waitReq: '{name}有一张需求卡等你确认',
-      doneReq: '已处理{name}的需求卡'
+      doneReq: '已处理{name}的需求卡',
+      // #224 成员进度（主对话末尾的胶囊悬停）与成员下拉的排队行
+      progressDoing: '正在做「{task}」',
+      progressDone: '已完成「{task}」',
+      progressUsed: '已用 {time}',
+      queued: '排队：{names}'
     },
     /* #195 设置 › 数据 › 导出日志（运行日志 zip，排查用）。 */
     logExport: {
@@ -2337,7 +2342,11 @@ export const forkEn = {
     },
     member: {
       waitReq: '{name} has a request card waiting for your confirmation',
-      doneReq: 'Handled {name}’s request card'
+      doneReq: 'Handled {name}’s request card',
+      progressDoing: 'Working on “{task}”',
+      progressDone: 'Finished “{task}”',
+      progressUsed: '{time} elapsed',
+      queued: 'Queued: {names}'
     },
     /* #196 Settings › Data › export logs (runtime log zip for troubleshooting). */
     logExport: {

@@ -6349,7 +6349,10 @@ select.autotaskcard__input {
   align-items: center;
   gap: 7px;
   min-height: 38px;
-  padding: 0 8px 0 12px;
+  /* 左右 12px 与下方内容区一致（`.autotaskcard__rows` / `__cfoot` / `__form` 都是 12px）：
+     原来是 `0 8px 0 12px`，右侧「展开详情」离卡片右缘比下方按钮少 4px，长标题一挤就被裁出边界。
+     右侧动作本身是 `.btn--sm`（内边距 8px），12px 之后文字正好与底栏按钮文字同一条右基准线。 */
+  padding: 0 12px;
   border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));
   font-size: 13px;
   font-weight: 600;
@@ -6370,6 +6373,11 @@ select.autotaskcard__input {
   font-weight: 500;
 }
 .autotaskcard__ctitle {
+  /* 长标题提前省略（#174）：原来不给上限，标题会把右侧动作挤到卡片外（实测「展开详情」越出右缘 17px）。
+     45% 是「标题与右侧动作各让一半」的折中：正常标题远不到这个宽度，不受影响；
+     超长标题在卡头近一半处收成省略号，右侧徽标 / 编辑 / 展开详情始终留在卡内。
+     窄容器里标题仍可被压到更窄（min-width: 0 + flex-shrink 默认 1），不会反把动作挤出去。 */
+  max-width: 45%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -6382,6 +6390,8 @@ select.autotaskcard__input {
 /* 表头右侧的一组：编辑 / 收起，或 created 态的「查看任务」+ 绿勾 */
 .autotaskcard__headacts {
   margin-left: auto;
+  /* #174 右侧动作一律不压缩：标题再长也只在标题自己身上省略，动作（徽标 / 编辑 / 展开详情）不被挤扁或挤出卡外。 */
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 2px;

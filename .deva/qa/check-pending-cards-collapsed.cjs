@@ -14,8 +14,10 @@
  *   tier        聚合卡 `open` 初值改成恒 true → 判据 3 的大卡默认收起必须红
  *   hidecloseout `floatingCardIds` 漏掉 closeouts → 判据 2 的原位隐藏必须红
  *   noempty     PendingDock 去掉 `total === 0` 早退 → 判据 5 空态不占位必须红
+ *   head-pad    （#174）卡头右内边距退回 8px → 判据 6 的「与下方一致」必须红
+ *   title-cap   （#174）标题去掉 45% 上限 → 判据 6 的「标题占比 ≤ 一半」必须红
  *
- * 用法：node .deva/qa/check-pending-cards-collapsed.cjs [--break=openall|tier|hidecloseout|noempty]
+ * 用法：node .deva/qa/check-pending-cards-collapsed.cjs [--break=openall|tier|hidecloseout|noempty|head-pad|title-cap]
  */
 const fs = require('fs')
 const os = require('os')
@@ -220,6 +222,25 @@ function patchMemory(args, contents) {
   return contents
 }
 
+/**
+ * #174 的反向注入只改内存里的 CSS（不动磁盘）：两条各退回到修之前的写法。
+ *   head-pad   卡头右内边距退回 8px → 判据 6 的「与下方一致」必红
+ *   title-cap  标题去掉 45% 上限 → 判据 6 的「标题占比 ≤ 一半」必红
+ */
+function patchCssBreak(css) {
+  if (BREAK === 'head-pad') {
+    const a = '  padding: 0 12px;\n  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));'
+    if (css.split(a).length - 1 !== 1) throw new Error('head-pad 锚点不唯一：.autotaskcard__chead 的 padding')
+    return css.replace(a, '  padding: 0 8px 0 12px;\n  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));')
+  }
+  if (BREAK === 'title-cap') {
+    const a = '  max-width: 45%;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;'
+    if (css.split(a).length - 1 !== 1) throw new Error('title-cap 锚点不唯一：.autotaskcard__ctitle 的 max-width')
+    return css.replace(a, '  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;')
+  }
+  return css
+}
+
 async function build() {
   await require('./_render/render-tsx.cjs').ensureMessages()
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pend-'))
@@ -284,7 +305,8 @@ async function build() {
       }
     ]
   })
-  const css = CSS_FILES.map((p) => `/* ==== ${path.basename(p)} ==== */\n` + fs.readFileSync(p, 'utf8')).join('\n')
+  let css = CSS_FILES.map((p) => `/* ==== ${path.basename(p)} ==== */\n` + fs.readFileSync(p, 'utf8')).join('\n')
+  css = patchCssBreak(css)
   fs.writeFileSync(
     path.join(dir, 'index.html'),
     [
@@ -309,6 +331,56 @@ function findChrome() {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** #174 卡头几何量测（正常路径与反向注入共用）：把草稿卡标题换成超长串后，量内边距 / 标题占比 / 是否越界。 */
+const measureHeadGeom = (page) =>
+  page.evaluate(() => {
+    const host = document.querySelector('#dock-host')
+    const cards = [...host.querySelectorAll('.autotaskcard')]
+    /* 第一次量完把标题换成了超长串，所以再量时按打的标记找回同一张卡（不再靠标题文字）。 */
+    const card =
+      cards.find((c) => c.getAttribute('data-qa-head174') === '1') ||
+      cards.find(
+        (c) =>
+          c.querySelector('.reqcard__detailtoggle') &&
+          (c.querySelector('.autotaskcard__ctitle')?.textContent || '').includes('#107')
+      )
+    if (!card) return null
+    card.setAttribute('data-qa-head174', '1')
+    const head = card.querySelector('.autotaskcard__chead')
+    const title = card.querySelector('.autotaskcard__ctitle')
+    const acts = card.querySelector('.autotaskcard__headacts')
+    const toggle = card.querySelector('.reqcard__detailtoggle')
+    const body = card.querySelector('.autotaskcard__rows')
+    /* 超长标题：直接换文本（省略号由布局算，跟真实长标题同一条链路）。 */
+    title.textContent = '#227 chat:remove-member 只标 removed 不清 sub.parentId：移出团队后会话从群里回到了顶层列表'
+    const cr = card.getBoundingClientRect()
+    const hr = head.getBoundingClientRect()
+    const tr = toggle.getBoundingClientRect()
+    const ar = acts.getBoundingClientRect()
+    const tir = title.getBoundingClientRect()
+    const hs = getComputedStyle(head)
+    const bs = getComputedStyle(body)
+    const ts = getComputedStyle(title)
+    const px = (v) => Math.round(parseFloat(v) * 100) / 100
+    return {
+      headPadL: px(hs.paddingLeft),
+      headPadR: px(hs.paddingRight),
+      bodyPadL: px(bs.paddingLeft),
+      bodyPadR: px(bs.paddingRight),
+      /* 右侧动作（整组 + 那颗「展开详情」）离卡片右缘的距离：与下方内容的内边距对齐才不贴边 */
+      actsGapRight: px(cr.right - ar.right),
+      toggleGapRight: px(cr.right - tr.right),
+      toggleInside: tr.right <= cr.right + 0.5 && tr.left >= cr.left,
+      /* 标题：真的截断（scrollWidth > clientWidth）、占卡头宽度的比例（要更短） */
+      titleClipped: title.scrollWidth > title.clientWidth + 1,
+      titleRatio: px(tir.width / hr.width),
+      titleFlex: ts.flexGrow + '/' + ts.flexShrink + '/' + ts.flexBasis,
+      actsShrink: getComputedStyle(acts).flexShrink,
+      cardOverflow: card.scrollWidth > card.clientWidth + 1,
+      cardW: px(cr.width)
+    }
+  })
 
 async function main() {
   fs.mkdirSync(OUT, { recursive: true })
@@ -375,6 +447,20 @@ async function main() {
       } else if (BREAK === 'noempty') {
         const empty = await page.evaluate(() => document.querySelectorAll('#dock-empty .cf-pending').length)
         chk(empty !== 0, '判据 5 能红：去掉空态早退后空态占位了', `emptyDock=${empty}`)
+      } else if (BREAK === 'head-pad' || BREAK === 'title-cap') {
+        const g = await measureHeadGeom(page)
+        if (BREAK === 'head-pad')
+          chk(
+            g && g.headPadR !== g.bodyPadR,
+            '判据 6 能红：卡头右内边距退回 8px 后与下方内容不一致',
+            `head=${g?.headPadL}/${g?.headPadR} body=${g?.bodyPadL}/${g?.bodyPadR}`
+          )
+        else
+          chk(
+            g && (g.titleRatio > 0.5 || !g.titleClipped),
+            '判据 6 能红：标题去掉 45% 上限后吃掉半行以上 / 不再提前省略',
+            `ratio=${g?.titleRatio} clipped=${g?.titleClipped}`
+          )
       }
       console.log(`\n结论[反向验证（期望红）]：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
       if (fails.length) process.exitCode = 1
@@ -569,6 +655,52 @@ async function main() {
       children: document.querySelector('#dock-empty')?.childElementCount ?? -1
     }))
     chk(empty.pending === 0 && empty.children === 0, '没有待确认卡时 PendingDock 返回 null，不渲染空槽', JSON.stringify(empty))
+
+    /* ── ⑥ #174 卡头对齐与标题省略 ── */
+    console.log('\n--- 6. #174 卡头内边距与下方一致、长标题提前省略、右侧动作不被挤出 ---')
+    const headGeom = await measureHeadGeom(page)
+    console.log('    量测：' + JSON.stringify(headGeom))
+    chk(!!headGeom, '#174 找到带「展开详情」的卡头（草稿卡 #107）')
+    if (headGeom) {
+      chk(
+        headGeom.headPadL === headGeom.bodyPadL && headGeom.headPadR === headGeom.bodyPadR,
+        '#174 卡头左右内边距与下方内容区一致（同一左右起止）',
+        `head=${headGeom.headPadL}/${headGeom.headPadR} body=${headGeom.bodyPadL}/${headGeom.bodyPadR}`
+      )
+      chk(
+        headGeom.toggleInside && headGeom.actsGapRight >= headGeom.bodyPadR - 0.5,
+        '#174 右侧「展开详情」不贴卡片右缘（整组右缘至少留出与下方一致的内边距）',
+        `gap=${headGeom.actsGapRight} 需 ≥ ${headGeom.bodyPadR}`
+      )
+      chk(
+        headGeom.titleClipped && headGeom.titleRatio <= 0.5,
+        '#174 长标题提前省略（标题占卡头宽度 ≤ 一半），给右侧动作留空间',
+        `clipped=${headGeom.titleClipped} ratio=${headGeom.titleRatio}`
+      )
+      chk(headGeom.actsShrink === '0', '#174 右侧动作组 flex-shrink: 0（任何标题长度都不被压缩）', headGeom.actsShrink)
+      chk(!headGeom.cardOverflow, '#174 卡头无横向溢出', `overflow=${headGeom.cardOverflow}`)
+    }
+
+    /* 窄容器（把停靠区容器压到 420px，约等于窗口 940 最小宽 + 侧栏拉到最宽时主列的宽度）：
+       卡头仍不溢出、展开详情仍留在卡内、标题照样省略。 */
+    await page.evaluate(() => {
+      document.querySelector('#dock-host').style.width = '420px'
+    })
+    await sleep(250)
+    const narrowGeom = await measureHeadGeom(page)
+    console.log('    窄容器量测：' + JSON.stringify(narrowGeom))
+    chk(
+      !!narrowGeom && narrowGeom.cardW < 440 && narrowGeom.toggleInside && !narrowGeom.cardOverflow,
+      '#174 窄容器（容器 420px）：卡头不溢出、展开详情仍在卡内',
+      `cardW=${narrowGeom?.cardW} inside=${narrowGeom?.toggleInside} overflow=${narrowGeom?.cardOverflow}`
+    )
+    chk(!!narrowGeom && narrowGeom.titleClipped, '#174 窄容器：长标题仍省略', `clipped=${narrowGeom?.titleClipped}`)
+    await page.screenshot({ path: path.join(OUT, 'head-174-narrow.png'), fullPage: true })
+    await page.evaluate(() => {
+      document.querySelector('#dock-host').style.width = ''
+    })
+    await sleep(200)
+    await page.screenshot({ path: path.join(OUT, 'head-174-long.png'), fullPage: true })
 
     chk(errors.length === 0, '页面无报错', errors.slice(0, 3).join(' | '))
 

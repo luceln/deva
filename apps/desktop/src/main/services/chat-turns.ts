@@ -174,15 +174,23 @@ const pendingInserts = new Map<string, PendingInsert[]>()
  * 存在的理由：`insertableTurns` 只有 `runTurn` 内部会 add，而跑一个真实回合要拉起 provider 流
  * （联网 + 不可控时延）。要独立验证「插话的附件怎么入队 / 怎么取走 / 怎么退回」，
  * 需要能直接把这条状态摆出来。生产代码不调用（`grep -rn markInsertableForTest src/main` 只应命中本处）。
+ *
+ * 连 `busySince` 一起摆：`runTurn` 起轮时 busySessions 与 busySince 是一对（见 runTurn 里紧挨着的那两行），
+ * 调度表（`scheduleOf` 的 `since`）与 member_status 的「已用 N 分钟」都读它；只摆 busySessions 的话
+ * 这个「正在跑的会话」就没有开始时间。
  */
 export function markInsertableForTest(sessionId: string, turnId: string): void {
   busySessions.set(sessionId, turnId)
+  busySince.set(sessionId, Date.now())
   insertableTurns.add(turnId)
 }
 
 /** 测试专用：清掉 `markInsertableForTest` 摆出的状态。 */
 export function clearInsertableForTest(sessionId: string, turnId: string): void {
-  if (busySessions.get(sessionId) === turnId) busySessions.delete(sessionId)
+  if (busySessions.get(sessionId) === turnId) {
+    busySessions.delete(sessionId)
+    busySince.delete(sessionId)
+  }
   insertableTurns.delete(turnId)
 }
 

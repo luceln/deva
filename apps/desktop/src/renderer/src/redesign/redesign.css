@@ -2173,12 +2173,7 @@ button.cf-rel__warnchip:focus-visible {
   gap: 8px;
 }
 
-/* ── 检查点回滚面板（复用 Modal + .modal__title / .modal__actions / .btn）；+/− 配色同 git 徽标 ── */
-.cf-rewind__title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
+/* ── 检查点回滚面板（复用 Modal + DialogHead / .modal__actions / .btn）；+/− 配色同 git 徽标 ── */
 .cf-rewind__hint {
   margin: 0;
   color: var(--fg-muted);
@@ -7084,6 +7079,16 @@ body.cf-pop-open * {
 .cf-members__time {
   flex: none;
   font-variant-numeric: tabular-nums;
+}
+/* #224 排队项那一行：排在「正在做」下面，有多少列多少——整行折行，不省略号（别把排队项截掉）。 */
+.cf-members__sub--queue {
+  align-items: flex-start;
+}
+.cf-members__queued {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 .cf-members__now {
   color: var(--accent);

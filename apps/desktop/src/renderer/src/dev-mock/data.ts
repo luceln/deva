@@ -176,7 +176,18 @@ export const MEMBERS = [
     origin: 'mention' as const,
     personaId: 'persona-back',
     root: 'E:\\deva',
-    duty: '主进程'
+    duty: '主进程',
+    /* #224 成员下拉的排队项示例：第 0 项 = 当前在做的，其后是排队项（含一条超长任务标题，
+       预览里看得到排队行整行折行、不省略号）。成员真在跑时才显示这一行（`__previewRunning`）。
+       放在「后端」上：`mem_preview_a` 种子里挂着待确认的联网调研需求卡，任何状态都会先显示成「等你处理」。 */
+    openTasks: [
+      { task: '把群聊右侧的待确认停靠区改成按会话记已读', at: T0 - 600000 },
+      {
+        task: '把导入面板的失败原因按密钥缺失、网络超时、响应格式不对、模型不支持四类分别给出可执行的处理建议并补齐对应文案',
+        at: T0 - 300000
+      },
+      { task: '核对设置页三个开关的悬浮说明', at: T0 - 120000 }
+    ]
   },
   {
     sessionId: 'mem_preview_design',

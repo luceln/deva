@@ -9,6 +9,7 @@ import type {
   RewindUndoResult
 } from '../../../preload'
 import { Modal } from '../components/Modal'
+import { DialogHead } from './DialogHead'
 import { useToast } from '../components/ToastProvider'
 import { useI18n } from '../i18n/i18n'
 import { useChatActions } from '../store/chat'
@@ -229,10 +230,13 @@ export function RewindModal({
 
   return (
     <Modal open onClose={onClose} width={540} labelledBy="cf-rewind-title">
-      <h2 id="cf-rewind-title" className="modal__title cf-rewind__title">
-        <RotateCcw size={15} />
-        {t('cf.rewind.title')}
-      </h2>
+      <DialogHead
+        titleId="cf-rewind-title"
+        title={t('cf.rewind.title')}
+        icon={<RotateCcw size={15} />}
+        busy={busy}
+        onClose={onClose}
+      />
       {body}
     </Modal>
   )

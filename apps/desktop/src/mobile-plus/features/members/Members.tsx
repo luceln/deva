@@ -74,11 +74,14 @@ function MemberSub({ m, rt }: { m: PlusMember; rt?: PlusRuntime }): React.JSX.El
 export function MembersPill({
   members,
   runtime,
-  onOpenMember
+  onOpenMember,
+  placeholder
 }: {
   members: PlusMember[]
   runtime: Map<string, PlusRuntime>
   onOpenMember?(id: string): void
+  /** #219：成员快照（`plus_members`）还没到，名单来自 `session.members` 占位——只有名字，没有职责 / 任务 / 运行态。 */
+  placeholder?: boolean
 }): React.JSX.Element | null {
   const [open, setOpen] = useState(false)
   const [, setTick] = useState(0)
@@ -118,7 +121,8 @@ export function MembersPill({
                       {rt?.waiting && <span className="mx-members__state is-wait">{t('memberWaitShort')}</span>}
                     </span>
                     <span className="mx-members__sub">
-                      <MemberSub m={m} rt={rt} />
+                      {/* 占位态没有职责 / 任务 / 运行态：第二行留空，别写「还没派过任务」误导。 */}
+                      {!placeholder && <MemberSub m={m} rt={rt} />}
                     </span>
                   </span>
                 </>

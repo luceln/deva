@@ -1002,6 +1002,8 @@ function createMockApi(): Record<string, unknown> {
   /* 会话事件订阅：预览态复刻主进程 `chat:event` 广播。当前只服务「结项卡重新分析」的两段演出
      （① 打回分析中 ② 重跑完成回填），其余场景仍无推送。 */
   const chatEventSubs = new Set<(payload: { sessionId: string; event: unknown }) => void>()
+  /** #224 预览种子只推一次（订阅可能多次挂上）。 */
+  let seededProgress = false
   const chatEmit = (payload: { sessionId: string; event: unknown }): void => {
     chatEventSubs.forEach((f) => f(payload))
   }
@@ -1821,6 +1823,40 @@ function createMockApi(): Record<string, unknown> {
          订阅走这里的 Set，`resolveReq` 的 reanalyze 分支会往里 emit。 */
       onEvent: (cb: (payload: { sessionId: string; event: unknown }) => void) => {
         chatEventSubs.add(cb)
+        /* #224 预览种子：首次订阅后推一条 member_progress（主对话末尾的进度胶囊），
+           预览里就有「悬停看已完成 / 正在做「任务」　已用 N 秒」这条可看。带上 `task` 与 `since`
+           （协议里是必有字段），`since` 定在 90 秒前，悬停立刻能看到「已用 1 分 30 秒」并每秒走。 */
+        if (!seededProgress) {
+          seededProgress = true
+          window.setTimeout(() => {
+            chatEmit({
+              sessionId: 'sess_preview_5',
+              event: {
+                type: 'member_progress',
+                groups: [
+                  {
+                    items: [
+                      {
+                        sid: 'mem_preview_design',
+                        name: '设计',
+                        status: 'done',
+                        task: '把待确认停靠区的卡片高度改成可拖',
+                        since: null
+                      },
+                      {
+                        sid: 'mem_preview_a',
+                        name: '界面',
+                        status: 'running',
+                        task: '弹窗头部统一换原版样式',
+                        since: Date.now() - 90000
+                      }
+                    ]
+                  }
+                ]
+              }
+            })
+          }, 700)
+        }
         return () => chatEventSubs.delete(cb)
       },
       /* 真订阅：`setModel` 改完会话属性要广播，store 才会重拉清单、模型总览的「当前模型」列才跟着变。
@@ -2304,6 +2340,20 @@ function createMockApi(): Record<string, unknown> {
           chatEmit({ sessionId, event: { type: 'done' } })
         }
         return Promise.resolve(running)
+      },
+      /*
+       * **只在预览存在**（#224 判据用）：往某个会话推一条 `member_progress`（主对话末尾那颗进度胶囊）。
+       * 每个 item 都带 `task` 与 `since`（协议里是必有字段）：running 的 since 是开始时间（已用时起点），
+       * 已交差的 since 恒 null。事件由 store 按 sessionId 记下（`progressStates`）。
+       */
+      __previewMemberProgress: (
+        sessionId: string,
+        groups: Array<{
+          items: Array<{ sid: string; name: string; status: 'done' | 'running'; task: string; since: number | null }>
+        }>
+      ) => {
+        chatEmit({ sessionId, event: { type: 'member_progress', groups } })
+        return Promise.resolve(true)
       },
       attachmentImage: () => Promise.resolve(null)
     },
@@ -3802,6 +3852,14 @@ function createMockApi(): Record<string, unknown> {
       }
     },
     remote: { getState: () => Promise.resolve({ bots: [] }), onChanged: noopSub, onScan: noopSub },
+    /* 赞助商内置中转站（上游 0.1.19 并入，`store/models.tsx` 挂载时 `const off = api.sponsor.onChanged(apply)`：
+       `useEffect` 把返回值当卸载回调调用）。缺这一组会落到 Proxy 兜底、`onChanged` 返回 Promise，
+       卸载时 `off is not a function` → ModelsProvider 整棵树卸载，预览一片空白。
+       预览态给「还没验证完」的空结果（真实桥的 `verified: false` 语义），渲染层照内置默认走、什么都不加。 */
+    sponsor: {
+      getConfig: () => Promise.resolve({ verified: false, provider: null }),
+      onChanged: noopSub
+    },
     /* 手机版：mock 里当作「已添加、已启用、还没配对设备」，面板能直接点进去看详情。
        缺 `added` 时列表里没有这一行，详情页也就到不了。
        `setRelay` 真的改内存里的 `relayUrl` 并推 `onChanged`，这样「保存 → 地址变化 → 提示重扫」

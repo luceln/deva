@@ -1,0 +1,39 @@
+/*
+ * 普通表单弹层（`.modal__card`）共用的头部与说明文字（配合 `DialogHead.tsx`）。
+ *
+ * `.cf-modal__head` 原版是给零内边距的整卡外框（设置 / 任务弹窗的 `.cf-modal`）用的：
+ * 它自带 12/16 的内边距与一条下边框。放进带 20px 内边距的 `.modal__card` 后，
+ * 这里把它自己的左右内边距与下边框去掉——标题左缘与下方表单对齐，✕ 靠
+ * `.cf-modal__close` 的 `margin-left: auto` 顶到最右（与群设置弹层同一口径）。
+ */
+.modal__card > .cf-modal__head.cf-dlghead {
+  flex: none;
+  padding: 0;
+  border-bottom: none;
+}
+/* 标题前的图标与文字同一行居中对齐（block 容器里 vertical-align 对不齐）。 */
+.cf-dlghead .cf-modal__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cf-dlghead .cf-modal__close:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/*
+ * `.modal__text` 此前只在 TSX 里挂着、没有任何 CSS 规则：`<p>` 默认的上下 1em 外边距
+ * 叠在卡片自身的 12px gap 上，把标题 / 说明 / 表单之间撑成 25–29px（用户说的「间距过大」）。
+ * 这里给回正文一档（13px），外边距归零，纵向节奏交回卡片的 gap。
+ */
+.modal__card .modal__text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--fg);
+}
+.modal__card .modal__text--muted {
+  color: var(--fg-muted);
+}

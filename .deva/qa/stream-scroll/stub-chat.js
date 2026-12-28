@@ -17,6 +17,7 @@ export function useChatState() {
     currentSessionId: 's1',
     currentBinding: { focusRoot: null },
     sessions: [],
+    allSessions: [],
     brokenModels: {},
     memberProgress: [],
     pendingInserts: [],

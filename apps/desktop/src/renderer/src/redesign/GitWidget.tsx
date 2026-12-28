@@ -36,6 +36,7 @@ import { useI18n } from '../i18n/i18n'
 import { useDialog } from '../components/DialogProvider'
 import { useToast, type ToastOptions } from '../components/ToastProvider'
 import { Modal } from '../components/Modal'
+import { DialogHead } from './DialogHead'
 import { useWorktreeLabel } from './worktree-label'
 import { type CtxEntry, ContextMenu } from './ContextMenu'
 
@@ -761,9 +762,7 @@ function CommitModal({
 
   return (
     <Modal open onClose={onClose} width={460} labelledBy="cf-commit-title">
-      <h2 id="cf-commit-title" className="modal__title">
-        {t('cf.git.commitTitle')}
-      </h2>
+      <DialogHead titleId="cf-commit-title" title={t('cf.git.commitTitle')} busy={busy} onClose={onClose} />
       <p className="cf-commit__meta">{meta}</p>
       <textarea
         ref={msgRef}

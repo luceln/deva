@@ -4,6 +4,7 @@ import { Modal } from '../components/Modal'
 import { useToast } from '../components/ToastProvider'
 import { fill } from './shell-common'
 import { boardApi } from './board-api'
+import { DialogHead } from './DialogHead'
 import type { BoardProjectLite } from './BoardProjectPicker'
 import './board-project.css'
 
@@ -304,11 +305,8 @@ export function BoardProjectManage({
 
   return (
     <Modal open onClose={onClose} width={520} labelledBy="bdp-manage-title" className="bd-dialog">
+      <DialogHead titleId="bdp-manage-title" title={t('cf.board.projectManage')} onClose={onClose} />
       <div className="bdp__dlg">
-        <h2 className="bdp__dlgtitle" id="bdp-manage-title" data-modal-drag>
-          {t('cf.board.projectManage')}
-        </h2>
-
         {/* 归档到底是什么，常驻写在这里。**不是 tooltip**（用户不会去 hover），
             **也不是 toast**（一闪就过）——用户第一次看到这个按钮就问「归档是什么用处？」，
             点下去只看见项目消失，自然会想「这是删了吗？我的卡还在吗？」。

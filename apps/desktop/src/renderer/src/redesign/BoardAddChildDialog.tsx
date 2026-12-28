@@ -27,6 +27,7 @@ import { Plus, Search } from 'lucide-react'
 import { Modal } from '../components/Modal'
 import { useI18n } from '../i18n/i18n'
 import { fill } from './shell-common'
+import { DialogHead } from './DialogHead'
 import type { BoardCardFull } from './board-api'
 
 export interface AddKidCandidate {
@@ -91,9 +92,12 @@ export function BoardAddChildDialog({
 
   return (
     <Modal open onClose={onClose} width={520} labelledBy="cf-board-addkid-title" className="bd-dialog">
-      <h3 className="modal__title" id="cf-board-addkid-title" data-modal-drag>
-        {t('cf.board.catdAddTitle')}
-      </h3>
+      <DialogHead
+        titleId="cf-board-addkid-title"
+        title={t('cf.board.catdAddTitle')}
+        busy={busy}
+        onClose={onClose}
+      />
       {/* 往哪张归类加，写在弹层里：同时开着几个归类时，标题只说「添加工作项」分不清目标。 */}
       <p className="modal__text">#{categorySeq}</p>
 

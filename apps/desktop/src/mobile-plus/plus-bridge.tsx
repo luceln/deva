@@ -7,7 +7,7 @@ import type { CachedHistory } from '../mobile/cache'
 import type { Page } from '../mobile/App'
 import type { Auth } from '../mobile/link'
 import type { DeskCred } from '../mobile/vault'
-import type { WebClientFrame, WebServerFrame, WebDelivered, WebPartSrc } from '../shared/remote-web'
+import type { WebClientFrame, WebServerFrame, WebDelivered, WebPartSrc, WebSession } from '../shared/remote-web'
 import { RealPlusClient } from './plus-real'
 import { PreviewFrame } from './preview-frame'
 import { isGzipPreview } from './preview-gz'
@@ -33,7 +33,7 @@ import { buildCommands, buildComposerExt, buildMentionables } from './features/c
 import { renderUserText as renderUserTextNodes } from './features/chat/UserText'
 import { getComposerDraft, restoreDraftText, subscribeDrafts, type ComposerDraft } from './features/chat/composer-draft'
 import { requestChatActs } from './features/chat/chat-acts-open'
-import type { PlusDelivered, PlusExtraPart, PlusMember, PlusNav, PlusSource } from './plus-types'
+import type { PlusDelivered, PlusExtraPart, PlusMember, PlusNav, PlusRuntime, PlusSource } from './plus-types'
 import { t } from './strings'
 import { observeRestartConnection, useRestartPending } from './update-restart'
 
@@ -337,10 +337,13 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     }
 
     // 成员会话可能不在原版 sessions 里（真实连接下成员历史走成员帧），所以不能加 `sessions.has` 条件。
-    const chatExt =
-      plus && topSid
+    // #219：`plus` 还没到（`plus_caps` 未到：冷启动 / 重连瞬间）时先挂占位的成员图标，别让右上角空着
+    // （见 placeholderChatExt）；`plus` 到了由 buildChatExt 接管。
+    const chatExt = topSid
+      ? plus
         ? buildChatExt({ plus, api, open, back, sessions, personas, topSid, level, expand, draft, mentionables, renderUserText, onMessageLongPress })
-        : undefined
+        : placeholderChatExt(sessions.get(topSid), topSid)
+      : undefined
 
     const drawerExtra = plus?.board || plus?.previews ? (
       <>
@@ -411,6 +414,34 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
   }, [plus, api, link, open, back, nav, sessions, personas, topSid, level, expand, ready, restartPending, draft, mentionables, renderUserText, onMessageLongPress])
 }
 
+/** #219 占位态用的空运行态表：成员快照还没到，谁的运行态都还不知道。 */
+const EMPTY_RUNTIME: Map<string, PlusRuntime> = new Map()
+
+/**
+ * #219：`plus_members` 快照还没到时，先用会话列表里的 `session.members`（电脑端 `views.ts` 的 `sessionExtras`
+ * 给的 `{id,name,avatar?,personaId?}`，随 `sessions` 帧 / IndexedDB 缓存先到）拼占位成员条目：
+ * 只有 id 与名字，没有职责、任务、运行态。
+ * `@` 加入的成员这里 `id` 是角色 id、不是成员会话 id（`views.ts:433-437`），所以占位期间不接
+ * 「打开成员会话」（`MembersPill` 不传 `onOpenMember`），等 `plus.members` 到了再启用。
+ */
+function placeholderMembers(session: WebSession | undefined, sid: string): PlusMember[] {
+  return (session?.members ?? []).map((m) => ({ id: m.id, name: m.name, parentSid: sid, parentName: session?.title ?? '' }))
+}
+
+/**
+ * #219 占位：`plus_caps` 还没到（`plus` 为空）时二开层整份不装配，成员图标也就没有。这里只挂一个占位的
+ * 成员图标（数据来自会话列表里的 `session.members`，IndexedDB 缓存先上屏），其余全部交回原版；
+ * `plus_caps` 到了由 `buildChatExt` 接管（桌面端不声明 members 能力的话占位图标随之消失）。
+ */
+function placeholderChatExt(session: WebSession | undefined, sid: string): ChatExt | undefined {
+  const members = placeholderMembers(session, sid)
+  if (!members.length) return undefined
+  return {
+    className: 'mx',
+    headerExtra: <MembersPill members={members} runtime={EMPTY_RUNTIME} placeholder />
+  }
+}
+
 /** 对话页插槽：把原版 ChatPage 的会话 / 历史 / 标题栏 / 底部停靠区换成二开的样子。
  * 主对话照旧用原版会话，只多挂成员入口、内联请求卡与停靠区；成员会话的身份与历史都从 `plus` 取。
  *
@@ -462,7 +493,15 @@ function buildChatExt(args: {
   const inlineRequests = plus.requests.filter((r) => r.sid === sid && r.block.kind === 'reqcard')
   // 会话自己的成员：按 parentSid 认（不能拿整份 plus.members，那会把别的主对话的成员也画进当前会话；
   // 也不能只按 session.members 的 id 认——@ 加入的成员那里给的是角色 id，不是成员会话 id）。
-  const sessionMembers = plus.members.filter((m) => !m.removed && m.parentSid === sid)
+  const realMembers = plus.members.filter((m) => !m.removed && m.parentSid === sid)
+  // #219 成员图标占位：`plus_members` 快照还没到时先拿 `session.members` 画（别等整条快照链），
+  // 快照到了（`membersLoaded`）再切真数据；重连时 `ok` 帧会清空 `memberEntries`，这时同样退回占位，图标不闪没。
+  // 桌面端根本没声明 members 能力（老电脑端）时 `membersLoaded` 恒为 false，但这时也不该冒出一个占位图标，
+  // 用「`memberHistories` 只在 members 能力下才给」（plus-real.ts buildSource）区分「没到」与「不支持」。
+  const membersCapable = plus.memberHistories !== undefined
+  const placeholder = membersCapable && !plus.membersLoaded && !realMembers.length ? placeholderMembers(session, sid) : []
+  const sessionMembers = realMembers.length ? realMembers : placeholder
+  const membersPlaceholder = !realMembers.length && placeholder.length > 0
   // 返回按钮写所属主对话的角色名（电脑端 MemberLogHead 的 owner）：从主对话的 persona 取，退而用成员记录的 parentName。
   const parentSession = member?.parentSid ? sessions.get(member.parentSid) : undefined
   const ownerName =
@@ -510,7 +549,13 @@ function buildChatExt(args: {
     ext.headerExtra = (
       <>
         {sessionMembers.length > 0 && (
-          <MembersPill members={sessionMembers} runtime={plus.runtime} onOpenMember={(id) => open({ name: 'chat', sid: id })} />
+          <MembersPill
+            members={sessionMembers}
+            runtime={plus.runtime}
+            placeholder={membersPlaceholder}
+            // 占位态不接跳转：@ 加入的成员在 session.members 里是角色 id，不是成员会话 id，点了会跳错。
+            onOpenMember={membersPlaceholder ? undefined : (id) => open({ name: 'chat', sid: id })}
+          />
         )}
         {acts}
       </>

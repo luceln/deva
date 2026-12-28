@@ -29,6 +29,7 @@ import {
   listSessions,
   peekReqProposals,
   save as saveProject,
+  sessionStamp,
   type StoredNotice,
   type StoredSession
 } from './chat-store'
@@ -36,7 +37,7 @@ import {
  * 只看一张卡（不列全表）：草稿转正卡的状态要以**卡本身**为准，见 `reqCardBlock` 的 reqdraft 分支。
  * 这里依赖方向是 display → store → chat-store，与 chat-store 无环。
  */
-import { getCard } from './board-store'
+import { getCard, onBoardChanged } from './board-store'
 import {
   ATTACH_FOLDER_PREFIX,
   ATTACH_PATH_PREFIX,
@@ -800,6 +801,72 @@ export function loadDisplay(sessionId: string): DisplayMessage[] {
 }
 
 /**
+ * 展示投影缓存（#219）：同一份会话对象、同一改动戳、同一外部版本时，`displayOf` 复用上次算出的结果。
+ *
+ * 为什么要有：一份 7 千条展示气泡的会话投影一次 0.4–0.5 秒（实测）；手机端开对话、翻页，电脑端切会话、
+ * 每次「重开对话」都要一份，而结果只随会话本身（或看板 / 子智能体元数据）变化。
+ *
+ * 失效判定（下面几条都相等才算命中，缺一条就重算）：
+ *  - `sessionStamp(s)`：chat-store 的 `saveOutcome` 每次保存换一个新号——回合中每一步落盘、删轮、回滚、
+ *    修复悬空 tool_use、导入替换都会走到；写盘失败也算（内存已经变了，投影要跟着变）。
+ *  - 键是会话对象本身：删会话 / 清空缓存后重新载入的是新对象，自然不命中，不需要额外清理。
+ *  - `externalEpoch`：看板变了就全量作废——C 草稿转正卡的终态以卡本身为准（`reqCardBlock` 里 `getCard`），
+ *    在看板上点「确认成立」不改会话边车、不触发保存。
+ *  - 消息条数与最后一条消息的对象身份：兜住「改了内存还没保存」就来看的调用方。
+ *  - `sidecarSig(s)`：各边车的条目数。回合里 `onTodoWrite` / `onAskAnswered` / `registerReqProposal`
+ *    都是**先改内存、等这一步落盘才保存**（chat-turns.ts），只靠改动戳的话这一步之间读到的投影
+ *    会少掉刚加的卡；条目数变了就重算，不必等保存。
+ * 子智能体元数据（`getSubagentMeta`）在派生子智能体的那一步随保存刷新，由 `sessionStamp` 覆盖。
+ * 不用 TTL：投影不会自己过期，只会在上面这些改动后变。
+ *
+ * 上限 8 条（LRU）：缓存条目与 `sessionCache` 里的会话对象同寿命，不设上限的话开过的会话越多占得越多。
+ */
+interface DisplayCacheEntry {
+  stamp: number
+  epoch: number
+  count: number
+  last: unknown
+  sig: string
+  out: DisplayMessage[]
+}
+
+/**
+ * 各展示边车的条目数指纹（只数条数：够抓「这一步刚加了东西还没保存」）。
+ * 用 for-in 数而不是 `Object.keys(o).length`（后者每次分配一个等长数组）。
+ *
+ * **`summaries` 与 `durations` 不在里面**：它们按 tool_use id 记，长会话有三万多条（实测），
+ * 每命中一次就数一遍要 20 多毫秒，把缓存命中的收益吃掉一半；这两份只在一步落盘时随 `saveOutcome`
+ * 的改动戳刷新（它们的内容本来也只在保存后才对外可见）。
+ */
+function sidecarSig(s: StoredSession): string {
+  const n = (o: object | undefined): number => {
+    if (!o) return 0
+    let c = 0
+    for (const _k in o) c++
+    return c
+  }
+  return [
+    n(s.proposals),
+    n(s.asks),
+    n(s.plans),
+    n(s.autotasks),
+    n(s.reports),
+    n(s.reqproposals),
+    n(s.background),
+    s.todos?.length ?? 0,
+    s.todoCancelled?.length ?? 0,
+    s.notices?.length ?? 0
+  ].join(',')
+}
+const DISPLAY_CACHE_MAX = 8
+const displayCache = new Map<StoredSession, DisplayCacheEntry>()
+/** 外部数据（看板）的版本：变了就让全部缓存失效。 */
+let externalEpoch = 0
+onBoardChanged(() => {
+  externalEpoch++
+})
+
+/**
  * 会话 → 展示气泡（载入 / 按轮删除 / 回滚后回传渲染层）：消息 + 各展示边车。
  *
  * **这里不搬任何块**（`loadDisplay`、按轮删除、回滚走的都是这一个入口，改一处三处一致）。
@@ -812,7 +879,25 @@ export function loadDisplay(sessionId: string): DisplayMessage[] {
  * 没收 G 卡时的过渡做法。要再挪某种卡，先确认停靠区没接它，否则会重复。
  */
 export function displayOf(s: StoredSession): DisplayMessage[] {
-  return toDisplayMessages(s.messages, {
+  const messages = s.messages ?? []
+  const last = messages[messages.length - 1]
+  const stamp = sessionStamp(s)
+  const sig = sidecarSig(s)
+  const hit = displayCache.get(s)
+  if (
+    hit &&
+    hit.stamp === stamp &&
+    hit.epoch === externalEpoch &&
+    hit.count === messages.length &&
+    hit.last === last &&
+    hit.sig === sig
+  ) {
+    // 命中：把这一条挪到队尾（队首是最久没用的，超上限时淘汰它）。
+    displayCache.delete(s)
+    displayCache.set(s, hit)
+    return hit.out
+  }
+  const out = toDisplayMessages(messages, {
     proposals: s.proposals ?? {},
     notices: s.notices ?? [],
     asks: s.asks ?? {},
@@ -827,4 +912,11 @@ export function displayOf(s: StoredSession): DisplayMessage[] {
     reports: s.reports ?? {},
     reqproposals: s.reqproposals ?? {}
   })
+  displayCache.delete(s)
+  displayCache.set(s, { stamp, epoch: externalEpoch, count: messages.length, last, sig, out })
+  if (displayCache.size > DISPLAY_CACHE_MAX) {
+    const oldest = displayCache.keys().next().value
+    if (oldest) displayCache.delete(oldest)
+  }
+  return out
 }
