@@ -19,7 +19,7 @@ import { isEn } from '../../locale'
 import { runGitRaw } from '../git'
 import { withGitLock } from './lock'
 import { getRecord, listRecords } from './store'
-import { parseBlockedPaths } from './merge'
+import { parseBlockedPaths, parseConflictPaths } from './merge'
 import type { WorktreeBackfillReason, WorktreeBackfillResult } from '../../../shared/worktree-protocol'
 
 /** 团队分支前缀（`team/<slug>`）。只认它，别的记录不参与回灌。 */
@@ -117,7 +117,9 @@ export async function backfillWorktree(path: string): Promise<BackfillResult> {
     const r = await runGitRaw(rec.path, ['merge', '--no-ff', '--no-edit', 'dev'])
     const out = `${r.stdout}\n${r.stderr}`.trim()
     if (r.code !== 0) {
-      const blocked = parseBlockedPaths(out)
+      // 两条来源都要：`parseBlockedPaths` 认「未跟踪文件会被覆盖」的拦路，`parseConflictPaths` 认内容 / 改删冲突；
+      // 只认前者的话，内容冲突会被报成「0 个文件上冲突」，模型与用户都不知道该去解哪个文件。
+      const blocked = [...new Set([...parseBlockedPaths(out), ...parseConflictPaths(out)])]
       const conflict = /CONFLICT/i.test(out) || blocked.length > 0
       return {
         ok: false,

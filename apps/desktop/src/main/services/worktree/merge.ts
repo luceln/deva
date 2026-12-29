@@ -206,6 +206,34 @@ export function parseBlockedPaths(output: string): string[] {
   return out
 }
 
+/**
+ * 合并冲突（内容冲突 / 改删冲突）涉及的路径（`CONFLICT (...): Merge conflict in <path>` 这一类）。
+ *
+ * 与 `parseBlockedPaths` 分开：那一个认的是「未跟踪文件会被覆盖」的拦路（`would be overwritten`），
+ * 文本里根本没有 `CONFLICT` 行；只认它的话，**内容冲突**会被算成「0 个文件冲突」（回灌提示实测踩到：
+ * 「回灌与 dev 在 0 个文件上冲突」），模型与用户都看不到该去解哪个文件。
+ *
+ * 只挑 `CONFLICT (<type>):` 开头的行：`content` / `add/add` / `rename/...` 那类带 `Merge conflict in <path>`，
+ * `modify/delete` 那类带 `<path> deleted in ...`。其余行（`Automatic merge failed` 等）不是路径。
+ */
+export function parseConflictPaths(output: string): string[] {
+  const out: string[] = []
+  for (const raw of output.split('\n')) {
+    const line = raw.trim()
+    const m = /^CONFLICT \([^)]*\):\s*(.*)$/.exec(line)
+    if (!m) continue
+    const rest = m[1]
+    const inPath = /^Merge conflict in (.+)$/.exec(rest)
+    if (inPath) {
+      out.push(inPath[1].trim())
+      continue
+    }
+    const delPath = /^(.+?) deleted in /.exec(rest)
+    if (delPath) out.push(delPath[1].trim())
+  }
+  return [...new Set(out)]
+}
+
 /** C4：target 分支的**唯一**检出目录（spec §4.1：不得硬编码主目录、不得用创建时的目录）。 */
 function targetPathOf(entries: WorktreeEntry[], targetBranch: string): string | null {
   const matches = entries.filter((e) => e.branch === targetBranch && !e.bare)
