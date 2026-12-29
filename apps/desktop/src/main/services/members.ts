@@ -174,11 +174,25 @@ const MAX_CHECK_CHARS = 200
 const MAX_LINKS = 5
 
 /**
+ * 判据行允许的五类前缀词（唯一来源）：验证 / 判据 / 测试 / 实测 / 校验。
+ * 成员习惯在结果行首写这五类词之一；两条正则都从这里派生，避免口径分叉。
+ */
+const CHECK_HEADS = '验证|判据|测试|实测|校验'
+/** 认一行是不是判据：行首是五类词之一，且后面是行尾 / 冒号 / 空白（`判据结果如下` 这种不算）。 */
+const CHECK_LINE_RE = new RegExp(`^(?:${CHECK_HEADS})(?=$|[\\s:：])`)
+/** 去掉判据行首的前缀词与分隔符（冒号 / 空白），只留结果正文。 */
+const CHECK_PREFIX_RE = new RegExp(`^(?:${CHECK_HEADS})[：:\\s]+`)
+
+/**
  * 从成员的最终回复里取「判据结果」（团队交差结构 = 摘要 + 判据结果 + 链接，用户 2026-12-29 拍板）。
  *
  * 取法：**不以小标题分节、不改工具**，只认回复里以「验证 / 判据 / 测试 / 实测 / 校验」开头的行
  * （行首的 # / 列表符 / 加粗标记先去掉），每行压成一句、截断到 200 字。
  * 代码块里的内容跳过（那是命令原文，不是结果）。最多 5 条。
+ *
+ * 前缀在这里就剥掉：`buildReportBlock` 落盘时会给每条加统一前缀「判据：」，若这里保留原文的
+ * 「验证：」/「测试」等，回传块里就会出现「判据：验证：…」「判据：判据：…」叠字。统一做法是
+ * 五类前缀都在解析时剥掉、只存正文，展示层（buildReportBlock）再加唯一的那一个「判据：」。
  */
 export function parseReplyChecks(text: string): string[] {
   const out: string[] = []
@@ -194,9 +208,9 @@ export function parseReplyChecks(text: string): string[] {
       .replace(/^(?:#{1,6}\s*|[-*+]\s+|\d+[.)]\s+)/, '')
       .replace(/^\*\*/, '')
       .trim()
-    if (!/^(?:验证|判据|测试|实测|校验)(?=$|[\s:：])/.test(line)) continue
-    const one = oneLine(line.replace(/`/g, ''))
-    if (one) out.push(one.length > MAX_CHECK_CHARS ? one.slice(0, MAX_CHECK_CHARS) + '…' : one)
+    if (!CHECK_LINE_RE.test(line)) continue
+    const body = oneLine(line.replace(/`/g, '')).replace(CHECK_PREFIX_RE, '').trim()
+    if (body) out.push(body.length > MAX_CHECK_CHARS ? body.slice(0, MAX_CHECK_CHARS) + '…' : body)
     if (out.length >= MAX_CHECKS) break
   }
   return out
@@ -868,6 +882,8 @@ export function reportToMainTool(): ToolSpec {
       '① 要做的事需要你没有的工具——创建角色、技能、MCP 或定时任务，把文件呈交给用户，这些只有主 Agent 能做；' +
       '② 需要别的成员配合（改不归你负责的部分）；③ 你的结果需要主 Agent 据此安排下一步。' +
       '调用后照常写完最终回复，它会作为结论交给主 Agent：写清要它做什么，并原样附上它需要的材料（如角色草案全文）——主 Agent 看不到你的工具调用和结果。' +
+      // 行首词与小标题白名单和 parseReplySteps 一致：回传卡靠它抽执行步骤，成员不按此分段则步骤为空。
+      '最终回复里按「做了什么 / 遇到什么 / 怎么解决」各自单独起行分步写（没波折的只写「做了什么」），主对话的回传卡据此展示你的执行步骤。' +
       '自己能做完的事不要用它；一轮只需调用一次。',
     inputSchema: {
       type: 'object',
@@ -894,6 +910,8 @@ export function replyTaskTool(): ToolSpec {
     description:
       '先交回一项派来的任务的结论，不等本轮结束。只在手上同时有几项派来的任务（工作中又插进来新任务）、其中一项与其余的无关且已经做完时使用：' +
       '结论马上交回（交给主 Agent 还是以你的身份回复用户，按派发的唤醒要求与本对话的设置来），你接着做其余的任务。' +
+      // 与 report_to_main 同口径：结论里的执行步骤按 parseReplySteps 的小标题白名单分段，回传卡据此展开。
+      '结论里按「做了什么 / 遇到什么 / 怎么解决」各自单独起行分步写（没波折的只写「做了什么」）。' +
       '插进来的是对当前任务的补充说明、修改意见或与它相关的事时不要用它，合在一起做，最后在最终回复里一并交代。' +
       '只剩一项任务时不要用它，直接写最终回复。每项任务只交一次：交过的，最终回复里不要再重复它的结论。',
     inputSchema: {
