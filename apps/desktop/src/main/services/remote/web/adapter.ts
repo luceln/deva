@@ -499,11 +499,13 @@ export class PhoneAdapter implements RemoteAdapter, ConnSink {
   }
 
   /**
-   * 发给手机的对话：成员会话不发。「在会话中运行」的任务对话照发但标 hidden——不进列表，从任务详情「查看对话」进入
+   * 发给手机的对话：成员会话不发；**群会话（#154）本阶段也不发**——手机端群聊还没做，
+   * 把半成品暴露出去只会让手机点进去看到一条没有成员区、没有分发入口的空会话。
+   * 「在会话中运行」的任务对话照发但标 hidden——不进列表，从任务详情「查看对话」进入
    * （同电脑端）；已归档的带上标记，手机在「已归档」里列出。
    */
   private visible(m: ChatSessionMeta): boolean {
-    return !m.parentId
+    return !m.parentId && m.group !== true
   }
 
   private sessionList(): WebSession[] {

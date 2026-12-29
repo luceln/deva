@@ -20,6 +20,7 @@ import {
   RotateCcw,
   Shrink,
   Square,
+  UserPlus,
   X
 } from 'lucide-react'
 import {
@@ -37,7 +38,7 @@ import { useDockOrder } from '../features/chat/dockOrder'
 import type { MemberProgressGroup } from '../../../shared/chat-protocol'
 import { type AttachKind, type SendAttachment, useChatState, useChatActions } from '../store/chat'
 import { rolesAllow, useExtensions } from '../store/extensions'
-import { NEW_MEMBER_TOKENS } from '../../../shared/mention'
+import { NEW_MEMBER_TOKENS, mentionRanges } from '../../../shared/mention'
 import { formatDuration } from '../features/chat/blocks'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
@@ -234,18 +235,41 @@ export function pickedOfPath(path: string): Picked {
  * 带附件的在文字后加一枚回形针（多个时带数量），附件名挂在悬停上——胶囊文字最多 160px，写文件名会把正文挤没；
  * 只有附件没有文字时，文字位置写附件名（多个写「N 个附件」）。
  */
-function InsertCapsule({ sessionId }: { sessionId: string }): React.JSX.Element | null {
+function InsertCapsule({
+  sessionId,
+  ackAt,
+  ackText
+}: {
+  sessionId: string
+  /** 最近一次插入成功的时刻（0 = 没插过）：据此显示「已收到 / 已读」这两个瞬时回执。 */
+  ackAt: number
+  ackText: string
+}): React.JSX.Element | null {
   const { t } = useI18n()
   const { pendingInserts } = useChatState()
   const { withdrawInserts } = useChatActions()
   const [busy, setBusy] = useState(false)
-  const order = useDockOrder(pendingInserts.length > 0, sessionId)
-  if (pendingInserts.length === 0) return null
-  const words = pendingInserts
-    .map((p) => p.text)
-    .filter(Boolean)
-    .join('  ')
-  const files = pendingInserts.flatMap((p) => p.attachments)
+  const order = useDockOrder(pendingInserts.length > 0 || !!ackAt, sessionId)
+  // 每 400ms 刷一次，让「已收到」自然过渡到「排队中」、「排队中」到「已读」。
+  const [tick, setTick] = useState(Date.now())
+  useEffect(() => {
+    if (!ackAt && pendingInserts.length === 0) return
+    const id = window.setInterval(() => setTick(Date.now()), 400)
+    return () => window.clearInterval(id)
+  }, [ackAt, pendingInserts.length])
+  const since = ackAt ? tick - ackAt : Number.POSITIVE_INFINITY
+  const phase: 'received' | 'queued' | 'read' | null =
+    pendingInserts.length > 0
+      ? since < 700
+        ? 'received'
+        : 'queued'
+      : since < 2600
+        ? 'read'
+        : null
+  if (pendingInserts.length === 0 && phase !== 'read') return null
+  const readOnly = pendingInserts.length === 0
+  const words = readOnly ? ackText : pendingInserts.map((p) => p.text).filter(Boolean).join('  ')
+  const files = readOnly ? [] : pendingInserts.flatMap((p) => p.attachments)
   const text =
     words || (files.length === 1 ? files[0] : t('cf.insert.files').replace('{n}', String(files.length)))
   const title = [words, ...files.map((name) => `[${name}]`), t('cf.insert.pendingHint')].filter(Boolean).join('\n')
@@ -255,10 +279,12 @@ function InsertCapsule({ sessionId }: { sessionId: string }): React.JSX.Element 
       .then((back) => restoreToComposer(sessionId, back.text, back.attachments))
       .finally(() => setBusy(false))
   }
+  const phaseKey =
+    phase === 'received' ? 'cf.insert.received' : phase === 'queued' ? 'cf.insert.queued' : 'cf.insert.read'
   return (
     <div className="cf-ins" style={{ order }}>
       {/* 消息文字最多 160px（见 .cf-dock），完整内容挂在悬停上 */}
-      <div className="cf-bg__pill cf-ins__pill" title={title}>
+      <div className={`cf-bg__pill cf-ins__pill${readOnly ? ' is-read' : ''}`} title={title}>
         <Clock size={13} className="cf-ins__icon" />
         <span className="cf-bg__label cf-ins__label">{t('cf.insert.pending')}</span>
         <span className="cf-bg__name">{text}</span>
@@ -269,12 +295,16 @@ function InsertCapsule({ sessionId }: { sessionId: string }): React.JSX.Element 
             {files.length > 1 && words && files.length}
           </span>
         )}
-        {pendingInserts.length > 1 && (
+        {!readOnly && pendingInserts.length > 1 && (
           <span className="cf-ins__count">{t('cf.insert.count').replace('{n}', String(pendingInserts.length))}</span>
         )}
-        <button type="button" className="cf-bg__stop" disabled={busy} onClick={withdraw}>
-          {t('cf.insert.withdraw')}
-        </button>
+        {/* P1-3 回执标签：已收到 → 排队中 → 已读（送达）。只读（已读）时不再给撤回键。 */}
+        <span className={`cf-ins__state is-${phase ?? 'queued'}`}>{t(phaseKey)}</span>
+        {!readOnly && (
+          <button type="button" className="cf-bg__stop" disabled={busy} onClick={withdraw}>
+            {t('cf.insert.withdraw')}
+          </button>
+        )}
       </div>
     </div>
   )
@@ -374,6 +404,7 @@ export function useDraftPreview(id: string): string | null {
 export const Composer = memo(function Composer({
   sessionId,
   owner,
+  groupManager,
   mentionables,
   roleId,
   streaming,
@@ -387,12 +418,17 @@ export const Composer = memo(function Composer({
   prefill,
   onPrefillConsumed,
   onDispatch,
+  onAddTeam,
+  groupTeams,
+  groupManagerName,
   dispatchOverlay,
   pendingDock
 }: {
   /** 当前会话：输入框里的草稿按它分开保存（见 composerDrafts）。 */
   sessionId: string
   owner?: Persona
+  /** #154 群会话：发言对象在界面上叫「群管理」（不是所选角色的名字），输入框占位提示也写它。 */
+  groupManager?: boolean
   /** 「@」联想候选：本对话成员与可加入的角色。 */
   mentionables: SlashCommand[]
   /** 技能按哪个角色过滤（缺省 = owner）：成员对话里是成员的设定来源角色。 */
@@ -417,6 +453,18 @@ export const Composer = memo(function Composer({
    * 用户拍板（2026-11-27）：没有讨论就点「带结论新建」，进去也是空的，不如直接开新工作区在新会话里聊。
    */
   onDispatch?: () => void
+  /**
+   * #154 群聊：「加入团队」—— 放在输入框左下角、占原「＋ 新工作区」那个位置（同一个 `.cf-wschip` 样式）。
+   * 只在团队群里传（普通会话这个位置留空：新工作区入口已隐藏）。点了弹「新建团队 / 拉已有会话」弹层。
+   */
+  onAddTeam?: () => void
+  /**
+   * #154 群聊：群里可被 @ 的团队（名字 + 当前四态 + 有没有工作副本）。
+   * 有它时输入框上方按当前输入实时给出「谁会响应」提示（P1-2）；普通会话不传。
+   */
+  groupTeams?: Array<{ name: string; state: 'working' | 'waiting' | 'failed' | 'idle'; available: boolean }>
+  /** 群管理在界面上的称呼（提示里用）。 */
+  groupManagerName?: string
   /**
    * 输入盒上方那一层（「＋ 新工作区」的起点选择器）。由外壳决定内容与开关，
    * Composer 只负责把它挂到**定位锚**上——`.cf-composer__inner` 是 `position: relative`，
@@ -447,6 +495,26 @@ export const Composer = memo(function Composer({
   const toast = useToast()
   const { insert: onInsert } = useChatActions()
   const [input, setInput] = useState('')
+  /** P1-3：最近一次插入成功的时刻与正文（胶囊据此显示「已收到 / 排队中 / 已读」）。 */
+  const [insertAck, setInsertAck] = useState<{ at: number; text: string }>({ at: 0, text: '' })
+  /**
+   * #154 群聊 P1-2：发送前的「谁会响应」提示。
+   * 输入里直接 @ 到的团队算「直接点名」；一个都没 @ 就是群管理分发。
+   * @名字 用 `shared/mention.ts` 的 `mentionRanges` 认（与主进程同一套最长匹配，避免「@设计」误中「@设计师」）。
+   * 没有工作副本的团队列为不可用（它收不到派活）。输入为空时不显示（没什么可提示的）。
+   */
+  const groupRespondHint = useMemo(() => {
+    if (!groupTeams || !input.trim()) return ''
+    const names = groupTeams.map((g) => g.name)
+    const mentioned = new Set(mentionRanges(input, names).map((r) => input.slice(r.start + 1, r.end)))
+    const direct = groupTeams.filter((g) => mentioned.has(g.name)).map((g) => g.name)
+    const who = direct.length
+      ? fill(t('cf.group.respondDirect'), { names: direct.join(t('cf.member.nameSep')) })
+      : fill(t('cf.group.respondManager'), { name: groupManagerName ?? t('cf.group.manager') })
+    const missing = groupTeams.filter((g) => !g.available).map((g) => g.name)
+    const line = fill(t('cf.group.respondLine'), { who })
+    return missing.length ? `${line}，${fill(t('cf.group.respondMissing'), { names: missing.join(t('cf.member.nameSep')) })}` : line
+  }, [groupTeams, groupManagerName, input, t])
   const [pending, setPending] = useState<Picked[]>([])
   const pendingRef = useRef(pending)
   pendingRef.current = pending
@@ -566,7 +634,7 @@ export const Composer = memo(function Composer({
     composer.replaceRange(trigger.start, end, next && /\s/.test(next) ? token : `${token} `)
   }
 
-  const name = owner?.name ?? t('cf.assistant')
+  const name = groupManager ? t('cf.group.manager') : (owner?.name ?? t('cf.assistant'))
   // 回合进行中：输入框里的文字会插入当前这一轮，占位提示说明送达时机。
   const placeholder =
     (streaming
@@ -766,7 +834,8 @@ export const Composer = memo(function Composer({
     setPending([])
     setQuote('')
     void onInsert(full, atts, immediate).then((ok) => {
-      if (!ok) restoreToComposer(sid, full, atts)
+      if (ok) setInsertAck({ at: Date.now(), text: full })
+      else restoreToComposer(sid, full, atts)
     })
   }
 
@@ -1023,8 +1092,10 @@ export const Composer = memo(function Composer({
           <TodoCapsule />
           <BackgroundCapsule />
           <BrowserCapsule sessionId={sessionId} />
-          <InsertCapsule sessionId={sessionId} />
+          <InsertCapsule sessionId={sessionId} ackAt={insertAck.at} ackText={insertAck.text} />
         </div>
+        {/* #154 群聊 P1-2：发送前「谁会响应」。只在群里有内容输入时出现，不占常驻高度。 */}
+        {!!groupRespondHint && <div className="cf-group-hint">{groupRespondHint}</div>}
         <div className="cf-box">
           {/* 拖拽手柄压在输入框上边框：向上拖加高输入框。 */}
           <ResizeHandle
@@ -1108,6 +1179,20 @@ export const Composer = memo(function Composer({
 
               样式复用同位置的「挂载工作区」胶囊 `.cf-wschip`。
             */}
+            {onAddTeam && (
+              <button
+                type="button"
+                className="cf-wschip"
+                title={t('cf.group.addTeam')}
+                aria-label={t('cf.group.addTeam')}
+                onClick={onAddTeam}
+              >
+                {/* #154 群聊：占原「＋ 新工作区」那个位置（同 `.cf-wschip` 样式、同左侧起点），
+                    只在团队群里出现；普通会话这里留空。 */}
+                <UserPlus size={15} />
+                {t('cf.group.addTeam')}
+              </button>
+            )}
             {onDispatch && (
               <button
                 type="button"

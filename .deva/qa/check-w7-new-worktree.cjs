@@ -1005,8 +1005,13 @@ await probe(
  * 判成 A 的工作区目录 → 再建一层 → 悄悄长出 n 层树。
  *
  * 三半各管一件事：
- * - **P7a 接线守卫**：组件真的 import / 调用 `useFreshWorktrees()`，把 `remember` 与 `find` 接在
- *   `worktreeRepoRoot` 上，且不再内联旧 Map —— 保证 P7b 测的那份实现就是产品在跑的那份。
+ * - **P7a 接线守卫（#154 后改为「不留半截」）**：原来守的是「外壳真的 import / 调用
+ *   `useFreshWorktrees()`，把 `remember` 与 `find` 接在 `worktreeRepoRoot` 上」。#154「群聊」
+ *   按用户拍板把「＋ 新工作区」按钮从会话头隐藏，外壳不再自己建 worktree，那三处接线随入口
+ *   一起删掉（`ChatFirstShell.tsx`）——**被守的对象没了**，于是改成守剩下两条：旧的组件体内联
+ *   Map 不许回来、外壳里也不许留 `useFreshWorktrees` / `NewWorktreePicker` 的半截接线。
+ *   `fresh-worktrees.ts` 与 `NewWorktreePicker.tsx` 都保留（#154「加入团队」要用它建团队工作副本），
+ *   P7b / P7c 照旧测那份实现。
  * - **P7b 三步序列（行为）**：在浏览器里直接 import 产品的 `useFreshWorktrees()`，跑「建 A → 建 B →
  *   回到 A / B」，断言解析到主检出；重渲染后记忆仍在（hook 的 ref 没被重建）。
  * - **P7c 反向探针**：把 `fresh-worktrees.ts` 的副本改成单槽位 / `repoRoot` 取 `p` / `samePath` 短路，
@@ -1016,24 +1021,12 @@ await probe(
   /* 剥注释再断言：本仓注释爱写「原来错在哪」，不剥的话注释里的旧代码名也会让正则绿。 */
   const shellSrc = stripComments(fs.readFileSync(SHELL, 'utf8'))
   check(
-    /import\s*\{\s*useFreshWorktrees\s*\}\s*from\s*'\.\/fresh-worktrees'/.test(shellSrc),
-    'P7a 组件 import 抽出的 fresh-worktrees 模块（判据测的就是它在跑的那份）'
-  )
-  check(
-    /const\s+freshWorktrees\s*=\s*useFreshWorktrees\(\)/.test(shellSrc),
-    'P7a 组件调用 useFreshWorktrees() 拿记忆表'
-  )
-  check(
-    /fresh:\s*freshWorktrees\.find\(focus\)/.test(shellSrc),
-    'P7a 解析主检出时用 find(focus) 查记忆表'
-  )
-  check(
-    /freshWorktrees\.remember\(path,\s*worktreeRepoRoot \?\? path\)/.test(shellSrc),
-    'P7a 建完把 (目录 → 主检出) 写进记忆表（右侧是主检出，不是刚建的目录本身）'
-  )
-  check(
     !/freshWorktreesRef/.test(shellSrc) && !/new Map<string,\s*string>\(\)/.test(shellSrc),
     'P7a 旧的组件体内联 Map 已移除（不留两套实现）'
+  )
+  check(
+    !/useFreshWorktrees/.test(shellSrc) && !/NewWorktreePicker/.test(shellSrc),
+    'P7a 外壳里没有「新建工作区」的半截接线（#154 隐掉入口后，接线与浮层一起删干净）'
   )
 
   const { result, pageErrors } = await runFreshSequence(FRESH)

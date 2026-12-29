@@ -8,7 +8,8 @@
  *  1. **协议与接线**：`shared/remote-web-plus.ts` 有成员快照 / 增量 / 成员会话请求与历史帧；`PlusFeature` 多一项
  *     `members`；`PLUS_PROTOCOL_VERSION` / `WEB_PROTOCOL_VERSION` 都不升版（旧手机忽略新帧、新手机见旧电脑的
  *     caps 没有 `members` 就不走成员帧）；adapter 在 hello / refresh 后发成员快照、订阅会话与回合事件推增量、
- *     `plus_member_session` 分派在已认证检查之后；原版 `visible()` 不动、原版 `mobile/` 不引用 plus 成员帧（经通用扩展点接入）。
+ *     `plus_member_session` 分派在已认证检查之后；原版 `visible()` 仍挡成员会话、#154 起也挡群会话（手机端群聊还没做）、
+ *     原版 `mobile/` 不引用 plus 成员帧（经通用扩展点接入）。
  *  2. **快照字段齐全**：真 `chat-store`（临时 DEVA_HOME）里的主对话名单 → 成员条目字段与 `MemberRef` 一一对应
  *     （id / parentSid / parentName / name / duty / origin / personaId / shape / task / last / removed / runtime）；
  *     已移除的成员也在（带 `removed`）；没标题的主对话回退「新对话」；结论原文不进列表。
@@ -23,6 +24,10 @@
  *     三段顺序 title → quote（旧记录）→ note，与 PC 的 `ConvMessage` 一致（H21 / H22）。
  *  6. **空态**：没有成员时快照是空数组、没有增量帧；没收到过快照（无基线）时不发增量。
  *  7. **反向注入**（`--break=`）：每个变体都要让至少一条断言红（见 BREAKS）。
+ *  8. **手机端列表口径**（A17 / A17b）：`visible()` 必须排除成员会话与群会话（#154：手机端群聊还没做，群会话暂不下发，
+ *     免得手机点进去看到一条没有成员区、没有分发入口的空会话——理由写在该方法上方注释里，改注释也红）。
+ *     A17b 按 `visible()` 的方法体真跑夹具（普通会话通过；成员会话 / 群会话 / 群里的团队会话都不通过），
+ *     `--break=group-visible` 把 `m.group !== true` 从实现里拿掉时它必须红。
  *
  * 用法：`node .deva/qa/check-plus-members.cjs [--break=<name>]`
  */
@@ -115,12 +120,30 @@ const BREAKS = {
       "    let text = m.task ? [m.task.title, m.task.quote, m.task.note].filter(Boolean).join('\\n\\n') || m.text : m.text",
       "    let text = m.task ? [m.task.title, m.task.quote].filter(Boolean).join('\\n') || m.text : m.text"
     ]
-  ]
+  ],
+  /* #154：把「群会话暂不下发」从 visible() 里拿掉（退回只看 parentId）→ 群会话会漏进手机端列表，A17b 必须变红 */
+  'group-visible': [['    return !m.parentId && m.group !== true', '    return !m.parentId']]
 }
 
 /* 注入改哪个文件：原有一律改 `remote/web/members.ts`（历史与增量口径）；任务消息投影在 `views.ts` 的 user 分支。 */
 const BREAK_TARGETS = {
-  'no-task-note': /web[\\/]views\.ts$/
+  'no-task-note': /web[\\/]views\.ts$/,
+  'group-visible': /web[\\/]adapter\.ts$/
+}
+
+/**
+ * `--break` 指向 `adapter.ts` 时，把注入改法应用到内存副本（只影响本判据的静态/行为断言，不写仓库文件）。
+ * `null` 表示本次注入不改 adapter：调用方按原样读。
+ */
+function applyAdapterBreak(src) {
+  const target = BREAK_TARGETS[BREAK]
+  if (!BREAK || !target || !target.test(path.join(WEB, 'adapter.ts'))) return src
+  let out = src
+  for (const [from, to] of BREAKS[BREAK]) {
+    if (!out.includes(from)) throw new Error(`--break=${BREAK} 的锚点在 adapter.ts 找不到：${from.slice(0, 60)}`)
+    out = out.replace(from, to)
+  }
+  return out
 }
 
 /* ── 构建 bundle（真 chat-store / chat-state / views，不桩业务模块） ─────────────── */
@@ -190,7 +213,8 @@ async function build() {
 function statics() {
   const rw = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web.ts'), 'utf8'))
   const rwp = stripComments(fs.readFileSync(path.join(SHARED, 'remote-web-plus.ts'), 'utf8'))
-  const ad = stripComments(fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8'))
+  const adSrc = fs.readFileSync(path.join(WEB, 'adapter.ts'), 'utf8')
+  const ad = stripComments(adSrc)
   const mb = stripComments(fs.readFileSync(path.join(WEB, 'members.ts'), 'utf8'))
 
   yes('A1 PlusFeature 多了 members', /export type PlusFeature = [^\n]*'members'/.test(rwp))
@@ -264,7 +288,53 @@ function statics() {
       return /return this\.broadcast\(\{ t: 'session_gone', sid \}\)/.test(body) && /^\s*if \(!this\.visible\(m\)\) return/.test(after)
     })()
   )
-  yes('A17 原版 visible() 语义未改（成员会话仍不进原版列表）', /private visible\(m: ChatSessionMeta\): boolean \{\n\s*return !m\.parentId\n\s*\}/.test(ad))
+  /*
+   * A17 / A17b：手机端会话列表的口径。
+   * #154 起 `visible()` 必须连群会话一起挡（手机端群聊还没做，暂不下发）：`return !m.parentId && m.group !== true`。
+   * A17 是静态守口径 + 理由注释（注释被删也红）；A17b 直接拿 `visible()` 的方法体跑夹具，验行为。
+   * `--break=group-visible` 只在内存副本里改代码（A17b 读注入副本），所以它只红 A17b、不影响 A17 的原文守门——
+   * 这样即使有人改坏注释，A17 也仍会独立红。
+   */
+  const visReasonKept =
+    adSrc.includes('成员会话不发；**群会话（#154）本阶段也不发**') && adSrc.includes('手机端群聊还没做')
+  const visNewLiteral = /private visible\(m: ChatSessionMeta\): boolean \{\n\s*return !m\.parentId && m\.group !== true\n\s*\}/.test(
+    ad
+  )
+  yes(
+    'A17 原版 visible() 口径（#154 起）：成员会话与群会话都不进原版手机列表，且「群会话暂不下发」的理由注释仍在',
+    visNewLiteral && visReasonKept,
+    JSON.stringify({ literal: visNewLiteral, reasonKept: visReasonKept })
+  )
+  const adBreak = stripComments(applyAdapterBreak(adSrc))
+  const visBody = (() => {
+    const at = adBreak.indexOf('private visible(m: ChatSessionMeta): boolean')
+    if (at < 0) return null
+    const brace = adBreak.indexOf('{', at)
+    return brace < 0 ? null : sliceBraced(adBreak, brace)
+  })()
+  const visRun = (() => {
+    if (!visBody) return null
+    let fn
+    try {
+      fn = new Function('m', visBody) // eslint-disable-line no-new-func -- 跑被测方法体本身，不执行外部输入
+    } catch {
+      return null
+    }
+    const fixtures = [
+      { name: '普通会话', m: { id: 's1', title: '普通' }, want: true },
+      { name: '成员会话', m: { id: 's2', title: '成员', parentId: 'p1' }, want: false },
+      { name: '群会话', m: { id: 'g1', title: '群', group: true }, want: false },
+      { name: '群里的团队会话', m: { id: 'g2', title: '团队', parentId: 'g1', group: false }, want: false },
+      { name: '群的成员会话', m: { id: 'g3', title: '群成员', parentId: 'g1', group: true }, want: false }
+    ]
+    const rows = fixtures.map((f) => ({ name: f.name, got: fn(f.m) === true, want: f.want }))
+    return { rows, ok: rows.every((r) => r.got === r.want) }
+  })()
+  yes(
+    'A17b 行为：按 visible() 判定路径，手机端列表只留普通会话（群会话 / 成员会话都不出现）',
+    !!visRun && visRun.ok,
+    visRun ? JSON.stringify(visRun.rows) : '取不到 visible() 方法体'
+  )
   yes(
     'A18 原版 history 帧仍按页下发（分页上限 200 / HISTORY_PAGE 未改），#203 起再经 fitToBudget 裁页',
     /conn\.send\(\{ t: 'history', sid, messages: page\.messages, start: page\.start, end, total: all\.length \}\)/.test(ad) &&

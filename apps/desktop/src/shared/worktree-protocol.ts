@@ -348,6 +348,47 @@ export interface WorktreeRebuildResult {
   warnings: string[]
 }
 
+/* ─────────────────────────── 回灌（#154 群聊） ─────────────────────────── */
+
+/** 回灌失败 / 无需回灌的分类（`worktree:backfill`）。 */
+export type WorktreeBackfillReason =
+  /** 不是已登记的 worktree */
+  | 'not-a-worktree'
+  /** 不是团队分支（`team/` 开头之外的记录不碰） */
+  | 'not-team'
+  /** 仓库里没有 `dev` 分支 */
+  | 'no-dev'
+  /** `dev` 已经在团队分支里（没有可回灌的提交） */
+  | 'up-to-date'
+  /** 工作副本有未提交改动，先提交或清理再回灌 */
+  | 'dirty'
+  /** 合并冲突：**没有 abort / reset**，工作副本停在合并中，等你解冲突 */
+  | 'conflict'
+  /** 合并因其它原因失败（原文在 `gitOutput`） */
+  | 'merge-failed'
+
+/**
+ * 回灌的结果（`worktree:backfill`）：把 `dev` 的新提交合进团队分支。
+ *
+ * `ok:true` + `reason:'up-to-date'` = 本来就不落后（不是失败）。
+ * 冲突时 `ok:false` + `reason:'conflict'` + `blockedPaths`，并**保留冲突现场**让团队会话自己解。
+ */
+export interface WorktreeBackfillResult {
+  ok: boolean
+  reason?: WorktreeBackfillReason
+  message: string
+  /** 团队分支名。 */
+  branch?: string
+  /** 团队工作副本目录。 */
+  path: string
+  /** 回灌前 `dev` 领先团队分支的提交数。 */
+  behindDev?: number
+  /** 冲突涉及的路径（`reason === 'conflict'`）。 */
+  blockedPaths?: string[]
+  /** git 原文（唯一不本地化的字符串）。 */
+  gitOutput?: string
+}
+
 /* ─────────────────────────── 合并（spec §4 / §7.2） ─────────────────────────── */
 
 /** 四项检查的 id。顺序固定为 `C1, C2, C4, C5`（与界面四个圆点一一对应）。 */

@@ -22,6 +22,15 @@ import type {
   ChatSetModelRequest,
   ChatSetEffortRequest,
   ChatSetFocusRequest,
+  ChatAddTeamRequest,
+  ChatAddTeamResult,
+  ChatGroupDispatchResult,
+  ChatSetGroupRequest,
+  ChatStopMemberResult,
+  ChatRenameTeamRequest,
+  ChatRenameTeamResult,
+  ChatSetGroupPersonaRequest,
+  ChatSetGroupPersonaResult,
   ChatModelSwapApplyRequest,
   ChatModelSwapScanRequest,
   ChatMemberModelAutonomySetRequest,
@@ -174,6 +183,10 @@ export interface ChatSessionMeta {
   members?: MemberMeta[]
   /** 成员会话所属的主对话 id（成员会话不进左侧列表，故列表里的对话恒无此字段）。 */
   parentId?: string
+  /** 群会话（团队群，#154）：列表与头部据此认「团队群」，分发只派给 `team === true` 的成员。见 StoredSession.group。 */
+  group?: boolean
+  /** 群会话的分支起点仓库根。见 StoredSession.baseRepo。 */
+  baseRepo?: string
   /**
    * 这条会话有没有待确认的需求卡（#193，与 `chat-store.ts` 的 `ChatSessionMeta.pendingReq` 对齐）。
    * 只给主进程的 `plus_requests` 聚合扫描用来跳过读盘，渲染层不读它。
@@ -197,6 +210,8 @@ export interface MemberMeta {
   shape?: string
   addedAt: number
   removed?: boolean
+  /** 团队群里的「团队」（带独立工作副本的成员）；会话内成员没有这个字段。见 services/members.ts 的 MemberRef.team。 */
+  team?: boolean
   /** 最近一次派来的任务标题。 */
   task?: string
   /** 最近一次结论（截断）与结局。 */
@@ -995,6 +1010,37 @@ const api = {
     /** 移除主对话的一个成员（不再派任务，进行中的任务中止，成员会话保留）。 */
     removeMember: (sessionId: string, memberSessionId: string): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke('chat:remove-member', sessionId, memberSessionId),
+    /**
+     * #154 设为 / 取消团队群（「转为团队群」）：`group=true` 时 `baseRepo` 必填（团队分支从它的 dev 切出）。
+     * 历史与原有成员原样保留；原成员仍是会话内成员，不升级为团队。失败回 `{ ok:false, message }`（已校验，不留半成品）。
+     */
+    setGroup: (req: ChatSetGroupRequest): Promise<{ ok: true } | { ok: false; message: string }> =>
+      ipcRenderer.invoke('chat:set-group', req),
+    /**
+     * #154 加入团队（入群即开工作副本）：建成员会话（或拉已有会话）+ 自动建 worktree 并绑定目录。
+     * 失败已回滚、可重试；重复点幂等（返回里 `already: true` 且成员是原来那个）。
+     */
+    addTeam: (req: ChatAddTeamRequest): Promise<ChatAddTeamResult> =>
+      ipcRenderer.invoke('chat:add-team', req),
+    /**
+     * #154 群分发的一句判定落点：建草稿卡 / 判重命中按「追加」/ 纯聊天讨论不建卡 / 空群回提示。
+     * 判定口径只在主进程这一处，界面不要自己判「该不该建卡」。
+     */
+    groupDispatch: (req: {
+      sessionId: string
+      route: 'chat' | 'discuss' | 'new-task' | 'append' | 'ask'
+      text?: string
+      title?: string
+    }): Promise<ChatGroupDispatchResult> => ipcRenderer.invoke('chat:group-dispatch', req),
+    /** #154 停掉群里的某个团队（`chat:stop-member`）：中止它这一轮 + 停掉后台子任务；停止 ≠ 移除（团队还在群里）。 */
+    stopMember: (sessionId: string, memberSessionId: string): Promise<ChatStopMemberResult> =>
+      ipcRenderer.invoke('chat:stop-member', sessionId, memberSessionId),
+    /** #154 改群里的一个团队名（`chat:rename-team`）：只改台账名字与团队会话标题，不动 `team/<slug>` 分支。 */
+    renameTeam: (req: ChatRenameTeamRequest): Promise<ChatRenameTeamResult> =>
+      ipcRenderer.invoke('chat:rename-team', req),
+    /** #154 群设置里换群管理角色（`chat:set-group-persona`）：只改群会话自己的 personaId，不动成员、不动历史。 */
+    setGroupPersona: (req: ChatSetGroupPersonaRequest): Promise<ChatSetGroupPersonaResult> =>
+      ipcRenderer.invoke('chat:set-group-persona', req),
     /**
      * 按「轮」删除对话（同步删上下文）：turnIndices 为 0 基轮下标集合，
      * 返回删除后重建的展示气泡（供渲染层就地替换，保证展示与落盘一致、重启不变）；

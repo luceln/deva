@@ -60,8 +60,10 @@ import { type CtxEntry, ContextMenu } from './ContextMenu'
 // 二开：对话列表副标题显示分支名而不是目录名（§1.7），用本站独有的 useWorktreeLabel（worktree-label.ts）；
 // 不是 worktree（普通目录）时该 hook 回落 basename，行为与上游一致。
 import { useWorktreeLabel } from './worktree-label'
+import { useWorktreeViewOfSafe } from '../store/worktree'
 import { ThreadSelectBar, useThreadBatch, useThreadSelect } from './ThreadSelect'
 import { memberPersona } from './MemberBar'
+import { GroupThreadRow, isCollapsed, isTeamMember, teamsOf, useGroupCollapse } from './GroupThread'
 import { useDraftPreview } from './Composer'
 import { useMemberWakeReport, type MemberWakeReportSetting } from './member-wake-report'
 
@@ -215,7 +217,7 @@ export function IconRail({
 
 /** 列表行右键菜单：光标处（视口坐标）+ 目标（对话或角色）。 */
 type RowMenu =
-  | { x: number; y: number; kind: 'thread'; id: string; title: string; archived: boolean }
+  | { x: number; y: number; kind: 'thread'; id: string; title: string; archived: boolean; group: boolean }
   | { x: number; y: number; kind: 'persona'; id: string; name: string }
   /** 多选时右键对话行：对选中的对话批量操作。 */
   | { x: number; y: number; kind: 'select' }
@@ -254,6 +256,7 @@ export function Rail({
   sessions,
   personas,
   currentSessionId,
+  activeSessionId,
   sessionStates,
   brokenModels,
   viewPersonaId,
@@ -261,6 +264,9 @@ export function Rail({
   onOpenProfile,
   onOpenBoardCard,
   onStartPersona,
+  /* #154 群聊骨架：新建会话菜单「团队群」与会话菜单「转为团队群」的回调（外壳先给占位，等主进程 IPC 落地再真接）。 */
+  onStartGroup,
+  onConvertToGroup,
   onAddPersona,
   onAddPersonaByChat,
   onNewChatFromThread,
@@ -268,6 +274,8 @@ export function Rail({
   onArchiveThread,
   onUnarchiveThread,
   onDeleteThread,
+  onOpenGroupSettings,
+  onCleanupWorktree,
   onDeletePersona,
   onReorderPersonas,
   boundTasks,
@@ -282,6 +290,11 @@ export function Rail({
   sessions: SessionMeta[]
   personas: Persona[]
   currentSessionId: string
+  /**
+   * #154 群聊：**真正**开着的会话 id。`currentSessionId` 在看成员记录时是它所属的主对话
+   * （群行要亮），而团队行要高亮的是那一条成员会话本身——两者分开传。
+   */
+  activeSessionId?: string
   sessionStates: Record<string, SessionLiveState>
   /**
    * 各主对话的模型失效清单（store 的 brokenModels，主进程 scan 的结论）。行上标红用——对每一行调用
@@ -295,6 +308,10 @@ export function Rail({
   onOpenBoardCard: (cardId: string) => void
   /** 以该角色发起一条全新对话（复用 startWith）：角色行右键「开始对话」与搜索行「新建对话」浮层共用。 */
   onStartPersona: (id: string) => void
+  /** #154 新建会话菜单里的「团队群」：建一条群会话（占位中，等主进程建群 IPC）。 */
+  onStartGroup: () => void
+  /** #154 会话菜单「转为团队群」：给这条会话打群标记（占位中，等主进程 IPC）。 */
+  onConvertToGroup: (id: string) => void
   onAddPersona: () => void
   onAddPersonaByChat: () => void
   onNewChatFromThread: (id: string) => void
@@ -304,6 +321,10 @@ export function Rail({
   onArchiveThread: (id: string, title: string) => void
   onUnarchiveThread: (id: string) => void
   onDeleteThread: (id: string, title: string) => void
+  /** #154 群设置：群行右键只留这一项（群名 / 群管理角色 / 仓库 / 团队清单 / 解散都在弹层里）。 */
+  onOpenGroupSettings: (id: string) => void
+  /** #154 清理工作副本：已移出群的团队会话（worktree 分支以 team/ 开头）给一个清理入口，默认保留分支。 */
+  onCleanupWorktree: (id: string, path: string) => void
   onDeletePersona: (id: string, name: string) => void
   onReorderPersonas: (ids: string[]) => void
   /** 绑定在各主对话上的定时任务（主对话行上打闹钟徽标）。 */
@@ -322,6 +343,16 @@ export function Rail({
 }): React.JSX.Element {
   const { t, locale } = useI18n()
   const toast = useToast()
+  /* 「清理工作副本」入口用它判断某个会话的 focusRoot 是不是团队分支（team/ 开头）的 worktree。 */
+  const wtViewOf = useWorktreeViewOfSafe()
+  /** 这条会话能清理工作副本吗（focusRoot 是 team/ 分支的 worktree）：能则返回路径，否则空串。 */
+  const cleanupPathOf = (id: string): string => {
+    const s = sessions.find((x) => x.id === id)
+    if (!s?.focusRoot) return ''
+    // 分支优先取 worktree 快照；预览里会话记录自己带 `branch`（真机没有这个字段，回落空串）。
+    const branch = wtViewOf(s.focusRoot)?.branch ?? String((s as { branch?: string }).branch ?? '')
+    return branch.startsWith('team/') ? s.focusRoot : ''
+  }
   // 右键菜单态（对话/角色行共用一个，同一时刻至多一个）。
   const [menu, setMenu] = useState<RowMenu | null>(null)
   // 搜索词：对话 / 角色 tab 共用一个输入框，但各记各的（检索对象不同，残留词会误导），切 tab 不清空。
@@ -600,7 +631,10 @@ export function Rail({
   const wake = useMemberWakeReport(menu?.kind === 'thread' ? menu.id : null)
   const wakeReportItems = (id: string): CtxEntry[] => {
     // 只在有成员（未移除）的会话里出现：没有成员就没有交差可回流，摆出来只是噪音。
-    const members = (sessions.find((x) => x.id === id)?.members ?? []).filter((m) => !m.removed)
+    // #154：团队不是成员（`team: true` 的台账条目是团队的会话，不是会话内成员），不算进来。
+    const members = (sessions.find((x) => x.id === id)?.members ?? []).filter(
+      (m) => !m.removed && !isTeamMember(m)
+    )
     if (!members.length) return []
     const pick = (next: MemberWakeReportSetting): void => {
       void wake.set(next).then((ok) => {
@@ -636,8 +670,9 @@ export function Rail({
   const threadRow = (s: SessionMeta): React.JSX.Element => {
     const owner = personas.find((p) => p.id === s.personaId)
     // 成员的显示身份与是否在工作，一一对应（认不出身份的成员两边一起去掉）。
+    // #154 团队不算会内成员（`team: true` 那几条是群名下的团队）：普通行只摆会话内成员的头像。
     const members = (s.members ?? [])
-      .filter((m) => !m.removed)
+      .filter((m) => !m.removed && !isTeamMember(m))
       .map((m) => ({ persona: memberPersona(m, personas, owner), working: !!sessionStates[m.sessionId]?.streaming }))
       .filter((x): x is { persona: Persona; working: boolean } => !!x.persona)
     return (
@@ -669,10 +704,65 @@ export function Rail({
           kind: 'thread',
           id: s.id,
           title: s.title || '',
-          archived: !!s.archived
+          archived: !!s.archived,
+          group: !!s.group
         })
       }}
     />
+    )
+  }
+  /*
+   * #154 群聊：群行当父行，团队会话缩进挂在它下面（组件在 `GroupThread.tsx`，这里只备料）。
+   * 折叠态按群 id 记在这一层：切会话 / 刷新列表不丢；默认展开。
+   */
+  const [groupCollapse, toggleGroupCollapse] = useGroupCollapse()
+  const groupThreadRow = (s: SessionMeta): React.JSX.Element => {
+    const owner = personas.find((p) => p.id === s.personaId)
+    const teams = teamsOf(s)
+      .map((m) => ({ persona: memberPersona(m, personas, owner), working: !!sessionStates[m.sessionId]?.streaming }))
+      .filter((x): x is { persona: Persona; working: boolean } => !!x.persona)
+    const people = owner ? [owner, ...teams.map((x) => x.persona)] : teams.map((x) => x.persona)
+    const working = owner
+      ? [!!sessionStates[s.id]?.streaming, ...teams.map((x) => x.working)]
+      : teams.map((x) => x.working)
+    return (
+      <GroupThreadRow
+        key={s.id}
+        session={s}
+        personas={personas}
+        owner={owner}
+        states={sessionStates}
+        activeSessionId={activeSessionId ?? currentSessionId}
+        face={
+          <GroupFace
+            people={people}
+            working={working}
+            dot={s.id !== currentSessionId && !s.archived && (!!sessionStates[s.id]?.attention || !!sessionStates[s.id]?.unread)}
+            title={fill(t('cf.member.threadBadge'), {
+              n: String(teamsOf(s).length),
+              names: teamsOf(s).map((m) => m.name).join(t('cf.member.nameSep'))
+            })}
+          />
+        }
+        broken={brokenKindOf(s, brokenModels)}
+        tasks={tasksBySession[s.id] ?? []}
+        browserPages={browserPages[s.id] ?? 0}
+        collapsed={isCollapsed(groupCollapse, s.id)}
+        onToggle={() => toggleGroupCollapse(s.id)}
+        onOpen={onOpenThread}
+        onContext={(e) => {
+          e.preventDefault()
+          setMenu({
+            x: e.clientX,
+            y: e.clientY,
+            kind: 'thread',
+            id: s.id,
+            title: s.title || '',
+            archived: !!s.archived,
+            group: true
+          })
+        }}
+      />
     )
   }
   return (
@@ -784,6 +874,7 @@ export function Rail({
               archivedCount={archivedSessions.length}
               archiveHint={archiveHint}
               onStart={(id) => startFresh(() => onStartPersona(id))}
+              onStartGroup={onStartGroup}
               onOpenArchive={() => {
                 setFilterOpen(false)
                 setArchiveView(true)
@@ -916,7 +1007,8 @@ export function Rail({
               )}
             </div>
           ) : (
-            ordered.map(threadRow)
+            /* #154 群聊：群会话走群行（父行 + 缩进的团队行）；多选态仍按普通行勾选，免得团队行在勾选里消失。 */
+            ordered.map((s) => (s.group && !select.active ? groupThreadRow(s) : threadRow(s)))
           )
         ) : personas.length === 0 ? null : shownPersonas.length === 0 ? (
           <div className="cf-empty">{t('cf.searchNoResults')}</div>
@@ -952,6 +1044,7 @@ export function Rail({
         <ThreadSelectBar select={select} batch={batch} total={listed.length} archivedView={archiveView} />
       )}
 
+
       {menu && (
         <ContextMenu
           x={menu.x}
@@ -960,6 +1053,15 @@ export function Rail({
           items={
             menu.kind === 'select'
               ? selectMenuItems()
+              /* #154 群会话：右键只留一个「群设置」——群名 / 群管理角色 / 仓库 / 团队清单（含移除）/ 解散都在弹层里。 */
+              : menu.kind === 'thread' && menu.group
+              ? [
+                  {
+                    label: t('cf.group.settings'),
+                    icon: <Cog size={14} />,
+                    onClick: () => onOpenGroupSettings(menu.id)
+                  }
+                ]
               : menu.kind === 'thread' && menu.archived
               ? [
                   multiSelectItem(menu.id),
@@ -988,6 +1090,17 @@ export function Rail({
                     icon: <Pencil size={14} />,
                     onClick: () => onRenameThread(menu.id, menu.title)
                   },
+                  /* #154 群聊骨架：普通会话（未归档）可「转为团队群」；已是群的会话不再给这一项（免得重复转）。
+                     归档会话不给（用户拍板 2026-12-25）。 */
+                  ...(menu.group
+                    ? []
+                    : [
+                        {
+                          label: t('cf.group.convert'),
+                          icon: <Users size={14} />,
+                          onClick: () => onConvertToGroup(menu.id)
+                        }
+                      ]),
                   multiSelectItem(menu.id),
                   ...wakeReportItems(menu.id),
                   {
@@ -999,6 +1112,16 @@ export function Rail({
                     title: sessionStates[menu.id]?.streaming ? t('cf.archiveBusy') : undefined,
                     onClick: () => onArchiveThread(menu.id, menu.title)
                   },
+                  /* #154 P1-6：已移出群 / 群解散后留下的团队工作副本，给一个清理入口（默认保留分支）。 */
+                  ...(cleanupPathOf(menu.id)
+                    ? [
+                        {
+                          label: t('cf.group.cleanupWorktree'),
+                          icon: <FolderMinus size={14} />,
+                          onClick: () => onCleanupWorktree(menu.id, cleanupPathOf(menu.id))
+                        }
+                      ]
+                    : []),
                   {
                     label: t('cf.deleteChat'),
                     icon: <Trash2 size={14} />,
@@ -1047,6 +1170,7 @@ function NewChatMenu({
   archivedCount,
   archiveHint,
   onStart,
+  onStartGroup,
   onOpenArchive
 }: {
   personas: Persona[]
@@ -1054,6 +1178,8 @@ function NewChatMenu({
   /** 右键归档的次数（Rail 每归档一次加一）；变化时在 + 右上角短暂亮归档角标。 */
   archiveHint: number
   onStart: (personaId: string) => void
+  /** #154 群聊骨架：菜单最末的「团队群」（占位回调，等主进程建群 IPC）。 */
+  onStartGroup: () => void
   onOpenArchive: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -1109,7 +1235,8 @@ function NewChatMenu({
       <span ref={badgeRef} className={`cf-addmenu__badge${hinting ? ' is-on' : ''}`} aria-hidden="true">
         <Archive size={10} strokeWidth={2.6} />
       </span>
-      {open && (personas.length > 0 || archivedCount > 0) && (
+      {/* 打开条件原先还要 personas / 已归档非空——#154 加了「团队群」这一项（恒在），所以只要 open 就出浮层。 */}
+      {open && (
         <div className="cf-addmenu__pop cf-addmenu__pop--scroll" role="menu">
           {personas.length > 0 && (
             <div className="cf-addmenu__list">
@@ -1135,12 +1262,21 @@ function NewChatMenu({
           {/* 「选择位置新建…」已删除（用户拍板 2026-11-27）：新建工作区现在都基于一个已有的
               根会话——在会话里点「＋ 新工作区」浮出起点选择器，不再从这里另开一个空对话。
               它上方那条分隔线（`personas.length > 0 &&`）是为这一行加的，故一并删除：
-              留着会变成「角色列表 → 分隔线 → 分隔线 → 已归档」的双线空档。
-              已归档自己那条（下面 `archivedCount > 0` 分支里的）保留。 */}
+              留着会变成「角色列表 → 分隔线 → 分隔线 → 已归档」的双线空档。 */}
+          {/* #154 群聊骨架：新建对话菜单底部的「团队群」入口（调研 D 的默认：不另起显眼大按钮）。 */}
+          {personas.length > 0 && <div className="cf-addmenu__sep" />}
+          <button
+            className="cf-addmenu__item"
+            role="menuitem"
+            onClick={() => choose(onStartGroup)}
+          >
+            <Users size={15} className="cf-addmenu__icon" />
+            <span className="cf-addmenu__label">{t('cf.group.teamGroup')}</span>
+          </button>
           {/* 没有已归档对话时连同分隔线一起不显示。 */}
           {archivedCount > 0 && (
             <>
-              {personas.length > 0 && <div className="cf-addmenu__sep" />}
+              <div className="cf-addmenu__sep" />
               <button
                 className={`cf-addmenu__item${hinting ? ' is-hint' : ''}`}
                 role="menuitem"
@@ -1239,6 +1375,8 @@ export function GroupFace({
 }): React.JSX.Element {
   const shown = people.slice(0, 4)
   const more = people.length > 4 ? people.length - 3 : 0
+  // 一个可显示的人都没有（角色表还没载入 / 空群且没有主角色）：占住位置但不画头像，别让 GROUP_LAYOUT 取空。
+  if (!shown.length) return <span className="cf-group" title={title} />
   const layout = GROUP_LAYOUT[shown.length as 1 | 2 | 3 | 4]
   return (
     <span className={`cf-group${layout.ring ? ' is-overlap' : ''}`} title={title}>
@@ -1274,6 +1412,65 @@ function brokenKindOf(s: SessionMeta, brokenModels: Record<string, BrokenRef[]>)
   const bi = brokenInfoOf(s.id, s.id, s.model, brokenModels)
   if (!bi.broken) return null
   return bi.onlyNoKey ? 'nokey' : 'broken'
+}
+
+/** 对话行右下角的状态徽标（群标 / 模型失效 / 定时任务 / 网页）。抽出来让 `ThreadRow` 不超函数大小。 */
+function ThreadBadges({
+  group,
+  broken,
+  isTask,
+  tasks,
+  browserPages
+}: {
+  group?: boolean
+  broken: 'broken' | 'nokey' | null
+  isTask: boolean
+  tasks: TaskRecord[]
+  browserPages: number
+}): React.JSX.Element | null {
+  const { t } = useI18n()
+  if (!(broken || isTask || tasks.length > 0 || browserPages > 0 || group)) return null
+  return (
+    <span className="cf-thread__badges">
+      {/* #154 群聊：「群」标记（骨架阶段是灰字角标，等视觉阶段再按设计系统上样式）。 */}
+      {group && (
+        <span className="cf-thread__badge" title={t('cf.group.teamGroup')}>
+          {t('cf.group.marker')}
+        </span>
+      )}
+      {/* 本对话自己的模型已失效 / 被禁用：危险色是「真坏（得换模型）」，警示色是「只是密钥的事」，
+          与输入框胶囊的 BrokenChip 同口径（brokenInfoOf 的 onlyNoKey）。 */}
+      {broken && (
+        <span
+          className={`cf-thread__badge cf-thread__badge--broken${broken === 'nokey' ? ' is-nokey' : ''}`}
+          title={broken === 'nokey' ? t('cf.modelSwap.noKey') : t('cf.modelSwap.broken')}
+        >
+          <TriangleAlert size={13} />
+        </span>
+      )}
+      {(isTask || tasks.length > 0) && (
+        <span
+          className="cf-thread__badge"
+          title={
+            tasks.length
+              ? fill(t('cf.task.threadBadge'), {
+                  n: String(tasks.length),
+                  names: tasks.map((x) => x.title).join(t('cf.member.nameSep'))
+                })
+              : t('cf.tabTasks')
+          }
+        >
+          <AlarmClock size={13} />
+        </span>
+      )}
+      {/* 开着内置浏览器的网页。地球是满圆，比闹钟显大，缩 1px 让两者观感一致 */}
+      {browserPages > 0 && (
+        <span className="cf-thread__badge" title={t('browser.threadBadge').replace('{n}', String(browserPages))}>
+          <Globe size={12} />
+        </span>
+      )}
+    </span>
+  )
 }
 
 function ThreadRow({
@@ -1319,7 +1516,8 @@ function ThreadRow({
   // 「有新运行未读」（state.unread）与待你处理（state.attention）都在头像右上角打红点。
   const isTask = session.id.startsWith('task-')
   // 有项目成员（协作者）：头像换成群组头像（堆叠 / 三角 / 四宫格），悬停列出成员名。
-  const members = (session.members ?? []).filter((m) => !m.removed)
+  // #154 团队不算会内成员（与 threadRow / 群行同一口径）：群行有它自己的团队条与团队数。
+  const members = (session.members ?? []).filter((m) => !m.removed && !isTeamMember(m))
   return (
     <button
       // 多选时不标「当前对话」，行底色只表示勾没勾上。
@@ -1380,44 +1578,13 @@ function ThreadRow({
           ) : (
             <div className="cf-thread__owner">{owner?.name ?? ''}</div>
           )}
-          {(broken || isTask || tasks.length > 0 || browserPages > 0) && (
-            <span className="cf-thread__badges">
-              {/* 本对话自己的模型已失效 / 被禁用：危险色是「真坏（得换模型）」，警示色是「只是密钥的事」，
-                  与输入框胶囊的 BrokenChip 同口径（brokenInfoOf 的 onlyNoKey）。 */}
-              {broken && (
-                <span
-                  className={`cf-thread__badge cf-thread__badge--broken${broken === 'nokey' ? ' is-nokey' : ''}`}
-                  title={broken === 'nokey' ? t('cf.modelSwap.noKey') : t('cf.modelSwap.broken')}
-                >
-                  <TriangleAlert size={13} />
-                </span>
-              )}
-              {(isTask || tasks.length > 0) && (
-                <span
-                  className="cf-thread__badge"
-                  title={
-                    tasks.length
-                      ? fill(t('cf.task.threadBadge'), {
-                          n: String(tasks.length),
-                          names: tasks.map((x) => x.title).join(t('cf.member.nameSep'))
-                        })
-                      : t('cf.tabTasks')
-                  }
-                >
-                  <AlarmClock size={13} />
-                </span>
-              )}
-              {/* 开着内置浏览器的网页。地球是满圆，比闹钟显大，缩 1px 让两者观感一致 */}
-              {browserPages > 0 && (
-                <span
-                  className="cf-thread__badge"
-                  title={t('browser.threadBadge').replace('{n}', String(browserPages))}
-                >
-                  <Globe size={12} />
-                </span>
-              )}
-            </span>
-          )}
+          <ThreadBadges
+            group={session.group}
+            broken={broken}
+            isTask={isTask}
+            tasks={tasks}
+            browserPages={browserPages}
+          />
         </div>
       </div>
     </button>

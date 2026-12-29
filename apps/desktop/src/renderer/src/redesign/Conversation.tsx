@@ -2,7 +2,18 @@
  * 对话流：分段渲染、滚动跟随、轮次目录。
  */
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Archive, ArchiveRestore, Check, Copy, Eraser, ListChecks, RotateCcw, TextQuote } from 'lucide-react'
+import {
+  Archive,
+  ArchiveRestore,
+  Check,
+  Copy,
+  Eraser,
+  Layers,
+  ListChecks,
+  RotateCcw,
+  TextQuote,
+  UsersRound
+} from 'lucide-react'
 import type { Persona } from '../mock/extensions'
 import type { MemberMeta, TaskRecord } from '../../../preload'
 import { SubagentProgressNotice } from '../features/chat/BackgroundTasks'
@@ -49,6 +60,7 @@ import { fill, useStableCallback, Avatar } from './shell-common'
 import { ContextMenu } from './ContextMenu'
 import { canStartNewContext } from './ClearNotice'
 import { type MemberEntry, MemberBar, type MemberWait, MemberAsks } from './MemberBar'
+import { GroupTeamBar, isTeamMember, teamStateIn } from './GroupThread'
 import type { DispatchReqHandler, MemberCardHandlers } from './member-card-handlers'
 import { TaskBar, TaskLogHead, MemberLogHead } from './TaskBar'
 import { RequirementBar } from './RequirementBar'
@@ -423,6 +435,8 @@ export function Conversation({
   onClearContext,
   archived,
   onUnarchive,
+  isGroup,
+  onAddTeam,
   onOpenBoardCard,
   attention,
   prefill,
@@ -435,7 +449,11 @@ export function Conversation({
   sessionStates,
   mentionables,
   onOpenMember,
+  onOpenWaiting,
   onRemoveMember,
+  onRenameMember,
+  onStopTeam,
+  onRetryTeam,
   pendingCards,
   boundTasks,
   taskPersonaOf,
@@ -445,7 +463,8 @@ export function Conversation({
   onDeleteTask,
   onEditTask,
   taskView,
-  memberView
+  memberView,
+  teamInfo
 }: {
   owner?: Persona
   currentSessionId: string
@@ -486,9 +505,18 @@ export function Conversation({
   onDeleteTurns: (turnIndices: number[]) => Promise<boolean>
   /** 全部清除：清空这段对话的全部上下文（含破坏性确认）。 */
   onClearContext: () => void
+  /**
+   * #154 团队：当前会话是某个群名下的一条团队（`team: true`）。头部在角色名后挂一枚「团队」身份标——
+   * 团队会话照自己的完整会话视图渲染（自己的历史、自己的成员条），不是成员会话视图。
+   */
+  teamInfo?: { name: string; groupTitle: string }
   /** 当前对话已归档：标题栏显示「已归档」与「移回对话列表」。 */
   archived: boolean
   onUnarchive: () => void
+  /** #154 群聊骨架：这一条是团队群（头部出「＋ 加入团队」入口、空消息态给「先加入团队」提示）。 */
+  isGroup?: boolean
+  /** #154 群聊骨架：「＋ 加入团队」占位回调（等主进程的加入团队 IPC）。 */
+  onAddTeam?: () => void
   /**
    * 会话头部「看板认领胶囊」被点了：跳到看板并打开这张卡。
    *
@@ -518,7 +546,14 @@ export function Conversation({
   mentionables: SlashCommand[]
   /** 打开某个成员的对话（在当前对话区切换到它的成员会话）。 */
   onOpenMember: (memberSessionId: string) => void
+  /** #154 群聊：点开在等你处理的团队，直达它的待确认卡（缺省同 onOpenMember）。 */
+  onOpenWaiting?: (memberSessionId: string) => void
   onRemoveMember: (m: MemberMeta) => void
+  /** #154 群聊：停掉 / 重试群里的一个团队（团队条下拉里按状态给）。 */
+  onStopTeam?: (m: MemberMeta) => void
+  onRetryTeam?: (m: MemberMeta) => void
+  /** #154 群聊：重命名群里的一个团队（团队条胶囊上的铅笔入口）。 */
+  onRenameMember?: (m: MemberMeta) => void
   /** 各会话正等用户处理的交互卡：成员的在主对话末尾显示为胶囊 + 卡片（见 MemberAsks）。 */
   pendingCards: Record<string, PendingCard[]>
   /** 绑定在本对话上的定时任务：标题栏成员入口旁的闹钟入口（见 TaskBar）。 */
@@ -1352,11 +1387,33 @@ export function Conversation({
     // 成员交差：以该成员的身份画（头像 + 名字 + 结论原文）；认不出是哪位成员时退回带标题行的写法。
     // 定时任务告知的：以任务的身份画（任务所用角色的头像 + 定时任务角标 + 任务名）。
     const speaker = report?.persona
+    /*
+     * #154 群聊三类发言：
+     *  · 用户 —— 右侧气泡（不变）；
+     *  · 团队 —— 交差回复（reportOf 认出了是哪位团队）→ 它的头像 + 名字 +「团队」小标；
+     *  · 群管理 —— 群会话的主智能体自己：`summary` = 交差之后收口的那条（前一条是不显示的成员通知，
+     *    本条不以标题开头，故不是 report），`manager` = 其余直接发言（分派 / 回答）。两者的发言身份
+     *    名都写「群管理」，头像仍是它那个角色（角色选谁就长谁的脸）。
+     *  · 绑定的任务告知（`report.task`）：前一条也是 quiet 通知，但它以任务身份发言（见 taskSpeaker），
+     *    既不是群管理汇总也不是团队，故不归入这三类、不挂 groupRole。
+     */
+    const groupRole: 'team' | 'summary' | 'manager' | undefined = isGroup
+      ? report?.task
+        ? undefined
+        : report?.persona
+          ? 'team'
+          : m.role === 'assistant' && !!messages[i - 1]?.quiet
+            ? 'summary'
+            : m.role === 'assistant'
+              ? 'manager'
+              : undefined
+      : undefined
     return (
       <ConvMessage
         key={m.id}
         msg={report ? withoutHeadline(m, report.headline) : hidePendingPick(m)}
         report={report && !speaker && !report.task ? report : undefined}
+        groupRole={groupRole}
         owner={speaker ?? owner}
         taskSpeaker={report?.task}
         taskPersona={report?.task ? taskPersonaOf(report.task) : undefined}
@@ -1427,25 +1484,69 @@ export function Conversation({
           />
         ) : (
           <>
-            <button
-              className="cf-idbtn"
-              onClick={() => owner && onOpenProfile(owner.id)}
-              title={t('cf.viewProfile')}
-            >
-              {/* 顶部只显示角色名称（去掉头像与描述行）；仍可点击打开资料卡。 */}
-              <div className="cf-idbtn__name">{owner?.name ?? ''}</div>
-            </button>
-            <MemberBar
-              members={members}
-              sessionStates={sessionStates}
-              waiting={(id) =>
-                !!pendingCards[id]?.length ||
-                !!browserState?.handoff[id] ||
-                pendingMemberReqs.some((r) => r.sid === id)
-              }
-              onOpen={onOpenMember}
-              onRemove={onRemoveMember}
-            />
+            {isGroup ? (
+              /* #154 群聊：群会话的主智能体就叫「群管理」（不是新实体，就是这条群会话的主智能体），
+                 头部写它 + 一枚群图标，不写角色名——角色仍决定它的设定、头像与模型，悬停 title 里给出，
+                 点一下照旧展开那个角色的资料卡。 */
+              <button
+                className="cf-idbtn cf-idbtn--group"
+                onClick={() => owner && onOpenProfile(owner.id)}
+                title={owner ? fill(t('cf.group.managerTitle'), { name: owner.name }) : t('cf.group.manager')}
+              >
+                <UsersRound size={15} className="cf-idbtn__groupicon" aria-hidden />
+                <div className="cf-idbtn__name">{t('cf.group.manager')}</div>
+              </button>
+            ) : (
+              <button
+                className="cf-idbtn"
+                onClick={() => owner && onOpenProfile(owner.id)}
+                title={t('cf.viewProfile')}
+              >
+                {/* 顶部只显示角色名称（去掉头像与描述行）；仍可点击打开资料卡。 */}
+                <div className="cf-idbtn__name">{owner?.name ?? ''}</div>
+              </button>
+            )}
+            {/* #154 团队会话（被拉进群的已有会话）：身份标写「团队」，与成员会话的「← 主角色」返回条区分开。 */}
+            {teamInfo && !isGroup && (
+              <span
+                className="cf-conv__tag cf-teamtag"
+                title={fill(t('cf.group.teamTagTitle'), {
+                  name: teamInfo.name,
+                  group: teamInfo.groupTitle || t('cf.group.teamGroup')
+                })}
+              >
+                <Layers size={11} />
+                {t('cf.group.teamTag')}
+              </span>
+            )}
+            {/* #154 群聊：群头部是团队入口（层叠图标 + 叠放头像 + 计数，点开下拉列出全部团队：头像 + 名字 +
+                分支 + 状态，点进单聊）；普通对话仍是原来的成员入口（👥 N 下拉）。 */}
+            {isGroup ? (
+              <GroupTeamBar
+                members={members}
+                sessionStates={sessionStates}
+                onOpen={onOpenMember}
+                onOpenWaiting={onOpenWaiting}
+                onRename={onRenameMember}
+                onRemove={onRemoveMember}
+                onStop={onStopTeam}
+                onRetry={onRetryTeam}
+              />
+            ) : (
+              <MemberBar
+                members={members}
+                sessionStates={sessionStates}
+                waiting={(id) =>
+                  !!pendingCards[id]?.length ||
+                  !!browserState?.handoff[id] ||
+                  pendingMemberReqs.some((r) => r.sid === id)
+                }
+                onOpen={onOpenMember}
+                onRemove={onRemoveMember}
+              />
+            )}
+            {/* #154 群聊：「＋ 加入团队」已挪到输入框左下角（占原「＋ 新工作区」那个位置，见 Composer.tsx）。
+                头部不再放它 —— 用户原话：「怎么不放回输入框左下角，我不是说代替这个新工作区按钮吗？」 */}
             <TaskBar
               tasks={boundTasks}
               sessionStates={sessionStates}
@@ -1498,11 +1599,14 @@ export function Conversation({
                     ? fill(t('cf.member.empty'), { name: memberView.entry.meta.name })
                     : taskView
                       ? fill(t('cf.task.empty'), { name: taskView.task.title })
-                      : owner
-                      ? owner.desc
-                        ? `${owner.name} · ${owner.desc}`
-                        : owner.name
-                      : ''}
+                      /* #154 群聊骨架：空群（还没有团队）先提示「先加入团队」，别去显示角色名。 */
+                      : isGroup && members.length === 0
+                        ? t('cf.group.emptyHint')
+                        : owner
+                          ? owner.desc
+                            ? `${owner.name} · ${owner.desc}`
+                            : owner.name
+                          : ''}
                 </div>
                 {needModelSetup && <ModelSetupCard />}
               </>
@@ -1539,14 +1643,22 @@ export function Conversation({
                 })
             ) : (
               <>
+                {/* #154 群聊：群里的「团队讨论期发言」（`wake: never`，第三类发言）等主进程的
+                    发言来源字段落地后再在这里按来源分画（团队以自己身份直接贴 vs 群管理汇总）。
+                    本轮不猜字段，所以这一层现在跟普通会话一样按消息本身渲染。 */}
                 {messages.slice(from, to + 1).map((m, k) => renderMsg(m, from + k, turnOf[from + k]))}
                 {isTail && !statusInMsg && statusLine}
                 {/* 等主角色汇总的成员进度（不进对话记录，全部交差时消失）。 */}
                 {isTail && !memberView && (
-                  <MemberProgressNotice ownerName={owner?.name ?? 'Deva'} faceOf={memberPersonaOf} />
+                  <MemberProgressNotice
+                    ownerName={isGroup ? t('cf.group.manager') : (owner?.name ?? 'Deva')}
+                    faceOf={memberPersonaOf}
+                  />
                 )}
                 {/* 等主智能体汇总的后台子智能体（同上，不进对话记录，全部结束时消失）。 */}
-                {isTail && !memberView && <SubagentProgressNotice ownerName={owner?.name ?? 'Deva'} />}
+                {isTail && !memberView && (
+                  <SubagentProgressNotice ownerName={isGroup ? t('cf.group.manager') : (owner?.name ?? 'Deva')} />
+                )}
                 {/* 成员在等你处理（不进对话记录，处理完消失）。按会话重挂载，展开与回执不串到别的对话。 */}
                 {isTail && !memberView && (
                   <MemberAsks
@@ -1657,6 +1769,8 @@ export function Conversation({
         <Composer
           sessionId={currentSessionId}
           owner={owner}
+          /* #154 群聊：输入框的发言对象写「群管理」（选哪个角色都一样，角色名只在头部悬停提示里给）。 */
+          groupManager={isGroup}
           mentionables={mentionables}
           // 成员对话：技能按成员的设定来源角色过滤。
           roleId={memberView?.entry.meta.personaId}
@@ -1671,6 +1785,21 @@ export function Conversation({
           prefill={prefill}
           onPrefillConsumed={onPrefillConsumed}
           onDispatch={onDispatch}
+          /* #154 群聊：只有团队群才传「加入团队」——普通会话输入框左下角留空（「新工作区」也不出现）。 */
+          onAddTeam={isGroup ? onAddTeam : undefined}
+          /* #154 群聊：发送前「谁会响应」提示（谁被直接点名 / 由群管理分发 / 谁没有工作副本）。 */
+          groupTeams={
+            isGroup
+              ? members
+                  .filter((m) => isTeamMember(m.meta))
+                  .map((m) => ({
+                    name: m.meta.name,
+                    state: teamStateIn(sessionStates, m.meta),
+                    available: !!m.meta.root
+                  }))
+              : undefined
+          }
+          groupManagerName={t('cf.group.manager')}
           dispatchOverlay={dispatchOverlay}
           pendingDock={
             /* 多选态不出现停靠区：那时输入框本身已换成底栏，停靠区没有可操作对象。 */

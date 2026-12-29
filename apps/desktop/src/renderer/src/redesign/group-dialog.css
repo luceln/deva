@@ -1,0 +1,268 @@
+/*
+ * #154 群聊两个弹层（`GroupDialogs.tsx`：选仓库 / 加入团队）。
+ *
+ * 独立成文件（同 `claim-dialog.css` 的做法）：只服务这两个弹层，整块可删；
+ * 颜色一律走 `styles/tokens.css` 的变量，不在这里定义新色值。
+ */
+.cf-grpdlg__list {
+  /* 行右侧不再被滚动条压掉一截：列表向右借 8px（全局细滚动条宽，见 styles/app.css 的
+     `::-webkit-scrollbar`），并常驻滚动条槽（scrollbar-gutter: stable）——滚动条落在那借来的
+     一列（卡片右内边距）里，行宽始终等于下面的输入框，也不随「要不要滚」抖一下。 */
+  margin: 0 -8px 0 0;
+  max-height: 260px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+/* 每行一个候选（仓库 / 会话）：用 `.btn` 体系，透明底 + 悬停主题色，铺满整行好点。 */
+.cf-grpdlg__row.btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 7px 10px;
+  font-weight: 400;
+  border-radius: var(--radius);
+}
+.cf-grpdlg__row.btn.is-on {
+  background: var(--bg-selected);
+}
+.cf-grpdlg__icon {
+  flex: 0 0 auto;
+  color: var(--fg-muted);
+}
+.cf-grpdlg__main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.cf-grpdlg__name {
+  font-size: 13px;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-grpdlg__path {
+  font-size: 11px;
+  color: var(--fg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-grpdlg__tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.cf-grpdlg__input {
+  width: 100%;
+  margin: 0;
+}
+/* 拉已有会话：可多选。每个候选一行（label + 原生复选框），勾上后在**同一行右侧**给一格团队名输入
+   （`cf-grpdlg__pickname`），行高不变——3 个勾选不再吃掉一屏。 */
+.cf-grpdlg__pick {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.cf-grpdlg__pickline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cf-grpdlg__pickrow {
+  cursor: pointer;
+}
+/* 行在改名框出现后仍吃满剩余宽度（`.cf-grpdlg__row.btn` 原本是 width: 100%）。 */
+.cf-grpdlg__pickrow.btn {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+.cf-grpdlg__pickrow input[type='checkbox'] {
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+/* 同一行右侧的团队名：前挂 11px 的「团队名」小标（光看两个同样的字分不清哪个是改名的），
+   输入框定宽 150（16 个字上限，超出在框内横滚），高比 `.cf-input` 矮一档跟住行高。 */
+.cf-grpdlg__pickname {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.cf-grpdlg__picknamelabel {
+  white-space: nowrap;
+}
+.cf-grpdlg__pickname .cf-input {
+  width: 150px;
+  height: 30px;
+  padding: 0 8px;
+}
+/* 名字有问题时的红字：贴在这一行下面，左缘与候选标题对齐（让开复选框与图标）。 */
+.cf-grpdlg__pickerr {
+  margin: 0;
+  padding-left: 34px;
+}
+.cf-grpdlg__count {
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.cf-grpdlg__tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  border-bottom: 1px solid var(--border);
+}
+.cf-grpdlg__tab {
+  border: none;
+  background: transparent;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--fg-muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+}
+.cf-grpdlg__tab:hover {
+  color: var(--fg);
+}
+.cf-grpdlg__tab.is-on {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.cf-grpdlg__tab:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cf-grpdlg__form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+/* 说明性小字（「拉进群后…」）：比警告更轻，只是提示。 */
+.cf-grpdlg__note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--fg-subtle);
+  line-height: 1.5;
+}
+
+/* ── #154 新建团队群：群管理角色选择 ────────────────────────────────────────
+   复用「新建对话」浮层的角色行（.cf-addmenu__item--persona），只加外层滚动与选中态。
+   角色多时不把弹层撑上天：列表自己滚（160px 左右）。 */
+.cf-grpdlg__roles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+/* 角色多时只滚列表本身（标题与下面那行说明始终看得见）。 */
+.cf-grpdlg__roleslist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.cf-grpdlg__roleslabel {
+  flex: none;
+  padding: 2px 8px 4px;
+  font-size: 12px;
+  color: var(--fg-subtle);
+}
+.cf-grpdlg__roles .cf-addmenu__item {
+  flex: none;
+}
+.cf-grpdlg__roles .cf-addmenu__item.is-on {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+.cf-grpdlg__roles .cf-addmenu__item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.cf-grpdlg__roleshint {
+  flex: none;
+  margin: 2px 8px 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+
+/* ── #154 群设置（P1-1）：团队清单（含移除）与底部动作行 ───────────────────── */
+.cf-grpdlg__teams {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 4px 2px 6px;
+}
+.cf-grpdlg__teamlist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.cf-grpdlg__teamrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius);
+}
+.cf-grpdlg__teamrow:hover {
+  background: var(--bg-hover);
+}
+.cf-grpdlg__rowbtn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--fg-subtle);
+  cursor: pointer;
+}
+.cf-grpdlg__rowbtn:hover {
+  background: var(--bg-hover);
+  color: var(--danger, var(--fg));
+}
+.cf-grpdlg__rowbtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.cf-grpdlg__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cf-grpdlg__spacer {
+  flex: 1 1 auto;
+}
+.cf-grpdlg__danger {
+  color: var(--danger, var(--fg));
+}
+.cf-grpdlg__danger:hover {
+  background: var(--bg-hover);
+}

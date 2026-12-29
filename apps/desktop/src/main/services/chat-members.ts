@@ -17,6 +17,7 @@ import { type ContentPart, type StopReason } from '../providers/types'
 import { memberAddedRecord, type MemberListingItem } from './listing'
 import {
   MAX_MEMBERS,
+  MEMBER_NAME_MAX,
   MEMBER_NOTICE_TAG,
   MEMBER_TASK_MARKER,
   NO_FOLDER,
@@ -27,6 +28,8 @@ import {
   lastDirectUserText,
   lastReplyText,
   parseReplySteps,
+  parseReplyChecks,
+  parseReplyLinks,
   parseReportBlock,
   readMainPage,
   readMainRound,
@@ -118,6 +121,12 @@ export interface MemberDispatch {
   group: string
   task: string
   delivered: boolean
+  /**
+   * 这一项会不会动代码 / 产出交付物（#154）。群管理派单时经 `member_send` 的 `code_change` 传，随 `OpenTask`
+   * 落盘（重启后仍在）。它是群聊「发言档」豁免的唯一凭据：`wake: never` 且 `codeChange !== true` 才是发言
+   * （直连群），否则按交差档回流群管理（见 `effectiveWake`）。非群会话不读它。
+   */
+  codeChange?: boolean
 }
 
 /**
@@ -174,7 +183,18 @@ function parseWake(a: Record<string, unknown>): MemberWake | undefined {
 }
 
 /**
- * 交差时**真正生效**的唤醒档位（#201「成员交差回流主智能体」）。
+ * member_send 入参里的「这一项会不会动代码 / 产出交付物」（#154 群聊两档的凭据）。
+ *
+ * **只认字面 `true`**：不传、传字符串一律当 `false`（= 不动代码）。这个缺省不是随意的——群聊里
+ * `wake: never` 且不标 `codeChange` 就是**发言档**（团队直接开口，不回流群管理），所以「标记没传」
+ * 偏向「不当作已涉代码」，涉代码的派单必须由群管理显式标出来（工具描述里写明了）。
+ */
+function parseCodeChange(a: Record<string, unknown>): boolean {
+  return a.code_change === true
+}
+
+/**
+ * 交差时**真正生效**的唤醒档位（#201「成员交差回流主智能体」+ #154 群聊两档）。
  *
  * 判定收敛到这一处，三处必须同源（只改一处会出现「提示说交给主智能体了却不唤醒」）：
  * `planConclusion`（分流）、`recordConclusion`（主对话里的进度提示）、`sendToMember`（派任务回执文案）。
@@ -188,14 +208,27 @@ function parseWake(a: Record<string, unknown>): MemberWake | undefined {
  * `'group'`——同一轮派出的几项都交差后再唤醒主智能体一次；没开就还是 `'never'`（成员以自己的身份直接回复
  * 用户，现行为）。派发时已经要了唤醒的（`'now'` / `'group'`）与 `report_to_main` 都不受影响。
  *
+ * ## 群聊（#154）：两档由 `wake` + `codeChange` 区分，**不看那个开关**
+ *
+ *  - **发言档**：`wake === 'never'` 且 `codeChange !== true` → 恒 `'never'`，团队以自己身份直连群（开会讨论、
+ *    被 @ 问一句）。这与设置无关：`memberWakeReportOn` 在群会话上恒 true（交差档关不掉），但发言档根本
+ *    走不到它，所以这一支必须先判、且不能落进下面的开关判定。
+ *  - **交差档**：`wake === 'group'` / `'now'`，或 `wake === 'never'` 但 `codeChange === true`（派单时说漏了
+ *    wake，只要会动代码就按交差档）→ 回流群管理、由它汇总后回群。
+ *
  * **交付时读**（每次交差现读 `memberWakeReportOn`），不在派发时把结论写进派发的 `wake`：在飞的派发也跟着
  * 开关变化生效，且不把开关状态冻结进落盘记录。`main` 缺失（会话已删）时不启用开关，保持原行为。
  */
-export function effectiveWake(main: StoredSession | undefined, d: Pick<MemberDispatch, 'wake'>): MemberWake {
+export function effectiveWake(
+  main: StoredSession | undefined,
+  d: Pick<MemberDispatch, 'wake' | 'codeChange'>
+): MemberWake {
   // 缺省档（#224）：派单时没传 wake —— 普通会话逐项交差即唤醒，群会话仍攒批。这一行是判据的反向注入锚点，别改写法。
   if (d.wake === undefined)
     return main?.group === true ? 'group' : 'now'
   if (d.wake !== 'never') return d.wake
+  // 群聊：发言档豁免（不涉代码改动），不经过设置开关——群会话上那个开关恒开。
+  if (main?.group === true && d.codeChange !== true) return 'never'
   return main && memberWakeReportOn(main) ? 'group' : 'never'
 }
 
@@ -574,6 +607,9 @@ function reportBlockOf(
     steps: parseReplySteps(r.conclusion),
     needsVerdict: r.needsVerdict,
     files: diff ? diffPaths(diff) : [],
+    // 团队交差结构 = 摘要 + 判据结果 + 链接（用户 2026-12-29 拍板）：从同一份成员结论里取，不另加工具。
+    checks: parseReplyChecks(r.conclusion),
+    links: parseReplyLinks(r.conclusion),
     ...(diff?.truncated ? { diffNote: '改动太长，只读了前一部分' } : {})
   }
 }
@@ -684,6 +720,61 @@ function addMember(
 }
 
 /**
+ * 往主对话名单里加一个「团队」（#154 群聊）：`team: true` 的成员才是群分发派得到的对象。
+ *
+ * 两条路（与 `joinTeam` 对应）：
+ *  - 给 `sessionId`：**把已有会话拉进群**——会话 `parentId` 改为群 id、历史保留、会话 id 不变；
+ *    名字按调用方给的（缺省用会话标题），不改它原来的标题（用户自己起的名字不能被我顶掉）；
+ *  - 不给 `sessionId`：走 `addMember` 新建一个成员会话当团队。
+ *
+ * 只记账与建档（内存 + 磁盘）；**建 worktree、失败回滚都在 `team-worktree.ts` 的 `joinTeam`**——
+ * 这里不碰目录，免得两处各建一份。
+ */
+export function addTeamMember(
+  main: StoredSession,
+  p: { name: string; duty: string; sessionId?: string }
+): { ref: MemberRef; created: boolean } | string {
+  if (main.group !== true) return '只有团队群才能加入团队。'
+  const name = p.name.trim()
+  if (!p.sessionId) {
+    const r = addMember(main, {
+      name,
+      root: null,
+      duty: p.duty,
+      origin: 'created',
+      personaId: DEFAULT_PERSONA_ID
+    })
+    if (typeof r === 'string') return r
+    r.ref.team = true
+    saveProject(main.id)
+    return { ref: r.ref, created: true }
+  }
+  // 拉已有会话：同一条会话已在群里（不管名字）→ 幂等由调用方（joinTeam）判，这里只处理「不在群里」的新增
+  const sub = getSession(p.sessionId)
+  if (!sub) return '要拉进来的会话不存在。'
+  if (main.members?.some((m) => !m.removed && m.name.toLowerCase() === name.toLowerCase()))
+    return `群里已有叫「${name}」的团队了，换个名字。`
+  if (activeMembers(main.members).length >= MAX_MEMBERS)
+    return `成员已满 ${MAX_MEMBERS} 个，请先请用户在成员卡片里移除一个。`
+  const ref: MemberRef = {
+    sessionId: sub.id,
+    name,
+    origin: 'created',
+    personaId: sub.personaId ?? DEFAULT_PERSONA_ID,
+    root: null,
+    duty: p.duty,
+    addedAt: Date.now(),
+    team: true
+  }
+  ref.shape = seededShape(ref.sessionId)
+  sub.parentId = main.id
+  saveProject(sub.id)
+  main.members = [...(main.members ?? []), ref]
+  saveProject(main.id)
+  return { ref, created: true }
+}
+
+/**
  * 用户在成员会话里说话，而主智能体派来的任务还没做完（被停止、出错，或 Deva 重启中断了，见 MemberRef.openTasks）：
  * 这一轮算接着做这几项——任务标题不变，结束时照常交回主对话（成员以自己的身份回复，或按派任务时的 wake 档位唤醒主智能体）。
  * 停止时排给主智能体、还没送到的「已停止」通知随之作废。返回是否接上了。
@@ -702,7 +793,9 @@ export function resumeMemberTask(sub: StoredSession, model: ChatModelConfig): bo
       wake: openTaskWake(o),
       group: o.group,
       task: o.task ?? ref.task ?? '',
-      delivered: true
+      delivered: true,
+      // 接着做时保留「会不会动代码」：它是群聊两档的凭据，丢了会把交差误判成发言。
+      ...(o.codeChange === true ? { codeChange: true } : {})
     }))
   )
   const ids = new Set(open.map((o) => o.toolUseId))
@@ -775,7 +868,8 @@ function createMember(main: StoredSession, rawName: string, folder: string, duty
   const name = rawName.replace(/^@+/, '').trim()
   const fail = (content: string, summary = '未能添加成员'): MemberToolResult => ({ content, summary, isError: true })
   if (!name) return fail('缺少成员名（name）。')
-  if (name.length > 16 || /[\s@]/.test(name)) return fail('成员名请用 2～6 个字、不含空格和 @，如「前端」。')
+  if (name.length > MEMBER_NAME_MAX || /[\s@]/.test(name))
+    return fail(`成员名最多 ${MEMBER_NAME_MAX} 个字、不含空格和 @，如「前端」。`)
   const mainRoot = main.focusRoot ?? null
   // 没给文件夹 = 不指定：成员没有工作目录（不跟随主对话），用户之后可以在成员的对话里为它选。
   // 相对路径以主对话的当前工作目录为基准：挂载的工作区，没挂载时是主角色的默认工作区（同主对话的文件工具，见 role-home.ts）。
@@ -830,8 +924,11 @@ function sendToMember(
   note: string,
   toolUseId: string,
   model: ChatModelConfig,
+  /** 派单时要求的唤醒档位；没传（undefined）走 effectiveWake 的缺省档（普通会话 now、群会话 group）。 */
   wake: MemberWake | undefined,
-  group: string
+  group: string,
+  /** 这一项会不会动代码 / 产出交付物（群聊两档的凭据，见 effectiveWake）。 */
+  codeChange?: boolean
 ): MemberToolResult {
   const sub = getSession(member.sessionId)
   if (!sub)
@@ -845,7 +942,7 @@ function sendToMember(
     return { content: '缺少任务标题（task）。', summary: '缺少任务', isError: true }
   const owner = personaName(main)
   // 交差后实际怎么走（回流主智能体还是成员直接回复用户）：回执说实话必须与交付时同一判定（见 effectiveWake）。
-  const eff = effectiveWake(main, { wake })
+  const eff = effectiveWake(main, { wake, codeChange })
   const first = !sub.messages.some((m) => m.role === 'user')
   const busy = busySessions.has(sub.id)
   // 不附用户原话：任务由主智能体理解后派发，说明（message）由它写完整；首次派发附上主对话最近几轮作背景。
@@ -867,17 +964,26 @@ function sendToMember(
     toolUseId,
     // 缺省档（没传 wake）在落盘时定成具体的档位（经 effectiveWake 同一个入口），重启后 resumeMemberTask 读回来
     // 才是「普通会话 now / 群会话 group」；显式 never 仍原样落盘，交差时现读开关（不冻结开关状态）。
-    wake: wake ?? effectiveWake(main, { wake }),
+    wake: wake ?? effectiveWake(main, { wake, codeChange }),
     group,
     task: title,
-    at: Date.now()
+    at: Date.now(),
+    ...(codeChange === true ? { codeChange: true } : {})
   }
   member.task = title
   // 正忙：追加在手上的任务后面，各自交差；空闲：取代没做完的旧任务（主智能体重新派了）。
   setOpenTasks(member, busy ? [...prevOpen, open] : [open])
   saveProject(main.id)
   const prevDispatches = memberDispatches.get(sub.id) ?? []
-  const dispatch: MemberDispatch = { toolUseId, model, wake, group, task: title, delivered: !busy }
+  const dispatch: MemberDispatch = {
+    toolUseId,
+    model,
+    wake,
+    group,
+    task: title,
+    delivered: !busy,
+    ...(codeChange === true ? { codeChange: true } : {})
+  }
   setDispatches(sub.id, busy ? [...prevDispatches, dispatch] : [dispatch])
   // 同一组里再派给已交差的成员：它又在做了，从「已完成」里拿掉。
   const groupDone = memberGroupDone.get(group)
@@ -1361,7 +1467,17 @@ export async function mainMemberTool(
     }
   }
   if (tc.name === 'member_stop') return stopMember(main, member)
-  return sendToMember(main, member, str('task'), str('message'), tc.id, model, parseWake(a), turnId)
+  return sendToMember(
+    main,
+    member,
+    str('task'),
+    str('message'),
+    tc.id,
+    model,
+    parseWake(a),
+    turnId,
+    parseCodeChange(a)
+  )
 }
 
 /**

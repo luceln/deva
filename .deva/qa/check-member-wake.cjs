@@ -603,10 +603,11 @@ function evaluate(m, src) {
     )
     const sm = functionBodyOf(code, 'sendToMember')
     /*
+     * #154 的 codeChange 让回执判定必须传 `{ wake, codeChange }`（群聊两档凭据），锚点随之更新。
      * 必须断言 `const eff = effectiveWake(...)` 这一整句：`sendToMember` 里写 OpenTask 那一行也调
-     * 同样的 `effectiveWake(main, { wake })`，只查片段的话把回执改成 `const eff = wake` 仍会假绿。
+     * 同样的 `effectiveWake(main, { wake, codeChange })`，只查片段的话把回执改成 `const eff = wake` 仍会假绿。
      */
-    const effCall = 'const eff = effectiveWake(main, { wake })'
+    const effCall = 'const eff = effectiveWake(main, { wake, codeChange })'
     say(
       '16b',
       'sendToMember 的回执文案经 effectiveWake（不再直接看原始 wake 参数）',
@@ -759,11 +760,12 @@ const MUTATIONS = [
   {
     name: 'write-path-legacy-bool',
     desc: '写路径改回布尔 `reportToMe`（落盘记录不带 wake → planConclusion 静默当 never）',
-    // #224 起 sendToMember 写 OpenTask 是对象字面量（wake 那行走缺省档），所以锚点从整行对象改成 `wake:` 那一行。
+    // #224 起 sendToMember 写 OpenTask 是对象字面量（wake 那行走缺省档，且带 #154 的 codeChange），
+    // 所以锚点从整行对象改成 `wake:` 那一行。
     apply: (src) =>
       mustReplace(
         src,
-        'wake: wake ?? effectiveWake(main, { wake }),',
+        'wake: wake ?? effectiveWake(main, { wake, codeChange }),',
         "reportToMe: wake !== 'never',",
         'sendToMember 写 OpenTask 的 wake 那行'
       ),
@@ -775,8 +777,8 @@ const MUTATIONS = [
     apply: (src) =>
       mustReplace(
         src,
-        'wake: wake ?? effectiveWake(main, { wake }),',
-        '// 旧字段 reportToMe 已废，不要再写它' + String.fromCharCode(10) + '    wake: wake ?? effectiveWake(main, { wake }),',
+        'wake: wake ?? effectiveWake(main, { wake, codeChange }),',
+        '// 旧字段 reportToMe 已废，不要再写它' + String.fromCharCode(10) + '    wake: wake ?? effectiveWake(main, { wake, codeChange }),',
         'sendToMember 写 OpenTask 的 wake 那行'
       ),
     expect: []
@@ -844,7 +846,7 @@ const MUTATIONS = [
   {
     name: 'receipt-raw-wake',
     desc: 'sendToMember 的回执回到原始 wake 参数（提示与实际走的支不一致）',
-    apply: (src) => mustReplace(src, 'const eff = effectiveWake(main, { wake })', 'const eff = wake', 'sendToMember 的回执判定'),
+    apply: (src) => mustReplace(src, 'const eff = effectiveWake(main, { wake, codeChange })', 'const eff = wake', 'sendToMember 的回执判定'),
     expect: ['16b']
   },
   {

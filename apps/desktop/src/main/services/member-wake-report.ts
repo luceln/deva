@@ -63,13 +63,17 @@ export function setMemberWakeReportDefault(enabled: boolean): boolean {
  * `session.memberWakeReport` 显式设过就按它（会话层覆盖全局）；`undefined`（从没设过、用户选了「恢复跟随
  * 全局」、以及本功能上线前的旧会话）按全局默认。`session` 缺失（会话已删 / 还没建档）时不启用本开关，保持原行为。
  */
-export function memberWakeReportOn(session: { memberWakeReport?: boolean } | undefined): boolean {
+export function memberWakeReportOn(
+  session: { memberWakeReport?: boolean; group?: boolean } | undefined
+): boolean {
   if (!session) return false
   /*
-   * 群聊层（#154）：`group === true` 的会话在交差档恒回流、任何设置都关不掉——落 `group` 字段时在这一行前面
-   * 补 `if ((session as { group?: boolean }).group === true) return true`。
-   * 全仓现在还没有群标记（`MemberRef.origin` 只有 created / mention），别用「有成员」或「有 focusRoot」猜。
+   * 群聊层（#154）：`group === true` 的会话在交差档恒回流、任何设置都关不掉——优先于会话设置与全局默认。
+   *
+   * 只管**交差档**（`chat-members.ts` 的 `effectiveWake`）：发言档（`wake === 'never'` 且 `codeChange !== true`）
+   * 的豁免判在 effectiveWake 里、根本不经过这里；这里的 true 意思只是「一切交差都回流群管理」。
    */
+  if (session.group === true) return true
   const v = session.memberWakeReport
   if (v === true || v === false) return v
   return readMemberWakeReportDefault()

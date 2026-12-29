@@ -111,6 +111,16 @@ export interface MemberReport {
   needsVerdict: boolean
   /** 改动涉及的文件（相对仓库根）；空 = 没有改动可取。 */
   files: string[]
+  /**
+   * 判据结果（团队交差结构 = 摘要 + 判据结果 + 链接）：成员交差正文里以「验证 / 判据 / 测试」开头的行，
+   * 每条压成一行（截断到 200 字）。空数组 = 这次交差没写验证怎么做的；老消息同样给空数组，不是缺字段。
+   */
+  checks: string[]
+  /**
+   * 出处链接：成员交差正文里的 http(s) 地址，按出现顺序去重、最多 5 条。
+   * 空数组 = 这次交差没带链接。
+   */
+  links: string[]
   /** 改动没取到 / 被截断了，判断只在有限信息上做出（卡片上如实说明）。 */
   diffNote?: string
   /** 根会话的判断（边车；没提交时缺省 → 卡片显示「等它看过改动后给判断」）。 */
@@ -317,6 +327,15 @@ export interface ChatCreateSessionRequest {
    */
   seed: ChatSeed
   /**
+   * 这条新建的会话是「团队群」（#154）吗。缺省 = 普通会话。
+   *
+   * 有 `group` 就不建 worktree、不选目录：它只引用 `baseRepo` 作分支起点，方向是「先建群、再把团队拉进来」。
+   * 与 `ChatSetGroupRequest.group` 同义（一个是新建时带，一个是之后「转为团队群」）。
+   */
+  group?: boolean
+  /** 群会话的分支起点仓库根（绝对路径）：`group === true` 时用。见 StoredSession.baseRepo。 */
+  baseRepo?: string
+  /**
    * `seed.kind === 'dispatch'` 时，预览时拿到的 `revision`（并发防护）。
    *
    * 主进程比对：与此刻历史的 revision 不一致 → 拒绝新建。理由：用户在卡上勾选期间
@@ -438,6 +457,121 @@ export interface ChatSetArchivedRequest {
   sessionId: string
   archived: boolean
 }
+
+/**
+ * 设为团队群 / 取消（#154，见 chat:set-group）。「转为团队群」就是把一条已有会话打成群管理：
+ * 历史与原有成员原样保留（它们仍是会话内成员，不升级为团队），只多一个群标记与分支起点仓库。
+ */
+export interface ChatSetGroupRequest {
+  sessionId: string
+  /** true = 转为团队群；false = 取消群标记（回到普通会话；已建的团队 worktree 保留）。 */
+  group: boolean
+  /** 分支起点仓库根（绝对路径）。`group === true` 时必填：团队 worktree 从它的 `dev` HEAD 切。 */
+  baseRepo?: string
+}
+
+/** 把一个已有会话拉进群当「团队」（#154，见 chat:add-team）：入群 + 自动建 worktree。 */
+export interface ChatAddTeamRequest {
+  /** 群会话（群管理）的 id。 */
+  sessionId: string
+  /** 要拉进群的会话 id；省略则新建一个团队会话（配 `name` / `duty`）。 */
+  memberSessionId?: string
+  /** 新团队的名称（最多 16 个字，同一群内唯一）。`memberSessionId` 给出时按该会话自己取。 */
+  name?: string
+  /** 一句话职责。 */
+  duty?: string
+}
+
+/**
+ * 加入团队的结果（`chat:add-team`）。**失败已回滚、可重试**；重复点幂等。
+ *
+ * 刻意做成带 `ok` 的判别联合：界面要能分清「加进去了 / 本来就在（`already`）/ 为什么没加成」，
+ * 不能把任何失败报成成功。
+ */
+export type ChatAddTeamResult =
+  | {
+      ok: true
+      /** 群名单里的那一条（`team: true`）。 */
+      memberId: string
+      name: string
+      /** 团队分支（`team/<slug>`）。 */
+      branch: string
+      /** 团队工作副本目录（= 团队会话的 focusRoot）。 */
+      path: string
+      /** 真 = 这个团队本来就在群里（重复点），这次什么都没建。 */
+      already?: boolean
+    }
+  | { ok: false; message: string }
+
+/**
+ * 群分发判定的一句落点（`chat:group-dispatch`）。
+ *
+ * 五选一的判定由群管理（主智能体）做，**「该不该建卡、还是追加」由主进程定**：
+ * 判准（用户 2026-12-24 拍板）——会动代码 / 产出交付物就必须有看板记录（建草稿卡），
+ * 纯聊天问答不建；同一句话重发判重命中 → 按「追加」处理、不新建卡。
+ */
+export type ChatGroupRoute = 'chat' | 'discuss' | 'new-task' | 'append' | 'ask'
+
+export interface ChatGroupDispatchResult {
+  route: ChatGroupRoute
+  /** 新建或判重命中的那张卡；纯聊天 / 讨论 / 判不准 / 空群时为 null。 */
+  card: { id: string; seq: number; draft: boolean; duplicated: boolean } | null
+  /** 给模型 / 界面的一句话说明（空串 = 无话可说）。 */
+  note: string
+}
+
+/**
+ * 停掉某个成员 / 团队（`chat:stop-member`，#154 群聊 P0-5：群里直接停掉某个团队）的结果。
+ *
+ * **停止 ≠ 移除**：团队还在群里（`removed` 不动），只是中止它在跑的这一轮、并把它的后台子任务一并停掉。
+ * `tasks` 是停完后的**回读值**（读 `backgroundSubagents` 的实际状态），不是拿「总数 - 停掉数」算出来的假设值。
+ * 找不到这个成员时回 `{ ok: false, turnAborted: false, tasks: { total: 0, stopped: 0, remaining: 0 } }`。
+ */
+export interface ChatStopMemberResult {
+  /** 找到了这个成员并执行了停止。 */
+  ok: boolean
+  /** 该成员的会话当时有在跑的回合、且被中止了（没有回合 → false）。 */
+  turnAborted: boolean
+  /** 该成员会话的后台子任务（`backgroundSubagents`）状态。 */
+  tasks: {
+    /** 停止前登记在跑的数量。 */
+    total: number
+    /** 本次成功叫停的数量。 */
+    stopped: number
+    /** 回读：停完后仍未叫停（还在跑）的数量，正常为 0。 */
+    remaining: number
+  }
+}
+
+/**
+ * 改群里的一个团队名（`chat:rename-team`，#154 群头部团队胶囊上的铅笔）。
+ *
+ * **只改台账上的名字与团队会话标题，不改 `team/<slug>` 分支名**（分支已建出、可能已有提交在上面）。
+ * 校验与 `chat:add-team` 同一套：不超过 16 个字、不含空白与 `@`、群里不重名（大小写不敏感）。
+ */
+export interface ChatRenameTeamRequest {
+  /** 群会话（群管理）的 id。 */
+  sessionId: string
+  /** 要改名的那个团队会话 id。 */
+  memberSessionId: string
+  /** 新名字（最多 16 个字，不含空格与 @）。 */
+  name: string
+}
+
+/** 改团队名的结果：成功回最终团队名。 */
+export type ChatRenameTeamResult = { ok: true; name: string } | { ok: false; message: string }
+
+/**
+ * 换群管理角色（`chat:set-group-persona`，#154 P1-1 群设置）：只改群会话自己的 `personaId`。
+ * 角色必须存在。不动成员、不动历史。
+ */
+export interface ChatSetGroupPersonaRequest {
+  sessionId: string
+  personaId: string
+}
+
+/** 换群管理角色的结果：成功回落盘的角色 id。 */
+export type ChatSetGroupPersonaResult = { ok: true; personaId: string } | { ok: false; message: string }
 
 // ── 模型可用性 / 批量替换（见 services/model-availability.ts、model-swap.ts）──
 

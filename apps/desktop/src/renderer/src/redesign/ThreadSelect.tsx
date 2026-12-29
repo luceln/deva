@@ -11,6 +11,7 @@ import { useTasks } from '../store/tasks'
 import { useI18n } from '../i18n/i18n'
 import { useDialog } from '../components/DialogProvider'
 import { useToast } from '../components/ToastProvider'
+import { isTeamMember } from './GroupThread'
 
 export interface ThreadSelect {
   /** 是否在多选状态。 */
@@ -131,7 +132,11 @@ export function useThreadBatch(
 
   const remove = async (): Promise<void> => {
     const ids = new Set(chosen.map((s) => s.id))
-    const members = chosen.reduce((k, s) => k + (s.members ?? []).filter((m) => !m.removed).length, 0)
+    // #154：团队（`team: true`）不跟着群一起删（解散群只清 parentId），不算进「一并删除的成员」数。
+    const members = chosen.reduce(
+      (k, s) => k + (s.members ?? []).filter((m) => !m.removed && !isTeamMember(m)).length,
+      0
+    )
     const owned = tasks.filter((x) => x.ownerSessionId && ids.has(x.ownerSessionId)).length
     const notes = [
       t('cf.deleteChatsConfirm'),

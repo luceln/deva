@@ -7,6 +7,7 @@
 import { ipcRenderer } from 'electron'
 import type {
   WorktreeBriefView,
+  WorktreeBackfillResult,
   WorktreeCreateFail,
   WorktreeCreateOk,
   WorktreeCreateReq,
@@ -61,6 +62,14 @@ export const worktreeApi = {
   /** 重建：目录被外部删掉后从原分支重新检出。成功与否由主进程回读核对，界面不自行判断。 */
   rebuild: (req: WorktreeRemoveReq): Promise<WorktreeRebuildResult> =>
     ipcRenderer.invoke('worktree:rebuild', req),
+  /**
+   * 回灌（#154）：把 `dev` 的新提交合进**团队分支**（`team/<slug>`）。
+   *
+   * 只认团队分支；冲突时**不自动 abort / reset**，工作副本停在合并中并回 `blockedPaths`，
+   * 由团队会话自己解。`ok:true` + `reason:'up-to-date'` 表示本来就不落后（不是失败）。
+   */
+  backfill: (path: string): Promise<WorktreeBackfillResult> =>
+    ipcRenderer.invoke('worktree:backfill', path),
   /**
    * 合并（spec §4）。检查阶段**重新跑一遍**，不复用 `mergeDryRun` 的结论——
    * 两次之间用户可能清了改动、agent 也可能又提交了，复用旧结论等于跳过检查。

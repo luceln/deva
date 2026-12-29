@@ -43,7 +43,9 @@ type Menu = 'context' | 'model' | 'effort'
 export function ModelPanel(): React.JSX.Element {
   const { t } = useI18n()
   const { activeModel, providers, setActiveModel, activeEffort, setActiveEffort } = useModels()
-  const { currentBinding, currentSessionId, sessions, brokenModels } = useChatState()
+  // #154：用 allSessions——团队会话（不在顶层 sessions 里）自己的模型 / 失效判定也查得到；
+  // 它名下的成员会话要反查回它这条团队（而不是群）。
+  const { currentBinding, currentSessionId, allSessions: sessions, brokenModels } = useChatState()
   const { setSessionModel, setSessionEffort } = useChatActions()
   const [open, setOpen] = useState<Menu | null>(null)
   /**
@@ -228,8 +230,17 @@ interface BrokenInfo {
  * 当前会话所属的主对话 id：成员会话不进 sessions 列表（名单挂在主对话上），得反查。
  * 与 ChatFirstShell 的 memberOf 同法；批量替换的范围也是「主对话 + 名下成员」，与主进程 scan 的口径一致。
  */
-export function mainIdOf(sessions: { id: string; members?: { sessionId: string }[] }[], currentSessionId: string): string {
-  return sessions.find((s) => s.members?.some((m) => m.sessionId === currentSessionId))?.id ?? currentSessionId
+export function mainIdOf(
+  sessions: { id: string; members?: { sessionId: string; team?: boolean }[] }[],
+  currentSessionId: string
+): string {
+  // #154：`team: true` 的台账条目是群名下的团队（会话），不是成员会话——看团队会话时它算自己的主对话，
+  // 不能反查到群上去（否则模型面板会列成群的名单、批量换模型也会换成群的）。
+  return (
+    sessions
+      .find((s) => s.members?.some((m) => m.sessionId === currentSessionId && m.team !== true))
+      ?.id ?? currentSessionId
+  )
 }
 
 /**

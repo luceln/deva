@@ -5,6 +5,7 @@ import { retryInstall } from './deps'
 import { briefForFocusRoot } from './brief'
 import { removeWorktree } from './remove'
 import { rebuildWorktree } from './rebuild'
+import { backfillWorktree } from './backfill'
 import { readWorktreeRoot, setWorktreeRoot } from './root-setting'
 import { mergeWorktree, setMergeTarget } from './merge'
 import { onWorktreeChanged, onWorktreeProgress, onWorktreeSize } from '../chat-bus'
@@ -80,6 +81,12 @@ export function registerWorktreeIpc(getWin: () => BrowserWindow | null): void {
    * 「提示成功但目录不存在」正是 A34 要抓的那类静默失效。
    */
   ipcMain.handle('worktree:rebuild', (_e, req: WorktreeRemoveReq) => rebuildWorktree(req))
+  /*
+   * 回灌（#154）：把 `dev` 合进**团队分支**（`team/<slug>`）。只认团队分支，别的记录不碰。
+   * 冲突时**不自动 abort**，工作副本停在合并中、回 `blockedPaths` 让团队会话自己解。
+   * 这也是「落后 dev」那条周期提示的手动出口（提示里让用户 / 群管理来点它）。
+   */
+  ipcMain.handle('worktree:backfill', (_e, path: string) => backfillWorktree(path))
   /*
    * ── 根目录设置（worktree 根可配置需求 §9）──
    *

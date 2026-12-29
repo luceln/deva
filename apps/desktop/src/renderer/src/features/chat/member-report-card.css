@@ -94,6 +94,40 @@
   border-inline-start: 2px solid var(--success);
 }
 
+/* ---- 判据结果与出处链接 ----
+ * 成员交差正文里「验证 / 判据 / 测试」开头的行与 http(s) 链接（主进程解析进 MemberReport.checks / links）。
+ * 与步骤列同一条 52px 标签列对齐：左边小标题、右边可换行列表；两段都是空就不画。 */
+.cf-hf__section {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.cf-hf__sub {
+  color: var(--fg-muted);
+  font-size: 11px;
+  line-height: 1.75;
+}
+.cf-hf__list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+.cf-hf__check {
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cf-hf__link {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
 /* ---- 根会话判断 ----
  * 结论一行（能不能合）+ 依据一行（读了什么、据此说什么）。AC8 的核心：
  * 依据里必须出现实际改动内容，而不是「3 个文件」这种计数。 */
@@ -219,7 +253,7 @@
 .cf-hf.is-quiet .cf-hf__body {
   padding: 0 var(--space-3) var(--space-3);
 }
-.cf-hf.is-quiet .cf-hf__steps {
+.cf-hf.is-quiet .cf-hf__body > :last-child {
   margin-bottom: 0;
 }
 /* 纯汇报的正文降一档灰（原型如此）：整块是「不用你管」的消息，与要拍板那块拉开层次。
@@ -268,7 +302,8 @@
 
 /* 窄窗：步骤标签列缩到 44px，给内容多留 8px。 */
 @media (max-width: 720px) {
-  .cf-hf__step {
+  .cf-hf__step,
+  .cf-hf__section {
     grid-template-columns: 44px minmax(0, 1fr);
   }
 }

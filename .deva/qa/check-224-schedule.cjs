@@ -18,8 +18,8 @@
  *     · 普通会话（`main?.group !== true`）→ `'now'`（逐项交差即唤醒）
  *     · 群会话（`main.group === true`）→ `'group'`（攒批）
  *   显式档位原样保留：`'now'` → `'now'`；`'group'` → `'group'`；
- *   `'never'` → 开关开（`memberWakeReportOn(main)`）时 `'group'`，开关关时 `'never'`。
- *   （#154 群聊的发言档 `never + codeChange` 本版不下发，判据里不再有这一条。）
+ *   `'never'` → 开关开（`memberWakeReportOn(main)`）时 `'group'`，开关关时 `'never'`；
+ *   群会话 `'never'` 且 `codeChange !== true` → `'never'`（发言档，不经过开关）。
  *
  *   缺省分支的**那一行**必须是：
  *
@@ -91,7 +91,7 @@ const MATRIX = {
   E2: { acc: 1, layer: '服务', label: '普通会话不传 wake 派两单同组：第一单交差立刻唤醒主智能体（不等第二单）' },
   E3: { acc: 2, layer: '服务', label: '群会话不传 wake 仍按 group 攒批：第一单交差不唤醒，两单都交差才唤醒一次' },
   E4: { acc: 3, layer: '服务', label: "显式 wake:'group' 在普通会话仍按组：第一单不唤醒，两单齐了才唤醒" },
-  E5: { acc: 1, layer: '纯函数', label: "显式 wake:'never' 语义保留：开关开 → group，开关关 → never；缺省档不归开关管（开关关的普通会话缺省仍 now）" },
+  E5: { acc: 1, layer: '纯函数', label: "显式 wake:'never' 语义保留：开关开 → group，开关关 → never，群发言档（never + 不涉代码）→ never" },
 
   S1: { acc: 4, layer: '服务', label: '空：没有成员 / 没有 openTasks 时 scheduleOf 返回 []、不抛；未知会话 id 也返回 []' },
   S2: { acc: 1, layer: '服务', label: 'scheduleOf 行结构：主智能体占第 0 行（state 由 busySessions 派生）、成员行含 wake/group/at/since/last，无 openTasks 时 queue 空' },
@@ -392,27 +392,32 @@ async function main() {
   check('E1', () => {
     const p = []
     /* 缺省（没传 wake）：普通会话 now、群会话 group —— #224 的两条新行为 */
-    const plainDefault = wakeOf(wMainPlain, { wake: undefined })
+    const plainDefault = wakeOf(wMainPlain, { wake: undefined, codeChange: false })
     if (plainDefault !== 'now') p.push(`普通会话 wake 缺省应为 now，实际 ${JSON.stringify(plainDefault)}`)
-    const groupDefault = wakeOf(wMainGroup, { wake: undefined })
+    const groupDefault = wakeOf(wMainGroup, { wake: undefined, codeChange: false })
     if (groupDefault !== 'group') p.push(`群会话 wake 缺省应为 group，实际 ${JSON.stringify(groupDefault)}`)
     /* 显式档位原样保留 */
-    if (wakeOf(wMainPlain, { wake: 'now' }) !== 'now') p.push('显式 now 没保留')
-    if (wakeOf(wMainPlain, { wake: 'group' }) !== 'group') p.push('显式 group 没保留')
-    if (wakeOf(wMainGroup, { wake: 'now' }) !== 'now') p.push('群会话显式 now 没保留')
-    if (wakeOf(wMainGroup, { wake: 'group' }) !== 'group') p.push('群会话显式 group 没保留')
+    if (wakeOf(wMainPlain, { wake: 'now', codeChange: false }) !== 'now') p.push('显式 now 没保留')
+    if (wakeOf(wMainPlain, { wake: 'group', codeChange: false }) !== 'group') p.push('显式 group 没保留')
+    if (wakeOf(wMainGroup, { wake: 'now', codeChange: false }) !== 'now') p.push('群会话显式 now 没保留')
+    if (wakeOf(wMainGroup, { wake: 'group', codeChange: false }) !== 'group') p.push('群会话显式 group 没保留')
     return p.length === 0 ? true : { p }
   })
 
   check('E5', () => {
     const p = []
     /* 显式 never：开关开（默认）→ group；开关关 → never（原语义保留） */
-    const onNever = wakeOf(wMainPlain, { wake: 'never' })
+    const onNever = wakeOf(wMainPlain, { wake: 'never', codeChange: false })
     if (onNever !== 'group') p.push(`普通会话开关开时 never 应为 group，实际 ${JSON.stringify(onNever)}`)
-    const offNever = wakeOf(wMainOff, { wake: 'never' })
+    const offNever = wakeOf(wMainOff, { wake: 'never', codeChange: false })
     if (offNever !== 'never') p.push(`开关关时 never 应为 never，实际 ${JSON.stringify(offNever)}`)
+    /* 群会话发言档：never 且不涉代码 → never；涉代码 → 交差档 group */
+    const speak = wakeOf(wMainGroup, { wake: 'never', codeChange: false })
+    if (speak !== 'never') p.push(`群会话发言档（never + 不涉代码）应为 never，实际 ${JSON.stringify(speak)}`)
+    const code = wakeOf(wMainGroup, { wake: 'never', codeChange: true })
+    if (code !== 'group') p.push(`群会话 never + codeChange 应为 group，实际 ${JSON.stringify(code)}`)
     /* 开关关的会话上，缺省档也还是 now（缺省档不归开关管） */
-    const offDefault = wakeOf(wMainOff, { wake: undefined })
+    const offDefault = wakeOf(wMainOff, { wake: undefined, codeChange: false })
     if (offDefault !== 'now') p.push(`开关关的普通会话 wake 缺省应为 now，实际 ${JSON.stringify(offDefault)}`)
     return p.length === 0 ? true : { p }
   })

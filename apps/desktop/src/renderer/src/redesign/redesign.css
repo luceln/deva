@@ -1964,9 +1964,20 @@ button.cf-rel__warnchip:focus-visible {
   border-radius: var(--radius);
   cursor: pointer;
   min-width: 0;
+  /* 不被右侧团队条挤扁（曾把「Deva」挤成一个 D）；角色名超长时按 max-width 省略 */
+  flex: 0 0 auto;
+  max-width: 240px;
 }
 .cf-idbtn:hover {
   background: var(--bg-hover);
+}
+/* #154 群会话：头部写「群管理」+ 一枚群图标（不是某个角色名）。图标与标题之间用 6px，比默认 12px 紧。 */
+.cf-idbtn--group {
+  gap: 6px;
+}
+.cf-idbtn__groupicon {
+  flex: none;
+  color: var(--accent);
 }
 /* 角色名过长单行省略，不压到右侧窗口控件区。 */
 .cf-idbtn__name {
@@ -3931,6 +3942,33 @@ button.cf-mask__pill:hover {
   gap: 2px;
   color: var(--fg-subtle);
   font-variant-numeric: tabular-nums;
+}
+/* P1-3 投递回执：已收到 / 排队中 / 已读。与前后的文字保持小字、不抢眼。 */
+.cf-ins__state {
+  flex: none;
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-inset);
+  color: var(--fg-muted);
+}
+.cf-ins__state.is-received {
+  color: var(--accent);
+}
+.cf-ins__state.is-read {
+  color: var(--success);
+}
+/* 已读回执阶段：胶囊变淡、不可再撤回。 */
+.cf-ins__pill.is-read {
+  opacity: 0.75;
+}
+/* P1-2 群聊「谁会响应」：输入盒上方一行小字，只在有输入时出现。 */
+.cf-group-hint {
+  margin: 0 0 4px;
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--fg-subtle);
 }
 .cf-hint {
   margin-top: 6px;
@@ -7112,6 +7150,17 @@ body.cf-pop-open * {
   font-size: 11px;
   font-weight: 600;
 }
+/* #154 群聊：成员行上「他在哪个目录 / 分支」（团队各绑一个 worktree）。骨架阶段只是灰字标签，
+   过长截断，完整路径在 title 里。 */
+.cf-members__dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
 .cf-members__state.is-wait {
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
@@ -7527,3 +7576,197 @@ body.cf-pop-open * {
 a.btn {
   text-decoration: none;
 }
+
+/* ── #154 群聊（团队群）：侧栏的群行 / 团队行、群头部团队条、三类发言的小标 ──
+   颜色一律取 styles/tokens.css 的变量，不在这里定义新色值；字号只用 13 / 12 / 11 三档。 */
+
+/* 群行当父行：左边一条主题色竖条，与普通对话行一眼分开（.cf-thread 本身是 grid，这里加一列给 chevron）。 */
+.cf-gthread {
+  display: block;
+}
+.cf-thread--group {
+  position: relative;
+  grid-template-columns: 16px 38px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  padding-left: var(--space-2);
+}
+/* 空群（还没有团队）：没有 chevron 可画，也不占那一列——占着 16px 会把整行（连头像）推右 20px，
+   看着像平白缩进了一级（用户反馈「空群怎么缩进了」）。不占位时按普通对话行对齐：
+   同样的左内边距（--space-3）与栏间距，头像起点与其它会话行齐平。 */
+.cf-thread--group.is-empty {
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: var(--space-3);
+  padding-left: var(--space-3);
+}
+.cf-thread--group::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+  opacity: 0.55;
+}
+.cf-thread--group.is-active::before {
+  opacity: 1;
+}
+.cf-gthread__chev {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 22px;
+  border: none;
+  background: transparent;
+  color: var(--fg-subtle);
+  cursor: pointer;
+  border-radius: var(--radius-sm, 6px);
+  padding: 0;
+}
+.cf-gthread__chev:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+
+/* 缩进挂在群行下面的团队会话：左引导线 + 头像小一号、标题小一档。 */
+.cf-gthread__kids {
+  position: relative;
+  margin: 0 0 var(--space-1) 22px;
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
+}
+.cf-thread--team {
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  padding: 5px var(--space-2);
+}
+.cf-thread--team .cf-thread__face {
+  width: 28px;
+  height: 28px;
+}
+.cf-thread--team .cf-thread__title {
+  font-size: 12px;
+  font-weight: 500;
+}
+.cf-thread--team .cf-thread__time {
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.cf-thread--team .cf-thread__sub {
+  margin-top: 1px;
+}
+.cf-thread--team .cf-thread__owner {
+  font-size: 11px;
+}
+.cf-thread--team.is-working .cf-thread__time {
+  color: var(--accent);
+}
+
+/* 群头部的团队入口：照成员入口（.cf-members__entry「👥 N」）收成一枚紧凑胶囊——层叠图标（Layers，与成员的
+   Users 区分）+ 最多 3 枚叠放头像 + 计数（如「5 个团队」）；只有一个团队时直接写团队名。
+   点开下拉（.cf-members__dd）列出全部团队：头像 + 名字 + 分支 + 状态，行尾铅笔改名。
+   一枚入口而非「一枚团队一枚长胶囊」：团队最多 10 位也不会把头部撑高、挤扁角色名。 */
+.cf-gteambar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  -webkit-app-region: no-drag;
+}
+/* 叠放头像的外圈用头部底色（.cf-conv 的 --bg），默认的 --ring 是面板色，在头部会显出一圈异色 */
+.cf-gteambar .cf-avstack {
+  --ring: var(--bg);
+}
+.cf-gteambar__icon {
+  flex: none;
+  color: var(--fg-subtle);
+}
+.cf-gteambar__full {
+  white-space: nowrap;
+}
+.cf-gteambar__short {
+  display: none;
+  white-space: nowrap;
+}
+.cf-gteam__state {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.cf-gteam__state.is-working {
+  color: var(--accent);
+}
+/* 四态另外两档：等你处理（警示色）与失败（危险色）。空闲沿用默认灰。 */
+.cf-gteam__state.is-wait {
+  color: var(--warning);
+}
+.cf-gteam__state.is-failed {
+  color: var(--danger);
+}
+.cf-gteam__dd {
+  right: auto;
+}
+/* 下拉行里状态签推到行尾（同成员下拉里「在等你处理」的位置） */
+.cf-gteam__dd .cf-gteam__state {
+  margin-left: auto;
+  flex: none;
+}
+/* 行尾铅笔：复用 .cf-members__del 的尺寸与悬停显形，悬停只提亮、不变红（它不删东西） */
+.cf-gteam__edit:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+/* 行尾停止 / 重试：同铅笔尺寸，悬停只提亮不抢眼（停止用危险色更易认出）。 */
+.cf-gteam__stop:hover {
+  background: var(--bg-hover);
+  color: var(--danger);
+}
+.cf-gteam__retry:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+}
+/* 侧栏团队行：在等你处理 / 上次失败时的行尾状态色（与胶囊下拉同口径）。 */
+.cf-thread--team.is-wait .cf-thread__time {
+  color: var(--warning);
+}
+.cf-thread--team.is-failed .cf-thread__time {
+  color: var(--danger);
+}
+/* 窄窗口（≤1080；窗口最小宽 940px）：收起头像叠放与完整文案，只留图标 + 数字（单个团队仍留名字），
+   团队再多头部也只有一行。完整计数在入口的 title / aria-label 与下拉标题里。 */
+@media (max-width: 1080px) {
+  .cf-gteambar__stack,
+  .cf-gteambar__full {
+    display: none;
+  }
+  .cf-gteambar__short {
+    display: inline;
+  }
+}
+
+/* 三类发言的小标：「团队」（轻量，跟在名字后）与「汇总」（群管理汇总那一块）。 */
+.cf-gtag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm, 6px);
+  background: var(--bg-hover);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  vertical-align: 1px;
+}
+.cf-gtag--summary {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+/* 群管理汇总单独一块：左侧一条竖线把「这一条是收口」与团队各自的发言分开。 */
+.cf-msg.is-gsummary .msg__content {
+  border-left: 2px solid var(--border-strong);
+  padding-left: var(--space-3);
+}
+

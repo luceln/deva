@@ -20,9 +20,18 @@ import type {
   ChatSeedPreviewRequest,
   ChatSeedPreviewResult,
   ChatSendRequest,
+  ChatAddTeamRequest,
+  ChatAddTeamResult,
+  ChatGroupRoute,
   ChatSetArchivedRequest,
   ChatSetEffortRequest,
   ChatSetFocusRequest,
+  ChatSetGroupRequest,
+  ChatStopMemberResult,
+  ChatRenameTeamRequest,
+  ChatRenameTeamResult,
+  ChatSetGroupPersonaRequest,
+  ChatSetGroupPersonaResult,
   ChatSetModelRequest,
   ChatStreamEvent,
   BlockedProviderRef,
@@ -133,6 +142,10 @@ import { resolveReqWithTestGate, type ReqDecision, type ResolveReqResult } from 
 import { cancelBackground, stopBackgroundSubagent, wakeForNotices } from './background-tasks'
 import { pendingHandoffs } from './chat-task-handoff'
 import { memberDispatches, memberGroupDone, markMemberSetting, resolveReport, setMemberFolder, setOpenTasks } from './chat-members'
+// 团队群（#154）：加入团队即开工作副本 / 转为团队群 / 群分发建草稿卡（落点见 team-worktree.ts 文件头）
+import { detachTeamSessions, joinTeam, planGroupDispatch, setSessionGroup, checkBaseRepo } from './team-worktree'
+// 群管理动作（改名 / 换群管理角色）：处理函数在 group-admin.ts，这里只注册 IPC 转调。
+import { renameTeamInGroup, setGroupPersona } from './group-admin'
 // 回传块解析：pruneReports 按「消息正文里还解析得出这个交差 id」判断记录是否还该留着。
 import { parseReportBlock } from './members'
 // 收尾步思考边车的键（#195）：剪记录时按消息里的 text 块重算锚点。
@@ -596,11 +609,23 @@ function setArchived(sessionId: string, archived: boolean): boolean {
   return ok
 }
 
-/** 删除对话：主对话连同成员会话一并删除；在它里面运行的定时任务改为独立运行（任务与任务对话保留）。 */
+/**
+ * 删除对话：主对话连同成员会话一并删除；在它里面运行的定时任务改为独立运行（任务与任务对话保留）。
+ *
+ * **团队群例外（#154，用户 2026-12-27 拍板）**：删群**不连带删团队会话**——只把团队会话的
+ * `parentId` 清掉（从群里摘掉），会话文件、它的历史与它绑的 worktree 都保留。
+ * 理由：团队会话是「一个团队 + 一份独立工作副本」，删群只是不想要这个群了，不该顺手销毁
+ * 还在分支上没合并走的工作。
+ */
 function deleteSessionAll(sessionId: string): void {
-  const members = getSession(sessionId)?.members ?? []
+  const session = getSession(sessionId)
+  const members = session?.members ?? []
+  const isGroupSession = session?.group === true
+  if (isGroupSession) {
+    detachTeamSessions(session ?? { id: sessionId })
+  }
   purgeSession(sessionId)
-  for (const m of members) purgeSession(m.sessionId)
+  if (!isGroupSession) for (const m of members) purgeSession(m.sessionId)
   releaseTasksOwnedBy(sessionId)
   publishSessionsChanged()
 }
@@ -1029,12 +1054,33 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
           ? personaWorkspace(personaId)
           : focusRoot
       /*
+       * 团队群（#154）：新建时就能建群（界面「新建会话菜单 › 团队群」）。群**不绑工作目录**
+       * （`focusRoot` 空），只引用 `baseRepo` 作团队分支的起点，所以：
+       *  - 仓库校验（git 仓库 + 有 `dev` 分支）在建会话**之前**做完，不合格直接拒、不留半条会话（X4）；
+       *  - 跳过下面那道路径占用检查（没有路径可占）。
+       */
+      const wantGroup = payload.group === true
+      const groupRepo = (payload.baseRepo ?? '').trim()
+      if (wantGroup) {
+        if (!groupRepo)
+          return {
+            ok: false,
+            error: isEn()
+              ? 'Pick a project repository for the team group (team branches start from its `dev`).'
+              : '请为团队群选一个项目仓库：团队分支从它的 dev 分支切出。'
+          }
+        const chk = checkBaseRepo(groupRepo)
+        if (!chk.ok) return { ok: false, error: chk.message }
+      }
+      /*
        * 建会话时带的路径同样要过占用检查（W2 / AC2）：这是「界面新建对话并直接指定工作区」的入口，
        * 与 `chat:set-focus` 是两条独立通道，只堵后者会从这里漏过去。
        * 新建的会话自己还不存在，`sessionId` 传进去只用于「排除自己」，此时它本来也不在列表里。
        */
-      const free = checkWorkspaceFree(target ?? null, sessionId)
-      if (!free.ok) return { ok: false, error: free.message }
+      if (!wantGroup) {
+        const free = checkWorkspaceFree(target ?? null, sessionId)
+        if (!free.ok) return { ok: false, error: free.message }
+      }
       /*
        * 模型回退（真机 bug）：协议里 `modelRef` 是**可选**的，UI 路径必传所以界面不触发，但远程通道 / 脚本
        * 这类入口可能不带它。早先直接把 `model: modelRef` 塞进 ensureSession，空串落库 → 之后每轮
@@ -1091,13 +1137,23 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
       // 而它是「建档 + 绑定工作区」的唯一收口，挡在收口上才不会漏。
       ensureSession(sessionId, {
         personaId,
-        focusRoot: target,
+        // 群会话不挂目录（群自己不干活，团队各有自己的 worktree）
+        focusRoot: wantGroup ? null : target,
         model: effectiveModelRef,
         focusRootGuard: (root) => {
           const r = checkWorkspaceFree(root, sessionId)
           return r.ok ? null : r.message
         }
       })
+      // 群标记与分支起点仓库：与「转为团队群」（chat:set-group）同一套字段落盘（M3）
+      if (wantGroup) {
+        const gs = getSession(sessionId)
+        if (gs) {
+          gs.group = true
+          gs.baseRepo = groupRepo
+          gs.focusRoot = null
+        }
+      }
       /*
        * 首条消息在 ensureSession 之后写入：ensureSession 会按需要建档/改名/绑工作区，
        * 提前写 messages 会被它对空会话的初始化覆盖掉。
@@ -1443,6 +1499,34 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     }
   )
 
+  // 停掉某个成员 / 团队（#154 群聊 P0-5：群里直接停掉某个团队）：中止该成员会话在跑的这一轮，
+  // 并把它的后台子任务一并停掉（走 background-tasks 的 stopBackgroundSubagent 同一条，不另写一套）。
+  // 停止 ≠ 移除：不动 `removed`，团队还在群里；手上的任务照 member_stop 的语义作废。
+  // 返回的是**回读**的实际状态（不是假设值）：回合是否被中止、后台任务停掉几个、停完后还有几个没叫停。
+  ipcMain.handle(
+    'chat:stop-member',
+    (_e, sessionId: string, memberSessionId: string): ChatStopMemberResult => {
+      const main = getSession(sessionId)
+      const ref = main?.members?.find((m) => m.sessionId === memberSessionId && !m.removed)
+      if (!main || !ref) return { ok: false, turnAborted: false, tasks: { total: 0, stopped: 0, remaining: 0 } }
+      const turnId = busySessions.get(memberSessionId)
+      if (turnId) abortTurn(turnId)
+      if (ref.openTasks?.length || ref.openTask) {
+        setOpenTasks(ref, [])
+        saveProject(sessionId)
+      }
+      const mine = [...backgroundSubagents.entries()].filter(([, b]) => b.sessionId === memberSessionId)
+      let stopped = 0
+      for (const [toolUseId] of mine) if (stopBackgroundSubagent(memberSessionId, toolUseId)) stopped++
+      // 回读：停在停完之后，数 backgroundSubagents 里该会话还没被叫停（仍在跑）的条数，不拿 total - stopped 顶替。
+      const remaining = [...backgroundSubagents.values()].filter(
+        (b) => b.sessionId === memberSessionId && !b.stoppedByUser
+      ).length
+      publishSessionsChanged()
+      return { ok: true, turnAborted: !!turnId, tasks: { total: mine.length, stopped, remaining } }
+    }
+  )
+
   // 内置浏览器：对话有进行中的回合或后台子智能体时，后台网页不按短时限回收（见 browser/pages.ts BACKGROUND_CLOSE_MS）
   setBrowserSessionBusyCheck(
     (sessionId) => busySessions.has(sessionId) || [...backgroundSubagents.values()].some((b) => b.sessionId === sessionId)
@@ -1665,6 +1749,50 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('chat:dispatch-response', (_e, payload: DispatchResponse): { ok: boolean } => ({
     ok: answerDispatch(payload)
   }))
+
+  // ── 团队群（#154）──
+  // 设为 / 取消团队群（「转为团队群」）：打 group 标记 + 选分支起点仓库。历史与原有成员原样保留
+  // （原成员仍是会话内成员，不升级为团队）。非 git 项目 / 没有 dev 分支在改字段之前就拒。
+  ipcMain.handle(
+    'chat:set-group',
+    (_e, payload: ChatSetGroupRequest): { ok: true } | { ok: false; message: string } =>
+      setSessionGroup(payload.sessionId, payload.group === true, payload.baseRepo)
+  )
+  // 加入团队（入群即开工作副本）：建 worktree + 绑定目录；失败已回滚、可重试；重复点幂等（回 already）。
+  // 结果要**过一遍协议形状**（MemberRef 是主进程内部类型，不进 shared），别把内部对象整份扔给渲染层。
+  ipcMain.handle('chat:add-team', async (_e, payload: ChatAddTeamRequest): Promise<ChatAddTeamResult> => {
+    const r = await joinTeam(payload.sessionId, payload)
+    if (!r.ok) return { ok: false, message: r.message }
+    return {
+      ok: true,
+      memberId: r.member.sessionId,
+      name: r.member.name,
+      branch: r.branch,
+      path: r.path,
+      ...(r.already ? { already: true as const } : {})
+    }
+  })
+  // 群分发的一句判定落点：建草稿卡 / 判重命中按「追加」/ 纯聊天讨论不建卡 / 空群回提示（唯一判定处）。
+  ipcMain.handle(
+    'chat:group-dispatch',
+    (
+      _e,
+      payload: { sessionId: string; route: ChatGroupRoute; text?: string; title?: string }
+    ) => planGroupDispatch(payload)
+  )
+
+  // 改群里的一个团队名（群头部团队胶囊上的铅笔）：只改台账名字与团队会话标题，不动 team/<slug> 分支。
+  ipcMain.handle(
+    'chat:rename-team',
+    (_e, payload: ChatRenameTeamRequest): ChatRenameTeamResult =>
+      renameTeamInGroup(payload.sessionId, payload.memberSessionId, payload.name)
+  )
+  // 换群管理角色（群设置）：只改群会话自己的 personaId，不动成员、不动历史。
+  ipcMain.handle(
+    'chat:set-group-persona',
+    (_e, payload: ChatSetGroupPersonaRequest): ChatSetGroupPersonaResult =>
+      setGroupPersona(payload.sessionId, payload.personaId)
+  )
 
   // 挂上模块级桥接，供远程通道（remote/hub.ts）跨模块直调——与桌面 IPC 走同一套入口。
   chatRuntime = {

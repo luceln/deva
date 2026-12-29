@@ -152,6 +152,90 @@ export const SESSIONS = [
     model: 'preview:deepseek-v4',
     effort: 'default',
     archived: false
+  },
+  /* ── #154 多选「拉已有会话」的极限样例（普通会话，可被拉进群当团队）───────────────────
+     加上面几条普通会话一共 14 条可拉，够一次选 10 个以上（多选极限、群下挂 8+ 团队）。
+     每条各带一个要撞上的边界：
+       · pull_space 标题含空格 → 默认团队名（= 会话标题）含空格，校验拦下、要改名才能加入；
+       · pull_16 标题正好 16 个字 → 刚好卡在 TEAM_NAME_MAX 边界上，通过；
+       · pull_dup 标题「界面」→ 与团队群里已有的团队「界面」重名，红字提示「换个名字」；
+       · 其余 9 条普通短标题，凑数到 14 条（一次选 10 个以上用）。
+     排到最旧（updatedAt 最老），不抢预览首屏，也排在「拉已有会话」清单末尾。 */
+  ...[
+    ['sess_preview_pull_space', '导出 日志 打包', 20],
+    ['sess_preview_pull_16', '十六个字刚好卡在边界上的名字样例', 21],
+    ['sess_preview_pull_dup', '界面', 22],
+    ['sess_preview_pull_4', '备份目录的清理策略', 23],
+    ['sess_preview_pull_5', '模型切换的失败重试', 24],
+    ['sess_preview_pull_6', '手机端原型预览入口', 25],
+    ['sess_preview_pull_7', '日志轮转的保留天数', 26],
+    ['sess_preview_pull_8', '工作区切换的状态丢失', 27],
+    ['sess_preview_pull_9', '看板卡片的归档入口', 28],
+    ['sess_preview_pull_10', '任务重跑的确认文案', 29]
+  ].map(([id, title, days]) => ({
+    id: id as string,
+    title: title as string,
+    createdAt: T0 - 86400000 * (days as number) - 3600000,
+    updatedAt: T0 - 86400000 * (days as number),
+    personaId: 'general',
+    focusRoot: 'E:\\deva',
+    model: 'preview:deepseek-v4',
+    effort: 'default',
+    archived: false
+  })),
+  {
+    /* #154 群聊骨架：团队群（群管理）演练场 —— 头部有「＋ 加入团队」、成员栏每行带目录 / 分支标签。
+       群管理不绑工作目录（`focusRoot: null`），只引用 `baseRepo` 作团队分支起点；两位团队各绑一个
+       worktree（见下面的 `members[].root` 与 `MEMBER_SESSIONS` 的 `mem_group_*`）。
+       名单内联在这一条上（bridge 只给 SESSIONS[0] 挂 `MEMBERS`，其它会话用自己带的）。 */
+    id: 'sess_preview_group',
+    title: '团队群：侧栏层级与加入团队',
+    createdAt: T0 - 86400000 * 16,
+    updatedAt: T0 - 86400000 * 15,
+    personaId: 'general',
+    focusRoot: null,
+    group: true,
+    baseRepo: 'E:\\deva',
+    members: [
+      {
+        sessionId: 'mem_group_front',
+        name: '界面',
+        origin: 'created' as const,
+        personaId: 'persona-front',
+        root: 'E:\\deva-worktrees\\deva-team-ui',
+        duty: '渲染层：侧栏群会话层级、群聊三类发言',
+        addedAt: T0 - 86400000 * 16 + 300000,
+        team: true
+      },
+      {
+        sessionId: 'mem_group_back',
+        name: '后端',
+        origin: 'created' as const,
+        personaId: 'persona-back',
+        root: 'E:\\deva-worktrees\\deva-team-api',
+        duty: '主进程：建群、加入团队与工作副本',
+        addedAt: T0 - 86400000 * 16 + 360000,
+        team: true
+      }
+    ],
+    model: 'preview:deepseek-v4',
+    effort: 'default',
+    archived: false
+  },
+  {
+    /* #154 群聊骨架：**空群**演练场 —— 还没有团队，空消息态出「先加入团队」提示，
+       头部「＋ 加入团队」入口在 0 成员时仍然看得见（它不在 MemberBar 下拉里）。无消息。 */
+    id: 'sess_preview_group_empty',
+    title: '空群：还没把团队拉进来',
+    createdAt: T0 - 86400000 * 18,
+    updatedAt: T0 - 86400000 * 17,
+    personaId: 'general',
+    focusRoot: null,
+    group: true,
+    baseRepo: 'E:\\deva',
+    model: 'preview:deepseek-v4',
+    effort: 'default',
+    archived: false
   }
 ]
 
@@ -286,6 +370,34 @@ export const MEMBER_SESSIONS = [
     effort: 'default' as const,
     archived: false,
     parentId: 'sess_preview_5'
+  },
+  /* #154 群聊骨架：团队群 `sess_preview_group` 的两位团队。各绑一个 worktree 目录（与群成员名单里的
+     `root` 一致），成员栏据此显示目录 / 分支标签。 */
+  {
+    id: 'mem_group_front',
+    title: '界面',
+    createdAt: T0 - 86400000 * 16,
+    updatedAt: T0 - 86400000 * 15 + 60000,
+    personaId: 'persona-front',
+    focusRoot: 'E:\\deva-worktrees\\deva-team-ui',
+    branch: 'team/ui',
+    model: 'preview:deepseek-v4',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_group'
+  },
+  {
+    id: 'mem_group_back',
+    title: '后端',
+    createdAt: T0 - 86400000 * 16,
+    updatedAt: T0 - 86400000 * 15 + 120000,
+    personaId: 'persona-back',
+    focusRoot: 'E:\\deva-worktrees\\deva-team-api',
+    branch: 'team/api',
+    model: '',
+    effort: 'default' as const,
+    archived: false,
+    parentId: 'sess_preview_group'
   }
 ]
 
@@ -756,6 +868,65 @@ export const MESSAGES: Record<string, unknown[]> = {
         { kind: 'text', text: '竖排卡片是本仓已移除的写法，设置区一律用 `.cf-set` 的行结构，所以备份页也改成了行。' }
       ],
       durationMs: 2800
+    }
+  ],
+  /* #154 群聊：团队群 `sess_preview_group` 的一次完整对话，三类发言都在：
+     · 用户提问（右侧气泡）；
+     · 群管理派活（`Deva` 自己的回复，没有 quiet 轮起点）；
+     · 团队以自己身份直连群（发言档）：轮起点是一条 `quiet` 的成员通知（标题「<团队名>已完成：<任务>」），
+       其后的回复以该标题开头 —— 渲染层 `reportOf` 据此画成团队自己的头像 + 名字（与真机同一判法，
+       `main/services/group-stream.ts` 的 `from: 'team'`）；
+     · 群管理汇总（交差回流）：同样先有 quiet 的成员通知，但回复不以标题开头 → 画成群管理（`summary: true`）。 */
+  sess_preview_group: [
+    { role: 'user', text: '两个团队各做一块，做完把结论汇总回群里。', attachments: [] },
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'text',
+          text: '好，我把这两摊事分给两位团队：界面负责侧栏的群会话层级，后端负责建群与加入团队。各自在 dev 切出来的工作副本里做，交差后我把结论汇总回群。'
+        }
+      ],
+      durationMs: 5200
+    },
+    { role: 'user', text: '界面已完成：侧栏群会话层级', attachments: [], notify: true, quiet: true },
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'text',
+          text: '界面已完成：侧栏群会话层级\n\n群会话现在是父行：团队会话缩进挂在它下面，折叠后父行仍显示「2 个团队」与进行中的小点。侧栏只改了渲染层，没有动主进程。'
+        }
+      ],
+      durationMs: 41000
+    },
+    { role: 'user', text: '后端已完成：建群与加入团队', attachments: [], notify: true, quiet: true },
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'text',
+          text: '后端已完成：建群与加入团队\n\n加入团队时先校验再建：同一个名字重复点回原来那条（`already: true`），不会建出第二个工作副本；拉已有会话进群时它的历史原样保留，只把父会话指向群。'
+        }
+      ],
+      durationMs: 38000
+    },
+    { role: 'user', text: '后端已完成：建群与加入团队', attachments: [], notify: true, quiet: true },
+    {
+      role: 'assistant',
+      blocks: [
+        {
+          kind: 'text',
+          text: '两位都交差了，汇总一下：\n1. 界面：侧栏的群会话改成父行，团队会话挂在下面；\n2. 后端：加入团队走「先校验、再建工作副本」，重复点幂等。\n两边都在各自的工作副本里，互不影响；接下来各开一张合并卡，合进 dev 就行。'
+        }
+      ],
+      durationMs: 6400
+    },
+    /* #154 极限：无空格长串（URL + 48 字符的连续串，无空白可断）——验单条消息不撑破群聊布局、不出横向滚动条。 */
+    {
+      role: 'user',
+      text: '顺便看下这个：https://deva.example.com/knowledge/briefs/session-2026-12-23T13-41-07Z/group-layout-extremes-fixture-abcdef0123456789 以及这段没有空格的串 DevaGroupLayoutExtremesFixture0123456789abcdefghijk',
+      attachments: []
     }
   ],
   /* #142 极限长文本样例：一条超长用户消息（中文 ≥60 字 + 一个不换行的长 URL），

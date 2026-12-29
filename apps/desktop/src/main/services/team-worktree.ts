@@ -1,0 +1,511 @@
+/**
+ * 团队群（`#154`）主进程落点：加入团队即开工作副本（worktree）、转为团队群、群分发建草稿卡。
+ *
+ * 方案全文：`notes/proposed/2026-12-24-group-chat-team-worktree.md`（用户 2026-12-24 / 25 / 27 拍板）。
+ *
+ * ## 为什么单独一个文件
+ *
+ * `chat-members.ts` 已经 1800+ 行进文件大小门；群聊这层又只被 `chat.ts` 与 IPC 用，
+ * 不进 `chat-members` 就不会让那个文件再长。依赖方向单向：本文件 → `chat-members` / `chat-store` /
+ * `worktree/*` / `board-*`，它们都不反向 import 本文件（否则成环）。
+ *
+ * ## 三个不变量（改之前先看）
+ *
+ * 1. **入群 = 开工作副本**：`joinTeam` 建完成员立刻建 worktree（从 `baseRepo` 的 `dev` HEAD 切
+ *    `team/<slug>`），**失败回滚成员创建**——绝不留下「没有目录的团队」。
+ * 2. **一团队一 worktree，同一个 worktree 不归两个会话**：建之前按 worktree 路径精确比对
+ *    `listSessions()` 的 `focusRoot`（不用 `checkWorkspaceFree`，它对同树会话免穿透会放行）。
+ * 3. **删团队 / 删群都保留 worktree**（用户 2026-12-24 拍板）：这里只负责摘成员记录，
+ *    清目录与分支是 `worktree:remove` 的事，且它默认也保留分支。
+ */
+import { runGitRawSync } from './git'
+import { publishSessionsChanged } from './chat-bus'
+import { personaName } from './chat-state'
+import { deleteSession as deleteStoredSession, getSession, listSessions, save as saveProject } from './chat-store'
+import { addTeamMember } from './chat-members'
+import { isEn } from '../locale'
+import { activeMembers, MEMBER_NAME_MAX, type MemberRef } from './members'
+import { compareKeyOfPath, slugifyBranch } from './worktree/paths'
+import { createWorktree, precheck } from './worktree/create'
+import { getRecord } from './worktree/store'
+import { findDuplicateCard } from './board-dup'
+import { createCard } from './board-card'
+import { projectOfFocusRoot } from './board-project'
+
+/** 团队名长度上限：与 `create_member` 的成员名口径一致（成员名就是团队名），唯一来源是 `members.ts` 的 `MEMBER_NAME_MAX`。 */
+export const TEAM_NAME_MAX = MEMBER_NAME_MAX
+
+/** 团队名最小长度（1 个字就够：「A」「B」这类单字名也是有效团队名）。 */
+export const TEAM_NAME_MIN = 1
+
+// ── 文案（主进程按界面语言出；界面自己的 i18n 词条见渲染层） ────────────────
+
+/** 空群（一个团队都没有）时给用户 / 模型的那句话。E2 断的就是它。 */
+export function emptyGroupNotice(): string {
+  return isEn()
+    ? 'This team group has no team yet: click “Join team” to add one, then speak again.'
+    : '这个团队群还没有团队：先点「加入团队」加入一个团队，再说话。'
+}
+
+/**
+ * 把 `precheck` / `createWorktree` 的失败原因翻译成**不含 worktree 术语**的普通文案
+ * （方案「失效模式」：给「为团队准备工作副本失败」这类普通文案，不甩 worktree 术语）。
+ *
+ * 不能直接用 `precheck` 的 `message`：那里面有「工作区」「worktree 根目录」这类内部词。
+ */
+function plainCreateFail(reason: string): string {
+  const en = isEn()
+  switch (reason) {
+    case 'not-a-repo':
+      return en
+        ? 'This project is not a git repository, so no branch can be opened for the team.'
+        : '这个项目不是 git 仓库，无法为团队开独立分支。'
+    case 'no-git':
+      return en ? 'git was not found, so no branch can be opened for the team.' : '找不到 git，无法为团队开独立分支。'
+    case 'bad-base':
+      return en
+        ? 'The project has no `dev` branch: prepare one before adding a team.'
+        : '项目里没有 dev 分支：先在项目里准备好 dev 分支，再加入团队。'
+    case 'bad-branch':
+      return en ? 'The team branch name is invalid: rename the team and retry.' : '团队分支名不合法：换个团队名再试。'
+    case 'path-outside-root':
+      return en
+        ? 'Failed to prepare the working copy for the team: the target location is outside the allowed directory.'
+        : '为团队准备工作副本失败：目标位置不在允许的目录内（可在「设置 › 工作区」里调整）。'
+    default:
+      return en
+        ? `Failed to prepare the working copy for the team (${reason}). Please retry.`
+        : `为团队准备工作副本失败（${reason}），请稍后重试。`
+  }
+}
+
+// ── 兼容判断（#154 的字段口径） ────────────────────────────────────────────
+
+/** 这条会话是团队群（群管理）。 */
+function isGroup(s: { group?: boolean } | undefined): boolean {
+  return s?.group === true
+}
+
+/** 群里的「团队」（带自己工作副本的那些成员）；会话内成员不算。 */
+export function teamsOf(main: { members?: MemberRef[] } | undefined): MemberRef[] {
+  return activeMembers(main?.members).filter((m) => m.team === true)
+}
+
+// ── 回灌相关的仓库校验 ─────────────────────────────────────────────────────
+
+/**
+ * 校验 `baseRepo` 能作为团队分支的起点（git 仓库 + 有 `dev` 分支）。
+ *
+ * 为什么两样都先查：团队分支从 `dev` HEAD 切（方案「分支模型」），`dev` 不存在时**必须报错、
+ * 不静默退回 HEAD**（F5）——退回 HEAD 会让团队在一条与 `dev` 无关的分支上干活，回灌与合并全乱。
+ */
+export function checkBaseRepo(baseRepo: string): { ok: true } | { ok: false; message: string } {
+  const top = runGitRawSync(baseRepo, ['rev-parse', '--show-toplevel'], 5000)
+  if (top.code !== 0 || !top.stdout.trim())
+    return {
+      ok: false,
+      message: isEn()
+        ? 'This directory is not a git repository: a team group needs a git project (team branches start from `dev`).'
+        : '这个目录不是 git 仓库：团队群需要一个 git 项目（团队分支从 dev 切出）。'
+    }
+  const dev = runGitRawSync(baseRepo, ['rev-parse', '--verify', '--quiet', 'refs/heads/dev'], 5000)
+  if (dev.code !== 0)
+    return {
+      ok: false,
+      message: isEn()
+        ? 'The project has no `dev` branch: prepare one before adding a team.'
+        : '项目里没有 dev 分支：先在项目里准备好 dev 分支，再加入团队。'
+    }
+  return { ok: true }
+}
+
+// ── 转为团队群（含取消） ───────────────────────────────────────────────────
+
+/**
+ * 「转为团队群」：给已有会话打 `group` 标记 + 记下分支起点仓库（`chat:set-group`）。
+ *
+ * **历史与原有成员原样保留**（M1）：被转的那条会话里已有的成员仍是**会话内成员**，不升级成
+ * 群里的「团队」（它们没有 `team` 标记、不会被群分发派到，见 `teamsOf` / `planGroupDispatch`）。
+ *
+ * 校验一律在改任何字段之前做完（X4：不留半成品）：非 git 项目 / 没有 dev 分支直接拒。
+ */
+export function setSessionGroup(
+  sessionId: string,
+  group: boolean,
+  baseRepo?: string
+): { ok: true } | { ok: false; message: string } {
+  const s = getSession(sessionId)
+  if (!s) return { ok: false, message: isEn() ? 'Conversation not found.' : '会话不存在。' }
+  if (s.parentId)
+    return {
+      ok: false,
+      message: isEn()
+        ? 'A member conversation cannot become a team group.'
+        : '成员会话不能转为团队群：它自己就是被派单的一方。'
+    }
+  if (!group) {
+    // 取消群标记：回到普通会话。已建的团队 worktree 与团队会话都保留（同「删群保留」口径）。
+    s.group = undefined
+    s.baseRepo = undefined
+    saveProject(sessionId)
+    publishSessionsChanged()
+    return { ok: true }
+  }
+  const repo = (baseRepo ?? '').trim()
+  if (!repo)
+    return {
+      ok: false,
+      message: isEn()
+        ? 'Pick a project repository for the team group (team branches start from its `dev`).'
+        : '请为团队群选一个项目仓库：团队分支从它的 dev 分支切出。'
+    }
+  const chk = checkBaseRepo(repo)
+  if (!chk.ok) return chk
+  s.group = true
+  s.baseRepo = repo
+  /*
+   * 群不绑工作目录（方案「已定」第 1 条：群 = 一条主会话，`focusRoot` 为空、只引用 `baseRepo`）。
+   * 这里清掉旧 focusRoot：留着它，群会话会看起来像「挂在某个目录上」，而群本身不干活。
+   */
+  s.focusRoot = null
+  saveProject(sessionId)
+  publishSessionsChanged()
+  return { ok: true }
+}
+
+/**
+ * 团队名的校验：不合规回一句给用户看的原因，合规回 null。
+ *
+ * 与界面 `renderer/src/redesign/group-name.ts` 的 `teamNameProblem` 同一套口径（空 / 超 `TEAM_NAME_MAX` /
+ * 含空白或 `@`），这里是权威判定：`chat:add-team` / `chat:rename-team` 都过它。最小长度 `TEAM_NAME_MIN`
+ * 只在空串时拒（1 个字也放行），所以单字名如「A」也合法。
+ */
+export function teamNameError(raw: string): string | null {
+  const name = (raw ?? '').trim()
+  const en = isEn()
+  if (!name || name.length < TEAM_NAME_MIN)
+    return en ? `Missing team name (up to ${TEAM_NAME_MAX} characters, e.g. "Frontend").` : `缺少团队名（最多 ${TEAM_NAME_MAX} 个字，如「前端」）。`
+  if (name.length > TEAM_NAME_MAX || /[\s@]/.test(name))
+    return en
+      ? `Team names can be up to ${TEAM_NAME_MAX} characters, without spaces or @ (e.g. "Frontend").`
+      : `团队名最多 ${TEAM_NAME_MAX} 个字，不含空格和 @，如「前端」。`
+  return null
+}
+
+// ── 加入团队（入群即开工作副本） ────────────────────────────────────────────
+
+export type JoinTeamResult =
+  | { ok: true; member: MemberRef; branch: string; path: string; already?: boolean }
+  | { ok: false; message: string }
+
+/**
+ * 这个目录已经被别的会话占着吗（精确比对 `focusRoot`，排除给定会话）。
+ *
+ * **不复用 `checkWorkspaceFree`**：它对「同一棵协作树」的会话免穿透（成员与主对话同树是正常用法），
+ * 于是同群第二个团队指向同一个 worktree 时会被放行（C3）。这里要的就是「一个 worktree 只归一个会话」。
+ */
+function occupiedByOther(path: string, exceptIds: string[]): string | null {
+  const key = compareKeyOfPath(path)
+  for (const s of listSessions()) {
+    if (exceptIds.includes(s.id)) continue
+    if (!s.focusRoot) continue
+    try {
+      if (compareKeyOfPath(s.focusRoot) === key) return s.title || s.id
+    } catch {
+      /* 路径归一化失败（坏数据）：不算占用，交给后续步骤 */
+    }
+  }
+  return null
+}
+
+/** 给一个团队名找一条没被占的 `team/<slug>` 分支并建出工作副本。 */
+async function createTeamWorktree(
+  baseRepo: string,
+  teamName: string,
+  branchHint: string
+): Promise<{ ok: true; path: string; branch: string } | { ok: false; message: string }> {
+  let branch = branchHint
+  /*
+   * 分支撞名重试：`slugifyBranch` 对纯中文团队名会退化成 `worktree`（`paths.ts` 第 6 步），
+   * 于是第二个中文团队会撞上同一分支。用 `precheck` 给的后缀建议（`-2` / `-3`…）自动让开，
+   * 不让两个团队共用一条分支（方案「实施细节拍板」）。
+   */
+  for (let i = 0; i < 5; i++) {
+    const pre = await precheck({ repoRoot: baseRepo, baseRef: 'dev', branch, confirmedDirty: true })
+    if (!pre.ok) {
+      if (pre.reason === 'branch-exists' && pre.suggestion) {
+        branch = pre.suggestion
+        continue
+      }
+      return { ok: false, message: plainCreateFail(pre.reason) }
+    }
+    const made = await createWorktree({
+      repoRoot: baseRepo,
+      baseRef: 'dev',
+      branch,
+      path: pre.path,
+      /*
+       * 主检出脏改动不拦：团队分支是从 `dev` 这个**提交**切的，与主检出的工作区无关，
+       * 这里没有用户可点确认（全程零感知）。不传它，`createWorktree` 会回 `needs-confirm` 直接失败。
+       */
+      confirmedDirty: true
+    })
+    if (!made.ok) return { ok: false, message: plainCreateFail(made.reason) }
+    return { ok: true, path: made.record.path, branch: made.record.branch }
+  }
+  return {
+    ok: false,
+    message: isEn()
+      ? `Branch names kept colliding for team "team ${teamName}": rename the team and retry.`
+      : `团队「${teamName}」的分支名反复撞名，无法开工：换个团队名再试。`
+  }
+}
+
+/**
+ * 「＋加入团队」（`chat:add-team`）：把一个新团队加进群，**入群即开工作副本**。
+ *
+ * 两条路：
+ *  - 新建团队（不给 `memberSessionId`）：建一个成员会话当团队；
+ *  - 拉已有会话（给 `memberSessionId`）：那条会话 `parentId` 改为群 id、挂上工作副本，历史保留、id 不变。
+ *    （它原来的工作目录会被换成新的 worktree —— 界面负责在调用前提示用户。）
+ *
+ * 幂等（D2）：同名团队 / 同一条会话已在群里 → 直接返回它，**不再建第二份 worktree**。
+ * 失败回滚（X1）：建工作副本失败 → 把这一步建的成员记录与会话撤掉，群回到操作前的样子，可重试。
+ */
+export async function joinTeam(
+  mainId: string,
+  opts: { name?: string; duty?: string; memberSessionId?: string }
+): Promise<JoinTeamResult> {
+  const en = isEn()
+  const main = getSession(mainId)
+  if (!main) return { ok: false, message: en ? 'Conversation not found.' : '会话不存在。' }
+  if (!isGroup(main))
+    return {
+      ok: false,
+      message: en
+        ? 'This conversation is not a team group: convert it to a team group first.'
+        : '这条会话不是团队群：先把会话转为团队群，再加入团队。'
+    }
+  const baseRepo = (main.baseRepo ?? '').trim()
+  if (!baseRepo)
+    return {
+      ok: false,
+      message: en
+        ? 'This team group has no project repository: pick one before adding a team.'
+        : '这个团队群还没有选项目仓库：先给团队群选一个项目，再加入团队。'
+    }
+
+  const pullId = (opts.memberSessionId ?? '').trim()
+  // 拉已有会话时团队名按会话标题取（用户可在成员卡片里改）
+  const name = (opts.name ?? '').trim() || (pullId ? (getSession(pullId)?.title ?? '').trim() : '')
+  const nameErr = teamNameError(name)
+  if (nameErr) return { ok: false, message: nameErr }
+
+  // ── 幂等（D2）：同一个团队已经在群里 → 直接返回它，不再建第二份工作副本 ──
+  const exist = main.members?.find(
+    (m) => !m.removed && (pullId ? m.sessionId === pullId : m.name.toLowerCase() === name.toLowerCase())
+  )
+  if (exist) {
+    const sub = getSession(exist.sessionId)
+    const rec = sub?.focusRoot ? getRecord(sub.focusRoot) : null
+    return {
+      ok: true,
+      member: exist,
+      branch: rec?.branch ?? '',
+      path: rec?.path ?? sub?.focusRoot ?? '',
+      already: true
+    }
+  }
+
+  const chk = checkBaseRepo(baseRepo)
+  if (!chk.ok) return { ok: false, message: chk.message }
+
+  // 拉已有会话时先看它原来挂着什么：已经是别处的工作副本，就不能再占一份（C3）。
+  if (pullId) {
+    const prior = getSession(pullId)
+    if (!prior) return { ok: false, message: en ? 'The conversation to pull in does not exist.' : '要拉进来的会话不存在。' }
+    if (prior.group === true)
+      return {
+        ok: false,
+        message: en ? 'A team group cannot be pulled into another group as a team.' : '团队群不能再作为团队拉进另一个群。'
+      }
+    if (prior.parentId && prior.parentId !== mainId)
+      return {
+        ok: false,
+        message: en
+          ? 'That conversation is already a member of another conversation and cannot join this group.'
+          : '那条会话已经是另一个对话的成员了，不能再拉进群。'
+      }
+    if (prior.focusRoot) {
+      const holder = occupiedByOther(prior.focusRoot, [pullId, mainId])
+      if (holder)
+        return {
+          ok: false,
+          message: en
+            ? `That conversation's working directory is already used by another conversation (${holder}).`
+            : `那条会话的工作目录已被另一个会话（${holder}）占用，不能重复拉进群。`
+        }
+    }
+  }
+
+  // 1. 成员台账 + 团队会话（建不出来就直接返回，还没有副作用要回滚）
+  const added = addTeamMember(main, {
+    name,
+    duty: (opts.duty ?? '').trim(),
+    ...(pullId ? { sessionId: pullId } : {})
+  })
+  if (typeof added === 'string') return { ok: false, message: added }
+  const ref = added.ref
+
+  // 2. 建工作副本：从 baseRepo 的 dev HEAD 切 team/<slug>
+  const hint = `team/${slugOfTeam(name)}`
+  const made = await createTeamWorktree(baseRepo, name, hint)
+  if (!made.ok) {
+    // 失败回滚（X1）：成员记录与这一步新建的会话都不留痕，群回到操作前，可重试（X3）
+    rollbackTeamJoin(main, ref, added.created)
+    return { ok: false, message: made.message }
+  }
+
+  // 3. 把团队会话绑到它自己的工作副本上（此后它的工具都跑在这个目录里）
+  const sub = getSession(ref.sessionId)
+  if (!sub) {
+    rollbackTeamJoin(main, ref, true)
+    return { ok: false, message: en ? 'The team conversation is missing after join.' : '加入团队时团队会话丢失，请重试。' }
+  }
+  sub.focusRoot = made.path
+  saveProject(sub.id)
+  ref.root = made.path
+  saveProject(main.id)
+  publishSessionsChanged()
+  return { ok: true, member: ref, branch: made.branch, path: made.path }
+}
+
+/**
+ * 团队名的分支 slug。**必须走 `worktree/paths.ts` 的 `slugifyBranch`**（唯一实现），
+ * 这里只加 `team/` 前缀；纯中文名会退化成 `worktree`，由 `precheck` 的后缀建议兜（见 `createTeamWorktree`）。
+ */
+function slugOfTeam(teamName: string): string {
+  return slugifyBranch(teamName)
+}
+
+/** 失败回滚：摘掉成员记录，撤掉这一步新建的会话（拉进来的已有会话只摘记录、清 parentId）。 */
+function rollbackTeamJoin(
+  main: { id: string; members?: MemberRef[] },
+  ref: MemberRef,
+  createdSession: boolean
+): void {
+  main.members = (main.members ?? []).filter((m) => m.sessionId !== ref.sessionId)
+  saveProject(main.id)
+  const sub = getSession(ref.sessionId)
+  if (!sub) {
+    publishSessionsChanged()
+    return
+  }
+  if (createdSession) {
+    // 真的删掉这条刚建的会话文件（与 deleteSessionAll 同一个删除口径：会话文件从 chats/ 里去掉）
+    deleteStoredSession(sub.id)
+  } else if (sub.parentId === main.id) {
+    sub.parentId = undefined
+    saveProject(sub.id)
+  }
+  publishSessionsChanged()
+}
+
+// ── 群分发（五选一 + 会动代码即建草稿卡 + 同句重发判追加） ──────────────────
+
+/** 群分发的五个去向（方案「主流程」第 2 条）。 */
+export type GroupRoute = 'chat' | 'discuss' | 'new-task' | 'append' | 'ask'
+
+export interface GroupDispatchResult {
+  route: GroupRoute
+  /** 新建或判重命中的那张卡；纯聊天 / 讨论 / 判不准时是 null。 */
+  card: { id: string; seq: number; draft: boolean; duplicated: boolean } | null
+  /** 给模型 / 界面的一句话说明（中文，面向上层逻辑，不进用户界面文案表）。 */
+  note: string
+}
+
+/**
+ * 群分发的一句判定落点（`group:dispatch` 的可测入口）：
+ * 拿到群管理这一轮的判定（五选一）后，**该不该建卡、建哪张、还是追加**全在这里定。
+ *
+ * 判定线（用户 2026-12-24 拍板）：**只要会动代码 / 产出交付物就必须在看板有记录**，所以
+ *   · `new-task` → 建**草稿卡**（D4：先问用户 → 草稿 → 用户确认；绝不静默建正式卡，F3）；
+ *   · 同一句话重发 → `findDuplicateCard` 命中 → **按「追加」处理、卡数不变**（D1）；
+ *   · `chat` / `discuss` / `ask` → **不建卡**（W4：纯讨论不建卡）；
+ *   · 空群（没有团队）→ 回 `emptyGroupNotice()`，不派单、不建卡（E2）。
+ */
+export function planGroupDispatch(input: {
+  sessionId: string
+  route: GroupRoute
+  /** 用户这句话（建卡标题 / 判重用）。 */
+  text?: string
+  /** 显式卡标题；省略用 `text`。 */
+  title?: string
+}): GroupDispatchResult {
+  const main = getSession(input.sessionId)
+  const route = input.route
+  if (!main) return { route, card: null, note: isEn() ? 'Conversation not found.' : '会话不存在。' }
+  if (!isGroup(main))
+    return { route, card: null, note: isEn() ? 'Not a team group.' : '这条会话不是团队群，不按群分发处理。' }
+
+  // 空群：先有团队才谈得上分发（E2）
+  if (teamsOf(main).length === 0)
+    return { route: 'chat', card: null, note: emptyGroupNotice() }
+
+  if (route !== 'new-task' && route !== 'append') return { route, card: null, note: '' }
+
+  const title = (input.title ?? input.text ?? '').trim()
+  if (!title)
+    return { route, card: null, note: isEn() ? 'Missing task description.' : '缺少任务描述：建卡要有一个能读懂任务的一句话标题。' }
+
+  const projectId = projectOfFocusRoot(main.baseRepo)?.id ?? ''
+  // `projectId` 传空串 = 跨项目判重（`findDuplicateCard` 只在两侧都有值时才比项目）
+  const dup = findDuplicateCard({ title, kind: 'req', projectId })
+  if (dup)
+    return {
+      route: 'append',
+      card: { id: dup.cardId, seq: dup.seq, draft: dup.draft, duplicated: true },
+      note: `已有 #${dup.seq}「${dup.title}」是同一件事：按「追加」处理，不新建卡。`
+    }
+  if (route === 'append')
+    return { route, card: null, note: '这次是追加到已有任务：按团队手上的任务继续派，不新建卡。' }
+
+  const created = createCard({
+    title,
+    kind: 'req',
+    cardType: 'item',
+    draft: true,
+    creator: { id: main.personaId ?? 'agent', name: personaName(main) },
+    ...(projectId ? { projectId } : {}),
+    ...(input.text && input.text.trim() !== title ? { description: input.text.trim() } : {})
+  })
+  if (!created.ok)
+    return { route, card: null, note: `建卡失败：${created.message}` }
+  return {
+    route,
+    card: { id: created.card.id, seq: created.card.seq, draft: true, duplicated: false },
+    note: `已建草稿卡 #${created.card.seq}「${created.card.title}」，等用户确认后才是正式卡。`
+  }
+}
+
+// ── 删群：保留团队会话与 worktree ──────────────────────────────────────────
+
+/**
+ * 删群时把团队会话「从群里摘掉」：只清 `parentId`，**会话文件与 worktree 都保留**
+ * （用户 2026-12-27 拍板；原来的 `deleteSessionAll` 会把成员会话一并 purge，那会连团队会话
+ * 的历史与它正在用的 worktree 关联一起销毁）。
+ *
+ * 返回被摘下来的会话 id（调用方负责 `saveProject` 与 `publishSessionsChanged`）。
+ */
+export function detachTeamSessions(main: { id: string; members?: MemberRef[] }): string[] {
+  const out: string[] = []
+  for (const m of main.members ?? []) {
+    const sub = getSession(m.sessionId)
+    if (!sub) continue
+    if (sub.parentId !== main.id) continue
+    sub.parentId = undefined
+    saveProject(sub.id)
+    out.push(sub.id)
+  }
+  return out
+}

@@ -14,8 +14,6 @@ import {
 } from '../store/chat'
 import { useExtensions } from '../store/extensions'
 import { useTasks } from '../store/tasks'
-import { useWorkspace } from '../store/workspace'
-import { useWorktree } from '../store/worktree'
 import { useI18n } from '../i18n/i18n'
 import { useDialog } from '../components/DialogProvider'
 import { useToast } from '../components/ToastProvider'
@@ -30,14 +28,17 @@ import {
   saveLayout,
   useViewport
 } from './resizable'
-import { clipName, IS_MAC, DEFAULT_PERSONA_ID, fill, resolveWorktreeRepoRoot } from './shell-common'
-import { useFreshWorktrees } from './fresh-worktrees'
+import { clipName, IS_MAC, DEFAULT_PERSONA_ID, fill } from './shell-common'
 import { type MemberEntry, memberPersona } from './MemberBar'
 import { type RailTab, IconRail, Rail, QuickStart, RosterEmpty } from './Rail'
+import { isTeamMember } from './GroupThread'
+import { GroupSettingsDialog, type GroupSettingsPatch } from './GroupSettingsDialog'
+import { callSetGroupPersona, callStopMember } from './group-actions'
+import type { ChatStopMemberResult } from '../../../shared/chat-protocol'
 import { TasksPane, TaskFormModal } from './TasksPane'
 import { LiveConversation } from './Conversation'
+import { GroupRepoDialog, AddTeamDialog, RenameTeamDialog } from './GroupDialogs'
 import { type SlashCommand, type ComposerPrefill, restoreToComposer } from './Composer'
-import { NewWorktreePicker } from './NewWorktreePicker'
 import { registerModelSettingsOpener } from './modelSettingsBus'
 import { type EditorState, ProfileView, PersonaEditor } from './ProfileView'
 import { type SettingsInit, Settings } from './SettingsPane'
@@ -78,6 +79,7 @@ function useTrafficLights(): boolean {
 export function ChatFirstShell(): React.JSX.Element {
   const {
     sessions: storedSessions,
+    allSessions,
     currentSessionId,
     sessionStates,
     currentBinding,
@@ -89,6 +91,8 @@ export function ChatFirstShell(): React.JSX.Element {
     send,
     stop,
     newSession,
+    newGroupSession,
+    convertToGroup,
     selectSession,
     deleteSession,
     renameSession,
@@ -106,6 +110,7 @@ export function ChatFirstShell(): React.JSX.Element {
     respondMount,
     respondDispatch,
     removeMember,
+    retryTeam,
     onInsertsReturned,
     resolveReport
   } = useChatActions()
@@ -374,14 +379,34 @@ export function ChatFirstShell(): React.JSX.Element {
   // 现在改为：空对话由用户显式动作（点头像 / ＋开始对话 / 通过对话添加）才创建并落盘（见 startWith）；
   // 左侧无任何对话时，中列改渲染 QuickStart（列出全部角色，点头像直接开聊）。
 
-  // 成员对话：当前会话是某个主对话的成员会话（成员会话不进列表，名单挂在主对话上，见 store SessionMeta.members）。
+  /*
+   * 成员对话：当前会话是某个主对话的**成员会话**（成员会话不进列表，名单挂在主对话上，见 store SessionMeta.members）。
+   *
+   * #154：**团队不算成员**。群的 `members` 台账里 `team: true` 的那几条是团队（一条会话 + 它自己的成员班子 +
+   * 一份工作副本），不是「会话内成员」。把带成员的会话拉进群当团队时，它自己会出现在群台账里——以前这里
+   * 不看 `team` 标记，整页把它当成成员会话渲染（成员条消失、头部变成员视图），用户看到的就是「原本的会话变了」。
+   */
   const memberOf = useMemo(() => {
-    for (const s of sessions) {
-      const member = s.members?.find((m) => m.sessionId === currentSessionId)
+    // 台账挂在会话自身上：**遍历全部会话**（`allSessions`），团队会话自己的成员也要认得出它的父会话
+    // （团队会话不在顶层 `sessions` 里，只遍历 `sessions` 就找不到它的成员还记得谁是主）。
+    for (const s of allSessions) {
+      const member = s.members?.find((m) => m.sessionId === currentSessionId && !isTeamMember(m))
       if (member) return { parent: s, member }
     }
     return null
-  }, [sessions, currentSessionId])
+  }, [allSessions, currentSessionId])
+
+  // #154 团队：当前会话是某个群名下的一条团队（头部给它挂一枚「团队」身份标）。与成员会话是两回事：
+  // 团队会话照自己的完整会话视图渲染——自己的历史、自己的成员条、自己的任务。
+  const teamOf = useMemo(() => {
+    for (const s of allSessions) {
+      const member = s.members?.find(
+        (m) => m.sessionId === currentSessionId && isTeamMember(m) && m.removed !== true
+      )
+      if (member) return { group: s, member }
+    }
+    return null
+  }, [allSessions, currentSessionId])
 
   // 任务对话：当前会话是某个绑定任务的任务对话（标题栏换成「‹ 主角色 | 闹钟 任务名」）。主对话已不在时按普通对话看。
   const taskOf = useMemo(() => {
@@ -410,25 +435,41 @@ export function ChatFirstShell(): React.JSX.Element {
     personas.find((p) => p.id === (memberOf ? memberOf.parent.personaId : currentBinding.personaId)) ??
     defaultPersona
   const toMemberEntry = (m: MemberMeta): MemberEntry => ({ meta: m, persona: memberPersona(m, personas, defaultPersona) })
+  /*
+   * 当前会话自己的那一行（含成员会话 / 团队会话）：`sessions` 只含顶层会话（`!parentId`），
+   * 被拉进群的团队、被派的成员会话都得从 `allSessions` 找——团队的成员班子、是不是群、归档态都读它的台账。
+   */
+  const currentMeta = useMemo(
+    () => allSessions.find((s) => s.id === currentSessionId),
+    [allSessions, currentSessionId]
+  )
   // 当前主对话的成员（未移除的），标题栏头像与 @ 联想用。
+  // 团队的台账条目（`team: true`）不在这里滤掉：群的团队条（`GroupTeamBar`）就从这里拿团队；
+  // 团队会话自己读到的则是它自己的成员班子（与群台账是两份，互不干扰）。
   const currentMembers = useMemo<MemberEntry[]>(
     () =>
       memberOf
         ? []
-        : (sessions.find((s) => s.id === currentSessionId)?.members ?? [])
+        : (currentMeta?.members ?? [])
             .filter((m) => !m.removed)
             .map((m) => ({ meta: m, persona: memberPersona(m, personas, defaultPersona) })),
-    [memberOf, sessions, currentSessionId, personas, defaultPersona]
+    [memberOf, currentMeta, personas, defaultPersona]
+  )
+  /* #154 群聊：当前主对话是不是群（成员 / 任务对话不算）。群的头部多一个「＋ 加入团队」入口、
+     空消息态给「先加入团队」提示。 */
+  const currentIsGroup = useMemo(
+    () => !memberOf && !taskOf && currentMeta?.group === true,
+    [memberOf, taskOf, currentMeta]
   )
   // 当前主对话里已移除的成员：对话里旧的派任务步骤、交差回复照样按名字认出头像。
   const formerMembers = useMemo<MemberEntry[]>(
     () =>
       memberOf
         ? []
-        : (sessions.find((s) => s.id === currentSessionId)?.members ?? [])
+        : (currentMeta?.members ?? [])
             .filter((m) => m.removed)
             .map((m) => ({ meta: m, persona: memberPersona(m, personas, defaultPersona) })),
-    [memberOf, sessions, currentSessionId, personas, defaultPersona]
+    [memberOf, currentMeta, personas, defaultPersona]
   )
   // 输入框开头敲 @ 的联想（对比稿 design/mention-panel.html 方案 A）：第一项「新建成员」（写需求由主角色建），
   // 其后本对话的成员（标「成员」），再后其他已启用的角色（@ 即加入本对话）。
@@ -451,17 +492,19 @@ export function ChatFirstShell(): React.JSX.Element {
     return out
   }, [memberOf, currentMembers, personas, owner, t])
   // 移除成员：一律先确认；它正在工作时另说明当前任务会中止。
+  // #154 移除团队是另一回事（台账摘掉这条 + 团队会话回到顶层列表，群保留）：文案与确认键单独一套。
   const removeMemberFrom = (mainId: string, m: MemberMeta): void => {
     const busy = !!sessionStates[m.sessionId]?.streaming
+    const team = isTeamMember(m)
     void (async () => {
       const ok = await dialog.confirm({
-        title: fill(t('cf.member.removeTitle'), { name: m.name }),
-        message: fill(t(busy ? 'cf.member.removeBusyMessage' : 'cf.member.removeMessage'), {
-          name: m.name,
-          owner: owner?.name ?? ''
-        }),
+        title: fill(t(team ? 'cf.group.removeTeamTitle' : 'cf.member.removeTitle'), { name: m.name }),
+        message: fill(
+          t(team ? (busy ? 'cf.group.removeTeamBusyMessage' : 'cf.group.removeTeamMessage') : busy ? 'cf.member.removeBusyMessage' : 'cf.member.removeMessage'),
+          { name: m.name, owner: owner?.name ?? '' }
+        ),
         variant: 'danger',
-        confirmText: t('cf.member.remove')
+        confirmText: t(team ? 'cf.group.removeTeam' : 'cf.member.remove')
       })
       if (ok) removeMember(mainId, m.sessionId)
     })()
@@ -477,7 +520,7 @@ export function ChatFirstShell(): React.JSX.Element {
   )
   // 列表里一条对话都没有（已归档的不算）、右侧也没开着已归档对话或成员记录 / 任务对话 → 右侧显示快速开启页。
   const noThreads =
-    !memberOf && !taskOf && !railSessions.some((s) => !s.archived || s.id === currentSessionId)
+    !memberOf && !taskOf && !teamOf && !railSessions.some((s) => !s.archived || s.id === currentSessionId)
 
   // 打开某对话 → 切到「消息」tab（右侧内容随 railTab 切换）。不清 viewPersonaId：让「角色」tab 记住
   // 自己上次查看的角色，两个 tab 的右侧彼此独立。
@@ -530,74 +573,142 @@ export function ChatFirstShell(): React.JSX.Element {
     const personaId = source?.personaId ?? defaultPersonaId
     if (personaId) startWith(personaId)
   }
-  /**
-   * 「＋ 新工作区」要建在哪棵主检出上（A7：**永远从主检出取 HEAD**）。
-   *
-   * 推导顺序，每一步都在解一个具体的错：
-   *
-   * 1. 当前会话挂着的目录若**本身就是一个 worktree**，取那条记录的 `repoRoot`。
-   *    这是最常见的情形：用户已经在一条工作区会话里，想再切一个。
-   *    直接用那个目录当 `repoRoot` 会造出 n 层单分支树——`git worktree add` 是允许在
-   *    工作区里再 add 的，错了不报错，只会悄悄长出一棵挂在工作区下面的树。
-   * 2. 否则用当前打开的项目的目录（会话的 `focusRoot` 平时就是它）。
-   * 3. 都没有 → 返回 null，按钮不响应（没有仓库可看，起点列表也就无从谈起）。
+  /*
+   * #154 群聊：三个入口的真交互（预览里走 dev-mock 的假桥，界面调的都是 preload 上那几个同名接口）。
+   *  · 新建会话菜单「团队群」→ 弹层里选仓库（`baseRepo`）+ 群管理角色（默认当前默认角色）→ 建群会话并切进去；
+   *  · 会话右键「转为团队群」→ 选仓库 → `chat.setGroup({ group: true, baseRepo })`：新模型是**新建一条群会话**
+   *    （群管理，主智能体角色沿用原会话的）并把原会话整体挂成它的第一个团队 → 切到新群（见 `convertToGroup`）；
+   *  · 「加入团队」→ 弹层两路（新建团队 / 拉已有会话）→ `chat.addTeam(...)`。
+   * 两个弹层自己显示失败原因（不关闭，能直接重试），成功后才关闭并 toast。
    */
-  const { viewOf, refresh: refreshWorktrees } = useWorktree()
-  const { activeProject } = useWorkspace()
-  /**
-   * 由「＋ 新工作区」建出来的目录 → 它的主检出。**记全部，不只最近一个**；实现与原因见
-   * `fresh-worktrees.ts`（抽成组件级模块，判据 `check-w7-new-worktree` 的 P7 直接 import 它跑行为）。
-   */
-  const freshWorktrees = useFreshWorktrees()
-
-  const worktreeRepoRoot = useMemo((): string | null => {
-    const focus = currentBinding.focusRoot
-    return resolveWorktreeRepoRoot({
-      focus,
-      fresh: freshWorktrees.find(focus),
-      hit: focus ? viewOf(focus) : null,
-      activeProjectPath: activeProject?.path ?? null
-    })
-  }, [currentBinding.focusRoot, viewOf, activeProject?.path, freshWorktrees])
-
-  /** 「＋ 新工作区」的起点选择器是否浮出。 */
-  const [worktreePickerOpen, setWorktreePickerOpen] = useState(false)
-
-  /**
-   * 「＋ 新工作区」：浮出起点选择器（`NewWorktreePicker`），**选完起点才真去建目录**。
-   *
-   * 改之前这里是 `newSession(defaultPersonaId, null, ...)` —— `focusRoot: null` 是
-   * **明确不挂**（主进程用它跳过角色默认工作区回落），所以点这颗按钮只开一条空白会话、
-   * 一个目录都不建。而全应用真正调 `worktree.create` 的界面点只有已删除的
-   * `NewSessionDialog`：那颗按钮名不副实，本步修的就是它。
-   */
-  const openWorktreePicker = (): void => {
-    if (!worktreeRepoRoot) return
-    setWorktreePickerOpen(true)
-  }
-
-  /**
-   * 工作区建好了：开一条**挂在它上面**的空白新会话。
-   *
-   * 与旧路径的三点差别：
-   * 1. `focusRoot` 传**新目录**（而不是 `null`）——挂载 chip 立即出现并闪一下：`Composer`
-   *    的 `wsFlash` 是给「拖入 / 刚挂载」用的，这里走的是 `focusRoot` 从 null 变成新目录，
-   *    chip 首次渲染即「聚焦中」，不需要外壳再单独发一次信号。
-   * 2. 用 `defaultPersonaId` + 角色默认模型，与「＋ 新工作区」原语义一致。
-   * 3. 建失败时浮层留着（关浮层只在成功这一支），用户能看到原因并改起点。
-   */
-  const onWorktreeCreated = (path: string): void => {
-    setWorktreePickerOpen(false)
-    /* 记下「这个路径属于哪棵树」——必须**在 newSession 之前**。
-       之后会话的 focusRoot 就是 path，worktreeRepoRoot 立刻要用这条做判断，
-       而 store 快照要等 refreshWorktrees() 的 IPC 回来，中间那段窗口足以让用户再点一次、
-       把刚建的 worktree 当成主检出再 add 一层（git 不报错，只悄悄长树）。
-       用 Map 记全部而不只最近一个：见 fresh-worktrees.ts 的注释。 */
-    freshWorktrees.remember(path, worktreeRepoRoot ?? path)
-    newSession(defaultPersonaId, path, defaultPersona?.model)
+  const [groupRepo, setGroupRepo] = useState<{ mode: 'new' } | { mode: 'convert'; sessionId: string } | null>(null)
+  const [addTeamOpen, setAddTeamOpen] = useState(false)
+  /** #154 P1-1 群设置弹层：记群会话 id（null = 关）。 */
+  const [groupSettingsId, setGroupSettingsId] = useState<string | null>(null)
+  /** #154 重命名群里的一个团队（团队条胶囊上的铅笔）：记下群与那条团队。 */
+  const [renameTeam, setRenameTeam] = useState<{ groupId: string; sessionId: string; name: string } | null>(null)
+  const startGroupFlow = (): void => setGroupRepo({ mode: 'new' })
+  const convertToGroupFlow = (id: string): void => setGroupRepo({ mode: 'convert', sessionId: id })
+  const confirmGroupRepo = async (baseRepo: string, personaId?: string): Promise<string | null> => {
+    if (!groupRepo) return null
+    if (groupRepo.mode === 'new') {
+      const pid = personaId || defaultPersonaId
+      if (!pid) return t('cf.group.createFailed')
+      const r = await newGroupSession(baseRepo, pid)
+      if (!r.ok) return r.error || t('cf.group.createFailed')
+      setGroupRepo(null)
+      setRailTab('chats')
+      return null
+    }
+    const r = await convertToGroup(groupRepo.sessionId, baseRepo)
+    if (!r.ok) return r.error || t('cf.group.convertFailed')
+    setGroupRepo(null)
     setRailTab('chats')
-    void refreshWorktrees()
+    toast.show({ message: r.attached ? t('cf.group.convertedTeam') : t('cf.group.converted') })
+    return null
   }
+  const openAddTeam = (): void => setAddTeamOpen(true)
+
+  // ── #154 P0-4 / P0-5 / P1-1 / P1-6 群里的团队动作 ──────────────────────────────
+  /**
+   * 某个团队所属的群 id：先认当前会话（群头部就是这条路的触发方），它不装着这个团队再按台账反查。
+   * 都不命中回空串（调用方按「停止失败」处理），不再拿 `currentSessionId` 硬顶。
+   */
+  const groupIdOf = (m: MemberMeta): string => {
+    const holds = (s: SessionMeta): boolean =>
+      s.group === true && !!s.members?.some((x) => x.sessionId === m.sessionId && !x.removed && isTeamMember(x))
+    if (allSessions.some((s) => s.id === currentSessionId && holds(s))) return currentSessionId
+    return allSessions.find(holds)?.id ?? ''
+  }
+  /** 停止回执文案：按主进程回读的 tasks 如实写（总 / 已停 / 仍在跑），不能只写「已停止」。 */
+  const stopReceiptText = (r: ChatStopMemberResult, name: string): string => {
+    const { total, stopped, remaining } = r.tasks
+    if (total === 0) return fill(t('cf.group.stoppedNoTask'), { name })
+    if (remaining === 0) return fill(t('cf.group.stoppedAll'), { name, stopped: String(stopped), total: String(total) })
+    return fill(t('cf.group.stoppedSome'), { name, remaining: String(remaining), total: String(total) })
+  }
+  /** P0-5 停掉一个团队：确认（说明会中止当前任务）→ chat:stop-member → 按回读状态给回执。 */
+  const stopTeam = (m: MemberMeta): void => {
+    const gid = groupIdOf(m)
+    if (!gid) {
+      toast.show({ variant: 'error', message: fill(t('cf.group.stopFailed'), { name: m.name }) })
+      return
+    }
+    const busy = !!sessionStates[m.sessionId]?.streaming
+    void (async () => {
+      const ok = await dialog.confirm({
+        title: fill(t('cf.group.stopTeamTitle'), { name: m.name }),
+        message: fill(t(busy ? 'cf.group.stopTeamBusyMessage' : 'cf.group.stopTeamMessage'), { name: m.name }),
+        variant: 'danger',
+        confirmText: t('cf.group.stopTeam')
+      })
+      if (!ok) return
+      const r = await callStopMember(gid, m.sessionId)
+      if (!r.ok) {
+        toast.show({ variant: 'error', message: fill(t('cf.group.stopFailed'), { name: m.name }) })
+        return
+      }
+      toast.show({ message: stopReceiptText(r, m.name) })
+    })()
+  }
+  /** P0-5 重试一个失败的团队：不新增 IPC，走现有发送路径把重试消息发进那条团队会话。 */
+  const retryTeamTask = (m: MemberMeta): void => {
+    const task = m.last?.task || m.task || m.name
+    const text = fill(t('cf.group.retryText'), { task })
+    void retryTeam(m.sessionId, text).then((ok) => {
+      toast.show({
+        variant: ok ? 'success' : 'warning',
+        message: fill(t(ok ? 'cf.group.retrySent' : 'cf.group.retryFailed'), { name: m.name })
+      })
+    })
+  }
+  /** P0-4 点开在等你处理的团队：进它的会话并滚到那张待确认卡。 */
+  const openWaitingTeam = (sid: string): void => {
+    selectSession(sid)
+    window.setTimeout(() => {
+      document.querySelector('.cf-msgs .ask')?.scrollIntoView({ block: 'center' })
+    }, 320)
+  }
+  /** P1-1 群设置保存：只提交变了的字段；逐项失败就把原因留在弹层里。 */
+  const saveGroupSettings = async (patch: GroupSettingsPatch): Promise<string | null> => {
+    const gid = groupSettingsId
+    if (!gid) return null
+    let err = ''
+    if (patch.baseRepo) {
+      const r = await window.deva.chat.setGroup({ sessionId: gid, group: true, baseRepo: patch.baseRepo })
+      if (!r.ok) err = r.message || t('cf.group.settingsFailed')
+    }
+    if (!err && patch.personaId) {
+      const r = await callSetGroupPersona({ sessionId: gid, personaId: patch.personaId })
+      if (!r.ok) err = r.message || t('cf.group.personaUnsupported')
+    }
+    if (!err && patch.title) renameSession(gid, patch.title)
+    if (!err) toast.show({ message: t('cf.group.settingsSaved') })
+    return err || null
+  }
+  /** P1-6 清理工作副本：确认后删目录 / 记录，默认保留分支（worktree:remove 不传 deleteBranch）。 */
+  const cleanupWorktree = (id: string, path: string): void => {
+    void (async () => {
+      const ok = await dialog.confirm({
+        title: t('cf.group.cleanupTitle'),
+        message: t('cf.group.cleanupMessage'),
+        variant: 'danger',
+        confirmText: t('cf.group.cleanupWorktree')
+      })
+      if (!ok) return
+      void id
+      const r = await window.deva.worktree.remove({ path })
+      if (!r.ok) {
+        toast.show({ variant: 'error', message: r.message || t('cf.group.cleanupFailed') })
+        return
+      }
+      // `ok: true` 不等于全删干净（WorktreeRemoveResult 契约）：没做到的部分在 warnings 里，逐条弹出。
+      for (const w of r.warnings) toast.show({ variant: 'warning', message: w })
+      toast.show({ message: t(r.branchRemoved === false ? 'cf.group.cleanupDoneKept' : 'cf.group.cleanupDone') })
+    })()
+  }
+  /** 群设置弹层对应的群会话（关闭时为 undefined）。 */
+  const groupSettingsMeta = groupSettingsId ? allSessions.find((x) => x.id === groupSettingsId) : undefined
   /**
    * 「通过对话添加角色」：新建一个绑定兜底身份（通常「通用」）的空对话，把引导语**预填进输入框**，
    * 交由用户自己发送（不自动发出）——用户可先审阅/修改，确认后再发起；Agent 收到后一步步引导澄清
@@ -663,10 +774,33 @@ export function ChatFirstShell(): React.JSX.Element {
   // 主对话的成员及它们的对话会一并删除；在它里面运行的定时任务改为独立运行：确认框里写明。
   const deleteThread = (id: string, title: string): void => {
     const name = clipName(title || t('chat.untitled'))
-    const heading = locale === 'en' ? `Delete conversation “${name}”?` : `删除对话 ${name} ？`
-    const mem = (sessions.find((x) => x.id === id)?.members ?? []).filter((m) => !m.removed)
-    const owned = boundTasks.filter((x) => x.ownerSessionId === id)
+    const target = sessions.find((x) => x.id === id)
     const sep = t('cf.member.nameSep')
+    const owned = boundTasks.filter((x) => x.ownerSessionId === id)
+    // #154 解散群（决策 68a95c3c）：删的是群会话本身，名下团队**不删**——只清 parentId，回到顶层列表，
+    // 各自的历史 / 成员 / 工作副本都保留。确认框按「群 + 几个团队」说清，不套用「删除对话会一并删除成员」。
+    if (target?.group === true) {
+      const teams = (target.members ?? []).filter((m) => !m.removed && isTeamMember(m))
+      const message =
+        (teams.length
+          ? fill(t('cf.group.dissolveMessage'), { n: String(teams.length) })
+          : t('cf.group.dissolveNoTeam')) +
+        (owned.length
+          ? fill(t('cf.deleteChatTasksAlone'), { n: String(owned.length), names: owned.map((x) => x.title).join(sep) })
+          : '')
+      void (async () => {
+        const ok = await dialog.confirm({
+          title: fill(t('cf.group.dissolveTitle'), { name }),
+          message,
+          variant: 'danger',
+          confirmText: t('cf.group.dissolve')
+        })
+        if (ok) deleteSession(id)
+      })()
+      return
+    }
+    const heading = locale === 'en' ? `Delete conversation “${name}”?` : `删除对话 ${name} ？`
+    const mem = (target?.members ?? []).filter((m) => !m.removed)
     const items = mem.length
       ? [fill(t('cf.deleteChatMembers'), { n: String(mem.length), names: mem.map((m) => m.name).join(sep) })]
       : []
@@ -945,6 +1079,8 @@ export function ChatFirstShell(): React.JSX.Element {
               personas={personas}
               // 看成员记录时，列表里高亮它所属的主对话。
               currentSessionId={memberOf ? memberOf.parent.id : currentSessionId}
+              // 群里的团队行要亮的是那条成员会话本身（见 Rail 的 activeSessionId）。
+              activeSessionId={currentSessionId}
               sessionStates={sessionStates}
               brokenModels={brokenModels}
               viewPersonaId={viewPersonaId}
@@ -956,6 +1092,8 @@ export function ChatFirstShell(): React.JSX.Element {
                 setRailTab('board')
               }}
               onStartPersona={startWith}
+              onStartGroup={startGroupFlow}
+              onConvertToGroup={convertToGroupFlow}
               onAddPersona={() => setEditor({ mode: 'create' })}
               onAddPersonaByChat={addPersonaByChat}
               onNewChatFromThread={newChatFromThread}
@@ -963,6 +1101,8 @@ export function ChatFirstShell(): React.JSX.Element {
               onArchiveThread={archiveThread}
               onUnarchiveThread={(id) => setArchived(id, false)}
               onDeleteThread={deleteThread}
+              onOpenGroupSettings={(id) => setGroupSettingsId(id)}
+              onCleanupWorktree={cleanupWorktree}
               onDeletePersona={deletePersona}
               onReorderPersonas={reorderPersonas}
               boundTasks={boundTasks}
@@ -1013,7 +1153,7 @@ export function ChatFirstShell(): React.JSX.Element {
                 onDeleteClear={deleteCleared}
                 onDeleteTurns={deleteTurnsWithConfirm}
                 onClearContext={clearCurrentContext}
-                archived={!!railSessions.find((s) => s.id === currentSessionId)?.archived}
+                archived={!!currentMeta?.archived}
                 onUnarchive={() => setArchived(currentSessionId, false)}
                 /* 会话头部「看板认领胶囊」点击：跳到看板并打开那张卡。
                    `boardScreen` 在外壳层（跨卸载保留），所以这里只是两条 setState，
@@ -1026,22 +1166,20 @@ export function ChatFirstShell(): React.JSX.Element {
                 prefill={composerPrefill}
                 onPrefill={(text, quote) => setComposerPrefill({ text, nonce: Date.now(), quote })}
                 onPrefillConsumed={() => setComposerPrefill(null)}
-                onDispatch={openWorktreePicker}
-                dispatchOverlay={
-                  worktreePickerOpen && worktreeRepoRoot ? (
-                    <NewWorktreePicker
-                      repoRoot={worktreeRepoRoot}
-                      onClose={() => setWorktreePickerOpen(false)}
-                      onCreated={onWorktreeCreated}
-                    />
-                  ) : null
-                }
+                /* #154：「＋ 新工作区」按钮已隐（建工作区收进「加入团队」内部），不再传 onDispatch，
+                   所以 Composer 那颗按钮不渲染（Composer.tsx 的分支保留，供旧壳与判据用）。 */
+                isGroup={currentIsGroup}
+                onAddTeam={openAddTeam}
                 members={currentMembers}
                 formerMembers={formerMembers}
                 sessionStates={sessionStates}
                 mentionables={mentionables}
                 onOpenMember={(id) => selectSession(id)}
+                onOpenWaiting={openWaitingTeam}
                 onRemoveMember={(m) => removeMemberFrom(currentSessionId, m)}
+                onRenameMember={(m) => setRenameTeam({ groupId: currentSessionId, sessionId: m.sessionId, name: m.name })}
+                onStopTeam={stopTeam}
+                onRetryTeam={retryTeamTask}
                 pendingCards={pendingCards}
                 boundTasks={taskOf || memberOf ? [] : boundTasks.filter((x) => x.ownerSessionId === currentSessionId)}
                 taskPersonaOf={taskPersonaOf}
@@ -1050,6 +1188,11 @@ export function ChatFirstShell(): React.JSX.Element {
                 onToggleTask={toggleBoundTask}
                 onDeleteTask={deleteBoundTask}
                 onEditTask={(task) => setEditTaskId(task.id)}
+                teamInfo={
+                  teamOf
+                    ? { name: teamOf.member.name, groupTitle: String(teamOf.group.title ?? '') }
+                    : undefined
+                }
                 taskView={
                   taskOf
                     ? {
@@ -1082,6 +1225,55 @@ export function ChatFirstShell(): React.JSX.Element {
       </div>
 
       {editor && <PersonaEditor initial={editor} onClose={() => setEditor(null)} />}
+      {/* #154 群聊两个弹层（选仓库 / 加入团队）：只在外壳挂一次，Rail 与 Conversation 的入口都开到这来。 */}
+      {groupRepo && (
+        <GroupRepoDialog
+          mode={groupRepo.mode}
+          personas={groupRepo.mode === 'new' ? personas : undefined}
+          defaultPersonaId={groupRepo.mode === 'new' ? defaultPersonaId : undefined}
+          onClose={() => setGroupRepo(null)}
+          onConfirm={confirmGroupRepo}
+        />
+      )}
+      {addTeamOpen && (
+        <AddTeamDialog
+          groupId={currentSessionId}
+          inGroup={currentMembers.map((m) => ({ sessionId: m.meta.sessionId, name: m.meta.name }))}
+          onClose={() => setAddTeamOpen(false)}
+          onDone={(message) => {
+            setAddTeamOpen(false)
+            toast.show({ message })
+          }}
+        />
+      )}
+      {renameTeam && (
+        <RenameTeamDialog
+          groupId={renameTeam.groupId}
+          member={{ sessionId: renameTeam.sessionId, name: renameTeam.name }}
+          inGroup={currentMembers.map((m) => ({ sessionId: m.meta.sessionId, name: m.meta.name }))}
+          onClose={() => setRenameTeam(null)}
+          onDone={(message) => {
+            setRenameTeam(null)
+            toast.show({ message })
+          }}
+        />
+      )}
+      {/* #154 P1-1 群设置：群名 / 群管理角色 / 仓库 / 团队清单（含移除）/ 解散。 */}
+      {groupSettingsMeta && (
+        <GroupSettingsDialog
+          group={groupSettingsMeta}
+          personas={personas}
+          onClose={() => setGroupSettingsId(null)}
+          onSave={saveGroupSettings}
+          onRemoveTeam={(m) => removeMemberFrom(groupSettingsMeta.id, m)}
+          onDissolve={() => {
+            const gid = groupSettingsMeta.id
+            const title = groupSettingsMeta.title || ''
+            setGroupSettingsId(null)
+            deleteThread(gid, title)
+          }}
+        />
+      )}
       {/* key 用 settingsNonce：让「要求跳页」本身成为变化，见 openSettings 上方那段注释。 */}
       {settingsOpen && (
         <Settings

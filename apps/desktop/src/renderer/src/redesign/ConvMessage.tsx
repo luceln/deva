@@ -193,6 +193,7 @@ export function MemberInlineFace({ persona }: { persona: Persona }): React.JSX.E
 export const ConvMessage = memo(function ConvMessage({
   msg,
   report,
+  groupRole,
   owner,
   taskSpeaker,
   taskPersona,
@@ -219,6 +220,14 @@ export const ConvMessage = memo(function ConvMessage({
   msg: ChatMessage
   /** 成员交差的回复：标题行（「前端已完成：任务」）单独画、前面带成员的小头像（msg 里已去掉这一行）。 */
   report?: MemberReportHead
+  /**
+   * #154 群聊：这条消息在群会话里是什么身份。
+   * `team` = 团队以自己身份发言（`report` 那条，名字后加「团队」小标）；
+   * `summary` = 群管理汇总（交差之后的收口，单独一块、带「汇总」标）；
+   * `manager` = 群管理自己的其余发言（分派 / 回答）。普通会话不传。
+   * `summary` 与 `manager` 的发言身份名都写「群管理」（不是角色名）。
+   */
+  groupRole?: 'team' | 'summary' | 'manager'
   owner?: Persona
   /** 绑定的定时任务告知的那条：以任务的身份画（taskPersona 的头像 + 定时任务角标 + 任务名），不用 owner。 */
   taskSpeaker?: string
@@ -450,9 +459,21 @@ export const ConvMessage = memo(function ConvMessage({
       )
     ) : undefined
   // 有工作过程时，角色名与折叠条同一行（「Deva › 已处理 … · N 步」）；没有时单独一行。
-  const name = <span className="cf-msg__name">{taskSpeaker ?? owner?.name ?? t('cf.assistant')}</span>
+  const name = (
+    <span className="cf-msg__name">
+      {/* #154 群聊：群管理自己的发言（含汇总）身份名写「群管理」；头像仍是它那个角色。 */}
+      {taskSpeaker ??
+        (groupRole === 'summary' || groupRole === 'manager'
+          ? t('cf.group.manager')
+          : (owner?.name ?? t('cf.assistant')))}
+      {/* #154 群聊：团队以自己身份发言时，名字后挂「团队」小标（头像与名字已经是那位团队本人）。 */}
+      {groupRole === 'team' && <span className="cf-gtag">{t('cf.group.teamTag')}</span>}
+      {/* #154 群聊：群管理汇总的「汇总」标（在名字后，单独一块见下）。 */}
+      {groupRole === 'summary' && <span className="cf-gtag cf-gtag--summary">{t('cf.group.summary')}</span>}
+    </span>
+  )
   return (
-    <div className="cf-msg" data-turn={dataTurn} data-msg-id={msg.id}>
+    <div className={`cf-msg${groupRole === 'summary' ? ' is-gsummary' : ''}`} data-turn={dataTurn} data-msg-id={msg.id}>
       {taskSpeaker ? <TaskSpeakerFace persona={taskPersona} size={32} /> : <Avatar persona={owner} size={32} />}
       <div className="cf-msg__body">
         {!split && <div className="cf-msg__head">{name}</div>}

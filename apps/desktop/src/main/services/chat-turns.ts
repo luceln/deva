@@ -862,7 +862,9 @@ export async function runTurn(
           personas,
           memoryPromptSection(memoryAccess, memoryScopeRoot),
           projectDoc,
-          wtBrief
+          wtBrief,
+          // 团队群上下文（#154）：群管理那一轮才带，行为指引见 chat-prompts.ts 的 GROUP_NOTE_154
+          session.group === true ? { baseRepo: session.baseRepo ?? '' } : null
         )
     // 上下文卡片的分项：本轮系统提示词与工具表的大小（纯观测，随本轮收尾落盘）。
     session.promptShape = promptShape(system, tools)

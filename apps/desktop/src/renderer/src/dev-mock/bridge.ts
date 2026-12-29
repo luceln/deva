@@ -49,10 +49,27 @@ import {
   WORKTREE_SNAPSHOT
 } from './data'
 import { BOARD_ALL_CARDS, BOARD_META } from './board-data'
-import { createMemoryMock } from './memory-mock'
-import { mockBrief, mockBriefSummaries, mockDoc } from './research-mock'
 import { COMMIT_DEMO, COMMIT_FILES, findDemoCommit } from './board-commits'
 import { COMMIT_MANY } from './board-commits-many'
+import { isStorageBlocked, NO_STORAGE_NOTE } from './storage'
+import { createMemoryMock } from './memory-mock'
+import { mockBrief, mockBriefSummaries, mockDoc } from './research-mock'
+import { CHAT_MOCK_STORAGE_VERSION, readChatSnapshot, writeChatSnapshot } from './chat-persist'
+import {
+  addTeamMock,
+  createSessionMock,
+  deleteSessionMock,
+  groupDispatchMock,
+  renameSessionMock,
+  removeMemberMock,
+  renameTeamMock,
+  sendMock,
+  setArchivedMock,
+  setGroupMock,
+  setGroupPersonaMock,
+  stopMemberMock
+} from './group-mock'
+import type { ChatMockState } from './group-mock'
 /* 「谁是归类」的判据与界面**共用一份**（`board-shared.ts` 的 `hasChildren`）：
    界面按它决定卡进不进列，mock 按它决定拦不拦换列。两边各写一套
    就会出现「mock 允许拖、界面里那张卡不在任何列」这种对不上的现象。 */
@@ -160,19 +177,8 @@ function seedBoardCards(demoCardId: string, manyCommitsCardId: string): Array<Re
   )
 }
 
-/**
- * `localStorage` 在这个环境里不可用（空来源 / sandboxed iframe：`srcdoc` + `sandbox="allow-scripts"`，
- * 手机端把原型预览塞进 iframe 时就是这种环境）：碰 `localStorage` 直接抛 `SecurityError`。
- *
- * 这**不是**「数据坏了」，而是「这个环境没有持久化」——按正常回落（内存态 / 种子数据）处理，
- * 不要报 `console.error`，否则 pc 原型在 srcdoc 里一打开就两条红字（#138 阶段 3 判据 A2-pc）。
- * 手机端 `preview-main.tsx` 对 `navigator.serviceWorker` 的 getter 抛错是同一类处理。
- */
-function isStorageBlocked(e: unknown): boolean {
-  return typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'SecurityError'
-}
-
-const NO_STORAGE_NOTE = '[board-mock] 当前环境无 localStorage（空来源 / sandboxed），不持久化，按种子 / 内存态运行'
+/* `localStorage` 在空来源 / sandboxed iframe 里碰一下就抛 `SecurityError`：那属于「这个环境没有持久化」，
+   按正常回落（内存态 / 种子）处理、不报红字——判法与提示语在 `dev-mock/storage.ts`（看板与会话 mock 共用一份）。 */
 
 /**
  * 读持久化快照。**任何异常都回落 `null`**（调用方据此用种子）：
@@ -1008,6 +1014,8 @@ function createMockApi(): Record<string, unknown> {
   const chatEventSubs = new Set<(payload: { sessionId: string; event: unknown }) => void>()
   /** #224 预览种子只推一次（订阅可能多次挂上）。 */
   let seededProgress = false
+  /** 预览里「回合进行中插入」的待送达消息（键 = 会话 id）；`__previewDeliverInserts` 清空它验「已读」。 */
+  const pendingInsertMock = new Map<string, Array<{ text: string; attachments: string[] }>>()
   const chatEmit = (payload: { sessionId: string; event: unknown }): void => {
     chatEventSubs.forEach((f) => f(payload))
   }
@@ -1049,7 +1057,12 @@ function createMockApi(): Record<string, unknown> {
   const secretIds = new Set<string>(['preview', 'anthropic', 'qwen'])
   /* 预览态会话清单的**可变副本**：模型总览换模型要真的改掉（否则点完弹回旧值，看不出通没通）。
      与 messages 同法，深拷贝种子。 */
-  const mockSessions: Array<Record<string, unknown>> = [
+  /* 预览态的会话清单与消息：**可变的**，用户在预览里做的事（新建团队群 / 加入团队 / 转为团队群 /
+     改名 / 归档 / 删除 / 发消息）都真的改它们，并落 localStorage（`chat-persist.ts`）——刷新后还在。
+     读到坏快照 / 版本不符就回落种子。改了 `data.ts` 的会话或消息种子时，把 `CHAT_MOCK_STORAGE_VERSION`
+     与 key 一起 +1，旧快照自然失效、新种子生效（不必让用户清缓存）。 */
+  const persistedChat = readChatSnapshot()
+  const mockSessions: Array<Record<string, unknown>> = persistedChat?.sessions ?? [
     /* 成员名单挂在主对话上（`ChatSessionMeta.members`）——模型总览按它列出「主对话 + 每位成员」。 */
     { ...SESSIONS[0], members: MEMBERS },
     ...SESSIONS.slice(1).map((s) => ({ ...s })),
@@ -1101,8 +1114,63 @@ function createMockApi(): Record<string, unknown> {
     mockSessions.find((x) => x.id === mainId)
 
   /* 预览态会话消息的**可变副本**：重新分析要就地清空/回填结项卡四组，`loadSession` 需反映最新内容。
-     深拷贝自 data.ts 的 MESSAGES（只读种子），避免直接改种子污染下次刷新。 */
-  const messages: Record<string, unknown[]> = JSON.parse(JSON.stringify(MESSAGES))
+     深拷贝自 data.ts 的 MESSAGES（只读种子），避免直接改种子污染下次刷新；有持久化快照时用快照。 */
+  const messages: Record<string, unknown[]> =
+    persistedChat?.messages ?? JSON.parse(JSON.stringify(MESSAGES))
+  /** 会话 / 团队群写操作的落盘：整份快照一次写（同看板）。 */
+  const persistChat = (): void =>
+    writeChatSnapshot({ v: CHAT_MOCK_STORAGE_VERSION, sessions: mockSessions, messages })
+  /** 交给 `group-mock.ts` 的可变状态（新建 / 加入团队 / 发消息等写操作都走它，改完即落盘 + 广播）。 */
+  const chatState: ChatMockState = {
+    sessions: mockSessions,
+    messages,
+    nextId: nextMockId,
+    persist: persistChat,
+    publish: publishSessions,
+    emit: chatEmit,
+    now: () => Date.now(),
+    /* 团队的后台任务回读数（`__previewTeamTasks` 摆），停团队时按它给「N/M 已停」回执。 */
+    teamTasks: {}
+  }
+  /* 种子里两位团队的工作副本目录 → 分支名（`worktree:list` 的 `branch` 字段，界面拿它当标签显示）。
+     之后在预览里「加入团队」新建的团队由 `group-mock` 直接写 `branch`，不在表里。 */
+  const TEAM_BRANCHES: Record<string, string> = {
+    'e:\\deva-worktrees\\deva-team-ui': 'team/ui',
+    'e:\\deva-worktrees\\deva-team-api': 'team/api'
+  }
+  /** 预览里被「清理工作副本」删掉的路径（`worktree:list` 不再返回它们，界面上的分支标签随之消失）。 */
+  const removedWt = new Set<string>()
+  /** 按会话的 `focusRoot` 现拼 `WorktreeListItem`（形状见 shared/worktree-protocol.ts 的 `WorktreeListItem`）。 */
+  const worktreeItems = (): Array<Record<string, unknown>> => {
+    const out: Array<Record<string, unknown>> = []
+    for (const s of mockSessions) {
+      if (typeof s.focusRoot !== 'string' || !s.focusRoot) continue
+      const path = s.focusRoot
+      const branch = typeof s.branch === 'string' && s.branch ? s.branch : TEAM_BRANCHES[path.toLowerCase()]
+      if (!branch) continue
+      out.push({
+        path,
+        compareKey: path.toLowerCase(),
+        repoRoot: typeof s.repoRoot === 'string' ? s.repoRoot : 'E:\\deva',
+        branch,
+        baseSha: '4f2c9a1b0d3e5f6a7b8c9d0e1f2a3b4c5d6e7f80',
+        baseLabel: 'dev',
+        targetBranch: 'dev',
+        createdAt: s.createdAt,
+        state: 'ok',
+        deps: 'skipped',
+        sessionCount: 1,
+        independentSessionCount: 1,
+        sizeBytes: 12451840,
+        lockHolder: null,
+        dirtyCount: 0,
+        mergeInProgress: null,
+        mergeGate: { mayMerge: true },
+        insideRoot: true
+      })
+    }
+    return out
+  }
   /* 把某个会话里指定 `toolUseId` 的结项卡四组替换成给定值（并清 error）。重新分析的两段演出用。 */
   const patchCloseoutGroups = (
     sid: string,
@@ -1879,20 +1947,41 @@ function createMockApi(): Record<string, unknown> {
       todos: () =>
         Promise.resolve({ active: null }),
       contextUsage: () => delay({ used: 0, limit: 0 }),
-      /* 主对话 + 成员的会话属性（含 members 名单），供左侧列表与成员条读取。 */
-      listAllSessions: () =>
-        delay([
-          { ...SESSIONS[0], members: MEMBERS },
-          ...SESSIONS.slice(1).map((s) => ({ ...s })),
-          /* 成员会话也在这份全量里（带 parentId + model）——模型总览读它。 */
-          ...MEMBER_SESSIONS.map((s) => ({ ...s }))
-        ]),
+      /* 主对话 + 成员的会话属性（含 members 名单），供左侧列表与成员条读取。
+         读的是**可变的** `mockSessions`（新建 / 加入团队 / 改名都会改它），与 `listSessions` 同一份。 */
+      listAllSessions: () => delay(mockSessions.map((s) => ({ ...s }))),
       /* #144 主会话可见的成员会话待决需求卡：预览里默认给主会话 sess_preview_5 一张成员 mem_preview_a 的
          联网调研（reqresearch）样例。真实主进程按成员会话 parentId 归属匹配；这里直接按主会话 id 给。 */
       pendingMemberReqs: (sessionId: string) =>
         delay(sessionId === 'sess_preview_5' && pendingMemberResearch ? [pendingMemberResearch] : []),
-      send: () => Promise.resolve({ turnId: null }),
+      /* 发一句：真的写进 mock 消息（用户消息 + 预览回复）并按流事件演一遍，所以发完能看到气泡、
+         刷新后也还在。原来这里固定回 `{ turnId: null }`，界面会一直停在「思考中」。 */
+      send: (req: { sessionId: string; text?: string }) => {
+        const { turnId } = sendMock(chatState, req)
+        return delay({ turnId })
+      },
+      /*
+       * 停止：预览态没有模型可打断，照旧只回 ok。
+       */
       abort: () => Promise.resolve({ ok: true }),
+      /*
+       * 回合进行中插入（P1-3 回执验收用）：真把待送达写进 `inserts` 事件，界面才显示「排队中」。
+       * 追加式：多条「立即插话」各占一条，撤回 / 送达一起清。
+       */
+      insert: (req: { sessionId: string; text?: string }) => {
+        const sid = String(req?.sessionId ?? '')
+        const list = pendingInsertMock.get(sid) ?? []
+        list.push({ text: String(req?.text ?? ''), attachments: [] })
+        pendingInsertMock.set(sid, list)
+        chatEmit({ sessionId: sid, event: { type: 'inserts', pending: pendingInsertMock.get(sid) ?? [] } })
+        return delay({ ok: true as const })
+      },
+      /* **只在预览存在**：把某个会话待送达的插入消息标记为已送达（清空 pending），验「已读」回执。 */
+      __previewDeliverInserts: (sessionId: string) => {
+        pendingInsertMock.delete(sessionId)
+        chatEmit({ sessionId, event: { type: 'inserts', pending: [] } })
+        return Promise.resolve(true)
+      },
       /*
        * 定时任务名片的两颗按钮（create / dismiss）。**必须显式实现，不能靠 Proxy 兜底**：
        * 兜底返回 `Promise.resolve(null)`，而 `store/chat.tsx:2738` 紧接着读 `res.ok` ——
@@ -2125,10 +2214,33 @@ function createMockApi(): Record<string, unknown> {
         return delay({ ok: true })
       },
       setEffort: () => Promise.resolve({ ok: true }),
-      createSession: () => Promise.resolve({ id: 'sess_preview_new', error: null }),
-      renameSession: () => Promise.resolve({ ok: true }),
-      setArchived: () => Promise.resolve({ ok: true }),
-      deleteSession: () => Promise.resolve({ ok: true }),
+      /* 新建会话 / 团队群（带 `group` + `baseRepo`）：真的进 `mockSessions` 并广播，左侧立刻多出一行、
+         当前会话切进去能看到它。回形是 preload 的 `{ ok: true } | { ok: false; error }`——
+         原来回的 `{ id, error: null }` 让 `r.ok` 为 undefined，界面当成失败弹一次空警告再重试。 */
+      createSession: (req: Record<string, unknown>) => delay(createSessionMock(chatState, req ?? {})),
+      renameSession: (req: Record<string, unknown>) => delay(renameSessionMock(chatState, req ?? {})),
+      setArchived: (req: Record<string, unknown>) => Promise.resolve(setArchivedMock(chatState, req ?? {})),
+      deleteSession: (id: string) => delay(deleteSessionMock(chatState, id)),
+      /* #154 转为团队群 / 取消（`chat:set-group`）：真的打上 / 摘掉群标记，列表「群」标与右键菜单随之变。 */
+      setGroup: (req: Record<string, unknown>) => delay(setGroupMock(chatState, req ?? {})),
+      /* #154 加入团队（`chat:add-team`）：真建团队会话（或拉已有会话）并挂进群成员名单，
+         头部成员条 / 成员下拉 / 会话列表都跟着变；重复点幂等（回 already）。 */
+      addTeam: (req: Record<string, unknown>) => delay(addTeamMock(chatState, req ?? {})),
+      /* #154 改团队名（`chat:rename-team`）：
+         预览里真改成员台账的 name 与会话标题，分支名不动。 */
+      renameTeam: (req: Record<string, unknown>) => delay(renameTeamMock(chatState, req ?? {})),
+      /* #154 移除成员 / 移除团队（`chat:remove-member`）：以前桥上**没有**这一支，界面点了抛错没反应。
+         团队走「台账摘掉 + 清 parentId（回顶层，群保留）」；会话内成员照旧标 removed。 */
+      removeMember: (sessionId: string, memberSessionId: string) =>
+        delay(removeMemberMock(chatState, sessionId, memberSessionId)),
+      /* #154 P0-5 停掉一个团队（`chat:stop-member`）：按契约回 { ok, turnAborted, tasks }，
+         并发 done 清掉该团队的流式态（界面从「工作中」回「空闲」）。停止 ≠ 移除。 */
+      stopMember: (sessionId: string, memberSessionId: string) =>
+        delay(stopMemberMock(chatState, sessionId, memberSessionId)),
+      /* #154 P1-1 群设置里换群管理角色（`chat:set-group-persona`）：预览真改群会话的角色。 */
+      setGroupPersona: (req: Record<string, unknown>) => delay(setGroupPersonaMock(chatState, req ?? {})),
+      /* #154 群分发判定：界面暂不调用，显式给一份形状正确的结果（免得兜底 Proxy 的 null 被读字段）。 */
+      groupDispatch: (req: Record<string, unknown>) => delay(groupDispatchMock(chatState, req ?? {})),
       markRead: () => Promise.resolve({ ok: true }),
       /* 扫本对话（主对话 + 未移除成员）里模型引用失效的会话。形状见 shared/chat-protocol.ts 的 BrokenRef。
          判据走上面那份 `availabilityOf`（与主进程同一套分类），渲染层不再自己推一遍。 */
@@ -2349,6 +2461,26 @@ function createMockApi(): Record<string, unknown> {
         return Promise.resolve(running)
       },
       /*
+       * **只在预览存在**（#154 判据用）：把某个团队摆成指定状态。
+       * state = 'failed'：台账条目的 `last.status` 记失败 → 胶囊 / 侧栏显示「失败」并出「重试」。
+       * state = 'idle'：清掉 last → 回到空闲。
+       */
+      __previewTeamState: (memberSessionId: string, state: 'failed' | 'idle' = 'failed') => {
+        for (const row of mockSessions) {
+          const list = (row.members as Array<Record<string, unknown>> | undefined) ?? []
+          const hit = list.find((m) => m.sessionId === memberSessionId)
+          if (!hit) continue
+          if (state === 'failed') {
+            hit.last = { status: 'failed', text: '上次任务失败', task: '重做界面缺口清单', at: Date.now() }
+          } else {
+            delete hit.last
+          }
+          break
+        }
+        publishSessions()
+        return Promise.resolve(true)
+      },
+      /*
        * **只在预览存在**（#224 判据用）：往某个会话推一条 `member_progress`（主对话末尾那颗进度胶囊）。
        * 每个 item 都带 `task` 与 `since`（协议里是必有字段）：running 的 since 是开始时间（已用时起点），
        * 已交差的 since 恒 null。事件由 store 按 sessionId 记下（`progressStates`）。
@@ -2360,6 +2492,31 @@ function createMockApi(): Record<string, unknown> {
         }>
       ) => {
         chatEmit({ sessionId, event: { type: 'member_progress', groups } })
+        return Promise.resolve(true)
+      },
+      /*
+       * **只在预览存在**（#154 判据用）：让某个团队「等你处理」——
+       * 往它最后一条助手消息追加一张未答的提问卡，并发 ask_user 事件（store 记进 pendingCards，
+       * 胶囊 / 侧栏行随即显示「等你处理」）。团队本来没消息时补一条空的助手消息承卡。
+       */
+      __previewTeamAsk: (memberSessionId: string) => {
+        const list = (messages[memberSessionId] ??= [])
+        const key = `ask_team_${Date.now()}`
+        const questions = [{ question: '这一步按哪个方案做？', options: [{ label: '方案 A' }, { label: '方案 B' }], multi: false, required: true }]
+        const last = list[list.length - 1] as Record<string, unknown> | undefined
+        if (!last || last.role !== 'assistant') {
+          list.push({ role: 'assistant', blocks: [{ kind: 'ask', key, questions }] })
+        } else {
+          last.blocks = [...((last.blocks as Array<Record<string, unknown>> | undefined) ?? []), { kind: 'ask', key, questions }]
+        }
+        chatEmit({ sessionId: memberSessionId, event: { type: 'ask_user', key, questions } })
+        persistChat()
+        publishSessions()
+        return Promise.resolve(true)
+      },
+      /** **只在预览存在**：摆某个团队的后台任务数（停团队时回执里的 total / stopped / remaining）。 */
+      __previewTeamTasks: (memberSessionId: string, n = 1) => {
+        if (chatState.teamTasks) chatState.teamTasks[memberSessionId] = { total: n, stopped: 0, remaining: n }
         return Promise.resolve(true)
       },
       attachmentImage: () => Promise.resolve(null)
@@ -2413,8 +2570,17 @@ function createMockApi(): Record<string, unknown> {
       onNavigate: noopSub
     },
 
+    /* 工作区快照：种子的 `WORKTREE_SNAPSHOT.items` 是空的，这里按会话的 focusRoot 现拼出记录——
+       群里的团队（`branch` 由 `group-mock` 建团队时写入，或下面这张种子表）各挂一个工作副本，
+       左侧团队行与成员条上的「分支标签」就靠它（`useWorktreeLabelOf` 查不到会回落目录名）。 */
     worktree: {
-      list: () => delay(WORKTREE_SNAPSHOT),
+      list: () =>
+        delay({
+          ...WORKTREE_SNAPSHOT,
+          items: [...WORKTREE_SNAPSHOT.items, ...worktreeItems()].filter(
+            (w) => !removedWt.has(String(w.path).toLowerCase())
+          )
+        }),
       onChanged: noopSub,
       onSize: noopSub,
       /* 形状照 `WorktreeRootView`：设置 › 工作区 里「根目录」那一行要读 root / isDefault / defaultRoot。 */
@@ -2428,7 +2594,31 @@ function createMockApi(): Record<string, unknown> {
       precheck: () =>
         Promise.resolve({ ok: false, reason: 'no-git', candidates: [], branches: [] }),
       create: () => Promise.resolve({ ok: false, reason: 'error' }),
-      remove: () => Promise.resolve({ ok: false, reason: 'error' }),
+      /* 「清理工作副本」（P1-6）：真的从列表里去掉这条；分支默认保留（`deleteBranch` 不传即保留）。 */
+      remove: (req: { path?: string; deleteBranch?: boolean }) => {
+        const p = String(req?.path ?? '').trim()
+        if (!p) return Promise.resolve({ ok: false as const, reason: 'not-found' as const, message: '找不到这个工作副本。' })
+        const key = p.replace(/[\\/]+$/, '').toLowerCase()
+        removedWt.add(key)
+        // 预览里同步摘掉会话上的 focusRoot，界面上的分支 / 目录标签随之消失（真机由 worktree:changed 触发重取）。
+        for (const row of mockSessions) {
+          if (typeof row.focusRoot === 'string' && row.focusRoot.replace(/[\\/]+$/, '').toLowerCase() === key) {
+            row.focusRoot = null
+            delete row.branch
+          }
+        }
+        persistChat()
+        publishSessions()
+        return Promise.resolve({
+          ok: true as const,
+          worktreeRemoved: true,
+          dirRemoved: true,
+          recordRemoved: true,
+          branchRemoved: req?.deleteBranch === true,
+          branchKept: req?.deleteBranch !== true,
+          warnings: req?.deleteBranch === true ? [] : ['分支已保留（清理工作副本不删分支）']
+        })
+      },
       installDeps: () => Promise.resolve({ ok: false, reason: 'not-found' })
     },
 
@@ -3550,7 +3740,7 @@ function createMockApi(): Record<string, unknown> {
         }
       },
 
-      /* ───── 以下是界面上有、主进程还没有的动作。真实协议要补的清单见交付报告。───── */
+      /* ───── 以下是对应真机通道已在主进程实现、预览里走 mock 的动作 ───── */
 
       /* 看板设置：6 行 3 开关。存在内存，刷新页面回默认值。 */
       getSettings: () => Promise.resolve({ ...boardSettings }),

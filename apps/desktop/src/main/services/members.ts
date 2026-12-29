@@ -26,6 +26,9 @@ import { shownText } from './skill-invoke'
 /** 一个主对话的成员上限（含已移除的不算）。 */
 export const MAX_MEMBERS = 10
 
+/** 成员名（= 团队名）长度上限；`create_member` 与团队名校验共用这一处口径（唯一定义）。 */
+export const MEMBER_NAME_MAX = 16
+
 /**
  * 派给成员的任务消息的标记前缀（成员会话里的 user 消息）：标记 + 首行「【X 派来的任务】标题」，其后是任务说明、
  * 主智能体的附注、主对话最近几轮正文（仅首次派发）。成员工作记录里据此画成「X 派来的任务」，而不是用户气泡。
@@ -62,6 +65,10 @@ const R_STEP = '步骤：'
 const R_STEP_DID = '做了什么：'
 const R_STEP_HIT = '遇到什么：'
 const R_STEP_FIX = '怎么解决：'
+/** 判据结果（团队交差结构 = 摘要 + 判据结果 + 链接）：一条一行，重复出现。 */
+const R_CHECKS = '判据：'
+/** 出处链接：一条一行，重复出现。 */
+const R_LINKS = '链接：'
 
 /**
  * 拼回传块（写进主对话那条轮起点消息）。放在通知正文之前——toDisplayMessages 见到 REPORT_TAG 就解析，
@@ -81,6 +88,9 @@ export function buildReportBlock(r: MemberReport): string {
     fix: R_STEP_FIX
   }
   for (const s of r.steps) if (s.text.trim()) lines.push(`${R_STEP}${label[s.label]}${oneLine(s.text)}`)
+  // 判据结果与链接：老调用方传的对象没有这两个字段（`?? []`），不因为缺字段崩。
+  for (const c of r.checks ?? []) if (c.trim()) lines.push(`${R_CHECKS}${oneLine(c)}`)
+  for (const l of r.links ?? []) if (l.trim()) lines.push(`${R_LINKS}${oneLine(l)}`)
   lines.push(REPORT_END)
   return lines.join('\n')
 }
@@ -155,6 +165,56 @@ export function parseReplySteps(text: string): MemberReportStep[] {
   return fallback ? [{ label: 'did', text: fallback }] : []
 }
 
+/** 判据结果最多留几条（再多就不是「结果」而是日志了，会把根会话上下文撑爆）。 */
+const MAX_CHECKS = 5
+/** 每条判据结果最多留多少字。 */
+const MAX_CHECK_CHARS = 200
+/** 链接最多留几条（同名地址多次出现只记第一条）。 */
+const MAX_LINKS = 5
+
+/**
+ * 从成员的最终回复里取「判据结果」（团队交差结构 = 摘要 + 判据结果 + 链接，用户 2026-12-29 拍板）。
+ *
+ * 取法：**不以小标题分节、不改工具**，只认回复里以「验证 / 判据 / 测试 / 实测 / 校验」开头的行
+ * （行首的 # / 列表符 / 加粗标记先去掉），每行压成一句、截断到 200 字。
+ * 代码块里的内容跳过（那是命令原文，不是结果）。最多 5 条。
+ */
+export function parseReplyChecks(text: string): string[] {
+  const out: string[] = []
+  let inFence = false
+  for (const raw of text.split('\n')) {
+    const t = raw.trim()
+    if (t.startsWith('```')) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    const line = t
+      .replace(/^(?:#{1,6}\s*|[-*+]\s+|\d+[.)]\s+)/, '')
+      .replace(/^\*\*/, '')
+      .trim()
+    if (!/^(?:验证|判据|测试|实测|校验)(?=$|[\s:：])/.test(line)) continue
+    const one = oneLine(line.replace(/`/g, ''))
+    if (one) out.push(one.length > MAX_CHECK_CHARS ? one.slice(0, MAX_CHECK_CHARS) + '…' : one)
+    if (out.length >= MAX_CHECKS) break
+  }
+  return out
+}
+
+/**
+ * 从成员的最终回复里取出处链接（团队交差结构里的「链接」）：http(s) 地址、按出现顺序去重、最多 5 条。
+ * markdown 链接 `[文字](url)` 只取 url；句末的标点不算进链接。
+ */
+export function parseReplyLinks(text: string): string[] {
+  const out: string[] = []
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"'）)\]，。；、]+/g)) {
+    const url = m[0].replace(/[.,;:!?]+$/, '')
+    if (url && !out.includes(url)) out.push(url)
+    if (out.length >= MAX_LINKS) break
+  }
+  return out
+}
+
 /**
  * 从消息正文里解析回传块（不含标签则 null）。步骤按出现顺序收集（did / hit / fix），
  * 各自缺失即视为「没这一步」——没波折的活只有「做了什么」。
@@ -172,6 +232,8 @@ export function parseReportBlock(text: string): MemberReport | null {
   let needsVerdict = false
   let files: string[] = []
   let diffNote: string | undefined
+  const checks: string[] = []
+  const links: string[] = []
   for (const raw of lines) {
     const l = raw.trimEnd()
     if (l.startsWith(R_MEMBER)) member = l.slice(R_MEMBER.length).trim()
@@ -185,7 +247,13 @@ export function parseReportBlock(text: string): MemberReport | null {
         .map((s) => s.trim())
         .filter(Boolean)
     else if (l.startsWith(R_DIFFNOTE)) diffNote = l.slice(R_DIFFNOTE.length).trim() || undefined
-    else if (l.startsWith(R_STEP)) {
+    else if (l.startsWith(R_CHECKS)) {
+      const c = l.slice(R_CHECKS.length).trim()
+      if (c) checks.push(c)
+    } else if (l.startsWith(R_LINKS)) {
+      const u = l.slice(R_LINKS.length).trim()
+      if (u) links.push(u)
+    } else if (l.startsWith(R_STEP)) {
       const body = l.slice(R_STEP.length)
       const kind: MemberReportStep['label'] | null = body.startsWith(R_STEP_DID)
         ? 'did'
@@ -205,7 +273,18 @@ export function parseReportBlock(text: string): MemberReport | null {
   const idLine = lines.find((l) => l.startsWith(R_ID))
   const id = idLine ? idLine.slice(R_ID.length).trim() : ''
   if (!id || !member) return null
-  return { id, member, title, summary, steps, needsVerdict, files, ...(diffNote ? { diffNote } : {}) }
+  return {
+    id,
+    member,
+    title,
+    summary,
+    steps,
+    needsVerdict,
+    files,
+    checks,
+    links,
+    ...(diffNote ? { diffNote } : {})
+  }
 }
 
 export interface MemberRef {
@@ -249,6 +328,13 @@ export interface MemberRef {
    */
   modelSet?: boolean
   effortSet?: boolean
+  /**
+   * 这个成员是群会话里的「团队」（#154）：带自己的 worktree，群分发只派给它们。
+   *
+   * 缺省 / false = **会话内成员**（各负责一个方向、共用主对话的目录）——「转为团队群」时原会话已有的
+   * 成员**不升级**成团队，仍然归它自己。真正的区分只看这一个字段，不看有没有 root / 有没有成员。
+   */
+  team?: boolean
 }
 
 /**
@@ -269,6 +355,12 @@ export interface OpenTask {
   task?: string
   /** 派出时间（`Date.now()`，新派的任务必须写；旧记录没有）。调度表（`scheduleOf`）的 `at` 读它。 */
   at?: number
+  /**
+   * 这一项会不会动代码 / 产出交付物（#154 群聊两档的凭据，经 `member_send` 的 `code_change` 传入）。
+   * 随主对话落盘，重启后仍在——`effectiveWake` 靠它把 `wake: never` 的涉代码派单升回交差档。
+   * 缺省 = 不动代码（= 发言档）。见 `chat-members.ts` 的 `parseCodeChange` / `effectiveWake`。
+   */
+  codeChange?: boolean
 }
 
 /**
@@ -586,7 +678,7 @@ export function mainMemberTools(): ToolSpec[] {
         properties: {
           name: {
             type: 'string',
-            description: '成员名，按职责起，2～6 个字，如「前端」「后端」「部署」。同一对话内不能重名。'
+            description: `成员名，按职责起，最多 ${MEMBER_NAME_MAX} 个字，如「前端」「后端」「部署」。同一对话内不能重名。`
           },
           folder: {
             type: 'string',
@@ -611,7 +703,11 @@ export function mainMemberTools(): ToolSpec[] {
         '成员工作中需要用户回答或批准时，会直接向用户提问、提交计划，不经过你。成员完成后默认回流到你这里（普通会话的缺省档就是 now）：系统会唤醒你、由你判断后再回复用户；只有显式传 wake: \'never\' 且本对话没开「成员交差回流主智能体」（设置项）时，它才以自己的身份（头像和名字）在对话里直接回复用户（不经过你），你的历史里也会有这条，不必再转述。成员出错时用户看不到，系统会唤醒你处理。' +
         '需要你接着处理结果时（要据此安排下一步、要把几个成员的结果合起来、或用户要你汇总），用 wake 指定这一项的唤醒档位：' +
         "`wake: 'group'` 等同一轮派出的几项都交差后一起唤醒你（要汇总几项结果时传它）；`wake: 'now'` 这一项一交差就立刻唤醒你、不等同组；" +
-        '不传 wake 时按会话定：普通会话默认 now（这一项一交差就唤醒你，逐项处理，不必再指定）；群会话仍是 group（同一轮派出的几项都交差后一起唤醒你）。显式传 never 照旧：本对话开了「成员交差回流主智能体」就等同 group，没开就是成员完成后以自己的身份直接回复用户。成员发现要你处理时（如要用它没有的工具），也会自己把结论交给你并唤醒你。' +
+        '不传 wake 时按会话定：普通会话默认 now（这一项一交差就唤醒你，逐项处理，不必再指定）；群会话仍是 group（同一轮派出的几项都交差后一起唤醒你）。显式传 never 照旧：本对话开了「成员交差回流主智能体」就等同 group，没开就是成员完成后以自己的身份直接回复用户（群聊里 never 且不涉代码 = 发言档）。成员发现要你处理时（如要用它没有的工具），也会自己把结论交给你并唤醒你。' +
+        '**群聊（团队群）里分两档，由 wake + code_change 决定，不看设置开关**：' +
+        '① **发言档**（开会讨论、用户 @ 团队问一句）—— `wake: \'never\'` 且不传 `code_change`：团队以它自己的身份直连群发言，不回流群管理，你用 `member_send` 叫某个方向的团队负责人表态就传这一档；' +
+        '② **交差档**（派任务、产出交付物、会动代码的一切情形）—— `wake: \'group\'`（必须，群会话恒回流、设置开关关不掉），并且**会动代码 / 产出交付物时传 `code_change: true`**：团队交差后结论先回流群管理、由它汇总后再回群，不直接刷进群；' +
+        '派单时只传 `wake: \'never\'` 却会动代码的，系统会按 `code_change: true` 把它升回交差档——所以涉代码的派单两样都要给（`wake: \'group\'` 且 `code_change: true`）。群里的 `@某团队` 是叫它发言，不是派任务。' +
         '成员没有创建角色、技能、MCP、定时任务和呈交文件的工具，这些事你自己做，不要派给成员；用户点名要成员做也一样，由你来做并简短说明。' +
         '派出后不要等待、轮询或猜测它的结果，可以接着派其他成员、做别的事，或先简短回复用户。多个成员可以同时工作。对成员上一次结果的修改意见也用它转交。成员正在忙时，这条会插入它当前的工作。',
       inputSchema: {
@@ -627,7 +723,12 @@ export function mainMemberTools(): ToolSpec[] {
             type: 'string',
             enum: ['now', 'group', 'never'],
             description:
-              "这一项交差时要不要唤醒你处理结果。不传：普通会话默认 'now'（这一项一交差就立刻唤醒你）、群会话仍是 'group'（等同一轮派出的几项都交差后一起唤醒你）；'group'：等同一轮派出的几项都交差后一起唤醒你，适合要汇总几项结果、或据此安排下一步；'now'：一交差就立刻唤醒、不等同组（会让主对话多起一轮，只有它单独就很急时才用）；'never'：不要求唤醒——本对话开了「成员交差回流主智能体」就等同 'group'，没开就是成员以自己的身份直接回复用户。"
+              "这一项交差时要不要唤醒你处理结果。不传：普通会话默认 'now'（这一项一交差就立刻唤醒你）、群会话仍是 'group'（等同一轮派出的几项都交差后一起唤醒你）；'group'：等同一轮派出的几项都交差后一起唤醒你，适合要汇总几项结果、或据此安排下一步；'now'：一交差就立刻唤醒、不等同组（会让主对话多起一轮，只有它单独就很急时才用）；'never'：不要求唤醒——本对话开了「成员交差回流主智能体」就等同 'group'，没开就是成员以自己的身份直接回复用户。群聊（团队群）里：派任务 / 会动代码用 'group'（恒回流群管理）；只有叫团队发言（讨论、被 @ 问一句）才用 'never' 且不传 code_change。"
+          },
+          code_change: {
+            type: 'boolean',
+            description:
+              '这一项会不会动代码 / 产出交付物（群聊两档的凭据）。会动代码、写文件、跑构建、产出交付物时传 true；纯讨论 / 只读咨询不传。群聊里 `wake: never` 且没传它 = 发言档（团队直接回复群）；传了它即使 wake 给了 never 也按交差档回流群管理（群会话的开关关不掉）。'
           },
           report_to_me: {
             type: 'boolean',

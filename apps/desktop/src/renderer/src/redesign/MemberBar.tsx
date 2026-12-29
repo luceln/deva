@@ -29,6 +29,8 @@ import { useI18n } from '../i18n/i18n'
 import { AUTO_SHAPE, isAvatarShape, serializeAvatarSpec } from '../components/humation'
 import { BlockView, formatDuration } from '../features/chat/blocks'
 import { useRelativeTime, fill, Fold, Avatar, MembersPill, usePopClose } from './shell-common'
+import { useWorktreeLabelOf } from './worktree-label'
+import { isTeamMember } from './group-state'
 
 /* ============================ 项目成员（见 design/project-members-plan.html） ============================ */
 
@@ -61,13 +63,21 @@ const LEGACY_MEMBER_AVATAR = serializeAvatarSpec({ shape: AUTO_SHAPE })
 /**
  * 成员的显示身份：用户 @ 加入的角色就用该角色本身（名字、头像不变）；主智能体创建的用成员名与职责，
  * 头像以成员会话 id 为种子生成（同角色没设头像时的做法），每个成员各不相同；形状用创建时存下的 m.shape（老成员没有，按旧取法）。
+ *
+ * #154 群里的团队例外：**一律正圆**。主进程建团队时按会话 id 随机挑形状（`seededShape`），
+ * 挑出来的 pick / tilt 这类在群里跟旁边圆形的会话头像摆在一起「奇形怪状」（用户点名）；
+ * 人脸仍按团队会话 id 生成（每个团队各不相同），只把底板形状定成圆。
  */
 export function memberPersona(m: MemberMeta, personas: Persona[], fallback?: Persona): Persona | undefined {
   const own = personas.find((p) => p.id === m.personaId)
   if (m.origin === 'mention' && own) return own
   const base = own ?? fallback
   if (!base) return undefined
-  const avatar = isAvatarShape(m.shape) ? serializeAvatarSpec({ shape: m.shape }) : LEGACY_MEMBER_AVATAR
+  const avatar = isTeamMember(m)
+    ? serializeAvatarSpec({ shape: 'circle' })
+    : isAvatarShape(m.shape)
+      ? serializeAvatarSpec({ shape: m.shape })
+      : LEGACY_MEMBER_AVATAR
   return { ...base, id: m.sessionId, name: m.name, desc: m.duty, avatar, avatarImage: '', model: '' }
 }
 
@@ -93,6 +103,8 @@ export function MemberBar({
 }): React.JSX.Element | null {
   const { t } = useI18n()
   const rel = useRelativeTime()
+  /* #154：成员行上的目录 / 分支标签（worktree 分支名，普通目录回落目录名；取法同左栏副标题，见 worktree-label.ts）。 */
+  const labelOf = useWorktreeLabelOf()
   // 列表开着时记入口按钮的左边，列表对齐它；null = 收起。
   const [at, setAt] = useState<number | null>(null)
   const ref = useRef<HTMLDivElement>(null)
@@ -179,6 +191,13 @@ export function MemberBar({
                   <span className="cf-members__main">
                     <span className="cf-members__line">
                       <span className="cf-members__name">{meta.name}</span>
+                      {/* #154 群聊：每个团队挂一个工作副本（成员自己的目录 / 分支）；悬停看完整路径。
+                          没有目录（不跟随主对话的会话内成员）就不显示标签。 */}
+                      {meta.root && (
+                        <span className="cf-members__dir" title={meta.root}>
+                          {labelOf(meta.root)}
+                        </span>
+                      )}
                       {/* 只标要你处理的；工作中不加标签（第二行已有转圈 + 任务 + 用时） */}
                       {wait && <span className="cf-members__state is-wait">{t('cf.member.waitShort')}</span>}
                     </span>

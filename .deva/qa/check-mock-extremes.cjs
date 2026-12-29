@@ -786,6 +786,10 @@ const NON_TEXT = {
   MAIN_SID: '内部常量（主会话 id = mock-main）',
   MOCK_BLOCKS_SID: '内部常量（#121 阶段 3 演示会话 id = mock-chat-blocks）',
   accent: '颜色值（#4d6bfe）',
+  /* #154 群聊：群会话的分支起点仓库根（绝对路径），与 focusRoot 同性质的本机路径，短。 */
+  baseRepo: '本机仓库根路径（群会话的分支起点）：短',
+  /* #154 群聊：团队会话的工作副本分支名（team/ui 这类标识），非正文文本。 */
+  branch: 'Git 分支名（团队会话的工作副本标识，如 team/ui）：短标识，非正文',
   adapter: '枚举（openai/anthropic）',
   activeEffort: '枚举（default/high/low）',
   activeModelId: '内部引用键（默认模型 id）',

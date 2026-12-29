@@ -27,6 +27,45 @@ const STEP_LABEL = {
   fix: 'cf.hf.fix'
 } as const
 
+/**
+ * 判据结果与出处链接（主进程从成员交差正文解析进 `MemberReport.checks` / `links`）。
+ * 两段各自为空就不画；抽成独立组件是为了不让 `MemberReportCard` 继续变长（函数大小约束）。
+ */
+function ReportFacts({ checks, links }: { checks: string[]; links: string[] }): React.JSX.Element | null {
+  const { t } = useI18n()
+  if (!checks.length && !links.length) return null
+  return (
+    <>
+      {checks.length > 0 && (
+        <div className="cf-hf__section">
+          <span className="cf-hf__sub">{t('cf.hf.checks')}</span>
+          <ul className="cf-hf__list">
+            {checks.map((c, i) => (
+              <li key={i} className="cf-hf__check">
+                {c}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {links.length > 0 && (
+        <div className="cf-hf__section">
+          <span className="cf-hf__sub">{t('cf.hf.links')}</span>
+          <ul className="cf-hf__list">
+            {links.map((u) => (
+              <li key={u}>
+                <a className="cf-hf__link" href={u} target="_blank" rel="noreferrer noopener">
+                  {u}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  )
+}
+
 export function MemberReportCard({
   report,
   onDecide,
@@ -98,6 +137,8 @@ export function MemberReportCard({
                 </li>
               ))}
             </ul>
+
+            <ReportFacts checks={report.checks} links={report.links} />
 
             {/* 判断块：AC8 的落点，收在正文底部（正文之上、底栏按钮之上）。
                 还没有判断时只说明「等它读过」：不假装已有结论，也不出决定按钮。 */}

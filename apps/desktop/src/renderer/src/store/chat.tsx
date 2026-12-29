@@ -366,6 +366,13 @@ export interface SessionMeta {
   members?: MemberMeta[]
   /** 成员会话所属的主对话 id（只出现在 store 内部的全部会话里，对外的 sessions 不含成员会话）。 */
   parentId?: string
+  /**
+   * #154 群聊：「团队群」（群管理）标记，成员会话不设。与主进程 `StoredSession.group` / preload
+   * `SessionMeta.group` 同名；渲染层据此出群标记、头部「＋ 加入团队」入口与空群提示。
+   */
+  group?: boolean
+  /** #154 群聊：群的分支起点仓库根（`group === true` 时才有）。骨架阶段界面还不读它。 */
+  baseRepo?: string
 }
 
 /** send 接受的附件（路径给主进程读取，名称/类型用于本地乐观气泡）。 */
@@ -565,14 +572,35 @@ interface ChatContextValue {
   streamStatus: StreamStatus
   /** 各会话的活动态（键=sessionId）：左侧列表据此显示「生成中 / 待处理」角标。 */
   sessionStates: Record<string, SessionLiveState>
-  /** 返回是否真的发出；false（未选模型 / IPC 失败等，已 toast 提示）时调用方应把草稿放回输入框。 */
-  send: (text: string, attachments?: SendAttachment[]) => Promise<boolean>
+  /**
+   * 返回是否真的发出；false（未选模型 / IPC 失败等，已 toast 提示）时调用方应把草稿放回输入框。
+   * `overrideSid` 发进指定会话而不是当前会话（#154 重试团队：把重试消息发进那条团队会话）。
+   */
+  send: (text: string, attachments?: SendAttachment[], overrideSid?: string) => Promise<boolean>
   stop: () => void
   /**
    * 新建空会话；对话优先外壳可传 personaId 绑定身份、focusRoot 预设聚焦、model 快照角色偏好模型
    * （旧壳零参调用行为不变）。model 在此刻定格（快照固定）：日后改角色偏好模型不影响本对话。
    */
   newSession: (personaId?: string, focusRoot?: string | null, model?: string) => void
+  /**
+   * #154 新建团队群：建一条 `group: true` 的会话（`baseRepo` = 团队分支起点仓库）并切进去。
+   * 失败把原因交回调用方（弹层就地显示），不吞掉；成功才切过去。
+   */
+  newGroupSession: (
+    baseRepo: string,
+    personaId: string
+  ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
+  /**
+   * #154 转为团队群（新模型）：新建一条群会话（群管理），原会话整体挂成它的第一个团队，并切到新群。
+   *
+   * `attached` = 清单里确实找到了「原会话挂进来」的新群；找不到时退回原会话（兼容还没按新模型改的主进程，
+   * 那种 `chat:set-group` 只是把原会话自己打上群标记）。
+   */
+  convertToGroup: (
+    sessionId: string,
+    baseRepo: string
+  ) => Promise<{ ok: true; groupId: string; attached: boolean } | { ok: false; error: string }>
   /**
    * 派发：带着当前讨论的上下文开一个新会话（W3）。
    *
@@ -781,6 +809,12 @@ interface ChatContextValue {
    */
   stopSubagent: (toolId: string) => void
   /**
+   * #154 群聊 P0-5：重试一个团队。**不新增 IPC**——把重试消息走现有发送路径发进那条团队会话
+   * （与团队单聊里发一句同一条路）。`text` 由调用方按上次任务拼好。
+   * 会话还没载入时先载入，返回是否真的发出。
+   */
+  retryTeam: (memberSessionId: string, text: string) => Promise<boolean>
+  /**
    * 移除主对话 sessionId 的一个成员（成员卡片「移除成员」）：不再派任务给它，进行中的任务中止，成员会话保留。
    * 名单随主进程的 sessions-changed 刷新。
    */
@@ -822,6 +856,8 @@ const ACTION_KEYS: Record<ChatActionKey, true> = {
   send: true,
   stop: true,
   newSession: true,
+  newGroupSession: true,
+  convertToGroup: true,
   dispatchSession: true,
   respondDispatch: true,
   selectSession: true,
@@ -854,6 +890,7 @@ const ACTION_KEYS: Record<ChatActionKey, true> = {
   cancelTodoList: true,
   stopSubagent: true,
   removeMember: true,
+  retryTeam: true,
   insert: true,
   withdrawInserts: true,
   onInsertsReturned: true
@@ -2400,9 +2437,16 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     const sid = currentSessionId
     if (!sid) return
     // 成员会话不进 sessions，得从主对话的成员名单反查（同 ChatFirstShell 的 memberOf）。
+    // #154：群台账里的团队条目（`team: true`）不算——团队会话的模型范围是它自己，不是群。
     const all = allSessionsRef.current
+    const self = all.find((s) => s.id === sid)
+    const isTeam =
+      !!self?.parentId &&
+      all.some((s) => s.id === self.parentId && s.members?.some((m) => m.sessionId === sid && (m as MemberMeta & { team?: boolean }).team === true))
     const mainId =
-      all.find((s) => s.id === sid)?.parentId ?? all.find((s) => s.members?.some((m) => m.sessionId === sid))?.id ?? sid
+      (isTeam ? undefined : self?.parentId) ??
+      all.find((s) => s.members?.some((m) => m.sessionId === sid && (m as MemberMeta & { team?: boolean }).team !== true))?.id ??
+      sid
     // 惰性未建档的新会话（列表里还没有）扫了也是空，跳过省一次 IPC。
     if (!all.some((s) => s.id === mainId)) return
     void scanModelSwapState(mainId)
@@ -2531,8 +2575,19 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     return out
   }, [runtimes, unread, bgStreaming, pendingCards, allSessions])
 
-  /** 该会话是不是成员会话（见 SessionMeta.parentId）。 */
-  const isMemberSession = (id: string): boolean => allSessions.some((s) => s.id === id && !!s.parentId)
+  /**
+   * 该会话是不是成员会话（见 SessionMeta.parentId）。
+   *
+   * #154：**被拉进群的团队会话也有 `parentId`（指向群），但它是团队不是成员会话**——它照自己的会话行事
+   * （自己的模型 / 自己的目录 / 自己的工作副本），不能当成员会话对待（那会让它不定格模型、挂载不写覆盖层）。
+   * 判据是群台账里那一条带 `team: true`。
+   */
+  const isTeamSession = (id: string): boolean =>
+    allSessions.some((s) =>
+      s.members?.some((m) => m.sessionId === id && (m as MemberMeta & { team?: boolean }).team === true)
+    )
+  const isMemberSession = (id: string): boolean =>
+    !isTeamSession(id) && allSessions.some((s) => s.id === id && !!s.parentId)
 
   // 当前对话的绑定读出（覆盖层优先于已落库 SessionMeta）：驱动对话优先外壳的头像 / 工作区 chip。
   // 覆盖层承载「尚未落库」（新会话首发前）或「刚 mount/unmount」的值；落库真值来自 listSessions。
@@ -2618,8 +2673,8 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
   // 返回是否真的发出：false = 未发出（空输入 / 本会话正忙 / 未选模型 / IPC 失败），调用方据此把草稿放回。
   const value = useMemo<ChatContextValue>(() => {
     // 未发出的原因一律走 toast、不进对话流——这些提示主进程不落盘，做成气泡重启即消失，前后不一致。
-    const send = async (text: string, attachments?: SendAttachment[]): Promise<boolean> => {
-      const sid = sessionIdRef.current
+    const send = async (text: string, attachments?: SendAttachment[], overrideSid?: string): Promise<boolean> => {
+      const sid = overrideSid ?? sessionIdRef.current
       const body = text.trim()
       const atts = attachments ?? []
       // 只挡「本会话」正在进行的回合——别的会话流式与否，都不影响此处发送（多对话并行的关键）。
@@ -2824,6 +2879,69 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     // 对话优先外壳可传 personaId 绑定身份、focusRoot 预设聚焦、model 快照角色偏好模型；旧壳零参调用行为不变。
     const newSession = (personaId?: string, focusRoot?: string | null, model?: string): void => {
       startFresh(personaId, focusRoot, model)
+    }
+
+    /**
+     * #154 新建团队群：建一条 `group: true` 的会话（带 `baseRepo`，不挂工作目录），建好切进去。
+     *
+     * 与 `newSession` 的差别：`chat.createSession` 多带 `group` + `baseRepo`；失败时**把原因交给调用方**
+     * （弹层里就地显示红字，不关掉让用户能重试），不在这里弹 toast 吞掉。
+     * 成功才落进覆盖层并切过去——失败不切，免得界面停在一个没落盘的会话上。
+     */
+    const newGroupSession = async (
+      baseRepo: string,
+      personaId: string
+    ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> => {
+      const repo = baseRepo.trim()
+      if (!repo) return { ok: false, error: t('cf.group.repoRequired') }
+      const id = genId('sess')
+      const pid = personaId
+      const r = await window.deva.chat.createSession({
+        sessionId: id,
+        workspaceRoot: projectPathRef.current,
+        ...(pid ? { personaId: pid } : {}),
+        focusRoot: null,
+        seed: { kind: 'none' } as ChatSeed,
+        revision: 0,
+        group: true,
+        baseRepo: repo
+      })
+      if (!r.ok) return { ok: false, error: r.error || t('cf.group.createFailed') }
+      const map = new Map(bindingsRef.current)
+      map.set(id, { personaId: pid, focusRoot: null, createdAt: Date.now() })
+      bindingsRef.current = map
+      setBindings(map)
+      setCurrent(id)
+      await refreshSessions()
+      return { ok: true, sessionId: id }
+    }
+
+    /**
+     * #154 转为团队群（新模型，2026-12-27）：`chat.setGroup` 建一条新群会话、原会话整体挂成它第一个团队。
+     *
+     * IPC 只回 ok / 失败原因，不回新群 id，所以按刷新后的清单找：**不在别人名下、`group: true`、成员里有原会话**
+     * 的那条就是新群。偏好判法而不是「…的团队群」标题——标题用户随时能改。
+     * 找不到就退回原会话（旧主进程行为：它自己挂着群标记），这时 `attached: false`，调用方按旧口径提示。
+     */
+    const convertToGroup = async (
+      sessionId: string,
+      baseRepo: string
+    ): Promise<{ ok: true; groupId: string; attached: boolean } | { ok: false; error: string }> => {
+      const repo = baseRepo.trim()
+      if (!repo) return { ok: false, error: t('cf.group.repoRequired') }
+      const r = await window.deva.chat.setGroup({ sessionId, group: true, baseRepo: repo })
+      if (!r.ok) return { ok: false, error: r.message || t('cf.group.convertFailed') }
+      const list = await window.deva.chat.listSessions(projectPathRef.current)
+      setSessions(list)
+      const group = list.find(
+        (x) =>
+          x.group === true &&
+          !x.parentId &&
+          x.id !== sessionId &&
+          (x.members ?? []).some((m) => m.sessionId === sessionId && !m.removed)
+      )
+      setCurrent(group ? group.id : sessionId)
+      return { ok: true, groupId: group ? group.id : sessionId, attached: !!group }
     }
 
     /**
@@ -3440,6 +3558,12 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       void window.deva.chat.stopSubagent(sid, toolId).catch(() => undefined)
     }
 
+    /** #154 P0-5 重试团队：把重试消息走现有发送路径发进那条团队会话。 */
+    const retryTeam = async (memberSessionId: string, text: string): Promise<boolean> => {
+      if (!runtimesRef.current.has(memberSessionId)) await attachSession(memberSessionId)
+      return send(text, undefined, memberSessionId)
+    }
+
     const removeMember = (sessionId: string, memberSessionId: string): void => {
       void window.deva.chat.removeMember(sessionId, memberSessionId).catch(() => undefined)
     }
@@ -3455,6 +3579,8 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       send,
       stop,
       newSession,
+      newGroupSession,
+      convertToGroup,
       dispatchSession,
       respondDispatch,
       selectSession,
@@ -3493,6 +3619,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       cancelTodoList,
       stopSubagent,
       removeMember,
+      retryTeam,
       insert,
       pendingInserts: insertStates.get(currentSessionId) ?? NO_INSERTS,
       memberProgress: progressStates.get(currentSessionId) ?? NO_PROGRESS,
@@ -3532,7 +3659,8 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     patchRuntime,
     patchMessages,
     patchCardBlocks,
-    dropRuntime
+    dropRuntime,
+    attachSession
   ])
 
   // 拆开下发（见 ChatActions）。ref 在渲染时更新：子组件本次渲染里拿到的操作函数，转调的就是本次渲染的实现。

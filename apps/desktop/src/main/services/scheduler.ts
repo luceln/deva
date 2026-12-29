@@ -9,6 +9,7 @@ import {
   type TaskRunner
 } from './tasks'
 import { runScheduledTask, type ScheduledTurnResult } from './chat'
+import { backfillWatchTick } from './worktree/backfill'
 import { publishAppNotice } from './chat-bus'
 import type { TaskRecord, TaskRun, TaskSchedule } from './tasks-types'
 
@@ -238,6 +239,12 @@ function tick(): void {
   } catch {
     /* 单次 tick 抛错不应停摆调度器；下一 tick 继续 */
   }
+  /*
+   * 团队分支回灌检查（#154）：**挂在既有 tick 上、不新起定时器**。
+   * 节流（30 分钟真查一次）与「同一个落后数只提示一次」都在 `worktree/backfill.ts` 的
+   * `backfillWatchTick` 里；它自己吞掉异常，不干扰上面的定时任务调度。
+   */
+  void backfillWatchTick()
 }
 
 // ── 启动 ────────────────────────────────────────────────────────────────────

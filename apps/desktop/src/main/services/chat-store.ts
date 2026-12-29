@@ -124,7 +124,7 @@ export interface StoredSession {
    * 用户，还是成员以自己的身份（头像和名字）直接回复用户。缺省（`undefined`）= 跟随全局默认
    * （`config.json` 的 `memberWakeReport.default`，出厂 true）——旧会话与「恢复跟随全局」都是这一态。
    *
-   * 它是**真正生效的那一层**（可覆盖全局）；群聊会话在交差档恒回流、关不掉（`group` 字段已在，群聊本版未下发）。
+   * 它是**真正生效的那一层**（可覆盖全局）；群聊会话在交差档恒回流、关不掉（`group === true`，见 `group` 字段）。
    * 只管「交差」这一档，不管讨论期的「发言档」。**交付时读**（见 chat-members.ts 的 effectiveWake，
    * 读写判定见 member-wake-report.ts），不在派发时把结果写进派发的 `wake`——在飞的派发也跟着生效。
    */
@@ -136,15 +136,26 @@ export interface StoredSession {
   members?: MemberRef[]
   /**
    * 成员会话所属的主对话 id（有此字段即为成员会话）：不进左侧列表与手机端列表，只从主对话的成员头像打开查看；
-   * 删除主对话时一并删除。
+   * 删除主对话时一并删除（群会话除外，见下 `group`）。
    */
   parentId?: string
   /**
-   * 群聊会话标记（#154）。#154 群聊本版**未下发**，字段先留着：`chat-members.ts` 的 `effectiveWake`
-   * 按它区分缺省档——`group === true` 时没传 wake 走 `'group'`（攒批），普通会话走 `'now'`（逐项唤醒，见 #224）。
+   * 群聊（团队群，#154）：这条会话是「团队群」的群管理——它不绑工作目录（`focusRoot` 空），只引用
+   * `baseRepo` 作分支起点；成员名单里 `team === true` 的才是「团队」（各绑一个 worktree），其余是会话内成员。
+   *
+   * **第一个消费点是 `member-wake-report.ts` 的 `memberWakeReportOn`**：`group === true` 时交差档恒回流
+   * 群管理、设置开关关不掉（唯一的豁免是发言档：`wake === 'never'` 且 `codeChange !== true`，见
+   * `chat-members.ts` 的 `effectiveWake`）。另外删群会话不连带删团队会话（见 `chat.ts` 的 `deleteSessionAll`）。
+   * 另一个消费点是 `chat-members.ts` 的 `effectiveWake` 缺省档（#224）：派单时没传 wake，群会话走 `'group'`（攒批）、
+   * 普通会话走 `'now'`（逐项唤醒）。
    * 缺省 = 普通会话。
    */
   group?: boolean
+  /**
+   * 群会话的分支起点仓库根（绝对路径，`group === true` 时才有）：团队 worktree 从这个仓库的 `dev` HEAD 切。
+   * 普通会话不读它（它们的起点由 `focusRoot` 决定）。缺省 = 还没选仓库。
+   */
+  baseRepo?: string
   /**
    * 角色名片（propose_agent 提议）的终态边车，按 toolUseId 记录 accepted/rejected。
    * 名片本体随 Message[] 天然存活，但其接受/拒绝终态无处落——此边车确保重开不退回 pending、
@@ -328,6 +339,10 @@ export interface ChatSessionMeta {
   members?: MemberRef[]
   /** 成员会话所属的主对话 id。见 StoredSession.parentId。 */
   parentId?: string
+  /** 群会话（团队群，#154）。见 StoredSession.group。 */
+  group?: boolean
+  /** 群会话的分支起点仓库根。见 StoredSession.baseRepo。 */
+  baseRepo?: string
   /** 最近一次「有动作」（回合里调过工具）的时刻与当时用户原话摘要（#59 最近事项用）。见 StoredSession.lastActivityAt。 */
   lastActivityAt?: number
   lastActivityText?: string
@@ -459,6 +474,9 @@ function metaOf(s: StoredSession): ChatSessionMeta {
     archived: s.archived,
     ...(s.members?.length ? { members: s.members } : {}),
     ...(s.parentId ? { parentId: s.parentId } : {}),
+    // 群标记（#154）同样要进索引：渲染层从 `listSessions()` 读它画「群」标记，漏了这里列表就认不出群。
+    ...(s.group === true ? { group: true } : {}),
+    ...(s.group === true && s.baseRepo ? { baseRepo: s.baseRepo } : {}),
     ...(typeof s.lastActivityAt === 'number' ? { lastActivityAt: s.lastActivityAt } : {}),
     ...(typeof s.lastActivityText === 'string' && s.lastActivityText ? { lastActivityText: s.lastActivityText } : {}),
     pendingReq: hasPendingReq(s.reqproposals),
