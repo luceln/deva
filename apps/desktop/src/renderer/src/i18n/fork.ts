@@ -2070,6 +2070,10 @@ export const forkZhCN = {
       knowledgeBrief: '生成知识简报',
       /* #113 变更汇总：只读聚合「上次发版以来」。 */
       releaseSummary: '查看变更汇总',
+      /* #154 群分发判定（团队群会话，主进程 `group_dispatch`）。 */
+      groupDispatch: '群分发判定',
+      /* #154 群管理统一发起合并 / 回灌（团队群会话，主进程 `group_merge`）。 */
+      groupMerge: '群合并 / 回灌',
     },
     /* 看板工具的**步骤动词**（时间轴「已处理 N 步」里的动词）。键 = 工具 key，
        与 `chat.tool` 同套；三态对应 ToolText 的 doing / base(失败) / done。
@@ -2113,7 +2117,9 @@ export const forkZhCN = {
         knowledgeGet: '读取知识条目',
         knowledgeWrite: '提议写入知识库',
         knowledgeBrief: '生成知识简报',
-        releaseSummary: '查看变更汇总'
+        releaseSummary: '查看变更汇总',
+        groupDispatch: '记录群分发判定',
+        groupMerge: '发起群合并 / 回灌'
       },
       /* jscpd:ignore-end */
       done: {
@@ -2154,7 +2160,9 @@ export const forkZhCN = {
         knowledgeGet: '已读取知识条目',
         knowledgeWrite: '已提议写入知识库',
         knowledgeBrief: '已生成知识简报',
-        releaseSummary: '已查看变更汇总'
+        releaseSummary: '已查看变更汇总',
+        groupDispatch: '已记录群分发判定',
+        groupMerge: '已发起群合并 / 回灌'
       },
       doing: {
         boardProjects: '正在查看看板项目',
@@ -2194,7 +2202,9 @@ export const forkZhCN = {
         knowledgeGet: '正在读取知识条目',
         knowledgeWrite: '正在提议写入知识库',
         knowledgeBrief: '正在生成知识简报',
-        releaseSummary: '正在查看变更汇总'
+        releaseSummary: '正在查看变更汇总',
+        groupDispatch: '正在记录群分发判定',
+        groupMerge: '正在发起群合并 / 回灌'
       }
     },
     /* #138/#139 交付卡：原型条目（不是文件）——整行进 Deva 内置浏览器，旁边外链图标交给系统浏览器。 */
@@ -4010,6 +4020,8 @@ export const forkEn = {
       knowledgeWrite: 'Propose knowledge entry',
       knowledgeBrief: 'Generate knowledge brief',
       releaseSummary: 'View release summary',
+      groupDispatch: 'Group dispatch verdict',
+      groupMerge: 'Merge / backfill team',
     },
     /* 看板工具的步骤动词（英文）。与 zh 同步。 */
     flow: {
@@ -4051,7 +4063,9 @@ export const forkEn = {
         knowledgeGet: 'Read knowledge entry',
         knowledgeWrite: 'Propose knowledge entry',
         knowledgeBrief: 'Generate knowledge brief',
-        releaseSummary: 'View release summary'
+        releaseSummary: 'View release summary',
+        groupDispatch: 'Record group dispatch',
+        groupMerge: 'Merge or backfill team'
       },
       /* jscpd:ignore-end */
       done: {
@@ -4092,7 +4106,9 @@ export const forkEn = {
         knowledgeGet: 'Read knowledge entry',
         knowledgeWrite: 'Proposed knowledge entry',
         knowledgeBrief: 'Generated knowledge brief',
-        releaseSummary: 'Viewed release summary'
+        releaseSummary: 'Viewed release summary',
+        groupDispatch: 'Recorded group dispatch',
+        groupMerge: 'Merged or backfilled team'
       },
       doing: {
         boardProjects: 'Viewing board projects',
@@ -4132,7 +4148,9 @@ export const forkEn = {
         knowledgeGet: 'Reading knowledge entry',
         knowledgeWrite: 'Proposing knowledge entry',
         knowledgeBrief: 'Generating knowledge brief',
-        releaseSummary: 'Viewing release summary'
+        releaseSummary: 'Viewing release summary',
+        groupDispatch: 'Recording group dispatch',
+        groupMerge: 'Merging or backfilling team'
       }
     },
     /* #138/#139 deliverables card: a prototype row (not a file) — the row opens Deva's built-in browser, the link icon opens the system browser. */

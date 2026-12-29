@@ -91,6 +91,7 @@ import {
   CalendarPlus,
   UserRoundSearch,
   GitMerge,
+  GitBranch,
   Tags,
   Network,
   BookPlus,
@@ -230,7 +231,11 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
   knowledge_write: { key: 'knowledgeWrite', icon: BookPlus },
   knowledge_brief: { key: 'knowledgeBrief', icon: Telescope },
   /* #113 变更汇总：只读聚合，图标用时间轴式 History，与「知识简报」的 Telescope 分开。 */
-  release_summary: { key: 'releaseSummary', icon: History }
+  release_summary: { key: 'releaseSummary', icon: History },
+  /* #154 群分发判定（团队群会话）：群管理对用户这句话的处置判定，图标与派活卡（DispatchRequestCard）同族。 */
+  group_dispatch: { key: 'groupDispatch', icon: GitBranch },
+  /* #154 群管理统一发起合并 / 回灌（团队群会话）：与「合并判定」同族，用 GitMerge。 */
+  group_merge: { key: 'groupMerge', icon: GitMerge }
 }
 
 /** browser 工具的各个动作：每个动作有自己的动词与图标（打开网页、查看页面、点击……）。 */

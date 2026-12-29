@@ -150,6 +150,8 @@ import {
 import { claimedCardIdForSession } from './board-store'
 import { findDuplicateCard } from './board-dup'
 import { getSession } from './chat-store'
+import { GROUP_DISPATCH_TOOL, planGroupDispatch, type GroupRoute } from './team-worktree'
+import { GROUP_MERGE_TOOL, planGroupMerge } from './group-merge'
 import { enqueueNotice } from './background-tasks'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
 import {
@@ -160,6 +162,7 @@ import {
   isBlockingComment
 } from '../../shared/board-protocol'
 import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardFeaturePoint, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
+import { CHAT_GROUP_ROUTES } from '../../shared/chat-protocol'
 import type { ChatModelConfig, KnowledgeSourceRef, ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
 import { deferTool, registerResidentUsage } from './tool-search'
@@ -6458,7 +6461,60 @@ function mergeBriefFillback(brief: ResearchBrief, a: Record<string, unknown>): R
   return out
 }
 
+/**
+ * `group_dispatch`（#154）：群管理对用户这句话的处置判定（五选一 + 该不该建卡）。
+ *
+ * **判定全在 `planGroupDispatch`**（`team-worktree.ts`），这里只做入参解析与结果排版——同一套判定
+ * 既要给模型调、也被判据直接调，两处各写一份迟早会一边漏「会动代码必建卡」。
+ * 工具只在团队群会话提供（见 `chat-turns.ts` 按 `session.group === true` 加进工具表）。
+ */
+async function runGroupDispatch(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const sessionId = ctx.sessionId
+  if (!sessionId) return { content: '缺少会话上下文，无法记录群分发判定。', summary: '群分发失败', isError: true }
+  const route = typeof a.route === 'string' ? a.route.trim() : ''
+  if (!(CHAT_GROUP_ROUTES as readonly string[]).includes(route))
+    return { content: `route 只能是 ${CHAT_GROUP_ROUTES.join(' / ')} 之一。`, summary: '参数无效', isError: true }
+  const r = planGroupDispatch({
+    sessionId,
+    route: route as GroupRoute,
+    ...(typeof a.team === 'string' ? { team: a.team } : {}),
+    ...(typeof a.task === 'string' ? { text: a.task } : {})
+  })
+  return {
+    content: r.note || '（已记录判定，不建卡。）',
+    summary: r.ok ? (r.card ? `#${r.card.seq}` : '不建卡') : '群分发失败',
+    ...(r.ok ? {} : { isError: true })
+  }
+}
+
+/**
+ * `group_merge`（#154）：群管理统一发起合并 / 回灌（逐团队一次）。
+ *
+ * 判定与执行全在 `planGroupMerge`（`group-merge.ts`）：`request` 复用 W4 合并判断卡那套（门控 → 预取改动 →
+ * 回传块 → 通知），`backfill` 复用 `worktree:backfill`；这里只做入参解析与结果排版。
+ * 工具只在团队群会话提供（见 `chat-turns.ts` 按 `session.group === true` 加进工具表）。
+ */
+async function runGroupMerge(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const sessionId = ctx.sessionId
+  if (!sessionId) return { content: '缺少会话上下文，无法发起合并 / 回灌。', summary: '群合并失败', isError: true }
+  const r = await planGroupMerge({
+    sessionId,
+    action: typeof a.action === 'string' ? a.action : '',
+    team: typeof a.team === 'string' ? a.team : ''
+  })
+  const summary = r.ok
+    ? r.action === 'request'
+      ? `合并确认 ${r.reportId ?? ''}`.trim()
+      : '已回灌'
+    : r.action === 'request'
+      ? '合并确认失败'
+      : '回灌失败'
+  return { content: r.note, summary, ...(r.ok ? {} : { isError: true }) }
+}
+
 const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext) => Promise<ToolResult>> = {
+  [GROUP_DISPATCH_TOOL]: runGroupDispatch,
+  [GROUP_MERGE_TOOL]: runGroupMerge,
   browser: (a, ctx) => runBrowserTool(a, ctx),
   read_file: async (a, ctx) => {
     const abs = resolvePath(baseDir(ctx), a.path)

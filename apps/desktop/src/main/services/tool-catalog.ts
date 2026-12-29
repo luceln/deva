@@ -201,7 +201,20 @@ const CATALOG: Record<string, ToolTraits> = {
    * - `ask_main_reply`：只有主对话该调；成员拿到它等于自己答复自己，定时任务同理。
    */
   ask_main: { subagent: false },
-  ask_main_reply: { subagent: false, member: false, unattended: false }
+  ask_main_reply: { subagent: false, member: false, unattended: false },
+  /*
+   * #154 群分发（`group_dispatch`，见 team-worktree.ts）：群管理（主智能体）在团队群里对用户这句话的
+   * 处置判定（五选一 + 建草稿卡）。只在团队群会话提供（`chat-turns.ts` 按 `session.group === true` 加进
+   * 工具表），子智能体 / 定时任务 / 成员会话都不给。
+   * `category: 'edit'`：`new-task` 会建一张草稿卡（写盘），与 board_create 同档（检查点据此识别改动）。
+   */
+  group_dispatch: { category: 'edit', subagent: false, unattended: false, member: false },
+  /*
+   * #154 群管理统一发起合并 / 回灌（`group_merge`，见 group-merge.ts）：同样只在团队群会话提供
+   * （`chat-turns.ts` 按 `session.group === true` 加进工具表），子智能体 / 定时任务 / 成员会话都不给。
+   * `category: 'edit'`：`backfill` 会真的跑 git 合并（写工作副本），`request` 会入队通知并写会话，按改动档。
+   */
+  group_merge: { category: 'edit', subagent: false, unattended: false, member: false }
 }
 
 const traitsOf = (name: string): ToolTraits | undefined =>
