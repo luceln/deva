@@ -1786,7 +1786,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     'chat:group-dispatch',
     (
       _e,
-      payload: { sessionId: string; route: ChatGroupRoute; text?: string; title?: string }
+      payload: { sessionId: string; route: ChatGroupRoute; team?: string; text?: string; title?: string }
     ) => planGroupDispatch(payload)
   )
 

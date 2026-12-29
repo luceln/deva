@@ -25,6 +25,7 @@ import type {
   ChatAddTeamRequest,
   ChatAddTeamResult,
   ChatGroupDispatchResult,
+  ChatGroupRoute,
   ChatSetGroupRequest,
   ChatSetGroupResult,
   ChatStopMemberResult,
@@ -1034,7 +1035,9 @@ const api = {
      */
     groupDispatch: (req: {
       sessionId: string
-      route: 'chat' | 'discuss' | 'new-task' | 'append' | 'ask'
+      route: ChatGroupRoute
+      /** 要派的团队名（群里的团队；会话内成员会被拒）。 */
+      team?: string
       text?: string
       title?: string
     }): Promise<ChatGroupDispatchResult> => ipcRenderer.invoke('chat:group-dispatch', req),

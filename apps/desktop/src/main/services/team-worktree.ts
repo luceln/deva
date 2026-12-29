@@ -32,6 +32,9 @@ import { addTeamMember } from './chat-members'
 import { isEn } from '../locale'
 import { activeMembers, type MemberRef } from './members'
 import { TEAM_NAME_MAX, teamGroupTitleOf, teamNameOf, teamNameProblem } from '../../shared/team-name'
+import { CHAT_GROUP_ROUTES } from '../../shared/chat-protocol'
+import type { ChatGroupRoute, ChatSetGroupResult } from '../../shared/chat-protocol'
+import type { ToolSpec } from '../providers/types'
 import { compareKeyOfPath, slugifyBranch } from './worktree/paths'
 import { createWorktree, precheck } from './worktree/create'
 import { getRecord } from './worktree/store'
@@ -468,10 +471,12 @@ function rollbackTeamJoin(
 
 // ── 群分发（五选一 + 会动代码即建草稿卡 + 同句重发判追加） ──────────────────
 
-/** 群分发的五个去向（方案「主流程」第 2 条）。 */
-export type GroupRoute = 'chat' | 'discuss' | 'new-task' | 'append' | 'ask'
+/** 群分发的五个去向（方案「主流程」第 2 条）：唯一来源是 `shared/chat-protocol.ts` 的 `CHAT_GROUP_ROUTES`。 */
+export type GroupRoute = ChatGroupRoute
 
 export interface GroupDispatchResult {
+  /** 判定成立（false = 被拒或出错：`note` 写原因，`group_dispatch` 工具据此回 `isError`）。 */
+  ok: boolean
   route: GroupRoute
   /** 新建或判重命中的那张卡；纯聊天 / 讨论 / 判不准时是 null。 */
   card: { id: string; seq: number; draft: boolean; duplicated: boolean } | null
@@ -492,6 +497,11 @@ export interface GroupDispatchResult {
 export function planGroupDispatch(input: {
   sessionId: string
   route: GroupRoute
+  /**
+   * 要派的团队名（可选；`group_dispatch` 工具传的就是它）。给了就必须是群里的**团队**：
+   * 群里没有它、或者它只是会话内成员（没有 `team` 标记）→ 不派、不建卡，回一句原因（M2）。
+   */
+  team?: string
   /** 用户这句话（建卡标题 / 判重用）。 */
   text?: string
   /** 显式卡标题；省略用 `text`。 */
@@ -499,31 +509,66 @@ export function planGroupDispatch(input: {
 }): GroupDispatchResult {
   const main = getSession(input.sessionId)
   const route = input.route
-  if (!main) return { route, card: null, note: isEn() ? 'Conversation not found.' : '会话不存在。' }
+  if (!main) return { ok: false, route, card: null, note: isEn() ? 'Conversation not found.' : '会话不存在。' }
   if (!isGroup(main))
-    return { route, card: null, note: isEn() ? 'Not a team group.' : '这条会话不是团队群，不按群分发处理。' }
+    return {
+      ok: false,
+      route,
+      card: null,
+      note: isEn() ? 'Not a team group.' : '这条会话不是团队群，不按群分发处理。'
+    }
 
   // 空群：先有团队才谈得上分发（E2）
-  if (teamsOf(main).length === 0)
-    return { route: 'chat', card: null, note: emptyGroupNotice() }
+  if (teamsOf(main).length === 0) return { ok: false, route: 'chat', card: null, note: emptyGroupNotice() }
 
-  if (route !== 'new-task' && route !== 'append') return { route, card: null, note: '' }
+  /*
+   * 指定了团队：**只认群里的团队**（带 `team: true` 的那些）。
+   * 原会话带进来的会话内成员不是团队（它们没有自己的工作副本、不接群分发的单），
+   * 派到它们头上会被界面当成「群里有这个团队」而实际派不动 —— 所以在这里就拒（M2）。
+   */
+  const teamName = (input.team ?? '').trim()
+  if (teamName) {
+    const teams = teamsOf(main)
+    if (!teams.some((t) => t.name === teamName)) {
+      const inner = activeMembers(main.members).find((m) => m.name === teamName)
+      return {
+        ok: false,
+        route,
+        card: null,
+        note: inner
+          ? isEn()
+            ? `"${teamName}" is a member of this conversation, not a team of the group: group dispatch only goes to teams.`
+            : `「${teamName}」是会话内成员，不是群里的团队：群分发只派给团队（带自己工作副本的那些），不派给会话内成员。`
+          : isEn()
+            ? `No team called "${teamName}" in this group: the teams are ${teams.map((t) => `"${t.name}"`).join(', ')}.`
+            : `群里没有叫「${teamName}」的团队：现有团队是 ${teams.map((t) => `「${t.name}」`).join('、')}。要加团队请让用户点「加入团队」。`
+      }
+    }
+  }
+
+  if (route !== 'new-task' && route !== 'append') return { ok: true, route, card: null, note: '' }
 
   const title = (input.title ?? input.text ?? '').trim()
   if (!title)
-    return { route, card: null, note: isEn() ? 'Missing task description.' : '缺少任务描述：建卡要有一个能读懂任务的一句话标题。' }
+    return {
+      ok: false,
+      route,
+      card: null,
+      note: isEn() ? 'Missing task description.' : '缺少任务描述：建卡要有一个能读懂任务的一句话标题。'
+    }
 
   const projectId = projectOfFocusRoot(main.baseRepo)?.id ?? ''
   // `projectId` 传空串 = 跨项目判重（`findDuplicateCard` 只在两侧都有值时才比项目）
   const dup = findDuplicateCard({ title, kind: 'req', projectId })
   if (dup)
     return {
+      ok: true,
       route: 'append',
       card: { id: dup.cardId, seq: dup.seq, draft: dup.draft, duplicated: true },
       note: `已有 #${dup.seq}「${dup.title}」是同一件事：按「追加」处理，不新建卡。`
     }
   if (route === 'append')
-    return { route, card: null, note: '这次是追加到已有任务：按团队手上的任务继续派，不新建卡。' }
+    return { ok: true, route, card: null, note: '这次是追加到已有任务：按团队手上的任务继续派，不新建卡。' }
 
   const created = createCard({
     title,
@@ -534,12 +579,56 @@ export function planGroupDispatch(input: {
     ...(projectId ? { projectId } : {}),
     ...(input.text && input.text.trim() !== title ? { description: input.text.trim() } : {})
   })
-  if (!created.ok)
-    return { route, card: null, note: `建卡失败：${created.message}` }
+  if (!created.ok) return { ok: false, route, card: null, note: `建卡失败：${created.message}` }
   return {
+    ok: true,
     route,
     card: { id: created.card.id, seq: created.card.seq, draft: true, duplicated: false },
     note: `已建草稿卡 #${created.card.seq}「${created.card.title}」，等用户确认后才是正式卡。`
+  }
+}
+
+// ── 群分发工具（`group_dispatch`，只在团队群会话提供） ─────────────────────
+
+/** 群分发工具名（`chat-turns.ts` 按 `session.group === true` 加进工具表，`tools.ts` 的 `toolHandlers` 处理）。 */
+export const GROUP_DISPATCH_TOOL = 'group_dispatch'
+
+/**
+ * 群管理（主智能体）的 `group_dispatch` 工具规格。
+ *
+ * 只给群管理一句话的判定入口：**该不该建卡、建哪张、派给谁**的判定全在 `planGroupDispatch` 里，
+ * 这里只是把参数摆给模型。只在团队群会话（`group === true`）的交互轮提供（见 `chat-turns.ts`）。
+ */
+export function buildGroupDispatchTool(): ToolSpec {
+  return {
+    name: GROUP_DISPATCH_TOOL,
+    description:
+      '团队群里，对用户这句话的处置判定（五选一）：直接回答 / 叫团队发言讨论 / 新建任务（建草稿卡）/ 追加到已有任务 / 判不准要问用户。' +
+      '**判定线：只要这件事会动代码、产出交付物，就必须在看板有记录**——`new-task` 会建一张**草稿卡**（用户确认后才成立，不静默建正式卡）；纯讨论、只读咨询不建卡。' +
+      '同一件事已有卡（同一句重发）按「追加」处理、不新建。' +
+      '`team` 填群里的团队名（会话内成员不算团队，会被拒）；`new-task` / `append` 时 `task` 必填，一句话说清要做什么（也用作草稿卡标题）。' +
+      '判完自己接着做：派任务用 `member_send`（`wake` 给 `group` 或 `now`，别用 `never`）；叫团队发言讨论用 `member_send` 的发言档（`wake: never`、不传 `code_change`）。' +
+      '空群（还没有团队）会回提示：请用户先点「加入团队」。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        route: {
+          type: 'string',
+          enum: [...CHAT_GROUP_ROUTES],
+          description:
+            '这句话怎么处理：`chat` 直接回答；`discuss` 叫相关团队发言讨论；`new-task` 新建任务（建草稿卡）；`append` 追加到已有任务；`ask` 判不准、先问用户。'
+        },
+        team: {
+          type: 'string',
+          description: '要派的团队名（写群里的团队名，如「前端」）。纯聊天 / 判不准可不填。'
+        },
+        task: {
+          type: 'string',
+          description: '任务描述，一句话说清要做什么（也用作草稿卡标题）。`new-task` / `append` 必填。'
+        }
+      },
+      required: ['route']
+    }
   }
 }
 

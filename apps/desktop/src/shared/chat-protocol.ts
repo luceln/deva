@@ -521,7 +521,12 @@ export type ChatAddTeamResult =
  * 判准（用户 2026-12-24 拍板）——会动代码 / 产出交付物就必须有看板记录（建草稿卡），
  * 纯聊天问答不建；同一句话重发判重命中 → 按「追加」处理、不新建卡。
  */
-export type ChatGroupRoute = 'chat' | 'discuss' | 'new-task' | 'append' | 'ask'
+/**
+ * 群分发的五个去向（方案「主流程」第 2 条）。**唯一一份**：类型由这个常量派生，
+ * 主进程的 `tools.ts` 校验 `route` 入参、`team-worktree.ts` 的 `GroupRoute` 都引用它。
+ */
+export const CHAT_GROUP_ROUTES = ['chat', 'discuss', 'new-task', 'append', 'ask'] as const
+export type ChatGroupRoute = (typeof CHAT_GROUP_ROUTES)[number]
 
 export interface ChatGroupDispatchResult {
   route: ChatGroupRoute
