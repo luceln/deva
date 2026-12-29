@@ -472,6 +472,12 @@ export const BOARD_REQ_CARDS = [
     /* 来源会话：与 dev-mock/data.ts 的 sess_preview_1 对上，跳转才读得懂。 */
     sessionId: 'sess_preview_1',
     sessionTitle: '把导入失败文案统一口径',
+    /* #222 调研指针：简报按 sessionId 自动列出（`sess_preview_1` 有两份），文档用显式指针；
+       一份存在、一份不存在（验「文件已不在了」只影响单条）。正文不进 board.json，现读现渲染。 */
+    research: [
+      { kind: 'doc', path: 'E:\\deva\\docs\\research\\2026-12-28-board-research-tab-notes.md' },
+      { kind: 'doc', path: 'E:\\deva\\docs\\research\\2026-12-10-removed-brief-notes.md' }
+    ],
     /* 进「方案确认」已经 21 天：跨过 7/14 两个阈值，没到 30。 */
     enteredColumnAt: NOW - D * 21
   },
@@ -1535,6 +1541,16 @@ export const BOARD_REQ_CARDS = [
     creator: BOARD_DEVA,
     priority: 'P2' as const,
     tags: ['边界', '长文本'],
+    /* #222 调研边界样例：无 sessionId → 全靠显式指针。
+       - `sess_preview_2` 的简报（tier 1）
+       - 一条指向已不存在的会话简报（单条显示「文件已不在了」）
+       - 一份超长文件名文档 + 一份不存在的文档 */
+    research: [
+      { kind: 'brief', sessionId: 'sess_preview_2', ts: '2026-12-27T16-20-00Z' },
+      { kind: 'brief', sessionId: 'sess_preview_gone', ts: '2026-12-01T08-00-00Z' },
+      { kind: 'doc', path: 'E:\\deva\\docs\\research\\board-research-tab-boundary-states-walkthrough-report-2026-12-28-abcdef0123456789.md' },
+      { kind: 'doc', path: 'E:\\deva\\docs\\research\\2026-12-10-removed-brief-notes.md' }
+    ],
     description: [
       '这一张卡把所有会显示到界面的长文本集中放好：描述、里程碑、提交、验收、决策各来一条极限值，',
       '平时开预览点开它就能看到长文本的折行与截断，不必再走查时临时注入。',

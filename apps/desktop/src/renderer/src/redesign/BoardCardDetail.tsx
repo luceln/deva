@@ -66,6 +66,8 @@ import { BoardCardFeatures } from './BoardCardFeatures'
 import { BoardCardAcceptance } from './BoardCardAcceptance'
 import { BoardCloseoutPanel } from './BoardCloseoutPanel'
 import { BoardCommentThread } from './BoardCommentThread'
+import { BoardResearchPane } from './BoardResearchPane'
+import { useResearch } from './board-research'
 import { ClaimSessionDialog } from './ClaimSessionDialog'
 import { ChildRow } from './BoardCardChildren'
 import { childStats } from './BoardCardChildren'
@@ -643,6 +645,11 @@ export function BoardCardDetail({
 
   /* 验收 / 动态（留痕面）：AI 写入，界面只读。缺省按空数组——旧卡没有这两个字段。 */
   const verifications: BoardVerification[] = card.verifications ?? []
+
+  /* #222 调研：简报 + 文档链接（取数在 board-research.ts）。在这里取而不是在页签面板里取，
+     是为了让页签上的「调研份数」在别的页签停留时就已经算得出来。 */
+  const researchState = useResearch(card)
+  const researchCount = researchState.count
 
   /* ── 四个页签面板 ──────────────────────────────────────
    * 每个面板是一个具名函数，不是内联 JSX 块：
@@ -1237,6 +1244,8 @@ export function BoardCardDetail({
     /* 需求详情的「概览」把原先常驻的属性/描述/功能点合并成一页；归类详情只借用描述区块，
        派生信息由 `BoardCategoryDetail` 在同一页签里补。 */
     if (next === 'desc') return isCategoryCard ? renderDescription() : renderOverview()
+    /* #222 调研：简报 + 文档链接。归类与需求共用同一块面板（数据都从卡上的 research 指针与本会话简报来）。 */
+    if (next === 'research') return <BoardResearchPane state={researchState} />
     if (next === 'features')
       return <BoardCardFeatures features={card.features ?? []} onWrite={(a) => onFeatureWrite(card.id, a)} readOnly={readOnly} />
     if (next === 'kids') return renderKids()
@@ -1267,6 +1276,7 @@ export function BoardCardDetail({
         onSetKidShelved={onSetKidShelved}
         tab={tab}
         onTabChange={onTabChange}
+        research={researchCount}
         decisions={decisions.length}
         comments={card.comments.length}
         renderPane={renderPane}
@@ -1367,6 +1377,7 @@ export function BoardCardDetail({
       <BoardCardTabList
         tab={tab}
         onTabChange={changeDetailTab}
+        research={researchCount}
         decisions={decisions.length}
         commits={commits.length}
         verifications={verifications.length}
@@ -1378,6 +1389,7 @@ export function BoardCardDetail({
       <div className="bd__dtabs" ref={detailScrollRef}>
         <BoardCardTabPanel
           tab={tab}
+          research={researchCount}
           decisions={decisions.length}
           commits={commits.length}
           verifications={verifications.length}

@@ -283,7 +283,7 @@ export function BoardPane({
   const detailTabOf = (cardId: string, closed: boolean, category = false): BoardCardTab => {
     const remembered = detailTabs.get(cardId)
     if (category) {
-      const categoryTabs: BoardCardTab[] = ['kids', 'desc', 'decisions', 'activity', 'comments']
+      const categoryTabs: BoardCardTab[] = ['kids', 'desc', 'research', 'decisions', 'activity', 'comments']
       if (remembered === undefined || !categoryTabs.includes(remembered)) return 'kids'
       return remembered
     }

@@ -50,6 +50,7 @@ import {
 } from './data'
 import { BOARD_ALL_CARDS, BOARD_META } from './board-data'
 import { createMemoryMock } from './memory-mock'
+import { mockBrief, mockBriefSummaries, mockDoc } from './research-mock'
 import { COMMIT_DEMO, COMMIT_FILES, findDemoCommit } from './board-commits'
 import { COMMIT_MANY } from './board-commits-many'
 /* 「谁是归类」的判据与界面**共用一份**（`board-shared.ts` 的 `hasChildren`）：
@@ -121,8 +122,10 @@ import type { ReleaseSummary } from '../redesign/release-summary'
    20 ↑ 21（#100）：`board-groups.ts` 的种子给几张卡补了 `acceptance`（验收标准），
    不升的话旧快照里没有这个字段，详情里看不到验收标准区块。
    21 ↑ 22（#142）：种子新增极限长文本样例卡 `card_req_longtext`（seq 99），
-   不升的话 5173 里遗留的 v21 快照里没有这张卡，长文本样例看不到。 */
-const BOARD_STORAGE_KEY = 'deva:board-mock:v22'
+   不升的话 5173 里遗留的 v21 快照里没有这张卡，长文本样例看不到。
+   22 ↑ 23（#222）：种子给 `card_req_7` 与 `card_req_longtext` 补了 `research` 调研指针，
+   不升的话旧快照里没有这个字段，调研页签看不到样例。 */
+const BOARD_STORAGE_KEY = 'deva:board-mock:v23'
 /** 快照版本。与 key 里的版本号一致；`readBoardSnapshot` 也校验它（防手改 key 或旧结构混入）。
  *  本轮从 12 ↑ 13（#36 第十四批收尾）：`card_req_7`（归类）描述里那段 Markdown 任务列表挪到
  *  `card_req_scope`（#92）—— 归类已经没有功能点页签，描述里再挂着四个勾选框，会被读成
@@ -131,7 +134,7 @@ const BOARD_STORAGE_KEY = 'deva:board-mock:v22'
  *  上一轮 11 ↑ 12：种子给**每一张卡**补了 `cardType`（有子卡的三张是 `'category'`，其余
  *  `'item'`），另加一张无子卡的空归类 `card_req_95`。旧快照里没有 `cardType`，界面按 `'item'`
  *  处理 —— 于是 #7 / #9 / #24 会同时出现在左栏归类组和列里，看着像「归类又混进列了」。 */
-const BOARD_STORAGE_VERSION = 22
+const BOARD_STORAGE_VERSION = 23
 
 /* 15 ↑ 16（#58）：种子给 4 张卡补了 `testCommand` / `testCheck`（#11 通过、#13 失败带输出尾部、
    #17 stale-head、#92 stale-command），不升的话旧快照里没有这几个字段，测试命令区不出现。
@@ -3847,6 +3850,14 @@ function createMockApi(): Record<string, unknown> {
        maxEntries, maxTitle, maxBody }`）。原来回的老形状 `{ global, role, project }` 让角色资料页
        读 `mem.entries.length` 直接抛 TypeError、整棵树崩掉（「点角色就白屏」）。 */
     memory: createMemoryMock(),
+    /* #222 调研页签：真机通道是 #180 的 `knowledge:briefs(sessionId)` / `knowledge:brief(sessionId, ts)`，
+       preload 现在还没有这个命名空间，这里按约定形状给 mock 假桥（界面用结构化探测：没有通道就按空态）。
+       `doc(path)` 是原型阶段的文档元信息通道（文件名 / 更新时间 / 正文 / 是否存在），真机待 #180 一起落。 */
+    knowledge: {
+      briefs: (sessionId: string) => delay(mockBriefSummaries(sessionId)),
+      brief: (sessionId: string, ts: string) => delay(mockBrief(sessionId, ts)),
+      doc: (path: string) => delay(mockDoc(path))
+    },
     workspace: {},
     import: {},
     backup: { onExportProgress: noopSub, onRestoreProgress: noopSub },

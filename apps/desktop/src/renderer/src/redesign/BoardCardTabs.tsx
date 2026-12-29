@@ -28,10 +28,12 @@ import { useI18n } from '../i18n/i18n'
 import { nextTabIndex } from './board-shared'
 
 /** 固定页签 + 结项（仅结项卡出现）。顺序即显示顺序：
-    需求：结项（若已结项）→ 概览 → 决策 → 提交 → 验收 → 动态 → 评论；
-    归类：工作项 → 概览 → 决策 → 动态 → 评论。 */
+    需求：结项（若已结项）→ 概览 → 调研 → 决策 → 提交 → 验收 → 动态 → 评论；
+    归类：工作项 → 概览 → 调研 → 决策 → 动态 → 评论。
+    「调研」（#222）与「决策」相邻：调研结论是决策的输入，两者挨着读。 */
 export type BoardCardTab =
   | 'desc'
+  | 'research'
   | 'features'
   | 'kids'
   | 'decisions'
@@ -44,6 +46,11 @@ export type BoardCardTab =
 export interface BoardCardTabsConfig {
   /** 当前页签（**受控**）。值由上层按卡记忆传入（`BoardPane` 的 `Map<cardId, tab>`）。 */
   tab: BoardCardTab
+  /**
+   * 调研份数（#222：简报份数 + 文档份数）。**为 0 时页签不显示数字**，但页签本身仍在：
+   * 点进去要能确认「这张卡确实还没有调研」，空页签给一句怎么产生的说明。
+   */
+  research?: number
   /** 决策条数。**为 0 时页签不显示数字**，但页签本身仍在。 */
   decisions: number
   commits: number
@@ -80,12 +87,13 @@ function resolveTabs(
   config: BoardCardTabsConfig,
   t: Translate
 ): { panes: Array<[BoardCardTab, string, number]>; activeTab: BoardCardTab } {
-  const { tab, decisions, comments, commits, verifications, kids = 0, closed = false, category = false } = config
+  const { tab, research = 0, decisions, comments, commits, verifications, kids = 0, closed = false, category = false } = config
 
   const categoryPanes: Array<[BoardCardTab, string, number]> = [
     ['kids', t('cf.board.kidsTab'), kids],
     /* 概览承载归类描述与派生进度，没有计数字。 */
     ['desc', t('cf.board.detailOverviewTab'), -1],
+    ['research', t('cf.board.research'), research],
     ['decisions', t('cf.board.decisions'), decisions],
     /* 动态**不显示计数**：时间线条数对「要不要点进去看」没有信息量。 */
     ['activity', t('cf.board.activityTab'), -1],
@@ -99,6 +107,7 @@ function resolveTabs(
         ...(closed ? ([['closeout', t('cf.board.closeoutClosedTab'), -1]] as Array<[BoardCardTab, string, number]>) : []),
         /* 概览承载属性、描述与功能点；描述/功能点不再作为独立页签。 */
         ['desc', t('cf.board.detailOverviewTab'), -1],
+        ['research', t('cf.board.research'), research],
         ['decisions', t('cf.board.decisions'), decisions],
         ['commits', t('cf.board.commits'), commits],
         ['verify', t('cf.board.verifyTab'), verifications],

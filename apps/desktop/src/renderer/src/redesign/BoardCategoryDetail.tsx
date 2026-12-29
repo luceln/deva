@@ -50,6 +50,7 @@ export function BoardCategoryDetail({
   onSetKidShelved,
   tab,
   onTabChange,
+  research = 0,
   decisions,
   comments,
   renderPane,
@@ -74,6 +75,8 @@ export function BoardCategoryDetail({
   onSetKidShelved?: (id: string, shelved: boolean) => void
   tab: BoardCardTab
   onTabChange: (tab: BoardCardTab) => void
+  /** 调研份数（#222）：归类与需求共用同一套页签，计数为 0 时不显示数字。 */
+  research?: number
   decisions: number
   comments: number
   renderPane: (tab: BoardCardTab) => React.ReactNode
@@ -423,6 +426,7 @@ export function BoardCategoryDetail({
       <BoardCardTabList
         tab={tab}
         onTabChange={changeTab}
+        research={research}
         decisions={decisions}
         commits={0}
         verifications={0}
@@ -435,6 +439,7 @@ export function BoardCategoryDetail({
       <div className="bd__dtabs bd-catd__scroll" ref={scrollRef}>
         <BoardCardTabPanel
           tab={tab}
+          research={research}
           decisions={decisions}
           commits={0}
           verifications={0}

@@ -114,6 +114,7 @@ async function build() {
       `export * as data from ${JSON.stringify(path.join(SRC, 'renderer/src/dev-mock/data.ts'))}`,
       `export * as mobile from ${JSON.stringify(path.join(SRC, 'mobile-plus/mock/data.ts'))}`,
       `export * as previews from ${JSON.stringify(path.join(SRC, 'mobile-plus/mock/previews.ts'))}`,
+      `export * as research from ${JSON.stringify(path.join(SRC, 'renderer/src/dev-mock/research-mock.ts'))}`,
       `export * as models from ${JSON.stringify(path.join(SRC, 'mobile-plus/mock/models.ts'))}`,
       `import { createMockUpdate } from ${updatePath}`,
       /* update 的版本号是模块内常量，构造一个不启动定时器的实例取初值即可（data() 只读状态）。 */
@@ -215,6 +216,7 @@ function domains(ns) {
   const mobile = ns.mobile
   const previews = ns.previews
   const models = ns.models
+  const research = ns.research
   const update = ns.update
   const cards = board.BOARD_ALL_CARDS || []
   const mcards = mobile.CARDS || []
@@ -232,6 +234,8 @@ function domains(ns) {
   const cfgProviders = (data.CONFIG && data.CONFIG.models && data.CONFIG.models.providers) || []
   const modelProviders = (models.MODEL_SETTINGS && models.MODEL_SETTINGS.providers) || []
   const allProviders = [...cfgProviders, ...modelProviders]
+  /* #222：全部会话的简报记录（每条带 query / brief）。 */
+  const rbriefs = Object.values(research.RESEARCH_BRIEFS || {}).flat()
 
   return [
     /* ── 看板（dev-mock/board-data.ts） ── */
@@ -500,6 +504,74 @@ function domains(ns) {
       source: 'mobile',
       keys: ['mock-chat-board|tool|tc_demo_1'],
       pick: () => flat([mobile.MOCK_THINKING ? mobile.MOCK_THINKING['mock-chat-board|tool|tc_demo_1'] : ''], (x) => x)
+    },
+
+    /* ── #222 调研页签（dev-mock/research-mock.ts）：上下文简报 + 调研文档 ──
+     * 文本域按界面真正渲染的字段各量各的：调研问题、需求重述、不做什么、缺口、外部验收、
+     * 术语释义、来源标题与地址、文档正文。`rejected` / `acceptance` / `title` / `content` 等
+     * 同名键已被上面的文本域量着，这里只补它们量不到的新键。 */
+    {
+      id: 'research.query',
+      label: '调研·调研问题（query）',
+      source: 'research',
+      keys: ['query'],
+      pick: () => rbriefs.flatMap((r) => flat([r.query], (x) => x))
+    },
+    {
+      id: 'research.restatement',
+      label: '调研·需求重述（restatement）',
+      source: 'research',
+      keys: ['restatement'],
+      pick: () => rbriefs.flatMap((r) => flat([r.brief && r.brief.restatement], (x) => x))
+    },
+    {
+      id: 'research.outOfScope',
+      label: '调研·不做什么（outOfScope）',
+      source: 'research',
+      keys: ['outOfScope'],
+      pick: () => rbriefs.flatMap((r) => flat((r.brief && r.brief.outOfScope) || [], (x) => x))
+    },
+    {
+      id: 'research.gaps',
+      label: '调研·没查到的缺口（gaps）',
+      source: 'research',
+      keys: ['gaps'],
+      pick: () => rbriefs.flatMap((r) => flat((r.brief && r.brief.gaps) || [], (x) => x))
+    },
+    {
+      id: 'research.externalAcceptance',
+      label: '调研·外部验收（externalAcceptance）',
+      source: 'research',
+      keys: ['externalAcceptance'],
+      pick: () => rbriefs.flatMap((r) => flat((r.brief && r.brief.externalAcceptance) || [], (x) => x))
+    },
+    {
+      id: 'research.term.plain',
+      label: '调研·术语释义（terms[].plain）',
+      source: 'research',
+      keys: ['plain'],
+      pick: () => rbriefs.flatMap((r) => flat((r.brief && r.brief.terms) || [], (x) => x.plain))
+    },
+    {
+      id: 'research.citation.title',
+      label: '调研·来源标题（citations[].title）',
+      source: 'research',
+      keys: ['title'],
+      pick: () => rbriefs.flatMap((r) => flat((r.brief && r.brief.citations) || [], (x) => x.title))
+    },
+    {
+      id: 'research.citation.url',
+      label: '调研·来源地址（citations[].url）',
+      source: 'research',
+      keys: ['url'],
+      pick: () => rbriefs.flatMap((r) => flat((r.brief && r.brief.citations) || [], (x) => x.url))
+    },
+    {
+      id: 'research.doc.content',
+      label: '调研·文档预览正文（doc.content）',
+      source: 'research',
+      keys: ['content'],
+      pick: () => flat(Object.values(research.RESEARCH_DOCS || {}), (d) => d.content)
     }
   ]
 }
@@ -698,7 +770,12 @@ const EXEMPT = {
   'data:summary': '桌面 mock 的工具调用 / 任务运行摘要：短句（手机端压缩摘要另由 mobile.part.summary 计量）',
   tasks: '会话关联任务标签：短标签',
   label: '选项 / 按钮短标签：固定短词',
-  question: '交互卡提问文案：当前样例为一句短问句'
+  question: '交互卡提问文案：当前样例为一句短问句',
+  /* #222 调研页签：以下键在界面上是短文本 / 当前无样例，归豁免（反向校验兜着，出现长值就红）。 */
+  term: '调研·术语名（terms[].term）：短名词，释义在 terms[].plain 文本域',
+  chosen: '调研·澄清后选定的做法（clarifications[].chosen）：一句短选择',
+  selfBuild: '调研·自研理由（selfBuild）：调研页签不展示，当前样例为空串',
+  pendingReview: '调研·待复审条目标题（pendingReview）：调研页签不展示，当前样例为空数组'
 }
 
 /* ── 非文本键表（每条必须写理由）：id / 哈希 / 枚举 / 数值 / 布尔 / JSON 结构。 ──
@@ -806,7 +883,12 @@ const NON_TEXT = {
   blocking: '布尔',
   resolved: '布尔',
   ok: '布尔',
-  exitCode: '数值（退出码）'
+  exitCode: '数值（退出码）',
+  /* #222 调研页签：时间标识 / 枚举 / 日期串 / 出处引用，都不是可读长文本。 */
+  ts: '简报时间标识（2026-12-27T16-20-00Z）：定长标识，不作可读文本折行',
+  readDepth: '枚举（full/snippet）：#180 的 BriefCitation 读取深度',
+  publishedDate: '页面发布日期串（2024-11-19）：定长日期',
+  sourceRef: '出处引用指针（path:line / URL）：定长标识'
 }
 
 /* ── 断言/输出 ────────────────────────────────────────────────────────────── */
@@ -860,6 +942,7 @@ async function main() {
     ['data', ns.data],
     ['mobile', ns.mobile],
     ['previews', ns.previews],
+    ['research', ns.research],
     ['models', ns.models],
     ['update', ns.update]
   ]) {
