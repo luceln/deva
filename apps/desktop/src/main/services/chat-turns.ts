@@ -28,7 +28,8 @@ import {
 } from './tools'
 import { loadSkillInstructionsByName } from './skills'
 import { buildToolSearchTool, fitToolSearch, skillToolUsages, unknownUsages } from './tool-search'
-import { askMainTool, readMainTool, replyTaskTool, reportToMainTool, rootLabel } from './members'
+import { MAIN_MEMBER_TOOLS, askMainTool, readMainTool, replyTaskTool, reportToMainTool, rootLabel } from './members'
+import { roleCapabilities, roleOfSession } from './member-role'
 import { MEMBER_EXCLUDED, MEMBER_FOLDER_ONLY, UNATTENDED_EXCLUDED } from './tool-catalog'
 import { slashTokens } from '../../shared/slash'
 import { skillInvocationText } from './skill-invoke'
@@ -124,9 +125,11 @@ import {
   mainTurnMemberTools,
   skillDirNote
 } from './chat-prompts'
-import { pendingNotices, takeNotices, wakeForNotices } from './background-tasks'
+import { pendingNotices, takeNotices, wakeForNotices, commitReportNotices } from './background-tasks'
 import { roleHome } from './role-home'
 import { buildOfferDispatchTool } from './dispatch-offer'
+import { buildGroupDispatchTool } from './team-worktree'
+import { buildGroupMergeTool } from './group-merge'
 import { buildMountTool } from './workspace-mount'
 import { pendingHandoffs, deliverResult, finishInform, taskAsks, reportTaskAsk } from './chat-task-handoff'
 import {
@@ -507,7 +510,12 @@ export async function runTurn(
   const session = ensureSession(sessionId)
   // 成员会话（见 members.ts）：身份、职责与文件夹取主对话名单里的那一项。成员可以直接问用户、提交计划（卡片在主对话里
   // 以通知行出现），结论在本轮结束时交回主对话（见 reportMemberTurn）。
-  const isMember = !!session.parentId
+  // 会话在「谁管谁」上的角色（见 member-role.ts）：main 主对话 / team 群里的团队 / member 普通子成员或 fork。
+  // team 与 member 都带 parentId，但团队还要管自己那一套班子，不能按普通成员收窄工具。
+  const role = roleOfSession(session)
+  const caps = roleCapabilities(role)
+  const isMember = role !== 'main'
+  const isTeam = role === 'team'
   // 主角色用 member_send 转给定时任务的问题（见 askTask）：任务在自己的对话里回答，本轮结束时交回主对话
   // （见 reportTaskAsk）。用户在任务对话里插话、接着起的那一轮仍算在内（看登记，不看 trigger）。
   const taskAsk = !isMember && !scheduled ? taskAsks.get(sessionId) : undefined
@@ -785,20 +793,29 @@ export async function runTurn(
       buildToolSearchTool(),
       subagentTool,
       buildSendToSubagentTool(),
-      // 项目成员：主对话的交互轮提供 create_member / member_send / member_stop，成员会话提供 read_main / report_to_main /
-      // reply_task / ask_main；定时任务都不给。
-      ...(isMember
-        ? [readMainTool(), reportToMainTool(), replyTaskTool(), askMainTool()]
+      // 项目成员工具（见 member-role.ts 的角色能力表）：
+      //  · 成员侧（read_main / report_to_main / reply_task / ask_main）：普通成员、fork、团队都有；
+      //  · 主成员工具（create_member / member_send / …管自己的班子）：主对话与**团队**有（团队管自己原班子）；
+      //  · 群分发 group_dispatch：只有「是团队群的主对话」才有；
+      //  · 定时任务：只给 handoff。
+      ...(caps.memberSide ? [readMainTool(), reportToMainTool(), replyTaskTool(), askMainTool()] : []),
+      ...(role === 'member'
+        ? []
         : unattended
           ? handoffOwner
             ? [handoffTool(handoffOwner)]
             : []
-          : mainTurnMemberTools()),
+          : [
+              ...mainTurnMemberTools(),
+              // 团队群的群管理：群分发判定（建草稿卡 / 追加 / 不建卡）与统一发起合并 / 回灌（逐团队）。
+              // 只在团队群会话提供（见 team-worktree.ts / group-merge.ts）。
+              ...(role === 'main' && session.group === true ? [buildGroupDispatchTool(), buildGroupMergeTool()] : [])
+            ]),
       ...getMcpToolSpecs(rolePersonaId)
     ]
-    // tool_search 的可选工具名按筛选后的工具表收窄（成员会话没有 create_* 等）。
+    // tool_search 的可选工具名按筛选后的工具表收窄（普通成员 / fork 没有 create_* 等，团队不收窄）。
     const tools = fitToolSearch(
-      isMember
+      caps.restrictMemberTools
         ? turnTools.filter(
             (t) => !MEMBER_EXCLUDED.has(t.name) && (effectiveRoot !== null || !MEMBER_FOLDER_ONLY.has(t.name))
           )
@@ -842,7 +859,10 @@ export async function runTurn(
           memory: memoryPromptSection(memoryAccess, memoryScopeRoot),
           projectDoc,
           // 会话挂在独立工作区里时，把边界交代给成员（A36）
-          worktree: wtBrief
+          worktree: wtBrief,
+          // 团队（群里的团队）：它自己还带一套班子，要交代「管理自己的成员 + 交差回流给群管理」，
+          // 而不是按普通成员那样「没有建成员的工具」。
+          isTeam
         })
       : unattended
       ? sealedSystemPrompt(
@@ -890,10 +910,15 @@ export async function runTurn(
       allowSubagents: true,
       // 「轮次内保留思考」的边界（见 model-view.ts 的 lapStartOf）：每步现算，轮中压缩会改下标。
       lapStart: () => lapStartOf(history, session.notices ?? []),
-      // 项目成员：主对话的交互轮附成员名单、受理成员工具；成员会话受理 read_main / report_to_main / reply_task。
-      listMembers: !unattended && !isMember ? () => memberListing(sessionId) : undefined,
+      // 项目成员：主对话 / 团队附成员名单、受理成员工具；普通成员 / fork 受理 read_main / report_to_main / reply_task。
+      listMembers: !unattended && caps.listMembers ? () => memberListing(sessionId) : undefined,
       memberTool: isMember
-        ? (tc) => memberSideTool(sessionId, tc, turnId)
+        ? isTeam
+          ? (tc) =>
+              MAIN_MEMBER_TOOLS.has(tc.name) || tc.name === 'set_member_model'
+                ? mainMemberTool(sessionId, tc, turnModel, turnId)
+                : memberSideTool(sessionId, tc, turnId)
+          : (tc) => memberSideTool(sessionId, tc, turnId)
         : !unattended
           ? (tc) => mainMemberTool(sessionId, tc, turnModel, turnId)
           : boundTask && ownerSession
@@ -942,6 +967,9 @@ export async function runTurn(
       recorder: createRecorder(session),
       // 后台子智能体在本轮期间结束：通知随下一步的工具结果交给模型。
       takeNotices: () => takeNotices(sessionId),
+      // 忙碌回合里被 takeNotices 摘出来的「带回传块的通知」：本步工具结果落进历史之后落成正式消息
+      // （否则回传块被折成纯文本丢掉，界面画不出回传卡、report_merge_verdict / resolveReport 也找不到它）。
+      commitReportNotices: () => commitReportNotices(sessionId),
       // 用户在本轮进行中插入的消息：同样随下一步的工具结果交给模型。逐条返回，每条各自成一个 insert 块。
       takeInserts: async () => {
         const taken = takeInsertsList(sessionId)
@@ -1081,6 +1109,8 @@ export async function runTurn(
     const continued = flushInserts(sessionId, endReason, interrupted)
     // 本轮进行中交差的成员：现在把那几行记进主对话（排在本轮回复之后）。
     if (!continued) commitMemberReports(sessionId)
+    // 回合收尾兜底：若本步把带块通知摘出来却因异常没落成消息（正常每步末尾已落），在这里补落，不丢。
+    if (!continued) commitReportNotices(sessionId)
     // 本轮最后一步之后才结束的后台子智能体：它们的通知还在队列里，现在为它们起一轮（插入消息已起了一轮的，
     // 通知随那条消息一并带上）。用户刚按了停止就不起——通知留着，随下一条消息带给模型。
     if (endReason !== 'aborted' && !continued) wakeForNotices(sessionId)
@@ -1305,11 +1335,11 @@ async function startTurn(
   const activated: { loaded: NonNullable<ReturnType<typeof loadSkillInstructionsByName>>; start: number; end: number }[] =
     []
   for (const tk of slashTokens(text)) {
-    // 成员会话没有创建类工具：/create-agent 等不展开（同技能清单，见 runAgentLoop 的 hasTool）。
+    // 普通成员 / fork 没有创建类工具：/create-agent 等不展开（团队与主对话照旧；同技能清单，见 runAgentLoop 的 hasTool）。
     const loaded = loadSkillInstructionsByName(
       tk.name,
       resolvePersonaId(session.personaId),
-      session.parentId ? (n) => !MEMBER_EXCLUDED.has(n) : undefined
+      roleOfSession(session) === 'member' ? (n) => !MEMBER_EXCLUDED.has(n) : undefined
     )
     if (loaded && !activated.some((x) => x.loaded.name === loaded.name)) activated.push({ loaded, ...tk })
   }
@@ -1321,9 +1351,9 @@ async function startTurn(
       rest,
       !!lead
     )
-    // 成员会话不提供创建类工具，那几个的用法不附。
+    // 普通成员 / fork 不提供创建类工具，那几个的用法不附。
     const usable = [...new Set(activated.flatMap((x) => x.loaded.allowedTools))].filter(
-      (n) => !session.parentId || !MEMBER_EXCLUDED.has(n)
+      (n) => roleOfSession(session) !== 'member' || !MEMBER_EXCLUDED.has(n)
     )
     slashUsages = skillToolUsages(usable, unknownUsages(modelMessages(history), new Set(usable)))
   }
@@ -1363,6 +1393,8 @@ async function startTurn(
   // 还没投递的后台任务通知（用户亲手停止的子智能体，或上一轮被中止后留下的）：同样是正文之前的独立 text 块。
   const bgNote = takeNotices(sessionId)
   if (bgNote) parts.push({ type: 'text', text: bgNote })
+  // 带结构化回传块的通知不能折进正文（回传块会丢）：落成一条正式通知消息，排在这条用户消息之前。
+  commitReportNotices(sessionId)
   // 用户 @ 了角色或成员（主对话的交互轮）：还不是成员的角色加入名单，并请主智能体把这条消息交给它们。
   const mentionNote = !session.parentId && trigger !== 'schedule' ? handleMentions(session, text) : null
   if (mentionNote) parts.push(mentionNote)
