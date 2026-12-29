@@ -335,7 +335,7 @@ export function Rail({
   /** #223 草稿会话（还没落库的那条）的 id：它不能拖进群，所以 `threadRow` 要认出它。 */
   draftSessionId?: string
   /** #154 清理工作副本：已移出群的团队会话（worktree 分支以 team/ 开头）给一个清理入口，默认保留分支。 */
-  onCleanupWorktree: (id: string, path: string) => void
+  onCleanupWorktree: (path: string) => void
   onDeletePersona: (id: string, name: string) => void
   onReorderPersonas: (ids: string[]) => void
   /** 绑定在各主对话上的定时任务（主对话行上打闹钟徽标）。 */
@@ -1200,7 +1200,7 @@ export function Rail({
                         {
                           label: t('cf.group.cleanupWorktree'),
                           icon: <FolderMinus size={14} />,
-                          onClick: () => onCleanupWorktree(menu.id, cleanupPathOf(menu.id))
+                          onClick: () => onCleanupWorktree(cleanupPathOf(menu.id))
                         }
                       ]
                     : []),

@@ -663,14 +663,18 @@ export function ChatFirstShell(): React.JSX.Element {
 
   // ── #154 P0-4 / P0-5 / P1-1 / P1-6 群里的团队动作 ──────────────────────────────
   /**
-   * 某个团队所属的群 id：先认当前会话（群头部就是这条路的触发方），它不装着这个团队再按台账反查。
-   * 都不命中回空串（调用方按「停止失败」处理），不再拿 `currentSessionId` 硬顶。
+   * 某个团队所属的群 id：从团队会话自己的 `parentId` 取，并核对那个群现在还装着它（未移除）。
+   * 不拿「当前会话」或「第一个装着它的群」反查——团队被移出群后那些都不是它的归属，取不到就回空串
+   * （调用方按「停止失败」处理，绝不去停别的会话）。
    */
   const groupIdOf = (m: MemberMeta): string => {
-    const holds = (s: SessionMeta): boolean =>
-      s.group === true && !!s.members?.some((x) => x.sessionId === m.sessionId && !x.removed && isTeamMember(x))
-    if (allSessions.some((s) => s.id === currentSessionId && holds(s))) return currentSessionId
-    return allSessions.find(holds)?.id ?? ''
+    const team = allSessions.find((s) => s.id === m.sessionId)
+    const gid = team?.parentId
+    if (!gid) return ''
+    const g = allSessions.find((s) => s.id === gid)
+    const holds =
+      g?.group === true && !!g.members?.some((x) => x.sessionId === m.sessionId && !x.removed && isTeamMember(x))
+    return holds ? gid : ''
   }
   /** 停止回执文案：按主进程回读的 tasks 如实写（总 / 已停 / 仍在跑），不能只写「已停止」。 */
   const stopReceiptText = (r: ChatStopMemberResult, name: string): string => {
@@ -743,7 +747,7 @@ export function ChatFirstShell(): React.JSX.Element {
     return err || null
   }
   /** P1-6 清理工作副本：确认后删目录 / 记录，默认保留分支（worktree:remove 不传 deleteBranch）。 */
-  const cleanupWorktree = (id: string, path: string): void => {
+  const cleanupWorktree = (path: string): void => {
     void (async () => {
       const ok = await dialog.confirm({
         title: t('cf.group.cleanupTitle'),
@@ -752,7 +756,6 @@ export function ChatFirstShell(): React.JSX.Element {
         confirmText: t('cf.group.cleanupWorktree')
       })
       if (!ok) return
-      void id
       const r = await window.deva.worktree.remove({ path })
       if (!r.ok) {
         toast.show({ variant: 'error', message: r.message || t('cf.group.cleanupFailed') })
