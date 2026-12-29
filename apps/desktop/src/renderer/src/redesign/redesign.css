@@ -7770,3 +7770,22 @@ a.btn {
   padding-left: var(--space-3);
 }
 
+/* #223 拖拽会话入群 / 移出群（原型骨架；样式细节等用户看过骨架后再定）。
+   拖拽源淡化同花名册 `.cf-prow.is-dragging`；群行落点高亮同看板侧栏 `.bd__catitem.is-drop`（整圈主题色描边）。 */
+.cf-thread.is-dragging {
+  opacity: 0.4;
+  cursor: grabbing;
+}
+.cf-thread--group.is-drop {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* 拖动团队行时列表底部出现的专用落点条（「拖到这里移出群」）。 */
+/* #223 拖团队行进顶层列表（与普通会话平行的位置 = 移出群）：整块列表描主题色边 + 浅底提示。
+   不用描边卡片挡内容，内阴影画在滚动容器上，滚动也不丢。 */
+.cf-list.is-drop-out {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: var(--accent-tint);
+}
+.cf-grpdlg__limit {
+  max-width: 120px;
+}

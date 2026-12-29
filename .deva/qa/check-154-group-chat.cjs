@@ -151,8 +151,9 @@ const MATRIX = {
   S5: { acc: 13, layer: '纯函数', label: '回传块写→解析→再写幂等；老回传块（无 判据：/链接： 行）解析给空数组不炸；缺字段的老调用方不崩' },
 
   /* ── 主进程补齐：群管理三通道 + preload 暴露（补齐前真按钮会「当前版本不支持」）── */
-  H1: { acc: 14, layer: '静态', label: 'preload 暴露 stopMember / renameTeam / setGroupPersona，MemberMeta 声明 team?: boolean' },
+  H1: { acc: 14, layer: '静态', label: 'preload 暴露 stopMember / renameTeam / setGroupPersona / setGroupTeamLimit，MemberMeta 声明 team?: boolean' },
   H2: { acc: 14, layer: '服务', label: 'chat:rename-team 改团队名：成员台账名与团队会话标题一起改并落盘；团队不在群里 / 非群会话被拒' },
+  H3: { acc: 14, layer: '服务', label: 'chat:set-group-team-limit 改团队数上限：1..MAX_MEMBERS 整数接受并落盘；0 / 超界 / 小数 / 非群被拒' },
   H4: { acc: 14, layer: '服务', label: 'chat:set-group-persona 覆盖群会话 personaId（已绑定的旧值也覆盖）并落盘；角色不存在 / 非群被拒' }
 }
 
@@ -542,6 +543,7 @@ async function main() {
     groupDispatch: (payload) => H.get('chat:group-dispatch')(null, payload),
     renameTeam: (payload) => H.get('chat:rename-team')(null, payload),
     setGroupPersona: (payload) => H.get('chat:set-group-persona')(null, payload),
+    setGroupTeamLimit: (payload) => H.get('chat:set-group-team-limit')(null, payload),
     deleteSession: (id) => H.get('chat:delete-session')(null, id, null),
     removeMember: (id, memberId) => H.get('chat:remove-member')(null, id, memberId)
   }
@@ -1885,7 +1887,7 @@ async function main() {
   check('H1', () => {
     const pre = stripComments(readRaw('preload/index.ts'))
     const p = []
-    for (const n of ['stopMember:', 'renameTeam:', 'setGroupPersona:'])
+    for (const n of ['stopMember:', 'renameTeam:', 'setGroupPersona:', 'setGroupTeamLimit:'])
       if (!pre.includes(n)) p.push('preload 缺方法 ' + n)
     const at = pre.indexOf('interface MemberMeta')
     const meta = at < 0 ? '' : pre.slice(at, at + 1400)
@@ -1916,6 +1918,19 @@ async function main() {
     if (ipc.renameTeam({ sessionId: 'g-admin', memberSessionId: 'not-in-group', name: 'x' }).ok)
       p.push('不在群里的团队居然改名成功')
     if (ipc.renameTeam({ sessionId: 'g-plain', memberSessionId: teamId, name: 'y' }).ok) p.push('非群会话放行了')
+    return p.length === 0 ? true : { p }
+  })
+
+  check('H3', () => {
+    const p = []
+    const okSet = ipc.setGroupTeamLimit({ sessionId: 'g-admin', teamLimit: 5 })
+    if (!okSet.ok) p.push('设 5 失败：' + JSON.stringify(okSet))
+    if (S.getSession('g-admin').teamLimit !== 5) p.push('内存没记住 5：' + S.getSession('g-admin').teamLimit)
+    if (sessionJson('g-admin').teamLimit !== 5) p.push('teamLimit 没落盘')
+    for (const bad of [0, 11, 1.5, -1]) {
+      if (ipc.setGroupTeamLimit({ sessionId: 'g-admin', teamLimit: bad }).ok) p.push('非法值放行了：' + bad)
+    }
+    if (ipc.setGroupTeamLimit({ sessionId: 'g-plain', teamLimit: 5 }).ok) p.push('非群会话放行了')
     return p.length === 0 ? true : { p }
   })
 

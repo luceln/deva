@@ -36,6 +36,7 @@ import { Avatar, AvatarStack, fill, MembersPill, ThreadTaskBadge, usePopClose, u
 import { type MemberEntry, memberPersona } from './MemberBar'
 import { useWorktreeLabelOf } from './worktree-label'
 import { isTeamMember, orderTeams, teamStateKey, teamStateOf, type TeamState } from './group-state'
+import { DRAG_SESSION_MIME, DRAG_TEAM_MIME, encodeTeamDrag } from './group-state'
 
 /* `isTeamMember` 已挪到 `group-state.ts`（`MemberBar` 的 `memberPersona` 也要用，放这里会形成循环依赖）；
    仍从这里转出，原来的 import 点（Rail / Conversation / ChatFirstShell）不用改。 */
@@ -73,17 +74,27 @@ function stateLabel(t: (k: string) => string, state: TeamState): string {
  */
 function TeamKidRow({
   m,
+  groupId,
   personas,
   owner,
   states,
   activeSessionId,
+  dragging,
+  onDragStart,
+  onDragEnd,
   onOpen
 }: {
   m: MemberMeta
+  /** 所属群会话 id（#223 拖出群时载荷要带它）。 */
+  groupId: string
   personas: Persona[]
   owner?: Persona
   states: Record<string, SessionLiveState>
   activeSessionId: string
+  /** #223 正被拖动（淡化 + 抓握手势，参考花名册 `.cf-prow.is-dragging`）。 */
+  dragging?: boolean
+  onDragStart?: (memberSessionId: string) => void
+  onDragEnd?: () => void
   onOpen: (id: string) => void
 }): React.JSX.Element {
   const { t } = useI18n()
@@ -98,7 +109,18 @@ function TeamKidRow({
     <button
       type="button"
       data-team-state={state}
-      className={`cf-thread cf-thread--team${on ? ' is-active' : ''}${state === 'working' ? ' is-working' : ''}${state === 'waiting' ? ' is-wait' : ''}${state === 'failed' ? ' is-failed' : ''}`}
+      draggable={!!onDragStart}
+      onDragStart={
+        onDragStart
+          ? (e) => {
+              e.dataTransfer.setData(DRAG_TEAM_MIME, encodeTeamDrag(groupId, m.sessionId))
+              e.dataTransfer.effectAllowed = 'move'
+              onDragStart(m.sessionId)
+            }
+          : undefined
+      }
+      onDragEnd={onDragEnd}
+      className={`cf-thread cf-thread--team${on ? ' is-active' : ''}${state === 'working' ? ' is-working' : ''}${state === 'waiting' ? ' is-wait' : ''}${state === 'failed' ? ' is-failed' : ''}${dragging ? ' is-dragging' : ''}`}
       onClick={() => onOpen(m.sessionId)}
     >
       <span className="cf-thread__face">
@@ -146,6 +168,46 @@ function GroupChevron({ collapsed, onToggle }: { collapsed: boolean; onToggle: (
 }
 
 /**
+ * #223 群行当「入群」落点：只在拖的是普通会话（`text/deva-session`）时接，悬停时整行高亮。
+ * 抽成小 hook，免得 `GroupThreadRow` 超函数大小（≥150 行要拆）。
+ */
+function useSessionDropTarget(onDropSession?: (sessionId: string) => void): {
+  dropOn: boolean
+  handlers: {
+    onDragOver: (e: React.DragEvent) => void
+    onDragLeave: (e: React.DragEvent) => void
+    onDrop: (e: React.DragEvent) => void
+  }
+} {
+  const [dropOn, setDropOn] = useState(false)
+  const accept = (e: React.DragEvent): boolean =>
+    !!onDropSession && e.dataTransfer.types.includes(DRAG_SESSION_MIME)
+  return {
+    dropOn,
+    handlers: {
+      onDragOver: (e) => {
+        if (!accept(e)) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'copy'
+        if (!dropOn) setDropOn(true)
+      },
+      onDragLeave: (e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+        setDropOn(false)
+      },
+      onDrop: (e) => {
+        if (!accept(e)) return
+        e.preventDefault()
+        e.stopPropagation()
+        setDropOn(false)
+        const id = e.dataTransfer.getData(DRAG_SESSION_MIME)
+        if (id) onDropSession?.(id)
+      }
+    }
+  }
+}
+
+/**
  * 侧栏里一条群会话：父行（群本身）+ 缩进挂在下面的团队会话行。
  *
  * - 点父行 → 进群会话；点父行左边的 chevron → 折叠 / 展开下面的团队（不切会话）。
@@ -166,7 +228,11 @@ export function GroupThreadRow({
   collapsed,
   onToggle,
   onOpen,
-  onContext
+  onContext,
+  onDropSession,
+  onTeamDragStart,
+  onTeamDragEnd,
+  draggingTeamId
 }: {
   session: SessionMeta
   personas: Persona[]
@@ -183,6 +249,13 @@ export function GroupThreadRow({
   onToggle: () => void
   onOpen: (id: string) => void
   onContext: (e: React.MouseEvent) => void
+  /** #223 会话行拖到本群行上松手（会话 id）——外壳弹改名输入框并 addTeam。 */
+  onDropSession?: (sessionId: string) => void
+  /** #223 团队行开始 / 结束拖动（Rail 据此在列表底部出「移出群」落点条）。 */
+  onTeamDragStart?: (memberSessionId: string) => void
+  onTeamDragEnd?: () => void
+  /** #223 正被拖动的团队会话 id（那一行淡化）。 */
+  draggingTeamId?: string | null
 }): React.JSX.Element {
   const { t } = useI18n()
   const rel = useRelativeTime()
@@ -191,10 +264,12 @@ export function GroupThreadRow({
   const teams = useMemo(() => orderTeams(teamsOf(session), (m) => teamStateIn(states, m)), [session, states])
   const isActive = session.id === activeSessionId
   const isTask = session.id.startsWith('task-')
+  const { dropOn, handlers: dropHandlers } = useSessionDropTarget(onDropSession)
   return (
     <div className="cf-gthread">
       <div
-        className={`cf-thread cf-thread--group${teams.length ? '' : ' is-empty'}${isActive ? ' is-active' : ''}`}
+        className={`cf-thread cf-thread--group${teams.length ? '' : ' is-empty'}${isActive ? ' is-active' : ''}${dropOn ? ' is-drop' : ''}`}
+        {...dropHandlers}
         role="button"
         tabIndex={0}
         aria-expanded={teams.length ? !collapsed : undefined}
@@ -250,10 +325,14 @@ export function GroupThreadRow({
             <TeamKidRow
               key={m.sessionId}
               m={m}
+              groupId={session.id}
               personas={personas}
               owner={owner}
               states={states}
               activeSessionId={activeSessionId}
+              dragging={draggingTeamId === m.sessionId}
+              onDragStart={onTeamDragStart}
+              onDragEnd={onTeamDragEnd}
               onOpen={onOpen}
             />
           ))}

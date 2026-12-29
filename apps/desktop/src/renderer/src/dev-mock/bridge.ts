@@ -67,6 +67,7 @@ import {
   setArchivedMock,
   setGroupMock,
   setGroupPersonaMock,
+  setGroupTeamLimitMock,
   stopMemberMock
 } from './group-mock'
 import type { ChatMockState } from './group-mock'
@@ -1019,9 +1020,6 @@ function createMockApi(): Record<string, unknown> {
   const chatEmit = (payload: { sessionId: string; event: unknown }): void => {
     chatEventSubs.forEach((f) => f(payload))
   }
-  /* 工作区根目录（设置 › 工作区 的「根目录」行）：`worktree.root` / `setRoot` 的形状照 `WorktreeRootView`。 */
-  const WT_DEFAULT_ROOT = 'C:\\Users\\preview-user\\.deva-plus\\worktrees'
-  let wtRootView = { root: 'E:\\deva-worktrees', isDefault: false, defaultRoot: WT_DEFAULT_ROOT }
   /* #144：主会话 `sess_preview_5` 里「成员会话 `mem_preview_a`」仍待确认的一张联网调研卡（reqresearch）。
      默认就有一条，打开预览点成员会话的「界面」等待胶囊即可看到卡片；同意 / 取消走 resolveReq 后置空
      并广播 `card_resolved(card:'req')`，主会话等待区随 pendingMemberReqs 刷新撤下它。 */
@@ -1171,6 +1169,9 @@ function createMockApi(): Record<string, unknown> {
     }
     return out
   }
+  /* 工作区根目录（设置 › 工作区 的「根目录」行）：种子里的工作副本都在 `E:\deva-worktrees` 下。 */
+  const WT_DEFAULT_ROOT = 'C:\\Users\\preview-user\\.deva-plus\\worktrees'
+  let wtRootView = { root: 'E:\\deva-worktrees', isDefault: false, defaultRoot: WT_DEFAULT_ROOT }
   /* 把某个会话里指定 `toolUseId` 的结项卡四组替换成给定值（并清 error）。重新分析的两段演出用。 */
   const patchCloseoutGroups = (
     sid: string,
@@ -2239,6 +2240,8 @@ function createMockApi(): Record<string, unknown> {
         delay(stopMemberMock(chatState, sessionId, memberSessionId)),
       /* #154 P1-1 群设置里换群管理角色（`chat:set-group-persona`）：预览真改群会话的角色。 */
       setGroupPersona: (req: Record<string, unknown>) => delay(setGroupPersonaMock(chatState, req ?? {})),
+      /* #223 群设置里的「团队数上限」（`chat:set-group-team-limit`）：预览真改群会话的 teamLimit。 */
+      setGroupTeamLimit: (req: Record<string, unknown>) => delay(setGroupTeamLimitMock(chatState, req ?? {})),
       /* #154 群分发判定：界面暂不调用，显式给一份形状正确的结果（免得兜底 Proxy 的 null 被读字段）。 */
       groupDispatch: (req: Record<string, unknown>) => delay(groupDispatchMock(chatState, req ?? {})),
       markRead: () => Promise.resolve({ ok: true }),

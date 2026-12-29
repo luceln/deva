@@ -373,6 +373,11 @@ export interface SessionMeta {
   group?: boolean
   /** #154 群聊：群的分支起点仓库根（`group === true` 时才有）。骨架阶段界面还不读它。 */
   baseRepo?: string
+  /**
+   * #223：这个群最多能放几个团队（群设置里可改，缺省 = `DEFAULT_TEAM_LIMIT`）。
+   * 只在渲染层 + 预览假桥里存着；主进程的成员总上限 `MAX_MEMBERS` 仍是硬兜底。
+   */
+  teamLimit?: number
 }
 
 /** send 接受的附件（路径给主进程读取，名称/类型用于本地乐观气泡）。 */

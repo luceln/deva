@@ -32,6 +32,8 @@ import type {
   ChatRenameTeamResult,
   ChatSetGroupPersonaRequest,
   ChatSetGroupPersonaResult,
+  ChatSetGroupTeamLimitRequest,
+  ChatSetGroupTeamLimitResult,
   ChatSetModelRequest,
   ChatStreamEvent,
   BlockedProviderRef,
@@ -144,8 +146,8 @@ import { pendingHandoffs } from './chat-task-handoff'
 import { memberDispatches, memberGroupDone, markMemberSetting, resolveReport, setMemberFolder, setOpenTasks } from './chat-members'
 // 团队群（#154）：加入团队即开工作副本 / 转为团队群 / 群分发建草稿卡（落点见 team-worktree.ts 文件头）
 import { detachTeamSessions, joinTeam, planGroupDispatch, setSessionGroup, checkBaseRepo } from './team-worktree'
-// 群管理动作（改名 / 换群管理角色）：处理函数在 group-admin.ts，这里只注册 IPC 转调。
-import { renameTeamInGroup, setGroupPersona } from './group-admin'
+// 群管理动作（改名 / 换群管理角色 / 改团队数上限）：处理函数在 group-admin.ts，这里只注册 IPC 转调。
+import { renameTeamInGroup, setGroupPersona, setGroupTeamLimit } from './group-admin'
 // 回传块解析：pruneReports 按「消息正文里还解析得出这个交差 id」判断记录是否还该留着。
 import { parseReportBlock } from './members'
 // 收尾步思考边车的键（#195）：剪记录时按消息里的 text 块重算锚点。
@@ -1792,6 +1794,12 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
     'chat:set-group-persona',
     (_e, payload: ChatSetGroupPersonaRequest): ChatSetGroupPersonaResult =>
       setGroupPersona(payload.sessionId, payload.personaId)
+  )
+  // 改团队数上限（群设置）：群会话自己的 teamLimit，取值 1..MAX_MEMBERS 的整数，超界 / 小数一律拒。
+  ipcMain.handle(
+    'chat:set-group-team-limit',
+    (_e, payload: ChatSetGroupTeamLimitRequest): ChatSetGroupTeamLimitResult =>
+      setGroupTeamLimit(payload.sessionId, payload.teamLimit)
   )
 
   // 挂上模块级桥接，供远程通道（remote/hub.ts）跨模块直调——与桌面 IPC 走同一套入口。

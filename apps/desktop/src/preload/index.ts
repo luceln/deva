@@ -31,6 +31,8 @@ import type {
   ChatRenameTeamResult,
   ChatSetGroupPersonaRequest,
   ChatSetGroupPersonaResult,
+  ChatSetGroupTeamLimitRequest,
+  ChatSetGroupTeamLimitResult,
   ChatModelSwapApplyRequest,
   ChatModelSwapScanRequest,
   ChatMemberModelAutonomySetRequest,
@@ -187,6 +189,8 @@ export interface ChatSessionMeta {
   group?: boolean
   /** 群会话的分支起点仓库根。见 StoredSession.baseRepo。 */
   baseRepo?: string
+  /** 群会话的团队数上限（#223，1..MAX_MEMBERS）。见 StoredSession.teamLimit。 */
+  teamLimit?: number
   /**
    * 这条会话有没有待确认的需求卡（#193，与 `chat-store.ts` 的 `ChatSessionMeta.pendingReq` 对齐）。
    * 只给主进程的 `plus_requests` 聚合扫描用来跳过读盘，渲染层不读它。
@@ -1041,6 +1045,9 @@ const api = {
     /** #154 群设置里换群管理角色（`chat:set-group-persona`）：只改群会话自己的 personaId，不动成员、不动历史。 */
     setGroupPersona: (req: ChatSetGroupPersonaRequest): Promise<ChatSetGroupPersonaResult> =>
       ipcRenderer.invoke('chat:set-group-persona', req),
+    /** #223 群设置里的「团队数上限」（`chat:set-group-team-limit`）：群会话自己的 teamLimit（1..MAX_MEMBERS 的整数）。 */
+    setGroupTeamLimit: (req: ChatSetGroupTeamLimitRequest): Promise<ChatSetGroupTeamLimitResult> =>
+      ipcRenderer.invoke('chat:set-group-team-limit', req),
     /**
      * 按「轮」删除对话（同步删上下文）：turnIndices 为 0 基轮下标集合，
      * 返回删除后重建的展示气泡（供渲染层就地替换，保证展示与落盘一致、重启不变）；

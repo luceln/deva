@@ -8,6 +8,7 @@ import type { SessionMeta } from '../store/chat'
 import { Avatar, fill } from './shell-common'
 import { memberPersona } from './MemberBar'
 import { teamsOf } from './GroupThread'
+import { MAX_TEAM_MEMBERS, teamLimitOf } from './group-state'
 import { RolePicker } from './GroupDialogs'
 import { DialogHead } from './DialogHead'
 import { useWorktreeLabelOf } from './worktree-label'
@@ -18,6 +19,8 @@ export interface GroupSettingsPatch {
   title?: string
   baseRepo?: string
   personaId?: string
+  /** #223 团队数上限（1..MAX_TEAM_MEMBERS）。 */
+  teamLimit?: number
 }
 
 /** 群设置表单的草稿值（数字项在输入框里是字符串，提交前转整数）。 */
@@ -25,6 +28,7 @@ export interface GroupSettingsDraft {
   title: string
   repo: string
   personaId: string
+  limit: string
 }
 
 /**
@@ -38,6 +42,9 @@ export function diffGroupSettings(group: SessionMeta, draft: GroupSettingsDraft)
   const nextRepo = draft.repo.trim()
   if (nextRepo && nextRepo !== (group.baseRepo ?? '')) patch.baseRepo = nextRepo
   if (draft.personaId && draft.personaId !== (group.personaId ?? '')) patch.personaId = draft.personaId
+  const nextLimit = Number(draft.limit.trim())
+  if (Number.isInteger(nextLimit) && nextLimit >= 1 && nextLimit <= MAX_TEAM_MEMBERS && nextLimit !== teamLimitOf(group))
+    patch.teamLimit = nextLimit
   return patch
 }
 
@@ -98,19 +105,23 @@ function GroupTeamList({
   )
 }
 
-/** 群设置的基础两项（群名 / 仓库）：受控输入，改动顺手清掉上一次的错误。 */
+/** 群设置的基础三项（群名 / 仓库 / 团队数上限）：受控输入，改动顺手清掉上一次的错误。 */
 function GroupSettingsFields({
   title,
   repo,
+  limit,
   busy,
   onTitle,
-  onRepo
+  onRepo,
+  onLimit
 }: {
   title: string
   repo: string
+  limit: string
   busy: boolean
   onTitle: (v: string) => void
   onRepo: (v: string) => void
+  onLimit: (v: string) => void
 }): React.JSX.Element {
   const { t } = useI18n()
   return (
@@ -134,6 +145,21 @@ function GroupSettingsFields({
           disabled={busy}
           onChange={(e) => onRepo(e.target.value)}
         />
+      </label>
+      {/* #223 团队数上限：默认 3，可改；界面判满用它（满时拖入直接 toast），主进程成员总上限仍兜底。 */}
+      <label className="cf-field">
+        <span className="cf-field__label">{t('cf.group.teamLimitLabel')}</span>
+        <input
+          className="cf-input cf-grpdlg__limit"
+          type="number"
+          min={1}
+          max={MAX_TEAM_MEMBERS}
+          step={1}
+          value={limit}
+          disabled={busy}
+          onChange={(e) => onLimit(e.target.value)}
+        />
+        <span className="cf-setrow__note">{fill(t('cf.group.teamLimitHint'), { max: String(MAX_TEAM_MEMBERS) })}</span>
       </label>
     </div>
   )
@@ -167,6 +193,7 @@ export function GroupSettingsDialog({
   const [title, setTitle] = useState(group.title ?? '')
   const [repo, setRepo] = useState(group.baseRepo ?? '')
   const [personaId, setPersonaId] = useState(group.personaId ?? '')
+  const [limit, setLimit] = useState(String(teamLimitOf(group)))
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const aliveRef = useRef(true)
@@ -180,7 +207,13 @@ export function GroupSettingsDialog({
 
   const save = async (): Promise<void> => {
     if (busy) return
-    const patch = diffGroupSettings(group, { title, repo, personaId })
+    const rawLimit = limit.trim()
+    const limitNum = Number(rawLimit)
+    if (!Number.isInteger(limitNum) || limitNum < 1 || limitNum > MAX_TEAM_MEMBERS) {
+      setErr(fill(t('cf.group.teamLimitInvalid'), { max: String(MAX_TEAM_MEMBERS) }))
+      return
+    }
+    const patch = diffGroupSettings(group, { title, repo, personaId, limit })
     if (!Object.keys(patch).length) {
       onClose()
       return
@@ -206,6 +239,7 @@ export function GroupSettingsDialog({
       <GroupSettingsFields
         title={title}
         repo={repo}
+        limit={limit}
         busy={busy}
         onTitle={(v) => {
           setTitle(v)
@@ -213,6 +247,10 @@ export function GroupSettingsDialog({
         }}
         onRepo={(v) => {
           setRepo(v)
+          setErr('')
+        }}
+        onLimit={(v) => {
+          setLimit(v)
           setErr('')
         }}
       />

@@ -17,6 +17,8 @@ import type {
   ChatRenameTeamResult,
   ChatSetGroupPersonaRequest,
   ChatSetGroupPersonaResult,
+  ChatSetGroupTeamLimitRequest,
+  ChatSetGroupTeamLimitResult,
   ChatStopMemberResult
 } from '../../../shared/chat-protocol'
 
@@ -44,6 +46,17 @@ export async function callSetGroupPersona(
   }
   if (typeof chat.setGroupPersona !== 'function') return { ok: false, message: '' }
   return chat.setGroupPersona(req)
+}
+
+/** 改「团队数上限」（`chat:set-group-team-limit`）：通道不在时回 ok:false + 空 message（界面给「当前版本还不支持」那句）。 */
+export async function callSetGroupTeamLimit(
+  req: ChatSetGroupTeamLimitRequest
+): Promise<ChatSetGroupTeamLimitResult> {
+  const chat = window.deva.chat as unknown as {
+    setGroupTeamLimit?: (req: ChatSetGroupTeamLimitRequest) => Promise<ChatSetGroupTeamLimitResult>
+  }
+  if (typeof chat.setGroupTeamLimit !== 'function') return { ok: false, message: '' }
+  return chat.setGroupTeamLimit(req)
 }
 
 /** 改群里的团队名（`chat:rename-team`）：只改台账名字与会话标题，分支名不动。通道不在时回 ok:false + 空 message。 */

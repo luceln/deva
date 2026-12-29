@@ -194,6 +194,26 @@ const BREAK_ANCHOR = {
     from: "className={`cf-thread cf-thread--group${teams.length ? '' : ' is-empty'}${isActive ? ' is-active' : ''}`}",
     to: "className={`cf-thread cf-thread--group${''}${isActive ? ' is-active' : ''}`}"
   },
+  // #223 拖拽会话入群：满员判定失效（满员也弹确认框、不 toast）→ G40 / G42 红
+  'no-drop-full-guard': {
+    file: 'renderer/src/redesign/ChatFirstShell.tsx',
+    from: 'if (teams.length >= limit) {',
+    to: 'if (false && teams.length >= limit) {'
+  },
+  // #223 拖团队行：顶层列表区不再接「移出群」落点（悬停不高亮、松手不弹确认）→ G41 红
+  'no-drop-out-bar': {
+    file: 'renderer/src/redesign/Rail.tsx',
+    from: `          if (!outTargetOn || !e.dataTransfer.types.includes(DRAG_TEAM_MIME)) return
+          if ((e.target as HTMLElement).closest('.cf-gthread')) {
+            if (dropOutOver) setDropOutOver(false)
+            return
+          }`,
+    to: `          if (true || !outTargetOn || !e.dataTransfer.types.includes(DRAG_TEAM_MIME)) return
+          if ((e.target as HTMLElement).closest('.cf-gthread')) {
+            if (dropOutOver) setDropOutOver(false)
+            return
+          }`
+  },
   // #154 弹窗排查：选仓库弹层退回裸 `.modal__title`（没有头部 / ✕）→ G43 红
   'no-dlg-head': {
     file: 'renderer/src/redesign/GroupDialogs.tsx',
@@ -239,6 +259,12 @@ const BREAK_ANCHOR = {
   display: block;
 }`
   },
+  // #223 群设置团队数上限：保存时丢掉 teamLimit（改了不生效）→ G42 红
+  'no-team-limit-save': {
+    file: 'renderer/src/redesign/ChatFirstShell.tsx',
+    from: "if (!err && patch.teamLimit !== undefined) {",
+    to: "if (false && patch.teamLimit !== undefined) {"
+  }
 }
 const BREAK_WANT = {
   'no-short-label': ['G18'],
@@ -262,6 +288,9 @@ const BREAK_WANT = {
   'square-team-face': ['G37'],
   'no-dialog-close': ['G38'],
   'empty-group-indent': ['G21'],
+  'no-drop-full-guard': ['G40'],
+  'no-drop-out-bar': ['G41'],
+  'no-team-limit-save': ['G42'],
   'no-dlg-head': ['G43'],
   'no-dlg-head-add': ['G44'],
   'no-list-gutter': ['G43'],
@@ -2553,11 +2582,12 @@ async function main() {
     if (!/分支/.test(f.cleanupAfter?.toast || '')) p.push('回执没说明分支保留')
     return p
   })
-  check('G36', 'P1-1 群设置：群行右键只给「群设置」，弹层含群名 / 仓库 / 群管理角色 / 团队清单，保存后群名同步', () => {
+  check('G36', 'P1-1 群设置：群行右键只给「群设置」，弹层含群名 / 仓库 / 团队数上限（默认 3）/ 群管理角色 / 团队清单，保存后群名同步', () => {
     const p = []
     const s = f.settings || {}
     if (!/群设置/.test(s.title || '')) p.push('群设置弹层没打开：' + JSON.stringify(s.title))
-    if (s.inputs !== 2) p.push('群设置应有群名 / 仓库两个输入框：' + JSON.stringify(s.inputs))
+    if (s.inputs !== 3) p.push('群设置应有群名 / 仓库 / 团队数上限三个输入框：' + JSON.stringify(s.inputs))
+    if (s.limit !== '3') p.push('团队数上限默认应为 3：' + JSON.stringify(s.limit))
     if (!(s.roles > 0)) p.push('群设置没列群管理角色')
     if (!(s.teams || []).length) p.push('群设置没列团队清单：' + JSON.stringify(s.teams))
     if (!(s.btns || []).includes('解散群')) p.push('群设置没有「解散群」按钮：' + JSON.stringify(s.btns))
@@ -2627,6 +2657,57 @@ async function main() {
     const grpEnd = grp.indexOf('\n    },')
     const grpText = grp.slice(0, grpEnd > 0 ? grpEnd : 6000)
     if (/·/.test(grpText)) p.push('cf.group 文案里出现了中点分隔「·」')
+    return p
+  })
+
+  // ── #223 拖拽会话入群 / 移出群（原型）
+  check('G39', '#223 拖普通会话行到群行：源行可拖且淡化、群行悬停高亮；松手弹输入框预填会话标题、非法名当场禁用确认；合法名确认后进群', () => {
+    const p = []
+    const d = f.dragIn || {}
+    if (d.groupDraggable) p.push('群行本身不该可拖')
+    if (!(d.types || []).includes('text/deva-session')) p.push('dragstart 没写 text/deva-session：' + JSON.stringify(d.types))
+    if (!d.srcDragging) p.push('拖动中的会话行没加 is-dragging')
+    if (!d.groupHover) p.push('悬停在群行上时群行没高亮（is-drop）')
+    const pr = f.dragPrompt || {}
+    if (!pr.open) p.push('松手后没弹加入确认框')
+    if (!/把「/.test(pr.title || '')) p.push('加入确认框标题不对：' + JSON.stringify(pr.title))
+    if (!pr.value) p.push('加入确认框没预填会话标题：' + JSON.stringify(pr.value))
+    if (!f.dragPromptBad?.confirmDisabled) p.push('非法团队名（带空格）时确认键没禁用')
+    const j = f.dragJoined || {}
+    if (j.dialogOpen) p.push('加入后确认框没关')
+    if (!(j.kids || []).includes('拖进来的团队')) p.push('进群后侧栏没有这个团队行：' + JSON.stringify(j.kids))
+    return p
+  })
+  check('G40', '#223 团队数满（默认上限 3）：再拖一条会话到群行直接 toast 提示、不弹确认框', () => {
+    const p = []
+    const d = f.dragFull || {}
+    if (d.dialogOpen) p.push('满员时不该弹确认框')
+    if (!/团队数已满 3/.test(d.toast || '')) p.push('满员时没有 toast 提示：' + JSON.stringify(d.toast))
+    return p
+  })
+  check('G41', '#223 拖团队行到顶层列表（与普通会话平行）：悬停群簇不算落点、悬停顶层行整块列表高亮；松手弹确认框，确认后团队移出群、高亮消失（不再有底部落点条）', () => {
+    const p = []
+    const b = f.dragOutBar || {}
+    if (!(b.types || []).includes('text/deva-team-kid')) p.push('dragstart 没写 text/deva-team-kid：' + JSON.stringify(b.types))
+    if (!b.kidDragging) p.push('拖动中的团队行没加 is-dragging')
+    if (b.hasBottomBar) p.push('仍出现旧的底部 .cf-teamdrop 落点条（应已移除）')
+    if (!b.hasTop) p.push('列表里没有顶层普通会话行（测不到平行落点）')
+    if (b.groupHover) p.push('悬停在群簇（群行 / 团队行）上不该算移出群落点')
+    if (!b.hover) p.push('悬停在顶层普通会话行上时列表没高亮（.cf-list.is-drop-out）')
+    const c = f.dragOutConfirm || {}
+    if (!c.open) p.push('松手后没弹确认框')
+    if (!/移出这个群/.test(c.title || '')) p.push('确认框标题不是移出群确认：' + JSON.stringify(c.title))
+    if (!c.highlightGone) p.push('松手后高亮没清')
+    const a = f.dragOutAfter || {}
+    if (!a.highlightGone) p.push('移出后高亮还在')
+    if (a.hasBottomBar) p.push('移出后底部落点条还在')
+    if ((a.kids || []).includes(b.kidTitle)) p.push('确认后团队没被移出群：' + JSON.stringify(a.kids))
+    return p
+  })
+  check('G42', '#223 群设置「团队数上限」：默认 3、可改（改 5 保存后重开仍为 5），调高后同一条会话可再拖入群（弹确认框）', () => {
+    const p = []
+    if (f.limitSaved?.limit !== '5') p.push('改上限后重开没看到新值：' + JSON.stringify(f.limitSaved))
+    if (!f.dragAfterRaise?.dialogOpen) p.push('调高上限后再拖入仍被满员挡住')
     return p
   })
 

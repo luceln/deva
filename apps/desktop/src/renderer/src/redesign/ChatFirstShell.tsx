@@ -31,10 +31,12 @@ import {
 import { clipName, IS_MAC, DEFAULT_PERSONA_ID, fill } from './shell-common'
 import { type MemberEntry, memberPersona } from './MemberBar'
 import { type RailTab, IconRail, Rail, QuickStart, RosterEmpty } from './Rail'
-import { isTeamMember } from './GroupThread'
+import { isTeamMember, teamsOf } from './GroupThread'
 import { GroupSettingsDialog, type GroupSettingsPatch } from './GroupSettingsDialog'
-import { callSetGroupPersona, callStopMember } from './group-actions'
+import { callSetGroupPersona, callSetGroupTeamLimit, callStopMember } from './group-actions'
 import type { ChatStopMemberResult } from '../../../shared/chat-protocol'
+import { isDupTeamName, teamNameProblem } from './group-name'
+import { teamLimitOf } from './group-state'
 import { TasksPane, TaskFormModal } from './TasksPane'
 import { LiveConversation } from './Conversation'
 import { GroupRepoDialog, AddTeamDialog, RenameTeamDialog } from './GroupDialogs'
@@ -510,6 +512,56 @@ export function ChatFirstShell(): React.JSX.Element {
     })()
   }
 
+  /**
+   * #223 把会话行拖到群行上（入群）：已在群里不接；正在工作 / 团队数已满直接 toast（不弹确认框）；
+   * 其余弹输入框改团队名（预填会话标题，当场校验可改名），确认后 `chat:add-team` 把它拉进群。
+   */
+  const dropSessionOnGroup = (sessionId: string, groupId: string): void => {
+    const group = allSessions.find((s) => s.id === groupId)
+    const sess = allSessions.find((s) => s.id === sessionId)
+    if (!group || !sess || groupId === sessionId) return
+    const teams = teamsOf(group)
+    // 已经在群里：不接（静默忽略，不打扰）。
+    if (teams.some((m) => m.sessionId === sessionId)) return
+    if (sessionStates[sessionId]?.streaming) {
+      toast.show({ variant: 'warning', message: fill(t('cf.group.dropJoinBusy'), { name: sess.title || '' }) })
+      return
+    }
+    const limit = teamLimitOf(group)
+    if (teams.length >= limit) {
+      toast.show({ variant: 'warning', message: fill(t('cf.group.membersFull'), { n: String(limit) }) })
+      return
+    }
+    void (async () => {
+      const taken = teams.map((m) => m.name)
+      const name = await dialog.prompt({
+        title: fill(t('cf.group.dropJoinTitle'), { name: sess.title || '' }),
+        message: t('cf.group.dropJoinMessage'),
+        label: t('cf.group.dropJoinLabel'),
+        placeholder: t('cf.group.addNamePlaceholder'),
+        defaultValue: sess.title || '',
+        confirmText: t('cf.group.dropJoinConfirm'),
+        validate: (v) => teamNameProblem(v) === null && !isDupTeamName(v, taken)
+      })
+      if (name === null) return
+      const r = await window.deva.chat.addTeam({ sessionId: groupId, memberSessionId: sessionId, name })
+      if (!r.ok) {
+        toast.show({ variant: 'error', message: r.message || t('cf.group.dropJoinFailed') })
+        return
+      }
+      toast.show({
+        message: fill(t(r.already ? 'cf.group.addAlready' : 'cf.group.addDone'), { name: r.name })
+      })
+    })()
+  }
+
+  /** #223 从「拖到这里移出群」条松手：走与团队行尾「移除」同一个确认流程（removeMemberFrom）。 */
+  const dropTeamOut = (groupId: string, memberSessionId: string): void => {
+    const group = allSessions.find((s) => s.id === groupId)
+    const m = group ? teamsOf(group).find((x) => x.sessionId === memberSessionId) : undefined
+    if (m) removeMemberFrom(groupId, m)
+  }
+
   // 左侧列表数据源：把「草稿会话」（尚未落库的空对话）并到已落库会话之前——与角色开启新对话时，该对话
   // 立即出现在聊天列表（内容可为空）。草稿 id 必不在 sessions 中（见 store.draftSession），无需去重；
   // 首发落库后 draftSession 转 null、真值并入 sessions，列表项按同 id 无缝接管。
@@ -681,6 +733,10 @@ export function ChatFirstShell(): React.JSX.Element {
     if (!err && patch.personaId) {
       const r = await callSetGroupPersona({ sessionId: gid, personaId: patch.personaId })
       if (!r.ok) err = r.message || t('cf.group.personaUnsupported')
+    }
+    if (!err && patch.teamLimit !== undefined) {
+      const r = await callSetGroupTeamLimit({ sessionId: gid, teamLimit: patch.teamLimit })
+      if (!r.ok) err = r.message || t('cf.group.teamLimitUnsupported')
     }
     if (!err && patch.title) renameSession(gid, patch.title)
     if (!err) toast.show({ message: t('cf.group.settingsSaved') })
@@ -1100,6 +1156,9 @@ export function ChatFirstShell(): React.JSX.Element {
               onUnarchiveThread={(id) => setArchived(id, false)}
               onDeleteThread={deleteThread}
               onOpenGroupSettings={(id) => setGroupSettingsId(id)}
+              onDropSessionOnGroup={dropSessionOnGroup}
+              onDropTeamOut={dropTeamOut}
+              draftSessionId={draftSession?.id}
               onCleanupWorktree={cleanupWorktree}
               onDeletePersona={deletePersona}
               onReorderPersonas={reorderPersonas}

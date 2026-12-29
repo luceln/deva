@@ -157,6 +157,11 @@ export interface StoredSession {
    */
   baseRepo?: string
   /**
+   * 群会话的「团队数上限」（#223，1..`MAX_MEMBERS`，`chat:set-group-team-limit` 写）。缺省 = 渲染层
+   * `group-state.ts` 的 `DEFAULT_TEAM_LIMIT`（3）。只有群会话读它；普通会话不会有这个字段。
+   */
+  teamLimit?: number
+  /**
    * 角色名片（propose_agent 提议）的终态边车，按 toolUseId 记录 accepted/rejected。
    * 名片本体随 Message[] 天然存活，但其接受/拒绝终态无处落——此边车确保重开不退回 pending、
    * 不重复建角色。pending 不入表（缺省即 pending）。见 chat.ts:chat:resolve-proposal。
@@ -343,6 +348,8 @@ export interface ChatSessionMeta {
   group?: boolean
   /** 群会话的分支起点仓库根。见 StoredSession.baseRepo。 */
   baseRepo?: string
+  /** 群会话的团队数上限（#223，1..MAX_MEMBERS）。见 StoredSession.teamLimit。 */
+  teamLimit?: number
   /** 最近一次「有动作」（回合里调过工具）的时刻与当时用户原话摘要（#59 最近事项用）。见 StoredSession.lastActivityAt。 */
   lastActivityAt?: number
   lastActivityText?: string
@@ -477,6 +484,7 @@ function metaOf(s: StoredSession): ChatSessionMeta {
     // 群标记（#154）同样要进索引：渲染层从 `listSessions()` 读它画「群」标记，漏了这里列表就认不出群。
     ...(s.group === true ? { group: true } : {}),
     ...(s.group === true && s.baseRepo ? { baseRepo: s.baseRepo } : {}),
+    ...(s.group === true && typeof s.teamLimit === 'number' ? { teamLimit: s.teamLimit } : {}),
     ...(typeof s.lastActivityAt === 'number' ? { lastActivityAt: s.lastActivityAt } : {}),
     ...(typeof s.lastActivityText === 'string' && s.lastActivityText ? { lastActivityText: s.lastActivityText } : {}),
     pendingReq: hasPendingReq(s.reqproposals),

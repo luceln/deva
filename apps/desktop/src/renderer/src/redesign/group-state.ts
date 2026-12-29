@@ -21,9 +21,52 @@
  * 排序只在「显示」层做，不改台账本身（台账顺序要稳定，不然移除 / 重加会跳位）。
  */
 import type { MemberMeta } from '../../../preload'
-import type { SessionLiveState } from '../store/chat'
+import type { SessionLiveState, SessionMeta } from '../store/chat'
 
 export type TeamState = 'working' | 'waiting' | 'failed' | 'idle'
+
+/**
+ * #223 群里团队数的上限：默认 3（用户拍板），群设置里可改；上限封顶见 {@link MAX_TEAM_MEMBERS}。
+ * 界面判满用群自己的值（`teamLimitOf`）；主进程的成员总上限仍是最后一道兜底。
+ */
+export const DEFAULT_TEAM_LIMIT = 3
+
+/** 成员总上限（与主进程 `members.ts` 的 `MAX_MEMBERS` 同值）——团队数上限最多调到这么多。 */
+export const MAX_TEAM_MEMBERS = 10
+
+/** 一个群的团队数上限：群会话上的 `teamLimit`（取整、夹到 1..MAX_TEAM_MEMBERS），没设过用默认 3。 */
+export function teamLimitOf(s: SessionMeta): number {
+  const raw = s.teamLimit
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_TEAM_LIMIT
+  return Math.min(MAX_TEAM_MEMBERS, Math.max(1, Math.floor(raw)))
+}
+
+/*
+ * #223 拖拽会话入群 / 移出群：两种自定义 dataTransfer 类型（不碰 text/plain 与 text/board-card——
+ * 看板卡片拖拽用的就是 text/board-card）。dragover 阶段只能读 `e.dataTransfer.types`，落下时才读值。
+ */
+/** 普通会话行（拖到群行 = 入群），值是会话 id。 */
+export const DRAG_SESSION_MIME = 'text/deva-session'
+/** 团队行（拖到列表底部条 = 移出群），值是 `encodeTeamDrag` 的 JSON。 */
+export const DRAG_TEAM_MIME = 'text/deva-team-kid'
+
+/** 团队行的拖拽载荷（群 id + 团队会话 id）：拖出群时目标条是全局的，所以要带上群 id。 */
+export function encodeTeamDrag(groupId: string, memberSessionId: string): string {
+  return JSON.stringify({ groupId, memberSessionId })
+}
+
+/** 解团队行拖拽载荷；不是这个形状回 null（不抛错）。 */
+export function decodeTeamDrag(raw: string): { groupId: string; memberSessionId: string } | null {
+  if (!raw) return null
+  try {
+    const v = JSON.parse(raw) as { groupId?: unknown; memberSessionId?: unknown }
+    if (typeof v?.groupId === 'string' && typeof v?.memberSessionId === 'string' && v.groupId && v.memberSessionId)
+      return { groupId: v.groupId, memberSessionId: v.memberSessionId }
+  } catch {
+    /* 非 JSON（别的来源塞进来的）：当没有载荷 */
+  }
+  return null
+}
 
 /**
  * 这条成员是不是群里的「团队」（`MemberRef.team === true`；会话内成员不是）。

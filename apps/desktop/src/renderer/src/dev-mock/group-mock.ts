@@ -30,9 +30,11 @@ import type {
   ChatGroupDispatchResult,
   ChatRenameTeamResult,
   ChatSetGroupPersonaResult,
+  ChatSetGroupTeamLimitResult,
   ChatStopMemberResult
 } from '../../../shared/chat-protocol'
 import { slugifyBranch } from '../../../shared/worktree-slug'
+import { MAX_TEAM_MEMBERS } from '../redesign/group-state'
 
 /** 桥交给本模块的可变状态与回调。 */
 export interface ChatMockState {
@@ -56,8 +58,8 @@ export interface ChatMockState {
 
 /** 团队名上限：与主进程 `team-worktree.ts` 的 `TEAM_NAME_MAX` 同值（成员名就是团队名）。 */
 const TEAM_NAME_MAX = 16
-/** 一个群最多几位成员：与主进程 `members.ts` 的 `MAX_MEMBERS` 同值。 */
-const MAX_MEMBERS = 10
+/** 一个群最多几位成员：与主进程 `members.ts` 的 `MAX_MEMBERS` 同值（取 `group-state` 的那份）。 */
+const MAX_MEMBERS = MAX_TEAM_MEMBERS
 
 const findRow = (s: ChatMockState, id: string): Record<string, unknown> | undefined =>
   s.sessions.find((x) => x.id === id)
@@ -392,6 +394,7 @@ export function addTeamMock(s: ChatMockState, req: Record<string, unknown>): Cha
   }
 
   // 成员上限（与主进程 `addTeamMember` 同一判）：满了就停，不建半成品。
+  // #223 群自己的「团队数上限」（默认 3）是渲染层判满用的，主进程口径仍是 MAX_MEMBERS 兜底——这里照主进程。
   if (members.length >= MAX_MEMBERS)
     return { ok: false, message: `成员已满 ${MAX_MEMBERS} 个，请先请用户在成员卡片里移除一个。` }
 
@@ -531,6 +534,25 @@ export function setGroupPersonaMock(s: ChatMockState, req: Record<string, unknow
   return { ok: true, personaId }
 }
 
+/**
+ * #223 改「团队数上限」（`chat:set-group-team-limit` 的预览实现）。
+ * 只改群会话自己的 `teamLimit`（1..MAX_MEMBERS）；存回 mock 后广播，群设置里再打开看到的就是新值。
+ */
+export function setGroupTeamLimitMock(
+  s: ChatMockState,
+  req: Record<string, unknown>
+): ChatSetGroupTeamLimitResult {
+  const row = findRow(s, String(req?.sessionId ?? ''))
+  if (!row || row.group !== true) return { ok: false, message: '只有团队群才能设置团队数上限。' }
+  const n = Number(req?.teamLimit)
+  if (!Number.isFinite(n) || Math.floor(n) !== n || n < 1 || n > MAX_MEMBERS)
+    return { ok: false, message: `团队数上限要填 1 到 ${MAX_MEMBERS} 之间的整数。` }
+  row.teamLimit = n
+  row.updatedAt = s.now()
+  s.persist()
+  s.publish()
+  return { ok: true }
+}
 
 /**
  * 发一句（`chat:send`）：把用户消息与回复写进 mock 消息，按流事件演一遍。

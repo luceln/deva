@@ -65,6 +65,7 @@ import { useWorktreeViewOfSafe } from '../store/worktree'
 import { ThreadSelectBar, useThreadBatch, useThreadSelect } from './ThreadSelect'
 import { memberPersona } from './MemberBar'
 import { GroupThreadRow, isCollapsed, isTeamMember, teamsOf, useGroupCollapse } from './GroupThread'
+import { DRAG_SESSION_MIME, DRAG_TEAM_MIME, decodeTeamDrag } from './group-state'
 import { useDraftPreview } from './Composer'
 import { useMemberWakeReport, type MemberWakeReportSetting } from './member-wake-report'
 
@@ -276,6 +277,9 @@ export function Rail({
   onUnarchiveThread,
   onDeleteThread,
   onOpenGroupSettings,
+  onDropSessionOnGroup,
+  onDropTeamOut,
+  draftSessionId,
   onCleanupWorktree,
   onDeletePersona,
   onReorderPersonas,
@@ -324,6 +328,12 @@ export function Rail({
   onDeleteThread: (id: string, title: string) => void
   /** #154 群设置：群行右键只留这一项（群名 / 群管理角色 / 仓库 / 团队清单 / 解散都在弹层里）。 */
   onOpenGroupSettings: (id: string) => void
+  /** #223 拖会话行到群行：把它拉进这个群（外壳弹改名输入框 + addTeam；已在群 / 在忙 / 满员由外壳判）。 */
+  onDropSessionOnGroup?: (sessionId: string, groupId: string) => void
+  /** #223 拖团队行到列表底部的「移出群」落点条：从群里移除这个团队（外壳走确认流程）。 */
+  onDropTeamOut?: (groupId: string, memberSessionId: string) => void
+  /** #223 草稿会话（还没落库的那条）的 id：它不能拖进群，所以 `threadRow` 要认出它。 */
+  draftSessionId?: string
   /** #154 清理工作副本：已移出群的团队会话（worktree 分支以 team/ 开头）给一个清理入口，默认保留分支。 */
   onCleanupWorktree: (id: string, path: string) => void
   onDeletePersona: (id: string, name: string) => void
@@ -413,6 +423,25 @@ export function Rail({
   const [dropTarget, setDropTarget] = useState<{ id: string; edge: 'before' | 'after' } | null>(
     null
   )
+  /*
+   * #223 拖拽会话入群 / 移出群：
+   *   · `sessDrag` = 正在拖的源（'session' 普通会话行 → 拖到群行入群；'team' 团队行 → 拖出群聊列表（与普通会话
+   *     平行的顶层位置）移出群）。
+   *   · 只在 dragstart 记、dragend 清（ESC 只触发 dragend、不触发 drop）；`sessions` 变化时也清一次。
+   *   · dragover 阶段只能读 `e.dataTransfer.types`，两种落点各认自己的自定义类型（不碰 text/plain）。
+   */
+  const [sessDrag, setSessDrag] = useState<{ kind: 'session' | 'team'; id: string } | null>(null)
+  /** 团队行拖出群簇、悬停在顶层列表区（`.cf-list` 里不在 `.cf-gthread` 内的位置）时为 true：列表描边高亮。 */
+  const [dropOutOver, setDropOutOver] = useState(false)
+
+  const endSessDrag = (): void => {
+    setSessDrag(null)
+    setDropOutOver(false)
+  }
+  useEffect(() => {
+    setSessDrag(null)
+    setDropOutOver(false)
+  }, [sessions])
   const clearFilters = (): void => {
     setFilters((fs) => (fs.length ? [] : fs))
     setFilterOpen(false)
@@ -563,6 +592,9 @@ export function Rail({
   const listed = tab === 'chats' ? (archiveView ? archivedSessions : ordered) : NO_SESSIONS
   const listedIds = useMemo(() => listed.map((s) => s.id), [listed])
   const select = useThreadSelect(listedIds)
+  /** 拖团队行时顶层列表区是否接「移出群」落点（只在消息列表、非多选、非概览 / 归档 / 变更视图）。 */
+  const outTargetOn =
+    sessDrag?.kind === 'team' && tab === 'chats' && !select.active && !archiveView && !overviewView && !releaseView
   const batch = useThreadBatch(select, listed, sessionStates)
   // 换到角色 tab、进出已归档对话、浮出的列表收回：都退出多选（选的是另一份列表了）。
   const exitSelect = select.exit
@@ -670,6 +702,8 @@ export function Rail({
   // 对话行（对话列表与已归档对话共用）：右键菜单记下是否已归档，菜单项随之不同。
   const threadRow = (s: SessionMeta): React.JSX.Element => {
     const owner = personas.find((p) => p.id === s.personaId)
+    // #223 可拖入群：顶层、未归档、非群、非多选、非草稿（草稿还没落库，拉进群没有会话可挂）。
+    const canDrag = !s.parentId && !s.archived && !s.group && !select.active && s.id !== draftSessionId
     // 成员的显示身份与是否在工作，一一对应（认不出身份的成员两边一起去掉）。
     // #154 团队不算会内成员（`team: true` 那几条是群名下的团队）：普通行只摆会话内成员的头像。
     const members = (s.members ?? [])
@@ -690,6 +724,18 @@ export function Rail({
       tasks={tasksBySession[s.id] ?? []}
       active={s.id === currentSessionId}
       picked={select.active ? select.selected.has(s.id) : undefined}
+      draggable={canDrag}
+      dragging={sessDrag?.kind === 'session' && sessDrag.id === s.id}
+      onDragStart={
+        canDrag
+          ? (e) => {
+              e.dataTransfer.setData(DRAG_SESSION_MIME, s.id)
+              e.dataTransfer.effectAllowed = 'copy'
+              setSessDrag({ kind: 'session', id: s.id })
+            }
+          : undefined
+      }
+      onDragEnd={canDrag ? endSessDrag : undefined}
       // 多选时点对话行是勾选 / 取消，不打开对话；右键出批量操作的菜单——右键的那条还没勾上就先勾上（同文件管理器）。
       onClick={() => (select.active ? select.toggle(s.id) : onOpenThread(s.id))}
       onContext={(e) => {
@@ -751,6 +797,12 @@ export function Rail({
         collapsed={isCollapsed(groupCollapse, s.id)}
         onToggle={() => toggleGroupCollapse(s.id)}
         onOpen={onOpenThread}
+        /* #223 会话行拖到群行 → 入群（外壳弹改名输入框 + addTeam）。 */
+        onDropSession={(sessionId) => onDropSessionOnGroup?.(sessionId, s.id)}
+        /* #223 团队行可拖出群：拖起来时列表底部出现「拖到这里移出群」落点条。 */
+        onTeamDragStart={(memberSessionId) => setSessDrag({ kind: 'team', id: memberSessionId })}
+        onTeamDragEnd={endSessDrag}
+        draggingTeamId={sessDrag?.kind === 'team' ? sessDrag.id : null}
         onContext={(e) => {
           e.preventDefault()
           setMenu({
@@ -976,7 +1028,36 @@ export function Rail({
       )}
 
       {/* 角色 tab：角色为空只会是还没加载完（默认角色 Deva 删不掉），先留空，不落到「未找到匹配项」。 */}
-      <div className="cf-list" ref={listRef}>
+      <div
+        className={`cf-list${outTargetOn && dropOutOver ? ' is-drop-out' : ''}`}
+        ref={listRef}
+        /* #223 拖团队行：拖出群簇、落到与普通会话平行的顶层列表区即「移出群」（松手仍走二次确认）。
+           只认不在 `.cf-gthread` 里的位置——群行与它下面缩进的团队行不算落点。 */
+        onDragOver={(e) => {
+          if (!outTargetOn || !e.dataTransfer.types.includes(DRAG_TEAM_MIME)) return
+          if ((e.target as HTMLElement).closest('.cf-gthread')) {
+            if (dropOutOver) setDropOutOver(false)
+            return
+          }
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'move'
+          if (!dropOutOver) setDropOutOver(true)
+        }}
+        onDragLeave={(e) => {
+          if (!dropOutOver) return
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+          setDropOutOver(false)
+        }}
+        onDrop={(e) => {
+          if (!outTargetOn || !e.dataTransfer.types.includes(DRAG_TEAM_MIME)) return
+          if ((e.target as HTMLElement).closest('.cf-gthread')) return
+          e.preventDefault()
+          e.stopPropagation()
+          const payload = decodeTeamDrag(e.dataTransfer.getData(DRAG_TEAM_MIME))
+          endSessDrag()
+          if (payload) onDropTeamOut?.(payload.groupId, payload.memberSessionId)
+        }}
+      >
         {tab === 'chats' && overviewView ? (
           <ItemsOverviewPane
             data={overview.data}
@@ -1472,7 +1553,11 @@ function ThreadRow({
   active,
   picked,
   onClick,
-  onContext
+  onContext,
+  draggable,
+  dragging,
+  onDragStart,
+  onDragEnd
 }: {
   /** 多选时这一行是否勾上；不在多选状态为 undefined（不画勾选框）。 */
   picked?: boolean
@@ -1492,6 +1577,12 @@ function ThreadRow({
   active: boolean
   onClick: () => void
   onContext: (e: React.MouseEvent) => void
+  /** #223 可拖进群（顶层、未归档、非群、非多选、非草稿）。 */
+  draggable?: boolean
+  /** 正被拖动（淡化 + 抓握手势，参考花名册 `.cf-prow.is-dragging`）。 */
+  dragging?: boolean
+  onDragStart?: (e: React.DragEvent) => void
+  onDragEnd?: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const rel = useRelativeTime()
@@ -1508,9 +1599,12 @@ function ThreadRow({
   return (
     <button
       // 多选时不标「当前对话」，行底色只表示勾没勾上。
-      className={`cf-thread${picked === undefined ? (active ? ' is-active' : '') : picked ? ' is-picked' : ''}`}
+      className={`cf-thread${picked === undefined ? (active ? ' is-active' : '') : picked ? ' is-picked' : ''}${dragging ? ' is-dragging' : ''}`}
       role={picked === undefined ? undefined : 'checkbox'}
       aria-checked={picked}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
       onClick={onClick}
       onContextMenu={onContext}
     >

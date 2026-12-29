@@ -573,6 +573,18 @@ export interface ChatSetGroupPersonaRequest {
 /** 换群管理角色的结果：成功回落盘的角色 id。 */
 export type ChatSetGroupPersonaResult = { ok: true; personaId: string } | { ok: false; message: string }
 
+/**
+ * 改「团队数上限」（`chat:set-group-team-limit`，#223 群设置里的数字项）：群会话自己的 `teamLimit`，
+ * 取值 1..`MAX_MEMBERS` 的整数（`MAX_MEMBERS` 在 `main/services/members.ts`，= 10）。
+ */
+export interface ChatSetGroupTeamLimitRequest {
+  sessionId: string
+  teamLimit: number
+}
+
+/** 改团队数上限的结果。 */
+export type ChatSetGroupTeamLimitResult = { ok: true } | { ok: false; message: string }
+
 // ── 模型可用性 / 批量替换（见 services/model-availability.ts、model-swap.ts）──
 
 /**

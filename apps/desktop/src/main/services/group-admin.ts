@@ -10,7 +10,7 @@
 import { publishSessionsChanged } from './chat-bus'
 import { getSession, save as saveProject } from './chat-store'
 import { getPersona } from './personas'
-import { activeMembers, type MemberRef } from './members'
+import { activeMembers, MAX_MEMBERS, type MemberRef } from './members'
 import { teamNameError } from './team-worktree'
 import { isEn } from '../locale'
 
@@ -19,6 +19,9 @@ export type RenameTeamResult = { ok: true; name: string } | { ok: false; message
 
 /** 换群管理角色的结果（`chat:set-group-persona`）：成功回落盘的角色 id。 */
 export type SetGroupPersonaResult = { ok: true; personaId: string } | { ok: false; message: string }
+
+/** 改团队数上限的结果（`chat:set-group-team-limit`）。 */
+export type SetGroupTeamLimitResult = { ok: true } | { ok: false; message: string }
 
 /** 这条会话是团队群（群管理）吗；不是就回一句「只有团队群才能……」。 */
 function groupOrErr(sessionId: string, en: boolean, enMsg: string, zhMsg: string): string | null {
@@ -87,6 +90,41 @@ export function setGroupPersona(sessionId: string, personaIdRaw: string): SetGro
   saveProject(sessionId)
   publishSessionsChanged()
   return { ok: true, personaId }
+}
+
+/**
+ * 改「团队数上限」（`chat:set-group-team-limit`，#223）：群会话自己的 `teamLimit`。
+ *
+ * 取值与界面同一口径：**1 到 `MAX_MEMBERS` 之间的整数**（`group-state.ts` 的 `MAX_TEAM_MEMBERS`
+ * 与 `members.ts` 的 `MAX_MEMBERS` 同值 10；`DEFAULT_TEAM_LIMIT = 3` 是渲染层缺省，主进程只存显式值）。
+ * 0 / 负数 / 小数 / 超上限一律拒，不夹不取整——界面已经做过一遍，这里是权威判定。
+ */
+export function setGroupTeamLimit(sessionId: string, raw: number): SetGroupTeamLimitResult {
+  const en = isEn()
+  const err = groupOrErr(sessionId, en, 'Only a team group can set a team limit.', '只有团队群才能设置团队数上限。')
+  if (err) return { ok: false, message: err }
+  const n = Number(raw)
+  if (!Number.isFinite(n) || Math.floor(n) !== n || n < 1 || n > MAX_MEMBERS)
+    return {
+      ok: false,
+      message: en
+        ? `Team limit must be a whole number from 1 to ${MAX_MEMBERS}.`
+        : `团队数上限要填 1 到 ${MAX_MEMBERS} 之间的整数。`
+    }
+  const s = getSession(sessionId)!
+  s.teamLimit = n
+  saveProject(sessionId)
+  publishSessionsChanged()
+  return { ok: true }
+}
+
+/** 供别的模块读「这条群会话的团队数上限」时的统一口径（缺省 3，夹到 1..MAX_MEMBERS）。 */
+export const DEFAULT_TEAM_LIMIT = 3
+
+export function teamLimitOfGroup(s: { teamLimit?: number } | undefined): number {
+  const raw = s?.teamLimit
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_TEAM_LIMIT
+  return Math.min(MAX_MEMBERS, Math.max(1, Math.floor(raw)))
 }
 
 /** 群里的团队数（只算 `team: true` 且未移除的；会话内成员不算）。 */
