@@ -70,7 +70,9 @@ const REPORTS = {
     summary: '',
     steps: [{ label: 'did', text: '导入面板里写死的「导入失败」换成按错误码查表，补了 6 个码的文案。' }],
     needsVerdict: false,
-    files: []
+    files: [],
+    checks: [],
+    links: []
   },
   action: {
     id: 'rp_action',
@@ -88,6 +90,8 @@ const REPORTS = {
       'main/services/chat-members.ts',
       'renderer/src/redesign/MemberBar.tsx'
     ],
+    checks: [],
+    links: [],
     verdict: {
       conclusion: 'merge',
       why: '读了 3 个文件的改动：chat-task-handoff.ts 把 needsAction 分流提到共用函数，chat-members.ts 的调用方补传标志位，MemberBar.tsx 只动了等待态的文案。分流前后两条路的落点都没变，纯汇报仍然是「进对话不等待」。',
@@ -119,7 +123,9 @@ const REPORTS = {
       { label: 'did', text: '在交差入口按 needsAction 分开处理：要拍板的排队等回答，纯汇报直接进对话。' }
     ],
     needsVerdict: true,
-    files: ['main/services/chat-task-handoff.ts', 'main/services/chat-members.ts']
+    files: ['main/services/chat-task-handoff.ts', 'main/services/chat-members.ts'],
+    checks: [],
+    links: []
   },
   /* 无 diff 的交付（架构方案 / 只读）：即便 needsVerdict 为真，也只该是普通交付卡。 */
   nodiff: {
@@ -129,7 +135,9 @@ const REPORTS = {
     summary: '方案写完了，没有需要合回的代码改动。',
     steps: [{ label: 'did', text: '梳理了会话卡的状态联动，产出方案文档，未改代码。' }],
     needsVerdict: true,
-    files: []
+    files: [],
+    checks: [],
+    links: []
   }
 }
 

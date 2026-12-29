@@ -2,7 +2,8 @@
  * 后台子智能体：登记、取消，结束后的通知排队，以及会话空闲时为通知起一轮让模型汇总。
  */
 import type {
-  ChatModelConfig
+  ChatModelConfig,
+  MemberReport
 } from '../../shared/chat-protocol'
 import { getSession, save as saveProject } from './chat-store'
 import { isEn } from '../locale'
@@ -12,7 +13,8 @@ import {
 import { repairDanglingToolUses } from './chat-history'
 import { backgroundSubagents, shuttingDown, pendingUndo, genId, historyLocked } from './chat-state'
 import { commitHandoffs } from './chat-task-handoff'
-import { commitMemberReports } from './chat-members'
+import { commitMemberReports, landReportNotices } from './chat-members'
+import { parseReportBlock } from './members'
 import { flushBoardComments } from './board-comments-queue'
 import { emitTurnStart, runTurn } from './chat-turns'
 
@@ -53,12 +55,26 @@ export interface PendingNotice {
 export const pendingNotices = new Map<string, PendingNotice[]>()
 
 /**
+ * 忙碌回合里被 `takeNotices` 摘出来的「带回传块的通知」（成员交差要拍板、群管理 `group_merge request` 出的合并确认）。
+ *
+ * 这类通知**不能**随 `takeNotices` 折成纯文本交出去：`noticeText` 只拼各条 body，`reportBlock` 会被丢掉——界面画不出
+ * 回传卡，`report_merge_verdict` / `resolveReport` 按正文里的块也找不到这条交差。所以先按会话摘到这里，等本步工具
+ * 结果已落进历史（`tool_use` → `tool_result` 配对闭合）之后，由 `commitReportNotices` 用与「专为通知起一轮」同一份
+ * `noticeTurnContent` 落成正式消息。**不参与唤醒判断**，也不单独起轮（模型就在同一轮里，下一步即可读到）。
+ */
+const heldReportNotices = new Map<string, PendingNotice[]>()
+
+/**
  * 用户停止一个后台子智能体（电脑端 Task 卡停止键与手机 `plus_chat_act` 的 `stop-subagent` 共用这一处）：
  * 它照常收尾，结论随下一轮交给模型，但不为此自动起一轮。找不到 / 不属于这个会话 → false。
+ *
+ * 已经叫停过（`stoppedByUser` 已为 true）→ 也回 false：连点两次停止不该重复计数
+ * （`chat:stop-member` 的 `tasks.stopped` 是「本次成功叫停的数量」，已叫停的再算一次就虚高了）。
  */
 export function stopBackgroundSubagent(sessionId: string, toolUseId: string): boolean {
   const b = backgroundSubagents.get(toolUseId)
   if (!b || b.sessionId !== sessionId) return false
+  if (b.stoppedByUser) return false
   b.stoppedByUser = true
   b.controller.abort()
   return true
@@ -75,18 +91,55 @@ export function cancelBackground(sessionId: string, keep?: Set<string>): void {
       b.controller.abort()
     }
   const queue = pendingNotices.get(sessionId)
-  if (!queue) return
-  const left = keep ? queue.filter((n) => keep.has(n.toolUseId)) : []
-  if (left.length) pendingNotices.set(sessionId, left)
-  else pendingNotices.delete(sessionId)
+  if (queue) {
+    const left = keep ? queue.filter((n) => keep.has(n.toolUseId)) : []
+    if (left.length) pendingNotices.set(sessionId, left)
+    else pendingNotices.delete(sessionId)
+  }
+  // 已摘出的带块通知同样撤回：派发它的调用已不在上下文里，落出来也对不上任何交差。
+  heldReportNotices.delete(sessionId)
 }
 
-/** 取走某会话全部待投递的通知，拼成交给模型的一段文本（没有则 null）。 */
+/**
+ * 取走某会话待投递的通知，拼成交给模型的一段文本（没有普通通知则 null）。
+ *
+ * **带回传块的通知不在这里折成文本**：`noticeText` 只拼 body，`reportBlock` 会被丢掉（界面画不出回传卡、
+ * `report_merge_verdict` / `resolveReport` 也找不到它）。这类通知摘到 `heldReportNotices`，由 `commitReportNotices`
+ * 在本步工具结果落进历史之后落成正式消息（见 `agent-loop.ts` 每步末尾）。
+ */
 export function takeNotices(sessionId: string): string | null {
   const queue = pendingNotices.get(sessionId)
   if (!queue?.length) return null
   pendingNotices.delete(sessionId)
-  return noticeText(queue)
+  const held = queue.filter((n) => n.reportBlock)
+  if (held.length) {
+    const cur = heldReportNotices.get(sessionId)
+    if (cur) cur.push(...held)
+    else heldReportNotices.set(sessionId, held.slice())
+  }
+  const plain = queue.filter((n) => !n.reportBlock)
+  return plain.length ? noticeText(plain) : null
+}
+
+/**
+ * 把 `takeNotices` 摘出来的「带回传块的通知」落成正式消息（`NOTIFY_MARKER` 开头，正文与「专为通知起一轮」共用同一份
+ * `noticeTurnContent`，回传块原样带上），要拍板的块由 `landReportNotices` 在 `reports` 边车占位。
+ *
+ * 调用点必须是历史里 `tool_use` → `tool_result` 已配对闭合之后（agent-loop 每步工具结果 push 完、回合收尾、用户新消息
+ * 落盘之前）——提前落会把一条 user 消息插在 `tool_use` 与 `tool_result` 之间、打断配对。
+ *
+ * 幂等：先摘出队列再落，反复调用不会写出第二份；不唤醒、不单独起轮（模型就在这一轮里，下一步即可读到）。
+ */
+export function commitReportNotices(sessionId: string): void {
+  const held = heldReportNotices.get(sessionId)
+  if (!held?.length) return
+  heldReportNotices.delete(sessionId)
+  const blocks: MemberReport[] = []
+  for (const n of held) {
+    const r = n.reportBlock ? parseReportBlock(n.reportBlock) : null
+    if (r) blocks.push(r)
+  }
+  landReportNotices(sessionId, [{ content: `${NOTIFY_MARKER}${noticeTurnContent(held)}`, blocks }])
 }
 
 /**

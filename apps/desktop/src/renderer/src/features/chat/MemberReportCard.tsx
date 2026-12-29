@@ -138,7 +138,9 @@ export function MemberReportCard({
               ))}
             </ul>
 
-            <ReportFacts checks={report.checks} links={report.links} />
+            {/* 老记录（checks / links 加进协议之前落盘的 report）没有这两个字段：按空数组读，不让整条对话崩在
+                `.length` 上（类型上是必有，主进程新解析的都填了）。 */}
+            <ReportFacts checks={report.checks ?? []} links={report.links ?? []} />
 
             {/* 判断块：AC8 的落点，收在正文底部（正文之上、底栏按钮之上）。
                 还没有判断时只说明「等它读过」：不假装已有结论，也不出决定按钮。 */}

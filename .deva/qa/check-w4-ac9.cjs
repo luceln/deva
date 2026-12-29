@@ -99,6 +99,8 @@ export const getSession = (id) => state.sessions.get(id)
 export const saveProject = () => { state.saveProjectCalls++ }
 export const repairDanglingToolUses = () => {}
 export const commitMemberReports = () => { state.commitMemberReportsCalls++ }
+export const landReportNotices = () => {}
+export const parseReportBlock = () => null
 export const commitHandoffs = () => { state.commitHandoffsCalls++ }
 export const emitTurnStart = (...a) => { state.emitTurnStartCalls.push(a) }
 export const runTurn = (...a) => { state.runTurnCalls.push(a); return Promise.resolve({}) }
@@ -123,7 +125,7 @@ export const flushBoardComments = () => false
 const STUB_IMPORT_LIST = [
   'state', 'shuttingDown', 'pendingUndo', 'backgroundSubagents', 'NOTIFY_MARKER', 'isEn',
   'genId', 'historyLocked', 'getSession', 'saveProject', 'repairDanglingToolUses',
-  'commitMemberReports', 'commitHandoffs', 'emitTurnStart', 'runTurn', 'flushBoardComments'
+  'commitMemberReports', 'landReportNotices', 'parseReportBlock', 'commitHandoffs', 'emitTurnStart', 'runTurn', 'flushBoardComments'
 ]
 
 /**

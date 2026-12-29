@@ -190,6 +190,12 @@ interface AgentLoopArgs {
    */
   takeNotices?: () => string | null
   /**
+   * 把本步 `takeNotices` 摘出来的「带回传块的通知」落成正式消息（见 background-tasks 的 `commitReportNotices`）。
+   * 在工具结果那条 user 消息推进 history **之后**调用：提前落会把一条 user 消息插在 `tool_use` 与 `tool_result`
+   * 之间、打断配对。仅主轮传入。
+   */
+  commitReportNotices?: () => void
+  /**
    * 取走本子智能体待处理的追加消息（见 subagent-store 的 enqueueFollowup）：每步工具结果回灌前调用（排在通知之后），
    * 有则作为一段文本附进同一条回灌消息，模型下一步按新指令继续。仅子轮传入——主对话的「回合中插入」走 takeInserts，
    * 否则两套排队会互相截胡。
@@ -1284,6 +1290,8 @@ async function runStepTools(run: LoopRun, st: ModelStep): Promise<LoopResult | n
     }
   }
   history.push({ role: 'user', content: resultParts })
+  // 本步 tool_use → tool_result 已在历史里配对闭合，此刻才能把「带回传块的通知」落成正式消息（见 takeNotices 的说明）。
+  args.commitReportNotices?.()
   args.onStep?.()
   if (abortedHere) return { text: run.finalText, stopReason: 'aborted' }
   // 连续截断到上限：失败结果已回灌（历史里没有悬空调用），就此收场，渲染层照常显示「已截断」。

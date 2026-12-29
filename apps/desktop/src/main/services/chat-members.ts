@@ -537,6 +537,47 @@ function deliverConclusion(
   deliverPlan(main, plan, ref.sessionId)
 }
 
+/** 一条要落进主对话的通知消息（`NOTIFY_MARKER` 开头、含结构化回传块）。 */
+export interface ReportNoticeItem {
+  /** 通知正文；原样 push 成一条 `user` 消息。 */
+  content: string
+  /** 紧随其后的 `assistant` 文本（成员交差那条「以成员身份显示的结论」）；不传则只落通知那一条。 */
+  followup?: string
+  /** 正文里编码的回传块：要拍板的按 id 在 `reports` 边车占位（判断 / 拍板随后按 id 落进来）。 */
+  blocks?: MemberReport[]
+}
+
+/**
+ * **回传投递的唯一落点**：把带结构化回传块的通知消息写进主对话，并为要拍板的块在 `reports` 边车占位，
+ * 再统一落盘 / 通知界面重载。两个调用方共用它，不许各写一份：
+ *  · `commitMemberReports` —— 主对话空闲时把排队的成员交差记进来（其后那条 `assistant` 是成员身份显示的结论）；
+ *  · `background-tasks` 的 `commitReportNotices` —— 忙碌回合里被 `takeNotices` 摘出来的带块通知，在本步工具结果
+ *    落进历史之后落成正式消息（否则回传块被折成纯文本、界面画不出回传卡、`report_merge_verdict` / `resolveReport`
+ *    按正文里的块也找不到它）。
+ *
+ * 调用方须自己保证落点是「历史里 `tool_use` → `tool_result` 已配对闭合」的安全位置（见 `agent-loop.ts` 每步末尾）。
+ */
+export function landReportNotices(mainId: string, items: ReportNoticeItem[]): void {
+  if (!items.length) return
+  const main = getSession(mainId)
+  if (!main) return
+  repairDanglingToolUses(main)
+  for (const it of items) {
+    main.messages.push({ role: 'user', content: it.content })
+    if (it.followup !== undefined)
+      main.messages.push({ role: 'assistant', content: [{ type: 'text', text: it.followup }] })
+    // 要拍板的：在边车里先占位，判断（report_merge_verdict）与拍板（chat:resolve-report）按 id 落进来。
+    for (const b of it.blocks ?? [])
+      if (b.needsVerdict) main.reports = { ...main.reports, [b.id]: { ...main.reports?.[b.id] } }
+  }
+  // 新消息落进历史后，撤销上次回滚会把它一并抹掉——撤销快照就此失效（同 chat:send）。
+  pendingUndo.delete(mainId)
+  main.updatedAt = Date.now()
+  saveProject(mainId)
+  emit('', mainId, { type: 'member_report' })
+  publishSessionsChanged()
+}
+
 /**
  * 主对话空闲时，把排队的成员交差记进主对话：每条是一轮——一条不显示的成员通知（轮的起点，交代给主智能体这是
  * 系统代发的）+ 一条回复「前端已完成：任务」加成员的结论原文。界面上这条回复画成该成员说的话（成员的头像和名字，
@@ -552,30 +593,17 @@ export function commitMemberReports(mainId: string): void {
   if (!queue?.length) return
   if (historyLocked(mainId)) return
   pendingMemberReports.delete(mainId)
-  const main = getSession(mainId)
-  if (!main) return
-  repairDanglingToolUses(main)
-  for (const r of queue) {
+  const items: ReportNoticeItem[] = queue.map((r) => {
     const report = reportBlockOf(r, r.diff)
-    main.messages.push({
-      role: 'user',
+    return {
       content:
         `${NOTIFY_MARKER}${r.headline}\n${buildReportBlock(report)}\n${MEMBER_NOTICE_TAG}\n` +
-        `（系统自动发送：成员「${r.name}」交回了结论，下一条就是它的原话，已以它自己的身份（头像和名字）直接显示给用户，不是你说的话。不是用户发来的消息。）\n</成员通知>`
-    })
-    main.messages.push({
-      role: 'assistant',
-      content: [{ type: 'text', text: r.conclusion ? `${r.headline}\n\n${r.conclusion}` : r.headline }]
-    })
-    // 要拍板的：在边车里先占位，判断（report_merge_verdict）与拍板（chat:resolve-report）按 id 落进来。
-    if (r.needsVerdict) main.reports = { ...main.reports, [report.id]: { ...main.reports?.[report.id] } }
-  }
-  // 新消息落进历史后，撤销上次回滚会把它一并抹掉——撤销快照就此失效（同 chat:send）。
-  pendingUndo.delete(mainId)
-  main.updatedAt = Date.now()
-  saveProject(mainId)
-  emit('', mainId, { type: 'member_report' })
-  publishSessionsChanged()
+        `（系统自动发送：成员「${r.name}」交回了结论，下一条就是它的原话，已以它自己的身份（头像和名字）直接显示给用户，不是你说的话。不是用户发来的消息。）\n</成员通知>`,
+      followup: r.conclusion ? `${r.headline}\n\n${r.conclusion}` : r.headline,
+      blocks: [report]
+    }
+  })
+  landReportNotices(mainId, items)
   // 用户没在看 Deva 时同普通回复一样弹系统通知：标题是成员名（是它在说话），正文是它的回复。
   if (!shuttingDown) {
     const last = queue[queue.length - 1]
@@ -593,7 +621,7 @@ export function commitMemberReports(mainId: string): void {
  *
  * 两支共用：纯汇报走 commitMemberReports（diff 恒 null），要拍板走 wakeForNotices（diff 已预取）。
  */
-function reportBlockOf(
+export function reportBlockOf(
   r: { name: string; headline: string; conclusion: string; needsVerdict: boolean },
   diff: MemberDiff | null
 ): MemberReport {
