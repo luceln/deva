@@ -49,6 +49,7 @@ import {
   WORKTREE_SNAPSHOT
 } from './data'
 import { BOARD_ALL_CARDS, BOARD_META } from './board-data'
+import { createMemoryMock } from './memory-mock'
 import { COMMIT_DEMO, COMMIT_FILES, findDemoCommit } from './board-commits'
 import { COMMIT_MANY } from './board-commits-many'
 /* 「谁是归类」的判据与界面**共用一份**（`board-shared.ts` 的 `hasChildren`）：
@@ -1007,6 +1008,9 @@ function createMockApi(): Record<string, unknown> {
   const chatEmit = (payload: { sessionId: string; event: unknown }): void => {
     chatEventSubs.forEach((f) => f(payload))
   }
+  /* 工作区根目录（设置 › 工作区 的「根目录」行）：`worktree.root` / `setRoot` 的形状照 `WorktreeRootView`。 */
+  const WT_DEFAULT_ROOT = 'C:\\Users\\preview-user\\.deva-plus\\worktrees'
+  let wtRootView = { root: 'E:\\deva-worktrees', isDefault: false, defaultRoot: WT_DEFAULT_ROOT }
   /* #144：主会话 `sess_preview_5` 里「成员会话 `mem_preview_a`」仍待确认的一张联网调研卡（reqresearch）。
      默认就有一条，打开预览点成员会话的「界面」等待胶囊即可看到卡片；同意 / 取消走 resolveReq 后置空
      并广播 `card_resolved(card:'req')`，主会话等待区随 pendingMemberReqs 刷新撤下它。 */
@@ -2410,8 +2414,14 @@ function createMockApi(): Record<string, unknown> {
       list: () => delay(WORKTREE_SNAPSHOT),
       onChanged: noopSub,
       onSize: noopSub,
-      root: () => Promise.resolve(''),
-      setRoot: () => Promise.resolve({ ok: true }),
+      /* 形状照 `WorktreeRootView`：设置 › 工作区 里「根目录」那一行要读 root / isDefault / defaultRoot。 */
+      root: () => Promise.resolve({ ...wtRootView }),
+      setRoot: (root: string) => {
+        const next = String(root ?? '').trim()
+        if (!next) return Promise.resolve({ ok: false as const, reason: 'bad-path' as const, message: '根目录不能为空。' })
+        wtRootView = { root: next, isDefault: next === WT_DEFAULT_ROOT, defaultRoot: WT_DEFAULT_ROOT }
+        return Promise.resolve({ ok: true as const, root: next, isDefault: next === WT_DEFAULT_ROOT })
+      },
       precheck: () =>
         Promise.resolve({ ok: false, reason: 'no-git', candidates: [], branches: [] }),
       create: () => Promise.resolve({ ok: false, reason: 'error' }),
@@ -3833,7 +3843,10 @@ function createMockApi(): Record<string, unknown> {
     /* 以下几组预览态用不到，交给 Proxy 兜底也行；显式列出是为了让「未实现」与「故意为空」分清。 */
     terminal: { create: () => Promise.resolve({ id: '' }), listShells: () => Promise.resolve([]) },
     git: { available: () => Promise.resolve(false), status: () => Promise.resolve(null), onCommitMessageDelta: noopSub },
-    memory: { list: () => Promise.resolve({ global: [], role: [], project: [] }), onChanged: noopSub },
+    /* 记忆：全局 / 角色 / 项目三层，形状照 `preload` 的 `MemorySnapshot`（`{ entries, used, budget,
+       maxEntries, maxTitle, maxBody }`）。原来回的老形状 `{ global, role, project }` 让角色资料页
+       读 `mem.entries.length` 直接抛 TypeError、整棵树崩掉（「点角色就白屏」）。 */
+    memory: createMemoryMock(),
     workspace: {},
     import: {},
     backup: { onExportProgress: noopSub, onRestoreProgress: noopSub },
