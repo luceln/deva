@@ -34,6 +34,7 @@ import type {
   ChatStopMemberResult
 } from '../../../shared/chat-protocol'
 import { slugifyBranch } from '../../../shared/worktree-slug'
+import { TEAM_NAME_BAD_CHARS, TEAM_NAME_MAX, teamNameOf } from '../../../shared/team-name'
 import { MAX_TEAM_MEMBERS } from '../redesign/group-state'
 
 /** 桥交给本模块的可变状态与回调。 */
@@ -56,9 +57,7 @@ export interface ChatMockState {
   teamTasks?: Record<string, { total: number; stopped: number; remaining: number }>
 }
 
-/** 团队名上限：与主进程 `team-worktree.ts` 的 `TEAM_NAME_MAX` 同值（成员名就是团队名）。 */
-const TEAM_NAME_MAX = 16
-/** 一个群最多几位成员：与主进程 `members.ts` 的 `MAX_MEMBERS` 同值（取 `group-state` 的那份）。 */
+/** 团队名上限与非法字符：唯一来源 `shared/team-name.ts`（与主进程同一份，别在这里另写一份）。 */
 const MAX_MEMBERS = MAX_TEAM_MEMBERS
 
 const findRow = (s: ChatMockState, id: string): Record<string, unknown> | undefined =>
@@ -259,11 +258,7 @@ function teamGroupTitleOf(origTitle: string): string {
   return t ? `${t} 的团队群` : '新团队群'
 }
 
-/** 原会话变成团队时的团队名：团队名规则同 `addTeam`（不含空白与 @、最多 16 个字）。 */
-function teamNameOf(origTitle: string): string {
-  const n = origTitle.replace(/[\s@]+/g, '').slice(0, TEAM_NAME_MAX)
-  return n || '团队'
-}
+/** 原会话变成团队时的团队名：走 `shared/team-name.ts` 的 `teamNameOf`（与主进程同一份规则）。 */
 
 /**
  * 设为 / 取消团队群（`chat:set-group`）。
@@ -373,7 +368,7 @@ export function addTeamMock(s: ChatMockState, req: Record<string, unknown>): Cha
     String(req?.name ?? '')
       .trim() || (pullId ? String(findRow(s, pullId)?.title ?? '').trim() : '')
   if (!name) return { ok: false, message: '缺少团队名（最多 16 个字，如「前端」）。' }
-  if (name.length > TEAM_NAME_MAX || /[\s@]/.test(name))
+  if (name.length > TEAM_NAME_MAX || TEAM_NAME_BAD_CHARS.test(name))
     return { ok: false, message: '团队名最多 16 个字，不含空格和 @，如「前端」。' }
 
   // 同名（不区分大小写）已在群里：新建 → 幂等复用；拉已有会话 → 是另一个团队，不能顶它的名字。
@@ -459,7 +454,7 @@ export function renameTeamMock(s: ChatMockState, req: Record<string, unknown>): 
 
   const name = String(req?.name ?? '').trim()
   if (!name) return { ok: false, message: '缺少团队名（最多 16 个字，如「前端」）。' }
-  if (name.length > TEAM_NAME_MAX || /[\s@]/.test(name))
+  if (name.length > TEAM_NAME_MAX || TEAM_NAME_BAD_CHARS.test(name))
     return { ok: false, message: '团队名最多 16 个字，不含空格和 @，如「前端」。' }
   const dup = members.find(
     (m) => m.sessionId !== mid && String(m.name ?? '').toLowerCase() === name.toLowerCase()

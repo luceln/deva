@@ -24,7 +24,8 @@ import { personaName } from './chat-state'
 import { deleteSession as deleteStoredSession, getSession, listSessions, save as saveProject } from './chat-store'
 import { addTeamMember } from './chat-members'
 import { isEn } from '../locale'
-import { activeMembers, MEMBER_NAME_MAX, type MemberRef } from './members'
+import { activeMembers, type MemberRef } from './members'
+import { TEAM_NAME_MAX, teamGroupTitleOf, teamNameOf, teamNameProblem } from '../../shared/team-name'
 import { compareKeyOfPath, slugifyBranch } from './worktree/paths'
 import { createWorktree, precheck } from './worktree/create'
 import { getRecord } from './worktree/store'
@@ -32,11 +33,8 @@ import { findDuplicateCard } from './board-dup'
 import { createCard } from './board-card'
 import { projectOfFocusRoot } from './board-project'
 
-/** 团队名长度上限：与 `create_member` 的成员名口径一致（成员名就是团队名），唯一来源是 `members.ts` 的 `MEMBER_NAME_MAX`。 */
-export const TEAM_NAME_MAX = MEMBER_NAME_MAX
-
-/** 团队名最小长度（1 个字就够：「A」「B」这类单字名也是有效团队名）。 */
-export const TEAM_NAME_MIN = 1
+/** 团队名长度上限 / 最小长度：唯一来源是 `shared/team-name.ts`（主进程、渲染层、dev-mock 共用一份）。 */
+export { TEAM_NAME_MAX, TEAM_NAME_MIN } from '../../shared/team-name'
 
 // ── 文案（主进程按界面语言出；界面自己的 i18n 词条见渲染层） ────────────────
 
@@ -176,20 +174,19 @@ export function setSessionGroup(
 /**
  * 团队名的校验：不合规回一句给用户看的原因，合规回 null。
  *
- * 与界面 `renderer/src/redesign/group-name.ts` 的 `teamNameProblem` 同一套口径（空 / 超 `TEAM_NAME_MAX` /
- * 含空白或 `@`），这里是权威判定：`chat:add-team` / `chat:rename-team` 都过它。最小长度 `TEAM_NAME_MIN`
- * 只在空串时拒（1 个字也放行），所以单字名如「A」也合法。
+ * 判定规则只有一份（`shared/team-name.ts` 的 `teamNameProblem`：缺名 / 超 `TEAM_NAME_MAX` /
+ * 含空白或 `@`），界面 `renderer/src/redesign/group-name.ts` 用的也是它；这里是权威判定：
+ * `chat:add-team` / `chat:rename-team` 都过它。最小长度 `TEAM_NAME_MIN` 只在缺名时拒（1 个字也放行）。
  */
 export function teamNameError(raw: string): string | null {
-  const name = (raw ?? '').trim()
+  const problem = teamNameProblem(raw)
+  if (!problem) return null
   const en = isEn()
-  if (!name || name.length < TEAM_NAME_MIN)
+  if (problem === 'empty')
     return en ? `Missing team name (up to ${TEAM_NAME_MAX} characters, e.g. "Frontend").` : `缺少团队名（最多 ${TEAM_NAME_MAX} 个字，如「前端」）。`
-  if (name.length > TEAM_NAME_MAX || /[\s@]/.test(name))
-    return en
-      ? `Team names can be up to ${TEAM_NAME_MAX} characters, without spaces or @ (e.g. "Frontend").`
-      : `团队名最多 ${TEAM_NAME_MAX} 个字，不含空格和 @，如「前端」。`
-  return null
+  return en
+    ? `Team names can be up to ${TEAM_NAME_MAX} characters, without spaces or @ (e.g. "Frontend").`
+    : `团队名最多 ${TEAM_NAME_MAX} 个字，不含空格和 @，如「前端」。`
 }
 
 // ── 加入团队（入群即开工作副本） ────────────────────────────────────────────

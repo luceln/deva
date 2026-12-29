@@ -7,6 +7,7 @@ import type {
   MemberModelSwitchResult
 } from '../../shared/chat-protocol'
 import type { BoardTargetSnapshot } from '../../shared/board-protocol'
+import { TEAM_NAME_BAD_CHARS } from '../../shared/team-name'
 import { randomUUID } from 'node:crypto'
 import { assertBoardTarget } from './board-target'
 import { addComment } from './board-comment'
@@ -868,7 +869,7 @@ function createMember(main: StoredSession, rawName: string, folder: string, duty
   const name = rawName.replace(/^@+/, '').trim()
   const fail = (content: string, summary = '未能添加成员'): MemberToolResult => ({ content, summary, isError: true })
   if (!name) return fail('缺少成员名（name）。')
-  if (name.length > MEMBER_NAME_MAX || /[\s@]/.test(name))
+  if (name.length > MEMBER_NAME_MAX || TEAM_NAME_BAD_CHARS.test(name))
     return fail(`成员名最多 ${MEMBER_NAME_MAX} 个字、不含空格和 @，如「前端」。`)
   const mainRoot = main.focusRoot ?? null
   // 没给文件夹 = 不指定：成员没有工作目录（不跟随主对话），用户之后可以在成员的对话里为它选。

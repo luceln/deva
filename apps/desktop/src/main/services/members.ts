@@ -18,6 +18,7 @@
  * 主智能体通过随消息下发的【成员名单】（见 listing.ts memberListingPart）得知名单，增减成员不改工具表与系统提示词。
  */
 import type { MemberReport, MemberReportStep, MemberRunStatus } from '../../shared/chat-protocol'
+import { TEAM_NAME_MAX } from '../../shared/team-name'
 import { isAbsolute, resolve } from 'path'
 import type { Message, ToolSpec } from '../providers/types'
 import { isAutoNudge, isCompactionSummary, isClearedMarker, isTaskNotification } from './compaction'
@@ -26,8 +27,8 @@ import { shownText } from './skill-invoke'
 /** 一个主对话的成员上限（含已移除的不算）。 */
 export const MAX_MEMBERS = 10
 
-/** 成员名（= 团队名）长度上限；`create_member` 与团队名校验共用这一处口径（唯一定义）。 */
-export const MEMBER_NAME_MAX = 16
+/** 成员名（= 团队名）长度上限；`create_member` 与团队名校验共用这一处口径（唯一来源：`shared/team-name.ts` 的 `TEAM_NAME_MAX`）。 */
+export const MEMBER_NAME_MAX = TEAM_NAME_MAX
 
 /**
  * 派给成员的任务消息的标记前缀（成员会话里的 user 消息）：标记 + 首行「【X 派来的任务】标题」，其后是任务说明、
