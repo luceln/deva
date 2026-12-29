@@ -46,6 +46,10 @@ const results = []
  *   no-manager-name  群管理的发言身份名退回角色名 → G5 红
  *   no-role-picker   新建团队群弹层不弹群管理角色 → G24 红
  *   no-convert-new-model 转为团队群找不到「原会话挂进来的新群」（退回旧口径）→ G11 红
+ *   no-report-facts  回传卡不画 checks / links 两块 → G47 / G48 红
+ *   no-cleanup-warn  清理工作副本不弹 r.warnings → G49 红
+ *   no-parent-group  groupIdOf 退回拿 currentSessionId 当群 → G50 红
+ *   no-task-speaker  带 report.task 的告知消息退回判成 summary → G51 红
  */
 const BREAK = (process.argv.find((a) => a.startsWith('--break=')) || '').slice('--break='.length)
 const BREAK_ANCHOR = {
@@ -264,6 +268,30 @@ const BREAK_ANCHOR = {
     file: 'renderer/src/redesign/ChatFirstShell.tsx',
     from: "if (!err && patch.teamLimit !== undefined) {",
     to: "if (false && patch.teamLimit !== undefined) {"
+  },
+  // 回传卡不画判据结果与出处链接（两块都不渲染）→ G47 / G48 红
+  'no-report-facts': {
+    file: 'renderer/src/features/chat/MemberReportCard.tsx',
+    from: '<ReportFacts checks={report.checks ?? []} links={report.links ?? []} />',
+    to: '{false && <ReportFacts checks={report.checks ?? []} links={report.links ?? []} />}'
+  },
+  // 清理工作副本不弹 worktree.remove 的逐条 warning → G49 红
+  'no-cleanup-warn': {
+    file: 'renderer/src/redesign/ChatFirstShell.tsx',
+    from: "      for (const w of r.warnings) toast.show({ variant: 'warning', message: w })\n",
+    to: '      void r.warnings\n'
+  },
+  // 停止团队退回「拿 currentSessionId 当群」→ 团队会话没有 parentId 时仍去打当前群 → G50 红
+  'no-parent-group': {
+    file: 'renderer/src/redesign/ChatFirstShell.tsx',
+    from: '    const gid = team?.parentId\n',
+    to: '    const gid = team?.parentId ?? currentSessionId\n'
+  },
+  // 带 report.task 的告知消息不再排除 summary（退回旧判法）→ G51 红
+  'no-task-speaker': {
+    file: 'renderer/src/redesign/Conversation.tsx',
+    from: '      ? report?.task\n        ? undefined\n        : report?.persona\n',
+    to: '      ? report?.persona\n'
   }
 }
 const BREAK_WANT = {
@@ -294,7 +322,11 @@ const BREAK_WANT = {
   'no-dlg-head': ['G43'],
   'no-dlg-head-add': ['G44'],
   'no-list-gutter': ['G43'],
-  'no-inline-rename': ['G45']
+  'no-inline-rename': ['G45'],
+  'no-report-facts': ['G47', 'G48'],
+  'no-cleanup-warn': ['G49'],
+  'no-parent-group': ['G50'],
+  'no-task-speaker': ['G51']
 }
 if (BREAK && !BREAK_ANCHOR[BREAK]) {
   console.error(`未知的 --break=${BREAK}（可选：${Object.keys(BREAK_ANCHOR).join(' / ')}）`)
@@ -1636,7 +1668,9 @@ async function main() {
     await clickText('.modal__card .modal__actions button', '清理工作副本')
     await sleep(800)
     f.cleanupAfter = await q(() => ({
-      toast: [...document.querySelectorAll('[class*="toast"]')].map((x) => (x.textContent || '').trim()).filter(Boolean).join(' | ').slice(0, 120)
+      toast: [...document.querySelectorAll('[class*="toast"]')].map((x) => (x.textContent || '').trim()).filter(Boolean).join(' | ').slice(0, 120),
+      // worktree.remove 回的 warnings 逐条弹成 warning toast（G49）
+      warnings: [...document.querySelectorAll('.toast.toast--warning .toast__msg')].map((x) => (x.textContent || '').trim())
     }))
 
     // ── #154 P0-4 / P0-5 / P1-5 / P1-7 / P1-2 / P1-3：团队四态、等你处理、停止回执、重试、排序、提示、投递回执
@@ -2047,6 +2081,154 @@ async function main() {
     f.dragAfterRaise = await q(() => ({ dialogOpen: !!document.querySelector('.modal__card') }))
     await q(() => document.querySelector('.modal__card .modal__actions .btn--ghost')?.click())
     await sleep(300)
+
+    // ── #154 界面缺口（快照注入一次刷新验三件）：回传卡 checks / links、停止团队按 parentId 取群、
+    //    定时任务告知（report.task）不判 summary。种子不动，只在快照里改会话 / 消息。
+    const chatPersistSrc = fs.readFileSync(path.join(SRC, 'renderer/src/dev-mock/chat-persist.ts'), 'utf8')
+    const chatKey = /CHAT_MOCK_STORAGE_KEY = '([^']+)'/.exec(chatPersistSrc)[1]
+    const chatVer = Number(/CHAT_MOCK_STORAGE_VERSION = (\d+)/.exec(chatPersistSrc)[1])
+    f.injected = await q(
+      async (key, v) => {
+        const list = await window.deva.chat.listAllSessions('')
+        const messages = {}
+        for (const s of list) messages[s.id] = await window.deva.chat.loadSession(s.id, '')
+        const reportSession = '回传卡判据会话（G47）'
+        const rep = list.find((s) => s.id === 'sess_preview_3')
+        if (rep) rep.title = reportSession
+        // ① 回传卡：report.checks / report.links 有值（纯汇报形态）
+        messages.sess_preview_3 = [
+          ...(messages.sess_preview_3 || []),
+          {
+            role: 'user',
+            text: '界面：侧栏群层级与加入团队',
+            attachments: [],
+            notify: true,
+            quiet: true,
+            report: {
+              id: 'rep_g47',
+              member: '界面',
+              title: '侧栏群层级与加入团队',
+              summary: '',
+              steps: [{ label: 'did', text: '侧栏群会话挂团队缩进，加入团队后侧栏跟着更新。' }],
+              needsVerdict: false,
+              files: [],
+              checks: ['判据：check-154-group-ui 全绿（G47 标记）', '测试：npm run typecheck 0 错'],
+              links: ['https://example.com/deva/report#g48-checks-links']
+            }
+          }
+        ]
+        // ② 停止归属：群还挂着这个团队，但团队会话自己没有 parentId（= 已被移出群 / 归属断了）
+        const team = list.find((s) => s.id === 'mem_group_back')
+        if (team) {
+          delete team.parentId
+          team.title = '后端停止归属'
+        }
+        const grp = list.find((s) => s.id === 'sess_preview_group')
+        const entry = grp && Array.isArray(grp.members) ? grp.members.find((x) => x.sessionId === 'mem_group_back') : null
+        if (entry) entry.name = '后端停止归属'
+        // ③ 定时任务「只是告知」：quiet 通知 + 以任务身份显示的回复（前一条 quiet 是轮起点）
+        const headline = '每晚汇总：昨天 7 次提交'
+        messages.sess_preview_group = [
+          ...(messages.sess_preview_group || []),
+          {
+            role: 'user',
+            text: headline,
+            attachments: [],
+            notify: true,
+            quiet: true,
+            handoff: { title: '每晚汇总', summary: '昨天 7 次提交', content: '', needsAction: false }
+          },
+          {
+            role: 'assistant',
+            blocks: [{ kind: 'text', text: headline + '\n\n昨天共 7 次提交，其中 3 次只改文档。' }]
+          }
+        ]
+        localStorage.setItem(key, JSON.stringify({ v, sessions: list, messages }))
+        return { key, v, groupTitle: grp ? grp.title : '', reportSession, sessions: list.length }
+      },
+      chatKey,
+      chatVer
+    )
+    await page.reload({ waitUntil: 'load' })
+    await sleep(1800)
+    // ① 回传卡：打开注入了 report 的会话
+    await q((title) => {
+      const el = [...document.querySelectorAll('.cf-rail .cf-thread__title')].find(
+        (x) => (x.textContent || '').trim() === title
+      )
+      el?.click()
+    }, f.injected.reportSession)
+    await sleep(900)
+    f.reportCard = await q(() => {
+      const card = document.querySelector('.cf-hf')
+      if (!card) return null
+      return {
+        labels: [...card.querySelectorAll('.cf-hf__sub')].map((x) => (x.textContent || '').trim()),
+        checks: [...card.querySelectorAll('.cf-hf__check')].map((x) => (x.textContent || '').trim()),
+        links: [...card.querySelectorAll('.cf-hf__link')].map((a) => ({
+          text: (a.textContent || '').trim(),
+          href: a.getAttribute('href') || '',
+          target: a.getAttribute('target') || ''
+        }))
+      }
+    })
+    // ②③ 打开团队群：停止归属 + 定时任务告知的发言身份
+    await q((title) => {
+      const el = [...document.querySelectorAll('.cf-thread--group .cf-thread__title')].find(
+        (x) => (x.textContent || '').trim() === title
+      )
+      el?.click()
+    }, f.injected.groupTitle)
+    await sleep(900)
+    f.taskSpeaker = await q(() => {
+      const hit = [...document.querySelectorAll('.cf-msg')].find((m) => (m.textContent || '').includes('昨天共 7 次提交'))
+      if (!hit) return null
+      return {
+        cls: hit.className,
+        summaryTag: [...hit.querySelectorAll('.cf-gtag--summary')].map((x) => (x.textContent || '').trim()),
+        taskFace: !!hit.querySelector('.cf-taskface'),
+        name: (hit.querySelector('.cf-msg__name')?.textContent || '').trim()
+      }
+    })
+    await q(() => window.deva.chat.__previewRunning('mem_group_back', true))
+    await sleep(500)
+    // 先点开这条团队会话一次（让 store 缓存它的 runtime——__previewRunning 的 turn_start 只给已缓存 / 正在看的会话置流式）
+    await q(() => {
+      const el = [...document.querySelectorAll('.cf-thread__title')].find(
+        (x) => (x.textContent || '').trim() === '后端停止归属'
+      )
+      el?.click()
+    })
+    await sleep(800)
+    await q((title) => {
+      const el = [...document.querySelectorAll('.cf-thread--group .cf-thread__title')].find(
+        (x) => (x.textContent || '').trim() === title
+      )
+      el?.click()
+    }, f.injected.groupTitle)
+    await sleep(900)
+    await q(() => window.deva.chat.__previewRunning('mem_group_back', true))
+    await sleep(600)
+    await q(() => document.querySelector('.cf-gteambar .cf-members__entry')?.click())
+    await sleep(400)
+    f.orphanStopEntry = await q(() => {
+      const row = [...document.querySelectorAll('.cf-gteam__dd .cf-members__row')].find(
+        (r) => (r.querySelector('.cf-members__name')?.textContent || '').trim() === '后端停止归属'
+      )
+      return { hasStop: !!row?.querySelector('.cf-gteam__stop') }
+    })
+    await q(() => {
+      const row = [...document.querySelectorAll('.cf-gteam__dd .cf-members__row')].find(
+        (r) => (r.querySelector('.cf-members__name')?.textContent || '').trim() === '后端停止归属'
+      )
+      row?.querySelector('.cf-gteam__stop')?.click()
+    })
+    await sleep(450)
+    await clickText('.modal__card .modal__actions button', '停止')
+    await sleep(900)
+    f.orphanStopAfter = await q(() => ({
+      toast: [...document.querySelectorAll('.toast')].map((x) => (x.textContent || '').trim()).filter(Boolean).join(' | ').slice(0, 200)
+    }))
 
   } finally {
     await browser.close()
@@ -2804,6 +2986,52 @@ async function main() {
     }
     const modalCount = files.filter((f) => fs.readFileSync(path.join(dir, f), 'utf8').includes('<Modal ') && f !== 'DialogHead.tsx').length
     if (modalCount < 8) p.push('redesign 里 <Modal> 弹层数量异常：' + modalCount)
+    return p
+  })
+  check('G47', '#154 界面缺口 · 回传卡渲染判据结果（report.checks）：带「判据结果」小标题，逐条列出', () => {
+    const p = []
+    const r = f.reportCard
+    if (!r) return ['回传卡没渲染（.cf-hf 不在）']
+    if (!r.labels.includes('判据结果')) p.push('没画「判据结果」小标题：' + JSON.stringify(r.labels))
+    if (r.checks.length !== 2) p.push('判据条目数不对：' + JSON.stringify(r.checks))
+    if (!r.checks.some((x) => x.includes('check-154-group-ui 全绿（G47 标记）')))
+      p.push('判据条目没渲染：' + JSON.stringify(r.checks))
+    return p
+  })
+  check('G48', '#154 界面缺口 · 回传卡渲染出处链接（report.links）：带「出处链接」小标题，每条是 http(s) 外链、新窗口打开', () => {
+    const p = []
+    const r = f.reportCard
+    if (!r) return ['回传卡没渲染（.cf-hf 不在）']
+    if (!r.labels.includes('出处链接')) p.push('没画「出处链接」小标题：' + JSON.stringify(r.labels))
+    const l = r.links[0]
+    if (!l) return ['没有 .cf-hf__link：' + JSON.stringify(r)]
+    if (l.href !== 'https://example.com/deva/report#g48-checks-links') p.push('链接 href 不对：' + JSON.stringify(l))
+    if (!/^https:\/\//.test(l.href)) p.push('链接不是 http(s) 外链：' + JSON.stringify(l))
+    if (l.target !== '_blank') p.push('外链没在新窗口打开：' + JSON.stringify(l))
+    return p
+  })
+  check('G49', '#154 界面缺口 · 清理工作副本把 worktree.remove 的 warnings 逐条弹成 warning toast（分支已保留）', () => {
+    const p = []
+    const ws = f.cleanupAfter?.warnings || []
+    if (!ws.some((w) => /分支已保留/.test(w))) p.push('没弹 warning toast 展示 warnings：' + JSON.stringify(ws))
+    return p
+  })
+  check('G50', '#154 界面缺口 · 停止团队按团队会话自己的 parentId 取群：取不到（没有 parentId）就不发停止、给失败提示，绝不打当前会话', () => {
+    const p = []
+    if (!f.orphanStopEntry?.hasStop) p.push('在忙的团队没出「停止」按钮（前置状态不对）：' + JSON.stringify(f.orphanStopEntry))
+    const toast = f.orphanStopAfter?.toast || ''
+    if (!/停止团队.*失败/.test(toast)) p.push('没有 parentId 时应给停止失败提示：' + JSON.stringify(toast))
+    if (/已停止「/.test(toast)) p.push('仍把停止打给了别的会话（出现已停止回执）：' + JSON.stringify(toast))
+    return p
+  })
+  check('G51', '#154 界面缺口 · 定时任务告知（report.task 有值）不判成群管理汇总：不挂「汇总」标、不画成汇总块，仍按任务身份（闹钟头像 + 任务名）显示', () => {
+    const p = []
+    const s = f.taskSpeaker
+    if (!s) return ['没找到定时任务告知的那条回复']
+    if (/is-gsummary/.test(s.cls)) p.push('被画成群管理汇总块：' + JSON.stringify(s.cls))
+    if (s.summaryTag.length) p.push('挂了「汇总」标：' + JSON.stringify(s.summaryTag))
+    if (!s.taskFace) p.push('不是任务身份（没有 .cf-taskface 闹钟头像）')
+    if (!s.name.includes('每晚汇总')) p.push('发言身份名不是任务名：' + JSON.stringify(s.name))
     return p
   })
 
