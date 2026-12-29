@@ -689,8 +689,15 @@ function addMember(
     const sub = getSession(prior.sessionId)
     prior.root = p.root ?? memberFolder(prior)
     saveProject(main.id)
-    if (sub && p.root) {
-      sub.focusRoot = p.root
+    if (sub) {
+      /*
+       * 恢复成员要把它重新挂回这条主对话名下：`chat:remove-member` 移除时会清掉 `sub.parentId`
+       * （让它在会话列表回到顶层），这里不补回，恢复出来的成员就是个「没有主对话」的孤儿——
+       * 顶层重复出现、`report_to_main` / `read_main` 找不到主对话、`chat:stop-member` 也按 parentId
+       * 找不到它属于哪个群。新建成员（下面的分支）本就设了 parentId，恢复路径必须与它一致。
+       */
+      sub.parentId = main.id
+      if (p.root) sub.focusRoot = p.root
       saveProject(sub.id)
     }
     return { ref: prior, restored: true }
@@ -772,7 +779,13 @@ export function addTeamMember(
   saveProject(sub.id)
   main.members = [...(main.members ?? []), ref]
   saveProject(main.id)
-  return { ref, created: true }
+  /*
+   * `created: false` —— 这条会话**本来就在**（拉已有会话进群），只是挂了 parentId。
+   * 调用方 `joinTeam` 建工作副本失败时按这个标志回滚：`created: true` 会被当成「这一步新建的会话」
+   * 而 `deleteStoredSession` 把用户原有的历史整个删掉（真机：预置会话被误删、json FILE_MISSING）。
+   * 只有 `addMember` 新建出来的那条会话才是 `created: true`（见上面分支）。
+   */
+  return { ref, created: false }
 }
 
 /**

@@ -1486,6 +1486,7 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
 
   // 移除成员（成员卡片的「移除成员」）：不再派任务给它，正在进行的任务中止；成员会话保留（可从名单里恢复）。
   // 主智能体经下一次随消息下发的名单更新得知。
+  // 被移除的会话**回到顶层列表**：清掉 `parentId`（它不再是这条主对话名下的成员 / 团队）。
   ipcMain.handle(
     'chat:remove-member',
     (_e, sessionId: string, memberSessionId: string): { ok: boolean } => {
@@ -1495,6 +1496,11 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
       ref.removed = true
       setOpenTasks(ref, [])
       saveProject(sessionId)
+      const sub = getSession(memberSessionId)
+      if (sub && sub.parentId === sessionId) {
+        sub.parentId = undefined
+        saveProject(sub.id)
+      }
       const turnId = busySessions.get(memberSessionId)
       if (turnId) abortTurn(turnId)
       publishSessionsChanged()

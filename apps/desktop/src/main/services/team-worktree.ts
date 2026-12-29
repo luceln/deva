@@ -422,7 +422,8 @@ export async function joinTeam(
   // 3. 把团队会话绑到它自己的工作副本上（此后它的工具都跑在这个目录里）
   const sub = getSession(ref.sessionId)
   if (!sub) {
-    rollbackTeamJoin(main, ref, true)
+    // 用 added.created 而非硬编码 true：拉已有会话进群时这里不该删任何文件（那条会话本就不是这一步建的）
+    rollbackTeamJoin(main, ref, added.created)
     return { ok: false, message: en ? 'The team conversation is missing after join.' : '加入团队时团队会话丢失，请重试。' }
   }
   sub.focusRoot = made.path
