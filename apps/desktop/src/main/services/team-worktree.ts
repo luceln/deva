@@ -20,8 +20,14 @@
  */
 import { runGitRawSync } from './git'
 import { publishSessionsChanged } from './chat-bus'
-import { personaName } from './chat-state'
-import { deleteSession as deleteStoredSession, getSession, listSessions, save as saveProject } from './chat-store'
+import { genId, personaName } from './chat-state'
+import {
+  deleteSession as deleteStoredSession,
+  ensureSession,
+  getSession,
+  listSessions,
+  save as saveProject
+} from './chat-store'
 import { addTeamMember } from './chat-members'
 import { isEn } from '../locale'
 import { activeMembers, type MemberRef } from './members'
@@ -120,24 +126,33 @@ export function checkBaseRepo(baseRepo: string): { ok: true } | { ok: false; mes
 // ── 转为团队群（含取消） ───────────────────────────────────────────────────
 
 /**
- * 「转为团队群」：给已有会话打 `group` 标记 + 记下分支起点仓库（`chat:set-group`）。
+ * 「转为团队群」（`chat:set-group`）—— 新模型（2026-12-27 拍板，界面 `store/chat.tsx` 的 `convertToGroup`
+ * 与 dev-mock 已是同一套）：
  *
- * **历史与原有成员原样保留**（M1）：被转的那条会话里已有的成员仍是**会话内成员**，不升级成
- * 群里的「团队」（它们没有 `team` 标记、不会被群分发派到，见 `teamsOf` / `planGroupDispatch`）。
+ *   · **新建一条群会话**（`group: true`、`baseRepo`、不绑工作目录 `focusRoot: null`），标题
+ *     `<原会话标题> 的团队群`，主智能体角色沿用原会话的 `personaId`；
+ *   · **原会话整体**成为它的第一个团队：`parentId` 指到新群、台账里记一条 `team: true`，历史、
+ *     原有成员班子、它们各自的目录原样保留；另按不变量给它开 `team/<slug>` 工作副本
+ *     （`focusRoot` 指到新 worktree，原目录就此让出）；
+ *   · 不给原会话打 `group` 标记——一般会话都有一套成员班子 / 历史 / 目录，打成群等于把它废掉。
  *
- * 校验一律在改任何字段之前做完（X4：不留半成品）：非 git 项目 / 没有 dev 分支直接拒。
+ * 校验一律在改任何字段之前做完（X4：不留半成品）：非 git 项目 / 没有 dev 分支直接拒，一条会话都不新建。
+ * 建工作副本失败同样回滚（X1 同类）：新建的群会话删掉、原会话回到转之前的样子，可重试。
+ *
+ * 返回新群会话的 id（`groupId`），渲染层据此切过去；已是团队群时只更新仓库、不重复建群（幂等）。
  */
-export function setSessionGroup(
+export async function setSessionGroup(
   sessionId: string,
   group: boolean,
   baseRepo?: string
-): { ok: true } | { ok: false; message: string } {
+): Promise<ChatSetGroupResult> {
+  const en = isEn()
   const s = getSession(sessionId)
-  if (!s) return { ok: false, message: isEn() ? 'Conversation not found.' : '会话不存在。' }
+  if (!s) return { ok: false, message: en ? 'Conversation not found.' : '会话不存在。' }
   if (s.parentId)
     return {
       ok: false,
-      message: isEn()
+      message: en
         ? 'A member conversation cannot become a team group.'
         : '成员会话不能转为团队群：它自己就是被派单的一方。'
     }
@@ -147,28 +162,69 @@ export function setSessionGroup(
     s.baseRepo = undefined
     saveProject(sessionId)
     publishSessionsChanged()
-    return { ok: true }
+    return { ok: true, groupId: sessionId }
   }
   const repo = (baseRepo ?? '').trim()
   if (!repo)
     return {
       ok: false,
-      message: isEn()
+      message: en
         ? 'Pick a project repository for the team group (team branches start from its `dev`).'
         : '请为团队群选一个项目仓库：团队分支从它的 dev 分支切出。'
     }
   const chk = checkBaseRepo(repo)
   if (!chk.ok) return chk
-  s.group = true
-  s.baseRepo = repo
+  // 已经是团队群（重复点 / 从别处再设一次）：只更新仓库，不重复建群
+  if (s.group === true) {
+    s.baseRepo = repo
+    saveProject(sessionId)
+    publishSessionsChanged()
+    return { ok: true, groupId: sessionId }
+  }
+
+  const origTitle = (s.title ?? '').trim()
+  const teamName = teamNameOf(origTitle)
+  const groupId = genId('sess')
+
   /*
-   * 群不绑工作目录（方案「已定」第 1 条：群 = 一条主会话，`focusRoot` 为空、只引用 `baseRepo`）。
-   * 这里清掉旧 focusRoot：留着它，群会话会看起来像「挂在某个目录上」，而群本身不干活。
+   * 1. 新建群会话（群管理）：不挂工作目录（群自己不干活，团队各有自己的 worktree），
+   *    主智能体角色 / 模型沿用原会话的。
    */
-  s.focusRoot = null
+  const g = ensureSession(groupId, {
+    personaId: s.personaId,
+    focusRoot: null,
+    model: s.model,
+    effort: s.effort
+  })
+  g.title = teamGroupTitleOf(origTitle)
+  g.group = true
+  g.baseRepo = repo
+  saveProject(groupId)
+
+  /** 失败回滚：新建的群会话删掉、原会话的 parentId 清掉——回到转之前，可重试。 */
+  const undo = (message: string): ChatSetGroupResult => {
+    s.parentId = undefined
+    saveProject(sessionId)
+    deleteStoredSession(groupId)
+    publishSessionsChanged()
+    return { ok: false, message }
+  }
+
+  // 2. 原会话整体挂成新群的第一个团队（台账 + parentId，走 joinTeam 同一条 `addTeamMember`）
+  const added = addTeamMember(g, { name: teamName, duty: '', sessionId })
+  if (typeof added === 'string') return undo(added)
+
+  // 3. 按不变量给它开 team/<slug> 工作副本（从 baseRepo 的 dev HEAD 切）
+  const made = await createTeamWorktree(repo, teamName, `team/${slugOfTeam(teamName)}`)
+  if (!made.ok) return undo(made.message)
+
+  // 4. 团队会话绑到自己的工作副本上（此后它的工具都跑在这个目录里）
+  s.focusRoot = made.path
   saveProject(sessionId)
+  added.ref.root = made.path
+  saveProject(groupId)
   publishSessionsChanged()
-  return { ok: true }
+  return { ok: true, groupId }
 }
 
 /**

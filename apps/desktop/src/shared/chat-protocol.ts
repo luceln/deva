@@ -459,8 +459,9 @@ export interface ChatSetArchivedRequest {
 }
 
 /**
- * 设为团队群 / 取消（#154，见 chat:set-group）。「转为团队群」就是把一条已有会话打成群管理：
- * 历史与原有成员原样保留（它们仍是会话内成员，不升级为团队），只多一个群标记与分支起点仓库。
+ * 设为团队群 / 取消（#154，见 chat:set-group）。**新模型**（2026-12-27 拍板）：`group=true` 不是给这条
+ * 会话自己打标记，而是**新建一条群会话**（群管理）并把这条会话整体挂成它的第一个团队（历史、原有成员班子、
+ * 原目录保留，另开 `team/<slug>` 工作副本）。
  */
 export interface ChatSetGroupRequest {
   sessionId: string
@@ -469,6 +470,16 @@ export interface ChatSetGroupRequest {
   /** 分支起点仓库根（绝对路径）。`group === true` 时必填：团队 worktree 从它的 `dev` HEAD 切。 */
   baseRepo?: string
 }
+
+/**
+ * 转为团队群的结果（`chat:set-group`）。
+ *
+ * 成功回**新群会话的 id**（`groupId`，`group=false` 取消时是原会话 id）——界面据此切到新群会话；
+ * 失败回一句原因（校验在改任何字段之前做完，不留半成品）。
+ */
+export type ChatSetGroupResult =
+  | { ok: true; /** 新群会话的 id（`group=false` 取消时是原会话 id）。 */ groupId: string }
+  | { ok: false; message: string }
 
 /** 把一个已有会话拉进群当「团队」（#154，见 chat:add-team）：入群 + 自动建 worktree。 */
 export interface ChatAddTeamRequest {

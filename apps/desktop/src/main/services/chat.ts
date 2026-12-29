@@ -27,6 +27,7 @@ import type {
   ChatSetEffortRequest,
   ChatSetFocusRequest,
   ChatSetGroupRequest,
+  ChatSetGroupResult,
   ChatStopMemberResult,
   ChatRenameTeamRequest,
   ChatRenameTeamResult,
@@ -1753,11 +1754,11 @@ export function registerChatIpc(getWin: () => BrowserWindow | null): void {
   }))
 
   // ── 团队群（#154）──
-  // 设为 / 取消团队群（「转为团队群」）：打 group 标记 + 选分支起点仓库。历史与原有成员原样保留
-  // （原成员仍是会话内成员，不升级为团队）。非 git 项目 / 没有 dev 分支在改字段之前就拒。
+  // 转为团队群（新模型）：新建一条群会话、原会话整体成为它的第一个团队（入群即开工作副本）。
+  // 返回新群会话的 id（渲染层据此切过去）；非 git 项目 / 没有 dev 分支在改字段之前就拒（不留半成品）。
   ipcMain.handle(
     'chat:set-group',
-    (_e, payload: ChatSetGroupRequest): { ok: true } | { ok: false; message: string } =>
+    async (_e, payload: ChatSetGroupRequest): Promise<ChatSetGroupResult> =>
       setSessionGroup(payload.sessionId, payload.group === true, payload.baseRepo)
   )
   // 加入团队（入群即开工作副本）：建 worktree + 绑定目录；失败已回滚、可重试；重复点幂等（回 already）。

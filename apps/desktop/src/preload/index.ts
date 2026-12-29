@@ -26,6 +26,7 @@ import type {
   ChatAddTeamResult,
   ChatGroupDispatchResult,
   ChatSetGroupRequest,
+  ChatSetGroupResult,
   ChatStopMemberResult,
   ChatRenameTeamRequest,
   ChatRenameTeamResult,
@@ -1016,9 +1017,10 @@ const api = {
       ipcRenderer.invoke('chat:remove-member', sessionId, memberSessionId),
     /**
      * #154 设为 / 取消团队群（「转为团队群」）：`group=true` 时 `baseRepo` 必填（团队分支从它的 dev 切出）。
-     * 历史与原有成员原样保留；原成员仍是会话内成员，不升级为团队。失败回 `{ ok:false, message }`（已校验，不留半成品）。
+     * 新模型：新建一条群会话、原会话整体挂成它的第一个团队（历史与原有成员班子保留，另开工作副本）。
+     * 成功回新群会话的 id（`groupId`）；失败回 `{ ok:false, message }`（已校验，不留半成品）。
      */
-    setGroup: (req: ChatSetGroupRequest): Promise<{ ok: true } | { ok: false; message: string }> =>
+    setGroup: (req: ChatSetGroupRequest): Promise<ChatSetGroupResult> =>
       ipcRenderer.invoke('chat:set-group', req),
     /**
      * #154 加入团队（入群即开工作副本）：建成员会话（或拉已有会话）+ 自动建 worktree 并绑定目录。
