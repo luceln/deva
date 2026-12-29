@@ -777,6 +777,10 @@ export function ChatFirstShell(): React.JSX.Element {
     const target = sessions.find((x) => x.id === id)
     const sep = t('cf.member.nameSep')
     const owned = boundTasks.filter((x) => x.ownerSessionId === id)
+    // 归属该会话的定时任务不跟着删、改为独立运行：确认框里（群聊与普通对话两路都）补这一句。
+    const tasksAlone = owned.length
+      ? fill(t('cf.deleteChatTasksAlone'), { n: String(owned.length), names: owned.map((x) => x.title).join(sep) })
+      : ''
     // #154 解散群（决策 68a95c3c）：删的是群会话本身，名下团队**不删**——只清 parentId，回到顶层列表，
     // 各自的历史 / 成员 / 工作副本都保留。确认框按「群 + 几个团队」说清，不套用「删除对话会一并删除成员」。
     if (target?.group === true) {
@@ -784,10 +788,7 @@ export function ChatFirstShell(): React.JSX.Element {
       const message =
         (teams.length
           ? fill(t('cf.group.dissolveMessage'), { n: String(teams.length) })
-          : t('cf.group.dissolveNoTeam')) +
-        (owned.length
-          ? fill(t('cf.deleteChatTasksAlone'), { n: String(owned.length), names: owned.map((x) => x.title).join(sep) })
-          : '')
+          : t('cf.group.dissolveNoTeam')) + tasksAlone
       void (async () => {
         const ok = await dialog.confirm({
           title: fill(t('cf.group.dissolveTitle'), { name }),
@@ -807,10 +808,7 @@ export function ChatFirstShell(): React.JSX.Element {
     const message =
       (items.length
         ? `${t('cf.deleteChatConfirm')}${fill(t('cf.deleteChatCascade'), { items: items.join(locale === 'en' ? '; ' : '；') })}`
-        : t('cf.deleteChatConfirm')) +
-      (owned.length
-        ? fill(t('cf.deleteChatTasksAlone'), { n: String(owned.length), names: owned.map((x) => x.title).join(sep) })
-        : '')
+        : t('cf.deleteChatConfirm')) + tasksAlone
     void (async () => {
       const ok = await dialog.confirm({
         title: heading,

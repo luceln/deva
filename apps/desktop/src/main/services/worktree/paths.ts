@@ -2,6 +2,7 @@ import { createHash } from 'crypto'
 import { isAbsolute, join, relative, resolve } from 'path'
 import { realResolve } from '../fs-guard'
 import { getConfig, getDevaHome } from '../config'
+import { slugifyBranch as sharedSlugifyBranch } from '../../../shared/worktree-slug'
 
 /**
  * worktree 的路径工具：归一化、比较键、repoKey、slug。
@@ -111,33 +112,14 @@ export function repoKeyOf(repoRoot: string): string {
 }
 
 /**
- * 分支名 → 目录 slug（spec §6.3，严格按序）。
+ * 分支名 → 目录 slug（worktree spec §6.3，严格按序）。
  *
- * 为什么必须扁平化（`feat/x` → `feat-x`）：目录名里的 `/` 会造成额外层级，破坏
- * `<repoKey>/<slug>-<shortid>` 的两层结构，也让「worktree 根下一层」的判断失效。
- * 分支名本身保留用户原样——只有目录 slug 被扁平化。
+ * 规则本体在 `shared/worktree-slug.ts`（渲染层 dev-mock 预览也用它，只留一份口径）；
+ * 这里保留同名委托导出：主进程调用点（create / precheck / team-worktree）照旧从本模块取，
+ * 判据 `.deva/qa/spec-gate.cjs`（T0.2）也锚在这个 `export function slugifyBranch` 上，别改成 `export { … } from`。
  */
 export function slugifyBranch(name: string): string {
-  let s = name
-    // 1. Unicode 规范化：避免视觉相同、码点不同的名字生成不同 slug
-    .normalize('NFC')
-    // 2. 小写：Windows/macOS 路径大小写不敏感，只差大小写的两个 slug 会撞同一目录
-    .toLowerCase()
-    // 3. 非 [a-z0-9._-] 的连续片段 → '-'（含中文、空格、`~^:?*[\`、`@{` 等）
-    .replace(/[^a-z0-9._-]+/g, '-')
-    // 4. 连续 '-' 折叠；去首尾 '-' 与 '.'（git 分支名不得以 '.' 结尾、不得以 '-' 开头）
-    .replace(/-{2,}/g, '-')
-    .replace(/^[-.]+/, '')
-    .replace(/[-.]+$/, '')
-    // 5. '..' → '.'；去掉 '\'（兜底 git 的其余 ref 规则）
-    .replace(/\.{2,}/g, '.')
-    .replace(/\\/g, '')
-  // 6. 空（例如纯中文）→ 'worktree'
-  if (!s) s = 'worktree'
-  // 7. 截断到 40 个字符，再重新执行第 4 步（截断可能留下尾部 '-'）
-  if (s.length > 40) s = s.slice(0, 40).replace(/[-.]+$/, '')
-  if (!s) s = 'worktree'
-  return s
+  return sharedSlugifyBranch(name)
 }
 
 /** 路径长度上限（spec §6.2.2：Windows MAX_PATH 前的安全余量）。 */

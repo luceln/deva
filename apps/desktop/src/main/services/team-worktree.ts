@@ -226,7 +226,7 @@ async function createTeamWorktree(
 ): Promise<{ ok: true; path: string; branch: string } | { ok: false; message: string }> {
   let branch = branchHint
   /*
-   * 分支撞名重试：`slugifyBranch` 对纯中文团队名会退化成 `worktree`（`paths.ts` 第 6 步），
+   * 分支撞名重试：`slugifyBranch` 对纯中文团队名会退化成 `worktree`（`shared/worktree-slug.ts` 第 6 步），
    * 于是第二个中文团队会撞上同一分支。用 `precheck` 给的后缀建议（`-2` / `-3`…）自动让开，
    * 不让两个团队共用一条分支（方案「实施细节拍板」）。
    */
@@ -381,7 +381,8 @@ export async function joinTeam(
 }
 
 /**
- * 团队名的分支 slug。**必须走 `worktree/paths.ts` 的 `slugifyBranch`**（唯一实现），
+ * 团队名的分支 slug。**必须走 `slugifyBranch`**（唯一实现在 `shared/worktree-slug.ts`，
+ * `worktree/paths.ts` 转导出同一个函数），
  * 这里只加 `team/` 前缀；纯中文名会退化成 `worktree`，由 `precheck` 的后缀建议兜（见 `createTeamWorktree`）。
  */
 function slugOfTeam(teamName: string): string {

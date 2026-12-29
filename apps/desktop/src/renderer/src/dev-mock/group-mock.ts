@@ -32,6 +32,7 @@ import type {
   ChatSetGroupPersonaResult,
   ChatStopMemberResult
 } from '../../../shared/chat-protocol'
+import { slugifyBranch } from '../../../shared/worktree-slug'
 
 /** 桥交给本模块的可变状态与回调。 */
 export interface ChatMockState {
@@ -65,24 +66,11 @@ const isTeamMember = (x: unknown): x is Record<string, unknown> =>
   !!x && typeof x === 'object' && (x as Record<string, unknown>).removed !== true
 
 /**
- * 团队名的分支 slug：照主进程唯一实现 `main/services/worktree/paths.ts` 的 `slugifyBranch` 写一份
- * （纯中文名会退化成 `worktree`，撞名由 {@link uniqueBranch} 加 `-2` / `-3` 让开）。
+ * 团队名的分支 slug：直接用主进程同一份实现（`shared/worktree-slug.ts` 的 `slugifyBranch`，
+ * `main/services/worktree/paths.ts` 转导出同名函数）；纯中文名会退化成 `worktree`，撞名由 {@link uniqueBranch}
+ * 加 `-2` / `-3` 让开。
  */
-export function slugOfTeam(name: string): string {
-  let s = name
-    .normalize('NFC')
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/-{2,}/g, '-')
-    .replace(/^[-.]+/, '')
-    .replace(/[-.]+$/, '')
-    .replace(/\.{2,}/g, '.')
-    .replace(/\\/g, '')
-  if (!s) s = 'worktree'
-  if (s.length > 40) s = s.slice(0, 40).replace(/[-.]+$/, '')
-  if (!s) s = 'worktree'
-  return s
-}
+const slugOfTeam = slugifyBranch
 
 /**
  * 给团队名挑一条没被占的 `team/<slug>` 分支：撞名就加 `-2` / `-3`…

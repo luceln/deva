@@ -817,16 +817,25 @@ export const Composer = memo(function Composer({
         ...(p.kind === 'folder' ? {} : { size: p.size })
       }))
 
-  // 插入当前轮：清空输入框交给主进程，当前步骤结束后送达；没插进去（原因已 toast）就把文字与附件放回（引用回到引用条）。
-  // immediate（立即插入）：不等当前步骤结束，直接中断本轮、把这条消息作为下一轮立刻发出。
-  const insertNow = (immediate = false): void => {
+  /**
+   * 取当前输入框要发出去的整句与附件；没得发（空输入，或是回合中不可用的 `/compact`、`/rewind` 本地指令）时返回 null。
+   * 插入（「发送」与「立即插入」）共用同一份取法。
+   */
+  const outgoingDraft = (): { full: string; atts: SendAttachment[] } | null => {
     const text = composer.getText()
     const q = quote
     const atts = sendable()
-    // /compact、/rewind 是本地指令，回合进行中用不了，也不该当成消息插进去。
     if ((!text.trim() && !q && !atts.length) || (!q && !atts.length && /^\/(compact|rewind)$/i.test(text.trim())))
-      return
-    const full = withQuote(q, text)
+      return null
+    return { full: withQuote(q, text), atts }
+  }
+
+  // 插入当前轮：清空输入框交给主进程，当前步骤结束后送达；没插进去（原因已 toast）就把文字与附件放回（引用回到引用条）。
+  // immediate（立即插入）：不等当前步骤结束，直接中断本轮、把这条消息作为下一轮立刻发出。
+  const insertNow = (immediate = false): void => {
+    const draft = outgoingDraft()
+    if (!draft) return
+    const { full, atts } = draft
     const sid = sessionId
     insertedAtRef.current = Date.now()
     composer.setText('')

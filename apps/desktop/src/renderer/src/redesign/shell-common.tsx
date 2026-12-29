@@ -3,6 +3,8 @@
  * 开关、下拉收起规则与 `.cf-members` 入口胶囊。
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { AlarmClock } from 'lucide-react'
+import type { TaskRecord } from '../../../preload'
 import type { Persona } from '../mock/extensions'
 import { useI18n } from '../i18n/i18n'
 import {
@@ -429,5 +431,46 @@ export function MembersPill({
     >
       {children}
     </button>
+  )
+}
+
+/** 浮层 / 弹窗的 Esc 关闭：挂载期间监听 window 的 keydown，按 Esc 调 `onClose`。 */
+export function useEscapeClose(onClose: () => void): void {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+}
+
+/**
+ * 对话行尾的「定时任务」角标（群行与普通行同一形状）：是任务会话或有挂着的定时任务时显示，
+ * title 是任务名清单（没有具体任务时退回「定时任务」页签名）。
+ */
+export function ThreadTaskBadge({
+  isTask,
+  tasks
+}: {
+  isTask: boolean
+  tasks: TaskRecord[]
+}): React.JSX.Element | null {
+  const { t } = useI18n()
+  if (!isTask && tasks.length === 0) return null
+  return (
+    <span
+      className="cf-thread__badge"
+      title={
+        tasks.length
+          ? fill(t('cf.task.threadBadge'), {
+              n: String(tasks.length),
+              names: tasks.map((x) => x.title).join(t('cf.member.nameSep'))
+            })
+          : t('cf.tabTasks')
+      }
+    >
+      <AlarmClock size={13} />
+    </span>
   )
 }

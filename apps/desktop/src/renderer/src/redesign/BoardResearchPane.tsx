@@ -25,7 +25,7 @@ import type { BriefCitation, BriefTerm, ResearchBrief } from '../../../shared/re
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import { activityLabel } from './board-shared'
-import { fill } from './shell-common'
+import { fill, useEscapeClose } from './shell-common'
 import {
   briefKey,
   citationDepth,
@@ -257,13 +257,7 @@ function DocList({
 /** 应用内只读预览：复用产品弹窗骨架（`.cf-modal__backdrop` + `.cf-modal.is-editor` + 头部关闭）。 */
 function DocPreview({ doc, onClose }: { doc: ResearchDocItem; onClose: () => void }): React.JSX.Element {
   const { t } = useI18n()
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscapeClose(onClose)
 
   return (
     <div className="cf-modal__backdrop" onClick={onClose}>

@@ -17,7 +17,6 @@
  */
 import { useMemo, useRef, useState } from 'react'
 import {
-  AlarmClock,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -33,7 +32,7 @@ import type { MemberMeta, TaskRecord } from '../../../preload'
 import type { Persona } from '../mock/extensions'
 import type { SessionLiveState, SessionMeta } from '../store/chat'
 import { useI18n } from '../i18n/i18n'
-import { Avatar, AvatarStack, fill, MembersPill, usePopClose, useRelativeTime } from './shell-common'
+import { Avatar, AvatarStack, fill, MembersPill, ThreadTaskBadge, usePopClose, useRelativeTime } from './shell-common'
 import { type MemberEntry, memberPersona } from './MemberBar'
 import { useWorktreeLabelOf } from './worktree-label'
 import { isTeamMember, orderTeams, teamStateKey, teamStateOf, type TeamState } from './group-state'
@@ -232,21 +231,7 @@ export function GroupThreadRow({
                   <TriangleAlert size={13} />
                 </span>
               )}
-              {(isTask || tasks.length > 0) && (
-                <span
-                  className="cf-thread__badge"
-                  title={
-                    tasks.length
-                      ? fill(t('cf.task.threadBadge'), {
-                          n: String(tasks.length),
-                          names: tasks.map((x) => x.title).join(t('cf.member.nameSep'))
-                        })
-                      : t('cf.tabTasks')
-                  }
-                >
-                  <AlarmClock size={13} />
-                </span>
-              )}
+              <ThreadTaskBadge isTask={isTask} tasks={tasks} />
               {browserPages > 0 && (
                 <span
                   className="cf-thread__badge"

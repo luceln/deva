@@ -6,8 +6,8 @@
  *     出厂 **true**。改它只改默认值，不去改写已有会话各自的设置。
  *  2. **会话层 = 真正生效的那一层**：`StoredSession.memberWakeReport`（`undefined` = 跟随全局默认），
  *     可覆盖全局——这也是用户说的「设置里给个开关」真正落的那一格。
- *  3. **群聊层 = 强制**：`group === true` 的会话在交差档恒回流、任何设置都关不掉（等 #154 落 `group` 字段，
- *     见 `memberWakeReportOn` 里留的那行位置）。
+ *  3. **群聊层 = 强制**：`group === true` 的会话在交差档恒回流、任何设置都关不掉（#154 已落 `StoredSession.group`，
+ *     判定见 `memberWakeReportOn` 里的 `if (session.group === true) return true`）。
  *  优先级：群聊强制 > 会话设置 > 全局默认。
  *
  * ## 只管「交差」这一档

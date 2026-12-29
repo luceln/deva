@@ -6,7 +6,8 @@
  *  2. **会话层 = 真正生效的那一层**：`StoredSession.memberWakeReport`，三态——`true` / `false` 是这对话
  *     自己设过，`null`（stored 里是 undefined）是**跟随全局默认**。界面必须分清「跟随全局」与「显式设成
  *     与全局相同」，所以读回的是三态而不是有效值（主进程 `getMemberWakeReportSetting` 为此单独开了口）。
- *  3. 群聊会话（`group === true`）在交差档恒回流、开关关不掉（等 #154 落字段，本轮界面不做）。
+ *  3. 群聊会话（`group === true`）在交差档恒回流、开关关不掉（#154 已落 `StoredSession.group`；强制判在主进程
+ *     `memberWakeReportOn`，渲染层不另判）。
  * 开关只管「交差」这一档（成员任务完成时回不回流主智能体），不管讨论期的「发言档」。
  *
  * 真实来源是主进程（判定在 `main/services/member-wake-report.ts` 与 `chat-members.ts` 的 `effectiveWake`），

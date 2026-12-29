@@ -1,8 +1,9 @@
 /**
  * 右键菜单（对话列表、Git、工作区、对话流共用）。
  */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
+import { useEscapeClose } from './shell-common'
 
 /** 菜单条目：普通项点击即执行并关闭菜单；separator=分隔线；section=不可点的分组标题；filter=过滤框（按 label 过滤普通项）。 */
 interface CtxItem {
@@ -64,13 +65,7 @@ export function ContextMenu({
     setPos({ left: Math.max(pad, left), top: Math.max(pad, top) })
     // 条目数 / 过滤结果变化会改变高度，需重新夹取
   }, [x, y, openUp, items.length, q])
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscapeClose(onClose)
   return (
     <>
       <div

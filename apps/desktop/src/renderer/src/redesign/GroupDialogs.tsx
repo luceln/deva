@@ -167,6 +167,46 @@ function RepoPicker({
   )
 }
 
+/**
+ * 弹层脚：红字提示行（有才画）+「取消」与主操作按钮。四个弹层 / 页签的这一段逐字相同，收成一处。
+ */
+function DialogFoot({
+  note = '',
+  err = '',
+  busy,
+  onClose,
+  onSubmit,
+  submitLabel,
+  submitDisabled
+}: {
+  /** 表单校验提示（重名 / 超长这类），画在错误行上方。 */
+  note?: string
+  /** 提交失败原因。 */
+  err?: string
+  busy: boolean
+  onClose: () => void
+  onSubmit: () => void
+  submitLabel: React.ReactNode
+  /** 不传时与 `busy` 同锁；拉已有会话页签在没勾选时另锁。 */
+  submitDisabled?: boolean
+}): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <>
+      {!!note && <p className="cf-setrow__note--warn">{note}</p>}
+      {!!err && <p className="cf-setrow__note--warn">{err}</p>}
+      <div className="modal__actions">
+        <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
+          {t('cf.group.cancel')}
+        </button>
+        <button type="button" className="btn btn--primary" onClick={onSubmit} disabled={submitDisabled ?? busy}>
+          {submitLabel}
+        </button>
+      </div>
+    </>
+  )
+}
+
 export function GroupRepoDialog({
   mode,
   personas = [],
@@ -296,16 +336,13 @@ export function GroupRepoDialog({
         />
       )}
 
-      {!!err && <p className="cf-setrow__note--warn">{err}</p>}
-
-      <div className="modal__actions">
-        <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
-          {t('cf.group.cancel')}
-        </button>
-        <button type="button" className="btn btn--primary" onClick={() => void confirm()} disabled={busy}>
-          {t('cf.group.repoConfirm')}
-        </button>
-      </div>
+      <DialogFoot
+        err={err}
+        busy={busy}
+        onClose={onClose}
+        onSubmit={() => void confirm()}
+        submitLabel={t('cf.group.repoConfirm')}
+      />
     </Modal>
   )
 }
@@ -347,18 +384,17 @@ function AddTeamTabs({
   )
 }
 
-/** 新建团队页签：填团队名 + 职责 → `chat.addTeam({ sessionId, name, duty })`。 */
-function AddTeamNewTab({
-  groupId,
-  inGroup,
-  onClose,
-  onDone
-}: {
+/** 「加入团队」弹层与它的两个页签共用的一组入参。 */
+type AddTeamProps = {
   groupId: string
+  /** 群里已有的成员（未移除）：拉已有会话时把它们的会话排除掉，新建 / 改名时用于判重名。 */
   inGroup: Array<{ sessionId: string; name: string }>
   onClose: () => void
   onDone: (message: string) => void
-}): React.JSX.Element {
+}
+
+/** 新建团队页签：填团队名 + 职责 → `chat.addTeam({ sessionId, name, duty })`。 */
+function AddTeamNewTab({ groupId, inGroup, onClose, onDone }: AddTeamProps): React.JSX.Element {
   const { t } = useI18n()
   const [name, setName] = useState('')
   const [duty, setDuty] = useState('')
@@ -438,15 +474,13 @@ function AddTeamNewTab({
           />
         </label>
       </div>
-      {!!err && <p className="cf-setrow__note--warn">{err}</p>}
-      <div className="modal__actions">
-        <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
-          {t('cf.group.cancel')}
-        </button>
-        <button type="button" className="btn btn--primary" onClick={() => void submit()} disabled={busy}>
-          {busy ? t('cf.group.addBusy') : t('cf.group.addSubmit')}
-        </button>
-      </div>
+      <DialogFoot
+        err={err}
+        busy={busy}
+        onClose={onClose}
+        onSubmit={() => void submit()}
+        submitLabel={busy ? t('cf.group.addBusy') : t('cf.group.addSubmit')}
+      />
     </>
   )
 }
@@ -590,17 +624,7 @@ function usePullCandidates(inGroupIds: Set<string>): {
 }
 
 /** 拉已有会话页签：多选、逐个起团队名、逐个加入；部分失败留在弹层里。 */
-function AddTeamPullTab({
-  groupId,
-  inGroup,
-  onClose,
-  onDone
-}: {
-  groupId: string
-  inGroup: Array<{ sessionId: string; name: string }>
-  onClose: () => void
-  onDone: (message: string) => void
-}): React.JSX.Element {
+function AddTeamPullTab({ groupId, inGroup, onClose, onDone }: AddTeamProps): React.JSX.Element {
   const { t } = useI18n()
   /** 已选会话 id（按勾选顺序）+ 每个的团队名（默认取会话标题）。 */
   const [picked, setPicked] = useState<string[]>([])
@@ -718,24 +742,20 @@ function AddTeamPullTab({
       {picked.length > 0 && (
         <p className="cf-grpdlg__count">{fill(t('cf.group.pickCount'), { n: String(picked.length) })}</p>
       )}
-      {!!err && <p className="cf-setrow__note--warn">{err}</p>}
-      <div className="modal__actions">
-        <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
-          {t('cf.group.cancel')}
-        </button>
-        <button
-          type="button"
-          className="btn btn--primary"
-          onClick={() => void submit()}
-          disabled={busy || picked.length === 0}
-        >
-          {busy
+      <DialogFoot
+        err={err}
+        busy={busy}
+        onClose={onClose}
+        onSubmit={() => void submit()}
+        submitLabel={
+          busy
             ? t('cf.group.addBusy')
             : picked.length
               ? fill(t('cf.group.pickSubmit'), { n: String(picked.length) })
-              : t('cf.group.addSubmit')}
-        </button>
-      </div>
+              : t('cf.group.addSubmit')
+        }
+        submitDisabled={picked.length === 0}
+      />
     </>
   )
 }
@@ -744,18 +764,7 @@ function AddTeamPullTab({
  * 「加入团队」弹层：新建团队 / 拉已有会话两路（各自是一个独立页签组件，自己提交）。
  * `onDone(message)` 收到一句给用户看的结果（成功、或「本来就在群里」），由调用方 toast。
  */
-export function AddTeamDialog({
-  groupId,
-  inGroup,
-  onClose,
-  onDone
-}: {
-  groupId: string
-  /** 群里已有的成员（未移除）：拉已有会话时把它们的会话排除掉，新建 / 改名时用于判重名。 */
-  inGroup: Array<{ sessionId: string; name: string }>
-  onClose: () => void
-  onDone: (message: string) => void
-}): React.JSX.Element {
+export function AddTeamDialog({ groupId, inGroup, onClose, onDone }: AddTeamProps): React.JSX.Element {
   const { t } = useI18n()
   const [tab, setTab] = useState<'new' | 'pull'>('new')
   const titleId = 'cf-grp-add-title'
@@ -886,16 +895,14 @@ export function RenameTeamDialog({
           />
         </label>
       </div>
-      {!!hint && <p className="cf-setrow__note--warn">{hint}</p>}
-      {!!err && <p className="cf-setrow__note--warn">{err}</p>}
-      <div className="modal__actions">
-        <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>
-          {t('cf.group.cancel')}
-        </button>
-        <button type="button" className="btn btn--primary" onClick={() => void submit()} disabled={busy}>
-          {busy ? t('cf.group.renameBusy') : t('cf.group.renameSubmit')}
-        </button>
-      </div>
+      <DialogFoot
+        note={hint}
+        err={err}
+        busy={busy}
+        onClose={onClose}
+        onSubmit={() => void submit()}
+        submitLabel={busy ? t('cf.group.renameBusy') : t('cf.group.renameSubmit')}
+      />
     </Modal>
   )
 }

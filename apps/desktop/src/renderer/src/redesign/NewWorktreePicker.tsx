@@ -50,7 +50,7 @@ import { reportError } from '../log-bridge'
  * ## 为什么「只有起点」也能建出有名字的分支
 
  * precheck 在 `branch` 为空时**不产出分支名**（它只在给了 `branch` 时校验合法性/重名），
- * 此时 `slug` 恒为 `slugifyBranch('worktree')` = `worktree`。而 `addWorktree` 用的是
+ * 此时 `slug` 恒为 `slugifyBranch('worktree')` = `worktree`（规则见 `shared/worktree-slug.ts`）。而 `addWorktree` 用的是
  * `git worktree add -b <branch>`，**分支名不能为空**。所以这里必须自己派生一个初始分支名：
  * 取 precheck 默认路径的最后一段（那是主进程按 slug + 短 id 算的，已经过 slug 规则），
  * 再过一次与 `slugify()` 同一套字符规则。它不是「渲染层在拼路径」——路径仍一律用
@@ -86,7 +86,7 @@ interface Ready {
  * 提议一个分支名。**只提议，不拍板**：precheck 会校验合法性，撞名时给 `suggestion`。
  *
  * 从**起点分支名**派生而不是从 slug：不带 branch 探测时 `slug` 恒为 `'worktree'`
- * （`slugifyBranch('worktree')`），拿它当分支名，每个新工作区都会叫 `worktree`，
+ * （`slugifyBranch('worktree')`，见 `shared/worktree-slug.ts`），拿它当分支名，每个新工作区都会叫 `worktree`，
  * 第二个就撞名。而起点分支名至少说明了「这份工作区是从哪切出来的」——
  * `feat/worktree-redo` → `feat-worktree-redo`。
  *

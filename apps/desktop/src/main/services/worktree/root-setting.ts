@@ -35,7 +35,7 @@ import {
 /**
  * 试算用的 slug 长度。
  *
- * 为什么定 40：`slugifyBranch()` 的截断上限就是 40（`paths.ts` 第 7 步），所以这是
+ * 为什么定 40：`slugifyBranch()` 的截断上限就是 40（`shared/worktree-slug.ts` 第 7 步），所以这是
  * **最坏情况**而非随手取的数字。用最长 slug 试算，通过则任何真实分支名都不会超限。
  */
 const PROBE_SLUG = 'x'.repeat(40)

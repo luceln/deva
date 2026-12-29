@@ -51,6 +51,7 @@ import {
   basename,
   DragBar,
   DEFAULT_PERSONA_ID,
+  ThreadTaskBadge,
   useRelativeTime,
   fill,
   useHoverMenu,
@@ -1448,21 +1449,7 @@ function ThreadBadges({
           <TriangleAlert size={13} />
         </span>
       )}
-      {(isTask || tasks.length > 0) && (
-        <span
-          className="cf-thread__badge"
-          title={
-            tasks.length
-              ? fill(t('cf.task.threadBadge'), {
-                  n: String(tasks.length),
-                  names: tasks.map((x) => x.title).join(t('cf.member.nameSep'))
-                })
-              : t('cf.tabTasks')
-          }
-        >
-          <AlarmClock size={13} />
-        </span>
-      )}
+      <ThreadTaskBadge isTask={isTask} tasks={tasks} />
       {/* 开着内置浏览器的网页。地球是满圆，比闹钟显大，缩 1px 让两者观感一致 */}
       {browserPages > 0 && (
         <span className="cf-thread__badge" title={t('browser.threadBadge').replace('{n}', String(browserPages))}>
