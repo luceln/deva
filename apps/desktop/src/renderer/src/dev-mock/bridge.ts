@@ -2064,6 +2064,13 @@ function createMockApi(): Record<string, unknown> {
           }, 1200)
           return Promise.resolve({ ok: true as const, status: 'pending' as const, toolUseId })
         }
+        /* 「有疑问」(#240) `discuss`：**不结案**——回执不带 `status`，store 不会 patch 卡片状态，
+           卡仍留在 pending（真实主进程也是这个口径：discuss 只把「有疑问」这件事记下来，AI 下一轮反问）。
+           `payload.note` 是用户可空补充，预览里不落盘，忽略即可。必须放在下面通用分支之前，
+           否则会被当成「非肯定决策」误收成 `rejected`。 */
+        if (decision === 'discuss') {
+          return Promise.resolve({ ok: true as const, toolUseId })
+        }
         /* F 卡（列推进，#51）：确认时按 payload.target（缺省 seed.to）重评证据并真正推进；
            先不动只收 held、板上零变化；卡已被改列 → stale。 */
         let reqAdvanceBlock: Record<string, unknown> | undefined = findAssistantBlock(

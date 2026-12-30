@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Send } from 'lucide-react'
 import { t } from '../../strings'
 import type { PlusReqAct, PlusReqChoice, PlusReqPayload, PlusRequest } from '../../plus-types'
 
@@ -76,5 +76,106 @@ export function Row({ k, v }: { k: string; v: React.ReactNode }): React.JSX.Elem
       <span className="mx-req__k">{k}</span>
       <span className="mx-req__v">{v}</span>
     </div>
+  )
+}
+
+/* ─────────────────────── 「有疑问」(#240) 中间态 ─────────────────────── */
+
+/**
+ * 「有疑问」= 把这张确认卡当作上下文发回 AI（`discuss`），**不结案**：卡仍 pending，AI 下一轮带问题回来。
+ * 与电脑端 `req-cards-shared.tsx` 的 `useDoubt` 同口径：露出一个可选输入 +「发给我」，输入可留空
+ * （空则不带 `note`）。传数组即对多条一起 `discuss`（批量决策卡：把勾选项一起发回）。
+ */
+export interface DoubtState {
+  opening: boolean
+  note: string
+  setNote(v: string): void
+  open(): void
+  cancel(): void
+  send(): void
+  busy: boolean
+  err: string | null
+  /** 已发回成功：卡不动，只提示一句。 */
+  sent: boolean
+}
+
+export function useDoubt(act: PlusReqAct, items: PlusRequest | PlusRequest[]): DoubtState {
+  const list = Array.isArray(items) ? items : [items]
+  const [opening, setOpening] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [sent, setSent] = useState(false)
+  const open = (): void => {
+    setOpening(true)
+    setSent(false)
+    setErr(null)
+  }
+  const cancel = (): void => {
+    setOpening(false)
+    setNote('')
+    setErr(null)
+  }
+  const send = (): void => {
+    if (busy) return
+    const trimmed = note.trim()
+    const payload = trimmed ? { note: trimmed } : undefined
+    setBusy(true)
+    setErr(null)
+    void (async () => {
+      let firstErr: string | null = null
+      for (const it of list) {
+        const r = await act(it, 'discuss', payload)
+        if (!r.ok && firstErr === null) firstErr = r.message ?? t('reqErrUnknown')
+      }
+      setBusy(false)
+      if (firstErr !== null) {
+        setErr(firstErr)
+        return
+      }
+      setOpening(false)
+      setNote('')
+      setSent(true)
+    })()
+  }
+  return { opening, note, setNote, open, cancel, send, busy, err, sent }
+}
+
+/** 常态底栏那颗「有疑问」（点了才展开输入）。 */
+export function DoubtButton({ d }: { d: DoubtState }): React.JSX.Element {
+  return (
+    <button type="button" className="btn btn--line mx-btn" disabled={d.busy} onClick={d.open}>
+      {t('reqDoubt')}
+    </button>
+  )
+}
+
+/** 「有疑问」展开时的可选输入行（沿用驳回理由那行的骨架）。 */
+export function DoubtNote({ d }: { d: DoubtState }): React.JSX.Element {
+  return (
+    <label className="mx-req__row">
+      <span className="mx-req__k">{t('reqDoubtNote')}</span>
+      <input
+        className="mx-input"
+        value={d.note}
+        placeholder={t('reqDoubtPlaceholder')}
+        aria-label={t('reqDoubtPlaceholder')}
+        onChange={(e) => d.setNote(e.target.value)}
+      />
+    </label>
+  )
+}
+
+/** 「有疑问」展开时的底栏两颗：取消 / 发给我。 */
+export function DoubtFoot({ d }: { d: DoubtState }): React.JSX.Element {
+  return (
+    <>
+      <button type="button" className="btn btn--ghost mx-btn" disabled={d.busy} onClick={d.cancel}>
+        {t('cancel')}
+      </button>
+      <button type="button" className="btn btn--primary mx-btn" disabled={d.busy} onClick={d.send}>
+        <Send size={14} aria-hidden /> {t('reqDoubtSend')}
+      </button>
+    </>
   )
 }

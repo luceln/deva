@@ -56,6 +56,7 @@ import { useToast } from '../../components/ToastProvider'
 import { useDialog } from '../../components/DialogProvider'
 import { useChatActions } from '../../store/chat'
 import { reqErrorKey } from './RequirementCards'
+import { useDoubt, DoubtNote, DoubtFoot, DoubtButton } from './req-cards-shared'
 
 type ReqDecisionBlock = Extract<ChatBlock, { kind: 'reqdecision' }>
 type ReqAdvanceBlock = Extract<ChatBlock, { kind: 'reqadvance' }>
@@ -349,6 +350,8 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
   const checked = (id: string): boolean => picked[id] ?? true
   const targets = rows.filter((d) => checked(d.id))
   const allChecked = rows.length > 0 && targets.length === rows.length
+  /** 「有疑问」(#240)：对**勾选项**逐条 `discuss`（与「确认」同一批），不结案、卡仍在停等后端回执。 */
+  const doubt = useDoubt(targets.map((d) => d.id))
 
   /**
    * 逐条串行处置（`resolveReq` 整段同步，串行即可，不用事务）。
@@ -518,37 +521,46 @@ export function DecisionBatchCard({ group }: { group: DecisionGroup }): React.JS
               </li>
             ))}
           </ul>
+          {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
           <div className="autotaskcard__cfoot">
-            {/* 全选 / 取消全选放**底栏最左**，靠 `margin-right: auto` 把右侧按钮推开——
-                照结项卡 `.reqcard__co-reanalyze` 的写法。原来它单独占一行（`.reqbatch__bar`），
-                32px 高、只装一个 66px 的按钮，把卡头和候选列表之间切出一道空白。 */}
-            <button
-              className="btn btn--ghost btn--sm reqbatch__selectall"
-              disabled={busy}
-              onClick={() => {
-                const next: Record<string, boolean> = { ...picked }
-                for (const d of rows) next[d.id] = !allChecked
-                setPicked(next)
-              }}
-            >
-              {allChecked ? t('cf.board.decisionBatchUnselectAll') : t('cf.board.decisionBatchSelectAll')}
-            </button>
-            {Object.keys(failed).length > 0 && (
-              <span className="reqbatch__failhint">
-                <X size={12} /> {n(t('cf.board.decisionBatchKeepTip'), Object.keys(failed).length)}
-              </span>
+            {doubt.opening ? (
+              <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
+            ) : (
+              <>
+                {/* 全选 / 取消全选放**底栏最左**，靠 `margin-right: auto` 把右侧按钮推开——
+                    照结项卡 `.reqcard__co-reanalyze` 的写法。原来它单独占一行（`.reqbatch__bar`），
+                    32px 高、只装一个 66px 的按钮，把卡头和候选列表之间切出一道空白。 */}
+                <button
+                  className="btn btn--ghost btn--sm reqbatch__selectall"
+                  disabled={busy}
+                  onClick={() => {
+                    const next: Record<string, boolean> = { ...picked }
+                    for (const d of rows) next[d.id] = !allChecked
+                    setPicked(next)
+                  }}
+                >
+                  {allChecked ? t('cf.board.decisionBatchUnselectAll') : t('cf.board.decisionBatchSelectAll')}
+                </button>
+                {Object.keys(failed).length > 0 && (
+                  <span className="reqbatch__failhint">
+                    <X size={12} /> {n(t('cf.board.decisionBatchKeepTip'), Object.keys(failed).length)}
+                  </span>
+                )}
+                {/* 否决在左、确认在右：破坏性操作靠里，主操作在末尾（与单卡 `RequirementCards` 的排布一致）。
+                    「有疑问」插在否决与确认之间：同样只作用于勾选项、同样不结案。 */}
+                <button className="btn btn--sm" disabled={busy} onClick={() => void rejectAll()}>
+                  <X size={13} /> {n(t('cf.board.decisionBatchReject'), rows.length)}
+                </button>
+                <DoubtButton busy={busy || targets.length === 0} onClick={doubt.open} />
+                <button
+                  className="btn btn--primary btn--sm"
+                  disabled={busy || targets.length === 0}
+                  onClick={() => void run('accept', targets)}
+                >
+                  <Check size={13} /> {n(t('cf.board.decisionBatchConfirm'), targets.length)}
+                </button>
+              </>
             )}
-            {/* 否决在左、确认在右：破坏性操作靠里，主操作在末尾（与单卡 `RequirementCards` 的排布一致）。 */}
-            <button className="btn btn--sm" disabled={busy} onClick={() => void rejectAll()}>
-              <X size={13} /> {n(t('cf.board.decisionBatchReject'), rows.length)}
-            </button>
-            <button
-              className="btn btn--primary btn--sm"
-              disabled={busy || targets.length === 0}
-              onClick={() => void run('accept', targets)}
-            >
-              <Check size={13} /> {n(t('cf.board.decisionBatchConfirm'), targets.length)}
-            </button>
           </div>
         </>
       )}

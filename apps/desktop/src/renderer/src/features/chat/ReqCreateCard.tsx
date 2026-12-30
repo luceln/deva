@@ -7,7 +7,7 @@ import {
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { type ChatBlock, useChatActions } from '../../store/chat'
-import { fillVars, reqErrorKey, DoneCardHead, DoneCardRows } from './req-cards-shared'
+import { fillVars, reqErrorKey, DoneCardHead, DoneCardRows, useDoubt, DoubtNote, DoubtFoot, DoubtButton } from './req-cards-shared'
 
 /**
  * B. 建卡确认卡：AI 在会话里提议一个**新**需求（从无到有），等用户核对后建卡 + 认领本会话。
@@ -65,6 +65,8 @@ export function ReqCreateCard({
       )
   /** 请求中：防双击（第二次点击不发请求）。失败后放开，卡回到可重试。 */
   const [busy, setBusy] = useState(false)
+  /** 「有疑问」(#240)：点它不结案，露出可选输入 +「发给我」，把这张卡当上下文发回 AI 让它反问。 */
+  const doubt = useDoubt(block.id)
 
   /** 失败提示：就地一行（卡不翻页、不退化成终态）。 */
   const [err, setErr] = useState<string | null>(null)
@@ -175,17 +177,25 @@ export function ReqCreateCard({
         {dupHint && <p className="reqcard__hint">{dupHint}</p>}
         {/* 失败原因：就地一行，卡留在待确认可重试（stale 时这里是后端那句「已有 #N…」）。 */}
         {err && <p className="reqcard__hint">{err}</p>}
+        {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
         <div className="autotaskcard__actions reqcard__actions">
-          <button className="btn btn--sm" disabled={busy} onClick={() => void decide('dismiss')}>
-            <X size={13} /> {t('cf.board.createDecline')}
-          </button>
-          <button
-            className="btn btn--primary btn--sm"
-            disabled={busy || !title.trim()}
-            onClick={() => void decide('create')}
-          >
-            <Check size={13} /> {t('cf.board.createAccept')}
-          </button>
+          {doubt.opening ? (
+            <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
+          ) : (
+            <>
+              <button className="btn btn--sm" disabled={busy} onClick={() => void decide('dismiss')}>
+                <X size={13} /> {t('cf.board.createDecline')}
+              </button>
+              <DoubtButton busy={busy} onClick={doubt.open} />
+              <button
+                className="btn btn--primary btn--sm"
+                disabled={busy || !title.trim()}
+                onClick={() => void decide('create')}
+              >
+                <Check size={13} /> {t('cf.board.createAccept')}
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>

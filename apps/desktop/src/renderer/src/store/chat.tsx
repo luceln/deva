@@ -561,6 +561,11 @@ interface ResolveReqPayload {
    * 主进程落成卡上一条 `rollback` 留痕评论；往前推进忽略本字段（与协议 `ChatResolveReqPayload.reason` 同义）。
    */
   reason?: string
+  /**
+   * 「有疑问」(#240) 发回 AI 的一句话（可空）：`discuss` 决策时随载荷带上，让 AI 拿这张卡当上下文来反问。
+   * 与协议 `ChatResolveReqPayload.note` 同义。空串不带。
+   */
+  note?: string
 }
 
 interface ChatContextValue {
@@ -784,12 +789,12 @@ interface ChatContextValue {
    *
    * 终态同时会由主进程广播的 `card_resolved`（`card: 'req'`）推到别的窗口，本端不等它。
    *
-   * `decision` 里的 `'closeout'`（G 结项卡）主进程那一单会并进 `shared` 的 `ReqDecision`；
-   * 在那之前这里先放宽（TODO: 主进程合入后删掉 `| 'closeout'`，改用 `ReqDecision`）。
+   * `ReqDecision` 已含 `'closeout'`（G 结项卡）与 `'discuss'`（#240 有疑问，非终态）——直接用协议类型，
+   * 不再在渲染层放宽。
    */
   resolveReq: (
     toolUseId: string,
-    decision: ReqDecision | 'closeout',
+    decision: ReqDecision,
     payload?: ResolveReqPayload
   ) => Promise<ResolveReqResult>
   /**
@@ -801,7 +806,7 @@ interface ChatContextValue {
   resolveMemberReq: (
     sid: string,
     toolUseId: string,
-    decision: ReqDecision | 'closeout',
+    decision: ReqDecision,
     payload?: ResolveReqPayload
   ) => Promise<ResolveReqResult>
   /** 当前会话的待办清单状态（输入框上方的进度胶囊 + 清单面板）。无进行中的清单时 active 为 null。 */
@@ -3482,7 +3487,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
      */
     const resolveReq = async (
       toolUseId: string,
-      decision: ReqDecision | 'closeout',
+      decision: ReqDecision,
       payload?: ResolveReqPayload
     ): Promise<ResolveReqResult> => {
       const sid = sessionIdRef.current
@@ -3491,7 +3496,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
         window.deva.chat.resolveReq as (
           sid: string,
           toolUseId: string,
-          decision: ReqDecision | 'closeout',
+          decision: ReqDecision,
           payload?: ResolveReqPayload
         ) => Promise<ResolveReqResult>
       )(sid, toolUseId, decision, payload)
@@ -3537,14 +3542,14 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     const resolveMemberReq = async (
       memberSid: string,
       toolUseId: string,
-      decision: ReqDecision | 'closeout',
+      decision: ReqDecision,
       payload?: ResolveReqPayload
     ): Promise<ResolveReqResult> => {
       const res = await (
         window.deva.chat.resolveReq as (
           sid: string,
           toolUseId: string,
-          decision: ReqDecision | 'closeout',
+          decision: ReqDecision,
           payload?: ResolveReqPayload
         ) => Promise<ResolveReqResult>
       )(memberSid, toolUseId, decision, payload)

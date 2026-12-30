@@ -5,7 +5,7 @@ import { useToast } from '../../components/ToastProvider'
 import { Select } from '../../components/Select'
 import { type ChatBlock, useChatActions } from '../../store/chat'
 import { BOARD_COLUMN_ORDER, type BoardColumn } from '../../../../shared/board-protocol'
-import { PendingCardHead, fillTo, reqErrorKey } from './req-cards-shared'
+import { PendingCardHead, fillTo, reqErrorKey, useDoubt, DoubtNote, DoubtFoot, DoubtButton } from './req-cards-shared'
 
 /* ─────────────────────── F. 列推进确认卡（新增） ─────────────────────── */
 
@@ -66,6 +66,8 @@ export function ReqAdvanceCard({
   const [backReason, setBackReason] = useState('')
   /** 详情默认收起（#50 第二步）：默认只露「从 A → 到 B」一行 + 底栏按钮，依据与推进门收进展开态。 */
   const [detailOpen, setDetailOpen] = useState(false)
+  /** 「有疑问」(#240)：点它不结案，露出可选输入 +「发给我」，把这张卡当上下文发回 AI 让它反问。 */
+  const doubt = useDoubt(block.id)
   const fromIdx = BOARD_COLUMN_ORDER.indexOf(block.from as BoardColumn)
   /** 选中的目标列早于当前列 = 真正回退（只有这时才出原因输入、才传 `reason`）。 */
   const isBack = fromIdx >= 0 && BOARD_COLUMN_ORDER.indexOf(selectedTarget) < fromIdx
@@ -265,13 +267,21 @@ export function ReqAdvanceCard({
       )}
       </div>
       {err && <p className="reqcard__hint">{err}</p>}
+      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
       <div className="autotaskcard__cfoot">
-        <button className="btn btn--sm" disabled={busy} onClick={() => void decide('hold')}>
-          {t('cf.board.advanceHold')}
-        </button>
-        <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('advance')}>
-          <Check size={13} /> {t(isBack ? 'cf.board.advanceBackAccept' : 'cf.board.advanceAccept')}
-        </button>
+        {doubt.opening ? (
+          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
+        ) : (
+          <>
+            <button className="btn btn--sm" disabled={busy} onClick={() => void decide('hold')}>
+              {t('cf.board.advanceHold')}
+            </button>
+            <DoubtButton busy={busy} onClick={doubt.open} />
+            <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('advance')}>
+              <Check size={13} /> {t(isBack ? 'cf.board.advanceBackAccept' : 'cf.board.advanceAccept')}
+            </button>
+          </>
+        )}
       </div>
     </div>
   )

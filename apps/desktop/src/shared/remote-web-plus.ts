@@ -79,7 +79,7 @@ export type PlusThinkingError = 'invalid' | 'not-found' | 'too-large' | 'error'
  * （B = create/dismiss、C = confirm/cancel、D = accept/reject、F = advance/hold、G = closeout/cancel、
  * H/I = accept/cancel），手机端不必自己记这张表，也不可能把 decision 送错卡种。
  */
-export type PlusReqChoice = 'accept' | 'reject' | 'hold'
+export type PlusReqChoice = 'accept' | 'reject' | 'hold' | 'discuss'
 
 /** 待确认请求块：会话需求卡的七种（B/C/D/F/G/H/I，直接复用 DisplayBlock 的 req* 分支类型）。 */
 export type PlusRequestBlock =

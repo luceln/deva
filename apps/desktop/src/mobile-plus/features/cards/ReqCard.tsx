@@ -6,7 +6,7 @@ import { t } from '../../strings'
 import type { PlusReqAct, PlusReqChoice, PlusReqCorrectionBlock, PlusReqPayload, PlusRequest } from '../../plus-types'
 import { colLabel, type MobileCol } from '../board/board-model'
 import { KnowledgeCard, ResearchCard } from './ReqKnowledgeCard'
-import { CardShell, Row, useDecide } from './ReqShell'
+import { CardShell, DoubtButton, DoubtFoot, DoubtNote, Row, useDecide, useDoubt } from './ReqShell'
 
 /**
  * 会话内的需求确认卡（停靠区里那一批）：
@@ -52,6 +52,7 @@ function PlainCard({
   const b = item.block
   const [open, setOpen] = useState(true)
   const { busy, err, run } = useDecide(act, item)
+  const doubt = useDoubt(act, item)
   if (b.kind !== 'reqcard' && b.kind !== 'reqdraft' && b.kind !== 'reqadvance') return <></>
   const isAdvance = b.kind === 'reqadvance'
   const seq = 'seq' in b ? b.seq : undefined
@@ -65,25 +66,30 @@ function PlainCard({
       open={open}
       onToggle={() => setOpen((v) => !v)}
       acts={
-        <>
-          {cardId && onOpenCard && (
-            <button type="button" className="btn btn--ghost mx-btn" onClick={() => onOpenCard(cardId)}>
-              {t('reqViewCard')}
+        doubt.opening ? (
+          <DoubtFoot d={doubt} />
+        ) : (
+          <>
+            {cardId && onOpenCard && (
+              <button type="button" className="btn btn--ghost mx-btn" onClick={() => onOpenCard(cardId)}>
+                {t('reqViewCard')}
+              </button>
+            )}
+            <DoubtButton d={doubt} />
+            {isAdvance ? (
+              <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={() => run('hold')}>
+                {t('boardAdvanceHold')}
+              </button>
+            ) : (
+              <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={() => run('reject')}>
+                {t('reqReject')}
+              </button>
+            )}
+            <button type="button" className="btn btn--primary mx-btn" disabled={busy} onClick={() => run('accept')}>
+              {acceptLabel(b)}
             </button>
-          )}
-          {isAdvance ? (
-            <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={() => run('hold')}>
-              {t('boardAdvanceHold')}
-            </button>
-          ) : (
-            <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={() => run('reject')}>
-              {t('reqReject')}
-            </button>
-          )}
-          <button type="button" className="btn btn--primary mx-btn" disabled={busy} onClick={() => run('accept')}>
-            {acceptLabel(b)}
-          </button>
-        </>
+          </>
+        )
       }
     >
       {b.kind === 'reqcard' && (
@@ -97,11 +103,18 @@ function PlainCard({
       {b.kind === 'reqdraft' && (
         <>
           <Row k={t('boardStage')} v={b.columnLabel} />
-          <Row k={t('reqSession')} v={b.sessionTitle} />
+          {b.claim === false ? (
+            <Row k={t('reqKind')} v={t('reqDraftNoClaim')} />
+          ) : (
+            <Row k={t('reqSession')} v={b.sessionTitle} />
+          )}
           {b.error && <Row k={t('reqErr')} v={b.error} />}
         </>
       )}
       {b.kind === 'reqadvance' && <AdvanceDetail b={b} />}
+      {doubt.opening && <DoubtNote d={doubt} />}
+      {doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
+      {doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
       {err && <Row k={t('reqErr')} v={err} />}
     </CardShell>
   )
@@ -163,6 +176,7 @@ function DecisionCard({
   const [rejecting, setRejecting] = useState(false)
   const [reason, setReason] = useState('')
   const { busy, err, run } = useDecide(act, item)
+  const doubt = useDoubt(act, item)
   const decide = (choice: PlusReqChoice, payload?: PlusReqPayload): void => run(choice, payload)
   return (
     <CardShell
@@ -173,7 +187,9 @@ function DecisionCard({
       open={open}
       onToggle={() => setOpen((v) => !v)}
       acts={
-        rejecting ? (
+        doubt.opening ? (
+          <DoubtFoot d={doubt} />
+        ) : rejecting ? (
           <>
             <button type="button" className="btn btn--ghost mx-btn" disabled={busy} onClick={() => setRejecting(false)}>
               {t('cancel')}
@@ -189,6 +205,7 @@ function DecisionCard({
           </>
         ) : (
           <>
+            <DoubtButton d={doubt} />
             <button
               type="button"
               className="btn btn--line mx-btn"
@@ -247,6 +264,9 @@ function DecisionCard({
           />
         </label>
       )}
+      {doubt.opening && <DoubtNote d={doubt} />}
+      {doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
+      {doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
       {err && <Row k={t('reqErr')} v={err} />}
     </CardShell>
   )
@@ -282,6 +302,8 @@ export function BatchDecisionCard({
   const targets = rows.filter((x) => checked(x.block.id))
   const allChecked = rows.length > 0 && targets.length === rows.length
   const toggle = (id: string): void => setPicked((cur) => ({ ...cur, [id]: !checked(id) }))
+  // 「有疑问」对勾选项生效（与「确认」同一批）：把勾选的候选一起发回 AI，卡不动。
+  const doubt = useDoubt(act, targets)
 
   const run = async (choice: 'accept' | 'reject', list: PlusRequest[]): Promise<void> => {
     if (busy || list.length === 0) return
@@ -403,35 +425,52 @@ export function BatchDecisionCard({
               )
             })}
           </div>
+          {doubt.opening && <DoubtNote d={doubt} />}
+          {doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
+          {doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
           <div className="mx-batch__foot">
-            <button
-              type="button"
-              className="btn btn--ghost mx-btn mx-batch__all"
-              disabled={busy}
-              onClick={() => {
-                const next = { ...picked }
-                for (const x of rows) next[x.block.id] = !allChecked
-                setPicked(next)
-              }}
-            >
-              {allChecked ? t('decisionBatchUnselectAll') : t('decisionBatchSelectAll')}
-            </button>
-            {Object.keys(failed).length > 0 && (
-              <span className="mx-row__meta">
-                <X size={12} aria-hidden /> {t('decisionBatchKeepTip')}
-              </span>
+            {doubt.opening ? (
+              <DoubtFoot d={doubt} />
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn btn--ghost mx-btn mx-batch__all"
+                  disabled={busy}
+                  onClick={() => {
+                    const next = { ...picked }
+                    for (const x of rows) next[x.block.id] = !allChecked
+                    setPicked(next)
+                  }}
+                >
+                  {allChecked ? t('decisionBatchUnselectAll') : t('decisionBatchSelectAll')}
+                </button>
+                {Object.keys(failed).length > 0 && (
+                  <span className="mx-row__meta">
+                    <X size={12} aria-hidden /> {t('decisionBatchKeepTip')}
+                  </span>
+                )}
+                <button type="button" className="btn btn--danger mx-btn" disabled={busy} onClick={() => setConfirmReject(true)}>
+                  <X size={13} aria-hidden /> {t('decisionBatchReject', { n: rows.length })}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--line mx-btn"
+                  disabled={busy || targets.length === 0}
+                  onClick={doubt.open}
+                >
+                  {t('reqDoubt')}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--primary mx-btn"
+                  disabled={busy || targets.length === 0}
+                  onClick={() => void run('accept', targets)}
+                >
+                  <Check size={13} aria-hidden /> {t('decisionBatchConfirm', { n: targets.length })}
+                </button>
+              </>
             )}
-            <button type="button" className="btn btn--danger mx-btn" disabled={busy} onClick={() => setConfirmReject(true)}>
-              <X size={13} aria-hidden /> {t('decisionBatchReject', { n: rows.length })}
-            </button>
-            <button
-              type="button"
-              className="btn btn--primary mx-btn"
-              disabled={busy || targets.length === 0}
-              onClick={() => void run('accept', targets)}
-            >
-              <Check size={13} aria-hidden /> {t('decisionBatchConfirm', { n: targets.length })}
-            </button>
           </div>
         </>
       )}
@@ -486,6 +525,7 @@ function CloseoutCard({
 }): React.JSX.Element {
   const [open, setOpen] = useState(true)
   const { busy, err, run } = useDecide(act, item)
+  const doubt = useDoubt(act, item)
   const initial = (): CloseoutGroups => {
     const g: CloseoutGroups = {
       stable1: [...b.groups.stable1],
@@ -573,14 +613,19 @@ function CloseoutCard({
       open={open}
       onToggle={() => setOpen((v) => !v)}
       acts={
-        <>
-          <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={() => run('reject')}>
-            {t('cancel')}
-          </button>
-          <button type="button" className="btn btn--primary mx-btn" disabled={busy} onClick={() => run('accept', { groups: cleaned() })}>
-            <Check size={14} aria-hidden /> {t('boardCloseoutConfirm')}
-          </button>
-        </>
+        doubt.opening ? (
+          <DoubtFoot d={doubt} />
+        ) : (
+          <>
+            <DoubtButton d={doubt} />
+            <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={() => run('reject')}>
+              {t('cancel')}
+            </button>
+            <button type="button" className="btn btn--primary mx-btn" disabled={busy} onClick={() => run('accept', { groups: cleaned() })}>
+              <Check size={14} aria-hidden /> {t('boardCloseoutConfirm')}
+            </button>
+          </>
+        )
       }
     >
       {b.error ? (
@@ -625,6 +670,9 @@ function CloseoutCard({
           )
         })}
       </div>
+      {doubt.opening && <DoubtNote d={doubt} />}
+      {doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
+      {doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
       {err && <Row k={t('reqErr')} v={err} />}
     </CardShell>
   )

@@ -8,7 +8,15 @@ import {
 } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
 import type { ChatBlock } from '../../store/chat'
-import { PendingDetailToggle, reqTerminalStatus, useReqResolve } from './req-cards-shared'
+import {
+  PendingDetailToggle,
+  reqTerminalStatus,
+  useReqResolve,
+  useDoubt,
+  DoubtNote,
+  DoubtFoot,
+  DoubtButton
+} from './req-cards-shared'
 
 /* ─────────────────────── D. 决策候选确认卡 ─────────────────────── */
 
@@ -39,6 +47,8 @@ export function ReqDecisionCard({
   const [rejectReason, setRejectReason] = useState('')
   /** 详情默认收起（#50 第二步）：默认只露结论一行 + 底栏按钮，阶段 / 理由 / 所属卡 / 被否方案收进展开态。 */
   const [detailOpen, setDetailOpen] = useState(false)
+  /** 「有疑问」(#240)：点它不结案，露出可选输入 +「发给我」，把这张卡当上下文发回 AI 让它反问。 */
+  const doubt = useDoubt(block.id)
 
   /** 处置：D 卡的后端取值是 `accept` / `reject`；两条路各带各的载荷。
    *  `replace` 只在「这条候选带 replaces」时有意义：`true`/省略＝确认并让旧结论失效（确认取代），
@@ -71,6 +81,8 @@ export function ReqDecisionCard({
       successMessage: decision === 'accept' ? t('cf.board.decisionDone') : undefined
     })
   }
+
+  /** 「有疑问」→「发给我」由 `useDoubt` 统一处理（调 `resolveReq(id,'discuss',note)`，不结案）。 */
 
   if (status === 'rejected') {
     return (
@@ -208,8 +220,11 @@ export function ReqDecisionCard({
           </span>
         </div>
       )}
+      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
       <div className="autotaskcard__cfoot">
-        {rejecting ? (
+        {doubt.opening ? (
+          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
+        ) : rejecting ? (
           <>
             <button
               className="btn btn--sm btn--ghost"
@@ -233,6 +248,8 @@ export function ReqDecisionCard({
             <button className="btn btn--sm" disabled={busy} onClick={() => setRejecting(true)}>
               <X size={13} /> {t('cf.board.decisionRejectAction')}
             </button>
+            {/* 底栏第三颗「有疑问」——不结案，展开可选输入 + 「发给我」，把这张卡作为上下文发回 AI 让它反问。 */}
+            <DoubtButton busy={busy} onClick={doubt.open} />
             {/* 带 replaces：三颗——驳回 / 仅采纳新的 / 确认取代。无 replaces 时保持原来的
                 「驳回 / 确认入库」两颗（没有旧结论可顶掉，谈「取代」反而是假话）。 */}
             {block.replaces && (

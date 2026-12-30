@@ -182,13 +182,13 @@ export class RequestsFeed extends DeltaFeed<RequestsState, RequestsBaseline> {
  * 表里没有的组合（例如对 B 卡送 hold）= 这张卡不接受这个选择，回 `bad-action`，不猜。
  */
 const DECISION_OF: Record<ReqProposalSeed['kind'], Partial<Record<PlusReqChoice, ReqDecision>>> = {
-  reqcard: { accept: 'create', reject: 'dismiss' },
-  reqdraft: { accept: 'confirm', reject: 'cancel' },
-  reqdecision: { accept: 'accept', reject: 'reject' },
-  reqadvance: { accept: 'advance', reject: 'hold', hold: 'hold' },
-  reqcloseout: { accept: 'closeout', reject: 'cancel' },
-  reqknowledge: { accept: 'accept', reject: 'cancel' },
-  reqresearch: { accept: 'accept', reject: 'cancel' }
+  reqcard: { accept: 'create', reject: 'dismiss', discuss: 'discuss' },
+  reqdraft: { accept: 'confirm', reject: 'cancel', discuss: 'discuss' },
+  reqdecision: { accept: 'accept', reject: 'reject', discuss: 'discuss' },
+  reqadvance: { accept: 'advance', reject: 'hold', hold: 'hold', discuss: 'discuss' },
+  reqcloseout: { accept: 'closeout', reject: 'cancel', discuss: 'discuss' },
+  reqknowledge: { accept: 'accept', reject: 'cancel', discuss: 'discuss' },
+  reqresearch: { accept: 'accept', reject: 'cancel', discuss: 'discuss' }
 }
 
 /** 手机端送来的载荷只留 `ChatResolveReqPayload` 里的已知键，类型不对的丢掉（外部输入边界）。 */
@@ -196,7 +196,7 @@ function cleanPayload(raw: unknown): ChatResolveReqPayload | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const p = raw as Record<string, unknown>
   const out: ChatResolveReqPayload = {}
-  for (const k of ['rejectReason', 'title', 'description', 'conclusion', 'reason'] as const) {
+  for (const k of ['rejectReason', 'title', 'description', 'conclusion', 'reason', 'note'] as const) {
     if (typeof p[k] === 'string') out[k] = p[k]
   }
   if (p.replace === true || p.replace === false) out.replace = p.replace
@@ -230,7 +230,7 @@ export async function handlePlusResolveReq(
     const sid = typeof f.sid === 'string' ? f.sid : ''
     const reqId = typeof f.reqId === 'string' ? f.reqId : ''
     const choice = f.choice
-    if (choice !== 'accept' && choice !== 'reject' && choice !== 'hold') return reply({ ok: false, error: 'bad-action' })
+    if (choice !== 'accept' && choice !== 'reject' && choice !== 'hold' && choice !== 'discuss') return reply({ ok: false, error: 'bad-action' })
     const s = sid ? getSession(sid) : undefined
     if (!s) return reply({ ok: false, error: 'no-session' })
     const entry = reqId ? s.reqproposals?.[reqId] : undefined

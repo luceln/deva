@@ -1516,6 +1516,13 @@ export type ReqDecision =
   | 'hold'
   | 'closeout'
   /**
+   * 通用「讨论」中间态（#240）：用户对这张卡**有疑问、想先问清楚**。
+   *
+   * 不是终态：**不结案、不改边车 `status`（仍 `pending`）、不改 `messages` / `tool_result`**。
+   * 主进程投一条 `wake:true` 通知让 AI 接话，卡片留在停靠区可继续确认 / 驳回。覆盖所有卡 kind。
+   */
+  | 'discuss'
+  /**
    * G 结项卡专有：**同一张卡原地重算四组候选**。
    *
    * 不是终态、**不写板**、也不新增第二张卡：主进程把发起时那张提议卡的边车重置成 `pending` +
@@ -1593,6 +1600,11 @@ export interface ChatResolveReqPayload {
    * 门满足就再推一次。不填也能退（留痕写「未填原因」）。向前推进时本字段被忽略（依据沿用种子）。
    */
   reason?: string
+  /**
+   * `discuss`（#240）时用户附的一句**疑问**（可选）：随那条 wake 通知带给 AI，让它知道用户具体在问什么。
+   * 只陈述用户说的话，不替用户表态。其它 decision 忽略本字段。
+   */
+  note?: string
 }
 
 export type DisplayMessage =

@@ -97,7 +97,8 @@ import {
   textAdvanceBack,
   textAdvanceHold,
   textConfirmDraft,
-  textDecision
+  textDecision,
+  textDiscuss
 } from './board-notice'
 import { emit } from './chat-state'
 import { type StoredSession, getSession, save as saveProject } from './chat-store'
@@ -199,6 +200,23 @@ export function resolveReq(
   try {
     const caller = confirmedCaller(sessionId, toolUseId)
     const yes = AFFIRMATIVE.has(decision)
+
+    /*
+     * 通用「讨论」中间态（#240）：用户对这张卡**有疑问、想先问清楚**。
+     *
+     * 不是终态：**不写边车**（status 仍 `pending`）、**不改 `messages` / `tool_result`**、**不结案**。
+     * 只投一条 `wake:true` 通知让 AI 接话，卡片留在停靠区可继续确认 / 驳回。
+     *
+     * 放在各卡分派**之前**，所以对任意卡 kind 都成立（reqcard / reqdraft / reqdecision / reqadvance /
+     * reqcloseout / reqknowledge / reqresearch 全覆盖），不必每种卡各写一份。
+     */
+    if (decision === 'discuss') {
+      /* B 卡标题不在种子里（种子只定格项目 / 会话名 / 判重 / 描述），从那次工具入参补上，便于定位。 */
+      const input = toolInputOf(s, toolUseId)
+      const bTitle = entry.seed.kind === 'reqcard' && typeof input.title === 'string' ? input.title : undefined
+      queueBoardNotice(sessionId, { text: textDiscuss(entry.seed, payload?.note, bTitle), wake: true })
+      return { ok: true, status: 'pending' }
+    }
 
     switch (entry.seed.kind) {
       case 'reqcard':

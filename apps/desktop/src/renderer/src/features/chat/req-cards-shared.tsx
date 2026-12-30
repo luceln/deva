@@ -7,7 +7,7 @@
  */
 
 import { useState } from 'react'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown, Send } from 'lucide-react'
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { type ChatActions, useChatActions } from '../../store/chat'
@@ -185,6 +185,123 @@ export function useReqResolve(blockId: string): {
   return { busy, err, resolve }
 }
 
+/* ─────────────────────── 「有疑问」(#240) 共用骨架 ─────────────────────── */
+
+/**
+ * 「有疑问」中间态：**不结案**，露出一个可选输入 +「发给我」，把这张卡当作上下文发回 AI，让它反问。
+ *
+ * 五张确认卡（B/C/D/F/G）与批量决策卡都用这一套，不各写一遍。点「发给我」调
+ * `resolveReq(id, 'discuss', note)`（输入框可留空，空则不带 `note`）；**本地不收终态**——
+ * 卡仍 pending，等后端回执 / 后续广播（`discuss` 不是终态，AI 下一轮会带问题回来）。
+ *
+ * 传一个 id 数组即对多条一起 `discuss`（批量决策卡用：一次「有疑问」把整批候选一起发回）。
+ */
+export function useDoubt(blockIds: string | string[]): {
+  opening: boolean
+  note: string
+  setNote: (v: string) => void
+  open: () => void
+  cancel: () => void
+  send: () => void
+  busy: boolean
+} {
+  const { t } = useI18n()
+  const toast = useToast()
+  const { resolveReq } = useChatActions()
+  const [opening, setOpening] = useState(false)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const ids = Array.isArray(blockIds) ? blockIds : [blockIds]
+
+  const open = (): void => setOpening(true)
+  const cancel = (): void => {
+    setOpening(false)
+    setNote('')
+  }
+  const send = (): void => {
+    if (busy) return
+    const trimmed = note.trim()
+    const payload = trimmed ? { note: trimmed } : undefined
+    void (async () => {
+      setBusy(true)
+      let firstErr: string | null = null
+      /* 逐条串行（`resolveReq` 整段同步，串行即安全）；任一条失败优先报第一条的原因。 */
+      for (const id of ids) {
+        const res = await resolveReq(id, 'discuss', payload)
+        if (!res.ok && firstErr === null) firstErr = res.message || t(reqErrorKey(res.error))
+      }
+      setBusy(false)
+      if (firstErr !== null) {
+        toast.show({ variant: 'error', message: firstErr })
+        return
+      }
+      /* 成功：关闭输入、清空；**卡不动**（discuss 不结案），只告知已发回。 */
+      setOpening(false)
+      setNote('')
+      toast.show({ variant: 'success', message: t('cf.board.doubtSent') })
+    })()
+  }
+  return { opening, note, setNote, open, cancel, send, busy }
+}
+
+/** 「有疑问」展开时的可选输入行（`.autotaskcard__rows` 骨架，文本框压矮用 `.reqcard__co-edit`）。 */
+export function DoubtNote({
+  note,
+  onChange
+}: {
+  note: string
+  onChange: (v: string) => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <div className="autotaskcard__rows">
+      <span className="autotaskcard__k">{t('cf.board.doubtAction')}</span>
+      <span className="autotaskcard__v">
+        <textarea
+          className="cf-textarea reqcard__co-edit"
+          value={note}
+          placeholder={t('cf.board.doubtPlaceholder')}
+          onChange={(e) => onChange(e.target.value)}
+          autoFocus
+        />
+      </span>
+    </div>
+  )
+}
+
+/** 「有疑问」展开时的底栏两颗：取消 / 发给我。 */
+export function DoubtFoot({
+  busy,
+  onCancel,
+  onSend
+}: {
+  busy: boolean
+  onCancel: () => void
+  onSend: () => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <>
+      <button className="btn btn--sm btn--ghost" disabled={busy} onClick={onCancel}>
+        {t('cf.board.doubtCancel')}
+      </button>
+      <button className="btn btn--sm" disabled={busy} onClick={onSend}>
+        <Send size={13} /> {t('cf.board.doubtSend')}
+      </button>
+    </>
+  )
+}
+
+/** 常态底栏里的那颗「有疑问」（点了才展开输入）。 */
+export function DoubtButton({ busy, onClick }: { busy: boolean; onClick: () => void }): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <button className="btn btn--sm" disabled={busy} onClick={onClick}>
+      {t('cf.board.doubtAction')}
+    </button>
+  )
+}
+
 /**
  * H / I 两张待确认卡的同构底栏：就地失败提示 + 「取消 / 确认」两颗按钮。
  *
@@ -197,7 +314,8 @@ export function PendingCardFoot({
   cancelLabel,
   confirmLabel,
   onCancel,
-  onConfirm
+  onConfirm,
+  doubtButton
 }: {
   hint: string | null
   busy: boolean
@@ -205,6 +323,8 @@ export function PendingCardFoot({
   confirmLabel: string
   onCancel: () => void
   onConfirm: () => void
+  /** 可选的「有疑问」按钮（H/I 卡用）：插在取消与确认之间，不影响原有两颗。 */
+  doubtButton?: React.ReactNode
 }): React.JSX.Element {
   return (
     <>
@@ -213,6 +333,7 @@ export function PendingCardFoot({
         <button className="btn btn--sm" disabled={busy} onClick={onCancel}>
           {cancelLabel}
         </button>
+        {doubtButton}
         <button className="btn btn--primary btn--sm" disabled={busy} onClick={onConfirm}>
           <Check size={13} /> {confirmLabel}
         </button>

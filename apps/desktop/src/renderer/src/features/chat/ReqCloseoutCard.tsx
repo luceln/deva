@@ -12,7 +12,7 @@ import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { useDialog } from '../../components/DialogProvider'
 import { type ChatBlock, useChatActions } from '../../store/chat'
-import { PendingCardHead, fillVars, reqErrorKey } from './req-cards-shared'
+import { PendingCardHead, fillVars, reqErrorKey, useDoubt, DoubtNote, DoubtFoot, DoubtButton } from './req-cards-shared'
 
 /**
  * 结项四组的分区定义（`ReqCloseoutCard` 与卡详情「结项」只读页签 `BoardCloseoutPanel` 共用语义）。
@@ -79,6 +79,8 @@ export function ReqCloseoutCard({
     block.status === 'done' ? 'done' : block.status === 'held' ? 'held' : block.status === 'stale' ? 'stale' : 'pending'
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  /** 「有疑问」(#240)：点它不结案，露出可选输入 +「发给我」，把这张卡当上下文发回 AI 让它反问。 */
+  const doubt = useDoubt(block.id)
   /** 详情默认收起（#50 第二步）：默认只露「一句话摘要 + 底栏按钮」，四组候选表单收进展开态。 */
   const [detailOpen, setDetailOpen] = useState(false)
   /**
@@ -340,28 +342,36 @@ export function ReqCloseoutCard({
       </div>
 
       {err && <p className="reqcard__hint">{err}</p>}
+      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
 
-      {/* 底栏：重新分析（确认后真跑，busy 期间禁用）/ 取消 / 确认入库（唯一 primary）。 */}
+      {/* 底栏：重新分析（确认后真跑，busy 期间禁用）/ 取消 / 有疑问 / 确认入库（唯一 primary）。 */}
       <div className="autotaskcard__cfoot reqcard__co-foot">
-        <button
-          type="button"
-          className="btn btn--sm btn--ghost reqcard__co-reanalyze"
-          disabled={busy}
-          onClick={() => void reanalyze()}
-        >
-          <Sparkles size={13} /> {t('cf.board.closeoutReanalyze')}
-        </button>
-        <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void decide('cancel')}>
-          {t('cf.board.closeoutCancel')}
-        </button>
-        <button
-          type="button"
-          className="btn btn--primary btn--sm"
-          disabled={busy}
-          onClick={() => void decide('closeout')}
-        >
-          <Check size={13} /> {t('cf.board.closeoutConfirm')}
-        </button>
+        {doubt.opening ? (
+          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
+        ) : (
+          <>
+            <button
+              type="button"
+              className="btn btn--sm btn--ghost reqcard__co-reanalyze"
+              disabled={busy}
+              onClick={() => void reanalyze()}
+            >
+              <Sparkles size={13} /> {t('cf.board.closeoutReanalyze')}
+            </button>
+            <button type="button" className="btn btn--sm" disabled={busy} onClick={() => void decide('cancel')}>
+              {t('cf.board.closeoutCancel')}
+            </button>
+            <DoubtButton busy={busy} onClick={doubt.open} />
+            <button
+              type="button"
+              className="btn btn--primary btn--sm"
+              disabled={busy}
+              onClick={() => void decide('closeout')}
+            >
+              <Check size={13} /> {t('cf.board.closeoutConfirm')}
+            </button>
+          </>
+        )}
       </div>
     </div>
   )

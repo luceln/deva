@@ -3,7 +3,7 @@ import { BookPlus, Check, Telescope } from 'lucide-react'
 import type { KnowledgeSourceKind, ReqKnowledgeBlock, ReqResearchBlock } from '../../../shared/chat-protocol'
 import { t } from '../../strings'
 import type { PlusReqAct, PlusRequest } from '../../plus-types'
-import { CardShell, Row, useDecide } from './ReqShell'
+import { CardShell, DoubtButton, DoubtFoot, DoubtNote, Row, useDecide, useDoubt, type DoubtState } from './ReqShell'
 
 const SOURCE_KIND_KEY: Record<
   KnowledgeSourceKind,
@@ -39,15 +39,19 @@ function DecideButtons({
   busy,
   acceptLabel,
   onReject,
-  onAccept
+  onAccept,
+  doubt
 }: {
+  doubt: DoubtState
   busy: boolean
   acceptLabel: string
   onReject: () => void
   onAccept: () => void
 }): React.JSX.Element {
+  if (doubt.opening) return <DoubtFoot d={doubt} />
   return (
     <>
+      <DoubtButton d={{ ...doubt, busy: busy || doubt.busy }} />
       <button type="button" className="btn btn--line mx-btn" disabled={busy} onClick={onReject}>
         {t('cancel')}
       </button>
@@ -70,6 +74,7 @@ export function KnowledgeCard({
 }): React.JSX.Element {
   const [open, setOpen] = useState(true)
   const { busy, err, run } = useDecide(act, item)
+  const doubt = useDoubt(act, item)
   const status = b.status ?? 'pending'
   const terminal = status === 'accepted' || status === 'rejected' || status === 'stale'
   const shownErr = err ?? b.error ?? null
@@ -91,7 +96,8 @@ export function KnowledgeCard({
           <span className="mx-row__meta">{terminalText}</span>
         ) : (
           <DecideButtons
-            busy={busy}
+            doubt={doubt}
+            busy={busy || doubt.busy}
             acceptLabel={t('knowledgeAccept')}
             onReject={() => run('reject')}
             onAccept={() => run('accept')}
@@ -119,6 +125,9 @@ export function KnowledgeCard({
         <p className="mx-row__meta">{t('knowledgeDupHint', { title: b.dupOf.title, id: b.dupOf.id })}</p>
       )}
       {b.supersedes && <p className="mx-row__meta">{t('knowledgeSupersedesHint', { id: b.supersedes })}</p>}
+      {!terminal && doubt.opening && <DoubtNote d={doubt} />}
+      {!terminal && doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
+      {!terminal && doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
       {shownErr && <Row k={t('reqErr')} v={shownErr} />}
     </CardShell>
   )
@@ -136,6 +145,7 @@ export function ResearchCard({
 }): React.JSX.Element {
   const [open, setOpen] = useState(true)
   const { busy, err, run } = useDecide(act, item)
+  const doubt = useDoubt(act, item)
   const status = b.status ?? 'pending'
   const terminal = status === 'accepted' || status === 'rejected'
   const shownErr = err ?? b.error ?? null
@@ -152,7 +162,8 @@ export function ResearchCard({
           <span className="mx-row__meta">{status === 'accepted' ? t('researchDone') : t('researchCanceled')}</span>
         ) : (
           <DecideButtons
-            busy={busy}
+            doubt={doubt}
+            busy={busy || doubt.busy}
             acceptLabel={t('researchAccept')}
             onReject={() => run('reject')}
             onAccept={() => run('accept')}
@@ -186,6 +197,9 @@ export function ResearchCard({
         />
       )}
       <Row k={t('researchRowRounds')} v={t('researchRoundsValue', { n: b.maxRounds })} />
+      {!terminal && doubt.opening && <DoubtNote d={doubt} />}
+      {!terminal && doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
+      {!terminal && doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
       {shownErr && <Row k={t('reqErr')} v={shownErr} />}
     </CardShell>
   )

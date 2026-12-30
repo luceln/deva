@@ -6,7 +6,16 @@ import {
 import { useI18n } from '../../i18n/i18n'
 import { useToast } from '../../components/ToastProvider'
 import { type ChatBlock, useChatActions } from '../../store/chat'
-import { reqErrorKey, DoneCardHead, DoneCardRows, PendingCardHead } from './req-cards-shared'
+import {
+  reqErrorKey,
+  DoneCardHead,
+  DoneCardRows,
+  PendingCardHead,
+  useDoubt,
+  DoubtNote,
+  DoubtFoot,
+  DoubtButton
+} from './req-cards-shared'
 
 /* ─────────────────────── C. 草稿转正确认卡（内联版） ─────────────────────── */
 
@@ -36,6 +45,8 @@ export function ReqDraftCard({
   const [err, setErr] = useState<string | null>(null)
   /** 详情默认收起（#50 第二步：默认只露「一句话结论 + 按钮」）。 */
   const [detailOpen, setDetailOpen] = useState(false)
+  /** 「有疑问」(#240)：点它不结案，露出可选输入 +「发给我」，把这张卡当上下文发回 AI 让它反问。 */
+  const doubt = useDoubt(block.id)
   /** `claim === false` = 仅转正、不认领：卡上不显示会话名，改「仅转正，未认领」。 */
   const noClaim = block.claim === false
 
@@ -60,6 +71,8 @@ export function ReqDraftCard({
     setErr(msg)
     toast.show({ variant: 'error', message: msg })
   }
+
+  /** 「有疑问」→「发给我」由 `useDoubt` 统一处理（调 `resolveReq(id,'discuss',note)`，不结案）。 */
 
   if (status === 'cancelled') {
     return (
@@ -131,13 +144,21 @@ export function ReqDraftCard({
         </div>
       </div>
       {err && <p className="reqcard__hint">{err}</p>}
+      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
       <div className="autotaskcard__cfoot">
-        <button className="btn btn--sm" disabled={busy} onClick={() => void decide('cancel')}>
-          {t('cf.board.draftCancel')}
-        </button>
-        <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('confirm')}>
-          <Check size={13} /> {t('cf.board.draftConfirm')}
-        </button>
+        {doubt.opening ? (
+          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
+        ) : (
+          <>
+            <button className="btn btn--sm" disabled={busy} onClick={() => void decide('cancel')}>
+              {t('cf.board.draftCancel')}
+            </button>
+            <DoubtButton busy={busy} onClick={doubt.open} />
+            <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('confirm')}>
+              <Check size={13} /> {t('cf.board.draftConfirm')}
+            </button>
+          </>
+        )}
       </div>
     </div>
   )

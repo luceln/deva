@@ -70,7 +70,7 @@ export interface PlusRequest {
 }
 
 /** 确认卡上的三种处置：确认 / 驳回 / 先不动。 */
-export type PlusReqChoice = 'accept' | 'reject' | 'hold'
+export type PlusReqChoice = 'accept' | 'reject' | 'hold' | 'discuss'
 
 /**
  * 处置时附带的载荷（电脑端 `ChatResolveReqPayload` 里手机用得到的那几项）：
@@ -82,6 +82,11 @@ export interface PlusReqPayload {
   replace?: boolean
   rejectReason?: string
   groups?: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }
+  /**
+   * `discuss`（#240）时用户附的一句疑问（可选）：随那条 wake 通知带给 AI，让它知道用户具体在问什么。
+   * 可留空；其它 decision 忽略本字段。
+   */
+  note?: string
 }
 
 export type PlusReqAct = (

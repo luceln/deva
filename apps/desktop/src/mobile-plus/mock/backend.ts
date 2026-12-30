@@ -309,8 +309,20 @@ export class MockBackend implements MockBridge, MockLinkHost {
     return { ok: false, message }
   }
 
-  private async handleReq(item: PlusRequest, choice: string, payload?: { replace?: boolean; rejectReason?: string; groups?: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] } }): Promise<{ ok: boolean; message?: string }> {
+  private async handleReq(item: PlusRequest, choice: string, payload?: { replace?: boolean; rejectReason?: string; note?: string; groups?: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] } }): Promise<{ ok: boolean; message?: string }> {
     const b = item.block
+    // 「有疑问」(#240)：不结案，卡留在停等列表里，AI 下一轮带问题回来。mock 只回 ok、不动卡。
+    if (choice === 'discuss') return { ok: true }
+    if (b.kind === 'reqknowledge' || b.kind === 'reqresearch') {
+      if (choice !== 'accept' && choice !== 'reject') return { ok: true }
+      this.requestsState = this.requestsState.map((request) =>
+        request.block.id === b.id
+          ? { ...request, block: { ...b, status: choice === 'accept' ? 'accepted' : 'rejected' } }
+          : request
+      )
+      this.notify()
+      return { ok: true }
+    }
     if (b.kind === 'reqcloseout') {
       if (choice === 'reject') {
         this.removeRequest(b.id)
@@ -358,7 +370,7 @@ export class MockBackend implements MockBridge, MockLinkHost {
         const c = this.boardState.cards.find((x) => x.seq === b.seq)
         if (!c) return this.fail(t('boardCorrectionUnknownCard'))
         this.act.confirmDraft(c.id)
-        this.act.claim(c.id, item.sid, b.sessionTitle)
+        if (b.claim !== false) this.act.claim(c.id, item.sid, b.sessionTitle)
       }
       this.removeRequest(b.id)
       return { ok: true }

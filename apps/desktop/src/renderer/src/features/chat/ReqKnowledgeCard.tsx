@@ -9,7 +9,11 @@ import {
   useReqResolve,
   DoneCardHead,
   PendingCardHead,
-  PendingCardFoot
+  PendingCardFoot,
+  useDoubt,
+  DoubtNote,
+  DoubtFoot,
+  DoubtButton
 } from './req-cards-shared'
 
 /* ─────────────────────── H. 知识入库提议卡（#106） ─────────────────────── */
@@ -63,6 +67,8 @@ export function ReqKnowledgeCard({
     block.status === 'stale' ? 'stale' : reqTerminalStatus(block.status)
   /** 详情默认收起（#50 第二步：默认只露正文 + 按钮，标签 / 来源 / 提示收进展开态）。 */
   const [detailOpen, setDetailOpen] = useState(false)
+  /** 「有疑问」(#240)：不结案，露出可选输入 +「发给我」，把这张卡当上下文发回 AI 让它反问。 */
+  const doubt = useDoubt(block.id)
 
   /** 来源一行：种类名 + 该种类对应的指针（卡号 / 路径:行 / 记忆 id / URL），都没指针时只写种类。 */
   const src = block.source
@@ -173,14 +179,22 @@ export function ReqKnowledgeCard({
           )}
         </div>
       </div>
-      <PendingCardFoot
-        hint={shownErr}
-        busy={busy}
-        cancelLabel={t('cf.board.knowledgeCancel')}
-        confirmLabel={t('cf.board.knowledgeAccept')}
-        onCancel={() => void decide('cancel')}
-        onConfirm={() => void decide('accept')}
-      />
+      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
+      {doubt.opening ? (
+        <div className="autotaskcard__cfoot">
+          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
+        </div>
+      ) : (
+        <PendingCardFoot
+          hint={shownErr}
+          busy={busy}
+          cancelLabel={t('cf.board.knowledgeCancel')}
+          confirmLabel={t('cf.board.knowledgeAccept')}
+          onCancel={() => void decide('cancel')}
+          onConfirm={() => void decide('accept')}
+          doubtButton={<DoubtButton busy={busy} onClick={doubt.open} />}
+        />
+      )}
     </div>
   )
 }

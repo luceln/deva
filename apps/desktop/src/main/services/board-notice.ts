@@ -45,7 +45,7 @@
  */
 import type { BoardCard, BoardColumn, BoardDecision } from '../../shared/board-protocol'
 import { BOARD_COLUMN_LABEL } from '../../shared/board-protocol'
-import type { ChatModelConfig } from '../../shared/chat-protocol'
+import type { ChatModelConfig, ReqProposalSeed } from '../../shared/chat-protocol'
 import { enqueueNotice } from './background-tasks'
 import { getSession } from './chat-store'
 import { resolveDefaultModel, resolveModelRefOrNull } from './model-resolve'
@@ -171,6 +171,89 @@ export function textMoveTo(card: CardRef, to: BoardColumn): string {
  */
 export function textConfirmDraft(card: BoardCard): string {
   return `用户确认了草稿卡 ${cardRef(card)}，它已经是一张正式卡（确认只表示这张需求成立，不代表现在开始执行）`
+}
+
+/** 需求卡种类的中文名（`discuss` 中间态文案用；键是 `ReqProposalSeed['kind']`）。 */
+const REQ_KIND_LABEL: Record<string, string> = {
+  reqcard: '建卡',
+  reqdraft: '草稿转正',
+  reqdecision: '决策',
+  reqadvance: '推进',
+  reqcloseout: '结项',
+  reqknowledge: '知识入库',
+  reqresearch: '调研'
+}
+
+/**
+ * 种子里的卡号 / 标题：能拼 `#seq「title」` 就拼（C/D/F/G），拼不出退回 cardId，都没有就给「这张卡」。
+ * 直接复用 `cardRef`，不另造一套 `#N「标题」` 的拼法。
+ */
+function seedCardRef(seed: ReqProposalSeed): string {
+  const seq = 'seq' in seed ? seed.seq : undefined
+  const title = 'title' in seed ? seed.title : undefined
+  if (typeof seq === 'number' && typeof title === 'string' && title) return cardRef({ seq, title })
+  const cardId = 'cardId' in seed ? seed.cardId : ''
+  return cardId ? `卡 ${cardId}` : '这张卡'
+}
+
+/** 结项四组的紧凑摘要（总条数 + 首条样例），给 discuss 通知定位「在讨论哪一次结项」。 */
+function closeoutBrief(groups: { stable1: string[]; stable2: string[]; improve1: string[]; improve2: string[] }): string {
+  const all = [...groups.stable1, ...groups.stable2, ...groups.improve1, ...groups.improve2].filter(Boolean)
+  if (!all.length) return '四组为空'
+  return `四组共 ${all.length} 条，如「${brief(all[0], 40)}」`
+}
+
+/**
+ * 被讨论提案的**身份 + 关键内容**（全部从真实种子取，不另存事实副本）。
+ *
+ * 同一会话可能挂着多张同类卡、同一张卡上可能有多条决策候选（D 卡），只说「这张卡」AI 无从判断
+ * 讨论的是哪一个。所以按卡种把能定位的字段都带上：
+ *  · 有卡号 / 标题的（C/D/F/G）带 `#seq「title」`；D 再加结论（区分同卡多条候选）；
+ *  · B 没落卡、卡号标题推不出：用工具入参的**标题** + 种子里的**描述**定位；
+ *  · F 带起止列（推进目标），G 带四组摘要（结项内容），H 带条目标题，I 带调研主题。
+ */
+function discussSubject(seed: ReqProposalSeed, bTitle?: string): string {
+  switch (seed.kind) {
+    case 'reqcard': {
+      const title = typeof bTitle === 'string' && bTitle.trim() ? bTitle.trim() : ''
+      const head = title ? `建卡提案「${title}」` : '一条建卡提案'
+      const desc = typeof seed.description === 'string' ? brief(seed.description, 60) : ''
+      return desc ? `${head}（描述：${desc}）` : head
+    }
+    case 'reqdraft':
+      return `草稿卡 ${seedCardRef(seed)}（当前列「${seed.columnLabel}」）`
+    case 'reqdecision':
+      return `卡 ${seedCardRef(seed)} 上的决策候选「${brief(seed.conclusion, 60) || '（未写结论）'}」（${STAGE_LABEL[seed.stage] ?? seed.stage}）`
+    case 'reqadvance':
+      return `卡 ${seedCardRef(seed)} 的列推进（「${colLabel(seed.from)}」→「${colLabel(seed.to)}」）`
+    case 'reqcloseout':
+      return `卡 ${seedCardRef(seed)} 的结项提议（${closeoutBrief(seed.groups)}）`
+    case 'reqknowledge':
+      return `知识入库条目「${seed.title}」`
+    case 'reqresearch':
+      return `联网调研「${seed.query}」`
+    default:
+      return ''
+  }
+}
+
+/**
+ * 用户对某张需求卡点「讨论」（#240，覆盖所有卡种）：卡片不结案，只是想先问清楚。
+ *
+ * 通知里必须带上**这张卡到底在讨论什么**（`discussSubject` 从真实种子取）——不能只写
+ * 「用户对这张卡有疑问」，否则同类卡多张 / 同卡多条决策时 AI 无法定位在讨论哪一条。
+ * 文案只陈述用户的动作与输入（`m_6bce97f4`）：不写「用户希望 / 想让你改」，`note` 原样带上，
+ * 仍是「用户说的话」而不是我们的判断。
+ *
+ * B 卡的标题不在种子里（种子只定格项目 / 会话名 / 判重 / 描述），由调用方从工具入参取 `bTitle` 补上。
+ */
+export function textDiscuss(seed: ReqProposalSeed, note?: string, bTitle?: string): string {
+  const subject = discussSubject(seed, bTitle)
+  const base = subject
+    ? `用户对${subject}有疑问，想先问清楚`
+    : `用户对这张${REQ_KIND_LABEL[seed.kind] ?? seed.kind}卡有疑问，想先问清楚`
+  const n = typeof note === 'string' ? note.trim() : ''
+  return n ? `${base}。用户补充说明：${n}` : base
 }
 
 /** 决策：人自己改状态（界面留痕面），或从会话里的 D 卡确认 / 驳回。 */

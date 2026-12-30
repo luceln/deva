@@ -1009,8 +1009,37 @@ export const MESSAGES: Record<string, WebMessage[]> = {
   ]
 }
 
-/** 停靠区预置：C / D×2 / F / G；B 建卡卡在消息流里。 */
+/** 停靠区预置：H / I / C / D / F / G；B 建卡卡在消息流里。 */
 export const REQUESTS: PlusRequest[] = [
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqknowledge',
+      id: 'rh_preview',
+      title: isEn ? 'Save the confirmation-card review checklist' : '将确认卡走查清单存入知识库',
+      body: isEn
+        ? 'Keep proposals pending after asking a question. Verify blank and nonblank questions, original confirm and cancel actions, and narrow-screen wrapping before accepting the change.'
+        : '确认卡有疑问时先保留待确认状态，把问题交回讨论，验证空输入和非空输入都能发送，讨论后原确认与取消仍然可用，并检查窄屏下长文本自动折行且不会横向溢出。',
+      tags: [isEn ? 'Confirmation-card-interaction-regression-checklist' : '确认卡交互回归清单'],
+      source: { kind: 'manual', pointer: 'preview-confirmation-card-interaction-review-checklist' },
+      status: 'pending'
+    }
+  },
+  {
+    sid: MAIN_SID,
+    block: {
+      kind: 'reqresearch',
+      id: 'ri_preview',
+      query: isEn ? 'Research mobile confirmation-card interaction patterns' : '调研手机端确认卡的讨论交互',
+      found: isEn
+        ? 'The existing cards already share a discussion form. This preview keeps all original confirmation actions and only adds a question flow without accepting or rejecting the proposal.'
+        : '现有确认卡已经共用讨论输入与发送动作，本地核对可以复用同一套交互，不需要新增页面，仍需比较手机窄屏下多个按钮的排列方式以及软键盘弹起后的输入体验。',
+      gaps: [isEn ? 'Compare narrow-screen actions and keyboard behaviour.' : '尚未对比窄屏按钮排列与软键盘弹起后的输入体验。'],
+      queries: [isEn ? 'Mobile confirmation dialog question flow' : '手机确认卡如何在保留待确认状态的前提下发起讨论'],
+      maxRounds: 2,
+      status: 'pending'
+    }
+  },
   {
     sid: MAIN_SID,
     block: {
