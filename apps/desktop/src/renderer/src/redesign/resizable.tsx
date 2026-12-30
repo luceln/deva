@@ -133,6 +133,80 @@ export function useViewport(): { w: number; h: number } {
 }
 
 /**
+ * 手柄的键盘步进：方向键按 16px（Shift 48px）步进，松键 / 失焦时 `onCommit(true)`。
+ * 从 `ResizeHandle` 里拆出来（函数行数上限 150，见 AGENTS.md「函数大小」）。
+ */
+function useResizeKeys({
+  axis,
+  scale,
+  value,
+  onChange,
+  onCommit
+}: {
+  axis: 'x' | 'y'
+  scale: number
+  value: number
+  onChange: (v: number) => number | void
+  onCommit: (moved: boolean) => void
+}): {
+  onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void
+  onKeyUp: (e: React.KeyboardEvent<HTMLDivElement>) => void
+  onBlur: () => void
+} {
+  /** 键盘步进用的当前值：`value` 是 props，连按两次之间还没重渲染时会读到同一个数。 */
+  const valueRef = useRef(value)
+  valueRef.current = value
+  const keyCommit = useRef(false)
+  /** 键盘步进是否真的改过值（到上下限后原地踏步不算，失焦 / 松键时不提交空变更）。 */
+  const keyMoved = useRef(false)
+  /** 键盘连续步进时累积到的值：调用方不一定每次 onChange 都重渲染（拖宽度只改 CSS 变量），
+      连按方向键要靠它累加，不然第二下又从同一个起点算。**存的是夹取后的实际值**（onChange 的返回值）。 */
+  const keyNext = useRef<number | null>(null)
+
+  /** 方向键 → 步进方向：x 轴右正、y 轴**上正**（与拖拽一致）。 */
+  const stepOf = (key: string): number => {
+    const step = axis === 'x' ? { ArrowRight: 1, ArrowLeft: -1 } : { ArrowUp: 1, ArrowDown: -1 }
+    return step[key as keyof typeof step] ?? 0
+  }
+
+  /** 松键 / 失焦共用的收尾：真移动过才提交，避免到上下限后的空步进写盘。 */
+  const finish = (): void => {
+    if (!keyCommit.current) return
+    keyCommit.current = false
+    keyNext.current = null
+    const moved = keyMoved.current
+    keyMoved.current = false
+    if (moved) onCommit(true)
+  }
+
+  return {
+    onKeyDown: (e) => {
+      const dir = stepOf(e.key)
+      if (!dir) return
+      e.preventDefault()
+      const step = e.shiftKey ? 48 : 16
+      const sign = axis === 'x' && scale < 0 ? -1 : 1
+      const base = keyCommit.current && keyNext.current !== null ? keyNext.current : valueRef.current
+      const next = base + dir * step * sign
+      const applied = onChange(next)
+      /* 基准跟着「实际夹取后的值」走：到上限后继续按不再累积虚高值，反向一次立即生效 */
+      const actual = typeof applied === 'number' && Number.isFinite(applied) ? applied : next
+      keyNext.current = actual
+      if (actual !== base) keyMoved.current = true
+      keyCommit.current = true
+    },
+    onKeyUp: (e) => {
+      if (!stepOf(e.key)) return
+      finish()
+    },
+    onBlur: () => {
+      /* 按住方向键没松手就失焦（切窗口 / 点别处）：这里补提交一次，keyup 再来时 keyCommit 已清，不重复 */
+      finish()
+    }
+  }
+}
+
+/**
  * 拖拽手柄。axis=x：向右拖变大；axis=y：向上拖变大（手柄在输入框 / 停靠区的上边框）。
  * 拖动中每帧回调 onChange（调用方负责夹取），松手 onCommit 落盘；双击 onReset 恢复默认。
  * 用 pointer capture：拖出手柄 / 越过 iframe 等元素也不会丢失事件。
@@ -195,21 +269,7 @@ export function ResizeHandle({
   /** 上一次「没拖动过」的按下-抬起：用来判双击（见文件头「双击为什么在 pointerup 里判」）。 */
   const lastTap = useRef<{ at: number; x: number; y: number } | null>(null)
   const [active, setActive] = useState(false)
-  /** 键盘步进用的当前值：`value` 是 props，连按两次之间还没重渲染时会读到同一个数。 */
-  const valueRef = useRef(value)
-  valueRef.current = value
-  const keyCommit = useRef(false)
-  /** 键盘步进是否真的改过值（到上下限后原地踏步不算，失焦 / 松键时不提交空变更）。 */
-  const keyMoved = useRef(false)
-  /** 键盘连续步进时累积到的值：调用方不一定每次 onChange 都重渲染（拖宽度只改 CSS 变量），
-      连按方向键要靠它累加，不然第二下又从同一个起点算。**存的是夹取后的实际值**（onChange 的返回值）。 */
-  const keyNext = useRef<number | null>(null)
-
-  /** 方向键 → 步进方向：x 轴右正、y 轴**上正**（与拖拽一致）。 */
-  const stepOf = (key: string): number => {
-    const step = axis === 'x' ? { ArrowRight: 1, ArrowLeft: -1 } : { ArrowUp: 1, ArrowDown: -1 }
-    return step[key as keyof typeof step] ?? 0
-  }
+  const keys = useResizeKeys({ axis, scale, value, onChange, onCommit })
 
   // 拖动期间全局光标与禁选：鼠标移出手柄时光标不跳回箭头，也不会顺手选中一大片文字。
   useEffect(() => {
@@ -227,38 +287,9 @@ export function ResizeHandle({
       role="separator"
       aria-orientation={axis === 'x' ? 'vertical' : 'horizontal'}
       tabIndex={0}
-      onKeyDown={(e) => {
-        const dir = stepOf(e.key)
-        if (!dir) return
-        e.preventDefault()
-        const step = e.shiftKey ? 48 : 16
-        const sign = axis === 'x' && scale < 0 ? -1 : 1
-        const base = keyCommit.current && keyNext.current !== null ? keyNext.current : valueRef.current
-        const next = base + dir * step * sign
-        const applied = onChange(next)
-        /* 基准跟着「实际夹取后的值」走：到上限后继续按不再累积虚高值，反向一次立即生效 */
-        const actual = typeof applied === 'number' && Number.isFinite(applied) ? applied : next
-        keyNext.current = actual
-        if (actual !== base) keyMoved.current = true
-        keyCommit.current = true
-      }}
-      onKeyUp={(e) => {
-        if (!stepOf(e.key) || !keyCommit.current) return
-        keyCommit.current = false
-        keyNext.current = null
-        const moved = keyMoved.current
-        keyMoved.current = false
-        if (moved) onCommit(true)
-      }}
-      onBlur={() => {
-        /* 按住方向键没松手就失焦（切窗口 / 点别处）：这里补提交一次，keyup 再来时 keyCommit 已清，不重复 */
-        if (!keyCommit.current) return
-        keyCommit.current = false
-        keyNext.current = null
-        const moved = keyMoved.current
-        keyMoved.current = false
-        if (moved) onCommit(true)
-      }}
+      onKeyDown={keys.onKeyDown}
+      onKeyUp={keys.onKeyUp}
+      onBlur={keys.onBlur}
       onPointerDown={(e) => {
         if (e.button !== 0) return
         e.preventDefault()

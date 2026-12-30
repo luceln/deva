@@ -302,6 +302,37 @@ export function DoubtButton({ busy, onClick }: { busy: boolean; onClick: () => v
   )
 }
 
+/** 「有疑问」的完整状态（`useDoubt` 的返回值），给共用底栏组件引用。 */
+export type DoubtState = ReturnType<typeof useDoubt>
+
+/**
+ * 卡底「有疑问」切换区：就地失败提示 + 展开时的输入行 + 底栏（展开态给「取消 / 发给我」，
+ * 常态给 `children` 里的按钮）。C 草稿转正 / F 推进确认两张卡底部同构，统一走这一处。
+ */
+export function DoubtFootSwitch({
+  hint,
+  doubt,
+  children
+}: {
+  hint: string | null
+  doubt: DoubtState
+  children: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <>
+      {hint && <p className="reqcard__hint">{hint}</p>}
+      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
+      <div className="autotaskcard__cfoot">
+        {doubt.opening ? (
+          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
+        ) : (
+          <>{children}</>
+        )}
+      </div>
+    </>
+  )
+}
+
 /**
  * H / I 两张待确认卡的同构底栏：就地失败提示 + 「取消 / 确认」两颗按钮。
  *
@@ -315,7 +346,8 @@ export function PendingCardFoot({
   confirmLabel,
   onCancel,
   onConfirm,
-  doubtButton
+  doubtButton,
+  doubt
 }: {
   hint: string | null
   busy: boolean
@@ -325,7 +357,19 @@ export function PendingCardFoot({
   onConfirm: () => void
   /** 可选的「有疑问」按钮（H/I 卡用）：插在取消与确认之间，不影响原有两颗。 */
   doubtButton?: React.ReactNode
+  /** 传了即接管「有疑问」展开态：展开时换成输入行 + 取消 / 发给我，常态仍走下面两颗。 */
+  doubt?: DoubtState
 }): React.JSX.Element {
+  if (doubt?.opening) {
+    return (
+      <>
+        <DoubtNote note={doubt.note} onChange={doubt.setNote} />
+        <div className="autotaskcard__cfoot">
+          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
+        </div>
+      </>
+    )
+  }
   return (
     <>
       {hint && <p className="reqcard__hint reqcard__hint--inset">{hint}</p>}
@@ -339,6 +383,47 @@ export function PendingCardFoot({
         </button>
       </div>
     </>
+  )
+}
+
+/**
+ * H / I 两张待确认卡的整卡骨架：外框 + 卡头（`head`）+ 摘要与展开区（`children`）+ 底栏。
+ * 两张卡只有卡头、明细行和文案不同，外框与底栏（含「有疑问」）逐字相同，统一走这一处。
+ */
+export function PendingConfirmCard({
+  head,
+  hint,
+  busy,
+  doubt,
+  cancelLabel,
+  confirmLabel,
+  onDecide,
+  children
+}: {
+  head: React.ReactNode
+  hint: string | null
+  busy: boolean
+  doubt: DoubtState
+  cancelLabel: string
+  confirmLabel: string
+  onDecide: (decision: 'accept' | 'cancel') => void
+  children: React.ReactNode
+}): React.JSX.Element {
+  return (
+    <div className="autotaskcard autotaskcard--card">
+      {head}
+      {children}
+      <PendingCardFoot
+        hint={hint}
+        busy={busy}
+        cancelLabel={cancelLabel}
+        confirmLabel={confirmLabel}
+        onCancel={() => onDecide('cancel')}
+        onConfirm={() => onDecide('accept')}
+        doubtButton={<DoubtButton busy={busy} onClick={doubt.open} />}
+        doubt={doubt}
+      />
+    </div>
   )
 }
 

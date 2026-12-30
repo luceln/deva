@@ -8,11 +8,8 @@ import {
   useReqResolve,
   DoneCardHead,
   PendingCardHead,
-  PendingCardFoot,
-  useDoubt,
-  DoubtNote,
-  DoubtFoot,
-  DoubtButton
+  PendingConfirmCard,
+  useDoubt
 } from './req-cards-shared'
 
 /* ─────────────────────── I. 联网调研确认卡（#106） ─────────────────────── */
@@ -94,14 +91,23 @@ export function ReqResearchCard({
   const shownErr = err ?? block.error ?? null
 
   return (
-    <div className="autotaskcard autotaskcard--card">
-      <PendingCardHead
-        icon={<Telescope size={15} />}
-        kindLabel={t('cf.board.researchKind')}
-        title={block.query}
-        detailOpen={detailOpen}
-        onToggle={() => setDetailOpen((v) => !v)}
-      />
+    <PendingConfirmCard
+      head={
+        <PendingCardHead
+          icon={<Telescope size={15} />}
+          kindLabel={t('cf.board.researchKind')}
+          title={block.query}
+          detailOpen={detailOpen}
+          onToggle={() => setDetailOpen((v) => !v)}
+        />
+      }
+      hint={shownErr}
+      busy={busy}
+      doubt={doubt}
+      cancelLabel={t('cf.board.researchCancel')}
+      confirmLabel={t('cf.board.researchAccept')}
+      onDecide={(d) => void decide(d)}
+    >
       <div className="autotaskcard__rows">
         <span className="autotaskcard__k">{t('cf.board.researchRowFound')}</span>
         <span className="autotaskcard__v reqcard__prewrap">{foundText}</span>
@@ -142,22 +148,6 @@ export function ReqResearchCard({
           </span>
         </div>
       </div>
-      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
-      {doubt.opening ? (
-        <div className="autotaskcard__cfoot">
-          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
-        </div>
-      ) : (
-        <PendingCardFoot
-          hint={shownErr}
-          busy={busy}
-          cancelLabel={t('cf.board.researchCancel')}
-          confirmLabel={t('cf.board.researchAccept')}
-          onCancel={() => void decide('cancel')}
-          onConfirm={() => void decide('accept')}
-          doubtButton={<DoubtButton busy={busy} onClick={doubt.open} />}
-        />
-      )}
-    </div>
+    </PendingConfirmCard>
   )
 }

@@ -12,9 +12,8 @@ import {
   DoneCardRows,
   PendingCardHead,
   useDoubt,
-  DoubtNote,
-  DoubtFoot,
-  DoubtButton
+  DoubtButton,
+  DoubtFootSwitch
 } from './req-cards-shared'
 
 /* ─────────────────────── C. 草稿转正确认卡（内联版） ─────────────────────── */
@@ -143,23 +142,15 @@ export function ReqDraftCard({
           </span>
         </div>
       </div>
-      {err && <p className="reqcard__hint">{err}</p>}
-      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
-      <div className="autotaskcard__cfoot">
-        {doubt.opening ? (
-          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
-        ) : (
-          <>
-            <button className="btn btn--sm" disabled={busy} onClick={() => void decide('cancel')}>
-              {t('cf.board.draftCancel')}
-            </button>
-            <DoubtButton busy={busy} onClick={doubt.open} />
-            <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('confirm')}>
-              <Check size={13} /> {t('cf.board.draftConfirm')}
-            </button>
-          </>
-        )}
-      </div>
+      <DoubtFootSwitch hint={err} doubt={doubt}>
+        <button className="btn btn--sm" disabled={busy} onClick={() => void decide('cancel')}>
+          {t('cf.board.draftCancel')}
+        </button>
+        <DoubtButton busy={busy} onClick={doubt.open} />
+        <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('confirm')}>
+          <Check size={13} /> {t('cf.board.draftConfirm')}
+        </button>
+      </DoubtFootSwitch>
     </div>
   )
 }

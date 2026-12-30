@@ -5,7 +5,7 @@ import { useToast } from '../../components/ToastProvider'
 import { Select } from '../../components/Select'
 import { type ChatBlock, useChatActions } from '../../store/chat'
 import { BOARD_COLUMN_ORDER, type BoardColumn } from '../../../../shared/board-protocol'
-import { PendingCardHead, fillTo, reqErrorKey, useDoubt, DoubtNote, DoubtFoot, DoubtButton } from './req-cards-shared'
+import { PendingCardHead, fillTo, reqErrorKey, useDoubt, DoubtButton, DoubtFootSwitch } from './req-cards-shared'
 
 /* ─────────────────────── F. 列推进确认卡（新增） ─────────────────────── */
 
@@ -266,23 +266,15 @@ export function ReqAdvanceCard({
         </div>
       )}
       </div>
-      {err && <p className="reqcard__hint">{err}</p>}
-      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
-      <div className="autotaskcard__cfoot">
-        {doubt.opening ? (
-          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
-        ) : (
-          <>
-            <button className="btn btn--sm" disabled={busy} onClick={() => void decide('hold')}>
-              {t('cf.board.advanceHold')}
-            </button>
-            <DoubtButton busy={busy} onClick={doubt.open} />
-            <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('advance')}>
-              <Check size={13} /> {t(isBack ? 'cf.board.advanceBackAccept' : 'cf.board.advanceAccept')}
-            </button>
-          </>
-        )}
-      </div>
+      <DoubtFootSwitch hint={err} doubt={doubt}>
+        <button className="btn btn--sm" disabled={busy} onClick={() => void decide('hold')}>
+          {t('cf.board.advanceHold')}
+        </button>
+        <DoubtButton busy={busy} onClick={doubt.open} />
+        <button className="btn btn--primary btn--sm" disabled={busy} onClick={() => void decide('advance')}>
+          <Check size={13} /> {t(isBack ? 'cf.board.advanceBackAccept' : 'cf.board.advanceAccept')}
+        </button>
+      </DoubtFootSwitch>
     </div>
   )
 }

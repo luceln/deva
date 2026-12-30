@@ -99,6 +99,9 @@ let stubState = {
   pendingInserts: [],
   currentBinding: { model: null },
   sessions: [],
+  // #154 起 ModelPanel 改用 allSessions（团队会话不在顶层 sessions 里）；桩得跟上真实 state 形状，
+  // 缺了它 SSR 渲 Composer 时 `allSessions.find` 直接抛错。
+  allSessions: [],
   brokenModels: []
 }
 /* 与 `toastCalls` 同一个理由：判据 `setStubAction('resolveReq', …)` 改的是自己那份，

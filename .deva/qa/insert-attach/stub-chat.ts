@@ -16,6 +16,8 @@ interface ChatState {
   currentSessionId: string
   currentBinding: { focusRoot: string | null; model?: string; effort?: string }
   sessions: unknown[]
+  /** #154 起 ModelPanel 读 allSessions（团队会话不在顶层 sessions 里），桩得同步给。 */
+  allSessions: unknown[]
   brokenModels: Record<string, unknown[]>
   streaming: boolean
   messages: unknown[]
@@ -26,9 +28,10 @@ const base: ChatState = {
   memberProgress: [],
   todos: { active: null },
   currentSessionId: 's1',
-  // ModelPanel（Composer 里挂着）要读 currentBinding.model / currentSessionId / sessions / brokenModels
+  // ModelPanel（Composer 里挂着）要读 currentBinding.model / currentSessionId / sessions / allSessions / brokenModels
   currentBinding: { focusRoot: null },
   sessions: [],
+  allSessions: [],
   brokenModels: {},
   streaming: false,
   messages: []

@@ -179,3 +179,46 @@ export function DoubtFoot({ d }: { d: DoubtState }): React.JSX.Element {
     </>
   )
 }
+
+/**
+ * 卡底的「有疑问」提示行 + 本卡失败提示（B/C/D/F/G/H/I 与批量决策卡同构）。
+ * `show=false` 时只留 `err`（H/I 终态后不再露出疑问输入）。
+ */
+export function DoubtRows({
+  d,
+  err,
+  show = true
+}: {
+  d: DoubtState
+  err: string | null
+  show?: boolean
+}): React.JSX.Element {
+  return (
+    <>
+      {show && d.opening && <DoubtNote d={d} />}
+      {show && d.err && <Row k={t('reqErr')} v={d.err} />}
+      {show && d.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
+      {err && <Row k={t('reqErr')} v={err} />}
+    </>
+  )
+}
+
+/** H/I 两张待确认卡的共用前置状态：折叠开关、处置、有疑问、边车状态。 */
+export function usePendingCard(
+  act: PlusReqAct,
+  item: PlusRequest,
+  status: string | undefined
+): {
+  open: boolean
+  toggle(): void
+  busy: boolean
+  err: string | null
+  run: (choice: PlusReqChoice, payload?: PlusReqPayload) => void
+  doubt: DoubtState
+  status: string
+} {
+  const [open, setOpen] = useState(true)
+  const { busy, err, run } = useDecide(act, item)
+  const doubt = useDoubt(act, item)
+  return { open, toggle: () => setOpen((v) => !v), busy, err, run, doubt, status: status ?? 'pending' }
+}

@@ -6,7 +6,7 @@ import { t } from '../../strings'
 import type { PlusReqAct, PlusReqChoice, PlusReqCorrectionBlock, PlusReqPayload, PlusRequest } from '../../plus-types'
 import { colLabel, type MobileCol } from '../board/board-model'
 import { KnowledgeCard, ResearchCard } from './ReqKnowledgeCard'
-import { CardShell, DoubtButton, DoubtFoot, DoubtNote, Row, useDecide, useDoubt } from './ReqShell'
+import { CardShell, DoubtButton, DoubtFoot, DoubtRows, Row, useDecide, useDoubt } from './ReqShell'
 
 /**
  * 会话内的需求确认卡（停靠区里那一批）：
@@ -112,10 +112,7 @@ function PlainCard({
         </>
       )}
       {b.kind === 'reqadvance' && <AdvanceDetail b={b} />}
-      {doubt.opening && <DoubtNote d={doubt} />}
-      {doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
-      {doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
-      {err && <Row k={t('reqErr')} v={err} />}
+      <DoubtRows d={doubt} err={err} />
     </CardShell>
   )
 }
@@ -264,10 +261,7 @@ function DecisionCard({
           />
         </label>
       )}
-      {doubt.opening && <DoubtNote d={doubt} />}
-      {doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
-      {doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
-      {err && <Row k={t('reqErr')} v={err} />}
+      <DoubtRows d={doubt} err={err} />
     </CardShell>
   )
 }
@@ -425,9 +419,7 @@ export function BatchDecisionCard({
               )
             })}
           </div>
-          {doubt.opening && <DoubtNote d={doubt} />}
-          {doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
-          {doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
+          <DoubtRows d={doubt} err={null} />
           <div className="mx-batch__foot">
             {doubt.opening ? (
               <DoubtFoot d={doubt} />
@@ -670,10 +662,7 @@ function CloseoutCard({
           )
         })}
       </div>
-      {doubt.opening && <DoubtNote d={doubt} />}
-      {doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
-      {doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
-      {err && <Row k={t('reqErr')} v={err} />}
+      <DoubtRows d={doubt} err={err} />
     </CardShell>
   )
 }

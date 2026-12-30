@@ -9,11 +9,8 @@ import {
   useReqResolve,
   DoneCardHead,
   PendingCardHead,
-  PendingCardFoot,
-  useDoubt,
-  DoubtNote,
-  DoubtFoot,
-  DoubtButton
+  PendingConfirmCard,
+  useDoubt
 } from './req-cards-shared'
 
 /* ─────────────────────── H. 知识入库提议卡（#106） ─────────────────────── */
@@ -138,17 +135,26 @@ export function ReqKnowledgeCard({
   const shownErr = err ?? block.error ?? null
 
   return (
-    <div className="autotaskcard autotaskcard--card">
-      <PendingCardHead
-        icon={<BookPlus size={15} />}
-        kindLabel={t('cf.board.knowledgeKind')}
-        title={block.title}
-        detailOpen={detailOpen}
-        onToggle={() => setDetailOpen((v) => !v)}
-        extraActs={
-          block.itemId ? <span className="reqcard__badge">{t('cf.board.knowledgeUpdateBadge')}</span> : undefined
-        }
-      />
+    <PendingConfirmCard
+      head={
+        <PendingCardHead
+          icon={<BookPlus size={15} />}
+          kindLabel={t('cf.board.knowledgeKind')}
+          title={block.title}
+          detailOpen={detailOpen}
+          onToggle={() => setDetailOpen((v) => !v)}
+          extraActs={
+            block.itemId ? <span className="reqcard__badge">{t('cf.board.knowledgeUpdateBadge')}</span> : undefined
+          }
+        />
+      }
+      hint={shownErr}
+      busy={busy}
+      doubt={doubt}
+      cancelLabel={t('cf.board.knowledgeCancel')}
+      confirmLabel={t('cf.board.knowledgeAccept')}
+      onDecide={(d) => void decide(d)}
+    >
       {block.body && (
         <div className="autotaskcard__rows">
           <span className="autotaskcard__k">{t('cf.board.knowledgeRowBody')}</span>
@@ -179,22 +185,6 @@ export function ReqKnowledgeCard({
           )}
         </div>
       </div>
-      {doubt.opening && <DoubtNote note={doubt.note} onChange={doubt.setNote} />}
-      {doubt.opening ? (
-        <div className="autotaskcard__cfoot">
-          <DoubtFoot busy={doubt.busy} onCancel={doubt.cancel} onSend={doubt.send} />
-        </div>
-      ) : (
-        <PendingCardFoot
-          hint={shownErr}
-          busy={busy}
-          cancelLabel={t('cf.board.knowledgeCancel')}
-          confirmLabel={t('cf.board.knowledgeAccept')}
-          onCancel={() => void decide('cancel')}
-          onConfirm={() => void decide('accept')}
-          doubtButton={<DoubtButton busy={busy} onClick={doubt.open} />}
-        />
-      )}
-    </div>
+    </PendingConfirmCard>
   )
 }

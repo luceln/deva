@@ -1,9 +1,8 @@
-import { useState } from 'react'
 import { BookPlus, Check, Telescope } from 'lucide-react'
 import type { KnowledgeSourceKind, ReqKnowledgeBlock, ReqResearchBlock } from '../../../shared/chat-protocol'
 import { t } from '../../strings'
 import type { PlusReqAct, PlusRequest } from '../../plus-types'
-import { CardShell, DoubtButton, DoubtFoot, DoubtNote, Row, useDecide, useDoubt, type DoubtState } from './ReqShell'
+import { CardShell, DoubtButton, DoubtFoot, DoubtRows, Row, usePendingCard, type DoubtState } from './ReqShell'
 
 const SOURCE_KIND_KEY: Record<
   KnowledgeSourceKind,
@@ -72,10 +71,7 @@ export function KnowledgeCard({
   block: ReqKnowledgeBlock
   act: PlusReqAct
 }): React.JSX.Element {
-  const [open, setOpen] = useState(true)
-  const { busy, err, run } = useDecide(act, item)
-  const doubt = useDoubt(act, item)
-  const status = b.status ?? 'pending'
+  const { open, toggle, busy, err, run, doubt, status } = usePendingCard(act, item, b.status)
   const terminal = status === 'accepted' || status === 'rejected' || status === 'stale'
   const shownErr = err ?? b.error ?? null
   const terminalText =
@@ -90,7 +86,7 @@ export function KnowledgeCard({
       title={b.title}
       kindLine={b.itemId ? `${t('reqKindKnowledge')}（${t('knowledgeUpdateBadge')}）` : t('reqKindKnowledge')}
       open={open}
-      onToggle={() => setOpen((v) => !v)}
+      onToggle={toggle}
       acts={
         terminal ? (
           <span className="mx-row__meta">{terminalText}</span>
@@ -125,10 +121,7 @@ export function KnowledgeCard({
         <p className="mx-row__meta">{t('knowledgeDupHint', { title: b.dupOf.title, id: b.dupOf.id })}</p>
       )}
       {b.supersedes && <p className="mx-row__meta">{t('knowledgeSupersedesHint', { id: b.supersedes })}</p>}
-      {!terminal && doubt.opening && <DoubtNote d={doubt} />}
-      {!terminal && doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
-      {!terminal && doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
-      {shownErr && <Row k={t('reqErr')} v={shownErr} />}
+      <DoubtRows d={doubt} err={shownErr} show={!terminal} />
     </CardShell>
   )
 }
@@ -143,10 +136,7 @@ export function ResearchCard({
   block: ReqResearchBlock
   act: PlusReqAct
 }): React.JSX.Element {
-  const [open, setOpen] = useState(true)
-  const { busy, err, run } = useDecide(act, item)
-  const doubt = useDoubt(act, item)
-  const status = b.status ?? 'pending'
+  const { open, toggle, busy, err, run, doubt, status } = usePendingCard(act, item, b.status)
   const terminal = status === 'accepted' || status === 'rejected'
   const shownErr = err ?? b.error ?? null
   const found = b.found.trim() || t('researchFoundEmpty')
@@ -156,7 +146,7 @@ export function ResearchCard({
       title={b.query}
       kindLine={t('reqKindResearch')}
       open={open}
-      onToggle={() => setOpen((v) => !v)}
+      onToggle={toggle}
       acts={
         terminal ? (
           <span className="mx-row__meta">{status === 'accepted' ? t('researchDone') : t('researchCanceled')}</span>
@@ -197,10 +187,7 @@ export function ResearchCard({
         />
       )}
       <Row k={t('researchRowRounds')} v={t('researchRoundsValue', { n: b.maxRounds })} />
-      {!terminal && doubt.opening && <DoubtNote d={doubt} />}
-      {!terminal && doubt.err && <Row k={t('reqErr')} v={doubt.err} />}
-      {!terminal && doubt.sent && <Row k={t('reqDoubtNote')} v={t('reqDoubtSent')} />}
-      {shownErr && <Row k={t('reqErr')} v={shownErr} />}
+      <DoubtRows d={doubt} err={shownErr} show={!terminal} />
     </CardShell>
   )
 }
