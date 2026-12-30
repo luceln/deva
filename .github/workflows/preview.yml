@@ -3,6 +3,7 @@
 #
 # 版本号：`<x.y.z>-plus.<N>.dev.<k>`，N 取 apps/desktop/package.json 里当前的 plus 序号（不加 1），
 # k 是该版本自己的预览序号，从 1 起编（同 <x.y.z>-plus.<N>.dev.* 已有 tag 的最大序号 + 1）。
+# 重跑或 tag 已建后失败重推时，HEAD 这个提交已有同版本预览 tag 就复用它的号，不跳号、不重复发 release。
 # 不用 GITHUB_RUN_NUMBER：那是工作流全局运行序号、跨版本累加，首个预览会被编成 dev.10 这样的号。
 # 为什么不是 `-plus.<N+1>-dev.<k>`：连字符会把 prerelease 拼成 ['plus','7-dev',3]，semver 规定数字标识符
 # 低于非数字标识符，装了预览版的人会认为后续正式版 (plus.7 / plus.8) 不是更新；改成 `.dev.` 后
@@ -67,14 +68,23 @@ jobs:
           const base = `${m[1]}-plus.${m[2]}`
           // 预览序号按当前版本独立从 1 起编：同 base 已有预览 tag 的最大序号 + 1（没有则 1）。
           // 不用 GITHUB_RUN_NUMBER：它跨版本累加，首个预览会被编成 dev.10 这样的号。
-          let next = 1
+          // 重跑（Re-run jobs）或 tag 已建后失败重推：HEAD 这个提交已有同版本预览 tag 就复用它，
+          // 不跳到下一个号，避免同一提交出两个 release。
           const { execFileSync } = require("child_process")
+          const head = (process.env.GITHUB_SHA || execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" })).trim()
           const tags = execFileSync("git", ["ls-remote", "--tags", "origin"], { encoding: "utf8" })
+          const same = new Map()
           for (const line of tags.split("\n")) {
-            const t = /refs\/tags\/v(\d+\.\d+\.\d+-plus\.\d+)\.dev\.(\d+)\s*$/.exec(line)
-            if (t && t[1] === base) next = Math.max(next, Number(t[2]) + 1)
+            const t = /^([0-9a-f]{40})\s+refs\/tags\/v(\d+\.\d+\.\d+-plus\.\d+)\.dev\.(\d+)(\^\{\})?\s*$/.exec(line)
+            if (!t || t[2] !== base) continue
+            // 注解 tag 的 ^{} 行指向真正的提交，覆盖同名普通行
+            if (t[4] || !same.has(t[3])) same.set(t[3], { n: Number(t[3]), sha: t[1] })
           }
-          const version = `${base}.dev.${next}`
+          let reused = 0
+          for (const v of same.values()) if (v.sha === head) reused = Math.max(reused, v.n)
+          let next = 1
+          for (const v of same.values()) next = Math.max(next, v.n + 1)
+          const version = `${base}.dev.${reused || next}`
           pkg.version = version
           fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n")
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`)

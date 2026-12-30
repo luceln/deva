@@ -1524,11 +1524,12 @@ function staticTests() {
   check('H4', 'preview.yml 打包带 publish.channel=plus（产出 plus.yml）', pv.includes('publish.channel=plus'))
   check(
     'H5',
-    'preview.yml 预览序号按当前版本独立从 1 起编（同版本已有 dev tag 最大序号 + 1，不用 GITHUB_RUN_NUMBER）',
-    pv.includes('let next = 1') &&
-      pv.includes('execFileSync("git", ["ls-remote", "--tags", "origin"]') &&
-      pv.includes('if (t && t[1] === base) next = Math.max(next, Number(t[2]) + 1)') &&
-      pv.includes('const version = `${base}.dev.${next}`') &&
+    'preview.yml 预览序号按当前版本独立从 1 起编（同版本已有 dev tag 最大序号 + 1；HEAD 已有同版本预览 tag 时复用，不跳号；不用 GITHUB_RUN_NUMBER）',
+    pv.includes('execFileSync("git", ["ls-remote", "--tags", "origin"]') &&
+      pv.includes('let next = 1') &&
+      pv.includes('for (const v of same.values()) next = Math.max(next, v.n + 1)') &&
+      pv.includes('for (const v of same.values()) if (v.sha === head) reused = Math.max(reused, v.n)') &&
+      pv.includes('const version = `${base}.dev.${reused || next}`') &&
       !/process\.env\.GITHUB_RUN_NUMBER/.test(pv)
   )
   check('H6', 'preview.yml 的 Release tag 用 v 前缀指向构建产物版本', /tag_name:\s*v\$\{\{\s*needs\.build\.outputs\.version/.test(pv))
