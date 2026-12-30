@@ -23,11 +23,16 @@ export interface PreviewInfo {
   source?: string
   createdAt: number
   updatedAt: number
-  /** 相对内网 server 根的路径：`/preview/<sid>/<id>/`。 */
+  /** 相对内网 server 根的路径：`/preview/<sid>/<id>/?v=<updatedAt>`（`?v=` 是这一版预览的版本戳，见下）。 */
   path: string
-  /** PC 本机打开：`http://127.0.0.1:<port>/preview/<sid>/<id>/`。 */
+  /** PC 本机打开：`http://127.0.0.1:<port>/preview/<sid>/<id>/?v=<updatedAt>`。 */
   localUrl: string
-  /** 同 Wi-Fi 手机打开：`http://<内网 IP>:<port>/preview/<sid>/<id>/`；没拿到内网 IP 时为 null。 */
+  /**
+   * 同 Wi-Fi 手机打开：`http://<内网 IP>:<port>/preview/<sid>/<id>/?v=<updatedAt>`；没拿到内网 IP 时为 null。
+   * `?v=`（预览新鲜度）：交付卡把 url 存进 React state、产物更新后模板串不会自己变；
+   * 带上这一版的时间戳，再次打开时 URL 与上次不同，内置浏览器才会重新载入而不是复用旧页面。
+   * server 端按查询串前的路径取文件（`server.ts` 的 `readPath`），多带它不影响路由。
+   */
   lanUrl: string | null
   /**
    * 是否已生成单文件 gzip 副本（preview.html.gz，手机端取交付文件时直接下发）。

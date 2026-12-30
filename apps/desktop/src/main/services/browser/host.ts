@@ -51,6 +51,7 @@ import {
 import { normalizeUrl } from './url'
 import { loadErrorText } from './errors'
 import { DEVICE_PRESETS, defaultPresetForKind, type DevicePreset, type DevicePresetId } from '../../../shared/device-presets'
+import { isPreviewId, isPreviewSessionId, listPreviewsSync } from '../previews'
 
 import {
   BROWSER_CHROME,
@@ -604,11 +605,22 @@ function sameUrl(a: string, b: string): boolean {
   return a.replace(/\/+$/, '') === b.replace(/\/+$/, '')
 }
 
+/**
+ * 判重口径：URL 去掉查询串与结尾斜杠再比。
+ * 查询串里放的是「这一版预览」的版本戳（见 `previews.ts` 的 localUrl），同页不同版本必须算同一个标签，
+ * 否则每点一次交付卡就多开一个标签。同路径不同查询串（真正内容不同的地址）在预览场景不存在，
+ * 其它调用方（browser 工具导航）不走这条判重。
+ */
+function samePageUrl(a: string, b: string): boolean {
+  const key = (u: string): string => u.split('#')[0].split('?')[0].replace(/\/+$/, '')
+  return key(a) === key(b)
+}
+
 /** 该标签是否就是这个网址：已落地的 wc.getURL() 或刚下达的目标 intendedUrl 任一命中都算。 */
 function pageMatchesUrl(p: BrowserPage, url: string): boolean {
   if (p.wc.isDestroyed()) return false
-  if (p.intendedUrl && sameUrl(p.intendedUrl, url)) return true
-  return sameUrl(p.wc.getURL(), url)
+  if (p.intendedUrl && samePageUrl(p.intendedUrl, url)) return true
+  return samePageUrl(p.wc.getURL(), url)
 }
 
 /** 打开失败时尽量在网页里写一段可读提示（页面环境不可写就只靠 notice，不抛）。 */
@@ -660,17 +672,30 @@ function watchOpenedPage(page: BrowserPage, url: string): void {
  * 复用本对话里同 URL 的已有标签（不重复开；判重同时比 wc.getURL() 与建页即记的 intendedUrl，
  * 同一 tick 两次点击 / Promise.all 并发也只开一个），否则新建标签；kind 给新标签决定默认设备预设
  * （mobile→iPhone 16，pc→auto）。网址校验复用 normalizeUrl（只放行 http/https/file，含本机 127.0.0.1/preview/...）。
+ *
+ * `refreshUrl`（#预览新鲜度）：同页标签被复用时**不重载**，页面就停在打开那一刻的内容上。原型预览会被
+ * 重新登记（产物更新），调用方传这个回调回来取「当前该打开的地址」（每次都带新版本戳），
+ * 复用分支据此重新载入，而不是把旧页面再显示一遍。取不到（URL 不合法 / 抛错）就沿用入参的网址。
  */
 export function openUrlInBrowser(
   sessionId: unknown,
   rawUrl: unknown,
-  kind?: unknown
+  kind?: unknown,
+  refreshUrl?: () => string | null
 ): { ok: true; tabId: string } | { ok: false; error: string } {
   if (typeof sessionId !== 'string' || !sessionId) return { ok: false, error: '缺少对话 id' }
   const raw = typeof rawUrl === 'string' ? rawUrl.trim() : ''
   if (!raw) return { ok: false, error: '缺少网址' }
-  const url = normalizeUrl(raw)
+  let url = normalizeUrl(raw)
   if (!url) return { ok: false, error: '无法打开这个地址（只支持 http、https 和本机文件）' }
+  // 先刷新再判重：并发两次点击会各自取到同一个戳（判重仍命中同一标签），产物更新后则取到新戳。
+  if (refreshUrl) {
+    try {
+      url = normalizeUrl(String(refreshUrl() ?? '')) ?? url
+    } catch {
+      /* 取不到就沿用入参网址 */
+    }
+  }
   ensureWindow()
   const existing = sessionPages(sessionId).find((p) => p.kind === 'window' && pageMatchesUrl(p, url))
   if (existing) {
@@ -678,6 +703,14 @@ export function openUrlInBrowser(
     existing.shown = true
     setCurrent(existing)
     showWindow(existing.id, true)
+    // 传了 refreshUrl 说明这个地址会随产物变：复用也要按刚取到的地址重新载入，否则看到的是打开时那一版。
+    if (refreshUrl && !sameUrl(existing.intendedUrl ?? existing.wc.getURL(), url)) {
+      existing.intendedUrl = url
+      watchOpenedPage(existing, url)
+      void ensureCdp(existing)
+        .then(() => existing.wc.loadURL(url))
+        .catch(() => {})
+    }
     return { ok: true, tabId: existing.id }
   }
   const page = createPage(sessionId, true)
@@ -693,6 +726,26 @@ export function openUrlInBrowser(
     .catch(() => {})
   showWindow(page.id, true)
   return { ok: true, tabId: page.id }
+}
+
+/**
+ * 交付卡「查看原型」送来的 URL 可能是旧版（localUrl 在 inspect 那一刻算好、存进 React state）：
+ * 按当前登记现算同一份预览的最新地址，供 `openUrlInBrowser` 的 refreshUrl 用。不是预览地址 / 没登记 → null。
+ */
+function previewUrlRefresher(sessionId: string, rawUrl: string): () => string | null {
+  return () => {
+    if (!isPreviewSessionId(sessionId) || !rawUrl.includes('/preview/')) return null
+    let path = ''
+    try {
+      path = new URL(rawUrl).pathname
+    } catch {
+      return null
+    }
+    const m = /^\/preview\/([^/]+)\/([^/]+)\/?$/.exec(path)
+    if (!m || m[1] !== sessionId || !isPreviewId(m[2])) return null
+    const hit = listPreviewsSync(sessionId).find((p) => p.id === m[2])
+    return hit ? hit.localUrl : null
+  }
 }
 
 /* ───────── IPC ───────── */
@@ -742,7 +795,8 @@ export function registerBrowserIpc(): void {
   // 打开网址（#139，交付卡「查看原型」）：复用本对话同 URL 标签或新建，按 kind 给默认设备预设
   ipcMain.handle('browser:open-url', (_e, sessionId: unknown, opts: unknown) => {
     const o = opts && typeof opts === 'object' ? (opts as { url?: unknown; kind?: unknown }) : {}
-    return openUrlInBrowser(sessionId, o.url, o.kind)
+    const sid = typeof sessionId === 'string' ? sessionId : ''
+    return openUrlInBrowser(sid, o.url, o.kind, previewUrlRefresher(sid, typeof o.url === 'string' ? o.url : ''))
   })
   // 设置某标签的设备预设（#139）。auto = 关闭模拟
   ipcMain.handle('browser:set-device', (_e, tab: unknown, presetId: unknown) => setPageDevice(tab, presetId))

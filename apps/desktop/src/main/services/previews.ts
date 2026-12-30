@@ -113,9 +113,15 @@ export function previewDir(sessionId: string, id: string): string | null {
   return dir.startsWith(root + sep) ? dir : null
 }
 
-/** 相对内网 server 根的路径。 */
-export function previewPath(sessionId: string, id: string): string {
-  return `/preview/${sessionId}/${id}/`
+/**
+ * 相对内网 server 根的路径。
+ * `version`（预览新鲜度）：带上这一版的时间戳，同一次登记内稳定、重新登记后必变。
+ * 交付卡的 localUrl 在 inspect 那一刻算好存进 React state，产物更新后模板串不会自己更新；
+ * 靠这个戳让「再打开一次」与「上一次」不同，内置浏览器据此重新载入而不是显示旧页面。
+ */
+export function previewPath(sessionId: string, id: string, version?: number): string {
+  const q = typeof version === 'number' && Number.isFinite(version) ? `?v=${Math.floor(version)}` : ''
+  return `/preview/${sessionId}/${id}/${q}`
 }
 
 /** 内网 server 的端口：取「Deva 手机版」的设置（与 phone.ts 的 settingsOf 同一校验），没有就默认 17800。 */
@@ -127,7 +133,8 @@ function lanPort(): number {
 
 /** 元数据 → 给渲染层的 PreviewInfo（URL 每次现算，端口 / 内网 IP 变了立刻跟着变）。 */
 function toInfo(meta: PreviewMeta): PreviewInfo {
-  const path = previewPath(meta.sessionId, meta.id)
+  // 每次重新登记 updatedAt 都会变（复用分支在产物没变时不动它），拿它当这一版预览的版本戳。
+  const path = previewPath(meta.sessionId, meta.id, meta.updatedAt)
   const port = lanPort()
   const ip = lanAddresses()[0]
   return {

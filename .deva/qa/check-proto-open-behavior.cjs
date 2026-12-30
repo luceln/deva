@@ -5,6 +5,8 @@
  * 测的是**产品真身**（esbuild 打包 host.ts / pages.ts / errors.ts / device-presets.ts /
  * pc-preview-geom.ts，electron 用桩），不是从源码抽文本、也不在判据里复刻一份逻辑：
  *   D  并发判重：同一 URL 同一 tick 两次 / Promise.all 两次 → 只建一个标签，intendedUrl 生效
+ *   R  预览新鲜度：openUrlInBrowser 传 refreshUrl 时复用分支也按最新地址重新载入（不靠 reload 旧内容）；
+ *                同址不同 ?v= 仍只开一个标签（版本戳不参与判重）
  *   S  scale 钳制：applyDeviceToPage 在不同容器宽高下把 scale 夹在 [0.1, 1]
  *   P  默认预设：defaultPresetForKind('mobile')==='iphone-16'、('pc')==='auto'；
  *                openUrlInBrowser 按 kind 给新标签落对应预设（mobile→iphone-16，pc/缺省→auto）
@@ -13,7 +15,7 @@
  *
  * 用法：
  *   node .deva/qa/check-proto-open-behavior.cjs
- *   node .deva/qa/check-proto-open-behavior.cjs --break=dedup|scale|default|errtext|geom
+ *   node .deva/qa/check-proto-open-behavior.cjs --break=dedup|fresh|scale|default|errtext|geom
  * 退出码：0 全通过；1 有失败 / 反向注入没变色
  */
 const esbuild = require('esbuild')
@@ -219,7 +221,7 @@ function breakPlugin(stubs) {
   if (BREAK === 'dedup') {
     patches.push(
       loadPatched(/browser[\\/]host\.ts$/, (src) =>
-        swap(src, '  if (p.intendedUrl && sameUrl(p.intendedUrl, url)) return true', '  if (false) return true', 'dedup')
+        swap(src, '  if (p.intendedUrl && samePageUrl(p.intendedUrl, url)) return true', '  if (false) return true', 'dedup')
       )
     )
   }
@@ -246,6 +248,14 @@ function breakPlugin(stubs) {
     patches.push(
       loadPatched(/browser[\\/]errors\.ts$/, (src) =>
         swap(src, "  ERR_CONNECTION_REFUSED: '连接被拒绝（服务可能没有启动）',", "  ERR_CONNECTION_REFUSED: 'connection refused',", 'errtext')
+      )
+    )
+  }
+  if (BREAK === 'fresh') {
+    /* 预览地址不刷新：复用分支不再重新载入 → R2 必须变红（R1 走新建分支，不受影响） */
+    patches.push(
+      loadPatched(/browser[\\/]host\.ts$/, (src) =>
+        swap(src, '    if (refreshUrl && !sameUrl(existing.intendedUrl ?? existing.wc.getURL(), url)) {', '    if (false) {', 'fresh')
       )
     )
   }
@@ -381,6 +391,53 @@ async function main() {
     closeAll()
   }
 
+  /* ── R：预览地址每次打开都重新取（防「点交付卡看到旧页面」） ──
+     交付卡的 localUrl 在 inspect 那一刻算好、存进 React state；预览重新登记（产物更新）后，
+     用户再点「查看原型」拿到的仍是旧字符串。旧标签又被 openUrlInBrowser 复用（同 URL 不重载），
+     于是同 URL 的第二次打开看不到新页面。这里锁住两件事：
+       R1 同一个标签再次打开时，先取最新地址（refreshUrl 被调用），把带版本戳的新 URL 载入；
+       R2 判重按「URL 去掉查询串与尾部斜杠」比较，版本戳不参与，不会同页开成两个标签。 */
+  {
+    let calls = 0
+    const r1 = mod.openUrlInBrowser('s-fresh-1', urlA, undefined, () => {
+      calls++
+      return `${urlA}?v=${calls}`
+    })
+    const p1 = mod.pages.sessionPages('s-fresh-1')[0]
+    await wait(10) // loadURL 在 ensureCdp 之后：给它几个 tick 落地
+    check('R1', '新建标签时取最新地址并载入（refreshUrl 被调用一次）', r1.ok && calls === 1 && !!p1 && p1.wc.__loadedUrls[p1.wc.__loadedUrls.length - 1] === `${urlA}?v=1`, JSON.stringify({ calls, loaded: p1 && p1.wc.__loadedUrls }))
+    closeAll()
+
+    // 产物已更新：标签还在（同页），refreshUrl 这次给新版本戳 → 必须复用标签并重新载入新地址
+    let calls2 = 0
+    const a1 = mod.openUrlInBrowser('s-fresh-2', urlA, undefined, () => `${urlA}?v=${++calls2}`)
+    await wait(10)
+    const ap = mod.pages.sessionPages('s-fresh-2')[0]
+    if (ap) {
+      ap.wc.__currentUrl = norm(`${urlA}?v=1`)
+      ap.intendedUrl = undefined
+    }
+    const before = ap ? ap.wc.__loadedUrls.length : 0
+    let reloaded = null
+    if (ap) ap.wc.reload = () => { reloaded = 'reload' }
+    const a2 = mod.openUrlInBrowser('s-fresh-2', urlA, undefined, () => `${urlA}?v=${++calls2}`)
+    await wait(10) // 复用分支的重新载入同样排在 ensureCdp 之后
+    const loadedNew = !!ap && ap.wc.__loadedUrls.length > before && ap.wc.__loadedUrls[ap.wc.__loadedUrls.length - 1] === `${urlA}?v=2`
+    check(
+      'R2',
+      '复用已有标签时也重新取地址并载入新版本（不靠 reload 同一份旧内容）',
+      !!a1.ok && !!a2.ok && a1.tabId === a2.tabId && mod.pages.sessionPages('s-fresh-2').length === 1 && loadedNew && reloaded === null,
+      JSON.stringify({ a1, a2, calls2, loaded: ap && ap.wc.__loadedUrls, reloaded })
+    )
+    closeAll()
+
+    // 版本戳不参与判重：同 URL 不同 ?v= 仍只开一个标签
+    const b1 = mod.openUrlInBrowser('s-fresh-3', `${urlA}?v=7`)
+    const b2 = mod.openUrlInBrowser('s-fresh-3', `${urlA}?v=8`)
+    check('R3', '同址不同版本戳仍复用同一个标签（版本戳不参与判重）', b1.ok && b2.ok && b1.tabId === b2.tabId && mod.pages.sessionPages('s-fresh-3').length === 1, JSON.stringify({ b1, b2, n: mod.pages.sessionPages('s-fresh-3').length }))
+    closeAll()
+  }
+
   /* ── S：scale 钳制 ── */
   {
     const preset = mod.DEVICE_PRESETS.find((p) => p.id === 'iphone-16')
@@ -476,6 +533,8 @@ async function main() {
 
   const BREAKS = {
     dedup: ['D1', 'D3', 'D5'],
+    /* 预览地址不刷新：复用分支直接用旧 URL → R2 变红（R1 只覆盖新建，不受影响） */
+    fresh: ['R2'],
     scale: ['S3'],
     default: ['P1', 'P2', 'P3'],
     errtext: ['E1'],
