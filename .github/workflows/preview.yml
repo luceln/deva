@@ -1,8 +1,10 @@
-# 合入 dev 自动打一个 Windows 预览包，发布成 prerelease Release（v<version>，tag 带 .dev.<run>）。
+# 合入 dev 自动打一个 Windows 预览包，发布成 prerelease Release（v<version>，tag 带 .dev.<k>）。
 # 应用里「设置 › 关于 › 接收预览版更新」打开后，检查更新会发现这些预览版；正式版仍由 release.yml 走。
 #
-# 版本号：`<x.y.z>-plus.<N>.dev.<run_number>`，N 取 apps/desktop/package.json 里当前的 plus 序号（不加 1）。
-# 为什么不是 `-plus.<N+1>-dev.<run>`：连字符会把 prerelease 拼成 ['plus','7-dev',3]，semver 规定数字标识符
+# 版本号：`<x.y.z>-plus.<N>.dev.<k>`，N 取 apps/desktop/package.json 里当前的 plus 序号（不加 1），
+# k 是该版本自己的预览序号，从 1 起编（同 <x.y.z>-plus.<N>.dev.* 已有 tag 的最大序号 + 1）。
+# 不用 GITHUB_RUN_NUMBER：那是工作流全局运行序号、跨版本累加，首个预览会被编成 dev.10 这样的号。
+# 为什么不是 `-plus.<N+1>-dev.<k>`：连字符会把 prerelease 拼成 ['plus','7-dev',3]，semver 规定数字标识符
 # 低于非数字标识符，装了预览版的人会认为后续正式版 (plus.7 / plus.8) 不是更新；改成 `.dev.` 后
 # 排序是 plus.6 < plus.6.dev.* < plus.7，与 electron-updater 的 semver 比较一致。
 # 版本号只在 runner 工作区改、不提交，避免再触发工作流。
@@ -62,7 +64,17 @@ jobs:
             console.error(`apps/desktop/package.json 的 version 不是 <x.y.z>-plus.<N>：${pkg.version}`)
             process.exit(1)
           }
-          const version = `${m[1]}-plus.${m[2]}.dev.${process.env.GITHUB_RUN_NUMBER}`
+          const base = `${m[1]}-plus.${m[2]}`
+          // 预览序号按当前版本独立从 1 起编：同 base 已有预览 tag 的最大序号 + 1（没有则 1）。
+          // 不用 GITHUB_RUN_NUMBER：它跨版本累加，首个预览会被编成 dev.10 这样的号。
+          let next = 1
+          const { execFileSync } = require("child_process")
+          const tags = execFileSync("git", ["ls-remote", "--tags", "origin"], { encoding: "utf8" })
+          for (const line of tags.split("\n")) {
+            const t = /refs\/tags\/v(\d+\.\d+\.\d+-plus\.\d+)\.dev\.(\d+)\s*$/.exec(line)
+            if (t && t[1] === base) next = Math.max(next, Number(t[2]) + 1)
+          }
+          const version = `${base}.dev.${next}`
           pkg.version = version
           fs.writeFileSync(file, JSON.stringify(pkg, null, 2) + "\n")
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`)

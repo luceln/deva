@@ -1524,8 +1524,12 @@ function staticTests() {
   check('H4', 'preview.yml 打包带 publish.channel=plus（产出 plus.yml）', pv.includes('publish.channel=plus'))
   check(
     'H5',
-    'preview.yml 版本号构造含 .dev.<run_number>（<x.y.z>-plus.<N>.dev.<run>）',
-    /const version = `\$\{m\[1\]\}-plus\.\$\{m\[2\]\}\.dev\.\$\{process\.env\.GITHUB_RUN_NUMBER\}`/.test(pv)
+    'preview.yml 预览序号按当前版本独立从 1 起编（同版本已有 dev tag 最大序号 + 1，不用 GITHUB_RUN_NUMBER）',
+    pv.includes('let next = 1') &&
+      pv.includes('execFileSync("git", ["ls-remote", "--tags", "origin"]') &&
+      pv.includes('if (t && t[1] === base) next = Math.max(next, Number(t[2]) + 1)') &&
+      pv.includes('const version = `${base}.dev.${next}`') &&
+      !/process\.env\.GITHUB_RUN_NUMBER/.test(pv)
   )
   check('H6', 'preview.yml 的 Release tag 用 v 前缀指向构建产物版本', /tag_name:\s*v\$\{\{\s*needs\.build\.outputs\.version/.test(pv))
   check('H7', 'preview.yml 在 push 到 dev 时触发', /branches:\s*\[dev\]/.test(pv))
