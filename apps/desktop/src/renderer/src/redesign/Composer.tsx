@@ -534,6 +534,28 @@ export const Composer = memo(function Composer({
   const boxH = clampComposer(composerH, viewport.h)
   const boxHRef = useRef(boxH)
   boxHRef.current = boxH
+  /**
+   * #245：输入区叠在消息区底部（.cf-composer 绝对定位），消息区底部留白与渐隐位置都要知道它的实际高度。
+   * 只量这一份：ResizeObserver 观察 .cf-composer 的边框盒（停靠区展开 / 拖高、输入框拖高都会变），
+   * 把高度写到 .cf-conv 的 --cf-composer-h。写 CSS 变量、不走 state——拖动时每帧重渲染整段消息太贵。
+   * 写父元素（.cf-conv）而不是自己：.cf-msgs 的 padding-bottom 与 .cf-convmid::after 都从那里读。
+   */
+  const composerRootRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const el = composerRootRef.current
+    const conv = el?.parentElement
+    if (!el || !conv) return
+    const write = (): void => {
+      conv.style.setProperty('--cf-composer-h', `${el.getBoundingClientRect().height}px`)
+    }
+    write()
+    const ro = new ResizeObserver(write)
+    ro.observe(el)
+    return () => {
+      ro.disconnect()
+      conv.style.removeProperty('--cf-composer-h')
+    }
+  }, [])
   /** 「/ 指令」联想：当前高亮项下标（随查询词变化复位）。 */
   const [slashSel, setSlashSel] = useState(0)
   /** Esc 收起联想；任何一次输入改动都会复位，重新键入即可再唤出。 */
@@ -1018,7 +1040,7 @@ export const Composer = memo(function Composer({
   }, [sessionId])
 
   return (
-    <div className="cf-composer">
+    <div className="cf-composer" ref={composerRootRef}>
       {/* 回到最新：仅当用户上滚离开底部且已有消息时浮现，锚在输入区正上方居中 */}
       {showJump && (
         <button
@@ -1111,9 +1133,19 @@ export const Composer = memo(function Composer({
             axis="y"
             className="cf-resizer--box"
             value={boxH}
+            restoreValue={composerH}
             title={t('cf.resizeComposer')}
-            onChange={(v) => setComposerH(clampComposer(v, window.innerHeight))}
-            onCommit={() => saveLayout({ composerHeight: boxHRef.current })}
+            onChange={(v) => {
+              // 返回夹取后的实际值：ResizeHandle 用它同步键盘步进的基准（到上限后继续按不累积虚高值）。
+              const h = clampComposer(v, window.innerHeight)
+              setComposerH(h)
+              return h
+            }}
+            onCommit={(moved) => {
+              // 无位移点击不落盘（ResizeHandle 传 moved=false）
+              if (moved) saveLayout({ composerHeight: boxHRef.current })
+            }}
+            onCancel={(base) => setComposerH(base)}
             onReset={() => {
               setComposerH(COMPOSER_DEFAULT)
               saveLayout({ composerHeight: undefined })

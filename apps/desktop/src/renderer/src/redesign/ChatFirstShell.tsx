@@ -1060,6 +1060,7 @@ export function ChatFirstShell(): React.JSX.Element {
           <ResizeHandle
             axis="x"
             value={sidebarShown}
+            restoreValue={sidebarW}
             title={t('cf.resizeSidebar')}
             style={{ left: `calc(${railW}px + ${sidebarShown}px)` }}
             onChange={(v) => {
@@ -1073,9 +1074,16 @@ export function ChatFirstShell(): React.JSX.Element {
                 return
               }
               // 拖宽 / 拖窄都走这里：clampSidebar 双向夹取（SIDEBAR_MIN…SIDEBAR_MAX），与会话列表完全一致。
-              setSidebarW(clampSidebar(v, window.innerWidth, railW))
+              // 返回夹取后的实际值：ResizeHandle 用它同步键盘步进的基准（到上限后继续按不累积虚高值）。
+              const w = clampSidebar(v, window.innerWidth, railW)
+              setSidebarW(w)
+              return w
             }}
-            onCommit={() => saveLayout({ sidebarWidth: sidebarRef.current })}
+            onCommit={(moved) => {
+              // 无位移点击不落盘（ResizeHandle 传 moved=false）
+              if (moved) saveLayout({ sidebarWidth: sidebarRef.current })
+            }}
+            onCancel={(base) => setSidebarW(base)}
             onReset={() => {
               setSidebarW(SIDEBAR_DEFAULT)
               saveLayout({ sidebarWidth: undefined })

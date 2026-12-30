@@ -205,11 +205,14 @@ export function PendingDock({
    * 拖动停靠区顶边。**拖动即视为「我要看」**：手动收起、矮屏自动收起都当场解掉，
    * 否则刚往上拉的高度会被收起的 `.is-collapsed` 立刻压回去（用户根本拉不动）。
    */
-  const dragHeight = (v: number): void => {
+  const dragHeight = (v: number): number => {
     if (userCollapsed) setUserCollapsed(false)
     if (autoCollapsed) setManualOpen(true)
-    dragH.current = clampPendingDock(v, window.innerHeight)
-    setDockH(dragH.current)
+    const h = clampPendingDock(v, window.innerHeight)
+    dragH.current = h
+    setDockH(h)
+    // 返回夹取后的实际值：ResizeHandle 用它同步键盘步进的基准（到上限后继续按不累积虚高值）。
+    return h
   }
 
   const toggle = (): void => {
@@ -238,9 +241,17 @@ export function PendingDock({
         axis="y"
         className="cf-resizer--pending"
         value={bodyH}
+        restoreValue={dockH}
         title={t('cf.board.pendingDockResize')}
         onChange={dragHeight}
-        onCommit={() => saveLayout({ pendingDockHeight: dragH.current ?? bodyH })}
+        onCommit={(moved) => {
+          // 无位移点击不落盘（ResizeHandle 传 moved=false）
+          if (moved) saveLayout({ pendingDockHeight: dragH.current ?? bodyH })
+        }}
+        onCancel={(base) => {
+          dragH.current = null
+          setDockH(base)
+        }}
         onReset={() => {
           dragH.current = null
           setDockH(PENDING_DOCK_DEFAULT)

@@ -118,6 +118,38 @@
   top: 0;
   height: 2px;
 }
+/*
+ * #247 会话内容列宽度拖柄（左右各一颗，改同一个 --cf-main）。
+ * 宿主 `.cf-mainhandles` 是 `.cf-msgs` 里的零高 sticky 元素：跟着滚动固定在可视区上沿、不占内容高度；
+ * 柄是它的绝对定位子元素，滚轮落在柄上命中的仍是 `.cf-msgs` 的后代，由它原生滚动。
+ * 高度**不是 100vh 也不是 clientHeight**：绝对定位子元素会计入 `.cf-msgs` 的 scrollHeight，
+ * 高度多出可视区就会被裁掉的部分照样撑出滚动范围（短会话被顶走——#245/#247 返修）。
+ * 实际高度由 main-width.tsx 的 ResizeObserver 量出「可视高 − 宿主距可视区上沿的偏移」写进 `--cf-mainh`
+ *（未滚动时宿主在流里比可视区顶低一个 padding-top，单用 clientHeight 会正好多出这段）。
+ * 柄落在消息列**自己的左右内边距里**（.cf-msgs__inner 两侧各有 --space-5 的空白）：内缩 14px、宽 ≤10px，
+ * 离正文 ≥6px、离列边 ≥4px，不压在正文上；列宽夹取保证外侧留白 ≥32px，留白不够（极窄窗）时宽度收到 0。
+ * 不放列外的右侧留白：轮次索引 .cf-toc（z-index 40）就住在右侧留白里，940 窄窗下列宽顶到上限时
+ *（留白只剩 32px）两者会在同一带宽叠上，柄的中段被索引项挡住、拖不动（#245/#247 返修）。
+ */
+.cf-mainhandles {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 20;
+}
+.cf-resizer--main {
+  top: 0;
+  bottom: auto;
+  height: var(--cf-mainh, 0px);
+  margin-left: 0;
+  width: min(10px, max(0px, calc((100% - var(--cf-main)) / 2 - 24px)));
+}
+.cf-resizer--mainleft {
+  right: calc(50% + var(--cf-main) / 2 - 14px);
+}
+.cf-resizer--mainright {
+  left: calc(50% + var(--cf-main) / 2 - 14px);
+}
 /* 拖动中：全局光标保持、禁止选中文字（指针移出手柄也不闪回箭头、不误选消息）。 */
 body.cf-resizing-x,
 body.cf-resizing-x * {
@@ -1890,6 +1922,8 @@ button.cf-rel__warnchip:focus-visible {
 
 /* ---------------------------- 中列：单人对话 ---------------------------- */
 .cf-conv {
+  /* #245：输入区绝对定位叠在底部（见 .cf-composer），以会话列为定位上下文。 */
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -2612,12 +2646,17 @@ button.cf-rel__warnchip:focus-visible {
   cursor: not-allowed;
 }
 
-/* 消息流。外层 .cf-convmid 只做定位容器：.cf-msgs 自身滚动，右侧轮次索引面板不能放它里面，
-   否则会跟着内容滚走。 */
+/*
+ * 消息流。外层 .cf-convmid 只做定位容器：.cf-msgs 自身滚动，右侧轮次索引面板不能放它里面，
+ * 否则会跟着内容滚走。
+ *
+ * #245：.cf-msgs 的视口一直铺到会话列底部（单行 grid 把整段高度给消息区），输入区改成绝对定位叠在底部
+ * （见 .cf-composer）。这样输入区 / 停靠区左右两侧的空白下面就是消息滚动区本身，滚轮原生命中，不靠转发。
+ */
 .cf-convmid {
   position: relative;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
@@ -2628,22 +2667,28 @@ button.cf-rel__warnchip:focus-visible {
  * 有胶囊排时（胶囊浮在消息区底部，见 .cf-dock）再加出胶囊排的高度，滚到底时最后一条落在胶囊上方。贴底跟随不受影响——
  * 加了内边距后 .cf-msgs 内容区变矮，Conversation 里的 ResizeObserver 会贴回底部。
  * 只在有输入区时生效（选择删除时换成底栏）。渐隐右侧让出滚动条；用叠层而不用 mask：mask 会连带裁掉消息里浮出滚动区的弹层。
+ *
+ * #245：.cf-convmid 现在铺到会话列底部，渐隐跟着输入区顶边走（bottom 抬到 --cf-composer-h，由 Composer 量出输入区实际高度）。
  */
 .cf-conv:has(> .cf-composer) .cf-convmid::after {
   content: '';
   position: absolute;
   left: 0;
   right: 8px;
-  bottom: 0;
+  bottom: var(--cf-composer-h, 0px);
   height: var(--space-3);
   background: linear-gradient(to bottom, transparent, var(--bg));
   pointer-events: none;
 }
+/*
+ * 底部留白 = 输入区实际高度（--cf-composer-h，单一来源）+ 原来那段 12px 渐隐与 20px 呼吸。
+ * 输入区是叠层（不在流里），消息区不再自动止于输入区上沿，这段高度必须补出来，最后一条才不被盖住。
+ */
 .cf-conv:has(> .cf-composer) .cf-msgs {
-  padding-bottom: calc(var(--space-5) + var(--space-3));
+  padding-bottom: calc(var(--cf-composer-h, 0px) + var(--space-5) + var(--space-3));
 }
 .cf-conv:has(> .cf-composer .cf-dock:not(:empty)) .cf-msgs {
-  padding-bottom: calc(var(--space-5) + var(--space-3) + var(--cf-dock-room));
+  padding-bottom: calc(var(--cf-composer-h, 0px) + var(--space-5) + var(--space-3) + var(--cf-dock-room));
 }
 .cf-msgs {
   flex: 1;
@@ -2685,7 +2730,8 @@ button.cf-rel__warnchip:focus-visible {
   position: absolute;
   right: var(--space-4);
   top: 0;
-  bottom: 0;
+  /* #245：.cf-convmid 现在铺到会话列底部，索引面板的底边收在输入区顶边（与消息可视区一致）。 */
+  bottom: var(--cf-composer-h, 0px);
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -3198,11 +3244,25 @@ button.cf-mask__pill:hover {
 /*
  * 输入区。上方分隔线已去掉，但保留 1px 透明边框。不留上内边距：输入框上方那段间距由消息区底部的渐隐承担
  * （见 .cf-convmid::after），总间距不变。
+ *
+ * #245：输入区叠在消息区底部（不在流里），所以消息滚动区能一直铺到窗口底，输入区 / 停靠区两侧的空白
+ * 下面就是 .cf-msgs 本身，滚轮原生命中。外壳整块 pointer-events:none，只有真正的交互面（输入盒所在的
+ * .cf-composer__inner、停靠区 .cf-pending、回到最新 .cf-jump）恢复 auto——空白处一律透传给下面的消息区。
+ * 高度由 Composer 用 ResizeObserver 量出写到 --cf-composer-h（.cf-conv 上），供消息区底部留白与渐隐共用。
  */
 .cf-composer {
-  position: relative;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
   padding: 0 var(--space-4) var(--space-4);
   border-top: 1px solid transparent;
+  pointer-events: none;
+}
+.cf-composer > .cf-composer__inner,
+.cf-composer > .cf-pending,
+.cf-composer > .cf-jump {
+  pointer-events: auto;
 }
 /* 回到最新浮标：锚在输入区顶边正上方居中（bottom:100% 相对 .cf-composer）。 */
 .cf-jump {

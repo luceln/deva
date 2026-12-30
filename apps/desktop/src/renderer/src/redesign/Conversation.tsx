@@ -27,6 +27,7 @@ import {
   singleDecisionBlocks
 } from '../features/chat/DecisionBatchCard'
 import { PendingDock } from './PendingDock'
+import { MainWidthHandles } from './main-width'
 import { usePendingDockNarrow } from './use-pending-dock-narrow'
 import { useBrowserState } from '../features/browser/shared'
 import { ModelSetupCard } from '../features/chat/ModelSetupCard'
@@ -1216,7 +1217,7 @@ export function Conversation({
   // 这一向：内容变高时不动贴底态，否则流式新内容撑高的那一刻（滚到底的副作用还没跑）会被误判为离底、断掉跟随。
   useEffect(() => {
     const el = scrollRef.current
-    const inner = el?.firstElementChild
+    const inner = el?.querySelector<HTMLElement>('.cf-msgs__inner')
     if (!el || !inner || !isTail) return
     /** 上一次观察到内容高度。用来判断这次尺寸变化是「变矮」还是「变高」。 */
     let prevH: number | null = el.scrollHeight
@@ -1590,6 +1591,13 @@ export function Conversation({
           onScroll={onScroll}
           onContextMenu={onMsgsContextMenu}
         >
+          {/* #247 内容列宽度拖柄：零高 sticky 宿主挂在滚动容器里（不是滚动内容），滚轮落在柄上由 .cf-msgs 原生滚动。
+              空会话不启用宽度偏好（空态保持 CSS 默认宽）；选择删除态不画柄（让位给轮次勾选）。 */}
+          <MainWidthHandles
+            enabled={messages.length > 0}
+            show={!selecting && messages.length > 0}
+            title={t('cf.board.resizeMain')}
+          />
           <div className={`cf-msgs__inner${selecting ? ' is-selecting' : ''}`}>
             <DecisionBatchGate ids={selecting ? NO_DECISION_IDS : floatingIds}>
             {messages.length === 0 ? (

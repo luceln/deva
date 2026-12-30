@@ -1815,6 +1815,8 @@ export const forkZhCN = {
       pendingDockCollapse: '收起',
       /* 停靠区顶边拖拽手柄（与输入框那颗同一个组件）：悬停标题 + 键盘聚焦时的可读名。 */
       pendingDockResize: '拖动调整高度，双击恢复默认',
+      /* #247 会话内容列两侧的宽度拖柄（与侧栏 / 输入框 / 停靠区同一颗 ResizeHandle）。 */
+      resizeMain: '拖动调整内容宽度，双击恢复默认',
       /* 全部否决：**作用于所有条目、不看勾选**。勾选是为「挑几条确认」准备的，
          想整批否决时不该被迫先勾一遍。破坏性操作，二次确认框里写清条数。 */
       decisionBatchReject: '全部否决 ({n})',
@@ -3798,6 +3800,7 @@ export const forkEn = {
       pendingDockExpand: 'Expand',
       pendingDockCollapse: 'Collapse',
       pendingDockResize: 'Drag to resize, double-click to reset',
+      resizeMain: 'Drag to resize the content column, double-click to reset',
       decisionBatchReject: 'Reject all ({n})',
       decisionBatchRejectTitle: 'Reject all {n} decision candidates?',
       decisionBatchRejectBody: 'Rejected candidates are written to this card’s decisions as rejected; you can add the reason later on the card page. This cannot be undone.',

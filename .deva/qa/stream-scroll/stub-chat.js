@@ -18,6 +18,9 @@ export function useChatState() {
     currentBinding: { focusRoot: null },
     sessions: [],
     allSessions: [],
+    sessionStates: {},
+    draftSession: null,
+    pendingCards: {},
     brokenModels: {},
     memberProgress: [],
     pendingInserts: [],
@@ -26,14 +29,41 @@ export function useChatState() {
   }
 }
 
+const noop = () => undefined
+const pf = () => Promise.resolve(true)
 export function useChatActions() {
   return {
-    cancelTodoList: () => undefined,
-    stopSubagent: () => undefined,
-    insert: () => Promise.resolve(true),
-    send: () => Promise.resolve(true),
+    cancelTodoList: noop,
+    stopSubagent: noop,
+    insert: pf,
+    send: pf,
     withdrawInserts: () => Promise.resolve({ text: '', attachments: [] }),
-    resolveReq: () => Promise.resolve({ ok: true })
+    resolveReq: () => Promise.resolve({ ok: true }),
+    /* 以下供外壳 ChatFirstShell 挂载时解构（它渲染侧栏 ResizeHandle 做键盘边界回归用；动作本用例不触发） */
+    stop: noop,
+    newSession: pf,
+    newGroupSession: pf,
+    convertToGroup: pf,
+    selectSession: noop,
+    deleteSession: pf,
+    renameSession: pf,
+    setArchived: pf,
+    deleteSessions: pf,
+    deleteTurns: pf,
+    clearContext: pf,
+    undoClear: noop,
+    branchFromClear: noop,
+    archiveBeforeClear: noop,
+    deleteBeforeClear: noop,
+    mountFocus: noop,
+    respondAsk: noop,
+    respondPlan: noop,
+    respondMount: noop,
+    respondDispatch: noop,
+    removeMember: noop,
+    retryTeam: pf,
+    onInsertsReturned: noop,
+    resolveReport: noop
   }
 }
 

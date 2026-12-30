@@ -21,6 +21,12 @@ export interface Layout {
    * 跨屏 / 改窗口自动收缩，而不是按屏各存一份（4K 上拉高、搬到 1080p 不会撑爆）。
    */
   pendingDockHeight?: number
+  /**
+   * #247 会话内容列宽（px）：消息列 / 输入区 / 停靠区共用的 `--cf-main` 的用户偏好。
+   * 缺省 = CSS 的 780px；与上面几项同一套：**存意图值，渲染时按 `.cf-msgs` 可用宽再夹取**
+   * （窗口变窄只夹显示、不改偏好，放宽即恢复）。
+   */
+  contentWidth?: number
 }
 
 export const SIDEBAR_DEFAULT = 300
@@ -140,27 +146,52 @@ export function useViewport(): { w: number; h: number } {
  *
  * 键盘：`role="separator"` 本来就是可聚焦的 window splitter，方向键按 16px（Shift 48px）步进，
  * 松键时 `onCommit` 落盘——不用鼠标也能调，且不用每个调用方各写一份。
+ *
+ * #247 的两处最小扩展：`scale` 让「居中列两侧手柄」每像素位移对应 ±2px 宽度（负数给左手柄）；
+ * `onCommit(moved)` 告诉调用方这次手势有没有真的移动过，`onCancel(base)` 在指针被系统收回时把原值交回去。
  */
 export function ResizeHandle({
   axis,
   value,
+  restoreValue,
   onChange,
   onCommit,
   onReset,
+  onCancel,
+  scale = 1,
   className,
   style,
   title
 }: {
   axis: 'x' | 'y'
   value: number
-  onChange: (v: number) => void
-  onCommit: () => void
+  /**
+   * 取消时要恢复的原值（缺省 = `value`）。`value` 是**按窗口夹取后的显示值**，而偏好可能是
+   * 更大的意图值（窗口变窄时被夹小）。取消应当恢复「用户原偏好」，不能把夹取后的显示值当成
+   * 新偏好写回——否则窗口放宽后停在夹取值。调用方把未夹取的偏好传进来，按下瞬间由手柄捕获。
+   */
+  restoreValue?: number
+  /**
+   * 新值；返回**调用方夹取后的实际值**（不返回则按传入值算）。
+   * 键盘步进要用它同步下一次的基准：到上限后继续按，累积值若还停在未夹取的大数，
+   * 反向按一次要先「退掉超出的部分」才见效。
+   */
+  onChange: (v: number) => number | void
+  /** 松手 / 松键 / 按键中失焦时调用一次；参数表示这次手势是否真的移动过（按下即抬起为 false）。 */
+  onCommit: (moved: boolean) => void
   onReset: () => void
+  /** 取消（指针被系统收回 / 丢失捕获）时调用，参数是 `restoreValue`（按下瞬间捕获的原偏好）。 */
+  onCancel?: (base: number) => void
+  /**
+   * 每移动 1px 的值变化量（只作用于 axis=x）：默认 1。居中列两侧的手柄用 ±2——列向两边同时长，
+   * 边缘的位移是宽度变化的一半。负号给左侧手柄（往左拖是变大）。
+   */
+  scale?: number
   className?: string
   style?: React.CSSProperties
   title?: string
 }): React.JSX.Element {
-  const drag = useRef<{ start: number; base: number; moved: boolean } | null>(null)
+  const drag = useRef<{ start: number; base: number; restore: number; moved: boolean } | null>(null)
   /** 上一次「没拖动过」的按下-抬起：用来判双击（见文件头「双击为什么在 pointerup 里判」）。 */
   const lastTap = useRef<{ at: number; x: number; y: number } | null>(null)
   const [active, setActive] = useState(false)
@@ -168,6 +199,11 @@ export function ResizeHandle({
   const valueRef = useRef(value)
   valueRef.current = value
   const keyCommit = useRef(false)
+  /** 键盘步进是否真的改过值（到上下限后原地踏步不算，失焦 / 松键时不提交空变更）。 */
+  const keyMoved = useRef(false)
+  /** 键盘连续步进时累积到的值：调用方不一定每次 onChange 都重渲染（拖宽度只改 CSS 变量），
+      连按方向键要靠它累加，不然第二下又从同一个起点算。**存的是夹取后的实际值**（onChange 的返回值）。 */
+  const keyNext = useRef<number | null>(null)
 
   /** 方向键 → 步进方向：x 轴右正、y 轴**上正**（与拖拽一致）。 */
   const stepOf = (key: string): number => {
@@ -195,28 +231,56 @@ export function ResizeHandle({
         const dir = stepOf(e.key)
         if (!dir) return
         e.preventDefault()
-        keyCommit.current = true
         const step = e.shiftKey ? 48 : 16
-        onChange(valueRef.current + dir * step)
+        const sign = axis === 'x' && scale < 0 ? -1 : 1
+        const base = keyCommit.current && keyNext.current !== null ? keyNext.current : valueRef.current
+        const next = base + dir * step * sign
+        const applied = onChange(next)
+        /* 基准跟着「实际夹取后的值」走：到上限后继续按不再累积虚高值，反向一次立即生效 */
+        const actual = typeof applied === 'number' && Number.isFinite(applied) ? applied : next
+        keyNext.current = actual
+        if (actual !== base) keyMoved.current = true
+        keyCommit.current = true
       }}
       onKeyUp={(e) => {
         if (!stepOf(e.key) || !keyCommit.current) return
         keyCommit.current = false
-        onCommit()
+        keyNext.current = null
+        const moved = keyMoved.current
+        keyMoved.current = false
+        if (moved) onCommit(true)
+      }}
+      onBlur={() => {
+        /* 按住方向键没松手就失焦（切窗口 / 点别处）：这里补提交一次，keyup 再来时 keyCommit 已清，不重复 */
+        if (!keyCommit.current) return
+        keyCommit.current = false
+        keyNext.current = null
+        const moved = keyMoved.current
+        keyMoved.current = false
+        if (moved) onCommit(true)
       }}
       onPointerDown={(e) => {
         if (e.button !== 0) return
         e.preventDefault()
         e.currentTarget.setPointerCapture(e.pointerId)
-        drag.current = { start: axis === 'x' ? e.clientX : e.clientY, base: value, moved: false }
+        drag.current = {
+          start: axis === 'x' ? e.clientX : e.clientY,
+          base: value,
+          restore: restoreValue ?? value,
+          moved: false
+        }
         setActive(true)
       }}
       onPointerMove={(e) => {
         const d = drag.current
         if (!d) return
         const delta = (axis === 'x' ? e.clientX : e.clientY) - d.start
-        if (Math.abs(delta) > 2) d.moved = true
-        onChange(axis === 'x' ? d.base + delta : d.base - delta)
+        /* 位移不过阈值（2px）不算拖动、也不回调：按下时的微小抖动不改显示值，无位移点击不写盘 */
+        if (!d.moved) {
+          if (Math.abs(delta) <= 2) return
+          d.moved = true
+        }
+        onChange(axis === 'x' ? d.base + delta * scale : d.base - delta)
       }}
       onPointerUp={(e) => {
         const d = drag.current
@@ -234,12 +298,23 @@ export function ResizeHandle({
           onReset()
           return
         }
-        onCommit()
+        onCommit(d.moved)
       }}
       onPointerCancel={() => {
+        const d = drag.current
         drag.current = null
         lastTap.current = null
         setActive(false)
+        if (d) onCancel?.(d.restore)
+      }}
+      /* 指针捕获被系统收回（切窗口、弹系统框）时不走 pointerup：与取消同样处理，恢复按下前的值。 */
+      onLostPointerCapture={() => {
+        const d = drag.current
+        if (!d) return
+        drag.current = null
+        lastTap.current = null
+        setActive(false)
+        onCancel?.(d.restore)
       }}
       onDoubleClick={onReset}
     />
