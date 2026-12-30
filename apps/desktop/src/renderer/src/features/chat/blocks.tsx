@@ -192,6 +192,8 @@ const TOOL_META: Record<string, { key: string; icon: LucideIcon }> = {
    */
   board_verify: { key: 'boardVerify', icon: ClipboardCheck },
   board_propose_create: { key: 'boardProposeCreate', icon: FilePlus2 },
+  /* #239 草稿转正：AI 提议把一张已有草稿卡转成正式（会话内出 C 卡）。图标同 C 卡的 `ClipboardList`。 */
+  board_propose_confirm_draft: { key: 'boardProposeConfirmDraft', icon: ClipboardList },
   board_propose_closeout: { key: 'boardProposeCloseout', icon: Flag },
   board_child_state: { key: 'boardChildState', icon: ListTree },
   board_milestone: { key: 'boardMilestone', icon: Milestone },

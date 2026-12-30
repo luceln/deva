@@ -1138,7 +1138,9 @@ function reqBlockFromSeed(
   const a = (args ?? {}) as Record<string, unknown>
   const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 
-  if (seed.kind === 'reqdraft')
+  if (seed.kind === 'reqdraft') {
+    /* `claim`（#239）：false = 仅转正不认领。协议 `ReqProposalSeed.reqdraft` 带这个可选字段，
+       块上原样透传；缺省（老边车）不带键，行为同今天。 */
     return {
       kind: 'reqdraft',
       id: toolUseId,
@@ -1147,8 +1149,10 @@ function reqBlockFromSeed(
       columnLabel: seed.columnLabel,
       sessionTitle: seed.sessionTitle,
       status: 'pending',
-      cardId: seed.cardId
+      cardId: seed.cardId,
+      ...(typeof seed.claim === 'boolean' ? { claim: seed.claim } : {})
     }
+  }
 
   if (seed.kind === 'reqcard')
     return {

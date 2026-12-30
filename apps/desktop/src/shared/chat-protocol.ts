@@ -1042,6 +1042,11 @@ export type DisplayBlock =
       status?: 'pending' | 'accepted' | 'rejected'
       /** 落板后的真实卡 id（`status=accepted` 时），供「查看卡片」跳转。 */
       cardId?: string
+      /**
+       * 确认时是否**同时认领给本会话**。缺省 true（`board_create` 建草稿后的 C 卡）；
+       * `false` = 只转正不认领（#239）。界面据此把按钮从「转正并认领」改成「转正」。
+       */
+      claim?: boolean
       /** 写盘失败原因：界面据此显示「未保存」。 */
       error?: string
     }
@@ -1299,8 +1304,13 @@ export interface PendingMemberReq {
  * （见方案 §3.5），落边车等于把「历史事件」与「待确认事项」混成一张表。
  */
 export type ReqProposalSeed =
-  /** C 草稿转正：卡号 / 标题 / 当时的列名 / 关联的会话名。 */
-  | { kind: 'reqdraft'; cardId: string; seq: number; title: string; columnLabel: string; sessionTitle: string }
+  /**
+   * C 草稿转正：卡号 / 标题 / 当时的列名 / 关联的会话名。
+   *
+   * `claim`（缺省 true）：确认时是否**同时认领给本会话**。`board_create` 建草稿后的 C 卡恒 true；
+   * 工具 `board_propose_confirm_draft`（#239，对一张**已存在**的草稿发起转正）写 `false`，只转正不认领。
+   */
+  | { kind: 'reqdraft'; cardId: string; seq: number; title: string; columnLabel: string; sessionTitle: string; claim?: boolean }
   /** D 决策候选：归属卡的卡号与自述标题（结论 / stage 从工具入参取）。 */
   | {
       kind: 'reqdecision'

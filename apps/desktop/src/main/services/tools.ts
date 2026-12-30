@@ -81,7 +81,7 @@ import {
   normalizeTestTimeoutMs,
   setTestCommand
 } from './board-checks'
-import { assertBoardTarget, targetRetryHint } from './board-target'
+import { assertBoardTarget, effectiveProjectId, targetRetryHint } from './board-target'
 import { noCardContent as boardNoCardContent, noCardSeqContent } from './board-nocard'
 import { createCorrectionProposal, type CorrectionRecordRef } from './board-correction'
 import { captureCommit } from './board-commit-capture' // [二开] run_command 里的 git commit 自动留痕
@@ -1201,6 +1201,36 @@ const fullToolSpecs: ToolSpec[] = [
         }
       },
       required: ['title']
+    }
+  },
+  {
+    name: 'board_propose_confirm_draft',
+    description:
+      '**对一张已存在的草稿卡，在会话里提议「转正」**（出一张 C 卡等用户确认）。**这个工具不写盘**：' +
+      '调用后 `board.json` 一个字都不变，用户点「转正」才由 `chat:resolve-req` 真的把草稿变成正式卡。\n\n' +
+      '## 与 `board_create` 的区别\n' +
+      '· `board_create`：**新建**一张 `draft:true` 草稿，并顺带出一张「转正并认领」的 C 卡；\n' +
+      '· 本工具：卡**已经存在**（往往是别的会话 / 用户手工建 / 被驳回残留的草稿，用 `board_list` 的 ' +
+      '`includeDrafts:true` 能看到），你只是**帮用户把这张已有草稿转正**。\n' +
+      '转正**只代表这张需求成立**，**不认领**给本会话（认领是「本会话接下它来做」，是另一件事）。\n\n' +
+      '## 边界\n' +
+      '· 只接受**真草稿**（`draft === true`）：非草稿 / 卡不存在 / 已结项 → 直接拒绝并说明原因；\n' +
+      '· `project` 与 `board_create` / `board_propose_create` 同口径：省略按当前挂载目录推导；' +
+      '推导不出会报错要求显式指定。**这张草稿必须属于该项目**，否则拒绝（不会跨项目转正）；\n' +
+      '· **不写盘**：板上零变化，用户点「转正」才真转正，点「取消」什么都不留；\n' +
+      '· 转正后卡**停在原列**（不换列、不刷新 `enteredColumnAt`）——推进进度走「确认推进」卡或手动拖动。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        cardId: { type: 'string', description: '要转正的**已有草稿卡** id（board_list / board_get 返回）。' },
+        project: {
+          type: 'string',
+          description:
+            '这张草稿所属项目的 id（board_projects 返回）。省略则按当前挂载目录推导；' +
+            '推导不出会报错，且这张草稿必须属于该项目，否则拒绝。'
+        }
+      },
+      required: ['cardId']
     }
   },
   {
@@ -4598,6 +4628,67 @@ async function runBoardProposeCreate(a: Record<string, unknown>, ctx: ToolContex
 }
 
 /**
+ * `board_propose_confirm_draft`（#239）：对**已存在**的草稿卡发起「只转正」提议（C 卡，`claim=false`）。
+ *
+ * 不写盘：只 `getCard` + 项目校验 + 返回 `seedForDraft(..., claim=false)`，由 `agent-loop` 记进会话边车。
+ * 用户点「转正」才由 `chat:resolve-req` 走 plain `confirmDraft`（不认领）。
+ *
+ * 只认真草稿：非草稿 / 不存在 / 已结项 / 在回收站 → 拒绝并说明原因（与 `board_create` 只出草稿 C 卡同口径）。
+ * 会话标题给「关联到本会话」那一行用；取不到会话就传空串。
+ *
+ * ## 项目校验（F2）：必须落在草稿自己那个项目下
+ *
+ * 与 `board_create` / `board_propose_create` 同口径用 `resolveProjectArg(project, ctx, { required: true })`
+ * 定位项目：显式 `project` 优先，否则按当前挂载目录推导。**推导不出就明确拒绝**——绝不回落成「全项目里随便找」，
+ * 那会让 AI 在别的项目里把这张卡转正（用户看到的项目与真正落下的项目不是一回事）。定位到项目后，
+ * 还要这张草稿**确实属于它**（`effectiveProjectId(c) === projectId`，缺省 projectId 的卡按 `DEFAULT_PROJECT_ID`），
+ * 否则跨项目转正同样拒绝。规则只此一处，不另造一套解析。
+ */
+async function runBoardProposeConfirmDraft(a: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  const cardId = typeof a.cardId === 'string' ? a.cardId.trim() : ''
+  if (!cardId) return { content: '请给 cardId。', summary: '参数无效', isError: true }
+
+  /* 项目先定位：无法确定就拒绝，不进入后续（避免「挂载推导不出 → 拿全项目兜底」）。 */
+  const resolved = resolveProjectArg(a.project, ctx, { required: true })
+  if ('error' in resolved) return resolved.error
+  const projectId = resolved.projectId
+
+  const c = getCard(cardId)
+  if (!c) return { content: noCardContent(cardId), summary: '未找到卡', isError: true }
+  if (isClosed(c)) return { content: `#${c.seq}「${c.title}」已经结项过了，不能再转正。`, summary: '已结项', isError: true }
+  if (isDiscarded(c)) return { content: `#${c.seq}「${c.title}」在回收站里，不能转正。`, summary: '已丢弃', isError: true }
+  if (c.draft !== true) {
+    return {
+      content: `#${c.seq}「${c.title}」已经是正式卡了，不用再转正。只有草稿卡才能用这个工具。`,
+      summary: '不是草稿',
+      isError: true
+    }
+  }
+  const cardPid = effectiveProjectId(c)
+  if (cardPid !== projectId) {
+    const pname = listProjects(true).find((p) => p.id === projectId)?.name ?? projectId
+    return {
+      content:
+        `草稿卡 #${c.seq}「${c.title}」属于项目 \`${cardPid}\`，不属于本次指定的项目「${pname}」\`${projectId}\`，` +
+        `不能在这个项目下转正。要转正别的项目的草稿，请显式传它所属的 project。`,
+      summary: '项目不符',
+      isError: true
+    }
+  }
+
+  const s = ctx.sessionId ? getSession(ctx.sessionId) : undefined
+  const seed = seedForDraft(c.id, s ? sessionTitleOf(s) : '', false)
+  if (!seed) return { content: noCardContent(cardId), summary: '未找到卡', isError: true }
+  return {
+    content:
+      `已在会话里提议把草稿卡 #${c.seq}「${c.title}」转正（**只转正、不认领给本会话**）。` +
+      `**板上没有任何变化**：用户点「转正」才会把这张草稿变成正式卡，点「取消」就什么都不留。转正后卡停在原列、不换列。`,
+    summary: '已提议转正草稿',
+    reqproposal: seed
+  }
+}
+
+/**
  * `board_propose_closeout`：**只在会话里提议结项**，不写盘（G 卡）。用户点「确认入库」才由
  * `chat:resolve-req` 调 `closeoutCard` 落盘。
  *
@@ -6888,6 +6979,7 @@ const toolHandlers: Record<string, (a: Record<string, unknown>, ctx: ToolContext
   board_move: async (a, ctx) => runBoardMove(a, ctx),
   board_propose_decision: async (a, ctx) => runBoardProposeDecision(a, ctx),
   board_propose_create: async (a, ctx) => runBoardProposeCreate(a, ctx),
+  board_propose_confirm_draft: async (a, ctx) => runBoardProposeConfirmDraft(a, ctx),
   board_propose_closeout: async (a) => runBoardProposeCloseout(a),
   board_verify: async (a, ctx) => runBoardVerify(a, ctx),
   board_child_state: async (a, ctx) => runBoardChildState(a, ctx),

@@ -549,6 +549,7 @@ function reqCardBlock(
       sessionTitle: seed.sessionTitle,
       status: resolved === 'pending' ? 'pending' : resolved === 'accepted' ? 'accepted' : 'rejected',
       cardId: seed.cardId,
+      ...(seed.claim === false ? { claim: false } : {}),
       ...(entry.error ? { error: entry.error } : {})
     }
   }

@@ -74,8 +74,11 @@ export function registerReqProposal(s: StoredSession, toolUseId: string, seed: R
   props[toolUseId] = { status: 'pending', seed }
 }
 
-/** `board_create` 成功后 → C 卡（草稿转正）。卡号 / 标题 / 当前列取**当时**那一份。 */
-export function seedForDraft(cardId: string, sessionTitle: string): ReqProposalSeed | null {
+/** `board_create` 成功后 → C 卡（草稿转正）。卡号 / 标题 / 当前列取**当时**那一份。
+ *
+ * `claim`（缺省 true）：确认时是否同时认领给本会话。`board_create` 走默认 true；
+ * `board_propose_confirm_draft`（#239，对已存在草稿发起转正）传 false，只转正不认领。 */
+export function seedForDraft(cardId: string, sessionTitle: string, claim = true): ReqProposalSeed | null {
   const c = getCard(cardId)
   if (!c) return null
   return {
@@ -84,7 +87,8 @@ export function seedForDraft(cardId: string, sessionTitle: string): ReqProposalS
     seq: c.seq,
     title: c.title,
     columnLabel: BOARD_COLUMN_LABEL[c.column] ?? c.column,
-    sessionTitle
+    sessionTitle,
+    ...(claim === false ? { claim: false } : {})
   }
 }
 

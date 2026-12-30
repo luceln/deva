@@ -36,6 +36,8 @@ export function ReqDraftCard({
   const [err, setErr] = useState<string | null>(null)
   /** 详情默认收起（#50 第二步：默认只露「一句话结论 + 按钮」）。 */
   const [detailOpen, setDetailOpen] = useState(false)
+  /** `claim === false` = 仅转正、不认领：卡上不显示会话名，改「仅转正，未认领」。 */
+  const noClaim = block.claim === false
 
   /** 处置：C 卡的后端取值是 `confirm` / `cancel`（**不是** accept/reject）。 */
   const decide = async (decision: 'confirm' | 'cancel'): Promise<void> => {
@@ -49,7 +51,7 @@ export function ReqDraftCard({
          再弹一条成功提示是重复告知，而且文案与刚做的动作正好相反。
          与同族一致——F 卡「先不动」不弹、B 卡 `dismiss` 成功后也不弹，只在正向动作上报表成功。 */
       if (decision === 'confirm') {
-        toast.show({ variant: 'success', message: t('cf.board.draftDone') })
+        toast.show({ variant: 'success', message: t(noClaim ? 'cf.board.draftDoneNoClaim' : 'cf.board.draftDone') })
       }
       return
     }
@@ -81,13 +83,14 @@ export function ReqDraftCard({
               #{block.seq} {block.title}
             </>
           }
-          doneLabel={t('cf.board.draftDone')}
+          doneLabel={t(noClaim ? 'cf.board.draftDoneNoClaim' : 'cf.board.draftDone')}
         />
         <DoneCardRows
           firstLabel={t('cf.board.rowColumn')}
           firstValue={block.columnLabel}
           claimLabel={t('cf.board.rowClaim')}
           sessionTitle={block.sessionTitle}
+          claimValue={noClaim ? t('cf.board.draftNoClaim') : undefined}
         />
       </div>
     )
@@ -111,11 +114,20 @@ export function ReqDraftCard({
       <div className="autotaskcard__rows reqcard__summary">
         <span className="autotaskcard__k">{t('cf.board.rowColumn')}</span>
         <span className="autotaskcard__v">{block.columnLabel}</span>
+        {/* 仅转正、不认领（`claim === false`）：不显示会话名，改一行说明。 */}
+        {noClaim && (
+          <>
+            <span className="autotaskcard__k">{t('cf.board.rowClaim')}</span>
+            <span className="autotaskcard__v">{t('cf.board.draftNoClaim')}</span>
+          </>
+        )}
       </div>
       <div className="reqcard__detail" hidden={!detailOpen}>
         <div className="autotaskcard__rows">
           <span className="autotaskcard__k">{t('cf.board.rowState')}</span>
-          <span className="autotaskcard__v reqcard__note">{t('cf.board.draftBody')}</span>
+          <span className="autotaskcard__v reqcard__note">
+            {t(noClaim ? 'cf.board.draftBodyNoClaim' : 'cf.board.draftBody')}
+          </span>
         </div>
       </div>
       {err && <p className="reqcard__hint">{err}</p>}

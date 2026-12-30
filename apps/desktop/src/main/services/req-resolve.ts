@@ -76,6 +76,7 @@ import {
   allCards,
   closeoutCard,
   confirmCreateAndClaim,
+  confirmDraft,
   confirmDraftAndClaim,
   findDuplicateCard,
   getCard,
@@ -331,6 +332,11 @@ function resolveCreate(
  * stale：**卡已不是草稿**（别人已转正 / 用户自己在界面上点过确认）→ 不重复转正。
  * 不拦的后果是「确认成立」会把卡在 `clarified → planned` 上多推一格，用户看到卡跳了两列，
  * 无法解释是哪里来的。
+ *
+ * 认领与否看 `seed.claim`（缺省 true）：
+ *  · `board_create` 建草稿后的 C 卡 → true：转正**并认领**给本会话（`confirmDraftAndClaim`）；
+ *  · `board_propose_confirm_draft`（#239，对**已存在**草稿发起转正）→ false：**只转正不认领**
+ *    （plain `confirmDraft`，不写 `claims`）。转正只代表「这张需求成立」，不代表本会话接下它。
  */
 function resolveDraft(
   s: StoredSession,
@@ -360,7 +366,10 @@ function resolveDraft(
     return fail(s, toolUseId, 'stale', `#${card.seq}「${card.title}」已经是正式卡了，不用再确认`, 'held')
   }
 
-  const r = confirmDraftAndClaim(card.id, s.id, caller, seed.sessionTitle || sessionTitleOf(s))
+  const claim = seed.claim !== false
+  const r = claim
+    ? confirmDraftAndClaim(card.id, s.id, caller, seed.sessionTitle || sessionTitleOf(s))
+    : confirmDraft(card.id, caller)
   if (!r.ok) return fail(s, toolUseId, r.reason ?? 'write-failed', r.message)
   /* 通知（#24）：`wake:true` —— 草稿成了正式卡，AI 该按正式卡口径继续做。 */
   queueBoardNotice(s.id, { text: textConfirmDraft(card), wake: true })

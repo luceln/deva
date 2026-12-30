@@ -124,6 +124,8 @@ const CATALOG: Record<string, ToolTraits> = {
    * 能写的一方接得住——分类跟着**意图**走，不跟着副作用走。
    */
   board_propose_create: { category: 'edit', member: false },
+  /* #239 对已有草稿发起「只转正」提议：不写盘、出 C 卡，与 board_propose_create 同档（意图是写，只差人确认）。 */
+  board_propose_confirm_draft: { category: 'edit', member: false },
   /* 结项提议：不写盘、会话内出 G 卡，与 board_propose_create 同档（意图是写，只差人确认）。 */
   board_propose_closeout: { category: 'edit', member: false },
   /*

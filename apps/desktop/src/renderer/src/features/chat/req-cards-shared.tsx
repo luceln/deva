@@ -261,19 +261,22 @@ export function DoneCardRows({
   firstLabel,
   firstValue,
   claimLabel,
-  sessionTitle
+  sessionTitle,
+  claimValue
 }: {
   firstLabel: string
   firstValue: string
   claimLabel: string
   sessionTitle: string
+  /** 第二行「认领」的值：缺省用 `sessionTitle`；C 卡 `claim===false` 时传「仅转正，未认领」覆盖。 */
+  claimValue?: string
 }): React.JSX.Element {
   return (
     <div className="autotaskcard__rows">
       <span className="autotaskcard__k">{firstLabel}</span>
       <span className="autotaskcard__v">{firstValue}</span>
       <span className="autotaskcard__k">{claimLabel}</span>
-      <span className="autotaskcard__v">{sessionTitle}</span>
+      <span className="autotaskcard__v">{claimValue ?? sessionTitle}</span>
     </div>
   )
 }
