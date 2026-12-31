@@ -11,11 +11,11 @@
  *   `sessions[].id`。标题相近、内容相近、认领（`claims`）都不是身份键——不做语义合并（R8）。
  * - **R2 并查集（传递闭包）**：共享任一身份键的事项合成一条（A 与 B 共享卡、B 与 C 共享会话 →
  *   A + B + C 一条），不是「只删重复引用、留两行」。
- * - **R3 状态取最紧急**：`wait > active > done`，不按最近活动选。
- * - **R4 原因全部保留**：`reasons` 去重、按紧急度排序（跨状态：`wait` 的原因在前，其次 `active`，
+ * - **R3 状态取最紧急**：`doing > prep > done`（组别），不按最近活动选。
+ * - **R4 原因全部保留**：`reasons` 去重、按紧急度排序（跨组：`doing` 的原因在前，其次 `prep`，
  *   最后 `done`）；`reason` = `reasons[0]`（界面行上显示的那个）。没有原因 → `reasons: []`、`reason: ''`。
- *   `wait` 内部 `ask > plan > mount > dispatch > clarify > pending`（沿用 `pendingKind` 优先级）；
- *   `active` 内部 `running > todos > 列名`（列名按看板列顺序）；`done` 内部 `closed > todos > member`。
+ *   `doing` 内部 `running > todos > building > planned`；`prep` 内部 `clarify > clarified > todos`；
+ *   `done` 内部 `closed > todos > member`。
  * - **R5 引用并集**：`cards` / `sessions` 按 id 去重；胜出成员的引用在前，其余按最近活动倒序
  *   （`activityDaysAgo` 小的在前）追加；`daysAgo` 取成员最小值。
  * - **R7 幂等**：不改入参，同一输入连调两次逐字段一致；输出还能再喂回 `mergeItems`（单成员组原样保留）。
@@ -28,7 +28,6 @@
  * 这样 `mergeItems(mergeItems(x))` 与 `mergeItems(x)` 的 key 一致，幂等也覆盖 key。
  */
 import type { BoardColumn } from '../../shared/board-protocol'
-import { BOARD_COLUMN_ORDER } from '../../shared/board-protocol'
 import type { TodoItem } from '../../shared/chat-protocol'
 import type { SentenceState } from '../../shared/items-overview'
 
@@ -39,7 +38,7 @@ export interface MergeTodos {
   items: TodoItem[]
 }
 
-/** 合并前后共用的一张关联卡（`updatedAt` 是缓存指纹的成员戳）。 */
+/** 合并前后共用的一张关联卡。 */
 export interface MergeCard {
   id: string
   seq: number
@@ -51,30 +50,24 @@ export interface MergeCard {
   daysAgo: number
   /** 距最近一次活动的天数（`cardActivityAt` 四者最大值）。 */
   activityDaysAgo: number
-  /** 卡自身的 `updatedAt`（缓存指纹的成员戳，R5）。 */
-  updatedAt: number
+  /** 距创建的天数（准备做按它倒序排）。 */
+  createdDaysAgo: number
 }
 
-/** 合并前后共用的一个关联会话（`updatedAt` 是缓存指纹的成员戳）。 */
+/** 合并前后共用的一个关联会话。 */
 export interface MergeSession {
   id: string
   title: string
-  /** 最近一次动作时用户的原话摘要（截断）；没有则为空串。只给模型物料用，不进协议。 */
-  activityText: string
   /** 距 `max(updatedAt, lastActivityAt)` 的天数，向下取整、最小 0。 */
   daysAgo: number
   /** 所属主对话 id；空串 = 这就是主对话。成员会话非空。 */
   parentId: string
   /** 有回合在跑（用户轮、成员轮、后台通知轮都算）。 */
   running: boolean
-  /** 本会话有待决请求（ask/plan/mount/dispatch），是「等你处理」的权威来源。 */
+  /** 本会话有待决请求（ask/plan/mount/dispatch）。待决会话整条不进列表。 */
   pending: boolean
-  /** 待决请求的种类；没有为空串。 */
-  pendingKind: string
   /** 当前清单；没有就是空形状（`id` 为 `''`、`items` 为 `[]`）。 */
   todos: MergeTodos
-  /** 会话自身的 `updatedAt`（缓存指纹的成员戳，R5）。 */
-  updatedAt: number
 }
 
 /** 一条事项（合并前是聚合行，合并后是同形状的输出——所以输出可再喂回 `mergeItems`）。 */
@@ -90,27 +83,21 @@ export interface MergeItem {
   daysAgo: number
 }
 
-const STATE_RANK: Record<SentenceState, number> = { wait: 0, active: 1, done: 2 }
+const STATE_RANK: Record<SentenceState, number> = { doing: 0, prep: 1, done: 2 }
 
-/** 同一状态内的原因优先级（小 = 更紧急）。表外的原因排后面、按字典序兜底。 */
+/** 同一组内的原因优先级（小 = 更紧急）。表外的原因排后面、按字典序兜底。 */
 const REASON_RANK: Record<SentenceState, Record<string, number>> = {
-  wait: { ask: 0, plan: 1, mount: 2, dispatch: 3, clarify: 4, pending: 5 },
-  active: { running: 0, todos: 1 },
+  doing: { running: 0, todos: 1, building: 2, planned: 3 },
+  prep: { clarify: 0, clarified: 1, todos: 2 },
   done: { closed: 0, todos: 1, member: 2 }
 }
 
-/** 原因在所属状态里的优先级；进行中的「列名」原因按看板列顺序排（`running` / `todos` 之后）。 */
+/** 原因在所属组里的优先级。 */
 function reasonRank(state: SentenceState, reason: string): number {
-  const hit = REASON_RANK[state][reason]
-  if (hit !== undefined) return hit
-  if (state === 'active') {
-    const idx = BOARD_COLUMN_ORDER.indexOf(reason as BoardColumn)
-    if (idx >= 0) return 2 + idx
-  }
-  return 99
+  return REASON_RANK[state][reason] ?? 99
 }
 
-/** 原因排序：先看所属状态（wait → active → done），同状态按优先级，再按字典序兜底（确定性）。 */
+/** 原因排序：先看所属组（doing → prep → done），同组按优先级，再按字典序兜底（确定性）。 */
 function compareReasons(
   a: { state: SentenceState; reason: string },
   b: { state: SentenceState; reason: string }
@@ -264,15 +251,4 @@ function copyItem(item: MergeItem): MergeItem {
     sessions: [...item.sessions],
     daysAgo: item.daysAgo
   }
-}
-
-/**
- * 缓存指纹的成员戳（R5）：合并后成员的 `(id, updatedAt)` 排序集合。
- * 成员变化（增删对象、对象被写入刷了 `updatedAt`）→ 指纹变 → 一句话重新生成。
- */
-export function membersSignature(item: MergeItem): string {
-  const stamps: string[] = []
-  for (const c of item.cards) stamps.push(`card:${c.id}@${c.updatedAt}`)
-  for (const s of item.sessions) stamps.push(`session:${s.id}@${s.updatedAt}`)
-  return [...new Set(stamps)].sort().join(',')
 }

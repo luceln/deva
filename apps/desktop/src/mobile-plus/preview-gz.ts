@@ -7,7 +7,8 @@ import { MAX_DOWNLOAD_BYTES, type WebDelivered, type WebDeliveredPreview } from 
  *
  * 原型产物（单文件 HTML + 窄 CSP）由电脑端 gzip 后走 `Link.file` 二进制通道下发（`preview.gzip === true`），
  * 这里拉成 Blob 后用 fflate 的流式 Gunzip 解成 HTML，再交给 `PreviewFrame` 放进 `srcdoc` iframe（空来源）。
- * 按 `sid|previewId` 缓存解出的 HTML、并对进行中的拉取去重：同一张卡连开两次不重复下载。
+ * 按 `sid|previewId|updatedAt` 缓存解出的 HTML、并对进行中的拉取去重：同一张卡同一版连开两次不重复下载；
+ * 电脑端重新登记同一 id 后 `updatedAt` 变了 → 键也变了 → 不会命中旧版 HTML（#246 同源缺陷的手机端修法）。
  */
 
 /** gz 压缩包上限：复用主进程下发文件的单文件上限（30MB）；超过就提示去电脑上看，不把手机内存拿去解一个超大的原型。 */
@@ -57,10 +58,19 @@ export function isGzipPreview(pv: WebDeliveredPreview | null | undefined): boole
   return pv?.gzip === true
 }
 
-/** 缓存键：同一会话同一原型 id 共用一份 HTML。没有 preview id 返回 null（不是原型）。 */
+/**
+ * 缓存键：`sid|previewId|updatedAt`。同一张卡同一版共用一份 HTML；电脑端重新登记后 `updatedAt` 变 → 换新键。
+ * 没有 preview id 返回 null（不是原型）。
+ * 协议里 `updatedAt` 是必有字段（shared/remote-web.ts 的 `WebDeliveredPreview`），这里的数值校验只是运行时宽容：
+ * 新手机页经中转连到还没升级的旧电脑端时可能拿不到它。此时落成显式的 `na` 段而不是静默退回旧的两段键——
+ * 旧电脑端本来就给不出新版本号，这种键只能区分「同一张卡」、区分不了版本（与旧行为等价但独立成段）；
+ * 写成 `na` 让它与带版本的条目互不命中，以后字段补齐了也不会与历史条目混淆。注释只此一处，不另立哨兵定义。
+ */
 export function previewKey(sid: string, file: WebDelivered): string | null {
-  const id = file.preview?.id
-  return id ? `${sid}|${id}` : null
+  const pv = file.preview
+  if (!pv?.id) return null
+  const ver = typeof pv.updatedAt === 'number' && Number.isFinite(pv.updatedAt) ? String(pv.updatedAt) : 'na'
+  return `${sid}|${pv.id}|${ver}`
 }
 
 /** 已经解出来的 HTML（连开两次时让组件首帧直接进预览，不再闪一下加载态）。命中时刷新它的最近使用顺序。 */

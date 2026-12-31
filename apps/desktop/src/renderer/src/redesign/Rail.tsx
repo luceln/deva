@@ -34,6 +34,7 @@ import type {
 } from '../../../preload'
 import { useBrowserState } from '../features/browser/shared'
 import {
+  type PendingCard,
   type SessionLiveState,
   type SessionMeta
 } from '../store/chat'
@@ -45,6 +46,7 @@ import { PersonaFace, parseAvatarSpec } from '../components/humation'
 import { ProfilePanel } from './ProfilePanel'
 import { ItemsOverviewPane } from './ItemsOverviewPane'
 import { useItemsOverview } from './use-items-overview'
+import { overviewTriggerOf } from './items-overview-trigger'
 import { ReleaseSummaryPane } from './ReleaseSummaryPane'
 import { useReleaseSummary } from './use-release-summary'
 import {
@@ -260,6 +262,8 @@ export function Rail({
   currentSessionId,
   activeSessionId,
   sessionStates,
+  pendingCards,
+  pendingDispatchCards,
   brokenModels,
   viewPersonaId,
   onOpenThread,
@@ -301,6 +305,10 @@ export function Rail({
    */
   activeSessionId?: string
   sessionStates: Record<string, SessionLiveState>
+  /** 各会话正等用户处理的交互卡（store 的 `pendingCards`）：最近事项据它感知「待决出现 / 消失」。 */
+  pendingCards: Record<string, PendingCard[]>
+  /** 模型提议派发卡的待决 key（store 的 `pendingDispatchCards`）：同上，单独一份。 */
+  pendingDispatchCards: Record<string, string[]>
   /**
    * 各主对话的模型失效清单（store 的 brokenModels，主进程 scan 的结论）。行上标红用——对每一行调用
    * `brokenInfoOf(s.id, s.id, s.model, brokenModels)`，与输入框胶囊同一份判定，口径天然一致。
@@ -399,17 +407,20 @@ export function Rail({
     () => sessions.filter((s) => s.archived).sort((a, b) => b.updatedAt - a.updatedAt),
     [sessions]
   )
-  /* 最近事项：入口行的计数要一直在，所以挂载就取一次；打开面板时重取（时机见 `useItemsOverview`）。 */
-  const anyStreaming = useMemo(
-    () => Object.values(sessionStates).some((s) => s.streaming),
-    [sessionStates]
+  /* 最近事项：入口行的计数要一直在，所以挂载就取一次；打开面板 / 在跑会话集合或待决请求变了时重取
+     （签名口径见 `overviewTriggerOf` 与 `useItemsOverview`）。 */
+  const overviewTrigger = useMemo(
+    () => overviewTriggerOf(sessionStates, pendingCards, pendingDispatchCards),
+    [sessionStates, pendingCards, pendingDispatchCards]
   )
-  const overview = useItemsOverview(overviewView, anyStreaming)
+  const overview = useItemsOverview(overviewView, overviewTrigger)
   /* 变更汇总（#113）：打开面板时取一次（`root` 由主进程按当前项目兜底，渲染层暂不传）。 */
   const release = useReleaseSummary(releaseView, undefined)
-  /* 顶行与入口行的计数直接取主进程下发的 `badge`（等你处理 + 进行中，不含刚完成）：
-     口径在主进程算一份，界面不再自己按组数，免得两处给出两个数。 */
-  const overviewCount = overview.data?.badge ?? 0
+  /*
+   * 顶行与入口行的计数（#76 定稿口径）：直接读主进程给的 `badge` = 合并后**正在做**（`state === 'doing'`）
+   * 的条数（与面板段头同一个数）。渲染层不再自己按 `items` 重算一份。
+   */
+  const overviewCount = overview.data ? overview.data.badge : 0
   // 最后一个已归档对话被移回或删除：入口随之隐藏，自动回到对话列表。
   useEffect(() => {
     if (archiveView && archivedSessions.length === 0) setArchiveView(false)

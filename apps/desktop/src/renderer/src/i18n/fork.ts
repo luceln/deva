@@ -238,11 +238,10 @@ export const forkZhCN = {
     member: {
       waitReq: '{name}有一张需求卡等你确认',
       doneReq: '已处理{name}的需求卡',
-      // #224 成员进度（主对话末尾的胶囊悬停）与成员下拉的排队行
+      // #224 成员进度（主对话末尾的胶囊悬停）
       progressDoing: '正在做「{task}」',
       progressDone: '已完成「{task}」',
-      progressUsed: '已用 {time}',
-      queued: '排队：{names}'
+      progressUsed: '已用 {time}'
     },
     /* #154 群聊：团队群的新建 / 转换 / 加入入口与空群提示（预览态走 mock 真交互）。 */
     group: {
@@ -779,13 +778,14 @@ export const forkZhCN = {
      * **不挂在 `cf.board.*` 下**——它不是看板的一面，挂在看板名字下会让人以为它只关于看板。
      */
     items: {
-      /* #59 最近事项重做：三组（等你处理 / 进行中 / 最近完成）由主进程切好，界面只挑文案。
-         「7 天以上的没动」那一组已按用户定案删掉，窗口天数从 `windowDays` 取，界面不写死。 */
+      /* 最近事项（#76 事实活动流）：三组（正在做 / 准备做 / 已完成）由主进程切好，界面只挑文案。
+         窗口天数从 `windowDays` 取，界面不写死；不调模型，没有摘要 / 生成态这类文案。 */
       title: '最近事项',
       window: '最近 {n} 天有动静的卡与会话',
-      /* 状态位三档（等你处理 / 进行中 / 已完成）：旧的三组退场成状态位，列表不再按组切三段。 */
-      stateWait: '等你处理',
-      stateActive: '进行中',
+      /* #76 定稿三档（用户原话）：正在做（已动工）/ 准备做（近几天新建、还没动工）/ 已完成（铁底）。
+         「等你处理」一档整档去掉——等用户回答的条目直接不进列表，停靠区已有入口。 */
+      stateDoing: '正在做',
+      statePrep: '准备做',
       stateDone: '已完成',
       empty: '最近没有在推进的事。在对话里交代一件事后，这里会列出来。',
       loadFailed: '读不到事项总览',
@@ -796,32 +796,18 @@ export const forkZhCN = {
       sessionCount: '{n} 个会话',
       refsCards: '关联卡',
       refsSessions: '关联会话',
-      /* 一句话摘要的三种「没拿到 AI 一句话」：生成中占位、摘要暂不可用、模型不可用（后两者出规则文案）。 */
-      summarizing: '正在整理这几件事…',
-      summarizeUnavailable: '摘要暂不可用，先显示规则文案',
-      summarizeModelUnavailable: '模型不可用，已用默认文案',
       running: '在跑',
       chipTodos: '清单',
       today: '今天',
       daysAgo: '{n} 天前',
-      /* 「等你处理」的原因：`reason` 两值 + 待决请求的四种 `pendingKind`。 */
-      reasonPending: '等你处理',
-      reasonClarify: '待澄清，近期有活动',
-      pendingAsk: '等你回答',
-      pendingPlan: '等你批准计划',
-      pendingMount: '等你选择文件夹',
-      pendingDispatch: '等你确认派发',
-      /* 「最近完成」的完成方式：`via` 两值。 */
+      /* #76 第三版：「准备做」按卡的创建时间排，行上的天数标明是「创建」而不是「最近活动」。 */
+      createdToday: '今天创建',
+      createdDaysAgo: '{n} 天前创建',
+      /* 已完成 / 刚交差的原因：`closed` / `member` 两值（列名走看板列词条）。 */
       viaClosed: '已结项',
       viaMember: '成员已交差',
       /* 关联卡 / 会话之外的其余原因（`reasons` 第二个起）：展开后列在它们前面。 */
-      otherReasons: '其他原因',
-      /* 左栏「最近事项」面板顶部的模型贴片（`config.json` 顶层 `items.modelRef`）。文案用书面语。 */
-      modelLabel: '生成模型',
-      modelHint: '未设置时使用当前激活的模型',
-      modelFollowDefault: '跟随当前模型（{name}）',
-      modelWriteFailed: '模型设置未能保存，请稍后重试',
-      modelBrokenHint: '所选模型当前不可用，最近事项将使用当前模型；请重新选择'
+      otherReasons: '其他原因'
     },
     /* 变更记录（#113，`redesign/ReleaseSummaryPane.tsx`）：上次发版以来做了哪些功能、哪些是半成品、
        新建了哪些卡、有哪些未提交改动。二开新增，上游无此面。 */
@@ -2563,8 +2549,7 @@ export const forkEn = {
       doneReq: 'Handled {name}’s request card',
       progressDoing: 'Working on “{task}”',
       progressDone: 'Finished “{task}”',
-      progressUsed: '{time} elapsed',
-      queued: 'Queued: {names}'
+      progressUsed: '{time} elapsed'
     },
     /* #154 group chat: team-group create / convert / join entries and the empty-group hint (preview uses mock interactions). */
     group: {
@@ -3063,11 +3048,11 @@ export const forkEn = {
     /* Items overview (redesign/ItemsOverviewPane.tsx): reads chats and the board both,
        so it does not live under `cf.board.*`. */
     items: {
-      /* #59 recent-items redo: the three groups are cut by the main process; the UI only picks labels. */
+      /* Recent items (#76 fact activity stream): the three groups are cut by the main process; the UI only picks labels. */
       title: 'Recent items',
       window: 'Cards and chats active in the last {n} days',
-      stateWait: 'Needs you',
-      stateActive: 'In progress',
+      stateDoing: 'Doing',
+      statePrep: 'Up next',
       stateDone: 'Done',
       empty: 'Nothing in progress recently. Once you hand something to a chat, it shows up here.',
       loadFailed: 'Could not load the overview.',
@@ -3077,27 +3062,15 @@ export const forkEn = {
       sessionCount: '{n} chats',
       refsCards: 'Linked cards',
       refsSessions: 'Linked chats',
-      summarizing: 'Summarizing these items…',
-      summarizeUnavailable: 'Summary unavailable; showing the rule-based text for now',
-      summarizeModelUnavailable: 'Model unavailable; using the fallback text',
       running: 'Running',
       chipTodos: 'List',
       today: 'today',
       daysAgo: '{n}d ago',
-      reasonPending: 'Needs you',
-      reasonClarify: 'In clarify, recently active',
-      pendingAsk: 'Waiting for your answer',
-      pendingPlan: 'Waiting for your plan review',
-      pendingMount: 'Waiting for you to pick a folder',
-      pendingDispatch: 'Waiting for you to confirm dispatch',
+      createdToday: 'created today',
+      createdDaysAgo: 'created {n}d ago',
       viaClosed: 'Closed',
       viaMember: 'Member checked out',
-      otherReasons: 'Also',
-      modelLabel: 'Summary model',
-      modelHint: 'Uses the active model when unset',
-      modelFollowDefault: 'Follow current model ({name})',
-      modelWriteFailed: "Couldn't save the model setting. Try again.",
-      modelBrokenHint: 'The selected model is unavailable. Recent items will use the current model; choose another.'
+      otherReasons: 'Also'
     },
     /* Change log (#113, `redesign/ReleaseSummaryPane.tsx`): what shipped since the last release,
        what's half-done, which cards were created, and any uncommitted changes. Fork-only. */

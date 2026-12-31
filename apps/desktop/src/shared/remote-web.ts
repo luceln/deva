@@ -138,6 +138,16 @@ export interface WebDeliveredPreview {
    * 手机端取这个交付物时若为 true，电脑端直接下发 gz 而不是原 HTML。
    */
   gzip?: boolean
+  /**
+   * 这一版预览的版本戳（与 `PreviewInfo.updatedAt` 同一口径）：重新登记且产物变了就变，
+   * 产物没变复用旧登记时保持不变。
+   *
+   * **必有字段**（不是可选）：手机端拿它当「解出的 HTML」缓存键的一部分（`sid|previewId|updatedAt`，
+   * 见 `mobile-plus/preview-gz.ts`），同一预览 id 重新登记后内容换了但键不变就会命中旧缓存、
+   * 继续显示上一版原型。手机端走的是 `Link.file` 二进制通道 + `srcdoc`，没有 URL 可挂 `?v=`，
+   * 版本只能随协议字段带下去（与 #246 的 `previewPath` 版本戳同一个 `updatedAt`）。
+   */
+  updatedAt: number
 }
 
 /** 助手消息里交付的文件（present_files）。tool + index 定位到那次交付里的第几个文件。 */

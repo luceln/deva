@@ -332,8 +332,15 @@
   display: none;
 }
 
+/*
+ * 目标列的下拉（`Select`，类名里同时带 `.select` / `.select--inline`）与禁用态静态框（`<span>`）。
+ * **这里不许写 `display`**：早先写的 `display: block`（model-roster.css 晚于 app.css 加载）盖掉了
+ * `.select { display: flex }`，`<button>` 成了块容器、里面的 `.select__label`（span）退回行内元素，
+ * `overflow: hidden; text-overflow: ellipsis` 对行内元素不生效 → 长模型名从按钮右侧溢出去、
+ * 盖住同一行右边的「待应用」（2026-12-31 截图反馈）。触发框的 flex 布局交给 `.select`，
+ * 禁用态静态框由下面 `.mr__rowsel.is-disabled` 自己声明 `display: flex`。
+ */
 .mr__rowsel {
-  display: block;
   width: 100%;
   min-width: 0;
 }

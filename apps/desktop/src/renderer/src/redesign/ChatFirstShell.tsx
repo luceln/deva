@@ -87,6 +87,7 @@ export function ChatFirstShell(): React.JSX.Element {
     currentBinding,
     draftSession,
     pendingCards,
+    pendingDispatchCards,
     brokenModels
   } = useChatState()
   const {
@@ -1147,6 +1148,8 @@ export function ChatFirstShell(): React.JSX.Element {
               // 群里的团队行要亮的是那条成员会话本身（见 Rail 的 activeSessionId）。
               activeSessionId={currentSessionId}
               sessionStates={sessionStates}
+              pendingCards={pendingCards}
+              pendingDispatchCards={pendingDispatchCards}
               brokenModels={brokenModels}
               viewPersonaId={viewPersonaId}
               onOpenThread={openThread}

@@ -138,9 +138,8 @@ export function MemberBar({
             const wait = waiting(meta.sessionId)
             const busy = !wait && !!live?.streaming
             const last = meta.last
-            /* #224：在忙的成员把排队项全列出来（`member_status` 侧已列全，界面不截断、不省略）。 */
+            /* #224 的「排队：…」行已按用户决定撤掉（2026-12-31）：成员行只留当前项与用时，排队项去向见 #257 调度总览。 */
             const q = memberQueueOf(meta)
-            const queuedText = busy && q.queued.length ? fill(t('cf.member.queued'), { names: q.queued.join(t('cf.member.nameSep')) }) : ''
             let sub: React.ReactNode
             if (wait) {
               sub = <span className="cf-members__text">{meta.task || meta.duty}</span>
@@ -202,11 +201,6 @@ export function MemberBar({
                       {wait && <span className="cf-members__state is-wait">{t('cf.member.waitShort')}</span>}
                     </span>
                     <span className="cf-members__sub">{sub}</span>
-                    {!!queuedText && (
-                      <span className="cf-members__sub cf-members__sub--queue">
-                        <span className="cf-members__queued">{queuedText}</span>
-                      </span>
-                    )}
                   </span>
                 </button>
                 <button

@@ -123,6 +123,8 @@ import {
   runNetworkResearch,
   saveBrief
 } from './research-brief'
+import { countSessionRework, parseRepeatCount, resolveRepeatCount } from './rework-signal'
+import { REWORK_RESEARCH_AT } from '../../shared/limits'
 import { normalizeNetworkQuery } from './network-research-gate'
 import type {
   BriefCitation,
@@ -1548,7 +1550,8 @@ const fullToolSpecs: ToolSpec[] = [
       '- 档 0：`trivial: true`（纯问答 / 单行改动），不跑检索，返回空壳。\n' +
       '- 档 1：默认，只跑本地两路，不出确认卡。\n' +
       '- 档 2：本地无命中 / 命中动协议或主进程（`shared/` `main/` `providers/`）/ 新依赖或新算法（`flags.newDepOrAlgo`）/ ' +
-      '返工 `repeatCount ≥ 3`。档 2 **默认自动联网调研**（受每回合预算、24 小时缓存、全局速率约束；' +
+      `返工次数 ≥ ${REWORK_RESEARCH_AT}（入参 \`repeatCount\` 显式传，或**不传时服务端按本会话自动数**：上一轮 AI 调过工具之后用户又说「还是没消除 / 又出现了」这类否定式反馈，每条计 1 次；两者取较大者）。` +
+      '档 2 **默认自动联网调研**（受每回合预算、24 小时缓存、全局速率约束；' +
       '`config.json` 的 `knowledge.network.enabled=false` 可关）；未做 / 预算用尽 / 失败原因写在 `gaps`，不编引用。' +
       '仅保留的付费、登录、内部数据外发、超预算深度调研会出 `reqresearch` 确认卡。\n' +
       '- 简报另落一份 `data/knowledge/briefs/<sessionId>/<ts>.json`；`reuse` 每条带引用，`gaps` 汇总三路缺口与待模型回填项。\n\n' +
@@ -1569,7 +1572,10 @@ const fullToolSpecs: ToolSpec[] = [
         query: { type: 'string', description: '这次简报为哪个需求 / 问题出（查询词）。' },
         trivial: { type: 'boolean', description: '调用方显式标 trivial（纯问答 / 单行改动）→ 档 0，不跑检索。' },
         networkApproved: { type: 'boolean', description: '档 2 默认自动联网；仅显式传 false 才关闭（通常不用传）。' },
-        repeatCount: { type: 'number', description: '返工次数（#109 传入；≥3 升档 2）。' },
+        repeatCount: {
+          type: 'number',
+          description: `返工次数。**不传时由服务端按本会话自动统计**（上一轮 AI 调过工具之后用户又说「还是没消除 / 又出现了」这类否定式反馈，每条 1 次）；显式传入与自动值取较大者。≥ ${REWORK_RESEARCH_AT} 升档 2。`
+        },
         flags: {
           type: 'object',
           description: '模型回填的 flags：`{ newDepOrAlgo?: boolean, needsCompare?: boolean }`。',
@@ -5999,11 +6005,15 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
     ...(flagsRaw?.newDepOrAlgo === true ? { newDepOrAlgo: true } : {}),
     ...(flagsRaw?.needsCompare === true || a.needsCompare === true ? { needsCompare: true } : {})
   }
-  const repeatCount =
-    typeof a.repeatCount === 'number' && Number.isFinite(a.repeatCount)
-      ? Math.max(0, Math.floor(a.repeatCount))
-      : undefined
   const sessionId = ctx.sessionId ?? ''
+  /*
+   * 返工次数（2026-12-31 补的缺口）：模型不填 `repeatCount` 时按**本会话自动数**——上一轮 AI 调过工具之后
+   * 用户又说「还是没消除 / 又出现了」这类否定式反馈，每条计 1 次（规则见 `rework-signal.ts` 文件头）。
+   * 显式传入与自动值取较大者；≥ `REWORK_RESEARCH_AT` 时 `classifyBriefTier` 升档 2（自动联网调研）。
+   */
+  const autoRepeat = sessionId ? countSessionRework(getSession(sessionId)?.messages ?? []) : 0
+  const explicitRepeat = parseRepeatCount(a.repeatCount)
+  const repeatCount = resolveRepeatCount(a.repeatCount, autoRepeat)
   const root = resolveBriefRoot(ctx.workspaceRoot)
   /* `fillback`（这次算回填：给了回填字段，或 trivial 复调）决定要不要走复用/校验；`fillbackFields`
      （这次真带了回填字段）区分「首次生成返回简报」与「带着字段来校验」——trivial 首次调用没有字段可填，
@@ -6065,13 +6075,20 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
   if (!fillbackFields) {
     const saved = saveBrief(sessionId, res.brief)
     const seed = res.researchSeed ? seedForResearch(res.researchSeed) : null
-    const head = res.researchSeed
-      ? `档 ${res.tier}：本地已查完，**已出联网调研确认卡**（仅保留场景）：用户确认后再带 ` +
-        `networkApproved: true 重调 knowledge_brief（query 相同）跑网络检索；取消则按本简报 gaps 走。\n`
-      : `档 ${res.tier} 简报${saved ? `（已落盘：${saved}）` : ''}：` +
-        (res.tier === 2
-          ? '档 2 已按设置自动执行联网调研（受每回合预算与 24 小时缓存约束，未做 / 预算用尽 / 失败原因见 gaps）。\n'
-          : '\n')
+    /* 升档依据（返工自动统计）：算出值 ≥ REWORK_RESEARCH_AT 且档 2 时，在简报前一行写明「本会话返工 N 次」。 */
+    const reworkNote =
+      res.tier === 2 && repeatCount !== undefined && repeatCount >= REWORK_RESEARCH_AT
+        ? `档 2 升档依据：返工 ${repeatCount} 次 ≥ ${REWORK_RESEARCH_AT}（本会话自动统计 ${autoRepeat} 次` +
+          `${explicitRepeat !== undefined ? `；调用方传入 repeatCount=${explicitRepeat}，取较大者` : ''}）→ 触发联网调研。\n`
+        : ''
+    const head =
+      (res.researchSeed
+        ? `档 ${res.tier}：本地已查完，**已出联网调研确认卡**（仅保留场景）：用户确认后再带 ` +
+          `networkApproved: true 重调 knowledge_brief（query 相同）跑网络检索；取消则按本简报 gaps 走。\n`
+        : `档 ${res.tier} 简报${saved ? `（已落盘：${saved}）` : ''}：` +
+          (res.tier === 2
+            ? '档 2 已按设置自动执行联网调研（受每回合预算与 24 小时缓存约束，未做 / 预算用尽 / 失败原因见 gaps）。\n'
+            : '\n')) + reworkNote
     /* 档 0（trivial）走 none 档校验：不催模型回填各项，否则等于没修好 trivial 死路（#131）。 */
     const hint =
       res.tier === 0
@@ -6085,7 +6102,7 @@ async function runKnowledgeBrief(a: Record<string, unknown>, ctx: ToolContext): 
       summary: res.researchSeed
         ? `档 ${res.tier} 简报（待确认联网）`
         : res.tier === 2
-          ? `档 2 简报（已自动联网调研）`
+          ? `档 2 简报（已自动联网调研${reworkNote ? `；返工 ${repeatCount} 次升档` : ''}）`
           : `档 ${res.tier} 简报`,
       ...(seed ? { reqproposal: seed } : {})
     }

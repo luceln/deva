@@ -1,39 +1,48 @@
 /**
- * 事项总览：一条**只读**聚合（`items:overview`）——「一句话事项」形状（#76）。
+ * 事项总览：一条**只读**聚合（`items:overview`）——「最近事项」的事实活动流（#76）。
  *
  * ## 它解决什么
  *
  * 用户同时推进几件事，切到别的会话后前面那几件就看不见了。这里把这些线索一次拼好：最近 7 天有活动的
- * 看板卡、会话、待决请求。**不落盘、不改任何存储、不新增协议存储**——零写入就能回答「最近在做什么」。
+ * 看板卡与会话。**不落盘、不改任何存储、不调模型、不新增协议存储**——零写入就能回答「最近在做什么」。
  *
- * ## #59 重做的口径（用户已定案，仍有效）
+ * ## #76 定稿口径
  *
- * - **窗口 7 天**（`WINDOW_DAYS`）：卡与会话都只留窗口内有活动的；窗口外的根本不进结果。
+ * - **去 AI 摘要**：不再拼「给模型看的物料」、不再请求模型、没有缓存指纹；一条事项的文案由渲染层
+ *   按事实拼（有卡取第一张卡 `#seq title`，纯会话取会话名）。**没有任何对模型的调用**，所以
+ *   失效的 `items.modelRef` 不会再触发几十个报错请求（用户 2026-12-31 的要求）。
+ * - **三组**：`doing` 正在做 / `prep` 准备做 / `done` 已完成，`items` 按此顺序输出。
+ *     - 正在做：在跑回合的会话（`reasons` 带 `running`，置顶）；已动工的卡（`building` / `planned` 列）。
+ *       组内在跑的置顶、其余按最近活动倒序（`daysAgo` 升序，并列按 `key` 稳定）。
+ *     - 准备做：还没动工的卡（`clarify` / `clarified` 列）与带未完成清单的会话。组内按卡的创建时间倒序
+ *       （`cards[0].createdDaysAgo` 升序）；无创建时间的纯会话排最后、按最近活动倒序。
+ *     - 已完成：窗口内结项卡、清单全部完成的会话、刚交差且正常结束的成员会话，以及**普通主对话**
+ *       （有对话、无未完成清单、不在跑；这一轮跑完不消失）。组内按完成 / 最近活动天数倒序
+ *       （`daysAgo` 升序）。
+ * - **等用户回答的条目不进列表**：待决请求（`pendingAsk` / `pendingPlan` / `pendingMount` /
+ *   `pendingDispatch`）整条丢弃（停靠区已有入口），也绝不归入正在做。
+ * - **徽标 `badge`** = 合并后 `state === 'doing'` 的条数（未截断；#76 起不再限 12 条下发）。
+ *
+ * ## #59 口径（仍有效）
+ *
+ * - **窗口 7 天**（`WINDOW_DAYS = STALE_DAYS`，唯一的「7」）：卡与会话都只留窗口内有活动的。
  * - **卡的活动时间**：取 `max(updatedAt, enteredColumnAt, 最新 milestone.at, 最新 commit.at)` 四者最大值。
  *   任何写入（含评论）刷新 `updatedAt` 都算活动；`enteredColumnAt` / milestone / commit 补上「往前推进」的
  *   信号，也是老数据缺 `updatedAt` 时的兜底。不能只看 `updatedAt` 一个字段
  *   （协议见 `shared/board-protocol.ts`）。
- * - **状态位与天数在主进程算好**（`wait` / `active` / `done`）：渲染层拿到的是现成的事项与算好的天数，
- *   不再自己 `Date.now()` 算一遍。去掉「7 天以上没动」那一组。
- * - **待决请求是「等你处理」的权威来源**：`chat-state.ts` 的 `pendingAsk` / `pendingPlan` /
- *   `pendingMount` / `pendingDispatch` 按 `sessionId` 归到会话上；不再依赖渲染层
- *   `sessionStates[].attention`（那只覆盖本次运行打开过的会话）。
- * - **在跑**按 `busySessions`（`chat-locks.ts`，`activeTurns` 的 sessionId → turnId 那一层）查。
- * - **入口徽标** = 「等你处理 + 进行中」条数（`badge`），放在本结构里，不新增 IPC。
+ * - **天数在主进程算好**：`activityDaysAgo` / `createdDaysAgo` / `daysAgo`，渲染层不再自己 `Date.now()` 算。
+ * - **在跑**按 `busySessions`（`chat-locks.ts`）查。
  *
- * ## 阶段 B 的形状（#76）
+ * ## 工作项归类
  *
- * - **一条事项 = 一个对象**（`SentenceItem`）：状态位 `state`（wait / active / done）+ 原因 `reason` /
- *   全部原因 `reasons` + 关联的卡 `cards` / 会话 `sessions`。旧的三组（`wait` / `active` / `done` 各自带
- *   整张卡 / 整个会话）退场成状态位，本文件只把每行收成一条事项，**不再下发整张卡 / 整个会话**。
- * - **工作项归到归类事项的关联卡**：归类卡是容器，不单独成行——归类事项的 `cards` 带上它的全部子孙卡
- *   （递归，`cancel` 列不算）；归类不在未结列表（已结项 / 已删）时工作项自己成行，否则它会凭空消失。
- * - **去重合并**（架构 R1–R7，`items-merge.ts`）：共享 `card:<id>` / `session:<id>` 的多条事项用并查集
- *   合成一条，状态取最紧急、原因全留、引用并集去重、`daysAgo` 取最小；`badge` 用合并后的
- *   `wait + active` 条数。**合并只在这一层做**，渲染层不再去重（R6）。
- * - **AI 一句话不在这里生成**：本文件只产出事项与「给模型看的物料」（`material`，不进协议）以及
- *   缓存指纹的成员戳（`signature`），由 `items-summarize.ts` 的 `attachSentences()` 补 `sentence`
- *   与 `summary` 生成态。物料基于**合并后**的事实拼（R5 / R7）。
+ * 归类卡是容器，不单独成行——归类事项的 `cards` 带上它的全部子孙卡（递归，`cancel` 列不算）；
+ * 归类不在未结列表（已结项 / 已删 / 已移除）时工作项自己成行，否则它会凭空消失。
+ *
+ * ## 去重合并（`items-merge.ts`，架构 R1–R7）
+ *
+ * 共享 `card:<id>` / `session:<id>` 的多条事项并查集合成一条：状态取最紧急（`doing > prep > done`）、
+ * 原因全留、引用并集去重、`daysAgo` 取最小。**合并只在这一层做**，渲染层不再去重（R6）。
+ * 合并后按组重新排一次序（合并会吸走更近的活动时间，不排会破坏组内顺序）。
  *
  * ## 三条不能违反的约束（都被人踩过）
  *
@@ -41,8 +50,7 @@
  *    而「最近做完的事」正是用户要看的。未结卡用 `allCards()` 自己筛，已结项用 `listClosed()`。
  * 2. **阈值只有一个**：`STALE_DAYS`（`board-record-gaps.ts:46`）。这里不再出现第二个「7」——
  *    窗口天数直接用 `WINDOW_DAYS = STALE_DAYS`。
- * 3. **「多久没动」在主进程算**：卡按本文件的 `cardActivityAt()` 算（四者最大值），会话按 `updatedAt`。
- *    渲染层那个 `cardLastAt` 只是它的转导出，别再另算一遍。
+ * 3. **已移除的卡（回收站 `discardedAt`）不进任何组**；`cancel` 列的卡不进任何组。
  *
  * ## 为什么不读整个会话文件
  *
@@ -52,15 +60,12 @@
  * 记在 `todoMemo` 里，只有会话真的变了才重读；没被本轮用到的键当场清掉。
  */
 import { ipcMain } from 'electron'
-import type { BrowserWindow } from 'electron'
 import type { BoardCard, BoardColumn } from '../../shared/board-protocol'
-import { BOARD_COLUMN_LABEL } from '../../shared/board-protocol'
 import type {
   SentenceCardRef,
   SentenceItem,
   SentenceOverview,
-  SentenceSessionRef,
-  SentenceState
+  SentenceSessionRef
 } from '../../shared/items-overview'
 import { listClosed } from './board-archive'
 import { STALE_DAYS } from './board-record-gaps'
@@ -68,10 +73,7 @@ import { allCards, isClosed } from './board-store'
 import { busySessions } from './chat-locks'
 import { listSessions, peekSessionLite, peekTodos } from './chat-store'
 import { pendingAsk, pendingDispatch, pendingMount, pendingPlan } from './chat-state'
-import { getConfig } from './config'
-import { attachSentences, setItemsWindow } from './items-summarize'
 import {
-  membersSignature,
   mergeItems,
   type MergeCard,
   type MergeItem,
@@ -86,8 +88,8 @@ const DAY_MS = 24 * 60 * 60 * 1000
 /** 最近活动窗口（天）。`STALE_DAYS` 是唯一的「7」：窗口与停滞判定必须同一个数。 */
 const WINDOW_DAYS = STALE_DAYS
 
-/** 「进行中」最多露这么多条（其余只计入 `badge`，不逐条下发）。 */
-const ACTIVE_LIMIT = 12
+/** 已动工的看板列（进「正在做」）；其余未结未取消的列（待澄清 / 澄清确认）进「准备做」。 */
+const DOING_COLUMNS: ReadonlySet<BoardColumn> = new Set<BoardColumn>(['planned', 'building'])
 
 /**
  * `<会话 id>@<updatedAt>` → 折叠出的清单。
@@ -123,7 +125,7 @@ function todosOf(sessionId: string, updatedAt: number, used: Set<string>): Merge
  *
  * 一个时间都没有（老卡）时返回 0。
  */
-export function cardActivityAt(c: BoardCard): number {
+function cardActivityAt(c: BoardCard): number {
   let at = typeof c.updatedAt === 'number' ? c.updatedAt : 0
   if (typeof c.enteredColumnAt === 'number' && c.enteredColumnAt > at) at = c.enteredColumnAt
   for (const m of c.milestones ?? []) if (typeof m.at === 'number' && m.at > at) at = m.at
@@ -141,14 +143,9 @@ function daysAgoOf(at: number, now: number): number {
  *
  * `daysAgo` 对未结卡是 0（不用），对已结项卡是「距结项」（`closedAt`）——对一张做完的卡，
  * 「多久之前做完的」才有意义；「最近一次活动」统一看 `activityDaysAgo`。
- *
- * 这里**不再出 `stale` 字段**（#59 复核删掉）：窗口过滤是「毫秒级 `now - lastActivityAt <= WINDOW_DAYS * DAY_MS`」，
- * 而 `stale` 用的是「向下取整的天数 >= WINDOW_DAYS」，两者在边界上不一致（会出现「在列表里且 stale」并存）；
- * 且没有任何消费方读它。要表达「快停滞了」，界面用 `activityDaysAgo` 自己判即可，别在协议里留第二个口径。
  */
 function toCardRow(c: BoardCard, now: number): MergeCard {
   const closedAt = isClosed(c) ? (c.closedAt as number) : 0
-  const lastActivityAt = cardActivityAt(c)
   return {
     id: c.id,
     seq: c.seq,
@@ -156,20 +153,18 @@ function toCardRow(c: BoardCard, now: number): MergeCard {
     column: c.column,
     parentId: c.parentId ?? '',
     daysAgo: closedAt > 0 ? daysAgoOf(closedAt, now) : 0,
-    activityDaysAgo: daysAgoOf(lastActivityAt, now),
-    updatedAt: typeof c.updatedAt === 'number' ? c.updatedAt : 0
+    activityDaysAgo: daysAgoOf(cardActivityAt(c), now),
+    createdDaysAgo: daysAgoOf(typeof c.createdAt === 'number' ? c.createdAt : 0, now)
   }
 }
 
-type PendingKind = '' | 'ask' | 'plan' | 'mount' | 'dispatch'
-
-/** 一个会话的待决请求种类（多个同时存在时取最要紧的一个：ask > plan > mount > dispatch）。 */
-function pendingKindOf(sessionId: string): PendingKind {
-  for (const p of pendingAsk.values()) if (p.sessionId === sessionId) return 'ask'
-  for (const p of pendingPlan.values()) if (p.sessionId === sessionId) return 'plan'
-  for (const p of pendingMount.values()) if (p.sessionId === sessionId) return 'mount'
-  for (const p of pendingDispatch.values()) if (p.sessionId === sessionId) return 'dispatch'
-  return ''
+/** 这个会话有没有待决请求（ask / plan / mount / dispatch 任一）——待决会话整条不进列表。 */
+function hasPendingRequest(sessionId: string): boolean {
+  for (const p of pendingAsk.values()) if (p.sessionId === sessionId) return true
+  for (const p of pendingPlan.values()) if (p.sessionId === sessionId) return true
+  for (const p of pendingMount.values()) if (p.sessionId === sessionId) return true
+  for (const p of pendingDispatch.values()) if (p.sessionId === sessionId) return true
+  return false
 }
 
 /**
@@ -199,41 +194,196 @@ function isVisibleSession(m: { id: string; updatedAt: number; lastActivityAt?: n
 const cardKey = (id: string): string => `card:${id}`
 const sessionKey = (id: string): string => `session:${id}`
 
-/** 一条聚合出的事项 + 给模型看的物料 + 缓存指纹的成员戳（后两者不进协议）。 */
-export interface ItemsOverviewEntry {
-  item: SentenceItem
-  material: string
-  /** 合并后成员的 `(id, updatedAt)` 排序集合（R5）：`items-summarize` 用它做缓存指纹的一部分。 */
-  signature: string
+/** 组内并列时的确定性次序（`key` 字典序）。 */
+function compareKey(a: MergeItem, b: MergeItem): number {
+  return a.key < b.key ? -1 : a.key > b.key ? 1 : 0
 }
 
-/** 聚合结果草稿：`sentence` 全为空串、`summary` 还没定，由 `items-summarize.attachSentences()` 补上。 */
-export interface ItemsOverviewDraft {
-  at: number
-  windowDays: number
-  badge: number
-  entries: ItemsOverviewEntry[]
+/** 在跑 = `reasons` 带 `running`（合并后也保留）。 */
+function isLiveItem(it: MergeItem): boolean {
+  return it.reasons.includes('running')
+}
+
+/** 正在做：在跑的置顶，其余按最近活动倒序（并列按 `key`）。 */
+function compareDoing(a: MergeItem, b: MergeItem): number {
+  const lr = Number(isLiveItem(b)) - Number(isLiveItem(a))
+  if (lr !== 0) return lr
+  return a.daysAgo - b.daysAgo || compareKey(a, b)
+}
+
+/** 准备做的排序键：第一张卡的创建天数；没有卡（纯会话）是 `Infinity`（排最后）。 */
+function prepCreatedKey(it: MergeItem): number {
+  const c = it.cards[0]
+  return c ? c.createdDaysAgo : Number.POSITIVE_INFINITY
+}
+
+/** 准备做：按创建时间倒序（`createdDaysAgo` 升序），无创建时间的排最后、按最近活动倒序。 */
+function comparePrep(a: MergeItem, b: MergeItem): number {
+  const ka = prepCreatedKey(a)
+  const kb = prepCreatedKey(b)
+  const dk = ka === kb ? 0 : ka < kb ? -1 : 1
+  if (dk !== 0) return dk
+  return a.daysAgo - b.daysAgo || compareKey(a, b)
+}
+
+/** 已完成：按完成 / 最近活动的天数倒序。 */
+function compareDone(a: MergeItem, b: MergeItem): number {
+  return a.daysAgo - b.daysAgo || compareKey(a, b)
 }
 
 /**
- * 拼一份总览（不含 AI 一句话）。`now` 可注入（判据要把时间推后验证「7 天」这条线）。
+ * 一条会话 → 事项（只有「待决请求」与「没交差的成员会话」返回 null）。**一个会话只进一组**。
  *
- * 状态位三档（**一个会话只进一档**，`wait` / `active` 已收的不再进 `done`）：
- *  - **等你处理（`wait`）**：待决请求（会话行）+ 停在 `clarify` 列且窗口内有活动的卡（卡行）。
- *    工作项不单独成行（归到归类事项的 `cards` 里），`cancel` 列的卡不进任何一档。
- *  - **进行中（`active`）**：在跑回合 / 有未完成清单的会话、在后续列且窗口内有活动的卡。
- *    最多 `ACTIVE_LIMIT` 条（`badge` 仍按合并后的总数算）。
- *  - **刚完成（`done`）**：窗口内结项卡、清单已全部完成的会话、刚交差且正常结束的成员会话
- *    （按主对话 `members[].last` 判，见下面执行处的注释）。
- *
- * 返回顺序就是界面渲染顺序：等你处理 → 进行中 → 已完成，组内按「最近动」倒序；
- * 最后经 `mergeItems()` 合并共享身份键的事项（合并后顺序 = 胜出成员所在组的位置）。
+ * 普通主对话兜底进「已完成」——只要它出现在可见会话里（窗口内、有对话、非定时任务、未归档），
+ * 就必须有行；详见函数末尾的注释。
  */
-export function collectItemsOverview(now: number = Date.now()): ItemsOverviewDraft {
-  const used = new Set<string>()
+function sessionItemOf(
+  s: MergeSession,
+  memberLast: Map<string, { at: number; status: string }>,
+  now: number
+): MergeItem | null {
+  if (s.pending) return null
+  const hasOpenTodos = s.todos.id !== '' && s.todos.items.some((x) => x.status !== 'completed')
+  if (s.running) {
+    return {
+      key: sessionKey(s.id),
+      state: 'doing',
+      reason: 'running',
+      reasons: hasOpenTodos ? ['running', 'todos'] : ['running'],
+      cards: [],
+      sessions: [s],
+      daysAgo: s.daysAgo
+    }
+  }
+  if (hasOpenTodos) {
+    return {
+      key: sessionKey(s.id),
+      state: 'prep',
+      reason: 'todos',
+      reasons: ['todos'],
+      cards: [],
+      sessions: [s],
+      daysAgo: s.daysAgo
+    }
+  }
+  if (s.parentId !== '') {
+    /*
+     * 成员会话的「刚交差」**不靠 `parentId` 猜**，读主对话里的成员条目：`recordConclusion()`
+     * （`chat-members.ts`）在每轮成员回合收尾时把 `last = { text, at, status }` 写进**主对话**的
+     * `members[]` 并落盘——这是唯一「可重算、不靠猜」的交差信号（比从消息里找工具调用稳，也不受压缩影响）。
+     * 三条同时满足才算：`last.status === 'done'`（正常结束才叫交差）、`last.at` 在窗口内、不在前两组里。
+     */
+    const last = memberLast.get(s.id)
+    if (!last || last.status !== 'done' || now - last.at > WINDOW_DAYS * DAY_MS) return null
+    return {
+      key: sessionKey(s.id),
+      state: 'done',
+      reason: 'member',
+      reasons: ['member'],
+      cards: [],
+      sessions: [s],
+      daysAgo: daysAgoOf(last.at, now)
+    }
+  }
+  if (s.todos.id === '' && peekTodosDone(s.id)) {
+    return {
+      key: sessionKey(s.id),
+      state: 'done',
+      reason: 'todos',
+      reasons: ['todos'],
+      cards: [],
+      sessions: [s],
+      daysAgo: s.daysAgo
+    }
+  }
+  /*
+   * 普通主对话（没有清单、不在跑、不是成员会话）：**它也是「最近做完的事」**，不能丢。
+   *
+   * 真实 smoke 暴露的缺口：一条正常对话跑完一轮后（有消息、没有清单、busySessions 已释放），
+   * 上面三个分支都不命中，整条被丢掉 → 总览变成空数组，入口 badge=0、面板显示「最近没有在推进的事」，
+   * 可用户刚刚就在这里完成了一轮（#76 卡面验收「近 7 天活动的卡、会话…按三组输出」）。
+   * 它已有消息（`isVisibleSession` 的 `hasDialogue` 保证）、在窗口内、非定时任务，就该有行：
+   * 落「已完成」，没有原因标记（`reason: ''` / `reasons: []`，界面行上只显示标题与天数）。
+   */
+  return {
+    key: sessionKey(s.id),
+    state: 'done',
+    reason: '',
+    reasons: [],
+    cards: [],
+    sessions: [s],
+    daysAgo: s.daysAgo
+  }
+}
 
-  /* ── 会话 ──────────────────────────────────────────────────────────────── */
+/** 会话里有没有一份「已全部完成」的清单（`activeTodoList` 为 null 且有清单日志、最近一份清单全完成）。 */
+function peekTodosDone(sessionId: string): boolean {
+  const { todos, cancelled } = peekTodos(sessionId)
+  /* `activeTodoList` 非 null = 有未完成清单（那是「准备做」）；为 null 且日志非空 = 要么清单全完成、
+     要么被取消。被取消的不算「刚完成」。`cancelled` 记的是取消掉的清单 id，最后一份清单若在 cancelled
+     里就不是「完成」。 */
+  if (activeTodoList(todos, cancelled) !== null) return false
+  const last = [...todos].reverse().find((t) => typeof t.id === 'string' && t.id !== '')
+  if (!last) return false
+  if (cancelled.includes(last.id)) return false
+  return (last.items ?? []).length > 0 && (last.items ?? []).every((x) => x.status === 'completed')
+}
+
+/** 卡 → 事项（`cards` 由调用方给出：归类事项带全部子孙卡）。 */
+function cardItemOf(c: MergeCard, state: 'doing' | 'prep' | 'done', cards: MergeCard[]): MergeItem {
+  const reason = state === 'done' ? 'closed' : c.column
+  return {
+    key: cardKey(c.id),
+    state,
+    reason,
+    reasons: [reason],
+    cards,
+    sessions: [],
+    daysAgo: state === 'done' ? c.daysAgo : c.activityDaysAgo
+  }
+}
+
+/**
+ * 按 `parentId` 建「父 → 直接子卡」表（窗口内全部卡：未结 + 结项）。
+ *
+ * `cancel` 列的卡不进任何事项（也不当关联卡）；这张表只建一次，子孙卡自己去重（`seen`）防脏数据里的环。
+ */
+function childrenTable(openCards: MergeCard[], closedCards: MergeCard[]): Map<string, MergeCard[]> {
+  const out = new Map<string, MergeCard[]>()
+  for (const c of [...openCards, ...closedCards]) {
+    if (!c.parentId || c.column === 'cancel') continue
+    const list = out.get(c.parentId)
+    if (list) list.push(c)
+    else out.set(c.parentId, [c])
+  }
+  return out
+}
+
+/** 一条卡事项的 `cards` = 自己 + 全部子孙卡（递归）。 */
+function cardsOf(root: MergeCard, children: Map<string, MergeCard[]>): MergeCard[] {
+  const out: MergeCard[] = [root]
+  const seen = new Set<string>([root.id])
+  const queue = [...(children.get(root.id) ?? [])]
+  while (queue.length > 0) {
+    const c = queue.shift() as MergeCard
+    if (seen.has(c.id)) continue
+    seen.add(c.id)
+    out.push(c)
+    for (const child of children.get(c.id) ?? []) queue.push(child)
+  }
+  return out
+}
+
+/**
+ * 聚合最近 7 天的事项。`now` 可注入（判据要把时间推后验证「7 天」这条线）。
+ *
+ * 纯读取：只读看板 / 会话 / 清单与内存态（`busySessions` / `pending*`），不写任何文件、不发任何模型请求；
+ * 同一事实输入连调两次结果逐字段一致。
+ */
+export function collectItemsOverview(now: number = Date.now()): SentenceOverview {
+  const used = new Set<string>()
   const allSessions = listSessions()
+
   /*
    * 成员会话的「刚交差」唯一来源：主对话 `members[].last`（`recordConclusion()` 每轮成员回合收尾写的
    * `{ text, at, status }`，落在主对话文件里、压缩 / 删轮都不动它）。一次扫描建表，别在循环里反复读盘。
@@ -244,29 +394,23 @@ export function collectItemsOverview(now: number = Date.now()): ItemsOverviewDra
       if (ref.last) memberLast.set(ref.sessionId, { at: ref.last.at, status: ref.last.status })
     }
   }
-  const sessionRows: MergeSession[] = allSessions
+
+  /* ── 会话 ──────────────────────────────────────────────────────────────── */
+  const sessions: MergeSession[] = allSessions
     .filter((m) => m.archived !== true)
     .filter((m) => isVisibleSession(m, now))
-    .map((m) => {
-      const pendingKind = pendingKindOf(m.id)
-      /* 会话的「最近动」= max(updatedAt, 带工具调用的收尾时刻)——任务要求「刚发生的动作能浮上来」。 */
-      const last = sessionActivityAt(m)
-      return {
-        id: m.id,
-        title: m.title,
-        activityText: m.lastActivityText ?? '',
-        daysAgo: daysAgoOf(last, now),
-        parentId: m.parentId ?? '',
-        /* 「有回合在跑」按**会话**查：`activeTurns` 的键是 turnId（`chat-turns.ts:530`），
-           按会话取不到；`busySessions` 就是它的 sessionId → turnId 那一层（`chat-turns.ts:531`），
-           两者是同一套状态。 */
-        running: busySessions.has(m.id),
-        pending: pendingKind !== '',
-        pendingKind,
-        todos: todosOf(m.id, m.updatedAt, used),
-        updatedAt: m.updatedAt
-      }
-    })
+    .map((m) => ({
+      id: m.id,
+      title: m.title,
+      daysAgo: daysAgoOf(sessionActivityAt(m), now),
+      parentId: m.parentId ?? '',
+      /* 「有回合在跑」按**会话**查：`activeTurns` 的键是 turnId（`chat-turns.ts:530`），
+         按会话取不到；`busySessions` 就是它的 sessionId → turnId 那一层（`chat-turns.ts:531`），
+         两者是同一套状态。 */
+      running: busySessions.has(m.id),
+      pending: hasPendingRequest(m.id),
+      todos: todosOf(m.id, m.updatedAt, used)
+    }))
 
   /* ── 卡 ────────────────────────────────────────────────────────────────── */
   const openCards: MergeCard[] = allCards()
@@ -282,159 +426,49 @@ export function collectItemsOverview(now: number = Date.now()): ItemsOverviewDra
     })
     .map((c) => toCardRow(c, now))
 
-  /* 工作项归类：归类在未结列表里 → 工作项不单独成行（作为归类事项的关联卡出现，见下面的 `cardsOf`）；
-     归类不在（已结项 / 已删）时工作项自己成行，否则它会凭空消失。 */
+  /*
+   * 工作项归类：归类在未结列表里 → 工作项不单独成行（作为归类事项的关联卡）；归类不在
+   * （已结项 / 已删 / 已移除）时工作项自己成行，否则它会凭空消失。
+   */
   const openById = new Map(openCards.map((c) => [c.id, c]))
-  const topCards: MergeCard[] = []
-  for (const c of openCards) {
-    if (c.parentId && openById.has(c.parentId)) continue
-    if (c.column === 'cancel') continue
-    topCards.push(c)
-  }
+  const topCards = openCards.filter((c) => c.column !== 'cancel' && !(c.parentId && openById.has(c.parentId)))
+  const children = childrenTable(openCards, closedCards)
 
-  /*
-   * 窗口内全部卡（未结 + 结项）按 `parentId` 建表：一条卡事项的 `cards` = 自己 + 全部子孙卡（递归），
-   * 对应 phase-a「归类卡是容器，只作为容器被并入事项的关联卡」。`cancel` 列的卡不进任何事项（也不当关联卡）。
-   * 这张表只建一次；子孙卡自己去重（`seen`）防脏数据里的环。
-   */
-  const childrenByParent = new Map<string, MergeCard[]>()
-  for (const c of [...openCards, ...closedCards]) {
-    if (!c.parentId || c.column === 'cancel') continue
-    const list = childrenByParent.get(c.parentId)
-    if (list) list.push(c)
-    else childrenByParent.set(c.parentId, [c])
-  }
-  const cardsOf = (root: MergeCard): MergeCard[] => {
-    const out: MergeCard[] = [root]
-    const seen = new Set<string>([root.id])
-    const queue = [...(childrenByParent.get(root.id) ?? [])]
-    while (queue.length > 0) {
-      const c = queue.shift() as MergeCard
-      if (seen.has(c.id)) continue
-      seen.add(c.id)
-      out.push(c)
-      for (const child of childrenByParent.get(c.id) ?? []) queue.push(child)
-    }
-    return out
-  }
-
-  const waitCards = topCards
-    .filter((c) => c.column === 'clarify')
-    .sort((a, b) => a.activityDaysAgo - b.activityDaysAgo)
-  const movingCards = topCards
-    .filter((c) => c.column !== 'clarify')
-    .sort((a, b) => a.activityDaysAgo - b.activityDaysAgo)
-
-  const sessionRowOf = (s: MergeSession, state: SentenceState, reason: string, daysAgo: number): MergeItem => ({
-    key: sessionKey(s.id),
-    state,
-    reason,
-    reasons: [reason],
-    cards: [],
-    sessions: [s],
-    daysAgo
-  })
-  const cardRowOf = (c: MergeCard, state: SentenceState, reason: string, daysAgo: number): MergeItem => ({
-    key: cardKey(c.id),
-    state,
-    reason,
-    reasons: [reason],
-    cards: cardsOf(c),
-    sessions: [],
-    daysAgo
-  })
-
-  /* ── 等你处理 ──────────────────────────────────────────────────────────── */
-  const wait: MergeItem[] = []
-  for (const s of sessionRows) {
-    if (!s.pending) continue
-    wait.push(sessionRowOf(s, 'wait', s.pendingKind, s.daysAgo))
-  }
-  for (const c of waitCards) {
-    wait.push(cardRowOf(c, 'wait', 'clarify', c.activityDaysAgo))
-  }
-  /* 待决请求（会话）在前，clarify 卡在后；组内按「最近动」倒序（越新越靠前）。 */
-  wait.sort((a, b) => {
-    const as = a.sessions.length > 0
-    const bs = b.sessions.length > 0
-    if (as !== bs) return as ? -1 : 1
-    return a.daysAgo - b.daysAgo
-  })
-
-  /* ── 进行中 ────────────────────────────────────────────────────────────── */
-  const activeAll: MergeItem[] = []
-  for (const s of sessionRows) {
-    if (s.pending) continue
-    const hasTodos = s.todos.id !== '' && s.todos.items.some((x) => x.status !== 'completed')
-    if (!s.running && !hasTodos) continue
-    activeAll.push(sessionRowOf(s, 'active', s.running ? 'running' : 'todos', s.daysAgo))
-  }
-  for (const c of movingCards) {
-    activeAll.push(cardRowOf(c, 'active', c.column, c.activityDaysAgo))
-  }
-  activeAll.sort((a, b) => {
-    /* 在跑的排前面，其余按「最近动」倒序——总览第一眼要看到「正在动的那几件」。 */
-    const ar = a.sessions.some((s) => s.running)
-    const br = b.sessions.some((s) => s.running)
-    if (ar !== br) return ar ? -1 : 1
-    return a.daysAgo - b.daysAgo
-  })
-
-  /* ── 刚完成 ────────────────────────────────────────────────────────────── */
-  /*
-   * **一个会话只进一档**（#59 复核）：`wait` / `active` 已经收走的会话不再进 `done`。
-   * 这两档已经覆盖了全部「有待决 / 在跑 / 有未完成清单」的会话，所以下面不再单独判 `pending` / `running`。
-   * 以前没这条：`mem-with-todos`（成员会话 + 未完成清单）会同时出现在「进行中」与「刚完成」，
-   * 同一件事两行、一处说在做一处说做完了。注意用 `activeAll` 而不是截断后的 `active`——
-   * 超出 `ACTIVE_LIMIT` 的会话只是没露出来，它仍在「进行中」里。
-   */
-  const taken = new Set<string>([...wait.map((x) => x.key), ...activeAll.map((x) => x.key)])
+  /* ── 分三组 ────────────────────────────────────────────────────────────── */
+  const doing: MergeItem[] = []
+  const prep: MergeItem[] = []
   const done: MergeItem[] = []
-  for (const c of closedCards) {
-    done.push(cardRowOf(c, 'done', 'closed', c.daysAgo))
+
+  for (const s of sessions) {
+    const item = sessionItemOf(s, memberLast, now)
+    if (!item) continue
+    if (item.state === 'doing') doing.push(item)
+    else if (item.state === 'prep') prep.push(item)
+    else done.push(item)
   }
-  /*
-   * 成员会话的「刚交差」**不靠 `parentId` 猜**，读主对话里的成员条目：`recordConclusion()`
-   * （`chat-members.ts`）在每轮成员回合收尾时把 `last = { text, at, status }` 写进**主对话**的
-   * `members[]` 并落盘——这是唯一「可重算、不靠猜」的交差信号（比从消息里找工具调用稳，也不受压缩影响）。
-   * 三条同时满足才算：
-   *  - `last.status === 'done'`：正常结束才叫交差；`failed`（出错）/ `stopped`（被叫停）不是；
-   *  - `last.at` 在窗口内：刚交的；
-   *  - 会话不在 `taken` 里：还在跑 / 有待决 / 还有未完成清单的不算做完。
-   * 只判 `parentId !== ''` 会把「建了还没跑过」「只跟用户聊了一句」「任务没做完」的成员全算成刚完成。
-   */
-  for (const s of sessionRows) {
-    if (taken.has(sessionKey(s.id))) continue
-    if (s.parentId !== '') {
-      const last = memberLast.get(s.id)
-      if (!last || last.status !== 'done' || now - last.at > WINDOW_DAYS * DAY_MS) continue
-      done.push(sessionRowOf(s, 'done', 'member', daysAgoOf(last.at, now)))
-      continue
-    }
-    if (s.todos.id === '' && peekTodosDone(s.id)) {
-      done.push(sessionRowOf(s, 'done', 'todos', s.daysAgo))
-    }
+  for (const c of topCards) {
+    const item = cardItemOf(c, DOING_COLUMNS.has(c.column) ? 'doing' : 'prep', cardsOf(c, children))
+    if (item.state === 'doing') doing.push(item)
+    else prep.push(item)
   }
-  done.sort((a, b) => a.daysAgo - b.daysAgo)
+  for (const c of closedCards) done.push(cardItemOf(c, 'done', cardsOf(c, children)))
 
   /* 本轮没碰到的记忆键（会话被删 / 又变了一次）清掉，别让这张表跟着进程无界长大。 */
   for (const k of todoMemo.keys()) if (!used.has(k)) todoMemo.delete(k)
 
-  /* ── 去重合并（架构 R1–R7）────────────────────────────────────────────────
-   * 共享 `card:<id>` / `session:<id>` 的事项用并查集合成一条（传递闭包）：状态取最紧急、原因全留、
-   * 引用并集去重、`daysAgo` 取最小。**合并只在主进程这一层做**（R6），渲染层不再去重。
-   * 例：归类结项（done 行带工作项）而工作项还在做（工作项自己成 active 行）→ 两行共享工作项 id → 合成一条。
+  /* ── 去重合并（R1–R7），再按组排序 ────────────────────────────────────────
+   * 共享 `card:<id>` / `session:<id>` 的事项用并查集合成一条（传递闭包）：状态取最紧急
+   * （`doing > prep > done`）、原因全留、引用并集去重、`daysAgo` 取最小。**合并只在主进程这一层做**（R6）。
+   * 例：归类结项（done 行带工作项）而工作项还在做（工作项自己成 doing 行）→ 两行共享工作项 id → 合成一条。
+   * 合并会吸走更近的活动时间与创建时间，所以合并完按组重新排一次（`key` 兜底，确定性）。
    */
-  const merged = mergeItems([...wait, ...activeAll, ...done])
-  const waitItems = merged.filter((x) => x.state === 'wait')
-  const activeItems = merged.filter((x) => x.state === 'active')
-  const doneItems = merged.filter((x) => x.state === 'done')
-  /* R6：`badge` 用**合并后**的「等你处理 + 进行中」条数（未截断的总数）。 */
-  const badge = waitItems.length + activeItems.length
-  const zh = String(getConfig().locale ?? 'zh-CN') !== 'en'
-  const entries = [...waitItems, ...activeItems.slice(0, ACTIVE_LIMIT), ...doneItems].map((it) => toEntry(it, zh))
+  const merged = mergeItems([...doing, ...prep, ...done])
+  const doingItems = merged.filter((x) => x.state === 'doing').sort(compareDoing)
+  const prepItems = merged.filter((x) => x.state === 'prep').sort(comparePrep)
+  const doneItems = merged.filter((x) => x.state === 'done').sort(compareDone)
+  const items = [...doingItems, ...prepItems, ...doneItems].map(toProtocol)
 
-  return { at: now, windowDays: WINDOW_DAYS, badge, entries }
+  return { at: now, windowDays: WINDOW_DAYS, badge: doingItems.length, items }
 }
 
 const cardRefOf = (c: MergeCard): SentenceCardRef => ({
@@ -442,7 +476,8 @@ const cardRefOf = (c: MergeCard): SentenceCardRef => ({
   seq: c.seq,
   title: c.title,
   column: c.column,
-  activityDaysAgo: c.activityDaysAgo
+  activityDaysAgo: c.activityDaysAgo,
+  createdDaysAgo: c.createdDaysAgo
 })
 
 const sessionRefOf = (s: MergeSession): SentenceSessionRef => ({
@@ -451,114 +486,25 @@ const sessionRefOf = (s: MergeSession): SentenceSessionRef => ({
   activityDaysAgo: s.daysAgo
 })
 
-/** 合并后的事项 → 协议事项 + 模型物料 + 缓存指纹的成员戳。 */
-function toEntry(item: MergeItem, zh: boolean): ItemsOverviewEntry {
+/** 合并后的事项 → 协议事项。 */
+function toProtocol(item: MergeItem): SentenceItem {
   return {
-    item: {
-      key: item.key,
-      sentence: '',
-      state: item.state,
-      reason: item.reason,
-      reasons: item.reasons,
-      cards: item.cards.map(cardRefOf),
-      sessions: item.sessions.map(sessionRefOf),
-      daysAgo: item.daysAgo
-    },
-    material: materialOf(item, zh),
-    signature: membersSignature(item)
+    key: item.key,
+    state: item.state,
+    reason: item.reason,
+    reasons: item.reasons,
+    cards: item.cards.map(cardRefOf),
+    sessions: item.sessions.map(sessionRefOf),
+    daysAgo: item.daysAgo
   }
-}
-
-/** 原因 token → 物料里的一句人话（`reason` 是给界面查词条用的 token，模型看不懂）。 */
-function reasonText(state: SentenceState, r: string, zh: boolean): string {
-  if (r === 'closed') return zh ? '卡已结项' : 'card closed'
-  if (r === 'member') return zh ? '成员刚交差' : 'delivered by a member'
-  if (r === 'ask') return zh ? '等你回答' : 'waiting for your answer'
-  if (r === 'plan') return zh ? '等你确认方案' : 'waiting for plan approval'
-  if (r === 'mount') return zh ? '等你挂载工作区' : 'waiting for a workspace'
-  if (r === 'dispatch') return zh ? '等你派发成员' : 'waiting for dispatch'
-  if (r === 'clarify') return zh ? '卡在待澄清列' : 'stuck in the to-clarify column'
-  if (r === 'running') return zh ? '正在跑回合' : 'turn running'
-  if (r === 'todos') {
-    if (state === 'done') return zh ? '清单已全部完成' : 'todo list completed'
-    return zh ? '清单还有未完成项' : 'todo list has open items'
-  }
-  if (r === 'pending') return zh ? '等你处理' : 'waiting on you'
-  const col = BOARD_COLUMN_LABEL[r as BoardColumn]
-  if (col) return zh ? `在「${col}」列` : `in the ${r} column`
-  return r
-}
-
-/**
- * 给模型看的物料：**合并后**一条事项的事实（状态 + 全部原因 + 全部关联卡 + 全部关联会话 + 最近原话 + 清单）。
- * 合并后的事实只写一遍（R5 / R7：先合并再生成，同一事实不说两遍）。
- *
- * **不放「几天前」这类相对时间**：它天天变，放进物料会让缓存指纹天天失效、每条事项每天重调一次模型；
- * 「多久之前」由界面用 `daysAgo` 显示，不需要模型复述。
- */
-function materialOf(item: MergeItem, zh: boolean): string {
-  const lines: string[] = []
-  const stateText = zh
-    ? item.state === 'wait'
-      ? '等你处理'
-      : item.state === 'active'
-        ? '进行中'
-        : '已完成'
-    : item.state === 'wait'
-      ? 'waiting on the user'
-      : item.state === 'active'
-        ? 'in progress'
-        : 'done'
-  const why = item.reasons.map((r) => reasonText(item.state, r, zh)).join(zh ? '；' : '; ')
-  lines.push(zh ? `状态：${stateText}${why ? `（${why}）` : ''}` : `State: ${stateText}${why ? ` (${why})` : ''}`)
-  for (const c of item.cards) {
-    const col = zh ? BOARD_COLUMN_LABEL[c.column] : c.column
-    lines.push(
-      zh ? `看板卡：#${c.seq} ${c.title}（所在列：${col}）` : `Board card: #${c.seq} ${c.title} (column: ${col})`
-    )
-  }
-  for (const s of item.sessions) {
-    lines.push(zh ? `会话：${s.title || '（未命名）'}` : `Session: ${s.title || '(untitled)'}`)
-    if (s.activityText) lines.push(zh ? `最近用户原话：${s.activityText}` : `Latest user message: ${s.activityText}`)
-    if (s.todos.id !== '') {
-      const done = s.todos.items.filter((x) => x.status === 'completed').length
-      const rest = s.todos.items
-        .filter((x) => x.status !== 'completed')
-        .map((x) => x.content)
-        .slice(0, 3)
-      const head = zh
-        ? `清单「${s.todos.title}」：${done}/${s.todos.items.length} 已完成`
-        : `Todo list "${s.todos.title}": ${done}/${s.todos.items.length} done`
-      lines.push(rest.length > 0 ? `${head}${zh ? `；未完成：${rest.join('、')}` : `; remaining: ${rest.join('; ')}`}` : head)
-    }
-  }
-  return lines.join('\n')
-}
-
-/** 会话里有没有一份「已全部完成」的清单（`activeTodoList` 为 null 且有清单日志、最近一份清单全完成）。 */
-function peekTodosDone(sessionId: string): boolean {
-  const { todos, cancelled } = peekTodos(sessionId)
-  /* `activeTodoList` 非 null = 有未完成清单（那是「进行中」）；为 null 且日志非空 = 要么清单全完成、
-     要么被取消。被取消的不算「刚完成」。`cancelled` 记的是取消掉的清单 id，最后一份清单若在 cancelled
-     里就不是「完成」。 */
-  if (activeTodoList(todos, cancelled) !== null) return false
-  const last = [...todos].reverse().find((t) => typeof t.id === 'string' && t.id !== '')
-  if (!last) return false
-  if (cancelled.includes(last.id)) return false
-  return (last.items ?? []).length > 0 && (last.items ?? []).every((x) => x.status === 'completed')
 }
 
 /**
  * 注册 `items:overview`。
  *
- * 不注入窗口、不带参数：总览是全局视角（跨会话、跨项目），没有「看哪个」这一说。
- * 首次取数时 AI 一句话还没生成 → `summary: 'pending'`，主进程在后台生成（`items-summarize.ts`），
- * 每个指纹生成完（成功或失败）会推一次 `items:overview-changed`（无载荷），界面据此重取
- * 即可拿到 `ok` / `unavailable`，不必轮询、也不必重开面板。
- *
- * `getWindow` 只用于上面那条推送（生成通知）；窗口不存在 / 已销毁时静默跳过。
+ * 不注入窗口、不带参数：总览是全局视角（跨会话、跨项目），没有「看哪个」这一说；也不再有「生成完成后
+ * 推送刷新」的通道（去 AI 摘要后没有后台生成，界面按挂载 / 打开面板 / 回合跑完三个时机重取）。
  */
-export function registerItemsOverviewIpc(getWindow?: () => BrowserWindow | null): void {
-  if (getWindow) setItemsWindow(getWindow)
-  ipcMain.handle('items:overview', (): SentenceOverview => attachSentences(collectItemsOverview()))
+export function registerItemsOverviewIpc(): void {
+  ipcMain.handle('items:overview', (): SentenceOverview => collectItemsOverview())
 }

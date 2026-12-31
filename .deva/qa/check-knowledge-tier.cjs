@@ -4,7 +4,7 @@
  *
  * 锁这些事（note §7：三档、**没有模型档位**，只看四个机器可判信号）：
  *   - 档 0：`trivial: true`；
- *   - 档 2：本地无命中 / 命中动协议或主进程（`shared/` `main/` `providers/`）/ 新依赖或新算法 / 返工次数 ≥ 3；
+ *   - 档 2：本地无命中 / 命中动协议或主进程（`shared/` `main/` `providers/`）/ 新依赖或新算法 / 返工次数 ≥ 2（`REWORK_RESEARCH_AT`，2026-12-31 从 3 改 2）；
  *   - 档 1：其余（默认）。
  * 另外锁 `pathsTouchCore` / `pathsTouchUi` 的路径判定与 `buildBrief` 的档 0 空壳（字段齐全、不跑检索）。
  *
@@ -57,7 +57,8 @@ async function buildBundle() {
     plugins.push({
       name: 'break',
       setup(b) {
-        b.onLoad({ filter: /[\\/]research-brief\.ts$/ }, (a) => {
+        /* 只盯 main/services 那份：shared/research-brief.ts 同名，也会被这个 filter 命中（经质量守卫 import 进包）。 */
+        b.onLoad({ filter: /[\\/]services[\\/]research-brief\.ts$/ }, (a) => {
           let src = fs.readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n')
           const must = (from, to) => {
             if (!src.includes(from)) throw new Error(`QA_BREAK=${BREAK} 的锚点不在了（research-brief.ts）：${from}`)
@@ -66,7 +67,7 @@ async function buildBundle() {
           if (BREAK === 'always-tier1') {
             must('  if (input.trivial) return 0', '  if (input.trivial) return 1')
           } else if (BREAK === 'no-repeat-escalate') {
-            must('    (input.repeatCount ?? 0) >= REPEAT_WARN', '    (input.repeatCount ?? 0) >= 999')
+            must('    (input.repeatCount ?? 0) >= REWORK_RESEARCH_AT', '    (input.repeatCount ?? 0) >= 999')
           } else if (BREAK === 'no-core-escalate') {
             must('    input.touchesProtocolOrMain ||', '    false ||')
           } else {
@@ -106,8 +107,9 @@ async function runScenario(scen) {
     eq('T2 本地无命中 → 档 2', B.classifyBriefTier({ ...base, localHits: 0 }), 2)
     eq('T3 动协议或主进程 → 档 2', B.classifyBriefTier({ ...base, touchesProtocolOrMain: true }), 2)
     eq('T4 新依赖或新算法 → 档 2', B.classifyBriefTier({ ...base, newDepOrAlgo: true }), 2)
-    eq('T5 返工次数 3（REPEAT_WARN）→ 档 2', B.classifyBriefTier({ ...base, repeatCount: 3 }), 2)
-    eq('T6 返工次数 2 → 仍是档 1', B.classifyBriefTier({ ...base, repeatCount: 2 }), 1)
+    eq('T5 返工次数 2（REWORK_RESEARCH_AT）→ 档 2', B.classifyBriefTier({ ...base, repeatCount: 2 }), 2)
+    eq('T6 返工次数 1 → 仍是档 1', B.classifyBriefTier({ ...base, repeatCount: 1 }), 1)
+    eq('T6b 返工次数 3 → 档 2（更高值也升档）', B.classifyBriefTier({ ...base, repeatCount: 3 }), 2)
     eq('T7 默认（有命中、不动核心、无新东西）→ 档 1', B.classifyBriefTier(base), 1)
     eq('T8 不传 trivial 时不会落档 0', B.classifyBriefTier({ ...base }), 1)
     /* 没有模型档位：分档函数只认这五个信号，入参多给 model 字段也不改变结果 */

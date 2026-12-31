@@ -21,6 +21,8 @@ export function useChatState() {
     sessionStates: {},
     draftSession: null,
     pendingCards: {},
+    /* 最近事项触发签名还要派发卡的待决 key（Rail → overviewTriggerOf 里 Object.keys 它）；缺了整棵外壳渲染即崩。 */
+    pendingDispatchCards: {},
     brokenModels: {},
     memberProgress: [],
     pendingInserts: [],

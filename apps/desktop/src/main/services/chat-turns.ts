@@ -154,7 +154,8 @@ import { publishStepSaved } from './chat-bus'
  * 回合进行中用户插入、还没交给模型的消息（键 = sessionId，按插入先后）。去向：
  *  · 回合还有下一步 → 当前步骤结束后随工具结果一并交给模型，**逐条各自成一个 insert 块**（见 INSERT_MARKER；
  *    不再拼成一条——刷新后仍是几条独立的用户消息）；
- *  · 回合正常结束时仍未送达（模型已在写最后的回复）→ 第一条按普通消息发出、其余插进刚起的那一轮，各自成块；
+ *  · 回合正常结束时仍未送达（模型已在写最后的回复）→ 同一批合并成一条普通消息发出，只起一轮（见 flushInserts；
+ *    这一步没有工具边界可搭，逐条重插进新一轮的话，模型纯文本作答时取不出来，会被拆成多轮）；
  *  · 回合被停止或出错 → 不再发出，原文退回渲染层的输入框（inserts_returned，退回时合并成一段放回输入框）。
  * 用户也可以在送达前撤回（chat:withdraw-inserts，同样合并放回输入框）。附件只存路径，送达时才读（见 chat-inserts.ts）。
  */
@@ -298,10 +299,8 @@ function drainInserts(sessionId: string): PendingInsert[] | null {
   return queue
 }
 
-/** 取走某会话全部待送达的插入消息：原文合并成一段，附件按插入先后排、按路径去重（**撤回 / 退回输入框**用）。 */
-export function takeInserts(sessionId: string): TakenInserts | null {
-  const queue = drainInserts(sessionId)
-  if (!queue) return null
+/** 把一批待送达的插入消息并成一段：原文按插入先后以空行相接，附件按路径去重（撤回 / 退回输入框 / 收尾改作下一轮发出用）。 */
+function mergeInserts(queue: PendingInsert[]): TakenInserts {
   return {
     text: queue
       .map((e) => e.text)
@@ -309,6 +308,12 @@ export function takeInserts(sessionId: string): TakenInserts | null {
       .join('\n\n'),
     attachments: cleanInsertAttachments(queue.flatMap((e) => e.attachments))
   }
+}
+
+/** 取走某会话全部待送达的插入消息：原文合并成一段，附件按插入先后排、按路径去重（**撤回 / 退回输入框**用）。 */
+export function takeInserts(sessionId: string): TakenInserts | null {
+  const queue = drainInserts(sessionId)
+  return queue ? mergeInserts(queue) : null
 }
 
 /**
@@ -322,55 +327,39 @@ export function takeInsertsList(sessionId: string): TakenInserts[] | null {
 }
 
 /**
- * 回合收尾时仍未送达的插入消息：正常结束 → 第一条按普通消息发出（自动开始下一轮），其余的插进刚起的这一轮，
- * 各自成块；被停止 / 出错 / 正在退出 → 合并后退回输入框。须在解除忙状态之后调用（发出走的是 sendMessage）。
+ * 回合收尾时仍未送达的插入消息：正常结束 → 同一批合并成一条普通消息发出（自动开始下一轮，只起一轮）；
+ * 被停止 / 出错 / 正在退出 → 合并后退回输入框。须在解除忙状态之后调用（发出走的是 sendMessage）。
+ *
+ * 为什么合并、不再「第一条发出、余下的插进刚起的那一轮」：这条路上没有工具边界可搭（逐条成块只在
+ * 「回合还有下一步」那条路的 takeInsertsList，见 agent-loop）。余下的重新插进新一轮后，模型若直接
+ * 纯文本作答（没有工具调用），就永远走不到 takeInserts，只能等那一轮收尾再 flushInserts 发出——
+ * 同一批 A/B 被拆成两轮、模型第一轮只看到 A（8f2c6c56 引入的退化，上游是合并成一条）。
+ *
  * interrupted：本轮是被「立即插入」打断的（abortCause === 'interrupt'，见 insertMessage）——照常接着发出，
  * 不把消息退回输入框。
  */
 function flushInserts(sessionId: string, endReason: StopReason, interrupted: boolean): boolean {
   const queue = drainInserts(sessionId)
   if (!queue?.length) return false
+  const { text, attachments } = mergeInserts(queue)
   const giveBack = (): void =>
-    emit('', sessionId, {
-      type: 'inserts_returned',
-      text: queue
-        .map((e) => e.text)
-        .filter(Boolean)
-        .join('\n\n'),
-      attachments: cleanInsertAttachments(queue.flatMap((e) => e.attachments))
-    })
+    emit('', sessionId, { type: 'inserts_returned', text, attachments })
   if (endReason === 'error' || shuttingDown || (endReason === 'aborted' && !interrupted)) {
     giveBack()
     return false
   }
-  const [first, ...rest] = queue
-  const firstAtts = cleanInsertAttachments(first.attachments)
-  // 没有附件时 sendMessage 在起轮之前不会让出执行权：返回时下一轮已经开始，会话又是忙的，余下的正好插进去；
-  // 带附件时要先读文件，这一小段会话是空闲的：期间别处抢先起了一轮的话，sendMessage 报「对话正忙」，全部退回输入框。
+  // 没有附件时 sendMessage 在起轮之前不会让出执行权：返回时下一轮已经开始，会话又是忙的。带附件时要先读文件，
+  // 这一小段会话是空闲的：期间别处抢先起了一轮的话，sendMessage 报「对话正忙」，这一批消息连同附件退回输入框。
   sendMessage(
     {
       sessionId,
-      text: first.text,
-      model: first.model,
+      text,
+      model: queue[queue.length - 1].model,
       workspaceRoot: null,
-      ...(firstAtts.length ? { attachments: firstAtts.map((a) => a.path) } : {})
+      ...(attachments.length ? { attachments: attachments.map((a) => a.path) } : {})
     },
     queue.every((e) => e.fromRemote)
-  )
-    .then(() => {
-      // 余下的逐条插进刚起的这一轮，交给它按插入节奏各自成块（不再并成一条）。
-      for (const e of rest)
-        insertMessage(
-          {
-            sessionId,
-            text: e.text,
-            model: e.model,
-            ...(e.attachments.length ? { attachments: e.attachments } : {})
-          },
-          e.fromRemote
-        )
-    })
-    .catch(giveBack)
+  ).catch(giveBack)
   return true
 }
 

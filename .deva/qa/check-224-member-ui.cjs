@@ -8,15 +8,15 @@
  *   P1 `MemberProgressNotice`（主对话末尾的进度胶囊）：悬停里已交差写「已完成「任务标题」」、
  *      还在做的写「正在做「任务标题」　已用 N 秒」（`since` 走到用时），空的 task 不显示空引号。
  *   P2 用时每秒走：同一条进行中项等 1.2 秒后「已用」变大。
- *   P3 `MemberBar` 下拉：成员在忙时第二行末尾再加一行「排队：X、Y」——排队项全列（含一条超长任务标题），
- *      整行折行不省略号（`scrollWidth <= clientWidth + 1`）。
- *   P4 不在忙的成员不出排队行（只给在忙的）。
+ *   P3 `MemberBar` 下拉：**不再有「排队：…」行**（2026-12-31 用户决定撤掉 #224 那一行：成员行只留
+ *      当前在做的任务 + 用时；排队项改由 #257 调度总览展现）。两个状态（在忙 / 不在忙）都不许出现
+ *      `.cf-members__queued` / `.cf-members__sub--queue`，且成员行高不随排队条数增长。
+ *   P4 不在忙的成员同样不出排队行。
  *   P5 空态：`member_progress` 给空数组 → 胶囊整组消失（不残留空胶囊）。
  *
  * 反向注入（`--break=<名>`，见文件内 BREAK_ANCHOR）：
  *   no-progress-task  进度悬停不写任务标题（退回旧文案「已完成 / 工作中」）→ P1 红
  *   no-progress-since 进度悬停不写已用时 → P1 红
- *   no-queue-line     成员下拉不出「排队：…」行 → P3 红
  *
  * 用法：
  *   node .deva/qa/check-224-member-ui.cjs
@@ -49,17 +49,20 @@ const BREAK_ANCHOR = {
     from: `    typeof i.since === 'number'`,
     to: `    false && typeof i.since === 'number'`
   },
-  // 成员下拉不出排队行 → P3 红
-  'no-queue-line': {
+  // 成员下拉又把排队行加回来 → P3 红
+  'queue-line-back': {
     file: 'renderer/src/redesign/MemberBar.tsx',
-    from: `const queuedText = busy && q.queued.length ? fill(t('cf.member.queued'), { names: q.queued.join(t('cf.member.nameSep')) }) : ''`,
-    to: `const queuedText = ''`
+    from: `                    <span className="cf-members__sub">{sub}</span>
+`,
+    to: `                    <span className="cf-members__sub">{sub}</span>
+                    <span className="cf-members__sub cf-members__sub--queue"><span className="cf-members__queued">排队：X</span></span>
+`
   }
 }
 const BREAK_WANT = {
   'no-progress-task': ['P1'],
   'no-progress-since': ['P1', 'P2'],
-  'no-queue-line': ['P3']
+  'queue-line-back': ['P3', 'P4']
 }
 if (BREAK && !BREAK_ANCHOR[BREAK]) {
   console.error(`未知的 --break=${BREAK}（可选：${Object.keys(BREAK_ANCHOR).join(' / ')}）`)
@@ -271,24 +274,20 @@ async function main() {
     else if (b <= a) p.push('等 1.4 秒后已用没有变大：' + a + ' → ' + b)
     return p
   })
-  check('P3', '成员下拉：在忙的成员多一行「排队：X、Y」——排队项全列（含超长任务标题），整行折行不省略号', () => {
+  check('P3', '成员下拉不再有「排队：…」行（#224 那一行已撤掉）：在忙的成员也只显示当前项 + 用时', () => {
     const p = []
     const rows = f.rows1 || []
     const busy = rows.find((r) => r.name === '后端')
     if (!busy) {
-      p.push('成员下拉里找不到「界面」：' + JSON.stringify(rows.map((r) => r.name)))
+      p.push('成员下拉里找不到「后端」：' + JSON.stringify(rows.map((r) => r.name)))
       return p
     }
-    if (!busy.hasQueue) p.push('在忙的成员没出排队行')
-    for (const t of ['把导入面板的失败原因按密钥缺失、网络超时、响应格式不对、模型不支持四类分别给出可执行的处理建议并补齐对应文案', '核对设置页三个开关的悬浮说明']) {
-      if (!busy.queueText.includes(t)) p.push('排队行漏了一项：' + t)
-    }
-    if (!/^排队：/.test(busy.queueText)) p.push('排队行文案不对：' + JSON.stringify(busy.queueText))
-    if (busy.queueOverflow != null && busy.queueOverflow > 1) p.push('排队行被截断了（overflow）：' + busy.queueOverflow)
-    if (!(busy.queueLines >= 2)) p.push('超长排队项没折行（应为 2 行以上）：' + busy.queueLines)
+    if (busy.hasQueue) p.push('在忙的成员又挂出排队行了：' + JSON.stringify(busy.queueText))
+    if (rows.some((r) => r.hasQueue)) p.push('下拉里还有排队行：' + JSON.stringify(rows.filter((r) => r.hasQueue).map((r) => r.name)))
+    if (!busy.sub) p.push('在忙的成员第二行没有当前任务')
     return p
   })
-  check('P4', '不在忙的成员不出排队行（排队行只给在忙的）', () => {
+  check('P4', '不在忙的成员不出排队行（与 P3 同一口径：谁都不出）', () => {
     const p = []
     const rows = f.rows2 || []
     const idle = rows.find((r) => r.name === '后端')

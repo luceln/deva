@@ -317,16 +317,26 @@
    内容与它之间要靠一条清楚的边界收口——底色与上边框一起把两个区块分开。 */
 .cf-mp__roster {
   display: flex;
+  /* 列表撑满 460px 上限时，列向 flex 的默认收缩会把这一行压到 min-content（≈17px，文字贴上边框）。
+     入口行不参与收缩，菜单少/空模型时也一样是 32px。 */
+  flex: none;
   align-items: center;
   gap: var(--space-2);
-  width: 100%;
+  /* 菜单卡片四周有 5px 内边距（app.css 的 .model-pick__menu）：入口行满宽贴到卡片边缘，
+     用负外边距抵消左右和底部的 5px —— hover 底色与上边框要贯穿菜单底部整宽，不嵌在卡片里。
+     宽度交给 stretch（width: auto）：父级 align-items 默认 stretch，负左右外边距会把它撑到内边框。 */
+  align-self: stretch;
+  width: auto;
+  margin: 0 -5px -5px;
   height: 32px;
-  padding: 0 var(--space-3);
+  /* 内边距与字号跟上方模型项（.model-pick__item：7px 8px、13px）同一档：原来 0 12px、12px 字号时，
+     入口行比模型行小一号、图标比模型名多缩进 4px，看着像另一套元件。 */
+  padding: 7px 8px;
   border: 0;
   border-top: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--fg-muted);
-  font-size: 12px;
+  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }

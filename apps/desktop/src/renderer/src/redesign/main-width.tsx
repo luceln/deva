@@ -8,6 +8,9 @@
  * - 拖柄挂在 `.cf-msgs`（滚动容器）里的零高 sticky 宿主上：它跟着滚动固定在视口上沿、不占内容高度，
  *   但仍是滚动容器的后代——滚轮落在柄上由 `.cf-msgs` 原生滚动，不做 wheel 转发。
  * - 每移动 1px 宽度变 2px（列居中，两边同时长），由 ResizeHandle 的 scale 传 ±2。
+ * - 柄的样式与位置对齐 DSH（列外侧 24px、2px 指针光带，见 redesign.css `.cf-mainhandles` 注释）；轴是
+ *   `.cf-conv` 的列心（与输入区同轴）。宿主内容盒不含滚动条槽，本 effect 量出槽宽写 `--cf-sbw`，
+ *   CSS 用它把左右两柄与宽度算式对齐到列心，左右到输入区的距离才相等。
  */
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ResizeHandle, loadLayout, saveLayout } from './resizable'
@@ -58,6 +61,12 @@ export function MainWidthHandles({
     const measure = (): void => {
       setAvail(msgs.clientWidth)
       /*
+       * 滚动条槽宽（scrollbar-gutter: stable 恒留 8px，含 overlay 时为 0）：宿主内容盒比 .cf-conv 窄这一截，
+       * 列心（与输入区同轴，在 .cf-conv 中心）相对宿主 50% 往右偏半个槽。CSS 里两柄与宽度的算式靠它补回，
+       * 左右到输入区的距离才相等（#247 样式跟进）。实测写变量，不猜常量。
+       */
+      host.style.setProperty('--cf-sbw', `${Math.max(0, msgs.offsetWidth - msgs.clientWidth)}px`)
+      /*
        * 柄高 = 消息区**实测**可视高 − sticky 宿主距可视区上沿的偏移（未滚动时 = padding-top）。
        * 不能用 100vh：绝对定位的柄会计入 `.cf-msgs` 的 scrollHeight，把短会话撑出滚动条、消息被贴底顶走；
        * 直接换成 clientHeight 也不行——宿主在流里比可视区顶低一个 padding-top，柄底会多出这段、照样溢出。
@@ -73,6 +82,7 @@ export function MainWidthHandles({
     return () => {
       ro.disconnect()
       host.style.removeProperty('--cf-mainh')
+      host.style.removeProperty('--cf-sbw')
       conv.style.removeProperty('--cf-main')
       convRef.current = null
     }

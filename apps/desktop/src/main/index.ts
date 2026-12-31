@@ -624,9 +624,8 @@ if (!app.requestSingleInstanceLock()) {
   // 与 tasks 分开两个命名空间：`tasks:` 已被定时任务占满，看板一律 `taskboard:`。
   registerBoardIpc(() => mainWindow)
 
-  // 事项总览（只读聚合：最近 7 天有活动的卡 / 会话 / 待决请求，主进程已切好三组）。不落盘；
-  // 后台生成 AI 一句话完成后推 `items:overview-changed`（无载荷），窗口 getter 只用于这条通知。
-  registerItemsOverviewIpc(() => mainWindow)
+  // 事项总览（只读聚合：最近 7 天有活动的卡 / 会话，主进程已切好三组）。不落盘、不调模型。
+  registerItemsOverviewIpc()
 
   // 变更汇总（#113，只读聚合：上次发版以来的功能线 / 半成品 / 新建卡 / 未提交）。
   // 打开面板取一次，不轮询、不接 taskboard:changed；快照落 ~/.deva-plus/releases/<sha>.json。

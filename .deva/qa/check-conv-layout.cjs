@@ -16,12 +16,17 @@
  *   偏好存用户意图值到 config 的 `layout.contentWidth`（复用 loadLayout / saveLayout，不新建存储）；
  *   窄窗只夹显示不改偏好、放宽即恢复；重开（真实 reload）从配置恢复；无位移点击不保存；取消恢复；双击复位删键；
  *   键盘步进（16 / Shift 48，居中列 ±2 倍）后落盘；空会话不启用偏好；选择删除态不画柄。
+ * #247 样式对齐 DSH（2026-12-31）：两柄在内容列外侧、内缘离线 24px、左右到输入盒距离相等（同一轴 = 输入区列心，
+ *   用 `--cf-sbw` 补回滚动条槽的半宽）；宽 min(10px, 外侧余量 − 24px)，940 窄窗仍留 4px；柄底收在输入区顶边
+ *   （输入区一带不是拖宽热区）；悬停是 2px 渐变光带并跟着指针 Y（不是整根强调色竖线）。
  *
  * ## 反向验证（--break）
  *   - 把 CSS 临时改回 #245 之前的上下两块布局（输入区回到流内、消息区不再铺到底、补白回旧值）：
  *     L* 行为断言必须变红，证明判据量得到这个缺陷。
  *   - 把 `main-width.tsx` 换成「只在内存里记偏好、不读不写 config」的副本：
  *     W* 持久化断言必须变红，证明判据量得到「刷新就丢」。
+ *   - 把主列手柄 CSS 退回对齐 DSH 之前（列内、左右不等距、整根强调色竖线、不裁到输入区顶）：
+ *     A* 断言必须变红，证明判据量得到「两条线到输入框距离不一样」和整根竖线。
  *
  * 用法：
  *   node .deva/qa/check-conv-layout.cjs           # 正常
@@ -88,6 +93,28 @@ function writeBreakCopies() {
     if (!css.includes(from)) throw new Error(`--break CSS 替换失败（源码已变）：${from.slice(0, 60)}`)
     css = css.replace(from, to)
   }
+  /* ③ 手柄退回对齐 DSH 之前的样子（在列自家内边距里、左右到输入盒不等距、整根强调色竖线、不裁到输入区顶）：
+        A 组断言应转红，证明它量得到「两条线到输入框距离不一样」与整根竖线。 */
+  const handleSubs = [
+    [
+      '--cf-hw: min(10px, max(0px, calc((100% - var(--cf-main)) / 2 - var(--cf-sbw, 0px) / 2 - 24px)));',
+      '--cf-hw: min(10px, max(0px, calc((100% - var(--cf-main)) / 2 - 24px)));'
+    ],
+    [
+      '  right: min(calc(50% - var(--cf-sbw, 0px) / 2 + var(--cf-main) / 2 + 24px), calc(100% - max(var(--cf-hw), 1px)));',
+      '  right: calc(50% + var(--cf-main) / 2 - 14px);'
+    ],
+    [
+      '  left: min(calc(50% + var(--cf-sbw, 0px) / 2 + var(--cf-main) / 2 + 24px), calc(100% - max(var(--cf-hw), 1px)));',
+      '  left: calc(50% + var(--cf-main) / 2 - 14px);'
+    ],
+    ['height: max(0px, calc(var(--cf-mainh, 0px) - var(--cf-composer-h, 0px)));', 'height: var(--cf-mainh, 0px);']
+  ]
+  for (const [from, to] of handleSubs) {
+    if (!css.includes(from)) throw new Error(`--break 手柄 CSS 替换失败（源码已变）：${from.slice(0, 60)}`)
+    css = css.replace(from, to)
+  }
+  css += '\n.cf-mainhandles { z-index: 20; }\n.cf-resizer--main::after { left: 2px; border-radius: 0; background: var(--accent); }\n'
   fs.mkdirSync(OUT, { recursive: true })
   fs.writeFileSync(BREAK_CSS, css)
 
@@ -1694,6 +1721,84 @@ async function runBehavior(page) {
       await dragFrom(page, { x: n.hr.l + n.hr.w / 2 || Math.round((n.hr.l + n.hr.r) / 2), y: n.midY }, -20, 0)
       const after = await page.evaluate(() => window.__h.widths().inner)
       chk(after < before, 'N1e 在索引中段的高度上拖右柄：列宽真的变化（不被索引挡住）', `${before} → ${after}`)
+    }
+
+    /* ── A 手柄样式对齐 DSH（2026-12-31）：在内容列外侧 24px、左右对称（同一轴 = 输入区列心）、
+          宽 min(10px, 外侧余量 − 24px)、光带是 2px 指针跟随条、输入区一带不是热区 ── */
+    await page.setViewport({ width: 940, height: 900, deviceScaleFactor: 1 })
+    await seedWidth(page, null)
+    await reopen(page, history(12))
+    await sleep(500)
+    {
+      const geomOf = () => page.evaluate(() => {
+        const box = (s) => { const b = document.querySelector(s).getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width } }
+        return { L: box('.cf-resizer--mainleft'), R: box('.cf-resizer--mainright'), C: box('.cf-composer__inner'), M: box('.cf-msgs'), comp: box('.cf-composer') }
+      })
+      const sides = (tag, g) => {
+        const gapL = g.C.l - g.L.r, gapR = g.R.l - g.C.r
+        chk(near(gapL, gapR, 0.5), `${tag}a 左右两条手柄到输入盒的距离相等`, `左 ${gapL.toFixed(1)} / 右 ${gapR.toFixed(1)}`)
+        chk(near(gapL, 24, 0.5) && near(gapR, 24, 0.5), `${tag}b 手柄内缘离线 24px（DSH 的间隔）`, `左 ${gapL.toFixed(1)} / 右 ${gapR.toFixed(1)}`)
+        chk(g.L.r <= g.C.l && g.R.l >= g.C.r, `${tag}c 手柄整个在输入盒外侧（不压正文、不压输入盒）`, `左柄右缘 ${r0(g.L.r)} / 盒左缘 ${r0(g.C.l)}；右柄左缘 ${r0(g.R.l)} / 盒右缘 ${r0(g.C.r)}`)
+        chk(near(g.L.w, g.R.w, 0.01) && g.L.w > 0 && g.L.w <= 10, `${tag}d 两柄等宽、宽在 (0, 10]px`, `左 ${g.L.w} / 右 ${g.R.w}`)
+        chk(g.L.b <= g.comp.t + 0.5 && g.R.b <= g.comp.t + 0.5, `${tag}e 柄的下端收在输入区顶边（不伸进输入区 / 停靠区）`, `柄底 ${r0(g.L.b)} / 输入区顶 ${r0(g.comp.t)}`)
+      }
+      const g940 = await geomOf()
+      sides('A1 940 窄窗（列宽顶到上限 512）', g940)
+      chk(g940.L.w >= 4, 'A1f 940 窄窗手柄仍有宽度（余量只剩 28px 时宽 4px，不隐藏）', `w=${g940.L.w}`)
+
+      await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 })
+      await sleep(450)
+      const g1440 = await geomOf()
+      sides('A2 1440 默认宽', g1440)
+      chk(near(g1440.L.w, 10, 0.01), 'A2f 宽屏手柄吃满 10px', `w=${g1440.L.w}`)
+
+      /* 悬停：光带（2px 渐变条）在指针 Y 出现，不是整根强调色竖线；输入区一带不再是热区 */
+      const hx = Math.round((g1440.R.l + g1440.R.r) / 2)
+      const hy = Math.round((g1440.R.t + g1440.R.b) / 2)
+      await page.mouse.move(hx, hy)
+      await sleep(240)
+      const hover = await page.evaluate(([x, y]) => {
+        const el = document.elementFromPoint(x, y)
+        const h = document.querySelector('.cf-resizer--mainright')
+        const a = getComputedStyle(h, '::after')
+        return {
+          hit: el ? String(el.className) : null, op: a.opacity, bgImage: a.backgroundImage, bgColor: a.backgroundColor, w: a.width,
+          y: h.style.getPropertyValue('--cf-handle-y'), expected: `${y - h.getBoundingClientRect().top}px`
+        }
+      }, [hx, hy])
+      chk(!!hover.hit && hover.hit.includes('cf-resizer--main'), 'A3a 悬停点命中柄本身', String(hover.hit))
+      chk(hover.op === '1' && /^linear-gradient\(/.test(hover.bgImage) && hover.bgColor === 'rgba(0, 0, 0, 0)' && hover.w === '2px', 'A3b 悬停显 2px 光带（渐变条、无整根纯色强调线）', JSON.stringify({ op: hover.op, w: hover.w, bgColor: hover.bgColor, bg: hover.bgImage.slice(0, 80) }))
+      chk(hover.y === hover.expected && hover.y !== '', 'A3c 光带跟着指针 Y（--cf-handle-y = 指针相对手柄的 Y）', `y=${hover.y} 期望 ${hover.expected}`)
+      const under = await page.evaluate(([x]) => {
+        const comp = document.querySelector('.cf-composer').getBoundingClientRect()
+        const y = Math.round(comp.top + Math.min(60, (comp.bottom - comp.top) / 2))
+        const el = document.elementFromPoint(x, y)
+        return { y, cls: el ? String(el.className) : null }
+      }, [hx])
+      chk(!under.cls || !under.cls.includes('cf-resizer--main'), 'A3d 同 x 落进输入区一带时命中不是手柄（输入区不是拖宽热区）', `y=${under.y} hit=${under.cls}`)
+    }
+
+    /* ── Q 640 窄窗（发布候选阻塞，`check-154-group-chat` L2 红）：列宽被夹到下限 480，而 `.cf-msgs` 内容宽只剩
+          356 —「列心 ± (列宽/2 + 24)」算出的拖柄位置落到容器外；柄宽此时被 max(0) 收到 0（看不见），但绝对定位
+          元素照样被计入 scrollWidth（实测 447 > 356）。要求：拖柄外缘（含 0 宽）夹在容器内，`.cf-msgs` 不被撑出横向滚动。 */
+    await page.setViewport({ width: 640, height: 820, deviceScaleFactor: 1 })
+    await seedWidth(page, null)
+    await reopen(page, history(12))
+    await sleep(500)
+    {
+      const q = await page.evaluate(() => {
+        const m = document.querySelector('.cf-msgs')
+        const host = document.querySelector('.cf-mainhandles')
+        const b = (el) => { const x = el.getBoundingClientRect(); return { l: x.left, r: x.right, w: x.width } }
+        return {
+          sw: m.scrollWidth, cw: m.clientWidth, host: b(host), L: b(document.querySelector('.cf-resizer--mainleft')), R: b(document.querySelector('.cf-resizer--mainright')),
+          docOver: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          main: getComputedStyle(document.querySelector('.cf-conv')).getPropertyValue('--cf-main').trim()
+        }
+      })
+      chk(q.sw <= q.cw + 1, 'Q1 640 窄窗：.cf-msgs 不被主列拖柄撑出横向滚动（scrollWidth ≤ clientWidth + 1）', `scrollWidth=${q.sw} clientWidth=${q.cw} main=${q.main}`)
+      chk(q.R.r <= q.host.r + 0.5 && q.L.l >= q.host.l - 0.5, 'Q2 640 窄窗：两个拖柄的外缘都在容器内（0 宽也不得跑到容器外）', `host=${r0(q.host.l)}..${r0(q.host.r)} L=${r0(q.L.l)}..${r0(q.L.r)} R=${r0(q.R.l)}..${r0(q.R.r)}`)
+      chk(q.docOver <= 1, 'Q3 640 窄窗：整页无横向溢出', `docOver=${q.docOver}`)
     }
     await page.setViewport({ width: 1440, height: 900, deviceScaleFactor: 1 })
     await page.evaluate(() => localStorage.removeItem(window.__cfgKey))

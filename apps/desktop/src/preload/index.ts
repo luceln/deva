@@ -1733,34 +1733,21 @@ const api = {
     }
   },
   /**
-   * 事项总览（只读聚合，「一句话事项」形状）。见 `main/services/items-overview.ts` 与
+   * 事项总览（只读聚合，「最近事项」事实活动流）。见 `main/services/items-overview.ts` 与
    * `shared/items-overview.ts`。
    *
    * 单独一个 `items:` 命名空间，不塞进 `board` 或 `chat`：它跨这两个域取数（会话清单 + 看板卡），
    * 挂在任何一边都会让那一边的语义变糊。
    *
-   * 「变了」由主进程推 `items:overview-changed`（无载荷，见 `onChanged`）：AI 一句话在后台生成，
-   * 每个指纹完成（成功或失败）都会推一次，界面据此重取 `overview()` 即可拿到 `ok` / `unavailable`，
-   * 不必轮询、也不必重开面板（#118）。
+   * 只有一次取数、**没有变更事件**：#76 去 AI 摘要后主进程不再有后台生成，也就没有「生成完推一次」
+   * 的通道；界面按挂载 / 打开面板 / 回合跑完三个时机自己重取。
    */
   items: {
     /**
-     * 一次拿到：最近 7 天有活动的事项（一条事项 = 一句话 + 状态位 + 关联卡与会话），
-     * 状态位与天数已由主进程算好。首次取数时 AI 一句话还没生成 → `summary: 'pending'`。
+     * 一次拿到：最近 7 天有活动的事项（三组：正在做 / 准备做 / 已完成，组内已排序），
+     * 状态位与天数已由主进程算好；标题由界面按事实拼，不调模型。
      */
-    overview: (): Promise<SentenceOverview> => ipcRenderer.invoke('items:overview'),
-    /**
-     * 订阅**一句话生成完成**（`items:overview-changed`，无载荷）。
-     *
-     * 主进程在后台生成 AI 一句话（`items-summarize.ts` 的 `attachSentences` 先回 `pending`），
-     * 每个指纹生成完（成功、判空、失败都算）推一次；界面收到后重取 `overview()` 即可。
-     * 返回取消订阅函数。
-     */
-    onChanged: (cb: () => void): (() => void) => {
-      const listener = (): void => cb()
-      ipcRenderer.on('items:overview-changed', listener)
-      return () => ipcRenderer.removeListener('items:overview-changed', listener)
-    }
+    overview: (): Promise<SentenceOverview> => ipcRenderer.invoke('items:overview')
   },
   /**
    * 变更汇总（#113，`release:summary`，只读聚合）。见 `main/services/release-summary.ts` 与

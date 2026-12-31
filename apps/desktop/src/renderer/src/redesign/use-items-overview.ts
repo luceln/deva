@@ -10,21 +10,24 @@ import type { SentenceOverview } from '../../../shared/items-overview'
  *
  * 1. **挂载时取一次**：入口行上的计数徽标一直在，没数就是错的。
  * 2. **每次打开面板时重取**：面板是「现在都在推什么」，打开就要当下这一份。
- * 3. **有回合刚跑完时重取**：清单与认领都是回合里变的，跑完不刷就会一直显示「3/7」不动。
- *    只在面板开着时刷——关着的时候没人看，别为一个看不见的徽标持续读盘。
- * 4. **主进程推 `items:overview-changed` 时重取**：AI 一句话在后台生成完（或退回规则文案）时主进程发
- *    这个**无载荷**事件，面板与入口徽标都据此刷新，不用等关掉重开。面板关着也刷——徽标一直在显示。
- *    这条通道只用来「让界面知道该重取了」，数据仍由 `overview()` 一次拿全。
+ * 3. **在跑会话集合变了**：任一回合开始（进「正在做」、徽标 +1）或结束（落「已完成」/ 带清单进
+ *    「准备做」、徽标回落），含并发第二个会话开始——所以不能只看「有没有会话在跑」这一个布尔。
+ * 4. **待决请求出现 / 消失了**：`ask_user` / `exit_plan` / `mount_workspace` 挂起时主进程把该会话
+ *    整条排除（徽标 -1），答完 / 取消又回来（徽标 +1）。
+ *    3 / 4 都由 `trigger`（见 `overviewTriggerOf`）的比较触发，不看面板开没开：入口徽标一直可见，
+ *    不能只认「面板开着」。
+ *
+ * 去 AI 摘要后（#76）主进程没有后台生成，也就没有「生成完推一次」的变更通道：这四个时机就是全部。
  *
  * 不做定时轮询：这条 IPC 要逐个读会话的清单文件（`peekTodos`），比看一个徽标昂贵得多。
- * 收到通知后也不自己做防抖：主进程只在状态真变了才发，而 `seqRef` 已保证并发重取只认最后一次。
+ * `seqRef` 保证并发重取只认最后一次。
  *
  * ## 失败怎么办
  *
  * `null` 表示「没取到」。**不用空数据顶替**：空数据会被渲染成「一件事都没有」，那是句假话，
  * 界面据此给一句「读不到」并显示重试入口。
  */
-export function useItemsOverview(open: boolean, anyStreaming: boolean): {
+export function useItemsOverview(open: boolean, trigger: string): {
   data: SentenceOverview | null
   failed: boolean
   reload: () => void
@@ -63,19 +66,19 @@ export function useItemsOverview(open: boolean, anyStreaming: boolean): {
     if (open) reload()
   }, [open, reload])
 
-  /* 回合从「有在跑」变成「都跑完了」：清单可能刚加了条目、卡可能刚被认领，重取一次。 */
-  const wasStreaming = useRef(anyStreaming)
+  /*
+   * 触发签名一变就重取（在跑会话集合 / 待决请求变了，签名由 `overviewTriggerOf` 算，见文件头 3 / 4）。
+   * 只在「签名真的变了」时刷：`unread` / `attention` / `startedAt` 每帧都可能动，不能让它们带出读盘。
+   *
+   * 为什么不再加 `open` 门控：入口行上的计数徽标一直看得见，只认「结束且面板开着」会让运行中
+   * 的徽标停在旧数、结束后也不回落（真实 smoke 里表现为「刚跑完一轮，入口还是 badge=0」）。
+   * 签名只在回合起止 / 待决起止时变，不构成频繁读盘；面板打开时另有自己的重取。
+   */
+  const lastTrigger = useRef(trigger)
   useEffect(() => {
-    if (wasStreaming.current && !anyStreaming && open) reload()
-    wasStreaming.current = anyStreaming
-  }, [anyStreaming, open, reload])
-
-  /* 主进程推送（无载荷）：AI 一句话后台生成完 / 退回规则文案时发。面板关着也重取，入口徽标一直在看。
-     防御：preload 未及时更新时 onChanged 可能不存在，运行时判 typeof 退化为只在上面几个时机取（旧行为）。 */
-  useEffect(() => {
-    if (typeof window.deva.items?.onChanged !== 'function') return
-    return window.deva.items.onChanged(() => reload())
-  }, [reload])
+    if (lastTrigger.current !== trigger) reload()
+    lastTrigger.current = trigger
+  }, [trigger, reload])
 
   return { data, failed, reload }
 }

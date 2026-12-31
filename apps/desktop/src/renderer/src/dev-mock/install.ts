@@ -36,7 +36,7 @@ export function installMockBridge(): boolean {
      故这里必须 cast——用 `satisfies DevaApi` 会强制实现全部 200+ 个方法，
      那与「假桥是子集 + 兜底」的设计冲突。 */
   window.deva = createMockDeva() as unknown as DevaApi
-  /* 事项总览的 8 个情景（`bridge.ts` 的 `ITEMS_SCENARIOS`）只在这里留切换入口：
+  /* 事项总览的 9 个情景（`bridge.ts` 的 `ITEMS_SCENARIOS`）只在这里留切换入口：
      控制台 `__devMock.itemsScenario('long')`（写 localStorage 后刷新），URL `?items=long` 同效。
      产品组件不读情景、不认识它——Electron 里没有这入口。 */
   ;(window as unknown as { __devMock?: unknown }).__devMock = {

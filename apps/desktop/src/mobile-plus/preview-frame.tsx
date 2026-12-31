@@ -14,10 +14,14 @@ import './preview.css'
  *    `mobile` → 整屏 iframe（手机原型本身就是手机版布局，不需要缩放）；
  * 3. 两种容器都用 `srcdoc` + `sandbox="allow-scripts"`（空来源），原型里碰不到配对密钥与 localStorage。
  */
+/**
+ * 每态都带 `key`（`previewKey`）：`ready` 表示的是「哪一版」的 HTML。
+ * 电脑端重新登记同一个原型 id 后 `updatedAt` 变 → `key` 变 → 旧 `ready` 的 key 对不上，必须重拉（#246 同源）。
+ */
 type Phase =
-  | { kind: 'loading' }
-  | { kind: 'error'; reason: PreviewPullError; detail?: string }
-  | { kind: 'ready'; html: string }
+  | { kind: 'loading'; key: string }
+  | { kind: 'error'; key: string; reason: PreviewPullError; detail?: string }
+  | { kind: 'ready'; key: string; html: string }
 
 const ERROR_KEY: Record<PreviewPullError, StrKey> = {
   failed: 'previewPullFailed',
@@ -38,26 +42,27 @@ export function PreviewFrame({ link, sid, file }: { link: Link | null; sid: stri
   const index = file.index
   const [phase, setPhase] = useState<Phase>(() => {
     const hit = peekPreviewHtml(sid, file)
-    return hit !== null ? { kind: 'ready', html: hit } : { kind: 'loading' }
+    return hit !== null ? { kind: 'ready', key: key ?? '', html: hit } : { kind: 'loading', key: key ?? '' }
   })
   const [progress, setProgress] = useState(0)
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     if (!key) {
-      setPhase({ kind: 'error', reason: 'unavailable' })
+      setPhase({ kind: 'error', key: '', reason: 'unavailable' })
       return
     }
-    // 已经展示出来的预览不因 conn/link 变化重拉或打回失败（尤其大于 LRU 上限、没进缓存的 HTML）。
-    if (phase.kind === 'ready') return
+    // 已经展示出来的预览不因 conn/link 变化重拉或打回失败（尤其大于 LRU 上限、没进缓存的 HTML）；
+    // 但只对「同一个 key」成立：版本变了（key 变）必须重拉，不能继续显示旧版 HTML。
+    if (phase.kind === 'ready' && phase.key === key) return
     const hit = peekPreviewHtml(sid, file)
     if (hit !== null) {
-      setPhase({ kind: 'ready', html: hit })
+      setPhase({ kind: 'ready', key, html: hit })
       return
     }
     // 连接没就绪（断连 / 重连中）：不再停在加载态，直接落成可重试的失败态；link 恢复后 effect 会因 link 变化自动重拉。
     if (!link) {
-      setPhase({ kind: 'error', reason: 'failed' })
+      setPhase({ kind: 'error', key, reason: 'failed' })
       return
     }
     let alive = true
@@ -68,10 +73,10 @@ export function PreviewFrame({ link, sid, file }: { link: Link | null; sid: stri
       stall = window.setTimeout(() => {
         if (!alive) return
         stalled = true
-        setPhase({ kind: 'error', reason: 'failed' })
+        setPhase({ kind: 'error', key, reason: 'failed' })
       }, PULL_STALL_MS)
     }
-    setPhase({ kind: 'loading' })
+    setPhase({ kind: 'loading', key })
     setProgress(0)
     armWatchdog()
     void pullPreviewHtml(link, sid, file, (p) => {
@@ -81,14 +86,14 @@ export function PreviewFrame({ link, sid, file }: { link: Link | null; sid: stri
     }).then((r) => {
       if (!alive || stalled) return
       if (stall !== null) window.clearTimeout(stall)
-      if (r.ok) setPhase({ kind: 'ready', html: r.html })
-      else setPhase({ kind: 'error', reason: r.error, detail: r.message })
+      if (r.ok) setPhase({ kind: 'ready', key, html: r.html })
+      else setPhase({ kind: 'error', key, reason: r.error, detail: r.message })
     })
     return () => {
       alive = false
       if (stall !== null) window.clearTimeout(stall)
     }
-    // key / tool / index 覆盖目标原型；file 对象每次渲染可能是新引用，不放进依赖免得重复拉取。
+    // key / tool / index 覆盖目标原型与版本；file 对象每次渲染可能是新引用，不放进依赖免得重复拉取。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, tool, index, sid, link, attempt])
 

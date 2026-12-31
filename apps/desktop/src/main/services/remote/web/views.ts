@@ -93,7 +93,9 @@ function previewsBySource(sid: string): Map<string, WebDeliveredPreview> {
         kind: p.kind,
         lanUrl: p.lanUrl,
         poster: dir ? existsSync(join(dir, 'poster.png')) : false,
-        gzip: p.gzip === true
+        gzip: p.gzip === true,
+        /* 版本戳（预览新鲜度）：手机端解出的 HTML 缓存键带上它，重新登记后键变才拉新内容（同 #246 的 ?v= 口径）。 */
+        updatedAt: p.updatedAt
       })
     }
   } catch {

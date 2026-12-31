@@ -13,11 +13,15 @@
  *
  *   T1 main 上直接 commit        → 拒绝（非零 + 提示文案）
  *   T2 main 上 merge 后 commit   → 放行（MERGE_HEAD 存在）
- *   T3 dev 上 commit             → 放行
- *   T4 main 上 cherry-pick       → 拒绝（不产生 MERGE_HEAD，只产生 CHERRY_PICK_HEAD）
- *   T5 main 上 --no-verify       → 放行（**已知绕过，如实验证，不谎称拦住**）
- *   T6 detached HEAD 上 commit   → 放行（CI 场景）
- *   T7 同一状态连跑两次           → 两次结论一致，且第一次没留下提交
+ *   T3 dev 上直接 commit         → 拒绝（非零 + 提示文案）
+ *   T4 dev 上 merge 后 commit    → 放行（MERGE_HEAD 存在）
+ *   T5 main 上 cherry-pick       → 拒绝（不产生 MERGE_HEAD，只产生 CHERRY_PICK_HEAD）
+ *   T6 dev 上 cherry-pick        → 拒绝
+ *   T7 dev 上 revert             → 拒绝（无冲突 revert 不写 REVERT_HEAD，靠消息首行 `Revert "` 补判）
+ *   T8 main 上 --no-verify       → 放行（**已知绕过，如实验证，不谎称拦住**）
+ *   T9 detached HEAD 上 commit   → 放行（CI 场景）
+ *   T10 同一状态连跑两次         → 两次结论一致，且第一次没留下提交
+ *   T11 全新仓库首次 commit      → 放行（unborn HEAD）
  *
  * ## 反向验证（改 hook 之后必须跑）
  *
@@ -27,6 +31,8 @@
  *     mut-a：分支判断改成永不拒绝 → T1 必须 FAIL
  *   node .deva/qa/accept-branch-commit.cjs --rule /tmp/mut-b/check-branch-commit.cjs
  *     mut-b：删掉 MERGE_HEAD 放行 → T2 必须 FAIL
+ *   mut-c：PROTECTED 只留 main → T3、T6、T7 必须 FAIL
+ *   mut-d：去掉 prepare 模式的消息首行 revert 补判 → T7 必须 FAIL
  *
  * 参数：
  *   --rule <path>  规则脚本路径（默认 .deva/qa/check-branch-commit.cjs）
@@ -161,17 +167,48 @@ const headOf = (dir) => git(dir, ['rev-parse', 'HEAD']).out.trim()
   }
 }
 
-/* ── T3：dev 上提交不受影响 ─────────────────────────────── */
+/* ── T3：dev 上直接提交必须被拒 ─────────────────────────── */
 {
   const dir = makeRepo()
   git(dir, ['switch', '-q', '-c', 'dev'])
+  const before = headOf(dir)
   stage(dir, 'd.txt', 'y\n')
-  const r = git(dir, ['commit', '-m', 'feat: dev 上提交 #30 / commit on dev'])
-  if (r.code === 0) ok('T3 dev 上 commit 不受影响', 'exit=0')
-  else bad('T3 dev 上 commit 不受影响', `应放行却拒：${(r.out + r.err).trim()}`)
+  const r = git(dir, ['commit', '-m', 'feat: dev 上直接提交 #30 / direct commit on dev'])
+  const text = r.out + r.err
+  const rejected = r.code !== 0
+  const saidIt =
+    text.includes('拒绝提交') &&
+    text.includes('dev 只接受合并') &&
+    text.includes('feat/<name>') &&
+    text.includes('fix/<name>') &&
+    !text.includes('git switch dev')
+  const noCommit = headOf(dir) === before
+  if (rejected && saidIt && noCommit) {
+    ok('T3 dev 上直接 commit 被拒', `exit=${r.code}，提示命中，HEAD 未移动`)
+  } else {
+    bad(
+      'T3 dev 上直接 commit 被拒',
+      `exit=${r.code} 拒绝=${rejected} 提示=${saidIt} HEAD未动=${noCommit}`
+    )
+    console.log(text.trim())
+  }
 }
 
-/* ── T4：main 上 cherry-pick 必须被拒 ───────────────────── */
+/* ── T4：dev 上 merge 后 commit 必须放行 ───────────────── */
+{
+  const dir = makeRepo()
+  git(dir, ['switch', '-q', '-c', 'dev'])
+  const m = git(dir, ['merge', '--no-ff', '--no-commit', 'side'])
+  if (m.code !== 0) {
+    bad('T4 dev 上 merge 后 commit 放行', `前置 merge 失败：${(m.out + m.err).trim()}`)
+  } else {
+    const r = git(dir, ['commit', '-m', 'Merge branch side into dev'])
+    if (r.code === 0) ok('T4 dev 上 merge 后 commit 放行', 'MERGE_HEAD 存在 → exit=0')
+    else bad('T4 dev 上 merge 后 commit 放行', `应放行却拒：${(r.out + r.err).trim()}`)
+  }
+}
+
+/* ── T5：main 上 cherry-pick 必须被拒 ───────────────────── */
 {
   const dir = makeRepo()
   const sideSha = git(dir, ['rev-parse', 'side']).out.trim()
@@ -181,37 +218,87 @@ const headOf = (dir) => git(dir, ['rev-parse', 'HEAD']).out.trim()
   const rejected = r.code !== 0
   const noCommit = headOf(dir) === before
   if (rejected && noCommit) {
-    ok('T4 main 上 cherry-pick 被拒', `exit=${r.code}，HEAD 未移动`)
+    ok('T5 main 上 cherry-pick 被拒', `exit=${r.code}，HEAD 未移动`)
   } else {
-    bad('T4 main 上 cherry-pick 被拒', `exit=${r.code} 拒绝=${rejected} HEAD未动=${noCommit}`)
+    bad('T5 main 上 cherry-pick 被拒', `exit=${r.code} 拒绝=${rejected} HEAD未动=${noCommit}`)
     console.log(text.trim())
   }
 }
 
-/* ── T5：--no-verify 能绕过（已知且接受，如实记录）─────── */
+/* ── T6：dev 上 cherry-pick 必须被拒 ────────────────────── */
+{
+  const dir = makeRepo()
+  git(dir, ['switch', '-q', '-c', 'dev'])
+  const sideSha = git(dir, ['rev-parse', 'side']).out.trim()
+  const before = headOf(dir)
+  const r = git(dir, ['cherry-pick', sideSha])
+  const text = r.out + r.err
+  const rejected = r.code !== 0
+  const saidIt = text.includes('拒绝提交') && text.includes('dev 只接受合并')
+  const noCommit = headOf(dir) === before
+  if (rejected && saidIt && noCommit) {
+    ok('T6 dev 上 cherry-pick 被拒', `exit=${r.code}，提示命中，HEAD 未移动`)
+  } else {
+    bad(
+      'T6 dev 上 cherry-pick 被拒',
+      `exit=${r.code} 拒绝=${rejected} 提示=${saidIt} HEAD未动=${noCommit}`
+    )
+    console.log(text.trim())
+  }
+}
+
+/* ── T7：dev 上 revert 必须被拒（REVERT_HEAD）────────────── */
+{
+  const dir = makeRepo()
+  git(dir, ['switch', '-q', '-c', 'dev'])
+  // 先绕过高门在 dev 上造一条提交，作为 revert 的对象
+  stage(dir, 'r.txt', 'r\n')
+  const seeded = git(dir, ['commit', '--no-verify', '-q', '-m', 'chore: 准备 revert 的提交 / seed for revert'])
+  if (seeded.code !== 0) {
+    bad('T7 dev 上 revert 被拒', `前置 seed 提交失败：${(seeded.out + seeded.err).trim()}`)
+  } else {
+    const before = headOf(dir)
+    const r = git(dir, ['revert', '--no-edit', 'HEAD'])
+    const text = r.out + r.err
+    const rejected = r.code !== 0
+    const saidIt = text.includes('拒绝提交') && text.includes('dev 只接受合并')
+    const noCommit = headOf(dir) === before
+    if (rejected && saidIt && noCommit) {
+      ok('T7 dev 上 revert 被拒', `exit=${r.code}，提示命中，HEAD 未移动`)
+    } else {
+      bad(
+        'T7 dev 上 revert 被拒',
+        `exit=${r.code} 拒绝=${rejected} 提示=${saidIt} HEAD未动=${noCommit}`
+      )
+      console.log(text.trim())
+    }
+  }
+}
+
+/* ── T8：--no-verify 能绕过（已知且接受，如实记录）─────── */
 {
   const dir = makeRepo()
   stage(dir, 'e.txt', 'z\n')
   const r = git(dir, ['commit', '--no-verify', '-q', '-m', 'feat: 绕过 #30 / bypass'])
-  if (r.code === 0) ok('T5 --no-verify 能绕过', 'exit=0（已知绕过，如实验证）')
-  else bad('T5 --no-verify 能绕过', `应能绕过却仍被拒：${(r.out + r.err).trim()}`)
+  if (r.code === 0) ok('T8 --no-verify 能绕过', 'exit=0（已知绕过，如实验证）')
+  else bad('T8 --no-verify 能绕过', `应能绕过却仍被拒：${(r.out + r.err).trim()}`)
 }
 
-/* ── T6：detached HEAD 不受影响（CI 场景）───────────────── */
+/* ── T9：detached HEAD 不受影响（CI 场景）───────────────── */
 {
   const dir = makeRepo()
   const det = git(dir, ['checkout', '-q', '--detach'])
   if (det.code !== 0) {
-    bad('T6 detached HEAD commit 放行', `前置 detach 失败：${(det.out + det.err).trim()}`)
+    bad('T9 detached HEAD commit 放行', `前置 detach 失败：${(det.out + det.err).trim()}`)
   } else {
     stage(dir, 'f.txt', 'w\n')
     const r = git(dir, ['commit', '-q', '-m', 'feat: detached #30 / detached commit'])
-    if (r.code === 0) ok('T6 detached HEAD commit 放行', 'abbrev-ref=HEAD → exit=0')
-    else bad('T6 detached HEAD commit 放行', `应放行却拒：${(r.out + r.err).trim()}`)
+    if (r.code === 0) ok('T9 detached HEAD commit 放行', 'abbrev-ref=HEAD → exit=0')
+    else bad('T9 detached HEAD commit 放行', `应放行却拒：${(r.out + r.err).trim()}`)
   }
 }
 
-/* ── T7：同一状态连跑两次，结论一致且第一次没留提交 ─────── */
+/* ── T10：同一状态连跑两次，结论一致且第一次没留提交 ─────── */
 {
   const dir = makeRepo()
   const before = headOf(dir)
@@ -220,11 +307,11 @@ const headOf = (dir) => git(dir, ['rev-parse', 'HEAD']).out.trim()
   const b = git(dir, ['commit', '-m', 'feat: 第二次 #30 / second'])
   const same = a.code !== 0 && b.code !== 0
   const noCommit = headOf(dir) === before
-  if (same && noCommit) ok('T7 连跑两次结论一致', `两次 exit=${a.code}/${b.code}，HEAD 未动`)
-  else bad('T7 连跑两次结论一致', `exit=${a.code}/${b.code} HEAD未动=${noCommit}`)
+  if (same && noCommit) ok('T10 连跑两次结论一致', `两次 exit=${a.code}/${b.code}，HEAD 未动`)
+  else bad('T10 连跑两次结论一致', `exit=${a.code}/${b.code} HEAD未动=${noCommit}`)
 }
 
-/* ── T8：全新仓库（尚无提交）首次 commit 不能崩 ─────────── */
+/* ── T11：全新仓库（尚无提交）首次 commit 不能崩 ─────────── */
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deva-hook-new-'))
   TEMPS.push(dir)
@@ -245,8 +332,8 @@ const headOf = (dir) => git(dir, ['rev-parse', 'HEAD']).out.trim()
   git(dir, ['config', 'core.hooksPath', '.githooks'])
   stage(dir, 'a.txt', 'first\n')
   const r = git(dir, ['commit', '-q', '-m', 'init'])
-  if (r.code === 0) ok('T8 全新仓库首次 commit 不被卡', 'unborn HEAD → exit=0')
-  else bad('T8 全新仓库首次 commit 不被卡', `首个提交被拦：${(r.out + r.err).trim()}`)
+  if (r.code === 0) ok('T11 全新仓库首次 commit 不被卡', 'unborn HEAD → exit=0')
+  else bad('T11 全新仓库首次 commit 不被卡', `首个提交被拦：${(r.out + r.err).trim()}`)
 }
 
 cleanup()

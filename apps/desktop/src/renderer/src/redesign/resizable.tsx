@@ -303,6 +303,13 @@ export function ResizeHandle({
         setActive(true)
       }}
       onPointerMove={(e) => {
+        /* 内容列宽柄的悬停光带跟着指针 Y 走（#247 样式跟进，同 DSH 的 2px 光带）：指针相对手柄的 Y 写进
+           `--cf-handle-y`，CSS 用它定位光带。悬停（未拖）就更新——DSH 悬停时停在 50%，在本仓停靠区高的时候
+           手柄一半压在输入区外壳下面，50% 会落在看不见的地方。 */
+        if (axis === 'x' && className?.includes('cf-resizer--main')) {
+          const box = e.currentTarget.getBoundingClientRect()
+          e.currentTarget.style.setProperty('--cf-handle-y', `${e.clientY - box.top}px`)
+        }
         const d = drag.current
         if (!d) return
         const delta = (axis === 'x' ? e.clientX : e.clientY) - d.start

@@ -261,9 +261,10 @@ export const MEMBERS = [
     personaId: 'persona-back',
     root: 'E:\\deva',
     duty: '主进程',
-    /* #224 成员下拉的排队项示例：第 0 项 = 当前在做的，其后是排队项（含一条超长任务标题，
-       预览里看得到排队行整行折行、不省略号）。成员真在跑时才显示这一行（`__previewRunning`）。
-       放在「后端」上：`mem_preview_a` 种子里挂着待确认的联网调研需求卡，任何状态都会先显示成「等你处理」。 */
+    /* 主进程下发的 `openTasks` 示例：第 0 项 = 当前在做的，其后是排队项（含一条超长任务标题）。
+       成员下拉里的「排队：…」行已按用户决定撤掉（2026-12-31），这几条排队项现在只给主进程
+       `member_status` 与 #257 调度总览用；`mem_preview_a` 种子里挂着待确认的联网调研需求卡，
+       任何状态都会先显示成「等你处理」，所以示例挂在「后端」上。 */
     openTasks: [
       { task: '把群聊右侧的待确认停靠区改成按会话记已读', at: T0 - 600000 },
       {
@@ -606,6 +607,28 @@ export const MESSAGES: Record<string, unknown[]> = {
           columnLabel: '待澄清',
           sessionTitle: '把导入失败文案统一口径'
         },
+        /* C 卡「仅转正、不认领」（`claim: false`，#239）：不出现「认领 / 会话名」那一行，改「仅转正，未认领」。 */
+        {
+          kind: 'reqdraft',
+          id: 'reqdraft_preview_2',
+          seq: 31,
+          title: 'AI 提案：把这批草稿只转正，不认领任何会话',
+          columnLabel: '待澄清',
+          sessionTitle: '把导入失败文案统一口径',
+          claim: false
+        },
+        /* C 卡「仅转正、不认领」的**终态样例**（`status: accepted` + `claim: false`）：直接渲染 is-done 卡，
+           用于校验 `doneLabel` 说的是「未认领」而不是「并关联到本会话」。 */
+        {
+          kind: 'reqdraft',
+          id: 'reqdraft_preview_3',
+          seq: 32,
+          title: '已按仅转正完成（样例）',
+          columnLabel: '待澄清',
+          sessionTitle: '把导入失败文案统一口径',
+          claim: false,
+          status: 'accepted'
+        },
         /* D. 决策候选确认卡：AI 提议把决策入库到 #7。
               **给三条**：一条时按设计不聚合（停靠区里渲染成单张 `ReqDecisionCard`），三条才走聚合卡，
               这样在真实会话流里能直接看到「批量确认」那张卡。 */
@@ -809,6 +832,25 @@ export const MESSAGES: Record<string, unknown[]> = {
           title: '导入面板的失败原因分三列显示',
           groups: { stable1: [], stable2: [], improve1: [], improve2: [] },
           error: 'degraded'
+        },
+        /* H. 知识入库提议卡（#106）：验证它的确认卡底栏也要有「有疑问」。 */
+        {
+          kind: 'reqknowledge',
+          id: 'reqknowledge_preview_1',
+          title: '导入失败原因统一用「无法 + 动词」句式',
+          body: '同一个失败在三个页面有四种说法，用户以为是四件不同的事。以后失败原因一句说清「无法做什么」，不再出现「……不了」。',
+          tags: ['文案', '导入'],
+          source: { kind: 'notes-implemented', pointer: 'notes/implemented/2026-12-30-failure-copy.md:12' }
+        },
+        /* I. 联网调研确认卡（#106）：验证它的确认卡底栏也要有「有疑问」。 */
+        {
+          kind: 'reqresearch',
+          id: 'reqresearch_preview_1',
+          query: 'Electron 里外部链接点击用 shell.openExternal 还是 <a target=_blank>？',
+          found: '本地代码里已有 openExternal 的封装，但没有拦截 target=_blank 的统一入口。',
+          gaps: ['主进程 side 的安全打开方式在最新 Electron 里有没有变化'],
+          queries: ['electron shell.openExternal setWindowOpenHandler 2025'],
+          maxRounds: 2
         }
       ],
       durationMs: 3100

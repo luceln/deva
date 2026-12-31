@@ -16,3 +16,12 @@ export const TASK_MAX_STEPS = 100
  */
 export const REPEAT_WARN = 3
 export const REPEAT_STOP = 5
+
+/**
+ * 返工升档阈值：同一问题被用户第二次反馈「还是有 / 还没消掉」这类否定式反馈 → `knowledge_brief` 自动升档 2
+ * （跑联网调研）。**与上面的 `REPEAT_WARN` 无关**：那个管 Agent 循环的原地打转提醒（3 次），改这里不要动它。
+ * 来源：用户 2026-12-31 拍板「我感觉第二次出现了，可以去让他调研方案」——阈值从 3 改成 2。
+ * 消费方：`main/services/research-brief.ts` 的 `classifyBriefTier`（`repeatCount >= REWORK_RESEARCH_AT → 档 2`）、
+ * `main/services/rework-signal.ts`（本会话自动计数的升档依据）。
+ */
+export const REWORK_RESEARCH_AT = 2

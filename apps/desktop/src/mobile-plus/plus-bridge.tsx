@@ -10,7 +10,7 @@ import type { DeskCred } from '../mobile/vault'
 import type { WebClientFrame, WebServerFrame, WebDelivered, WebPartSrc, WebSession } from '../shared/remote-web'
 import { RealPlusClient } from './plus-real'
 import { PreviewFrame } from './preview-frame'
-import { isGzipPreview } from './preview-gz'
+import { isGzipPreview, previewKey } from './preview-gz'
 import { ArchivePage } from './features/board/ArchivePage'
 import { BoardPage } from './features/board/BoardPage'
 import { CardPage } from './features/board/CardPage'
@@ -63,6 +63,11 @@ export function plusOnFrame(f: WebServerFrame): void {
     const sid = f.sid
     queueMicrotask(() => realPlus.noteHistoryApplied(sid))
   }
+}
+
+/** 当前 sid 的成员条目：普通会话列表已有它时一律按普通会话（移出团队后旧群台账的 removed 记录不算）。 */
+function memberFor(sessions: Map<string, WebSession>, plus: PlusSource, sid: string): PlusMember | undefined {
+  return sessions.has(sid) ? undefined : plus.members.find((m) => m.id === sid)
 }
 
 /** 入口传给原版 `App` 的扩展对象：连接怎么建、启动参数从哪来、响应式部分用哪个 hook。 */
@@ -215,7 +220,7 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
   // @ 提及候选与用户消息里的 @ 上色用同一份名单（只主对话有；成员会话不给 @ 联想，同电脑端）。
   const mentionables = useMemo<ComposerSuggestItem[]>(() => {
     if (!plus || !topSid) return []
-    const member = plus.members.find((m) => m.id === topSid)
+    const member = memberFor(sessions, plus, topSid)
     const session = sessions.get(topSid)
     const ownerId = session?.personaId ?? 'general'
     const ownerName = personas.get(ownerId)?.name ?? 'Deva'
@@ -293,10 +298,11 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
   // 重连后 `plus_caps` 先到、`plus_members` 还没到（中间隔着看板快照的整批推送）：那时 `members` 为空是
   // 「还没到」而不是「都没了」，等成员快照到了（`membersLoaded`）才判 gone（#193：进成员会话被弹回去）。
   const knownMember = useRef<string | null>(null)
-  if (plus && topSid && plus.members.some((m) => m.id === topSid)) knownMember.current = topSid
+  if (plus && topSid && memberFor(sessions, plus, topSid)) knownMember.current = topSid
   useEffect(() => {
-    if (plus?.membersLoaded && topSid && knownMember.current === topSid && !plus.members.some((m) => m.id === topSid)) back()
-  }, [plus, topSid, back])
+    // 会话已回到普通列表时不再按成员身份退回上一页（退群后成员记录仍留在旧群台账里）。
+    if (plus?.membersLoaded && topSid && !sessions.has(topSid) && knownMember.current === topSid && !plus.members.some((m) => m.id === topSid)) back()
+  }, [plus, sessions, topSid, back])
 
   // 成员会话的发件箱：真实连接的成员历史走 plus 帧（原版 history 帧只认主对话），快照一变就对一次，
   // 让回执带回来的 id 与实时帧把先显示的气泡换成对话记录里那条（mock 的成员会话走原版 history，由 onFrame 对）。
@@ -407,7 +413,8 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     const filePreview = ({ sid, file }: { sid: string; file: WebDelivered }): React.ReactNode | null => {
       const pv = file.preview
       if (!pv || !isGzipPreview(pv)) return null
-      return <PreviewFrame key={`${sid}|${pv.id}`} link={link?.ready ? link : null} sid={sid} file={file} />
+      // key 复用 previewKey（带版本段）：电脑端重新登记同一 id 后 updatedAt 变，整块重挂、清掉旧的加载/错误态。
+      return <PreviewFrame key={previewKey(sid, file) ?? undefined} link={link?.ready ? link : null} sid={sid} file={file} />
     }
 
     return { onFrame, renderPage, drawerExtra, settingsExtra, settingsDisplay, filePreview, chatExt }
@@ -471,7 +478,9 @@ function buildChatExt(args: {
   const sid = topSid
   const session = sessions.get(sid)
   // 真实连接的成员会话不在原版 sessions 里，身份与历史都从 plus 取；mock 仍走原版会话与历史。
-  const member: PlusMember | undefined = plus.members.find((m) => m.id === sid)
+  // 普通会话列表已有它时（退群后回到顶层）不走成员分流：旧群的 removed 记录仍同 id，
+  // 若按成员处理，历史会走 plus_member_session（后端因无 parentId 报成员不存在）且输入框被隐藏。
+  const member: PlusMember | undefined = memberFor(sessions, plus, sid)
   const memberRt = member ? plus.runtime.get(sid) : undefined
   const memberHistory = member ? plus.memberHistories?.get(sid) : undefined
   const loadMemberHistory = plus.loadMemberHistory

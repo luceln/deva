@@ -323,12 +323,13 @@ const COLUMN_LABEL: Record<string, string> = {
   cancel: '已取消'
 }
 
-/* ── 事项总览的 8 个情景（阶段 A 原型，见 notes/proposed/2026-12-17-items-sentence-overview-phase-a.md）── */
+/* ── 事项总览的 9 个情景（#76 事实活动流；`normal` / `empty` / `error` / `long` / `merged` / `stress` 五个真情景，
+      `noCache` / `summarizing` / `modelUnavailable` 是去 AI 摘要前的一代名词，现与 `normal` 等价、保留只为旧链接不报错）── */
 
 /** 情景键（localStorage）。**只有 dev-mock 认识它**：产品组件不读 localStorage、不认识情景。 */
 export const ITEMS_SCENARIO_KEY = 'dev-mock:items-scenario'
 
-/** 8 个情景：正常 / 空 / 首次无缓存 / 生成中 / 模型不可用 / 读不到 / 超长 / 合并跨状态原因。 */
+/** 9 个情景：正常 / 空 / 首次无缓存（=正常）/ 生成中（=正常）/ 模型不可用（=正常）/ 读不到 / 超长 / 合并跨组原因 / 极限数据（压测）。 */
 export const ITEMS_SCENARIOS = [
   'normal',
   'empty',
@@ -337,7 +338,8 @@ export const ITEMS_SCENARIOS = [
   'modelUnavailable',
   'error',
   'long',
-  'merged'
+  'merged',
+  'stress'
 ] as const
 export type ItemsScenario = (typeof ITEMS_SCENARIOS)[number]
 
@@ -346,7 +348,10 @@ const isItemsScenario = (v: string | null): v is ItemsScenario =>
 
 /**
  * 当前情景：URL `?items=<情景>` 优先（切一下顺手写进 localStorage，之后刷新不丢），否则读 localStorage，
- * 都没有就 `normal`。坏值一律回落，不让预览白屏。
+ * 都没有就 `normal`（正常数据）。坏值一律回落 `normal`，不让预览白屏。
+ *
+ * `stress`（极限数据）与 `long`（超长样例）只是拿 `?items=stress` / `?items=long` 手动切进去看的压测情景，
+ * 不再是默认——默认态要跟生产同形。
  */
 export function readItemsScenario(): ItemsScenario {
   const fromUrl = new URLSearchParams(window.location.search).get('items')
@@ -362,9 +367,9 @@ export function readItemsScenario(): ItemsScenario {
     const saved = localStorage.getItem(ITEMS_SCENARIO_KEY)
     if (isItemsScenario(saved)) return saved
   } catch (e) {
-    // 空来源 / sandboxed 没有 localStorage：不是「情景读坏了」，静默回落 normal
+    // 空来源 / sandboxed 没有 localStorage：不是「情景读坏了」，静默回落默认情景（normal）
     if (isStorageBlocked(e)) return 'normal'
-    console.warn('[dev-mock] 读事项总览情景失败，回落 normal', e)
+    console.warn('[dev-mock] 读事项总览情景失败，回落默认情景（normal）', e)
   }
   return 'normal'
 }
@@ -602,31 +607,42 @@ function releaseSummaryMock(): ReleaseSummary {
 }
 
 /**
- * 事项总览的假数据（`items:overview`）：按阶段 A 的「一句话事项」形状给。
+ * 事项总览的假数据（`items:overview`）：按第 #76 定稿的「事实活动流」形状给（`shared/items-overview.ts`）。
  *
  * 卡与会话 id 都取自 `board-data.ts` / `data.ts` 里真实存在的（点一行能落到卡详情 / 切到会话）。
  * 各情景验什么：
- *  - `normal`：三档状态位都有（等你处理 2 / 进行中 2 / 已完成 3），关联卡与关联会话都有；
+ *  - `normal`（**#76 定稿口径**）：三档摆齐——「正在做」4 条（2 条在跑 + 1 张实现中的卡 + 1 张方案确认的卡）、
+ *    「准备做」9 条（8 张近几天新建的待澄清卡，带 `createdDaysAgo`，按创建时间倒序 + 1 条带清单的会话）、
+ *    「已完成」3 条。原来的「等你回答」那条整条删了（等用户回答的条目不进列表，停靠区已有入口）。
  *  - `empty`：`items: []` → 空态（与「读不到」是两回事）；
- *  - `noCache`：`summary: 'pending'`、`sentence` 全空 → 「正在整理这几件事…」占位；
- *  - `summarizing`：`summary: 'unavailable'` → 规则文案 + 一行「摘要暂不可用」；
- *  - `modelUnavailable`：`summary: 'modelUnavailable'` → 规则文案 + 一行「模型不可用」；
+ *  - `noCache` / `summarizing` / `modelUnavailable`：去 AI 摘要后协议里没有 `summary` / `sentence`，
+ *    这三个旧情景与 `normal` 相同（情景键照留，旧的 URL / localStorage 不报错）；
  *  - `error`：`items.overview()` 直接 reject（见 `items` 命名空间）→ 读不到 + 重试；
- *  - `long`：一句话超长 + 一条事项挂 8 张卡 6 个会话 → 折行与「还有 N 条」；
- *  - `merged`：**一条已合并的事项**，`reasons` 同时含不同状态的原因（`building` + `closed` + `member`），
+ *  - `long`：超长文本样例——超长卡标题（`card_req_longtitle`）+ 超长会话标题 + 8 张卡 6 个会话的展开区
+ *    （折行与「还有 N 条」）；
+ *  - `merged`：**一条已合并的事项**，`reasons` 同时含不同组的原因（`building` + `closed` + `member`），
  *    验展开区「其他原因」按 token 本地化，不露裸 token（`closed` / `member` 不得显示成英文）。
  */
 function itemsOverviewMock(): SentenceOverview {
   const now = Date.now()
   const WINDOW_DAYS = 7
 
+  /** `createdDaysAgo` 是协议字段（#76 定稿）：主进程按卡的实际创建时间填，mock 里不传就按今天（0）。 */
   const cardRef = (
     id: string,
     seq: number,
     title: string,
     column: SentenceCardRef['column'],
-    d: number
-  ): SentenceCardRef => ({ id, seq, title, column, activityDaysAgo: d })
+    d: number,
+    created?: number
+  ): SentenceCardRef => ({
+    id,
+    seq,
+    title,
+    column,
+    activityDaysAgo: d,
+    createdDaysAgo: created ?? 0
+  })
 
   const sessionRef = (id: string, title: string, d: number): SentenceSessionRef => ({
     id,
@@ -637,58 +653,98 @@ function itemsOverviewMock(): SentenceOverview {
   const scenario = readItemsScenario()
 
   if (scenario === 'empty') {
-    return { at: now, windowDays: WINDOW_DAYS, badge: 0, summary: 'ok', items: [] }
+    return { at: now, windowDays: WINDOW_DAYS, badge: 0, items: [] }
   }
 
-  /* ── normal：三档状态位各来几条 ── */
+  /*
+   * ── #76 定稿三档（用户原话）：
+   *  正在做（最上面）：已动工的——在跑会话置顶，其余按最近活动倒序（实现中 / 方案确认的卡）；
+   *  准备做（第二段）：最近几天新创建、还没动工的卡（待澄清 / 澄清确认）与待办清单，按创建时间倒序；
+   *  已完成（最底，默认折叠）：结项 / 完成了的。
+   * 「等你处理」一档与等用户回答的条目（`ask` 这类）整条不进列表——停靠区已有入口。
+   * `state` 就是这三组（`doing` / `prep` / `done`）；去 AI 摘要后协议里没有 `sentence` / `summary`。
+   */
+  const prepCard = (
+    id: string,
+    seq: number,
+    title: string,
+    column: SentenceCardRef['column'],
+    d: number,
+    createdDaysAgo: number
+  ): SentenceItem => ({
+    key: `item:${id}`,
+    state: 'prep',
+    reason: column,
+    reasons: [column],
+    cards: [cardRef(id, seq, title, column, d, createdDaysAgo)],
+    sessions: [],
+    daysAgo: d
+  })
+
   const normalItems: SentenceItem[] = [
-    {
-      key: 'item:import-copy',
-      sentence: '把导入失败的提示语统一成一套说法，等你定口径',
-      state: 'wait',
-      reason: 'ask',
-      reasons: ['ask', 'clarify'],
-      cards: [cardRef('card_req_7', 7, '失败文案统一改写为规范用语', 'planned', 1)],
-      sessions: [sessionRef('sess_preview_1', '把导入失败文案统一口径', 0)],
-      daysAgo: 0
-    },
-    {
-      key: 'item:workspace-start',
-      sentence: '新工作区默认从主目录分叉，还是让用户选起点分支',
-      state: 'wait',
-      reason: 'plan',
-      reasons: ['plan'],
-      cards: [],
-      sessions: [sessionRef('sess_preview_2', '新工作区选择器的起点', 1)],
-      daysAgo: 1
-    },
-    {
-      key: 'item:import-columns',
-      sentence:
-        '导入面板的失败原因拆成三列显示，每一列分别对应密钥文件、会话文件与看板快照；看板卡面标签同时收成最多两个，其余折成加号计数，避免窄列把标签挤成竖排',
-      state: 'active',
-      reason: 'building',
-      reasons: ['building'],
-      cards: [
-        cardRef('card_req_scope', 92, '导入面板的失败原因分三列显示', 'building', 0),
-        cardRef('card_req_detail', 93, '看板卡面标签最多显示两个，其余折成 +N', 'building', 1)
-      ],
-      sessions: [sessionRef('sess_preview_5', '决策卡三形态预览', 0)],
-      daysAgo: 0
-    },
+    /* ── 正在做：在跑（`running`）的两条置顶——屏幕上唯一「此刻在动」的。 ──────────────── */
     {
       key: 'item:board-columns',
-      sentence: '看板四列的语义与拖拽标记正在收尾',
-      state: 'active',
+      state: 'doing',
       reason: 'running',
       reasons: ['running', 'todos'],
-      cards: [cardRef('card_req_10', 10, '看板四列的语义与拖拽标记', 'building', 1)],
+      cards: [cardRef('card_req_10', 10, '看板四列的语义与拖拽标记', 'building', 1, 2)],
       sessions: [sessionRef('mem_preview_a', '界面', 0)],
       daysAgo: 0
     },
     {
+      key: 'item:import-columns',
+      state: 'doing',
+      reason: 'running',
+      reasons: ['running'],
+      cards: [
+        cardRef('card_req_scope', 92, '导入面板的失败原因分三列显示', 'building', 0, 1),
+        cardRef('card_req_detail', 93, '看板卡面标签最多显示两个，其余折成 +N', 'building', 1, 3)
+      ],
+      sessions: [sessionRef('sess_preview_5', '决策卡三形态预览', 0)],
+      daysAgo: 0
+    },
+    /* 正在做但没在跑：已动工的两张卡（实现中 / 方案确认），按最近活动倒序。 */
+    {
+      key: 'item:workspace-start',
+      state: 'doing',
+      reason: 'building',
+      reasons: ['building'],
+      cards: [cardRef('card_req_9', 9, '新工作区要能选起点分支，别默认从主目录分叉', 'building', 2, 5)],
+      sessions: [sessionRef('sess_preview_2', '新工作区选择器的起点', 1)],
+      daysAgo: 1
+    },
+    {
+      key: 'item:retry-keyring',
+      state: 'doing',
+      reason: 'planned',
+      reasons: ['planned'],
+      cards: [cardRef('card_req_8', 8, '导入时密钥库损坏要能重试，而不是整批放弃', 'planned', 2, 4)],
+      sessions: [],
+      daysAgo: 2
+    },
+    /* ── 准备做：近几天新创建、还没动工的卡（按创建时间倒序：最新建的在上）。 ─────────────── */
+    prepCard('card_req_14', 14, '草稿：看板列表要能按需加载，几千张卡不一次拉完', 'clarify', 0, 0),
+    prepCard('card_req_15', 15, '记忆归纳期间被改动时不要覆盖用户的手改', 'clarify', 1, 1),
+    prepCard('card_req_26', 26, 'AI 提案：会话内确认后把草稿转正', 'clarify', 1, 1),
+    prepCard('card_req_17', 17, '备份页的竖排卡片改成设置行结构', 'clarify', 2, 2),
+    prepCard('card_req_18', 18, '看板设置里的列宽改了之后，刷新会回到默认值', 'clarify', 2, 2),
+    prepCard('card_req_19', 19, '卡详情里改完优先级，卡面要立刻跟着变', 'clarify', 3, 3),
+    prepCard('card_bug_22', 22, '看板草稿卡会串到另一张板上', 'clarify', 3, 3),
+    prepCard('card_bug_23', 23, '评论提交后计数没有刷新', 'clarify', 4, 4),
+    /* 带待办清单的会话（没有卡，也就没有创建时间）：排在准备做最后，按最近活动倒序。 */
+    {
+      key: 'item:backend-todos',
+      state: 'prep',
+      reason: 'todos',
+      reasons: ['todos'],
+      cards: [],
+      sessions: [sessionRef('mem_preview_b', '后端', 2)],
+      daysAgo: 2
+    },
+    /* ── 已完成（默认折在底部，铁底）。 ─────────────────────────────────────────────── */
+    {
       key: 'item:lazy-list',
-      sentence: '会话列表改成按需加载，几千条也不一次拉完',
       state: 'done',
       reason: 'closed',
       reasons: ['closed'],
@@ -698,7 +754,6 @@ function itemsOverviewMock(): SentenceOverview {
     },
     {
       key: 'item:task-history',
-      sentence: '定时任务运行历史只留最近 50 条',
       state: 'done',
       reason: 'todos',
       reasons: ['todos', 'member'],
@@ -708,7 +763,6 @@ function itemsOverviewMock(): SentenceOverview {
     },
     {
       key: 'item:qa-check',
-      sentence: '看板详情只读区验完了',
       state: 'done',
       reason: 'member',
       reasons: ['member'],
@@ -718,32 +772,22 @@ function itemsOverviewMock(): SentenceOverview {
     }
   ]
 
-  /* 一句话还没生成 / 不可用：只把 `sentence` 清空，事项结构照旧——界面自己拼规则文案。 */
-  const noSentence = (items: SentenceItem[]): SentenceItem[] => items.map((i) => ({ ...i, sentence: '' }))
-  const badgeOf = (items: SentenceItem[]): number => items.filter((i) => i.state !== 'done').length
+  /* 徽标口径（#76 定稿）：与主进程同一行代码——`badge = 合并后 state === 'doing' 的条数`。 */
+  const badgeOf = (items: SentenceItem[]): number => items.filter((i) => i.state === 'doing').length
 
-  if (scenario === 'noCache') {
-    const items = noSentence(normalItems)
-    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'pending', items }
-  }
-  if (scenario === 'summarizing') {
-    const items = noSentence(normalItems)
-    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'unavailable', items }
-  }
-  if (scenario === 'modelUnavailable') {
-    const items = noSentence(normalItems)
-    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'modelUnavailable', items }
-  }
+  /* `noCache` / `summarizing` / `modelUnavailable` 三个旧情景（一句话生成态）去 AI 摘要后与 `normal`
+     没有差别，落到底部同一个返回；情景键照留，旧的 URL / localStorage 不报错。 */
 
   if (scenario === 'long') {
     const longItem: SentenceItem = {
       key: 'item:long',
-      sentence:
-        '把导入面板的失败原因按密钥文件、会话文件与看板快照分成三列显示，同时把 32 条重复写了两遍文件名的提示语收成一句：对象列有名字时不再重复，对象列是破折号时补上主语，统一之后每一条失败原因都要能脱离对象列单独读懂。',
-      state: 'active',
+      state: 'doing',
       reason: 'building',
       reasons: ['building'],
       cards: [
+        /* 第一张卡是超长标题卡（`board-data.ts` 的 `card_req_longtitle`，100+ 字）：行标题取自
+           第一张卡，超长样例要落在**真会被渲染的那个字段**上。 */
+        cardRef('card_req_longtitle', 27, '窗口在 1280 宽以下时，把每一列单独收起之后再点列头的折叠按钮恢复，整块看板会横向抖动一下，而且刚才收起的那一列宽度不会回到收起之前的数值，得手动再拖一次才行', 'clarify', 0, 4),
         cardRef('card_req_scope', 92, '导入面板的失败原因分三列显示', 'building', 0),
         cardRef('card_req_7', 7, '失败文案统一改写为规范用语', 'planned', 1),
         cardRef('card_req_8', 8, '导入时密钥库损坏要能重试，而不是整批放弃', 'planned', 2),
@@ -754,6 +798,7 @@ function itemsOverviewMock(): SentenceOverview {
         cardRef('card_req_14', 14, '草稿：看板列表要能按需加载，几千张卡不一次拉完', 'clarify', 1)
       ],
       sessions: [
+        sessionRef('sess_preview_longtitle', '把导入面板的失败原因按密钥文件、会话文件与看板快照分成三列显示，同时把重复写了两遍文件名的提示语收成一句，并统一「无法 + 动词」的正式句式', 0),
         sessionRef('sess_preview_1', '把导入失败文案统一口径', 0),
         sessionRef('sess_preview_2', '新工作区选择器的起点', 1),
         sessionRef('sess_preview_5', '决策卡三形态预览', 0),
@@ -764,21 +809,20 @@ function itemsOverviewMock(): SentenceOverview {
       daysAgo: 0
     }
     const items = [longItem, ...normalItems.slice(0, 2)]
-    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'ok', items }
+    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), items }
   }
 
   if (scenario === 'merged') {
     /*
      * 主进程 `mergeItems` 之后的真实形态：一张已结项的父卡（done / closed）与它下面还在做的子卡
-     * （active / building）共享同一张卡 → 合成一条，状态取最紧急 active、原因全留且跨状态
-     * （`building` 来自 active，`closed` / `member` 来自 done）。行上 `reasons[0]` = building（实现中），
+     * （doing / building）共享同一张卡 → 合成一条，状态取最紧急 doing、原因全留（跨组：
+     * `building` 来自 doing，`closed` / `member` 来自 done）。行上 `reasons[0]` = building（实现中），
      * 展开区「其他原因」= closed / member —— 必须显示成「已结项 / 成员已交差」，不能露裸 token。
      * mock 不跑主进程的合并逻辑，所以这里直接给合并后的形状（这条就是给合并 UI 用的）。
      */
     const mergedItem: SentenceItem = {
       key: 'merge:card_req_scope+card_req_7+session:mem_preview_a',
-      sentence: '导入面板失败原因分三列已经在做，父卡结项、成员也交过一轮',
-      state: 'active',
+      state: 'doing',
       reason: 'building',
       reasons: ['building', 'closed', 'member'],
       cards: [
@@ -789,10 +833,108 @@ function itemsOverviewMock(): SentenceOverview {
       daysAgo: 0
     }
     const items = [mergedItem, ...normalItems.slice(0, 2)]
-    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), summary: 'ok', items }
+    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(items), items }
   }
 
-  return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(normalItems), summary: 'ok', items: normalItems }
+  if (scenario === 'stress') {
+    /*
+     * 极限数据（#76 压测，用户要看「占满整个面板还要溢出」）：正在做 200（在跑 5 + 实现中/方案确认 195）、
+     * 准备做 40（创建时间 0~6 天、长中文 100+ 字 / 无空格长英文单词 / 短标题混排）、已完成 15。
+     * 验的是：徽标两位数不撑坏、面板只在外层 `.cf-list` 滚、无段内滚动条、长标题不压到右侧箭头、
+     * 「还有 N 条」一次展开全出。id 是合成的（`card_stress_*` / `sess_stress_*`），压测只看版式，
+     * 点进去没有对应卡 / 会话。
+     */
+    const LONG_CN =
+      '窗口在 1280 宽以下时，把每一列单独收起之后再点列头的折叠按钮恢复，整块看板会横向抖动一下，而且刚才收起的那一列宽度不会回到收起之前的数值，得手动再拖一次才行'
+    const LONG_EN =
+      'IncomprehensibilitiesSupercalifragilisticexpialidociousAntidisestablishmentarianism'
+    const PREP_TITLES = [
+      /* 100+ 字中文超长标题 */
+      LONG_CN,
+      /* 无空格长英文单词 */
+      LONG_EN,
+      /* 长英文单词夹在中文里 */
+      `修复 ${LONG_EN} 导致的重复提交提示`,
+      '短标题',
+      '把导入失败提示统一成「无法 + 动词」的句式并补齐主语',
+      '看板设置里的列宽改了之后，刷新会回到默认值',
+      'AI 提案：会话内确认后把草稿转正',
+      '备份页的竖排卡片改成设置行结构',
+      `长串一体化标识编号 ${'A1B2C3D4E5F6G7H8I9J0'.repeat(3)} 需要整行容纳`,
+      '卡详情里改完优先级，卡面要立刻跟着变'
+    ]
+    const DOING_TAILS = [
+      '把看板列头折叠按钮恢复后的列宽记住',
+      '导入失败提示按密钥库与会话文件分列',
+      '定时任务运行历史只留最近 50 条',
+      '成员交差回流开关的三态菜单'
+    ]
+    const DONE_TITLES = [
+      '会话列表按需加载（已结项）',
+      '评论提交后计数没有刷新（已结项）',
+      '看板四列的语义与拖拽标记（已结项）',
+      '草稿转正确认后立刻落到看板（已结项）',
+      '设置页的竖排卡片改成设置行结构（已结项）'
+    ]
+
+    const stressItems: SentenceItem[] = []
+    /* 正在做 200：前 5 条在跑（含长标题），其余 195 条为实现中 / 方案确认的卡。
+       超长样例只留前两条（i=0 长中文、i=1 长英文夹中文），其余用短标题循环，免得 200 条全是超长串。 */
+    for (let i = 0; i < 200; i++) {
+      const running = i < 5
+      const column: SentenceCardRef['column'] = running || i % 2 === 0 ? 'building' : 'planned'
+      const title =
+        i === 0
+          ? LONG_CN
+          : i === 1
+            ? `长英文单词 ${LONG_EN}`
+            : i < 5
+              ? `在跑任务 ${i + 1}：${DOING_TAILS[i % DOING_TAILS.length]}`
+              : `正在做的卡 ${i + 1}：${DOING_TAILS[i % DOING_TAILS.length]}`
+      stressItems.push({
+        key: `item:stress-doing-${i}`,
+        state: 'doing',
+        reason: running ? 'running' : column,
+        reasons: running ? ['running', column] : [column],
+        cards: [cardRef(`card_stress_d${i}`, 200 + i, title, column, i % 5, 10 + i)],
+        sessions: running
+          ? [
+              sessionRef(
+                `sess_stress_${i}`,
+                i === 0 ? `${LONG_CN}` : `在跑的会话 ${i + 1}`,
+                i % 3
+              )
+            ]
+          : [],
+        daysAgo: i % 5
+      })
+    }
+    /* 准备做 40：创建时间 0~6 天（`Math.floor(i / 6)` 恰好铺满 0..6），标题长短混排。 */
+    for (let i = 0; i < 40; i++) {
+      const created = Math.floor(i / 6)
+      const column: SentenceCardRef['column'] = i % 2 === 0 ? 'clarify' : 'clarified'
+      const title = PREP_TITLES[i % PREP_TITLES.length]
+      stressItems.push(prepCard(`card_stress_p${i}`, 300 + i, title, column, created, created))
+    }
+    /* 已完成 15：三种 done 原因（`closed` / `todos` + `member` / `member`）混排，卡与会话交替。 */
+    for (let i = 0; i < 15; i++) {
+      const kind = i % 3
+      const reasons = kind === 0 ? ['closed'] : kind === 1 ? ['todos', 'member'] : ['member']
+      const title = DONE_TITLES[i % DONE_TITLES.length]
+      stressItems.push({
+        key: `item:stress-done-${i}`,
+        state: 'done',
+        reason: reasons[0],
+        reasons,
+        cards: i % 2 === 0 ? [cardRef(`card_stress_x${i}`, 500 + i, title, 'building', i % 4)] : [],
+        sessions: i % 2 === 1 ? [sessionRef(`sess_stress_done_${i}`, title, i % 4)] : [],
+        daysAgo: i % 4
+      })
+    }
+    return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(stressItems), items: stressItems }
+  }
+
+  return { at: now, windowDays: WINDOW_DAYS, badge: badgeOf(normalItems), items: normalItems }
 }
 
 /** 假桥。命名空间与方法的形状照 `preload/index.ts:678` 的 `api`，返回类型照各自真实声明。 */
@@ -2691,18 +2833,16 @@ function createMockApi(): Record<string, unknown> {
       writeText: () => Promise.resolve({ ok: true })
     },
 
-    /* 事项总览（`items:overview`）。只读聚合，假数据按 8 个情景切（见 `itemsOverviewMock` 与 `ITEMS_SCENARIOS`）。
+    /* 事项总览（`items:overview`）。只读聚合，假数据按 9 个情景切（见 `itemsOverviewMock` 与 `ITEMS_SCENARIOS`）。
        `error` 情景必须真的 reject：界面的「读不到 + 重试」只有在 Promise 失败时才走得到。
-       `onChanged`：#118 主进程在 AI 一句话生成完后推 `items:overview-changed`；mock 不推事件，
-       返回 no-op 取消函数（接口形状与 preload 一致，免得 `?mock=1` 预览里调用 undefined）。 */
+       去 AI 摘要后与 preload 一致只有 `overview` 一个方法（不再有变更事件订阅）。 */
     items: {
       overview: () =>
         readItemsScenario() === 'error'
           ? new Promise((_, reject) =>
               setTimeout(() => reject(new Error('dev-mock: items:overview 读不到（error 情景）')), 40)
             )
-          : delay(itemsOverviewMock()),
-      onChanged: () => () => undefined
+          : delay(itemsOverviewMock())
     },
 
     /* 变更汇总（#113，`release:summary`）。只读聚合，假数据见 `releaseSummaryMock`：

@@ -21,7 +21,7 @@
  * `classifyBriefTier()` 只看四个机器可判信号（本地命中 / 动协议或主进程 / 新依赖或新算法 / 返工次数），
  * 没有「当前模型档位」（`resolveModelRef` 不返回档位，没有可实现来源）。
  */
-import { REPEAT_WARN } from '../../shared/limits'
+import { REWORK_RESEARCH_AT } from '../../shared/limits'
 import {
   type BriefCitation,
   type BriefCompare,
@@ -69,7 +69,7 @@ export interface BriefTierInput {
 /**
  * 分档纯函数（0 / 1 / 2）：
  *  - 档 0：`trivial` 为真（不跑检索，直接做）；
- *  - 档 2：本地无命中 / 动协议或主进程 / 新依赖或新算法 / 返工次数 ≥ `REPEAT_WARN`（3）；
+ *  - 档 2：本地无命中 / 动协议或主进程 / 新依赖或新算法 / 返工次数 ≥ `REWORK_RESEARCH_AT`（2）；
  *  - 档 1：其余（默认）。
  */
 export function classifyBriefTier(input: BriefTierInput): BriefTier {
@@ -78,7 +78,7 @@ export function classifyBriefTier(input: BriefTierInput): BriefTier {
     input.localHits === 0 ||
     input.touchesProtocolOrMain ||
     input.newDepOrAlgo ||
-    (input.repeatCount ?? 0) >= REPEAT_WARN
+    (input.repeatCount ?? 0) >= REWORK_RESEARCH_AT
   ) {
     return 2
   }

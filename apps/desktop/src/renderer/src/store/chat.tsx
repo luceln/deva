@@ -115,7 +115,14 @@ export type { AgentDraft, AutotaskDraft } from '../../../shared/drafts'
 export type ChatBlock =
   | { kind: 'text'; text: string }
   | { kind: 'thinking'; text: string }
-  | { kind: 'tool'; id: string; name: string; args: unknown; status: ToolStatus; summary?: string }
+  | {
+      kind: 'tool'
+      id: string
+      name: string
+      args: unknown
+      status: ToolStatus
+      summary?: string
+    }
   | {
       /**
        * 角色名片：propose_agent 的惰性提议。点名片打开预填的 PersonaEditor（接受/拒绝/关闭）。
@@ -735,6 +742,12 @@ interface ChatContextValue {
    * 卡片答复 / 在别处收敛 / 该会话本轮结束即移除。
    */
   pendingCards: Record<string, PendingCard[]>
+  /**
+   * 各会话正待用户确认的**模型提议派发卡**（`dispatch_request` 的 key 列表）。与 `pendingCards` 故意分开——
+   * 后者是成员 / 主对话末尾要渲染的交互卡（ask / plan / mount），派发卡自带消息块、不走那套卡；
+   * 这份只供「最近事项」入口徽标派生重取签名（待决期间主进程把该会话整条排除，徽标要 -1，见 #76 D2）。
+   */
+  pendingDispatchCards: Record<string, string[]>
   /**
    * 主会话里成员会话仍待用户确认的需求卡（#144）：由主进程 `chat:pending-member-reqs` 按主会话 id
    * 投影出来，随成员 req 卡产生 / 处置事件刷新。主对话末尾的等待区据此显示成员的需求卡。
@@ -1695,6 +1708,24 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       return next
     })
   }, [])
+  /*
+   * 模型提议的派发确认卡（`dispatch_request` 事件）待决集合：键=答复时回传的 `key`。
+   * 独立于 `pendingCards`：后者供成员胶囊 / 尾部卡片渲染（只认 ask / plan / mount），把 dispatch 塞进去
+   * 会让成员对话多画一张不该有的卡。这份只给「最近事项」入口徽标的派生签名用。
+   */
+  const [pendingDispatchCards, setPendingDispatchCards] = useState<Record<string, string[]>>({})
+  const dropPendingDispatch = useCallback((sid: string, key?: string): void => {
+    setPendingDispatchCards((prev) => {
+      const list = prev[sid]
+      if (!list) return prev
+      const left = key === undefined ? [] : list.filter((k) => k !== key)
+      if (left.length === list.length) return prev
+      const next = { ...prev }
+      if (left.length) next[sid] = left
+      else delete next[sid]
+      return next
+    })
+  }, [])
   // #144：主会话里成员会话仍待确认的需求卡（主进程按主会话 id 投影）。切会话 / 收到 req 卡产生·处置事件时刷新。
   const [pendingMemberReqs, setPendingMemberReqs] = useState<PendingMemberReq[]>([])
   // 各会话活动态（键=sessionId）。ref 供事件回调 / 命令同步读写（不受渲染闭包过期影响），state 驱动渲染。
@@ -2195,8 +2226,22 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
           [sid]: [...(prev[sid] ?? []).filter((c) => c.key !== card.key), card]
         }))
       }
-      if (ev.type === 'interaction_resolved') dropPendingCard(sid, ev.key)
-      if (ev.type === 'done') dropPendingCard(sid)
+      /* 模型提议的派发卡待决：事件都是 pending=true 的提议（用户自己点开的本地合成卡不走事件，不会进来），
+         登记 key 让「最近事项」重取签名感知待决起止（待决期间协议把该会话整条排除，徽标要 -1）。 */
+      if (ev.type === 'dispatch_request')
+        setPendingDispatchCards((prev) => {
+          const list = prev[sid] ?? []
+          if (list.includes(ev.key)) return prev
+          return { ...prev, [sid]: [...list, ev.key] }
+        })
+      if (ev.type === 'interaction_resolved') {
+        dropPendingCard(sid, ev.key)
+        if (ev.kind === 'dispatch') dropPendingDispatch(sid, ev.key)
+      }
+      if (ev.type === 'done') {
+        dropPendingCard(sid)
+        dropPendingDispatch(sid)
+      }
 
       // 成员交差已记进主对话、以成员的身份显示（会话级，主对话空闲时才发）：同一条新回复，不在看就记未读；缓存着该对话
       // 就以主进程为准重载。正流式时（刚发出新一轮、主进程还没登记忙）等这一轮 done 时再重载。
@@ -3620,6 +3665,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       scanModelSwapState,
       applyModelSwap,
       pendingCards,
+      pendingDispatchCards,
       pendingMemberReqs,
       respondAsk,
       respondPlan,
@@ -3644,6 +3690,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
     sessions,
     allSessions,
     pendingCards,
+    pendingDispatchCards,
     pendingMemberReqs,
     refreshMemberReqs,
     dropPendingCard,
@@ -3692,6 +3739,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       draftSession: value.draftSession,
       brokenModels: value.brokenModels,
       pendingCards: value.pendingCards,
+      pendingDispatchCards: value.pendingDispatchCards,
       pendingMemberReqs: value.pendingMemberReqs,
       todos: value.todos,
       pendingInserts: value.pendingInserts,
@@ -3706,6 +3754,7 @@ export function ChatProvider({ children }: { children: ReactNode }): React.JSX.E
       value.draftSession,
       value.brokenModels,
       value.pendingCards,
+      value.pendingDispatchCards,
       value.pendingMemberReqs,
       value.todos,
       value.pendingInserts,

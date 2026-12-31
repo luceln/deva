@@ -119,36 +119,76 @@
   height: 2px;
 }
 /*
- * #247 会话内容列宽度拖柄（左右各一颗，改同一个 --cf-main）。
+ * #247 会话内容列宽度拖柄（左右各一颗，改同一个 --cf-main）。样式对齐 DSH
+ *（E:\deepseek-harness 的 ConversationWidthControls / .widthHandle，2026-12-31 跟进取其样式）：
+ * - 位置：热区在内容列**外侧**，内缘离线 24px、宽 ≤10px、上下通高；左右对称，同一轴（列心）向两边各量 24px，
+ *   所以两条线到输入盒的距离相等。旧版把柄放在消息列自己的内边距里（-14px），且宿主内容盒比 `.cf-conv`
+ *   少一个滚动条槽宽（8px）→ 列心左移 4px，左右到输入盒一个是 0 一个是 8px（#247 样式返修）。
+ * - 轴：`.cf-mainhandles` 的 50% 是 `.cf-msgs` 的**内容盒**中心（不含滚动条槽），列心则与输入区同轴、在
+ *   `.cf-conv` 中心 → 每处偏移补回半个槽宽 `--cf-sbw / 2`（main-width.tsx 实测 offsetWidth − clientWidth 写进来）。
+ * - 宽：`min(10px, 外侧余量 − 24px)`，余量不够时自然收到 0（隐藏，无需 JS 判断）。DSH 还要在柄外再留 24px
+ *   安全区；本仓列宽夹取的每侧留白只有 32px（MAIN_WIDTH_GUTTER）< 24 + 10 + 24，照搬会让 940 窄窗恒为 0、
+ *   列宽在窄窗顶到上限后再也拖不窄，所以省掉外侧安全区（右侧以滚动条槽为界，不压槽）。
+ * - 层级：z-index 0（DSH 同理：composer seat 之上不盖它）。下方被不透明的输入区外壳与底部渐隐盖住，
+ *   输入区一带永远不会成为拖宽热区；上面的轮次索引（z 40）照旧可点。
+ * - 悬停 / 拖动：不再画整根强调色竖线，改为指针 Y 处一条 2px 光带（中间 16px 实心，两端各 28px 淡出），
+ *   颜色取滚动条色（安静，不抢正文），`--cf-handle-y` 由 ResizeHandle 拖动时发布，未拖过时居中（50%）。
  * 宿主 `.cf-mainhandles` 是 `.cf-msgs` 里的零高 sticky 元素：跟着滚动固定在可视区上沿、不占内容高度；
  * 柄是它的绝对定位子元素，滚轮落在柄上命中的仍是 `.cf-msgs` 的后代，由它原生滚动。
  * 高度**不是 100vh 也不是 clientHeight**：绝对定位子元素会计入 `.cf-msgs` 的 scrollHeight，
  * 高度多出可视区就会被裁掉的部分照样撑出滚动范围（短会话被顶走——#245/#247 返修）。
  * 实际高度由 main-width.tsx 的 ResizeObserver 量出「可视高 − 宿主距可视区上沿的偏移」写进 `--cf-mainh`
  *（未滚动时宿主在流里比可视区顶低一个 padding-top，单用 clientHeight 会正好多出这段）。
- * 柄落在消息列**自己的左右内边距里**（.cf-msgs__inner 两侧各有 --space-5 的空白）：内缩 14px、宽 ≤10px，
- * 离正文 ≥6px、离列边 ≥4px，不压在正文上；列宽夹取保证外侧留白 ≥32px，留白不够（极窄窗）时宽度收到 0。
- * 不放列外的右侧留白：轮次索引 .cf-toc（z-index 40）就住在右侧留白里，940 窄窗下列宽顶到上限时
- *（留白只剩 32px）两者会在同一带宽叠上，柄的中段被索引项挡住、拖不动（#245/#247 返修）。
  */
 .cf-mainhandles {
   position: sticky;
   top: 0;
   height: 0;
-  z-index: 20;
+  z-index: 0;
 }
 .cf-resizer--main {
   top: 0;
   bottom: auto;
-  height: var(--cf-mainh, 0px);
+  /*
+   * 高度的圆点到输入区顶边为止：`--cf-mainh`（消息可视高）减去 `--cf-composer-h`（输入区含停靠区 / 胶囊排的实际高）。
+   * 输入区外壳是 pointer-events:none 的叠层（#245），不裁高的话这块区域虽然被外壳的底色盖住看不见，命中测试仍会
+   * 落到底下的热区——在输入区旁边一按就成了拖宽（DSH 的柄 z-index 0 靠 seat 遮挡，本仓外壳穿透，得靠高度裁掉）。
+   * 顺带让光带的 50% 兜底位置永远落在看得见的区间里。
+   */
+  height: max(0px, calc(var(--cf-mainh, 0px) - var(--cf-composer-h, 0px)));
   margin-left: 0;
-  width: min(10px, max(0px, calc((100% - var(--cf-main)) / 2 - 24px)));
+  /*
+   * 外侧余量（取较紧的右侧）= (宿主宽 − 列宽)/2 − 半个滚动条槽；再让出 24px 离线间隔。
+   * 窄到放不下时（列宽被夹到下限 480 而宿主更窄）余量 ≤ 0 → 柄宽收到 0；此时「列心 ± (列宽/2 + 24)」
+   * 算出的偏移会落到宿主之外，绝对定位元素即使 0 宽也照样被计入 `.cf-msgs` 的 scrollWidth
+   *（640 宽视口实测 447 > 356，`check-154-group-chat` L2 红）。所以左右偏移都用 `min(…, 100% − max(柄宽, 1px))`
+   * 夹在宿主的 padding box 内。柄宽 ≥ 1px 时 100% − 柄宽恰好等于原偏移（`min` 是恒等），
+   * 宽屏的「离线 24px」一点不变；只有柄收成 0 的窄窗才夹住。取 max(…, 1px) 是因为 0 宽元素贴在
+   * 100% 边界上取整后 scrollWidth 仍会多 1px（实测 277 vs 276），留 1px 才真正贴齐。
+   */
+  --cf-hw: min(10px, max(0px, calc((100% - var(--cf-main)) / 2 - var(--cf-sbw, 0px) / 2 - 24px)));
+  width: var(--cf-hw);
 }
 .cf-resizer--mainleft {
-  right: calc(50% + var(--cf-main) / 2 - 14px);
+  right: min(calc(50% - var(--cf-sbw, 0px) / 2 + var(--cf-main) / 2 + 24px), calc(100% - max(var(--cf-hw), 1px)));
 }
 .cf-resizer--mainright {
-  left: calc(50% + var(--cf-main) / 2 - 14px);
+  left: min(calc(50% + var(--cf-sbw, 0px) / 2 + var(--cf-main) / 2 + 24px), calc(100% - max(var(--cf-hw), 1px)));
+}
+/* 光带：整条热区高，只在指针 Y 附近显色（中间 16px 实心、两端 28px 淡出）；居中于热区条 */
+.cf-resizer--main::after {
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 1px);
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to bottom,
+    transparent calc(var(--cf-handle-y, 50%) - 36px),
+    var(--scrollbar) calc(var(--cf-handle-y, 50%) - 8px),
+    var(--scrollbar) calc(var(--cf-handle-y, 50%) + 8px),
+    transparent calc(var(--cf-handle-y, 50%) + 36px)
+  );
 }
 /* 拖动中：全局光标保持、禁止选中文字（指针移出手柄也不闪回箭头、不误选消息）。 */
 body.cf-resizing-x,
@@ -856,11 +896,70 @@ body.cf-resizing-y * {
 }
 /* 变更记录面板（`redesign/ReleaseSummaryPane.tsx`）的样式在 `.cf-items__*` 之后（约 1255 行起）：
    那边有一批同名 `.cf-items__*` 基类要被覆盖，必须排在它们后面才生效。 */
+/*
+ * #76 第九版布局（最终模型 v3「所有段头统一 sticky top + bottom」）：整个面板 `.cf-items` 就是
+ * 唯一滚动容器（height:100% 撑满 `.cf-list`，外层不再滚），里面按固定顺序平铺三段：
+ * 段头 → 条目 → 段头 → 条目…。段头是滚动容器的直接子元素，不分展开 / 收起都 `sticky; top: 0`
+ * 加行内 `bottom`（下方段头高度累加，见 `.cf-items__hd.is-btn.cf-rel__sechd`）：
+ * 自然位置在视口下方就贴底叠着，进了视口随内容走，滚过了贴顶（后者盖前者）。
+ */
 .cf-items {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 0;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  /* 上下 padding / border 一律不许有：sticky 的 top:0 / bottom:0 对齐的是滚动视口的 padding 盒，
+     一旦容器自己带上下 padding，吸顶头上沿、贴底头下沿就会停在 padding 上沿、漏出一条露出滚过的字。
+     底部这 8px 留白由外层 `.cf-list` 的 padding-bottom 提供（在滚动视口之外，不给内容透出）。 */
+  padding: 0;
+  border: 0;
+}
+/* 贴顶 / 贴底段头背后的不透明垫色（#76 段头缝，见 `ItemsOverviewPane` 的 layout effect 注释）：
+   绝对定位在滚动容器外面（不能用 sticky：sticky 的绘制位置随滚动有亚像素晃动，自己就成一条缝），
+   z-index 低于段头（2）、高于内容；高度与 translateY 由 layout effect 写成整数 CSS 高、再顶回整设备像素。
+   段头边缘那半行抗锯齿混到的是同色面板而不是正文。 */
+.cf-items__wrap {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+}
+.cf-items__band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: var(--bg-panel);
+}
+.cf-items__band.cf-items__band--top {
+  top: 0;
+  bottom: auto;
+}
+/* 口径行自己留上边距（不挂在滚动容器的 padding-top 上，原因同上）。 */
+.cf-items > .cf-items__window {
   padding-top: var(--space-1);
+}
+/* 平铺后的间距：段头与上一段隔 16px，段头与紧跟它的条目 / 「还有 N 条」隔 8px（原来 section 内的 gap）。 */
+.cf-items__hd.is-btn.cf-rel__sechd {
+  margin-top: var(--space-4);
+}
+/* 相邻段头（收起段的列表不渲染，所以紧跟段头的只能是段头）：margin-top 归零。
+   在统一 sticky 模型下这仍然必须——否则滚到最底、两头的自然位置先后落进视口时，前一个头会带着
+   16px 间距先回到自然位置、后一个还贴在底部，两头之间露一条 16px 的缝（上一版的实测区间是
+   scrollTop 离 max 最后 16px）。归零后它们天然相接，贴底时行内 bottom 偏移（0 / 29 / 58）也正好
+   把边贴在一起，任何时刻同贴底部时缝隙都是 0。 */
+.cf-items__hd.is-btn.cf-rel__sechd + .cf-items__hd.is-btn.cf-rel__sechd {
+  margin-top: 0;
+}
+.cf-items__hd.is-btn.cf-rel__sechd + .cf-rel__cards {
+  margin-top: var(--space-2);
+}
+.cf-items__hd.is-btn.cf-rel__sechd + .cf-items__more {
+  margin-top: var(--space-2);
 }
 /* 面板顶部一行交代口径：最近 N 天内有动静的卡与会话（N 由 `windowDays` 下发）。 */
 .cf-items__window {
@@ -869,94 +968,70 @@ body.cf-resizing-y * {
   line-height: 1.5;
   color: var(--fg-subtle);
 }
-/* 摘要不可用 / 模型不可用：一行说明为什么这里显示的是规则文案（不是报错，不弹窗）。 */
-.cf-items__summarynote {
-  padding: 0 var(--space-3);
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--warning);
-}
-
-/* 事项列表：一行一条事项（一句话 + 状态位），展开后下面长出关联卡 / 关联会话。 */
-.cf-items__list {
+/* ── #76 活动记录（`ItemsOverviewPane.tsx`）：段标题 → 条目卡 → 次级信息 ──
+ * 层次与「变更记录」面板（`.cf-rel__*`，见下方）共用同一套类，不另抄一份样式：
+ *   段     `cf-rel__sec`
+ *   段头   `cf-items__hd cf-rel__sechd` + `cf-items__hdt cf-rel__sectitle` + `cf-items__hdc cf-rel__seccount`
+ *   卡片   `cf-rel__cards` + `cf-rel__card`
+ *   卡头   `cf-items__refcard cf-rel__cardhd` + `cf-rel__cardtitle`（与变更记录卡条目同一份）
+ * 这里只写两块面板**不一样**的部分：卡头里「标题 + 行内状态」的竖排主列、每段底部的「还有 N 条」按钮。
+ */
+/* 卡头主列：标题在上、状态与计数在下（变更记录面板的卡头只有一行标题）。 */
+.cf-items__cardmain {
   display: flex;
   flex-direction: column;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.cf-items__itemhd {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border: none;
-  border-radius: var(--radius);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.cf-items__itemhd:hover {
-  background: var(--bg-hover);
-}
-.cf-items__itemmain {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   flex: 1;
   min-width: 0;
 }
-.cf-items__itemline {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
+/* 标题在竖排主列里不参与伸缩：`cf-rel__cardtitle` 的 `flex: 1` 是给横排卡头的，
+   在列里 basis 0 会把标题高度压成 0。 */
+.cf-items__cardmain > .cf-rel__cardtitle {
+  flex: none;
 }
-/* 状态位：一枚圆点 + 文字。等你处理用主题色（唯一要你动手的一档），进行中与已完成按字色分档。 */
-.cf-items__state {
+/* 「准备做」与「已完成」两个折叠段展开后随页面流铺开、**不自设 max-height 内部滚动**
+   （段内滚动=嵌套滚动条，面板外层 `.cf-list` 已是唯一的滚动容器）。
+   条目多了用每段底部的「还有 N 条」一次性展开，不折叠段。 */
+
+/* 每段底部的「还有 N 条」：纯文字按钮（形态同运行历史 `.cf-trun__more`），点后一次性展开、不留收起。 */
+.cf-items__more {
+  display: block;
+  width: 100%;
+  margin-top: 2px;
+  padding: 6px var(--space-3);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.cf-items__more:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+/* 行内状态标记：在跑＝成功色（带圆点），其余是灰字（实现中 / 方案确认 / 待澄清 / 清单…）。
+   只染文字不铺底、不整行染色。 */
+.cf-items__tag {
   flex: none;
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 11px;
-  line-height: 1.65;
+  line-height: 1.5;
   white-space: nowrap;
   color: var(--fg-muted);
 }
-.cf-items__state::before {
+.cf-items__tag.is-live {
+  color: var(--success);
+}
+.cf-items__tag.is-live::before {
   content: '';
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: currentColor;
-}
-.cf-items__state.is-wait {
-  color: var(--accent);
-}
-.cf-items__state.is-done {
-  color: var(--fg-subtle);
-}
-/* 一句话：中文没有空格，超长时按字折行（`anywhere`），不把左栏撑宽。 */
-.cf-items__sentence {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--fg);
-  overflow-wrap: anywhere;
-  /* 一句话最多两行：48 字（中文）/ 96 字符（英文）的摘要塞进 300px 窄列会撑高整行、把状态位那行也挤歪。
-     两行截断 + 省略号，悬停看全文（`title` 由组件给；占位不挂 title）。 */
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-}
-/* 「正在整理这几件事…」是占位不是正文：弱一档，别让人当成已经生成的结果。 */
-.cf-items__sentence.is-placeholder {
-  color: var(--fg-subtle);
 }
 .cf-items__chev {
   flex: none;
@@ -1007,12 +1082,12 @@ body.cf-resizing-y * {
   color: var(--fg-muted);
 }
 
-/* 展开区：关联卡 / 关联会话。整块缩进 + 浅底，读得出是挂在上面那条事项下面的引用。 */
+/* 展开区：关联卡 / 关联会话。卡片内一块浅底，读得出是挂在上面那条事项下面的引用。 */
 .cf-items__refs {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  margin: 0 var(--space-2) var(--space-2) var(--space-4);
+  margin: 0;
   padding: var(--space-2);
   border-radius: var(--radius);
   background: var(--bg-inset);
@@ -1067,11 +1142,6 @@ body.cf-resizing-y * {
   color: var(--fg-subtle);
 }
 
-/* 「已完成」整组：默认折叠，展开后只占剩余高度（内部滚动，绝不把在推的事项顶出视野）。 */
-.cf-items__group {
-  display: flex;
-  flex-direction: column;
-}
 .cf-items__hd {
   display: flex;
   align-items: center;
@@ -1104,66 +1174,11 @@ body.cf-resizing-y * {
   flex: none;
   font-variant-numeric: tabular-nums;
 }
-.cf-items__list.is-done {
-  max-height: min(38vh, 300px);
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-}
-/* 视口矮：行与折叠头压成单行高度，「已完成」只留一小截，在推的事项不被完成记录挤掉。 */
+/* 视口矮：段间距压小，面板仍只留 `.cf-items` 一根滚动条。 */
 @media (max-height: 620px) {
-  .cf-items {
-    gap: var(--space-1);
+  .cf-items__hd.is-btn.cf-rel__sechd {
+    margin-top: var(--space-2);
   }
-  .cf-items__hd {
-    padding: var(--space-1) var(--space-3) 2px;
-  }
-  .cf-items__itemhd {
-    padding: var(--space-1) var(--space-3);
-  }
-  .cf-items__list.is-done {
-    max-height: 20vh;
-  }
-}
-
-/* 左栏「最近事项」面板顶部的模型行（`redesign/ItemsModelChip.tsx`）。
-   一行：左边小标题，右边沿用输入框的模型贴片（`.chip cf-mp__model`）。窄栏里贴片 `min-width: 0`
-   靠省略号收，全名走 title 与菜单；不允许它把面板横向撑破。 */
-.cf-items__model {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-3);
-  min-width: 0;
-}
-.cf-items__modellabel {
-  flex: none;
-  font-size: 10.5px;
-  line-height: 1.5;
-  color: var(--fg-subtle);
-}
-.cf-items__modelbtn {
-  flex: 0 1 auto;
-  min-width: 0;
-  margin-left: auto;
-  border-color: var(--border);
-  background: var(--bg-elevated);
-}
-.cf-items__modelbtn .chip__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* 失效的引用：一行橙字说清最近事项会先用当前模型（同 `.cf-setrow__note--warn` 那一档，不套徽标）。 */
-.cf-items__modelwarn {
-  padding: 0 var(--space-3);
-}
-/* 菜单最上面一行「跟随默认」：与下面按服务商分组的模型行用一条下边框分开，
-   它是「不指定」这一个动作，不是某个服务商下的模型。 */
-.cf-mp__follow {
-  flex: none;
-  border-bottom: 1px solid var(--border);
-  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 }
 
 /* ── 变更记录面板（`redesign/ReleaseSummaryPane.tsx`）：整列替换会话列表的只读面板 ──
@@ -1243,6 +1258,37 @@ body.cf-resizing-y * {
   border-bottom: 1px solid var(--border);
   font-size: 12px;
   color: var(--fg-muted);
+}
+/* 「最近事项」的折叠头是 <button>，同时带着 `.cf-items__hd.is-btn`（双类：border:none + 悬停铺底）。
+   双类压过单类的 `.cf-rel__sechd`，这里用同档优先级把段头的 1px 分隔线加回来，悬停只染标题。 */
+/* 段头是滚动容器 `.cf-items` 的直接子元素，sticky 的边界就是整个滚动内容（`.cf-items` 自身
+   上下的 padding / border 都为 0，所以顶 / 底就是滚动视口边，不留缝）。
+   所有段头不分展开 / 收起一律 `sticky; top: 0` + 行内 `bottom`（由 `ItemsOverviewPane` 按后面
+   段头高度累加算出，最后一个 0、往前各加上后面所有头的高）——同一套约束、由自然位置决定贴哪边：
+   - 自然位置还在视口下方 → bottom 约束把它顶在滚动视口底，多个叠成一列（缝隙 0、底边贴视口底）；
+   - 自然位置进入视口 → 两头约束都不触发，在自然位置跟内容走（所以「已贴底的头」随滚下来会离开底部）；
+   - 滚过了 → top: 0 贴顶；多个都被滚过时贴同一位置，DOM 靠后的盖住靠前的（同一 z-index），视觉只剩一个头。
+   底色用不透明的面板色盖住下面滚过的卡片；悬停只染标题字色，不铺半透明底（否则内容会透出来）。
+   dpr 非整数时贴底头边缘抗锯齿会把底下内容混出半行：高度与 translateY 按设备像素对齐由
+   `ItemsOverviewPane` 的 layout effect 写入（不要在这里加固定长度的遮挡，那只是把半行挪位置）。 */
+.cf-items__hd.is-btn.cf-rel__sechd {
+  position: sticky;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--bg-panel);
+  color: var(--fg-muted);
+}
+.cf-items__hd.is-btn.cf-rel__sechd:hover {
+  background: var(--bg-panel);
+  color: var(--fg-muted);
+}
+.cf-items__hd.is-btn.cf-rel__sechd:hover .cf-rel__sectitle {
+  color: var(--fg);
 }
 .cf-rel__sectitle {
   font-size: 12px;
@@ -3249,6 +3295,11 @@ button.cf-mask__pill:hover {
  * 下面就是 .cf-msgs 本身，滚轮原生命中。外壳整块 pointer-events:none，只有真正的交互面（输入盒所在的
  * .cf-composer__inner、停靠区 .cf-pending、回到最新 .cf-jump）恢复 auto——空白处一律透传给下面的消息区。
  * 高度由 Composer 用 ResizeObserver 量出写到 --cf-composer-h（.cf-conv 上），供消息区底部留白与渐隐共用。
+ *
+ * #255：外壳整块要**不透明**。叠层之后这里是透明的，停靠区与输入盒之间那 8px、输入盒下面 16px 内边距、
+ * 以及整块的外框（上边框那一行也算）都会透出 .cf-msgs 里滚到后面的正文与徽标。铺一层与会话列同色的底
+ * （::before，见下），只有「空隙」被盖住，卡片与输入盒仍是自己的底；滚动条槽（右侧 8px）让开不盖，
+ * 与 .cf-convmid::after 的 right: 8px 同一个理由。指针事件仍 none——盖住的是「看得见的」，滚轮照旧落下层。
  */
 .cf-composer {
   position: absolute;
@@ -3257,6 +3308,18 @@ button.cf-mask__pill:hover {
   bottom: 0;
   padding: 0 var(--space-4) var(--space-4);
   border-top: 1px solid transparent;
+  pointer-events: none;
+}
+/* 不透明底：top 取 -1px 连 1px 透明上边框那一行一起盖住。画在最底层（::before 排在子元素之前，
+   卡片 / 输入盒都是定位元素，按 DOM 顺序画在它上面），border-radius / 阴影不受影响。 */
+.cf-composer::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  right: 8px;
+  bottom: 0;
+  left: 0;
+  background: var(--bg);
   pointer-events: none;
 }
 .cf-composer > .cf-composer__inner,
@@ -7177,16 +7240,6 @@ body.cf-pop-open * {
 .cf-members__time {
   flex: none;
   font-variant-numeric: tabular-nums;
-}
-/* #224 排队项那一行：排在「正在做」下面，有多少列多少——整行折行，不省略号（别把排队项截掉）。 */
-.cf-members__sub--queue {
-  align-items: flex-start;
-}
-.cf-members__queued {
-  min-width: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.45;
 }
 .cf-members__now {
   color: var(--accent);

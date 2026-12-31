@@ -280,11 +280,8 @@ export function brokenInfoOf(
  *
  * 重拉时机：打开模型菜单时（open 变 'model'）。必须在**打开那一刻**重拉——用户可能刚在设置页填完密钥
  * 又回来选模型，缓存旧结论会把刚填好的服务商误标成不可选。故依赖只有 open。
- *
- * 导出给左栏「最近事项」面板的模型贴片（`ItemsModelChip.tsx`）：两处菜单是同一个 `ModelMenu`，
- * 「哪些服务商密钥用不了」的口径不能各算一份。
  */
-export function useBlockedProviders(menuOpen: boolean): Set<string> {
+function useBlockedProviders(menuOpen: boolean): Set<string> {
   const [blocked, setBlocked] = useState<Set<string>>(() => new Set())
   useEffect(() => {
     if (!menuOpen) return

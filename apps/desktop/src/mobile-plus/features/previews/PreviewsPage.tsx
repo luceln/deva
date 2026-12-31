@@ -252,7 +252,8 @@ function PreviewOverlay({
     tool: item.tool!,
     index: item.index!,
     name: item.title,
-    preview: { id: item.id, kind: item.kind ?? 'mobile', lanUrl: null, gzip: true }
+    // updatedAt 就是缓存键里的版本段（preview-gz.ts 的 previewKey）：重新登记后版本变，预览才会拉新版。
+    preview: { id: item.id, kind: item.kind ?? 'mobile', lanUrl: null, gzip: true, updatedAt: item.updatedAt }
   }
 
   return (
