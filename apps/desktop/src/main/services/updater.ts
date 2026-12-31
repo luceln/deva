@@ -707,7 +707,13 @@ export async function downloadUpdate(): Promise<boolean> {
     }
     setState({ phase: 'downloaded', release })
   } catch (e) {
-    setState({ phase: 'error', stage: 'download', message: errorText(e), release })
+    setState(
+      // 候选已被清（prepareDownload 发现更新源已变、found = null）：error 状态不再带旧候选——
+      // 界面正是靠「error/download 有没有 release」区分「重试=重发下载」与「重试=重新检查」（mobile-plus /
+      // 桌面 UpdateSection）。带着旧候选的话重试仍发 downloadUpdate，被 canDownloadUpdate 的 found 守卫挡掉：
+      // 手机端回「当前更新状态不能执行这个操作」，桌面端点了没反应（2026-12-30 用户遇到的就是这条）。
+      { phase: 'error', stage: 'download', message: errorText(e), ...(found ? { release } : {}) }
+    )
   }
   return true
 }

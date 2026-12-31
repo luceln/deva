@@ -161,6 +161,16 @@ const BREAKS = {
       ]
     ]
   },
+  /** error 状态在候选被清后仍带着旧 release（界面会把「重试」做成死按钮）→ G8e 必须变红。 */
+  'error-keeps-cleared-candidate': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [
+      [
+        "{ phase: 'error', stage: 'download', message: errorText(e), ...(found ? { release } : {}) }",
+        "{ phase: 'error', stage: 'download', message: errorText(e), release }"
+      ]
+    ]
+  },
   /** GitHub 候选的下载 feed 退回 provider: 'github'（2026-12-30 出过的真实故障）→ G9b 必须变红。 */
   'release-feed-as-github-provider': {
     file: /services[\\/]updater\.ts$/,
@@ -1334,6 +1344,12 @@ async function updaterFlagTests() {
       s1.phase === 'error' && s1.stage === 'download' && JSON.stringify(C.allowAtCheck) === '[false]',
       JSON.stringify({ s: s1, at: C.allowAtCheck })
     )
+    check(
+      'G3a2',
+      '下载抛错但候选还在：error 状态带 release（界面「重试」仍是重发下载）',
+      s1.phase === 'error' && s1.release?.version === '0.1.18-plus.7',
+      JSON.stringify(s1.release)
+    )
     C.downloadError = null
     writeCfg({ update: { acceptPreview: true } })
     mod.config.reloadConfigFromDisk()
@@ -1525,7 +1541,12 @@ async function updaterFlagTests() {
     check('G8b', 'eu 返回 0.1.18-plus.8 ≠ 候选 0.1.18-plus.7 → error / stage download', ret === true && s.phase === 'error' && s.stage === 'download', JSON.stringify(s))
     check('G8c', '错误文案含实际版本号 0.1.18-plus.8', typeof s.message === 'string' && s.message.includes('0.1.18-plus.8'), JSON.stringify(s.message))
     check('G8d', '不一致时不调 eu 的 downloadUpdate（不把 eu 选的新版装掉）', C.euDownloads.length === 0, JSON.stringify(C.euDownloads.length))
-    check('G8e', 'state.release 仍是检查时的候选 0.1.18-plus.7（不是 eu 的 .8）', s.release?.version === '0.1.18-plus.7', JSON.stringify(s.release))
+    check(
+      'G8e',
+      '候选已被清：error 状态不带 release（界面据此把「重试」做成重新检查；带着旧候选会被 canDownloadUpdate 挡掉）',
+      s.release === undefined,
+      JSON.stringify(s)
+    )
     const checksBefore = C.updChecks
     const retry = await mod.updater.downloadUpdate()
     const s2 = mod.updater.updateSnapshot().state
@@ -1536,6 +1557,16 @@ async function updaterFlagTests() {
       JSON.stringify({ retry, updChecks: C.updChecks, checksBefore, st: s2 })
     )
     check('G8g', '失败后 eu 的 downloadUpdate 一次都没被调', C.euDownloads.length === 0, JSON.stringify(C.euDownloads.length))
+    const canDl = mod.updater.canDownloadUpdate()
+    const canCk = mod.updater.canCheckUpdate()
+    const recheck = await mod.updater.checkUpdate()
+    const s3 = mod.updater.updateSnapshot().state
+    check(
+      'G8h',
+      '该状态下「重新检查」可受理（canCheckUpdate=true、canDownloadUpdate=false），checkUpdate 重新拿到候选 0.1.18-plus.7',
+      canCk === true && canDl === false && recheck === true && s3.phase === 'available' && s3.release?.version === '0.1.18-plus.7',
+      JSON.stringify({ canCk, canDl, recheck, s3 })
+    )
   }
 
   /*
@@ -1819,7 +1850,8 @@ const BREAK_WANT = {
   'channel-not-set-when-off': ['G1d', 'G4a', 'G4b', 'G4c'],
   'downgrade-not-reset': ['G1e', 'G2e'],
   'drop-download-version-check': ['G8b', 'G8c', 'G8d'],
-  'release-feed-as-github-provider': ['G9b']
+  'release-feed-as-github-provider': ['G9b'],
+  'error-keeps-cleared-candidate': ['G8e']
 }
 
 async function main() {

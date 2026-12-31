@@ -19,6 +19,12 @@
 - `updater.ts` 的 `FeedSource` 从 `{ kind: 'github' }` 改为 `{ kind: 'release'; version: string }`；`getUpdater()` 里 `setFeedURL({ provider: 'generic', url: <RELEASES>/download/v<候选版本> })`，channel 按候选版本形状设（预览包只有 `plus.yml` → `'plus'`，正式版只有 `latest.yml` → `'latest'`，generic provider 不做 404 回落）；镜像候选仍按开关设通道。`GITHUB_FEED` 常量删除。镜像下载失败的回退 `getUpdater({ kind: 'release', version: release.version })`。
 - 判据：`check-preview-update.cjs` 新增 `G6b`（真 `GenericProvider` 读候选目录的 `latest.yml`）、`G9b/G9c/G9d`（真 `GitHubProvider` 在「Latest 置顶」的 feed 上会选到同号正式版 → 所以不能用它；真 `GenericProvider` 在候选目录上只读 `plus.yml`、解析出版本与安装包 URL 都指向 `dev.2`）、`H8`（`target_commitish`）、`H9/H10`（gate job 存在、结论只放行 success、`build.needs: gate`）；新增反向注入 `release-feed-as-github-provider`（红在 G9b）。`check-update-mirror.cjs` 的 `D3/D4/D6` 与 `feed-always-github` 注入同步到新 feed 形态。
 
+### 同日追加：「更新源已变化」那条错误里「重试」是死按钮
+
+用户报「重试不包含检查更新吗？现在拒绝我」：手机端点「重试」回到 `当前更新状态不能执行这个操作`。原因：`prepareDownload` 发现 eu 读到的版本与候选不一致时清掉 `found`（候选），但 error 状态仍带着旧 `release`；两个界面（`mobile-plus/features/settings/UpdateSection.tsx:164`、`renderer/src/redesign/UpdateSection.tsx:155`）都按「error/download 且带 release」把按钮做成重发下载 → `handlePlusUpdateAct` 的 `canDownloadUpdate()`（要求 `found !== null`）直接拒掉，桌面端则是点了没反应。
+
+改法：`downloadUpdate()` 的 catch 里候选已被清时不把 `release` 写进 error 状态（候选还在的下载失败照旧带），桌面端 `retryDownload = failedDownload && !!state.release` 决定按钮调 `download` 还是 `check`；手机端原有 `state.stage === 'download' && state.release ? 'download' : 'check'` 自然落到重新检查。判据 `G8e` 改为断言 `s.release === undefined`，补 `G8h`（该状态下 `canCheckUpdate=true`、`canDownloadUpdate=false`，重新检查能再拿到候选）与 `G3a2`（下载抛错但候选还在时 release 保留），反向注入 `error-keeps-cleared-candidate` 红在 G8e。
+
 ## 考虑过的替代方案
 
 - **在 `checkUpdate` 里继续用 API 选候选，下载也自己解析 yml 而不走 electron-updater** —— 否掉。blockmap 增量、签名校验、静默安装都靠 eu，自造解析等于把整条下载链重写一遍。

@@ -144,6 +144,8 @@ export function UpdateSection(): React.JSX.Element {
 
   if (state.phase === 'error') {
     const failedDownload = state.stage === 'download'
+    // 下载失败但候选还在 → 重试重发下载；候选已被清（更新源已变化）→ 重试改为重新检查
+    const retryDownload = failedDownload && !!state.release
     return (
       <div className="cf-update">
         <div className="cf-update__status is-error">
@@ -152,7 +154,7 @@ export function UpdateSection(): React.JSX.Element {
         </div>
         <p className="cf-update__hint cf-update__hint--mono">{state.message}</p>
         <div className="cf-update__actions">
-          <button className="btn btn--sm" onClick={failedDownload ? download : check}>
+          <button className="btn btn--sm" onClick={retryDownload ? download : check}>
             <RefreshCw size={13} />
             {t('settings.update.retry')}
           </button>
