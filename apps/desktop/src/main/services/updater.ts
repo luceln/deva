@@ -8,10 +8,10 @@
  * 镜像读到合法版本号且不高于本机 → 直接收口为已是最新（不打 GitHub）；非 2xx、超时、yml 解析失败、
  * 版本号不合法才回落上面的 GitHub 检查；没填就完全不碰镜像。
  * 有新版时按安装方式分两种（见 shared/update.ts 的 UpdateMode）：
- *  - Windows 上用 exe 装的：electron-updater 读 Release 里的 latest.yml（开着「接收预览版更新」时读
- *    plus.yml——通道由 getUpdater() 按开关显式把 updater.channel 设成 'plus' / 'latest'），应用内下载
- *    （校验 sha512），点「重启并安装」后静默覆盖安装并自动重开；下好了没点，下次退出时也会装上；
- *    候选来自镜像时 feed 设成 generic（镜像目录），下载抛错再切回 GitHub feed 重试一次；
+ *  - Windows 上用 exe 装的：electron-updater 读 Release 里的 latest.yml（预览包是 plus.yml）——feed 指向
+ *    候选那个 Release 的下载目录（generic），通道由 getUpdater() 按候选的版本形状设成 'plus' / 'latest'，
+ *    应用内下载（校验 sha512），点「重启并安装」后静默覆盖安装并自动重开；下好了没点，下次退出时也会装上；
+ *    候选来自镜像时 feed 设成 generic（镜像目录），下载抛错再切回 GitHub 上该候选的 Release 目录重试一次；
  *  - Windows 便携版（zip 解压运行的）：在浏览器里打开新版 zip 的直链，用户解压替换；
  *  - 其他情形（mac 包没正式签名做不了自动安装、开发模式）：在浏览器里打开对应安装包的直链。
  *
@@ -52,10 +52,9 @@ const TIMEOUT_MS = 15_000
  * 更新镜像（#158）：**没有默认地址**，由用户在 config.json 的 `update.mirrorUrl` 自己填，比如
  * `https://120.46.60.188/update`（对应 ECS 上 nginx 的 /var/www/deva-update 静态目录，CI 把 latest.yml /
  * plus.yml / 安装包 / blockmap / notes/<版本>.md 同步上去）。填了就优先读镜像、失败回落 GitHub；没填完全不碰镜像。
- * 下面两个常量是两条路共用的：GitHub feed 的仓库坐标（与 electron-builder.yml 的 publish 一致），
- * 以及预览 / 正式通道各自读哪个 yml（镜像与 eu 的 GenericProvider 都按这个文件名取）。
+ * 下面两个常量是两条路共用的：预览 / 正式通道各自读哪个 yml（镜像与 eu 的 GenericProvider 都按这个文件名取）；
+ * GitHub 那一侧的地址见上面的 RELEASES（下载目录由它拼出 `releases/download/v<version>`）。
  */
-const GITHUB_FEED = { provider: 'github', owner: 'luceln', repo: 'deva' } as const
 const CHANNEL_FILE = { latest: 'latest.yml', plus: 'plus.yml' } as const
 
 interface GithubRelease {
@@ -78,8 +77,17 @@ interface LatestRelease {
   hasFile: (name: string) => Promise<boolean>
 }
 
-/** 这次候选是从哪儿查到的（#158）：决定 getUpdater() 用哪个 feed，镜像下载失败时也据此切回 GitHub。 */
-type FeedSource = { kind: 'mirror'; url: string } | { kind: 'github' }
+/**
+ * 这次候选是从哪儿查到的（#158）：决定 getUpdater() 用哪个 feed。两种都是 generic（目录型 feed，读目录下的
+ * `<通道>.yml`）：
+ *  - mirror：用户自填的更新镜像目录；
+ *  - release：候选那个 GitHub Release 的下载目录（`releases/download/v<version>`）。不再用 provider: 'github'——
+ *    它的 GitHubProvider 是读 releases.atom 自己挑 tag，而 atom 把 GitHub 上标成 Latest 的正式版排第一条、
+ *    并不是严格的发布时间倒序（2026-12-30 实测：v0.1.19-plus.1 排在 dev.2 / dev.1 前面），它的 tag 预发布首段
+ *    也是 plus，于是开着预览开关时 eu 挑到的正是同版本的正式版 → 读 latest.yml 拿到一样的版本号 →
+ *    「update metadata not found in this release」。指到候选目录就只可能读到候选自己的元数据。
+ */
+type FeedSource = { kind: 'mirror'; url: string } | { kind: 'release'; version: string }
 
 let getWindow: () => BrowserWindow | null = () => null
 let state: UpdateState = { phase: 'idle', acceptPreview: false }
@@ -359,6 +367,11 @@ function assetReady(tag: string, name: string): Promise<boolean> {
   })
 }
 
+/** 候选版本是不是预览包（`<x.y.z>-plus.<N>.dev.<k>`）：决定它那个 Release 里是 plus.yml 还是 latest.yml。 */
+function isPreviewBuild(version: string): boolean {
+  return /\.dev\.\d+$/.test(version)
+}
+
 /**
  * 这个 Release tag 属于哪个更新通道（#155），与 electron-updater 同口径（`semver.prerelease(tag)?.[0]`）：
  * `0.1.18-plus.6.dev.3` → `'plus'`；正式版 `0.1.18-plus.7` 的预发布首段也是 `plus`（本仓版本号都带 `-plus.N`），
@@ -374,13 +387,14 @@ function tagChannel(tag: string): string | null {
 }
 
 /**
- * 预览通道的候选（#155，仅开关打开时走）：plus 通道的非 draft Release 里**按发布时间最新**的那条，
- * 与 electron-updater 同口径——allowPrerelease 时它的 GitHubProvider 读 releases.atom，按 feed 顺序
- * （发布时间倒序）取**第一条**通道名相同的 entry（GitHubProvider.js:51-82），而不是比 semver 大小。
+ * 预览通道的候选（#155，仅开关打开时走）：plus 通道的非 draft Release 里**按发布时间最新**的那条。
  * 为什么不按「最高 semver」：semver 里 `0.1.18-plus.7.dev.1 > 0.1.18-plus.7`（本仓 compareVersions 也这么比），
- * 正式版晚于同号预览版发布后，check 会选 dev.k 而 eu 选正式版（或反过来），用户被反复提示有更新、点下载却
- * 抛「update metadata not found」。本仓正式版频道也是 plus，所以「开着但一个预览版都没有」时选到的自然是最新
- * 正式版，不报错。先问 API（一次拿到 tag / draft / 发布时间 / 文件状态），不行再读 releases.atom。
+ * 正式版晚于同号预览版发布后，按 max 选会把正式版漏掉 / 错配。为什么不照 electron-updater 读 releases.atom：
+ * atom 的条目顺序不是发布时间的倒序——GitHub 把标成 Latest 的正式版排第一条（2026-12-30 实测 v0.1.19-plus.1
+ * 在 dev.2 前面），而它的 tag 预发布首段同样是 plus，交给 eu 自己挑会选到同版本的正式版。所以候选按 API 的
+ * published_at 选（失败回落 atom 时按 feed 顺序），下载时再把 feed 指到候选自己那个 Release 目录（见
+ * FeedSource / getUpdater），eu 读到的 yml 就是候选的。本仓正式版频道也是 plus，所以「开着但一个预览版都没有」
+ * 时选到的自然是最新正式版，不报错。先问 API（一次拿到 tag / draft / 发布时间 / 文件状态），不行再读 releases.atom。
  */
 async function latestCandidate(): Promise<LatestRelease> {
   try {
@@ -594,7 +608,7 @@ export async function checkUpdate(): Promise<boolean> {
       picked = {
         release: { version, pageUrl: `${RELEASES}/tag/${tag}` },
         installerUrl: name ? `${RELEASES}/download/${tag}/${encodeURIComponent(name)}` : null,
-        feed: { kind: 'github' }
+        feed: { kind: 'release', version }
       }
     }
     const { release, installerUrl, feed } = picked
@@ -622,25 +636,29 @@ function getUpdater(feed: FeedSource): AppUpdater {
     updater.on('error', (e) => console.warn('[updater]', e.message))
   }
   /*
-   * 每次下载前按当前开关重设通道三项（#155，同一实例上次可能是另一条通道）：
+   * 每次下载前按本次候选重设通道三项（#155，同一实例上次可能是另一条通道）：
    *  - allowPrerelease：关时只升正式版；
    *  - channel 必须显式设：装了预览包的用户 app-update.yml 里烘着 publish.channel=plus，electron-updater 的
-   *    GitHubProvider 通道名取 `updater.channel || options.channel`（GitHubProvider.js:36-38），不覆盖的话
-   *    关开关后仍读 plus.yml，且只有 allowPrerelease 为真才 404 回落（:123-128）→ 永久 ERR_UPDATER_CHANNEL_FILE_NOT_FOUND。
-   *    开时也显式设 'plus'，与 check 的 plus 通道候选对齐；不能设 null（_channel 非 null 时赋 null 抛
-   *    ERR_UPDATER_INVALID_CHANNEL，AppUpdater.js:34-46）；
+   *    provider 通道名取 `updater.channel || options.channel`（GenericProvider.js:11-14，GitHubProvider.js:36-38），
+   *    不覆盖的话关开关后仍读 plus.yml → 永久 ERR_UPDATER_CHANNEL_FILE_NOT_FOUND。这里按「本次候选那个 Release 里
+   *    实际有哪个 yml」设：候选来自镜像按开关（镜像目录里开时读 plus.yml、关时读 latest.yml）；候选来自 GitHub
+   *   按版本形状（预览包只产 plus.yml，正式版只产 latest.yml）——generic 的 GenericProvider 不做 404 回落，
+   *    设错文件名直接 404。不能设 null（_channel 非 null 时赋 null 抛 ERR_UPDATER_INVALID_CHANNEL，AppUpdater.js:34-46）；
    *  - channel 的 setter 会顺手把 allowDowngrade 置 true（AppUpdater.js:45），要紧跟复位。
    */
   updater.allowPrerelease = allowPrerelease
-  updater.channel = allowPrerelease ? 'plus' : 'latest'
+  const channel =
+    feed.kind === 'mirror' ? (allowPrerelease ? 'plus' : 'latest') : isPreviewBuild(feed.version) ? 'plus' : 'latest'
+  updater.channel = channel
   updater.allowDowngrade = false
   /*
-   * feed 也每次按本次来源显式设（#158）：走镜像时 generic（镜像目录），走 GitHub 时显式设回 github——
-   * setFeedURL 只替换 provider 与 clientPromise（AppUpdater.js:195-207），不设回的话上一次留在 generic 会一直用下去。
-   * 探针实测：setFeedURL 不会清 updateInfoAndProvider（上次 check 留下的），但 checkForUpdates 每次都重新走
+   * feed 每次按本次候选显式设成 generic（#158 起的做法）：镜像指向镜像目录，GitHub 候选指向它自己的
+   * `releases/download/v<version>`。setFeedURL 只替换 provider 与 clientPromise（AppUpdater.js:195-207）；探针实测
+   * setFeedURL 不会清 updateInfoAndProvider（上次 check 留下的），但 checkForUpdates 每次都重新走
    * getUpdateInfoAndProvider → clientPromise → 新 provider，所以切 feed 后再 check 读的就是新 feed 的 yml。
    */
-  updater.setFeedURL(feed.kind === 'mirror' ? { provider: 'generic', url: feed.url } : GITHUB_FEED)
+  const feedUrl = feed.kind === 'mirror' ? feed.url : `${RELEASES}/download/v${feed.version}`
+  updater.setFeedURL({ provider: 'generic', url: feedUrl })
   return updater
 }
 
@@ -680,10 +698,10 @@ export async function downloadUpdate(): Promise<boolean> {
       await prepareDownload(u, release)
       await u.downloadUpdate()
     } catch (e) {
-      // 镜像下载失败（装包不在 / 校验不过 / 网络断）：切回 GitHub feed 再试一次；版本已变（found 被清）时不重试
+      // 镜像下载失败（装包不在 / 校验不过 / 网络断）：切回 GitHub 候选那个 Release 的目录再试一次；版本已变（found 被清）时不重试
       if (feed.kind !== 'mirror' || found === null) throw e
       console.warn('[updater] 镜像下载失败，切回 GitHub 重试：', errorText(e))
-      const u = getUpdater({ kind: 'github' })
+      const u = getUpdater({ kind: 'release', version: release.version })
       await prepareDownload(u, release)
       await u.downloadUpdate()
     }

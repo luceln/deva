@@ -160,6 +160,11 @@ const BREAKS = {
         ''
       ]
     ]
+  },
+  /** GitHub 候选的下载 feed 退回 provider: 'github'（2026-12-30 出过的真实故障）→ G9b 必须变红。 */
+  'release-feed-as-github-provider': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [["updater.setFeedURL({ provider: 'generic', url: feedUrl })", "updater.setFeedURL({ provider: 'github', owner: 'luceln', repo: 'deva' })"]]
   }
 }
 
@@ -1205,6 +1210,58 @@ async function runRealProvider({ optionsChannel, au, feedTags, apiLatestTag, fil
   }
 }
 
+/**
+ * 真 electron-updater 的 GenericProvider（node_modules/electron-updater/out/providers/GenericProvider.js）配假
+ * executor：验 updater.ts 现在用的「feed 指向候选 Release 目录」能按 updater.channel 读到 yml、装包 URL 也解对。
+ *   url    configuration.url（`…/releases/download/v<version>`）
+ *   au     取它的 channel（updater.channel）
+ *   files  { version: [该目录里有的元数据文件名] }，不在表里的请求回 404
+ */
+async function runGenericProvider({ url, au, files }) {
+  const providerPath = path.join(REPO, 'node_modules', 'electron-updater', 'out', 'providers', 'GenericProvider.js')
+  const { GenericProvider } = require(providerPath)
+  const { HttpError } = require(require.resolve('builder-util-runtime', { paths: [path.dirname(providerPath)] }))
+  const requests = []
+  const yml = (ver) =>
+    `version: ${ver}\nfiles:\n  - url: DevaPlus-${ver}-setup.exe\n    sha512: abc\n    size: 1\npath: DevaPlus-${ver}-setup.exe\nsha512: abc\n`
+  const executor = {
+    async request(opts) {
+      const p = opts.path
+      requests.push(p)
+      const m = /^\/luceln\/deva\/releases\/download\/([^/]+)\/([^/]+)$/.exec(p)
+      if (m) {
+        const tag = decodeURIComponent(m[1])
+        const file = decodeURIComponent(m[2])
+        const ver = tag.replace(/^v/, '')
+        if ((files[ver] || []).includes(file)) return yml(ver)
+        throw new HttpError(404, 'not found')
+      }
+      throw new Error('unexpected provider request: ' + p)
+    }
+  }
+  const provider = new GenericProvider(
+    { provider: 'generic', url },
+    {
+      get channel() {
+        return au.channel
+      },
+      get allowPrerelease() {
+        return au.allowPrerelease
+      },
+      currentVersion: '0.1.18-plus.6',
+      fullChangelog: false
+    },
+    { executor, platform: 'win32', isUseMultipleRangeRequest: false }
+  )
+  try {
+    const info = await provider.getLatestVersion()
+    const resolved = provider.resolveFiles(info).map((f) => String(f.url))
+    return { version: String(info.version), requests, resolved, error: null }
+  } catch (e) {
+    return { version: null, requests, resolved: [], error: e && e.message ? e.message : String(e), code: e && e.code }
+  }
+}
+
 async function updaterFlagTests() {
   /* G1：关时首次下载 → allowPrerelease=false、channel='latest'、allowDowngrade=false */
   {
@@ -1395,7 +1452,7 @@ async function updaterFlagTests() {
     )
   }
 
-  /* G6：开着开关但最新 plus 是正式版（该 Release 只有 latest.yml 无 plus.yml）→ 真 eu 读 plus.yml 404 回落 latest.yml */
+  /* G6：开着开关但最新 plus 是正式版（该 Release 只有 latest.yml 无 plus.yml）→ channel 设 latest、feed 指向该 Release 目录 */
   {
     const v = '0.1.18-plus.7'
     const { mod, C } = fresh({
@@ -1410,32 +1467,23 @@ async function updaterFlagTests() {
     await mod.updater.downloadUpdate()
     check(
       'G6a',
-      '前置：开着开关下载正式版候选完成，getUpdater 设的三项是 channel=plus / allowPrerelease=true / allowDowngrade=false',
-      C.autoUpdater.channel === 'plus' && C.autoUpdater.allowPrerelease === true && C.autoUpdater.allowDowngrade === false,
+      '开 + 正式版候选：channel=latest（该 Release 只有 latest.yml；generic 不做 404 回落）、allowPrerelease=true、allowDowngrade=false',
+      C.autoUpdater.channel === 'latest' && C.autoUpdater.allowPrerelease === true && C.autoUpdater.allowDowngrade === false,
       JSON.stringify({ channel: C.autoUpdater.channel, allowPrerelease: C.autoUpdater.allowPrerelease, allowDowngrade: C.autoUpdater.allowDowngrade })
     )
-    const r = await runRealProvider({
-      optionsChannel: 'plus',
+    const r = await runGenericProvider({
+      url: `https://github.com/luceln/deva/releases/download/v${v}`,
       au: C.autoUpdater,
-      feedTags: [`v${v}`],
       files: { [v]: ['latest.yml'] }
     })
     check(
       'G6b',
-      '开通道 + 最新 plus 是正式版（只有 latest.yml）：真 eu 读 plus.yml 404 后回落 latest.yml，解析出 0.1.18-plus.7',
-      r.error === null && r.version === v && r.tag === `v${v}`,
-      JSON.stringify({ error: r.error, code: r.code, version: r.version, tag: r.tag, requests: r.requests })
-    )
-    const wantReq = [
-      '/luceln/deva/releases.atom',
-      `/luceln/deva/releases/download/v${v}/plus.yml`,
-      `/luceln/deva/releases/download/v${v}/latest.yml`
-    ]
-    check(
-      'G6c',
-      '请求顺序：atom → plus.yml（404 触发回落）→ latest.yml（成功）',
-      JSON.stringify(r.requests) === JSON.stringify(wantReq),
-      JSON.stringify(r.requests)
+      '真 GenericProvider 在候选 Release 目录上按 channel=latest 只读 latest.yml，解析出 0.1.18-plus.7',
+      r.error === null &&
+        r.version === v &&
+        r.requests.length === 1 &&
+        r.requests[0] === `/luceln/deva/releases/download/v${v}/latest.yml`,
+      JSON.stringify(r)
     )
   }
 
@@ -1489,6 +1537,75 @@ async function updaterFlagTests() {
     )
     check('G8g', '失败后 eu 的 downloadUpdate 一次都没被调', C.euDownloads.length === 0, JSON.stringify(C.euDownloads.length))
   }
+
+  /*
+   * G9：GitHub releases.atom 把 Latest 正式版置顶（真实 feed 顺序，2026-12-30 实测）→ 松开
+   * 预览开关时不能交给 eu 自己按 feed 顺序挑 tag：它第一条 plus 就是那个同版本的正式版，
+   * checkForUpdates 返回 updateInfo.version === 当前版本 → prepareDownload 抛
+   * 「update metadata not found in this release」（用户报「更新不了」）。下载 feed 改成直接指向
+   * check 选中的候选 tag 的 download 目录（generic），eu 读的就是那份 plus.yml。
+   */
+  {
+    const cur = '0.1.19-plus.1'
+    const dev = '0.1.19-plus.1.dev.2'
+    const { mod, C } = fresh({
+      version: cur,
+      packaged: true,
+      installedByNsis: true,
+      config: { update: { acceptPreview: true } },
+      httpList: {
+        body: [
+          { tag_name: `v${dev}`, published_at: '2026-12-30T16:50:00Z', assets: assetsFor(dev, [{ name: 'plus.yml', state: 'uploaded' }]) },
+          { tag_name: `v${cur}`, published_at: '2026-12-28T14:41:00Z', assets: assetsFor(cur, [{ name: 'plus.yml', state: 'uploaded' }]) }
+        ]
+      },
+      plusYmlVersion: dev
+    })
+    await mod.updater.checkUpdate()
+    const s1 = mod.updater.updateSnapshot().state
+    check('G9a', 'check 仍选到发布更晚的 dev.2（不受 atom 置顶影响）', s1.phase === 'available' && s1.release?.version === dev, JSON.stringify(s1))
+    await mod.updater.downloadUpdate()
+    const s2 = mod.updater.updateSnapshot().state
+    const feedOpts = (C.feedCalls || []).at(-1)
+    check(
+      'G9b',
+      '下载的 feed 是候选 tag 的 download 目录（generic），不是 github provider（交它选会选到置顶正式版）',
+      s2.phase === 'downloaded' &&
+        !!feedOpts &&
+        feedOpts.provider === 'generic' &&
+        feedOpts.url === `https://github.com/luceln/deva/releases/download/v${dev}`,
+      JSON.stringify({ s2, feedOpts })
+    )
+    const r = await runRealProvider({
+      optionsChannel: 'plus',
+      au: C.autoUpdater,
+      feedTags: [`v${cur}`, `v${dev}`],
+      apiLatestTag: `v${cur}`,
+      files: { [cur]: ['plus.yml'], [dev]: ['plus.yml'] }
+    })
+    check(
+      'G9c',
+      '前提：真 GitHubProvider 在「Latest 置顶」的 feed 上选到同版本正式版（不是 dev.2）→ 所以不能交给它选',
+      r.error === null && r.tag === `v${cur}`,
+      JSON.stringify({ error: r.error, tag: r.tag, requests: r.requests })
+    )
+    const g = await runGenericProvider({
+      url: `https://github.com/luceln/deva/releases/download/v${dev}`,
+      au: C.autoUpdater,
+      files: { [dev]: ['plus.yml'], [cur]: ['plus.yml', 'latest.yml'] }
+    })
+    check(
+      'G9d',
+      '真 GenericProvider 在候选 Release 目录上按 channel=plus 读 dev.2 的 plus.yml，解析出版本与安装包 URL 都指向 dev.2',
+      g.error === null &&
+        g.version === dev &&
+        g.requests.length === 1 &&
+        g.requests[0] === `/luceln/deva/releases/download/v${dev}/plus.yml` &&
+        g.resolved.length === 1 &&
+        g.resolved[0] === `https://github.com/luceln/deva/releases/download/v${dev}/DevaPlus-${dev}-setup.exe`,
+      JSON.stringify(g)
+    )
+  }
 }
 
 
@@ -1534,6 +1651,24 @@ function staticTests() {
   )
   check('H6', 'preview.yml 的 Release tag 用 v 前缀指向构建产物版本', /tag_name:\s*v\$\{\{\s*needs\.build\.outputs\.version/.test(pv))
   check('H7', 'preview.yml 在 push 到 dev 时触发', /branches:\s*\[dev\]/.test(pv))
+  check(
+    'H8',
+    'preview.yml 的 Release 用 target_commitish 指向本次提交（不传的话 tag 落在默认分支 main 的旧提交上，HEAD 已有预览 tag 时复用号也失效）',
+    /target_commitish:\s*\$\{\{\s*github\.sha\s*\}\}/.test(pv)
+  )
+  check(
+    'H9',
+    'preview.yml 有 gate job：等这个提交的 CI push run 跑完，只放行 success（CI 红 / 取消不出预览包、不占号）',
+    /^ {2}gate:\s*$/m.test(pv) &&
+      pv.includes('actions/workflows/ci.yml/runs?head_sha=${sha}&event=push') &&
+      pv.includes('run.conclusion === "success"') &&
+      pv.includes('process.exit(1)')
+  )
+  check(
+    'H10',
+    'preview.yml 的 build job needs: gate（CI 没过就不打包、不建 tag）',
+    /^ {2}build:\s*$/m.test(pv) && /^ {2}build:\s*\n\s+needs:\s*gate\s*$/m.test(pv)
+  )
 }
 
 /* ── I：adapter 接线（config 改动 → 对齐 + schedule） ───────────────────────── */
@@ -1683,7 +1818,8 @@ const BREAK_WANT = {
   'atom-decode-body': ['C5a'],
   'channel-not-set-when-off': ['G1d', 'G4a', 'G4b', 'G4c'],
   'downgrade-not-reset': ['G1e', 'G2e'],
-  'drop-download-version-check': ['G8b', 'G8c', 'G8d']
+  'drop-download-version-check': ['G8b', 'G8c', 'G8d'],
+  'release-feed-as-github-provider': ['G9b']
 }
 
 async function main() {

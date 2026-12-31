@@ -1,7 +1,7 @@
 # 发版预览通道：接收预览版更新开关 + push dev 自动出 Windows 预览包
 
 - 日期：2026-12-24
-- 状态：已落地（#155）。涉及 `shared/update.ts`、`main/services/updater.ts`、`main/services/config.ts`、`main/services/remote/web/{update,adapter}.ts`、`preload/index.ts`、`renderer/src/redesign/UpdateSection.tsx`、`mobile-plus/`、`.github/workflows/preview.yml`、`.github/workflows/release.yml`
+- 状态：已落地（#155）。**部分被 [`2026-12-30-preview-tag-and-update-feed.md`](./2026-12-30-preview-tag-and-update-feed.md) 取代**：什么时候出（加等 CI 绿的 gate）、Release 形态（`target_commitish`）、下载 feed（指向候选 Release 目录，不再 `provider: 'github'`）三处以新 note 为准。涉及 `shared/update.ts`、`main/services/updater.ts`、`main/services/config.ts`、`main/services/remote/web/{update,adapter}.ts`、`preload/index.ts`、`renderer/src/redesign/UpdateSection.tsx`、`mobile-plus/`、`.github/workflows/preview.yml`、`.github/workflows/release.yml`
 - 取代检查：已在 `proposed/` 与 `implemented/` 搜过 update / updater / latest.yml / release.yml / 预览，无相关旧 note（`docs/development-branches.md` 不是 note）
 
 ## 为什么这样做

@@ -10,8 +10,10 @@
  *      checking 中切「接收预览版更新」→ 在途镜像结果被 checkSeq 作废，不覆盖成 available；
  *      没填镜像（缺省 / 空串 / 非法值）→ 只走 GitHub，一次都不打镜像
  *   D  下载：镜像候选 → `setFeedURL({ provider: 'generic', url: 镜像 })` 并下好；
- *      GitHub 候选 → `setFeedURL({ provider: 'github', owner, repo })`；
- *      镜像下载抛错 → 切回 GitHub feed 重试一次，第二次成功即 downloaded；
+ *      GitHub 候选 → `setFeedURL({ provider: 'generic', url: <RELEASES>/download/v<候选版本> })`
+ *      （不再用 provider: 'github'——它读 releases.atom 自己挑 tag，Latest 置顶时选到同版本正式版，
+ *       见 updater.ts 的 FeedSource 注释），通道按候选版本形状设为 plus / latest；
+ *      镜像下载抛错 → 切回 GitHub 上该候选的 Release 目录重试一次，第二次成功即 downloaded；
  *      版本已变（守卫触发、found 被清）→ 不重试 GitHub，error/download；
  *      便携版等非自动安装的镜像候选 → openExternal 打开 GitHub release 直链（镜像只托管 setup.exe）
  *   S  设置：getMirrorUrl / setMirrorUrl —— 去空白与末尾斜杠、空串清除、非法值返回 false 且不写盘、
@@ -78,13 +80,13 @@ const BREAKS = {
     file: /services[\\/]updater\.ts$/,
     edits: [['      if (feed.kind !== \'mirror\' || found === null) throw e', '      throw e']]
   },
-  /** feed 永远设 GitHub → D1 红（镜像候选也去 GitHub 下）。 */
+  /** feed 永远设 GitHub 目录 → D1 红（镜像候选也去 GitHub 下）。 */
   'feed-always-github': {
     file: /services[\\/]updater\.ts$/,
     edits: [
       [
-        "updater.setFeedURL(feed.kind === 'mirror' ? { provider: 'generic', url: feed.url } : GITHUB_FEED)",
-        'updater.setFeedURL(GITHUB_FEED)'
+        "updater.setFeedURL({ provider: 'generic', url: feedUrl })",
+        "updater.setFeedURL({ provider: 'generic', url: 'https://github.com/luceln/deva/releases/download/v0.1.18-plus.7' })"
       ]
     ]
   },
@@ -479,18 +481,18 @@ async function downloadTests() {
     await mod.updater.downloadUpdate()
     const s = mod.updater.updateSnapshot().state
     const kinds = C.feedCalls.map((f) => f.provider)
-    check('D3', '镜像下载抛错 → 切回 GitHub feed 再试一次', kinds.length >= 2 && kinds[kinds.length - 2] === 'generic' && kinds[kinds.length - 1] === 'github', JSON.stringify(C.feedCalls))
+    check('D3', '镜像下载抛错 → 切回 GitHub 候选目录再试一次（第二次仍是 generic，但 url 指向 GitHub）', kinds.length >= 2 && kinds[kinds.length - 2] === 'generic' && kinds[kinds.length - 1] === 'generic' && C.feedCalls.at(-2).url === MIRROR && C.feedCalls.at(-1).url === 'https://github.com/luceln/deva/releases/download/v0.1.18-plus.7', JSON.stringify(C.feedCalls))
     const lastF = C.feedCalls[C.feedCalls.length - 1] || {}
-    check('D4', 'GitHub feed 用 luceln/deva', lastF.owner === 'luceln' && lastF.repo === 'deva', JSON.stringify(lastF))
+    check('D4', 'GitHub 重试的 feed 是候选那个 Release 的下载目录（luceln/deva 的 releases/download/v<版本>），通道 latest（正式版版本形状）', lastF.url === 'https://github.com/luceln/deva/releases/download/v0.1.18-plus.7' && C.autoUpdater.channel === 'latest', JSON.stringify({ lastF, channel: C.autoUpdater.channel }))
     check('D5', '重试成功 → downloaded（不再报错）', s.phase === 'downloaded' && C.euDownloads.length === 2, JSON.stringify({ s, n: C.euDownloads.length }))
   }
-  // D6：GitHub 候选 → github feed
+  // D6：GitHub 候选 → generic feed 指向候选 Release 目录
   {
     const { mod, C } = fresh({ httpLatest: GH_LATEST, latestYmlVersion: '0.1.18-plus.7', packaged: true, installedByNsis: true })
     await mod.updater.checkUpdate()
     await mod.updater.downloadUpdate()
     const last = C.feedCalls[C.feedCalls.length - 1]
-    check('D6', 'GitHub 候选下载：setFeedURL github', last && last.provider === 'github' && last.owner === 'luceln' && last.repo === 'deva', JSON.stringify(C.feedCalls))
+    check('D6', 'GitHub 候选下载：setFeedURL generic 指向候选 Release 目录（不是 github provider）', last && last.provider === 'generic' && last.url === 'https://github.com/luceln/deva/releases/download/v0.1.18-plus.7' && C.autoUpdater.channel === 'latest', JSON.stringify(C.feedCalls))
   }
   // D7：镜像下载时版本已变（守卫触发）→ 不重试 GitHub，error/download
   {

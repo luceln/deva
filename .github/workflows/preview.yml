@@ -3,7 +3,12 @@
 #
 # 版本号：`<x.y.z>-plus.<N>.dev.<k>`，N 取 apps/desktop/package.json 里当前的 plus 序号（不加 1），
 # k 是该版本自己的预览序号，从 1 起编（同 <x.y.z>-plus.<N>.dev.* 已有 tag 的最大序号 + 1）。
-# 重跑或 tag 已建后失败重推时，HEAD 这个提交已有同版本预览 tag 就复用它的号，不跳号、不重复发 release。
+# **只有 CI 绿的提交才出预览包**（gate job 等这个提交的 CI push run 跑完且 success；CI 红 / 取消就停，不建 tag、
+# 不占号）。所以「推 dev → CI 报错 → 修好重推」只会出 dev.1，不会多出 dev.2。
+# 重跑或 tag 已建后失败重推时，HEAD 这个提交已有同版本预览 tag 就复用它的号，不跳号、不重复发 release——
+# 这要求 tag 指向实际构建的提交（Release 里显式写 target_commitish: github.sha；不写的话 action-gh-release 把
+# tag 建在默认分支 main 的头上，ls-remote 读到的 sha 不是 dev 的提交，复用判定失效，同一个版本会被编成 dev.2）。
+# 自动触发（push）走 gate；手动 Run workflow（workflow_dispatch）是人工放行，不等 CI（用于 CI 已过但想重出包之类）。
 # 不用 GITHUB_RUN_NUMBER：那是工作流全局运行序号、跨版本累加，首个预览会被编成 dev.10 这样的号。
 # 为什么不是 `-plus.<N+1>-dev.<k>`：连字符会把 prerelease 拼成 ['plus','7-dev',3]，semver 规定数字标识符
 # 低于非数字标识符，装了预览版的人会认为后续正式版 (plus.7 / plus.8) 不是更新；改成 `.dev.` 后
@@ -27,6 +32,8 @@ on:
 
 permissions:
   contents: write
+  # gate job 读这个提交的 CI push run 结论（actions/workflows/ci.yml/runs）；不带会 404
+  actions: read
 
 # 新 push 取消还没跑完的旧预览打包；预览包只留最近 5 个
 concurrency:
@@ -34,7 +41,66 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 预览包只在 CI 绿的提交上发：CI 红 / 取消的提交不建 tag、不发 Release、不占「同版本 dev 序号」。
+  # 等这个提交自己的 CI push run（head_sha = github.sha），跑到 completed 为止；success 才放行。
+  # 不用 workflow_run 触发：它读默认分支（main）上的 workflow 文件，改在 dev 不生效。
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 等 CI 通过
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        shell: bash
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "手动触发，不等待 CI"
+            exit 0
+          fi
+          node - <<'EOF'
+          const { execFileSync } = require("child_process")
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+          const gh = (endpoint) =>
+            JSON.parse(execFileSync("gh", ["api", endpoint], { encoding: "utf8" }))
+          const repo = process.env.REPO
+          const sha = process.env.SHA
+          const deadline = Date.now() + 45 * 60 * 1000
+          ;(async () => {
+            for (;;) {
+              let runs = []
+              try {
+                const res = gh(`repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&per_page=20`)
+                runs = (res.workflow_runs || []).slice().sort((a, b) => b.id - a.id)
+              } catch (e) {
+                console.log(`查询 CI 状态失败（稍后重试）：${e.message}`)
+              }
+              const run = runs[0]
+              if (run) {
+                console.log(`CI run ${run.id}：${run.status} ${run.conclusion || ""}`)
+                if (run.status === "completed") {
+                  if (run.conclusion === "success") {
+                    console.log("CI 通过，继续出预览包")
+                    process.exit(0)
+                  }
+                  console.error(`CI 未通过（${run.conclusion}），不出预览包：${run.html_url}`)
+                  process.exit(1)
+                }
+              } else {
+                console.log("等待这个提交的 CI 运行出现…")
+              }
+              if (Date.now() > deadline) {
+                console.error("等待 CI 超时（45 分钟），不出预览包")
+                process.exit(1)
+              }
+              await sleep(20000)
+            }
+          })()
+          EOF
+
   build:
+    needs: gate
     runs-on: windows-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -123,6 +189,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ needs.build.outputs.version || '' }}
+          # tag 指向本次构建的提交，不指向默认分支 main 的头：否则「同提交重跑复用号」读 ls-remote 时对不上
+          target_commitish: ${{ github.sha }}
           files: release/*
           prerelease: true
           draft: false
