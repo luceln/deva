@@ -202,8 +202,12 @@ export function importSessions(
           const adopt = adoptSessionFile(safe)
           if (adopt.outcome === 'failed') {
             stat.failed.push({ step: 'sessions', id, reason: 'target-unreadable' })
-          } else if (mergeColdAdditive(safe, from, srcDir, names) === 'failed') {
-            stat.failed.push({ step: 'sessions', id, reason: TARGET_WRITE_FAILED })
+          } else {
+            const merged = mergeColdAdditive(safe, from, srcDir, names)
+            if (merged === 'failed') stat.failed.push({ step: 'sessions', id, reason: TARGET_WRITE_FAILED })
+            else if (merged === 'source-unreadable') {
+              stat.failed.push({ step: 'sessions', id, reason: SOURCE_FILE_UNREADABLE })
+            }
           }
           stat.updated.push(id)
         } else if (decision === 'read-failed') {
@@ -370,20 +374,23 @@ function afterCopied(
  *  - **目标某字段形状不合格 → 按空表逐键写入，不整块替换**：整块替换会把目标那批键全丢掉，违反「只增不改」。
  *  - **`added === 0` 不报 `'merged'`**：没有可补的键就什么都不做（也免得白写一次盘）。
  *
- * @returns `'merged'` 合并并落盘成功；`'nothing'` 没有可补的键 / 目标降级 / 源读不出来；`'failed'` 落盘失败。
+ * @returns `'merged'` 合并并落盘成功；`'nothing'` 没有可补的键 / 目标降级 / 源里没有冷字段；
+ *   `'source-unreadable'` 源那份读不出来或解析不了（要记进失败清单，不能当作「没有可补」）；
+ *   `'failed'` 落盘失败。
  */
 function mergeColdAdditive(
   safe: string,
   from: string,
   srcDir: string,
   srcNames: string[]
-): 'merged' | 'nothing' | 'failed' {
+): 'merged' | 'nothing' | 'failed' | 'source-unreadable' {
   let srcDoc: Record<string, unknown>
   try {
     srcDoc = JSON.parse(readFileSync(from, 'utf8')) as Record<string, unknown>
-  } catch {
-    // appendSourceTail 刚读过源整份，正常走不到这里；读不出来就不合并（消息已经写完了，不回滚）
-    return 'nothing'
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return 'nothing'
+    // 源那份此刻读不出来 / 解析不了 → 如实上报（appendSourceTail 刚读过它，正常走不到这里）；不能当作「没有可补」
+    return 'source-unreadable'
   }
   const side = coldFileName(safe)
   attachColdFields(srcDoc as unknown as StoredSession, join(srcDir, side))
@@ -523,6 +530,7 @@ function copyCold(srcDir: string, dstDir: string, safe: string, stat: { failed: 
       // 读目标失败按「不知道一样不一样」处理 → 走覆盖（原子写），不必把一次读失败升级成「不写」
       let same = false
       try {
+        // silent-ok: 目标读失败时 same 保持 false → 走下面的 writeFileAtomic 用源字节重写（方向是「照源覆盖」，不是「当成一样」跳过）
         same = readFileSync(to, 'utf8') === bytes
       } catch {
         same = false
