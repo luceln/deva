@@ -23,6 +23,9 @@
  * 控件贴右靠自带 `margin-left: auto`：`Toggle` 的 `.cf-switch` 有；输入框与只读值在样式里补上。
  *
  * 预览版通道走 `update.setAcceptPreview`，只有主进程回 `true` 才翻开关（写成功才刷新测速报告；写失败不假装保存成功）。
+ *
+ * 卡片里的每一行是下面的具名子组件（`SwitchRow` / `MirrorPrefixRow` / `PreferredSourceRow`），
+ * 状态与 IPC 动作仍留在这个组件里（函数大小判据 ≤150 行）。
  */
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, TriangleAlert } from 'lucide-react'
@@ -47,36 +50,19 @@ function formatSpeed(bps: number | null): string {
   return `${Math.max(1, Math.round(bps / 1024))} KB/s`
 }
 
-export function UpdatePrefsPane(): React.JSX.Element {
-  const { t } = useI18n()
-  const toast = useToast()
-  /* 「接收预览版更新」的显示值：跟主进程推送 / 快照里的 `acceptPreview` 一致。
-     切换时只有主进程回 `true` 才翻过来；回 `false`（写设置失败）保持原值。 */
-  const [acceptPreview, setAcceptPreview] = useState(false)
-  const [savingPreview, setSavingPreview] = useState(false)
-  /* 更新源前缀：输入框草稿 + 保存中 + 保存失败的行内提示。值不进 UpdateState，只在挂载时取一次、
-     保存成功后按回流值校准。 */
-  const [mirror, setMirror] = useState('')
-  const [savingMirror, setSavingMirror] = useState(false)
-  const [mirrorError, setMirrorError] = useState('')
-  /** 用户已经动过输入框：挂载时取回的值不再覆盖草稿（与预览开关「推送优先」同一个理由）。 */
-  const mirrorTouched = useRef(false)
-  /* 公共 GitHub 代理开关（#277）：默认关；挂载时取 getPresetProxies()，切换时只有主进程回 true 才翻。 */
-  const [presetProxies, setPresetProxies] = useState(false)
-  const [savingProxies, setSavingProxies] = useState(false)
-  /* 首选源与测速（#277）：null = 还没取到；取到但没有 chosen 行、或首选那条没测过速（measuredAt 为 null）→ 界面写「未测速」。 */
-  const [sources, setSources] = useState<UpdateSourceResult[] | null>(null)
-
-  /** #277 取一次候选源测速结果（挂载时、保存前缀后、切完公共代理开关后、切完预览通道后）。读不到就保持原值，不打断设置页。 */
-  const loadSources = (): void => {
-    void window.deva.update
-      .getSources()
-      .then((r) => setSources(r.sources))
-      .catch(() => {
-        /* 读不到测速结果就保持现状（显示「未测速」） */
-      })
-  }
-
+/**
+ * 挂载时的一次性载入（原组件里 `useEffect(..., [])` 那一段）：先订阅预览通道推送、再取一次快照；
+ * 更新源前缀（用户已动过输入框就不再覆盖草稿）、公共代理开关、测速报告各取一次。
+ * `live` 只在卸载后拦掉迟到的 `set*`。
+ */
+function useUpdatePrefsMount(opts: {
+  setAcceptPreview: (v: boolean) => void
+  setMirror: (v: string) => void
+  setPresetProxies: (v: boolean) => void
+  mirrorTouched: { current: boolean }
+  loadSources: () => void
+}): void {
+  const { setAcceptPreview, setMirror, setPresetProxies, mirrorTouched, loadSources } = opts
   useEffect(() => {
     let live = true
     // 预览版开关跟主进程状态走：先订阅推送，再取一次快照（取回之前已收到推送就以推送为准）
@@ -106,6 +92,196 @@ export function UpdatePrefsPane(): React.JSX.Element {
       off()
     }
   }, [])
+}
+
+/** 开关行：标签 + 行尾 `Toggle`，说明挂在行 `title` 上（接收预览版更新 / 公共 GitHub 代理两行共用）。 */
+function SwitchRow(props: {
+  hint: string
+  label: string
+  on: boolean
+  disabled: boolean
+  onToggle: () => void
+}): React.JSX.Element {
+  return (
+    <div className="cf-set__row" title={props.hint}>
+      <div className="cf-set__label">{props.label}</div>
+      <Toggle on={props.on} disabled={props.disabled} onChange={props.onToggle} />
+    </div>
+  )
+}
+
+/** 更新源前缀：一行——标签 + 输入框（`margin-left: auto` 贴右，宽到能看清大半条 URL，窄屏可收缩）+ 保存按钮。 */
+function MirrorPrefixRow(props: {
+  value: string
+  saving: boolean
+  onInput: (value: string) => void
+  onSave: () => void
+}): React.JSX.Element {
+  const { t } = useI18n()
+  return (
+    <div className="cf-set__row" title={t('settings.update.mirrorUrlHint')}>
+      <div className="cf-set__label">{t('settings.update.mirrorUrl')}</div>
+      <input
+        className="cf-input"
+        style={{ flex: '0 1 240px', minWidth: 96, marginLeft: 'auto' }}
+        value={props.value}
+        placeholder={t('settings.update.mirrorUrlPlaceholder')}
+        aria-label={t('settings.update.mirrorUrl')}
+        disabled={props.saving}
+        onChange={(e) => props.onInput(e.target.value)}
+      />
+      <button
+        type="button"
+        className="btn btn--primary btn--sm"
+        onClick={props.onSave}
+        disabled={props.saving}
+      >
+        {props.saving && <Loader2 size={13} className="spin" />}
+        {t('settings.update.mirrorSave')}
+      </button>
+    </div>
+  )
+}
+
+/**
+ * #277 首选源（只读）：有 chosen 且已测速才显示 host 与速度（host 空串也算没测出来），否则写「未测速」。
+ * 速度单独一段（不拿符号做分隔），超长 host 只省略 host 段（完整前缀放在 host 的 title 上），速度段不被压掉。
+ */
+function PreferredSourceRow(props: {
+  measured: UpdateSourceResult | null
+  host: string
+  speed: string
+}): React.JSX.Element {
+  const { t } = useI18n()
+  const { measured, host, speed } = props
+  return (
+    <div className="cf-set__row cf-srcrow" title={t('settings.update.sourceHint')}>
+      <div className="cf-set__label">{t('settings.update.sourceLabel')}</div>
+      <span className="cf-srcval">
+        {measured && host ? (
+          <>
+            <span className="cf-srcval__host" title={measured.prefix}>
+              {host}
+            </span>
+            {speed && <span className="cf-srcval__speed">{speed}</span>}
+          </>
+        ) : (
+          <span className="cf-srcval__host">{t('settings.update.sourceUnmeasured')}</span>
+        )}
+      </span>
+    </div>
+  )
+}
+
+/**
+ * 「更新源前缀」一行的状态与动作（整组抽出，原来是 `UpdatePrefsPane` 里的 state + `onMirrorInput` + `saveMirror`）：
+ * 输入框草稿、保存中、保存失败的行内提示、输入改动、保存；保存成功后按主进程回流的存值校准草稿并调 `onSaved`。
+ * 挂载时的首次取回仍由 `useUpdatePrefsMount` 调这里的 `setMirror` / 读 `touched`（保持原来的载入顺序）。
+ */
+function useMirrorPrefix(onSaved: () => void): {
+  value: string
+  saving: boolean
+  error: string
+  setMirror: (v: string) => void
+  touched: { current: boolean }
+  onInput: (value: string) => void
+  save: () => void
+} {
+  const { t } = useI18n()
+  const toast = useToast()
+  /* 值不进 UpdateState，只在挂载时取一次、保存成功后按回流值校准。 */
+  const [mirror, setMirror] = useState('')
+  const [savingMirror, setSavingMirror] = useState(false)
+  const [mirrorError, setMirrorError] = useState('')
+  /** 用户已经动过输入框：挂载时取回的值不再覆盖草稿（与预览开关「推送优先」同一个理由）。 */
+  const mirrorTouched = useRef(false)
+
+  /** 前缀输入框改动：记下「用户已动过」，并清掉上一次的保存失败提示。 */
+  const onInput = (value: string): void => {
+    mirrorTouched.current = true
+    setMirror(value)
+    if (mirrorError) setMirrorError('')
+  }
+
+  /**
+   * 保存更新源前缀：交互与 `PhoneRelaySection` 的中转地址一致——保存中禁用、成功弹 toast、
+   * 失败行内提示。`setMirror` 回 `false`（不是 http(s) URL 或写盘失败）时保留用户输入的原值并报错，
+   * 不假装保存成功；清空后保存 = 恢复预置源（主进程会删掉 `update.mirrorUrl`）。
+   */
+  const save = (): void => {
+    if (savingMirror) return
+    setSavingMirror(true)
+    setMirrorError('')
+    void window.deva.update
+      .setMirror(mirror)
+      .then((ok) => {
+        if (!ok) {
+          setMirrorError(t('settings.update.mirrorSaveFail'))
+          return
+        }
+        toast.show({
+          variant: 'success',
+          message: mirror.trim() ? t('settings.update.mirrorSaved') : t('settings.update.mirrorCleared')
+        })
+        /* 主进程会去掉首尾空白与末尾斜杠、可能补上 https://：按它存下的值回填输入框；读不到就保留输入原样。 */
+        return window.deva.update
+          .getMirror()
+          .then((v) => {
+            if (typeof v === 'string') setMirror(v)
+          })
+          .catch(() => {})
+          .then(() => {
+            // #277 前缀改了，候选源与首选源跟着变，重新取一次测速结果
+            onSaved()
+          })
+      })
+      .catch(() => setMirrorError(t('settings.update.mirrorSaveFail')))
+      .finally(() => setSavingMirror(false))
+  }
+
+  return {
+    value: mirror,
+    saving: savingMirror,
+    error: mirrorError,
+    setMirror,
+    touched: mirrorTouched,
+    onInput,
+    save
+  }
+}
+
+export function UpdatePrefsPane(): React.JSX.Element {
+  const { t } = useI18n()
+  /* 「接收预览版更新」的显示值：跟主进程推送 / 快照里的 `acceptPreview` 一致。
+     切换时只有主进程回 `true` 才翻过来；回 `false`（写设置失败）保持原值。 */
+  const [acceptPreview, setAcceptPreview] = useState(false)
+  const [savingPreview, setSavingPreview] = useState(false)
+  /* 公共 GitHub 代理开关（#277）：默认关；挂载时取 getPresetProxies()，切换时只有主进程回 true 才翻。 */
+  const [presetProxies, setPresetProxies] = useState(false)
+  const [savingProxies, setSavingProxies] = useState(false)
+  /* 首选源与测速（#277）：null = 还没取到；取到但没有 chosen 行、或首选那条没测过速（measuredAt 为 null）→ 界面写「未测速」。 */
+  const [sources, setSources] = useState<UpdateSourceResult[] | null>(null)
+
+  /** #277 取一次候选源测速结果（挂载时、保存前缀后、切完公共代理开关后、切完预览通道后）。读不到就保持原值，不打断设置页。 */
+  const loadSources = (): void => {
+    void window.deva.update
+      .getSources()
+      .then((r) => setSources(r.sources))
+      .catch(() => {
+        /* 读不到测速结果就保持现状（显示「未测速」） */
+      })
+  }
+
+  /* 更新源前缀那一组（草稿 / 保存中 / 失败提示 / 保存成功回流）都在 useMirrorPrefix 里。 */
+  const mirror = useMirrorPrefix(loadSources)
+
+  useUpdatePrefsMount({
+    setAcceptPreview,
+    setMirror: mirror.setMirror,
+    setPresetProxies,
+    mirrorTouched: mirror.touched,
+    loadSources
+  })
 
   const toggleAcceptPreview = (next: boolean): void => {
     if (savingPreview) return
@@ -142,42 +318,6 @@ export function UpdatePrefsPane(): React.JSX.Element {
       .finally(() => setSavingProxies(false))
   }
 
-  /**
-   * 保存更新源前缀：交互与 `PhoneRelaySection` 的中转地址一致——保存中禁用、成功弹 toast、
-   * 失败行内提示。`setMirror` 回 `false`（不是 http(s) URL 或写盘失败）时保留用户输入的原值并报错，
-   * 不假装保存成功；清空后保存 = 恢复预置源（主进程会删掉 `update.mirrorUrl`）。
-   */
-  const saveMirror = (): void => {
-    if (savingMirror) return
-    setSavingMirror(true)
-    setMirrorError('')
-    void window.deva.update
-      .setMirror(mirror)
-      .then((ok) => {
-        if (!ok) {
-          setMirrorError(t('settings.update.mirrorSaveFail'))
-          return
-        }
-        toast.show({
-          variant: 'success',
-          message: mirror.trim() ? t('settings.update.mirrorSaved') : t('settings.update.mirrorCleared')
-        })
-        /* 主进程会去掉首尾空白与末尾斜杠、可能补上 https://：按它存下的值回填输入框；读不到就保留输入原样。 */
-        return window.deva.update
-          .getMirror()
-          .then((v) => {
-            if (typeof v === 'string') setMirror(v)
-          })
-          .catch(() => {})
-          .then(() => {
-            // #277 前缀改了，候选源与首选源跟着变，重新取一次测速结果
-            loadSources()
-          })
-      })
-      .catch(() => setMirrorError(t('settings.update.mirrorSaveFail')))
-      .finally(() => setSavingMirror(false))
-  }
-
   /*
    * 首选源（#277）：`getSources()` 里带 `chosen` 且**已测速**（`measuredAt` 非 null）的那条才显示 host 与速度。
    * 主进程的口径：`measuredAt` 只在该行有 TTL 内测速值时才是时间戳（测速过期、或只有下载成功占位条目时为 null）；
@@ -193,78 +333,39 @@ export function UpdatePrefsPane(): React.JSX.Element {
     <>
       <h2 className="cf-pane__title">{t('cf.updatePane.title')}</h2>
       <section className="cf-set">
-        <div className="cf-set__row" title={t('settings.update.acceptPreviewHint')}>
-          <div className="cf-set__label">{t('settings.update.acceptPreview')}</div>
-          <Toggle
-            on={acceptPreview}
-            disabled={savingPreview}
-            onChange={() => toggleAcceptPreview(!acceptPreview)}
-          />
-        </div>
-        {/* 更新源前缀：一行——标签 + 输入框（`margin-left: auto` 贴右，宽到能看清大半条 URL，
-            窄屏可收缩）+ 保存按钮。 */}
-        <div className="cf-set__row" title={t('settings.update.mirrorUrlHint')}>
-          <div className="cf-set__label">{t('settings.update.mirrorUrl')}</div>
-          <input
-            className="cf-input"
-            style={{ flex: '0 1 240px', minWidth: 96, marginLeft: 'auto' }}
-            value={mirror}
-            placeholder={t('settings.update.mirrorUrlPlaceholder')}
-            aria-label={t('settings.update.mirrorUrl')}
-            disabled={savingMirror}
-            onChange={(e) => {
-              mirrorTouched.current = true
-              setMirror(e.target.value)
-              if (mirrorError) setMirrorError('')
-            }}
-          />
-          <button
-            type="button"
-            className="btn btn--primary btn--sm"
-            onClick={saveMirror}
-            disabled={savingMirror}
-          >
-            {savingMirror && <Loader2 size={13} className="spin" />}
-            {t('settings.update.mirrorSave')}
-          </button>
-        </div>
+        <SwitchRow
+          hint={t('settings.update.acceptPreviewHint')}
+          label={t('settings.update.acceptPreview')}
+          on={acceptPreview}
+          disabled={savingPreview}
+          onToggle={() => toggleAcceptPreview(!acceptPreview)}
+        />
+        <MirrorPrefixRow
+          value={mirror.value}
+          saving={mirror.saving}
+          onInput={mirror.onInput}
+          onSave={mirror.save}
+        />
         {/* 保存失败的行内提示：同 PhoneRelaySection 的校验失败提示——红字 + 警示图标
             （`.cf-schedprev.is-invalid`，TasksPane 也复用成通用提交失败提示）；橙色 `.cf-setrow__note--warn`
             是风险提示，校验失败不用它。 */}
-        {mirrorError && (
+        {mirror.error && (
           <div className="cf-set__row" role="alert">
             <div className="cf-schedprev is-invalid">
               <TriangleAlert size={13} />
-              <span>{mirrorError}</span>
+              <span>{mirror.error}</span>
             </div>
           </div>
         )}
         {/* #277 公共 GitHub 代理开关：默认关闭（第三方代理可能被用来篡改更新包），说明在行 title 上。 */}
-        <div className="cf-set__row" title={t('settings.update.presetProxiesHint')}>
-          <div className="cf-set__label">{t('settings.update.presetProxies')}</div>
-          <Toggle
-            on={presetProxies}
-            disabled={savingProxies}
-            onChange={() => togglePresetProxies(!presetProxies)}
-          />
-        </div>
-        {/* #277 首选源（只读）：有 chosen 且已测速才显示 host 与速度（host 空串也算没测出来），否则写「未测速」。
-            速度单独一段（不拿符号做分隔），超长 host 只省略 host 段（完整前缀放在 host 的 title 上），速度段不被压掉。 */}
-        <div className="cf-set__row cf-srcrow" title={t('settings.update.sourceHint')}>
-          <div className="cf-set__label">{t('settings.update.sourceLabel')}</div>
-          <span className="cf-srcval">
-            {measured && chosenHost ? (
-              <>
-                <span className="cf-srcval__host" title={measured.prefix}>
-                  {chosenHost}
-                </span>
-                {chosenSpeed && <span className="cf-srcval__speed">{chosenSpeed}</span>}
-              </>
-            ) : (
-              <span className="cf-srcval__host">{t('settings.update.sourceUnmeasured')}</span>
-            )}
-          </span>
-        </div>
+        <SwitchRow
+          hint={t('settings.update.presetProxiesHint')}
+          label={t('settings.update.presetProxies')}
+          on={presetProxies}
+          disabled={savingProxies}
+          onToggle={() => togglePresetProxies(!presetProxies)}
+        />
+        <PreferredSourceRow measured={measured} host={chosenHost} speed={chosenSpeed} />
       </section>
     </>
   )
