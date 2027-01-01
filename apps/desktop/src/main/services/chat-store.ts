@@ -16,6 +16,17 @@ import { historyLocked } from './chat-locks'
 import { clearDirty, indexTrusted, markDirty } from './index-dirty'
 import { hydrateMessages, mediaReplacer } from './media-store'
 import { modelFirst } from './model-view'
+import {
+  attachColdFields,
+  carryColdMeta,
+  COLD_FIELDS,
+  coldDegradedReason,
+  coldFileName,
+  inlineColdFields,
+  isColdFileName,
+  mainDocFor,
+  writeColdFile
+} from './session-cold'
 import { removeToolResults } from './tool-results'
 import { clearProvenance } from './brief-provenance'
 import { clearGuard } from './quality-guard'
@@ -430,6 +441,14 @@ function fileForId(id: string): string {
   return join(chatsDir(), `${safeId(id)}.json`)
 }
 
+/**
+ * 冷字段旁文件（#272，命名与读写都在 services/session-cold.ts）：主文件不再内嵌的五个字段
+ * （checkpoints / summaries / thinking / thinkingTail / durations）落在这里，载入时由 `attachColdFields` 合并回来。
+ */
+function coldFileForId(id: string): string {
+  return join(chatsDir(), coldFileName(safeId(id)))
+}
+
 function indexPath(): string {
   return join(chatsDir(), INDEX_FILE)
 }
@@ -564,6 +583,9 @@ function ensureIndex(): Map<string, ChatSessionMeta> {
   try {
     for (const name of readdirSync(chatsDir())) {
       if (name === INDEX_FILE || !name.endsWith('.json')) continue
+      // 冷字段旁文件（`<id>.cold.json`）也以 .json 结尾，但它不是会话、里面也没有 id：
+      // 不排掉就等于重建索引时把每条会话的十几 MB 冷字段整份解析一遍（#272 拆分要省掉的正是这一步）。
+      if (isColdFileName(name)) continue
       try {
         const s = JSON.parse(readFileSync(join(chatsDir(), name), 'utf8')) as StoredSession
         if (s && typeof s.id === 'string') map.set(s.id, metaOf(s))
@@ -725,6 +747,21 @@ function removeCompactedFiles(id: string, keep?: string): void {
 }
 
 /**
+ * 删掉该会话的冷字段旁文件（与 `deleteSession` 一起收口）。
+ *
+ * 主文件没了，旁文件就是一份没人认领的大文件（十几 MB，且不会再被任何路径读到——载入永远先看主文件），
+ * 留着只是占盘。删不掉（被占用等）不抛：没有主文件时它不会被载入，下次对着同一个 id 保存会原子覆盖它。
+ */
+function removeColdFile(id: string): void {
+  try {
+    rmSync(coldFileForId(id), { force: true })
+  } catch (e) {
+    // 删不掉无害（主文件已删，旁文件不会再被读进来），但要留一条痕迹：它一直占着盘，排查能看到。
+    console.warn(`[chat-store] 删除冷字段旁文件失败（已随主文件一起孤立，不影响读取）：`, (e as Error)?.message ?? e)
+  }
+}
+
+/**
  * 让拆分文件恰好存着 messages 里模型已看不到的那段（见 model-view.ts 的 modelFirst），并更新 s.compacted。
  * 返回写完主文件后要删的旧拆分文件名。顺序保证崩溃安全：拆分文件先写、主文件后写——追加后崩溃，主文件
  * 记的条数还是旧的，多出的行载入时忽略；换新文件后崩溃，主文件仍指向旧文件。
@@ -765,6 +802,11 @@ function loadSessionFile(id: string): StoredSession | undefined {
   try {
     const s = JSON.parse(readFileSync(fileForId(id), 'utf8')) as StoredSession
     if (s && typeof s.id === 'string') {
+      /*
+       * 冷热分离（#272）：主文件不再内嵌的那五个字段从旁文件补回来（主文件仍内嵌时只认主文件，
+       * 旁文件缺失 / 损坏时降级——消息与 todos 都在主文件里，一条不丢）。见 session-cold.ts。
+       */
+      attachColdFields(s, coldFileForId(id))
       // 读不出较早记录时不清理拆分文件：可能只是暂时被占用，留着下次还能读回来。
       let tidy = true
       if (Array.isArray(s.messages)) {
@@ -856,8 +898,21 @@ export function saveOutcome(id: string): SaveOutcome {
   try {
     stale = syncCompacted(s)
     const live = s.compacted ? s.messages.slice(s.compacted.count) : s.messages
+    /*
+     * 冷热分离（#272）：五个冷字段（checkpoints / summaries / thinking / thinkingTail / durations，占大会话文件
+     * 九成以上）整份写到旁文件 `<id>.cold.json`，主文件只留 messages / todos 等热字段——索引重建、列表预览、
+     * 总览回填、导入比对这些「只读主文件」的路径从此不必再解析那十几 MB。
+     *
+     * ⚠️ **先写旁文件、再写主文件**，顺序不能反：主文件一旦写出就不再内嵌冷字段，若旁文件还没写成，
+     * 读回来就是「主文件是新的、冷字段整块没了」。反过来（旁文件已写、主文件没写成）：
+     *  - 主文件还是旧的内嵌格式 → 载入时内嵌优先，丢的只是这一次还没落盘的保存（内存里的 s 还在，下次重来）；
+     *  - 主文件已是新格式 → 主文件里的 `coldRev` 与旁文件的新指纹对不上，`attachColdFields` 判出中途态后
+     *    不合并、只 warn（见 session-cold.ts 的降级规则），不会把两个时刻的字段拼成一份假快照；
+     *    下一次保存（含进程重启后）会以磁盘那份旁文件为底把主/旁整对重写成同一个新指纹，自愈回正常更新。
+     */
+    const cold = writeColdFile(s, coldFileForId(id))
     // 图片 / PDF 的 base64 外置为 blob 引用（见 media-store.ts），对话文件只留哈希。
-    writeFileAtomic(fileForId(id), JSON.stringify({ ...s, messages: live }, mediaReplacer, 2))
+    writeFileAtomic(fileForId(id), JSON.stringify(mainDocFor(s, live, cold), mediaReplacer, 2))
   } catch (e) {
     console.warn(`[chat-store] 对话 ${id} 落盘失败：`, (e as Error)?.message ?? e)
     /*
@@ -1120,20 +1175,63 @@ function hasDialogueMessages(messages: unknown): boolean {
  * 清 `sessionCache` 会让那轮之后所有 `save()` 因「缓存里没有」静默 return（P0-1）；换成新对象则让那轮的引用
  * 指向一份不再被 save 认的孤儿。所以只把**同一个对象**的字段替换成磁盘内容，引用不变、save 继续可用。
  *
- * 返回 false 表示没有可替换的缓存（本来就没载入，或磁盘此刻读不出来）：调用方不需要、也不能假装同步成功。
- * 未载入时磁盘就是唯一真源，下次 `getSession` 自然读到新内容。
+ * ## 返回值（第二轮审查第 1 / 10 条后改）
+ *
+ * - `outcome: 'adopted'`：缓存里有这条且已成功换成磁盘内容；
+ * - `outcome: 'not-cached'`：缓存里本来就没有（未载入），磁盘就是真源，下次 getSession 自然读到新内容——
+ *   这**不是失败**（导入未载入的会话走这里，不能报进 failed）；
+ * - `outcome: 'failed'`：缓存里有这条、但这次没换成（读盘失败 / 解析失败 / 缺 id / 历史被锁）——
+ *   调用方必须当失败处理：此刻缓存还是旧内容，谁接着调 saveOutcome 就会把磁盘上刚写的新内容盖回去。
+ *
+ * `degraded` 是替换后冷字段的降级原因（`adoptSessionFile` 要把新版旁文件的降级状态如实带出来，
+ * 否则调用方无从判断；不降级为 null）。
+ *
+ * ## 冷字段怎么取（第二轮审查第 1 / 10 条）
+ *
+ * 主文件里内嵌的冷字段照旧优先；缺的那些**默认读旁文件**（`attachColdFields`）。但同进程里缓存对象
+ * 早就载入过五个字段、而这次调用方没动过旁文件（`reloadCold` 不为 true：updated / skipped 分支）时，
+ * 直接沿用缓存里那份，不再重读十几 MB 旁文件——`skipped` 分支尤其没必要。
+ * 导入的 copied 分支换了旁文件，调用方必须传 `reloadCold: true` 强制重读。
  */
-export function adoptSessionFile(id: string): boolean {
-  if (historyLocked(id) || !sessionCache.has(id)) return false
+export interface AdoptResult {
+  outcome: 'adopted' | 'not-cached' | 'failed'
+  degraded: string | null
+}
+
+export function adoptSessionFile(id: string, opts?: { reloadCold?: boolean }): AdoptResult {
+  const cached = sessionCache.get(id)
+  if (historyLocked(id) || !cached) return { outcome: 'not-cached', degraded: null }
   let parsed: StoredSession
   try {
     parsed = JSON.parse(readFileSync(fileForId(id), 'utf8')) as StoredSession
   } catch {
     // 读不出来就不动内存：宁可让缓存保持旧的一致快照，也不要用半份内容替换掉它
-    return false
+    return { outcome: 'failed', degraded: coldDegradedReason(cached) }
   }
-  if (!parsed || typeof parsed.id !== 'string') return false
-  const live = sessionCache.get(id)!
+  if (!parsed || typeof parsed.id !== 'string') return { outcome: 'failed', degraded: coldDegradedReason(cached) }
+  /*
+   * 冷字段：主文件内嵌优先；缺的从旁文件补。两种取法分开，别每次都读十几 MB 旁文件：
+   *  - need.length === 0：五个都内嵌齐了，attach 不会读盘（早返回），只负责清掉降级标记；
+   *  - 缓存里这五个都已载入、且这次调用方没动过旁文件 → 沿用缓存里的值 + 它的降级 / 指纹状态；
+   *  - 其余（缓存里缺字段、或 reloadCold）→ attachColdFields 读旁文件。
+   */
+  const inline = inlineColdFields(parsed)
+  const need = COLD_FIELDS.filter((k) => !inline.includes(k))
+  const cachedDoc = cached as unknown as Record<string, unknown>
+  const parsedDoc = parsed as unknown as Record<string, unknown>
+  const reuseCached = !opts?.reloadCold && need.length > 0 && need.every((k) => cachedDoc[k] !== undefined)
+  let degraded: string | null
+  if (need.length === 0) {
+    degraded = attachColdFields(parsed, coldFileForId(id)).degraded
+  } else if (reuseCached) {
+    for (const k of need) parsedDoc[k] = cachedDoc[k]
+    // 降级标记 / 磁盘指纹是不可枚举属性，Object.assign 带不过去，显式搬到 parsed 上再跟下面一起搬回 live
+    carryColdMeta(cached, parsed)
+    degraded = coldDegradedReason(parsed)
+  } else {
+    degraded = attachColdFields(parsed, coldFileForId(id)).degraded
+  }
+  const live = cached
   /*
    * 磁盘上的主文件只存「压缩边界之后」的那段；缓存里必须是完整记录，否则下次 save 会把模型看不到的历史丢掉。
    * 拆分文件读不出来时保持与 loadSessionFile 同样的降级：只用主文件那段（不臆造历史）。
@@ -1151,13 +1249,19 @@ export function adoptSessionFile(id: string): boolean {
   }
   Object.assign(live, parsed)
   /*
+   * ⚠️ 不可枚举的冷字段状态（降级标记 / 磁盘指纹）不在 Object.keys 里，`Object.assign` 不会带过去。
+   * 不显式搬一遍的话，live 上 `coldDegradedReason` 变回 null → 下一次 `writeColdFile` 不再拒写，
+   * 坏旁文件会被空 / 残缺冷字段覆盖（第二轮审查第 1 条：守卫失效）。
+   */
+  carryColdMeta(parsed, live)
+  /*
    * ⚠️ 前缀必须记在 **live** 上，不能记在临时解析出来的 parsed 对象上（b9127cf 的漏洞）。
    * `save()` 用 `persistedPrefix.get(s)` 取，s 是缓存里那个对象——记在 parsed 上等于没记：
    * 下一次保存会认为「已写进拆分文件的那段不在了」，于是换新文件名整份重写，旧文件被删、
    * 压缩边界平白漂移一次。指针 count 没变，但文件身份变了，正是 P1-② 要保住的东西。
    */
   if (older) persistedPrefix.set(live, older)
-  return true
+  return { outcome: 'adopted', degraded }
 }
 
 /**
@@ -1317,7 +1421,7 @@ export function setSessionArchived(id: string, archived: boolean): boolean {
 }
 
 /**
- * 删除某对话：清缓存 + 索引 + 磁盘文件（含拆分存盘的较早记录、它存下的超长工具结果）。
+ * 删除某对话：清缓存 + 索引 + 磁盘文件（含拆分存盘的较早记录、冷字段旁文件、它存下的超长工具结果）。
  *
  * 顺序与 `saveOutcome` 同一套：**先立脏标记**再动磁盘。删除同样是「主数据 → 索引」两步，
  * 中途退出会留下「文件已删、索引里还有这条」的索引，下次启动点进去是一篇空白对话。
@@ -1332,11 +1436,19 @@ export function deleteSession(id: string): void {
    * 没有写出过完整索引，就没有「索引可信」这个事实，留着让下次启动重建一遍。
    */
   if (ensureIndex().delete(id)) persistIndex()
+  /*
+   * 先删主文件、**删成了**才删冷字段旁文件：反过来的话主文件删失败（被占用 / 无权限）而旁文件删成功，
+   * 磁盘上就剩一份「新格式主文件 + 冷字段全没」的会话——原来至少还读得到，现在被我们自己搞丢了。
+   * 主文件删失败就原样留着（旁文件也留），下次再删能自愈。
+   */
+  let mainRemoved = true
   try {
     rmSync(fileForId(id), { force: true })
-  } catch {
-    /* 删除失败静默 */
+  } catch (e) {
+    mainRemoved = false
+    console.warn(`[chat-store] 删除会话主文件失败，保留冷字段旁文件待下次处理：`, (e as Error)?.message ?? e)
   }
+  if (mainRemoved) removeColdFile(id)
   removeCompactedFiles(id)
   removeToolResults(safeId(id))
   /* #100：进程内状态随会话一起清（溯源登记表 + 护栏按轮状态）。 */

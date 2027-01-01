@@ -1,13 +1,14 @@
-import { copyFileSync, mkdirSync, readFileSync } from 'fs'
+import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import { join } from 'path'
 import { getDevaHome } from './services/config'
-import { adoptSessionFile } from './services/chat-store'
+import { adoptSessionFile, getSession, saveOutcome, type StoredSession } from './services/chat-store'
 import { historyLocked } from './services/chat-locks'
+import { attachColdFields, COLD_FIELDS, coldDegradedReason, coldFileName, coldFieldShapeOk, isColdFileName } from './services/session-cold'
 import { backupBroken, inspectTarget } from './importer-target'
 import { decideExisting, sourceTail, type ExistingDecision } from './importer-session-merge'
 import { writeFileAtomic } from './services/atomic-write'
 import { readImportSession, tryReadImportSession, readImportHistory, prepareImportHistory } from './importer-session-history'
-import { readSourceDir, SOURCE_DIR_UNREADABLE, SOURCE_FILE_UNREADABLE, SOURCE_SESSION_BROKEN, inspectSourceFile, sourceFileFailureReason, writeFailureReason } from './importer-source-dir'
+import { readSourceDir, SOURCE_DIR_UNREADABLE, SOURCE_FILE_UNREADABLE, SOURCE_SESSION_BROKEN, TARGET_WRITE_FAILED, inspectSourceFile, sourceFileFailureReason, writeFailureReason } from './importer-source-dir'
 import { SESSION_HISTORY_LOCKED, SESSION_MEDIA_MISSING, type Failure, type StepStat } from '../shared/import-protocol'
 import { missingSourceMedia } from './services/media-store'
 import type { Message } from './providers/types'
@@ -46,8 +47,11 @@ import type { Message } from './providers/types'
  * 界面显示「导入完成」，用户以为历史都在。所以建目录失败、单个文件复制失败都进 `failed`。
  */
 
-/** 会话文件名 → id（去掉 .json；只认最外层主文件，compacted 由单独规则处理）。 */
+/** 会话文件名 → id（去掉 .json；只认最外层主文件，compacted 与冷字段旁文件由单独规则处理）。 */
 function sessionIdOf(name: string): string | null {
+  // 冷字段旁文件（`<id>.cold.json`，见 services/session-cold.ts）同样以 .json 结尾，但它不是一份会话
+  //（内容是五个边车字段、没有 id / messages）。当成会话去解析会把它判成「坏源」并原样复制成一个同名会话。
+  if (isColdFileName(name)) return null
   if (!name.endsWith('.json') || name === '_index.json') return null
   return name.slice(0, -5)
 }
@@ -184,7 +188,23 @@ export function importSessions(
             stat.failed.push({ step: 'sessions', id, reason: SOURCE_FILE_UNREADABLE })
             continue
           }
-          adoptSessionFile(safe)
+          /*
+           * 冷字段不能整块丢：源新增的那些轮次带着新的 thinking / summaries / checkpoints（键是 toolUseId），
+           * 目标没有就得补进来——否则新轮次的这些边车永久缺，而且再导一次会被判 same（只比 messages）
+           * 补不回来。口径与主文件一致：**只增不改，重叠键保留目标值**。
+           *
+           * 顺序：先 adopt 把刚追加的尾部同步进已载入的缓存，再合并冷字段走 saveOutcome——反过来
+           * 缓存里还是追加前的 messages，saveOutcome 会把刚写进去的尾部整段覆盖回去。
+           * adopt 失败（`outcome === 'failed'`）时**不能**接着合并：缓存还是旧 messages，saveOutcome
+           * 会把刚追加的尾部盖回去（第二轮审查第 5 条）。`not-cached` 不是失败——那次 getSession 会从
+           * 刚写好的磁盘文件重新载入。
+           */
+          const adopt = adoptSessionFile(safe)
+          if (adopt.outcome === 'failed') {
+            stat.failed.push({ step: 'sessions', id, reason: 'target-unreadable' })
+          } else if (mergeColdAdditive(safe, from, srcDir, names) === 'failed') {
+            stat.failed.push({ step: 'sessions', id, reason: TARGET_WRITE_FAILED })
+          }
           stat.updated.push(id)
         } else if (decision === 'read-failed') {
           // 源或目标此刻读不出来：不知道内容关系，**绝不覆盖**（读失败不代表源更新）
@@ -192,7 +212,14 @@ export function importSessions(
           continue
         } else {
           // same / target-diverged / both-diverged：都保留目标那份
-          if (repaired) adoptSessionFile(safe)
+          if (repaired) {
+            // 修好的拆分历史要让缓存也看到；adopt 失败必须报出来，不能静默丢掉（第二轮审查第 5 条）
+            const adopt = adoptSessionFile(safe)
+            if (adopt.outcome === 'failed') {
+              stat.failed.push({ step: 'sessions', id, reason: 'target-unreadable' })
+              continue
+            }
+          }
           stat.skipped.push(id)
         }
       } else if (state === 'blocked') {
@@ -252,7 +279,6 @@ export function importSessions(
           console.warn(`[import] 会话 ${id} 的目标位置是个坏文件，已备份为 ${bak} 并重新写入`)
         }
         writeFileAtomic(to, JSON.stringify(source, null, 2))
-        adoptSessionFile(safe)
         stat.copied.push(id)
       }
     } catch (e) {
@@ -273,8 +299,135 @@ export function importSessions(
      * `f787c72` 把整个函数删掉后，这类文件一条都过不来了——`prepareImportHistory` 只补**被引用**的那一份。
      */
     if (stat.copied.includes(id) || stat.updated.includes(id)) copyCompacted(srcDir, dstDir, safe, stat, names)
+    if (stat.copied.includes(id)) afterCopied(srcDir, dstDir, safe, stat, names)
   }
   return stat
+}
+
+/**
+ * 主文件被源整份覆盖（`copied`）之后的配套搬运：冷字段旁文件（或清掉目标残留的旧旁文件）+ 同步已载入的缓存。
+ *
+ * 只在 copied 时不跟 `updated` 一起搬旁文件：`updated` 只追加源多出来的尾部消息、其余字段保留目标值
+ * （P1-②），冷字段另走 `mergeColdAdditive` 的「只增不改」合并。
+ *
+ * 两种情形分开处理：
+ *  - 源有旁文件 → `copyCold` 搬过来（内容不同才重写）；
+ *  - 源没有旁文件（上游内嵌旧格式 / 旧版 deva）→ **清掉目标位置残留的旧旁文件**：新会话是从源整份来的，
+ *    旧旁文件里的键属于另一条时间线，留着会按字段判定混进新会话（主文件内嵌缺的字段会从那里补）。
+ *
+ * `adoptSessionFile` 放在**搬完之后**：它是「用磁盘上的主文件 + 旁文件替换已载入的对象」，旁文件没
+ * 就位就调它，会把缓存里的五个字段删掉——下一轮 save 就把空的冷字段写出去，导入的思考 / 摘要整块丢。
+ */
+function afterCopied(
+  srcDir: string,
+  dstDir: string,
+  safe: string,
+  stat: { failed: Failure[] },
+  srcNames: string[]
+): void {
+  const cold = coldFileName(safe)
+  let coldReady: boolean
+  if (srcNames.includes(cold)) coldReady = copyCold(srcDir, dstDir, safe, stat, srcNames)
+  else {
+    try {
+      rmSync(join(dstDir, cold), { force: true })
+      coldReady = true
+    } catch (e) {
+      coldReady = false
+      coldFailure(stat, safe, cold, writeFailureReason(e))
+    }
+  }
+  if (!coldReady) {
+    /*
+     * 旁文件没就位（复制失败 / 旧旁文件没清掉）：**不 adopt**。adopt 会按「主文件（已换成源的新格式、无
+     * 内嵌冷字段）+ 缺失或残留的旁文件」重算缓存——缓存里的冷字段要么被清空、要么混进残留旧值，
+     * 下一轮 save 再写出去就把数据改坏了（第二轮审查第 6 条）。保持缓存不动，磁盘没动过旁文件这件事
+     * 已经记进 failed，用户重试即可。
+     */
+    console.warn(`[import] 会话 ${safe} 的冷字段旁文件未就位，跳过缓存替换（等重试）`)
+    return
+  }
+  // 旁文件被这次导入换了 / 清了，强制重读，不能沿用缓存里旧的那份
+  const adopt = adoptSessionFile(safe, { reloadCold: true })
+  if (adopt.outcome === 'failed') {
+    stat.failed.push({ step: 'sessions', id: safe, reason: 'target-unreadable' })
+  }
+}
+
+/**
+ * `updated` 分支的冷字段合并：把源里「目标没有的键」补进来，**只增不改**，重叠键保留目标值。
+ *
+ * 源两种格式都认：主文件内嵌（上游 / 旧版 deva）打底，旁边有旁文件就用 `attachColdFields` 补齐缺的字段
+ * ——复用读端的同一套判定，不另写一份「源格式怎么读」。
+ *
+ * 落盘走 `saveOutcome`（唯一实现）：它会按新格式把合并结果写进旁文件并更新主文件的 `coldRev`，
+ * 也顺带把缓存与索引理顺；这里不自己拼文件。
+ *
+ * ## 三条不能省的守卫（第二轮审查第 7 条）
+ *
+ *  - **降级中的目标不合并**：`coldDegradedReason(live)` 非空说明目标冷字段此刻不可信（坏旁文件 / 指纹不符），
+ *    而 `writeColdFile` 对降级会话拒写 → 合并进内存却落不了盘，返回 `'merged'` 是假的。直接返回 `'nothing'`。
+ *  - **目标某字段形状不合格 → 按空表逐键写入，不整块替换**：整块替换会把目标那批键全丢掉，违反「只增不改」。
+ *  - **`added === 0` 不报 `'merged'`**：没有可补的键就什么都不做（也免得白写一次盘）。
+ *
+ * @returns `'merged'` 合并并落盘成功；`'nothing'` 没有可补的键 / 目标降级 / 源读不出来；`'failed'` 落盘失败。
+ */
+function mergeColdAdditive(
+  safe: string,
+  from: string,
+  srcDir: string,
+  srcNames: string[]
+): 'merged' | 'nothing' | 'failed' {
+  let srcDoc: Record<string, unknown>
+  try {
+    srcDoc = JSON.parse(readFileSync(from, 'utf8')) as Record<string, unknown>
+  } catch {
+    // appendSourceTail 刚读过源整份，正常走不到这里；读不出来就不合并（消息已经写完了，不回滚）
+    return 'nothing'
+  }
+  const side = coldFileName(safe)
+  attachColdFields(srcDoc as unknown as StoredSession, join(srcDir, side))
+  if (!srcNames.includes(side) && COLD_FIELDS.every((k) => !coldFieldShapeOk(k, srcDoc[k]))) return 'nothing'
+  const live = getSession(safe)
+  if (!live) return 'nothing'
+  if (coldDegradedReason(live)) return 'nothing'
+  const liveDoc = live as unknown as Record<string, unknown>
+  let added = 0
+  for (const k of COLD_FIELDS) {
+    const src = srcDoc[k]
+    if (!coldFieldShapeOk(k, src)) continue
+    const srcRec = src as Record<string, unknown>
+    const dst = liveDoc[k]
+    const dstRec = dst && typeof dst === 'object' && !Array.isArray(dst) ? (dst as Record<string, unknown>) : null
+    if (!dstRec) {
+      // 目标没有这个字段 / 不是表（字符串、null、数组）：按空表处理，逐键写入源的新键
+      const next: Record<string, unknown> = {}
+      let local = 0
+      for (const [key, val] of Object.entries(srcRec)) {
+        next[key] = val
+        local++
+      }
+      if (local > 0) {
+        liveDoc[k] = next
+        added += local
+      }
+      continue
+    }
+    // 目标是张表（哪怕个别值类型不对）：保留它已有的键，只补源里多出来的键（只增不改）
+    for (const [key, val] of Object.entries(srcRec)) {
+      if (key in dstRec) continue // 重叠键保留目标值
+      dstRec[key] = val
+      added++
+    }
+  }
+  if (added === 0) return 'nothing'
+  const outcome = saveOutcome(safe)
+  return outcome === 'not-saved' ? 'failed' : 'merged'
+}
+
+/** copyCold 的失败条目：`id` 用会话 id（与会话级失败一致），文件名放 `reason` 末尾便于定位。 */
+function coldFailure(stat: { failed: Failure[] }, safe: string, name: string, code: string): void {
+  stat.failed.push({ step: 'sessions', id: safe, reason: `${code}: ${name}` })
 }
 
 /**
@@ -331,6 +484,56 @@ function copyCompacted(
       // 主文件已在，那段早期历史仍读不出来——属于真失败，别静默吞掉
       stat.failed.push({ step: 'sessions', id: name, reason: writeFailureReason(e) })
     }
+  }
+}
+
+/**
+ * 复制某会话的冷字段旁文件（`<safe>.cold.json`，命名与读写见 services/session-cold.ts）。
+ *
+ * 与 copyCompacted 的差别只在「目标已有同名文件时怎么办」：
+ *  - 拆分历史是只追加的日志（同名即同一段内容），所以只比尺寸、一致就跳过；
+ *  - 冷字段是会变的整张表，同名不同内容是常态（源那边又推进了几轮）。所以比**内容**：一样就跳过
+ *    （重复导入目标零变化，连 mtime 都不动），不一样才重写——用 `writeFileAtomic` 而不是 `copyFileSync`：
+ *    后者先截断再写，写到一半崩溃会把旁文件留成半截，那五个字段就整块降级没了；原子写最坏只是旧值还在。
+ *
+ * 调用前提与 copyCompacted 不同：只在**源整份覆盖了目标主文件**（copied）时搬，见调用点注释。
+ */
+function copyCold(srcDir: string, dstDir: string, safe: string, stat: { failed: Failure[] }, srcNames: string[]): boolean {
+  const name = coldFileName(safe)
+  if (!srcNames.includes(name)) return false
+  const to = join(dstDir, name)
+  const probe = inspectTarget(to)
+  if (probe.kind === 'blocked') {
+    coldFailure(stat, safe, name, 'target-blocked')
+    return false
+  }
+  if (probe.kind === 'unreadable') {
+    coldFailure(stat, safe, name, 'target-unreadable')
+    return false
+  }
+  const src = inspectSourceFile(join(srcDir, name))
+  if (src.kind !== 'ok') {
+    // 源那份此刻读不出来 / 不是普通文件：如实上报，不拿它覆盖目标已有的字节
+    coldFailure(stat, safe, name, sourceFileFailureReason(src) ?? SOURCE_FILE_UNREADABLE)
+    return false
+  }
+  try {
+    const bytes = readFileSync(join(srcDir, name), 'utf8')
+    if (probe.kind === 'usable') {
+      // 读目标失败按「不知道一样不一样」处理 → 走覆盖（原子写），不必把一次读失败升级成「不写」
+      let same = false
+      try {
+        same = readFileSync(to, 'utf8') === bytes
+      } catch {
+        same = false
+      }
+      if (same) return true
+    }
+    writeFileAtomic(to, bytes)
+    return true
+  } catch (e) {
+    coldFailure(stat, safe, name, writeFailureReason(e))
+    return false
   }
 }
 

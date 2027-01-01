@@ -171,14 +171,15 @@ async function buildBundle() {
   return bundle
 }
 
-/** 读盘计数：只算 chats 目录下的会话文件（不含 `_index.json`，索引本来就该读）。 */
+/** 读盘计数：只算 chats 目录下的会话**主文件**（不含 `_index.json`：索引本来就该读；也不含 `<id>.cold.json`：
+ *  冷字段旁文件是同一会话的一部分，读它不算「多开了一条别的会话」）。 */
 let reads = []
 function patchReads() {
   const fsm = require('fs')
   const orig = fsm.readFileSync
   fsm.readFileSync = function (p, ...rest) {
     const s = String(p)
-    if (s.startsWith(CHATS) && !s.endsWith('_index.json') && s.endsWith('.json')) reads.push(path.basename(s))
+    if (s.startsWith(CHATS) && !s.endsWith('_index.json') && !s.endsWith('.cold.json') && s.endsWith('.json')) reads.push(path.basename(s))
     return orig.call(fsm, p, ...rest)
   }
   return () => {

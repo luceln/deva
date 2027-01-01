@@ -5,6 +5,7 @@ import { homedir } from 'os'
 import { isEn } from './locale'
 import { getDevaHome } from './services/config'
 import { isImporting } from './importer-lock'
+import { isColdFileName } from './services/session-cold'
 import type { GateResult, SourceSummary } from '../shared/import-protocol'
 
 /**
@@ -144,6 +145,9 @@ function summarize(srcHome: string): { summary: SourceSummary; unreadable: strin
       if (!d.isFile()) continue
       // 拆分存盘的较早记录：<id>.compacted-<ts>.jsonl
       if (d.name.endsWith('.jsonl') && d.name.includes('.compacted-')) compacted++
+      // 冷字段旁文件（<id>.cold.json，见 services/session-cold.ts）：不是会话文件，不算会话、也不读
+      //（它可能十几 MB，且解析出来没有 id；下游的会话导入会单独按规则搬它）。
+      if (isColdFileName(d.name)) continue
       if (!d.name.endsWith('.json') || d.name === '_index.json') continue
       sessions++
       try {
