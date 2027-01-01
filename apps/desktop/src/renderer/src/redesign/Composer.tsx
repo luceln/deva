@@ -3,13 +3,16 @@
  */
 import {
   memo,
+  useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore
 } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ChevronDown,
   Clock,
@@ -55,6 +58,7 @@ import {
   parseAvatarSpec
 } from '../components/humation'
 import { samePath, DEFAULT_PERSONA_ID, fill, AvatarStack, Avatar } from './shell-common'
+import { useAnchoredPopover } from './use-anchored-popover'
 import { GitWidget, WorkspaceMenu } from './GitWidget'
 // 模型与思考等级、上下文占用在同一块 ModelPanel 里（上游 9daa64f 重写）。
 // 二开的「模型失效标红 + 批量替换」已嫁接到上游三贴片形态上（见 ModelPanel.tsx）：失效时模型贴片换成
@@ -355,16 +359,106 @@ export function MemberProgressNotice({
             .map((i) => progressItemLine(i, t)),
           fill(t('cf.member.progressHint'), { owner: ownerName })
         ].join('\n')
-        return (
-          <div key={k} className="cf-mprogress">
-            <div className={`cf-mprogress__pill${faces.length ? '' : ' is-noface'}`} title={title}>
-              {faces.length > 0 && <AvatarStack personas={faces} size={18} plain />}
-              <span className="cf-mprogress__text">{text}</span>
-            </div>
-          </div>
-        )
+        return <MemberProgressPill key={k} text={text} tip={title} faces={faces} />
       })}
     </>
+  )
+}
+
+/**
+ * 一条进度胶囊 + 悬停提示。
+ *
+ * 不用原生 `title`：提示里带「已用 N 秒」，每秒更新会让 Chromium 把原生 tooltip 关掉再一次重开
+ * （title 属性一变就重置），悬停时看起来一闪一闪、不常驻（#273）。改成自绘只读浮层，复用看板 +N
+ * 提示的那套（portal + `useAnchoredPopover` + `.select-menu` 外壳 + 悬停宽限），鼠标从胶囊移到浮层上
+ * 也不关闭；「已用 N 秒」照旧每秒更新，但只是浮层里的文字变，浮层本身不卸载。
+ */
+function MemberProgressPill({
+  text,
+  tip,
+  faces
+}: {
+  text: string
+  tip: string
+  faces: Persona[]
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const pillRef = useRef<HTMLDivElement>(null)
+  const closeTimer = useRef<number | null>(null)
+  const tipId = useId()
+  const clearClose = useCallback((): void => {
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current)
+      closeTimer.current = null
+    }
+  }, [])
+  /** 悬停关闭的宽限（ms）：让指针从胶囊移到提示浮层上时不被判成「离开」而误关（同看板 +N）。 */
+  const scheduleClose = useCallback((): void => {
+    clearClose()
+    closeTimer.current = window.setTimeout(() => setOpen(false), 160)
+  }, [clearClose])
+  useEffect(() => clearClose, [clearClose])
+  const openTip = useCallback((): void => {
+    clearClose()
+    setOpen(true)
+  }, [clearClose])
+  return (
+    <div className="cf-mprogress">
+      <div
+        ref={pillRef}
+        className={`cf-mprogress__pill${faces.length ? '' : ' is-noface'}`}
+        aria-describedby={open ? tipId : undefined}
+        onMouseEnter={openTip}
+        onMouseLeave={scheduleClose}
+      >
+        {faces.length > 0 && <AvatarStack personas={faces} size={18} plain />}
+        <span className="cf-mprogress__text">{text}</span>
+      </div>
+      {open && pillRef.current && (
+        <MemberProgressTip
+          id={tipId}
+          anchor={pillRef.current}
+          text={tip}
+          onEnter={clearClose}
+          onLeave={scheduleClose}
+        />
+      )}
+    </div>
+  )
+}
+
+/** 进度胶囊的悬停提示浮层：portal 到 body，按胶囊定位，外壳复用 `.select-menu`（同看板提示浮层）。 */
+function MemberProgressTip({
+  id,
+  anchor,
+  text,
+  onEnter,
+  onLeave
+}: {
+  id: string
+  anchor: HTMLElement
+  text: string
+  onEnter: () => void
+  onLeave: () => void
+}): React.JSX.Element {
+  const { ref, pos } = useAnchoredPopover(anchor, onLeave, false)
+  return createPortal(
+    <div
+      ref={ref}
+      id={id}
+      role="tooltip"
+      className="select-menu cf-mprogress__tip"
+      style={{ position: 'fixed', top: pos.top, left: pos.left }}
+      onMouseEnter={onEnter}
+      onMouseLeave={onLeave}
+    >
+      {text.split('\n').map((line, i) => (
+        <div key={i} className="cf-mprogress__tipline">
+          {line}
+        </div>
+      ))}
+    </div>,
+    document.body
   )
 }
 

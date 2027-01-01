@@ -3064,6 +3064,19 @@ button.cf-rel__warnchip:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 进度胶囊的悬停提示浮层（#273）：外壳是产品的 `.select-menu`（自带边框 / 底色 / 圆角 / 阴影 / z-index），
+   这里只补限宽与逐行排版。用自绘浮层替掉原生 title，原生 title 会随「已用 N 秒」每秒重置而闪烁。 */
+.cf-mprogress__tip {
+  max-width: 360px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--fg-muted);
+}
+.cf-mprogress__tipline {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 
 /*
  * 高度可过渡的折叠块（见 redesign/shell-common.tsx Fold）：收起 = 行高 1fr → 0fr + 淡出，展开反之。内容裁在 .cf-fold__in 里；
