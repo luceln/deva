@@ -15,7 +15,7 @@
  *   hidecloseout `floatingCardIds` 漏掉 closeouts → 判据 2 的原位隐藏必须红
  *   noempty     PendingDock 去掉 `total === 0` 早退 → 判据 5 空态不占位必须红
  *   head-pad    （#174）卡头右内边距退回 8px → 判据 6 的「与下方一致」必须红
- *   title-cap   （#174）标题去掉 45% 上限 → 判据 6 的「标题占比 ≤ 一半」必须红
+ *   title-cap   （#274/#174）标题加回写死的 45% 上限 → 判据 6 的「省略号紧贴右侧动作」必须红
  *
  * 用法：node .deva/qa/check-pending-cards-collapsed.cjs [--break=openall|tier|hidecloseout|noempty|head-pad|title-cap]
  */
@@ -223,9 +223,9 @@ function patchMemory(args, contents) {
 }
 
 /**
- * #174 的反向注入只改内存里的 CSS（不动磁盘）：两条各退回到修之前的写法。
+ * #174 / #274 的反向注入只改内存里的 CSS（不动磁盘）：两条各退回到修之前的写法。
  *   head-pad   卡头右内边距退回 8px → 判据 6 的「与下方一致」必红
- *   title-cap  标题去掉 45% 上限 → 判据 6 的「标题占比 ≤ 一半」必红
+ *   title-cap  标题加回写死的 45% 上限 → #274 的「省略号紧贴右侧动作」必红（宽容器下省略号后空一大片）
  */
 function patchCssBreak(css) {
   if (BREAK === 'head-pad') {
@@ -234,9 +234,9 @@ function patchCssBreak(css) {
     return css.replace(a, '  padding: 0 8px 0 12px;\n  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, var(--border));')
   }
   if (BREAK === 'title-cap') {
-    const a = '  max-width: 45%;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;'
-    if (css.split(a).length - 1 !== 1) throw new Error('title-cap 锚点不唯一：.autotaskcard__ctitle 的 max-width')
-    return css.replace(a, '  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;')
+    const a = '时它跟着可用宽度自然收窄。 */\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;'
+    if (css.split(a).length - 1 !== 1) throw new Error('title-cap 锚点不唯一：.autotaskcard__ctitle 的 flex')
+    return css.replace(a, '时它跟着可用宽度自然收窄。 */\n  max-width: 45%;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;')
   }
   return css
 }
@@ -372,9 +372,11 @@ const measureHeadGeom = (page) =>
       actsGapRight: px(cr.right - ar.right),
       toggleGapRight: px(cr.right - tr.right),
       toggleInside: tr.right <= cr.right + 0.5 && tr.left >= cr.left,
-      /* 标题：真的截断（scrollWidth > clientWidth）、占卡头宽度的比例（要更短） */
+      /* 标题：真的截断（scrollWidth > clientWidth）、占卡头宽度的比例、省略后到右侧动作的间隙（#274 核心：
+         省略应发生在实际可用宽度的尽头，省略号与右侧动作之间不许还空一大截） */
       titleClipped: title.scrollWidth > title.clientWidth + 1,
       titleRatio: px(tir.width / hr.width),
+      titleGapToActs: px(ar.left - tir.right),
       titleFlex: ts.flexGrow + '/' + ts.flexShrink + '/' + ts.flexBasis,
       actsShrink: getComputedStyle(acts).flexShrink,
       cardOverflow: card.scrollWidth > card.clientWidth + 1,
@@ -457,9 +459,9 @@ async function main() {
           )
         else
           chk(
-            g && (g.titleRatio > 0.5 || !g.titleClipped),
-            '判据 6 能红：标题去掉 45% 上限后吃掉半行以上 / 不再提前省略',
-            `ratio=${g?.titleRatio} clipped=${g?.titleClipped}`
+            g && (g.titleGapToActs > 10 || !g.titleClipped),
+            '判据 6 能红：标题加回 45% 上限后，省略号到右侧动作之间空一大片（或不再省略）',
+            `gapToActs=${g?.titleGapToActs} clipped=${g?.titleClipped} ratio=${g?.titleRatio}`
           )
       }
       console.log(`\n结论[反向验证（期望红）]：${fails.length ? 'FAIL' : 'PASS'} —— ${pass} PASS, ${fails.length} FAIL`)
@@ -673,9 +675,9 @@ async function main() {
         `gap=${headGeom.actsGapRight} 需 ≥ ${headGeom.bodyPadR}`
       )
       chk(
-        headGeom.titleClipped && headGeom.titleRatio <= 0.5,
-        '#174 长标题提前省略（标题占卡头宽度 ≤ 一半），给右侧动作留空间',
-        `clipped=${headGeom.titleClipped} ratio=${headGeom.titleRatio}`
+        headGeom.titleClipped && headGeom.titleGapToActs <= 10 && headGeom.titleGapToActs >= 0,
+        '#274 长标题按实际可用宽度省略：省略号紧贴右侧动作（间隙 ≤ gap 容差），不提前留一大片空白',
+        `clipped=${headGeom.titleClipped} gapToActs=${headGeom.titleGapToActs}`
       )
       chk(headGeom.actsShrink === '0', '#174 右侧动作组 flex-shrink: 0（任何标题长度都不被压缩）', headGeom.actsShrink)
       chk(!headGeom.cardOverflow, '#174 卡头无横向溢出', `overflow=${headGeom.cardOverflow}`)
@@ -695,6 +697,11 @@ async function main() {
       `cardW=${narrowGeom?.cardW} inside=${narrowGeom?.toggleInside} overflow=${narrowGeom?.cardOverflow}`
     )
     chk(!!narrowGeom && narrowGeom.titleClipped, '#174 窄容器：长标题仍省略', `clipped=${narrowGeom?.titleClipped}`)
+    chk(
+      !!narrowGeom && narrowGeom.titleGapToActs <= 10 && narrowGeom.titleGapToActs >= 0,
+      '#274 窄容器：省略号同样紧贴右侧动作（不提前留白）',
+      `gapToActs=${narrowGeom?.titleGapToActs}`
+    )
     await page.screenshot({ path: path.join(OUT, 'head-174-narrow.png'), fullPage: true })
     await page.evaluate(() => {
       document.querySelector('#dock-host').style.width = ''

@@ -3894,21 +3894,25 @@ button.mx-dl__line:hover {
   font-weight: 600;
 }
 .mx .mx-bg__sub {
-  display: flex;
+  /* 两段文本按实际可用宽度分配（同桌面 #274/#275 去掉写死上限的思路）：每段按内容占宽（auto 列），
+     放不下时一起收缩，短的一方保住内容、长的一方把剩余宽度用完再省略，不在中间留大片空白。
+     用 auto 列而非定死两列，单段（只有 agent 或只有 step）时也能占满整行再省略。 */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
+  justify-content: start;
   gap: 6px;
   min-width: 0;
   font-size: 12px;
   color: var(--fg-subtle);
 }
 .mx .mx-bg__agent {
-  flex: none;
-  max-width: 45%;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .mx .mx-bg__step {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3967,11 +3971,18 @@ button.mx-dl__line:hover {
   overflow-wrap: anywhere;
 }
 .mx .mx-bg__imeta {
-  display: flex;
-  flex-wrap: wrap;
+  /* 同 `.mx-bg__sub`：agent 与状态文字按实际可用宽度分配，不再写死 agent 的 45% 上限。 */
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: auto;
+  justify-content: start;
   gap: 6px;
   font-size: 12px;
   color: var(--fg-subtle);
+}
+.mx .mx-bg__state-txt {
+  /* 状态文字是固定短词（进行中 / 已结束）：不折行，auto 列的最小宽度就是整词，不会被挤成多行。 */
+  white-space: nowrap;
 }
 .mx .mx-bg__state-txt.is-running {
   color: var(--accent);
