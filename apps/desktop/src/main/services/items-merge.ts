@@ -68,6 +68,11 @@ export interface MergeSession {
   pending: boolean
   /** 当前清单；没有就是空形状（`id` 为 `''`、`items` 为 `[]`）。 */
   todos: MergeTodos
+  /**
+   * 最近一份清单已全部完成、且没被取消（`todos.ts` 的 `todoStateSummaryOf().done`）——
+   * 「已完成」组里 reason `todos` 那一支据此判定（总览只读索引后由索引带过来，不再读会话文件）。
+   */
+  todosDone: boolean
 }
 
 /** 一条事项（合并前是聚合行，合并后是同形状的输出——所以输出可再喂回 `mergeItems`）。 */

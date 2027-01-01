@@ -27,7 +27,9 @@ import {
   cachedSession,
   getSession,
   listSessions,
-  peekReqProposals,
+  markPendingReq,
+  peekPendingReq,
+  persistIndex,
   save as saveProject,
   sessionStamp,
   type StoredNotice,
@@ -742,21 +744,39 @@ export function pendingReqBlocks(s: Pick<StoredSession, 'messages' | 'reqproposa
 /**
  * 主对话可见的成员会话待决需求卡投影（#144）：按 `meta.parentId === mainSessionId` 归属匹配，
  * 而不是只看 `p.sessionId === sessionId`。返回项带成员会话 `sid`，处置与回执仍落原成员会话。
- * 只扫有 pending 边车的成员会话（`peekReqProposals` 先过滤），不把所有历史载入内存。
+ *
+ * 主对话的成员名单与各成员有没有待决卡都取自**会话索引**（`listSessions`），不为它们载入主对话 / 读盘：
+ * 索引里 `pendingReq === false` 且不在 `sessionCache` 里的成员会话**一个文件都不开**（同
+ * `remote/web/requests.ts` 的 #193 口径）；`undefined`（旧索引 / 还没回填）与 `true` 才走读盘 / 载入。
+ * 旧索引缺 `pendingReq` 时读一次盘回填进索引（`markPendingReq` + 末尾 `persistIndex()` 一次），
+ * 读不出来的不回填、下次再试（`undefined` 不能当成「没有」）。在内存里的会话不能按索引跳过：
+ * `registerReqProposal` 只改内存边车，新登记的卡要等这一轮保存才刷进索引。
  */
 export function pendingMemberReqBlocks(mainSessionId: string): PendingMemberReq[] {
-  const main = getSession(mainSessionId)
+  const all = listSessions()
+  const main = all.find((m) => m.id === mainSessionId)
   const names = new Map((main?.members ?? []).map((m) => [m.sessionId, m.name]))
   const out: PendingMemberReq[] = []
-  for (const meta of listSessions()) {
+  let backfilled = false
+  for (const meta of all) {
     if (meta.parentId !== mainSessionId) continue
-    const props = peekReqProposals(meta.id)
-    if (!props || !Object.values(props).some((e) => e?.status === 'pending')) continue
-    const s = cachedSession(meta.id) ?? getSession(meta.id)
+    const cached = cachedSession(meta.id)
+    // 索引已确定没有待确认卡、且这条会话也不在内存里 → 不必开文件。
+    if (meta.pendingReq === false && !cached) continue
+    // 索引说「有」就直接载入重建（省一次整份读盘的探测）；没回填 / 说没有时先只读边车判一次。
+    if (meta.pendingReq !== true) {
+      const pending = peekPendingReq(meta.id)
+      // 读不出来（文件不在 / 解析失败）：跳过且不回填，下次仍会重试（同 #193）。
+      if (pending === undefined) continue
+      if (markPendingReq(meta.id, pending)) backfilled = true
+      if (!pending) continue
+    }
+    const s = cached ?? getSession(meta.id)
     if (!s?.reqproposals) continue
     const memberName = names.get(meta.id) || meta.title || meta.id
     for (const block of pendingReqBlocks(s)) out.push({ sid: meta.id, memberName, block })
   }
+  if (backfilled) persistIndex()
   return out
 }
 

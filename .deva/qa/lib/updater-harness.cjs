@@ -39,6 +39,16 @@ const WEB = path.join(SVC, 'remote', 'web')
 const SHARED = path.join(SRC, 'shared')
 const STUB = path.join(QA, 'stub-electron.cjs')
 
+/**
+ * `./chat-store` 的桩：`board-store` / `board-merge` 只从它取会话标题（`cachedSession` / `sessionMetaOf`）
+ * 与既有调用（`getSession`）。判据不跑真会话，三者都返回 null（`?.title` 落到 undefined）。
+ * 产品里 `board-store.ts` 的 import 一变，这里只改一处，免得 5 份桩逐份补导出漏掉一份。
+ */
+const CHAT_STORE_STUB =
+  'export function getSession(): any { return null }\n' +
+  'export function cachedSession(): any { return null }\n' +
+  'export function sessionMetaOf(): any { return null }\n'
+
 /** 取 `--break=<name>` 里的名字（没有就空串）。 */
 function breakArg(argv = process.argv) {
   return (argv.find((a) => a.startsWith('--break')) || '').split('=')[1] || ''
@@ -280,7 +290,7 @@ async function buildBundle({ outDir, entryCode, stubs, BREAK, BREAKS, extraPlugi
 async function buildToolSpecsBundle({ outDir, BREAK, BREAKS, extraPlugins }) {
   const stubPath = path.join(outDir, 'chat-store-stub.ts')
   fs.mkdirSync(outDir, { recursive: true })
-  if (!fs.existsSync(stubPath)) fs.writeFileSync(stubPath, 'export function getSession(): any { return null }\n')
+  fs.writeFileSync(stubPath, CHAT_STORE_STUB)
   const stubChatStore = {
     name: 'stub-chat-store',
     setup(b) {
@@ -392,6 +402,7 @@ module.exports = {
   WEB,
   SHARED,
   STUB,
+  CHAT_STORE_STUB,
   breakArg,
   makeTempHome,
   createReporter,

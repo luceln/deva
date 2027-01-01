@@ -46,6 +46,7 @@ import type {
   AskResponse,
   PlanResponse,
   TodoState,
+  TodoItem,
   MountResponse,
   PendingMemberReq,
   DispatchResponse,
@@ -198,6 +199,27 @@ export interface ChatSessionMeta {
    * 只给主进程的 `plus_requests` 聚合扫描用来跳过读盘，渲染层不读它。
    */
   pendingReq?: boolean
+  /**
+   * 有没有一轮对话（至少一条 user / assistant 消息）。**仅主进程消费**：`items:overview` 只读索引时
+   * 用它判可见性（与 `chat-store.ts` 的 `ChatSessionMeta.hasDialogue` 对齐）。
+   */
+  hasDialogue?: boolean
+  /**
+   * 清单状态摘要。**仅主进程消费**：`items:overview` 只读索引时据此判「准备做 / 已完成」，与
+   * `chat-store.ts` 的 `ChatSessionMeta.todoState`（类型 `todos.ts` 的 `TodoStateSummary`）对齐。
+   * 缺省 = 旧索引尚未回填，**不能当成没有清单**。
+   */
+  todoState?: SessionTodoStateSummary
+}
+
+/** 与 `main/services/todos.ts` 的 `TodoStateSummary` 对齐（preload 不能 import 主进程，故镜像一份）。 */
+export interface SessionTodoStateSummary {
+  /** 进行中的清单；没有时 `id` / `title` 为 `''`、`items` 为 `[]`。 */
+  id: string
+  title: string
+  items: TodoItem[]
+  /** 最近一份清单已全部完成、且没被取消。 */
+  done: boolean
 }
 
 /** 项目成员（与 services/members.ts 的 MemberRef 对齐）。 */

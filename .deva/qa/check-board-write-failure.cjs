@@ -38,6 +38,7 @@ const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
 const SRC_MAIN = path.join(REPO, 'apps', 'desktop', 'src', 'main', 'services')
 const STUB = path.join(QA, 'stub-electron.cjs')
+const { CHAT_STORE_STUB } = require('./lib/updater-harness.cjs')
 const MODE = process.argv[2] || ''
 const BREAK = (process.argv.find((a) => a.startsWith('--break=')) || '').slice('--break='.length) || process.env.QA_BREAK || ''
 const BUNDLE_DIR = path.join(QA, 'dist', 'board-write-failure')
@@ -103,7 +104,7 @@ async function buildBundle() {
   )
   /* 判据不碰会话：`./chat-store` 换成空桩，免得把会话那一整串模块拖进来。 */
   const chatStub = path.join(BUNDLE_DIR, 'chat-store-stub.ts')
-  fs.writeFileSync(chatStub, 'export function getSession(): any { return null }\n')
+  fs.writeFileSync(chatStub, CHAT_STORE_STUB)
   const plugins = [
     {
       name: 'stub-chat-store',

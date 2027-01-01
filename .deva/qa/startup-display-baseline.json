@@ -1,0 +1,10 @@
+{
+  "note": "改动前（HEAD）用同一合成 21MB 会话跑 displayOf 投影得到的 sha256；判据 check-startup-no-full-load.cjs 用它做回归对比。",
+  "session": "sess-big",
+  "sha256": "50617348b242e37f6b9d74a95a123099a9d415a6e6333b0a32114b58e0eaa070",
+  "messageCount": 42,
+  "todoItems": 3,
+  "reqBlocks": 1,
+  "title": "回归基线会话 sess-big",
+  "projectionBytes": 22002754
+}

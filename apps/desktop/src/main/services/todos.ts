@@ -85,6 +85,43 @@ export function todoState(entries: TodoEntry[] = [], cancelled: string[] = []): 
   return { active: activeTodoList(entries, cancelled) }
 }
 
+/**
+ * 清单状态摘要（写进会话索引 `ChatSessionMeta.todoState`，字段名 `todoState` 沿用）：`items:overview`
+ * 只读索引时据此判「准备做（还有未完成清单）」与「已完成（最近一份清单全做完）」，不再逐个读会话文件。
+ *
+ * 类型名带 `State`（`TodoStateSummary`）是为了跟 `todoState()`（返回 `{ active }`）分开——两者同名不同形，
+ * 以前都叫 todoState 容易混。
+ *
+ * 两件事都从**同一份日志**折出来，口径与 `activeTodoList`（进行中的清单）和总览原先逐个读会话文件时
+ * 判「已全部完成」的规则完全一致——索引里记的就是这份结论，调用方不要再自己折一遍。
+ */
+export interface TodoStateSummary {
+  /** 进行中的清单（`activeTodoList`）；没有时 `id` / `title` 为 `''`、`items` 为 `[]`。 */
+  id: string
+  title: string
+  items: TodoItem[]
+  /** 最近一份清单已全部完成、且没被取消（`activeTodoList` 为 null 时才算）。 */
+  done: boolean
+}
+
+/** 由写入日志折出清单状态摘要（见 `TodoStateSummary`）。纯函数：同一输入连调两次逐字段一致。 */
+export function todoStateSummaryOf(entries: TodoEntry[] = [], cancelled: string[] = []): TodoStateSummary {
+  const active = activeTodoList(entries, cancelled)
+  const last = [...entries].reverse().find((t) => typeof t.id === 'string' && t.id !== '')
+  const done =
+    active === null &&
+    !!last &&
+    !cancelled.includes(last.id) &&
+    (last.items ?? []).length > 0 &&
+    (last.items ?? []).every((x) => x.status === 'completed')
+  return {
+    id: active?.id ?? '',
+    title: active?.title ?? '',
+    items: active ? active.items.map((x) => ({ content: x.content, status: x.status })) : [],
+    done
+  }
+}
+
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
 
 /** 解析 todo_write 入参；不合法返回给模型看的错误说明。 */

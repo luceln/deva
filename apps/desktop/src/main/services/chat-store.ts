@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync
 } from 'fs'
 import { join } from 'path'
@@ -23,6 +24,7 @@ import type { CheckpointRec } from './checkpoints'
 import type { MemberVerdict, NoticeCode, ReqProposalEntry } from '../../shared/chat-protocol'
 import type { MemberRef } from './members'
 import type { TodoEntry } from './todos'
+import { todoStateSummaryOf, type TodoStateSummary } from './todos'
 import type { PromptShape } from './context-breakdown'
 
 /**
@@ -377,6 +379,22 @@ export interface ChatSessionMeta {
   preview?: string
   /** 预览那句是谁说的（手机列表给用户消息加「我：」）。与 `preview` 一起写入。 */
   previewRole?: 'user' | 'assistant'
+  /**
+   * 这条会话里有没有一轮对话（至少一条 `user` / `assistant` 消息）——`items:overview` 只读索引判
+   * 「可见会话」用，与 `peekSessionLite` 同一口径（`hasDialogueMessages`）。
+   *
+   * `undefined` = 旧索引还没回填，**不能当成「没有」**：调用方读一次盘回填（见 `backfillOverviewFields`）。
+   */
+  hasDialogue?: boolean
+  /**
+   * 清单状态摘要（`todos.ts` 的 `todoStateSummaryOf`：进行中的清单 + 「最近一份已全部完成」标记）——
+   * `items:overview` 只读索引判「准备做 / 已完成」用，不再逐个读会话文件（以前 18 个窗口内会话
+   * 116MB，冷启动 6.5 秒）。类型是 `TodoStateSummary`，别跟 `todos.ts` 的 `todoState()`（返回
+   * `{ active }`）混。
+   *
+   * `undefined` = 旧索引还没回填，**不能当成「没有清单」**：调用方读一次盘回填（见 `backfillOverviewFields`）。
+   */
+  todoState?: TodoStateSummary
 }
 
 /**
@@ -420,6 +438,12 @@ function indexPath(): string {
 const sessionCache = new Map<string, StoredSession>()
 // id -> 元信息（左侧列表的真源，内存态）。ensureSession 即时写入、save 落盘；null = 尚未载入。
 let indexCache: Map<string, ChatSessionMeta> | null = null
+/*
+ * 回填 `hasDialogue` / `todoState` 失败过的会话：`id → "<mtimeMs>:<size>"`（进程内负缓存，见
+ * `backfillOverviewFields`）。同一份读不出来的文件（例如损坏的 21MB 会话）不每次总览都重读一遍；
+ * 文件变了（指纹不同）或进程重启后就再试。不落盘，也不代表「没有对话 / 没有清单」。
+ */
+const overviewBackfillFailed = new Map<string, string>()
 
 /*
  * 会话对象的「改动戳」：每次 saveOutcome 给它换一个新号。`chat-display.ts` 的展示投影缓存
@@ -438,6 +462,17 @@ export function sessionStamp(s: StoredSession): number {
 function hasPendingReq(props: StoredSession['reqproposals']): boolean {
   if (!props || typeof props !== 'object' || Array.isArray(props)) return false
   return Object.values(props).some((e) => e?.status === 'pending')
+}
+
+/**
+ * 会话对象 → 清单日志与取消表（形状不对一律当空）。
+ * `peekTodos` / `metaOf` / `backfillOverviewFields` 共用这一份取值口径，别各自判 `Array.isArray`。
+ */
+function todoLogOf(s: Pick<StoredSession, 'todos' | 'todoCancelled'>): { todos: TodoEntry[]; cancelled: string[] } {
+  return {
+    todos: Array.isArray(s.todos) ? s.todos : [],
+    cancelled: Array.isArray(s.todoCancelled) ? s.todoCancelled : []
+  }
 }
 
 /** 列表第二行预览最多保留多少字（超出加省略号）。 */
@@ -469,6 +504,7 @@ export function previewOf(s: Pick<StoredSession, 'messages'>): { text: string; r
 
 function metaOf(s: StoredSession): ChatSessionMeta {
   const pv = previewOf(s)
+  const todoLog = todoLogOf(s)
   return {
     id: s.id,
     title: s.title,
@@ -489,7 +525,9 @@ function metaOf(s: StoredSession): ChatSessionMeta {
     ...(typeof s.lastActivityText === 'string' && s.lastActivityText ? { lastActivityText: s.lastActivityText } : {}),
     pendingReq: hasPendingReq(s.reqproposals),
     preview: pv.text,
-    ...(pv.role ? { previewRole: pv.role } : {})
+    ...(pv.role ? { previewRole: pv.role } : {}),
+    hasDialogue: hasDialogueMessages(s.messages),
+    todoState: todoStateSummaryOf(todoLog.todos, todoLog.cancelled)
   }
 }
 
@@ -846,6 +884,14 @@ export function listSessions(): ChatSessionMeta[] {
     .sort((a, b) => b.updatedAt - a.updatedAt)
 }
 
+/**
+ * 取某会话的索引条目（不读会话文件、不载入 `sessionCache`）。
+ * 索引里没有这条（还没落盘 / 已删除）→ undefined。
+ */
+export function sessionMetaOf(id: string): ChatSessionMeta | undefined {
+  return ensureIndex().get(id)
+}
+
 /** 取某对话全量（id 全局唯一）。 */
 export function getSession(id: string): StoredSession | undefined {
   return loadSessionFile(id)
@@ -863,36 +909,35 @@ export function cachedSession(id: string): StoredSession | undefined {
 }
 
 /**
- * 只取某对话的待办日志与取消表（`items:overview` 用）。
+ * 只取某对话的待办日志与取消表（`items:overview` 改读索引 `todoState` 后生产代码已无调用方）。
+ *
+ * **保留不动**：判据的反向注入（`--break`）按函数名引用它，删掉会让注入点失效。
  *
  * ## 为什么不用 `getSession`
  *
- * `getSession` 会把**整条对话**（含全部消息）读进 `sessionCache` 常驻。总览要遍历用户所有会话，
- * 用它等于「点一下总览，把全部历史塞进内存」——几百条会话就是几百 MB 常驻，而且永不释放。
- * 这里只解析文件、只取两个字段，解析出来的对象用完即弃（不进 `sessionCache`）。
+ * `getSession` 会把**整条对话**（含全部消息）读进 `sessionCache` 常驻，旁路判清单用它等于把全部历史塞进
+ * 内存常驻。这里只解析文件、只取两个字段，解析出来的对象用完即弃（不进 `sessionCache`）。
  *
  * ## 边界
  *
  * - 已在缓存里的会话直接读缓存（不重复读盘）：它就在内存里，何必再读一次文件。
- * - 文件不存在 / 解析失败 / 字段形状不对 → 空值。**总览是只读旁路，不该因为它报错**：
- *   一条坏会话文件拖垮整张总览，比少一行清单更糟。
- * - 读的是**磁盘上的现值**，与缓存里的对象可能差一步（缓存里刚写、还没落盘）：那种时候会话正在跑，
- *   调用方（总览）本来就会把 `running` 标出来，清单落后一步不影响判断。
+ * - 文件不存在 / 解析失败 / 字段形状不对 → 空值。**只读旁路，不该因为一条坏会话报错**。
  */
 export function peekTodos(id: string): { todos: TodoEntry[]; cancelled: string[] } {
   const cached = sessionCache.get(id)
-  if (cached) return { todos: cached.todos ?? [], cancelled: cached.todoCancelled ?? [] }
+  if (cached) return todoLogOf(cached)
   try {
     const s = JSON.parse(readFileSync(fileForId(id), 'utf8')) as StoredSession
-    return {
-      todos: Array.isArray(s?.todos) ? s.todos : [],
-      cancelled: Array.isArray(s?.todoCancelled) ? s.todoCancelled : []
-    }
+    return todoLogOf(s ?? ({} as StoredSession))
   } catch {
     return { todos: [], cancelled: [] }
   }
 }
 
+/**
+ * 只取某对话有没有一轮对话（`hasDialogueMessages`）。同 `peekTodos`：`items:overview` 改读索引
+ * `hasDialogue` 后生产代码已无调用方，**保留不动**（判据反向注入按名引用它）。
+ */
 export function peekSessionLite(id: string): { hasDialogue: boolean } {
   const cached = sessionCache.get(id)
   if (cached) return { hasDialogue: hasDialogueMessages(cached.messages) }
@@ -992,6 +1037,61 @@ export function backfillPreview(id: string): boolean {
     }
   }
   indexCache!.set(id, { ...m, preview: pv.text, ...(pv.role ? { previewRole: pv.role } : {}) })
+  return true
+}
+
+/**
+ * 给旧索引里缺 `hasDialogue` / `todoState` 的那一条补上（`items:overview` 只读索引用，同 #193 的
+ * `markPendingReq` / #219 的 `backfillPreview` 一个模式）：读一次会话文件（或内存缓存）算这两个字段，
+ * 写回内存索引。**不落盘**（调用方回填完一批再 `persistIndex()` 一次）。返回是否真有变化。
+ *
+ * - 已在 `sessionCache` 里的会话直接读缓存，不重复读盘。
+ * - 文件不存在 / 解析失败 / 连 `messages` 都不是数组 → **不回填**（返回 false）：
+ *   把「读不出来」当成「没有对话 / 没有清单」，那条会话会在总览里永久消失。**读不出来的原样重试会有
+ *   代价**（损坏的 21MB 会话每次总览都重读一遍），所以按 `id → mtime:size` 指纹记一条进程内负缓存
+ *   （`overviewBackfillFailed`）：同一份文件跳过不读，文件变了或进程重启后再试；负缓存不落盘、
+ *   也不写进索引。
+ * - 只读主文件，**不读拆分文件（compacted jsonl）**：与 `peekSessionLite` / `peekTodos` 同口径
+ *   （清单与取消表是顶层边车，本来就不拆；`hasDialogue` 看主文件里模型还看得到的那段）。
+ * - 索引里没有这条 / 两个字段都已有 → 不动。
+ */
+export function backfillOverviewFields(id: string): boolean {
+  const m = indexCache?.get(id)
+  if (!m || (m.hasDialogue !== undefined && m.todoState !== undefined)) return false
+  const cached = sessionCache.get(id)
+  let s: StoredSession
+  if (cached) s = cached
+  else {
+    const path = fileForId(id)
+    let fingerprint: string
+    try {
+      const st = statSync(path)
+      fingerprint = `${st.mtimeMs}:${st.size}`
+    } catch {
+      // 文件不在：一个 stat 而已，不必负缓存；下次（文件出现后）仍会重试。
+      return false
+    }
+    // 同一份（mtime + size 没变）读不出来的文件：跳过整份读盘，等文件变了或重启后再试。
+    if (overviewBackfillFailed.get(id) === fingerprint) return false
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8')) as StoredSession
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.messages)) {
+        overviewBackfillFailed.set(id, fingerprint)
+        return false
+      }
+      s = parsed
+    } catch {
+      overviewBackfillFailed.set(id, fingerprint)
+      return false
+    }
+    overviewBackfillFailed.delete(id)
+  }
+  const todoLog = todoLogOf(s)
+  indexCache!.set(id, {
+    ...m,
+    hasDialogue: hasDialogueMessages(s.messages),
+    todoState: todoStateSummaryOf(todoLog.todos, todoLog.cancelled)
+  })
   return true
 }
 

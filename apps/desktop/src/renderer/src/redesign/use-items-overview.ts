@@ -19,7 +19,9 @@ import type { SentenceOverview } from '../../../shared/items-overview'
  *
  * 去 AI 摘要后（#76）主进程没有后台生成，也就没有「生成完推一次」的变更通道：这四个时机就是全部。
  *
- * 不做定时轮询：这条 IPC 要逐个读会话的清单文件（`peekTodos`），比看一个徽标昂贵得多。
+ * 不做定时轮询：一次重取要读会话索引 `_index.json` 与看板数据（`board.json`）并过一遍窗口内所有会话，
+ * 不便宜。主进程已不读会话文件，`hasDialogue` / `todoState` 都在索引里（见 `items-overview.ts`），
+ * 「逐个读会话清单文件」是旧实现。
  * `seqRef` 保证并发重取只认最后一次。
  *
  * ## 失败怎么办

@@ -52,12 +52,15 @@
  *    窗口天数直接用 `WINDOW_DAYS = STALE_DAYS`。
  * 3. **已移除的卡（回收站 `discardedAt`）不进任何组**；`cancel` 列的卡不进任何组。
  *
- * ## 为什么不读整个会话文件
+ * ## 只读会话索引，不读会话文件
  *
- * `chat:list-sessions` 只回 `ChatSessionMeta`（`chat-store.ts:261`），**不含 todos**；清单在会话文件里。
- * 所以只能在主进程逐个读。读的是 `peekTodos()` / `peekSessionLite()` 而不是 `getSession()`：
- * 后者会把整条对话塞进 `sessionCache` 常驻，几百条会话就是几百 MB。解析结果按 `<会话 id>@<updatedAt>`
- * 记在 `todoMemo` 里，只有会话真的变了才重读；没被本轮用到的键当场清掉。
+ * 要判的只有两件事：这条会话有没有对话（`hasDialogue`）、它的清单现状（`todoState`）。两样都已写进
+ * `ChatSessionMeta`（`chat-store.ts` 的 `metaOf`，口径与 `peekSessionLite` / `activeTodoList` 同一份实现）。
+ * 以前它们不在索引里，只能逐个 `peekTodos()` / `peekSessionLite()` 整份 `readFileSync + JSON.parse`：
+ * 本机 18 个窗口内会话 116MB，冷启动实测 6.5 秒、热 2.6 秒。现在一个会话文件都不读，只剩索引 + `board.json`。
+ *
+ * 旧索引缺这两个字段时按 #193 `pendingReq` 的现成模式「读一次盘再回填」（`backfillOverviewFields`），
+ * 回填完 `persistIndex()` 一次；`undefined` 不能当成「没有」。
  */
 import { ipcMain } from 'electron'
 import type { BoardCard, BoardColumn } from '../../shared/board-protocol'
@@ -71,7 +74,7 @@ import { listClosed } from './board-archive'
 import { STALE_DAYS } from './board-record-gaps'
 import { allCards, isClosed } from './board-store'
 import { busySessions } from './chat-locks'
-import { listSessions, peekSessionLite, peekTodos } from './chat-store'
+import { backfillOverviewFields, listSessions, persistIndex, type ChatSessionMeta } from './chat-store'
 import { pendingAsk, pendingDispatch, pendingMount, pendingPlan } from './chat-state'
 import {
   mergeItems,
@@ -81,7 +84,6 @@ import {
   type MergeTodos
 } from './items-merge'
 import { findTaskBySession } from './tasks'
-import { activeTodoList } from './todos'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -91,29 +93,8 @@ const WINDOW_DAYS = STALE_DAYS
 /** 已动工的看板列（进「正在做」）；其余未结未取消的列（待澄清 / 澄清确认）进「准备做」。 */
 const DOING_COLUMNS: ReadonlySet<BoardColumn> = new Set<BoardColumn>(['planned', 'building'])
 
-/**
- * `<会话 id>@<updatedAt>` → 折叠出的清单。
- *
- * 为什么键里带 `updatedAt`：会话每次保存都会刷它，所以「键还在」就等于「清单没变」；
- * 会话一变，旧键自然失效、下一轮被清掉。不用 `mtime` 是因为索引里已经有 `updatedAt`，不必多一次 stat。
- */
-const todoMemo = new Map<string, MergeTodos>()
-
-/** 折叠清单：**复用 `todos.ts` 的 `activeTodoList()`**，与对话流里那枚胶囊同一处实现。 */
-function todosOf(sessionId: string, updatedAt: number, used: Set<string>): MergeTodos {
-  const key = `${sessionId}@${updatedAt}`
-  used.add(key)
-  const hit = todoMemo.get(key)
-  if (hit) return hit
-  const { todos, cancelled } = peekTodos(sessionId)
-  const list = activeTodoList(todos, cancelled)
-  /* 只下发展示要用的两样：清单名与条目（`createdAt` / `updatedAt` 总览里没人看）。 */
-  const out: MergeTodos = list
-    ? { id: list.id, title: list.title, items: list.items.map((x) => ({ content: x.content, status: x.status })) }
-    : { id: '', title: '', items: [] }
-  todoMemo.set(key, out)
-  return out
-}
+/** 没有进行中清单时的空形状（`MergeSession.todos`）。 */
+const NO_TODOS: MergeTodos = { id: '', title: '', items: [] }
 
 /**
  * 整卡「最近活动」时刻（epoch ms）——**四者的最大值**：
@@ -184,10 +165,12 @@ function sessionActivityAt(m: { updatedAt: number; lastActivityAt?: number }): n
  * 为什么排除定时任务（`findTaskBySession` 非 null 的会话）：任务会话每跑一次就刷一次 `updatedAt`，
  * 留在最近事项里等于把自动跑的任务冒充成「你在推进的事」。
  */
-function isVisibleSession(m: { id: string; updatedAt: number; lastActivityAt?: number }, now: number): boolean {
+function isVisibleSession(m: ChatSessionMeta, now: number): boolean {
   if (now - sessionActivityAt(m) > WINDOW_DAYS * DAY_MS) return false
   if (findTaskBySession(m.id)) return false
-  return peekSessionLite(m.id).hasDialogue
+  /* `hasDialogue === true` 才算：`undefined`（旧索引且回填失败）按不可见处理，与以前
+     `peekSessionLite` 读不出来返回 false 同口径。 */
+  return m.hasDialogue === true
 }
 
 /** 一行事项的键：`card:<id>` / `session:<id>`（全局唯一，界面直接用）。 */
@@ -285,7 +268,7 @@ function sessionItemOf(
       daysAgo: daysAgoOf(last.at, now)
     }
   }
-  if (s.todos.id === '' && peekTodosDone(s.id)) {
+  if (s.todos.id === '' && s.todosDone) {
     return {
       key: sessionKey(s.id),
       state: 'done',
@@ -314,19 +297,6 @@ function sessionItemOf(
     sessions: [s],
     daysAgo: s.daysAgo
   }
-}
-
-/** 会话里有没有一份「已全部完成」的清单（`activeTodoList` 为 null 且有清单日志、最近一份清单全完成）。 */
-function peekTodosDone(sessionId: string): boolean {
-  const { todos, cancelled } = peekTodos(sessionId)
-  /* `activeTodoList` 非 null = 有未完成清单（那是「准备做」）；为 null 且日志非空 = 要么清单全完成、
-     要么被取消。被取消的不算「刚完成」。`cancelled` 记的是取消掉的清单 id，最后一份清单若在 cancelled
-     里就不是「完成」。 */
-  if (activeTodoList(todos, cancelled) !== null) return false
-  const last = [...todos].reverse().find((t) => typeof t.id === 'string' && t.id !== '')
-  if (!last) return false
-  if (cancelled.includes(last.id)) return false
-  return (last.items ?? []).length > 0 && (last.items ?? []).every((x) => x.status === 'completed')
 }
 
 /** 卡 → 事项（`cards` 由调用方给出：归类事项带全部子孙卡）。 */
@@ -377,12 +347,32 @@ function cardsOf(root: MergeCard, children: Map<string, MergeCard[]>): MergeCard
 /**
  * 聚合最近 7 天的事项。`now` 可注入（判据要把时间推后验证「7 天」这条线）。
  *
- * 纯读取：只读看板 / 会话 / 清单与内存态（`busySessions` / `pending*`），不写任何文件、不发任何模型请求；
- * 同一事实输入连调两次结果逐字段一致。
+ * 只读：看板 / 会话索引与内存态（`busySessions` / `pending*`），**不读会话文件**、不发任何模型请求；
+ * 同一事实输入连调两次结果逐字段一致。唯一的落盘写是旧索引缺 `hasDialogue` / `todoState` 时的回填
+ * （#193 `pendingReq` 同一模式，写派生索引一次；之后这本索引就够用，函数纯读）。
  */
 export function collectItemsOverview(now: number = Date.now()): SentenceOverview {
-  const used = new Set<string>()
-  const allSessions = listSessions()
+  let allSessions = listSessions()
+  /*
+   * 旧索引缺 `hasDialogue` / `todoState`（升级前写下的索引）：逐条读一次会话文件回填，回填完统一落盘
+   * 一次（#193 `pendingReq` 同一模式，一次迁移之后这本索引就够用）。读不出来的不回填
+   * （`backfillOverviewFields` 返回 false），下次仍会重试——把「读不出」当成「没有对话 / 没有清单」，
+   * 那条会话会在总览里永久消失。
+   */
+  let backfilled = false
+  for (const m of allSessions) {
+    if (m.hasDialogue === undefined || m.todoState === undefined) {
+      if (backfillOverviewFields(m.id)) backfilled = true
+    }
+  }
+  if (backfilled) {
+    /*
+     * 返回值丢弃（与 #193 同形）：写失败不回滚内存索引（内存里已是回填后的值），dirty 也还在，
+     * 下一次保存任何会话落索引时会把整份重写；进程重启后若文件仍未落盘，总览按旧索引再回填一次。
+     */
+    persistIndex()
+    allSessions = listSessions()
+  }
 
   /*
    * 成员会话的「刚交差」唯一来源：主对话 `members[].last`（`recordConclusion()` 每轮成员回合收尾写的
@@ -399,18 +389,23 @@ export function collectItemsOverview(now: number = Date.now()): SentenceOverview
   const sessions: MergeSession[] = allSessions
     .filter((m) => m.archived !== true)
     .filter((m) => isVisibleSession(m, now))
-    .map((m) => ({
-      id: m.id,
-      title: m.title,
-      daysAgo: daysAgoOf(sessionActivityAt(m), now),
-      parentId: m.parentId ?? '',
-      /* 「有回合在跑」按**会话**查：`activeTurns` 的键是 turnId（`chat-turns.ts:530`），
-         按会话取不到；`busySessions` 就是它的 sessionId → turnId 那一层（`chat-turns.ts:531`），
-         两者是同一套状态。 */
-      running: busySessions.has(m.id),
-      pending: hasPendingRequest(m.id),
-      todos: todosOf(m.id, m.updatedAt, used)
-    }))
+    .map((m) => {
+      /* 清单现状直接取索引里的摘要（`todoStateSummaryOf` 折好的那份，与 `activeTodoList` 同一实现）。 */
+      const ts = m.todoState
+      return {
+        id: m.id,
+        title: m.title,
+        daysAgo: daysAgoOf(sessionActivityAt(m), now),
+        parentId: m.parentId ?? '',
+        /* 「有回合在跑」按**会话**查：`activeTurns` 的键是 turnId（`chat-turns.ts:530`），
+           按会话取不到；`busySessions` 就是它的 sessionId → turnId 那一层（`chat-turns.ts:531`），
+           两者是同一套状态。 */
+        running: busySessions.has(m.id),
+        pending: hasPendingRequest(m.id),
+        todos: ts && ts.id ? { id: ts.id, title: ts.title, items: ts.items } : NO_TODOS,
+        todosDone: ts?.done === true
+      }
+    })
 
   /* ── 卡 ────────────────────────────────────────────────────────────────── */
   const openCards: MergeCard[] = allCards()
@@ -452,9 +447,6 @@ export function collectItemsOverview(now: number = Date.now()): SentenceOverview
     else prep.push(item)
   }
   for (const c of closedCards) done.push(cardItemOf(c, 'done', cardsOf(c, children)))
-
-  /* 本轮没碰到的记忆键（会话被删 / 又变了一次）清掉，别让这张表跟着进程无界长大。 */
-  for (const k of todoMemo.keys()) if (!used.has(k)) todoMemo.delete(k)
 
   /* ── 去重合并（R1–R7），再按组排序 ────────────────────────────────────────
    * 共享 `card:<id>` / `session:<id>` 的事项用并查集合成一条（传递闭包）：状态取最紧急

@@ -32,6 +32,7 @@ const QA = __dirname
 const REPO = path.resolve(QA, '..', '..')
 const SRC_MAIN = path.join(REPO, 'apps', 'desktop', 'src', 'main', 'services')
 const STUB = path.join(QA, 'stub-electron.cjs')
+const { CHAT_STORE_STUB } = require('./lib/updater-harness.cjs')
 const MODE = process.argv[2] || ''
 const BREAK = (process.argv.find((a) => a.startsWith('--break=')) || '').slice('--break='.length) || process.env.QA_BREAK || ''
 const BUNDLE_DIR = path.join(QA, 'dist', 'board-tools-resident')
@@ -131,7 +132,7 @@ async function buildBundle() {
         b.onResolve({ filter: /^\.\/chat-store$/ }, (args) => {
           if (/board-(store|merge)\.ts$/.test(args.importer)) {
             const p = path.join(BUNDLE_DIR, 'chat-store-stub.ts')
-            if (!fs.existsSync(p)) fs.writeFileSync(p, 'export function getSession(): any { return null }\n')
+            fs.writeFileSync(p, CHAT_STORE_STUB)
             return { path: p }
           }
           return null

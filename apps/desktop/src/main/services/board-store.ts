@@ -3,7 +3,7 @@ import { join } from 'path'
 import type { BrowserWindow } from 'electron'
 import { getDevaHome } from './config'
 import { writeFileAtomic } from './atomic-write'
-import { getSession } from './chat-store'
+import { cachedSession, sessionMetaOf } from './chat-store'
 import { normalizeCard, normalizeProject } from './board-normalize'
 import { noCardContent } from './board-nocard'
 import { migrateFeaturesIntoFields, pendingFeatureMigrations } from './board-features'
@@ -854,7 +854,12 @@ export function touchClaim(c: BoardCard, sessionId: string | undefined, personaI
 /** 取会话当前标题；取不到（已删除 / 空标题）返回 `undefined`，**不伪造**。 */
 export function sessionTitleOf(sessionId: string): string | undefined {
   try {
-    const t = getSession(sessionId)?.title
+    /*
+     * 先看内存里的会话（刚改名还没落盘时最准），再看会话索引。**不 `getSession`**：以前读卡时
+     * 每张卡最多 5 条 claim 各调一次 `getSession`，会把认领过的会话整份载入 `sessionCache`（启动期
+     * 读一次卡就可能把一批历史读进内存）；标题本来就在索引里（`metaOf` 写入），O(1) 取到。
+     */
+    const t = cachedSession(sessionId)?.title ?? sessionMetaOf(sessionId)?.title
     return typeof t === 'string' && t.trim() ? t.trim() : undefined
   } catch {
     return undefined
@@ -872,7 +877,7 @@ export function sessionTitleOf(sessionId: string): string | undefined {
  * ## 为什么不做成「渲染层实时查会话表」（纯 B）
  *
  * 那要给渲染层再加一条 IPC（按 sessionId 批量取标题），并且界面每次重绘都要等它。
- * 主进程这里 `getSession` 就在手边，刷新是顺手的事，不必跨进程。
+ * 主进程这里会话索引就在手边，刷新是顺手的事，不必跨进程。
  *
  * ## 混合：读时刷新 + 快照兜底
  *
@@ -884,7 +889,7 @@ export function sessionTitleOf(sessionId: string): string | undefined {
  *  - **原地改内存对象**：下次 `persist()` 会把刷新后的名字落盘。这不是问题——
  *    落盘的仍是「当时正确的名字」，而且会话再改名下次读又会刷新。
  *  - 名字变短/变长都不改变排序：排序只看 `lastActiveAt`。
- *  - 一次读卡最多 5 条 claim，每条一次 `getSession`（有会话缓存，不是每次读盘）。
+ *  - 一次读卡最多 5 条 claim，每条查一次会话索引（不读会话文件、不载入 `sessionCache`，见 `sessionTitleOf`）。
  */
 function refreshClaimNames(c: BoardCard): void {
   if (!c.claims?.length) return

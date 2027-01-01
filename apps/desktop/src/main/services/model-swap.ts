@@ -1,6 +1,6 @@
 import { activeMembers } from './members'
 import { markMemberSetting } from './chat-members'
-import { getSession, saveOutcome, type StoredSession } from './chat-store'
+import { cachedSession, getSession, listSessions, saveOutcome, type StoredSession } from './chat-store'
 import { syncTaskModel } from './tasks'
 import { resolveAvailability, isUsableRef } from './model-availability'
 import type {
@@ -27,28 +27,54 @@ import { isEn } from '../locale'
  * 可替换的引用（见 agent-loop 的子智能体参数）。
  */
 
-/** 候选会话：id、界面上叫它什么、当前的模型引用。 */
+/** 候选会话（索引态）：id、界面上叫它什么、当前的模型引用。 */
 interface Candidate {
   id: string
   name: string
   ref: string
   /** 成员会话所属的主对话 id；主对话本身为 undefined。提交前据此复核成员是否仍未移除。 */
   memberOf?: string
-  /**
-   * 拍快照时**那个会话对象本身**（P2-9）。提交前用它验「还是同一个会话」，而不只是「有个会话叫这个名字」。
-   *
-   * 为什么必须有它：`sessionId` 不是身份。任务对话的 id 由任务决定（`task-<id>`），删掉后任务再触发会
-   * **用同一个 id 重建**，新会话的 model 引用也可能与旧的一模一样。此时只比 id 与 model 字符串，旧替换就会
-   * 恢复并作用到这个刚建出来的对话上——用户看到的是「我删了它，它却带着新模型又回来了」。
-   */
-  session: StoredSession
 }
 
 /**
- * 本对话可被替换的会话（主对话 + 未移除成员）。name 在这里就填好——成员名与对话标题都在主进程的会话里，
- * 让渲染层再查一遍只会多出一条两边可能不一致的取名字规则。
- * 成员会话文件已丢失（成员名单残留）的跳过：没有会话就没有可写的地方。
+ * 本对话可被替换的会话（主对话 + 未移除成员）。name 在这里就填好——成员名与对话标题都在主进程的
+ * 索引里，让渲染层再查一遍只会多出一条两边可能不一致的取名字规则。
+ *
+ * **不读会话文件、不载入 `sessionCache`**：界面挂载时会对每个顶层会话扫一遍（渲染层
+ * `scanAllModelSwapStates`），以前这里逐个 `getSession` 等于启动时把全库会话整份读进内存
+ * （本机 57 条 / 数百 MB）。没载入内存的会话只看索引（`listSessions`）；**已在内存里的以内存对象为准**
+ * （它可能刚改过还没落盘，索引落后一步），同样不读盘。成员会话文件已丢失（成员名单残留）的跳过：
+ * 索引里没有它就没有可写的地方。
+ *
+ * 提交（`applyModelSwap`）要拿会话对象写盘，那时才 `getSession`——见那里的快照段。
  */
+function candidatesOf(mainId: string): Candidate[] {
+  // 入参来自渲染层：不是字符串就当「没有这个对话」，别让 safeId(undefined) 之类在深处抛出来。
+  if (typeof mainId !== 'string' || !mainId) return []
+  const byId = new Map(listSessions().map((m) => [m.id, m]))
+  const main = cachedSession(mainId)
+  const mainMeta = byId.get(mainId)
+  if (!main && !mainMeta) return []
+  const list: Candidate[] = [
+    {
+      id: mainId,
+      name: (main ? main.title : mainMeta?.title ?? '') || (isEn() ? 'New chat' : '新对话'),
+      ref: main ? (main.model ?? '') : (mainMeta?.model ?? '')
+    }
+  ]
+  for (const m of activeMembers(main ? main.members : mainMeta?.members)) {
+    const sub = cachedSession(m.sessionId)
+    const subMeta = byId.get(m.sessionId)
+    if (!sub && !subMeta) continue
+    list.push({
+      id: m.sessionId,
+      name: m.name,
+      ref: sub ? (sub.model ?? '') : (subMeta?.model ?? ''),
+      memberOf: mainId
+    })
+  }
+  return list
+}
 
 /**
  * 测试专用：在逐条提交**之前**插一个可控的 await 间隙，用来复现「检查通过后、落盘前用户改了模型」的竞态。
@@ -57,25 +83,6 @@ interface Candidate {
 let commitHookForTest: (() => Promise<void>) | null = null
 export function setModelSwapCommitHookForTest(hook: (() => Promise<void>) | null): void {
   commitHookForTest = hook
-}
-function candidatesOf(mainId: string): Candidate[] {
-  // 入参来自渲染层：不是字符串就当「没有这个对话」，别让 safeId(undefined) 之类在深处抛出来。
-  if (typeof mainId !== 'string' || !mainId) return []
-  const main = getSession(mainId)
-  if (!main) return []
-  const list: Candidate[] = [
-    {
-      id: main.id,
-      name: main.title || (isEn() ? 'New chat' : '新对话'),
-      ref: main.model ?? '',
-      session: main
-    }
-  ]
-  for (const m of activeMembers(main.members)) {
-    const sub = getSession(m.sessionId)
-    if (sub) list.push({ id: sub.id, name: m.name, ref: sub.model ?? '', memberOf: main.id, session: sub })
-  }
-  return list
 }
 
 /**
@@ -143,6 +150,23 @@ export async function applyModelSwap(p: {
   // 免得 getSession(undefined) 在深处抛出来。
   const cands = candidatesOf(p.mainId)
   if (!cands.length) return { error: isEn() ? 'This chat no longer exists.' : '对话不存在。' }
+  /*
+   * 会话对象快照（P2-9）：提交前要验「还是同一个会话对象」，而不只是「有个会话叫这个名字 / 同一个 id」。
+   *
+   * 为什么必须有它：`sessionId` 不是身份。任务对话的 id 由任务决定（`task-<id>`），删掉后任务再触发会
+   * **用同一个 id 重建**，新会话的 model 引用也可能与旧的一模一样。此时只比 id 与 model 字符串，旧替换就会
+   * 恢复并作用到这个刚建出来的对话上——用户看到的是「我删了它，它却带着新模型又回来了」。
+   *
+   * 候选清单来自索引（不读盘），对象快照在这里按候选逐条 `getSession`（写盘本来就要拿到对象）；
+   * 拍在**任何 await 之前**——异步间隙里用户可能删掉这个对话、任务随后以同一个 id 重建它。
+   */
+  const snapshots = new Map<string, StoredSession>()
+  for (const c of cands) {
+    const s = getSession(c.id)
+    if (s) snapshots.set(c.id, s)
+  }
+  // 主对话在索引里有、会话文件却读不出来（被删 / 损坏）：与「对话不存在」同一条。
+  if (!snapshots.has(p.mainId)) return { error: isEn() ? 'This chat no longer exists.' : '对话不存在。' }
   // 没有「坏引用」可换：空串是跟随状态，用户要换的是「哪个模型坏了」，不是把这个状态清掉。
   if (!from) return { error: isEn() ? 'No broken model to replace.' : '没有要替换的失效模型。' }
   // 目标必须是个具体模型：isUsableRef('') 为真（空 = 跟随默认，见 model-availability），若照它放行就会把一批会话
@@ -178,7 +202,8 @@ export async function applyModelSwap(p: {
     /*
      * ⚠️ 复核放在**每一项的 await 之后、写盘之前**（P2-⑥）。
      *
-     * `c` 是进入循环前拍的快照。上一项里的 `await resolveAvailability(...)` / `isUsableRef` 有真实异步间隙；
+     * `c` 是进入循环前拍的索引快照（会话对象快照是函数开头的 `snapshots`）。上一项里的
+     * `await resolveAvailability(...)` / `isUsableRef` 有真实异步间隙；
      * 用户很可能在这期间切了模型、或把某个成员移除。旧实现直接拿快照 `c.ref` 与 `from` 比、然后把 `to`
      * 写进 `session.model`——既盖掉用户刚选的新模型，也给已移除的成员写值（之后主对话派任务又会把它改回来，
      * 用户看到的就是「批量替换部分失效」）。
@@ -189,15 +214,27 @@ export async function applyModelSwap(p: {
     await commitHookForTest?.()
     const session = getSession(c.id)
     if (!session) {
-      // 会话文件在提交前消失：没有可写的地方，也不算「用户换了模型」
+      /*
+       * 会话文件不在（索引里还有这条：索引落后于磁盘，或提交间隙里刚被删掉）——没有可写的地方，
+       * 不算「已替换」，但**不能静默丢**：进了 superseded 结果里才数得到它。
+       *
+       * ref 用快照里的模型（开头载入过的），没载入过就用索引里的 `c.ref`——文件不在就没有「当前值」可用，
+       * 这是最后已知的引用。
+       */
+      superseded.push({
+        sessionId: c.id,
+        name: c.name,
+        ref: snapshots.get(c.id)?.model ?? c.ref,
+        kind: fromKind ?? 'missing'
+      })
       continue
     }
     /*
-     * ⚠️ 必须是**同一个会话对象**（P2-9）。`getSession` 走 `loadSessionFile`，会话被删掉后重建会得到
-     * 一个新对象，即使 id 与 model 引用都与快照一模一样。那种情况下不能把 `to` 写进去——那等于让这次替换
-     * 作用到用户刚新建的对话上（典型：任务对话 `task-<id>` 删掉后任务再触发、以同 id 重建）。
+     * ⚠️ 必须是**同一个会话对象**（P2-9，快照见函数开头的 `snapshots`）。`getSession` 走 `loadSessionFile`，
+     * 会话被删掉后重建会得到一个新对象，即使 id 与 model 引用都与快照一模一样。那种情况下不能把 `to` 写进去
+     * ——那等于让这次替换作用到用户刚新建的对话上（典型：任务对话 `task-<id>` 删掉后任务再触发、以同 id 重建）。
      */
-    if (session !== c.session) {
+    if (session !== snapshots.get(c.id)) {
       superseded.push({
         sessionId: c.id,
         name: c.name,
