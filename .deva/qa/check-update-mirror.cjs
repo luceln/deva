@@ -8,7 +8,8 @@
  *   N  空 / 错：镜像 404、超时、返回非 yml、版本号不合法 → 回落 GitHub 检查（照旧 available / latest / error）；
  *      镜像 200 且版本不高于当前（等于 / 低于都算）→ 直接 latest、不打 GitHub（连不上 GitHub 的用户靠这条）；
  *      checking 中切「接收预览版更新」→ 在途镜像结果被 checkSeq 作废，不覆盖成 available；
- *      没填镜像（缺省 / 空串 / 非法值）→ 只走 GitHub，一次都不打镜像
+ *      没填镜像（缺省 / 空串 / 非法值）→ 不打用户自填的镜像、也不打其它镜像地址；预置自建 feed 仍探（#277），
+ *      它不通再只走 GitHub
  *   D  下载：镜像候选 → `setFeedURL({ provider: 'generic', url: 镜像 })` 并下好；
  *      GitHub 候选 → `setFeedURL({ provider: 'generic', url: <RELEASES>/download/v<候选版本> })`
  *      （不再用 provider: 'github'——它读 releases.atom 自己挑 tag，Latest 置顶时选到同版本正式版，
@@ -36,6 +37,9 @@ const BREAK = H.breakArg()
 const MIRROR = 'https://mirror.test/update'
 const LATEST_API = 'https://api.github.com/repos/luceln/deva/releases/latest'
 const LIST_API = 'https://api.github.com/repos/luceln/deva/releases?per_page=30'
+/* #277：预置自建 feed 始终参与探测（留空配置也探它），它不是用户填的镜像——断言 GitHub 侧调用时排除它。 */
+const PRESET_FEED = 'https://120.46.60.188'
+const apiCalls = (calls) => calls.filter((u) => u.startsWith('https://api.github.com/'))
 
 const { root: ROOT, writeCfg, readCfg } = H.makeTempHome('deva-update-mirror-')
 
@@ -48,45 +52,60 @@ const BREAKS = {
   /** 填了镜像也不先读镜像 → M1 红。 */
   'no-mirror-first': {
     file: /services[\\/]updater\.ts$/,
-    edits: [['const probe = await mirrorCandidate(mirrorUrl, acceptPreview)', 'const probe: MirrorProbe = { kind: \'failed\' }']]
+    edits: [
+      [
+        'const outcome = await probeFeedSources({ prefix: mirrorUrl, channel, currentVersion: app.getVersion() })',
+        "const outcome = { kind: 'failed' as const }"
+      ]
+    ]
   },
   /** 镜像失败直接抛错、不回落 GitHub → N1 红。 */
   'mirror-no-fallback': {
-    file: /services[\\/]updater\.ts$/,
-    edits: [['    console.warn(\'[updater] 更新镜像不可用，回落 GitHub：\', errorText(e))\n    return { kind: \'failed\' }', '    throw e']]
+    file: /services[\\/]update-sources\.ts$/,
+    edits: [["  if (!valid.length) return { kind: 'failed' }", "  if (!valid.length) throw new Error('no feed')"]]
   },
   /** 镜像说「本机已是最新」也当成失败去回落 GitHub → N4 / N7a 红。 */
   'mirror-latest-falls-to-github': {
-    file: /services[\\/]updater\.ts$/,
-    edits: [['if (compareVersions(version, app.getVersion()) <= 0) return { kind: \'latest\' }', 'if (compareVersions(version, app.getVersion()) <= 0) return { kind: \'failed\' }']]
+    file: /services[\\/]update-sources\.ts$/,
+    edits: [
+      [
+        "if (compareVersions(max, opts.currentVersion) <= 0) return { kind: 'latest' }",
+        "if (compareVersions(max, opts.currentVersion) <= 0) return { kind: 'failed' }"
+      ]
+    ]
   },
   /** 只把「版本等于本机」判成 latest、低于本机的当有新版 → N7a 红（N4 仍绿，证明 N7a 单守 < 这一侧）。 */
   'mirror-only-equal-latest': {
-    file: /services[\\/]updater\.ts$/,
-    edits: [['if (compareVersions(version, app.getVersion()) <= 0) return { kind: \'latest\' }', 'if (compareVersions(version, app.getVersion()) === 0) return { kind: \'latest\' }']]
+    file: /services[\\/]update-sources\.ts$/,
+    edits: [
+      [
+        "if (compareVersions(max, opts.currentVersion) <= 0) return { kind: 'latest' }",
+        "if (compareVersions(max, opts.currentVersion) === 0) return { kind: 'latest' }"
+      ]
+    ]
   },
   /** 镜像返回后不查 checkSeq、照写 state → N7d 红（切开关后旧镜像结果覆盖成 available）。 */
   'no-seq-after-mirror': {
     file: /services[\\/]updater\.ts$/,
     edits: [
       [
-        '      const probe = await mirrorCandidate(mirrorUrl, acceptPreview)\n      if (seq !== checkSeq) return true\n',
-        '      const probe = await mirrorCandidate(mirrorUrl, acceptPreview)\n'
+        '    const outcome = await probeFeedSources({ prefix: mirrorUrl, channel, currentVersion: app.getVersion() })\n    if (seq !== checkSeq) return true\n',
+        '    const outcome = await probeFeedSources({ prefix: mirrorUrl, channel, currentVersion: app.getVersion() })\n'
       ]
     ]
   },
   /** 镜像下载失败不切回 GitHub 重试 → D3 红。 */
   'no-github-retry': {
     file: /services[\\/]updater\.ts$/,
-    edits: [['      if (feed.kind !== \'mirror\' || found === null) throw e', '      throw e']]
+    edits: [['        if (!isNetworkDownloadError(e)) throw e', '        throw e']]
   },
   /** feed 永远设 GitHub 目录 → D1 红（镜像候选也去 GitHub 下）。 */
   'feed-always-github': {
     file: /services[\\/]updater\.ts$/,
     edits: [
       [
-        "updater.setFeedURL({ provider: 'generic', url: feedUrl })",
-        "updater.setFeedURL({ provider: 'generic', url: 'https://github.com/luceln/deva/releases/download/v0.1.18-plus.7' })"
+        '  const feedUrl = feed.url\n',
+        "  const feedUrl = 'https://github.com/luceln/deva/releases/download/v0.1.18-plus.7'\n"
       ]
     ]
   },
@@ -426,15 +445,20 @@ async function fallbackTests() {
       JSON.stringify({ s, calls: C.httpCalls })
     )
   }
-  // N5：没填镜像（缺省）→ 不碰镜像，只走 GitHub
+  // N5：没填镜像（缺省）→ 不碰用户镜像（预置 feed 仍探，见 #277），GitHub 侧只打 releases/latest
   {
     const { mod, C } = fresh({ httpLatest: GH_LATEST })
     await mod.updater.checkUpdate()
     const s = mod.updater.updateSnapshot().state
+    const gh = apiCalls(C.httpCalls)
     check(
       'N5',
-      '没填镜像 → 一次都不打镜像，只走 GitHub API',
-      s.phase === 'available' && !C.httpCalls.some((u) => u.startsWith(MIRROR)) && C.httpCalls[0] === LATEST_API,
+      '没填镜像 → 不碰镜像（只探预置 feed），GitHub API 只打 releases/latest 一次',
+      s.phase === 'available' &&
+        !C.httpCalls.some((u) => u.startsWith(MIRROR)) &&
+        C.httpCalls.includes(`${PRESET_FEED}/latest.yml`) &&
+        gh.length === 1 &&
+        gh[0] === LATEST_API,
       JSON.stringify(C.httpCalls)
     )
   }

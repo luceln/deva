@@ -1,27 +1,51 @@
 /**
- * 设置 › 更新：二开的更新偏好（「接收预览版更新」开关 + 「更新镜像地址」输入框）。
+ * 设置 › 更新：二开的更新偏好（「接收预览版更新」开关 + 「更新源前缀」输入框 + 公共 GitHub 代理开关 +
+ * 首选源与测速的只读行，#277）。
  *
  * ## 为什么单独一个 tab，不挂在关于页
  *
- * 原版关于页只有 hero（图标 / 名字 / 版本 / tagline）与「检查更新」那一块，全部居中。二开的这两项
+ * 原版关于页只有 hero（图标 / 名字 / 版本 / tagline）与「检查更新」那一块，全部居中。二开的这几项
  * 是 `.cf-set` 行式设置，塞进关于页会跟原版居中的 hero 打架（用户原话：「二开的设置放在关于 tab 里
  * 跟原版的都不协调」）。所以另开一个「更新」tab，关于页恢复原版。
  *
  * ## 结构
  *
  * 照原版 `GeneralPane`：`h2.cf-pane__title` + 一张 `.cf-set` 卡片，行是 `div.cf-set__label` + 行尾控件，
- * **行里不写解释文字**——原两条 hint 的意思写在这里：
+ * **行里不写解释文字**——各行的 hint 挂在行 `title` 上（原生悬浮提示）：
  * - 接收预览版更新（#155）：默认关闭，开启后检查更新会发现预览版（Windows 安装版走应用内增量更新）；
- * - 更新镜像地址（#158）：留空 = 直连 GitHub；填了先走镜像，失败再回落 GitHub。
- * 控件贴右靠自带 `margin-left: auto`：`Toggle` 的 `.cf-switch` 有；输入框在 inline style 里补上。
- * 值在主进程 config.json 的 `update.mirrorUrl`，走 `update.getMirror` / `update.setMirror`；
- * 预览版通道走 `update.setAcceptPreview`，且只有主进程回 `true` 才翻开关（写失败不假装保存成功）。
+ * - 更新源前缀（#158 / #277）：只填前缀（`https://120.46.60.188`、`https://wget.la` 都行），系统自己找更新文件；
+ *   留空则用预置源。值在主进程 config.json 的 `update.mirrorUrl`，走 `update.getMirror` / `update.setMirror`；
+ * - 公共 GitHub 代理（#277）：默认关闭（第三方服务可篡改更新包，用户选了「预置但默认关闭、可一键启用」）；
+ *   值在 `update.usePresetProxies`，走 `update.getPresetProxies` / `update.setPresetProxies`，回 true 才翻开关；
+ * - 首选源（#277，只读）：`update.getSources()` 里带 `chosen` 且已测速（`measuredAt` 非空）的那条，显示 host 与
+ *   速度；没有 `chosen` 行（缓存全过期）或那条 `measuredAt` 为 null（只有下载成功占位条目）写「未测速」。
+ *   挂载时、保存前缀后、切完代理开关后、切完预览通道后各重新取一次（通道决定候选源与 feed 频道）。
+ * 控件贴右靠自带 `margin-left: auto`：`Toggle` 的 `.cf-switch` 有；输入框与只读值在样式里补上。
+ *
+ * 预览版通道走 `update.setAcceptPreview`，只有主进程回 `true` 才翻开关（写成功才刷新测速报告；写失败不假装保存成功）。
  */
 import { useEffect, useRef, useState } from 'react'
 import { Loader2, TriangleAlert } from 'lucide-react'
+import type { UpdateSourceResult } from '../../../shared/update'
 import { useI18n } from '../i18n/i18n'
 import { useToast } from '../components/ToastProvider'
 import { Toggle } from './shell-common'
+
+/** 前缀只显示 host（`https://120.46.60.188/update` → `120.46.60.188`）；不是合法 URL 就原样显示。 */
+function hostOf(prefix: string): string {
+  try {
+    return new URL(prefix).host || prefix
+  } catch {
+    return prefix
+  }
+}
+
+/** 吞吐按 KB/s、MB/s 显示（速度 = 字节/秒）；非正数返回空串，调用方不画速度段。 */
+function formatSpeed(bps: number | null): string {
+  if (typeof bps !== 'number' || !Number.isFinite(bps) || bps <= 0) return ''
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`
+  return `${Math.max(1, Math.round(bps / 1024))} KB/s`
+}
 
 export function UpdatePrefsPane(): React.JSX.Element {
   const { t } = useI18n()
@@ -30,13 +54,28 @@ export function UpdatePrefsPane(): React.JSX.Element {
      切换时只有主进程回 `true` 才翻过来；回 `false`（写设置失败）保持原值。 */
   const [acceptPreview, setAcceptPreview] = useState(false)
   const [savingPreview, setSavingPreview] = useState(false)
-  /* 更新镜像地址：输入框草稿 + 保存中 + 保存失败的行内提示。值不进 UpdateState，只在挂载时取一次、
+  /* 更新源前缀：输入框草稿 + 保存中 + 保存失败的行内提示。值不进 UpdateState，只在挂载时取一次、
      保存成功后按回流值校准。 */
   const [mirror, setMirror] = useState('')
   const [savingMirror, setSavingMirror] = useState(false)
   const [mirrorError, setMirrorError] = useState('')
   /** 用户已经动过输入框：挂载时取回的值不再覆盖草稿（与预览开关「推送优先」同一个理由）。 */
   const mirrorTouched = useRef(false)
+  /* 公共 GitHub 代理开关（#277）：默认关；挂载时取 getPresetProxies()，切换时只有主进程回 true 才翻。 */
+  const [presetProxies, setPresetProxies] = useState(false)
+  const [savingProxies, setSavingProxies] = useState(false)
+  /* 首选源与测速（#277）：null = 还没取到；取到但没有 chosen 行、或首选那条没测过速（measuredAt 为 null）→ 界面写「未测速」。 */
+  const [sources, setSources] = useState<UpdateSourceResult[] | null>(null)
+
+  /** #277 取一次候选源测速结果（挂载时、保存前缀后、切完公共代理开关后、切完预览通道后）。读不到就保持原值，不打断设置页。 */
+  const loadSources = (): void => {
+    void window.deva.update
+      .getSources()
+      .then((r) => setSources(r.sources))
+      .catch(() => {
+        /* 读不到测速结果就保持现状（显示「未测速」） */
+      })
+  }
 
   useEffect(() => {
     let live = true
@@ -51,8 +90,17 @@ export function UpdatePrefsPane(): React.JSX.Element {
         if (live && !mirrorTouched.current && typeof v === 'string') setMirror(v)
       })
       .catch(() => {
-        /* 读不到就保持空串（界面显示「留空 = 直连 GitHub」），不打断设置页 */
+        /* 读不到就保持空串（界面提示「留空则使用预置源」），不打断设置页 */
       })
+    void window.deva.update
+      .getPresetProxies()
+      .then((v) => {
+        if (live && typeof v === 'boolean') setPresetProxies(v)
+      })
+      .catch(() => {
+        /* 读不到就保持默认关 */
+      })
+    loadSources()
     return () => {
       live = false
       off()
@@ -65,7 +113,10 @@ export function UpdatePrefsPane(): React.JSX.Element {
     void window.deva.update
       .setAcceptPreview(next)
       .then((ok) => {
-        if (ok) setAcceptPreview(next)
+        if (!ok) return
+        setAcceptPreview(next)
+        // #277 通道（正式 / 预览）决定候选源与 feed 频道，切换后测速报告跟着变，重新取一次
+        loadSources()
       })
       .catch(() => {
         /* IPC 失败同样保持原值——设置没存进去就不能显示成已开 */
@@ -73,10 +124,28 @@ export function UpdatePrefsPane(): React.JSX.Element {
       .finally(() => setSavingPreview(false))
   }
 
+  /** #277 切公共 GitHub 代理开关：照 acceptPreview 的写法——主进程回 `true` 才翻，回 `false` 保持原值。 */
+  const togglePresetProxies = (next: boolean): void => {
+    if (savingProxies) return
+    setSavingProxies(true)
+    void window.deva.update
+      .setPresetProxies(next)
+      .then((ok) => {
+        if (!ok) return
+        setPresetProxies(next)
+        // 开关改了候选集，测速结果与首选源可能变，重新取一次
+        loadSources()
+      })
+      .catch(() => {
+        /* 写失败保持原值 */
+      })
+      .finally(() => setSavingProxies(false))
+  }
+
   /**
-   * 保存更新镜像地址：交互与 `PhoneRelaySection` 的中转地址一致——保存中禁用、成功弹 toast、
-   * 失败行内提示。`setMirror` 回 `false`（地址不是 http(s) URL 或写盘失败）时保留用户输入的原值并报错，
-   * 不假装保存成功；清空后保存 = 恢复直连 GitHub（主进程会删掉 `update.mirrorUrl`）。
+   * 保存更新源前缀：交互与 `PhoneRelaySection` 的中转地址一致——保存中禁用、成功弹 toast、
+   * 失败行内提示。`setMirror` 回 `false`（不是 http(s) URL 或写盘失败）时保留用户输入的原值并报错，
+   * 不假装保存成功；清空后保存 = 恢复预置源（主进程会删掉 `update.mirrorUrl`）。
    */
   const saveMirror = (): void => {
     if (savingMirror) return
@@ -93,17 +162,32 @@ export function UpdatePrefsPane(): React.JSX.Element {
           variant: 'success',
           message: mirror.trim() ? t('settings.update.mirrorSaved') : t('settings.update.mirrorCleared')
         })
-        /* 主进程会去掉首尾空白与末尾斜杠：按它存下的值回填输入框；读不到就保留输入原样。 */
+        /* 主进程会去掉首尾空白与末尾斜杠、可能补上 https://：按它存下的值回填输入框；读不到就保留输入原样。 */
         return window.deva.update
           .getMirror()
           .then((v) => {
             if (typeof v === 'string') setMirror(v)
           })
           .catch(() => {})
+          .then(() => {
+            // #277 前缀改了，候选源与首选源跟着变，重新取一次测速结果
+            loadSources()
+          })
       })
       .catch(() => setMirrorError(t('settings.update.mirrorSaveFail')))
       .finally(() => setSavingMirror(false))
   }
+
+  /*
+   * 首选源（#277）：`getSources()` 里带 `chosen` 且**已测速**（`measuredAt` 非 null）的那条才显示 host 与速度。
+   * 主进程的口径：`measuredAt` 只在该行有 TTL 内测速值时才是时间戳（测速过期、或只有下载成功占位条目时为 null）；
+   * `chosen` 只在有有效测速行或有效上次成功源时才标——所以可能**一条 `chosen` 都没有**（缓存全过期）。
+   * 「没有 chosen 行」与「chosen 行 measuredAt 为 null」两种都写「未测速」，不当成首选显示。
+   */
+  const chosen = sources?.find((s) => s.chosen) ?? null
+  const measured = chosen && chosen.measuredAt !== null ? chosen : null
+  const chosenHost = measured ? hostOf(measured.prefix) : ''
+  const chosenSpeed = measured ? formatSpeed(measured.speedBps) : ''
 
   return (
     <>
@@ -117,7 +201,7 @@ export function UpdatePrefsPane(): React.JSX.Element {
             onChange={() => toggleAcceptPreview(!acceptPreview)}
           />
         </div>
-        {/* 更新镜像地址：一行——标签 + 输入框（`margin-left: auto` 贴右，宽到能看清大半条 URL，
+        {/* 更新源前缀：一行——标签 + 输入框（`margin-left: auto` 贴右，宽到能看清大半条 URL，
             窄屏可收缩）+ 保存按钮。 */}
         <div className="cf-set__row" title={t('settings.update.mirrorUrlHint')}>
           <div className="cf-set__label">{t('settings.update.mirrorUrl')}</div>
@@ -155,6 +239,32 @@ export function UpdatePrefsPane(): React.JSX.Element {
             </div>
           </div>
         )}
+        {/* #277 公共 GitHub 代理开关：默认关闭（第三方代理可能被用来篡改更新包），说明在行 title 上。 */}
+        <div className="cf-set__row" title={t('settings.update.presetProxiesHint')}>
+          <div className="cf-set__label">{t('settings.update.presetProxies')}</div>
+          <Toggle
+            on={presetProxies}
+            disabled={savingProxies}
+            onChange={() => togglePresetProxies(!presetProxies)}
+          />
+        </div>
+        {/* #277 首选源（只读）：有 chosen 且已测速才显示 host 与速度（host 空串也算没测出来），否则写「未测速」。
+            速度单独一段（不拿符号做分隔），超长 host 只省略 host 段（完整前缀放在 host 的 title 上），速度段不被压掉。 */}
+        <div className="cf-set__row cf-srcrow" title={t('settings.update.sourceHint')}>
+          <div className="cf-set__label">{t('settings.update.sourceLabel')}</div>
+          <span className="cf-srcval">
+            {measured && chosenHost ? (
+              <>
+                <span className="cf-srcval__host" title={measured.prefix}>
+                  {chosenHost}
+                </span>
+                {chosenSpeed && <span className="cf-srcval__speed">{chosenSpeed}</span>}
+              </>
+            ) : (
+              <span className="cf-srcval__host">{t('settings.update.sourceUnmeasured')}</span>
+            )}
+          </span>
+        </div>
       </section>
     </>
   )

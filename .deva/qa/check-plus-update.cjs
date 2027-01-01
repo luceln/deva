@@ -491,12 +491,16 @@ async function actTests() {
     const snap = () => mod.updater.updateSnapshot()
 
     U.handlePlusUpdateAct(send, 'k1', 'check')
-    await waitFor(() => C.httpCalls.length === 1)
+    // #277 起一次 check 会并发探测预置自建 feed（根 + /update 两条），httpFetch 不止 1 次：
+    // 等首批请求都入列后记下基数，G5c 用它量「checking 期间再 check 不发新请求」。
+    await waitFor(() => C.httpCalls.length >= 1)
+    await wait(20)
+    const batch = C.httpCalls.length
     check(
       'G5a',
-      'idle 下 check 受理：state=checking 且 httpFetch 1 次',
-      snap().state.phase === 'checking' && C.httpCalls.length === 1,
-      JSON.stringify({ phase: snap().state.phase, http: C.httpCalls.length })
+      'idle 下 check 受理：state=checking 且底层已发出探测请求（≥1 次）',
+      snap().state.phase === 'checking' && batch >= 1,
+      JSON.stringify({ phase: snap().state.phase, http: batch })
     )
 
     U.handlePlusUpdateAct(send, 'k2', 'check')
@@ -507,7 +511,12 @@ async function actTests() {
       replyOf('k2')?.result?.ok === false && replyOf('k2').result.error === 'busy',
       JSON.stringify(replyOf('k2')?.result)
     )
-    check('G5c', 'checking 下 check 不触发底层（httpFetch 仍 1 次）', C.httpCalls.length === 1, `httpCalls=${C.httpCalls.length}`)
+    check(
+      'G5c',
+      'checking 下 check 不触发底层（httpFetch 不增加，仍等于 check 后的基数）',
+      C.httpCalls.length === batch,
+      `httpCalls=${C.httpCalls.length} (batch=${batch})`
+    )
 
     U.handlePlusUpdateAct(send, 'k3', 'install')
     await waitFor(() => replyOf('k3'))

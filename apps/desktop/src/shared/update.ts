@@ -26,6 +26,20 @@ export function normalizeMirrorUrl(v: unknown): string | null {
   }
 }
 
+/**
+ * 更新源前缀归一化（#277）：去首尾空白、没写协议的补 `https://`（用户可能只填 `120.46.60.188` 或
+ * `wget.la`）、去掉末尾斜杠，再交给 normalizeMirrorUrl 做 http(s) 校验。空串 = 未配置（返回 ''）；
+ * 非法（非字符串、其它协议、不是 URL）返回 null。纯函数，主进程（update-sources.ts）与渲染层 mock
+ * （dev-mock/bridge.ts）共用这一份。
+ */
+export function normalizeSourcePrefix(v: unknown): string | null {
+  if (typeof v !== 'string') return null
+  const s = v.trim()
+  if (!s) return ''
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? s : `https://${s}`
+  return normalizeMirrorUrl(withScheme)
+}
+
 export interface UpdateRelease {
   /** 不带 v 前缀，如 0.1.7 */
   version: string
@@ -64,3 +78,26 @@ export type UpdateState =
  */
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 export type UpdateStateInput = DistributiveOmit<UpdateState, 'acceptPreview'>
+
+/**
+ * 单个更新源候选的测速与选中状态（#277）：`update:get-sources` 返回给设置页做「首选源与测速」只读展示。
+ * `speedBps` / `ttfbMs` / `measuredAt` 只给 TTL（6 小时）内的测速值：占位条目（只记了下载成功）、
+ * 过期条目一律 null（界面按 `measuredAt !== null` 判「已测速」）。
+ */
+export interface UpdateSourceResult {
+  /** 源前缀（如 https://120.46.60.188 或 https://wget.la） */
+  prefix: string
+  kind: 'feed' | 'proxy' | 'github'
+  /** 最近一次测速（TTL 内），未测 / 已过期为 null */
+  speedBps: number | null
+  ttfbMs: number | null
+  /** 当前排序的首选（新鲜测速里排第一的源，或上次下载成功的源）；冷缓存 / 只剩过期测速时可能没有 chosen 行 */
+  chosen: boolean
+  /** 测速时间戳（ms），没有 TTL 内的测速时为 null */
+  measuredAt: number | null
+}
+
+/** `update:get-sources` 的返回：按当前配置给出的候选源列表。 */
+export interface UpdateSourcesReport {
+  sources: UpdateSourceResult[]
+}

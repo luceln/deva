@@ -4546,6 +4546,32 @@ button.cf-mask__pill:hover {
   font-weight: 400;
   color: var(--fg-subtle);
 }
+/* 设置 › 更新：首选源与测速的只读值（#277）。贴右（同输入框那行的 margin-left: auto），12px 辅助字，
+   速度单独一段靠 gap 隔开（不用中点，design-system 第 12 条）。不写死宽度：host 可缩到 0 并省略，
+   速度段 flex:none 不跟着省。 */
+.cf-srcval {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+/* 首选源那行的标签不许被长 host 挤着折行（`.cf-set__label` 缺省可缩）。 */
+.cf-set__row.cf-srcrow .cf-set__label {
+  flex: none;
+}
+.cf-srcval__host {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-srcval__speed {
+  flex: none;
+  color: var(--fg-subtle);
+}
 
 /* 设置卡片里的「地址输入 + 保存」一行：UpdateSection 的更新镜像地址与 PhoneRelaySection 的中转地址
    共用这一份定义（原先只有 phone.css 里的 `.relay-urlbox*`，UpdateSection 把同样的属性内联重写了一遍）。
