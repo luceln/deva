@@ -993,12 +993,12 @@ const zhCN: MessageTree = {
       retry: '重试',
       openReleases: '前往下载页',
       acceptPreview: '接收预览版更新',
-      mirrorUrl: '更新镜像地址',
-      mirrorUrlPlaceholder: 'https://你的镜像地址/update',
+      mirrorUrl: '更新源前缀',
+      mirrorUrlPlaceholder: 'https://120.46.60.188',
       mirrorSave: '保存',
-      mirrorSaved: '已保存，检查更新时优先走镜像',
-      mirrorCleared: '已清空，检查更新改为直连 GitHub',
-      mirrorSaveFail: '无法保存更新镜像地址：请确认地址以 http:// 或 https:// 开头且格式正确，然后重试'
+      mirrorSaved: '已保存，检查更新时优先走这个源',
+      mirrorCleared: '已清空，改用预置更新源',
+      mirrorSaveFail: '无法保存更新源前缀：请确认以 http:// 或 https:// 开头且格式正确，然后重试'
     }
   },
   models: {
@@ -2747,13 +2747,13 @@ const en: MessageTree = {
       retry: 'Retry',
       openReleases: 'Open downloads page',
       acceptPreview: 'Receive preview updates',
-      mirrorUrl: 'Update mirror URL',
-      mirrorUrlPlaceholder: 'https://your-mirror.example.com/update',
+      mirrorUrl: 'Update source prefix',
+      mirrorUrlPlaceholder: 'https://120.46.60.188',
       mirrorSave: 'Save',
-      mirrorSaved: 'Saved. Update checks will try the mirror first.',
-      mirrorCleared: 'Cleared. Update checks now connect to GitHub directly.',
+      mirrorSaved: 'Saved. Update checks will try this source first.',
+      mirrorCleared: 'Cleared. Preset update sources will be used.',
       mirrorSaveFail:
-        'Couldn’t save the update mirror URL: make sure it starts with http:// or https:// and is a valid URL, then try again.'
+        'Couldn’t save the update source prefix: make sure it starts with http:// or https:// and is a valid URL, then try again.'
     }
   },
   models: {

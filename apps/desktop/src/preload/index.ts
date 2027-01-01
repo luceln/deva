@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { EffortLevel } from '../shared/effort'
-import type { UpdateState } from '../shared/update'
+import type { UpdateSourcesReport, UpdateState } from '../shared/update'
 import type { DeliverableInfo } from '../shared/deliverables'
 import type { PreviewEnsureOptions, PreviewEnsureResult, PreviewInfo } from '../shared/previews'
 import type { PhoneLinkResult, PhonePairedEvent, PhoneQrResult, PhoneState, PhoneVia } from '../shared/phone'
@@ -1902,6 +1902,12 @@ const api = {
     getMirror: (): Promise<string> => ipcRenderer.invoke('update:get-mirror'),
     /** 写更新镜像地址（#158）：空串清空；非法地址 / 写盘失败返回 false。 */
     setMirror: (v: string): Promise<boolean> => ipcRenderer.invoke('update:set-mirror', v),
+    /** 预置公共 GitHub 代理开关（#277）：读 config.json 的 `update.usePresetProxies`，缺省 false。 */
+    getPresetProxies: (): Promise<boolean> => ipcRenderer.invoke('update:get-preset-proxies'),
+    /** 切预置公共代理开关：写入成功返回 true；非法入参 / 写盘失败返回 false。 */
+    setPresetProxies: (v: boolean): Promise<boolean> => ipcRenderer.invoke('update:set-preset-proxies', v),
+    /** 候选更新源与缓存里的测速结果（只读缓存，不发网络请求）。 */
+    getSources: (): Promise<UpdateSourcesReport> => ipcRenderer.invoke('update:get-sources'),
     onState: (cb: (state: UpdateState) => void): (() => void) => {
       const listener = (_e: unknown, state: UpdateState): void => cb(state)
       ipcRenderer.on('update:state', listener)

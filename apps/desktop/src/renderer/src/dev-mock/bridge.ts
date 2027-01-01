@@ -96,7 +96,7 @@ import {
 } from '../../../shared/board-gates'
 import type { BoardAdvanceGate } from '../../../shared/board-protocol'
 import type { GateOpts } from '../../../shared/board-gates'
-import { normalizeMirrorUrl, RELEASES_URL, type UpdateState } from '../../../shared/update'
+import { normalizeSourcePrefix, RELEASES_URL, type UpdateState } from '../../../shared/update'
 /* #170：原型入口判定与交付卡共用一份（shared/previews.ts），别在 mock 里再抄一遍。 */
 import { previewKindOfSource } from '../../../shared/previews'
 /* 事项总览的假数据按「一句话事项」协议给出（`shared/items-overview.ts`，主进程 `items:overview`
@@ -1088,21 +1088,121 @@ function createMockApi(): Record<string, unknown> {
     return true
   }
   /*
-   * 更新镜像地址（#158，预览态）：真机是 config.json 的 `update.mirrorUrl`，走 `update:get-mirror` /
-   * `update:set-mirror`。这里照主进程 `normalizeMirrorUrl` / `setMirrorUrl` 的语义：
-   *  - 去首尾空白与末尾斜杠；空串 = 未配置（清除，直连 GitHub）；
-   *  - 不是 http(s) 开头、或不是合法 URL → 返回 false 且不改当前值；
+   * 更新源前缀（#158 / #277，预览态）：真机是 config.json 的 `update.mirrorUrl`，走 `update:get-mirror` /
+   * `update:set-mirror`。这里与主进程共用 shared/update.ts 的 `normalizeSourcePrefix`（同一份纯逻辑，不另写）：
+   *  - 去首尾空白、无协议前缀补 `https://`、去末尾斜杠；空串 = 未配置（清除，改用预置源）；
+   *  - 补完不是合法 http(s) URL → 返回 false 且不改当前值；
    *  - 与当前值相同短路返回 true（不写盘）。
-   * 初值给一条**超长 URL**（无空格长串 ≥ 40 字符），供 `.deva/qa/check-mock-extremes.cjs` 的
-   * `update.mirrorUrl` 文本域量折行。不做持久化：刷新预览回到这条初值。
+   * 初值给一条**超长无空格前缀**（≥ 40 字符）：既是 `.deva/qa/check-mock-extremes.cjs` 的 `update.mirrorUrl`
+   * 输入框超长样例，也是首选源那行 host 省略的超长样例（首选源显示的就是它的 host）。不做持久化：
+   * 刷新预览回到这条初值。
    */
-  let updateMirror = 'https://mirror.example.com/deva/update/very-long-path-for-extreme-check'
-  /* 地址规范化与主进程共用 `shared/update.ts` 的 `normalizeMirrorUrl`（同一份纯逻辑，mock 直接 import，不再复刻）。 */
+  let updateMirror =
+    'https://update-mirror-with-a-very-long-hostname-for-extreme-length-check-1234567890.example.com/update'
+  /** 预览的缺省前缀（上面这条）：`getSources` 用它区分「还是缺省前缀」与「用户自己存过前缀」。 */
+  const UPDATE_MIRROR_DEFAULT = updateMirror
+  /* 地址规范化与主进程共用 `shared/update.ts` 的 `normalizeSourcePrefix`（同一份纯逻辑，mock 直接 import，不再复刻）。 */
   const setMirrorMock = (v: unknown): boolean => {
-    const next = normalizeMirrorUrl(v)
+    const next = normalizeSourcePrefix(v)
     if (next === null) return false
     if (next === updateMirror) return true
     updateMirror = next
+    return true
+  }
+  /*
+   * 更新源前缀 / 预置公共代理 / 测速结果（#277，预览态）：真机是 config.json 的 `update.mirrorUrl`、
+   * `update.usePresetProxies` 与主进程 update-sources 的测速缓存（`update:get-sources` 等，主进程另写）。
+   * 这里只照状态化一份，能切换：
+   *  - 公共代理开关默认关（同主进程缺省），`setPresetProxies(v)` 改它（非布尔回 false、不改值）；
+   *  - `getSources()` 的**候选集合与主进程 `getSourcesReport` 同一口径**：feed 侧是自定义前缀（若配置）+ 预置
+   *    自建 feed `https://120.46.60.188`（自定义前缀就是它时去重；前缀留空时也照样有它）。**feed 侧有一条缓存
+   *    条目（yml 判活通过就落条目，不要求测到速）→ 检查不走 GitHub 分支，代理用不上、不列**；只有 feed 侧
+   *    没有缓存条目（`cold` 态）才列已启用的三条预置公共代理（以及自定义代理前缀）。GitHub 直连
+   *    （`RELEASES_URL`，kind `'github'`）恒列。**按吞吐降序取第一条为首选**（同主进程「吞吐降序、TTFB 平手」）。
+   *  - 测速口径（同主进程）：`speedBps` / `ttfbMs` / `measuredAt` 只给有新鲜测速的行，过期条目与下载成功占位
+   *    一律 null（旧速不留）；`chosen` 只标在新鲜测速里最快的行，或占位态里上次下载成功的预置 feed（lastGood）。
+   *    测速假数据：用户自己存过的前缀 1.5 MB/s、缺省前缀（超长 host 那条）1 MB/s、预置 feed 256 KB/s、
+   *    公共代理 2 MB/s / 1.5 MB/s / 1 MB/s（wget.la 最快）、GitHub 直连没测（null）。
+   *  - `__previewUpdateSources(next)` 直接改 getSources 的结果（传一条 `chosen: true` 但 `measuredAt: null`
+   *    的候选，或传 `{ sources: [] }`，都看「未测速」态；传 null 恢复默认）；`__previewUpdateSourcesMode(mode)`
+   *    切合成口径的四种态：`'fresh'`（缺省：feed 类有 TTL 内测速、标 chosen）、`'expired'`（测速全过期：
+   *    三字段全 null、一条 chosen 都没有）、`'placeholder'`（只有下载成功占位：三字段全 null、chosen 在预置
+   *    feed 上）、`'cold'`（feed 侧没有缓存条目：feed 行全 null，开了代理才列代理行并带测速、首选最快代理）。
+   *    默认态按前缀 / 开关现拼，不持久化：刷新预览回到默认。
+   */
+  let usePresetProxiesMock = false
+  let updateSourcesOverride: { sources: Array<Record<string, unknown>> } | null = null
+  type UpdateSourcesMockMode = 'fresh' | 'expired' | 'placeholder' | 'cold'
+  let updateSourcesModeMock: UpdateSourcesMockMode = 'fresh'
+  /** 与主进程 update-sources.ts 的 PRESET_FEED / PRESET_GITHUB_PROXIES 同一组值（预览用，含测速假数据）。 */
+  const UPDATE_PRESET_FEED = 'https://120.46.60.188'
+  const UPDATE_PRESET_PROXIES: Array<[string, number]> = [
+    ['https://wget.la', 2097152],
+    ['https://gh-proxy.org', 1572864],
+    ['https://gh-proxy.com', 1048576]
+  ]
+  const buildUpdateSources = (): { sources: Array<Record<string, unknown>> } => {
+    const mode = updateSourcesModeMock
+    const measuredAt = Date.now() - 60000
+    const rows: Array<Record<string, unknown>> = []
+    /** 加一行候选；`fresh` = 该行有 TTL 内的测速值（没有的话三个测速字段全是 null，旧值不留）。 */
+    const add = (
+      prefix: string,
+      kind: 'feed' | 'proxy' | 'github',
+      speedBps: number | null,
+      ttfbMs: number | null,
+      fresh: boolean
+    ): void => {
+      if (!prefix || rows.some((r) => r.prefix === prefix)) return
+      const measured = fresh && speedBps !== null
+      rows.push({
+        prefix,
+        kind,
+        speedBps: measured ? speedBps : null,
+        ttfbMs: measured ? ttfbMs : null,
+        chosen: false,
+        measuredAt: measured ? measuredAt : null
+      })
+    }
+    const isPresetProxy = UPDATE_PRESET_PROXIES.some(([p]) => p === updateMirror)
+    const isDefault = updateMirror === UPDATE_MIRROR_DEFAULT
+    // feed 侧候选：`cold` 态没有缓存条目（探测没跑过 / 都没通过），其余三态都有条目——过期条目也算「有条目」
+    const feedFresh = mode === 'fresh'
+    if (updateMirror && !isPresetProxy) add(updateMirror, 'feed', isDefault ? 1048576 : 1572864, isDefault ? 420 : 78, feedFresh)
+    if (updateMirror !== UPDATE_PRESET_FEED) add(UPDATE_PRESET_FEED, 'feed', 262144, 92, feedFresh)
+    /*
+     * 同主进程 `feedReachable = rows.some(r => r.entry)`：feed 侧有缓存条目 → 检查直接收口、不走 GitHub 分支，
+     * 代理用不上、不列（`cold` 态才有代理行）。代理行的测速只在 `cold` 态给（刚探测完的假数据），其余态没有。
+     */
+    const feedReachable = mode !== 'cold'
+    if (!feedReachable) {
+      if (updateMirror && isPresetProxy) add(updateMirror, 'proxy', 1572864, 78, true)
+      if (usePresetProxiesMock) {
+        for (const [i, [prefix, speedBps]] of UPDATE_PRESET_PROXIES.entries())
+          add(prefix, 'proxy', speedBps, 110 + i * 25, true)
+      }
+    }
+    add(RELEASES_URL, 'github', null, null, false)
+    /*
+     * 首选（同主进程 `ranked.find(r => r.fresh) ?? ranked.find(r => r.lastGood)`）：有新鲜测速的行取吞吐第一；
+     * 没有就只在占位态标上次下载成功的预置 feed；过期态 / 冷缓存且代理没测速时不标 chosen（界面写「未测速」）。
+     */
+    const freshRows = rows.filter((r) => r.measuredAt !== null)
+    if (freshRows.length) {
+      let best = freshRows[0]
+      for (const r of freshRows.slice(1)) {
+        if ((Number(r.speedBps) || -1) > (Number(best.speedBps) || -1)) best = r
+      }
+      best.chosen = true
+    } else if (mode === 'placeholder') {
+      const row = rows.find((r) => r.prefix === UPDATE_PRESET_FEED) ?? rows[0]
+      if (row) row.chosen = true
+    }
+    return { sources: rows }
+  }
+  const setPresetProxiesMock = (v: unknown): boolean => {
+    if (typeof v !== 'boolean') return false
+    usePresetProxiesMock = v
     return true
   }
   /*
@@ -2820,6 +2920,25 @@ function createMockApi(): Record<string, unknown> {
       /* 更新镜像地址（#158）：读当前值（空串 = 未配置）；写返回是否保存（非法值 false 且不改值）。 */
       getMirror: () => Promise.resolve(updateMirror),
       setMirror: (v: string) => Promise.resolve(setMirrorMock(v)),
+      /* #277 预置公共 GitHub 代理开关：读当前值（默认关）；写返回是否保存（非布尔 false 且不改值）。 */
+      getPresetProxies: () => Promise.resolve(usePresetProxiesMock),
+      setPresetProxies: (v: boolean) => Promise.resolve(setPresetProxiesMock(v)),
+      /* #277 候选更新源与测速结果：{ sources: [{ prefix, kind, speedBps, ttfbMs, chosen, measuredAt }] }。 */
+      getSources: () => Promise.resolve(updateSourcesOverride ?? buildUpdateSources()),
+      /* 只在预览存在：改 getSources 的结果（传 `{ sources: [] }` 或一条 measuredAt: null 的候选看「未测速」态，传 null 恢复默认）。 */
+      __previewUpdateSources: (next: { sources: Array<Record<string, unknown>> } | null) => {
+        updateSourcesOverride = next
+        return Promise.resolve(true)
+      },
+      /* 只在预览存在：切合成测速结果的四种口径态——'fresh' 有 TTL 内测速并标 chosen / 'expired' 全过期（无 chosen、
+       * speedBps / ttfbMs / measuredAt 全 null）/ 'placeholder' 只有下载成功占位（有 chosen、三字段全 null）/
+       * 'cold' feed 侧没有缓存条目（开代理才列代理行并带测速）；非法值回 false。 */
+      __previewUpdateSourcesMode: (mode: UpdateSourcesMockMode) => {
+        if (mode !== 'fresh' && mode !== 'expired' && mode !== 'placeholder' && mode !== 'cold')
+          return Promise.resolve(false)
+        updateSourcesModeMock = mode
+        return Promise.resolve(true)
+      },
       onState: (cb: (state: UpdateState) => void) => {
         updateSubs.add(cb)
         return () => {

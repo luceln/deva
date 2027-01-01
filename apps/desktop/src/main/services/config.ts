@@ -51,19 +51,27 @@ export interface DisplayConfig {
 }
 
 /**
- * `config.json` 顶层 `update` 段（#155 / #158）：检查更新的预览通道开关与更新镜像地址。
+ * `config.json` 顶层 `update` 段（#155 / #158 / #277）：检查更新的预览通道开关、更新源前缀与预置公共代理开关。
  * 只作文档与字段对照的单一声明——读取端是 `updater.ts` 的 `readAcceptPreview`（严格 `=== true` 才算开，
- * 缺省 / 非布尔都按关闭）与 `readMirrorUrl`（只认 http(s) 合法 URL，其余按未配置）；写入口分别是
- * `updater.ts` 的 `setAcceptPreview` / `setMirrorUrl`。
+ * 缺省 / 非布尔都按关闭）、`readMirrorUrl`（先生成 https:// 再按 http(s) 校验，其余按未配置）与
+ * `readUsePresetProxies`（严格 `=== true` 才开，缺省关闭）；写入口分别是 `updater.ts` 的 `setAcceptPreview` /
+ * `setMirrorUrl` / `setPresetProxies`。
  */
 export interface UpdateConfig {
   /** 接收预览版更新：开时检查更新把非 draft 的预览 Release 也算进候选（缺省关）。 */
   acceptPreview?: boolean
   /**
-   * 更新镜像地址（#158，如 `https://120.46.60.188/update`）：用户自己填，没有默认值；空串 / 缺省 = 不启用，
-   * 完全只走 GitHub。填了之后检查与下载优先走镜像，失败回落 GitHub。
+   * 更新源前缀（#158/#277，如 `https://120.46.60.188` 或旧的 `https://120.46.60.188/update`）：用户自己填，
+   * 没有默认值；空串 / 缺省 = 不启用，完全只走 GitHub。填了之后与预置自建 feed 并发探测，谁有更高版本用谁，
+   * 同版本按测速选最快；feed 全部读不通才回落 GitHub。
    */
   mirrorUrl?: string
+  /**
+   * 预置公共 GitHub 代理开关（#277，缺省关）：开了之后，GitHub 候选版本也去 `wget.la` / `gh-proxy.org` /
+   * `gh-proxy.com` 三个公共代理测速，选最快的下；都不通仍是 GitHub 直连。公共代理能改它转发的 yml 与安装包
+   * （安装包没有代码签名），所以必须用户显式打开。
+   */
+  usePresetProxies?: boolean
 }
 
 /**

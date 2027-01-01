@@ -50,6 +50,9 @@ const BREAK = H.breakArg()
 
 const LATEST_API = 'https://api.github.com/repos/luceln/deva/releases/latest'
 const LIST_API = 'https://api.github.com/repos/luceln/deva/releases?per_page=30'
+/* #277：预置自建 feed 始终参与探测（留空配置也探它）；量 GitHub 侧调用时先把它过滤掉。 */
+const PRESET_FEED = 'https://120.46.60.188'
+const apiCalls = (calls) => calls.filter((u) => u.startsWith('https://api.github.com/'))
 const RELEASES = 'https://github.com/luceln/deva/releases'
 const ATOM = `${RELEASES}.atom`
 
@@ -144,7 +147,7 @@ const BREAKS = {
   /** 关开关时不覆盖 channel（保留 app-update.yml 的 plus）→ G1d / G4a / G4b 必须变红。 */
   'channel-not-set-when-off': {
     file: /services[\\/]updater\.ts$/,
-    edits: [["  updater.channel = allowPrerelease ? 'plus' : 'latest'", "  if (allowPrerelease) updater.channel = 'plus'"]]
+    edits: [['  updater.channel = feed.channel\n', "  if (allowPrerelease) updater.channel = feed.channel\n"]]
   },
   /** channel setter 之后不复位 allowDowngrade → G1e / G2e 必须变红。 */
   'downgrade-not-reset': {
@@ -370,12 +373,13 @@ async function offTests() {
   })
   const accepted = await mod.updater.checkUpdate()
   const s = mod.updater.updateSnapshot().state
+  const gh = apiCalls(C.httpCalls)
   check(
     'A1',
-    '关：checkUpdate 只读 releases/latest，未打 releases?per_page=30',
+    '关：checkUpdate 的 GitHub 侧只读 releases/latest 一次（预置 feed 探测不算），未打 releases?per_page=30',
     accepted === true &&
-      C.httpCalls.length === 1 &&
-      C.httpCalls[0] === LATEST_API &&
+      gh.length === 1 &&
+      gh[0] === LATEST_API &&
       !C.httpCalls.some((u) => u.includes('/releases?per_page=30')),
     JSON.stringify(C.httpCalls)
   )
@@ -415,10 +419,11 @@ async function onTests() {
     })
     await mod.updater.checkUpdate()
     const s = mod.updater.updateSnapshot().state
+    const gh = apiCalls(C.httpCalls)
     check(
       'B1',
-      '开：请求 releases?per_page=30（不打 releases/latest）',
-      C.httpCalls.length === 1 && C.httpCalls[0] === LIST_API && !C.httpCalls.includes(LATEST_API),
+      '开：GitHub 侧请求 releases?per_page=30 一次（预置 feed 探测不算），不打 releases/latest',
+      gh.length === 1 && gh[0] === LIST_API && !C.httpCalls.includes(LATEST_API),
       JSON.stringify(C.httpCalls)
     )
     check(
@@ -938,7 +943,7 @@ async function setAcceptTests() {
       httpList: { body: [{ tag_name: `v${dev}`, published_at: '2026-12-23T09:00:00Z', assets: assetsFor(dev) }] }
     })
     const p = mod.updater.checkUpdate()
-    await waitFor(() => C.httpCalls.length === 1)
+    await waitFor(() => C.httpCalls.length >= 1)
     check('E3a', '开：check 挂在 httpFetch 时 state=checking', mod.updater.updateSnapshot().state.phase === 'checking', mod.updater.updateSnapshot().state.phase)
     const r = mod.updater.setAcceptPreview(false)
     const s = mod.updater.updateSnapshot().state

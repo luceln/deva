@@ -227,7 +227,7 @@ async function buildBundle({ outDir, entryCode, stubs, BREAK, BREAKS, extraPlugi
         b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'stub' }))
         b.onResolve({ filter: /^electron-updater$/ }, () => ({ path: 'electron-updater', namespace: 'stub' }))
         b.onResolve({ filter: /^\.\.\/http$/ }, (a) =>
-          /updater\.ts$/.test(a.importer) ? { path: 'http', namespace: 'stub' } : undefined
+          /(updater|update-sources)\.ts$/.test(a.importer) ? { path: 'http', namespace: 'stub' } : undefined
         )
         b.onResolve({ filter: /^\.\/chat$/ }, (a) =>
           /updater\.ts$/.test(a.importer) ? { path: 'chat', namespace: 'stub' } : undefined

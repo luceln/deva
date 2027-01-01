@@ -33,11 +33,16 @@ export const forkZhCN = {
       observabilityTracingHint: '每轮带上可观测性规范：先看项目现有 trace / 日志基建，再按 traceId 反查调用链或做最小埋点',
       saveFailed: '无法保存这个开关，配置未写入磁盘'
     },
-    /* 更新相关三处悬浮提示：「关于」页的检查更新按钮、「更新」页的两行设置。 */
+    /* 更新相关悬浮提示：「关于」页的检查更新按钮、「更新」页的三行设置（#277 起第二行是源前缀、第四行是首选源）。 */
     update: {
       checkHint: '手动检查是否有新版本',
       acceptPreviewHint: '开启后检查更新会包含预览版（Windows 安装版走应用内增量更新）',
-      mirrorUrlHint: '留空直连 GitHub；填写后优先走镜像，失败回退 GitHub'
+      mirrorUrlHint: '只填前缀（如 https://120.46.60.188 或 https://wget.la），系统会自己找到更新文件；留空则使用预置源',
+      presetProxies: '使用公共 GitHub 代理加速',
+      presetProxiesHint: '公共代理是第三方服务，可能被用来篡改更新包，默认关闭',
+      sourceLabel: '首选源',
+      sourceHint: '按测速结果自动选出的更新源；还没测速时显示「未测速」',
+      sourceUnmeasured: '未测速'
     },
     /* #144 联网调研（knowledge.network）设置分区。
        阈值/缺省：开 / 每轮 3 / 每小时 30 / 24 小时，与主进程一致。 */
@@ -2363,7 +2368,12 @@ export const forkEn = {
     update: {
       checkHint: 'Check for a new version manually',
       acceptPreviewHint: 'When on, update checks include preview releases (in-app incremental updates apply to the Windows installer)',
-      mirrorUrlHint: 'Leave empty to use GitHub directly; when set, the mirror is tried first and GitHub is used as fallback'
+      mirrorUrlHint: 'Enter the prefix only (e.g. https://120.46.60.188 or https://wget.la); update files are located automatically. Leave empty to use the preset sources',
+      presetProxies: 'Use public GitHub proxies for faster downloads',
+      presetProxiesHint: 'Public proxies are third-party services and could tamper with update packages; off by default',
+      sourceLabel: 'Preferred source',
+      sourceHint: 'The update source picked automatically by the speed test; shows “Not measured” until measured',
+      sourceUnmeasured: 'Not measured'
     },
     /* #144 web research (knowledge.network) settings section. Defaults: on / 3 / 30 / 24h (same as main). */
     knowledgeNetwork: {
