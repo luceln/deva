@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AppWindow, ChevronRight, SquareKanban } from 'lucide-react'
-import type { AppBridge, AppBridgeApi, AppBridgeState, ChatExt, ComposerSuggestItem, MessagePress } from '../mobile/app-bridge'
+import type { AppBridge, AppBridgeApi, AppBridgeState, ChatExt, ComposerAttachment, ComposerAttachments, ComposerSuggestItem, MessagePress } from '../mobile/app-bridge'
 import { NEW_MEMBER_TOKENS } from '../shared/mention'
 import type { Link, LinkEvents } from '../mobile/link'
 import type { CachedHistory } from '../mobile/cache'
@@ -8,6 +8,7 @@ import type { Page } from '../mobile/App'
 import type { Auth } from '../mobile/link'
 import type { DeskCred } from '../mobile/vault'
 import type { WebClientFrame, WebServerFrame, WebDelivered, WebPartSrc, WebSession } from '../shared/remote-web'
+import type { InsertAttachment } from '../shared/chat-protocol'
 import { RealPlusClient } from './plus-real'
 import { PreviewFrame } from './preview-frame'
 import { isGzipPreview, previewKey } from './preview-gz'
@@ -21,7 +22,7 @@ import { RestartingRow, UpdateSection } from './features/settings/UpdateSection'
 import { PendingDock } from './features/cards/Dock'
 import { RequestCard } from './features/cards/ReqCard'
 import { loadLevel, saveLevel, DisplayLevelRow, renderDisplayPart, type ExpandSignal, type MsgLevel } from './features/chat/display-level'
-import { ChatStatus, MemberChatHeader, MembersPill, memberPersona } from './features/members/Members'
+import { ChatStatus, MemberChatHeader, MembersPill, chatStatusTasks, memberPersona } from './features/members/Members'
 import { ChatActs } from './features/chat/ChatActs'
 import { DraftReply, draftShown } from './features/chat/DraftReply'
 import { InputCapsules } from './features/chat/InputCapsules'
@@ -31,7 +32,14 @@ import { DeliverableCard, hasDeliverableMeta } from './features/chat/Deliverable
 import { MessageMenu, openMessageMenu } from './features/chat/MessageMenu'
 import { buildCommands, buildComposerExt, buildMentionables } from './features/chat/PlusComposer'
 import { renderUserText as renderUserTextNodes } from './features/chat/UserText'
-import { getComposerDraft, restoreDraftText, subscribeDrafts, type ComposerDraft } from './features/chat/composer-draft'
+import {
+  getComposerDraft,
+  restoreDraftAttachments,
+  restoreDraftText,
+  subscribeDrafts,
+  useDraftAttachments,
+  type ComposerDraft
+} from './features/chat/composer-draft'
 import { requestChatActs } from './features/chat/chat-acts-open'
 import type { PlusDelivered, PlusExtraPart, PlusMember, PlusNav, PlusRuntime, PlusSource } from './plus-types'
 import { t } from './strings'
@@ -88,18 +96,26 @@ export interface MockBridge {
 const noopPlus = (): PlusSource | undefined => undefined
 
 /**
- * 把某会话发件箱里还没失败的插入条目撤掉（`plus_chat_returned` 退回输入框与「撤回」两条路都调）。
- *
- * 撤回 / 退回之后这条插入已不在主进程的待送达队列里（`plus_chat_inserts` 快照随之变空），正文也放回了输入框；
- * 发件箱里若还留着它，这一轮结束时 `mobile/outbox.ts` 的 settle 会把它标成「消息没有送达」并走进对话流，
- * 看着像发重了一遍。
+ * #286 撤回排队消息成功：把带上传 uid 的附件放回该会话的输入框待发列表，返回实际放回的条数。
+ * 发件箱里那条插入一并摘掉：放回的附件保留本机预览（不 revoke，交给输入框），其余照旧释放。
+ * 附件带 uid（电脑端把上传 uid 还回来）但发件箱里已找不到预览时也照样放回，只是没有缩略图。
  */
-function dropInsertEntries(
-  entries: AppBridgeApi['outbox']['outbox'],
-  discard: AppBridgeApi['outbox']['discard'],
-  sid: string
-): void {
-  for (const o of entries.get(sid) ?? []) if (o.insert && o.state !== 'failed') discard(sid, o.id)
+function restoreReturnedAttachments(
+  sid: string,
+  files: InsertAttachment[],
+  reclaim: AppBridgeApi['outbox']['reclaimInserts']
+): number {
+  const withUid = files.filter((a): a is InsertAttachment & { uid: string } => typeof a.uid === 'string' && a.uid.length > 0)
+  const keep = new Set(withUid.map((a) => a.uid))
+  const taken = reclaim(sid, (f) => keep.has(f.uid))
+  const restored: ComposerAttachment[] = []
+  for (const a of withUid) {
+    if (restored.some((r) => r.uid === a.uid)) continue
+    const hit = taken.find((f) => f.uid === a.uid)
+    restored.push({ uid: a.uid, name: a.name || hit?.name || '', ...(hit?.preview ? { preview: hit.preview } : {}) })
+  }
+  if (restored.length) restoreDraftAttachments(sid, restored)
+  return restored.length
 }
 
 /** 生产连接的 bridge：`plus` 只来自真实帧。 */
@@ -217,6 +233,8 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
   // 正文 / 引用条一变就重渲染，`ext.composer` 随之更新（长按引用、`/rewind` 退回、撤回放回都靠它）。
   const draftSid = topSid ?? ''
   const draft = useSyncExternalStore(subscribeDrafts, () => getComposerDraft(draftSid))
+  // #286：撤回排队消息后要放回输入框的附件（与草稿同一份存储，见 composer-draft.ts）。
+  const draftAttachments = useDraftAttachments(draftSid)
   // @ 提及候选与用户消息里的 @ 上色用同一份名单（只主对话有；成员会话不给 @ 联想，同电脑端）。
   const mentionables = useMemo<ComposerSuggestItem[]>(() => {
     if (!plus || !topSid) return []
@@ -247,17 +265,19 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     [topSid]
   )
 
-  // #121 阶段 2 退回输入框（`plus_chat_returned`，一次性事件）：回合被停止 / 出错时未送达的插入放回该会话的草稿；
-  // 附件在手机端只拿得回文件名（协议不带可用路径），不放回，用 toast 说明。
+  // #121 阶段 2 退回输入框（`plus_chat_returned`，一次性事件）：回合被停止 / 出错时未送达的插入放回该会话的草稿。
+  // #286：这一帧只带附件名（没有可再次引用的上传 uid），放不回输入框：摘掉发件箱里那条插入（预览一并释放），
+  // 用中性提示（ok=true，非红底报错）说明并告诉用户可重新添加。
   const chatReturned = plus?.chatReturned
+  const reclaimInserts = outbox.reclaimInserts
   useEffect(() => {
     if (!chatReturned) return
     return chatReturned((ev) => {
-      dropInsertEntries(outbox.outbox, outbox.discard, ev.sid)
+      reclaimInserts(ev.sid, () => false)
       restoreDraftText(ev.sid, ev.text)
-      if (ev.attachments.length) toast(t('insertReturnedFiles', { n: ev.attachments.length }), false)
+      if (ev.attachments.length) toast(t('insertReturnedFiles', { n: ev.attachments.length }), true)
     })
-  }, [chatReturned, outbox.outbox, outbox.discard, toast])
+  }, [chatReturned, reclaimInserts, toast])
 
   // 真实连接：写请求的发送器、toast、结项后的会话跳转、主对话信息都由这里注入。
   useEffect(() => {
@@ -347,7 +367,7 @@ function useBridgeState(api: AppBridgeApi, plus: PlusSource | undefined): AppBri
     // （见 placeholderChatExt）；`plus` 到了由 buildChatExt 接管。
     const chatExt = topSid
       ? plus
-        ? buildChatExt({ plus, api, open, back, sessions, personas, topSid, level, expand, draft, mentionables, renderUserText, onMessageLongPress })
+        ? buildChatExt({ plus, api, open, back, sessions, personas, topSid, level, expand, draft, draftAttachments, mentionables, renderUserText, onMessageLongPress })
         : placeholderChatExt(sessions.get(topSid), topSid)
       : undefined
 
@@ -467,6 +487,8 @@ function buildChatExt(args: {
   expand: ExpandSignal
   /** #121 阶段 2：当前会话的输入框草稿（正文 + 引用条）。 */
   draft: ComposerDraft
+  /** #286：撤回排队消息后要放回输入框的附件（与草稿同一份存储）。 */
+  draftAttachments: ComposerAttachments
   /** #121 阶段 2：`@` 提及候选（主对话才有）。 */
   mentionables: ComposerSuggestItem[]
   /** 用户消息正文的自定义渲染（引用成块 + @ 上色），按名单缓存过的稳定引用。 */
@@ -474,7 +496,7 @@ function buildChatExt(args: {
   /** 长按一条消息（打开「复制 / 引用」菜单），按会话缓存过的稳定引用。 */
   onMessageLongPress: (m: MessagePress) => void
 }): ChatExt {
-  const { plus, api, open, back, sessions, personas, topSid, level, expand, draft, mentionables, renderUserText, onMessageLongPress } = args
+  const { plus, api, open, back, sessions, personas, topSid, level, expand, draft, draftAttachments, mentionables, renderUserText, onMessageLongPress } = args
   const sid = topSid
   const session = sessions.get(sid)
   // 真实连接的成员会话不在原版 sessions 里，身份与历史都从 plus 取；mock 仍走原版会话与历史。
@@ -608,6 +630,7 @@ function buildChatExt(args: {
     ext.composer = buildComposerExt({
       sid,
       draft,
+      attachments: draftAttachments,
       commands: buildCommands(canRewind),
       mentions: mentionables,
       canRewind,
@@ -619,7 +642,8 @@ function buildChatExt(args: {
 
   ext.footer = (composer) => (
     <>
-      {!member && <ChatStatus runtime={plus.runtime.get(sid)} />}
+      {/* #287：状态行取「当前进行中」的任务（主对话这一轮 + 本对话忙着的成员），不再只看 runtime 里的单条。 */}
+      {!member && <ChatStatus tasks={chatStatusTasks(sid, session, plus.members, plus.runtime)} />}
       {!member && (
         <PendingDock
           items={plus.requests.filter((r) => r.sid === sid)}
@@ -633,16 +657,18 @@ function buildChatExt(args: {
           电脑端没声明 `chat-bg` 能力位时 `live.bg` 缺省，后台任务自然不出现。 */}
       <InputCapsules sid={sid} tasks={live?.bg} todo={live?.todos} act={plus.chatAct} onNotice={api.toast} />
       {/* #121 阶段 2 待送达的插入消息（`plus_chat_inserts`）：回合进行中插进去、当前步骤还没结束的消息；
-          「撤回」成功后正文放回输入框（附件在手机上拿不回，用 toast 说明）。 */}
+          #286：撤回成功后正文放回草稿，带上传 uid 的附件连同本机预览放回输入框待发列表，
+          拿不到 uid 的（旧电脑端）走中性提示、不报错。 */}
       {plus.chatAct && live?.inserts && live.inserts.length > 0 && (
         <InsertCapsule
           sid={sid}
           pending={live.inserts}
           act={plus.chatAct}
           onReturned={(text, files) => {
-            dropInsertEntries(api.outbox.outbox, api.outbox.discard, sid)
+            const back = restoreReturnedAttachments(sid, files, api.outbox.reclaimInserts)
             restoreDraftText(sid, text)
-            if (files > 0) api.toast(t('insertReturnedFiles', { n: files }), false)
+            const missed = files.length - back
+            if (missed > 0) api.toast(t('insertReturnedFiles', { n: missed }), true)
           }}
           onNotice={api.toast}
         />

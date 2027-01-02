@@ -80,15 +80,18 @@ function progressTodo(done: number): TodoState {
 export function createMockChat(host: MockChatHost): {
   live(sid: string): PlusChatLive
   act: PlusChatActApi
-  /** 开始一轮 mock 流式回复；`insert` = 发送时会话正忙（同时记成待送达插入，供「撤回」取回），`files` = 附件文件名。 */
-  stream(sid: string, text: string, insert: boolean, files?: string[]): void
+  /**
+   * 开始一轮 mock 流式回复；`insert` = 发送时会话正忙（同时记成待送达插入，供「撤回」取回），
+   * `files` = 附件（uid + 文件名；#286 撤回时把 uid 原样还回去）。
+   */
+  stream(sid: string, text: string, insert: boolean, files?: { uid: string; name: string }[]): void
   /** 停止这一轮的模拟（用户点了停止 / 会话被删）：清掉草稿与待办。 */
   stop(sid: string): void
 } {
   const drafts = new Map<string, StreamDraft>()
   const todos = new Map<string, TodoState>()
-  /** 待送达的插入消息（文字 + 附件名，撤回时原样返回；对应真实连接的 `plus_chat_inserts` 快照）。 */
-  const pending = new Map<string, { text: string; attachments: string[] }[]>()
+  /** 待送达的插入消息（文字 + 附件 uid / 文件名，撤回时带 uid 原样返回；对应真实连接的 `plus_chat_inserts` 快照）。 */
+  const pending = new Map<string, { text: string; attachments: { uid: string; name: string }[] }[]>()
   /** 上次回滚前的历史快照（「撤销上次回滚」用）。 */
   const undo = new Map<string, WebMessage[]>()
   /** #121 阶段 3 每会话的后台任务（mock 的 `plus_chat_bg` 整份快照等价物）：只给演示会话预置，停止后改列表。 */
@@ -101,7 +104,8 @@ export function createMockChat(host: MockChatHost): {
     timers.delete(sid)
   }
 
-  const pendingOf = (sid: string): PendingInsertInfo[] => (pending.get(sid) ?? []).map((x) => ({ text: x.text, attachments: x.attachments }))
+  const pendingOf = (sid: string): PendingInsertInfo[] =>
+    (pending.get(sid) ?? []).map((x) => ({ text: x.text, attachments: x.attachments.map((a) => a.name) }))
 
   const setTodo = (sid: string, state: TodoState): void => {
     todos.set(sid, state)
@@ -122,13 +126,13 @@ export function createMockChat(host: MockChatHost): {
           .map((x) => x.text)
           .filter(Boolean)
           .join('\n\n'),
-        queue.flatMap((x) => x.attachments)
+        queue.flatMap((x) => x.attachments.map((a) => a.name))
       )
     }
     if (hadDraft || hadTodo || queue?.length) host.notify()
   }
 
-  const stream = (sid: string, text: string, insert: boolean, files: string[] = []): void => {
+  const stream = (sid: string, text: string, insert: boolean, files: { uid: string; name: string }[] = []): void => {
     clearTimers(sid)
     if (insert) {
       pending.set(sid, [...(pending.get(sid) ?? []), { text, attachments: files }])
@@ -170,7 +174,7 @@ export function createMockChat(host: MockChatHost): {
         // 逐条按发送顺序补进对话记录（带附件的一条带上附件名），胶囊这才收起。
         const delivered = pending.get(sid) ?? []
         pending.delete(sid)
-        for (const x of delivered) host.appendUser?.(sid, x.text, x.attachments)
+        for (const x of delivered) host.appendUser?.(sid, x.text, x.attachments.map((a) => a.name))
         host.notify()
         host.endTurn(sid, reply)
       }]
@@ -206,7 +210,12 @@ export function createMockChat(host: MockChatHost): {
           .filter(Boolean)
           .join('\n\n')
         host.notify()
-        return ok('withdraw', { text, attachments: list.flatMap((x) => x.attachments) })
+        // #286：撤回时把附件的上传 uid 一并还回去（真实电脑端 `TakenInserts.attachments[].uid`），
+        // 手机端据此把附件放回输入框待发列表、可再次发送。
+        return ok('withdraw', {
+          text,
+          attachments: list.flatMap((x) => x.attachments).map((a) => ({ path: '', name: a.name, kind: 'file' as const, uid: a.uid }))
+        })
       }
       case 'compact': {
         if (busy(sid)) return fail('error', t('chatErrBusy'))

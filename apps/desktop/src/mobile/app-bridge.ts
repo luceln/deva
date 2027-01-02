@@ -144,6 +144,19 @@ export interface ComposerSuggest {
   items: ComposerSuggestItem[]
 }
 
+/** #286：撤回排队消息后要放回输入框的附件（已上传，uid 可直接再次发送；preview 是手机本机预览）。 */
+export interface ComposerAttachment {
+  uid: string
+  name: string
+  preview?: string
+}
+
+/** #286：一次附件放回。`seq` 每次放回递增，原版输入框按它只注入一次。 */
+export interface ComposerAttachments {
+  seq: number
+  files: ComposerAttachment[]
+}
+
 /**
  * 输入框扩展（#121 阶段 2）：缺省字段一律不生效，行为与原版输入框完全一致。
  * 原版只负责「文字 / 附件 / 发送」这些通用动作；正文草稿、引用、指令、提及都由二开层在这里挂进来。
@@ -152,6 +165,10 @@ export interface ComposerExt {
   /** 受控正文（二开层按会话存草稿、接退回的插入消息）：给了就由二开层持有，原版只在编辑时回调 `onTextChange`。 */
   text?: string
   onTextChange?(text: string): void
+  /** #286 撤回排队消息后放回输入框的附件：`seq` 一变就追加进待发列表（已上传，uid 直接可用）。 */
+  attachments?: ComposerAttachments
+  /** 原版把 `attachments` 注入待发列表后回调，二开层据此清掉待放回的那份。 */
+  onAttachmentsTaken?(seq: number): void
   /** 输入框上方的一行（引用条等），返回 null 不占位。 */
   top?: ReactNode
   /** 按当前文字与光标位置给联想候选；没有候选返回 null。 */

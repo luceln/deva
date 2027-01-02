@@ -4797,6 +4797,10 @@ button.cf-mask__pill:hover {
   align-items: center;
   gap: var(--space-2);
   margin-top: var(--space-4);
+  /* #285：宽度取满列宽再封顶 380 —— 只写 `max-width: 380px` 时这一列按内容撑宽，
+     窄窗体（如 380 宽预览）下 240 宽的进度条会把 `.cf-about` 撑出横向滚动；
+     子项（进度条等）再用 `max-width: 100%` 跟着收。内容都在列内居中，宽屏下观感不变。 */
+  width: 100%;
   max-width: 380px;
 }
 .cf-update__status {
@@ -4833,13 +4837,19 @@ button.cf-mask__pill:hover {
   font-family: var(--font-mono);
   word-break: break-all;
 }
+/* 操作行（错误态：重试 + 重新检查 + 前往下载页；下载态：取消下载）。允许折行并居中：#285 起一行能摆
+   两个按钮加链接，窄窗体下不折行会把 `.cf-update`（max-width 380）撑出横向滚动。 */
 .cf-update__actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  justify-content: center;
+  gap: var(--space-2) var(--space-3);
 }
 .cf-update__bar {
   width: 240px;
+  /* 列宽不足 240 时跟着收，不把 `.cf-update` / `.cf-about` 撑出横向滚动（#285 窄宽自测）。 */
+  max-width: 100%;
   height: 4px;
   overflow: hidden;
   border-radius: var(--radius-full);

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Clock, Paperclip } from 'lucide-react'
-import type { PendingInsertInfo, TakenInserts } from '../../../shared/chat-protocol'
+import type { InsertAttachment, PendingInsertInfo, TakenInserts } from '../../../shared/chat-protocol'
 import type { PlusChatActApi } from '../../plus-types'
 import { t } from '../../strings'
 
@@ -10,8 +10,7 @@ import { t } from '../../strings'
  * 当前步骤还没结束的消息。送达后胶囊消失（快照里的 `pending` 变成空数组、键被删掉）。
  *
  * 「撤回」发 `plus_chat_act` 的 `withdraw`（与电脑端 `chat:withdraw-inserts` 同一实现）：成功后把取回的正文
- * 放回输入框（`onReturned`），可以改完再插入。附件在手机上只能拿回文件名（协议里 `plus_chat_returned` /
- * `TakenInserts` 不带可用路径，手机外发靠的是当初上传的 uid，已经随发送用掉了），所以附件不放回，只用 toast 说明。
+ * 与附件（#286：带 `uid` 的可再次发送）交回输入框；旧电脑端不带 `uid` 时只放回正文，附件用中性提示说明。
  */
 export function InsertCapsule({
   sid,
@@ -23,8 +22,8 @@ export function InsertCapsule({
   sid: string
   pending: PendingInsertInfo[]
   act?: PlusChatActApi
-  /** 取回的正文放回输入框（该会话的草稿）。附件数 > 0 时光靠 toast 说明，不放回。 */
-  onReturned(text: string, files: number): void
+  /** 取回的正文与附件放回输入框（该会话的草稿 / 待发列表）。 */
+  onReturned(text: string, files: InsertAttachment[]): void
   onNotice(text: string, ok?: boolean): void
 }): React.JSX.Element | null {
   const [busy, setBusy] = useState(false)
@@ -47,14 +46,15 @@ export function InsertCapsule({
           onNotice(out.message, false)
           return
         }
+        // #286：`InsertAttachment.uid` 是电脑端还回来的上传编号（旧电脑端不带，见 shared/chat-protocol.ts）。
         const d = out.data as Partial<TakenInserts> | null
         const back = typeof d?.text === 'string' ? d.text : ''
-        const n = Array.isArray(d?.attachments) ? d.attachments.length : 0
-        if (!back.trim() && n === 0) {
+        const list = Array.isArray(d?.attachments) ? d.attachments : []
+        if (!back.trim() && list.length === 0) {
           onNotice(t('chatActWithdrawNone'), false)
           return
         }
-        onReturned(back, n)
+        onReturned(back, list)
       },
       () => {
         setBusy(false)

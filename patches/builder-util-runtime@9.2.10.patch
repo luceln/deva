@@ -1,0 +1,108 @@
+diff --git a/out/httpExecutor.js b/out/httpExecutor.js
+index f96a557dd942156706fcb2c50e284f34578ef08c..38c28ed817edebe7b1ab59175b1378c535a5c27f 100644
+--- a/out/httpExecutor.js
++++ b/out/httpExecutor.js
+@@ -204,6 +204,9 @@ Please double check that your authentication token is correct. Due to security r
+         });
+     }
+     doDownload(requestOptions, options, redirectCount) {
++        // Backport electron-builder #10605 / #10366 (not in 9.2.10): once configurePipes takes the response over it reports
++        // failures through its own `fail` (which closes the destination file first), so request errors have to go through it too.
++        let reportFailure = options.callback;
+         const request = this.createRequest(requestOptions, (response) => {
+             if (response.statusCode >= 400) {
+                 options.callback(new Error(`Cannot download "${requestOptions.protocol || "https:"}//${requestOptions.hostname}${requestOptions.path}", status ${response.statusCode}: ${response.statusMessage}`));
+@@ -224,16 +227,19 @@ Please double check that your authentication token is correct. Due to security r
+                 return;
+             }
+             if (options.responseHandler == null) {
+-                configurePipes(options, response);
++                reportFailure = configurePipes(options, response);
+             }
+             else {
+                 options.responseHandler(response, options.callback);
+             }
+         });
+-        this.addErrorAndTimeoutHandlers(request, options.callback, requestOptions.timeout);
++        this.addErrorAndTimeoutHandlers(request, error => reportFailure(error), requestOptions.timeout);
+         this.addRedirectHandlers(request, requestOptions, options.callback, redirectCount, requestOptions => {
+             this.doDownload(requestOptions, options, redirectCount++);
+         });
++        // Backport #10366: cancelling only settles the promise in 9.2.10; abort the in-flight request so it stops and the
++        // destination stream gets closed/destroyed (configurePipes' fail path) instead of keeping the file handle open.
++        options.onCancel(() => request.abort());
+         request.end();
+     }
+     createMaxRedirectError() {
+@@ -354,8 +360,13 @@ function safeGetHeader(response, headerKey) {
+     }
+ }
+ function configurePipes(options, response) {
++    // Backport electron-builder #10366 / #10605 (not in 9.2.10): a download that fails mid-body (lost connection, timeout,
++    // cancel) used to leave the destination's write stream open for the life of the process — on Windows the partly
++    // written file then cannot be removed (EPERM), and every later retry opens the same locked temp file. Now every
++    // failure goes through `fail`: the first one is reported only after the destination has been closed, and the streams
++    // are destroyed when the response does not end normally.
+     if (!checkSha2(safeGetHeader(response, "X-Checksum-Sha2"), options.options.sha2, options.callback)) {
+-        return;
++        return options.callback;
+     }
+     const streams = [];
+     if (options.options.onProgress != null) {
+@@ -373,20 +384,50 @@ function configurePipes(options, response) {
+     }
+     const fileOut = (0, fs_1.createWriteStream)(options.destination);
+     streams.push(fileOut);
+-    let lastStream = response;
+-    for (const stream of streams) {
+-        stream.on("error", (error) => {
+-            fileOut.close();
++    let failure = null;
++    const fail = (error) => {
++        if (failure != null) {
++            return;
++        }
++        failure = error;
++        fileOut.close(() => {
+             if (!options.options.cancellationToken.cancelled) {
+                 options.callback(error);
+             }
+         });
++    };
++    response.removeListener("error", options.callback);
++    response.on("error", fail);
++    let lastStream = response;
++    for (const stream of streams) {
++        stream.on("error", fail);
+         lastStream = lastStream.pipe(stream);
+     }
++    // .pipe() does not pass a failure of its source on: a response that errors or is aborted before its end would leave the
++    // transforms and fileOut (and with it the destination's file descriptor) open. The error itself is reported by whoever ended it.
++    let isResponseEnded = false;
++    response.on("end", () => {
++        isResponseEnded = true;
++    });
++    const destroyStreams = () => {
++        if (!isResponseEnded) {
++            for (const stream of streams) {
++                stream.destroy();
++            }
++        }
++    };
++    response.on("error", destroyStreams);
++    response.on("aborted", destroyStreams);
++    response.on("close", destroyStreams);
+     fileOut.on("finish", () => {
+-        ;
+-        fileOut.close(options.callback);
++        fileOut.close(() => {
++            // a failure of fileOut after "finish" (its close) is reported by `fail`
++            if (failure == null) {
++                options.callback(null);
++            }
++        });
+     });
++    return fail;
+ }
+ function configureRequestOptions(options, token, method) {
+     if (method != null) {

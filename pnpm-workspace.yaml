@@ -1,3 +1,7 @@
 packages:
   - 'apps/*'
   - 'packages/*'
+
+# pnpm 10 起配置项的正式位置是这里（package.json 的 pnpm 字段已不再被读取）
+patchedDependencies:
+  builder-util-runtime@9.2.10: patches/builder-util-runtime@9.2.10.patch

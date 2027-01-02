@@ -40,6 +40,11 @@ export interface Outbox {
   send(sid: string, text: string, files: OutFile[], insert: boolean): void
   retry(sid: string, id: string): void
   discard(sid: string, id: string): void
+  /**
+   * #286 撤回排队消息：把这些插入条目（已发、未失败的）从发件箱摘掉并返回它们的附件；
+   * `keep(f)` 为 true 的附件不释放本机预览（交回输入框继续用），其余照旧释放。
+   */
+  reclaimInserts(sid: string, keep: (f: OutFile) => boolean): OutFile[]
   /** 收到某对话的历史后调用：对上的移走；这一轮已结束仍没对上的插入改为未送达。 */
   reconcile(sid: string, h: CachedHistory, busy: boolean): void
 }
@@ -248,7 +253,32 @@ export function useOutbox(
     [update]
   )
 
+  /**
+   * #286 撤回排队消息：摘掉这些插入条目，返回可再用的附件。
+   * 本机预览在 updater 之外释放（updater 可能被 React 重放），要交回输入框的附件由 `keep` 留下预览。
+   */
+  const reclaimInserts = useCallback(
+    (sid: string, keep: (f: OutFile) => boolean): OutFile[] => {
+      const targets = (ref.current.get(sid) ?? []).filter((o) => o.insert && o.state !== 'failed')
+      if (!targets.length) return []
+      const taken: OutFile[] = []
+      for (const o of targets) {
+        for (const f of o.files) {
+          if (keep(f)) taken.push(f)
+          else if (f.preview) URL.revokeObjectURL(f.preview)
+        }
+      }
+      const ids = new Set(targets.map((o) => o.id))
+      update(sid, (l) => {
+        const next = l.filter((o) => !ids.has(o.id))
+        return next.length === l.length ? l : next
+      })
+      return taken
+    },
+    [update]
+  )
+
   const reconcile = useCallback((sid: string, h: CachedHistory, busy: boolean) => match(sid, h, !busy), [match])
 
-  return { outbox, send, retry, discard, reconcile }
+  return { outbox, send, retry, discard, reclaimInserts, reconcile }
 }

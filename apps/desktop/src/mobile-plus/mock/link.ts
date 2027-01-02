@@ -9,6 +9,12 @@ import { previewHtmlFor } from './previews'
  * mock 传输层：实现与真实 `Link` 同一组公开方法，不建 WebSocket、不做加密握手。
  * `App` 在 mock 模式下用它替代 `new Link(...)`，其余状态推进仍走真实 `onFrame` 处理。
  */
+/** #286：mock 上传过的附件（uid + 原文件名），插入消息撤回时原样还带 uid 的对象，供手机端放回输入框。 */
+export interface MockUploaded {
+  uid: string
+  name: string
+}
+
 export interface MockLinkHost {
   readonly deskId: string
   readonly computer: string
@@ -25,7 +31,7 @@ export interface MockLinkHost {
   /** 发送前的校验（同电脑端 `send`）：返回拒绝原因，undefined = 收下。 */
   rejectSend(sid: string, text: string, files?: string[]): string | undefined
   /** #121 流式回复：由 mock 后端按 `MOCK_STREAM` 逐帧推进草稿（返回 true 表示这一轮由它收尾，不走固定的 700ms 回执）。 */
-  streamReply?(sid: string, text: string, insert: boolean, files?: string[]): boolean
+  streamReply?(sid: string, text: string, insert: boolean, files?: MockUploaded[]): boolean
   /** 停止这一轮的模拟流式（用户点了停止）。 */
   stopStream?(sid: string): void
   models(): WebModel[]
@@ -186,6 +192,8 @@ export class MockLink {
     const refused = this.host.rejectSend(sid, text, files)
     if (refused) return { ok: false, message: refused }
     const names = files?.map((uid) => this.uploaded.get(uid) ?? uid)
+    // #286：插入消息撤回时要把附件的上传 uid 还回来（`TakenInserts.attachments[].uid`），mock 一并带下去。
+    const uploaded: MockUploaded[] = (files ?? []).map((uid) => ({ uid, name: this.uploaded.get(uid) ?? uid }))
     /*
      * #121：发送时会话正忙 → 这条是「待送达的插入消息」（带附件也一样），mock 记下来供「撤回」取回。
      * 与主进程一致（`chat-turns.ts` 的 `insertMessage`）：插入**不立刻**进对话记录，那时界面上只有输入框上方的
@@ -198,7 +206,10 @@ export class MockLink {
       at = this.host.appendUser(sid, text, names).at
       this.emitHistory(sid)
     }
-    this.host.setBusy(sid, true, t('busy'))
+    // #287 进行中状态按电脑端 `adapter.ts` 的真实口径给短句（turn_start → `正在处理…`），不把用户正文塞进 status；
+    // 插入消息（这一轮还在跑）不抢当前轮的状态，沿用会话已有的那条。
+    const status = insert ? this.host.session(sid)?.status : t('statusWorking')
+    this.host.setBusy(sid, true, status)
     this.emitSession(sid)
     const existing = this.replies.get(sid)
     if (existing) {
@@ -206,7 +217,7 @@ export class MockLink {
       this.timers.delete(existing)
     }
     // #121：有流式模拟时由它逐帧推进草稿并收尾（带附件的也一样）；没有（测试 harness）才走原来的 700ms 固定回执。
-    if (this.host.streamReply?.(sid, text, insert, names)) return { ok: true, at }
+    if (this.host.streamReply?.(sid, text, insert, uploaded)) return { ok: true, at }
     const timer = this.later(() => {
       this.replies.delete(sid)
       if (this.closed) return

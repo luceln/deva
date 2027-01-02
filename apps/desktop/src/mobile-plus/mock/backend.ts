@@ -27,7 +27,7 @@ import { createMockModelAct, MODEL_SETTINGS } from './models'
 import { createMockUpdate } from './update'
 import { BOARD, INLINE_REQUEST, MAIN_SID, MEMBERS, MESSAGES, MOCK_THINKING, PERSONAS, REQUESTS, SESSIONS, initialRuntime } from './data'
 import { PREVIEWS } from './previews'
-import { MockLink, type MockLinkHost } from './link'
+import { MockLink, type MockLinkHost, type MockUploaded } from './link'
 
 const noopToast = (): void => undefined
 
@@ -156,8 +156,8 @@ export class MockBackend implements MockBridge, MockLinkHost {
     this.snapshot = { plus: this.buildPlus() }
   }
 
-  // ── #121 mock 流式回复（MockLink 发送后调用；`files` 是附件文件名，插入这一轮时挂进待送达胶囊） ──
-  streamReply = (sid: string, text: string, insert: boolean, files?: string[]): boolean => {
+  // ── #121 mock 流式回复（MockLink 发送后调用；`files` 是附件 uid + 文件名，插入这一轮时挂进待送达胶囊） ── #286：撤回时带 uid 还回去 ──
+  streamReply = (sid: string, text: string, insert: boolean, files?: MockUploaded[]): boolean => {
     this.chat.stream(sid, text, insert, files)
     return true
   }

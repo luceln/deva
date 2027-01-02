@@ -20,8 +20,10 @@
  * 网络都走 Chromium 网络栈：查 API 用 httpFetch（同模型请求，先直连，直连不通才走系统代理）；读网页、下载
  * （net.fetch / net.request，electron-updater 内部也用 net.request）走系统代理。
  */
+import { existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
 import { app, ipcMain, net, shell, type BrowserWindow } from 'electron'
-import { autoUpdater, type AppUpdater } from 'electron-updater'
+import { autoUpdater, CancellationToken, type AppUpdater } from 'electron-updater'
 import {
   RELEASES_URL,
   type UpdateMode,
@@ -32,9 +34,10 @@ import {
 } from '../../shared/update'
 import { httpFetch } from '../http'
 import { getConfig, isConfigHeld, setConfigDetailed } from './config'
+import { isEn } from '../locale'
 import { settleActiveTurns } from './chat'
 import { installedByNsis, isPortable } from './portable'
-import { ARTIFACT_NAME_PREFIX, DEB_INSTALL_DIR } from '../../shared/brand'
+import { APP_DISPLAY_NAME, ARTIFACT_NAME_PREFIX, DEB_INSTALL_DIR } from '../../shared/brand'
 import {
   compareVersions,
   getSourcesReport,
@@ -119,6 +122,32 @@ let updater: AppUpdater | null = null
  * （它按旧开关选了候选，回来时不能再把 state 覆盖掉）。
  */
 let checkSeq = 0
+
+/**
+ * 在途的更新下载（#285）：cancelUpdate（桌面 IPC `update:cancel` / 手机端 plus_update_act 的 cancel）与
+ * 空闲看门狗都靠它拿 CancellationToken。reason 记录这次取消是谁发起的：'user' = 用户取消（状态已回 idle，
+ * 不报错）；'idle' = 看门狗判定长时间没有进度（按下载超时报错）。
+ */
+let activeDownload: { token: CancellationToken; reason: 'user' | 'idle' | null } | null = null
+/** 上一次 downloadUpdate 还没收尾完（取消后正在中止在途请求 / 清临时文件）：新的一次先等它结束再开（#285）。 */
+let downloadInFlight: Promise<void> | null = null
+/** 下载空闲看门狗的计时器（#285）。 */
+let downloadIdleTimer: ReturnType<typeof setTimeout> | null = null
+/** 最近一次收到下载进度事件的时刻（看门狗据此算空闲了多久）。 */
+let downloadProgressAt = 0
+/**
+ * 下载空闲看门狗阈值（#285）：连续这么久没有任何下载进度就取消这次下载并按失败报错。
+ * 60 秒：electron-updater 的 download-progress 按收到的每块数据发（DownloadProgressTransform），
+ * 正常下载哪怕很慢也在持续出块、不断刷新计时；和流式对话的空闲阈值（providers/sse.ts 的 STREAM_IDLE_MS）
+ * 同一口径。真的僵死的半开连接（socket 不报错也不再吐数据）才会 60 秒一个字节都没有。
+ */
+export const DOWNLOAD_IDLE_MS = 60_000
+/** electron-updater 在 pending 里记「已下好」信息的文件名（DownloadedUpdateHelper.getUpdateInfoFile）。 */
+const UPDATE_INFO_FILE = 'update-info.json'
+/** electron-updater 的临时下载件名（createTempUpdateFile：`temp-<安装包>` 或 `0-temp-…` / `1-temp-…`）。 */
+const PENDING_TEMP_RE = /^(?:\d+-)?temp-/i
+/** 删文件时算「被占用」的错误码：Windows 上文件还被句柄 / 别的进程占着就是这几个（#284）。 */
+const LOCKED_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
 
 /**
  * 「接收预览版更新」开关（#155）：读 config.json 顶层 `update.acceptPreview`，严格 `=== true` 才算开；
@@ -265,6 +294,117 @@ export function onUpdateState(cb: (s: UpdateState) => void): () => void {
 
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
+}
+
+/** #284：更新缓存里的临时下载件清不掉（被占用）时的提示。 */
+function cacheLockedMessage(): string {
+  return isEn()
+    ? `The update cache is in use. Quit ${APP_DISPLAY_NAME} completely, reopen it, and try again.`
+    : `更新缓存被占用，请完全退出 ${APP_DISPLAY_NAME} 后重开再试`
+}
+
+/** #285：下载长时间没有任何进度（看门狗判定僵死）时的提示。 */
+function downloadStalledMessage(): string {
+  return isEn()
+    ? 'The update download stalled (no progress for a long time) and was stopped. Try again.'
+    : '下载长时间没有进度，已中断，请重试'
+}
+
+/**
+ * electron-updater 自己放待安装文件的缓存目录（`<缓存根>/<updaterCacheDirName>/pending`，Windows 上是
+ * `%LOCALAPPDATA%\devaplus-updater\pending`）：沿用它内部的 getOrCreateDownloadHelper 拿，目录名以打包时
+ * 写进 app-update.yml 的 updaterCacheDirName 为准，不在这里另抄一套目录规则（#284）。
+ * 拿不到（开发模式没有 app-update.yml、测试桩没这个方法）返回 null，清理跳过。
+ */
+async function getPendingDir(u: AppUpdater): Promise<string | null> {
+  const h = u as unknown as { getOrCreateDownloadHelper?: () => Promise<{ cacheDirForPendingUpdate: string }> }
+  if (typeof h.getOrCreateDownloadHelper !== 'function') return null
+  try {
+    const helper = await h.getOrCreateDownloadHelper()
+    return helper.cacheDirForPendingUpdate || null
+  } catch (e) {
+    console.warn('[updater] 取更新缓存目录失败，跳过清理：', errorText(e))
+    return null
+  }
+}
+
+/** update-info.json 是否已过期：读不出来、没写 fileName、或它记的那个安装包已经不在了。 */
+function updateInfoStale(dir: string): boolean {
+  try {
+    const info = JSON.parse(readFileSync(join(dir, UPDATE_INFO_FILE), 'utf8')) as { fileName?: unknown } | null
+    if (typeof info?.fileName !== 'string' || !info.fileName) return true
+    return !existsSync(join(dir, info.fileName))
+  } catch {
+    return true
+  }
+}
+
+/**
+ * #284：清理更新缓存里残留的东西——electron-updater 没下完的临时文件（断流 / 失败 / 取消后留下的）以及
+ * 过期的 update-info.json（它记的安装包已经不在了）。尽力而为：删不掉不抛，只记日志；
+ * 只有「临时文件删不掉且是占用类错误（EPERM / EBUSY / EACCES）」才返回 locked=true——调用方据此直接报
+ * 「更新缓存被占用」，不再进 electron-updater 去撞同一个锁死的 temp（createTempUpdateFile 三次 unlink 失败后
+ * 会固定复用 `2-temp-…`，重试恒 EPERM）。
+ */
+async function cleanPendingUpdateFiles(u: AppUpdater, when: string): Promise<{ locked: boolean }> {
+  const dir = await getPendingDir(u)
+  if (!dir) return { locked: false }
+  let names: string[]
+  try {
+    names = readdirSync(dir)
+  } catch {
+    // 目录还不存在（没下过 / 已清空）→ 没什么可清
+    return { locked: false }
+  }
+  let locked = false
+  for (const name of names) {
+    if (!PENDING_TEMP_RE.test(name)) continue
+    try {
+      unlinkSync(join(dir, name))
+      console.warn(`[updater] 清掉残留的临时下载文件（${when}）：${name}`)
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? ''
+      if (code === 'ENOENT') continue
+      if (LOCKED_CODES.has(code)) locked = true
+      console.warn(`[updater] 清理临时下载文件失败（${when}）：${name}（${code || errorText(e)}）`)
+    }
+  }
+  if (names.includes(UPDATE_INFO_FILE) && updateInfoStale(dir)) {
+    try {
+      unlinkSync(join(dir, UPDATE_INFO_FILE))
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? ''
+      if (code !== 'ENOENT') console.warn(`[updater] 清理过期 update-info.json 失败（${when}）：${code || errorText(e)}`)
+    }
+  }
+  return { locked }
+}
+
+/** 布置下载空闲看门狗（#285）：到点没收到过任何进度事件就判定僵死，取消这次下载（见 DOWNLOAD_IDLE_MS）。 */
+function armDownloadWatchdog(): void {
+  disarmDownloadWatchdog()
+  if (!activeDownload) return
+  downloadProgressAt = Date.now()
+  const tick = (): void => {
+    downloadIdleTimer = null
+    const a = activeDownload
+    if (!a || a.reason !== null) return
+    const idle = Date.now() - downloadProgressAt
+    if (idle >= DOWNLOAD_IDLE_MS) {
+      a.reason = 'idle'
+      a.token.cancel()
+      return
+    }
+    downloadIdleTimer = setTimeout(tick, DOWNLOAD_IDLE_MS - idle)
+  }
+  downloadIdleTimer = setTimeout(tick, DOWNLOAD_IDLE_MS)
+}
+
+function disarmDownloadWatchdog(): void {
+  if (downloadIdleTimer !== null) {
+    clearTimeout(downloadIdleTimer)
+    downloadIdleTimer = null
+  }
 }
 
 /**
@@ -630,6 +770,9 @@ export async function checkUpdate(): Promise<boolean> {
     setState({ phase: 'available', release, mode, file: name })
   } catch (e) {
     if (seq !== checkSeq) return true
+    // #285：检查失败就把旧候选作废（与 error/check 不带 release 同口径）：界面此时只给「重新检查」，
+    // 留着旧 found 会让 downloadUpdate / 手机端 download 仍以为有候选可下（守卫放行却下的是没核实过的旧版）。
+    found = null
     setState({ phase: 'error', stage: 'check', message: errorText(e) })
   }
   return true
@@ -640,9 +783,14 @@ function getUpdater(feed: GenericFeed): AppUpdater {
   if (!updater) {
     updater = autoUpdater
     updater.autoDownload = false
+    // #284：不让 electron-updater 在下载失败 / 不支持时改走 web installer（会弹系统浏览器让人手装、
+    // 也不经过安装包的 sha512 校验）；本应用只用下好的完整安装包。
+    updater.disableWebInstaller = true
     // 下好了没点「重启并安装」：下次退出时静默装上（不自动重开）
     updater.autoInstallOnAppQuit = true
     updater.on('download-progress', (p) => {
+      // #285：有进度就刷新空闲看门狗（看门狗按距上次进度的时长算，见 DOWNLOAD_IDLE_MS）
+      downloadProgressAt = Date.now()
       const percent = Math.floor(p.percent)
       if (state.phase === 'downloading' && percent !== state.percent) setState({ ...state, percent })
     })
@@ -712,34 +860,89 @@ function isNetworkDownloadError(e: unknown): boolean {
 }
 
 /**
+ * 取消正在进行的更新下载（#285；桌面 IPC `update:cancel` 与手机端 plus_update_act 的 `cancel` 共用）。
+ * 返回 true = 已受理（状态立刻回 idle）；false = 当前没在下载。
+ * 取消不是错误：状态在这里先推回 idle（界面马上回到「检查更新」），在途的 downloadOnce 看到 token 已取消后
+ * 只做收尾（清临时文件），不会再把状态覆盖成 error。
+ */
+export function cancelUpdate(): boolean {
+  const a = activeDownload
+  if (state.phase !== 'downloading' || !a || a.reason !== null || a.token.cancelled) return false
+  a.reason = 'user'
+  a.token.cancel()
+  setState({ phase: 'idle' })
+  return true
+}
+
+/**
  * 下载更新（仅 installMode === 'auto' 走应用内下载；其余打开浏览器下载页，同上游）。
  * 返回 true = 已受理；false = 被 phase / found 守卫挡下。
  */
 export async function downloadUpdate(): Promise<boolean> {
   // `!found` 落在 canDownloadUpdate() 里（单一来源），这里再写一遍只是给 TS 收窄类型
   if (!canDownloadUpdate() || !found) return false
+  // #285：上一次下载刚被取消、还在收尾（中止在途请求 / 清临时文件）时先等它结束——否则 eu 的 downloadUpdate
+  // 会把还在进行的旧 downloadPromise 原样返回，新的一次会跟着吃 CancellationError。
+  if (downloadInFlight) await downloadInFlight
+  // 等待期间状态可能变了（又有人点了下载 / 开关切了把候选清了）：重新过一遍守卫
+  if (!canDownloadUpdate() || !found) return false
   const { release, mode, installerUrl, feeds } = found
   if (mode !== 'auto') {
     await shell.openExternal(installerUrl ?? release.pageUrl)
     return true
   }
+  const run = downloadOnce(release, feeds)
+  const settled = run.then(
+    () => undefined,
+    () => undefined
+  )
+  downloadInFlight = settled
+  try {
+    return await run
+  } finally {
+    if (downloadInFlight === settled) downloadInFlight = null
+  }
+}
+
+/**
+ * 一次应用内下载（downloadUpdate 的实体）：带 CancellationToken（#285 取消 / 看门狗）、
+ * 下载前 / 失败后 / 取消后清 pending 缓存（#284）。
+ */
+async function downloadOnce(release: UpdateRelease, feeds: GenericFeed[]): Promise<boolean> {
   setState({ phase: 'downloading', release, percent: 0 })
+  // found.feeds 是有序候选：第一个失败（仅网络类错误）换下一个，最后一条是 GitHub 直连 feed。
+  // 本次会话失败的源跳过；全都被标过时按原顺序把全集再试一遍（总得发请求，不能一次都不试就报没有源）
+  const pending = feeds.filter((f) => !isFeedFailed(f))
+  const list = pending.length ? pending : feeds
+  const token = new CancellationToken()
+  let cur: AppUpdater | null = null
+  activeDownload = { token, reason: null }
+  armDownloadWatchdog()
   try {
     let lastErr: unknown = null
-    // found.feeds 是有序候选：第一个失败（仅网络类错误）换下一个，最后一条是 GitHub 直连 feed。
-    // 本次会话失败的源跳过；全都被标过时按原顺序把全集再试一遍（总得发请求，不能一次都不试就报没有源）
-    const pending = feeds.filter((f) => !isFeedFailed(f))
-    const list = pending.length ? pending : feeds
     for (const feed of list) {
+      // #285：已取消（用户取消 / 看门狗判超时）就不再试下一个源
+      if (token.cancelled) break
       try {
         const u = getUpdater(feed)
+        cur = u
         await prepareDownload(u, release)
-        await u.downloadUpdate()
+        // #284：真正下载前先清掉缓存里残留的临时下载件（上一次断流 / 失败 / 取消留下的）；清不掉（被占用）
+        // 就直接报错，不再进 electron-updater 的 createTempUpdateFile 去撞同一个锁死的 temp（它三次 unlink
+        // 失败后会固定复用 `2-temp-…`，重试恒 EPERM）。
+        const pre = await cleanPendingUpdateFiles(u, '下载前')
+        if (pre.locked) {
+          setState({ phase: 'error', stage: 'download', message: cacheLockedMessage(), ...(found ? { release } : {}) })
+          return true
+        }
+        await u.downloadUpdate(token)
         markFeedGood(feed)
         lastErr = null
         break
       } catch (e) {
         lastErr = e
+        // #285：取消不是错误，不换源重试（收尾在下面的 token.cancelled 分支）
+        if (token.cancelled) break
         // 版本已变（prepareDownload 清掉了 found）：不换源重试（同旧行为）；404 / 校验失败也不换
         if (found === null) throw e
         if (!isNetworkDownloadError(e)) throw e
@@ -747,9 +950,27 @@ export async function downloadUpdate(): Promise<boolean> {
         markFeedFailed(feed)
       }
     }
-    if (lastErr) throw lastErr
-    setState({ phase: 'downloaded', release })
+    if (!token.cancelled) {
+      if (lastErr) throw lastErr
+      setState({ phase: 'downloaded', release })
+      return true
+    }
+    // #285：取消 / 超时收尾——builder-util-runtime 补丁已让断流时先关写流，这里把这次没下完的临时件清掉
+    const reason = activeDownload?.reason ?? 'user'
+    if (cur) await cleanPendingUpdateFiles(cur, reason === 'idle' ? '下载超时后' : '取消下载后')
+    if (reason === 'idle') {
+      // 看门狗判僵死：按下载失败报错（用户取消不报错，状态已由 cancelUpdate 回 idle）
+      setState({
+        phase: 'error',
+        stage: 'download',
+        message: downloadStalledMessage(),
+        ...(found ? { release } : {})
+      })
+    }
+    return true
   } catch (e) {
+    // #284：失败后同样清一次残留（这次 / 上次留下的临时件），让下一次「重试」不再撞同一个锁死文件；删不掉只记日志
+    if (cur) await cleanPendingUpdateFiles(cur, '下载失败后')
     setState(
       // 候选已被清（prepareDownload 发现更新源已变、found = null）：error 状态不再带旧候选——
       // 界面正是靠「error/download 有没有 release」区分「重试=重发下载」与「重试=重新检查」（mobile-plus /
@@ -757,6 +978,9 @@ export async function downloadUpdate(): Promise<boolean> {
       // 手机端回「当前更新状态不能执行这个操作」，桌面端点了没反应（2026-12-30 用户遇到的就是这条）。
       { phase: 'error', stage: 'download', message: errorText(e), ...(found ? { release } : {}) }
     )
+  } finally {
+    disarmDownloadWatchdog()
+    if (activeDownload?.token === token) activeDownload = null
   }
   return true
 }
@@ -783,6 +1007,8 @@ export function registerUpdaterIpc(getWin: () => BrowserWindow | null): void {
   ipcMain.handle('update:get-state', (): UpdateState => state)
   ipcMain.handle('update:check', () => checkUpdate())
   ipcMain.handle('update:download', () => downloadUpdate())
+  // #285：取消正在进行的下载（状态回 idle，见 cancelUpdate）
+  ipcMain.handle('update:cancel', (): boolean => cancelUpdate())
   ipcMain.handle('update:install', () => installUpdate())
   ipcMain.handle('update:set-accept-preview', (_e, v: unknown): boolean =>
     typeof v === 'boolean' ? setAcceptPreview(v) : false

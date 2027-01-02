@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { AlertCircle, ChevronLeft, ClipboardList, Loader2, Users } from 'lucide-react'
 import { t, fmtDuration } from '../../strings'
 import type { PlusMember, PlusRuntime } from '../../plus-types'
-import type { WebPersona } from '../../../shared/remote-web'
+import type { WebPersona, WebSession } from '../../../shared/remote-web'
 import { Avatar } from '../../../mobile/avatar'
 import { Sheet } from '../../primitives/Sheet'
 import { relativeTime } from '../board/board-model'
@@ -152,22 +152,58 @@ export function MembersPill({
   )
 }
 
-/** 底部状态行：这一轮在做什么、跑了多久；成员在等你时明确写谁在等。 */
-export function ChatStatus({ runtime, memberName }: { runtime?: PlusRuntime; memberName?: string }): React.JSX.Element | null {
-  if (!runtime) return null
-  if (runtime.waiting && memberName) {
-    return (
-      <div className="mx-status" role="status">
-        <span>{t('statusWaiting', { name: memberName })}</span>
-      </div>
-    )
+/** #287 状态行里的一项「正在处理」任务：已成形的一句话 + 开始时间（有就给用时）。 */
+export interface ChatStatusTask {
+  text: string
+  since?: number
+}
+
+/**
+ * #287 从当前连接状态里取「正在处理」的任务：
+ * - 主对话这一轮：`session.busy` 且有 `status`（电脑端下发的进行中提示，如「正在运行命令…」；旧电脑端不带
+ *   `status` → 这一项不出现，整行也就不显示）；
+ * - 本对话下忙着的成员（`plus.runtime`）：一项，文案取运行态任务名，没有任务名用通用的「正在处理」。
+ * 多项并发由 `ChatStatus` 聚合；完成 / 停下后这些来源不再忙，整行随之消失（完成即移除）。
+ */
+export function chatStatusTasks(
+  sid: string,
+  session: WebSession | undefined,
+  members: PlusMember[],
+  runtime: Map<string, PlusRuntime>
+): ChatStatusTask[] {
+  const tasks: ChatStatusTask[] = []
+  if (session?.busy && session.status) {
+    tasks.push({ text: session.status, ...(session.since !== undefined ? { since: session.since } : {}) })
   }
-  if (!runtime.busy) return null
-  const elapsed = runtime.since ? fmtDuration(Math.max(0, Date.now() - runtime.since)) : ''
+  for (const m of members) {
+    if (m.removed || m.parentSid !== sid) continue
+    const rt = runtime.get(m.id)
+    if (!rt?.busy) continue
+    const task = rt.task || m.task
+    tasks.push({
+      text: task ? t('statusDoing', { task }) : t('statusBusy'),
+      ...(rt.since !== undefined ? { since: rt.since } : {})
+    })
+  }
+  return tasks
+}
+
+/**
+ * #287 底部状态行：输入框上方一行，显示当前正在处理的任务与用时（单行，长任务省略不换行）。
+ * 只有一项时显示那项的文字；并发多项时聚合成「处理中 N 项」，用时取队头（最早开始的那项）。
+ * 没有进行中的任务时整行不渲染。
+ */
+export function ChatStatus({ tasks }: { tasks: ChatStatusTask[] }): React.JSX.Element | null {
+  if (!tasks.length) return null
+  const head = tasks.reduce((a, b) => ((a.since ?? Infinity) <= (b.since ?? Infinity) ? a : b))
+  const elapsed = head.since ? fmtDuration(Math.max(0, Date.now() - head.since)) : ''
+  const text = tasks.length > 1 ? t('statusMulti', { n: tasks.length }) : head.text
   return (
     <div className="mx-status" role="status">
-      <span>{runtime.task ? t('statusDoing', { task: runtime.task }) : t('statusBusy')}</span>
-      {elapsed && <span>{elapsed}</span>}
+      <span className="mx-status__task" title={text}>
+        {text}
+      </span>
+      {elapsed && <span className="mx-status__time">{elapsed}</span>}
     </div>
   )
 }

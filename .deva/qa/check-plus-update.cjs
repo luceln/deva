@@ -130,6 +130,26 @@ const BREAKS = {
         "        const run = act === 'check' ? checkUpdate() : downloadUpdate()\n        await run\n        reply({ ok: true })"
       ]
     ]
+  },
+  /* #285：白名单不认 cancel → NC1 / NC2 / NC3 / NC4 必红（严格集合） */
+  'no-cancel-op': {
+    file: /remote[\\/]web[\\/]update\.ts$/,
+    edits: [
+      [
+        "  if (op !== 'check' && op !== 'download' && op !== 'install' && op !== 'cancel' && op !== 'set-accept-preview') {",
+        "  if (op !== 'check' && op !== 'download' && op !== 'install' && op !== 'set-accept-preview') {"
+      ]
+    ]
+  },
+  /* #285：cancel 不看有没有在下载、一律回 ok → NC1 必红（严格集合） */
+  'cancel-always-ok': {
+    file: /remote[\\/]web[\\/]update\.ts$/,
+    edits: [
+      [
+        "        if (cancelUpdate()) reply({ ok: true })\n        else reply({ ok: false, error: 'busy', message: '当前没有正在进行的更新下载' })\n",
+        "        cancelUpdate()\n        reply({ ok: true })\n"
+      ]
+    ]
   }
 }
 
@@ -190,6 +210,7 @@ function fresh(over) {
       httpError: null,
       downloadGate: null,
       downloadError: null,
+      downloadTokens: [],
       autoUpdater: null
     }),
     over
@@ -231,8 +252,8 @@ function statics() {
   )
   check(
     'S5',
-    'PlusUpdateOp 四值（含 set-accept-preview）、PlusUpdateActResult 错误码（bad-op / invalid / busy / unsupported / error）',
-    /export type PlusUpdateOp = 'check' \| 'download' \| 'install' \| 'set-accept-preview'/.test(rwp) &&
+    'PlusUpdateOp 五值（含 cancel / set-accept-preview）、PlusUpdateActResult 错误码（bad-op / invalid / busy / unsupported / error）',
+    /export type PlusUpdateOp = 'check' \| 'download' \| 'install' \| 'cancel' \| 'set-accept-preview'/.test(rwp) &&
       /export type PlusUpdateActResult =\s*\|\s*\{ ok: true \}\s*\|\s*\{ ok: false; error: 'bad-op' \| 'invalid' \| 'busy' \| 'unsupported' \| 'error'; message\?: string \}/.test(
         rwp
       )
@@ -682,6 +703,64 @@ async function actTests() {
   }
 }
 
+/* ── NC：#285 手机端取消下载（plus_update_act 的 cancel） ───────────────────── */
+
+async function cancelTests() {
+  {
+    const { mod } = fresh()
+    const U = mod.update
+    const all = []
+    const replyOf = (rid) => all.find((f) => f.t === 'plus_update_act_result' && f.rid === rid)
+    U.handlePlusUpdateAct((f) => all.push(f), 'nc0', 'cancel')
+    await waitFor(() => replyOf('nc0'))
+    check(
+      'NC1',
+      '没在下载时 cancel → ok:false / busy（手机端按无操作处理）',
+      replyOf('nc0')?.result?.ok === false && replyOf('nc0').result.error === 'busy',
+      JSON.stringify(replyOf('nc0')?.result)
+    )
+  }
+  {
+    const gate = deferred()
+    const { mod, C } = fresh({ packaged: true, installedByNsis: true, downloadGate: gate.promise })
+    const U = mod.update
+    const all = []
+    const send = (f) => all.push(f)
+    const replyOf = (rid) => all.find((f) => f.t === 'plus_update_act_result' && f.rid === rid)
+    const snap = () => mod.updater.updateSnapshot()
+    U.handlePlusUpdateAct(send, 'nc1', 'check')
+    await waitFor(() => snap().state.phase === 'available')
+    U.handlePlusUpdateAct(send, 'nc2', 'download')
+    await waitFor(() => snap().state.phase === 'downloading' && C.downloadTokens.length === 1, 800)
+    U.handlePlusUpdateAct(send, 'nc3', 'cancel')
+    await waitFor(() => replyOf('nc3'))
+    check(
+      'NC2',
+      '下载中 cancel → ok:true，状态立刻回 idle',
+      replyOf('nc3')?.result?.ok === true && snap().state.phase === 'idle',
+      JSON.stringify({ r: replyOf('nc3')?.result, phase: snap().state.phase })
+    )
+    check(
+      'NC4',
+      'cancel 作用在传给 eu 的 CancellationToken 上（token.cancelled=true）',
+      C.downloadTokens[0]?.cancelled === true,
+      String(C.downloadTokens[0]?.cancelled)
+    )
+    gate.resolve()
+    await wait(30)
+    check('NC3', '取消后不派发 error：状态仍 idle', snap().state.phase === 'idle', snap().state.phase)
+    C.downloadGate = null
+    U.handlePlusUpdateAct(send, 'nc5', 'download')
+    await waitFor(() => snap().state.phase === 'downloaded')
+    check(
+      'NC5',
+      '取消后手机端再次 download 能成功走到 downloaded',
+      replyOf('nc5')?.result?.ok === true && snap().state.phase === 'downloaded',
+      JSON.stringify({ r: replyOf('nc5')?.result, phase: snap().state.phase })
+    )
+  }
+}
+
 /* ── M：手机端 RealPlusClient ───────────────────────────────────────────────── */
 
 async function mobileTests() {
@@ -953,8 +1032,14 @@ const BREAK_WANT = {
   'no-timeout': ['M8a'],
   'accept-invalid': ['G9c', 'G9d'],
   'accept-ok-on-fail': ['G9e'],
-  'await-before-reply': ['G0a', 'G8a0', 'G8b0']
+  'await-before-reply': ['G0a', 'G8a0', 'G8b0'],
+  /* #285 手机端取消下载（严格集合） */
+  'no-cancel-op': ['NC1', 'NC2', 'NC3', 'NC4', 'NC5'],
+  'cancel-always-ok': ['NC1']
 }
+
+/** #285 新增注入的失败集合必须严格等于 BREAK_WANT（多红一条也算反向失败）。 */
+const BREAK_STRICT = ['no-cancel-op', 'cancel-always-ok']
 
 async function main() {
   await build()
@@ -968,10 +1053,13 @@ async function main() {
   console.log('\n=== G handlePlusUpdateAct + 真 updater ===')
   await actTests()
 
+  console.log('\n=== NC 手机端取消下载（#285） ===')
+  await cancelTests()
+
   console.log('\n=== M 手机端 RealPlusClient ===')
   await mobileTests()
 
-  H.finish({ state: R, BREAK, BREAK_WANT })
+  H.finish({ state: R, BREAK, BREAK_WANT, STRICT: BREAK_STRICT })
 }
 
 main()

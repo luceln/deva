@@ -93,6 +93,13 @@ export function createMockUpdate({
       }, 120)
       return { ok: true }
     },
+    // #285：取消下载：正在下载 → 停掉进度、回到 idle（不派发 error 态）；其余状态回 busy（界面当无操作）。
+    cancel: async (): Promise<PlusUpdateActOutcome> => {
+      if (state.phase !== 'downloading') return { ok: false, error: 'busy', message: '当前没有在下载更新' }
+      clearProgress()
+      setState({ phase: 'idle' })
+      return { ok: true }
+    },
     install: async (): Promise<PlusUpdateActOutcome> => {
       if (state.phase !== 'downloaded') return { ok: false, message: '新版本还没下载完，请稍后再试' }
       const release = state.release

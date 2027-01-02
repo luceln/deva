@@ -22,6 +22,8 @@ export function UpdateSection({
 }): React.JSX.Element {
   const [pending, setPending] = useState<Act | null>(null)
   const [actError, setActError] = useState<string | null>(null)
+  /* #285：点了「取消下载」到电脑端推回新状态之间先禁用按钮，免得连点两下发出两次 cancel。 */
+  const [cancelling, setCancelling] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [toggling, setToggling] = useState(false)
   const [toggleError, setToggleError] = useState<string | null>(null)
@@ -33,8 +35,12 @@ export function UpdateSection({
   const acceptPreview = update.acceptPreview
   const toggleBlocked = blocked || toggling
 
-  // 电脑端推送了新状态（检查完成、开始下载、出错等）就清掉上一次操作失败提示，避免旧错误一直挂着。
+  // 电脑端推送了新状态（检查完成、开始下载、出错、取消后回 idle 等）就清掉上一次操作失败提示，避免旧错误一直挂着。
   useEffect(() => setActError(null), [state.phase])
+  // #285：电脑端推回新状态（离开 downloading）即解锁「取消下载」，不必等回执。
+  useEffect(() => {
+    if (state.phase !== 'downloading') setCancelling(false)
+  }, [state.phase])
   // 开关被电脑端改过来（自己切成功或电脑上切了）也清掉上一次切换失败提示。
   useEffect(() => setToggleError(null), [acceptPreview])
 
@@ -45,6 +51,24 @@ export function UpdateSection({
     const r = await update.act[op]()
     setPending(null)
     if (!r.ok) setActError(r.message || t('updFailed'))
+  }
+
+  /**
+   * #285 取消下载：回执 ok 只代表电脑端受理，状态回 `idle` 由随后的 `plus_update` 推回。
+   * 当前已不在下载中时电脑端回 `busy`，按无操作处理、不报错。
+   * 回执落定就解锁（`finally`）：电脑端那次 `plus_update` 推送丢了也不会把按钮永久禁用；
+   * 连点防重仍靠 `cancelling` 守卫与按钮 `disabled`，取消成功后的界面切换仍靠上面的 phase effect。
+   */
+  const cancelDownload = async (): Promise<void> => {
+    if (cancelling || blocked) return
+    setActError(null)
+    setCancelling(true)
+    try {
+      const r = await update.act.cancel()
+      if (!r.ok && r.error !== 'busy') setActError(r.message || t('updFailed'))
+    } finally {
+      setCancelling(false)
+    }
   }
 
   const toggleAcceptPreview = async (): Promise<void> => {
@@ -133,6 +157,12 @@ export function UpdateSection({
           <i style={{ width: `${percent}%` }} />
         </span>
       )
+      // #285：下载中途可取消（以前只有进度条、没有出口）。取消后电脑端把状态推回 idle，这里自然回到「检查更新」。
+      action = (
+        <button type="button" className="btn" disabled={blocked || cancelling} onClick={() => void cancelDownload()}>
+          {t('updCancelDownload')}
+        </button>
+      )
       break
     }
     case 'downloaded':
@@ -148,7 +178,7 @@ export function UpdateSection({
         </button>
       )
       break
-    case 'error':
+    case 'error': {
       status = t('updFailed')
       notes.push(
         <span key="message" className="upd-note">
@@ -156,17 +186,24 @@ export function UpdateSection({
         </span>
       )
       notes.push(notesLink(state.release?.pageUrl ?? RELEASES_URL, 'notes'))
+      // #253：下载失败且候选还在时「重试」重发下载；候选没了或检查失败时「重试」本身就是重新检查。
+      const retryDownload = state.stage === 'download' && !!state.release
       action = (
-        <button
-          type="button"
-          className="btn"
-          disabled={blocked}
-          onClick={() => void run(state.stage === 'download' && state.release ? 'download' : 'check')}
-        >
-          {t('updRetry')}
-        </button>
+        <span className="upd-acts">
+          <button type="button" className="btn" disabled={blocked} onClick={() => void run(retryDownload ? 'download' : 'check')}>
+            {t('updRetry')}
+          </button>
+          {/* #285：「重新检查」是独立入口（重新选候选 / 换源），只在「重试」不是它的时候另给一个，
+              否则并排两个同义按钮只会让人犹豫。 */}
+          {retryDownload && (
+            <button type="button" className="btn" disabled={blocked} onClick={() => void run('check')}>
+              {t('updRecheck')}
+            </button>
+          )}
+        </span>
       )
       break
+    }
   }
 
   return (

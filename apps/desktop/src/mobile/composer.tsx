@@ -122,6 +122,36 @@ export function Composer({
     []
   )
 
+  /*
+   * #286：撤回排队消息后二开层把附件放回来（已上传，uid 可直接再次发送，还带着本机预览）。
+   * 按 `seq` 只注入一次；注入完回调二开层清掉待放回的那份。uid 已在待发列表里的不重复加（同一条撤回两次）。
+   */
+  const attach = ext?.attachments
+  const attachSeq = attach?.seq ?? 0
+  const attachSeen = useRef(0)
+  useEffect(() => {
+    if (!attach || attachSeq <= attachSeen.current) return
+    attachSeen.current = attachSeq
+    const back = attach.files.filter((f) => f.uid)
+    if (back.length) {
+      setFiles((l) => [
+        ...l,
+        ...back
+          .filter((f) => !l.some((x) => x.uid === f.uid))
+          .map((f) => ({
+            id: `restore-${attachSeq}-${f.uid}`,
+            name: f.name,
+            size: 0,
+            preview: f.preview,
+            progress: 1,
+            uid: f.uid,
+            abort: new AbortController()
+          }))
+      ])
+    }
+    extRef.current?.onAttachmentsTaken?.(attachSeq)
+  }, [attach, attachSeq])
+
   const patch = (id: string, p: Partial<Pending>): void => setFiles((l) => l.map((f) => (f.id === id ? { ...f, ...p } : f)))
 
   const add = async (list: FileList | null): Promise<void> => {

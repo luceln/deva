@@ -82,7 +82,8 @@ const BASELINE = {
   deliverables: null,
   workspace: null,
   browser: null,
-  update: ['getMirror', 'setAcceptPreview', 'setMirror'],
+  /* #285：下载中可取消（cancel 方法 + update:cancel 通道，二开独有）。 */
+  update: ['cancel', 'getMirror', 'setAcceptPreview', 'setMirror'],
   remote: null,
   phone: null,
   /* #152：二开新增的看板写盘失败出口 / 重载出口（只锁这三个二开独有方法，上游方法不列）。 */
@@ -108,6 +109,8 @@ const KEY_CHANNELS = [
   'update:set-accept-preview',
   'update:get-mirror',
   'update:set-mirror',
+  /* #285：下载中取消（二开独有通道）。 */
+  'update:cancel',
   /* #195：运行日志（回传与导出）。 */
   'logs:write',
   'logs:export'

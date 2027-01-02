@@ -1070,13 +1070,52 @@ function createMockApi(): Record<string, unknown> {
    *  - `acceptPreview` 是每个 phase 都带的状态字段，默认关；`setAcceptPreview(v)` 改它并推一次 `onState`
    *    （同主进程 `syncAcceptPreview`：下载中 / 已下好只换开关值、不动 phase；其余 phase 旧候选作废，回 idle）。
    *  - `check()` 的结果受开关影响：关时只出正式版（预览里就是「已是最新版本」），开时能查到预览版（`available`）。
-   *  - 不做持久化：刷新预览回到默认关（真机写 config.json）。下载 / 安装仍是 no-op。
+   *  - 不做持久化：刷新预览回到默认关（真机写 config.json）。
+   *  - #285 下载与取消：`download()` 在 `mode === 'auto'`（Windows 安装版的应用内下载）时演一段进度
+   *    （25% 一档推到 `downloaded`），`cancel()` 打断它并把状态推回 `idle`（与主进程 `update:cancel` 同口径）；
+   *    预览的候选是 `manual`（浏览器下载），所以要看下载中 / 失败态用 `__previewUpdate(...)` 直接摆状态。
    */
   let updateState: UpdateState = { phase: 'idle', acceptPreview: false }
   const updateSubs = new Set<(s: UpdateState) => void>()
   const pushUpdateState = (next: UpdateState): void => {
     updateState = next
     updateSubs.forEach((f) => f(updateState))
+  }
+  /* #285 预览态的下载演出：定时器只留一个，重复 download / cancel 先清旧的。 */
+  let updateDownloadTimer: number | null = null
+  const stopUpdateDownload = (): void => {
+    if (updateDownloadTimer !== null) {
+      window.clearInterval(updateDownloadTimer)
+      updateDownloadTimer = null
+    }
+  }
+  const downloadUpdateMock = (): Promise<void> => {
+    if (updateState.phase !== 'available') return Promise.resolve()
+    const { release, mode, acceptPreview } = updateState
+    if (mode !== 'auto') return Promise.resolve()
+    stopUpdateDownload()
+    pushUpdateState({ phase: 'downloading', release, percent: 0, acceptPreview })
+    updateDownloadTimer = window.setInterval(() => {
+      if (updateState.phase !== 'downloading') {
+        stopUpdateDownload()
+        return
+      }
+      const percent = Math.min(100, updateState.percent + 25)
+      if (percent >= 100) {
+        stopUpdateDownload()
+        pushUpdateState({ phase: 'downloaded', release, acceptPreview })
+      } else {
+        pushUpdateState({ ...updateState, percent })
+      }
+    }, 400)
+    return Promise.resolve()
+  }
+  const cancelUpdateMock = (): Promise<void> => {
+    stopUpdateDownload()
+    if (updateState.phase === 'downloading') {
+      pushUpdateState({ phase: 'idle', acceptPreview: updateState.acceptPreview })
+    }
+    return Promise.resolve()
   }
   const applyAcceptPreview = (next: boolean): boolean => {
     if (updateState.acceptPreview === next) return true
@@ -2913,8 +2952,17 @@ function createMockApi(): Record<string, unknown> {
     update: {
       getState: () => Promise.resolve(updateState),
       check: () => checkUpdateMock(),
-      download: () => Promise.resolve(),
+      download: () => downloadUpdateMock(),
+      /* #285：取消下载（同主进程 `update:cancel`：打断下载并把状态推回 idle）。 */
+      cancel: () => cancelUpdateMock(),
       install: () => Promise.resolve(),
+      /* #285 只在预览存在：把更新状态直接摆成给定值（null = 回 idle）。用来在预览 / 判据里看
+         downloading、error（下载失败带候选 / 检查失败）这些只有主进程真的下载才会出现的状态。 */
+      __previewUpdate: (next: UpdateState | null) => {
+        stopUpdateDownload()
+        pushUpdateState(next ?? { phase: 'idle', acceptPreview: updateState.acceptPreview })
+        return Promise.resolve(true)
+      },
       /* 同主进程 `update:set-accept-preview`：非布尔不收（返回 false）；写成功返回 true 并推新 state。 */
       setAcceptPreview: (v: boolean) => Promise.resolve(typeof v === 'boolean' ? applyAcceptPreview(v) : false),
       /* 更新镜像地址（#158）：读当前值（空串 = 未配置）；写返回是否保存（非法值 false 且不改值）。 */

@@ -1,7 +1,7 @@
 import type { PlusUpdateActResult, PlusUpdateOp } from '../../../../shared/remote-web-plus'
 import type { WebServerFrame } from '../../../../shared/remote-web'
 import type { UpdateMode, UpdateState } from '../../../../shared/update'
-import { canCheckUpdate, canDownloadUpdate, checkUpdate, downloadUpdate, installUpdate, setAcceptPreview, updateSnapshot } from '../../updater'
+import { canCheckUpdate, canDownloadUpdate, cancelUpdate, checkUpdate, downloadUpdate, installUpdate, setAcceptPreview, updateSnapshot } from '../../updater'
 import { DeltaFeed } from './delta-feed'
 
 /**
@@ -88,6 +88,7 @@ export class UpdateFeed extends DeltaFeed<UpdateFeedState, UpdateBaseline> {
  *    通过则先发 ok 回执，再等 300ms 触发 installUpdate()（quitAndInstall 会拉起安装程序，回执要先发出去）；
  *  - set-accept-preview 必须带布尔 `acceptPreview`，缺 / 非布尔 → invalid（不写 config）；写设置失败 → error；
  *    成功后 updater 会推新的 `plus_update` 增量，手机界面以快照里的 `acceptPreview` 为准；
+ *  - cancel（#285）：取消在途下载；当前没在下载 → busy；成功回 ok，状态回 idle 由 plus_update 推回。
  *  - check / download（#190）：先按 updater 的同步守卫（canCheckUpdate / canDownloadUpdate，与函数内守卫同源）
  *    判能否受理：不能 → busy；能 → **先回 ok 回执再后台执行** checkUpdate / downloadUpdate（下载整包约 5 分钟，
  *    手机端等回执只有 20 秒）；进度与结果由 updater 的 plus_update 推送。
@@ -103,7 +104,7 @@ export function handlePlusUpdateAct(
     return
   }
   const reply = (result: PlusUpdateActResult): void => send({ t: 'plus_update_act_result', rid, result })
-  if (op !== 'check' && op !== 'download' && op !== 'install' && op !== 'set-accept-preview') {
+  if (op !== 'check' && op !== 'download' && op !== 'install' && op !== 'cancel' && op !== 'set-accept-preview') {
     reply({ ok: false, error: 'bad-op', message: `不认识的操作：${String(op)}` })
     return
   }
@@ -117,6 +118,12 @@ export function handlePlusUpdateAct(
         }
         if (setAcceptPreview(acceptPreview)) reply({ ok: true })
         else reply({ ok: false, error: 'error', message: '保存设置失败，开关未改动' })
+        return
+      }
+      if (act === 'cancel') {
+        // #285：取消在途下载（状态回 idle、不报错）。没在下载 / 已取消 → busy（手机端按无操作处理）。
+        if (cancelUpdate()) reply({ ok: true })
+        else reply({ ok: false, error: 'busy', message: '当前没有正在进行的更新下载' })
         return
       }
       const snap = updateSnapshot()

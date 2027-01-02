@@ -421,8 +421,11 @@ export function App({ bridge }: { bridge?: AppBridge } = {}): React.JSX.Element 
   const outbox = useOutbox(linkRef, outboxHistRef, toast)
   const live = usePrompts(linkRef, toast)
   const ops = useSessionOps(linkRef, sessionsRef, setSessions, toast)
-  const { send: outSend, retry: outRetry, discard: outDiscard } = outbox
-  const outboxOps = useMemo(() => ({ send: outSend, retry: outRetry, discard: outDiscard }), [outSend, outRetry, outDiscard])
+  const { send: outSend, retry: outRetry, discard: outDiscard, reclaimInserts: outReclaim } = outbox
+  const outboxOps = useMemo(
+    () => ({ send: outSend, retry: outRetry, discard: outDiscard, reclaimInserts: outReclaim }),
+    [outSend, outRetry, outDiscard, outReclaim]
+  )
   const stackRef = useRef(stack)
   stackRef.current = stack
   const stackTop = (): Page => stackRef.current[stackRef.current.length - 1]

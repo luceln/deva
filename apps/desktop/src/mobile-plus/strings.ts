@@ -219,7 +219,10 @@ const PLUS = {
   memberWaitHint: ['成员正在等你处理，可直接在下方卡片答复。', 'The member is waiting for you. Answer the card below.'],
   statusBusy: ['正在处理', 'Working'],
   statusDoing: ['正在处理：{task}', 'Working: {task}'],
-  statusWaiting: ['{name} 在等你', '{name} is waiting for you'],
+  // #287 电脑端下发的进行中状态是短句（`adapter.ts` 的 `正在处理…` / `等待你的决定` 等），mock 按同口径用这一句。
+  statusWorking: ['正在处理…', 'Working…'],
+  // #287 并发多项（主对话这一轮 + 本对话成员）聚合显示为「处理中 N 项」。
+  statusMulti: ['处理中 {n} 项', '{n} in progress'],
   // mock 预览
   mockMainTitle: ['主对话', 'Main chat'],
   mockComputerName: ['Deva 的电脑', 'Deva computer'],
@@ -731,6 +734,9 @@ const PLUS = {
   updRestartSlow: ['尚未连接。请确认电脑上的 Deva 已启动。', 'Not connected yet. Make sure Deva is running on the computer.'],
   updFailed: ['无法完成更新', 'Could not complete the update'],
   updRetry: ['重试', 'Retry'],
+  // #285：下载可取消、失败后能重新检查（词与 PC 端 settings.update.cancelDownload / recheck 一致）。
+  updCancelDownload: ['取消下载', 'Cancel download'],
+  updRecheck: ['重新检查', 'Check again'],
   updNotes: ['更新说明', 'Release notes'],
   updManual: ['这台电脑的安装方式不支持远程安装，请在电脑上更新。', 'This installation cannot be installed remotely; update it on the computer.'],
   updOffline: ['电脑端未连接', 'Not connected to the computer'],
@@ -836,7 +842,8 @@ const PLUS = {
   insertCount: ['{n} 条', '{n} messages'],
   insertFiles: ['{n} 个附件', '{n} attachments'],
   insertWithdraw: ['撤回', 'Withdraw'],
-  insertReturnedFiles: ['{n} 个附件没有放回输入框，请重新添加', '{n} attachments were not put back — add them again'],
+  // #286：撤回附件拿不到可再次引用的上传 uid（旧电脑端 / 回合被停止退回）时的中性提示，不用红底报错样式。
+  insertReturnedFiles: ['{n} 个附件未随消息带回，可重新添加', '{n} attachments were not returned with the message; add them again'],
   // mock 会话动作的占位文案
   mockCompactSummary: ['（mock）前面的对话已压缩成摘要', '(mock) earlier messages compacted into a summary'],
   // ── #121 阶段 3：三种新消息块（compaction / error / notice），词与电脑端 chat.notice.* 同源 ──

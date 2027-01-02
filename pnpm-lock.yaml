@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  builder-util-runtime@9.2.10:
+    hash: 91fdc563334d6019ab4afe3d46cc31b15c42f8c32c96fa2eba5d7764632d8c09
+    path: patches/builder-util-runtime@9.2.10.patch
+
 importers:
 
   .:
@@ -4907,7 +4912,7 @@ snapshots:
 
   buffer-from@1.1.2: {}
 
-  builder-util-runtime@9.2.10:
+  builder-util-runtime@9.2.10(patch_hash=91fdc563334d6019ab4afe3d46cc31b15c42f8c32c96fa2eba5d7764632d8c09):
     dependencies:
       debug: 4.4.3
       sax: 1.6.1
@@ -5205,7 +5210,7 @@ snapshots:
 
   electron-updater@6.3.9:
     dependencies:
-      builder-util-runtime: 9.2.10
+      builder-util-runtime: 9.2.10(patch_hash=91fdc563334d6019ab4afe3d46cc31b15c42f8c32c96fa2eba5d7764632d8c09)
       fs-extra: 10.1.0
       js-yaml: 4.3.2
       lazy-val: 1.0.5

@@ -7,7 +7,7 @@ import type { Store } from '../mobile/App'
 import { ChatPage } from '../mobile/chat'
 import { PendingDock } from './features/cards/Dock'
 import { RequestCard } from './features/cards/ReqCard'
-import { ChatStatus } from './features/members/Members'
+import { ChatStatus, chatStatusTasks } from './features/members/Members'
 import type { PlusSource } from './plus-types'
 
 const sid = 's1'
@@ -92,7 +92,8 @@ const ext: ChatExt = {
   afterOutgoing: <RequestCard item={plus.requests[0]} act={plus.reqAct} onOpenCard={noop} />,
   footer: (composer) => (
     <>
-      <ChatStatus runtime={plus.runtime.get(sid)} />
+      {/* #287：状态行与真实连接同一份取数逻辑（当前进行中的任务）。 */}
+      <ChatStatus tasks={chatStatusTasks(sid, session, members, runtime)} />
       <PendingDock items={plus.requests.filter((r) => r.sid === sid)} act={plus.reqAct} onOpenCard={noop} onNotice={noop} />
       {composer}
     </>

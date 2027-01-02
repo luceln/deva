@@ -819,6 +819,8 @@ export class RealPlusClient {
     check: () => this.updateRequest('check'),
     download: () => this.updateRequest('download'),
     install: () => this.updateRequest('install'),
+    // #285：取消下载（状态变化由电脑端随后的 `plus_update` 推回 idle，回执只代表已受理）。
+    cancel: () => this.updateRequest('cancel'),
     setAcceptPreview: (next) => this.updateRequest('set-accept-preview', next)
   }
 
@@ -1476,7 +1478,8 @@ export class RealPlusClient {
     window.clearTimeout(pending.timer)
     this.pendingUpdateActs.delete(f.rid)
     if (!f.result.ok) {
-      pending.resolve({ ok: false, message: updateFailureText(f.result) })
+      // #285：失败码原样带给界面（`busy` 时按无操作处理、不报错）。
+      pending.resolve({ ok: false, message: updateFailureText(f.result), error: f.result.error })
       return
     }
     pending.resolve({ ok: true })
