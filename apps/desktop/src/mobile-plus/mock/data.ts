@@ -3,6 +3,7 @@ import type { RewindFile, TodoState } from '../../shared/chat-protocol'
 import type { WebMessage, WebPart, WebPersona, WebPrompt, WebSession } from '../../shared/remote-web'
 import type { PlusBoardData, PlusChatBgTask, PlusMember, PlusRequest, PlusRuntime } from '../plus-types'
 import { isEn } from '../strings'
+import { criterionTextHash } from '../../shared/board-gates'
 
 /**
  * mock 演示数据（只在 `?mock=1` 的开发预览里用）。
@@ -173,8 +174,22 @@ const CARD_98 = card({
   enteredColumnAt: ag(9 * DAY),
   description: '头行固定、body 唯一滚动容器、批量条不盖住最后一张卡。',
   acceptance: [
-    '停靠区两档高度切换后勾选状态保留',
-    '超长验收标准在 390 宽下自动换行、不产生横向滚动：https://example.com/' + 'acceptance-criteria-'.repeat(8)
+    /* 已复核样例（#235）：`reviewedTextHash` 就是当前文字的哈希 → 不标「待复核」。 */
+    {
+      id: 'AC-1',
+      text: '停靠区两档高度切换后勾选状态保留',
+      verify: [{ kind: 'command', command: 'npm run test:mobile -- dock' }],
+      reviewedTextHash: criterionTextHash('停靠区两档高度切换后勾选状态保留')
+    },
+    /* 待复核样例：`reviewedTextHash` 是改文字前那一版的哈希，与当前文字对不上 → 标「待复核」；
+       同时带超长无空格 URL，验 390 宽下徽标 + 长串折行不横向溢出。 */
+    {
+      id: 'AC-2',
+      text: '超长验收标准在 390 宽下自动换行、不产生横向滚动：https://example.com/' + 'acceptance-criteria-'.repeat(8),
+      verify: [{ kind: 'manual', note: isEn ? 'Open at 390 width and check no horizontal scroll' : '把手机宽调到 390 看一眼没有横向滚动' }],
+      reviewedTextHash: criterionTextHash('超长验收标准在 390 宽下自动换行')
+    },
+    { id: 'AC-3', text: '两档高度切换时勾选数徽标跟着变', retired: true }
   ],
   decisions: [
     decision('d3', 'body 唯一滚动，卡内不再套滚动', '内外两层滚动都写 contain 会让手指落进卡里就再也翻不到下一张', 'plus/plus.css', 'detail', 'confirmed', 2 * DAY),
@@ -212,7 +227,12 @@ const CARD_100 = card({
   priority: 'P1',
   tags: ['流程'],
   description: '方案审查、验收用例前置与提交门。',
-  acceptance: [' 推进前有 confirmed 决策 ', '', '   ', '验收用例前置并写进卡'],
+  acceptance: [
+    { id: 'AC-1', text: ' 推进前有 confirmed 决策 ' },
+    { id: 'AC-2', text: '' },
+    { id: 'AC-3', text: '   ' },
+    { id: 'AC-4', text: '验收用例前置并写进卡' }
+  ],
   testCommand: 'npm run lint',
   features: [{ id: 'f5', text: 'review_loop 独立审查', status: 'todo' }],
   decisions: [decision('d7', '审查结论按轮记在看板卡上', '独立审查每一轮都要留下可追溯的结论', 'plus/features/board/CardDecisions.tsx', 'scope', 'proposed', 2 * HOUR)]
@@ -237,7 +257,10 @@ const CARD_102 = card({
   priority: 'P1',
   tags: ['成员'],
   description: '角色定义与成员实例拆开，默认并发 2–3。',
-  acceptance: ['', '   '],
+  acceptance: [
+    { id: 'AC-1', text: '' },
+    { id: 'AC-2', text: '   ' }
+  ],
   testCommand: 'npm run test:mobile',
   testCheck: {
     command: 'npm run test:mobile:old',
@@ -323,7 +346,14 @@ const CARD_105 = card({
   priority: 'P1',
   tags: ['看板'],
   description: '方案待确认，确认后进入实现：卡内联筛选与排序。',
-  acceptance: ['筛选只保留标签与负责人', '窄屏下筛选行可横向滚动不溢出'],
+  acceptance: [
+    { id: 'AC-1', text: '筛选只保留标签与负责人' },
+    {
+      id: 'AC-2',
+      text: '窄屏下筛选行可横向滚动不溢出',
+      verify: [{ kind: 'command', command: 'npm run test:mobile -- board-filter' }]
+    }
+  ],
   decisions: [
     decision('d105', '卡内联筛选只保留标签与负责人两个维度', '手机窄屏空间有限，只留最有用的两类，其余靠搜索', 'plus/features/board/BoardPage.tsx', 'scope', 'proposed', 3 * HOUR)
   ],
@@ -381,11 +411,19 @@ const CARD_106 = card({
     ? 'This is an extremely long card description sample used to verify that body text wraps correctly at a narrow width without pushing the card status off screen, and it keeps going to stay comfortably above the sixty character boundary for testing.'
     : '这是一段超长的卡片描述文本用来验证正文在三百二十像素宽度下能否按字符正确折行并且不会把卡片右侧的进度与状态挤出屏幕这里继续补充一些文字让它稳稳超过六十字的阈值',
   acceptance: [
-    isEn
-      ? 'This is an extremely long acceptance criterion sample used to verify wrapping in the acceptance list on narrow screens without producing any horizontal scrolling and it deliberately exceeds the sixty character boundary.'
-      : '这是一条超长的验收标准用来验证验收列表在窄屏下的换行表现它应当完整折行并且不会出现横向滚动这里继续延长文字确保超过六十字的阈值',
-    'https://example.com/downloads/2026/12/very-long-file-name-without-any-spaces-abcdef1234567890.tar.gz',
-    ''
+    /* 待复核样例：`reviewedTextHash` 是改文字前那一版的哈希（超长中文 / 英文各一份），与当前文字对不上。 */
+    {
+      id: 'AC-1',
+      text: isEn
+        ? 'This is an extremely long acceptance criterion sample used to verify wrapping in the acceptance list on narrow screens without producing any horizontal scrolling and it deliberately exceeds the sixty character boundary.'
+        : '这是一条超长的验收标准用来验证验收列表在窄屏下的换行表现它应当完整折行并且不会出现横向滚动这里继续延长文字确保超过六十字的阈值',
+      reviewedTextHash: criterionTextHash(isEn ? 'Previous wording of the acceptance criterion' : '改文字之前的旧验收标准')
+    },
+    {
+      id: 'AC-2',
+      text: 'https://example.com/downloads/2026/12/very-long-file-name-without-any-spaces-abcdef1234567890.tar.gz'
+    },
+    { id: 'AC-3', text: '' }
   ],
   decisions: [
     decision(

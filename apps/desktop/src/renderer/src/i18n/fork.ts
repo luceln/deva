@@ -2023,7 +2023,11 @@ export const forkZhCN = {
       researchRowRounds: '轮数上限',
       researchRoundsValue: '{n} 轮',
       /* ── #100 卡片详情：验收标准只读区（就绪定义用；验收证据在「验收」页签的 verifications） ── */
-      acceptanceTitle: '验收标准'
+      acceptanceTitle: '验收标准',
+      /* #235 条目带编号 AC-n：手动验证方式的前缀、已退役徽标、待复核徽标（`{note}` 由 fill 填入） */
+      acceptanceManual: '手动：{note}',
+      acceptanceRetired: '已退役',
+      acceptanceNeedsReview: '待复核'
     }
   },
   /* 看板工具的中文显示名（时间轴 / tool_search 卡片用）。
@@ -3983,7 +3987,10 @@ export const forkEn = {
       researchRowQueries: 'Queries to run',
       researchRowRounds: 'Round limit',
       researchRoundsValue: '{n} rounds',
-      acceptanceTitle: 'Acceptance criteria'
+      acceptanceTitle: 'Acceptance criteria',
+      acceptanceManual: 'Manual: {note}',
+      acceptanceRetired: 'Retired',
+      acceptanceNeedsReview: 'Needs review'
     }
   },
   /* 看板工具显示名（英文）。与 zh 同步，键同 `blocks.tsx` 的 TOOL_META key。

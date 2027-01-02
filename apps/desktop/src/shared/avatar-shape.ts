@@ -29,7 +29,12 @@ export function isAvatarShape(v: unknown): v is AvatarShape {
   return typeof v === 'string' && (AVATAR_SHAPES as readonly string[]).includes(v)
 }
 
-/** FNV-1a 32 位：头像的确定性取样（形状、配色）都用它。 */
+/**
+ * FNV-1a 32 位：头像的确定性取样（形状、配色）都用它。
+ *
+ * 与 `shared/board-gates.ts` 的 `fnv1a32Hex` **不是同一个函数**（那个按 UTF-16 两个字节逐字节混、
+ * 用于验收项文字 / 证据指纹），两者结果不可互换。
+ */
 export function hashSeed(seed: string): number {
   let h = 0x811c9dc5
   for (let i = 0; i < seed.length; i++) {

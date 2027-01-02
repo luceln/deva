@@ -5866,6 +5866,80 @@ button.bd__fptext {
   background: var(--fg-subtle);
 }
 
+/* ── 验收标准条目（#235：`{ id, text, verify?, retired? }`，见 `BoardCardAcceptance.tsx`） ──
+   行仍是 `.bd__closeditem`（左侧圆点 + 13px 正文）；这族只加行内排布：编号 / 文字 / 退役徽标
+   按普通行内流排（编号跟文字同行，长文字自然折行到条目左缘，不会出现「编号独占一行、文字另起一段」；
+   徽标挂在文字末尾），验证方式另起一行小字。 */
+.bd__acline {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* 编号 `AC-n`：等宽小字，与正文拉开一档间隔。取 `--fg-muted` 而不是 `--fg-subtle`：
+   11px 小字要能读清（与 `.bd__fptext.is-done` 同一档取色理由）。 */
+.bd__acid {
+  display: inline-block;
+  margin-right: var(--space-2);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.bd__acline .cf-badge {
+  margin-left: var(--space-2);
+}
+.bd__actext {
+  overflow-wrap: anywhere;
+}
+/* 退役条目：徽标说「已退役」，正文同时降一档对比度到 `--fg-muted`（理由同上，不压到 `--fg-subtle`）。 */
+.bd__ac.is-retired .bd__actext {
+  color: var(--fg-muted);
+}
+/* 待复核徽标：文字改过、复核前旧证据对不上（`criterionNeedsReview`）。走 warning 色（与
+   `.cf-badge.bd__cblocking` 同一套：底用中性 `--bg-inset`、字与边走 warning），它是「这条得再确认一眼」
+   而不是错误。**必须双类**：单类会被基础 `.cf-badge` 规则按加载顺序压掉（同 verifybadge / decbadge 的坑）。 */
+.cf-badge.bd__acreview {
+  flex: none;
+  color: var(--warning);
+  border-color: color-mix(in oklab, var(--warning) 45%, transparent);
+  background: var(--bg-inset);
+}
+/* 验证方式：每条一行 12px 小字，挂在条目文字下方；命令等宽、长命令折行不横溢出。 */
+.bd__acverifies {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+  min-width: 0;
+}
+.bd__acverify {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+.bd__accmd {
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  /* 命令里的路径可能很长：折行而不是横向滚动条（与验收标准正文同一个「读全」口径）。 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bd__acnote {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* ══════════════════════ 归类看板（第十六批）══════════════════════ */
 
 /* 主区顶部的视图切换：需求看板 / 归类看板。

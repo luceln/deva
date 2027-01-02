@@ -8,6 +8,7 @@ import {
   cleanTags,
   effectiveCardType,
   MAX_MILESTONES,
+  type BoardAcceptanceCriterion,
   type BoardCaller,
   type BoardCard,
   type BoardCardCreate,
@@ -24,10 +25,12 @@ import { closeoutGate } from './board-child'
 import { gateOpts } from './quality-guard'
 import { noCardContent, noCardHint } from './board-nocard'
 import { draftNotConfirmed, draftNotConfirmedMessage } from '../../shared/board-gates'
+import { acceptanceSeqOf } from '../../shared/board-gates'
 
 /* 旧名保留（`board.ts` barrel 与 `tools.ts` 按这两个名字取用）；实现已收到 `shared/board-gates.ts`。 */
 export { draftNotConfirmed as draftMoveBlocked, draftNotConfirmedMessage as draftMoveMessage }
-import { closeoutTestGap, normalizeTestTimeoutMs, validateTestCommand } from './board-checks'
+import { cardDigestForGate, closeoutTestGap, normalizeTestTimeoutMs, validateTestCommand } from './board-checks'
+import { applyAcceptanceUpdate } from './board-acceptance'
 import { transaction } from './board-tx'
 import {
   cache,
@@ -285,7 +288,10 @@ export function createCard(input: BoardCardCreate): BoardWriteResult<BoardCard> 
  * 边界（如果我错了，怎么看得出来）：
  *  - **已结项的卡** → `invalid`，什么都不改。结项是终态。
  *  - `tags` 传空数组 → 清空标签（整体替换，不是合并）。
- *  - `acceptance` 传 `null` 或空数组 → 清空验收标准（删键）；传数组 → 整体替换（trim、去空、去重）。
+ *  - `acceptance` 传 `null` 或空数组 → 清空验收标准（删键；`acceptanceSeq` 高水位保留，旧号不回收）；
+ *    传数组 = 新的完整清单，按 `id` 合并（#235）：不带 `id` 的行是新增（编号从高水位 `acceptanceSeq` + 1
+ *    起分配，不复用空号），带 `id` 的行只改传了的字段，没列出的旧编号即删掉。
+ *    校验在 `board-acceptance.ts` 的 `applyAcceptanceUpdate`。
  *  - `title` 传空串 → 回落 `'（未命名）'`（与 `createCard` 同口径，不让卡变成无标题）。
  *  - `column` 传入非法值 → `invalid` 拒绝。**与 `createCard` 的回落不同**：新建时字段
  *    还没意义，改列是明确动作，静默改成别的列会让卡「跳」到用户没选的地方。
@@ -336,6 +342,24 @@ export function updateCard(input: BoardCardUpdate, caller?: BoardCaller): BoardW
         message: `testTimeoutMs 必须是正数（毫秒）或 null，收到：${String(input.testTimeoutMs)}`,
         card: c
       }
+    }
+  }
+
+  /*
+   * 验收标准（#100 / #235）：先校验并算出新清单，再改其它字段——避免「标题改了、验收项非法被拒」
+   * 留下半截写入（同 testCommand 的做法）。`null` 或空数组 = 清空（删键，不写回 `[]`；高水位保留）；
+   * 非空数组 = 新的完整清单，按 id 合并（不带 id 是新增、编号从高水位 + 1 起分配不复用空号；
+   * 带 id 只改传了的字段；没列出的旧编号即删掉）。校验与合并的唯一实现在
+   * `board-acceptance.ts` 的 `applyAcceptanceUpdate`。不传 = 不改。
+   */
+  let acceptanceChange: { clear: true } | { clear: false; value: BoardAcceptanceCriterion[]; seq: number } | undefined
+  if (input.acceptance === null) acceptanceChange = { clear: true }
+  else if (Array.isArray(input.acceptance)) {
+    if (input.acceptance.length === 0) acceptanceChange = { clear: true }
+    else {
+      const merged = applyAcceptanceUpdate(c.acceptance, input.acceptance, acceptanceSeqOf(c))
+      if (!merged.ok) return { ok: false, reason: 'invalid', message: merged.message, card: c }
+      acceptanceChange = { clear: false, value: merged.next, seq: merged.seq }
     }
   }
 
@@ -430,17 +454,13 @@ export function updateCard(input: BoardCardUpdate, caller?: BoardCaller): BoardW
     else if (c.testCommand) c.testTimeoutMs = testTimeoutChange.value
     else delete c.testTimeoutMs
   }
-  /*
-   * 验收标准（#100）：`null` 或空数组 = 清空（删键，不写回 `[]`）；数组 = 整体替换，
-   * 逐条 trim、去空、去重（与 `normalizeCard` 读盘归一同一口径）。不传 = 不改。
-   */
-  if (input.acceptance === null) delete c.acceptance
-  else if (Array.isArray(input.acceptance)) {
-    const cleaned = Array.from(
-      new Set(input.acceptance.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((x) => x.length > 0))
-    )
-    if (cleaned.length) c.acceptance = cleaned
-    else delete c.acceptance
+  /* 验收标准的新清单（校验已在上面做完；这里只落值）。清空时删键但**不动 `acceptanceSeq`**——旧号不回收。 */
+  if (acceptanceChange) {
+    if (acceptanceChange.clear) delete c.acceptance
+    else {
+      c.acceptance = acceptanceChange.value
+      if (acceptanceChange.seq > 0) c.acceptanceSeq = acceptanceChange.seq
+    }
   }
 
   c.updatedAt = Date.now()
@@ -1147,7 +1167,7 @@ export function closeoutCard(cardId: string, values: BoardCloseoutValues): Board
    * 位置在「列 / 回收站」之后：那些是「这张卡现在根本不该结」的理由，说得更准；
    * 修完准入条件才能谈缺什么。
    */
-  const gate = closeoutGate(c, cards, closeoutTestGap, gateOpts())
+  const gate = closeoutGate(c, cards, closeoutTestGap, { ...gateOpts(), digest: cardDigestForGate(c) })
   if (!gate.ok) return { ok: false, reason: 'invalid', message: gate.message, card: c }
   const s = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
   // `closedAt` 由主进程铸，不信调用方传的值（脚本可能传未来时间，让归档排序错乱）。

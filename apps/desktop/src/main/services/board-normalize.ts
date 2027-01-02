@@ -24,6 +24,7 @@ import {
   type BoardVerification,
   type BoardVerificationRun
 } from '../../shared/board-protocol'
+import { acceptanceSeqOf, normalizeAcceptance } from '../../shared/board-gates'
 
 /**
  * 看板 · 读盘归一（主进程）：把 `board.json` 里的原始 JSON 归一成当前协议形状。
@@ -118,8 +119,11 @@ const BOARD_CARD_KNOWN_KEYS: readonly string[] = [
      与 `verifications`），漏了这个集合只是每次读盘刷一条假的「未识别字段」。
      判据：`.deva/qa/check-feature-points-fields.cjs` 的「连续重启两次 features 仍在」。 */
   'features',
-  /* #100 验收标准（就绪定义）：`string[]`；空数组不写回、老卡没有就不补键。 */
+  /* #100 / #235 验收标准（就绪定义）：`BoardAcceptanceCriterion[]`（老数据 `string[]` 读盘归一迁成
+     `AC-1..n`）；空数组不写回、老卡没有就不补键。 */
   'acceptance',
+  /* #235 验收项编号高水位（只增不减）：删号 / 清空后新条目从它 + 1 起分配，不复用旧号。 */
+  'acceptanceSeq',
   /* #58 测试门：卡的命令 / 超时 / 最近一次检查结果。 */
   'testCommand',
   'testTimeoutMs',
@@ -277,6 +281,9 @@ export function normalizeCard(raw: unknown): BoardCard | null {
             createdAt: x.createdAt,
             ...(typeof x.command === 'string' && x.command.trim() ? { command: x.command } : {}),
             ...(typeof x.evidence === 'string' && x.evidence.trim() ? { evidence: x.evidence } : {}),
+            /* #235：证据挂在哪个验收项上 + 记证据时的源码指纹（两者都是可选，空串不留键）。 */
+            ...(typeof x.criterionId === 'string' && x.criterionId.trim() ? { criterionId: x.criterionId.trim() } : {}),
+            ...(typeof x.fingerprint === 'string' && x.fingerprint.trim() ? { fingerprint: x.fingerprint.trim() } : {}),
             /* #209：粘性标记「历史上出现过 fail」——只认 `true`，别的值当没有（结项门靠它判先失败后通过）。 */
             ...(x.everFailed === true ? { everFailed: true } : {}),
             ...(history.length ? { history } : {})
@@ -319,16 +326,28 @@ export function normalizeCard(raw: unknown): BoardCard | null {
           }
         })
     : undefined
-  /* 验收标准（#100）：逐条 trim、去空、去重；一条都不剩就是没有这个键（不写回 `[]`）。 */
-  const acceptance = Array.isArray(r.acceptance)
-    ? Array.from(
-        new Set(
-          (r.acceptance as unknown[])
-            .map((x) => (typeof x === 'string' ? x.trim() : ''))
-            .filter((x) => x.length > 0)
-        )
-      )
-    : undefined
+  /*
+   * 验收标准（#100 / #235）：归一实现只有一份——`shared/board-gates.ts` 的 `normalizeAcceptance`
+   * （读盘归一、`acceptanceItems`、界面、门判读同一处）。
+   * 老数据 `string[]` 按序迁成 `{ id: 'AC-1', text }`（文字一字不改）；新形态逐项过滤非法项
+   * （缺 id / 缺 text / 空 text，id 重复的后者丢弃）；`verify` 逐项校验，全非法就不留该键。
+   * 混写（老字符串 + 对象）两种都保留，老字符串按「最小未用号」补号。
+   * 一条都不剩就是没有这个键（不写回 `[]`）。
+   */
+  const acceptance = Array.isArray(r.acceptance) ? normalizeAcceptance(r.acceptance) : undefined
+  /*
+   * 验收项编号高水位（#235，仿 `seq`）：只增不减。读侧补齐——老卡没有这个键时取「现存验收项编号、
+   * 证据 `criterionId` 编号」的最大值，保证删号 / 清空后新条目不会拿到发过的号。
+   * 卡上一条验收项都没有、也没这个键时不写（不给每张老卡添键）。
+   */
+  const rawAccSeq = num(r.acceptanceSeq)
+  const acceptanceSeq =
+    rawAccSeq !== undefined && rawAccSeq > 0 ? Math.floor(rawAccSeq) : undefined
+  const acceptanceSeqOut = acceptanceSeqOf({
+    acceptanceSeq: acceptanceSeq,
+    acceptance: acceptance,
+    verifications: verifications
+  })
   const milestones = Array.isArray(r.milestones)
     ? (r.milestones as unknown[])
         .filter(
@@ -566,6 +585,8 @@ export function normalizeCard(raw: unknown): BoardCard | null {
     ...(features && features.length ? { features } : {}),
     /* 验收标准（#100）：**空数组不写回**（同 `features` / `tags`）——没有就是没有这个键。 */
     ...(acceptance && acceptance.length ? { acceptance } : {}),
+    /* 验收项编号高水位（#235）：只有发过号（>0）才写；一条都没发过就不写这个键。 */
+    ...(acceptanceSeqOut > 0 ? { acceptanceSeq: acceptanceSeqOut } : {}),
     ...(milestones && milestones.length ? { milestones } : {}),
     /* 测试门（#58）：可选、不补默认值；未配就是没有这个键（旧卡缺省放行）。 */
     ...(testCommand ? { testCommand } : {}),

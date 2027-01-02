@@ -183,8 +183,12 @@ const mkCard = (o = {}) => ({
   milestones: o.milestones ?? [],
   claims: o.claims ?? [],
   creator: { id: 'user', name: '本机用户' },
-  /* #100：进 building 要 `acceptance` 非空（standard 档），这份判据测推进，默认给上。 */
-  acceptance: o.acceptance ?? ['正常：推进到实现中'],
+  /*
+   * #100：进 building 要 `acceptance` 非空（standard 档），这份判据测推进，默认给上。
+   * #235：building 门另要求每条未退役验收项至少 1 条 `verify` 绑定，所以默认值从 `['正常：…']`
+   * 换成带 `verify` 的对象数组（这份判据测的是多列推进，不是验收门本身）。
+   */
+  acceptance: o.acceptance ?? [{ id: 'AC-1', text: '正常：推进到实现中', verify: [{ kind: 'manual', note: '人工确认' }] }],
   ...(o.cardType ? { cardType: o.cardType } : {}),
   ...(typeof o.revision === 'number' ? { revision: o.revision } : {}),
   ...(o.parentId ? { parentId: o.parentId } : {})

@@ -791,6 +791,73 @@ export type BoardFeatureWriteAction =
   | { action: 'set-status'; id: string; status: BoardFeatureStatus; dropReason?: string }
 
 /**
+ * 一条验收项的**验证绑定**（#235）：这条标准怎么验。
+ *
+ * - `command`：机器执行——跑这条命令，`board_verify` 带 `criterionId` 记证据；
+ * - `manual`：人看一眼——没有机器证据可等，绑定了就算给出了验证方式。
+ *
+ * 为什么从文字里拆出来：改之前「验证：判据文件名 或 命令」只是写在标准文字后面的一句措辞，
+ * 没有解析、没有校验，改文字也没人知道证据过期了。拆成结构字段后，「编号 → 绑定 → 证据 → 失效」
+ * 才算一条链（状态判定在 `shared/board-gates.ts` 的 `criterionEvidenceState`）。
+ */
+export type BoardAcceptanceVerify =
+  | { kind: 'command'; command: string; note?: string }
+  | { kind: 'manual'; note: string }
+
+/**
+ * 一条验收项（#235）：**人读的文字**与**机器执行的验证方式**拆开写——`text` 只写行为，
+ * `verify` 才放命令 / 手动手法。
+ *
+ * `id` 是卡内唯一、只增不复用的稳定编号（`AC-1`、`AC-2`…）：删掉的号留空，新条目从卡上的
+ * **高水位** `BoardCard.acceptanceSeq` 继续发号（不是「现存最大编号 + 1」——删末号 / 清空后再新增
+ * 也不会把旧号发出去）。编号是条目身份（`BoardVerification.criterionId` 指向它），复用空号会让
+ * 旧证据认到新条目上。
+ *
+ * 复核哈希由**服务端**写（不接受调用方传哈希）：`reviewedTextHash` 是最近一次复核时的
+ * `criterionTextHash(text)`（新建 / `reviewed: true` 时写）。文字改了，当前文字哈希跟着变、
+ * `reviewedTextHash` 不动 → 证据判 `suspect`，直到复核。当前文字的哈希不落盘（它是 `text` 的派生值，
+ * 比较时现算 `criterionTextHash(text)`）。
+ */
+export interface BoardAcceptanceCriterion {
+  /** `AC-1`、`AC-2`…（卡内唯一、只增不复用；删号留空，从 `acceptanceSeq` 高水位 + 1 起分配）。 */
+  id: string
+  /** 纯人读文字：只写行为，不写命令 / 文件名。 */
+  text: string
+  /** 验证绑定（怎么验这条）。 */
+  verify?: BoardAcceptanceVerify[]
+  /** 最近一次复核时的文字哈希（`criterionTextHash(text)`，服务端写）：与当前文字对不上 → `suspect`。 */
+  reviewedTextHash?: string
+  /** 已退役：改行为后保留旧文字留痕，不再算数、不再接受新证据（但照样占编号）。 */
+  retired?: boolean
+}
+
+/**
+ * 写入侧（`board_update` 的 `acceptance`）的一条验收项入参。
+ *
+ * 与 `BoardAcceptanceCriterion` 的差别：`id` 与 `text` 都可省，且**不接受哈希**（`reviewedTextHash`
+ * 由服务端算；当前文字哈希 = `criterionTextHash(text)`，比较时现算）——
+ *  - 不带 `id` = 新增一条，主进程从高水位 + 1 起分配编号（**不复用空号**），此时 `text` 必填，
+ *    `reviewedTextHash` 写成当前文字哈希（新建即已复核）；
+ *  - 带 `id` = 改卡上已存在的那一条，**只改传了的字段**（不传的保持原值；退役只带 `id` 与 `retired: true` 就够）；
+ *    改 `text` 会让现算的当前文字哈希跟着变、`reviewedTextHash` 不动 → 该条进入待复核。
+ */
+export interface BoardAcceptanceCriterionInput {
+  id?: string
+  text?: string
+  /** `null` = 清掉绑定；不传 = 不改。 */
+  verify?: BoardAcceptanceVerify[] | null
+  /**
+   * `true` = 确认当前文字已复核：服务端把 `reviewedTextHash` 设成当前文字哈希（`criterionTextHash(text)`）。
+   * 不传 / `false` = 不改复核记录（改了文字仍待复核）。
+   */
+  reviewed?: boolean
+  retired?: boolean
+}
+
+/** `BoardCardUpdate.acceptance` 的一个元素：新形态对象，或老调用方传的纯文字（新增一条，编号从高水位 + 1 起分配）。 */
+export type BoardAcceptanceInput = BoardAcceptanceCriterionInput | string
+
+/**
  * 一张卡。
  *
  * ## 草稿与「修正·未确认」
@@ -966,15 +1033,30 @@ export interface BoardCard {
    */
   verifications?: BoardVerification[]
   /**
-   * 验收标准（#100 就绪定义）：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发）。
+   * 验收标准（#100 就绪定义；#235 起每条带稳定编号 `AC-n` 与验证绑定）：这张卡做完要满足什么。
    *
    * **与 `verifications` 不是一回事**：`verifications` 是「跑过什么、结果如何」的验收证据（`board_verify`
    * 写）；本字段是「什么算做完」的标准，由 `board_update` 写、界面只读。
    *
+   * 每条 `{ id, text, verify?, reviewedTextHash?, retired? }`：`text` 是纯人读文字（不写命令），
+   * `verify` 是验证绑定（怎么验），`retired` 是已退役留痕（当前文字哈希不落盘，比较时现算
+   * `criterionTextHash(text)`）。老数据是 `string[]`，读盘归一
+   * （`shared/board-gates.ts` 的 `normalizeAcceptance`）按序迁成 `AC-1..n`，文字一字不改。
+   *
    * 可选：老卡没有（就是没有，不补默认值、不补空数组）。`shared/board-gates.ts` 的推进门在
-   * 「进入实现中（`building`）」这道门上要求它非空（`standard` / `strict` 档；`off` 档不拦）。
+   * 「进入实现中（`building`）」这道门上要求它非空、且每条未退役条目至少 1 条 `verify` 绑定
+   * （`standard` / `strict` 档；`off` 档不拦）。
    */
-  acceptance?: string[]
+  acceptance?: BoardAcceptanceCriterion[]
+  /**
+   * 验收项编号的**高水位**（#235，仿 `seq`）：卡上发过的最大 `AC-n`，**只增不减**。
+   *
+   * 删末号、`acceptance: []` / `null` 清空都不回收旧号：下一号 = 它 + 1。为什么不能只取「现存最大编号 + 1」：
+   * 删掉 AC-4 后再新增会又拿到 AC-4，而指向旧 AC-4 的证据（`BoardVerification.criterionId`）还在卡上，
+   * 等于让旧证据认到新条目上。读盘归一按「存的 `acceptanceSeq`、现存验收项编号、证据 `criterionId` 编号」
+   * 三者取最大补齐（老卡没有这个字段也不把发过的号再发一次）。没有验收项的卡不写这个键。
+   */
+  acceptanceSeq?: number
   /**
    * 里程碑（动态时间线）。**可选**：老卡没有，缺省按空数组处理。
    *
@@ -1182,6 +1264,20 @@ export interface BoardVerification {
   command?: string
   /** 最新一次的证据：一段文本或一个可点链接。文本原样显示，URL 自动成链。 */
   evidence?: string
+  /**
+   * 这条证据挂在哪个验收项上（#235，`AC-n`）。
+   *
+   * 带它时 `board_verify` 按 `(criterionId, command)` 认证据位——同一验收项同一命令再跑 = 重跑
+   * （旧的进 `history`）；不带就还按 `title` 认用例（老调用方语义不变）。
+   */
+  criterionId?: string
+  /**
+   * 源码指纹（#235，**服务端算**）：记这条证据时项目根的 `treeDigest` 与 `command` 一起混出来的
+   * `evidenceFingerprint(command, digest)`。之后当前 digest 变了、对不上 → `criterionEvidenceState`
+   * 判 `stale-source`（源码变了没重跑）。算不出（非 git 目录 / 项目根没绑 / git 失败）就不写这个键，
+   * 调用方传的指纹一律不收。
+   */
+  fingerprint?: string
   /** 最近一次运行的时间（epoch ms）。 */
   createdAt: number
   /**
@@ -1419,10 +1515,15 @@ export interface BoardCardUpdate {
   /** 标签。**整体替换**（传什么就是什么），空数组 = 清空。 */
   tags?: string[]
   /**
-   * 验收标准（#100）。**整体替换**：传数组 = 换掉全部条目，传 `null` 或空数组 = 清空；不传 = 不改。
-   * 逐条 trim、去空、去重。
+   * 验收标准（#100；#235 起带编号与验证绑定）。传数组 = 换掉全部条目（数组就是新的完整清单，
+   * 没列出的旧编号即被删掉、号留空不复用）；`null` 或空数组 = 清空（旧号也不回收，高水位仍在）；
+   * 不传 = 不改。
+   *
+   * 数组元素：新形态对象 `{ id?, text?, verify?, reviewed?, retired? }`（见
+   * `BoardAcceptanceCriterionInput`），或老调用方传的纯文字（新增一条，编号从高水位 + 1 起分配）。
+   * 校验与编号分配在 `board-acceptance.ts` 的 `applyAcceptanceUpdate`（唯一实现）。
    */
-  acceptance?: string[] | null
+  acceptance?: BoardAcceptanceInput[] | null
   /**
    * 测试命令（#58）。传 `null` 或空串 = 清空；不传 = 不改。
    *

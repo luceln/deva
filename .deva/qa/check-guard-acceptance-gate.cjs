@@ -4,11 +4,16 @@
  *
  * 锁这些事：
  *   1. `evaluateGate(card, 'building')` 在 `acceptance` 缺 / 空时 `ok: false` 且 `missing` 含「验收标准」；
- *   2. `acceptance` 非空 → `ok: true`；
+ *   2. `acceptance` 非空（#235 起每条是带编号的对象、且至少一条 `verify` 绑定）→ `ok: true`；
  *   3. `opts.requireAcceptance: false`（`off` 档）→ 与加门之前一致（`ok: true`）；
  *   4. `planned` 门不受影响（没有 `acceptance` 也过）；
  *   5. 服务层 `advanceCard`：显式 `standard` 下无 `acceptance` 从「方案确认」推「实现中」被拒并给出缺口文案；
  *      有 `acceptance` → 推得过去；`off` 档与缺省（无 config.json）→ 无 `acceptance` 也推得过去。
+ *
+ * #235（验收项改对象形状：`{ id, text, verify? }`，building 门另要求每条未退役条目至少 1 条 `verify` 绑定）：
+ * 本判据接的是 `evaluateGate` / `advanceCard` 的「有无验收标准」这道门，所以夹具里的验收项从
+ * `['正常：…']` 换成 `[{ id: 'AC-1', text: '正常：…', verify: [{ kind: 'manual', note: '人工确认' }] }]`
+ * ——不补 `verify` 现在会被门拦（那是 `check-ac-criteria.cjs` 的 A2 专门验的），这里测的是「缺 / 有」。
  *
  * 反向注入（`--break=`）：
  *   - `no-gate`：`requireAcceptance` 恒 false（门不生效）→ 判据 1 必红；
@@ -141,7 +146,11 @@ function writeBoard(cards) {
 async function main() {
   const M = await load()
   const cardNoAcc = mkCard({ id: 'pure-1', seq: 1 })
-  const cardWithAcc = mkCard({ id: 'pure-2', seq: 2, acceptance: ['正常：空输入不崩'] })
+  const cardWithAcc = mkCard({
+    id: 'pure-2',
+    seq: 2,
+    acceptance: [{ id: 'AC-1', text: '正常：空输入不崩', verify: [{ kind: 'manual', note: '人工确认' }] }]
+  })
 
   /* 1. 缺 acceptance → building 门不过 */
   const g1 = M.evaluateGate(cardNoAcc, 'building')
@@ -168,7 +177,7 @@ async function main() {
   M.reloadConfigFromDisk()
   writeBoard([
     mkCard({ id: 'c-noacc', seq: 1 }),
-    mkCard({ id: 'c-acc', seq: 2, acceptance: ['正常：能打开'] }),
+    mkCard({ id: 'c-acc', seq: 2, acceptance: [{ id: 'AC-1', text: '正常：能打开', verify: [{ kind: 'manual', note: '人工确认' }] }] }),
     mkCard({ id: 'c-off', seq: 3 }),
     mkCard({ id: 'c-default', seq: 4 })
   ])

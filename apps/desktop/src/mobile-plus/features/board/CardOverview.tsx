@@ -4,7 +4,7 @@ import type { BoardCard, BoardCardCheck, BoardFeaturePoint, BoardPriority } from
 import { BOARD_PRIORITIES } from '../../../shared/board-protocol'
 import { t } from '../../strings'
 import type { PlusBoardAct, PlusSource } from '../../plus-types'
-import { acceptanceItems, evaluateTestGate } from '../../../shared/board-gates'
+import { acceptanceItems, criterionNeedsReview, evaluateTestGate } from '../../../shared/board-gates'
 import { Sheet } from '../../primitives/Sheet'
 import {
   childrenOf,
@@ -542,8 +542,10 @@ function FeatureSection({ card, act, readOnly }: { card: BoardCard; act: PlusBoa
 
 /**
  * 验收标准只读区（电脑端 `BoardCardAcceptance.tsx`）：
- * 与「验收」页签的 verifications 证据分开；逐条 trim 去空，老卡没有非空条目时整块不渲染。
- * 复用结项面板的 `.mx-closedlist` 只读 bullet 清单，不新增样式类。
+ * 与「验收」页签的 verifications 证据分开；条目走 `acceptanceItems` 归一（#235 起是带编号的
+ * `{ id, text, verify?, retired? }`，老 `string[]` 按序补 `AC-1..n`），空条目时整块不渲染。
+ * 复用结项面板的 `.mx-closedlist` 只读 bullet 清单；编号 / 验证方式 / 退役态 / 待复核只加 `mx-ac*` 一族修饰。
+ * 待复核判定与电脑端同一份：shared 的 `criterionNeedsReview`（不自己算哈希）；退役条不标（同电脑端）。
  */
 function AcceptanceSection({ card }: { card: BoardCard }): React.JSX.Element | null {
   const items = acceptanceItems(card)
@@ -552,9 +554,35 @@ function AcceptanceSection({ card }: { card: BoardCard }): React.JSX.Element | n
     <section className="mx-sec" aria-label={t('boardAcceptanceTitle')}>
       <h3 className="mx-sec__title">{t('boardAcceptanceTitle')}</h3>
       <ul className="mx-closedlist">
-        {items.map((text, i) => (
-          <li key={i}>{text}</li>
-        ))}
+        {items.map((item) => {
+          const needsReview = !item.retired && criterionNeedsReview(item)
+          return (
+            <li key={item.id} className={item.retired ? 'mx-ac is-retired' : 'mx-ac'}>
+              <div className="mx-acline">
+                <span className="mx-acid">{item.id}</span>
+                <span className="mx-actext">{item.text}</span>
+                {item.retired && <span className="mx-chip mx-acbadge">{t('boardAcceptanceRetired')}</span>}
+                {needsReview && <span className="mx-chip mx-acbadge mx-acreview">{t('boardAcceptanceNeedsReview')}</span>}
+              </div>
+              {item.verify && item.verify.length > 0 && (
+                <div className="mx-acverifies">
+                  {item.verify.map((v, i) => (
+                    <div key={i} className="mx-acverify">
+                      {v.kind === 'command' ? (
+                        <>
+                          <code className="mx-accmd">{v.command}</code>
+                          {v.note && <span className="mx-acnote">{v.note}</span>}
+                        </>
+                      ) : (
+                        <span className="mx-acnote">{t('boardAcceptanceManual', { note: v.note })}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </li>
+          )
+        })}
       </ul>
     </section>
   )

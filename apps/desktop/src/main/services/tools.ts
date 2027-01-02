@@ -70,11 +70,21 @@ import {
   type RecordGap
 } from './board'
 import { resolveCommitChecked } from './board-commits'
+import { matchVerification } from './board-verify'
 import { advanceCard } from './board-advance'
 /* ACCEPTANCE_RULE（验收口径：三自检 + 指认验证方式）的措辞唯一定义在 shared/board-gates.ts，
    推进门的拒绝文案也用它，所以放 shared；这里只引用，别再另抄一份。 */
-import { closeoutGateExempt, closeoutItemGaps, evaluateAdvance, formatAdvanceBlockReport, ACCEPTANCE_RULE } from './board-gates'
 import {
+  acceptanceItems,
+  closeoutGateExempt,
+  closeoutItemGaps,
+  criterionNeedsReview,
+  evaluateAdvance,
+  formatAdvanceBlockReport,
+  ACCEPTANCE_RULE
+} from './board-gates'
+import {
+  cardDigestForGate,
   closeoutTestGap,
   ensureTestCheck,
   formatTestCheckLine,
@@ -162,7 +172,16 @@ import {
   effectiveCardType,
   isBlockingComment
 } from '../../shared/board-protocol'
-import type { BoardCaller, BoardCard, BoardCloseout, BoardDecision, BoardFeaturePoint, BoardWriteResult, BoardTargetSnapshot } from '../../shared/board-protocol'
+import type {
+  BoardAcceptanceInput,
+  BoardCaller,
+  BoardCard,
+  BoardCloseout,
+  BoardDecision,
+  BoardFeaturePoint,
+  BoardWriteResult,
+  BoardTargetSnapshot
+} from '../../shared/board-protocol'
 import { CHAT_GROUP_ROUTES } from '../../shared/chat-protocol'
 import type { ChatModelConfig, KnowledgeSourceRef, ReqProposalSeed } from '../../shared/chat-protocol'
 import { baseDir } from './role-home'
@@ -892,7 +911,7 @@ const fullToolSpecs: ToolSpec[] = [
     description:
       '把一张卡换到另一列（AI 自己往前推进 / 决策失效后退回）。' +
       '**往前推进要逐列过证据门**：clarified 看有没有未解决的待处理评论，planned / building 看有没有 confirmed 决策，' +
-      'building 还要求验收标准（acceptance）非空。证据齐时**可以一次推多格**（跨列不再受限，经过的每一列各补一条里程碑）；' +
+      'building 还要求验收标准（acceptance）非空、且每条未退役条目至少有 1 条 `verify` 绑定。证据齐时**可以一次推多格**（跨列不再受限，经过的每一列各补一条里程碑）；' +
       '任何一列证据不齐就**整体拒绝**目标列（回执带每道门 ✓/✗ 与 maxReachable），按缺口补齐再推。' +
       '经过的列里只要有一列质量门开着，就只出一张「确认推进」卡，用户点了才真正换列；门全关则直接落盘。' +
       '**往回不限**，可以跨格；退回时在评论里写明依据（方案 R-rollback）。' +
@@ -963,7 +982,11 @@ const fullToolSpecs: ToolSpec[] = [
       '**按用例维度记，不是按运行堆**：同 `title` 视为同一条用例的**重跑**——旧的结论自动进 `history`，' +
       '新的接替「最新结果」。所以同一个用例跑三次只会有一条条目，顶部汇总不会把 pass 数成 3。' +
       '新用例换个 `title` 即可，写成「验的是什么」，如「重复提交同一 sha 只留一条」。\n\n' +
-      '**一次可传 `items` 数组写多条**（条目字段同单条：`title` / `category` / `result`，可选 `command` / `evidence`）：' +
+      '**带 `criterionId` = 按验收项记证据**（`AC-n`，见 `board_get` 的「验收标准」一节）：证据挂到那条验收项上，' +
+      '同一 `(criterionId, command)` 再记算重跑、旧的进 `history`；条目绑定了命令时**必须带 `command`**（与绑定不一致会判 `stale-command`；只有 manual 绑定的条目可以只给 `criterionId`）。' +
+      '源码指纹由服务端自动记（项目根 git 状态 + 本条命令），源码变了没重跑会被判 stale-source，不用你传。' +
+      '不带 `criterionId` 就是老语义（按 `title` 认用例）。\n\n' +
+      '**一次可传 `items` 数组写多条**（条目字段同单条：`title` / `category` / `result`，可选 `command` / `evidence` / `criterionId`）：' +
       '整批只做一次 `target` 快照校验、只落一次盘（`revision` 只 +1），任一条非法则整批不写、报错指明是第几条。' +
       '一条也是数组也可以（`items: [一条]`）。只写一条时用顶层字段即可。\n\n' +
       '**如实写**：跑过就是 pass，没跑就 pending，跑失败了写 fail（`evidence` 里放真实输出）。' +
@@ -994,6 +1017,13 @@ const fullToolSpecs: ToolSpec[] = [
           description: '这次运行的结果：pass / fail / pending。**没跑就别写 pass**。'
         },
         command: { type: 'string', description: '跑的什么命令（可选，界面等宽展示）。' },
+        criterionId: {
+          type: 'string',
+          description:
+            '这条证据挂在哪个验收项上（`AC-n`，看 board_get 的「验收标准」一节）：带了它 = 按验收项记证据，' +
+            '同一 (criterionId, command) 再记 = 重跑；编号必须在卡上且未退役（不存在的、已退役的都拒收）。' +
+            '条目绑定了命令时必须同时带那条 `command`。'
+        },
         evidence: {
           type: 'string',
           description: '证据：一段输出文本或用例链接（可选）。文本原样显示，URL 自动成链。'
@@ -1001,7 +1031,7 @@ const fullToolSpecs: ToolSpec[] = [
         items: {
           type: 'array',
           description:
-            '一次写多条：数组每项的字段同单条（title / category / result，可选 command / evidence）。' +
+            '一次写多条：数组每项的字段同单条（title / category / result，可选 command / evidence / criterionId）。' +
             '整批一次落盘、`revision` 只 +1；任一条非法则整批不写、报错指明第几条。与顶层单条字段二选一。',
           items: {
             type: 'object',
@@ -1010,6 +1040,7 @@ const fullToolSpecs: ToolSpec[] = [
               category: { type: 'string', enum: ['positive', 'negative', 'regression'] },
               result: { type: 'string', enum: ['pass', 'fail', 'pending'] },
               command: { type: 'string' },
+              criterionId: { type: 'string', description: '挂在哪个验收项上（`AC-n`）；带它按 (criterionId, command) 认证据位。' },
               evidence: { type: 'string' }
             },
             required: ['title', 'category', 'result']
@@ -1284,9 +1315,9 @@ const fullToolSpecs: ToolSpec[] = [
       '· 里程碑推进到新阶段，描述里描述的还是上一阶段的样子；\n' +
       '· `board_get` 回执里出现「描述落后」缺口（说明描述比最新留痕旧）。\n\n' +
       CARD_DESC_HEADINGS_RULE + '\n\n' +
-      '· **只改你传的字段**：传 `description` 改描述正文（整体替换，不是追加）；传 `title` 改标题；传 `acceptance` 改验收标准（整体替换，传 `null` 或空数组 = 清空）；其余字段一概不动。\n' +
-      '· **验收标准（`acceptance`）**：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发）。' +
-      '推进到「实现中（building）」前必须非空（`standard` / `strict` 档，`off` 档不拦）；与「验收」页签的验收证据（`board_verify`）不是一回事。' +
+      '· **只改你传的字段**：传 `description` 改描述正文（整体替换，不是追加）；传 `title` 改标题；传 `acceptance` 改验收标准（数组就是新的完整清单：带 `id` 的按编号改、不带 `id` 的是新增、没列出的旧编号即删掉；传 `null` 或空数组 = 清空）；其余字段一概不动。\n' +
+      '· **验收标准（`acceptance`）**：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发），每条带稳定编号 `AC-n`（只增不复用，删掉的号留空）与验证绑定 `verify`。' +
+      '推进到「实现中（building）」前必须非空、且每条未退役条目至少有 1 条 `verify` 绑定（`standard` / `strict` 档，`off` 档不拦）；验收证据走 `board_verify`（带 `criterionId` 挂到编号上）。' +
       ACCEPTANCE_RULE +
       '\n' +
       '· 技术上有兜底：旧正文自动进「描述历史」（最多留 5 版，可回滚），并记 `descriptionUpdatedAt` / `descriptionUpdatedBy`。\n' +
@@ -1303,11 +1334,48 @@ const fullToolSpecs: ToolSpec[] = [
         title: { type: 'string', description: '新标题（可选）。不改就别传；不能传空串。' },
         acceptance: {
           type: 'array',
-          items: { type: 'string' },
           description:
-            '验收标准（可选）：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发）。整体替换；' +
-            '传空数组或 null 清空；不传 = 不改。' +
-            ACCEPTANCE_RULE
+            '验收标准（可选）：这张卡做完要满足什么，逐条列出（正常 / 空 / 长 / 错 / 重复 / 并发）。数组就是新的完整清单；' +
+            '带 `id` 的按编号改（只改传了的字段）、不带 `id` 的自动分配 `AC-<高水位+1>`（不复用空号）、没列出的旧编号即删掉；' +
+            '传空数组或 null 清空（旧号不回收）；不传 = 不改。老写法（纯字符串数组）也接受。' +
+            ACCEPTANCE_RULE,
+          items: {
+            oneOf: [
+              { type: 'string', description: '老写法：一条纯文字验收标准（新增一条，编号从高水位 + 1 起分配）。' },
+              {
+                type: 'object',
+                properties: {
+                  id: {
+                    type: 'string',
+                    description: '已有验收项编号（AC-n）：改这一条、只改传了的字段；不传 = 新增一条（编号从高水位 + 1 起分配、不复用空号）。'
+                  },
+                  text: { type: 'string', description: '人读文字：只写行为，不写命令 / 文件名。新增时必填；改已有条目时省略 = 不改。改了文字而没复核，该条证据会被判 suspect。' },
+                  verify: {
+                    type: 'array',
+                    description:
+                      '验证绑定（这条怎么验）：`{ kind: "command", command }` 跑命令，或 `{ kind: "manual", note }` 人工看一眼；' +
+                      '`null` 清除绑定，不传 = 不改。',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        kind: { type: 'string', enum: ['command', 'manual'] },
+                        command: { type: 'string', description: 'kind=command 时必填：跑的什么命令。' },
+                        note: { type: 'string', description: 'kind=manual 时必填（手动手法）；kind=command 时可选的备注。' }
+                      },
+                      required: ['kind']
+                    }
+                  },
+                  reviewed: {
+                    type: 'boolean',
+                    description:
+                      '`true` = 确认这条当前文字已复核：服务端把复核哈希记成当前文字哈希（哈希由服务端算，不用传）。' +
+                      '改了文字后不传它就是「待复核」，证据被判 suspect。'
+                  },
+                  retired: { type: 'boolean', description: '已退役：改行为后保留旧文字留痕，不再算数、不再接受新证据（照样占编号）。' }
+                }
+              }
+            ]
+          }
         }
       },
       required: ['cardId', 'target']
@@ -2579,10 +2647,8 @@ function cardLine(c: BoardCard, projectLabel?: string): string {
     `修订 ${c.revision ?? 0}`,
     `决策 ${(c.decisions ?? []).length}`,
     `提交 ${(c.commits ?? []).length}`,
-    /* #100：验收标准条数（有才显示，与 board_get 的「验收标准」一节同一口径）。 */
-    ...((c.acceptance ?? []).filter((x) => typeof x === 'string' && x.trim()).length
-      ? [`验收标准 ${(c.acceptance ?? []).filter((x) => typeof x === 'string' && x.trim()).length} 条`]
-      : [])
+    /* #100 / #235：验收标准条数（有才显示，与 board_get 的「验收标准」一节同一口径）。 */
+    ...(acceptanceItems(c).length ? [`验收标准 ${acceptanceItems(c).length} 条`] : [])
   ]
   return `- ${bits.filter(Boolean).join(' · ')}  \`${c.id}\``
 }
@@ -3125,13 +3191,26 @@ async function runBoardGet(a: Record<string, unknown>, ctx: ToolContext): Promis
   }
 
   /*
-   * **验收标准**（#100 就绪定义）：这张卡做完要满足什么，逐条列出。有才显示（老卡没有这个键就不刷一节）；
-   * 与「验收」页签的验收证据（`verifications` / `board_verify`）不是一回事。
+   * **验收标准**（#100 / #235）：这张卡做完要满足什么，逐条带稳定编号 `[AC-n]` 列出。
+   * 有才显示（老卡没有这个键就不刷一节）；与「验收」页签的验收证据（`verifications` / `board_verify`）不是一回事。
+   * 每条下面缩进一行写绑定的验证方式（`verify`）——模型据此知道该跑哪条命令、用哪个 criterionId 记证据。
    */
-  const acceptance = (c.acceptance ?? []).filter((x) => typeof x === 'string' && x.trim())
+  const acceptance = acceptanceItems(c)
   if (want('acceptance') && acceptance.length) {
     lines.push('', `## 验收标准（${acceptance.length}）`)
-    for (const item of acceptance) lines.push(`- ${item}`)
+    for (const item of acceptance) {
+      /* 先判 retired 再判复核（与界面 `BoardCardAcceptance.tsx`、门 `evidenceStateOf` 同序）：
+       * 已退役的条目不再是任何证据的依据，标「待复核」只会让模型去复核一条已经不用的条目。 */
+      const review = !item.retired && criterionNeedsReview(item) ? '（文字改过，待复核：board_update 传 { id, reviewed: true }）' : ''
+      lines.push(`- [${item.id}] ${item.text}${item.retired ? '（已退役）' : ''}${review}`)
+      for (const v of item.verify ?? []) {
+        lines.push(
+          v.kind === 'command'
+            ? `  验证：命令 \`${v.command}\`${v.note ? `（${v.note}）` : ''}`
+            : `  验证：手动 — ${v.note}`
+        )
+      }
+    }
   }
 
   /*
@@ -3262,7 +3341,7 @@ function gapTail(card: BoardCard): string {
   const testGap = skipCloseout ? null : closeoutTestGap(card)
   const closeoutGaps = skipCloseout
     ? []
-    : [...closeoutItemGaps(card, gateOpts()), ...(testGap ? [testGap] : [])].filter((g) => {
+    : [...closeoutItemGaps(card, { ...gateOpts(), digest: cardDigestForGate(card) }), ...(testGap ? [testGap] : [])].filter((g) => {
         if (g.key === 'decision' && covered.has('no-decision')) return false
         if (g.key === 'verification' && covered.has('no-verification')) return false
         return true
@@ -4752,7 +4831,7 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
       summary: '不在实现中',
       isError: true
     }
-  const gate = closeoutGate(fresh, cardsNow, closeoutTestGap, gateOpts())
+  const gate = closeoutGate(fresh, cardsNow, closeoutTestGap, { ...gateOpts(), digest: cardDigestForGate(fresh) })
   if (!gate.ok) return { content: gate.message, summary: '结项条件不满足', isError: true }
 
   /* 四组：字符串数组 → 去空白、丢空条、每组截 5（与结项屏 §3.3.2 的每组 1–5 同口径）。 */
@@ -4793,9 +4872,9 @@ async function runBoardProposeCloseout(a: Record<string, unknown>): Promise<Tool
  *
  * 为什么不在工具层再判一遍枚举：两份规则迟早有一份先改，改漏的那份就是漏洞。
  */
-const VERIFY_PARAMS = ['cardId', 'title', 'category', 'result', 'command', 'evidence', 'target', 'items'] as const
+const VERIFY_PARAMS = ['cardId', 'title', 'category', 'result', 'command', 'evidence', 'criterionId', 'target', 'items'] as const
 
-/** `board_verify` 的 `items` 数组里一项（字段同单条：title / category / result / command? / evidence?）。 */
+/** `board_verify` 的 `items` 数组里一项（字段同单条：title / category / result / command? / evidence? / criterionId?）。 */
 type VerifyItem = Record<string, unknown>
 
 /**
@@ -4833,7 +4912,9 @@ function narrowVerifyItem(
       category,
       result,
       ...(typeof raw.command === 'string' ? { command: raw.command } : {}),
-      ...(typeof raw.evidence === 'string' ? { evidence: raw.evidence } : {})
+      ...(typeof raw.evidence === 'string' ? { evidence: raw.evidence } : {}),
+      /* #235：证据挂到验收项编号上（可选，校验在服务层）。源码指纹由服务端算，不收调用方传的。 */
+      ...(typeof raw.criterionId === 'string' ? { criterionId: raw.criterionId } : {})
     }
   }
 }
@@ -4862,7 +4943,7 @@ async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Pro
       const it = raw[i]
       if (!it || typeof it !== 'object') {
         return {
-          content: `第 ${n} 条：必须是对象（字段同单条：title / category / result / command? / evidence?）。${extraNote}`,
+          content: `第 ${n} 条：必须是对象（字段同单条：title / category / result / command? / evidence? / criterionId?）。${extraNote}`,
           summary: '参数无效',
           isError: true
         }
@@ -4892,7 +4973,7 @@ async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Pro
    */
   if (a.items !== undefined && !Array.isArray(a.items)) {
     return {
-      content: `items 必须是数组（每个元素是一条验收，字段同单条：title / category / result，可选 command / evidence）。未改板。${extraNote}`,
+      content: `items 必须是数组（每个元素是一条验收，字段同单条：title / category / result，可选 command / evidence / criterionId）。未改板。${extraNote}`,
       summary: '参数无效',
       isError: true
     }
@@ -4919,12 +5000,13 @@ async function runBoardVerify(a: Record<string, unknown>, ctx: ToolContext): Pro
    * 模型若没意识到自己覆盖了上一轮结论，会以为「又多记了一条」。
    */
   const all = r.card.verifications ?? []
-  const wanted = typeof a.title === 'string' ? a.title.trim() : ''
-  const mine = all.find((v) => v.title === wanted)
+  const mine = matchVerification(all, narrowed.item)
   const runs = mine ? (mine.history?.length ?? 0) + 1 : 1
+  const cid = narrowed.item.criterionId ? narrowed.item.criterionId.trim() : ''
+  const cidNote = cid ? `（挂在验收项 ${cid} 上）` : ''
   return {
     content:
-      `已记验收「${typeof a.title === 'string' ? a.title.trim() : ''}」（${result}，${category}）到 #${r.card.seq}。` +
+      `已记验收「${typeof a.title === 'string' ? a.title.trim() : ''}」${cidNote}（${result}，${category}）到 #${r.card.seq}。` +
       `这张卡现在共 ${all.length} 条用例；这一条是第 ${runs} 次运行` +
       `${runs > 1 ? '（上一次的结论已移入历史，界面默认折叠）' : ''}。${revisionHint(r.card)}${extraNote}`,
     summary: '已记验收'
@@ -5228,22 +5310,29 @@ async function runBoardUpdate(a: Record<string, unknown>, ctx: ToolContext): Pro
     }
   }
   if (hasAcc && a.acceptance !== null) {
-    if (!Array.isArray(a.acceptance) || a.acceptance.some((x) => typeof x !== 'string')) {
+    if (!Array.isArray(a.acceptance)) {
       return {
-        content: `acceptance 必须是字符串数组（或 null 清空），收到：${String(a.acceptance)}。${extraNote}`,
+        content: `acceptance 必须是数组（验收项对象 { id?, text, verify?, reviewed?, retired? } 的数组，或老写法的字符串数组；null 清空），收到：${String(a.acceptance)}。${extraNote}`,
+        summary: '参数无效',
+        isError: true
+      }
+    }
+    const badIdx = a.acceptance.findIndex((x) => typeof x !== 'string' && (!x || typeof x !== 'object' || Array.isArray(x)))
+    if (badIdx >= 0) {
+      return {
+        content: `acceptance 第 ${badIdx + 1} 条必须是验收项对象或字符串，收到：${String(a.acceptance[badIdx])}。${extraNote}`,
         summary: '参数无效',
         isError: true
       }
     }
   }
 
-  const patch: { id: string; description?: string; title?: string; acceptance?: string[] | null } = { id: cardId }
+  const patch: { id: string; description?: string; title?: string; acceptance?: BoardAcceptanceInput[] | null } = {
+    id: cardId
+  }
   if (hasDesc) patch.description = a.description as string
   if (hasTitle) patch.title = (a.title as string).trim()
-  if (hasAcc) {
-    const list = a.acceptance === null ? null : (a.acceptance as string[]).map((x) => x.trim()).filter((x) => x.length > 0)
-    patch.acceptance = list && list.length ? Array.from(new Set(list)) : null
-  }
+  if (hasAcc) patch.acceptance = a.acceptance === null ? null : (a.acceptance as BoardAcceptanceInput[])
 
   const r = updateCard(patch, aiCaller(ctx))
   if (!r.ok) return boardFailure(r)
@@ -5254,7 +5343,7 @@ async function runBoardUpdate(a: Record<string, unknown>, ctx: ToolContext): Pro
   if (hasAcc) parts.push('验收标准')
   const what = parts.join('、')
   const stamp = r.card.descriptionUpdatedAt
-  const accCount = Array.isArray(r.card.acceptance) ? r.card.acceptance.length : 0
+  const accCount = acceptanceItems(r.card).length
   return {
     content:
       `已更新 #${r.card.seq} ${r.card.title} 的${what}。${revisionHint(r.card)}` +

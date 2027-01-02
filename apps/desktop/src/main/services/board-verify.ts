@@ -8,6 +8,8 @@ import {
 import { persist, writableCard, writeFailedText, type BoardClaimSource, touchClaim } from './board-store'
 import { transaction } from './board-tx'
 import { randomUUID } from 'crypto'
+import { acceptanceItems, evidenceFingerprint } from './board-gates'
+import { cardDigest } from './board-checks'
 
 /**
  * 看板 · 验收留痕（主进程）：**AI 专属的写入口**。
@@ -33,6 +35,10 @@ import { randomUUID } from 'crypto'
  * 若按「一次调用 = 平铺一条」实现，同一个用例跑三次会在界面上出现三条同名条目，
  * 顶部汇总把 `pass` 数成 3 —— 数字全错。所以 `runVerification` 用 `title` 认用例。
  *
+ * #235 起多了「按验收项记证据」这条路径：带 `criterionId` 时按 `(criterionId, command)` 认证据位
+ * （见 `matchVerification`）——同一个验收项换命令重跑是另一条证据（旧命令的证据仍然说明旧命令的结果）。
+ * 不带 `criterionId` 的老调用方语义完全不变。
+ *
  * ## 谁能调
  *
  * **只有 AI**（用户定调：「ai搞，人不点，用户发现问题可以去评论」）。
@@ -55,12 +61,24 @@ import { randomUUID } from 'crypto'
  * 不含 `id` / `createdAt` / `history`：前者主进程铸，后两者由本模块按「用例维度」自己维护。
  */
 export interface BoardVerificationInput {
-  /** 用例标题（一句话说清验的是什么）。**用它认用例**：同名 = 同一条用例的重跑。 */
+  /** 用例标题（一句话说清验的是什么）。不带 `criterionId` 时**用它认用例**：同名 = 同一条用例的重跑。 */
   title: string
   category: BoardVerificationCategory
   result: BoardVerificationResult
   command?: string
   evidence?: string
+  /**
+   * 这条证据挂在哪个验收项上（#235，`AC-n`）。给了它就必须是卡上**未退役**的验收项编号：
+   * 不存在 / 已退役 → `invalid`（不静默丢，不然证据会记到一条不存在的标准上）。
+   *
+   * 目标条目绑定了 `command` 时**必须同时给 `command`**（按编号记的证据要能对上是哪条命令跑的）；
+   * 只有 `manual` 绑定的条目可以只给 `criterionId`。
+   */
+  criterionId?: string
+  /*
+   * 没有 `fingerprint` 入参（#235）：源码指纹由服务端在写入时算（`treeDigest` 项目根 + 本条 command
+   * → `evidenceFingerprint`），调用方传的指纹一律不收——自己填指纹等于自己声明「没过期」。
+   */
 }
 
 /**
@@ -80,6 +98,25 @@ const MAX_HISTORY = 20
 const CATEGORIES: readonly string[] = ['positive', 'negative', 'regression']
 const RESULTS: readonly string[] = ['pass', 'fail', 'pending']
 
+/**
+ * 认「同一条证据」的键（#235）：**给 `criterionId` 时按 `(criterionId, command)`**，
+ * 不给时保持老规矩按 `title`（#235 之前记下的老证据没有 `criterionId`，两种不能互相认错）。
+ *
+ * 工具层算「这一条是第几次运行」也调它——判定与回执必须同一份口径。
+ */
+export function matchVerification(
+  list: readonly BoardVerification[],
+  input: Pick<BoardVerificationInput, 'title' | 'criterionId' | 'command'>
+): BoardVerification | undefined {
+  const cid = typeof input.criterionId === 'string' ? input.criterionId.trim() : ''
+  if (cid) {
+    const cmd = typeof input.command === 'string' ? input.command.trim() : ''
+    return list.find((v) => v.criterionId === cid && (v.command ?? '').trim() === cmd)
+  }
+  const title = typeof input.title === 'string' ? input.title.trim() : ''
+  return list.find((v) => v.title === title && !v.criterionId)
+}
+
 // ── 写入口 ──────────────────────────────────────────────────────────────────
 
 /**
@@ -93,10 +130,24 @@ const RESULTS: readonly string[] = ['pass', 'fail', 'pending']
  *  - `evidence` / `command` 传空串 → 当作没传（不写空键进文件，同 `normalizeCard` 的口径）。
  *  - **同名用例重跑时 `category` 改了**：以新的为准（人会改分类，这是意图不是脏数据）。
  */
+/** 一次运行里懒算的 digest 缓存（批量写时整批共用一次 git 调用，不每条各跑三趟）。 */
+interface DigestCache {
+  v?: string | null
+}
+
 export function runVerification(
   cardId: string,
   input: BoardVerificationInput,
   claimFrom?: BoardClaimSource
+): BoardWriteResult<BoardCard> {
+  return runVerificationWith(cardId, input, claimFrom, {})
+}
+
+function runVerificationWith(
+  cardId: string,
+  input: BoardVerificationInput,
+  claimFrom: BoardClaimSource | undefined,
+  digestCache: DigestCache
 ): BoardWriteResult<BoardCard> {
   const g = writableCard(cardId)
   if (!g.card) return g.reject
@@ -120,13 +171,64 @@ export function runVerification(
       card: c
     }
   }
+  const command = typeof input.command === 'string' && input.command.trim() ? input.command : undefined
+  /* #235：给了 criterionId 就必须是卡上未退役的验收项编号（不静默丢证据）。 */
+  const criterionId = typeof input.criterionId === 'string' ? input.criterionId.trim() : ''
+  if (criterionId) {
+    const items = acceptanceItems(c)
+    const target = items.find((x) => x.id === criterionId)
+    if (!target) {
+      const have = items.map((x) => x.id).join('、') || '（这张卡上还没有验收项）'
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `验收项 ${criterionId} 不在卡上（现有：${have}）；先看 board_get 的「验收标准」一节`,
+        card: c
+      }
+    }
+    if (target.retired) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `验收项 ${criterionId} 已退役（retired），不再接受新证据；要验这条请先恢复它或新开一条验收项`,
+        card: c
+      }
+    }
+    /*
+     * 目标条目绑定了命令时，按编号记的证据必须带 `command`：状态机按「最新证据的命令是否在绑定里」
+     * 判 `stale-command`，不带命令的证据永远对不上号（还会被当成一条合法的 pass）。只有纯 `manual`
+     * 绑定的条目（没有 command 绑定）才允许只给 `criterionId`。
+     */
+    const boundCmds = (target.verify ?? [])
+      .filter((v): v is Extract<{ kind: 'command'; command: string }, { kind: 'command' }> => v.kind === 'command')
+      .map((v) => v.command.trim())
+    if (boundCmds.length > 0 && !command) {
+      return {
+        ok: false,
+        reason: 'invalid',
+        message: `验收项 ${criterionId} 绑定了命令 \`${boundCmds[0]}\`：按验收项记证据要带 command（只有 manual 绑定的条目才能只给 criterionId）`,
+        card: c
+      }
+    }
+  }
 
   const now = Date.now()
-  const command = typeof input.command === 'string' && input.command.trim() ? input.command : undefined
   const evidence = typeof input.evidence === 'string' && input.evidence.trim() ? input.evidence : undefined
+  /*
+   * 源码指纹由服务端算（#235）：项目根的 `treeDigest` 与本条 `command` 混成 `evidenceFingerprint`。
+   * 算不出（非 git 目录 / 项目根没绑 / git 超时失败）就不写指纹——不把「算不出」当成「源码变了」。
+   * 没有 command 的证据不写指纹（指纹是「这条命令在这个源码状态下跑的」的绑定，没有命令无从谈起），
+   * 所以**没有 command 时根本不去算 digest**（manual 绑定 / 不带命令的 verify 不再白跑三次 git）。
+   */
+  let fingerprint: string | undefined
+  if (command) {
+    if (digestCache.v === undefined) digestCache.v = cardDigest(c)
+    const digest = digestCache.v
+    if (digest) fingerprint = evidenceFingerprint(command, digest)
+  }
 
   const list = c.verifications ?? []
-  const prev = list.find((v) => v.title === title)
+  const prev = matchVerification(list, { title, criterionId, command })
   /*
    * 「历史上出现过 fail」的黏性事实（#209）：旧的最新结果、旧标记、这一次的 result 任一为 fail 就置 true。
    * 只置 true、从不改回 false——`history` 有上限（`MAX_HISTORY`），滚掉旧 fail 不等于没红过。
@@ -135,10 +237,28 @@ export function runVerification(
   const everFailed =
     prev?.everFailed === true || prev?.result === 'fail' || input.result === 'fail' ? true : undefined
 
+  /*
+   * 顶层四字段 = 最新一次运行：新给的写进去，**没给的不从上一次继承**（那是上一次的事实）。
+   * 重跑时 `command` 不继承 `prev.command` 是**有意的**（#235 复核确认）：这条证据说的是「这一次跑的
+   * 是什么命令、结果如何」，上一次的命令已随 `prevRun` 进了 `history`；继承会让「换了命令重跑」看起来
+   * 还是旧命令，`stale-command` 永远判不出来。
+   */
+  const fresh: BoardVerification = {
+    id: prev?.id ?? randomUUID(),
+    title,
+    category: input.category,
+    result: input.result,
+    createdAt: now,
+    ...(command ? { command } : {}),
+    ...(evidence ? { evidence } : {}),
+    ...(criterionId ? { criterionId } : {}),
+    ...(fingerprint ? { fingerprint } : {}),
+    ...(everFailed ? { everFailed } : {})
+  }
   let next: BoardVerification
   if (prev) {
     /*
-     * 重跑：上一次「最新」的那次进 history，新的接替顶层四字段。
+     * 重跑：上一次「最新」的那次进 history，新的接替顶层字段。
      *
      * 历史追加在**末尾**（最旧在前），界面按 `history` 原顺序渲染即可，
      * 不必在渲染侧再排一次——排序只写在这里一处。
@@ -150,30 +270,12 @@ export function runVerification(
       ...(prev.evidence ? { evidence: prev.evidence } : {})
     }
     const history = [...(prev.history ?? []), prevRun]
-    next = {
-      ...prev,
-      category: input.category,
-      result: input.result,
-      createdAt: now,
-      ...(command ? { command } : {}),
-      ...(evidence ? { evidence } : {}),
-      ...(everFailed ? { everFailed } : {}),
-      ...(history.length ? { history: history.slice(-MAX_HISTORY) } : {})
-    }
+    next = { ...fresh, ...(history.length ? { history: history.slice(-MAX_HISTORY) } : {}) }
   } else {
-    next = {
-      id: randomUUID(),
-      title,
-      category: input.category,
-      result: input.result,
-      createdAt: now,
-      ...(command ? { command } : {}),
-      ...(evidence ? { evidence } : {}),
-      ...(everFailed ? { everFailed } : {})
-    }
+    next = fresh
   }
 
-  c.verifications = prev ? list.map((v) => (v.title === title ? next : v)) : [...list, next]
+  c.verifications = prev ? list.map((v) => (v.id === prev.id ? next : v)) : [...list, next]
   c.updatedAt = now
   touchClaim(c, claimFrom?.sessionId, claimFrom?.personaId, '写验收')
   if (!persist()) {
@@ -233,16 +335,18 @@ export function runVerifications(
   }
   return transaction(() => {
     const written: BoardVerificationBatchResult['written'] = []
+    /* 整批共用一次 digest 计算（第一条算完缓存，后面直接取）。 */
+    const digestCache: DigestCache = {}
     let card: BoardCard | undefined
     for (let i = 0; i < items.length; i++) {
-      const r = runVerification(cardId, items[i], claimFrom)
+      const r = runVerificationWith(cardId, items[i], claimFrom, digestCache)
       if (!r.ok) {
         /* 把「第 N 条：」包在最外层，不另造文案：`transaction()` 看到 ok:false 会整体回滚。 */
         return { ...r, message: `第 ${i + 1} 条：${r.message ?? ''}` }
       }
       card = r.card
       const title = typeof items[i]?.title === 'string' ? items[i].title.trim() : ''
-      const mine = (r.card.verifications ?? []).find((v) => v.title === title)
+      const mine = matchVerification(r.card.verifications ?? [], items[i])
       const runs = mine ? (mine.history?.length ?? 0) + 1 : 1
       written.push({ title, result: items[i].result, runs })
     }
