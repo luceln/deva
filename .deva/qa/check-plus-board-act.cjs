@@ -116,6 +116,9 @@ const mkCard = (id, seq, o = {}) => ({
   ...(o.features ? { features: o.features } : {})
 })
 
+/* #235：一条带验证绑定的验收项（building 门要求每条未退役条目至少 1 条 verify 绑定）。 */
+const ACC_OK = { id: 'AC-1', text: '验收', verify: [{ kind: 'manual', note: '人工确认' }] }
+
 const CARDS = [
   /* update / save-detail 的一对 */
   mkCard('u1', 11, { title: '更新卡', acceptance: ['旧验收'], description: '旧描述', priority: 'P1', tags: ['a'] }),
@@ -126,15 +129,16 @@ const CARDS = [
   mkCard('cd1', 15, { title: '草稿卡', draft: true }),
   mkCard('cd2', 16, { title: '草稿卡', draft: true }),
   /* set-column：通过门禁（clarified → building）的一对 */
-  mkCard('g1', 17, { title: '推进卡', column: 'clarified', acceptance: ['验收'], decisions: [conf('g1-d')] }),
-  mkCard('g2', 18, { title: '推进卡', column: 'clarified', acceptance: ['验收'], decisions: [conf('g2-d')] }),
+  /* #235：building 门另要求每条未退役验收项至少 1 条 verify 绑定，所以判据串从 ['验收'] 换成带 verify 的对象。 */
+  mkCard('g1', 17, { title: '推进卡', column: 'clarified', acceptance: [ACC_OK], decisions: [conf('g1-d')] }),
+  mkCard('g2', 18, { title: '推进卡', column: 'clarified', acceptance: [ACC_OK], decisions: [conf('g2-d')] }),
   /* 缺 acceptance 的 planned 卡（推 building 被拒） */
   mkCard('g3', 19, { title: '缺验收卡', column: 'planned', decisions: [conf('g3-d')] }),
   /* 只有 proposed 决策的 clarified 卡（推 planned 被拒） */
   mkCard('g5', 21, { title: '缺决策卡', column: 'clarified', decisions: [{ id: 'g5-d', conclusion: '还在讨论', reason: 'r', scope: 's', stage: 'scope', status: 'proposed', decidedBy: 'ai', createdAt: NOW }] }),
   /* 回退 / 取消列的一对 */
-  mkCard('g6', 22, { title: '回退卡', column: 'planned', acceptance: ['验收'], decisions: [conf('g6-d')] }),
-  mkCard('g7', 23, { title: '回退卡', column: 'planned', acceptance: ['验收'], decisions: [conf('g7-d')] }),
+  mkCard('g6', 22, { title: '回退卡', column: 'planned', acceptance: [ACC_OK], decisions: [conf('g6-d')] }),
+  mkCard('g7', 23, { title: '回退卡', column: 'planned', acceptance: [ACC_OK], decisions: [conf('g7-d')] }),
   /* advance-force 的一对（无决策、缺口明显） */
   mkCard('f1', 24, { title: '强推卡' }),
   mkCard('f2', 25, { title: '强推卡' }),
@@ -461,7 +465,35 @@ async function main() {
     () => ipc('taskboard:update')(null, { id: 'u2', ...patchU }),
     { wake: false, normIpc: (t) => t.replace(' 的id / ', ' 的') }
   )
-  eq('U2 update 落盘新值', { title: card('u1').title, priority: card('u1').priority, tags: card('u1').tags, acceptance: card('u1').acceptance }, { title: '更新后的标题', priority: 'P0', tags: ['x', 'y'], acceptance: ['验收1', '验收2'] })
+  /*
+   * #235：`acceptance` 从 `string[]` 变成 `{ id, text }[]`，断言期望随之换形状——
+   * u1 原来那条老字符串『旧验收』读盘归一成 AC-1（占着 1 号），新传的两条字符串没带 id 是新增，
+   * 编号从高水位 + 1 起分配 → AC-2 / AC-3（不复用号、不按文字去重）。
+   * 复核轮起新建条目还带服务端写的 `reviewedTextHash`（新建即已复核）；当前文字哈希不落盘，所以这里只比 id / text。
+   */
+  eq(
+    'U2 update 落盘新值',
+    {
+      title: card('u1').title,
+      priority: card('u1').priority,
+      tags: card('u1').tags,
+      acceptance: (card('u1').acceptance || []).map((x) => ({ id: x.id, text: x.text }))
+    },
+    {
+      title: '更新后的标题',
+      priority: 'P0',
+      tags: ['x', 'y'],
+      acceptance: [
+        { id: 'AC-2', text: '验收1' },
+        { id: 'AC-3', text: '验收2' }
+      ]
+    }
+  )
+  yes(
+    'U2b 新建条目带服务端写的 reviewedTextHash（新建即已复核）',
+    (card('u1').acceptance || []).every((x) => typeof x.reviewedTextHash === 'string' && /^[0-9a-f]{8}$/.test(x.reviewedTextHash)),
+    JSON.stringify(card('u1').acceptance)
+  )
   eq('U3 update 磁盘上也是新值', diskCard('u1').title, '更新后的标题')
   const u4 = await applyBoardAct({ act: 'update', id: 'u1', patch: { acceptance: [] } })
   yes('U4 acceptance 传空数组清键', u4.ok === true && card('u1').acceptance === undefined, JSON.stringify(card('u1').acceptance))

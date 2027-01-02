@@ -18,6 +18,8 @@
  * import 路径，调用方一行不改）。**不碰 electron / fs / node:***——这是 shared 的硬边界。
  */
 import type {
+  BoardAcceptanceCriterion,
+  BoardAcceptanceVerify,
   BoardAdvanceGate,
   BoardAdvanceTarget,
   BoardCard,
@@ -54,6 +56,15 @@ export interface GateOpts {
    * `off` 档传 `false`：那道门是为「本仓先红后绿」立的，档位关掉时不拦新用户。
    */
   requireFailFirst?: boolean
+  /**
+   * 缺省 true（随 `requireAcceptance` 一起关）：结项要求每条未退役验收项都有没过期的证据
+   * （#235 `criterionGateGaps`）。`off` 档连同它一起关。
+   * **只在结项门生效**：`board_link_commit` 只跑 `ensureTestCheck`，不跑 `closeoutItemGaps`
+   * （挂提交要不要接这道门另议，不在 #235）。
+   */
+  requireEvidence?: boolean
+  /** 当前源码指纹（#235）：给了它才判 `stale-source`，拿不到时传空（不判过期）。 */
+  digest?: string
 }
 
 function requireAcceptance(opts?: GateOpts): boolean {
@@ -64,23 +75,352 @@ function requireFailFirst(opts?: GateOpts): boolean {
   return opts?.requireFailFirst !== false
 }
 
+/** #235 验收项证据门：缺省跟着 `requireAcceptance` 走，显式 `requireEvidence: false` 时关。 */
+function requireEvidence(opts?: GateOpts): boolean {
+  return opts?.requireEvidence !== false && requireAcceptance(opts)
+}
+
 /**
- * 验收标准的三自检 + 指认验证方式（#209）——**验收口径的唯一一份措辞**。
+ * 验收标准的三自检 + 验证绑定（#209 / #235）——**验收口径的唯一一份措辞**。
  *
  * 说话的对象都是模型（工具描述、门禁拒绝文案、计划模板），所以放在 shared：`tools.ts` 的
  * `board_update` 描述正文 / 它的 `acceptance` 参数 / `knowledge_brief` 的 `acceptance` 回填 /
  * `exit_plan` 的计划模板，以及本文件的推进门拒绝文案，全都拼这一句。
  * 各写一套措辞必然会有一处停在上一个口径，而模型看的就是这些文案，所以别在别处再抄一遍。
+ *
+ * #235 改掉了旧口径「每条后面跟『验证：判据文件名 或 命令』」：那只是一句给模型看的措辞，
+ * 没有解析、没有校验。现在标准只写行为，验证方式写在验收项的 `verify` 绑定里（结构字段）。
  */
 export const ACCEPTANCE_RULE =
   '**每条验收都要过三自检**：① 能写成一条断言；② 两个人读结论一致；③ 能自动或规则判定。' +
-  '每条后面跟「验证：判据文件名 或 命令」（例：`验证：npm test -- order.test.ts`）——没有验证方式的验收不算验收。'
+  '标准只写行为（做完能看见 / 能验到什么），**不写命令、不写文件名**——验证方式写在验收项的 `verify` 绑定里' +
+  '（`{ kind: \'command\', command }` 或 `{ kind: \'manual\', note }`）；' +
+  '标准文字改了要复核（用 board_update 传 `reviewed: true`，服务端记 `reviewedTextHash`），不然那条证据会被判成 suspect。'
 
-/** 卡上非空的验收标准条目（逐条 trim、去空）。 */
-export function acceptanceItems(card: BoardCard): string[] {
-  const raw = card.acceptance
+// ── 验收项（#235）：稳定编号 + 验证绑定 + 证据状态 ─────────────────────────────
+
+/**
+ * 验收项的编号前缀（`AC-1`、`AC-2`…）。卡内唯一、**只增不复用**：删掉的号留空，
+ * 新条目从卡上的**高水位**（`BoardCard.acceptanceSeq`）继续发号，不是「现存最大编号 + 1」——
+ * 只取现存最大号的话，删掉末号 / 清空后再新增会把旧号发给新条目，而旧证据（`BoardVerification.criterionId`）
+ * 还挂着那个号，等于让旧证据认到新条目上。
+ */
+export const ACCEPTANCE_ID_PREFIX = 'AC-'
+
+/** 从 `AC-7` 取 7；不是 `AC-<数字>` 这个形状返回 0。 */
+export function acceptanceNumberOf(id: string): number {
+  const m = /^AC-(\d+)$/.exec(String(id ?? '').trim())
+  return m ? Number(m[1]) : 0
+}
+
+/**
+ * 校验并规整一条验证绑定的**唯一实现**（写侧校验与读侧归一共用）：
+ * `kind` 只认 `command` / `manual`；`command` 的 `command` 去空白后非空；`manual` 的 `note` 去空白后非空。
+ * 合法返回规整后的绑定（字符串 trim、空 note 不写），不合法返回 null。
+ */
+export function normalizeAcceptanceVerify(raw: unknown): BoardAcceptanceVerify | null {
+  if (!raw || typeof raw !== 'object') return null
+  const v = raw as Record<string, unknown>
+  if (v.kind === 'command') {
+    const command = typeof v.command === 'string' ? v.command.trim() : ''
+    if (!command) return null
+    const note = typeof v.note === 'string' && v.note.trim() ? v.note.trim() : ''
+    return note ? { kind: 'command', command, note } : { kind: 'command', command }
+  }
+  if (v.kind === 'manual') {
+    const note = typeof v.note === 'string' ? v.note.trim() : ''
+    if (!note) return null
+    return { kind: 'manual', note }
+  }
+  return null
+}
+
+/**
+ * 把卡上的 `acceptance` 归一成 `BoardAcceptanceCriterion[]`——**读侧归一的唯一实现**
+ * （`board-normalize.ts` 的读盘归一与 `acceptanceItems` 都调它，界面与门读同一份）。
+ *
+ * - 老数据 `string[]`：按序迁成 `{ id: 'AC-1', text }`…（文字只 trim，一字不改）；
+ * - 新形态：逐项过滤非法项（缺 id / 缺 text / 空 text），**id 重复的后者丢弃**（前者是已在用的号）；
+ * - 老数据混写（`['老文字', { id: 'AC-1', text: '新形态' }]`）：**两种都保留**——对象条目先占号，
+ *   老字符串再按「最小未用号」补号（不再按位置硬发号而把对象项撞掉）。所以 `['老文字', { id: 'AC-1' }]`
+ *   归一成 `AC-2`（老文字）+ `AC-1`（对象），不静默丢任何一条；
+ * - `verify` 逐项校验（`normalizeAcceptanceVerify`），全非法就不留 `verify` 键；
+ * - `reviewedTextHash` 只留非空字符串、`retired` 只留 `true`（不写 `false`）。
+ *
+ * **当前文字的哈希不落盘**（`criterionTextHash(text)` 是 `text` 的派生值，落一份等于复制事实源，
+ * 改文字时两份可能对不上）：要比较时现算，见 `criterionNeedsReview` / `criterionEvidenceState`。
+ */
+export function normalizeAcceptance(raw: unknown): BoardAcceptanceCriterion[] {
   if (!Array.isArray(raw)) return []
-  return raw.map((x) => (typeof x === 'string' ? x.trim() : '')).filter((x) => x.length > 0)
+  const list = raw as unknown[]
+  /*
+   * 两趟：先收对象条目（它们自己带 id，先占号），再给老字符串按「最小未用号」补号，
+   * 最后按原始顺序拼回去。一趟硬发号（`out.length + 1`）在混写时会让后到的对象项撞号被丢。
+   */
+  const objById = new Map<string, BoardAcceptanceCriterion>()
+  const slot: Array<BoardAcceptanceCriterion | string | null> = []
+  for (const x of list) {
+    if (typeof x === 'string') {
+      const text = x.trim()
+      slot.push(text ? text : null)
+      continue
+    }
+    if (!x || typeof x !== 'object') {
+      slot.push(null)
+      continue
+    }
+    const o = x as Record<string, unknown>
+    const id = typeof o.id === 'string' ? o.id.trim() : ''
+    const text = typeof o.text === 'string' ? o.text.trim() : ''
+    if (!id || !text || objById.has(id)) {
+      slot.push(null)
+      continue
+    }
+    const verify = Array.isArray(o.verify)
+      ? (o.verify as unknown[]).map(normalizeAcceptanceVerify).filter((v): v is BoardAcceptanceVerify => !!v)
+      : []
+    const item: BoardAcceptanceCriterion = {
+      id,
+      text,
+      ...(verify.length ? { verify } : {}),
+      ...(typeof o.reviewedTextHash === 'string' && o.reviewedTextHash.trim()
+        ? { reviewedTextHash: o.reviewedTextHash.trim() }
+        : {}),
+      ...(o.retired === true ? { retired: true } : {})
+    }
+    objById.set(id, item)
+    slot.push(item)
+  }
+  const seen = new Set<string>(objById.keys())
+  let nextStrNum = 1
+  const out: BoardAcceptanceCriterion[] = []
+  for (const s of slot) {
+    if (s === null) continue
+    if (typeof s === 'string') {
+      while (seen.has(`${ACCEPTANCE_ID_PREFIX}${nextStrNum}`)) nextStrNum += 1
+      const id = `${ACCEPTANCE_ID_PREFIX}${nextStrNum}`
+      nextStrNum += 1
+      seen.add(id)
+      out.push({ id, text: s })
+      continue
+    }
+    out.push(s)
+  }
+  return out
+}
+
+/** 卡上归一后的验收项（老 `string[]` 按序给 `AC-1..n`；空 / 非法项剔除）。 */
+export function acceptanceItems(card: BoardCard): BoardAcceptanceCriterion[] {
+  return normalizeAcceptance(card.acceptance)
+}
+
+/**
+ * 卡上的**编号高水位**（`BoardCard.acceptanceSeq`，只增不减）：下一号 = 它 + 1。
+ *
+ * 取三者最大：盘上存的 `acceptanceSeq`、现存验收项编号、`verifications` 里出现过的 `criterionId`。
+ * 后两项是给老卡兜底（`acceptanceSeq` 是 #235 才加的字段）——老卡哪怕没有高水位，也不把
+ * 「删掉后还剩在证据里的号」再发一次。
+ */
+export function acceptanceSeqOf(
+  card: Pick<BoardCard, 'acceptanceSeq' | 'acceptance' | 'verifications'>
+): number {
+  let max =
+    typeof card.acceptanceSeq === 'number' && Number.isFinite(card.acceptanceSeq) && card.acceptanceSeq > 0
+      ? Math.floor(card.acceptanceSeq)
+      : 0
+  for (const item of normalizeAcceptance(card.acceptance)) max = Math.max(max, acceptanceNumberOf(item.id))
+  for (const v of card.verifications ?? []) max = Math.max(max, acceptanceNumberOf(String(v.criterionId ?? '')))
+  return max
+}
+
+/** 这条验收项的文字改过、还没复核（`reviewedTextHash` 与当前文字哈希对不上）。 */
+export function criterionNeedsReview(item: BoardAcceptanceCriterion): boolean {
+  if (typeof item.reviewedTextHash !== 'string') return false
+  return item.reviewedTextHash !== criterionTextHash(item.text)
+}
+
+/**
+ * FNV-1a 32 位（8 位十六进制补零）。纯、确定性、不依赖平台：按 UTF-16 码元的两个字节逐字节混。
+ *
+ * 注意与 `shared/avatar-shape.ts` 的 `hashSeed` **不是同一个函数**（那里按码元整 32 位混、只用于头像取样），
+ * 两者的值不可互换，别拿一个算出来去对另一个的结果。
+ */
+function fnv1a32Hex(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    h = Math.imul(h ^ (c & 0xff), 0x01000193) >>> 0
+    h = Math.imul(h ^ ((c >>> 8) & 0xff), 0x01000193) >>> 0
+  }
+  return h.toString(16).padStart(8, '0')
+}
+
+/** 验收项文字哈希（`text.trim()` 后算）：`reviewedTextHash` 与 suspect 判定共用的唯一算法。 */
+export function criterionTextHash(text: string): string {
+  return fnv1a32Hex(String(text ?? '').trim())
+}
+
+/**
+ * 证据指纹：跑这条命令时的源码状态指纹（`treeDigest` 或判据传入的 digest）。
+ * 写进 `BoardVerification.fingerprint`；`criterionEvidenceState` 拿当前指纹来比，不一致 → `stale-source`。
+ */
+export function evidenceFingerprint(command: string, digest: string): string {
+  return fnv1a32Hex(`${String(command ?? '').trim()}\n${String(digest ?? '').trim()}`)
+}
+
+export type CriterionEvidenceState =
+  | 'fresh-pass'
+  | 'fresh-fail'
+  | 'pending'
+  | 'stale-source'
+  | 'stale-command'
+  | 'suspect'
+  | 'missing'
+  | 'retired'
+
+/**
+ * 一条验收项现在的证据状态（#235）。判定顺序**先到先返回**：
+ *
+ *  1. 条目不存在或 `retired` → `retired`（退役 / 没有这一条，都不算数）。
+ *     「条目被真删」后它留下的证据是**孤儿号**（`criterionId` 指向一条不存在的条目）：
+ *     高水位保证新条目不会拿到这个号（见 `acceptanceSeqOf`），所以孤儿证据永远不会认到新条目上，
+ *     对孤儿号本身也只回 `retired`、不把它算作任何现存条目的证据；
+ *  2. `reviewedTextHash` 存在且 ≠ 现算的当前文字哈希（`criterionTextHash(text)`）→ `suspect`（文字改了还没复核，旧证据对不上新文字）；
+ *  3. 没有 `command` 绑定、有 `manual` 绑定 → `fresh-pass`（**手动验证语义**：绑定了手动手法就算
+ *     「已按人工方式验收」，没有机器证据可等、也不存在过期。用 `fresh-pass` 这一种「算过」的语义
+ *     而不另扩一个 `manual` 值——门只问「这条算不算过」，调用方不必再分两支）；
+ *  4. 该 `criterionId` 下没有任何 `verification` → `missing`；
+ *  5. 最新一条的 `command` 与绑定命令都不一致 → `stale-command`（绑定改了命令，或证据跑的是旧命令）；
+ *  6. 最新一条带 `fingerprint`、且调用方给了 `ctx.digest`，两者对不上 → `stale-source`（源码变了没重跑）；
+ *  7. 最新 `result`：`pass` → `fresh-pass`；`fail` → `fresh-fail`；其余 → `pending`。
+ *
+ * 第 6 条的「给了 digest 才比」：拿不到源码指纹时不判过期——不能因为算不出指纹就把全部证据判成过期。
+ *
+ * **导出给判据直调**（`check-ac-criteria.cjs` 按 `criterionId` 直调它验状态机）；生产代码走内部
+ * `evidenceStateOf`——两者是同一份判定，只是 `criterionGateGaps` 逐条循环时已经把条目归一好了，
+ * 再走本函数会每条重跑一次 `normalizeAcceptance`（O(n²)）。
+ */
+export function criterionEvidenceState(
+  card: BoardCard,
+  criterionId: string,
+  ctx?: { digest?: string }
+): CriterionEvidenceState {
+  const item = normalizeAcceptance(card.acceptance).find((x) => x.id === criterionId)
+  return evidenceStateOf(item, card, ctx)
+}
+
+/** 状态判定的本体（`criterionGateGaps` 逐条循环时直接调它，不再每条重跑一次 `normalizeAcceptance`）。 */
+function evidenceStateOf(
+  item: BoardAcceptanceCriterion | undefined,
+  card: BoardCard,
+  ctx?: { digest?: string }
+): CriterionEvidenceState {
+  if (!item || item.retired) return 'retired'
+  if (criterionNeedsReview(item)) return 'suspect'
+  const binds = item.verify ?? []
+  const commands = binds
+    .filter((v): v is Extract<BoardAcceptanceVerify, { kind: 'command' }> => v.kind === 'command')
+    .map((v) => v.command.trim())
+  if (commands.length === 0) return binds.some((v) => v.kind === 'manual') ? 'fresh-pass' : 'missing'
+  const evidence = (card.verifications ?? []).filter((v) => v.criterionId === item.id)
+  if (evidence.length === 0) return 'missing'
+  const latest = [...evidence].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0]
+  const cmd = typeof latest.command === 'string' ? latest.command.trim() : ''
+  if (!commands.includes(cmd)) return 'stale-command'
+  const digest = typeof ctx?.digest === 'string' ? ctx.digest.trim() : ''
+  if (latest.fingerprint && digest && latest.fingerprint !== evidenceFingerprint(cmd, digest)) return 'stale-source'
+  if (latest.result === 'pass') return 'fresh-pass'
+  if (latest.result === 'fail') return 'fresh-fail'
+  return 'pending'
+}
+
+/**
+ * 验收项证据门（#235）**开始要求**的时刻（epoch ms）：`Date.parse('2027-01-02T00:00:00+08:00')`
+ * ——**本地零点（+08:00）**，不是 UTC 零点（`Date.UTC(2027, 0, 2)` 比它早 8 小时，别当成笔误改掉）；
+ * 与 `FAIL_FIRST_SINCE` / `CR_GATE_SINCE` 同一个写法与口径。
+ *
+ * 与 `FAIL_FIRST_SINCE` / `CR_GATE_SINCE` 同一个思路：门上线前进列的卡当时没有「按编号记证据」的规则，
+ * 拿后来的门卡老卡等于追溯立法。以 `enteredColumnAt`（缺则 `createdAt`）为界，早于本时刻的卡豁免；
+ * 两者都缺 / 为 0 视为新卡（不豁免）——与 `failFirstExempt` 同一口径。
+ *
+ * **只豁免这一条结项的证据门**；推进「实现中」的验收项绑定门（`evaluateGate`）不豁免——
+ * 那是写代码前的事，当时就要求「说清怎么验」。
+ */
+export const AC_GATE_SINCE = Date.parse('2027-01-02T00:00:00+08:00')
+
+/** 这张卡是否豁免验收项证据门（#235）：`enteredColumnAt` 缺则回退 `createdAt`，早于 `AC_GATE_SINCE` 即豁免。 */
+export function acceptanceGateExempt(card: BoardCard): boolean {
+  const at =
+    typeof card.enteredColumnAt === 'number' && card.enteredColumnAt > 0 ? card.enteredColumnAt : card.createdAt
+  /* 两者都缺 / 为 0 = 新卡（不豁免），与 `failFirstExempt` 同一口径。 */
+  return typeof at === 'number' && at > 0 && at < AC_GATE_SINCE
+}
+
+/** 验收项证据缺口的形状（`criterionGateGaps` 的返回项）。 */
+export interface CriterionGateGap {
+  criterionId: string
+  state: CriterionEvidenceState
+  /** 怎么补（一句可直接照做的话）。 */
+  fix: string
+}
+
+/** 状态 → 人话（结项缺口 detail 用）。 */
+const CRITERION_STATE_TEXT: Record<CriterionEvidenceState, string> = {
+  'fresh-pass': '通过',
+  'fresh-fail': '最新一次是 fail',
+  pending: '最新一次还是 pending',
+  'stale-source': '源码变了没重跑',
+  'stale-command': '绑定的命令与最近一次证据不一致',
+  suspect: '文字改了还没复核',
+  missing: '还没有证据',
+  retired: '已退役'
+}
+
+/** 缺口补法文案（导出是为了让判据能直接断「模型看到的那句话」成不成话，不经过门的开关）。 */
+export function criterionGapFix(id: string, state: CriterionEvidenceState): string {
+  const via = `用 board_verify 带 criterionId: "${id}" 与 command 记一条 pass`
+  switch (state) {
+    case 'suspect':
+      return `${id} 的文字改过还没复核：确认新文字没问题后用 board_update 传 { id: "${id}", reviewed: true } 复核，再重验一次（${via}）`
+    case 'missing':
+      return `${id} 还没有证据：按它绑定的命令跑一遍，${via}`
+    case 'stale-command':
+      return `${id} 绑定的命令改过了：按当前绑定的命令重跑，${via}`
+    case 'stale-source':
+      return `${id} 的源码变了：按绑定命令重跑，${via}（源码指纹由服务端自动记，不用你传）`
+    case 'pending':
+      return `${id} 最新一次还是 pending：跑完把结果记成 pass`
+    case 'fresh-fail':
+      return `${id} 最新一次是 fail：按失败修好后再跑一次，${via}`
+    default:
+      return via
+  }
+}
+
+/**
+ * 验收项证据门（#235）：逐条**未退役**验收项取 `criterionEvidenceState`，不是 `fresh-pass`
+ * （含 manual 语义）的报缺口，带 `criterionId` 与补法。开关走 `GateOpts` 的 `requireEvidence(opts)`
+ * （缺省开；`requireAcceptance: false` 的 off 档连同它一起关）；老卡（`acceptanceGateExempt`）豁免。
+ * 结项时由 `closeoutItemGaps` 调用（`closeoutGate` 与 `board_get` 的 `gapTail` 都走它；
+ * `board_link_commit` 不调 `closeoutItemGaps`，所以挂提交不受这道门约束）。
+ */
+export function criterionGateGaps(card: BoardCard, opts?: GateOpts): CriterionGateGap[] {
+  if (!requireEvidence(opts)) return []
+  if (acceptanceGateExempt(card)) return []
+  const out: CriterionGateGap[] = []
+  /* 验收项只归一一次（逐条循环里再调 `criterionEvidenceState` 会每条重跑一次 normalizeAcceptance → O(n²)）。 */
+  for (const item of acceptanceItems(card)) {
+    if (item.retired) continue
+    const state = evidenceStateOf(item, card, { digest: opts?.digest })
+    if (state === 'fresh-pass') continue
+    out.push({ criterionId: item.id, state, fix: criterionGapFix(item.id, state) })
+  }
+  return out
+}
+
+/** 把验收项证据缺口拼成的 detail（`AC-2（还没有证据）、AC-3（stale…）`）。 */
+function criterionGapDetail(gaps: readonly CriterionGateGap[]): string {
+  return gaps.map((g) => `${g.criterionId}（${CRITERION_STATE_TEXT[g.state]}）`).join('、')
 }
 
 function snippet(text: string, max = 36): string {
@@ -137,17 +477,28 @@ export function evaluateGate(card: BoardCard, column: BoardColumn, opts?: GateOp
      */
     const needAcc = column === 'building' && requireAcceptance(opts)
     const acc = acceptanceItems(card)
+    /* 已退役的条目留痕但不算数：门只看未退役的（#235）。 */
+    const liveAcc = acc.filter((x) => !x.retired)
+    /*
+     * #235：每条未退役的验收项还要有 ≥1 条验证绑定（`verify`）——「这条怎么验」必须说清，
+     * 只写一句行为就算不过门。缺的指明是哪条（`AC-2`），模型才知道给谁补。
+     */
+    const unbound = liveAcc.filter((x) => !(x.verify && x.verify.length > 0))
     const accGap =
       '验收标准为空：推进到「实现中」前先用 board_update 写 acceptance（正常 / 空 / 长 / 错 / 重复 / 并发）。' +
       ACCEPTANCE_RULE
+    const accBindGap =
+      `验收项缺少验证方式：${unbound.map((x) => x.id).join('、')} 还没有绑定 verify——` +
+      '用 board_update 的 acceptance 给这几条补 `verify`（`{ kind: \'command\', command }` 或 `{ kind: \'manual\', note }`）'
+    const accBlocked = needAcc && (liveAcc.length === 0 || unbound.length > 0)
     if (confirmed.length > 0) {
       const last = confirmed[confirmed.length - 1]
-      if (needAcc && acc.length === 0) {
+      if (accBlocked) {
         return {
           column,
           ok: false,
           evidence: [`已有 ${confirmed.length} 条 confirmed 决策（${snippet(last.conclusion)}）`],
-          missing: [accGap]
+          missing: [liveAcc.length === 0 ? accGap : accBindGap]
         }
       }
       const prefix = column === 'building' ? '方案确认证据仍成立：' : ''
@@ -156,7 +507,11 @@ export function evaluateGate(card: BoardCard, column: BoardColumn, opts?: GateOp
         ok: true,
         evidence: [
           `${prefix}已有 ${confirmed.length} 条 confirmed 决策（${snippet(last.conclusion)}）`,
-          ...(needAcc ? [`验收标准 ${acc.length} 条`] : [])
+          ...(needAcc
+            ? [
+                `验收标准 ${liveAcc.length} 条${acc.length > liveAcc.length ? `（另 ${acc.length - liveAcc.length} 条已退役）` : ''}`
+              ]
+            : [])
         ],
         missing: []
       }
@@ -167,7 +522,8 @@ export function evaluateGate(card: BoardCard, column: BoardColumn, opts?: GateOp
         : decisions.length > 0
           ? [`现有 ${decisions.length} 条决策都不是 confirmed（没有有效方案确认）`]
           : ['还没有方案决策，至少需要 1 条 confirmed 决策']
-    if (needAcc && acc.length === 0) missing.push(accGap)
+    if (needAcc && liveAcc.length === 0) missing.push(accGap)
+    else if (needAcc && unbound.length > 0) missing.push(accBindGap)
     return { column, ok: false, evidence: [], missing }
   }
 
@@ -270,6 +626,8 @@ export interface CloseoutItemGap {
     | 'fail-first'
     /* #84 功能点：还有没做完（todo）的条目。已废弃（dropped）的不算。 */
     | 'feature-open'
+    /* #235 验收项证据：未退役的验收项里有没证据 / 证据过期 / 文字改了没复核的。 */
+    | 'acceptance-evidence'
   label: string
   detail: string
   fix: string
@@ -452,7 +810,8 @@ export interface FailFirstVerdict {
 export function failFirstExempt(card: BoardCard): boolean {
   const at =
     typeof card.enteredColumnAt === 'number' && card.enteredColumnAt > 0 ? card.enteredColumnAt : card.createdAt
-  return typeof at === 'number' && at < FAIL_FIRST_SINCE
+  /* `> 0` 与 `acceptanceGateExempt` 同一口径：两者都缺 / 为 0 是「没填」，按新卡处理（不豁免）。 */
+  return typeof at === 'number' && at > 0 && at < FAIL_FIRST_SINCE
 }
 
 /**
@@ -587,6 +946,21 @@ export function closeoutItemGaps(card: BoardCard, opts?: GateOpts): CloseoutItem
   if (requireFailFirst(opts)) {
     const failFirst = failFirstVerdict(card)
     if (!failFirst.ok && failFirst.state !== 'no-verification') gaps.push(failFirstGap(failFirst))
+  }
+
+  /*
+   * **验收项证据门**（#235）：每条未退役验收项都要有「按它自己的编号记、且没过期」的证据。
+   * 逐条判定在 `criterionGateGaps`（纯函数，判据直调）；老卡按 `AC_GATE_SINCE` 豁免。
+   * 开关走 `GateOpts` 的 `requireEvidence(opts)`（缺省开；`off` 档连同它一起关）。
+   */
+  const crit = criterionGateGaps(card, opts)
+  if (crit.length > 0) {
+    gaps.push({
+      key: 'acceptance-evidence',
+      label: '验收项证据',
+      detail: `${crit.length} 条验收项还没验过或证据已过期：${criterionGapDetail(crit)}`,
+      fix: [...new Set(crit.map((g) => g.fix))].join('；')
+    })
   }
 
   /*

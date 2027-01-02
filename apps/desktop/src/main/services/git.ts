@@ -235,6 +235,9 @@ export function runGitRawSync(cwd: string | undefined, args: string[], timeout =
     const out = execFileSync(git, args, {
       cwd,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+      /* 与异步版同一个上限：不传就是默认 1MB，`git diff HEAD` 超过就抛 ENOBUFS，
+       * `treeDigest` 会把它吞成 null → 静默不写指纹（#235）。 */
+      maxBuffer: MAX_BUFFER,
       timeout,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe']

@@ -2194,6 +2194,79 @@
   color: var(--fg);
   overflow-wrap: anywhere;
 }
+/* ── 验收标准条目（#235：`{ id, text, verify?, retired? }`，见 `CardOverview.tsx` 的 AcceptanceSection） ──
+   行仍是 `.mx-closedlist` 的 bullet；这族只补编号 / 文字 / 退役徽标的行内排布（编号跟文字同行，
+   长文字自然折行到条目左缘；徽标挂在文字末尾），验证方式另起一行小字。 */
+.mx .mx-acline {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* 编号 `AC-n`：等宽小字。取 `--fg-muted` 而不是 `--fg-subtle`：11px 小字要能读清。 */
+.mx .mx-acid {
+  display: inline-block;
+  margin-right: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.mx .mx-acline .mx-acbadge {
+  margin-left: 6px;
+}
+.mx .mx-actext {
+  overflow-wrap: anywhere;
+}
+/* 退役条目：徽标说「已退役」，正文同时降一档到 `--fg-muted`（不压到 `--fg-subtle`，14px 正文要读得清）。 */
+.mx .mx-ac.is-retired .mx-actext {
+  color: var(--fg-muted);
+}
+/* 验证方式：每条一行 12px 小字挂在条目文字下方；命令等宽、长命令折行不横溢出。 */
+.mx .mx-acverifies {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+  min-width: 0;
+}
+.mx .mx-acverify {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+.mx .mx-accmd {
+  min-width: 0;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-inset);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mx .mx-acnote {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mx .mx-acbadge {
+  padding: 0 6px;
+  font-size: 10.5px;
+  color: var(--fg-subtle);
+}
+/* 待复核徽标（文字改过、复核前旧证据对不上）：warning 字 + 淡 warning 底（与手机端其它 warning 胶囊
+   同一写法，见 plus.css 的 `color-mix(in srgb, var(--warning) 12%, transparent)`）。写在 `.mx-acbadge`
+   之后才压得过它的 `--fg-subtle`（两者同权，后者胜）。 */
+.mx .mx-acreview {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+}
 
 /* 归类工作项轨道 */
 .mx .mx-kidrail {

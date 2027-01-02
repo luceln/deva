@@ -36,6 +36,9 @@
  *   都不算在办；只有评论、决策、功能点留痕而不在实现中的三张算在办。
  */
 
+import type { BoardAcceptanceCriterion } from '../../../shared/board-protocol'
+import { criterionTextHash } from '../../../shared/board-gates'
+
 /** 造数用的时间基准与 `board-data.ts` 同一套（那里是模块私有常量，这里不跨文件引）。 */
 const T0 = 1794000000000
 const H = 3600000
@@ -70,8 +73,8 @@ interface ItemSeed {
   col: Col
   /** 结项只写 `closedAt`、列不动（与主进程一致），所以结项的卡仍写它原来那一列。 */
   closed?: boolean
-  /** 验收标准（#100）：有就带上；没写就是老卡形态（详情不渲染验收标准区块）。 */
-  acc?: string[]
+  /** 验收标准（#100；#235 起 `{ id, text, verify?, retired? }`）：有就带上；没写就是老卡形态（详情不渲染验收标准区块）。 */
+  acc?: BoardAcceptanceCriterion[]
 }
 
 interface CatSeed {
@@ -87,17 +90,49 @@ const CATS: CatSeed[] = [
     title: '界面外壳与布局',
     items: [
       { title: '会话头部胶囊在窄窗下换行', col: 'building' },
-      { title: '详情页页签吸顶后阴影过重', col: 'building', acc: ['页签吸顶后下沿只有一条 1px 边框，不出现投影', '滚动时页签栏不随内容上下跳'] },
+      {
+        title: '详情页页签吸顶后阴影过重',
+        col: 'building',
+        acc: [
+          { id: 'AC-1', text: '页签吸顶后下沿只有一条 1px 边框，不出现投影' },
+          {
+            id: 'AC-2',
+            text: '滚动时页签栏不随内容上下跳',
+            verify: [{ kind: 'command', command: 'npm test -- board-tabs.test.ts' }],
+            /* 待复核样例（#235 复核）：`reviewedTextHash` 是上一版文字的哈希（「不随内容上下跳动」），
+               与当前文字对不上 → 界面标「待复核」，直到复核（`board_update` 传 `reviewed: true`）。 */
+            reviewedTextHash: criterionTextHash('滚动时页签栏不随内容上下跳动')
+          }
+        ]
+      },
       { title: '左栏归类计数与实际卡数对不上', col: 'building' },
       { title: '编辑态下回车会误触发保存', col: 'building' },
-      { title: '空态插图与文案的垂直对齐', col: 'planned', acc: ['插图与文案在同一列内居中', '窄窗下插图不挤压文案'] },
+      {
+        title: '空态插图与文案的垂直对齐',
+        col: 'planned',
+        acc: [
+          /* 已复核样例（#235）：`reviewedTextHash` 就是当前文字的哈希 → 不标「待复核」。 */
+          { id: 'AC-1', text: '插图与文案在同一列内居中', reviewedTextHash: criterionTextHash('插图与文案在同一列内居中') },
+          {
+            id: 'AC-2',
+            text: '窄窗下插图不挤压文案',
+            verify: [{ kind: 'manual', note: '把窗口拉到 600 宽看一眼插图与文案是否挤在一起' }]
+          }
+        ]
+      },
       {
         title: '侧栏折叠动画最后两帧抖动',
         col: 'planned',
-        /* 长条目：验验收标准的长文本在详情里换行、不把阅读轨道撑出横向滚动。 */
+        /* 长条目：验验收标准的长文本在详情里换行、不把阅读轨道撑出横向滚动；AC-3 是 retired 样例；
+           AC-2 带对不上的 `reviewedTextHash`，验「待复核」徽标跟在超长文字末尾也不撑出横向溢出。 */
         acc: [
-          '折叠动画全程 180ms，最后一帧停在最终宽度上不抖动',
-          '把窗口拉到最窄（约 900px）时，这条很长的验收标准仍然完整折行显示，不出横向滚动条，也不截断成省略号，因为验收标准读不全等于没写'
+          { id: 'AC-1', text: '折叠动画全程 180ms，最后一帧停在最终宽度上不抖动' },
+          {
+            id: 'AC-2',
+            text: '把窗口拉到最窄（约 900px）时，这条很长的验收标准仍然完整折行显示，不出横向滚动条，也不截断成省略号，因为验收标准读不全等于没写',
+            reviewedTextHash: criterionTextHash('把窗口拉到最窄时这条很长的验收标准仍然完整折行显示')
+          },
+          { id: 'AC-3', text: '折叠时的内存占用不随展开次数增长', retired: true }
         ]
       },
       { title: '设置面板的分组间距不统一', col: 'planned' },
@@ -116,7 +151,11 @@ const CATS: CatSeed[] = [
       {
         title: '证据门拦下时提示缺哪一条',
         col: 'building',
-        acc: ['缺哪条证据就报哪条，不出现「推进失败」这种没信息量的提示', '提示里带上证据条数与样例 id', '通过时也给出已有证据条数']
+        acc: [
+          { id: 'AC-1', text: '缺哪条证据就报哪条，不出现「推进失败」这种没信息量的提示' },
+          { id: 'AC-2', text: '提示里带上证据条数与样例 id' },
+          { id: 'AC-3', text: '通过时也给出已有证据条数' }
+        ]
       },
       { title: '结项后重新打开回到原列', col: 'building' },
       { title: '列宽拖动的吸附手感', col: 'building' },
@@ -247,8 +286,8 @@ interface BoardCardLike {
   commits?: unknown[]
   verifications?: unknown[]
   features?: unknown[]
-  /** 验收标准（#100）：只有部分卡带，用来对照「有验收标准」与「老卡没有」两种详情。 */
-  acceptance?: string[]
+  /** 验收标准（#100；#235 起 `{ id, text, verify?, retired? }`）：只有部分卡带，用来对照「有验收标准」与「老卡没有」两种详情。 */
+  acceptance?: BoardAcceptanceCriterion[]
 }
 
 for (const cat of CATS) {
@@ -314,7 +353,10 @@ GROUP_CARDS.push({
   comments: [],
   creator: USER,
   claims: CLAIM_2,
-  acceptance: ['返回详情后滚动位置恢复到离开前那一行', '滚动位置对不上时退回顶部，不报错']
+  acceptance: [
+    { id: 'AC-1', text: '返回详情后滚动位置恢复到离开前那一行' },
+    { id: 'AC-2', text: '滚动位置对不上时退回顶部，不报错' }
+  ]
 })
 
 /* ── #98 在办口径（看留痕）的判定样本：挂归类 #107，认领给 sess_preview_2 ──

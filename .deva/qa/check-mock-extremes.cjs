@@ -442,7 +442,19 @@ function domains(ns) {
     { id: 'mobile.comment.body', label: '手机端·评论正文', source: 'mobile', keys: ['body'], pick: () => mcards.flatMap((c) => flat(c.comments || [], (x) => x.body)) },
     { id: 'mobile.decision.conclusion', label: '手机端·决策结论', source: 'mobile', keys: ['conclusion'], pick: () => mcards.flatMap((c) => flat(c.decisions || [], (x) => x.conclusion)) },
     { id: 'mobile.decision.reason', label: '手机端·决策理由', source: 'mobile', keys: ['reason'], pick: () => mcards.flatMap((c) => flat(c.decisions || [], (x) => x.reason)) },
-    { id: 'mobile.acceptance', label: '手机端·验收标准', source: 'mobile', keys: ['acceptance'], pick: () => mcards.flatMap((c) => flat(c.acceptance || [], (x) => x)) },
+    /* #235 验收项改成 `{ id, text, verify? }`：取 `text` 与验证方式里的 `command` / `note`（都直接显示在验收区）。 */
+    {
+      id: 'mobile.acceptance',
+      label: '手机端·验收标准与验证方式',
+      source: 'mobile',
+      keys: ['acceptance', 'text', 'command', 'note'],
+      pick: () =>
+        mcards.flatMap((c) =>
+          flat(c.acceptance || [], (x) =>
+            typeof x === 'string' ? x : [x.text, ...((x.verify || []).map((v) => (v.kind === 'command' ? v.command : v.note)))]
+          )
+        )
+    },
     { id: 'mobile.feature.text', label: '手机端·功能点文本', source: 'mobile', keys: ['text'], pick: () => mcards.flatMap((c) => flat(c.features || [], (x) => x.text)) },
     { id: 'mobile.milestone.title', label: '手机端·里程碑标题', source: 'mobile', keys: ['title'], pick: () => mcards.flatMap((c) => flat(c.milestones || [], (x) => x.title)) },
     { id: 'mobile.milestone.detail', label: '手机端·里程碑详情', source: 'mobile', keys: ['detail'], pick: () => mcards.flatMap((c) => flat(c.milestones || [], (x) => x.detail)) },
@@ -654,7 +666,7 @@ function applyBreak(ns) {
     c.title = short(c.title)
     c.description = short(c.description)
     c.tags = ['短']
-    c.acceptance = (c.acceptance || []).map(short)
+    c.acceptance = (c.acceptance || []).map((x) => (typeof x === 'string' ? short(x) : { ...x, text: short(x.text) }))
     for (const d of c.decisions || []) {
       d.conclusion = short(d.conclusion)
       d.reason = short(d.reason)
@@ -842,6 +854,8 @@ const NON_TEXT = {
   ref: '引用哈希 / id（提交 sha、卡 id）：定长标识',
   refId: '内部引用键（引用 id）',
   replaces: '内部引用键（被取代的决策 id）',
+  /* #235 验收项复核：复核时记下的文字哈希（FNV-1a 8 位十六进制），非文本展示；界面只拿它和当前文字哈希比出「待复核」。 */
+  reviewedTextHash: '验收项复核时的文字哈希（8 位十六进制）：定长标识，不作可读文本折行',
   result: '枚举（pass/fail/pending）',
   role: '枚举（user/assistant/system）',
   src: '枚举（step/tool）：占位块的来源标识（plus_thinking 按需拉取用），正文在 mobile.thinking.body / mobile.tool.body 两个文本域',

@@ -61,9 +61,14 @@ const BREAKS = {
     file: TOOLS,
     edits: [['**测试前置（#209）：先记 fail，再记 pass**', '']]
   },
+  /*
+   * #235：旧锚点是 `验证：npm test -- order.test.ts`（旧规则里要求每条约验后面写「验证：…」），
+   * 新 `ACCEPTANCE_RULE` 不再要求那个后缀，锚点换成规则里那句「不写命令、不写文件名」——把本仓专有串
+   * 塞进这句，D9 仍会因 `.deva/qa` / `check-x.cjs` 泄漏而红。
+   */
   'leak-deva-qa': {
     file: GATES,
-    edits: [['验证：npm test -- order.test.ts', '验证：.deva/qa/check-x.cjs']]
+    edits: [['**不写命令、不写文件名**', '**不写命令、不写文件名**（例：.deva/qa/check-x.cjs）']]
   }
 }
 
@@ -74,14 +79,21 @@ const BREAK_WANT = {
   'leak-deva-qa': ['D9']
 }
 
-/** 一条描述的「三自检 + 指认验证方式」原文（判据自己拼，不从源码抄）。 */
+/**
+ * 一条描述的「三自检 + 指认验证方式」原文（判据自己拼，不从源码抄）。
+ *
+ * #235 起 `ACCEPTANCE_RULE` 的验证口径换了：旧措辞「每条后面跟『验证：判据文件名 或 命令』」删掉，
+ * 改成「验证方式写在验收项的 `verify` 绑定里 + 标准文字改了要复核（`reviewedTextHash`）」。
+ * 所以这里原来断 `/验证：判据文件名 或 命令/` 的那条换成断新口径的两句（`verify` 绑定 + 复核）。
+ */
 function hasSelfCheck(text) {
   return (
     /三自检/.test(text) &&
     /能写成一条断言/.test(text) &&
     /两个人读结论一致/.test(text) &&
     /能自动或规则判定/.test(text) &&
-    /验证：判据文件名 或 命令/.test(text)
+    /验证方式写在验收项的 `verify` 绑定里/.test(text) &&
+    /复核/.test(text)
   )
 }
 
@@ -122,8 +134,9 @@ async function main() {
   check('D4', 'board_update 的 acceptance 参数描述含三自检 + 指认验证方式', hasSelfCheck(updateAcc), updateAcc.slice(0, 200))
   check('D5', 'knowledge_brief 的 acceptance 回填描述含三自检 + 指认验证方式', hasSelfCheck(briefAcc), briefAcc.slice(0, 200))
 
-  /* D6 同口径：三处都得含**同一句**三自检原文（从 board_update 正文里切出这句，看另两处有没有原样一段）。 */
-  const m = updateDesc.match(/[^\n。]*三自检[^\n]*?验证：判据文件名 或 命令[^\n]*/)
+  /* D6 同口径：三处都得含**同一句**三自检原文（从 board_update 正文里切出这句，看另两处有没有原样一段）。
+     #235：句尾锚点从旧的「验证：判据文件名 或 命令」换成新口径里的 `reviewedTextHash`（复核那句）。 */
+  const m = updateDesc.match(/[^\n。]*三自检[^\n]*?reviewedTextHash[^\n]*/)
   const rule = m ? m[0].trim() : ''
   check('D6', '三处口径一致（同一句三自检原文，一字不差）', !!rule && updateAcc.includes(rule) && briefAcc.includes(rule), rule)
 

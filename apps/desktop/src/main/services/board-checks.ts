@@ -49,6 +49,7 @@ import {
 } from './board-store'
 import { transaction } from './board-tx'
 import { runGitRaw, runGitRawSync } from './git'
+import { treeDigest } from './tree-digest'
 
 /** 默认超时（毫秒）。 */
 export const TEST_DEFAULT_TIMEOUT_MS = 120_000
@@ -175,6 +176,26 @@ export function resolveTestRoot(card: BoardCard): { ok: true; root: string } | {
 function parseHeadSha(out: string): string | null {
   const sha = out.trim()
   return /^[0-9a-f]{40,64}$/i.test(sha) ? sha : null
+}
+
+/**
+ * 卡的源码指纹（#235）：`board_verify` 记证据时用，混进 `BoardVerification.fingerprint`。
+ * 项目根取法与测试门同一处（`resolveTestRoot`）；根不可用 / 非 git 目录 / git 失败 → null
+ * （调用方据此不写指纹，不把「算不出」当成「源码变了」）。
+ */
+export function cardDigest(card: BoardCard): string | null {
+  const r = resolveTestRoot(card)
+  if (!r.ok) return null
+  return treeDigest(r.root)
+}
+
+/**
+ * 结项 / 挂提交门用的 digest（塞进 `GateOpts.digest`）：只有卡上存在带 `fingerprint` 的证据时才去算——
+ * 没有指纹就没有 `stale-source` 可判，`board_get` 的缺口提示每回都起 git 是白花时间。
+ */
+export function cardDigestForGate(card: BoardCard): string | undefined {
+  if (!(card.verifications ?? []).some((v) => v.fingerprint)) return undefined
+  return cardDigest(card) ?? undefined
 }
 
 /** 读取项目根当前的 HEAD sha；非 git 仓库 / 读取失败返回 null（不抛）。 */

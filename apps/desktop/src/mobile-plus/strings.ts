@@ -52,6 +52,10 @@ const PLUS = {
   boardFeatures: ['功能点', 'Features'],
   boardFeaturesEmpty: ['还没有功能点。', 'No features yet.'],
   boardAcceptanceTitle: ['验收标准', 'Acceptance criteria'],
+  /* #235 验收条目带编号：手动验证方式前缀（`{note}` 由 t 的 vars 填入）、已退役 / 待复核徽标 */
+  boardAcceptanceManual: ['手动：{note}', 'Manual: {note}'],
+  boardAcceptanceRetired: ['已退役', 'Retired'],
+  boardAcceptanceNeedsReview: ['待复核', 'Needs review'],
   boardFeatureTodo: ['待做', 'To do'],
   boardFeatureDone: ['已做', 'Done'],
   boardFeatureDropped: ['不做', 'Dropped'],
