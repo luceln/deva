@@ -178,6 +178,62 @@ const BREAKS = {
   'release-feed-as-github-provider': {
     file: /services[\\/]updater\.ts$/,
     edits: [["updater.setFeedURL({ provider: 'generic', url: feedUrl })", "updater.setFeedURL({ provider: 'github', owner: 'luceln', repo: 'deva' })"]]
+  },
+  /* ── #284 / #285 反向注入（严格集合，见 BREAK_STRICT） ─────────────────────── */
+  /** 不设 disableWebInstaller → J1 必须变红。 */
+  'no-disable-web-installer': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [['    updater.disableWebInstaller = true\n', '']]
+  },
+  /** 下载前不清 pending（pre 恒当没被占用）→ J2a / J2b / J4a / J4b / J4c 必须变红。 */
+  'no-clean-before-download': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [["        const pre = await cleanPendingUpdateFiles(u, '下载前')\n", '        const pre = { locked: false }\n']]
+  },
+  /** 下载失败后不清 pending → J3 必须变红。 */
+  'no-clean-on-fail': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [["    if (cur) await cleanPendingUpdateFiles(cur, '下载失败后')\n", '']]
+  },
+  /** 清不掉（EPERM）也不拦、照常进下载 → J4a / J4b / J4c 必须变红。 */
+  'ignore-locked-cache': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [['        if (pre.locked) {\n', '        if (false) {\n']]
+  },
+  /** 不把 CancellationToken 传给 eu.downloadUpdate → J5 / J6d 必须变红。 */
+  'drop-token-arg': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [['        await u.downloadUpdate(token)\n', '        await u.downloadUpdate()\n']]
+  },
+  /** cancelUpdate 不真的取消（直接回 false）→ J6a 必须变红。 */
+  'cancel-no-op': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [
+      [
+        "  a.reason = 'user'\n  a.token.cancel()\n  setState({ phase: 'idle' })\n  return true\n",
+        '  return false\n'
+      ]
+    ]
+  },
+  /** 不注册 update:cancel IPC → J7 必须变红。 */
+  'no-cancel-ipc': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [["  ipcMain.handle('update:cancel', (): boolean => cancelUpdate())\n", '']]
+  },
+  /** 检查失败不作废旧候选 → J8a 必须变红。 */
+  'check-fail-keeps-found': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [
+      [
+        "    found = null\n    setState({ phase: 'error', stage: 'check', message: errorText(e) })\n",
+        "    setState({ phase: 'error', stage: 'check', message: errorText(e) })\n"
+      ]
+    ]
+  },
+  /** 不布空闲看门狗 → J10a / J10b / J10c / J11a / J11b / J11c 必须变红。 */
+  'no-watchdog': {
+    file: /services[\\/]updater\.ts$/,
+    edits: [['  activeDownload = { token, reason: null }\n  armDownloadWatchdog()\n', '  activeDownload = { token, reason: null }\n']]
   }
 }
 
@@ -246,6 +302,7 @@ function fresh(over) {
       downloadGate: null,
       downloadError: null,
       euDownloads: [],
+      downloadTokens: [],
       netCalls: [],
       netRequests: [],
       autoUpdater: null,
@@ -1837,6 +1894,355 @@ async function adapterTests() {
   }
 }
 
+/* ── J：#284 下载缓存清理 / #285 取消下载、error 态重新检查、空闲看门狗 ───── */
+
+const DL_CANDIDATE = '0.1.18-plus.7'
+/** 供 J 段复用的一份「已打包、NSIS 安装、正式通道、候选 .7、eu 元数据版本匹配」的 fresh 覆盖。 */
+const AUTO_DL_BASE = () => ({
+  version: '0.1.18-plus.6',
+  packaged: true,
+  installedByNsis: true,
+  latestYmlVersion: DL_CANDIDATE,
+  httpLatest: {
+    body: {
+      tag_name: `v${DL_CANDIDATE}`,
+      assets: assetsFor(DL_CANDIDATE, [{ name: 'latest.yml', state: 'uploaded' }])
+    }
+  }
+})
+
+/** 给 stub 的 autoUpdater 挂上 electron-updater 的下载缓存目录（getOrCreateDownloadHelper 的最小形态）。 */
+function attachPendingDir(C, dir) {
+  C.autoUpdater.getOrCreateDownloadHelper = async () => ({ cacheDirForPendingUpdate: dir })
+}
+
+async function cacheAndCancelTests() {
+  /* J1：getUpdater 设 disableWebInstaller = true（#284） */
+  {
+    const { mod, C } = fresh(AUTO_DL_BASE())
+    await mod.updater.checkUpdate()
+    await mod.updater.downloadUpdate()
+    check(
+      'J1',
+      'getUpdater 设 updater.disableWebInstaller = true（失败不走 web installer）',
+      C.autoUpdater.disableWebInstaller === true,
+      String(C.autoUpdater.disableWebInstaller)
+    )
+  }
+
+  /* J2：下载前清掉残留 temp-* 与过期 update-info.json；没过期的 update-info.json 不动（#284） */
+  {
+    const dir = path.join(ROOT, 'pending-J2')
+    fs.mkdirSync(dir, { recursive: true })
+    const tempFile = path.join(dir, `2-temp-DevaPlus-${DL_CANDIDATE}-setup.exe`)
+    const staleInfo = path.join(dir, 'update-info.json')
+    fs.writeFileSync(tempFile, 'partial')
+    fs.writeFileSync(staleInfo, JSON.stringify({ fileName: `DevaPlus-${DL_CANDIDATE}-setup.exe` }))
+    const { mod, C } = fresh(AUTO_DL_BASE())
+    attachPendingDir(C, dir)
+    await mod.updater.checkUpdate()
+    await mod.updater.downloadUpdate()
+    check('J2a', '下载前清掉残留的 temp-* 临时下载件', !fs.existsSync(tempFile), `exists=${fs.existsSync(tempFile)}`)
+    check('J2b', 'update-info.json 记的安装包已不在 → 判过期并清掉', !fs.existsSync(staleInfo), `exists=${fs.existsSync(staleInfo)}`)
+    check('J2c', '清理后照常调用 eu.downloadUpdate 并走到 downloaded', C.euDownloads.length === 1 && mod.updater.updateSnapshot().state.phase === 'downloaded', JSON.stringify({ eu: C.euDownloads.length, s: mod.updater.updateSnapshot().state }))
+  }
+  {
+    const dir = path.join(ROOT, 'pending-J2keep')
+    fs.mkdirSync(dir, { recursive: true })
+    const kept = path.join(dir, `DevaPlus-${DL_CANDIDATE}-setup.exe`)
+    const info = path.join(dir, 'update-info.json')
+    fs.writeFileSync(kept, 'downloaded')
+    fs.writeFileSync(info, JSON.stringify({ fileName: `DevaPlus-${DL_CANDIDATE}-setup.exe` }))
+    const { mod, C } = fresh(AUTO_DL_BASE())
+    attachPendingDir(C, dir)
+    await mod.updater.checkUpdate()
+    await mod.updater.downloadUpdate()
+    check('J2d', 'update-info.json 记的安装包还在 → 不算过期、保留', fs.existsSync(info) && fs.existsSync(kept), `info=${fs.existsSync(info)} kept=${fs.existsSync(kept)}`)
+  }
+
+  /* J3：下载失败后清掉这次没下完的 temp-*（#284）——temp 是这次下载过程中才出现的（前清理时还没有） */
+  {
+    const dir = path.join(ROOT, 'pending-J3')
+    fs.mkdirSync(dir, { recursive: true })
+    const tempFile = path.join(dir, '1-temp-DevaPlus-0.1.18-plus.7-setup.exe')
+    const { mod, C } = fresh({ ...AUTO_DL_BASE(), downloadError: 'boom' })
+    attachPendingDir(C, dir)
+    C.downloadImpl = async () => {
+      fs.writeFileSync(tempFile, 'partial')
+    }
+    await mod.updater.checkUpdate()
+    await mod.updater.downloadUpdate()
+    const s = mod.updater.updateSnapshot().state
+    check(
+      'J3',
+      '下载失败（error/download）后清掉这次留下的 temp-* 临时下载件',
+      s.phase === 'error' && s.stage === 'download' && !fs.existsSync(tempFile),
+      JSON.stringify({ phase: s.phase, stage: s.stage, exists: fs.existsSync(tempFile) })
+    )
+  }
+
+  /* J4：清不掉（EPERM）→ 直接 error 文案、不进 eu 下载；中英两套文案（#284） */
+  for (const [id, locale, wantText] of [
+    ['J4a', 'zh', '更新缓存被占用，请完全退出 DevaPlus 后重开再试'],
+    ['J4d', 'en', 'The update cache is in use. Quit DevaPlus completely, reopen it, and try again.']
+  ]) {
+    const dir = path.join(ROOT, `pending-J4-${locale}`)
+    fs.mkdirSync(dir, { recursive: true })
+    const tempFile = path.join(dir, '2-temp-DevaPlus-0.1.18-plus.7-setup.exe')
+    fs.writeFileSync(tempFile, 'locked')
+    const { mod, C } = fresh({ ...AUTO_DL_BASE(), config: { locale } })
+    attachPendingDir(C, dir)
+    const realUnlink = fs.unlinkSync
+    let sawLockedUnlink = false
+    fs.unlinkSync = (p) => {
+      if (p === tempFile) {
+        sawLockedUnlink = true
+        const e = new Error('EPERM: operation not permitted, unlink')
+        e.code = 'EPERM'
+        throw e
+      }
+      return realUnlink(p)
+    }
+    try {
+      await mod.updater.checkUpdate()
+      const r = await mod.updater.downloadUpdate()
+      const s = mod.updater.updateSnapshot().state
+      check(
+        id,
+        `temp 删不掉（EPERM）→ 直接 error/download + 「更新缓存被占用」文案（${locale}）`,
+        sawLockedUnlink && r === true && s.phase === 'error' && s.stage === 'download' && s.message === wantText,
+        JSON.stringify({ sawLockedUnlink, r, s })
+      )
+      if (locale === 'zh') {
+        check('J4b', '清不掉时不进 electron-updater 下载（不撞同一个锁死文件）', C.euDownloads.length === 0, `euDownloads=${C.euDownloads.length}`)
+        // 文件还锁着：再点一次下载仍直接报同样的错误（不 hang、不进 eu）
+        const again = await mod.updater.downloadUpdate()
+        const s2 = mod.updater.updateSnapshot().state
+        check(
+          'J4c',
+          '锁还在时重试仍直接报被占用（不换源、不进 eu）',
+          again === true && s2.phase === 'error' && s2.message === wantText && C.euDownloads.length === 0,
+          JSON.stringify({ again, s2, eu: C.euDownloads.length })
+        )
+      }
+    } finally {
+      fs.unlinkSync = realUnlink
+    }
+  }
+
+  /* J5 / J6：CancellationToken 传给 eu；取消回 idle、不报错；取消后能再下（#285） */
+  {
+    const gate = deferred()
+    const { mod, C } = fresh({ ...AUTO_DL_BASE(), downloadGate: gate.promise })
+    await mod.updater.checkUpdate()
+    const p = mod.updater.downloadUpdate()
+    await waitFor(() => mod.updater.updateSnapshot().state.phase === 'downloading' && C.downloadTokens.length === 1)
+    const tok = C.downloadTokens[0]
+    check(
+      'J5',
+      'downloadUpdate 把 CancellationToken 传给 eu.downloadUpdate（未取消）',
+      C.downloadTokens.length === 1 && !!tok && typeof tok.cancel === 'function' && tok.cancelled === false,
+      JSON.stringify({ n: C.downloadTokens.length, cancelled: tok && tok.cancelled })
+    )
+    const ok = mod.updater.cancelUpdate()
+    const s1 = mod.updater.updateSnapshot().state
+    check('J6a', 'cancelUpdate() → true，状态立刻回 idle（不派发 error）', ok === true && s1.phase === 'idle', JSON.stringify({ ok, s1 }))
+    gate.resolve()
+    await p
+    await wait(20)
+    const s2 = mod.updater.updateSnapshot().state
+    check('J6b', '取消后收尾：状态仍 idle，没有变成 error/download', s2.phase === 'idle', JSON.stringify(s2))
+    check('J6d', '取消真的作用在 token 上（token.cancelled=true，中止在途请求）', tok?.cancelled === true, String(tok && tok.cancelled))
+    C.downloadGate = null
+    await mod.updater.downloadUpdate()
+    const s3 = mod.updater.updateSnapshot().state
+    check(
+      'J6c',
+      '取消后下一次下载能成功：downloaded、eu 被调第 2 次',
+      s3.phase === 'downloaded' && C.euDownloads.length === 2,
+      JSON.stringify({ s3, eu: C.euDownloads.length })
+    )
+  }
+
+  /* J7：update:cancel IPC 注册（#285） */
+  {
+    const { mod, C } = fresh()
+    mod.updater.registerUpdaterIpc(() => null)
+    const h = C.ipcHandlers['update:cancel']
+    check(
+      'J7',
+      '注册 update:cancel IPC：没在下载时调用返回 false',
+      typeof h === 'function' && h() === false,
+      `typeof=${typeof h}`
+    )
+  }
+
+  /* J8：先查出候选、再检查失败 → 旧候选作废（error/check 只能重新检查）；且 error 态允许重新检查（#285） */
+  {
+    const goodList = {
+      body: [{ tag_name: `v${DL_CANDIDATE}`, published_at: '2026-12-22T09:00:00Z', assets: assetsFor(DL_CANDIDATE, [{ name: 'latest.yml', state: 'uploaded' }]) }]
+    }
+    const { mod, C } = fresh({
+      version: '0.1.18-plus.6',
+      config: { update: { acceptPreview: true } },
+      httpList: goodList
+    })
+    await mod.updater.checkUpdate()
+    C.httpList = { ok: false, status: 403 }
+    C.atom = { ok: false, status: 503 }
+    await mod.updater.checkUpdate()
+    const s1 = mod.updater.updateSnapshot().state
+    const canDl = mod.updater.canDownloadUpdate()
+    const dl = await mod.updater.downloadUpdate()
+    check(
+      'J8a',
+      '检查失败（error/check）后旧候选作废：canDownloadUpdate=false、downloadUpdate 返回 false',
+      s1.phase === 'error' && s1.stage === 'check' && canDl === false && dl === false,
+      JSON.stringify({ s1, canDl, dl })
+    )
+    const canCk = mod.updater.canCheckUpdate()
+    C.httpList = goodList
+    C.atom = null
+    const rc = await mod.updater.checkUpdate()
+    const s2 = mod.updater.updateSnapshot().state
+    check(
+      'J8b',
+      'error/check 态允许重新检查：canCheckUpdate=true，重新 check 成功走到 available',
+      canCk === true && rc === true && s2.phase === 'available' && s2.release?.version === DL_CANDIDATE,
+      JSON.stringify({ canCk, rc, s2 })
+    )
+  }
+
+  /* J9：下载失败（error/download）后仍可重新检查（#285） */
+  {
+    const { mod } = fresh({ ...AUTO_DL_BASE(), downloadError: 'net down' })
+    await mod.updater.checkUpdate()
+    await mod.updater.downloadUpdate()
+    const s1 = mod.updater.updateSnapshot().state
+    const canCk = mod.updater.canCheckUpdate()
+    const rc = await mod.updater.checkUpdate()
+    const s2 = mod.updater.updateSnapshot().state
+    check(
+      'J9',
+      '下载失败（error/download）后 canCheckUpdate=true、重新 check 成功回到 available',
+      s1.phase === 'error' && s1.stage === 'download' && canCk === true && rc === true && s2.phase === 'available' && s2.release?.version === DL_CANDIDATE,
+      JSON.stringify({ s1, canCk, rc, s2 })
+    )
+  }
+
+  /* J10 / J11：下载空闲看门狗（#285）——假时钟接管长定时器（只截 >=1s 的 setTimeout，测试里的 wait(5/20) 照常走真表） */
+  {
+    const realSetTimeout = global.setTimeout
+    const realClearTimeout = global.clearTimeout
+    const realNow = Date.now
+    let capped = null
+    /**
+     * 看门狗定时器被布下的那一刻（`armDownloadWatchdog` 里 `setTimeout(tick, DOWNLOAD_IDLE_MS)` 的调用点）。
+     * 产品先 `downloadProgressAt = Date.now()` 再 setTimeout，所以这里记到的时刻 >= `downloadProgressAt`；
+     * 触发 tick 取 `armedAt + 60000`，`idle = Date.now() - downloadProgressAt >= DOWNLOAD_IDLE_MS` 恒成立。
+     * 旧夹具在 `downloadUpdate()` 之前取 t0（起点在调用之后几毫秒），假时钟到 t0+60000 时 idle 差出几毫秒
+     * → 看门狗不取消，J10b/J10c 偶发抖红（2027-01-02 独立回归 20 次红 1 次；在 t0 后插 8ms 人工延迟稳定复现）。
+     */
+    let armedAt = null
+    const fakeId = { __qaWatchdog: true }
+    global.setTimeout = function (cb, ms, ...args) {
+      if (typeof ms === 'number' && ms >= 1000) {
+        capped = cb
+        armedAt = Date.now()
+        return fakeId
+      }
+      return realSetTimeout(cb, ms, ...args)
+    }
+    global.clearTimeout = function (id) {
+      if (id && id.__qaWatchdog) {
+        capped = null
+        return
+      }
+      return realClearTimeout(id)
+    }
+    const fireAt = (fn, at) => {
+      Date.now = () => at
+      try {
+        if (typeof fn === 'function') fn()
+      } finally {
+        Date.now = realNow
+      }
+    }
+    try {
+      /* J10：一直没进度 → 看门狗到点取消、收尾为 error/download 停滞文案 */
+      {
+        const gate = deferred()
+        const { mod, C } = fresh({ ...AUTO_DL_BASE(), downloadGate: gate.promise })
+        await mod.updater.checkUpdate()
+        const p = mod.updater.downloadUpdate()
+        await waitFor(() => mod.updater.updateSnapshot().state.phase === 'downloading' && !!capped && C.downloadTokens.length === 1, 400)
+        const fire = capped
+        // 从看门狗真实布下的时刻算满一个 DOWNLOAD_IDLE_MS（不用 downloadUpdate 之前的 t0，见 armedAt 注释）
+        const fireAtMs = armedAt + 60000
+        check(
+          'J10a',
+          '下载开始即布下空闲看门狗（DOWNLOAD_IDLE_MS = 60000）',
+          typeof fire === 'function' && mod.updater.DOWNLOAD_IDLE_MS === 60000,
+          JSON.stringify({ has: typeof fire, ms: mod.updater.DOWNLOAD_IDLE_MS })
+        )
+        fireAt(fire, fireAtMs)
+        check('J10b', '连续 60s 没有进度 → 看门狗取消 token', C.downloadTokens[0]?.cancelled === true, String(C.downloadTokens[0]?.cancelled))
+        gate.resolve()
+        await p
+        await wait(20)
+        const s = mod.updater.updateSnapshot().state
+        check(
+          'J10c',
+          '看门狗取消后收尾为 error/download + 下载停滞文案',
+          s.phase === 'error' && s.stage === 'download' && s.message === '下载长时间没有进度，已中断，请重试',
+          JSON.stringify(s)
+        )
+      }
+      /* J11：有进度就刷新空闲计时（30s 处来了进度 → 不取消、重排；再过满 60s 没新进度才取消） */
+      {
+        const gate = deferred()
+        const { mod, C } = fresh({ ...AUTO_DL_BASE(), downloadGate: gate.promise })
+        await mod.updater.checkUpdate()
+        const t0 = Date.now()
+        const p = mod.updater.downloadUpdate()
+        await waitFor(() => mod.updater.updateSnapshot().state.phase === 'downloading' && !!capped && C.downloadTokens.length === 1, 400)
+        const fire0 = capped
+        capped = null
+        Date.now = () => t0 + 30000
+        try {
+          C.autoUpdater.emit('download-progress', { percent: 10 })
+          if (typeof fire0 === 'function') fire0()
+        } finally {
+          Date.now = realNow
+        }
+        const fire1 = capped
+        check(
+          'J11a',
+          '有进度（30s 处）→ tick 不取消、重排下一次看门狗',
+          mod.updater.updateSnapshot().state.phase === 'downloading' && C.downloadTokens[0]?.cancelled === false && typeof fire1 === 'function',
+          JSON.stringify({ phase: mod.updater.updateSnapshot().state.phase, cancelled: C.downloadTokens[0]?.cancelled, hasNext: typeof fire1 })
+        )
+        fireAt(fire1, t0 + 90000)
+        check('J11b', '进度过后再过满 60s 没新进度 → 才取消', C.downloadTokens[0]?.cancelled === true, String(C.downloadTokens[0]?.cancelled))
+        gate.resolve()
+        await p
+        await wait(20)
+        const s = mod.updater.updateSnapshot().state
+        check(
+          'J11c',
+          '超时收尾为 error/download + 下载停滞文案',
+          s.phase === 'error' && s.stage === 'download' && s.message === '下载长时间没有进度，已中断，请重试',
+          JSON.stringify(s)
+        )
+      }
+    } finally {
+      global.setTimeout = realSetTimeout
+      global.clearTimeout = realClearTimeout
+      Date.now = realNow
+    }
+  }
+}
+
 /* ── 主入口 ──────────────────────────────────────────────────────────────── */
 
 const BREAK_WANT = {
@@ -1856,8 +2262,31 @@ const BREAK_WANT = {
   'downgrade-not-reset': ['G1e', 'G2e'],
   'drop-download-version-check': ['G8b', 'G8c', 'G8d'],
   'release-feed-as-github-provider': ['G9b'],
-  'error-keeps-cleared-candidate': ['G8e']
+  'error-keeps-cleared-candidate': ['G8e'],
+  /* #284 / #285：严格集合（见 BREAK_STRICT） */
+  'no-disable-web-installer': ['J1'],
+  'no-clean-before-download': ['J2a', 'J2b', 'J4a', 'J4b', 'J4c', 'J4d'],
+  'no-clean-on-fail': ['J3'],
+  'ignore-locked-cache': ['J4a', 'J4b', 'J4c', 'J4d'],
+  'drop-token-arg': ['J5', 'J6d', 'J10b', 'J11a', 'J11b'],
+  'cancel-no-op': ['J6a', 'J6b', 'J6c', 'J6d'],
+  'no-cancel-ipc': ['J7'],
+  'check-fail-keeps-found': ['J8a'],
+  'no-watchdog': ['J10a', 'J10b', 'J10c', 'J11a', 'J11b', 'J11c']
 }
+
+/** 这些注入的失败集合必须严格等于 BREAK_WANT（多红一条也算反向失败）。 */
+const BREAK_STRICT = [
+  'no-disable-web-installer',
+  'no-clean-before-download',
+  'no-clean-on-fail',
+  'ignore-locked-cache',
+  'drop-token-arg',
+  'cancel-no-op',
+  'no-cancel-ipc',
+  'check-fail-keeps-found',
+  'no-watchdog'
+]
 
 async function main() {
   await buildUpdaterBundle()
@@ -1880,8 +2309,10 @@ async function main() {
   staticTests()
   console.log('\n=== I adapter 接线 ===')
   await adapterTests()
+  console.log('\n=== J #284 缓存清理 / #285 取消与看门狗 ===')
+  await cacheAndCancelTests()
 
-  H.finish({ state: R, BREAK, BREAK_WANT })
+  H.finish({ state: R, BREAK, BREAK_WANT, STRICT: BREAK_STRICT })
 }
 
 main().catch((e) => {

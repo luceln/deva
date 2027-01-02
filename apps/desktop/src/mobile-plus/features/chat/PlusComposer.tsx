@@ -1,9 +1,9 @@
 import { TextQuote, X } from 'lucide-react'
 import { quotePlain, withQuote } from '../../../shared/quote'
-import type { ComposerExt, ComposerSuggestItem } from '../../../mobile/app-bridge'
+import type { ComposerAttachments, ComposerExt, ComposerSuggestItem } from '../../../mobile/app-bridge'
 import type { PlusMember } from '../../plus-types'
 import { t } from '../../strings'
-import { setDraftQuote, setDraftText, type ComposerDraft } from './composer-draft'
+import { setDraftQuote, setDraftText, takeDraftAttachments, type ComposerDraft } from './composer-draft'
 import { buildSuggest, pickComposer } from './composer-suggest'
 
 /**
@@ -79,6 +79,8 @@ export interface ComposerHost {
   sid: string
   /** 该会话当前的草稿（正文 + 引用条，见 composer-draft.ts）；由 bridge 订阅后传进来。 */
   draft: ComposerDraft
+  /** #286：撤回排队消息后待放回输入框的附件（见 composer-draft.ts）。 */
+  attachments: ComposerAttachments
   /** `/` 指令候选（见 buildCommands）。 */
   commands: ComposerSuggestItem[]
   /** `@` 提及候选（见 buildMentionables）。 */
@@ -95,6 +97,9 @@ export function buildComposerExt(host: ComposerHost): ComposerExt {
   return {
     text: draft.text,
     onTextChange: (text) => setDraftText(sid, text),
+    // #286：撤回排队消息放回的附件（已上传，uid 可再次发送），注入后清掉待放回的那份。
+    attachments: host.attachments,
+    onAttachmentsTaken: (seq) => takeDraftAttachments(sid, seq),
     top: draft.quote ? <QuoteBar quote={draft.quote} onRemove={() => setDraftQuote(sid, '')} /> : null,
     suggest: (text, caret) =>
       buildSuggest(text, caret, {

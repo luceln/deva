@@ -405,8 +405,8 @@ export type PlusDisplayActResult =
 
 /* ───────────── 远程更新（#140，`plus_update` / `plus_update_act`）───────────── */
 
-/** 手机端发起的更新操作（`plus_update_act` 的 `op`）：检查 / 下载 / 重启并安装 / 切「接收预览版更新」（#155）。 */
-export type PlusUpdateOp = 'check' | 'download' | 'install' | 'set-accept-preview'
+/** 手机端发起的更新操作（`plus_update_act` 的 `op`）：检查 / 下载 / 重启并安装 / 取消下载 / 切「接收预览版更新」（#155 / #285）。 */
+export type PlusUpdateOp = 'check' | 'download' | 'install' | 'cancel' | 'set-accept-preview'
 
 /** `plus_update_act` 的回执（只回发起连接，rid 原样带回）。error 含义：bad-op = 不认识的 op；invalid = 入参形状不对
  * （如 set-accept-preview 的 acceptPreview 不是布尔）；busy = 当前 phase 不接受这个操作（与 updater 的守卫同源）；

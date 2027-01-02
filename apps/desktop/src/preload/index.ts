@@ -1895,6 +1895,8 @@ const api = {
     getState: (): Promise<UpdateState> => ipcRenderer.invoke('update:get-state'),
     check: (): Promise<void> => ipcRenderer.invoke('update:check'),
     download: (): Promise<void> => ipcRenderer.invoke('update:download'),
+    /** #285：取消在途下载（状态由主进程推回 idle，op 的返回值界面不读）。 */
+    cancel: (): Promise<void> => ipcRenderer.invoke('update:cancel').then(() => undefined),
     install: (): Promise<void> => ipcRenderer.invoke('update:install'),
     /** 切「接收预览版更新」（#155）：写 config.json 的 `update.acceptPreview`，返回是否写入成功。 */
     setAcceptPreview: (v: boolean): Promise<boolean> => ipcRenderer.invoke('update:set-accept-preview', v),

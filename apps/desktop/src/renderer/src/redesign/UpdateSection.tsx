@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, Download, ExternalLink, Loader2, RefreshCw, RotateCw } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { AlertTriangle, CheckCircle2, Download, ExternalLink, Loader2, RefreshCw, RotateCw, X } from 'lucide-react'
 import { useI18n } from '../i18n/i18n'
 import { RELEASES_URL, type UpdateState } from '../../../shared/update'
+import { reportWarn } from '../log-bridge'
 
 const PLATFORM = window.deva?.platform ?? (navigator.userAgent.includes('Mac') ? 'darwin' : '')
 const IS_MAC = PLATFORM === 'darwin'
 const IS_LINUX = PLATFORM === 'linux'
+
 /** 手动更新时的说明文案：各平台（Linux 再分 deb / AppImage）的「下载之后怎么装」不一样。 */
 function manualHintKey(file: string | null): string {
   if (IS_MAC) return 'settings.update.manualHintMac'
@@ -28,12 +30,23 @@ export function UpdateSection(): React.JSX.Element {
      这一块不读它，但初始状态得按类型给全。 */
   const [state, setState] = useState<UpdateState>({ phase: 'idle', acceptPreview: false })
   const [installing, setInstalling] = useState(false)
+  /* #285：点了「取消下载」后到主进程推回新状态之间，按钮要先禁用，免得连点两下发出两次 cancel。
+     `cancelling` 给界面（按钮禁用态），`cancellingRef` 给点击处理——同一个任务里连点两下时
+     React 还没重渲染，闭包里的 state 还是旧值，只有 ref 当得住第二下。 */
+  const [cancelling, setCancelling] = useState(false)
+  const cancellingRef = useRef(false)
 
   useEffect(() => {
     let pushed = false
     const off = window.deva.update.onState((s) => {
       pushed = true
       setState(s)
+      /* 取消完成 = 主进程把 phase 推离 downloading（推回 idle，见 #285 接口约定）；临走前把按钮解锁。
+         即使那次推送没来，cancel() 的 promise 落定后 finally 也会解锁，不会卡在禁用态。 */
+      if (s.phase !== 'downloading') {
+        cancellingRef.current = false
+        setCancelling(false)
+      }
     })
     // 先订阅再取快照；取回之前已收到推送就以推送为准（快照可能更旧）
     void window.deva.update.getState().then((s) => {
@@ -47,6 +60,19 @@ export function UpdateSection(): React.JSX.Element {
   const install = (): void => {
     setInstalling(true)
     void window.deva.update.install()
+  }
+  /* #285 取消下载：`window.deva.update.cancel()`（preload → IPC `update:cancel`）。 */
+  const cancel = (): void => {
+    if (cancellingRef.current) return
+    cancellingRef.current = true
+    setCancelling(true)
+    void window.deva.update
+      .cancel()
+      .catch((e) => reportWarn('[update] 取消下载失败', e))
+      .finally(() => {
+        cancellingRef.current = false
+        setCancelling(false)
+      })
   }
   const link = (href: string, label: string): React.JSX.Element => (
     <a className="cf-update__link" href={href} target="_blank" rel="noreferrer">
@@ -122,6 +148,14 @@ export function UpdateSection(): React.JSX.Element {
         <div className="cf-update__bar">
           <div className="cf-update__fill" style={{ width: `${state.percent}%` }} />
         </div>
+        {/* #285：下载中途可以取消（以前这里只有进度条，没有出口）。取消后主进程把状态推回 `idle`，
+            这一块自然回到「检查更新」入口。 */}
+        <div className="cf-update__actions">
+          <button className="btn btn--sm" onClick={cancel} disabled={cancelling}>
+            {cancelling ? <Loader2 size={13} className="spin" /> : <X size={13} />}
+            {t('settings.update.cancelDownload')}
+          </button>
+        </div>
       </div>
     )
   }
@@ -154,10 +188,19 @@ export function UpdateSection(): React.JSX.Element {
         </div>
         <p className="cf-update__hint cf-update__hint--mono">{state.message}</p>
         <div className="cf-update__actions">
+          {/* 图标跟着动作走：重试重发下载 → Download（同「下载更新」），重试是重新检查 → RefreshCw。 */}
           <button className="btn btn--sm" onClick={retryDownload ? download : check}>
-            <RefreshCw size={13} />
+            {retryDownload ? <Download size={13} /> : <RefreshCw size={13} />}
             {t('settings.update.retry')}
           </button>
+          {/* #285：「重新检查」是独立入口（重新选候选 / 换源），只在重试不是它的时候才摆：
+              候选没了或检查失败时「重试」本身就是重新检查，再摆一个同义按钮只会让人犯迷糊。 */}
+          {retryDownload && (
+            <button className="btn btn--sm" onClick={check}>
+              <RefreshCw size={13} />
+              {t('settings.update.recheck')}
+            </button>
+          )}
           {link(state.release?.pageUrl ?? RELEASES_URL, t('settings.update.openReleases'))}
         </div>
       </div>

@@ -1357,16 +1357,32 @@
 }
 
 /* 状态行与成员入口 */
+/* #287 固定单行、固定行高：任务文本省略号截断（min-width:0 才肯收缩），耗时 flex:none 不被挤成竖排；
+   窄屏（320 / 390）长任务不换行、不把耗时挤变形。 */
 .mx .mx-status {
   flex: none;
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
+  height: 28px;
   padding: 0 12px;
   font-size: 12px;
+  line-height: 28px;
   color: var(--fg-muted);
   background: var(--bg);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.mx .mx-status__task {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.mx .mx-status__time {
+  flex: none;
+  white-space: nowrap;
 }
 /* 成员会话底部：成员在等你处理时的一行拦发提示（输入框仍显示，发送键置灰）。与 .cmp 同一底色，贴在输入框上方。 */
 .mx .mx-wait {
@@ -3264,6 +3280,8 @@ button.mx-dl__line:hover {
 /* #140 设置页「电脑端更新」（不在 .mx 下）：长错误 / 说明换行，进度条不把行撑出屏幕。 */
 .set .upd-note { display: block; overflow-wrap: anywhere; }
 .set .upd-bar { display: block; width: 100%; max-width: 220px; margin-top: 3px; }
+/* #285：失败态两个按钮（重试 / 重新检查）竖排贴在行右侧，窄屏下不把左侧文字挤成竖排。 */
+.set .upd-acts { display: flex; flex-direction: column; gap: 6px; flex: none; }
 
 /* ───────── 原型入口（#148，消费 plus_preview 清单帧） ───────── */
 .mx .mx-pvlist {

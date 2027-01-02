@@ -220,6 +220,11 @@ export interface InsertAttachment {
   name: string
   kind: AttachmentChip['kind']
   size?: number
+  /**
+   * #286：手机端上传件的上传编号（`remote/web/files.ts` 的 uploads 表键）。只有经手机上传的附件带它；
+   * 撤回排队消息时原样随 `TakenInserts.attachments` 还回手机，手机据此把附件放回输入框、再次发送时仍用同一个 uid。
+   */
+  uid?: string
 }
 
 /** 一条待送达的插入消息（输入框上方的胶囊）：原文与附件名。 */

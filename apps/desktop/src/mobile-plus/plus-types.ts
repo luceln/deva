@@ -320,6 +320,11 @@ export type PlusGuardLevel = GuardLevel
 export interface PlusUpdateActOutcome {
   ok: boolean
   message?: string
+  /**
+   * 电脑端的失败码（`PlusUpdateActResult` 的 error，原样透传）：`busy` = 当前状态不接受这个操作（如不在下载中
+   * 却点了取消，见 #285），界面当无操作、不报错；其余码按 message 提示。
+   */
+  error?: string
 }
 
 /** 远程更新操作（#140）：检查 / 应用内下载 / 重启并安装；只有 `installMode === 'auto'` 才提供下载。 */
@@ -327,6 +332,8 @@ export interface PlusUpdateAct {
   check(): Promise<PlusUpdateActOutcome>
   download(): Promise<PlusUpdateActOutcome>
   install(): Promise<PlusUpdateActOutcome>
+  /** 取消正在进行的下载（#285）：电脑端停下并清掉临时文件，状态随后由 `plus_update` 推回 `idle`。 */
+  cancel(): Promise<PlusUpdateActOutcome>
   /** 切换「接收预览版更新」（#155）：电脑端写设置后推 `plus_update` 快照，界面以快照的 `acceptPreview` 为准。 */
   setAcceptPreview(next: boolean): Promise<PlusUpdateActOutcome>
 }

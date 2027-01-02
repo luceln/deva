@@ -2,7 +2,7 @@ import type { BoardCard, BoardComment, BoardDecision, BoardProject } from '../..
 import type { RewindFile, TodoState } from '../../shared/chat-protocol'
 import type { WebMessage, WebPart, WebPersona, WebPrompt, WebSession } from '../../shared/remote-web'
 import type { PlusBoardData, PlusChatBgTask, PlusMember, PlusRequest, PlusRuntime } from '../plus-types'
-import { isEn } from '../strings'
+import { isEn, t } from '../strings'
 import { criterionTextHash } from '../../shared/board-gates'
 
 /**
@@ -689,6 +689,9 @@ export const MOCK_COMPUTER = {
   syncedAt: ag(2 * MIN)
 }
 
+/** mock 主对话对话记录里最近一条用户消息（`MESSAGES[MAIN_SID]` 的 id 15）。 */
+const MAIN_LAST_USER = '最后再把真机走查清单过一遍。'
+
 /** mock 的对话列表（结构按 `shared/remote-web.ts` 的 `WebSession`，与电脑端下发同形）。 */
 export const SESSIONS: WebSession[] = [
   {
@@ -701,7 +704,9 @@ export const SESSIONS: WebSession[] = [
     previewRole: 'assistant',
     busy: true,
     waiting: false,
-    status: isEn ? 'Wiring the real App to mock data' : '接真实 App 与 mock 数据',
+    // #287 `status` 按电脑端 `adapter.ts` 的真实口径给短句（`正在处理…` / `正在运行命令…`），
+    // 不是用户正文；状态行原样显示它，不再显示写死的旧样例。
+    status: t('statusWorking'),
     since: ag(95_000),
     kind: 'chat',
     members: [
@@ -880,7 +885,7 @@ export const MESSAGES: Record<string, WebMessage[]> = {
       role: 'assistant',
       parts: [{ k: 'text', text: '改完了，三处都对齐了标准，深色与浅色都重新量过一遍。' }]
     },
-    { id: '15', role: 'user', text: '最后再把真机走查清单过一遍。' },
+    { id: '15', role: 'user', text: MAIN_LAST_USER },
     {
       id: '16',
       role: 'assistant',
@@ -1329,7 +1334,8 @@ export const MEMBERS: PlusMember[] = [
 
 export function initialRuntime(): Map<string, PlusRuntime> {
   return new Map<string, PlusRuntime>([
-    [MAIN_SID, { busy: true, since: ag(95_000), task: isEn ? 'Wiring the real App to mock data' : '接真实 App 与 mock 数据' }],
+    // #287 主对话的运行态（同 `SESSIONS` 的 status 口径，不带杜撰的任务正文）；`busy` 供发件箱对账用。
+    [MAIN_SID, { busy: true, since: ag(95_000) }],
     ['m_backend', { busy: true, since: ag(140_000), task: '给手机端补看板 IPC' }],
     ['m_review', { busy: false, waiting: true, task: '等你确认审查范围' }],
     ['m_verify', { busy: false }]

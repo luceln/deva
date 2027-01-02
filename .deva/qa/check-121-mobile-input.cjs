@@ -11,15 +11,23 @@
  *      回合进行中（busy）`/rewind` 不发送也不清空，原样留在输入框。
  *   A4 `@` 提及联想：第一项「新建成员」、其后本对话成员（标「成员」），前缀过滤（`@后` → 只剩「后端」），
  *      采纳写回 `@后端 `；用户消息里的引用段（`.mx-utext__quote`）与 `@名字`（`.mx-mention`）按 `renderUserText` 渲染。
- *   A5 待送达插入胶囊（`plus_chat_inserts`）：整份快照出现 / 多条计数 / 「撤回」发 `withdraw`、回执后正文放回输入框
- *      （附件拿不回，toast 说明）；`pending: []` 后胶囊收起。
- *   A6 退回输入框（`plus_chat_returned`）：正文排在已有草稿之前、中间空一行；附件同样只用 toast 说明。
+ *   A5 待送达插入胶囊（`plus_chat_inserts`）：整份快照出现 / 多条计数 / 「撤回」发 `withdraw`、回执后正文放回输入框；
+ *      #286：回执带 `uid` 时附件放回输入框待发列表（再次发送沿用同一 uid、发完附件条清空）；旧电脑端不带 `uid`
+ *      只给中性提示（非错误样式）。`pending: []` 后胶囊收起。
+ *   A6 退回输入框（`plus_chat_returned`）：正文排在已有草稿之前、中间空一行；#286：退回帧只有附件名（无 uid）
+ *      时用中性提示说明（非错误样式）。
  *   A7 能力收回（`plus_caps` 不再含 `chat`）：输入框回到原版（不再有 `/` 联想、不受二开草稿控制）。
  *   A8 回合进行中（busy）带附件的消息照常发出：不再被拦（无「带附件的消息请等这一轮结束」toast），`send` 帧带附件 id，
  *      输入框清空；待送达插入胶囊只有附件时显示附件名、带文字时显示回形针计数。
+ *   S #287 输入框上方「正在处理」状态行（390 / 320 两个宽度都量）：主对话 `session.status` 进行中显示状态行；
+ *      固定单行（高度 = 行高 = 28px、nowrap）、长任务省略号截断（nowrap / overflow hidden / ellipsis / min-width 0）、
+ *      耗时不换行不被挤成竖排（flex none、单行高、有宽度）、不撑出横向溢出；主对话 + 忙着的成员并发聚合成
+ *      「处理中 2 项」；主对话这一轮结束只剩成员任务；全部结束整行移除；旧电脑端 `session` 不带 `status` 不显示。
  *   B mock 预览（`?mock=1#o=mock-desk.mock-main`）：长按引用 → 发送后消息里出现引用块；回合进行中插一句出现插入胶囊、
  *      送达前不占对话流气泡；点停止后插入消息退回输入框、发件箱里这条跟着撤掉（不留「消息没有送达」）；
  *      `/rewind` 打开回滚面板；无 pageerror、无横向溢出。
+ *   S2 mock 主对话状态行（#287，390 / 320）：初始状态取最近一条用户消息（不再写死旧样例）、停止后状态行移除、
+ *      发一条超长消息后状态行显示这条消息且单行不换行、回合结束状态行移除。
  *   C mock 回合进行中插入带附件的消息：不弹拦截 toast、出现带附件名的待送达胶囊、输入框清空、outbox 对上回执
  *      （历史里出现带附件的用户消息，无乐观气泡 / 失败态），回合收尾胶囊收起。
  *
@@ -31,6 +39,8 @@
  *   no-returned-restore  收到 `plus_chat_returned` 不放回草稿 → A6 退回输入框断言必须变红。
  *   no-busy-attach       把「busy + 附件」拦截注回 `Composer.send` → A8 带附件照常发出的断言必须变红。
  *   insert-optimistic    插入重新按普通消息在对话流里乐观上屏（`chat.tsx` 去掉插入过滤）→ B「未送达前不占气泡」必须变红。
+ *   no-returned-attach   #286 撤回回执带 uid 时不再把附件放回输入框待发列表 → A5「附件放回输入框待发列表」必须变红。
+ *   status-wrap          #287 `.mx-status__task` 的任务文本允许换行（去掉 nowrap）→ S「状态行固定单行」必须变红。
  *
  * 用法：
  *   node .deva/qa/check-121-mobile-input.cjs
@@ -54,11 +64,22 @@ const PLUS_COMPOSER = path.join(APP, 'src', 'mobile-plus', 'features', 'chat', '
 const PLUS_BRIDGE = path.join(APP, 'src', 'mobile-plus', 'plus-bridge.tsx')
 const COMPOSER = path.join(APP, 'src', 'mobile', 'composer.tsx')
 const CHAT = path.join(APP, 'src', 'mobile', 'chat.tsx')
+const PLUS_CSS = path.join(APP, 'src', 'mobile-plus', 'plus.css')
 /** 判据上传用的临时附件（真实文件，上传走后返回文件名的路径）；跑完删掉。 */
 const TMP_ATTACH_NAME = 'qa-attach-report.txt'
 const TMP_ATTACH = path.join(require('os').tmpdir(), `deva-qa-${process.pid}-${TMP_ATTACH_NAME}`)
 
-const BREAKS = ['no-quote-compose', 'no-mention', 'no-rewind-cmd', 'no-insert-capsule', 'no-returned-restore', 'no-busy-attach', 'insert-optimistic']
+const BREAKS = [
+  'no-quote-compose',
+  'no-mention',
+  'no-rewind-cmd',
+  'no-insert-capsule',
+  'no-returned-restore',
+  'no-busy-attach',
+  'insert-optimistic',
+  'no-returned-attach',
+  'status-wrap'
+]
 if (BREAK && !BREAKS.includes(BREAK)) {
   console.error(`未知的 --break=${BREAK}（可选：${BREAKS.join(' / ')}）`)
   process.exit(1)
@@ -277,6 +298,29 @@ function clickSend(page) {
   })
 }
 
+/** 等这一轮的停止键出现（会话帧可能比输入框晚到）→ 点它 → 等到会话回到空闲（`.cmp__go.is-stop` 消失）。 */
+async function stopTurnAndWaitIdle(page, timeout = 6000) {
+  const end = Date.now() + timeout
+  let clicked = false
+  while (Date.now() < end) {
+    const st = await page.evaluate(() => {
+      const go = document.querySelector('.cmp__go')
+      if (!go) return 'loading'
+      if (!go.classList.contains('is-stop')) return 'idle'
+      if (go.disabled) return 'disabled'
+      go.click()
+      return 'clicked'
+    })
+    if (st === 'clicked') {
+      clicked = true
+      continue
+    }
+    if (clicked && st === 'idle') return true
+    await sleep(100)
+  }
+  return false
+}
+
 /** 长按（电脑浏览器右键）一个元素：派发 pointerdown，等过 LONG_PRESS_MS，再派发 pointerup。 */
 async function longPress(page, selector) {
   const ok = await page.evaluate((sel) => {
@@ -321,6 +365,18 @@ const waitToast = (page, text, timeout = 4000) =>
     (w) => {
       const el = [...document.querySelectorAll('.toast')].find((e) => (e.innerText || '').includes(w))
       return el ? el.innerText || '' : null
+    },
+    text,
+    timeout
+  )
+
+/** #286：等一条 toast 并带回它是不是错误样式（红底 `.toast.is-error`）——附件提示改成中性样式后要断这一点。 */
+const waitToastInfo = (page, text, timeout = 4000) =>
+  waitFn(
+    page,
+    (w) => {
+      const el = [...document.querySelectorAll('.toast')].find((e) => (e.innerText || '').includes(w))
+      return el ? { text: el.innerText || '', error: el.classList.contains('is-error') } : null
     },
     text,
     timeout
@@ -569,7 +625,7 @@ async function runInserts(page) {
   }, null, 2500)
   check('A5 多条插入整份替换并显示条数（「2 条」）', !!multi, multi || '')
 
-  /* 撤回：发 withdraw → 回执后正文放回输入框，附件只用 toast 说明。 */
+  /* 撤回（旧电脑端回执不带 uid）：发 withdraw → 回执后正文放回输入框，附件用中性提示说明（#286 起不再红底报错）。 */
   await emit(page, { t: 'plus_chat_inserts', sid, pending: [{ text: '插一句', attachments: ['a.png'] }] })
   await sleep(150)
   let len = await sentLen(page)
@@ -587,8 +643,67 @@ async function runInserts(page) {
     return el && el.value === '插一句' ? el.value : null
   }, null, 3000)
   check('A5 撤回回执后正文放回输入框', !!restored, JSON.stringify(await inputValue(page)))
-  const toast = await waitToast(page, '1 个附件没有放回输入框')
-  check('A5 附件拿不回时 toast 说明（「1 个附件没有放回输入框」）', !!toast, toast || '')
+  const toast = await waitToastInfo(page, '1 个附件未随消息带回，可重新添加')
+  check(
+    'A5 旧电脑端不带 uid：附件走中性提示（「1 个附件未随消息带回，可重新添加」、非错误样式）',
+    !!toast && toast.error === false,
+    JSON.stringify(toast)
+  )
+
+  /* #286：回执带上传 uid → 附件放回输入框待发列表（有预览可看的 chip），不是只弹提示；再次发送沿用同一个 uid。 */
+  await waitFn(page, () => (document.querySelector('.toast') ? null : true), null, 5000)
+  await watchToasts(page)
+  await clearInput(page)
+  await emit(page, { t: 'plus_chat_inserts', sid, pending: [{ text: '带附件的插入', attachments: ['a.png'] }] })
+  await sleep(150)
+  len = await sentLen(page)
+  const clicked2 = await page.evaluate(() => {
+    const b = document.querySelector('.mx-ins__btn')
+    if (!b) return false
+    b.click()
+    return true
+  })
+  const act2 = clicked2 ? await nextFrame(page, len, 'plus_chat_act') : null
+  if (act2)
+    await actResult(page, act2.frame.rid, {
+      ok: true,
+      k: 'withdraw',
+      data: { text: '带附件的插入', attachments: [{ path: '', name: 'a.png', kind: 'file', uid: 'u-286' }] }
+    })
+  const chip = await waitFn(
+    page,
+    () => {
+      const list = [...document.querySelectorAll('.cmp__files .chip')]
+      if (list.length !== 1) return null
+      const c = list[0]
+      // 已传完的附件：非错误态、不再带上传进度环（`chip__prog` 只在没 uid 的在传附件上出现）。
+      return { text: c.innerText || '', err: c.classList.contains('is-error'), prog: !!c.querySelector('.chip__prog') }
+    },
+    null,
+    3000
+  )
+  check('A5 撤回回执带 uid：附件放回输入框待发列表', !!chip && !chip.err && !chip.prog, JSON.stringify(chip))
+  const textRestored = await waitFn(page, () => {
+    const el = document.querySelector('.cmp__input')
+    return el && el.value === '带附件的插入' ? el.value : null
+  }, null, 3000)
+  const toastsAfter = await readToasts(page)
+  check(
+    'A5 附件已放回：不再弹「未随消息带回」提示',
+    !!textRestored && !toastsAfter.some((x) => x.includes('未随消息带回')),
+    JSON.stringify(toastsAfter)
+  )
+  len = await sentLen(page)
+  const resent = await clickSend(page)
+  const f2 = resent ? await nextFrame(page, len, 'send') : null
+  const files2 = f2 && Array.isArray(f2.frame.files) ? f2.frame.files : []
+  check(
+    'A5 放回的附件再次发送仍用同一个上传 uid（send 帧 files 含 u-286）',
+    !!f2 && files2.length === 1 && files2[0] === 'u-286',
+    f2 ? JSON.stringify(f2.frame) : '未发出 send 帧'
+  )
+  const chipGone = await waitFn(page, () => (document.querySelector('.cmp__files .chip') ? null : true), null, 2500)
+  check('A5 放回的附件发出去后附件条清空', !!chipGone)
 
   /* 快照清空 → 胶囊收起。 */
   await emit(page, { t: 'plus_chat_inserts', sid, pending: [] })
@@ -597,7 +712,7 @@ async function runInserts(page) {
   await clearInput(page)
 }
 
-/** A6：退回输入框（`plus_chat_returned`）：正文排在已有草稿之前、中间空一行；附件 toast 说明。 */
+/** A6：退回输入框（`plus_chat_returned`）：正文排在已有草稿之前、中间空一行；附件只有文件名（无 uid），用中性提示说明。 */
 async function runReturned(page) {
   const sid = 's1'
   await typeInput(page, '已有草稿')
@@ -607,16 +722,16 @@ async function runReturned(page) {
     return el && (el.value || '').includes('被退回的话') ? el.value : null
   }, null, 3000)
   check('A6 plus_chat_returned 把正文放回输入框、排在已有草稿之前（空一行）', val === '被退回的话\n\n已有草稿', JSON.stringify(val))
-  const toast = await waitToast(page, '1 个附件没有放回输入框')
-  check('A6 退回的附件只用 toast 说明（不放回输入框）', !!toast, toast || '')
+  const toast = await waitToastInfo(page, '1 个附件未随消息带回，可重新添加')
+  check('A6 退回帧只有附件名（无 uid）：中性提示说明、非错误样式', !!toast && toast.error === false, JSON.stringify(toast))
 
-  /* 只有附件、没有正文的退回：输入框不动，只 toast。 */
+  /* 只有附件、没有正文的退回：输入框不动，只提示。 */
   await clearInput(page)
   await emit(page, { t: 'plus_chat_returned', sid, text: '', attachments: ['c.png'] })
   await sleep(250)
   const emptyVal = await inputValue(page)
-  const toast2 = await waitToast(page, '1 个附件没有放回输入框')
-  check('A6 只有附件的退回：输入框保持为空，附件用 toast 说明', emptyVal === '' && !!toast2, JSON.stringify(emptyVal))
+  const toast2 = await waitToastInfo(page, '1 个附件未随消息带回，可重新添加')
+  check('A6 只有附件的退回：输入框保持为空，附件用中性提示说明', emptyVal === '' && !!toast2 && toast2.error === false, JSON.stringify({ emptyVal, toast2 }))
 }
 
 /** A7：能力收回（不再含 `chat`）→ 输入框回原版：不再给 `/` 联想。 */
@@ -726,6 +841,240 @@ async function runBusyAttach(page) {
   await sleep(200)
 }
 
+/* ── S #287 状态行 ───────────────────────────────────────────────────────── */
+
+/** 状态行的量测：高度 / 行高 / 文本与耗时的换行、截断与尺寸（390 / 320 都要过）。 */
+const statusGeom = (page) =>
+  page.evaluate(() => {
+    const st = document.querySelector('.mx-status')
+    if (!st) return null
+    const task = st.querySelector('.mx-status__task')
+    const time = st.querySelector('.mx-status__time')
+    const cs = getComputedStyle(st)
+    const ts = task ? getComputedStyle(task) : null
+    const ms = time ? getComputedStyle(time) : null
+    const tr = task ? task.getBoundingClientRect() : null
+    const mr = time ? time.getBoundingClientRect() : null
+    return {
+      text: (st.innerText || '').split('\n').join(' | '),
+      h: Math.round(st.getBoundingClientRect().height),
+      lineHeight: Math.round(parseFloat(cs.lineHeight)),
+      ws: cs.whiteSpace,
+      taskWs: ts ? ts.whiteSpace : null,
+      taskOverflow: ts ? ts.textOverflow : null,
+      taskOverflowX: ts ? ts.overflowX : null,
+      taskMinW: ts ? ts.minWidth : null,
+      taskH: tr ? Math.round(tr.height) : null,
+      taskScrollW: task ? task.scrollWidth : null,
+      taskClientW: task ? task.clientWidth : null,
+      timeFlex: ms ? ms.flex : null,
+      timeWs: ms ? ms.whiteSpace : null,
+      timeH: mr ? Math.round(mr.height) : null,
+      timeW: mr ? Math.round(mr.width) : null,
+      timeText: time ? time.innerText || '' : ''
+    }
+  })
+
+/** 单行 + 截断 + 耗时不竖排的断言（S2–S5；harness 与 mock 两处共用）。 */
+function checkStatusGeometry(label, width, geo, clip = true) {
+  check(
+    `${label} 状态行固定单行（高度 = 行高 = 28px、nowrap）`,
+    !!geo && geo.h === 28 && geo.h === geo.lineHeight && geo.ws === 'nowrap' && geo.taskH !== null && geo.taskH <= geo.lineHeight && geo.timeH !== null && geo.timeH <= geo.lineHeight,
+    JSON.stringify(geo)
+  )
+  check(
+    `${label} 长任务单行省略号截断（nowrap / overflow hidden / ellipsis / min-width 0）`,
+    !!geo && geo.taskWs === 'nowrap' && geo.taskOverflow === 'ellipsis' && geo.taskOverflowX === 'hidden' && geo.taskMinW === '0px' && (!clip || geo.taskScrollW > geo.taskClientW),
+    JSON.stringify(geo)
+  )
+  check(
+    `${label} 耗时不换行、不被挤成竖排（flex none、nowrap、单行高、有宽度）`,
+    // `flex: none` 的 computed 值是 `0 0 auto`（grow 0 / shrink 0）：不被任务文本挤压缩窄。
+    !!geo && geo.timeFlex === '0 0 auto' && geo.timeWs === 'nowrap' && geo.timeH <= geo.lineHeight && geo.timeW >= 20 && /\d/.test(geo.timeText),
+    JSON.stringify(geo)
+  )
+}
+
+const STATUS_LONG = '正在运行命令：pnpm --filter devaplus typecheck && pnpm --filter devaplus test，并核对手机端全部判据在窄屏下的状态行是否仍然保持单行显示不换行、耗时不竖排、长任务省略号截断不溢出'
+
+/** S：#287 真实帧路径状态行（主对话 session.status + 本对话忙着的成员，完成即移除，旧电脑端不带 status 不显示）。 */
+async function runStatus(page, width) {
+  const sid = 's1'
+  const base = {
+    id: sid,
+    title: '测试对话',
+    personaId: 'general',
+    createdAt: Date.now() - 60_000,
+    updatedAt: Date.now(),
+    preview: '你好',
+    waiting: false,
+    kind: 'chat'
+  }
+  await emit(page, { t: 'plus_caps', v: 1, features: ['board', 'chat', 'rewind', 'members'] })
+  await emit(page, { t: 'session', s: { ...base, busy: false } })
+  await sleep(200)
+
+  await emit(page, { t: 'session', s: { ...base, busy: true, status: STATUS_LONG, since: Date.now() - 9000 } })
+  const st = await waitFn(
+    page,
+    () => {
+      const el = document.querySelector('.mx-status')
+      const t = el ? el.innerText || '' : ''
+      return t.includes('正在运行命令') ? t : null
+    },
+    null,
+    3000
+  )
+  check(`W${width} S1 主对话进行中（session.status）显示「正在处理」状态行`, !!st, JSON.stringify(st))
+  const geo = await statusGeom(page)
+  checkStatusGeometry(`W${width} S2–S4`, width, geo)
+  const ov = await overflow(page)
+  check(`W${width} S5 长任务状态行不撑出横向溢出`, ov.sw <= ov.cw + 1, `doc ${ov.sw}/${ov.cw}`)
+
+  /* 并发：主对话 + 一个忙着的成员 → 聚合成「处理中 2 项」（耗时取队头：主对话 9 秒 < 成员 30 秒）。 */
+  const member = (runtime) => ({
+    id: 'm_backend',
+    parentSid: sid,
+    parentName: '测试对话',
+    name: '后端',
+    origin: 'created',
+    personaId: 'general',
+    task: '给手机端补看板 IPC',
+    runtime
+  })
+  await emit(page, {
+    t: 'plus_members',
+    rev: 1,
+    members: [member({ state: 'working', since: Date.now() - 30_000, task: '给手机端补看板 IPC' })]
+  })
+  const multi = await waitFn(
+    page,
+    () => {
+      const el = document.querySelector('.mx-status')
+      const t = el ? el.innerText || '' : ''
+      return /处理中 2 项/.test(t) ? t : null
+    },
+    null,
+    3000
+  )
+  check(`W${width} S6 主对话 + 成员并发 → 聚合「处理中 2 项」`, !!multi, JSON.stringify(multi))
+
+  /* 主对话这一轮结束 → 这一项立刻移除，只剩仍忙的成员任务。 */
+  await emit(page, { t: 'session', s: { ...base, busy: false } })
+  const onlyMember = await waitFn(
+    page,
+    () => {
+      const el = document.querySelector('.mx-status')
+      const t = el ? el.innerText || '' : ''
+      return t.includes('给手机端补看板 IPC') && !/处理中/.test(t) ? t : null
+    },
+    null,
+    3000
+  )
+  check(`W${width} S7 主对话结束即移除这一项，只显示仍忙的成员任务`, !!onlyMember, JSON.stringify(onlyMember))
+
+  /* 成员也结束 → 整行移除。 */
+  await emit(page, { t: 'plus_members', rev: 2, members: [member({ state: 'idle' })] })
+  const gone = await waitFn(page, () => (document.querySelector('.mx-status') ? null : true), null, 3000)
+  check(`W${width} S8 任务全部结束 → 状态行移除`, !!gone)
+
+  /* 旧电脑端 session 不带 status：主对话忙也不显示状态行（回落不显示）。 */
+  await emit(page, { t: 'session', s: { ...base, busy: true } })
+  await sleep(300)
+  const oldNo = await page.evaluate(() => !!document.querySelector('.mx-status'))
+  check(`W${width} S9 旧电脑端 session 不带 status：不显示状态行`, oldNo === false)
+  await emit(page, { t: 'session', s: { ...base, busy: false } })
+  await emit(page, { t: 'plus_caps', v: 1, features: ['board', 'chat', 'rewind'] })
+  await sleep(200)
+}
+
+/** S2：#287 mock 主对话状态行——初始取最近一条用户消息（不再写死旧样例）、停止移除、发送后显示所发消息、回合结束移除。 */
+async function runMockStatus(browser, width) {
+  const longMsg = '帮我跑一下类型检查，然后把手机端全部判据都过一遍，确认窄屏下的状态行仍然单行显示不换行也不把耗时挤成竖排'
+  const { page, errors } = await mkPage(browser, width)
+  try {
+    /* 主对话一开始这一轮在跑 + 后端成员也忙：并发聚合，不再显示写死的旧样例。 */
+    await page.goto(BASE + '/?mock=1#o=mock-desk.mock-main', { waitUntil: 'domcontentloaded', timeout: 20000 })
+    const chat = await waitFn(page, () => (document.querySelector('.page--chat') ? true : null), null, 15000)
+    check(`W${width} S2 mock 主对话打开`, !!chat)
+    /* 会话帧与成员快照先后到达：等主对话这一轮 + 忙成员两件都齐（聚合「处理中 2 项」）。 */
+    const init = await waitFn(
+      page,
+      () => {
+        const el = document.querySelector('.mx-status')
+        const t = el ? el.innerText || '' : ''
+        return t.includes('处理中 2 项') ? t : null
+      },
+      null,
+      5000
+    )
+    check(
+      `W${width} S2 mock 主对话初始状态行不再显示写死的旧样例（主对话 + 忙成员并发 → 处理中 2 项）`,
+      !!init && !init.includes('接真实 App 与 mock 数据'),
+      JSON.stringify(init)
+    )
+    const geo0 = await statusGeom(page)
+    checkStatusGeometry(`W${width} S2 mock 初始`, width, geo0, false)
+
+    /* 停掉主对话这一轮 → 这一项移除，只剩忙着的成员任务。 */
+    const stopped = await stopTurnAndWaitIdle(page)
+    const onlyMember = stopped
+      ? await waitFn(
+          page,
+          () => {
+            const el = document.querySelector('.mx-status')
+            const t = el ? el.innerText || '' : ''
+            return t.includes('给手机端补看板 IPC') && !/处理中/.test(t) ? t : null
+          },
+          null,
+          3000
+        )
+      : null
+    check(`W${width} S2 mock 停掉主对话后只显示仍忙的成员任务`, !!onlyMember, JSON.stringify(onlyMember))
+    check(`W${width} S2 mock 主对话状态行无 pageerror`, errors.length === 0, errors.join(' | '))
+  } finally {
+    await page.close().catch(() => {})
+  }
+
+  /* 单任务（没有忙成员的对话）：发一条超长消息 → 状态行按电脑端口径显示进行中短状态（不是用户正文），
+     单行不换行、耗时不竖排；回合结束移除。超长状态的省略号截断由上面 harness S 段的长状态帧覆盖。 */
+  const p2 = await mkPage(browser, width)
+  try {
+    await p2.page.goto(BASE + '/?mock=1#o=mock-desk.mock-chat-board', { waitUntil: 'domcontentloaded', timeout: 20000 })
+    const chat2 = await waitFn(p2.page, () => (document.querySelector('.page--chat') ? true : null), null, 15000)
+    check(`W${width} S2 mock 单任务对话打开`, !!chat2)
+    const idle = await p2.page.evaluate(() => !document.querySelector('.mx-status'))
+    check(`W${width} S2 mock 空闲对话没有状态行`, idle === true)
+    await p2.page.type('.cmp__input', longMsg)
+    await sleep(120)
+    const sent = await clickSend(p2.page)
+    const live = await waitFn(
+      p2.page,
+      () => {
+        const el = document.querySelector('.mx-status')
+        const t = el ? el.innerText || '' : ''
+        return t.includes('正在处理…') ? t : null
+      },
+      null,
+      3000
+    )
+    check(
+      `W${width} S2 mock 发送后状态行是电脑端口径的进行中短状态（「正在处理…」，不是用户正文）`,
+      !!sent && !!live && !live.includes(longMsg.slice(0, 12)) && !live.includes('正在处理：'),
+      JSON.stringify(live)
+    )
+    const geo1 = await statusGeom(p2.page)
+    checkStatusGeometry(`W${width} S2 mock 发送中`, width, geo1, false)
+    const ov = await overflow(p2.page)
+    check(`W${width} S2 mock 发送中状态行不撑出横向溢出`, ov.sw <= ov.cw + 1, `doc ${ov.sw}/${ov.cw}`)
+    const endGone = await waitFn(p2.page, () => (document.querySelector('.mx-status') ? null : true), null, 8000)
+    check(`W${width} S2 mock 回合结束状态行移除`, !!endGone)
+    check(`W${width} S2 mock 状态行无 pageerror`, p2.errors.length === 0, p2.errors.join(' | '))
+  } finally {
+    await p2.page.close().catch(() => {})
+  }
+}
+
 async function runHarness(browser, width) {
   const { page, errors, chat } = await openHarness(browser, width)
   try {
@@ -737,6 +1086,7 @@ async function runHarness(browser, width) {
     await runReturned(page)
     await runRevoke(page)
     await runBusyAttach(page)
+    await runStatus(page, width)
     const ov = await overflow(page)
     check(`W${width} A 对话页无横向溢出`, ov.sw <= ov.cw + 1, `doc ${ov.sw}/${ov.cw}`)
     check(`W${width} A 无 pageerror`, errors.length === 0, errors.join(' | '))
@@ -753,14 +1103,9 @@ async function runMock(browser, width) {
     const chat = await waitFn(page, () => (document.querySelector('.page--chat') ? true : null), null, 15000)
     check(`W${width} B mock 主对话打开`, !!chat)
 
-    /* mock 的主对话一开始标成进行中（`busy: true`，没有在跑的流）：先点停止回到空闲，后面才是一条正常的「发送」而不是插入。 */
-    const stoppedIdle = await page.evaluate(() => {
-      const b = document.querySelector('.cmp__go.is-stop')
-      if (!b) return false
-      b.click()
-      return true
-    })
-    if (stoppedIdle) await waitFn(page, () => (document.querySelector('.cmp__go.is-stop') ? null : true), null, 3000)
+    /* mock 的主对话一开始标成进行中（`busy: true`，没有在跑的流）：先点停止回到空闲，后面才是一条正常的「发送」而不是插入。
+       停止键在输入框就绪前是 disabled（点了没反应），这里等它可点再点、并等到会话真的回空闲，免得后面那条发成插入。 */
+    const __ok = await stopTurnAndWaitIdle(page)
 
     /* 长按助手消息 → 引用 → 写正文发送 → 消息里出现引用块，引用条消失。 */
     const msgSel = '.msgs .ga'
@@ -792,6 +1137,7 @@ async function runMock(browser, width) {
     await waitFn(page, () => (document.querySelector('.mx-draft') ? true : null), null, 5000)
     await page.type('.cmp__input', '插一句')
     await sleep(100)
+    const __busy = await page.evaluate(() => !!document.querySelector('.cmp__go.is-stop'))
     const insSent = await clickSend(page)
     const cap = await waitFn(
       page,
@@ -816,12 +1162,7 @@ async function runMock(browser, width) {
     check(`W${width} B 回合进行中插入未送达前不占对话流气泡`, insBubble === 0, `is-out 含「插一句」=${insBubble}`)
 
     /* 停止这一轮（输入框已清空 → 按钮是停止键）：未送达的插入退回输入框。 */
-    const stopped = await page.evaluate(() => {
-      const b = document.querySelector('.cmp__go.is-stop')
-      if (!b) return false
-      b.click()
-      return true
-    })
+    const stopped = await stopTurnAndWaitIdle(page)
     const back = await waitFn(
       page,
       () => {
@@ -986,6 +1327,14 @@ function patchDisk() {
       /const outgoing = \(store\.outbox\.get\(sid\) \?\? \[\]\)\.filter\(\(o\) => !o\.insert \|\| o\.state === 'failed'\)/,
       'const outgoing = store.outbox.get(sid) ?? []'
     )
+  else if (BREAK === 'no-returned-attach')
+    patchFile(PLUS_BRIDGE, /if \(restored\.length\) restoreDraftAttachments\(sid, restored\)/, 'if (restored.length) void restored')
+  else if (BREAK === 'status-wrap')
+    patchFile(
+      PLUS_CSS,
+      /\.mx \.mx-status__task \{\n  flex: 0 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  white-space: nowrap;/,
+      '.mx .mx-status__task {\n  flex: 0 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  white-space: normal;'
+    )
 }
 function restoreDisk() {
   for (const o of orig) {
@@ -1005,6 +1354,16 @@ const BREAK_CASES = {
   'no-insert-capsule': { run: (page) => runInserts(page), red: 'A5 plus_chat_inserts 出现待送达插入胶囊', say: '不渲染插入胶囊后胶囊断言确变红' },
   'no-returned-restore': { run: (page) => runReturned(page), red: 'A6 plus_chat_returned 把正文放回输入框', say: '退回不放回草稿后退回输入框断言确变红' },
   'no-busy-attach': { run: (page) => runBusyAttach(page), red: 'A8 回合进行中带附件照常发出', say: '把 busy + 附件拦截注回后带附件照常发出的断言确变红' },
+  'no-returned-attach': {
+    run: (page) => runInserts(page),
+    red: 'A5 撤回回执带 uid：附件放回输入框待发列表',
+    say: '撤回回执不再把附件放回待发列表后「附件放回输入框待发列表」的断言确变红'
+  },
+  'status-wrap': {
+    run: (page) => runStatus(page, 390),
+    red: 'W390 S2–S4 状态行固定单行',
+    say: '状态行任务文本允许换行后「状态行固定单行」的断言确变红'
+  },
   'insert-optimistic': {
     /* 这条断言在 mock 页（B 段），要整台 browser 自己开页，不走 runBreak 的 harness 页。 */
     ownPage: true,
@@ -1073,6 +1432,7 @@ async function main() {
     if (BREAK) await runBreak(browser)
     else {
       for (const width of [390, 320]) await runHarness(browser, width)
+      for (const width of [390, 320]) await runMockStatus(browser, width)
       await runMock(browser, 390)
       await runMockAttach(browser)
     }

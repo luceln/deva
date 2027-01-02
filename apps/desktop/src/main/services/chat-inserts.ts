@@ -22,7 +22,9 @@ export function cleanInsertAttachments(raw: unknown): InsertAttachment[] {
       path: a.path,
       name: typeof a.name === 'string' && a.name ? a.name : a.path,
       kind: KINDS.has(a.kind as InsertAttachment['kind']) ? (a.kind as InsertAttachment['kind']) : 'file',
-      ...(typeof a.size === 'number' ? { size: a.size } : {})
+      ...(typeof a.size === 'number' ? { size: a.size } : {}),
+      // #286：手机上传件的上传编号要跟着排队消息一起留存，撤回 / 退回输入框时原样还回手机
+      ...(typeof a.uid === 'string' && a.uid ? { uid: a.uid } : {})
     })
   }
   return out

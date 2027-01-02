@@ -140,13 +140,28 @@ exports.net = {
 `,
     'electron-updater':
       head +
-      `const handlers = Object.create(null)
+      `class CancellationToken {
+  constructor() { this._cancelled = false; this._handlers = [] }
+  get cancelled() { return this._cancelled }
+  cancel() {
+    if (this._cancelled) return
+    this._cancelled = true
+    for (const h of this._handlers.splice(0)) h()
+  }
+  onCancel(h) { if (this._cancelled) h(); else this._handlers.push(h) }
+  dispose() { this._handlers.length = 0 }
+}
+class CancellationError extends Error { constructor() { super('cancelled') } }
+exports.CancellationToken = CancellationToken
+exports.CancellationError = CancellationError
+const handlers = Object.create(null)
 let _channel = null
 const au = {
   autoDownload: true,
   allowPrerelease: false,
   allowDowngrade: false,
   autoInstallOnAppQuit: false,
+  disableWebInstaller: false,
   get channel() { return _channel },
   set channel(v) {
     if (_channel != null && (typeof v !== 'string' || v.length === 0)) {
@@ -163,9 +178,14 @@ const au = {
     const version = au.allowPrerelease ? (C.plusYmlVersion ?? C.latestYmlVersion) : C.latestYmlVersion
     return { updateInfo: { version } }
   },
-  async downloadUpdate() {
+  async downloadUpdate(token) {
     if (Array.isArray(C.euDownloads)) C.euDownloads.push(1)
+    // #285：记下传进来的 CancellationToken，判据据此断言 updater 真的把 token 交给了 eu
+    if (C.downloadTokens) C.downloadTokens.push(token)
+    if (typeof C.downloadImpl === 'function') await C.downloadImpl(token)
     if (C.downloadGate) await C.downloadGate
+    // #285：取消后 eu 抛 CancellationError（与真 AppUpdater.downloadUpdate 的取消路径一致）
+    if (token && token.cancelled) throw new CancellationError()
     if (C.downloadError) {
       const msg = C.downloadError
       // failFirstDownload：只让第一次（镜像）失败，切回 GitHub 重试那一次成功
@@ -376,8 +396,10 @@ function onExit(fn) {
 /**
  * 收尾：打印 PASS/FAIL；没有 `--break` 时 fail>0 退 1；有 `--break` 时核对该红的断言确实红了。
  * `BREAK_WANT[name]` 是这条反向注入该弄红的断言 id 列表。
+ * `STRICT`（可选，名字数组）：这些断言的失败集合必须**严格等于** `BREAK_WANT[name]`——多红一条也算反向失败
+ * （老注入允许连带红，新判据用严格集合防止「注入改坏了别的行为却没人发现」）。
  */
-function finish({ state, BREAK, BREAK_WANT }) {
+function finish({ state, BREAK, BREAK_WANT, STRICT }) {
   console.log(`\n结果：PASS ${state.pass} / FAIL ${state.fail}`)
   if (!BREAK) {
     process.exit(state.fail > 0 ? 1 : 0)
@@ -390,8 +412,11 @@ function finish({ state, BREAK, BREAK_WANT }) {
   const red = new Set(state.results.filter((r) => !r.good).map((r) => r.id))
   const missed = want.filter((id) => !red.has(id))
   for (const id of want) console.log(`  ${red.has(id) ? 'RED ' : 'GREEN'} ${id}（注入 ${BREAK} 后应当变红）`)
+  const strict = Array.isArray(STRICT) && STRICT.includes(BREAK)
+  const extra = strict ? [...red].filter((id) => !want.includes(id)) : []
+  if (extra.length) console.log(`  反向失败：严格集合多红了 ${extra.join(', ')}`)
   console.log(missed.length ? `\n  反向失败：${missed.join(', ')} 没变色` : '\n  反向通过：该红的都红了')
-  process.exit(missed.length > 0 ? 1 : 0)
+  process.exit(missed.length > 0 || extra.length > 0 ? 1 : 0)
 }
 
 module.exports = {

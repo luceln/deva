@@ -155,7 +155,9 @@ const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.heic', '.
 
 /**
  * 发消息时：上传 id → 附件（只认这台设备自己传完的）。有任何一个对不上返回 null。
- * 返回带 name / kind：普通发送只用 path，回合中插入要拼成 `InsertAttachment[]`（与桌面 insertMessage 同形）。
+ * 返回带 name / kind / uid：普通发送只用 path，回合中插入要拼成 `InsertAttachment[]`（与桌面 insertMessage 同形）。
+ * #286：取走后**不删** uploads 里的登记（只刷新保留时间）——手机端撤回排队消息时，附件按原 uid 还回输入框，
+ * 再次发送仍用同一个 uid，这里能查到同一份文件。登记 2 小时（UPLOAD_KEEP_MS）后被 sweep 掉，文件本身留在磁盘上。
  */
 export function takeUploads(device: string, ids: unknown): InsertAttachment[] | null {
   if (ids === undefined) return []
@@ -168,10 +170,14 @@ export function takeUploads(device: string, ids: unknown): InsertAttachment[] | 
       path: u.path,
       name: u.name,
       kind: IMAGE_EXT.has(extname(u.name).toLowerCase()) ? 'image' : 'file',
-      ...(u.size ? { size: u.size } : {})
+      ...(u.size ? { size: u.size } : {}),
+      uid: id as string
     })
   }
-  for (const id of ids) uploads.delete(id as string)
+  for (const id of ids) {
+    const u = uploads.get(id as string)
+    if (u) u.at = Date.now()
+  }
   return out
 }
 

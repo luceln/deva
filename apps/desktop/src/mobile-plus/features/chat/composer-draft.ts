@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { ComposerAttachment, ComposerAttachments } from '../../../mobile/app-bridge'
 
 /**
  * #121 阶段 2 输入框草稿（按会话分开，内存里）：正文 + 引用条。
@@ -76,4 +77,40 @@ export function subscribeDrafts(cb: () => void): () => void {
 /** 某会话的草稿（原版输入框按它受控）。 */
 export function useComposerDraft(sid: string): ComposerDraft {
   return useSyncExternalStore(subscribeDrafts, () => getComposerDraft(sid))
+}
+
+/* ── #286 撤回排队消息后要放回输入框的附件 ─────────────────────────────────── */
+
+/**
+ * 撤回排队消息成功、电脑端把附件的上传 uid 还回来（`TakenInserts.attachments[].uid`）时放在这里，
+ * 原版 `Composer` 按 `seq` 注入待发列表后清掉（`takeDraftAttachments`）。
+ * 与草稿正文一样按会话存内存：撤回后切走再切回，正文与附件都还在。
+ */
+const EMPTY_ATTACHMENTS: ComposerAttachments = { seq: 0, files: [] }
+const attachments = new Map<string, ComposerAttachments>()
+let attachSeq = 0
+
+export function getDraftAttachments(sid: string): ComposerAttachments {
+  return attachments.get(sid) ?? EMPTY_ATTACHMENTS
+}
+
+/** 把撤回拿回的附件排进该会话的待放回队列；`seq` 递增，输入框据此只注入一次（多次撤回在上一次注入前到达就并在一起）。 */
+export function restoreDraftAttachments(sid: string, files: ComposerAttachment[]): void {
+  if (!files.length) return
+  const cur = attachments.get(sid)
+  attachments.set(sid, { seq: ++attachSeq, files: [...(cur?.files ?? []), ...files] })
+  emit()
+}
+
+/** 原版输入框已把这一份注入待发列表：清掉它（`seq` 对不上说明期间又来了新的放回，留着给下一次注入）。 */
+export function takeDraftAttachments(sid: string, seq: number): void {
+  const cur = attachments.get(sid)
+  if (!cur || cur.seq !== seq) return
+  attachments.delete(sid)
+  emit()
+}
+
+/** 某会话待放回输入框的附件（原版输入框按它注入）。 */
+export function useDraftAttachments(sid: string): ComposerAttachments {
+  return useSyncExternalStore(subscribeDrafts, () => getDraftAttachments(sid))
 }
